@@ -494,6 +494,36 @@ static bool mips_nmi_needed(void *opaque)
     return cpu->nmi_level;
 }
 
+static bool mips_r3k_needed(void *opaque)
+{
+    return MIPS_CPU(opaque)->env.r3k != NULL;
+}
+
+static const VMStateDescription vmstate_r3k_state = {
+    .name = "cpu/r3k-state",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT64(random_origin_ns, R3KState),
+        VMSTATE_UINT8_ARRAY(icache, R3KState, R3K_CACHE_BYTES),
+        VMSTATE_UINT8_ARRAY(dcache, R3KState, R3K_CACHE_BYTES),
+        VMSTATE_UINT8_ARRAY(ivalid, R3KState, R3K_CACHE_BYTES / 4),
+        VMSTATE_UINT8_ARRAY(dvalid, R3KState, R3K_CACHE_BYTES / 4),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static const VMStateDescription mips_vmstate_r3k = {
+    .name = "cpu/r3k",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = mips_r3k_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_STRUCT_POINTER(env.r3k, MIPSCPU, vmstate_r3k_state, R3KState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription mips_vmstate_nmi = {
     .name = "cpu/nmi",
     .version_id = 1,
@@ -779,6 +809,7 @@ const VMStateDescription vmstate_mips_cpu = {
         &mips_vmstate_timer_ip7,
         &mips_vmstate_r14k_performance,
         &mips_vmstate_r10k,
+        &mips_vmstate_r3k,
         &mips_vmstate_r14k_scache,
         &mips_vmstate_r12000_extra,
         &mips_vmstate_r10k_scache_4m,

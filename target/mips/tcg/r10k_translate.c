@@ -69,6 +69,11 @@ void gen_cop2_exception_r10k(DisasContext *ctx)
  */
 void check_mips4_enabled_fp(DisasContext *ctx)
 {
+    /* The R3010 has none of the MIPS IV operations this guards. */
+    if (unlikely(ctx->mips1_cp0)) {
+        gen_reserved_instruction(ctx);
+        return;
+    }
     if (unlikely(ctx->xx_gates_mips4 &&
                  !(ctx->hflags & MIPS_HFLAG_COP1X))) {
         if (ctx->xx_mips4_fp_unimplemented) {

@@ -1,0 +1,581 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _sgi-r3000:
+
+================================
+R3000A: MIPS I CPU and R3010 FPU
+================================
+
+Used in no machine. The ``R3000A`` CPU type is the processor and floating
+point unit of the R3000 Indigo board (IP12), which the model does not
+build (:ref:`sgi-ip20` says where that board stands). The type runs under any board that accepts a 32-bit MIPS CPU,
+and the tests start it on the Malta board.
+
+.. seealso::
+
+   :ref:`sgi-ip20` for the R4000 Indigo and the reserved R3000 name, and
+   :doc:`r10000` for the other CPU family the model carries.
+
+The one manual held for the part is a software reference. It describes
+the R3000A architecture that the R3051, R3052, R3071 and R3081 share and
+the floating point accelerator of the R3000 family, and it says little
+about implementation: no cache sizes, no revision values, no pin timing.
+No hardware manual for the R3000, R3010 or R3000A is held, and no R3000
+Indigo board manual. Statements below that the software reference makes
+for the R3000A or its floating point unit are *established*; the model's
+own values and anything the manual leaves out carry the other ratings in
+:ref:`sgi-ratings`. Where a sentence gives a model value without its own
+rating, read it as an *approximation*.
+
+.. _sgi-r3000-sources:
+
+Sources
+=======
+
+- *IDT R30xx Family Software Reference Manual*, revision 1.0, 1994,
+  :src:`idt-r30xx-software-reference-1.0`. Page numbers are the printed
+  ones, chapter and page, such as 3-4. Chapter 8 describes the floating
+  point unit of the R3081, which it says contains the same device as the
+  R3000's, and the sections on the R3041 and R3081 do not apply to the
+  R3000A.
+- *IRIS Indigo Workstation Owner's Guide*, :src:`007-9065-050`: it names
+  the R3000 and R4000 Indigo as two machines (printed pages 41 and 45,
+  *established*), which is all it says about the processor.
+- Published ``hinv`` output of R3000 Indigos: the processor line reads
+  "MIPS R2000A/R3000 Processor Chip Revision: 3.0", the floating point
+  line "MIPS R2010A/R3010 VLSI Floating Point Chip Revision: 4.0" and
+  each cache is 32 Kbytes (*observed*: Usenet posts, of which
+  :src:`usenet-376577a2` is the one registered in :ref:`sgi-references`).
+
+The manual contradicts itself in three places, each noted where it arises:
+the PRId implementation value, the meaning of Status.CM and the tie rule of
+round to nearest.
+
+.. _sgi-r3000-identity:
+
+Identity
+========
+
+The CPU type is ``R3000A``, defined in ``target/mips/cpu-defs.c.inc`` with
+the ``cfg.mips1_cp0`` flag. The flag selects the MIPS I coprocessor 0, and
+every R3000 path in the shared MIPS code tests it, so no other CPU type
+takes a changed path. The CPU state is in ``target/mips/r3k.h`` and
+``target/mips/r3k_cpu.c``, exceptions, the TLB and the cache arrays in
+``target/mips/tcg/system/r3k_helper.c``.
+
+PRId has a reserved field in bits 31:16, the implementation in 15:8 and
+the revision in 7:0, and is read-only
+:src:`idt-r30xx-software-reference-1.0 page 3-4` (*established*). For the
+R3000A and the R3051, R3052, R3071 and R3081 that share its control
+registers, page 3-4 gives implementation 3 and page 7-4 gives
+implementation 2 (*established* for each page, and the pages disagree).
+The manual gives no revision, and it prints the register as the
+implementation and the revision in decimal, so it does not show that "3.0"
+means revision ``0x30`` (*unknown*).
+
+.. list-table::
+   :header-rows: 1
+
+   * - Item
+     - Model value
+     - Rating
+   * - PRId (CP0 register 15)
+     - ``0x00000230``
+     - *approximation*: implementation 2 follows page 7-4, not page 3-4,
+       and revision ``0x30`` is read from the ``hinv`` line above in the
+       usual field layout; no raw read was published
+   * - FPIR (CP1 control register 0)
+     - ``0x00000340``
+     - implementation 3 is *established*
+       (:src:`idt-r30xx-software-reference-1.0 pages 7-4 and 8-8`: 3 for
+       the R3000's floating point unit, 0 for none); revision ``0x40`` is
+       *inferred* from the ``hinv`` line, and the manual says the
+       revision has no software meaning
+   * - Primary caches
+     - 32 Kbytes each, instruction and data, one-word lines
+     - *observed* for the sizes (``hinv``). The manual says software must
+       measure the sizes
+       (:src:`idt-r30xx-software-reference-1.0 page 7-4`). It gives
+       four-word instruction lines and one-word data lines for the
+       R30xx family (page 5-2, *established* for the parts with on-chip
+       caches); the R3000A's line sizes are *unknown*, and the model's
+       one-word lines for both are an *approximation*
+   * - Config register
+     - none
+     - *established*: only the R3081 and R3041 have one
+       (:src:`idt-r30xx-software-reference-1.0 page 3-3`)
+   * - Count and Compare
+     - none
+     - *established*: only the R3041 has them (page 3-3), so there is no
+       timer interrupt on IP7
+
+The 32 Kbyte size is hard-coded in the CPU model although it belongs to
+the board (*approximation*).
+
+.. _sgi-r3000-status:
+
+Status and Cause
+================
+
+Status uses the MIPS I layout, not the R4000's
+(:src:`idt-r30xx-software-reference-1.0 pages 3-4 to 3-6`,
+*established*). Fields the manual marks 0 read zero (*established*). The
+model's write mask is ``0xf247ff3f``, the writable fields below
+(*approximation*).
+
+.. list-table::
+   :header-rows: 1
+
+   * - Bits
+     - Field
+     - Manual
+     - Model
+   * - 31:28
+     - CU3..CU0
+     - usable bits for coprocessors 3 to 0. With CU1 clear every FPU
+       instruction is unusable, even in kernel mode; CU0 lets user mode
+       use CP0 instructions, which kernel mode always may (page 3-5,
+       *established*)
+     - read/write, as the manual says
+   * - 25
+     - RE
+     - reverses the byte order of user-mode loads and stores (pages 3-5
+       and A-3, *established*)
+     - read/write, and has no effect: user mode keeps the board's byte
+       order (*approximation*)
+   * - 22
+     - BEV
+     - selects the uncached vectors (page 3-5, *established*); 1 at reset
+       (page 7-1, *established*)
+     - read/write; 1 at reset
+   * - 21
+     - TS
+     - set when an address matches two TLB entries, cleared only by
+       reset; 0 after reset on a part with a TLB (pages 3-5 and 7-1,
+       *established*)
+     - reads zero, never set (*approximation*)
+   * - 20
+     - PE
+     - set by a cache parity error (page 3-5, *established*)
+     - reads zero, never set: the model has no parity (*approximation*)
+   * - 19
+     - CM
+     - two accounts. Page 3-6 says CM is set when the isolated load would
+       have hit; pages 5-5 and 5-8 treat CM set as a miss, and their sizing
+       example tests it that way (*established* for the reading of
+       pages 5-5 and 5-8)
+     - read-only, set when an isolated load misses and cleared when it
+       hits, as pages 5-5 and 5-8 say
+   * - 18
+     - PZ
+     - cache parity bits written as zero and not checked (page 3-6,
+       *established*)
+     - read/write, no effect (*approximation*)
+   * - 17, 16
+     - SwC, IsC
+     - swap the caches and isolate the data cache (page 3-6,
+       *established*); both are undefined after reset (pages 5-4 and 7-1,
+       *established*)
+     - read/write, both clear at reset (*approximation*); see
+       :ref:`sgi-r3000-caches`
+   * - 15:8
+     - IM
+     - one mask bit per interrupt input: six pins and the two software
+       bits (page 3-6, *established*)
+     - read/write; bits 9:8 are the software interrupts
+   * - 5:0
+     - KUo, IEo, KUp, IEp, KUc, IEc
+     - the three-deep stack of kernel/user and interrupt-enable bits
+       (page 3-6, *established*)
+     - as the manual says
+
+Bit 26, the R4000's FR, is not in the write mask, so the model has no
+FR bit. After reset the manual guarantees only kernel mode (KUc 0),
+interrupts disabled (IEc 0), BEV 1 and TS 0 on a part with a TLB (page
+7-1, *established*). The model's Status is 0x00400000 (BEV only) with every
+other bit clear, ERL included (*approximation*). The manual says most
+registers keep their values through a reset (page 7-1, *established*); the
+model resets all of them (*approximation*).
+
+KUc alone selects user mode, and IEc alone enables interrupts
+(:src:`idt-r30xx-software-reference-1.0 pages 3-6 and 4-12`,
+*established*). There is no EXL, ERL or KSU. Cause is laid out as BD in bit
+31, the coprocessor number in 29:28, the pending interrupts in 15:8 and
+the exception code in 6:2 (page 3-7, *established*). Bits 9:8 hold the
+last value written and bits 15:10 follow the six inputs, and the hardware
+applies no priority among the eight (pages 3-6, 3-7 and 4-13,
+*established*). Only the software interrupt bits are writable, so the
+write mask is 0x300 (*approximation*); exceptions set the other fields.
+Cause reads 1 for an input held low (page 4-13, *established*); the
+model's inputs are active-high lines that a board drives
+(*approximation*). The two-clock resynchronisation of some inputs (page
+4-2) is not modelled (*approximation*).
+
+.. _sgi-r3000-cp0:
+
+Coprocessor 0 registers
+=======================
+
+The register numbers and layouts come from
+:src:`idt-r30xx-software-reference-1.0 pages 3-3, 3-4, 6-3 and 6-4`
+(*established*). The model implements these registers and no others. A
+read of any other register number returns zero and a write is ignored,
+each logged once with ``LOG_UNIMP``. Which of those numbers read as zero or
+fault on the chip is *unknown*, except that 9 and 11 belong to registers
+only the R3041 has and 3 to one only the R3081 and R3041 have (page 3-3,
+*established*).
+
+.. list-table::
+   :header-rows: 1
+
+   * - Register
+     - Number
+     - Model
+   * - Index
+     - 0
+     - entry in bits 13:8, P in bit 31 (*established*, page 6-4); the
+       rest read zero. A write leaves P as it was; whether software can
+       write P is *unknown*
+   * - Random
+     - 1
+     - 63 down to 8 in bits 13:8 (*established*, pages 6-4 and 6-6);
+       counts down one per CPU cycle, restarts at 63 at reset and is
+       sampled from the virtual clock when read or used by TLBWR;
+       read-only (whether software may write it is *unknown*)
+   * - EntryLo
+     - 2
+     - PFN in bits 31:12 and N, D, V and G in bits 11:8; the rest read
+       zero and ignore writes (*established*, pages 6-3 and 6-4)
+   * - Context
+     - 4
+     - PTEBase in bits 31:21 is writable; BadVPN in bits 20:2 is set by a
+       TLB fault from bits 30:12 of the address; the rest read zero
+       (*established*, page 6-4)
+   * - BadVAddr
+     - 8
+     - set by an address error or TLB fault (page 3-8, *established*);
+       the model makes it read-only, which the manual does not say
+       (*unknown*)
+   * - EntryHi
+     - 10
+     - VPN in bits 31:12 and a 6-bit ASID in bits 11:6; the rest read
+       zero (*established*, page 6-3)
+   * - Status
+     - 12
+     - above
+   * - Cause
+     - 13
+     - above
+   * - EPC
+     - 14
+     - read/write (*established*, page 3-8 and the handlers on page 4-14)
+   * - PRId
+     - 15
+     - read-only (*established*, page 3-4)
+
+.. _sgi-r3000-exceptions:
+
+Exceptions and RFE
+==================
+
+An exception sets EPC, pushes the Status stack, fills in Cause and, for an
+address exception, BadVAddr, and jumps to a fixed vector
+(:src:`idt-r30xx-software-reference-1.0 page 4-3`, *established*). The
+push shifts bits 3:0 left by two, so KUc and IEc become zero (kernel mode,
+interrupts off). RFE pops it by shifting bits 5:2 right by two and
+leaving KUo and IEo as they were (page C-2 gives
+``SR <- SR31..4 || SR5..2``, *established*). EPC holds the address of the
+faulting instruction, or of the branch when the instruction is in its
+delay slot, and then Cause BD is set (pages 3-7 and A-5, *established*).
+Exceptions are precise (page 4-1, *established*).
+
+The vectors, from BEV, are the following (page 4-3, *established*); the
+reset vector is ``0xbfc00000``:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Exception
+     - BEV clear
+     - BEV set
+   * - refill for a user-segment address (TLB miss, kuseg)
+     - ``0x80000000``
+     - ``0xbfc00100``
+   * - everything else
+     - ``0x80000080``
+     - ``0xbfc00180``
+
+Exception codes are 0 interrupt, 1 TLB modified, 2 TLB load or fetch, 3
+TLB store, 4 address error on load or fetch, 5 address error on store, 6
+and 7 bus errors, 8 syscall, 9 break, 10 reserved instruction, 11
+coprocessor unusable and 12 overflow (pages 3-7 and 3-8, *established*). A
+QEMU exception with no MIPS I equivalent is taken as a reserved
+instruction and logged with ``LOG_UNIMP`` (*approximation*).
+
+A word for coprocessor 2 or 3, whether an operation, a move, a branch or a
+load or store, takes coprocessor unusable with the number in Cause.CE
+while that coprocessor's CU bit is clear, and so does any FPU word while
+CU1 is clear (pages 3-5, 3-7 and A-22 to A-71, *established*). The model
+has no coprocessor 2 or 3 and no branch-condition pins to poll; with the
+CU bit set the word is a reserved instruction, logged with ``LOG_UNIMP``
+(*approximation*). The doubleword coprocessor loads and stores are MIPS II
+(page 1-4) and are reserved instructions (*inferred*).
+
+``-d int`` does not log R3000 exceptions, because the CPU takes them
+before the generic logging; the ``mips_exception`` trace event does.
+
+.. _sgi-r3000-tlb:
+
+TLB
+===
+
+The TLB has 64 fully associative entries of one 4 Kbyte page each, a 6-bit
+ASID, and N, D, V and G bits
+(:src:`idt-r30xx-software-reference-1.0 pages 6-1 and 6-2`,
+*established*). Entries 0 to 7 are not reached by Random, which runs 63
+down to 8, so TLBWR never writes them (page 6-6, *established*). TLBWI
+writes the entry in Index, TLBWR the one in Random, TLBR reads the entry
+in Index into EntryHi and EntryLo, overwriting the ASID, and TLBP sets
+Index to the matching entry or to bit 31 alone (pages 6-3, 6-5 and C-3 to
+C-6, *established*). A match needs the VPN and either G or the current
+ASID, whatever V says (page C-3, *established*).
+
+An invalid entry takes the general vector, a store to a clean one is a TLB
+modified exception, and a miss takes the refill vector for kuseg and the
+general one for kseg2 (pages 4-2, 4-3, 6-2 and 6-6, *established*).
+Software must not create duplicate matches; they set Status.TS (pages 3-5
+and 6-5, *established*), and what the chip then does is *unknown*, so the
+model takes the first matching entry and leaves TS clear
+(*approximation*). The TLB is in a random state after reset and must be
+initialised (page 7-1, *established*); the model's entries start empty and
+cannot match (*approximation*).
+
+The entries are kept in slot 0 of QEMU's shared TLB entry type, so QMP and
+migration see them unchanged. QEMU's TLB is not tagged with an ASID, so a
+write to EntryHi that changes the ASID flushes it.
+
+Addresses follow the manual (pages 2-8 and 2-9, *established*): kuseg
+(below ``0x80000000``) is mapped and is all that user mode may use; kseg0
+(``0x80000000``) is the low 512 Mbytes cached, kseg1 (``0xa0000000``) the
+same uncached, and kseg2 (``0xc0000000``) is mapped and kernel only.
+A user-mode access above ``0x7fffffff``, and a misaligned halfword, word or
+jump target, is an address error that sets BadVAddr (pages 3-7, 3-8 and
+A-5, *established*).
+
+.. _sgi-r3000-caches:
+
+Cache isolation and swapping
+============================
+
+Firmware and kernels size and flush a write-through cache by isolating it
+with Status.IsC and storing and loading words
+(:src:`idt-r30xx-software-reference-1.0 pages 5-3 to 5-8`,
+*established*). The manual's rules are these. With IsC set every data load
+and store goes to the data cache, loads hit whatever the tag says, a word
+store writes the line and a partial-word store invalidates it, and data
+references through kseg1 or an uncached TLB entry are captured too and
+never reach the bus (pages 3-6, 5-3 and 5-5, *established*). Instruction
+fetches still read memory (page 5-3, *established*). With SwC set as well
+the data side reaches the instruction cache instead (page 5-3,
+*established*). CM tells a miss after an isolated load (pages 5-5 and 5-8,
+*established*, the reading of CM described under Status).
+
+The model has no cache outside isolation, so it gives the CPU two private
+arrays of 32 Kbytes, one for each cache, and a valid flag per word
+(*approximation*). While IsC is set, every data reference goes to the data
+array, or to the instruction array when SwC is set too. It never reaches
+memory or a device. The array wraps at its size, so a software size probe
+finds the end. A word store sets the word's valid flag, a partial store
+clears it and CM follows each load, set when the word is not valid
+(*approximation*). What the real chip does with a partial store's data
+or a load from a word never stored is *unknown*.
+
+Debugger and monitor reads bypass the arrays, so they see memory while
+IsC is set. A TLB entry that an instruction fetch filled, kseg1 included,
+carries ordinary attributes for its whole page, so a data reference to
+that page while IsC is set goes to memory; the usual flush routine runs
+code from kseg1 and touches data in kseg0 and does not meet this
+(*approximation*). SwC without IsC should swap the caches for instruction
+fetches; the model logs it with ``LOG_UNIMP`` and does nothing else
+(*approximation*), and the manual says it is unlikely ever to be useful
+(page 5-3, *established*). Outside isolation a cached reference sees
+memory: a line that goes stale after a device writes memory, which the
+manual says software must invalidate (pages 5-1 and 5-6, *established*), is
+not modelled (*approximation*). The four-entry write buffer (page 5-9,
+*established*) is not modelled either.
+
+.. _sgi-r3000-fpu:
+
+R3010 floating point unit
+=========================
+
+The R3010 is the coprocessor 1 of the model. It has 16 double registers
+made of even and odd pairs, even registers only for double operands, with
+no FR bit (:src:`idt-r30xx-software-reference-1.0 pages 2-1 and 8-6`,
+*established*; what an odd double operand does is *unknown*). FCSR is laid
+out with the condition in bit 23, an unimplemented-operation bit in 17,
+the cause in 16:12, enables in 11:7, flags in 6:2 and the rounding mode in
+1:0, and every other bit reads zero (page 8-6, *established*). The FCSR
+write mask is ``0x0083ffff``, the same fields (*established*). CFC1 and
+CTC1 reach FCR0 and FCR31 (page 7-4, *established*); CTC1 of FCSR changes
+the condition bit that BC1T tests (page 13-2, *established*). The rounding
+modes are 0 nearest, 1 toward zero, 2 toward plus infinity and 3 toward
+minus infinity (page 8-7, *established*). The manual says a tie in round
+to nearest goes toward zero (pages 8-1 and 8-7), which is not IEEE 754
+round to nearest even and conflicts with its claim that results follow
+IEEE 754 (page 8-6). The model breaks ties to even, and CVT.W follows the
+rounding mode (*approximation*); the chip's tie rule is *unknown*.
+
+The instructions the manual lists are add, sub, mul, div, abs, mov, neg
+and the cvt forms between single, double and word, the sixteen compares
+(f, un, eq, ueq, olt, ult, ole, ule and their signalling twins sf, ngle,
+seq, ngl, lt, nge, le, ngt), BC1T, BC1F, LWC1, SWC1, MTC1, MFC1, CFC1 and
+CTC1 (pages 8-9 to 8-11 and B-27 to B-29, *established*). The model
+supports those and no others. sqrt, round, trunc, ceil and floor to word
+are assembler macros that expand into CFC1, CTC1 and CVT.W with another
+rounding mode (page 9-29, *established*). Their machine words are reserved
+instructions, as are BC1FL, BC1TL, LDC1, SDC1, the MIPS IV operations, a
+compare or branch with a nonzero condition code, odd double registers and
+the 64-bit operations (*inferred*: the manual lists none of them).
+
+The manual says an enabled floating point exception, and the
+unimplemented-operation case, reach the CPU as an interrupt and not as a
+trap (pages 4-1 and 8-6, *established*). On the R3000 the floating point
+unit is a separate chip and the input it drives is a matter of wiring
+(page 3-9, *established*), commonly interrupt 3, Cause bit 13 (page 4-13,
+*established*). The model asserts hardware interrupt 0 (Cause IP2) when an
+exception has its enable bit set and keeps it asserted while an enabled
+cause bit is set in FCSR; CTC1 of FCSR re-evaluates the line. The choice
+of hardware interrupt 0 comes from our reverse-engineering notes on the
+Indigo's interrupt dispatch, not from a held source, so it is an
+*approximation* (:doc:`int2` says the R3000 board's interrupt lines differ
+from the R4000's).
+
+For the floating point unit of the R3081, which the manual says is the same
+device, the exception is taken immediately: EPC addresses the instruction
+that caused it or the branch before it, nothing after it has had any
+effect, and with the interrupt disabled the destination is left unchanged
+(pages 8-6 and 8-7, *established* for that part). The model writes the
+operation's result, does not update the flags, and takes the interrupt at
+the next instruction boundary, so EPC addresses a later instruction
+(*approximation*); whether the R3010 behaves like the R3081's on-chip unit
+is *unknown*. The hardware also sends denormalised operands and results,
+NaNs, underflow and an out-of-range CVT.W to software through the
+unimplemented-operation bit (pages 8-4, 8-6 and 8-8, *established*); the
+model never sets that bit and computes the IEEE 754 result
+(*approximation*).
+
+.. _sgi-r3000-reserved:
+
+Reserved instructions
+=====================
+
+Every R30xx implements the MIPS I instruction set, and an instruction that
+does not exist is an exception
+(:src:`idt-r30xx-software-reference-1.0 pages 1-4 and 4-1`,
+*established*). The instructions the manual lists are in its appendices A
+to C. An opcode a MIPS I processor does not have takes the reserved
+instruction exception: the MIPS II branch-likely forms, ``LL`` and ``SC``,
+the trap and conditional-move instructions, ``SYNC``, ``CACHE``, ``PREF``,
+SPECIAL2 and SPECIAL3, the 64-bit loads, stores and arithmetic, ``ERET``,
+``WAIT`` and the TLB invalidate and debug instructions (*inferred*: the
+manual lists none of them). Coprocessor 0 accepts only MFC0, MTC0, TLBR,
+TLBWI, TLBWR, TLBP and RFE (pages A-6, A-22 and C-1, *established*). RFE
+and the TLB instructions are coprocessor unusable in user mode unless CU0
+is set (pages 3-5 and C-2 to C-6, *established*).
+
+.. _sgi-r3000-hazards:
+
+Pipeline hazards
+================
+
+The manual lists where software must keep instructions apart, and says that
+breaking the rule gives unpredictable results; the hardware does not
+detect a breach
+(:src:`idt-r30xx-software-reference-1.0 pages 1-7, 13-1 to 13-3 and A-4`,
+*established*). The model runs every instruction sequentially, so none of
+these has an effect, and software that relies on the old value of a
+register or an earlier mode would differ (*approximation*):
+
+- the instruction after a load may not use the loaded register, except that
+  ``LWL`` and ``LWR`` may follow a load or each other to the same register
+  (pages 1-7, 2-7 and A-4). The manual does not say what such an
+  instruction reads;
+- the result of MFC0, MTC0, MFC1, MTC1, CFC1 and CTC1 is not available to
+  the next instruction, BC1T and BC1F need one instruction between them
+  and the compare, and BC1T after CTC1 of FCSR needs two (pages 8-11 and
+  13-2);
+- after MTC0 the effects on the three following instructions are
+  unpredictable; a change to the interrupt enable takes effect between the
+  second and third following instructions, and a TLB write takes two
+  instructions to reach instruction translation (page 13-3);
+- the instruction after a branch or jump always executes, and a branch in
+  a delay slot is undefined (pages 1-7 and A-5).
+
+Whether the held R3000 Indigo boot code depends on any of them has not
+been scanned and is *unknown*.
+
+.. _sgi-r3000-migration:
+
+Migration
+=========
+
+The data and instruction arrays, their valid flags and the time of the last
+reset travel in a ``cpu/r3k`` subsection, sent only for the R3000A. Status,
+the TLB and the other registers travel in the main CPU state.
+
+.. _sgi-r3000-limits:
+
+Model limits
+============
+
+- Load delay slots and the other hazards above are not modelled.
+- TLB shutdown with Status.TS, Status.PE and the exactness of Status.CM
+  after a partial store are not modelled; duplicate matching entries take
+  the first match.
+- Status.RE, the reversal of user-mode byte order, has no effect.
+- Instruction fetch from the isolated or swapped cache is not modelled,
+  nor are cache lines outside isolation.
+- A floating point exception is an interrupt at the next instruction
+  boundary with the result written, not the immediate exception of the
+  manual, and the unimplemented-operation bit is never set.
+- An RFE in the delay slot of a direct jump is not safe with chained
+  translated blocks: the popped mode can differ between runs of the same
+  block while the jump stays linked to the first target. A jump through a
+  register, the form a handler return takes, is not affected.
+- The CPU has no board: the interrupt wiring beyond the R3010's, the memory
+  controller and the boot :term:`PROM` of the R3000 Indigo are not modelled.
+  Cause IP2 is claimed by the FPU, and a board must not drive it.
+- The cache sizes, PRId and FPIR revision values are not stated by the
+  manual and stay as rated above; no hardware manual for the part is held.
+
+.. _sgi-r3000-tests:
+
+Tests
+=====
+
+``tests/qtest/r3000-cpu-test.c`` boots the Malta board with ``-cpu
+R3000A`` and a stand-in ROM whose vectors log each exception. It covers:
+
+- reset state, the Random restart, the Status write mask and the CP0
+  register map (``reset``, ``random-reset``, ``status-mask``,
+  ``cp0-map``);
+- the Status stack pushed and popped over 32 values in kernel mode and in
+  user mode, and the vectors with BEV set and clear
+  (``exception-stack``, ``exception-stack-user``, ``bev-clear``);
+- the delay-slot BD bit, user mode, address errors, coprocessor unusable
+  for each coprocessor number and a software interrupt (``delay-slot``,
+  ``user-mode``, ``address-errors``, ``coprocessor-unusable``,
+  ``coprocessor-numbers``, ``software-interrupt``);
+- the TLB: round trips, refill and general vectors, mapped accesses, ASID
+  and global entries, invalid and clean pages and user code through the
+  TLB, including what user mode may not do (``tlb-entries``,
+  ``tlb-refill``, ``tlb-mapped``, ``tlb-user``);
+- cache isolation, the sizing idiom, uncached references taken by
+  isolation, SwC, monitor reads and migration (``cache-isolation``,
+  ``cache-sizing``, ``cache-isolates-uncached``, ``cache-debug-access``,
+  ``migration``);
+- the FPU, its sixteen compare conditions and its interrupt (``fpu``,
+  ``fpu-conditions``, ``fpu-interrupt``);
+- reserved instructions and MIPS I arithmetic (``reserved``,
+  ``mips1-arithmetic``).

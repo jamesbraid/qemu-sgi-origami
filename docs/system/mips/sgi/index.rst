@@ -105,6 +105,7 @@ Processors and system ASICs
    hardware/crime
    hardware/int2
    hardware/r10000
+   hardware/r3000
 
 I/O and system control
 ~~~~~~~~~~~~~~~~~~~~~~

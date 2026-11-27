@@ -195,6 +195,35 @@ void cpu_mips_reassert_interrupt(CPUMIPSState *env);
 
 extern const VMStateDescription vmstate_mips_cpu;
 
+/* r3k_cpu.c: R3000 state lifecycle. */
+void mips_r3k_cpu_init(MIPSCPU *cpu);
+void mips_r3k_cpu_reset(MIPSCPU *cpu);
+void mips_r3k_cpu_finalize(MIPSCPU *cpu);
+#ifndef CONFIG_USER_ONLY
+void mips_r3k_status_changed(CPUMIPSState *env, uint32_t old);
+/* With IsC set, every data reference goes to the cache arrays, not memory. */
+static inline void r3k_isolate_attrs(const CPUMIPSState *env,
+                                     MMUAccessType access_type,
+                                     MemTxAttrs *attrs)
+{
+    if ((env->CP0_Status & (1 << R3K_SR_ISC)) &&
+        access_type != MMU_INST_FETCH && !attrs->debug) {
+        /* Routed by mips_asidx_from_attrs(): uncached with a cached CCA. */
+        attrs->mips_uncached = 1;
+        attrs->mips_cca = 3;
+    }
+}
+#endif
+#if defined(CONFIG_TCG) && !defined(CONFIG_USER_ONLY)
+/* r3k_helper.c: the MIPS I exception model. */
+void r3k_cache_window_init(MIPSCPU *cpu);
+void r3k_fpint_update(CPUMIPSState *env);
+void r3k_do_interrupt(CPUState *cs);
+void r3k_mmu_init(CPUMIPSState *env);
+void r3k_mmu_exception_regs(CPUMIPSState *env, target_ulong address,
+                            int tlb_error);
+#endif
+
 /* r10k_cpu.c: family properties and lifecycle, also used in linux-user. */
 void mips_r10k_cpu_class_init(ObjectClass *oc, const void *data);
 void mips_r10k_cpu_init(MIPSCPU *cpu);
@@ -233,6 +262,10 @@ extern const VMStateDescription mips_vmstate_r10k_scache_16m;
 
 static inline bool cpu_mips_hw_interrupts_enabled(const CPUMIPSState *env)
 {
+    if (env->cfg.mips1_cp0) {
+        /* IEc is the only enable; bits 1 and 2 are KUc and IEp. */
+        return env->CP0_Status & (1 << R3K_SR_IEC);
+    }
     return (env->CP0_Status & (1 << CP0St_IE)) &&
         !(env->CP0_Status & (1 << CP0St_EXL)) &&
         !(env->CP0_Status & (1 << CP0St_ERL)) &&
@@ -400,8 +433,33 @@ static inline int mips_vp_active(const CPUMIPSState *env)
     return 1;
 }
 
+/* MIPS I: KUc alone selects user mode; CU1 enables the R3010. */
+static inline void compute_hflags_mips1(CPUMIPSState *env)
+{
+    env->hflags &= ~(MIPS_HFLAG_64 | MIPS_HFLAG_CP0 | MIPS_HFLAG_F64 |
+                     MIPS_HFLAG_FPU | MIPS_HFLAG_KSU | MIPS_HFLAG_AWRAP |
+                     MIPS_HFLAG_ERL);
+    if (env->CP0_Status & (1 << R3K_SR_KUC)) {
+        env->hflags |= MIPS_HFLAG_UM;
+    }
+#if defined(TARGET_MIPS64)
+    env->hflags |= MIPS_HFLAG_AWRAP;
+#endif
+    if ((env->CP0_Status & (1 << CP0St_CU0)) ||
+        !(env->hflags & MIPS_HFLAG_KSU)) {
+        env->hflags |= MIPS_HFLAG_CP0;
+    }
+    if (env->CP0_Status & (1 << CP0St_CU1)) {
+        env->hflags |= MIPS_HFLAG_FPU;
+    }
+}
+
 static inline void compute_hflags(CPUMIPSState *env)
 {
+    if (env->cfg.mips1_cp0) {
+        compute_hflags_mips1(env);
+        return;
+    }
     env->hflags &= ~(MIPS_HFLAG_COP1X | MIPS_HFLAG_64 | MIPS_HFLAG_CP0 |
                      MIPS_HFLAG_F64 | MIPS_HFLAG_FPU | MIPS_HFLAG_KSU |
                      MIPS_HFLAG_AWRAP | MIPS_HFLAG_DSP | MIPS_HFLAG_DSP_R2 |

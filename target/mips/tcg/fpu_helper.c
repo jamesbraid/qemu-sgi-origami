@@ -171,6 +171,12 @@ void HELPER(ctc1)(CPUMIPSState *env, target_ulong arg1, uint32_t fs,
     }
     restore_fp_status(env);
     set_float_exception_flags(0, &env->active_fpu.fp_status);
+#ifndef CONFIG_USER_ONLY
+    if (env->cfg.mips1_cp0) {
+        r3k_fpint_update(env);
+        return;
+    }
+#endif
     if ((GET_FP_ENABLE(env->active_fpu.fcr31) | 0x20) &
         GET_FP_CAUSE(env->active_fpu.fcr31)) {
         do_raise_exception(env, EXCP_FPE, GETPC());
@@ -211,6 +217,12 @@ void update_fcr31_slow(CPUMIPSState *env, int ieee_exception_flags,
         set_float_exception_flags(0, &env->active_fpu.fp_status);
 
         if (GET_FP_ENABLE(env->active_fpu.fcr31) & mips_exception_flags) {
+#ifndef CONFIG_USER_ONLY
+            if (env->cfg.mips1_cp0) {
+                r3k_fpint_update(env);
+                return;
+            }
+#endif
             do_raise_exception(env, EXCP_FPE, pc);
         } else {
             UPDATE_FP_FLAGS(env->active_fpu.fcr31, mips_exception_flags);

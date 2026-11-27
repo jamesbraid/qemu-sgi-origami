@@ -760,6 +760,15 @@ web:
     obtain:
       url: https://nekonomicon.irixnet.org/forum/14/16722294/1.html
       sha256: 4f30b7d973da1f50db18a1843a91e9737825e68a6e2f61b00ab753121c3f0060
+  idt-r30xx-software-reference-1.0:
+    title: "IDT R30xx Family Software Reference Manual, revision 1.0, 1994"
+    publisher: "Integrated Device Technology"
+    kind: manual
+    locator: page
+    rights: obtain-only
+    obtain:
+      url: https://erikarn.github.io/sgi/cpus/R3000.pdf
+      sha256: 921bbff6fec5c6fb953a0fefbc4c62e99cdd1d422ad8c6dd2d73892a23d8bcaa
   ds2505-datasheet:
     title: "DS2505 16Kbit Add-Only Memory"
     publisher: "Maxim Integrated"

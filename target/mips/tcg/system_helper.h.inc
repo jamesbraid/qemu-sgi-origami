@@ -165,6 +165,12 @@ DEF_HELPER_1(evpe, tl, env)
 DEF_HELPER_1(dvp, tl, env)
 DEF_HELPER_1(evp, tl, env)
 
+/* R3000 */
+DEF_HELPER_2(r3k_mfc0, tl, env, i32)
+DEF_HELPER_3(r3k_mtc0, void, env, tl, i32)
+DEF_HELPER_1(rfe, void, env)
+DEF_HELPER_2(r3k_cop23, void, env, i32)
+
 /* TLB */
 DEF_HELPER_1(tlbwi, void, env)
 DEF_HELPER_1(tlbwr, void, env)

@@ -546,6 +546,30 @@ const mips_def_t mips_defs[] =
                       ASE_DSP | ASE_DSP_R2 | ASE_DSP_R3,
         .mmu_type = MMU_TYPE_R4000,
     },
+    {
+        /* R3000A: layouts from the MIPS I architecture, unverified. */
+        .name = "R3000A",
+        .CP0_PRid = 0x00000230,
+        .CP0_Config1 = (1 << CP0C1_FP) | (63 << CP0C1_MMU),
+        /* R3010: implementation 3, revision 0x40; FCSR has C but no FS/FCC. */
+        .CP1_fcr0 = (0x03 << FCR0_PRID) | (0x40 << FCR0_REV),
+        .CP1_fcr31 = 0,
+        .CP1_fcr31_rw_bitmask = 0x0083FFFF,
+        .CCRes = 2,
+        /* CU3..0, RE, BEV, PZ, SwC, IsC, IM and the KU/IE stack. */
+        .CP0_Status_rw_bitmask = 0xF247FF3F,
+        .SEGBITS = 32,
+        .PABITS = 32,
+        .insn_flags = CPU_MIPS1,
+        .cfg = {
+            .mips1_cp0 = true,
+            .cause_rw_bitmask = 0x300,
+            .status_re_logs_unimp = true,
+            .no_special2_mul = true,
+            .drops_masked_interrupt_flag = true,
+        },
+        .mmu_type = MMU_TYPE_R3000,
+    },
 #if defined(TARGET_MIPS64)
     {
         .name = "R4000",
