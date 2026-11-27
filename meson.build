@@ -1347,12 +1347,16 @@ if get_option('chd').allowed() and have_block
   endif
 endif
 # The engine crates come from the iris fork (subprojects/sgi-engines.wrap).
-# Without a fetch of it, =auto marks the GPU back end unavailable and =enabled fails.
+# mips64-softmmu cannot configure without it, so a failed fetch is an error there.
 sgi_engines = not_found
 if have_sgi_gpu
-  sgi_engines_proj = subproject('sgi-engines', required: get_option('sgi_gpu'))
+  sgi_engines_proj = subproject('sgi-engines', required: false)
   if sgi_engines_proj.found()
     sgi_engines = sgi_engines_proj.get_variable('engines_inc')
+  elif get_option('sgi_gpu').enabled() or 'mips64-softmmu' in target_dirs
+    error('could not fetch the SGI engine crates (subprojects/sgi-engines.wrap): ' +
+          'check network access to github.com. If subprojects/sgi-engines is ' +
+          'empty or holds only a .git, remove it and configure again.')
   else
     have_sgi_gpu = false
   endif
