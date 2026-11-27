@@ -14,6 +14,11 @@
 #define SGI_HPC1_OUT_DSP_RESET     6   /* high while the DSP is held in reset */
 #define SGI_HPC1_OUT_DSP_IRQA      7   /* the DSP's IRQA, high while asserted */
 #define SGI_HPC1_OUT_DSP_WAKE      8   /* pulsed on host access to DSP state */
+/* Pulsed by a store to a register the part lacks. */
+#define SGI_HPC1_OUT_ABSENT        9
+
+/* Make @hpc1 a pre-1.5 part: no endian register, and +0x194 counts. */
+void sgi_hpc1_set_pre_1_5(DeviceState *hpc1);
 
 /*
  * The serial EEPROM's store. The machine loads the 256 bytes of the store

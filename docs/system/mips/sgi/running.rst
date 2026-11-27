@@ -173,6 +173,7 @@ checks that the summary is right; the test is the authority.
    :maxdepth: 1
 
    running-ip20
+   running-ip12
    running-ip30
    running-ip32
    running-ip27

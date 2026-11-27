@@ -109,6 +109,15 @@ documents:
     rights: published
     obtain:
       url: https://techpubs.jurassic.nl/library/manuals/9000/007-9065-050/pdf/007-9065-050.pdf
+  032-8044-003:
+    title: "HP-1 Schematic, the R3000 Indigo CPU board, 032-8044-003 revision C, 31 October 1991"
+    publisher: Silicon Graphics
+    kind: service-doc
+    locator: page
+    rights: obtain-only
+    obtain:
+      url: http://bitsavers.org/pdf/sgi/indigo/HP-1_Schematic.pdf
+      sha256: cc19bd3292171a7a6918def06174bfdaffdbbb75dea1d1c269b2652e7199703a
   007-3439-002:
     title: "Origin and Onyx2 Theory of Operations Manual"
     publisher: Silicon Graphics
@@ -3098,6 +3107,19 @@ firmware:
       distribution: "the Diagnostics 5.2 release, the board's ide image; addresses are virtual addresses in the linked image"
       image: payload
       sha256: 744fdebc31843998a3e7d1452873eb8eaf0560c17b8f051da79564ba28fedf14
+  ip12-prom-4.0.1c:
+    title: "IP12 PROM"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "Indigo R3000 (IP12) system board, PROM part 070-8088-xxx"
+    version: "4.0.1"
+    banner: "4.0.1 Rev C LG1/GR2, Jul 9 1992"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "a chip dump of the board's PROM, 262144 bytes, in the order the processor sees it"
+      image: container
+      sha256: 00b9565112db09e5d5d8a9592152bdf5bd9207dcc1986dc807e0d3b802754c01
   ip32-prom-4.18:
     title: "IP32 PROM"
     publisher: Silicon Graphics

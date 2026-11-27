@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "397fc8428571ac63d7329189dc68b18f07da9097725eaf75396db119b0c10a2f"
+    "f61699a32ea2a9fbcc259200ca2194a792f1b1d16e5a149803d8b58bd7b8307e"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -242,9 +242,9 @@ class GeneratorTests(unittest.TestCase):
 
     def test_every_authored_model_layer_has_supported_structure(self):
         layers = sorted((INPUTS / "layers").rglob("*.yaml"))
-        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 299)
-        self.assertEqual(len(discover_model_paths(INPUTS)), 88)
-        self.assertEqual(len(layers), 176)
+        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 304)
+        self.assertEqual(len(discover_model_paths(INPUTS)), 89)
+        self.assertEqual(len(layers), 180)
 
         for path in layers:
             with self.subTest(path=path.relative_to(INPUTS)):
@@ -675,13 +675,15 @@ class StorageTests(unittest.TestCase):
                     ",population=" + ":".join(
                         str(c) for c in offering["cpus-per-node"])
                     if len(same_total) > 1 else "")
-                if offering.get("launch-recipe") == "ip20":
-                    self.assertEqual(offering["machine-options"], "indigo-r4000")
+                if offering.get("launch-recipe") in ("ip20", "ip12"):
+                    self.assertEqual(offering["machine-options"],
+                                     offering["product"])
                     self.assertEqual(offering["storage"], [{
                         "name": "nvram0", "size": 256, "read-only": False,
                         "initial": "zero"}])
                     self.assertEqual(offering["init-inputs"], [])
-                    self.assertEqual(offering["firmware"]["kind"], "ip20-prom")
+                    self.assertEqual(offering["firmware"]["kind"],
+                                     offering["launch-recipe"] + "-prom")
                     continue
                 if offering.get("launch-recipe") == "ia64":
                     self.assertEqual(
@@ -789,7 +791,7 @@ class StorageTests(unittest.TestCase):
                 if offering["product"] in {"origin200", "origin2000", "onyx2"}
                 else {"zero"}
                 if offering["product"] in ds1744_products
-                or offering.get("launch-recipe") in ("ip32", "ip20")
+                or offering.get("launch-recipe") in ("ip32", "ip20", "ip12")
                 else set()
                 if offering.get("launch-recipe") in ("ip53-discovery", "ia64")
                 else {"zero"})
@@ -882,17 +884,18 @@ class StorageTests(unittest.TestCase):
 
     def test_only_the_indigo_holds_the_guest_to_real_time(self):
         """default-icount-sleep is optional and absent means false: only
-        the Indigo names it."""
+        the two Indigo boards name it."""
         catalogue = json.loads(_rendered()[
             "hw/mips/sgi/sgi-machines.json"])
         for row in catalogue["offerings"]:
             with self.subTest(offering=row["id"]):
                 self.assertEqual(
                     row["clock"].get("default-icount-sleep"),
-                    True if row["product"] == "indigo-r4000" else None)
+                    True if row["product"].startswith("indigo-") else None)
 
     def test_default_icount_sleep_needs_a_default_shift(self):
-        for machine in ("indigo-r4000", "o2", "octane", "altix350"):
+        for machine in ("indigo-r4000", "indigo-r3000", "o2", "octane",
+                        "altix350"):
             check_clock_record(machine, clock_record(machine))
         base = clock_record("octane")
         with self.assertRaisesRegex(ValueError, "default-icount-shift"):
@@ -1339,7 +1342,7 @@ class StorageTests(unittest.TestCase):
                   "bcm5701": ("bcm5701-ethernet", "bcm570x", "tg"),
                   "mace": ("mace-ethernet", "sgi-mace-eth", "ec")}
         for offering in self.catalogue["offerings"]:
-            if offering.get("launch-recipe") in ("ia64", "jazz", "ip20"):
+            if offering.get("launch-recipe") in ("ia64", "jazz", "ip20", "ip12"):
                 continue  # its record lists no I/O board
             listed = [function["kind"]
                       for board in topologies[offering["topology"]]
@@ -1936,6 +1939,7 @@ class FuelTests(unittest.TestCase):
             "altix3000": ["io9-ethernet-first"],
             "prism": ["l1-type-code"],
             "indigo-r4000": [],
+            "indigo-r3000": [],
         }
         expected["o2plus"] = expected["o2"]
         for row in catalogue["offerings"]:
@@ -1968,7 +1972,8 @@ class FuelTests(unittest.TestCase):
                 want += ["controller-brick-serial",
                          "controller-board-eeprom"]
             if row["product"] not in ("altix330", "altix350", "altix3000",
-                                      "magnum", "prism", "indigo-r4000"):
+                                      "magnum", "prism", "indigo-r4000",
+                                      "indigo-r3000"):
                 want.append("idle-detect")
             with self.subTest(offering=row["id"]):
                 self.assertEqual(names, want)

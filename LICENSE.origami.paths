@@ -85,6 +85,7 @@ docs/system/mips/sgi/hardware/dp8384x.rst
 docs/system/mips/sgi/hardware/bricks.rst
 docs/system/mips/sgi/hardware/bic.rst
 docs/system/mips/sgi/hardware/mc.rst
+docs/system/mips/sgi/hardware/pic1.rst
 docs/system/mips/sgi/hardware/bcm570x.rst
 docs/system/mips/sgi/hardware/crime.rst
 docs/system/mips/sgi/hardware/hpc1.rst
@@ -114,6 +115,7 @@ docs/system/mips/sgi/hardware/ics1890.rst
 docs/system/mips/sgi/hardware/ioc3-boards.rst
 docs/system/mips/sgi/hardware/ioc3.rst
 docs/system/mips/sgi/ip20.rst
+docs/system/mips/sgi/ip12.rst
 docs/system/mips/sgi/ip30.rst
 docs/system/mips/sgi/ip32.rst
 docs/system/mips/sgi/ip32-cpu-modules.rst
@@ -136,6 +138,7 @@ docs/system/mips/sgi/prom-image.rst
 docs/system/mips/sgi/running.rst
 docs/system/mips/sgi/running-ip30.rst
 docs/system/mips/sgi/running-ip20.rst
+docs/system/mips/sgi/running-ip12.rst
 docs/system/mips/sgi/running-ip32.rst
 docs/system/mips/sgi/running-ip27.rst
 docs/system/mips/sgi/running-ip35.rst
@@ -1478,10 +1481,14 @@ hw/mips/sgi/models/layers/products/magnum.yaml
 scripts/sgi_model/model_jazz.py
 scripts/tests/test_sgi_model_jazz.py
 hw/mips/sgi/indigo.c
+hw/mips/sgi/indigo.h
+hw/mips/sgi/indigo-r3000.c
 tests/qtest/sgi-hal1-test.c
 tests/qtest/sgi-indigo-r4000-scc-test.c
 tests/qtest/z85c30-test.c
 tests/qtest/sgi-indigo-r4000-test.c
+tests/qtest/sgi-indigo-r3000-test.c
+tests/qtest/sgi-pic1-test.c
 tests/qtest/sgi-kbd-mouse-test.c
 tests/qtest/sgi-lg1-test.c
 tests/qtest/sgi-gr2-test.c
@@ -1494,6 +1501,7 @@ include/hw/misc/sgi-hpc1.h
 rust/hw/misc/sgi-hpc1/src/scsi_dma.rs
 tests/qtest/sgi-mc-regs.h
 include/hw/misc/sgi-mc.h
+include/hw/misc/sgi-pic1.h
 tests/qtest/sgi-hpc1-regs.h
 tests/qtest/sgi-hpc1-test.c
 tests/qtest/sgi-hpc1-dsp-test.c
@@ -1506,7 +1514,14 @@ hw/mips/sgi/models/layers/architectures/ip20.yaml
 hw/mips/sgi/models/layers/assemblies/ip20.yaml
 hw/mips/sgi/models/layers/modules/indigo-r4000.yaml
 hw/mips/sgi/models/layers/products/indigo-r4000.yaml
+hw/mips/sgi/models/indigo-r3000.yaml
+hw/mips/sgi/models/layers/architectures/ip12.yaml
+hw/mips/sgi/models/layers/assemblies/ip12.yaml
+hw/mips/sgi/models/layers/modules/indigo-r3000.yaml
+hw/mips/sgi/models/layers/products/indigo-r3000.yaml
 scripts/sgi_model/model_ip20.py
+scripts/sgi_model/model_ip12.py
+scripts/tests/test_sgi_model_ip12.py
 scripts/tests/test_sgi_model_ip20.py
 hw/mips/sgi/crime-test.c
 hw/mips/sgi/crime-engine-rust.h
@@ -1920,6 +1935,13 @@ rust/hw/misc/sgi-int2/src/lib.rs
 rust/hw/misc/sgi-int2/src/regs.rs
 rust/hw/misc/sgi-int2/src/state.rs
 rust/hw/misc/sgi-int2/src/timer.rs
+rust/hw/misc/sgi-pic1/Cargo.toml
+rust/hw/misc/sgi-pic1/meson.build
+rust/hw/misc/sgi-pic1/src/banks.rs
+rust/hw/misc/sgi-pic1/src/device.rs
+rust/hw/misc/sgi-pic1/src/lib.rs
+rust/hw/misc/sgi-pic1/src/regs.rs
+rust/hw/misc/sgi-pic1/src/state.rs
 rust/hw/misc/dp8573a/Cargo.toml
 rust/hw/misc/dp8573a/meson.build
 rust/hw/misc/dp8573a/src/device.rs

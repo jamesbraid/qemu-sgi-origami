@@ -6,11 +6,12 @@
 HPC1: peripheral controller
 ===============================
 
-Used in :ref:`sgi-ip20`, on the R4000 Indigo system board.
+Used in :ref:`sgi-ip20`, on the R4000 Indigo system board, and in
+:ref:`sgi-ip12`, on the R3000 Indigo system board.
 
 .. seealso::
 
-   Platform pages: :ref:`sgi-ip20`.
+   Platform pages: :ref:`sgi-ip20`, :ref:`sgi-ip12`.
 
 The HPC1 is the Indigo's first-generation peripheral controller, and its
 HPC1.5 revision. It moves data between memory and the Ethernet, SCSI and
@@ -32,8 +33,10 @@ The R3000 Indigo board (IP12) carries an HPC1 at the same address
 prints "SGI HPC1", without the ".5" (*observed*). Its 4.0.1 Rev C PROM
 stores zero to the endian byte once at start-up and its other PROM image
 never touches it (*software expectation*); reading that as a difference
-between the parts is *inferred*. The model builds no R3000 board, and the
-R3000 board's other differences are outside this page.
+between the parts is *inferred*. The ``indigo-r3000`` machine uses the model
+as a pre-1.5 part (:ref:`sgi-hpc1-endian`), and overlays the board id word
+(:ref:`sgi-ip12-address-map`); the R3000 board's other differences are
+*unknown* and not modelled.
 
 .. _sgi-hpc1-sources:
 
@@ -226,6 +229,18 @@ bits 7 and 6 as zero and accepts and drops a write to them
 not take the write). A write that sets any other bit is logged as a guest
 error and the bit is dropped.
 
+The kernel's byte-order setup stores zero to ``+0xc3`` and polls Cause bit
+15 up to 100 times. If the bit rises the register is absent, which marks a
+HPC1 older than 1.5 (*software expectation*); a little-endian kernel then
+swaps its DMA data itself. Otherwise it sets bits 4 to 1 or clears them and
+never touches bit 0 or bits 7 and 6. A pre-1.5 HPC1 has no register, so the
+model's pre-1.5 variant, which only a machine can select, treats any store
+to the word at ``+0xc0`` as an unanswered access: the store is dropped and
+sysbus interrupt 9 is pulsed, which the ``indigo-r3000`` machine connects to
+PIC1's GIO timeout input, as for an empty slot (:ref:`sgi-ip12-gio`). That
+this is how the part answers is *inferred*; a read gives zero and raises
+nothing (*approximation*). The R4000 board's part is unchanged.
+
 The header says a revision of 1 is the HPC1.5. A published OpenBSD boot log
 of an R4000 Indigo prints "SGI HPC1" from a driver that prints ".5" only
 when it reads 1 in these bits (*observed*), so the model reads zero and
@@ -233,6 +248,24 @@ identifies as an HPC1 (*approximation*: the value a real HPC1 reads, and
 whether it has the register at all, are *unknown*). The register's reset
 value is *unknown*; the model resets it to zero, every channel big-endian
 (*approximation*).
+
+.. _sgi-hpc1-counter:
+
+Counter
+=======
+
+The kernel reads a 24-bit up-counter at ``+0x194`` as a cycle counter and
+masks differences of it with ``0xffffff`` (*software expectation*). It follows
+the GIO clock (*inferred*), whose period depends on the graphics board: 30030
+ps (33.3 MHz) with none or one LG1, 40000 ps (25 MHz) with a GR2 or two or more
+LG1, and 33333 ps (30.0 MHz) with a GR1 (*inferred*). Its reset value is
+*unknown*.
+
+The pre-1.5 variant counts virtual time at 30030 ps, as no graphics board is
+wired yet, and does not restart on reset, so it reads zero until the machine
+has run (*approximation*). It is read-only, and a store is logged and dropped.
+The other clocks are not modelled. The R4000 board's part keeps the
+placeholder, since nothing shows that its kernel reads the counter.
 
 .. _sgi-hpc1-parallel:
 
@@ -544,7 +577,8 @@ channel runs, 2 holds the Ethernet chip in reset, 3 is high while the Ethernet
 transmit channel runs, 4 is the Ethernet channel's interrupt, which the
 machine connects to INT2 local 0 bit 3 (*software expectation*), and 5 is the
 DSP interrupt, connected to INT2 local 1 bit 4 (*software expectation*). The SCSI
-chip's interrupt does not pass through the HPC1.
+chip's interrupt does not pass through the HPC1. Lines 6 to 8 serve the DSP
+core, and 9 is pulsed by a store to a register the pre-1.5 variant lacks.
 
 .. _sgi-hpc1-migration:
 
@@ -693,9 +727,10 @@ The registers are 32-bit slots, listed with what the model keeps:
        reads zero
      - *inferred*
    * - ``0x194``
-     - a free-running counter
-     - placeholder, reads zero
-     - *unknown*
+     - a free-running 24-bit counter
+     - placeholder, reads zero; counts on the pre-1.5 variant
+       (:ref:`sgi-hpc1-counter`)
+     - *inferred*
    * - ``0x198``
      - handshake word the DSP writes for the host
      - reads zero until an IRIX release sets it to ``0xffff``; a store is
@@ -896,9 +931,10 @@ Model limits
 - Everything the notes grade *unknown* stays a placeholder or a refusal: the
   reset values, the Ethernet registers nothing writes, the SCSI and parallel
   registers no code touches, the DSP interface's reset values and the
-  counter at ``+0x194``, the width of the parallel pointer above bit 27, the protect register and the descriptor
+  counter's reset value, the width of the parallel pointer above bit 27, the protect register and the descriptor
   completion flags.
-- Neither the R3000 board's controller nor an HPC1.5 is modelled.
+- The R3000 board's controller is modelled only as far as its absent endian
+  register and its counter; an HPC1.5 is not modelled.
 
 Tests
 =====
@@ -927,7 +963,10 @@ reply with its status bit, handshake word and interrupt line, their
 clearing, the stored registers and their widths, the logged refusals, reset
 and a migration.
 ``tests/qtest/sgi-indigo-r4000-test.c`` checks the machine's other
-placeholders. ``tests/qtest/sgi-hal1-test.c`` runs hand-written DSP programs
+placeholders. ``tests/qtest/sgi-indigo-r3000-test.c`` checks that a byte store
+to ``+0xc3`` of the R3000 board's part raises INT5 and keeps nothing, and that
+its counter follows stepped virtual time and wraps at 24 bits.
+``tests/qtest/sgi-hal1-test.c`` runs hand-written DSP programs
 against the DSP's own view of the interface (:ref:`sgi-hpc1-dsp-side`): a DMA in
 and out in both byte orders with the ignored address bits and the sign
 extension, and the handshake words, the status bits each side sets and

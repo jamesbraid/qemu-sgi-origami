@@ -90,9 +90,8 @@ two machines, "IRIS Indigo R3000" and "IRIS Indigo R4000 family", whose SIMMs
 differ and cannot be exchanged (:src:`007-9065-050`
 printed pages 41 and 45, *established*), and the machine name carries the
 processor for that reason. The R3000 Indigo is a different board, IP12, with
-a different memory controller (:ref:`sgi-mc-ip12`). It is outside this page,
-not implemented, and its name ``indigo-r3000`` is reserved: the catalogue lists
-no such product, and a launch naming it is refused as an unknown machine.
+a different memory controller (:ref:`sgi-mc-ip12`). It is the ``indigo-r3000``
+machine, described on :doc:`ip12`.
 
 .. _sgi-ip20-processors:
 
@@ -276,8 +275,9 @@ from the board. The PROM then prints 30 MHz where the board prints 50
 (*approximation*), and the guest's time passes at 32 ns an instruction, which
 no source relates to the board's speed. A launch may run without counting,
 but the stock PROM then stops with "PANIC: Unexpected exception", a break
-exception at ``0xbfc0aaac``, and why it breaks is *unknown*. Nothing hides the
-failure on the console.
+exception at ``0xbfc0aaac``, and why it breaks is *unknown*. The R3000
+board's PROM stops at its own break the same way (:ref:`sgi-ip12`). Nothing
+hides the failure on the console.
 
 The catalogue's default also holds the guest's time to the wall clock: a
 launch that names no counting options passes

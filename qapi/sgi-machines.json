@@ -47,10 +47,12 @@
 #
 # @mc: the IP20 memory controller
 #
+# @pic1: the IP12 processor interface controller
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelAsicKind',
-  'data': ['hub', 'bedrock', 'heart', 'crime', 'shub', 'shub2', 'rc4030', 'mc'] }
+  'data': ['hub', 'bedrock', 'heart', 'crime', 'shub', 'shub2', 'rc4030', 'mc', 'pic1'] }
 
 ##
 # @SGIModelProcessor:
@@ -1657,10 +1659,12 @@
 #
 # @ip20: the Indigo R4000 board
 #
+# @ip12: the Indigo R3000 board
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelGeneration',
-  'data': ['sn0', 'sn1', 'ip30', 'ip32', 'ia64', 'jazz', 'ip20'] }
+  'data': ['sn0', 'sn1', 'ip30', 'ip32', 'ia64', 'jazz', 'ip20', 'ip12'] }
 
 ##
 # @SGIModelIp27FirmwareConfig:
@@ -2296,10 +2300,12 @@
 #
 # @ip20: explicit Indigo R4000 firmware, taken as ``-bios``
 #
+# @ip12: explicit Indigo R3000 firmware, taken as ``-bios``
+#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelLaunchRecipe',
-  'data': [ 'ip53-discovery', 'ip32', 'ia64', 'jazz', 'ip20' ] }
+  'data': [ 'ip53-discovery', 'ip32', 'ia64', 'jazz', 'ip20', 'ip12' ] }
 
 ##
 # @SGIModelFirmware:

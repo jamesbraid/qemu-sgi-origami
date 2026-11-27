@@ -1,0 +1,62 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _sgi-running-ip12:
+
+Running the R3000 Indigo
+========================
+
+The ``indigo-r3000`` machine builds one IP12 board with one R3000A processor,
+main memory and the :term:`PROM` image the user supplies, taken as ``-bios``
+(:doc:`ip12`). It models the PIC1, INT2 and its timer, the first HPC1 with its
+serial controllers, real-time clock, SCSI controller and Ethernet controller;
+the rest of the board is logging placeholders, and no graphics board can be
+fitted. The stock PROM reaches its menu and :term:`Command Monitor` on the first
+serial line (:ref:`sgi-ip12-firmware`). Qtests start the machine on stand-in images
+(:ref:`sgi-running`).
+
+Selections
+----------
+
+.. sgi-run:: machines indigo-r3000
+
+.. sgi-run:: facts indigo-r3000
+
+Inputs and devices
+------------------
+
+.. sgi-run:: inputs indigo-r3000
+
+The machine refuses to start without ``-bios``, and refuses an image that
+is not 262144 bytes.
+
+``emu-id``, ``serial`` and ``hostid`` are accepted as on the other machines
+and kept without effect. ``mac`` is the Ethernet controller's station
+address: it is written to the serial EEPROM, where the PROM reads it, and the
+host id derives from it.
+
+Start the PROM
+--------------
+
+There is no ready-made launch recipe for this machine yet, so start it
+directly. With the PROM image ``ip12prom.bin``, the console on the terminal::
+
+    qemu-system-mips64 -M indigo-r3000 -bios ip12prom.bin \
+        -icount shift=5,align=on,sleep=on -rtc clock=vm \
+        -display none -serial stdio -monitor none
+
+The PROM times its speed loop against instruction counting, so the launch
+passes ``-icount shift=5,align=on,sleep=on``, the catalogue's default, which
+holds the guest's time to the wall clock; without counting it stops at a
+division by zero (:ref:`sgi-ip12-clock`). The catalogue lists the board's two
+serial connectors as lines: ``serial-1``, the console, and ``serial-2``, a
+second port. The first ``-serial`` backs the console, and with ``-serial none``
+the PROM prints nowhere.
+
+With no graphics board the PROM prints on the first serial line, and a blank
+EEPROM makes it report that it cannot open its graphics console; ``setenv
+console d`` at the ``>>`` prompt, stored in the ``nvram0`` file, stops that
+(:ref:`sgi-ip12-firmware`). With no disk it reports a failed SCSI test and
+waits for a key before its menu.
+
+Disks go on the SCSI controller's bus, ``scsi.0``, and
+``-nic user,model=seeq8003`` gives the Ethernet controller a network.

@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: architecture
+  id: ip12
+  contract: {generation: IP12, architecture_ip: IP12, kernel_ip: IP12}
+  data:
+    model_version: 1
+    evidence_policy: strict
+    space_selection:
+      mechanism: not-traced
+      notes: The machine builds a processor address space with memory, a PROM and logging placeholders.
+    processors:
+    - part: r3000a
+      variants: [{clock_mhz: 33, cache_mib: 0}]
+      provenance: observed-hardware
+      sources:
+      - "web:usenet-376577a2 hinv of an R3000 Indigo: 33 MHz IP12, R3000 revision 3.0 with an R3010 revision 4.0, 32 KB instruction and data caches, no secondary cache"
+      - "qemu:docs/system/mips/sgi/ip12.rst#sgi-ip12-processors"
+    address_spaces:
+    - id: physical
+      name: IP12 physical address space
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip12.rst#sgi-ip12-address-map"]

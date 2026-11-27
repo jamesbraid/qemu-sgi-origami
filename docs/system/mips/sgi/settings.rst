@@ -111,6 +111,11 @@ offering's.
 
 Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``.
 
+``indigo-r3000``
+----------------
+
+``indigo-r3000`` takes no settings.
+
 ``indigo-r4000``
 ----------------
 

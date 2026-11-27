@@ -6,15 +6,16 @@
 R3000A: MIPS I CPU and R3010 FPU
 ================================
 
-Used in no machine. The ``R3000A`` CPU type is the processor and floating
-point unit of the R3000 Indigo board (IP12), which the model does not
-build (:ref:`sgi-ip20` says where that board stands). The type runs under any board that accepts a 32-bit MIPS CPU,
-and the tests start it on the Malta board.
+Used in :ref:`sgi-ip12`: the R3000 Indigo (``indigo-r3000``). The ``R3000A``
+CPU type is the processor and floating point unit of that board (IP12). The
+type runs under any board that accepts a 32-bit MIPS CPU, and the tests start
+it on the Malta board.
 
 .. seealso::
 
-   :ref:`sgi-ip20` for the R4000 Indigo and the reserved R3000 name, and
-   :doc:`r10000` for the other CPU family the model carries.
+   Platform pages: :ref:`sgi-ip12`. Related parts: :doc:`pic1`, the memory
+   controller of the board, and :doc:`r10000` for the other CPU family the
+   model carries.
 
 The one manual held for the part is a software reference. It describes
 the R3000A architecture that the R3051, R3052, R3071 and R3081 share and
@@ -398,7 +399,8 @@ code from kseg1 and touches data in kseg0 and does not meet this
 (*approximation*). SwC without IsC should swap the caches for instruction
 fetches; the model logs it with ``LOG_UNIMP`` and does nothing else
 (*approximation*), and the manual says it is unlikely ever to be useful
-(page 5-3, *established*). Outside isolation a cached reference sees
+(page 5-3, *established*). The stock :term:`PROM` sets it alone for a few uncached
+instructions only (:ref:`sgi-ip12-firmware`). Outside isolation a cached reference sees
 memory: a line that goes stale after a device writes memory, which the
 manual says software must invalidate (pages 5-1 and 5-6, *established*), is
 not modelled (*approximation*). The four-entry write buffer (page 5-9,
@@ -543,9 +545,10 @@ Model limits
   translated blocks: the popped mode can differ between runs of the same
   block while the jump stays linked to the first target. A jump through a
   register, the form a handler return takes, is not affected.
-- The CPU has no board: the interrupt wiring beyond the R3010's, the memory
-  controller and the boot :term:`PROM` of the R3000 Indigo are not modelled.
-  Cause IP2 is claimed by the FPU, and a board must not drive it.
+- The CPU's own board, ``indigo-r3000`` (:ref:`sgi-ip12`), wires INT1 to INT5
+  and leaves the R3010's INT0 (Cause IP2) unconnected, which the FPU claims
+  and a board must not drive. The stock :term:`PROM` of that board reaches its
+  menu with the line unwired (:ref:`sgi-ip12-firmware`).
 - The cache sizes, PRId and FPIR revision values are not stated by the
   manual and stay as rated above; no hardware manual for the part is held.
 

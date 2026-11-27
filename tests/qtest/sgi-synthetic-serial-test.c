@@ -980,7 +980,9 @@ static GPtrArray *catalogue_cases(void)
         }
         /* The Indigo has no serial part; its tests cover its inputs. */
         if (g_strcmp0(qdict_get_try_str(offering, "launch-recipe"),
-                      "ip20") == 0) {
+                      "ip20") == 0 ||
+            g_strcmp0(qdict_get_try_str(offering, "launch-recipe"),
+                      "ip12") == 0) {
             continue;
         }
         name = g_strdup(qdict_get_str(offering, "topology"));

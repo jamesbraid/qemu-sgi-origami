@@ -49,6 +49,7 @@ each platform page covers its own products.
 
    sn
    ip20
+   ip12
    ip27
    ip30
    ip32
@@ -94,6 +95,7 @@ Processors and system ASICs
 
    hardware/heart
    hardware/mc
+   hardware/pic1
    hardware/hub
    hardware/bedrock
    hardware/xbow

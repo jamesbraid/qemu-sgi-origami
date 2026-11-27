@@ -90,6 +90,7 @@ config SGI_INDIGO
     select SGI_HPC1
     select SGI_HAL1
     select SGI_INT2
+    select SGI_PIC1
     select DP8573A
     select Z85C30
     select SGI_KBD_MOUSE
