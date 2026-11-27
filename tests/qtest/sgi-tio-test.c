@@ -32,6 +32,8 @@
 
 #define IDENTITY        0x100000000ULL
 #define NODE_ID         0x90060e80ULL
+#define LOCK_RELEASE    0x901d0180ULL
+#define LOCK_STATUS     0x901d0188ULL
 #define LINK            0xd0000000ULL
 #define PORT_STATUS     0xd0000048ULL
 #define SLOT_TARGET     0x90001080ULL
@@ -313,7 +315,7 @@ static const struct Group {
 static const uint32_t words[] = {
     0x90060700, 0x90060f00, 0x901c0000, 0x901d0080, 0x901d0100, 0x90038180,
     0x90071a00, 0xb0006100, 0xb0008100, 0x90000300, 0x90000480, 0x90000500,
-    0x90000980, 0x90000a00,
+    0x90000980, 0x90000a00, 0x901d0000,
     /* The early set-up tables; 0xd0000048 and 0xd0002048 are port status. */
     0x90010008, 0x90010088, 0x90050280, 0x90050300, 0x90050380, 0x90050400,
     0x90050480, 0x90050508, 0x90050588, 0x90050600, 0x90071000, 0x90071100,
@@ -361,7 +363,7 @@ static void test_storage(void)
     gpointer key;
 
     set_nasid(qts, 1);
-    g_assert_cmpuint(g_hash_table_size(set), ==, 1703);
+    g_assert_cmpuint(g_hash_table_size(set), ==, 1704);
     g_hash_table_iter_init(&it, set);
     while (g_hash_table_iter_next(&it, &key, NULL)) {
         uint64_t off = GPOINTER_TO_UINT(key);
@@ -419,6 +421,13 @@ static void test_refusals(void)
     /* Widget space holds no register: big window 4 has no valid entry. */
     REFUSED(read_at(qts, (1ULL << NASID_SHIFT) + IDENTITY, 8, NULL),
             MEMTX_DECODE_ERROR);
+    /* The second lock pair: a read takes the lock, a write of 0 frees it. */
+    g_assert_cmphex(qtest_readq(qts, global(1, LOCK_STATUS)), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, global(1, LOCK_STATUS)), ==, 1);
+    REFUSED(probe(qts, true, global(1, LOCK_STATUS), 8, 1, NULL), MEMTX_ERROR);
+    REFUSED(probe(qts, true, global(1, LOCK_RELEASE), 8, 1, NULL), MEMTX_ERROR);
+    qtest_writeq(qts, global(1, LOCK_RELEASE), 0);
+    g_assert_cmphex(qtest_readq(qts, global(1, LOCK_STATUS)), ==, 0);
     /* These read 0 without a refusal, and the absent port says so once. */
     for (uint64_t off = STATUS_WORD; off <= STATUS_WORD + 0x80; off += 0x80) {
         g_assert_cmpuint(read_at(qts, global(1, off), 8, &v), ==, MEMTX_OK);
@@ -619,6 +628,7 @@ static void test_reset(void)
     qtest_writeq(qts, global(1, ITTE + 16), 0x10200);
     qtest_writeq(qts, global(1, PORT_STATUS), BIT35);
     qtest_writeq(qts, global(1, SLOT_TARGET), 0x77);
+    qtest_readq(qts, global(1, LOCK_STATUS));
     g_assert_cmpuint(read_at(qts, global(1, IDENTITY), 8, &v), ==, MEMTX_OK);
     before = qom_get_u64(qts, "nasid-generation");
     qtest_system_reset(qts);
@@ -631,6 +641,7 @@ static void test_reset(void)
     g_assert_cmphex(vec_rd(qts, ITTE + 16), ==, 0);
     g_assert_cmphex(vec_rd(qts, PORT_STATUS), ==, 0);
     g_assert_cmphex(vec_rd(qts, SLOT_TARGET), ==, 0);
+    g_assert_cmphex(vec_rd(qts, LOCK_STATUS), ==, 0);
     qtest_quit(qts);
 }
 
@@ -647,6 +658,7 @@ static void test_migration(void)
     qtest_writeq(from, global(1, 0x90060700), 0x1234);
     qtest_writeq(from, global(1, ITTE + 16), 0x10200);
     qtest_writeq(from, global(1, SLOT_TARGET + 0x200), 0x77);
+    qtest_readq(from, global(1, LOCK_STATUS));
 
     to = start(NULL, "-S -incoming defer");
     before = qom_get_u64(to, "nasid-generation");
@@ -662,6 +674,7 @@ static void test_migration(void)
     g_assert_cmphex(qtest_readq(to, global(1, 0x90060700)), ==, 0x1234);
     g_assert_cmphex(qtest_readq(to, global(1, ITTE + 16)), ==, 0x10200);
     g_assert_cmphex(qtest_readq(to, global(1, SLOT_TARGET + 0x200)), ==, 0x77);
+    g_assert_cmphex(qtest_readq(to, global(1, LOCK_STATUS)), ==, 1);
 
     qtest_quit(to);
     qtest_quit(from);
