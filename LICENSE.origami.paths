@@ -1016,6 +1016,7 @@ tests/qtest/sgi-o2-test.c
 tests/qtest/sgi-pbay-test.c
 tests/qtest/sgi-pci-expansion-ni-fixture.c
 tests/qtest/sgi-pci-expansion-ni-test.c
+tests/qtest/sgi-pic-little-endian-test.c
 tests/qtest/sgi-pic-test.c
 tests/qtest/sgi-prom-container.h
 tests/qtest/sgi-rad1-pci-test.c

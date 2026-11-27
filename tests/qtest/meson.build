@@ -757,7 +757,7 @@ sgi_qtests = \
   (config_all_devices.has_key('CONFIG_SGI_PIC') and
    config_all_devices.has_key('CONFIG_SGI_TEST_FIXTURES') and
    config_all_devices.has_key('CONFIG_PCI_BRIDGE') ?
-    ['sgi-pic-test'] : []) + \
+    ['sgi-pic-test', 'sgi-pic-little-endian-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_PIC') and
    config_all_devices.has_key('CONFIG_SGI_TEST_FIXTURES') and
    config_all_devices.has_key('CONFIG_MEMORY_TRANSACTION_TEST') and

@@ -122,7 +122,8 @@ Both views hold the same per-head state. In the two runtime profiles the
 processor view adds three behaviours the packet view lacks: the 32-bit
 word view (:ref:`sgi-pic-word-view`), the processor byte-lane rule for
 PCI programmed I/O (:ref:`sgi-pic-pio-lanes`) and the link-error write
-(:ref:`sgi-pic-error-interrupt`). These are each an *approximation*: whether the
+(:ref:`sgi-pic-error-interrupt`). It alone also follows the system's byte
+order (:ref:`sgi-pic-little-endian`). These are each an *approximation*: whether the
 Bedrock or PIC performs any of them, and how, is *unknown*.
 
 .. list-table::
@@ -412,7 +413,8 @@ widget on every DMA and interrupt packet the head sends. The runtime reset
 value ``0x0f00320f`` makes that widget 15 on every PIC, including the
 Tezro two/four-processor board's PIC attached at widget 11, until
 software rewrites
-the field. Other stored bits, in the
+the field. Bit 9 is the system's byte order
+(:ref:`sgi-pic-little-endian`). Other stored bits, in the
 credit and endianness fields Linux ``xwidget.h`` names for the common
 widget, have no modelled effect. Bits outside the mask are logged
 (``LOG_UNIMP``) and dropped. The reset value and mask are chosen from the
@@ -468,6 +470,8 @@ hardware bugs, and the Linux IA64 PIC header calls a 32-bit access at
 32-bit words at slot plus 4: the timeout at ``+0x2c``, the destinations at
 ``+0x34`` and ``+0x3c``, and the host-error field at ``+0x12c``, a
 *software expectation* observed on the model.
+With control bit 9 clear the low word is at ``+0``, not ``+4``
+(:ref:`sgi-pic-little-endian`).
 
 The runtime profiles answer a 32-bit access at slot plus 4 on the
 processor view, an *approximation*. A read returns bits 31:0 of the
@@ -515,7 +519,9 @@ and device taken from the selector at ``0xc8``. Both layouts follow
 OpenBSD ``xbridge.c``, a *software expectation*. Accesses of 8, 16 and 32
 bits are accepted. The model forms the PCI register address by XORing the
 low two bits of the offset with ``4 - width``, so a big-endian processor
-sees each 32-bit configuration register in its natural numeric order.
+sees each 32-bit configuration register in its natural numeric order. With
+control bit 9 clear the model applies no correction
+(:ref:`sgi-pic-little-endian`).
 
 A cycle that finds no device logs ``LOG_GUEST_ERROR``. A read then
 returns all ones, as OpenBSD's guarded probe expects; a write is dropped.
@@ -579,7 +585,8 @@ writes to the IO9 SCSI controller arrive two bytes off their registers
 unless the same correction applies, a *software expectation* observed on
 the model.
 
-In the runtime profiles the model applies this rule to aligned 1-, 2- and
+In the runtime profiles, with control bit 9 set as at reset, the model
+applies this rule to aligned 1-, 2- and
 4-byte processor accesses through the short windows and the large PCI
 memory windows, an *inferred* placement at the processor interface:
 
@@ -617,6 +624,95 @@ the lower address instead. The model gives a PCI function no 64-bit data
 phase. Unaligned eight-byte accesses, the packet view and the fixture
 profile use plain little-endian transfers with no address change. Which
 chip performs the physical correction is *unknown*.
+
+.. _sgi-pic-little-endian:
+
+Little-endian system mode
+-------------------------
+
+Control bit 9 is named ``sys_end`` in SGI's Linux IA64 ``pic.h`` (listed
+under Sources), *established*; no source says what either state does. That clear means little-endian is *inferred*
+from the sibling XBridge's bit, which has that sense
+(:src:`xbridge-asic-spec-0.5 p. 135`, Table 42), and from the SN2 PROM,
+which clears the bit by read-modify-write. The chips repository's
+``devices/pic/README.md`` at ``08c8955d`` records the PROM's write and
+its 8-byte register accesses.
+
+The PROM and the register accesses below come from an Itanium host on
+the SHub, the ``pic-rev3-shub-compat`` profile, which keeps the
+big-endian rules with the bit clear because the SHub model already
+mirrors the lanes for it. They show what
+software expects of the PIC, not what the PIC does behind a Bedrock. The
+processor view of the two Bedrock runtime profiles reads the bit on each
+access; the packet view, the fixture and the SHub profile do not. The mode exists
+for little-endian guests, such as Windows NT for MIPS (see
+:ref:`sgi-ip30`); none runs on these profiles in this repository. A guest that clears the bit declares its processor
+little-endian; the model does not look at the processor's mode, and that
+the bit alone selects the order is *unknown*. With the bit clear a
+little-endian processor sees:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 46 24
+
+   * - Access
+     - Model
+     - Rating
+   * - 64-bit register
+     - The numeric doubleword.
+     - *software expectation*
+   * - 32-bit access at ``+0``
+     - The register's low word, which is how the identity reads. The
+       word view of :ref:`sgi-pic-word-view` is also at ``+0``.
+     - *software expectation* for the identity, *approximation* for
+       the other registers
+   * - 32-bit access at ``+4``
+     - The same low word, as before, so a guest that clears the bit with a
+       whole-word write finds the register where it left it. The XBridge
+       does the same.
+     - *approximation*
+   * - Configuration register
+     - At its own offset, any width, with its natural value.
+     - *software expectation* for 32-bit, *approximation* for narrower
+   * - Ordinary function
+     - A byte at PCI byte *a*, halfwords and words with their values, so
+       a processor's 32-bit store of ``0x12345678`` puts ``78 56 34 12``
+       on PCI.
+     - *inferred*
+   * - Self-ordered function (the IOC4)
+     - A byte at *a* XOR 3 and a halfword at *a* XOR 2, each with its
+       bytes in big-endian order; a word at *a* with its value.
+     - *inferred*
+   * - Aligned eight-byte access to a function
+     - Two 32-bit cycles, the less significant half at the lower address.
+     - *inferred*
+
+The register rows follow the SN2 PROM's 8-byte register accesses and its
+4-byte identity read at ``+0``; Linux's header says the PIC does not take a
+write to only the low half of a register. The PROM issues only 4-byte configuration
+accesses with no address change; whether configuration cycles follow bit 9
+or the Device swap bit is *unknown*, as on the XBridge. The ordinary-function
+row is the sibling XBridge's little-endian tables with the swap bit clear
+(:src:`xbridge-asic-spec-0.5 p. 228-244`); no PIC table is held. The IOC4
+byte and word rows follow the chips repository's ``devices/ioc4/README.md``
+at ``08c8955d``: SGI's Linux on an Itanium lays the UART registers
+mirrored against IRIX's. The IOC4 halfword is derived from the same
+geometry, not observed; the Altix page records only the 16-bit ATA data
+register at the base of its word.
+
+Device bit 13 and Control bit 22 are refused as before. Device bit 19 and
+address bit 55 keep their senses (:ref:`sgi-pic-direct32`,
+:ref:`sgi-pic-direct64`). DMA placement does not read control bit 9: that
+is a model choice, an *approximation*. The XBridge follows the bit for DMA,
+and no PIC source says which the PIC does. A guest that clears the bit
+therefore gets little-endian programmed I/O with the big-endian sense of
+address bit 55: for 64-bit direct DMA a clear bit still exchanges bytes.
+With Device bit 19 clear, 32-bit direct DMA leaves a card's bytes in
+address order whatever bit 9 holds.
+
+A PIC specification's byte-placement tables, or a bus capture of narrow
+accesses by a little-endian processor behind a PIC with the bit clear,
+would settle every *inferred* row and the *unknown* ones.
 
 .. _sgi-pic-dma:
 
@@ -985,6 +1081,8 @@ Model limits
   0. The short windows log ``LOG_GUEST_ERROR`` instead, without a limit.
 - PCI transaction failures never set PIC status or send an error
   interrupt.
+- Control bit 9 changes only the processor view of the Bedrock runtime
+  profiles, and not DMA placement (:ref:`sgi-pic-little-endian`).
 - The stock IP35 PROM's bridge checks shape several reset values and
   the processor word view; a passing PROM run shows the model satisfies
   that software, not that the values are right.
@@ -1006,6 +1104,12 @@ edges, clear and enable effects, the force registers on both views, packets to
 a Bedrock, held-input reassertion with migration, the link-error interrupt, the
 direct-map mask, and migration between matching and mismatched profiles and
 older stream versions.
+
+``tests/qtest/sgi-pic-little-endian-test.c`` runs the processor view with control
+bit 9 clear, from both processor orders: lanes through a short and a large
+window, the register and word views, configuration registers, the IOC4's
+mirrored lanes and the ISP12160's halfwords. It also checks that the SHub
+profile ignores the bit and that a reset sets it again.
 
 ``tests/qtest/sn-builder-test.c`` builds IP53 machines with one and two
 PICs and IO9 on either head, and checks reset, independent per-widget

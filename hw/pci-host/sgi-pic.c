@@ -6,6 +6,7 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/error-report.h"
+#include "qemu/bswap.h"
 #include "qemu/log.h"
 #include "hw/pci-host/sgi-pic.h"
 #include "hw/pci-host/sgi-dma-placement.h"
@@ -335,6 +336,35 @@ static const PropertyInfo qdev_prop_sgi_pic_profile = {
 
 /* Pin word: vector in bits 55:48, address in 47:0, bits 63:56 unused. */
 #define PIC_PIN_VECTOR(word) (((word) >> 48) & 0xff)
+
+/* Control bit 9: set is a big-endian system, as at reset. */
+#define PIC_CONTROL_BIG_ENDIAN BIT_ULL(9)
+
+/*
+ * Control bit 9 clear: a little-endian system. The SHub model mirrors the
+ * lanes itself, so its profile ignores the bit.
+ */
+static bool pic_cpu_little_endian(SGIPICHead *s)
+{
+    return pic_uses_runtime_profile(s->pic) &&
+           !pic_uses_shub_profile(s->pic) &&
+           !(REG(s, 0x20) & PIC_CONTROL_BIG_ENDIAN);
+}
+
+/* A big-endian region reverses a value for a little-endian processor. */
+static uint64_t pic_le_view(uint64_t value, unsigned size)
+{
+    switch (size) {
+    case 2:
+        return bswap16(value);
+    case 4:
+        return bswap32(value);
+    case 8:
+        return bswap64(value);
+    default:
+        return value;
+    }
+}
 
 static uint32_t pic_widget_identity(const SGIPICHead *s)
 {
@@ -1070,18 +1100,19 @@ static bool pic_cpu_pio_native_order(SGIPICHead *s, AddressSpace *as,
 static bool pic_cpu_pio_prepare(SGIPICHead *s, AddressSpace *as,
                                 hwaddr *addr, unsigned size, bool cpu_pio)
 {
+    bool self_ordered;
+
     if (!cpu_pio || !pic_uses_runtime_profile(s->pic) ||
         (size != 1 && size != 2 && size != 4) ||
         (*addr & (size - 1))) {
         return false;
     }
-    if (pic_cpu_pio_native_order(s, as, *addr, size)) {
-        return true;
-    }
-    if (size < 4) {
+    self_ordered = pic_cpu_pio_native_order(s, as, *addr, size);
+    /* Narrow lanes mirror when the system and the device differ in order. */
+    if (size < 4 && self_ordered == pic_cpu_little_endian(s)) {
         *addr ^= 4 - size;
     }
-    return false;
+    return self_ordered;
 }
 
 /*
@@ -1091,6 +1122,7 @@ static bool pic_cpu_pio_prepare(SGIPICHead *s, AddressSpace *as,
  * four-byte rule.  One little-endian eight-byte transfer would put the less
  * significant half at the lower address instead.  A failed first phase ends
  * the transfer.  Unaligned eight-byte accesses keep the older behaviour.
+ * With Control bit 9 clear the less significant half goes first.
  */
 static bool pic_cpu_pio_split8(SGIPICHead *s, hwaddr addr, unsigned size,
                                bool cpu_pio)
@@ -1104,16 +1136,18 @@ static MemTxResult pic_cpu_pio_transfer8(SGIPICHead *s, AddressSpace *as,
                                          bool write)
 {
     uint64_t read_value = 0;
+    bool le = pic_cpu_little_endian(s);
     unsigned i;
 
     for (i = 0; i < 2; i++) {
         uint8_t bytes[4] = { 0 };
         bool native_order = pic_cpu_pio_native_order(s, as, addr + 4 * i, 4);
+        unsigned shift = i == le ? 32 : 0;
         uint32_t word;
         MemTxResult result;
 
         if (write) {
-            word = i ? (uint32_t)*value : *value >> 32;
+            word = *value >> shift;
             native_order ? stn_be_p(bytes, 4, word) :
                            stn_le_p(bytes, 4, word);
             result = address_space_write(as, addr + 4 * i,
@@ -1124,7 +1158,7 @@ static MemTxResult pic_cpu_pio_transfer8(SGIPICHead *s, AddressSpace *as,
             if (result == MEMTX_OK) {
                 word = native_order ? ldn_be_p(bytes, 4) :
                                       ldn_le_p(bytes, 4);
-                read_value |= i ? word : (uint64_t)word << 32;
+                read_value |= (uint64_t)word << shift;
             }
         }
         if (result != MEMTX_OK) {
@@ -1820,8 +1854,9 @@ static bool pic_cpu_access_valid(void *opaque, hwaddr addr, unsigned size,
     return !(addr & (size - 1));
 }
 
-static MemTxResult pic_cpu_read(void *opaque, hwaddr addr, uint64_t *value,
-                                unsigned size, MemTxAttrs attrs)
+/* The processor view of a big-endian system. */
+static MemTxResult pic_cpu_read_be(void *opaque, hwaddr addr, uint64_t *value,
+                                   unsigned size, MemTxAttrs attrs)
 {
     SGIPICState *s = opaque;
     SGIPICHead *head;
@@ -1856,8 +1891,8 @@ static MemTxResult pic_cpu_read(void *opaque, hwaddr addr, uint64_t *value,
 
 static bool pic_error_destination(SGIPICHead *head, hwaddr *address);
 
-static void pic_cpu_write(void *opaque, hwaddr addr, uint64_t value,
-                          unsigned size)
+static void pic_cpu_write_be(void *opaque, hwaddr addr, uint64_t value,
+                             unsigned size)
 {
     SGIPICState *s = opaque;
     SGIPICHead *head;
@@ -1972,6 +2007,54 @@ static bool pic_error_destination(SGIPICHead *head, hwaddr *address)
         return false;
     }
     return true;
+}
+
+/*
+ * Map a little-endian access onto the big-endian rules. A 32-bit access at +0
+ * is the word view and +4 keeps answering, as on the XBridge.
+ */
+static void pic_cpu_le_map(hwaddr *addr, unsigned size)
+{
+    hwaddr offset = *addr % PIC_HEAD_OFFSET;
+
+    if (offset >= 0x20000 && offset < 0x29000 && size <= 4) {
+        *addr ^= 4 - size;
+    } else if (size == 4 && !(offset & 4) &&
+               !pic_short_window(offset, &(unsigned){ 0 }, &(hwaddr){ 0 },
+                                 &(hwaddr){ 0 })) {
+        *addr += 4;
+    }
+}
+
+static bool pic_cpu_le_access(SGIPICState *s, hwaddr addr)
+{
+    return addr < 2 * PIC_HEAD_OFFSET &&
+           pic_cpu_little_endian(&s->head[addr / PIC_HEAD_OFFSET]);
+}
+
+static MemTxResult pic_cpu_read(void *opaque, hwaddr addr, uint64_t *value,
+                                unsigned size, MemTxAttrs attrs)
+{
+    MemTxResult result;
+
+    if (!pic_cpu_le_access(opaque, addr)) {
+        return pic_cpu_read_be(opaque, addr, value, size, attrs);
+    }
+    pic_cpu_le_map(&addr, size);
+    result = pic_cpu_read_be(opaque, addr, value, size, attrs);
+    *value = pic_le_view(*value, size);
+    return result;
+}
+
+static void pic_cpu_write(void *opaque, hwaddr addr, uint64_t value,
+                          unsigned size)
+{
+    if (!pic_cpu_le_access(opaque, addr)) {
+        pic_cpu_write_be(opaque, addr, value, size);
+        return;
+    }
+    pic_cpu_le_map(&addr, size);
+    pic_cpu_write_be(opaque, addr, pic_le_view(value, size), size);
 }
 
 static const MemoryRegionOps pic_cpu_ops = {
@@ -2322,7 +2405,9 @@ static uint64_t pic_range_read(void *opaque, hwaddr addr, unsigned size)
 
 static uint64_t pic_cpu_range_read(void *opaque, hwaddr addr, unsigned size)
 {
-    return pic_range_read_common(opaque, addr, size, true);
+    uint64_t value = pic_range_read_common(opaque, addr, size, true);
+
+    return pic_cpu_little_endian(opaque) ? pic_le_view(value, size) : value;
 }
 
 static void pic_range_write_common(void *opaque, hwaddr addr, uint64_t value,
@@ -2360,6 +2445,9 @@ static void pic_range_write(void *opaque, hwaddr addr, uint64_t value,
 static void pic_cpu_range_write(void *opaque, hwaddr addr, uint64_t value,
                                 unsigned size)
 {
+    if (pic_cpu_little_endian(opaque)) {
+        value = pic_le_view(value, size);
+    }
     pic_range_write_common(opaque, addr, value, size, true);
 }
 
