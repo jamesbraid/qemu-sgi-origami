@@ -496,6 +496,73 @@ impl Scanout {
     }
 }
 
+/// Words of the plane description `plane` writes. A GPU compose reads it,
+/// with the frame buffer's bytes, in place of the registers: the geometry,
+/// the cursor, the four colour tables and the glyph.
+pub const PLANE_WORDS: usize = 16 + 4 * 256 + 64;
+
+/// Word offsets in the plane description. The geometry is `Geometry`'s:
+/// width, height, bytes a pixel, `Format` as 0 index, 1 rgba5, 2 argb5, 3 rgb8,
+/// linear, bytes between linear lines, the frame buffer or tile list address,
+/// tile columns a line. The cursor is shown, a crosshair, x and y, then the
+/// colours 1 to 3 as `cursor_row` draws them. The tables are `Colours`.
+pub mod plane_word {
+    pub const WIDTH: usize = 0;
+    pub const HEIGHT: usize = 1;
+    pub const BYTES: usize = 2;
+    pub const FORMAT: usize = 3;
+    pub const LINEAR: usize = 4;
+    pub const PITCH: usize = 5;
+    pub const BASE: usize = 6;
+    pub const COLUMNS: usize = 7;
+    pub const CURSOR_SHOW: usize = 8;
+    pub const CURSOR_CROSS: usize = 9;
+    pub const CURSOR_X: usize = 10;
+    pub const CURSOR_Y: usize = 11;
+    pub const CURSOR_COLOURS: usize = 12;
+    pub const TABLES: usize = 16;
+    pub const GLYPH: usize = 16 + 4 * 256;
+}
+
+/// The plane the registers describe, as the words `plane_word` names, or
+/// None where `geometry` finds none to draw. What `Scanout::compose` draws
+/// from is this and the frame buffer's bytes.
+pub fn plane(reg: &[u32]) -> Option<Vec<u32>> {
+    let (MODE_OK, _, Some(g)) = geometry(reg) else {
+        return None;
+    };
+    use plane_word as w;
+    let mut out = vec![0u32; PLANE_WORDS];
+    out[w::WIDTH] = g.width as u32;
+    out[w::HEIGHT] = g.height as u32;
+    out[w::BYTES] = g.format.bytes() as u32;
+    out[w::FORMAT] = match g.format {
+        Format::Index => 0,
+        Format::Rgba5 => 1,
+        Format::Argb5 => 2,
+        Format::Rgb8 => 3,
+    };
+    out[w::LINEAR] = u32::from(g.linear);
+    out[w::PITCH] = g.pitch as u32;
+    out[w::BASE] = g.base as u32;
+    out[w::COLUMNS] = g.columns as u32;
+    let ctl = reg[CRS_CTL];
+    let pos = reg[CRS_POS];
+    out[w::CURSOR_SHOW] = u32::from(crs_ctl::show::get(ctl) != 0);
+    out[w::CURSOR_CROSS] = u32::from(crs_ctl::bit1::get(ctl) != 0);
+    out[w::CURSOR_X] = signed12(crs_pos::x::get(pos)) as u32;
+    out[w::CURSOR_Y] = signed12(crs_pos::y::get(pos)) as u32;
+    for i in 0..3 {
+        out[w::CURSOR_COLOURS + i] = reg[CRS_CMAP + i] >> crs_cmap::blue::SHIFT;
+    }
+    let c = colours(reg, g.mode_word);
+    for (k, table) in [&c.index, &c.red, &c.green, &c.blue].into_iter().enumerate() {
+        out[w::TABLES + 256 * k..w::TABLES + 256 * (k + 1)].copy_from_slice(table);
+    }
+    out[w::GLYPH..].copy_from_slice(&reg[GLYPH..GLYPH + crs_glyph::COUNT as usize]);
+    Some(out)
+}
+
 type ReadFn = unsafe extern "C" fn(*mut c_void, u64, *mut u8, usize) -> bool;
 
 fn regs<'a>(reg: *const u32) -> &'a [u32] {
@@ -568,6 +635,20 @@ pub unsafe extern "C" fn sgi_arsenic_scanout_compose(
             1
         }
     }
+}
+
+#[no_mangle]
+/// # Safety
+/// `reg` must point to `REG_WORDS` words and `out` to `PLANE_WORDS` writable
+/// words. Returns false, writing nothing, where no plane is drawn.
+pub unsafe extern "C" fn sgi_arsenic_plane(reg: *const u32, out: *mut u32) -> bool {
+    let Some(words) = plane(regs(reg)) else {
+        return false;
+    };
+    unsafe {
+        std::ptr::copy_nonoverlapping(words.as_ptr(), out, PLANE_WORDS);
+    }
+    true
 }
 
 #[no_mangle]
@@ -650,6 +731,45 @@ mod tests {
         );
         assert_eq!((mode.address, mode.bits), (0x86_9000, 8));
         assert_eq!(g.unwrap().columns, 2);
+    }
+
+    #[test]
+    fn the_plane_words_describe_what_compose_draws() {
+        use plane_word as w;
+        let mut reg = block();
+        assert!(plane(&reg).is_none());
+        prom(&mut reg);
+        reg[CRS_POS] = 5 << 16 | 0xff9;
+        reg[CRS_CTL] = 1;
+        reg[CRS_CMAP + 1] = 0x1122_3300;
+        reg[GAMMA + 9] = 0x0000_1100;
+        reg[CMAP + 9] = 0x0a0b_0c00;
+        reg[GLYPH + 3] = 0xdead_beef;
+        let p = plane(&reg).expect("the PROM's plane");
+        assert_eq!(p.len(), PLANE_WORDS);
+        let want = [(w::WIDTH, 1024), (w::HEIGHT, 768), (w::BYTES, 1), (w::FORMAT, 0)];
+        for (i, v) in want {
+            assert_eq!(p[i], v, "word {i}");
+        }
+        assert_eq!((p[w::LINEAR], p[w::PITCH]), (1, 1024));
+        assert_eq!((p[w::BASE], p[w::COLUMNS]), (0x200_0000, 2));
+        // The cursor at (-7, 5), its second colour, and the glyph as it stands.
+        assert_eq!((p[w::CURSOR_SHOW], p[w::CURSOR_CROSS]), (1, 0));
+        assert_eq!((p[w::CURSOR_X] as i32, p[w::CURSOR_Y]), (-7, 5));
+        assert_eq!(p[w::CURSOR_COLOURS + 1], 0x0011_2233);
+        assert_eq!(p[w::GLYPH + 3], 0xdead_beef);
+        // The tables are those the CPU's compose reads through.
+        let c = colours(&reg, reg[MODE_WORDS]);
+        assert_eq!(p[w::TABLES + 9], c.index[9]);
+        assert_eq!(p[w::TABLES + 256 + 9], c.red[9]);
+        assert_eq!(p[w::TABLES + 512 + 9], c.green[9]);
+        assert_eq!(p[w::TABLES + 768 + 9], c.blue[9]);
+        // A remainder in the width keeps lines whole columns apart: two columns and a remainder are three.
+        reg[NORMAL_SIZE] = 0x40 | 2 << 13 | 0x10;
+        reg[MODE_WORDS] = 0x17;
+        window(&mut reg, 200, 4);
+        let p = plane(&reg).expect("a 32-bit plane");
+        assert_eq!((p[w::BYTES], p[w::FORMAT], p[w::PITCH]), (4, 3, 3 * 512));
     }
 
     #[test]
