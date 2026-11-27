@@ -35,7 +35,7 @@
 #define TIO_ITTE_CORELET_SHIFT  12
 #define TIO_ITTE_GIB_MASK       0xff
 #define TIO_WIDGET_SIZE         (4ULL << TIO_BIG_SHIFT)
-#define TIO_STORE_WORDS         1677
+#define TIO_STORE_WORDS         1678
 #define TIO_CORETALK_BITS       54
 #define TIO_CORETALK_NASID_SHIFT 40
 #define TIO_CHIPLET_SHIFT       38
@@ -49,11 +49,15 @@
 /* Global window offsets of the rows with a behaviour of their own. */
 #define TIO_IDENTITY            0x100000000ULL
 #define TIO_NODE_ID             0x90060e80ULL
+#define TIO_LOCK_RELEASE        0x901d0180ULL
+#define TIO_LOCK_STATUS         0x901d0188ULL
 
 typedef enum {
     ROW_NONE,
     ROW_IDENTITY,
     ROW_NODE_ID,
+    ROW_LOCK_RELEASE,
+    ROW_LOCK_STATUS,
     ROW_LINK,
     ROW_PORT_STATUS,
     ROW_SLOT_TARGET,
@@ -105,7 +109,8 @@ static const uint32_t tio_words[] = {
     0x90010088, 0x90038180, 0x90050280, 0x90050300, 0x90050380, 0x90050400,
     0x90050480, 0x90050508, 0x90050588, 0x90050600, 0x90060700, 0x90060f00,
     0x90071000, 0x90071100, 0x90071380, 0x90071900, 0x90071a00, 0x901c0000,
-    0x901d0080, 0x901d0100, 0xb0000008, 0xb0000018, 0xb0000020, 0xb0000028,
+    0x901d0000, 0x901d0080, 0x901d0100,
+    0xb0000008, 0xb0000018, 0xb0000020, 0xb0000028,
     0xb0002008, 0xb0002020, 0xb0002040, 0xb0002048, 0xb0004008, 0xb0004020,
     0xb0004040, 0xb0004048, 0xb0004060, 0xb0004068, 0xb0006008, 0xb0006020,
     0xb0006040, 0xb0006048, 0xb0006060, 0xb0006068, 0xb0006100, 0xb0008008,
@@ -133,6 +138,7 @@ struct SGITIOState {
     AddressSpace corelet_as[TIO_CORELETS];
 
     uint64_t node_id;
+    uint64_t lock;
     uint64_t port_status[2];
     uint64_t slot_target[TIO_SLOTS];
     uint64_t slot_in_use[TIO_SLOTS];
@@ -174,6 +180,12 @@ static TioRow tio_decode(hwaddr off, unsigned *index)
     }
     if (off == TIO_NODE_ID) {
         return ROW_NODE_ID;
+    }
+    if (off == TIO_LOCK_RELEASE) {
+        return ROW_LOCK_RELEASE;
+    }
+    if (off == TIO_LOCK_STATUS) {
+        return ROW_LOCK_STATUS;
     }
     if (off >> 32) {
         return ROW_NONE;
@@ -335,6 +347,25 @@ static MemTxResult tio_access(SGITIOState *s, hwaddr offset, uint64_t *value,
         }
         return MEMTX_OK;
     }
+    case ROW_LOCK_STATUS:
+        if (write) {
+            return tio_refuse(offset, size, write, in, "register is read-only",
+                              MEMTX_ERROR);
+        }
+        /* A read takes the lock, as the SHub's pair does (inferred). */
+        qemu_log_mask(LOG_UNIMP,
+                      "sgi-tio: a lock read takes the lock (approximation)\n");
+        *value = s->lock;
+        s->lock = 1;
+        return MEMTX_OK;
+    case ROW_LOCK_RELEASE:
+        if (!write || in) {
+            return tio_refuse(offset, size, write, in, write ?
+                              "value not known" : "register is write-only",
+                              MEMTX_ERROR);
+        }
+        s->lock = 0;
+        return MEMTX_OK;
     case ROW_TRIGGER:
         return tio_refuse(offset, size, write, in,
                           "an interrupt trigger is not a global window "
@@ -595,6 +626,7 @@ static void tio_reset_hold(Object *obj, ResetType type)
 {
     SGITIOState *s = SGI_TIO(obj);
 
+    s->lock = 0;
     memset(s->port_status, 0, sizeof(s->port_status));
     memset(s->slot_target, 0, sizeof(s->slot_target));
     memset(s->slot_in_use, 0, sizeof(s->slot_in_use));
@@ -628,11 +660,12 @@ static const Property tio_properties[] = {
 
 static const VMStateDescription tio_vmstate = {
     .name = "sgi-tio",
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
     .post_load = tio_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT64(node_id, SGITIOState),
+        VMSTATE_UINT64(lock, SGITIOState),
         VMSTATE_UINT64_ARRAY(port_status, SGITIOState, 2),
         VMSTATE_UINT64_ARRAY(slot_target, SGITIOState, TIO_SLOTS),
         VMSTATE_UINT64_ARRAY(slot_in_use, SGITIOState, TIO_SLOTS),

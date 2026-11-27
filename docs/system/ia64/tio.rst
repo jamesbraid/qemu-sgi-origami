@@ -36,8 +36,12 @@ Sources
   ``8a3a3fd``: Linux's names, offsets and fields for the chip. Reviewed for
   names, offsets and fields; not for access directions or reset values.
 - chips ``devices/tio/prom-access.md`` at ``dca9a3a5``: the same reading for
-  the SHub 2 PROM, used only for the extent of the table pair at
-  ``0xd002_0000`` and the port numbering below.
+  the SHub 2 PROM, used for the extent of the table pair at ``0xd002_0000``,
+  the port numbering below and the ``0x901d_0180`` and ``0x901d_0188`` pair,
+  which it calls a lock and release (*inferred*).
+- chips ``devices/shub/prom-reset.md`` at ``66230170``: the SHub 1 PROM has one
+  lock routine, which takes a status and a release address, so it serves the
+  TIO's pair as it does the SHub's.
 - A user-posted boot console of a Prism running Linux 2.4.21 on SAL 4.33
   with X3 graphics cards, in its section that lists the six graphics-pipe
   I/O addresses. Its provenance is unverified, and it is not the
@@ -126,6 +130,21 @@ are those of the chips README.
        bits 47:46 and 31:0 alone; the model keeps all 64 bits. A change of
        bits 45:32 moves every SHub's NASID map
      - *software expectation*
+   * - ``0x901d_0188``
+     - lock status of the second lock pair
+     - an 8-byte read returns 0 when the lock is free and takes it, so the next
+       read returns 1 until it is released; a write is refused with a bus
+       error. Reset frees the lock and a save keeps it
+     - the access *software expectation*: a model run of the PROM polls it.
+       That it takes the lock, copied from the SHub's own pair, is an
+       *approximation*, and that the TIO's pair behaves as the SHub's is
+       *inferred*; a read of a real TIO or a PROM trace of a real machine
+       would settle both
+   * - ``0x901d_0180``
+     - lock release of the same pair
+     - a write of 0 frees the lock; any other value and any read are refused
+       with a bus error
+     - as the status word
    * - ``0xd000_0000`` and ``0xd000_2000``
      - link status of port 0 and port 1
      - read-only: 9 when the port has a neighbour over an up cable, else 0; a
@@ -178,9 +197,11 @@ no test can tell the storage from hardware).
   ``0x9006_0a00``, each plus ``0x80`` i, i < 4; ``0xb000_8880`` and
   ``0xb000_88a0``, each plus 8 i, i < 4.
 - Single words: ``0x9006_0700``, ``0x9006_0f00``, ``0x901c_0000``,
-  ``0x901d_0080``, ``0x901d_0100``, ``0x9003_8180``, ``0x9007_1a00``,
-  ``0xb000_6100``, ``0xb000_8100``, ``0x9000_0300``, ``0x9000_0480``,
-  ``0x9000_0500``, ``0x9000_0980`` and ``0x9000_0a00``.
+  ``0x901d_0000``, ``0x901d_0080``, ``0x901d_0100``, ``0x9003_8180``,
+  ``0x9007_1a00``, ``0xb000_6100``, ``0xb000_8100``, ``0x9000_0300``,
+  ``0x9000_0480``, ``0x9000_0500``, ``0x9000_0980`` and ``0x9000_0a00``.
+  The PROM writes 0 to ``0x901d_0000`` after the lock pair (*software
+  expectation*, a model run); what it holds is *unknown*.
 - Routing words, per port n = 0, 1: ``0xd002_4000`` + ``0x2000`` n up to and
   including ``0xd002_5008`` + ``0x2000`` n (two tables of 256 entries and the
   word after them), ``0xd000_0020`` + ``0x2000`` n, and ``0xd003_0490``,
@@ -368,6 +389,6 @@ refuse, coretalk stores and loads to the memory of two nodes and each kind of
 address it refuses, interrupt triggers that reach the processor their slot and
 id name and each way they refuse, a card's INTA stored by a TIOCA and delivered
 to a processor, a round trip through every storage row and the decode errors
-one word outside each run, every refusal with its log line, reset, a save and
-load that keeps the rows and moves the NASID maps, and the validation of the
-properties.
+one word outside each run, every refusal with its log line, the lock pair,
+reset, a save and load that keeps the rows and moves the NASID maps, and the
+validation of the properties.
