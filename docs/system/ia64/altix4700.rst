@@ -174,7 +174,9 @@ interfaces, NI0 and NI1. The IRU has one L1 and four NUMAlink 4 routers.
   flash layout has not been read, so ``-bios`` is the only firmware input and a
   store is added when it has.
 - Memory is 2 GiB for each node and the processor is the Madison at 1.6 GHz,
-  both an *approximation*: SHub 2 memory discovery is not read.
+  both an *approximation*: SHub 2 memory discovery is not read. The L1 serves
+  a DDR2-style DIMM record so the PROM's bank arithmetic gives 2 GiB (an
+  *approximation*; the L1 page has the bytes and the evidence).
 - The offering lists no guest and no install medium, since no disk path exists
   without a base I/O blade.
 

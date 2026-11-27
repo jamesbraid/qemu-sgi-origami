@@ -152,27 +152,23 @@ static unsigned encode_frame(uint8_t *wire, const uint8_t *payload,
 }
 
 /*
- * Send request @command (no arguments) at index 5 through the SHub 2's word
- * link, eight bytes to a word, and check the reply: success, two integers,
- * @first then @second.
+ * Send @request (a payload) through the SHub 2's word link, eight bytes to a
+ * word, and check the reply payload @reply.
  */
-static void l1_expect_pair(QTestState *qts, uint16_t command, uint32_t first,
-                           uint32_t second)
+static void l1_exchange(QTestState *qts, const uint8_t *request,
+                        unsigned request_len, const uint8_t *reply,
+                        unsigned reply_len)
 {
-    uint8_t request[] = { 5, 0x0f, 0xff, 0xf0, 0x06, command >> 8, command, 0 };
-    uint8_t reply[16] = { 0x25, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
-    uint8_t wire[64], expect[64];
+    uint8_t wire[128], expect[128];
     unsigned n, expect_len;
     int64_t deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
 
-    stl_be_p(reply + 7, first);
-    stl_be_p(reply + 12, second);
-    n = encode_frame(wire, request, sizeof(request));
+    n = encode_frame(wire, request, request_len);
     memset(wire + n, 0x7e, 8 - n % 8);
     for (unsigned i = 0; i < n; i += 8) {
         qtest_writeq(qts, SHUB2_LOCAL + L1_TX_DATA, ldq_le_p(wire + i));
     }
-    expect_len = encode_frame(expect, reply, sizeof(reply));
+    expect_len = encode_frame(expect, reply, reply_len);
     for (unsigned i = 0; i < expect_len; i += 8) {
         uint8_t word[8];
 
@@ -188,6 +184,18 @@ static void l1_expect_pair(QTestState *qts, uint16_t command, uint32_t first,
     g_assert_cmpuint(qtest_readq(qts, SHUB2_LOCAL + L1_RX_STATUS), ==, 0);
 }
 
+/* Send request @command (no arguments) at index 5; expect two integers. */
+static void l1_expect_pair(QTestState *qts, uint16_t command, uint32_t first,
+                           uint32_t second)
+{
+    uint8_t request[] = { 5, 0x0f, 0xff, 0xf0, 0x06, command >> 8, command, 0 };
+    uint8_t reply[16] = { 0x25, 0, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+
+    stl_be_p(reply + 7, first);
+    stl_be_p(reply + 12, second);
+    l1_exchange(qts, request, sizeof(request), reply, sizeof(reply));
+}
+
 /* The word link reaches the IRU's L1: rack 1, bay 1, brick type 'c'. */
 static void test_l1_word_link(void)
 {
@@ -195,6 +203,22 @@ static void test_l1_word_link(void)
 
     l1_expect_pair(qts, 0x0003, (1 << 6) | 1, 'c');
     l1_expect_pair(qts, 0x0013, 0, 'c');
+    qtest_quit(qts);
+}
+
+/* The PROM's DIMM read: the L1 serves the DDR2-style record (bytes 2, 5). */
+static void test_l1_dimm_record(void)
+{
+    QTestState *qts = altix4700_start();
+    uint8_t request[8 + 20] = { 5, 0x0f, 0xff, 0xf0, 0x06, 0, 0x06, 4 };
+    uint8_t reply[12 + 8] = { 0x25, 0, 0, 0, 0, 2, 0, 0, 0, 0, 248, 0x88,
+                              0x80, 0x08, 0x08, 0x0d, 0x0b, 0x60, 0x48, 0x00 };
+    const uint32_t args[4] = { 8, 4, 0, 8 };
+
+    for (unsigned i = 0; i < 4; i++) {
+        stl_be_p(request + 8 + i * 5 + 1, args[i]);
+    }
+    l1_exchange(qts, request, sizeof(request), reply, sizeof(reply));
     qtest_quit(qts);
 }
 
@@ -410,6 +434,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix4700/two-processors", test_two_processors);
     qtest_add_func("/sgi-altix4700/iru-children", test_iru_children);
     qtest_add_func("/sgi-altix4700/l1/word-link", test_l1_word_link);
+    qtest_add_func("/sgi-altix4700/l1/dimm-record", test_l1_dimm_record);
     qtest_add_func("/sgi-altix4700/identity-inputs", test_identity_inputs);
     qtest_add_func("/sgi-altix4700/refusals", test_refusals);
     qtest_add_func("/sgi-altix4700/reset-order", test_reset_order);
