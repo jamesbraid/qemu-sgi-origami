@@ -85722,7 +85722,7 @@
           "widget-revision": 2
         }
       ],
-      "description": "SGI Origin 3800 (IP35), 256 processors, 64 C-bricks in 8 racks on 20 R-bricks and an I-brick in an I/O rack",
+      "description": "SGI Origin 3800 (IP35), 256 processors, 64 C-bricks in 8 racks on 20 R-bricks and an I-brick in an I/O rack (not booted)",
       "generation": "sn1",
       "io-boards": [
         {
