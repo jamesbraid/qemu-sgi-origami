@@ -137,7 +137,8 @@ runs below do not show the request.
 The TIO's revision is fixed at 2, the lowest the PROM attaches (an
 *approximation*). The discriminating run is the PROM's: with revision 2 the
 TIOCA attaches and no "Ignoring probe of rev 1 CA bus" line is printed. No run
-below reached the attach: the TIOCA saw no access in any of them.
+below printed that line, but the TIOCA saw no access in any of them either, so
+the attach is not shown.
 
 Out of scope
 ------------
@@ -151,15 +152,16 @@ The Prism has no catalogue entry, so the launcher cannot start it.
 Model runs
 ----------
 
-Three runs of the stock ``shub1snprom.bin`` (SAL 5.04) from reset, on builds
+Four runs of the stock ``shub1snprom.bin`` (SAL 5.04) from reset, on builds
 with ``l1-type-code=108``, ``-smp 2`` and ``-m 4096``, with the two flash
 stores built for two Altix 350 modules, as the functional test
-:ref:`below <prism-functional>` does. They differ in what the TIO answers.
-None reached ``Shell>``. Each ended itself on a bus error on an 8-byte store of
-the PROM's, which the model logs after "firmware fatal-error exit: PAL
-reported a fault" (*observed*): to physical ``0x8920000000`` in run 1 and
-``0x920000000`` in runs 2 and 3, for a reason that is *unknown*. Node 1's
-console stayed empty and the TIOCA saw no access in any run. None of
+:ref:`below <prism-functional>` does. They differ in what the TIO answers, and
+run 4 also in the XG2N's L1. None reached ``Shell>``. Each ended itself on a
+bus error on an 8-byte store of the PROM's, which the model logs after
+"firmware fatal-error exit: PAL reported a fault" (in a model run): to physical
+``0x8920000000`` in runs 1 and 4 and ``0x920000000`` in runs 2 and 3, for a
+reason that is *unknown*. Node 1's console stayed empty and the TIOCA saw no
+access in any run. None of
 "ignoring board type", "Ignoring probe of rev 1 CA bus", "No TIO lboard" and
 "Unable to find host" was printed in any run (in a model run).
 
@@ -216,9 +218,54 @@ also reported, so it is a shared access routine, not the caller.
 
 ``0x9003_8000`` is the base the TIO page puts the system controller's word
 link at, on the layout of the SHub 2's (*inferred*); the writes are the
-PROM's first use of it that the runs showed. What the two values are, whether
-the PROM expects a reply, the caller of the access routine, and whether the
-refusals cause the PROM's final store are *unknown*.
+PROM's first use of it that runs 1 to 3 showed. What the two values are,
+whether the PROM expects a reply, the caller of the access routine, and
+whether the refusals cause the PROM's final store are *unknown*.
+
+Run 4 changed two things at once: the XG2N's L1 now opens two links, and the
+TIO's controller word link is wired to the second (the machine, above). The
+second link changes what the node's own link sees: the L1's node-count reply
+goes from one node to two, and the L1 starts outside console mode, so node 1's
+console text is held back (rules of the L1 model, not observations of a
+Prism). Its result therefore cannot be attributed to the word link or to the L1
+change alone, and a run with only one of them would settle which moved the
+PROM. It printed::
+
+    Discovering NUMAlink connectivity .........  tio_port_status: vector 0x21/0 NI1 from module/001c01/slab/0/node failed: Hub got HW err accessing rtr.
+    DONE
+    Found 3 objects (2 chipsets, 0 routers, 1 iochipsets) in 96840 usec
+    Waiting for peers to complete discovery....  DONE
+    shub_port_status: vector 0x0/0 NI1 from module/001c01/slab/0/node failed: Hub got HW err accessing rtr.
+    Initializing headless node module/001c02/slab/0/node
+
+and then, after 12 seconds, the bus error (in a model run). The count has one
+iochipset where run 1's had none; that it is the TIO is *inferred*. The TIO
+logged no refusal and no dropped word, one lock read, four link-quality reads
+and ten reads of ``0x90038080``, and the TIOCA saw no access (in a model run).
+Node 1's console file stayed empty, which says nothing: the L1 holds that
+console back outside console mode.
+
+The XG2N's L1 received five requests on link 1, all for address
+``0x0ffff006`` and with no arguments: codes ``0x0003``, ``0x000e``,
+``0x0013``, ``0x000e`` and ``0x0009`` (in a model run). They are the first the
+PROM sent over a TIO word link; the base module's L1 saw these codes too,
+among others, on its node link. None was logged as unsupported, so the L1
+answered each; what the PROM did with the answers is *unknown*.
+
+The first unsupported access of run 4 is the SHub's, an 8-byte write at
+``0x120000000`` of value ``0x1000100000000``: ``firmware fatal-error exit: PAL
+reported a fault``, the same line that ended the earlier runs. A second start
+under gdb, stopped on that write, put it at ip ``0xffa0e650`` (in a model run,
+bundle granularity), the bundle of the bus error that follows. Why the PROM
+faults, what the fault is, and whether it depends on the TIO or on the
+headless node it was initializing, are *unknown*.
+
+Across the runs: run 1, with the TIO silent, printed "Found 2 objects" with no
+iochipset and the headless-node line. Runs 2 and 3, with the TIO answering,
+got less far and printed neither. Run 4, with the word link and the L1's second
+link, printed "Found 3 objects" with one iochipset, then the headless-node
+line, which is as far as run 1 went, with one iochipset counted for the first
+time. No run reached ``Shell>``.
 
 .. _prism-functional:
 
@@ -232,8 +279,8 @@ records, without asserting them, the "Found N objects" line, whether
 ``Shell>`` is reached, "ignoring board type" and "Ignoring probe of rev 1 CA
 bus" (no run has reached the attach, so their absence proves nothing yet), the
 other lines named above and the last console line. The acceptance not yet met
-is ``Shell>`` and a "Found N objects" line with an iochipset in it; run 1
-printed none. The test builds the two flash stores with the
+is ``Shell>``: run 4 printed a "Found N objects" line with an iochipset in it.
+The test builds the two flash stores with the
 ``qemu-sgi-machine-init`` tool for the Altix 350's two-module ring, whose
 flash layout is the same SHub 1 PROM store, since the machine has no catalogue
 entry. The test itself was not run as a test; the runs above were made by hand
