@@ -1253,6 +1253,35 @@ static void test_kona_head_0_is_steerable_with_its_cursor(void)
     qtest_quit(qts);
 }
 
+/*
+ * KONA's compose, made slow, runs off the main loop: a clock step across a
+ * retrace returns while the sample is out, and the frame follows.
+ */
+static void test_kona_retrace_during_compose(void)
+{
+    QTestState *qts = qtest_initf(
+        "-M origin2000,nodes=1,x-uncatalogued-graphics=on -smp 1 -m 64M -S "
+        "-display none -serial none -monitor none "
+        "-device sgi-kona,slot=io4,fabric-hub-widget=9,product=ir2,"
+        "display=dg5-2 -global sgi-kona.x-test-compose-delay-ms=2000 "
+        "-device display-shm,path=%s,x-test=on", sock_path);
+    Viewer *v = open_sgi();
+    VFrame f;
+    int64_t t0;
+
+    g_assert_true(v->head[0].present);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    g_usleep(300000);
+    t0 = g_get_monotonic_time();
+    qtest_clock_step(qts, 20 * 1000 * 1000);
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 1000000);
+    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    v_release(v, &f);
+    v_close(v);
+    qtest_quit(qts);
+}
+
 /* The default pipe realizes after display-shm sizes its table: no heads=. */
 static void test_default_pipe_heads_published(void)
 {
@@ -1389,6 +1418,8 @@ int main(int argc, char **argv)
                    test_rad4_head_is_not_steerable);
     qtest_add_func("display-shm-machine/kona-head-0-steerable-with-cursor",
                    test_kona_head_0_is_steerable_with_its_cursor);
+    qtest_add_func("display-shm-machine/kona-retrace-during-compose",
+                   test_kona_retrace_during_compose);
     qtest_add_func("display-shm-machine/kona-default-pipe-heads",
                    test_default_pipe_heads_published);
     qtest_add_func("display-shm-machine/vga-head", test_vga_head);

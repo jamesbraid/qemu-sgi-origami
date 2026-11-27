@@ -211,6 +211,17 @@ static uint64_t kona_wide_frames(QTestState *s)
     return n;
 }
 
+static uint64_t kona_tap_frames(QTestState *s)
+{
+    QDict *rsp = qtest_qmp(s, "{'execute': 'qom-get', 'arguments': "
+                           "{'path': %s, 'property': 'x-test-tap-frames'}}",
+                           KONA_QOM_PATH);
+    uint64_t n = qdict_get_uint(rsp, "return");
+
+    qobject_unref(rsp);
+    return n;
+}
+
 static void test_wide_tap(void)
 {
     QTestState *s = qtest_init(MACHINE_ARGS);
@@ -222,6 +233,10 @@ static void test_wide_tap(void)
         "{'execute': 'qom-set', 'arguments': {'path': %s, "
         "'property': 'x-test-tap', 'value': true}}", KONA_QOM_PATH);
     qtest_clock_step(s, 51 * 1000 * 1000);
+    /* The last frame goes out when its compose on a pool thread lands. */
+    for (int i = 0; i < 3000 && kona_tap_frames(s) < 3; i++) {
+        g_usleep(10000);
+    }
     for (int i = 0; i < 3; i++) {
         QDict *rsp = qtest_qmp(s, "{'execute': 'qom-get', 'arguments': "
                                "{'path': %s, 'property': %s}}",
