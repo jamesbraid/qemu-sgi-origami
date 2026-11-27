@@ -1003,6 +1003,8 @@ A machine with the Visual
 Workstation therefore needs ``libsgi_gpu.a``, which meson builds only with
 cargo and rustc 1.94 or newer: configure refuses the machine without it.
 
+.. _sgi-visws-cobalt-gpu:
+
 GPU back end
 ============
 
@@ -1148,6 +1150,45 @@ The engine hands a transfer to the back end through ``Gpu3d::xfer_line`` and
 ``Gpu3d::xfer_triangle``, and then keeps the batch open; until those two calls
 are made from the engine's vertex path, it closes the batch and runs every
 transfer on the CPU. The tests make the calls themselves, in that order.
+
+Scan-out on the GPU
+-------------------
+
+With ``x-gpu=gpu`` and a display, the engine composes Arsenic's plane
+(:ref:`sgi-visws-arsenic-scan-out`) on the GPU for a viewer that imports GPU
+images, from the frame buffer's pages in the pool, into the buffer the viewer
+was lent, and nothing is copied to the CPU. The CPU's compose from guest RAM
+stays the reference in every mode: the console, a screendump, a viewer that
+reads shared memory and the ``SGI_GPU=off`` machine all take it, and the GPU's
+frame equals it word for word (*approximation*, as the reference is).
+
+The Arsenic device keeps its registers and says what they describe: the size,
+the pixel format, linear or tiled, the pitch the width rule gives, the address
+of the frame buffer or tile list, the cursor, and the four colour tables as the
+gamma and colour maps make them. The engine reads the frame buffer from the
+pool, or the tile list from guest RAM and each tile it names, brings the pages
+that changed since the last frame into the pool (the same CPU-store log and
+write-back the batch uses, after closing the open batch), and a kernel draws
+each pixel: its bytes, the table lookup for the format, then the cursor, which
+bypasses the tables. Arsenic's arithmetic is not copied: the engine crate's
+tests compile the Arsenic crate's own ``Scanout::compose`` and compare, on the
+PROM's console, every pitch rule at 8, 16 and 32 bits, tiled planes with the
+tile list swapped by its pointer and by rewriting it, and random planes with
+random tables and cursors. The pool follows a swap or a store by a stale page
+reloaded, or found unchanged by its hash and not uploaded again; a reset or a
+state load makes every page stale.
+
+The compose is checked into a frame that is not lent, on any adapter. The lend
+itself, a dma-buf frame to a viewer, needs an adapter that exports memory and
+has not been run (*unknown*).
+
+The CPU draws the plane instead, and the model says nothing of it, where the
+GPU cannot give the CPU's picture: a line or a tile that is not RAM (the CPU
+shows zeros and logs it once), a page frame at 4 GB or above, a plane with more
+pages than the pool, a plane over 4096 pixels, or a device that failed. Such a
+plane stays on the CPU until the guest writes an Arsenic register. A row of a
+frame buffer that straddles two RAM regions is a bus failure to the CPU and
+black; the pool reads each page, so the GPU shows it (not exercised, *unknown*).
 
 Choosing the back end
 ---------------------

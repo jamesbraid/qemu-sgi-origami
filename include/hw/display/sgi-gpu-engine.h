@@ -47,6 +47,8 @@ SgiGpuEngineLend *sgi_gpu_vpro_lend_new(IrisEngine *engine, SgiGpu *gpu);
 SgiGpuEngineLend *sgi_gpu_kona_lend_new(IrisEngine *engine, SgiGpu *gpu);
 /* As sgi_gpu_vpro_lend_new for an MGRAS engine. */
 SgiGpuEngineLend *sgi_gpu_mgras_lend_new(IrisEngine *engine, SgiGpu *gpu);
+/* As sgi_gpu_vpro_lend_new for a Cobalt engine (Arsenic's plane, head 0). */
+SgiGpuEngineLend *sgi_gpu_cobalt_lend_new(IrisEngine *engine, SgiGpu *gpu);
 /* Before freeing the engine: later updates find nothing to lend. */
 void sgi_gpu_engine_lend_detach(SgiGpuEngineLend *l);
 /* Waits for every queued compose. */

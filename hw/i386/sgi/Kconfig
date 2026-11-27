@@ -57,7 +57,8 @@ config SGI_PIIX4_TEST_FIXTURE
 config SGI_ARSENIC
     bool
     default y
-    depends on I386 && HAVE_RUST
+    depends on I386 && HAVE_RUST && HAVE_SGI_GPU
+    select SGI_DISPLAY
 
 # The engine is the Rust crate rust/sgi-cobalt in libsgi_gpu.a, so the
 # machines that use it are left out of a build without that library.

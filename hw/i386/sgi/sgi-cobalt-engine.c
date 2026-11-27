@@ -22,6 +22,7 @@
 #include "hw/display/sgi/engine-host.h"
 #include "hw/display/sgi-gpu-engine.h"
 #include "sgi_cobalt.h"
+#include "sgi-arsenic.h"
 #include "sgi-cobalt-engine.h"
 
 #define COBALT_QUIESCE_NS (10 * NANOSECONDS_PER_SECOND)
@@ -58,6 +59,9 @@ struct SGICobaltEngineState {
     int gpu;
     SgiGpu *gpu_dev;
     SgiGpuRelease release;
+    /* Arsenic's scan-out, and the lend of the frames this engine composes for it. */
+    SGIArsenicState *display;
+    SgiGpuEngineLend *lend;
     qemu_irq irq;
 
     IrisEngine *engine;
@@ -271,15 +275,81 @@ static char *cobalt_get_gpu_stats(Object *obj, Error **errp)
 {
     SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
     IrisCobaltGpuStats st;
+    uint64_t composed = 0;
 
     if (!s->engine || sgi_cobalt_gpu_stats(s->engine, &st) != IRIS_ENGINE_OK) {
         return g_strdup("");
     }
+    sgi_cobalt_gpu_composed(s->engine, &composed);
     return g_strdup_printf("recorded=%" PRIu64 " cpu=%" PRIu64
                            " batches=%" PRIu64 " loaded=%" PRIu64
-                           " reused=%" PRIu64 " written-back=%" PRIu64,
+                           " reused=%" PRIu64 " written-back=%" PRIu64
+                           " composed=%" PRIu64,
                            st.recorded, st.cpu, st.batches, st.loaded,
-                           st.reused, st.written_back);
+                           st.reused, st.written_back, composed);
+}
+
+static bool cobalt_display_compose(void *opaque, const uint32_t *plane,
+                                   SgiGpuFrame *frame,
+                                   void (*done)(void *done_opaque, bool ok),
+                                   void *done_opaque);
+
+typedef struct CobaltCheck {
+    int finished;
+} CobaltCheck;
+
+static void cobalt_check_done(void *opaque, bool ok)
+{
+    qatomic_set(&((CobaltCheck *)opaque)->finished, ok ? 1 : -1);
+}
+
+/*
+ * For the qtest: Arsenic's plane composed on the GPU into a frame that is not
+ * lent, and how many of its words differ from the CPU's frame of the same
+ * plane; "none" where the GPU does not compose it.
+ */
+static char *cobalt_get_display_check(Object *obj, Error **errp)
+{
+    SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
+    uint32_t plane[SGI_ARSENIC_PLANE_WORDS];
+    const uint32_t *cpu;
+    CobaltCheck check = { };
+    SgiGpuFrame *frame;
+    uint32_t w, h;
+    unsigned differ = 0;
+    int64_t end;
+
+    if (!s->display || !s->lend ||
+        !sgi_arsenic_cpu_plane(s->display, plane, &cpu, &w, &h)) {
+        return g_strdup("none");
+    }
+    frame = sgi_gpu_frame_new(s->gpu_dev, w, h);
+    if (!frame) {
+        return g_strdup("none");
+    }
+    if (!cobalt_display_compose(s, plane, frame, cobalt_check_done, &check)) {
+        sgi_gpu_frame_free(frame);
+        return g_strdup("none");
+    }
+    end = g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+    while (!qatomic_read(&check.finished) && g_get_monotonic_time() < end) {
+        g_usleep(1000);
+    }
+    if (qatomic_read(&check.finished) == 1) {
+        g_autofree uint32_t *got = g_new(uint32_t, (size_t)w * h);
+
+        if (sgi_gpu_frame_read(frame, got, w)) {
+            for (size_t i = 0; i < (size_t)w * h; i++) {
+                differ += (got[i] & 0xffffff) != cpu[i];
+            }
+        } else {
+            differ = UINT_MAX;
+        }
+    } else {
+        differ = UINT_MAX;
+    }
+    sgi_gpu_frame_free(frame);
+    return g_strdup_printf("%ux%u differ=%u", w, h, differ);
 }
 
 static char *cobalt_get_gpu_adapter(Object *obj, Error **errp)
@@ -311,6 +381,8 @@ static void cobalt_instance_init(Object *obj)
     object_property_add_str(obj, "x-gpu-stats", cobalt_get_gpu_stats, NULL);
     object_property_add_str(obj, "x-gpu-adapter", cobalt_get_gpu_adapter,
                             NULL);
+    object_property_add_str(obj, "x-gpu-display-check",
+                            cobalt_get_display_check, NULL);
 }
 
 static void cobalt_vm_state(void *opaque, bool running, RunState state)
@@ -323,17 +395,75 @@ static void cobalt_vm_state(void *opaque, bool running, RunState state)
     }
     if (running) {
         iris_engine_resume(s->engine);
-    } else if (!sgi_engine_quiesce(s->engine, COBALT_QUIESCE_NS, &err)) {
-        error_report_err(err);
+    } else {
+        /* No compose is queued behind a stopped machine, or a saved one. */
+        if (s->lend) {
+            sgi_gpu_engine_lend_quiesce(s->lend);
+        }
+        if (!sgi_engine_quiesce(s->engine, COBALT_QUIESCE_NS, &err)) {
+            error_report_err(err);
+        }
     }
     cobalt_pump(s);
 }
+
+/*
+ * Arsenic's plane composed by the engine on the GPU, into the frame a viewer
+ * imports: the engine takes the plane, then draws it into the frame.
+ */
+static bool cobalt_display_usable(void *opaque)
+{
+    SGICobaltEngineState *s = opaque;
+
+    return s->engine && s->lend;
+}
+
+static bool cobalt_display_compose(void *opaque, const uint32_t *plane,
+                                   SgiGpuFrame *frame,
+                                   void (*done)(void *done_opaque, bool ok),
+                                   void *done_opaque)
+{
+    SGICobaltEngineState *s = opaque;
+    uint64_t generation;
+
+    /* The frame buffer's pages the CPU stored to since the engine last looked. */
+    if (s->cpu_log) {
+        sgi_engine_cpu_log_collect(s->cpu_log);
+    }
+    return s->engine && s->lend &&
+           sgi_cobalt_set_plane(s->engine, plane, SGI_ARSENIC_PLANE_WORDS) ==
+               IRIS_ENGINE_OK &&
+           sgi_gpu_engine_lend_compose(s->lend, frame, &generation, done,
+                                       done_opaque);
+}
+
+static void cobalt_display_quiesce(void *opaque)
+{
+    SGICobaltEngineState *s = opaque;
+
+    if (s->lend) {
+        sgi_gpu_engine_lend_quiesce(s->lend);
+    }
+}
+
+static const SGIArsenicGpu cobalt_display_ops = {
+    .usable = cobalt_display_usable,
+    .compose = cobalt_display_compose,
+    .quiesce = cobalt_display_quiesce,
+};
 
 /* Before the GPU closes, and from unrealize: free the engine holding it. */
 static void cobalt_gpu_release(void *opaque)
 {
     SGICobaltEngineState *s = opaque;
 
+    if (s->lend) {
+        /* No compose runs once Arsenic lets go, and none finds the engine. */
+        sgi_arsenic_clear_gpu(s->display);
+        sgi_gpu_engine_lend_detach(s->lend);
+        sgi_gpu_engine_lend_free(s->lend);
+        s->lend = NULL;
+    }
     if (s->engine) {
         if (s->gpu_dev) {
             sgi_gpu_unwatch_engine(s->gpu_dev, s->engine);
@@ -433,6 +563,14 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
     s->vm_state = qemu_add_vm_change_state_handler(cobalt_vm_state, s);
     if (s->gpu_dev) {
         sgi_gpu_add_release(&s->release, cobalt_gpu_release, s);
+        if (s->display) {
+            /* Without a lend the display stays on the CPU's compose. */
+            s->lend = sgi_gpu_cobalt_lend_new(s->engine, s->gpu_dev);
+            if (s->lend) {
+                sgi_arsenic_set_gpu(s->display, s->gpu_dev,
+                                    &cobalt_display_ops, s);
+            }
+        }
     }
 }
 
@@ -572,6 +710,9 @@ static const PropertyInfo prop_cobalt_gpu = {
 static const Property cobalt_properties[] = {
     DEFINE_PROP_LINK("dma-memory", SGICobaltEngineState, dma_mr,
                      TYPE_MEMORY_REGION, MemoryRegion *),
+    /* The display back end whose plane x-gpu=gpu composes on the GPU. */
+    DEFINE_PROP_LINK("display", SGICobaltEngineState, display,
+                     TYPE_SGI_ARSENIC, SGIArsenicState *),
     /* How many writes of each CPU window run the trace shows the value of. */
     DEFINE_PROP_UINT32("trace-aperture-values", SGICobaltEngineState,
                        aperture_values, 0),
