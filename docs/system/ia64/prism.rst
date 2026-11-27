@@ -319,8 +319,11 @@ whether the XG2N's NASID 2 window plays a part were not tested and are
 Functional test
 ---------------
 
-``test_prism_prom.py`` (thorough, skipped without ``PRISM_PROM``) runs the PROM
-from reset on the machine and asserts the SAL banner and the start of
+``test_prism_prom.py`` (thorough) takes the image from
+``$QEMU_TEST_SGI_ASSET_DIR/firmware/snprom-10.54/shub1snprom.bin``, or from the
+file ``PRISM_PROM`` names, and skips, naming the path it looked at, when
+neither exists. It runs the PROM from reset on the machine, logs how it stopped
+(the last console and log lines) before it asserts, and asserts the SAL banner and the start of
 "Discovering NUMAlink connectivity", which every run above printed. It
 records, without asserting them, the "Found N objects" line, whether
 ``Shell>`` is reached, "ignoring board type" and "Ignoring probe of rev 1 CA
@@ -330,5 +333,6 @@ is ``Shell>``: run 4 printed a "Found N objects" line with an iochipset in it.
 The test builds the two flash stores with the
 ``qemu-sgi-machine-init`` tool for the Altix 350's two-module ring, whose
 flash layout is the same SHub 1 PROM store, since the machine has no catalogue
-entry. The test itself was not run as a test; the runs above were made by hand
-with the same command.
+entry. The runs above were made by hand with the same command; the test itself
+ran once through ``tools/qtest`` with the image under an asset directory, and
+passed its two assertions.
