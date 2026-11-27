@@ -35,6 +35,7 @@
 #include "system/runstate.h"
 #include "system/system.h"
 #include "target/mips/cpu.h"
+#include "hw/mips/sgi/indigo.h"
 #include "hw/mips/sgi/sgi-board-cdrom.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
 #include "hw/mips/sgi/sgi-graphics.h"
@@ -46,92 +47,12 @@
 #define INDIGO_MC_BASE    0x1fa00000ULL
 /* The first 512 KiB of memory also answers at physical zero. */
 #define INDIGO_RAM_ALIAS  (512 * KiB)
-#define INDIGO_PROM_BASE  0x1fc00000ULL
-#define INDIGO_INT2_BASE  0x1fb801c0ULL
-#define INDIGO_HPC1_BASE  0x1fb80000ULL
-/*
- * Two Z85C30 blocks of 16 bytes, one register to a 32-bit slot; the third
- * block is not fitted and stays the HPC1's placeholder.
- */
-#define INDIGO_SCC_OFFSET 0xd00
-#define INDIGO_SCC_BLOCKS 2
-#define INDIGO_SCC_SIZE   0x10
-/* The clock's 32 registers, one byte to a 32-bit slot. */
-#define INDIGO_RTC_OFFSET 0xe00
-/* INT2 local 0 bit 5 takes the blocks' interrupts, ORed. */
-#define INDIGO_INT2_SERIAL 5
-/* The WD33C93's two byte ports, and its interrupt in INT2 local 0. */
-#define INDIGO_SCSI_OFFSET 0x120
-#define INDIGO_INT2_SCSI 2
-/* The Ethernet chip's eight registers, and its interrupt in INT2 local 0. */
-#define INDIGO_ENET_OFFSET 0x100
-#define INDIGO_INT2_ENET 3
-/*
- * The GIO bus's three interrupt lines, shared by the slots, and their INT2
- * inputs.
- */
-#define INDIGO_GIO_LINES  3
-#define INDIGO_GIO_SLOTS  3
-static const unsigned indigo_gio_int2_input[INDIGO_GIO_LINES] = { 0, 6, 15 };
-/* The DSP's interrupt is INT2 local 1 bit 4, source line 8 + 4. */
-#define INDIGO_INT2_DSP 12
-/* The Express board's retrace status is INT2's VME status bit 0, line 16. */
-#define INDIGO_INT2_RETRACE_STATUS 16
-/*
- * The 4 MiB graphics window; an Entry board sits at its end, 32 KiB a head,
- * and an Express board fills it.
- */
-#define INDIGO_GFX_BASE   0x1f000000ULL
-#define INDIGO_GFX_SIZE   (4 * MiB)
-#define INDIGO_LG1_BASE   0x1f3f0000ULL
-#define INDIGO_LG1_SIZE   0x8000ULL
-#define INDIGO_LG1_HEADS  2
-/* The empty option slots, 0x1f400000 up to the HPC1 windows' bases. */
-#define INDIGO_OPTION_BASE 0x1f400000ULL
-#define INDIGO_OPTION_SIZE (6 * MiB)
 /* Writes logged for each GIO window before it goes quiet. */
 #define INDIGO_GIO_LOG_CAP 64
 /* The second and third HPC1 slots, empty on this model. */
 #define INDIGO_HPC1_SECOND_BASE 0x1fb00000ULL
 #define INDIGO_HPC1_THIRD_BASE  0x1f980000ULL
-
-/*
- * A GIO window that drops writes, logged once per address; @mc gets
- * time-outs.
- */
-typedef struct IndigoGioWindow {
-    const char *what;
-    hwaddr base;
-    SGIMCState *mc;
-    unsigned logged;
-    GHashTable *seen;
-} IndigoGioWindow;
-
-typedef struct IndigoMachineState {
-    MachineState parent;
-    MemoryRegion ram_alias;
-    MemoryRegion prom;
-    MemoryRegion gio_graphics;
-    MemoryRegion gio_options;
-    IndigoGioWindow gfx_window;
-    IndigoGioWindow option_window;
-    SGIGraphicsPipes pipes;
-    /* The Entry board at each head of the graphics window, by head. */
-    DeviceState *lg1[INDIGO_LG1_HEADS];
-    /* The Express board, which takes the whole window. */
-    DeviceState *gr2;
-    /* mac=, or NULL for the derived default. */
-    char *mac;
-    SGIBoardIdentityInputs identity;
-    /* Catalogue storage item name -> the block node or drive it binds. */
-    GHashTable *storage;
-    /*
-     * nvram0's block backend, or NULL without a store (or before an
-     * incoming migration has finished).
-     */
-    BlockBackend *nvram;
-    DeviceState *nvram_hpc1;
-} IndigoMachineState;
+static const unsigned indigo_gio_int2_input[INDIGO_GIO_LINES] = { 0, 6, 15 };
 
 /* An unclaimed read in the graphics window gives 0; a write is dropped. */
 static uint64_t indigo_gio_zero_read(void *opaque, hwaddr addr, unsigned size)
@@ -218,9 +139,9 @@ static const SGIModelNode *indigo_node(void)
 }
 
 /* An HPC1 window at @base; an empty slot bus-errors, so software sees it. */
-static DeviceState *indigo_create_hpc1(MachineState *machine,
-                                       const char *name, hwaddr base,
-                                       bool present)
+DeviceState *indigo_create_hpc1(MachineState *machine,
+                                const char *name, hwaddr base,
+                                bool present)
 {
     DeviceState *hpc1 = qdev_new("sgi-hpc1");
     SysBusDevice *sbd = SYS_BUS_DEVICE(hpc1);
@@ -239,7 +160,7 @@ static void indigo_nvram_write(void *opaque, unsigned word, uint16_t value)
     int ret = blk_pwrite(opaque, 2 * word, sizeof(bytes), bytes, 0);
 
     if (ret < 0) {
-        error_report_once("indigo-r4000: cannot write nvram0: %s",
+        error_report_once("indigo: cannot write nvram0: %s",
                           strerror(-ret));
     }
 }
@@ -251,13 +172,13 @@ static BlockBackend *indigo_open_nvram(const char *node, DeviceState *hpc1)
     BlockBackend *blk;
 
     if (bdrv_is_read_only(bs)) {
-        error_setg(&error_fatal, "indigo-r4000: nvram0 needs a writable node");
+        error_setg(&error_fatal, "indigo: nvram0 needs a writable node");
     }
     blk = blk_new(qemu_get_aio_context(),
                   BLK_PERM_CONSISTENT_READ | BLK_PERM_WRITE, BLK_PERM_ALL);
     if (blk_insert_bs(blk, bs, &error_fatal) < 0 ||
         blk_attach_dev(blk, hpc1) < 0) {
-        error_setg(&error_fatal, "indigo-r4000: cannot attach nvram0");
+        error_setg(&error_fatal, "indigo: cannot attach nvram0");
     }
     return blk;
 }
@@ -275,7 +196,7 @@ static void indigo_nvram_late(void *opaque, bool running, RunState state)
     }
 }
 
-static void indigo_bind_nvram(IndigoMachineState *s, DeviceState *hpc1)
+void indigo_bind_nvram(IndigoMachineState *s, DeviceState *hpc1)
 {
     const char *node = sgi_storage_node(s->storage, "nvram0");
     uint8_t image[256];
@@ -293,7 +214,7 @@ static void indigo_bind_nvram(IndigoMachineState *s, DeviceState *hpc1)
     ret = blk_pread(s->nvram, 0, sizeof(image), image, 0);
     if (ret < 0) {
         error_setg_errno(&error_fatal, -ret,
-                         "indigo-r4000: cannot read nvram0");
+                         "indigo: cannot read nvram0");
     }
     sgi_hpc1_load_nvram(hpc1, image);
     sgi_hpc1_set_nvram_writer(hpc1, indigo_nvram_write, s->nvram);
@@ -309,13 +230,8 @@ static bool indigo_blank_address(const uint8_t *a)
     return !memcmp(a, zero, 6) || !memcmp(a, ones, 6);
 }
 
-/*
- * INT2 overlays the first HPC1's window; the MC forwards its four outputs to
- * IP2 to IP5. The MC's graphics-DMA output is INT2's local 0 bit 4 and its
- * bus-error interrupt is IP6.
- */
-static DeviceState *indigo_create_int2(MachineState *machine, MIPSCPU *cpu,
-                                       DeviceState *mc)
+/* INT2 overlays the first HPC1's window. */
+DeviceState *indigo_create_int2_device(MachineState *machine)
 {
     DeviceState *int2 = qdev_new("sgi-int2");
     SysBusDevice *sbd = SYS_BUS_DEVICE(int2);
@@ -323,6 +239,16 @@ static DeviceState *indigo_create_int2(MachineState *machine, MIPSCPU *cpu,
     object_property_add_child(OBJECT(machine), "int2", OBJECT(int2));
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map(sbd, 0, INDIGO_INT2_BASE);
+    return int2;
+}
+
+/* The MC forwards INT2's four outputs to IP2 to IP5; its own error is IP6. */
+static DeviceState *indigo_create_int2(MachineState *machine, MIPSCPU *cpu,
+                                       DeviceState *mc)
+{
+    DeviceState *int2 = indigo_create_int2_device(machine);
+    SysBusDevice *sbd = SYS_BUS_DEVICE(int2);
+
     for (int i = 0; i < 4; i++) {
         sysbus_connect_irq(sbd, i, qdev_get_gpio_in(mc, i));
         qdev_connect_gpio_out(mc, i, cpu->env.irq[2 + i]);
@@ -333,7 +259,7 @@ static DeviceState *indigo_create_int2(MachineState *machine, MIPSCPU *cpu,
 }
 
 /* Each GIO line is the OR of its slots' outputs; no board drives one yet. */
-static void indigo_create_gio_irqs(MachineState *machine, DeviceState *int2)
+void indigo_create_gio_irqs(MachineState *machine, DeviceState *int2)
 {
     for (int i = 0; i < INDIGO_GIO_LINES; i++) {
         g_autofree char *name = g_strdup_printf("gio-irq%d", i);
@@ -348,7 +274,7 @@ static void indigo_create_gio_irqs(MachineState *machine, DeviceState *int2)
 }
 
 /* -serial 0 is connector 1 (block 1, channel B), -serial 1 connector 2. */
-static void indigo_create_scc(MachineState *machine, DeviceState *int2)
+void indigo_create_scc(MachineState *machine, DeviceState *int2)
 {
     DeviceState *gate = qdev_new(TYPE_OR_IRQ);
 
@@ -376,7 +302,7 @@ static void indigo_create_scc(MachineState *machine, DeviceState *int2)
 }
 
 /* The real-time clock starts at -rtc and counts on the virtual clock. */
-static void indigo_create_rtc(MachineState *machine)
+void indigo_create_rtc(MachineState *machine)
 {
     DeviceState *rtc = qdev_new("dp8573a");
     struct tm tm;
@@ -417,7 +343,7 @@ static void indigo_create_audio(MachineState *machine)
 }
 
 /* The SCSI controller over the first HPC1's window; INT2 local 0 bit 2. */
-static void indigo_create_scsi(MachineState *machine, DeviceState *int2)
+void indigo_create_scsi(MachineState *machine, DeviceState *int2)
 {
     DeviceState *hpc1 = DEVICE(object_resolve_path_component(OBJECT(machine),
                                                              "hpc1"));
@@ -440,7 +366,7 @@ static void indigo_create_scsi(MachineState *machine, DeviceState *int2)
  * goes into the EEPROM, where the PROM reads it; the chip's own copy comes
  * from the guest. A -nic mac= that differs from it is refused.
  */
-static void indigo_create_enet(MachineState *machine, DeviceState *int2)
+void indigo_create_enet(MachineState *machine, DeviceState *int2)
 {
     IndigoMachineState *s = (IndigoMachineState *)machine;
     DeviceState *hpc1 = DEVICE(object_resolve_path_component(OBJECT(machine),
@@ -460,7 +386,7 @@ static void indigo_create_enet(MachineState *machine, DeviceState *int2)
         if (!indigo_blank_address(stored)) {
             /* The store's address stands: the PROM does not change it. */
             if (s->mac && memcmp(stored, address.a, sizeof(stored))) {
-                error_setg(&error_fatal, "indigo-r4000: mac=%s conflicts "
+                error_setg(&error_fatal, "indigo: mac=%s conflicts "
                            "with the station address %02x:%02x:%02x:%02x:"
                            "%02x:%02x that nvram0 holds; drop mac= or use "
                            "a new store", text, stored[0], stored[1],
@@ -499,7 +425,7 @@ static void indigo_create_enet(MachineState *machine, DeviceState *int2)
     }
 }
 
-static void indigo_cpu_reset(void *opaque)
+void indigo_cpu_reset(void *opaque)
 {
     cpu_reset(CPU(opaque));
 }
@@ -675,7 +601,7 @@ static void indigo_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
     s->lg1[head] = dev;
 }
 
-static void indigo_instance_finalize(Object *obj)
+void indigo_instance_finalize(Object *obj)
 {
     IndigoMachineState *s = (IndigoMachineState *)obj;
 
@@ -688,57 +614,52 @@ static void indigo_instance_finalize(Object *obj)
     }
 }
 
-static void indigo_load_prom(IndigoMachineState *s, uint64_t size)
+void indigo_load_prom(IndigoMachineState *s, uint64_t size)
 {
     MachineState *machine = MACHINE(s);
+    const char *name = MACHINE_GET_CLASS(machine)->name;
     g_autofree char *path = NULL;
     int64_t length;
 
     if (!machine->firmware) {
-        error_setg(&error_fatal, "indigo-r4000: no boot PROM: pass -bios");
+        error_setg(&error_fatal, "%s: no boot PROM: pass -bios", name);
     }
     path = qemu_find_file(QEMU_FILE_TYPE_BIOS, machine->firmware);
     if (!path) {
-        error_setg(&error_fatal, "indigo-r4000: cannot find the boot PROM '%s'",
+        error_setg(&error_fatal, "%s: cannot find the boot PROM '%s'", name,
                    machine->firmware);
     }
     length = get_image_size(path, &error_fatal);
     if (length != size) {
-        error_setg(&error_fatal, "indigo-r4000: the boot PROM must be %" PRIu64
-                   " bytes, '%s' is %" PRId64, size, machine->firmware,
+        error_setg(&error_fatal, "%s: the boot PROM must be %" PRIu64
+                   " bytes, '%s' is %" PRId64, name, size, machine->firmware,
                    length);
     }
     memory_region_init_rom(&s->prom, NULL, "indigo.prom", size,
                            &error_fatal);
     if (load_image_mr(path, &s->prom) != size) {
-        error_setg(&error_fatal, "indigo-r4000: cannot read the boot PROM '%s'",
+        error_setg(&error_fatal, "%s: cannot read the boot PROM '%s'", name,
                    path);
     }
     memory_region_add_subregion(get_system_memory(), INDIGO_PROM_BASE,
                                 &s->prom);
 }
 
-static void indigo_init(MachineState *machine)
+void indigo_check_launch(MachineState *machine, const char *product,
+                         const SGIModelNode *node)
 {
     IndigoMachineState *s = (IndigoMachineState *)machine;
-    const SGIModelNode *node = indigo_node();
-    const SGIModelProcessor *processor = node->cpu_slots->value->assembly;
-    MemoryRegion *system = get_system_memory();
+    const char *name = MACHINE_GET_CLASS(machine)->name;
     uint64List *accepted;
-    DeviceState *cpu_dev;
-    MIPSCPU *cpu;
-    Clock *cpuclk;
-    DeviceState *mc;
-    DeviceState *int2;
 
     if (machine->kernel_filename) {
-        error_setg(&error_fatal, "indigo-r4000 does not support -kernel: boot "
-                   "through the PROM");
+        error_setg(&error_fatal, "%s does not support -kernel: boot through "
+                   "the PROM", name);
     }
     sgi_board_identity_resolve(&s->identity, SGI_BOARD_FAMILY_ADDRESS, s->mac,
                                &error_fatal);
-    sgi_storage_check(s->storage, "indigo-r4000", "indigo-r4000",
-                      sgi_model_find_topology("indigo-r4000"), &error_fatal);
+    sgi_storage_check(s->storage, name, product,
+                      sgi_model_find_topology(product), &error_fatal);
     for (accepted = node->accepted_memory_mib; accepted;
          accepted = accepted->next) {
         if (accepted->value * MiB == machine->ram_size) {
@@ -753,9 +674,24 @@ static void indigo_init(MachineState *machine)
             g_string_append_printf(sizes, "%s%" PRIu64,
                                    sizes->len ? ", " : "", accepted->value);
         }
-        error_setg(&error_fatal, "indigo-r4000: memory must be one of %s MiB",
+        error_setg(&error_fatal, "%s: memory must be one of %s MiB", name,
                    sizes->str);
     }
+}
+
+static void indigo_init(MachineState *machine)
+{
+    IndigoMachineState *s = (IndigoMachineState *)machine;
+    const SGIModelNode *node = indigo_node();
+    const SGIModelProcessor *processor = node->cpu_slots->value->assembly;
+    MemoryRegion *system = get_system_memory();
+    DeviceState *cpu_dev;
+    MIPSCPU *cpu;
+    Clock *cpuclk;
+    DeviceState *mc;
+    DeviceState *int2;
+
+    indigo_check_launch(machine, "indigo-r4000", node);
     indigo_load_prom(s, node->flash->size);
     sgi_graphics_pipes_init(&s->pipes, MACHINE_GET_CLASS(s)->name,
                             sgi_model_find_topology("indigo-r4000"), 1, false,
@@ -816,11 +752,10 @@ static uint64_t indigo_default_ram(const SGIModelNode *node)
     return total;
 }
 
-static void indigo_class_init(ObjectClass *oc, const void *data)
+void indigo_class_init_common(ObjectClass *oc, const char *product)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
-    HotplugHandlerClass *hc = HOTPLUG_HANDLER_CLASS(oc);
-    const SGIModelTopology *t = sgi_model_find_topology("indigo-r4000");
+    const SGIModelTopology *t = sgi_model_find_topology(product);
     const SGIModelNode *node = t->nodes->value;
     const char **cpu_types = g_new0(const char *, 2);
 
@@ -828,7 +763,6 @@ static void indigo_class_init(ObjectClass *oc, const void *data)
     cpu_types[0] = g_strconcat(node->cpu_slots->value->assembly->kind,
                                MIPS_CPU_TYPE_SUFFIX, NULL);
     mc->desc = t->description;
-    mc->init = indigo_init;
     mc->valid_cpu_types = cpu_types;
     mc->default_cpu_type = cpu_types[0];
     mc->default_cpus = 1;
@@ -842,7 +776,7 @@ static void indigo_class_init(ObjectClass *oc, const void *data)
     /* The catalogue's one writable store, the HPC1's serial EEPROM. */
     for (const SGIModelOfferingList *entry = sgi_model_partial_offerings();
          entry; entry = entry->next) {
-        if (!g_str_equal(entry->value->product, "indigo-r4000")) {
+        if (!g_str_equal(entry->value->product, product)) {
             continue;
         }
         for (const SGIModelStorageItemList *item = entry->value->storage;
@@ -856,6 +790,15 @@ static void indigo_class_init(ObjectClass *oc, const void *data)
     mc->no_parallel = true;
     mc->no_floppy = true;
     mc->no_cdrom = true;
+}
+
+static void indigo_class_init(ObjectClass *oc, const void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+    HotplugHandlerClass *hc = HOTPLUG_HANDLER_CLASS(oc);
+
+    indigo_class_init_common(oc, "indigo-r4000");
+    mc->init = indigo_init;
     mc->get_hotplug_handler = indigo_get_hotplug_handler;
     hc->pre_plug = indigo_pre_plug;
     hc->plug = indigo_plug;

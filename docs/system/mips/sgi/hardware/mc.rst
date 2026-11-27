@@ -717,8 +717,7 @@ the processor interface controller, with three memory banks, and no MC
 log also records the removal of R3000 support). The R3000 PROM touches a few
 offsets in the ``0x1fa00000`` page that do not match any register here, so none
 of this page applies to that board (*inferred*: the schematic names no
-address). That part's registers, bank encoding and sizing sequence are
-*unknown*.
+address). That part's registers and bank encoding are on :doc:`pic1`.
 
 .. _sgi-mc-limits:
 

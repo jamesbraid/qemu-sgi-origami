@@ -16,14 +16,14 @@ use migration::{self, prelude::*};
 use qom::prelude::*;
 use sgi_dev_common::{log_ln, AttrOps, AttrOpsBuilder};
 use system::{bindings::hwaddr, prelude::*};
-use util::prelude::*;
+use util::{prelude::*, timer::CLOCK_VIRTUAL};
 
 use crate::{
     dsp::{self, Dsp, Release, SRAM_WORDS},
     enet_dma::EnetDma,
-    regs::dsp_dma_count,
+    regs::{dsp_counter, dsp_dma_count, endian},
     scsi_dma::ScsiDma,
-    state::{image_word, Image, Note, Regs, WINDOW, WORDS},
+    state::{image_word, lane, Image, Note, Regs, WINDOW, WORDS},
 };
 
 ::trace::include_trace!("hw_misc");
@@ -33,6 +33,10 @@ const LOG_LIMIT: usize = 256;
 
 /// Whether a DSP transfer that wrapped past the DSP memory has been logged.
 static DMA_WRAP_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// The counter's period in picoseconds: the 33.3 MHz GIO clock of a board
+/// with no graphics or one LG1. Other boards' clocks are not modelled yet.
+const COUNTER_PS: u128 = 30030;
 
 /// The host offset of the DSP's register @reg, which it addresses from
 /// y:$ffe0 in steps of one.
@@ -81,9 +85,13 @@ pub struct Hpc1State {
     /// Sysbus interrupt 8: pulsed when a host access changes what the DSP can
     /// poll, so a DSP waiting without an interrupt gets another turn.
     dsp_wake: InterruptSource,
+    /// Sysbus interrupt 9: pulsed by a store to a register this HPC1 lacks.
+    absent_out: InterruptSource,
     /// A DSP core runs the DSP's program, so the model's stand-in replies
     /// stay silent.
     dsp_core: BqlCell<bool>,
+    /// A pre-1.5 HPC1, the R3000 board's: it has no endian register.
+    pre_1_5: BqlCell<bool>,
     /// The DSP memory: 24-bit words in 32-bit slots.
     sram: [BqlCell<u32>; SRAM_WORDS],
     /// False for a slot with no controller in it.
@@ -216,10 +224,22 @@ impl Hpc1State {
         }
     }
 
+    /// The pre-1.5 part's 24-bit counter at +0x194: virtual time in GIO clocks,
+    /// so a reset does not restart it and migration needs nothing from it.
+    fn counter(&self) -> u32 {
+        (u128::from(CLOCK_VIRTUAL.get_ns()) * 1000 / COUNTER_PS) as u32 & 0xff_ffff
+    }
+
     fn read(&self, off: hwaddr, size: u32) -> Option<u32> {
         if !self.present {
             trace::trace_sgi_hpc1_empty_slot(off, false);
             return None;
+        }
+        if self.pre_1_5.get() && off & !3 == dsp_counter::OFFSET {
+            let (mask, shift) = lane(off, size);
+            let value = (self.counter() & mask) >> shift;
+            trace::trace_sgi_hpc1_access(false, off, size, value);
+            return Some(value);
         }
         if dsp::in_sram(off) {
             return Some(dsp::sram_read(&self.sram, off, size));
@@ -254,6 +274,11 @@ impl Hpc1State {
         trace::trace_sgi_hpc1_access(true, off, size, value);
         if dsp::in_sram(off) {
             dsp::sram_write(&self.sram, off, size, value);
+            return true;
+        }
+        if self.pre_1_5.get() && off & !3 == endian::OFFSET {
+            self.absent_out.pulse();
+            self.log("write", off, Some(Note::Unimplemented));
             return true;
         }
         if Dsp::handles(off) {
@@ -308,7 +333,9 @@ impl Hpc1State {
         uninit_field_mut!(*this, dsp_reset).write(Default::default());
         uninit_field_mut!(*this, dsp_irqa).write(Default::default());
         uninit_field_mut!(*this, dsp_wake).write(Default::default());
+        uninit_field_mut!(*this, absent_out).write(Default::default());
         uninit_field_mut!(*this, dsp_core).write(Default::default());
+        uninit_field_mut!(*this, pre_1_5).write(Default::default());
         uninit_field_mut!(*this, sram).write([const { BqlCell::new(0) }; SRAM_WORDS]);
     }
 
@@ -324,6 +351,7 @@ impl Hpc1State {
         self.init_irq(&self.dsp_reset);
         self.init_irq(&self.dsp_irqa);
         self.init_irq(&self.dsp_wake);
+        self.init_irq(&self.absent_out);
     }
 
     fn realize(&self) -> util::Result<()> {
@@ -528,6 +556,17 @@ pub unsafe extern "C" fn sgi_hpc1_get_eaddr(s: *const Hpc1State, mac: *mut u8) {
 pub unsafe extern "C" fn sgi_hpc1_dsp_attach(s: *const Hpc1State) {
     // SAFETY: the caller passes a valid device.
     unsafe { &*s }.dsp_core.set(true);
+}
+
+/// Make this a pre-1.5 HPC1: no endian register, and +0x194 counts.
+///
+/// # Safety
+///
+/// `s` must point to an HPC1.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_hpc1_set_pre_1_5(s: *const Hpc1State) {
+    // SAFETY: the caller passes a valid device.
+    unsafe { &*s }.pre_1_5.set(true);
 }
 
 /// The 24 bits of DSP memory word `word` (0 to 32767).

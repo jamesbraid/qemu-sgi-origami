@@ -2092,6 +2092,7 @@ void qtest_cb_for_every_machine(void (*cb)(const char *machine),
             g_str_equal("onyx4", machines[i].name) ||
             g_str_equal("tezro", machines[i].name) ||
             g_str_equal("indigo-r4000", machines[i].name) ||
+            g_str_equal("indigo-r3000", machines[i].name) ||
             g_str_equal("octane", machines[i].name) ||
             g_str_equal("octane2", machines[i].name) ||
             g_str_equal("o2plus", machines[i].name) ||

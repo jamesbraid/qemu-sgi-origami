@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: BSD-3-Clause
+configuration_version: 1
+layers:
+- layers/architectures/ip12.yaml
+- layers/assemblies/ip12.yaml
+- layers/modules/indigo-r3000.yaml
+- layers/products/indigo-r3000.yaml

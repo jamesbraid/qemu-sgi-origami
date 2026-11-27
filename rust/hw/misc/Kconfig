@@ -11,6 +11,9 @@ config X_SGI_HPC1_RUST
 config X_SGI_INT2_RUST
     bool
 
+config X_SGI_PIC1_RUST
+    bool
+
 config X_DP8573A_RUST
     bool
 

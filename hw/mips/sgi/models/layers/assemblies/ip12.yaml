@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: assembly
+  id: ip12
+  platform: ip12
+  requires: {architecture: ip12}
+  contract: {board_ip: IP12}
+  capacity:
+    cpu_slots_per_node: 1
+    dimm_slots_per_node: 12
+    memory_banks_per_node: 3
+    dimms_per_bank: 4
+    supported_bank_sizes_mib: [4, 8, 16, 32]
+    provenance: derived
+    sources:
+    - "qemu:docs/system/mips/sgi/hardware/pic1.rst#sgi-pic1-memory"
+    - "qemu:docs/system/mips/sgi/ip12.rst#sgi-ip12-memory"
+    notes: >-
+      The board has three banks of four SIMM sockets. The PROM sizes a bank
+      up to 32 MiB, so that is the largest the model offers. The shipped
+      SIMM sizes are unknown.
+  memory_kits:
+  - id: bank-32
+    dimms: 4
+    dimm_mib: 8
+    banks: [32]
+    provenance: derived
+    sources:
+    - "qemu:docs/system/mips/sgi/ip12.rst#sgi-ip12-memory"
+    notes: >-
+      A valid group, chosen as the default; what a factory fitted is not stated.

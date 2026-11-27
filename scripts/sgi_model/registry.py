@@ -24,6 +24,7 @@ PRODUCT_MODELS = {
     "altix4700": "altix4700-iru",
     "prism": "prism-power",
     "indigo-r4000": "indigo-r4000",
+    "indigo-r3000": "indigo-r3000",
 }
 PRODUCT_NAMES = tuple(PRODUCT_MODELS)
 # Products every one of whose offerings is planned: the model input compiles,
@@ -101,6 +102,7 @@ IMPLEMENTED_TOPOLOGIES = (
     "altix350-dual-plane",
     "prism-power",
     "indigo-r4000",
+    "indigo-r3000",
 )
 
 # The compositions that declare variants, by file name, each compiling to
@@ -176,6 +178,7 @@ HOSTID_SOURCES = {
     "altix4700": "address", "prism": "address",
     "magnum": "none",
     "indigo-r4000": "address",
+    "indigo-r3000": "address",
 }
 
 # The user-facing devices a launch may attach, by QEMU machine name.
@@ -216,6 +219,7 @@ DEVICES = {
     "altix4700": {"usb": False, "tablet": False},
     "prism": {"usb": False, "tablet": False},
     "indigo-r4000": {"usb": False, "tablet": False},
+    "indigo-r3000": {"usb": False, "tablet": False},
 }
 
 _ICOUNT_SHIFTS = list(range(11))
@@ -243,12 +247,10 @@ def clock_record(machine_name: str) -> dict:
     other machine's counted time runs on the virtual clock. The Altix 350
     runs without counting only, so it lists no shift, and so do the
     Altix 330, 3300, 4700 and the Prism. The Magnum lists none either but
-    boots on either clock. The Indigo's PROM rejects a speed-test loop under
-    20 timer ticks; shift 5 is the nearest shift above that
-    (docs/system/mips/sgi/ip20.rst, sgi-ip20-clock). It also holds the guest
-    to real time, since IRIX's idle loop never halts an R4000 and the guest
-    clock would otherwise run ahead of the host. The O2 without counting also
-    turns on timer-cpu-time, which its identity chip needs on a loaded host."""
+    boots on either clock. Both Indigos default to shift 5 and real time
+    (docs/system/mips/sgi/ip20.rst, sgi-ip20-clock; ip12.rst, sgi-ip12-clock).
+    The O2 without counting also turns on timer-cpu-time, which its identity
+    chip needs on a loaded host."""
     record = _clock_fields(machine_name)
     check_clock_record(machine_name, record)
     return record
@@ -264,7 +266,7 @@ def _clock_fields(machine_name: str) -> dict:
         return {"icount-shifts": [], "icount-off": True,
                 "default-rtc": "host", "rtc": ["host", "vm"],
                 "vm-needs-icount": False}
-    if machine_name == "indigo-r4000":
+    if machine_name in ("indigo-r4000", "indigo-r3000"):
         return {"default-icount-shift": 5, "default-icount-sleep": True,
                 "icount-shifts": [5], "icount-off": True,
                 "default-rtc": "vm", "rtc": ["vm"],

@@ -1,0 +1,472 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _sgi-ip12:
+
+===============
+IP12: products
+===============
+
+The ``indigo-r3000`` machine (``hw/mips/sgi/indigo-r3000.c``) builds the R3000
+Indigo board, an :term:`IP12 <IP number>` with one R3000A processor and its
+R3010 floating point unit, main memory placed by the PIC1 and a stock boot
+:term:`PROM` that the user supplies. The board's memory and bus controller is
+modelled (:doc:`hardware/pic1`), and so are the interrupt controller and timer
+(:doc:`hardware/int2`), the serial controllers (:doc:`hardware/z85c30`), the
+real-time clock (:doc:`hardware/dp8573a`), the SCSI controller with the HPC1's
+SCSI channel (:doc:`hardware/wd33c93`) and the Ethernet controller with the
+HPC1's Ethernet channels (:doc:`hardware/seeq8003`). The processor is
+described on :doc:`hardware/r3000`. No graphics board, no audio board and no
+keyboard or mouse are fitted yet. Most of the I/O controller is not modelled:
+its address ranges answer through logging placeholders. The stock PROM
+reaches its maintenance menu and its :term:`Command Monitor` prompt on the serial
+console (:ref:`sgi-ip12-firmware`).
+This page is the hardware contract the machine model in
+``hw/mips/sgi/models/`` cites: what is fitted, how it is mapped, what the
+emulator chose where the hardware is not known, and which sources back each
+statement.
+
+Facts are rated as described in :ref:`sgi-ratings`. Nothing on this page was
+measured on a board. Everything that depends on how the R3000 behaves is
+*unknown* as a hardware fact, because no R3000 manual is cited (see
+:doc:`hardware/r3000`).
+
+.. _sgi-ip12-sources:
+
+Sources
+=======
+
+Reverse-engineering notes, read for this page at commit
+``a1ba8d285dd83eee8f0959f08eed0fbd30ef4331`` of the chips repository:
+``platforms/ip12/README.md`` (the board, its address map and interrupt
+numbering) and ``devices/pic1`` (read for
+:doc:`hardware/pic1`). They read the board's published schematic, the public
+NetBSD ``sgimips`` driver and the software the board ran. The notes' grade
+*established* from a shipped binary or header is a *software expectation*
+here, since neither measures the hardware.
+
+- The stock Indigo R3000 PROM 4.0.1 Rev C, :src:`ip12-prom-4.0.1c`, a
+  262144-byte image.
+- A published hardware inventory (``hinv``) of an R3000 Indigo,
+  :src:`usenet-376577a2`: one 33 MHz IP12 processor, an R2000A/R3000
+  processor revision 3.0 with an R2010A/R3010 floating point unit revision 4.0,
+  32 Kbytes of instruction cache and 32 Kbytes of data cache, 48 Mbytes of
+  memory, an LG1 graphics board and audio processor revision 3 (*observed*).
+
+.. _sgi-ip12-machines:
+
+Machines
+========
+
+.. _sgi-ip12-products:
+
+Products
+--------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Machine
+     - Processor
+     - Memory
+     - Basis
+   * - ``indigo-r3000``
+     - one R3000A with an R3010, big-endian
+     - up to three banks of four SIMMs, 32 MiB by default; 4 MiB to 96 MiB
+       (:ref:`sgi-ip12-memory`)
+     - the board's address map and the PROM's reset path
+
+The board is the one SGI's owner's guide calls the "IRIS Indigo R3000"
+(:src:`007-9065-050` printed pages 41 and 45, *established*). The R4000
+Indigo is another board with another memory controller (:doc:`ip20`). The
+same board design is the Personal IRIS 4D/30 and 4D/35, which has a VME bus
+instead of GIO option slots and is not modelled. A board of revision 6 or more
+that reports itself an Indigo is a "Hollywood Light" variant
+(*software expectation*: the kernel's board tests), whose differences are
+*unknown*; the model builds a board of revision 0.
+
+.. _sgi-ip12-processors:
+
+Processors
+----------
+
+The board fits one R3000A with an R3010 floating point unit. The catalogue
+lists the part at 33 MHz with 32 KiB instruction and data caches and no
+secondary cache (*observed*): the inventory in :src:`usenet-376577a2` reports
+that. The catalogue records the cache size as 0 MiB of secondary cache; the
+primary caches are not a catalogue field. The public NetBSD driver lists 30, 33 and 36 MHz parts
+(*inferred*: the notes could not check it), and the model lists only the
+33 MHz part.
+
+The CPU type is ``R3000A``, and its model is :doc:`hardware/r3000`. The model
+feeds the 33 MHz clock to the processor's clock input and does not use it:
+the processor has no Count and Compare registers, so the machine starts no
+processor timer, and the timer interrupt that every other model of the family
+uses is a plain hardware line here (*software expectation*: the kernel
+reads the HPC1's counter and the 8254 for time). The caches are not modelled
+beyond what :doc:`hardware/r3000` says (*approximation*).
+
+.. _sgi-ip12-memory:
+
+Memory
+------
+
+Main memory is up to three banks of four SIMMs, each bank 4, 8, 16 or 32 MiB
+(*software expectation*: the PROM sizes a bank to 32 MiB at most), placed
+largest first from physical address 0 with no alias (:doc:`hardware/pic1`). The
+catalogue's default is one bank of 32 MiB, four 8 MiB SIMMs, a valid group
+chosen as the default; what a factory fitted is *unknown*. The machine takes
+``-m`` as any total that three banks of those sizes make, 4 MiB to 96 MiB, and
+splits it largest bank first (*approximation*); other totals are refused.
+
+.. _sgi-ip12-topology:
+
+Topology and population
+-----------------------
+
+One node, one processor, no choice of board variant.
+
+.. _sgi-ip12-components:
+
+Components and connections
+==========================
+
+.. list-table::
+   :header-rows: 1
+
+   * - Component
+     - Role
+     - Modelled
+     - Rating
+   * - R3000A processor with an R3010
+     - CPU and floating point unit
+     - yes, QEMU's R3000A (:doc:`hardware/r3000`)
+     - *observed*
+   * - PIC1
+     - CPU bus, memory and GIO bus agent
+     - yes, :doc:`hardware/pic1`
+     - *software expectation*
+   * - HPC1
+     - I/O controller
+     - partly, :doc:`hardware/hpc1`
+     - *inferred*
+   * - INT2 and 8254
+     - interrupt controller and timer
+     - yes, :doc:`hardware/int2`
+     - *software expectation*
+   * - Z85C30 serial controllers
+     - the console and a second serial port
+     - yes, :doc:`hardware/z85c30`
+     - *software expectation*
+   * - DP8573A real-time clock
+     - clock and battery RAM
+     - yes, :doc:`hardware/dp8573a`
+     - *inferred*
+   * - WD33C93 SCSI controller
+     - SCSI bus
+     - yes, :doc:`hardware/wd33c93`
+     - *inferred*
+   * - Seeq 8003 Ethernet controller
+     - Ethernet
+     - yes, :doc:`hardware/seeq8003`
+     - *software expectation*
+   * - Serial EEPROM
+     - PROM environment and station address
+     - yes, through the HPC1 (:doc:`hardware/hpc1`)
+     - *software expectation*
+   * - Audio processor
+     - audio
+     - no
+     - *unknown*
+   * - GIO graphics and option slots
+     - graphics and option boards
+     - no board; the windows answer as empty (:ref:`sgi-ip12-gio`)
+     - *software expectation*
+
+The schematic names the real-time clock a DP8572A, not the DP8573A of the
+R4000 board (:doc:`hardware/dp8573a`) (*established*,
+:src:`032-8044-003`), and its interrupt goes to the HPC1, not INT2 (*inferred*).
+Software uses the same window and byte lanes, so the model reuses the
+DP8573A; what the parts differ in is *unknown*. The HPC1 of this
+board is the pre-1.5 variant (:ref:`sgi-hpc1-endian`): the register at
+``0xc3`` that the kernel probes is absent, so a store there raises the PIC1's
+bus-error interrupt, as for an empty GIO window, and the counter at offset
+``0x194``, which the kernel reads as its cycle counter, counts virtual time
+(:ref:`sgi-hpc1-counter`). The notes leave its other differences open
+(*unknown*). The audio board,
+whose revision varies across published inventories, is not modelled.
+
+.. _sgi-ip12-address-map:
+
+Processor address map
+=====================
+
+Physical addresses, 32 bits. kseg0 is ``0x80000000`` plus the address and kseg1
+``0xa0000000`` plus the address for anything below ``0x20000000``.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Range
+     - Contents
+     - Modelled
+     - Rating
+   * - ``0x00000000`` up to the size of RAM
+     - main memory, as the PIC1 places it
+     - yes
+     - *software expectation*
+   * - ``0x10000000``-``0x1effffff``
+     - VME windows of the Personal IRIS
+     - no, unmapped
+     - *software expectation*
+   * - ``0x1f000000``-``0x1f3fffff``
+     - graphics slot: the Express board at the base, Entry boards at
+       ``0x1f3f0000`` and ``0x1f3f8000``
+     - no board; answers as empty
+     - *inferred*
+   * - ``0x1f400000``-``0x1f9fffff``
+     - GIO option slots 0 and 1, and the slots a further HPC1 may occupy
+     - answers as empty
+     - *software expectation*
+   * - ``0x1fa00000``
+     - PIC1 registers
+     - yes
+     - *software expectation*
+   * - ``0x1fb00000``-``0x1fb7ffff``
+     - the second HPC1 slot
+     - answers as empty
+     - *software expectation*
+   * - ``0x1fb80000``
+     - HPC1, with INT2 at ``0x1fb801c0``, the serial controllers at
+       ``0x1fb80d00`` and the clock at ``0x1fb80e00``
+     - yes
+     - *software expectation*
+   * - ``0x1fbd0000``
+     - board id word
+     - yes
+     - *software expectation*
+   * - ``0x1fc00000``-``0x1fc3ffff``
+     - the 256 KiB boot PROM, at the reset vector ``0xbfc00000``, whose
+       first word is ``j 0xbfc00200``
+     - yes
+     - *software expectation*
+
+The board id word is one word at ``0x1fbd0000``. Bit 15 set means an Indigo,
+and bits 14:12 are the board revision, without the inversion the R4000
+board's word has (*software expectation*: the kernel's board tests read it
+so). The model reads ``0x8000``, revision 0 (*approximation*: no source gives
+a shipped revision). The R4000 board's inverted word that the HPC1 model
+serves at the same address is hidden under it.
+
+An address nothing decodes, such as the unclaimed part of the page between the
+PIC1 and the HPC1, takes a bus error exception, which is *unknown* as hardware
+(*approximation*).
+
+.. _sgi-ip12-firmware:
+
+Firmware and boot
+=================
+
+The stock PROM is the Indigo R3000 PROM 4.0.1 Rev C, part 070-8088-xxx,
+:src:`ip12-prom-4.0.1c`. The machine takes it with ``-bios`` and refuses to
+start without one, or with an image of any other size than 262144 bytes
+(``-kernel`` is refused). It is read-only memory at ``0x1fc00000``. The
+processor's reset fetch at ``0xbfc00000`` is the PROM's first word, ``j
+0xbfc00200`` (*software expectation*). The PROM's start-up is the sequence on :doc:`hardware/pic1`: it
+programs the PIC1's banks, which makes memory appear. Run on the model with the catalogue's counting (:ref:`sgi-ip12-clock`),
+the PROM sizes memory, passes its first tests and prints on the first serial
+line (the model's own behaviour, not a hardware fact):
+
+- It finds an empty NVRAM, prints "NVRAM checksum is incorrect:
+  reinitializing the NVRAM." and writes the defaults, among them
+  ``console=g``. With no graphics board it then prints "Error-- cannot open
+  console "gfx(0)"" and carries on over the serial line. ``console=d``,
+  which the Command Monitor's ``setenv console d`` stores in the EEPROM
+  (``nvram0``), makes the message and the ``gfx=dead`` variable go away.
+  The variable's values are *software expectation* from the strings at
+  ``0xbfc3bda8`` and ``0xbfc3bdd0``; that ``d`` is the serial line is
+  *inferred* from this run.
+- It reports "Cache diagnostic \*FAILED\*" and, with no disk, "SCSI
+  device/cable diagnostic \*FAILED\*", then "Diagnostics failed." and waits
+  for a key. The cache diagnostic wants cache lines that go stale
+  (:doc:`hardware/r3000`), which the model does not have: the failure is not
+  fatal, and what the real test checks is *unknown*.
+- A key brings the System Maintenance Menu: start the system, install system
+  software, run diagnostics, recover the system and enter the Command Monitor.
+  Option 5 gives the ``>>`` prompt. ``hinv`` there lists 32 Mbytes of memory,
+  32 Kbytes of instruction and data cache, an audio processor of revision 10
+  and "IP12 30 MHz, with FPU"; ``version`` prints "PROM Monitor SGI Version
+  4.0.1 Rev C LG1/GR2, Jul 9, 1992". The 30 MHz derives from the model's
+  counting (:ref:`sgi-ip12-clock`) and is not the part's speed; the audio
+  line comes with no audio board fitted, from the placeholder at ``+0x5f``
+  that answers zero, a cause not traced (*unknown*).
+
+The cache sizing routine at ``0xbfc0f48c`` sets Status.IsC on top of the
+Status it finds and probes the isolated cache with stores and loads. The PROM
+calls it twice from kseg1: first with Status zero, so with IsC alone, and then,
+from ``0xbfc0f438``, with Status.SwC set before the call. It keeps the results
+at physical ``0x382d04`` and ``0x382d00``. The store at ``0xbfc0f438`` writes
+SwC alone and the routine's own first store sets IsC a few instructions later,
+so the PROM runs with SwC and without IsC only across those, in uncached code
+(*software expectation*, :src:`ip12-prom-4.0.1c`). The model's log line for
+SwC without IsC is that transient store; ignoring it changes nothing the PROM
+reads (:doc:`hardware/r3000`).
+
+Three byte stores of the PROM, ``0x02``, ``0x42`` and ``0x42``, go to
+``0x1fb801f0``, byte lane 0 of INT2's 8254 block, and a store of ``0x03`` to
+``0x1fb801e3`` follows. INT2 refuses the first three as off-lane accesses and
+logs them. The 8254's counters 0 and 1 are never programmed, and the effect on
+the hardware is *unknown*. Stores of zero to ``0x1fb80d33`` and ``0x1fb80d37``
+reach the HPC1's fourth block, which a page here takes to hold the headphone
+gain converters (*inferred*, unverified), and stay logged as unimplemented.
+Stores to ``0x1fb80d2b`` are the third serial controller's control port: write
+register 9 gets ``0xc0`` and write register 5 gets zero, a reset like the one
+the R4000 board's PROM gives it. The model fits two controllers
+(:ref:`z85c30-identity`), so the stores are dropped and logged as
+unimplemented, as on the R4000 board.
+
+.. _sgi-ip12-clock:
+
+Time
+====
+
+The PROM's delay constant, the word at physical ``0x3809d4``, comes from the
+routine at ``0xbfc2c558``. It programs INT2's counter 2 (control byte ``0xb4``
+at ``0x1fb801ff``, count 10000 at ``0x1fb801fb``), runs 513 passes of a loop,
+1026 uncached instructions, latches the counter and reads it twice, the low
+byte first. With ``v`` the ticks counted, the constant is
+``2 * floor(6600 * v / 68608)``, which is zero for ``v`` of 1 to 10, and the
+delay routine divides by it (the ``break 7`` at ``0xbfc17454``). A read that
+gives ``v`` of zero makes the routine fall back to two reads of the processor's
+Random register. A count above 10000 restarts the measurement with no bound
+(*software expectation*, :src:`ip12-prom-4.0.1c`). The counter's 1 MHz tick is
+*software expectation* from the R4000 board's PROM (:ref:`sgi-ip20-clock`); the
+count on a real board is *unknown*.
+
+With the virtual clock on the host's time the loop takes no counts and the PROM
+stops at the ``break 7``. With each instruction worth 32 ns, ``-icount shift=5``,
+the model's constant is 6 (read from ``0x3809d4`` after the test) and the PROM
+goes on to its menu. The catalogue therefore gives this board the R4000
+board's default, shift 5 and the only shift it lists, with the guest held to
+the wall clock: a launch that names no counting options passes
+``-icount shift=5,align=on,sleep=on``, as the R4000 board does and for the
+same reason: the PROM's test needs counted time and the pace keeps the guest on
+the wall clock (*approximation*; nothing was measured on this board). The
+instruction cost is no figure the board gives: the PROM reports 30 MHz where
+the inventory in :src:`usenet-376577a2` reports 33, and the model's constant of
+6 is probably far below a real board's, so the PROM's delays are shorter on the
+model (*inferred*).
+
+.. _sgi-ip12-gio:
+
+Graphics slot and GIO slots
+===========================
+
+No graphics board is fitted. The graphics window, the option slots and the
+second HPC1's slot answer as empty: a read or a write raises the PIC1's
+bus-error interrupt (:ref:`sgi-pic1-errors`) and completes, a read as zero,
+and the access is logged at most sixteen times per window (*approximation*).
+The kernel's probe of an absent address tests that interrupt
+(*software expectation*), as would a probe for either graphics family. The Entry
+board's addresses, ``0x1f3f0000`` and ``0x1f3f8000``, are in the same window,
+so software that probes any address in it is told nothing is there.
+
+.. _sgi-ip12-interrupt-wiring:
+
+Interrupt wiring
+================
+
+The processor's six hardware interrupt inputs, which are bits 10 to 15 of
+Cause, take these sources (*software expectation*: the kernel's dispatch
+table, with INT2's acknowledge bits for the counters).
+
+.. list-table::
+   :header-rows: 1
+
+   * - Cause bit
+     - Input
+     - Source
+     - Modelled
+   * - 10
+     - INT0
+     - the R3010's FPINT output (*inferred*, level-sensitive)
+     - no; FPINT is not wired into INT2
+   * - 11
+     - INT1
+     - INT2 local 0
+     - yes
+   * - 12
+     - INT2
+     - INT2 local 1
+     - yes
+   * - 13
+     - INT3
+     - 8254 counter 0, the clock
+     - yes
+   * - 14
+     - INT4
+     - 8254 counter 1
+     - yes
+   * - 15
+     - INT5
+     - PIC1
+     - yes (:ref:`sgi-pic1-errors`)
+
+INT2 drives the four processor inputs directly, where the R4000 board's MC
+forwards them (:doc:`hardware/int2`). The source lines of INT2 are as on the
+R4000 board (:doc:`hardware/int2`): the serial controllers are local 0 bit 5,
+the SCSI controller bit 2, the Ethernet controller bit 3, and the three GIO
+interrupt lines, which no board drives, are the same inputs the R4000 board
+uses. That the lines are the same on this board is *software expectation*: the
+IRIX drivers share the vector numbers. The graphics DMA's interrupt, which the
+PIC1 would send to INT2, is not wired.
+
+.. _sgi-ip12-model-limits:
+
+Model limits
+============
+
+- The stock PROM's cache diagnostic fails, since the model has no cache
+  lines that go stale (:ref:`sgi-ip12-firmware`). The cache isolation it
+  sizes the caches with is only an *approximation* in :doc:`hardware/r3000`.
+- The graphics DMA, parity, the three-way transfer, the VME locked cycle and
+  the watchdog are not modelled (:ref:`sgi-pic1-limits`).
+- The real-time clock is the R4000 board's part, and the HPC1 is too apart
+  from its endian register and counter; other differences are *unknown*
+  (:ref:`sgi-ip12-components`).
+- The audio board and the keyboard and mouse are not fitted.
+- The processor's floating point interrupt is not wired, and the R3010 raises
+  its exceptions as the model's FPU does, not through INT0 (*approximation*).
+- A launch without instruction counting stops the PROM at a division by zero
+  (:ref:`sgi-ip12-clock`).
+
+.. _sgi-ip12-tests:
+
+Tests
+=====
+
+``tests/qtest/sgi-indigo-r3000-test.c`` runs a stand-in PROM, because the stock
+one is not shipped: the reset fetch and the processor id, RAM from physical zero
+and not again at the R4000 board's address, the board id word, a byte written to
+the console, INT2's four outputs on Cause bits 11 to 14, the PIC1's line on bit
+15, the HPC1's absent endian register raising it, the HPC1's counter, the
+PROM-style placement of two banks and the refusals of a bad launch.
+``tests/qtest/sgi-pic1-test.c`` runs the chip's own contract
+(:ref:`sgi-pic1-tests`).
+
+.. _sgi-ip12-unknowns:
+
+Open questions
+==============
+
+- What a real board's delay calibration counts, and whether the Random
+  register fallback at ``0xbfc2c500`` needs modelling (:ref:`sgi-ip12-clock`).
+- What the PROM's stores at ``0x1fb801f0`` do on the board, and what the
+  fourth HPC1 block's converters take (:ref:`sgi-ip12-firmware`).
+- What the real cache diagnostic checks, and whether it needs stale lines.
+- Where the audio processor revision in ``hinv`` comes from with no audio
+  board fitted.
+- The reset values of every PIC1 register, what an unmapped address returns,
+  and how the graphics DMA behaves (:doc:`hardware/pic1`).
+- Which differences the HPC1, the real-time clock and the audio board have on
+  this board, and which board revision reports which chip.
+- The R3010's interrupt path to INT0.

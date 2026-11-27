@@ -5954,6 +5954,165 @@
       "cpus-per-node": [
         1
       ],
+      "default-cpu-model": "R3000A",
+      "default-topology": "indigo-r3000",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        4
+      ],
+      "display-name": "Indigo R3000 functional profile",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/ip12prom-4.0.1c/ip12prom.bin",
+        "kind": "ip12-prom",
+        "per-node-flash": false,
+        "sha256": "00b9565112db09e5d5d8a9592152bdf5bd9207dcc1986dc807e0d3b802754c01",
+        "size": 262144
+      },
+      "hostid-source": "address",
+      "id": "indigo-r3000.1",
+      "init-inputs": [],
+      "install-media": [],
+      "launch-recipe": "ip12",
+      "machine-options": "indigo-r3000",
+      "memory-per-node-mib": {
+        "accepted": [
+          4,
+          8,
+          12,
+          16,
+          20,
+          24,
+          28,
+          32,
+          36,
+          40,
+          44,
+          48,
+          52,
+          56,
+          64,
+          68,
+          72,
+          80,
+          96
+        ],
+        "default": 32
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "none",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "ec0",
+          "kind": "seeq8003-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "seeq8003",
+          "required": false
+        }
+      ],
+      "nodes": 1,
+      "processor": {
+        "cache-mib": 0,
+        "clock-hz": 33000000,
+        "id": "r3000a-33-0m",
+        "part": "R3000A"
+      },
+      "product": "indigo-r3000",
+      "prom-dialogue": "none",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7
+          ],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "serial_1",
+          "kind": "console",
+          "name": "serial-1",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "serial_2",
+          "kind": "second-port",
+          "name": "serial-2",
+          "node": 0,
+          "serial": 1
+        }
+      ],
+      "setting-groups": [],
+      "settings": [],
+      "smp": 1,
+      "storage": [
+        {
+          "initial": "zero",
+          "name": "nvram0",
+          "read-only": false,
+          "size": 256
+        }
+      ],
+      "supported-guests": [
+        "irix"
+      ],
+      "target": "mips64",
+      "topology": "indigo-r3000"
+    },
+    {
+      "clock": {
+        "default-icount-shift": 5,
+        "default-icount-sleep": true,
+        "default-rtc": "vm",
+        "icount-off": true,
+        "icount-shifts": [
+          5
+        ],
+        "rtc": [
+          "vm"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "scc-serial",
+      "consoles": [
+        {
+          "argument": "-serial chardev:serial_1",
+          "kind": "console",
+          "launcher-name": "serial-1",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:serial_2",
+          "kind": "second-port",
+          "launcher-name": "serial-2",
+          "node": 0
+        }
+      ],
+      "cpus-per-node": [
+        1
+      ],
       "default-cpu-model": "R4000",
       "default-topology": "indigo-r4000",
       "devices": {
@@ -116302,6 +116461,90 @@
           "widget": 13
         }
       ],
+      "xio-slots": []
+    },
+    {
+      "cables": [],
+      "console": 0,
+      "controllers": [],
+      "crossbars": [],
+      "description": "SGI Indigo R3000 (IP12)",
+      "generation": "ip12",
+      "io-boards": [],
+      "junk-uart": -1,
+      "machine-default": true,
+      "modules": [],
+      "name": "indigo-r3000",
+      "node-populations": [
+        {
+          "cables": [],
+          "grade": "inferred",
+          "nodes": [
+            0
+          ],
+          "routers": [],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                1
+              ]
+            }
+          ],
+          "xio-slots": []
+        }
+      ],
+      "nodes": [
+        {
+          "accepted-memory-mib": [
+            4,
+            8,
+            12,
+            16,
+            20,
+            24,
+            28,
+            32,
+            36,
+            40,
+            44,
+            48,
+            52,
+            56,
+            64,
+            68,
+            72,
+            80,
+            96
+          ],
+          "asic-kind": "pic1",
+          "bank-mib": [
+            32,
+            0,
+            0
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 0,
+                "clock-hz": 33000000,
+                "id": "r3000a-33-0m",
+                "kind": "R3000A"
+              },
+              "interface": 0,
+              "slot": 0
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 262144
+          },
+          "id": "pic1",
+          "slave-role": false
+        }
+      ],
+      "product": "indigo-r3000",
+      "routers": [],
+      "xio-attachments": [],
       "xio-slots": []
     },
     {

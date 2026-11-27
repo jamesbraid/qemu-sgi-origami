@@ -799,8 +799,8 @@ sgi_qtests = \
   (config_all_devices.has_key('CONFIG_SGI_INDIGO') ?
     ['dp8573a-test', 'sgi-hal1-test', 'sgi-hpc1-dsp-test',
      'sgi-hpc1-test', 'sgi-indigo-r4000-scc-test',
-     'sgi-indigo-r4000-test', 'sgi-int2-test',
-     'sgi-kbd-mouse-test', 'sgi-lg1-test', 'sgi-mc-test',
+     'sgi-indigo-r3000-test', 'sgi-indigo-r4000-test', 'sgi-int2-test',
+     'sgi-kbd-mouse-test', 'sgi-lg1-test', 'sgi-mc-test', 'sgi-pic1-test',
      'seeq8003-test', 'sgi-wd33c93-test', 'z85c30-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_INDIGO') and
    config_all_devices.has_key('CONFIG_SGI_GR2') ?

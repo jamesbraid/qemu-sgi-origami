@@ -453,6 +453,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sgi-pic1"
+version = "0.1.0"
+dependencies = [
+ "bql",
+ "common",
+ "hwcore",
+ "migration",
+ "qom",
+ "sgi-dev-common",
+ "system",
+ "trace",
+ "util",
+]
+
+[[package]]
 name = "sgi_crime"
 version = "0.1.0"
 

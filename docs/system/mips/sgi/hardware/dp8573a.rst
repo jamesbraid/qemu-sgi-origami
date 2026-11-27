@@ -6,11 +6,12 @@
 DP8573A: real-time clock
 ===============================
 
-Used in :ref:`sgi-ip20`, behind the HPC1 on the R4000 Indigo system board.
+Used in :ref:`sgi-ip20`, behind the HPC1 on the R4000 Indigo system board, and in
+:ref:`sgi-ip12`, behind the HPC1 on the R3000 Indigo system board.
 
 .. seealso::
 
-   Platform pages: :ref:`sgi-ip20`. Related parts: :doc:`hpc1`, which
+   Platform pages: :ref:`sgi-ip20`, :ref:`sgi-ip12`. Related parts: :doc:`hpc1`, which
    decodes the window the clock sits in.
 
 .. note::

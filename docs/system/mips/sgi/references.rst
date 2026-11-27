@@ -368,6 +368,11 @@ SGI manuals, service documents and papers, cited by document number.
 ``007-9065-050``
    *IRIS Indigo Workstation Owner's Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/9000/007-9065-050/pdf/007-9065-050.pdf>`__ Published; may be quoted.
 
+.. _sgi-ref-032-8044-003:
+
+``032-8044-003``
+   *HP-1 Schematic, the R3000 Indigo CPU board, 032-8044-003 revision C, 31 October 1991*. Silicon Graphics. Service doc, cited by page. `<http://bitsavers.org/pdf/sgi/indigo/HP-1_Schematic.pdf>`__ SHA-256 ``cc19bd3292171a7a6918def06174bfdaffdbbb75dea1d1c269b2652e7199703a``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-099-0123-003:
 
 ``099-0123-003``
@@ -1642,6 +1647,11 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 
 ``io6-prom-6.156``
    *IO6 base I/O PROM*. Silicon Graphics. Firmware, cited by address. For Origin 2000 and Onyx2 IO6 and IO6G BaseIO boards. Version 6.156. Banner ``SGI Version 6.156  built 11:26:28 AM Nov 18, 2003``. Found on IRIX 6.5.30 installation media. Hashed as the payload image. SHA-256 ``bf341a71821541233cb96459f6b99f6f4ecd2cf90f7e9321d918686ee6c25047``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-ip12-prom-4-0-1c:
+
+``ip12-prom-4.0.1c``
+   *IP12 PROM*. Silicon Graphics. Firmware, cited by address. For Indigo R3000 (IP12) system board, PROM part 070-8088-xxx. Version 4.0.1. Banner ``4.0.1 Rev C LG1/GR2, Jul 9 1992``. Found on a chip dump of the board's PROM, 262144 bytes, in the order the processor sees it. Hashed as the container image. SHA-256 ``00b9565112db09e5d5d8a9592152bdf5bd9207dcc1986dc807e0d3b802754c01``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-ip20-diagnostics-5-2:
 

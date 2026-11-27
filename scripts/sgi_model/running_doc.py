@@ -52,6 +52,7 @@ FAMILIES = {
     "running-ip30": ("octane", "octane2"),
     "running-ip32": ("o2", "o2plus"),
     "running-ip20": ("indigo-r4000",),
+    "running-ip12": ("indigo-r3000",),
     "running-ip27": ("origin200", "origin2000", "onyx2"),
     "running-ip35": ("origin300", "fuel", "origin3000"),
     "running-ip53": ("origin350", "onyx350", "tezro", "onyx4"),
@@ -67,6 +68,7 @@ PLACEHOLDERS = {
     "ip30prom.bin": 1 << 20,
     "ip32prom.bin": 512 << 10,
     "ip20prom.bin": 512 << 10,
+    "ip12prom.bin": 256 << 10,
     "ip35prom.img": 1476264,
     "disk.img": 1 << 20,
 }
@@ -338,8 +340,8 @@ def launch_commands(cat: dict, product: str) -> list[str]:
     o = default_offering(cat, product)
     if not o["storage"] or any(i["kind"] not in KIND_FILES
                                for i in o["init-inputs"]) \
-            or o.get("firmware", {}).get("kind") in ("ip32-prom",
-                                                     "ip20-prom"):
+            or o.get("firmware", {}).get("kind") in ("ip32-prom", "ip20-prom",
+                                                     "ip12-prom"):
         raise ValueError(f"{product} is not started on stores that "
                          "qemu-sgi-machine-init creates")
     options = o["machine-options"]

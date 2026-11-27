@@ -6,11 +6,12 @@
 Seeq 8003: Ethernet controller
 ==================================
 
-Used in :ref:`sgi-ip20`, behind the HPC1 on the R4000 Indigo system board.
+Used in :ref:`sgi-ip20`, behind the HPC1 on the R4000 Indigo system board, and in
+:ref:`sgi-ip12`, behind the HPC1 on the R3000 Indigo system board.
 
 .. seealso::
 
-   Platform pages: :ref:`sgi-ip20`. Related parts: :doc:`hpc1`, whose
+   Platform pages: :ref:`sgi-ip20`, :ref:`sgi-ip12`. Related parts: :doc:`hpc1`, whose
    Ethernet channels move the chip's frames and whose window the chip sits
    in (:ref:`sgi-hpc1-ethernet`), and :doc:`int2`, which takes the channel's
    interrupt.

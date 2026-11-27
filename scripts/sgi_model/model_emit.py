@@ -116,7 +116,7 @@ def _flash(raw: dict) -> dict:
 
 
 def _node(raw: dict) -> dict:
-    if raw["asic_kind"] in ("CRIME", "SHUB", "SHUB2", "RC4030", "MC"):
+    if raw["asic_kind"] in ("CRIME", "SHUB", "SHUB2", "RC4030", "MC", "PIC1"):
         return {
             "id": raw["id"], "asic-kind": _enum(raw["asic_kind"]),
             # A SHub in a multi-node machine sits in a module.
@@ -565,7 +565,7 @@ _BOOT_PROM_KINDS = {
     "SN0": "ip27-prom", "SN1": "ip35-prom",
     "IP30": "ip30-prom", "IP32": "ip32-prom", "IA64": "snprom",
     "JAZZ": "arc-prom",
-    "IP20": "ip20-prom",
+    "IP20": "ip20-prom", "IP12": "ip12-prom",
 }
 # The init-input kind that builds each generation's boot flash; the Altix
 # 350's differs from its firmware kind because its store holds variables too.
@@ -607,6 +607,10 @@ def _scsi_adapters_for(topology: dict,
         # install CD only in 512-byte blocks (docs/system/mips/sgi/ip20.rst).
         return [{"type": "scsi", "bus": "scsi.0", "targets": list(range(1, 8)),
                  "boot-target": 1, "cdrom-block-size": 512}]
+    if topology["generation"] == "IP12":
+        # The same bus; the IP12 PROM's CD block size is not known.
+        return [{"type": "scsi", "bus": "scsi.0", "targets": list(range(1, 8)),
+                 "boot-target": 1}]
     if topology["generation"] == "IA64":
         # One adapter per fitted riser or base I/O card, one bus per
         # channel; the PROM boots the first channel.
@@ -698,7 +702,7 @@ def _consoles_for(topology: dict, harness: dict,
             {"kind": "second-port", "node": 0,
              "argument": "-serial chardev:jazz_b", "launcher-name": "jazz-b"},
         ]
-    if topology["generation"] == "IP20":
+    if topology["generation"] in ("IP20", "IP12"):
         # The board's two serial connectors, labelled 1 and 2.
         return [{"kind": "console", "node": 0,
                  "argument": "-serial chardev:serial_1",
@@ -906,7 +910,7 @@ def _networks_for(topology: dict,
                  "mac": {"derived": True, "machine-property": "mac",
                          "offset": 0,
                          "default-address": _mac_text(_BOARD_DEFAULT_MAC)}}]
-    if topology["generation"] == "IP20":
+    if topology["generation"] in ("IP20", "IP12"):
         # The Seeq 8003 behind the HPC1; its address is the machine's mac,
         # which the machine also writes to the EEPROM the PROM reads it from.
         return [{"kind": "seeq8003-ethernet", "argument": "-netdev ...,id=net0",
@@ -1100,7 +1104,7 @@ def _storage_for(topology: dict, harness: dict, product: dict,
     Timekeeper image or zeroes.
     """
     generation = topology["generation"]
-    if generation == "IP20":
+    if generation in ("IP20", "IP12"):
         # The PROM is EPROM, bound by -bios, so only the EEPROM is a store.
         return [{"name": "nvram0", "size": _IP20_EEPROM_BYTES,
                  "read-only": False, "initial": "zero"}]
@@ -1207,7 +1211,7 @@ def _init_inputs_for(topology: dict, storage: list[dict]) -> list[dict]:
         return []
     if _shub2(topology):
         return []
-    if topology["generation"] == "IP20":
+    if topology["generation"] in ("IP20", "IP12"):
         return []
     inputs = [{"name": "boot-prom",
                "kind": _INIT_INPUT_KINDS[topology["generation"]],
@@ -1302,7 +1306,7 @@ def _machine_options(machine_name: str, topology: dict, nodes: int,
         return (machine_name if nodes == 1 and topology["name"] == machine_name
                 else f"{machine_name},topology={topology['name']},"
                      f"nodes={nodes}")
-    if topology["generation"] in ("JAZZ", "IP20"):
+    if topology["generation"] in ("JAZZ", "IP20", "IP12"):
         return machine_name
     if topology["generation"] == "IP32":
         return (machine_name if processor is None
@@ -1674,7 +1678,7 @@ def _serial_lines_for(topology: dict, machine_name: str,
     if generation == "JAZZ":
         return [line("jazz-a", "jazz_a", "console", serial=0),
                 line("jazz-b", "jazz_b", "second-port", serial=1)]
-    if generation == "IP20":
+    if generation in ("IP20", "IP12"):
         return [line("serial-1", "serial_1", "console", serial=0),
                 line("serial-2", "serial_2", "second-port", serial=1)]
     if generation == "IP32":
@@ -1912,7 +1916,7 @@ def _offerings_for(model: dict, topology: dict,
         )
     launch_recipe = launch_harness.get("launch_recipe")
     if launch_recipe not in (None, "ip53-discovery", "ip32", "ia64", "jazz",
-                             "ip20"):
+                             "ip20", "ip12"):
         raise ValueError(f"unsupported offering launch recipe {launch_recipe!r}")
     if (launch_recipe == "ip32") != (topology["generation"] == "IP32"):
         raise ValueError("IP32 requires its own launch recipe")
@@ -1922,6 +1926,8 @@ def _offerings_for(model: dict, topology: dict,
         raise ValueError("JAZZ requires its own launch recipe")
     if (launch_recipe == "ip20") != (topology["generation"] == "IP20"):
         raise ValueError("IP20 requires its own launch recipe")
+    if (launch_recipe == "ip12") != (topology["generation"] == "IP12"):
+        raise ValueError("IP12 requires its own launch recipe")
     if launch_recipe is None and (
             "console_records" in launch_harness or
             model_harness.get("console") == "ip53-ioc4" or
@@ -2033,7 +2039,7 @@ def _offerings_for(model: dict, topology: dict,
                        "per-node-flash"] or (launch_recipe == "ia64" and
                                              nodes > 1)}}
                    if launch_recipe in ("ip53-discovery", "ip32", "ia64",
-                                        "jazz", "ip20")
+                                        "jazz", "ip20", "ip12")
                    else {}),
                 "init-inputs": init_inputs,
                 "storage": storage,

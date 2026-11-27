@@ -659,7 +659,7 @@ class IA64CatalogueTests(unittest.TestCase):
             {"o2", "fuel", "origin200", "origin2000", "origin300",
              "origin3000", "origin350", "onyx4", "onyx350", "tezro", "onyx2",
              "octane", "octane2", "o2plus", "magnum", "altix330", "altix350",
-             "altix3000", "altix4700", "prism", "indigo-r4000"})
+             "altix3000", "altix4700", "prism", "indigo-r4000", "indigo-r3000"})
         for name, catalogue in (("shipped", self.catalogue()),
                                 ("planned", planned)):
             self.assertTrue(catalogue["offerings"])

@@ -1,0 +1,88 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: module
+  id: indigo-r3000-module
+  requires: {architecture: ip12, assembly: ip12}
+  data:
+    components:
+    - id: ip12-board
+      name: IP12 system board
+      kind: board
+      hardware_kind: ip12
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip12.rst#sgi-ip12-components"]
+    - id: cpu0
+      name: R3000A processor with an R3010 floating point unit
+      kind: cpu
+      parent: ip12-board
+      hardware_kind: r3000a
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip12.rst#sgi-ip12-processors"]
+    - id: pic1
+      name: Processor interface controller
+      kind: node-asic
+      parent: ip12-board
+      hardware_kind: pic1
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/pic1.rst#sgi-pic1]
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 1}
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip12.rst#sgi-ip12-components"]
+    - id: hpc1
+      name: HPC1
+      kind: io-controller
+      parent: ip12-board
+      hardware_kind: hpc1
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/hpc1.rst#sgi-hpc1]
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/hardware/hpc1.rst#sgi-hpc1"]
+    - id: int2
+      name: INT2 interrupt controller and timer
+      kind: io-controller
+      parent: ip12-board
+      hardware_kind: int2
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/int2.rst#sgi-int2]
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/hardware/int2.rst#sgi-int2"]
+    - id: scc
+      name: Z85C30 serial controllers
+      kind: io-controller
+      parent: ip12-board
+      hardware_kind: z85c30
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/z85c30.rst#z85c30]
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/hardware/z85c30.rst#z85c30"]
+    - id: rtc
+      name: DP8573A real-time clock
+      kind: rtc
+      parent: ip12-board
+      hardware_kind: dp8573a
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/dp8573a.rst#dp8573a]
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/hardware/dp8573a.rst#dp8573a"]
+    - id: scsi
+      name: WD33C93 SCSI controller
+      kind: storage-hba
+      parent: ip12-board
+      hardware_kind: wd33c93
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/wd33c93.rst#sgi-wd33c93]
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/hardware/wd33c93.rst#sgi-wd33c93"]
+    buses:
+    - id: sysad
+      name: Processor bus
+      kind: sysad
+      master: cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip12.rst#sgi-ip12-components"]
+    connections:
+    - component: cpu0
+      bus: sysad
+      role: master
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip12.rst#sgi-ip12-components"]
+    - component: pic1
+      bus: sysad
+      role: endpoint
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip12.rst#sgi-ip12-components"]

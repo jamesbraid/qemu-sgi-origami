@@ -6,11 +6,12 @@
 INT2: interrupt controller and timer
 ====================================
 
-Used in :ref:`sgi-ip20`, on the R4000 Indigo system board.
+Used in :ref:`sgi-ip20`, on the R4000 Indigo system board, and in
+:ref:`sgi-ip12`, on the R3000 Indigo system board.
 
 .. seealso::
 
-   Platform pages: :ref:`sgi-ip20`.
+   Platform pages: :ref:`sgi-ip20`, :ref:`sgi-ip12`.
 
 INT2 gathers the Indigo's local interrupt sources into two processor
 interrupt lines, keeps a five-bit control port and carries an 8254 timer
@@ -246,8 +247,9 @@ Local 1 bits 0 and 2 are unused (*software expectation*: the PROM expects
 them to read zero). The processor's count and compare interrupt, IP7,
 is internal to it and the bus error input, IP6, is the memory
 controller's (*inferred*): INT2 drives neither, and the ``indigo-r4000``
-machine connects only IP2 to IP5, through the memory controller. The R3000 board's lines differ and are
-outside this page.
+machine connects only IP2 to IP5, through the memory controller. The
+``indigo-r3000`` machine connects the four outputs to IP3 to IP6 directly
+(:ref:`sgi-ip12-interrupt-wiring`), and the PIC1 drives IP7.
 
 .. _sgi-int2-port:
 
@@ -389,8 +391,8 @@ Model limits
 - Every register's reset value other than the masks' is the model's choice.
 - The 8254's gate inputs, its read-back command and decimal counting are not
   modelled.
-- The R3000 Indigo's line mapping, and the case interlock it uses in place
-  of local 1 bit 1, are not covered.
+- The case interlock the R3000 Indigo uses in place of local 1 bit 1, and its
+  polarity, are not covered.
 
 Tests
 =====
