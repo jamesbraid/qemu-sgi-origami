@@ -289,6 +289,12 @@ value at all and is described under Refusals.
        (``devices/shub/shub2-to-shell.md`` section 2)
      - Plain.
      - the accesses a *software expectation*; reset 0 an *approximation*
+   * - ``0x5003_0490`` and ``0x5003_0690`` (``SH2_XNNI0_VCSWITCH_FLOW``, port 1)
+     - Flow words the firmware reads, then writes back XOR ``0x100_0000``
+       (``devices/shub/shub2-to-shell.md`` section 9)
+     - Plain.
+     - the accesses a *software expectation*; reset 0 an *approximation*; the bits'
+       meaning *unknown*
    * - ``0x5000_1040`` + ``0x10`` * k, k = 0 to 3
      - Link-quality words the NUMAlink test polls for bits 22:16 not 0
        (``devices/shub/shub2-to-shell.md`` section 4a)

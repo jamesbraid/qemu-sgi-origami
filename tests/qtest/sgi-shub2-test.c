@@ -356,7 +356,7 @@ static const uint64_t firmware_words[] = {
 
 /* Per port p = 0, 1: the words at base + 0x2000 * p or base + 0x200 * p. */
 static const Group port_words[] = {
-    { 0x50000020, 2, 0x2000 },
+    { 0x50000020, 2, 0x2000 }, { 0x50030490, 2, 0x200 },
     { 0x500304b0, 2, 0x200 }, { 0x500304c0, 2, 0x200 },
     { 0x500304d0, 2, 0x200 }, { 0x500304e0, 2, 0x200 },
     { 0x50030500, 2, 0x200 },
@@ -509,7 +509,7 @@ static void test_storage_rows(void)
     count += ARRAY_SIZE(port_words);
 
     g_assert_cmpuint(for_groups(qts, words, count, read_zero_cb, NULL), ==,
-                     12 + 54 + 16);
+                     12 + 54 + 18);
     for_groups(qts, words, count, write_pattern_cb, NULL);
     for_groups(qts, words, count, read_pattern_cb, NULL);
     g_assert_cmpuint(log_count("unsupported"), ==, 0);
@@ -550,7 +550,8 @@ static void test_storage_width(void)
     g_assert_cmpuint(probe(qts, true, GLOBAL + 0x51000, 2, 1), ==, TX_ERROR);
     g_assert_cmpuint(probe(qts, false, LOCAL + 0x10000400, 4, 0), ==, TX_ERROR);
     g_assert_cmpuint(probe(qts, true, LOCAL + 0x10064400, 4, 1), ==, TX_ERROR);
-    g_assert_cmpuint(log_count("register is 64 bits wide"), ==, 7);
+    g_assert_cmpuint(probe(qts, false, LOCAL + 0x50030690, 4, 0), ==, TX_ERROR);
+    g_assert_cmpuint(log_count("register is 64 bits wide"), ==, 8);
     qtest_quit(qts);
 }
 
