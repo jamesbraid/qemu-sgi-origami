@@ -26,10 +26,6 @@ fn page_hash(page: &[u8]) -> u64 {
     h
 }
 
-/// A page with more runs of changed bytes than this is written as one run, which
-/// also rewrites the unchanged bytes between them.
-const RUNS_MAX: usize = 16;
-
 /// The runs of bytes (start, end) where `was` and `now`, of one page, differ.
 fn changed_runs(was: &[u8], now: &[u8]) -> Vec<(usize, usize)> {
     let n = was.len().min(now.len());
@@ -43,10 +39,14 @@ fn changed_runs(was: &[u8], now: &[u8]) -> Vec<(usize, usize)> {
         at = scan(was, now, from, true);
         runs.push((from, at));
     }
-    if runs.len() > RUNS_MAX {
-        runs = vec![(runs[0].0, runs[runs.len() - 1].1)];
-    }
     runs
+}
+
+/// Write the runs where `now` differs from `was` to `base`, and nothing between them.
+fn write_runs<M: Memory>(mem: &mut M, base: u64, was: &[u8], now: &[u8]) {
+    for (from, to) in changed_runs(was, now) {
+        mem.write(base + from as u64, &now[from..to]);
+    }
 }
 
 /// The first index from `at` where the bytes of `a` and `b` agree (`same`) or differ, else the length.
@@ -267,11 +267,7 @@ impl Pool {
     pub fn write_back<M: Memory>(&mut self, mem: &mut M, pfn: u64, bytes: &[u8]) {
         let base = pfn << 12;
         match self.before.get(&pfn) {
-            Some(was) => {
-                for (from, to) in changed_runs(was, bytes) {
-                    mem.write(base + from as u64, &bytes[from..to]);
-                }
-            }
+            Some(was) => write_runs(mem, base, was, bytes),
             None => {
                 mem.write(base, bytes);
             }
@@ -304,7 +300,8 @@ mod tests {
             buf.copy_from_slice(&self.0[addr as usize..][..buf.len()]);
             true
         }
-        fn write(&mut self, _: u64, _: &[u8]) -> bool {
+        fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+            self.0[addr as usize..][..data.len()].copy_from_slice(data);
             true
         }
         fn log(&mut self, _: LogKind, _: &str) {}
@@ -323,11 +320,29 @@ mod tests {
             changed_runs(&was, &now),
             [(0, 2), (100, 101), (PAGE - 1, PAGE)]
         );
-        // Many runs are written as one, from the first changed byte to the last.
+        // Many runs stay separate: the bytes between them are not the batch's.
         for i in 0..40 {
             now[200 + 2 * i] = 9;
         }
-        assert_eq!(changed_runs(&was, &now), [(0, PAGE)]);
+        let runs = changed_runs(&was, &now);
+        assert_eq!(runs.len(), 43);
+        assert_eq!(runs[1], (100, 101));
+        assert_eq!(runs[42], (PAGE - 1, PAGE));
+    }
+
+    #[test]
+    fn a_store_between_runs_after_the_batch_read_survives_write_back() {
+        let mut ram = Ram(vec![7u8; PAGE]);
+        let was = ram.0.clone();
+        let mut now = was.clone();
+        for i in 0..40 {
+            now[200 + 4 * i] = 9;
+        }
+        // The guest stores to an unchanged byte between two runs after the batch read.
+        ram.0[202] = 5;
+        write_runs(&mut ram, 0, &was, &now);
+        assert_eq!(ram.0[202], 5);
+        assert!((0..40).all(|i| ram.0[200 + 4 * i] == 9));
     }
 
     #[test]

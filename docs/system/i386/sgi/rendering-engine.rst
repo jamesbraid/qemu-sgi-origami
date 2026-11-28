@@ -1090,11 +1090,10 @@ Only the bytes the kernels changed go back to the guest. The batch keeps the
 guest's copy of each page it stores to, as it read it, and writes back the runs
 of bytes where the kernels' page differs, so a CPU store to other bytes of the
 page while the batch runs stays, as a device's DMA to part of a page would. A
-store to the very bytes a kernel draws is the engine's, as the later write. A
-page with more than 16 such runs is written from its first changed byte to its
-last, which also rewrites the unchanged bytes between them with the values the
-batch read (*approximation*). A failure of the device drops the batch being
-run, logs it, and leaves later triangles to the CPU.
+store to the very bytes a kernel draws is the engine's, as the later write.
+Every run is its own write however many a page has (up to 2048), so no byte a
+kernel left as the batch read it is written. A failure of the device drops the
+batch being run, logs it, and leaves later triangles to the CPU.
 
 A draw into pixels the guest's tables do not back is logged once a batch
 rather than once a triangle. Two buffers that share pages, or a draw whose
