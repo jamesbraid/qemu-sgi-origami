@@ -109,6 +109,8 @@ static const Shub2Row shub2_rows[] = {
     ROWS(0x10060c00, K_UNTIL_WRITTEN, 4, 0x80),
     /* SH2_FIRMWARE_REMAP: stored, the remap itself is not modelled. */
     ROW(0x20110008, K_UNTIL_WRITTEN),
+    /* The directory access word of each of the two directory ports. */
+    ROWS(0x31000, K_UNTIL_WRITTEN, 2, 0x20000),
 
     /* The 27 interrupt configuration words, then their enables. */
     ROWS(0x10000480, K_STORE, 10, 0x100),

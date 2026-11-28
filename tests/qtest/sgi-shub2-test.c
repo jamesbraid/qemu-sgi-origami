@@ -429,7 +429,7 @@ static const Group init_writes[] = {
 /* Written by firmware, refused to read until then, outside the init tables. */
 static const uint64_t until_written[] = {
     0x10020000, 0x100d8, 0x10060c00, 0x10060c80, 0x10060d00, 0x10060d80,
-    0x20110008,
+    0x20110008, 0x31000, 0x51000,
 };
 
 /* A value for the n-th word, so a word that reads another's is caught. */
@@ -547,7 +547,8 @@ static void test_storage_width(void)
     /* The refused write did not count as the first write. */
     g_assert_cmpuint(probe(qts, false, LOCAL + 0x10020000, 8, 0), ==, TX_ERROR);
     g_assert_cmpuint(probe(qts, true, LOCAL + 0x20110008, 4, 1), ==, TX_ERROR);
-    g_assert_cmpuint(log_count("register is 64 bits wide"), ==, 4);
+    g_assert_cmpuint(probe(qts, true, GLOBAL + 0x51000, 2, 1), ==, TX_ERROR);
+    g_assert_cmpuint(log_count("register is 64 bits wide"), ==, 5);
     qtest_quit(qts);
 }
 
