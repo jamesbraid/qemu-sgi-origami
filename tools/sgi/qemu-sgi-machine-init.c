@@ -16,12 +16,14 @@
 #include <getopt.h>
 #include "qapi/error.h"
 #include "qemu/error-report.h"
+#include "qemu/cutils.h"
 #include "qemu/help-texts.h"
 #include "qemu/version.h"
 #include "hw/mips/sgi/initial-flash.h"
 #include "hw/mips/sgi/prom-image.h"
 #include "hw/mips/sgi/sgi-machines.h"
 #include "hw/misc/sgi-kona-flash.h"
+#include "hw/mips/sgi/sn1-topology.h"
 #include "hw/nvram/sgi-elsc-nvram.h"
 #include "hw/rtc/m48t35-ip27.h"
 
@@ -41,8 +43,8 @@ typedef struct InitInputs {
 static void usage(FILE *out)
 {
     fprintf(out,
-            "Usage: " CMD_NAME " --machine OPTIONS [--boot-prom FILE] "
-            "[--io-prom FILE]\n"
+            "Usage: " CMD_NAME " --machine OPTIONS [--population SPLIT]\n"
+            "                           [--boot-prom FILE] [--io-prom FILE]\n"
             "                           [--prom-variable NAME=VALUE]... "
             "[--skip-fsync] DIR\n"
             "       " CMD_NAME " --machine help\n"
@@ -53,6 +55,9 @@ static void usage(FILE *out)
             "OPTIONS is one of the -M values '--machine help' lists.\n"
             "\n"
             "  -M, --machine OPTIONS  the machine selection, or 'help'\n"
+            "  -p, --population SPLIT the processors on each node, in node\n"
+            "                         order, colon-separated (\"4:2\");\n"
+            "                         default the selection's first\n"
             "  -b, --boot-prom FILE   the node boot PROM image\n"
             "  -i, --io-prom FILE     the BASEIO or GIGAchannel I/O PROM image\n"
             "  -e, --prom-variable NAME=VALUE\n"
@@ -115,6 +120,72 @@ static const SGIModelOffering *resolve_machine(const char *options,
         return NULL;
     }
     return offering;
+}
+
+/* Parse a plain decimal count: no sign, no leading zero, no trailing text. */
+static bool parse_count(const char *text, unsigned int *count)
+{
+    return g_ascii_isdigit(text[0]) && (text[0] != '0' || !text[1]) &&
+           qemu_strtoui(text, NULL, 10, count) == 0;
+}
+
+/* Whether @offering fits exactly the per-node processor counts @split. */
+static bool population_matches(const SGIModelOffering *offering,
+                               char **split)
+{
+    const uint32List *entry = offering->cpus_per_node;
+    unsigned int count;
+
+    for (; *split; split++, entry = entry->next) {
+        if (!entry || !parse_count(*split, &count) || count != entry->value) {
+            return false;
+        }
+    }
+    return !entry;
+}
+
+/*
+ * The offering that fits @text ("4:2") among those of @first's product,
+ * topology, node count and processor. -M names only the first population
+ * of that row; the others carry a population= option of their own, which
+ * @text must then agree with.
+ */
+static const SGIModelOffering *resolve_population(
+    const SGIModelOffering *first, const char *text, Error **errp)
+{
+    g_auto(GStrv) split = g_strsplit(text, ":", -1);
+    g_autoptr(GString) offered = g_string_new(NULL);
+    const SGIModelOfferingList *entry;
+
+    for (entry = sgi_machines()->offerings; entry; entry = entry->next) {
+        const SGIModelOffering *offering = entry->value;
+        const uint32List *count;
+
+        if (!g_str_equal(offering->product, first->product) ||
+            !g_str_equal(offering->topology, first->topology) ||
+            offering->nodes != first->nodes ||
+            !g_str_equal(offering->processor->id, first->processor->id)) {
+            continue;
+        }
+        if (population_matches(offering, split)) {
+            if (offering != first && strstr(first->machine_options,
+                                            ",population=")) {
+                error_setg(errp, "%s names a population, not '%s'",
+                           first->machine_options, text);
+                return NULL;
+            }
+            return offering;
+        }
+        g_string_append(offered, offered->len ? ", " : "");
+        for (count = offering->cpus_per_node; count; count = count->next) {
+            g_string_append_printf(offered, "%" PRIu32 "%s", count->value,
+                                   count->next ? ":" : "");
+        }
+    }
+    error_setg(errp, "%s has no population '%s'", first->machine_options,
+               text);
+    error_append_hint(errp, "It offers %s.\n", offered->str);
+    return NULL;
 }
 
 /* The file supplied for the init input @name, or NULL. */
@@ -313,12 +384,38 @@ static const SGIModelModule *nvram_module(const SGIModelTopology *t,
     return NULL;
 }
 
+/* Mark the CPU slots node<N>'s population leaves empty, if the product asks. */
+static void disable_empty_cpu_slots(const SGIModelStorageItem *item,
+                                    const SGIModelOffering *offering,
+                                    const SGIModelTopology *t, uint8_t *buf)
+{
+    const SGIModelNodeList *node = t->nodes;
+    const uint32List *cpus = offering->cpus_per_node;
+    unsigned int index;
+    int end = 0, matched;
+
+    if (!t->ip35_firmware || !t->ip35_firmware->disable_empty_cpu_slots) {
+        return;
+    }
+    /* The catalogue names a node's flash node<N>-flash. */
+    matched = sscanf(item->name, "node%u-flash%n", &index, &end);
+    g_assert(matched == 1 && end && !item->name[end]);
+    for (; index; index--) {
+        node = node ? node->next : NULL;
+        cpus = cpus ? cpus->next : NULL;
+    }
+    g_assert(node && cpus);
+    sgi_ip35_disable_empty_cpu_slots(
+        buf, item->size, sn1_cpu_population_mask(node->value, cpus->value));
+}
+
 /*
  * Fill @buf with @item's initial contents for a machine created @now.
  * @cpu is the processor the offering fits and @ip35_mode_word the flash
  * configuration word that processor module carries.
  */
 static void build_item(const SGIModelStorageItem *item,
+                       const SGIModelOffering *offering,
                        const SGIModelInitInput *input,
                        const SGIPromImage *image, const SGIModelTopology *t,
                        const SGIModelProcessor *cpu, uint32_t ip35_mode_word,
@@ -378,6 +475,7 @@ static void build_item(const SGIModelStorageItem *item,
 
             sgi_ip35_flash_configure(buf, &ip35);
         }
+        disable_empty_cpu_slots(item, offering, t, buf);
         break;
     case SGI_MODEL_INIT_INPUT_KIND_IP30_PROM:
         sgi_ip30_initial_flash(buf, item->size, data, length);
@@ -659,7 +757,7 @@ static bool create_machine(const SGIModelOffering *offering,
         g_autofree uint8_t *buf = g_malloc(item->size);
         g_autofree char *file = g_strdup_printf("%s.raw", item->name);
 
-        build_item(item, find_input(offering, initial),
+        build_item(item, offering, find_input(offering, initial),
                    g_hash_table_lookup(images, initial), t, cpu,
                    ip35_mode_word, inputs, &now, buf);
         if (!write_store(tmp, file, buf, item->size, errp)) {
@@ -700,6 +798,7 @@ int main(int argc, char **argv)
 {
     static const struct option long_options[] = {
         { "machine", required_argument, NULL, 'M' },
+        { "population", required_argument, NULL, 'p' },
         { "boot-prom", required_argument, NULL, 'b' },
         { "io-prom", required_argument, NULL, 'i' },
         { "prom-variable", required_argument, NULL, 'e' },
@@ -710,17 +809,20 @@ int main(int argc, char **argv)
     };
     InitInputs inputs = { 0 };
     const SGIModelOffering *offering;
-    const char *machine = NULL;
+    const char *machine = NULL, *population = NULL;
     g_autofree char *dir = NULL;
     Error *err = NULL;
     int c;
 
     error_init(argv[0]);
-    while ((c = getopt_long(argc, argv, "+M:b:i:e:hV", long_options,
+    while ((c = getopt_long(argc, argv, "+M:p:b:i:e:hV", long_options,
                             NULL)) != -1) {
         switch (c) {
         case 'M':
             machine = optarg;
+            break;
+        case 'p':
+            population = optarg;
             break;
         case 'b':
             inputs.boot_prom = optarg;
@@ -766,8 +868,8 @@ int main(int argc, char **argv)
         usage_error("--machine is required");
     }
     if (g_str_equal(machine, "help")) {
-        if (optind != argc || inputs.boot_prom || inputs.io_prom ||
-            inputs.n_variables) {
+        if (optind != argc || population || inputs.boot_prom ||
+            inputs.io_prom || inputs.n_variables) {
             usage_error("--machine help takes no other arguments");
         }
         list_machines();
@@ -790,6 +892,9 @@ int main(int argc, char **argv)
     }
 
     offering = resolve_machine(machine, &err);
+    if (offering && population) {
+        offering = resolve_population(offering, population, &err);
+    }
     if (!offering || !check_inputs(offering, &inputs, &err) ||
         !create_machine(offering, &inputs, dir, &err)) {
         error_report_err(err);

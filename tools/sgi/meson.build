@@ -12,6 +12,7 @@ if have_system and is_variable('sgi_machines_embed_c')
           '../../hw/mips/sgi/sn-model-runtime.c',
           '../../hw/mips/sgi/prom-image.c',
           '../../hw/mips/sgi/initial-flash.c',
+          '../../hw/mips/sgi/sn1-topology.c',
           '../../hw/rtc/m48t35-ip27.c',
           '../../hw/nvram/sgi-elsc-nvram-image.c',
           '../../hw/misc/sgi-kona-flash-image.c') + [sgi_machines_embed_c, genh],
