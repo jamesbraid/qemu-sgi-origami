@@ -15,7 +15,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIShub2State, SGI_SHUB2)
 #define SGI_SHUB2_MMR_SIZE 0x100000000ULL
 
 /* Words firmware stores and reads back, one slot per instance of a row. */
-#define SGI_SHUB2_STORE_SLOTS 277
+#define SGI_SHUB2_STORE_SLOTS 279
 
 /* Bytes of L1 reply held behind the word the firmware is looking at. */
 #define SGI_SHUB2_L1_RX_SIZE 512
