@@ -187,6 +187,7 @@ static uint32_t dsp_ext_read(void *opaque, DSP56300Space space, uint32_t addr);
 static int32_t dsp_refill(void *opaque);
 #endif
 static bool dsp_exact_sync(SonicHDSPDSPState *s);
+static bool dsp_exact_sync_order(SonicHDSPDSPState *s, bool strict);
 static uint32_t dsp_order_read(SonicHDSPDSPState *s, unsigned word);
 static void dsp_order_write(SonicHDSPDSPState *s, unsigned word, uint32_t val);
 static uint64_t dsp_order_park(SonicHDSPDSPState *s);
@@ -208,9 +209,15 @@ static void dsp_sched_park(SonicHDSPDSPState *s, uint64_t pos);
 #define SONIC_DSP_MAIL_EDGE     0xffff  /* DSP 0's TIO1 edge into IRQC */
 static bool dsp_sched_post(SonicHDSPDSPState *b, uint64_t at, unsigned word);
 
-/* A (clock, core) pair as one ordered number. */
+/*
+ * A (clock, core) pair as one ordered number. With slack a peer behind can
+ * write after a read at a later clock, so stamps count writes in host order.
+ */
 static uint64_t dsp_sched_stamp(const SonicHDSPDSPState *s, uint64_t t)
 {
+    if (s->hub->order_slack) {
+        return qatomic_load_acquire(&s->hub->io_seq);
+    }
     return t << 2 | s->index;
 }
 static int64_t frame_time(SonicHDSPState *h, uint64_t frame);
@@ -1372,7 +1379,8 @@ static void timer_write(SonicHDSPDSPState *s, unsigned n, unsigned reg,
             timer_tio_level(t->tcsr) && s->hub->dsp[3]) {
             /* TIO1's rising edge is IRQC's edge (inferred, see the page). */
             if (s->hub->dsp_exact) {
-                if (dsp_exact_sync(s)) {
+                /* Slack would move the edge in DSP 3's time: wait strictly. */
+                if (dsp_exact_sync_order(s, true)) {
                     dsp_sched_post(s->hub->dsp[3], dsp_exact_now(s),
                                    SONIC_DSP_MAIL_EDGE);
                 }
@@ -2741,7 +2749,9 @@ static void dsp_exact_wake_word(SonicHDSPDSPState *a, unsigned word)
         return;
     }
     /* A core parking on another thread finds this change itself. */
-    qatomic_set(&h->io_wlast[word], dsp_sched_stamp(a, dsp_exact_now(a)));
+    qatomic_set(&h->io_wlast[word], h->order_slack ?
+                qatomic_fetch_inc(&h->io_seq) + 1 :
+                dsp_sched_stamp(a, dsp_exact_now(a)));
     dsp_wmax_raise(h, h->io_wlast[word]);
     smp_mb();               /* pairs with dsp_sched_park's */
     mask = (qatomic_read(&h->io_watch[word]) |
@@ -3245,6 +3255,7 @@ static bool dsp_sched_may(const SonicHDSPDSPState *a, uint64_t t)
     SonicHDSPState *h = a->hub;
     uint64_t gen;
 
+    t -= MIN(t, h->order_slack);
     do {
         gen = qatomic_load_acquire(&h->sched_gen);
         for (unsigned n = 0; n < SONIC_HDSP_NUM_DSP; n++) {
@@ -3291,7 +3302,8 @@ static bool dsp_exact_wait(SonicHDSPDSPState *a, uint64_t t, uint64_t need)
     return true;
 }
 
-static bool dsp_exact_sync(SonicHDSPDSPState *a)
+/* @strict: every peer reaches the access first, whatever the slack. */
+static bool dsp_exact_sync_order(SonicHDSPDSPState *a, bool strict)
 {
     SonicHDSPState *h = a->hub;
     uint64_t t;
@@ -3301,11 +3313,17 @@ static bool dsp_exact_sync(SonicHDSPDSPState *a)
         return true;
     }
     t = dsp_exact_now(a);
-    if (!dsp_exact_wait(a, t, t)) {
+    /* dsp_sched_may takes the slack off the clock it waits for. */
+    if (!dsp_exact_wait(a, t, strict ? t + h->order_slack : t)) {
         return false;
     }
     a->seen_stamp = dsp_sched_stamp(a, t);
     return true;
+}
+
+static bool dsp_exact_sync(SonicHDSPDSPState *a)
+{
+    return dsp_exact_sync_order(a, false);
 }
 
 /*
@@ -3739,6 +3757,7 @@ static bool dsp_sched_may_low(const SonicDspLows *l,
 {
     unsigned k = l->core[0] == a;
 
+    t -= MIN(t, a->hub->order_slack);
     return !l->core[k] || !dsp_sched_before(l->bound[k], l->core[k], t, a);
 }
 
@@ -4575,6 +4594,16 @@ bool sonic_hdsp_dsp_realize(SonicHDSPState *h, Error **errp)
         return false;
     }
     if (!dsp_worker_map_parse(h, errp)) {
+        return false;
+    }
+    if (h->order_slack && (!h->dsp_exact || h->order_window)) {
+        error_setg(errp, "sgi-sonic-hdsp: x-dsp-order-slack needs x-dsp-exact "
+                   "and no x-dsp-order-window");
+        return false;
+    }
+    if (h->order_slack > 1000) {
+        error_setg(errp, "sgi-sonic-hdsp: x-dsp-order-slack is at most 1000 "
+                   "clocks; more makes DSP 0's frame loop miss frames");
         return false;
     }
     if (h->order_window && !h->dsp_exact) {

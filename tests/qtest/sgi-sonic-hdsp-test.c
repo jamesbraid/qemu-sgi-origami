@@ -1757,16 +1757,12 @@ static void test_exact_flag_time(void)
  * The edge of DSP 0's TIO1 reaches DSP 3's IRQC at DSP 0's time: DSP 3
  * reads its own count when it wakes.
  */
-static void test_exact_irqc_time(void)
+static uint32_t exact_irqc_time_run(const char *extra)
 {
-    Card c;
+    Card c = card_start(FW_PROXY, extra);
     uint32_t d0[0x30] = { 0 }, d3[0x30] = { 0 }, st[0x20] = { 0 }, out[4];
     unsigned i = 0, j = 0, k;
 
-    if (!have_jit()) {
-        return;
-    }
-    c = card_start(FW_PROXY, ",x-dsp-exact=on");
     k = exact_starter(st);
     i = exact_wait_word(d0, i, SHARED_GO);
     i = exact_prologue(d0, i);
@@ -1792,10 +1788,21 @@ static void test_exact_irqc_time(void)
     dsp_boot(&c, 2, 0x100, st, k);
     qtest_clock_step(c.qts, 400 * 1000);
     g_assert_cmpuint(dsp_words(&c, 3, out, 4), ==, 1);
-    g_test_message("DSP 3 woke at count %u", out[0]);
-    g_assert_cmpuint(out[0], >=, 1024 - 8);
-    g_assert_cmpuint(out[0], <=, 1024 + 60);
     card_quit(&c);
+    return out[0];
+}
+
+static void test_exact_irqc_time(void)
+{
+    uint32_t woke;
+
+    if (!have_jit()) {
+        return;
+    }
+    woke = exact_irqc_time_run(",x-dsp-exact=on");
+    g_test_message("DSP 3 woke at count %u", woke);
+    g_assert_cmpuint(woke, >=, 1024 - 8);
+    g_assert_cmpuint(woke, <=, 1024 + 60);
 }
 
 /* Likewise when DSP 0 raises the edge after DSP 1's write unparks it. */
@@ -3405,6 +3412,153 @@ static void test_exact_irqc_iprc(void)
         g_assert_cmpuint(sum, ==, ref[k].sum);
         g_assert_cmpuint(last, ==, ref[k].last);
     }
+}
+
+/*
+ * x-dsp-order-slack: the writer reads another shared word, which lets the
+ * reader read the flag ahead of the writer's write and park; the write,
+ * at an earlier clock but later on the host, must still wake it.
+ */
+static uint32_t order_slack_run(const char *extra, unsigned wr, unsigned rd)
+{
+    Card c = card_start(FW_PROXY, extra);
+    uint32_t a[0x30] = { 0 }, b[0x30] = { 0 }, st[0x20] = { 0 }, out[4];
+    unsigned i = 0, j = 0, k = exact_starter(st);
+
+    i = exact_wait_word(a, i, SHARED_GO);
+    i = exact_prologue(a, i);
+    i = exact_wait_count(a, i, 10);
+    REP_NOP(a, i, 30);
+    a[i++] = 0x5cf000;                              /* move y:data,a1 */
+    a[i++] = ORDER_DATA;
+    REP_NOP(a, i, 30);
+    i = exact_set_word(a, i, SHARED_FLAG, 1);
+    a[i++] = DSP_WAIT;
+    j = exact_wait_word(b, j, SHARED_GO);
+    j = exact_prologue(b, j);
+    j = exact_wait_count(b, j, 10);
+    REP_NOP(b, j, 120);
+    j = exact_wait_word(b, j, SHARED_FLAG);
+    b[j++] = MOVEQQ_RD(REG_A1, X_TCR0);
+    b[j++] = MOVEP_WR(REG_A1, X_DTXS);
+    b[j++] = DSP_WAIT;
+
+    card_boot(&c);
+    for (unsigned n = 0; n < 4; n++) {
+        dsp_release(&c, n);
+    }
+    dsp_boot(&c, wr, 0x100, a, i);
+    dsp_boot(&c, rd, 0x100, b, j);
+    dsp_boot(&c, 3, 0x100, st, k);
+    qtest_clock_step(c.qts, 400 * 1000);
+    out[0] = 0;
+    dsp_words(&c, rd, out, 4);
+    card_quit(&c);
+    return out[0];
+}
+
+/*
+ * The reader reads the flag about 50 clocks before the writer sets it, in
+ * core time. Strict order returns the old word; on one thread slack lets
+ * the writer, which a shared read had stopped, set it first.
+ */
+static uint32_t order_slack_peek(const char *extra, unsigned wr, unsigned rd)
+{
+    Card c = card_start(FW_PROXY, extra);
+    uint32_t a[0x30] = { 0 }, b[0x30] = { 0 }, st[0x20] = { 0 }, out[4];
+    unsigned i = 0, j = 0, k = exact_starter(st);
+
+    i = exact_wait_word(a, i, SHARED_GO);
+    i = exact_prologue(a, i);
+    i = exact_wait_count(a, i, 10);
+    REP_NOP(a, i, 30);
+    a[i++] = 0x5cf000;                              /* move y:data,a1 */
+    a[i++] = ORDER_DATA;
+    REP_NOP(a, i, 100);
+    i = exact_set_word(a, i, SHARED_FLAG, 1);
+    a[i++] = DSP_WAIT;
+    j = exact_wait_word(b, j, SHARED_GO);
+    j = exact_prologue(b, j);
+    j = exact_wait_count(b, j, 10);
+    REP_NOP(b, j, 80);
+    b[j++] = 0x5cf000;                              /* move y:flag,a1 */
+    b[j++] = SHARED_FLAG;
+    b[j++] = MOVEP_WR(REG_A1, X_DTXS);
+    b[j++] = DSP_WAIT;
+
+    card_boot(&c);
+    for (unsigned n = 0; n < 4; n++) {
+        dsp_release(&c, n);
+    }
+    dsp_boot(&c, wr, 0x100, a, i);
+    dsp_boot(&c, rd, 0x100, b, j);
+    dsp_boot(&c, 3, 0x100, st, k);
+    qtest_clock_step(c.qts, 400 * 1000);
+    out[0] = 0xffffff;
+    dsp_words(&c, rd, out, 4);
+    card_quit(&c);
+    return out[0];
+}
+
+static void test_order_slack(void)
+{
+    static const char *const opt[] = {
+        "", ",x-dsp-workers=2", ",x-dsp-workers=4",
+    };
+
+    if (!have_jit()) {
+        return;
+    }
+    for (unsigned wr = 0; wr < 2; wr++) {
+        uint32_t ref = order_slack_run(",x-dsp-exact=on", wr, !wr);
+
+        g_test_message("strict, writer DSP %u: flag seen at count %u", wr, ref);
+        g_assert_cmpuint(ref, >, 1024);
+        for (unsigned k = 0; k < ARRAY_SIZE(opt); k++) {
+            g_autofree char *x = g_strdup_printf(",x-dsp-exact=on,"
+                                                 "x-dsp-order-slack=200%s",
+                                                 opt[k]);
+            uint32_t seen = order_slack_run(x, wr, !wr);
+
+            g_test_message("%s, writer DSP %u: count %u", x, wr, seen);
+            g_assert_cmpuint(seen, >=, ref - 8);
+            g_assert_cmpuint(seen, <=, ref + 200 / 2 + 8);
+        }
+        /* One worker is deterministic: only slack lets the write in early. */
+        g_assert_cmpuint(order_slack_peek(",x-dsp-exact=on,x-dsp-workers=1",
+                                          wr, !wr), ==, 0);
+        g_assert_cmpuint(order_slack_peek(",x-dsp-exact=on,x-dsp-workers=1,"
+                                          "x-dsp-order-slack=200", wr, !wr),
+                         ==, 1);
+    }
+    /* Slack never delays DSP 0's edge into DSP 3's IRQC. */
+    for (unsigned k = 0; k < ARRAY_SIZE(opt); k++) {
+        g_autofree char *x = g_strdup_printf(",x-dsp-exact=on,"
+                                             "x-dsp-order-slack=1000%s",
+                                             opt[k]);
+        uint32_t woke = exact_irqc_time_run(x);
+
+        g_test_message("%s: DSP 3 woke at count %u", x, woke);
+        g_assert_cmpuint(woke, >=, 1024 - 8);
+        g_assert_cmpuint(woke, <=, 1024 + 60);
+    }
+}
+
+/* A frame at 48 kHz is 1,667 clocks with about 1,000 spare: no more slack. */
+static void test_order_slack_refused(void)
+{
+    Image img = { FW_PROXY, SISR_BOOT_ROM };
+    g_autofree char *flash = NULL;
+    g_autofree char *props = NULL;
+
+    if (!have_jit()) {
+        return;
+    }
+    flash = flash_file(&img);
+    props = g_strdup_printf(",flash-image=%s,dsp-engine=jit,x-dsp-exact=on,"
+                            "x-dsp-order-slack=1001", flash);
+    realize_fails(props, "x-dsp-order-slack is at most 1000 clocks");
+    unlink(flash);
 }
 
 static void order_ring_opt(unsigned window, const char *opt,
@@ -6970,6 +7124,9 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-hdsp/exact/workers-refused",
                    test_exact_workers_refused);
     qtest_add_func("/sgi-sonic-hdsp/exact/order-ring", test_order_ring);
+    qtest_add_func("/sgi-sonic-hdsp/exact/order-slack", test_order_slack);
+    qtest_add_func("/sgi-sonic-hdsp/exact/order-slack-refused",
+                   test_order_slack_refused);
     qtest_add_func("/sgi-sonic-hdsp/exact/order-slip", test_order_slip);
     qtest_add_func("/sgi-sonic-hdsp/exact/order-ahead", test_order_ahead);
     qtest_add_func("/sgi-sonic-hdsp/exact/order-poll", test_order_poll);
