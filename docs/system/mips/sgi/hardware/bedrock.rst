@@ -1657,8 +1657,9 @@ vector route and return route, without side effects, an *inferred*
 rule: no header names a read side effect for them. Scratch 0, 2, 3 and 4
 read the same way. A read of a read-set-if-zero twin sets the bit once
 and returns the old one, which the model does atomically. Scratch 1 and
-status-clear keep their read effects, so the model serves them under the
-big lock.
+status-clear keep their read effects. Status-clear's read clears the
+status and returns it as one atomic exchange, served without the big
+lock. Scratch 1 is served under the big lock.
 
 .. _sgi-bedrock-lb-rtc:
 

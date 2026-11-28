@@ -54,6 +54,7 @@
 #define R_S0 16
 #define R_S1 17
 #define R_S2 18
+#define R_S3 19
 
 #define OPC_BEQ 0x10000000u
 #define OPC_BNE 0x14000000u
@@ -214,6 +215,38 @@ static uint64_t bql_acquisitions(QTestState *s)
     return total;
 }
 
+#define PAIR_ARGS "-M origin300,topology=origin300-two-chassis -cpu R14000 " \
+                  "-smp 4 -m 1024 -accel tcg,thread=multi -no-shutdown -S"
+#define ROUTED_ARGS "-M origin3000,topology=origin3400 -cpu R12000 -smp 16 " \
+                    SGI_UNRESERVED_RAM("16384M") " -accel tcg,thread=multi " \
+                    "-no-shutdown -S"
+#define LB_LOCAL (BEDROCK_LOCAL + BEDROCK_LB)
+#define LB_STATUS (LB_LOCAL + UINT64_C(0xc020))
+#define LB_CLEAR (LB_LOCAL + UINT64_C(0xc038))
+#define LB_SCRATCH2_HUB UINT64_C(0x608010)
+
+/* A vector access to node 1's register, launched as the PROM does. */
+static uint64_t pair_access(QTestState *s, uint64_t hub_offset, bool write,
+                            uint64_t data)
+{
+    qtest_readq(s, LB_CLEAR);
+    qtest_writeq(s, LB_LOCAL + 0xc008, 0);
+    qtest_writeq(s, LB_LOCAL + 0xc010, data);
+    qtest_writeq(s, LB_LOCAL + 0xc000,
+                 hub_offset | (UINT64_C(0x1c8) << 40) | write);
+    g_assert_cmphex(qtest_readq(s, LB_STATUS) >> 63, ==, 1);
+    return qtest_readq(s, LB_LOCAL + 0xc030);
+}
+
+static QTestState *pair_start(const char *prom)
+{
+    g_autofree char *quoted = g_shell_quote(prom);
+    QTestState *s = qtest_initf(PAIR_ARGS " -bios %s", quoted);
+
+    qtest_writeq(s, SN1_MD_MEMORY_CONFIG, SN1_MD_INSTALLED_PAIR0);
+    return s;
+}
+
 /*
  * One processor makes POLLED_READS doubleword reads of one register of its
  * own node. A pending bank, the real-time counter and the I/O interface's
@@ -233,6 +266,7 @@ typedef struct PolledRead {
     uint64_t seed; /* written first when nonzero */
     bool routed; /* by node number, through the requester's view */
     bool poll_sleep; /* on, so every node's processors take its assert */
+    bool pair; /* two chassis; the status holds a peer launch's reply */
 } PolledRead;
 
 static const PolledRead pending_0 = { 0, PI_PENDING_0, true };
@@ -298,9 +332,14 @@ static const PolledRead lb_scratch_3_twin = {
 static const PolledRead lb_scratch_1 = {
     LB_VECTOR_BLOCK, 0x8008, false
 };
-/* Status clear's read clears it, so every read takes the lock. */
+/* Status clear's read clears it with one exchange, so it needs no lock. */
 static const PolledRead lb_status_clear = {
-    LB_VECTOR_BLOCK, LB_VECTOR_CLEAR, false
+    LB_VECTOR_BLOCK, LB_VECTOR_CLEAR, true
+};
+
+/* Seeded with a reply, the clear must still take it (status reads 0 after). */
+static const PolledRead lb_status_clear_seeded = {
+    LB_VECTOR_BLOCK, LB_VECTOR_CLEAR, true, false, 0, false, false, true
 };
 
 /* The same registers by the node's own number, through the fabric view. */
@@ -312,7 +351,7 @@ static const PolledRead own_vector_status = {
     NODE_FORM_BLOCK, LB_VECTOR_STATUS, true, false, 0, true
 };
 static const PolledRead own_status_clear = {
-    NODE_FORM_BLOCK, LB_VECTOR_CLEAR, false, false, 0, true
+    NODE_FORM_BLOCK, LB_VECTOR_CLEAR, true, false, 0, true
 };
 /* Sixteen processors on four nodes, poll-sleep on: reads still answer right. */
 static const PolledRead own_revision_sleeping = {
@@ -378,6 +417,9 @@ static void test_polled_read_lock(const void *data)
                         "-cpu R12000 -smp 16 " SGI_UNRESERVED_RAM("16384M")
                         " -bios %s -accel tcg,thread=multi -no-shutdown -S",
                         r->poll_sleep ? "on" : "off", quoted);
+    } else if (r->pair) {
+        s = pair_start(prom);
+        pair_access(s, LB_SCRATCH2_HUB, true, 0);
     } else {
         s = start(prom, 2);
     }
@@ -402,6 +444,11 @@ static void test_polled_read_lock(const void *data)
         if (r->seed) {
             g_assert_cmphex(qtest_readq(s, SPACE_IO + guest), ==, r->seed);
         }
+    }
+
+    if (r->pair) {
+        /* The clear took the reply the peer launch left. */
+        g_assert_cmphex(qtest_readq(s, LB_STATUS), ==, 0);
     }
 
     if (r->lockless) {
@@ -1205,6 +1252,150 @@ static void test_poll_sleep_property(void)
     g_assert_cmpint(unlink(prom), ==, 0);
 }
 
+/*
+ * One processor launches router reads two a turn while three spin on the
+ * clear. Every reply id must be taken at most once, and each pair yields one.
+ */
+#define CLAIM_LAPS 8u
+#define CLAIM_PAIRS 8000u
+#define CLAIM_IDS 2048u
+#define CLAIM_A 0x600000u
+#define CLAIM_B (CLAIM_A + 0x40000)
+#define CLAIM_K (CLAIM_B + 0x40000)
+#define CLAIM_MARK 0xc1
+#define ROUTER_SCRATCH0 0x100
+
+static uint32_t mips_dsrl(int rd, int rt, unsigned int sa)
+{
+    return sa < 32 ? mips_rtype(0, rt, rd, sa, 0x3a) :
+                     mips_rtype(0, rt, rd, sa - 32, 0x3e);
+}
+
+/* Count the reply in t3, if any, against its id in the array at s2. */
+static void emit_claim(Program *p)
+{
+    unsigned int skip;
+
+    emit(p, mips_dsrl(R_T4, R_T3, 63));
+    skip = emit_branch_fwd(p, OPC_BEQ, R_T4, R_ZERO);
+    emit(p, mips_dsrl(R_T5, R_T3, 40));
+    emit(p, mips_andi(R_T5, R_T5, CLAIM_IDS - 1));
+    emit(p, mips_ld(R_T6, R_S3, 0));
+    emit(p, mips_dsrl(R_T6, R_T6, 11));
+    emit(p, mips_dsll(R_T6, R_T6, 11));
+    emit(p, mips_daddu(R_T5, R_T5, R_T6));
+    emit(p, mips_dsll(R_T5, R_T5, 3));
+    emit(p, mips_daddu(R_T5, R_T5, R_S2));
+    emit(p, mips_ld(R_T6, R_T5, 0));
+    emit(p, mips_daddiu(R_T6, R_T6, 1));
+    emit(p, mips_sd(R_T6, R_T5, 0));
+    patch_branch(p, skip);
+}
+
+/* Launch request id s0, which the consumers read as the lap. */
+static void emit_launch(Program *p)
+{
+    emit(p, mips_sd(R_S0, R_S3, 0));
+    emit(p, mips_dsll32(R_T3, R_S0));
+    emit(p, mips_rtype(0, R_T3, R_T3, 8, 0x38));
+    emit(p, mips_ori(R_T3, R_T3, ROUTER_SCRATCH0));
+    emit(p, mips_sd(R_T3, R_T1, 0xc000));
+    emit(p, mips_daddiu(R_S0, R_S0, 1));
+}
+
+static void test_status_takes_are_exclusive(void)
+{
+    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    g_autofree char *prom = NULL;
+    g_autofree char *quoted = NULL;
+    uint64_t *taken[2];
+    Program p = { .image = image };
+    unsigned int idle, to_b, launch_loop, spin, b_loop;
+    uint64_t total = 0;
+    QTestState *s;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    emit_prologue(&p);
+    emit(&p, mips_lui(R_T3, LB_VECTOR_BLOCK >> 16));
+    emit(&p, mips_daddu(R_T1, R_T0, R_T3));
+    /* Only node 0 takes part. */
+    emit(&p, mips_lui(R_T3, BEDROCK_LB >> 16));
+    emit(&p, mips_daddu(R_T3, R_T0, R_T3));
+    emit(&p, mips_ld(R_T3, R_T3, 0));
+    emit(&p, mips_dsrl32(R_T3, R_T3));
+    emit(&p, mips_andi(R_T3, R_T3, 0xff));
+    idle = p.pc;
+    emit_branch(&p, OPC_BNE, R_T3, R_ZERO, idle);
+    /* s2: this processor's count array, s3: the launch counter, cached. */
+    emit(&p, mips_lui(R_S3, 0xa800));
+    emit(&p, mips_dsll32(R_S3, R_S3));
+    emit(&p, mips_lui(R_T3, CLAIM_K >> 16));
+    emit(&p, mips_daddu(R_S3, R_S3, R_T3));
+    emit(&p, mips_lui(R_S2, 0xa800));
+    emit(&p, mips_dsll32(R_S2, R_S2));
+    emit(&p, mips_lui(R_T3, CLAIM_A >> 16));
+    emit(&p, mips_daddu(R_S2, R_S2, R_T3));
+    emit(&p, mips_ld(R_T3, R_T0, PI_CPU_NUMBER));
+    emit(&p, mips_andi(R_T3, R_T3, 3));
+    to_b = emit_branch_fwd(&p, OPC_BNE, R_T3, R_ZERO);
+
+    emit(&p, mips_sd(R_ZERO, R_T1, 0xc008));
+    emit(&p, mips_ori(R_S0, R_ZERO, 0));
+    emit_li(&p, R_S1, CLAIM_PAIRS);
+    launch_loop = p.pc;
+    emit_launch(&p);
+    emit_launch(&p);
+    spin = p.pc;
+    emit(&p, mips_ld(R_T3, R_T1, 0xc038));
+    emit_claim(&p);
+    emit(&p, mips_ld(R_T4, R_T1, 0xc020));
+    emit(&p, mips_dsrl(R_T4, R_T4, 63));
+    emit_branch(&p, OPC_BNE, R_T4, R_ZERO, spin);
+    emit(&p, mips_daddiu(R_S1, R_S1, -1));
+    emit_branch(&p, OPC_BNE, R_S1, R_ZERO, launch_loop);
+    emit_finish(&p, CLAIM_MARK);
+
+    patch_branch(&p, to_b);
+    emit(&p, mips_lui(R_T3, (CLAIM_B - CLAIM_A) >> 16));
+    emit(&p, mips_daddu(R_S2, R_S2, R_T3));
+    b_loop = p.pc;
+    emit(&p, mips_ld(R_T3, R_T1, 0xc038));
+    emit_claim(&p);
+    emit_branch(&p, OPC_BEQ, R_ZERO, R_ZERO, b_loop);
+    prom = write_prom(image);
+
+    quoted = g_shell_quote(prom);
+    s = qtest_initf(ROUTED_ARGS " -bios %s", quoted);
+    qtest_writeq(s, BEDROCK_LOCAL + 0x780008, UINT64_C(0x41));
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    wait_mark(s, BEDROCK_LOCAL + PI_RT_COMPARE_A, CLAIM_MARK);
+    /* Let the other processor's last count land. */
+    g_usleep(500000);
+    for (unsigned int who = 0; who < 2; who++) {
+        taken[who] = g_malloc0(CLAIM_LAPS * CLAIM_IDS * 8);
+        qtest_memread(s, CLAIM_A + who * (CLAIM_B - CLAIM_A), taken[who],
+                      CLAIM_LAPS * CLAIM_IDS * 8);
+    }
+    for (unsigned int i = 0; i < CLAIM_LAPS * CLAIM_IDS; i++) {
+        uint64_t n = ldq_be_p(&taken[0][i]) + ldq_be_p(&taken[1][i]);
+
+        g_assert_cmpuint(n, <=, 1);
+        total += n;
+    }
+    g_test_message("replies taken: %" PRIu64 " of %u launch pairs", total,
+                   CLAIM_PAIRS);
+    g_assert_cmpuint(total, >=, CLAIM_PAIRS);
+    g_free(taken[0]);
+    g_free(taken[1]);
+
+    qtest_quit(s);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -1246,15 +1437,19 @@ int main(int argc, char **argv)
                         &lb_scratch_3_twin, test_polled_read_lock);
     qtest_add_data_func("sn1/pi-polled-read/lb-scratch-1-keeps-the-lock",
                         &lb_scratch_1, test_polled_read_lock);
-    qtest_add_data_func("sn1/pi-polled-read/lb-status-clear-keeps-the-lock",
+    qtest_add_data_func("sn1/pi-polled-read/lb-status-clear-stays-off-the-lock",
                         &lb_status_clear, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/lb-status-clear-seeded-takes-it",
+                        &lb_status_clear_seeded, test_polled_read_lock);
+    qtest_add_func("sn1/pi-polled-read/status-takes-are-exclusive",
+                   test_status_takes_are_exclusive);
     qtest_add_data_func("sn1/pi-polled-read/own-revision-stays-off-the-lock",
                         &own_revision, test_polled_read_lock);
     qtest_add_data_func("sn1/pi-polled-read/own-status-stays-off-the-lock",
                         &own_vector_status, test_polled_read_lock);
     qtest_add_data_func("sn1/pi-polled-read/own-revision-with-poll-sleep",
                         &own_revision_sleeping, test_polled_read_lock);
-    qtest_add_data_func("sn1/pi-polled-read/own-status-clear-keeps-the-lock",
+    qtest_add_data_func("sn1/pi-polled-read/own-clear-stays-off-the-lock",
                         &own_status_clear, test_polled_read_lock);
     qtest_add_func("sn1/pi-polled-read/pending-mailbox-orders-the-word",
                    test_pending_mailbox_orders_the_word);
