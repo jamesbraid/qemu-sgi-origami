@@ -130,6 +130,7 @@ static void cobalt_main_pump(void *opaque)
     MemReentrancyGuard *guard = &DEVICE(s)->mem_reentrancy_guard;
     bool was_engaged;
 
+    qemu_flush_coalesced_mmio_buffer();
     was_engaged = guard->engaged_in_io;
     guard->engaged_in_io = true;
     cobalt_pump(s);
@@ -348,6 +349,18 @@ static void cobalt_instance_init(Object *obj)
                        "sgi-cobalt-engine.overlay-back");
     cobalt_window_init(s, &s->pool_flush, 4, 0,
                        "sgi-cobalt-engine.pool-flush");
+    /*
+     * KVM queues the CPU's window stores. A register, pool-flush or window
+     * read, the pump and the scan-out flush the queue; plain RAM reads do not.
+     */
+    memory_region_set_flush_coalesced(&s->regs);
+    memory_region_set_flush_coalesced(&s->pool_flush);
+    memory_region_add_coalescing(&s->pool, 0, SGI_COBALT_ENGINE_APERTURE_SIZE);
+    memory_region_add_coalescing(&s->front, 0, SGI_COBALT_ENGINE_APERTURE_SIZE);
+    memory_region_add_coalescing(&s->overlay, 0,
+                                 SGI_COBALT_ENGINE_APERTURE_SIZE);
+    memory_region_add_coalescing(&s->overlay_back, 0,
+                                 SGI_COBALT_ENGINE_APERTURE_SIZE);
     sysbus_init_irq(sbd, &s->irq);
     object_property_add_str(obj, "x-gpu-stats", cobalt_get_gpu_stats, NULL);
     object_property_add_str(obj, "x-gpu-adapter", cobalt_get_gpu_adapter,
@@ -364,6 +377,7 @@ static void cobalt_vm_state(void *opaque, bool running, RunState state)
     if (!s->engine) {
         return;
     }
+    qemu_flush_coalesced_mmio_buffer();
     if (running) {
         iris_engine_resume(s->engine);
     } else {
@@ -552,6 +566,7 @@ static void cobalt_reset_hold(Object *obj, ResetType type)
     if (!s->engine) {
         return;
     }
+    qemu_flush_coalesced_mmio_buffer();
     if (!sgi_engine_quiesce(s->engine, COBALT_QUIESCE_NS, &err)) {
         error_report_err(err);
     }
