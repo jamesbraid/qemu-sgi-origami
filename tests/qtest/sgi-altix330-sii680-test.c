@@ -125,11 +125,12 @@ static void tur(QTestState *qts, unsigned bar)
     }
 }
 
-/* Poll the status until the bits in @mask equal @want, as the PROM polls. */
-static uint8_t wait_status(QTestState *qts, uint8_t mask, uint8_t want)
+/* Poll the status of task file BAR @bar until @mask equals @want. */
+static uint8_t wait_status_on(QTestState *qts, unsigned bar, uint8_t mask,
+                              uint8_t want)
 {
     for (unsigned i = 0; i < 2000; i++) {
-        uint8_t st = tf_r(qts, TF_STATUS);
+        uint8_t st = qtest_readb(qts, bar_reg(bar, TF_STATUS));
 
         if ((st & mask) == want) {
             return st;
@@ -137,6 +138,12 @@ static uint8_t wait_status(QTestState *qts, uint8_t mask, uint8_t want)
         qtest_clock_step(qts, 1000000);
     }
     g_assert_not_reached();
+}
+
+/* The same on the primary task file, as the PROM polls. */
+static uint8_t wait_status(QTestState *qts, uint8_t mask, uint8_t want)
+{
+    return wait_status_on(qts, 0, mask, want);
 }
 
 /*
@@ -235,9 +242,10 @@ static void test_bar0_gated_by_command(void)
     qtest_quit(qts);
 }
 
-/* BAR 4 reads 0 and keeps nothing; the model logs the access. */
+/* The bus-master bytes with no model read 0 and keep nothing; it logs them. */
 static void test_unmodelled_bars(void)
 {
+    static const unsigned stubs[] = { 1, 3, 9, 11 };
     g_autofree char *log = g_build_filename(tmp_dir, "unmodelled.log", NULL);
     g_autofree char *args = g_strdup_printf(
         "-d unimp -D %s -drive if=none,id=cd1,format=raw,media=cdrom,"
@@ -247,9 +255,9 @@ static void test_unmodelled_bars(void)
     QTestState *qts = ide_start(args);
 
     ide_enable(qts, 1);
-    for (unsigned off = 0; off < bar_size[4]; off++) {
-        qtest_writeb(qts, bar_reg(4, off), 0xa5);
-        g_assert_cmphex(qtest_readb(qts, bar_reg(4, off)), ==, 0);
+    for (unsigned i = 0; i < G_N_ELEMENTS(stubs); i++) {
+        qtest_writeb(qts, bar_reg(4, stubs[i]), 0xa5);
+        g_assert_cmphex(qtest_readb(qts, bar_reg(4, stubs[i])), ==, 0);
     }
     /* BAR 1 reads the drive's status, BAR 2 keeps a written register. */
     g_assert_cmphex(qtest_readb(qts, bar_reg(1, 2)), ==, ST_READY);
@@ -257,8 +265,15 @@ static void test_unmodelled_bars(void)
     g_assert_cmphex(qtest_readb(qts, bar_reg(2, TF_DEVICE)), ==, 0xa0);
     qtest_quit(qts);
     g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
-    g_assert_nonnull(strstr(text, "sii680: read of unmodelled BAR 4"));
-    g_assert_nonnull(strstr(text, "sii680: write of unmodelled BAR 4"));
+    for (unsigned i = 0; i < G_N_ELEMENTS(stubs); i++) {
+        for (unsigned w = 0; w < 2; w++) {
+            g_autofree char *want = g_strdup_printf(
+                "sii680: %s of unmodelled BAR 4 offset 0x%x\n",
+                w ? "write" : "read", stubs[i]);
+
+            g_assert_nonnull(strstr(text, want));
+        }
+    }
     unlink(log);
 }
 
@@ -604,6 +619,159 @@ static void test_intx_reset(void)
     qtest_quit(qts);
 }
 
+/* BAR 4: command at 0, status at 2, PRD table at 4, channel 1 at +8. */
+static uint8_t bm_r(QTestState *qts, unsigned off)
+{
+    return qtest_readb(qts, bar_reg(4, off));
+}
+
+static void bm_w(QTestState *qts, unsigned off, uint8_t val)
+{
+    qtest_writeb(qts, bar_reg(4, off), val);
+}
+
+/* Each channel's registers keep their defined bits and reset to 0. */
+static void test_bmdma_registers(void)
+{
+    QTestState *qts = ide_start("");
+
+    ide_enable(qts, 7);
+    for (unsigned ch = 0; ch < 2; ch++) {
+        unsigned base = 8 * ch;
+
+        g_assert_cmphex(qtest_readl(qts, bar_reg(4, base)), ==, 0);
+        bm_w(qts, base, 0xfe);
+        g_assert_cmphex(bm_r(qts, base), ==, 0x08);
+        bm_w(qts, base + 2, 0xff);
+        g_assert_cmphex(bm_r(qts, base + 2), ==, 0x60);
+        /* A 32-bit read is command, software byte, status, a zero byte. */
+        g_assert_cmphex(qtest_readl(qts, bar_reg(4, base)), ==, 0x00600008);
+        qtest_writel(qts, bar_reg(4, base + 4), 0x40001003);
+        g_assert_cmphex(qtest_readl(qts, bar_reg(4, base + 4)), ==, 0x40001000);
+    }
+    qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
+    ide_enable(qts, 7);
+    for (unsigned off = 0; off < 16; off += 4) {
+        g_assert_cmphex(qtest_readl(qts, bar_reg(4, off)), ==, 0);
+    }
+    qtest_quit(qts);
+}
+
+/* With no DMA running, status bit 2 is a channel's interrupt line. */
+static void test_bmdma_pio_status_follows_line(void)
+{
+    g_autofree char *args = g_strdup_printf(
+        "-drive if=none,id=cd1,format=raw,media=cdrom,readonly=on,file=%s "
+        "-device ide-cd,bus=ide.1,unit=0,drive=cd1", iso_path);
+    QTestState *qts = ide_start(args);
+
+    ide_enable(qts, 7);
+    tur(qts, 0);
+    g_assert_cmphex(bm_r(qts, 2) & 4, ==, 4);
+    g_assert_cmphex(bm_r(qts, 0xa) & 4, ==, 0);
+    tf_r(qts, TF_STATUS);
+    g_assert_cmphex(bm_r(qts, 2) & 4, ==, 0);
+    tur(qts, 2);
+    g_assert_cmphex(bm_r(qts, 0xa) & 4, ==, 4);
+    g_assert_cmphex(bm_r(qts, 2) & 4, ==, 0);
+    qtest_quit(qts);
+}
+
+#define PRD_PCI 0x40001000
+#define BUF_PCI 0x40002000
+#define PRD_NODE 0x300000
+#define BUF_NODE 0x301000
+
+/* READ(10) of one sector by DMA on channel @ch, through a one-entry PRD. */
+static void dma_read_sector(QTestState *qts, unsigned ch, unsigned lba)
+{
+    uint8_t cdb[12] = { 0x28 };
+    uint32_t prd[2] = { cpu_to_le32(BUF_PCI),
+                        cpu_to_le32(0x80000000 | SECTOR_SIZE) };
+    unsigned bar = 2 * ch, bm = 8 * ch;
+
+    stl_be_p(cdb + 2, lba);
+    stw_be_p(cdb + 7, 1);
+    ide_enable(qts, 7);
+    /* Head 1's table entries 1 and 2 map the PRD table and the buffer. */
+    qtest_writeq(qts, 0x8000000000ULL + 0x1c00118ULL, 0xff01);
+    qtest_writeq(qts, PIC_HEAD(IDE_HEAD) + 0x20, 15);
+    qtest_writeq(qts, PIC_HEAD(IDE_HEAD) + 0x10000 + 8, PRD_NODE | 1);
+    qtest_writeq(qts, PIC_HEAD(IDE_HEAD) + 0x10000 + 16, BUF_NODE | 1);
+    qtest_memwrite(qts, PRD_NODE, prd, sizeof(prd));
+    qtest_memset(qts, BUF_NODE, 0xee, SECTOR_SIZE);
+    qtest_writel(qts, bar_reg(4, bm + 4), PRD_PCI);
+    bm_w(qts, bm, 0x08);
+    wait_status_on(qts, bar, ST_BSY | ST_DRQ, 0);
+    qtest_writeb(qts, bar_reg(bar, TF_FEATURES), 1);
+    qtest_writeb(qts, bar_reg(bar, TF_COMMAND), CMD_PACKET);
+    wait_status_on(qts, bar, ST_BSY | ST_DRQ, ST_DRQ);
+    for (unsigned i = 0; i < 12; i += 2) {
+        qtest_writew(qts, bar_reg(bar, TF_DATA), lduw_le_p(cdb + i));
+    }
+    bm_w(qts, bm, 0x09);
+    for (unsigned i = 0; i < 2000 && !(bm_r(qts, bm + 2) & 4); i++) {
+        qtest_clock_step(qts, 1000000);
+    }
+}
+
+/* The sector lands where the PRD says; status shows done, no error. */
+static void check_dma_read(unsigned ch)
+{
+    g_autofree char *args = g_strdup_printf(
+        "-drive if=none,id=cd1,format=raw,media=cdrom,readonly=on,file=%s "
+        "-device ide-cd,bus=ide.1,unit=0,drive=cd1", iso_path);
+    uint8_t buf[SECTOR_SIZE];
+    QTestState *qts = ide_start(ch ? args : "");
+
+    dma_read_sector(qts, ch, 7 + ch);
+    g_assert_cmphex(bm_r(qts, 8 * ch + 2) & 7, ==, 4);
+    g_assert_cmphex(bm_r(qts, 8 * (1 - ch) + 2) & 7, ==, 0);
+    qtest_memread(qts, BUF_NODE, buf, sizeof(buf));
+    g_assert_cmphex(buf[0], ==, 7 + ch);
+    g_assert_cmphex(buf[SECTOR_SIZE - 1], ==, 7 + ch);
+    qtest_quit(qts);
+}
+
+static void test_bmdma_dma_read(void)
+{
+    check_dma_read(0);
+}
+
+static void test_bmdma_dma_read_channel1(void)
+{
+    check_dma_read(1);
+}
+
+/* During DMA the bit outlasts the line, until software writes 1 to it. */
+static void test_bmdma_dma_status_sticky(void)
+{
+    QTestState *qts = ide_start("");
+
+    dma_read_sector(qts, 0, 7);
+    /* The chip would Target-Abort this read while command bit 0 is set. */
+    tf_r(qts, TF_STATUS);
+    g_assert_false(cfg_line(qts, 0));
+    g_assert_cmphex(bm_r(qts, 2) & 4, ==, 4);
+    bm_w(qts, 2, 0x04);
+    g_assert_cmphex(bm_r(qts, 2) & 4, ==, 0);
+    qtest_quit(qts);
+}
+
+/* Clearing command bit 0 returns status bit 2 to the interrupt line. */
+static void test_bmdma_stop_returns_to_line(void)
+{
+    QTestState *qts = ide_start("");
+
+    dma_read_sector(qts, 0, 7);
+    bm_w(qts, 0, 0x08);
+    g_assert_cmphex(bm_r(qts, 2) & 4, ==, 4);
+    tf_r(qts, TF_STATUS);
+    g_assert_false(cfg_line(qts, 0));
+    g_assert_cmphex(bm_r(qts, 2) & 4, ==, 0);
+    qtest_quit(qts);
+}
+
 static void make_iso(void)
 {
     g_autofree uint8_t *data = g_malloc0(SECTORS * SECTOR_SIZE);
@@ -663,6 +831,17 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix330-sii680/intx/head-wiring",
                    test_head1_intx_wiring);
     qtest_add_func("/sgi-altix330-sii680/intx/reset", test_intx_reset);
+    qtest_add_func("/sgi-altix330-sii680/bmdma/registers",
+                   test_bmdma_registers);
+    qtest_add_func("/sgi-altix330-sii680/bmdma/pio-status-follows-line",
+                   test_bmdma_pio_status_follows_line);
+    qtest_add_func("/sgi-altix330-sii680/bmdma/dma-read", test_bmdma_dma_read);
+    qtest_add_func("/sgi-altix330-sii680/bmdma/dma-read-channel1",
+                   test_bmdma_dma_read_channel1);
+    qtest_add_func("/sgi-altix330-sii680/bmdma/dma-status-sticky",
+                   test_bmdma_dma_status_sticky);
+    qtest_add_func("/sgi-altix330-sii680/bmdma/stop-returns-to-line",
+                   test_bmdma_stop_returns_to_line);
     ret = g_test_run();
     unlink(iso_path);
     rmdir(tmp_dir);

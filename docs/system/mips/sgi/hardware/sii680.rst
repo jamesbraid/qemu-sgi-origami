@@ -20,10 +20,9 @@ the contract for a QEMU model, the ``sii680`` type in ``hw/ide/``, built in
 stages. Stage 1 is what the stock :term:`PROM`'s SiI680 driver touches, enough
 to see and read a DVD-ROM. Stage 2 is what a Linux driver needs on top: 2a
 (control blocks, secondary task file, interrupt) is built and :ref:`altix330`
-fits it. 2b (bus master, DMA) and 2c (configuration registers, BAR 5) are not
-built, so their statements are what a device change would be written against.
-No Silicon Image data sheet is held, so a statement about the real part's
-registers is what a driver does, not what the hardware is. Facts are rated as
+fits it, and so does 2b (bus master, DMA). 2c (configuration registers, BAR 5)
+is not built. The bus master follows the SiI0680A data sheet (SiI-DS-0069
+Rev C); the 330's part may not be the A (*unknown*). Facts are rated as
 described in :ref:`sgi-ratings`.
 
 .. _sgi-sii680-sources:
@@ -31,10 +30,11 @@ described in :ref:`sgi-ratings`.
 Sources
 =======
 
-- The chips repository at ``0fa086a7762b``: ``devices/sii680`` (no data sheet
-  is held; not independently reviewed),
-  ``platforms/sn2/altix-330-onboard-devices`` and
+- The chips repository at ``0fa086a7762b``: ``devices/sii680`` (not
+  independently reviewed), ``platforms/sn2/altix-330-onboard-devices`` and
   ``software/firmware/snprom/efi-boot``.
+- SiI0680A data sheet, SiI-DS-0069 Rev C: 9.1.31, 9.1.35, 9.6, 9.7.1-9.7.4,
+  9.7.33, 9.7.47.
 - A read of the PROM's SiI680 SCSI pass-through driver, FIT entry 11 ELF, at the
   ELF virtual address range (vma) ``0x949e0``-``0x97fc0``, 2026-11-27, of the
   stock PROM (firmware registry
@@ -93,8 +93,8 @@ Identity
        (*software expectation*, libata's native-IDE path that ``pata_sil680``
        uses), their sizes an *approximation*, the real ones *unknown*. BARs 1
        and 3 are control blocks, BAR 2 the secondary task file and BAR 4 the
-       bus master (*software expectation*). The model has all but BAR 4, which
-       reads 0, ignores writes and logs (*approximation*).
+       bus master (*software expectation*; *established* for the SiI0680A,
+       data sheet 9.6, p. 67). The model has all five.
        Fallback if the PROM cannot place that much I/O space: BAR 0 alone, BARs
        1 to 5 reading 0 (*approximation*); which one works is *unknown*.
    * - BAR 5, stage 2c
@@ -239,11 +239,10 @@ How the PROM handles each media type is *unknown*.
 Stage 2: what a Linux driver needs
 ==================================
 
-Everything here is a *software expectation* from ``pata_sil680`` and
-``siimage`` with no data sheet: what the drivers read and write, not what the
-chip does. The old driver reached the 330's part through BAR 5 (*observed*);
-``pata_sil680`` uses I/O BARs 0 to 4 and config space, and BAR 5 only on a
-Cell.
+Stage 2c is a *software expectation* from ``pata_sil680`` and ``siimage``; 2a
+and 2b follow the data sheet where cited. The old driver reached the 330's part
+through BAR 5 (*observed*); ``pata_sil680`` uses I/O BARs 0 to 4 and config
+space, and BAR 5 only on a Cell.
 
 Stage 2a is built. BARs 1 and 3 are the channels' control blocks: offset 2
 reads alternate status with no side effect and writes device control, where
@@ -251,19 +250,29 @@ nIEN gates the line and SRST resets the bus (the IDE core's behaviour, an
 *approximation*; SRST is untested). Other offsets and widths read ones. BAR 2
 is channel 1's task file. Each channel's line sets or clears bit 3 of config
 ``0xa1`` or ``0xb1``, and INTA is their OR. ``pata_sil680.c`` tests that bit
-(*software expectation*); that it follows the line level is *inferred*, as no
-data sheet is held. The whole byte is read-only, so the
-``0x72`` the driver writes reads back 0. A task-file status read drops the line
-and alternate status does not (*inferred*); nIEN does not drop a line already
-raised (*approximation*). Bus-master status bit 2 is a latch that writing 1
-clears, the IDE core's behaviour; ``siimage.c`` tests the bit (*software
-expectation*). It is unreadable while BAR 4 is a stub.
+(*software expectation*); that it follows the line level is *established*
+for the SiI0680A (9.7.33, p. 89; 9.7.47, p. 98). The whole byte is read-only,
+so the ``0x72`` the driver writes reads back 0 (*approximation*). A task-file
+status read drops the line and alternate status does not (*inferred*); nIEN
+does not drop a line already raised (*approximation*). ``siimage.c`` tests
+bus-master status bit 2 (*software expectation*).
 
-Stage 2b (BAR 4 and DMA) and 2c (the rest of this section, and BAR 5) are not
-built. 2b starts on a write to BAR 4 offset 0 or 4, or SET FEATURES
-(``0xef``); no guest in hand needs 2c. For 2c the model would store what the
-drivers write and return it, except as noted; every reset value is an
-*approximation*, the real one *unknown*.
+Stage 2b is built (data sheet 9.6 to 9.7.4, p. 67-73; *established* for the
+SiI0680A unless rated). Per channel BAR 4 holds a command byte at 0 (bits 0 and
+3 read-write), a status byte at 2 (bit 0 read-only, bits 1 and 2 write-1-clear,
+bits 5 and 6 stored with no effect, p. 71) and the PRD table address at 4 (bits
+1:0 read 0, p. 72); channel 1 is at +8. Reserved bits read 0, offsets 1 and 3
+log, and reset is 0; but channel 0's byte 1 holds software data (bits 13:12 and
+9:8 are X at reset) and two status bits, which the model reads as 0 and drops
+(*approximation*). Command bit 3 is stored; the sheet makes it the DMA
+direction (p. 72), but the model takes the direction from the ATA command
+(*approximation*). Status bit 2 is the interrupt line in normal operation and
+needs a write of 1 during DMA (p. 72); taking that as command bit 0 clear is
+*inferred*. The task-file abort while bit 0 is set is missing, and an older PIO
+latch may show (*approximation*). Byte accesses are a *software expectation*;
+wider ones are split into bytes (*approximation*, the chip's *unknown*). For 2c
+the model would store what the drivers write and return it, except as noted;
+every reset value is an *approximation*, the real one *unknown*.
 
 .. list-table::
    :header-rows: 1
@@ -296,7 +305,7 @@ drivers write and return it, except as noted; every reset value is an
    * - ``0xa1``, ``0xb1``
      - 0
      - Written ``0x72`` at init. Bit 3 reads as the channel's interrupt
-       pending (*inferred*). 2a models the whole byte read-only.
+       pending (*established*, 9.7.33, 9.7.47). 2a models the byte read-only.
 
 BAR 5 (*software expectation*, ``siimage``): ``0x00``-``0x0f`` are the
 channels' bus-master registers; ``0x80``-``0x87``, ``0x8a`` and
@@ -325,15 +334,13 @@ Limits and departures
   330 would settle them.
 - Linux: config space past the header is QEMU's default: bytes from ``0x40``
   store what is written, have no effect and survive a reset, except the
-  read-only ``0xa1`` and ``0xb1`` (*approximation*). There is no bus master and
-  no DMA. A libata-era driver needs 2c (*inferred*); the real 330 used BAR 5
-  (*observed*).
+  read-only ``0xa1`` and ``0xb1`` (*approximation*). A libata-era driver needs
+  2c (*inferred*); the real 330 used BAR 5 (*observed*).
 - ATAPI identity: INQUIRY answers with the core's ``QEMU`` and ``QEMU
   DVD-ROM``, 36 bytes; the console's drive line shows ``MATSHITADVD-ROM
   SR-8178`` (*observed*). What the PROM prints is *unknown*.
 - No legacy-mode ports ``0x1f0``/``0x170``, SATA, RAID, command FIFO,
-  extended bus-master registers, bridges or timing behaviour. There is no
-  BAR 5 (2c), no bus master and no DMA (2b).
+  extended bus-master registers, bridges, timing behaviour or BAR 5 (2c).
 - The 330 cannot migrate (its CPU blocks it): no round trip exists.
 - Open: whether the real 330's PROM gives BAR 0 a base at or below ``0xffff``
   and reaches a BAR through the PIC's short device windows (the PIC has no
@@ -347,9 +354,9 @@ Limits and departures
 Tests
 =====
 
-The qtests are in ``tests/qtest/sgi-altix330-sii680-test.c``; those for 2b and
-2c do not exist, and the change that builds either must add them, each with a
-mutant that must fail it. They prove the page and the model agree, not
+The qtests are in ``tests/qtest/sgi-altix330-sii680-test.c``; those for 2c do
+not exist, and the change that builds it must add them, each with a mutant that
+must fail it. They prove the page and the model agree, not
 that either matches the hardware.
 
 The stage 1 qtests follow the primary BAR layout (BARs 0 to 4); the BAR 0
@@ -376,7 +383,8 @@ bus.
 Stage 2a, in that file: a completion raising config ``0xa1`` bit 3, PCI
 status bit 3 and input 3 of head 1 only, the first two dropped by a status
 read; head 1's eight INTx OR objects; the bytes read-only; nIEN; alternate
-status; a drive on channel 1; reset; BAR 4 logging.
+status; a drive on channel 1; reset. Stage 2b: the bus-master registers, status
+bit 2 outside, during and after DMA, and a READ(10) by DMA on each channel.
 
 Review
 ======
@@ -386,6 +394,8 @@ The changed claims were independently re-reviewed at the previous revision
 applied here. The edits that say stage 1 exists and describe the placement,
 the drive attachment, the head 1 interrupt wiring and the model run were
 reviewed independently once (not cleared; the findings are applied) and await a
-renewed independent review of the amended text. The stage 2a claims await one
-too. The full review of this page
-and the chips pages it follows is still required before the device lands.
+renewed independent review of the amended text. The stage 2a claims were
+reviewed independently and the changed claims re-reviewed: cleared, with the
+findings applied. The stage 2b claims were reviewed independently twice, with
+the findings of both applied. The full review of this page and the chips pages
+it follows is still required before the device lands.

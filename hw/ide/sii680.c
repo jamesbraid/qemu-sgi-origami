@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * Silicon Image SiI680 PCI to ATA/133 controller: both channels' task files
- * and control blocks (BARs 0 to 3) and their interrupt on INTA.
+ * and control blocks (BARs 0 to 3), bus-master DMA (BAR 4) and the interrupt
+ * on INTA.
  * See docs/system/mips/sgi/hardware/sii680.rst.
  */
 
@@ -58,25 +59,59 @@ static const MemoryRegionOps sii680_task_ops = {
     .endianness = DEVICE_LITTLE_ENDIAN,
 };
 
-/* BAR 4, the bus master, is not modelled. */
-static uint64_t sii680_stub_read(void *opaque, hwaddr addr, unsigned size)
+/*
+ * BAR 4 (SiI-DS-0069-C 9.6): outside DMA, status bit 2 is the interrupt line,
+ * not a latch (9.7.1). Bytes 1 and 3 of each channel are not modelled.
+ */
+static uint64_t sii680_bmdma_read(void *opaque, hwaddr addr, unsigned size)
 {
+    PCIIDEState *d = opaque;
+    BMDMAState *bm = &d->bmdma[addr >> 3];
+
+    switch (addr & 7) {
+    case 0:
+        return bm->cmd;
+    case 2:
+        return bm->cmd & BM_CMD_START ? bm->status :
+            deposit32(bm->status, 2, 1,
+                      !!(PCI_DEVICE(d)->config[SII680_IRQ_BYTE(addr >> 3)] &
+                         SII680_IRQ_PENDING));
+    case 4 ... 7:
+        return bmdma_addr_ioport_ops.read(bm, addr & 3, size);
+    }
     qemu_log_mask(LOG_UNIMP, "sii680: read of unmodelled BAR 4 offset 0x%"
                   HWADDR_PRIx "\n", addr);
     return 0;
 }
 
-static void sii680_stub_write(void *opaque, hwaddr addr, uint64_t val,
-                              unsigned size)
+static void sii680_bmdma_write(void *opaque, hwaddr addr, uint64_t val,
+                               unsigned size)
 {
-    qemu_log_mask(LOG_UNIMP, "sii680: write of unmodelled BAR 4 offset 0x%"
-                  HWADDR_PRIx "\n", addr);
+    PCIIDEState *d = opaque;
+    BMDMAState *bm = &d->bmdma[addr >> 3];
+
+    switch (addr & 7) {
+    case 0:
+        bmdma_cmd_writeb(bm, val);
+        break;
+    case 2:
+        bmdma_status_writeb(bm, val);
+        break;
+    case 4 ... 7:
+        bmdma_addr_ioport_ops.write(bm, addr & 3, val, size);
+        break;
+    default:
+        qemu_log_mask(LOG_UNIMP, "sii680: write of unmodelled BAR 4 offset "
+                      "0x%" HWADDR_PRIx "\n", addr);
+    }
 }
 
-static const MemoryRegionOps sii680_stub_ops = {
-    .read = sii680_stub_read,
-    .write = sii680_stub_write,
+static const MemoryRegionOps sii680_bmdma_ops = {
+    .read = sii680_bmdma_read,
+    .write = sii680_bmdma_write,
     .endianness = DEVICE_LITTLE_ENDIAN,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 1,
 };
 
 /* One INTA for both channels, so the line is the OR of the two bits. */
@@ -109,7 +144,7 @@ static void sii680_realize(PCIDevice *dev, Error **errp)
     static const uint8_t sizes[5] = { 8, 4, 8, 4, 16 };
     static const char *const names[5] = {
         "sii680.task-file", "sii680.control", "sii680.task-file-1",
-        "sii680.control-1", "sii680.stub",
+        "sii680.control-1", "sii680.bus-master",
     };
 
     dev->config[PCI_CLASS_PROG] = 0x85;
@@ -118,12 +153,12 @@ static void sii680_realize(PCIDevice *dev, Error **errp)
     pci_set_long(dev->config + PCI_SUBSYSTEM_VENDOR_ID, 0);
 
     for (int i = 0; i < 5; i++) {
-        const MemoryRegionOps *ops = i == 4 ? &sii680_stub_ops :
+        const MemoryRegionOps *ops = i == 4 ? &sii680_bmdma_ops :
             i & 1 ? &pci_ide_cmd_le_ops : &sii680_task_ops;
 
         memory_region_init_io(&s->bar[i], OBJECT(s), ops,
-                              i < 4 ? &d->bus[i / 2] : NULL, names[i],
-                              sizes[i]);
+                              i < 4 ? (void *)&d->bus[i / 2] : d,
+                              names[i], sizes[i]);
         pci_register_bar(dev, i, PCI_BASE_ADDRESS_SPACE_IO, &s->bar[i]);
     }
 
