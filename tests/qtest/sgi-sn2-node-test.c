@@ -624,6 +624,43 @@ static void test_shub2_claims_follow_the_address_mode(void)
     }
 }
 
+/* The PROM zeroes node RAM through address space 2: a plain RAM alias. */
+static void test_shub2_amo_alias_of_node_ram(void)
+{
+    static const unsigned modes[] = { 0, 2 };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(modes); i++) {
+        unsigned v = modes[i];
+        uint64_t as2 = 2ULL << (38 - v), as1 = 1ULL << (38 - v);
+        QTestState *qts = start2(v, "");
+
+        qtest_writeq(qts, as2 + 0x80, 0x1122334455667788ULL);
+        g_assert_cmphex(qtest_readq(qts, cacheable2(v, 0) + 0x80), ==,
+                        0x1122334455667788ULL);
+        g_assert_cmphex(qtest_readq(qts, as2 + 0x80), ==,
+                        0x1122334455667788ULL);
+        qtest_writeq(qts, as1 + 0x100, 0x99);
+        g_assert_cmphex(qtest_readq(qts, RAM_WINDOW(0) + 0x100), ==, 0);
+        /* The alias follows the NASID: the old address reaches no RAM. */
+        set_nasid2(qts, 0, 6);
+        qtest_writeq(qts, as2 + 0x180, 0x55);
+        g_assert_cmphex(qtest_readq(qts, RAM_WINDOW(0) + 0x180), ==, 0);
+        qtest_writeq(qts, (6ULL << (40 - v)) + as2 + 0x180, 0x66);
+        g_assert_cmphex(qtest_readq(qts, RAM_WINDOW(0) + 0x180), ==, 0x66);
+        qtest_quit(qts);
+    }
+}
+
+/* A SHub 1 node has no address space 2 alias (shift 36 there). */
+static void test_shub1_has_no_amo_alias(void)
+{
+    QTestState *qts = start("0:2:4");
+
+    qtest_writeq(qts, (2ULL << 36) + 0x80, 0x77);
+    g_assert_cmphex(qtest_readq(qts, RAM_WINDOW(0) + 0x80), ==, 0);
+    qtest_quit(qts);
+}
+
 /* A NASID beyond the mode's bits is not claimed or aliased for the CPUs. */
 static void test_shub2_nasid_range(void)
 {
@@ -1030,6 +1067,10 @@ int main(int argc, char **argv)
                    test_shub2_nodes_on_a_cable);
     qtest_add_func("/sgi-sn2-node/shub2/claims-follow-the-address-mode",
                    test_shub2_claims_follow_the_address_mode);
+    qtest_add_func("/sgi-sn2-node/shub2/amo-alias",
+                   test_shub2_amo_alias_of_node_ram);
+    qtest_add_func("/sgi-sn2-node/shub1/no-amo-alias",
+                   test_shub1_has_no_amo_alias);
     qtest_add_func("/sgi-sn2-node/shub2/nasid-range", test_shub2_nasid_range);
     qtest_add_func("/sgi-sn2-node/shub2/realize-refusals",
                    test_shub2_realize_refusals);
