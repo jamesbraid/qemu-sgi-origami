@@ -21,6 +21,7 @@
 #include "libqtest.h"
 #include "qemu/bswap.h"
 #include "sgi-test.h"
+#include "sgi-kona-fence.h"
 
 #define SMALL_WINDOW_SIZE UINT64_C(0x1000000)
 #define KONA_WIDGET 11
@@ -44,10 +45,12 @@
 #define MACHINE \
     "-M origin2000,nodes=1,x-uncatalogued-graphics=on -smp 1 -m 64M "
 #define RACK_PIPE \
-    MACHINE "-device sgi-kona,id=kona0,slot=io4,fabric-hub-widget=9"
+    MACHINE \
+    "-device sgi-kona,id=kona0,slot=io4,fabric-hub-widget=9"
 /* A pipe with no Ktown record, which is what makes it a deskside one. */
 #define DESKSIDE_PIPE(props) \
-    MACHINE "-device '{\"driver\":\"sgi-kona\",\"id\":\"kona0\"," \
+    MACHINE \
+    "-device '{\"driver\":\"sgi-kona\",\"id\":\"kona0\"," \
     "\"slot\":\"io4\",\"fabric-hub-widget\":9," \
     "\"other-identity-parts\":[]" props "}'"
 
@@ -199,7 +202,7 @@ static uint32_t guest_word(QTestState *s, uint64_t addr)
 {
     uint8_t bytes[4];
 
-    qtest_memread(s, addr, bytes, sizeof(bytes));
+    kona_memread(s, addr, bytes, sizeof(bytes));
     return ldl_be_p(bytes);
 }
 
@@ -220,7 +223,7 @@ static void read_config(QTestState *s, uint8_t *block)
     qtest_writel(s, REG_COMMAND, 0x1e9);
     qtest_writel(s, REG_COMMAND, 0);
     g_assert_cmphex(guest_word(s, RETURN_PAGE), ==, 1);
-    qtest_memread(s, RETURN_PAGE + CONFIG_OFFSET, block, CONFIG_SIZE);
+    kona_memread(s, RETURN_PAGE + CONFIG_OFFSET, block, CONFIG_SIZE);
 }
 
 static void assert_config(const char *args, const Expected *e)
@@ -244,7 +247,7 @@ static void assert_config(const char *args, const Expected *e)
 static uint32_t class_word(QTestState *s, uint32_t selector)
 {
     qtest_writel(s, REG_INDIRECT_SELECT, selector);
-    return qtest_readl(s, REG_INDIRECT_DATA);
+    return kona_readl(s, REG_INDIRECT_DATA);
 }
 
 static void test_ir2_ge14_4(void)

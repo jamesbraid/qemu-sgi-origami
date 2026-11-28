@@ -22,6 +22,7 @@
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "qobject/qjson.h"
+#include "sgi-kona-fence.h"
 #include "sgi-migrate.h"
 #include "sgi-test.h"
 
@@ -104,6 +105,8 @@ static uint8_t *kona_screendump(QTestState *s, const char *dir,
     gsize len = 0;
     uint8_t *pixels;
 
+    /* The draws run on the engine's worker after their stores return. */
+    kona_fence_at(s, KONA_QOM_PATH);
     qtest_qmp_assert_success(s,
         "{'execute': 'screendump', 'arguments': {'filename': %s, "
         "'device': 'kona0'}}", path);

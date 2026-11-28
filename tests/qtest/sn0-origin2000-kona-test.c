@@ -26,6 +26,7 @@
 #include "qobject/qjson.h"
 #include "sgi-migrate.h"
 #include "sgi-test.h"
+#include "sgi-kona-fence.h"
 
 #define SMALL_WINDOW_SIZE UINT64_C(0x1000000)
 #define SMALL_WINDOW(widget) \
@@ -168,13 +169,13 @@ static void kona_textport_push(QTestState *s, uint32_t selector,
  */
 static uint32_t kona_mailbox_drain_one(QTestState *s, bool *more_pending)
 {
-    uint32_t value = qtest_readl(s, REG_MAILBOX);
+    uint32_t value = kona_readl(s, REG_MAILBOX);
 
     uint32_t cause;
 
     qtest_writel(s, REG_MAILBOX, 0);
     qtest_writel(s, REG_INT_CAUSE, KONA_INT_CAUSE_MAILBOX);
-    cause = qtest_readl(s, REG_INT_CAUSE);
+    cause = kona_readl(s, REG_INT_CAUSE);
     *more_pending = (cause & KONA_INT_CAUSE_MAILBOX) != 0;
     return value;
 }
@@ -204,7 +205,7 @@ static void kona_reset(void)
      * is test_reset_clears_plain_storage()'s claim to check, not this
      * helper's.
      */
-    g_assert_cmphex(qtest_readl(qts, REG_PROBE), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_PROBE), ==, 0);
 }
 
 /*
@@ -229,7 +230,7 @@ static bool kona_slot(QTestState *s, uint64_t reg, unsigned int pulse,
 
     qtest_writel(s, reg,
                  KONA_ONEWIRE_PULSE(pulse) | KONA_ONEWIRE_SAMPLE(sample));
-    val = qtest_readl(s, reg);
+    val = kona_readl(s, reg);
     g_assert_cmphex(val & KONA_ONEWIRE_DONE, ==, KONA_ONEWIRE_DONE);
     return val & KONA_ONEWIRE_LEVEL;
 }
@@ -534,7 +535,7 @@ static void test_identity_and_aperture(void)
     uint32_t id;
 
     kona_reset();
-    id = qtest_readl(qts, REG_IDENTIFICATION);
+    id = kona_readl(qts, REG_IDENTIFICATION);
     g_assert_cmphex(ID_PART(id), ==, KONA_PART);
     g_assert_cmphex(ID_MANUFACTURER(id), ==, KONA_MANUFACTURER);
     g_assert_cmphex(ID_ALWAYS_ONE(id), ==, 1);
@@ -544,13 +545,13 @@ static void test_widget_control_is_plain_storage(void)
 {
     kona_reset();
     qtest_writel(qts, REG_WIDGET_CONTROL, 0xdeadbeef);
-    g_assert_cmphex(qtest_readl(qts, REG_WIDGET_CONTROL), ==, 0xdeadbeef);
+    g_assert_cmphex(kona_readl(qts, REG_WIDGET_CONTROL), ==, 0xdeadbeef);
 }
 
 static void test_probe_reads_documented_reset_state(void)
 {
     kona_reset();
-    g_assert_cmphex(qtest_readl(qts, REG_PROBE), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_PROBE), ==, 0);
 }
 
 /*
@@ -570,7 +571,7 @@ static void test_credit_register_reads_fixed_zero(void)
 {
     kona_reset();
     /* Nothing is held after reset, so both readers proceed. */
-    g_assert_cmphex(qtest_readl(qts, REG_CREDIT), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_CREDIT), ==, 0);
 }
 
 /*
@@ -589,31 +590,31 @@ static void test_credit_follows_consumption(void)
     kona_reset();
 
     qtest_writel(qts, REG_TEXTPORT, 1);
-    g_assert_cmphex(qtest_readl(qts, REG_CREDIT), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_CREDIT), ==, 0);
     qtest_writel(qts, REG_TEXTPORT, 0x3);
     qtest_writel(qts, REG_TEXTPORT, 7);
     qtest_writel(qts, REG_TEXTPORT, 0x40);
-    g_assert_cmphex(qtest_readl(qts, REG_CREDIT), ==, 3 << 1);
+    g_assert_cmphex(kona_readl(qts, REG_CREDIT), ==, 3 << 1);
     qtest_writel(qts, REG_TEXTPORT, 0x80);
     qtest_writel(qts, REG_TEXTPORT, 0xc0);
-    g_assert_cmphex(qtest_readl(qts, REG_CREDIT), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_CREDIT), ==, 0);
 
     qtest_writel(qts, REG_TEXTPORT, 0x1f1);
     qtest_writel(qts, REG_TEXTPORT, 0x10000000);
-    g_assert_cmphex(qtest_readl(qts, REG_CREDIT), ==, 2 << 1);
+    g_assert_cmphex(kona_readl(qts, REG_CREDIT), ==, 2 << 1);
     qtest_writel(qts, REG_TEXTPORT, 0x9000);
     qtest_writel(qts, REG_TEXTPORT, 0x4000);
-    g_assert_cmphex(qtest_readl(qts, REG_CREDIT), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_CREDIT), ==, 0);
 
     qtest_writel(qts, REG_DMA_FIFO_PUSH, 0x1eb);
     qtest_writel(qts, REG_DMA_FIFO_PUSH, 0x9);
     qtest_writel(qts, REG_DMA_FIFO_PUSH, 0x9004);
     qtest_writel(qts, REG_DMA_FIFO_PUSH, 4);
-    g_assert_cmphex(qtest_readl(qts, REG_CREDIT), ==, 4 << 1);
+    g_assert_cmphex(kona_readl(qts, REG_CREDIT), ==, 4 << 1);
     qtest_writel(qts, REG_DMA_FIFO_PUSH, 4);
     qtest_writel(qts, REG_DMA_FIFO_PUSH, 0);
     qtest_writel(qts, REG_DMA_FIFO_PUSH, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_CREDIT), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_CREDIT), ==, 0);
 }
 
 /*
@@ -626,22 +627,22 @@ static void test_credit_config_stored(void)
 {
     kona_reset();
     qtest_writel(qts, REG_CREDIT_CONFIG, 0x700);
-    g_assert_cmphex(qtest_readl(qts, REG_CREDIT_CONFIG), ==, 0x700);
-    g_assert_cmphex(qtest_readl(qts, REG_CREDIT), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_CREDIT_CONFIG), ==, 0x700);
+    g_assert_cmphex(kona_readl(qts, REG_CREDIT), ==, 0);
     qtest_writel(qts, REG_TEXTPORT, 1);
     qtest_writel(qts, REG_TEXTPORT, 0x9);
-    g_assert_cmphex(qtest_readl(qts, REG_CREDIT), ==, 1 << 1);
+    g_assert_cmphex(kona_readl(qts, REG_CREDIT), ==, 1 << 1);
     qtest_writel(qts, REG_TEXTPORT, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_CREDIT) & ~0x7feu, ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_CREDIT) & ~0x7feu, ==, 0);
     kona_reset();
-    g_assert_cmphex(qtest_readl(qts, REG_CREDIT_CONFIG), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_CREDIT_CONFIG), ==, 0);
 }
 
 static void test_low_window_write_is_plain_storage(void)
 {
     kona_reset();
     qtest_writel(qts, REG_LOW_WINDOW_WRITE, 0x23);
-    g_assert_cmphex(qtest_readl(qts, REG_LOW_WINDOW_WRITE), ==, 0x23);
+    g_assert_cmphex(kona_readl(qts, REG_LOW_WINDOW_WRITE), ==, 0x23);
 }
 
 static void test_reset_and_eeprom_control_registers_are_plain_storage(void)
@@ -649,17 +650,17 @@ static void test_reset_and_eeprom_control_registers_are_plain_storage(void)
     kona_reset();
 
     qtest_writel(qts, REG_RESET_ARG, 3);
-    g_assert_cmphex(qtest_readl(qts, REG_RESET_ARG), ==, 3);
+    g_assert_cmphex(kona_readl(qts, REG_RESET_ARG), ==, 3);
     qtest_writel(qts, REG_RESET_ARG, 2);
-    g_assert_cmphex(qtest_readl(qts, REG_RESET_ARG), ==, 2);
+    g_assert_cmphex(kona_readl(qts, REG_RESET_ARG), ==, 2);
 
     qtest_writel(qts, REG_RESET_STROBE, 1);
-    g_assert_cmphex(qtest_readl(qts, REG_RESET_STROBE), ==, 1);
+    g_assert_cmphex(kona_readl(qts, REG_RESET_STROBE), ==, 1);
     qtest_writel(qts, REG_RESET_STROBE, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_RESET_STROBE), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_RESET_STROBE), ==, 0);
 
     qtest_writel(qts, REG_EEPROM_ENABLE, 1);
-    g_assert_cmphex(qtest_readl(qts, REG_EEPROM_ENABLE), ==, 1);
+    g_assert_cmphex(kona_readl(qts, REG_EEPROM_ENABLE), ==, 1);
 }
 
 static void test_eeprom_data_answers_checked_address_and_zero_elsewhere(void)
@@ -667,13 +668,13 @@ static void test_eeprom_data_answers_checked_address_and_zero_elsewhere(void)
     kona_reset();
 
     qtest_writel(qts, REG_EEPROM_ADDR, KONA_EEPROM_CHECKED_ADDR);
-    g_assert_cmphex(qtest_readl(qts, REG_EEPROM_ADDR), ==,
+    g_assert_cmphex(kona_readl(qts, REG_EEPROM_ADDR), ==,
                     KONA_EEPROM_CHECKED_ADDR);
-    g_assert_cmphex(qtest_readl(qts, REG_EEPROM_DATA), ==,
+    g_assert_cmphex(kona_readl(qts, REG_EEPROM_DATA), ==,
                     KONA_EEPROM_CHECKED_VALUE);
 
     qtest_writel(qts, REG_EEPROM_ADDR, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_EEPROM_DATA), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_EEPROM_DATA), ==, 0);
 }
 
 /*
@@ -690,7 +691,7 @@ static void test_textport_sync_probe_mailbox_protocol(void)
     kona_reset();
 
     kona_textport_push(qts, 0x9, (uint32_t[]){ 0 }, 1);
-    g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
+    g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
                     ==, KONA_INT_CAUSE_MAILBOX);
 
     reply = kona_mailbox_drain_one(qts, &more_pending);
@@ -713,7 +714,7 @@ static void test_textport_graphics_info_mailbox_protocol(void)
     kona_reset();
 
     kona_textport_push(qts, 0xc, (uint32_t[]){ 0 }, 1);
-    g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
+    g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
                     ==, KONA_INT_CAUSE_MAILBOX);
 
     for (i = 0; i < 5; i++) {
@@ -868,7 +869,7 @@ static void test_textport_bitmap_value_mid_packet_not_misframed(void)
     kona_textport_push(qts, 0x3, (uint32_t[]){ 1, 0xa, 0xa, 0xa }, 4);
 
     kona_textport_push(qts, 0x9, (uint32_t[]){ 0 }, 1);
-    g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
+    g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
                     ==, KONA_INT_CAUSE_MAILBOX);
     reply = kona_mailbox_drain_one(qts, &more_pending);
     g_assert_cmphex(reply, ==, 0x1234abcd);
@@ -911,7 +912,7 @@ static void test_textport_reserved_selectors_have_no_render_effect(void)
      * correctly.
      */
     kona_textport_push(qts, 0x9, (uint32_t[]){ 0 }, 1);
-    g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
+    g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
                     ==, KONA_INT_CAUSE_MAILBOX);
 }
 
@@ -933,7 +934,7 @@ static void test_textport_unknown_selector_resynchronizes(void)
     qtest_writel(qts, REG_TEXTPORT, 0xff);
 
     kona_textport_push(qts, 0x9, (uint32_t[]){ 0 }, 1);
-    g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
+    g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
                     ==, KONA_INT_CAUSE_MAILBOX);
     reply = kona_mailbox_drain_one(qts, &more_pending);
     g_assert_cmphex(reply, ==, 0x1234abcd);
@@ -945,7 +946,7 @@ static void test_unknown_offset_reads_zero_and_accepts_writes(void)
     uint32_t control_before;
 
     kona_reset();
-    g_assert_cmphex(qtest_readl(qts, KONA_REG(0x300000)), ==, 0);
+    g_assert_cmphex(kona_readl(qts, KONA_REG(0x300000)), ==, 0);
 
     /*
      * Compare against whatever WIDGET_CONTROL reads back after
@@ -954,10 +955,10 @@ static void test_unknown_offset_reads_zero_and_accepts_writes(void)
      * leaves there (test_reset_clears_plain_storage() checks that
      * separately).
      */
-    control_before = qtest_readl(qts, REG_WIDGET_CONTROL);
+    control_before = kona_readl(qts, REG_WIDGET_CONTROL);
     qtest_writel(qts, KONA_REG(0x300000), 0x12345678);
-    g_assert_cmphex(qtest_readl(qts, KONA_REG(0x300000)), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_WIDGET_CONTROL), ==, control_before);
+    g_assert_cmphex(kona_readl(qts, KONA_REG(0x300000)), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_WIDGET_CONTROL), ==, control_before);
 }
 
 /*
@@ -980,11 +981,11 @@ static void test_mapram_stride_sample(void)
         uint32_t index = sample[i];
 
         qtest_writel(qts, MAPRAM_ENTRY(index), 0x10000000 | index);
-        g_assert_cmphex(qtest_readl(qts, MAPRAM_ENTRY(index)), ==,
+        g_assert_cmphex(kona_readl(qts, MAPRAM_ENTRY(index)), ==,
                         0x10000000 | index);
     }
 
-    g_assert_cmphex(qtest_readl(qts, MAPRAM_ENTRY(1)), ==, 0x10000001);
+    g_assert_cmphex(kona_readl(qts, MAPRAM_ENTRY(1)), ==, 0x10000001);
 }
 
 /*
@@ -1000,11 +1001,11 @@ static void test_mapram_stores_full_32_bits(void)
     kona_reset();
 
     qtest_writel(qts, MAPRAM_ENTRY(0x3ffff), 0x10000000 | 0x3ffff);
-    g_assert_cmphex(qtest_readl(qts, MAPRAM_ENTRY(0x3ffff)), ==,
+    g_assert_cmphex(kona_readl(qts, MAPRAM_ENTRY(0x3ffff)), ==,
                     0x10000000 | 0x3ffff);
 
     qtest_writel(qts, MAPRAM_ENTRY(0), 0x20000000 | 0x0fffffff);
-    g_assert_cmphex(qtest_readl(qts, MAPRAM_ENTRY(0)), ==,
+    g_assert_cmphex(kona_readl(qts, MAPRAM_ENTRY(0)), ==,
                     0x20000000 | 0x0fffffff);
 }
 
@@ -1020,16 +1021,16 @@ static void test_mapram_bounds_fall_through_to_unimplemented(void)
 {
     kona_reset();
 
-    g_assert_cmphex(qtest_readl(qts, KONA_REG(0xffffc)), ==, 0);
+    g_assert_cmphex(kona_readl(qts, KONA_REG(0xffffc)), ==, 0);
     qtest_writel(qts, KONA_REG(0xffffc), 0x12345678);
-    g_assert_cmphex(qtest_readl(qts, KONA_REG(0xffffc)), ==, 0);
+    g_assert_cmphex(kona_readl(qts, KONA_REG(0xffffc)), ==, 0);
 
-    g_assert_cmphex(qtest_readl(qts, KONA_REG(0x200000)), ==, 0);
+    g_assert_cmphex(kona_readl(qts, KONA_REG(0x200000)), ==, 0);
     qtest_writel(qts, KONA_REG(0x200000), 0x12345678);
-    g_assert_cmphex(qtest_readl(qts, KONA_REG(0x200000)), ==, 0);
+    g_assert_cmphex(kona_readl(qts, KONA_REG(0x200000)), ==, 0);
 
     qtest_writel(qts, MAPRAM_ENTRY(KONA_MAPRAM_ENTRIES - 1), 0x12345678);
-    g_assert_cmphex(qtest_readl(qts, MAPRAM_ENTRY(KONA_MAPRAM_ENTRIES - 1)),
+    g_assert_cmphex(kona_readl(qts, MAPRAM_ENTRY(KONA_MAPRAM_ENTRIES - 1)),
                     ==, 0x12345678);
 }
 
@@ -1039,13 +1040,13 @@ static void test_mapram_reset_clears_table(void)
 
     qtest_writel(qts, MAPRAM_ENTRY(0), 0x10000000);
     qtest_writel(qts, MAPRAM_ENTRY(0x3ffff), 0x1003ffff);
-    g_assert_cmphex(qtest_readl(qts, MAPRAM_ENTRY(0)), !=, 0);
-    g_assert_cmphex(qtest_readl(qts, MAPRAM_ENTRY(0x3ffff)), !=, 0);
+    g_assert_cmphex(kona_readl(qts, MAPRAM_ENTRY(0)), !=, 0);
+    g_assert_cmphex(kona_readl(qts, MAPRAM_ENTRY(0x3ffff)), !=, 0);
 
     qtest_system_reset(qts);
 
-    g_assert_cmphex(qtest_readl(qts, MAPRAM_ENTRY(0)), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, MAPRAM_ENTRY(0x3ffff)), ==, 0);
+    g_assert_cmphex(kona_readl(qts, MAPRAM_ENTRY(0)), ==, 0);
+    g_assert_cmphex(kona_readl(qts, MAPRAM_ENTRY(0x3ffff)), ==, 0);
 }
 
 /*
@@ -1063,7 +1064,7 @@ static void test_mapram_ordinary_mapping_write_read_back(void)
 
     kona_reset();
     qtest_writel(qts, MAPRAM_ENTRY(5), value);
-    g_assert_cmphex(qtest_readl(qts, MAPRAM_ENTRY(5)), ==, value);
+    g_assert_cmphex(kona_readl(qts, MAPRAM_ENTRY(5)), ==, value);
 }
 
 /*
@@ -1074,7 +1075,7 @@ static void test_mapram_ordinary_mapping_write_read_back(void)
  * logs its bad-map-RAM-entry message
  * (established).
  *
- * A plain qtest_writel()/qtest_readl() loop over all
+ * A plain qtest_writel()/kona_readl() loop over all
  * SGI_KONA_MAPRAM_ENTRIES entries measured around 8.7s (one
  * control-socket round trip per access, 2 accesses per entry) --
  * further from "a few seconds" than this suite's other cases run.
@@ -1084,7 +1085,7 @@ static void test_mapram_ordinary_mapping_write_read_back(void)
  * byte order by hand: confirmed empirically (with a throwaway
  * instrumented case, not by reasoning about qtest's internals alone)
  * that these calls copy the raw byte buffer with no endian conversion
- * of their own, unlike qtest_writel()/qtest_readl()'s own per-word
+ * of their own, unlike qtest_writel()/kona_readl()'s own per-word
  * handling -- so GUINT32_TO_BE()/GUINT32_FROM_BE() do that conversion
  * on the host side here instead.
  */
@@ -1101,7 +1102,7 @@ static void test_mapram_full_window_sweep(void)
     kona_reset();
     qtest_memwrite(qts, REG_MAPRAM_BASE, wbuf,
                    KONA_MAPRAM_ENTRIES * sizeof(uint32_t));
-    qtest_memread(qts, REG_MAPRAM_BASE, rbuf,
+    kona_memread(qts, REG_MAPRAM_BASE, rbuf,
                   KONA_MAPRAM_ENTRIES * sizeof(uint32_t));
 
     for (i = 0; i < KONA_MAPRAM_ENTRIES; i++) {
@@ -1208,7 +1209,7 @@ static void test_onewire_other_identity_parts_empty(void)
         "-M origin2000,x-uncatalogued-graphics=on -device '{\"driver\":\"sgi-kona\",\"id\":\"kona1\","
         "\"slot\":\"io4\","
         "\"other-identity-parts\":[]}'");
-    g_assert_cmphex(qtest_readl(s, REG_PROBE), ==, 0);
+    g_assert_cmphex(kona_readl(s, REG_PROBE), ==, 0);
 
     kona_build_identity(identity, KONA_ONEWIRE_FAMILY, KONA_GEOMETRY_SERIAL);
     kona_match_rom(s, REG_ONEWIRE, identity);
@@ -1357,7 +1358,7 @@ static void test_onewire_board_part_configures_geometry_record(void)
     s = qtest_init(
         "-M origin2000,x-uncatalogued-graphics=on -device sgi-kona,id=kona2,slot=io4,"
         "board-part=030-1051-002");
-    g_assert_cmphex(qtest_readl(s, REG_PROBE), ==, 0);
+    g_assert_cmphex(kona_readl(s, REG_PROBE), ==, 0);
 
     kona_build_identity(identity, KONA_ONEWIRE_FAMILY, KONA_GEOMETRY_SERIAL);
     kona_match_rom(s, REG_ONEWIRE, identity);
@@ -1446,16 +1447,16 @@ static void test_nic_register_mirrors_onewire_register_state(void)
 
     /* A slot driven through +0x98 reads back identically through +0x9c. */
     KONA_WRITE_ONE(qts, REG_ONEWIRE);
-    via_onewire = qtest_readl(qts, REG_ONEWIRE);
-    via_nic = qtest_readl(qts, REG_NIC);
+    via_onewire = kona_readl(qts, REG_ONEWIRE);
+    via_nic = kona_readl(qts, REG_NIC);
     g_assert_cmphex(via_nic, ==, via_onewire);
 
     kona_reset();
 
     /* And the reverse: a slot driven through +0x9c reads back via +0x98. */
     KONA_WRITE_ZERO(qts, REG_NIC);
-    via_nic = qtest_readl(qts, REG_NIC);
-    via_onewire = qtest_readl(qts, REG_ONEWIRE);
+    via_nic = kona_readl(qts, REG_NIC);
+    via_onewire = kona_readl(qts, REG_ONEWIRE);
     g_assert_cmphex(via_onewire, ==, via_nic);
 }
 
@@ -1543,7 +1544,7 @@ static void test_nic_search_rom_walks_rack_and_deskside(void)
         "-M origin2000,x-uncatalogued-graphics=on -device '{\"driver\":\"sgi-kona\",\"id\":\"kona3\","
         "\"slot\":\"io4\","
         "\"other-identity-parts\":[]}'");
-    g_assert_cmphex(qtest_readl(s, REG_PROBE), ==, 0);
+    g_assert_cmphex(kona_readl(s, REG_PROBE), ==, 0);
 
     count = kona_search_all(s, REG_NIC, rom, ARRAY_SIZE(rom));
     g_assert_cmpuint(count, ==, 1);
@@ -1570,15 +1571,15 @@ static void test_reset_clears_plain_storage(void)
     kona_reset();
     qtest_writel(qts, REG_WIDGET_CONTROL, 0xdeadbeef);
     KONA_ONEWIRE_RESET(qts, REG_ONEWIRE);
-    g_assert_cmphex(qtest_readl(qts, REG_WIDGET_CONTROL), !=, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_ONEWIRE), !=, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_NIC), ==,
-                    qtest_readl(qts, REG_ONEWIRE));
+    g_assert_cmphex(kona_readl(qts, REG_WIDGET_CONTROL), !=, 0);
+    g_assert_cmphex(kona_readl(qts, REG_ONEWIRE), !=, 0);
+    g_assert_cmphex(kona_readl(qts, REG_NIC), ==,
+                    kona_readl(qts, REG_ONEWIRE));
 
     qtest_system_reset(qts);
-    g_assert_cmphex(qtest_readl(qts, REG_WIDGET_CONTROL), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_ONEWIRE), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_NIC), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_WIDGET_CONTROL), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_ONEWIRE), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_NIC), ==, 0);
 }
 
 /*
@@ -1605,15 +1606,15 @@ static void test_link_reset_resets_board(void)
     kona_textport_push(qts, 0x2, (uint32_t[]){ 1 }, 1);
     kona_textport_push(qts, 0x6, (uint32_t[]){ 700, 700 }, 2);
     g_assert_cmphex(kona_test_pixel(qts, 700, 700), ==, 0x00c0ffee);
-    g_assert_cmphex(qtest_readl(qts, REG_WIDGET_CONTROL), !=, 0);
+    g_assert_cmphex(kona_readl(qts, REG_WIDGET_CONTROL), !=, 0);
 
     g_assert_true(qtest_memwrite_cpu(qts, 0, XBOW_LINK_RESET_KONA, zero,
                                      sizeof(zero)));
 
-    g_assert_cmphex(qtest_readl(qts, REG_WIDGET_CONTROL), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_LOW_WINDOW_WRITE), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_RESET_ARG), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, MAPRAM_ENTRY(1)), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_WIDGET_CONTROL), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_LOW_WINDOW_WRITE), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_RESET_ARG), ==, 0);
+    g_assert_cmphex(kona_readl(qts, MAPRAM_ENTRY(1)), ==, 0);
     g_assert_cmphex(kona_test_pixel(qts, 700, 700), ==, 0);
     qtest_clock_step(qts, 20);
 }
@@ -1653,7 +1654,7 @@ static void test_reset_clears_increment2_state(void)
 
     /* An undrained mailbox reply, left queued with its cause bit set. */
     kona_textport_push(qts, 0x9, (uint32_t[]){ 0 }, 1);
-    g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
+    g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
                     ==, KONA_INT_CAUSE_MAILBOX);
 
     /*
@@ -1667,14 +1668,14 @@ static void test_reset_clears_increment2_state(void)
 
     qtest_system_reset(qts);
 
-    g_assert_cmphex(qtest_readl(qts, REG_LOW_WINDOW_WRITE), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_RESET_ARG), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_RESET_STROBE), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_EEPROM_ENABLE), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_EEPROM_ADDR), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
+    g_assert_cmphex(kona_readl(qts, REG_LOW_WINDOW_WRITE), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_RESET_ARG), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_RESET_STROBE), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_EEPROM_ENABLE), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_EEPROM_ADDR), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
                     ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_MAILBOX), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_MAILBOX), ==, 0);
     g_assert_cmphex(kona_test_pixel(qts, 700, 700), ==, 0);
 
     /*
@@ -1683,7 +1684,7 @@ static void test_reset_clears_increment2_state(void)
      * makes this a genuine discriminator rather than a coincidental pass.
      */
     kona_textport_push(qts, 0x9, (uint32_t[]){ 0 }, 1);
-    g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
+    g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
                     ==, KONA_INT_CAUSE_MAILBOX);
     reply = kona_mailbox_drain_one(qts, &more_pending);
     g_assert_cmphex(reply, ==, 0x1234abcd);
@@ -1717,7 +1718,7 @@ static void test_reset_clears_increment2_state(void)
      * word as its second payload word and never resynchronize.
      */
     kona_textport_push(qts, 0x9, (uint32_t[]){ 0 }, 1);
-    g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
+    g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE) & KONA_INT_CAUSE_MAILBOX,
                     ==, KONA_INT_CAUSE_MAILBOX);
     reply = kona_mailbox_drain_one(qts, &more_pending);
     g_assert_cmphex(reply, ==, 0x1234abcd);
@@ -1840,7 +1841,7 @@ static void test_engine_fault_stops_the_machine(gconstpointer kind)
     }
     g_assert_cmpint(tries, <, 100);
     /* The device and the monitor still answer. */
-    g_assert_cmphex(qtest_readl(s, REG_IDENTIFICATION), !=, 0xffffffff);
+    g_assert_cmphex(kona_readl(s, REG_IDENTIFICATION), !=, 0xffffffff);
     qtest_quit(s);
 }
 
@@ -1863,19 +1864,19 @@ static void test_konainitialize_register_sequence_is_accepted(void)
     QTestState *s = qtest_init(MACHINE_ARGS);
 
     qtest_writel(s, REG_RESET_STROBE, 1);
-    g_assert_cmphex(qtest_readl(s, REG_RESET_STROBE), ==, 1);
+    g_assert_cmphex(kona_readl(s, REG_RESET_STROBE), ==, 1);
     qtest_writel(s, REG_RESET_STROBE, 0);
-    g_assert_cmphex(qtest_readl(s, REG_RESET_STROBE), ==, 0);
+    g_assert_cmphex(kona_readl(s, REG_RESET_STROBE), ==, 0);
 
     /* The interrupt enable is read-write under the mask 0xfff (kona RE). */
     qtest_writel(s, REG_INT_ENABLE, 0x100);
-    g_assert_cmphex(qtest_readl(s, REG_INT_ENABLE), ==, 0x100);
+    g_assert_cmphex(kona_readl(s, REG_INT_ENABLE), ==, 0x100);
     qtest_writel(s, REG_INT_ENABLE, 0xffff);
-    g_assert_cmphex(qtest_readl(s, REG_INT_ENABLE), ==, 0xfff);
+    g_assert_cmphex(kona_readl(s, REG_INT_ENABLE), ==, 0xfff);
     qtest_writel(s, REG_INT_ENABLE, 0);
 
     qtest_writel(s, REG_RESET_ARG, 0x8000);
-    g_assert_cmphex(qtest_readl(s, REG_RESET_ARG), ==, 0x8000);
+    g_assert_cmphex(kona_readl(s, REG_RESET_ARG), ==, 0x8000);
 
     qtest_quit(s);
 }

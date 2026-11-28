@@ -21,6 +21,7 @@
 #include "qemu/bswap.h"
 #include "sgi-migrate.h"
 #include "sgi-test.h"
+#include "sgi-kona-fence.h"
 
 #define SMALL_WINDOW_SIZE UINT64_C(0x1000000)
 #define KONA_WIDGET 11
@@ -70,7 +71,7 @@ static QTestState *qts;
 static uint32_t port_peek(QTestState *s, uint32_t addr)
 {
     qtest_writel(s, REG_PORT_ADDR, addr);
-    return qtest_readl(s, REG_PORT_DATA);
+    return kona_readl(s, REG_PORT_DATA);
 }
 
 static void words_out(QTestState *s, const uint32_t *words, unsigned count)
@@ -84,7 +85,7 @@ static uint32_t guest_word(QTestState *s, uint64_t addr)
 {
     uint8_t bytes[4];
 
-    qtest_memread(s, addr, bytes, sizeof(bytes));
+    kona_memread(s, addr, bytes, sizeof(bytes));
     return ldl_be_p(bytes);
 }
 
@@ -92,6 +93,7 @@ static void guest_clear(QTestState *s, uint64_t addr, size_t len)
 {
     g_autofree uint8_t *zero = g_malloc0(len);
 
+    kona_fence(s);
     qtest_memwrite(s, addr, zero, len);
 }
 
@@ -145,9 +147,9 @@ static void flash_read(QTestState *s, uint32_t offset, uint32_t bytes)
 static void assert_command_page_in_step(QTestState *s)
 {
     words_out(s, (uint32_t[]){ 1, 9, 0 }, 3);
-    g_assert_cmphex(qtest_readl(s, REG_INT_CAUSE) & INT_CAUSE_MAILBOX, ==,
+    g_assert_cmphex(kona_readl(s, REG_INT_CAUSE) & INT_CAUSE_MAILBOX, ==,
                     INT_CAUSE_MAILBOX);
-    g_assert_cmphex(qtest_readl(s, REG_MAILBOX), ==, 0x1234abcd);
+    g_assert_cmphex(kona_readl(s, REG_MAILBOX), ==, 0x1234abcd);
     qtest_writel(s, REG_MAILBOX, 0);
     qtest_writel(s, REG_INT_CAUSE, INT_CAUSE_MAILBOX);
 }

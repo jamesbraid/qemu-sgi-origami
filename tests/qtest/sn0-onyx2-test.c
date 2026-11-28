@@ -299,7 +299,11 @@ static void assert_kona_configuration(const char *args, unsigned int widget,
     qtest_writel(qts, command, 0x1000);
     qtest_writel(qts, command, 0x1e9);
     qtest_writel(qts, command, 0);
-    g_assert_cmphex(qtest_readl(qts, KONA_RETURN_PAGE), ==, 1);
+    /* The worker answers after the store returns: poll, as a guest does. */
+    for (int64_t end = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
+         qtest_readl(qts, KONA_RETURN_PAGE) != 1; g_usleep(100)) {
+        g_assert_cmpint(g_get_monotonic_time(), <, end);
+    }
     g_assert_cmphex(qtest_readl(qts, KONA_RETURN_PAGE + 8), ==, board_set);
     g_assert_cmphex(qtest_readl(qts, KONA_RETURN_PAGE + 8 + 0x58), ==, rms);
     qtest_quit(qts);

@@ -639,6 +639,7 @@ sn0_machine_qtests = \
     'sn0-origin2000-kona-pixel-test',
     'sn0-origin2000-kona-context-test',
     'sn0-origin2000-kona-pi-credit-test',
+    'sn0-origin2000-kona-worker-test',
     'sn0-onyx2-test',
     'sn0-display-heads-test'] : [])
 

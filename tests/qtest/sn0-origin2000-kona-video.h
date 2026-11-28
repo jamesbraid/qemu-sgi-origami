@@ -11,6 +11,7 @@
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
 #include "sgi-test.h"
+#include "sgi-kona-fence.h"
 
 #define SMALL_WINDOW_SIZE UINT64_C(0x1000000)
 #define KONA_WIDGET 11
@@ -86,6 +87,8 @@ static bool head_size(QTestState *s, unsigned head, unsigned *w, unsigned *h)
 
     g_assert_cmpint(fd, >=, 0);
     close(fd);
+    /* The worker runs the stores that size the head after they return. */
+    kona_fence_at(s, KONA_QOM_PATH);
     resp = qtest_qmp(s, "{'execute': 'screendump', 'arguments': "
                      "{'filename': %s, 'device': 'kona0', 'head': %u}}",
                      path, head);

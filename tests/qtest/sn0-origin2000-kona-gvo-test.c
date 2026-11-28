@@ -5,6 +5,7 @@
  */
 
 #include "sn0-origin2000-kona-video.h"
+#include "sgi-kona-fence.h"
 #include "qemu/bswap.h"
 #include "qobject/qjson.h"
 #include "sgi-migrate.h"
@@ -31,7 +32,7 @@ static uint32_t guest_word(QTestState *s, uint64_t addr)
 {
     uint8_t bytes[4];
 
-    qtest_memread(s, addr, bytes, sizeof(bytes));
+    kona_memread(s, addr, bytes, sizeof(bytes));
     return ldl_be_p(bytes);
 }
 
@@ -39,6 +40,7 @@ static void guest_fill(QTestState *s, uint64_t addr, uint8_t byte, size_t len)
 {
     g_autofree uint8_t *bytes = g_malloc(len);
 
+    kona_fence(s);
     memset(bytes, byte, len);
     qtest_memwrite(s, addr, bytes, len);
 }

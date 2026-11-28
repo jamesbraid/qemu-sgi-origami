@@ -4,6 +4,7 @@
 #include "qemu/osdep.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
+#include "sgi-kona-fence.h"
 #include "sgi-test.h"
 
 #define KONA_BASE   (SPACE_IO + UINT64_C(11) * 0x1000000)
@@ -76,6 +77,8 @@ static uint32_t *screendump(const char *dir)
     uint32_t *pixels = g_new(uint32_t, WIDTH * HEIGHT);
     gsize len = 0;
 
+    /* The draws run on the engine's worker after their stores return. */
+    kona_fence(qts);
     qtest_qmp_assert_success(qts,
         "{'execute': 'screendump', 'arguments': {'filename': %s, "
         "'device': 'kona0'}}", path);

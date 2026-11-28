@@ -20,6 +20,7 @@
 #include "qobject/qdict.h"
 #include "sgi-migrate.h"
 #include "sgi-test.h"
+#include "sgi-kona-fence.h"
 
 #define SMALL_WINDOW_SIZE UINT64_C(0x1000000)
 #define KONA_WIDGET 11
@@ -145,7 +146,7 @@ static void port_poke(QTestState *s, uint32_t addr, uint32_t value)
 static uint32_t port_peek(QTestState *s, uint32_t addr)
 {
     port_select(s, addr);
-    return qtest_readl(s, REG_PORT_DATA);
+    return kona_readl(s, REG_PORT_DATA);
 }
 
 /*
@@ -219,9 +220,9 @@ static void assert_textport_in_step(QTestState *s)
     qtest_writel(s, REG_COMMAND, 1);
     qtest_writel(s, REG_COMMAND, 9);
     qtest_writel(s, REG_COMMAND, 0);
-    g_assert_cmphex(qtest_readl(s, REG_INT_CAUSE) & INT_CAUSE_MAILBOX, ==,
+    g_assert_cmphex(kona_readl(s, REG_INT_CAUSE) & INT_CAUSE_MAILBOX, ==,
                     INT_CAUSE_MAILBOX);
-    g_assert_cmphex(qtest_readl(s, REG_MAILBOX), ==, 0x1234abcd);
+    g_assert_cmphex(kona_readl(s, REG_MAILBOX), ==, 0x1234abcd);
     qtest_writel(s, REG_MAILBOX, 0);
     qtest_writel(s, REG_INT_CAUSE, INT_CAUSE_MAILBOX);
 }
@@ -263,7 +264,7 @@ static uint32_t guest_word(QTestState *s, uint64_t addr)
 {
     uint8_t bytes[4];
 
-    qtest_memread(s, addr, bytes, sizeof(bytes));
+    kona_memread(s, addr, bytes, sizeof(bytes));
     return ldl_be_p(bytes);
 }
 
@@ -271,6 +272,7 @@ static void guest_fill_word(QTestState *s, uint64_t addr, uint32_t value)
 {
     uint8_t bytes[4];
 
+    kona_fence(s);
     stl_be_p(bytes, value);
     qtest_memwrite(s, addr, bytes, sizeof(bytes));
 }
@@ -297,6 +299,7 @@ static void guest_fill(QTestState *s, uint64_t addr, uint8_t byte, size_t len)
 {
     g_autofree uint8_t *bytes = g_malloc(len);
 
+    kona_fence(s);
     memset(bytes, byte, len);
     qtest_memwrite(s, addr, bytes, len);
 }
@@ -317,7 +320,7 @@ static void test_port_stride(void)
     g_assert_cmphex(port_peek(qts, ARM_HIGH_BASE + 8), ==, 0x33333333);
     /* The advancing writes moved the address register itself. */
     port_load(qts, ARM_HIGH_BASE + 0x100, words, 2);
-    g_assert_cmphex(qtest_readl(qts, REG_PORT_ADDR), ==,
+    g_assert_cmphex(kona_readl(qts, REG_PORT_ADDR), ==,
                     ARM_HIGH_BASE + 0x108);
 }
 
@@ -333,13 +336,13 @@ static void test_port_read_does_not_advance(void)
     kona_reset();
     port_load(qts, ARM_HIGH_BASE, words, ARRAY_SIZE(words));
     port_select(qts, ARM_HIGH_BASE);
-    g_assert_cmphex(qtest_readl(qts, REG_PORT_DATA), ==, 0xa0a0a0a0);
-    g_assert_cmphex(qtest_readl(qts, REG_PORT_DATA), ==, 0xa0a0a0a0);
-    g_assert_cmphex(qtest_readl(qts, REG_PORT_ADDR), ==, ARM_HIGH_BASE);
+    g_assert_cmphex(kona_readl(qts, REG_PORT_DATA), ==, 0xa0a0a0a0);
+    g_assert_cmphex(kona_readl(qts, REG_PORT_DATA), ==, 0xa0a0a0a0);
+    g_assert_cmphex(kona_readl(qts, REG_PORT_ADDR), ==, ARM_HIGH_BASE);
 
     /* A write through the data port does not advance either. */
     qtest_writel(qts, REG_PORT_DATA, 0xc0c0c0c0);
-    g_assert_cmphex(qtest_readl(qts, REG_PORT_ADDR), ==, ARM_HIGH_BASE);
+    g_assert_cmphex(kona_readl(qts, REG_PORT_ADDR), ==, ARM_HIGH_BASE);
     g_assert_cmphex(port_peek(qts, ARM_HIGH_BASE), ==, 0xc0c0c0c0);
     g_assert_cmphex(port_peek(qts, ARM_HIGH_BASE + 4), ==, 0xb0b0b0b0);
 }
@@ -399,12 +402,12 @@ static void test_reset_clears_load_state(void)
     qtest_writel(qts, REG_LOADER_328, 1);
 
     kona_reset();
-    g_assert_cmphex(qtest_readl(qts, REG_PORT_ADDR), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_PORT_ADDR), ==, 0);
     g_assert_cmphex(port_peek(qts, 0), ==, 0);
     g_assert_cmphex(port_peek(qts, ARM_HIGH_BASE + 4), ==, 0);
     g_assert_cmphex(port_peek(qts, ICU_CONTROL), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_LOADER_3B0), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_LOADER_328), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_LOADER_3B0), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_LOADER_328), ==, 0);
 }
 
 /*
@@ -428,7 +431,7 @@ static void test_process_commands_then_post(void)
     kona_command_kicked(qts, 0x1f8, (uint32_t[]){ 0x103 }, 1);
     g_assert_cmphex(guest_word(qts, REASON_PAGE), ==, 0x103);
     g_assert_cmphex(guest_word(qts, OTHER_PAGE), ==, 1);
-    g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE) & INT_CAUSE_GE, ==,
+    g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE) & INT_CAUSE_GE, ==,
                     INT_CAUSE_GE);
     g_assert_true(hub_pending(qts, GE_VECTOR));
 }
@@ -464,7 +467,7 @@ static void test_context_deactivate_argument_framed(void)
     qtest_writel(qts, REG_INT_CAUSE, INT_CAUSE_GE);
     kona_command_kicked(qts, 0x1f8, (uint32_t[]){ 0x103 }, 1);
     g_assert_cmphex(guest_word(qts, REASON_PAGE), ==, 0x103);
-    g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE) & INT_CAUSE_GE, ==,
+    g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE) & INT_CAUSE_GE, ==,
                     INT_CAUSE_GE);
     assert_textport_in_step(qts);
 }
@@ -478,23 +481,23 @@ static void test_context_deactivate_argument_framed(void)
 static void test_reset_clears_cause_and_reason_page(void)
 {
     kona_reset();
-    g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE) &
+    g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE) &
                     INT_CAUSE_KONASTART_DIES, ==, 0);
 
     kona_program_interrupts(qts);
     kona_register_page(qts, REASON_PAGE);
     kona_command_kicked(qts, 0x1f8, (uint32_t[]){ 0x103 }, 1);
-    g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE), ==, INT_CAUSE_GE);
+    g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE), ==, INT_CAUSE_GE);
 
     kona_reset();
-    g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_INT_VECTORS), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_INT_DEST_UPPER), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_INT_DEST_LOWER), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_INT_VECTORS), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_INT_DEST_UPPER), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_INT_DEST_LOWER), ==, 0);
     guest_fill_word(qts, REASON_PAGE, 0);
     kona_command_kicked(qts, 0x1f8, (uint32_t[]){ 0x103 }, 1);
     g_assert_cmphex(guest_word(qts, REASON_PAGE), ==, 0);
-    g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE), ==, 0);
+    g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE), ==, 0);
 }
 
 /*
@@ -511,11 +514,11 @@ static void test_intr_ack_accepted(void)
     kona_command(s, 0x1e9, (uint32_t[]){ 0 }, 1);
     qtest_writel(s, REG_INTR_ACK, 0xbadc0ffe);
     qtest_writel(s, REG_INTR_ACK, 0);
-    g_assert_cmphex(qtest_readl(s, REG_ACTIVITY), ==, ACTIVITY_BUS);
-    g_assert_cmphex(qtest_readl(s, REG_INT_CAUSE), ==, 0);
+    g_assert_cmphex(kona_readl(s, REG_ACTIVITY), ==, ACTIVITY_BUS);
+    g_assert_cmphex(kona_readl(s, REG_INT_CAUSE), ==, 0);
     kona_command(s, 0x1e9, (uint32_t[]){ 0 }, 1);
     /* Only the write is accepted; a read stays observable. */
-    qtest_readl(s, REG_INTR_ACK);
+    kona_readl(s, REG_INTR_ACK);
     qtest_quit(s);
 
     found = kona_log_read(log);
@@ -593,7 +596,7 @@ static void test_no_return_page_no_post(void)
     kona_command(s, 0x1e9, (uint32_t[]){ 0 }, 1);
     g_assert_cmphex(guest_word(s, 0), ==, 0xeeeeeeee);
     g_assert_cmphex(guest_word(s, 8), ==, 0xeeeeeeee);
-    g_assert_cmphex(qtest_readl(s, REG_INT_CAUSE), ==, 0);
+    g_assert_cmphex(kona_readl(s, REG_INT_CAUSE), ==, 0);
     assert_textport_in_step(s);
     qtest_quit(s);
 
@@ -735,29 +738,29 @@ static void test_reset_pulse(void)
     qtest_writel(s, KONA_REG(0x800308), 1);
 
     qtest_writel(s, REG_RESET_STROBE, 1);
-    g_assert_cmphex(qtest_readl(s, REG_RESET_STROBE), ==, 1);
+    g_assert_cmphex(kona_readl(s, REG_RESET_STROBE), ==, 1);
     qtest_writel(s, REG_RESET_STROBE, 0);
-    g_assert_cmphex(qtest_readl(s, REG_RESET_STROBE), ==, 0);
+    g_assert_cmphex(kona_readl(s, REG_RESET_STROBE), ==, 0);
 
-    g_assert_cmphex(qtest_readl(s, KONA_REG(0x800220)), ==, 0);
-    g_assert_cmphex(qtest_readl(s, KONA_REG(0x800210)), ==, 0);
-    g_assert_cmphex(qtest_readl(s, KONA_REG(0x7c)), ==, 0);
+    g_assert_cmphex(kona_readl(s, KONA_REG(0x800220)), ==, 0);
+    g_assert_cmphex(kona_readl(s, KONA_REG(0x800210)), ==, 0);
+    g_assert_cmphex(kona_readl(s, KONA_REG(0x7c)), ==, 0);
     /*
      * The map RAM survives: the driver's credit recovery pulses the strobe
      * without running the map RAM initialisation again (kona RE
      * devices/xg/README.md), so the manual page's "clears" is only inferred.
      */
-    g_assert_cmphex(qtest_readl(s, REG_MAPRAM(0)), ==, 0x20003e80);
-    g_assert_cmphex(qtest_readl(s, REG_MAPRAM(5)), ==, 0x20001234);
-    g_assert_cmphex(qtest_readl(s, REG_INT_VECTORS), ==, 0x3e2210);
-    g_assert_cmphex(qtest_readl(s, REG_INT_DEST_LOWER), ==, 0x1800090);
-    g_assert_cmphex(qtest_readl(s, REG_LOADER_328), ==, 1);
-    g_assert_cmphex(qtest_readl(s, KONA_REG(0x800308)), ==, 1);
+    g_assert_cmphex(kona_readl(s, REG_MAPRAM(0)), ==, 0x20003e80);
+    g_assert_cmphex(kona_readl(s, REG_MAPRAM(5)), ==, 0x20001234);
+    g_assert_cmphex(kona_readl(s, REG_INT_VECTORS), ==, 0x3e2210);
+    g_assert_cmphex(kona_readl(s, REG_INT_DEST_LOWER), ==, 0x1800090);
+    g_assert_cmphex(kona_readl(s, REG_LOADER_328), ==, 1);
+    g_assert_cmphex(kona_readl(s, KONA_REG(0x800308)), ==, 1);
 
     /* A write without bit 0 resets nothing. */
     qtest_writel(s, KONA_REG(0x800220), 0x8000);
     qtest_writel(s, REG_RESET_STROBE, 2);
-    g_assert_cmphex(qtest_readl(s, KONA_REG(0x800220)), ==, 0x8000);
+    g_assert_cmphex(kona_readl(s, KONA_REG(0x800220)), ==, 0x8000);
     qtest_quit(s);
 }
 
@@ -775,14 +778,14 @@ static void test_reason_posting(void)
     kona_command_kicked(s, 0x1f8, (uint32_t[]){ 0x103 }, 1);
     g_assert_cmphex(guest_word(s, REASON_PAGE), ==, 0x00000103);
     g_assert_cmphex(guest_word(s, REASON_PAGE + 4), ==, 0x5a5a5a5a);
-    g_assert_cmphex(qtest_readl(s, REG_INT_CAUSE), ==, INT_CAUSE_GE);
+    g_assert_cmphex(kona_readl(s, REG_INT_CAUSE), ==, INT_CAUSE_GE);
     g_assert_true(hub_pending(s, GE_VECTOR));
     g_assert_false(hub_pending(s, GENERAL_VECTOR));
 
     /* The handler rewrites word 0 with 0xbad00000 and clears the cause. */
     guest_fill_word(s, REASON_PAGE, 0xbad00103);
     qtest_writel(s, REG_INT_CAUSE, INT_CAUSE_GE);
-    g_assert_cmphex(qtest_readl(s, REG_INT_CAUSE), ==, 0);
+    g_assert_cmphex(kona_readl(s, REG_INT_CAUSE), ==, 0);
     g_assert_true(hub_pending(s, GE_VECTOR));
 
     hub_write(s, PI_INT_MODIFY, GE_VECTOR);
@@ -790,7 +793,7 @@ static void test_reason_posting(void)
     kona_command(s, 0x1dd, (uint32_t[]){ 0x105 }, 1);
     qtest_writel(s, REG_KICK, 0);
     g_assert_cmphex(guest_word(s, REASON_PAGE), ==, 0x00000105);
-    g_assert_cmphex(qtest_readl(s, REG_INT_CAUSE), ==, INT_CAUSE_GE);
+    g_assert_cmphex(kona_readl(s, REG_INT_CAUSE), ==, INT_CAUSE_GE);
     g_assert_true(hub_pending(s, GE_VECTOR));
     qtest_quit(s);
 }
@@ -806,7 +809,7 @@ static void test_no_reason_page_no_post(void)
     kona_command_kicked(s, 0x1f8, (uint32_t[]){ 0x103 }, 1);
     g_assert_cmphex(guest_word(s, REASON_PAGE), ==, 0xffffffff);
     g_assert_cmphex(guest_word(s, 0), ==, 0xeeeeeeee);
-    g_assert_cmphex(qtest_readl(s, REG_INT_CAUSE), ==, 0);
+    g_assert_cmphex(kona_readl(s, REG_INT_CAUSE), ==, 0);
     g_assert_false(hub_pending(s, GE_VECTOR));
     qtest_quit(s);
 }
@@ -816,29 +819,29 @@ static void test_activity_latch(void)
 {
     QTestState *s = qtest_init(MACHINE_ARGS);
 
-    g_assert_cmphex(qtest_readl(s, REG_ACTIVITY), ==, 0);
+    g_assert_cmphex(kona_readl(s, REG_ACTIVITY), ==, 0);
     kona_command(s, 0x1e9, (uint32_t[]){ 0 }, 1);
-    g_assert_cmphex(qtest_readl(s, REG_ACTIVITY), ==, ACTIVITY_BUS);
-    g_assert_cmphex(qtest_readl(s, REG_ACTIVITY), ==, ACTIVITY_BUS);
+    g_assert_cmphex(kona_readl(s, REG_ACTIVITY), ==, ACTIVITY_BUS);
+    g_assert_cmphex(kona_readl(s, REG_ACTIVITY), ==, ACTIVITY_BUS);
     qtest_writel(s, REG_ACTIVITY, ACTIVITY_BUS);
-    g_assert_cmphex(qtest_readl(s, REG_ACTIVITY), ==, 0);
+    g_assert_cmphex(kona_readl(s, REG_ACTIVITY), ==, 0);
     qtest_writel(s, REG_ACTIVITY, ACTIVITY_BUS);
-    g_assert_cmphex(qtest_readl(s, REG_ACTIVITY), ==, 0);
+    g_assert_cmphex(kona_readl(s, REG_ACTIVITY), ==, 0);
 
     port_load(s, ARM_HIGH_BASE, (uint32_t[]){ 1 }, 1);
-    g_assert_cmphex(qtest_readl(s, REG_ACTIVITY), ==, ACTIVITY_BUS);
+    g_assert_cmphex(kona_readl(s, REG_ACTIVITY), ==, ACTIVITY_BUS);
     qtest_writel(s, REG_ACTIVITY, 8);
     qtest_writel(s, REG_ACTIVITY, 1);
-    g_assert_cmphex(qtest_readl(s, REG_ACTIVITY), ==, ACTIVITY_BUS);
+    g_assert_cmphex(kona_readl(s, REG_ACTIVITY), ==, ACTIVITY_BUS);
     qtest_writel(s, REG_ACTIVITY, ACTIVITY_BUS);
 
     port_peek(s, ARM_HIGH_BASE);
-    g_assert_cmphex(qtest_readl(s, REG_ACTIVITY), ==, 0);
+    g_assert_cmphex(kona_readl(s, REG_ACTIVITY), ==, 0);
     qtest_writel(s, REG_DMA_FIFO_PUSH, 0x1eb);
-    g_assert_cmphex(qtest_readl(s, REG_ACTIVITY), ==, ACTIVITY_BUS);
+    g_assert_cmphex(kona_readl(s, REG_ACTIVITY), ==, ACTIVITY_BUS);
 
     qtest_system_reset(s);
-    g_assert_cmphex(qtest_readl(s, REG_ACTIVITY), ==, 0);
+    g_assert_cmphex(kona_readl(s, REG_ACTIVITY), ==, 0);
     qtest_quit(s);
 }
 
@@ -883,7 +886,7 @@ static void test_address_decode(void)
     g_assert_cmphex(guest_word(s, RETURN_PAGE + 16), ==, 3);
     g_assert_cmphex(guest_word(s, RETURN_PAGE + 20), ==, 0x5a5a5a5a);
     qtest_writel(s, KONA_REG(0xc13fec), 0xdeadbeef);
-    g_assert_cmphex(qtest_readl(s, REG_ACTIVITY), ==, ACTIVITY_BUS);
+    g_assert_cmphex(kona_readl(s, REG_ACTIVITY), ==, ACTIVITY_BUS);
     assert_textport_in_step(s);
     qtest_quit(s);
 }
@@ -893,12 +896,12 @@ static void test_video_cause_every_frame(void)
 {
     QTestState *s = qtest_init(MACHINE_ARGS);
 
-    g_assert_cmphex(qtest_readl(s, REG_INT_CAUSE), ==, 0);
+    g_assert_cmphex(kona_readl(s, REG_INT_CAUSE), ==, 0);
     for (unsigned i = 0; i < 2; i++) {
         qtest_clock_step(s, 100000000);
-        g_assert_cmphex(qtest_readl(s, REG_INT_CAUSE), ==, INT_CAUSE_VIDEO);
+        g_assert_cmphex(kona_readl(s, REG_INT_CAUSE), ==, INT_CAUSE_VIDEO);
         qtest_writel(s, REG_INT_CAUSE, INT_CAUSE_VIDEO);
-        g_assert_cmphex(qtest_readl(s, REG_INT_CAUSE), ==, 0);
+        g_assert_cmphex(kona_readl(s, REG_INT_CAUSE), ==, 0);
     }
     qtest_quit(s);
 }

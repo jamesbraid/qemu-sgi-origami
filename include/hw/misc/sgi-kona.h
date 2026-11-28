@@ -29,6 +29,14 @@ OBJECT_DECLARE_TYPE(SGIKonaState, SGIKonaClass, SGI_KONA)
 
 struct SGIKonaGvoState;
 
+/* A range the pipe programmed in its flash, waiting for the big lock. */
+typedef struct KonaFlashWrite {
+    QSIMPLEQ_ENTRY(KonaFlashWrite) next;
+    uint32_t offset;
+    size_t len;
+    uint8_t data[];
+} KonaFlashWrite;
+
 /* One scan-out head: the engine's picture of one running channel. */
 typedef struct SGIKonaHead {
     SGIKonaState *kona;
@@ -68,6 +76,7 @@ struct SGIKonaState {
     uint64_t geometry_serial;
     bool ktown2;
     bool gpu_enabled;           /* x-gpu: the engine draws on a host GPU */
+    bool engine_inline;         /* x-engine-inline: no worker thread */
     char *product;
     char *geometry;
     char *rm_type;
@@ -82,10 +91,17 @@ struct SGIKonaState {
     BlockBackend *flash_blk;
     uint8_t *flash;             /* the image read from the drive, until realize ends */
     bool flash_sync_failed;
+    QemuMutex flash_lock;       /* the worker queues, the big lock writes */
+    QSIMPLEQ_HEAD(, KonaFlashWrite) flash_queue;
 
     /* The engine. */
     struct IrisEngine *engine;
     struct SGIEngineHostCtx *host;
+    /* The engine host's RAM callbacks, wrapped to add the widget. */
+    int (*host_ram_read)(void *user, uint64_t addr, uint8_t *buf, size_t len,
+                         uint32_t swap);
+    int (*host_ram_write)(void *user, uint64_t addr, const uint8_t *buf,
+                          size_t len, uint32_t swap);
     QEMUBH *bh;
     VMChangeStateEntry *vm_state;
     bool in_pump;
@@ -93,7 +109,7 @@ struct SGIKonaState {
     unsigned progress;          /* events from the engine, for the stall limit */
     QemuCond wake;
     /* The widget the engine's DMA goes to, from the widget control register. */
-    uint32_t dma_widget;
+    uint32_t dma_widget;        /* the worker reads it: qatomic */
     /* The nodes that sent stores, by the number the engine echoes. */
     Object *sources[SGI_KONA_SOURCES];
     bool unlinked_logged;
