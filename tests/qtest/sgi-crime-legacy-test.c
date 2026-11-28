@@ -274,7 +274,7 @@ static void test_controls(void)
     g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 4);
     qtest_qmp_assert_success(s, "{'execute':'cont'}");
     for (unsigned i = 0; i < 64; i++) {
-        if (i == 8) {
+        if (i == 8 || i == 11) {
             continue;
         }
         g_assert_cmpint(memtx_writeq(s, BASE + 8, 1ULL << i), !=, MEMTX_OK);
@@ -284,6 +284,21 @@ static void test_controls(void)
     g_assert_cmpint(memtx_writeq(s, BASE + 0x10, 1), !=, MEMTX_OK);
     g_assert_cmpint(memtx_writeq(s, BASE + 0x30, 1), !=, MEMTX_OK);
     assert_stopped(s);
+    qtest_quit(s);
+}
+
+static void test_guest_reset(gconstpointer data)
+{
+    bool legacy = GPOINTER_TO_UINT(data);
+    QTestState *s = start_profile(legacy, "");
+
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    qtest_writeq(s, BASE + 8, 1ULL << 11);
+    qtest_qmp_eventwait(s, "RESET");
+    g_assert_cmphex(qtest_readq(s, BASE + 8), ==, legacy ? 0x100 : 0x120);
+    g_assert_cmpint(memtx_writeq(s, BASE + 8, 1ULL << 9), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_writeq(s, BASE + 8, (1ULL << 11) | 0x100), !=,
+                    MEMTX_OK);
     qtest_quit(s);
 }
 
@@ -3026,6 +3041,10 @@ int main(int argc, char **argv)
     }
     add_case("sgi/crime/legacy/identity", test_identity);
     add_case("sgi/crime/legacy/controls", test_controls);
+    add_data_case("sgi/crime/legacy/guest-reset", GUINT_TO_POINTER(1),
+                  test_guest_reset);
+    add_data_case("sgi/crime/1.5/guest-reset", GUINT_TO_POINTER(0),
+                  test_guest_reset);
     add_case("sgi/crime/legacy/software-causes", test_software_causes);
     add_case("sgi/crime/legacy/error-enable-zero",
                    test_error_enable_zero);
