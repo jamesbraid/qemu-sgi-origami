@@ -27,6 +27,10 @@ sgi_kona_dma(uint64_t addr, size_t len, bool write, int result) "addr 0x%" PRIx6
 sgi_kona_link_reset(void) "link reset"
 sgi_kona_scanout(const char *path, uint32_t width, uint32_t height) "%s frame %ux%u"
 sgi_kona_compose(unsigned head, const char *what, uint32_t first, uint32_t end, uint64_t vtime, uint64_t host_ns) "head %u %s rows %u-%u vtime %" PRIu64 " took %" PRIu64 " ns"
+sgi_kona_retrace(unsigned head, uint64_t frame, int64_t late_ns) "head %u frame %" PRIu64 " late %" PRId64 " ns"
+sgi_kona_pump(uint64_t vtime, uint64_t host_ns) "vtime %" PRIu64 " took %" PRIu64 " ns"
+sgi_kona_frame(uint64_t vtime, uint64_t host_ns) "vtime %" PRIu64 " took %" PRIu64 " ns"
+sgi_kona_note(const char *text) "%s"
 
 # One event per run of guest bytes the engine read, at the plain node address.
 sgi_mgras_dma_chunk(uint64_t sequence, uint64_t addr, unsigned len, const char *hex) "seq %" PRIu64 " addr 0x%" PRIx64 " len %u hex %s"
