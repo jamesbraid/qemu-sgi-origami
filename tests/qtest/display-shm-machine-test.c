@@ -1232,6 +1232,128 @@ static void test_sgi_vpro_dma_done_during_compose(void)
     finish_compose(qts, v);
 }
 
+/* A fill at (x, y) and the board's answer to a read, so it is drawn. */
+static void vpro_fill_settled(QTestState *qts, uint32_t rgb, unsigned x,
+                              unsigned y)
+{
+    vpro_fill(qts, rgb, x, y, x + 10, y + 10);
+    qtest_readl(qts, VPRO_SHORT + 0x1064);
+}
+
+/* A compose of a draw's rows takes no lock the main loop's reads need. */
+static void test_sgi_vpro_rows_compose_leaves_main_loop(void)
+{
+    QTestState *qts = start_sgi();
+    Viewer *v = open_sgi();
+    VFrame f;
+    uint64_t n, produced;
+    int64_t t0;
+
+    display_identity(qts);
+    g_assert_true(fresh(v, SGI_HEAD, 0, &f));
+    n = f.serial;
+    v_release(v, &f);
+
+    vpro_fill_settled(qts, 0x4080c0, 300, 500);
+    qom_set_u32(qts, "x-test-compose-delay-ms", 2000);
+    produced = v_stats(v).lines_produced;
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, n, 0, DSHM_REQ_SAMPLE_NOW);
+    g_usleep(300000);
+    t0 = g_get_monotonic_time();
+    qtest_readl(qts, VPRO_SHORT + 0x1064);
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 1000000);
+    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    g_assert_cmphex(v_px(v, &f, 305, 505), ==, 0x4080c0);
+    g_assert_cmpuint(v_stats(v).lines_produced - produced, <=, 32);
+    v_release(v, &f);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/* A size change after the rows were taken composes the new picture whole. */
+static void test_sgi_vpro_resize_after_rows_taken(void)
+{
+    QTestState *qts = start_sgi();
+    Seen seen = { 0 };
+    Viewer *v = start_running(qts, &seen);
+    VFrame f;
+
+    vpro_fill_settled(qts, 0x4080c0, 900, 100);
+    g_assert_true(fresh(v, SGI_HEAD, seen.serial, &f));
+    seen.serial = f.serial;
+    v_release(v, &f);
+    vpro_fill_settled(qts, 0x112233, 900, 500);
+    qom_set_u32(qts, "x-test-compose-delay-ms", 1500);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, seen.serial, 0,
+              DSHM_REQ_SAMPLE_NOW);
+    g_usleep(300000);
+    /* The width narrows while the job holds the rows it was handed. */
+    backend_push(qts, ODSY_BACKEND_HDR(0x2802, 1));
+    backend_push(qts, 1024);
+    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    g_assert_cmpuint(v->head[SGI_HEAD].width, ==, 1024);
+    g_assert_cmphex(v_px(v, &f, 905, 105), ==, 0x4080c0);
+    g_assert_cmphex(v_px(v, &f, 905, 505), ==, 0x112233);
+    v_release(v, &f);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/* A busy board's memory moved with no store to place: the whole picture. */
+static void test_sgi_vpro_unplaced_change_composes_whole(void)
+{
+    QTestState *qts = start_sgi();
+    Seen seen = { 0 };
+    Viewer *v = start_busy(qts, &seen);
+    VFrame f;
+
+    retrace_frames(qts, v, &seen, 5);
+    set_board_pixel(qts, 5, 100, 0x11223300);
+    /* No clock step, so the busy timer does not run: the sample decides. */
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, seen.serial, 0,
+              DSHM_REQ_SAMPLE_NOW);
+    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x112233);
+    v_release(v, &f);
+    hold_slice(qts, 0);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/*
+ * A draw the engine finishes after the store's bottom half ran reaches the
+ * viewer at a retrace, with no sample asked for.
+ */
+static void test_sgi_vpro_late_draw_reaches_the_viewer(void)
+{
+    QTestState *qts = start_sgi();
+    Seen seen = { 0 };
+    Viewer *v = start_running(qts, &seen);
+    uint32_t px = 0;
+
+    /* The setup's last stores mark the picture once more: let that settle. */
+    retrace_frames(qts, v, &seen, 10);
+    hold_slice(qts, 400);
+    qtest_writel(qts, VPRO_SHORT + ODSY_FIFO, 0);
+    vpro_fill(qts, 0x4080c0, 300, 500, 310, 510);
+    /* No sample while the board is held, so nothing watches it as busy. */
+    g_usleep(900000);
+    for (unsigned i = 0; i < 20 && px != 0x4080c0; i++) {
+        VFrame f;
+
+        v_request(v, SGI_HEAD, DSHM_REQ_FRAME, seen.serial, 0, 0);
+        qtest_clock_step(qts, 17000000);
+        if (v_frame(v, &f, 20)) {
+            seen.serial = f.serial;
+            px = v_px(v, &f, 305, 505);
+            v_release(v, &f);
+        }
+    }
+    g_assert_cmphex(px, ==, 0x4080c0);
+    v_close(v);
+    qtest_quit(qts);
+}
+
 /* A viewer and a tap on one head see the one picture the board drew. */
 static void test_sgi_tap_with_viewer(void)
 {
@@ -1499,6 +1621,14 @@ int main(int argc, char **argv)
                    test_sgi_vpro_retrace_during_compose);
     qtest_add_func("display-shm-machine/sgi-vpro-dma-done-during-compose",
                    test_sgi_vpro_dma_done_during_compose);
+    qtest_add_func("display-shm-machine/sgi-vpro-rows-compose-leaves-loop",
+                   test_sgi_vpro_rows_compose_leaves_main_loop);
+    qtest_add_func("display-shm-machine/sgi-vpro-resize-after-rows-taken",
+                   test_sgi_vpro_resize_after_rows_taken);
+    qtest_add_func("display-shm-machine/sgi-vpro-unplaced-change-is-whole",
+                   test_sgi_vpro_unplaced_change_composes_whole);
+    qtest_add_func("display-shm-machine/sgi-vpro-late-draw-reaches-viewer",
+                   test_sgi_vpro_late_draw_reaches_the_viewer);
     qtest_add_func("display-shm-machine/sgi-tap-with-viewer",
                    test_sgi_tap_with_viewer);
     qtest_add_func("display-shm-machine/rad4-head-is-not-steerable",
