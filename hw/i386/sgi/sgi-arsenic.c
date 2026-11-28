@@ -460,6 +460,7 @@ static void arsenic_pre_update(void *opaque)
 {
     SGIArsenicState *s = opaque;
 
+    qemu_flush_coalesced_mmio_buffer();
     if (arsenic_sync_mode(s)) {
         arsenic_cpu_compose(s);
     }
@@ -525,6 +526,7 @@ static void arsenic_lend_pre_sample(void *opaque, bool cpu, bool gpu)
 {
     SGIArsenicState *s = opaque;
 
+    qemu_flush_coalesced_mmio_buffer();
     if (!arsenic_sync_mode(s)) {
         return;
     }
@@ -546,6 +548,7 @@ static const SgiGpuLendBoard arsenic_lend_board = {
 bool sgi_arsenic_cpu_plane(SGIArsenicState *s, uint32_t *plane,
                            const uint32_t **frame, uint32_t *w, uint32_t *h)
 {
+    qemu_flush_coalesced_mmio_buffer();
     if (!arsenic_sync_mode(s) || !sgi_arsenic_plane(s->reg, plane)) {
         return false;
     }

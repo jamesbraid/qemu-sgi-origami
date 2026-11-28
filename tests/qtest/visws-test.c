@@ -9,6 +9,7 @@
 #include "hw/core/registerfields.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
+#include "qobject/qnum.h"
 #include "hw/core/registerfields.h"
 #include "../../hw/i386/sgi/sgi-piix4-regs.h"
 #include "../../hw/i386/sgi/pc87307-regs.h"
@@ -814,6 +815,137 @@ static void cpuid_fxsr(const void *data)
     }
 }
 
+/*
+ * Guest code that leaves real mode with a flat data segment, so it makes no
+ * further exit, and then stores through the engine's windows.
+ */
+enum { PROBE_ONE, PROBE_EXEC, PROBE_LOOP };
+
+#define PROBE_POOL_WINDOW 0x80042010u
+#define PROBE_POOL_RAM    0x1000000u
+#define PROBE_ENGINE      0xc8000000u
+
+static void probe_boot(const Product *p, int mode, QTestState **out)
+{
+    uint8_t code[96] = {
+        0xfa,                                       /* cli */
+        0x66, 0x2e, 0x0f, 0x01, 0x16, 0x00, 0xd0,   /* lgdt %cs:0xd000 */
+        0x0f, 0x20, 0xc0, 0x66, 0x83, 0xc8, 0x01,   /* cr0 |= PE */
+        0x0f, 0x22, 0xc0,
+        0xb8, 0x08, 0x00, 0x8e, 0xd8,               /* ds = flat */
+        0x0f, 0x20, 0xc0, 0x66, 0x83, 0xe0, 0xfe,   /* cr0 &= ~PE */
+        0x0f, 0x22, 0xc0,
+        0x66, 0xb8, 0, 0, 0, 0,                     /* mov $addr,%eax */
+        0x66, 0xbb, 0, 0, 0, 0,                     /* mov $value,%ebx */
+    };
+    /* store, or 2000 stores, then mark RAM and halt */
+    static const uint8_t one[] = {
+        0x67, 0x66, 0x89, 0x18, 0xb0, 0x0d, 0xa2, 0x00, 0x06, 0xf4,
+    };
+    static const uint8_t loop[] = {
+        0x66, 0xb9, 0xd0, 0x07, 0x00, 0x00,         /* mov $2000,%ecx */
+        0x67, 0x66, 0x89, 0x18,                     /* 1: mov %ebx,(%eax) */
+        0x66, 0x83, 0xc0, 0x04,                     /* add $4,%eax */
+        0x66, 0x49, 0x75, 0xf4,                     /* dec %ecx; jnz 1b */
+        0xb0, 0x0d, 0xa2, 0x00, 0x06, 0xf4,
+    };
+    static const uint8_t gdtr[] = { 0x0f, 0x00, 0x10, 0xd0, 0xff, 0xff };
+    static const uint8_t gdt[] = {
+        0, 0, 0, 0, 0, 0, 0, 0,
+        0xff, 0xff, 0x00, 0x00, 0x00, 0x93, 0xcf, 0x00,
+    };
+    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
+    g_autofree char *path = g_strdup_printf("%s/probe.bin", tmp_dir);
+    g_autofree char *args = g_strdup_printf(NO_NIC "-S -accel kvm -bios %s",
+                                            path);
+    const uint8_t *tail = mode == PROBE_LOOP ? loop : one;
+    size_t tail_len = mode == PROBE_LOOP ? sizeof(loop) : sizeof(one);
+    QTestState *qts;
+
+    stl_le_p(code + 35, mode == PROBE_EXEC ? PROBE_ENGINE + 0x10000 :
+                                             PROBE_POOL_WINDOW);
+    stl_le_p(code + 41, mode == PROBE_EXEC ? 0x800 : 0xdeadbeef);
+    memcpy(code + 45, tail, tail_len);
+    memset(image, 0xff, FLASH_SIZE);
+    memcpy(image + WAKE_BOOT_AT, code, 45 + tail_len);
+    memcpy(image + WAKE_BOOT_AT + 0x1000, gdtr, sizeof(gdtr));
+    memcpy(image + WAKE_BOOT_AT + 0x1010, gdt, sizeof(gdt));
+    memcpy(image + FLASH_SIZE - 16, (uint8_t[]){ 0xe9, 0x0d, 0xc0 }, 3);
+    g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
+    qts = start(p, args);
+    qtest_writel(qts, PROBE_ENGINE + 0xc000, 0x5200);       /* DESC(0) */
+    qtest_writel(qts, PROBE_ENGINE + 0x8000,                /* TLB(0) */
+                 PROBE_POOL_RAM >> 12);
+    if (mode == PROBE_EXEC) {
+        qtest_writel(qts, PROBE_POOL_RAM, 1 | (128 << 12));     /* owned node */
+    }
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    for (unsigned i = 0; i < 5000 && qtest_readb(qts, 0x600) != 0x0d; i++) {
+        g_usleep(2000);
+    }
+    g_assert_cmphex(qtest_readb(qts, 0x600), ==, 0x0d);
+    unlink(path);
+    *out = qts;
+}
+
+static int64_t probe_mmio_exits(QTestState *qts)
+{
+    QDict *r = qtest_qmp(qts, "{'execute': 'query-stats', 'arguments': "
+                         "{'target': 'vcpu', 'providers': "
+                         "[{'provider': 'kvm', 'names': ['mmio_exits']}]}}");
+    QList *vcpus = qdict_get_qlist(r, "return");
+    QDict *cpu = qobject_to(QDict, qlist_first(vcpus)->value);
+    QList *stats = qdict_get_qlist(cpu, "stats");
+    QDict *stat = qobject_to(QDict, qlist_first(stats)->value);
+    int64_t n = qnum_get_int(qobject_to(QNum, qdict_get(stat, "value")));
+
+    qobject_unref(r);
+    return n;
+}
+
+/*
+ * KVM queues the CPU's stores to the engine's buffer windows. A store to the
+ * engine's registers must still act with no later CPU access, and a screen
+ * refresh flushes what is left.
+ */
+static void kvm_window_stores(const void *data)
+{
+    g_autofree char *shot = g_strdup_printf("%s/screen.ppm", tmp_dir);
+    QTestState *qts;
+    unsigned i;
+
+    if (!qtest_has_accel("kvm") || access("/dev/kvm", R_OK | W_OK)) {
+        g_test_skip("no KVM");
+        return;
+    }
+    /* 2000 stores are queued, not 2000 exits to user space. */
+    probe_boot(data, PROBE_LOOP, &qts);
+    g_assert_cmpint(probe_mmio_exits(qts), <, 1000);
+    qtest_quit(qts);
+
+    /* A store to EXEC reaches the engine with no later access of the CPU. */
+    probe_boot(data, PROBE_EXEC, &qts);
+    for (i = 0; i < 100 && (qtest_readl(qts, PROBE_POOL_RAM) & 1); i++) {
+        g_usleep(20000);
+    }
+    g_assert_cmpuint(qtest_readl(qts, PROBE_POOL_RAM) & 1, ==, 0);
+    qtest_quit(qts);
+
+    /*
+     * A screen refresh flushes the queue (Arsenic's pre-update). Other
+     * threads sometimes flush it first, so repeat to catch a missing flush.
+     */
+    for (i = 0; i < 8; i++) {
+        probe_boot(data, PROBE_ONE, &qts);
+        qobject_unref(qtest_qmp(qts, "{'execute': 'screendump', "
+                                "'arguments': {'filename': %s}}", shot));
+        g_assert_cmphex(qtest_readl(qts, PROBE_POOL_RAM + 0x42010), ==,
+                        0xdeadbeef);
+        qtest_quit(qts);
+    }
+    unlink(shot);
+}
+
 /* Boot code that stores CPUID.2's EAX..EDX at 0x600 and then a marker. */
 static void cpuid2_boot(const char *machine, const char *accel, uint32_t eax,
                         uint32_t ecx, uint32_t edx)
@@ -1016,7 +1148,9 @@ int main(int argc, char **argv)
         { "smp-wake-kvm", smp_wake_kvm },
         { "smp-one-thread", smp_one_thread }, { "no-apic-icr", no_apic_icr },
         { "pic-in-user-space", pic_in_user_space },
-        { "cpuid-fxsr", cpuid_fxsr }, { "cpuid-leaf2", cpuid_leaf2 },
+        { "cpuid-fxsr", cpuid_fxsr },
+        { "kvm-window-stores", kvm_window_stores },
+        { "cpuid-leaf2", cpuid_leaf2 },
         { "port61-refresh", port61_refresh_toggles },
     };
     int ret;

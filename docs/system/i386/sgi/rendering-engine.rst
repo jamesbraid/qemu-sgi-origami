@@ -310,6 +310,10 @@ one past its last tile column, reads 0 and ignores writes, and the log says
 so once for each window (*approximation*). Which block decodes the
 windows is *unknown*: the miniport touches no memory-controller register.
 
+Under KVM the CPU's stores to the four buffer windows are queued and flushed
+before the engine or Arsenic looks at the buffers (*approximation*; the
+limits are in :ref:`sgi-visws-board`'s section on KVM).
+
 2D operations
 =============
 
@@ -1020,7 +1024,9 @@ copies of RAM pages reads the guest's copy of every page a batch needs and
 compares it with what it holds (see the GPU back end below), so a CPU store, a
 device's DMA and a migration load all reach it the same way, and nothing in a
 register access takes the big lock down. ``x-gpu=on`` and ``gpu`` therefore
-work with more than one vCPU, and with KVM including its dirty ring.
+work with more than one vCPU and with KVM (``x-gpu=on`` and ``gpu`` with two
+vCPUs under KVM's default dirty tracking drew the TCG frames; the dirty ring
+was not run).
 
 A machine with the Visual
 Workstation therefore needs ``libsgi_gpu.a``, which meson builds only with
