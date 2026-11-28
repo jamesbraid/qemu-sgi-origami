@@ -1354,6 +1354,34 @@ static void test_sgi_vpro_late_draw_reaches_the_viewer(void)
     qtest_quit(qts);
 }
 
+/* A compose that finds the engine gone stops the machine. */
+static void test_sgi_vpro_compose_fault_stops_the_machine(void)
+{
+    QTestState *qts = start_sgi();
+    Seen seen = { 0 };
+    Viewer *v = start_running(qts, &seen);
+    QDict *rsp;
+    const char *status = "running";
+
+    set_test_pixel(qts, 5, 100, 0x11223300);
+    qom_set_u32(qts, "x-test-compose-fault", 1);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, seen.serial, 0,
+              DSHM_REQ_SAMPLE_NOW);
+    for (unsigned i = 0; i < 500; i++) {
+        rsp = qtest_qmp(qts, "{'execute': 'query-status'}");
+        status = g_intern_string(qdict_get_str(qdict_get_qdict(rsp, "return"),
+                                               "status"));
+        qobject_unref(rsp);
+        if (strcmp(status, "running")) {
+            break;
+        }
+        g_usleep(10000);
+    }
+    g_assert_cmpstr(status, ==, "internal-error");
+    v_close(v);
+    qtest_quit(qts);
+}
+
 /* A viewer and a tap on one head see the one picture the board drew. */
 static void test_sgi_tap_with_viewer(void)
 {
@@ -1629,6 +1657,8 @@ int main(int argc, char **argv)
                    test_sgi_vpro_unplaced_change_composes_whole);
     qtest_add_func("display-shm-machine/sgi-vpro-late-draw-reaches-viewer",
                    test_sgi_vpro_late_draw_reaches_the_viewer);
+    qtest_add_func("display-shm-machine/sgi-vpro-compose-fault-stops",
+                   test_sgi_vpro_compose_fault_stops_the_machine);
     qtest_add_func("display-shm-machine/sgi-tap-with-viewer",
                    test_sgi_tap_with_viewer);
     qtest_add_func("display-shm-machine/rad4-head-is-not-steerable",
