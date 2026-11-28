@@ -17,13 +17,14 @@ SiI680 (*observed*) on the 33 MHz segment of the :term:`PIC`'s second bus
 
 The SiI680 is Silicon Image's two-channel PCI to ATA/133 bridge. This page is
 the contract for a QEMU model, the ``sii680`` type in ``hw/ide/``, built in
-two stages. Stage 1 exists and :ref:`altix330` fits it; stage 2 is not built,
-so each stage 2 statement is what a device change would be written against.
-Stage 1 is what the stock :term:`PROM`'s SiI680 driver touches, enough to see
-and read a DVD-ROM. Stage 2 is what a Linux driver needs on top. No Silicon
-Image data sheet is held, so a statement about the real part's registers is
-what a driver does, not what the hardware is. Facts are rated as described in
-:ref:`sgi-ratings`.
+stages. Stage 1 is what the stock :term:`PROM`'s SiI680 driver touches, enough
+to see and read a DVD-ROM. Stage 2 is what a Linux driver needs on top: 2a
+(control blocks, secondary task file, interrupt) is built and :ref:`altix330`
+fits it. 2b (bus master, DMA) and 2c (configuration registers, BAR 5) are not
+built, so their statements are what a device change would be written against.
+No Silicon Image data sheet is held, so a statement about the real part's
+registers is what a driver does, not what the hardware is. Facts are rated as
+described in :ref:`sgi-ratings`.
 
 .. _sgi-sii680-sources:
 
@@ -85,19 +86,19 @@ Identity
      - one function, INTA
      - *observed*: the console shows ``0000:d1:04.0`` on pin A. The model's
        device number is under :ref:`sgi-sii680-placement`.
-   * - BARs, stage 1
-     - BARs 0 to 4 I/O of 8, 4, 8, 4, 16 bytes; BAR 5 reads 0
+   * - BARs 0 to 4
+     - I/O of 8, 4, 8, 4, 16 bytes; BAR 5 reads 0
      - *approximation*. The PROM needs an I/O BAR 0 covering the task file
        (*software expectation*); BARs 0 to 4 are the real part's layout
        (*software expectation*, libata's native-IDE path that ``pata_sil680``
-       uses), their sizes an *approximation*, the real ones *unknown*. An access
-       to BARs 1 to 4 reads 0 and ignores writes (*approximation*); the real
-       registers behind them are the control blocks (BARs 1, 3), the secondary
-       command block (BAR 2) and the bus master (BAR 4) (*software expectation*).
+       uses), their sizes an *approximation*, the real ones *unknown*. BARs 1
+       and 3 are control blocks, BAR 2 the secondary task file and BAR 4 the
+       bus master (*software expectation*). The model has all but BAR 4, which
+       reads 0, ignores writes and logs (*approximation*).
        Fallback if the PROM cannot place that much I/O space: BAR 0 alone, BARs
        1 to 5 reading 0 (*approximation*); which one works is *unknown*.
-   * - BARs, stage 2
-     - BAR 5 added: memory of ``0x100`` bytes
+   * - BAR 5, stage 2c
+     - BAR 5 (not built): memory of ``0x100`` bytes
      - BAR 5 is memory (*observed*, ``MMIO-DMA``) and at least ``0x100``
        bytes, since ``siimage`` reaches ``0xf4`` (*inferred*). Size:
        *approximation*, the real one *unknown*.
@@ -118,8 +119,8 @@ Placement and interrupts
   ``d1``, not a PIC slot. Device 4 is inside the PROM's scan of devices 1 to
   4 of both heads (in a model run, :ref:`altix330`).
 - Head 1's INTx lines are wired to nothing, and the machine leaves them so:
-  stage 1 raises no interrupt, as the PROM never enables one
-  (*software expectation*). Stage 2 drives INTA for both channels and must
+  the PROM never enables an interrupt (*software expectation*). Stage
+  2a drives INTA for both channels, the OR of their lines, and the machine must
   wire head 1 by the PROM's rule for the PIC, which puts device 4's INTA on
   input 3. The rule is a *software expectation* for the Altix 350's PIC
   (:ref:`altix350`, the PROM's routine; *inferred* for the riser) and
@@ -224,12 +225,15 @@ boot image as a FAT volume, not the ISO tree, as the El Torito expectation
 says; the missing ISO 9660 driver stays *inferred*. The loader ``bootia64.efi``
 loaded the disc's kernel ``2.6.5-7.244-default`` (it reports platform ``sn2``),
 which printed through ``SAL ACPI: generating SSDTs...DONE.`` and nothing after
-in the 5 minutes to the stop of the run: whether it was slow or stuck is
-*unknown*. With ``-d guest_errors,unimp`` the model logged 51 accesses to
+in the 5 minutes to the stop of the run. That kernel line had no
+``console=ttyS0``, so the silence does not show whether it was slow or stuck
+(in that model run). With ``-d guest_errors,unimp`` the model logged 51 accesses to
 unmodelled BARs 1 to 4, reads and writes at offsets ``0x2``, ``0x6`` and
 ``0xa`` (in that model run). All were reported late in the run and none
-in the PROM phase; the log was not kept, and which BAR and which agent made
-them is *unknown*. How the PROM handles each media type is *unknown*.
+in the PROM phase; the log was not kept. A later run with ``console=ttyS0``
+logged accesses of the same kind at BARs 1, 2 and 4, made by the guest's 2.6.5
+IDE driver (in that model run); that run is not shown to be this one.
+How the PROM handles each media type is *unknown*.
 
 Stage 2: what a Linux driver needs
 ==================================
@@ -238,8 +242,27 @@ Everything here is a *software expectation* from ``pata_sil680`` and
 ``siimage`` with no data sheet: what the drivers read and write, not what the
 chip does. The old driver reached the 330's part through BAR 5 (*observed*);
 ``pata_sil680`` uses I/O BARs 0 to 4 and config space, and BAR 5 only on a
-Cell. The model stores what the drivers write and returns it, except as noted.
-Every reset value is an *approximation*, the real one *unknown*.
+Cell.
+
+Stage 2a is built. BARs 1 and 3 are the channels' control blocks: offset 2
+reads alternate status with no side effect and writes device control, where
+nIEN gates the line and SRST resets the bus (the IDE core's behaviour, an
+*approximation*; SRST is untested). Other offsets and widths read ones. BAR 2
+is channel 1's task file. Each channel's line sets or clears bit 3 of config
+``0xa1`` or ``0xb1``, and INTA is their OR. ``pata_sil680.c`` tests that bit
+(*software expectation*); that it follows the line level is *inferred*, as no
+data sheet is held. The whole byte is read-only, so the
+``0x72`` the driver writes reads back 0. A task-file status read drops the line
+and alternate status does not (*inferred*); nIEN does not drop a line already
+raised (*approximation*). Bus-master status bit 2 is a latch that writing 1
+clears, the IDE core's behaviour; ``siimage.c`` tests the bit (*software
+expectation*). It is unreadable while BAR 4 is a stub.
+
+Stage 2b (BAR 4 and DMA) and 2c (the rest of this section, and BAR 5) are not
+built. 2b starts on a write to BAR 4 offset 0 or 4, or SET FEATURES
+(``0xef``); no guest in hand needs 2c. For 2c the model would store what the
+drivers write and return it, except as noted; every reset value is an
+*approximation*, the real one *unknown*.
 
 .. list-table::
    :header-rows: 1
@@ -272,8 +295,7 @@ Every reset value is an *approximation*, the real one *unknown*.
    * - ``0xa1``, ``0xb1``
      - 0
      - Written ``0x72`` at init. Bit 3 reads as the channel's interrupt
-       pending, ignores writes and clears on a status read (*inferred*: no
-       driver documents the rule).
+       pending (*inferred*). 2a models the whole byte read-only.
 
 BAR 5 (*software expectation*, ``siimage``): ``0x00``-``0x0f`` are the
 channels' bus-master registers; ``0x80``-``0x87``, ``0x8a`` and
@@ -281,13 +303,11 @@ channels' bus-master registers; ``0x80``-``0x87``, ``0x8a`` and
 config ``0x8a``; ``0xa0``-``0xaf``, ``0xb4`` and ``0xe0``-``0xef``, ``0xf4``
 alias config ``0xa0``-``0xaf``, ``0x80`` and ``0xb0``-``0xbf``, ``0x84``. The
 channel stride is ``0x40`` in BAR 5, ``0x10`` in config space. BARs 0 to 4
-reach the same registers, with one state for both paths; any other BAR 5
+would reach the same registers, with one state for both paths; any other BAR 5
 offset reads 0 and is logged. The bus-master command read that follows a
 task-file command write must have no side effect. Bus-master DMA is the IDE
 core's engine with 32-bit PRD addresses (``pata_sil680`` sets a 32-bit mask).
-The model mirrors each channel's interrupt line, one INTA for both, into bit 3
-of ``0xa1``/``0xb1`` and bus-master status bit 2, the bits the two drivers
-test. Reset restores the registers above and resets both IDE buses.
+Reset would restore the registers above and reset both IDE buses.
 
 .. _sgi-sii680-limits:
 
@@ -302,15 +322,17 @@ Limits and departures
   registers have no effect and unlisted BAR 5 offsets read 0. An
   ``lspci -nnvv`` and the driver's ``sil680: BA5_EN`` debug line from a real
   330 would settle them.
-- Linux: stage 1 has no configuration registers beyond the header, no register
-  behind BARs 1 to 4 and no DMA. Whether a Linux driver binds, and what it then
-  does, is *unknown*.
+- Linux: config space past the header is QEMU's default: bytes from ``0x40``
+  store what is written, have no effect and survive a reset, except the
+  read-only ``0xa1`` and ``0xb1`` (*approximation*). There is no bus master and
+  no DMA. A libata-era driver needs 2c (*inferred*); the real 330 used BAR 5
+  (*observed*).
 - ATAPI identity: INQUIRY answers with the core's ``QEMU`` and ``QEMU
   DVD-ROM``, 36 bytes; the console's drive line shows ``MATSHITADVD-ROM
   SR-8178`` (*observed*). What the PROM prints is *unknown*.
 - No legacy-mode ports ``0x1f0``/``0x170``, SATA, RAID, command FIFO,
-  extended bus-master registers, bridges or timing behaviour. Stage 1 has no
-  IDENTIFY, DMA, interrupt, no register behind BARs 1 to 4, and no BAR 5.
+  extended bus-master registers, bridges or timing behaviour. There is no
+  BAR 5 (2c), no bus master and no DMA (2b).
 - The 330 cannot migrate (its CPU blocks it): no round trip exists.
 - Open: whether the real 330's PROM gives BAR 0 a base at or below ``0xffff``
   and reaches a BAR through the PIC's short device windows (the PIC has no
@@ -324,9 +346,9 @@ Limits and departures
 Tests
 =====
 
-The stage 1 qtests exist in ``tests/qtest/sgi-altix330-sii680-test.c``; the
-stage 2 qtests do not, and the change that builds stage 2 must add them, each
-with a mutant that must fail it. They prove the page and the model agree, not
+The qtests are in ``tests/qtest/sgi-altix330-sii680-test.c``; those for 2b and
+2c do not exist, and the change that builds either must add them, each with a
+mutant that must fail it. They prove the page and the model agree, not
 that either matches the hardware.
 
 The stage 1 qtests follow the primary BAR layout (BARs 0 to 4); the BAR 0
@@ -350,11 +372,9 @@ controller present with no ``ide-cd`` and a status of 0 when no drive is
 given; the drive as the one ``ide-cd``, unit 0, on the controller's primary
 bus; and no INTx wiring on head 1.
 
-Stage 2: sizes of BARs 1 to 5; config reset, read-back, the read-only bits and
-the ``0x8a`` write that must take; a replay of ``pata_sil680``'s init and of
-``siimage``'s BAR 5 form, aliases agreeing both ways; bus-master registers;
-ATAPI DMA through a PRD table; interrupts (``0xa1`` bit 3 and the PIC input
-raised, both dropped by a status read, the other channel untouched).
+Stage 2a, in that file: a completion raising config ``0xa1`` bit 3 and PCI
+status bit 3, dropped by a status read; the bytes read-only; nIEN; alternate
+status; a drive on channel 1; reset; BAR 4 logging.
 
 Review
 ======
@@ -364,5 +384,6 @@ The changed claims were independently re-reviewed at the previous revision
 applied here. The edits that say stage 1 exists and describe the placement,
 the drive attachment, the head 1 interrupt wiring and the model run were
 reviewed independently once (not cleared; the findings are applied) and await a
-renewed independent review of the amended text. The full review of this page
+renewed independent review of the amended text. The stage 2a claims await one
+too. The full review of this page
 and the chips pages it follows is still required before the device lands.
