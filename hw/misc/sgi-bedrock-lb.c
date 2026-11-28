@@ -618,11 +618,14 @@ static void lb_write_locked(void *opaque, hwaddr offset, uint64_t value,
 }
 
 /* Reads the PROM polls. */
-static bool lb_read_is_lockless(hwaddr offset)
+static bool lb_read_is_lockless(SGIBedrockLBState *s, hwaddr offset)
 {
-    /* Scratch 1's read releases withheld posts, so it keeps the lock. */
+    /* Scratch 1's read releases withheld posts to an outside reader only. */
+    if (offset == LB_SCRATCH_BASE + 8) {
+        return !s->bedrock || sgi_bedrock_scratch1_read_is_own(s->bedrock);
+    }
     if (offset >= LB_SCRATCH_BASE && offset < LB_SCRATCH_BASE + 5 * 8) {
-        return offset != LB_SCRATCH_BASE + 8;
+        return true;
     }
     if (offset >= LB_SCRATCH_RS_BASE && offset < LB_SCRATCH_RS_BASE + 2 * 8) {
         return true;
@@ -645,7 +648,7 @@ static bool lb_read_is_lockless(hwaddr offset)
 
 static uint64_t lb_read(void *opaque, hwaddr offset, unsigned size)
 {
-    if (!bql_locked() && lb_read_is_lockless(offset)) {
+    if (!bql_locked() && lb_read_is_lockless(opaque, offset)) {
         return lb_read_locked(opaque, offset, size);
     }
 

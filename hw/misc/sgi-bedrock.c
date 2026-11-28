@@ -428,7 +428,7 @@ static void bedrock_hold_flush_scratch1(SGIBedrockState *s,
     if (!s->hold_scratch1_withheld_valid[slot]) {
         return;
     }
-    s->lb.scratch[1] = s->hold_scratch1_withheld[slot];
+    qatomic_set(&s->lb.scratch[1], s->hold_scratch1_withheld[slot]);
     s->hold_scratch1_withheld_valid[slot] = false;
     s->hold_scratch1_released = true;
 }
@@ -464,6 +464,12 @@ static void bedrock_scratch1_external(SGIBedrockState *s)
             s->hold_scratch1_withheld[oldest]);
         bedrock_hold_flush_scratch1(s, oldest);
     }
+}
+
+/* Whether a scratch 1 read is a processor of this node's own, so lockless. */
+bool sgi_bedrock_scratch1_read_is_own(SGIBedrockState *s)
+{
+    return bedrock_hold_current_slot(s) >= 0;
 }
 
 void sgi_bedrock_scratch1_read(SGIBedrockState *s)
@@ -717,14 +723,14 @@ void sgi_bedrock_hold_scratch1_write(SGIBedrockState *s, uint64_t value)
          * not issue: ordinary storage after every withheld local value.
          */
         bedrock_scratch1_external(s);
-        s->lb.scratch[1] = value;
+        qatomic_set(&s->lb.scratch[1], value);
         return;
     }
     slot = (unsigned int)cslot;
     bedrock_hold_flush_scratch1(s, slot); /* self-consistency */
 
     if (!s->hold_scratch1_seen[slot]) {
-        s->lb.scratch[1] = value;
+        qatomic_set(&s->lb.scratch[1], value);
         s->hold_scratch1_seen[slot] = true;
         /* A processor parked on the barrier re-checks it. */
         bedrock_park_recheck(s);
@@ -742,7 +748,7 @@ void sgi_bedrock_hold_scratch1_write(SGIBedrockState *s, uint64_t value)
     }
 
     if (bedrock_park_slot(s) != cslot || bedrock_hold_scratch1_ready(s)) {
-        s->lb.scratch[1] = value;
+        qatomic_set(&s->lb.scratch[1], value);
         s->hold_scratch1_released = true;
         return;
     }
