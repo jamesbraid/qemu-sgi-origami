@@ -63,6 +63,7 @@ mips_ss.add(when: 'CONFIG_SGI_NET_PORT', if_true: files('sgi/net-port.c'))
 # the Bedrock, so each selects it.
 mips_ss.add(when: 'CONFIG_SGI_PI_GFX',
             if_true: files('sgi/pi-gfx.c', 'sgi/pi-gfx-state.c'))
+mips_ss.add(when: 'CONFIG_SGI_POLL_SLEEP', if_true: files('sgi/sn-poll-sleep.c'))
 mips_ss.add(when: 'CONFIG_SGI_NET_CABLE', if_true: files('sgi/net-cable.c'))
 # The XIO board base class: the removable card that plugs into an XIO slot.
 # Shared by every XIO card, so it selects on its own Kconfig symbol rather

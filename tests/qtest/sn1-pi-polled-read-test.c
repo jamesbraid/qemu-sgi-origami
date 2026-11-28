@@ -16,6 +16,7 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
+#include "qobject/qdict.h"
 #include "libqtest.h"
 #include "sgi-mips-emit.h"
 #include "sgi-test.h"
@@ -51,6 +52,7 @@
 #define R_T6 14
 #define R_T7 15
 #define R_S0 16
+#define R_S1 17
 #define R_S2 18
 
 #define OPC_BEQ 0x10000000u
@@ -230,6 +232,7 @@ typedef struct PolledRead {
     bool verify;
     uint64_t seed; /* written first when nonzero */
     bool routed; /* by node number, through the requester's view */
+    bool poll_sleep; /* on, so every node's processors take its assert */
 } PolledRead;
 
 static const PolledRead pending_0 = { 0, PI_PENDING_0, true };
@@ -311,6 +314,10 @@ static const PolledRead own_vector_status = {
 static const PolledRead own_status_clear = {
     NODE_FORM_BLOCK, LB_VECTOR_CLEAR, false, false, 0, true
 };
+/* Sixteen processors on four nodes, poll-sleep on: reads still answer right. */
+static const PolledRead own_revision_sleeping = {
+    UINT64_C(0x1e00000), LB_REVISION_WORD, true, true, 0, true, true
+};
 
 static void test_polled_read_lock(const void *data)
 {
@@ -367,9 +374,10 @@ static void test_polled_read_lock(const void *data)
     if (r->routed) {
         g_autofree char *quoted = g_shell_quote(prom);
 
-        s = qtest_initf("-M origin3000,topology=origin3400 -cpu R12000 "
-                        "-smp 16 " SGI_UNRESERVED_RAM("16384M") " -bios %s "
-                        "-accel tcg,thread=multi -no-shutdown -S", quoted);
+        s = qtest_initf("-M origin3000,topology=origin3400,poll-sleep=%s "
+                        "-cpu R12000 -smp 16 " SGI_UNRESERVED_RAM("16384M")
+                        " -bios %s -accel tcg,thread=multi -no-shutdown -S",
+                        r->poll_sleep ? "on" : "off", quoted);
     } else {
         s = start(prom, 2);
     }
@@ -895,6 +903,308 @@ static void test_cross_interface_counter_keeps_the_lock(void)
     g_assert_cmpint(unlink(prom), ==, 0);
 }
 
+/*
+ * Poll-sleep, read from the sgi_bedrock_poll_sleep trace. 200000 reads is far
+ * past 1 ms, so no sleep means the condition under test held it off.
+ */
+#define SLEEP_READS 200000u
+#define SLEEP_MARK 0x5c
+#define SLEEP_VALUE 0x5a
+#define RAM_CODE 0x100
+#define R_T9 25
+#define OPC_JR 0x08
+
+typedef enum SleepSpin {
+    SPIN_UNCHANGED,     /* until the register is nonzero */
+    SPIN_FINITE,        /* SLEEP_READS reads */
+    SPIN_INTERRUPT,     /* finite, with a software interrupt pending */
+    SPIN_STALE_LINE,    /* until nonzero, a line pending that is not enabled */
+    SPIN_RAM,           /* finite, in code running from RAM */
+    SPIN_UNPUBLISHED,   /* finite, the boot rendezvous holds still on */
+    SPIN_STORE,         /* finite, an uncached store between the reads */
+    SPIN_ROUND_ROBIN,   /* finite, on one host thread for every processor */
+    SPIN_COUNTER,       /* a 200 ms wait on the real-time counter */
+    SPIN_WORK,          /* the same wait with 20 us of work per counter read */
+} SleepSpin;
+
+#define COUNTER_TICKS (PHASE_WAIT_TICKS / 5)
+#define WORK_ITERATIONS 30000u
+#define WORK_MIN_US 20 /* the host must take this long per counter read */
+
+/* t1: the register polled; t2: the mailbox, cached. Result: word 0, word 8. */
+static void emit_spin_body(Program *p, SleepSpin kind)
+{
+    unsigned int loop;
+
+    emit(p, mips_ori(R_S0, R_ZERO, 0));
+    if (kind == SPIN_COUNTER || kind == SPIN_WORK) {
+        emit(p, mips_ld(R_S0, R_T1, 0x100));
+        emit_li(p, R_T7, COUNTER_TICKS);
+        emit(p, mips_ori(R_S1, R_ZERO, 0));
+        loop = p->pc;
+        emit(p, mips_ld(R_T6, R_T1, 0x100));
+        emit(p, mips_daddiu(R_S1, R_S1, 1));
+        if (kind == SPIN_WORK) {
+            unsigned int work;
+
+            emit_li(p, R_T5, WORK_ITERATIONS);
+            work = p->pc;
+            emit(p, mips_daddiu(R_T5, R_T5, -1));
+            emit_branch(p, OPC_BNE, R_T5, R_ZERO, work);
+        }
+        emit(p, mips_rtype(R_T6, R_S0, R_T6, 0, 0x2f));         /* dsubu */
+        emit(p, mips_rtype(R_T6, R_T7, R_T6, 0, 0x2b));         /* sltu */
+        emit_branch(p, OPC_BNE, R_T6, R_ZERO, loop);
+        emit(p, mips_ld(R_T6, R_T1, 0x100));
+        emit(p, mips_rtype(R_T6, R_S0, R_T6, 0, 0x2f));
+        emit(p, mips_sd(R_T6, R_T2, MAILBOX_WORD));
+        emit(p, mips_sd(R_S1, R_T2, MAILBOX_ACK));
+        return;
+    }
+    emit_li(p, R_S2, SLEEP_READS);
+    loop = p->pc;
+    emit(p, mips_ld(R_T6, R_T1, II_SCRATCH0 + 8));
+    if (kind == SPIN_STORE) {
+        emit(p, mips_sd(R_ZERO, R_T1, II_SCRATCH0));
+    }
+    emit(p, mips_daddiu(R_S0, R_S0, 1));
+    if (kind == SPIN_UNCHANGED || kind == SPIN_STALE_LINE) {
+        emit_branch(p, OPC_BEQ, R_T6, R_ZERO, loop);
+    } else {
+        emit_branch(p, OPC_BNE, R_S0, R_S2, loop);
+    }
+    emit(p, mips_sd(R_S0, R_T2, MAILBOX_WORD));
+    emit(p, mips_sd(R_T6, R_T2, MAILBOX_ACK));
+}
+
+static char *sleep_trace_path(void)
+{
+    g_autoptr(GError) error = NULL;
+    char *path = NULL;
+    int fd = g_file_open_tmp("sn1-poll-sleep-XXXXXX", &path, &error);
+
+    g_assert_no_error(error);
+    g_assert_cmpint(close(fd), ==, 0);
+    return path;
+}
+
+/* How many sleeps the trace holds so far; the log is flushed per line. */
+static unsigned int trace_sleeps(const char *path)
+{
+    g_autofree char *text = NULL;
+    const char *at;
+    unsigned int n = 0;
+
+    g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+    for (at = text; (at = strstr(at, "sgi_bedrock_poll_sleep")); at++) {
+        n++;
+    }
+    return n;
+}
+
+static QTestState *sleep_start(const char *prom, const char *mode,
+                               const char *trace, const char *accel)
+{
+    g_autofree char *quoted = g_shell_quote(prom);
+    g_autofree char *log = g_shell_quote(trace);
+    QTestState *s;
+
+    s = qtest_initf("-M origin300,poll-sleep=%s -cpu R14000 -smp 2 "
+                    "-m 512M -bios %s -accel %s "
+                    "-trace enable=sgi_bedrock_poll_sleep -D %s "
+                    "-no-shutdown -S", mode, quoted, accel, log);
+    qtest_writeq(s, SN1_MD_MEMORY_CONFIG, SN1_MD_INSTALLED_PAIR0);
+    return s;
+}
+
+/*
+ * Run the spin with the second processor idling; after @wait_sleeps sleeps
+ * the host writes the register. Returns the sleeps.
+ */
+static unsigned int run_sleep_spin(SleepSpin kind, const char *mode,
+                                   unsigned int wait_sleeps,
+                                   uint64_t *count, uint64_t *value)
+{
+    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    g_autofree uint8_t *ram = g_malloc0(0x400);
+    g_autofree char *prom = NULL;
+    g_autofree char *trace = sleep_trace_path();
+    Program p = { .image = image };
+    Program r = { .image = ram };
+    unsigned int idle, sleeps;
+    SgiWait w;
+    QTestState *s;
+
+    emit_prologue(&p);
+    if (kind != SPIN_UNPUBLISHED) {
+        /*
+         * Each processor publishes its interface's presence, as the PROM
+         * does, which ends the boot rendezvous holds.
+         */
+        emit(&p, mips_lui(R_T3, BEDROCK_II >> 16));
+        emit(&p, mips_daddu(R_T5, R_T0, R_T3));
+        emit(&p, mips_ori(R_T3, R_ZERO, 0x10));
+        emit(&p, mips_sd(R_T3, R_T5, II_SCRATCH0));
+    }
+    /* The other interface idles. */
+    emit(&p, mips_ld(R_T3, R_T0, PI_CPU_NUMBER));
+    emit(&p, mips_andi(R_T3, R_T3, 2));
+    idle = p.pc;
+    emit_branch(&p, OPC_BNE, R_T3, R_ZERO, idle);
+    emit(&p, mips_lui(R_T3, (kind == SPIN_COUNTER || kind == SPIN_WORK ?
+                             PI_RT_COUNTER_BLOCK : BEDROCK_II) >> 16));
+    emit(&p, mips_daddu(R_T1, R_T0, R_T3));
+    emit(&p, mips_lui(R_T2, 0xa800));
+    emit(&p, mips_dsll32(R_T2, R_T2));
+    emit(&p, mips_lui(R_T3, MAILBOX_PHYS >> 16));
+    emit(&p, mips_daddu(R_T2, R_T2, R_T3));
+    if (kind == SPIN_INTERRUPT || kind == SPIN_STALE_LINE) {
+        /* Software interrupt 0 pending; enabled in Status.IM or not. */
+        if (kind == SPIN_INTERRUPT) {
+            emit(&p, mips_mfc0(R_T4, 12));
+            emit(&p, mips_ori(R_T4, R_T4, 0x100));
+            emit(&p, mips_mtc0(R_T4, 12));
+        }
+        emit(&p, mips_mfc0(R_T4, 13));
+        emit(&p, mips_ori(R_T4, R_T4, 0x100));
+        emit(&p, mips_mtc0(R_T4, 13));
+        emit(&p, mips_nop());
+    }
+    if (kind == SPIN_RAM) {
+        emit(&p, mips_ori(R_T9, R_T2, RAM_CODE));
+        emit(&p, mips_rtype(R_T9, 0, 0, 0, OPC_JR));
+        emit(&p, mips_nop());
+        emit_spin_body(&r, SPIN_FINITE);
+        emit_finish(&r, SLEEP_MARK);
+    } else {
+        emit_spin_body(&p, kind);
+        emit_finish(&p, SLEEP_MARK);
+    }
+    prom = write_prom(image);
+
+    s = sleep_start(prom, mode, trace, kind == SPIN_ROUND_ROBIN ?
+                    "tcg,thread=single" : "tcg,thread=multi");
+    if (kind == SPIN_RAM) {
+        qtest_memwrite(s, MAILBOX_PHYS + RAM_CODE, ram, r.pc);
+    }
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    if (wait_sleeps) {
+        sgi_wait_start(&w, "%u poll-sleeps in the trace", wait_sleeps);
+        while (trace_sleeps(trace) < wait_sleeps) {
+            sgi_wait_pause(&w, POLL_INTERVAL_US);
+        }
+        /* A stop and continue while the guest sleeps lose nothing. */
+        qtest_qmp_assert_success(s, "{'execute':'stop'}");
+        qtest_qmp_assert_success(s, "{'execute':'cont'}");
+        qtest_writeq(s, SPACE_IO + UINT64_C(0x1000000) + BEDROCK_II +
+                        II_SCRATCH0 + 8, SLEEP_VALUE);
+    }
+    wait_mark(s, BEDROCK_LOCAL + PI_RT_COMPARE_A, SLEEP_MARK);
+    *count = qtest_readq(s, MAILBOX_PHYS + MAILBOX_WORD);
+    *value = qtest_readq(s, MAILBOX_PHYS + MAILBOX_ACK);
+    qtest_quit(s);
+    sleeps = trace_sleeps(trace);
+    g_test_message("%u sleeps, %" PRIu64 " reads", sleeps, *count);
+    g_assert_cmpint(unlink(prom), ==, 0);
+    g_assert_cmpint(unlink(trace), ==, 0);
+    return sleeps;
+}
+
+/* The poll sleeps and sees the change; a pending line not enabled is no bar. */
+static void test_poll_sleep_sleeps_and_sees_the_change(const void *data)
+{
+    const SleepSpin kind = GPOINTER_TO_UINT(data);
+    uint64_t count, value;
+    unsigned int sleeps;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    sleeps = run_sleep_spin(kind, "on", 3, &count, &value);
+    g_assert_cmpuint(sleeps, >=, 3);
+    g_assert_cmpuint(count, >, 0);
+    g_assert_cmphex(value, ==, SLEEP_VALUE);
+}
+
+static void test_poll_sleep_off_never_sleeps(void)
+{
+    uint64_t count, value;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    g_assert_cmpuint(run_sleep_spin(SPIN_FINITE, "off", 0, &count, &value),
+                     ==, 0);
+    g_assert_cmpuint(count, ==, SLEEP_READS);
+}
+
+/* Each would sleep but for the one condition it breaks. */
+static void test_poll_sleep_blocked(const void *data)
+{
+    const SleepSpin kind = GPOINTER_TO_UINT(data);
+    uint64_t count, value;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    g_assert_cmpuint(run_sleep_spin(kind, "on", 0, &count, &value), ==, 0);
+    g_assert_cmpuint(count, ==, SLEEP_READS);
+}
+
+/* A delay on the counter sleeps and still ends; a work loop is left alone. */
+static void test_poll_sleep_counter_wait(void)
+{
+    uint64_t delta, unused, reads, us_per_read;
+    unsigned int sleeps;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    sleeps = run_sleep_spin(SPIN_COUNTER, "on", 0, &delta, &unused);
+    g_assert_cmpuint(sleeps, >=, 1);
+    g_assert_cmpuint(delta, >=, COUNTER_TICKS);
+    /* The loop's own pace, with the property off: reads in the 200 ms wait. */
+    run_sleep_spin(SPIN_WORK, "off", 0, &delta, &reads);
+    us_per_read = 200000 / MAX(reads, 1);
+    g_test_message("work loop: %" PRIu64 " us per counter read", us_per_read);
+    if (us_per_read < WORK_MIN_US) {
+        g_test_skip("host too fast for the work loop to outlast the gap");
+        return;
+    }
+    g_assert_cmpuint(run_sleep_spin(SPIN_WORK, "on", 0, &delta, &reads), ==,
+                     0);
+    g_assert_cmpuint(delta, >=, COUNTER_TICKS);
+}
+
+/* The machine's poll-sleep reaches the node: unset it is off below 128 CPUs. */
+static void test_poll_sleep_property(void)
+{
+    static const struct { const char *option; bool node; } cases[] = {
+        { "", false }, { ",poll-sleep=on", true },
+        { ",poll-sleep=off", false },
+    };
+    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    g_autofree char *prom = write_prom(image);
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(cases); i++) {
+        QTestState *s = qtest_initf("-M origin300%s -cpu R14000 "
+                                    "-smp 2 -m 512M -bios %s -S",
+                                    cases[i].option, prom);
+        QDict *r = qtest_qmp(s, "{'execute': 'qom-get', 'arguments': "
+                             "{'path': '/machine/node0', "
+                             "'property': 'poll-sleep'}}");
+
+        g_assert_cmpint(qdict_get_bool(r, "return"), ==, cases[i].node);
+        qobject_unref(r);
+        qtest_quit(s);
+    }
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -942,6 +1252,8 @@ int main(int argc, char **argv)
                         &own_revision, test_polled_read_lock);
     qtest_add_data_func("sn1/pi-polled-read/own-status-stays-off-the-lock",
                         &own_vector_status, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/own-revision-with-poll-sleep",
+                        &own_revision_sleeping, test_polled_read_lock);
     qtest_add_data_func("sn1/pi-polled-read/own-status-clear-keeps-the-lock",
                         &own_status_clear, test_polled_read_lock);
     qtest_add_func("sn1/pi-polled-read/pending-mailbox-orders-the-word",
@@ -956,5 +1268,30 @@ int main(int argc, char **argv)
                    test_promdata_window_stays_off_the_lock);
     qtest_add_func("sn1/pi-polled-read/cross-interface-counter-keeps-the-lock",
                    test_cross_interface_counter_keeps_the_lock);
+    qtest_add_data_func("sn1/pi-polled-read/poll-sleep/sleeps-and-sees-change",
+                        GUINT_TO_POINTER(SPIN_UNCHANGED),
+                        test_poll_sleep_sleeps_and_sees_the_change);
+    qtest_add_data_func("sn1/pi-polled-read/poll-sleep/stale-line-still-sleeps",
+                        GUINT_TO_POINTER(SPIN_STALE_LINE),
+                        test_poll_sleep_sleeps_and_sees_the_change);
+    qtest_add_func("sn1/pi-polled-read/poll-sleep/off-never-sleeps",
+                   test_poll_sleep_off_never_sleeps);
+    qtest_add_data_func("sn1/pi-polled-read/poll-sleep/boot-holds-still-on",
+                        GUINT_TO_POINTER(SPIN_UNPUBLISHED),
+                        test_poll_sleep_blocked);
+    qtest_add_data_func("sn1/pi-polled-read/poll-sleep/pending-interrupt",
+                        GUINT_TO_POINTER(SPIN_INTERRUPT),
+                        test_poll_sleep_blocked);
+    qtest_add_data_func("sn1/pi-polled-read/poll-sleep/outside-the-prom",
+                        GUINT_TO_POINTER(SPIN_RAM), test_poll_sleep_blocked);
+    qtest_add_data_func("sn1/pi-polled-read/poll-sleep/store-between-reads",
+                        GUINT_TO_POINTER(SPIN_STORE), test_poll_sleep_blocked);
+    qtest_add_data_func("sn1/pi-polled-read/poll-sleep/round-robin",
+                        GUINT_TO_POINTER(SPIN_ROUND_ROBIN),
+                        test_poll_sleep_blocked);
+    qtest_add_func("sn1/pi-polled-read/poll-sleep/machine-property",
+                   test_poll_sleep_property);
+    qtest_add_func("sn1/pi-polled-read/poll-sleep/counter-wait",
+                   test_poll_sleep_counter_wait);
     return g_test_run();
 }

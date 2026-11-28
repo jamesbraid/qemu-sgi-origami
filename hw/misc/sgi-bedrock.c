@@ -19,6 +19,7 @@
 #include "qemu/timer.h"
 #include "system/cpus.h"
 #include "system/tcg.h"
+#include "exec/icount.h"
 #include "trace.h"
 
 #define BEDROCK_REMOTE_REGISTERS_SIZE 0x8000000
@@ -1476,6 +1477,18 @@ static bool bedrock_resolve_slot_processors(SGIBedrockState *s, Error **errp)
 static bool bedrock_neighbor(SGIBedrockState *s, Object **peer,
                              unsigned int *peer_index);
 
+/* Whether a processor spinning on an unchanged read may give its core up. */
+static bool bedrock_poll_sleep_allowed(void *opaque)
+{
+    struct SGIBedrockProcessorPath *path = opaque;
+    SGIBedrockState *s = path->bedrock;
+
+    /* Round-robin shares one thread; icount's clock ignores host time. */
+    return qemu_tcg_mttcg_enabled() && !icount_enabled() &&
+           !bedrock_presence_pending(s) && s->poll_pc_in_prom &&
+           s->poll_pc_in_prom(s->poll_opaque, path->slot);
+}
+
 static MemTxResult bedrock_pi_io_read(void *opaque, hwaddr addr,
                                       uint64_t *data, unsigned size,
                                       MemTxAttrs attrs)
@@ -1487,11 +1500,38 @@ static MemTxResult bedrock_pi_io_read(void *opaque, hwaddr addr,
     bool previous;
 
     previous = sgi_pi_gfx_mark_store(false);
+    if (s->poll_sleep) {
+        sgi_poll_sleep_take_counter();
+    }
     result = sgi_pio_forward_read(&s->pi_forward[path->slot],
                                   s->io_space_base + addr, attrs,
                                   bytes + 8 - size, size);
     sgi_pi_gfx_unmark_store(previous);
     *data = ldq_be_p(bytes);
+    /* Only a processor's own read, and never with the BQL held. */
+    if (s->poll_sleep && result == MEMTX_OK && current_cpu && !bql_locked()) {
+        SGIPollSleep *ps = &s->poll[path->slot];
+        bool counter = sgi_poll_sleep_take_counter();
+        int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
+        int64_t ns;
+
+        g_assert(current_cpu->cpu_index == s->slot_cpu_index[path->slot]);
+        ns = sgi_poll_sleep_observe(ps, now, addr, *data, counter,
+                                    bedrock_poll_sleep_allowed, path);
+        if (ns) {
+            int64_t slept = sgi_poll_sleep_wait(ps, current_cpu,
+                                                s->poll_line_pending, ns);
+
+            if (slept) {
+                trace_sgi_bedrock_poll_sleep(current_cpu->cpu_index, addr,
+                                             slept);
+            }
+            if (slept < ns) {
+                sgi_poll_sleep_restart(ps, qemu_clock_get_ns(
+                                           QEMU_CLOCK_REALTIME));
+            }
+        }
+    }
     return result;
 }
 
@@ -1507,6 +1547,7 @@ static MemTxResult bedrock_pi_io_write(void *opaque, hwaddr addr,
 
     BQL_LOCK_GUARD();
 
+    sgi_poll_sleep_break(&s->poll[path->slot]);
     /* May wait for credits while the slot is stopped below its bias. */
     counted = sgi_bedrock_pi_gfx_store(
         &s->pi[path->slot / SGI_BEDROCK_PI_PROCESSORS],
@@ -2073,6 +2114,7 @@ static const Property bedrock_properties[] = {
     DEFINE_PROP_UINT8("initiator-region", SGIBedrockState,
                       initiator_region, UINT8_MAX),
     DEFINE_PROP_UINT64("io-space-base", SGIBedrockState, io_space_base, 0),
+    DEFINE_PROP_BOOL("poll-sleep", SGIBedrockState, poll_sleep, false),
 #define BEDROCK_CPU_SYSMEM_PROP(_n) \
     DEFINE_PROP_LINK("cpu-sysmem" #_n, SGIBedrockState, cpu_sysmem[_n], \
                      TYPE_MEMORY_REGION, MemoryRegion *)
@@ -2504,6 +2546,7 @@ static void bedrock_reset_enter(Object *obj, ResetType type)
     SGIBedrockState *s = SGI_BEDROCK(obj);
 
     memset(s->gfx_owed, 0, sizeof(s->gfx_owed));
+    memset(s->poll, 0, sizeof(s->poll));
     sgi_bedrock_hold_reset(s);
 }
 

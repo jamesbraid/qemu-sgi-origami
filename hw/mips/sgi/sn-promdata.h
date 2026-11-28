@@ -181,6 +181,9 @@ void sn_promdata_init(SNPromDataState *s, Object *owner, MIPSCPU *cpu,
  */
 void sn_promdata_apply_load(SNPromDataState *s);
 
+/* Whether the processor is executing the PROM, from the flash or its copy. */
+bool sn_promdata_pc_in_prom(SNPromDataState *s);
+
 /*
  * Back to the power-on state: the overlay returns and the RAM block empties.
  * The machine's reset does this for every node; a node whose module restarts

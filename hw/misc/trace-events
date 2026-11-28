@@ -554,6 +554,7 @@ sgi_bedrock_hold_external_flush(unsigned slot, uint64_t value) "slot %u withheld
 sgi_bedrock_hold_end(int cpu, const char *outcome, int64_t held_us) "cpu %d hold %s after %" PRId64 " us"
 sgi_bedrock_presence_published(int cpu, unsigned interface, int pending) "cpu %d published interface %u presence; join pending %d"
 
+sgi_bedrock_poll_sleep(int cpu, uint64_t addr, int64_t ns) "cpu %d unchanged read of 0x%" PRIx64 " slept %" PRId64 " ns"
 sgi_bedrock_local_reset(int cpu) "local reset pulse by cpu %d"
 sgi_bedrock_port_reset_arrives(unsigned node, int enabled) "port reset over the link reaches node %u, reset enable %d"
 

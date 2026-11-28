@@ -11875,11 +11875,14 @@ static void test_origin3800_64p_racks(void)
     /* C-bricks 0 to 7 are rack 1 and 8 to 15 rack 2, at the same bays. */
     for (unsigned int node = 0; node < 16; node++) {
         g_autofree char *l1 = g_strdup_printf("/machine/node%u/l1", node);
+        g_autofree char *node_path = g_strdup_printf("/machine/node%u", node);
         unsigned int rack = 1 + node / 8, bay = bays[node % 8];
 
         expect_l1_location(qts, l1, rack, bay);
         g_assert_true(g_hash_table_add(seen,
                           GUINT_TO_POINTER((rack << 6) | bay)));
+        /* Below 128 processors poll-sleep stays off. */
+        g_assert_false(qom_get_bool(qts, node_path, "poll-sleep"));
     }
     /* Four R-bricks: units 19 and 27 of each rack, then the I-brick. */
     for (unsigned int router = 0; router < 4; router++) {
@@ -12004,6 +12007,8 @@ static void origin3800_racks(const char *topology, const unsigned int *racks,
         unsigned int rack = racks[node / 8], bay = bays[node % 8];
 
         g_assert_cmpuint(qom_get_uint(qts, path, "nasid"), ==, node);
+        /* Poll-sleep is on by itself from 128 processors. */
+        g_assert_true(qom_get_bool(qts, path, "poll-sleep"));
         expect_l1_location(qts, l1, rack, bay);
         g_assert_true(g_hash_table_add(seen,
                           GUINT_TO_POINTER((rack << 6) | bay)));

@@ -1205,6 +1205,10 @@ static bool pi_read_is_lockless(SGIBedrockPIState *s, hwaddr offset,
 
 static uint64_t pi_read(void *opaque, hwaddr offset, unsigned size)
 {
+    /* The counter moves on every read, so poll-sleep matches it by place. */
+    if (offset == PI_RT_COUNTER || offset == PI_RT_COUNTER + 4) {
+        sgi_poll_sleep_note_counter();
+    }
     if (!bql_locked() && pi_read_is_lockless(opaque, offset, size)) {
         return pi_read_locked(opaque, offset, size);
     }

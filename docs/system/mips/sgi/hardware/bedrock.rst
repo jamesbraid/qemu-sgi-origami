@@ -2310,6 +2310,68 @@ multi-threaded TCG, round-robin TCG and ``-icount`` alike.
 A local reset wakes a held processor. A migration carries any held
 scratch 1 values and releases every held processor on load.
 
+.. _sgi-bedrock-poll-sleep:
+
+Poll-sleep
+==========
+
+The stock IP35 PROM makes every processor that waits spin on uncached
+register reads: a pending bank and I/O interface scratch in a two-load
+loop, a status word, the real-time counter inside its delay routine. On
+hardware a waiting processor costs nothing. Under multi-threaded TCG each
+one costs a host core, and a 256-processor Origin 3800 sampled 99.5 per
+cent of its processors in such loops, 190 or more of them runnable on a
+224-thread host. With the ``poll-sleep`` machine property on, a
+processor that reads the same address and gets the same value for 1 ms of
+host time sleeps its host thread after the read, before it returns. The
+first sleep is 50 us and each following one doubles, to 1 ms. The counter
+changes on every read, so it is matched by address alone, and only reads
+10 us or less apart count. A PROM delay routine reads it every 0.5 to 4 us
+(94 per cent of 198 million reads in a 128-processor boot were within 4 us,
+99.6 per cent within 16 us). A loop that does real work between counter
+reads is left alone: more than about 10 us of work per read. In a
+synthetic loop, 1.5 to 4 us of work per read ran 6.4 times slower, 7.7 us
+1.26 times slower and 9.6 us or more no slower, and a 3 us delay loop and
+a 3 us work loop could not be told apart.
+
+Rated *approximation*. A waiting processor completes fewer polls per unit
+of counter time than hardware would, and sees a change up to 1 ms late.
+The value a slept read returns was sampled before the sleep. The
+real-time counter and the CP0 Count are not stopped or rescaled: they keep
+following the virtual clock, so the next read sees the time that passed
+while the thread slept. A wait measured on them ends on time, late by at
+most one slice.
+
+A wait bounded by a count of reads instead of by time lasts longer, up to
+about 1 ms for each read once a run is sleeping, where hardware takes
+microseconds. On a loaded host a sleep overshoots its 1 ms: the longest
+run below took 2.2 ms a read. This is not bounded by the model. In the 128-processor boot
+the longest sleeping run was 8,909 reads over 20 s, and 99 per cent of
+runs that ended by a change of value had made 1,400 reads or fewer. The
+PROM's own read counts are not known. A sleep happens only when all of
+these hold:
+
+- the machine runs multi-threaded TCG without ``-icount``;
+- the reader is a processor, holding no big lock, and the reads are no
+  more than 100 us of unslept time apart (10 us for the counter); any
+  uncached I/O store by that processor ends the run;
+- the processor's program counter is in the PROM, the flash or its RAM
+  copy, and the boot rendezvous holds above are over;
+- no interrupt line enabled in its Status register is pending, whether
+  or not interrupts are on, and no stop or queued work is waiting: the
+  sleep takes 100 us slices and checks for those between them. A pending
+  line it has not enabled, such as a timer nobody cleared, does not stop
+  a sleep. A sleep cut short starts the run again.
+
+``poll-sleep`` is on by default at 128 or more processors and off below;
+``poll-sleep=on`` and ``=off`` set it either way. Nothing of the detector
+is migrated: it
+holds host timestamps. A machine reset clears it, a local reset of one
+node does not, and a run it remembers then ends after 100 us anyway. Only
+uncached reads through the processor's own I/O-space path are covered,
+which is how the PROM polls its node's registers. A loop that polls memory
+or a CP0 register is not.
+
 .. _sgi-bedrock-migration:
 
 Migration
@@ -2462,6 +2524,18 @@ Composition and machine tests:
   ``sn1/cross-node/stop-cont-keeps-the-pending-announcement``).
 - ``tests/qtest/sgi-pci-expansion-ni-test.c``: the powered-off direct
   peer reply (``/sgi/pci-expansion-ni/power-vector``).
+- ``tests/qtest/sn1-pi-polled-read-test.c``: which polled reads keep off
+  the big lock, and poll-sleep (``sn1/pi-polled-read/poll-sleep/``): a
+  spin on an unchanged register sleeps and then sees a written value,
+  across a stop and continue, and does not sleep with the property off, before the boot rendezvous holds
+  end, with an enabled interrupt pending (a pending line that is not
+  enabled does not stop it), outside the PROM, after an
+  uncached store, or under round-robin TCG; a delay on the counter
+  sleeps and ends no earlier than it should, and a loop doing work between
+  counter reads does not sleep (the loop calibrates itself and skips on a
+  host too fast for it). A four-node machine with the property on runs the
+  polled reads of every node through the same path. ``tests/unit/test-sgi-poll-sleep.c`` runs the
+  detector on supplied times and the sleep's early exits.
 - ``tests/qtest/sn1-pi-gfx-test.c``: graphics credits counted and
   returned across interfaces and nodes, map matching, wrap and the
   graphics interrupt.

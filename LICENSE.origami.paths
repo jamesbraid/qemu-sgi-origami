@@ -346,6 +346,7 @@ hw/mips/sgi/sgi-machines.c
 hw/mips/sgi/sgi-machines.json
 hw/mips/sgi/sn-machine.c
 hw/mips/sgi/sn-model.json
+hw/mips/sgi/sn-poll-sleep.c
 hw/mips/sgi/sn-promdata.c
 hw/mips/sgi/sn-promdata.h
 hw/mips/sgi/sn1-fabric.c
@@ -480,6 +481,7 @@ include/hw/mips/sgi/sgi-machines.h
 include/hw/mips/sgi/sgi-storage.h
 include/hw/mips/sgi/sgi-synthetic-serial.h
 include/hw/mips/sgi/sn-machine.h
+include/hw/mips/sgi/sn-poll-sleep.h
 include/hw/misc/sgi-xio-widget.h
 include/hw/misc/sgi-bedrock-flash.h
 include/hw/misc/sgi-bedrock-io.h
@@ -1192,6 +1194,7 @@ tests/unit/test-sgi-o2000-module-mgmt-real.c
 tests/unit/test-sgi-o2000-module-mgmt-stubs.c
 tests/unit/test-sgi-o2000-module-mgmt.c
 tests/unit/test-sgi-pi-gfx.c
+tests/unit/test-sgi-poll-sleep.c
 tests/unit/test-sgi-prom-image.c
 tests/unit/test-sgi-rad1-audio-pcm.c
 tests/unit/test-sgi-render-resource.c

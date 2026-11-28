@@ -72,7 +72,7 @@ static bool sn_promdata_local_phys(SNPromDataState *s, uint64_t vaddr,
  * memory-test pass, and the held latch serves them from the private block
  * until the OS handoff.
  */
-static bool sn_promdata_pc_in_prom(SNPromDataState *s)
+bool sn_promdata_pc_in_prom(SNPromDataState *s)
 {
     uint64_t phys;
 

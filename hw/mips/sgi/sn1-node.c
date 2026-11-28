@@ -198,6 +198,28 @@ static unsigned int sn1_node_number(SN1NodeState *node)
     return sn1_fabric_number(&node->endpoint);
 }
 
+/* Whether the processor in physical @slot is executing the PROM. */
+static bool sn1_node_poll_pc_in_prom(void *opaque, unsigned int slot)
+{
+    SN1NodeState *node = opaque;
+
+    for (unsigned int i = 0; i < node->nr_cpus; i++) {
+        if (sn1_cpu_slot(node->model_node, i) == slot) {
+            return node->promdata[i].present &&
+                   sn_promdata_pc_in_prom(&node->promdata[i]);
+        }
+    }
+    return false;
+}
+
+/* A line the guest has enabled is pending, taken or not (IE aside). */
+static bool sn1_node_poll_line_pending(CPUState *cs)
+{
+    CPUMIPSState *env = &MIPS_CPU(cs)->env;
+
+    return qatomic_read(&env->CP0_Cause) & env->CP0_Status & CP0Ca_IP_mask;
+}
+
 static hwaddr sn1_promdata_live_node_base(void *opaque)
 {
     SN1NodeState *node = opaque;
@@ -3659,6 +3681,7 @@ static bool sn1_node_create_bedrock(SN1NodeState *node, MachineState *machine,
                                  &error_abort);
     }
     qdev_prop_set_uint64(node->bedrock, "io-space-base", SN1_IO_SPACE_ADDRESS);
+    qdev_prop_set_bit(DEVICE(node->bedrock), "poll-sleep", node->poll_sleep);
     for (i = 0; i < node->pic_widget_count; i++) {
         g_autofree char *property =
             g_strdup_printf("widget-%u", node->pic_widgets[i].widget);
@@ -3678,6 +3701,9 @@ static bool sn1_node_create_bedrock(SN1NodeState *node, MachineState *machine,
     bedrock = SYS_BUS_DEVICE(node->bedrock);
     SGI_BEDROCK(node->bedrock)->md.pointer_present = sn1_node_pointer_present;
     SGI_BEDROCK(node->bedrock)->md.requester_opaque = node;
+    SGI_BEDROCK(node->bedrock)->poll_pc_in_prom = sn1_node_poll_pc_in_prom;
+    SGI_BEDROCK(node->bedrock)->poll_opaque = node;
+    SGI_BEDROCK(node->bedrock)->poll_line_pending = sn1_node_poll_line_pending;
 
     /*
      * Every uncached I/O-space request a processor makes goes through its
@@ -4344,6 +4370,8 @@ static const Property sn1_node_properties[] = {
      * that evidence exists, without a second copy.
      */
     DEFINE_PROP_BOOL("promdata-fast", SN1NodeState, promdata_fast, false),
+    /* Off here; the machine turns it on for large systems. */
+    DEFINE_PROP_BOOL("poll-sleep", SN1NodeState, poll_sleep, false),
 };
 
 /* No source gives the LEDs' reset value; start them dark. */
