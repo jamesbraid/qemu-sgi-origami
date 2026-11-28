@@ -113,6 +113,8 @@ static const Shub2Row shub2_rows[] = {
     ROWS(0x31000, K_UNTIL_WRITTEN, 2, 0x20000),
     /* Written 1 at the second stage and in the PMI set-up; no name known. */
     ROW(0x10000400, K_UNTIL_WRITTEN),
+    /* OB_LA_START_ADDRESS and OB_LA_END_ADDRESS, written by node set-up. */
+    ROWS(0x10064380, K_UNTIL_WRITTEN, 2, 0x80),
 
     /* The 27 interrupt configuration words, then their enables. */
     ROWS(0x10000480, K_STORE, 10, 0x100),

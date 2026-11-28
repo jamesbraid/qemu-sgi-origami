@@ -246,6 +246,12 @@ value at all and is described under Refusals.
      - Refused until written, then plain.
      - the write a *software expectation*; the meaning *unknown*; stored only, an
        *approximation*
+   * - ``0x1006_4380``, ``0x1006_4400``
+     - ``OB_LA_START_ADDRESS`` and ``OB_LA_END_ADDRESS``, which the node
+       set-up method writes (``devices/shub/shub2.md``, section 3)
+     - Refused until written, then plain.
+     - the writes a *software expectation*; the meaning and values *unknown*; stored
+       only, an *approximation*
    * - 27 pairs from ``0x1000_0480`` to ``0x1000_1a00``, listed below
        (``SH2_RTC1_INT_CONFIG`` and ``SH2_RTC1_INT_ENABLE`` are the pair at
        ``0x1000_1480`` and ``0x1000_1500``)
