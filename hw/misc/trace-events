@@ -36,6 +36,10 @@ sgi_odyssey_mmio(uint64_t sequence, uint64_t offset, unsigned size, uint64_t val
 sgi_odyssey_board_reset(const char *source, uint64_t value) "%s reset, value 0x%" PRIx64
 sgi_odyssey_scanout(const char *path, uint32_t width, uint32_t height) "%s frame %ux%u"
 sgi_odyssey_dma_chunk(uint64_t seq, uint64_t addr, uint32_t len, const char *hex) "seq %" PRIu64 " addr 0x%" PRIx64 " len %u hex %s"
+sgi_odyssey_pump(int64_t vtime) "vtime %" PRId64
+sgi_odyssey_packet(uint32_t vector, bool level, int64_t vtime) "vector %u level %d vtime %" PRId64
+sgi_odyssey_notify(int64_t vtime) "vtime %" PRId64
+sgi_odyssey_compose(bool begin, int64_t vtime) "begin=%d vtime %" PRId64
 
 # allwinner-cpucfg.c
 allwinner_cpucfg_cpu_reset(uint8_t cpu_id, uint32_t reset_addr) "id %u, reset_addr 0x%" PRIx32
