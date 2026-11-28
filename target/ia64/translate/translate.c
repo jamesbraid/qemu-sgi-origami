@@ -4594,6 +4594,21 @@ static void ia64_tr_translate_insn(DisasContextBase *db, CPUState *cs)
         }
         track_iipa_for_insn = ctx->restart.track_iipa;
         ia64_gen_set_ri_tracked(ctx, slot);
+        /* Only slot 0 reaches the TB lookup; test the others when they run. */
+        if (slot != 0 && (tb_cflags(db->tb) & CF_BP_PAGE)) {
+            TCGLabel *l_run = gen_new_label();
+            TCGv_i32 hit = tcg_temp_new_i32();
+
+            gen_helper_gdb_break_test(hit, tcg_env,
+                                      tcg_constant_i64(bundle_ip | slot));
+            tcg_gen_brcondi_i32(TCG_COND_EQ, hit, 0, l_run);
+            tcg_gen_movi_i64(cpu_ip, bundle_ip);
+            ia64_gen_store_instruction_group_start(
+                ctx->restart.instruction_group_start);
+            ia64_gen_save_fault_slot_for_exit(ctx);
+            gen_helper_gdb_break(tcg_env);
+            gen_set_label(l_run);
+        }
         ia64_gen_check_instruction_debug(ctx, bundle_ip, slot);
         if (!known_nullified && ia64_insn_may_modify_native_trap_psr(&insn)) {
             ia64_gen_snapshot_psr_before_insn();

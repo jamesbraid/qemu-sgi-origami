@@ -3,6 +3,8 @@
  * Imported from syunnPC/qemu-system-ia64; see target/ia64/README.rst.
  */
 DEF_HELPER_5(raise_exception, noreturn, env, i32, i64, i64, i32)
+DEF_HELPER_1(gdb_break, noreturn, env)
+DEF_HELPER_FLAGS_2(gdb_break_test, TCG_CALL_NO_RWG, i32, env, i64)
 DEF_HELPER_4(reserved_noop, void, env, i64, i32, i64)
 DEF_HELPER_3(reserved_b_rfi, void, env, i64, i32)
 DEF_HELPER_FLAGS_7(check_native_traps, TCG_CALL_NO_WG, void, env, i64, i64, i32,
