@@ -12,8 +12,9 @@ an IC Ensemble
 (VIA) ICE1724 controller, also sold as Envy24HT, with AKM converters,
 matching the M-Audio Revolution 7.1. QEMU models it as ``sgi-dm8``
 (``hw/audio/sgi-dm8.c``), a PCI device that goes on any free PCI slot
-of a machine with an :ref:`XBridge <sgi-xbridge>` or :term:`Bridge` head. On the
-:ref:`Fuel <sgi-ip35>` that is device 2 of head E, the first free slot.
+of a machine with an :ref:`XBridge <sgi-xbridge>`, :term:`Bridge` or
+:term:`PIC` head, or on the secondary bus of a PCI-to-PCI bridge on one. On
+the :ref:`Fuel <sgi-ip35>` that is device 2 of head E, the first free slot.
 
 .. seealso::
 
@@ -41,6 +42,14 @@ Placement
    converter pins, the datasheet's default subsystem pair ``1412:1724``.
    The codec part and the board's own subsystem ID are *unknown*; see the
    approximations below.
+
+On a PIC head the card also works behind a :ref:`TI PCI2050
+<sgi-ti-pci2050>`, with ``bus=<bridge id>`` in place of the head's bus. Its
+registers answer through the bridge's I/O window once the bridge's command
+register enables I/O, and its DMA takes the settings of the bridge's own
+head device, since a requester behind a conventional PCI bridge reaches the
+head as the bridge (QEMU's rule; that the PIC does the same is *inferred*).
+Its ``INTA#`` reaches the head through the bridge's interrupt swizzle.
 
 Without an audio backend the device warns and runs without host samples;
 the registers, DMA positions and interrupts behave the same.
@@ -272,3 +281,11 @@ refusals, GPIO masking, playback with the interrupt timeline and wrap,
 pause, rate and clock gate, eight- and six-slot frames, a failed transfer,
 record, the S/PDIF and stereo engines, the log of unknown accesses, placement,
 the ``ac97`` variant, and migration of a running engine.
+
+``tests/qtest/sgi-dm8-pic-test.c`` places the ``ac97`` variant behind a
+``ti-pci2050`` at device 2 of a PIC head and drives it through the head's
+short window with the PIC's byte rule for an ordinary device. Cases cover
+the configuration cycle through the bridge, the byte and halfword lanes, the
+reset values the IRIX audio driver reads, its AC'97 cycles, the DMA swap
+setting a bridged requester takes, the playback interrupt and its head line,
+the bridge's command register gating the registers, and migration.

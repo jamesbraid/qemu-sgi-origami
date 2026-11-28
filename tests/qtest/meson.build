@@ -598,6 +598,11 @@ sn1_board_qtests = \
   (config_all_devices.has_key('CONFIG_SGI_SN1') and
    config_all_devices.has_key('CONFIG_SGI_DM8_AUDIO') ?
     ['sgi-dm8-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_SGI_SN1') and
+   config_all_devices.has_key('CONFIG_SGI_DM8_AUDIO') and
+   config_all_devices.has_key('CONFIG_SGI_TEST_FIXTURES') and
+   config_all_devices.has_key('CONFIG_TI_PCI2050') ?
+    ['sgi-dm8-pic-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_ODYSSEY') and
    config_all_devices.has_key('CONFIG_SGI_SN1') ?
     ['sn1-pio-forward-test'] : []) + \
