@@ -172,7 +172,7 @@ def offered_devices(cat, name):
         for n in o["networks"]:
             add(f"{n['nic-model']} network")
         for s in o["scsi-adapters"]:
-            add(f"{s['bus']} scsi")
+            add(f"{s['bus']} {'ide' if s['type'] == 'ide' else 'scsi'}")
         for line in o["serial-lines"]:
             if line["kind"] != "record":
                 add(f"{line['name']} serial")

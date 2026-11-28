@@ -376,7 +376,8 @@ class IA64CatalogueTests(unittest.TestCase):
         # initrd step the catalogue cannot express).
         self.assertEqual(offering["scsi-adapters"], [
             {"type": "sas", "bus": "scsi.0", "targets": [0, 1, 2, 3],
-             "boot-target": 1}])
+             "boot-target": 1},
+            {"type": "ide", "bus": "ide.0", "targets": [0]}])
         self.assertEqual(
             (offering["networks"], offering["supported-guests"],
              offering["install-media"]),
@@ -405,6 +406,24 @@ class IA64CatalogueTests(unittest.TestCase):
             with self.subTest(catalogue=name):
                 self.assertEqual(sas, ["altix330.1"])
 
+    def test_only_the_altix330_lists_an_ide_channel(self):
+        for name, catalogue in (("shipped", self.catalogue()),
+                                ("planned", self.planned())):
+            ide = sorted(o["id"] for o in catalogue["offerings"]
+                         if any(a["type"] == "ide"
+                                for a in o["scsi-adapters"]))
+            with self.subTest(catalogue=name):
+                self.assertEqual(ide, ["altix330.1"])
+
+    def test_altix330_ide_controller_hangs_off_the_pic(self):
+        components = {c["id"]: c for c in self.model330()["components"]}
+        ide = components["ide"]
+        self.assertEqual(
+            (ide["kind"], ide["hardware_kind"], ide["parent"],
+             ide["datasheet_contracts"]),
+            ("storage-hba", "sii680", "pic",
+             ["qemu:docs/system/mips/sgi/hardware/sii680.rst#sgi-sii680"]))
+
     def test_altix330_sas_controller_hangs_off_the_pic(self):
         components = {c["id"]: c for c in self.model330()["components"]}
         sas = components["scsi"]
@@ -415,7 +434,7 @@ class IA64CatalogueTests(unittest.TestCase):
              ["qemu:docs/system/mips/sgi/hardware/mptsas1064.rst"
               "#sgi-mptsas1064"]))
         self.assertEqual(compile_model(self.model330())["scsi_hbas"],
-                         ["mptsas1064"])
+                         ["mptsas1064", "sii680"])
 
     def test_altix330_refuses_what_it_does_not_have(self):
         def refused(change):
@@ -435,9 +454,25 @@ class IA64CatalogueTests(unittest.TestCase):
         def two_fitted(model):
             model["composition"]["population"]["cpus_per_node"] = [2]
 
-        for change in (drop("pic"), drop("scsi"), drop("cpu1"),
-                       second_processor, two_fitted):
+        def second_ide(model):
+            ide = next(c for c in model["components"] if c["id"] == "ide")
+            model["components"].append({**ide, "id": "ide-2"})
+
+        for change in (drop("pic"), drop("scsi"), drop("ide"), second_ide,
+                       drop("cpu1"), second_processor, two_fitted):
             refused(change)
+
+    def test_altix350_refuses_an_ide_controller(self):
+        model = self.model()
+        pic = next(c for c in model["components"]
+                   if c.get("hardware_kind") == "pic")
+        model["components"].append({
+            "id": "ide", "name": "SiI680", "kind": "storage-hba",
+            "hardware_kind": "sii680", "parent": pic["id"],
+            "provenance": "derived", "sources": ["qemu:docs/system/ia64/"
+                                                 "altix350.rst#altix350"]})
+        with self.assertRaisesRegex(CompileError, "fixed ip57 population"):
+            compile_model(model)
 
     def model330(self):
         return load_checked_system_model(MODELS / "altix330.yaml",

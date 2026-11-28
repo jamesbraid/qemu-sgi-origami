@@ -82,6 +82,13 @@
             3
           ],
           "type": "sas"
+        },
+        {
+          "bus": "ide.0",
+          "targets": [
+            0
+          ],
+          "type": "ide"
         }
       ],
       "serial-lines": [
