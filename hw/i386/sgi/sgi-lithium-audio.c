@@ -33,6 +33,9 @@
 #define RING_MAX (8 * KiB)
 #define TICK_NS (1 * SCALE_MS)
 #define FIFO_MAX (64 * KiB)
+/* The host delivers in bursts: record after this much, keep this much. */
+#define IN_PREFILL_MS 20
+#define IN_KEEP_MS 40
 
 struct SGILithiumAudioState {
     SysBusDevice parent_obj;
@@ -47,6 +50,9 @@ struct SGILithiumAudioState {
     AudioBackend *audio_be;
     SWVoiceOut *voice;
     uint32_t voice_rate;
+    SWVoiceIn *voice_in;
+    uint32_t voice_in_rate;
+    bool in_failed, in_warned, in_primed;
     QEMUTimer *timer;
     SGILithiumAudioCore core;
     /* The clock when the state was saved, so a restore can re-base times. */
@@ -58,6 +64,9 @@ struct SGILithiumAudioState {
     /* Samples waiting for the host voice; not migrated. */
     uint8_t fifo[FIFO_MAX];
     uint32_t fifo_len;
+    /* 16-bit stereo frames from the host, waiting for the input ring. */
+    uint8_t in_fifo[FIFO_MAX];
+    uint32_t in_len;
     uint8_t ring[RING_MAX];
     uint8_t pcm[RING_MAX * 4];
 };
@@ -127,6 +136,66 @@ static void audio_output(void *opaque, int avail)
     audio_flush(opaque);
 }
 
+/* Take what the host captured; audio_sync keeps only the recent part. */
+static void audio_input(void *opaque, int avail)
+{
+    SGILithiumAudioState *s = opaque;
+
+    while (s->voice_in && avail >= 4 && FIFO_MAX - s->in_len >= 4) {
+        size_t got = audio_be_read(s->audio_be, s->voice_in,
+                                   s->in_fifo + s->in_len,
+                                   MIN(avail, FIFO_MAX - s->in_len) & ~3);
+
+        if (!got) {
+            break;
+        }
+        s->in_len += got;
+        avail -= got;
+    }
+}
+
+/* A ring nobody empties loses audio; so does the host's lead. */
+static void audio_in_trim(SGILithiumAudioState *s)
+{
+    uint32_t keep = (uint64_t)s->voice_in_rate * 4 * IN_KEEP_MS / 1000 & ~3;
+
+    if (s->in_len > keep) {
+        memmove(s->in_fifo, s->in_fifo + s->in_len - keep, keep);
+        s->in_len = keep;
+    }
+}
+
+static void audio_voice_in_update(SGILithiumAudioState *s)
+{
+    uint32_t rate = sgi_lithium_audio_rate(&s->core, 0);
+    bool rec = s->audio_be && rate && (s->core.chan[0].ctl & CTL_ENABLE);
+
+    if (!rec) {
+        s->in_failed = s->in_warned = s->in_primed = false;
+    } else if (!s->voice_in || s->voice_in_rate != rate) {
+        struct audsettings as = {
+            .freq = rate,
+            .nchannels = 2,
+            .fmt = AUDIO_FORMAT_S16,
+            .big_endian = false,
+        };
+
+        if (!s->in_failed || s->voice_in_rate != rate) {
+            s->voice_in = audio_be_open_in(s->audio_be, s->voice_in,
+                                           "sgi-lithium-audio", s,
+                                           audio_input, &as);
+            s->in_failed = !s->voice_in;
+            s->voice_in_rate = rate;
+            s->in_len = 0;
+        }
+    }
+    if (s->voice_in && audio_be_is_active_in(s->audio_be, s->voice_in) != rec) {
+        audio_be_set_active_in(s->audio_be, s->voice_in, rec);
+        s->in_len = 0;
+        s->in_primed = false;
+    }
+}
+
 static void audio_voice_update(SGILithiumAudioState *s)
 {
     uint32_t rate = sgi_lithium_audio_rate(&s->core, 1);
@@ -160,15 +229,38 @@ static void audio_move(SGILithiumAudioState *s, const SGILithiumAudioMove *m,
     MemTxResult res;
 
     if (m->chan == 0) {
-        sgi_lithium_audio_silence_in(m->cfg, s->ring, m->len);
+        size_t need = sgi_lithium_audio_host_bytes(m->cfg, m->len);
+        size_t used;
+
+        /* Silence until the host has a head start, again after it runs dry. */
+        if (s->in_len >=
+            (uint64_t)s->voice_in_rate * 4 * IN_PREFILL_MS / 1000) {
+            s->in_primed = true;
+        }
+        used = sgi_lithium_audio_convert_in(m->cfg, m->gain[0], m->gain[1],
+                                            s->in_fifo,
+                                            s->in_primed ? s->in_len : 0,
+                                            s->ring, m->len);
+        if (used < need) {
+            s->in_primed = false;
+        }
+        if (s->audio_be && !s->in_warned &&
+            sgi_lithium_audio_input_unmodelled(&s->core)) {
+            s->in_warned = true;
+            qemu_log_mask(LOG_UNIMP, "sgi-lithium-audio: an ADC source has "
+                          "no host input: recording silence\n");
+        }
+        s->in_len -= used;
+        memmove(s->in_fifo, s->in_fifo + used, s->in_len);
         res = address_space_write(&s->dma_as, m->addr, MEMTXATTRS_UNSPECIFIED,
                                   s->ring, m->len);
     } else {
         res = address_space_read(&s->dma_as, m->addr, MEMTXATTRS_UNSPECIFIED,
                                  s->ring, m->len);
         if (res == MEMTX_OK && audible && s->voice) {
-            size_t n = sgi_lithium_audio_convert_out(m->cfg, s->ring, m->len,
-                                                     s->pcm);
+            size_t n = sgi_lithium_audio_convert_out(m->cfg, m->gain[0],
+                                                     m->gain[1], s->ring,
+                                                     m->len, s->pcm);
 
             if (n <= FIFO_MAX - s->fifo_len) {
                 memcpy(s->fifo + s->fifo_len, s->pcm, n);
@@ -191,10 +283,12 @@ static void audio_sync(SGILithiumAudioState *s)
 
     sgi_lithium_audio_advance(&s->core, now, &moves);
     audio_voice_update(s);
+    audio_voice_in_update(s);
     audible = sgi_lithium_audio_audible(&s->core, now);
     for (unsigned i = 0; i < moves.n; i++) {
         audio_move(s, &moves.mv[i], audible);
     }
+    audio_in_trim(s);
     audio_flush(s);
     qemu_set_irq(s->irq, sgi_lithium_audio_irq(&s->core));
     if (sgi_lithium_audio_busy(&s->core)) {
@@ -320,6 +414,8 @@ static void audio_reset_hold(Object *obj, ResetType type)
     memset(s->silence, 0, sizeof(s->silence));
     memset(s->words, 0, sizeof(s->words));
     s->fifo_len = 0;
+    s->in_len = 0;
+    s->in_primed = false;
     if (s->timer) {
         audio_sync(s);
     }
@@ -373,6 +469,9 @@ static void audio_unrealize(DeviceState *dev)
 
     if (s->voice) {
         audio_be_close_out(s->audio_be, s->voice);
+    }
+    if (s->voice_in) {
+        audio_be_close_in(s->audio_be, s->voice_in);
     }
     timer_free(s->timer);
     address_space_destroy(&s->dma_as);
