@@ -28,7 +28,8 @@ fn changed_runs(was: &[u8], now: &[u8]) -> Vec<(usize, usize)> {
     let n = was.len().min(now.len());
     let mut runs: Vec<(usize, usize)> = Vec::new();
     let mut at = 0;
-    loop {
+    // Runs are at least a byte apart, so a broken scan ends the loop instead of filling memory.
+    for _ in 0..n.div_ceil(2) {
         let from = scan(was, now, at, false);
         if from >= n {
             break;
@@ -322,6 +323,56 @@ mod tests {
         assert_eq!(runs.len(), 43);
         assert_eq!(runs[1], (100, 101));
         assert_eq!(runs[42], (PAGE - 1, PAGE));
+    }
+
+    /// `changed_runs` the slow way, byte by byte.
+    fn changed_runs_by_byte(was: &[u8], now: &[u8]) -> Vec<(usize, usize)> {
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        for (i, (a, b)) in was.iter().zip(now).enumerate() {
+            match runs.last_mut() {
+                Some(r) if a != b && r.1 == i => r.1 = i + 1,
+                _ if a != b => runs.push((i, i + 1)),
+                _ => {}
+            }
+        }
+        runs
+    }
+
+    #[test]
+    fn changed_runs_agree_with_a_byte_loop() {
+        let mut seed = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for round in 0..400 {
+            let len = match round % 4 {
+                0 => PAGE,
+                1 => 8 * (1 + next() as usize % 64),
+                _ => 1 + next() as usize % PAGE,
+            };
+            let was: Vec<u8> = (0..len).map(|_| next() as u8).collect();
+            let mut now = was.clone();
+            for _ in 0..next() % 24 {
+                let at = next() as usize % len;
+                let end = (at + 1 + next() as usize % 20).min(len);
+                for (i, b) in now[at..end].iter_mut().enumerate() {
+                    // A run of whole bytes, or a single bit at either end of the byte.
+                    *b ^= match (round + i) % 3 {
+                        0 => 1,
+                        1 => 0x80,
+                        _ => 1 + next() as u8 % 255,
+                    };
+                }
+            }
+            assert_eq!(
+                changed_runs(&was, &now),
+                changed_runs_by_byte(&was, &now),
+                "round {round}, length {len}"
+            );
+        }
     }
 
     #[test]
