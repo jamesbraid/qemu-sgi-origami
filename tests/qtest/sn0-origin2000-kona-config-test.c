@@ -76,6 +76,8 @@ typedef struct Expected {
     uint32_t trailing_word;
     uint32_t pixel_depth;       /* 0 Small, 1 Medium */
     Board rm, tm, dg, dgopt;
+    /* The raster chips' words and image-engine count; zero is the default. */
+    uint32_t pg, tg, tf, tm_chip, imp, imps;
 } Expected;
 
 /*
@@ -92,6 +94,23 @@ static const Expected ir2_deskside = {
     .rm = { "RM7", "030-1054-001", "G" },
     .tm = { "TM7", "030-1053-001", "F" },
     .dg = { "", "030-1087-001", "" },
+};
+
+/*
+ * The Onyx 350 InfiniteReality4 capture (gfxinfo -vv): board set 6, texture
+ * code 6, "3061c04" raster words, the chips at their own revisions and ten
+ * image engines to a raster manager, with a DG5-2 as the Onyx 350 fits.
+ */
+static const Expected ir4_two_rms = {
+    .board_set = 6, .engines = 4, .occupancy = 0xf, .rms = 2,
+    .texture_code = 6, .texture_mb = 1024, .channels = 2, .gamma = 0,
+    .option = 0, .board_word = 0x80f61806, .rm_word = 0x3061c04,
+    .trailing_word = 0xf9391002,
+    .rm = { "RM10", "030-1651-004", "A" },
+    .tm = { "TM9-1024", "030-1650-004", "B" },
+    .dg = { "DG5-2", "030-1055-001", "" },
+    .pg = 0x05032057, .tg = 0x35431057, .tf = 0x34631057,
+    .tm_chip = 0x34d31057, .imp = 0x54938057, .imps = 10,
 };
 
 static uint64_t synthetic_serial(unsigned instance)
@@ -180,11 +199,12 @@ static void expected_block(const Expected *e, uint8_t *b)
         stl_be_p(b + 0x24 + 8 * i, 1);
         stl_be_p(b + 0x28 + 8 * i, e->texture_code);
         stl_be_p(rm, e->rm_word);
-        stl_be_p(rm + 4, 0x15032057);
-        stl_be_p(rm + 8, 0x15431057);
-        put_words(rm + 0x0c, 4, 0x24631057);
-        put_words(rm + 0x1c, 8, 0x24d31057);
-        put_words(rm + 0x3c, 20, 0x54938057);
+        stl_be_p(rm + 4, e->imps ? e->pg : 0x15032057);
+        stl_be_p(rm + 8, e->imps ? e->tg : 0x15431057);
+        put_words(rm + 0x0c, 4, e->imps ? e->tf : 0x24631057);
+        put_words(rm + 0x1c, 8, e->imps ? e->tm_chip : 0x24d31057);
+        put_words(rm + 0x3c, e->imps ? e->imps : 20,
+                  e->imps ? e->imp : 0x54938057);
         put_record(b + 0x3e8 + 0x4c * i, &e->rm, 2 + i);
         put_record(b + 0x564 + 0x4c * i, &e->tm, 6 + i);
     }
@@ -276,10 +296,17 @@ static void test_ir2_ge14_4_medium(void)
                                 "\"pixel-depth\":\"small\""), &e);
 }
 
+static void test_ir4(void)
+{
+    assert_config(RACK_PIPE ",product=ir4,rm-count=2,display=dg5-2",
+                  &ir4_two_rms);
+}
+
 /*
  * The attach routine's class: low bits 1 after selector 0x8800 make an
- * InfiniteReality3, 0 leaves the GE16- name test to tell InfiniteReality2E
- * from InfiniteReality2; selector 0xb00's bit 10 would make a Reality.
+ * InfiniteReality3 and 2 an InfiniteReality4, 0 leaves the GE16- name test to
+ * tell InfiniteReality2E from InfiniteReality2; selector 0xb00's bit 10 would
+ * make a Reality.
  */
 static void test_class_words(void)
 {
@@ -288,6 +315,7 @@ static void test_class_words(void)
         uint32_t product;
     } cases[] = {
         { RACK_PIPE ",product=ir3", 1 },
+        { RACK_PIPE ",product=ir4", 2 },
         { RACK_PIPE ",product=ir2e", 0 },
         { DESKSIDE_PIPE(",\"product\":\"ir2\""), 0 },
     };
@@ -309,8 +337,6 @@ static const struct {
 } refusals[] = {
     { "ir", RACK_PIPE ",product=ir",
       "*IRIX 6.5 never names an Onyx2 pipe InfiniteReality*" },
-    { "ir4", RACK_PIPE ",product=ir4",
-      "*no Onyx2 InfiniteReality4 has been captured*" },
     { "reality", RACK_PIPE ",product=reality",
       "*no capture gives the Reality pipe's board parts or chip words*" },
     { "unknown-product", RACK_PIPE ",product=ir5",
@@ -431,6 +457,7 @@ int main(int argc, char **argv)
     qtest_add_func("sn0/origin2000/kona-config/ir2-ge14-4", test_ir2_ge14_4);
     qtest_add_func("sn0/origin2000/kona-config/ir2-ge14-4-medium",
                    test_ir2_ge14_4_medium);
+    qtest_add_func("sn0/origin2000/kona-config/ir4", test_ir4);
     qtest_add_func("sn0/origin2000/kona-config/class-words",
                    test_class_words);
     for (size_t i = 0; i < G_N_ELEMENTS(refusals); i++) {

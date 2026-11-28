@@ -6,8 +6,9 @@
 InfiniteReality: graphics pipes
 ===============================
 
-Used in :ref:`sgi-ip27` (Onyx2) and :ref:`sgi-ip35` (the Onyx 3400 with
-InfiniteReality3 on the ``origin3000`` machine). The Onyx 3000 G-brick holds
+Used in :ref:`sgi-ip27` (Onyx2), :ref:`sgi-ip35` (the Onyx 3400 with
+InfiniteReality3 on the ``origin3000`` machine) and :ref:`sgi-ip53` (the
+Onyx 350, InfiniteReality3 or InfiniteReality4 at :term:`PIC` widget 10). The Onyx 3000 G-brick holds
 InfiniteReality3 and InfiniteReality4 pipes (*established*,
 :src:`007-4264-002 pp. 39-43`); it is described on :ref:`sgi-bricks`,
 and the Onyx 3400 with InfiniteReality3 builds it
@@ -16,7 +17,7 @@ InfiniteReality2E and InfiniteReality3 products.
 
 .. seealso::
 
-   Platform pages: :ref:`sgi-ip27`, :ref:`sgi-ip35`.
+   Platform pages: :ref:`sgi-ip27`, :ref:`sgi-ip35`, :ref:`sgi-ip53`.
 
 InfiniteReality is the graphics pipe of the Onyx2 deskside and rack. A pipe
 is a set of boards: a geometry board whose XIO-to-graphics ASIC (XG) ends
@@ -140,8 +141,8 @@ low bits 1 make it an InfiniteReality3 and 2 an InfiniteReality4; after
 ``0xb00``, bit 10 makes it a Reality. Otherwise ``GE16-`` in the geometry
 board's one-wire name makes it an InfiniteReality2E, and its absence an
 InfiniteReality2. That is a *software expectation*. The model answers
-selector ``0x8800`` with 1 for ``ir3`` and 0 otherwise, and ``0xb00`` with
-0.
+selector ``0x8800`` with 1 for ``ir3``, 2 for ``ir4`` and 0 otherwise, and
+``0xb00`` with 0.
 
 
 .. _sgi-kona-products:
@@ -183,20 +184,39 @@ is refused.
      - ``rm9``
      - 256 MB
      - 5
+   * - ``ir4``
+     - InfiniteReality4
+     - ``ge16-4``
+     - ``rm10`` (the RM11 of ``gfxinfo``)
+     - 1024 MB
+     - 6
 
 The product names follow what IRIX prints, *observed*: a GE14 and RM7
 pipe prints InfiniteReality2 on an Onyx2 (:src:`irixnet-post-32192`), a
 GE16-4 with 256 MB texture prints InfiniteReality3
-(:src:`nekonomicon-16285`). The board-set numbers are the classes the
-IRIX 6.5.30 kernel records for each name, a *software expectation*.
+(:src:`nekonomicon-16285`), and an Onyx 350 pipe with GE16-4, RM11
+and 1024 MB texture prints InfiniteReality4 in the one capture held
+(``hinv`` and ``gfxinfo -vv``, *observed*). The board-set numbers are the
+classes the IRIX 6.5.30 kernel records for each name, a *software
+expectation*.
 ``ir2e`` combines the rack capture's GE16-4 and
 RM9 with 64 MB texture boards. The texture board's part is the RM7
 pipe's, an *approximation*: no cited capture shows an RM9-64's boards.
-Three names are refused:
-``ir``, since IRIX names no Onyx2 pipe InfiniteReality; ``reality``,
-since no capture gives its boards; and ``ir4``, since the only captured
-InfiniteReality4 is an Onyx 350's, whose host board the model does not
-attach. With no ``product`` the shell takes ``ir2``, or ``ir2e`` when the
+``ir4`` presents the capture's words: the GE16-4 030-1398-002 rev B, RM
+030-1651-004 (one-wire name ``RM10``, gfxinfo header ``RM11``), texture
+board TM9-1024 030-1650-004, texture code 6 with the raster slot word
+``0x03061c04``, the pixel and texture generator words at revisions 0, 3,
+3 and 3, and ten image engines to each raster manager where ``ir3`` has
+twenty (*observed*). The revision letters of the RM and TM follow the
+capture's first boards, which differ between its serials, an
+*approximation*, and the pipe's pixel depth stops at Medium where the
+capture reads Extra-Large. The capture's DG5-2 carried a TVO option board,
+which is not modelled. Two names are refused: ``ir``, since IRIX names no
+Onyx2 pipe InfiniteReality, and ``reality``, since no capture gives its
+boards. An ``ir4`` is placed only where a capture puts one, the
+Onyx 350, although the InfiniteReality4 addendum (007-4525-001, printed
+pages 1-4, *established*) covers the Onyx2 deskside and rack, the Onyx 3000
+and the Onyx 300 too. With no ``product`` the shell takes ``ir2``, or ``ir2e`` when the
 geometry board is the GE16-4, so a pipe is never unconfigured; the machine
 catalogue sets the product itself.
 
@@ -209,8 +229,8 @@ catalogue sets the product itself.
    * - ``geometry``
      - ``ge14-4`` 030-1129-002 rev F, four engines; ``ge14-2``
        030-1051-002 rev K, two engines; ``ge16-4`` 030-1398-001 rev E,
-       four engines; a board-part of 030-1398-002 presents rev B, as
-       the Onyx 3000 capture does
+       four engines; behind a Ktown2 (the IP35 hosts) the part is 030-1398-002
+       rev B, as the Onyx 3000 and Onyx 350 captures print it
      - The GE14-4 and GE16-4 parts are *observed*. The GE14-2 part is an
        *approximation*, since no cited capture shows one, and it presents
        the GE14-4's chip words, also an *approximation*. The -002
@@ -233,9 +253,10 @@ catalogue sets the product itself.
        gives an Onyx 3400's shipped count. A pipe ``-device`` takes
        ``rm-count=`` itself.
    * - ``texture-mb``
-     - 64 (TM7 030-1053-001 rev F), 256 (030-1588-001)
+     - 64 (TM7 030-1053-001 rev F), 256 (030-1588-001), 1024 (TM9-1024
+       030-1650-004)
      - Fixed by the product (64 for ``ir2`` and ``ir2e``, 256 for
-       ``ir3``); another value is refused. The 256 MB board's name, TM8,
+       ``ir3``, 1024 for ``ir4``); another value is refused. The 256 MB board's name, TM8,
        is *inferred* from the board report's pairing and its revision is
        unknown and left blank.
    * - ``display``
@@ -1470,7 +1491,9 @@ Model limits
 - The GVO board's logic, converter, genlock, look-up table and frame
   buffer are not modelled (:ref:`the GVO option <sgi-kona-gvo>`); no other
   option board is. Genlock, stereo, swap groups and multiple pipes are not
-  modelled. ``reality``, ``ir`` and ``ir4`` are refused.
+  modelled. ``reality`` and ``ir`` are refused. The texture store takes
+  pages as the guest fills them, so 1024 MB a raster manager is address
+  space, not allocation (read from the store's code, not measured).
 - A channel that copies another's pixels (the display request that names a
   source channel; a *software expectation* that only the GVO, the encoder and
   Sirius channels can) shows its source's picture and timing for one hop, a
