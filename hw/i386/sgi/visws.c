@@ -403,7 +403,7 @@ static void visws_init(MachineState *machine)
                           s, "visws.unassigned", 4 * GiB);
     memory_region_add_subregion_overlap(memory, 0, &s->unassigned, -1);
 
-    if (kvm_enabled()) {
+    if (kvm_enabled() && !VISWS_MACHINE_GET_CLASS(machine)->board_type) {
         /* The host runs FXRSTOR and faults on a non-SSE guest's junk MXCSR. */
         static GlobalProperty no_fxsr = { TYPE_X86_CPU, "fxsr", "off" };
 
