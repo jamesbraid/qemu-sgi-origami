@@ -555,8 +555,9 @@ def _offers(topologies: list[dict]):
 def check_catalogue(topologies: list[dict]) -> None:
     """The rules that span topologies: a product or value one slot offers
     and another slot of the same family does not is explained by a refusal
-    there, and no refusal names a product or value no slot offers, so
-    unmodelled hardware stays out of the catalogue."""
+    there (a product may leave a setting out, which fixes it), and no refusal
+    names a product or value no slot offers, so unmodelled hardware stays out
+    of the catalogue."""
     products, values = _offers(topologies)
     for topology in topologies:
         for slot in (topology.get("graphics") or {}).get("slots", []):
@@ -598,7 +599,9 @@ def check_catalogue(topologies: list[dict]) -> None:
                                                  setting["values"]}
                                for setting in product["settings"]}
                     for (fam, prod, setting), found in sorted(values.items()):
-                        if fam != family or prod != name:
+                        # A product that leaves a setting out has it fixed.
+                        if fam != family or prod != name or \
+                                setting not in offered:
                             continue
                         for value in sorted(found - offered.get(setting,
                                                                 set())):
