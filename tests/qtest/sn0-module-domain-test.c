@@ -306,6 +306,12 @@ static void assert_no_machine_reset(QTestState *qts)
     g_assert_null(qtest_qmp_event_ref(qts, "RESET"));
 }
 
+/* The machine's own reset was requested: QMP reports it. */
+static void assert_machine_reset(QTestState *qts)
+{
+    qtest_qmp_eventwait(qts, "RESET");
+}
+
 static void test_slave_reset_restarts_only_the_slave(void)
 {
     QTestState *qts;
@@ -466,9 +472,10 @@ static void settle(void)
 /*
  * Port reset bit 0 restarts the whole machine, whichever Hub it is written at:
  * every node's processors start again and every Hub returns to reset, while
- * the error-spool addresses the firmware keeps across a reset survive; neither
- * controller notices, and the machine's own reset is not requested. The real
- * part resets the node; the model does not restart one node alone.
+ * the error-spool addresses the firmware keeps across a reset survive and
+ * neither controller notices. QMP reports a machine reset, which runs as a
+ * module start, not an AC cycle. The real part resets the node; the model does
+ * not restart one node alone.
  */
 static void test_port_reset_bit0_restarts_every_node(void)
 {
@@ -501,7 +508,7 @@ static void test_port_reset_bit0_restarts_every_node(void)
     assert_spool_kept(qts, 2);
     g_assert_cmphex(entry_status(qts, 2) & (STATUS_SR | STATUS_NMI), ==, 0);
     assert_controllers_kept_state(qts);
-    assert_no_machine_reset(qts);
+    assert_machine_reset(qts);
     qtest_quit(qts);
 }
 
@@ -533,7 +540,7 @@ static void test_port_reset_bits_7_and_0_restart_every_node(void)
     assert_hub_reset(qts, 2, true);
     assert_spool_kept(qts, 0);
     assert_spool_kept(qts, 2);
-    assert_no_machine_reset(qts);
+    assert_machine_reset(qts);
     qtest_quit(qts);
 }
 
@@ -705,7 +712,7 @@ static void test_off_module_is_inert(void)
     for (unsigned int cpu = 0; cpu < 4; cpu++) {
         assert_running(qts, cpu);
     }
-    assert_no_machine_reset(qts);
+    assert_machine_reset(qts);
     qtest_quit(qts);
 }
 

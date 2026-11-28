@@ -856,7 +856,9 @@ link reset, bit 0 resets the whole Hub). In the model:
 
 - Bit 0 restarts the machine. Every processor stops at the write and
   the machine cold-starts every powered module from the main loop,
-  whichever Hub was written. On hardware bit 0 resets the Hub's own node
+  whichever Hub was written. The model asks for a machine reset so that
+  QMP emits ``RESET``, but runs it as that module start, not as the AC
+  cycle ``system_reset`` is. On hardware bit 0 resets the Hub's own node
   and bit 7 carries a warm reset to the nodes the link reaches; the
   model does not separate them, an *approximation*. Linux writes bits 7
   and 0 together (``ip27-reset.c``); OpenBSD sets ``NI_PROTECTION`` and

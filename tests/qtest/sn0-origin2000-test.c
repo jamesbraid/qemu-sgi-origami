@@ -1529,7 +1529,8 @@ static uint64_t router_read(QTestState *qts, uint64_t route, uint64_t address)
  * whole machine: every node resets, whatever the Routers' reset masks or a
  * node's protection register say. Hardware describes a reset of the node
  * and a flood the masks and protection steer; the model restarts the
- * machine and no software depends on the difference.
+ * machine, reported as a machine reset, and no software depends on the
+ * difference.
  */
 #define HUB_NI_SCRATCH_0    0x600100
 #define HUB_NI_PROTECTION   0x600010
@@ -1549,14 +1550,6 @@ static void assert_scratch(QTestState *qts, const bool reset[4])
         g_assert_cmphex(hub_read(qts, node, HUB_NI_SCRATCH_0), ==,
                         reset[node] ? 0 : SCRATCH_MARK);
     }
-}
-
-static void assert_no_machine_reset(QTestState *qts)
-{
-    QDict *rsp = qtest_qmp(qts, "{ 'execute': 'query-status' }");
-
-    qobject_unref(rsp);
-    g_assert_null(qtest_qmp_event_ref(qts, "RESET"));
 }
 
 static void test_port_reset_restarts_the_machine(void)
@@ -1583,7 +1576,7 @@ static void test_port_reset_restarts_the_machine(void)
     hub_write(qts, 2, HUB_NI_PROTECTION, 0);
     hub_write(qts, 0, NI_PORT_RESET, 1);
     assert_scratch(qts, all);
-    assert_no_machine_reset(qts);
+    qtest_qmp_eventwait(qts, "RESET");
     qtest_quit(qts);
 }
 
@@ -2657,6 +2650,7 @@ static void test_onyx2_deskside_machine_restart(void)
            hub_read(qts, 1, HUB_NI_SCRATCH_0) != 0) {
         sgi_wait_pause(&w, 1000);
     }
+    qtest_qmp_eventwait(qts, "RESET");
     qtest_quit(qts);
 }
 
