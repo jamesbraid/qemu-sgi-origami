@@ -234,6 +234,12 @@ value at all and is described under Refusals.
      - Refused until written, then plain; no remap happens.
      - the write a *software expectation*; the meaning *inferred*; stored only, an
        *approximation*; the effect on flash accesses *unknown*
+   * - ``0x3_1000``, ``0x5_1000``
+     - Directory access word of each port, ``6 << 55`` written before the
+       copy of the SAL (``devices/shub/shub2-to-shell.md`` section 3)
+     - Refused until written, then plain.
+     - the write a *software expectation*; the meaning *inferred*; stored only, an
+       *approximation*
    * - 27 pairs from ``0x1000_0480`` to ``0x1000_1a00``, listed below
        (``SH2_RTC1_INT_CONFIG`` and ``SH2_RTC1_INT_ENABLE`` are the pair at
        ``0x1000_1480`` and ``0x1000_1500``)
