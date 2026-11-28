@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The page pool: guest pages the kernels draw into, in a GPU buffer, and
-//! the table from page frame to pool slot they find them by. The guest's
-//! copy stays the truth; a pool page is a cache, loaded when it is missing
-//! or the guest's copy no longer hashes as the pool's, and written back when
-//! a kernel stored to it.
+//! The page pool: guest pages the kernels draw into, held in a GPU buffer, and the page-frame to
+//! slot table. A pool page caches the guest's copy: reloaded when its hash differs, written back.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -127,11 +124,8 @@ impl Pool {
         self.slot_of.contains_key(&pfn)
     }
 
-    /// Make every page frame of `needed` resident and equal to the guest's,
-    /// reading the guest's copy of each. A page the guest cannot read stays
-    /// out of the pool, which the kernels see as a tile nothing backs. Returns
-    /// the pages uploaded and the ones found unchanged. The pages of `store`
-    /// are kept as read, for `write_back` to diff against.
+    /// Make the pages of `needed` resident and equal to the guest's; unreadable ones stay out.
+    /// Keeps the pages of `store` as read for `write_back`. Returns (uploaded, unchanged).
     pub fn load<M: Memory>(
         &mut self,
         mem: &mut M,
