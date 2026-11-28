@@ -107,6 +107,7 @@ static const ReplayHead replay_heads[] = {
     {
         .codename = "sgi-kona",
         .machine = "-M origin2000,x-uncatalogued-graphics=on -smp 8 -m 256M "
+                   "-global sgi-kona.x-engine-inline=on "
                    "-device sgi-kona,id=kona0,slot=io4",
         .mmio_base = SPACE_IO + (11ULL << 24),
         .mmio_size = 16 * MiB,
@@ -125,6 +126,7 @@ static const ReplayHead replay_heads[] = {
          */
         .codename = "sgi-kona-onyx2",
         .machine = "-M origin2000,x-uncatalogued-graphics=on -smp 8 -m 2G "
+                   "-global sgi-kona.x-engine-inline=on "
                    "-device sgi-kona,id=kona0,slot=io4",
         .mmio_base = SPACE_IO + (11ULL << 24),
         .mmio_size = 16 * MiB,

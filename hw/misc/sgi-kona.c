@@ -52,6 +52,8 @@
 #define KONA_QUIESCE_NS (10 * NANOSECONDS_PER_SECOND)
 /* An access that sees no event from the engine this long stops the machine. */
 #define KONA_STALL_NS (30 * NANOSECONDS_PER_SECOND)
+/* A waiting access sleeps this long in the engine for its worker. */
+#define KONA_HELD_WAIT_NS (100 * SCALE_US)
 /* The GVO channel's video output chip id, which names it in a request. */
 #define KONA_GVO_VOC_ID 0xc6
 
@@ -417,6 +419,8 @@ static void kona_follow_heads(SGIKonaState *s)
     kona_publish_cursor(s);
 }
 
+static void kona_flash_flush(SGIKonaState *s);
+
 /* Run the queued stores, give the engine the machine's time, deliver its output. */
 static void kona_pump(SGIKonaState *s)
 {
@@ -428,6 +432,7 @@ static void kona_pump(SGIKonaState *s)
     }
     s->in_pump = true;
     sgi_head_work_enter_work();
+    kona_flash_flush(s);
     for (unsigned i = 0; i < KONA_PUMP_SLICES; i++) {
         size_t ran = iris_engine_run(s->engine, KONA_RUN_OPS);
 
@@ -448,6 +453,19 @@ static void kona_pump(SGIKonaState *s)
     kona_follow_heads(s);
     sgi_head_work_leave();
     s->in_pump = false;
+}
+
+/*
+ * After an access: what it raised, and the credit it earned, go out now. The
+ * worker's own events come with its bottom half.
+ */
+static void kona_deliver(SGIKonaState *s)
+{
+    if (s->engine_inline) {
+        kona_pump(s);
+    } else if (iris_engine_events_pending(s->engine)) {
+        kona_drain(s);
+    }
 }
 
 static void kona_notify(void *opaque)
@@ -499,7 +517,10 @@ typedef struct KonaWait {
     unsigned seen;
 } KonaWait;
 
-/* Wait for the engine, big lock let go; false after KONA_STALL_NS idle. */
+/*
+ * Wait for the engine, the big lock held for 100 us then let go; false after
+ * KONA_STALL_NS idle.
+ */
 static bool kona_wait(SGIKonaState *s, KonaWait *w)
 {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
@@ -512,7 +533,8 @@ static bool kona_wait(SGIKonaState *s, KonaWait *w)
         kona_fault(s, "an access waited too long for the engine");
         return false;
     }
-    if (sgi_engine_wait_idle(s->engine, 0)) {
+    if (sgi_engine_wait_idle(s->engine,
+                             s->engine_inline ? 0 : KONA_HELD_WAIT_NS)) {
         return true;
     }
     if (bql_locked()) {
@@ -535,8 +557,8 @@ static MemTxResult kona_mmio_read(void *opaque, hwaddr addr, uint64_t *data,
     int r;
 
     sgi_head_work_enter_work();
-    /* A status read sees finished work and the retrace that is due. */
-    kona_pump(s);
+    /* What the worker raised since the last access goes out first. */
+    kona_deliver(s);
     while ((r = iris_engine_read(s->engine, addr, size * 8, &value)) ==
            IRIS_ENGINE_BUSY) {
         if (!kona_wait(s, &waited)) {
@@ -559,7 +581,7 @@ static void kona_dma_widget(void *user, uint32_t widget)
 {
     SGIKonaState *s = user;
 
-    s->dma_widget = widget;
+    qatomic_set(&s->dma_widget, widget);
 }
 
 static MemTxResult kona_mmio_write(void *opaque, hwaddr addr, uint64_t value,
@@ -604,7 +626,7 @@ static MemTxResult kona_mmio_write(void *opaque, hwaddr addr, uint64_t value,
         kona_check_fault(s);
     }
     /* What the store raised, and the credit it earned, go out now. */
-    kona_pump(s);
+    kona_deliver(s);
     sgi_head_work_leave();
     return MEMTX_OK;
 }
@@ -625,7 +647,8 @@ static int kona_bus_access(SGIKonaState *s, uint64_t addr, uint8_t *buf,
     hwaddr where;
     MemTxResult r;
 
-    if (!sgi_xio_compose("sgi-kona", s->dma_widget, addr, &where)) {
+    if (!sgi_xio_compose("sgi-kona", qatomic_read(&s->dma_widget), addr,
+                         &where)) {
         return 1;
     }
     r = write ? dma_memory_write(&s->fabric_as, where, buf, len,
@@ -646,6 +669,49 @@ static int kona_bus_write(void *opaque, uint64_t addr, const uint8_t *buf,
                           size_t len)
 {
     return kona_bus_access(opaque, addr, (uint8_t *)buf, len, true);
+}
+
+/* The worker's DMA: the bus path's widget, then the RAM-only callbacks. */
+static int kona_ram_read(void *user, uint64_t addr, uint8_t *buf, size_t len,
+                         uint32_t swap)
+{
+    SGIEngineHostCtx *c = user;
+    SGIKonaState *s = c->opaque;
+    hwaddr where;
+    int r;
+
+    if (!sgi_xio_compose("sgi-kona", qatomic_read(&s->dma_widget), addr,
+                         &where)) {
+        return 1;
+    }
+    r = s->host_ram_read(c, where, buf, len, swap);
+    trace_sgi_kona_dma(addr, len, false, r);
+    if (r) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-kona: DMA read at 0x%" PRIx64
+                      " reached no RAM\n", addr);
+    }
+    return r;
+}
+
+static int kona_ram_write(void *user, uint64_t addr, const uint8_t *buf,
+                          size_t len, uint32_t swap)
+{
+    SGIEngineHostCtx *c = user;
+    SGIKonaState *s = c->opaque;
+    hwaddr where;
+    int r;
+
+    if (!sgi_xio_compose("sgi-kona", qatomic_read(&s->dma_widget), addr,
+                         &where)) {
+        return 1;
+    }
+    r = s->host_ram_write(c, where, buf, len, swap);
+    trace_sgi_kona_dma(addr, len, true, r);
+    if (r) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-kona: DMA write at 0x%" PRIx64
+                      " reached no RAM\n", addr);
+    }
+    return r;
 }
 
 /*
@@ -953,11 +1019,9 @@ static bool kona_flash_load(SGIKonaState *s, Error **errp)
 }
 
 /* A failed write is the host's: reported once, the image falls behind. */
-static void kona_flash_write(void *user, uint32_t offset, const uint8_t *data,
-                             size_t len)
+static void kona_flash_put(SGIKonaState *s, uint32_t offset,
+                           const uint8_t *data, size_t len)
 {
-    SGIKonaState *s = user;
-
     if (!s->flash_blk || offset >= KONA_FLASH_SIZE) {
         return;
     }
@@ -967,6 +1031,50 @@ static void kona_flash_write(void *user, uint32_t offset, const uint8_t *data,
         s->flash_sync_failed = true;
         error_report("sgi-kona: write to the flash image failed; later "
                      "writes may be lost from the image too");
+    }
+}
+
+/* The worker may not take the big lock the block layer needs: it queues. */
+static void kona_flash_write(void *user, uint32_t offset, const uint8_t *data,
+                             size_t len)
+{
+    SGIKonaState *s = user;
+    KonaFlashWrite *w;
+
+    if (s->engine_inline) {
+        kona_flash_put(s, offset, data, len);
+        return;
+    }
+    w = g_malloc(sizeof(*w) + len);
+    w->offset = offset;
+    w->len = len;
+    memcpy(w->data, data, len);
+    WITH_QEMU_LOCK_GUARD(&s->flash_lock) {
+        QSIMPLEQ_INSERT_TAIL(&s->flash_queue, w, next);
+    }
+    qemu_bh_schedule(s->bh);
+}
+
+/*
+ * The ranges the worker queued go to the drive, in order, with the big lock.
+ * Unrealize frees the engine first, so none arrive after this.
+ */
+static void kona_flash_flush(SGIKonaState *s)
+{
+    KonaFlashWrite *w;
+
+    for (;;) {
+        WITH_QEMU_LOCK_GUARD(&s->flash_lock) {
+            w = QSIMPLEQ_FIRST(&s->flash_queue);
+            if (w) {
+                QSIMPLEQ_REMOVE_HEAD(&s->flash_queue, next);
+            }
+        }
+        if (!w) {
+            return;
+        }
+        kona_flash_put(s, w->offset, w->data, w->len);
+        g_free(w);
     }
 }
 
@@ -1051,6 +1159,7 @@ static const char **kona_configure(SGIKonaState *s, IrisKonaConfig *cfg)
         .common = {
             .abi_version = IRIS_ENGINE_ABI_VERSION,
             .struct_size = sizeof(IrisKonaConfig),
+            .mode = s->engine_inline ? 0 : 1,
         },
         .product = product,
         .rm_count = s->rm_count ?: 1,
@@ -1189,6 +1298,10 @@ static void kona_realize(DeviceState *dev, Error **errp)
         .opaque = s,
     };
     sgi_engine_host_init(&host, s->host);
+    s->host_ram_read = host.ram_read;
+    s->host_ram_write = host.ram_write;
+    host.ram_read = kona_ram_read;
+    host.ram_write = kona_ram_write;
     s->bh = qemu_bh_new_guarded(kona_bh, s, &dev->mem_reentrancy_guard);
     if (s->gpu_enabled) {
         /* On the process-wide device, so the frame can be lent from it. */
@@ -1277,6 +1390,7 @@ static void kona_unrealize(DeviceState *dev)
         s->gvo_tap_head = -1;
     }
     kona_gpu_release(s);
+    kona_flash_flush(s);
     if (s->bh) {
         qemu_bh_delete(s->bh);
         s->bh = NULL;
@@ -1402,6 +1516,8 @@ static void kona_test_set_fence(Object *obj, Visitor *v, const char *name,
                    "be read back");
     }
     iris_engine_resume(s->engine);
+    /* What the settled stores earned goes out now. */
+    kona_pump(s);
     sgi_head_work_leave();
 }
 
@@ -1507,6 +1623,8 @@ static void kona_instance_init(Object *obj)
 
     qdev_init_gpio_in_named(DEVICE(obj), kona_link_reset, "link-reset", 1);
     qemu_cond_init(&s->wake);
+    qemu_mutex_init(&s->flash_lock);
+    QSIMPLEQ_INIT(&s->flash_queue);
     memory_region_init_io(&s->regs, obj, &kona_ops, s, "sgi-kona.regs",
                           KONA_APERTURE);
     /* An access that waits for the engine lets go of the big lock. */
@@ -1558,6 +1676,7 @@ static void kona_instance_finalize(Object *obj)
 
     qapi_free_strList(s->other_identity_parts);
     qemu_cond_destroy(&s->wake);
+    qemu_mutex_destroy(&s->flash_lock);
 }
 
 /* "product" selects the engine's board set; the other settings refine it. */
@@ -1590,6 +1709,8 @@ static const Property kona_properties[] = {
     DEFINE_PROP_STRING("video-sink", SGIKonaState, video_sink),
     /* Refused for now: the GPU path comes to the engine in a later change. */
     DEFINE_PROP_BOOL("x-gpu", SGIKonaState, gpu_enabled, false),
+    /* Run the command stream on the caller's thread, for tests that need it. */
+    DEFINE_PROP_BOOL("x-engine-inline", SGIKonaState, engine_inline, false),
     /* The tile workers the pipe draws on; 0 draws on the caller's thread. */
     DEFINE_PROP_UINT32("x-pool-threads", SGIKonaState, pool_threads, 2),
     DEFINE_PROP_UINT32("x-pool-tile", SGIKonaState, pool_tile, 32),
@@ -1639,6 +1760,7 @@ static int kona_pre_save(void *opaque)
         error_report_err(err);
         return -EINVAL;
     }
+    kona_flash_flush(s);
     s->saved_len = blob->len;
     s->saved_state = g_byte_array_free(g_steal_pointer(&blob), false);
     kona_save_sources(s);

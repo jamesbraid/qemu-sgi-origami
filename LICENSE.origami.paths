@@ -1001,6 +1001,8 @@ tests/qtest/sgi-heart-cpu-test.c
 tests/qtest/sgi-heart-test.c
 tests/qtest/sgi-ioc3-eth-test.c
 tests/qtest/sgi-ioc4-test.c
+tests/qtest/sgi-kona-fence.h
+tests/qtest/sgi-kona-lend-test.c
 tests/qtest/sgi-l1-attach-test.c
 tests/qtest/sgi-l1-identity-vectors.h
 tests/qtest/sgi-l1-pbay-test.c
@@ -1084,7 +1086,7 @@ tests/qtest/sn0-origin2000-kona-scanout-test.c
 tests/qtest/sn0-origin2000-kona-test.c
 tests/qtest/sn0-origin2000-kona-video.h
 tests/qtest/sn0-origin2000-kona-video-test.c
-tests/qtest/sn0-origin2000-kona-xdma-test.c
+tests/qtest/sn0-origin2000-kona-worker-test.c
 tests/qtest/sn0-origin2000-pflash-test.c
 tests/qtest/sn0-origin2000-test.c
 tests/qtest/sn0-pci-carrier-test.c

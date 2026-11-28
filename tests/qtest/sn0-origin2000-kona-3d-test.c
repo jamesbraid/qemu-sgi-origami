@@ -22,6 +22,7 @@
 #include <math.h>
 #include "sgi-migrate.h"
 #include "sgi-test.h"
+#include "sgi-kona-fence.h"
 #include "prereq.h"
 #include "sgi-raster-bands.h"
 
@@ -219,7 +220,7 @@ static uint32_t guest_word(QTestState *s, uint64_t addr)
 {
     uint8_t bytes[4];
 
-    qtest_memread(s, addr, bytes, sizeof(bytes));
+    kona_memread(s, addr, bytes, sizeof(bytes));
     return ldl_be_p(bytes);
 }
 
@@ -236,7 +237,7 @@ static void assert_read_answered_zero(QTestState *s)
     g_assert_cmphex(guest_word(s, RETURN_PAGE), ==, 1);
     g_assert_cmphex(guest_word(s, RETURN_PAGE + 4), ==, 0xa5a5a5a5);
     memset(expected, 0, sizeof(expected));
-    qtest_memread(s, RETURN_PAGE + 8, got, sizeof(got));
+    kona_memread(s, RETURN_PAGE + 8, got, sizeof(got));
     g_assert_cmpmem(got, sizeof(got), expected, sizeof(expected));
     qtest_memset(s, RETURN_PAGE, 0, 4);
 }
@@ -443,7 +444,7 @@ static void test_read_clipped(void)
     prepare_refused_reply(s);
     kona_command(s, 0x39, (uint32_t[]){ 127, 127, 2, 2, 4, 1, 0 }, 7);
     assert_reply_posted(s);
-    qtest_memread(s, RETURN_PAGE + 8, got, sizeof(got));
+    kona_memread(s, RETURN_PAGE + 8, got, sizeof(got));
     g_assert_cmpmem(got, sizeof(got), expected, sizeof(expected));
     qtest_quit(s);
 }

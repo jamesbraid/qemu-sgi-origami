@@ -21,6 +21,7 @@
 #include "qobject/qjson.h"
 #include "sgi-migrate.h"
 #include "sgi-test.h"
+#include "sgi-kona-fence.h"
 
 #define SMALL_WINDOW_SIZE UINT64_C(0x1000000)
 #define KONA_WIDGET 11
@@ -105,7 +106,7 @@ static uint32_t guest_word(QTestState *s, uint64_t addr)
 {
     uint8_t bytes[4];
 
-    qtest_memread(s, addr, bytes, sizeof(bytes));
+    kona_memread(s, addr, bytes, sizeof(bytes));
     return ldl_be_p(bytes);
 }
 
@@ -113,6 +114,7 @@ static void guest_fill_word(QTestState *s, uint64_t addr, uint32_t value)
 {
     uint8_t bytes[4];
 
+    kona_fence(s);
     stl_be_p(bytes, value);
     qtest_memwrite(s, addr, bytes, sizeof(bytes));
 }
@@ -121,6 +123,7 @@ static void guest_fill(QTestState *s, uint64_t addr, uint8_t byte, size_t len)
 {
     g_autofree uint8_t *bytes = g_malloc(len);
 
+    kona_fence(s);
     memset(bytes, byte, len);
     qtest_memwrite(s, addr, bytes, len);
 }
@@ -171,9 +174,9 @@ static void assert_textport_in_step(QTestState *s)
     qtest_writel(s, REG_COMMAND, 1);
     qtest_writel(s, REG_COMMAND, 9);
     qtest_writel(s, REG_COMMAND, 0);
-    g_assert_cmphex(qtest_readl(s, REG_INT_CAUSE) & INT_CAUSE_MAILBOX, ==,
+    g_assert_cmphex(kona_readl(s, REG_INT_CAUSE) & INT_CAUSE_MAILBOX, ==,
                     INT_CAUSE_MAILBOX);
-    g_assert_cmphex(qtest_readl(s, REG_MAILBOX), ==, 0x1234abcd);
+    g_assert_cmphex(kona_readl(s, REG_MAILBOX), ==, 0x1234abcd);
     qtest_writel(s, REG_MAILBOX, 0);
     qtest_writel(s, REG_INT_CAUSE, INT_CAUSE_MAILBOX);
 }
@@ -648,20 +651,20 @@ static void test_x_tokens_consumed(void)
     kona_reset();
     guest_fill(qts, RETURN_PAGE, 0x5a, 0x40);
     kona_register_return_page(qts, RETURN_PAGE);
-    qtest_memread(qts, RETURN_PAGE, before, 0x40);
+    kona_memread(qts, RETURN_PAGE, before, 0x40);
     for (size_t i = 0; i < ARRAY_SIZE(tokens); i++) {
         qtest_writel(qts, REG_COMMAND, tokens[i].token);
         for (unsigned w = 0; w < tokens[i].words; w++) {
             qtest_writel(qts, REG_COMMAND, x_token_filler(w));
         }
-        g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE), ==, 0);
+        g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE), ==, 0);
     }
     qtest_writel(qts, REG_COMMAND_SLOT(0x130), 0);
     for (unsigned w = 1; w < 261; w++) {
         qtest_writel(qts, REG_COMMAND_DATA, x_token_filler(w));
     }
-    g_assert_cmphex(qtest_readl(qts, REG_INT_CAUSE), ==, 0);
-    qtest_memread(qts, RETURN_PAGE, after, 0x40);
+    g_assert_cmphex(kona_readl(qts, REG_INT_CAUSE), ==, 0);
+    kona_memread(qts, RETURN_PAGE, after, 0x40);
     g_assert_cmpmem(before, 0x40, after, 0x40);
     assert_textport_in_step(qts);
 }
@@ -709,13 +712,13 @@ static void test_migration_mid_cursor_load(void)
         qtest_writel(from, REG_COMMAND_DATA, probe[w % 3]);
     }
 
-    g_assert_cmphex(qtest_readl(from, REG_INT_CAUSE), ==, 0);
+    g_assert_cmphex(kona_readl(from, REG_INT_CAUSE), ==, 0);
     sgi_migrate_stopped(from, uri);
 
     for (unsigned w = 100; w < 261; w++) {
         qtest_writel(to, REG_COMMAND_DATA, probe[w % 3]);
     }
-    g_assert_cmphex(qtest_readl(to, REG_INT_CAUSE), ==, 0);
+    g_assert_cmphex(kona_readl(to, REG_INT_CAUSE), ==, 0);
     assert_textport_in_step(to);
 
     qtest_quit(to);

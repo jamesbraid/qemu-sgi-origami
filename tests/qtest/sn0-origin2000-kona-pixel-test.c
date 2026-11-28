@@ -26,6 +26,7 @@
 #include "qobject/qjson.h"
 #include "sgi-migrate.h"
 #include "sgi-test.h"
+#include "sgi-kona-fence.h"
 
 #define SMALL_WINDOW_SIZE UINT64_C(0x1000000)
 #define KONA_WIDGET 11
@@ -134,7 +135,7 @@ static uint32_t read_guest_word(QTestState *s, uint64_t addr)
 {
     uint8_t bytes[4];
 
-    qtest_memread(s, addr, bytes, sizeof(bytes));
+    kona_memread(s, addr, bytes, sizeof(bytes));
     return (uint32_t)bytes[0] << 24 | (uint32_t)bytes[1] << 16 |
            (uint32_t)bytes[2] << 8 | bytes[3];
 }
@@ -174,7 +175,7 @@ static void read_unchanged(QTestState *s, uint64_t page)
 
     memset(expected, 0xa5, sizeof(expected));
     memset(expected, 0, 4);
-    qtest_memread(s, page, got, sizeof(got));
+    kona_memread(s, page, got, sizeof(got));
     g_assert_cmpmem(got, sizeof(got), expected, sizeof(expected));
 }
 
@@ -215,7 +216,7 @@ static void read_assert_pattern(QTestState *s, uint64_t page,
 
     g_assert_cmphex(read_guest_word(s, page), ==, 1);
     g_assert_cmphex(read_guest_word(s, page + 4), ==, 0xa5a5a5a5);
-    qtest_memread(s, page + 8, got, len);
+    kona_memread(s, page + 8, got, len);
     for (unsigned r = 0; r < height; r++) {
         for (unsigned c = 0; c < pitch; c++) {
             g_assert_cmphex(got[r * pitch + c], ==,
@@ -247,7 +248,7 @@ static void read_answered_zero(QTestState *s, uint64_t page)
     memset(expected, 0, sizeof(expected));
     expected[3] = 1;
     memset(expected + 4, 0xa5, 4);
-    qtest_memread(s, page, got, sizeof(got));
+    kona_memread(s, page, got, sizeof(got));
     g_assert_cmpmem(got, sizeof(got), expected, sizeof(expected));
 }
 
@@ -417,7 +418,7 @@ static void test_read_inside_write(void)
     read_setup(qts, 4, 3);
     x_command(qts, TOKEN_PIXEL_READ, (uint32_t[]){ 454, 700 }, 2);
     g_assert_cmphex(read_guest_word(qts, READ_PAGE), ==, 1);
-    qtest_memread(qts, READ_PAGE + 8, got, sizeof(got));
+    kona_memread(qts, READ_PAGE + 8, got, sizeof(got));
     g_assert_cmpmem(got, sizeof(got), bytes, sizeof(bytes));
 }
 
@@ -714,10 +715,10 @@ static void test_read_dma(gconstpointer opaque)
         x_command(s, TOKEN_PIXEL_READ, coordinates, 2);
     }
     read_unchanged(s, READ_PAGE);
-    qtest_memread(s, destination, actual, 0x10000);
+    kona_memread(s, destination, actual, 0x10000);
     memset(expected, 0xa5, 0x10000);
     g_assert_cmpmem(actual, 0x10000, expected, 0x10000);
-    g_assert_cmphex(qtest_readl(s, REG_INT_CAUSE) & 0x20, ==, 0);
+    g_assert_cmphex(kona_readl(s, REG_INT_CAUSE) & 0x20, ==, 0);
     if (mode == 5) {
         read_write_pattern(s, 10, 20, 1, 1);
         seed_rgb(s, 12, 22, 0x123456);
@@ -771,7 +772,7 @@ static void test_read_dma(gconstpointer opaque)
             }
         }
     }
-    qtest_memread(s, destination, actual, 0x10000);
+    kona_memread(s, destination, actual, 0x10000);
     g_assert_cmpmem(actual, 0x10000, expected, 0x10000);
     memset(reason, 0xa5, sizeof(reason));
     memset(reason, 0, 4);
@@ -781,9 +782,9 @@ static void test_read_dma(gconstpointer opaque)
         stl_be_p(reason + 8, 0);
         stl_be_p(reason + 12, 0);
     }
-    qtest_memread(s, reason_page, got_reason, sizeof(got_reason));
+    kona_memread(s, reason_page, got_reason, sizeof(got_reason));
     g_assert_cmpmem(got_reason, sizeof(got_reason), reason, sizeof(reason));
-    g_assert_cmphex(qtest_readl(s, REG_INT_CAUSE) & 0x20, ==,
+    g_assert_cmphex(kona_readl(s, REG_INT_CAUSE) & 0x20, ==,
                     refused ? 0 : 0x20);
     g_assert_true(qtest_memread_cpu(s, 0, HUB_LOCAL + PI_INT_PEND0,
                                    hub, sizeof(hub)));
@@ -858,7 +859,7 @@ static void test_read_rgb(gconstpointer opaque)
             }
         }
     }
-    qtest_memread(s, READ_PAGE, got, sizeof(got));
+    kona_memread(s, READ_PAGE, got, sizeof(got));
     g_assert_cmpmem(got, sizeof(got), expected, sizeof(expected));
     if (to) {
         qtest_quit(to);

@@ -90,6 +90,10 @@ static void point(uint32_t x, uint32_t y, uint32_t c)
                                 (c >> 8 & 0xff) << 2, (c & 0xff) << 2 }, 4);
     textport(0x2, (uint32_t[]){ 1 }, 1);
     textport(0x6, (uint32_t[]){ x, y }, 2);
+    /* The worker runs the stores behind the call: wait for the point. */
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': 'x-test-device-fence', 'value': true}}", KONA_PATH);
 }
 
 /* The display line of a wire y, which counts upward. */

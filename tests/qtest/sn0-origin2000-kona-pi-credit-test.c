@@ -192,9 +192,34 @@ static void store_word(QTestState *qts, uint32_t value)
     store(qts, COMMAND_IO, value, 4);
 }
 
-static uint64_t credit(QTestState *qts)
+static uint64_t credit_raw(QTestState *qts)
 {
     return qtest_readq(qts, HUB + PI_GFX_CREDIT(0));
+}
+
+/* The count once the worker has run the stores so far. */
+static uint64_t credit(QTestState *qts)
+{
+    qtest_qmp_assert_success(qts,
+        "{ 'execute': 'qom-set', 'arguments': { 'path': "
+        "'/machine/module0/kona0', 'property': 'x-test-device-fence', "
+        "'value': true } }");
+    return credit_raw(qts);
+}
+
+/* A guest's own wait: the count comes back to the total with no help. */
+static void test_credits_return_without_a_fence(void)
+{
+    QTestState *qts = start();
+    int64_t end = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+
+    store_word(qts, 1);
+    store_word(qts, 9);
+    store_word(qts, 0);
+    while (credit_raw(qts) != TOTAL) {
+        g_assert_cmpint(g_get_monotonic_time(), <, end);
+    }
+    qtest_quit(qts);
 }
 
 /* The PROM's sync probe 1 9 0 was answered on the mailbox. */
@@ -537,6 +562,8 @@ int main(int argc, char **argv)
     if (!qtest_has_accel("tcg")) {
         return g_test_run();
     }
+    qtest_add_func("sn0/origin2000/kona-pi-credit/return-without-a-fence",
+                   test_credits_return_without_a_fence);
     qtest_add_func("sn0/origin2000/kona-pi-credit/command-page-stores",
                    test_command_page_stores_return_credits);
     qtest_add_func("sn0/origin2000/kona-pi-credit/doubleword-store",
