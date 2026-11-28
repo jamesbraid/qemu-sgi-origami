@@ -2869,6 +2869,11 @@
                 "family": "kona",
                 "product": "ir3",
                 "reason": "no manual or capture places an InfiniteReality3 in an Onyx2 deskside"
+              },
+              {
+                "family": "kona",
+                "product": "ir4",
+                "reason": "not modelled on this topology: the InfiniteReality4 addendum (007-4525-001, printed pages 1-4) covers the Onyx2 deskside and rack, Onyx 3000 and Onyx 300, but the one captured InfiniteReality4 is an Onyx 350's and no capture places one here"
               }
             ]
           }

@@ -122,6 +122,9 @@ layer:
           - family: kona
             product: ir2
             reason: "no manual or capture places a GE14 InfiniteReality2 in an Onyx2 rack"
+          - family: kona
+            product: ir4
+            reason: "not modelled on this topology: the InfiniteReality4 addendum (007-4525-001, printed pages 1-4) covers the Onyx2 deskside and rack, Onyx 3000 and Onyx 300, but the one captured InfiniteReality4 is an Onyx 350's and no capture places one here"
       - name: io7
         description: "Xtown in XIO slot 7, cabled to the graphics module's Ktown: the rack's second InfiniteReality pipe"
         placement: {slot: io7}
@@ -168,6 +171,9 @@ layer:
             product: ir3
             settings: {rm-count: "4"}
             reason: "the model takes io7 as the graphics module's second pipe, on the left-hand Ktown connector, which takes one or two raster managers; that placement is approximated"
+          - family: kona
+            product: ir4
+            reason: "not modelled on this topology: the InfiniteReality4 addendum (007-4525-001, printed pages 1-4) covers the Onyx2 deskside and rack, Onyx 3000 and Onyx 300, but the one captured InfiniteReality4 is an Onyx 350's and no capture places one here"
   data:
     machine:
       name: Onyx2 rack with one InfiniteReality pipe
