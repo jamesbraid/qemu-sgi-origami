@@ -46,6 +46,14 @@
 #define SGI_IP35_LABEL_FORMAT           1
 #define SGI_IP35_LABEL_GENERATION       1
 
+/* Environment records follow the label: type, name at 1, value at 16. */
+#define SGI_IP35_ENV_OFFSET             0x1e0100
+#define SGI_IP35_ENV_RECORD_SIZE        64
+#define SGI_IP35_ENV_RECORD_ACTIVE      0x10
+#define SGI_IP35_ENV_NAME_SIZE          16
+/* A Bedrock's four processor slots, A to D. */
+#define SGI_IP35_CPU_SLOTS              4
+
 /*
  * What a product and its fitted processor put into the IP27 configuration
  * block, the default template's or a supplied PROM image's alike.
@@ -94,6 +102,15 @@ void sgi_ip35_flash_configure(uint8_t *flash,
  */
 void sgi_ip35_initial_flash(uint8_t *flash, size_t flash_size,
                             const uint8_t *payload, size_t payload_size);
+
+/*
+ * Add an active Disable<slot> record to the IP35 flash at @flash, as
+ * sgi_ip35_initial_flash() left it, for each slot whose bit in @fitted
+ * is clear (bit 0 is A), in slot order. An initialization approximation,
+ * not a factory image.
+ */
+void sgi_ip35_disable_empty_cpu_slots(uint8_t *flash, size_t flash_size,
+                                      unsigned int fitted);
 
 /*
  * Fill @flash_size bytes at @flash as a new IP30 boot flash: @payload at
