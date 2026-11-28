@@ -747,11 +747,18 @@ out:
 
 static void dma_run(SonicHDSPState *h, unsigned ch, bool resume)
 {
+    int64_t hold = h->card_hold_ns;
+
     if (h->dma_running) {
         return;
     }
     h->dma_running = true;
+    /* Outside a slice it runs at the i960's time: no DSP passes the i960. */
+    if (!h->dsp_threads && !h->iop_in_slice) {
+        h->card_hold_ns = hold ? MIN(hold, h->iop_last_ns) : h->iop_last_ns;
+    }
     dma_run_chan(h, ch, resume);
+    h->card_hold_ns = hold;
     h->dma_running = false;
 }
 
@@ -2167,7 +2174,9 @@ void sonic_hdsp_iop_catch_up(SonicHDSPState *h)
         return;
     }
     sonic_hdsp_card_lock(h);
-    if (!h->iop_in_slice && sonic_hdsp_card_ns(h) > h->iop_last_ns) {
+    /* A transfer of the i960's own DMA engine is no host access. */
+    if (!h->iop_in_slice && !h->dma_running &&
+        sonic_hdsp_card_ns(h) > h->iop_last_ns) {
         iop_slice(h);
     }
     sonic_hdsp_card_unlock(h);
