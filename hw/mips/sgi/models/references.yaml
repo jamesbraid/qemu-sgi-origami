@@ -394,6 +394,14 @@ documents:
     rights: published
     obtain:
       url: https://techpubs.jurassic.nl/library/manuals/4000/007-4210-003/pdf/007-4210-003.pdf
+  007-4271-001:
+    title: "VPro for Silicon Graphics Octane Porting Guide"
+    publisher: Silicon Graphics
+    kind: manual
+    locator: page
+    rights: published
+    obtain:
+      url: https://techpubs.jurassic.nl/library/manuals/4000/007-4271-001/pdf/007-4271-001.pdf
   007-0911-180:
     title: "IRIX Device Driver Programmer's Guide"
     publisher: Silicon Graphics

@@ -218,6 +218,11 @@ SGI manuals, service documents and papers, cited by document number.
 ``007-4264-002``
    *SGI Onyx 3000 Series Graphics System Hardware Owner's Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/4000/007-4264-002/pdf/007-4264-002.pdf>`__ Published; may be quoted.
 
+.. _sgi-ref-007-4271-001:
+
+``007-4271-001``
+   *VPro for Silicon Graphics Octane Porting Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/4000/007-4271-001/pdf/007-4271-001.pdf>`__ Published; may be quoted.
+
 .. _sgi-ref-007-4311-002:
 
 ``007-4311-002``
