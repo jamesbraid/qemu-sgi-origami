@@ -605,6 +605,23 @@ class GraphicsPipeTests(unittest.TestCase):
         model_graphics.check_catalogue([{"name": "a", "graphics": here},
                                         {"name": "b", "graphics": there}])
 
+    def test_product_may_leave_a_setting_out_but_not_narrow_it(self):
+        def slot(values):
+            settings = [] if values is None else [
+                {"name": "texture",
+                 "values": [{"value": item} for item in values]}]
+            product = {"product": "ir3", "settings": settings}
+            return {"graphics": {"slots": [{
+                "name": "a", "families": [
+                    {"family": "kona", "products": [product]}]}]}}
+
+        model_graphics.check_catalogue([
+            {"name": "a", **slot(["256", "512"])}, {"name": "b", **slot(None)}])
+        with self.assertRaisesRegex(ValueError, "neither offers nor refuses"):
+            model_graphics.check_catalogue([
+                {"name": "a", **slot(["256", "512"])},
+                {"name": "b", **slot(["256"])}])
+
     def test_refusal_of_unoffered_product_is_refused(self):
         here = self.resolve(self.section(
             [{"product": "si", "fidelity": "implemented"}],
