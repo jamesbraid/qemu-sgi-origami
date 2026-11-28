@@ -375,7 +375,7 @@ class IA64CatalogueTests(unittest.TestCase):
         # modelled: no NIC, and no guest claim (stock media needs an
         # initrd step the catalogue cannot express).
         self.assertEqual(offering["scsi-adapters"], [
-            {"type": "scsi", "bus": "scsi.0", "targets": [0, 1, 2, 3],
+            {"type": "sas", "bus": "scsi.0", "targets": [0, 1, 2, 3],
              "boot-target": 1}])
         self.assertEqual(
             (offering["networks"], offering["supported-guests"],
@@ -395,6 +395,15 @@ class IA64CatalogueTests(unittest.TestCase):
         self.assertEqual(
             offering["firmware"]["sha256"],
             "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617")
+
+    def test_only_the_altix330_lists_a_sas_bus(self):
+        for name, catalogue in (("shipped", self.catalogue()),
+                                ("planned", self.planned())):
+            sas = sorted(o["id"] for o in catalogue["offerings"]
+                         if any(a["type"] == "sas"
+                                for a in o["scsi-adapters"]))
+            with self.subTest(catalogue=name):
+                self.assertEqual(sas, ["altix330.1"])
 
     def test_altix330_sas_controller_hangs_off_the_pic(self):
         components = {c["id"]: c for c in self.model330()["components"]}

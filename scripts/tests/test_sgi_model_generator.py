@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "9b4eba4503c48fe898da56cbc817cc0f29efbc906bb21c26325bedaed0e3251d"
+    "61981940a44323520d1382ebece6d0f76aa3812fdf7f51d7607f633a5a0440cc"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))

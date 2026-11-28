@@ -188,6 +188,14 @@ mislead: there is no guest claim until installed media boots.
    * - Boot target 1
      - *approximation*: the family's convention for a disk the PROM boots,
        not a fact about a 330.
+   * - Bus type ``sas``
+     - The catalogue types the bus ``sas``: a launcher gives each disk on it a
+       non-zero ``wwn``, its SAS address. This is seen in one model run at
+       ``b952e780581``, by a hand-typed launch: the RHEL 5.11 installer
+       listed no drive with the address 0 and listed ``sda`` with
+       ``wwn=0x5000c50012345678``. A driver dropping a phy whose attached
+       address is 0 is a *software expectation* (mainline ``mptsas``); a
+       real 330 disk's address is *unknown*. This is no guest claim.
    * - Disk vendor ``ATA``
      - *observed*: the 2005 console prints an ``ATA`` vendor for the disk,
        a SATA drive behind the controller. The model's disk answers INQUIRY
