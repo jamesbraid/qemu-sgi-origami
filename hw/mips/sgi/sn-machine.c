@@ -71,6 +71,7 @@
 #include "hw/pci-host/sgi-pic.h"
 #include "hw/pci-host/sgi-xbridge.h"
 #include "hw/pci/pci.h"
+#include "hw/pci/pci_bridge.h"
 #include "block/block.h"
 #include "block/graph-lock.h"
 #include "net/util.h"
@@ -5583,6 +5584,67 @@ static bool sgi_machine_ds1742_backing(SGIMachineState *s,
     return true;
 }
 
+/* The IO9's PCI parts; `bridge` is the fact `behind` placement reads. */
+typedef struct SGIIO9PciKind {
+    SGIModelPciFunctionKind kind;
+    const char *type;
+    uint8_t revision;
+    bool bridge;
+} SGIIO9PciKind;
+
+static const SGIIO9PciKind sgi_io9_pci_kinds[] = {
+    { SGI_MODEL_PCI_FUNCTION_KIND_IOC4, "sgi-ioc4", 0x53, false },
+    { SGI_MODEL_PCI_FUNCTION_KIND_ISP12160, "qlogic-isp12160", 0x06, false },
+    { SGI_MODEL_PCI_FUNCTION_KIND_BCM5701, "bcm570x", 0x00, false },
+    { SGI_MODEL_PCI_FUNCTION_KIND_TI_PCI2050, "ti-pci2050", 0x01, true },
+    { SGI_MODEL_PCI_FUNCTION_KIND_ICE1724, "sgi-dm8", 0x01, false },
+};
+
+static const SGIIO9PciKind *sgi_io9_pci_kind(SGIModelPciFunctionKind kind)
+{
+    for (size_t i = 0; i < ARRAY_SIZE(sgi_io9_pci_kinds); i++) {
+        if (sgi_io9_pci_kinds[i].kind == kind) {
+            return &sgi_io9_pci_kinds[i];
+        }
+    }
+    return NULL;
+}
+
+/* The bridge @function sits behind: a bridge-kind function listed before it. */
+static const SGIModelPciFunction *sgi_io9_bridge_of(
+    const SGIModelIoBoard *board, const SGIModelPciFunction *function)
+{
+    const SGIModelPciFunctionList *entry;
+
+    for (entry = board->pci_functions; entry && entry->value != function;
+         entry = entry->next) {
+        const SGIModelPciFunction *other = entry->value;
+        const SGIIO9PciKind *kind = sgi_io9_pci_kind(other->kind);
+
+        if (kind && kind->bridge && !other->has_behind &&
+            other->has_pci_device && other->pci_device == function->behind) {
+            return other;
+        }
+    }
+    return NULL;
+}
+
+/* The pin a bridged function shows its head: the swizzle, as the generator. */
+static unsigned sgi_io9_head_pin(const SGIModelPciFunction *function)
+{
+    QEMU_BUILD_BUG_ON(SGI_MODEL_PCI_INTX_PIN_INTA != 0 ||
+                      SGI_MODEL_PCI_INTX_PIN_INTD != 3);
+    return ((unsigned)function->intx_pin + function->pci_device) % 4;
+}
+
+/* The head's INTx line @function raises, through its bridge if behind one. */
+static unsigned sgi_io9_irq_line(const SGIModelPciFunction *function)
+{
+    return function->has_behind ?
+           function->behind * 4 + function->head_pin :
+           function->pci_device * 4 + function->intx_pin;
+}
+
 /*
  * The IO9's BCM5701 takes its -nic backend and the board's station
  * address: mac=, or the shared SGI default, plus the onboard Ethernets
@@ -5810,30 +5872,36 @@ static bool sgi_machine_build_pic_io9(SGIMachineState *s,
             DeviceState *head = sgi_pic_head_device(pic, board->pci_head);
             PCIBus *bus = sgi_pic_pci_bus(pic, board->pci_head);
             PCIDevice *pci;
-            const char *type;
+            const SGIIO9PciKind *kind = sgi_io9_pci_kind(function->kind);
             g_autofree char *child_name = NULL;
-            unsigned int irq_line = function->pci_device * 4 +
-                                    function->intx_pin;
 
-            switch (function->kind) {
-            case SGI_MODEL_PCI_FUNCTION_KIND_IOC4:
-                type = "sgi-ioc4";
-                break;
-            case SGI_MODEL_PCI_FUNCTION_KIND_ISP12160:
-                type = "qlogic-isp12160";
-                break;
-            case SGI_MODEL_PCI_FUNCTION_KIND_BCM5701:
-                type = "bcm570x";
-                break;
-            default:
+            if (!kind) {
                 error_setg(errp, "IO9 board '%s' has an unsupported PCI "
                            "function", board->id);
                 return false;
             }
-            child_name = g_strdup_printf("io9-%s-d%u-f%u", board->id,
-                                         function->pci_device,
-                                         function->pci_function);
-            pci = PCI_DEVICE(qdev_new(type));
+            if (function->has_behind) {
+                PCIDevice *bridge = pci_find_device(bus, 0,
+                    PCI_DEVFN(function->behind, 0));
+
+                if (!bridge || !object_dynamic_cast(OBJECT(bridge),
+                                                    TYPE_PCI_BRIDGE)) {
+                    error_setg(errp, "IO9 board '%s' has no realized "
+                               "bridge at device %u", board->id,
+                               function->behind);
+                    return false;
+                }
+                bus = pci_bridge_get_sec_bus(PCI_BRIDGE(bridge));
+                child_name = g_strdup_printf("io9-%s-d%u-d%u-f%u", board->id,
+                                             function->behind,
+                                             function->pci_device,
+                                             function->pci_function);
+            } else {
+                child_name = g_strdup_printf("io9-%s-d%u-f%u", board->id,
+                                             function->pci_device,
+                                             function->pci_function);
+            }
+            pci = PCI_DEVICE(qdev_new(kind->type));
             object_property_add_child(OBJECT(s), child_name, OBJECT(pci));
             pci->devfn = PCI_DEVFN(function->pci_device,
                                    function->pci_function);
@@ -5878,9 +5946,14 @@ static bool sgi_machine_build_pic_io9(SGIMachineState *s,
                     return false;
                 }
             }
-            qdev_connect_gpio_out_named(head, "pci-intx", irq_line,
-                                        qdev_get_gpio_in(head,
-                                                         function->pic_input));
+            if (function->kind == SGI_MODEL_PCI_FUNCTION_KIND_ICE1724) {
+                qdev_prop_set_string(DEVICE(pci), "variant", "ac97");
+            }
+            if (!kind->bridge) {
+                qdev_connect_gpio_out_named(head, "pci-intx",
+                    sgi_io9_irq_line(function),
+                    qdev_get_gpio_in(head, function->pic_input));
+            }
             if (!pci_realize_and_unref(pci, bus, errp)) {
                 return false;
             }
@@ -7648,14 +7721,21 @@ static int sgi_machine_compare_board_ids(const void *left, const void *right)
     return g_strcmp0((*a)->id, (*b)->id);
 }
 
+static unsigned int sgi_machine_function_key(const SGIModelPciFunction *f)
+{
+    /* A function behind a bridge sorts just after the bridge's own device. */
+    return ((f->has_behind ? f->behind : f->pci_device) << 9) |
+           (f->has_behind << 8) | PCI_DEVFN(f->pci_device, f->pci_function);
+}
+
 static int sgi_machine_compare_devfns(const void *left, const void *right)
 {
     const SGIModelPciFunction *const *a = left;
     const SGIModelPciFunction *const *b = right;
-    unsigned int a_devfn = PCI_DEVFN((*a)->pci_device, (*a)->pci_function);
-    unsigned int b_devfn = PCI_DEVFN((*b)->pci_device, (*b)->pci_function);
+    unsigned int a_key = sgi_machine_function_key(*a);
+    unsigned int b_key = sgi_machine_function_key(*b);
 
-    return (a_devfn > b_devfn) - (a_devfn < b_devfn);
+    return (a_key > b_key) - (a_key < b_key);
 }
 
 static bool sgi_machine_ip53_fingerprint(
@@ -7910,6 +7990,11 @@ static bool sgi_machine_ip53_fingerprint(
             sgi_machine_fingerprint_u8(checksum, function->pci_function);
             sgi_machine_fingerprint_u32(checksum, function->intx_pin);
             sgi_machine_fingerprint_u32(checksum, function->pic_input);
+            /* Only a function behind a bridge adds fields, so others keep. */
+            if (function->has_behind) {
+                sgi_machine_fingerprint_u8(checksum, function->behind);
+                sgi_machine_fingerprint_u32(checksum, function->head_pin);
+            }
             sgi_machine_fingerprint_u8(checksum, function->has_clock_hz);
             if (function->has_clock_hz) {
                 sgi_machine_fingerprint_u32(checksum, function->clock_hz);
@@ -9238,17 +9323,38 @@ static bool sgi_machine_preflight_io_descriptors(
                      function_entry = function_entry->next) {
                     const SGIModelPciFunction *function =
                         function_entry->value;
-                    unsigned int devfn, route, route_index;
-                    unsigned int expected_revision;
+                    const SGIIO9PciKind *kind =
+                        sgi_io9_pci_kind(function->kind);
+                    const SGIModelPciFunctionList *other;
+                    unsigned int devfn, route_index;
+                    bool duplicate = false;
 
+                    if (!kind) {
+                        error_setg(errp, "topology '%s' IO9 board '%s' has "
+                                   "an unsupported PCI function",
+                                   t->name, board->id);
+                        return false;
+                    }
+                    /* Devices 1 to 4 on the head; 0 to 15 behind a bridge. */
                     if (!function->has_pci_device ||
                         !function->has_pci_function ||
-                        !function->has_intx_pin || !function->has_pic_input ||
-                        function->pci_device < 1 ||
-                        function->pci_device > 4 ||
                         function->pci_function > 7 ||
-                        function->intx_pin != SGI_MODEL_PCI_INTX_PIN_INTA ||
-                        function->pic_input >= 8) {
+                        (kind->bridge ?
+                         function->has_intx_pin || function->has_pic_input ||
+                         function->has_behind || function->has_head_pin :
+                         !function->has_intx_pin || !function->has_pic_input ||
+                         function->intx_pin != SGI_MODEL_PCI_INTX_PIN_INTA ||
+                         function->pic_input >= 8 ||
+                         function->has_behind != function->has_head_pin) ||
+                        (function->has_behind ?
+                         function->pci_device > 15 ||
+                         !sgi_io9_bridge_of(board, function) ||
+                         function->head_pin != sgi_io9_head_pin(function) ||
+                         (function->head_pin != SGI_MODEL_PCI_INTX_PIN_INTA &&
+                          function->head_pin != SGI_MODEL_PCI_INTX_PIN_INTC) ||
+                         function->pic_input != function->behind - 1 :
+                         function->pci_device < 1 ||
+                         function->pci_device > 4)) {
                         error_setg(errp, "topology '%s' IO9 board '%s' has "
                                    "incomplete PCI position or route",
                                    t->name, board->id);
@@ -9257,7 +9363,6 @@ static bool sgi_machine_preflight_io_descriptors(
                     switch (function->kind) {
                     case SGI_MODEL_PCI_FUNCTION_KIND_IOC4:
                         has_ioc4 = true;
-                        expected_revision = 0x53;
                         if (!function->has_clock_hz ||
                             (function->clock_hz != 33333333 &&
                              function->clock_hz != 66666667) ||
@@ -9270,39 +9375,48 @@ static bool sgi_machine_preflight_io_descriptors(
                         break;
                     case SGI_MODEL_PCI_FUNCTION_KIND_ISP12160:
                         has_isp12160 = true;
-                        expected_revision = 0x06;
                         break;
                     case SGI_MODEL_PCI_FUNCTION_KIND_BCM5701:
                         has_bcm5701 = true;
-                        expected_revision = 0x00;
                         break;
                     default:
-                        error_setg(errp, "topology '%s' IO9 board '%s' has "
-                                   "an unsupported PCI function",
-                                   t->name, board->id);
-                        return false;
+                        break;
                     }
-                    if (function->revision != expected_revision) {
+                    if (function->revision != kind->revision) {
                         error_setg(errp, "topology '%s' IO9 board '%s' has "
                                    "unsupported PCI function revision",
                                    t->name, board->id);
                         return false;
                     }
+                    for (other = board->pci_functions; other;
+                         other = other->next) {
+                        duplicate |= other->value != function &&
+                            other->value->has_behind == function->has_behind &&
+                            other->value->behind == function->behind &&
+                            other->value->pci_device == function->pci_device &&
+                            other->value->pci_function ==
+                                function->pci_function;
+                    }
                     devfn = function->pci_device * 8 + function->pci_function;
-                    route = function->pci_device * 4 + function->intx_pin;
                     route_index = (host_index * 2 + board->pci_head) * 128 +
-                                  route;
-                    if (owned_devfns[(host_index * 2 + board->pci_head) *
-                                     256 + devfn] ||
-                        owned_routes[route_index]) {
+                                  sgi_io9_irq_line(function);
+                    if (duplicate ||
+                        (!function->has_behind &&
+                         owned_devfns[(host_index * 2 + board->pci_head) *
+                                      256 + devfn]) ||
+                        (!kind->bridge && owned_routes[route_index])) {
                         error_setg(errp, "topology '%s' IO9 board '%s' has "
                                    "a duplicate PCI position or interrupt "
                                    "route", t->name, board->id);
                         return false;
                     }
-                    owned_devfns[(host_index * 2 + board->pci_head) *
-                                 256 + devfn] = true;
-                    owned_routes[route_index] = true;
+                    if (!function->has_behind) {
+                        owned_devfns[(host_index * 2 + board->pci_head) *
+                                     256 + devfn] = true;
+                    }
+                    if (!kind->bridge) {
+                        owned_routes[route_index] = true;
+                    }
                 }
                 if (!board->pci_functions) {
                     error_setg(errp, "topology '%s' IO9 board '%s' has no "

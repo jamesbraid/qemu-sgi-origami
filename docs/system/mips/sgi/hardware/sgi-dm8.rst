@@ -46,10 +46,15 @@ Placement
 On a PIC head the card also works behind a :ref:`TI PCI2050
 <sgi-ti-pci2050>`, with ``bus=<bridge id>`` in place of the head's bus. Its
 registers answer through the bridge's I/O window once the bridge's command
-register enables I/O, and its DMA takes the settings of the bridge's own
+register enables I/O, and its DMA goes upstream only while the bridge's bus
+master bit is set. It takes the settings of the bridge's own
 head device, since a requester behind a conventional PCI bridge reaches the
 head as the bridge (QEMU's rule; that the PIC does the same is *inferred*).
 Its ``INTA#`` reaches the head through the bridge's interrupt swizzle.
+The ``tezro-ip53`` topology has it this way as the tower's onboard audio
+(:ref:`sgi-ti-pci2050-placement`), with no audio backend of its own: the
+machine builder takes no ``-device``, so host samples use QEMU's default
+audio backend.
 
 Without an audio backend the device warns and runs without host samples;
 the registers, DMA positions and interrupts behave the same.
@@ -287,5 +292,9 @@ the ``ac97`` variant, and migration of a running engine.
 short window with the PIC's byte rule for an ordinary device. Cases cover
 the configuration cycle through the bridge, the byte and halfword lanes, the
 reset values the IRIX audio driver reads, its AC'97 cycles, the DMA swap
-setting a bridged requester takes, the playback interrupt and its head line,
-the bridge's command register gating the registers, and migration.
+setting a bridged requester takes, the failed DMA with the bridge's bus
+master bit clear, the playback interrupt and its head line, the bridge's
+command register gating the registers, and migration.
+``tests/qtest/sn-builder-test.c`` builds the ``tezro-ip53`` machine and
+checks the bridge, the card behind it and its interrupt reaching PIC input
+1 of head 0.

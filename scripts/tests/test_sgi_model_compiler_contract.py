@@ -1355,6 +1355,141 @@ class PicIo9DescriptorTests(unittest.TestCase):
         with self.assertRaisesRegex(CompileError, "multiple PCI functions route"):
             compile_model(model)
 
+    def io9_with_audio_behind_bridge(self):
+        model = self.io9_with_isp12160()
+        model["components"].extend([
+            {"id": "fixture-bridge", "name": "Synthetic PCI2050",
+             "kind": "subfunction", "hardware_kind": "ti-pci2050",
+             "parent": "fixture-io9", "provenance": "derived",
+             "identity": {"pci_revision": 1}},
+            {"id": "fixture-audio", "name": "Synthetic ICE1724",
+             "kind": "subfunction", "hardware_kind": "ice1724",
+             "parent": "fixture-io9", "provenance": "derived",
+             "identity": {"pci_revision": 1}},
+        ])
+        model["connections"].extend([
+            {"component": "fixture-bridge", "bus": "fixture-pic-pci0",
+             "role": "endpoint", "pci_device": 3, "pci_function": 0,
+             "provenance": "derived"},
+            {"component": "fixture-audio", "bus": "fixture-pic-pci0",
+             "role": "endpoint", "pci_device": 2, "pci_function": 0,
+             "behind": 3, "intx_pin": "inta", "provenance": "derived"},
+        ])
+        return model
+
+    def audio_functions(self, model):
+        entry = compile_model(model)
+        board = next(item for item in entry["io_boards"]
+                     if item["id"] == "fixture-io9")
+        return {item["kind"]: item for item in board["pci"]}
+
+    def test_io9_function_behind_a_bridge_gets_a_computed_route(self):
+        functions = self.audio_functions(self.io9_with_audio_behind_bridge())
+
+        self.assertNotIn("intx_pin", functions["ti-pci2050"])
+        self.assertNotIn("pic_input", functions["ti-pci2050"])
+        audio = functions["ice1724"]
+        # INTA of secondary device 2 is INTC at the head, and INTC of
+        # device 3 reaches PIC input 3 - 1.
+        self.assertEqual((audio["behind"], audio["pci_device"]), (3, 2))
+        self.assertEqual(audio["head_pin"], "intc")
+        self.assertEqual(audio["pic_input"], 2)
+
+    def test_io9_bridge_swizzle_follows_the_secondary_device(self):
+        model = self.io9_with_audio_behind_bridge()
+        audio = next(item for item in model["connections"]
+                     if item["component"] == "fixture-audio")
+        audio.update({"pci_device": 3, "intx_pin": "intb"})
+
+        function = self.audio_functions(model)["ice1724"]
+        # INTB of device 3 is INTA at the head: input 3 - 1.
+        self.assertEqual(function["head_pin"], "inta")
+        self.assertEqual(function["pic_input"], 2)
+        # INTA of device 3 is INTD at the head, which no source maps.
+        audio["intx_pin"] = "inta"
+        with self.assertRaisesRegex(CompileError, "no PIC input rule for INTD"):
+            compile_model(model)
+
+    def test_io9_behind_refuses_a_head_pin_without_a_pic_rule(self):
+        model = self.io9_with_audio_behind_bridge()
+        audio = next(item for item in model["connections"]
+                     if item["component"] == "fixture-audio")
+        # INTA of secondary device 1 is INTB at the head.
+        audio.update({"pci_device": 1, "intx_pin": "inta"})
+
+        with self.assertRaisesRegex(CompileError, "no PIC input rule for INTB"):
+            compile_model(model)
+
+    def test_io9_behind_takes_secondary_devices_0_to_15(self):
+        for device, accepted in ((14, True), (16, False)):
+            with self.subTest(device=device):
+                model = self.io9_with_audio_behind_bridge()
+                audio = next(item for item in model["connections"]
+                             if item["component"] == "fixture-audio")
+                audio["pci_device"] = device
+                if accepted:
+                    compile_model(model)
+                else:
+                    with self.assertRaisesRegex(CompileError,
+                                                "between 0 and 15"):
+                        compile_model(model)
+
+    def test_behind_is_refused_outside_an_io9_board(self):
+        model = _resolved("origin300")
+        connection = next(item for item in model["connections"]
+                          if item.get("role") == "endpoint"
+                          and "pci_device" in item)
+        connection["behind"] = 2
+
+        with self.assertRaisesRegex(CompileError, "sets behind outside an IO9"):
+            compile_model(model)
+
+    def test_io9_behind_must_name_a_bridge_by_its_kind(self):
+        model = self.io9_with_audio_behind_bridge()
+        audio = next(item for item in model["connections"]
+                     if item["component"] == "fixture-audio")
+        # Device 4 is the BCM5701, not a bridge.
+        audio["behind"] = 4
+
+        with self.assertRaisesRegex(CompileError, "not a PCI-to-PCI bridge"):
+            compile_model(model)
+
+    def test_io9_behind_takes_a_computed_input_only(self):
+        model = self.io9_with_audio_behind_bridge()
+        audio = next(item for item in model["connections"]
+                     if item["component"] == "fixture-audio")
+        audio["pic_input"] = 2
+
+        with self.assertRaisesRegex(CompileError, "computed, not authored"):
+            compile_model(model)
+
+    def test_io9_bridge_has_no_pin_and_no_parent_bridge(self):
+        for field, value in (("intx_pin", "inta"), ("pic_input", 5),
+                             ("behind", 1)):
+            with self.subTest(field=field):
+                model = self.io9_with_audio_behind_bridge()
+                bridge = next(item for item in model["connections"]
+                              if item["component"] == "fixture-bridge")
+                bridge[field] = value
+
+                with self.assertRaisesRegex(CompileError, "takes no behind"):
+                    compile_model(model)
+
+    def test_io9_rejects_a_duplicate_slot_behind_a_bridge(self):
+        model = self.io9_with_audio_behind_bridge()
+        model["components"].append(
+            {"id": "fixture-audio2", "name": "Synthetic second ICE1724",
+             "kind": "subfunction", "hardware_kind": "ice1724",
+             "parent": "fixture-io9", "provenance": "derived",
+             "identity": {"pci_revision": 1}})
+        model["connections"].append(
+            {"component": "fixture-audio2", "bus": "fixture-pic-pci0",
+             "role": "endpoint", "pci_device": 2, "pci_function": 0,
+             "behind": 3, "intx_pin": "inta", "provenance": "derived"})
+
+        with self.assertRaisesRegex(CompileError, "duplicate PCI devfn"):
+            compile_model(model)
+
     def test_ip53_bedrock_clock_is_projected_as_checked_hz(self):
         model = self.model_with_pic_io9()
         components = {item["id"]: item for item in model["components"]}

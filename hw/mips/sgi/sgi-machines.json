@@ -96914,6 +96914,22 @@
               "serial-dma-experimental": true
             },
             {
+              "kind": "ti-pci2050",
+              "pci-device": 2,
+              "pci-function": 0,
+              "revision": 1
+            },
+            {
+              "behind": 2,
+              "head-pin": "intc",
+              "intx-pin": "inta",
+              "kind": "ice1724",
+              "pci-device": 2,
+              "pci-function": 0,
+              "pic-input": 1,
+              "revision": 1
+            },
+            {
               "intx-pin": "inta",
               "kind": "isp12160",
               "pci-device": 3,

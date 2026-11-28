@@ -2349,10 +2349,31 @@ def _one_wire_identities(model: dict, components: dict[str, dict],
 _HUB_PCI_KINDS = {"isp1040": "ISP1040", "ioc3": "IOC3"}
 _BEDROCK_IO_BOARD_KINDS = {"ip34": "FUEL", "io8": "IO8"}
 _BEDROCK_PCI_KINDS = {"isp12160": "ISP12160", "ioc3": "IOC3", "lucent-ohci": "LUCENT_OHCI"}
-_IO9_PCI_REVISIONS = {
-    "isp12160": 0x06, "ioc4": 0x53, "bcm5701": 0x00,
+# The IO9's PCI parts: the reported revision, and whether the part is a
+# PCI-to-PCI bridge, the fact `behind` placement reads.
+_IO9_PCI_KINDS = {
+    "isp12160": {"revision": 0x06},
+    "ioc4": {"revision": 0x53},
+    "bcm5701": {"revision": 0x00},
+    "ti-pci2050": {"revision": 0x01, "bridge": True},
+    "ice1724": {"revision": 0x01},
 }
-_IO9_INTX_PINS = {"inta", "intb", "intc", "intd"}
+_IO9_INTX_PINS = ("inta", "intb", "intc", "intd")
+
+
+def _swizzled_pin(pin: str, device: int) -> str:
+    """The pin a device's @pin shows on its bridge's primary bus: the
+    PCI-to-PCI bridge swizzle, (pin + device) mod 4."""
+    return _IO9_INTX_PINS[(_IO9_INTX_PINS.index(pin) + device) % 4]
+
+
+def _io9_pic_input(device: int, pin: str) -> int:
+    """The PIC input of INTA or INTC at @device: device - 1. No source
+    gives INTB or INTD, so those are refused."""
+    if pin not in ("inta", "intc"):
+        raise CompileError(
+            f"no PIC input rule for {pin.upper()} at device {device}")
+    return device - 1
 
 
 def _ioc3_has_ethernet(components: dict[str, dict], ioc3_id: str) -> bool:
@@ -2904,6 +2925,20 @@ def _compile_io_board(model: dict, components: dict[str, dict], entry: dict) -> 
     return io_board
 
 
+def _refuse_behind_outside_io9(model: dict,
+                               components: dict[str, dict]) -> None:
+    """Only the IO9 compile path reads `behind`; elsewhere it would be
+    silently ignored."""
+    for connection in model["connections"]:
+        if "behind" not in connection:
+            continue
+        board = _board_ancestor(components, components[connection["component"]])
+        if board is None or board.get("hardware_kind") != "io9":
+            raise CompileError(
+                f"'{connection['component']}' sets behind outside an IO9 "
+                "board, which is the only board that reads it")
+
+
 def _compile_pic_io_records(model: dict, graph: dict,
                             modules_by_id: dict[str, int],
                             first_attachment: int,
@@ -3077,28 +3112,52 @@ def _compile_pic_io_records(model: dict, graph: dict,
                     and component["id"] != board["id"]
                     and _is_within(components, component, board["id"])):
                 kind = component.get("hardware_kind")
-                if kind not in _IO9_PCI_REVISIONS:
+                if kind not in _IO9_PCI_KINDS:
                     raise CompileError(
                         f"IO9 PCI component '{component['id']}' has "
                         f"unsupported hardware kind '{kind}'")
+                bridge = _IO9_PCI_KINDS[kind].get("bridge", False)
+                behind = connection.get("behind")
                 device = _integer(
                     connection, "pci_device", component["id"], 5)
-                if not 1 <= device <= 4:
+                # Behind a bridge, the device is a slot on its secondary bus.
+                if behind is None and not 1 <= device <= 4:
                     raise CompileError(
                         f"IO9 PCI device for '{component['id']}' must be "
                         "between 1 and 4")
+                if behind is not None and not 0 <= device <= 15:
+                    raise CompileError(
+                        f"IO9 PCI device for '{component['id']}' behind a "
+                        "bridge must be between 0 and 15")
                 function = connection.get("pci_function", 0)
                 if (type(function) is not int or not 0 <= function <= 7):
                     raise CompileError(
                         f"IO9 PCI function for '{component['id']}' must be "
                         "between 0 and 7")
+                if bridge and ({"behind", "intx_pin", "pic_input"}
+                               & connection.keys()):
+                    raise CompileError(
+                        f"IO9 PCI bridge '{component['id']}' takes no "
+                        "behind, INTx pin or PIC input")
+                if behind is not None:
+                    if type(behind) is not int or not 1 <= behind <= 4:
+                        raise CompileError(
+                            f"IO9 PCI component '{component['id']}' "
+                            "is behind a device outside 1 to 4")
+                    if "pic_input" in connection:
+                        raise CompileError(
+                            f"IO9 PCI component '{component['id']}' is "
+                            "behind a bridge, so its PIC input is "
+                            "computed, not authored")
                 pin = connection.get("intx_pin")
-                if pin not in _IO9_INTX_PINS:
+                if not bridge and pin not in _IO9_INTX_PINS:
                     raise CompileError(
                         f"IO9 PCI component '{component['id']}' has "
                         "missing or unsupported INTx pin")
                 pic_input = connection.get("pic_input")
-                if type(pic_input) is not int or not 0 <= pic_input <= 7:
+                if (not bridge and behind is None
+                        and (type(pic_input) is not int
+                             or not 0 <= pic_input <= 7)):
                     raise CompileError(
                         f"IO9 PCI component '{component['id']}' has "
                         "missing or out-of-range PIC input")
@@ -3107,15 +3166,20 @@ def _compile_pic_io_records(model: dict, graph: dict,
                 revision = (selected["revision"] if selected is not None
                             else _integer(component.get("identity", {}),
                                           "pci_revision", component["id"], 8))
-                if revision != _IO9_PCI_REVISIONS[kind]:
+                if revision != _IO9_PCI_KINDS[kind]["revision"]:
                     raise CompileError(
                         f"IO9 PCI part '{component['id']}' has unsupported "
                         f"{kind} revision {revision}")
                 entry = {
                     "kind": kind, "revision": revision,
                     "pci_device": device, "pci_function": function,
-                    "intx_pin": pin, "pic_input": pic_input,
                 }
+                if not bridge:
+                    entry["intx_pin"] = pin
+                if behind is not None:
+                    entry["behind"] = behind
+                elif not bridge:
+                    entry["pic_input"] = pic_input
                 if kind == "ioc4":
                     facts = component.get("ioc4")
                     clock_hz = (facts.get("clock_hz")
@@ -3138,16 +3202,43 @@ def _compile_pic_io_records(model: dict, graph: dict,
                         f"IO9 non-IOC4 PCI part '{component['id']}' has "
                         "IOC4-only clock input")
                 functions.append((device, function, entry, connection))
-        functions.sort(key=lambda item: (item[0], item[1]))
+        # A function behind a bridge reaches the head through the bridge, a
+        # function of the head: the bridge's swizzle gives the pin the head
+        # sees and the PIC's rule its input.
+        for _device, _function, entry, _connection in functions:
+            if "behind" not in entry:
+                continue
+            host = [other for _d, _f, other, _c in functions
+                    if "behind" not in other
+                    and other["pci_device"] == entry["behind"]
+                    and _IO9_PCI_KINDS[other["kind"]].get("bridge")]
+            if not host:
+                raise CompileError(
+                    f"IO9 board '{board['id']}': a function is behind "
+                    f"device {entry['behind']}, which is not a PCI-to-PCI "
+                    "bridge on that head")
+            entry["head_pin"] = _swizzled_pin(entry["intx_pin"],
+                                              entry["pci_device"])
+            try:
+                entry["pic_input"] = _io9_pic_input(entry["behind"],
+                                                    entry["head_pin"])
+            except CompileError as error:
+                raise CompileError(
+                    f"IO9 board '{board['id']}': {error}") from None
+        functions.sort(key=lambda item: (
+            item[2].get("behind", item[0]), "behind" in item[2],
+            item[0], item[1]))
         seen_devfns = set()
         seen_pic_inputs = set()
         for device, function, entry, _connection in functions:
-            devfn = (device, function)
+            devfn = (entry.get("behind"), device, function)
             if devfn in seen_devfns:
                 raise CompileError(
                     f"IO9 board '{board['id']}' has duplicate PCI devfn "
                     f"{devfn}")
             seen_devfns.add(devfn)
+            if "pic_input" not in entry:
+                continue
             if entry["pic_input"] in seen_pic_inputs:
                 raise CompileError(
                     f"IO9 board '{board['id']}': multiple PCI functions "
@@ -3891,6 +3982,7 @@ def compile_model(model: dict) -> dict:
                          for entry in graph["io_boards"]]
             xio_attachments = graph["xio_attachments"]
             xio_slots = graph["xio_slots"]
+        _refuse_behind_outside_io9(model, components)
         pci_host_bridges = []
         has_io9 = any(item.get("kind") == "board"
                       and item.get("hardware_kind") == "io9"

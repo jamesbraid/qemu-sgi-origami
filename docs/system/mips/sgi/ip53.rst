@@ -278,6 +278,8 @@ Supported devices
 - IOC4 on IO9: :doc:`hardware/ioc4`
 - BCM5701 Ethernet on IO9: :doc:`hardware/bcm570x`
 - QLogic ISP12160 SCSI on IO9: :doc:`hardware/qlogic-isp`
+- TI PCI2050 bridge and the ICE1724 audio behind it, on the Tezro tower's
+  IO9 head: :doc:`hardware/ti-pci2050`, :doc:`hardware/sgi-dm8`
 - DS1744 timekeeper: :doc:`hardware/timekeepers`
 - Origin 3000 :term:`bricks <brick>`, as reference compositions only, including the
   IP53 module layers: :doc:`hardware/bricks`
@@ -406,8 +408,7 @@ Missing devices
 
 - The Onyx 350's four-port USB card, factory disk attachment and serial
   daughtercard.
-- The TI ``104c:ac28`` PCI-to-PCI bridge and the other PCI functions in
-  the Tezro captures.
+- The other PCI functions in the Tezro captures.
 - IOC4's ATA, keyboard and mouse ports beyond what :doc:`hardware/ioc4`
   lists.
 - Every G2 and G2N brick, and any NUMAlink peer.
@@ -724,6 +725,16 @@ IO9 and its PCI routes
      - 4
      - ``0x00``
      - 3
+   * - TI PCI2050 (``tezro-ip53`` only)
+     - ``104c:ac28``
+     - 2
+     - ``0x01``
+     - none
+   * - ICE1724 (``tezro-ip53`` only)
+     - ``1412:1724``
+     - 2 on the bridge's secondary bus
+     - ``0x01``
+     - 1
 
 Every captured IP53 inventory places these functions at IRIX PCI ids 1,
 3 and 4, *observed*. PIC configuration devices are its internal slots
@@ -734,6 +745,12 @@ from any IO9; one Tezro PROM prints a BCM570x revision of ``15``
 numbered one below its device, the linux-ip35 ``pci-sgipic.c``
 convention (lines 51-100, 383-413), a *software expectation*. The
 physical routes are *unknown*.
+
+The ``tezro-ip53`` topology adds the tower's onboard audio: a TI PCI2050
+at device 2 and, behind it, the ICE1724 as the DM8's ``ac97`` variant.
+Its INTA reaches the head through the bridge swizzle as INTC of device 2,
+and so PIC input 1. :ref:`sgi-ti-pci2050-placement` rates each part of
+that placement. The other Tezro topologies do not have it.
 
 .. _sgi-ip53-pic:
 
