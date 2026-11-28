@@ -228,6 +228,12 @@ value at all and is described under Refusals.
      - Junk-bus timing, PIO request credit depth, IPI access words
      - Refused until written, then plain.
      - accepted writes a *software expectation*
+   * - ``0x2011_0008`` (``SH2_FIRMWARE_REMAP``)
+     - Remap enable (bit 60) and offset (32:24), written when the firmware
+       shadows its image (``devices/shub/shub2-to-shell.md`` section 3)
+     - Refused until written, then plain; no remap happens.
+     - the write a *software expectation*; the meaning *inferred*; stored only, an
+       *approximation*; the effect on flash accesses *unknown*
    * - 27 pairs from ``0x1000_0480`` to ``0x1000_1a00``, listed below
        (``SH2_RTC1_INT_CONFIG`` and ``SH2_RTC1_INT_ENABLE`` are the pair at
        ``0x1000_1480`` and ``0x1000_1500``)
@@ -320,7 +326,7 @@ including the memory engine's command word at ``0x2_0088`` (the firmware sets
 its bit 50); the credit register at ``0x1_00d8`` is storage here, and whether
 it reads back 2 after the firmware's write is a test of the package that
 reaches the jump into EFI; the L1-supplied low 16 bits of the debug word at
-``0x101d_0380``; ``0x2011_0008``, ``0x2000_0000`` and ``0x2001_0018``; the
+``0x101d_0380``; ``0x2000_0000`` and ``0x2001_0018``; the
 network link words at ``0x5000_0000`` and ``0x5000_0010``; the interrupt
 retarget write at ``0x1000_0400`` and the PMI writes at ``0x1000_0880`` and
 above beyond the pairs listed; the four-entry tables at ``0x1006_0000``,
