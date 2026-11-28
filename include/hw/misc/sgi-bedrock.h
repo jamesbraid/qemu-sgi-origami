@@ -12,6 +12,7 @@
 #include "hw/misc/sgi-bedrock-pi.h"
 #include "hw/misc/sgi-bedrock-xb.h"
 #include "hw/misc/sgi-pio-forward.h"
+#include "hw/mips/sgi/sn-poll-sleep.h"
 
 #define TYPE_SGI_BEDROCK "sgi-bedrock"
 OBJECT_DECLARE_SIMPLE_TYPE(SGIBedrockState, SGI_BEDROCK)
@@ -261,6 +262,13 @@ struct SGIBedrockState {
      */
     int64_t park_cpu_base[SGI_BEDROCK_PROCESSORS][SGI_BEDROCK_PROCESSORS];
     uint8_t park_mask;
+
+    /* Poll-sleep: host time, not migrated; poll[slot] is that vCPU's alone. */
+    bool poll_sleep;
+    bool (*poll_pc_in_prom)(void *opaque, unsigned int slot);
+    bool (*poll_line_pending)(CPUState *cs);
+    void *poll_opaque;
+    SGIPollSleep poll[SGI_BEDROCK_PROCESSORS];
 };
 
 bool sgi_bedrock_hub_registers_permitted(SGIBedrockState *s);

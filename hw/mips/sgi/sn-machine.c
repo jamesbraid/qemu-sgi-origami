@@ -46,6 +46,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/misc/sgi-xio-port.h"
 #include "hw/mips/sgi/baseio.h"
+#include "hw/mips/sgi/sn-poll-sleep.h"
 #include "hw/misc/sgi-ioc3.h"
 #include "hw/mips/sgi/xio-board.h"
 #include "hw/misc/sgi-xio-link.h"
@@ -376,6 +377,9 @@ struct SGIMachineState {
     SGIIdleDetect idle_detect;
     /* The default pipe's raster managers, or 0 for the catalogue's. */
     uint32_t rm_count;
+    /* Unset: on from SGI_POLL_SLEEP_DEFAULT_ON_CPUS processors, else off. */
+    bool poll_sleep;
+    bool poll_sleep_set;
     /* The topology's IP53 runtime profile applies to this machine. */
     bool ip53_runtime_enabled;
     size_t ip53_widget_zero_host;
@@ -10067,6 +10071,13 @@ static bool sgi_machine_processor_fits(const SGIMachineState *s,
     return false;
 }
 
+/* The poll-sleep setting: what was set, else on from enough processors. */
+static bool sgi_machine_poll_sleep(const SGIMachineState *s)
+{
+    return s->poll_sleep_set ? s->poll_sleep :
+           MACHINE(s)->smp.cpus >= SGI_POLL_SLEEP_DEFAULT_ON_CPUS;
+}
+
 static bool sgi_machine_realize(MachineState *machine, Error **errp)
 {
     SGIMachineState *s = SGI_MACHINE(machine);
@@ -10435,6 +10446,11 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
     sgi_machine_build_module_containers(machine, t);
 
     kind = sgi_machine_topology_node0(t)->asic_kind;
+    if (kind == SGI_MODEL_ASIC_KIND_HUB &&
+        s->poll_sleep_set && s->poll_sleep) {
+        error_setg(errp, "poll-sleep needs a Bedrock machine");
+        return false;
+    }
     /*
      * One loop creates every node, the ASIC kind selecting the device
      * type from this two-entry table. The two kinds share no fields, so
@@ -10756,6 +10772,9 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
             }
             qdev_prop_set_bit(DEVICE(node), "last-node",
                               node_index == node_count - 1);
+            if (sgi_machine_poll_sleep(s)) {
+                qdev_prop_set_bit(DEVICE(node), "poll-sleep", true);
+            }
             {
                 g_autofree char *name =
                     g_strdup_printf("node%u-flash", node_index);
@@ -12549,6 +12568,22 @@ static void sgi_machine_set_origin300_l1cmd_compat(Object *obj, bool value,
     SGI_MACHINE(obj)->origin300_l1cmd_compat = value;
 }
 
+static bool sgi_machine_get_poll_sleep(Object *obj, Error **errp)
+{
+    return sgi_machine_poll_sleep(SGI_MACHINE(obj));
+}
+
+static void sgi_machine_set_poll_sleep(Object *obj, bool value, Error **errp)
+{
+    SGIMachineState *s = SGI_MACHINE(obj);
+
+    if (sgi_machine_built("poll-sleep", errp)) {
+        return;
+    }
+    s->poll_sleep = value;
+    s->poll_sleep_set = true;
+}
+
 static void sgi_machine_get_elsc_dip_switches(Object *obj, Visitor *v,
                                               const char *name, void *opaque,
                                               Error **errp)
@@ -13235,6 +13270,16 @@ static void sgi_machine_class_init(ObjectClass *oc, const void *data)
         "catalogue's count. Refused when a pipe -device replaces the "
         "default or the launch has none; a pipe -device takes rm-count= "
         "itself.");
+
+    object_class_property_add_bool(oc, "poll-sleep",
+                                   sgi_machine_get_poll_sleep,
+                                   sgi_machine_set_poll_sleep);
+    object_class_property_set_description(oc, "poll-sleep",
+        "Not hardware: let a processor that keeps reading one unchanged "
+        "register in PROM code sleep its host thread, so a large machine "
+        "does not spin a host core per waiting processor. Bedrock machines "
+        "under multi-threaded TCG only. On by default from 128 "
+        "processors, off below.");
 
     object_class_property_add(oc, "elsc-dip-switches", "uint8", NULL,
                               sgi_machine_get_elsc_dip_switches,

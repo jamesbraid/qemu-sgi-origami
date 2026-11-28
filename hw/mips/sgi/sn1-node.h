@@ -116,6 +116,7 @@ typedef struct SN1NodeState {
     bool ni_route;
     bool promdata_filter;
     bool promdata_fast;
+    bool poll_sleep;
 
     /*
      * The topology's Bedrock node record, set by the machine before
