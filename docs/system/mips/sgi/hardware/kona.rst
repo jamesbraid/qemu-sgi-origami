@@ -283,7 +283,8 @@ tile workers the engine draws on, 0 drawing on the thread of the access, and
 ``x-pool-tile`` the tile size in pixels (default 32), each a model choice
 with no hardware counterpart. ``x-engine-inline`` (default off) runs the
 command stream inside each access instead of on the worker, so a test reads
-what a store did; it has no hardware counterpart either. The engine's managed
+what a store did; it has no hardware counterpart either. The shell turns it
+on for an Origin 3000 pipe. The engine's managed
 area is 1280 by 1024.
 
 The catalogue's ``gpu`` setting turns on ``x-gpu`` (host GPU drawing, off
@@ -917,7 +918,11 @@ low-water cause and sleeps.
 
 A display list a processor invokes runs on the engine's worker thread (inside
 the access with ``x-engine-inline``), so the store returns while the pipe
-still has work. The shell takes the credits and interrupts the worker raises
+still has work. The worker's DMA reaches RAM only, so a pipe whose host
+memory the fabric reaches through device callbacks, the Origin 3000's
+:term:`Bedrock` inbound window, runs its stream inside the access and reads
+``x-engine-inline`` as on, a model choice. The shell takes the credits and
+interrupts the worker raises
 at its next access or at its bottom half, whichever is first. Command-stream
 stores queue behind the work, up to 65,536 stores, after which the next
 waits. A charged store also waits while the worker holds 32 stores not yet
@@ -1111,7 +1116,9 @@ A channel the engine runs but has blanked scans out black, so the GVO head is
 black until a video format runs on it.
 Head 0's retrace is also the pipe's frame boundary for buffer swaps, an
 *approximation*: which channel's retrace the display generator completes a
-swap at is *unknown*. The consoles are made when the pipe is realized, not as
+swap at is *unknown*. A swap the pipe reaches after a retrace has begun
+shows at the next one: the retrace does not wait for the drawing in front of
+a swap (*inferred*). The consoles are made when the pipe is realized, not as
 channels start, because a console made later queues behind the text consoles
 and QEMU's lookup of a console by device and head aborts on a text console.
 
@@ -1254,6 +1261,10 @@ that matches no sink, or several, is reported once with ``error_report`` and
 the board's frames are not made; a sink created after that is not found.
 The sink gets one frame for each frame period of the format, at the
 channel's frame rate (the first field's retrace of an interlaced format).
+Each frame is read from board memory as drawing leaves it, without waiting
+for drawing in flight, so one can show a primitive part drawn or lack queued
+work until the next frame repairs it. Whether the board's video output can
+tear this way is *unknown*; the model's behaviour is an *approximation*.
 The picture is 10-bit planar 4:2:2, limited range, from the head's wide
 pixels, which carry ten of the gamma RAM's twelve bits for the GVO head. The
 matrix is
@@ -1454,8 +1465,8 @@ Model limits
 - The pipe's DMA goes to one widget, and its interrupt packets are sent to
   the widget the destination register names. The worker's DMA reaches guest
   RAM only: a target that is not RAM fails like one the fabric cannot complete.
-  With ``x-engine-inline`` the DMA goes through the bus and may reach device
-  space. Both are model choices.
+  With ``x-engine-inline``, which an Origin 3000 pipe always has, the DMA
+  goes through the bus and may reach device space. Both are model choices.
 - The GVO board's logic, converter, genlock, look-up table and frame
   buffer are not modelled (:ref:`the GVO option <sgi-kona-gvo>`); no other
   option board is. Genlock, stereo, swap groups and multiple pipes are not
