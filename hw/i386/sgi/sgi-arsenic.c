@@ -64,6 +64,9 @@ struct SGIArsenicState {
     /* Takes the plane the registers describe, a moment after the last write. */
     QEMUTimer *mode_timer;
     uint32_t reg[BLOCK_SIZE / 4];
+    /* The flat panel's status device, present when panel_id is not 0. */
+    SGIArsenicPanel panel;
+    uint8_t panel_id;
     uint32_t retrace;
     uint32_t frozen_line;
     int64_t epoch_ns;
@@ -209,9 +212,11 @@ static uint64_t arsenic_read(void *opaque, hwaddr addr, unsigned size)
         val = (val & ~R_ARS_BIST_FAIL_MASK) | R_ARS_BIST_DONE_MASK;
         break;
     case A_ARS_I2C:
-    case A_ARS_I2CFP:
         /* No device: both lines read low. */
         val = 0;
+        break;
+    case A_ARS_I2CFP:
+        val = sgi_arsenic_panel_read(&s->panel);
         break;
     case A_ARS_VT_XY:
         val = (val & R_ARS_VT_XY_VT_FREEZE_MASK) |
@@ -289,6 +294,15 @@ static void arsenic_write(void *opaque, hwaddr addr, uint64_t val,
     case A_ARS_FRM_SIZE_PIXEL:
         arsenic_trace_plane(s);
         break;
+    }
+    if (addr == A_ARS_I2CFP) {
+        uint32_t ev;
+
+        sgi_arsenic_panel_write(&s->panel, val);
+        ev = sgi_arsenic_panel_take_event(&s->panel);
+        if (ev) {
+            trace_sgi_arsenic_panel(ev >> 8, ev & 0xff);
+        }
     }
     switch (addr) {
     case A_ARS_FRM_SIZE_TILE:
@@ -570,6 +584,7 @@ static void arsenic_reset_hold(Object *obj, ResetType type)
     SGIArsenicState *s = SGI_ARSENIC(obj);
 
     memset(s->reg, 0, sizeof(s->reg));
+    sgi_arsenic_panel_reset(&s->panel, s->panel_id);
     s->reg[A_ARS_VT_INTR01 / 4] = ARS_VT_INTR_PARKED;
     s->reg[A_ARS_VT_INTR23 / 4] = ARS_VT_INTR_PARKED;
     s->retrace = 0;
@@ -602,6 +617,11 @@ static void arsenic_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "sgi-arsenic: the dma-memory link is not set");
         return;
     }
+    if (s->panel_id > 7) {
+        error_setg(errp, "sgi-arsenic: x-panel-id is a 3-bit id, 0 to 7");
+        return;
+    }
+    g_assert(sgi_arsenic_panel_size() == sizeof(SGIArsenicPanel));
     address_space_init(&s->dma_as, s->dma_mr, "sgi-arsenic.dma");
     s->sc = sgi_arsenic_scanout_new();
     sgi_scanout_init(&s->scanout, dev, &arsenic_head_ops, s);
@@ -634,6 +654,33 @@ static int arsenic_post_load(void *opaque, int version_id)
     return 0;
 }
 
+static bool arsenic_panel_needed(void *opaque)
+{
+    SGIArsenicState *s = opaque;
+
+    return s->panel.id != 0;
+}
+
+static const VMStateDescription arsenic_panel_vmstate = {
+    .name = TYPE_SGI_ARSENIC "/panel",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = arsenic_panel_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(panel.id, SGIArsenicState),
+        VMSTATE_UINT32(panel.power, SGIArsenicState),
+        VMSTATE_UINT32(panel.scl_low, SGIArsenicState),
+        VMSTATE_UINT32(panel.sda_low, SGIArsenicState),
+        VMSTATE_UINT32(panel.dev_low, SGIArsenicState),
+        VMSTATE_UINT32(panel.phase, SGIArsenicState),
+        VMSTATE_UINT32(panel.bits, SGIArsenicState),
+        VMSTATE_UINT32(panel.shift, SGIArsenicState),
+        VMSTATE_UINT32(panel.read, SGIArsenicState),
+        VMSTATE_UINT32(panel.more, SGIArsenicState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription arsenic_vmstate = {
     .name = TYPE_SGI_ARSENIC,
     .version_id = 1,
@@ -646,12 +693,18 @@ static const VMStateDescription arsenic_vmstate = {
         VMSTATE_INT64(epoch_ns, SGIArsenicState),
         VMSTATE_TIMER_PTR(frame_timer, SGIArsenicState),
         VMSTATE_END_OF_LIST()
+    },
+    .subsections = (const VMStateDescription * const []) {
+        &arsenic_panel_vmstate,
+        NULL
     }
 };
 
 static const Property arsenic_properties[] = {
     DEFINE_PROP_LINK("dma-memory", SGIArsenicState, dma_mr,
                      TYPE_MEMORY_REGION, MemoryRegion *),
+    /* The flat panel's id, 0 for no panel; 5 is the 1600SW. */
+    DEFINE_PROP_UINT8("x-panel-id", SGIArsenicState, panel_id, 0),
 };
 
 static void arsenic_class_init(ObjectClass *oc, const void *data)

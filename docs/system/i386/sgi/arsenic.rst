@@ -357,14 +357,16 @@ item says otherwise).
   spare bit at bit 0, so white is ``0xfffe``) and ``0x24000000`` for 32 bits
   (``0xRRGGBBxx``, white ``0xffffff00``). That fixes the engine's own byte
   order, and the order the display back end scans out stays *unknown*
-  (*software expectation*, cobalt 2d-blit-video page, unreviewed, review queued).
+  (*software expectation*, cobalt 2d-blit-video page, unreviewed).
 - **I2C.** Bit 0 is data and bit 1 is clock in both registers. Writing a 1 pulls
-  the line low and a 0 lets it float high, and a read returns 1 while the line is
-  low (open drain). The CRT's DDC reader tries the three device write addresses
+  the line low and a 0 lets it float high, and a read returns 1 while the line
+  is low (open drain). The CRT's DDC reader tries the three device write addresses
   ``0xa2``, ``0xa6`` and ``0xa0``, three times each. The flat panel's status
   device is at write address ``0x70`` and read address ``0x71`` through ``0x010``
-  (*software expectation*, floor, unreviewed). The model has no device on either
-  bus, so every read returns 0 on both lines (*approximation*).
+  (*software expectation*, floor, unreviewed). Without a panel the model has no
+  device on either bus, so every read returns 0 on both lines
+  (*approximation*). With a panel selected, the flat-panel bus has the status
+  device of :ref:`sgi-visws-arsenic-panel` and the CRT bus still has none.
 
 What may be approximated
 ========================
@@ -638,6 +640,8 @@ none``). The picture is what the registers describe at that moment
   the model uses 75 Hz and 800 lines, and a write to either restarts the
   frame (*approximation*).
 
+.. _sgi-visws-arsenic-panel:
+
 Mode and panel fallback
 -----------------------
 
@@ -663,10 +667,122 @@ The PROM chooses its mode record from bits 7:5 of the panel status byte
 With no device on the I2C bus both lines read 0, there is no answer, and the
 PROM falls back to 1024 by 768 at 75 Hz with no flat panel. The NT miniport then
 falls back to its own mode table the same way (*software expectation*, floor,
-unreviewed). The model has no panel, so the PROM's console is 1024 by 768 at
-75 Hz (*approximation*). The mode tables, the 26 rows of PROM 1.1005 and the 27
+unreviewed). Without a panel selected the model has none, so the PROM's console is
+1024 by 768 at 75 Hz (*approximation*). The mode tables, the 26 rows of PROM 1.1005 and the 27
 of the NT miniport, agree on clock, totals and ``M N P`` in 24 rows, and are in
 the cobalt repository's display page.
+
+The flat-panel status device
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+What the programs do on the flat-panel bus, and what the model does about it.
+"PROM" is PROM 1.1005. "NT miniport" is SGI's NT 4.0 display miniport from the
+Cobalt graphics driver 5.2.4, read by disassembly, and "panel library" is the
+``sgiFP.dll`` that driver ships. The PROM and the miniport carry the same
+bit-bang routines (the same line masks and the same sequence of start, address,
+data and stop), so their transfers are one protocol.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 40 20
+
+   * - Fact
+     - Where
+     - Rating
+   * - The status read is a start condition, the address byte ``0x71`` (the
+       device must acknowledge), one data byte answered with a not-acknowledge,
+       then a stop. There is no command or register byte.
+     - PROM ``0x1140927`` and ``0x11409a5``; NT miniport ``0x1cff0`` with
+       transfer routine ``0x1cf50``
+     - *software expectation*
+   * - The status write is a start, the address byte ``0x70``, one data byte
+       and a stop. It is always the byte just read with bit 2 changed.
+     - PROM ``0x11409be``; NT miniport ``0x1d062``
+     - *software expectation*
+   * - Before a transfer the PROM releases both lines and gives up, with no
+       answer, unless both read high. Both programs' transfer routines then
+       clock out up to nine stop conditions to free a stuck bus before the
+       start (PROM ``0x1142f47`` and ``0x1142ea5``, NT miniport ``0x1ce9e``).
+     - PROM ``0x1140927``; NT miniport ``0x1ce9e``
+     - *software expectation*
+   * - The PROM reads the byte up to twice and the miniport up to three times.
+       A failed read counts as no panel, and so does an id of 0.
+     - PROM ``0x113175c``; NT miniport ``0x119f0`` to ``0x11a0e``
+     - *software expectation*
+   * - Bits 7:5 of the byte are the panel id. The PROM acts on 3, 4 and 5
+       (table above) and treats every other value as no panel. The NT miniport
+       treats every non-zero id as a panel.
+     - PROM ``0x113175c``; NT miniport ``0x1d03a`` and ``0x11a0e``
+     - *software expectation*
+   * - Id 5 is SGI's 1600SW digital panel, 1600 by 1024.
+     - Linux frame buffer driver, panel names; cobalt display page
+     - *software expectation*
+   * - For id 5 the PROM writes the status byte back with bit 2 set (ids 3 and 4
+       pick their record and write nothing); the NT miniport sets bit 2 for the video power state "on" and clears it
+       for standby, suspend and off. Bit 2 set therefore means the panel is on
+       (the cobalt page's name for it, power-save, has the opposite sense).
+     - PROM ``0x1140a05``; NT miniport ``0x1ca7e`` and ``0x1d0a8``
+     - *inferred*
+   * - Bits 4:3 and 1:0 of the byte: every program writes back what it read, and
+       none reads them.
+     - same
+     - *unknown*
+   * - With a panel the NT miniport lists only the mode records that carry the
+       flat-panel timing flag (``0x1000``) and not the key flag (``0x2000``),
+       which in its table is 1600 by 1024 at 60 Hz alone, and leaves the other
+       records unlisted. Without a panel it lists the records without the flag.
+     - NT miniport ``0x1afa2`` to ``0x1afc3``
+     - *software expectation*
+   * - Both Windows 2000 display drivers find the panel from the drive windows
+       the PROM left set (the two registers at ``0x10028`` and ``0x1002c``),
+       not from the bus.
+     - cobalt display page, framebuffer-driver floor
+     - *software expectation*, floor, unreviewed
+   * - With a panel the NT miniport reads an EDID over this bus at the write
+       addresses ``0xa2``, ``0xa6`` and ``0xa0``: it writes offset 0, then in
+       a second transfer reads 256, 256 and 128 bytes, and accepts a block whose version byte
+       is 1 or 2 and whose checksum is zero. A device that does not answer is
+       retried and ignored. The panel's EDID bytes are not held.
+     - NT miniport ``0x1d0ea``, ``0x1d182`` and ``0x1d20e``
+     - *software expectation* (transfers), *unknown* (the bytes)
+   * - A second device at ``0x50`` takes a one-byte value in a sub-address of
+       the form ``(channel or 0x24) << 2``, with levels 0 to 63. The panel
+       library reaches it for brightness, the gamma ramp and a sensor, through
+       a raw-transfer request of the display driver. What it controls is not
+       held.
+     - panel library exports ``sgiFP_SetBrightness``, ``sgiFP_GetBrightness``,
+       ``sgiFP_RxSensor``, ``sgiFP_TxSensor``; NT miniport ``0x1348a``
+     - *software expectation* (address and form), *unknown* (meaning)
+
+The model implements the status device alone, and only when the ``x-panel-id``
+property of ``sgi-arsenic`` is set to a panel id from 1 to 7 (the default, 0,
+is no panel and keeps the behaviour above). It answers the two addresses
+``0x70`` and ``0x71``, returns the id in bits 7:5 and bit 2 as last written, and
+returns 0 in the other bits. A write changes bit 2 only. Reset clears bit 2. The
+bus is wired-AND with no clock stretching, takes no time and reads back the
+master's own drive, so a read of ``0x010`` returns bit 1 for the clock held low
+and bit 0 for the data held low by either side (*approximation*). Any other
+address, the EDID addresses and device ``0x50`` do not answer, so a master gets
+a not-acknowledge (*approximation*). The CRT bus keeps no device. A panel id the
+programs treat differently (the PROM ignores 1, 2, 6 and 7) is passed through as
+given. Panel ids 3 and 4 have a PROM record and no known product, and the NT
+miniport lists only the 1600 by 1024 record for them too.
+
+Results of runs on the model (not hardware facts, so unrated; ``visws320``,
+PROM 1.1005, console on the display, screendumps). With ``x-panel-id=5`` the
+PROM's console and menus are 1600 by 1024 and the PROM reads the status byte
+twice and writes it back with bit 2 set. Ids 4 and 3 give a 1280 by 1024 and a
+1024 by 768 console, and id 1 a 1024 by 768 console with no write-back. Windows
+NT 4.0 SP4 with Cobalt graphics 5.2.4 reaches its logon and desktop at
+1600 by 1024, shows an ``Invalid Display Settings`` dialog for the 640 by 480
+mode it had saved, and lists only 1600 by 1024 at 60 Hz in 256 colours, 32768
+colours and true colour, with no 1280 by 1024 mode, as its mode filter says. It
+reads the status byte four more times and tries each of the three EDID addresses
+39 times, with no answer. Windows 2000 reaches a 1600 by 1024 true-colour desktop
+with the same kind of bus traffic; there is no run of it without a panel, and it
+finds the panel from the drive windows, so this does not show the id mattered to
+it. Without a panel the 12 modes from 640 by 480 to 1280 by 1024 are offered
+(an earlier run on the model, not repeated here).
 
 Self-test
 ---------
@@ -895,9 +1011,14 @@ Each item below is an *approximation* or *unknown*, with what would settle it.
    * - What a stop does to scan-out, and the stop-wait sense of the PROM
      - *unknown*
      - A capture of a real machine's stop
-   * - Flat panel, DDC, the second I2C device and the panel ids other than 3, 4
-       and 5
-     - *approximation*
+   * - Which bits of the panel status byte a panel latches, its reset value and
+       whether it keeps bit 2 across a reset; bits 4:3 and 1:0; the effect of
+       bit 2
+     - *unknown*, *approximation*
+     - A flat-panel 320 or 540, or the specification
+   * - The panel's EDID, DDC on the CRT bus, the brightness device at ``0x50``,
+       and the panel ids other than 3, 4 and 5
+     - *unknown*, not modelled
      - A flat-panel 320 or 540, or the specification
    * - Cursor, capture block and the 10-bit gamma map
      - *approximation*, *unknown*

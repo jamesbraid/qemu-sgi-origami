@@ -6,6 +6,7 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "sgi-migrate.h"
 #include "hw/core/registerfields.h"
 #include "hw/i386/sgi/sgi-arsenic-regs.h"
 
@@ -26,12 +27,17 @@ static char *tmp_dir;
 static char *log_path;
 static unsigned serial;
 
-static QTestState *start(void)
+static QTestState *start_with(const char *extra)
 {
     g_free(log_path);
     log_path = g_strdup_printf("%s/log-%u", tmp_dir, serial++);
     return qtest_initf("-machine visws320 -nic none -d unimp,guest_errors "
-                       "-D %s", log_path);
+                       "-D %s %s", log_path, extra);
+}
+
+static QTestState *start(void)
+{
+    return start_with("");
 }
 
 static bool log_has(const char *text)
@@ -645,6 +651,159 @@ static void dot_clock_frame(void)
     qtest_quit(qts);
 }
 
+/* The flat-panel bus as the PROM and the NT miniport drive it. */
+#define PANEL_ADDR_WRITE 0x70
+#define PANEL_ADDR_READ 0x71
+#define PANEL_POWER 0x04
+
+static bool sda_high(QTestState *qts)
+{
+    return !(rd(qts, A_ARS_I2CFP) & R_ARS_I2CFP_SDA_MASK);
+}
+
+/* Both lines are set from the master's side; 1 pulls the line low. */
+static void lines(QTestState *qts, unsigned scl_low, unsigned sda_low)
+{
+    wr(qts, A_ARS_I2CFP, (scl_low << R_ARS_I2CFP_SCL_SHIFT) |
+                         (sda_low << R_ARS_I2CFP_SDA_SHIFT));
+}
+
+static void i2c_start(QTestState *qts)
+{
+    lines(qts, 1, 0);
+    lines(qts, 0, 0);
+    lines(qts, 0, 1);
+    lines(qts, 1, 1);
+}
+
+static void i2c_stop(QTestState *qts)
+{
+    lines(qts, 1, 1);
+    lines(qts, 0, 1);
+    lines(qts, 0, 0);
+}
+
+static void i2c_bit_out(QTestState *qts, bool bit)
+{
+    lines(qts, 1, !bit);
+    lines(qts, 0, !bit);
+    lines(qts, 1, !bit);
+}
+
+static bool i2c_bit_in(QTestState *qts)
+{
+    bool bit;
+
+    lines(qts, 1, 0);
+    lines(qts, 0, 0);
+    bit = sda_high(qts);
+    lines(qts, 1, 0);
+    return bit;
+}
+
+static bool i2c_write_byte(QTestState *qts, uint8_t byte)
+{
+    for (int i = 7; i >= 0; i--) {
+        i2c_bit_out(qts, (byte >> i) & 1);
+    }
+    return !i2c_bit_in(qts);
+}
+
+static uint8_t i2c_read_byte(QTestState *qts, bool ack)
+{
+    uint8_t v = 0;
+
+    for (int i = 0; i < 8; i++) {
+        v = (v << 1) | i2c_bit_in(qts);
+    }
+    i2c_bit_out(qts, !ack);
+    return v;
+}
+
+/* The status read: -1 when the address is not acknowledged. */
+static int panel_status(QTestState *qts)
+{
+    int v = -1;
+
+    i2c_start(qts);
+    if (i2c_write_byte(qts, PANEL_ADDR_READ)) {
+        v = i2c_read_byte(qts, false);
+    }
+    i2c_stop(qts);
+    return v;
+}
+
+static bool panel_set(QTestState *qts, uint8_t status)
+{
+    bool ok;
+
+    i2c_start(qts);
+    ok = i2c_write_byte(qts, PANEL_ADDR_WRITE) && i2c_write_byte(qts, status);
+    i2c_stop(qts);
+    return ok;
+}
+
+/* The PROM and NT read bits 7:5 as the panel id; 5 is the 1600SW. */
+static void panel_status_byte(void)
+{
+    QTestState *qts = start_with("-global sgi-arsenic.x-panel-id=5");
+
+    g_assert_cmphex(panel_status(qts), ==, 0xa0);
+    qtest_quit(qts);
+
+    qts = start();
+    g_assert_cmpint(panel_status(qts), ==, -1);
+    qtest_quit(qts);
+}
+
+/* Only bit 2 is written, and a reset clears it. The id stays. */
+static void panel_power_bit(void)
+{
+    QTestState *qts = start_with("-global sgi-arsenic.x-panel-id=5");
+
+    g_assert_true(panel_set(qts, 0xff));
+    g_assert_cmphex(panel_status(qts), ==, 0xa4);
+    qtest_outb(qts, 0xcf9, 0x06);
+    qtest_qmp_eventwait(qts, "RESET");
+    g_assert_cmphex(panel_status(qts), ==, 0xa0);
+    qtest_quit(qts);
+}
+
+/* The EDID addresses and the device at 0x50 do not answer. */
+static void panel_other_addresses(void)
+{
+    static const uint8_t addrs[] = { 0x50, 0xa0, 0xa2, 0xa6 };
+    QTestState *qts = start_with("-global sgi-arsenic.x-panel-id=5");
+
+    for (unsigned i = 0; i < ARRAY_SIZE(addrs); i++) {
+        i2c_start(qts);
+        g_assert_false(i2c_write_byte(qts, addrs[i]));
+        i2c_stop(qts);
+    }
+    qtest_quit(qts);
+}
+
+/* Bit 2 survives a migration. */
+static void panel_migrate(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-arsenic-panel-XXXXXX", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s/migration.sock", dir);
+    const char *machine = "-machine visws320 -nic none "
+                          "-global sgi-arsenic.x-panel-id=5";
+    QTestState *from = qtest_initf("%s", machine);
+    QTestState *to = qtest_initf("%s -incoming defer", machine);
+
+    g_assert_true(panel_set(from, PANEL_POWER));
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    g_assert_cmphex(panel_status(to), ==, 0xa4);
+    qtest_quit(from);
+    qtest_quit(to);
+    g_rmdir(dir);
+}
+
 static void reset(void)
 {
     QTestState *qts = start();
@@ -687,6 +846,11 @@ int main(int argc, char **argv)
                    scan_out_totals_not_set);
     qtest_add_func("/sgi-arsenic/dot-clock-frame", dot_clock_frame);
     qtest_add_func("/sgi-arsenic/reset", reset);
+    qtest_add_func("/sgi-arsenic/panel-status-byte", panel_status_byte);
+    qtest_add_func("/sgi-arsenic/panel-power-bit", panel_power_bit);
+    qtest_add_func("/sgi-arsenic/panel-other-addresses",
+                   panel_other_addresses);
+    qtest_add_func("/sgi-arsenic/panel-migrate", panel_migrate);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);
