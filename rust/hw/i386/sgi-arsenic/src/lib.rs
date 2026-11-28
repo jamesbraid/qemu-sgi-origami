@@ -5,6 +5,7 @@
 
 use std::ffi::c_void;
 
+mod panel;
 mod regs;
 
 use regs::{

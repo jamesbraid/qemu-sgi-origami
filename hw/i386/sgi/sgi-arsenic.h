@@ -69,6 +69,21 @@ int sgi_arsenic_scanout_compose(void *sc, const uint32_t *reg,
                                 SGIArsenicRows *rows);
 void sgi_arsenic_timing(const uint32_t *reg, SGIArsenicTiming *out);
 
+/* The flat-panel I2C bus in rust/hw/i386/sgi-arsenic, behind register 0x010. */
+typedef struct SGIArsenicPanel {
+    uint32_t id, power;
+    uint32_t scl_low, sda_low, dev_low;
+    uint32_t phase, bits, shift, read, more;
+    uint32_t event;
+} SGIArsenicPanel;
+
+size_t sgi_arsenic_panel_size(void);
+void sgi_arsenic_panel_reset(SGIArsenicPanel *p, uint32_t id);
+uint32_t sgi_arsenic_panel_read(const SGIArsenicPanel *p);
+void sgi_arsenic_panel_write(SGIArsenicPanel *p, uint32_t val);
+/* What the last write did on the bus, kind in 11:8 and byte in 7:0, or 0. */
+uint32_t sgi_arsenic_panel_take_event(SGIArsenicPanel *p);
+
 /* Words of the plane description a GPU compose reads in place of the registers. */
 #define SGI_ARSENIC_PLANE_WORDS 1104
 /*
