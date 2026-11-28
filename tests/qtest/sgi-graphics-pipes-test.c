@@ -397,7 +397,7 @@ static void test_catalogue_records(void)
           "every Fuel has its VPro graphics slot at widget 13" },
     };
     static const char *const unbuilt[] = {
-        "v6", "v8", "v10", "ir4", "ir", "reality", "rad4c-km", "rad1",
+        "v6", "v8", "v10", "ir", "reality", "rad4c-km", "rad1",
     };
     const QListEntry *e;
     QDict *slot, *product;
@@ -1262,6 +1262,75 @@ static void test_onyx3400_ir_config_answer(void)
 }
 
 /*
+ * An InfiniteReality pipe in the Onyx 350's widget-10 slot: absent until
+ * fitted, then alive at its PIC port with the KONA identity, across a reset.
+ */
+static void test_ip53_kona(void)
+{
+    static const struct {
+        const char *product, *board;
+        uint32_t class_word;
+    } cases[] = {
+        { "ir3", "030-1398-002 rev B", 1 },
+        { "ir4", "030-1398-002 rev B", 2 },
+    };
+    const Launch *l = launch_for("onyx350-ip53");
+    const uint64_t pipe = SPACE_IO + UINT64_C(10) * UINT64_C(0x1000000);
+    QTestState *qts = start(l, "");
+
+    g_assert_cmphex(qtest_readl(qts, SPACE_IO + IP53_XBOW_LINK_AUX(10)) &
+                    IP53_XBOW_AUX_PRESENT, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, SPACE_IO + IP53_XBOW_LINK_STATUS(10)) &
+                    IP53_XBOW_LINK_ALIVE, ==, 0);
+    qtest_quit(qts);
+
+    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_autofree char *more = g_strdup_printf(
+            "-device sgi-kona,slot=widget-10,product=%s", cases[i].product);
+        g_autofree char *board = NULL;
+        g_autofree char *product = NULL;
+        g_autofree char *hub = NULL;
+        g_autofree char *ktown2 = NULL;
+        uint32_t id;
+
+        qts = start(l, more);
+        product = qom_text(qts, "/machine/module0/widget-10", "product");
+        g_assert_cmpstr(product, ==, cases[i].product);
+        /* The Ktown2 cable and the Bedrock's crossbar port are the host's. */
+        ktown2 = qom_text(qts, "/machine/module0/widget-10", "ktown2");
+        g_assert_cmpstr(ktown2, ==, "true");
+        hub = qom_text(qts, "/machine/module0/widget-10",
+                       "fabric-hub-widget");
+        g_assert_cmpstr(hub, ==, "11");
+        id = qtest_readl(qts, pipe + 4);
+        g_assert_cmphex((id >> 12) & 0xffff, ==, 0xc102);
+        g_assert_cmphex((id >> 1) & 0x7ff, ==, 0x2aa);
+        g_assert_cmphex(qtest_readl(qts, pipe + 0x64) & 7, ==, 0);
+        for (int reset = 0; reset < 2; reset++) {
+            if (reset) {
+                qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
+            }
+            g_assert_cmphex(qtest_readl(qts,
+                                        SPACE_IO + IP53_XBOW_LINK_AUX(10)) &
+                            IP53_XBOW_AUX_PRESENT, ==, IP53_XBOW_AUX_PRESENT);
+            g_assert_cmphex(qtest_readl(qts,
+                                        SPACE_IO + IP53_XBOW_LINK_STATUS(10)) &
+                            IP53_XBOW_LINK_ALIVE, ==, IP53_XBOW_LINK_ALIVE);
+        }
+        qtest_writel(qts, pipe + 0x8003c0, 0x8800);
+        g_assert_cmphex(qtest_readl(qts, pipe + 0x8003d0) & 3, ==,
+                        cases[i].class_word);
+        board = geometry_board(qts, pipe);
+        g_assert_cmpstr(board, ==, cases[i].board);
+        qtest_quit(qts);
+    }
+    /* One pipe at most: a V12 beside the InfiniteReality pipe is refused. */
+    assert_refused(l, "-device sgi-kona,slot=widget-10,product=ir4 "
+                   "-device sgi-odyssey,slot=widget-12,product=v12",
+                   "builds at most 1 graphics pipe");
+}
+
+/*
  * The Onyx2 rack's second pipe, Crossbow 1 widget E (io7), which node
  * board 2 controls. Processors 2 and 3 sit on node board 2, and each
  * processor's own I/O space reaches its own Hub's Crossbow.
@@ -1480,6 +1549,7 @@ int main(int argc, char **argv)
                    test_onyx3400_ir_config_answer);
     qtest_add_func("/sgi-graphics-pipes/multi/geometry-board-part",
                    test_geometry_board_part);
+    qtest_add_func("/sgi-graphics-pipes/ip53-kona", test_ip53_kona);
     qtest_add_func("/sgi-graphics-pipes/multi/migration",
                    test_multi_migration);
     qtest_add_func("/sgi-graphics-pipes/multi/reset", test_multi_reset);
