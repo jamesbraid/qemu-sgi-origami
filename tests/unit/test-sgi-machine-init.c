@@ -18,6 +18,8 @@ typedef struct ToolRun {
 
 static const char *tool;
 static char *scratch;
+/* Runs pass --skip-fsync: fsync took 10-22 s a run on a busy CI disk. */
+static bool sync_runs;
 
 static void tool_run_clear(ToolRun *run)
 {
@@ -33,6 +35,9 @@ static ToolRun run_toolv(GSpawnChildSetupFunc setup, const char *const *args)
     ToolRun run = { 0 };
 
     g_ptr_array_add(argv, (gpointer)tool);
+    if (!sync_runs) {
+        g_ptr_array_add(argv, (gpointer)"--skip-fsync");
+    }
     for (; *args; args++) {
         g_ptr_array_add(argv, (gpointer)*args);
     }
@@ -88,6 +93,7 @@ static void test_help(void)
 
     g_assert_true(run_succeeded(&run));
     g_assert_nonnull(strstr(run.out, "--machine OPTIONS"));
+    g_assert_nonnull(strstr(run.out, "--skip-fsync"));
     tool_run_clear(&run);
 }
 
@@ -440,11 +446,16 @@ static void test_origin200(void)
         { "nvram0-clock", 16 }, { "module0-nvram", 2048 },
     };
     time_t before = time(NULL);
-    g_autofree char *dir = create_and_check(
-        "o200", "origin200,topology=origin200,nodes=1", false, stores,
-        ARRAY_SIZE(stores));
+    g_autofree char *dir = NULL;
     gsize size;
-    g_autofree uint8_t *flash = read_store(dir, "node0-flash", &size);
+    g_autofree uint8_t *flash = NULL;
+
+    /* The one run that keeps the tool's default of flushing. */
+    sync_runs = true;
+    dir = create_and_check("o200", "origin200,topology=origin200,nodes=1",
+                           false, stores, ARRAY_SIZE(stores));
+    sync_runs = false;
+    flash = read_store(dir, "node0-flash", &size);
 
     /*
      * A payload too short to reach the configuration block leaves the
