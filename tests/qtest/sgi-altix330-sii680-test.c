@@ -1,12 +1,13 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
- * SiI680 stage 1 tests: the controller on the Altix 330's PIC head 1, with an
- * ATAPI DVD-ROM as primary master, driven the way the stock PROM drives it.
+ * SiI680 stage 1 tests: the controller the Altix 330 puts on PIC head 1, with
+ * the -drive if=ide DVD-ROM as primary master, driven as the stock PROM does.
  */
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
+#include "qobject/qlist.h"
 #include "qemu/bswap.h"
 
 #define PIC_WIDGET (0x800000000ULL + (15ULL << 24))
@@ -47,11 +48,8 @@ static char *iso_path;
 static QTestState *ide_start(const char *extra)
 {
     return qtest_initf("-machine altix330 "
-                       "-device sii680,bus=pic-head-1.0,addr=4,id=ide0 "
-                       "-drive if=none,id=cd0,format=raw,media=cdrom,"
-                       "readonly=on,file=%s "
-                       "-device ide-cd,bus=ide0.0,unit=0,drive=cd0 %s",
-                       iso_path, extra);
+                       "-drive if=ide,id=cd0,format=raw,media=cdrom,"
+                       "readonly=on,file=%s %s", iso_path, extra);
 }
 
 static uint32_t cfg_r(QTestState *qts, unsigned reg)
@@ -398,6 +396,58 @@ static void test_placement(void)
     qtest_quit(qts);
 }
 
+/* With no -drive if=ide the controller exists and has no medium. */
+static void test_no_drive_no_medium(void)
+{
+    QTestState *qts = qtest_init("-machine altix330");
+    g_autofree char *tree = qtest_hmp(qts, "info qtree");
+
+    g_assert_cmphex(cfg_r(qts, 0), ==, 0x06801095);
+    g_assert_nonnull(strstr(tree, "dev: sii680"));
+    g_assert_null(strstr(tree, "dev: ide-"));
+    ide_enable(qts, 1);
+    g_assert_cmphex(tf_r(qts, TF_STATUS), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The -drive if=ide medium is the ide-cd on the primary master. */
+static void test_drive_is_primary_master(void)
+{
+    QTestState *qts = ide_start("");
+    g_autofree char *tree = qtest_hmp(qts, "info qtree");
+    const char *ctl = strstr(tree, "dev: sii680");
+    const char *cd = strstr(tree, "dev: ide-cd");
+
+    g_assert_nonnull(ctl);
+    g_assert_nonnull(cd);
+    g_assert_true(cd == g_strrstr(tree, "dev: ide-cd"));
+    g_assert_nonnull(strstr(cd, "unit = 0"));
+    g_assert_nonnull(strstr(ctl, "bus: ide.0"));
+    qtest_quit(qts);
+}
+
+/* Stage 1 raises no interrupt, so only head 0 has INTx wiring. */
+static void test_no_head1_intx_wiring(void)
+{
+    QTestState *qts = ide_start("");
+    QDict *reply = qtest_qmp(qts, "{'execute': 'qom-list', 'arguments': "
+                             "{'path': '/machine'}}");
+    QList *props = qdict_get_qlist(reply, "return");
+    QListEntry *e;
+    unsigned gates = 0;
+
+    g_assert_nonnull(props);
+    QLIST_FOREACH_ENTRY(props, e) {
+        const char *name = qdict_get_str(qobject_to(QDict, e->value), "name");
+
+        gates += !!strstr(name, "intx-or");
+    }
+    /* The SAS controller's eight inputs on head 0 and nothing else. */
+    g_assert_cmpuint(gates, ==, 8);
+    qobject_unref(reply);
+    qtest_quit(qts);
+}
+
 static void make_iso(void)
 {
     g_autofree uint8_t *data = g_malloc0(SECTORS * SECTOR_SIZE);
@@ -444,6 +494,12 @@ int main(int argc, char **argv)
                    test_byte_count_blocks);
     qtest_add_func("/sgi-altix330-sii680/reset", test_reset);
     qtest_add_func("/sgi-altix330-sii680/placement", test_placement);
+    qtest_add_func("/sgi-altix330-sii680/no-drive-no-medium",
+                   test_no_drive_no_medium);
+    qtest_add_func("/sgi-altix330-sii680/drive-is-primary-master",
+                   test_drive_is_primary_master);
+    qtest_add_func("/sgi-altix330-sii680/no-head1-intx-wiring",
+                   test_no_head1_intx_wiring);
     ret = g_test_run();
     unlink(iso_path);
     rmdir(tmp_dir);

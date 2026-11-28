@@ -8,7 +8,8 @@ Silicon Image SiI680: PCI ATA/133 controller
 
 Used in :ref:`altix330`: the node board's DVD-ROM drive is attached to a
 SiI680 (*observed*) on the 33 MHz segment of the :term:`PIC`'s second bus
-(*inferred*).
+(*inferred*). The machine fits the model at device 4 of that head
+(*approximation*, :ref:`sgi-sii680-placement`).
 
 .. seealso::
 
@@ -16,12 +17,12 @@ SiI680 (*observed*) on the 33 MHz segment of the :term:`PIC`'s second bus
 
 The SiI680 is Silicon Image's two-channel PCI to ATA/133 bridge. This page is
 the contract for a QEMU model, the ``sii680`` type in ``hw/ide/``, built in
-two stages. The tree has no such type at this page's revision: each statement
-about the model is what a device change would be written against. Stage 1 is
-what the stock :term:`PROM`'s SiI680 driver touches, enough to see and read a
-DVD-ROM. Stage 2 is what a Linux driver needs on top. No Silicon Image data
-sheet is held, so a statement about the real part's registers is what a driver
-does, not what the hardware is. Facts are rated as described in
+two stages. Stage 1 exists and :ref:`altix330` fits it; stage 2 is not built,
+so each stage 2 statement is what a device change would be written against.
+Stage 1 is what the stock :term:`PROM`'s SiI680 driver touches, enough to see
+and read a DVD-ROM. Stage 2 is what a Linux driver needs on top. No Silicon
+Image data sheet is held, so a statement about the real part's registers is
+what a driver does, not what the hardware is. Facts are rated as described in
 :ref:`sgi-ratings`.
 
 .. _sgi-sii680-sources:
@@ -112,16 +113,17 @@ Placement and interrupts
 - The model puts it at device 4 of PIC head 1, which is B1 (*inferred*,
   :ref:`altix330`), on the head's own bus: a guest sees ``02:04.0``, not
   ``d1:04.0``. It adds no bridge, as their parts and ids are *unknown*. This
-  is an *approximation*: the console shows ``d1:04.0`` behind bridges the
-  model lacks. Device 4 is inside the PROM's scan of devices 1 to 4 of both
-  heads (*observed*, :ref:`altix330`).
-- Head 1's INTx lines are wired to nothing today. The machine wires them by
-  the PROM's rule for the PIC, which puts device 4's INTA on input 3. The rule
-  is a *software expectation* for the Altix 350's PIC (:ref:`altix350`, the
-  PROM's routine; *inferred* for the riser) and *inferred* for the 330's, and
-  does not cover a device behind a bridge.
-- Stage 1 raises no interrupt: the PROM never enables one
-  (*software expectation*). Stage 2 drives INTA for both channels.
+  is an *approximation*, device number included: the console shows
+  ``d1:04.0`` behind bridges the model lacks, so 4 is the number on bus
+  ``d1``, not a PIC slot. Device 4 is inside the PROM's scan of devices 1 to
+  4 of both heads (in a model run, :ref:`altix330`).
+- Head 1's INTx lines are wired to nothing, and the machine leaves them so:
+  stage 1 raises no interrupt, as the PROM never enables one
+  (*software expectation*). Stage 2 drives INTA for both channels and must
+  wire head 1 by the PROM's rule for the PIC, which puts device 4's INTA on
+  input 3. The rule is a *software expectation* for the Altix 350's PIC
+  (:ref:`altix350`, the PROM's routine; *inferred* for the riser) and
+  *inferred* for the 330's, and does not cover a device behind a bridge.
 
 Stage 1: what the PROM touches
 ==============================
@@ -196,16 +198,38 @@ the read loop, not run): a guest polling with DRQ clear that long is expected.
 The DVD and what the PROM boots from it
 ---------------------------------------
 
-The real drive is a ``MATSHITADVD-ROM SR-8178``, primary master (*observed*);
-the model attaches one ``ide-cd`` there (``-drive if=ide,media=cdrom,index=0``).
+The real drive is a ``MATSHITADVD-ROM SR-8178``, primary master (*observed*).
+The machine attaches the user's ``-drive if=ide,media=cdrom,index=0`` there as
+an ``ide-cd``, and invents no medium: with no such drive the controller is
+present and empty, and the PROM finds no drive (*inferred*, not run). Stage 1
+models one ATAPI CD on the primary master only (*approximation*), so an
+``ide-hd`` at index 0 and any drive at indexes 1 to 3 are refused at start-up.
 The PROM reads 2048-byte blocks and tries GPT, El Torito, then MBR. Its El
 Torito driver scans the volume descriptors from sector 16 and makes a child
 device for each bootable catalogue entry of media type 0 to 4. It has no ISO
 9660 file system driver, only FAT (*software expectation*; the absence is
 *inferred* from its symbols and strings), so it boots only the El Torito
 image, a FAT volume holding the loader. An install DVD's payload must sit on
-the disc beyond that image or on a second disk. Whether an end-to-end boot
-works, and how each media type is handled, is *unknown* until a PROM run.
+the disc beyond that image or on a second disk.
+
+A run of the stock PROM on the model with a CD image on the controller is
+a model run only: it shows the model and the PROM agree, not that a
+real 330 does. The PROM prints ``Seg: 2 Bus: 0 Dev: 4 Func: 0 - Silicon Image
+Sil0680 Ultra ATA detected: Firmware Rev 2``, and ``map -r`` lists ``fs0`` as
+``Acpi(PNP0A03,2)/Pci(4|0)/Ata(Primary,Master)/CDROM(Entry0)``.
+``fs0:\efi\boot`` holds 5 files totalling 13,681,473 bytes dated 12/13/05:
+``initrd`` (9,425,182), ``textmenu`` (2,254), ``elilo.conf`` (660),
+``bootia64.efi`` (324,096) and ``linux`` (3,929,281). So the PROM shows the
+boot image as a FAT volume, not the ISO tree, as the El Torito expectation
+says; the missing ISO 9660 driver stays *inferred*. The loader ``bootia64.efi``
+loaded the disc's kernel ``2.6.5-7.244-default`` (it reports platform ``sn2``),
+which printed through ``SAL ACPI: generating SSDTs...DONE.`` and nothing after
+in the 5 minutes to the stop of the run: whether it was slow or stuck is
+*unknown*. With ``-d guest_errors,unimp`` the model logged 51 accesses to
+unmodelled BARs 1 to 4, reads and writes at offsets ``0x2``, ``0x6`` and
+``0xa`` (in that model run). All were reported late in the run and none
+in the PROM phase; the log was not kept, and which BAR and which agent made
+them is *unknown*. How the PROM handles each media type is *unknown*.
 
 Stage 2: what a Linux driver needs
 ==================================
@@ -278,6 +302,9 @@ Limits and departures
   registers have no effect and unlisted BAR 5 offsets read 0. An
   ``lspci -nnvv`` and the driver's ``sil680: BA5_EN`` debug line from a real
   330 would settle them.
+- Linux: stage 1 has no configuration registers beyond the header, no register
+  behind BARs 1 to 4 and no DMA. Whether a Linux driver binds, and what it then
+  does, is *unknown*.
 - ATAPI identity: INQUIRY answers with the core's ``QEMU`` and ``QEMU
   DVD-ROM``, 36 bytes; the console's drive line shows ``MATSHITADVD-ROM
   SR-8178`` (*observed*). What the PROM prints is *unknown*.
@@ -285,13 +312,10 @@ Limits and departures
   extended bus-master registers, bridges or timing behaviour. Stage 1 has no
   IDENTIFY, DMA, interrupt, no register behind BARs 1 to 4, and no BAR 5.
 - The 330 cannot migrate (its CPU blocks it): no round trip exists.
-- Open, the main risk of stage 1: whether the PROM's PCI initialisation gives
-  BAR 0 a base at or below ``0xffff`` on the 330's topology, and whether its
-  I/O accesses reach a BAR through the PIC's short device windows (the PIC has
-  no direct I/O window, a *software expectation*: :ref:`sgi-pic`), is
-  *unknown*: that code was not read. A PROM run settles it, as a device in
-  ``map -r`` or not; if it is absent, try the one-BAR fallback of the identity
-  table.
+- Open: whether the real 330's PROM gives BAR 0 a base at or below ``0xffff``
+  and reaches a BAR through the PIC's short device windows (the PIC has no
+  direct I/O window, a *software expectation*: :ref:`sgi-pic`) is *unknown*.
+  On the model the device appeared in ``map -r`` (run above).
 - Open: whether the PROM's PCI layer treats class and prog-if (native-mode IDE)
   specially in assigning BARs or interrupts, whether it probes BAR 5, the
   interrupt record it writes for head 1, and which Linux driver binds on a
@@ -300,26 +324,31 @@ Limits and departures
 Tests
 =====
 
-None of these qtests exists at this page's revision. The change that adds the
-device must add them, each with a mutant that must fail it. They prove the
-page and the model agree, not that either matches the hardware.
+The stage 1 qtests exist in ``tests/qtest/sgi-altix330-sii680-test.c``; the
+stage 2 qtests do not, and the change that builds stage 2 must add them, each
+with a mutant that must fail it. They prove the page and the model agree, not
+that either matches the hardware.
 
 The stage 1 qtests follow the primary BAR layout (BARs 0 to 4); the BAR 0
 only fallback is taken only if the PROM fails to place the I/O space.
 
-Stage 1, in a new ``tests/qtest`` file for the ``altix330`` machine: the
-identity; BARs 0 to 4 as I/O of 8, 4, 8, 4 and 16 bytes gated by the
-command register, BAR 5 reading 0; ATAPI PIO on a small ISO (INQUIRY type 5,
+Stage 1, in that file, which starts ``altix330`` with ``-drive
+if=ide,media=cdrom`` and no ``-device``: the identity; BARs 0 to 4 as I/O of 8,
+4, 8, 4 and 16 bytes gated by the command register, BAR 5 reading 0; ATAPI
+PIO on a small ISO (INQUIRY type 5,
 TEST UNIT READY, REQUEST SENSE, READ CAPACITY(10), READ(10) of sector 16
 returning ``CD001``) through the 16-bit data register; a replay of the PROM's
 PACKET write order (device/head ``0xa0``, features ``0``, cylinder low
-``0xfe`` and high ``0xff``, device control ``0x0a``, then PACKET ``0xa0``) by 8-bit task-file and 16-bit data accesses, where stray
-device/head writes of ``0x0a``, ``0x06`` and ``0x02`` leave unit 0 selected
+``0xfe`` and high ``0xff``, device control ``0x0a``, then PACKET ``0xa0``) by
+8-bit task-file and 16-bit data accesses, where stray device/head writes of
+``0x0a``, ``0x06`` and ``0x02`` leave unit 0 selected
 and the byte count of each block comes from cylinder low and high;
 reset; the placement (device 4 of head 1 reads
 ``1095:0680``, every other function on both heads reads all ones, the SAS
-controller is unchanged); and BAR 0 reached through the PIC's device window,
-or the reason it cannot be.
+controller is unchanged); BAR 0 reached through the PIC's device window; the
+controller present with no ``ide-cd`` and a status of 0 when no drive is
+given; the drive as the one ``ide-cd``, unit 0, on the controller's primary
+bus; and no INTx wiring on head 1.
 
 Stage 2: sizes of BARs 1 to 5; config reset, read-back, the read-only bits and
 the ``0x8a`` write that must take; a replay of ``pata_sil680``'s init and of
@@ -332,5 +361,8 @@ Review
 
 The changed claims were independently re-reviewed at the previous revision
 (3cfbf0e8ec4) and cleared; the one should-fix and the nits from that review are
-applied here. The full review of this page and the chips pages it follows is
-still required before the device lands.
+applied here. The edits that say stage 1 exists and describe the placement,
+the drive attachment, the head 1 interrupt wiring and the model run were
+reviewed independently once (not cleared; the findings are applied) and await a
+renewed independent review of the amended text. The full review of this page
+and the chips pages it follows is still required before the device lands.
