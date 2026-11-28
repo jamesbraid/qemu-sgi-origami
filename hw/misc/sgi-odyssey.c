@@ -80,6 +80,10 @@
 /* How long a VM stop, reset or save waits for the engine to finish. */
 #define ODSY_QUIESCE_NS (10 * NANOSECONDS_PER_SECOND)
 
+/* The virtual clock for event ev's trace, read only while ev is traced. */
+#define ODSY_VTIME(ev) (trace_event_get_state_backends(ev) ? \
+                        qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) : 0)
+
 static const hwaddr odyssey_fifo_page_base[2] = {
     ODSY_USER_CMD_FIFO, ODSY_CMD_FIFO,
 };
@@ -136,6 +140,8 @@ static void odyssey_send_packet(SGIOdysseyState *s,
     s->test_last_interrupt_addr = where;
     s->test_last_interrupt_value = p->vector |
                                    (p->level ? SGI_XIO_INTERRUPT_SET : 0);
+    trace_sgi_odyssey_packet(p->vector, p->level,
+                             ODSY_VTIME(TRACE_SGI_ODYSSEY_PACKET));
     sgi_xio_send_interrupt(&s->fabric_as, where, p->vector, p->level);
 }
 
@@ -289,7 +295,6 @@ typedef struct OdysseyCompose {
     bool busy;                  /* the board was drawing as the job began */
     OdysseyDamage damage;       /* the lines to compose; all if it fell back */
     int r;
-    bool job_done;              /* the job has returned; any thread */
     bool finished;              /* a pre_update took the result already */
     QemuEvent ran;
     void (*done)(void *done_opaque);
@@ -331,12 +336,7 @@ static void odyssey_pump(SGIOdysseyState *s, bool sync_dirty)
     if (!s->engine || s->in_pump) {
         return;
     }
-    if (s->compose && !qatomic_read(&s->compose->job_done)) {
-        /* The job holds the device lock: its end runs the pump. */
-        s->pump_late = true;
-        s->pump_late_sync |= sync_dirty;
-        return;
-    }
+    trace_sgi_odyssey_pump(ODSY_VTIME(TRACE_SGI_ODYSSEY_PUMP));
     s->in_pump = true;
     sgi_head_work_enter_work();
     WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
@@ -372,6 +372,7 @@ static void odyssey_notify(void *opaque)
 {
     SGIOdysseyState *s = opaque;
 
+    trace_sgi_odyssey_notify(ODSY_VTIME(TRACE_SGI_ODYSSEY_NOTIFY));
     qatomic_inc(&s->progress);
     qemu_cond_broadcast(&s->wake);
     qemu_bh_schedule(s->bh);
@@ -445,8 +446,7 @@ static bool odyssey_wait(SGIOdysseyState *s, OdysseyWait *w)
 /* The virtual time of a traced access, so a replay can reproduce it. */
 static uint64_t odyssey_trace_vtime(void)
 {
-    return trace_event_get_state_backends(TRACE_SGI_ODYSSEY_MMIO) ?
-           qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) : 0;
+    return ODSY_VTIME(TRACE_SGI_ODYSSEY_MMIO);
 }
 
 /* The board changed in a way the engine cannot place: every line is stale. */
@@ -504,10 +504,8 @@ static void odyssey_frame_clean(SGIOdysseyState *s)
 }
 
 /*
- * Mark the lines the engine's stores reached since the last look. A GPU
- * unit's stores are not seen by the engine, so there every change is the
- * whole picture (odyssey_frame_changed). A compose job holds the engine:
- * its end runs the pump, which looks.
+ * Mark the lines the engine's stores reached. A GPU unit's stores are not
+ * seen, so there every change is the whole picture (odyssey_frame_changed).
  */
 static void odyssey_poll_damage(SGIOdysseyState *s)
 {
@@ -516,10 +514,6 @@ static void odyssey_poll_damage(SGIOdysseyState *s)
     int r;
 
     if (!s->engine || s->gpu_enabled) {
-        return;
-    }
-    if (s->compose && !qatomic_read(&s->compose->job_done)) {
-        s->pump_late = true;
         return;
     }
     WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
@@ -818,11 +812,43 @@ static OdysseyDamage odyssey_take_damage(SGIOdysseyState *s)
     return d;
 }
 
+/* The runs d names, or the whole frame; through the composer if any. */
+static int odyssey_compose_runs(SGIOdysseyState *s, uint32_t *frame,
+                                size_t cap, uint32_t *w, uint32_t *h,
+                                OdysseyDamage *d)
+{
+    int r = IRIS_ENGINE_OK;
+
+    /* Inside any lock the compose takes, so one under it shows in qtests. */
+    if (s->test_compose_delay_ms) {
+        g_usleep(s->test_compose_delay_ms * 1000);
+    }
+    if (!s->engine || qatomic_xchg(&s->test_compose_fault, 0)) {
+        return IRIS_ENGINE_FAULT;
+    }
+    for (unsigned i = 0; !d->all && i < d->n; i++) {
+        uint32_t first = d->runs[i][0], end = d->runs[i][1];
+
+        r = s->composer ?
+            sgi_odyssey_composer_scanout_rows(s->composer, first, end, frame,
+                                              cap, w, h) :
+            sgi_odyssey_scanout_rows(s->engine, first, end, frame, cap, w, h);
+        if (r != IRIS_ENGINE_OK) {
+            return r;
+        }
+        d->all = *w != d->width || *h != d->height;
+    }
+    if (d->all) {
+        r = s->composer ?
+            sgi_odyssey_composer_scanout(s->composer, frame, cap, w, h) :
+            sgi_odyssey_scanout(s->engine, frame, cap, w, h);
+    }
+    return r;
+}
+
 /*
- * The frame into frame, on any thread; the big lock is not needed. The lines
- * the engine reported when it can place them, else the whole picture: a size
- * the frame does not have, or a frame too small, takes the whole picture
- * (d->all says so).
+ * The frame into frame, on any thread: d's lines, or all of it when they
+ * cannot be placed (d->all says so).
  */
 static int odyssey_scanout(SGIOdysseyState *s, uint32_t *frame, size_t cap,
                            uint32_t *w, uint32_t *h, bool *busy,
@@ -841,23 +867,13 @@ static int odyssey_scanout(SGIOdysseyState *s, uint32_t *frame, size_t cap,
                               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), 0, &idle);
         *busy = idle.state != IRIS_ENGINE_IDLE;
     }
-    if (s->test_compose_delay_ms) {
-        g_usleep(s->test_compose_delay_ms * 1000);
+    /* Without a composer the compose holds the device lock. */
+    if (!s->composer) {
+        qemu_mutex_lock(&s->engine_lock);
     }
-    QEMU_LOCK_GUARD(&s->engine_lock);
-    if (!s->engine) {
-        return IRIS_ENGINE_FAULT;
-    }
-    for (unsigned i = 0; !d->all && i < d->n; i++) {
-        r = sgi_odyssey_scanout_rows(s->engine, d->runs[i][0], d->runs[i][1],
-                                     frame, cap, w, h);
-        if (r != IRIS_ENGINE_OK) {
-            return r;
-        }
-        d->all = *w != d->width || *h != d->height;
-    }
-    if (d->all) {
-        r = sgi_odyssey_scanout(s->engine, frame, cap, w, h);
+    r = odyssey_compose_runs(s, frame, cap, w, h, d);
+    if (!s->composer) {
+        qemu_mutex_unlock(&s->engine_lock);
     }
     return r;
 }
@@ -989,6 +1005,9 @@ static void odyssey_compose_end(SGIOdysseyState *s, int r, uint32_t w,
                                 uint32_t h, bool busy, bool whole)
 {
     s->composed_busy = false;
+    if (r == IRIS_ENGINE_FAULT) {
+        odyssey_check_fault(s, r);
+    }
     if (r == IRIS_ENGINE_OK && w && h) {
         s->cpu_frames++;
         s->wide_stale = true;
@@ -1076,8 +1095,10 @@ static int odyssey_compose_job(void *opaque)
     OdysseyCompose *c = opaque;
     SGIOdysseyState *s = c->s;
 
+    trace_sgi_odyssey_compose(true, ODSY_VTIME(TRACE_SGI_ODYSSEY_COMPOSE));
     c->r = odyssey_scanout(s, c->frame, c->cap, &c->w, &c->h, &c->busy,
                            &c->damage);
+    trace_sgi_odyssey_compose(false, ODSY_VTIME(TRACE_SGI_ODYSSEY_COMPOSE));
     if (qatomic_xchg(&s->test_mark_in_compose, 0)) {
         OdysseyTestMark mark = { .s = s };
 
@@ -1088,7 +1109,6 @@ static int odyssey_compose_job(void *opaque)
         qemu_event_wait(&mark.applied);
         qemu_event_destroy(&mark.applied);
     }
-    qatomic_set(&c->job_done, true);
     qemu_event_set(&c->ran);
     return 0;
 }
@@ -1102,11 +1122,6 @@ static void odyssey_compose_done(void *opaque, int ret)
         odyssey_compose_finish(s, c);
     }
     s->compose = NULL;
-    if (s->pump_late) {
-        s->pump_late = false;
-        odyssey_pump(s, s->pump_late_sync);
-        s->pump_late_sync = false;
-    }
     c->done(c->done_opaque);
     /* A store meanwhile marked the picture; the resolve cleared the mark. */
     if (s->frame_dirty) {
@@ -1397,7 +1412,7 @@ static void odyssey_vm_state(void *opaque, bool running, RunState state)
         odyssey_frame_changed(s);
         return;
     }
-    /* A compose left out would skip the pump below, and its dirty runs. */
+    /* A stopped machine has no compose running. */
     odyssey_compose_wait(s);
     /* A worker still drawing would write after migration's last RAM pass. */
     odyssey_read_back(s);
@@ -1464,6 +1479,8 @@ static void odyssey_gpu_release(void *opaque)
     if (s->gpu && s->engine) {
         sgi_gpu_unwatch_engine(s->gpu, s->engine);
     }
+    sgi_odyssey_composer_free(s->composer);
+    s->composer = NULL;
     /* Stops the engine's threads: its notify hook is not called after. */
     WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
         if (s->engine) {
@@ -1557,6 +1574,10 @@ static void odyssey_realize(DeviceState *dev, Error **errp)
         return;
     }
     s->engine_version = iris_engine_state_version(s->engine);
+    WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
+        s->composer = s->gpu_enabled ? NULL :
+                      sgi_odyssey_composer_new(s->engine);
+    }
     s->pump_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, odyssey_timer, s);
     s->busy_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, odyssey_busy_timer, s);
     /* Also drops the guard: an access that waits lets the big lock go. */
@@ -2018,6 +2039,9 @@ static void odyssey_instance_init(Object *obj)
                                        OBJ_PROP_FLAG_READWRITE);
         object_property_add_uint8_ptr(obj, "x-test-mark-in-compose",
                                       &s->test_mark_in_compose,
+                                      OBJ_PROP_FLAG_READWRITE);
+        object_property_add_uint8_ptr(obj, "x-test-compose-fault",
+                                      &s->test_compose_fault,
                                       OBJ_PROP_FLAG_READWRITE);
         object_property_add_bool(obj, "x-test-lost-wake",
                                  odyssey_test_get_lost_wake, NULL);

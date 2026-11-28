@@ -25,6 +25,13 @@
 #define ODSY_SWAP_ARM 0x10b4
 #define ODSY_SWAP_ARM_BIT 0x01000000
 #define ODSY_FIFO 0x110000
+#define ODSY_ROUTE_DEST_UPPER 0x1044
+#define ODSY_ROUTE_DEST_LOWER 0x104c
+#define ODSY_ROUTE_VECTORS 0x1054
+#define VPRO_RETRACE_VECTOR 10
+#define VPRO_DMA_VECTOR 11
+#define HEART_CLEAR 0x0ff10028ULL
+#define HEART_PENDING 0x0ff10030ULL
 
 #define MGRAS_VC3_INDEXDATA     (0x1b000000ULL + 0x072038)
 #define MGRAS_VC3_WORD(index, data) \
@@ -1068,7 +1075,7 @@ static void test_sgi_vpro_display_pixel(void)
 }
 
 /* The destination 0x2000 is the screen display_identity() programs. */
-static void dma_to_screen(QTestState *qts, uint32_t x, uint32_t y)
+static void dma_to_screen(QTestState *qts, uint32_t x, uint32_t y, bool irq)
 {
     const uint64_t ram = 0x20000000, table = ram + 0xb80000;
     const uint64_t source = ram + 0xb84000;
@@ -1081,7 +1088,7 @@ static void dma_to_screen(QTestState *qts, uint32_t x, uint32_t y)
     stl_be_p(&tbl[0x0c], 2u << 16 | 4);
     stl_be_p(&tbl[0x10], 0x8263305a);
     stl_be_p(&tbl[0x18], 16);
-    stl_be_p(&tbl[0x1c], 0x32010000);
+    stl_be_p(&tbl[0x1c], 0x32010000 | (irq ? 0x80000000u : 0));
     stq_be_p(&tbl[0x20], source << 16 | sizeof(pixels));
     qtest_memwrite(qts, table, tbl, sizeof(tbl));
     qtest_memwrite(qts, source, pixels, sizeof(pixels));
@@ -1112,7 +1119,7 @@ static void test_sgi_vpro_dma_upload_is_shown(void)
 
     retrace_frames(qts, v, &seen, 5);
     before = qom_u64(qts, "x-test-board-writes");
-    dma_to_screen(qts, 5, 100);
+    dma_to_screen(qts, 5, 100, false);
     retrace_frames(qts, v, &seen, 5);
     hold_slice(qts, 0);
     for (unsigned i = 0; i < 100 && !seen.lit; i++) {
@@ -1131,22 +1138,98 @@ static void test_sgi_vpro_stop_takes_compose(void)
     QTestState *qts = start_sgi();
     Seen seen = { 0 };
     Viewer *v = start_busy(qts, &seen);
-    uint64_t before;
+    uint64_t before, frames;
 
     /* The upload waits behind the held slice; the compose starts meanwhile. */
-    dma_to_screen(qts, 5, 100);
+    dma_to_screen(qts, 5, 100, false);
     qom_set_u32(qts, "x-test-compose-delay-ms", 2000);
     v_request(v, SGI_HEAD, DSHM_REQ_FRAME, seen.serial, 0,
               DSHM_REQ_SAMPLE_NOW);
     g_usleep(300000);
-    /* The upload runs; its pump is held back by the compose. */
+    /* The upload runs while the compose is out. */
     hold_slice(qts, 0);
     g_usleep(500000);
     before = qom_u64(qts, "x-test-board-writes");
+    frames = cpu_frames(qts);
     qtest_qmp_assert_success(qts, "{'execute': 'stop'}");
     g_assert_cmpuint(qom_u64(qts, "x-test-board-writes"), >, before);
+    g_assert_cmpuint(cpu_frames(qts), >, frames);
     v_close(v);
     qtest_quit(qts);
+}
+
+/* Route the retrace and DMA-done sources to Heart's packet address. */
+static void route_to_heart(QTestState *qts)
+{
+    qtest_writel(qts, VPRO_SHORT + ODSY_ROUTE_VECTORS,
+                 VPRO_RETRACE_VECTOR << 16 | VPRO_DMA_VECTOR << 8);
+    qtest_writel(qts, VPRO_SHORT + ODSY_ROUTE_DEST_LOWER, 0x80);
+    qtest_writel(qts, VPRO_SHORT + ODSY_ROUTE_DEST_UPPER, 8u << 25);
+}
+
+static bool heart_pending(QTestState *qts, unsigned vector)
+{
+    return qtest_readq(qts, HEART_PENDING) & (1ULL << vector);
+}
+
+/* A running board with a slow compose out. */
+static Viewer *start_compose_out(QTestState *qts, Seen *seen)
+{
+    Viewer *v = start_running(qts, seen);
+
+    route_to_heart(qts);
+    set_test_pixel(qts, 5, 100, 0x11223300);
+    qom_set_u32(qts, "x-test-compose-delay-ms", 2000);
+    v_request(v, SGI_HEAD, DSHM_REQ_FRAME, seen->serial, 0,
+              DSHM_REQ_SAMPLE_NOW);
+    g_usleep(300000);
+    return v;
+}
+
+static void finish_compose(QTestState *qts, Viewer *v)
+{
+    VFrame f;
+
+    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    v_release(v, &f);
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/* Each retrace raises its interrupt while a compose is out. */
+static void test_sgi_vpro_retrace_during_compose(void)
+{
+    QTestState *qts = start_sgi();
+    Seen seen = { 0 };
+    Viewer *v = start_compose_out(qts, &seen);
+    int64_t t0 = g_get_monotonic_time();
+
+    for (unsigned i = 0; i < 4; i++) {
+        qtest_writeq(qts, HEART_CLEAR, (1ULL << VPRO_RETRACE_VECTOR));
+        qtest_clock_step(qts, 17000000);
+        g_assert_true(heart_pending(qts, VPRO_RETRACE_VECTOR));
+    }
+    /* The main loop never waited for the compose. */
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 1000000);
+    finish_compose(qts, v);
+}
+
+/* A DMA's done interrupt arrives while a compose is out, with no retrace. */
+static void test_sgi_vpro_dma_done_during_compose(void)
+{
+    QTestState *qts = start_sgi();
+    Seen seen = { 0 };
+    Viewer *v = start_compose_out(qts, &seen);
+    int64_t t0;
+
+    qtest_writeq(qts, HEART_CLEAR, (1ULL << VPRO_DMA_VECTOR));
+    t0 = g_get_monotonic_time();
+    dma_to_screen(qts, 5, 100, true);
+    while (!heart_pending(qts, VPRO_DMA_VECTOR)) {
+        g_usleep(1000);
+    }
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 500000);
+    finish_compose(qts, v);
 }
 
 /* A viewer and a tap on one head see the one picture the board drew. */
@@ -1412,6 +1495,10 @@ int main(int argc, char **argv)
                    test_sgi_vpro_dma_upload_is_shown);
     qtest_add_func("display-shm-machine/sgi-vpro-stop-takes-compose",
                    test_sgi_vpro_stop_takes_compose);
+    qtest_add_func("display-shm-machine/sgi-vpro-retrace-during-compose",
+                   test_sgi_vpro_retrace_during_compose);
+    qtest_add_func("display-shm-machine/sgi-vpro-dma-done-during-compose",
+                   test_sgi_vpro_dma_done_during_compose);
     qtest_add_func("display-shm-machine/sgi-tap-with-viewer",
                    test_sgi_tap_with_viewer);
     qtest_add_func("display-shm-machine/rad4-head-is-not-steerable",
