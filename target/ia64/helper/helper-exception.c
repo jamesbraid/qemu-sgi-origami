@@ -5,6 +5,7 @@
 /* IA-64 TCG helper ABI adapters for exception return. */
 
 #include "qemu/osdep.h"
+#include "accel/tcg/cpu-loop.h"
 #include "cpu.h"
 #include "exec/helper-proto.h"
 #include "arch/arch.h"
@@ -26,6 +27,19 @@ void HELPER(raise_exception)(CPUIA64State *env, uint32_t exception,
                             uint32_t fault_slot)
 {
     ia64_raise_exception(env, exception, fault_ip, fault_imm, fault_slot);
+}
+
+uint32_t HELPER(gdb_break_test)(CPUIA64State *env, uint64_t addr)
+{
+    return cpu_breakpoint_test(env_cpu(env), addr, BP_GDB);
+}
+
+void HELPER(gdb_break)(CPUIA64State *env)
+{
+    CPUState *cs = env_cpu(env);
+
+    cs->exception_index = EXCP_DEBUG;
+    cpu_loop_exit(cs);
 }
 
 void HELPER(check_native_traps)(CPUIA64State *env, uint64_t target_ip,

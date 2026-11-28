@@ -526,6 +526,173 @@ static void test_z0_stops_before_the_bundle(void)
     stub_stop(&s);
 }
 
+#define SLOT_BUNDLE CODE_BASE
+
+/* A bundle that counts in r10, r11 and r12, then a spin loop or a loop back. */
+static void slot_program(QTestState *s, bool loop)
+{
+    uint64_t back = (UINT64_C(4) << 37) | (UINT64_C(1) << 36) |
+                    (UINT64_C(0xfffff) << 13);
+
+    bundle(s, SLOT_BUNDLE, 0, adds(10, 1, 10), adds(11, 1, 11),
+           adds(12, 1, 12));
+    bundle(s, SLOT_BUNDLE + 0x10, 0x11, NOP, NOP,
+           loop ? back : branch_to_self());
+}
+
+static void slot_z0(Stub *s, unsigned slot, bool insert)
+{
+    char command[32];
+
+    snprintf(command, sizeof(command), "%c0,%x,0", insert ? 'Z' : 'z',
+             SLOT_BUNDLE | slot);
+    gdb_expect(s->gdb, command, "OK");
+}
+
+static uint64_t read_reg(Stub *s, unsigned reg)
+{
+    char command[16], reply[64];
+
+    snprintf(command, sizeof(command), "p%x", reg);
+    gdb_cmd(s->gdb, command, reply, sizeof(reply));
+    return get_le64(reply);
+}
+
+/* The stop is in the bundle at this slot, and only the slots below it ran. */
+static void expect_slot_stop(Stub *s, unsigned slot)
+{
+    char reply[64];
+    uint64_t passes;
+
+    gdb_reply(s->gdb, reply, sizeof(reply));
+    g_assert_cmpstr(reply, ==, "T05thread:01;");
+    g_assert_cmphex(read_ip(s), ==, SLOT_BUNDLE);
+    g_assert_cmpuint((read_reg(s, REG_PSR) >> 41) & 3, ==, slot);
+    passes = read_reg(s, 12);
+    for (unsigned i = 0; i < 2; i++) {
+        g_assert_cmphex(read_reg(s, 10 + i), ==, passes + (i < slot));
+    }
+}
+
+static void test_z0_slot_stops(const void *data)
+{
+    unsigned slot = GPOINTER_TO_UINT(data);
+    Stub s;
+
+    stub_start(&s);
+    slot_program(s.qts, false);
+    slot_z0(&s, slot, true);
+    gdb_send(s.gdb, "vCont;c");
+    expect_slot_stop(&s, slot);
+    stub_stop(&s);
+}
+
+/* A step from the stop runs the slot and does not hit the breakpoint again. */
+static void test_z0_slot_step_over(void)
+{
+    Stub s;
+    char reply[64];
+
+    stub_start(&s);
+    slot_program(s.qts, false);
+    slot_z0(&s, 2, true);
+    gdb_send(s.gdb, "vCont;c");
+    expect_slot_stop(&s, 2);
+    gdb_send(s.gdb, "vCont;s");
+    gdb_reply(s.gdb, reply, sizeof(reply));
+    g_assert_cmpstr(reply, ==, "T05thread:01;");
+    g_assert_cmphex(read_ip(&s), ==, SLOT_BUNDLE + 0x10);
+    g_assert_cmphex(read_reg(&s, 12), ==, 1);
+    stub_stop(&s);
+}
+
+/* A block that starts mid-bundle checks its own slot, so a resume re-hits. */
+static void test_z0_slot_resume_rehits(void)
+{
+    Stub s;
+
+    stub_start(&s);
+    slot_program(s.qts, false);
+    slot_z0(&s, 1, true);
+    gdb_send(s.gdb, "vCont;c");
+    expect_slot_stop(&s, 1);
+    gdb_send(s.gdb, "vCont;c");
+    expect_slot_stop(&s, 1);
+    stub_stop(&s);
+}
+
+/* Let the guest run, then stop it the way gdb's ^C does. */
+static void run_then_interrupt(Stub *s)
+{
+    gdb_send(s->gdb, "vCont;c");
+    g_usleep(300000);
+    interrupt(s, "T02thread:01;");
+}
+
+/* Another breakpoint on the page keeps its blocks one bundle long. */
+static void stub_loop(Stub *s)
+{
+    stub_start(s);
+    slot_program(s->qts, true);
+    gdb_expect(s->gdb, "Z0,2ff0,0", "OK");
+}
+
+/* A breakpoint inserted after the bundle ran must stop it. */
+static void test_z0_slot_inserted_while_running(void)
+{
+    Stub s;
+
+    stub_loop(&s);
+    run_then_interrupt(&s);
+    g_assert_cmphex(read_reg(&s, 12), !=, 0);
+    slot_z0(&s, 1, true);
+    gdb_send(s.gdb, "vCont;c");
+    expect_slot_stop(&s, 1);
+    stub_stop(&s);
+}
+
+/*
+ * A removed breakpoint must not stop again, an inserted one must. A slot 0
+ * breakpoint fires on a resume at slot 1: the lookup sees only the bundle.
+ */
+static void test_z0_slot_removed_after_stop(void)
+{
+    Stub s;
+
+    stub_loop(&s);
+    slot_z0(&s, 1, true);
+    gdb_send(s.gdb, "vCont;c");
+    expect_slot_stop(&s, 1);
+    slot_z0(&s, 1, false);
+    run_then_interrupt(&s);
+    slot_z0(&s, 1, true);
+    gdb_send(s.gdb, "vCont;c");
+    expect_slot_stop(&s, 1);
+    slot_z0(&s, 1, false);
+    slot_z0(&s, 0, true);
+    gdb_send(s.gdb, "vCont;c");
+    expect_slot_stop(&s, 1);
+    stub_stop(&s);
+}
+
+/* Slot 1 must start an instruction group but follows slot 0 in one. */
+static void test_z0_slot_stop_keeps_group_state(void)
+{
+    Stub s;
+
+    stub_start(&s);
+    bundle(s.qts, SLOT_BUNDLE, 8, adds(10, 1, 10), UINT64_C(0xc) << 27, NOP);
+    bundle(s.qts, 0x5400, 0x11, NOP, NOP, branch_to_self());
+    slot_z0(&s, 1, true);
+    gdb_send(s.gdb, "vCont;c");
+    expect_slot_stop(&s, 1);
+    slot_z0(&s, 1, false);
+    run_then_interrupt(&s);
+    g_assert_cmphex(read_ip(&s), ==, 0x5400);
+    g_assert_cmphex(read_reg(&s, 10), ==, 1);
+    stub_stop(&s);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -545,5 +712,20 @@ int main(int argc, char **argv)
                    test_no_breakpoint_runs_on);
     qtest_add_func("ia64/gdb/z0-stops-before-the-bundle",
                    test_z0_stops_before_the_bundle);
+    for (unsigned slot = 0; slot < 3; slot++) {
+        g_autofree char *path = g_strdup_printf("ia64/gdb/z0-slot-%u-stops",
+                                                slot);
+
+        qtest_add_data_func(path, GUINT_TO_POINTER(slot), test_z0_slot_stops);
+    }
+    qtest_add_func("ia64/gdb/z0-slot-step-over", test_z0_slot_step_over);
+    qtest_add_func("ia64/gdb/z0-slot-resume-rehits",
+                   test_z0_slot_resume_rehits);
+    qtest_add_func("ia64/gdb/z0-slot-inserted-while-running",
+                   test_z0_slot_inserted_while_running);
+    qtest_add_func("ia64/gdb/z0-slot-removed-after-stop",
+                   test_z0_slot_removed_after_stop);
+    qtest_add_func("ia64/gdb/z0-slot-stop-keeps-group-state",
+                   test_z0_slot_stop_keeps_group_state);
     return g_test_run();
 }

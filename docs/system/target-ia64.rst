@@ -156,19 +156,30 @@ A gdb disconnect resumes the guest (in a model run).
 Breakpoints
 ~~~~~~~~~~~
 
-``Z0`` and ``z0`` insert and remove breakpoints for every CPU, and
-nothing in ``target/ia64`` is needed for them: a breakpoint on the address of a
-bundle the guest runs stops it before that bundle executes, with a ``T05``
-reply and IP equal to the bundle address (*observed*, ``ia64-gdb-test``, and
-``gdb-multiarch`` 16.3 ``break *0x2020`` on a small program). The stop is the
-generic debug exit and does not use the guest-visible debug registers or the
-IA-64 debug fault (*observed*: the test sets no ``ibr``).
+``Z0`` and ``z0`` insert and remove breakpoints for every CPU. A breakpoint on
+the address of a bundle the guest runs stops it before that bundle executes,
+with a ``T05`` reply and IP equal to the bundle address (in a model run,
+``ia64-gdb-test``, and ``gdb-multiarch`` 16.3 ``break *0x2020`` on a small
+program). The stop is the generic debug exit and does not use the guest-visible
+debug registers or the IA-64 debug fault (in a model run: the test sets no ``ibr``).
 
-- gdb sends the slot in the low bits of the address: ``break *0x2022`` sent
-  ``Z0,2022,0`` and the stub answered ``OK`` (*observed*). The stub compares
-  the whole address with the bundle address, so a breakpoint with slot bits
-  set never stops the guest and gives no error. Honouring the slot needs a
-  comparison with PSR.ri that the generic breakpoint check does not make
-  (*unknown*, not implemented).
+- gdb sends the slot in the low bits of the address: ``break *0x2022`` sends
+  ``Z0,2022,0``. The guest stops before that slot executes, with IP the bundle
+  address and PSR.ri the slot, and the slots below it have run once
+  (in a model run, ``ia64-gdb-test``, slots 0 to 2). Single-step ignores
+  breakpoints, so a step from a slot does not stop on it again (in a model run).
+  Slot 2 of an MLX bundle is the second half of the slot 1 instruction, so a
+  breakpoint there never fires (*inferred*).
+- The slot is tested when the block runs, in blocks the generic lookup
+  translated one bundle at a time because their page holds a breakpoint. So a
+  slot breakpoint inserted or removed while the guest runs, with another
+  breakpoint on the page, takes effect at the next resume (in a model run,
+  ``ia64-gdb-test``). Breakpoint insertion and removal do not invalidate
+  translated blocks, and deciding the stop when a block was translated missed
+  the first and repeated the second.
+- A slot 0 breakpoint also fires when a resume starts at a later slot of that
+  bundle, because the generic check sees only the bundle address: after a stop
+  at slot 1, removing that breakpoint and inserting one at slot 0 stops the
+  resume again at slot 1 (in a model run, ``ia64-gdb-test``).
 - A breakpoint inserted while the guest is running may be missed by
   translation blocks already chained together (*unknown*, not tested).
