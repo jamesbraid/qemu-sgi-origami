@@ -2490,6 +2490,7 @@ static const TypeInfo dsp_info = {
     .name = TYPE_SGI_SONIC_HDSP_DSP,
     .parent = TYPE_PCI_DEVICE,
     .instance_size = sizeof(SonicHDSPDSPState),
+    .instance_align = __alignof__(SonicHDSPDSPState),
     .instance_init = dsp_instance_init,
     .class_init = dsp_class_init,
     .interfaces = (const InterfaceInfo[]) {
