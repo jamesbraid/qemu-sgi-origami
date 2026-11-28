@@ -513,8 +513,9 @@ _SCSI_TARGETS = {
 # is an error, not a default. See the IP30 manual page.
 _IP30_SCSI_TARGETS = {0: list(range(1, 4)), 1: list(range(1, 16))}
 # Adapters whose bus is not plain SCSI. A disk on a Fibre Channel private
-# loop is a loop port and needs the port_wwn and wwn names that port has.
-_SCSI_BUS_TYPES = {"qlogic-isp2200": "fc-loop"}
+# loop is a loop port and needs the port_wwn and wwn names that port has; a
+# disk on a SAS bus needs a non-zero wwn, or RHEL 5.11's installer sees none.
+_SCSI_BUS_TYPES = {"qlogic-isp2200": "fc-loop", "mptsas1064": "sas"}
 # SCSI channels, so SCSI buses, per host adapter; one where not listed.
 _SCSI_CHANNELS = {"isp12160": 2, "mptsas1064": 1}
 
@@ -606,7 +607,7 @@ def _scsi_adapters_for(topology: dict,
         hosts = topology.get("scsi_hba_nodes", [0])
         kinds = [kind for kind, host in zip(topology["scsi_hbas"], hosts)
                  if host in fitted]
-        return [{"type": "scsi",
+        return [{"type": _SCSI_BUS_TYPES.get(kind, "scsi"),
                  "bus": f"scsi.{position * _SCSI_CHANNELS[kind] + channel}",
                  "targets": list(_SCSI_TARGETS[kind]) if not channel else [],
                  **({"boot-target": 1} if not channel else {})}

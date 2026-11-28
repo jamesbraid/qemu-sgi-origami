@@ -81,7 +81,7 @@
             2,
             3
           ],
-          "type": "scsi"
+          "type": "sas"
         }
       ],
       "serial-lines": [
