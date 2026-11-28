@@ -1200,6 +1200,10 @@ static bool pi_read_is_lockless(SGIBedrockPIState *s, hwaddr offset,
         return !s->bedrock ||
                sgi_bedrock_rt_counter_read_is_passive(s->bedrock);
     }
+    /* The reader's slot is fixed when the node is realized. */
+    if (offset == PI_CPU_NUMBER) {
+        return true;
+    }
     return size == 8 && (offset == PI_PENDING_0 || offset == PI_PENDING_1);
 }
 
