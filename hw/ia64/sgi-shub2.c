@@ -111,6 +111,8 @@ static const Shub2Row shub2_rows[] = {
     ROW(0x20110008, K_UNTIL_WRITTEN),
     /* The directory access word of each of the two directory ports. */
     ROWS(0x31000, K_UNTIL_WRITTEN, 2, 0x20000),
+    /* Written 1 at the second stage and in the PMI set-up; no name known. */
+    ROW(0x10000400, K_UNTIL_WRITTEN),
 
     /* The 27 interrupt configuration words, then their enables. */
     ROWS(0x10000480, K_STORE, 10, 0x100),
