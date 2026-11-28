@@ -175,7 +175,7 @@ static void kona_drain(SGIKonaState *s)
                               e->data.bus_fault.addr);
                 break;
             case IRIS_ENGINE_EVENT_NOTE:
-                qemu_log_mask(LOG_UNIMP, "sgi-kona: %s\n", e->data.text);
+                trace_sgi_kona_note(e->data.text);
                 break;
             case IRIS_ENGINE_EVENT_DEVICE_FAULT:
             case IRIS_ENGINE_EVENT_GPU_LOST:
@@ -436,11 +436,13 @@ static void kona_pump(SGIKonaState *s)
 {
     IrisEnginePump pump = { 0 };
     bool more = false;
+    int64_t t0;
 
     if (!s->engine || s->in_pump) {
         return;
     }
     s->in_pump = true;
+    t0 = get_clock();
     sgi_head_work_enter_work();
     kona_flash_flush(s);
     for (unsigned i = 0; i < KONA_PUMP_SLICES; i++) {
@@ -463,6 +465,8 @@ static void kona_pump(SGIKonaState *s)
     kona_follow_heads(s);
     sgi_head_work_leave();
     s->in_pump = false;
+    trace_sgi_kona_pump(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                        get_clock() - t0);
 }
 
 /*
@@ -736,8 +740,16 @@ static void kona_retrace(void *opaque)
     if (!s->engine) {
         return;
     }
+    trace_sgi_kona_retrace(head->index, head->scanout.frames,
+                           qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) -
+                           sgi_scanout_retrace_time(&head->scanout,
+                                                    head->scanout.frames));
     if (head->index == 0) {
+        int64_t t0 = get_clock();
+
         iris_engine_frame(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
+        trace_sgi_kona_frame(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                             get_clock() - t0);
         /* A swap the guest stored since the last retrace shows at this one. */
         s->lend_dirty |= s->stored;
         s->stored = false;
@@ -1154,6 +1166,8 @@ static void kona_resolve_row10(void *opaque, unsigned y, uint32_t *dst)
     /* Only a frame that changed since the last one is composed again. */
     if (y == 0 && s->engine && !head->wide_fresh &&
         (head->wide_stale || !head->wide_frame)) {
+        int64_t t0 = get_clock();
+
         if (head->wide_cap < head->frame_cap) {
             g_free(head->wide_frame);
             head->wide_cap = head->frame_cap;
@@ -1164,6 +1178,9 @@ static void kona_resolve_row10(void *opaque, unsigned y, uint32_t *dst)
         kona_test_delay(s);
         head->wide_stale = false;
         s->wide_frames++;
+        trace_sgi_kona_compose(head->index, "wide", 0, h,
+                               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                               get_clock() - t0);
     }
     if (y == 0) {
         head->wide_fresh = false;
