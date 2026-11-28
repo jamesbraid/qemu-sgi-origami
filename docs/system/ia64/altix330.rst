@@ -144,11 +144,10 @@ What the board carries behind the PIC is known only in part:
        *software expectation* (the PROM matches them). The device page
        (:doc:`/system/mips/sgi/hardware/sii680`) is the contract, in two
        stages: what the PROM touches, then what a Linux driver needs.
-     - Stages 1 and 2a are present at device 4 of head 1 (*approximation*,
+     - Stages 1, 2a and 2b are present at device 4 of head 1 (*approximation*,
        head *inferred*), as the page says, with a ``-drive
        if=ide,media=cdrom,index=0`` as the DVD-ROM on its primary master and no
-       drive otherwise. 2b (bus master, DMA) and 2c (configuration registers,
-       BAR 5) are not built.
+       drive otherwise. 2c (configuration registers, BAR 5) is not built.
    * - Two PCI-to-PCI bridges, to the 33 MHz segments
      - Bridge parts *unknown*. The two segments are buses ``d0`` and ``d1``
        in the console; the numbers are Linux's, not the PIC's.
