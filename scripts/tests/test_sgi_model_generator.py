@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "da5de73413d35884e02d69e4c768f0cf83639cb5bbedab1c52c169437db67c2b"
+    "f9a467040059ce8ad3c5eed58c20fa41bc97a6d077a8a268daae724c59127ae4"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1887,7 +1887,7 @@ class FuelTests(unittest.TestCase):
             "origin200": ["prid", "dip-switches", "junk-uart"],
             "origin2000": ["prid", "dip-switches"],
             "onyx2": ["prid", "dip-switches"],
-            "origin3000": bedrock + ["prid"],
+            "origin3000": bedrock + ["prid", "poll-sleep"],
             "origin350": bedrock + ["prid"] + records,
             "onyx350": bedrock + ["prid"] + records,
             "onyx4": bedrock + ["prid"] + records,
@@ -1935,6 +1935,12 @@ class FuelTests(unittest.TestCase):
                 want.append("idle-detect")
             with self.subTest(offering=row["id"]):
                 self.assertEqual(names, want)
+                if "poll-sleep" in names:
+                    # On from 128 processors unless set, as the machine does.
+                    default = next(item["default"] for item in row["settings"]
+                                   if item["name"] == "poll-sleep")
+                    self.assertEqual(default,
+                                     "on" if row["smp"] >= 128 else "off")
                 self.assertLessEqual(set(names), definitions)
                 for item in row["settings"]:
                     slots = item.get("slots")

@@ -12047,6 +12047,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
         },
@@ -12568,6 +12574,12 @@
           "default": "0xf14",
           "default-provenance": "established",
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -13099,6 +13111,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
         },
@@ -13623,6 +13641,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
         },
@@ -14069,6 +14093,12 @@
           "default": "0x935",
           "default-provenance": "inferred",
           "name": "fpu-id",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -39136,6 +39166,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
         },
@@ -39713,6 +39749,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
         },
@@ -40232,6 +40274,12 @@
           "default": "0x935",
           "default-provenance": "inferred",
           "name": "fpu-id",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -40763,6 +40811,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
         },
@@ -41284,6 +41338,12 @@
           "default": "0x935",
           "default-provenance": "inferred",
           "name": "fpu-id",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -41815,6 +41875,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
         },
@@ -42334,6 +42400,12 @@
           "default": "0x935",
           "default-provenance": "inferred",
           "name": "fpu-id",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -42864,6 +42936,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
         },
@@ -43379,6 +43457,12 @@
           "default": "0xf14",
           "default-provenance": "established",
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -43902,6 +43986,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
         },
@@ -44416,6 +44506,12 @@
           "default": "0xf14",
           "default-provenance": "established",
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -44941,6 +45037,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
         },
@@ -45454,6 +45556,12 @@
           "default": "0xf24",
           "default-provenance": "established",
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -45978,6 +46086,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
         },
@@ -46491,6 +46605,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -47012,6 +47132,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
         },
@@ -47524,6 +47650,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -48089,6 +48221,12 @@
           "required": false
         },
         {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
           "default": "on",
           "default-provenance": "approximated",
           "name": "l2-controller",
@@ -48537,6 +48675,12 @@
           "default": "0x935",
           "default-provenance": "inferred",
           "name": "fpu-id",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -48991,6 +49135,12 @@
           "required": false
         },
         {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
           "default": "on",
           "default-provenance": "approximated",
           "name": "l2-controller",
@@ -49433,6 +49583,12 @@
           "default": "0xf14",
           "default-provenance": "established",
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -49881,6 +50037,12 @@
           "required": false
         },
         {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
           "default": "on",
           "default-provenance": "approximated",
           "name": "l2-controller",
@@ -50321,6 +50483,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -52298,6 +52466,12 @@
           "default": "0x935",
           "default-provenance": "inferred",
           "name": "fpu-id",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -54343,6 +54517,12 @@
           "default": "0x935",
           "default-provenance": "inferred",
           "name": "fpu-id",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -56772,6 +56952,12 @@
           "default": "0x935",
           "default-provenance": "inferred",
           "name": "fpu-id",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -59441,6 +59627,12 @@
           "default": "0x935",
           "default-provenance": "inferred",
           "name": "fpu-id",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -62350,6 +62542,12 @@
           "default": "0x935",
           "default-provenance": "inferred",
           "name": "fpu-id",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -65499,6 +65697,12 @@
           "default": "0x935",
           "default-provenance": "inferred",
           "name": "fpu-id",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -68888,6 +69092,12 @@
           "default": "0x935",
           "default-provenance": "inferred",
           "name": "fpu-id",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -72517,6 +72727,12 @@
           "default": "0x935",
           "default-provenance": "inferred",
           "name": "fpu-id",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -76386,6 +76602,12 @@
           "default": "0x935",
           "default-provenance": "inferred",
           "name": "fpu-id",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -80498,6 +80720,12 @@
           "required": false
         },
         {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "l2-controller",
@@ -81983,6 +82211,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
         },
@@ -82602,6 +82836,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
         },
@@ -83168,6 +83408,12 @@
           "default": "0x935",
           "default-provenance": "inferred",
           "name": "fpu-id",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -83742,6 +83988,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -84544,6 +84796,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -85436,6 +85694,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -86418,6 +86682,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -87490,6 +87760,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -88652,6 +88928,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -89904,6 +90186,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -91246,6 +91534,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -92678,6 +92972,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -94200,6 +94500,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -95812,6 +96118,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -97517,6 +97829,12 @@
           "required": false
         },
         {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "idle-detect",
@@ -98681,6 +98999,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "idle-detect",
           "required": false
         }
@@ -99208,6 +99532,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -99833,6 +100163,12 @@
           "required": false
         },
         {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "idle-detect",
@@ -100358,6 +100694,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "idle-detect",
           "required": false
         }
@@ -100598,6 +100940,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -100958,6 +101306,12 @@
         {
           "default": "off",
           "default-provenance": "approximated",
+          "name": "poll-sleep",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
           "name": "idle-detect",
           "required": false
         }
@@ -101308,6 +101662,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "poll-sleep",
           "required": false
         },
         {
@@ -105891,6 +106251,18 @@
         "form": "plain",
         "kind": "machine",
         "property": "idle-detect"
+      }
+    },
+    {
+      "allow-empty": false,
+      "description": "Not hardware: let a processor that keeps reading one unchanged register in PROM code sleep its host thread, so a large machine does not spin a host core per waiting processor.",
+      "identity": false,
+      "kind": "boolean",
+      "name": "poll-sleep",
+      "target": {
+        "form": "plain",
+        "kind": "machine",
+        "property": "poll-sleep"
       }
     },
     {
