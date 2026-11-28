@@ -8,6 +8,7 @@
 #include "qemu/log.h"
 #include "qemu/error-report.h"
 #include "qemu/main-loop.h"
+#include "qemu/rcu.h"
 #include "qemu/units.h"
 #include "qemu/bitmap.h"
 #include "qemu/module.h"
@@ -1512,6 +1513,24 @@ static void kona_gpu_release(void *opaque)
     s->engine_lend = NULL;
 }
 
+/*
+ * The worker's DMA reaches RAM only. A host whose memory the fabric reaches
+ * through callbacks, the Bedrock's inbound window, needs the stream inline.
+ */
+static bool kona_host_memory_direct(SGIKonaState *s)
+{
+    hwaddr where, xlat, len = 1;
+    MemoryRegion *mr;
+
+    if (!sgi_xio_compose("sgi-kona", s->fabric_hub_widget, 0, &where)) {
+        return false;
+    }
+    RCU_READ_LOCK_GUARD();
+    mr = address_space_translate(&s->fabric_as, where, &xlat, &len, true,
+                                 MEMTXATTRS_UNSPECIFIED);
+    return memory_region_is_ram(mr);
+}
+
 static void kona_realize(DeviceState *dev, Error **errp)
 {
     SGIKonaClass *kc = SGI_KONA_GET_CLASS(dev);
@@ -1539,8 +1558,12 @@ static void kona_realize(DeviceState *dev, Error **errp)
         kc->parent_unrealize(dev);
         return;
     }
-    parts = kona_configure(s, &cfg);
     address_space_init(&s->fabric_as, s->fabric, "sgi-kona.fabric");
+    if (!kona_host_memory_direct(s)) {
+        trace_sgi_kona_inline_host_memory(s->fabric_hub_widget);
+        s->engine_inline = true;
+    }
+    parts = kona_configure(s, &cfg);
 
     s->dma_widget = s->fabric_hub_widget;
     s->host = g_new0(SGIEngineHostCtx, 1);

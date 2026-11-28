@@ -1118,6 +1118,45 @@ static void test_multi_rm_count(void)
 }
 
 /*
+ * gfxinit's configuration request reaches host memory through the Bedrock's
+ * inbound window, a callback region the worker's RAM-only DMA cannot cross.
+ */
+static void test_onyx3400_ir_config_answer(void)
+{
+    const char *path = "/machine/module5/gbrick0-pipe0-pipe";
+    const uint64_t page = 0x320000;
+    QTestState *qts = start(launch_for("onyx3400-ir"),
+                            "-device sgi-kona,slot=gbrick0-pipe0-pipe");
+    QDict *rsp;
+    uint8_t word[4] = { 0 }, config[8];
+    g_autofree char *inline_mode = NULL;
+
+    /* Node 0's first bank pair on, so the answer has RAM to land in. */
+    stq_be_p(config, 0x33);
+    g_assert_true(qtest_memwrite_cpu(qts, 0, SPACE_IO + 0x1f80008, config,
+                                     sizeof(config)));
+    qtest_memwrite(qts, page, word, sizeof(word));
+    cpu_writel(qts, 0, GBRICK_PIPE_WIDGET(0xc00108), 0x30000);
+    cpu_writel(qts, 0, GBRICK_PIPE_WIDGET(0xc10000), 0x1f2);
+    cpu_writel(qts, 0, GBRICK_PIPE_WIDGET(0xc00108), 0x10000);
+    cpu_writel(qts, 0, GBRICK_PIPE_WIDGET(0xc10000),
+               0x10000000 | (uint32_t)(page >> 12));
+    cpu_writel(qts, 0, GBRICK_PIPE_WIDGET(0xc10000), 0x9000);
+    cpu_writel(qts, 0, GBRICK_PIPE_WIDGET(0xc10000), 0x4000);
+    cpu_writel(qts, 0, GBRICK_PIPE_WIDGET(0xc00108), 0);
+    cpu_writel(qts, 0, GBRICK_PIPE_WIDGET(0xc10000), 0x1e9);
+    cpu_writel(qts, 0, GBRICK_PIPE_WIDGET(0xc10000), 0);
+    rsp = qtest_qmp(qts, "{'execute':'qom-set','arguments':{'path':%s,"
+                    "'property':'x-test-device-fence','value':true}}", path);
+    qobject_unref(rsp);
+    qtest_memread(qts, page, word, sizeof(word));
+    g_assert_cmphex(ldl_be_p(word), ==, 1);
+    inline_mode = qom_text(qts, path, "x-engine-inline");
+    g_assert_cmpstr(inline_mode, ==, "true");
+    qtest_quit(qts);
+}
+
+/*
  * The Onyx2 rack's second pipe, Crossbow 1 widget E (io7), which node
  * board 2 controls. Processors 2 and 3 sit on node board 2, and each
  * processor's own I/O space reaches its own Hub's Crossbow.
@@ -1146,6 +1185,7 @@ static void test_multi_onyx2_rack(void)
 {
     g_autofree char *io3 = NULL, *io7 = NULL, *hub = NULL;
     g_autofree char *io3_pi = NULL, *io7_pi = NULL;
+    g_autofree char *io3_inline = NULL, *io7_inline = NULL;
     QTestState *qts;
 
     assert_refused(&onyx2_rack_one_node,
@@ -1167,6 +1207,11 @@ static void test_multi_onyx2_rack(void)
     io7_pi = qom_text(qts, "/machine/module0/io7", "pi");
     g_assert_cmpstr(io3_pi, ==, "/machine/node0/hub");
     g_assert_cmpstr(io7_pi, ==, "/machine/node1/hub");
+    /* Each Hub's window reaches RAM directly, so both pipes keep a worker. */
+    io3_inline = qom_text(qts, "/machine/module0/io3", "x-engine-inline");
+    io7_inline = qom_text(qts, "/machine/module0/io7", "x-engine-inline");
+    g_assert_cmpstr(io3_inline, ==, "false");
+    g_assert_cmpstr(io7_inline, ==, "false");
     qtest_quit(qts);
 }
 
@@ -1329,6 +1374,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-graphics-pipes/multi/onyx3400-ir-slot-flash",
                    test_multi_onyx3400_ir_slot_flash);
     qtest_add_func("/sgi-graphics-pipes/multi/rm-count", test_multi_rm_count);
+    qtest_add_func("/sgi-graphics-pipes/onyx3400-ir-config-answer",
+                   test_onyx3400_ir_config_answer);
     qtest_add_func("/sgi-graphics-pipes/multi/migration",
                    test_multi_migration);
     qtest_add_func("/sgi-graphics-pipes/multi/reset", test_multi_reset);
