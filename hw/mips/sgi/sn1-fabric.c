@@ -391,9 +391,15 @@ static MemTxResult sn1_processor_write(void *opaque, hwaddr offset,
     uint64_t value, unsigned size, MemTxAttrs attrs)
 {
     SN1FabricProcessorView *view = opaque;
+    hwaddr address = sn1_node_space_base[view->space] + offset;
     uint8_t buffer[8];
+    g_autoptr(BQLLockAuto) lock = NULL;
+    bool self = sn1_fabric_names_itself(view->endpoint, address);
 
-    BQL_LOCK_GUARD();
+    /* As for a read: a store to the node's own number needs no route state. */
+    if (!self) {
+        lock = bql_auto_lock(__FILE__, __LINE__);
+    }
     switch (size) {
     case 1:
         buffer[0] = value;
@@ -409,8 +415,8 @@ static MemTxResult sn1_processor_write(void *opaque, hwaddr offset,
         break;
     default: return MEMTX_DECODE_ERROR;
     }
-    return sn1_fabric_processor_rw(view->endpoint, view->origin,
-        sn1_node_space_base[view->space] + offset, buffer, size, true, attrs);
+    return sn1_fabric_rw(view->endpoint, view->origin, address, buffer, size,
+                         true, attrs, self);
 }
 
 static const MemoryRegionOps sn1_processor_ops = {

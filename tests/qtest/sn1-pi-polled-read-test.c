@@ -266,8 +266,11 @@ typedef struct PolledRead {
     uint64_t seed; /* written first when nonzero */
     bool routed; /* by node number, through the requester's view */
     bool poll_sleep; /* on, so every node's processors take its assert */
+    bool store; /* stores STORE_WORD instead of reading */
     bool pair; /* two chassis; the status holds a peer launch's reply */
 } PolledRead;
+
+#define STORE_WORD UINT64_C(0x5a5a1234)
 
 static const PolledRead pending_0 = { 0, PI_PENDING_0, true };
 static const PolledRead pending_1 = { 0, PI_PENDING_1, true };
@@ -341,7 +344,7 @@ static const PolledRead lb_status_clear = {
 
 /* Seeded with a reply, the clear must still take it (status reads 0 after). */
 static const PolledRead lb_status_clear_seeded = {
-    LB_VECTOR_BLOCK, LB_VECTOR_CLEAR, true, false, 0, false, false, true
+    LB_VECTOR_BLOCK, LB_VECTOR_CLEAR, true, false, 0, false, false, false, true
 };
 
 /* The same registers by the node's own number, through the fabric view. */
@@ -358,6 +361,24 @@ static const PolledRead own_status_clear = {
 /* Sixteen processors on four nodes, poll-sleep on: reads still answer right. */
 static const PolledRead own_revision_sleeping = {
     UINT64_C(0x1e00000), LB_REVISION_WORD, true, true, 0, true, true
+};
+
+/* A vector launch's operand stores latch a word and take no lock. */
+static const PolledRead store_route = {
+    LB_VECTOR_BLOCK, LB_VECTOR_ROUTE, true, false, 0, false, false, true
+};
+static const PolledRead store_data = {
+    LB_VECTOR_BLOCK, LB_VECTOR_DATA, true, false, 0, false, false, true
+};
+static const PolledRead store_read_seed = {
+    LB_VECTOR_BLOCK, LB_VECTOR_READ, true, false, 0, false, false, true
+};
+static const PolledRead own_store_data = {
+    NODE_FORM_BLOCK, LB_VECTOR_DATA, true, false, 0, true, false, true
+};
+/* The launch itself keeps the lock. */
+static const PolledRead store_params = {
+    LB_VECTOR_BLOCK, LB_VECTOR_PARAMS, false, false, 0, false, false, true
 };
 
 static void test_polled_read_lock(const void *data)
@@ -399,8 +420,13 @@ static void test_polled_read_lock(const void *data)
         emit(&p, mips_daddu(R_T1, R_T0, R_T3));
     }
     emit_li(&p, R_T7, POLLED_READS);
+    emit_li(&p, R_T5, STORE_WORD);
     loop = p.pc;
-    emit(&p, mips_ld(R_T6, R_T1, r->offset));
+    if (r->store) {
+        emit(&p, mips_sd(R_T5, R_T1, r->offset));
+    } else {
+        emit(&p, mips_ld(R_T6, R_T1, r->offset));
+    }
     emit(&p, mips_daddiu(R_T7, R_T7, -1));
     emit_branch(&p, OPC_BNE, R_T7, R_ZERO, loop);
     if (r->verify) {
@@ -451,6 +477,10 @@ static void test_polled_read_lock(const void *data)
     if (r->pair) {
         /* The clear took the reply the peer launch left. */
         g_assert_cmphex(qtest_readq(s, LB_STATUS), ==, 0);
+    }
+    if (r->store && r->lockless) {
+        /* The last store landed. */
+        g_assert_cmphex(qtest_readq(s, SPACE_IO + guest), ==, STORE_WORD);
     }
 
     if (r->lockless) {
@@ -1455,6 +1485,16 @@ int main(int argc, char **argv)
                         &own_revision_sleeping, test_polled_read_lock);
     qtest_add_data_func("sn1/pi-polled-read/own-clear-stays-off-the-lock",
                         &own_status_clear, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/store-route-stays-off-the-lock",
+                        &store_route, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/store-data-stays-off-the-lock",
+                        &store_data, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/store-read-seed-stays-off-the-lock",
+                        &store_read_seed, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/own-store-data-stays-off-the-lock",
+                        &own_store_data, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/store-params-keeps-the-lock",
+                        &store_params, test_polled_read_lock);
     qtest_add_func("sn1/pi-polled-read/pending-mailbox-orders-the-word",
                    test_pending_mailbox_orders_the_word);
     qtest_add_func("sn1/pi-polled-read/prom-phase-wait-stays-off-the-lock",

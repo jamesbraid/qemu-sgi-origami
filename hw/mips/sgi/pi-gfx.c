@@ -9,6 +9,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/atomic.h"
 #include "qemu/log.h"
 #include "hw/mips/sgi/pi-gfx.h"
 
@@ -51,7 +52,7 @@ void sgi_pi_gfx_write(SGIPIGfx *g, unsigned int n, uint64_t value)
     g_assert(n < SGI_PI_GFX_REGS);
     switch (n % SGI_PI_GFX_SLOT_REGS) {
     case SGI_PI_GFX_PAGE:
-        g->page[slot] = value & SGI_PI_GFX_PAGE_MASK;
+        qatomic_set(&g->page[slot], value & SGI_PI_GFX_PAGE_MASK);
         break;
     case SGI_PI_GFX_CREDIT:
         g->credit[slot] = value & SGI_PI_GFX_CREDIT_MASK;
@@ -74,7 +75,7 @@ bool sgi_pi_gfx_covers(const SGIPIGfx *g, unsigned int slot, hwaddr addr)
     uint64_t page;
 
     g_assert(slot < SGI_PI_GFX_SLOTS);
-    page = g->page[slot];
+    page = qatomic_read(&g->page[slot]);
     return (page & SGI_PI_GFX_PAGE_ENABLE) &&
            (addr & SGI_PI_GFX_PAGE_ADDRESS) == (page & SGI_PI_GFX_PAGE_ADDRESS);
 }
