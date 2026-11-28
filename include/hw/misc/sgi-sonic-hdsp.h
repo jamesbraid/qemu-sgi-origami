@@ -127,14 +127,12 @@ struct SonicHDSPDSPState {
     uint32_t tx_hold_count;
     uint32_t rx_fifo[SONIC_DSP_FIFO_DEPTH];     /* DSP to host */
     uint32_t rx_count;
-    bool in_reset;
     bool pci_mode;      /* HI32 in PCI target mode: answers config cycles */
 
     /* DSP-side peripherals (sgi-sonic-hdsp-dsp.c). */
     uint32_t ipr_c, ipr_p, dctr;
     uint32_t dor[4];
     uint32_t dtd;
-    uint32_t boot;              /* a SonicDspBoot */
     uint32_t boot_count, boot_next, boot_start;
     uint32_t hc_raised;
     uint32_t dma_busy;          /* inside the DMA loop; not migrated */
@@ -169,9 +167,12 @@ struct SonicHDSPDSPState {
     bool sched_wait;            /* suspended before a shared access */
     bool sched_quit;            /* reset: leave the run and end */
     bool sched_entered;         /* its coroutine is running on some thread */
-    /* What peers on other worker threads read: bound << 1 | parked. */
-    uint64_t sched_pub;
-    uint64_t seen_stamp;        /* (clock, core) its run last resumed at */
+    /* What peers on other worker threads poll, alone on a cache line. */
+    uint64_t sched_pub QEMU_ALIGNED(64);    /* bound << 1 | parked */
+    bool in_reset;              /* with boot, dsp_alive's inputs */
+    uint32_t boot;              /* a SonicDspBoot */
+    /* (clock, core) its run last resumed at */
+    uint64_t seen_stamp QEMU_ALIGNED(64);
     QemuSpin mail_lock;         /* sched_pub's parked bit, and the mail */
     SonicDspMail mail[SONIC_DSP_MAIL_DEPTH];    /* peers' wakes and edges */
     uint32_t mail_n;
@@ -258,20 +259,22 @@ struct SonicHDSPState {
     char *worker_map;           /* x-dsp-worker-map */
     uint8_t worker_of[SONIC_HDSP_NUM_DSP];
     struct SonicDspWorker *workers;
+    uint32_t order_window;      /* x-dsp-order-window: a checked word's lead */
+    uint64_t order_hold_ns;     /* x-dsp-order-hold-ns, test only */
+    uint32_t order_slack;       /* x-dsp-order-slack: clocks a peer may trail */
+    struct SonicDspOrder *order;    /* per-word order state, with a window */
     uint32_t slice_seq;         /* bumped to start the helpers on a slice */
     uint32_t workers_busy;      /* helpers still in the slice */
     bool workers_quit;
     bool xint_deferred;         /* a helper changed the i960's inputs */
-    uint64_t sched_gen;         /* bumped when a peer lowers a core's bound */
-    uint64_t io_wmax;           /* stamp of the last changing write */
-    uint32_t order_window;      /* x-dsp-order-window: a checked word's lead */
-    uint64_t order_hold_ns;     /* x-dsp-order-hold-ns, test only */
-    uint32_t order_slack;       /* x-dsp-order-slack: clocks a peer may trail */
+    /* Bumped when a peer lowers a core's bound; waiting cores poll it. */
+    uint64_t sched_gen QEMU_ALIGNED(64);
+    /* Written at shared writes: off the lines waiting cores poll. */
+    uint64_t io_wmax QEMU_ALIGNED(64);  /* stamp of the last changing write */
     uint64_t io_seq;            /* with slack: changing writes, in host order */
-    struct SonicDspOrder *order;    /* per-word order state, with a window */
     uint64_t dsp_order_slips;   /* accesses found out of core-time order */
     uint64_t dsp_order_checked; /* accesses made without waiting */
-    OnOffAuto card_thread_prop;
+    OnOffAuto card_thread_prop QEMU_ALIGNED(64);
     bool card_thread;           /* x-dsp-exact slices run on hdsp-i960 */
     bool dsp_due;               /* a DSP slice for that thread, as iop_due */
     uint64_t card_dsp_slices;   /* DSP slices it ran */

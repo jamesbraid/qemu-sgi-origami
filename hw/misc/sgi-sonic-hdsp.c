@@ -619,6 +619,7 @@ static const TypeInfo hdsp_info = {
     .name = TYPE_SGI_SONIC_HDSP,
     .parent = TYPE_PCI_BRIDGE,
     .instance_size = sizeof(SonicHDSPState),
+    .instance_align = __alignof__(SonicHDSPState),
     .instance_init = hdsp_instance_init,
     .class_init = hdsp_class_init,
     .interfaces = (const InterfaceInfo[]) {
