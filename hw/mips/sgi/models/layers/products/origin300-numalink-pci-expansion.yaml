@@ -59,6 +59,7 @@ layer:
         ip35_firmware:
           machine_type: 1
           cpu_mode_word: 0x549aa985
+          disable_empty_cpu_slots: true
           provenance: derived
           sources: ["firmware:ip35-prom-6.210 CPU-configuration table rows 6 and 7 and the flash comparison", hw/mips/sgi/sn1-node.c]
           notes: Origin 300 values carried into the synthetic routed configuration.

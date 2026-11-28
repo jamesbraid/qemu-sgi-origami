@@ -25,7 +25,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-128p", "origin3800-256p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "722e29398c1f545e15b36dd238ebe8f92920664476f54c983ddcbae51e580e20"
+    "6aef87e98fc7b1e92f9a920df99b6054e67ce6a03ee89a38e7e8faa7126472f6"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1362,8 +1362,8 @@ class FuelTests(unittest.TestCase):
                 self.assertNotIn("reset-mode", " ".join(names))
 
     def test_ip35_firmware_names_each_product_machine_type(self):
-        """Origin 300 and Fuel keep reset-mode words; the IP53-family
-        profiles use type zero and full firmware words, one per board."""
+        """Keep current firmware words and the explicit Origin 300/Fuel
+        policy without changing products that do not select that policy."""
         catalogue = json.loads(_rendered()[
             "hw/mips/sgi/sgi-machines.json"])
         ip53_words = {
@@ -1446,9 +1446,11 @@ class FuelTests(unittest.TestCase):
                     machine_type = 1
                     expected_mode = topology["nodes"][0]["cpu-slots"][0][
                         "assembly"]["mode-bits"]
-                self.assertEqual(topology["ip35-firmware"], {
-                    "machine-type": machine_type,
-                    "cpu-mode-word": expected_mode})
+                expected = {"machine-type": machine_type,
+                            "cpu-mode-word": expected_mode}
+                if product in {"origin300", "fuel"}:
+                    expected["disable-empty-cpu-slots"] = product == "origin300"
+                self.assertEqual(topology["ip35-firmware"], expected)
 
     def test_memory_only_board_is_an_extra_cx_brick_offering(self):
         """The Cx-brick sells a zero-processor node board (007-4572-001
