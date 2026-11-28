@@ -101,7 +101,14 @@ static void test_the_answer_arrives_once_the_stream_has_run(void)
 {
     QTestState *s = qtest_init(MACHINE_ARGS);
     static const uint32_t word = 0x7e57ab1e;
+    QDict *rsp;
 
+    /* The Hub's window reaches RAM directly, so the pipe keeps its worker. */
+    rsp = qtest_qmp(s, "{'execute': 'qom-get', 'arguments': {'path': "
+                    "'/machine/module0/kona0', "
+                    "'property': 'x-engine-inline'}}");
+    g_assert_false(qdict_get_bool(rsp, "return"));
+    qobject_unref(rsp);
     flash_write_word(s, RETURN_PAGE, 0x40, word);
     wait_for_reply(s, RETURN_PAGE);
     g_assert_cmphex(guest_word(s, RETURN_PAGE + 8), ==, 1);
