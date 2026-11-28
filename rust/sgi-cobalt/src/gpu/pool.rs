@@ -396,9 +396,16 @@ mod tests {
             software: true,
             ..Default::default()
         };
-        let Ok(gpu) = Gpu::new(&opts, Box::new(|_| {})) else {
-            eprintln!("skipped: no software adapter");
-            return;
+        let gpu = match Gpu::new(&opts, Box::new(|_| {})) {
+            Ok(g) => g,
+            Err(e) => {
+                assert!(
+                    std::env::var("COBALT_REQUIRE_GPU").as_deref() != Ok("1"),
+                    "no software adapter: {e}"
+                );
+                eprintln!("skipped: no software adapter ({e})");
+                return;
+            }
         };
         let mut pool = Pool::new(&gpu, 64).unwrap();
         let mut ram = Ram((0..2 * PAGE).map(|i| (i * 7) as u8).collect());
