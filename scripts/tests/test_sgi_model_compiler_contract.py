@@ -3963,9 +3963,12 @@ class CatalogueJsonTests(unittest.TestCase):
         for name, (_stem, assembly) in assemblies.items():
             graphics = topologies[name]["graphics"]
             self.assertTrue(graphics["headless"], name)
+            # The Onyx 350 also takes an InfiniteReality pipe at widget 10.
+            names = ["widget-10", "widget-12"] if _stem == "onyx350" else \
+                ["widget-12"]
             self.assertEqual([slot["name"] for slot in graphics["slots"]],
-                             ["widget-12"], name)
-            slot = graphics["slots"][0]
+                             names, name)
+            slot = graphics["slots"][-1]
             self.assertNotIn("default", slot, name)
             self.assertEqual(slot["placement"],
                              [{"name": "slot", "value": "widget-12"}], name)
@@ -3974,6 +3977,14 @@ class CatalogueJsonTests(unittest.TestCase):
             [product] = family["products"]
             self.assertEqual((product["product"], product["assembly"]),
                              ("v12", assembly), name)
+            if _stem == "onyx350":
+                ir = graphics["slots"][0]
+                self.assertNotIn("default", ir, name)
+                [family] = ir["families"]
+                self.assertEqual(family["device"], "sgi-kona", name)
+                self.assertEqual([item["product"]
+                                  for item in family["products"]],
+                                 ["ir4", "ir3"], name)
 
     def test_cx_brick_offerings_need_no_cpu_properties(self):
         catalogue = json.loads(render_catalogue_json(

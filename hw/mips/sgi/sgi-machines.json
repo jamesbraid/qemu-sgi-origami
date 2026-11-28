@@ -13891,6 +13891,12 @@
           "name": "nvram0-clock",
           "read-only": false,
           "size": 16
+        },
+        {
+          "initial": "kona-flash",
+          "name": "widget-10-kona-flash",
+          "read-only": false,
+          "size": 524288
         }
       ],
       "supported-guests": [
@@ -57308,6 +57314,11 @@
                 "family": "kona",
                 "product": "ir3",
                 "reason": "no manual or capture places an InfiniteReality3 in an Onyx2 deskside"
+              },
+              {
+                "family": "kona",
+                "product": "ir4",
+                "reason": "not modelled on this topology: the InfiniteReality4 addendum (007-4525-001, printed pages 1-4) covers the Onyx2 deskside and rack, Onyx 3000 and Onyx 300, but the one captured InfiniteReality4 is an Onyx 350's and no capture places one here"
               }
             ]
           }
@@ -58620,6 +58631,11 @@
                 "family": "kona",
                 "product": "ir2",
                 "reason": "no manual or capture places a GE14 InfiniteReality2 in an Onyx2 rack"
+              },
+              {
+                "family": "kona",
+                "product": "ir4",
+                "reason": "not modelled on this topology: the InfiniteReality4 addendum (007-4525-001, printed pages 1-4) covers the Onyx2 deskside and rack, Onyx 3000 and Onyx 300, but the one captured InfiniteReality4 is an Onyx 350's and no capture places one here"
               }
             ]
           },
@@ -58856,6 +58872,11 @@
                     "value": "4"
                   }
                 ]
+              },
+              {
+                "family": "kona",
+                "product": "ir4",
+                "reason": "not modelled on this topology: the InfiniteReality4 addendum (007-4525-001, printed pages 1-4) covers the Onyx2 deskside and rack, Onyx 3000 and Onyx 300, but the one captured InfiniteReality4 is an Onyx 350's and no capture places one here"
               }
             ],
             "requires": {
@@ -60760,6 +60781,11 @@
                 "family": "kona",
                 "product": "ir2e",
                 "reason": "the G-brick pipe layer is an InfiniteReality3 pipe, and no other revision is modelled for the G-brick"
+              },
+              {
+                "family": "kona",
+                "product": "ir4",
+                "reason": "not yet modelled on this topology: the Onyx 3000 manual (007-4264-002 pp. 39-43) and the InfiniteReality4 addendum (007-4525-001, printed pages 1-4) list InfiniteReality4 for the G-brick, but no capture places one in this configuration and the G-brick pipe layer models InfiniteReality3 only"
               }
             ]
           },
@@ -60895,6 +60921,11 @@
                     "value": "4"
                   }
                 ]
+              },
+              {
+                "family": "kona",
+                "product": "ir4",
+                "reason": "not yet modelled on this topology: the Onyx 3000 manual (007-4264-002 pp. 39-43) and the InfiniteReality4 addendum (007-4525-001, printed pages 1-4) list InfiniteReality4 for the G-brick, but no capture places one in this configuration and the G-brick pipe layer models InfiniteReality3 only"
               }
             ]
           },
@@ -61023,6 +61054,11 @@
                 "family": "kona",
                 "product": "ir2e",
                 "reason": "the G-brick pipe layer is an InfiniteReality3 pipe, and no other revision is modelled for the G-brick"
+              },
+              {
+                "family": "kona",
+                "product": "ir4",
+                "reason": "not yet modelled on this topology: the Onyx 3000 manual (007-4264-002 pp. 39-43) and the InfiniteReality4 addendum (007-4525-001, printed pages 1-4) list InfiniteReality4 for the G-brick, but no capture places one in this configuration and the G-brick pipe layer models InfiniteReality3 only"
               }
             ]
           },
@@ -61158,6 +61194,11 @@
                     "value": "4"
                   }
                 ]
+              },
+              {
+                "family": "kona",
+                "product": "ir4",
+                "reason": "not yet modelled on this topology: the Onyx 3000 manual (007-4264-002 pp. 39-43) and the InfiniteReality4 addendum (007-4525-001, printed pages 1-4) list InfiniteReality4 for the G-brick, but no capture places one in this configuration and the G-brick pipe layer models InfiniteReality3 only"
               }
             ]
           }
@@ -61963,6 +62004,151 @@
         "headless": true,
         "max-pipes": 1,
         "slots": [
+          {
+            "changeable": false,
+            "description": "InfiniteReality pipe on the Ktown2 cable at PIC widget 10, where the Onyx 350 IR4 capture places it",
+            "families": [
+              {
+                "device": "sgi-kona",
+                "family": "kona",
+                "gpu-property": "x-gpu",
+                "name": "InfiniteReality",
+                "products": [
+                  {
+                    "assembly": "030-1398-002",
+                    "description": "GE16-4 geometry board, RM11 raster managers, 1024 MB texture per RM",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "one capture places the pipe; its interrupt destination, credit counts and link speed are unknown, and Large and Extra-Large pixel depth and the capture's display option board are not modelled. A PROM trace of an IR4 Onyx 350 would settle the host widget and the discovery path"
+                    ],
+                    "name": "InfiniteReality4",
+                    "pairing": "established",
+                    "product": "ir4",
+                    "settings": [
+                      {
+                        "changeable": false,
+                        "default": "1",
+                        "description": "raster-manager boards in the pipe",
+                        "name": "rm-count",
+                        "values": [
+                          {
+                            "description": "one raster manager",
+                            "value": "1"
+                          },
+                          {
+                            "description": "two raster managers",
+                            "value": "2"
+                          },
+                          {
+                            "description": "four raster managers",
+                            "value": "4"
+                          }
+                        ]
+                      },
+                      {
+                        "changeable": false,
+                        "default": "dg5-2",
+                        "description": "display generator board",
+                        "name": "display",
+                        "values": [
+                          {
+                            "description": "DG5-2, 2 channels",
+                            "evidence": "030-1055-001",
+                            "value": "dg5-2"
+                          },
+                          {
+                            "description": "DG5-8, 8 channels",
+                            "evidence": "030-1087-001",
+                            "value": "dg5-8"
+                          },
+                          {
+                            "description": "DG5-2 with GVO option channel, 2 channels, GVO output on its own console",
+                            "evidence": "030-1242-001",
+                            "value": "dg5-2-gvo"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "assembly": "030-1398-002",
+                    "description": "GE16-4 geometry board, RM10 raster managers (RM9 in configmon), 256 MB texture per RM",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "a 2007 Discreet hardware guide lists the InfiniteReality3 for the Onyx 350; no capture shows one there, so the pairing is inferred. An Onyx 350 inventory with an InfiniteReality3, or a re-read of that guide's board counts, would settle it"
+                    ],
+                    "name": "InfiniteReality3",
+                    "pairing": "inferred",
+                    "product": "ir3",
+                    "settings": [
+                      {
+                        "changeable": false,
+                        "default": "1",
+                        "description": "raster-manager boards in the pipe",
+                        "name": "rm-count",
+                        "values": [
+                          {
+                            "description": "one raster manager",
+                            "value": "1"
+                          },
+                          {
+                            "description": "two raster managers",
+                            "value": "2"
+                          },
+                          {
+                            "description": "four raster managers",
+                            "value": "4"
+                          }
+                        ]
+                      },
+                      {
+                        "changeable": false,
+                        "default": "dg5-2",
+                        "description": "display generator board",
+                        "name": "display",
+                        "values": [
+                          {
+                            "description": "DG5-2, 2 channels",
+                            "evidence": "030-1055-001",
+                            "value": "dg5-2"
+                          },
+                          {
+                            "description": "DG5-8, 8 channels",
+                            "evidence": "030-1087-001",
+                            "value": "dg5-8"
+                          },
+                          {
+                            "description": "DG5-2 with GVO option channel, 2 channels, GVO output on its own console",
+                            "evidence": "030-1242-001",
+                            "value": "dg5-2-gvo"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "name": "widget-10",
+            "placement": [
+              {
+                "name": "slot",
+                "value": "widget-10"
+              }
+            ],
+            "refusals": [
+              {
+                "family": "kona",
+                "product": "ir2",
+                "reason": "an Onyx 350 with InfiniteReality is an InfiniteReality3 or InfiniteReality4 pipe; no manual or capture places an InfiniteReality2 in one"
+              },
+              {
+                "family": "kona",
+                "product": "ir2e",
+                "reason": "an Onyx 350 with InfiniteReality is an InfiniteReality3 or InfiniteReality4 pipe; no manual or capture places an InfiniteReality2E in one"
+              }
+            ]
+          },
           {
             "changeable": false,
             "description": "VPro at PIC widget 12 in the captured graphics configuration",

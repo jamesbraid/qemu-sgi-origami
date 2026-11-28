@@ -30,11 +30,43 @@ layer:
   # The slots a graphics pipe can take, what each offers and the pipe
   # the machine fits by default; products and values are
   # hw/mips/sgi/models/graphics-products.yaml's (docs/system/mips/sgi/sn.rst,
-  # Graphics pipes). The V12 is optional and fitted by -device only.
+  # Graphics pipes). The V12 and the InfiniteReality pipe are optional and
+  # fitted by -device only; one pipe at most, so the two stay exclusive.
   graphics:
     max_pipes: 1
     headless: true
     slots:
+      - name: widget-10
+        description: "InfiniteReality pipe on the Ktown2 cable at PIC widget 10, where the Onyx 350 IR4 capture places it"
+        placement: {slot: widget-10}
+        families:
+          - family: kona
+            products:
+              - product: ir4
+                fidelity: approximated
+                limitations:
+                  - "one capture places the pipe; its interrupt destination, credit counts and link speed are unknown, and Large and Extra-Large pixel depth and the capture's display option board are not modelled. A PROM trace of an IR4 Onyx 350 would settle the host widget and the discovery path"
+                pairing: established
+                assembly: "030-1398-002"
+                settings:
+                  rm-count: {values: ["1", "2", "4"], default: "1"}
+                  display: {values: [dg5-2, dg5-8, dg5-2-gvo], default: dg5-2}
+              - product: ir3
+                fidelity: approximated
+                limitations:
+                  - "a 2007 Discreet hardware guide lists the InfiniteReality3 for the Onyx 350; no capture shows one there, so the pairing is inferred. An Onyx 350 inventory with an InfiniteReality3, or a re-read of that guide's board counts, would settle it"
+                pairing: inferred
+                assembly: "030-1398-002"
+                settings:
+                  rm-count: {values: ["1", "2", "4"], default: "1"}
+                  display: {values: [dg5-2, dg5-8, dg5-2-gvo], default: dg5-2}
+        refusals:
+          - family: kona
+            product: ir2
+            reason: "an Onyx 350 with InfiniteReality is an InfiniteReality3 or InfiniteReality4 pipe; no manual or capture places an InfiniteReality2 in one"
+          - family: kona
+            product: ir2e
+            reason: "an Onyx 350 with InfiniteReality is an InfiniteReality3 or InfiniteReality4 pipe; no manual or capture places an InfiniteReality2E in one"
       - name: widget-12
         description: "VPro at PIC widget 12 in the captured graphics configuration"
         placement: {slot: widget-12}

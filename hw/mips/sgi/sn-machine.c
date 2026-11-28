@@ -11613,6 +11613,14 @@ static SGIXioLink *sgi_machine_claim_pic_pipe(SGIMachineState *s,
     sgi_xio_link_init(&s->pic_pipe_link, OBJECT(s), link_name,
                       OBJECT(pxbow), widget, board, 0);
     sgi_machine_link_board_pi(s, board, 0);
+    /* A KONA pipe here is cabled by Ktown2 and its DMA goes to the host. */
+    if (object_dynamic_cast(board, TYPE_SGI_KONA)) {
+        object_property_set_uint(board, "fabric-hub-widget",
+                                 sgi_machine_ip53_host_widget(
+                                     sgi_machine_topology(MACHINE(s))),
+                                 &error_abort);
+        object_property_set_bool(board, "ktown2", true, &error_abort);
+    }
     s->pic_pipe = board;
     s->pic_pipe_widget = widget;
     place->module = 0;

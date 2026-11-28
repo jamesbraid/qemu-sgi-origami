@@ -1039,6 +1039,46 @@ Tezro guide gives that board one XIO connector for a VPro board
 V12 fitted to the four-processor Tezro, the stock PROM finds the Odyssey
 board on nasid 0 and passes its diagnostics.
 
+``onyx350`` also takes an InfiniteReality pipe at ``widget-10``,
+``-device sgi-kona,slot=widget-10,product=ir4`` (or ``product=ir3``). One pipe
+at most: a V12 and an InfiniteReality pipe are exclusive. The only Onyx 350 InfiniteReality capture
+(:src:`graphica-onyx350-hinv`, section "Onyx 350 with InfiniteReality4") lists a
+KTOWN2 and a GE16-4 at ``/hw/module/001c01/IXbrick/xtalk/10``, the same IP53
+board and 2U_INT_53 that carried a V12 at widget 12 in the owner's earlier
+listing, *observed*. The Onyx 350 guide cables the Ktown2 to the compute
+module's XIO connector with no brick between (:src:`007-4632-001 pp. 5, 94`),
+*established*, so the model puts the pipe on port 10 of the PIC crossbar
+behind a Ktown2 and gives the pipe the host's port, 11, for its DMA and
+interrupts. Port 11 is the host's, so the PROM's rule that the hub id is not 10
+holds (see below). The pipe's interrupt destination, credit counts and link
+speed are *unknown*. ``ir4`` is an *approximation* resting on that one capture
+(PROM 6.211, an IP53 board; a PROM trace of an IR4 Onyx 350 would settle the
+host widget and the discovery path). The ``ir3`` pairing is *inferred* from a
+Discreet hardware guide that lists it for the Onyx 350, since no capture shows
+one there; an Onyx 350 inventory with an InfiniteReality3, or a re-read of
+the guide's board counts, would settle it.
+How the IP35 PROM discovers a KONA widget on a PIC port, and what an IP53
+reads where it learns the attached brick's type, is recorded under "PROM
+discovery of the pipe" below.
+
+PROM discovery of the pipe. On the model, with the pipe at ``widget-10``, the
+stock IP35 PROM 6.210 prints "Installing Graphics Console" and draws its boot
+dialogue on the pipe's screen, and IRIX 6.5.30 ``hinv`` lists the pipe at
+``/hw/module/001c01/IXbrick/xtalk/10`` as a GE16-4 and
+``Graphics board: InfiniteReality4``. That is the model's own behaviour, not a
+hardware observation. The pipe
+answers the widget identity ``0xc102``, shows present and alive on the PXBOW
+port, and reads zero in bits 2:0 of its register at ``0x64``, the value the
+PROM's classifier expects of a KONA, a *software expectation* (see
+:doc:`hardware/kona`). The model does not answer the PROM's brick-type request
+(L1 code ``0x0003``) for this widget and does not model a local-block word
+that class would read; the run did not trace whether the PROM sent the
+request. What a real IP53 reads there is *unknown*, so the absence of an
+answer is an *approximation*: a PROM trace of an IR4 Onyx 350 would settle it.
+The IRIX ``hinv -mv`` listing carries no KTOWN2 board line where the capture
+does, because the model gives the Ktown2 no one-wire record of its own
+(*approximation*).
+
 The ``onyx4-g2`` topology builds a G2 graphics brick as a second PIC
 beside the IO9's. The Onyx 4 guide says a G2 is a graphics-only I/O brick
 cabled to the host's XIO connector and holds two pipes

@@ -778,18 +778,21 @@ static void run_cases(GFunc fn, const OfferingCase *cases, size_t count)
  * Every IP53 and IP59 offering's flash carries the mode word and clock of
  * the processor it fits, not those of its topology's own part or of
  * another board: a topology name is unique, so it names the board too.
+ * The IP53 Onyx 350's InfiniteReality slot adds that pipe's flash store.
  */
 static void check_ip53_case(gpointer data, gpointer cases)
 {
     static const StoreSize stores[] = {
         { "node0-flash", 16777216 }, { "nvram0", 32768 },
-        { "nvram0-clock", 16 },
+        { "nvram0-clock", 16 }, { "widget-10-kona-flash", 524288 },
     };
     size_t i = GPOINTER_TO_SIZE(data) - 1;
     const OfferingCase *c = (const OfferingCase *)cases + i;
+    bool kona = g_str_has_prefix(c->machine, "onyx350,topology=onyx350-ip53");
+    size_t count = ARRAY_SIZE(stores) - !kona;
     g_autofree char *stem = g_strdup_printf("ip53-%zu", i);
     g_autofree char *dir = create_and_check(stem, c->machine, false, stores,
-                                            ARRAY_SIZE(stores));
+                                            count);
     uint8_t flash[IP27_CONFIG + 0x18];
 
     read_store_head(dir, "node0-flash", flash, sizeof(flash));

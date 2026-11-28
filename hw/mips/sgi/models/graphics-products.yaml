@@ -58,6 +58,8 @@ families:
          description: "GE16 geometry board, RM9 raster managers, 64 MB texture per RM"}
       - {product: ir3, name: InfiniteReality3,
          description: "GE16-4 geometry board, RM10 raster managers (RM9 in configmon), 256 MB texture per RM"}
+      - {product: ir4, name: InfiniteReality4,
+         description: "GE16-4 geometry board, RM11 raster managers, 1024 MB texture per RM"}
     settings:
       - name: geometry
         description: "geometry board"
