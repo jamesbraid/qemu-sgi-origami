@@ -1486,6 +1486,60 @@ fn state_survives_export_and_import() {
     assert_eq!(other.st.clip[..3], [0x0800_0000, 2 << 16 | 8, 3 << 16 | 20]);
 }
 
+/// What the shared pool map (the CPU's pool window beside a walk) reads at pool offset 0.
+fn through_the_map(r: &mut Rig, map: &std::sync::RwLock<crate::engine::PoolMap>) -> [u8; 4] {
+    let mut b = [0u8; 4];
+    assert!(map.read().unwrap().access(0, &mut r.ram, 0, &mut b, false));
+    b
+}
+
+#[test]
+fn the_shared_pool_map_follows_the_table_then_the_descriptor() {
+    const MOVED: u64 = 0x30_0000;
+    let mut r = Rig::new();
+    let map = r.e.share_map();
+    r.ram.bytes[POOL as usize..][..4].copy_from_slice(&[1, 2, 3, 4]);
+    r.ram.bytes[MOVED as usize..][..4].copy_from_slice(&[5, 6, 7, 8]);
+    assert_eq!(through_the_map(&mut r, &map), [1, 2, 3, 4]);
+    // The table entry first and the descriptor that names it last: the descriptor's write
+    // is what moves the pool.
+    r.set_tlb(1, MOVED >> 12);
+    r.set_desc(0, 0x5200 | (1 << 21));
+    assert_eq!(through_the_map(&mut r, &map), [5, 6, 7, 8]);
+    // Back, the descriptor first.
+    r.set_desc(0, 0x5200);
+    assert_eq!(through_the_map(&mut r, &map), [1, 2, 3, 4]);
+    // The map serves the pool window only.
+    let mut b = [0u8; 4];
+    assert!(!map.read().unwrap().access(2, &mut r.ram, 0, &mut b, false));
+}
+
+#[test]
+fn the_shared_pool_map_follows_a_reset() {
+    let mut r = Rig::new();
+    let map = r.e.share_map();
+    r.ram.bytes[POOL as usize..][..4].copy_from_slice(&[1, 2, 3, 4]);
+    r.ram.bytes[..4].copy_from_slice(&[9, 9, 9, 9]);
+    assert_eq!(through_the_map(&mut r, &map), [1, 2, 3, 4]);
+    // The reset clears the table, so the pool is at page 0 until the guest programs it again.
+    r.e.reset();
+    assert_eq!(through_the_map(&mut r, &map), [9, 9, 9, 9]);
+}
+
+#[test]
+fn the_shared_pool_map_follows_an_import() {
+    let mut r = Rig::new();
+    r.ram.bytes[POOL as usize..][..4].copy_from_slice(&[1, 2, 3, 4]);
+    r.ram.bytes[..4].copy_from_slice(&[9, 9, 9, 9]);
+    let mut words = vec![0u32; STATE_WORDS];
+    r.e.export(&mut words);
+    let mut other = Engine::new();
+    let map = other.share_map();
+    assert_eq!(through_the_map(&mut r, &map), [9, 9, 9, 9]);
+    other.import(&words);
+    assert_eq!(through_the_map(&mut r, &map), [1, 2, 3, 4]);
+}
+
 /// Byte `(x, y)` of a buffer through its aperture window.
 fn aperture_offset(x: u64, y: u64) -> u64 {
     y * APERTURE_PITCH + x
