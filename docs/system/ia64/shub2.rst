@@ -240,6 +240,12 @@ value at all and is described under Refusals.
      - Refused until written, then plain.
      - the write a *software expectation*; the meaning *inferred*; stored only, an
        *approximation*
+   * - ``0x1000_0400``
+     - Word set to 1 at the start of the second stage and in the PMI set-up
+       (``devices/shub/shub2-to-shell.md`` section 4); no name is known
+     - Refused until written, then plain.
+     - the write a *software expectation*; the meaning *unknown*; stored only, an
+       *approximation*
    * - 27 pairs from ``0x1000_0480`` to ``0x1000_1a00``, listed below
        (``SH2_RTC1_INT_CONFIG`` and ``SH2_RTC1_INT_ENABLE`` are the pair at
        ``0x1000_1480`` and ``0x1000_1500``)
@@ -333,9 +339,8 @@ its bit 50); the credit register at ``0x1_00d8`` is storage here, and whether
 it reads back 2 after the firmware's write is a test of the package that
 reaches the jump into EFI; the L1-supplied low 16 bits of the debug word at
 ``0x101d_0380``; ``0x2000_0000`` and ``0x2001_0018``; the
-network link words at ``0x5000_0000`` and ``0x5000_0010``; the interrupt
-retarget write at ``0x1000_0400`` and the PMI writes at ``0x1000_0880`` and
-above beyond the pairs listed; the four-entry tables at ``0x1006_0000``,
+network link words at ``0x5000_0000`` and ``0x5000_0010``; the PMI
+writes at ``0x1000_0880`` and above beyond the pairs listed; the four-entry tables at ``0x1006_0000``,
 ``0x1006_0280`` and ``0x1006_0480``; the ``0x5003_1240`` and ``0x5003_1580``
 words; the vector engine; ``SH2_IPI_INT``, ``SH2_EVENT_OCCURRED`` and the
 other Linux rows; and the purge. The offsets ``0xb8`` and ``0xc0`` are also
