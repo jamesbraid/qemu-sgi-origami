@@ -93,10 +93,10 @@ static void altix330_add_sas(Altix330State *s, SGIPICState *pic)
 }
 
 /*
- * The SiI680 is device 4 of head 1 (inferred) and raises no interrupt, so its
- * INTx is unwired. Only an if=ide CD at index 0 is claimed; QEMU refuses more.
+ * The SiI680 is device 4 of head 1 (inferred), its INTA on input 3 by the
+ * PROM's rule. Only an if=ide CD at index 0 is claimed; QEMU refuses more.
  */
-static void altix330_add_ide(SGIPICState *pic)
+static void altix330_add_ide(Altix330State *s, SGIPICState *pic)
 {
     PCIDevice *ide = pci_new(PCI_DEVFN(4, 0), "sii680");
     DriveInfo *dvd = drive_get(IF_IDE, 0, 0);
@@ -105,6 +105,7 @@ static void altix330_add_ide(SGIPICState *pic)
     if (dvd && dvd->media_cd) {
         ide_bus_create_drive(&PCI_IDE(ide)->bus[0], 0, dvd);
     }
+    sgi_pic_wire_prom_intx(pic, 1, OBJECT(s), "pic1");
 }
 
 static void altix330_init(MachineState *machine)
@@ -205,7 +206,7 @@ static void altix330_init(MachineState *machine)
     sgi_sn2_fabric_add_node(sgi_sn2_fabric_new(memory), node);
     pic = altix330_add_pic(s, node);
     altix330_add_sas(s, pic);
-    altix330_add_ide(pic);
+    altix330_add_ide(s, pic);
 }
 
 static const char *const altix330_valid_cpu_types[] = {

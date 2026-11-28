@@ -12,8 +12,8 @@ PIC from the same models as :ref:`altix350`, and puts the SAS controller
 (:doc:`/system/mips/sgi/hardware/mptsas1064`) on PIC head 0 and the DVD-ROM's
 SiI680 IDE controller (:doc:`/system/mips/sgi/hardware/sii680`) on head 1. The
 board's Ethernet and USB controllers are not modelled, so no network is
-present. A ``-drive if=ide,media=cdrom`` is the PROM's DVD; whether a Linux
-guest can use it is *unknown*, as stage 2 of the SiI680 is not built. The
+present. A ``-drive if=ide,media=cdrom`` is the PROM's DVD; a SLES 9
+installer kernel read it by PIO (in one model run, :ref:`altix330-linux`). The
 catalogue does not list the DVD, as its schema has no IDE bus kind, and lists
 the SAS controller as the disk adapter
 (:ref:`altix330-disks`) and makes no guest claim. A Linux guest has logged in
@@ -144,11 +144,11 @@ What the board carries behind the PIC is known only in part:
        *software expectation* (the PROM matches them). The device page
        (:doc:`/system/mips/sgi/hardware/sii680`) is the contract, in two
        stages: what the PROM touches, then what a Linux driver needs.
-     - Stage 1 is present at device 4 of head 1 (*approximation*, head
-       *inferred*), as the page says, with a ``-drive
+     - Stages 1 and 2a are present at device 4 of head 1 (*approximation*,
+       head *inferred*), as the page says, with a ``-drive
        if=ide,media=cdrom,index=0`` as the DVD-ROM on its primary master and no
-       drive otherwise. Stage 2, what a Linux driver needs, is not built, so
-       Linux support is *unknown*.
+       drive otherwise. 2b (bus master, DMA) and 2c (configuration registers,
+       BAR 5) are not built.
    * - Two PCI-to-PCI bridges, to the 33 MHz segments
      - Bridge parts *unknown*. The two segments are buses ``d0`` and ``d1``
        in the console; the numbers are Linux's, not the PIC's.
@@ -158,9 +158,10 @@ The PIC's device numbers and interrupt wiring on the 330 are *unknown* beyond
 the SAS controller's device 1 (*observed*). The SiI680's device 4 is the number
 on bus ``d1`` and so an *approximation* of its PIC slot. Head 0's INTx lines
 are joined by the PROM's rule for the Altix 350's PIC, which is *inferred* for
-the 330's (slot 1's INTA reaches input 0). Head 1's lines are wired to nothing:
-the SiI680's stage 1 raises no interrupt. No other device id is fixed in the
-model; a capture of a module's PCI space must supply each one.
+the 330's (slot 1's INTA reaches input 0). Head 1's lines are joined by the
+same rule, which puts the SiI680's INTA on input 3 (*inferred*, and an
+*approximation* for a device behind a bridge). No other device id is fixed in
+the model; a capture of a module's PCI space must supply each one.
 
 .. _altix330-disks:
 
@@ -316,6 +317,20 @@ beyond those commands, and no deliberate write test: the guest mounted the root
 partition read-write, so boot and login did write to the disk. The runs show
 what the model does. They do not show that a real 330 boots this disk.
 
+An installer boot from the DVD, with the SiI680's interrupt wired: the SLES 9
+SP3 CD1 installer (the ISO above) booted from the model's DVD-ROM with the
+stock PROM and one processor. The kernel found ``hda`` on irq 61 and the run
+was PIO: no SET FEATURES and no write to BAR 4 offset 0 or 4. "Starting
+hardware detection" printed 129 s of wall time after the loader started, on a
+host at load 180 to 380 (in one model run), so ``insmod ide-cd``
+returned (*inferred*); the stage 1 controller printed the banner and nothing
+more in 5 minutes on a similar host. The installer then reached its menus, but
+its search for the disc reported "Could not find the SUSE LINUX Enterprise
+Server 9 Installation CD"; the cause is *unknown*. After the run, head 1's
+interrupt enable had bit 3 set (in a model run). That the kernel set it is
+*inferred*, as the register was not read before the kernel started, and it does
+not show a real 330 does.
+
 The "I/O brick" line, and the brick class the topology table gives both PIC
 segments, are not facts about a 330. They follow from the SHub model's link
 status bit 13, which the model sets because the node's riser PIC is linked as an
@@ -350,7 +365,7 @@ Model limits
 ------------
 
 - No Ethernet or USB controller and no bridges: see the table above. The IDE
-  controller is stage 1 only and takes one ATAPI CD (``-drive
+  controller is stages 1 and 2a only and takes one ATAPI CD (``-drive
   if=ide,media=cdrom,index=0``), refusing any other ``if=ide`` drive. The
   SAS controller takes ``-drive if=scsi`` disks, and the offering lists
   its bus (:ref:`altix330-disks`), so the launcher can place one. The offering
@@ -403,6 +418,7 @@ size, an ``emu-id`` over 4095, a multicast ``mac``, a ``serial``, a short
 ``-bios``, ``-bios`` beside a bound flash, a flash drive beside a bound flash,
 an ``if=ide`` drive that is not a CD at index 0, a CD at index 1 and a start
 with no PROM outside qtest are refused.
-``tests/qtest/sgi-altix330-sii680-test.c`` covers the SiI680.
+``tests/qtest/sgi-altix330-sii680-test.c`` covers the SiI680, its interrupt and
+head 1's INTx wiring.
 ``tests/functional/ia64/test_altix330_prom.py`` runs the stock PROM when
 ``ALTIX330_PROM`` names it.

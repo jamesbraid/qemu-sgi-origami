@@ -118,13 +118,13 @@ Placement and interrupts
   ``d1:04.0`` behind bridges the model lacks, so 4 is the number on bus
   ``d1``, not a PIC slot. Device 4 is inside the PROM's scan of devices 1 to
   4 of both heads (in a model run, :ref:`altix330`).
-- Head 1's INTx lines are wired to nothing, and the machine leaves them so:
-  the PROM never enables an interrupt (*software expectation*). Stage
-  2a drives INTA for both channels, the OR of their lines, and the machine must
-  wire head 1 by the PROM's rule for the PIC, which puts device 4's INTA on
+- Stage 2a drives INTA for both channels, the OR of their lines. The machine
+  wires head 1 by the PROM's rule for the PIC, which puts device 4's INTA on
   input 3. The rule is a *software expectation* for the Altix 350's PIC
   (:ref:`altix350`, the PROM's routine; *inferred* for the riser) and
-  *inferred* for the 330's, and does not cover a device behind a bridge.
+  *inferred* for the 330's, and does not cover a device behind a bridge, so
+  the model's wiring is an *approximation*. After one SLES 9 installer run on
+  the model, head 1's input 3 was enabled (in a model run, :ref:`altix330-linux`).
 
 Stage 1: what the PROM touches
 ==============================
@@ -184,7 +184,8 @@ and that many words (a command with no data waits for BSY clear), then polls
 BSY and DRQ clear and reads status. ERR, CORR or DF is a device error and a
 REQUEST SENSE follows. The PROM never sends IDENTIFY or IDENTIFY PACKET
 DEVICE, checks no ``0xeb14`` signature, reads no alternate status and takes no
-interrupt; stage 1 specifies none of those, nor DMA.
+interrupt; stage 1 specifies none of those, nor DMA. With 2a the controller
+raises INTA for each command.
 
 A device exists if its INQUIRY (96 bytes asked, 1 second) returns a type other
 than ``0x1f`` and a qualifier other than 3 (the bus layer); the disk layer
@@ -370,10 +371,11 @@ reset; the placement (device 4 of head 1 reads
 controller is unchanged); BAR 0 reached through the PIC's device window; the
 controller present with no ``ide-cd`` and a status of 0 when no drive is
 given; the drive as the one ``ide-cd``, unit 0, on the controller's primary
-bus; and no INTx wiring on head 1.
+bus.
 
-Stage 2a, in that file: a completion raising config ``0xa1`` bit 3 and PCI
-status bit 3, dropped by a status read; the bytes read-only; nIEN; alternate
+Stage 2a, in that file: a completion raising config ``0xa1`` bit 3, PCI
+status bit 3 and input 3 of head 1 only, the first two dropped by a status
+read; head 1's eight INTx OR objects; the bytes read-only; nIEN; alternate
 status; a drive on channel 1; reset; BAR 4 logging.
 
 Review
