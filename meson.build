@@ -1350,6 +1350,20 @@ endif
 # mips64-softmmu cannot configure without it, so a failed fetch is an error there.
 sgi_engines = not_found
 if have_sgi_gpu
+  # Meson keeps an existing checkout when the wrap's revision moves.
+  sgi_engines_dir = meson.project_source_root() / 'subprojects/sgi-engines'
+  if fs.is_dir(sgi_engines_dir / '.git')
+    sgi_engines_head = run_command('git', '-C', sgi_engines_dir, 'rev-parse',
+                                   'HEAD', check: false)
+    foreach line : fs.read('subprojects/sgi-engines.wrap').split('\n')
+      if line.startswith('revision = ') and sgi_engines_head.returncode() == 0 and \
+         sgi_engines_head.stdout().strip() != line.substring(11).strip()
+        error('subprojects/sgi-engines is at ' + sgi_engines_head.stdout().strip() +
+              ' but subprojects/sgi-engines.wrap names ' + line.substring(11).strip() +
+              '. Remove subprojects/sgi-engines and configure again.')
+      endif
+    endforeach
+  endif
   sgi_engines_proj = subproject('sgi-engines', required: false)
   if sgi_engines_proj.found()
     sgi_engines = sgi_engines_proj.get_variable('engines_inc')
