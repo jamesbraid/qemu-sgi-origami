@@ -1480,9 +1480,9 @@ static bool bedrock_resolve_slot_processors(SGIBedrockState *s, Error **errp)
  * BQL here: it touches only this thread's store mark and goes on through
  * address_space_read(), where whatever answers takes the lock if it needs
  * it. So a processor polling a pending bank (pi_read() in sgi-bedrock-pi.c)
- * reaches it without the lock. A write takes the lock for the credit count,
- * and a store into a stopped slot's page waits there, with the lock let
- * go, for the board's credits (sgi_bedrock_pi_gfx_store()).
+ * reaches it without the lock. A store takes the lock only inside the slot's
+ * graphics page, to count a credit; it may wait there, with the lock let go
+ * (sgi_bedrock_pi_gfx_store()).
  *
  * The hand-on into the view goes through an SGIPioForward, as the Hub's
  * does: it remembers the region the view's last page resolved to and calls
@@ -1558,17 +1558,20 @@ static MemTxResult bedrock_pi_io_write(void *opaque, hwaddr addr,
 {
     struct SGIBedrockProcessorPath *path = opaque;
     SGIBedrockState *s = path->bedrock;
+    SGIBedrockPIState *pi = &s->pi[path->slot / SGI_BEDROCK_PI_PROCESSORS];
+    unsigned int pi_slot = path->slot % SGI_BEDROCK_PI_PROCESSORS;
+    g_autoptr(BQLLockAuto) lock = NULL;
     uint8_t bytes[8];
     MemTxResult result;
-    bool counted, previous;
-
-    BQL_LOCK_GUARD();
+    bool counted = false, previous;
 
     sgi_poll_sleep_break(&s->poll[path->slot]);
-    /* May wait for credits while the slot is stopped below its bias. */
-    counted = sgi_bedrock_pi_gfx_store(
-        &s->pi[path->slot / SGI_BEDROCK_PI_PROCESSORS],
-        path->slot % SGI_BEDROCK_PI_PROCESSORS, addr);
+    /* Only a store into the slot's graphics page is counted, under the lock. */
+    if (sgi_pi_gfx_covers(&pi->gfx, pi_slot, addr)) {
+        lock = bql_auto_lock(__FILE__, __LINE__);
+        /* May wait for credits while the slot is stopped below its bias. */
+        counted = sgi_bedrock_pi_gfx_store(pi, pi_slot, addr);
+    }
     stq_be_p(bytes, data);
     /* Marked, so a head returns credit only for a counted store. */
     previous = sgi_pi_gfx_mark_store(counted);
@@ -1609,7 +1612,7 @@ static void bedrock_init_processor_paths(SGIBedrockState *s)
                               BEDROCK_IO_SPACE_SIZE);
         /* The forwarded request may come back into this device. */
         s->pi_io[slot].disable_reentrancy_guard = true;
-        /* Only a read goes without the BQL (bedrock_pi_io_read()). */
+        /* A store locks itself for a graphics page (bedrock_pi_io_write()). */
         memory_region_enable_lockless_io(&s->pi_io[slot]);
         s->pi_io_ready[slot] = true;
     }

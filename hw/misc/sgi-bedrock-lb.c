@@ -286,9 +286,11 @@ static void lb_vector_launch(SGIBedrockLBState *s)
         .op = (s->vector_params & LB_VECTOR_TYPE_WRITE) ?
               SGI_NET_PACKET_WRITE : SGI_NET_PACKET_READ,
         .addr = s->vector_params & LB_VECTOR_ADDR,
-        .data = s->vector_data,
-        .vector = s->vector_route,
+        .data = qatomic_read(&s->vector_data),
+        .vector = qatomic_read(&s->vector_route),
     };
+    /* The send may consume the packet's route; decisions use this copy. */
+    const uint64_t route = packet.vector;
     SGINetPacketResult result = SGI_NET_PACKET_NONE;
 
     /*
@@ -329,7 +331,7 @@ static void lb_vector_launch(SGIBedrockLBState *s)
         result = sgi_bedrock_vector_send(s->bedrock, &packet);
         s->vector_in_flight = false;
     }
-    trace_sgi_bedrock_lb_vector_launch(s->vector_route, s->vector_params,
+    trace_sgi_bedrock_lb_vector_launch(route, s->vector_params,
                                        result, packet.value);
     switch (result) {
     case SGI_NET_PACKET_NONE:
@@ -338,11 +340,10 @@ static void lb_vector_launch(SGIBedrockLBState *s)
                       " on route 0x%" PRIx64 " reached no device; no reply "
                       "is latched\n",
                       packet.op == SGI_NET_PACKET_WRITE ? "write" : "read",
-                      packet.addr, s->vector_route);
+                      packet.addr, route);
         return;
     case SGI_NET_PACKET_ERROR:
-        if (packet.power_off_refusal && packet.hops == 0 &&
-            s->vector_route == 0) {
+        if (packet.power_off_refusal && packet.hops == 0 && route == 0) {
             qatomic_set(&s->vector_return, 0);
             qatomic_store_release(&s->vector_status,
                                   reply | LB_VECTOR_VALID |
@@ -353,7 +354,7 @@ static void lb_vector_launch(SGIBedrockLBState *s)
                       "sgi-bedrock-lb: vector %s of 0x%" HWADDR_PRIx
                       " on route 0x%" PRIx64 " refused (error %u)\n",
                       packet.op == SGI_NET_PACKET_WRITE ? "write" : "read",
-                      packet.addr, s->vector_route,
+                      packet.addr, route,
                       packet.failure ? packet.failure :
                       (unsigned)LB_VECTOR_ADDR_ERROR);
         return;
@@ -656,9 +657,27 @@ static uint64_t lb_read(void *opaque, hwaddr offset, unsigned size)
     return lb_read_locked(opaque, offset, size);
 }
 
+/* Operand stores only latch a word; the params store still launches locked. */
+static bool lb_write_is_lockless(hwaddr offset)
+{
+    switch (offset) {
+    case LB_VECTOR_ROUTE:
+    case LB_VECTOR_DATA:
+    case LB_VECTOR_READ:
+        return true;
+    default:
+        return false;
+    }
+}
+
 static void lb_write(void *opaque, hwaddr offset, uint64_t value,
                      unsigned size)
 {
+    if (!bql_locked() && lb_write_is_lockless(offset)) {
+        lb_write_locked(opaque, offset, value, size);
+        return;
+    }
+
     BQL_LOCK_GUARD();
     lb_write_locked(opaque, offset, value, size);
 }
@@ -870,7 +889,7 @@ static void lb_init(Object *obj)
      * request that launches again.
      */
     s->mmio.disable_reentrancy_guard = true;
-    /* Only the reads lb_read_is_lockless() names go without the BQL. */
+    /* Only the accesses lb_*_is_lockless() name go without the BQL. */
     memory_region_enable_lockless_io(&s->mmio);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mmio);
     qdev_init_gpio_out_named(DEVICE(obj), &s->soft_reset, "soft-reset", 1);
