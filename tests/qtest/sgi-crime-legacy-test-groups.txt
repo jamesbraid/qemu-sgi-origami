@@ -9,6 +9,8 @@ state-mask /mips64/sgi/crime/transfer-mask/commands
 state-mask /mips64/sgi/crime/1.5/interrupt-mask-upper-refusal
 state-mask /mips64/sgi/crime/legacy/identity
 state-mask /mips64/sgi/crime/legacy/controls
+state-mask /mips64/sgi/crime/legacy/guest-reset
+state-mask /mips64/sgi/crime/1.5/guest-reset
 state-mask /mips64/sgi/crime/legacy/software-causes
 state-mask /mips64/sgi/crime/legacy/error-enable-zero
 state-registers /mips64/sgi/crime/legacy/interrupt-mask-upper

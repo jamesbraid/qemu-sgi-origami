@@ -300,7 +300,6 @@ static void test_reset_and_access(void)
     g_assert_cmphex(qtest_readq(s, CRIME_ENABLE), ==, 0);
     g_assert_cmphex(qtest_readq(s, CRIME_SOFTWARE), ==, 0);
     g_assert_cmpuint(memtx_writeq(s, CRIME_CONTROL, BIT64(9)), !=, MEMTX_OK);
-    g_assert_cmpuint(memtx_writeq(s, CRIME_CONTROL, BIT64(11)), !=, MEMTX_OK);
     g_assert_cmphex(qtest_readq(s, CRIME_CONTROL), ==, 0x120);
     g_assert_cmpuint(memtx_writeq(s, CRIME_MEMORY_CONTROL, 1), !=, MEMTX_OK);
     g_assert_cmphex(qtest_readq(s, CRIME_MEMORY_CONTROL), ==, 0);

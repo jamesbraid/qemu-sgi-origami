@@ -50,8 +50,8 @@ Sources
   sizes the board supports (32 to 256 MB with 16 Mbit SDRAMs, 128 MB to
   1 GB with 64 Mbit SDRAMs).
 - Linux ``arch/mips/include/asm/ip32/crime.h``,
-  ``arch/mips/sgi-ip32/crime.c``, ``ip32-memory.c`` and ``ip32-irq.c``
-  at ``db2ddb871435``, as software expectations.
+  ``arch/mips/sgi-ip32/crime.c``, ``ip32-memory.c``, ``ip32-irq.c`` and
+  ``ip32-reset.c`` at ``db2ddb871435``, as software expectations.
 - NetBSD ``sys/arch/sgimips/dev/crime.c``, ``crimereg.h`` and
   ``crmfbreg.h`` at ``07004b2a9dac``, as software expectations.
 - OpenBSD ``sys/arch/sgi/localbus/macebus.c`` at ``2df91d80c104``, as a
@@ -727,10 +727,22 @@ The control register's other fields, each *established*
 The model reads this register as ``0x120`` in the 1.5 profile, the reset
 of bits 7:5 and the endianness bit set (see :ref:`sgi-crime-registers`),
 *inferred*, and as ``0x100`` in the legacy profile, so bits 7:5 read 000,
-an *approximation*. The 1.5 profile refuses a write of bit 9 or bit 11 (``sgi-crime-test.c``, case
-``reset-access``). The legacy profile accepts a write of 0 or ``0x100``,
-which changes nothing, and refuses a write of any other single bit
-(``sgi-crime-legacy-test.c``, case ``controls``).
+an *approximation*. In both profiles a write of exactly bit 11 requests a
+system reset and returns success; the bit never reads back, as the
+hardware clears it. A write that sets bit 11 together with any other bit
+is refused like any other unmodelled value, an *approximation*.
+Linux's restart path for the O2 writes bit 11 alone to this register
+(``ip32-reset.c``), a *software expectation*. In the 1.5 profile the
+bit's behaviour is *established* by the specification table above. In
+the legacy profile it is *inferred*: the specification describes CRIME
+1.5 and says CRIME 1.1 reached a hard reset on the second watchdog
+expiry (:src:`sgi-crime-1.5-spec PDF p. 118-119`), and Linux uses the
+bit on shipped O2s.
+
+Otherwise the 1.5 profile refuses a write of bit 9 and the legacy profile
+accepts a write of 0 or ``0x100``, which changes nothing, and refuses a
+write of any other single bit. The cases are ``reset-access`` in
+``sgi-crime-test.c`` and ``controls`` in ``sgi-crime-legacy-test.c``.
 
 .. _sgi-crime-interrupts:
 
@@ -927,9 +939,12 @@ value and NetBSD says 33 bits are valid. The model does not implement
 the watchdog: reads give 0, the 1.5 profile rejects writes and the
 legacy profile accepts a zero write.
 
-Control register bit 9 enables the watchdog. Control bit 11 requests a
-power-on reset, is set by software or by the watchdog, and is cleared by
-hardware (:src:`sgi-crime-1.5-spec PDF p. 114-115`), *established*. In
+Control register bit 9 enables the watchdog, which is not modelled.
+Control bit 11 requests a power-on reset, is set by software or by the
+watchdog, and is cleared by hardware
+(:src:`sgi-crime-1.5-spec PDF p. 114-115`), *established*. The model
+resets the machine on a guest write of that bit (see
+:ref:`sgi-crime-cpu-interface`); the watchdog never sets it. In
 CRIME 1.1 the first expiry, at 0.5 s, started a soft reset and the second,
 0.5 s later, a hard reset. CRIME 1.5 sets only the flag at the
 first expiry and always cold-resets at the second, as it has no warm
@@ -1376,8 +1391,10 @@ Model limits
   The watchdog, the processor and memory error detectors, ECC, refresh
   and the VICE interrupt are not modelled. Memory error bit 27 is never
   set.
-- The control register ignores or rejects every write, so the watchdog
-  enable, the reset bits and the coherent read limit field cannot be set.
+- The control register accepts only the cold reset bit written alone
+  (and, in the legacy profile, a write of 0 or ``0x100``), so the
+  watchdog enable, the processor soft reset bit and the coherent read
+  limit field cannot be set.
 - Registers reject widths other than eight bytes, except in the legacy
   profile, which answers 4-byte reads of the timer low word and the bank
   controls, and with ``prom-id-word``, which answers a 4-byte ID read.
@@ -1412,7 +1429,7 @@ Tests
   drawing, stipples, alpha, triangles, indexed transfers, the
   interface buffer and refusal of unsupported state.
 - ``tests/qtest/sgi-crime-legacy-test.c``: the legacy profile, the
-  ECC replacement register, interface buffer and status accesses,
-  hard stops and migration.
+  cold reset write in both profiles, the ECC replacement register,
+  interface buffer and status accesses, hard stops and migration.
 - ``tests/qtest/sgi-crime-invalid-clear-test.c``: clears that touch
   pages with invalid TLB entries.

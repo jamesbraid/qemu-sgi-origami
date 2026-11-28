@@ -4350,6 +4350,11 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
             crime_transfer_fail(offset, "invalid register width or alignment") :
             MEMTX_ERROR;
     }
+    if (offset == 0x08 && value == BIT_ULL(11)) {
+        /* Cold reset, self-clearing; only the lone bit is modelled. */
+        qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+        return MEMTX_OK;
+    }
     if (offset == 0x200 && (value & 2)) {
         qemu_log_mask(LOG_UNIMP,
                       "sgi-crime: unsupported ECC replacement request "
