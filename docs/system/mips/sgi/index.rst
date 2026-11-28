@@ -188,6 +188,7 @@ Audio
    hardware/ad1843
    hardware/sonic-hdsp
    hardware/sgi-dm8
+   hardware/ti-pci2050
 
 References
 ----------
