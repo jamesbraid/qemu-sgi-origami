@@ -291,11 +291,20 @@ static void lb_vector_launch(SGIBedrockLBState *s)
     };
     SGINetPacketResult result = SGI_NET_PACKET_NONE;
 
-    /* Software clears the status before launching; a launch over an unread
-     * reply is an overrun, not a reload. */
-    if (s->vector_status & LB_VECTOR_VALID) {
-        qatomic_set(&s->vector_status, s->vector_status | LB_VECTOR_OVERRUN);
-        return;
+    /*
+     * Software clears the status before launching; a launch over an unread
+     * reply is an overrun. The clear reads unlocked, so mark by cmpxchg.
+     */
+    uint64_t status = qatomic_read(&s->vector_status);
+
+    while (status & LB_VECTOR_VALID) {
+        uint64_t seen = qatomic_cmpxchg(&s->vector_status, status,
+                                        status | LB_VECTOR_OVERRUN);
+
+        if (seen == status) {
+            return;
+        }
+        status = seen;
     }
     if (s->vector_in_flight) {
         /*
@@ -432,10 +441,7 @@ static uint64_t lb_read_locked(void *opaque, hwaddr offset, unsigned size)
          * then fails the operation if status is still
          * valid: the read clears.
         */
-        uint64_t status = s->vector_status;
-
-        qatomic_set(&s->vector_status, 0);
-        return status;
+        return qatomic_xchg(&s->vector_status, 0);
     }
     case LB_CPU_OVERRIDE:
     case LB_SOFT_RESET:
@@ -611,7 +617,7 @@ static void lb_write_locked(void *opaque, hwaddr offset, uint64_t value,
     }
 }
 
-/* Reads the PROM polls. Status clear's read clears, so it keeps the lock. */
+/* Reads the PROM polls. */
 static bool lb_read_is_lockless(hwaddr offset)
 {
     /* Scratch 1's read releases withheld posts, so it keeps the lock. */
@@ -630,6 +636,7 @@ static bool lb_read_is_lockless(hwaddr offset)
     case LB_VECTOR_STATUS:
     case LB_VECTOR_RETURN:
     case LB_VECTOR_READ:
+    case LB_VECTOR_STATUS_CLEAR:
         return true;
     default:
         return false;
