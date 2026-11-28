@@ -1659,7 +1659,10 @@ read the same way. A read of a read-set-if-zero twin sets the bit once
 and returns the old one, which the model does atomically. Scratch 1 and
 status-clear keep their read effects. Status-clear's read clears the
 status and returns it as one atomic exchange, served without the big
-lock. Scratch 1 is served under the big lock.
+lock. Scratch 1's read releases the node's withheld boot posts to a
+reader that is not one of the node's own processors, so a processor's
+own read is served without the big lock and any other reader's under
+it.
 
 .. _sgi-bedrock-lb-rtc:
 

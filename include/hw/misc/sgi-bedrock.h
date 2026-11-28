@@ -349,6 +349,12 @@ void sgi_bedrock_hold_scratch1_write(SGIBedrockState *s, uint64_t value);
 void sgi_bedrock_scratch1_read(SGIBedrockState *s);
 
 /*
+ * Whether the reader is one of this node's processors; only an outsider's
+ * scratch 1 read releases withheld posts, so only it needs the lock.
+ */
+bool sgi_bedrock_scratch1_read_is_own(SGIBedrockState *s);
+
+/*
  * The memory-directory unit latched a correctable read error: raise the
  * memory-correctable bit, pending bank 1 bit 61, on both processor
  * interfaces.

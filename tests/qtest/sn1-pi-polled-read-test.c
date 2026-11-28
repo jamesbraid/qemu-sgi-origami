@@ -328,9 +328,9 @@ static const PolledRead lb_scratch_3 = {
 static const PolledRead lb_scratch_3_twin = {
     LB_VECTOR_BLOCK, 0x8058, true
 };
-/* Scratch 1's read can release withheld posts, so it keeps the lock. */
+/* The node's own processor reads scratch 1; only an outsider releases posts. */
 static const PolledRead lb_scratch_1 = {
-    LB_VECTOR_BLOCK, 0x8008, false
+    LB_VECTOR_BLOCK, 0x8008, true, true, LB_SEED
 };
 /* Status clear's read clears it with one exchange, so it needs no lock. */
 static const PolledRead lb_status_clear = {
@@ -1435,7 +1435,7 @@ int main(int argc, char **argv)
                         &lb_scratch_3, test_polled_read_lock);
     qtest_add_data_func("sn1/pi-polled-read/lb-twin-stays-off-the-lock",
                         &lb_scratch_3_twin, test_polled_read_lock);
-    qtest_add_data_func("sn1/pi-polled-read/lb-scratch-1-keeps-the-lock",
+    qtest_add_data_func("sn1/pi-polled-read/lb-scratch-1-stays-off-the-lock",
                         &lb_scratch_1, test_polled_read_lock);
     qtest_add_data_func("sn1/pi-polled-read/lb-status-clear-stays-off-the-lock",
                         &lb_status_clear, test_polled_read_lock);
