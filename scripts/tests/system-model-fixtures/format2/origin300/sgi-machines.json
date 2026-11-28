@@ -974,6 +974,18 @@
     },
     {
       "allow-empty": false,
+      "description": "Not hardware: let a processor that keeps reading one unchanged register in PROM code sleep its host thread, so a large machine does not spin a host core per waiting processor.",
+      "identity": false,
+      "kind": "boolean",
+      "name": "poll-sleep",
+      "target": {
+        "form": "plain",
+        "kind": "machine",
+        "property": "poll-sleep"
+      }
+    },
+    {
+      "allow-empty": false,
       "description": "A debug input: fit the Hub's junk-bus UART, a bring-up serial port no shipped machine is known to have.",
       "identity": false,
       "kind": "boolean",

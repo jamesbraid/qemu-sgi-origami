@@ -590,6 +590,11 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - none
      - -cpu ``fpu-id``
      - ``0x935`` (inferred)
+   * - ``poll-sleep``
+     - boolean
+     - none
+     - -M ``poll-sleep``
+     - ``off`` (approximated)
    * - ``l2-controller``
      - boolean
      - none
@@ -766,6 +771,9 @@ tool never shows a value with nothing behind it.
    * - ``password-clear-input``
      - approximated
      - The level the release boot matrix and recent model runs use, 0, so an approximation; IRIX reaches its login at both levels, and whether the O2 fits the input, and its level, is unknown (hardware/mace.rst). Approximated; the owner decided the default 2026-11-29 and set it to 0 on 2026-12-02.
+   * - ``poll-sleep``
+     - approximated
+     - The machine's own default: on from 128 processors, off below. An approximation, since a waiting processor sees a change up to a millisecond late (hardware/bedrock.rst).
    * - ``prid``
      - established, inferred
      - The processor assembly in the model file, for the part revision the product's inventory prints. The Origin 3000's R14000 values are marked in hardware/bricks.rst; no product's raw PRId was read.

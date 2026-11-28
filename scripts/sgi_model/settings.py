@@ -12,6 +12,10 @@ which slot keys, and with what default.
 
 from __future__ import annotations
 
+# Keep equal to SGI_POLL_SLEEP_DEFAULT_ON_CPUS in
+# include/hw/mips/sgi/sn-poll-sleep.h.
+POLL_SLEEP_DEFAULT_ON_CPUS = 128
+
 _TEXT = r"[!-+--~]+"          # printable, no space or comma
 _L1_REVISION = r"[0-9]+\.[0-9]+\.[0-9]+"
 
@@ -147,6 +151,11 @@ SETTING_DEFINITIONS: list[dict] = [
                 "memory or an interrupt and wake it when either changes, so "
                 "an idle guest does not spin a host core per processor. "
                 "Only the guest's timing changes; refused with -icount."),
+    _definition("poll-sleep", "boolean", "machine", "poll-sleep", "plain",
+                "Not hardware: let a processor that keeps reading one "
+                "unchanged register in PROM code sleep its host thread, so "
+                "a large machine does not spin a host core per waiting "
+                "processor."),
     _definition("junk-uart", "boolean", "machine", "junk-uart", "plain",
                 "A debug input: fit the Hub's junk-bus UART, a bring-up "
                 "serial port no shipped machine is known to have."),
@@ -233,6 +242,10 @@ DEFAULT_BASIS = {
     "origin300-l1cmd-compat": (
         "The machine property's own default, off; the commands it "
         "enables are an approximation (hardware/l1.rst)."),
+    "poll-sleep": (
+        "The machine's own default: on from 128 processors, off below. "
+        "An approximation, since a waiting processor sees a "
+        "change up to a millisecond late (hardware/bedrock.rst)."),
     "l1-controller": (
         "A launch choice, so an approximation: the default is today's "
         "behaviour, the model's L1, while a real C-brick runs the "
@@ -272,7 +285,7 @@ def default_provenance(product: str, name: str, value: str) -> str:
         return "inferred"
     if name in ("flash-select", "flash-strap", "debug-switches",
                 "origin300-l1cmd-compat", "l1-controller", "l2-controller",
-                "gpu", "idle-detect"):
+                "gpu", "idle-detect", "poll-sleep"):
         return "approximated"
     # The state every working O2+ IRIX boot has used; the fitted one is unknown.
     if name in ("password-clear-input", "rom-at29c040a-protection",
@@ -414,6 +427,10 @@ def offering_settings(offering: dict, topology: dict,
             {} if board_id is None else {"default": str(board_id)}))]
         chosen += [_entry(name) for name in _BEDROCK[1:]]
         chosen += prid_entries()
+        chosen.append(_entry(
+            "poll-sleep",
+            default="on" if offering["smp"] >= POLL_SLEEP_DEFAULT_ON_CPUS
+            else "off"))
         if l2_default is not None:
             # The model states the default, so it states its rating too.
             chosen.append(_entry(
