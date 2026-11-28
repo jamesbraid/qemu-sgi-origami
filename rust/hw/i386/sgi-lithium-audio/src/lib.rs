@@ -67,6 +67,16 @@ const PDNO: u16 = 0x4000;
 const PDNI: u16 = 0x8000;
 const ACEN: u16 = 0x4000;
 const DAC1_ON: u16 = 0x0100;
+const R_ADC_SOURCE: usize = 2;
+const R_DAC1_GAIN: usize = 9;
+const R_DAC1_ATTEN: usize = 11;
+const R_DIGITAL_SOURCE: usize = 25;
+/// Register 27 enables the left (bit 0) and right (bit 1) ADC.
+const ADC_ON: [u16; 2] = [0x0001, 0x0002];
+/// One gain step is 1.5 dB; the unity gain code of the analog output is 8.
+const STEP_DB: f64 = 1.5;
+/// Gain of 1.0 in the fixed-point factors of `Move::gain`.
+pub const UNITY: u32 = 1 << 16;
 /// Registers that accept writes while PDNO is set: 16 to 24, 26 and 28.
 const POWER_DOWN_WRITABLE: u32 = 0x1ff_0000 | 1 << 26 | 1 << 28;
 
@@ -153,6 +163,8 @@ pub struct Move {
     pub cfg: u32,
     pub addr: u64,
     pub len: u32,
+    /// Left and right level in 16.16 fixed point; 0 is silence.
+    pub gain: [u32; 2],
     pub pad: u32,
 }
 
@@ -368,6 +380,55 @@ impl Core {
         c.codec[R_STATUS] & (INIT | PDNO) == 0 && c.codec[R_POWER] & DAC1_ON != 0
     }
 
+    /// A 16.16 factor for `db` decibels.
+    fn factor(db: f64) -> u32 {
+        (10f64.powf(db / 20.0) * f64::from(UNITY)).round() as u32
+    }
+
+    /// A six-bit gain or attenuation byte of a mixer register: mute is bit 7.
+    fn level(byte: u16, base_db: f64) -> Option<f64> {
+        (byte & 0x80 == 0).then(|| base_db - STEP_DB * f64::from(byte & 0x3f))
+    }
+
+    /// What DAC1's output level does to each side: the digital attenuator
+    /// (register 11) and the analog output gain (register 9).
+    fn output_gain(&self) -> [u32; 2] {
+        [8u32, 0].map(|shift| {
+            let byte = |r: usize| self.codec[r] >> shift;
+            match (Self::level(byte(R_DAC1_ATTEN), 0.0), Self::level(byte(R_DAC1_GAIN), 12.0)) {
+                (Some(att), Some(out)) => Self::factor(att + out),
+                _ => 0,
+            }
+        })
+    }
+
+    /// What the ADC makes of the host input on each side. Only the external
+    /// line (0), microphone (1) and auxiliary 1 (2) carry the host signal.
+    fn input_gain(&self) -> [u32; 2] {
+        let sel = self.codec[R_ADC_SOURCE];
+        let dig = self.codec[R_DIGITAL_SOURCE];
+        [0usize, 1].map(|side| {
+            let (src, byte) =
+                if side == 0 { (sel >> 13 & 7, sel >> 8) } else { (sel >> 5 & 7, sel) };
+            let digital = dig >> (4 + 2 * side) & 3;
+            if src > 2 || digital != 0 || self.codec[R_POWER] & ADC_ON[side] == 0 {
+                return 0;
+            }
+            let boost = if src == 1 && byte & 0x10 != 0 { 20.0 } else { 0.0 };
+            Self::factor(STEP_DB * f64::from(byte & 0xf) + boost)
+        })
+    }
+
+    /// Whether an enabled ADC selects a source the model cannot feed.
+    pub fn input_unmodelled(&self) -> bool {
+        let sel = self.codec[R_ADC_SOURCE];
+        let dig = self.codec[R_DIGITAL_SOURCE];
+        [0usize, 1].into_iter().any(|side| {
+            let src = if side == 0 { sel >> 13 } else { sel >> 5 } & 7;
+            self.codec[R_POWER] & ADC_ON[side] != 0 && (src > 2 || dig >> (4 + 2 * side) & 3 != 0)
+        })
+    }
+
     fn enabled(&self, chan: usize) -> bool {
         self.chan[chan].ctl & CTL_ENABLE != 0
     }
@@ -476,6 +537,7 @@ impl Core {
     fn advance_row(&mut self, now: i64, i: usize, out: &mut Moves) {
         let rate = u64::from(self.rate(i));
         let stamp = self.ust(now) as u32;
+        let gain = if i == 1 { self.output_gain() } else { self.input_gain() };
         let ch = &mut self.chan[i];
         if ch.ctl & CTL_ENABLE == 0 {
             return;
@@ -519,6 +581,7 @@ impl Core {
                     cfg,
                     addr: base + u64::from(start * CHUNK),
                     len: len * CHUNK,
+                    gain,
                     pad: 0,
                 };
                 out.n += 1;
@@ -527,9 +590,9 @@ impl Core {
     }
 }
 
-/// Ring bytes to 16-bit stereo little endian. `dst` must hold `frames * 4`
-/// bytes; returns the bytes written.
-pub fn convert_out(cfg: u32, src: &[u8], dst: &mut [u8]) -> usize {
+/// Ring bytes to 16-bit stereo little endian, at the output level. `dst` must
+/// hold `frames * 4` bytes; returns the bytes written.
+pub fn convert_out(cfg: u32, gain: [u32; 2], src: &[u8], dst: &mut [u8]) -> usize {
     let wide = comm1_cfg::format::get(cfg) != 0;
     let stereo = comm1_cfg::mode::get(cfg) != 0;
     let step = (if wide { 2 } else { 1 }) * (if stereo { 2 } else { 1 });
@@ -548,12 +611,60 @@ pub fn convert_out(cfg: u32, src: &[u8], dst: &mut [u8]) -> usize {
         dst[o + 2..o + 4].copy_from_slice(&right);
         o += 4;
     }
+    scale_out(&mut dst[..o], gain);
     o
 }
 
-/// Digital silence in the row's own format, for the input ring.
-pub fn silence_in(cfg: u32, dst: &mut [u8]) {
-    dst.fill(if comm1_cfg::format::get(cfg) == 0 { 0x80 } else { 0 });
+fn scale(sample: i16, gain: u32) -> i32 {
+    (i64::from(sample) * i64::from(gain) >> 16).clamp(-0x8000, 0x7fff) as i32
+}
+
+/// Scale 16-bit stereo output frames in place by the left and right level.
+fn scale_out(pcm: &mut [u8], gain: [u32; 2]) {
+    for frame in pcm.chunks_exact_mut(4) {
+        for (side, g) in gain.into_iter().enumerate() {
+            let at = side * 2;
+            let v = scale(i16::from_le_bytes([frame[at], frame[at + 1]]), g);
+            frame[at..at + 2].copy_from_slice(&(v as i16).to_le_bytes());
+        }
+    }
+}
+
+/// Host bytes (16-bit stereo) that `len` ring bytes of a row in format `cfg` take.
+pub fn host_bytes(cfg: u32, len: usize) -> usize {
+    len / ring_frame_bytes(cfg) as usize * 4
+}
+
+/// Host frames (16-bit stereo) to ring bytes after the ADC's level, silence
+/// where `src` runs out. Returns the host bytes used.
+pub fn convert_in(cfg: u32, gain: [u32; 2], src: &[u8], dst: &mut [u8]) -> usize {
+    let wide = comm1_cfg::format::get(cfg) != 0;
+    let stereo = comm1_cfg::mode::get(cfg) != 0;
+    let step = (if wide { 2 } else { 1 }) * (if stereo { 2 } else { 1 });
+    let mut used = 0;
+    for frame in dst.chunks_exact_mut(step) {
+        let mut v = [0i32; 2];
+        if let Some(f) = src.get(used..used + 4) {
+            v[0] = scale(i16::from_le_bytes([f[0], f[1]]), gain[0]);
+            v[1] = scale(i16::from_le_bytes([f[2], f[3]]), gain[1]);
+            used += 4;
+        }
+        let put = |out: &mut [u8], s: i32| {
+            if wide {
+                out.copy_from_slice(&(s as i16).to_le_bytes());
+            } else {
+                out[0] = ((s >> 8) as u8) ^ 0x80;
+            }
+        };
+        let size = step / if stereo { 2 } else { 1 };
+        if stereo {
+            put(&mut frame[..size], v[0]);
+            put(&mut frame[size..], v[1]);
+        } else {
+            put(frame, (v[0] + v[1]) / 2);
+        }
+    }
+    used
 }
 
 #[no_mangle]
@@ -642,6 +753,8 @@ pub unsafe extern "C" fn sgi_lithium_audio_audible(core: *const Core, now: i64) 
 #[no_mangle]
 pub unsafe extern "C" fn sgi_lithium_audio_convert_out(
     cfg: u32,
+    left: u32,
+    right: u32,
     src: *const u8,
     len: usize,
     dst: *mut u8,
@@ -650,15 +763,39 @@ pub unsafe extern "C" fn sgi_lithium_audio_convert_out(
     let (s, d) = unsafe {
         (std::slice::from_raw_parts(src, len), std::slice::from_raw_parts_mut(dst, len * 4))
     };
-    convert_out(cfg, s, d)
+    convert_out(cfg, [left, right], s, d)
 }
 
 /// # Safety
-/// `dst` is `len` bytes.
+/// `core` points to a `Core`.
 #[no_mangle]
-pub unsafe extern "C" fn sgi_lithium_audio_silence_in(cfg: u32, dst: *mut u8, len: usize) {
-    // SAFETY: the caller sized the buffer.
-    silence_in(cfg, unsafe { std::slice::from_raw_parts_mut(dst, len) });
+pub unsafe extern "C" fn sgi_lithium_audio_input_unmodelled(core: *const Core) -> bool {
+    // SAFETY: as above.
+    unsafe { &*core }.input_unmodelled()
+}
+
+#[no_mangle]
+pub extern "C" fn sgi_lithium_audio_host_bytes(cfg: u32, len: usize) -> usize {
+    host_bytes(cfg, len)
+}
+
+/// # Safety
+/// `src` is `src_len` bytes and `dst` is `dst_len` bytes.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_lithium_audio_convert_in(
+    cfg: u32,
+    left: u32,
+    right: u32,
+    src: *const u8,
+    src_len: usize,
+    dst: *mut u8,
+    dst_len: usize,
+) -> usize {
+    // SAFETY: the caller sized both buffers.
+    let (s, d) = unsafe {
+        (std::slice::from_raw_parts(src, src_len), std::slice::from_raw_parts_mut(dst, dst_len))
+    };
+    convert_in(cfg, [left, right], s, d)
 }
 
 #[cfg(test)]

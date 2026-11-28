@@ -569,10 +569,11 @@ An enabled output row advances its read pointer by whole steps at that rate
 while the write pointer is ahead of it, and plays the bytes. When it catches
 up it holds the pointer, sets status bit 2 and keeps no credit for the idle
 time (*approximation*: what a real engine repeats or does with its pointers
-at an underflow is *unknown*, question 3). An enabled input row writes
-silence into the ring (zeros for 16-bit data, ``0x80`` for 8-bit) and
+at an underflow is *unknown*, question 3). An enabled input row fills the
+ring with what the ADC converts (the host input, below; zeros for 16-bit
+data and ``0x80`` for 8-bit when the host has delivered nothing) and
 advances its write pointer, leaving one step free, and sets status bit 0 when
-it would overflow (*approximation*); input from the host is not modelled. The
+it would overflow (*approximation*). The
 trigger pointer and mask are stored and raise nothing (*unknown*, question 2).
 Format 0 is 8-bit unsigned and any other value is taken as 16-bit; the
 converter always runs 16-bit stereo, so the engine widens 8-bit and mono data
@@ -594,11 +595,94 @@ mask resets to 0 and no shipped Windows driver changes it.
 *Host audio.* The output row plays through the ``audiodev`` property of
 ``sgi-lithium-audio``, as 16-bit stereo at the row's rate, while DAC1 is
 powered (register 27 bit 8) and the codec is out of INIT and PDNO; the voice
-is reopened when the rate changes. Volume and mute registers and the other
-converters are not applied (*approximation*). With no property the default
+is reopened when the rate changes. The input row records from the same
+backend as 16-bit stereo at the ADC's rate, while it is enabled. The ring
+reads silence until the host has delivered 20 ms, and again if it runs dry;
+when the ring is not emptied the model keeps the newest 40 ms of host audio and
+drops the rest (*approximation*: a real converter has no such buffer). A restore leaves one silent
+gap in a running recording, the head start plus the host's own start. A
+backend with no input leaves the ring at silence. With no property the default
 audio backend is used if there is one, and with none the engine runs silently.
-For example ``-audiodev wav,id=a,path=out.wav -global
-sgi-lithium-audio.audiodev=a``.
+For example ``-audiodev wav,id=a,path=out.wav,input-path=in.wav -global
+sgi-lithium-audio.audiodev=a`` plays to ``out.wav`` and records ``in.wav``.
+
+*Mixer and input.* The codec's levels act on the host streams as the table
+below lists. The rating of each line is for the register's meaning; that the
+model applies it to a host stream is the model's choice.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 20 50
+
+   * - Fact
+     - Rating
+     - Source
+   * - ADC source, left in register 2 bits 15:13 and right in 7:5: 0 line, 1
+       microphone, 2 to 4 auxiliary 1 to 3, 5 mono input, 6 and 7 the DAC1
+       and DAC2 outputs. ADC gain is 1.5 dB a step in 11:8 and 3:0, and bits
+       12 and 4 add 20 dB for the microphone.
+     - *established*
+     - AD1843 data sheet, :ref:`sgi-ad1843`
+   * - The drivers choose the source by storing register 2 whole: ``0x4040``
+       for auxiliary 1, ``0x6060`` for auxiliary 2 and ``0x2020`` for the
+       microphone, each with the gain nibbles from the record level, and
+       toggle the boost with an exclusive-or of ``0x1010``. With no stored
+       mixer settings register 2 is written 0 (line). The NT 4.0 guest used
+       here replays stored settings at start-up and ends on the microphone
+       with the 20 dB boost (register 2 ``0x3737``), which clips a normal
+       host signal; that default holds only on a guest set up that way.
+       Register 25 is stored ``0x00a0`` for the loopback control, which
+       feeds the ADCs from DAC1.
+     - *software expectation*
+     - Windows 2000 5.2.2 driver (chips ``devices/lithium/audio.md``);
+       the 1999 and 5.2.2 NT 4.0 builds issue the same writes
+   * - The control panel's Line In is auxiliary 1, CD Audio is auxiliary 2
+       and the microphone is the microphone input.
+     - *inferred*
+     - The driver pairs each mixer line with one source code, one mix
+       register and one record gain; the labels come from its control names.
+       Which codec pin each connector reaches is *unknown*.
+   * - Output volume is register 9 (output gain, 12 dB less 1.5 dB a step,
+       mute in bits 15 and 7). The driver stores 31 less the top five bits of
+       the mean of the master and Wave Out volumes, so neither has a register
+       of its own. Line in, CD audio and microphone volume are registers 4, 5
+       and 7; master mute sets the mute bits of 9, 4, 5 and 7 together. The
+       driver's first write of 9 is ``0x0808``, 0 dB and unmuted. The NT 4.0
+       guest used here then replays stored settings and ends start-up at
+       ``0x1010``, -12 dB, so the master slider now sets the host level and
+       such a guest plays 12 dB quieter than before the model applied it.
+     - *software expectation*
+     - Windows 2000 5.2.2 driver
+   * - Register 9 resets to ``0x8888``, muted. Register 11 attenuates DAC1
+       digitally, 1.5 dB a step with a mute bit per side.
+     - *established*
+     - AD1843 data sheet
+   * - The NT driver never writes register 11; Linux clears its mute bits at
+       start-up.
+     - *software expectation*
+     - NT 4.0 access log of the guest used here; public 2.6.14.3 ``vwsnd.c``,
+       read as a stand-in for 2.6.0-test2
+   * - The one host input stands for line, microphone and auxiliary 1.
+       Auxiliary 2 and 3, the mono input and the DAC outputs read silence,
+       and so does a converter that register 27 has not enabled or that
+       register 25 feeds from a DAC. The model logs once per recording
+       when an enabled converter selects one of those sources.
+     - *approximation*
+     - No source says what the board's connectors carry
+   * - A mono input row takes the mean of the two converted sides, and an
+       8-bit row the top byte.
+     - *approximation*
+     - What the engine does with a mono row is *unknown*
+   * - The output stream is scaled by registers 9 and 11 and the input by
+       register 2, in 16.16 fixed point, and clips at the host's full scale
+       where the codec's +12 dB gain would exceed it.
+     - *approximation*
+     - The data sheet's formulas; the codec's analog headroom is *unknown*
+
+The model does not mix the analog inputs into the outputs (registers 4, 5 and
+7 are stored but a line in does not reach the speakers), does not set the
+peak flags of register 1, which no driver reads, and does not apply the
+headphone, mono and all-mix mutes of register 8 or the DAC2 path.
 
 *Migration.* The state is versioned and complete, and its times are moved to
 the destination's clock. Samples still waiting for the host voice are not
@@ -617,13 +701,26 @@ requested frequency to 0.1 Hz and, in Windows 2000, at the requested length.
 The NT 4.0 driver marks a buffer done when its last byte is in the ring, so a
 program that closes the device at once loses up to a ring's worth at the
 end (0.7 s at 11 kHz 8-bit); waiting before the close plays all of it
-(*observed*). Recording runs for the requested time and returns the zeros the
-model writes (*observed*); no host input exists. SGI's Linux 2.6.0-test2
-kernel, booted through the PROM with the INIT change above, prints no
-``AD1843 won't initialize``, takes interrupts on line 22, opens ``/dev/dsp``
-and plays 1 s of 1000 Hz to the wav file. Its driver writes past the end of
-its software buffer when one ``write`` straddles the wrap, which a 4096-byte
-write size avoids (driver behaviour, not the model).
+on the model.
+
+A test program that records through ``waveIn`` from a looped 44.1 kHz WAV of
+1000 Hz on the left and 600 Hz on the right gets both tones at 1000.0 and
+600.0 Hz, at 44.1 and 22.05 kHz, in NT 4.0 and Windows 2000. It writes the
+recording to a file, reads it back and plays it to the output wav. Line In and
+Microphone in the mixer's wave-in control record the tones at the level the
+record gain gives; CD Audio and Loopback Monitor record zeros, and the model
+logs that. Stepping the master volume through the mixer API gives output peaks
+of 0, -6, -12, -18, -21 and -34.5 dB against the first step, the data sheet's
+1.5 dB a step applied to the driver's mean of the master and Wave Out volumes,
+and master mute silences the output on the model. Sound Recorder itself was not run for the new path.
+
+SGI's Linux 2.6.0-test2 kernel, booted through the PROM with the INIT change
+above, prints no ``AD1843 won't initialize``, takes interrupts on line 22,
+opens ``/dev/dsp`` and plays 1 s of 1000 Hz to the wav file at full level, so
+it unmutes DAC1 itself (on the model, with the output levels above applied). Its
+driver writes past the end of its software buffer when one ``write`` straddles
+the wrap, which a 4096-byte write size avoids (driver behaviour, not the
+model).
 
 Model limits
 ============
@@ -709,7 +806,19 @@ it.
    * - Host control bit 8
      - *unknown*
      - The audio specification
-   * - Mixer, volume and mute, DAC2, input from the host, and the data
-       sheet's reset-to-default rule at power-down
+   * - Which connectors reach which codec inputs
+     - *unknown*
+     - The board's schematic or a recording of a known signal on each
+       connector
+   * - What the engine does with a mono input row
+     - *unknown*
+     - A capture of a known stereo signal through a mono row on a real
+       engine
+   * - The analog headroom behind the +12 dB output step
+     - *unknown*
+     - Measuring the output of a real board at a high register 9 gain
+   * - Analog pass-through of line in, CD audio and microphone to the
+       outputs, DAC2, the headphone and mono mutes, the loopback control, the
+       peak flags, and the data sheet's reset-to-default rule at power-down
      - *approximation*
      - The data sheet's tables applied to the converters

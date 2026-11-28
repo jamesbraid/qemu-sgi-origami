@@ -21,7 +21,9 @@ typedef struct SGILithiumAudioCore {
 typedef struct SGILithiumAudioMove {
     uint32_t chan, cfg;
     uint64_t addr;
-    uint32_t len, pad;
+    uint32_t len;
+    /* Left and right level in 16.16 fixed point; 0 is silence. */
+    uint32_t gain[2], pad;
 } SGILithiumAudioMove;
 
 typedef struct SGILithiumAudioMoves {
@@ -45,10 +47,18 @@ void sgi_lithium_audio_advance(SGILithiumAudioCore *core, int64_t now,
 bool sgi_lithium_audio_irq(const SGILithiumAudioCore *core);
 bool sgi_lithium_audio_busy(const SGILithiumAudioCore *core);
 uint32_t sgi_lithium_audio_rate(const SGILithiumAudioCore *core, uint32_t chan);
+bool sgi_lithium_audio_input_unmodelled(const SGILithiumAudioCore *core);
 bool sgi_lithium_audio_audible(const SGILithiumAudioCore *core, int64_t now);
 /* dst holds 4 * len bytes; returns the bytes of 16-bit stereo written. */
-size_t sgi_lithium_audio_convert_out(uint32_t cfg, const uint8_t *src,
+size_t sgi_lithium_audio_convert_out(uint32_t cfg, uint32_t left,
+                                     uint32_t right, const uint8_t *src,
                                      size_t len, uint8_t *dst);
-void sgi_lithium_audio_silence_in(uint32_t cfg, uint8_t *dst, size_t len);
+/* Host bytes (16-bit stereo) that len ring bytes of this row consume. */
+size_t sgi_lithium_audio_host_bytes(uint32_t cfg, size_t len);
+/* Fill dst_len ring bytes from host frames; returns the src bytes used. */
+size_t sgi_lithium_audio_convert_in(uint32_t cfg, uint32_t left,
+                                    uint32_t right, const uint8_t *src,
+                                    size_t src_len, uint8_t *dst,
+                                    size_t dst_len);
 
 #endif
