@@ -516,6 +516,9 @@ _IP30_SCSI_TARGETS = {0: list(range(1, 4)), 1: list(range(1, 16))}
 # loop is a loop port and needs the port_wwn and wwn names that port has; a
 # disk on a SAS bus needs a non-zero wwn, or RHEL 5.11's installer sees none.
 _SCSI_BUS_TYPES = {"qlogic-isp2200": "fc-loop", "mptsas1064": "sas"}
+# IDE host adapters: the one channel and drive units the machine claims
+# (hw/ia64/sgi-altix330.c takes only the CD at primary-master unit 0).
+_IDE_TARGETS = {"sii680": [0]}
 # SCSI channels, so SCSI buses, per host adapter; one where not listed.
 _SCSI_CHANNELS = {"isp12160": 2, "mptsas1064": 1}
 
@@ -604,15 +607,20 @@ def _scsi_adapters_for(topology: dict,
     if topology["generation"] == "IA64":
         # One adapter per fitted riser or base I/O card, one bus per
         # channel; the PROM boots the first channel.
-        hosts = topology.get("scsi_hba_nodes", [0])
+        hosts = topology.get("scsi_hba_nodes",
+                             [0] * len(topology["scsi_hbas"]))
         kinds = [kind for kind, host in zip(topology["scsi_hbas"], hosts)
                  if host in fitted]
+        scsi = [kind for kind in kinds if kind not in _IDE_TARGETS]
         return [{"type": _SCSI_BUS_TYPES.get(kind, "scsi"),
                  "bus": f"scsi.{position * _SCSI_CHANNELS[kind] + channel}",
                  "targets": list(_SCSI_TARGETS[kind]) if not channel else [],
                  **({"boot-target": 1} if not channel else {})}
-                for position, kind in enumerate(kinds)
-                for channel in range(_SCSI_CHANNELS[kind])]
+                for position, kind in enumerate(scsi)
+                for channel in range(_SCSI_CHANNELS[kind])
+                ] + [{"type": "ide", "bus": "ide.0",
+                      "targets": list(_IDE_TARGETS[kind])}
+                     for kind in kinds if kind in _IDE_TARGETS]
     if topology["generation"] == "JAZZ":
         # One adapter on its own bus, and the PROM boots the disk at id 0.
         kind = topology["scsi_hbas"][0]

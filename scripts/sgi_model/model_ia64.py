@@ -15,7 +15,7 @@ _BOARDS = {
     "ip57": Counter({"ip57": 1, "madison": 2, "shub": 1, "pic": 1, "ioc4": 1,
                      "isp12160": 1, "bcm5701": 1}),
     "ip67": Counter({"ip67": 1, "madison": 2, "shub": 1, "pic": 1,
-                     "mptsas1064": 1}),
+                     "mptsas1064": 1, "sii680": 1}),
     "ip41": Counter({"ip41": 1, "madison": 2, "shub": 1}),
     "ip65": Counter({"ip65": 1, "madison": 2, "shub2": 1}),
     "io9": Counter({"io9": 1, "pic": 1, "ioc4": 1, "isp12160": 1,

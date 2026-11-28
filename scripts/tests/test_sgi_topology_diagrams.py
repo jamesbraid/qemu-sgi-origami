@@ -202,7 +202,8 @@ def offered(cat, name):
         if audio:
             out.add(f"{audio['device']} audio")
         out |= {f"{n['nic-model']} network" for n in o["networks"]}
-        out |= {f"{s['bus']} scsi" for s in o["scsi-adapters"]}
+        out |= {f"{s['bus']} {'ide' if s['type'] == 'ide' else 'scsi'}"
+                for s in o["scsi-adapters"]}
         out |= {f"{s['name']} serial" for s in o["serial-lines"]
                 if s["kind"] != "record"}
     return out

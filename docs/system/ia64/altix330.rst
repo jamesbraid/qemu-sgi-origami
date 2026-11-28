@@ -14,8 +14,8 @@ SiI680 IDE controller (:doc:`/system/mips/sgi/hardware/sii680`) on head 1. The
 board's Ethernet and USB controllers are not modelled, so no network is
 present. A ``-drive if=ide,media=cdrom`` is the PROM's DVD; a SLES 9
 installer kernel read it by PIO (in one model run, :ref:`altix330-linux`). The
-catalogue does not list the DVD, as its schema has no IDE bus kind, and lists
-the SAS controller as the disk adapter
+catalogue lists the SAS controller as a disk adapter and the SiI680's primary
+channel as an ``ide`` adapter
 (:ref:`altix330-disks`) and makes no guest claim. A Linux guest has logged in
 on it from a hand-rebuilt boot image, not installed from media
 (:ref:`altix330-linux`).
@@ -167,11 +167,11 @@ the model; a capture of a module's PCI space must supply each one.
 Disks and the guest
 -------------------
 
-The offering ``altix330.1`` lists one disk adapter, the SAS controller's bus
-``scsi.0``, with boot target 1, and makes no guest claim: its supported guests
-and install media are empty. Like the Altix 350's, it names no disk: the user
-binds one with ``--disk``, and the PROM's EFI shell boots it through the
-disk's own loader. The Altix 350's offering claims ``linux``. Here no guest was
+The offering ``altix330.1`` lists two disk adapters: the SAS controller's bus
+``scsi.0``, with boot target 1, and the SiI680's channel ``ide.0``. It makes
+no guest claim: its supported guests and install media are empty. Like the
+Altix 350's, it names no disk: the user binds one with ``--disk``, and the
+PROM's EFI shell boots it through the disk's own loader. The Altix 350's offering claims ``linux``. Here no guest was
 installed from media and booted (:ref:`altix330-linux`), so a guest claim would
 mislead: there is no guest claim until installed media boots.
 
@@ -188,6 +188,13 @@ mislead: there is no guest claim until installed media boots.
    * - Boot target 1
      - *approximation*: the family's convention for a disk the PROM boots,
        not a fact about a 330.
+   * - IDE channel ``ide.0``, unit 0
+     - The catalogue lists the SiI680's primary channel as an ``ide``
+       adapter with the one target the model takes: the machine claims only
+       an ``if=ide`` CD-ROM at index 0, so the secondary channel, unit 1 and
+       any hard disk are left out. A DVD there carried the RHEL 5.11
+       install (in one model run at ``b952e780581``, hand-typed launch). No
+       boot target: the PROM boots the SAS disk.
    * - Bus type ``sas``
      - The catalogue types the bus ``sas``: a launcher gives each disk on it a
        non-zero ``wwn``, its SAS address. This is seen in one model run at

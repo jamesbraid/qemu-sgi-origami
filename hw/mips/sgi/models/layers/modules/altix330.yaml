@@ -68,6 +68,14 @@ layer:
       datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/mptsas1064.rst#sgi-mptsas1064]
       provenance: derived
       sources: ["qemu:docs/system/mips/sgi/hardware/mptsas1064.rst#sgi-mptsas1064-placement"]
+    - id: ide
+      name: Silicon Image SiI680
+      kind: storage-hba
+      parent: pic
+      hardware_kind: sii680
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/sii680.rst#sgi-sii680]
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/hardware/sii680.rst#sgi-sii680-placement"]
     - id: numalink-1
       name: NUMAlink port
       kind: connector
