@@ -1316,20 +1316,69 @@ the engine's). A write to the timing generator's control entry ``0x2481``
 ends a mode load and makes the engine adopt the tables and the clock; a new
 display channel size does too. For a table or a clock the guest has not
 programmed the engine uses the 1280 by 1024 60 Hz timing, 1688 by 1066 total
-pixels at 107,964,476 Hz. One retrace comes each frame period. A mode whose
+pixels at 107,964,476 Hz. One retrace interrupt comes each frame period,
+whatever the fields a frame has (:ref:`sgi-odyssey-fields`). A mode whose
 period is under 1 ms, or whose frame is too long to count, has no retrace.
 The shell's scan-out follows the engine: its retrace paces the
 shared-memory display's viewers, any tap and the ``sgi-vsync`` output, and
 takes the mode the engine adopted (its frame clocks, pixel clock, fields and
 lines) with the phase the engine restarted at, so the two retraces fall
-together. A mode of more than one field retraces once per field in both. Until
-the engine has a mode the scan-out runs the default above (*approximation*).
+together at the start of each frame. A mode of more than one field retraces
+the scan-out at each field, as :ref:`sgi-odyssey-fields` says, and the
+interrupt once a frame. Until the engine has a mode the scan-out runs the
+default above (*approximation*).
 The table addresses and the pixel-clock relation match the video format
 files read in the odsy display notes
 (:src:`odsy 4125a7efd4ed devices/display/README.md`), which classify
 line-table entries by a fit to 34 of 38 tables, so the layout is *inferred*.
 The retrace period derived from it is an *approximation*, and what the board's
 timing generator does with the tables is *unknown*. V12 test 11.
+
+.. _sgi-odyssey-fields:
+
+Fields and frames
+~~~~~~~~~~~~~~~~~
+
+The shipped format files describe 1920x1200_30f as progressive, with two
+fields a frame and 1200 lines in each, so each field repaints the whole
+frame, and 1920x1080_30i as interlaced, with two fields of 540 lines
+(*software expectation*). The frame rate of the first is 29.9 a second and its
+field rate 59.8 (*software expectation*), and the field rate is the monitor's
+refresh (*inferred*).
+The shipped display software gives a progressive format a refresh of its
+fields a frame times its vertical retrace rate, and the shipped kernel's
+retrace handler advances the video-sync counter once for each retrace
+interrupt, with no field or parity test; these are *software expectation*
+(:src:`odsy 3140b5115648 software/kernel/ip30/readings/retrace-field-or-frame.md`).
+
+The timing generator's vertical interrupt output pulses once a frame, on the
+first line only, in all 71 shipped format files, interlaced ones included, and
+its end-of-field output once a field (*software expectation*,
+:src:`odsy cbc235a00faf software/kernel/ip30/readings/retrace-field-or-frame.md`
+and :src:`odsy cbc235a00faf devices/display/README.md`). The shipped driver
+routes no generator output to the retrace source, and the source has no flag
+bit (*software expectation*,
+:src:`odsy cbc235a00faf devices/board/interrupts-fifo-reset.md`).
+The VPro porting guide says the counter ticks "upon the completion of the
+display of each full frame" (*software expectation*,
+:src:`007-4271-001 p. 32`). The OpenGL guide, which is not specific to this
+board, says it ticks at each vertical retrace, at the field rate on an
+interlaced monitor (*software expectation*, :src:`007-2392-003 p. 288`). That
+the vertical interrupt output is what raises the retrace interrupt rests on
+its name and on the porting guide, and no source reads the board's retrace
+interrupt rate in any format, so the rate is *unknown*: about 29.9 a second
+for 1920x1200_30f if the vertical interrupt raises it, about 59.8 if the
+end-of-field output does. A capture of the interrupt on a board in that
+format settles it.
+
+The model raises the retrace interrupt once a frame, at the start of the
+frame's first field, in every mode of more than one field, field-sequential
+stereo included, and a swap latches at that retrace, so it shows at the next
+frame boundary (*approximation*). The model keeps no video-sync counter: the
+guest counts the retrace interrupts, once a frame. A mode of one field is
+unaffected. The model's scan-out still refreshes once a field, and its
+retrace for the ``sgi-vsync`` output and the viewers keeps that rate
+(*approximation*).
 
 When the engine adopts a mode whose line, frame, field, blanking or
 pixel-clock timing differs from the current one, and when a new display
@@ -1348,8 +1397,9 @@ Buffer swaps
 ``0x10d4`` holds one bit per window: which colour buffer it shows.
 Writing ``0x10b4`` arms flips; writes accumulate. Writes to ``0x10c4`` set
 displayed bits and writes to ``0x10cc`` clear them, the kernel's path for an
-immediate swap, and both take effect at the next retrace; for one window a
-later write to either replaces the earlier. At each retrace the model
+immediate swap, and both take effect at the next retrace, which in a mode of
+more than one field is the next frame's (:ref:`sgi-odyssey-fields`); for one
+window a later write to either replaces the earlier. At each retrace the model
 first latches those sets and clears, then XORs the armed mask into ``0x10d4``,
 clears it and repaints, so a frame is never shown half from each buffer.
 ``0x10bc`` is stored with no effect. A direct write to ``0x10d4`` is stored.
@@ -1360,9 +1410,9 @@ latched at vertical retrace, and that ``0x10d4`` reads the latched state, is
 ``0x10b4`` and ``0x10bc``, the displayed-buffer encoding and the latch point
 are the model's (*approximation*).
 
-Once the routed target is programmed, every retrace sends the retrace
-interrupt, armed or not; whether the board can mask the retrace source is
-*unknown*.
+Once the routed target is programmed, every retrace the model raises sends
+the retrace interrupt, armed or not; whether the board can mask the retrace
+source is *unknown*.
 
 .. _sgi-odyssey-cursor:
 
@@ -1656,6 +1706,10 @@ the stored registers on a Fuel. ``tests/qtest/sn1-pi-gfx-test.c``
 covers the counted-store credit return. ``tests/qtest/sgi-replay-test.c``
 replays recorded register streams, an Octane2 V12 session among them, through
 the board and compares what the guest reads.
+
+``tests/qtest/display-shm-machine-test.c`` also counts the retrace interrupts
+HEART receives in a second of guest time for a 30 Hz mode of two fields whose
+fields each hold the picture and one whose fields hold half of it: 30 in both.
 
 The engine's cargo tests (``cargo test`` in the iris tree) cover the
 drawing, DMA, texture, display and register behaviour on this page: the

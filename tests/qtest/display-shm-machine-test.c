@@ -1382,6 +1382,88 @@ static void test_sgi_vpro_compose_fault_stops_the_machine(void)
     qtest_quit(qts);
 }
 
+/* A line type of CLOCKS pixel clocks, in 127-clock runs, at line word AT. */
+static void push_line_type(QTestState *qts, uint32_t at, uint32_t clocks,
+                           bool picture)
+{
+    uint32_t states = 0x80 | (picture ? 0x40 : 0);
+    uint16_t runs[64];
+    unsigned n = 0;
+
+    g_assert_cmpuint(clocks, <, 127 * ARRAY_SIZE(runs));
+    for (; clocks > 127; clocks -= 127) {
+        runs[n++] = 0x7f00 | states;
+    }
+    runs[n++] = 0x8000 | clocks << 8 | states;
+    backend_push(qts, ODSY_BACKEND_HDR(0x2000 + at, (n + 1) / 2));
+    for (unsigned i = 0; i < n; i += 2) {
+        uint32_t high = i + 1 < n ? runs[i + 1] : 0;
+
+        backend_push(qts, runs[i] | high << 16);
+    }
+}
+
+/* Two fields a frame of PICTURE picture lines and 22 blank ones each. */
+static void load_two_field_mode(QTestState *qts, uint32_t picture,
+                                uint32_t clocks)
+{
+    push_line_type(qts, 0x10, clocks, false);
+    push_line_type(qts, 0x40, clocks, true);
+    backend_push(qts, ODSY_BACKEND_HDR(0x2400, 4));
+    backend_push(qts, 22u << 16 | 0x10);
+    backend_push(qts, picture << 16 | 0x40);
+    backend_push(qts, 22u << 16 | 0x10);
+    backend_push(qts, picture << 16 | 0x40);
+    backend_push(qts, ODSY_BACKEND_HDR(0x2481, 1));
+    backend_push(qts, 1);
+}
+
+/* Retrace interrupts Heart sees in a second of guest time, and sgi-vsync's. */
+static unsigned heart_retraces_in_a_second(QTestState *qts, unsigned *vsyncs)
+{
+    unsigned seen = 0;
+
+    qtest_irq_intercept_out_named(qts, VPRO_PATH, "sgi-vsync");
+    route_to_heart(qts);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    qtest_clock_step(qts, 1000);
+    for (unsigned i = 0; i < 500; i++) {
+        qtest_clock_step(qts, i ? 2000000 : 2000000 - 1000);
+        if (heart_pending(qts, VPRO_RETRACE_VECTOR)) {
+            seen++;
+            qtest_writeq(qts, HEART_CLEAR, 1ULL << VPRO_RETRACE_VECTOR);
+        }
+    }
+    *vsyncs = qtest_get_irq_raise_count(qts, 0);
+    return seen;
+}
+
+/* Two fields at 30 frames a second retrace once a frame, picture or half. */
+static void check_two_field_retraces(uint32_t picture, uint32_t clocks)
+{
+    QTestState *qts = start_sgi();
+    unsigned vsyncs, seen;
+
+    display_identity(qts);
+    load_two_field_mode(qts, picture, clocks);
+    seen = heart_retraces_in_a_second(qts, &vsyncs);
+    g_assert_cmpuint(seen, >=, 29);
+    g_assert_cmpuint(seen, <=, 31);
+    g_assert_cmpuint(vsyncs, >=, 59);
+    g_assert_cmpuint(vsyncs, <=, 61);
+    qtest_quit(qts);
+}
+
+static void test_sgi_retrace_once_a_frame_in_a_progressive_mode(void)
+{
+    check_two_field_retraces(1024, 1720);
+}
+
+static void test_sgi_retrace_once_a_frame_in_an_interlaced_mode(void)
+{
+    check_two_field_retraces(512, 3376);
+}
+
 /* A viewer and a tap on one head see the one picture the board drew. */
 static void test_sgi_tap_with_viewer(void)
 {
@@ -1659,6 +1741,10 @@ int main(int argc, char **argv)
                    test_sgi_vpro_late_draw_reaches_the_viewer);
     qtest_add_func("display-shm-machine/sgi-vpro-compose-fault-stops",
                    test_sgi_vpro_compose_fault_stops_the_machine);
+    qtest_add_func("display-shm-machine/sgi-retrace-once-a-frame-progressive",
+                   test_sgi_retrace_once_a_frame_in_a_progressive_mode);
+    qtest_add_func("display-shm-machine/sgi-retrace-once-a-frame-interlaced",
+                   test_sgi_retrace_once_a_frame_in_an_interlaced_mode);
     qtest_add_func("display-shm-machine/sgi-tap-with-viewer",
                    test_sgi_tap_with_viewer);
     qtest_add_func("display-shm-machine/rad4-head-is-not-steerable",
