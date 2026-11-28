@@ -1,6 +1,6 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
- * SiI680 stage 1 tests: the controller the Altix 330 puts on PIC head 1, with
+ * SiI680 tests: the controller the Altix 330 puts on PIC head 1, with
  * the -drive if=ide DVD-ROM as primary master, driven as the stock PROM does.
  */
 
@@ -85,6 +85,34 @@ static uint8_t tf_r(QTestState *qts, unsigned reg)
 static void tf_w(QTestState *qts, unsigned reg, uint8_t val)
 {
     qtest_writeb(qts, tf(reg), val);
+}
+
+/* The I/O address of register @reg of BAR @bar, as a task file or control. */
+static uint64_t bar_reg(unsigned bar, unsigned reg)
+{
+    return PIC_IO(IDE_HEAD) + bar_base[bar] + reg;
+}
+
+/* Config 0xa1 and 0xb1 bit 3: the channel's interrupt line. */
+static bool cfg_line(QTestState *qts, unsigned channel)
+{
+    return cfg_r(qts, 0xa0 + 0x10 * channel) & 0x800;
+}
+
+/* PCI status bit 3: the controller's INTA output. */
+static bool pci_inta(QTestState *qts)
+{
+    return cfg_r(qts, 4) & 0x80000;
+}
+
+/* TEST UNIT READY on the task file of @bar, stopped before any status read. */
+static void tur(QTestState *qts, unsigned bar)
+{
+    qtest_writeb(qts, bar_reg(bar, TF_DEVICE), 0xa0);
+    qtest_writeb(qts, bar_reg(bar, TF_COMMAND), CMD_PACKET);
+    for (unsigned i = 0; i < 6; i++) {
+        qtest_writew(qts, bar_reg(bar, TF_DATA), 0);
+    }
 }
 
 /* Poll the status until the bits in @mask equal @want, as the PROM polls. */
@@ -197,27 +225,30 @@ static void test_bar0_gated_by_command(void)
     qtest_quit(qts);
 }
 
-/* BARs 1 to 4 read 0 and keep nothing; the model logs the access. */
+/* BAR 4 reads 0 and keeps nothing; the model logs the access. */
 static void test_unmodelled_bars(void)
 {
     g_autofree char *log = g_build_filename(tmp_dir, "unmodelled.log", NULL);
-    g_autofree char *args = g_strdup_printf("-d unimp -D %s", log);
+    g_autofree char *args = g_strdup_printf(
+        "-d unimp -D %s -drive if=none,id=cd1,format=raw,media=cdrom,"
+        "readonly=on,file=%s -device ide-cd,bus=ide.1,unit=0,drive=cd1",
+        log, iso_path);
     g_autofree char *text = NULL;
     QTestState *qts = ide_start(args);
 
     ide_enable(qts, 1);
-    for (unsigned bar = 1; bar < 5; bar++) {
-        uint64_t base = PIC_IO(IDE_HEAD) + bar_base[bar];
-
-        for (unsigned off = 0; off < bar_size[bar]; off++) {
-            qtest_writeb(qts, base + off, 0xa5);
-            g_assert_cmphex(qtest_readb(qts, base + off), ==, 0);
-        }
+    for (unsigned off = 0; off < bar_size[4]; off++) {
+        qtest_writeb(qts, bar_reg(4, off), 0xa5);
+        g_assert_cmphex(qtest_readb(qts, bar_reg(4, off)), ==, 0);
     }
+    /* BAR 1 reads the drive's status, BAR 2 keeps a written register. */
+    g_assert_cmphex(qtest_readb(qts, bar_reg(1, 2)), ==, ST_READY);
+    qtest_writeb(qts, bar_reg(2, TF_DEVICE), 0xa0);
+    g_assert_cmphex(qtest_readb(qts, bar_reg(2, TF_DEVICE)), ==, 0xa0);
     qtest_quit(qts);
     g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
-    g_assert_nonnull(strstr(text, "sii680: read of unmodelled BAR 1-4"));
-    g_assert_nonnull(strstr(text, "sii680: write of unmodelled BAR 1-4"));
+    g_assert_nonnull(strstr(text, "sii680: read of unmodelled BAR 4"));
+    g_assert_nonnull(strstr(text, "sii680: write of unmodelled BAR 4"));
     unlink(log);
 }
 
@@ -426,6 +457,88 @@ static void test_drive_is_primary_master(void)
     qtest_quit(qts);
 }
 
+/* Completion raises INTA to PIC input 3 of head 1; a status read drops it. */
+static void test_intx_completion_and_status_read(void)
+{
+    QTestState *qts = ide_start("");
+
+    ide_enable(qts, 7);
+    /* The pending bytes are read-only to the guest. */
+    cfg_w(qts, 0xa0, 0xffffffff);
+    cfg_w(qts, 0xb0, 0xffffffff);
+    g_assert_false(cfg_line(qts, 0));
+    g_assert_false(cfg_line(qts, 1));
+
+    tur(qts, 0);
+    g_assert_true(cfg_line(qts, 0));
+    g_assert_false(cfg_line(qts, 1));
+    g_assert_true(pci_inta(qts));
+    tf_r(qts, TF_STATUS);
+    g_assert_false(cfg_line(qts, 0));
+    g_assert_false(pci_inta(qts));
+    qtest_quit(qts);
+}
+
+/* Device control nIEN holds the line down, as the driver sets it. */
+static void test_intx_nien(void)
+{
+    QTestState *qts = ide_start("");
+
+    ide_enable(qts, 7);
+    qtest_writeb(qts, bar_reg(1, 2), 0x0a);
+    tur(qts, 0);
+    g_assert_false(cfg_line(qts, 0));
+    g_assert_false(pci_inta(qts));
+    qtest_writeb(qts, bar_reg(1, 2), 0x08);
+    tur(qts, 0);
+    g_assert_true(cfg_line(qts, 0));
+    qtest_quit(qts);
+}
+
+/* Alternate status is the status byte with no side effect. */
+static void test_control_alternate_status(void)
+{
+    QTestState *qts = ide_start("");
+
+    ide_enable(qts, 7);
+    tur(qts, 0);
+    g_assert_cmphex(qtest_readb(qts, bar_reg(1, 2)), ==, ST_READY);
+    g_assert_true(cfg_line(qts, 0));
+    /* Other widths and offsets read ones. */
+    g_assert_cmphex(qtest_readw(qts, bar_reg(1, 2)), ==, 0xffff);
+    g_assert_cmphex(qtest_readl(qts, bar_reg(1, 0)), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readb(qts, bar_reg(1, 0)), ==, 0xff);
+    g_assert_true(cfg_line(qts, 0));
+    tf_r(qts, TF_STATUS);
+    g_assert_false(cfg_line(qts, 0));
+    qtest_quit(qts);
+}
+
+/* A drive on channel 1 raises its own byte and the same PIC input. */
+static void test_intx_channel1(void)
+{
+    g_autofree char *args = g_strdup_printf(
+        "-drive if=none,id=cd1,format=raw,media=cdrom,readonly=on,file=%s "
+        "-device ide-cd,bus=ide.1,unit=0,drive=cd1", iso_path);
+    QTestState *qts = ide_start(args);
+
+    ide_enable(qts, 7);
+    tur(qts, 2);
+    g_assert_false(cfg_line(qts, 0));
+    g_assert_true(cfg_line(qts, 1));
+    g_assert_true(pci_inta(qts));
+    qtest_readb(qts, bar_reg(2, TF_STATUS));
+    g_assert_false(cfg_line(qts, 1));
+    g_assert_false(pci_inta(qts));
+    /* nIEN in the second control block holds only channel 1 down. */
+    qtest_writeb(qts, bar_reg(3, 2), 0x0a);
+    tur(qts, 2);
+    g_assert_false(cfg_line(qts, 1));
+    tur(qts, 0);
+    g_assert_true(cfg_line(qts, 0));
+    qtest_quit(qts);
+}
+
 /* Stage 1 raises no interrupt, so only head 0 has INTx wiring. */
 static void test_no_head1_intx_wiring(void)
 {
@@ -445,6 +558,24 @@ static void test_no_head1_intx_wiring(void)
     /* The SAS controller's eight inputs on head 0 and nothing else. */
     g_assert_cmpuint(gates, ==, 8);
     qobject_unref(reply);
+    qtest_quit(qts);
+}
+
+/* A reset drops the line and the mirror, and nIEN returns to enabled. */
+static void test_intx_reset(void)
+{
+    QTestState *qts = ide_start("");
+
+    ide_enable(qts, 7);
+    tur(qts, 0);
+    g_assert_true(cfg_line(qts, 0));
+    qtest_writeb(qts, bar_reg(1, 2), 0x0a);
+    qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
+    g_assert_false(cfg_line(qts, 0));
+    g_assert_false(pci_inta(qts));
+    ide_enable(qts, 7);
+    tur(qts, 0);
+    g_assert_true(cfg_line(qts, 0));
     qtest_quit(qts);
 }
 
@@ -498,8 +629,15 @@ int main(int argc, char **argv)
                    test_no_drive_no_medium);
     qtest_add_func("/sgi-altix330-sii680/drive-is-primary-master",
                    test_drive_is_primary_master);
+    qtest_add_func("/sgi-altix330-sii680/intx/completion-and-status-read",
+                   test_intx_completion_and_status_read);
+    qtest_add_func("/sgi-altix330-sii680/intx/nien", test_intx_nien);
+    qtest_add_func("/sgi-altix330-sii680/control/alternate-status",
+                   test_control_alternate_status);
+    qtest_add_func("/sgi-altix330-sii680/intx/channel-1", test_intx_channel1);
     qtest_add_func("/sgi-altix330-sii680/no-head1-intx-wiring",
                    test_no_head1_intx_wiring);
+    qtest_add_func("/sgi-altix330-sii680/intx/reset", test_intx_reset);
     ret = g_test_run();
     unlink(iso_path);
     rmdir(tmp_dir);
