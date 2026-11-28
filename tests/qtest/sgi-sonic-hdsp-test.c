@@ -3077,8 +3077,7 @@ static void test_exact_worker_map(void)
     uint32_t ref[4][4] = { { 0 } }, out[4][4] = { { 0 } };
     uint64_t clk0[WORKER_SAMPLES][4], clk[WORKER_SAMPLES][4];
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     exact_workers_opt(1, "", ref, clk0);
@@ -3108,8 +3107,7 @@ static void test_exact_workers_refused(void)
     Image img = { FW_PROXY, SISR_BOOT_ROM };
     g_autofree char *flash = NULL;
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     flash = flash_file(&img);
@@ -3133,8 +3131,7 @@ static void test_exact_card_thread(void)
     uint32_t ref[4][4] = { { 0 } }, out[4][4] = { { 0 } };
     uint64_t clk0[WORKER_SAMPLES][4], clk[WORKER_SAMPLES][4];
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     g_assert_cmpuint(exact_workers_opt(1, ",x-dsp-card-thread=off", ref, clk0),
@@ -3647,8 +3644,7 @@ static void test_order_ring(void)
     uint64_t clk0[WORKER_SAMPLES][4], clk[WORKER_SAMPLES][4], checked;
     unsigned got0[4], got[4];
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     order_ring_run(0, ref, got0, clk0, &checked);
@@ -3685,8 +3681,7 @@ static void test_order_workers(void)
     uint64_t clk0[WORKER_SAMPLES][4], clk[WORKER_SAMPLES][4], checked;
     unsigned got0[4], got[4];
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     order_ring_run(0, ref, got0, clk0, &checked);
@@ -3774,8 +3769,7 @@ static void test_order_cross(void)
         ",x-dsp-workers=2,x-dsp-worker-map=0101,x-dsp-order-window=1024",
     };
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     val = order_cross_run(",x-dsp-workers=1", &slips, &after);
@@ -3828,8 +3822,7 @@ static void test_exact_park_wake(void)
         ",x-dsp-workers=4",
     };
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     for (unsigned k = 0; k < ARRAY_SIZE(opt); k++) {
@@ -3949,8 +3942,7 @@ static void test_card_wait_piece(void)
     int64_t c0, c1, v;
     Card c;
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     c = card_slow_start("");
@@ -4056,8 +4048,7 @@ static void test_card_wait_piece_poll(void)
  */
 static void test_card_defer_access(void)
 {
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     for (unsigned defer = 0; defer < 2; defer++) {
@@ -4149,8 +4140,7 @@ static void test_order_slip(void)
     uint64_t slips, checked;
     uint32_t val, after;
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     val = order_race_run(0, &slips, &checked, &after);
@@ -4218,8 +4208,7 @@ static uint32_t order_ahead_run(unsigned window)
 
 static void test_order_ahead(void)
 {
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     g_assert_cmphex(order_ahead_run(0), ==, 0x002222);
@@ -4282,8 +4271,7 @@ static void test_order_poll(void)
     static const char *const skip[] = { "", ",x-dsp-idle-skip=off" };
     uint64_t checked;
 
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     for (unsigned s = 0; s < 2; s++) {
@@ -6682,8 +6670,7 @@ static void test_threads_iop_async(void)
  */
 static void test_exact_card_async(void)
 {
-    if (!engine_is_jit()) {
-        g_test_skip("x-dsp-exact is a JIT mode");
+    if (!have_jit()) {
         return;
     }
     for (unsigned w = 1; w <= 4; w *= 2) {
