@@ -198,8 +198,9 @@ follow Linux ``heart.h``. Every reset value is the model's choice
      - 64
      - ``0``; ``0x0920000000000000`` on revision F
      - read/write
-     - Stored whole. Only bits 0, 1, 13, 15, 19, 20, 21 and 25 change
-       behaviour (:ref:`sgi-heart-interrupts`, :ref:`sgi-heart-ecc`).
+     - Stored whole. Only bits 0, 1, 13, 15, 19, 20, 21, 23 and 25 change
+       behaviour (:ref:`sgi-heart-interrupts`, :ref:`sgi-heart-ecc`,
+       :ref:`sgi-heart-reset`).
        Revision F resets the request-limit fields 59:57, 56:54 and
        53:51 to 4, *inferred* (:ref:`sgi-heart-octane2-piu`).
    * - ``0x08``, ``0x10``, ``0x18``
@@ -1076,6 +1077,13 @@ cancels a one-wire slot. The counter restarts from zero. RAM keeps its
 contents. The interrupt outputs are recomputed. These are
 each an *approximation*; the chip's power-on state is *unknown*.
 
+A 64-bit write that sets mode bit 23 requests a machine reset, so QMP
+emits ``RESET`` and the machine resets as it does for ``system_reset``.
+Linux names the bit ``HM_COLD_RST`` and restarts an Octane by setting it
+(``arch/mips/sgi-ip30/ip30-power.c``, ``heart.h``), a *software
+expectation*. What else the chip's cold reset restarts, and whether
+IRIX's reboot uses the bit, are *unknown*.
+
 Migration carries the same state, the counter value, faulty-word list
 and any unfinished one-wire slot's remaining time. The counter resumes
 from its saved value at the destination's virtual time. A faulty-word
@@ -1471,11 +1479,10 @@ Model limits
 - One processor. Status and processor ID follow that profile. Masks 1-3 drive
   only level-4 outputs, which no machine connects, and inter-processor
   interrupts have no second target.
-- Mode bits other than 0, 1, 13, 15, 19, 20, 21 and 25 are stored with
+- Mode bits other than 0, 1, 13, 15, 19, 20, 21, 23 and 25 are stored with
   no effect, including the reset, refresh, cached-PROM and processor
-  disable bits Linux names. Linux restarts the machine by setting mode
-  bit 23 (``arch/mips/sgi-ip30/ip30-power.c`` lines 13-22); the model
-  does not reset on that write.
+  disable bits Linux names. A 32-bit mode write is dropped with
+  ``LOG_UNIMP``, so it cannot set bit 23.
 - The only error source is a request the Crossbow drops: bus-error
   address and miscellaneous words, the processor-interface access error
   word and widget error type bits other than 2 and 3 never record
@@ -1557,6 +1564,8 @@ widget 13 and takes the data bus error.
 (``/octane/heart-identity``, ``/octane2/heart-identity``), the Octane2 status
 word, the measured status, mode, compare and widget ``0x10`` words across a
 reset (``/octane2/heart-measured-words``), widget control and error registers.
+``/octane/heart-cold-reset`` and ``/octane2/heart-cold-reset`` set mode bit 23
+and expect the ``RESET`` event.
 It also covers requests to empty widgets 13 and 14 reaching HEART's report
 (``/octane/heart-dropped-requests``, ``/octane2/heart-dropped-requests``), the
 stored diagnostic registers on both machines, one-wire timing with the divider

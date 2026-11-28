@@ -2347,6 +2347,28 @@ static void test_heart_measured_words(gconstpointer data)
 }
 
 /*
+ * Linux restarts an Octane by setting HEART mode bit 23 (software
+ * expectation); other mode writes do not reset.
+ */
+static void test_heart_cold_reset(gconstpointer data)
+{
+    bool octane2 = GPOINTER_TO_INT(data);
+    QTestState *qts = octane2 ? octane2_start_args("") : octane_start();
+    uint64_t reset_mode = qtest_readq(qts, HEART);
+    QDict *rsp;
+
+    qtest_writeq(qts, HEART, reset_mode | 0x200810ULL);
+    rsp = qtest_qmp(qts, "{ 'execute': 'query-status' }");
+    qobject_unref(rsp);
+    g_assert_null(qtest_qmp_event_ref(qts, "RESET"));
+
+    qtest_writeq(qts, HEART, qtest_readq(qts, HEART) | (1ULL << 23));
+    qtest_qmp_eventwait(qts, "RESET");
+    g_assert_cmphex(qtest_readq(qts, HEART), ==, reset_mode);
+    qtest_quit(qts);
+}
+
+/*
  * The reference Octane2's Crossbow, revision 5, read in the PROM monitor
  * through HEART at widget 8: widget 0 status 0x200 at 0x1000000c, bits 9:6
  * naming port 8; auxiliary status 0x20 for HEART (link 8), 0x30 for the
@@ -7182,6 +7204,10 @@ int main(int argc, char **argv)
                         test_heart_measured_words);
     qtest_add_data_func("/octane2/heart-measured-words", GINT_TO_POINTER(1),
                         test_heart_measured_words);
+    qtest_add_data_func("/octane/heart-cold-reset", GINT_TO_POINTER(0),
+                        test_heart_cold_reset);
+    qtest_add_data_func("/octane2/heart-cold-reset", GINT_TO_POINTER(1),
+                        test_heart_cold_reset);
     qtest_add_data_func("/octane/crossbow-measured-links",
                         GINT_TO_POINTER(0), test_crossbow_measured_links);
     qtest_add_data_func("/octane2/crossbow-measured-links",
