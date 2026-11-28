@@ -711,7 +711,9 @@ countdowns, the waits of an accepted ``rst`` or ``nmi``, the watchdog,
 console selection and sender, the fan request, the ``fsc`` and ``tst``
 flags, the margins and the display.
 
-Any other QEMU reset, ``system_reset`` included, stands for an AC cycle:
+A Hub port reset with bit 0 set is a QEMU machine reset that runs as that
+cold start, so the controllers ride through it. Any other QEMU reset,
+``system_reset`` included, stands for an AC cycle:
 every controller starts over, both of a two-module Origin 200 included,
 and its start powers the module up as above.
 

@@ -409,6 +409,8 @@ struct SGIMachineState {
     SGIMachineModuleStart *module_start;
     /* The machine's reset is under way: an AC cycle starts every module. */
     bool ac_cycle;
+    /* A Hub port reset asked for the reset under way: no AC cycle. */
+    bool guest_restart;
     VMChangeStateEntry *module_start_vm_state;
     bool module_starts_registered;
     /*
@@ -6555,7 +6557,8 @@ static void sgi_machine_module_start_bh(void *opaque)
  * A module starts from its cold state: it came back from a power-off, or
  * its controller reset it. The whole machine starts when a Hub's port reset
  * register is written with bit 0 set. The start is the main loop's (above);
- * the machine's own reset, an AC cycle, starts everything already.
+ * the machine's own reset, an AC cycle, starts everything already. A port
+ * reset asks for a machine reset, which sgi_machine_reset() runs as this.
  */
 static void sgi_machine_module_start(SGIMachineState *s, unsigned int module)
 {
@@ -6634,6 +6637,8 @@ static void sgi_machine_module_start_vm_state(void *opaque, bool running,
  * this as resetting the node; the model restarts the whole machine, every
  * powered module together, as the standby controllers keep their state. The
  * processors stop here, in the writer's context, so none runs past the write.
+ * The restart is asked for as a machine reset so that QMP reports it;
+ * sgi_machine_reset() carries it out as a module start.
  */
 static void sgi_machine_restart(void *opaque, int n, int level)
 {
@@ -6651,7 +6656,8 @@ static void sgi_machine_restart(void *opaque, int n, int level)
             sgi_hub_power_off_cpu(&s->nodes[node]->hub, slice);
         }
     }
-    sgi_machine_module_start(s, s->module_count);
+    s->guest_restart = true;
+    qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
 }
 
 /* An Origin 200 node's own controller removed or restored its power. */
@@ -11728,7 +11734,9 @@ static void sgi_machine_reset(MachineState *machine, ResetType type)
     const SGIModelTopology *t = sgi_machine_topology(machine);
     CPUState *cs;
     unsigned int node, slice;
+    bool restart = s->guest_restart;
 
+    s->guest_restart = false;
     for (unsigned int i = 0; i < s->controller_count; i++) {
         SGIL1State *l1 = sgi_machine_behavioural_l1(s->controllers[i]);
 
@@ -11792,6 +11800,10 @@ static void sgi_machine_reset(MachineState *machine, ResetType type)
         return;
     }
 
+    if (restart && type == RESET_TYPE_COLD) {
+        sgi_machine_module_start(s, s->module_count);
+        return;
+    }
     /*
      * The machine's own reset stands for an AC cycle: every module and
      * every controller starts over, so no module start is wanted of the

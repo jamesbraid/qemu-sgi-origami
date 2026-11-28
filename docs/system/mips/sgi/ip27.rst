@@ -1636,8 +1636,10 @@ What the model does:
   and the standby controllers are not reset, so the PROM sees a warm
   start. Every software reboot path writes bits 7 and 0 together, so no
   supported guest sees the difference from the node reset the Hub
-  describes (*approximation*; :ref:`sgi-hub-link-reset`).
-- ``system_reset`` is an AC cycle: every module and controller starts
+  describes (*approximation*; :ref:`sgi-hub-link-reset`). The model
+  requests a machine reset for it, so QMP emits ``RESET``, and carries it
+  out as that start rather than an AC cycle (*approximation*).
+- A QMP ``system_reset`` is an AC cycle: every module and controller starts
   over. Once every module is off with no power-up to come the machine
   powers down; IRIX 6.5.30 sends ``pwr d 1`` at ``shutdown -p`` (*software
   expectation*; :doc:`hardware/elsc`).
