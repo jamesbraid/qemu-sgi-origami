@@ -139,6 +139,8 @@ static const Shub2Row shub2_rows[] = {
     ROW(0x500315b0, K_STORE),
     ROW(0x50031570, K_STORE),
     ROWS(0x50000020, K_STORE, 2, 0x2000),
+    /* SH2_XNNI0_VCSWITCH_FLOW and the port-1 word: read, then written back. */
+    ROWS(0x50030490, K_STORE, 2, 0x200),
     ROWS(0x500304b0, K_STORE, 4, 0x10),
     ROWS(0x500306b0, K_STORE, 4, 0x10),
     ROWS(0x50030500, K_STORE, 2, 0x200),
