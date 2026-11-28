@@ -266,6 +266,8 @@ struct SonicHDSPState {
     uint64_t io_wmax;           /* stamp of the last changing write */
     uint32_t order_window;      /* x-dsp-order-window: a checked word's lead */
     uint64_t order_hold_ns;     /* x-dsp-order-hold-ns, test only */
+    uint32_t order_slack;       /* x-dsp-order-slack: clocks a peer may trail */
+    uint64_t io_seq;            /* with slack: changing writes, in host order */
     struct SonicDspOrder *order;    /* per-word order state, with a window */
     uint64_t dsp_order_slips;   /* accesses found out of core-time order */
     uint64_t dsp_order_checked; /* accesses made without waiting */

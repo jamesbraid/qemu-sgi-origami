@@ -580,6 +580,7 @@ static const Property hdsp_properties[] = {
     DEFINE_PROP_UINT32("x-dsp-workers", SonicHDSPState, dsp_workers, 1),
     DEFINE_PROP_STRING("x-dsp-worker-map", SonicHDSPState, worker_map),
     DEFINE_PROP_UINT32("x-dsp-order-window", SonicHDSPState, order_window, 0),
+    DEFINE_PROP_UINT32("x-dsp-order-slack", SonicHDSPState, order_slack, 0),
     DEFINE_PROP_UINT64("x-dsp-order-hold-ns", SonicHDSPState, order_hold_ns,
                        0),
     DEFINE_PROP_ON_OFF_AUTO("x-dsp-card-thread", SonicHDSPState,

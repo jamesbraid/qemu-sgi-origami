@@ -2363,6 +2363,42 @@ access held between its look and its update (``x-dsp-order-hold-ns``, test
 only) so that they overlap: the read gets the new value with no slip or
 the old one with one. Strict order, the default, stays the reference.
 
+``x-dsp-order-slack`` (core clocks, default 0, at most 1000; needs
+``x-dsp-exact`` and no ``x-dsp-order-window``) relaxes that order by a
+bound, an *approximation* for speed. A core's shared access and a parked
+core's event wait only until every peer is within the slack behind, not
+level with it. A read can so see
+a peer's write up to the slack late in core time, and a write can reach a
+peer up to the slack early. DSP 0's IRQC edge keeps strict order: DSP 0
+raises it once every peer has reached its clock, and DSP 3 does not run past
+DSP 0's bound while it could take IRQC. With slack there the edge reached
+DSP 3 the slack late, or before a ``WAIT`` meant for it, and was lost. A
+parked DSP 3 can still be carried past DSP 0's bound by its own events or a
+peer's wake and then takes the edge late. A write wakes a core parked on its
+word even when the write's clock is earlier than the core's read, as with
+slack writes and reads are ordered by the host, not by core time. With more
+than one worker the cores then run in parallel between those bounds instead
+of handing off at every shared access. Slices, host accesses and each core's
+own events keep their timing. ``exact/order-slack`` has a reader park ahead
+of the writer it waits for, on one, two and four threads, and checks that it
+sees the flag within the slack of strict order; on one thread it also checks
+that a read made less than the slack before a peer's write in core time sees
+the old word under strict order and the new one with slack, and that DSP 3
+wakes from ``WAIT`` on DSP 0's edge at the strict clock on one, two and four
+threads; ``exact/order-slack-refused`` checks that 1001 is refused. The cap
+is the frame's spare time: at 48 kHz a frame is 1,667 core clocks, the
+monitors' frame loop leaves about 1,000 of them spare, and each flag
+hand-off in the frame can arrive up to the slack late, so a larger slack
+makes DSP 0's frame loop miss frames. Smoke 5.0 does not tolerate a slack
+of 8000: its HDSP library measures the sample rate as DSP 0's frame count
+over 256 periods of timer 2,
+the monitors' frame hand-offs see their flags late, and DSP 0's frame loop
+runs 66% to 95% of the frames (88% to 100% with the strict edge), so the
+rate reads 22050 to 47952 for the card's 48000 (*observed* on this model,
+init only). At a slack of 1000 every frame ran and it read 48000. Its audio
+init also failed (-660) in both full boots made with slack, cause not
+separated.
+
 ``x-dsp-workers`` (1 to 4, default 1; more than 1 needs ``x-dsp-exact``, and
 3 a map) runs the cores on that many threads: the one running the slice and
 helpers named ``hdsp-worker1`` and up. With two, one thread takes DSPs 0 and
@@ -3159,6 +3195,18 @@ with what would settle it:
      - Not a hardware question: the cores share one clock. A guest run with
        ``x-dsp-order-slips`` at zero is exact; ``exact/order-ring`` and
        ``exact/order-slip`` check both sides
+   * - Bounded shared-word order (``x-dsp-order-slack``)
+     - Off by default. Shared accesses and parked cores' events wait only
+       until every peer is within the slack behind; words can arrive up to
+       the slack late or early (*approximation*). DSP 0's IRQC edge waits
+       strictly
+     - Not a hardware question: the cores share one clock.
+       ``exact/order-slack`` bounds the lateness, checks that slack lets
+       a peer's write reach an earlier read and that the IRQC edge wakes
+       DSP 3 on time. Capped at 1000: a 48 kHz frame is 1,667 clocks with
+       about 1,000 spare, and the monitors' frame hand-offs do not
+       tolerate a slack of 8000: Smoke 5.0's sample-rate measurement reads
+       low (*observed*); at 1000 it reads 48000
    * - ``x-essi1-chain``
      - Off by default; when on, DSP *n*'s ESSI1 transmit feeds DSP
        *n* + 1's ESSI1 receive; no hardware fact
