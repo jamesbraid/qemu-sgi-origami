@@ -274,7 +274,9 @@ static const PolledRead pending_1 = { 0, PI_PENDING_1, true };
 static const PolledRead rt_counter = { PI_RT_COUNTER_BLOCK, 0x100, true };
 static const PolledRead ii_scratch_0 = { BEDROCK_II, II_SCRATCH0, true };
 static const PolledRead ii_scratch_1 = { BEDROCK_II, II_SCRATCH0 + 8, true };
-static const PolledRead cpu_number = { 0, PI_CPU_NUMBER, false };
+static const PolledRead cpu_number = { 0, PI_CPU_NUMBER, true };
+/* A control that keeps the lock, so a profile that misses locking fails. */
+static const PolledRead cpu_protect = { 0, 0, false };
 
 /* The local block's revision, real-time control and vector registers. */
 #define LB_REVISION_WORD 0x0
@@ -1409,8 +1411,10 @@ int main(int argc, char **argv)
                         &ii_scratch_0, test_polled_read_lock);
     qtest_add_data_func("sn1/pi-polled-read/ii-scratch-1-stays-off-the-lock",
                         &ii_scratch_1, test_polled_read_lock);
-    qtest_add_data_func("sn1/pi-polled-read/cpu-number-keeps-the-lock",
+    qtest_add_data_func("sn1/pi-polled-read/cpu-number-stays-off-the-lock",
                         &cpu_number, test_polled_read_lock);
+    qtest_add_data_func("sn1/pi-polled-read/cpu-protect-keeps-the-lock",
+                        &cpu_protect, test_polled_read_lock);
     qtest_add_data_func("sn1/pi-polled-read/lb-revision-stays-off-the-lock",
                         &lb_revision, test_polled_read_lock);
     qtest_add_data_func("sn1/pi-polled-read/lb-rtc-control-stays-off-the-lock",
