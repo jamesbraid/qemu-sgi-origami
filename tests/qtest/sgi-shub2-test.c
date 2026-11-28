@@ -287,8 +287,8 @@ static void test_slice_presence(void)
 static void test_refusals(void)
 {
     static const uint64_t unlisted[] = {
-        0x8, CHIP_WORD + 0x10, SLICE_PRESENT + 8, ADDRESS_MODE_WORD + 8,
-        PROCESSOR_TYPE_WORD + 8, NODE_WORD + 8, 0xffffff00,
+        0x8, CHIP_WORD + 0x10, SLICE_PRESENT + 8, PROCESSOR_TYPE_WORD + 8,
+        NODE_WORD + 8, 0xffffff00,
     };
     QTestState *qts = start("");
     unsigned lines = 0;
@@ -429,6 +429,7 @@ static const Group init_writes[] = {
 /* Written by firmware, refused to read until then, outside the init tables. */
 static const uint64_t until_written[] = {
     0x10020000, 0x100d8, 0x10060c00, 0x10060c80, 0x10060d00, 0x10060d80,
+    0x20110008,
 };
 
 /* A value for the n-th word, so a word that reads another's is caught. */
@@ -545,7 +546,8 @@ static void test_storage_width(void)
     g_assert_cmphex(qtest_readq(qts, LOCAL + 0x101d0c00), ==, pattern(0));
     /* The refused write did not count as the first write. */
     g_assert_cmpuint(probe(qts, false, LOCAL + 0x10020000, 8, 0), ==, TX_ERROR);
-    g_assert_cmpuint(log_count("register is 64 bits wide"), ==, 3);
+    g_assert_cmpuint(probe(qts, true, LOCAL + 0x20110008, 4, 1), ==, TX_ERROR);
+    g_assert_cmpuint(log_count("register is 64 bits wide"), ==, 4);
     qtest_quit(qts);
 }
 

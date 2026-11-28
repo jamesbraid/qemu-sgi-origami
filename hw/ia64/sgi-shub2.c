@@ -107,6 +107,8 @@ static const Shub2Row shub2_rows[] = {
     ROW(0x10020000, K_UNTIL_WRITTEN),
     ROW(0x000100d8, K_UNTIL_WRITTEN),
     ROWS(0x10060c00, K_UNTIL_WRITTEN, 4, 0x80),
+    /* SH2_FIRMWARE_REMAP: stored, the remap itself is not modelled. */
+    ROW(0x20110008, K_UNTIL_WRITTEN),
 
     /* The 27 interrupt configuration words, then their enables. */
     ROWS(0x10000480, K_STORE, 10, 0x100),
