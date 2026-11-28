@@ -811,10 +811,12 @@ Connections:
 - Ktown2 has two Crosstown2 connectors, the top for pipe 0 and the bottom
   for pipe 1 (*established*, :src:`007-4264-002 pp. 39, 62`).
 - Each connector cables to an I-, X- or N-brick, which in turn cables to a
-  C-brick (*established*, :src:`007-4264-002 pp. 8, 10, 62`). Which XBridge
-  port of an I- or X-brick faces the Ktown2, and that the XBridge forwards
-  between its two Crosstown2 ports, are *inferred* from the cabling
-  figures and *unknown* as widget numbers.
+  C-brick (*established*, :src:`007-4264-002 pp. 8, 10, 62`). A published
+  Onyx 3000 inventory lists the pipe at widget 11 of an I-brick and of an
+  X-brick (*observed*, :src:`nekonomicon-16719632`). Widget 11 is the
+  XBridge's port B by the *inferred* numbering. That the XBridge
+  forwards between its two Crosstown2 ports is *inferred* from the cabling
+  figures, and no listing shows a pipe behind an N-brick.
 - The L1 reaches the L2 over USB. Every documented G-brick configuration
   has an L2 (*established*, :src:`007-4264-002 pp. 63-68, 127-131`).
 

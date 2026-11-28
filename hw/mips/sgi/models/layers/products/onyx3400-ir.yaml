@@ -69,9 +69,9 @@ layer:
               - product: ir3
                 fidelity: approximated
                 limitations:
-                  - "no Onyx 3000 hardware graph or widget listing is captured, so the widget a C-brick sees its pipe at and the pipe's identity there are inferred from the Onyx2 pipe's"
-                pairing: inferred
-                assembly: "030-1398-001"
+                  - "a published Onyx 3000 inventory shows this pipe at widget 11 of an I-brick with GE16-4 030-1398-002 rev B and raster and texture boards 030-1402-002 and 030-1588-002; the pipe device presents that GE16-4 but still the Onyx2 rack's -001 raster and texture parts and its trailing board word 0xf9311002, where the capture's gfxinfo prints f9191002 (pipe 0) and f9391002 (pipe 1), so a guest reads a combination never captured"
+                pairing: established
+                assembly: "030-1398-002"
                 settings:
                   geometry: {values: [ge16-4]}
                   rm-type: {values: [rm9]}
@@ -94,9 +94,9 @@ layer:
               - product: ir3
                 fidelity: approximated
                 limitations:
-                  - "no Onyx 3000 hardware graph or widget listing is captured, so the widget a C-brick sees its pipe at and the pipe's identity there are inferred from the Onyx2 pipe's"
+                  - "no N-brick pipe is captured, so the pipe's position behind one is inferred; the GE16-4 part is the one a published Onyx 3000 inventory shows on I-brick and X-brick pipes; the pipe device presents that GE16-4 but still the Onyx2 rack's -001 raster and texture parts and its trailing board word 0xf9311002 (the capture prints f9191002 and f9391002 on its two pipes), a combination never captured"
                 pairing: inferred
-                assembly: "030-1398-001"
+                assembly: "030-1398-002"
                 settings:
                   geometry: {values: [ge16-4]}
                   rm-type: {values: [rm9]}
@@ -123,9 +123,9 @@ layer:
               - product: ir3
                 fidelity: approximated
                 limitations:
-                  - "no Onyx 3000 hardware graph or widget listing is captured, so the widget a C-brick sees its pipe at and the pipe's identity there are inferred from the Onyx2 pipe's"
+                  - "no N-brick pipe is captured, so the pipe's position behind one is inferred; the GE16-4 part is the one a published Onyx 3000 inventory shows on I-brick and X-brick pipes; the pipe device presents that GE16-4 but still the Onyx2 rack's -001 raster and texture parts and its trailing board word 0xf9311002 (the capture prints f9191002 and f9391002 on its two pipes), a combination never captured"
                 pairing: inferred
-                assembly: "030-1398-001"
+                assembly: "030-1398-002"
                 settings:
                   geometry: {values: [ge16-4]}
                   rm-type: {values: [rm9]}
@@ -148,9 +148,9 @@ layer:
               - product: ir3
                 fidelity: approximated
                 limitations:
-                  - "no Onyx 3000 hardware graph or widget listing is captured, so the widget a C-brick sees its pipe at and the pipe's identity there are inferred from the Onyx2 pipe's"
+                  - "no N-brick pipe is captured, so the pipe's position behind one is inferred; the GE16-4 part is the one a published Onyx 3000 inventory shows on I-brick and X-brick pipes; the pipe device presents that GE16-4 but still the Onyx2 rack's -001 raster and texture parts and its trailing board word 0xf9311002 (the capture prints f9191002 and f9391002 on its two pipes), a combination never captured"
                 pairing: inferred
-                assembly: "030-1398-001"
+                assembly: "030-1398-002"
                 settings:
                   geometry: {values: [ge16-4]}
                   rm-type: {values: [rm9]}
@@ -356,17 +356,17 @@ layer:
             or physical reset decoder is claimed.
         board_identity_overrides:
           - component: gbrick0-pipe0-pipe
-            part: "030-1398-001"
-            reason: "The GE16-4 geometry board's part in the Onyx2 rack capture (web:nekonomicon-16285). No Onyx 3000 part number is captured, so this pipe carries the same board's part, an approximation."
+            part: "030-1398-002"
+            reason: "The GE16-4 geometry board's part in a published Onyx 3000 inventory (web:nekonomicon-16719632), which shows it at widget 11 of an I-brick and of an X-brick."
           - component: gbrick0-pipe1-pipe
-            part: "030-1398-001"
-            reason: "The GE16-4 geometry board's part in the Onyx2 rack capture (web:nekonomicon-16285). No Onyx 3000 part number is captured, so this pipe carries the same board's part, an approximation."
+            part: "030-1398-002"
+            reason: "The GE16-4 geometry board's part in a published Onyx 3000 inventory (web:nekonomicon-16719632), taken for this pipe as an approximation: no N-brick pipe is captured."
           - component: gbrick1-pipe0-pipe
-            part: "030-1398-001"
-            reason: "The GE16-4 geometry board's part in the Onyx2 rack capture (web:nekonomicon-16285). No Onyx 3000 part number is captured, so this pipe carries the same board's part, an approximation."
+            part: "030-1398-002"
+            reason: "The GE16-4 geometry board's part in a published Onyx 3000 inventory (web:nekonomicon-16719632), taken for this pipe as an approximation: no N-brick pipe is captured."
           - component: gbrick1-pipe1-pipe
-            part: "030-1398-001"
-            reason: "The GE16-4 geometry board's part in the Onyx2 rack capture (web:nekonomicon-16285). No Onyx 3000 part number is captured, so this pipe carries the same board's part, an approximation."
+            part: "030-1398-002"
+            reason: "The GE16-4 geometry board's part in a published Onyx 3000 inventory (web:nekonomicon-16719632), taken for this pipe as an approximation: no N-brick pipe is captured."
         initial_module_numbers:
           - component: c0-chassis
             number: 4

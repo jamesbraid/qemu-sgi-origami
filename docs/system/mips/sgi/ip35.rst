@@ -331,9 +331,9 @@ widgets 14 and 15 and the Fuel's VPro slot at widget 13 are stated in
 given there. A cabled C-brick has no labelled link to its XBridge: the
 diagram draws the :term:`XIO` cable, and the node's two entries as the XBridge's
 heads E and F, widgets 14 and 15 (*inferred*, :ref:`sgi-bricks-ibrick`).
-A head with no board ends in a dot. A G-brick pipe's widget 11 is the
-catalogue's choice, and the hardware value is *unknown*
-(:ref:`sgi-bricks-gbrick`).
+A head with no board ends in a dot. A G-brick pipe's widget 11 behind an
+I-brick or an X-brick is *observed*; behind an N-brick it is the catalogue's
+choice, and the hardware value is *unknown* (:ref:`sgi-bricks-gbrick`).
 
 .. sgi-diagram:: ip35
 
@@ -1126,9 +1126,11 @@ G-brick's module as ``/machine/module<M>/<board id>`` and composes its
 packets for the chip's host port, which the crossbar delivers to the
 hosting Bedrock. Each pipe of an N-brick is therefore reached only from
 the C-brick cabled to the same chip. A G-brick pipe on an Origin 3000
-machine is a model arrangement (*approximation*): no Onyx 3000 hardware
-graph or widget listing has been captured, so the widget number at which
-a C-brick sees its pipe and the pipe's identity there are not
+machine is a model arrangement (*approximation*). A published Onyx 3000
+inventory lists a pipe's GE16-4 at widget 11 of an I-brick and of an X-brick
+(*observed*, :src:`nekonomicon-16719632`). Widget 11 is port B of an
+XBridge by the *inferred* numbering, the port the model uses. No listing shows a pipe behind an N-brick, and the XG widget's own
+identity is not captured, so the identity a C-brick reads there is not
 established.
 
 The machine places the I-brick's ``io7`` base I/O instance as

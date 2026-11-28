@@ -171,10 +171,13 @@ attach.
    * - ``geometry``
      - ``ge14-4`` 030-1129-002 rev F, four engines; ``ge14-2``
        030-1051-002 rev K, two engines; ``ge16-4`` 030-1398-001 rev E,
-       four engines
+       four engines; a board-part of 030-1398-002 presents rev B, as
+       the Onyx 3000 capture does
      - The GE14-4 and GE16-4 parts are *observed*. The GE14-2 part is an
        *approximation*, since no cited capture shows one, and it presents
-       the GE14-4's chip words, also an *approximation*.
+       the GE14-4's chip words, also an *approximation*. The -002
+       variant keeps the rack's trailing board word, where the Onyx 3000
+       capture prints a different one on each pipe (*approximation*).
    * - ``rm-type``
      - ``rm7`` 030-1054-001 rev G; ``rm9`` 030-1402-001 rev E
      - Fixed by the product; another value is refused.

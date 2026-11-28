@@ -47,7 +47,7 @@ layer:
         parent: pipe
         provenance: vendor-document
         sources: ["108-0240-002 printed page 2-38: one GE16-4 per pipe"]
-        notes: No Origin 3000 part number is captured.
+        notes: A published Onyx 3000 inventory prints 030-1398-002 rev B for this board on the I-brick and X-brick pipes; the product entry carries it.
       - id: rm
         name: RM10 raster manager
         kind: board
