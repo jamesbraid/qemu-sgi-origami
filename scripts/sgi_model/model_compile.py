@@ -4067,7 +4067,8 @@ def _compile_ip35_firmware(model: dict) -> dict:
     carries. IP53 products may source the full word from their firmware
     configuration; other products keep their existing explicit values.
     Origin 300 and Fuel differ in machine type, so neither may default to
-    the other's.
+    the other's. An explicit disable_empty_cpu_slots value also selects
+    the new-flash Disable record policy; omit it for unchanged products.
     """
     machine = model["machine"]
     firmware = machine.get("emulation", {}).get("ip35_firmware")
@@ -4092,8 +4093,11 @@ def _compile_ip35_firmware(model: dict) -> dict:
         raise CompileError(
             "machine.emulation.ip35_firmware is absent; an SN1 configuration "
             "needs its IP35 flash configuration values")
-    return {"machine_type": firmware["machine_type"],
-            "cpu_mode_word": firmware["cpu_mode_word"]}
+    result = {"machine_type": firmware["machine_type"],
+              "cpu_mode_word": firmware["cpu_mode_word"]}
+    if "disable_empty_cpu_slots" in firmware:
+        result["disable_empty_cpu_slots"] = firmware["disable_empty_cpu_slots"]
+    return result
 
 
 def _attach_ip53_l1_cpu_context(model: dict, nodes: list[dict],
