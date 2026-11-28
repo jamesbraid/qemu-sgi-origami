@@ -7,7 +7,7 @@ QEMU SGI machine state creation tool
 Synopsis
 --------
 
-**qemu-sgi-machine-init** **--machine** *OPTIONS* [**--boot-prom** *FILE*] [**--io-prom** *FILE*] [**--prom-variable** *NAME=VALUE*]... *DIR*
+**qemu-sgi-machine-init** **--machine** *OPTIONS* [**--boot-prom** *FILE*] [**--io-prom** *FILE*] [**--prom-variable** *NAME=VALUE*]... [**--skip-fsync**] *DIR*
 
 **qemu-sgi-machine-init** **--machine help**
 
@@ -65,6 +65,14 @@ Options
   given. A name is at most 14 bytes and a value at most 47. A selection
   whose flash holds no PROM variables refuses it; only ``altix350`` takes
   it.
+
+.. option:: --skip-fsync
+
+  Do not flush the files or directories to disk. The contents and the
+  rename into place are unchanged, but a crash or power loss right after
+  the tool exits can leave *DIR* with missing or partial files. Meant for
+  throwaway directories, such as tests', where waiting for the disk
+  dominates the run time. Without it every file and directory is flushed.
 
 .. option:: -h, --help
 

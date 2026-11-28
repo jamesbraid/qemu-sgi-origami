@@ -27,6 +27,9 @@
 
 #define CMD_NAME "qemu-sgi-machine-init"
 
+/* Cleared by --skip-fsync. */
+static bool sync_to_disk = true;
+
 /* The images a new machine's storage reads, by their init-inputs name. */
 typedef struct InitInputs {
     const char *boot_prom;
@@ -40,7 +43,8 @@ static void usage(FILE *out)
     fprintf(out,
             "Usage: " CMD_NAME " --machine OPTIONS [--boot-prom FILE] "
             "[--io-prom FILE]\n"
-            "                           [--prom-variable NAME=VALUE]... DIR\n"
+            "                           [--prom-variable NAME=VALUE]... "
+            "[--skip-fsync] DIR\n"
             "       " CMD_NAME " --machine help\n"
             "\n"
             "Create the directory DIR holding every writable store the SGI\n"
@@ -54,6 +58,9 @@ static void usage(FILE *out)
             "  -e, --prom-variable NAME=VALUE\n"
             "                         set a PROM variable in an Altix 350 "
             "flash; repeatable\n"
+            "      --skip-fsync       do not fsync the files or directories; "
+            "for\n"
+            "                         throwaway directories\n"
             "  -h, --help             print this text\n"
             "  -V, --version          print the version\n");
 }
@@ -397,7 +404,7 @@ static void build_item(const SGIModelStorageItem *item,
 #define STORE_OPEN_FLAGS (O_WRONLY | O_CREAT | O_EXCL | O_BINARY | O_CLOEXEC)
 #endif
 
-/* Write @size bytes to the new file @name in @dir and flush them. */
+/* Write @size bytes to the new file @name in @dir, then fsync it. */
 static bool write_store(const char *dir, const char *name, const uint8_t *buf,
                         size_t size, Error **errp)
 {
@@ -413,7 +420,7 @@ static bool write_store(const char *dir, const char *name, const uint8_t *buf,
         close(fd);
         return false;
     }
-    if (fsync(fd) < 0) {
+    if (sync_to_disk && fsync(fd) < 0) {
         error_setg_errno(errp, errno, "cannot flush '%s'", name);
         close(fd);
         return false;
@@ -427,6 +434,9 @@ static bool write_store(const char *dir, const char *name, const uint8_t *buf,
 
 static bool sync_directory(const char *path, Error **errp)
 {
+    if (!sync_to_disk) {
+        return true;
+    }
 #ifdef _WIN32
     /*
      * Windows cannot open a directory as a file descriptor, and NTFS
@@ -693,6 +703,7 @@ int main(int argc, char **argv)
         { "boot-prom", required_argument, NULL, 'b' },
         { "io-prom", required_argument, NULL, 'i' },
         { "prom-variable", required_argument, NULL, 'e' },
+        { "skip-fsync", no_argument, NULL, 'n' },
         { "help", no_argument, NULL, 'h' },
         { "version", no_argument, NULL, 'V' },
         { NULL, 0, NULL, 0 },
@@ -734,6 +745,9 @@ int main(int argc, char **argv)
                 };
             break;
         }
+        case 'n':
+            sync_to_disk = false;
+            break;
         case 'h':
             usage(stdout);
             return EXIT_SUCCESS;
