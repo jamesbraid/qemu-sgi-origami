@@ -1043,6 +1043,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``ti-dp83843-snls021b``
    *DP83843BVJE PHYTER Precision 10/100 Mb/s Ethernet Physical Layer, revision B (SNLS021B)*. Texas Instruments (National Semiconductor). Part datasheet, cited by page. `<https://www.ti.com/lit/ds/symlink/dp83843.pdf>`__ SHA-256 ``375dfba8351a3cf9b6caef65a79281c9d02f0760bc51abc0c475743bf41a9d73``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-ti-pci2050-scps053b:
+
+``ti-pci2050-scps053b``
+   *PCI2050 PCI-to-PCI Bridge Data Manual, SCPS053B, 2003*. Texas Instruments. Part datasheet, cited by page. `<https://web.archive.org/web/20030621120635/http://focus.ti.com:80/lit/ds/symlink/pci2050.pdf>`__ SHA-256 ``2013a9b4f55bde1d0434f3aa42eb412b4fb5f39ca55d2ceeb44ce3a6e5475845``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-ti-tl16pir552-slls222a:
 
 ``ti-tl16pir552-slls222a``

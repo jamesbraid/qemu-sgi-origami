@@ -135,6 +135,7 @@ config SGI_SN0
     select SGI_XBOW
     select SGI_XIO_BASEIO
     select SGI_XIO_LINK
+    select TI_PCI2050
     select TIGON
 
 config SGI_SN1

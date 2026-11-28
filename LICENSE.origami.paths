@@ -45,6 +45,7 @@ docs/system/mips/sgi/hardware/xframe.rst
 docs/system/mips/sgi/hardware/tsb12lv22.rst
 docs/system/mips/sgi/hardware/timekeepers.rst
 docs/system/mips/sgi/hardware/tigon.rst
+docs/system/mips/sgi/hardware/ti-pci2050.rst
 docs/system/mips/sgi/hardware/sn1-router.rst
 docs/system/mips/sgi/hardware/psitech-rad4.rst
 docs/system/mips/sgi/hardware/psitech-rad1.rst
@@ -401,6 +402,7 @@ hw/net/ics1890.c
 hw/net/sgi-ioc3-eth.c
 hw/net/tigon.c
 hw/net/xframe.c
+hw/pci-bridge/ti-pci2050.c
 hw/pci-host/sgi-bridge.c
 hw/pci-host/sgi-dma-placement.c
 hw/pci-host/sgi-pic.c
@@ -1133,6 +1135,7 @@ tests/qtest/sn1-xbridge-chip-test.c
 tests/qtest/sn1-xbridge-little-endian-test.c
 tests/qtest/sn1-xbridge-test.c
 tests/qtest/sn1-xbridge-xbow-test.c
+tests/qtest/ti-pci2050-test.c
 tests/qtest/tigon-test.c
 tests/qtest/usb-ohci-transfer-test.c
 tests/qtest/xbridge-assembly-fixture.c

@@ -561,6 +561,15 @@ web:
     obtain:
       url: https://nekonomicon.irixnet.org/forum/14/16719032/1.html
       sha256: a211c43f1a350be3f8726f694a21533a73baedf04b173ca0b26c2ec821a36b4d
+  ti-pci2050-scps053b:
+    title: "PCI2050 PCI-to-PCI Bridge Data Manual, SCPS053B, 2003"
+    publisher: "Texas Instruments"
+    kind: part-datasheet
+    locator: page
+    rights: obtain-only
+    obtain:
+      url: https://web.archive.org/web/20030621120635/http://focus.ti.com:80/lit/ds/symlink/pci2050.pdf
+      sha256: 2013a9b4f55bde1d0434f3aa42eb412b4fb5f39ca55d2ceeb44ce3a6e5475845
   ti-tsb12lv22-slls290:
     title: "TSB12LV22 OHCI-Lynx PCI-Based IEEE 1394 Host Controller, SLLS290, July 1998"
     publisher: "Texas Instruments"

@@ -32,6 +32,10 @@ config I82801B11
     default y if PCI_DEVICES
     depends on PCI_EXPRESS
 
+config TI_PCI2050
+    bool
+    depends on PCI
+
 config DEC_PCI
     bool
 
