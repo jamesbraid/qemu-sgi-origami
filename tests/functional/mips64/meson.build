@@ -51,8 +51,9 @@ test_mips64_timeouts = {
   # outcome for two CPUs. Before that test absorbed the two-CPU menu
   # boot, all four methods took 72s (2026-09-22); the four-CPU menu
   # boot passed three runs in a row. The reset check adds two two-CPU
-  # menu boots; 360s until the longer script is measured in CI.
-  'origin300_prom' : 360,
+  # menu boots. The six tests took 219s together at host load near 190 and
+  # 200s at load near 280; 900s is four times that.
+  'origin300_prom' : 900,
   # One-processor Origin 200 PROM under record/replay: a record and replay
   # to the menu (20-30s each when measured on 2026-10-04), a partial
   # record with a seek, two more records and replays with the module-start
