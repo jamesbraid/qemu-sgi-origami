@@ -8,8 +8,8 @@ use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::fs::File;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
+use std::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, TryLockError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,8 @@ use sgi_engine::{
     StateSource, Swap, Write,
 };
 
-use crate::board::{open_trace, CobaltEngine, STATE_VERSION};
+use crate::board::{open_trace, CobaltEngine, Guest, STATE_VERSION};
+use crate::engine::PoolMap;
 #[cfg(feature = "gpu")]
 use crate::gpu::{Gpu3d, POOL_PAGES};
 use crate::regs::{DOORBELL, DOORBELL_KICK, EXEC, EXEC_START};
@@ -83,8 +84,9 @@ pub struct IrisCobaltGpuStats {
 }
 
 /// The shell's bus path, and its RAM borrows when it has them.
+#[derive(Clone)]
 struct Shell {
-    bus: CMem,
+    bus: Arc<CMem>,
     user: usize,
     map: Option<(RamMapFn, RamDirtyFn, RamUnmapFn)>,
     /// The engine runs on its own thread.
@@ -301,6 +303,8 @@ pub struct Cobalt {
     /// After `quiesce`: work runs on the caller's thread until `resume`.
     quiesced: bool,
     waiting: Arc<AtomicBool>,
+    /// What the CPU's pool window uses instead of the engine: threaded, untraced.
+    pool: Option<(Shell, Arc<RwLock<PoolMap>>)>,
 }
 
 impl Cobalt {
@@ -315,7 +319,9 @@ impl Cobalt {
         let hook = notify
             .clone()
             .map(|n| Box::new(move || n()) as Box<dyn Fn() + Send + Sync>);
-        let eng = CobaltEngine::new(mem, trace, aperture_values, hook);
+        let pool_mem = (hooks.is_some() && trace.is_none()).then(|| mem.clone());
+        let mut eng = CobaltEngine::new(mem, trace, aperture_values, hook);
+        let pool = pool_mem.map(|m| (m, eng.engine_mut().share_map()));
         let waiting = eng.events_waiting().expect("the outbox keeps its flag");
         let sh = Arc::new(Shared {
             eng: Mutex::new(eng),
@@ -341,6 +347,7 @@ impl Cobalt {
             thread,
             quiesced: false,
             waiting,
+            pool,
         }
     }
 
@@ -433,6 +440,20 @@ impl Cobalt {
     pub fn aperture(&mut self, id: usize, off: u64, buf: &mut [u8], write: bool) -> bool {
         if self.faulted().is_some() {
             return false;
+        }
+        // The CPU reaches the pool beside a walk, as on the bus: the drivers order themselves
+        // by the node's owner bit. A pool access the map does not serve takes the slow path.
+        if let (false, Some((mem, map))) = (self.quiesced, &self.pool) {
+            // The spans order only aligned 2 and 4 byte accesses; the drivers poll with 1 byte.
+            fence(Ordering::Release);
+            let hit = {
+                let map = map.read().unwrap_or_else(|e| e.into_inner());
+                map.access(id, &mut Guest::new(mem, &mut None), off, buf, write)
+            };
+            fence(Ordering::Acquire);
+            if hit {
+                return true;
+            }
         }
         self.sync();
         lock(&self.sh.eng).aperture(id, off, buf, write)
@@ -762,7 +783,7 @@ unsafe fn construct(
             }
         };
         let mem = Shell {
-            bus,
+            bus: Arc::new(bus),
             user,
             map,
             threaded,
@@ -931,12 +952,24 @@ mod tests {
         0
     }
 
+    /// The RAM whose engine thread waits in `map` while it is closed, and whether it has got there.
+    static GATE: (Mutex<(usize, bool, bool)>, Condvar) =
+        (Mutex::new((0, false, false)), Condvar::new());
+
     unsafe extern "C" fn map(
         u: *mut c_void,
         a: u64,
         n: *mut usize,
         t: *mut *mut c_void,
     ) -> *mut u8 {
+        if std::thread::current().name() == Some("sgi-cobalt-engine") {
+            let mut g = lock(&GATE.0);
+            if g.0 == u as usize {
+                g.2 = true;
+                GATE.1.notify_all();
+                drop(GATE.1.wait_while(g, |g| g.0 == u as usize && g.1).unwrap());
+            }
+        }
         let r = unsafe { &mut *(u as *mut Ram) };
         if a as usize >= r.0.len() {
             return null_mut();
@@ -1068,6 +1101,116 @@ mod tests {
         drop(HELD.1.wait_while(st, |st| st.0 == u as usize).unwrap());
     }
 
+    /// Hold the engine thread inside a walk and run `f` against the engine on another thread.
+    /// True if `f` finished within `wait`, before the walk was let go.
+    fn access_during_a_walk<R: Send + 'static>(
+        ram: &mut Ram,
+        h: *mut IrisEngine,
+        wait: Duration,
+        f: impl FnOnce(*mut IrisEngine) -> R + Send + 'static,
+    ) -> (bool, R) {
+        // The gate is one per process.
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _one = lock(&ONE_AT_A_TIME);
+        *lock(&GATE.0) = (ram as *const Ram as usize, true, false);
+        put(h, 0x10000, 0x800);
+        drop(GATE.1.wait_while(lock(&GATE.0), |g| !g.2).unwrap());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let hp = h as usize;
+        std::thread::spawn(move || tx.send(f(hp as *mut IrisEngine)).unwrap());
+        let early = rx.recv_timeout(wait).ok();
+        lock(&GATE.0).1 = false;
+        GATE.1.notify_all();
+        // Join before any assert, so a failure does not free RAM under the threads.
+        let in_time = early.is_some();
+        let out = early.unwrap_or_else(|| rx.recv().unwrap());
+        settle(h);
+        *lock(&GATE.0) = (0, false, false);
+        (in_time, out)
+    }
+
+    /// Long enough that a pool access done by the thread's walk could not be mistaken for a stall;
+    /// short for one that must wait, whose wait is the test's cost.
+    const LONG: Duration = Duration::from_secs(20);
+    const SHORT: Duration = Duration::from_millis(500);
+
+    fn window(h: *mut IrisEngine, id: u32, off: u64, data: &mut [u8], write: bool) -> c_int {
+        unsafe { sgi_cobalt_aperture(h, id, off, data.as_mut_ptr(), data.len(), write as c_int) }
+    }
+
+    #[test]
+    fn the_cpu_reaches_the_pool_while_the_worker_is_in_a_walk() {
+        let mut ram = Ram(vec![0; RAM]);
+        let h = engine(&mut ram, true);
+        scene(h, &mut ram);
+        let (early, (r, w, word)) = access_during_a_walk(&mut ram, h, LONG, |h| {
+            let mut word = [0u8; 4];
+            let r = window(h, 0, 0, &mut word, false);
+            let w = window(h, 0, 0x40000, &mut [7; 4], true);
+            (r, w, word)
+        });
+        let walked = ram.0[POOL as usize] & 1 == 0;
+        let stored = ram.0[POOL as usize + 0x40000..][..4] == [7; 4];
+        unsafe { iris_engine_free(h) };
+        assert!(early, "the pool access waited for the walk");
+        assert_eq!((r, w), (IRIS_ENGINE_OK, IRIS_ENGINE_OK));
+        assert_eq!(
+            word[0] & 1,
+            1,
+            "the node is read as the engine's while it walks"
+        );
+        assert!(
+            walked && stored,
+            "the walk released the node and the store landed"
+        );
+    }
+
+    #[test]
+    fn a_framebuffer_window_access_waits_for_the_walk_and_lands_in_the_tile() {
+        let mut ram = Ram(vec![0; RAM]);
+        let h = engine(&mut ram, true);
+        scene(h, &mut ram);
+        // Byte 3 of row 130 of the screen, the second tile row.
+        let at = 130 * 0x2000 + 3;
+        let (early, (w, r, byte)) = access_during_a_walk(&mut ram, h, SHORT, move |h| {
+            let w = window(h, 2, at, &mut [0x5a], true);
+            let mut b = [0u8];
+            let r = window(h, 2, at, &mut b, false);
+            (w, r, b[0])
+        });
+        let landed = ram.0[SCREEN as usize + 3 * 0x10000 + 2 * 512 + 3];
+        unsafe { iris_engine_free(h) };
+        assert!(
+            !early,
+            "a framebuffer window access did not wait for the walk"
+        );
+        assert_eq!((w, r, byte), (IRIS_ENGINE_OK, IRIS_ENGINE_OK, 0x5a));
+        assert_eq!(landed, 0x5a);
+    }
+
+    #[test]
+    fn a_traced_engine_makes_the_pool_access_wait_for_the_walk() {
+        let mut ram = Ram(vec![0; RAM]);
+        let path = std::env::current_exe()
+            .unwrap()
+            .with_file_name(format!("pool-trace-{}", std::process::id()));
+        let cpath = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        let h = engine_with(&mut ram, true, |c| c.trace_path = cpath.as_ptr());
+        assert!(!h.is_null());
+        scene(h, &mut ram);
+        let (early, w) = access_during_a_walk(&mut ram, h, SHORT, |h| {
+            window(h, 0, 0x40000, &mut [7; 4], true)
+        });
+        // A reset writes out the access run the trace still holds.
+        unsafe { iris_engine_reset(h) };
+        unsafe { iris_engine_free(h) };
+        let trace = std::fs::read_to_string(&path).unwrap_or_default();
+        let _ = std::fs::remove_file(&path);
+        assert!(!early, "the traced engine's pool access did not wait");
+        assert_eq!(w, IRIS_ENGINE_OK);
+        assert!(trace.lines().any(|l| l.starts_with("A 0 ")), "{trace}");
+    }
+
     #[test]
     fn the_pump_a_finished_start_brings_arms_the_look_at_the_node_it_waits_at() {
         let mut ram = Ram(vec![0; RAM]);
@@ -1184,5 +1327,100 @@ mod tests {
         assert_eq!(unsafe { sgi_cobalt_gpu_stats(h, &mut s) }, IRIS_ENGINE_OK);
         assert_eq!(s, IrisCobaltGpuStats::default());
         unsafe { iris_engine_free(h) };
+    }
+
+    fn node_words(k: u32) -> Vec<u32> {
+        let (x, y) = (4.0 * k as f32, 9.0f32);
+        let mut words = vec![
+            0x91aa0020,
+            2 << 19,
+            0x80003020,
+            0,
+            0x18e84020,
+            k + 1,
+            0x18002020,
+            0xa0000000,
+        ];
+        for (px, py) in [(x, 0.0), (x + 3.0, 0.0), (x + 3.0, y), (x, y)] {
+            words.extend([0x18a33060, px.to_bits(), py.to_bits()]);
+        }
+        words
+    }
+
+    /// The CPU fills nodes 1.. through the pool window beside the walk and starts each: body
+    /// then owner word, or the reverse. Final memory, cause and execution registers.
+    fn drive(threaded: bool, jitter: u32, owner_first: bool) -> (Vec<u8>, u64, u64) {
+        let mut ram = Ram(vec![0; RAM]);
+        let h = engine(&mut ram, threaded);
+        scene(h, &mut ram);
+        for k in 1..NODES {
+            let base = (POOL + 4096 * u64::from(k)) as usize;
+            ram.0[base..base + 4].fill(0);
+            ram.0[base + 0x20..base + 0x20 + 96].fill(0xa5);
+        }
+        put(h, 0x10000, 0x800);
+        let mut seed = jitter.wrapping_mul(2654435761) | 1;
+        for k in 1..NODES {
+            let words = node_words(k);
+            let off = 4096 * u64::from(k);
+            let link = 1
+                | (if k + 1 == NODES { 2 } else { 0 })
+                | ((words.len() as u32 * 4).div_ceil(32) << 3)
+                | ((128 * (k + 1)) << 12);
+            if owner_first {
+                window(h, 0, off, &mut link.to_le_bytes(), true);
+            }
+            for (i, w) in words.iter().enumerate() {
+                window(h, 0, off + 0x20 + 4 * i as u64, &mut w.to_le_bytes(), true);
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                if threaded && seed % 16 == 0 {
+                    std::thread::yield_now();
+                }
+            }
+            if !owner_first {
+                window(h, 0, off, &mut link.to_le_bytes(), true);
+            }
+            put(h, 0x10000, ((128 * k) << 12) | 0x800);
+            if k >= 4 && k % 3 == 0 {
+                // Wait for an earlier node to be handed back, as a driver does, a byte at a time.
+                let off = 4096 * u64::from(k - 3);
+                let t = Instant::now();
+                loop {
+                    let mut b = [0u8; 1];
+                    window(h, 0, off, &mut b, false);
+                    if b[0] & 1 == 0 {
+                        break;
+                    }
+                    assert!(t.elapsed() < LONG, "node {} never released", k - 3);
+                }
+            }
+        }
+        settle(h);
+        let (cause, exec) = (get(h, CAUSE), get(h, 0x10000));
+        unsafe { iris_engine_free(h) };
+        (ram.0, cause, exec)
+    }
+
+    #[test]
+    fn nodes_the_cpu_fills_through_the_window_beside_the_walk_run_as_inline() {
+        let reference = drive(false, 0, false);
+        let bad = (0..100)
+            .filter(|&round| {
+                let got = drive(true, round, false);
+                got.0 != reference.0 || got.1 != reference.1
+            })
+            .count();
+        assert_eq!(bad, 0, "{bad} of 100 rounds differ from the inline engine");
+    }
+
+    #[test]
+    fn the_stress_test_sees_a_node_handed_over_before_its_body_is_written() {
+        let reference = drive(false, 0, false);
+        let bad = (0..20)
+            .filter(|&round| drive(true, round, true).0 != reference.0)
+            .count();
+        assert!(bad > 0, "writing the owner word first changed nothing");
     }
 }

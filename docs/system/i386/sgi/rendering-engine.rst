@@ -977,14 +977,41 @@ inline, but is no longer a bus access. The borrows end, and the pages written
 are marked dirty, when the thread finishes a start or a kick, and only then
 does the shell hear of the interrupt.
 
+The CPU's accesses to the packet pool through its two windows do not wait
+for the thread: the shell reaches the pool as RAM, beside a walk, through a
+copy of the pool's descriptor and table that the engine keeps current. A
+driver that polls a node's owner bit reads the node as the engine's until the
+walk hands it back, and spins meanwhile. That the engine runs beside the CPU
+is *inferred*: every wait on the owner bit in the 5.2.4 drivers is an
+unbounded spin with no count, stall call or timeout (NT 4.0 ``sgcomp.sys`` at
+``0x17318``, ``sgcodd.dll`` at ``0x2b357``, ``sgcoicd.dll`` at ``0x6901a99a``;
+Windows 2000 ``sgcomp.sys`` at ``0x16b3e``, ``sgcodd.dll`` at ``0x2c801``,
+``sgcoicd.dll`` at ``0x6901bccf``; *software expectation*), and the only
+bounded waits are the I2C ones, 200 ms. How long a node stays owned is
+*unknown*. The order of a CPU store against the walk's read of the same bytes
+is the host's, with no bus arbitration (*approximation*). A driver that writes
+a node's body before its owner word, and leaves a node the engine owns alone,
+never sees the order; one that wrote the owner word first would see the walk
+run a half-written body. The crate's tests pin this: one holds the thread in a
+walk and shows the CPU's pool access return; one fills nodes through the
+window beside the walk and compares memory and cause with the inline engine,
+and its control writes the owner word first and must differ. The thread's
+2 and 4 byte accesses are ordered, but the drivers poll with 1 byte reads,
+which are plain, so the shell puts a release fence before and an acquire fence
+after each CPU pool access (untested on a weak-memory host). Each pass of a
+driver's spin is a pool read that takes the big lock, so a vCPU waiting on a
+long walk costs host CPU time and does not idle; the lock is not yielded
+between reads. With a trace file the pool accesses wait for the thread, so the
+trace keeps the order of the guest's accesses.
+
 Every other access to the engine waits for the thread to finish what is queued
-and runs on the caller's thread, so a register read or an aperture access sees
-the effect of every write before it. A guest that reads a status register
-while the engine draws therefore waits for it, with the big lock held: a batch
-that takes seconds (llvmpipe) stops every vCPU and the main loop for that long
-(*approximation*; not measured on real guests). The timed look of a waiting
-engine runs on the thread too. The shell waits the same way when the guest
-stops, on reset, and before the engine's state is saved or loaded. The screen
+and runs on the caller's thread, so a register read or a framebuffer window
+access sees the effect of every write before it. A guest that reads a status
+register while the engine draws therefore waits for it, with the big lock held:
+a batch that takes seconds (llvmpipe) stops every vCPU and the main loop for
+that long (*approximation*; not measured on real guests). The timed look of a
+waiting engine runs on the thread too. The shell waits the same way when the
+guest stops, on reset, and before the engine's state is saved or loaded. The screen
 dump does not wait: Arsenic reads guest RAM while the thread may still draw, so
 a dump taken during a frame may show part of it (*approximation*).
 

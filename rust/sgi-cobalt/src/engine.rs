@@ -2,6 +2,7 @@
 //! The window registers, the packet queue and the packet decoder.
 
 use std::collections::HashSet;
+use std::sync::{Arc, RwLock};
 
 use crate::draw;
 use crate::draw3d::{self, Attr, WIN};
@@ -15,6 +16,28 @@ use crate::xfer;
 /// Nodes one start or doorbell may walk before the engine gives up on a
 /// ring that never reaches an unowned node.
 const MAX_NODES: u32 = 1 << 16;
+
+/// The pool's descriptor and table, a copy the engine keeps current so the CPU can reach the
+/// pool while a walk holds the engine.
+pub struct PoolMap {
+    desc: u64,
+    tlb: Box<[u64; TLB_ENTRIES]>,
+}
+
+impl PoolMap {
+    /// A CPU access through window `id` to the pool: false for any other window, and where
+    /// the pool does not back it.
+    pub fn access<M: Memory>(
+        &self,
+        id: usize,
+        mem: &mut M,
+        offset: u64,
+        buf: &mut [u8],
+        write: bool,
+    ) -> bool {
+        id == 0 && window_access(self.desc, &self.tlb, mem, 0, offset, buf, write)
+    }
+}
 
 /// Everything the engine keeps; a snapshot is exactly this.
 #[derive(Clone, PartialEq, Eq)]
@@ -260,6 +283,8 @@ pub struct Engine {
     /// Nodes run but not yet handed back, while a batch holds their pixels.
     #[cfg(feature = "gpu")]
     held: Vec<u64>,
+    /// The copy of the pool's translation `share_map` handed out.
+    map: Option<Arc<RwLock<PoolMap>>>,
 }
 
 impl Default for Engine {
@@ -284,11 +309,34 @@ impl Engine {
             gpu: None,
             #[cfg(feature = "gpu")]
             held: Vec::new(),
+            map: None,
+        }
+    }
+
+    /// A copy of the pool's translation, kept current from here on.
+    pub fn share_map(&mut self) -> Arc<RwLock<PoolMap>> {
+        let map = Arc::new(RwLock::new(PoolMap {
+            desc: self.st.desc[0],
+            tlb: self.st.tlb.clone(),
+        }));
+        self.map = Some(map.clone());
+        map
+    }
+
+    /// Copy the pool's descriptor and table entry `tlb` (or all) to the shared map.
+    fn publish_map(&self, tlb: Option<usize>) {
+        let Some(m) = &self.map else { return };
+        let mut m = m.write().unwrap_or_else(|e| e.into_inner());
+        m.desc = self.st.desc[0];
+        match tlb {
+            Some(i) => m.tlb[i] = self.st.tlb[i],
+            None => m.tlb.clone_from(&self.st.tlb),
         }
     }
 
     pub fn reset(&mut self) {
         self.st = State::new();
+        self.publish_map(None);
         self.unimp_seen.clear();
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu.as_mut() {
@@ -359,6 +407,7 @@ impl Engine {
         for w in self.st.scalars() {
             *w = get();
         }
+        self.publish_map(None);
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu.as_mut() {
             g.reset();
@@ -465,11 +514,15 @@ impl Engine {
                 let i = ((o - TLB_BASE) / ENTRY_STRIDE) as usize;
                 self.gpu_table(mem, false, i);
                 set_half(&mut self.st.tlb[i], o, v);
+                self.publish_map(Some(i));
             }
             o if (DESC_BASE..DESC_BASE + DESC_ENTRIES as u64 * ENTRY_STRIDE).contains(&o) => {
                 let i = ((o - DESC_BASE) / ENTRY_STRIDE) as usize;
                 self.gpu_table(mem, true, i);
                 set_half(&mut self.st.desc[i], o, v);
+                if i == 0 {
+                    self.publish_map(None);
+                }
             }
             EXEC => {
                 self.st.exec_pos = v >> EXEC_POS_SHIFT;
@@ -1150,38 +1203,54 @@ impl Engine {
         buf: &mut [u8],
         write: bool,
     ) -> bool {
-        let Some(desc) = self.st.desc.get(id).and_then(|d| Desc::decode(*d as u32)) else {
+        match self.st.desc.get(id) {
+            Some(&d) => window_access(d, &self.st.tlb, mem, id, offset, buf, write),
+            None => false,
+        }
+    }
+}
+
+/// A CPU access through window `id`, whose descriptor is `desc`, in the table `tlb`.
+fn window_access<M: Memory>(
+    desc: u64,
+    tlb: &[u64; TLB_ENTRIES],
+    mem: &mut M,
+    id: usize,
+    offset: u64,
+    buf: &mut [u8],
+    write: bool,
+) -> bool {
+    let Some(desc) = Desc::decode(desc as u32) else {
+        return false;
+    };
+    let surf = Surface::new(desc, tlb, false);
+    let mut done = 0;
+    while done < buf.len() {
+        let at = offset + done as u64;
+        let (y, x) = (at / APERTURE_PITCH, at % APERTURE_PITCH);
+        let found = if id == 0 {
+            surf.locate_offset(at)
+        } else {
+            u32::try_from(y).ok().and_then(|y| surf.locate(x as u32, y))
+        };
+        let Some((addr, run)) = found else {
             return false;
         };
-        let surf = Surface::new(desc, &self.st.tlb, false);
-        let mut done = 0;
-        while done < buf.len() {
-            let at = offset + done as u64;
-            let (y, x) = (at / APERTURE_PITCH, at % APERTURE_PITCH);
-            let found = if id == 0 {
-                surf.locate_offset(at)
-            } else {
-                u32::try_from(y).ok().and_then(|y| surf.locate(x as u32, y))
-            };
-            let Some((addr, run)) = found else {
-                return false;
-            };
-            let mut n = (buf.len() - done).min(run as usize);
-            if id != 0 {
-                n = n.min((APERTURE_PITCH - x) as usize);
-            }
-            let ok = if write {
-                mem.write(addr, &buf[done..done + n])
-            } else {
-                mem.read(addr, &mut buf[done..done + n])
-            };
-            if !ok {
-                return false;
-            }
-            done += n;
+        let mut n = (buf.len() - done).min(run as usize);
+        if id != 0 {
+            n = n.min((APERTURE_PITCH - x) as usize);
         }
-        true
+        let ok = if write {
+            mem.write(addr, &buf[done..done + n])
+        } else {
+            mem.read(addr, &mut buf[done..done + n])
+        };
+        if !ok {
+            return false;
+        }
+        done += n;
     }
+    true
 }
 
 #[cfg(feature = "gpu")]
