@@ -34,6 +34,8 @@ typedef struct SGISN2AddressMap {
     hwaddr local_mmr;
     hwaddr global_mmr;
     hwaddr cacheable;
+    /* Address space 2 (AMO) of own memory; 0 when the generation has none. */
+    hwaddr amo;
     hwaddr local_memory;
 } SGISN2AddressMap;
 
@@ -97,6 +99,7 @@ struct SGISN2NodeState {
     MemoryRegion cpu_fabric;
     MemoryRegion dma_fabric;
     MemoryRegion cpu_ram_cacheable;
+    MemoryRegion cpu_ram_amo;
     MemoryRegion cpu_ram_local;
     MemoryRegion cpu_ram_compat;
     MemoryRegion dma_ram_cacheable;
@@ -240,6 +243,11 @@ static void sn2_node_place_ram(SGISN2NodeState *s)
     memory_region_set_address(&s->cpu_ram_cacheable, addr);
     memory_region_set_address(&s->dma_ram_cacheable, addr);
     memory_region_set_enabled(&s->cpu_ram_cacheable, valid);
+    if (s->map->amo) {
+        memory_region_set_address(&s->cpu_ram_amo,
+                                  addr - s->map->cacheable + s->map->amo);
+        memory_region_set_enabled(&s->cpu_ram_amo, valid);
+    }
     memory_region_transaction_commit();
 }
 
@@ -495,6 +503,13 @@ static void sn2_node_add_views(SGISN2NodeState *s)
                              "sgi-sn2-node.ram.cacheable", s->ram, 0, size);
     memory_region_add_subregion_overlap(view, s->map->cacheable,
                                         &s->cpu_ram_cacheable, 1);
+    if (s->map->amo) {
+        /* The PROM zeroes the first lines of RAM here; no AMO operations. */
+        memory_region_init_alias(&s->cpu_ram_amo, OBJECT(s),
+                                 "sgi-sn2-node.ram.amo", s->ram, 0, size);
+        memory_region_add_subregion_overlap(view, s->map->amo,
+                                            &s->cpu_ram_amo, 1);
+    }
     memory_region_init_alias(&s->dma_ram_cacheable, OBJECT(s),
                              "sgi-sn2-node.dma.ram.cacheable", s->ram, 0,
                              size);
@@ -538,6 +553,7 @@ static bool sn2_node_realize_shub2(SGISN2NodeState *s, Error **errp)
         .local_mmr = SGI_SHUB2_LOCAL_MMR_BASE,
         .global_mmr = SGI_SHUB2_GLOBAL_MMR_BASE,
         .cacheable = 3ULL << (38 - v),
+        .amo = 2ULL << (38 - v),
     };
     s->map = &s->shub2_map;
     qdev_prop_set_uint8(hub, "address-mode", v);

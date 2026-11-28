@@ -1373,6 +1373,16 @@ window, which the SHub moves with its NASID, at ``0x3_0000_0000 | NASID <<
 and has no property of its own for it; ``address-mode`` is an error on a SHub 1
 node. The SHub 1's local-memory form has no SHub 2 source and is not mapped.
 
+Own memory is also reachable at ``NASID << (40 - V) | 2 << (38 - V)``, address
+space 2, which Linux calls AMO space (*software expectation*: the field value; chips
+``devices/shub/shub2.md@a8a63c79``, the memory window). The PROM zeroes the
+first four cache lines of the node's memory through it, in the uncached form
+(*software expectation*: ``devices/shub/shub2-to-shell.md@a8a63c79``, step 7).
+The model aliases RAM there and moves the alias with the NASID like the
+cacheable form (*approximation*: AMO operations are not modelled; that the chip
+serves a plain store there as a memory store is *inferred*, and its other
+address space 2 behaviour *unknown*). A SHub 1 node has no such alias.
+
 A NASID with more bits than V gives (1024 or more at V 0) is not a node
 number the address mode can name. What is known about it:
 
@@ -1403,8 +1413,8 @@ number the address mode can name. What is known about it:
   whether the SHub 2 still claims DMA for that memory (no page covers that
   block).
 
-The model turns off the node's claim and the processors' cacheable-space alias
-of its own memory while the SHub holds such a NASID. The model's own alias of
+The model turns off the node's claim and the processors' cacheable-space and
+address space 2 aliases of its own memory while the SHub holds such a NASID. The model's own alias of
 that memory at physical 0 (RAM offset equals address, so it covers
 ``0x100_0000`` when the node's RAM is larger than 16 MiB; where the model puts
 it is an *approximation*, the source shows only the use at ``0x100_0000``) and
