@@ -3677,14 +3677,16 @@ static void test_tezro_empty_windows_fail(void)
     g_assert_true(nasid_test_cpu_readq(qts, 0, widget_b + 0x170, &view));
     g_assert_cmphex(view, ==, 0);
 
-    /* The IO9 PIC: its populated windows answer, window 2 does not. */
+    /* The IO9 PIC: its four devices answer, device 2 as the TI bridge. */
     g_assert_true(nasid_test_cpu_readl(qts, 0, widget_f + 0x21000, &word));
     g_assert_cmphex(word, ==, UINT32_C(0x100a10a9));
     g_assert_true(nasid_test_cpu_readl(qts, 0, widget_f + 0x23000, &word));
     g_assert_cmphex(word, ==, UINT32_C(0x12161077));
     g_assert_true(nasid_test_cpu_readl(qts, 0, widget_f + 0x24000, &word));
     g_assert_cmphex(word, ==, UINT32_C(0x164514e4));
-    g_assert_false(nasid_test_cpu_readl(qts, 0, widget_f + 0x22000, &word));
+    g_assert_true(nasid_test_cpu_readl(qts, 0, widget_f + 0x22000, &word));
+    g_assert_cmphex(word, ==, UINT32_C(0xac28104c));
+    g_assert_false(nasid_test_cpu_readl(qts, 0, widget_f + 0x25000, &word));
     g_assert_true(nasid_test_cpu_readq(qts, 0, widget_f + 0x170, &view));
     g_assert_cmphex(view & (1U << 11), ==, 1U << 11);
     ip53_runtime_test_stop(fixture);
@@ -5052,6 +5054,107 @@ static void test_ip53_io9_endpoint_interrupt_routes(void)
     ip53_runtime_test_stop(fixture);
 }
 
+/* Onboard audio: the card's INTA reaches PIC input 1 as INTC of device 2. */
+#define TEZRO_AUDIO_PIC   TEZRO_WIDGET(15)
+#define TEZRO_AUDIO_CFG   (TEZRO_AUDIO_PIC + 0x28000)
+#define TEZRO_AUDIO_CCS   (TEZRO_AUDIO_PIC + 0x200000 + 0x1000)
+#define TEZRO_AUDIO_MT    (TEZRO_AUDIO_CCS + 0x80)
+
+static void test_tezro_onboard_audio(void)
+{
+    IP53RuntimeTestFixture *fixture = tezro_multi_start();
+    QTestState *qts = fixture->qts;
+    g_autofree char *bridge = qom_child_type(qts, "/machine",
+                                             "io9-io9-d2-f0");
+    g_autofree char *audio = qom_child_type(qts, "/machine",
+                                            "io9-io9-d2-d2-f0");
+    const uint64_t pic = TEZRO_AUDIO_PIC;
+    const uint64_t pi_level = ip53_runtime_pi_bit(IP53_RUNTIME_PI_LEVEL_ISP);
+    uint64_t value = 0;
+    uint32_t word = 0;
+
+    g_assert_cmpstr(bridge, ==, "ti-pci2050");
+    g_assert_cmpstr(audio, ==, "sgi-dm8");
+
+    /* The card answers only once the bridge has numbered its bus. */
+    qtest_writeq(qts, pic + 0xc8, (UINT64_C(2) << 16) | (2 << 11));
+    g_assert_false(nasid_test_cpu_readl(qts, 0, TEZRO_AUDIO_CFG, &word));
+    qtest_writel(qts, pic + 0x22018, 0x00020200);
+    g_assert_true(nasid_test_cpu_readl(qts, 0, TEZRO_AUDIO_CFG, &word));
+    g_assert_cmphex(word, ==, 0x17241412);
+    g_assert_true(nasid_test_cpu_readl(qts, 0, TEZRO_AUDIO_CFG + 0x2c, &word));
+    g_assert_cmphex(word, ==, 0x17241412);
+
+    /* A driver's setup: the bridge's I/O window, then the card's BARs. */
+    qtest_writel(qts, pic + 0x22004, PCI_COMMAND_IO);
+    qtest_writel(qts, pic + 0x2201c, 0x00001111);
+    qtest_writel(qts, TEZRO_AUDIO_CFG + 0x10, 0x1001);
+    qtest_writel(qts, TEZRO_AUDIO_CFG + 0x14, 0x1081);
+    qtest_writel(qts, TEZRO_AUDIO_CFG + 4, PCI_COMMAND_IO);
+    qtest_writeq(qts, pic + 0x200, 0);
+
+    /* INTA reaches PIC input 1 of head 0, and nothing else moves. */
+    qtest_writeq(qts, pic + 0x130 + 8, ((uint64_t)IP53_RUNTIME_PI_LEVEL_ISP
+                                        << 48) | IP53_PI_INTERRUPT_ADDRESS);
+    qtest_writeq(qts, pic + 0x118, 1U << 1);
+    qtest_writeq(qts, pic + 0x108, 1U << 1);
+    /* Mask CCS01 and MT03 to let the error source through, then start. */
+    qtest_writel(qts, TEZRO_AUDIO_CCS, 0x0000ef00);
+    qtest_writel(qts, TEZRO_AUDIO_MT, 0xf7000000);
+    qtest_writel(qts, TEZRO_AUDIO_MT + 0x10, 0x80001000);
+    qtest_writel(qts, TEZRO_AUDIO_MT + 0x14, 959);
+    qtest_writel(qts, TEZRO_AUDIO_MT + 0x18, 0x0301);
+    qtest_clock_step(qts, 1000000);
+    /* The card catches its engine up on an access: the failed transfer. */
+    g_assert_true(nasid_test_cpu_readl(qts, 0, TEZRO_AUDIO_MT, &word));
+    g_assert_cmphex(word & 0xff, ==, 0x08);
+    g_assert_true(nasid_test_cpu_readq(qts, 0, pic + 0x100, &value));
+    g_assert_cmphex(value, ==, 1U << 1);
+    g_assert_cmphex(qtest_readq(qts, IP53_PI_PENDING) & pi_level, ==,
+                    pi_level);
+    g_assert_cmphex(qtest_readq(qts, IP53_PI_PENDING) &
+                    (ip53_runtime_pi_bit(IP53_RUNTIME_PI_LEVEL_IOC4) |
+                     ip53_runtime_pi_bit(IP53_RUNTIME_PI_LEVEL_BCM)), ==, 0);
+    g_assert_true(nasid_test_cpu_readq(qts, 0, pic + 0x800000 + 0x100,
+                                       &value));
+    g_assert_cmphex(value, ==, 0);
+    g_assert_true(nasid_test_cpu_readq(qts, 0, TEZRO_WIDGET(11) + 0x100,
+                                       &value));
+    g_assert_cmphex(value, ==, 0);
+    g_assert_true(nasid_test_cpu_readq(qts, 0, TEZRO_WIDGET(11) + 0x800000 +
+                                       0x100, &value));
+    g_assert_cmphex(value, ==, 0);
+    ip53_runtime_test_stop(fixture);
+}
+
+/* Only the two/four-processor tower with an IP53 has the onboard audio. */
+static void test_tezro_other_topologies_have_no_onboard_audio(void)
+{
+    static const struct {
+        const char *machine;
+        const char *cpus;
+        const char *reset_word;
+    } others[] = {
+        { "tezro,topology=tezro-ip59", "4", "0x00edb385" },
+        { "tezro,topology=tezro-one-processor", "1", "0x009bad85" },
+        { "tezro,topology=tezro-rack-ip53", "2", "0x009bad85" },
+    };
+
+    for (size_t i = 0; i < G_N_ELEMENTS(others); i++) {
+        IP53RuntimeTestFixture *fixture =
+            ip53_runtime_test_start_with_binary_profile(
+                NULL, others[i].machine, NULL, others[i].cpus, "4G",
+                others[i].reset_word);
+        QTestState *qts = fixture->qts;
+        uint32_t word = 0;
+
+        g_assert_false(nasid_test_cpu_readl(qts, 0,
+                                            TEZRO_AUDIO_PIC + 0x22000, &word));
+        g_assert_null(qom_child_type(qts, "/machine", "io9-io9-d2-f0"));
+        ip53_runtime_test_stop(fixture);
+    }
+}
+
 static void test_ip53_runtime_pxbow_migration(const void *opaque)
 {
     bool mismatch = g_str_equal(opaque, "revision4");
@@ -6223,8 +6326,11 @@ static void test_ip53_invalid_position_refused_in_qtest(const void *data)
 
     args[11] = data_drive;
     args[13] = clock_drive;
-    assert_qemu_rejects(args, "IO9 board 'fixture-io9' has incomplete PCI "
-                              "position or route");
+    assert_qemu_rejects(args, strstr(fault, "duplicate") ?
+                        "IO9 board 'fixture-io9' has a duplicate PCI "
+                        "position or interrupt route" :
+                        "IO9 board 'fixture-io9' has incomplete PCI "
+                        "position or route");
     g_unlink(data_path);
     g_unlink(clock_path);
 }
@@ -15105,6 +15211,9 @@ int main(int argc, char **argv)
     qtest_add_data_func("sn/builder/ip53-fingerprint-devfn-mismatch",
                         "ip53-pic-io9-d4-h0",
                         test_ip53_fingerprint_migration);
+    qtest_add_data_func("sn/builder/ip53-fingerprint-behind-mismatch",
+                        "ip53-behind-wired",
+                        test_ip53_fingerprint_migration);
     qtest_add_data_func("sn/builder/ip53-fingerprint-ni-revision-mismatch",
                         "ip53-ni3-widget2",
                         test_ip53_fingerprint_migration);
@@ -15153,6 +15262,10 @@ int main(int argc, char **argv)
                    test_tezro_second_pic_link_bringup);
     qtest_add_func("sn/builder/tezro-second-pic-identity-and-control",
                    test_tezro_second_pic_identity_and_control);
+    qtest_add_func("sn/builder/tezro-onboard-audio",
+                   test_tezro_onboard_audio);
+    qtest_add_func("sn/builder/tezro-other-topologies-have-no-onboard-audio",
+                   test_tezro_other_topologies_have_no_onboard_audio);
     qtest_add_func("sn/builder/tezro-empty-windows-fail",
                    test_tezro_empty_windows_fail);
     qtest_add_func("sn/builder/tezro-link-reset-isolates-widgets",
@@ -15232,6 +15345,33 @@ int main(int argc, char **argv)
     qtest_add_data_func("sn/builder/ip53-intb-refused-in-qtest",
                         "ip53-intxb",
                         test_ip53_invalid_position_refused_in_qtest);
+    qtest_add_data_func("sn/builder/ip53-behind-wrong-pin-refused-in-qtest",
+                        "ip53-behind-wrong-pin",
+                        test_ip53_invalid_position_refused_in_qtest);
+    qtest_add_data_func(
+        "sn/builder/ip53-behind-not-a-bridge-refused-in-qtest",
+        "ip53-behind-not-a-bridge",
+        test_ip53_invalid_position_refused_in_qtest);
+    qtest_add_data_func(
+        "sn/builder/ip53-bridge-with-pin-refused-in-qtest",
+        "ip53-behind-bridge-with-pin",
+        test_ip53_invalid_position_refused_in_qtest);
+    qtest_add_data_func(
+        "sn/builder/ip53-behind-slot-16-refused-in-qtest",
+        "ip53-behind-slot-16",
+        test_ip53_invalid_position_refused_in_qtest);
+    qtest_add_data_func(
+        "sn/builder/ip53-behind-head-intb-refused-in-qtest",
+        "ip53-behind-head-intb",
+        test_ip53_invalid_position_refused_in_qtest);
+    qtest_add_data_func(
+        "sn/builder/ip53-behind-wrong-input-refused-in-qtest",
+        "ip53-behind-wrong-input",
+        test_ip53_invalid_position_refused_in_qtest);
+    qtest_add_data_func(
+        "sn/builder/ip53-behind-duplicate-refused-in-qtest",
+        "ip53-behind-duplicate",
+        test_ip53_invalid_position_refused_in_qtest);
     qtest_add_data_func(
         "sn/builder/bedrock-nodes-answer-at-their-own-nasid-window", NULL,
         test_bedrock_nodes_answer_at_their_own_nasid_window);

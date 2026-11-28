@@ -10,6 +10,11 @@ sources:
   tezro-two-and-four-cpu-boards: "web:nekonomicon-16727444  two Tezro inventories, 700 MHz R16000 with 4 MB secondary cache: IP53_2CPU Board part 030-1869-001 rev -C on slices A and C, and IP53_4CPU Board part 030-1868-001 rev -C"
   tezro-two-cpu-board: "web:preterhuman-tezro  Tezro inventory, two 700 MHz R16000 with 4 MB secondary cache on slices A and C: IP53_2CPU part 030-1869-001 revision C"
   tezro-software-choice-limit: "qemu:docs/system/mips/sgi/ip53.rst#sgi-ip53-serial-profiles  selected Tezro and Tezro rack software limits"
+  tezro-audio-hinv: "web:graphica-tezro-hinv  Quad CPU, V12 Tezro inventory: 104c:ac28 and 1412:1724 at PCI slot 2, MAD revision 1"
+  tezro-io9-prom-scan: "web:irixnet-thread-3613  1 GHz Tezro PROM scan of the widget 15 head 0, a four-processor board with 16 MB caches, not an IP53: device 2 is a TI PCI-to-PCI bridge, PCI Revision 40001"
+  ti-pci2050-manual: "web:ti-pci2050-scps053b  PCI2050 data manual pp. 3-3 to 3-4, 4-2 to 4-15: identity, class, interrupt pin, secondary devices 0 to 15"
+  pci-bridge-swizzle: "linux:db2ddb871435 drivers/pci/irq.c lines 83-100  pci_swizzle_interrupt_pin, the PCI-to-PCI bridge specification's INTx swizzle"
+  pic-device-minus-one-rule: "linux-ip35:9f613a321ea0 arch/mips/pci/pci-sgipic.c lines 51, 53-100, 383-413  INTA and INTC of device d reach PIC input d - 1"
 layer:
   kind: product
   id: tezro-two-four-processor
@@ -425,6 +430,35 @@ layer:
       sources:
       - tezro-runtime-inputs
       - tezro-runtime-inputs-review
+    - id: ti-pci2050
+      name: TI PCI2050 PCI-to-PCI bridge
+      kind: subfunction
+      hardware_kind: ti-pci2050
+      datasheet_contracts:
+      - qemu:docs/system/mips/sgi/hardware/ti-pci2050.rst#sgi-ti-pci2050-identity
+      parent: io9
+      identity:
+        pci_revision: 1
+      provenance: derived
+      sources:
+      - tezro-audio-hinv
+      - tezro-io9-prom-scan
+      - ti-pci2050-manual
+      notes: The head lists the bridge at device 2 (observed on one board, a four-processor 16 MB-cache Tezro that is not an IP53; inferred for the IP53). Whether it is on the IO9, the interface board or the daughtercard is unknown.
+    - id: ice1724
+      name: ICE1724 onboard audio controller
+      kind: subfunction
+      hardware_kind: ice1724
+      datasheet_contracts:
+      - qemu:docs/system/mips/sgi/hardware/sgi-dm8.rst#sgi-dm8
+      parent: io9
+      identity:
+        pci_revision: 1
+      provenance: derived
+      sources:
+      - tezro-audio-hinv
+      - tezro-io9-prom-scan
+      notes: Behind the bridge as its secondary device 2 by exclusion, since no capture scans that bus (inferred). The codec part and the subsystem ID are unknown; the model builds the sgi-dm8 ac97 variant.
     buses:
     - id: sysad0
       name: SysAD
@@ -567,6 +601,29 @@ layer:
       sources:
       - tezro-runtime-inputs
       - tezro-runtime-inputs-review
+    - component: ti-pci2050
+      bus: io9-pci
+      role: endpoint
+      pci_device: 2
+      pci_function: 0
+      provenance: derived
+      sources:
+      - tezro-audio-hinv
+      - tezro-io9-prom-scan
+      - ti-pci2050-manual
+    - component: ice1724
+      bus: io9-pci
+      role: endpoint
+      pci_device: 2
+      pci_function: 0
+      behind: 2
+      intx_pin: inta
+      provenance: derived
+      sources:
+      - tezro-audio-hinv
+      - pci-bridge-swizzle
+      - pic-device-minus-one-rule
+      notes: pci_device is the slot on the bridge's secondary bus. The head pin and PIC input follow from the bridge swizzle and the PIC rule, not from a capture; the board's wiring is unknown.
     links:
     - kind: ioc4-clock
       source: ds1744

@@ -438,7 +438,8 @@ def check_widget_and_pci_uniqueness(
         # Two components cannot share a widget number or a PCI slot on one bus.
         for key in ("pci_device",):
             if key in conn:
-                slot = (conn["bus"], key, conn[key], conn.get("pci_function", 0))
+                slot = (conn["bus"], key, conn[key],
+                        conn.get("pci_function", 0), conn.get("behind"))
                 prior = seen_placements.get(slot)
                 if prior is not None and prior != conn["component"]:
                     problems.append(

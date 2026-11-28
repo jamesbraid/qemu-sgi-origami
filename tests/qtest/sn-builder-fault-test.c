@@ -1014,6 +1014,36 @@ static SGIModelPciFunctionList ip53_test_function_list[] = {
     { .value = &ip53_test_isp12160, .next = &ip53_test_function_list[2] },
     { .value = &ip53_test_bcm5701 },
 };
+/* A bridge at device 4 and the audio part behind it, for the refusals. */
+static SGIModelPciFunction ip53_test_bridge = {
+    .kind = SGI_MODEL_PCI_FUNCTION_KIND_TI_PCI2050,
+    .revision = 0x01,
+    .has_pci_device = true,
+    .pci_device = 4,
+    .has_pci_function = true,
+    .pci_function = 0,
+};
+static SGIModelPciFunction ip53_test_audio = {
+    .kind = SGI_MODEL_PCI_FUNCTION_KIND_ICE1724,
+    .revision = 0x01,
+    .has_pci_device = true,
+    .pci_device = 2,
+    .has_pci_function = true,
+    .pci_function = 0,
+    .has_intx_pin = true,
+    .intx_pin = SGI_MODEL_PCI_INTX_PIN_INTA,
+    .has_behind = true,
+    .behind = 4,
+    .has_head_pin = true,
+    .head_pin = SGI_MODEL_PCI_INTX_PIN_INTC,
+    .has_pic_input = true,
+    .pic_input = 3,
+};
+static SGIModelPciFunctionList ip53_test_behind_list[] = {
+    { .value = &ip53_test_bridge, .next = &ip53_test_behind_list[1] },
+    { .value = &ip53_test_audio, .next = &ip53_test_behind_list[2] },
+    { .value = &ip53_test_audio },
+};
 static SGIModelPciHostBridge ip53_test_pic = {
     .id = (char *)"fixture-pic",
     .kind = SGI_MODEL_PCI_HOST_KIND_PIC,
@@ -2560,6 +2590,36 @@ static void bedrock_test_set_construction_fault(Object *obj,
     } else if (!strcmp(value, "ip53-intxb")) {
         bedrock_test_install_ip53_descriptor(true);
         ip53_test_ioc4.intx_pin = SGI_MODEL_PCI_INTX_PIN_INTB;
+    } else if (g_str_has_prefix(value, "ip53-behind-")) {
+        SGIModelPciFunctionList *tail = &ip53_test_function_list[2];
+
+        bedrock_test_install_ip53_descriptor(true);
+        tail->next = &ip53_test_behind_list[0];
+        ip53_test_behind_list[1].next =
+            !strcmp(value, "ip53-behind-duplicate") ?
+            &ip53_test_behind_list[2] : NULL;
+        if (!strcmp(value, "ip53-behind-wrong-pin")) {
+            ip53_test_audio.head_pin = SGI_MODEL_PCI_INTX_PIN_INTA;
+        } else if (!strcmp(value, "ip53-behind-not-a-bridge")) {
+            /* Device 2 is the ISP12160. */
+            ip53_test_audio.behind = 2;
+        } else if (!strcmp(value, "ip53-behind-bridge-with-pin")) {
+            ip53_test_bridge.has_intx_pin = true;
+        } else if (!strcmp(value, "ip53-behind-slot-16")) {
+            ip53_test_audio.pci_device = 16;
+            ip53_test_audio.head_pin = SGI_MODEL_PCI_INTX_PIN_INTA;
+        } else if (!strcmp(value, "ip53-behind-head-intb")) {
+            /* INTA at secondary device 1 is INTB at the head: no PIC rule. */
+            ip53_test_audio.pci_device = 1;
+            ip53_test_audio.head_pin = SGI_MODEL_PCI_INTX_PIN_INTB;
+        } else if (!strcmp(value, "ip53-behind-wrong-input")) {
+            ip53_test_audio.pic_input = 6;
+        } else if (strcmp(value, "ip53-behind-duplicate") &&
+                   strcmp(value, "ip53-behind-wired")) {
+            error_setg(errp, "unknown sn-builder-bedrock-test construction "
+                       "fault '%s'", value);
+            return;
+        }
     } else if (!strcmp(value, "ip53-alt-clock")) {
         bedrock_test_install_ip53_descriptor(true);
         ip53_test_identity.clock_hz = 150000000;

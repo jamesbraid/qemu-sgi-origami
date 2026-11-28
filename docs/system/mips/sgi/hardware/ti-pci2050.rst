@@ -6,7 +6,8 @@
 TI PCI2050: PCI-to-PCI bridge
 =============================
 
-Used in no machine.
+Used in :ref:`sgi-ip53`: the Tezro tower (topology ``tezro-ip53``) carries
+one at device 2 of its IO9 head, with the audio controller behind it.
 The PCI2050 is Texas Instruments' 33 MHz conventional PCI-to-PCI bridge,
 with the PCI identity ``104c:ac28``. QEMU models it as ``ti-pci2050``
 (``hw/pci-bridge/ti-pci2050.c``): QEMU's generic PCI bridge with this
@@ -18,7 +19,8 @@ described in :ref:`sgi-ratings`.
 
 .. seealso::
 
-   Related parts: :doc:`pic`, :doc:`sgi-dm8`.
+   Platform pages: :ref:`sgi-ip53`. Related parts: :doc:`pic`,
+   :doc:`sgi-dm8`.
 
 .. _sgi-ti-pci2050-sources:
 
@@ -32,9 +34,11 @@ Sources
   different revision ID.
 - A 1 GHz Tezro's :term:`PROM` listing (:src:`irixnet-thread-3613`) and a
   quad-processor Tezro's IRIX inventory (:src:`graphica-tezro-hinv`), which
-  print the part at device 2 of the IO9 head. They give the identity and
-  nothing of the bridge's other registers: no configuration dump of the part
-  is published.
+  print the part at device 2 of the IO9 head. The listing is of a
+  four-processor board with 16 MB secondary caches, not an IP53; the
+  inventory is of the IP53 board the tower model follows. They give the
+  identity and nothing of the bridge's other registers: no configuration
+  dump of the part is published.
 
 .. _sgi-ti-pci2050-identity:
 
@@ -113,6 +117,73 @@ drivers/pci/irq.c`), a *software expectation*: pin A of secondary device
 *d* arrives at the primary bus on the bridge's own device as pin number
 *d* mod 4, counting pin A as 0.
 
+.. _sgi-ti-pci2050-placement:
+
+Placement on the Tezro tower
+============================
+
+The ``tezro-ip53`` topology builds the bridge at device 2 of the IO9 head
+(:term:`PIC` widget 15, head 0) and the ICE1724 as the :doc:`sgi-dm8` ``ac97`` variant
+at device 2 of the bridge's secondary bus. The catalogue records the
+placement with the ``behind`` field, accepted on the IO9 only: ``pci_device``
+of a function with ``behind`` is its slot, 0 to 15, on the secondary bus of
+the head's function at that device, and the builder accepts ``behind`` only
+where that function is of a kind marked as a PCI-to-PCI bridge. It places
+no limit on the number of functions behind a bridge. Only the head pins A
+and C of a bridge device have a PIC rule, so a function whose swizzled pin
+is B or D is refused. Each fact of the placement has its own rating:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - Fact
+     - Rating
+   * - A TI PCI-to-PCI bridge, ``104c:ac28``, on the IO9 of the IP53 tower
+     - *observed*: the inventory of an IP53 Tezro
+       (:src:`graphica-tezro-hinv`) prints the pair at PCI slot 2, as
+       other single-module Tezro inventories do
+   * - That bridge at device 2 of the widget 15 head 0
+     - *inferred* for the IP53: the PROM scan that lists it there
+       (:src:`irixnet-thread-3613`) is of a four-processor board with 16 MB
+       secondary caches, not an IP53, and the IO9 part is taken to carry
+       over as a component. Reading slot 2 of the IP53 inventory as the
+       configuration device number is also *inferred*
+   * - The ICE1724 behind that bridge
+     - *inferred*: device 2 of the head is the bridge, and no other
+       bridge is listed. No capture scans the secondary bus. The
+       inventory's slot 2 for the controller is read as its secondary
+       device number, *inferred*
+   * - Secondary device 2
+     - *inferred*, as above; the IDSEL wiring is *unknown*
+   * - Whether the bridge is on the IO9, the interface board or the
+       daughtercard
+     - *unknown*
+   * - Pin A of the card reaches the head as pin C of device 2
+     - *software expectation*: the PCI-to-PCI bridge swizzle, as the Linux
+       PCI core applies it (:src:`linux db2ddb871435 drivers/pci/irq.c`);
+       the board's own wiring is *unknown*
+   * - That line, device 2 pin C, reaches PIC input 1
+     - *software expectation*: INTA and INTC of device *d* reach input
+       *d* - 1 (:src:`linux-ip35 9f613a321ea0 arch/mips/pci/pci-sgipic.c`)
+   * - The route as built
+     - *approximation*: the catalogue generator computes the head pin and
+       the PIC input from the two rules, not from a capture of the board,
+       and the machine builder checks both again
+   * - The part is built on ``tezro-ip53`` only
+     - *approximation*: whether the 1 GHz ``tezro-ip59`` boards carry it is
+       *unknown*, the one-processor board has no capture, and the two rack
+       captures show neither the bridge nor the controller
+   * - The card's subsystem ID and codec
+     - *unknown*: the model reports the ``ac97`` variant's ``1412:1724``
+       and no codec registers
+
+The IRIX audio driver attaches only if something enables the bridge's I/O
+window and bus mastering before it reads the card, since this bridge
+forwards nothing while the command register is clear (*established* for the
+part, data manual p. 4-3). Which software does that on a Tezro is
+*unknown*.
+
 .. _sgi-ti-pci2050-limits:
 
 Model limits
@@ -149,7 +220,7 @@ Model limits
 Tests
 =====
 
-``tests/qtest/ti-pci2050-test.c`` puts the bridge at device 2 of a :term:`PIC` head
+``tests/qtest/ti-pci2050-test.c`` puts the bridge at device 2 of a PIC head
 with a test device behind it. Cases cover the identity and configuration
 header, the status registers and their read-only bits, the absent
 capability list, the command register, the bus number and I/O upper

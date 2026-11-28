@@ -351,7 +351,7 @@ def _io_board(raw: dict) -> dict:
             function = {"kind": _enum(entry["kind"]),
                         "revision": entry["revision"]}
             for key in ("pci_device", "pci_function", "intx_pin",
-                        "pic_input", "clock_hz",
+                        "behind", "head_pin", "pic_input", "clock_hz",
                         "serial_dma_experimental"):
                 if key in entry:
                     function[key.replace("_", "-")] = entry[key]

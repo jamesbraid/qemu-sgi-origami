@@ -49,6 +49,20 @@ class CheckSystemModelTests(unittest.TestCase):
         )
 
 
+    def test_behind_takes_secondary_devices_0_to_15(self):
+        schema = self.checker_module.schema(INPUTS)
+        item = schema["properties"]["connections"]["items"]
+        validator = self.checker_module.jsonschema.Draft202012Validator(
+            dict(item, **{"$defs": schema["$defs"]}))
+        entry = {"component": "audio", "bus": "pci", "behind": 2,
+                 "pci_device": 15}
+        self.assertEqual(list(validator.iter_errors(entry)), [])
+        self.assertTrue(list(validator.iter_errors(dict(entry, pci_device=16))))
+        # Without behind the device is a head device, up to 31.
+        del entry["behind"]
+        self.assertEqual(
+            list(validator.iter_errors(dict(entry, pci_device=16))), [])
+
     def test_expansion_configuration_storage_schema(self):
         schema = self.checker_module.schema(INPUTS)
         item = schema["properties"]["machine"]["properties"]["emulation"][

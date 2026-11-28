@@ -895,7 +895,9 @@ INTA of IOC4 at device 1 to input 0, the ISP12160 at device 3 to input 2
 and the BCM5701 at device 4 to input 3. That follows the Linux IP35
 port's rule that internal slot *n*, configuration device *n* + 1, uses
 input *n*, a *software expectation*. The physical IO9 wiring is
-*unknown*.
+*unknown*. A function behind a bridge on the head raises the bridge's
+device line with the pin the bridge swizzle gives, and takes its input by
+the same rule at the bridge's device (:ref:`sgi-ti-pci2050-placement`).
 
 A head with no IO9 (a free head of a Tezro or Origin 350) has no
 catalogue wiring, so the machine wires its pins to the Bedrock itself.

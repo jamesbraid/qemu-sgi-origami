@@ -1165,6 +1165,7 @@
           "pci_function": { "type": "integer", "minimum": 0, "maximum": 7 },
           "intx_pin": { "enum": ["inta", "intb", "intc", "intd"] },
           "pic_input": { "type": "integer", "minimum": 0, "maximum": 7 },
+          "behind": { "type": "integer", "minimum": 0, "maximum": 31, "description": "The PCI device of a bridge on the same head that this endpoint sits behind; pci_device is then its slot on the bridge's secondary bus, 0 to 15 as the PCI2050 has one IDSEL line for each." },
           "cpu_interrupt_inputs": {
             "type": "object",
             "required": ["bank0", "bank1", "rt"],
@@ -1187,6 +1188,12 @@
             "then": {
               "required": ["role"],
               "properties": { "role": { "const": "bridge-downstream" } }
+            }
+          },
+          {
+            "if": { "required": ["behind"] },
+            "then": {
+              "properties": { "pci_device": { "maximum": 15 } }
             }
           }
         ]
