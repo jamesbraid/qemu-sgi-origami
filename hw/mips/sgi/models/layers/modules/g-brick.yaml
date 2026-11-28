@@ -34,8 +34,8 @@ layer:
         parent: chassis
         sources: ["108-0240-002 printed page 2-38: the Ktown2 board has two Crosstown2 connections, one per pipe", "007-4264-002 printed pages 39 and 62: Ktown2 sits between the two pipes, top connector pipe 0, bottom connector pipe 1"]
         notes: >-
-          No Origin 3000 part number is captured. The model presents no
-          board record for it.
+          A published Onyx 3000 inventory prints 030-1593-001 rev H for the
+          I-brick pipe's Ktown2. The model presents no board record for it.
       - id: ktown2-top
         name: Ktown2 top connector, pipe 0
         kind: connector

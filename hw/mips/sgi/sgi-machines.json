@@ -57498,14 +57498,14 @@
                 "name": "InfiniteReality",
                 "products": [
                   {
-                    "assembly": "030-1398-001",
+                    "assembly": "030-1398-002",
                     "description": "GE16-4 geometry board, RM10 raster managers (RM9 in configmon), 256 MB texture per RM",
                     "fidelity": "approximated",
                     "limitations": [
-                      "no Onyx 3000 hardware graph or widget listing is captured, so the widget a C-brick sees its pipe at and the pipe's identity there are inferred from the Onyx2 pipe's"
+                      "a published Onyx 3000 inventory shows this pipe at widget 11 of an I-brick with GE16-4 030-1398-002 rev B and raster and texture boards 030-1402-002 and 030-1588-002; the pipe device presents that GE16-4 but still the Onyx2 rack's -001 raster and texture parts and its trailing board word 0xf9311002, where the capture's gfxinfo prints f9191002 (pipe 0) and f9391002 (pipe 1), so a guest reads a combination never captured"
                     ],
                     "name": "InfiniteReality3",
-                    "pairing": "inferred",
+                    "pairing": "established",
                     "product": "ir3",
                     "settings": [
                       {
@@ -57626,11 +57626,11 @@
                 "name": "InfiniteReality",
                 "products": [
                   {
-                    "assembly": "030-1398-001",
+                    "assembly": "030-1398-002",
                     "description": "GE16-4 geometry board, RM10 raster managers (RM9 in configmon), 256 MB texture per RM",
                     "fidelity": "approximated",
                     "limitations": [
-                      "no Onyx 3000 hardware graph or widget listing is captured, so the widget a C-brick sees its pipe at and the pipe's identity there are inferred from the Onyx2 pipe's"
+                      "no N-brick pipe is captured, so the pipe's position behind one is inferred; the GE16-4 part is the one a published Onyx 3000 inventory shows on I-brick and X-brick pipes; the pipe device presents that GE16-4 but still the Onyx2 rack's -001 raster and texture parts and its trailing board word 0xf9311002 (the capture prints f9191002 and f9391002 on its two pipes), a combination never captured"
                     ],
                     "name": "InfiniteReality3",
                     "pairing": "inferred",
@@ -57761,11 +57761,11 @@
                 "name": "InfiniteReality",
                 "products": [
                   {
-                    "assembly": "030-1398-001",
+                    "assembly": "030-1398-002",
                     "description": "GE16-4 geometry board, RM10 raster managers (RM9 in configmon), 256 MB texture per RM",
                     "fidelity": "approximated",
                     "limitations": [
-                      "no Onyx 3000 hardware graph or widget listing is captured, so the widget a C-brick sees its pipe at and the pipe's identity there are inferred from the Onyx2 pipe's"
+                      "no N-brick pipe is captured, so the pipe's position behind one is inferred; the GE16-4 part is the one a published Onyx 3000 inventory shows on I-brick and X-brick pipes; the pipe device presents that GE16-4 but still the Onyx2 rack's -001 raster and texture parts and its trailing board word 0xf9311002 (the capture prints f9191002 and f9391002 on its two pipes), a combination never captured"
                     ],
                     "name": "InfiniteReality3",
                     "pairing": "inferred",
@@ -57889,11 +57889,11 @@
                 "name": "InfiniteReality",
                 "products": [
                   {
-                    "assembly": "030-1398-001",
+                    "assembly": "030-1398-002",
                     "description": "GE16-4 geometry board, RM10 raster managers (RM9 in configmon), 256 MB texture per RM",
                     "fidelity": "approximated",
                     "limitations": [
-                      "no Onyx 3000 hardware graph or widget listing is captured, so the widget a C-brick sees its pipe at and the pipe's identity there are inferred from the Onyx2 pipe's"
+                      "no N-brick pipe is captured, so the pipe's position behind one is inferred; the GE16-4 part is the one a published Onyx 3000 inventory shows on I-brick and X-brick pipes; the pipe device presents that GE16-4 but still the Onyx2 rack's -001 raster and texture parts and its trailing board word 0xf9311002 (the capture prints f9191002 and f9391002 on its two pipes), a combination never captured"
                     ],
                     "name": "InfiniteReality3",
                     "pairing": "inferred",
@@ -58040,7 +58040,7 @@
           "label": "gbrick0-pipe0-pipe",
           "module-index": 5,
           "other-identity-parts": [],
-          "part": "030-1398-001",
+          "part": "030-1398-002",
           "populated": true,
           "preset": "kona",
           "revision": 0,
@@ -58053,7 +58053,7 @@
           "label": "gbrick0-pipe1-pipe",
           "module-index": 5,
           "other-identity-parts": [],
-          "part": "030-1398-001",
+          "part": "030-1398-002",
           "populated": true,
           "preset": "kona",
           "revision": 0,
@@ -58066,7 +58066,7 @@
           "label": "gbrick1-pipe0-pipe",
           "module-index": 6,
           "other-identity-parts": [],
-          "part": "030-1398-001",
+          "part": "030-1398-002",
           "populated": true,
           "preset": "kona",
           "revision": 0,
@@ -58079,7 +58079,7 @@
           "label": "gbrick1-pipe1-pipe",
           "module-index": 6,
           "other-identity-parts": [],
-          "part": "030-1398-001",
+          "part": "030-1398-002",
           "populated": true,
           "preset": "kona",
           "revision": 0,

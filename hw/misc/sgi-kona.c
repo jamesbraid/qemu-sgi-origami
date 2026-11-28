@@ -2760,6 +2760,10 @@ static const SGIKonaGeometry sgi_kona_ge16_4 = {
     "ge16-4", { "GE16-4", "030-1398-001", "E" }, 4, 0xf,
     0x80f61806, 0xf9311002,
 };
+/* The IP35 hosts' GE16-4, used when the configured board-part names it. */
+static const SGIKonaBoardSpec sgi_kona_ge16_4_ip35 = {
+    "GE16-4", "030-1398-002", "B",
+};
 
 /*
  * RM7: the deskside capture's part and board word, the two-GE owner's name and
@@ -3093,9 +3097,15 @@ static void sgi_kona_identity_record(SGIXioBoardState *board,
         return;
     }
     if (part->record == &sgi_kona_geometry_record) {
-        record->name = c->geometry->board.name;
-        record->part = c->geometry->board.part;
-        record->revision = c->geometry->board.revision;
+        const SGIKonaBoardSpec *b = &c->geometry->board;
+
+        if (c->geometry == &sgi_kona_ge16_4 &&
+            !g_strcmp0(record->part, sgi_kona_ge16_4_ip35.part)) {
+            b = &sgi_kona_ge16_4_ip35;
+        }
+        record->name = b->name;
+        record->part = b->part;
+        record->revision = b->revision;
     } else if (part->record == &sgi_kona_ktown_record) {
         /*
          * The rack capture's Ktown: hinv and the stock configuration tool
