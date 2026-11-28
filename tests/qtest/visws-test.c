@@ -770,7 +770,7 @@ static void pic_in_user_space(const void *data)
 }
 
 /* Boot code that stores CPUID.1's EDX at 0x600. */
-static void cpuid_edx_boot(const Product *p, const char *accel, bool fxsr)
+static uint32_t cpuid_edx_boot(const Product *p, const char *accel)
 {
     /* cli; cpuid(1); mov %edx,0x600; hlt */
     static const uint8_t code[] = {
@@ -782,7 +782,7 @@ static void cpuid_edx_boot(const Product *p, const char *accel, bool fxsr)
     g_autofree char *args = g_strdup_printf(NO_NIC "-accel %s -bios %s", accel,
                                             path);
     QTestState *qts;
-    uint32_t edx;
+    uint32_t edx = 0;
 
     memset(image, 0xff, FLASH_SIZE);
     memcpy(image + WAKE_BOOT_AT, code, sizeof(code));
@@ -792,17 +792,25 @@ static void cpuid_edx_boot(const Product *p, const char *accel, bool fxsr)
     for (unsigned i = 0; i < 500 && !(edx = qtest_readl(qts, 0x600)); i++) {
         g_usleep(20000);
     }
-    g_assert_cmphex(edx & BIT(24), ==, fxsr ? BIT(24) : 0);
+    g_assert_cmphex(edx, !=, 0);
     qtest_quit(qts);
     unlink(path);
+    return edx;
 }
 
-/* The real part has FXSR; KVM cannot give it to a guest that has no SSE. */
+/*
+ * TCG gives both products the real part's FXSR. KVM gives FXSR only to guests
+ * that also have SSE: the 320's have none, and a guest with SSE and no FXSR
+ * never sets CR4.OSFXSR.
+ */
 static void cpuid_fxsr(const void *data)
 {
-    cpuid_edx_boot(data, "tcg", true);
+    uint32_t edx = cpuid_edx_boot(data, "tcg");
+
+    g_assert_cmphex(edx & BIT(24), ==, BIT(24));
     if (qtest_has_accel("kvm") && !access("/dev/kvm", R_OK | W_OK)) {
-        cpuid_edx_boot(data, "kvm", false);
+        edx = cpuid_edx_boot(data, "kvm");
+        g_assert_cmphex((edx >> 24) & 1, ==, (edx >> 25) & 1);
     }
 }
 

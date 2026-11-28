@@ -837,8 +837,58 @@ expectation*, PROM 1.1005 listing, chips ``prom-super-io-power-l2-hinv``).
 QEMU's TCG answers none of them: a read returns 0 and a write is dropped, with
 no fault (*inferred* from ``helper_rdmsr`` and ``helper_wrmsr``; no probe
 was run). The PROM boots to its menu on the model with them reading 0
-(*observed*); what it then records as the cache size was not read. Under KVM
+on the model; what it then records as the cache size was not read. Under KVM
 the host kernel decides what an unknown MSR does.
+
+Running under KVM
+=================
+
+``-accel kvm`` boots both products through the real PROM into Windows NT 4.0
+SP4 and Windows 2000 with one or two processors (runs on a host with an AMD
+EPYC 7663). What KVM
+changes, and what it costs, is in this section; everything above applies to
+TCG as before.
+
+- The machine defaults to ``kernel-irqchip=split``: the local APICs run in
+  the kernel (the HAL writes the task-priority register on every interrupt
+  level change) and the PIIX4's 8259 pair, the 8254 and the Cobalt interrupt
+  controller stay in the model. With KVM's full in-kernel irqchip its own 8259
+  pair answers ports ``0x20`` to ``0xa1`` and the model's pair, which feeds
+  the Cobalt, never sees a write in a model run. ``kernel-irqchip=off`` is
+  refused by KVM ("KVM does not support userspace APIC"), so the overlay on
+  the interrupt command register above never runs under KVM.
+- KVM leaves a second processor uninitialised until an INIT, and the PROM
+  sends only start-up IPIs. The machine therefore puts every processor but
+  the first through KVM's INIT after reset. Without it the PROM's table kept
+  one entry in 4 of 4 boots.
+- Only the 320's processors hide FXSR from the guest under KVM. A Pentium II
+  has FXSR and no SSE; its guests leave the MXCSR slot of their FXSAVE images
+  alone, and KVM runs FXRSTOR on the host's SSE unit, which faults on
+  reserved bits that the real part ignores. Windows 2000 reset with STOP
+  ``0x7F`` in 3 of about 14 two-processor boots until FXSR was hidden;
+  Windows then saves with FNSAVE. The hidden bit is an
+  *approximation* for KVM only. The 540's Pentium III has SSE, so its guests
+  keep valid MXCSR images. Hiding FXSR there made Windows 2000 skip
+  ``CR4.OSFXSR`` (``CR4`` read ``0x91``) while CPUID still said SSE, and SGI's
+  OpenGL driver faulted at its first SSE instruction (Dr. Watson in
+  ``gltest2.exe``). With FXSR kept, ``CR4`` reads ``0x691`` on
+  both processors of a two-processor Windows 2000 SP4 guest at the desktop,
+  ``OSFXSR`` and ``OSXMMEXCPT`` set (15 boots). TCG's ``0x690`` differs by
+  ``VME``, bit 0, which KVM's CPUID reports and TCG's does not (a CPUID probe
+  on the model). The five GL tests draw the TCG frames (0 of 76,800 pixels
+  differ in each of six frames, with ``x-gpu`` off, on and gpu).
+- The PROM's wake-up wait is a fixed loop, about 1.5 ms of host time on the
+  320 (above). With KVM the second processor is a host thread that the kernel
+  wakes on the start-up IPI, so a loaded host can run it too late: on a host
+  with a load average of about 250 on 224 CPUs, 6 of 14 two-processor PROM
+  boots of the 320 lost the processor or stopped with "Unexpected exception in
+  ARCS mode", against 0 of 14 on the 540 (about 13 ms) and 0 of 14 on the 320
+  with TCG. The access log of a passing boot shows the second processor's
+  first port access 0.21 ms after the boot processor's last logged access, and
+  a failing one 2.3 ms after (``-machine io-trace``).
+  The cause is host scheduling (*inferred*). No model hook can wait for the
+  woken processor, because the in-kernel local APIC takes the write; a reset
+  or a quieter host starts again.
 
 Board identification
 ====================
