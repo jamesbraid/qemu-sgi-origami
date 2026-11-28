@@ -2,7 +2,8 @@
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * SGI Altix 330: one SHub 1 module on the IP67 board, with its L1 and base
- * I/O PIC. Only the SAS controller is fitted: no other part is identified.
+ * I/O PIC. Only the SAS controller and the DVD-ROM's IDE controller are
+ * fitted: no other part is identified.
  */
 
 #include "qemu/osdep.h"
@@ -22,6 +23,7 @@
 #include "hw/misc/sgi-l1-sn2.h"
 #include "hw/misc/sgi-xio-link.h"
 #include "hw/pci-host/sgi-pic.h"
+#include "hw/ide/pci.h"
 #include "hw/pci/pci.h"
 #include "hw/scsi/scsi.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
@@ -90,6 +92,21 @@ static void altix330_add_sas(Altix330State *s, SGIPICState *pic)
     sgi_pic_wire_prom_intx(pic, 0, OBJECT(s), "pic");
 }
 
+/*
+ * The SiI680 is device 4 of head 1 (inferred) and raises no interrupt, so its
+ * INTx is unwired. Only an if=ide CD at index 0 is claimed; QEMU refuses more.
+ */
+static void altix330_add_ide(SGIPICState *pic)
+{
+    PCIDevice *ide = pci_new(PCI_DEVFN(4, 0), "sii680");
+    DriveInfo *dvd = drive_get(IF_IDE, 0, 0);
+
+    pci_realize_and_unref(ide, sgi_pic_pci_bus(pic, 1), &error_fatal);
+    if (dvd && dvd->media_cd) {
+        ide_bus_create_drive(&PCI_IDE(ide)->bus[0], 0, dvd);
+    }
+}
+
 static void altix330_init(MachineState *machine)
 {
     Altix330State *s = ALTIX330_MACHINE(machine);
@@ -100,6 +117,7 @@ static void altix330_init(MachineState *machine)
     gsize image_len = 0;
     const char *flash_node;
     SGISN2NodeState *node;
+    SGIPICState *pic;
     DeviceState *l1;
 
     if (machine->ram_size != 2 * GiB) {
@@ -185,7 +203,9 @@ static void altix330_init(MachineState *machine)
     }
     qdev_realize_and_unref(DEVICE(node), NULL, &error_fatal);
     sgi_sn2_fabric_add_node(sgi_sn2_fabric_new(memory), node);
-    altix330_add_sas(s, altix330_add_pic(s, node));
+    pic = altix330_add_pic(s, node);
+    altix330_add_sas(s, pic);
+    altix330_add_ide(pic);
 }
 
 static const char *const altix330_valid_cpu_types[] = {

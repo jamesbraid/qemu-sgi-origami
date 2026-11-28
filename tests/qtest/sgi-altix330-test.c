@@ -176,7 +176,7 @@ static void test_l1_identity(void)
     qtest_quit(qts);
 }
 
-/* Only the SAS controller is fitted: every other function reads all ones. */
+/* Only the SAS controller and the SiI680 are fitted: the rest read ones. */
 static void test_pic_buses_are_empty(void)
 {
     QTestState *qts = altix330_start("");
@@ -187,7 +187,8 @@ static void test_pic_buses_are_empty(void)
             for (unsigned function = 0; function < 8; function++) {
                 uint64_t cfg = PIC_CFG(head, device) + function * 0x100;
 
-                if (head == 0 && device == 1 && function == 0) {
+                if (function == 0 && ((head == 0 && device == 1) ||
+                                      (head == 1 && device == 4))) {
                     continue;
                 }
                 g_assert_cmphex(qtest_readw(qts, cfg), ==, 0xffff);
@@ -1043,6 +1044,17 @@ static void test_refusals(void)
                            flash);
     expect_startup_error(args, "node0-flash and -drive if=pflash both back "
                          "the flash");
+    g_free(args);
+    /* Stage 1 models one ATAPI CD on the primary master. */
+    args = g_strdup_printf("-bios %s -drive if=ide,format=raw,file=%s", bios,
+                           bios);
+    expect_startup_error(args, "machine type does not support "
+                         "if=ide,bus=0,unit=0");
+    g_free(args);
+    args = g_strdup_printf("-bios %s -drive if=ide,index=1,media=cdrom,"
+                           "format=raw,file=%s", bios, bios);
+    expect_startup_error(args, "machine type does not support "
+                         "if=ide,bus=0,unit=1");
     /* This runs outside qtest, where a bare machine is refused. */
     expect_startup_error("", "no boot PROM: pass -bios");
     g_unlink(flash);

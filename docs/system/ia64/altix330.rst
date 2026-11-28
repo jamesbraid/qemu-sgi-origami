@@ -9,9 +9,13 @@ The ``altix330`` machine models one SGI Altix 330 module: a SHub 1 on the IP67
 node board, one or two Itanium 2 (Madison) processors, an L1 controller and
 the PIC that carries the board's base I/O. It builds the node, the L1 and the
 PIC from the same models as :ref:`altix350`, and puts the SAS controller
-(:doc:`/system/mips/sgi/hardware/mptsas1064`) on PIC head 0. The board's
-Ethernet, USB and DVD controllers are not modelled, so no network or DVD is
-present. The catalogue lists the SAS controller as the disk adapter
+(:doc:`/system/mips/sgi/hardware/mptsas1064`) on PIC head 0 and the DVD-ROM's
+SiI680 IDE controller (:doc:`/system/mips/sgi/hardware/sii680`) on head 1. The
+board's Ethernet and USB controllers are not modelled, so no network is
+present. A ``-drive if=ide,media=cdrom`` is the PROM's DVD; whether a Linux
+guest can use it is *unknown*, as stage 2 of the SiI680 is not built. The
+catalogue does not list the DVD, as its schema has no IDE bus kind, and lists
+the SAS controller as the disk adapter
 (:ref:`altix330-disks`) and makes no guest claim. A Linux guest has logged in
 on it from a hand-rebuilt boot image, not installed from media
 (:ref:`altix330-linux`).
@@ -100,7 +104,9 @@ is *inferred* too: bus ``01`` for B0 (where the console puts the LSI part) and
 bus ``02`` for B1 (where it puts the Broadcom part) follow the figure's
 placement of those parts, not a PIC register.
 
-Head 0 carries the SAS controller at device 1 and head 1 is empty. A
+Head 0 carries the SAS controller at device 1 and head 1 the SiI680 at device
+4 (*approximation*: the number is its device number on bus ``d1``, not a PIC
+slot; the head is *inferred*); every other slot is empty. A
 configuration read of any other device or function on either head completes
 with all ones, which is the PIC model's rule for an empty slot and an
 *approximation* here, since no source says what a 330's PIC returns.
@@ -135,22 +141,26 @@ What the board carries behind the PIC is known only in part:
    * - Silicon Image PCI-to-IDE, behind the other bridge
      - A SiI680 at ``0000:d1:04.0``, revision 2, base clock 133, driving the
        DVD-ROM (*observed*, same console). Its ids (``1095:0680``) are a
-       *software expectation* (the PROM matches them). The tree has no
-       SiI680 model; the device page (:doc:`/system/mips/sgi/hardware/sii680`)
-       is the contract one would be written against, in two stages: what the
-       PROM touches, then what a Linux driver needs.
-     - Absent.
+       *software expectation* (the PROM matches them). The device page
+       (:doc:`/system/mips/sgi/hardware/sii680`) is the contract, in two
+       stages: what the PROM touches, then what a Linux driver needs.
+     - Stage 1 is present at device 4 of head 1 (*approximation*, head
+       *inferred*), as the page says, with a ``-drive
+       if=ide,media=cdrom,index=0`` as the DVD-ROM on its primary master and no
+       drive otherwise. Stage 2, what a Linux driver needs, is not built, so
+       Linux support is *unknown*.
    * - Two PCI-to-PCI bridges, to the 33 MHz segments
      - Bridge parts *unknown*. The two segments are buses ``d0`` and ``d1``
        in the console; the numbers are Linux's, not the PIC's.
      - Absent. A bridge is a device with ids of its own, and none is held.
 
 The PIC's device numbers and interrupt wiring on the 330 are *unknown* beyond
-the SAS controller's device 1 (*observed*). Head 0's INTx lines are joined by
-the PROM's rule for the Altix 350's PIC, which is *inferred* for the 330's
-(slot 1's INTA reaches input 0). Head 1's lines are wired to nothing. No other
-device id is fixed in the model; a capture of a module's PCI space must
-supply each one.
+the SAS controller's device 1 (*observed*). The SiI680's device 4 is the number
+on bus ``d1`` and so an *approximation* of its PIC slot. Head 0's INTx lines
+are joined by the PROM's rule for the Altix 350's PIC, which is *inferred* for
+the 330's (slot 1's INTA reaches input 0). Head 1's lines are wired to nothing:
+the SiI680's stage 1 raises no interrupt. No other device id is fixed in the
+model; a capture of a module's PCI space must supply each one.
 
 .. _altix330-disks:
 
@@ -240,7 +250,8 @@ Linux login observed in 6 of 6 runs on the 330 with a hand-rebuilt boot image,
 not installed from media (the first with an in-guest initrd rebuild, five with
 the initrd copied into the boot partition of the same disk), one processor,
 ELILO default entry ``sn2``. The six runs show that the SAS path works and
-nothing more. There is no guest claim until installed media boots. Each
+nothing more. They predate the SiI680 and were not rerun with it. There is no
+guest claim until installed media boots. Each
 run booted the stock PROM to ``Shell>``, typed ``fs0:``, ``cd efi\SuSE`` and
 ``elilo.efi`` and nothing at ELILO's prompt, so its default entry ``sn2``
 started after the 5 s timeout. The kernel line was ``root=/dev/sda3
@@ -323,6 +334,9 @@ none of it stops it:
   the board information request with an empty area.
 - It reads the configuration space of devices 1 to 4 on both heads of the PIC
   and takes the all-ones answer for an empty slot. It touches no other device.
+  This was seen in the run before the SiI680 was fitted. With it fitted
+  the PROM finds the controller at device 4 of head 1 on the model
+  (:ref:`sgi-sii680`).
 
 With ``-d unimp,guest_errors`` the run also logs the SHub's and the L1's usual
 approximations, the PIC's unmodelled widget registers, one store to an
@@ -335,8 +349,10 @@ one is held.
 Model limits
 ------------
 
-- No Ethernet, USB or IDE controller and no bridges: see the table above.
-  The SAS controller takes ``-drive if=scsi`` disks, and the offering lists
+- No Ethernet or USB controller and no bridges: see the table above. The IDE
+  controller is stage 1 only and takes one ATAPI CD (``-drive
+  if=ide,media=cdrom,index=0``), refusing any other ``if=ide`` drive. The
+  SAS controller takes ``-drive if=scsi`` disks, and the offering lists
   its bus (:ref:`altix330-disks`), so the launcher can place one. The offering
   lists the adapter as its boot adapter and makes no guest claim: no offering
   here names a disk, and the launcher gives the machine none. The draft the
@@ -378,14 +394,15 @@ revision 3 locally and through the global window and that ``SH_SCRATCH2``
 carries the L1's identity; that ``-smp 2`` gives the node two processors; that
 the L1 answers the module and slot requests with brick type ``M`` through the
 node's 16550; that every function of every device on both PIC heads but the
-SAS controller's reads all ones; that the controller's identity, registers,
-doorbell handshake, configuration pages, DMA and interrupt behave as its
-page says; that neither
-NUMAlink port reports a link; that ``emu-id`` and ``mac`` read back; that a
-machine reset enters the L1 first and holds the processor once; and that
-``-smp 3``, ``-numa``, ``-m`` of another size, an ``emu-id`` over 4095, a
-multicast ``mac``, a ``serial``, a short ``-bios``, ``-bios`` beside a bound
-flash, a flash drive beside a bound flash and a start with no PROM outside
-qtest are refused.
+SAS controller's and the SiI680's reads all ones; that the controller's
+identity, registers, doorbell handshake, configuration pages, DMA and interrupt
+behave as its page says; that neither NUMAlink port reports a link; that
+``emu-id`` and ``mac`` read back; that a machine reset enters the L1 first and
+holds the processor once; and that ``-smp 3``, ``-numa``, ``-m`` of another
+size, an ``emu-id`` over 4095, a multicast ``mac``, a ``serial``, a short
+``-bios``, ``-bios`` beside a bound flash, a flash drive beside a bound flash,
+an ``if=ide`` drive that is not a CD at index 0, a CD at index 1 and a start
+with no PROM outside qtest are refused.
+``tests/qtest/sgi-altix330-sii680-test.c`` covers the SiI680.
 ``tests/functional/ia64/test_altix330_prom.py`` runs the stock PROM when
 ``ALTIX330_PROM`` names it.
