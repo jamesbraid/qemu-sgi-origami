@@ -1117,6 +1117,111 @@ static void test_multi_rm_count(void)
     qtest_quit(qts);
 }
 
+#define G_SERIAL(n) (UINT64_C(0x51454d554700) | (n))
+#define RACK_IO3(off)       (SPACE_IO + (UINT64_C(15) << 24) + (off))
+
+#define KONA_ONEWIRE_REG    0x98
+#define ONEWIRE_DONE        (1u << 1)
+#define ONEWIRE_LEVEL       (1u << 0)
+
+static bool onewire_slot(QTestState *qts, uint64_t reg, unsigned pulse,
+                         unsigned sample)
+{
+    uint32_t value;
+
+    cpu_writel(qts, 0, reg, pulse << 10 | sample << 2);
+    value = cpu_readl(qts, 0, reg);
+    g_assert_cmphex(value & ONEWIRE_DONE, ==, ONEWIRE_DONE);
+    return value & ONEWIRE_LEVEL;
+}
+
+static void onewire_write(QTestState *qts, uint64_t reg, uint8_t byte)
+{
+    for (int i = 0; i < 8; i++) {
+        if ((byte >> i) & 1) {
+            onewire_slot(qts, reg, 6, 13);
+        } else {
+            onewire_slot(qts, reg, 80, 30);
+        }
+    }
+}
+
+static uint8_t onewire_read(QTestState *qts, uint64_t reg)
+{
+    uint8_t byte = 0;
+
+    for (int i = 0; i < 8; i++) {
+        byte |= onewire_slot(qts, reg, 6, 13) << i;
+    }
+    return byte;
+}
+
+static uint8_t onewire_crc8(const uint8_t *buf, size_t len)
+{
+    uint8_t crc = 0;
+
+    for (size_t i = 0; i < len; i++) {
+        crc ^= buf[i];
+        for (int bit = 0; bit < 8; bit++) {
+            crc = (crc & 1) ? (crc >> 1) ^ 0x8c : crc >> 1;
+        }
+    }
+    return crc;
+}
+
+/*
+ * The geometry board's one-wire record, read as the PROM does through +0x98:
+ * the part is the text at 21 and 35, the revision at 38.
+ */
+static char *geometry_board(QTestState *qts, uint64_t base)
+{
+    uint64_t reg = base + KONA_ONEWIRE_REG;
+    uint8_t rom[8] = { 0x09 };
+    uint8_t cmd[3] = { 0xf0, 0, 0 };
+    uint8_t rec[64];
+
+    for (int i = 0; i < 6; i++) {
+        rom[1 + i] = (G_SERIAL(0) >> (8 * i)) & 0xff;
+    }
+    rom[7] = onewire_crc8(rom, 7);
+    g_assert_false(onewire_slot(qts, reg, 520, 65));
+    onewire_write(qts, reg, 0x55);
+    for (size_t i = 0; i < sizeof(rom); i++) {
+        onewire_write(qts, reg, rom[i]);
+    }
+    for (size_t i = 0; i < sizeof(cmd); i++) {
+        onewire_write(qts, reg, cmd[i]);
+    }
+    g_assert_cmphex(onewire_read(qts, reg), ==,
+                    onewire_crc8(cmd, sizeof(cmd)));
+    for (size_t i = 0; i < sizeof(rec); i++) {
+        rec[i] = onewire_read(qts, reg);
+    }
+    return g_strdup_printf("%.9s%.3s rev %.1s", &rec[21], &rec[35], &rec[38]);
+}
+
+/*
+ * The Onyx2 rack's GE16-4 reads 030-1398-001 rev E, and an Onyx 3000
+ * pipe's reads the 030-1398-002 rev B its catalogue configures.
+ */
+static void test_geometry_board_part(void)
+{
+    g_autofree char *board = NULL;
+    QTestState *qts = start(launch_for("onyx2-rack"),
+                            "-device sgi-kona,slot=io3,product=ir3");
+
+    board = geometry_board(qts, RACK_IO3(0));
+    g_assert_cmpstr(board, ==, "030-1398-001 rev E");
+    qtest_quit(qts);
+
+    qts = start(launch_for("onyx3400-ir"),
+                "-device sgi-kona,slot=gbrick0-pipe0-pipe,product=ir3");
+    g_free(board);
+    board = geometry_board(qts, GBRICK_PIPE_WIDGET(0));
+    g_assert_cmpstr(board, ==, "030-1398-002 rev B");
+    qtest_quit(qts);
+}
+
 /*
  * gfxinit's configuration request reaches host memory through the Bedrock's
  * inbound window, a callback region the worker's RAM-only DMA cannot cross.
@@ -1219,9 +1324,6 @@ static void test_multi_onyx2_rack(void)
 #define KONA_RECORD_RM0   0x3e8
 #define KONA_RECORD_DG    0x6e0
 
-#define G_SERIAL(n) (UINT64_C(0x51454d554700) | (n))
-
-#define RACK_IO3(off)       (SPACE_IO + (UINT64_C(15) << 24) + (off))
 #define KONA_WIDGET_CONTROL 0x24
 
 /* The migration status @s reports. */
@@ -1376,6 +1478,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-graphics-pipes/multi/rm-count", test_multi_rm_count);
     qtest_add_func("/sgi-graphics-pipes/onyx3400-ir-config-answer",
                    test_onyx3400_ir_config_answer);
+    qtest_add_func("/sgi-graphics-pipes/multi/geometry-board-part",
+                   test_geometry_board_part);
     qtest_add_func("/sgi-graphics-pipes/multi/migration",
                    test_multi_migration);
     qtest_add_func("/sgi-graphics-pipes/multi/reset", test_multi_reset);
