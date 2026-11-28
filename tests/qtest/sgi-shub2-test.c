@@ -883,10 +883,15 @@ static void test_event_clear(void)
                          TX_ERROR);
     }
     g_assert_cmpuint(log_count("event clear at"), ==, 2);
-    /* The event words themselves are not rows. */
-    g_assert_cmpuint(probe(qts, false, LOCAL + 0x10010000, 8, 0), ==,
-                     TX_DECODE_ERROR);
-    g_assert_cmpuint(probe(qts, false, LOCAL + 0x10010080, 8, 0), ==,
+    /* The event words themselves read 0 and take no write. */
+    for (unsigned i = 0; i < 2; i++) {
+        uint64_t word = 0x10010000ULL + 0x80 * i;
+
+        assert_reads(qts, word, 0);
+        g_assert_cmpuint(probe(qts, true, LOCAL + word, 8, 1), ==, TX_ERROR);
+        g_assert_cmpuint(probe(qts, false, GLOBAL + word, 4, 0), ==, TX_ERROR);
+    }
+    g_assert_cmpuint(probe(qts, false, LOCAL + 0x10010100, 8, 0), ==,
                      TX_DECODE_ERROR);
     qtest_quit(qts);
 }

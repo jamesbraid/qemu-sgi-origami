@@ -57,6 +57,7 @@ typedef enum {
     K_LOCK_TAKE,
     K_PROGRESS_PORT,    /* 16-bit stores, traced */
     K_PROGRESS_COPY,
+    K_EVENT,            /* UART event words: read 0, read-only */
     K_EVENT_CLEAR,      /* write-only, traced */
     K_L1_TX_DATA,       /* write-only: eight bytes to the L1 link */
     K_L1_TX_STATUS,
@@ -95,6 +96,8 @@ static const Shub2Row shub2_rows[] = {
     ROWS(0x101d0400, K_STORE, 2, 0x80),
     ROWS(0xf0000000, K_PROGRESS_PORT, 4, 0x10000),
     ROWS(0x10030000, K_PROGRESS_COPY, 4, 0x80),
+    /* No UART event is ever raised: the words read 0. */
+    ROWS(0x10010000, K_EVENT, 2, 0x80),
     ROWS(0x10010008, K_EVENT_CLEAR, 2, 0x80),
 
     /* The L1 link: transmit word and status, receive word and status. */
@@ -295,6 +298,7 @@ static MemTxResult shub2_decode(hwaddr offset, unsigned size, bool write,
     /* The identity kinds before K_NODE are read-only. */
     if (write && ((*row)->kind <= K_PROCESSOR_TYPE ||
                   (*row)->kind == K_PROGRESS_COPY ||
+                  (*row)->kind == K_EVENT ||
                   (*row)->kind == K_LOCK_TAKE ||
                   (*row)->kind == K_L1_TX_STATUS ||
                   (*row)->kind == K_L1_RX_DATA ||
@@ -449,6 +453,7 @@ static MemTxResult shub2_read(void *opaque, hwaddr offset, uint64_t *data,
     case K_RACK_SLOT:
     case K_PROCESSOR_TYPE:
     case K_PROGRESS_COPY:
+    case K_EVENT:
         break;
     case K_L1_RX_STATUS:
         *data = s->l1_rx_full;

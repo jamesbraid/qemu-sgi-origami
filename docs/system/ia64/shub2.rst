@@ -259,6 +259,13 @@ value at all and is described under Refusals.
      - Plain. No interrupt is raised from them.
      - the stores a *software expectation*; reset 0 an *approximation*; the
        field layout is *inferred*
+   * - ``0x1001_0000`` (``SH2_EVENT_OCCURRED``), ``0x1001_0080``
+     - The UART event words the PROM reads (``devices/shub/shub2.md``,
+       section 3): bit 32 receive, bit 31 transmit
+     - Read 0. A write is refused.
+     - the reads *inferred*; no event is ever raised, an *approximation*
+       (hardware sets the bits with the L1 UART); whether the PROM polls
+       them for an L1 reply later is *unknown*
    * - ``0x1001_0008`` (``SH2_EVENT_OCCURRED_ALIAS``), ``0x1001_0088``
      - Event clear, and the word ``0x80`` above it
      - A write is accepted and logged as ``sgi-shub2: event clear at 0x...
