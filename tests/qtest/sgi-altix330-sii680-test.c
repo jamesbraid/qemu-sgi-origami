@@ -105,6 +105,16 @@ static bool pci_inta(QTestState *qts)
     return cfg_r(qts, 4) & 0x80000;
 }
 
+static uint8_t pic_status(QTestState *qts, unsigned head)
+{
+    return qtest_readq(qts, PIC_HEAD(head) + 0x100) & 0xff;
+}
+
+static void pic_clear(QTestState *qts)
+{
+    qtest_writeq(qts, PIC_HEAD(IDE_HEAD) + 0x110, 0xff);
+}
+
 /* TEST UNIT READY on the task file of @bar, stopped before any status read. */
 static void tur(QTestState *qts, unsigned bar)
 {
@@ -468,14 +478,19 @@ static void test_intx_completion_and_status_read(void)
     cfg_w(qts, 0xb0, 0xffffffff);
     g_assert_false(cfg_line(qts, 0));
     g_assert_false(cfg_line(qts, 1));
+    g_assert_cmphex(pic_status(qts, IDE_HEAD), ==, 0);
 
     tur(qts, 0);
     g_assert_true(cfg_line(qts, 0));
     g_assert_false(cfg_line(qts, 1));
     g_assert_true(pci_inta(qts));
+    g_assert_cmphex(pic_status(qts, IDE_HEAD), ==, 0x08);
     tf_r(qts, TF_STATUS);
     g_assert_false(cfg_line(qts, 0));
     g_assert_false(pci_inta(qts));
+    /* The PIC latches: a clear write re-latches if the line is still high. */
+    pic_clear(qts);
+    g_assert_cmphex(pic_status(qts, IDE_HEAD), ==, 0);
     qtest_quit(qts);
 }
 
@@ -489,9 +504,11 @@ static void test_intx_nien(void)
     tur(qts, 0);
     g_assert_false(cfg_line(qts, 0));
     g_assert_false(pci_inta(qts));
+    g_assert_cmphex(pic_status(qts, IDE_HEAD), ==, 0);
     qtest_writeb(qts, bar_reg(1, 2), 0x08);
     tur(qts, 0);
     g_assert_true(cfg_line(qts, 0));
+    g_assert_cmphex(pic_status(qts, IDE_HEAD), ==, 0x08);
     qtest_quit(qts);
 }
 
@@ -527,6 +544,7 @@ static void test_intx_channel1(void)
     g_assert_false(cfg_line(qts, 0));
     g_assert_true(cfg_line(qts, 1));
     g_assert_true(pci_inta(qts));
+    g_assert_cmphex(pic_status(qts, IDE_HEAD), ==, 0x08);
     qtest_readb(qts, bar_reg(2, TF_STATUS));
     g_assert_false(cfg_line(qts, 1));
     g_assert_false(pci_inta(qts));
@@ -539,8 +557,8 @@ static void test_intx_channel1(void)
     qtest_quit(qts);
 }
 
-/* Stage 1 raises no interrupt, so only head 0 has INTx wiring. */
-static void test_no_head1_intx_wiring(void)
+/* Head 1 has the PROM's INTx wiring: device 4's INTA reaches only input 3. */
+static void test_head1_intx_wiring(void)
 {
     QTestState *qts = ide_start("");
     QDict *reply = qtest_qmp(qts, "{'execute': 'qom-list', 'arguments': "
@@ -555,9 +573,13 @@ static void test_no_head1_intx_wiring(void)
 
         gates += !!strstr(name, "intx-or");
     }
-    /* The SAS controller's eight inputs on head 0 and nothing else. */
-    g_assert_cmpuint(gates, ==, 8);
+    /* Eight inputs on each head. */
+    g_assert_cmpuint(gates, ==, 16);
     qobject_unref(reply);
+    ide_enable(qts, 7);
+    tur(qts, 0);
+    g_assert_cmphex(pic_status(qts, IDE_HEAD), ==, 0x08);
+    g_assert_cmphex(pic_status(qts, 0), ==, 0);
     qtest_quit(qts);
 }
 
@@ -573,9 +595,12 @@ static void test_intx_reset(void)
     qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
     g_assert_false(cfg_line(qts, 0));
     g_assert_false(pci_inta(qts));
+    pic_clear(qts);
+    g_assert_cmphex(pic_status(qts, IDE_HEAD), ==, 0);
     ide_enable(qts, 7);
     tur(qts, 0);
     g_assert_true(cfg_line(qts, 0));
+    g_assert_cmphex(pic_status(qts, IDE_HEAD), ==, 0x08);
     qtest_quit(qts);
 }
 
@@ -635,8 +660,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-altix330-sii680/control/alternate-status",
                    test_control_alternate_status);
     qtest_add_func("/sgi-altix330-sii680/intx/channel-1", test_intx_channel1);
-    qtest_add_func("/sgi-altix330-sii680/no-head1-intx-wiring",
-                   test_no_head1_intx_wiring);
+    qtest_add_func("/sgi-altix330-sii680/intx/head-wiring",
+                   test_head1_intx_wiring);
     qtest_add_func("/sgi-altix330-sii680/intx/reset", test_intx_reset);
     ret = g_test_run();
     unlink(iso_path);
