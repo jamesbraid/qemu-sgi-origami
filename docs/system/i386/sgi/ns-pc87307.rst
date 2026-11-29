@@ -19,8 +19,8 @@ UART), the board revision byte (the GPIO block) and the function enable
 bit the firmware and Linux set before they read that byte. This page covers
 the configuration protocol, the logical devices and their configuration
 registers, the function blocks the board's software uses, and the model.
-The keyboard controller, the mouse controller and the real-time clock are
-listed but not modelled.
+The keyboard controller and the mouse controller are listed but not
+modelled, and of the real-time clock only a RAM is.
 
 The rating words are on :ref:`sgi-ratings`. Statements about "the model"
 describe the device model, not the hardware. Where the model differs from a
@@ -200,9 +200,10 @@ registers (*established*, Section 2.3.1, p. 27, and Tables 2-12 to 2-20, pp.
      - *established* for the part, *unknown* for the board
    * - 2
      - Real-time clock and advanced power control
-     - Not known. The PROM activates it. The board's clock is described
-       on the board page.
-     - *established* for the part, *unknown* for the board
+     - The PROM activates it and uses bytes 0 to 0x3f of its RAM. The board's
+       clock is described on the board page.
+     - *established* for the part, *software expectation* for the RAM,
+       *unknown* for the rest of the board's use
    * - 3
      - Floppy disk controller
      - The PROM activates it, and floppy recovery uses a floppy controller.
@@ -371,8 +372,15 @@ Reset values of each device (*established*, Tables 2-12 to 2-20, pp. 30 to
      - -
      - ``0x00``
 
-The model wakes devices 0, 2 and 3 inactive, as if CFG0 were low
-(*approximation*; the board's strap is *unknown*).
+The model wakes devices 0 and 3 inactive and device 2 active. That mixed
+state is not what a strap produces: with CFG0 high the keyboard controller,
+the clock and the floppy controller all wake active, and with it low none
+does (*established*, Tables 2-2 and 2-14, pp. 25 and 31). The clock is
+active at reset because the PROM's self-test reads and writes the clock
+device's RAM before its first Super I/O write (*software expectation*, system
+firmware 1.1005), which is consistent with CFG0 high on the board
+(*inferred*). The model does not wake the other two active, which no tested
+software depends on (*approximation*; the board's strap is *unknown*).
 
 The low bits of each base address are read only and the decoder ignores
 them (*established*, Tables 2-12 to 2-20 and Section 2.2.2, p. 25): the
@@ -531,9 +539,47 @@ a clock at ``0x70`` to ``0x73`` with an extended bank that the PIIX4 provides
 (*software expectation*). Whether the chip's keyboard controller, mouse
 controller and clock are the ones the board uses, or the PIIX4's and a
 separate keyboard controller are, is *unknown*. The model implements neither
-function. It stores the configuration registers of devices 0 to 2 and the
-machine provides the keyboard controller and the clock at their usual ports
+controller. It stores the configuration registers of devices 0 to 2 and the
+machine provides the keyboard controller at its usual ports
 (*approximation*).
+
+The datasheet's clock chapter (chapter 4, pp. 48 to 65) describes an
+MC146818-compatible clock: bytes ``0`` to ``0xd`` of bank 0 are the time,
+alarm and control registers, bytes ``0xe`` to ``0x7f`` are battery-backed
+RAM, and bank 1, chosen by bit 6 to 4 of control register A and reached
+through indexes ``0x50`` and ``0x53``, adds 128 more bytes, 242 in all
+(*established*, pp. 53, 64 and 65, Tables 4-3, 4-7 and 4-10). The index port
+at the base address reads and writes (*established*, p. 49).
+
+The model implements only the RAM view of bank 0. The PROM's ``dumpcmos -3``
+command prints the contents behind ports ``0x70`` and ``0x71`` as "307 64
+byte CMOS" after clearing the PIIX4's RTCCFG bit 0, which forwards those
+ports to this chip. Its self-test keeps a 16-byte tag in bytes ``0x30`` to
+``0x3f`` and a one-shot reset marker in bytes ``0x2e`` and ``0x2f`` there
+(*software expectation*, system firmware 1.1005; the PIIX4 page has the
+reading). The PROM reads indices ``0`` to ``0x3f`` only. The model gives
+the device an index port and a data port at its base (reset ``0x70``, two
+ports), live while the device is active, which it is at reset, and FER1
+enables it. The index port stores bits 6 to 0 and reads them back, and bit 7
+is dropped (*approximation*: the datasheet says nothing on it). The data
+port reads and writes one of 128 bytes of plain RAM, indexes ``0`` to
+``0x7f``. Bytes ``0`` to ``0xd`` are plain RAM too, with no time or date
+registers, no update flag and no interrupt, because the time of day is the
+PIIX4's (*approximation* of an *established* part behaviour). Bank 1 and the
+control register's bank select are not modelled (*approximation*). Whether
+the board's 307 clock runs is *unknown*: a real board's dump would show a
+time in bytes ``0`` to ``0xd`` if it did. The RAM keeps its contents across a
+reset of the model, as battery-backed RAM does, and is part of migration. It
+starts erased at every QEMU start, where the PIIX4's upper bank can have a
+backing file (*approximation*). That the board's RAM is battery-backed is
+*unknown*.
+
+The window sits on the same ports as the PIIX4's clock. The PIIX4 decodes
+them first while its RTCCFG bit 0 is set, so the model gives this window the
+lower priority and the PIIX4 stops answering when the bit is clear
+(*approximation*: the board decodes by the chip select). The Super I/O
+page's own test machine has no PIIX4, so there the window answers whenever
+the device is active.
 
 General-purpose I/O
 ===================
@@ -730,6 +776,13 @@ Each item below is an *approximation* or *unknown*, with what would settle it.
      - *unknown*
      - The board schematic, or a PROM trace of the activate writes and the
        first accesses to ports ``0x60`` and ``0x70``
+   * - The clock device as plain RAM: bytes ``0`` to ``0xd`` without clock
+       registers, no bank 1, index bit 7 dropped, the RAM erased at start
+     - *approximation* of *established* behaviour
+     - Modelling the clock registers and bank 1 from chapter 4 of the datasheet
+   * - Whether the board's 307 clock runs, and its battery
+     - *unknown*
+     - A dump of bytes ``0`` to ``0xd`` of the 307 RAM on a real machine
    * - Index ``0xf0`` and ``0xf1`` registers, tri-state, power mode, DMA
        select, I/O range check, chip selects and the Plug and Play ISA
        protocol registers stored with no effect
@@ -782,5 +835,6 @@ Tests
 It checks the reset state of the configuration registers, the index and data
 protocol and the logical device select, the relocation and enabling of a UART
 observed through its own registers, the interrupt output lines (selection,
-polarity and sharing), the GPIO and power-management blocks, and a migration
-round trip.
+polarity and sharing), the GPIO and power-management blocks, the clock RAM
+(its window following the base register and the activate bit, the index
+reading back, and its contents across a reset), and a migration round trip.
