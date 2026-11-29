@@ -335,6 +335,11 @@ Each machine's slots and defaults are on :ref:`sgi-ip27-graphics`,
 :ref:`sgi-ip35-graphics`, :ref:`sgi-ip53-graphics` and
 :ref:`sgi-ip30-graphics`.
 
+A ``-global`` for a property the catalogue sets on the default pipe
+(``product``, a placement property or a setting the default lists) is
+refused when the default pipe is fitted, because the pipe would overwrite
+it; name the pipe with ``-device`` instead.
+
 ``-vga none`` and ``-nodefaults`` skip the default pipe. With no pipe
 ``-device``, every topology then starts with no graphics. The machine
 cannot tell the two options apart, so it refuses neither. The

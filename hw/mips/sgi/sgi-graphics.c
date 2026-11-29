@@ -577,6 +577,45 @@ DeviceState *sgi_graphics_new_default(const SGIModelGraphicsSlot *slot)
     return dev;
 }
 
+/* Refuse a -global for @name, which the catalogue sets on default pipe @dev. */
+static bool sgi_graphics_unglobal(SGIGraphicsPipes *p, DeviceState *dev,
+                                  const char *name, Error **errp)
+{
+    ERRP_GUARD();
+    const GlobalProperty *global = qdev_find_global_prop(OBJECT(dev), name);
+
+    if (global) {
+        error_setg(errp, "%s: default pipe property '%s' is set by the "
+                   "catalogue and cannot be overridden with -global %s.%s",
+                   p->machine, name, global->driver, global->property);
+        error_append_hint(errp, "Name the pipe with -device.\n");
+    }
+    return !global;
+}
+
+/*
+ * The default pipe overwrites what it sets, so a -global for any of it
+ * would be lost without a word.
+ */
+static bool sgi_graphics_default_unglobal(SGIGraphicsPipes *p,
+                                          DeviceState *dev,
+                                          const SGIModelGraphicsSlot *slot,
+                                          Error **errp)
+{
+    for (SGIModelGraphicsPropertyList *l = slot->placement; l; l = l->next) {
+        if (!sgi_graphics_unglobal(p, dev, l->value->name, errp)) {
+            return false;
+        }
+    }
+    for (SGIModelGraphicsPropertyList *l = slot->q_default->settings; l;
+         l = l->next) {
+        if (!sgi_graphics_unglobal(p, dev, l->value->name, errp)) {
+            return false;
+        }
+    }
+    return sgi_graphics_unglobal(p, dev, "product", errp);
+}
+
 static void sgi_graphics_fitted_free(gpointer data)
 {
     SGIGraphicsFitted *fitted = data;
@@ -653,6 +692,9 @@ void sgi_graphics_pipes_done(SGIGraphicsPipes *p)
     if (p->fitted->len) {
         object_unref(OBJECT(dev));
     } else {
+        sgi_graphics_default_unglobal(p, dev,
+                                      sgi_graphics_default_slot(p->graphics),
+                                      &error_fatal);
         sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
     }
 }
