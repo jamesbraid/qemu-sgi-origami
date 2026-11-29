@@ -1403,6 +1403,7 @@ tests/qtest/sn0-elsc-nvram-test.c
 tests/qtest/sn0-origin2000-kona-3d-test-groups.txt
 tests/qtest/sn0-origin2000-kona-config-test.c
 tests/qtest/sn0-origin2000-kona-fill-test-groups.txt
+tests/qtest/sn1-option-bcm570x-test.c
 tests/qtest/sn1-option-intx-fixture.c
 tests/qtest/sn1-option-tigon-test.c
 tests/qtest/sn1-pi-polled-read-test.c

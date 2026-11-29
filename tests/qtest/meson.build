@@ -612,6 +612,9 @@ sn1_board_qtests = \
   (config_all_devices.has_key('CONFIG_TIGON') and
    config_all_devices.has_key('CONFIG_SGI_SN1') ?
     ['sn1-option-tigon-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_BCM570X') and
+   config_all_devices.has_key('CONFIG_SGI_SN1') ?
+    ['sn1-option-bcm570x-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_RAD1_AUDIO') and
    config_all_devices.has_key('CONFIG_SGI_SN1') ?
     ['sn1-rad1-pci-test'] : [])
