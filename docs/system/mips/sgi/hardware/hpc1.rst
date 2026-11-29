@@ -261,11 +261,13 @@ ps (33.3 MHz) with none or one LG1, 40000 ps (25 MHz) with a GR2 or two or more
 LG1, and 33333 ps (30.0 MHz) with a GR1 (*inferred*). Its reset value is
 *unknown*.
 
-The pre-1.5 variant counts virtual time at 30030 ps, as no graphics board is
-wired yet, and does not restart on reset, so it reads zero until the machine
-has run (*approximation*). It is read-only, and a store is logged and dropped.
-The other clocks are not modelled. The R4000 board's part keeps the
-placeholder, since nothing shows that its kernel reads the counter.
+The pre-1.5 variant counts virtual time at 30030 ps, or at 40000 ps once the
+machine has two Entry boards (:ref:`sgi-ip12-gio`), and does not restart on
+reset, so it reads zero until the machine has run (*approximation*). It is
+read-only, and a store is logged and dropped. The other clocks are not
+modelled, and the GR1 and GR2 are not fitted to the machine. The R4000 board's
+part keeps the placeholder, since nothing shows that its kernel reads the
+counter.
 
 .. _sgi-hpc1-parallel:
 
@@ -965,7 +967,8 @@ and a migration.
 ``tests/qtest/sgi-indigo-r4000-test.c`` checks the machine's other
 placeholders. ``tests/qtest/sgi-indigo-r3000-test.c`` checks that a byte store
 to ``+0xc3`` of the R3000 board's part raises INT5 and keeps nothing, and that
-its counter follows stepped virtual time and wraps at 24 bits.
+its counter follows stepped virtual time and wraps at 24 bits, and at 25 MHz
+with two Entry boards.
 ``tests/qtest/sgi-hal1-test.c`` runs hand-written DSP programs
 against the DSP's own view of the interface (:ref:`sgi-hpc1-dsp-side`): a DMA in
 and out in both byte orders with the ignored address bits and the sign

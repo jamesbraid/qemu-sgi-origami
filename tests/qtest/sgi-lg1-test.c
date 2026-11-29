@@ -13,6 +13,7 @@
 #define LG1_HEAD1   UINT64_C(0x1f3f8000)
 #define GR2_PROBE   UINT64_C(0x1f06a07c)
 #define PROM_SIZE   524288
+#define PROM_SIZE_R3000 262144
 #define GO          0x800
 
 #define COMMAND     0x00
@@ -794,6 +795,52 @@ static void test_pixel_dma(void)
     qtest_quit(q);
 }
 
+/* The R3000 Indigo's PIC1 feeds the same port from a descriptor chain. */
+static void test_pixel_dma_pic1(void)
+{
+    static const uint8_t pixels[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+    g_autofree char *prom = g_build_filename(tmpdir, "prom-r3000.bin", NULL);
+    QTestState *q = qtest_initf("-M indigo-r3000 -m 32M -bios %s -S "
+                                "-display none -device sgi-lg1", prom);
+    const uint64_t pic1 = 0x1fa00000;
+    uint8_t row[12];
+    Screen s;
+
+    qtest_clock_timers(q, true);
+    paint(q, 3, 0x102030);
+    video(q, true);
+    wr(q, RWMASK, 0xff);
+    wr(q, XSTARTI, 10);
+    wr(q, YSTARTI, 20);
+    wr(q, XENDI, 17);
+    wr(q, YENDI, 20);
+    wr(q, COMMAND, 0x302000a9);
+    qtest_memwrite(q, 0x2000, pixels, sizeof(pixels));
+    /* Host to board: one descriptor, the last, at the host-data port. */
+    qtest_writel(q, 0x1000, 0x2000);
+    qtest_writel(q, 0x1004, 0x8000 | sizeof(pixels));
+    qtest_writel(q, 0x1008, LG1 + 0x870);
+    qtest_writel(q, 0x100c, 0);
+    qtest_writel(q, 0x1010, 0);
+    qtest_writel(q, pic1 + 0xa0000, 0x1000);
+    qtest_writel(q, pic1 + 0xa0100, 0);
+    g_assert_cmphex(qtest_readl(q, pic1 + 0x8) & 0xc, ==, 0x8);
+    s = screendump(q);
+    g_assert_cmphex(pixel(&s, 10, 20), ==, 0);
+    g_assert_cmphex(pixel(&s, 12, 20), ==, 0x102030);
+    screen_free(&s);
+    /* GetImage the same pixels back: the run's first word is thrown away. */
+    wr(q, COMMAND, 0x002000ab);
+    wr(q, XSTARTI, 10);
+    qtest_writel(q, 0x1000, 0x4000);
+    qtest_writel(q, 0x1004, 0xa000 | sizeof(row));
+    qtest_writel(q, pic1 + 0xa0100, 0);
+    g_assert_cmphex(qtest_readl(q, pic1 + 0x8) & 0xc, ==, 0x8);
+    qtest_memread(q, 0x4000, row, sizeof(row));
+    g_assert_cmpmem(row + 4, sizeof(pixels), pixels, sizeof(pixels));
+    qtest_quit(q);
+}
+
 /* A line at another offset, or of part of a word, is refused and logged. */
 static void test_pixel_dma_refusals(void)
 {
@@ -992,13 +1039,18 @@ static void test_migration(void)
 int main(int argc, char **argv)
 {
     g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    g_autofree uint8_t *image3 = g_malloc0(PROM_SIZE_R3000);
     g_autofree char *prom = NULL;
+    g_autofree char *prom3 = NULL;
     int ret;
 
     g_test_init(&argc, &argv, NULL);
     tmpdir = g_dir_make_tmp("sgi-lg1-XXXXXX", NULL);
     prom = g_build_filename(tmpdir, "prom.bin", NULL);
     g_assert_true(g_file_set_contents(prom, (char *)image, PROM_SIZE, NULL));
+    prom3 = g_build_filename(tmpdir, "prom-r3000.bin", NULL);
+    g_assert_true(g_file_set_contents(prom3, (char *)image3, PROM_SIZE_R3000,
+                                      NULL));
     qtest_add_func("/sgi-lg1/probe-and-windows", test_probe_and_windows);
     qtest_add_func("/sgi-lg1/registers", test_registers);
     qtest_add_func("/sgi-lg1/graphics-reset", test_graphics_reset);
@@ -1013,6 +1065,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-lg1/fifo-interrupt", test_fifo_interrupt);
     qtest_add_func("/sgi-lg1/gio-interrupts", test_gio_interrupts);
     qtest_add_func("/sgi-lg1/pixel-dma", test_pixel_dma);
+    qtest_add_func("/sgi-lg1/pixel-dma-pic1", test_pixel_dma_pic1);
     qtest_add_func("/sgi-lg1/pixel-dma-refusals", test_pixel_dma_refusals);
     qtest_add_func("/sgi-lg1/glyph-directions", test_glyph_directions);
     qtest_add_func("/sgi-lg1/board-info-probe", test_board_info_probe);
@@ -1024,6 +1077,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-lg1/migration", test_migration);
     ret = g_test_run();
     unlink(prom);
+    unlink(prom3);
     rmdir(tmpdir);
     return ret;
 }

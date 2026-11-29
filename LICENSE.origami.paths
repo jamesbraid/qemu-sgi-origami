@@ -1489,6 +1489,7 @@ tests/qtest/z85c30-test.c
 tests/qtest/sgi-indigo-r4000-test.c
 tests/qtest/sgi-indigo-r3000-test.c
 tests/qtest/sgi-pic1-test.c
+tests/qtest/sgi-pic1-dma-test.c
 tests/qtest/sgi-kbd-mouse-test.c
 tests/qtest/sgi-lg1-test.c
 tests/qtest/sgi-gr2-test.c

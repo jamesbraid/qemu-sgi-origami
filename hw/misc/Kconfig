@@ -556,7 +556,8 @@ config SGI_MC
 
 config SGI_MC_GDMA_TEST
     bool
-    default y if SGI_MC && TEST_DEVICES
+    default y if TEST_DEVICES
+    depends on SGI_MC && SGI_PIC1
 
 config SGI_HPC1
     bool
@@ -587,4 +588,5 @@ config SGI_LG1
     default y if SGI_DEVICES
     depends on HAVE_RUST
     select SGI_DISPLAY
+    select SGI_PIC1
     select X_SGI_LG1_RUST

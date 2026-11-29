@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "f61699a32ea2a9fbcc259200ca2194a792f1b1d16e5a149803d8b58bd7b8307e"
+    "bbccfc493c3d5233251fe4ffdfe732481b7acc7e66d804475ff264a801691186"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -452,6 +452,7 @@ class GraphicsPipeTests(unittest.TestCase):
         self.assertEqual(limits.pop("onyx2-rack"), 2)
         self.assertEqual(limits.pop("onyx4-g2"), 2)
         self.assertEqual(limits.pop("indigo-r4000"), 2)
+        self.assertEqual(limits.pop("indigo-r3000"), 2)
         self.assertEqual(set(limits.values()), {1})
 
     def test_max_pipes_above_the_slots_is_refused(self):

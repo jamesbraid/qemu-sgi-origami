@@ -4,6 +4,7 @@
 
 pub mod banks;
 pub mod device;
+pub mod gdma;
 pub mod regs;
 pub mod state;
 

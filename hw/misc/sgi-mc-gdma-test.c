@@ -1,12 +1,10 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/*
- * Test board for the MC's graphics DMA: a RAM window and counters for the
- * qtest.
- */
+/* Test board for the MC's and PIC1's graphics DMA: RAM window and counters. */
 #include "qemu/osdep.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/sysbus.h"
 #include "hw/misc/sgi-mc.h"
+#include "hw/misc/sgi-pic1.h"
 #include "qapi/error.h"
 #include "system/address-spaces.h"
 #include "qom/object.h"
@@ -114,21 +112,28 @@ static const MemoryRegionOps gdma_test_reg_ops = {
 static void gdma_test_realize(DeviceState *dev, Error **errp)
 {
     SGIMCGdmaTest *s = SGI_MC_GDMA_TEST(dev);
-    SGIMCState *mc = SGI_MC(object_resolve_path_type("", "sgi-mc", NULL));
+    Object *mc = object_resolve_path_type("", TYPE_SGI_MC, NULL);
+    Object *pic1 = object_resolve_path_type("", TYPE_SGI_PIC1, NULL);
     MemoryRegion *system = get_system_memory();
+    g_autofree char *ram_name = NULL;
 
-    if (!mc) {
-        error_setg(errp, "sgi-mc-gdma-test needs a machine with an sgi-mc");
+    if (!mc && !pic1) {
+        error_setg(errp, "sgi-mc-gdma-test needs a machine with an sgi-mc "
+                   "or an sgi-pic1");
         return;
     }
     if (!s->ram_size || (s->ram_size & 3) ||
-        !sgi_mc_gdma_register_target(mc, s->gio_base, s->ram_size,
-                                     &gdma_test_ops, s)) {
+        (mc ? !sgi_mc_gdma_register_target(SGI_MC(mc), s->gio_base,
+                                           s->ram_size, &gdma_test_ops, s)
+            : !sgi_pic1_gdma_register_target(SGI_PIC1(pic1), s->gio_base,
+                                             s->ram_size, &gdma_test_ops, s))) {
         error_setg(errp, "sgi-mc-gdma-test: bad or overlapping window");
         return;
     }
-    memory_region_init_ram(&s->ram, OBJECT(s), "sgi-mc-gdma-test.ram",
-                           s->ram_size, &error_abort);
+    /* Named by window, so that several boards can stand side by side. */
+    ram_name = g_strdup_printf("sgi-mc-gdma-test.ram.%x", s->gio_base);
+    memory_region_init_ram(&s->ram, OBJECT(s), ram_name, s->ram_size,
+                           &error_abort);
     memory_region_add_subregion(system, s->gio_base, &s->ram);
     memory_region_init_io(&s->regs, OBJECT(s), &gdma_test_reg_ops, s,
                           "sgi-mc-gdma-test.regs", 0x10);
@@ -147,7 +152,7 @@ static void gdma_test_class_init(ObjectClass *oc, const void *data)
 
     dc->realize = gdma_test_realize;
     dc->user_creatable = true;
-    dc->desc = "Test board for the SGI MC graphics DMA engine";
+    dc->desc = "Test board for the SGI MC and PIC1 graphics DMA";
     device_class_set_props(dc, gdma_test_props);
 }
 

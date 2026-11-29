@@ -431,7 +431,7 @@ void indigo_cpu_reset(void *opaque)
 }
 
 /* The graphics reset line goes to every graphics board plugged in. */
-static void indigo_gfx_reset(void *opaque, int n, int level)
+void indigo_gfx_reset(void *opaque, int n, int level)
 {
     IndigoMachineState *s = opaque;
 
@@ -471,8 +471,8 @@ static bool indigo_hostids(Object *obj, GArray *ids, Error **errp)
 }
 
 /* A graphics board is a -device, checked against the catalogue's slots. */
-static const HotplugHandler *indigo_get_hotplug_handler(MachineState *machine,
-                                                        DeviceState *dev)
+const HotplugHandler *indigo_get_hotplug_handler(MachineState *machine,
+                                                 DeviceState *dev)
 {
     return object_dynamic_cast(OBJECT(dev), TYPE_SGI_LG1) ||
            object_dynamic_cast(OBJECT(dev), TYPE_SGI_GR2) ?
@@ -496,8 +496,8 @@ static bool indigo_window_free(IndigoMachineState *s, bool express,
     return true;
 }
 
-static void indigo_pre_plug(const HotplugHandler *hotplug_dev,
-                            DeviceState *dev, Error **errp)
+void indigo_pre_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
+                     Error **errp)
 {
     IndigoMachineState *s = (IndigoMachineState *)hotplug_dev;
     bool express = object_dynamic_cast(OBJECT(dev), TYPE_SGI_GR2);
@@ -567,8 +567,8 @@ static void indigo_plug_express(IndigoMachineState *s, DeviceState *dev,
     s->gr2 = dev;
 }
 
-static void indigo_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
-                        Error **errp)
+void indigo_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
+                 Error **errp)
 {
     IndigoMachineState *s = (IndigoMachineState *)hotplug_dev;
     const SGIModelGraphicsSlot *slot;

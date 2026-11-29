@@ -1,8 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * The Indigo's serial keyboard and mouse, read through the first Z85C30's
- * channels A and B with host input injected over QMP. The protocol is in
- * hardware/kbd-mouse.rst.
+ * The Indigo's serial keyboard and mouse through the first Z85C30, with host
+ * input injected over QMP (protocol: hardware/kbd-mouse.rst).
  */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
@@ -10,7 +9,8 @@
 #include "qobject/qdict.h"
 
 #define HPC1       UINT64_C(0x1fb80000)
-#define PROM_SIZE  524288
+#define INT2_STATUS (HPC1 + 0x1c3)
+#define SERIAL_BIT 0x20
 #define KEYBOARD   1
 #define MOUSE      0
 #define KBD_PATH   "/chardevs/sgi-indigo-kbd"
@@ -18,6 +18,12 @@
 #define REPEAT_MS  650
 
 static char *tmpdir;
+
+/* The boards' PROM sizes, which each refuses to start without. */
+static size_t prom_size(const char *machine)
+{
+    return strcmp(machine, "indigo-r3000") ? 524288 : 262144;
+}
 
 static uint64_t ctrl(int channel)
 {
@@ -29,10 +35,10 @@ static uint64_t data(int channel)
     return ctrl(channel) + 4;
 }
 
-static QTestState *start(void)
+static QTestState *start(const char *machine)
 {
     static const uint32_t spin[] = { 0x1000ffff, 0x00000000 };
-    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    g_autofree uint8_t *image = g_malloc0(prom_size(machine));
     g_autofree char *path = g_build_filename(tmpdir, "spin.bin", NULL);
     g_autofree char *args = NULL;
     QTestState *qts;
@@ -40,8 +46,9 @@ static QTestState *start(void)
     for (size_t i = 0; i < ARRAY_SIZE(spin); i++) {
         stl_be_p(image + 4 * i, spin[i]);
     }
-    g_assert_true(g_file_set_contents(path, (char *)image, PROM_SIZE, NULL));
-    args = g_strdup_printf("-M indigo-r4000 -bios %s", path);
+    g_assert_true(g_file_set_contents(path, (char *)image, prom_size(machine),
+                                      NULL));
+    args = g_strdup_printf("-M %s -bios %s", machine, path);
     qts = qtest_init(args);
     for (int channel = 0; channel < 2; channel++) {
         /* 8-bit receiver and transmitter on, as the PROM sets them. */
@@ -118,9 +125,9 @@ static int64_t prop(QTestState *qts, const char *path, const char *name)
     return value;
 }
 
-static void test_configuration_reply(void)
+static void test_configuration_reply(const void *machine)
 {
-    QTestState *qts = start();
+    QTestState *qts = start(machine);
 
     expect_none(qts, KEYBOARD);
     host_sends(qts, KEYBOARD, 0x10);
@@ -136,9 +143,9 @@ static void test_configuration_reply(void)
     qtest_quit(qts);
 }
 
-static void test_press_and_release(void)
+static void test_press_and_release(const void *machine)
 {
-    QTestState *qts = start();
+    QTestState *qts = start(machine);
 
     key(qts, "q", true);
     key(qts, "q", true);
@@ -153,7 +160,7 @@ static void test_press_and_release(void)
     qtest_quit(qts);
 }
 
-static void test_key_numbers(void)
+static void test_key_numbers(const void *machine)
 {
     static const struct {
         const char *qcode;
@@ -172,7 +179,7 @@ static void test_key_numbers(void)
         { "pgdn", 105 }, { "num_lock", 106 }, { "kp_divide", 107 },
         { "kp_multiply", 108 }, { "kp_add", 109 },
     };
-    QTestState *qts = start();
+    QTestState *qts = start(machine);
 
     for (size_t i = 0; i < ARRAY_SIZE(keys); i++) {
         tap(qts, keys[i].qcode);
@@ -182,9 +189,9 @@ static void test_key_numbers(void)
     qtest_quit(qts);
 }
 
-static void test_control_bytes(void)
+static void test_control_bytes(const void *machine)
 {
-    QTestState *qts = start();
+    QTestState *qts = start(machine);
 
     host_sends(qts, KEYBOARD, 0x22);
     g_assert_cmpint(prop(qts, KBD_PATH, "short-beeps"), ==, 1);
@@ -207,9 +214,9 @@ static void test_control_bytes(void)
     qtest_quit(qts);
 }
 
-static void test_auto_repeat(void)
+static void test_auto_repeat(const void *machine)
 {
-    QTestState *qts = start();
+    QTestState *qts = start(machine);
 
     /* Without bit 7 a held key sends one byte. */
     key(qts, "q", true);
@@ -248,10 +255,10 @@ static void test_auto_repeat(void)
     qtest_quit(qts);
 }
 
-static void test_backpressure(void)
+static void test_backpressure(const void *machine)
 {
     static const char *const names[] = { "q", "w", "e", "r", "t", "y" };
-    QTestState *qts = start();
+    QTestState *qts = start(machine);
 
     /* The controller holds three bytes; the rest wait in the device. */
     for (size_t i = 0; i < ARRAY_SIZE(names); i++) {
@@ -273,11 +280,11 @@ static void mouse_events(QTestState *qts, int x, int y, int buttons)
         x, y, !!(buttons & 1), !!(buttons & 2), !!(buttons & 4));
 }
 
-static void test_mouse_packets(void)
+static void test_mouse_packets(const void *machine)
 {
     /* The driver's table from the sync byte's low bits to the down mask. */
     static const uint8_t table[8] = { 7, 3, 5, 1, 6, 2, 4, 0 };
-    QTestState *qts = start();
+    QTestState *qts = start(machine);
 
     mouse_events(qts, 5, 3, 0);
     EXPECT(qts, MOUSE, 0x87, 5, 0xfd, 0, 0);
@@ -303,9 +310,9 @@ static void test_mouse_packets(void)
     qtest_quit(qts);
 }
 
-static void test_mouse_rate_and_split(void)
+static void test_mouse_rate_and_split(const void *machine)
 {
-    QTestState *qts = start();
+    QTestState *qts = start(machine);
     int sum_x = 0, sum_y = 0, packets = 0;
 
     /* One packet a line time; the rest of the motion adds up. */
@@ -334,9 +341,9 @@ static void test_mouse_rate_and_split(void)
     qtest_quit(qts);
 }
 
-static void test_mouse_backpressure(void)
+static void test_mouse_backpressure(const void *machine)
 {
-    QTestState *qts = start();
+    QTestState *qts = start(machine);
 
     /* An unread packet blocks the next; its motion is kept. */
     mouse_events(qts, 4, 0, 0);
@@ -347,24 +354,60 @@ static void test_mouse_backpressure(void)
     qtest_quit(qts);
 }
 
+/* A keyboard byte or a mouse packet raises INT2 local 0 bit 5 until read. */
+static void test_interrupt(const void *machine)
+{
+    QTestState *qts = start(machine);
+
+    for (int channel = 0; channel < 2; channel++) {
+        /* Interrupt on every received character, and the master enable. */
+        qtest_writeb(qts, ctrl(channel), 1);
+        qtest_writeb(qts, ctrl(channel), 0x10);
+    }
+    qtest_writeb(qts, ctrl(KEYBOARD), 9);
+    qtest_writeb(qts, ctrl(KEYBOARD), 0x08);
+    g_assert_cmphex(qtest_readb(qts, INT2_STATUS) & SERIAL_BIT, ==, 0);
+    tap(qts, "q");
+    g_assert_cmphex(qtest_readb(qts, INT2_STATUS) & SERIAL_BIT, ==,
+                    SERIAL_BIT);
+    g_byte_array_unref(drain(qts, KEYBOARD));
+    g_assert_cmphex(qtest_readb(qts, INT2_STATUS) & SERIAL_BIT, ==, 0);
+    mouse_events(qts, 5, 3, 0);
+    g_assert_cmphex(qtest_readb(qts, INT2_STATUS) & SERIAL_BIT, ==,
+                    SERIAL_BIT);
+    g_byte_array_unref(drain(qts, MOUSE));
+    g_assert_cmphex(qtest_readb(qts, INT2_STATUS) & SERIAL_BIT, ==, 0);
+    qtest_quit(qts);
+}
+
+static void add(const char *name, void (*fn)(const void *))
+{
+    static const char *const machines[] = { "indigo-r4000", "indigo-r3000" };
+
+    for (size_t i = 0; i < ARRAY_SIZE(machines); i++) {
+        g_autofree char *path = g_strdup_printf("/sgi-kbd-mouse/%s/%s",
+                                                machines[i], name);
+
+        qtest_add_data_func(path, machines[i], fn);
+    }
+}
+
 int main(int argc, char **argv)
 {
     int ret;
 
     g_test_init(&argc, &argv, NULL);
     tmpdir = g_dir_make_tmp("sgi-kbd-mouse-XXXXXX", NULL);
-    qtest_add_func("/sgi-kbd-mouse/configuration-reply",
-                   test_configuration_reply);
-    qtest_add_func("/sgi-kbd-mouse/press-and-release", test_press_and_release);
-    qtest_add_func("/sgi-kbd-mouse/key-numbers", test_key_numbers);
-    qtest_add_func("/sgi-kbd-mouse/control-bytes", test_control_bytes);
-    qtest_add_func("/sgi-kbd-mouse/auto-repeat", test_auto_repeat);
-    qtest_add_func("/sgi-kbd-mouse/backpressure", test_backpressure);
-    qtest_add_func("/sgi-kbd-mouse/mouse-packets", test_mouse_packets);
-    qtest_add_func("/sgi-kbd-mouse/mouse-rate-and-split",
-                   test_mouse_rate_and_split);
-    qtest_add_func("/sgi-kbd-mouse/mouse-backpressure",
-                   test_mouse_backpressure);
+    add("configuration-reply", test_configuration_reply);
+    add("press-and-release", test_press_and_release);
+    add("key-numbers", test_key_numbers);
+    add("control-bytes", test_control_bytes);
+    add("auto-repeat", test_auto_repeat);
+    add("backpressure", test_backpressure);
+    add("mouse-packets", test_mouse_packets);
+    add("mouse-rate-and-split", test_mouse_rate_and_split);
+    add("mouse-backpressure", test_mouse_backpressure);
+    add("interrupt", test_interrupt);
     ret = g_test_run();
     {
         g_autofree char *path = g_build_filename(tmpdir, "spin.bin", NULL);

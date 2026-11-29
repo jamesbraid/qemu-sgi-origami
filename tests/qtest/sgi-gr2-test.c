@@ -21,6 +21,15 @@
 #define INT2_BASE   UINT64_C(0x1fb801c0)
 #define RAM_BASE    UINT64_C(0x08000000)
 #define PROM_SIZE   524288
+#define PROM_SIZE_R3000 262144
+#define PIC1_BASE   UINT64_C(0x1fa00000)
+#define PIC1_SYSID  0x00008
+#define PIC1_DABR   0xa0000
+#define PIC1_START  0xa0100
+#define PIC1_DONE   (1u << 3)
+#define PIC1_ERR    (1u << 2)
+#define DESC_LAST   0x8000
+#define DESC_GTOH   0x2000
 
 #define SHRAM       0x00000
 #define UCODE_READY 0x1fffc
@@ -32,6 +41,7 @@
 #define CTX_SAVE    0x40784
 #define CTX_RESTORE 0x40788
 #define CTX_SWITCH  0x407c0
+#define PIXEL_XFER  0x40684
 #define GE_WINDOW   0x68000
 #define GE_REV      0x683f4
 #define HQ          0x6a000
@@ -658,6 +668,148 @@ static void test_context_dma(void)
     qtest_quit(q);
 }
 
+/* The R3000 Indigo's PIC1 hands the board one run for each descriptor. */
+static QTestState *start_r3000(const char *extra)
+{
+    g_autofree char *prom = g_build_filename(tmpdir, "prom-r3000.bin", NULL);
+
+    return qtest_initf("-M indigo-r3000 -m 32M -bios %s -S -display none "
+                       "-device sgi-gr2 %s", prom, extra);
+}
+
+/*
+ * A chain to the data port, a descriptor for each 4092 bytes its count field
+ * holds; sysid says how the chain ended.
+ */
+static uint32_t pic1_run(QTestState *q, uint32_t host, uint32_t bytes,
+                         bool to_host)
+{
+    uint32_t at = 0x1000;
+
+    while (bytes) {
+        uint32_t n = MIN(bytes, 4092);
+        bool last = n == bytes;
+        const uint32_t w[5] = {
+            host, (last ? DESC_LAST : 0) | (to_host ? DESC_GTOH : 0) | n,
+            GR2 + GEDMA, 0, last ? 0 : at + 0x14,
+        };
+
+        for (int i = 0; i < 5; i++) {
+            qtest_writel(q, at + 4 * i, w[i]);
+        }
+        host += n;
+        bytes -= n;
+        at += 0x14;
+    }
+    qtest_writel(q, PIC1_BASE + PIC1_DABR, 0x1000);
+    qtest_writel(q, PIC1_BASE + PIC1_START, 0);
+    return qtest_readl(q, PIC1_BASE + PIC1_SYSID) & (PIC1_DONE | PIC1_ERR);
+}
+
+/* The context save and restore of test_context_dma, through the PIC1. */
+static void test_context_dma_pic1(void)
+{
+    QTestState *q = start_r3000("");
+    uint8_t pattern[64], image[64];
+
+    run(q);
+    switch_context(q, 1);
+    switch_context(q, 2);
+    g_assert_cmpuint(rd(q, SHRAM + 0xc08), >=, 16);
+
+    memset(pattern, 0xa5, sizeof(pattern));
+    qtest_memwrite(q, 0x2000, pattern, sizeof(pattern));
+    wr(q, DMASYNC, 2);
+    wr(q, FIN2, 0);
+    wr(q, CTX_SAVE, 0);
+    g_assert_cmphex(pic1_run(q, 0x2000, sizeof(image), true), ==, PIC1_DONE);
+    qtest_memread(q, 0x2000, image, sizeof(image));
+    g_assert_cmphex(ldl_be_p(image), ==, CTX_MAGIC);
+    wait_status(q, FIN2_BIT, true);
+
+    /* A restore of 16 words finishes on the last one. */
+    qtest_memwrite(q, 0x4000, image, sizeof(image));
+    wr(q, DMASYNC, 2);
+    wr(q, FIN2, 0);
+    wr(q, CTX_RESTORE, 16);
+    g_assert_cmphex(pic1_run(q, 0x4000, 32, false), ==, PIC1_DONE);
+    g_usleep(20000);
+    g_assert_cmphex(rd(q, STATUS) & FIN2_BIT, ==, 0);
+    g_assert_cmphex(pic1_run(q, 0x4020, 32, false), ==, PIC1_DONE);
+    wait_status(q, FIN2_BIT, true);
+    qtest_quit(q);
+}
+
+/*
+ * A context save is read out as the board produces it, so the run must wait
+ * for words the HQ2 thread has yet to publish; see test_dma_read_waits.
+ */
+static void test_dma_read_waits_pic1(void)
+{
+    QTestState *q = start_r3000("");
+    unsigned words, refused = 0;
+
+    run(q);
+    switch_context(q, 1);
+    switch_context(q, 2);
+    words = rd(q, SHRAM + 0xc08);
+    for (int i = 0; i < 2000; i++) {
+        wr(q, DMASYNC, 2);
+        wr(q, FIN2, 0);
+        wr(q, CTX_SAVE, 0);
+        refused += pic1_run(q, 0x2000, words * 4, true) != PIC1_DONE;
+        wait_status(q, FIN2_BIT, true);
+    }
+    g_assert_cmpuint(refused, ==, 0);
+    qtest_quit(q);
+}
+
+/*
+ * The R3000 PROM's pixel test: a ramp to two rows and back through the PIC1,
+ * with fin1 down until the command's fifth word.
+ */
+static void test_pixel_transfer_pic1(void)
+{
+    QTestState *q = start_r3000("");
+    uint32_t ramp[256], row[256], zero[256] = { 0 };
+
+    for (int i = 0; i < 256; i++) {
+        stl_be_p(&ramp[i], i);
+    }
+    run(q);
+    ucode_start(q, 1);
+    wait_status(q, FIN2_BIT, true);
+
+    for (int y = 0; y < 1024; y += 1023) {
+        wr(q, FIN1, 0);
+        wr(q, PIXEL_XFER, 1);
+        wr(q, FIFO, 0);
+        wr(q, FIFO, y);
+        wr(q, FIFO, 255);
+        g_usleep(20000);
+        g_assert_cmphex(rd(q, STATUS) & FIN1_BIT, ==, 0);
+        wr(q, FIFO, y);
+        qtest_memwrite(q, 0x2000, ramp, sizeof(ramp));
+        g_assert_cmphex(pic1_run(q, 0x2000, sizeof(ramp), false), ==,
+                        PIC1_DONE);
+        wait_status(q, FIN1_BIT, true);
+    }
+    for (int y = 0; y < 1024; y += 1023) {
+        wr(q, FIN1, 0);
+        wr(q, PIXEL_XFER, 0);
+        wr(q, FIFO, 0);
+        wr(q, FIFO, y);
+        wr(q, FIFO, 255);
+        wr(q, FIFO, y);
+        qtest_memwrite(q, 0x3000, zero, sizeof(zero));
+        g_assert_cmphex(pic1_run(q, 0x3000, sizeof(row), true), ==, PIC1_DONE);
+        wait_status(q, FIN1_BIT, true);
+        qtest_memread(q, 0x3000, row, sizeof(row));
+        g_assert_cmpmem(row, sizeof(row), ramp, sizeof(ramp));
+    }
+    qtest_quit(q);
+}
+
 /* A refused line ends the transfer with no cause bit and no GIO time-out. */
 static void assert_refused(QTestState *q)
 {
@@ -1245,13 +1397,18 @@ static void test_migration_fifo(void)
 int main(int argc, char **argv)
 {
     g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    g_autofree uint8_t *image3 = g_malloc0(PROM_SIZE_R3000);
     g_autofree char *prom = NULL;
+    g_autofree char *prom3 = NULL;
     int ret;
 
     g_test_init(&argc, &argv, NULL);
     tmpdir = g_dir_make_tmp("sgi-gr2-XXXXXX", NULL);
     prom = g_build_filename(tmpdir, "prom.bin", NULL);
     g_assert_true(g_file_set_contents(prom, (char *)image, PROM_SIZE, NULL));
+    prom3 = g_build_filename(tmpdir, "prom-r3000.bin", NULL);
+    g_assert_true(g_file_set_contents(prom3, (char *)image3, PROM_SIZE_R3000,
+                                      NULL));
     qtest_add_func("/sgi-gr2/probe", test_probe);
     qtest_add_func("/sgi-gr2/monitor-ports", test_monitor_ports);
     qtest_add_func("/sgi-gr2/status-and-finish-flags",
@@ -1274,6 +1431,9 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-gr2/dma-refusals", test_dma_refusals);
     qtest_add_func("/sgi-gr2/dma-empty-port", test_dma_empty_port);
     qtest_add_func("/sgi-gr2/dma-read-waits", test_dma_read_waits);
+    qtest_add_func("/sgi-gr2/context-dma-pic1", test_context_dma_pic1);
+    qtest_add_func("/sgi-gr2/dma-read-waits-pic1", test_dma_read_waits_pic1);
+    qtest_add_func("/sgi-gr2/pixel-transfer-pic1", test_pixel_transfer_pic1);
     qtest_add_func("/sgi-gr2/screendump-size", test_screendump_size);
     qtest_add_func("/sgi-gr2/slots", test_slots);
     qtest_add_func("/sgi-gr2/draw-behind-compose", test_draw_behind_compose);
@@ -1286,6 +1446,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-gr2/migration-fifo", test_migration_fifo);
     ret = g_test_run();
     unlink(prom);
+    unlink(prom3);
     rmdir(tmpdir);
     return ret;
 }

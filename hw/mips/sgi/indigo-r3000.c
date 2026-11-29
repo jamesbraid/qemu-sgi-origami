@@ -14,6 +14,8 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/sysbus.h"
+#include "hw/display/sgi-gr2.h"
+#include "hw/display/sgi-lg1.h"
 #include "hw/misc/sgi-hpc1.h"
 #include "hw/misc/sgi-pic1.h"
 #include "system/address-spaces.h"
@@ -30,17 +32,18 @@
 #define INDIGO_R3000_ID_INDIGO   0x8000
 #define INDIGO_R3000_ID_REV_SHIFT 12
 #define INDIGO_R3000_BOARD_REV   0
-/* The processor's interrupt inputs INT0 to INT5 are irq[2] to irq[7]. */
+/* INT0 to INT5 are irq[2] to irq[7]; the CPU model raises INT0 (FPINT). */
 #define INDIGO_R3000_IRQ_INT2_FIRST 3
 #define INDIGO_R3000_IRQ_PIC1       7
 /* An empty GIO window logs this many accesses before it goes quiet. */
 #define INDIGO_R3000_LOG_CAP     16
 
-/* A GIO window nothing answers: an access raises PIC1's bus-error interrupt. */
+/* A GIO window nothing answers raises PIC1's bus error; graphics is silent. */
 typedef struct IndigoEmptyGio {
     const char *what;
     hwaddr base;
     DeviceState *pic1;
+    bool silent;
     unsigned logged;
 } IndigoEmptyGio;
 
@@ -49,6 +52,7 @@ typedef struct IndigoR3000State {
     MemoryRegion board_id;
     MemoryRegion gio_empty[3];
     IndigoEmptyGio empty[3];
+    DeviceState *hpc1;
 } IndigoR3000State;
 
 static const SGIModelNode *indigo_r3000_node(void)
@@ -81,7 +85,9 @@ static const MemoryRegionOps indigo_r3000_id_ops = {
 static void indigo_r3000_gio_timeout(IndigoEmptyGio *w, hwaddr addr,
                                      const char *what)
 {
-    qemu_irq_pulse(qdev_get_gpio_in(w->pic1, SGI_PIC1_IN_GIO_TIMEOUT));
+    if (!w->silent) {
+        qemu_irq_pulse(qdev_get_gpio_in(w->pic1, SGI_PIC1_IN_GIO_TIMEOUT));
+    }
     if (w->logged < INDIGO_R3000_LOG_CAP) {
         w->logged++;
         qemu_log_mask(LOG_UNIMP, "indigo-r3000: %s of the %s at 0x%" HWADDR_PRIx
@@ -108,17 +114,15 @@ static const MemoryRegionOps indigo_r3000_gio_ops = {
     .valid = { .min_access_size = 1, .max_access_size = 8 },
 };
 
-/*
- * The graphics window, the option slots and the second HPC1's slot hold no
- * board yet. They sit below whatever a board maps over them.
- */
+/* Empty windows sit below whatever a board maps over them. */
 static void indigo_r3000_create_gio(IndigoR3000State *r, DeviceState *pic1)
 {
     static const struct {
         const char *what;
         hwaddr base, size;
+        bool silent;
     } windows[] = {
-        { "graphics window", INDIGO_GFX_BASE, INDIGO_GFX_SIZE },
+        { "graphics window", INDIGO_GFX_BASE, INDIGO_GFX_SIZE, true },
         { "option slots", INDIGO_OPTION_BASE, INDIGO_OPTION_SIZE },
         { "second HPC1 slot", 0x1fb00000ULL, 512 * KiB },
     };
@@ -126,6 +130,7 @@ static void indigo_r3000_create_gio(IndigoR3000State *r, DeviceState *pic1)
     for (int i = 0; i < ARRAY_SIZE(windows); i++) {
         r->empty[i] = (IndigoEmptyGio) {
             .what = windows[i].what, .base = windows[i].base, .pic1 = pic1,
+            .silent = windows[i].silent,
         };
         memory_region_init_io(&r->gio_empty[i], OBJECT(r),
                               &indigo_r3000_gio_ops, &r->empty[i],
@@ -188,6 +193,19 @@ static DeviceState *indigo_r3000_create_int2(MachineState *machine,
     return int2;
 }
 
+/* The HPC1's counter runs the GIO clock, 25 MHz with two Entry boards. */
+static void indigo_r3000_plug(const HotplugHandler *hotplug_dev,
+                              DeviceState *dev, Error **errp)
+{
+    ERRP_GUARD();
+    IndigoR3000State *r = (IndigoR3000State *)hotplug_dev;
+
+    indigo_plug(hotplug_dev, dev, errp);
+    if (!*errp && r->parent.lg1[0] && r->parent.lg1[1]) {
+        sgi_hpc1_set_slow_gio_clock(r->hpc1, true);
+    }
+}
+
 static void indigo_r3000_init(MachineState *machine)
 {
     IndigoR3000State *r = (IndigoR3000State *)machine;
@@ -203,6 +221,9 @@ static void indigo_r3000_init(MachineState *machine)
 
     indigo_check_launch(machine, "indigo-r3000", node);
     indigo_load_prom(s, node->flash->size);
+    sgi_graphics_pipes_init(&s->pipes, MACHINE_GET_CLASS(s)->name,
+                            sgi_model_find_topology("indigo-r3000"), 1, false,
+                            &error_fatal);
 
     cpuclk = clock_new(OBJECT(machine), "cpu-refclk");
     clock_set_hz(cpuclk, processor->clock_hz);
@@ -217,8 +238,11 @@ static void indigo_r3000_init(MachineState *machine)
     qemu_register_reset(indigo_cpu_reset, cpu);
 
     pic1 = indigo_r3000_create_pic1(machine, cpu);
+    qdev_connect_gpio_out(pic1, SGI_PIC1_OUT_GFX_RESET,
+                          qemu_allocate_irq(indigo_gfx_reset, s, 0));
     indigo_r3000_create_gio(r, pic1);
     hpc1 = indigo_create_hpc1(machine, "hpc1", INDIGO_HPC1_BASE, true);
+    r->hpc1 = hpc1;
     indigo_bind_nvram(s, hpc1);
     /* The endian register is absent: a store to it is an unanswered access. */
     sgi_hpc1_set_pre_1_5(hpc1);
@@ -241,8 +265,17 @@ static void indigo_r3000_init(MachineState *machine)
 
 static void indigo_r3000_class_init(ObjectClass *oc, const void *data)
 {
+    MachineClass *mc = MACHINE_CLASS(oc);
+    HotplugHandlerClass *hc = HOTPLUG_HANDLER_CLASS(oc);
+
     indigo_class_init_common(oc, "indigo-r3000");
-    MACHINE_CLASS(oc)->init = indigo_r3000_init;
+    mc->init = indigo_r3000_init;
+    mc->get_hotplug_handler = indigo_get_hotplug_handler;
+    hc->pre_plug = indigo_pre_plug;
+    hc->plug = indigo_r3000_plug;
+    /* Outside qtest, -device of a sysbus type needs the class to allow it. */
+    machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_LG1);
+    machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_GR2);
 }
 
 static const TypeInfo indigo_r3000_machine_types[] = {
@@ -252,6 +285,10 @@ static const TypeInfo indigo_r3000_machine_types[] = {
         .instance_size = sizeof(IndigoR3000State),
         .instance_finalize = indigo_instance_finalize,
         .class_init = indigo_r3000_class_init,
+        .interfaces = (const InterfaceInfo[]) {
+            { TYPE_HOTPLUG_HANDLER },
+            { }
+        },
     },
 };
 

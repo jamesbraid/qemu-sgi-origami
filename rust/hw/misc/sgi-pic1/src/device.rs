@@ -3,14 +3,17 @@
 //! SGI PIC1, the R3000 Indigo's memory and bus controller, after
 //! docs/system/mips/sgi/hardware/pic1.rst, which lists what is not modelled.
 
-use std::ffi::{c_void, CStr};
+use std::{
+    ffi::{c_void, CStr},
+    mem::{offset_of, size_of},
+};
 
 use bql::prelude::*;
 use common::prelude::*;
 use hwcore::prelude::*;
 use migration::{self, prelude::*};
 use qom::prelude::*;
-use sgi_dev_common::{log_ln, AttrOps, AttrOpsBuilder};
+use sgi_dev_common::{dma, log_ln, AttrOps, AttrOpsBuilder};
 use system::{
     bindings::{self as sys, hwaddr},
     prelude::*,
@@ -19,6 +22,8 @@ use util::prelude::*;
 
 use crate::{
     banks::{self, Piece, MAX_PIECES, MAX_WINDOW, MIB},
+    gdma::{self, Bus, Stop},
+    regs,
     state::{Note, Pic1, Reject, WORDS},
 };
 
@@ -33,6 +38,32 @@ const LOG_CAP: u32 = 32;
 
 /// Outputs: the bus-error interrupt, then the graphics reset line.
 const OUT_COUNT: usize = 2;
+
+/// A board's side of the graphics DMA, registered by the machine: the layout
+/// of the MC's table, since one board answers either controller.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SgiPic1GdmaOps {
+    pub write: Option<unsafe extern "C" fn(*mut c_void, u32, *const u8, u32) -> bool>,
+    pub read: Option<unsafe extern "C" fn(*mut c_void, u32, *mut u8, u32) -> bool>,
+}
+
+#[derive(Clone, Copy)]
+struct Target {
+    base: u32,
+    size: u32,
+    ops: SgiPic1GdmaOps,
+    opaque: *mut c_void,
+}
+
+/// The most GIO windows boards can register.
+const MAX_TARGETS: usize = 4;
+
+// The C table is two pointers, write then read (`SGIMCGdmaOps`).
+const _: () = {
+    assert!(size_of::<SgiPic1GdmaOps>() == 2 * size_of::<usize>());
+    assert!(offset_of!(SgiPic1GdmaOps, read) == size_of::<usize>());
+};
 
 /// A bank's view in the physical map: RAM pieces over an empty-bank fallback.
 #[repr(C)]
@@ -55,6 +86,9 @@ pub struct Pic1State {
     ram: BqlCell<*mut sys::MemoryRegion>,
     logged: BqlCell<u32>,
     saved: [BqlCell<u64>; WORDS],
+    targets: BqlRefCell<Vec<Target>>,
+    /// One descriptor's data, kept to save allocating for each.
+    line: BqlRefCell<Vec<u8>>,
     #[property(rename = "bank0-mib", default = 0)]
     bank0_mib: u32,
     #[property(rename = "bank1-mib", default = 0)]
@@ -105,7 +139,6 @@ impl Pic1State {
             Note::ThreeWay => "the three-way transfer is not modelled",
             Note::RefreshTimer => "the refresh timer is not modelled",
             Note::VmeRmw => "the VME locked cycle is not modelled",
-            Note::GdmaStart => "the graphics DMA engine is not modelled; sysid never reports done",
         };
         if self.log_cap() {
             log_ln!(Log::Unimp, "sgi-pic1: {what}");
@@ -140,11 +173,9 @@ impl Pic1State {
             (result, before, s.memcfg)
         };
         match result {
-            Ok(note) => {
-                if let Some(n) = note {
-                    self.log_note(n);
-                }
-            }
+            Ok(Some(n)) => self.log_note(n),
+            Ok(None) if word == regs::gdma_start::OFFSET => self.gdma_start(),
+            Ok(None) => {}
             Err(why) => self.log_rejected("write", addr, why),
         }
         if before != after {
@@ -152,6 +183,56 @@ impl Pic1State {
         }
         self.update_outputs();
         true
+    }
+
+    /// Run the chain at dabr to its end; `sysid` reports how it ended.
+    fn gdma_start(&self) {
+        let first = self.state.borrow().dabr();
+        // QEMU's re-entrancy guard stops a descriptor aimed at this device's own
+        // registers from starting a second run while `line` is borrowed.
+        let result = gdma::run(first, &mut Pic1Bus(self), &mut self.line.borrow_mut());
+        trace::trace_sgi_pic1_gdma(first, result.is_ok());
+        if let Err(stop) = &result {
+            self.log_stop(stop);
+        }
+        self.state.borrow_mut().gdma_end(result.is_ok());
+    }
+
+    fn log_stop(&self, stop: &Stop) {
+        if !self.log_cap() {
+            return;
+        }
+        match stop {
+            Stop::Unimplemented(what) => {
+                log_ln!(Log::Unimp, "sgi-pic1: graphics DMA with {what} is not modelled");
+            }
+            Stop::Memory(at) => {
+                log_ln!(
+                    Log::GuestError,
+                    "sgi-pic1: graphics DMA: no memory answers at {at:#x}"
+                );
+            }
+            Stop::Board(at) => {
+                log_ln!(
+                    Log::GuestError,
+                    "sgi-pic1: graphics DMA: no board took the transfer at {at:#x}"
+                );
+            }
+            Stop::TooLong => {
+                log_ln!(
+                    Log::GuestError,
+                    "sgi-pic1: graphics DMA: a chain or a descriptor is too long"
+                );
+            }
+        }
+    }
+
+    fn target(&self, adr: u32) -> Option<Target> {
+        self.targets
+            .borrow()
+            .iter()
+            .find(|t| adr.checked_sub(t.base).is_some_and(|o| o < t.size))
+            .copied()
     }
 
     /// A GIO access nothing answered: latch the bus-error interrupt.
@@ -296,6 +377,8 @@ impl Pic1State {
         uninit_field_mut!(*this, driven).write(Default::default());
         uninit_field_mut!(*this, logged).write(Default::default());
         uninit_field_mut!(*this, saved).write(Default::default());
+        uninit_field_mut!(*this, targets).write(Default::default());
+        uninit_field_mut!(*this, line).write(Default::default());
     }
 
     fn post_init(&self) {
@@ -415,4 +498,70 @@ impl SysBusDeviceImpl for Pic1State {}
 pub unsafe extern "C" fn sgi_pic1_set_ram(s: *const Pic1State, ram: *mut sys::MemoryRegion) {
     // SAFETY: the caller passes a valid device.
     unsafe { &*s }.ram.set(ram);
+}
+
+/// The transfer's view of the machine: main memory, and the boards' windows.
+struct Pic1Bus<'a>(&'a Pic1State);
+
+impl Bus for Pic1Bus<'_> {
+    fn read(&mut self, phys: u64, buf: &mut [u8]) -> bool {
+        dma::read(phys, buf)
+    }
+
+    fn write(&mut self, phys: u64, buf: &[u8]) -> bool {
+        dma::write(phys, buf)
+    }
+
+    fn gio_write(&mut self, adr: u32, data: &[u8]) -> bool {
+        let Some(t) = self.0.target(adr) else {
+            return false;
+        };
+        // SAFETY: the board registered the callback with this opaque.
+        t.ops
+            .write
+            .is_some_and(|f| unsafe { f(t.opaque, adr, data.as_ptr(), data.len() as u32) })
+    }
+
+    fn gio_read(&mut self, adr: u32, data: &mut [u8]) -> bool {
+        let Some(t) = self.0.target(adr) else {
+            return false;
+        };
+        // SAFETY: the board registered the callback with this opaque.
+        t.ops
+            .read
+            .is_some_and(|f| unsafe { f(t.opaque, adr, data.as_mut_ptr(), data.len() as u32) })
+    }
+}
+
+/// Register a board's GIO window with the graphics DMA; false if it is refused.
+///
+/// # Safety
+///
+/// `s` must point to a PIC1 and `ops` to a table whose callbacks stay valid
+/// with `opaque` for the machine's life.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_pic1_gdma_register_target(
+    s: *const Pic1State,
+    base: u32,
+    size: u32,
+    ops: *const SgiPic1GdmaOps,
+    opaque: *mut c_void,
+) -> bool {
+    // SAFETY: the caller passes a valid device and table.
+    let (s, ops) = unsafe { (&*s, *ops) };
+    let mut targets = s.targets.borrow_mut();
+    let end = u64::from(base) + u64::from(size);
+    let clash = targets.iter().any(|t| {
+        u64::from(base) < u64::from(t.base) + u64::from(t.size) && u64::from(t.base) < end
+    });
+    if size == 0 || clash || targets.len() >= MAX_TARGETS {
+        return false;
+    }
+    targets.push(Target {
+        base,
+        size,
+        ops,
+        opaque,
+    });
+    true
 }

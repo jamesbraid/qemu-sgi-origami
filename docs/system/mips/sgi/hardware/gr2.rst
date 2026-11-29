@@ -6,13 +6,15 @@
 GR2: Express graphics board of the Indigo
 ==========================================
 
-Used in :ref:`sgi-ip20`, in the graphics slot of the R4000 Indigo.
+Used in :ref:`sgi-ip20`, in the graphics slot of the R4000 Indigo, and in
+:ref:`sgi-ip12`, the R3000 Indigo.
 
 .. seealso::
 
-   Platform pages: :ref:`sgi-ip20`. Related parts: :doc:`lg1`, the Entry
-   board that shares the slot, :doc:`mc`, whose graphics DMA engine feeds
-   the board and whose control register resets it, and :doc:`int2`, which
+   Platform pages: :ref:`sgi-ip20` and :ref:`sgi-ip12`. Related parts:
+   :doc:`lg1`, the Entry board that shares the slot, :doc:`mc`, whose graphics
+   DMA engine feeds the board and whose control register resets it,
+   :doc:`pic1`, which does the same on the R3000 Indigo, and :doc:`int2`, which
    latches the board's two interrupt lines.
 
 The GR2 is the Indigo's Express graphics board set: a command engine (the
@@ -486,6 +488,40 @@ The text port uses ``COLOR``, ``PNT2I``, ``RECTI2D``, ``CMOV2I`` and
 ``DRAWCHAR`` and reads nothing back; the 5.3 host never sends ``LINE2I`` or
 ``RECTCOPY`` (*software expectation*).
 
+.. _sgi-gr2-pixel-xfer:
+
+The R3000 PROM's pixel transfer
+-------------------------------
+
+The 4.0.1 Rev C PROM's graphics power-on check ends with a "CPU to bitplanes
+DMA test" built on HQ2 command ``0x1a1`` (``0x40684``). The routine at
+``0xbfc06efc`` (:src:`ip12-prom-4.0.1c`) clears ``fin1``, stores a direction
+word (1 to write the bitplanes, 0 to read them) at the command, sends ``x0``,
+``y0``, ``x1`` and ``y1`` to the data port, runs a PIC1 chain to ``gedma`` and
+polls ``status`` bit 2 twenty times at one millisecond. The test writes a
+256-word ramp to row 0 and row 1023, reads each row back and counts the words
+whose low byte differs (*software expectation*). No other program was found
+sending the command: the IP20 PROMs and the IRIX 5.3 R3000 kernel and
+graphics objects have no store to it (*software expectation*, a search of the
+images). The command's microcode takes those five words and writes a
+rectangle to the raster engine's registers (*inferred*: from a step of the
+routine in the PROM's image, not from a run).
+
+The model takes the five words and raises ``fin1`` with the fifth, for either
+direction. A write then takes the next width times height words from
+``gedma`` as pixels, the low byte a colour index, the rows going up from
+``y0``, and ends at the last word or the next command. A read hands the same
+rectangle back through ``gedma`` in that order, and also raises ``fin2``. The
+write uses the raster engine's colour registers that the text port's
+``COLOR`` sets, so a rectangle drawn afterwards without a new ``COLOR`` takes
+the last pixel's index. This is an *approximation*. Where the pixels land,
+the word layout, which way the rows run, whether the word's other bits reach a
+plane and what the transfer does to the text port's colour are *unknown*. So
+is when ``fin1`` rises: the routine's last words come after its register
+writes and before its stall, and nothing there shows whether they wait for the
+pixels. Raising it early passes the test because the PROM clears ``fin1``
+first and reads it only after the DMA ends.
+
 .. _sgi-gr2-interrupts:
 
 Interrupts
@@ -586,7 +622,10 @@ board command, starts the transfer and polls ``status`` bit 1; the 4.0.5G
 PROM's pixel transfer does the same with ``fin1`` and bit 2
 (*software expectation*).
 
-The board registers its window with the controller as a target. A line at
+The board registers its window with the controller as a target: with the
+PIC1 on the R3000 Indigo (:ref:`sgi-pic1-gdma`), which hands the board one run
+for each descriptor where the MC hands it one line, and the callback takes
+either. A line at
 ``0x6a068`` whose length is a multiple of four is a run of words for the
 engine: host to board pushes them into the data port, and board to host pulls
 what the engine has produced, waiting for queued work that will produce more.
@@ -810,7 +849,12 @@ both directions through a context save and restore and its refusals, the
 console's size for each monitor code, the catalogue slot, the refusal of a
 second Express board, of one in ``head-1`` and of an Entry board beside it
 in either order, and a migration, including one with 41 words queued.
-``tests/qtest/sgi-indigo-r4000-test.c`` checks the GIO windows.
+The same test also runs the context save and restore and the read that waits
+through the PIC1 of ``indigo-r3000``, and the R3000 PROM's
+pixel transfer (the ramp written to two rows and read back, ``fin1`` held
+down until the fifth word). ``tests/qtest/sgi-indigo-r4000-test.c`` checks
+the GIO windows, and ``tests/qtest/sgi-indigo-r3000-test.c`` the probe, the
+reset and the catalogue slot on that machine.
 
 .. _sgi-gr2-unknowns:
 
@@ -838,3 +882,5 @@ Open questions
 - Whether a present board's decode answers the offsets between its named
   regions, or lets the GIO bus time out into a bus error.
 - The HQ2's drain rate.
+- What the R3000 PROM's pixel transfer does with the pixel words, and when
+  ``fin1`` rises for it (:ref:`sgi-gr2-pixel-xfer`).

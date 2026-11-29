@@ -20,6 +20,22 @@
 #define HPC1_ENDIAN 0xc0
 #define HPC1_COUNTER 0x194
 #define PRID_R3000A 0x230
+#define PIC1_BASE   UINT64_C(0x1fa00000)
+#define PIC1_CPUCTRL_GFX_RESET_N 0x8000
+/* The Entry board's two heads and the registers its probe uses. */
+#define LG1_HEAD0   UINT64_C(0x1f3f0000)
+#define LG1_HEAD1   UINT64_C(0x1f3f8000)
+#define LG1_COMMAND 0x00
+#define LG1_XSTARTI 0x0c
+#define LG1_XSTART  0x14
+#define LG1_XENDF   0x18
+#define LG1_XENDI   0x84
+#define LG1_GO      0x800
+#define LG1_PROBE   0x033c0000
+/* The Express board fills the window; its probe word and two registers. */
+#define GR2         UINT64_C(0x1f000000)
+#define GR2_NUMGE   0x6a044
+#define GR2_PROBE   0x6a07c
 
 /* The first PROM word, j 0xbfc00200, and where the program starts. */
 #define RESET_JUMP  0x0bf00080u
@@ -28,6 +44,7 @@
 /* Register numbers. */
 enum { ZERO = 0, T0 = 8, T1 = 9, T2 = 10, T3 = 11, T4 = 12, T5 = 13,
        T8 = 24, T9 = 25 };
+#define C0_STATUS   12
 #define C0_CAUSE    13
 #define C0_PRID     15
 
@@ -47,6 +64,16 @@ enum { ZERO = 0, T0 = 8, T1 = 9, T2 = 10, T3 = 11, T4 = 12, T5 = 13,
 #define CAUSE_BEFORE 0x24
 #define CAUSE_AFTER 0x28
 #define ENDIAN_WORD 0x2c
+#define PROBE_WORD  0x30
+#define CAUSE_CLEAR 0x34
+
+#define SR_CU1      0x20000000u
+#define SR_BEV      0x00400000u
+#define FCSR_DIV0_ENABLE 0x400
+/* mtc1 rt, fs; ctc1 rt, fcr31; div.s fd, fs, ft. */
+#define MTC1(rt, fs)  (0x44800000u | (rt) << 16 | (fs) << 11)
+#define CTC1_FCSR(rt) (0x44c00000u | (rt) << 16 | 31 << 11)
+#define DIV_S(fd, fs, ft) (0x46000003u | (ft) << 16 | (fs) << 11 | (fd) << 6)
 
 static uint32_t program[128];
 static unsigned int length;
@@ -331,6 +358,48 @@ static void test_hpc1_endian_absent(void)
     rmdir(dir);
 }
 
+/* FPINT reaches INT0 (Cause bit 10) only; clearing FCSR's enable drops it. */
+static void test_fpu_interrupt(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r3000-XXXXXX", NULL);
+    g_autofree char *prom = NULL;
+    QTestState *qts;
+
+    begin();
+    program_banks(0x0700003f, 0x003f003f);
+    constant(T2, SR_CU1 | SR_BEV);
+    emit(mips_mtc0(T2, C0_STATUS));
+    constant(T1, 0x3f800000);               /* 1.0 over 0.0 */
+    emit(MTC1(T1, 0));
+    emit(MTC1(ZERO, 2));
+    emit(mips_mfc0(T2, C0_CAUSE));
+    emit(mips_nop());
+    emit(mips_sw(T2, T0, CAUSE_BEFORE));
+    constant(T2, FCSR_DIV0_ENABLE);
+    emit(CTC1_FCSR(T2));
+    emit(DIV_S(4, 0, 2));
+    emit(mips_nop());
+    emit(mips_mfc0(T2, C0_CAUSE));
+    emit(mips_nop());
+    emit(mips_sw(T2, T0, CAUSE_AFTER));
+    emit(CTC1_FCSR(ZERO));
+    emit(mips_nop());
+    emit(mips_mfc0(T2, C0_CAUSE));
+    emit(mips_nop());
+    emit(mips_sw(T2, T0, CAUSE_CLEAR));
+    done();
+    prom = write_prom(dir);
+
+    qts = run(prom, "", NULL);
+    poll_word(qts, MARKER, 0x600df00d);
+    g_assert_cmphex(qtest_readl(qts, CAUSE_BEFORE) & 0xfc00, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, CAUSE_AFTER) & 0xfc00, ==, CAUSE_INT0);
+    g_assert_cmphex(qtest_readl(qts, CAUSE_CLEAR) & 0xfc00, ==, 0);
+    qtest_quit(qts);
+    unlink(prom);
+    rmdir(dir);
+}
+
 /* +0x194 counts virtual time, 30030 ps a count, in 24 bits. */
 static void test_hpc1_counter(void)
 {
@@ -378,6 +447,240 @@ static void test_hpc1_counter_reset(void)
     qtest_clock_step(qts, 1000000);
     g_assert_cmpuint(qtest_readl(qts, HPC1_BASE + HPC1_COUNTER), >=, 66600);
     qtest_quit(qts);
+    unlink(prom);
+    rmdir(dir);
+}
+
+static QTestState *start_idle(const char *extra, char **dir)
+{
+    g_autofree char *prom = NULL;
+
+    *dir = g_dir_make_tmp("sgi-indigo-r3000-XXXXXX", NULL);
+    begin();
+    prom = write_prom(*dir);
+    return qtest_initf("-M indigo-r3000 -bios %s %s", prom, extra);
+}
+
+static void stop_idle(QTestState *qts, char *dir)
+{
+    g_autofree char *prom = g_build_filename(dir, "prom.bin", NULL);
+
+    qtest_quit(qts);
+    unlink(prom);
+    rmdir(dir);
+    g_free(dir);
+}
+
+/* The PROM's probe: XSTARTI, a no-op command, its GO alias, then XSTART. */
+static uint32_t lg1_probe(QTestState *qts, uint64_t head)
+{
+    qtest_writel(qts, head + LG1_XSTARTI, 0x12345678);
+    qtest_writel(qts, head + LG1_COMMAND, 0);
+    qtest_readl(qts, head + LG1_COMMAND + LG1_GO);
+    return qtest_readl(qts, head + LG1_XSTART);
+}
+
+/* An Entry board answers at its head, and a head with none stays empty. */
+static void test_lg1_heads(void)
+{
+    char *dir;
+    QTestState *qts = start_idle("-device sgi-lg1", &dir);
+
+    g_assert_cmphex(lg1_probe(qts, LG1_HEAD0), ==, LG1_PROBE);
+    g_assert_cmphex(lg1_probe(qts, LG1_HEAD1), ==, 0);
+    stop_idle(qts, dir);
+
+    qts = start_idle("-device sgi-lg1,slot=head-1,product=entry", &dir);
+    g_assert_cmphex(lg1_probe(qts, LG1_HEAD0), ==, 0);
+    g_assert_cmphex(lg1_probe(qts, LG1_HEAD1), ==, LG1_PROBE);
+    stop_idle(qts, dir);
+
+    qts = start_idle("-device sgi-lg1 -device sgi-lg1", &dir);
+    g_assert_cmphex(lg1_probe(qts, LG1_HEAD0), ==, LG1_PROBE);
+    g_assert_cmphex(lg1_probe(qts, LG1_HEAD1), ==, LG1_PROBE);
+    stop_idle(qts, dir);
+}
+
+/* An empty head leaves INT5 clear; an option slot's access raises it. */
+static void test_gfx_window_silent(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r3000-XXXXXX", NULL);
+    g_autofree char *prom = NULL;
+    QTestState *qts;
+
+    begin();
+    program_banks(0x0700003f, 0x003f003f);
+    /* The PROM's probe of the first head, which holds a board. */
+    constant(T4, 0xbf3f0000);
+    constant(T5, 0x12345678);
+    emit(mips_sw(T5, T4, LG1_XSTARTI));
+    emit(mips_sw(ZERO, T4, 0));
+    emit(mips_lw(T2, T4, LG1_GO));
+    emit(mips_lw(T2, T4, LG1_XSTART));
+    emit(mips_nop());
+    emit(mips_sw(T2, T0, PROBE_WORD));
+    /* The empty second head and the further slots; no clear follows. */
+    emit(mips_sw(ZERO, T8, 0x210));         /* parity_clear */
+    constant(T4, 0xbf3f8000);
+    emit(mips_sw(T5, T4, LG1_XSTARTI));
+    emit(mips_lw(T2, T4, LG1_XSTART));
+    constant(T4, 0xbf3e0000);
+    emit(mips_lw(T2, T4, 0));
+    constant(T4, 0xbf3e8000);
+    emit(mips_lw(T2, T4, 0));
+    emit(mips_nop());
+    emit(mips_mfc0(T2, C0_CAUSE));
+    emit(mips_nop());
+    emit(mips_sw(T2, T0, CAUSE_BEFORE));
+    /* The first option slot raises INT5. */
+    constant(T4, 0xbf400000);
+    emit(mips_lw(T2, T4, 0));
+    emit(mips_nop());
+    emit(mips_mfc0(T2, C0_CAUSE));
+    emit(mips_nop());
+    emit(mips_sw(T2, T0, CAUSE_AFTER));
+    done();
+    prom = write_prom(dir);
+
+    qts = run(prom, "-device sgi-lg1", NULL);
+    poll_word(qts, MARKER, 0x600df00d);
+    g_assert_cmphex(qtest_readl(qts, PROBE_WORD), ==, LG1_PROBE);
+    g_assert_cmphex(qtest_readl(qts, CAUSE_BEFORE) & 0xfc00, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, CAUSE_AFTER) & 0xfc00, ==, CAUSE_INT5);
+    qtest_quit(qts);
+    unlink(prom);
+    rmdir(dir);
+}
+
+/* PIC1's graphics reset, cpuctrl bit 15 clear, reaches the board. */
+static void test_lg1_graphics_reset(void)
+{
+    char *dir;
+    QTestState *qts = start_idle("-device sgi-lg1", &dir);
+
+    qtest_writel(qts, PIC1_BASE, PIC1_CPUCTRL_GFX_RESET_N);
+    qtest_writel(qts, LG1_HEAD0 + LG1_XENDI, 0xf234);
+    g_assert_cmphex(qtest_readl(qts, LG1_HEAD0 + LG1_XENDF), ==, 0x234 << 11);
+    qtest_writel(qts, PIC1_BASE, 0);
+    g_assert_cmphex(qtest_readl(qts, LG1_HEAD0 + LG1_XENDF), ==, 0);
+    stop_idle(qts, dir);
+}
+
+/* The counter's GIO clock is 33.3 MHz with one Entry board, 25 MHz with two. */
+static void test_hpc1_counter_boards(void)
+{
+    char *dir;
+    QTestState *qts = start_idle("-device sgi-lg1", &dir);
+
+    qtest_clock_step(qts, 1000000);
+    g_assert_cmpuint(qtest_readl(qts, HPC1_BASE + HPC1_COUNTER), ==, 33300);
+    stop_idle(qts, dir);
+
+    qts = start_idle("-device sgi-lg1 -device sgi-lg1", &dir);
+    qtest_clock_step(qts, 1000000);
+    g_assert_cmpuint(qtest_readl(qts, HPC1_BASE + HPC1_COUNTER), ==, 25000);
+    stop_idle(qts, dir);
+}
+
+/* The catalogue's two heads place an Entry board. */
+static void test_lg1_refusals(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r3000-XXXXXX", NULL);
+    g_autofree char *prom = NULL;
+    const char *head2[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r3000", "-bios", NULL,
+        "-device", "sgi-lg1,slot=head-2", "-display", "none", "-S",
+        "-qmp", "stdio", NULL,
+    };
+    const char *twice[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r3000", "-bios", NULL,
+        "-device", "sgi-lg1,slot=head-1", "-device", "sgi-lg1,slot=head-1",
+        "-display", "none", "-S", "-qmp", "stdio", NULL,
+    };
+    const char *third[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r3000", "-bios", NULL,
+        "-device", "sgi-lg1", "-device", "sgi-lg1", "-device", "sgi-lg1",
+        "-display", "none", "-S", "-qmp", "stdio", NULL,
+    };
+
+    begin();
+    prom = write_prom(dir);
+    head2[4] = twice[4] = third[4] = prom;
+    assert_qtest_launch_rejected(head2, "has no graphics slot head-2");
+    assert_qtest_launch_rejected(twice, "already holds");
+    assert_qtest_launch_rejected(third, "takes at most 2 Entry boards");
+    unlink(prom);
+    rmdir(dir);
+}
+
+/* Each Express product answers the probe at the window's base. */
+static void test_gr2_probe(void)
+{
+    static const char *const products[] = { "xs24", "xz", "elan", "xs" };
+
+    for (int i = 0; i < ARRAY_SIZE(products); i++) {
+        g_autofree char *dev = g_strdup_printf(
+            "-device sgi-gr2,slot=head-0,product=%s", products[i]);
+        char *dir;
+        QTestState *qts = start_idle(dev, &dir);
+
+        g_assert_cmphex(qtest_readl(qts, GR2 + GR2_PROBE), ==, 0xdeadbeef);
+        /* It owns the Entry heads' addresses, which no longer probe. */
+        g_assert_cmphex(lg1_probe(qts, LG1_HEAD0), ==, 0);
+        stop_idle(qts, dir);
+    }
+    /* No board: the probe word reads zero, as the PROM expects. */
+    {
+        char *dir;
+        QTestState *qts = start_idle("", &dir);
+
+        g_assert_cmphex(qtest_readl(qts, GR2 + GR2_PROBE), ==, 0);
+        stop_idle(qts, dir);
+    }
+}
+
+/* PIC1's graphics reset, cpuctrl bit 15 clear, reaches the Express board. */
+static void test_gr2_graphics_reset(void)
+{
+    char *dir;
+    QTestState *qts = start_idle("-device sgi-gr2", &dir);
+
+    qtest_writel(qts, PIC1_BASE, PIC1_CPUCTRL_GFX_RESET_N);
+    qtest_writel(qts, GR2 + GR2_NUMGE, 2);
+    g_assert_cmpuint(qtest_readl(qts, GR2 + GR2_NUMGE), ==, 2);
+    qtest_writel(qts, PIC1_BASE, 0);
+    g_assert_cmpuint(qtest_readl(qts, GR2 + GR2_NUMGE), ==, 0);
+    stop_idle(qts, dir);
+}
+
+/* Refused: head-1, an unknown product, and a window an Entry board holds. */
+static void test_gr2_refusals(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r3000-XXXXXX", NULL);
+    g_autofree char *prom = NULL;
+    const char *head1[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r3000", "-bios", NULL,
+        "-device", "sgi-gr2,slot=head-1", "-display", "none", "-S",
+        "-qmp", "stdio", NULL,
+    };
+    const char *product[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r3000", "-bios", NULL,
+        "-device", "sgi-gr2,product=other", "-display", "none", "-S",
+        "-qmp", "stdio", NULL,
+    };
+    const char *entry_before[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r3000", "-bios", NULL,
+        "-device", "sgi-lg1,slot=head-1", "-device", "sgi-gr2", "-display",
+        "none", "-S", "-qmp", "stdio", NULL,
+    };
+
+    begin();
+    prom = write_prom(dir);
+    head1[4] = product[4] = entry_before[4] = prom;
+    assert_qtest_launch_rejected(head1, "takes sgi-lg1, not sgi-gr2");
+    assert_qtest_launch_rejected(product,
+                                 "does not offer sgi-gr2 product=other");
+    assert_qtest_launch_rejected(entry_before, "fills the graphics window");
     unlink(prom);
     rmdir(dir);
 }
@@ -458,9 +761,22 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-indigo-r3000/pic1-interrupt", test_pic1_interrupt);
     qtest_add_func("/sgi-indigo-r3000/hpc1-endian-absent",
                    test_hpc1_endian_absent);
+    qtest_add_func("/sgi-indigo-r3000/fpu-interrupt", test_fpu_interrupt);
     qtest_add_func("/sgi-indigo-r3000/hpc1-counter", test_hpc1_counter);
     qtest_add_func("/sgi-indigo-r3000/hpc1-counter-reset",
                    test_hpc1_counter_reset);
+    qtest_add_func("/sgi-indigo-r3000/lg1-heads", test_lg1_heads);
+    qtest_add_func("/sgi-indigo-r3000/gfx-window-silent",
+                   test_gfx_window_silent);
+    qtest_add_func("/sgi-indigo-r3000/lg1-graphics-reset",
+                   test_lg1_graphics_reset);
+    qtest_add_func("/sgi-indigo-r3000/hpc1-counter-boards",
+                   test_hpc1_counter_boards);
+    qtest_add_func("/sgi-indigo-r3000/lg1-refusals", test_lg1_refusals);
+    qtest_add_func("/sgi-indigo-r3000/gr2-probe", test_gr2_probe);
+    qtest_add_func("/sgi-indigo-r3000/gr2-graphics-reset",
+                   test_gr2_graphics_reset);
+    qtest_add_func("/sgi-indigo-r3000/gr2-refusals", test_gr2_refusals);
     qtest_add_func("/sgi-indigo-r3000/ram-sizing", test_ram_sizing);
     qtest_add_func("/sgi-indigo-r3000/refusals", test_refusals);
     return g_test_run();

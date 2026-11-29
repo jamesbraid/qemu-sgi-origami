@@ -17,7 +17,7 @@ const MODE_STRAPS: u32 = 0;
 const REVISION: u32 = 2;
 
 /// Words the registers migrate as.
-pub const WORDS: usize = 11;
+pub const WORDS: usize = 12;
 
 /// Why an access found no register, or no way to carry it out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +37,6 @@ pub enum Note {
     ThreeWay,
     RefreshTimer,
     VmeRmw,
-    GdmaStart,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -52,6 +51,9 @@ pub struct Pic1 {
     dabr: u32,
     /// The bus-error interrupt, held until parity_clear is written.
     pub int5: bool,
+    /// sysid bits 3 and 2: the last graphics DMA ended, or stopped on an error.
+    gdma_done: bool,
+    gdma_err: bool,
 }
 
 impl Pic1 {
@@ -70,7 +72,11 @@ impl Pic1 {
             cpuctrl::OFFSET => self.cpuctrl,
             regs::mode::OFFSET => MODE_STRAPS,
             // The R3010 is fitted, so the FPPRES pin (bit 0) reads clear.
-            sysid::OFFSET => sysid::rev::set(0, REVISION),
+            sysid::OFFSET => {
+                let id = sysid::rev::set(0, REVISION);
+                let id = sysid::gdma_done::set(id, u32::from(self.gdma_done));
+                sysid::gdma_err::set(id, u32::from(self.gdma_err))
+            }
             regs::memcfg0::OFFSET => self.memcfg[0],
             regs::memcfg1::OFFSET => self.memcfg[1],
             regs::parity_error::OFFSET
@@ -128,7 +134,8 @@ impl Pic1 {
             regs::tw_trig::OFFSET => note = Some(Note::ThreeWay),
             regs::refresh_timer::OFFSET => note = Some(Note::RefreshTimer),
             regs::vme_rmw::OFFSET => note = Some(Note::VmeRmw),
-            regs::gdma_start::OFFSET => note = Some(Note::GdmaStart),
+            // The device runs the chain.
+            regs::gdma_start::OFFSET => {}
             regs::mode::OFFSET
             | sysid::OFFSET
             | regs::parity_error::OFFSET
@@ -146,6 +153,16 @@ impl Pic1 {
         Ok(note)
     }
 
+    /// The physical address of the first descriptor.
+    pub fn dabr(&self) -> u32 {
+        self.dabr
+    }
+
+    /// A started transfer ended: `sysid` says done, or says it hit an error.
+    pub fn gdma_end(&mut self, ok: bool) {
+        (self.gdma_done, self.gdma_err) = (ok, !ok);
+    }
+
     pub fn to_words(&self) -> [u64; WORDS] {
         [
             self.cpuctrl,
@@ -159,6 +176,7 @@ impl Pic1 {
             self.tw_subs,
             self.dabr,
             u32::from(self.int5),
+            u32::from(self.gdma_done) | u32::from(self.gdma_err) << 1,
         ]
         .map(u64::from)
     }
@@ -175,6 +193,8 @@ impl Pic1 {
             tw_subs: narrow(8)?,
             dabr: narrow(9)?,
             int5: w[10] != 0,
+            gdma_done: w[11] & 1 != 0,
+            gdma_err: w[11] & 2 != 0,
         })
     }
 }

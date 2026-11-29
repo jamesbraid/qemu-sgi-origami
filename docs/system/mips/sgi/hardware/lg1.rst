@@ -6,13 +6,15 @@
 LG1: Entry graphics board of the Indigo
 =========================================
 
-Used in :ref:`sgi-ip20`, in the graphics slot of the R4000 Indigo.
+Used in :ref:`sgi-ip20`, in the graphics slot of the R4000 Indigo, and in
+:ref:`sgi-ip12`, in the graphics slot of the R3000 Indigo.
 
 .. seealso::
 
-   Platform pages: :ref:`sgi-ip20`. Related parts: :doc:`hpc1`, which holds
-   the interrupt lines the board would use, and :doc:`mc`, which reports
-   GIO errors and drives the board's reset line.
+   Platform pages: :ref:`sgi-ip20` and :ref:`sgi-ip12`. Related parts:
+   :doc:`hpc1`, which holds the interrupt lines the board would use, :doc:`mc`,
+   which reports GIO errors and drives the board's reset line on the R4000
+   Indigo, and :doc:`pic1`, which drives it on the R3000 Indigo.
 
 The LG1 is the Indigo's Entry graphics board: a REX1 raster engine, a VC1
 video controller with its SRAM, a colour map, a pixel clock generator and
@@ -134,7 +136,9 @@ The first board is at physical ``0x1f3f0000`` and a second head at
 the kernel maps for a program, and NetBSD maps ``0x7fff`` bytes
 (*software expectation*). The model gives each board a 32 KiB window
 (*approximation*). The catalogue lists the heads as the graphics slots
-``head-0`` at ``0x1f3f0000`` and ``head-1`` at ``0x1f3f8000``, no third, and
+``head-0`` at ``0x1f3f0000`` and ``head-1`` at ``0x1f3f8000``, no third, on
+both Indigo boards (the R3000 board's PROM probes the same two addresses,
+:src:`ip12-prom-4.0.1c` address ``0xbfc37250``; *software expectation*), and
 ``slot=`` names one; without it a board takes the first free head, in the
 order of ``-device``. ``product=`` takes the one product, ``entry``. Every
 shipped access to the board is a 32-bit load or store (*software
@@ -1177,7 +1181,8 @@ show that source in its status byte (*inferred*, see
 :ref:`sgi-int2-status`), so the poll ends at once.
 
 The board has two sysbus interrupt outputs, 0 the FIFO and 1 the retrace.
-The Indigo machine connects them to the GIO line gates of :ref:`sgi-ip20-gio`.
+Both Indigo machines connect them to the GIO line gates of
+:ref:`sgi-ip20-gio` (:ref:`sgi-ip12-gio` for the R3000 board).
 
 .. _sgi-lg1-prom-console:
 
@@ -1218,13 +1223,18 @@ log level word is cleared before the call and set after it, and no other
 store to it was found); a failure shows only as the later "Graphics
 diagnostic \*FAILED\*".
 
+The R3000 Indigo's PROM 4.0.1 Rev C probes the board and draws its text
+console on it as well, on the model, and prints no graphics diagnostic failure
+(:ref:`sgi-ip12-firmware`).
+
 .. _sgi-lg1-reset:
 
 Reset and migration
 ===================
 
 Reset clears the registers, the colour map, the VC1 and the frame buffer.
-The memory controller's graphics reset line (:ref:`sgi-mc-graphics-reset`)
+The memory controller's graphics reset line (:ref:`sgi-mc-graphics-reset`),
+or the PIC1's on the R3000 Indigo (:ref:`sgi-pic1-graphics-reset`),
 does the same when it is asserted, and nothing when it is released
 (*inferred*: the PROM clears the bit and sets it again before it probes for a
 board, and what a real board keeps through it is *unknown*). Migration carries the frame buffer and the rest of the board's state in
@@ -1248,7 +1258,7 @@ Model limits
   and VC1 revision, and the two properties' defaults are approximations
   (*approximation*).
 - The GIO window around the board and the option slots are on
-  :ref:`sgi-ip20-gio`.
+  :ref:`sgi-ip20-gio` and :ref:`sgi-ip12-gio`.
 
 .. _sgi-lg1-tests:
 
@@ -1271,10 +1281,13 @@ a scroll each way, the board-info probe and that it logs nothing, the pixel mask
 colour-map variants, two display IDs on two banks, the cursor and its clipping,
 the stippled fill, GetImage's discarded first read, the FIFO count and its
 interrupt, the retrace and FIFO interrupts reaching INT2 through the GIO line
-gates, the pixel DMA in both directions and its refusals, the refusal of a
-narrow access and of a bad ``board-rev``, ``monitor-type`` or ``vc1-rev``, the
+gates, the pixel DMA in both directions, through the MC's engine and through a
+PIC1 descriptor on the R3000 Indigo, and its refusals, the refusal of a narrow
+access and of a bad ``board-rev``, ``monitor-type`` or ``vc1-rev``, the
 two catalogue slots and a migration of the drawn board.
-``tests/qtest/sgi-indigo-r4000-test.c`` checks the GIO windows.
+``tests/qtest/sgi-indigo-r4000-test.c`` checks the GIO windows, and
+``tests/qtest/sgi-indigo-r3000-test.c`` the board on the R3000 Indigo: the
+probe in each head, the PIC1's reset and the refusals.
 
 .. _sgi-lg1-pixel-dma:
 
@@ -1295,7 +1308,8 @@ first word is the thrown-away one (*approximation*: no shipped software
 reads pixels this way).
 
 The board registers its window with the controller as a target
-(:ref:`sgi-mc-dma`), and a line of a transfer at ``0x870`` is the same as a
+(:ref:`sgi-mc-dma`, or on the R3000 Indigo the PIC1's, :ref:`sgi-pic1-gdma`),
+and a line of a transfer at ``0x870`` is the same as a
 run of stores to, or loads from, the ``RWAUX1`` GO alias: four pixels to a
 word, the first in the high byte, so the latched command and position decide
 where they land. A line at any other offset, or one whose length is not a
@@ -1305,6 +1319,15 @@ bytes arrive in the order of those words, big-endian, is *inferred*: the
 host-data words and the memory they come from are both big-endian and
 nothing else is known. The kernel's boot-time virtual-DMA self-test does not
 involve the board: it asks the controller to fill memory (:ref:`sgi-mc-dma`).
+
+On the R3000 Indigo the PIC1 moves the pixels (:ref:`sgi-pic1-gdma`). It aims
+a descriptor's graphics address at the same port, the board's window plus
+``0x870``, and the board sees one transfer for each descriptor in place of
+one line; the board treats a run of any length that is a multiple of four
+bytes like a run of lines (*software expectation*: the notes read the
+kernel's pixel DMA aiming word 2 of the descriptor at the window plus a 12-bit
+offset, and setting ``CONFIGMODE`` to ``0x807fe000`` for the transfer). The
+chip never writes ``CONFIGMODE``.
 
 .. _sgi-lg1-unknowns:
 

@@ -86,6 +86,16 @@ void indigo_instance_finalize(Object *obj);
 void indigo_load_prom(IndigoMachineState *s, uint64_t size);
 void indigo_cpu_reset(void *opaque);
 
+/* A graphics board is a -device, checked against the catalogue's slots. */
+const HotplugHandler *indigo_get_hotplug_handler(MachineState *machine,
+                                                 DeviceState *dev);
+void indigo_pre_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
+                     Error **errp);
+void indigo_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
+                 Error **errp);
+/* The graphics reset line the memory controller drives, to each board. */
+void indigo_gfx_reset(void *opaque, int n, int level);
+
 /* An HPC1 window at @base; the first one carries the board's parts. */
 DeviceState *indigo_create_hpc1(MachineState *machine, const char *name,
                                 hwaddr base, bool present);
