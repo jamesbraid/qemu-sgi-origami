@@ -85,6 +85,11 @@ impl<M: HostMem> R300Engine<M> {
         self.stats
     }
 
+    /// Note something the shell's constructor decided.
+    pub fn report(&mut self, text: String) {
+        self.cp.note_text(text);
+    }
+
     pub fn backend_name(&self) -> String {
         self.backend.name()
     }
