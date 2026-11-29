@@ -13536,6 +13536,12 @@
           "required": false
         },
         {
+          "default": "2",
+          "default-provenance": "inferred",
+          "name": "rm-count",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "gpu",
@@ -54244,6 +54250,23 @@
     },
     {
       "allow-empty": false,
+      "description": "The raster managers of the default graphics pipe; a pipe given with -device takes rm-count= itself.",
+      "identity": false,
+      "kind": "enum",
+      "name": "rm-count",
+      "target": {
+        "form": "plain",
+        "kind": "machine",
+        "property": "rm-count"
+      },
+      "values": [
+        "1",
+        "2",
+        "4"
+      ]
+    },
+    {
+      "allow-empty": false,
       "description": "Draw on the host's GPU: a capability of the model, not a part of the hardware. Sets the gpu-property of every fitted graphics board whose family names one.",
       "identity": false,
       "kind": "boolean",
@@ -60646,7 +60669,7 @@
                 },
                 {
                   "name": "rm-count",
-                  "value": "1"
+                  "value": "2"
                 },
                 {
                   "name": "texture-mb",

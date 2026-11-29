@@ -559,7 +559,8 @@ int sgi_graphics_slot_position(const SGIModelGraphics *g, const char *name)
     return -1;
 }
 
-DeviceState *sgi_graphics_new_default(const SGIModelGraphicsSlot *slot)
+DeviceState *sgi_graphics_new_default(const SGIModelGraphicsSlot *slot,
+                                      uint32_t rm_count)
 {
     const SGIModelGraphicsPipe *def = slot->q_default;
     DeviceState *dev = qdev_new(sgi_graphics_devices[def->family]);
@@ -573,6 +574,10 @@ DeviceState *sgi_graphics_new_default(const SGIModelGraphicsSlot *slot)
     for (SGIModelGraphicsPropertyList *p = def->settings; p; p = p->next) {
         object_property_parse(OBJECT(dev), p->value->name, p->value->value,
                               &error_abort);
+    }
+    if (rm_count) {
+        object_property_set_uint(OBJECT(dev), "rm-count", rm_count,
+                                 &error_abort);
     }
     return dev;
 }
@@ -588,7 +593,10 @@ static bool sgi_graphics_unglobal(SGIGraphicsPipes *p, DeviceState *dev,
         error_setg(errp, "%s: default pipe property '%s' is set by the "
                    "catalogue and cannot be overridden with -global %s.%s",
                    p->machine, name, global->driver, global->property);
-        error_append_hint(errp, "Name the pipe with -device.\n");
+        error_append_hint(errp, "Name the pipe with -device%s.\n",
+                          g_str_equal(name, "rm-count") &&
+                          !p->default_rm_count ?
+                          " or use the rm-count machine option" : "");
     }
     return !global;
 }
@@ -646,7 +654,7 @@ bool sgi_graphics_pipes_init(SGIGraphicsPipes *p, const char *machine,
     }
     slot = none ? NULL : sgi_graphics_default_slot(p->graphics);
     if (slot) {
-        p->default_pipe = sgi_graphics_new_default(slot);
+        p->default_pipe = sgi_graphics_new_default(slot, p->default_rm_count);
     }
     return true;
 }
@@ -685,6 +693,12 @@ void sgi_graphics_pipes_done(SGIGraphicsPipes *p)
 {
     DeviceState *dev = p->default_pipe;
 
+    if (p->default_rm_count && (!dev || p->fitted->len)) {
+        error_setg(&error_fatal, "%s: rm-count=%" PRIu32 " sets the default "
+                   "pipe, and this launch has none%s", p->machine,
+                   p->default_rm_count, dev ? " (a pipe -device replaces "
+                   "it); give rm-count= on the -device" : "");
+    }
     if (!dev) {
         return;
     }

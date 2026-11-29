@@ -340,6 +340,10 @@ A ``-global`` for a property the catalogue sets on the default pipe
 refused when the default pipe is fitted, because the pipe would overwrite
 it; name the pipe with ``-device`` instead.
 
+The machine option ``rm-count`` sets the default pipe's raster managers
+where the catalogue offers it, and is refused when a ``-device`` pipe
+replaces the default or the launch has none.
+
 ``-vga none`` and ``-nodefaults`` skip the default pipe. With no pipe
 ``-device``, every topology then starts with no graphics. The machine
 cannot tell the two options apart, so it refuses neither. The

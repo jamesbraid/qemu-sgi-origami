@@ -696,6 +696,9 @@ tool never shows a value with nothing behind it.
    * - ``prid``
      - established, inferred
      - The processor assembly in the model file, for the part revision the product's inventory prints. The Origin 3000's R14000 values are marked in hardware/bricks.rst; no product's raw PRId was read.
+   * - ``rm-count``
+     - inferred
+     - The default pipe's own value in the model file: the one captured Onyx 3000 inventory prints two RM10 boards on each IR3 pipe, a different configuration, and no source gives an Onyx 3400's shipped count (hardware/kona.rst).
    * - ``rom-at29c040a-lower-lock``
      - approximated
      - The state every working O2 boot has used, so an approximation; the board's lock states are unknown (hardware/at29c040a.rst). Approximated, approved by the owner 2026-11-29.

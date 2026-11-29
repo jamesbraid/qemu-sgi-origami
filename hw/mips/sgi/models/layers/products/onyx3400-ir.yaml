@@ -62,7 +62,7 @@ layer:
         default:
           family: kona
           product: ir3
-          settings: {rm-count: "1", display: dg5-2}
+          settings: {rm-count: "2", display: dg5-2}
         families:
           - family: kona
             products:

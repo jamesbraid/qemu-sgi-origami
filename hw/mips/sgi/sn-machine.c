@@ -373,6 +373,8 @@ struct SGIMachineState {
     /* x-restart-entry: where an x-cpu-byte-order change starts the CPUs. */
     uint64_t restart_entry;
     bool origin300_l1cmd_compat;
+    /* The default pipe's raster managers, or 0 for the catalogue's. */
+    uint32_t rm_count;
     /* The topology's IP53 runtime profile applies to this machine. */
     bool ip53_runtime_enabled;
     size_t ip53_widget_zero_host;
@@ -11830,6 +11832,7 @@ static bool sgi_machine_init_graphics(SGIMachineState *s, Error **errp)
 
     s->pipes.host_node = sgi_machine_pipe_host;
     s->pipes.opaque = s;
+    s->pipes.default_rm_count = s->rm_count;
     return sgi_graphics_pipes_init(&s->pipes, MACHINE_GET_CLASS(s)->name,
                                    sgi_machine_chassis(MACHINE(s)),
                                    QAPI_LIST_LENGTH(t->nodes),
@@ -12344,6 +12347,31 @@ static void sgi_machine_set_x_restart_entry(Object *obj, Visitor *v,
     if (sgi_cpu_restart_entry_valid(value, errp)) {
         SGI_MACHINE(obj)->restart_entry = value;
     }
+}
+
+static char *sgi_machine_get_rm_count(Object *obj, Error **errp)
+{
+    SGIMachineState *s = SGI_MACHINE(obj);
+
+    if (!s->rm_count) {
+        return g_strdup("");
+    }
+    return g_strdup_printf("%" PRIu32, s->rm_count);
+}
+
+static void sgi_machine_set_rm_count(Object *obj, const char *value,
+                                     Error **errp)
+{
+    unsigned int count;
+
+    if (sgi_machine_built("rm-count", errp)) {
+        return;
+    }
+    if (qemu_strtoui(value, NULL, 10, &count) || !count) {
+        error_setg(errp, "rm-count must be a number, at least 1");
+        return;
+    }
+    SGI_MACHINE(obj)->rm_count = count;
 }
 
 static bool sgi_machine_get_origin300_l1cmd_compat(Object *obj, Error **errp)
@@ -13040,6 +13068,14 @@ static void sgi_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "origin300-l1cmd-compat",
         "Answer selected Origin 300 L1 brick, version and serial all guest "
         "queries with marked synthetic values. Off by default.");
+
+    object_class_property_add_str(oc, "rm-count", sgi_machine_get_rm_count,
+                                  sgi_machine_set_rm_count);
+    object_class_property_set_description(oc, "rm-count",
+        "The raster managers of the default graphics pipe, in place of the "
+        "catalogue's count. Refused when a pipe -device replaces the "
+        "default or the launch has none; a pipe -device takes rm-count= "
+        "itself.");
 
     object_class_property_add(oc, "elsc-dip-switches", "uint8", NULL,
                               sgi_machine_get_elsc_dip_switches,

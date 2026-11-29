@@ -25,7 +25,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-128p", "origin3800-256p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "47190b2c507dc18fcd7387acdd956278910d343f03f46207e29a920bc2bdd948"
+    "c905e418a0e9e868a764fdff66d21b94da67224553ec7a95edae1d0651d2f829"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1739,6 +1739,9 @@ class FuelTests(unittest.TestCase):
                     row["topology"] in L2_DEFAULT_ON or
                     row["topology"] in L2_DEFAULT_OFF):
                 want.append("l2-controller")
+            if row["topology"] == "onyx3400-ir":
+                # The one origin3000 topology with a default pipe.
+                want.append("rm-count")
             if row["topology"] in vpro:
                 want.append("gpu")
             if row["topology"] in ("onyx3000", "origin3200",
@@ -1764,6 +1767,10 @@ class FuelTests(unittest.TestCase):
                 for group in row["setting-groups"]:
                     self.assertLessEqual(set(group["members"]), set(names))
             for item in row["settings"]:
+                if item["name"] == "rm-count":
+                    self.assertEqual(
+                        (item["default"], item["default-provenance"]),
+                        ("2", "inferred"))
                 if item["name"] == "junk-uart":
                     # Off unless fitted; no shipped machine is known to
                     # have the part, so there is no default to show.
