@@ -1218,8 +1218,18 @@ static const MemoryRegionOps bedrock_io_registers_ops = {
 static void bedrock_forward_irq(void *opaque, int n, int level)
 {
     SGIBedrockState *s = opaque;
+    bool drive = !s->unpowered && level;
 
-    qemu_set_irq(s->hardware_irq[n], !s->unpowered && level);
+    /*
+     * Lowering a low line changes nothing, but the processor raises its
+     * interrupt flag for it while another line is pending and masked.
+     */
+    if (!drive && !(s->hardware_irq_high & BIT(n))) {
+        return;
+    }
+    s->hardware_irq_high = deposit32(s->hardware_irq_high, n, 1, drive);
+    trace_sgi_bedrock_irq_drive(n, drive);
+    qemu_set_irq(s->hardware_irq[n], drive);
 }
 
 static void bedrock_forward_nmi(void *opaque, int n, int level)
@@ -1293,6 +1303,7 @@ void sgi_bedrock_add_power_notifier(SGIBedrockState *s, Notifier *notifier)
 
 static void bedrock_lower_lines(SGIBedrockState *s)
 {
+    s->hardware_irq_high = 0;
     for (unsigned int i = 0; i < ARRAY_SIZE(s->hardware_irq); i++) {
         qemu_set_irq(s->hardware_irq[i], 0);
     }
@@ -1901,6 +1912,8 @@ static int bedrock_post_load(void *opaque, int version_id)
 
     bedrock_scratch1_external(s);
     sgi_bedrock_hold_reset(s);
+    /* The processors' Cause bits came with the stream; let every lower pass. */
+    s->hardware_irq_high = UINT32_MAX;
     if (!s->unpowered && s->unpowered_before_load) {
         /*
          * The stream says on and this end started off, which the stream

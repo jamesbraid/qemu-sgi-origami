@@ -314,6 +314,59 @@ static void test_main_power_lowers_the_lines(void)
     qtest_quit(s);
 }
 
+/* How many lines of the trace file at @path mention @event. */
+static unsigned int trace_count(const char *path, const char *event)
+{
+    g_autofree char *text = NULL;
+    unsigned int n = 0;
+
+    g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+    for (const char *at = text; (at = strstr(at, event)); at++) {
+        n++;
+    }
+    return n;
+}
+
+/*
+ * A processor raises its interrupt flag for every drive of one line while
+ * another is pending and masked, a lower of a line already low included, so
+ * only changes and raises reach it.
+ */
+static void test_redundant_lowers_are_not_driven(void)
+{
+    g_autoptr(GError) error = NULL;
+    g_autofree char *path = NULL;
+    g_autofree char *quoted = NULL;
+    QTestState *s;
+    int fd = g_file_open_tmp("sn1-bedrock-pi-XXXXXX", &path, &error);
+
+    g_assert_no_error(error);
+    g_assert_cmpint(close(fd), ==, 0);
+    quoted = g_shell_quote(path);
+    s = qtest_initf(MACHINE " -trace enable=sgi_bedrock_irq_drive -D %s", 1,
+                    quoted);
+    qtest_sysbus_mmio_map(s, BEDROCK_PATH, 0, BASE);
+
+    /* Every write recomputes the lines; none is high, so none is driven. */
+    for (unsigned i = 0; i < 4; i++) {
+        qtest_writeq(s, PI(0, MASK_0_A), 1ULL << 7);
+    }
+    g_assert_cmpuint(trace_count(path, "sgi_bedrock_irq_drive"), ==, 0);
+
+    qtest_writeq(s, PI(0, PENDING_MODIFY), 0x107);
+    g_assert_cmpuint(trace_count(path, "processor line 0 driven 1"), ==, 1);
+    /* A raise of a high line still reaches the processor. */
+    qtest_writeq(s, PI(0, MASK_0_A), 1ULL << 7);
+    g_assert_cmpuint(trace_count(path, "processor line 0 driven 1"), ==, 2);
+
+    qtest_writeq(s, PI(0, PENDING_MODIFY), 7);
+    g_assert_cmpuint(trace_count(path, "processor line 0 driven 0"), ==, 1);
+    qtest_writeq(s, PI(0, MASK_0_A), 1ULL << 7);
+    g_assert_cmpuint(trace_count(path, "sgi_bedrock_irq_drive"), ==, 3);
+    qtest_quit(s);
+    g_assert_cmpint(unlink(path), ==, 0);
+}
+
 static void test_pending_modify_and_reflection(void)
 {
     QTestState *s = start("");
@@ -1612,6 +1665,8 @@ int main(int argc, char **argv)
                    test_sparse_irq_and_nmi_slots);
     qtest_add_func("sn1/bedrock-pi/main-power-lowers-the-lines",
                    test_main_power_lowers_the_lines);
+    qtest_add_func("sn1/bedrock-pi/redundant-lowers-not-driven",
+                   test_redundant_lowers_are_not_driven);
     qtest_add_func("sn1/bedrock-pi/pending-reflection",
                    test_pending_modify_and_reflection);
     qtest_add_func("sn1/bedrock-pi/coherency-pending",

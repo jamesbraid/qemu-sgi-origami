@@ -96,6 +96,8 @@ struct SGIBedrockState {
     SGIBedrockXBState xb;
     qemu_irq hardware_irq[2 * SGI_BEDROCK_PI_PROCESSORS *
                            SGI_BEDROCK_PI_HW_IRQS];
+    /* One bit per hardware_irq line driven high; see bedrock_forward_irq(). */
+    uint32_t hardware_irq_high;
     qemu_irq nmi[2 * SGI_BEDROCK_PI_PROCESSORS];
     qemu_irq cpu_enable[2 * SGI_BEDROCK_PI_PROCESSORS];
     /*
