@@ -1124,6 +1124,8 @@ static void pcf8584_realize(DeviceState *dev, Error **errp)
             return;
         }
         s->bus = i2c_init_bus_type(TYPE_I2C_WIRE, dev, "i2c");
+        /* The strong "bus" link drops a reference when this device goes. */
+        object_ref(OBJECT(s->bus));
     } else if (pcf8584_on_wire(s)) {
         /*
          * clock_after_loss is false: a loser stops contributing to the
