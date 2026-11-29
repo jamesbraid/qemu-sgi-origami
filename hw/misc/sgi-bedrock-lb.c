@@ -667,6 +667,12 @@ bool sgi_bedrock_lb_rt_own_clock(SGIBedrockLBState *s)
     return s->rtc_local & LB_RTC_LOCAL_USE_INTERNAL;
 }
 
+/* The counter's tick: (maximum count in bits 13:4 + 1) times 10 ns. */
+uint32_t sgi_bedrock_lb_rt_tick_ns(SGIBedrockLBState *s)
+{
+    return (((s->rtc_local >> 4) & 0x3ff) + 1) * 10;
+}
+
 /* Whether this node drives the global clock the other nodes may follow. */
 bool sgi_bedrock_lb_rt_drives_global(SGIBedrockLBState *s)
 {

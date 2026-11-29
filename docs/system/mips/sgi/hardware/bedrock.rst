@@ -571,10 +571,10 @@ The counter is 55 bits, wraps to zero and counts the clock the local
 block supplies (``hubpi.h``), a *software expectation*. Linux SN1
 gives that clock as 1,250 kHz (``sn1/ip27config.h``), and every
 MIPS consumer assumes 1,250,000 Hz, a *software expectation*. The model
-counts at that fixed rate on QEMU's virtual clock, an *approximation*.
-The local block's clock controls stop and restart it but never change
-the rate (:ref:`sgi-bedrock-lb-rtc`). A write to the counter sets the
-count. Each interface keeps its own counter.
+counts on QEMU's virtual clock at the rate the local block's maximum
+count gives, 1,250,000 Hz at the 79 the stock PROM and IRIX store
+(:ref:`sgi-bedrock-lb-rtc`). A write to the counter sets the count.
+Each interface keeps its own counter.
 
 When the counter equals a slot's real-time compare, that slot's
 real-time pending bit sets; when the counter's low 32 bits equal the
@@ -1680,9 +1680,14 @@ words the model supplies, so it is no evidence of its own. The IRIX
 field of 79. That the field divides a 200 MHz clock into the counter's
 rate is therefore *inferred*, from the formula and that IRIX value. At
 the table's default of 100 the tick would be 1.01 microseconds. The
-model's counter keeps a fixed 1,250,000 Hz whatever the field holds, an
-*approximation*; a counter whose rate follows the field is a separate
-change.
+model's counter ticks (maximum count + 1) times 10 ns, so the table's
+reset value of 100 counts at 990,099 Hz until a guest stores another. A
+store of a new maximum count retimes a running counter from the count it
+holds. A node counting the global clock takes the rate of the node that
+drives it. That the global clock carries the driver's rate is *inferred*.
+That the field sets the rate at all is *inferred* from the PROM's
+formula and the IRIX value above; the rates it gives are an
+*approximation* of the chip's.
 
 The model keeps written values to their defined fields.
 
@@ -2334,8 +2339,8 @@ Model limits
   interrupt writes and the current-cell check on the L1 UART windows.
 - CPU enable does not stop a processor. The processor interface's
   remap and error-forward fields route nothing.
-- The real-time counter runs at a fixed 1,250,000 Hz. The local block's
-  clock controls stop and restart it; no field changes its rate.
+- The real-time counter's rate is the one the local block's maximum count
+  implies, an inferred reading of that field; nothing else changes it.
 - The graphics write stall and the interrupt counter are not
   modelled.
 - Block transfers finish inside the starting write; nothing can be

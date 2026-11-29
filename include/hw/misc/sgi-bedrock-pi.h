@@ -90,6 +90,8 @@ struct SGIBedrockPIState {
     bool rt_held;
     uint64_t rt_migrate_count;
     uint16_t rt_migrate_phase_ns;
+    /* Nanoseconds per count, from the local block's maximum count. */
+    uint32_t rt_tick_ns;
     uint64_t rt_compare[2];
     uint32_t profile_compare;
     uint8_t rt_pending[2];
@@ -130,7 +132,8 @@ struct SGIBedrockPIState {
  * does. A stopped counter keeps its count, stores set that count only, and
  * the compares and the profile compare match nothing.
  */
-void sgi_bedrock_pi_set_rt_running(SGIBedrockPIState *s, bool running);
+void sgi_bedrock_pi_set_rt_clock(SGIBedrockPIState *s, bool running,
+                                 uint32_t tick_ns);
 void sgi_bedrock_pi_set_lb_error(SGIBedrockPIState *s, bool level);
 void sgi_bedrock_pi_set_ni_error(SGIBedrockPIState *s, bool level);
 void sgi_bedrock_pi_set_xb_error(SGIBedrockPIState *s, bool level);

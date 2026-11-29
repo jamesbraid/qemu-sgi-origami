@@ -103,8 +103,8 @@
 #define PI_REFLECT_MASK ((1ULL << 54) | (1ULL << 55) | \
                          (1ULL << 62) | (1ULL << 63))
 #define PI_RT_MASK ((1ULL << 55) - 1)
-#define PI_RT_HZ 1250000
-#define PI_RT_TICK_NS (NANOSECONDS_PER_SECOND / PI_RT_HZ)
+/* The tick before the local block first sets one: 1,250,000 Hz. */
+#define PI_RT_TICK_DEFAULT_NS 800
 
 static uint64_t pi_rt_count_at(SGIBedrockPIState *s, int64_t now)
 {
@@ -114,7 +114,7 @@ static uint64_t pi_rt_count_at(SGIBedrockPIState *s, int64_t now)
     if (s->rt_held || delta < 0) {
         return s->rt_base;
     }
-    return (s->rt_base + delta / PI_RT_TICK_NS) & PI_RT_MASK;
+    return (s->rt_base + delta / s->rt_tick_ns) & PI_RT_MASK;
 }
 
 static uint64_t pi_rt_count(SGIBedrockPIState *s)
@@ -126,11 +126,11 @@ static void pi_arm_rt(SGIBedrockPIState *s, unsigned cpu)
 {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     int64_t elapsed = MAX(now - s->rt_base_ns, 0);
-    uint64_t phase = elapsed % PI_RT_TICK_NS;
+    uint64_t phase = elapsed % s->rt_tick_ns;
     uint64_t ticks = ((s->rt_compare[cpu] - pi_rt_count(s) - 1) &
                       PI_RT_MASK) + 1;
     uint64_t max_ticks = ((uint64_t)(INT64_MAX - now) + phase) /
-                         PI_RT_TICK_NS;
+                         s->rt_tick_ns;
     uint64_t chunk;
 
     /* A stopped counter reaches no compare. */
@@ -151,18 +151,18 @@ static void pi_arm_rt(SGIBedrockPIState *s, unsigned cpu)
     chunk = MIN(ticks, max_ticks);
     s->rt_timer_match[cpu] = chunk == ticks;
     timer_mod_ns(s->rt_timer[cpu],
-                 now - phase + chunk * PI_RT_TICK_NS);
+                 now - phase + chunk * s->rt_tick_ns);
 }
 
 static void pi_arm_profile(SGIBedrockPIState *s)
 {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     int64_t elapsed = MAX(now - s->rt_base_ns, 0);
-    uint64_t phase = elapsed % PI_RT_TICK_NS;
+    uint64_t phase = elapsed % s->rt_tick_ns;
     uint32_t count = pi_rt_count(s);
     uint64_t ticks = (uint32_t)(s->profile_compare - count);
     uint64_t max_ticks = ((uint64_t)(INT64_MAX - now) + phase) /
-                         PI_RT_TICK_NS;
+                         s->rt_tick_ns;
 
     if (s->rt_held) {
         timer_del(s->profile_timer);
@@ -176,7 +176,7 @@ static void pi_arm_profile(SGIBedrockPIState *s)
         return;
     }
     timer_mod_ns(s->profile_timer,
-                 now - phase + ticks * PI_RT_TICK_NS);
+                 now - phase + ticks * s->rt_tick_ns);
 }
 
 static uint64_t pi_pending1(SGIBedrockPIState *s)
@@ -278,25 +278,9 @@ static void pi_rearm_timers(SGIBedrockPIState *s)
     pi_arm_profile(s);
 }
 
-void sgi_bedrock_pi_set_rt_running(SGIBedrockPIState *s, bool running)
+/* A match that came due before a stop or a retime has happened. */
+static void pi_rt_fire_due(SGIBedrockPIState *s, int64_t now)
 {
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    bool is_running = !s->rt_held;
-
-    if (running == is_running) {
-        return;
-    }
-    if (running) {
-        /* rt_base holds the count it stopped at. */
-        s->rt_held = false;
-        s->rt_base_ns = now;
-        pi_rearm_timers(s);
-        return;
-    }
-    /*
-     * A match that came due before the stop has happened. No qtest reaches
-     * this: its clock runs every timer that is due before it returns.
-     */
     for (unsigned cpu = 0; cpu < 2; cpu++) {
         if (s->rt_timer_match[cpu] && timer_pending(s->rt_timer[cpu]) &&
             timer_expire_time_ns(s->rt_timer[cpu]) <= now) {
@@ -308,8 +292,42 @@ void sgi_bedrock_pi_set_rt_running(SGIBedrockPIState *s, bool running)
         s->profile_pending[0] = 1;
         s->profile_pending[1] = 1;
     }
+}
+
+void sgi_bedrock_pi_set_rt_clock(SGIBedrockPIState *s, bool running,
+                                 uint32_t tick_ns)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    bool is_running = !s->rt_held;
+
+    if (running == is_running && tick_ns == s->rt_tick_ns) {
+        return;
+    }
+    if (!running && !is_running) {
+        s->rt_tick_ns = tick_ns;
+        return;
+    }
+    if (running && !is_running) {
+        /* rt_base holds the count it stopped at. */
+        s->rt_tick_ns = tick_ns;
+        s->rt_held = false;
+        s->rt_base_ns = now;
+        pi_rearm_timers(s);
+        return;
+    }
+    /*
+     * No qtest reaches a due match here: its clock runs every timer that is
+     * due before it returns.
+     */
+    pi_rt_fire_due(s, now);
     s->rt_base = pi_rt_count_at(s, now);
-    s->rt_held = true;
+    s->rt_tick_ns = tick_ns;
+    if (running) {
+        /* A new rate: count on from here at it. */
+        s->rt_base_ns = now;
+    } else {
+        s->rt_held = true;
+    }
     pi_rearm_timers(s);
     sgi_bedrock_pi_recompute(s);
 }
@@ -511,7 +529,7 @@ static void pi_gfx_stall(SGIBedrockPIState *s, unsigned slot)
  * real-time counter's 1.25 MHz, its choice, so IRIX's compare of 20000 is 16
  * ms of machine time.
  */
-#define PI_GFX_INT_TICK_NS      PI_RT_TICK_NS
+#define PI_GFX_INT_TICK_NS      PI_RT_TICK_DEFAULT_NS
 
 static void pi_gfx_int_sync(SGIBedrockPIState *s, unsigned slot)
 {
@@ -1267,7 +1285,7 @@ static int pi_pre_save(void *opaque)
     int64_t elapsed = MAX(now - s->rt_base_ns, 0);
 
     s->rt_migrate_count = pi_rt_count(s);
-    s->rt_migrate_phase_ns = elapsed % PI_RT_TICK_NS;
+    s->rt_migrate_phase_ns = elapsed % s->rt_tick_ns;
     return 0;
 }
 
@@ -1287,8 +1305,8 @@ bool sgi_bedrock_pi_select_pending_route(SGIBedrockPIState *s,
 
 static const VMStateDescription vmstate_pi = {
     .name = TYPE_SGI_BEDROCK_PI,
-    .version_id = 7,
-    .minimum_version_id = 7,
+    .version_id = 8,
+    .minimum_version_id = 8,
     .pre_save = pi_pre_save,
     .post_load = pi_post_load,
     .fields = (const VMStateField[]) {
@@ -1324,6 +1342,7 @@ static const VMStateDescription vmstate_pi = {
         VMSTATE_INT64(rt_base_ns, SGIBedrockPIState),
         VMSTATE_UINT64(rt_migrate_count, SGIBedrockPIState),
         VMSTATE_UINT16(rt_migrate_phase_ns, SGIBedrockPIState),
+        VMSTATE_UINT32(rt_tick_ns, SGIBedrockPIState),
         VMSTATE_BOOL(rt_held, SGIBedrockPIState),
         VMSTATE_UINT64_ARRAY(rt_compare, SGIBedrockPIState, 2),
         VMSTATE_UINT32(profile_compare, SGIBedrockPIState),
@@ -1372,6 +1391,7 @@ static void pi_init(Object *obj)
     s->cpu_protect = UINT64_MAX;
     s->io_protect = UINT64_MAX;
     s->region_present = UINT64_MAX;
+    s->rt_tick_ns = PI_RT_TICK_DEFAULT_NS;
     notifier_list_init(&s->cached_alias_notifiers);
     for (unsigned cpu = 0; cpu < 2; cpu++) {
         s->rt_line[cpu].pi = s;

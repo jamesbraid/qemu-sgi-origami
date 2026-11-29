@@ -73,6 +73,10 @@ II_SCRATCH_0 = 0x400150
 LB_SCRATCH_1 = 0x608008
 LB_SCRATCH_3 = 0x608018
 LB_SCRATCH_3_TEST_AND_SET = 0x608058
+LB_RTC_LOCAL = 0x604200
+# Use-internal, global-clock enable and maximum count 79: the 1.25 MHz tick
+# the stock PROM programs at start; the control's reset value is slower.
+RTC_LOCAL_PROM = 0x1000004f1
 PI_CPU_NUMBER = 0x20
 PI_RT_COMPARE_A = 0x108
 PI_RT_COUNTER = 0x30100
@@ -226,6 +230,10 @@ def emit_prologue(program, late_b=False):
     program.li64(R_S4, HUB_WINDOW | LB_SCRATCH_3_TEST_AND_SET)
     program.li64(R_S5, HUB_WINDOW | LB_SCRATCH_3)
     program.li64(R_S6, HUB_WINDOW | PI_RT_COUNTER)
+
+    program.li64(R_T0, RTC_LOCAL_PROM)
+    program.li64(R_T1, HUB_WINDOW | LB_RTC_LOCAL)
+    sd(program, R_T0, R_T1, 0)
 
     # This processor's state block, by its processor number.
     program.li64(R_S1, 0x9000000000000000 | STATE_PHYS)
