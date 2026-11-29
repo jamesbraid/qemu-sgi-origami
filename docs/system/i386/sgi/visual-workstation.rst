@@ -1090,9 +1090,26 @@ before it powers down (*software expectation*). The HAL's power-off path writes 
 stop-grant cycle (only its NMI handler does), and it does not clear the status
 register (*software expectation*, HAL, chips hal-requirements HR-PWR row, not
 yet re-reviewed). The HAL arms the power button
-with ``0x100`` in the enable word and suspends on its event (*software
-expectation*, HAL). The general-purpose input byte at ``0xfb2`` is
-at ``+0x32``.
+with ``0x100`` in the enable word (*software expectation*, HAL). The
+general-purpose input byte at ``0xfb2`` is at ``+0x32``.
+
+A press has no dialog and no shutdown request. The HAL's handler for ISA
+IRQ 9 runs in two stages: the first, behind the 8259's line on Cobalt, polls
+the 8259, ends the interrupt and sends the processor an interrupt to itself
+with vector ``0xb8``; the second reads the status word, writes bit 8 back to
+clear it, writes CMOS byte ``0x61`` = ``0x5a`` and ``0x2000`` to ``0xf84``,
+which powers the machine off at once (*software expectation*, NT 4.0 SGI HAL
+``halborg.dll`` read in guest memory; the Windows 2000 HAL file was not
+matched byte for byte). QEMU reports ``SHUTDOWN`` with ``guest-shutdown``
+within 50 milliseconds of ``system_powerdown`` (NT 4.0 on ``visws320`` and
+``visws540``, Windows 2000 SP4 on both, at the desktop, one run each, host
+load 120 to 430). The model must not repeat the line's
+message ahead of the second stage's vector: see the sequence in
+:ref:`sgi-visws-cobalt`. The build 2223 pre-release Windows XP HAL does the
+same on IRQ 9 and also registers a power-state handler with
+``ZwPowerInformation(6, ...)`` (*software expectation*, chips xp-2223 record).
+The Windows 2000 SP4 HAL registers one too (*software expectation*, same
+record).
 
 The model powers the machine off on the write of ``0x2000`` to the control
 word, whether or not the special cycle follows (*approximation*; enough

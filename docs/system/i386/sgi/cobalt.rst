@@ -399,7 +399,37 @@ line, as an I/O APIC does with its remote interrupt request bit, is
 in-service state: delivery follows the line level and the mask
 (*approximation*). The model decides to deliver after each write of an
 entry's low word and of its high word, and sends one message each time an
-enabled, unmasked line rises. A low word write that unmasks a line that is
+enabled, unmasked line rises, with one exception: it sends no message for a
+line within 50 microseconds of the line's previous message. A rise inside
+that time waits for its end. Rises that wait collapse into one message with
+the vector the entry then holds, and a rise that ends before the wait does
+sends none. The timer's entry is exempt (*approximation*). The time is not a
+measurement: without it the messages came about 6 microseconds apart
+on the model, and the time is several times that. A polled 8259 that still
+has a level input asserted after its end of interrupt raises the line again
+before the HAL has written the local APIC's end-of-interrupt register. Sent
+at once, the repeat message reaches the local APIC ahead of the second-stage
+vector the HAL queued for itself in the same priority class, and the HAL
+never runs the second stage (model runs of NT 4.0 and Windows 2000 at the
+power button). What a real controller does with a line still asserted after the end
+of interrupt is *unknown*; a bus capture of the messages after that end would
+settle it. The HAL appears to rely on Cobalt delivering again after the local
+APIC's end of interrupt while the 8259's output is still high (*inferred*,
+chips hal-hot-path record), which the wait keeps: the repeat leaves after it.
+
+Limits of the wait (*approximation*). A level device that re-asserts within
+50 microseconds of the line's previous message gets its next interrupt up to
+that much late, and a level source that falls inside the wait is never
+signalled. The wait runs on the virtual clock, which keeps running while the
+host does not schedule the processor's thread. If that thread stops for
+longer than the wait between the first-stage message and the HAL's write of
+the second-stage vector, the repeat can leave before that vector is queued,
+and one more first-stage run goes ahead of it. That the next cycle recovers
+is *inferred* from the model's code, not observed; a guest run with the
+processor thread stopped for a few milliseconds during a power button press
+would settle it.
+
+A low word write that unmasks a line that is
 still asserted uses the destination last written. Linux 2.6's acknowledge
 rewrites only the low word, so waiting for the high word would lose a line
 that is still asserted (*approximation*, because the HAL always writes
