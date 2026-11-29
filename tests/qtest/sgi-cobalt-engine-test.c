@@ -1425,6 +1425,161 @@ static void gpu_migration(void)
     unlink(uri + 5);
 }
 
+static void wait_status(QTestState *qts, const char *want)
+{
+    for (unsigned tries = 0; tries < 200; tries++) {
+        QDict *resp = qtest_qmp(qts, "{'execute': 'query-status'}");
+        const char *status = qdict_get_str(qdict_get_qdict(resp, "return"),
+                                           "status");
+        bool done = !strcmp(status, want);
+
+        qobject_unref(resp);
+        if (done) {
+            return;
+        }
+        qtest_clock_step(qts, 1000000);
+        g_usleep(10000);
+    }
+    g_assert_not_reached();
+}
+
+static unsigned count_of(const char *path, const char *text)
+{
+    g_autofree char *contents = NULL;
+    unsigned n = 0;
+
+    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    for (const char *at = contents; (at = strstr(at, text)); at++) {
+        n++;
+    }
+    return n;
+}
+
+/* A GPU failure in a batch stops the machine, once, and a reset keeps it so. */
+static void gpu_fault_case(unsigned kind)
+{
+    static const char *const text[] = { "", "refused the submission",
+                                        "wait for GPU: Timeout",
+                                        "wgpu device lost" };
+    g_autofree char *errs = g_strdup_printf("%s/stderr-%u", tmp_dir, serial++);
+    g_autofree char *redirect = g_strdup_printf("2>%s", errs);
+    g_autofree char *adapter = NULL;
+    uint32_t a[64], b[64];
+    size_t na, nb;
+    QTestState *qts;
+
+    na = shaded_triangle(a, 4, 4);
+    nb = shaded_triangle(b, 30, 2);
+    qts = start_mode("gpu", redirect);
+    adapter = qom_str(qts, "x-gpu-adapter");
+    buffers(qts);
+    node(qts, 0, a, na, 0);
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': %s, 'property': 'x-test-gpu-fault', 'value': %u}}",
+        ENGINE_PATH, kind);
+    go(qts, 0);
+    wait_status(qts, "internal-error");
+
+    g_assert_cmpuint(count_of(errs, "stopping the machine"), ==, 1);
+    g_assert_cmpuint(count_of(errs, adapter), >=, 1);
+    g_assert_cmpuint(count_of(errs, text[kind]), >=, 1);
+    if (kind != 3) {
+        g_assert_cmpuint(count_of(errs, "failed in a 3D draw batch"), ==, 1);
+    }
+    /* The batch was lost, and a later one does not run, on the CPU either. */
+    g_assert_cmphex(rd(qts, CAUSE), ==, 0xffffffff);
+    node(qts, 128, b, nb, 0);
+    go(qts, 128);
+    g_assert_cmphex(pixel32(qts, 4, 4), ==, 0);
+    g_assert_cmphex(pixel32(qts, 30, 2), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, LINK_OWNED);
+
+    /* A reset leaves the engine faulted: the first access stops it again. */
+    qtest_system_reset(qts);
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    g_assert_cmphex(rd(qts, CAUSE), ==, 0xffffffff);
+    wait_status(qts, "internal-error");
+    g_assert_cmpuint(count_of(errs, "stopping the machine"), ==, 2);
+    qtest_quit(qts);
+}
+
+/* The device is lost with no batch in flight, and then with the VM paused. */
+static void gpu_loss_without_a_batch(void)
+{
+    g_autofree char *errs = g_strdup_printf("%s/stderr-%u", tmp_dir, serial++);
+    g_autofree char *redirect = g_strdup_printf("2>%s", errs);
+    uint32_t a[64];
+    size_t na = shaded_triangle(a, 4, 4);
+    QTestState *qts;
+
+    if (!need_gpu()) {
+        return;
+    }
+    qts = start_mode("gpu", redirect);
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': %s, 'property': 'x-test-gpu-fault', 'value': 4}}",
+        ENGINE_PATH);
+    wait_status(qts, "internal-error");
+    g_assert_cmpuint(count_of(errs, "stopping the machine"), ==, 1);
+    g_assert_cmpuint(count_of(errs, "device lost"), >=, 1);
+    qtest_quit(qts);
+
+    /* A fault that comes while paused stops the machine when it runs again. */
+    qts = start_mode("gpu", "");
+    buffers(qts);
+    node(qts, 0, a, na, 0);
+    qtest_qmp_assert_success(qts, "{'execute': 'stop'}");
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': %s, 'property': 'x-test-gpu-fault', 'value': 1}}",
+        ENGINE_PATH);
+    go(qts, 0);
+    g_assert_cmphex(rd(qts, CAUSE), ==, 0xffffffff);
+    wait_status(qts, "paused");
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    wait_status(qts, "internal-error");
+    qtest_quit(qts);
+}
+
+static void gpu_fault_stops_the_machine(void)
+{
+    if (!need_gpu()) {
+        return;
+    }
+    for (unsigned kind = 1; kind <= 3; kind++) {
+        gpu_fault_case(kind);
+    }
+}
+
+/* A primitive the GPU declines goes to the CPU: routing is not a failure. */
+static void gpu_declined_is_not_a_fault(void)
+{
+    g_autofree char *errs = g_strdup_printf("%s/stderr-%u", tmp_dir, serial++);
+    g_autofree char *redirect = g_strdup_printf("2>%s", errs);
+    QTestState *qts;
+    GpuStats st;
+    uint32_t p[64];
+    size_t n;
+
+    if (!need_gpu()) {
+        return;
+    }
+    n = shaded_triangle(p, 4, 4);
+    /* Texturing on, no texture bound: the CPU draws it untextured. */
+    p[12] |= 1 << 18;
+    qts = start_mode("gpu", redirect);
+    buffers(qts);
+    node(qts, 0, p, n, 0);
+    go(qts, 0);
+    st = gpu_stats(qts);
+    g_assert_cmpuint(st.cpu, ==, 1);
+    g_assert_cmpuint(st.recorded, ==, 0);
+    g_assert_cmphex(pixel32(qts, 4, 4), !=, 0);
+    g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, 0);
+    wait_status(qts, "running");
+    g_assert_cmpuint(count_of(errs, "stopping the machine"), ==, 0);
+    qtest_quit(qts);
+}
+
 static void run_with(const void *fn, const char *mode)
 {
     gpu = true;
@@ -1526,13 +1681,21 @@ int main(int argc, char **argv)
                         gpu_reset, run_gpu_back);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/stop",
                         gpu_stop, run_gpu_back);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/fault-stops-the-machine",
+                        gpu_fault_stops_the_machine, run_gpu_back);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/loss-without-a-batch",
+                        gpu_loss_without_a_batch, run_gpu_back);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/declined-is-not-a-fault",
+                        gpu_declined_is_not_a_fault, run_gpu_back);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/migration",
                         gpu_migration, run_gpu_back);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);
+        g_autofree char *errs = g_strdup_printf("%s/stderr-%u", tmp_dir, i);
 
         unlink(log);
+        unlink(errs);
     }
     rmdir(tmp_dir);
     return ret;

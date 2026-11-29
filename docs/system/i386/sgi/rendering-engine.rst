@@ -1189,8 +1189,8 @@ of bytes where the kernels' page differs, so a CPU store to other bytes of the
 page while the batch runs stays, as a device's DMA to part of a page would. A
 store to the very bytes a kernel draws is the engine's, as the later write.
 Every run is its own write however many a page has (up to 2048), so no byte a
-kernel left as the batch read it is written. A failure of the device drops the
-batch being run, logs it, and leaves later triangles to the CPU.
+kernel left as the batch read it is written. A failure of the device is a
+device fault (see Device fault below).
 
 A draw into pixels the guest's tables do not back is logged once a batch
 rather than once a triangle. Two buffers that share pages, or a draw whose
@@ -1287,7 +1287,7 @@ has not been run (*unknown*).
 The CPU draws the plane instead, and the model says nothing of it, where the
 GPU cannot give the CPU's picture: a line or a tile that is not RAM (the CPU
 shows zeros and logs it once), a page frame at 4 GB or above, a plane with more
-pages than the pool, a plane over 4096 pixels, or a device that failed. Such a
+pages than the pool, or a plane over 4096 pixels. Such a
 plane stays on the CPU until the guest writes an Arsenic register. A row of a
 frame buffer that straddles two RAM regions is a bus failure to the CPU and
 black; the pool reads each page, so the GPU shows it (not exercised, *unknown*).
@@ -1307,11 +1307,58 @@ option or second build directory is needed; the crate's own default build still
 has no wgpu. ``cargo test --features gpu`` in ``rust/sgi-cobalt`` runs the
 back end's tests and skips without an adapter unless ``COBALT_REQUIRE_GPU=1``.
 
-A device lost after start is logged with the adapter's message; the batch being
-run is lost and later triangles draw on the CPU (*approximation*: the graphics
-plan stops the machine instead). The qtest reads the back end's counters and
-adapter through the test-only string properties ``x-gpu-stats`` and
-``x-gpu-adapter``.
+Device fault
+------------
+
+A GPU failure or timeout during any command is a device fault: an adapter
+that is lost, refuses a submission or a map, fails a readback, reports a
+validation error, or does not answer a wait in time. It covers every kind of
+batch (3D draws, pixel transfers, a scan-out compose) and a device lost between
+commands. The engine stops: the batch being run is lost, its nodes are not
+handed back, nothing after it runs on the GPU, and the CPU does not redraw it.
+QEMU reports one error line, naming the adapter, the kind of batch and the
+adapter's message, and stops the machine in the ``internal-error`` run state
+(``query-status`` shows it). The real board has no engine that loses a batch,
+so the stop is an *approximation* of one that never fails, chosen over drawing
+on with lost pixels. Restart QEMU with ``x-gpu=off`` or ``on`` to run the
+guest on the CPU engine.
+
+A primitive or state the kernels do not take (above) is not a failure. It goes
+to the CPU reference, in order with the GPU's triangles, as always, and the
+machine runs on.
+
+The wait for the GPU is bounded. The shared GPU crate waits for a submission in
+20 polls of 30 s, with a warning after each, then reports a timeout and the
+fault, so a hung adapter ends the run after ten minutes; the read-back then
+waits up to 30 s more for the buffer-mapping callback and faults if it does not
+come. A slow adapter is not taken for a lost one. A cold shader compile on a
+software adapter takes about 25 s, and a frame's batch on llvmpipe about 0.55 s
+(measured at host load 150 to 320), far under the bound. A lost
+device or a refused submission is reported by the adapter's own error callbacks
+as soon as wgpu sees it, without waiting for the bound (*inferred*: the tests
+inject these failures, and none has been provoked on a real adapter).
+
+The faulted engine answers every register read with all ones, drops every
+register write, reads zeros from the windows, and runs no node. Its state is
+not saved: a machine with a faulted engine refuses to migrate. A device lost
+between commands, or a failure that arrives while the machine is paused, stops
+the machine the same way, at the next ``cont`` in the second case. With
+``x-gpu`` on or ``gpu``, or with ``x-ram-window``, any engine fault stops the
+machine, including a panic in the engine's thread; the error line then names
+the engine's own message. With none of them the engine is inline, a fault
+stops only the engine, and the error line says so.
+
+A guest reset does not clear a fault of the GPU back end or of a tile thread,
+and nothing in the machine can. A panic of the command processor's own step is
+the exception: the reset resets the engine and clears that fault. In
+``internal-error`` a bare ``cont`` is refused ("Resetting the Virtual Machine
+is required"), so ``system_reset`` comes first. After the ``cont`` that
+follows, the first access reports and stops the machine again, once for each
+reset. Only a new QEMU process recovers.
+
+The qtest reads the back end's counters and adapter through the test-only
+string properties ``x-gpu-stats`` and ``x-gpu-adapter``, and makes the next
+batch fail, or the device be lost at once, through ``x-test-gpu-fault``.
 
 Trace and replay
 ================
@@ -1569,7 +1616,7 @@ With the ``gpu`` feature, tests run packet streams over the same guest RAM on
 the CPU path and the GPU path and compare every byte: shaded and flat
 triangles, both depth formats with every comparison, a cube, culled, clipped
 and unbacked triangles, scissor, window clip and origin, 16-bit colour, depth
-only, the CPU fallback in order with GPU triangles, a small pool, a full batch,
+only, the CPU reference in order with GPU triangles, a small pool, a full batch,
 a table entry rewritten between triangles, a ring of nodes, the pool kept
 current by the engine's own stores alone, polygon offset, and 200 random streams. Each of five changes
 to a kernel's text (edge rule, depth table, depth shift, colour packing, a
@@ -1586,8 +1633,13 @@ the pinning scene of each stage drawing on the kernel. And one change to a
 constant or an operand in each stage's kernel text (colour sum, fog and its
 interpolation, alpha test reference and mask, blend rounding and factors, the
 16-bit blend, logic operation, colour mask, stencil operation, write mask,
-read mask and function, the offset's add and its two clamps) must make a scene differ. They need an adapter and skip
-without one (``COBALT_REQUIRE_GPU=1`` makes that a failure).
+read mask and function, the offset's add and its two clamps) must make a scene
+differ. A batch that fails (a refused submission, a timed-out wait) and a
+device lost before a command each stop the engine with the CPU drawing
+nothing, its nodes still owned, and the fault kept across a reset, while a
+primitive the kernels decline, and a compose into a destination too small, are
+no fault. They need an adapter and skip without one (``COBALT_REQUIRE_GPU=1``
+makes that a failure).
 The 3D path has pinning tests for coverage and the edge rule, snapping,
 shading, the viewport and matrix paths, depth in both formats and every
 comparison function, culling, rejects, the scissor and window clip, points
@@ -1606,7 +1658,12 @@ drives the device with packets in guest memory and checks the buffer, the
 interrupt line, the timed look of a waiting engine, reset and migration, and
 draws one shaded triangle, one lit translucent triangle and the catalogue's
 textured quad through the doorbell: a 64 by 64 host image uploaded as 64
-textured lines, then a fan sampling it.
+textured lines, then a fan sampling it. With ``x-gpu=gpu`` it makes the next
+batch fail three ways and checks that the machine stops in ``internal-error``
+with one error line naming the adapter, that nothing later draws, and that a
+reset and ``cont`` stop it again at the first access. A device lost with no
+batch in flight, and a failure while paused, stop it too. A primitive the GPU
+declines is drawn by the CPU with the machine running.
 
 The GPU back end is accepted on scenes held in ``rust/sgi-cobalt/src/tests/gpu_scenes.rs``.
 A scene is a guest RAM image with one owned node of packets, so the CPU
