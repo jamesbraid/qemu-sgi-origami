@@ -122,6 +122,7 @@ pub mod mode {
     pub const BLEND: u32 = 1 << f::en_blend::SHIFT;
     pub const STENCIL_TEST: u32 = 1 << f::en_stencil_test::SHIFT;
     pub const COLOUR_MASK: u32 = 1 << f::en_color_mask::SHIFT;
+    pub const DITHER: u32 = 1 << f::en_dither::SHIFT;
 }
 
 /// Primitive types, bits 31:29 of the primitive mode word.

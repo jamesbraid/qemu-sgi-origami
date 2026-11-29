@@ -12,7 +12,6 @@ use super::*;
 use crate::board::CobaltEngine;
 use crate::engine::Engine;
 use crate::regs::*;
-use crate::rendering_engine::draw_mode as m;
 use crate::span::GuestRam;
 
 const RAM: usize = 16 << 20;
@@ -791,10 +790,10 @@ fn the_states_the_model_only_notes_draw_on_the_gpu() {
         Vtx(90.0, 20.0, 0.5, GREEN),
         Vtx(30.0, 80.0, 0.9, BLUE),
     ];
-    // A real GL driver keeps dither on; the CPU draws these without the state and notes it.
-    let on = [1 << m::en_dither::SHIFT, mode::POLY_STIPPLE];
+    // The CPU draws these without the state and notes it.
+    let on = [mode::POLY_STIPPLE];
     let tris = on.map(|bit| tri(TEST | WRITE | mode::SMOOTH | bit, 1, v));
-    let s = same(&a, "noted", noisy(5), &Setup::default(), &tris, 2);
+    let s = same(&a, "noted", noisy(5), &Setup::default(), &tris, 1);
     assert_eq!(s.cpu, 0, "{s:?}");
 }
 

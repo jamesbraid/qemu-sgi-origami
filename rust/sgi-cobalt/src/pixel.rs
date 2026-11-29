@@ -135,11 +135,16 @@ pub fn blend(word: u32, k: u32, s: u32, d: u32) -> u32 {
     })
 }
 
-/// The buffer pixel after blending colour word `s` over its pixel `dst`. A
-/// buffer without alpha reads as opaque.
-pub fn blend_into(word: u32, k: u32, s: u32, dst: u32, depth: Depth) -> u32 {
+/// The colour word of blending `s` over the buffer pixel `dst`. A buffer
+/// without alpha reads as opaque.
+pub fn blend_colour(word: u32, k: u32, s: u32, dst: u32, depth: Depth) -> u32 {
     let seen = pixel_to_test_word(dst, depth) | if depth == Depth::B16 { 0xff } else { 0 };
-    colour_to_pixel(blend(word, k, s, seen), depth)
+    blend(word, k, s, seen)
+}
+
+/// The buffer pixel after blending colour word `s` over its pixel `dst`.
+pub fn blend_into(word: u32, k: u32, s: u32, dst: u32, depth: Depth) -> u32 {
+    colour_to_pixel(blend_colour(word, k, s, dst, depth), depth)
 }
 
 /// A stencil operation on the stored byte `s` with reference `r`: keep, zero,
@@ -164,6 +169,17 @@ pub fn colour_to_pixel(c: u32, depth: Depth) -> u32 {
         Depth::B16 => ((c >> 27) << 11) | (((c >> 19) & 31) << 6) | (((c >> 11) & 31) << 1),
         Depth::B32 => c,
     }
+}
+
+/// The 4 by 4 Bayer matrix, row by row: the model's choice, not the engine's (see "Dither" in the page).
+const BAYER: [u32; 16] = [0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5];
+
+/// The colour with half the matrix entry for pixel (x, y) added to red, green and blue,
+/// saturating, so truncation to five bits dithers. Alpha is left alone.
+pub fn dither(c: u32, x: u32, y: u32) -> u32 {
+    let t = BAYER[(y & 3) as usize * 4 + (x & 3) as usize] >> 1;
+    let add = |sh: u32| ((c >> sh & 0xff) + t).min(255) << sh;
+    add(24) | add(16) | add(8) | (c & 0xff)
 }
 
 /// A pixel as the colour word the colour test compares: 8-bit channels

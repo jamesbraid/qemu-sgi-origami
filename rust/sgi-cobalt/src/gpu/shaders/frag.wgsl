@@ -126,6 +126,21 @@ fn pixel16(c: u32) -> u32 {
     return ((c >> 27u) << 11u) | (((c >> 19u) & 31u) << 6u) | (((c >> 11u) & 31u) << 1u);
 }
 
+// A colour with half the 4 by 4 Bayer entry of pixel (x, y) added to red, green and blue,
+// saturating; `pixel16` then keeps five bits. `src/pixel.rs` `dither`, entries packed 4 bits each.
+fn dither(c: u32, x: u32, y: u32) -> u32 {
+    let i = (y & 3u) * 4u + (x & 3u);
+    var word = 0x6e4ca280u;
+    if i >= 8u {
+        word = 0x5d7f91b3u;
+    }
+    let t = ((word >> ((i & 7u) * 4u)) & 15u) >> 1u;
+    let r = min(((c >> 24u) & 255u) + t, 255u);
+    let g = min(((c >> 16u) & 255u) + t, 255u);
+    let b = min(((c >> 8u) & 255u) + t, 255u);
+    return (r << 24u) | (g << 16u) | (b << 8u) | (c & 255u);
+}
+
 fn widen5(v: u32) -> u32 {
     return (v << 3u) | (v >> 2u);
 }

@@ -7,11 +7,13 @@ use crate::draw::{read_span, surface};
 use crate::engine::State;
 use crate::mem::Memory;
 use crate::pixel::{
-    blend_into, colour_to_pixel, compare, depth16_encode, rop, stencil_op, test_mask, Depth,
+    blend_colour, colour_to_pixel, compare, depth16_encode, dither, rop, stencil_op, test_mask,
+    Depth,
 };
 use crate::regs::mode;
 use crate::rendering_engine::{
-    color_test_mode, depth_test, draw_mode as m, logic_op, prim_mode, stencil_mode, sz_format,
+    color_format, color_test_mode, depth_test, draw_mode as m, logic_op, prim_mode, stencil_mode,
+    sz_format,
 };
 use crate::surface::Surface;
 use crate::texture::{Coords, Sampler, TexVert};
@@ -77,10 +79,7 @@ const LIMIT: f64 = 32768.0;
 const EDGE: i64 = 4095;
 
 /// State a 3D draw does not model: its enable bit and what to call it in the log.
-const IGNORED: [(u32, &str); 2] = [
-    (1 << m::en_dither::SHIFT, "dither"),
-    (1 << m::en_poly_stipple::SHIFT, "polygon stipple"),
-];
+const IGNORED: [(u32, &str); 1] = [(1 << m::en_poly_stipple::SHIFT, "polygon stipple")];
 
 /// Note each unmodelled state a 3D draw has on; the GPU path adds the same notes.
 pub(crate) fn ignored(st: &State, notes: &mut Notes) {
@@ -88,6 +87,10 @@ pub(crate) fn ignored(st: &State, notes: &mut Notes) {
         if st.mode & bit != 0 {
             notes.push((0x8_0000 + bit.trailing_zeros(), what));
         }
+    }
+    // Colour type 3 is 4:4:4:4; a 3D draw stores 5:5:5 into it and dithers that.
+    if st.mode & mode::DITHER != 0 && color_format::color_type::get(st.colour_fmt) == 3 {
+        notes.push((0x8_0700, "dither into a 4:4:4:4 colour buffer"));
     }
 }
 
@@ -289,6 +292,8 @@ pub(crate) struct Target<'a> {
     blend: Option<(u32, u32)>,
     logic: Option<u32>,
     mask: Option<u32>,
+    /// Mode bit 25 on a 3D draw: a 16-bit colour is dithered before it is stored.
+    dither: bool,
     /// The stencil words, when the test is on and the depth buffer holds a stencil byte.
     stencil: Option<[u32; 2]>,
     /// The scissor box, first and last pixel of each axis.
@@ -382,6 +387,7 @@ impl<'a> Target<'a> {
             blend: (st.mode & mode::BLEND != 0 && !logic).then_some((st.blend[0], st.blend[1])),
             logic: logic.then_some(logic_op::op::get(st.logic)),
             mask,
+            dither: st.mode & mode::DITHER != 0 && !xfer,
             stencil,
             scissor: [lo.0 + ox, lo.1 + oy, hi.0 + ox, hi.1 + oy].map(i64::from),
         })
@@ -487,14 +493,20 @@ impl<'a> Target<'a> {
         let Some(d) = &self.colour else { return true };
         let (bpp, at) = (d.depth.bytes(), x * d.depth.bytes() as u32);
         let mut b = [0u8; 4];
-        let mut pixel = f.raw.unwrap_or_else(|| colour_to_pixel(rgba, d.depth));
+        let tint = |c: u32| match (self.dither, d.depth) {
+            (true, Depth::B16) => dither(c, x, y),
+            _ => c,
+        };
+        let mut pixel = f
+            .raw
+            .unwrap_or_else(|| colour_to_pixel(tint(rgba), d.depth));
         if self.blend.is_some() || self.logic.is_some() || self.mask.is_some() {
             if !read_span(mem, &d.surf, at, y, &mut b[..bpp]) {
                 return false;
             }
             let dst = d.depth.load(&b);
             if let Some((word, k)) = self.blend {
-                pixel = blend_into(word, k, rgba, dst, d.depth);
+                pixel = colour_to_pixel(tint(blend_colour(word, k, rgba, dst, d.depth)), d.depth);
             }
             if let Some(op) = self.logic {
                 pixel = rop(op, pixel, dst) & d.depth.mask();

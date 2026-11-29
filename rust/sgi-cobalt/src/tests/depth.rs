@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Depth: the two buffer formats, the test functions and the write.
 
+use super::fragment::dithered;
 use super::*;
 
 const H_PORT_B_COLOUR: u32 = 0x18c3_3062;
@@ -53,12 +54,17 @@ fn get_depth(r: &Rig, bytes: u64, x: u64, y: u64) -> u32 {
 /// A triangle covering pixel (4, 4) with each vertex at `z`: the state, then
 /// the three vertices.
 fn draw(mode: u32, fmt: u32, func: u32, zs: [f32; 3]) -> Vec<u32> {
-    let mut p = vec![H_FORMAT, FMT32 | FRONT, H_MODE, mode];
+    draw_in(FMT32, [1.0; 3], mode, fmt, func, zs)
+}
+
+/// `draw` into a colour buffer of format `colour` with the colour `c`.
+fn draw_in(colour: u32, c: [f32; 3], mode: u32, fmt: u32, func: u32, zs: [f32; 3]) -> Vec<u32> {
+    let mut p = vec![H_FORMAT, colour | FRONT, H_MODE, mode];
     p.extend([H_DEPTH_BUF, fmt | DEPTH_ID << 23, H_DEPTH_TEST, func << 29]);
     p.extend([H_PRIM, TRIANGLES]);
     for ((x, y), z) in [(2.0, 2.0), (8.0, 2.0), (2.0, 8.0)].into_iter().zip(zs) {
         p.push(H_PORT_B_COLOUR);
-        p.extend([1.0, 1.0, 1.0, 1.0, x, y, z].map(fx));
+        p.extend([c[0], c[1], c[2], 1.0, x, y, z].map(fx));
     }
     p
 }
@@ -464,4 +470,21 @@ fn polygon_offset_is_not_applied_to_points_and_lines_and_they_are_logged_once() 
     r.run(&p);
     assert_eq!(get_depth(&r, 4, 3, 4) & 0xff_ffff, 0x3f_ffff);
     assert_eq!(unimp_count(&r), 1);
+}
+
+#[test]
+fn a_fragment_that_passes_the_depth_test_is_dithered_into_a_15_bit_buffer() {
+    let c = [0x84, 0x87, 0x81];
+    let mut r = rig();
+    let col = c.map(|v| v as f32 / 255.0);
+    r.run(&draw_in(
+        FMT16,
+        col,
+        TEST | WRITE | 1 << 25,
+        FMT_24,
+        7,
+        [0.25; 3],
+    ));
+    // Pixel (5, 2) is matrix position 9, a threshold of 5.
+    assert_eq!(r.get(2, 5, 2), dithered(c, 9));
 }
