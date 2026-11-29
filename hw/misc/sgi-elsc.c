@@ -1446,6 +1446,11 @@ bool sgi_elsc_power_return_pending(SGIElscState *s)
     }
 }
 
+bool sgi_elsc_power_cycle_pending(SGIElscState *s)
+{
+    return timer_pending(s->power_up_timer);
+}
+
 /*
  * Count down to power-up: the off interval of a power cycle, measured from
  * now and replacing any countdown already running.

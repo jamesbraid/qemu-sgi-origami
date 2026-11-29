@@ -456,7 +456,10 @@ sending ``pas``, a *software expectation*.
     ``pd cycle`` for the Hubs, removes module power and starts the
     power-up countdown, which ``clr`` leaves running. After the interval
     the power-up sequence runs as for ``pwr u``. On a module already off,
-    ``pwr c`` only restarts the countdown.
+    ``pwr c`` only restarts the countdown. On the Origin 200 the return
+    of power after a cycle of a module that had power, the watchdog's
+    included, is reported when it is the console module's
+    (:ref:`sgi-elsc-reset-event`).
 
 ``pwr r``
     The redundant-supply query belongs to controller firmware 3.3S and
@@ -493,10 +496,12 @@ sending ``pas``, a *software expectation*.
     200 reset in QEMU is instantaneous. The reset reaches the module
     whose controller took the command and no other. Whether it reaches
     the module's Routers, Crossbows and :term:`XIO` boards is *unknown*, and the
-    model resets them with the module. IRIX 6.5.30 reboots through the
-    Hub's network-interface port reset and sends ``rst`` only when its
-    reboot-on-panic tunable is 2; the IO6 PROM sends it to recover from a
-    SCSI timeout, a *software expectation*.
+    model resets them with the module. On the Origin 200 the reset is
+    reported as a machine reset when it is the console module's
+    (:ref:`sgi-elsc-reset-event`). IRIX 6.5.30
+    reboots through the Hub's network-interface port reset and sends
+    ``rst`` only when its reboot-on-panic tunable is 2; the IO6 PROM sends
+    it to recover from a SCSI timeout, a *software expectation*.
 
 ``nmi``
     An unpowered module answers ``err cmd``. Otherwise ``ok``, and one
@@ -712,10 +717,40 @@ console selection and sender, the fan request, the ``fsc`` and ``tst``
 flags, the margins and the display.
 
 A Hub port reset with bit 0 set is a QEMU machine reset that runs as that
-cold start, so the controllers ride through it. Any other QEMU reset,
+cold start, so the controllers ride through it. So does an Origin 200
+``rst`` or power cycle's return (:ref:`sgi-elsc-reset-event`). Any
+other QEMU reset,
 ``system_reset`` included, stands for an AC cycle:
 every controller starts over, both of a two-module Origin 200 included,
 and its start powers the module up as above.
+
+.. _sgi-elsc-reset-event:
+
+Reporting a module reset to QMP
+-------------------------------
+
+An Origin 200 controller's acknowledged ``rst``, and the return of power
+after a ``pwr c`` or a heartbeat watchdog cycle, restart only the module
+whose controller acted: its processors, its Hub and the I/O it hosts
+start over and the other module keeps running. QEMU has one machine, so
+the model reports such a restart to QMP as a machine reset, ``RESET``
+as ``system_reset`` emits it, only when the module holds the topology's
+console node, and the module runs the cold start described above, not an
+AC cycle. A restart of any other module is not reported. That reporting
+rule is the model's convention, an *approximation*: it stands for "the
+guest restarted" for a front end and is no hardware fact. The module
+scope is this page's account of ``rst`` above, which cites no source and
+carries no rating.
+
+Not reported: a power-off whose power does not return, the first
+power-up after start, and a power-up not ending a cycle that a ``pwr c``
+or the watchdog began while the module had power. The model does not
+migrate that a cycle is under way, so a snapshot taken mid-cycle does not
+report the return. A QMP ``system_reset``
+and a controller request in the same main-loop turn become one module
+start. With ``-action reboot=shutdown`` the request ends the machine, as
+for any reset a guest asks for. The Origin 2000 controller's module reset
+does not request one.
 
 Controller messages
 -------------------

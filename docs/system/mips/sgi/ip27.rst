@@ -1623,7 +1623,10 @@ What the model does:
   controller is in none of it.
 - Power off resets and halts the module's processors with their Hub's
   processor enables clear. Power on, and ``rst``, cold-start the module:
-  every part resets and the processors run from the reset vector. Memory
+  every part resets and the processors run from the reset vector. On the
+  Origin 200 QMP reports ``rst`` and the return of a power cycle as a
+  machine reset when they restart the console module
+  (:ref:`sgi-elsc-reset-event`). Memory
   keeps its bytes, an *approximation* the PROM's own memory
   initialisation hides. Other modules keep running.
 - While a module is off its Hubs refuse register accesses and inbound

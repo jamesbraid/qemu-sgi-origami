@@ -4128,7 +4128,7 @@ static void test_a_32_bit_access_selects_the_big_endian_half(const void *data)
 /*
  * The local bit restarts the machine with either companion, 0x81 or 0x03.
  * The cached-alias size is the reset sentinel; the error-spool must survive.
- * It is the SGI machine's cold start, not QEMU's: no RESET event arrives.
+ * It is the SGI machine's module start, reported as a machine reset.
  */
 static void test_a_local_port_reset_restarts_the_machine(const void *data)
 {
