@@ -7,7 +7,7 @@
 
 
 from .asset import Asset, LocalAsset
-from .config import BUILD_DIR, dso_suffix
+from .config import BUILD_DIR, build_flavor, dso_suffix
 from .cmd import is_readable_executable_file, \
     interrupt_interactive_console_until_pattern, wait_for_console_pattern, \
     exec_command, exec_command_and_wait_for_pattern, get_qemu_img, which
