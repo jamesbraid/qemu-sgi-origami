@@ -42,6 +42,8 @@
 #define ID_ENABLE R_COBALT_APIC_ID_ENABLE_MASK
 #define ID_FIELD R_COBALT_APIC_ID_ID_MASK
 #define COBALT "/machine/cobalt"
+/* The model's least time between two messages of one line. */
+#define RISE_SPACING_NS 50000
 
 static char *tmp_dir;
 static char *log_path;
@@ -170,6 +172,7 @@ static void ic_programming_order(void)
     }
     qtest_writel(qts, HI(7), 1 << 24);
     assert_irr(qts, 1, "(none)");
+    qtest_clock_step(qts, RISE_SPACING_NS);
     line(qts, 7, 1);
     assert_irr(qts, 1, "112(level)");
     qtest_quit(qts);
@@ -223,6 +226,7 @@ static void ic_mask(void)
     assert_irr(qts, 0, "48(level)");
     /* Mask, restart with another vector, and it delivers again. */
     qtest_writel(qts, LO(12), MASKED);
+    qtest_clock_step(qts, RISE_SPACING_NS);
     qtest_writel(qts, LO(12), LEVEL | 0x31);
     assert_irr(qts, 0, "48(level) 49(level)");
     qtest_quit(qts);
@@ -239,10 +243,97 @@ static void ic_no_in_service_state(void)
     /* A rewrite while the line is on is not a new rise. */
     qtest_writel(qts, LO(3), LEVEL | 0x41);
     assert_irr(qts, 0, "64(level)");
-    /* A fall and a rise is. */
+    /* A fall and a rise is, once the spacing has passed. */
     line(qts, 3, 0);
     line(qts, 3, 1);
+    qtest_clock_step(qts, RISE_SPACING_NS);
     assert_irr(qts, 0, "64(level) 65(level)");
+    qtest_quit(qts);
+}
+
+/* A polled 8259 drops its output and raises it again while the line is up. */
+static void ic_repeat_rise_held(void)
+{
+    QTestState *qts = start("");
+
+    enable(qts);
+    start_line(qts, 12, 0x30);
+    line(qts, 12, 1);
+    assert_irr(qts, 0, "48(level)");
+    /* A new vector each time shows how many messages leave. */
+    for (unsigned v = 0x31; v <= 0x33; v++) {
+        qtest_writel(qts, LO(12), LEVEL | v);
+        line(qts, 12, 0);
+        line(qts, 12, 1);
+    }
+    assert_irr(qts, 0, "48(level)");
+    /* Another line's lower vector, queued meanwhile, is not overtaken. */
+    start_line(qts, 14, 0x2f);
+    line(qts, 14, 1);
+    assert_irr(qts, 0, "47(level) 48(level)");
+    qtest_clock_step(qts, RISE_SPACING_NS - 1);
+    assert_irr(qts, 0, "47(level) 48(level)");
+    /* The three rises send one message, with the vector then written. */
+    qtest_clock_step(qts, 1);
+    assert_irr(qts, 0, "47(level) 48(level) 51(level)");
+    qtest_clock_step(qts, 10 * RISE_SPACING_NS);
+    assert_irr(qts, 0, "47(level) 48(level) 51(level)");
+    /* After a quiet spacing the next rise leaves at once. */
+    qtest_writel(qts, LO(12), LEVEL | 0x34);
+    line(qts, 12, 0);
+    line(qts, 12, 1);
+    assert_irr(qts, 0, "47(level) 48(level) 51(level) 52(level)");
+    qtest_quit(qts);
+}
+
+/* The spacing is per line, and a rise that ends before it passes is lost. */
+static void ic_repeat_rise_ends(void)
+{
+    QTestState *qts = start("");
+
+    enable(qts);
+    start_line(qts, 12, 0x30);
+    start_line(qts, 13, 0x40);
+    line(qts, 12, 1);
+    line(qts, 12, 0);
+    line(qts, 12, 1);
+    line(qts, 13, 1);
+    assert_irr(qts, 0, "48(level) 64(level)");
+    qtest_writel(qts, LO(12), LEVEL | 0x31);
+    line(qts, 12, 0);
+    qtest_clock_step(qts, 10 * RISE_SPACING_NS);
+    assert_irr(qts, 0, "48(level) 64(level)");
+    qtest_quit(qts);
+}
+
+/* Each held line leaves at its own time, not the later line's. */
+static void ic_repeat_rise_two_lines(void)
+{
+    QTestState *qts = start("");
+
+    enable(qts);
+    start_line(qts, 12, 0x30);
+    start_line(qts, 14, 0x40);
+    line(qts, 12, 1);
+    qtest_clock_step(qts, 20000);
+    line(qts, 14, 1);
+    qtest_clock_step(qts, 5000);
+    qtest_writel(qts, LO(12), LEVEL | 0x31);
+    qtest_writel(qts, LO(14), LEVEL | 0x41);
+    line(qts, 12, 0);
+    line(qts, 12, 1);
+    line(qts, 14, 0);
+    line(qts, 14, 1);
+    assert_irr(qts, 0, "48(level) 64(level)");
+    /* Line 12 is due 50 us after its message, line 14 20 us later. */
+    qtest_clock_step(qts, RISE_SPACING_NS - 25000 - 1);
+    assert_irr(qts, 0, "48(level) 64(level)");
+    qtest_clock_step(qts, 1);
+    assert_irr(qts, 0, "48(level) 49(level) 64(level)");
+    qtest_clock_step(qts, 20000 - 1);
+    assert_irr(qts, 0, "48(level) 49(level) 64(level)");
+    qtest_clock_step(qts, 1);
+    assert_irr(qts, 0, "48(level) 49(level) 64(level) 65(level)");
     qtest_quit(qts);
 }
 
@@ -270,6 +361,7 @@ static void ic_destination(void)
     assert_irr(qts, 1, "(none)");
     line(qts, 1, 0);
     qtest_writel(qts, LO(1), LEVEL | LOGICAL | 0x61);
+    qtest_clock_step(qts, RISE_SPACING_NS);
     line(qts, 1, 1);
     assert_irr(qts, 0, "96(level) 97(level)");
     assert_irr(qts, 1, "(none)");
@@ -781,17 +873,53 @@ static void ic_migration(void)
     start_line(from, 12, 0x30);
     qtest_writel(from, HI(12), 0x00123456);
     line(from, 12, 1);
+    /* A second rise is held at the save. */
+    qtest_writel(from, LO(12), LEVEL | 0x31);
+    line(from, 12, 0);
+    line(from, 12, 1);
+    qtest_clock_set(to, qtest_clock_step(from, 10000));
     qtest_qmp_assert_success(to,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
     sgi_migrate_stopped(from, uri);
     sgi_migrate_resume(to);
 
     g_assert_cmphex(qtest_readl(to, IC_ID), ==, 0x04000100);
-    g_assert_cmphex(qtest_readl(to, LO(12)), ==, LEVEL | 0x30);
+    g_assert_cmphex(qtest_readl(to, LO(12)), ==, LEVEL | 0x31);
     g_assert_cmphex(qtest_readl(to, HI(12)), ==, 0x00123456);
-    /* Delivered before the save: a rewrite while on must not repeat it. */
+    /* The held rise leaves from the saved timer, with no register write. */
+    assert_irr(to, 0, "48(level)");
+    qtest_clock_step(to, RISE_SPACING_NS - 10000);
+    assert_irr(to, 0, "48(level) 49(level)");
+    qtest_writel(to, LO(12), LEVEL | 0x32);
+    line(to, 12, 0);
+    line(to, 12, 1);
+    assert_irr(to, 0, "48(level) 49(level)");
+    qtest_clock_step(to, RISE_SPACING_NS);
+    assert_irr(to, 0, "48(level) 49(level) 50(level)");
+    qtest_quit(from);
+    qtest_quit(to);
+    unlink(uri + 5);
+}
+
+/* A line on and delivered at the save is not delivered again by a rewrite. */
+static void ic_migration_delivered(void)
+{
+    g_autofree char *uri = g_strdup_printf("unix:%s/migrate", tmp_dir);
+    QTestState *from = start("");
+    QTestState *to = start("-incoming defer");
+
+    enable(from);
+    start_line(from, 12, 0x30);
+    line(from, 12, 1);
+    qtest_clock_set(to, qtest_clock_step(from, 10 * RISE_SPACING_NS));
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_migrate_resume(to);
+
     assert_irr(to, 0, "48(level)");
     qtest_writel(to, LO(12), LEVEL | 0x31);
+    qtest_clock_step(to, 10 * RISE_SPACING_NS);
     assert_irr(to, 0, "48(level)");
     line(to, 12, 0);
     line(to, 12, 1);
@@ -820,11 +948,17 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-cobalt/ic/mask", ic_mask);
     qtest_add_func("/sgi-cobalt/ic/no-in-service-state",
                    ic_no_in_service_state);
+    qtest_add_func("/sgi-cobalt/ic/repeat-rise-held", ic_repeat_rise_held);
+    qtest_add_func("/sgi-cobalt/ic/repeat-rise-ends", ic_repeat_rise_ends);
+    qtest_add_func("/sgi-cobalt/ic/repeat-rise-two-lines",
+                   ic_repeat_rise_two_lines);
     qtest_add_func("/sgi-cobalt/ic/enable-bit", ic_enable_bit);
     qtest_add_func("/sgi-cobalt/ic/destination", ic_destination);
     qtest_add_func("/sgi-cobalt/ic/reset", ic_reset);
     qtest_add_func("/sgi-cobalt/ic/unmodelled", ic_unmodelled);
     qtest_add_func("/sgi-cobalt/ic/migration", ic_migration);
+    qtest_add_func("/sgi-cobalt/ic/migration-delivered",
+                   ic_migration_delivered);
     qtest_add_func("/sgi-cobalt/mc/registers", mc_registers);
     qtest_add_func("/sgi-cobalt/mc/counter", mc_counter);
     qtest_add_func("/sgi-cobalt/mc/banks", mc_banks);

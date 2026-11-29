@@ -64,6 +64,8 @@ const CTL_TIMER_MASK: u32 = inplace(cpu_ctrl::timer_mask::MASK, cpu_ctrl::timer_
 const STATUS_TIMER: u32 = inplace(cpu_stat::timer_intr::MASK, cpu_stat::timer_intr::SHIFT);
 const TIMER_LINE: usize = APIC_CPU as usize;
 const TICK_NS: i64 = 1_000_000_000 / TIME_HZ as i64;
+/// The least time between two messages for one line, unless it is the timer's.
+const RISE_SPACING_NS: i64 = 50_000;
 
 /// Bit 16 reads 1 on every revision.
 const MC_SPEED_VALUE: u64 = inplace(
@@ -160,6 +162,11 @@ fn timer_handler(t: &CobaltTimer) {
     unsafe { t.state.as_ref() }.timer_expire();
 }
 
+fn respace_handler(t: &CobaltTimer) {
+    // SAFETY: the chip outlives its timer.
+    unsafe { t.state.as_ref() }.ic_update();
+}
+
 #[repr(C)]
 #[derive(qom::Object)]
 pub struct CobaltState {
@@ -177,6 +184,10 @@ pub struct CobaltState {
     level: BqlCell<u32>,
     /// Entries already delivered while still on.
     active: BqlCell<u32>,
+    /// When each entry last sent a message.
+    sent_ns: [BqlCell<i64>; LINES],
+    /// Sends the messages that `RISE_SPACING_NS` held back.
+    respace: CobaltTimer,
 
     timer: CobaltTimer,
     control: BqlCell<u32>,
@@ -227,6 +238,7 @@ impl CobaltState {
         let data = (lo & IC_VECTOR) | 1 << MSI_DATA_TRIGGER_SHIFT;
 
         self.apic_as.write_le32(addr, data);
+        self.sent_ns[n].set(now_ns());
         if n == TIMER_LINE {
             self.timer_line.set(false);
         }
@@ -238,8 +250,11 @@ impl CobaltState {
             && self.lo[n].get() & IC_MASK == 0
     }
 
-    /// Delivery follows the line level and the mask: one message per rise.
+    /// Delivery follows the line level and the mask: one message per rise,
+    /// held until `RISE_SPACING_NS` after the line's last message.
     fn ic_update(&self) {
+        let mut due: Option<i64> = None;
+
         for n in 0..LINES {
             let mut on = self.entry_on(n);
 
@@ -247,11 +262,21 @@ impl CobaltState {
                 continue;
             }
             if on {
+                let ready = self.sent_ns[n].get().saturating_add(RISE_SPACING_NS);
+
+                if n != TIMER_LINE && now_ns() < ready {
+                    due = due.map_or(Some(ready), |d| Some(d.min(ready)));
+                    continue;
+                }
                 self.deliver(n);
                 on = self.entry_on(n);
             }
             self.active
                 .set(self.active.get().deposit(n as u32, 1, u32::from(on)));
+        }
+        match due {
+            Some(ns) => self.respace.timer.modify_ns(ns as u64),
+            None => self.respace.timer.delete(),
         }
     }
 
@@ -566,6 +591,22 @@ impl CobaltState {
             timer_handler,
             |t| &mut t.timer,
         );
+        let mut slot = uninit_field_mut!(*this, respace);
+        let respace = slot.write(CobaltTimer {
+            // SAFETY: initialized just below, before any use.
+            timer: unsafe { Timer::new() },
+            state: NonNull::new(state.cast_mut()).unwrap(),
+        });
+        Timer::init_full(
+            // SAFETY: the chip is pinned in its QOM allocation.
+            unsafe { Pin::new_unchecked(respace) },
+            None,
+            CLOCK_VIRTUAL,
+            Timer::NS,
+            0,
+            respace_handler,
+            |t| &mut t.timer,
+        );
     }
 
     fn post_init(&self) {
@@ -598,6 +639,10 @@ impl CobaltState {
         }
         self.id.set(0);
         self.active.set(0);
+        for sent in &self.sent_ns {
+            sent.set(i64::MIN);
+        }
+        self.respace.timer.delete();
         self.timer.timer.delete();
         self.control.set(0);
         self.reset_reg.set(0);
@@ -672,6 +717,8 @@ const VMSTATE_COBALT: VMStateDescription<CobaltState> =
             vmstate_of!(CobaltState, id),
             vmstate_of!(CobaltState, level),
             vmstate_of!(CobaltState, active),
+            vmstate_of!(CobaltState, sent_ns),
+            vmstate_of!(CobaltState, respace.timer),
             vmstate_of!(CobaltState, timer.timer),
             vmstate_of!(CobaltState, control),
             vmstate_of!(CobaltState, reset_reg),
