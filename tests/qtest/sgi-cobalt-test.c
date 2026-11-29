@@ -4,6 +4,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 #include "libqtest.h"
 #include "sgi-migrate.h"
 #include "hw/core/registerfields.h"
@@ -635,6 +636,147 @@ static void timer_tick_sequence(void)
     qtest_quit(qts);
 }
 
+/* A 10 us timer on an unmasked entry, whose callback runs late. */
+static void late_timer(QTestState *qts, uint32_t ctl, int64_t late_ns)
+{
+    enable(qts);
+    start_line(qts, COBALT_APIC_CPU, 0x20);
+    qtest_writel(qts, PB_RELOAD, 1000);
+    qtest_writel(qts, PB_CONTROL, ctl);
+    qtest_clock_timers(qts, false);
+    qtest_clock_step(qts, late_ns);
+    qtest_clock_timers(qts, true);
+}
+
+static void ack(QTestState *qts)
+{
+    qtest_writel(qts, PB_STATUS, 0xfffffffd);
+}
+
+/* A callback five periods late is five ticks, one per acknowledgement. */
+static void timer_late_ticks(void)
+{
+    QTestState *qts = start("-smp 2");
+
+    late_timer(qts, CTL_RUN, 50000);
+    assert_irr(qts, 0, "32(level)");
+    /* An acknowledgement that finds a period owed raises the line again. */
+    assert_irr(qts, 1, "(none)");
+    qtest_writel(qts, HI(COBALT_APIC_CPU), 1 << 24);
+    ack(qts);
+    assert_irr(qts, 1, "32(level)");
+    for (int i = 0; i < 3; i++) {
+        g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
+        ack(qts);
+    }
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
+    ack(qts);
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, 0);
+    /* The count is spent: the next tick is the next period. */
+    qtest_clock_step(qts, 5000);
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, 0);
+    qtest_clock_step(qts, 5000);
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
+    qtest_quit(qts);
+}
+
+/* An on-time expiry while ticks are owed leaves them owed. */
+static void timer_late_ticks_kept(void)
+{
+    QTestState *qts = start("");
+
+    late_timer(qts, CTL_RUN, 50000);
+    qtest_clock_step(qts, 10000);
+    for (int i = 0; i < 5; i++) {
+        g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
+        ack(qts);
+    }
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, 0);
+    qtest_quit(qts);
+}
+
+/* A stall of 100000 periods owes 10000 ticks beyond the first, no more. */
+static void timer_late_ticks_cap(void)
+{
+    QTestState *qts = start("");
+
+    late_timer(qts, CTL_RUN, 1000000000);
+    for (int i = 0; i < 10000; i++) {
+        g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
+        ack(qts);
+    }
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
+    ack(qts);
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, 0);
+    qtest_quit(qts);
+}
+
+/* Nothing is owed to a timer that no processor could take an interrupt from. */
+static void timer_late_ticks_masked(void)
+{
+    QTestState *qts = start("");
+
+    late_timer(qts, CTL_RUN | CTL_MASK, 50000);
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, STATUS_TIMER);
+    ack(qts);
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, 0);
+    qtest_quit(qts);
+
+    qts = start("");
+    qtest_writel(qts, LO(COBALT_APIC_CPU), MASKED | LEVEL | 0x20);
+    qtest_writel(qts, IC_ID, ID_ENABLE);
+    qtest_writel(qts, PB_RELOAD, 1000);
+    qtest_writel(qts, PB_CONTROL, CTL_RUN);
+    qtest_clock_timers(qts, false);
+    qtest_clock_step(qts, 50000);
+    qtest_clock_timers(qts, true);
+    ack(qts);
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, 0);
+    qtest_quit(qts);
+
+    /* The controller is off. */
+    qts = start("");
+    qtest_writel(qts, LO(COBALT_APIC_CPU), LEVEL | 0x20);
+    qtest_writel(qts, PB_RELOAD, 1000);
+    qtest_writel(qts, PB_CONTROL, CTL_RUN);
+    qtest_clock_timers(qts, false);
+    qtest_clock_step(qts, 50000);
+    qtest_clock_timers(qts, true);
+    ack(qts);
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, 0);
+    qtest_quit(qts);
+
+    /* Owed while it could be taken, masked before the guest acknowledges. */
+    qts = start("");
+    late_timer(qts, CTL_RUN, 50000);
+    qtest_writel(qts, PB_CONTROL, CTL_RUN | CTL_MASK);
+    ack(qts);
+    g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, 0);
+    qtest_quit(qts);
+}
+
+/* Stopping, restarting and resetting the timer each forget what it owed. */
+static void timer_late_ticks_forgotten(void)
+{
+    for (int how = 0; how < 3; how++) {
+        QTestState *qts = start("");
+
+        late_timer(qts, CTL_RUN, 50000);
+        if (how == 0) {
+            qtest_writel(qts, PB_CONTROL, 0);
+        } else if (how == 1) {
+            qtest_writel(qts, PB_RELOAD, 1000);
+        } else {
+            qtest_system_reset(qts);
+            enable(qts);
+            start_line(qts, COBALT_APIC_CPU, 0x20);
+        }
+        ack(qts);
+        g_assert_cmphex(qtest_readl(qts, PB_STATUS), ==, 0);
+        qtest_quit(qts);
+    }
+}
+
 static void timer_reset(void)
 {
     QTestState *qts = start("");
@@ -681,6 +823,71 @@ static void timer_migration(void)
     qtest_quit(from);
     qtest_quit(to);
     unlink(uri + 5);
+}
+
+static void timer_late_ticks_migration(void)
+{
+    g_autofree char *uri = g_strdup_printf("unix:%s/migrate", tmp_dir);
+    QTestState *from = start("");
+    QTestState *to = start("-incoming defer");
+
+    late_timer(from, CTL_RUN, 50000);
+    qtest_clock_set(to, qtest_clock_step(from, 1));
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_migrate_resume(to);
+
+    for (int i = 0; i < 4; i++) {
+        g_assert_cmphex(qtest_readl(to, PB_STATUS), ==, STATUS_TIMER);
+        ack(to);
+    }
+    g_assert_cmphex(qtest_readl(to, PB_STATUS), ==, STATUS_TIMER);
+    ack(to);
+    g_assert_cmphex(qtest_readl(to, PB_STATUS), ==, 0);
+    qtest_quit(from);
+    qtest_quit(to);
+    unlink(uri + 5);
+}
+
+/* A stream that owes more than the cap is held to the cap. */
+static void timer_late_ticks_clamped(void)
+{
+    g_autofree char *path = g_strdup_printf("%s/owed-stream", tmp_dir);
+    g_autofree char *uri = g_strdup_printf("file:%s", path);
+    static const char name[] = "sgi-cobalt/owed";
+    g_autofree char *stream = NULL;
+    QTestState *from = start("");
+    QTestState *to = start("-incoming defer");
+    gsize len;
+    uint8_t *field;
+
+    late_timer(from, CTL_RUN, 50000);
+    sgi_migrate_stopped(from, uri);
+    g_assert_true(g_file_get_contents(path, &stream, &len, NULL));
+    /* After the name come the subsection's version and the owed count. */
+    field = memmem(stream, len, name, sizeof(name) - 1);
+    g_assert_nonnull(field);
+    field += sizeof(name) - 1;
+    g_assert_cmpuint(ldl_be_p(field), ==, 1);
+    g_assert_cmpuint(ldl_be_p(field + 4), ==, 4);
+    stl_be_p(field + 4, 20000);
+    g_assert_true(g_file_set_contents(path, stream, len, NULL));
+
+    qtest_clock_set(to, qtest_clock_step(from, 1));
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_resume(to);
+    for (int i = 0; i < 10000; i++) {
+        g_assert_cmphex(qtest_readl(to, PB_STATUS), ==, STATUS_TIMER);
+        ack(to);
+    }
+    g_assert_cmphex(qtest_readl(to, PB_STATUS), ==, STATUS_TIMER);
+    ack(to);
+    g_assert_cmphex(qtest_readl(to, PB_STATUS), ==, 0);
+    qtest_quit(from);
+    qtest_quit(to);
+    unlink(path);
 }
 
 static void mc_registers(void)
@@ -974,6 +1181,19 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-cobalt/cpu/timer-tick-sequence", timer_tick_sequence);
     qtest_add_func("/sgi-cobalt/cpu/timer-reset", timer_reset);
     qtest_add_func("/sgi-cobalt/cpu/timer-migration", timer_migration);
+    qtest_add_func("/sgi-cobalt/cpu/timer-late-ticks", timer_late_ticks);
+    qtest_add_func("/sgi-cobalt/cpu/timer-late-ticks-kept",
+                   timer_late_ticks_kept);
+    qtest_add_func("/sgi-cobalt/cpu/timer-late-ticks-cap",
+                   timer_late_ticks_cap);
+    qtest_add_func("/sgi-cobalt/cpu/timer-late-ticks-masked",
+                   timer_late_ticks_masked);
+    qtest_add_func("/sgi-cobalt/cpu/timer-late-ticks-forgotten",
+                   timer_late_ticks_forgotten);
+    qtest_add_func("/sgi-cobalt/cpu/timer-late-ticks-migration",
+                   timer_late_ticks_migration);
+    qtest_add_func("/sgi-cobalt/cpu/timer-late-ticks-clamped",
+                   timer_late_ticks_clamped);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);

@@ -66,6 +66,8 @@ const TIMER_LINE: usize = APIC_CPU as usize;
 const TICK_NS: i64 = 1_000_000_000 / TIME_HZ as i64;
 /// The least time between two messages for one line, unless it is the timer's.
 const RISE_SPACING_NS: i64 = 50_000;
+/// Ten seconds of 1 ms ticks; bounds the handler runs one late expiry can owe.
+const OWED_MAX: i64 = 10_000;
 
 /// Bit 16 reads 1 on every revision.
 const MC_SPEED_VALUE: u64 = inplace(
@@ -205,6 +207,8 @@ pub struct CobaltState {
     pending: BqlCell<bool>,
     /// The interrupt, until the controller delivers it.
     timer_line: BqlCell<bool>,
+    /// Expired periods the guest has not been given a tick for.
+    owed: BqlCell<u32>,
 
     ram_size: u64,
     mc_ecc: BqlCell<u32>,
@@ -334,6 +338,23 @@ impl CobaltState {
         }
     }
 
+    /// Whether a timer interrupt could reach a processor now.
+    fn tick_deliverable(&self) -> bool {
+        self.control.get() & CTL_TIMER_MASK == 0
+            && self.id.get() & ID_ENABLE != 0
+            && self.lo[TIMER_LINE].get() & IC_MASK == 0
+    }
+
+    /// The write of 0 to the pending bit; an owed period sets it again.
+    fn timer_ack(&self) {
+        let owed = self.owed.get();
+        let again = owed > 0 && self.tick_deliverable();
+
+        self.owed.set(if again { owed - 1 } else { 0 });
+        self.pending.set(again);
+        self.timer_line.set(again);
+    }
+
     fn timer_count(&self) -> u32 {
         let period = i64::from(self.period.get());
 
@@ -352,9 +373,14 @@ impl CobaltState {
         let span = i64::from(self.period.get()) * TICK_NS;
         let load_ns = self.load_ns.get();
 
-        // Whole periods missed while the clock jumped are one pending bit.
-        self.load_ns
-            .set(load_ns + (now_ns() - load_ns) / span * span);
+        let missed = (now_ns() - load_ns) / span;
+
+        // This expiry is one tick; the periods a late callback missed are owed.
+        self.load_ns.set(load_ns + missed * span);
+        if self.tick_deliverable() {
+            let owed = i64::from(self.owed.get()) + (missed - 1).max(0);
+            self.owed.set(owed.min(OWED_MAX) as u32);
+        }
         self.period.set(self.reload.get());
         self.pending.set(true);
         self.timer_line.set(true);
@@ -362,9 +388,20 @@ impl CobaltState {
         self.ic_update();
     }
 
+    fn owed_needed(&self) -> bool {
+        self.owed.get() != 0
+    }
+
+    /// An incoming stream cannot owe more than the model would.
+    fn owed_post_load(&self, _version_id: u8) -> Result<(), migration::InvalidError> {
+        self.owed.set(self.owed.get().min(OWED_MAX as u32));
+        Ok(())
+    }
+
     fn timer_start(&self) {
         self.period.set(self.reload.get());
         self.load_ns.set(now_ns());
+        self.owed.set(0);
         self.timer.timer.delete();
         self.timer_arm();
     }
@@ -375,6 +412,7 @@ impl CobaltState {
 
         if was && !run {
             self.held.set(self.timer_count());
+            self.owed.set(0);
             self.timer.timer.delete();
         }
         self.control.set(val);
@@ -442,8 +480,7 @@ impl CobaltState {
             // Only a 0 written to the timer bit has an effect.
             cpu_stat::OFFSET => {
                 if val & STATUS_TIMER == 0 {
-                    self.pending.set(false);
-                    self.timer_line.set(false);
+                    self.timer_ack();
                 }
             }
             // The calibration writes a running timer and expects it to take.
@@ -654,6 +691,7 @@ impl CobaltState {
         self.load_ns.set(0);
         self.pending.set(false);
         self.timer_line.set(false);
+        self.owed.set(0);
         self.mc_ecc.set(0);
         self.mc_error.set(0);
         for (i, slot) in self.bank.iter().enumerate() {
@@ -706,6 +744,18 @@ unsafe impl DevicePropertiesImpl for CobaltState {
     ];
 }
 
+static VMSTATE_COBALT_OWED: VMStateDescription<CobaltState> =
+    VMStateDescriptionBuilder::<CobaltState>::new()
+        .name(c"sgi-cobalt/owed")
+        .version_id(1)
+        .minimum_version_id(1)
+        .needed(&CobaltState::owed_needed)
+        .post_load(&CobaltState::owed_post_load)
+        .fields(vmstate_fields! {
+            vmstate_of!(CobaltState, owed),
+        })
+        .build();
+
 const VMSTATE_COBALT: VMStateDescription<CobaltState> =
     VMStateDescriptionBuilder::<CobaltState>::new()
         .name(c"sgi-cobalt")
@@ -734,6 +784,9 @@ const VMSTATE_COBALT: VMStateDescription<CobaltState> =
             vmstate_of!(CobaltState, mc_error),
             vmstate_of!(CobaltState, bank),
             vmstate_of!(CobaltState, mc_epoch_ns),
+        })
+        .subsections(vmstate_subsections! {
+            VMSTATE_COBALT_OWED
         })
         .build();
 

@@ -260,8 +260,33 @@ The model, each an *approximation*:
   a reload value R gives a period of R ticks and the count reads R down to 1,
   0 is never seen. A write to ``0x30`` sets the reload value and, while the
   run bit is set, restarts the count from the value written;
-- sets the pending bit on each expiry. Periods missed while the clock
-  jumps count as one pending bit;
+- sets the pending bit on each expiry. When the host runs an expiry late,
+  the periods it missed are owed to the guest, but only while the timer
+  interrupt can reach a processor (the timer mask bit clear, the controller
+  enabled and entry 28 unmasked). A write of 0 to the pending bit clears it
+  and, if a period is owed, sets it again at once and raises the line, so
+  the guest takes one interrupt per acknowledgement until it has caught up
+  with its clock. At most 10000 periods are owed; further missed periods
+  are not counted, which bounds the burst after a host stall. Starting the
+  timer, stopping it, writing the reload value while it runs and reset
+  clear the owed count, and an acknowledgement that finds the interrupt
+  unable to reach a processor discards it. The real pending bit is a
+  single bit, so a real guest that is late loses ticks (*inferred*, from
+  the register having one status bit); the owed count is what lets a
+  tick-counting guest clock keep wall time when the host delays the expiry.
+  An expiry that finds the pending bit still set owes nothing for its own
+  period, so a guest slow to acknowledge still loses those ticks. A guest
+  that never writes the bit keeps what late expiries owed, up to the cap,
+  and takes it as a burst if it later writes 0. The model puts the timer
+  on line 28 on every revision, while on revisions ``0xa0`` and ``0xa8``
+  the HAL expects the clock on line 27 (*software expectation*, HAL);
+- gives the NT 4.0 HAL a status bit that may read set again after its
+  acknowledgement while a period is owed. The HAL reads the status back
+  after writing ``0xfffffffd`` and discards the value, so it does not
+  depend on the bit reading clear (*software expectation*, NT 4.0 HAL,
+  halborg 1.3). Whether a real timer sets the bit again after a clear,
+  and how the Linux 2.6 tick handler treats a bit that reads set again,
+  are *unknown*;
 - clears the pending bit on a write of 0 to bit 1, and also when the
   controller delivers the timer's vector to a processor, so that kernels
   that never write the register do not take an endless stream of ticks;
@@ -271,7 +296,7 @@ The model, each an *approximation*:
   1 to bit 1 as no change, which also accepts the all-ones store the HAL
   makes once at timer set-up. The HAL reads the status, writes ``0xfffffffd``
   and reads it again, and the model returns the current status each time, so
-  the second read has bit 1 clear. That a written 0 clears the bit is
+  the second read has bit 1 clear unless a period is owed. That a written 0 clears the bit is
   *inferred* from the HAL's use.
 - gives line 28 the OR of the timer and an input line that the machine
   leaves undriven, so the second source on line 28 that is *unknown* has a
@@ -761,6 +786,14 @@ it.
      - *approximation*
      - A real 2.6 boot reading the status register in the tick handler,
        or the specification
+   * - Owed timer periods: delivering missed periods one per
+       acknowledgement, the cap of 10000, the bit setting again after a
+       clear
+     - *approximation*, *unknown*
+     - Whether a real timer queues missed periods or sets the bit again:
+       the specification, or a capture from a real machine whose guest
+       delays its interrupt. How a real 2.6 boot treats the bit setting
+       again: a boot reading the status register in the tick handler
    * - What the PROM's set of bit 0 of ``0x18`` does on the newest board
      - *unknown*
      - The specification, or a capture
