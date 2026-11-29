@@ -504,6 +504,45 @@ fn blended_words() -> XScene {
     s
 }
 
+/// A 32-bit screen copy, two triangles and a row, under the constant-alpha
+/// blend Windows 2000 sends, on pages of its own.
+fn constant_alpha_copy(alpha: u32) -> XScene {
+    let mut s = scene(23);
+    let screen = word(false, 4, 2, SCREEN_ID as u32);
+    s.state = vec![H_FORMAT, screen, H_TEX, screen, 0, 0, 0];
+    s.state.extend([H_BLEND, 0xba00_0000, alpha]);
+    s.state
+        .extend([H_MODE, mode::TEXTURE | mode::PIXEL_XFER | mode::BLEND]);
+    s.state.extend([H_BIAS, fl(0.5), fl(0.5)]);
+    s.prims = vec![
+        P::Tri([
+            vert(4.0, 16.0, 0.0, 0.0),
+            vert(36.0, 16.0, 32.0, 0.0),
+            vert(36.0, 22.0, 32.0, 6.0),
+        ]),
+        P::Tri([
+            vert(4.0, 16.0, 0.0, 0.0),
+            vert(36.0, 22.0, 32.0, 6.0),
+            vert(4.0, 22.0, 0.0, 6.0),
+        ]),
+        P::Line(vert(4.0, 40.0, 0.0, 8.0), vert(36.0, 40.0, 32.0, 8.0)),
+    ];
+    s.meta = format!("constant alpha {alpha:#x}");
+    s
+}
+
+#[test]
+fn a_constant_alpha_blend_of_a_copy_matches_the_cpu() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = new_gpu(&a, POOL_PAGES);
+    for alpha in [0, 0x40, 0x80, 0xff] {
+        let s = constant_alpha_copy(alpha);
+        let (stats, g) = same(&s, gpu);
+        gpu = g;
+        assert_eq!(stats.transfers, 3, "{}: {stats:?}", s.meta);
+    }
+}
+
 #[test]
 fn random_transfers_match_the_cpu() {
     let Some(a) = adapter() else { return };

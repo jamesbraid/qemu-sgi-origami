@@ -7,6 +7,9 @@ use super::*;
 pub(super) const HOST: u64 = 0x90_0000;
 const H_CMAT: u32 = 0x944c_42c0;
 const H_MASK: u32 = 0x92ea_a020;
+const H_BLEND: u32 = 0x928a_7040;
+/// Windows 2000's alpha blend word: constant alpha, one minus it, added.
+const CONSTANT_ALPHA: u32 = 0xba00_0000;
 const XFER: u32 = mode::TEXTURE | mode::PIXEL_XFER;
 const MATRIX: u32 = mode::COLOUR_MATRIX;
 /// A linear host texture of the given type and depth, descriptor 11.
@@ -405,4 +408,128 @@ fn a_line_rounds_its_texture_coordinate_to_q16_as_a_triangle_does() {
     }
     r.run(&p);
     assert_eq!(r.get(4, 4, 1), 0x0202_0202);
+}
+
+/// One channel of the constant-alpha blend, restated: each product to the
+/// nearest byte, then added.
+fn over(s: u32, d: u32, a: u32) -> u32 {
+    (s * a + 127) / 255 + (d * (255 - a) + 127) / 255
+}
+
+fn constant_alpha(s: u32, d: u32, a: u32) -> u32 {
+    (0..4).fold(0, |w, i| {
+        let sh = 24 - 8 * i;
+        w << 8 | over(s >> sh & 255, d >> sh & 255, a)
+    })
+}
+
+const SRC32: u32 = 0xff80_4000;
+const DST32: u32 = 0x00ff_2000;
+
+/// Alpha 0 keeps the destination, 255 takes the source, a middle value mixes.
+const ALPHAS: [u32; 3] = [0, 0x40, 0xff];
+
+#[test]
+fn a_screen_copy_blends_by_the_constant_alpha_word_windows_2000_sends() {
+    for a in ALPHAS {
+        let mut r = rig();
+        r.put(4, 0, 0, SRC32);
+        r.put(4, 1, 0, SRC32);
+        r.put(4, 10, 5, DST32);
+        r.put(4, 11, 5, DST32);
+        let mut p = copy_setup(FMT32, mode::BLEND);
+        p.extend([H_BLEND, CONSTANT_ALPHA, a]);
+        p.extend(copy(0x8000_0000, 2, 1, (0, 0), (10, 5)));
+        r.run(&p);
+        let want = constant_alpha(SRC32, DST32, a);
+        assert_eq!(
+            [r.get(4, 10, 5), r.get(4, 11, 5)],
+            [want, want],
+            "alpha {a}"
+        );
+        assert_eq!(r.get(4, 12, 5), 0, "alpha {a}");
+    }
+}
+
+/// A 16-bit buffer has no alpha, so its destination counts as opaque and the
+/// result is the channels' sum at half alpha, narrowed to five bits.
+#[test]
+fn a_16_bit_screen_copy_blends_red_over_green_at_half_alpha() {
+    let mut r = rig();
+    r.put(2, 0, 0, 0xf800);
+    r.put(2, 10, 5, 0x07c0);
+    let mut p = copy_setup(FMT16, mode::BLEND);
+    p.extend([H_BLEND, CONSTANT_ALPHA, 0x80]);
+    p.extend(copy(0x8000_0000, 1, 1, (0, 0), (10, 5)));
+    r.run(&p);
+    // Red 0xff * 128 / 255 rounds to 0x80, green 0xff * 127 / 255 to 0x7f.
+    assert_eq!(r.get(2, 10, 5), 16 << 11 | 15 << 6);
+}
+
+#[test]
+fn a_blend_packet_without_the_mode_bit_and_a_logic_operation_leave_a_copy_unblended() {
+    for (extra, op) in [(0, None), (mode::BLEND | mode::LOGIC_OP, Some(6u32))] {
+        let mut r = rig();
+        r.put(4, 0, 0, SRC32);
+        r.put(4, 10, 5, DST32);
+        let mut p = copy_setup(FMT32, extra);
+        p.extend([
+            H_BLEND,
+            CONSTANT_ALPHA,
+            0x40,
+            H_LOGIC,
+            op.unwrap_or(3) << 28,
+        ]);
+        p.extend(copy(0x8000_0000, 1, 1, (0, 0), (10, 5)));
+        r.run(&p);
+        let want = if op.is_some() { SRC32 ^ DST32 } else { SRC32 };
+        assert_eq!(r.get(4, 10, 5), want, "{extra:#x}");
+    }
+}
+
+/// The quad the display driver's copy sends and the two triangles the
+/// OpenGL driver's copy sends take the same blend.
+#[test]
+fn a_triangle_copy_and_a_row_of_a_host_bitmap_blend_as_the_quad_copy_does() {
+    let a = 0x40;
+    let want = constant_alpha(SRC32, DST32, a);
+    let mut r = rig();
+    r.put(4, 0, 0, SRC32);
+    r.put(4, 10, 5, DST32);
+    let mut p = copy_setup(FMT32, mode::BLEND);
+    p.extend([H_BLEND, CONSTANT_ALPHA, a, H_PRIM, 3 << 29]);
+    for (x, y) in [(0, 0), (1, 0), (1, 1), (0, 0), (1, 1), (0, 1)] {
+        p.extend([H_PORT_TEX, f(10 + x), f(5 + y), f(x), f(y)]);
+    }
+    r.run(&p);
+    assert_eq!(r.get(4, 10, 5), want);
+
+    let mut r = rig();
+    put_host(&mut r, 0, &SRC32.to_be_bytes());
+    r.put(4, 10, 5, DST32);
+    let lines = [[10, 11, 5, 0, 1, 0]];
+    r.run(&xfer(
+        FMT32 | FRONT,
+        host_tex(5, 2),
+        mode::BLEND,
+        &[H_BLEND, CONSTANT_ALPHA, a],
+        &lines,
+    ));
+    assert_eq!(r.get(4, 10, 5), want);
+}
+
+/// Only a pixel transfer takes the blend; a texture fill ignores the bit.
+#[test]
+fn a_texture_fill_ignores_the_blend_bit() {
+    let mut r = rig();
+    r.put(4, 0, 0, SRC32);
+    r.put(4, 10, 5, DST32);
+    let mut p = setup(FMT32, mode::TEXTURE | mode::BLEND);
+    p.extend([H_TEX, FMT32 | FRONT, 0, 0, 0, H_BIAS, 0, 0]);
+    p.extend([H_BLEND, CONSTANT_ALPHA, 0x40, H_PRIM, 0x8000_0000]);
+    for (x, y) in [(10, 5), (11, 5), (11, 6), (10, 6)] {
+        p.extend([H_PORT_TEX, f(x), f(y), 0, 0]);
+    }
+    r.run(&p);
+    assert_eq!(r.get(4, 10, 5), SRC32);
 }
