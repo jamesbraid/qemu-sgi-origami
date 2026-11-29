@@ -588,6 +588,27 @@ def qtest_targets(stem):
             if line.split() and not line.lstrip().startswith('#')}
 
 
+# Sources linked into qos-test have no binary of their own, so editing one
+# selects qos-test. It is in the slow suite, so smoke runs it thorough.
+QOS_TEST = 'qtest-mips64/qos-test'
+QOS_SOURCES = 'qos_test_ss'
+QTEST_DIR = 'tests/qtest/'
+
+
+def qos_sources(text):
+    """Name the sources meson.build links into qos-test, relative to
+    tests/qtest, whatever condition adds them."""
+    sources = set()
+    code = '\n'.join(line.split('#', 1)[0] for line in text.splitlines())
+    for match in re.finditer(re.escape(QOS_SOURCES) + r'\.add\(', code):
+        depth, end = 1, match.end()
+        while depth and end < len(code):
+            depth += {'(': 1, ')': -1}.get(code[end], 0)
+            end += 1
+        sources |= set(re.findall(r"'([^']+\.c)'", code[match.end():end]))
+    return sources
+
+
 def merge_base(base):
     try:
         return output(['git', '-C', SOURCE, 'merge-base', base, 'HEAD'],
@@ -620,10 +641,11 @@ def select_qtests(build, base):
     Compare against the merge base, so commits that reached the base branch
     after the pull request forked do not read as the pull request's changes.
     An edited test source selects that test, or each of its groups when
-    it is split into groups, as does an edited groups file, and a change
-    confined to meson.build's per-test tables selects the tests whose
-    entries changed. An edit to the register table extractor or to a page
-    that marks register tables selects sgi-register-reset-test.
+    it is split into groups, as does an edited groups file. A source linked
+    into qos-test selects qos-test. A change confined to meson.build's
+    per-test tables selects the tests whose entries changed. An edit to
+    the register table extractor or to a page that marks register tables
+    selects sgi-register-reset-test.
     Nothing else selects a test. Code a test reaches, shared test helpers
     and edits to meson.build outside the tables select none: the full run
     runs every qtest before a land, and the registration check in the
@@ -642,6 +664,8 @@ def select_qtests(build, base):
         sys.exit(f'no merge base between {base} and HEAD, so the changed '
                  'qtests are unknown; fetch more history')
     selected = set()
+    qos = qos_sources((SOURCE / QTEST_MESON).read_text(encoding='utf-8')
+                      if (SOURCE / QTEST_MESON).is_file() else '')
     paths = output(['git', '-C', SOURCE, 'diff', '--name-only', fork,
                     'HEAD', '--', 'tests/qtest', REGISTER_TABLES,
                     MANUAL_PAGES]).splitlines()
@@ -650,6 +674,8 @@ def select_qtests(build, base):
             selected |= qtest_targets(REGISTER_TEST) & registered
         elif path.endswith('.c') and (SOURCE / path).is_file():
             selected |= qtest_targets(Path(path).stem) & registered
+            if path.removeprefix(QTEST_DIR) in qos:
+                selected |= {QOS_TEST} & registered
         elif (path.endswith(QTEST_GROUPS) and
                 (SOURCE / path).is_file()):
             selected |= qtest_targets(
@@ -756,23 +782,32 @@ def smoke(args):
     # named test its setup leaves out, and the report check refuses an
     # empty selection, so drop those tests here and say so.
     suites = build.registered_tests()
-    quick = [test for test in qtests
-             if not suites[test] & set(QUICK_EXCLUDED_SUITES)]
-    if quick != qtests:
+    runnable = [test for test in qtests if test == QOS_TEST or
+                not suites[test] & set(QUICK_EXCLUDED_SUITES)]
+    if runnable != qtests:
         print('left to the full run (slow or thorough): ' +
-              ' '.join(sorted(set(qtests) - set(quick))), flush=True)
-    kept, left = fit_budget(quick, read_durations(QTEST_DURATIONS))
+              ' '.join(sorted(set(qtests) - set(runnable))), flush=True)
+    kept, left = fit_budget(runnable, read_durations(QTEST_DURATIONS))
     if left:
         print(f'left to the full run (over the {SMOKE_QTEST_BUDGET_S} s '
               'budget): ' + ' '.join(left), flush=True)
-    if kept:
+    quick = [test for test in kept if test != QOS_TEST]
+    if quick:
         names = build.path / 'quick-qtests.txt'
-        names.write_text('\n'.join(kept) + '\n', encoding='utf-8')
+        names.write_text('\n'.join(quick) + '\n', encoding='utf-8')
         expected = build.path / 'expected-qtests.txt'
         build.list_meson_tests(expected, '--names-from', names)
-        build.meson_test('smoke-qtest', kept, expected,
+        build.meson_test('smoke-qtest', quick, expected,
                          processes=QTEST_PROCESSES, setup='qemu:quick')
-    else:
+    if QOS_TEST in kept:
+        # In the slow suite, which the quick setup leaves out, so run it
+        # under the thorough setup that names it, as the full run does.
+        names = build.path / 'qos-qtests.txt'
+        names.write_text(QOS_TEST + '\n', encoding='utf-8')
+        expected = build.path / 'expected-qos-qtests.txt'
+        build.list_meson_tests(expected, '--names-from', names)
+        build.meson_test('smoke-qos-qtest', [QOS_TEST], expected)
+    if not kept:
         print('no qtest source changed; the full run runs every qtest',
               flush=True)
 

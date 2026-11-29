@@ -28,7 +28,10 @@ qtest-mips64/psitech-rad4-test 48
 qtest-mips64/qmp-cmd-test 13
 qtest-mips64/qmp-test 2
 qtest-mips64/qom-test 25
-qtest-mips64/qos-test 5
+# qos-test: 41, 33 and 33 s in the full runs 21491 and 21500 and the pull
+# request run 21503 (2026-11-29), not the 5 s the earlier runs gave. The
+# median is entered.
+qtest-mips64/qos-test 33
 qtest-mips64/qtest-debug-test 0
 qtest-mips64/r10000-identity-test 11
 qtest-mips64/readconfig-test 0

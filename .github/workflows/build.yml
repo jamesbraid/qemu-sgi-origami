@@ -3,8 +3,9 @@
 # required check and also runs on every merge-queue integration pull
 # request, in parallel with the full run, so it must stay cheap: it builds,
 # runs the script and model suites, the unit tests, the quick generated-ROM
-# functional tests and only the qtests whose own test files the change edits
-# (none for a change to model code), up to a time budget, and cross-compiles
+# functional tests and only the qtests whose test sources the change edits,
+# including sources linked into qos-test (none for a change to model code),
+# up to a time budget, and cross-compiles
 # the Windows release programs with MinGW. It runs no Linux,
 # PROM or IRIX boot and not the ROM suite. The full run, which the merge
 # queue dispatches before every land, adds every register test, those boots,
