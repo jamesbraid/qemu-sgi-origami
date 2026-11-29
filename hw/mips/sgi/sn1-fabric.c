@@ -600,12 +600,14 @@ struct SN1MemoryMappings {
     uint64_t routes_derived;
 };
 
-void sn1_memory_mappings_refresh(SN1MemoryMappings *maps, SN1NodeState *origin)
+/* @destination: derive only the routes to that node number, if not -1. */
+static void sn1_memory_mappings_derive(SN1MemoryMappings *maps,
+                                       SN1NodeState *origin, int destination)
 {
     SN1NodeState *last_origin = NULL, *last_target = NULL;
     unsigned number = 0;
     uint64_t size = 0;
-    bool enabled = false;
+    bool enabled = false, wanted = false;
 
     if (!maps || maps->stopped) {
         return;
@@ -625,10 +627,11 @@ void sn1_memory_mappings_refresh(SN1MemoryMappings *maps, SN1NodeState *origin)
             last_target = alias->target;
             number = sgi_bedrock_node_number(
                 SGI_BEDROCK(alias->target->bedrock));
+            wanted = destination < 0 || number == (unsigned)destination;
             size = MIN(memory_region_size(&alias->target->ni_target[0]),
                        SN1_FABRIC_WINDOW_SIZE);
             enabled = false;
-            if (size && alias->origin->endpoint.ready &&
+            if (wanted && size && alias->origin->endpoint.ready &&
                 alias->target->endpoint.ready &&
                 sn1_fabric_routed(&alias->origin->endpoint)) {
                 maps->routes_derived++;
@@ -636,6 +639,9 @@ void sn1_memory_mappings_refresh(SN1MemoryMappings *maps, SN1NodeState *origin)
                     &alias->origin->endpoint, number) ==
                     &alias->target->endpoint;
             }
+        }
+        if (!wanted) {
+            continue;
         }
         memory_region_set_size(&alias->region, size);
         memory_region_set_address(&alias->region,
@@ -652,6 +658,11 @@ void sn1_memory_mappings_counts(SN1MemoryMappings *maps,
     *routes = maps ? maps->routes_derived : 0;
 }
 
+void sn1_memory_mappings_refresh(SN1MemoryMappings *maps, SN1NodeState *origin)
+{
+    sn1_memory_mappings_derive(maps, origin, -1);
+}
+
 static void sn1_memory_ni_changed(Notifier *notifier, void *data)
 {
     SN1MemoryOrigin *origin = container_of(notifier, SN1MemoryOrigin, ni);
@@ -659,9 +670,9 @@ static void sn1_memory_ni_changed(Notifier *notifier, void *data)
     sn1_memory_mappings_refresh(origin->maps, origin->node);
 }
 
-static void sn1_memory_router_changed(void *opaque)
+static void sn1_memory_router_changed(void *opaque, int destination)
 {
-    sn1_memory_mappings_refresh(opaque, NULL);
+    sn1_memory_mappings_derive(opaque, NULL, destination);
 }
 
 static void sn1_memory_cable_changed(Notifier *notifier, void *data)

@@ -74,7 +74,7 @@ struct SGISN1RouterState {
     uint64_t local[SGI_SN1_ROUTER_PORTS][LOCAL_ENTRIES];
     uint64_t meta[SGI_SN1_ROUTER_PORTS][META_ENTRIES];
     uint64_t generation;
-    void (*changed)(void *);
+    void (*changed)(void *, int destination);
     void *changed_opaque;
 };
 
@@ -92,7 +92,7 @@ bool sgi_sn1_router_port_neighbor(SGISN1RouterState *s, unsigned port,
 }
 
 void sgi_sn1_router_set_changed(SGISN1RouterState *s,
-                               void (*changed)(void *), void *opaque)
+                               void (*changed)(void *, int), void *opaque)
 {
     s->changed = changed;
     s->changed_opaque = opaque;
@@ -110,7 +110,7 @@ static void router_changed(SGISN1RouterState *s)
     }
     s->generation = sgi_net_port_flood_current();
     if (s->changed) {
-        s->changed(s->changed_opaque);
+        s->changed(s->changed_opaque, -1);
     }
     for (unsigned p = 1; p <= SGI_SN1_ROUTER_PORTS; p++) {
         Object *peer;
@@ -176,8 +176,8 @@ SGINetPacketResult sgi_sn1_router_access(SGISN1RouterState *s,
     uint64_t *table = NULL;
     uint64_t mask = UINT64_MAX;
     bool write = packet->op == SGI_NET_PACKET_WRITE;
-    /* Only a local route table word is read when routing. */
-    bool notify = false;
+    /* The node a local route table write names: the only routing state. */
+    int destination = -1;
 
     if (router_offline(s)) {
         /* No reply at all, as for a vector request into a dead chip. */
@@ -321,7 +321,7 @@ SGINetPacketResult sgi_sn1_router_access(SGISN1RouterState *s,
                        address < bank[p] + 0x600) {
                 table = &s->local[p][(address - bank[p] - 0x200) / 8];
                 mask = s->synthetic_diagnostics ? UINT64_MAX : TABLE_FIELD_MASK;
-                notify = true;
+                destination = (address - bank[p] - 0x200) / 8;
             }
         }
     }
@@ -329,6 +329,8 @@ SGINetPacketResult sgi_sn1_router_access(SGISN1RouterState *s,
         return refuse(packet, SGI_NET_PACKET_FAILURE_ADDRESS);
     }
     if (write) {
+        uint8_t turn = table ? *table & TABLE_TURN_MASK : 0;
+
         if (table) {
             *table = packet->data & mask;
         } else {
@@ -336,9 +338,13 @@ SGINetPacketResult sgi_sn1_router_access(SGISN1RouterState *s,
         }
         trace_sgi_sn1_router_write(s, ingress, address,
                                    table ? *table : *storage);
-        if (notify) {
-            sgi_net_port_flood_start();
-            router_changed(s);
+        /*
+         * Only routes to this destination can move, and only through the
+         * turn bits. The map is the machine's, so no neighbour need hear.
+         */
+        if (destination >= 0 && (*table & TABLE_TURN_MASK) != turn &&
+            s->changed) {
+            s->changed(s->changed_opaque, destination);
         }
     } else {
         packet->value = table ? *table : *storage;

@@ -15,8 +15,9 @@ bool sgi_sn1_router_route(SGISN1RouterState *s, unsigned ingress,
     uint8_t turn, uint8_t destination, unsigned *output, uint8_t *next_turn);
 bool sgi_sn1_router_port_neighbor(SGISN1RouterState *s, unsigned port,
     Object **peer, unsigned *index);
+/* @changed: a route may have moved, for one destination or, when -1, any. */
 void sgi_sn1_router_set_changed(SGISN1RouterState *s,
-    void (*changed)(void *), void *opaque);
+    void (*changed)(void *, int destination), void *opaque);
 
 void sgi_sn1_router_lock_cables(SGISN1RouterState *s);
 void sgi_sn1_router_enable_synthetic_diagnostics(SGISN1RouterState *s);
