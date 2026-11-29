@@ -996,8 +996,11 @@ behaviour behind the Origin 200 :term:`Bridge`. It is the Bridge's placement
 contract, not the PIC's.
 
 The functional tests ``tests/functional/mips64/test_irix_io9_tg_perf.py``,
-``test_irix_tg.py``, ``test_irix_tg_arp.py``, ``test_irix_tg_frag.py`` and
+``test_irix_tg_arp.py``, ``test_irix_tg_frag.py`` and
 ``test_irix_tg_perf.py`` boot an installed IRIX 6.5.30 disk and move ping,
 ARP, fragmented and bulk TCP and UDP traffic through the ``tg`` driver.
 The first runs on the Origin 350 IO9, the others on an Origin 200
-option card. They need local assets and show model behaviour.
+option card. ``test_irix_tg_perf.py`` also runs the bring-up checks that
+``test_irix_tg.py`` holds as helpers (board settings, link, ping counters,
+ARP and ICMP on the wire) before its transfers. The tests need local assets
+and show model behaviour.
