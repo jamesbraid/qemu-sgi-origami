@@ -4,11 +4,13 @@
 //! `0xfb000000`. Each is a file of 32-bit registers at `8 * n` plus a
 //! time stamp and counter pair in the Lithium audio page.
 //!
-//! There is no video source or sink. A started channel counts fields at the
-//! NTSC rate, latches its time stamp pair and raises its interrupt each field
-//! so the driver's calls complete, and moves no pixels (approximation).
+//! A started channel counts fields at the NTSC rate, latches its time stamp
+//! pair and raises its interrupt each field (approximation); `pixels` moves
+//! the field a pending descriptor names at the same boundary.
 
+use crate::pixels::{self, Bank, Ops, Pattern, Skip};
 use crate::store_lanes;
+use std::ffi::c_void;
 
 pub const WINDOWS: usize = 4;
 /// Bytes decoded in each window: registers 0 to `0x11`, which the driver
@@ -29,6 +31,11 @@ const NDA_SECOND: u32 = 1;
 /// an output and bit 17 of an input.
 const ST_FIELD: u32 = 2;
 const ST_PARITY: [u32; WINDOWS] = [1 << 12, 1 << 12, 1 << 17, 1 << 17];
+/// Register 2, the channel configuration: input bits 5:4 pick the source.
+const CONFIG_WORD: usize = 4;
+const SOURCE_LOOPBACK: u32 = 3;
+/// Words of a field's snapshot of an output: valid, descriptor, six registers.
+const TAKEN_WORDS: usize = 8;
 /// The pair index of each window, from the driver's own table.
 const PAIR_OF: [usize; WINDOWS] = [2, 3, 0, 1];
 /// One NTSC field, 1001 / 60000 s.
@@ -52,6 +59,9 @@ pub struct VideoIo {
     /// the next field passes: the interrupt handler is running.
     pub in_service: [u32; WINDOWS],
     pub line: [u32; WINDOWS],
+    /// For each window and field bank, the descriptor and registers of the
+    /// last field an output took, for the loopback to read again.
+    pub taken: [u32; WINDOWS * 2 * TAKEN_WORDS],
 }
 
 impl Default for VideoIo {
@@ -63,6 +73,7 @@ impl Default for VideoIo {
             next_second: [0; WINDOWS],
             in_service: [0; WINDOWS],
             line: [0; WINDOWS],
+            taken: [0; WINDOWS * 2 * TAKEN_WORDS],
         }
     }
 }
@@ -107,6 +118,7 @@ impl VideoIo {
             self.status[win] = 0;
             self.in_service[win] = 0;
             self.line[win] = 0;
+            self.taken[win * 2 * TAKEN_WORDS..(win + 1) * 2 * TAKEN_WORDS].fill(0);
         } else if word == CONTROL_WORD && !was_running {
             self.next_second[win] = 0;
         }
@@ -125,12 +137,14 @@ impl VideoIo {
     /// One field boundary of a started channel at `now_us` microseconds since
     /// reset. The engine takes a pending descriptor pointer, whose bit 0 names
     /// the field; with none pending the parity alternates.
-    pub fn field_tick(&mut self, win: usize, now_us: u32) {
+    pub fn field_tick(&mut self, win: usize, now_us: u32) -> Option<(bool, u32)> {
         if !self.running(win) {
-            return;
+            return None;
         }
         let nda = &mut self.win[win][NDA_WORD];
-        let second = if *nda & NDA_VALID != 0 {
+        let pending = *nda & NDA_VALID != 0;
+        let value = *nda;
+        let second = if pending {
             *nda &= !NDA_VALID;
             *nda & NDA_SECOND != 0
         } else {
@@ -145,6 +159,67 @@ impl VideoIo {
         let p = 2 * PAIR_OF[win];
         self.pair[p] = now_us;
         self.pair[p + 1] = (self.pair[p + 1] & !1).wrapping_add(2) | second as u32;
+        pending.then_some((second, value))
+    }
+
+    /// The registers of a field's bank: 4, 6, 8, 10, 12 and 14, or the odd ones.
+    fn bank(&self, win: usize, second: bool) -> Bank {
+        let w = &self.win[win];
+        [8, 12, 16, 20, 24, 28].map(|n| w[n + 2 * second as usize])
+    }
+
+    fn taken_at(&self, win: usize, second: bool) -> &[u32] {
+        let at = (win * 2 + second as usize) * TAKEN_WORDS;
+        &self.taken[at..at + TAKEN_WORDS]
+    }
+
+    /// Moves the field a pointer named: an output reads it and keeps it for
+    /// the loopback, an input fills it from the loopback or the pattern.
+    pub fn move_field(
+        &mut self,
+        win: usize,
+        second: bool,
+        nda: u32,
+        ops: &mut dyn Ops,
+    ) -> Result<(), Skip> {
+        let bank = self.bank(win, second);
+        if win < 2 {
+            // The loopback reads the buffer at the input's boundary, so only
+            // the sink needs the pixels now.
+            if ops.has_sink() {
+                let img = pixels::read_output(ops, nda, &bank)?;
+                pixels::sink_image(ops, win as u32, second as u32, &img);
+            } else {
+                pixels::check_output(&bank)?;
+            }
+            let at = (win * 2 + second as usize) * TAKEN_WORDS;
+            self.taken[at] = 1;
+            self.taken[at + 1] = nda;
+            self.taken[at + 2..at + 8].copy_from_slice(&bank);
+            return Ok(());
+        }
+        if self.win[win][CONFIG_WORD] >> 4 & 3 == SOURCE_LOOPBACK {
+            let Some(src) = (0..2).find_map(|out| {
+                let t = self.taken_at(out, second);
+                (self.running(out) && t[0] != 0)
+                    .then(|| (t[1], <Bank>::try_from(&t[2..8]).unwrap()))
+            }) else {
+                return Ok(());
+            };
+            let img = pixels::read_output(ops, src.0, &src.1)?;
+            return pixels::write_input(ops, nda, &bank, &img);
+        }
+        if ops.pattern() {
+            return pixels::write_input(
+                ops,
+                nda,
+                &bank,
+                &Pattern {
+                    parity: second as i32,
+                },
+            );
+        }
+        Ok(())
     }
 
     pub fn pair_read(&self, off: u32) -> u32 {
@@ -203,12 +278,58 @@ pub unsafe extern "C" fn sgi_video_io_irq(s: *const VideoIo, win: u32) -> bool {
     unsafe { &*s }.irq(win as usize)
 }
 
+/// Guest memory, the file sink and the pattern switch, from the C shell.
+#[repr(C)]
+pub struct VideoOps {
+    pub opaque: *mut c_void,
+    pub read: unsafe extern "C" fn(*mut c_void, u64, *mut u8, usize) -> bool,
+    pub write: unsafe extern "C" fn(*mut c_void, u64, *const u8, usize) -> bool,
+    pub sink: Option<unsafe extern "C" fn(*mut c_void, *const u8, usize)>,
+    pub pattern: bool,
+}
+
+impl Ops for VideoOps {
+    fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+        // SAFETY: the shell's callback fills `buf.len()` bytes.
+        unsafe { (self.read)(self.opaque, addr, buf.as_mut_ptr(), buf.len()) }
+    }
+    fn write(&mut self, addr: u64, buf: &[u8]) -> bool {
+        // SAFETY: as above, reading `buf.len()` bytes.
+        unsafe { (self.write)(self.opaque, addr, buf.as_ptr(), buf.len()) }
+    }
+    fn has_sink(&self) -> bool {
+        self.sink.is_some()
+    }
+    fn sink(&mut self, data: &[u8]) {
+        if let Some(f) = self.sink {
+            // SAFETY: as above.
+            unsafe { f(self.opaque, data.as_ptr(), data.len()) }
+        }
+    }
+    fn pattern(&self) -> bool {
+        self.pattern
+    }
+}
+
+/// Runs a field boundary: 0, or the `Skip` number of a field that moved no data.
+///
 /// # Safety
-/// `s` points to a `VideoIo`.
+/// `s` points to a `VideoIo` and `ops` to live callbacks.
 #[no_mangle]
-pub unsafe extern "C" fn sgi_video_io_field_tick(s: *mut VideoIo, win: u32, now_us: u32) {
+pub unsafe extern "C" fn sgi_video_io_field_tick(
+    s: *mut VideoIo,
+    win: u32,
+    now_us: u32,
+    ops: *mut VideoOps,
+) -> u32 {
     // SAFETY: as above.
-    unsafe { &mut *s }.field_tick(win as usize, now_us);
+    let (v, ops) = unsafe { (&mut *s, &mut *ops) };
+    let Some((second, nda)) = v.field_tick(win as usize, now_us) else {
+        return 0;
+    };
+    v.move_field(win as usize, second, nda, ops)
+        .err()
+        .map_or(0, |e| e as u32)
 }
 
 #[no_mangle]
@@ -249,6 +370,7 @@ pub unsafe extern "C" fn sgi_video_io_pair_write(s: *mut VideoIo, off: u32, val:
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pixels::mock::Mem;
 
     #[test]
     fn registers_keep_what_is_written_per_window() {
@@ -398,5 +520,85 @@ mod tests {
         assert_eq!(v.pair_read(0x20), 0);
         v.reset();
         assert_eq!(v, VideoIo::default());
+    }
+
+    /// Output 0 plays one format-7 pixel at column 7, line 5 and input 2
+    /// captures that window, programmed as the driver does.
+    fn loopback_pair(m: &mut Mem, source: u32) -> VideoIo {
+        let mut v = VideoIo::default();
+        let nda = m.table(1);
+        m.ram[0x10000..0x10004].copy_from_slice(&[0x11, 0x22, 0x33, 0x44]);
+        v.window_write(0, 0x30, 1 << 12 | 4, 0xf);
+        v.window_write(0, 0x60, 5 << 10 | 7 | 1 << 20, 0xf);
+        v.window_write(0, 0x70, 7, 0xf);
+        v.window_write(0, 0x18, nda, 0xf);
+        v.window_write(0, 0x00, 3, 0xf);
+        v.window_write(2, 0x10, source << 4, 0xf);
+        v.window_write(2, 0x30, 1, 0xf);
+        v.window_write(2, 0x40, 5 | 5 << 10, 0xf);
+        v.window_write(2, 0x50, 5 | 5 << 10, 0xf);
+        v.window_write(2, 0x70, 7 << 8, 0xf);
+        v.window_write(2, 0x00, 0x1003, 0xf);
+        v
+    }
+
+    fn input_nda(m: &mut Mem, v: &mut VideoIo) {
+        m.ram[0x1100..0x1104].copy_from_slice(&0x20u32.to_le_bytes());
+        v.window_write(2, 0x18, (0x1100 >> 4) | 6, 0xf);
+    }
+
+    #[test]
+    fn an_input_with_loopback_source_reads_the_output_field_of_its_parity() {
+        let mut m = Mem::new();
+        let mut v = loopback_pair(&mut m, 3);
+        let (second, out) = v.field_tick(0, 1).unwrap();
+        v.move_field(0, second, out, &mut m).ok().unwrap();
+        input_nda(&mut m, &mut v);
+        let (second, nda) = v.field_tick(2, 2).unwrap();
+        v.move_field(2, second, nda, &mut m).ok().unwrap();
+        assert_eq!(m.ram[0x20000..0x20004], [0x11, 0x22, 0x33, 0x44]);
+    }
+
+    #[test]
+    fn a_restarted_output_has_put_nothing_out() {
+        let mut m = Mem::new();
+        let mut v = loopback_pair(&mut m, 3);
+        let out = v.win[0][NDA_WORD];
+        v.move_field(0, false, out, &mut m).ok().unwrap();
+        v.window_write(0, 0x00, 0, 0xf);
+        v.window_write(0, 0x00, 3, 0xf);
+        input_nda(&mut m, &mut v);
+        let (second, nda) = v.field_tick(2, 2).unwrap();
+        v.move_field(2, second, nda, &mut m).ok().unwrap();
+        assert_eq!(m.ram[0x20000..0x20004], [0; 4]);
+    }
+
+    #[test]
+    fn any_other_source_reads_the_pattern_unless_it_is_off() {
+        let mut m = Mem::new();
+        let mut v = loopback_pair(&mut m, 2);
+        v.window_write(2, 0x40, 138 - 2 | (138 - 2) << 10, 0xf);
+        v.window_write(2, 0x50, 17 | 17 << 10, 0xf);
+        input_nda(&mut m, &mut v);
+        let (second, nda) = v.field_tick(2, 2).unwrap();
+        v.move_field(2, second, nda, &mut m).ok().unwrap();
+        assert_eq!(m.ram[0x20000..0x20004], [0, 0x80, 0, 0xeb]);
+        m.ram[0x20000..0x20004].fill(0);
+        m.pattern = false;
+        v.move_field(2, second, nda, &mut m).ok().unwrap();
+        assert_eq!(m.ram[0x20000..0x20004], [0; 4]);
+    }
+
+    #[test]
+    fn an_output_field_goes_to_the_sink_with_its_header() {
+        let mut m = Mem::new();
+        m.sunk = Some(vec![]);
+        let mut v = loopback_pair(&mut m, 3);
+        let out = v.win[0][NDA_WORD];
+        v.move_field(0, false, out, &mut m).ok().unwrap();
+        let sunk = m.sunk.unwrap();
+        assert_eq!(sunk[..4], *b"VWFD");
+        assert_eq!(sunk[12..16], 7u32.to_le_bytes());
+        assert_eq!(sunk[32..], [0x11, 0x22, 0x33, 0x44]);
     }
 }

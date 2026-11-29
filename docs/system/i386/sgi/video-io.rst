@@ -18,7 +18,9 @@ The Visual Workstation moves video through four DMA channels, two outputs and
 two inputs. SGI's Windows video driver maps one 32-bit register file for each.
 SGI never released a specification, so every register below comes from the
 driver and most ratings are *software expectation*. The model keeps the
-registers, runs a field clock for each started channel and moves no video. The rating words, the sources and the meaning
+registers, runs a field clock for each started channel and moves pixels
+between guest memory and a test pattern, a host file and the other channel
+(:ref:`sgi-visws-video-pixels`). The rating words, the sources and the meaning
 of "the model" are on the board page (:ref:`sgi-visws-sources`).
 
 Sources
@@ -29,7 +31,12 @@ chips ``809466e7``, which reads the driver ``sgilivid.sys`` (Digital Media
 5.2.2) and the user library above it, ``software/visws/analog-video-option.md``,
 ``devices/lithium/audio.md`` and ``platforms/visws/README.md``. The owner's
 guides for the 320 and the 540 list composite and S-Video input and output
-among the standard ports of both products.
+among the standard ports of both products. The pixel path also draws on the
+Audio/Video User's Guide (007-3870-001, chapter 3, including its table of
+frame sizes and pixel formats), on the diagnostic ``viddiag.exe`` (61,712
+bytes, image base ``0x400000``) and the user library ``sgival.dll`` (66,320
+bytes, image base ``0x60060000``) from the same Digital Media 5.2.2 pack, and
+on the capture driver ``sgilivfw.dll``, all from the NT 4.0 build.
 
 Which products have it
 ======================
@@ -79,12 +86,16 @@ driver access is 32 bits wide.
      - Channel configuration, written twice with bits 1:0 clear and then set.
    * - 3
      - ``+0x18``
-     - Next descriptor. One 4 KiB table of page frame numbers per field, its
-       physical address in bits 31:7 with bits 2:0 set by the driver.
+     - Next descriptor. One 4 KiB table of page frame numbers per field. The
+       table's physical address is ``(value & ~7) << 4``, so bits 27:3 hold
+       bits 31:7 of it, and the driver sets bits 2:0 (the driver shifts the
+       low 32 bits of the address right by 4 at ``0x132f2`` and drops the
+       upper half; the field's width in the hardware is *unknown*).
    * - 4 to 15
      - ``+0x20`` to ``+0x78``
      - Per-field offsets, sizes, blanking, windows, scale and pixel format,
-       one even and one odd register for each field.
+       one even and one odd register for each field (laid out under
+       :ref:`sgi-visws-video-fields`).
    * - ``0x10``
      - ``+0x80``
      - Genlock delay of an output.
@@ -127,10 +138,11 @@ Interrupts
 Each channel has one level-sensitive interrupt, at levels 16 and 17 for the
 outputs and 18 and 19 for the inputs, the levels the driver asks the HAL for.
 The board page maps them to Cobalt entries of the same number (*inferred*).
-Delivery was *observed* on the model for the second input only: the HAL
-delivered that channel's vector to ``sgilivid.sys`` in Windows NT 4.0 runs
-that logged each window access. The other three channels were not started by
-an application.
+Delivery showed on the model for the first output and both inputs:
+the HAL delivered each channel's vector to ``sgilivid.sys`` in Windows NT 4.0
+runs that logged each window access, the first output and the second input
+for ``viddiag`` and the first input for VidCap. The second output was not
+started by an application.
 
 A channel starts counting fields when the driver writes control bit 1 (3 for
 an output, ``0x1003`` for an input) and stops when it clears it. A field is
@@ -184,6 +196,222 @@ The system time counter at ``0xff001200`` that the driver also reads is the
 audio engine's; the video model does not carry a second one
 (:ref:`sgi-visws-lithium`).
 
+.. _sgi-visws-video-fields:
+
+Field registers and the descriptor table
+========================================
+
+Each field has its own bank of registers: the first field uses registers 4,
+6, 8, 10, 12 and 14 and the second 5, 7, 9, 11, 13 and 15, and bit 0 of the
+next-descriptor value names the bank (*software expectation*, driver
+``0x12ef0`` and ``0x1305c``). The driver reprograms the bank and register 3
+for every field. Bit positions below are those of the words the driver and
+``sgival.dll`` compose, and every one is *software expectation* unless the
+row says otherwise.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 12 44 44
+
+   * - Register
+     - Output channel
+     - Input channel
+   * - 4, 5
+     - Bits 11:0 offset, bits 31:12 stride
+     - Same
+   * - 6, 7
+     - Bits 11:0 bytes in a line, bits 31:12 lines
+     - Pages in the table
+   * - 8, 9
+     - Bits 9:0 horizontal blank, 19:10 active
+     - Bits 9:0 first column, 19:10 last column, 29:20 filter count, 31:30
+       filter
+   * - 10, 11
+     - Bits 9:0 top blank, 19:10 active, 29:20 bottom blank
+     - Bits 9:0 first line, 19:10 last line, 29:20 start of field
+   * - 12, 13
+     - Bits 9:0 horizontal place, 19:10 vertical place, 29:20 width, 31:30
+       filter
+     - Bits 7:0 horizontal scale, 15:8 vertical scale
+   * - 14, 15
+     - Bits 3:0 pixel format, bit 4 notch filter, 7:5 clamp and expand, 8 and
+       up ten-bit byte order
+     - Bits 7:0 alpha, 11:8 pixel format, bit 12 dither, bit 13 ten-bit byte
+       order
+
+A transfer starts at byte ``offset`` of the first page of the table. The
+library sets ``offset`` to the low 12 bits of the field's address, plus one
+line for a field that starts on the second line of an interleaved frame, and
+``stride`` to the line pitch plus the padding of a line for an interleaved
+frame and to the padding alone otherwise (``sgival.dll`` ``0x60069608``, and
+the values on the wire in the NT 4.0 runs: ``0x20`` for a separate field,
+``0xb40b40`` and ``0xb40000`` for the two fields of an interleaved 720 pixel
+frame of 4-byte pixels). That ``stride`` is the number of bytes the engine
+skips after each line, and not the pitch, is *inferred*: it is the only
+reading under which one rule gives both layouts. The library takes 4 bytes
+off the padding when a line is not a multiple of 8 bytes, which says the
+engine moves lines in units of 8 bytes (*inferred*).
+
+The table holds one 32-bit little-endian page frame number for each 4 KiB
+page of the field's buffer, up to 1024 (*software expectation*, driver
+``0x12456`` to ``0x12482``; entries past the buffer are zero and a zero
+inside the buffer fails the driver's own request). The engine reads the
+pages the field spans, from the table's first entry on.
+
+The output channel's line geometry and the input's capture window use one
+coordinate system, in clocks across and in lines down a field's raster.
+SGI's defaults for a 525 line picture put the output image at column 138 and
+line 17, 720 pixels by 243 lines, and the input's window at columns 136 to 855
+(inclusive) and lines 17 to 259, and the loopback tests need the two to
+coincide (``sgival.dll`` ``0x60068758`` and ``0x60068578``; the NT 4.0 runs).
+The model therefore reads input column *c* as output column *c* + 2 and line
+*l* as line *l* (*inferred*).
+
+.. _sgi-visws-video-formats:
+
+Pixel formats
+=============
+
+The 4-bit format number gives the size of a pixel: formats 0 to 2, 6 to 8 are
+4 bytes, 3 to 5 and 10 are 2 bytes and 9 is 1 byte (``sgival.dll``
+``0x60067df2``; *software expectation*). What the numbers are comes from
+SGI's diagnostic and capture driver, and the model uses these:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 10 36 54
+
+   * - Format
+     - Pixel
+     - Evidence
+   * - 0
+     - 8-bit red, green, blue, alpha in memory order
+     - ``viddiag.exe`` lists "8-bit RGBA" in its colour space list and builds
+       the output buffer in that order (``0x4054b6``); the driver programs 0
+       for it (*software expectation*)
+   * - 2
+     - 8-bit blue, green, red, alpha in memory order
+     - VidCap's default "Uncompressed 32 bit BGRA" makes the driver program
+       format 2 (on the model, NT 4.0); the byte order is the
+       capture driver's label (*software expectation*)
+   * - 4
+     - 8-bit YCbCr 4:2:2, bytes Cb Y Cr Y (UYVY)
+     - ``viddiag.exe`` "8-bit YCbCr 4:2:2" is 2 bytes a pixel, chroma then
+       luma (``0x4054b6``); VidCap's "Uncompressed 16 bit UYVY"
+       (*software expectation*)
+   * - 7
+     - 10-bit YCbCr 4:2:2: a 16-bit little-endian word of chroma then one of
+       luma, the sample in the top bits
+     - ``viddiag.exe`` "10-bit YCbCr 4:2:2"; its expected result for
+       an 8-bit sample is the byte in the high half of the word
+       (``0x405552``); how the 10 bits sit in the word is *unknown* beyond
+       that
+   * - 1, 3, 5, 6, 8, 9, 10
+     - Not modelled
+     - Sizes only; VidCap lists 24 and 16 bit BGR and 8 bit grey, and which
+       numbers they are is *unknown*
+
+Cb and Cr alternate along a line, Cb in the even column of the image
+(*software expectation*, ``viddiag.exe`` ``0x405890``); on input the model
+puts Cb on the even columns of the raster (*approximation*). Conversions in the
+model (*approximation* unless the row says otherwise):
+
+- A format 0 output pixel becomes YCbCr as ``viddiag.exe`` expects: Y =
+  (263 R + 516 G + 100 B + 16896) / 1024, Cb = (450 B - 298 G - 152 R +
+  131584) / 1024 and Cr = (450 R - 377 G - 73 B + 131584) / 1024, truncated,
+  each put in the high byte of a 16-bit word; chroma is kept at each even
+  pixel as (Cb of the pixel before + twice its own + Cb of the pixel after +
+  2) / 4, and at the first pixel of a line from that pixel alone
+  (*software expectation*: this is the result the loopback colour test
+  demands byte for byte).
+- A format 4 output byte *b* becomes the word *b* << 8, as the same test
+  expects of an input read in format 7 (*software expectation*). A format 4
+  input byte is the high byte of the word (*inferred*).
+- An input in format 0 or 2 turns YCbCr into 8-bit RGB with the ITU-R BT.601
+  studio-range matrix, clamped, and fills alpha from the alpha field
+  (*approximation*: SGI's arithmetic and rounding are *unknown*).
+
+.. _sgi-visws-video-pixels:
+
+Pixel path
+==========
+
+When a started channel's field boundary finds a next-descriptor pointer
+pending (the existing rule above), the model also moves the field:
+
+- **Output.** It checks that the field's registers describe a field the model
+  can move and keeps them and the pointer for the loopback below. Only if a
+  file is named does it read the field's lines through the table into an
+  image of the pixel format, place it on the raster at the channel's
+  horizontal and vertical place and append it to the file.
+- **Input.** It takes a source image for the field's parity (the field the
+  bank names), cuts the window out of it and writes the lines through the
+  table in the input's pixel format. Anything outside the source image reads
+  as black (Y 16, Cb and Cr 128; the real blank level is *unknown*).
+
+A boundary that finds no pointer moves nothing, and the model reports no
+underflow or overflow (the status meaning is *unknown*). A field the model
+cannot move completes as before, without data, and the shell logs it once:
+a scale register other than 0 on an input (scaled capture), a width that
+differs from the bytes in an output line (scaled output), a nonzero filter
+field, a pixel format outside the table above, or a table that cannot be
+read. The channel's configuration word, register 2, chooses the input source
+by bits 5:4: the driver writes 2 for the composite jack (VidCap and the
+scaling test) and 3 for the serial digital input 1 with its internal
+loopback path, which the colour and clip tests use (*software expectation*,
+the NT 4.0 runs). Bits 7:6, the loopback source, were 0 in both
+(*software expectation*).
+
+**Loopback.** An input whose source is 3 takes the image the lowest-numbered
+running output channel last put out for the same field parity. The input
+reads the output's buffer again from guest memory at its own boundary, from
+the registers and pointer the output took, so it sees what the buffer holds
+then, which is newer than the output's field if the guest refilled it since
+(*approximation*). Source 3 meaning
+"the output channel" is *inferred* from the diagnostic's label. Which output
+feeds which input in hardware, and any fixed delay, are *unknown*. An input
+whose output has put out nothing for that parity writes nothing.
+
+**Test pattern.** An input of any other source reads a deterministic pattern
+as the video signal (*approximation*: a model feature, not hardware). It is
+eight 90 pixel bars of 100% colour (white, yellow, cyan, green, magenta, red,
+blue, black, the ITU-R BT.601 values) over the top three quarters of the 243
+active lines, and a luma ramp from 16 to 235 with neutral chroma over the
+rest, on the raster of columns 138 to 857 and lines 17 to 259, with black
+outside. A frame's two fields are its even and odd lines, so the pattern is
+the same in every frame, as the scaling test requires. The PAL raster is not
+modelled, so a PAL window sees the same pattern at the NTSC columns and lines.
+``x-video-in-pattern=off`` turns the pattern off, and such an input then
+writes nothing. The name is a proposal.
+
+**File sink.** ``x-video-out-file=PATH`` appends each field an output channel
+puts out to ``PATH``, as a 32-byte header of eight little-endian 32-bit words
+(the bytes ``VWFD``, the channel 0 or 1, the field's bank 0 or 1, the column
+and line of the image, its width and height in pixels, 0) followed by the
+pixels in format 7. The file is created, and truncated if it exists, when the
+machine is built. ``x-video-out-max-fields=N`` (default 600, ten seconds, about
+420 MB at 720 by 243 pixels; 0 means no limit) stops appending after N fields
+of both outputs together. The write happens in the field timer, in the main
+loop and under the global lock. A write error switches the sink off with a
+message on the host's error output and can leave a partial last record. Both
+names are proposals. The file is a model feature, not hardware.
+
+The engine takes no time to move a field. The model does the whole transfer at
+the boundary, so the guest sees the buffer filled when it sees the interrupt
+(*approximation*). It does cost the host time: one output and one input at 720
+by 243 pixels, measured as CPU time of the emulator process over 300 field
+periods of 16.68 ms with a qtest client on a loaded host, took 1.6 ms a period
+from the test pattern, 1.9 ms from the loopback in format 7, 3.3 ms from the
+loopback with RGBA on both channels and about 1 ms more with the file sink
+(10 to 20 percent of one core for one pair, twice that for two), all in the
+main loop under the global lock. Only RAM is read or written: a table entry or
+buffer page that names a device window or no memory fails the field, logged
+once for the channel as a guest error, so a guest cannot make a transfer write
+into the registers it runs on. The sizes the registers ask for are bounded
+(4 MiB a field) before anything is allocated. A migration carries the pointer and registers of each
+output's last field, not its pixels: the loopback reads them again from guest
+memory.
+
 Timing
 ======
 
@@ -204,10 +432,23 @@ Model limits
      - Rating
      - What would settle it
    * - Field clock at 59.94 Hz, status, parity, descriptor take, time stamp
-       and interrupt as above. No descriptor walk and no pixel path: output
-       goes nowhere, input writes nothing and no buffer is checked.
+       and interrupt as above
      - *approximation*
-     - A specification, and a decision on a frame source and sink
+     - A specification
+   * - Descriptor walk, line placement, formats 0, 2, 4 and 7, loopback,
+       test pattern and file sink as under :ref:`sgi-visws-video-pixels`; the
+       transfer is instantaneous at the boundary
+     - *approximation*
+     - A hardware capture of a transfer, or the specification
+   * - Scaled capture, scaled output, the filter fields, formats 1, 3, 5, 6, 8,
+       9 and 10, ten-bit byte order, notch, clamp and expand, dither
+     - *unknown*, not modelled
+     - The specification, or runs with the library's translation of each
+       setting
+   * - Which output feeds which input, loopback delay, the blank level, and
+       the rounding of YCbCr to RGB
+     - *unknown*
+     - A hardware capture; the user library's source tables decoded
    * - PAL and genlock timing, error and overflow status, general-purpose
        input
      - *unknown*, not modelled
@@ -241,16 +482,32 @@ driver writes when it creates a channel, and both desktops still draw
 started. Windows 2000 lists it under hidden non-Plug and Play drivers with
 code 24, as it lists the audio driver that plays sound there.
 
-SGI's own tools then ran on both systems. Before the field clock existed,
-``viddiag`` (Functional Test) answered "Cannot Receive Input Message!" to the
-scaling and color tests and "Cannot Open Output Path!" to the clip test, and
-VidCap's capture did nothing visible. With it, the scaling test reports
-"Input Scaling Test passed!", which says only that every field of an unwritten
-buffer is identical; the color and clip loopback tests report "Loopback Color
-Test Failed!" and "Loopback Clip Test Failed!", as they must, since nothing
-carries the output to the input; and VidCap's Single Frame and a timed capture
-to disk finish without an error and with black frames (*observed* on the model,
-NT 4.0 and Windows 2000 for ``viddiag``, NT 4.0 for the capture).
+SGI's own tools then ran on both systems with the pixel path. ``viddiag``
+(Functional Test, NTSC, internal loopback path) reports "Loopback Color Test
+Passed!" for each of its three colour spaces, 10-bit YCbCr 4:2:2, 8-bit RGBA
+and 8-bit YCbCr 4:2:2, and "Loopback Clip Test Passed!" for both clipping
+regions, Active Video and Half of Active, on NT 4.0 and on Windows 2000
+(on the model). The colour test compares the captured buffer with
+its own conversion byte for byte, so the RGBA pass says the conversions above
+agree with ``viddiag.exe``'s. Before the pixel path these two tests failed.
+
+The scaling test now reports "Input Scaling Test Failed!" on both systems. It
+passed before only because a buffer nothing wrote is the same in every frame;
+it now captures one frame unscaled and one scaled and compares the second with
+its own software scaling, and the model moves no scaled capture (see the
+limits above). VidCap captured the pattern: its preview shows the eight bars
+on both systems, and a frame written to disk by Capture Frames on both is a
+720 by 480 32-bit BGRA frame, stored bottom first, that equals the pattern
+byte for byte, with the first field on the odd rows of the buffer (*observed*
+on the model). The check is a separate implementation of the pattern but uses
+the model's own YCbCr to RGB matrix and chroma placement, so it shows that
+the window, the interleave and the orientation are right and says nothing
+about SGI's colour arithmetic. The file sink wrote 60 fields
+of 699,872 bytes with the header above, the first pixel white, as the cap of
+60 allowed (*observed*). Capture Video, the timed capture, wrote one frame
+on NT 4.0 (2 frames per second for 1 second; it equals the pattern) and still
+ends with "No frames captured" on Windows 2000 (*observed*); neither the
+missing second frame nor the Windows 2000 result is explained.
 
 Two defects showed up on the way and are fixed. With the pair of the second
 input read at the wrong word and bit 0 of the counter fixed at zero, the
@@ -268,5 +525,10 @@ on both products, byte lanes, the status word, the decode extent, the field
 clock with its interrupt lines, status and pairs, the parity the descriptor
 pointer names, the in-service rule, a monitor read of status, migration of a
 running channel, the pairs and the audio page's counter beside them, and reset.
-The field timers are not saved: a loaded channel restarts its field phase.
-The register state has unit tests in ``rust/hw/i386/sgi-visws-io``.
+For the pixel path it runs an output into an input through the loopback and
+checks the bytes, an output that stopped and restarted, the pattern at known
+columns and with ``x-video-in-pattern=off``, the file sink with its header and
+its cap, and a migration between an output's field and the input that reads
+it. The field timers are not saved: a loaded channel restarts its field phase.
+The register state, the descriptor walk, the formats and conversions, the
+pattern and the loopback have unit tests in ``rust/hw/i386/sgi-visws-io``.

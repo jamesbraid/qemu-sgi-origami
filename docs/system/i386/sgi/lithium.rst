@@ -351,7 +351,7 @@ The PROM maps further windows (*software expectation*, PROM 1.1005). Their roles
        ``0xff001200`` is the audio engine's time counter, and the four
        second mappings are the video time stamp pairs at ``0xff001340``
        (*software expectation*, chips ``809466e7``). The model keeps the
-       registers and the pairs and moves no video (:ref:`sgi-visws-video-io`).
+       registers and the pairs and moves test pixels (:ref:`sgi-visws-video-io`).
    * - ``0xff004000``
      - 3 pages
      - Lithium-side block. Not described.

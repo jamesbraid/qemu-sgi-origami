@@ -120,8 +120,8 @@ range registers and a local APIC.
 The machine types are ``visws320`` (one or two Pentium II, up to 1 GiB,
 board type 0) and ``visws540`` (one to four Pentium III, up to 2 GiB, board
 type 1). RAM is a multiple of 128 MiB and defaults to 128 MiB. ``-bios`` takes
-the flash image. The machines have video channels that count fields and raise
-interrupts but move no video, and IEEE 1394 registers that move no data. Audio plays through ``-audiodev``
+the flash image. The machines have video channels that count fields, raise
+interrupts and move test pixels, and IEEE 1394 registers that move no data. Audio plays through ``-audiodev``
 (:ref:`sgi-visws-lithium`). The
 display is the frame buffer scan-out of :ref:`sgi-visws-arsenic`. Whether the
 PROM's console is it or the first serial port, ``-serial``, follows the
@@ -516,9 +516,10 @@ SCSI controller by default; :ref:`sgi-visws-qlogic-isp1080` is added with
 IEEE 1394 is not found by the Windows driver by scanning PCI (*software
 expectation*). Where the 1394 controller sits is *unknown*. The model has a
 register window and PHY control word for it (:ref:`sgi-visws-ieee1394`) and
-provides no video or audio inputs and outputs: its video channels keep
-registers and a field clock (:ref:`sgi-visws-video-io`), and its analog video
-chips answer an I2C master without a signal (:ref:`sgi-visws-jack`).
+provides no host video or audio inputs and outputs: its video channels keep
+registers, a field clock and a test pixel path (:ref:`sgi-visws-video-io`), and
+its analog video chips answer an I2C master without a signal
+(:ref:`sgi-visws-jack`).
 
 Interrupt wiring
 ================

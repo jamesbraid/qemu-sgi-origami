@@ -232,6 +232,186 @@ static void video_reset(const void *machine)
     qtest_quit(qts);
 }
 
+/* Pixel tests: a table naming one page each for the output and the input. */
+#define TABLE_OUT 0x1000000ULL
+#define TABLE_IN 0x1000100ULL
+#define BUF_OUT 0x1010000ULL
+#define BUF_IN 0x1020000ULL
+
+static void map_page(QTestState *qts, uint64_t table, uint64_t buf)
+{
+    uint32_t pfn = buf >> 12;
+
+    qtest_memwrite(qts, table, &pfn, 4);
+}
+
+/* One 4-byte pixel in format 7, at column 7 and line 5, 8 pixels of it. */
+static void out_setup(QTestState *qts, unsigned n)
+{
+    qtest_writel(qts, VIDEO(n) + 0x30, 1 << 12 | 8 * 4);
+    qtest_writel(qts, VIDEO(n) + 0x60, 5 << 10 | 7 | 8 << 20);
+    qtest_writel(qts, VIDEO(n) + 0x70, 7);
+    qtest_writel(qts, VIDEO(n) + 0x18, (TABLE_OUT >> 4) | 6);
+    qtest_writel(qts, VIDEO(n), 3);
+}
+
+/* The driver's input set-up: window columns 5 to 12, raster 7 to 14, line 5. */
+static void in_setup(QTestState *qts, unsigned n, unsigned source)
+{
+    qtest_writel(qts, VIDEO(n) + 0x10, source << 4);
+    qtest_writel(qts, VIDEO(n) + 0x30, 1);
+    qtest_writel(qts, VIDEO(n) + 0x40, 5 | 12 << 10);
+    qtest_writel(qts, VIDEO(n) + 0x50, 5 | 5 << 10);
+    qtest_writel(qts, VIDEO(n) + 0x70, 7 << 8);
+    qtest_writel(qts, VIDEO(n), 0x1003);
+    qtest_writel(qts, VIDEO(n) + 0x18, (TABLE_IN >> 4) | 6);
+}
+
+static void video_loopback(const void *machine)
+{
+    QTestState *qts = start(machine);
+    uint8_t pix[32], got[32] = { 0 };
+
+    for (unsigned i = 0; i < sizeof(pix); i++) {
+        pix[i] = i * 7 + 1;
+    }
+    map_page(qts, TABLE_OUT, BUF_OUT);
+    map_page(qts, TABLE_IN, BUF_IN);
+    qtest_memwrite(qts, BUF_OUT, pix, sizeof(pix));
+    out_setup(qts, 0);
+    qtest_clock_step(qts, FIELD_NS + 1000);
+    in_setup(qts, 3, 3);
+    qtest_clock_step(qts, FIELD_NS + 1000);
+    qtest_memread(qts, BUF_IN, got, sizeof(got));
+    g_assert_cmpmem(got, sizeof(got), pix, sizeof(pix));
+    /* The pointer is taken and the buffer is not written again. */
+    g_assert_cmphex(qtest_readl(qts, VIDEO(3) + 0x18) & 4, ==, 0);
+    qtest_quit(qts);
+}
+
+/* A table entry that names a device window is refused, not written to. */
+static void video_dma_refuses_mmio(const void *machine)
+{
+    QTestState *qts = start(machine);
+    uint32_t pfn = VIDEO(0) >> 12;
+
+    qtest_writel(qts, VIDEO(0), 3);
+    qtest_memwrite(qts, TABLE_IN, &pfn, 4);
+    in_setup(qts, 3, 2);
+    qtest_writel(qts, VIDEO(3) + 0x40, 136 | 137 << 10);
+    qtest_writel(qts, VIDEO(3) + 0x50, 17 | 17 << 10);
+    qtest_writel(qts, VIDEO(3) + 0x18, (TABLE_IN >> 4) | 6);
+    qtest_clock_step(qts, FIELD_NS + 1000);
+    g_assert_cmphex(qtest_readl(qts, VIDEO(0)), ==, 3);
+    g_assert_cmphex(qtest_readl(qts, VIDEO(3) + 0x18) & 4, ==, 0);
+    qtest_quit(qts);
+}
+
+static void video_pattern(const void *machine)
+{
+    QTestState *qts = start(machine);
+    /* White's chroma and luma words, then the same for the next pixel. */
+    static const uint8_t white[8] = { 0, 0x80, 0, 0xeb, 0, 0x80, 0, 0xeb };
+    uint8_t got[8] = { 0 };
+
+    map_page(qts, TABLE_IN, BUF_IN);
+    in_setup(qts, 3, 2);
+    qtest_clock_step(qts, FIELD_NS + 1000);
+    /* Line 5 is above the picture: black until line 17. */
+    qtest_memread(qts, BUF_IN, got, sizeof(got));
+    g_assert_cmphex(got[3], ==, 0x10);
+    qtest_writel(qts, VIDEO(3) + 0x50, 17 | 17 << 10);
+    qtest_writel(qts, VIDEO(3) + 0x40, 136 | 137 << 10);
+    qtest_writel(qts, VIDEO(3) + 0x18, (TABLE_IN >> 4) | 6);
+    qtest_clock_step(qts, FIELD_NS + 1000);
+    qtest_memread(qts, BUF_IN, got, sizeof(got));
+    g_assert_cmpmem(got, sizeof(got), white, sizeof(white));
+    qtest_quit(qts);
+}
+
+static void video_pattern_off(const void *machine)
+{
+    QTestState *qts = qtest_initf("-machine %s -nic none "
+        "-global sgi-video-io.x-video-in-pattern=off",
+        (const char *)machine);
+    uint8_t got[8] = { 0 };
+
+    map_page(qts, TABLE_IN, BUF_IN);
+    in_setup(qts, 3, 2);
+    qtest_clock_step(qts, FIELD_NS + 1000);
+    qtest_memread(qts, BUF_IN, got, sizeof(got));
+    g_assert_cmpuint(got[3], ==, 0);
+    qtest_quit(qts);
+}
+
+static void video_sink(const void *machine)
+{
+    GError *error = NULL;
+    g_autofree char *dir = g_dir_make_tmp("visws-video-XXXXXX", &error);
+    g_autofree char *path = NULL;
+    g_autofree char *data = NULL;
+    gsize len;
+    QTestState *qts;
+    uint32_t head[8];
+
+    g_assert_no_error(error);
+    path = g_strdup_printf("%s/out.vwf", dir);
+    qts = qtest_initf("-machine %s -nic none "
+        "-global sgi-video-io.x-video-out-file=%s "
+        "-global sgi-video-io.x-video-out-max-fields=1",
+        (const char *)machine, path);
+    map_page(qts, TABLE_OUT, BUF_OUT);
+    qtest_memset(qts, BUF_OUT, 0x5a, 32);
+    out_setup(qts, 0);
+    qtest_clock_step(qts, FIELD_NS + 1000);
+    /* A second field is taken and not written. */
+    qtest_writel(qts, VIDEO(0) + 0x18, (TABLE_OUT >> 4) | 6);
+    qtest_clock_step(qts, FIELD_NS);
+    g_assert_cmphex(qtest_readl(qts, VIDEO(0) + 0x18) & 4, ==, 0);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(path, &data, &len, &error));
+    /* The cap is one field: a header and the 8 pixels. */
+    g_assert_cmpuint(len, ==, 32 + 32);
+    memcpy(head, data, sizeof(head));
+    g_assert_cmphex(head[0], ==, 0x44465756);
+    g_assert_cmpuint(head[3], ==, 7);
+    g_assert_cmpuint(head[4], ==, 5);
+    g_assert_cmpuint(head[5], ==, 8);
+    g_assert_cmpuint(head[6], ==, 1);
+    g_assert_cmphex((uint8_t)data[32], ==, 0x5a);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+/* The output's last field travels with a migration, so the loopback works. */
+static void video_migrate_loopback(const void *machine)
+{
+    g_autofree char *dir = g_dir_make_tmp("visws-video-XXXXXX", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s/migration.sock", dir);
+    uint8_t pix[32], got[32] = { 0 };
+    QTestState *from = start(machine);
+    QTestState *to = qtest_initf("-machine %s -nic none -incoming defer",
+                                 (const char *)machine);
+
+    memset(pix, 0x33, sizeof(pix));
+    map_page(from, TABLE_OUT, BUF_OUT);
+    qtest_memwrite(from, BUF_OUT, pix, sizeof(pix));
+    out_setup(from, 0);
+    qtest_clock_step(from, FIELD_NS + 1000);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    map_page(to, TABLE_IN, BUF_IN);
+    in_setup(to, 3, 3);
+    qtest_clock_step(to, FIELD_NS + 1000);
+    qtest_memread(to, BUF_IN, got, sizeof(got));
+    g_assert_cmpmem(got, sizeof(got), pix, sizeof(pix));
+    qtest_quit(from);
+    qtest_quit(to);
+    g_rmdir(dir);
+}
+
 /* The driver's byte write: start, address, register, continue, value. */
 static void jack_write_reg(QTestState *qts, uint32_t chip, uint32_t reg,
                            uint32_t val)
@@ -392,6 +572,12 @@ int main(int argc, char **argv)
     add("video-debug-read", video_debug_read);
     add("video-migrate", video_migrate);
     add("video-reset", video_reset);
+    add("video-loopback", video_loopback);
+    add("video-dma-refuses-mmio", video_dma_refuses_mmio);
+    add("video-pattern", video_pattern);
+    add("video-pattern-off", video_pattern_off);
+    add("video-sink", video_sink);
+    add("video-migrate-loopback", video_migrate_loopback);
     add("jack-status-idle", jack_status_idle);
     add("jack-chips", jack_chips);
     add("jack-words-and-reset", jack_words_and_reset);

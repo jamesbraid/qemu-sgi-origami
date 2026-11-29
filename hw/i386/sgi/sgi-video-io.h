@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
-/* The Visual Workstation's four video DMA channels: registers, field clock. */
+/* The Visual Workstation's four video DMA channels: registers, clock, data. */
 #ifndef HW_I386_SGI_SGI_VIDEO_IO_H
 #define HW_I386_SGI_SGI_VIDEO_IO_H
 
@@ -27,7 +27,18 @@ typedef struct SGIVideoIOCore {
     uint32_t next_second[SGI_VIDEO_IO_CHANNELS];
     uint32_t in_service[SGI_VIDEO_IO_CHANNELS];
     uint32_t line[SGI_VIDEO_IO_CHANNELS];
+    uint32_t taken[SGI_VIDEO_IO_CHANNELS * 2 * 8];
 } SGIVideoIOCore;
+
+/* Mirror of the Rust structure: what a field transfer asks of the shell. */
+typedef struct SGIVideoIOOps {
+    void *opaque;
+    bool (*read)(void *opaque, uint64_t addr, uint8_t *buf, size_t len);
+    bool (*write)(void *opaque, uint64_t addr, const uint8_t *buf, size_t len);
+    /* NULL when no file takes the output. */
+    void (*sink)(void *opaque, const uint8_t *buf, size_t len);
+    bool pattern;
+} SGIVideoIOOps;
 
 size_t sgi_video_io_size(void);
 void sgi_video_io_reset(SGIVideoIOCore *s);
@@ -37,7 +48,9 @@ uint32_t sgi_video_io_window_peek(const SGIVideoIOCore *s, uint32_t win,
                                   uint32_t off);
 bool sgi_video_io_running(const SGIVideoIOCore *s, uint32_t win);
 bool sgi_video_io_irq(const SGIVideoIOCore *s, uint32_t win);
-void sgi_video_io_field_tick(SGIVideoIOCore *s, uint32_t win, uint32_t now_us);
+/* Returns 0, or why a field that named a pointer moved no data. */
+uint32_t sgi_video_io_field_tick(SGIVideoIOCore *s, uint32_t win,
+                                 uint32_t now_us, SGIVideoIOOps *ops);
 int64_t sgi_video_io_field_ns(void);
 void sgi_video_io_window_write(SGIVideoIOCore *s, uint32_t win, uint32_t off,
                                uint32_t val, uint32_t lanes);
