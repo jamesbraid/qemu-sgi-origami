@@ -482,6 +482,8 @@ bool sgi_elsc_module_powered(SGIElscState *s);
  * countdown, or a heartbeat watchdog that will power-cycle the module.
  */
 bool sgi_elsc_power_return_pending(SGIElscState *s);
+/* A power cycle's off interval or power-up hold is running. */
+bool sgi_elsc_power_cycle_pending(SGIElscState *s);
 /*
  * Mark the reset the caller is about to make as a module event that reaches
  * this controller only through a shared bus: the controller runs on standby

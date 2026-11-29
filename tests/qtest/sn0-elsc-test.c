@@ -57,8 +57,7 @@
 #define ELSC_AUX_LEADING_SERIALS "-serial none -serial none "
 
 /*
- * A module's reset or power-up is a reset of that module's Hub, not the
- * machine's, so there is no QMP RESET event to wait for. Every request the
+ * A module's reset or power-up restarts that module's Hub. Every request the
  * tests make first leaves a mark in the Hub's scratch register, which only
  * a reset of that Hub clears, and module_reset_wait() waits for the mark to
  * go. The module restarts from the main loop, whole, before the next
@@ -80,15 +79,6 @@ static void module_reset_wait(QTestState *qts)
     while (qtest_readq(qts, HUB_LOCAL + HUB_NI_SCRATCH_0) == MODULE_MARK) {
         sgi_wait_pause(&w, 1000);
     }
-}
-
-/* No whole-machine reset has been requested. */
-static void assert_no_machine_reset(QTestState *qts)
-{
-    QDict *rsp = qtest_qmp(qts, "{ 'execute': 'query-status' }");
-
-    qobject_unref(rsp);
-    g_assert_null(qtest_qmp_event_ref(qts, "RESET"));
 }
 
 static uint8_t frame_checksum(const uint8_t *buf, unsigned len)
@@ -1863,9 +1853,8 @@ static void test_hbt_watchdog_control(const void *data)
  * the no-op the model used to answer. A panic reboot treats "ok" as "the
  * reset happened" and does not fall back to its own hardware reset, so the
  * reset must actually fire. On this one-module machine it resets the
- * module's Hub, and it is not a whole-machine reset: QEMU sends no RESET
- * event, and the controller, which runs on standby power, keeps its state
- * except for the lock the reset frees.
+ * module's Hub, QEMU sends the RESET event, and the controller, which runs
+ * on standby power, keeps its state except for the lock the reset frees.
  */
 static void test_rst_performs_machine_reset(const void *data)
 {
@@ -1889,7 +1878,7 @@ static void test_rst_performs_machine_reset(const void *data)
     /* The reset actually happened, not just an "ok". */
     qtest_clock_step(qts, ELSC_RESET_WAIT_NS);
     module_reset_wait(qts);
-    assert_no_machine_reset(qts);
+    qtest_qmp_eventwait(qts, "RESET");
 
     /* And it freed the lock the controller was holding. */
     req_len = build_request(req, "tas B");
@@ -3027,17 +3016,13 @@ static void test_rst_waits_one_second(const void *data)
     assert_reply(qts, "tas", "ok 0");
     qtest_quit(qts);
 
-    /*
-     * The module reset is not the machine's: with the machine told to shut
-     * down on a reboot, "rst" still resets the module and keeps the
-     * controller, and only a reset from outside, an AC cycle, restarts it.
-     */
+    /* A reset request ends a machine told to shut down on reboot. */
     qts = qtest_init("-M origin200 -action reboot=shutdown,shutdown=pause");
     assert_reply(qts, "fan h", "ok ");
     assert_reply(qts, "rst", "ok ");
     qtest_clock_step(qts, ELSC_RESET_WAIT_NS);
-    module_reset_wait(qts);
-    g_assert_false(powered_down(qts));
+    qtest_qmp_eventwait(qts, "SHUTDOWN");
+    g_assert_true(powered_down(qts));
     assert_reply(qts, "fan", "ok h");
     qtest_qmp_assert_success(qts, "{ 'execute': 'set-action', "
                              "'arguments': { 'reboot': 'reset' } }");
@@ -3216,7 +3201,8 @@ static void test_console_selection_announcement(const void *data)
 /*
  * The heartbeat watchdog's stages: the interval runs out into a five-second
  * warning, then an immediate NMI, then the delay to a power cycle, which
- * sets the cold-power latch and leaves the watchdog idle.
+ * sets the cold-power latch, reports the machine reset when power returns
+ * and leaves the watchdog idle.
  */
 static void test_hbt_watchdog_stages(const void *data)
 {
@@ -3238,6 +3224,7 @@ static void test_hbt_watchdog_stages(const void *data)
     assert_reply(qts, "pwr", "ok d");
     qtest_clock_step(qts, ELSC_CYCLE_NS);
     module_reset_wait(qts);
+    qtest_qmp_eventwait(qts, "RESET");
     assert_reply(qts, "pwr", "ok u");
     assert_reply(qts, "pwr q", "ok 1");
 
@@ -3247,6 +3234,22 @@ static void test_hbt_watchdog_stages(const void *data)
     qtest_clock_step(qts, 60 * NANOSECONDS_PER_SECOND);
     g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, 1);
     assert_reply(qts, "pwr q", "ok 0");
+    qtest_quit(qts);
+}
+
+/* A watchdog that revives a module "pwr d" turned off is not a reset. */
+static void test_watchdog_revival_is_not_reset(const void *data)
+{
+    QTestState *qts = qtest_init("-M origin200");
+    QDict *rsp;
+
+    assert_reply(qts, "hbt 5 5", "ok ");
+    assert_reply(qts, "pwr d 0", "ok ");
+    qtest_clock_step(qts, 15 * NANOSECONDS_PER_SECOND + ELSC_CYCLE_NS);
+    assert_reply(qts, "pwr", "ok u");
+    rsp = qtest_qmp(qts, "{ 'execute': 'query-status' }");
+    qobject_unref(rsp);
+    g_assert_null(qtest_qmp_event_ref(qts, "RESET"));
     qtest_quit(qts);
 }
 
@@ -4102,6 +4105,8 @@ int main(int argc, char **argv)
                         test_hbt_watchdog_stages);
     qtest_add_data_func("sn0/elsc/hbt-heartbeat-postpones", NULL,
                         test_hbt_heartbeat_postpones);
+    qtest_add_data_func("sn0/elsc/watchdog-revival-not-reset", NULL,
+                        test_watchdog_revival_is_not_reset);
     qtest_add_data_func("sn0/elsc/hbt-stopped-only-by-clr-or-zero", NULL,
                         test_hbt_stopped_only_by_clr_or_zero);
     qtest_add_data_func("sn0/elsc/console-selection-commands", NULL,

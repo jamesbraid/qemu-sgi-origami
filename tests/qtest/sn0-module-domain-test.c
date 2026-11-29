@@ -306,7 +306,7 @@ static void assert_no_machine_reset(QTestState *qts)
     g_assert_null(qtest_qmp_event_ref(qts, "RESET"));
 }
 
-/* The machine's own reset was requested: QMP reports it. */
+/* The console module restarted: QMP reports it. The other's runs unreported. */
 static void assert_machine_reset(QTestState *qts)
 {
     qtest_qmp_eventwait(qts, "RESET");
@@ -366,7 +366,7 @@ static void test_master_reset_restarts_only_the_master(void)
         assert_running(qts, cpu);
     }
     assert_controllers_kept_state(qts);
-    assert_no_machine_reset(qts);
+    assert_machine_reset(qts);
     qtest_quit(qts);
 }
 
@@ -794,7 +794,7 @@ static void test_cabinet_follows_its_module(void)
         g_usleep(1000);
     }
     g_assert_cmphex(cabinet_read(qts, 0), ==, id_before);
-    assert_no_machine_reset(qts);
+    assert_machine_reset(qts);
     qtest_quit(qts);
 }
 
@@ -1155,6 +1155,19 @@ static void test_start_waits_and_the_master_starts_the_slave(void)
     qtest_quit(qts);
 }
 
+/* A "clr" in the start-up delay must not make the first power-up a cycle. */
+static void test_first_power_up_is_not_a_reset(void)
+{
+    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS
+                                 " -machine module-start-delay=2000");
+
+    assert_reply(qts, MASTER_HUB, "clr", "ok");
+    qtest_clock_step(qts, 7 * NANOSECONDS_PER_SECOND);
+    assert_reply(qts, MASTER_HUB, "pwr", "ok u");
+    assert_no_machine_reset(qts);
+    qtest_quit(qts);
+}
+
 static bool powered_down(QTestState *qts)
 {
     QDict *rsp = qtest_qmp(qts, "{ 'execute': 'query-status' }");
@@ -1509,6 +1522,8 @@ int main(int argc, char **argv)
                    test_forward_retries_and_drops);
     qtest_add_func("/sn0/module-domain/shutdown-waits-for-forward",
                    test_shutdown_waits_for_a_forward);
+    qtest_add_func("/sn0/module-domain/first-power-up-not-reset",
+                   test_first_power_up_is_not_a_reset);
     qtest_add_func("/sn0/module-domain/start-delay-and-forwarded-start",
                    test_start_waits_and_the_master_starts_the_slave);
     qtest_add_func("/sn0/module-domain/slave-power-cycle",

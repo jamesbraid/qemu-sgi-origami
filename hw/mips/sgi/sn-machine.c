@@ -247,6 +247,8 @@ typedef struct SGIMachineModuleStart {
     SGIMachineState *machine;
     unsigned int module;
     bool pending;
+    /* A controller power cycle took this module's power (not migrated). */
+    bool cycling;
 } SGIMachineModuleStart;
 
 typedef struct SGIMachineAssemblyOwnership {
@@ -409,8 +411,9 @@ struct SGIMachineState {
     SGIMachineModuleStart *module_start;
     /* The machine's reset is under way: an AC cycle starts every module. */
     bool ac_cycle;
-    /* A Hub port reset asked for the reset under way: no AC cycle. */
+    /* A guest or controller asked for the reset under way: no AC cycle. */
     bool guest_restart;
+    unsigned int restart_module;
     VMChangeStateEntry *module_start_vm_state;
     bool module_starts_registered;
     /*
@@ -6406,6 +6409,13 @@ static void sgi_machine_restart_finish_bh(void *opaque)
         sgi_machine_node_powered(s, r->nodes[0])) {
         sgi_machine_set_module_power(s, r->power_module, true);
     }
+    /* A whole-machine start may include a module whose power just returned. */
+    for (i = 0; r->power_module < 0 && i < r->node_count; i++) {
+        if (s->nodes[r->nodes[i]]->hub.unpowered &&
+            sgi_machine_node_powered(s, r->nodes[i])) {
+            sgi_machine_set_module_power(s, s->node_module[r->nodes[i]], true);
+        }
+    }
     for (i = 0; i < r->node_count; i++) {
         SN0NodeState *node = s->nodes[r->nodes[i]];
 
@@ -6558,7 +6568,7 @@ static void sgi_machine_module_start_bh(void *opaque)
  * its controller reset it. The whole machine starts when a Hub's port reset
  * register is written with bit 0 set. The start is the main loop's (above);
  * the machine's own reset, an AC cycle, starts everything already. A port
- * reset asks for a machine reset, which sgi_machine_reset() runs as this.
+ * reset or a controller's reset asks for a machine reset that runs as this.
  */
 static void sgi_machine_module_start(SGIMachineState *s, unsigned int module)
 {
@@ -6633,6 +6643,40 @@ static void sgi_machine_module_start_vm_state(void *opaque, bool running,
 }
 
 /*
+ * Ask for a machine reset that sgi_machine_reset() runs as the start of
+ * @module (module_count: every module); requests for two modules merge.
+ */
+static void sgi_machine_request_restart(SGIMachineState *s,
+                                        unsigned int module)
+{
+    if (s->guest_restart && s->restart_module != module) {
+        module = s->module_count;
+    }
+    qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    /* With reboot=shutdown the request is a shutdown: no restart is owed. */
+    if (!qemu_shutdown_requested_get()) {
+        s->restart_module = module;
+        s->guest_restart = true;
+    }
+}
+
+/*
+ * A controller restarted @module. Only the console module's restart is
+ * the guest's, so only it is reported; another module's runs unreported.
+ */
+static void sgi_machine_restart_module(SGIMachineState *s,
+                                       unsigned int module)
+{
+    const SGIModelTopology *t = sgi_machine_topology(MACHINE(s));
+
+    if (module == s->node_module[t->console]) {
+        sgi_machine_request_restart(s, module);
+    } else {
+        sgi_machine_module_start(s, module);
+    }
+}
+
+/*
  * A Hub's port reset register was written with bit 0 set. Hardware describes
  * this as resetting the node; the model restarts the whole machine, every
  * powered module together, as the standby controllers keep their state. The
@@ -6656,21 +6700,29 @@ static void sgi_machine_restart(void *opaque, int n, int level)
             sgi_hub_power_off_cpu(&s->nodes[node]->hub, slice);
         }
     }
-    qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
-    /* With reboot=shutdown the request is a shutdown: no restart is owed. */
-    s->guest_restart = !qemu_shutdown_requested_get();
+    sgi_machine_request_restart(s, s->module_count);
 }
 
 /* An Origin 200 node's own controller removed or restored its power. */
 static void sgi_machine_elsc_power(void *opaque, int n, int level)
 {
     SGIMachineState *s = opaque;
+    SGIMachineModuleStart *start = &s->module_start[s->node_module[n]];
 
     if (!level) {
+        /* A cycle's return is a restart; a power-off's, or the start's, not. */
+        if (!s->nodes[n]->hub.unpowered && !s->ac_cycle) {
+            start->cycling =
+                sgi_elsc_power_cycle_pending(s->nodes[n]->hub.elsc);
+        }
         sgi_machine_hold_node(s, n);
         sgi_machine_set_module_power(s, s->node_module[n], false);
         sgi_machine_schedule_power_bh(s);
+    } else if (start->cycling && !s->ac_cycle) {
+        start->cycling = false;
+        sgi_machine_restart_module(s, s->node_module[n]);
     } else {
+        start->cycling = false;
         sgi_machine_module_start(s, s->node_module[n]);
     }
 }
@@ -6692,8 +6744,8 @@ static void sgi_machine_elsc_reset(void *opaque, int n, int level)
 {
     SGIMachineState *s = opaque;
 
-    if (level) {
-        sgi_machine_module_start(s, s->node_module[n]);
+    if (level && !s->ac_cycle) {
+        sgi_machine_restart_module(s, s->node_module[n]);
     }
 }
 
@@ -11802,7 +11854,7 @@ static void sgi_machine_reset(MachineState *machine, ResetType type)
     }
 
     if (restart && type == RESET_TYPE_COLD) {
-        sgi_machine_module_start(s, s->module_count);
+        sgi_machine_module_start(s, s->restart_module);
         return;
     }
     /*
@@ -11818,6 +11870,7 @@ static void sgi_machine_reset(MachineState *machine, ResetType type)
     /* A start scheduled before the reset has been made by it. */
     for (unsigned int i = 0; i < s->start_count; i++) {
         s->module_start[i].pending = false;
+        s->module_start[i].cycling = false;
     }
     CPU_FOREACH(cs) {
         cpu_reset(cs);
