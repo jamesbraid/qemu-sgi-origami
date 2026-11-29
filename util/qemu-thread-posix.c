@@ -437,6 +437,11 @@ void qemu_thread_create(QemuThread *thread, const char *name,
         pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
     }
 
+#ifdef CONFIG_DARWIN
+    /* Unspecified QoS lets busy host work starve the vCPU and main loop. */
+    pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INITIATED, 0);
+#endif
+
     /* Leave signal handling to the iothread.  */
     sigfillset(&set);
     /* Blocking the signals can result in undefined behaviour. */
