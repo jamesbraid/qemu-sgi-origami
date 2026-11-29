@@ -108,3 +108,6 @@ hw_arch += {'mips': mips_ss}
 
 mips_ss.add(when: ['CONFIG_SGI_SN1', 'CONFIG_SGI_TEST_FIXTURES'],
             if_true: files('../../tests/qtest/xbridge-assembly-fixture.c'))
+mips_ss.add(when: ['CONFIG_SGI_SN0', 'CONFIG_SGI_SN1',
+                   'CONFIG_SGI_TEST_FIXTURES'],
+            if_true: files('../../tests/qtest/sgi-chip-release-fixture.c'))
