@@ -45,6 +45,10 @@ trees:
     title: "kona, reverse-engineering notes on the InfiniteReality (KONA) graphics pipes"
     url: https://github.com/jamesbraid/kona.git
     browse: https://github.com/jamesbraid/kona
+  mesa:
+    title: "Mesa 3D graphics library, including the r300 drivers"
+    url: https://gitlab.freedesktop.org/mesa/mesa.git
+    browse: https://gitlab.freedesktop.org/mesa/mesa
   netbsd:
     title: "NetBSD source, mainline"
     url: https://github.com/NetBSD/src.git
@@ -69,6 +73,10 @@ trees:
     url: https://github.com/jamesbraid/gr4.git
     browse: https://github.com/jamesbraid/gr4
     branch: re
+  voyager:
+    title: "voyager, reverse-engineering notes on the ATI R300 and R350 in the Onyx4"
+    url: https://github.com/jamesbraid/voyager.git
+    browse: https://github.com/jamesbraid/voyager
 
 documents:
   007-2392-003:
@@ -577,6 +585,24 @@ documents:
       sha256: c67e6ec6655b3682b3eaa2cb973236764d8c37ff03defa85eb3ebc6eaddaf804
 
 web:
+  amd-r3xx-3d-registers-1.0:
+    title: "R3xx 3D Register Reference, revision 1.0, 25 February 2008"
+    publisher: "Advanced Micro Devices"
+    kind: manual
+    locator: section
+    rights: public-web
+    obtain:
+      url: https://xorg.freedesktop.org/docs/AMD/old/R3xx_3D_Registers.pdf
+      sha256: f85be5772027008dcdb130722ca3324407788f56963a033d66c738fbf72c7cb5
+  amd-r5xx-acceleration-1.5:
+    title: "R5xx Acceleration, revision 1.5, 8 June 2010"
+    publisher: "Advanced Micro Devices"
+    kind: manual
+    locator: section
+    rights: public-web
+    obtain:
+      url: https://xorg.freedesktop.org/docs/AMD/old/R5xx_Acceleration_v1.5.pdf
+      sha256: 39a442f8e7808bca8d254512c4e8959054ffb96f6fc5af229a5fb3f158700b89
   t10-spc3-08-309r1:
     title: "SCSI Primary Commands - 3 (SPC-3), final draft with ISO editorial changes, T10/08-309r1, 26 November 2008"
     publisher: "INCITS Technical Committee T10"

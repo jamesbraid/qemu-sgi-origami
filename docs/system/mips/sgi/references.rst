@@ -58,6 +58,11 @@ Code citations name one of these trees, a commit and a path.
 ``linux-mips``
    Linux/MIPS tree, including the abandoned linux-2.4 branch. `<https://git.kernel.org/pub/scm/linux/kernel/git/ralf/linux.git>`__
 
+.. _sgi-ref-mesa:
+
+``mesa``
+   Mesa 3D graphics library, including the r300 drivers. `<https://gitlab.freedesktop.org/mesa/mesa.git>`__ Browse: `<https://gitlab.freedesktop.org/mesa/mesa>`__
+
 .. _sgi-ref-netbsd:
 
 ``netbsd``
@@ -77,6 +82,11 @@ Code citations name one of these trees, a commit and a path.
 
 ``psitech``
    psitech, reverse-engineering notes on the PsiTech RAD1 and RAD4 graphics boards. `<https://github.com/jamesbraid/psitech.git>`__ Browse: `<https://github.com/jamesbraid/psitech>`__
+
+.. _sgi-ref-voyager:
+
+``voyager``
+   voyager, reverse-engineering notes on the ATI R300 and R350 in the Onyx4. `<https://github.com/jamesbraid/voyager.git>`__ Browse: `<https://github.com/jamesbraid/voyager>`__
 
 Documents
 ---------
@@ -397,6 +407,16 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 
 ``alteon-tigon-pci-controller-rev-1.04``
    *Tigon/PCI Ethernet Controller, revision 1.04, part number 020016, August 1997*. Alteon Networks. Part datasheet, cited by page. `<https://files.serialport.org/network/Alteon/Tigon/tigonbk.pdf>`__ SHA-256 ``21cf4d3caaa22fdc676bd6f370178b6d86af8f379878f7e587c1e7a245979dd6``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-amd-r3xx-3d-registers-1-0:
+
+``amd-r3xx-3d-registers-1.0``
+   *R3xx 3D Register Reference, revision 1.0, 25 February 2008*. Advanced Micro Devices. Manual, cited by section. `<https://xorg.freedesktop.org/docs/AMD/old/R3xx_3D_Registers.pdf>`__ SHA-256 ``f85be5772027008dcdb130722ca3324407788f56963a033d66c738fbf72c7cb5``. Public web page; may be quoted.
+
+.. _sgi-ref-amd-r5xx-acceleration-1-5:
+
+``amd-r5xx-acceleration-1.5``
+   *R5xx Acceleration, revision 1.5, 8 June 2010*. Advanced Micro Devices. Manual, cited by section. `<https://xorg.freedesktop.org/docs/AMD/old/R5xx_Acceleration_v1.5.pdf>`__ SHA-256 ``39a442f8e7808bca8d254512c4e8959054ffb96f6fc5af229a5fb3f158700b89``. Public web page; may be quoted.
 
 .. _sgi-ref-analog-ds1742-rev-6-13:
 

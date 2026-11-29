@@ -179,6 +179,7 @@ Graphics
    hardware/divo
    hardware/psitech-rad1
    hardware/psitech-rad4
+   hardware/ati-r300
 
 Audio
 ~~~~~

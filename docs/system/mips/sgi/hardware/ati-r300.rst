@@ -1,0 +1,683 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _sgi-ati-r300:
+
+==============================================
+ATI R300 and R350: PCI graphics pipe functions
+==============================================
+
+Used in :ref:`sgi-ip53` (the ``onyx4-g2`` topology of the Onyx4 host), where
+the card is a graphics pipe, and, opt-in through a devices file, on a PC
+(tested on ``-machine pc``). The ATI R300 (FireGL X1) and R350 (FireGL X2) are
+graphics chips on a PCI card. QEMU models the card as the ``ati-r300`` PCI
+function in ``hw/display/ati-r300.c``, a shell around the Rust ``ati-r300``
+engine (``rust/ati-r300``), and its identity-only second function as
+``ati-r300-secondary``. The devices are plain PCI functions: they build into
+any target that has PCI, given a build with the Rust GPU library
+(``HAVE_SGI_GPU``). The Onyx4 pipes are the one machine that uses them so far;
+what is specific to that platform is in :ref:`sgi-ati-r300-platform`.
+
+.. seealso::
+
+   - Platform pages: :ref:`sgi-ip53`.
+   - Building the card for another target: :ref:`sgi-ati-r300-properties`.
+   - Related parts: :doc:`pic`, :doc:`graphics`.
+
+The model is a functional profile for the command stream a driver sends. Most
+board-level facts come from AMD's public register guides, from the public Linux
+and Mesa drivers and from hardware inventories posted by owners, so a fact is
+often *inferred* or an *approximation*. Facts are rated
+as described in :ref:`sgi-ratings`.
+
+.. _sgi-ati-r300-sources:
+
+Sources
+=======
+
+- AMD's *R3xx 3D Register Reference*, revision 1.0
+  (:src:`amd-r3xx-3d-registers-1.0`), for the register fields of the setup,
+  raster, texture, fog and colour units, and AMD's *R5xx Acceleration*,
+  revision 1.5 (:src:`amd-r5xx-acceleration-1.5`), for the command
+  processor, the reset sequences and the memory layouts. The R5xx guide
+  describes a later part; a field it shares with the R3xx guide is used for
+  both, and a field only it has is rated by that.
+- Mainline Linux's ``r300_reg.h``
+  (:src:`linux 40d89a92f1c7 drivers/gpu/drm/radeon/r300_reg.h`) and Mesa's
+  gallium r300 driver
+  (:src:`mesa 9bd461bc7717 src/gallium/drivers/r300/r300_state.c`) for the
+  register encodings the drivers write, as software expectations, and Mesa
+  7.11's classic r300 driver
+  (:src:`mesa de8f22af2825 src/mesa/drivers/dri/r300/r300_state.c`).
+- voyager, the reverse-engineering notes on the R300 in the Onyx4
+  (https://github.com/jamesbraid/voyager). The pages cited here read shipped
+  IRIX binaries (the option ROM images, the :term:`PROM` images and the user-space
+  OpenGL library), AMD's documents and the public drivers, and cite no IRIX
+  source. What they say is a *software expectation* here, stated beside the
+  PROM image address or Linux name where there is one. The commits cited are
+  ``96b5248b6781e2f1761ac2e4b07f1da873026d4a``
+  (https://github.com/jamesbraid/voyager/commit/96b5248b6781e2f1761ac2e4b07f1da873026d4a,
+  :src:`voyager 96b5248b6781`: the option ROM's init and the opcodes and clip
+  writes of the user-space stream), ``f84e9be44a5ef38490acf79407f3f0b54ab3fa9d``
+  (https://github.com/jamesbraid/voyager/commit/f84e9be44a5ef38490acf79407f3f0b54ab3fa9d,
+  :src:`voyager f84e9be44a5e`: the clip rectangles and scissor bias),
+  ``06c1f0a01d7a4d5272b7ac20adae19b7b76c25e4``
+  (https://github.com/jamesbraid/voyager/commit/06c1f0a01d7a4d5272b7ac20adae19b7b76c25e4,
+  :src:`voyager 06c1f0a01d7a`: the clip rule and the way the driver submits
+  rectangles) and ``473243514a5e1cde3f14cae1cf2e99dcde664df0``
+  (https://github.com/jamesbraid/voyager/commit/473243514a5e1cde3f14cae1cf2e99dcde664df0,
+  :src:`voyager 473243514a5e`: how the PROM brings up the card and where a G2
+  attaches).
+
+The facts taken from IRIX binaries are rated *software expectation* and name
+the page they come from. The registry has no entry for the IRIX OpenGL library
+or the option ROM images, so no image address is cited for the facts read from
+them; the notes above are the only locator.
+
+.. _sgi-ati-r300-identity:
+
+Identity and placement
+======================
+
+The model presents:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Field
+     - ``product=x1`` (default)
+     - ``product=x2``
+     - Rating
+   * - Vendor, device
+     - ``1002:4e47``
+     - ``1002:4e4b``
+     - *observed* (X1), *inferred* (X2)
+   * - Class
+     - ``0x0300``, VGA compatible display controller
+     - same
+     - *observed* (class 3), *inferred* (the subclass byte: the stock :term:`PROM`
+       prints "class 3 subclass 3" for this card too)
+   * - Revision, subsystem
+     - ``0x00``, ``0000:0000``
+     - same
+     - *approximation*
+   * - Interrupt pin
+     - INTA
+     - INTA
+     - *approximation*
+   * - BAR 0
+     - 128 MiB prefetchable memory, the frame buffer
+     - 256 MiB
+     - *approximation* (X1), *observed* (X2)
+   * - BAR 1
+     - 256 bytes of I/O space
+     - same
+     - *approximation*
+   * - BAR 2
+     - 64 KiB memory, the register window
+     - same
+     - *inferred*
+   * - Expansion ROM
+     - the file named by ``romfile``, none by default
+     - same
+     - *approximation*
+
+``vram-mib`` overrides the frame buffer size with a power of two from 16 to
+1024. The roles of the BARs are *inferred* from the public driver's use of the
+chip family and the register window's size from the engine's register file.
+The revision, the subsystem identity and the X1's memory size are *unknown*;
+an inventory line that gives them would settle them.
+
+``ati-r300-secondary`` is the card's function 1: vendor ``1002``, device
+``4e67``, class ``0x0380``, with no BAR. The inventories list it, so the model
+presents it, *observed*; that IRIX leaves it unbound is *inferred* from the
+absence of ``4e67`` from the driver's public ID table. It does nothing.
+
+.. _sgi-ati-r300-properties:
+
+Properties
+==========
+
+``product`` is ``x1`` or ``x2``. ``vram-mib`` sets the frame buffer size.
+``x-gpu=on`` runs the draws on the host GPU, through the process-wide GPU device
+that every GPU-backed graphics device in the machine shares; that device
+picks the adapter (``SGI_GPU=software`` prefers the software one) and
+``SGI_GPU=off`` makes ``x-gpu=on`` fail at realize, as does a GPU that cannot
+be opened, as it does for the VPro.
+
+Under ``x-gpu=on`` the GPU does not fall back to the CPU. A failed shader
+dispatch or readback, or a device lost (noticed at the next GPU call), is a
+device fault: the machine stops with a message that says to restart with
+``x-gpu=off``, whose pixels are the same. A
+call the GPU path does not support (a buffer or workgroup count over the
+device's limit) is refused where it is made: a draw is dropped, a scan-out
+shows nothing, and the refusal is logged (``-d guest_errors`` or ``-d unimp``)
+once per distinct text. Nothing re-runs on the CPU. ``x-gpu=off`` runs every
+draw on the CPU.
+
+The device exists only in a QEMU built with ``--enable-rust`` and the Rust GPU
+library, whose build needs ``bindgen`` and links every graphics engine
+``rust/sgi-gpu`` carries, not only this one. SGI machines turn it on with their
+board; any other target turns on ``CONFIG_ATI_R300=y`` in its devices file,
+for example ``--with-devices-x86_64=ati-r300``
+(``configs/devices/x86_64-softmmu/ati-r300.mak``). It also builds the head
+scan-out and engine host code in ``hw/display/sgi/``, which the SGI graphics
+heads share.
+
+.. _sgi-ati-r300-registers:
+
+Register window
+===============
+
+BAR 2 is the register window. Every 32-bit-aligned offset the register
+definitions name is stored; the engine acts on the command processor, the
+interrupt, the scan-out and the draw state, and stores the rest without effect.
+Offsets the definitions do not name log ``LOG_UNIMP`` and read zero. A byte or
+halfword store replaces its part of a register that holds what was written, as
+the IRIX X module stores the clock and palette index registers, a *software
+expectation*. A register whose write has an effect (interrupt status, the soft
+resets, the stepping data ports, the apertures and the scratch write-backs)
+takes whole words only, and any other width or alignment is noted and not taken.
+
+The FireGL option ROM's init and mode set write more registers than the
+definitions name (:src:`voyager 96b5248b6781 devices/rom/`, read from the shipped
+ROM images, *software expectation*). The model stores each of them without
+effect and notes once a write to an offset no source names (``0xec``, ``0x118``,
+``0x168``, ``0x180``, ``0x184``, ``0x188``, ``0x18c``, ``0x2f4``, ``0x3e8``,
+``0xaa0`` and ``0xd10``), *unknown*. Storing the named ones is an
+*approximation*: a read gives back what was written, so a status bit never
+changes. Linux's ``radeon_reg.h`` names status bits in ``I2C_CNTL_0`` (done,
+nack, halt and go) and the pad inputs of ``GPIO_VGA_DDC`` and ``GPIO_DVI_DDC``;
+a guest that polls them would wait forever. ``I2C_CNTL_1`` and ``I2C_DATA``
+carry the I2C transfer and have no effect here. ``BUS_CNTL``, ``SEPROM_CNTL1``,
+``TMDS_TRANSMITTER_CNTL``, ``TMDS_PLL_CNTL``, ``FCP_CNTL``, ``FLUSH_4`` and
+``RB2D_DSTCACHE_MODE`` have no status bit named in the headers, *unknown* on a
+real chip. The clock PLL and the memory controller each
+hold 64 registers behind an index and a data port (``CLOCK_CNTL_INDEX`` and
+``CLOCK_CNTL_DATA`` at ``0x8`` and ``0xc``, ``0x1f8`` and ``0x1fc``). A data
+write reaches the register the index selects only when bit 7 of the PLL index
+or bit 8 of the memory-controller index is set, and a read returns the selected
+register (Linux ``radeon_reg.h``, *software expectation*). What those registers
+mean is *unknown*; they only store, and are saved with the engine. The one
+exception is ``PPLL_REF_DIV`` and ``P2PLL_REF_DIV`` (PLL indexes 3 and ``0x2b``,
+the two heads' pixel clocks): bit 15, the atomic-update flag, reads back clear.
+Linux's ``radeon_pll_write_update`` sets it and
+``radeon_pll_wait_for_read_update_complete`` polls until it clears (the second
+head has the same pair), and the IRIX X module spins on it the same way for
+index 3, a *software expectation*. The update applies at
+once here, an *approximation*: the time a real chip takes is *unknown*.
+
+Offset ``0x150`` reads ``0x1f``. Linux's ``radeon_reg.h`` gives it two names:
+``MEM_STR_CNTL``, whose bits 3:0 are the power-up-complete bits ``PWRUP_COMPL_A``
+to ``D`` (I read them as the four memory channels), and ``MC_STATUS``, whose
+bit 2 is ``MC_IDLE`` and bit 4 ``R300_MC_IDLE``. The model has no
+memory-controller latency, so everything reads done and idle. Linux's option
+ROM interpreter waits for the power-up bits and for ``MC_IDLE`` before it goes on
+(``radeon_combios.c``), the wait the FireGL ROM's memory-mode script makes
+(:src:`voyager 96b5248b6781 devices/rom/init-sequence.md`), a *software
+expectation*. Before this the register read zero and each of the ROM's five
+waits polled about 32,000 to 65,000 times before it gave up. Whether a real
+chip's bit 4 is set while bits 3:0 are, and what the bits do under load, is
+*unknown*.
+
+``CONFIG_MEMSIZE`` (``0xf8``) and ``CONFIG_APER_SIZE`` (``0x108``) read the size of
+the board memory in bytes from reset (a guest write replaces them), 128 MB for the
+FireGL X1: Linux's
+radeonfb takes the video RAM size from the first (bits 28:0) and reported 0 MB
+without it, and the aperture is the BAR (``radeon_reg.h`` and ``radeon_base.c``,
+*software expectation* for how they are used, *inferred* for the values: a
+chip reports its memory, and the model's BAR is all of it). ``CONFIG_CNTL``
+(``0xe0``) reads zero, which gives chip revision A11 in its bits 19:16;
+what a real card reports there, and its other bits, are *unknown*. The same
+list stores, with no effect, the registers Linux radeon and radeonfb touch
+that the definitions lack: ``GPIO_MONID`` and ``GPIO_CRT2_DDC`` (``0x68``,
+``0x6c``), ``LVDS_GEN_CNTL`` and ``LVDS_PLL_CNTL`` (``0x2d0``, ``0x2d4``), all
+from ``radeon_reg.h``, and ``TMDS_CRC`` (``0x2a0``, from radeonfb's ``radeon.h``;
+``radeon_reg.h`` has no such name), so a read gives back what was written and a CRC or
+status bit never changes (*approximation*), and the eight surfaces' lower bound,
+upper bound and info words at ``0xb04`` plus ``0x10`` a surface, which the IRIX X
+server sets for its buffers (:ref:`sgi-ati-r300-aperture`).
+Byte and halfword stores to ``GEN_INT_CNTL`` and ``GEN_INT_STATUS`` stay
+refused (a write effect, above); Linux reaches both with 32-bit stores.
+
+BAR 1 holds an index port at offset 0 and a data port at offset 4 into the
+same window, and the first 256 registers directly at their own offsets from 8,
+in bytes, halfwords or words, the three ways the option ROM reaches the chip
+(:src:`voyager 96b5248b6781 devices/rom/init-sequence.md`, read from the shipped
+ROM images) and Linux's radeon driver reaches registers through its I/O
+resource, a *software expectation*. A narrow access to a port takes the bytes it
+names.
+
+.. _sgi-ati-r300-vga:
+
+Legacy VGA
+==========
+
+The card answers the legacy VGA ports ``0x3b0`` to ``0x3df`` in PCI I/O space
+and the aperture at ``0xa0000`` to ``0xbffff`` in PCI memory space, each only
+while the command register enables I/O or memory, *inferred* from how a PCI
+card's legacy decode behaves. The Bochs VBE ports of QEMU's VGA cards are not
+present: no R300 has them. The registers and the aperture are QEMU's VGA core with
+no console of its own: the sequencer, CRTC, graphics and attribute controllers
+and the DAC keep what the ROM writes and the aperture reads back through them.
+The aperture is video memory of its own, one megabyte, not a window onto the
+frame buffer of BAR 0: no source says how the chip's two window registers
+(``0x38`` and ``0x3c``) bank VGA memory into it, *unknown*. Text and VGA
+graphics modes are never shown: scan-out follows the CRTC registers of the chip
+alone.
+
+A guest that loads the palette through the VGA DAC ports (the mask at ``0x3c6``,
+an index at ``0x3c8`` and three values, shifted right by 2, at ``0x3c9``) treats
+the VGA DAC as the only palette. That the chip shows what it
+was given is the part no source gives. ``radeon_reg.h``
+names ``DAC_CNTL`` bit 13 (``DAC_VGA_ADR_EN``) and nothing more. The model
+copies the VGA palette into the chip's when that bit is set, taking 6-bit
+components shifted left by 2 (``0x3f`` gives ``0xfc``, the top bits are not
+replicated) or as 8-bit with ``DAC_8BIT_EN``, *inferred* and an *approximation*:
+the shift and the width switch have no source, and the IP35 PROM's menu
+background was banded without them. ``ati-r300-pci-test`` checks the width
+switch (``0x12``, ``0x34`` and ``0x56`` show as ``0x48d058``, or as ``0x123456``
+with ``DAC_8BIT_EN``) and ``ati-r300-test``'s ROM replay checks that ``0x2a``
+shows as ``0xa8`` and ``0x3f`` as ``0xfc``. The copy runs from the console refresh, so a run with no
+display never loads the VGA palette into the chip, and it leaves the guest's
+palette index alone. A migrated card keeps its chip palette.
+
+.. _sgi-ati-r300-cp:
+
+Command processor
+=================
+
+The engine pulls packets from a ring or indirect buffers in host memory
+through the bus address space the card masters (on an SGI machine,
+:ref:`sgi-pic-dma`): type 0 register writes
+(including bursts), type 2 filler and type 3 opcodes, with write-back of the
+read pointer and the scratch registers, a wait-until-idle and the software
+interrupt, after the R5xx guide's command-processor chapter
+(:src:`amd-r5xx-acceleration-1.5`), *inferred* for the R300. The ring's byte
+swap field takes all four codes.
+
+A stream that reaches no memory (a fetch that master-aborts, or a packet longer
+than the ring) stops for good. The engine answers ``Idle::Stopped`` and notes
+why; it is not a device fault, every register still works, and a CP soft reset
+(``RBBM_SOFT_RESET`` bit 0, part of the R5xx guide's reset sequence) or a device
+reset restarts it. No source says what the chip does after a master abort, so
+the stop is an *approximation*. The model never raises PCI error status for
+the fetch (on an SGI machine, as :ref:`sgi-pic-limits` says).
+
+A write to ``GA_SOFT_RESET`` of ``0x100`` or more resets the 3D blocks behind the
+setup engine: the vertex, rasteriser, scan converter, texture, fragment,
+fog, colour and depth units lose their state, the vertex program memory
+empties, the vertex array pointers and the draw in flight are dropped, and the
+setup registers and ``GB_TILE_CONFIG`` stay (:src:`amd-r5xx-acceleration-1.5 10.2.1`), *software expectation*. A guest read of a cleared register still gives
+the value it held, because the guide says shadow values are not reset, an
+*approximation* since the guide names no shadowed register but the tile
+configuration. A count below ``0x100`` is noted and ignored, *inferred* from the
+guide's two sequences.
+
+The type 3 opcodes the IRIX R300 driver emits
+(:src:`voyager 96b5248b6781 software/model-contract/r300-stream-pm4-packets.md`,
+read from its shipped library, *software expectation*) are ``NOP``, ``SET_SCISSORS``,
+``WAIT_FOR_IDLE``, the three draw packets and their second forms, the vertex
+array pointers, ``INDX_BUFFER`` and the three clears of the depth and colour
+masks. The draws, ``INDX_BUFFER`` and ``LOAD_VBPNTR`` run as described below;
+the three clears are noted and have no effect because no Hyper-Z or colour
+compression state is modelled, and a clear shorter than the three dwords the
+driver sends is refused; that minimum rests on the driver's packets alone, a
+*software expectation*. Four opcodes carry data in a layout the notes
+give (``0x1b``, a blit rectangle of three dwords; ``0x2b`` and ``0x2d``, six or
+three dwords per immediate-mode vertex; ``0x30``) but no public source gives
+their meaning, so each is refused with a note naming the layout, *unknown*, and
+the stream goes on past it. The immediate-mode paths that use ``0x2b`` and
+``0x2d`` and the blit path that uses ``0x1b`` therefore draw nothing.
+
+.. _sgi-ati-r300-clip:
+
+Clip rectangles, rule and scissors
+==================================
+
+``SC_CLIP_RULE`` and the four clip rectangles ``SC_CLIPRECT_TL_0`` to
+``SC_CLIPRECT_BR_3`` decide which pixels a draw may store: the four
+rectangle-inside flags of a pixel form a 4-bit number, and the bit of the
+16-bit rule it selects says whether the pixel shows
+(:src:`amd-r3xx-3d-registers-1.0 SC_CLIP_RULE`), *established*. The rule
+resets to ``0``, which hides every pixel. A coordinate carries a bias of
+1440 on both axes with no flip, and an edge is inclusive: the IRIX R300
+driver writes ``(x0 | y0 << 13) + 0x00b405a0`` for the top left and
+``((x1 - 1) | (y1 - 1) << 13) + 0x00b405a0`` for the bottom right of a
+rectangle with an exclusive end, a *software expectation*; Linux and Mesa add
+the same 1440 on the R300, also a *software expectation*. Per submit the driver writes
+the rule ``0xfffe`` (a pixel shows if any rectangle holds it), then the four
+rectangle pairs of each batch of four and the draw, so a list of five
+rectangles draws twice; a batch of one to three repeats its last rectangle; an
+empty list draws the one pixel at the origin; a negative count writes the rule
+``0xffff`` and no rectangle; and the rule goes back to ``0xffff`` at the end,
+all *software expectation*. The model keeps the rule and the rectangles as registers, so
+each of these is the register traffic's own result. A draw whose every
+fragment the rule and rectangles hide is noted once.
+
+``SC_SCISSOR0`` and ``SC_SCISSOR1`` take the same packed fields with the same bias.
+The IRIX R300 driver adds 1440 or 1088 to the scissor by a word of its own
+record, which it sets to the subpixel denominator, 12 when ``GB_TILE_CONFIG``
+bit 16 is clear and 16 when set, and it clears that bit in the copy it reads, so on
+an R300 or R350 the bias is 1440
+(:src:`voyager f84e9be44a5e software/model-contract/r300-stream-clip-scissor.md`
+and :src:`voyager 96b5248b6781 software/model-contract/r300-stream-clip-scissor.md`
+section 4, read from its shipped library, *software expectation*); Linux and Mesa add the same 1440.
+The model takes no other bias, so the card has no property for it.
+A scissor pair of zero is off. The ``SET_SCISSORS`` packet carries
+fields (x in bits 13:0, y in bits 29:16) at the places of the 2D engine's
+clip words, not of the 3D scissor, so the model keeps its two words as the 2D
+clip and applies them to no 3D draw, *inferred*; the only values the IRIX driver
+sends, ``0`` and ``0x1fff1fff``, leave that clip open.
+
+.. _sgi-ati-r300-interrupts:
+
+Interrupts
+==========
+
+``GEN_INT_STATUS`` and ``GEN_INT_CNTL`` raise the card's INTA line while
+their masked intersection is non-zero. The software interrupt fires from a
+write of ``GEN_INT_STATUS`` bit 26 and shows as bit 25
+(:src:`linux 40d89a92f1c7 drivers/gpu/drm/radeon/r300_reg.h`), a *software
+expectation*. The enable is ``GEN_INT_CNTL`` bit 25 and the acknowledge is a
+write of bit 25 to ``GEN_INT_STATUS``. That is the whole sequence of the Onyx4
+diagnostics' interrupt test (fire, wait for at least one interrupt, acknowledge,
+then none may arrive, and none after the enable is cleared;
+:src:`voyager a31c7fd software/diagnostics/olsg-sync-tests.md`), a
+*software expectation*; the fire shows at the next pump, not at the write. The
+model raises no vertical-blank interrupt (see :ref:`sgi-ati-r300-display`
+for the head timing registers).
+
+.. _sgi-ati-r300-draw:
+
+Draw path
+=========
+
+The engine runs the vertex and fragment programs in integer soft-float
+(fp32 vertex, fp24 fragment), so a CPU run and a GPU run give the same words;
+each draw is rasterised in slices of 32,768 fragments so a large one does not
+hold the machine. The rasteriser, texture unit, blender, stencil and depth
+tests, clipping and the colour and depth buffers are the engine's own
+fixed definitions, an *approximation* throughout: no source gives the chip's
+subpixel precision, tie rule or interpolation. The engine draws triangle lists,
+fans and strips, quad lists, quad strips (cut in GL order, an *approximation*),
+polygons, points and lines (as the rectangle or parallelogram they cover), with
+2D textures in eight formats, bilinear and point filtering, mipmaps, the alpha
+test, blending, stencil, clip rectangles and the scissors (:ref:`sgi-ati-r300-clip`).
+
+Anything else a draw reads is refused by name with a note, and the draw is
+dropped: fixed-function fog (neither guide gives its equations; fog done in the
+fragment program works), alpha to mask, Hyper-Z, dithering, tiled or swapped
+buffers, user clip planes, per-vertex point size, point sprites, texture
+stuffing, the wFlags triangle and cube, volume and compressed textures. The
+engine does not invent behaviour for them.
+
+The mipmap level of detail is the GL one, from the texture coordinate one pixel
+across and one down; the guides give no formula, so it is an *approximation*,
+and Mesa's driver adds a small bias correction that says the chip runs slightly
+low against it.
+
+.. _sgi-ati-r300-display:
+
+Scan-out
+========
+
+Two heads read their CRTC registers (geometry, offset, pitch, the pixel format
+and the 8-bit palette) and compose the buffer in frame-buffer memory into a
+console each, as ``0x00RRGGBB`` words, in 8-bit palettised, 15-bit, 16-bit,
+24-bit and 32-bit formats. The picture is built when the console refreshes, not
+at a retrace, after the refresh has run queued draws for at most 2 ms of host
+time; the rest run from the pump, so the picture can lag a large draw. A head
+the guest switches off keeps showing its last picture. Flip, stereo and the overlay, cursor, TV and panel
+registers are stored without effect; the cases below are refused by name, with
+the ``CRTC_OFFSET_CNTL`` value in the note.
+
+Each running head (``CRTC_GEN_CNTL`` bit 25, ``0x50`` and ``0x3f8``) keeps time
+for the registers the Onyx4 diagnostics poll: bit 0 of ``CRTC_STATUS`` and
+``CRTC2_STATUS`` (``0x5c``, ``0x3fc``) is set from the first blank line to the
+end of the frame, and ``CRTC_VLINE_CRNT_VLINE`` and its head 2 twin (``0x210``,
+``0x310``) give the current line in bits 26:16 (Linux ``radeon_reg.h``, a
+*software expectation*; the diagnostics need the bit to rise and fall in real
+time, :src:`voyager a31c7fd software/diagnostics/olsg-sync-tests.md`).
+The lines per frame and the shown lines come from the head's ``V_TOTAL_DISP``.
+The frame period is fixed at 60 Hz and the phase is device time, not the
+moment the head was enabled, an *approximation*: the pixel clock is not decoded
+from the PLL, and no source says the counter restarts at the enable. A stopped
+head reads zero. The registers are read at the last pump, which a read of any
+of them runs first. The bit ``CRTC_VBLANK_SAVE`` (bit 1) is not modelled, and
+no vertical-blank interrupt is raised.
+
+``0xd18`` and ``0xd1c`` hold the DAC's signature of the picture while
+``DAC_CNTL`` (``0x58``) bits 19 and 20 are both set: blue in ``0xd18`` bits 9:0,
+green in 25:16, red in ``0xd1c`` bits 9:0 and a control signature in 21:16, the
+way the diagnostics read them (:src:`voyager a31c7fd
+software/diagnostics/olsg-sync-tests.md`), a *software expectation*; clearing
+bits 18 to 20 stops and clears it, and the registers read zero meanwhile. The
+function is an *approximation*: the chip's polynomial and what it covers are
+*unknown*, so each field is the low bits of a CRC-32 over that channel's bytes
+of head 1's picture in raster order (the control field over all three). It
+changes when the picture changes, which is all the diagnostics' swap and sync
+tests compare between frames. It matches no value the chip gives, so the video
+test, which compares against golden tables that nobody holds, cannot pass.
+Interlaced mode is not modelled.
+
+A macro-tiled surface is scanned out, for both heads: ``CRTC_OFFSET_CNTL`` bit 15
+(macro tile) with bit 9 (X/Y start mode), and bit 13 for micro tiling too, as the
+IRIX X server writes ``0x8e00`` (macro tile, micro-tile buffer disabled) and
+``0xa600`` (both) for head 1 and ``0x8200`` and ``0xa200`` for head 2
+(*observed* for ``0x8e00`` on the model; the rest is
+:src:`voyager a31c7fd devices/display/tiled-scanout.md`). The picture's top left
+pixel is ``CRTC_TILE_X0_Y0`` (``0x350``, head 2 ``0x358``; x in bits 15:0, y in
+31:16), the surface base is ``CRTC_OFFSET`` and the pitch is ``CRTC_PITCH`` in
+units of 8 pixels. A macro tile is 2 KB, 8 by 8 micro blocks of 32 bytes; a pixel's
+block inside the tile is the block's column and row bits XOR-mixed (using the
+absolute column and row, so neighbouring tiles differ), micro blocks being one row
+(micro linear) or 8 by 4, 8 by 2 and 4 by 2 pixels at 1, 2 and 4 bytes per pixel
+(micro tiled). The formula and its worked examples are in the voyager page; the
+tests check every example. The block sizes are *established* (AMD R5xx
+acceleration guide, chapter 2, and Mesa's r300 texture alignment table). The
+order is a *software expectation*: it is what the shipped IRIX GL driver's
+software address routine computes (run in an emulator, both builds agreeing), and
+that the display controller fetches in the same order is *inferred*. No capture
+or silicon check exists. The micro-tile line buffer field (bits 11:10) has no
+effect. The GPU back end gets the picture after the CPU has read it through the
+formula into linear rows, so both back ends show the same words.
+
+These cases are refused by name, because no source says what the chip does: a
+tile bit without macro tiling or without X/Y start mode, X/Y mode on a linear
+surface, the right-eye bits, flip control and stereo; 24 bits per pixel with tiling
+(the shipped routine has no case for it); micro tiling at 8 bits per pixel (AMD
+lists only the 8 by 2 and 4 by 2 micro blocks as display-supported, so the 8 by 4
+and the square 4 by 4 forms are not scanned out); a pitch that is not a whole number of
+tiles; a pan origin that puts the line past the pitch; and a base with its low
+11 bits set. R350 and pipe-count effects on the order are *unknown*, as is
+panning past the bottom of the surface beyond what the board memory check
+catches, the width of the origin fields, the square 16-bit micro tile, and
+pitches past 4095 pixels (the GL driver's routine wraps there at 32 bits per
+pixel, which says nothing about the chip).
+
+.. _sgi-ati-r300-aperture:
+
+The CPU's view of tiled surfaces
+--------------------------------
+
+``SURFACE_CNTL`` (``0xb00``) bit 8 (``SURF_TRANSLATION_DIS``, *established* as a
+name) switches the surface registers off. Otherwise a CPU access through BAR 0
+that falls in a surface (lower bound ``0xb04`` plus ``0x10`` a surface, upper
+bound ``+4``, info ``+8``) is laid out as the surface says, so the CPU sees a
+linear surface while memory, and so the scan-out, holds it tiled. The IRIX X
+server draws its login screen this way: it sets surface 0 to the front buffer
+with info ``0x10280`` (macro tile in bits 17:16, a 5120-byte pitch as 640 units
+of 8 bytes, as ``r100_set_surface_reg`` in Linux computes it for an R300). The
+screen was scrambled while the model kept such stores linear under a tiled
+scan-out (*observed* on the model, by undoing the tiling in a screendump).
+That the surface registers tile the aperture is a *software expectation*
+(``radeon_reg.h`` and ``r100.c``: Linux uses them so a CPU mapping of a tiled
+buffer is linear); that the chip's tiling is the scan-out's order is *inferred*.
+
+The model does macro tiling, micro linear, by the voyager formula with the
+pitch in bytes (a byte column in place of a pixel column, which the page gives
+for every pixel size). Only the pages of macro-tiled surfaces are trapped and
+sent through the engine; the rest of BAR 0 is the board memory itself, as fast
+as RAM. The rules, with their ratings:
+
+- The upper bound is inclusive: *software expectation* (Linux writes the offset
+  plus the size minus one). How coarsely the chip compares bounds is *unknown*:
+  the IRIX server's upper bounds end in ``0xc00`` and ``0x800``, so a compare
+  exact to the byte leaves up to 2 KB at the end of a surface linear.
+- The first matching surface wins, the tile origin is the lower bound, and the
+  pitch field is the low 16 bits of the info word: *inferred*.
+- A surface with a zero pitch, or a lower bound above the upper bound, does
+  nothing: *inferred* (Linux says a zero pitch disables tiling only for the
+  chips before the R200).
+- A surface with only byte-swap bits counts like any other and, being first,
+  shadows a later surface on its range: *software expectation* for the surface
+  (Linux gives any buffer with tiling flags, swap-only ones included, a
+  surface), *inferred* for the shadowing.
+
+A surface with micro tiling, or a pitch that is not whole 256-byte tiles, stays
+linear with a note (*unknown*). So does the byte swap of the info word (bits
+23:20, which Linux sets for a big-endian host): it is noted and not applied
+(*unknown*), as for the aperture swap bits of ``SURFACE_CNTL`` (below). Each note
+is made once for a surface and info word. The 3D engine does not draw into
+tiled colour buffers (refused above).
+
+.. _sgi-ati-r300-rom:
+
+Option ROM
+==========
+
+The shell serves the file named by ``romfile`` through the expansion ROM BAR,
+and with no file the BAR is absent. The ROM touches the legacy VGA ports and
+aperture (:ref:`sgi-ati-r300-vga`) and registers no definition names
+(:ref:`sgi-ati-r300-registers`). The model replays the init and the mode 0x107
+set (1280 by 1024 at 8 bits per pixel, linear, 160 characters of pitch) the
+FireGL ROM programs through those, and the head shows that mode. A ROM image
+is never part of QEMU: pass it as ``-global ati-r300.romfile=PATH``.
+
+.. _sgi-ati-r300-reset:
+
+Reset and migration
+===================
+
+A device reset quiesces the engine, returns every register to its reset value
+and restarts the stream. The engine's state is saved as a blob in the device's
+migration stream, with the frame buffer as RAM, after a quiesce.
+
+.. _sgi-ati-r300-limits:
+
+Model limits
+============
+
+- No x86 option ROM environment: the guest firmware runs the ROM, and the model
+  supplies the card's side of its accesses. The card decodes the three BARs and
+  the legacy VGA ports and aperture, and nothing else.
+- No display timing: no vertical retrace, no retrace interrupt, no line
+  counter.
+- The 3D path is the subset above; the rest is refused, not emulated.
+- The engine draws in the board memory directly; BAR 0 is that memory, except
+  that the pages of macro-tiled surfaces go through the engine one access at a
+  time (about 20 ns a byte against about 0.3 for the rest). The aperture byte swap has
+  no effect:
+  ``SURFACE_CNTL`` (``0xb00``) bits 20 to 23 swap the 16- or 32-bit units of
+  the two non-surface apertures, and Linux's radeonfb sets them on big-endian
+  hosts (``radeon_reg.h``, ``radeon_base.c``), a *software expectation* for the
+  register and its bits. The model stores the register without effect, so a
+  big-endian guest's pixel stores land in guest order; whether the R300
+  honours the same bits is *unknown*.
+- Facts about the X1's memory size, the revision and the subsystem identity are
+  *unknown*.
+
+.. _sgi-ati-r300-tests:
+
+Tests
+=====
+
+``tests/qtest/ati-r300-pci-test.c`` runs the card on a plain PC (``-machine pc``)
+and checks the configuration space, the BAR sizes, the register window, the
+index and data ports, the interrupt line and its mask, the option ROM, a reset,
+the ring in little-endian dwords and through the ring's byte swap field, the
+pump running a ring longer than one pull, both consoles, the legacy VGA decode
+beside a second VGA card, the second function and migration round trips. It
+needs an ``x86_64-softmmu`` build with the card enabled (see
+:ref:`sgi-ati-r300-properties`). It does not run a draw or the GPU back end. The
+engine's own tests (``cargo test`` in ``rust/ati-r300``) cover the command
+processor, each refusal and the draw scenes, which the GPU package runs on
+every adapter and compares word for word with the CPU run.
+
+.. _sgi-ati-r300-platform:
+
+SGI platform: the Onyx4 pipes
+=============================
+
+The sections above give the card's contract. Some of its facts rest on the IRIX
+driver and the SGI firmware, the only software known to drive the card here;
+each says so and carries its rating. This section holds what only the SGI
+machine that fits the card adds.
+
+The ``onyx4-g2`` topology of the Onyx4 host (:ref:`sgi-ip53`) fits it. The
+cards are the graphics chips of the SGI Onyx4 UltimateVision pipes, which IRIX
+drives as an ordinary PCI function behind a Bridge-family chip. The
+``onyx4-g2`` topology builds the G2 graphics brick as a second :term:`PIC` and
+offers one pipe at PCI device 1 of each of its two heads,
+``-device ati-r300,bus=pic-g2-head-0.0,addr=1`` and ``bus=pic-g2-head-1.0``; a
+pipe is fitted only when asked for (:ref:`sgi-ip53-graphics`). The two pipes
+share the one process-wide GPU device under ``x-gpu``. The model catalogue
+calls this family ``voyager``, after SGI's publicly reported program name for
+the Onyx4 UltimateVision graphics (`fxguide, July 2003
+<https://www.fxguide.com/fxfeatured/exclusive_coverage_of_sgi_2003_new_product_line_-_part_1_-_overview/>`__;
+`sgistuff <http://sgistuff.net/hardware/graphics/voyager.html>`__).
+
+Sources for the facts below:
+
+- Hardware inventories of Onyx4 pipes posted to public forums, for the PCI
+  identities and the memory size, as *observed* values. The pipe appears as a
+  Bridge-family chip with a ``PCI VGA Graphics`` function and a second
+  function of vendor ``1002`` and device ``4e67``.
+- The user's guide for the Onyx4 (:src:`007-4634-002`) for the brick
+  structure: two pipes per brick, 256 MB per pipe on the FireGL X2.
+
+The command stream the model accepts is the one the Onyx4 driver sends.
+
+Firmware
+--------
+
+The IP35 PROM's palette routine, in the console operations table at
+``0x131234e0`` of :src:`ip35-prom-6.210`, writes ``0xff`` to the DAC mask port
+``0x3c6``, an index to ``0x3c8`` and three values, shifted right by 2, to
+``0x3c9``, and treats the VGA DAC as the only palette: a *software
+expectation*, which :src:`voyager 473243514a5e software/firmware/ip35-prom-graphics.md`
+agrees with.
+
+The IP35 PROM forwards every port its x86 emulator touches to the card's I/O
+space at the same number and maps the VGA memory window for the ROM, a *software
+expectation* from the port hooks at ``0x13000f9c`` to ``0x13000a74`` of the
+inflated :src:`ip35-prom-6.210` image, which
+:src:`voyager 473243514a5e software/firmware/ip35-prom-graphics.md` agrees with.
+
+The firmware and the kernel run a card's option ROM in an x86 emulator before
+the driver attaches, and the kernel fails the attach when the ROM BAR reads
+zero, both a *software expectation*. So a card with no ``romfile`` is listed by
+the firmware and never attaches. The ROM comes from the user's own IRIX
+install.
+
+Model limits
+------------
+
+- The brick is a PIC with a pipe at device 1 of each head. Whether a G2
+  carries a PIC rather than an :term:`XBridge` and the head of each pipe are
+  *inferred*, its widget 10 a *software expectation* of the IP35 PROM
+  (:ref:`sgi-ip53-graphics`). The G2N, a node board with its own
+  brick, is not built.
+
+Tests
+-----
+
+``tests/qtest/ati-r300-test.c`` places the card on a :term:`PIC` test fixture
+and checks its identity and I/O window through the PIC, the ring through the
+bridge's byte swap (``Device`` bit 19 clear reverses each word, set passes the
+bytes unchanged), the second function and the option ROM's published init and
+mode 0x107 register sequence, replayed from the tables of the 6.5.22 ``sg2``
+image (the PROM run in the evidence used the 6.5.30 one), with the console
+checked at 1280 by 1024 and every access handled, the head timing, and BAR 0
+stores through a tiled surface (read back with translation off). It needs a
+build with ``--enable-rust`` and the SGI GPU library.
