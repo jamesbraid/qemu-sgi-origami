@@ -768,6 +768,7 @@ static void lb_unrealize(DeviceState *dev)
 static void lb_finalize(Object *obj)
 {
     lb_unrealize(DEVICE(obj));
+    timer_free(SGI_BEDROCK_LB(obj)->microlan_timer);
 }
 
 static const Property lb_properties[] = {
