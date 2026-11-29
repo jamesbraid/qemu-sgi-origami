@@ -2106,6 +2106,11 @@ instead of a whole step; a catch-up that keeps up can still run up to a
 step less that piece. ``exact/card-wait-piece``
 slows a core with ``x-dsp-order-hold-ns`` so that slices take host time,
 and checks card time and the cores' clocks after an access in each case.
+Without the thread, a cores' slice on the main loop that added lag holds
+off the card's next slice, the i960's included, for as long as it ran, at
+most a step, so the guest CPU gets the main loop lock between them. The
+cost is that while such a card lags it gets about half the main thread,
+so its lag grows faster.
 While the card lags, the i960 runs no further than card time. The lag is
 never paid back, though a card reset clears it: an overloaded host makes
 the whole card run slow against the guest, with no frame, slot or clock
