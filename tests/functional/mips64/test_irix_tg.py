@@ -45,8 +45,12 @@ only one that can carry the pings.
 tg_acceptance_verdict() below is the PASS/FAIL contract; its own
 docstring says why each clause is scored the way it is.
 
-Guarded by @skipBigDataTest() (the disk is multi-gigabyte) and @skipSlowTest()
-(a real multiuser IRIX boot is minutes), on top of
+This module holds the bring-up checks and no test of its own: the single
+guest that test_irix_tg_perf.py boots runs them first, then the transport
+checks on the same adapter.
+
+The perf test is guarded by @skipBigDataTest() (the disk is multi-gigabyte)
+and @skipSlowTest() (a real multiuser IRIX boot is minutes), on top of
 @skipIfMissingEnv('QEMU_TEST_SGI_ASSET_DIR') (skips only when the
 env var itself is unset) and a self.fail() at method entry if it is set but the
 PROM or
@@ -58,12 +62,10 @@ ships no IRIX bits); a runner provisions it at
 miniroot kernel are provisioned out of band.
 """
 
-import json
 import os
 import re
 import subprocess
 import sys
-import time
 
 # This file's own directory, so a plain `pytest test_irix_tg.py` run finds the
 # verdict module the same way the other functional tests here find theirs.
@@ -76,7 +78,7 @@ from lib_net import (HarnessError, IrixConsole, arp_neighbor_line,
                      icmp_echo_exchange, icmp_ipv4_exchange,  # noqa: E402
                      summarise_pcap)
 from lib_prom import (IRIX_ACCEL, IRIX_SMP, MACHINES,  # noqa: E402
-                      file_sha256, launch_paused)
+                      file_sha256)
 
 def _labelled_values(output):
     """Read the label/value forms printed by tgconfig and its options file."""
@@ -295,14 +297,25 @@ PING_COUNT = 8
 
 # A real multiuser IRIX boot from the installed disk, on the real PROM, is
 # minutes: the PROM's own power-on diagnostics, then the kernel, then init to a
-# console login. Kept a little under the meson timeout registered for this test
-# in mips64/meson.build; the bring-up steps run after this budget under their
-# own fixed per-step timeouts below.
+# console login. Kept a little under the meson timeout registered for
+# irix_tg_perf in mips64/meson.build; the bring-up steps run after this budget
+# under their own fixed per-step timeouts below.
 LOGIN_BUDGET_SECONDS = 1200
 
 # The tg driver announces the link a short time after `ifconfig up`, once the
 # PHY negotiates. Generous headroom over the ~30-40s the captures showed.
 LINK_TIMEOUT_SECONDS = 180
+
+
+def bring_up_state():
+    """What the bring-up checks found, before any has run."""
+    return {
+        "tg_present": False, "tg_up": False, "tg_flags": set(),
+        "board": {}, "link_up": False, "link_line": None,
+        "counters_before": (None, None, None),
+        "counters_after": (None, None, None),
+        "arp_cache_cold": False, "arp_neighbor": None,
+    }
 
 
 def _host_cksum(path):
@@ -318,9 +331,9 @@ def _host_cksum(path):
 if QemuSystemTest is not None:
 
     class IrixTg(QemuSystemTest):
-        """Boots installed IRIX 6.5.30 on the real PROM, brings up tg, pings the
-        SLIRP gateway, and requires tg_acceptance_verdict() to be PASS. See this
-        module's docstring for the full contract."""
+        """The tg bring-up checks. test_irix_tg_perf.py boots the guest and
+        runs them with the transport checks; see this module's docstring for
+        the contract."""
 
         ASSET_FIRMWARE = LocalAsset(FIRMWARE_REL, PROM_SHA256)
         ASSET_DISK = LocalAsset(
@@ -434,97 +447,37 @@ if QemuSystemTest is not None:
             except HarnessError:
                 pass
 
-        @skipBigDataTest()
-        @skipSlowTest()
-        @skipIfMissingEnv('QEMU_TEST_SGI_ASSET_DIR')
-        def test_irix_tg(self):
-            prom = self.ASSET_FIRMWARE.fetch()
-            disk = self.ASSET_DISK.fetch()
-
-            if file_sha256(prom) != PROM_SHA256:
-                self.fail('the 6.5.30 PROM SHA-256 does not match -- a stale '
-                          'or wrong-release firmware')
-
-            self.require_netdev('user')
-
-            pcap = self.log_file('tg-wire.pcap')
-
-            vm = self.get_vm(name='irix_tg')
-            vm.set_machine(MACHINES['origin200'])
-            vm.set_console()
-            elsc_log = self.log_file('elsc-aux.log')
-            vm.add_args(
-                '-accel', IRIX_ACCEL,
-                '-cpu', 'R10000', '-smp', IRIX_SMP, '-m', str(MEMORY_MIB),
-                '-bios', prom,
-                '-audio', 'none',
-                '-chardev', f'file,id=elsc,path={elsc_log}',
-                '-serial', 'none',
-                '-serial', 'chardev:elsc',
-                '-drive', f'if=none,id=disk0,file={disk},format=qcow2',
-                '-device', 'scsi-hd,bus=scsi.0,scsi-id=1,lun=0,drive=disk0',
-                '-snapshot',
-                '-nic', 'none',
-                '-netdev', 'user,id=tgnet',
-                '-device',
-                f'bcm570x,netdev=tgnet,addr={TG_ADDR},mac={TG_MAC}',
-                '-object', f'filter-dump,id=tgcap,netdev=tgnet,file={pcap}')
-            launch_paused(vm)
-
-            log_path = self.log_file('irix-tg.log')
-            con = IrixConsole(vm.console_socket, log_path,
-                              exited=lambda: vm.exitcode() is not None)
-            login_reached = False
-            tg_present = False
-            tg_up = False
-            tg_flags = set()
-            board = {}
-            link_up = False
-            link_line = None
-            counters_before = (None, None, None)
-            counters_after = (None, None, None)
-            arp_cache_cold = False
-            arp_neighbor = None
+        def _bring_up(self, con, state):
+            """Run the tg bring-up checks on a guest at its shell, recording
+            what they find in state. A step that stalls leaves the later
+            ones at their defaults, which the verdict then reports."""
             try:
-                try:
-                    drive_irix_to_shell(con, LOGIN_BUDGET_SECONDS)
-                    login_reached = True
-                    tg_present, tg_up, tg_flags = self._configure_tg(con)
-                    board = self._read_board_configuration(con)
-                    link_up, link_line = self._await_link(con)
-                    arp_cache_cold = (
-                        self._read_arp_neighbor(con, "arp_before") is None)
-                    if not arp_cache_cold:
-                        clear_rc = con.run(
-                            f"/usr/etc/arp -d {GATEWAY}",
-                            "arp_clear", timeout=60)
-                        arp_cache_cold = clear_rc == 0 and \
-                            self._read_arp_neighbor(con, "arp_cleared") is None
-                    counters_before = self._read_counters(con, "before")
-                    self._ping(con)
-                    arp_entry = self._read_arp_neighbor(con, "arp_after")
-                    arp_neighbor = arp_neighbor_mac(
-                        arp_entry or "", GATEWAY)
-                    counters_after = self._read_counters(con, "after")
-                    con.send("sync; sync")
-                    time.sleep(2)
-                    con._pump()
-                except HarnessError:
-                    # A harness timeout leaves whatever was scraped so far in
-                    # place; the verdict below reports the milestone that stalled.
-                    pass
-            finally:
-                transcript = con.buf.decode("utf-8", errors="replace")
-                con.close()
-                vm.shutdown(hard=vm.exitcode() is not None)
+                (state["tg_present"], state["tg_up"],
+                 state["tg_flags"]) = self._configure_tg(con)
+                state["board"] = self._read_board_configuration(con)
+                state["link_up"], state["link_line"] = self._await_link(con)
+                cold = self._read_arp_neighbor(con, "arp_before") is None
+                if not cold:
+                    clear_rc = con.run(
+                        f"/usr/etc/arp -d {GATEWAY}", "arp_clear", timeout=60)
+                    cold = clear_rc == 0 and \
+                        self._read_arp_neighbor(con, "arp_cleared") is None
+                state["arp_cache_cold"] = cold
+                state["counters_before"] = self._read_counters(con, "before")
+                self._ping(con)
+                arp_entry = self._read_arp_neighbor(con, "arp_after")
+                state["arp_neighbor"] = arp_neighbor_mac(
+                    arp_entry or "", GATEWAY)
+                state["counters_after"] = self._read_counters(con, "after")
+            except HarnessError:
+                # A harness timeout leaves whatever was scraped so far in
+                # place; the verdict reports the milestone that stalled.
+                pass
 
-            if not transcript:
-                self.fail(
-                    'the guest printed nothing at all -- a run that did not '
-                    'start, not a boot that failed early. Check the emulator '
-                    'built, and that nothing ended the machine before it '
-                    'printed anything.')
-
+        def _bring_up_report(self, login_reached, state, pcap):
+            """Score _bring_up()'s findings and the wire capture with
+            tg_acceptance_verdict(); returns the report and the summary
+            dict to record."""
             capture_problem = None
             try:
                 with open(pcap, 'rb') as capture_file:
@@ -537,25 +490,21 @@ if QemuSystemTest is not None:
             except OSError as error:
                 capture = None
                 capture_problem = str(error)
-            arp_wire = arp_resolution(
-                capture.get('frames', []) if isinstance(capture, dict) else [],
-                GUEST_ADDR, GATEWAY)
-            icmp_wire = icmp_ipv4_exchange(
-                capture.get('frames', []) if isinstance(capture, dict) else [],
-                GUEST_ADDR, GATEWAY)
-            echo_wire = icmp_echo_exchange(
-                capture.get('frames', []) if isinstance(capture, dict) else [],
-                GUEST_ADDR, GATEWAY)
-
+            frames = capture.get('frames', []) if isinstance(capture, dict) \
+                else []
+            arp_wire = arp_resolution(frames, GUEST_ADDR, GATEWAY)
+            icmp_wire = icmp_ipv4_exchange(frames, GUEST_ADDR, GATEWAY)
+            echo_wire = icmp_echo_exchange(frames, GUEST_ADDR, GATEWAY)
+            before, after = state["counters_before"], state["counters_after"]
             traffic = {
-                "ipkts_before": counters_before[0],
-                "ierrs_before": counters_before[1],
-                "opkts_before": counters_before[2],
-                "ipkts_after": counters_after[0],
-                "ierrs_after": counters_after[1],
-                "opkts_after": counters_after[2],
-                "arp_cache_cold": arp_cache_cold,
-                "arp_neighbor_mac": arp_neighbor,
+                "ipkts_before": before[0],
+                "ierrs_before": before[1],
+                "opkts_before": before[2],
+                "ipkts_after": after[0],
+                "ierrs_after": after[1],
+                "opkts_after": after[2],
+                "arp_cache_cold": state["arp_cache_cold"],
+                "arp_neighbor_mac": state["arp_neighbor"],
                 "arp_requests": arp_wire["requests"],
                 "arp_replies": arp_wire["replies"],
                 "arp_matching_replies": arp_wire["matching_replies"],
@@ -569,30 +518,20 @@ if QemuSystemTest is not None:
                 "icmp_echo_matching_replies": echo_wire["matching_replies"],
             }
             report = tg_acceptance_verdict(
-                login_reached, tg_present, tg_up, link_up, tg_flags,
-                board, traffic)
-
-            summary_path = self.log_file('irix-tg-summary.json')
-            with open(summary_path, 'w', encoding='utf-8') as summary_file:
-                json.dump({
-                    'schema': 1,
-                    'login_reached': login_reached,
-                    'tg_present': tg_present,
-                    'tg_up': tg_up,
-                    'link_up': link_up,
-                    'link_line': link_line,
-                    'tg_flags': sorted(tg_flags),
-                    'board': board,
-                    'traffic': traffic,
-                    'report': report,
-                }, summary_file, indent=2, sort_keys=True, default=str)
-                summary_file.write('\n')
-
-            self.assertEqual(
-                report['verdict'], 'PASS',
-                'IRIX tg network bring-up problems: ' +
-                '; '.join(report['problems']) +
-                f' (full report: {summary_path}, console log: {log_path})')
+                login_reached, state["tg_present"], state["tg_up"],
+                state["link_up"], state["tg_flags"], state["board"], traffic)
+            return report, {
+                'schema': 1,
+                'login_reached': login_reached,
+                'tg_present': state["tg_present"],
+                'tg_up': state["tg_up"],
+                'link_up': state["link_up"],
+                'link_line': state["link_line"],
+                'tg_flags': sorted(state["tg_flags"]),
+                'board': state["board"],
+                'traffic': traffic,
+                'report': report,
+            }
 
 
 if __name__ == '__main__':

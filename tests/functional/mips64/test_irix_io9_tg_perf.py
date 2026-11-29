@@ -41,6 +41,7 @@ if tg_perf.base.QemuSystemTest is not None:
         MAC = tg_perf.base.TG_MAC
         VM_NAME = 'irix_io9_tg_perf'
         BACKGROUND_TCP_RECEIVER = True
+        BRING_UP_CHECKS = False
         # The prepared IP35 disk starts tg0 on this subnet. Keep usernet on
         # that subnet and preserve the connected route installed at boot.
         GUEST_ADDR = '192.0.2.15'

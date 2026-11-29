@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 #
-# IRIX tg (Broadcom BCM570x) transport + throughput: boot installed IRIX, bring
-# up tg, and move real TCP and UDP traffic across it -- a byte-checked TCP
-# transfer, plus ttcp TCP and UDP throughput runs -- measuring the rate and
-# confirming the IP/TCP/UDP layers processed it via netstat protocol stats.
+# IRIX tg (Broadcom BCM570x) bring-up, transport and throughput in one guest:
+# boot installed IRIX, run test_irix_tg.py's bring-up checks, then move real TCP
+# and UDP traffic across the adapter -- a byte-checked TCP transfer, plus ttcp
+# TCP and UDP throughput runs -- measuring the rate and confirming the
+# IP/TCP/UDP layers processed it via netstat protocol stats.
 #
 # SPDX-License-Identifier: BSD-3-Clause
 """
-Where test_irix_tg.py proves pings cross tg
-byte-for-byte, this test exercises the transport layers more fully and
-measures performance:
+test_irix_tg.py's bring-up checks prove pings cross tg
+byte-for-byte; this test runs them on its guest first, then exercises the
+transport layers more fully and measures performance:
 
 - TCP correctness: a 1 MiB payload streamed host->guest into nc(1), checked
   by cksum + byte count on both sides (real TCP, not just ICMP or UDP).
@@ -28,6 +29,7 @@ probe). Guarded and asset-gated exactly like test_irix_eg_net.py.
 """
 import os
 import re
+import json
 import socket
 import subprocess
 import sys
@@ -333,14 +335,12 @@ class HelpersTest(unittest.TestCase):
 if base.QemuSystemTest is not None:
     from qemu_test.asset import LocalAsset
 
-    class IrixTgPerf(base.QemuSystemTest):
+    class IrixTgPerf(base.IrixTg):
         """Boots installed IRIX, brings up tg, and moves TCP + UDP traffic
-        across it with throughput measurement and byte verification."""
+        across it with throughput measurement and byte verification. With
+        BRING_UP_CHECKS it first runs test_irix_tg.py's bring-up checks."""
 
-        ASSET_FIRMWARE = LocalAsset(base.FIRMWARE_REL, base.PROM_SHA256)
-        ASSET_DISK = LocalAsset(
-            base.DISK_REL,
-            '15b4bc1992845b6242948a9e944ce39682b7decdaee1e5474579418fb3a19c12')
+        BRING_UP_CHECKS = True
 
         VM_NAME = 'irix_tg_perf'
         PROM_SHA256 = base.PROM_SHA256
@@ -453,6 +453,7 @@ if base.QemuSystemTest is not None:
                        "udp_mbps": None, "udp_loss": None, "udp_tx": None,
                        "tcp_tx": None}
             login = tg_up = False
+            bring_up = base.bring_up_state()
             udp_tx_stop = threading.Event()
             udp_tx_thread = None
             udp_tx_ready = threading.Event()
@@ -473,14 +474,21 @@ if base.QemuSystemTest is not None:
                 login = True
                 con.run('uname -a; id; date; hinv -mvv',
                         'machine_inventory', timeout=180)
-                iface = self._interface(con)
-                self._configure_interface(con, iface)
-                try:
-                    con.capture_value("ifconfig " + iface, "ifs",
-                                      rb"(UP)[,>]", timeout=60)
-                    tg_up = True
-                except base.HarnessError:
-                    pass
+                if self.BRING_UP_CHECKS:
+                    self.iface = None
+                    self._bring_up(con, bring_up)
+                    iface, tg_up = self.iface, bring_up["tg_up"]
+                    if iface is None:
+                        raise base.HarnessError('no tg interface in hinv')
+                else:
+                    iface = self._interface(con)
+                    self._configure_interface(con, iface)
+                    try:
+                        con.capture_value("ifconfig " + iface, "ifs",
+                                          rb"(UP)[,>]", timeout=60)
+                        tg_up = True
+                    except base.HarnessError:
+                        pass
 
                 results['network_state_before'] = (
                     self._capture_network_diagnostics(
@@ -858,16 +866,25 @@ if base.QemuSystemTest is not None:
                 vm.shutdown(hard=vm.exitcode() is not None)
 
             summary = self.log_file('irix-tg-perf-summary.json')
-            import json
             with open(summary, 'w', encoding='utf-8') as f:
                 json.dump({"login": login, "tg_up": tg_up,
                            "results": results}, f, indent=2, default=str)
                 f.write("\n")
 
             report = tg_perf_verdict(login, tg_up, results)
+            problems = ["transport: " + p for p in report["problems"]]
+            if self.BRING_UP_CHECKS:
+                up_report, up_summary = self._bring_up_report(
+                    login, bring_up, pcap)
+                with open(self.log_file('irix-tg-summary.json'), 'w',
+                          encoding='utf-8') as f:
+                    json.dump(up_summary, f, indent=2, sort_keys=True,
+                              default=str)
+                    f.write("\n")
+                problems += ["bring-up: " + p for p in up_report["problems"]]
             self.assertEqual(
-                report["verdict"], "PASS",
-                "IRIX tg transport problems: " + "; ".join(report["problems"])
+                problems, [],
+                "IRIX tg problems: " + "; ".join(problems)
                 + f" (full report: {summary}, console log: {log_path})")
 
 
