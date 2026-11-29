@@ -2133,6 +2133,11 @@ static void mgras_vm_state(void *opaque, bool running, RunState state)
     bool ok;
 
     if (running) {
+        /* A fault while stopped had nothing to stop: stop again on resume. */
+        if (s->fault_reported) {
+            qemu_system_vmstop_request_prepare();
+            qemu_system_vmstop_request(RUN_STATE_INTERNAL_ERROR);
+        }
         WITH_QEMU_LOCK_GUARD(&s->engine_lock) {
             iris_engine_resume(s->engine);
         }

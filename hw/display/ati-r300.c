@@ -552,6 +552,11 @@ static void r300_vm_state(void *opaque, bool running, RunState state)
     Error *err = NULL;
 
     if (running) {
+        /* A fault while stopped had nothing to stop: stop again on resume. */
+        if (s->fault_reported) {
+            qemu_system_vmstop_request_prepare();
+            qemu_system_vmstop_request(RUN_STATE_INTERNAL_ERROR);
+        }
         iris_engine_resume(s->engine);
         r300_pump(s);
         return;
