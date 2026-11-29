@@ -50,7 +50,7 @@ struct SGIVideoIOState {
 
 static const char *const skip_why[] = {
     NULL,
-    "scaled capture or output",
+    "scaled output, or scaled capture outside format 4",
     "a filter field is set",
     "a pixel format the model lacks",
     "the page table cannot be read, or a page is not RAM",
