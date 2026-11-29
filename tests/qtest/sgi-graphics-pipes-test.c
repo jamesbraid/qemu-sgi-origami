@@ -1379,6 +1379,88 @@ static void test_ip53_kona(void)
 }
 
 /*
+ * The Odyssey's DMA uses the machine's physical space, so unlike KONA's it
+ * never crosses the Bedrock's inbound window: its worker's fence lands.
+ */
+static void test_odyssey_worker_dma(void)
+{
+    static const Launch onyx350_ip59 = {
+        "onyx350-ip59", "onyx350,topology=onyx350-ip59,"
+        "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9",
+        "-cpu R16000,reset-mode=0x00edb385 -smp 4 -m 8G", SN1_PROM, NULL, true,
+    };
+    static const Launch tezro_ip59 = {
+        "tezro-ip59", "tezro,topology=tezro-ip59,"
+        "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9",
+        "-cpu R16000,reset-mode=0x00edb385 -smp 4 -m 4G", SN1_PROM, NULL, true,
+    };
+    static const Launch onyx3000 = {
+        "onyx3000", "origin3000,topology=onyx3000",
+        "-cpu R12000 -smp 8 -m 8192", SN1_PROM,
+    };
+    /* The V-brick's pipe hangs off node 1, which processor 4 reaches. */
+    static const struct {
+        const char *topology;
+        const Launch *own;
+        const char *device;
+        unsigned widget;
+        unsigned cpu;
+        const char *path;
+    } boards[] = {
+        { "fuel", NULL, "", 13, 0, "/machine/module0/graphics-slot" },
+        { "onyx350-ip53", NULL, "-device sgi-odyssey,slot=widget-12", 12, 0,
+          "/machine/module0/widget-12" },
+        { "tezro-ip53", NULL, "-device sgi-odyssey,slot=widget-12", 12, 0,
+          "/machine/module0/widget-12" },
+        { NULL, &onyx350_ip59, "-device sgi-odyssey,slot=widget-12", 12, 0,
+          "/machine/module0/widget-12" },
+        { NULL, &tezro_ip59, "-device sgi-odyssey,slot=widget-12", 12, 0,
+          "/machine/module0/widget-12" },
+        { NULL, &onyx3000, "", 8, 4, NULL },
+    };
+    const uint64_t node0 = SPACE_IO + UINT64_C(0x01800000);
+    const uint64_t base = 0xb70000;
+
+    for (size_t i = 0; i < G_N_ELEMENTS(boards); i++) {
+        g_autofree char *log = NULL, *text = NULL, *more = NULL;
+        const uint64_t board = SPACE_IO +
+                               boards[i].widget * UINT64_C(0x1000000);
+        const unsigned cpu = boards[i].cpu;
+        QTestState *qts;
+        int fd = g_file_open_tmp("sgi-pipes-odyssey-XXXXXX.log", &log, NULL);
+
+        g_assert_cmpint(fd, >=, 0);
+        close(fd);
+        more = g_strdup_printf("%s -d guest_errors -D %s", boards[i].device,
+                               log);
+        qts = start(boards[i].own ?: launch_for(boards[i].topology), more);
+        if (boards[i].path) {
+            g_autofree char *inline_mode = qom_text(qts, boards[i].path,
+                                                    "x-engine-inline");
+
+            g_assert_cmpstr(inline_mode, ==, "false");
+        }
+        /* A bank of node 0's RAM on, so the fence has RAM to land in. */
+        g_assert_true(qtest_memwrite_cpu(qts, 0, node0 + 0x780008,
+                      (uint8_t[]){ 0, 0, 0, 0, 0, 0, 0, 0x33 }, 8));
+        cpu_writel(qts, cpu, board + 0x4034, 0);
+        cpu_writel(qts, cpu, board + 0x403c, base);
+        cpu_writel(qts, cpu, board + 0x110000, 0x00010a5a);
+        cpu_writel(qts, cpu, board + 0x110000, 2);
+        cpu_writel(qts, cpu, board + 0x110000, 0x5a00);
+        for (int tries = 0; tries < 500 && !qtest_readw(qts, base + 4);
+             tries++) {
+            g_usleep(10000);
+        }
+        g_assert_cmphex(qtest_readw(qts, base + 4), ==, 0x5a00);
+        qtest_quit(qts);
+        g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+        g_assert_null(strstr(text, "reached no RAM"));
+        unlink(log);
+    }
+}
+
+/*
  * The Onyx2 rack's second pipe, Crossbow 1 widget E (io7), which node
  * board 2 controls. Processors 2 and 3 sit on node board 2, and each
  * processor's own I/O space reaches its own Hub's Crossbow.
@@ -1602,6 +1684,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-graphics-pipes/multi/geometry-board-part",
                    test_geometry_board_part);
     qtest_add_func("/sgi-graphics-pipes/ip53-kona", test_ip53_kona);
+    qtest_add_func("/sgi-graphics-pipes/odyssey-worker-dma",
+                   test_odyssey_worker_dma);
     qtest_add_func("/sgi-graphics-pipes/multi/migration",
                    test_multi_migration);
     qtest_add_func("/sgi-graphics-pipes/multi/reset", test_multi_reset);
