@@ -1117,6 +1117,36 @@ static void test_multi_rm_count(void)
     qtest_quit(qts);
 }
 
+/*
+ * The default pipe has two raster managers; the rm-count machine option sets
+ * its own, and is refused with a -device pipe or -vga none.
+ */
+static void test_default_pipe_rm_count(void)
+{
+    Launch l = *launch_for("onyx3400-ir");
+    g_autofree char *count = NULL;
+    QTestState *qts;
+
+    qts = start(&l, "");
+    count = qom_text(qts, l.default_path, "rm-count");
+    g_assert_cmpstr(count, ==, "2");
+    qtest_quit(qts);
+
+    l.machine = "origin3000,topology=onyx3400-ir,rm-count=4";
+    qts = start(&l, "");
+    g_free(count);
+    count = qom_text(qts, l.default_path, "rm-count");
+    g_assert_cmpstr(count, ==, "4");
+    qtest_quit(qts);
+
+    assert_refused(&l, "-device sgi-kona,slot=gbrick0-pipe0-pipe",
+                   "rm-count=4 sets the default pipe, and this launch has "
+                   "none (a pipe -device replaces it)");
+    assert_refused(&l, "-vga none",
+                   "rm-count=4 sets the default pipe, and this launch has "
+                   "none\n");
+}
+
 #define G_SERIAL(n) (UINT64_C(0x51454d554700) | (n))
 #define RACK_IO3(off)       (SPACE_IO + (UINT64_C(15) << 24) + (off))
 
@@ -1545,6 +1575,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-graphics-pipes/multi/onyx3400-ir-slot-flash",
                    test_multi_onyx3400_ir_slot_flash);
     qtest_add_func("/sgi-graphics-pipes/multi/rm-count", test_multi_rm_count);
+    qtest_add_func("/sgi-graphics-pipes/default-pipe-rm-count",
+                   test_default_pipe_rm_count);
     qtest_add_func("/sgi-graphics-pipes/onyx3400-ir-config-answer",
                    test_onyx3400_ir_config_answer);
     qtest_add_func("/sgi-graphics-pipes/multi/geometry-board-part",
