@@ -334,11 +334,11 @@ A short, long or badly summed request is answered ``err csum`` and does
 not run. A response belongs to the processor whose request produced it
 and stays pending until it is read to its end or a new request replaces
 it. A requester may end its transaction with the response unread and
-fetch the frame later with a read-only transaction. On the Origin 200 the
-requester's grant shows signal 2 while its response waits
-(:ref:`sgi-elsc-arbitration`); the Origin 2000 scheduler gives no such
-signal. A request from a context with no
-processor, a monitor or qtest access, is attributed to processor code 0.
+fetch the frame later with a read-only transaction. The model does not
+change the requester's grant while a response waits
+(:ref:`sgi-elsc-arbitration`). A request
+from a context with no processor, a monitor or qtest access, is attributed
+to processor code 0.
 
 Request grammar
 ---------------
@@ -856,8 +856,10 @@ free and its own byte absent, then present and unchanged for more than
 absence; there is no separate gap transaction. The model presents
 signal 2 while something waits for that processor: queued console input
 for the processor input is announced to, or a controller message. The
-Origin 200 ring also presents it while a response waits unread for its
-requester; the Origin 2000 scheduler does not.
+model does not select it for a response waiting unread for its requester.
+The stock PROM's arbitration wait leaves on either signal, a *software
+expectation*, so a processor that only sends a command is not held up
+by the missing second one.
 
 .. list-table::
    :header-rows: 1
@@ -1165,7 +1167,7 @@ form with its countdowns and cold-power latch, ``rst`` and the deferred-action
 rules (supersession, NACK of the last byte, no STOP, bus release, migration),
 ``tas``, the ``hbt`` stages, ``sel`` and ``see``, ``nmi`` timing, ``aut``,
 ``nic``, ``info elsc``, the Origin 200 grant ring (one-millisecond tick, busy
-ticks, signal 2 for a pending response) and two-module behaviour (one AUX, a
+ticks) and two-module behaviour (one AUX, a
 shared five-tick ring, slave power-off).
 
 ``tests/qtest/sn0-elsc-nvram-test.c`` covers fresh-store values, block

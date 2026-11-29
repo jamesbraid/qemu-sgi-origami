@@ -815,9 +815,7 @@ static void test_arbitration_busy_tick_does_not_advance(const void *data)
 /*
  * A request completed through the direction switch, then abandoned: the
  * transaction ends with the response entirely unread. Not even the
- * discard read runs. This is the window the firmware's slave bring-up
- * waits out: request issued, response pending, the processor parked on
- * its own signal 2 until the controller announces it.
+ * discard read runs.
  */
 static void elsc_request_without_read(QTestState *qts, const char *text)
 {
@@ -872,16 +870,10 @@ static unsigned elsc_read_response(QTestState *qts, uint8_t *resp,
 }
 
 /*
- * Signal 2 is "your slot, something waiting for you", and a pending
- * response is something waiting: on a one-bus controller a response must
- * be announced to its requester, or a processor that ends its request
- * transaction before reading polls for its own signal 2 forever. The
- * firmware's slave bring-up does exactly that, observed live as a
- * two-node launch parked on a signal 2 no build had ever emitted. A
- * qtest carries no processor context, so the requester attributes as
- * the console processor and the announcement lands in code 0's slot.
+ * An unread response does not select signal 2: the requester's slot (code 0
+ * for a qtest) stays at signal 1 while it waits, and "info elsc" reports it.
  */
-static void test_pending_response_announces_signal2(const void *data)
+static void test_pending_response_keeps_signal1(const void *data)
 {
     g_autofree char *out = NULL;
 
@@ -892,7 +884,7 @@ static void test_pending_response_announces_signal2(const void *data)
     elsc_request_without_read(qts, "ver");
 
     arb_wait_for_absence(qts);
-    g_assert_cmphex(arb_wait_for_signal(qts), ==, ARB_SIGNAL2);
+    g_assert_cmphex(arb_wait_for_signal(qts), ==, ARB_SIGNAL1);
 
     out = qtest_hmp(qts, "info elsc");
     g_assert_nonnull(strstr(out, "pending response"));
@@ -900,35 +892,11 @@ static void test_pending_response_announces_signal2(const void *data)
 }
 
 /*
- * The announcement ends with the response: a request whose response was
- * read to its end leaves nothing waiting, so the slot reverts to
- * signal 1. This is the half a model that never announces already gets
- * right; it pins the announcement to the pending response rather than
- * to the request having happened.
+ * A requester may end its transaction with the response unread and fetch the
+ * frame with a read-only transaction; the response survives the controller's
+ * grant publications meanwhile.
  */
-static void test_consumed_response_reverts_to_signal1(const void *data)
-{
-    uint8_t req[8], resp[RESP_CAP];
-    unsigned req_len;
-
-    elsc_reset();
-
-    arb_enable_observer(qts);
-
-    req_len = build_request(req, "ver");
-    elsc_transact(qts, req, req_len, resp, sizeof(resp));
-
-    arb_wait_for_absence(qts);
-    g_assert_cmphex(arb_wait_for_signal(qts), ==, ARB_SIGNAL1);
-}
-
-/*
- * The fetch the announcement promises: after the requester's transaction
- * ended unread, the response survives the controller's grant publications,
- * and a read-only
- * transaction returns the frame. Once consumed, the announcement stops.
- */
-static void test_announced_response_read_after_stop(const void *data)
+static void test_unread_response_read_after_stop(const void *data)
 {
     uint8_t resp[RESP_CAP];
     unsigned resp_len;
@@ -940,7 +908,7 @@ static void test_announced_response_read_after_stop(const void *data)
     elsc_request_without_read(qts, "ver");
 
     arb_wait_for_absence(qts);
-    g_assert_cmphex(arb_wait_for_signal(qts), ==, ARB_SIGNAL2);
+    g_assert_cmphex(arb_wait_for_signal(qts), ==, ARB_SIGNAL1);
 
     resp_len = elsc_read_response(qts, resp, sizeof(resp));
     g_assert_cmphex(frame_checksum(resp, resp_len), ==, 0);
@@ -952,10 +920,9 @@ static void test_announced_response_read_after_stop(const void *data)
 }
 
 /*
- * A new request supersedes an unfetched response: the frame is replaced
- * and the old announcement must not outlive it. The superseding
- * command's own response is consumed in full, so nothing is left
- * waiting and the slot reverts to signal 1.
+ * A new request supersedes an unfetched response: the frame is replaced.
+ * The superseding command's own response is consumed in full, so nothing
+ * is left waiting.
  */
 static void test_new_request_supersedes_pending_response(const void *data)
 {
@@ -967,9 +934,6 @@ static void test_new_request_supersedes_pending_response(const void *data)
     arb_enable_observer(qts);
 
     elsc_request_without_read(qts, "ver");
-
-    arb_wait_for_absence(qts);
-    g_assert_cmphex(arb_wait_for_signal(qts), ==, ARB_SIGNAL2);
 
     req_len = build_request(req, "rsw");
     resp_len = elsc_transact(qts, req, req_len, resp, sizeof(resp));
@@ -1162,21 +1126,21 @@ static void test_two_towers_share_master_grant_ring(const void *data)
     g_assert_cmphex(cpu_readq(qts, slave_cpu, explicit_one + I2C_DATA),
                     ==, ARB_SIGNAL1 + 1);
 
-    /* A slave-owned response selects signal 2 in CPU 2's shared slot. */
+    /* A slave-owned response leaves CPU 2's shared slot at signal 1. */
     elsc_request_without_read_cpu(qts, slave_cpu, explicit_one, "ver");
     out = qtest_hmp(qts, "info elsc");
     g_assert_nonnull(strstr(out, "for processor code 2"));
     do {
         grant = arb_next_code_at(qts, slave_cpu, explicit_zero);
     } while ((grant & 7) != 2);
-    g_assert_cmphex(grant, ==, ARB_SIGNAL2 + 2);
+    g_assert_cmphex(grant, ==, ARB_SIGNAL1 + 2);
     g_assert_cmphex(cpu_readq(qts, slave_cpu, explicit_one + I2C_DATA),
-                    ==, ARB_SIGNAL2 + 2);
+                    ==, ARB_SIGNAL1 + 2);
 
     resp_len = elsc_read_response_cpu(qts, slave_cpu, explicit_one, resp,
                                       sizeof(resp));
     g_assert_cmphex(frame_checksum(resp, resp_len), ==, 0);
-    /* With the response consumed, CPU 2's next grant reverts to signal 1. */
+    /* Reading the response leaves the grant at signal 1. */
     do {
         grant = arb_next_code_at(qts, slave_cpu, explicit_zero);
     } while ((grant & 7) != 2);
@@ -4059,12 +4023,10 @@ int main(int argc, char **argv)
                         NULL, test_arbitration_tick_is_one_millisecond);
     qtest_add_data_func("sn0/elsc/arbitration-busy-tick-does-not-advance",
                         NULL, test_arbitration_busy_tick_does_not_advance);
-    qtest_add_data_func("sn0/elsc/pending-response-announces-signal2", NULL,
-                        test_pending_response_announces_signal2);
-    qtest_add_data_func("sn0/elsc/consumed-response-reverts-to-signal1", NULL,
-                        test_consumed_response_reverts_to_signal1);
-    qtest_add_data_func("sn0/elsc/announced-response-read-after-stop", NULL,
-                        test_announced_response_read_after_stop);
+    qtest_add_data_func("sn0/elsc/pending-response-keeps-signal1", NULL,
+                        test_pending_response_keeps_signal1);
+    qtest_add_data_func("sn0/elsc/unread-response-read-after-stop", NULL,
+                        test_unread_response_read_after_stop);
     qtest_add_data_func("sn0/elsc/new-request-supersedes-pending-response",
                         NULL, test_new_request_supersedes_pending_response);
     qtest_add_data_func("sn0/elsc/acp-command-writes-to-console", NULL,

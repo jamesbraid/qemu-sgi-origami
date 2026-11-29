@@ -2658,10 +2658,10 @@ static int elsc_event_internal(SGIElscState *s, enum i2c_event event)
         elsc_module_slave_active(s, false);
         s->rxlen = 0;
         /*
-         * An unconsumed response stays pending for its requester (announced
-         * by its signal 2) until read to its end or superseded. The
-         * controller's own broadcasts deliver this event too; discarding here
-         * would lose the response before its owner could poll. A committed
+         * An unconsumed response stays pending for its requester until read
+         * to its end or superseded. The controller's own broadcasts deliver
+         * this event too; discarding here would lose the response before its
+         * owner could poll. A committed
          * action fires here too, for a response the master ends with a STOP
          * rather than a bare NACK.
          */
@@ -2779,18 +2779,16 @@ static void elsc_publish_grant(SGIElscState *s, uint8_t value)
 #define ELSC_ARB_TICK_US 1000
 
 /*
- * Whether something waits for the given code's processor: console input for
- * the console processor, or a response its requester has not yet consumed.
+ * Whether something waits for the given code's processor: a controller
+ * message, or console input for the console processor. An unread response
+ * does not count.
  */
 static bool elsc_arb_signal2(SGIElscState *s, uint32_t ring_position)
 {
     return (ring_position < 8 &&
             (s->message_mask & (1u << ring_position))) ||
            (s->rx_queue_len > 0 &&
-            elsc_console_target(s) == (int)ring_position) ||
-           (s->resp_owner >= 0 &&
-            ring_position == (uint32_t)s->resp_owner &&
-            s->txpos < s->txlen);
+            elsc_console_target(s) == (int)ring_position);
 }
 
 static bool elsc_shared_arb_signal2(SGIElscState *s,
@@ -3491,8 +3489,7 @@ static void elsc_format_state(SGIElscState *s, GString *buf)
     bool console_input = s->rx_queue_len > 0;
     bool resp_pending = s->resp_owner >= 0 && s->txpos < s->txlen;
     bool code0_signal2 = (console_input && elsc_console_target(s) == 0) ||
-                         (s->message_mask & 1) ||
-                         (resp_pending && s->resp_owner == 0);
+                         (s->message_mask & 1);
     uint8_t console_signal = elsc_signal_byte(0, code0_signal2);
     g_autofree char *path = object_get_canonical_path(OBJECT(s));
     uint32_t preview = MIN(s->rx_queue_len, 64);

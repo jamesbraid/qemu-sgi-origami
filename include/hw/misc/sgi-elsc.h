@@ -203,8 +203,8 @@ struct SGIElscState {
     uint32_t txpos;
     /*
      * The pending response's owner: the global processor code whose request
-     * framed txbuf, -1 when none. While the response is unconsumed, the
-     * owner's arbitration grant uses signal 2 (elsc_arb_step()).
+     * framed txbuf, -1 when none. It picks whose queued controller message
+     * a "get" fetches (elsc_handle_get()); the grant ring ignores it.
      */
     int32_t resp_owner;
 
