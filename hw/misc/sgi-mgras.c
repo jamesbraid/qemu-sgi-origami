@@ -462,6 +462,19 @@ static uint64_t mgras_irq_levels(SGIMgrasState *s)
     return iris_engine_irq_levels(s->engine);
 }
 
+/* The counters so far, for a frame's share of them: one line a swap. */
+static void mgras_trace_swap_frame(SGIMgrasState *s)
+{
+    trace_sgi_mgras_swap_frame(qatomic_read(&s->test_fast_polls),
+                               qatomic_read(&s->test_fast_stores),
+                               s->test_slow_stores,
+                               qatomic_read(&s->test_fast_plain),
+                               s->test_slow_accesses, s->test_bh_runs,
+                               qatomic_read(&s->test_refused),
+                               s->test_composed_rows, s->retraces,
+                               sgi_head_busy_ns());
+}
+
 /* Deliver what the engine queued, in order, under the big lock. */
 static void mgras_drain(SGIMgrasState *s)
 {
@@ -488,6 +501,10 @@ static void mgras_drain(SGIMgrasState *s)
                 s->swaps_seen++;
                 trace_sgi_mgras_swap(e->data.swap.time_ns, s->retraces,
                                      get_clock());
+                if (trace_event_get_state_backends(
+                        TRACE_SGI_MGRAS_SWAP_FRAME)) {
+                    mgras_trace_swap_frame(s);
+                }
                 break;
             case IRIS_ENGINE_EVENT_DAMAGE:
                 mgras_damage(s, &e->data.damage);
@@ -702,6 +719,7 @@ static void mgras_bh(void *opaque)
 {
     SGIMgrasState *s = opaque;
 
+    s->test_bh_runs++;
     if (s->test_hold_bh) {
         return;
     }
@@ -2167,6 +2185,7 @@ static MemTxResult mgras_mmio_read(void *opaque, hwaddr addr, uint64_t *data,
         }
     }
     BQL_LOCK_GUARD();
+    s->test_slow_accesses++;
     return mgras_mmio_read_locked(opaque, addr, data, size);
 }
 
@@ -2255,6 +2274,7 @@ static MemTxResult mgras_mmio_write(void *opaque, hwaddr addr,
         return MEMTX_OK;
     }
     BQL_LOCK_GUARD();
+    s->test_slow_accesses++;
     if (addr == MGRAS_FIFO || addr == MGRAS_COMMAND) {
         s->test_slow_stores++;
     }
@@ -3064,6 +3084,10 @@ static void mgras_instance_init(Object *obj)
                                    &s->test_fast_stores, OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-slow-stores",
                                    &s->test_slow_stores, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-slow-accesses",
+                                   &s->test_slow_accesses, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-bh-runs", &s->test_bh_runs,
+                                   OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-fast-polls",
                                    &s->test_fast_polls, OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-fast-plain",
