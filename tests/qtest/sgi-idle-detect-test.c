@@ -1,0 +1,941 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * The idle-detect machine property: a processor waiting in a loop parks, a
+ * store, interrupt, stop or reset ends the park, and other loops never park.
+ */
+
+#include "qemu/osdep.h"
+#include "qemu/units.h"
+#include "libqtest.h"
+#include "qobject/qdict.h"
+#include "qobject/qlist.h"
+#include "sn0-user-image.h"
+#include "sgi-test.h"
+
+#define MACHINE_ARGS    "-m 128M -cpu R10000 -accel tcg,thread=multi -S"
+
+#define HANDLER         0x400
+#define ENTRY           0x800
+
+/* Words the image and the test share, read uncached by the image. */
+#define MODE            0x00800000u /* nonzero: one timer interrupt only */
+#define SWINT           0x00800008u /* nonzero: leave a masked line pending */
+#define GO              0x00800010u /* CPU 1 stores FLAG once this is set */
+#define TICKS           0x00800100u
+#define START           0x00800200u /* one doubleword per CPU */
+#define FAIL            0x00800300u
+/* The loop's own page and the word it waits on, cached through xkphys. */
+#define FLAG            0x00801000u
+#define DONE            0x00801100u
+#define LOOP            0x00802000u
+#define XKPHYS(pa)      (UINT64_C(0xa800000000000000) | (pa))
+
+#define PERIOD          0x40000u
+/* Status: BEV, KX, IM7 (the timer), IM0 (never raised), IE. */
+#define STATUS_RUN      0x00408181u
+
+#define R_S3            19
+#define CP0_COUNT       9
+#define CP0_COMPARE     11
+#define PI_CPU_ENABLE_A 0x000050
+
+#define PI_RT_COMPARE_B 0x000110
+#define IO_BWIN_ENTRY1  0x400168 /* Hub big window 1: aiming it moves the map */
+#define IO_BWIN_WIDGET9 0x900
+#define IO_BWIN_SLICE1  1
+#define BEDROCK_LB      0x600000
+#define LB_SCRATCH1     0x8008
+/* A processor's own Hub or Bedrock registers, uncached through xkphys. */
+#define PI_LOCAL        UINT64_C(0x9200000001000000)
+
+/* What CPU 1 does once GO is set. */
+typedef enum {
+    PEER_STORE,     /* store FLAG, cached */
+    PEER_HUB,       /* post a Hub real-time compare value, then take it back */
+    PEER_BEDROCK,   /* write the Bedrock reset-barrier scratch twice */
+} PeerKind;
+
+typedef enum {
+    LOOP_IDLE,      /* waits for FLAG through a cached address */
+    LOOP_UNCACHED,  /* the same wait, uncached */
+    LOOP_COUNT,     /* counts a register down: never the same state twice */
+} LoopKind;
+
+static void emit_jr(SN0Image *p, unsigned int rs)
+{
+    sn0_emit(p, (rs << 21) | 0x08);
+    sn0_emit_nop(p);
+}
+
+static void emit_back(SN0Image *p, unsigned int op, unsigned int rs,
+                      unsigned int rt, unsigned int dest)
+{
+    sn0_patch_branch(p, sn0_emit_branch(p, op, rs, rt), dest);
+}
+
+/*
+ * The timer handler counts TICKS and re-arms Compare; with MODE set it masks
+ * IM7 after one tick, so only a store ends the wait.
+ */
+static void build_rom(SN0Image *p, bool numbered, PeerKind peer)
+{
+    unsigned int at, oneshot, fail, cpu1, skip, wait;
+
+    emit_back(p, SN0_OPC_BEQ, 0, 0, ENTRY);
+    for (unsigned int vec = SN0_VEC_TLB_REFILL; vec <= SN0_VEC_GENERAL;
+         vec += 0x80) {
+        p->pos = vec;
+        emit_back(p, SN0_OPC_BEQ, 0, 0, HANDLER);
+    }
+
+    p->pos = HANDLER;
+    sn0_emit_mfc0(p, SN0_R_K0, SN0_CP0_CAUSE);
+    sn0_emit_i(p, SN0_OPC_ANDI, SN0_R_K0, SN0_R_K0, 0x7c);
+    fail = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_K0, SN0_R_ZERO);
+    sn0_emit_li(p, SN0_R_K0, SN0_KSEG1(TICKS));
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_K0, SN0_R_K1, 0);
+    sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_K1, SN0_R_K1, 1);
+    sn0_emit_i(p, SN0_OPC_SW, SN0_R_K0, SN0_R_K1, 0);
+    sn0_emit_li(p, SN0_R_K0, SN0_KSEG1(MODE));
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_K0, SN0_R_K1, 0);
+    oneshot = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_K1, SN0_R_ZERO);
+    sn0_emit_mfc0(p, SN0_R_K0, CP0_COUNT);
+    sn0_emit_li(p, SN0_R_K1, PERIOD);
+    sn0_emit_addu(p, SN0_R_K0, SN0_R_K0, SN0_R_K1);
+    sn0_emit_mtc0(p, SN0_R_K0, CP0_COMPARE);
+    sn0_emit_eret(p);
+
+    sn0_patch_branch(p, oneshot, p->pos);
+    sn0_emit_mfc0(p, SN0_R_K0, SN0_CP0_STATUS);
+    sn0_emit_li(p, SN0_R_K1, 0xffff7fffu);
+    sn0_emit(p, mips_and(SN0_R_K0, SN0_R_K0, SN0_R_K1));
+    sn0_emit_mtc0(p, SN0_R_K0, SN0_CP0_STATUS);
+    sn0_emit_mfc0(p, SN0_R_K0, CP0_COUNT);
+    sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_K0, SN0_R_K0, 0xffff);
+    sn0_emit_mtc0(p, SN0_R_K0, CP0_COMPARE);
+    sn0_emit_eret(p);
+
+    sn0_patch_branch(p, fail, p->pos);
+    sn0_emit_li(p, SN0_R_K0, SN0_KSEG1(FAIL));
+    sn0_emit_mfc0(p, SN0_R_K1, SN0_CP0_CAUSE);
+    sn0_emit_i(p, SN0_OPC_SW, SN0_R_K0, SN0_R_K1, 0);
+    sn0_emit_park(p);
+    g_assert_cmpuint(p->pos, <=, ENTRY);
+
+    p->pos = ENTRY;
+    sn0_emit_li(p, SN0_R_T0, SN0_STATUS_KERNEL);
+    sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_STATUS);
+    if (numbered) {
+        sn0_emit_cpu_number(p, SN0_R_T2);
+    } else {
+        sn0_emit_or(p, SN0_R_T2, SN0_R_ZERO, SN0_R_ZERO);
+    }
+    sn0_emit_sll(p, SN0_R_T1, SN0_R_T2, 3);
+    sn0_emit_li(p, SN0_R_S2, SN0_KSEG1(START));
+    sn0_emit_addu(p, SN0_R_S2, SN0_R_S2, SN0_R_T1);
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_S2, SN0_R_T1, 0);
+    sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_T1, SN0_R_T1, 1);
+    sn0_emit_i(p, SN0_OPC_SW, SN0_R_S2, SN0_R_T1, 0);
+    sn0_emit_li64(p, SN0_R_S0, XKPHYS(FLAG));
+    sn0_emit_li64(p, SN0_R_S1, XKPHYS(DONE));
+    sn0_emit_li(p, R_S3, SN0_KSEG1(FLAG));
+    cpu1 = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_T2, SN0_R_ZERO);
+
+    sn0_emit_li(p, SN0_R_T0, SN0_KSEG1(SWINT));
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_T0, SN0_R_T0, 0);
+    skip = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_T0, SN0_R_ZERO);
+    sn0_emit_i(p, SN0_OPC_ADDIU, 0, SN0_R_T0, 0x200); /* Cause.IP1 */
+    sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_CAUSE);
+    sn0_patch_branch(p, skip, p->pos);
+    sn0_emit_mfc0(p, SN0_R_T0, CP0_COUNT);
+    sn0_emit_li(p, SN0_R_T1, PERIOD);
+    sn0_emit_addu(p, SN0_R_T0, SN0_R_T0, SN0_R_T1);
+    sn0_emit_mtc0(p, SN0_R_T0, CP0_COMPARE);
+    sn0_emit_li(p, SN0_R_T0, STATUS_RUN);
+    sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_STATUS);
+    sn0_emit_li64(p, SN0_R_T9, XKPHYS(LOOP));
+    emit_jr(p, SN0_R_T9);
+
+    /* CPU 1: once GO is set, wait a while, then store FLAG cached. */
+    sn0_patch_branch(p, cpu1, p->pos);
+    sn0_emit_li(p, SN0_R_T0, SN0_KSEG1(GO));
+    wait = p->pos;
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_T0, SN0_R_T1, 0);
+    emit_back(p, SN0_OPC_BEQ, SN0_R_T1, SN0_R_ZERO, wait);
+    sn0_emit_i(p, SN0_OPC_LUI, 0, SN0_R_T2, 0x10);
+    at = p->pos;
+    sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_T2, SN0_R_T2, 0xffff);
+    emit_back(p, SN0_OPC_BNE, SN0_R_T2, SN0_R_ZERO, at);
+    sn0_emit_i(p, SN0_OPC_ORI, 0, SN0_R_T1, 1);
+    if (peer == PEER_STORE) {
+        sn0_emit_i(p, SN0_OPC_SD, SN0_R_S0, SN0_R_T1, 0);
+    } else {
+        if (peer == PEER_HUB) {
+            sn0_emit_li64(p, SN0_R_K0, PI_LOCAL);
+            sn0_emit_i(p, SN0_OPC_ORI, 0, SN0_R_T1, 0x24);
+            sn0_emit_i(p, SN0_OPC_SD, SN0_R_K0, SN0_R_T1, PI_RT_COMPARE_B);
+            sn0_emit_i(p, SN0_OPC_SD, SN0_R_K0, SN0_R_ZERO, PI_RT_COMPARE_B);
+        } else {
+            sn0_emit_li64(p, SN0_R_K0, PI_LOCAL + BEDROCK_LB + LB_SCRATCH1);
+            sn0_emit_i(p, SN0_OPC_SD, SN0_R_K0, SN0_R_T1, 0);
+            sn0_emit_i(p, SN0_OPC_SD, SN0_R_K0, SN0_R_T1, 0);
+        }
+    }
+    sn0_emit_park(p);
+}
+
+/* The loop in RAM. Each kind ends by storing a nonzero DONE. */
+static void build_loop(SN0Image *p, LoopKind kind)
+{
+    unsigned int at;
+
+    if (kind == LOOP_COUNT) {
+        sn0_emit_i(p, SN0_OPC_LUI, 0, SN0_R_T2, 0x0800);
+        at = p->pos;
+        sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_T2, SN0_R_T2, 0xffff);
+        emit_back(p, SN0_OPC_BNE, SN0_R_T2, SN0_R_ZERO, at);
+        sn0_emit_i(p, SN0_OPC_ORI, 0, SN0_R_T1, 1);
+    } else {
+        at = p->pos;
+        sn0_emit_i(p, SN0_OPC_LD, kind == LOOP_IDLE ? SN0_R_S0 : R_S3,
+                   SN0_R_T1, 0);
+        emit_back(p, SN0_OPC_BEQ, SN0_R_T1, SN0_R_ZERO, at);
+    }
+    sn0_emit_i(p, SN0_OPC_SD, SN0_R_S1, SN0_R_T1, 0);
+    sn0_emit_park(p);
+}
+
+static void put_word(QTestState *qts, uint64_t pa, uint64_t value)
+{
+    uint8_t b[8];
+
+    stq_be_p(b, value);
+    g_assert_true(qtest_memwrite_cpu(qts, 0, pa, b, sizeof(b)));
+}
+
+static void put_word32(QTestState *qts, uint64_t pa, uint32_t value)
+{
+    uint8_t b[4];
+
+    stl_be_p(b, value);
+    g_assert_true(qtest_memwrite_cpu(qts, 0, pa, b, sizeof(b)));
+}
+
+static uint64_t get_word(QTestState *qts, uint64_t pa)
+{
+    uint8_t b[8];
+
+    g_assert_true(qtest_memread_cpu(qts, 0, pa, b, sizeof(b)));
+    return ldq_be_p(b);
+}
+
+static uint32_t get_word32(QTestState *qts, uint64_t pa)
+{
+    uint8_t b[4];
+
+    g_assert_true(qtest_memread_cpu(qts, 0, pa, b, sizeof(b)));
+    return ldl_be_p(b);
+}
+
+static QTestState *start(const char *machine, LoopKind kind, bool oneshot,
+                         bool swint)
+{
+    g_autofree SN0Image *rom = g_new0(SN0Image, 1);
+    g_autofree SN0Image *loop = g_new0(SN0Image, 1);
+    g_autofree char *path = NULL;
+    QTestState *qts;
+
+    build_rom(rom, true, PEER_STORE);
+    build_loop(loop, kind);
+    path = sn0_image_write(rom, "sgi-idle-detect");
+    qts = qtest_initf("-M %s " MACHINE_ARGS " -bios %s", machine, path);
+    unlink(path);
+    g_assert_true(qtest_memwrite_cpu(qts, 0, LOOP, loop->bytes, loop->pos));
+    put_word32(qts, MODE, oneshot);
+    put_word32(qts, SWINT, swint);
+    qtest_qmp_assert_success(qts, "{ 'execute': 'cont' }");
+    return qts;
+}
+
+/* A family other than the Origin 200's: how to boot the image on one CPU. */
+typedef struct IdleFamily {
+    const char *name;
+    const char *args;       /* QEMU arguments, %s the image */
+    size_t rom_size;
+    void (*setup)(QTestState *qts);
+    bool ip53;              /* the image is a pflash beside the IO9 stores */
+} IdleFamily;
+
+#define BEDROCK_LOCAL       (SPACE_IO + UINT64_C(0x01000000))
+#define MD_MEMORY_CONFIG    UINT64_C(0x780008)
+#define HEART               UINT64_C(0x0ff00000)
+
+/* Banks 0 and 1 of an Origin 300 node, 256 MiB each. */
+static void setup_bedrock(QTestState *qts)
+{
+    qtest_writeq(qts, BEDROCK_LOCAL + MD_MEMORY_CONFIG, 0x33);
+}
+
+static void setup_ip53(QTestState *qts)
+{
+    qtest_writeq(qts, BEDROCK_LOCAL + MD_MEMORY_CONFIG, 0x53);
+}
+
+/* HEART bank 0 of 128 MiB, wrapped to address 0. */
+static void setup_heart(QTestState *qts)
+{
+    qtest_writel(qts, HEART + 0x20, 0x80030000u | 0x1f0);
+}
+
+static const IdleFamily families[] = {
+    { "origin300", "-M origin300,idle-detect=on -cpu R14000 -smp 2 "
+      "-bios %s", PROM_SIZE, setup_bedrock },
+    { "origin3000", "-M origin3000,idle-detect=on -cpu R12000 -smp 8 -m 8192 "
+      "-bios %s", PROM_SIZE, setup_bedrock },
+    { "origin350", "-M origin350,topology=origin350-ip53,idle-detect=on,"
+      "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9 -smp 4 "
+      "%s", 16 * MiB, setup_ip53, true },
+    { "fuel", "-M fuel,topology=fuel,nodes=1,idle-detect=on -cpu R14000 "
+      "-smp 1 -m 512M -bios %s", PROM_SIZE, setup_bedrock },
+    { "tezro", "-M tezro,topology=tezro-ip53,idle-detect=on,"
+      "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9 "
+      "%s", 16 * MiB, setup_ip53, true },
+    { "octane", "-M octane,idle-detect=on,x-heart-bank-wrap=on -m 128M "
+      "-cpu R10000 -bios %s", 0x10000, setup_heart },
+    { "octane2", "-M octane2,idle-detect=on,x-heart-bank-wrap=on -m 128M "
+      "-cpu R12000 -bios %s", 0x10000, setup_heart },
+    { "o2", "-M o2,idle-detect=on,register-test-profile=on,"
+      "password-clear-input=0,rom-image=%s,rom-size=524288,rom-offset=0,"
+      "rom-pad-byte=238 -cpu R10000 -m 64M -nodefaults", SN0_IMAGE_SIZE,
+      NULL },
+};
+
+static char *temp_file(const void *data, size_t size)
+{
+    char *path = NULL;
+    int fd = g_file_open_tmp("sgi-idle-detect-XXXXXX", &path, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(write(fd, data, size), ==, size);
+    close(fd);
+    return path;
+}
+
+/* @trace, if set, is a trace file for the events @events names. */
+static QTestState *start_family_peer(const IdleFamily *f, bool oneshot,
+                                     PeerKind peer, const char *events,
+                                     const char *trace)
+{
+    g_autofree SN0Image *rom = g_new0(SN0Image, 1);
+    g_autofree SN0Image *loop = g_new0(SN0Image, 1);
+    g_autofree uint8_t *img = g_malloc0(f->rom_size);
+    g_autofree uint8_t *zero = g_malloc0(0x8000);
+    g_autofree char *path = NULL;
+    g_autofree char *stores = NULL;
+    g_autofree char *clock = NULL;
+    g_autofree char *drives = NULL;
+    g_autofree char *args = NULL;
+    g_autofree char *extra = NULL;
+    QTestState *qts;
+
+    build_rom(rom, peer != PEER_STORE, peer);
+    build_loop(loop, LOOP_IDLE);
+    memcpy(img, rom->bytes, sizeof(rom->bytes));
+    path = temp_file(img, f->rom_size);
+    if (f->ip53) {
+        stores = temp_file(zero, 0x8000);
+        clock = temp_file(zero, 16);
+        drives = g_strdup_printf(
+            "-drive if=none,id=sgi-ds1742-data-io9,file=%s,format=raw "
+            "-drive if=none,id=sgi-ds1742-clock-io9,file=%s,format=raw "
+            "-drive if=pflash,index=0,file=%s,format=raw",
+            stores, clock, path);
+    }
+    args = g_strdup_printf(f->args, drives ? drives : path);
+    extra = trace ? g_strdup_printf(" -trace enable=%s,file=%s", events,
+                                    trace) : g_strdup("");
+    qts = qtest_initf("%s -accel tcg,thread=multi -S%s", args, extra);
+    unlink(path);
+    if (f->ip53) {
+        unlink(stores);
+        unlink(clock);
+    }
+    if (f->setup) {
+        f->setup(qts);
+    }
+    g_assert_true(qtest_memwrite_cpu(qts, 0, LOOP, loop->bytes, loop->pos));
+    put_word32(qts, MODE, oneshot);
+    put_word32(qts, SWINT, 0);
+    qtest_qmp_assert_success(qts, "{ 'execute': 'cont' }");
+    return qts;
+}
+
+static QTestState *start_family(const IdleFamily *f, bool oneshot)
+{
+    return start_family_peer(f, oneshot, PEER_STORE, NULL, NULL);
+}
+
+static char *cpu_path(QTestState *qts, unsigned int cpu)
+{
+    QDict *resp = qtest_qmp(qts, "{ 'execute': 'query-cpus-fast' }");
+    QList *cpus = qdict_get_qlist(resp, "return");
+    QListEntry *e;
+    char *path = NULL;
+
+    QLIST_FOREACH_ENTRY(cpus, e) {
+        QDict *c = qobject_to(QDict, qlist_entry_obj(e));
+
+        if (qdict_get_int(c, "cpu-index") == cpu) {
+            path = g_strdup(qdict_get_str(c, "qom-path"));
+        }
+    }
+    qobject_unref(resp);
+    g_assert_nonnull(path);
+    return path;
+}
+
+static uint64_t counter(QTestState *qts, const char *name)
+{
+    g_autofree char *path = cpu_path(qts, 0);
+    QDict *resp = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': "
+                            "{ 'path': %s, 'property': %s } }", path, name);
+    uint64_t v;
+
+    g_assert_true(qdict_haskey(resp, "return"));
+    v = qdict_get_int(resp, "return");
+    qobject_unref(resp);
+    return v;
+}
+
+static bool parked(QTestState *qts)
+{
+    g_autofree char *path = cpu_path(qts, 0);
+
+    return qtest_qom_get_bool(qts, path, "idle-detect-parked");
+}
+
+static char *last_refusal(QTestState *qts)
+{
+    g_autofree char *path = cpu_path(qts, 0);
+    QDict *resp = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': "
+                            "{ 'path': %s, 'property': "
+                            "'idle-detect-last-refusal' } }", path);
+    char *s = g_strdup(qdict_get_str(resp, "return"));
+
+    qobject_unref(resp);
+    return s;
+}
+
+static void wait_counter(QTestState *qts, const char *name, uint64_t min)
+{
+    SgiWait w;
+
+    sgi_wait_start(&w, "%s >= %" PRIu64, name, min);
+    while (counter(qts, name) < min) {
+        sgi_wait_pause(&w, 1000);
+    }
+}
+
+static void wait_ticks(QTestState *qts, uint32_t min)
+{
+    SgiWait w;
+
+    sgi_wait_start(&w, "ticks >= %u", min);
+    while (get_word32(qts, TICKS) < min) {
+        g_assert_cmphex(get_word32(qts, FAIL), ==, 0);
+        sgi_wait_pause(&w, 1000);
+    }
+}
+
+static void wait_parked(QTestState *qts)
+{
+    SgiWait w;
+
+    sgi_wait_start(&w, "CPU 0 parked");
+    while (!parked(qts)) {
+        sgi_wait_pause(&w, 1000);
+    }
+}
+
+static void wait_done(QTestState *qts)
+{
+    SgiWait w;
+
+    sgi_wait_start(&w, "DONE");
+    while (!get_word(qts, DONE)) {
+        sgi_wait_pause(&w, 1000);
+    }
+}
+
+static bool skip_without_tcg(void)
+{
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return true;
+    }
+    return false;
+}
+
+/* Each tick ends a park and the next proof starts one: Count runs on. */
+static void test_parks_and_timer_wakes(void)
+{
+    QTestState *qts;
+    uint64_t parks;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_IDLE, false, false);
+    wait_counter(qts, "idle-detect-parks", 3);
+    wait_counter(qts, "idle-detect-wakes-interrupt", 2);
+    parks = counter(qts, "idle-detect-parks");
+    wait_ticks(qts, get_word32(qts, TICKS) + 3);
+    g_assert_cmpuint(counter(qts, "idle-detect-parks"), >, parks);
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-store"), ==, 0);
+    g_assert_cmpuint(get_word(qts, DONE), ==, 0);
+    qtest_quit(qts);
+}
+
+/* Only a store can end a one-shot wait; a lost wake times out here. */
+static void test_host_store_wakes(void)
+{
+    QTestState *qts;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_IDLE, true, false);
+    wait_parked(qts);
+    put_word(qts, FLAG, 0x5a);
+    wait_done(qts);
+    g_assert_cmphex(get_word(qts, DONE), ==, 0x5a);
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-store"), >=, 1);
+    g_assert_false(parked(qts));
+    qtest_quit(qts);
+}
+
+static void test_cpu_store_wakes(void)
+{
+    QTestState *qts;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on -smp 2", LOOP_IDLE, true, false);
+    wait_parked(qts);
+    put_word32(qts, GO, 1);
+    wait_done(qts);
+    g_assert_cmphex(get_word(qts, DONE), ==, 1);
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-store"), >=, 1);
+    qtest_quit(qts);
+}
+
+/* The real loop would spin past a masked line forever; a park is refused. */
+static void test_masked_pending_refuses(void)
+{
+    g_autofree char *why = NULL;
+    QTestState *qts;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_IDLE, false, true);
+    wait_counter(qts, "idle-detect-arms", 3);
+    wait_ticks(qts, 20);
+    why = last_refusal(qts);
+    g_assert_cmpstr(why, ==, "pending");
+    g_assert_cmpuint(counter(qts, "idle-detect-parks"), ==, 0);
+    qtest_quit(qts);
+}
+
+static void test_uncached_refuses(void)
+{
+    g_autofree char *why = NULL;
+    QTestState *qts;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_UNCACHED, false, false);
+    wait_counter(qts, "idle-detect-arms", 3);
+    wait_ticks(qts, 20);
+    why = last_refusal(qts);
+    g_assert_cmpstr(why, ==, "uncached");
+    g_assert_cmpuint(counter(qts, "idle-detect-parks"), ==, 0);
+    qtest_quit(qts);
+}
+
+static void test_counting_loop_refuses(void)
+{
+    g_autofree char *why = NULL;
+    QTestState *qts;
+    uint64_t parks;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_COUNT, false, false);
+    wait_counter(qts, "idle-detect-refusals", 1);
+    why = last_refusal(qts);
+    g_assert_cmpstr(why, ==, "regs-differ");
+    /* The idle loop after DONE may park; nothing before it may. */
+    parks = counter(qts, "idle-detect-parks");
+    if (!get_word(qts, DONE)) {
+        g_assert_cmpuint(parks, ==, 0);
+    } else {
+        g_test_message("the count finished before the check");
+    }
+    wait_done(qts);
+    qtest_quit(qts);
+}
+
+/*
+ * A stop ends the park, so a snapshot or migration never carries an idle
+ * halt: after cont the processor runs and sees the store without a wake.
+ */
+static void test_stop_ends_park(void)
+{
+    QTestState *qts;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_IDLE, true, false);
+    wait_parked(qts);
+    qtest_qmp_assert_success(qts, "{ 'execute': 'stop' }");
+    g_assert_false(parked(qts));
+    qtest_qmp_assert_success(qts, "{ 'execute': 'cont' }");
+    put_word(qts, FLAG, 7);
+    wait_done(qts);
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-store"), ==, 0);
+    qtest_quit(qts);
+}
+
+/* A reset ends the park; the processor starts over and parks again. */
+static void test_reset_ends_park(void)
+{
+    QTestState *qts;
+    uint64_t parks;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_IDLE, true, false);
+    wait_parked(qts);
+    parks = counter(qts, "idle-detect-parks");
+    qtest_qmp_assert_success(qts, "{ 'execute': 'system_reset' }");
+    wait_counter(qts, "idle-detect-parks", parks + 1);
+    g_assert_cmpuint(get_word32(qts, START), ==, 2);
+    qtest_quit(qts);
+}
+
+/* A processor its Hub disabled stays stopped though its input changes. */
+static void test_hub_disable_holds(void)
+{
+    QTestState *qts;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_IDLE, true, false);
+    wait_parked(qts);
+    qtest_writeq(qts, HUB_LOCAL + PI_CPU_ENABLE_A, 0);
+    put_word(qts, FLAG, 3);
+    g_usleep(200 * 1000);
+    g_assert_cmpuint(get_word(qts, DONE), ==, 0);
+    qtest_writeq(qts, HUB_LOCAL + PI_CPU_ENABLE_A, 1);
+    wait_done(qts);
+    qtest_quit(qts);
+}
+
+/* A debug breakpoint at the loop stops the machine; idle never does. */
+static void test_debug_breakpoint_wins(void)
+{
+    QTestState *qts;
+    QDict *resp;
+    SgiWait w;
+    uint64_t parks;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_IDLE, false, false);
+    wait_counter(qts, "idle-detect-parks", 1);
+    qtest_qmp_assert_success(qts,
+        "{ 'execute': 'x-mips-debug-breakpoint', 'arguments': "
+        "{ 'cpu-index': 0, 'pc': %" PRIu64 " } }", XKPHYS(LOOP));
+    sgi_wait_start(&w, "debug stop");
+    for (;;) {
+        bool stopped;
+
+        resp = qtest_qmp(qts, "{ 'execute': 'query-status' }");
+        stopped = !strcmp(qdict_get_str(qdict_get_qdict(resp, "return"),
+                                        "status"), "debug");
+        qobject_unref(resp);
+        if (stopped) {
+            break;
+        }
+        sgi_wait_pause(&w, 1000);
+    }
+    qtest_qmp_assert_success(qts,
+        "{ 'execute': 'x-mips-debug-breakpoint', 'arguments': "
+        "{ 'cpu-index': 0, 'pc': %" PRIu64 ", 'remove': true } }",
+        XKPHYS(LOOP));
+    parks = counter(qts, "idle-detect-parks");
+    qtest_qmp_assert_success(qts, "{ 'execute': 'cont' }");
+    wait_counter(qts, "idle-detect-parks", parks + 2);
+    qtest_quit(qts);
+}
+
+/* Off by default: no counters exist, and the guest runs as before. */
+static void test_off_adds_nothing(void)
+{
+    QTestState *qts;
+    g_autofree char *path = NULL;
+    QDict *resp;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200", LOOP_IDLE, false, false);
+    wait_ticks(qts, 3);
+    path = cpu_path(qts, 0);
+    resp = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': "
+                     "{ 'path': %s, 'property': 'idle-detect-parks' } }",
+                     path);
+    g_assert_true(qdict_haskey(resp, "error"));
+    qobject_unref(resp);
+    put_word(qts, FLAG, 9);
+    wait_done(qts);
+    qtest_quit(qts);
+}
+
+/* Another family: a waiting loop parks on its timer and wakes on a store. */
+static void test_family_parks_and_wakes(const void *data)
+{
+    const IdleFamily *f = data;
+    QTestState *qts;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start_family(f, false);
+    wait_counter(qts, "idle-detect-parks", 3);
+    wait_counter(qts, "idle-detect-wakes-interrupt", 2);
+    qtest_quit(qts);
+
+    qts = start_family(f, true);
+    wait_parked(qts);
+    put_word(qts, FLAG, 0x5a);
+    wait_done(qts);
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-store"), >=, 1);
+    qtest_quit(qts);
+}
+
+/* Every SGI MIPS machine type offers the setting. */
+static void test_every_machine_offers(void)
+{
+    static const char *const machines[] = {
+        "origin200", "origin2000", "onyx2", "origin300", "origin3000",
+        "origin350", "onyx4", "onyx350", "tezro", "fuel", "octane",
+        "octane2", "o2", "o2plus",
+    };
+    QTestState *qts = qtest_init("-machine none");
+
+    for (size_t i = 0; i < ARRAY_SIZE(machines); i++) {
+        g_autofree char *type = g_strdup_printf("%s-machine", machines[i]);
+        QDict *resp = qtest_qmp(qts, "{ 'execute': 'qom-list-properties', "
+                                "'arguments': { 'typename': %s } }", type);
+        QList *props = qdict_get_qlist(resp, "return");
+        QListEntry *e;
+        bool found = false;
+
+        g_assert_nonnull(props);
+        QLIST_FOREACH_ENTRY(props, e) {
+            QDict *p = qobject_to(QDict, qlist_entry_obj(e));
+
+            found |= !strcmp(qdict_get_str(p, "name"), "idle-detect");
+        }
+        g_test_message("%s", machines[i]);
+        g_assert_true(found);
+        qobject_unref(resp);
+    }
+    qtest_quit(qts);
+}
+
+/* An Origin 200 with a partner processor for the Hub's rendezvous hold. */
+static const IdleFamily hub_pair = {
+    "origin200", "-M origin200,idle-detect=on -m 128M -cpu R10000 -smp 2 "
+    "-bios %s", SN0_IMAGE_SIZE, NULL,
+};
+
+static const IdleFamily *family(const char *name)
+{
+    for (size_t i = 0; i < ARRAY_SIZE(families); i++) {
+        if (!strcmp(families[i].name, name)) {
+            return &families[i];
+        }
+    }
+    g_assert_not_reached();
+}
+
+/* CPU 0 parks; CPU 1 then makes the board accesses, which trace @event. */
+static void run_peer(const IdleFamily *f, PeerKind peer, const char *event,
+                     const char *record)
+{
+    g_autofree char *path = temp_file("", 0);
+    QTestState *qts = start_family_peer(f, true, peer, event, path);
+    g_autofree char *text = NULL;
+    SgiWait w;
+
+    wait_parked(qts);
+    put_word32(qts, GO, 1);
+    sgi_wait_start(&w, "trace record \"%s\"", record);
+    for (;;) {
+        g_assert_true(g_file_get_contents(path, &text, NULL, NULL));
+        if (strstr(text, record)) {
+            break;
+        }
+        g_free(text);
+        text = NULL;
+        sgi_wait_pause(&w, 1000);
+    }
+    qtest_quit(qts);
+    g_assert_cmpint(g_unlink(path), ==, 0);
+}
+
+/* The Hub holds a processor taking back a post while its partner runs. */
+static void test_hub_hold_counts_parked_partner(void)
+{
+    if (skip_without_tcg()) {
+        return;
+    }
+    run_peer(&hub_pair, PEER_HUB, "sgi_hub_rt_hold", "cpu 1 withdraw hold: ");
+}
+
+/* The Bedrock reset-barrier hold waits on a parked processor too. */
+static void test_bedrock_hold_counts_parked_partner(void)
+{
+    if (skip_without_tcg()) {
+        return;
+    }
+    run_peer(family("origin300"), PEER_BEDROCK, "sgi_bedrock_hold_begin",
+             "cpu 1 scratch1 hold: ");
+}
+
+/* A parked processor is not one of the node's halted processors. */
+static void test_node_halted_cpus_excludes_park(void)
+{
+    QTestState *qts;
+    QDict *resp;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start_family(family("origin300"), true);
+    wait_parked(qts);
+    resp = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': { 'path': "
+                     "'/machine/node0', 'property': 'halted-cpus' } }");
+    g_assert_true(qdict_haskey(resp, "return"));
+    g_assert_cmpint(qdict_get_int(resp, "return") & 1, ==, 0);
+    qobject_unref(resp);
+    qtest_quit(qts);
+}
+
+/* A change to the processor's memory map ends the park without a store. */
+static void test_map_change_ends_park(void)
+{
+    QTestState *qts;
+    SgiWait w;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_IDLE, true, false);
+    wait_parked(qts);
+    qtest_writeq(qts, HUB_LOCAL + IO_BWIN_ENTRY1,
+                 IO_BWIN_WIDGET9 | IO_BWIN_SLICE1);
+    sgi_wait_start(&w, "the map change to end the park");
+    while (parked(qts)) {
+        sgi_wait_pause(&w, 1000);
+    }
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-store"), ==, 0);
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-interrupt"), ==, 0);
+    g_assert_cmpuint(get_word(qts, DONE), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The setting is fixed at launch: vCPUs that already run take no hook. */
+static void test_runtime_enable_refused(void)
+{
+    g_autofree char *path = NULL;
+    QTestState *qts;
+    QDict *resp;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200", LOOP_IDLE, false, false);
+    resp = qtest_qmp(qts, "{ 'execute': 'qom-set', 'arguments': { "
+                     "'path': '/machine', 'property': 'idle-detect', "
+                     "'value': true } }");
+    g_assert_true(qdict_haskey(resp, "error"));
+    qobject_unref(resp);
+    g_assert_false(qtest_qom_get_bool(qts, "/machine", "idle-detect"));
+    path = cpu_path(qts, 0);
+    resp = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': "
+                     "{ 'path': %s, 'property': 'idle-detect-parks' } }",
+                     path);
+    g_assert_true(qdict_haskey(resp, "error"));
+    qobject_unref(resp);
+    qtest_quit(qts);
+
+    qts = start("origin200,idle-detect=on", LOOP_IDLE, false, false);
+    resp = qtest_qmp(qts, "{ 'execute': 'qom-set', 'arguments': { "
+                     "'path': '/machine', 'property': 'idle-detect', "
+                     "'value': false } }");
+    g_assert_true(qdict_haskey(resp, "error"));
+    qobject_unref(resp);
+    g_assert_true(qtest_qom_get_bool(qts, "/machine", "idle-detect"));
+    qtest_quit(qts);
+}
+
+int main(int argc, char **argv)
+{
+    g_test_init(&argc, &argv, NULL);
+    for (size_t i = 0; i < ARRAY_SIZE(families); i++) {
+        g_autofree char *name = g_strdup_printf(
+            "/sgi-idle-detect/%s/parks-and-wakes", families[i].name);
+
+        qtest_add_data_func(name, &families[i], test_family_parks_and_wakes);
+    }
+    qtest_add_func("/sgi-idle-detect/every-machine-offers",
+                   test_every_machine_offers);
+    qtest_add_func("/sgi-idle-detect/parks-and-timer-wakes",
+                   test_parks_and_timer_wakes);
+    qtest_add_func("/sgi-idle-detect/host-store-wakes", test_host_store_wakes);
+    qtest_add_func("/sgi-idle-detect/cpu-store-wakes", test_cpu_store_wakes);
+    qtest_add_func("/sgi-idle-detect/masked-pending-refuses",
+                   test_masked_pending_refuses);
+    qtest_add_func("/sgi-idle-detect/uncached-refuses", test_uncached_refuses);
+    qtest_add_func("/sgi-idle-detect/counting-loop-refuses",
+                   test_counting_loop_refuses);
+    qtest_add_func("/sgi-idle-detect/stop-ends-park", test_stop_ends_park);
+    qtest_add_func("/sgi-idle-detect/reset-ends-park", test_reset_ends_park);
+    qtest_add_func("/sgi-idle-detect/hub-disable-holds",
+                   test_hub_disable_holds);
+    qtest_add_func("/sgi-idle-detect/debug-breakpoint-wins",
+                   test_debug_breakpoint_wins);
+    qtest_add_func("/sgi-idle-detect/off-adds-nothing", test_off_adds_nothing);
+    qtest_add_func("/sgi-idle-detect/runtime-enable-refused",
+                   test_runtime_enable_refused);
+    qtest_add_func("/sgi-idle-detect/hub-hold-counts-parked-partner",
+                   test_hub_hold_counts_parked_partner);
+    qtest_add_func("/sgi-idle-detect/bedrock-hold-counts-parked-partner",
+                   test_bedrock_hold_counts_parked_partner);
+    qtest_add_func("/sgi-idle-detect/node-halted-cpus-excludes-park",
+                   test_node_halted_cpus_excludes_park);
+    qtest_add_func("/sgi-idle-detect/map-change-ends-park",
+                   test_map_change_ends_park);
+    return g_test_run();
+}

@@ -9,13 +9,16 @@
 #include "qemu/main-loop.h"
 #include "qemu/units.h"
 #include "qapi/error.h"
+#include "qapi/visitor.h"
 #include "qom/object.h"
 #include "hw/core/qdev.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/mips/sgi/sgi-cpu.h"
 #include "hw/mips/sgi/initial-flash.h"
 #include "cpu.h"
+#include "tcg/system/idle-detect.h"
 #include "exec/tb-flush.h"
+#include "system/system.h"
 
 /* Set @name on @dev to @value unless -cpu or -global already named it. */
 static bool sgi_cpu_default(DeviceState *dev, const char *name,
@@ -193,4 +196,62 @@ bool sgi_cpu_restart(CPUState *first, const char *order, uint64_t entry,
     r->opaque = opaque;
     async_safe_run_on_cpu(first, sgi_cpu_restart_work, RUN_ON_CPU_HOST_PTR(r));
     return true;
+}
+
+static void sgi_idle_detect_done(Notifier *n, void *data)
+{
+    SGIIdleDetect *d = container_of(n, SGIIdleDetect, done);
+    CPUState *cs;
+
+    if (!d->on) {
+        return;
+    }
+    CPU_FOREACH(cs) {
+        mips_idle_detect_attach(MIPS_CPU(cs), &error_fatal);
+    }
+}
+
+static void sgi_idle_detect_get(Object *obj, Visitor *v, const char *name,
+                                void *opaque, Error **errp)
+{
+    SGIIdleDetect *d = (void *)((char *)obj + (uintptr_t)opaque);
+
+    visit_type_bool(v, name, &d->on, errp);
+}
+
+static void sgi_idle_detect_set(Object *obj, Visitor *v, const char *name,
+                                void *opaque, Error **errp)
+{
+    SGIIdleDetect *d = (void *)((char *)obj + (uintptr_t)opaque);
+
+    /* Attaching to running vCPUs would race their threads. */
+    if (phase_check(PHASE_MACHINE_READY)) {
+        error_setg(errp, "idle-detect can only be set before the machine "
+                   "starts");
+        return;
+    }
+    if (!visit_type_bool(v, name, &d->on, errp)) {
+        return;
+    }
+    if (d->on && !d->done.notify) {
+        d->done.notify = sgi_idle_detect_done;
+        qemu_add_machine_init_done_notifier(&d->done);
+    }
+}
+
+void sgi_machine_class_add_idle_detect(ObjectClass *oc, size_t offset)
+{
+    object_class_property_add(oc, "idle-detect", "bool", NULL,
+                              sgi_idle_detect_get,
+                              sgi_idle_detect_set, NULL,
+                              (void *)(uintptr_t)offset);
+    object_class_property_set_description(oc, "idle-detect",
+        "Halt a processor that waits in a loop for memory or an interrupt, "
+        "and wake it when either changes. Changes only host time and the "
+        "guest's timing; refused with -icount. Off by default.");
+}
+
+bool sgi_cpu_idle_parked(CPUState *cs)
+{
+    return mips_idle_detect_parked(MIPS_CPU(cs));
 }

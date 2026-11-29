@@ -4118,8 +4118,8 @@ static const VMStateDescription vmstate_sn1_node = {
 /*
  * Which of the node's processors are halted, as a mask by processor number
  * within the node. A halt is the guest's (a wait) or the node's (no supply
- * or a start not yet run); the property only reports it, for the monitor and
- * for tests that cannot watch a processor execute.
+ * or a start not yet run), never idle detection's; the property only reports
+ * it, for the monitor and for tests that cannot watch a processor execute.
  */
 static void sn1_node_get_halted_cpus(Object *obj, Visitor *v,
                                      const char *name, void *opaque,
@@ -4129,7 +4129,8 @@ static void sn1_node_get_halted_cpus(Object *obj, Visitor *v,
     uint32_t mask = 0;
 
     for (unsigned int i = 0; i < node->nr_cpus; i++) {
-        if (node->cpu[i] && CPU(node->cpu[i])->halted) {
+        if (node->cpu[i] && CPU(node->cpu[i])->halted &&
+            !sgi_cpu_idle_parked(CPU(node->cpu[i]))) {
             mask |= 1U << i;
         }
     }

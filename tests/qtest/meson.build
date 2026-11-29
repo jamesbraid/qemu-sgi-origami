@@ -88,6 +88,8 @@ slow_qtests = {
   # host), and overran the default in full runs; three times the loaded
   # figure, rounded up.
   'sgi-heart-test': 180,
+  # 16 of its 20 cases took 60 s beside other suites at load near 400.
+  'sgi-idle-detect-test': 240,
   # CI run 13888 exhausted the 60s default at 41/54 cases; a two-suite retry
   # passed all 54 in 25.76s. Keep three times the exhausted CI deadline.
   'sgi-ioc4-test': 180,
@@ -630,6 +632,11 @@ sn0_machine_qtests = \
                                                    'sn0-mscsi-test',
                                                    'sn0-gigachannel-test',
                                                    ] : []) + \
+  (config_all_devices.has_key('CONFIG_SGI_SN0') and
+   config_all_devices.has_key('CONFIG_SGI_SN1') and
+   config_all_devices.has_key('CONFIG_SGI_OCTANE') and
+   config_all_devices.has_key('CONFIG_SGI_O2') and have_sgi_gpu ?
+   ['sgi-idle-detect-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_KONA') and
    config_all_devices.has_key('CONFIG_SGI_SN0') ?
    ['sn0-origin2000-kona-test',

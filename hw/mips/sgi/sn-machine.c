@@ -373,6 +373,7 @@ struct SGIMachineState {
     /* x-restart-entry: where an x-cpu-byte-order change starts the CPUs. */
     uint64_t restart_entry;
     bool origin300_l1cmd_compat;
+    SGIIdleDetect idle_detect;
     /* The default pipe's raster managers, or 0 for the catalogue's. */
     uint32_t rm_count;
     /* The topology's IP53 runtime profile applies to this machine. */
@@ -13068,6 +13069,9 @@ static void sgi_machine_class_init(ObjectClass *oc, const void *data)
     object_class_property_set_description(oc, "origin300-l1cmd-compat",
         "Answer selected Origin 300 L1 brick, version and serial all guest "
         "queries with marked synthetic values. Off by default.");
+
+    sgi_machine_class_add_idle_detect(oc,
+        offsetof(SGIMachineState, idle_detect));
 
     object_class_property_add_str(oc, "rm-count", sgi_machine_get_rm_count,
                                   sgi_machine_set_rm_count);

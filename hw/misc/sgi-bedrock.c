@@ -7,6 +7,7 @@
 #include "hw/misc/sgi-l1.h"
 #include "exec/cpu-interrupt.h"
 #include "hw/core/cpu.h"
+#include "hw/mips/sgi/sgi-cpu.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
@@ -199,8 +200,8 @@ static CPUState *bedrock_hold_cpu(SGIBedrockState *s, unsigned int physical)
 /*
  * Populated and actually able to run -- see "Running" in the overview
  * above for why this does not also check the PI cpu-enable register. A
- * processor this device has halted for a park still counts as running:
- * the halt is the model's, not the guest's.
+ * processor this device or idle detection has halted still counts as
+ * running: the halt is the model's, not the guest's.
  */
 static bool bedrock_hold_slot_running(SGIBedrockState *s,
                                       unsigned int physical)
@@ -211,8 +212,8 @@ static bool bedrock_hold_slot_running(SGIBedrockState *s,
         return false;
     }
     cs = bedrock_hold_cpu(s, physical);
-    return cs && (!cs->halted || (s->park_mask & (1U << physical))) &&
-           cpu_can_run(cs);
+    return cs && (!cs->halted || (s->park_mask & (1U << physical)) ||
+                  sgi_cpu_idle_parked(cs)) && cpu_can_run(cs);
 }
 
 /* Whether a hold is worth taking at all: this node has someone to wait on. */

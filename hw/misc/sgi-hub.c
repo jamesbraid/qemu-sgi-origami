@@ -32,6 +32,7 @@
 #include "exec/cpu-common.h"
 #include "exec/cpu-interrupt.h"
 #include "hw/core/cpu.h"
+#include "hw/mips/sgi/sgi-cpu.h"
 #include "hw/mips/sgi/sgi-synthetic-serial.h"
 #include "hw/misc/sgi-xio-widget.h"
 #include "system/address-spaces.h"
@@ -1846,7 +1847,8 @@ static bool sgi_hub_slice_can_read(SGIHubState *s, unsigned int slice)
 {
     CPUState *cs = sgi_hub_cpu(s, slice);
 
-    return cs && s->pi_cpu_enable[slice] && !cs->halted && cpu_can_run(cs);
+    return cs && s->pi_cpu_enable[slice] &&
+           (!cs->halted || sgi_cpu_idle_parked(cs)) && cpu_can_run(cs);
 }
 
 static const char *sgi_hub_rt_hold_kind_name(SGIHubRTHoldKind kind)
