@@ -30,6 +30,7 @@ static void sbg_lost(SgiBoardGpu *g)
     error_report("%s: the GPU (%s) failed%s%s; its rows are gone", g->who,
                  adapter ? adapter : "unknown adapter", why ? ": " : "",
                  why ? why : "");
+    qemu_system_vmstop_request_prepare();
     qemu_system_vmstop_request(RUN_STATE_INTERNAL_ERROR);
 }
 

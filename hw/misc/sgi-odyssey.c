@@ -92,6 +92,7 @@ static void odyssey_fault(SGIOdysseyState *s, const char *why)
     }
     s->fault_reported = true;
     error_report("sgi-odyssey: %s; stopping the machine", why);
+    qemu_system_vmstop_request_prepare();
     qemu_system_vmstop_request(RUN_STATE_INTERNAL_ERROR);
 }
 
