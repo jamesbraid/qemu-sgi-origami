@@ -1808,9 +1808,40 @@ static void test_router_writes_that_move_no_route_derive_none(void)
     g_assert_cmpuint(map_count(qts, "map-refreshes"), ==, refreshes);
     g_assert_cmpuint(map_count(qts, "map-routes-derived"), ==, routes);
 
-    /* A local table word still moves the route to its node. */
+    qtest_quit(qts);
+}
+
+/*
+ * A local table word moves only the routes to its own node, and only through
+ * its low three bits. Node 4 reaches number 1 through router 1's link 2.
+ */
+static void test_local_table_write_derives_only_its_destination(void)
+{
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    QTestState *qts = qtest_initf(ORIGIN3800_ARGS " -bios %s", quoted);
+    uint64_t refreshes, routes;
+
+    for (unsigned int node = 0; node < 8; node++) {
+        bte_cpu_writeq(qts, node * 4, BEDROCK_LOCAL + MD_MEMORY_CONFIG,
+                       MD_BANK0_512MB);
+    }
+    for (unsigned int node = 1; node < 8; node++) {
+        bte_cpu_writeq(qts, node * 4, BEDROCK_LOCAL + LB_REVISION,
+                       (uint64_t)node << REVISION_NODE_SHIFT);
+    }
+    refreshes = map_count(qts, "map-refreshes");
+    routes = map_count(qts, "map-routes-derived");
+
     cpu_vector_write(qts, 16, 0, ROUTER_LOCAL_TABLE(2, 1), 5);
-    g_assert_cmpuint(map_count(qts, "map-refreshes"), >, refreshes);
+    g_assert_cmpuint(map_count(qts, "map-refreshes") - refreshes, ==, 1);
+    /* At most one route per other node, not one per ordered node pair. */
+    g_assert_cmpuint(map_count(qts, "map-routes-derived") - routes, >, 0);
+    g_assert_cmpuint(map_count(qts, "map-routes-derived") - routes, <=, 7);
+
+    /* The same turn with another upper bit moves nothing. */
+    refreshes = map_count(qts, "map-refreshes");
+    cpu_vector_write(qts, 16, 0, ROUTER_LOCAL_TABLE(2, 1), 0xd);
+    g_assert_cmpuint(map_count(qts, "map-refreshes"), ==, refreshes);
     qtest_quit(qts);
 }
 
@@ -5197,6 +5228,9 @@ int main(int argc, char **argv)
     qtest_add_func("sn1/cross-node/origin3800-high-bandwidth/"
                    "router-writes-that-move-no-route-derive-none",
                    test_router_writes_that_move_no_route_derive_none);
+    qtest_add_func("sn1/cross-node/origin3800-high-bandwidth/"
+                   "local-table-write-derives-only-its-destination",
+                   test_local_table_write_derives_only_its_destination);
     qtest_add_data_func("sn1/cross-node/routers-reset-unprogrammed/one",
                         &(const RouterResetCase){ ORIGIN3400_ARGS, 1, { 0 } },
                         test_routers_reset_unprogrammed);

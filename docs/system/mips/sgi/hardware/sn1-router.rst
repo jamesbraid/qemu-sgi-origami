@@ -416,7 +416,8 @@ Bedrock port whose node is ready and carries the requested number. A
 failure leaves no partial effect and the access fails. The model reads
 the local table only. It never reads the global table, the protection
 configuration or any other register while routing. A write to a local
-route table word makes the machine recompute its remote-memory mappings.
+route table word that changes its low three bits makes the machine
+recompute its remote-memory mappings for the node it names, and for no other.
 A write to any other register does not, and neither does the local reset:
 the protection word, global parameters, bus control, scratch words, the
 meta route table, link parameter, channel test, remote reset mask, global
