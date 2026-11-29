@@ -58,6 +58,7 @@ static void kona_fault(SGIKonaState *s, const char *why)
     }
     s->fault_reported = true;
     error_report("sgi-kona: %s; stopping the machine", why);
+    qemu_system_vmstop_request_prepare();
     qemu_system_vmstop_request(RUN_STATE_INTERNAL_ERROR);
 }
 
