@@ -325,6 +325,7 @@ test_mips64_timeouts = {
 tests_mips64_system_quick = [
   'octane_flash_execution',
   'r10k_fpu',
+  'gdb_registers',
   'r10000_tlb_cache',
   'sn0_smp',
   'sn0_reset',
