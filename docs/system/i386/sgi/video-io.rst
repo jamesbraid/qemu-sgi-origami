@@ -504,10 +504,20 @@ the model's own YCbCr to RGB matrix and chroma placement, so it shows that
 the window, the interleave and the orientation are right and says nothing
 about SGI's colour arithmetic. The file sink wrote 60 fields
 of 699,872 bytes with the header above, the first pixel white, as the cap of
-60 allowed (*observed*). Capture Video, the timed capture, wrote one frame
-on NT 4.0 (2 frames per second for 1 second; it equals the pattern) and still
-ends with "No frames captured" on Windows 2000 (*observed*); neither the
-missing second frame nor the Windows 2000 result is explained.
+60 allowed. Capture Video, the timed capture, wrote one frame
+on NT 4.0 (2 frames per second for 1 second; it equals the pattern).
+Windows 2000's Capture Video at 2 fps ended with "No frames captured" in a
+guest with 128 MB, and the model is not the cause. To skip frames, VidCap
+queues a pair of dummy field buffers for each frame it
+skips, before the transfer starts: 14 pairs for 2 fps. The capture library's
+debug log shows the queue call failing on the eighth pair, with no channel
+register written yet (on the model; the same at 3 fps, while 4 fps needs only 7
+pairs and works). The driver answers a failed page lock with a resource error
+(*software expectation*, ``0x1242a`` in the 18,288 byte Windows 2000 build of
+``sgilivid.sys``). The pairs queued before the first failure grew with the
+guest's RAM: 7 at 128 MB, 19 at 256 MB and 38 at 512 MB, where the frames came
+back (on the model; that the cause is a limit on locked pages is *inferred*).
+NT 4.0 queued 28 at 128 MB and returned frames.
 
 Two defects showed up on the way and are fixed. With the pair of the second
 input read at the wrong word and bit 0 of the counter fixed at zero, the
