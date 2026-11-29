@@ -89,6 +89,7 @@ struct SGIKonaState {
     char *board_part;
     strList *other_identity_parts;
     uint32_t rm_count;
+    uint32_t managed_width, managed_height;
     uint32_t texture_mb;
     uint32_t channels;
     BlockBackend *flash_blk;

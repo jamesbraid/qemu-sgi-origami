@@ -44,6 +44,8 @@
 #define KONA_BOOT_HEIGHT 1024
 /* The largest managed area the scan-out can show. */
 #define KONA_FRAME_PIXELS (1920 * 1200)
+/* The engine's limit on each side of the managed area. */
+#define KONA_MAX_MANAGED_SIDE 4096
 /* The retrace rate until a format load gives the pipe's own (approximation). */
 #define KONA_FIELD_HZ 60
 /* Stores the engine runs between looks at the clock, and slices a pump runs. */
@@ -258,7 +260,8 @@ static void kona_head_create(SGIKonaState *s, unsigned i)
     head->kona = s;
     head->index = i;
     /* Head 0 shows the boot frame; the rest grow to their window's size. */
-    head->frame_cap = i ? 0 : KONA_FRAME_PIXELS;
+    head->frame_cap = i ? 0 : MAX((size_t)KONA_FRAME_PIXELS,
+                                  (size_t)s->managed_width * s->managed_height);
     head->frame = g_new0(uint32_t, head->frame_cap);
     sgi_scanout_init_head(&head->scanout, DEVICE(s), i, &kona_head_ops, head);
     /* Only the head that shows channel 0, which has the DAC cursor, steers. */
@@ -1421,6 +1424,8 @@ static const char **kona_configure(SGIKonaState *s, IrisKonaConfig *cfg)
         },
         .product = product,
         .rm_count = s->rm_count ?: 1,
+        .managed_width = s->managed_width,
+        .managed_height = s->managed_height,
         .identity_index = s->identity_index,
         .host_widget = s->fabric_hub_widget,
         .widget = s->parent_obj.slot,
@@ -1453,6 +1458,20 @@ static const char **kona_configure(SGIKonaState *s, IrisKonaConfig *cfg)
 /* What the engine does not model is refused, not ignored. */
 static bool kona_check_settings(SGIKonaState *s, Error **errp)
 {
+    if (!s->managed_width != !s->managed_height) {
+        error_setg(errp, "managed-width and managed-height are set together");
+        return false;
+    }
+    if (s->managed_width > KONA_MAX_MANAGED_SIDE) {
+        error_setg(errp, "managed-width %u: each side is at most %u",
+                   s->managed_width, KONA_MAX_MANAGED_SIDE);
+        return false;
+    }
+    if (s->managed_height > KONA_MAX_MANAGED_SIDE) {
+        error_setg(errp, "managed-height %u: each side is at most %u",
+                   s->managed_height, KONA_MAX_MANAGED_SIDE);
+        return false;
+    }
     if (s->gpu_enabled && !g_strcmp0(getenv("SGI_GPU"), "off")) {
         error_setg(errp, "x-gpu: SGI_GPU=off disables the GPU back end");
         return false;
@@ -1998,6 +2017,9 @@ static const Property kona_properties[] = {
     DEFINE_PROP_STRING("geometry", SGIKonaState, geometry),
     DEFINE_PROP_STRING("rm-type", SGIKonaState, rm_type),
     DEFINE_PROP_UINT32("rm-count", SGIKonaState, rm_count, 0),
+    /* The store's managed area; both 0 is the engine's 1280 by 1024. */
+    DEFINE_PROP_UINT32("managed-width", SGIKonaState, managed_width, 0),
+    DEFINE_PROP_UINT32("managed-height", SGIKonaState, managed_height, 0),
     DEFINE_PROP_UINT32("texture-mb", SGIKonaState, texture_mb, 0),
     DEFINE_PROP_UINT32("channels", SGIKonaState, channels, 0),
     DEFINE_PROP_STRING("display", SGIKonaState, display),

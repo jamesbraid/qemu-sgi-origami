@@ -781,6 +781,8 @@ dependencies = [
 name = "sgi-engine"
 version = "0.1.0"
 dependencies = [
+ "crossbeam-queue",
+ "crossbeam-utils",
  "log",
  "parking_lot",
 ]

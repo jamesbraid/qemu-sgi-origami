@@ -47,6 +47,12 @@
 #define RACK_PIPE \
     MACHINE \
     "-device sgi-kona,id=kona0,slot=io4,fabric-hub-widget=9"
+/* A pipe with the Ktown record, the host board that holds four managers. */
+#define KTOWN_PIPE(props) \
+    MACHINE \
+    "-device '{\"driver\":\"sgi-kona\",\"id\":\"kona0\"," \
+    "\"slot\":\"io4\",\"fabric-hub-widget\":9," \
+    "\"other-identity-parts\":[\"030-1067-001\"]" props "}'"
 /* A pipe with no Ktown record, which is what makes it a deskside one. */
 #define DESKSIDE_PIPE(props) \
     MACHINE \
@@ -74,7 +80,7 @@ typedef struct Expected {
     uint32_t board_word;
     uint32_t rm_word;
     uint32_t trailing_word;
-    uint32_t pixel_depth;       /* 0 Small, 1 Medium */
+    uint32_t pixel_depth;       /* 0 Small, 1 Medium, 2 Large, 3 Extra-Large */
     Board rm, tm, dg, dgopt;
     /* The raster chips' words and image-engine count; zero is the default. */
     uint32_t pg, tg, tf, tm_chip, imp, imps;
@@ -90,7 +96,7 @@ static const Expected ir2_deskside = {
     .board_set = 1, .engines = 4, .occupancy = 0xf, .rms = 2,
     .texture_code = 2, .texture_mb = 64, .channels = 8, .gamma = 1,
     .option = 0, .board_word = 0x80160a04, .rm_word = 0x3020c06,
-    .trailing_word = 0x51bf1002,
+    .trailing_word = 0x51bf1002, .pixel_depth = 1,
     .rm = { "RM7", "030-1054-001", "G" },
     .tm = { "TM7", "030-1053-001", "F" },
     .dg = { "", "030-1087-001", "" },
@@ -99,13 +105,14 @@ static const Expected ir2_deskside = {
 /*
  * The Onyx 350 InfiniteReality4 capture (gfxinfo -vv): board set 6, texture
  * code 6, "3061c04" raster words, the chips at their own revisions and ten
- * image engines to a raster manager, with a DG5-2 as the Onyx 350 fits.
+ * image engines to a raster manager, with a DG5-2 as the Onyx 350 fits. The
+ * depth word is the power-up one (Medium), not the capture's own depth.
  */
 static const Expected ir4_two_rms = {
     .board_set = 6, .engines = 4, .occupancy = 0xf, .rms = 2,
     .texture_code = 6, .texture_mb = 1024, .channels = 2, .gamma = 0,
     .option = 0, .board_word = 0x80f61806, .rm_word = 0x3061c04,
-    .trailing_word = 0xf9391002,
+    .trailing_word = 0xf9391002, .pixel_depth = 1,
     .rm = { "RM10", "030-1651-004", "A" },
     .tm = { "TM9-1024", "030-1650-004", "B" },
     .dg = { "DG5-2", "030-1055-001", "" },
@@ -279,21 +286,53 @@ static void test_ir2_ge14_4(void)
 /*
  * The deskside as captured: Medium pixel depth, which gfxinfo prints from
  * +0x8c and the X server picks its visual table by. Two RM7s hold Medium
- * at 1280x1024, and so does one.
+ * at 1280x1024, and so does one; with no depth named the pipe powers up
+ * at Medium where the managers hold it.
  */
 static void test_ir2_ge14_4_medium(void)
 {
     Expected e = ir2_deskside;
 
-    e.pixel_depth = 1;
     assert_config(DESKSIDE_PIPE(",\"product\":\"ir2\",\"rm-count\":2,"
                                 "\"pixel-depth\":\"medium\""), &e);
     e.rms = 1;
+    assert_config(DESKSIDE_PIPE(",\"product\":\"ir2\""), &e);
     assert_config(DESKSIDE_PIPE(",\"product\":\"ir2\","
                                 "\"pixel-depth\":\"medium\""), &e);
     e = ir2_deskside;
+    e.pixel_depth = 0;
     assert_config(DESKSIDE_PIPE(",\"product\":\"ir2\",\"rm-count\":2,"
                                 "\"pixel-depth\":\"small\""), &e);
+}
+
+/* The depth and area words of the 0x1e9 block of a pipe made with args. */
+static void assert_depth(const char *args, uint32_t depth)
+{
+    QTestState *s = qtest_init(args);
+    uint8_t block[CONFIG_SIZE];
+
+    read_config(s, block);
+    g_assert_cmpuint(ldl_be_p(block + 0x84), ==, 1280);
+    g_assert_cmpuint(ldl_be_p(block + 0x88), ==, 1024);
+    g_assert_cmpuint(ldl_be_p(block + 0x8c), ==, depth);
+    qtest_quit(s);
+}
+
+/*
+ * Medium at power-up wherever the managers hold it at 1280x1024, a larger
+ * store included; Large at two managers and Extra-Large at four are held
+ * and so accepted.
+ */
+static void test_pixel_depth_words(void)
+{
+    assert_depth(RACK_PIPE ",product=ir3", 1);
+    assert_depth(RACK_PIPE ",product=ir3,rm-count=2", 1);
+    assert_depth(KTOWN_PIPE(",\"product\":\"ir3\",\"rm-count\":4"), 1);
+    assert_depth(RACK_PIPE ",product=ir3,managed-width=1920,"
+                 "managed-height=1200", 1);
+    assert_depth(RACK_PIPE ",product=ir3,rm-count=2,pixel-depth=large", 2);
+    assert_depth(KTOWN_PIPE(",\"product\":\"ir3\",\"rm-count\":4,"
+                            "\"pixel-depth\":\"extra-large\""), 3);
 }
 
 static void test_ir4(void)
@@ -360,9 +399,19 @@ static const struct {
       "*display 'dg5-2-dplex' is not a display board the model presents*" },
     { "display-part", RACK_PIPE ",product=ir3,display=030-1055-001",
       "*display '030-1055-001' is not a display board the model presents*" },
-    { "pixel-depth-large", RACK_PIPE ",product=ir3,pixel-depth=large",
-      "*pixel-depth 'large' is not modelled; the model presents small or "
-      "medium*" },
+    { "pixel-depth-large-at-1920x1200",
+      RACK_PIPE ",product=ir3,managed-width=1920,managed-height=1200,"
+      "pixel-depth=large", "*needs more pixel memory*" },
+    { "managed-width-alone", RACK_PIPE ",product=ir3,managed-width=1920",
+      "*managed-width and managed-height are set together*" },
+    { "managed-height-alone", RACK_PIPE ",product=ir3,managed-height=1200",
+      "*managed-width and managed-height are set together*" },
+    { "managed-width-4097",
+      RACK_PIPE ",product=ir3,managed-width=4097,managed-height=1024",
+      "*managed-width 4097*" },
+    { "managed-height-4097",
+      RACK_PIPE ",product=ir3,managed-width=1024,managed-height=4097",
+      "*managed-height 4097*" },
     { "pixel-depth-without-product", RACK_PIPE ",pixel-depth=medium",
       "*set product to configure the pipe*" },
 };
@@ -457,6 +506,8 @@ int main(int argc, char **argv)
     qtest_add_func("sn0/origin2000/kona-config/ir2-ge14-4", test_ir2_ge14_4);
     qtest_add_func("sn0/origin2000/kona-config/ir2-ge14-4-medium",
                    test_ir2_ge14_4_medium);
+    qtest_add_func("sn0/origin2000/kona-config/pixel-depth-words",
+                   test_pixel_depth_words);
     qtest_add_func("sn0/origin2000/kona-config/ir4", test_ir4);
     qtest_add_func("sn0/origin2000/kona-config/class-words",
                    test_class_words);
@@ -464,6 +515,9 @@ int main(int argc, char **argv)
         /* The engine words the other refusals differently, or takes them. */
         static const char *const kept[] = {
             "channels", "deskside-four-rms", "rm-count-3", "texture-16",
+            "pixel-depth-large-at-1920x1200", "managed-width-alone",
+            "managed-height-alone", "managed-width-4097",
+            "managed-height-4097",
         };
         bool keep = false;
         g_autofree char *path = NULL;

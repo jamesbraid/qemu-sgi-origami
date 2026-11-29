@@ -828,6 +828,52 @@ static void test_query_monitor_name_reply(void)
     assert_textport_in_step(qts);
 }
 
+/* The size of head 0 from a screendump of the pipe's console. */
+static void assert_head0(QTestState *s, unsigned w, unsigned h)
+{
+    g_autofree char *path = NULL;
+    g_autofree char *data = NULL;
+    unsigned gw = 0, gh = 0;
+    int fd = g_file_open_tmp("sn0-kona-video-XXXXXX.ppm", &path, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    /* The worker runs the set-up after the store returns. */
+    kona_fence_at(s, KONA_QOM_PATH);
+    qtest_qmp_assert_success(s, "{'execute': 'screendump', 'arguments': "
+                             "{'filename': %s, 'device': 'kona0'}}", path);
+    g_assert_true(g_file_get_contents(path, &data, NULL, NULL));
+    g_assert_cmpint(sscanf(data, "P6\n%u %u\n", &gw, &gh), ==, 2);
+    g_assert_cmpint(g_unlink(path), ==, 0);
+    g_assert_cmpuint(gw, ==, w);
+    g_assert_cmpuint(gh, ==, h);
+}
+
+/*
+ * The frame-buffer set-up (0x08: width, height, depth word -1 as the
+ * firmware sends it) sets the managed area within what the store holds: a
+ * 1920x1200 store takes 1920x1200 and its head follows, and a default
+ * store refuses it and its head stays 1280x1024.
+ */
+static void test_frame_buffer_setup_size(void)
+{
+    g_autofree char *large = g_strdup_printf(
+        MACHINE_ARGS ",product=ir3,rm-count=2,managed-width=1920,"
+        "managed-height=1200");
+    g_autofree char *plain = g_strdup(MACHINE_ARGS ",product=ir3,rm-count=2");
+    QTestState *s = qtest_init(large);
+
+    assert_head0(s, 1280, 1024);
+    video_send(s, 0x08, (uint32_t[]){ 1920, 1200, UINT32_MAX }, 3);
+    assert_head0(s, 1920, 1200);
+    qtest_quit(s);
+
+    s = qtest_init(plain);
+    video_send(s, 0x08, (uint32_t[]){ 1920, 1200, UINT32_MAX }, 3);
+    assert_head0(s, 1280, 1024);
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -864,6 +910,8 @@ int main(int argc, char **argv)
                    test_dg_interrupt_state_reply);
     qtest_add_func("sn0/origin2000/kona-video/query-monitor-name-reply",
                    test_query_monitor_name_reply);
+    qtest_add_func("sn0/origin2000/kona-video/frame-buffer-setup-size",
+                   test_frame_buffer_setup_size);
 
     ret = g_test_run();
     qtest_quit(qts);
