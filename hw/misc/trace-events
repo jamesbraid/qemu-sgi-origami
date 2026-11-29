@@ -681,6 +681,7 @@ sgi_pic1_access(bool write, uint64_t offset, uint32_t value) "write=%d offset 0x
 sgi_pic1_output(unsigned line, bool level) "output %u level %d"
 sgi_pic1_bank_map(uint64_t bank, uint64_t start, uint64_t end) "bank=%" PRIu64 " [0x%" PRIx64 ", 0x%" PRIx64 ")"
 sgi_pic1_bank_unmap(uint64_t bank) "bank=%" PRIu64
+sgi_pic1_gdma(uint32_t first, bool done) "chain at 0x%08x done=%d"
 sgi_pic1_empty_access(uint64_t offset, bool write) "offset 0x%" PRIx64 " write=%d"
 
 # dp8573a (rust/hw/misc/dp8573a)

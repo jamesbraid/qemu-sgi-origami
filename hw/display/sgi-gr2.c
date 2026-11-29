@@ -1,10 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * The Indigo's Express (GR2) graphics board: a shell around the GR2 engine
- * (sgi-gr2). The shell owns the GIO window, the two interrupt lines and
- * INT2's retrace status level, the retrace, the memory controller's DMA
- * target, reset, migration and the console; the engine owns everything
- * behind the window. The facts are in docs/system/mips/sgi/hardware/gr2.rst.
+ * The Indigo's Express (GR2) board: a shell around the GR2 engine, which owns
+ * everything behind the GIO window. Facts: hardware/gr2.rst in the manual.
  */
 #include "qemu/osdep.h"
 #include "qapi/error.h"
@@ -22,6 +19,7 @@
 #include "hw/core/resettable.h"
 #include "hw/core/sysbus.h"
 #include "hw/misc/sgi-mc.h"
+#include "hw/misc/sgi-pic1.h"
 #include "migration/vmstate.h"
 #include "system/address-spaces.h"
 #include "system/qtest.h"
@@ -376,7 +374,7 @@ static const MemoryRegionOps gr2_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 8 },
 };
 
-/* The memory controller's DMA lines reach the HQ2's data port as words. */
+/* The MC's lines or the PIC1's runs reach the HQ2's data port as words. */
 static bool gr2_gdma_line(SGIGr2State *s, uint32_t gio_addr, uint32_t len,
                           bool to_board, uint8_t *data)
 {
@@ -422,7 +420,7 @@ static bool gr2_gdma_line(SGIGr2State *s, uint32_t gio_addr, uint32_t len,
                           to_board ? "to" : "from", done, n);
             return false;
         }
-        /* The MC's slice holds DMA state across this call: keep the lock. */
+        /* The MC's or the PIC1's DMA state spans this call: keep the lock. */
         left = until - qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
         if (left <= 0 ||
             !sgi_engine_wait_idle(s->engine, MIN(left, GR2_DMA_WAIT_NS))) {
@@ -463,13 +461,18 @@ static const SGIMCGdmaOps gr2_gdma_ops = {
 bool sgi_gr2_gdma_register(DeviceState *dev, uint32_t base)
 {
     SGIGr2State *s = SGI_GR2(dev);
-    SGIMCState *mc = SGI_MC(object_resolve_path_type("", "sgi-mc", NULL));
+    Object *mc = object_resolve_path_type("", TYPE_SGI_MC, NULL);
+    Object *pic1 = object_resolve_path_type("", TYPE_SGI_PIC1, NULL);
 
-    if (!mc) {
+    if (!mc && !pic1) {
         return false;
     }
     s->gio_base = base;
-    return sgi_mc_gdma_register_target(mc, base, GR2_WINDOW, &gr2_gdma_ops, s);
+    /* The R3000 Indigo's PIC1 hands the board one run for each descriptor. */
+    return mc ? sgi_mc_gdma_register_target(SGI_MC(mc), base, GR2_WINDOW,
+                                            &gr2_gdma_ops, s)
+              : sgi_pic1_gdma_register_target(SGI_PIC1(pic1), base,
+                                              GR2_WINDOW, &gr2_gdma_ops, s);
 }
 
 /* Rows first up to end of the engine's picture are in s->next: show changes. */
@@ -779,7 +782,7 @@ static void gr2_reset_hold(Object *obj, ResetType type)
     gr2_board_reset(SGI_GR2(obj));
 }
 
-/* The memory controller's graphics reset line clears the board on assertion. */
+/* The MC's or the PIC1's graphics reset line clears the board on assertion. */
 static void gr2_graphics_reset(void *opaque, int line, int level)
 {
     if (level) {

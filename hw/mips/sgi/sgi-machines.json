@@ -116470,6 +116470,140 @@
       "crossbars": [],
       "description": "SGI Indigo R3000 (IP12)",
       "generation": "ip12",
+      "graphics": {
+        "headless": true,
+        "max-pipes": 2,
+        "slots": [
+          {
+            "changeable": false,
+            "description": "The first head of the GIO graphics window, at 0x1f3f0000, or an Express board filling the window from 0x1f000000",
+            "families": [
+              {
+                "device": "sgi-lg1",
+                "family": "lg1",
+                "name": "Entry",
+                "products": [
+                  {
+                    "description": "REX1 raster engine, VC1 video controller, 1024 by 768 at 8 bits",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "reset values and revision defaults are approximations",
+                      "drawing commands beyond those the Entry board page lists are not modelled"
+                    ],
+                    "name": "Entry",
+                    "product": "entry",
+                    "settings": []
+                  }
+                ]
+              },
+              {
+                "device": "sgi-gr2",
+                "family": "gr2",
+                "name": "Express",
+                "products": [
+                  {
+                    "description": "1 GE7, 1 RE3, 24-bit colour, 1280 by 1024",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame",
+                      "the R3000 PROM's pixel-transfer command is an approximation: where its pixels land and when fin1 rises are unknown"
+                    ],
+                    "name": "Express XS24",
+                    "pairing": "inferred",
+                    "product": "xs24",
+                    "settings": []
+                  },
+                  {
+                    "description": "2 GE7, 1 RE3, 24-bit colour, 1280 by 1024",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame",
+                      "the R3000 PROM's pixel-transfer command is an approximation: where its pixels land and when fin1 rises are unknown; the PROM's console on the board was run with the xs24 only"
+                    ],
+                    "name": "Express XZ",
+                    "pairing": "inferred",
+                    "product": "xz",
+                    "settings": []
+                  },
+                  {
+                    "description": "4 GE7, 1 RE3, 24-bit colour, 1280 by 1024",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame",
+                      "the R3000 PROM's pixel-transfer command is an approximation: where its pixels land and when fin1 rises are unknown; the PROM's console on the board was run with the xs24 only"
+                    ],
+                    "name": "Express Elan",
+                    "pairing": "inferred",
+                    "product": "elan",
+                    "settings": []
+                  },
+                  {
+                    "description": "1 GE7, 1 RE3, 8-bit colour, 1280 by 1024",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "only the board's probe reports 8-bit colour: the frame buffer is the engine's 24-bit one",
+                      "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame",
+                      "the R3000 PROM's pixel-transfer command is an approximation: where its pixels land and when fin1 rises are unknown; the PROM's console on the board was run with the xs24 only"
+                    ],
+                    "name": "Express XS",
+                    "pairing": "inferred",
+                    "product": "xs",
+                    "settings": []
+                  }
+                ]
+              }
+            ],
+            "name": "head-0",
+            "placement": [
+              {
+                "name": "slot",
+                "value": "head-0"
+              }
+            ]
+          },
+          {
+            "changeable": false,
+            "description": "The second head of the GIO graphics window, at 0x1f3f8000",
+            "families": [
+              {
+                "device": "sgi-lg1",
+                "family": "lg1",
+                "name": "Entry",
+                "products": [
+                  {
+                    "description": "REX1 raster engine, VC1 video controller, 1024 by 768 at 8 bits",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "reset values and revision defaults are approximations",
+                      "drawing commands beyond those the Entry board page lists are not modelled"
+                    ],
+                    "name": "Entry",
+                    "product": "entry",
+                    "settings": []
+                  }
+                ]
+              }
+            ],
+            "name": "head-1",
+            "placement": [
+              {
+                "name": "slot",
+                "value": "head-1"
+              }
+            ],
+            "refusals": [
+              {
+                "family": "gr2",
+                "reason": "an Express board fills the whole graphics window and takes the first slot"
+              }
+            ]
+          }
+        ]
+      },
       "io-boards": [],
       "junk-uart": -1,
       "machine-default": true,

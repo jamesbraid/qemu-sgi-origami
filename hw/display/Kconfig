@@ -100,6 +100,7 @@ config SGI_GR2
     bool
     depends on HAVE_SGI_GPU
     select SGI_DISPLAY
+    select SGI_PIC1
 
 config SGI_O2_GBE
     bool

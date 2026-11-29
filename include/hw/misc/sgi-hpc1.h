@@ -20,6 +20,9 @@
 /* Make @hpc1 a pre-1.5 part: no endian register, and +0x194 counts. */
 void sgi_hpc1_set_pre_1_5(DeviceState *hpc1);
 
+/* The pre-1.5 counter's GIO clock: 33.3 MHz, or 25 MHz when @slow. */
+void sgi_hpc1_set_slow_gio_clock(DeviceState *hpc1, bool slow);
+
 /*
  * The serial EEPROM's store. The machine loads the 256 bytes of the store
  * file (byte 2n is the high byte of word n), then gives a hook that the

@@ -9,10 +9,10 @@ The ``indigo-r3000`` machine builds one IP12 board with one R3000A processor,
 main memory and the :term:`PROM` image the user supplies, taken as ``-bios``
 (:doc:`ip12`). It models the PIC1, INT2 and its timer, the first HPC1 with its
 serial controllers, real-time clock, SCSI controller and Ethernet controller;
-the rest of the board is logging placeholders, and no graphics board can be
-fitted. The stock PROM reaches its menu and :term:`Command Monitor` on the first
-serial line (:ref:`sgi-ip12-firmware`). Qtests start the machine on stand-in images
-(:ref:`sgi-running`).
+the rest of the board is logging placeholders, and an Entry or an Express
+graphics board can be fitted. The stock PROM reaches its menu and :term:`Command Monitor` on the
+first serial line (:ref:`sgi-ip12-firmware`). Qtests start the machine on
+stand-in images (:ref:`sgi-running`).
 
 Selections
 ----------
@@ -58,5 +58,26 @@ console d`` at the ``>>`` prompt, stored in the ``nvram0`` file, stops that
 (:ref:`sgi-ip12-firmware`). With no disk it reports a failed SCSI test and
 waits for a key before its menu.
 
+An Entry board, ``-device sgi-lg1`` (``slot=head-0`` or ``slot=head-1`` picks
+the head), gives the PROM its graphics console: the message goes away and the
+PROM draws on the board's display, which ``screendump`` over QMP reads. With
+``console=g`` the PROM waits at "Press any key to continue" for a key from the
+machine's keyboard, which sends the host's keys (``input-send-event`` over QMP
+sends them too; :ref:`sgi-ip12-keyboard`). Set ``console d`` first, as above, to
+get the menu on the serial line with the board fitted (:ref:`sgi-ip12-gio`).
+
+An Express board, ``-device sgi-gr2`` (``product=`` picks the ``xs24``, ``xz``,
+``elan`` or ``xs`` board), fills the graphics window and takes no Entry board.
+The stock PROM passes its graphics diagnostic with it and draws its
+diagnostics on the board's display, where it waits for a key from the machine's
+keyboard; set ``console d`` as above to get the menu on the serial line
+(:ref:`sgi-ip12-firmware`).
+
 Disks go on the SCSI controller's bus, ``scsi.0``, and
 ``-nic user,model=seeq8003`` gives the Ethernet controller a network.
+
+For example, with an Express board::
+
+    qemu-system-mips64 -M indigo-r3000 -bios ip12prom.bin \
+        -icount shift=5,align=on,sleep=on -rtc clock=vm \
+        -device sgi-gr2,product=xs24 -display none -serial stdio -monitor none

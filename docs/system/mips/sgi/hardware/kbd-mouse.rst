@@ -6,11 +6,12 @@
 Indigo keyboard and mouse: serial input
 ============================================
 
-Used in :ref:`sgi-ip20`, on the first controller of the R4000 Indigo.
+Used in :ref:`sgi-ip20` and :ref:`sgi-ip12`, on the first controller of each
+Indigo.
 
 .. seealso::
 
-   Platform pages: :ref:`sgi-ip20`. Related parts: :doc:`z85c30`, whose
+   Platform pages: :ref:`sgi-ip20`, :ref:`sgi-ip12`. Related parts: :doc:`z85c30`, whose
    channels carry both devices, and :doc:`int2`, which takes the interrupt.
 
 The Indigo's keyboard and mouse are serial devices, not PS/2. The keyboard
@@ -70,6 +71,10 @@ writes to the mouse channel is dropped and logged once with ``-d unimp``
 A guest that sets the controller up differently still receives the bytes.
 RTS on channel A, which the PROM toggles, may power the keyboard (*inferred*);
 the model ignores it.
+
+The R3000 Indigo has the same devices at the same addresses and on the same
+interrupt bit (:ref:`sgi-ip12-keyboard`), and the machine attaches the same two
+character devices.
 
 The model's two devices exist from power-on with ids ``sgi-indigo-kbd`` and
 ``sgi-indigo-mouse`` under ``/chardevs``. The first controller's ``chrA`` and

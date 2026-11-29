@@ -15,8 +15,11 @@ modelled (:doc:`hardware/pic1`), and so are the interrupt controller and timer
 real-time clock (:doc:`hardware/dp8573a`), the SCSI controller with the HPC1's
 SCSI channel (:doc:`hardware/wd33c93`) and the Ethernet controller with the
 HPC1's Ethernet channels (:doc:`hardware/seeq8003`). The processor is
-described on :doc:`hardware/r3000`. No graphics board, no audio board and no
-keyboard or mouse are fitted yet. Most of the I/O controller is not modelled:
+described on :doc:`hardware/r3000`. An Entry graphics board
+(:doc:`hardware/lg1`) can be fitted in either head of the graphics slot, or
+one Express board (:doc:`hardware/gr2`) in place of both. The keyboard and
+mouse take the host's input (:doc:`hardware/kbd-mouse`); no audio board is
+fitted yet. Most of the I/O controller is not modelled:
 its address ranges answer through logging placeholders. The stock PROM
 reaches its maintenance menu and its :term:`Command Monitor` prompt on the serial
 console (:ref:`sgi-ip12-firmware`).
@@ -46,6 +49,11 @@ here, since neither measures the hardware.
 
 - The stock Indigo R3000 PROM 4.0.1 Rev C, :src:`ip12-prom-4.0.1c`, a
   262144-byte image.
+- The board's published schematic, :src:`032-8044-003 sheets 3, 17, 21 and
+  25`, and the notes ``platforms/ip12/keyboard-mouse.md`` and the
+  interrupt section of ``platforms/ip12/README.md`` at commit
+  ``c7a80387298bc6bef40ae2a6a0f9521805ee5428`` of the chips repository, for
+  :ref:`sgi-ip12-keyboard` and :ref:`sgi-ip12-fpint`.
 - A published hardware inventory (``hinv``) of an R3000 Indigo,
   :src:`usenet-376577a2`: one 33 MHz IP12 processor, an R2000A/R3000
   processor revision 3.0 with an R2010A/R3010 floating point unit revision 4.0,
@@ -154,8 +162,8 @@ Components and connections
      - yes, :doc:`hardware/int2`
      - *software expectation*
    * - Z85C30 serial controllers
-     - the console and a second serial port
-     - yes, :doc:`hardware/z85c30`
+     - the console and a second serial port; the keyboard and mouse
+     - yes, :doc:`hardware/z85c30`, :doc:`hardware/kbd-mouse`
      - *software expectation*
    * - DP8573A real-time clock
      - clock and battery RAM
@@ -177,8 +185,16 @@ Components and connections
      - audio
      - no
      - *unknown*
-   * - GIO graphics and option slots
-     - graphics and option boards
+   * - Entry graphics board (LG1)
+     - graphics, optional, one in each of two heads
+     - yes, :doc:`hardware/lg1`; none fitted by default
+     - *software expectation*
+   * - Express graphics board (GR2)
+     - graphics, optional, in place of the Entry boards
+     - yes, :doc:`hardware/gr2`; none fitted by default
+     - *software expectation*
+   * - GIO option slots
+     - option boards
      - no board; the windows answer as empty (:ref:`sgi-ip12-gio`)
      - *software expectation*
 
@@ -221,8 +237,9 @@ Physical addresses, 32 bits. kseg0 is ``0x80000000`` plus the address and kseg1
    * - ``0x1f000000``-``0x1f3fffff``
      - graphics slot: the Express board at the base, Entry boards at
        ``0x1f3f0000`` and ``0x1f3f8000``
-     - no board; answers as empty
-     - *inferred*
+     - the Express board or the Entry boards, if fitted; the rest answers as
+       empty
+     - *software expectation* for the heads, *inferred* otherwise
    * - ``0x1f400000``-``0x1f9fffff``
      - GIO option slots 0 and 1, and the slots a further HPC1 may occupy
      - answers as empty
@@ -236,8 +253,8 @@ Physical addresses, 32 bits. kseg0 is ``0x80000000`` plus the address and kseg1
      - answers as empty
      - *software expectation*
    * - ``0x1fb80000``
-     - HPC1, with INT2 at ``0x1fb801c0``, the serial controllers at
-       ``0x1fb80d00`` and the clock at ``0x1fb80e00``
+     - HPC1, with INT2 at ``0x1fb801c0``, the serial, keyboard and mouse
+       controllers at ``0x1fb80d00`` and the clock at ``0x1fb80e00``
      - yes
      - *software expectation*
    * - ``0x1fbd0000``
@@ -279,7 +296,12 @@ line (the model's own behaviour, not a hardware fact):
 - It finds an empty NVRAM, prints "NVRAM checksum is incorrect:
   reinitializing the NVRAM." and writes the defaults, among them
   ``console=g``. With no graphics board it then prints "Error-- cannot open
-  console "gfx(0)"" and carries on over the serial line. ``console=d``,
+  console "gfx(0)"" and carries on over the serial line. With an Entry board
+  (:ref:`sgi-ip12-gio`) the message does not appear, and the PROM draws its
+  diagnostics on the board's console, where the cache and SCSI failures show
+  as on the serial line and no graphics diagnostic fails. It then waits for a
+  key on that console, from the keyboard (:ref:`sgi-ip12-keyboard`); a byte on
+  the serial line does not release it. ``console=d``,
   which the Command Monitor's ``setenv console d`` stores in the EEPROM
   (``nvram0``), makes the message and the ``gfx=dead`` variable go away.
   The variable's values are *software expectation* from the strings at
@@ -299,6 +321,15 @@ line (the model's own behaviour, not a hardware fact):
   counting (:ref:`sgi-ip12-clock`) and is not the part's speed; the audio
   line comes with no audio board fitted, from the placeholder at ``+0x5f``
   that answers zero, a cause not traced (*unknown*).
+- With an Express board (``-device sgi-gr2,slot=head-0``, run with each of
+  ``xs24``, ``xz``, ``elan`` and ``xs``) the graphics diagnostic passes, which
+  takes the model's answer to the PROM's pixel-transfer command
+  (:ref:`sgi-gr2-pixel-xfer`, an *approximation*). With ``console=g`` the PROM
+  draws its diagnostics on the Express screen, as it does on an Entry board
+  (seen with ``xs24``), and waits there for a key; with ``console=d`` the menu
+  and Command Monitor are on the serial line as above, and ``hinv`` lists the
+  audio line once. These are the model's behaviour with PROM 4.0.1 Rev C, not
+  hardware facts.
 
 The cache sizing routine at ``0xbfc0f48c`` sets Status.IsC on top of the
 Status it finds and probes the isolated cache with stores and loads. The PROM
@@ -361,14 +392,77 @@ model (*inferred*).
 Graphics slot and GIO slots
 ===========================
 
-No graphics board is fitted. The graphics window, the option slots and the
-second HPC1's slot answer as empty: a read or a write raises the PIC1's
-bus-error interrupt (:ref:`sgi-pic1-errors`) and completes, a read as zero,
-and the access is logged at most sixteen times per window (*approximation*).
-The kernel's probe of an absent address tests that interrupt
-(*software expectation*), as would a probe for either graphics family. The Entry
-board's addresses, ``0x1f3f0000`` and ``0x1f3f8000``, are in the same window,
-so software that probes any address in it is told nothing is there.
+The graphics slot takes an Entry board (:doc:`hardware/lg1`) in either of two
+heads: ``head-0`` at ``0x1f3f0000`` and ``head-1`` at ``0x1f3f8000``. The
+PROM's board scan reads a two-entry table of those addresses
+(:src:`ip12-prom-4.0.1c` address ``0xbfc37250``) and probes each head with the
+sequence on :ref:`sgi-lg1-probe`. With ``console=g``, the default, the scan at
+``0xbfc1e9a0`` reads ``head-0`` and then ``head-1``; without it, a scan at
+``0xbfc062c0`` that always runs reads ``head-1`` and then ``head-0``
+(*software expectation*, from reading the PROM). The IRIX
+kernel's Entry driver for this board lists two more slots, at ``0x1f3e0000`` and
+``0x1f3e8000``; whether the kernel probes all four is *unknown*, and the model
+fits no board there. ``-device sgi-lg1`` fits one board, the catalogue's
+``entry`` product, with ``slot=head-0`` or ``slot=head-1`` choosing the head;
+without ``slot`` it takes the first free head. No board is fitted by default,
+as on the R4000 board (:ref:`sgi-ip20-gio`).
+
+``-device sgi-gr2`` fits an Express board, which the catalogue offers in
+``head-0`` as the ``xs24``, ``xz``, ``elan`` and ``xs`` products, as on the
+R4000 board. It decodes the whole window from ``0x1f000000``, so it takes no
+Entry board with it and the model refuses either order, as on the R4000 board.
+The PROM probes ``0x1f06a07c``, which reads ``0xdeadbeef`` with a board and
+zero without (*software expectation*, :src:`ip12-prom-4.0.1c`; the probe word
+is :ref:`sgi-gr2-probe`), and its banner says it supports one (``LG1/GR2``).
+That this board took the Express products the catalogue lists is *inferred*:
+the PROM and the IRIX 5.3 kernel carry the board's driver and diagnostics, and
+one owner's ``hinv`` listing shows a ``GR2-XS`` on an R3000 Indigo under IRIX
+5.1.1.2 (*observed*, :ref:`sgi-gr2-identity`), but that is one report that does
+not say who fitted the board, and no source here says which Express boards the
+factory fitted (*unknown*). The catalogue grades the pairing so for all four
+products. The board's graphics DMA reaches it through the PIC1
+(:ref:`sgi-pic1-gdma`), which hands it one run for each descriptor, and its
+reset is the PIC1's graphics reset.
+
+The Entry board's FIFO and retrace interrupts are GIO lines 0 and 2, which reach INT2
+local 0 bit 0 and local 1 bit 7 through the gates the R4000 board has
+(:ref:`sgi-ip20-gio`); a head is a gate input (*approximation*: that the lines
+are the same on this board is *software expectation*, from the drivers sharing
+the vector numbers). The Express board drives the same two lines, and its
+retrace status is INT2's VME status bit 0 (:ref:`sgi-gr2-interrupts`; the
+wiring is *inferred* from the shared INT2). The PIC1's graphics reset reaches
+every board (:ref:`sgi-pic1-graphics-reset`).
+
+The rest of the graphics window, which includes the Express board's probe
+address ``0x1f06a07c``, the empty head and the two further Entry slots, answers
+as empty: a read gives zero, a write is dropped, and the access is logged at
+most sixteen times with ``-d unimp``. It raises neither an exception nor the
+PIC1's bus-error interrupt (*inferred*). In either scan order a read of an empty
+head is followed, before the diagnostic, by none of the PROM's nine stores to
+the PIC1's ``parity_clear``, so a raised interrupt would still be pending when
+the interrupt controller diagnostic at ``0xbfc03b50`` fails on any of Cause bits
+8 to 12 and 15 (*software expectation*: the diagnostic call at ``0xbfc0322c``
+follows the graphics diagnostic call at ``0xbfc031f8``). On the model, an empty
+head that raised the interrupt made that diagnostic fail with one board fitted,
+and one that did not passed it. That the shipped PROM passes its own diagnostic
+on a machine with one Entry board is *inferred*, from the PROM and from no
+report of the failure; what an empty graphics slot does to the PIC1 is
+*unknown*, and so is whether the silent window matches it. The R4000 board's
+graphics window is silent for a related reason (:ref:`sgi-ip20-gio`). The
+consequence is that a kernel probe of this window that relies on the interrupt,
+as the kernel's probe of an absent address does, would find a board there; no
+IRIX guest runs on the model to show it (*unknown*).
+
+The option slots and the second HPC1's slot answer as empty and raise the
+PIC1's bus-error interrupt (:ref:`sgi-pic1-errors`) on a read or a write, which
+complete, a read as zero, and the access is logged at most sixteen times per
+window (*approximation*). The kernel's probe of an absent address tests that
+interrupt (*software expectation*).
+
+Two Entry boards slow the HPC1's counter: the pre-1.5 part counts the GIO clock,
+33.3 MHz with none or one Entry board and 25 MHz with two or more
+(:ref:`sgi-hpc1-counter`, *inferred*). The machine switches the counter's period
+when the second board is plugged in.
 
 .. _sgi-ip12-interrupt-wiring:
 
@@ -388,8 +482,8 @@ table, with INT2's acknowledge bits for the counters).
      - Modelled
    * - 10
      - INT0
-     - the R3010's FPINT output (*inferred*, level-sensitive)
-     - no; FPINT is not wired into INT2
+     - the R3010's FPINT output through a PAL (:ref:`sgi-ip12-fpint`)
+     - yes, the processor model raises it; INT2's INTR0 is not modelled
    * - 11
      - INT1
      - INT2 local 0
@@ -418,7 +512,58 @@ the SCSI controller bit 2, the Ethernet controller bit 3, and the three GIO
 interrupt lines, which no board drives, are the same inputs the R4000 board
 uses. That the lines are the same on this board is *software expectation*: the
 IRIX drivers share the vector numbers. The graphics DMA's interrupt, which the
-PIC1 would send to INT2, is not wired.
+PIC1 would send to INT2, is not wired. The Entry board's two interrupts are
+GIO lines 0 and 2 (:ref:`sgi-ip12-gio`).
+
+.. _sgi-ip12-fpint:
+
+The R3010's interrupt
+---------------------
+
+On the schematic the R3010's FPINT output goes to INT2's FPINT input and to a
+PAL. INT2's INTR1 to INTR5 outputs go straight to the processor's INT1 to
+INT5 pins, but its INTR0 output goes to the same PAL, whose output drives the
+processor's INT0 pin. The R3000A's own FPINT pin has no wire (*established*,
+:src:`032-8044-003 sheets 3, 21 and 25`). That the PAL ORs INTR0 with FPINT is
+*inferred*, since its equations are not printed. Software expects the FPU's
+interrupt on Cause bit 10 and no other line, and expects the bit to read clear
+once the handler has cleared FCSR (*software expectation*: the IRIX 5.3 kernel's
+interrupt dispatch and its handling of a stray FPU interrupt). What INT2 does with its FPINT
+input, and whether INTR0 follows it, is *unknown*: no INT2 register has a
+bit for it.
+
+The model's R3010 raises the processor's INT0 pin, Cause bit 10, while an
+enabled cause bit is set in FCSR, and a write to FCSR re-evaluates it
+(:ref:`sgi-r3000-fpu`). The board connects nothing else to that pin, because
+INT2's model has no INTR0 output and no source for one is known. The result
+is the PAL's OR with INTR0 held clear (*approximation*). An INTR0 would need a
+gate that shares the pin with the FPU, once a source for it is known.
+
+.. _sgi-ip12-keyboard:
+
+Keyboard and mouse
+------------------
+
+There is no keyboard controller. The board has two Z85C30 chips on the HPC1's
+peripheral bus, one labelled keyboard/mouse and one serial ports, each with
+its own chip enable (*established*, :src:`032-8044-003 sheet 17`). The
+keyboard/mouse chip is the first block, ``0x1fb80d00``, and its channel A
+carries the keyboard and channel B the mouse, which has no transmit line
+wired. The PROM reaches the keyboard through ``0x1fb80d0b`` and ``0x1fb80d0f``
+and the mouse through ``0x1fb80d03`` and ``0x1fb80d07`` (*software
+expectation*: :src:`ip12-prom-4.0.1c` at ``0xbfc21498``). The chips' interrupt
+outputs reach INT2 and are ORed into local 0 bit 5 (*established* for the wiring,
+:src:`032-8044-003 sheet 17`; the bit is a *software expectation*). These are the addresses,
+the bit and the devices of the R4000 board's first controller, so the machine
+uses the same keyboard and mouse as that board (:doc:`hardware/kbd-mouse`),
+with the second chip the serial ports and no third (:ref:`z85c30-identity`).
+The PROM's keyboard handshake sends ``0x10`` and accepts ``0xaa`` or ``0x6e``
+followed by an id below 16, as on the R4000 board (*software expectation*,
+``0xbfc10214``). The IRIX 5.3 driver sets the keyboard to eight data bits and
+odd parity and the mouse to eight bits and none (*software expectation*); the
+speeds, 600 and 4800 baud, are *inferred* from its baud generator time
+constants at a 3.672 MHz clock. The model does not check how the guest set the
+line up (:doc:`hardware/kbd-mouse`).
 
 .. _sgi-ip12-model-limits:
 
@@ -428,14 +573,40 @@ Model limits
 - The stock PROM's cache diagnostic fails, since the model has no cache
   lines that go stale (:ref:`sgi-ip12-firmware`). The cache isolation it
   sizes the caches with is only an *approximation* in :doc:`hardware/r3000`.
-- The graphics DMA, parity, the three-way transfer, the VME locked cycle and
-  the watchdog are not modelled (:ref:`sgi-pic1-limits`).
+- Parity, the three-way transfer, the VME locked cycle and the watchdog are not
+  modelled, and the graphics DMA runs a chain at once and raises no interrupt
+  (:ref:`sgi-pic1-limits`). The PROM's graphics DMA routine at ``0xbfc06e64`` is
+  called only by the diagnostic for an Express board at ``0xbf000000`` (through
+  ``0xbfc07be8``, after the probe at ``0xbfc069c0``), not by the Entry board's
+  probe (``0xbfc062c0``): with an Entry board fitted a traced boot never reaches
+  it (*software expectation* for the call chain; the trace is the model's own
+  behaviour). Called by hand over the debugger with a one-descriptor chain to
+  the Entry board's host-data port, the routine finds ``sysid`` bit 3 set at
+  its first poll and returns 0 (model behaviour; the PROM does not do this).
+  What the kernel's start-up code for the Entry board writes to the PIC1 at
+  offsets ``0x4``, ``0x164``, ``0x16c``, ``0x2004``, ``0x2014``, ``0x201c``,
+  ``0x202c`` and ``0x2034``, and to ``0xbfa0204c``, is *unknown* and not
+  modelled. With an Express board the routine is reached and the diagnostic
+  passes (next item).
+- With an Express board the stock PROM's graphics diagnostic stores the
+  command at ``0x1f040684`` (HQ2 command ``0x1a1``) and four words to the
+  FIFO, runs a pixel DMA to the board's data port and polls ``fin1``
+  (``status`` bit 2) for twenty tries (:src:`ip12-prom-4.0.1c` addresses
+  ``0xbfc06f78`` to ``0xbfc0702c``, *software expectation*). The model writes
+  the pixels it is sent to the board and reads them back, and raises ``fin1``
+  with the command's fifth word, an *approximation* whose unknowns are in
+  :ref:`sgi-gr2-pixel-xfer`.
+- PIC1's ``cpuctrl`` bit 8, the GR2 mode bit, is stored and does nothing:
+  the PROM sets it when INT2 local 1 bit 1 (``0x1fb801cb``) reads zero
+  (``0xbfc00294`` to ``0xbfc002cc``, *software expectation*), and what the
+  chip does with it is *unknown*.
 - The real-time clock is the R4000 board's part, and the HPC1 is too apart
   from its endian register and counter; other differences are *unknown*
   (:ref:`sgi-ip12-components`).
-- The audio board and the keyboard and mouse are not fitted.
-- The processor's floating point interrupt is not wired, and the R3010 raises
-  its exceptions as the model's FPU does, not through INT0 (*approximation*).
+- The audio board is not fitted.
+- INT2's INTR0 output and its FPINT input are not modelled, and the PAL that
+  joins INTR0 with the R3010's FPINT is a plain connection from the
+  processor model's FPU line to INT0 (:ref:`sgi-ip12-fpint`).
 - A launch without instruction counting stops the PROM at a division by zero
   (:ref:`sgi-ip12-clock`).
 
@@ -448,8 +619,19 @@ Tests
 one is not shipped: the reset fetch and the processor id, RAM from physical zero
 and not again at the R4000 board's address, the board id word, a byte written to
 the console, INT2's four outputs on Cause bits 11 to 14, the PIC1's line on bit
-15, the HPC1's absent endian register raising it, the HPC1's counter, the
-PROM-style placement of two banks and the refusals of a bad launch.
+15, the R3010's interrupt on bit 10 and its clearing, the HPC1's absent endian
+register raising it, the HPC1's counter, the
+PROM-style placement of two banks and the refusals of a bad launch. It also
+checks the probe of an Entry board in each head, that the empty graphics window
+raises no interrupt while an option slot does, the PIC1's graphics reset
+reaching an Entry board and an Express board, the probe word of each Express
+product, the counter's two clock rates and the refusals of a third Entry
+board, a bad head or product, and an Express board beside an Entry board.
+``tests/qtest/sgi-gr2-test.c`` also runs a context save and restore through
+the PIC1's descriptors.
+``tests/qtest/sgi-kbd-mouse-test.c`` runs on this board too: the keyboard's
+configuration reply, key presses and releases, a mouse packet, and the
+interrupt into INT2 local 0 bit 5, through the registers the PROM uses.
 ``tests/qtest/sgi-pic1-test.c`` runs the chip's own contract
 (:ref:`sgi-pic1-tests`).
 
@@ -466,7 +648,16 @@ Open questions
 - Where the audio processor revision in ``hinv`` comes from with no audio
   board fitted.
 - The reset values of every PIC1 register, what an unmapped address returns,
-  and how the graphics DMA behaves (:doc:`hardware/pic1`).
+  and the parts of the graphics DMA that no software shows
+  (:ref:`sgi-pic1-gdma`).
 - Which differences the HPC1, the real-time clock and the audio board have on
   this board, and which board revision reports which chip.
-- The R3010's interrupt path to INT0.
+- What INT2 does with its FPINT input, whether its INTR0 output follows it, and
+  the PAL's equation (:ref:`sgi-ip12-fpint`).
+- Which pins carry the Z85C30's clock, and what the keyboard channel's RTS and
+  the mouse channel's DCD and CTS inputs do (:ref:`sgi-ip12-keyboard`).
+- What PIC1's ``cpuctrl`` bit 8 does, and which Express boards this board took.
+- What an access to an empty graphics slot does on the bus and in the PIC1,
+  which board the PROM's second probe and the kernel's further slots expect,
+  and how a real PIC1 hands a descriptor to a board that has a single data
+  port (:ref:`sgi-pic1-gdma`).

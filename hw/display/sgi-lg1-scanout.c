@@ -4,6 +4,7 @@
 #include "hw/display/sgi-lg1.h"
 #include "hw/display/sgi/scanout.h"
 #include "hw/misc/sgi-mc.h"
+#include "hw/misc/sgi-pic1.h"
 #include "qom/object.h"
 
 struct SGILg1Scanout {
@@ -58,16 +59,20 @@ static const SGIMCGdmaOps lg1_gdma_ops = {
 
 bool sgi_lg1_gdma_register(DeviceState *dev, uint32_t base, uint32_t size)
 {
-    SGIMCState *mc = SGI_MC(object_resolve_path_type("", "sgi-mc", NULL));
+    Object *mc = object_resolve_path_type("", TYPE_SGI_MC, NULL);
+    Object *pic1 = object_resolve_path_type("", TYPE_SGI_PIC1, NULL);
     Lg1Gdma *g;
 
-    if (!mc) {
+    if (!mc && !pic1) {
         return false;
     }
     g = g_new0(Lg1Gdma, 1);
     g->dev = dev;
     g->base = base;
-    if (!sgi_mc_gdma_register_target(mc, base, size, &lg1_gdma_ops, g)) {
+    if (mc ? !sgi_mc_gdma_register_target(SGI_MC(mc), base, size,
+                                          &lg1_gdma_ops, g)
+           : !sgi_pic1_gdma_register_target(SGI_PIC1(pic1), base, size,
+                                            &lg1_gdma_ops, g)) {
         g_free(g);
         return false;
     }

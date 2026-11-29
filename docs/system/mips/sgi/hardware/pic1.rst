@@ -34,11 +34,15 @@ register map and its meaning come from the reverse-engineering notes read at
 commit ``a1ba8d285dd83eee8f0959f08eed0fbd30ef4331`` of the chips
 repository, ``devices/pic1`` (the page and the register file
 ``registers.toml``) and
-``platforms/ip12``. The notes read the board's published schematic, the public
-NetBSD ``sgimips`` driver, and the software the board ran: the IRIX 5.3
-kernel, its field diagnostic and the :term:`PROM`. The model takes the register
-offsets and field positions from the notes' generated definitions
-(``rust/hw/misc/sgi-pic1/src/regs.rs``), with their descriptive text left out.
+``platforms/ip12``. The graphics DMA (:ref:`sgi-pic1-gdma`) follows a later
+reading, at commit ``1d577dac`` of the chips repository (``devices/pic1`` and
+``platforms/ip12``) and commit ``d7a6775`` of the newport repository
+(``platforms/lg1``, the section on the R3000 Indigo). The notes read the
+board's published schematic, the public NetBSD ``sgimips`` driver, and the
+software the board ran: the IRIX 5.3 kernel, its field diagnostic and the
+:term:`PROM`. The model takes the register offsets and field positions from the
+notes' generated definitions (``rust/hw/misc/sgi-pic1/src/regs.rs``), with
+their descriptive text left out.
 The grades in that file's comments are the notes' own, so its *established*
 reads as *software expectation* here.
 
@@ -97,7 +101,9 @@ given where it has one and is an *approximation*.
        GR2 mode bit, the VME reset, parity check on reads (bit 10), slave
        access (bit 11), the VME arbiter, write bad parity, the watchdog and
        the graphics reset (bit 15, active low). The model stores all sixteen
-       bits (*software expectation*).
+       bits (*software expectation*). The PROM sets the GR2 mode bit (bit 8) when
+       INT2 local 1 bit 1 reads zero; what it does is *unknown*, and the model
+       only keeps it.
    * - ``0x00004``
      - ``mode``
      - not specified; model 0
@@ -111,7 +117,8 @@ given where it has one and is an *approximation*.
      - read
      - Bit 0 is the FPPRES pin, set when there is no FPU; bit 2 a graphics
        DMA error; bit 3 graphics DMA done; bits 8:6 the chip revision
-       (:ref:`sgi-pic1-identity-bits`).
+       (:ref:`sgi-pic1-identity-bits`). Bits 2 and 3 are the graphics DMA's
+       outcome (:ref:`sgi-pic1-gdma`).
    * - ``0x10000``, ``0x10004``
      - ``memcfg0``, ``memcfg1``
      - not specified; model 0
@@ -175,7 +182,7 @@ given where it has one and is an *approximation*.
      - not specified; model 0
      - read/write
      - Physical address of the first graphics DMA descriptor. The model
-       stores the word.
+       stores the word (:ref:`sgi-pic1-gdma`).
    * - ``0xa0004``-``0xa0014``
      - ``gdma_bufadr`` to ``gdma_nextdesc``
      - not specified; model 0
@@ -186,7 +193,8 @@ given where it has one and is an *approximation*.
      - ``gdma_start``
      - n/a
      - write
-     - Starts the graphics DMA. Not modelled (:ref:`sgi-pic1-limits`).
+     - Starts the graphics DMA, whatever the value written
+       (:ref:`sgi-pic1-gdma`).
 
 .. _sgi-pic1-identity-bits:
 
@@ -203,8 +211,9 @@ model reports 2, which makes the PROM set refresh and the fast-refresh bit
 Bit 0 is the level of the R3010's FPPRES pin, so a set bit means no FPU. Two
 shipped programs read it that way, against the comment in the header the notes
 cite (*software expectation*; the pin's active-low name on the schematic
-agrees). The model has the R3010 fitted, so the bit is clear. Bit 3 stays
-clear because the DMA never completes.
+agrees). The model has the R3010 fitted, so the bit is clear. Bit 3 is
+set when a graphics DMA chain finishes and bit 2 when one stops on an error;
+each start replaces both with its outcome (:ref:`sgi-pic1-gdma`).
 
 .. _sgi-pic1-memory:
 
@@ -266,10 +275,102 @@ The model has one input line for a GIO access nothing answered. A rising edge
 latches the interrupt, which stays high until a write to ``parity_clear``
 (*inferred*: no code shows that the write drops it, and the kernel's wait for
 the interrupt writes the register first and then polls). The machine's
-empty GIO windows raise the line on a read or a write and complete the access,
-a read as zero, without an exception (*approximation*). The interrupt is the
-only effect: ``parity_error`` and the address registers stay zero, so a
-handler that reads them learns nothing (*approximation*).
+empty option slots and second HPC1 slot raise the line on a read or a write
+and complete the access, a read as zero, without an exception; the empty
+graphics window does not raise it (:ref:`sgi-ip12-gio`) (*approximation*).
+The interrupt is the only effect: ``parity_error`` and the address registers
+stay zero, so a handler that reads them learns nothing (*approximation*).
+
+.. _sgi-pic1-gdma:
+
+Graphics DMA
+============
+
+The chip has one DMA channel between memory and the graphics board. Software
+writes the physical address of a chain of descriptors to ``dabr`` and then
+any value to ``gdma_start``, and polls ``sysid`` bit 3 (*software
+expectation*: the PROM's routine at ``0xbfc06e64``, :src:`ip12-prom-4.0.1c`,
+writes the address with its top bits masked off and zero to ``gdma_start``,
+then polls up to 100 times, and is reached only from the diagnostic of an
+Express board, not an Entry board, :ref:`sgi-ip12-model-limits`; the reviewed
+notes read the same sequence in the IRIX 5.3 kernel's graphics drivers and in
+the field diagnostic's two DMA tests).
+The chip is the memory master: descriptor and data addresses are physical.
+
+A descriptor is five big-endian words, 20 bytes (*inferred*: the notes' reading
+of the kernel's descriptor builder and the field diagnostic, at the chips
+commit above. No image address is held here for those two, so the layout is
+not rated a software expectation until one is cited):
+
+.. list-table::
+   :header-rows: 1
+
+   * - Word
+     - Meaning
+   * - 0
+     - Physical address of the data in memory: page frame in bits 31:12,
+       offset in bits 11:0.
+   * - 1
+     - Bits 11:0 the byte count of a line. Bit 13 set means graphics to
+       memory, clear memory to graphics. Bit 15 marks the last descriptor.
+       Bit 30 with a zero count stands for a 4096-byte line. Bits 12
+       (accumulate), 14 (line increment) and 31 (stride increment) are set by
+       no software.
+   * - 2
+     - The graphics-side address, in the board's GIO window.
+   * - 3
+     - Bits 31:16 a signed stride, bits 15:0 the number of lines less one.
+   * - 4
+     - Physical address of the next descriptor.
+
+The meaning of each field is the notes' reading of that software and is
+*inferred*, and more so where the software shows no effect: the model moves
+``count`` bytes for each of ``lines`` lines, memory addresses advancing by
+``count`` plus the stride from line to line, a negative stride stepping back,
+and the graphics side taking the lines as one contiguous run
+(*inferred*; the notes say only that the memory address advances by the count
+plus the stride and the graphics side is contiguous). Each descriptor makes
+one call to the board with the graphics address, the whole run and the
+direction, not one access for each word (*inferred*: that suits both a board
+with a single data port, as the Entry board's host-data port is, and one that
+looks like RAM). The chain ends after the descriptor with bit 15 set; ``sysid``
+bit 3 then reads set and bit 2 clear.
+
+The model runs the whole chain inside the store to ``gdma_start``, so the
+first poll finds it done (*approximation*: the chip's speed is *unknown*). The
+chain stops with bit 2 set, bit 3 clear and a log line, moving nothing more,
+when:
+
+- a descriptor or data address is not backed by memory;
+- no board answers the graphics address, or the board refuses the run. The
+  empty graphics window stays silent: the bus-error interrupt is not raised
+  (*inferred*; what a real chip does is *unknown*);
+- a descriptor sets bit 12, 14 or 31, which no software does (*unknown*:
+  what they do);
+- the count is zero without bit 30, or bit 30 comes with a count (*unknown*:
+  what the chip does);
+- a chain passes 4096 descriptors or 16 MiB, or a descriptor 1 MiB
+  (*approximation*: the bounds keep a loop in memory from holding the host and
+  are not hardware limits).
+
+Whether the chip stops at a page boundary, what ``gdma_bufadr`` to
+``gdma_nextdesc`` return while a chain runs, what ``parity_error`` and the
+address registers hold after an error, how the DMA interacts with the CPU's
+cached data, and the completion interrupt's source (``cpuctrl`` bit 4 enables
+it and the schematic wires a chip output to INT2; no shipped driver uses it) are
+*unknown*; the model drives no interrupt.
+
+The graphics board registers its window with the chip as the MC's boards do
+(:ref:`sgi-mc-dma`). The Express board answers at its ``gedma`` port,
+``0x1f06a068``, to runs of whole words (*inferred*, from the port the MC's
+transfers use on the R4000 board, :ref:`sgi-gr2-dma`); a descriptor's
+count holds at most 4095 bytes, so a long context save is several
+descriptors. The Entry board answers at the physical address of its
+host-data port, ``0x1f3f0870`` on the first head, with the board's
+``CONFIGMODE`` holding the value the kernel sets before the transfer
+(:ref:`sgi-lg1-pixel-dma`). The chip does not touch ``CONFIGMODE``: software
+writes it, and the model's ``CONFIGMODE`` bit 0, which the PROM and kernel poll,
+reads clear.
 
 .. _sgi-pic1-graphics-reset:
 
@@ -279,7 +380,8 @@ Graphics reset
 ``cpuctrl`` bit 15 is the graphics subsystem's reset, active low. Software
 clears it, waits 5 to 10 microseconds and sets it (*software expectation*:
 the PROM and the board drivers). The model drives an output line high while
-the bit is clear and low while it is set.
+the bit is clear and low while it is set; the ``indigo-r3000`` machine connects
+it to every Entry board (:ref:`sgi-lg1-reset`) and to an Express board.
 
 .. _sgi-pic1-reset:
 
@@ -307,15 +409,9 @@ Model limits
   parity) and bit 10 (check reads) are stored, and a store with bit 13 set is
   logged. ``parity_error`` and the address registers never change
   (*approximation*).
-- The graphics DMA is not modelled. The notes give a descriptor of five
-  words, a physical address, a control word with a byte count, a mode and
-  last-entry bit, a graphics-side address, a stride and line count, and a next
-  pointer, but not what the chip does for a zero count, an accumulate
-  transfer or a stride, and no board to move data to (*unknown*). A write
-  to ``gdma_start`` is logged and nothing runs, so ``sysid`` bit 3 never
-  sets. The PROM's graphics DMA routine (:src:`ip12-prom-4.0.1c` address
-  ``0xbfc06e64``) writes ``dabr`` and ``gdma_start`` and then polls that bit up
-  to 100 times, so it gives up (*software expectation*).
+- The graphics DMA runs a chain at once and not at any rate, and the cases
+  in :ref:`sgi-pic1-gdma` that stop it are refusals, not hardware
+  behaviour. The completion interrupt is not driven.
 - The three-way transfer, the VME locked cycle, the refresh timer and the
   watchdog (``cpuctrl`` bit 14, whose period and expiry are *unknown*) do
   nothing. The VME system reset bit (bit 9) does not reset the processor.
@@ -334,3 +430,8 @@ and checks the reset values, ``cpuctrl`` and the read-only registers, the byte
 lanes, the GIO registers, the split of the RAM into banks, the placement and
 wrapping of banks as the PROM programs them, the interrupt and the graphics
 reset line, the log of what is not modelled, and migration.
+``tests/qtest/sgi-pic1-dma-test.c`` runs the graphics DMA against the test
+board ``sgi-mc-gdma-test``: a chain both ways, strides in both directions, the
+whole-page count, each refusal, the bounds at their last size taken, a stride
+below zero, the limits on registered windows, the unanswered cases and the
+status bits across a migration and a reset.

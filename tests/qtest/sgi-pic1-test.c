@@ -334,9 +334,14 @@ static void test_bus_error_interrupt(void)
     g_assert_true(qtest_get_irq(p->qts, OUT_BUS_ERROR));
     qtest_writeb(p->qts, PIC1 + PARITY_CLEAR, 0);
     g_assert_false(qtest_get_irq(p->qts, OUT_BUS_ERROR));
-    /* The graphics window is empty too: the PROM probes it for boards. */
-    mem_rd(p, 0x1f06a07c);
+    /* The second HPC1's slot is empty too. */
+    mem_rd(p, 0x1fb00000);
     g_assert_true(qtest_get_irq(p->qts, OUT_BUS_ERROR));
+    wr(p, PARITY_CLEAR, 0);
+    /* The graphics window, which the PROM probes for boards, stays silent. */
+    mem_rd(p, 0x1f06a07c);
+    mem_wr(p, 0x1f3f8000, 1);
+    g_assert_false(qtest_get_irq(p->qts, OUT_BUS_ERROR));
     quit(p);
 }
 
@@ -361,15 +366,12 @@ static void test_unmodelled_is_logged(void)
     Pic1 *p = start(32, "");
     g_autofree char *log = NULL;
 
-    wr(p, GDMA_START, 0);
     wr(p, CPUCTRL, 1u << 13);
-    g_assert_cmphex(rd(p, SYSID) & SYSID_GDMA_DONE, ==, 0);
     /* An offset no register uses reads zero and drops writes. */
     g_assert_cmphex(rd(p, 0x40), ==, 0);
     wr(p, 0x40, 1);
     g_assert_cmphex(rd(p, 0x40), ==, 0);
     log = finish(p);
-    g_assert_nonnull(strstr(log, "the graphics DMA engine is not modelled"));
     g_assert_nonnull(strstr(log, "parity is neither generated nor checked"));
     g_assert_nonnull(strstr(log, "read at 0x40 refused: Unmapped"));
 }

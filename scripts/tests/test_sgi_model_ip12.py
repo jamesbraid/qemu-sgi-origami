@@ -76,11 +76,23 @@ class IP12CatalogueTests(unittest.TestCase):
         for field in ("resources", "settings", "setting-groups"):
             self.assertEqual(offering[field], [])
 
-    def test_no_graphics_board_is_offered(self):
+    def test_graphics_has_two_head_slots(self):
         topology = next(
             t for t in json.loads(render_qemu_inputs(MODELS)[CATALOGUE])[
                 "topologies"] if t["name"] == "indigo-r3000")
-        self.assertNotIn("graphics", topology)
+        graphics = topology["graphics"]
+        self.assertEqual((graphics["max-pipes"], graphics["headless"]),
+                         (2, True))
+        self.assertEqual(
+            [(slot["name"], slot["placement"],
+              [(f["family"], [p["product"] for p in f["products"]])
+               for f in slot["families"]], "default" in slot)
+             for slot in graphics["slots"]],
+            [("head-0", [{"name": "slot", "value": "head-0"}],
+              [("lg1", ["entry"]),
+               ("gr2", ["xs24", "xz", "elan", "xs"])], False),
+             ("head-1", [{"name": "slot", "value": "head-1"}],
+              [("lg1", ["entry"])], False)])
 
     def test_ip20_is_unchanged(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)[CATALOGUE])

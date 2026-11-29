@@ -34,9 +34,10 @@ const LOG_LIMIT: usize = 256;
 /// Whether a DSP transfer that wrapped past the DSP memory has been logged.
 static DMA_WRAP_LOGGED: AtomicBool = AtomicBool::new(false);
 
-/// The counter's period in picoseconds: the 33.3 MHz GIO clock of a board
-/// with no graphics or one LG1. Other boards' clocks are not modelled yet.
+/// The counter's period in picoseconds: the GIO clock, 33.3 MHz with no
+/// graphics board or one LG1 and 25 MHz with two LG1s. A GR1's is not modelled.
 const COUNTER_PS: u128 = 30030;
+const COUNTER_SLOW_PS: u128 = 40000;
 
 /// The host offset of the DSP's register @reg, which it addresses from
 /// y:$ffe0 in steps of one.
@@ -92,6 +93,7 @@ pub struct Hpc1State {
     dsp_core: BqlCell<bool>,
     /// A pre-1.5 HPC1, the R3000 board's: it has no endian register.
     pre_1_5: BqlCell<bool>,
+    slow_gio_clock: BqlCell<bool>,
     /// The DSP memory: 24-bit words in 32-bit slots.
     sram: [BqlCell<u32>; SRAM_WORDS],
     /// False for a slot with no controller in it.
@@ -227,7 +229,13 @@ impl Hpc1State {
     /// The pre-1.5 part's 24-bit counter at +0x194: virtual time in GIO clocks,
     /// so a reset does not restart it and migration needs nothing from it.
     fn counter(&self) -> u32 {
-        (u128::from(CLOCK_VIRTUAL.get_ns()) * 1000 / COUNTER_PS) as u32 & 0xff_ffff
+        let ps = if self.slow_gio_clock.get() {
+            COUNTER_SLOW_PS
+        } else {
+            COUNTER_PS
+        };
+
+        (u128::from(CLOCK_VIRTUAL.get_ns()) * 1000 / ps) as u32 & 0xff_ffff
     }
 
     fn read(&self, off: hwaddr, size: u32) -> Option<u32> {
@@ -336,6 +344,7 @@ impl Hpc1State {
         uninit_field_mut!(*this, absent_out).write(Default::default());
         uninit_field_mut!(*this, dsp_core).write(Default::default());
         uninit_field_mut!(*this, pre_1_5).write(Default::default());
+        uninit_field_mut!(*this, slow_gio_clock).write(Default::default());
         uninit_field_mut!(*this, sram).write([const { BqlCell::new(0) }; SRAM_WORDS]);
     }
 
@@ -567,6 +576,17 @@ pub unsafe extern "C" fn sgi_hpc1_dsp_attach(s: *const Hpc1State) {
 pub unsafe extern "C" fn sgi_hpc1_set_pre_1_5(s: *const Hpc1State) {
     // SAFETY: the caller passes a valid device.
     unsafe { &*s }.pre_1_5.set(true);
+}
+
+/// Run the pre-1.5 counter's GIO clock at 25 MHz when `slow`, else 33.3 MHz.
+///
+/// # Safety
+///
+/// `s` must point to an HPC1.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_hpc1_set_slow_gio_clock(s: *const Hpc1State, slow: bool) {
+    // SAFETY: the caller passes a valid device.
+    unsafe { &*s }.slow_gio_clock.set(slow);
 }
 
 /// The 24 bits of DSP memory word `word` (0 to 32767).

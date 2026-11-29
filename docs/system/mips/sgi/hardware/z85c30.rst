@@ -20,7 +20,7 @@ independent serial channels, A and B, each with a baud rate generator, behind
 four byte-wide ports and one interrupt output. The Indigo's two serial
 connectors, its keyboard and its mouse are channels of these controllers.
 QEMU models one controller as ``z85c30``, a Rust sysbus device in
-``rust/hw/char/z85c30``, and the ``indigo-r4000`` machine instantiates two.
+``rust/hw/char/z85c30``, and both Indigo machines instantiate two.
 Only the asynchronous mode that the stock :term:`PROM` and the IRIX driver use
 is modelled, together with the CMOS part's extended read.
 
@@ -65,7 +65,9 @@ belong to Z85C30 controllers (*software expectation*). The fourth block, at
 the PROM nor the IRIX driver reads the third or probes for it: the PROM
 resets it with four byte stores and nothing else, and IRIX services two
 (*software expectation*). That the third is absent from the R4000 board is
-*inferred* from those two facts. The model leaves its block to the HPC1's
+*inferred* from those two facts. The R3000 board's schematic draws two
+controllers, one for the keyboard and mouse and one for the serial ports
+(*established*, :ref:`sgi-ip12-keyboard`). The model leaves its block to the HPC1's
 placeholder, which answers a read with zero and drops a write.
 
 Each controller's four ports are single bytes in the least significant lane

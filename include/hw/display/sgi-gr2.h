@@ -6,7 +6,7 @@
 
 #define TYPE_SGI_GR2 "sgi-gr2"
 
-/* Let the MC's graphics DMA reach the HQ2 port of the window at @base. */
+/* Let the MC's or the PIC1's graphics DMA reach the HQ2 port at @base. */
 bool sgi_gr2_gdma_register(DeviceState *dev, uint32_t base);
 
 #endif

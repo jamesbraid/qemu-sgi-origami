@@ -447,11 +447,12 @@ unit is a separate chip and the input it drives is a matter of wiring
 (page 3-9, *established*), commonly interrupt 3, Cause bit 13 (page 4-13,
 *established*). The model asserts hardware interrupt 0 (Cause IP2) when an
 exception has its enable bit set and keeps it asserted while an enabled
-cause bit is set in FCSR; CTC1 of FCSR re-evaluates the line. The choice
-of hardware interrupt 0 comes from our reverse-engineering notes on the
-Indigo's interrupt dispatch, not from a held source, so it is an
-*approximation* (:doc:`int2` says the R3000 board's interrupt lines differ
-from the R4000's).
+cause bit is set in FCSR; CTC1 of FCSR re-evaluates the line. The R3000
+Indigo's schematic wires the unit's interrupt to the processor's INT0 pin
+through a PAL, and its software expects it there (*established* for the
+wiring, *software expectation* for the use: :ref:`sgi-ip12-fpint`). Nothing
+else drives the pin, and no R3010 data sheet is held, so the line's level
+behaviour is an *approximation*.
 
 For the floating point unit of the R3081, which the manual says is the same
 device, the exception is taken immediately: EPC addresses the instruction
@@ -546,9 +547,9 @@ Model limits
   block while the jump stays linked to the first target. A jump through a
   register, the form a handler return takes, is not affected.
 - The CPU's own board, ``indigo-r3000`` (:ref:`sgi-ip12`), wires INT1 to INT5
-  and leaves the R3010's INT0 (Cause IP2) unconnected, which the FPU claims
-  and a board must not drive. The stock :term:`PROM` of that board reaches its
-  menu with the line unwired (:ref:`sgi-ip12-firmware`).
+  and leaves the R3010's INT0 (Cause IP2) to the FPU, which claims it and a
+  board must not drive; the board's own interrupt controller has no source for
+  that pin (:ref:`sgi-ip12-fpint`).
 - The cache sizes, PRId and FPIR revision values are not stated by the
   manual and stay as rated above; no hardware manual for the part is held.
 
