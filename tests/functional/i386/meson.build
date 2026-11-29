@@ -14,4 +14,5 @@ tests_i386_system_thorough = [
   'replay',
   'tuxrun',
   'visws_prom_setenv',
+  'visws_prom_floppy',
 ]

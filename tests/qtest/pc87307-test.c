@@ -400,6 +400,87 @@ static void floppy_irq(void)
     qtest_quit(qts);
 }
 
+#define SRA_INTPEND 0x80
+#define FLOPPY_1440K (1440 * 1024)
+
+/* Send a command to the controller's data register. */
+static void fdc_cmd(QTestState *qts, const uint8_t *cmd, int n)
+{
+    for (int i = 0; i < n; i++) {
+        qtest_outb(qts, 0x3f5, cmd[i]);
+    }
+}
+
+/* SRA bit 7 is the controller's interrupt; READ ID raises it at 20 ms. */
+static void floppy_sra(void)
+{
+    g_autofree char *img = g_strdup_printf("%s/floppy.img", tmp_dir);
+    g_autofree char *args = g_strdup_printf(
+        "-drive if=floppy,file=%s,format=raw", img);
+    static const uint8_t sense[] = { 0x08 }, readid[] = { 0x4a, 0x00 };
+    QTestState *qts;
+    int fd = g_open(img, O_CREAT | O_WRONLY, 0600);
+
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(ftruncate(fd, FLOPPY_1440K), ==, 0);
+    close(fd);
+    qts = start(args);
+    /* Unclaimed until the function is active, as the rest of its window. */
+    g_assert_cmphex(qtest_inb(qts, 0x3f0), ==, UNCLAIMED);
+    ld_write(qts, FDC, R_ACT, ACTIVE);
+    g_assert_cmphex(qtest_inb(qts, 0x3f0), ==, 0);
+    /* Leaving reset raises the interrupt; SENSE INTERRUPT drops it. */
+    qtest_outb(qts, 0x3f2, 0x00);
+    qtest_outb(qts, 0x3f2, 0x1c);
+    g_assert_cmphex(qtest_inb(qts, 0x3f0), ==, SRA_INTPEND);
+    fdc_cmd(qts, sense, 1);
+    qtest_inb(qts, 0x3f5);
+    qtest_inb(qts, 0x3f5);
+    g_assert_cmphex(qtest_inb(qts, 0x3f0), ==, 0);
+
+    /* READ ID: no interrupt, and no result, until the controller's 20 ms. */
+    fdc_cmd(qts, readid, 2);
+    g_assert_cmphex(qtest_inb(qts, 0x3f4), ==, 0x10);
+    g_assert_cmphex(qtest_inb(qts, 0x3f0), ==, 0);
+    qtest_clock_step(qts, 19 * 1000 * 1000);
+    g_assert_cmphex(qtest_inb(qts, 0x3f0), ==, 0);
+    qtest_clock_step(qts, 1 * 1000 * 1000);
+    g_assert_cmphex(qtest_inb(qts, 0x3f0), ==, SRA_INTPEND);
+    g_assert_cmphex(qtest_inb(qts, 0x3f4), ==, 0xd0);
+    /* ST0 to ST2, cylinder, head, record (the controller's choice), size. */
+    for (int i = 0; i < 7; i++) {
+        uint8_t got = qtest_inb(qts, 0x3f5);
+
+        if (i != 5) {
+            g_assert_cmphex(got, ==, i == 6 ? 0x02 : 0x00);
+        }
+    }
+    g_assert_cmphex(qtest_inb(qts, 0x3f0), ==, 0);
+    g_assert_cmphex(qtest_inb(qts, 0x3f4), ==, 0x80);
+    /* Switches off and on with the function. */
+    ld_write(qts, FDC, R_ACT, 0);
+    g_assert_cmphex(qtest_inb(qts, 0x3f0), ==, UNCLAIMED);
+    ld_write(qts, FDC, R_ACT, ACTIVE);
+    g_assert_cmphex(qtest_inb(qts, 0x3f0), ==, 0);
+    /* Moves with the base, and a write has no effect. */
+    ld_base(qts, FDC, 0x0370);
+    g_assert_cmphex(qtest_inb(qts, 0x3f0), ==, UNCLAIMED);
+    qtest_outb(qts, 0x370, 0xff);
+    g_assert_cmphex(qtest_inb(qts, 0x370), ==, 0);
+    qtest_quit(qts);
+    unlink(img);
+}
+
+/* Without the Super I/O the ISA controller's window stops at offset 1. */
+static void pc_sra_unclaimed(void)
+{
+    QTestState *qts = qtest_init("-machine pc");
+
+    g_assert_cmphex(qtest_inb(qts, 0x3f4), ==, 0x80);
+    g_assert_cmphex(qtest_inb(qts, 0x3f0), ==, UNCLAIMED);
+    qtest_quit(qts);
+}
+
 static void gpio(void)
 {
     QTestState *qts = start("-global pc87307.gpio-value=0x11");
@@ -620,6 +701,8 @@ int main(int argc, char **argv)
     qtest_add_func("/pc87307/floppy-and-parallel", floppy_and_parallel);
     qtest_add_func("/pc87307/irq/lines", irq_lines);
     qtest_add_func("/pc87307/irq/floppy", floppy_irq);
+    qtest_add_func("/pc87307/floppy-sra", floppy_sra);
+    qtest_add_func("/pc87307/pc-sra-unclaimed", pc_sra_unclaimed);
     qtest_add_func("/pc87307/parallel-irq", parallel_irq);
     qtest_add_func("/pc87307/gpio", gpio);
     qtest_add_func("/pc87307/power-management", power_management);
