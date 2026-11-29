@@ -21,6 +21,7 @@
 #include "qemu/bitops.h"
 #include "cpu.h"
 #include "internal.h"
+#include "exec/gdbstub.h"
 #include "gdbstub/helpers.h"
 #include "fpu_helper.h"
 
@@ -31,7 +32,7 @@ static int mips_gdb_get_regl(const CPUMIPSState *env,
                                   : gdb_get_reg32(buf, val);
 }
 
-int mips_cpu_gdb_read_register(CPUState *cs, GByteArray *mem_buf, int n)
+static int mips_gdb_read_slot(CPUState *cs, GByteArray *mem_buf, int n)
 {
     CPUMIPSState *env = cpu_env(cs);
     uint64_t val;
@@ -93,7 +94,7 @@ int mips_cpu_gdb_read_register(CPUState *cs, GByteArray *mem_buf, int n)
     return mips_gdb_get_regl(env, mem_buf, val);
 }
 
-int mips_cpu_gdb_write_register(CPUState *cs, uint8_t *mem_buf, int n)
+static int mips_gdb_write_slot(CPUState *cs, uint8_t *mem_buf, int n)
 {
     CPUMIPSState *env = cpu_env(cs);
     const unsigned regsz = mips_env_is_64bit(env) ? 8 : 4;
@@ -164,4 +165,70 @@ int mips_cpu_gdb_write_register(CPUState *cs, uint8_t *mem_buf, int n)
     }
 
     return regsz;
+}
+
+/* cpu feature: r0-r31, lo, hi, pc; cp0: status, badvaddr, cause. */
+static const int mips_gdb_cpu_slots[] = { 33, 34, 37 };
+static const int mips_gdb_cp0_slots[] = { 32, 35, 36 };
+
+int mips_cpu_gdb_read_register(CPUState *cs, GByteArray *buf, int n)
+{
+    if (n >= 32) {
+        n = n < 35 ? mips_gdb_cpu_slots[n - 32] : -1;
+    }
+    return n < 0 ? 0 : mips_gdb_read_slot(cs, buf, n);
+}
+
+int mips_cpu_gdb_write_register(CPUState *cs, uint8_t *buf, int n)
+{
+    if (n >= 32) {
+        n = n < 35 ? mips_gdb_cpu_slots[n - 32] : -1;
+    }
+    return n < 0 ? 0 : mips_gdb_write_slot(cs, buf, n);
+}
+
+static int mips_cp0_gdb_read_register(CPUState *cs, GByteArray *buf, int n)
+{
+    return n < 3 ? mips_gdb_read_slot(cs, buf, mips_gdb_cp0_slots[n]) : 0;
+}
+
+static int mips_cp0_gdb_write_register(CPUState *cs, uint8_t *buf, int n)
+{
+    return n < 3 ? mips_gdb_write_slot(cs, buf, mips_gdb_cp0_slots[n]) : 0;
+}
+
+/* f0-f31, fcsr, fir follow the cpu and cp0 registers at slot 38. */
+static int mips_fpu_gdb_read_register(CPUState *cs, GByteArray *buf, int n)
+{
+    return n < 34 ? mips_gdb_read_slot(cs, buf, 38 + n) : 0;
+}
+
+static int mips_fpu_gdb_write_register(CPUState *cs, uint8_t *buf, int n)
+{
+    return n < 34 ? mips_gdb_write_slot(cs, buf, 38 + n) : 0;
+}
+
+const char *mips_cpu_gdb_core_xml_file(CPUState *cs)
+{
+    return mips_env_is_64bit(cpu_env(cs)) ? "mips64-cpu.xml" : "mips32-cpu.xml";
+}
+
+void mips_cpu_gdb_register_features(CPUState *cs)
+{
+    const CPUMIPSState *env = cpu_env(cs);
+    const bool is64 = mips_env_is_64bit(env);
+
+    gdb_register_coprocessor(cs, mips_cp0_gdb_read_register,
+                             mips_cp0_gdb_write_register,
+                             gdb_find_static_feature(is64 ? "mips64-cp0.xml"
+                                                          : "mips32-cp0.xml"));
+    if (env->cpu_model->CP0_Config1 & (1 << CP0C1_FP)) {
+        gdb_register_coprocessor(cs, mips_fpu_gdb_read_register,
+                                 mips_fpu_gdb_write_register,
+                                 gdb_find_static_feature(is64 ?
+                                                         "mips64-fpu.xml" :
+                                                         "mips32-fpu.xml"));
+    }
+    /* Keep every register in the g packet, as before the description. */
+    cs->gdb_num_g_regs = cs->gdb_num_regs;
 }

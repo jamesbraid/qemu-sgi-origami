@@ -646,6 +646,7 @@ static void mips_cpu_realizefn(DeviceState *dev, Error **errp)
         error_propagate(errp, local_err);
         return;
     }
+    mips_cpu_gdb_register_features(cs);
 
     env->exception_base = (int32_t)0xBFC00000;
 
@@ -882,7 +883,7 @@ static void mips_cpu_class_init(ObjectClass *c, const void *data)
 #endif
     cc->max_as = MIPSASIdx_MAX;
     cc->disas_set_info = mips_cpu_disas_set_info;
-    cc->gdb_num_core_regs = 73;
+    cc->gdb_get_core_xml_file = mips_cpu_gdb_core_xml_file;
     cc->gdb_stop_before_watchpoint = true;
 #ifdef CONFIG_TCG
     cc->tcg_ops = &mips_tcg_ops;

@@ -104,6 +104,8 @@ extern const int mips_defs_number;
 
 int mips_cpu_gdb_read_register(CPUState *cpu, GByteArray *buf, int reg);
 int mips_cpu_gdb_write_register(CPUState *cpu, uint8_t *buf, int reg);
+const char *mips_cpu_gdb_core_xml_file(CPUState *cs);
+void mips_cpu_gdb_register_features(CPUState *cs);
 QTree *mips_octeon_llm_tree_new(void);
 uint64_t mips_octeon_llm_load(QTree *tree, uint64_t addr);
 void mips_octeon_llm_store(QTree **treep, uint64_t addr, uint64_t value);
