@@ -511,7 +511,8 @@ inference above). A SCSI controller on the 540 is an option card, not a board
 device (*inferred*, because the guides list no SCSI port). The PROM binds a
 SCSI driver only to a QLogic ISP1080 (see "Boot devices"). The model has no
 SCSI controller by default; :ref:`sgi-visws-qlogic-isp1080` is added with
-``-device``.
+``-device``. The DA1100 digital audio card is an option card too
+(:ref:`sgi-visws-da1100`).
 
 IEEE 1394 is not found by the Windows driver by scanning PCI (*software
 expectation*). Where the 1394 controller sits is *unknown*. The model has a

@@ -1,0 +1,236 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _sgi-visws-da1100:
+
+==========================================
+DA1100: digital audio option card
+==========================================
+
+Used in :ref:`sgi-visws-board`: the SGI Visual Workstation 320 and 540, as an
+optional PCI card.
+
+.. seealso::
+
+   Platform page: :ref:`sgi-visws-board`. Host bridge: :ref:`sgi-visws-lithium`.
+   The chip and its register contract: :ref:`sgi-rad1-audio` and
+   :ref:`sgi-rad1-pci-card`.
+
+The DA1100 is SGI's digital audio card for the two machines: ADAT optical,
+AES3 and video-reference connectors on a half-size 32-bit PCI card
+(*established*, DA1100 Digital Audio Card Owner's Guide, 007-3873-001, pp. 1
+to 5 and 63 to 65). The card is SGI's PCI Digital Audio Board, assembly
+030-1441-001 (*established*, PCI Digital Audio Board Installation Guide,
+007-3502-003, Table 1-2, printed p. 8: the board is "designed for the Silicon
+Graphics 320 and 540 Windows NT systems"). That guide names no PCI revision.
+That the IRIX driver reports this board as "RAD revision 13.0" is *inferred*
+from the board's "RADICAL" silkscreen against the driver's board 13 variant,
+and which part numbers report 13 is *unknown*. Its audio chip is a RAD1
+(*inferred*, one photograph of the chip marking and the board's silkscreen).
+The model is the
+PCI Digital Audio Board model of :ref:`sgi-rad1-pci-card`, type
+``sgi-rad1-pci``, placed on a Visual Workstation's PCI bus. This page covers
+what differs on that host and what is not known. The rating words are on
+:ref:`sgi-ratings`. Statements about "the model" describe the device model,
+not the hardware.
+
+The Windows driver, ``sgirad.sys``, and any capture of the card's
+configuration space are not held. Every fact below that depends on either is
+*unknown*, and the table at the end lists what would settle each.
+
+Sources
+=======
+
+The chips repository (``github.com/jamesbraid/chips``):
+``software/visws/option-cards.md`` ("DA1100 identity") at commit ``d945cb9c``
+and ``devices/rad1/facts-outside-registers.md`` ("The DA1100 as a PCI card on
+the Visual Workstation's host") at commit ``98b3b92b``. The two guides named above. The register contract,
+status DMA and descriptor rules are those of the IRIX audio drivers as
+:ref:`sgi-rad1-audio` records them.
+
+Identity and placement
+======================
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 28 18 30
+
+   * - Item
+     - Model
+     - Rating
+     - Basis
+   * - Vendor and device
+     - ``10a9:0005``
+     - *inferred*
+     - the public PCI ID list's "RAD Audio" entry, the chip marking and the
+       IRIX driver's registration; no card has been read
+   * - Revision byte
+     - ``0xd0`` (board 13, chip revision 0)
+     - *inferred*
+     - the silkscreen "RADICAL" against the IRIX driver's board 13 variant;
+       the "13.0" hinv lines come from other boards and name no part, and no
+       capture shows the byte
+   * - Class code
+     - ``0x000000``
+     - *approximation*
+     - the one RAD whose configuration has been read; the card's is *unknown*
+   * - Subsystem vendor and device
+     - ``0000:0000``
+     - *approximation*
+     - the IRIX driver never reads them; the Windows INF may match on them,
+       and the card's are *unknown*
+   * - Interrupt pin
+     - 0
+     - *approximation*
+     - the IRIX driver registers no interrupt (*software expectation*); what
+       ``sgirad.sys`` does is *unknown*
+   * - BAR0
+     - 32-bit non-prefetchable memory, ``0x2000`` bytes, no other BAR and no
+       expansion ROM
+     - *approximation*
+     - IRIX maps ``0x2000`` bytes of BAR0 (*software expectation*); the size
+       the card answers to the PROM's all-ones sizing write is *unknown*
+   * - PCI Status
+     - ``0x0480``
+     - *approximation*
+     - the reference Octane2's RAD1 reads it; this card is not measured
+   * - Command and cache line
+     - command bits as the PCI core keeps them; the cache line byte is kept
+       and the latency timer reads zero
+     - *approximation*
+     - IRIX writes command ``0x0006`` and configuration ``0x0c`` all ones
+       before first use (*software expectation*); which bits the chip keeps
+       is *unknown*
+
+Both products accept the card in any device of either bridge that the machine
+provides (:ref:`sgi-visws-board`), because the guides give it any PCI slot
+(*established*). Which physical slot is which device is *unknown*. The model
+has no default card; add one with ``-device sgi-rad1-pci,bus=pci.1,addr=1``
+for device 1 of bridge A, or ``bus=pci.0`` for bridge B. The slot is the
+model's choice (*approximation*). The card's digital paths take host audio
+through ``aes-audiodev`` and ``adat-audiodev``; the engines run, and positions
+advance, with or without a backend. The type has no analog interface, as the
+card has no analog circuit.
+
+Interrupts
+==========
+
+The card sets interrupt pin 0, so it never asserts a PCI interrupt and no
+Cobalt entry follows it (*approximation*). Had it used pin A, device ``n`` of
+bridge A would reach Cobalt entry ``n`` and device ``n`` of bridge B entry
+``8 + n`` (*software expectation*, HAL, :ref:`sgi-visws-board`). Completion and
+position are polled through the status ring and the position registers, as the
+IRIX driver does (*software expectation*). Whether the silicon can interrupt
+by another route is *unknown*.
+
+DMA and byte order
+==================
+
+Status words and sample frames cross the card's PCI DMA address space as
+little-endian 32-bit words, and BAR0 answers 32-bit little-endian accesses.
+The Visual Workstation's CPU and bridge are little-endian with no byte-lane
+swap, so a driver's native 32-bit word is the card's numeric word with no
+swap setting (*inferred*: the card takes numeric 32-bit words, and the
+DA1100 guide's 20 and 24-bit samples left-justified in a four-byte word fit
+that). Whether the chip has a swap control in an undecoded register is
+*unknown*. The model's order is fixed little-endian (*approximation*).
+
+The model's DMA addresses are 64-bit, as the IRIX driver programs them. A
+zero high word is a 32-bit address, which is what a Lithium bridge can carry
+(*approximation*). Whether the chip issues a single-address cycle when the
+high word is zero, and whether Lithium accepts a dual-address cycle, is
+*unknown*. Lithium's DMA window covers the first 2 GiB of bus address space
+(:ref:`sgi-visws-lithium`); a ring or status slot outside it fails the
+transfer, which logs a guest error and stops the channel as the card page
+describes (*approximation*).
+
+BAR0 takes 32-bit accesses only (*approximation*; whether the chip maps a
+narrower access is *unknown*). A 64-bit store to BAR0, which IRIX uses for the
+subcode buffers, reaches the card as two 32-bit stores, the lower address
+first (*approximation*); which half the hardware puts where for a pair of
+cycles from a PC host is *unknown*.
+
+Registers and engines
+=====================
+
+The register file, the UST counter, the status DMA, the AES3 and ADAT input
+and output channels and their subcode channels are those of
+:ref:`sgi-rad1-pci-card`; nothing in them is specific to the host. The UST
+counter ticks every 800 ns (*approximation*). The IRIX driver sets 960 ns, or
+a period computed from a Bedrock register that gives 800 ns for a field of 79
+(*software expectation*); a PC host has no such register, and the tick period
+of this card is *unknown*. A write to ``0x80`` is stored and read back
+(*approximation*; whether the chip reads that register back is *unknown*). The
+IRIX start-up
+writes ``0xffffffff``, ``0xffe3cffe``, ``0xffe3c0fe``, ``0xffe24070`` and
+``0xffe20000`` there with 1 ms between them (*software expectation*), and the
+model holds no block in reset for any of them (*approximation*; that a set
+bit holds a block in reset is *inferred*). A machine reset clears every
+stored word, descriptor and position (*approximation*), and the UST restarts.
+Migration carries the same state as the card page describes.
+
+Model limits
+============
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 32 38
+
+   * - Not modelled or unknown
+     - Model
+     - What would settle it
+   * - ``sgirad.sys``, its five stereo WAVE devices in each direction, the
+       ``\\.\SgiRad1`` device and the Windows NT 4.0 restriction
+     - none
+     - the driver files, which are not held, and a guest run with them
+   * - Class code, subsystem ids and interrupt pin of the card
+     - ``0x000000``, ``0000:0000`` and 0
+     - a configuration-space dump of a DA1100, or the driver's INF match
+       strings
+   * - BAR0 size the card answers to and its flags
+     - ``0x2000`` bytes, 32-bit memory
+     - the PROM's sizing write read back on a card
+   * - UST tick period
+     - 800 ns, one of the two periods the IRIX driver can set
+     - the period the Windows driver computes, or a counter read against a
+       known clock on a card
+   * - Read-back of ``0x80`` and the response to a narrower BAR0 access
+     - the stored word, and 32-bit accesses only
+     - a register read after a write on a card, and a byte or halfword access
+       to BAR0
+   * - Byte order of sample words and any swap control
+     - little-endian numeric words
+     - a sample ring written by a driver and the card's output heard, or the
+       driver's code
+   * - Half order of a 64-bit store to the subcode buffers
+     - lower address first
+     - a capture of the Windows driver's subcode writes and the card's reply
+   * - Single-address cycle for a zero high word
+     - a 32-bit address
+     - a bus trace of a card on a Lithium bridge
+   * - The optical jacks' ADAT and AES3 select bit
+     - none
+     - a register identified for the choice; the IRIX ``0x7c`` word on board
+       13 is a candidate only
+   * - The video sync input and the six-pin header on the system board
+     - none; the registers store what is written
+     - the header's signals and what the card's sync separator does
+   * - The AES3 and ADAT receivers beyond their registers
+     - an input with no source connected, as the card page describes
+     - the receiver parts and their wiring to the chip
+   * - Chip reset values, and what the block-reset words do
+     - zero, with no block held
+     - a read of any register after a reset, which no software does
+
+Tests
+=====
+
+``tests/qtest/sgi-da1100-test.c`` runs on ``visws320`` and ``visws540``. It
+checks the configuration identity and the IRIX configuration writes, BAR0
+sizing and the register window, the UST rate, the ``0x80`` writes (as storage
+only) and a machine reset that zeroes them and restarts the UST, a status slot
+written to RAM and one whose high descriptor word puts it beyond Lithium's
+window, a ring read through RAM and played as a square wave into a WAV file
+through the AES3 output, the card on bridge B, and a migration. The machine's
+RAM ends at or below 2 GiB, so the window's edge is not observable, and the
+split of a 64-bit store is QEMU's memory core, not the card; neither has a
+test here.

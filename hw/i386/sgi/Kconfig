@@ -91,4 +91,5 @@ config SGI_VISWS
     select SGI_COBALT_ENGINE
     select SGI_LITHIUM
     select SGI_PIIX4
+    select SGI_RAD1_AUDIO
     select SGI_VISWS_IO

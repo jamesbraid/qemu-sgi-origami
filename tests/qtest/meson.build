@@ -325,6 +325,8 @@ qtests_i386 = \
   (config_all_devices.has_key('CONFIG_SGI_LITHIUM') ? ['sgi-lithium-test'] : []) +          \
   (config_all_devices.has_key('CONFIG_SGI_VISWS') ? ['visws-test', 'sgi-arsenic-test', 'sgi-cobalt-engine-test', 'sgi-visws-io-test', 'sgi-visws-io-trace-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_VISWS') and
+   config_all_devices.has_key('CONFIG_SGI_RAD1_AUDIO') ? ['sgi-da1100-test'] : []) +         \
+  (config_all_devices.has_key('CONFIG_SGI_VISWS') and
    host_os != 'windows' ? ['sgi-visws-lend-test'] : []) +                                    \
   (config_all_devices.has_key('CONFIG_PVPANIC_ISA') ? ['pvpanic-test'] : []) +              \
   (config_all_devices.has_key('CONFIG_PVPANIC_PCI') ? ['pvpanic-pci-test'] : []) +          \
