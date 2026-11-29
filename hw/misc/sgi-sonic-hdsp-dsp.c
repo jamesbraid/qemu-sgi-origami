@@ -4124,16 +4124,28 @@ void sonic_hdsp_dsp_slice_run(SonicHDSPState *h)
 static void dsp_slice(void *opaque)
 {
     SonicHDSPState *h = opaque;
+    int64_t start = now_ns(), end, rest;
+    uint64_t lag = h->card_lag;
 
     /* Armed first: the i960's accesses below catch the cores up to them. */
     if (dsp_any_out_of_reset(h)) {
-        timer_mod(h->dsp_timer, now_ns() + DSP_SLICE_NS);
+        timer_mod(h->dsp_timer, start + DSP_SLICE_NS);
     }
     if (h->card_thread) {
         sonic_hdsp_card_slice(h);
         return;
     }
     sonic_hdsp_dsp_slice_run(h);
+    /* Behind, the card rests as long as it ran (to a step): the vCPU's turn. */
+    end = now_ns();
+    rest = end + MAX(DSP_SLICE_NS, MIN(end - start, (int64_t)h->card_step_ns));
+    if (h->card_lag > lag && timer_pending(h->dsp_timer)) {
+        timer_mod(h->dsp_timer, rest);
+        if (timer_pending(h->iop_timer) &&
+            timer_expire_time_ns(h->iop_timer) < rest) {
+            timer_mod(h->iop_timer, rest);  /* the next slice runs it first */
+        }
+    }
 }
 
 static void dsp_catch_up_to(SonicHDSPState *h)
