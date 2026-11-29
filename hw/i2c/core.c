@@ -22,13 +22,6 @@ static const Property i2c_props[] = {
     DEFINE_PROP_UINT8("address", struct I2CSlave, address, 0),
 };
 
-static const TypeInfo i2c_bus_info = {
-    .name = TYPE_I2C_BUS,
-    .parent = TYPE_BUS,
-    .instance_size = sizeof(I2CBus),
-    .class_size = sizeof(I2CBusClass),
-};
-
 static int i2c_bus_pre_save(void *opaque)
 {
     I2CBus *bus = opaque;
@@ -54,6 +47,19 @@ static const VMStateDescription vmstate_i2c_bus = {
         VMSTATE_UINT8(saved_address, I2CBus),
         VMSTATE_END_OF_LIST()
     }
+};
+
+static void i2c_bus_finalize(Object *obj)
+{
+    vmstate_unregister(NULL, &vmstate_i2c_bus, obj);
+}
+
+static const TypeInfo i2c_bus_info = {
+    .name = TYPE_I2C_BUS,
+    .parent = TYPE_BUS,
+    .instance_size = sizeof(I2CBus),
+    .instance_finalize = i2c_bus_finalize,
+    .class_size = sizeof(I2CBusClass),
 };
 
 /* Create a new I2C bus.  */
