@@ -6,6 +6,15 @@ use crate::scanout::{self, Mode};
 use crate::shader::fragment::{self, FragmentProgram, FragmentState};
 use crate::shader::vertex::{self, VertexProgram, VertexState};
 
+/// Why a back end could not do a call. Its outputs are untouched either way.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// This call does not fit (a size limit): the engine refuses it and logs why.
+    Unsupported(String),
+    /// The back end is not usable: the engine faults and the machine stops.
+    Device(String),
+}
+
 pub trait Backend: Send {
     fn name(&self) -> String;
     fn vertices(
@@ -13,15 +22,15 @@ pub trait Backend: Send {
         prog: &VertexProgram,
         consts: &[[u32; 4]; vertex::CONSTS],
         states: &mut [VertexState],
-    ) -> Result<(), String>;
+    ) -> Result<(), Failure>;
     fn fragments(
         &mut self,
         prog: &FragmentProgram,
         consts: &[[u32; 4]; fragment::CONSTS],
         states: &mut [FragmentState],
-    ) -> Result<(), String>;
+    ) -> Result<(), Failure>;
     /// `src` is `mode.source_len()` bytes, `out` is `width * height` words.
-    fn scanout(&mut self, mode: &Mode, src: &[u8], out: &mut [u32]) -> Result<(), String>;
+    fn scanout(&mut self, mode: &Mode, src: &[u8], out: &mut [u32]) -> Result<(), Failure>;
 }
 
 pub struct Cpu;
@@ -36,7 +45,7 @@ impl Backend for Cpu {
         prog: &VertexProgram,
         consts: &[[u32; 4]; vertex::CONSTS],
         states: &mut [VertexState],
-    ) -> Result<(), String> {
+    ) -> Result<(), Failure> {
         states.iter_mut().for_each(|s| prog.run(s, consts));
         Ok(())
     }
@@ -46,14 +55,14 @@ impl Backend for Cpu {
         prog: &FragmentProgram,
         consts: &[[u32; 4]; fragment::CONSTS],
         states: &mut [FragmentState],
-    ) -> Result<(), String> {
+    ) -> Result<(), Failure> {
         states
             .iter_mut()
             .for_each(|s| prog.run(s, consts, &mut fragment::NoTextures));
         Ok(())
     }
 
-    fn scanout(&mut self, mode: &Mode, src: &[u8], out: &mut [u32]) -> Result<(), String> {
+    fn scanout(&mut self, mode: &Mode, src: &[u8], out: &mut [u32]) -> Result<(), Failure> {
         scanout::convert(mode, src, out);
         Ok(())
     }

@@ -13,6 +13,6 @@ license = "BSD-3-Clause"
 publish = false
 
 [dependencies]
-ati-r300 = { path = ".." }
+ati-r300 = { path = "..", features = ["acceptance", "wgpu"] }
 wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "vulkan", "parking_lot"] }
 pollster = "0.4"

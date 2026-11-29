@@ -240,3 +240,147 @@ fn the_second_head_scans_out_its_own_registers() {
     );
     assert_eq!(v[..2], [0xff33_2211, 0xff77_6655]);
 }
+
+struct Failing;
+
+impl crate::backend::Backend for Failing {
+    fn name(&self) -> String {
+        "failing".into()
+    }
+
+    fn vertices(
+        &mut self,
+        _: &crate::shader::vertex::VertexProgram,
+        _: &[[u32; 4]; crate::shader::vertex::CONSTS],
+        _: &mut [crate::shader::vertex::VertexState],
+    ) -> Result<(), crate::backend::Failure> {
+        Err(crate::backend::Failure::Device("no device".into()))
+    }
+
+    fn fragments(
+        &mut self,
+        _: &crate::shader::fragment::FragmentProgram,
+        _: &[[u32; 4]; crate::shader::fragment::CONSTS],
+        _: &mut [crate::shader::fragment::FragmentState],
+    ) -> Result<(), crate::backend::Failure> {
+        Err(crate::backend::Failure::Device("no device".into()))
+    }
+
+    fn scanout(
+        &mut self,
+        _: &crate::scanout::Mode,
+        _: &[u8],
+        _: &mut [u32],
+    ) -> Result<(), crate::backend::Failure> {
+        Err(crate::backend::Failure::Device("no device".into()))
+    }
+}
+
+#[test]
+fn a_back_end_that_fails_faults_the_engine_and_the_cpu_draws_nothing() {
+    let untouched = bench().board.bytes();
+    let mut b = Bench::new(Box::new(Failing));
+    draw_with(
+        &mut b,
+        &Scene::new(),
+        &LOWER_LEFT,
+        &[FLAT, FLAT, FLAT].concat(),
+        4,
+    );
+    let why = b.eng.fault().expect("the engine faulted");
+    assert!(
+        why.contains(
+            "failing back end failed in the vertex program: no device; restart with x-gpu=off"
+        ),
+        "{why}"
+    );
+    assert!(b.board.bytes() == untouched, "nothing was drawn");
+    assert!(b
+        .eng
+        .scanout(crate::scanout::Head::One, &mut Vec::new())
+        .is_err());
+}
+
+#[test]
+fn a_scan_out_the_back_end_fails_faults_the_engine() {
+    let mut b = Bench::new(Box::new(Failing));
+    b.wr(0x3f8, 1 << 25 | 6 << 8);
+    b.wr(0x300, 0);
+    b.wr(0x308, 0);
+    b.wr(0x324, 0x2000);
+    b.wr(0x32c, 1);
+    assert!(b
+        .eng
+        .scanout(crate::scanout::Head::Two, &mut Vec::new())
+        .is_err());
+    assert!(b
+        .eng
+        .fault()
+        .is_some_and(|w| w.contains("failed in scan-out")));
+}
+
+struct CallLimited(std::sync::Arc<std::sync::atomic::AtomicU32>);
+
+impl crate::backend::Backend for CallLimited {
+    fn name(&self) -> String {
+        "limited".into()
+    }
+
+    fn vertices(
+        &mut self,
+        _: &crate::shader::vertex::VertexProgram,
+        _: &[[u32; 4]; crate::shader::vertex::CONSTS],
+        _: &mut [crate::shader::vertex::VertexState],
+    ) -> Result<(), crate::backend::Failure> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Err(crate::backend::Failure::Unsupported(
+            "too many invocations".into(),
+        ))
+    }
+
+    fn fragments(
+        &mut self,
+        p: &crate::shader::fragment::FragmentProgram,
+        c: &[[u32; 4]; crate::shader::fragment::CONSTS],
+        s: &mut [crate::shader::fragment::FragmentState],
+    ) -> Result<(), crate::backend::Failure> {
+        crate::backend::Cpu.fragments(p, c, s)
+    }
+
+    fn scanout(
+        &mut self,
+        m: &crate::scanout::Mode,
+        s: &[u8],
+        o: &mut [u32],
+    ) -> Result<(), crate::backend::Failure> {
+        crate::backend::Cpu.scanout(m, s, o)
+    }
+}
+
+#[test]
+fn a_call_the_back_end_does_not_support_is_refused_and_logged_not_run_on_the_cpu() {
+    let untouched = bench().board.bytes();
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let mut b = Bench::new(Box::new(CallLimited(calls.clone())));
+    for _ in 0..2 {
+        draw_with(
+            &mut b,
+            &Scene::new(),
+            &LOWER_LEFT,
+            &[FLAT, FLAT, FLAT].concat(),
+            4,
+        );
+    }
+    assert_eq!(
+        calls.load(std::sync::atomic::Ordering::Relaxed),
+        2,
+        "the back end is asked again for the second draw"
+    );
+    assert!(b.eng.fault().is_none(), "a refused call is not a fault");
+    assert_eq!(b.eng.stats().refused, 2);
+    assert!(b.board.bytes() == untouched, "nothing was drawn");
+    assert!(b
+        .notes()
+        .iter()
+        .any(|n| n.contains("limited back end refused the vertex program: too many invocations")));
+}
