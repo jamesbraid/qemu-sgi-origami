@@ -8,7 +8,9 @@
 #include <sched.h>
 #endif
 #include "qemu/bswap.h"
+#include "qemu/sockets.h"
 #include "libqtest.h"
+#include "libqmp.h"
 #include "qobject/qdict.h"
 #include "sgi-launch.h"
 #include "sgi-migrate.h"
@@ -812,6 +814,361 @@ static void test_slots(void)
     assert_qtest_launch_rejected(entry_before, "Express board");
 }
 
+#define VC1_ADDR_LO 0x6c050
+#define VC1_ADDR_HI 0x6c054
+#define VC1_CTRL    0x6c058
+#define VC1_REG     0x6c040
+#define VC1_SRAM    0x6c048
+#define XMAP_ADDR   0x6c1b4
+#define XMAP_DATA   0x6c1a8
+#define XMAP_CMD    0x6c1b0
+#define XMAP_MODE   0x6c1a4
+#define CURSOR_ON   0x30
+#define PPM_HEADER  17
+#define CURSOR_RGB  0xffffff
+/* Colour index 0 through the ramp map display_program sets. */
+#define SCREEN_RGB  0x00ff00
+
+static void vc1_reg(QTestState *q, unsigned reg, uint32_t val)
+{
+    wr(q, VC1_ADDR_LO, reg);
+    wr(q, VC1_ADDR_HI, 0);
+    wr(q, VC1_REG, val);
+}
+
+static void vc1_sram(QTestState *q, unsigned at, uint32_t val)
+{
+    wr(q, VC1_ADDR_LO, at & 0xff);
+    wr(q, VC1_ADDR_HI, at >> 8);
+    wr(q, VC1_SRAM, val);
+}
+
+/* Colour index 0 through a ramp map and identity DACs: a picture to show. */
+static void display_program(QTestState *q)
+{
+    wr(q, XMAP_CMD, 0);
+    wr(q, XMAP_ADDR, 0);
+    wr(q, XMAP_MODE, 0x82000000);
+    wr(q, XMAP_ADDR, 0x10);
+    for (unsigned i = 0; i < 256; i++) {
+        wr(q, XMAP_CMD, i);
+        qtest_writeb(q, GR2 + XMAP_DATA, i * 3);
+        qtest_writeb(q, GR2 + XMAP_DATA, 255 - i);
+        qtest_writeb(q, GR2 + XMAP_DATA, i * 7);
+    }
+    for (int d = 0; d < 3; d++) {
+        unsigned dac = 0x6c0a0 + 0x20 * d;
+
+        wr(q, dac, 0);
+        for (unsigned i = 0; i < 256; i++) {
+            wr(q, dac + 4, i);
+        }
+        wr(q, dac, 4);
+        wr(q, dac + 8, 0xff);
+    }
+}
+
+/* The hardware cursor's glyph top-left is (x, y); its y register adds 35. */
+static void cursor_at(QTestState *q, unsigned x, unsigned y)
+{
+    vc1_reg(q, 0x22, x);
+    vc1_reg(q, 0x24, y + 35);
+}
+
+/* A white glyph (colour 1) at glyph address 0x1000; the cursor stays off. */
+static void cursor_load(QTestState *q, unsigned x, unsigned y)
+{
+    for (int w = 0; w < 64; w++) {
+        vc1_sram(q, 0x1000 + 2 * w, 0xffff);
+    }
+    vc1_reg(q, 0x20, 0x1000);
+    cursor_at(q, x, y);
+    wr(q, XMAP_ADDR, 0x1c);
+    wr(q, XMAP_CMD, 1);
+    for (int i = 0; i < 3; i++) {
+        qtest_writeb(q, GR2 + XMAP_DATA, 0xff);
+    }
+}
+
+/*
+ * The monitor's QMP dispatcher waits for a screendump, and with it every other
+ * QMP command: during one, HMP on a second socket reads and sets the device.
+ */
+static char *hmp_read(int fd)
+{
+    GString *out = g_string_new(NULL);
+
+    while (!g_str_has_suffix(out->str, "(qemu) ")) {
+        char buf[256];
+        ssize_t n = recv(fd, buf, sizeof(buf), 0);
+
+        g_assert_cmpint(n, >, 0);
+        g_string_append_len(out, buf, n);
+    }
+    return g_string_free(out, false);
+}
+
+static char *hmp(int fd, const char *fmt, ...) G_GNUC_PRINTF(2, 3);
+static char *hmp(int fd, const char *fmt, ...)
+{
+    g_autofree char *line = NULL;
+    va_list ap;
+
+    va_start(ap, fmt);
+    line = g_strdup_vprintf(fmt, ap);
+    va_end(ap);
+    g_assert_cmpint(qemu_send_full(fd, line, strlen(line)), ==, strlen(line));
+    g_assert_cmpint(qemu_send_full(fd, "\n", 1), ==, 1);
+    return hmp_read(fd);
+}
+
+/* The reply is the last line before the prompt, after the command's echo. */
+static uint64_t hmp_u64(int fd, const char *prop)
+{
+    g_autofree char *out = hmp(fd, "qom-get /machine/peripheral/gr2 %s", prop);
+    g_auto(GStrv) lines = g_strsplit(out, "\r\n", 0);
+    unsigned n = g_strv_length(lines);
+
+    g_assert_cmpuint(n, >=, 2);
+    return g_ascii_strtoull(lines[n - 2], NULL, 0);
+}
+
+static void hmp_set_u32(int fd, const char *prop, uint32_t v)
+{
+    g_free(hmp(fd, "qom-set /machine/peripheral/gr2 %s %u", prop, v));
+}
+
+static void dump_send(QTestState *q, const char *file)
+{
+    qtest_qmp_send(q, "{'execute': 'screendump', 'arguments': "
+                   "{'filename': %s}}", file);
+}
+
+static void dump_wait(QTestState *q)
+{
+    for (;;) {
+        QDict *rsp = qtest_qmp_receive(q);
+        bool ours = qdict_haskey(rsp, "return") || qdict_haskey(rsp, "error");
+
+        g_assert_false(qdict_haskey(rsp, "error"));
+        qobject_unref(rsp);
+        if (ours) {
+            return;
+        }
+    }
+}
+
+/* Pixel (x, y) of the 1280 by 1024 picture a screendump wrote, 0xRRGGBB. */
+static uint32_t dump_pixel(const char *file, unsigned x, unsigned y)
+{
+    g_autofree char *ppm = NULL;
+    const uint8_t *p;
+    gsize size;
+
+    g_assert_true(g_file_get_contents(file, &ppm, &size, NULL));
+    g_assert_cmpuint(size, ==, PPM_HEADER + 3 * 1280 * 1024);
+    p = (const uint8_t *)ppm + PPM_HEADER + 3 * ((size_t)y * 1280 + x);
+    return p[0] << 16 | p[1] << 8 | p[2];
+}
+
+typedef struct Gr2Rig {
+    QTestState *q;
+    int mon;
+    char *file;
+} Gr2Rig;
+
+/* A board with a white cursor at (200, 300) shown, and its first picture. */
+static Gr2Rig *rig_new(void)
+{
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+    g_autofree char *sock = g_build_filename(tmpdir, "gr2-mon.sock", NULL);
+    Gr2Rig *r = g_new0(Gr2Rig, 1);
+
+    unlink(sock);
+    r->q = qtest_initf("-M indigo-r4000 -bios %s -S -display none "
+                       "-device sgi-gr2,id=gr2 "
+                       "-monitor unix:%s,server=on,wait=off", prom, sock);
+    r->mon = unix_connect(sock, NULL);
+    g_assert_cmpint(r->mon, >=, 0);
+    g_free(hmp_read(r->mon));
+    r->file = g_build_filename(tmpdir, "gr2-screen.ppm", NULL);
+    run(r->q);
+    qtest_clock_timers(r->q, true);
+    display_program(r->q);
+    cursor_load(r->q, 200, 300);
+    wr(r->q, VC1_CTRL, CURSOR_ON);
+    /* The first look is the whole picture; later updates take rows. */
+    dump_send(r->q, r->file);
+    dump_wait(r->q);
+    g_assert_cmphex(dump_pixel(r->file, 200, 300), ==, CURSOR_RGB);
+    return r;
+}
+
+static void rig_free(Gr2Rig *r)
+{
+    close(r->mon);
+    qtest_quit(r->q);
+    g_unlink(r->file);
+    g_free(r->file);
+    g_free(r);
+}
+
+/*
+ * Time, not a counter, to reach the hold: a slow host can miss it, and a
+ * test then checks less, never more.
+ */
+static void settle(QTestState *q)
+{
+    for (int i = 0; i < 300; i++) {
+        rd(q, PROBE_WORD);
+    }
+    g_usleep(100000);
+}
+
+/* A draw after a compose took its rows is shown by the next update. */
+static void test_draw_behind_compose(void)
+{
+    Gr2Rig *r = rig_new();
+
+    cursor_at(r->q, 200, 400);
+    hmp_set_u32(r->mon, "x-test-compose-delay-ms", 60000);
+    dump_send(r->q, r->file);
+    settle(r->q);
+    cursor_at(r->q, 500, 600);
+    hmp_set_u32(r->mon, "x-test-compose-delay-ms", 0);
+    dump_wait(r->q);
+    /* Whatever the compose took, no row it shows is the cursor's old place. */
+    g_assert_cmphex(dump_pixel(r->file, 200, 300), ==, SCREEN_RGB);
+    g_assert_cmphex(dump_pixel(r->file, 200, 400), ==, SCREEN_RGB);
+
+    dump_send(r->q, r->file);
+    dump_wait(r->q);
+    g_assert_cmphex(dump_pixel(r->file, 500, 600), ==, CURSOR_RGB);
+    g_assert_cmphex(dump_pixel(r->file, 200, 400), ==, SCREEN_RGB);
+    rig_free(r);
+}
+
+/* A compose held out reaches neither a register, nor the FIFO line. */
+static void test_slow_compose_holds_nothing(void)
+{
+    Gr2Rig *r = rig_new();
+    QTestState *q = r->q;
+    uint64_t frames;
+
+    qtest_irq_intercept_out_named(q, "/machine/int2", "sysbus-irq");
+    qtest_writeb(q, INT2_MASK0, 0x01);
+    cursor_at(q, 200, 400);
+    frames = hmp_u64(r->mon, "x-test-cpu-frames");
+    hmp_set_u32(r->mon, "x-test-compose-delay-ms", 60000);
+    dump_send(q, r->file);
+    settle(q);
+
+    wr(q, FIFO_FULL, 40);
+    for (int i = 0; i < 40; i++) {
+        wr(q, COLOR, 0);
+    }
+    g_assert_cmpuint(fifo_count(q), ==, 40);
+    g_assert_cmpuint(line0(q), ==, 1);
+    wr(q, FIFO_FULL, 41);
+    g_assert_cmpuint(line0(q), ==, 0);
+    g_assert_cmphex(rd(q, PROBE_WORD), ==, 0xdeadbeef);
+    g_assert_cmpuint(hmp_u64(r->mon, "x-test-cpu-frames"), ==, frames);
+
+    hmp_set_u32(r->mon, "x-test-compose-delay-ms", 0);
+    dump_wait(q);
+    g_assert_cmpuint(hmp_u64(r->mon, "x-test-cpu-frames"), ==, frames + 1);
+    g_assert_cmphex(dump_pixel(r->file, 200, 400), ==, CURSOR_RGB);
+    rig_free(r);
+}
+
+/* Every update is composed and shows the draw before it. */
+static void test_no_update_skipped(void)
+{
+    Gr2Rig *r = rig_new();
+
+    for (unsigned i = 0; i < 5; i++) {
+        unsigned x = 100 + 150 * i, y = 100 + 160 * i;
+        uint64_t frames = hmp_u64(r->mon, "x-test-cpu-frames");
+
+        cursor_at(r->q, x, y);
+        dump_send(r->q, r->file);
+        dump_wait(r->q);
+        g_assert_cmpuint(hmp_u64(r->mon, "x-test-cpu-frames"), ==, frames + 1);
+        g_assert_cmphex(dump_pixel(r->file, x, y), ==, CURSOR_RGB);
+        g_assert_cmphex(dump_pixel(r->file, 200, 300), ==, SCREEN_RGB);
+    }
+    rig_free(r);
+}
+
+/* A stop, a reset and the end of the machine with a compose out. */
+static void test_compose_at_stop(void)
+{
+    Gr2Rig *r = rig_new();
+    QTestState *q = r->q;
+    uint64_t frames;
+    int64_t t0;
+
+    cursor_at(q, 200, 400);
+    frames = hmp_u64(r->mon, "x-test-cpu-frames");
+    hmp_set_u32(r->mon, "x-test-compose-delay-ms", 1000);
+    dump_send(q, r->file);
+    settle(q);
+    g_free(hmp(r->mon, "stop"));
+    /* The stop took the compose: it is shown before the stop is done. */
+    g_assert_cmpuint(hmp_u64(r->mon, "x-test-cpu-frames"), ==, frames + 1);
+    dump_wait(q);
+    g_assert_cmphex(dump_pixel(r->file, 200, 400), ==, CURSOR_RGB);
+    g_free(hmp(r->mon, "cont"));
+
+    cursor_at(q, 700, 500);
+    wr(q, UCODE_READY, 1);
+    hmp_set_u32(r->mon, "x-test-compose-delay-ms", 2000);
+    dump_send(q, r->file);
+    settle(q);
+    t0 = g_get_monotonic_time();
+    g_free(hmp(r->mon, "system_reset"));
+    /* The reset waits for the compose, then clears the board. */
+    g_assert_cmpint(g_get_monotonic_time() - t0, >, 500000);
+    for (int i = 0; i < 5000 && rd(q, UCODE_READY); i++) {
+        g_usleep(1000);
+    }
+    g_assert_cmpuint(rd(q, UCODE_READY), ==, 0);
+    dump_wait(q);
+    hmp_set_u32(r->mon, "x-test-compose-delay-ms", 0);
+    dump_send(q, r->file);
+    dump_wait(q);
+    g_assert_cmphex(dump_pixel(r->file, 700, 500), ==, 0);
+    g_assert_cmphex(dump_pixel(r->file, 200, 400), ==, 0);
+
+    /* QEMU exits without unrealizing: this shows the exit does not hang. */
+    hmp_set_u32(r->mon, "x-test-compose-delay-ms", 1000);
+    dump_send(q, r->file);
+    settle(q);
+    rig_free(r);
+}
+
+/* A tap makes the clock's retrace update synchronously, so it waits. */
+static void test_tap_update_waits(void)
+{
+    Gr2Rig *r = rig_new();
+    QTestState *q = r->q;
+    int64_t t0, dt;
+
+    cursor_at(q, 200, 400);
+    hmp_set_u32(r->mon, "x-test-compose-delay-ms", 1500);
+    dump_send(q, r->file);
+    settle(q);
+    g_free(hmp(r->mon, "qom-set /machine/peripheral/gr2 x-test-tap true"));
+    t0 = g_get_monotonic_time();
+    qtest_clock_step(q, 100000000);
+    dt = g_get_monotonic_time() - t0;
+    hmp_set_u32(r->mon, "x-test-compose-delay-ms", 0);
+    dump_wait(q);
+    g_assert_cmpint(dt, >, 500000);
+    g_assert_cmphex(dump_pixel(r->file, 200, 400), ==, CURSOR_RGB);
+    rig_free(r);
+}
+
 static void test_migration(void)
 {
     g_autofree char *socket = g_build_filename(tmpdir, "gr2.sock", NULL);
@@ -919,6 +1276,12 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-gr2/dma-read-waits", test_dma_read_waits);
     qtest_add_func("/sgi-gr2/screendump-size", test_screendump_size);
     qtest_add_func("/sgi-gr2/slots", test_slots);
+    qtest_add_func("/sgi-gr2/draw-behind-compose", test_draw_behind_compose);
+    qtest_add_func("/sgi-gr2/slow-compose-holds-nothing",
+                   test_slow_compose_holds_nothing);
+    qtest_add_func("/sgi-gr2/no-update-skipped", test_no_update_skipped);
+    qtest_add_func("/sgi-gr2/compose-at-stop", test_compose_at_stop);
+    qtest_add_func("/sgi-gr2/tap-update-waits", test_tap_update_waits);
     qtest_add_func("/sgi-gr2/migration", test_migration);
     qtest_add_func("/sgi-gr2/migration-fifo", test_migration_fifo);
     ret = g_test_run();
