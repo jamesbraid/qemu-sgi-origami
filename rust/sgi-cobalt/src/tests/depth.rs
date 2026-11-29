@@ -12,6 +12,7 @@ const H_MVP: u32 = 0x0041_1200;
 const TRIANGLES: u32 = 3 << 29;
 const TEST: u32 = 1 << 29;
 const WRITE: u32 = 1 << 30;
+const OFFSET: u32 = 1 << 28;
 const DISCARD: u32 = 1 << 27;
 const DEPTH: u64 = 0xc0_0000;
 const DEPTH_ID: u32 = 5;
@@ -352,4 +353,115 @@ fn the_engine_matrix_read_by_rows_draws_what_host_transformed_clip_coordinates_d
         );
         assert!(engine == host, "matrix {n}: the engine draws other pixels");
     }
+}
+
+/// The stored 24-bit depth at pixel (4, 4) of a triangle at (2,2), (8,2), (2,8) with window z `zs`,
+/// drawn with the offset packet `words` and mode bits `extra`, in the other winding if `reversed`,
+/// and the number of log lines.
+fn offset_depth(extra: u32, words: [f32; 2], zs: [f32; 3], reversed: bool) -> (u32, usize) {
+    let mut r = rig();
+    let mut p = vec![H_POLY_OFFSET, fx(words[0]), fx(words[1])];
+    p.extend(draw(TEST | WRITE | extra, FMT_24, 7, zs));
+    if reversed {
+        // The last two vertices, eight words each.
+        let n = p.len();
+        let (b, c) = (p[n - 16..n - 8].to_vec(), p[n - 8..].to_vec());
+        p[n - 16..n - 8].copy_from_slice(&c);
+        p[n - 8..].copy_from_slice(&b);
+    }
+    r.run(&p);
+    (get_depth(&r, 4, 4, 4) & 0xff_ffff, unimp_count(&r))
+}
+
+#[test]
+fn polygon_offset_truncates_toward_zero_and_clamps_whatever_the_vertex_order() {
+    let mut e = Engine::new();
+    // 10 pixels along x and y, z rising 100003 along x: 10000.48 a pixel, slope 0 along y.
+    let t = [[0, 0, 0], [640, 0, 100_003], [0, 640, 0]];
+    let max = 1_073_741_823;
+    #[rustfmt::skip]
+    let cases = [
+        ([1.5, 0.0], 15000), ([-1.5, 0.0], -15000), ([0.0, 0.5], 536_870_911),
+        ([0.0, -0.5], -536_870_911), ([1.5, 0.25], 15000 + 268_435_455),
+        ([f32::NAN, 0.5], 536_870_911), ([1.5, f32::NAN], 15000), ([f32::NAN, f32::NAN], 0),
+        ([1e30, 0.0], max), ([-1e30, 0.0], -max), ([0.0, 1e30], max), ([0.0, -1e30], -max),
+        ([0.0, 0.0], 0),
+    ];
+    for (words, want) in cases {
+        e.st.poly_offset = words.map(f32::to_bits);
+        e.st.mode = OFFSET;
+        for order in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ] {
+            let got = crate::draw3d::polygon_offset(&e.st, order.map(|i| t[i]));
+            assert_eq!(got, want, "{words:?} {order:?}");
+        }
+        e.st.mode = 0;
+        assert_eq!(
+            crate::draw3d::polygon_offset(&e.st, t),
+            0,
+            "{words:?} with bit 28 clear"
+        );
+    }
+}
+
+#[test]
+fn polygon_offset_stores_the_exact_depth_word_in_either_winding() {
+    const Z: f64 = 1_073_741_823.0;
+    let zs = [0.25f32, 0.3517, 0.5531];
+    // The pixel's z is the mean of the three, and its slope per pixel the larger rise over 6.
+    let [a, b, c] = zs.map(|z| (f64::from(z) * Z) as i64);
+    let (z, rise) = ((a + b + c) / 3, (b - a).abs().max((c - a).abs()));
+    let want = |[factor, units]: [f32; 2]| {
+        let lim = (1i64 << 36) as f64;
+        let f = (f64::from(factor) * 65536.0).clamp(-lim, lim) as i128;
+        let u = (f64::from(units) * Z).clamp(-Z, Z) as i128;
+        let o = (f * i128::from(rise) / (6 << 16) + u).clamp(-(Z as i128), Z as i128);
+        ((z + o as i64).clamp(0, Z as i64) as u32) >> 6
+    };
+    for words in [
+        [2.0, 0.0],
+        [-3.0, 0.0],
+        [0.0, 0.1],
+        [2.0, 0.05],
+        [f32::NAN, 0.1],
+        [2.0, f32::NAN],
+        [1e30, 0.0],
+        [-1e30, 0.0],
+        [0.0, 0.0],
+    ] {
+        for reversed in [false, true] {
+            let (got, _) = offset_depth(OFFSET, words, zs, reversed);
+            assert_eq!(got, want(words), "{words:?} reversed {reversed}");
+        }
+    }
+    // Bit 28 clear leaves the interpolated depth alone.
+    assert_eq!(offset_depth(0, [2.0, 0.1], zs, false).0, (z as u32) >> 6);
+}
+
+#[test]
+fn polygon_offset_is_not_applied_to_points_and_lines_and_they_are_logged_once() {
+    let (_, notes) = offset_depth(OFFSET, [2.0, 0.1], [0.25, 0.25, 0.55], false);
+    assert_eq!(notes, 0);
+    let mut r = rig();
+    let mut p = vec![H_POLY_OFFSET, fx(2.0), fx(0.1), H_FORMAT, FMT32 | FRONT];
+    p.extend([
+        H_MODE,
+        TEST | WRITE | OFFSET,
+        H_DEPTH_BUF,
+        FMT_24 | DEPTH_ID << 23,
+    ]);
+    p.extend([H_DEPTH_TEST, 7 << 29, H_PRIM, 0x8000]);
+    for x in [3.0, 5.0] {
+        p.push(H_PORT_B_COLOUR);
+        p.extend([1.0, 1.0, 1.0, 1.0, x, 4.0, 0.25].map(fx));
+    }
+    r.run(&p);
+    assert_eq!(get_depth(&r, 4, 3, 4) & 0xff_ffff, 0x3f_ffff);
+    assert_eq!(unimp_count(&r), 1);
 }

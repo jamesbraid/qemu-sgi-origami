@@ -558,6 +558,18 @@ mod tests {
         assert_eq!(b.advance(20).next_deadline, Some(20 + POLL_NS));
     }
 
+    /// A state from the engine before the polygon offset words (version 4) is refused.
+    #[test]
+    fn a_state_of_version_4_is_refused() {
+        let mut b = CobaltEngine::new(SparseHost::default(), None, 0, None);
+        let mut chunks: Vec<sgi_engine::Chunk> = Vec::new();
+        b.save(&mut chunks).unwrap();
+        let meta = chunks.iter_mut().find(|c| c.name == "meta").unwrap();
+        meta.bytes[4..8].copy_from_slice(&4u32.to_le_bytes());
+        let err = b.load(&mut sgi_engine::VecSource::new(chunks)).unwrap_err();
+        assert!(matches!(err, sgi_engine::Refused::Mismatch(m) if m.contains("version")));
+    }
+
     /// COBALT_REPLAY_TRACE names a guest run's trace, too big for the tree.
     #[test]
     fn a_guest_trace_stores_the_same_words_through_the_board() {

@@ -22,8 +22,7 @@ model of the engine (:ref:`sgi-visws-arsenic`). This page covers the window
 the kernel driver maps, the queue the engine walks, the buffers it draws
 into, the 2D operations the display driver uses, pixel transfers and the 3D path
 (points, lines and triangles with lighting, textures and the fragment
-stages). Polygon offset, dither, polygon stipple and video in and out are not
-modelled.
+stages). Dither, polygon stipple and video in and out are not modelled.
 
 No document describes this block and no public driver drives it, so every
 behaviour here is read from SGI's drivers and none is measured on a
@@ -230,8 +229,8 @@ image has no packet for it, and the restore node sets it, so a saved one would
 override the node's (a texture upload then draws at the window's offset, off
 its buffer; *software expectation*). The model also writes the
 model-view-projection and normal matrices, the viewport, the depth buffer
-descriptor and the depth test word, and the current colour while it is the one
-written last, so a switch keeps them. State of the 3D pixel pipe the model
+descriptor, the depth test word and the polygon offset packet, and the current
+colour while it is the one written last, so a switch keeps them. State of the 3D pixel pipe the model
 does not apply (lights, materials, texture, blend, stencil, fog) is not kept, so
 it is not saved.
 
@@ -622,10 +621,70 @@ What the model chooses:
   to five bits a channel. A 3D draw into an 8-bit buffer is logged and not
   drawn.
 
-Polygon offset, dither and polygon stipple are not modelled: the model draws
+Dither (mode bit 25) and polygon stipple are not modelled: the model draws
 without them and logs each once (``unimplemented: 3D ... is not modelled``).
-Lighting, the fragment stages and texturing have page sections of their own
-below.
+The matrix, the channels and the rounding of dither are *unknown*. The model
+draws without it, which is an *approximation*. Lighting, the fragment stages
+and texturing have page sections of their own below.
+
+Polygon offset
+--------------
+
+Register ``0x499``, header ``0x932ac040``, holds two floats. Word 1 is the
+``glPolygonOffset`` factor as given. Word 2 is the units already multiplied by
+the depth buffer's smallest step, 2^-16 for 16 bits and 2^-24 for 24 bits, in
+window z from 0 to 1 (*software expectation*, SGI's OpenGL driver for
+Windows NT 4.0 and Windows 2000, cobalt ``draw-and-buffers.md`` and
+``packet-set.md`` at ``f2244916``). A default context sends both as 0
+(*inferred*). The model stores both words as sent, saves them with the context
+and keeps them in a snapshot.
+
+The engine sees only mode word bit 28 and these two words (*inferred*). The
+conditions under which the driver sets bit 28 are the driver's, not the
+engine's: the depth test is on with a hardware depth buffer, the factor or
+the units is not 0, any one of the three offset enables is on (so with only
+the line enable on, filled triangles are offset, which GL does not do), and
+every face drawn is filled. A triangle of any other polygon mode is offset by
+the driver on the host and leaves bit 28 clear (*software expectation*). The
+model tests bit 28 alone.
+
+A triangle drawn with bit 28 set has ``o`` added to the window z of each
+fragment before the depth is encoded, and the sum is clamped to 0 to 1
+(*approximation*; the engine adding the factor times the larger depth slope
+plus the units, as the driver's host path does, is *inferred*). In the model's
+integers, with window z as ``z * 0x3fffffff``, the same for either winding:
+
+.. code-block:: none
+
+   F = trunc(factor * 65536), at most 2^36 either way, 0 for NaN
+   U = trunc(units_word * 0x3fffffff), at most 0x3fffffff either way, 0 for NaN
+   m = max(|dz/dx|, |dz/dy|)      per pixel, from the plane through the three
+                                  vertex z, exactly, as a fraction
+   o = trunc(F * m / 65536) + U,  at most 0x3fffffff either way
+   z' = clamp(z + o, 0, 0x3fffffff)
+
+Both conversions and the division truncate toward zero, as the model's vertex
+z does. A units value of 1 is the depth step 2^-24 or 2^-16 times
+``0x3fffffff`` and truncated: 63 for 24 bits and 16383 for 16 bits, so a unit
+is just under one step of the stored depth (*approximation*). With bit
+28 clear, or both words 0, no fragment changes. The offset is the same on the
+CPU path and the GPU path: the CPU works out ``o`` once per triangle and the
+kernel adds and clamps.
+
+The slope measure (the larger partial derivative, not the root of the sum of
+squares), per-triangle against per-fragment slope, the number format of the
+sum (window float, 24-bit integer or the 16-bit code), its rounding, the
+clamp, the sign when the viewport's depth scale is mirrored, and whether bit
+28 changes points and lines are each *unknown*, and the model's choice for
+each is an *approximation*. The model offsets neither points nor lines and
+logs once that a point or line was drawn with bit 28 set.
+
+The tests discriminate the model's formula, not the hardware's. They pin the
+offset as an exact integer, and the stored 24-bit depth word as an exact value,
+for a factor, units, negative values, NaN, values beyond the clamps, either
+winding of the triangle and bit 28 clear. Scenes of triangles under a depth
+test, where the offset decides which of two wins, are drawn on the CPU path and
+the GPU path and must leave the same words. No reading fixes the unknowns.
 
 3D lighting
 ===========
@@ -951,7 +1010,7 @@ never runs between guest accesses; with ``x-gpu`` the shell waits for the
 engine's thread to finish what is queued before it resets, stops the guest or
 saves, so either way a stream never holds a half-run node. The
 stream is version 3: the shell's own layout, with the engine's state version
-(3) beside the blob. The layouts before the engine moved behind the shared
+(5) beside the blob. The layouts before the engine moved behind the shared
 engine interface (versions 1 and 2) are refused, as is an engine state of an
 older version.
 
@@ -1051,10 +1110,11 @@ sources it reads, and a table from page frame to pool slot (page frames below
 
 The engine records each triangle the kernels support into a batch instead of
 rasterising it. The set-up that decides what is drawn (cull, winding, back
-colours, the 1/64 snap) is the CPU's. The kernels do the rest per pixel in
-integers: the top-left rule on exact 64-bit edge functions, the weights, the
-scissor, the window clip and, in the order of the fragment stages above, the
-colour sum, fog, the alpha test, the stencil and depth tests in both depth
+colours, the 1/64 snap, the polygon offset of the triangle) is the CPU's.
+The kernels do the rest per pixel in integers: the top-left rule on exact
+64-bit edge functions, the weights, the scissor, the window clip and, in the
+order of the fragment stages above, the colour sum, fog, the alpha test, the
+triangle's offset added to z, the stencil and depth tests in both depth
 formats, blend or logic operation, the colour mask and the colour store at 16
 or 32 bits. A batch closes, runs, and has the pages its kernels stored to
 written back to guest RAM:
@@ -1073,9 +1133,9 @@ written back to guest RAM:
   the tiles of a batch run in parallel and only a tile's own primitives are
   ordered.
 
-Polygon offset, dither and polygon stipple do not send a triangle to the CPU:
-the kernels draw it without them, as the CPU reference does, and the engine adds
-the CPU's note once (*approximation*).
+Dither and polygon stipple do not send a triangle to the CPU: the kernels draw
+it without them, as the CPU reference does, and the engine adds the CPU's note
+once (*approximation*).
 
 Primitives the kernels do not support run on the CPU against guest RAM, in
 order: a point or line of a 3D draw, an 8-bit or flat (linear) colour buffer of
@@ -1487,8 +1547,11 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        environment colour, and a missing middle level
      - *unknown*
      - A texture of each, under SGI's driver; the specification
-   * - Polygon offset, dither and stipple of 3D primitives, and video in and
-       out
+   * - Polygon offset's slope measure, number format, rounding, clamp, sign
+       under a mirrored depth scale, and effect on points and lines
+     - *approximation*
+     - A depth read-back or a screenshot of coplanar decals from a 320 or 540
+   * - Dither and polygon stipple of 3D primitives, and video in and out
      - not covered here
      - A later page. The 3D path logs each once and ignores it
 
@@ -1508,7 +1571,7 @@ triangles, both depth formats with every comparison, a cube, culled, clipped
 and unbacked triangles, scissor, window clip and origin, 16-bit colour, depth
 only, the CPU fallback in order with GPU triangles, a small pool, a full batch,
 a table entry rewritten between triangles, a ring of nodes, the pool kept
-current by the engine's own stores alone, and 200 random streams. Each of five changes
+current by the engine's own stores alone, polygon offset, and 200 random streams. Each of five changes
 to a kernel's text (edge rule, depth table, depth shift, colour packing, a
 rounding term) must fail the comparison. The fragment stages are tested in
 three ways. The arithmetic runs on the adapter over whole input ranges against
@@ -1523,7 +1586,7 @@ the pinning scene of each stage drawing on the kernel. And one change to a
 constant or an operand in each stage's kernel text (colour sum, fog and its
 interpolation, alpha test reference and mask, blend rounding and factors, the
 16-bit blend, logic operation, colour mask, stencil operation, write mask,
-read mask and function) must make a scene differ. They need an adapter and skip
+read mask and function, the offset's add and its two clamps) must make a scene differ. They need an adapter and skip
 without one (``COBALT_REQUIRE_GPU=1`` makes that a failure).
 The 3D path has pinning tests for coverage and the edge rule, snapping,
 shading, the viewport and matrix paths, depth in both formats and every

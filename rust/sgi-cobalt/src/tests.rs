@@ -28,6 +28,7 @@ const H_LOGIC: u32 = 0x92ca_9020;
 const H_CLEAR: u32 = 0x99ce_00a0;
 const H_TEX: u32 = 0x93cc_0080;
 const H_BIAS: u32 = 0x0423_0040;
+const H_POLY_OFFSET: u32 = 0x932a_c040;
 const H_KEY: u32 = 0x924a_5040;
 const H_CLIP: u32 = 0x9825_0160;
 const H_ORIGIN: u32 = 0x9845_b020;
@@ -1431,10 +1432,10 @@ fn class_11_packets_load_table_entries_and_descriptors() {
 #[test]
 fn unmodelled_packets_are_skipped_and_logged_once() {
     let mut r = Rig::new();
-    // A polygon offset packet, twice: 2 payload dwords each.
+    // A packet at 0x4c6, twice: 2 payload dwords each.
     let mut p = Vec::new();
     for _ in 0..2 {
-        p.push(0x932a_c040);
+        p.push(0x98c0_0040);
         p.extend([0u32; 2]);
     }
     p.extend([H_COLOUR, 4]);
@@ -1470,6 +1471,7 @@ fn state_survives_export_and_import() {
         H_PRIM,
         0xa000_0000,
     ]);
+    p.extend([H_POLY_OFFSET, 0x11, 0x22]);
     p.extend([H_PORT, f(1), f(1), H_STIPPLE, 1, 0xabcd]);
     p.extend([H_CLIP, 0x0800_0000, 2 << 16 | 8, 3 << 16 | 20]);
     p.extend([0; 8]);
@@ -1484,6 +1486,7 @@ fn state_survives_export_and_import() {
     other.import(&words);
     assert!(other.st == r.e.st);
     assert_eq!(other.st.clip[..3], [0x0800_0000, 2 << 16 | 8, 3 << 16 | 20]);
+    assert_eq!(other.st.poly_offset, [0x11, 0x22]);
 }
 
 /// What the shared pool map (the CPU's pool window beside a walk) reads at pool offset 0.
@@ -1709,6 +1712,9 @@ fn a_dump_saves_the_state_as_packets_that_restore_it() {
         8,
         H_PRIM,
         0xa000_0000,
+        H_POLY_OFFSET,
+        2.0f32.to_bits(),
+        0.25f32.to_bits(),
     ]);
     r.run(&p);
     // The saved-state node: header at unit 600, data from 601, 26 units,
@@ -1764,6 +1770,7 @@ fn a_dump_saves_the_state_as_packets_that_restore_it() {
         (a.bias, a.poly_stipple, a.line_pattern, a.line_repeat),
         (b.bias, b.poly_stipple, b.line_pattern, b.line_repeat)
     );
+    assert_eq!(a.poly_offset, [2.0f32.to_bits(), 0.25f32.to_bits()]);
     // Its long chain loaded the registers.
     assert_eq!((e.read(CHAIN_NEXT), e.read(TEX_ID)), (128 << 12, 5));
 }

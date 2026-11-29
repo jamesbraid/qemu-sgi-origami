@@ -7,7 +7,7 @@ use bytemuck::{Pod, Zeroable};
 use super::tex::{self, TexCfg};
 use super::xfer::XferCfg;
 use crate::draw::{corner, origin, surface};
-use crate::draw3d::{Win, WIN};
+use crate::draw3d::{polygon_offset, Win, WIN};
 use crate::engine::State;
 use crate::pixel::{colour_to_pixel, test_mask, Depth};
 use crate::regs::{mode, TLB_ENTRIES};
@@ -31,9 +31,9 @@ const EDGE: i64 = 4095;
 /// Doubled areas from here up need 128-bit products in the kernel.
 pub(super) const AREA_LIMIT: i64 = 1 << 34;
 
-/// State bits a triangle must not have for the kernel to draw it. Polygon
-/// offset, dither and stipple are no-ops in the CPU reference, which only
-/// notes them, so the kernel draws those and the engine adds the note.
+/// State bits a triangle must not have for the kernel to draw it. Dither and
+/// stipple are no-ops in the CPU reference, which only notes them, so the
+/// kernel draws those and the engine adds the note.
 const CPU_ONLY: u32 = mode::PIXEL_XFER;
 
 pub(super) const SMOOTH: u32 = 1;
@@ -76,6 +76,8 @@ pub(super) struct Rec {
     pub fog: u32,
     /// 1 for a transfer's line, whose `xy` are its end pixels.
     pub kind: u32,
+    /// The triangle's polygon offset in window z, added to each fragment's.
+    pub zoff: i32,
     pub tex: [TexV; 3],
 }
 
@@ -438,6 +440,7 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
         flat_sec,
         fog: (a.fog & 0xff) | (b.fog & 0xff) << 8 | (c.fog & 0xff) << 16,
         kind: 0,
+        zoff: polygon_offset(st, [&a, &b, &c].map(|v| [v.x, v.y, i64::from(v.z)])),
         tex: [a.tex, b.tex, c.tex],
     };
     // State a stage is off for stays zero, so a stale register does not make a new slot.
