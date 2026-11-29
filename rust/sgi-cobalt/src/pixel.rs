@@ -135,6 +135,13 @@ pub fn blend(word: u32, k: u32, s: u32, d: u32) -> u32 {
     })
 }
 
+/// The buffer pixel after blending colour word `s` over its pixel `dst`. A
+/// buffer without alpha reads as opaque.
+pub fn blend_into(word: u32, k: u32, s: u32, dst: u32, depth: Depth) -> u32 {
+    let seen = pixel_to_test_word(dst, depth) | if depth == Depth::B16 { 0xff } else { 0 };
+    colour_to_pixel(blend(word, k, s, seen), depth)
+}
+
 /// A stencil operation on the stored byte `s` with reference `r`: keep, zero,
 /// replace, increment, decrement (both clamped) or invert; a bad code keeps.
 pub fn stencil_op(code: u32, s: u32, r: u32) -> u32 {

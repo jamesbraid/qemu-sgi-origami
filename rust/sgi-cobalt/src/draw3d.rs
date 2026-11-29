@@ -7,8 +7,7 @@ use crate::draw::{read_span, surface};
 use crate::engine::State;
 use crate::mem::Memory;
 use crate::pixel::{
-    blend, colour_to_pixel, compare, depth16_encode, pixel_to_test_word, rop, stencil_op,
-    test_mask, Depth,
+    blend_into, colour_to_pixel, compare, depth16_encode, rop, stencil_op, test_mask, Depth,
 };
 use crate::regs::mode;
 use crate::rendering_engine::{
@@ -495,10 +494,7 @@ impl<'a> Target<'a> {
             }
             let dst = d.depth.load(&b);
             if let Some((word, k)) = self.blend {
-                // A buffer without alpha reads as opaque.
-                let widened =
-                    pixel_to_test_word(dst, d.depth) | if d.depth == Depth::B16 { 0xff } else { 0 };
-                pixel = colour_to_pixel(blend(word, k, rgba, widened), d.depth);
+                pixel = blend_into(word, k, rgba, dst, d.depth);
             }
             if let Some(op) = self.logic {
                 pixel = rop(op, pixel, dst) & d.depth.mask();

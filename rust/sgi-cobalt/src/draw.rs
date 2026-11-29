@@ -4,7 +4,9 @@
 
 use crate::engine::State;
 use crate::mem::{LogKind, Memory};
-use crate::pixel::{colour_to_pixel, compare, pixel_to_test_word, rop, test_mask, Depth};
+use crate::pixel::{
+    blend_into, colour_to_pixel, compare, pixel_to_test_word, rop, test_mask, Depth,
+};
 use crate::regs::{mode, prim, COLOUR_TYPE_LUMINANCE8, TYPE_GLYPH};
 use crate::rendering_engine::{
     color_format, color_test_mode, fb_addr, logic_op, prim_mode, texgen_format, texgen_mode,
@@ -543,6 +545,8 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
     }
     let op = logic_op(st);
     let keyed = st.mode & mode::COLOUR_TEST != 0;
+    // A logic operation replaces a blend, as in 3D.
+    let blended = xfer && !glyph && op.is_none() && st.mode & mode::BLEND != 0;
     let fg = foreground(st, d.depth);
     let bpp = d.depth.bytes();
     for c in visible(st, r, d.surf.is_flat()) {
@@ -566,9 +570,16 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
                         continue;
                     }
                 }
-                let src = if glyph { fg } else { t };
-                d.depth
-                    .store(combine(op, d.depth, src, d.depth.load(px)), px);
+                let dst = d.depth.load(px);
+                let src = if glyph {
+                    fg
+                } else if blended {
+                    let s = pixel_to_test_word(t, sdepth);
+                    blend_into(st.blend[0], st.blend[1], s, dst, d.depth)
+                } else {
+                    t
+                };
+                d.depth.store(combine(op, d.depth, src, dst), px);
             }
             if !write_span(mem, &d.surf, at, y as u32, &row) {
                 return fault(mem);

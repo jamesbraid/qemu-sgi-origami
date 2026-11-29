@@ -388,6 +388,16 @@ no driver decides it for a screen buffer.
      - The source is read as a texture of the same format, in texel units
        with a bias of one half; it is read before anything is written, so
        overlapping copies behave as a move whatever the direction bits say.
+       With the blend bit set and the logic operation bit clear each source
+       texel is blended over the destination pixel by the blend packet, as in
+       3D (see Blend below). Windows 2000's alpha blend sets it with the word
+       ``0xba000000`` and the alpha in the constant (*software expectation*:
+       ``vAlphaBlend`` at ``0x319ac`` of Windows 2000's ``sgcodd.dll`` stores
+       the word before its copy; no instruction of the NT 4.0 driver's
+       ``vCopyBlt`` at ``0x12e30`` or its siblings stores the field that
+       enables the blend). A texture fill takes no blend (*unknown*, see
+       below), and the rounding is the 3D one, to the nearest byte
+       (*approximation*; the hardware's is *unknown*).
      - *inferred*
    * - Stretch
      - Nearest texel, taking the source position at the left and top edge of
@@ -836,9 +846,11 @@ pixel-pipe mode word bit is set.
   has no stencil byte in any reading, so the test is skipped there and logged
   once (*unknown*). The stencil test runs before the depth test, as in GL
   (*approximation*).
-- Blend (bit 23). Header ``0x928a7040``: word 1 holds the destination factor
-  in bits 31:28, the source factor in 27:24 and the equation in 23:20, word 2
-  the constant colour with red in 31:24 and alpha in 7:0. Equations are add 0,
+- Blend (bit 23), which a pixel transfer takes too: a screen copy of the
+  display driver, as the line and triangle transfers do. Header
+  ``0x928a7040``: word 1 holds the destination factor in bits 31:28, the
+  source factor in 27:24 and the equation in 23:20, word 2 the constant colour
+  with red in 31:24 and alpha in 7:0. Equations are add 0,
   minimum 1, maximum 2, subtract 3 and reverse subtract 4; factors are zero 0,
   one 1, the other operand's colour 2 and its complement 3 (the destination's
   for the source factor, the source's for the destination factor), source
@@ -1574,6 +1586,14 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - *unknown*
      - A trace of the miniport's swap copy and of the driver's overlapping
        copy; the specification
+   * - Rounding of a blended copy (Windows 2000's alpha blend), whether the
+       blend of an 8-bit copy means anything, the alpha of a 16-bit source
+       texel (a copy reads 0, a triangle copy reads bit 0, which differs only
+       under a source-alpha blend word), and whether the blend bit does
+       anything for a texture fill, which the model ignores
+     - *approximation*, *unknown*
+     - A pixel capture of a Windows 2000 alpha blend of known colours, or
+       the specification
    * - 3D texturing: the sampling position, filter weights and level of
        detail arithmetic, the shared small-level rows, the base-format rules
        of the environment functions and perspective correction
