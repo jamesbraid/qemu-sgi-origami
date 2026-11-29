@@ -29,11 +29,13 @@ from qemu.utils import hvf_available, kvm_available, tcg_available
 
 from .archive import archive_extract
 from .asset import Asset
-from .config import BUILD_DIR, dso_suffix
+from .config import BUILD_DIR, build_flavor, dso_suffix
 from .uncompress import uncompress
 
 
 class QemuBaseTest(unittest.TestCase):
+
+    _flavor_reported = False
 
     def uncompress(self, compressed, target=None, format=None):
         '''
@@ -232,6 +234,12 @@ class QemuBaseTest(unittest.TestCase):
         self.qmplog = logging.getLogger('qemu.qmp')
         self.qmplog.setLevel(logging.DEBUG)
         self.qmplog.addHandler(self._log_fh)
+
+        flavor = f'{self.qemu_bin}: {build_flavor(self.qemu_bin)}'
+        self.log.info('QEMU binary %s', flavor)
+        if not QemuBaseTest._flavor_reported:
+            QemuBaseTest._flavor_reported = True
+            print(f'QEMU binary {flavor}', file=sys.stderr)
 
         if not self.assets_available():
             self.skipTest('One or more assets is not available')
