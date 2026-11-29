@@ -28,7 +28,10 @@
 #define NI(base, reg)       ((base) + UINT64_C(0x680000) + (reg))
 #define RTC_LOCAL           0x4200
 #define RT_COUNTER(base)    ((base) + UINT64_C(0x30100))
-#define RT_TICK_NS          800
+/* (maximum count + 1) * 10 ns: 100 at reset, 79 and 159 as written below. */
+#define RT_TICK_NS          1010
+#define RT_TICK_79_NS       800
+#define RT_TICK_159_NS      1600
 #define REVISION            0x0000
 #define SCRATCH(n)          (0x8000 + (n) * 8)
 #define VECTOR_PARAMS       0xc000
@@ -240,15 +243,21 @@ static void test_global_clock_follows_the_driving_node(void)
 
     /* Node A drives; node B follows it. */
     qtest_writeq(s, LB(A_BASE, RTC_LOCAL), 0x1000004f1);
-    qtest_clock_step(s, 8 * RT_TICK_NS);
+    qtest_clock_step(s, 8 * RT_TICK_79_NS);
     g_assert_cmphex(qtest_readq(s, a), ==, 108);
     g_assert_cmphex(qtest_readq(s, b), ==, 108);
+
+    /* B's own field says 79; it counts at the driver's rate, 159. */
+    qtest_writeq(s, LB(A_BASE, RTC_LOCAL), 0x1000009f1);
+    qtest_clock_step(s, 4 * RT_TICK_159_NS);
+    g_assert_cmphex(qtest_readq(s, a), ==, 112);
+    g_assert_cmphex(qtest_readq(s, b), ==, 112);
 
     /* Node A stops driving: both hold together. */
     qtest_writeq(s, LB(A_BASE, RTC_LOCAL), 0x4f0);
     qtest_clock_step(s, 8 * RT_TICK_NS);
-    g_assert_cmphex(qtest_readq(s, a), ==, 108);
-    g_assert_cmphex(qtest_readq(s, b), ==, 108);
+    g_assert_cmphex(qtest_readq(s, a), ==, 112);
+    g_assert_cmphex(qtest_readq(s, b), ==, 112);
     qtest_quit(s);
 }
 

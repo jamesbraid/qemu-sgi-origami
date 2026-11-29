@@ -866,6 +866,7 @@ void sgi_bedrock_rt_clocks_update(SGIBedrockState *s)
 {
     g_autoptr(GPtrArray) nodes = g_ptr_array_new();
     bool drive = false;
+    uint32_t global_tick = 0;
 
     object_child_foreach_recursive(object_get_root(), bedrock_rt_collect,
                                    nodes);
@@ -876,15 +877,22 @@ void sgi_bedrock_rt_clocks_update(SGIBedrockState *s)
     for (guint i = 0; i < nodes->len; i++) {
         SGIBedrockState *n = g_ptr_array_index(nodes, i);
 
-        drive |= sgi_bedrock_lb_rt_drives_global(&n->lb);
+        if (!drive && sgi_bedrock_lb_rt_drives_global(&n->lb)) {
+            drive = true;
+            global_tick = sgi_bedrock_lb_rt_tick_ns(&n->lb);
+        }
     }
     for (guint i = 0; i < nodes->len; i++) {
         SGIBedrockState *n = g_ptr_array_index(nodes, i);
+        bool own = sgi_bedrock_lb_rt_own_clock(&n->lb);
         /* A driver selects its own clock, so it never counts itself out. */
-        bool run = drive || sgi_bedrock_lb_rt_own_clock(&n->lb);
+        bool run = drive || own;
+        /* The node's own rate on its own clock, else the driver's. */
+        uint32_t tick = own || !drive ? sgi_bedrock_lb_rt_tick_ns(&n->lb)
+                                      : global_tick;
 
-        sgi_bedrock_pi_set_rt_running(&n->pi[0], run);
-        sgi_bedrock_pi_set_rt_running(&n->pi[1], run);
+        sgi_bedrock_pi_set_rt_clock(&n->pi[0], run, tick);
+        sgi_bedrock_pi_set_rt_clock(&n->pi[1], run, tick);
     }
 }
 
