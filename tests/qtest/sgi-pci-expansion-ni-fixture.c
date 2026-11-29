@@ -681,7 +681,11 @@ static uint64_t fixture_expansion_teardown(void)
             result |= UINT64_C(1) << i;
         }
     }
-    /* Address-space destruction queues FlatView owner releases. */
+    /*
+     * Address-space destruction queues FlatView owner releases, and a
+     * head's finalizer queues its chip release: one drain per step.
+     */
+    drain_call_rcu();
     drain_call_rcu();
     drain_call_rcu();
     /* Parent, system bus and this handle each retain the child. */

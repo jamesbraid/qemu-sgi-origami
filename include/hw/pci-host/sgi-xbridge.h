@@ -10,6 +10,7 @@
 #include "system/memory.h"
 #include "hw/pci-host/sgi-dma-placement.h"
 #include "qom/object.h"
+#include "qemu/rcu.h"
 
 #define TYPE_SGI_XBRIDGE_HEAD "sgi-xbridge-head"
 OBJECT_DECLARE_SIMPLE_TYPE(SGIXBridgeHeadState, SGI_XBRIDGE_HEAD)
@@ -196,6 +197,9 @@ struct SGIXBridgeHeadState {
     AddressSpace denied_as;
     MemoryRegion flush;
     AddressSpace flush_as;
+    /* The chip this head is embedded in, held until the head finalizes. */
+    Object *container;
+    struct rcu_head release_rcu;
 };
 
 
