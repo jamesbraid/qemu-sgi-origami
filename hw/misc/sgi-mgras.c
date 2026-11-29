@@ -1714,6 +1714,20 @@ static const char *mgras_bad_width(hwaddr addr, unsigned size, bool write)
     return NULL;
 }
 
+/* The identity words; their inputs are fixed once the board is realized. */
+static uint64_t mgras_id_word(SGIMgrasState *s, hwaddr addr, unsigned size)
+{
+    uint32_t v;
+
+    if (addr == 0x000004) {
+        return (s->revision << 28) | (s->part << 12) |
+               (s->manufacturer << 1) | 1;
+    }
+    v = (uint32_t)(s->board->hq_revision & 0xf) << 28 |
+        (s->part & 0xffff) << 12 | (s->manufacturer & 0x7ff) << 1 | 1;
+    return size == 8 ? (uint64_t)v << 32 : v;
+}
+
 static uint64_t mgras_read(SGIMgrasState *s, hwaddr addr, unsigned size)
 {
     unsigned bits = size * 8;
@@ -1736,16 +1750,8 @@ static uint64_t mgras_read(SGIMgrasState *s, hwaddr addr, unsigned size)
      * bits 11:1 the manufacturer. A 64-bit read keeps the low word at zero.
      */
     case 0x000000:
-        {
-        uint32_t v = (uint32_t)(s->board->hq_revision & 0xf) << 28 |
-                     (s->part & 0xffff) << 12 |
-                     (s->manufacturer & 0x7ff) << 1 | 1;
-
-        return size == 8 ? (uint64_t)v << 32 : v;
-    }
     case 0x000004:
-        return (s->revision << 28) | (s->part << 12) |
-               (s->manufacturer << 1) | 1;
+        return mgras_id_word(s, addr, size);
     case 0x000024:
         return s->control;
     case 0x000030:
@@ -1804,7 +1810,7 @@ static uint64_t mgras_read(SGIMgrasState *s, hwaddr addr, unsigned size)
     }
     slot = mgras_plain_slot(addr);
     if (slot >= 0) {
-        return s->plain[slot];
+        return qatomic_read(&s->plain[slot]);
     }
     mgras_error(s, addr, size, "unsupported read");
     return 0;
@@ -1953,7 +1959,7 @@ static void mgras_write(SGIMgrasState *s, hwaddr addr, uint64_t value,
     }
     slot = mgras_plain_slot(addr);
     if (slot >= 0) {
-        s->plain[slot] = v;
+        qatomic_set(&s->plain[slot], v);
         if (addr == 0x040000) {
             mgras_engine_write(s, HQ3_CFIFO_HIGH_MARK, 32, v);
         } else if (addr == 0x040008) {
@@ -2052,6 +2058,47 @@ static bool mgras_poll(SGIMgrasState *s, hwaddr addr, unsigned size,
     return true;
 }
 
+/*
+ * A slot whose store only sets plain[]. 0x040000 and 0x040008 also move the
+ * engine's FIFO marks and 0x011058 clears enable bits, so they keep the BQL.
+ */
+static int mgras_fast_slot(hwaddr addr)
+{
+    if (addr == 0x040000 || addr == 0x040008 ||
+        addr == MGRAS_HQ_ENABLE_CLEAR) {
+        return -1;
+    }
+    return mgras_plain_slot(addr);
+}
+
+/* The shell's own words: plain slots and the identity, false if not one. */
+static bool mgras_read_own(SGIMgrasState *s, hwaddr addr, unsigned size,
+                           uint64_t *value)
+{
+    int slot;
+
+    if (addr == 0x000000 || addr == 0x000004) {
+        if (mgras_bad_width(addr, size, false)) {
+            return false;
+        }
+        *value = mgras_id_word(s, addr, size);
+        return true;
+    }
+    slot = size == 4 ? mgras_fast_slot(addr) : -1;
+    if (slot < 0) {
+        return false;
+    }
+    *value = qatomic_read(&s->plain[slot]);
+    return true;
+}
+
+/* The sequence number is a shared atomic: take one only if a trace reads it. */
+static bool mgras_mmio_trace_on(void)
+{
+    return trace_event_get_state_backends(TRACE_SGI_MGRAS_MMIO) ||
+           trace_event_get_state_backends(TRACE_SGI_MGRAS_CONTROL_MMIO);
+}
+
 static MemTxResult mgras_mmio_read_locked(void *opaque, hwaddr addr,
                                           uint64_t *data, unsigned size)
 {
@@ -2088,6 +2135,21 @@ static MemTxResult mgras_mmio_read(void *opaque, hwaddr addr, uint64_t *data,
     SGIMgrasState *s = opaque;
     bool done;
 
+    if (s->lockless_plain && !bql_locked() &&
+        mgras_read_own(s, addr, size, data)) {
+        if (!sgi_head_work_enter()) {
+            *data = 0;
+            return MEMTX_ACCESS_ERROR;
+        }
+        sgi_head_work_leave();
+        qatomic_set(&s->test_fast_plain,
+                    qatomic_read(&s->test_fast_plain) + 1);
+        if (mgras_mmio_trace_on()) {
+            mgras_trace_read(qatomic_fetch_inc(&s->trace_sequence), addr,
+                             *data, size);
+        }
+        return MEMTX_OK;
+    }
     if (!bql_locked() && mgras_read_is_lockless(s, addr, size)) {
         if (!sgi_head_work_enter()) {
             *data = 0;
@@ -2162,6 +2224,7 @@ static MemTxResult mgras_mmio_write(void *opaque, hwaddr addr,
     bool done;
     uint64_t sequence;
     const char *why;
+    int slot;
 
     if (!counted && !bql_locked() && mgras_store_is_lockless(s, addr, size)) {
         if (!sgi_head_work_enter()) {
@@ -2174,6 +2237,22 @@ static MemTxResult mgras_mmio_write(void *opaque, hwaddr addr,
                         qatomic_read(&s->test_fast_stores) + 1);
             return MEMTX_OK;
         }
+    }
+    slot = counted || !s->lockless_plain || size != 4 ? -1 :
+           mgras_fast_slot(addr);
+    if (slot >= 0 && !bql_locked() && !mgras_bad_width(addr, size, true)) {
+        if (!sgi_head_work_enter()) {
+            return MEMTX_ACCESS_ERROR;
+        }
+        qatomic_set(&s->plain[slot], value);
+        sgi_head_work_leave();
+        qatomic_set(&s->test_fast_plain,
+                    qatomic_read(&s->test_fast_plain) + 1);
+        if (mgras_mmio_trace_on()) {
+            mgras_trace_write(qatomic_fetch_inc(&s->trace_sequence), addr,
+                              value, size);
+        }
+        return MEMTX_OK;
     }
     BQL_LOCK_GUARD();
     if (addr == MGRAS_FIFO || addr == MGRAS_COMMAND) {
@@ -2947,6 +3026,8 @@ static void mgras_instance_init(Object *obj)
                                    &s->test_slow_stores, OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-fast-polls",
                                    &s->test_fast_polls, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-fast-plain",
+                                   &s->test_fast_plain, OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-retraces", &s->retraces,
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-swaps", &s->swaps_seen,
@@ -2972,6 +3053,8 @@ static const Property mgras_properties[] = {
     DEFINE_PROP_BOOL("x-gpu", SGIMgrasState, gpu_enabled, false),
     /* The engine runs each store in the call, for tests that need no waits. */
     DEFINE_PROP_BOOL("x-engine-inline", SGIMgrasState, engine_inline, false),
+    /* Off only to compare: the shell's plain registers then take the BQL. */
+    DEFINE_PROP_BOOL("x-lockless-plain", SGIMgrasState, lockless_plain, true),
     DEFINE_PROP_BOOL("x-test-option-window", SGIMgrasState,
                      test_option_window, false),
     DEFINE_PROP_BOOL("x-test-hold-bh", SGIMgrasState, test_hold_bh, false),

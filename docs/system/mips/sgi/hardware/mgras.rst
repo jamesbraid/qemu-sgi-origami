@@ -1408,8 +1408,11 @@ queue behind the work, up to 65,536 operations, after which the store waits
 with the big lock released. Every other access waits until the work has
 finished. That a board runs a list after the store that started it is
 *inferred* from the drivers' waits. Work still running is finished before the
-machine stops, so it never migrates. A register access from inside a graphics
-head's own work, such as one board's DMA aimed at another's registers, is
+machine stops, so it never migrates. The shell's identity words and the
+registers that only hold what is written, such as ``0x040068`` and
+``0x040070``, are answered with the big lock released and without waiting
+for the engine: no work changes them. A register access from inside a
+graphics head's own work, such as one board's DMA aimed at another's registers, is
 refused with a bus error and logged.
 
 .. _sgi-mgras-ge:
