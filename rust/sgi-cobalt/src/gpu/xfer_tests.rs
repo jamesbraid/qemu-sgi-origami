@@ -531,6 +531,25 @@ fn constant_alpha_copy(alpha: u32) -> XScene {
     s
 }
 
+/// A 32-bit copy of 24 by 6 pixels over itself, as two triangles, moved by
+/// `(dx, dy)`: the source and destination share pages.
+fn overlapping_copy(dx: i32, dy: i32) -> XScene {
+    let mut s = scene(29);
+    let screen = word(false, 4, 2, SCREEN_ID as u32);
+    s.state = vec![H_FORMAT, screen, H_TEX, screen, 0, 0, 0];
+    s.state.extend([H_MODE, mode::TEXTURE | mode::PIXEL_XFER]);
+    s.state.extend([H_BIAS, fl(0.5), fl(0.5)]);
+    let (sx, sy, w, h) = (40.0f32, 20.0f32, 24.0f32, 6.0f32);
+    let (tx, ty) = (sx - dx as f32, sy - dy as f32);
+    let v = |ox: f32, oy: f32| vert(tx + ox, ty + oy, sx + ox, sy + oy);
+    s.prims = vec![
+        P::Tri([v(0.0, 0.0), v(w, 0.0), v(w, h)]),
+        P::Tri([v(0.0, 0.0), v(w, h), v(0.0, h)]),
+    ];
+    s.meta = format!("overlapping copy {dx} {dy}");
+    s
+}
+
 #[test]
 fn a_constant_alpha_blend_of_a_copy_matches_the_cpu() {
     let Some(a) = adapter() else { return };
@@ -540,6 +559,25 @@ fn a_constant_alpha_blend_of_a_copy_matches_the_cpu() {
         let (stats, g) = same(&s, gpu);
         gpu = g;
         assert_eq!(stats.transfers, 3, "{}: {stats:?}", s.meta);
+    }
+}
+
+/// A primitive that reads pixels it stores is the CPU's, whichever way the
+/// copy moves.
+#[test]
+fn an_overlapping_copy_in_every_direction_is_the_cpus() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = new_gpu(&a, POOL_PAGES);
+    for (dx, dy) in [(3, 2), (3, -2), (-3, -2), (-3, 2), (3, 0), (0, 2)] {
+        let s = overlapping_copy(dx, dy);
+        let (stats, g) = same(&s, gpu);
+        gpu = g;
+        assert_eq!(
+            (stats.transfers, stats.cpu),
+            (0, 2),
+            "{}: {stats:?}",
+            s.meta
+        );
     }
 }
 

@@ -388,6 +388,13 @@ no driver decides it for a screen buffer.
      - The source is read as a texture of the same format, in texel units
        with a bias of one half; it is read before anything is written, so
        overlapping copies behave as a move whatever the direction bits say.
+       The display driver words an overlapping copy ``0x80000500``,
+       ``0x80000100``, ``0x80000300`` or ``0x80000700`` (*software
+       expectation*: ``vCopyBlt`` at ``0x12e30`` of the NT 4.0
+       ``sgcodd.dll`` writes them), bit 9 set when the source's left edge is
+       left of the destination's and bit 10 when its top edge is not above the
+       destination's (*inferred*), the order a hardware scan has to take to
+       read before it writes; a move gives the same pixels in all four cases.
        With the blend bit set and the logic operation bit clear each source
        texel is blended over the destination pixel by the blend packet, as in
        3D (see Blend below). Windows 2000's alpha blend sets it with the word
@@ -1581,8 +1588,9 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - *approximation*
      - Pinning tests in ``tests/xfer.rs``; a capture of a draw, read or copy
        of each format, with a matrix, from a real machine
-   * - Draw flags of a transfer, the direction bits of an overlapping copy,
-       and the matrix clamp words
+   * - Draw flags of a transfer, what the engine does with the direction
+       bits of an overlapping copy beyond the scan order they imply, and the
+       matrix clamp words
      - *unknown*
      - A trace of the miniport's swap copy and of the driver's overlapping
        copy; the specification
