@@ -604,8 +604,13 @@ sizes). Where a mode smaller than 1280 by 1024 sits in the frame is
 *unknown*: the kernel moves the display-ID table to end where a 1024-line
 one does, and adds a term for the screen's height to the cursor's y
 register, whose place in the sum is not settled. The model shows a smaller
-mode from the top left (*approximation*). The shell asks the engine for the
-picture when the console updates and marks the lines that changed. The
+mode from the top left (*approximation*). When the console updates, the
+shell asks the engine for the rows it drew into, composes them on a pool
+thread that holds neither the big lock nor the engine's call guard, and
+marks the lines that changed; a size change, a reset or a load shows the
+whole picture. A register access or an interrupt never waits for a compose,
+nor does the retrace unless a video tap is attached: the tap's frame is an
+update that waits. A reset, a stop, a save and a load wait too. The
 hardware cursor is the VC1's; the engine draws it into the picture and
 reports the position of its glyph's top-left pixel, which the shell gives
 viewers that steer the pointer. The VC1 has no hot spot: it is software's,

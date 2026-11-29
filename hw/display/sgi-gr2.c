@@ -15,6 +15,8 @@
 #include "qemu/module.h"
 #include "qemu/units.h"
 #include "qemu/timer.h"
+#include "qemu/aio-wait.h"
+#include "block/thread-pool.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
@@ -22,6 +24,7 @@
 #include "hw/misc/sgi-mc.h"
 #include "migration/vmstate.h"
 #include "system/address-spaces.h"
+#include "system/qtest.h"
 #include "system/runstate.h"
 #include "qom/object.h"
 #include "hw/display/sgi-gr2.h"
@@ -37,6 +40,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIGr2State, SGI_GR2)
 /* The frame buffer the engine composes, at most. */
 #define GR2_MAX_W       1280
 #define GR2_MAX_H       1024
+/* Runs of changed rows taken from the engine at a time; it joins the rest. */
+#define GR2_MAX_RUNS    16
 #define GR2_QUIESCE_NS  (10 * NANOSECONDS_PER_SECOND)
 /* An access that waits this long, with the engine silent, stops the machine. */
 #define GR2_STALL_NS    (30 * NANOSECONDS_PER_SECOND)
@@ -52,6 +57,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIGr2State, SGI_GR2)
 #define GR2_BLANK_LINES 40
 #define GR2_FRAME_LINES 1065
 
+typedef struct Gr2Compose Gr2Compose;
+
 struct SGIGr2State {
     SysBusDevice parent_obj;
 
@@ -64,6 +71,8 @@ struct SGIGr2State {
     uint32_t monitor_type;
 
     IrisEngine *engine;
+    IrisGr2Composer *composer;  /* reads the picture beside engine calls */
+    Gr2Compose *compose;        /* the pool compose in flight, until its done */
     SGIEngineHostCtx *host;
     QEMUBH *bh;
     QEMUTimer *poll;
@@ -86,6 +95,9 @@ struct SGIGr2State {
     uint32_t engine_version;
     uint32_t saved_len;
     uint8_t *saved_state;
+
+    uint32_t test_compose_delay_ms;     /* a pool compose holds this long */
+    uint64_t test_cpu_frames;           /* updates composed */
 };
 
 /* port3 is the memory boards port. The first product is the default. */
@@ -460,11 +472,80 @@ bool sgi_gr2_gdma_register(DeviceState *dev, uint32_t base)
     return sgi_mc_gdma_register_target(mc, base, GR2_WINDOW, &gr2_gdma_ops, s);
 }
 
-/*
- * The engine's newest picture into the console's: a new size is a new mode,
- * and the lines that differ are marked for the viewers.
- */
-static void gr2_refresh(SGIGr2State *s)
+/* Rows first up to end of the engine's picture are in s->next: show changes. */
+static void gr2_show_rows(SGIGr2State *s, uint32_t first, uint32_t end)
+{
+    for (uint32_t y = first; y < end; y++) {
+        size_t at = (size_t)y * s->w;
+
+        if (memcmp(s->pic + at, s->next + at, s->w * sizeof(uint32_t))) {
+            memcpy(s->pic + at, s->next + at, s->w * sizeof(uint32_t));
+            sgi_scanout_invalidate(&s->scanout, y, 1);
+        }
+    }
+}
+
+/* The rows the engine drew into, composed into s->next on any one thread. */
+typedef struct Gr2Rows {
+    uint32_t w, h;              /* the picture's size they must have */
+    uint32_t runs[2 * GR2_MAX_RUNS];
+    size_t n, composed;         /* runs taken, and how many are composed */
+    int r;
+} Gr2Rows;
+
+/* A qtest holds a pool compose between its take and its read; 0 ends it. */
+static void gr2_test_hold(SGIGr2State *s)
+{
+    int64_t t0 = g_get_monotonic_time();
+
+    while (qatomic_read(&s->test_compose_delay_ms) &&
+           g_get_monotonic_time() - t0 <
+           (int64_t)qatomic_read(&s->test_compose_delay_ms) * 1000) {
+        g_usleep(1000);
+    }
+}
+
+static void gr2_compose_rows(SGIGr2State *s, Gr2Rows *rows, bool hold)
+{
+    rows->n = rows->composed = 0;
+    rows->r = sgi_gr2_composer_take_damage(s->composer, rows->runs,
+                                           GR2_MAX_RUNS, &rows->n);
+    if (hold) {
+        gr2_test_hold(s);
+    }
+    while (rows->r == IRIS_ENGINE_OK && rows->composed < rows->n) {
+        uint32_t *run = rows->runs + 2 * rows->composed;
+        uint32_t w = 0, h = 0;
+        int r = sgi_gr2_composer_scanout_rows(s->composer, run[0], run[1],
+                                              s->next, GR2_MAX_W * GR2_MAX_H,
+                                              &w, &h);
+
+        if (r == IRIS_ENGINE_OK && (w != rows->w || h != rows->h)) {
+            r = IRIS_ENGINE_ERROR;
+        }
+        if (r == IRIS_ENGINE_OK) {
+            rows->composed++;
+        } else {
+            rows->r = r;
+        }
+    }
+}
+
+/* Show the rows composed; false: the whole picture is needed. */
+static bool gr2_show_composed(SGIGr2State *s, const Gr2Rows *rows)
+{
+    for (size_t i = 0; i < rows->composed; i++) {
+        gr2_show_rows(s, rows->runs[2 * i], rows->runs[2 * i + 1]);
+    }
+    if (rows->r == IRIS_ENGINE_FAULT) {
+        gr2_check_fault(s);
+        return true;
+    }
+    return rows->r == IRIS_ENGINE_OK;
+}
+
+/* The engine's whole picture: a new size is a new mode, else changed rows. */
+static void gr2_refresh_whole(SGIGr2State *s)
 {
     uint32_t w = 0, h = 0;
     int r = iris_engine_scanout(s->engine, 0, s->next, GR2_MAX_W * GR2_MAX_H,
@@ -484,20 +565,103 @@ static void gr2_refresh(SGIGr2State *s)
         gr2_set_mode(s);
         return;
     }
-    for (uint32_t y = 0; y < h; y++) {
-        size_t at = (size_t)y * w;
+    gr2_show_rows(s, 0, h);
+}
 
-        if (memcmp(s->pic + at, s->next + at, w * sizeof(uint32_t))) {
-            memcpy(s->pic + at, s->next + at, w * sizeof(uint32_t));
-            sgi_scanout_invalidate(&s->scanout, y, 1);
+/* The engine's newest picture into the console's, by rows if it can. */
+static void gr2_refresh(SGIGr2State *s)
+{
+    Gr2Rows rows = { .w = s->w, .h = s->h };
+
+    s->test_cpu_frames++;
+    if (s->w && s->composer) {
+        gr2_compose_rows(s, &rows, false);
+        if (gr2_show_composed(s, &rows)) {
+            return;
         }
     }
+    gr2_refresh_whole(s);
+}
+
+/* A compose on a pool thread; s->next and the composer are its alone. */
+struct Gr2Compose {
+    SGIGr2State *s;
+    Gr2Rows rows;
+    bool finished;              /* the result is shown already */
+    QemuEvent ran;
+    void (*done)(void *done_opaque);
+    void *done_opaque;
+};
+
+static int gr2_compose_job(void *opaque)
+{
+    Gr2Compose *c = opaque;
+
+    gr2_compose_rows(c->s, &c->rows, true);
+    qemu_event_set(&c->ran);
+    return 0;
+}
+
+static void gr2_compose_finish(SGIGr2State *s, Gr2Compose *c)
+{
+    c->finished = true;
+    s->test_cpu_frames++;
+    if (!gr2_show_composed(s, &c->rows)) {
+        gr2_refresh_whole(s);
+    }
+}
+
+static void gr2_compose_done(void *opaque, int ret)
+{
+    Gr2Compose *c = opaque;
+    SGIGr2State *s = c->s;
+
+    if (!c->finished) {
+        gr2_compose_finish(s, c);
+    }
+    s->compose = NULL;
+    c->done(c->done_opaque);
+    qemu_event_destroy(&c->ran);
+    g_free(c);
+}
+
+/* Whatever needs s->next or the engine still takes the compose first. */
+static void gr2_compose_wait(SGIGr2State *s)
+{
+    Gr2Compose *c = s->compose;
+
+    if (c && !c->finished) {
+        qemu_event_wait(&c->ran);
+        gr2_compose_finish(s, c);
+    }
+}
+
+/* Rows composed off the main loop; the first look is pre_update's whole. */
+static bool gr2_pre_update_async(void *opaque, void (*done)(void *),
+                                 void *done_opaque)
+{
+    SGIGr2State *s = opaque;
+    Gr2Compose *c;
+
+    if (!s->composer || s->compose || !s->w || s->fault_reported) {
+        return false;
+    }
+    c = g_new0(Gr2Compose, 1);
+    *c = (Gr2Compose) {
+        .s = s, .rows = { .w = s->w, .h = s->h },
+        .done = done, .done_opaque = done_opaque,
+    };
+    qemu_event_init(&c->ran, false);
+    s->compose = c;
+    thread_pool_submit_aio(gr2_compose_job, c, gr2_compose_done, c);
+    return true;
 }
 
 static void gr2_pre_update(void *opaque)
 {
     SGIGr2State *s = opaque;
 
+    gr2_compose_wait(s);
     if (s->engine && !s->fault_reported) {
         gr2_refresh(s);
     }
@@ -555,6 +719,8 @@ static void gr2_retrace(void *opaque)
 static const SGIHeadOps gr2_head_ops = {
     .resolve_row = gr2_resolve_row,
     .pre_update = gr2_pre_update,
+    .pre_update_async = gr2_pre_update_async,
+    .async_console = true,
     .retrace = gr2_retrace,
 };
 
@@ -576,6 +742,7 @@ static void gr2_vm_state(void *opaque, bool running, RunState state)
     if (running) {
         iris_engine_resume(s->engine);
     } else {
+        gr2_compose_wait(s);
         /* Queued work must not run on past migration's last pass. */
         gr2_quiesce(s);
     }
@@ -587,6 +754,7 @@ static void gr2_board_reset(SGIGr2State *s)
     if (!s->engine) {
         return;
     }
+    gr2_compose_wait(s);
     timer_del(s->blank_end);
     timer_del(s->fifo_fall);
     qemu_set_irq(s->irq[2], 0);
@@ -685,6 +853,7 @@ static void gr2_realize(DeviceState *dev, Error **errp)
         return;
     }
     s->engine_version = iris_engine_state_version(s->engine);
+    s->composer = sgi_gr2_composer_new(s->engine);
 
     s->pic = g_new0(uint32_t, GR2_MAX_W * GR2_MAX_H);
     s->next = g_new0(uint32_t, GR2_MAX_W * GR2_MAX_H);
@@ -700,7 +869,10 @@ static void gr2_unrealize(DeviceState *dev)
 {
     SGIGr2State *s = SGI_GR2(dev);
 
+    AIO_WAIT_WHILE_UNLOCKED(NULL, s->compose != NULL);
     qemu_del_vm_change_state_handler(s->vm_state);
+    sgi_gr2_composer_free(s->composer);
+    s->composer = NULL;
     if (s->engine) {
         iris_engine_free(s->engine);
         s->engine = NULL;
@@ -723,6 +895,7 @@ static int gr2_pre_save(void *opaque)
     g_autoptr(GByteArray) blob = g_byte_array_new();
     Error *err = NULL;
 
+    gr2_compose_wait(s);
     if (!sgi_engine_quiesce(s->engine, GR2_QUIESCE_NS, &err) ||
         !sgi_engine_save(s->engine, blob, &err)) {
         error_report_err(err);
@@ -748,6 +921,7 @@ static int gr2_post_load(void *opaque, int version_id)
     Error *err = NULL;
     int ret = 0;
 
+    gr2_compose_wait(s);
     if (s->engine_version != iris_engine_state_version(s->engine)) {
         error_report("sgi-gr2: the stream's engine state is version %u, "
                      "this build's is %u", s->engine_version,
@@ -805,6 +979,14 @@ static void gr2_init(Object *obj)
     sysbus_init_irq(sbd, &s->irq[0]);
     sysbus_init_irq(sbd, &s->irq[1]);
     sysbus_init_irq(sbd, &s->irq[2]);
+    if (qtest_driver()) {
+        object_property_add_uint32_ptr(obj, "x-test-compose-delay-ms",
+                                       &s->test_compose_delay_ms,
+                                       OBJ_PROP_FLAG_READWRITE);
+        object_property_add_uint64_ptr(obj, "x-test-cpu-frames",
+                                       &s->test_cpu_frames,
+                                       OBJ_PROP_FLAG_READ);
+    }
 }
 
 static void gr2_class_init(ObjectClass *klass, const void *data)
