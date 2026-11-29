@@ -39,12 +39,10 @@
  * function 0 spawns an identical MAC at function 1 of the same slot, each
  * function an independent instance of this
  * same code; and the BCM5701 serial EEPROM controller, with optional raw
- * BlockBackend storage and no synthesized image. EEPROM transfers complete
- * synchronously; the delay register only reads back, and direct serial pins
- * are unsupported. A write to a register with no modelled behaviour logs
- * LOG_UNIMP
- * and is stored so a read-back still
- * round-trips.
+ * BlockBackend storage and a read-only default image without one. EEPROM
+ * transfers complete synchronously; the delay register only reads back, and
+ * direct serial pins are unsupported. A write to a register with no modelled
+ * behaviour logs LOG_UNIMP and is stored so a read-back still round-trips.
  *
  * Not modelled: the statistics block's DMA to host memory, on the Statistics
  * Ticks budget (0x3C28, 0x3C30/0x3C34);
@@ -68,6 +66,7 @@
  */
 
 #include "qemu/osdep.h"
+#include <zlib.h>
 #include "qemu/bswap.h"
 #include "qemu/log.h"
 #include "qemu/main-loop.h"
@@ -228,6 +227,16 @@ DECLARE_INSTANCE_CHECKER(Bcm570xState, BCM570X, TYPE_BCM570X)
 #define BCM570X_EEPROM_MIN_SIZE     4
 #define BCM570X_EEPROM_MAX_SIZE     65536
 #define BCM570X_EEPROM_NO_DEVICE_ID UINT8_MAX
+
+/* Default image when no backing is given: the 0x100 bytes tg3 self-tests. */
+#define BCM570X_EEPROM_DEFAULT_SIZE 0x100
+#define BCM570X_EEPROM_MAGIC        0x669955aau     /* tg3 TG3_EEPROM_MAGIC */
+#define BCM570X_EEPROM_BOOT_CSUM    0x10            /* CRC of bytes 0x00-0x0f */
+#define BCM570X_EEPROM_MFG_START    0x74
+#define BCM570X_EEPROM_MFG_CSUM     0xfc            /* CRC of bytes 0x74-0xfb */
+#define BCM570X_EEPROM_MAC_TAG_OFF  0x7c            /* tag, then the address */
+#define BCM570X_EEPROM_HWCFG_OFF    0xc8
+#define BCM570X_HWCFG_MEDIA_COPPER  0x00000010u
 
 /* The DMA engines' test path, as tg3's 5701 self-test drives it. */
 #define BCM570X_RDMAC_MODE          0x4800
@@ -513,6 +522,8 @@ struct Bcm570xState {
     uint16_t subsystem_id;
 
     BlockBackend *eeprom_blk;
+    uint8_t eeprom_default[BCM570X_EEPROM_DEFAULT_SIZE];
+    bool eeprom_has_default;
     uint8_t eeprom_device_id;
     uint64_t eeprom_length;
     bool eeprom_configured;
@@ -610,36 +621,44 @@ static bool bcm570x_eeprom_access(Bcm570xState *s, uint32_t command)
     uint32_t word = (command & BCM570X_EEPROM_WORD_ADDR) >> 2;
     uint32_t offset = word * sizeof(bytes);
     uint32_t value;
+    uint64_t length;
+    uint8_t device_id;
     int ret;
 
-    if (!s->eeprom_blk) {
+    if (!s->eeprom_blk && !s->eeprom_has_default) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "bcm570x: EEPROM access to device %u word 0x%x "
                       "has no configured backing\n",
                       (command & BCM570X_EEPROM_DEVICE_ID) >> 26, word);
         return false;
     }
-    if (((command & BCM570X_EEPROM_DEVICE_ID) >> 26) !=
-        s->eeprom_device_id) {
+    /* bge and tg3 both address device 0, which the default image answers. */
+    device_id = s->eeprom_blk ? s->eeprom_device_id : 0;
+    length = s->eeprom_blk ? s->eeprom_length : BCM570X_EEPROM_DEFAULT_SIZE;
+    if (((command & BCM570X_EEPROM_DEVICE_ID) >> 26) != device_id) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "bcm570x: EEPROM device ID %u is not configured\n",
                       (command & BCM570X_EEPROM_DEVICE_ID) >> 26);
         return false;
     }
-    if (offset > s->eeprom_length - sizeof(bytes)) {
+    if (offset > length - sizeof(bytes)) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "bcm570x: EEPROM word 0x%x is outside the %" PRId64
-                      "-byte backing\n", word, (int64_t)s->eeprom_length);
+                      "-byte backing\n", word, (int64_t)length);
         return false;
     }
 
     if (command & BCM570X_EEPROM_READ) {
-        ret = blk_pread(s->eeprom_blk, offset, sizeof(bytes), bytes, 0);
-        if (ret < 0) {
-            qemu_log_mask(LOG_GUEST_ERROR,
-                          "bcm570x: EEPROM read at byte offset 0x%x failed: "
-                          "%s\n", offset, strerror(-ret));
-            return false;
+        if (s->eeprom_blk) {
+            ret = blk_pread(s->eeprom_blk, offset, sizeof(bytes), bytes, 0);
+            if (ret < 0) {
+                qemu_log_mask(LOG_GUEST_ERROR,
+                              "bcm570x: EEPROM read at byte offset 0x%x "
+                              "failed: %s\n", offset, strerror(-ret));
+                return false;
+            }
+        } else {
+            memcpy(bytes, s->eeprom_default + offset, sizeof(bytes));
         }
         value = (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
                 ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
@@ -647,7 +666,7 @@ static bool bcm570x_eeprom_access(Bcm570xState *s, uint32_t command)
         return true;
     }
 
-    if (s->eeprom_read_only) {
+    if (!s->eeprom_blk || s->eeprom_read_only) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "bcm570x: EEPROM write at byte offset 0x%x "
                       "to read-only backing\n", offset);
@@ -700,6 +719,38 @@ static void bcm570x_eeprom_command_write(Bcm570xState *s, uint32_t val)
     }
 }
 
+static bool bcm570x_is_5701(Bcm570xState *s)
+{
+    return !(s->model && strcmp(s->model, "bcm5704") == 0) &&
+           s->device_id == BCM570X_DEVICE_ID;
+}
+
+static void bcm570x_eeprom_put_crc(uint8_t *image, int start, int len,
+                                   int csum_off)
+{
+    stl_le_p(image + csum_off, crc32(0, image + start, len));
+}
+
+/* The image the driver reads when no backing is given; see the manual page. */
+static void bcm570x_eeprom_build_default(Bcm570xState *s)
+{
+    uint8_t *image = s->eeprom_default;
+
+    memset(image, 0, BCM570X_EEPROM_DEFAULT_SIZE);
+    stl_be_p(image, BCM570X_EEPROM_MAGIC);
+    bcm570x_eeprom_put_crc(image, 0, BCM570X_EEPROM_BOOT_CSUM,
+                           BCM570X_EEPROM_BOOT_CSUM);
+
+    stw_be_p(image + BCM570X_EEPROM_MAC_TAG_OFF, BCM570X_MAC_TAG);
+    memcpy(image + BCM570X_EEPROM_MAC_TAG_OFF + 2, s->conf.macaddr.a,
+           sizeof(s->conf.macaddr.a));
+    stl_be_p(image + BCM570X_EEPROM_HWCFG_OFF, BCM570X_HWCFG_MEDIA_COPPER);
+    bcm570x_eeprom_put_crc(image, BCM570X_EEPROM_MFG_START,
+                           BCM570X_EEPROM_MFG_CSUM - BCM570X_EEPROM_MFG_START,
+                           BCM570X_EEPROM_MFG_CSUM);
+    s->eeprom_has_default = true;
+}
+
 static bool bcm570x_eeprom_realize(Bcm570xState *s, Error **errp)
 {
     int64_t block_length;
@@ -712,6 +763,9 @@ static bool bcm570x_eeprom_realize(Bcm570xState *s, Error **errp)
             error_setg(errp, "bcm570x: eeprom-device-id requires eeprom");
             return false;
         }
+        if (bcm570x_is_5701(s)) {
+            bcm570x_eeprom_build_default(s);
+        }
         return true;
     }
 
@@ -720,8 +774,7 @@ static bool bcm570x_eeprom_realize(Bcm570xState *s, Error **errp)
                    "bcm570x: eeprom requires eeprom-device-id in 0..7");
         return false;
     }
-    if ((s->model && strcmp(s->model, "bcm5704") == 0) ||
-        s->device_id != BCM570X_DEVICE_ID) {
+    if (!bcm570x_is_5701(s)) {
         error_setg(errp,
                    "bcm570x: eeprom backing is supported only for BCM5701 "
                    "device ID 0x%04x", BCM570X_DEVICE_ID);
@@ -3001,6 +3054,8 @@ static void bcm570x_realize(PCIDevice *dev, Error **errp)
         }
     }
 
+    /* The default EEPROM image carries the address, so settle it first. */
+    qemu_macaddr_default_if_unset(&s->conf.macaddr);
     if (!bcm570x_eeprom_realize(s, errp)) {
         return;
     }
@@ -3069,7 +3124,6 @@ static void bcm570x_realize(PCIDevice *dev, Error **errp)
                      ~BCM570X_PCISTATE_BUSMODE_PCI);
     }
 
-    qemu_macaddr_default_if_unset(&s->conf.macaddr);
     s->nic = qemu_new_nic(&net_bcm570x_info, &s->conf,
                           object_get_typename(OBJECT(dev)), ds->id,
                           &ds->mem_reentrancy_guard, s);
