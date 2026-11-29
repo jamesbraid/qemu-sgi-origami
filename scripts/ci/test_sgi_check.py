@@ -23,6 +23,19 @@ _SPEC = importlib.util.spec_from_loader('sgi_check', _LOADER)
 sgi_check = importlib.util.module_from_spec(_SPEC)
 _LOADER.exec_module(sgi_check)
 
+QOS_MESON = """\
+qos_test_ss = ss.source_set()
+qos_test_ss.add(
+  'q-card-test.c',
+  # 'commented-test.c',
+  'other-card-test.c',
+)
+if have_virtfs
+  qos_test_ss.add(files('q-9p-test.c'))
+endif
+qos_test_ss.add(files('nested-a-test.c'), 'nested-b-test.c')
+"""
+
 BASE = """\
 slow_qtests = {
   # A comment about the first test.
@@ -673,6 +686,35 @@ class SmokeQtestSetup(unittest.TestCase):
         self.assertIn('over the 300 s budget): qtest-mips64/c',
                       self.out.getvalue())
 
+    def test_qos_test_runs_thorough_beside_the_quick_tests(self):
+        suites = {'qtest-mips64/a-test': {'qtest-mips64'},
+                  sgi_check.QOS_TEST: {'qtest-mips64', 'slow'}}
+        with mock.patch.object(self, 'SUITES', suites):
+            calls, _ = self.run_smoke(sorted(suites))
+        args = {logbase: (args, kw) for logbase, args, kw in calls}
+        self.assertEqual(args['smoke-qtest'][0], ['qtest-mips64/a-test'])
+        self.assertEqual(args['smoke-qos-qtest'],
+                         ([sgi_check.QOS_TEST], {}))
+
+    def test_qos_test_alone_runs_without_a_quick_run(self):
+        with mock.patch.object(self, 'SUITES',
+                               {sgi_check.QOS_TEST: {'slow'}}):
+            calls, _ = self.run_smoke([sgi_check.QOS_TEST])
+        logbases = [logbase for logbase, _, _ in calls]
+        self.assertIn('smoke-qos-qtest', logbases)
+        self.assertNotIn('smoke-qtest', logbases)
+
+    def test_over_budget_qos_test_is_left_to_the_full_run(self):
+        suites = {sgi_check.QOS_TEST: {'slow'}}
+        with mock.patch.object(sgi_check, 'SMOKE_QTEST_BUDGET_S', 3), \
+                mock.patch.object(sgi_check, 'read_durations',
+                                  return_value={sgi_check.QOS_TEST: 5}), \
+                mock.patch.object(self, 'SUITES', suites):
+            calls, _ = self.run_smoke([sgi_check.QOS_TEST])
+        self.assertNotIn('smoke-qos-qtest',
+                         [logbase for logbase, _, _ in calls])
+        self.assertIn('over the 3 s budget', self.out.getvalue())
+
     def test_no_selected_qtest_runs_none(self):
         for qtests in ([], ['qtest-mips64/b-test']):
             with self.subTest(qtests=qtests):
@@ -721,11 +763,12 @@ class SelectQtests(unittest.TestCase):
     REGISTERED = {name: set() for name in (
         'qtest-mips64/a-test', 'qtest-mips64/b-test',
         'qtest-mips64/c-test', 'qtest-mips64/g-test',
-        'qtest-mips64/g-test-one', 'qtest-mips64/g-test-two')}
+        'qtest-mips64/g-test-one', 'qtest-mips64/g-test-two',
+        'qtest-mips64/qos-test')}
     GROUPS = '# A comment.\none /mips64/g/x\ntwo /mips64/g/y\none /mips64/g/z\n'
 
     def select(self, changed, base='abc', fork='fork', new_meson=None,
-               groups=False):
+               groups=False, qos=False):
         """Select with `changed` as the paths the diff reports."""
         def output(cmd, **kwargs):
             if cmd[3] == 'diff':
@@ -738,6 +781,11 @@ class SelectQtests(unittest.TestCase):
                 (root / 'tests/qtest').mkdir(parents=True)
                 (root / 'tests/qtest/g-test-groups.txt').write_text(
                     self.GROUPS, encoding='utf-8')
+            if qos:
+                (root / sgi_check.QTEST_MESON).parent.mkdir(parents=True,
+                                                            exist_ok=True)
+                (root / sgi_check.QTEST_MESON).write_text(
+                    QOS_MESON, encoding='utf-8')
             for path in changed:
                 (root / path).parent.mkdir(parents=True, exist_ok=True)
                 if not (root / path).is_file():
@@ -773,6 +821,32 @@ class SelectQtests(unittest.TestCase):
         self.assertEqual(
             self.select(['tests/qtest/g-test-groups.txt'], groups=True),
             ['qtest-mips64/g-test-one', 'qtest-mips64/g-test-two'])
+
+    def test_qos_linked_source_selects_qos_test(self):
+        for source in ('q-card-test', 'other-card-test', 'q-9p-test',
+                       'nested-a-test', 'nested-b-test'):
+            with self.subTest(source=source):
+                self.assertEqual(
+                    self.select([f'tests/qtest/{source}.c'], qos=True),
+                    ['qtest-mips64/qos-test'])
+
+    def test_the_real_meson_build_lists_the_qos_sources(self):
+        # A meson.build refactor the parser cannot read would select
+        # nothing again, silently.
+        sources = sgi_check.qos_sources(
+            (SOURCE / sgi_check.QTEST_MESON).read_text(encoding='utf-8'))
+        self.assertIn('sgi-divo-test.c', sources)
+
+    def test_source_outside_qos_test_selects_no_qos_test(self):
+        self.assertEqual(
+            self.select(['tests/qtest/commented-test.c',
+                         'tests/qtest/libqos/virtio.c'], qos=True), [])
+
+    def test_qos_source_and_own_test_select_both(self):
+        self.assertEqual(
+            self.select(['tests/qtest/q-card-test.c',
+                         'tests/qtest/a-test.c'], qos=True),
+            ['qtest-mips64/a-test', 'qtest-mips64/qos-test'])
 
     def test_shared_test_code_selects_nothing(self):
         self.assertEqual(self.select(['tests/qtest/libqtest.c',
