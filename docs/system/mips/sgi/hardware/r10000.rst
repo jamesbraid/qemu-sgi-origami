@@ -358,14 +358,14 @@ it read (a software expectation from the shipped kernels). The trim is
 measured from the kernel's last rearm, which subtracts the time the
 interrupt was late. On the processor that lateness is a few
 microseconds. Without instruction counting it is the host's delivery
-latency. On a loaded host, with heavy tracing on, its three parts had
-medians of 61 us (timer callback), 43 us (to interrupt entry) and 26 us
-(handler), about 12,700 ticks summed at 97.5 MHz. A trim to a deadline
-that close to the rearm wraps
-and the tick is lost (*inferred* from guest traces; silicon is not
-measured). After such a write the rearm routine sees Compare ahead of
-Count, takes its not-passed branch and writes an absolute target behind
-the Count it wrote back.
+latency. In a model run on a loaded host, with heavy tracing on, the guest's
+three stages had medians of 5,929 ticks (60.8 us, timer callback after
+Compare match), 4,201 ticks (43.1 us, callback to interrupt entry) and 2,533
+ticks (26.0 us, interrupt entry to resetcounter) at 97.5 MHz. A trim that
+writes a target behind the Count it read wraps and the tick is lost
+(*inferred* from guest traces; silicon is not measured). After such a write
+the rearm routine sees Compare ahead of Count, takes its not-passed branch
+and writes an absolute target behind the Count it wrote back.
 
 With the window selected, every guest Count read or write records the
 value and the virtual clock. The next Compare write raises IP7 when its
