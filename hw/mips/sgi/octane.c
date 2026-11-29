@@ -91,6 +91,7 @@
 
 typedef struct OctaneMachineState {
     MachineState parent;
+    SGIIdleDetect idle_detect;
     MemoryRegion high_guard;
     uint64_t bank_size[HEART_BANKS];
     /* Which bank<N>-size properties the launch set, one bit per bank. */
@@ -1427,6 +1428,8 @@ static void octane_class_init(ObjectClass *oc, const void *data)
         "Strap the PROM to boot from Bridge flash select 1 (default from "
         "query-sgi-machines; the board's strap is unknown)");
     octane_class_add_properties(oc, product);
+    sgi_machine_class_add_idle_detect(oc,
+        offsetof(OctaneMachineState, idle_detect));
     sgi_board_mac_class_add_property(oc, offsetof(OctaneMachineState, mac),
         "Onboard Ethernet address, held in the IOC3 bus's Ethernet-address "
         "part; it sets the system id (default derived from the machine's "

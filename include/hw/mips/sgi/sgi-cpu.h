@@ -12,6 +12,7 @@
 #ifndef HW_MIPS_SGI_SGI_CPU_H
 #define HW_MIPS_SGI_SGI_CPU_H
 
+#include "qemu/notify.h"
 #include "hw/core/cpu.h"
 #include "hw/mips/sgi/sgi-machines.h"
 
@@ -59,5 +60,23 @@ bool sgi_cpu_restart_entry_valid(uint64_t entry, Error **errp);
 bool sgi_cpu_restart(CPUState *first, const char *order, uint64_t entry,
                      void (*resync)(void *opaque), void *opaque,
                      Error **errp);
+
+/* The idle-detect machine property's state, in the machine's own struct. */
+typedef struct SGIIdleDetect {
+    bool on;
+    Notifier done;
+} SGIIdleDetect;
+
+/*
+ * Give @oc the idle-detect property, backed by the SGIIdleDetect at
+ * @offset; when on, every CPU opts in once the machine is built.
+ */
+void sgi_machine_class_add_idle_detect(ObjectClass *oc, size_t offset);
+
+/*
+ * Whether @cs is halted only because idle detection parked it. The guest
+ * sees such a processor as one still running its wait loop.
+ */
+bool sgi_cpu_idle_parked(CPUState *cs);
 
 #endif /* HW_MIPS_SGI_SGI_CPU_H */

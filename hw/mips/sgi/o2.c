@@ -88,6 +88,7 @@
 
 typedef struct O2MachineState {
     MachineState parent;
+    SGIIdleDetect idle_detect;
     char *rom_image;
     char *rom_at29_protection;
     char *rom_at29_lower_lock;
@@ -2746,6 +2747,8 @@ static void o2_class_init(ObjectClass *oc, const void *data)
                               o2_get_rom_pad_byte, o2_set_rom_pad_byte,
                               NULL, NULL);
     mc->desc = t->description;
+    sgi_machine_class_add_idle_detect(oc,
+        offsetof(O2MachineState, idle_detect));
     mc->init = o2_init;
     mc->reset = o2_reset;
     mc->hotplug_allowed = o2_hotplug_allowed;
