@@ -51,7 +51,8 @@ bool sgi_video_io_irq(const SGIVideoIOCore *s, uint32_t win);
 /* Returns 0, or why a field that named a pointer moved no data. */
 uint32_t sgi_video_io_field_tick(SGIVideoIOCore *s, uint32_t win,
                                  uint32_t now_us, SGIVideoIOOps *ops);
-int64_t sgi_video_io_field_ns(void);
+/* The field period of a channel, from its output's timing registers. */
+int64_t sgi_video_io_field_ns(const SGIVideoIOCore *s, uint32_t win);
 void sgi_video_io_window_write(SGIVideoIOCore *s, uint32_t win, uint32_t off,
                                uint32_t val, uint32_t lanes);
 uint32_t sgi_video_io_pair_read(const SGIVideoIOCore *s, uint32_t off);

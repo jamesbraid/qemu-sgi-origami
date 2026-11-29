@@ -89,6 +89,7 @@ static void video_pairs(const void *machine)
 }
 
 #define FIELD_NS 16683333LL
+#define PAL_FIELD_NS 20000000LL
 #define ST_FIELD 2u
 
 /* A started channel raises its Cobalt entry each field until status is read. */
@@ -123,6 +124,51 @@ static void video_fields(const void *machine)
     qtest_clock_step(qts, 3 * FIELD_NS);
     g_assert_false(qtest_get_irq(qts, 18));
     g_assert_cmphex(qtest_readl(qts, VIDEO(2) + 0x08), ==, 0);
+    g_assert_true(qtest_get_irq(qts, 16));
+    qtest_quit(qts);
+}
+
+/* Registers 8 to 11 of output n as the driver writes them for 525 or 625. */
+static void out_timing(QTestState *qts, unsigned n, bool pal)
+{
+    qtest_writel(qts, VIDEO(n) + 0x40, pal ? 0xb4090 : 0xb408a);
+    qtest_writel(qts, VIDEO(n) + 0x48, pal ? 0xb4090 : 0xb408a);
+    qtest_writel(qts, VIDEO(n) + 0x50, pal ? 0x248016 : 0x23f806);
+    qtest_writel(qts, VIDEO(n) + 0x58, pal ? 0x248017 : 0x33f407);
+}
+
+/* The field interval follows the timing the channel's output holds. */
+static void video_field_period(const void *machine)
+{
+    QTestState *qts = start(machine);
+    uint32_t stamp;
+
+    qtest_irq_intercept_in(qts, "/machine/cobalt");
+    out_timing(qts, 0, true);
+    out_timing(qts, 1, false);
+    for (unsigned n = 0; n < 3; n++) {
+        qtest_writel(qts, VIDEO(n) + 0x00, n < 2 ? 3 : 0x1003);
+    }
+    /* The 625 line output and the input that follows it are still waiting. */
+    qtest_clock_step(qts, FIELD_NS + 1000);
+    g_assert_true(qtest_get_irq(qts, 17));
+    g_assert_false(qtest_get_irq(qts, 16));
+    g_assert_false(qtest_get_irq(qts, 18));
+    qtest_clock_step(qts, PAL_FIELD_NS - FIELD_NS);
+    g_assert_true(qtest_get_irq(qts, 16));
+    g_assert_true(qtest_get_irq(qts, 18));
+    stamp = qtest_readl(qts, PAIR(2));
+    g_assert_cmpuint(stamp, >=, PAL_FIELD_NS / 1000 - 1);
+    g_assert_cmpuint(stamp, <=, PAL_FIELD_NS / 1000 + 2);
+    /*
+     * The second status read clears the in-service latch, so the next field
+     * (20 ms on) raises the interrupt again.
+     */
+    g_assert_cmphex(qtest_readl(qts, VIDEO(0) + 0x08) & ST_FIELD, ==, ST_FIELD);
+    g_assert_cmphex(qtest_readl(qts, VIDEO(0) + 0x08), ==, 0);
+    qtest_clock_step(qts, PAL_FIELD_NS - 1000 - 1000);
+    g_assert_false(qtest_get_irq(qts, 16));
+    qtest_clock_step(qts, 3000);
     g_assert_true(qtest_get_irq(qts, 16));
     qtest_quit(qts);
 }
@@ -647,6 +693,7 @@ int main(int argc, char **argv)
     add("video-byte-lanes", video_byte_lanes);
     add("video-pairs", video_pairs);
     add("video-fields", video_fields);
+    add("video-field-period", video_field_period);
     add("video-field-parity", video_field_parity);
     add("video-in-service-latch", video_in_service_latch);
     add("video-debug-read", video_debug_read);
