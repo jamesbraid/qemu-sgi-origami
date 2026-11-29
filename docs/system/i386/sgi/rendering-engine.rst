@@ -22,8 +22,9 @@ model of the engine (:ref:`sgi-visws-arsenic`). This page covers the window
 the kernel driver maps, the queue the engine walks, the buffers it draws
 into, the 2D operations the display driver uses, pixel transfers and the 3D path
 (points, lines and triangles with lighting, textures and the fragment
-stages). Dither and polygon stipple are not modelled. Video in and out are
-other blocks, on :ref:`sgi-visws-video-io`.
+stages). Polygon stipple is not modelled; dither is an *approximation*
+(:ref:`sgi-cobalt-dither`). Video in and out are other blocks, on
+:ref:`sgi-visws-video-io`.
 
 No document describes this block and no public driver drives it, so every
 behaviour here is read from SGI's drivers and none is measured on a
@@ -650,11 +651,10 @@ What the model chooses:
   truncated to five bits a channel. A 3D draw into an 8-bit buffer is logged
   and not drawn.
 
-Dither (mode bit 25) and polygon stipple are not modelled: the model draws
-without them and logs each once (``unimplemented: 3D ... is not modelled``).
-The matrix, the channels and the rounding of dither are *unknown*. The model
-draws without it, which is an *approximation*. Lighting, the fragment stages
-and texturing have page sections of their own below.
+Polygon stipple (mode bit 14) is not modelled: the model draws without it
+and logs it once (``sgi-cobalt-engine: 3D polygon stipple is not modelled``).
+Dither (mode bit 25) is described in :ref:`sgi-cobalt-dither`. Lighting, the
+fragment stages and texturing have page sections of their own below.
 
 Polygon offset
 --------------
@@ -714,6 +714,78 @@ for a factor, units, negative values, NaN, values beyond the clamps, either
 winding of the triangle and bit 28 clear. Scenes of triangles under a depth
 test, where the offset decides which of two wins, are drawn on the CPU path and
 the GPU path and must leave the same words. No reading fixes the unknowns.
+
+.. _sgi-cobalt-dither:
+
+Dither
+------
+
+Mode word bit 25 is ``GL_DITHER`` and nothing else, and SGI's OpenGL driver
+sends it for every colour format it lists (*software expectation*, read from
+the shipped driver: cobalt ``draw-and-buffers.md`` at ``3a73e123``). No packet
+the driver sends carries a pattern, seed or matrix (*software expectation*).
+The generated register set grades the field itself *inferred*. SGI's Cobalt
+graphics datasheet (page 2) lists "Dithering for 4-, 5-bit RGB components" and
+the product guide (page 12) "Dithering for 4- and 5-bit RGB components"
+(*established* as the documents' words). From these the engine dithers the
+4-bit components of the 12-bit 4:4:4:4 format and the 5-bit components of the
+15-bit 5:5:5 format and leaves the 8-bit components of the 32-bit format alone
+(*inferred*: the lists name nothing wider).
+
+The model dithers a 3D triangle, line or point drawn into a 16-bit colour
+buffer when bit 25 is set (*approximation*), and nothing else. At 32 bits, in
+an 8-bit index buffer, in a pixel transfer and with bit 25 clear the colour is
+stored undithered. A 3D draw into a 16-bit buffer always stores the 5:5:5
+layout, so no 4-bit component is dithered: the model has no 4:4:4:4 colour
+buffer for 3D draws. A buffer's colour type 3 is 4:4:4:4 (*inferred*) and a
+pixel transfer stores 4-bit channels into it, but a 3D draw ignores the colour
+type and stores 5:5:5 (*approximation*); whether the engine stores 4:4:4:4
+from a 3D draw into a type 3 buffer is *unknown*. A dithered 3D draw into a
+buffer of colour type 3 is logged once as "dither into a 4:4:4:4 colour
+buffer" and drawn as 5:5:5.
+
+The colour is worked on as the 8-bit channels the pipe holds, after the blend
+and before the logic operation and the colour write mask. A logic operation
+replaces a blend, so the order against the blend decides only whether the
+blended colour or the fragment colour is dithered. The red, green and blue
+channels each gain the threshold ``M[y & 3][x & 3] >> 1``, saturating at 255,
+and the pixel then keeps the top five bits as always. ``x`` and ``y`` are the
+pixel's coordinates in the colour buffer. ``M`` is the 4 by 4 Bayer matrix:
+
+.. code-block:: none
+
+    0  8  2 10
+   12  4 14  6
+    3 11  1  9
+   15  7 13  5
+
+A threshold is 0 to 7 of the 8 values one 5-bit step spans, so a channel moves
+by at most one step. A value that is exact in five bits is not left alone: the
+pipe holds it widened by bit replication (``v << 3 | v >> 2``), which has low
+bits set from ``v`` = 4 up, so a channel of 5-bit value ``v`` from 4 to 30
+moves at ``2 * floor(v / 4)`` of the 16 matrix positions, and only 0 to 3 and
+31 never move. A flat 5-bit colour or a 15-bit texel drawn under the driver's
+bit 25 therefore picks up one-step noise (*approximation*: whether the engine
+leaves such a value alone is *unknown*). Alpha is not dithered and the 16-bit
+pixel has no alpha. The CPU path and the kernels store the same words.
+
+The matrix, the thresholds, which channels are dithered, the rounding, whether
+the pattern depends on pixel position alone, and the order against blend,
+logic operation and colour write mask are each *unknown*, and the model's
+choice for each is an *approximation*. Pixels from the engine will not match
+the hardware's, and nothing here can compare them without a capture. The
+driver's own host path is no evidence: it turns bit 25 off for the spans it
+draws and dithers on the CPU with a generic table of SGI's span code. A
+published read-back of a gradient drawn into a 15-bit buffer on a real 320 or
+540 would settle the matrix, the thresholds and the rounding, and the same
+gradient under blend and under a logic operation would settle the order.
+
+The tests discriminate the model's formula, not the hardware's. They pin the
+stored word of a gradient at each of the 16 matrix positions, the absence of
+any change at 32 bits and with bit 25 clear, the order against the logic
+operation, dither under a colour mask, a colour test, a depth test and a
+texture, points and lines, the note for a 4:4:4:4 buffer, and scenes, half of
+them dithered, whose words the CPU path and the GPU path must match.
 
 3D lighting
 ===========
@@ -1167,9 +1239,9 @@ written back to guest RAM:
   the tiles of a batch run in parallel and only a tile's own primitives are
   ordered.
 
-Dither and polygon stipple do not send a triangle to the CPU: the kernels draw
-it without them, as the CPU reference does, and the engine adds the CPU's note
-once (*approximation*).
+Dither and polygon stipple do not send a triangle to the CPU. The kernels
+dither as the CPU reference does, and draw without polygon stipple, as the CPU
+reference does, with the engine adding the CPU's note once (*approximation*).
 
 Primitives the kernels do not support run on the CPU against guest RAM, in
 order: a point or line of a 3D draw, an 8-bit or flat (linear) colour buffer of
@@ -1641,10 +1713,20 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        under a mirrored depth scale, and effect on points and lines
      - *approximation*
      - A depth read-back or a screenshot of coplanar decals from a 320 or 540
-   * - Dither and polygon stipple of 3D primitives
+   * - Dither: the matrix, which low bits each channel adds, rounding,
+       whether alpha is dithered, whether a value exact in five bits is left
+       alone, and the order against blend, logic operation and colour mask
+     - *unknown*; the model's choice is an *approximation*
+     - A published gradient read-back in a 15-bit buffer from a real 320 or
+       540
+   * - Dither of a 4:4:4:4 (12-bit) colour buffer: whether a 3D draw stores
+       4:4:4:4 into a buffer of colour type 3 (the model stores 5:5:5)
+     - *unknown*
+     - A 3D draw into a type 3 buffer under SGI's driver, read back
+   * - Polygon stipple of 3D primitives
      - *approximation*
-     - A capture of dithered and stippled output, or the specification. The 3D
-       path logs each once and draws without it
+     - A capture of stippled output, or the specification. The 3D path logs it
+       once and draws without it
 
 Tests
 =====

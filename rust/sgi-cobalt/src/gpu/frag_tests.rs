@@ -273,6 +273,18 @@ fn the_sixteen_bit_pixel_layout_is_exact() {
     });
 }
 
+#[test]
+fn the_dither_arithmetic_is_exact() {
+    let Some(a) = adapter() else { return };
+    // Every byte in all three channels at each of the 16 matrix positions, two alphas.
+    let body = "out[z * 256u + y * 16u + x] = dither(spread(z, 0x5au + (x & 1u) * 0x80u), x, y);";
+    let got = run_kernel(&a, &kernel("", body), [1, 1, 256], 65536);
+    same_words("dither", &got, |i| {
+        let (z, y, x) = (i as u32 / 256, i as u32 / 16 % 16, i as u32 % 16);
+        crate::pixel::dither(spread(z, 0x5a + (x & 1) * 0x80), x, y)
+    });
+}
+
 /// `scene` through the engine with `gpu`, as `run_cpu` runs the reference.
 pub(super) fn run_gpu(scene: &Scene, gpu: Gpu3d) -> (Memory, Stats, Gpu3d) {
     let mut mem = scene.memory.clone();
@@ -338,6 +350,10 @@ fn the_pinning_scenes_match_the_cpu_and_the_stages_run_in_the_kernel() {
         "pin logic",
         "pin 32-bit colour mask",
         "pin 16-bit colour mask",
+        "pin dither, 16-bit plain",
+        "pin dither, 16-bit blend",
+        "pin dither, 16-bit logic op",
+        "pin dither, 32-bit",
         "pin stencil",
         "pin polygon offset, 24-bit",
         "pin polygon offset, 16-bit",
@@ -394,7 +410,7 @@ fn a_changed_fragment_stage_is_caught() {
     // One change to a constant or an operand in each stage, and the words a scene's
     // description must contain to be one that pins it.
     #[rustfmt::skip]
-    let changes: [(&str, &[&str], &str, &str); 22] = [
+    let changes: [(&str, &[&str], &str, &str); 25] = [
         ("colour sum", &["pin colour sum"], "((a >> 8u) & 0xffu) + ((b >> 8u) & 0xffu), 255u)", "((a >> 8u) & 0xffu) + ((b >> 8u) & 0xffu), 254u)"),
         ("flat colour sum", &["sum 1", "full seed"], "var sec = r.flat_sec;", "var sec = r.sec0;"),
         ("fog", &["pin fog"], "(255u - f) * ((fog >> sh) & 0xffu) + 127u", "(255u - f) * ((fog >> sh) & 0xffu) + 128u"),
@@ -415,6 +431,13 @@ fn a_changed_fragment_stage_is_caught() {
         ("polygon offset", &["pin polygon offset"], "+ r.zoff, 0, 0x3fffffff", "+ 0, 0, 0x3fffffff"),
         ("polygon offset upper clamp", &["pin polygon offset, 24"], "+ r.zoff, 0, 0x3fffffff", "+ r.zoff, 0, 0x3fffff00"),
         ("polygon offset lower clamp", &["pin polygon offset"], "+ r.zoff, 0, 0x3fffffff", "+ r.zoff, -64, 0x3fffffff"),
+        ("dither thresholds", &["pin dither, 16-bit plain"], "& 15u) >> 1u;", "& 15u) >> 4u;"),
+        ("dither bit", &["pin dither, 16-bit plain"], "if (s.flags & DITHER) != 0u {", "if false {"),
+        ("dither before the blend", &["pin dither, 16-bit blend"], "pixel = blend(s.blend, s.blend_k, rgba, seen);
+            if bpp == 2u {
+                pixel = pixel16(tint(s, pixel, px, py));", "pixel = blend(s.blend, s.blend_k, tint(s, rgba, px, py), seen);
+            if bpp == 2u {
+                pixel = pixel16(pixel);"),
         ("fifth window clip rectangle", &["pin five window clip"], "for (var j = 0u; j < 5u; j++) {", "for (var j = 0u; j < 4u; j++) {"),
         ("last translation-table entry", &["pin last translation-table"], "if slot >= 2048u {", "if slot >= 2047u {"),
     ];

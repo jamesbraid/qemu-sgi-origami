@@ -226,9 +226,13 @@ fn object_coordinates_go_through_the_matrix_with_z_0_and_w_1() {
 
 #[test]
 fn state_the_model_ignores_is_logged_once_and_the_triangle_still_draws() {
-    let mut p = prim(1 << 25, TRIANGLES, &[(2.0, 2.0), (6.0, 2.0), (2.0, 6.0)]);
+    let mut p = prim(
+        mode::POLY_STIPPLE,
+        TRIANGLES,
+        &[(2.0, 2.0), (6.0, 2.0), (2.0, 6.0)],
+    );
     p.extend(prim(
-        1 << 25,
+        mode::POLY_STIPPLE,
         TRIANGLES,
         &[(2.0, 2.0), (6.0, 2.0), (2.0, 6.0)],
     ));

@@ -110,6 +110,7 @@ const MASK: u32 = 512u;
 const STENCIL: u32 = 1024u;
 const TEX: u32 = 2048u;
 const XFER: u32 = 4096u;
+const DITHER: u32 = 8192u;
 const NONE: u32 = 0xffffffffu;
 
 var<private> colour_at: u32;
@@ -358,6 +359,14 @@ fn clipped(s: Slot, px: i32, py: i32) -> bool {
     return true;
 }
 
+// The colour dithered where the slot asks for it; only a 16-bit colour buffer sets the flag.
+fn tint(s: Slot, c: u32, px: i32, py: i32) -> u32 {
+    if (s.flags & DITHER) != 0u {
+        return dither(c, u32(px), u32(py));
+    }
+    return c;
+}
+
 fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
     let r = recs[p];
     let s = slots[r.slot];
@@ -477,7 +486,7 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
     let bpp = board.colour.bpp;
     var pixel = rgba;
     if bpp == 2u {
-        pixel = pixel16(rgba);
+        pixel = pixel16(tint(s, rgba, px, py));
     }
     if (s.flags & (BLEND | LOGIC | MASK)) != 0u {
         let dst = load_pixel(colour_at, bpp);
@@ -488,7 +497,7 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
             }
             pixel = blend(s.blend, s.blend_k, rgba, seen);
             if bpp == 2u {
-                pixel = pixel16(pixel);
+                pixel = pixel16(tint(s, pixel, px, py));
             }
         }
         if (s.flags & LOGIC) != 0u {

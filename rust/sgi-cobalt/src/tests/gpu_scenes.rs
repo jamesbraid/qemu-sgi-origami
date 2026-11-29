@@ -903,6 +903,11 @@ fn generate(seed: u64, full: bool) -> Scene {
             feat.lit as u8, feat.fog as u8, feat.sum as u8, feat.tex as u8, xfer as u8
         );
     }
+    // Seed parity, not a random draw, which would shift the stream and expose an unrelated mismatch.
+    if seed % 2 == 0 {
+        m |= mode::DITHER;
+        desc += ", dither";
+    }
     s.mode(m);
 
     // The window: scissor, origin and the window clip rectangles.
@@ -1663,6 +1668,51 @@ fn logic_ops() -> Scene {
     s.finish()
 }
 
+fn dither() -> Vec<Scene> {
+    // Gradient triangles under mode bit 25: only the 16-bit buffer's words change, and the
+    // dither sits after the blend and before the logic operation and the colour mask.
+    let cases = [
+        ("16-bit plain", FMT16, 0, 0),
+        ("16-bit blend", FMT16, mode::BLEND, 1),
+        ("16-bit logic op", FMT16, mode::LOGIC_OP, 2),
+        ("32-bit", FMT32, 0, 0),
+    ];
+    let mut out = Vec::new();
+    for (what, fmt, extra, state) in cases {
+        let mut s = pin(
+            &format!("pin dither, {what}, b35ccda6627"),
+            fmt,
+            mode::SMOOTH | mode::DITHER | extra,
+        );
+        s.write_words(SCREEN, &noise(0xd17e5, 16384));
+        match state {
+            1 => s.put(H_BLEND, &[0x5400_0000, 0]),
+            2 => s.put(H_LOGIC, &[6 << 28]),
+            _ => {}
+        }
+        for (i, (x, y)) in [(2.0, 2.0), (130.0, 2.0), (2.0, 130.0)]
+            .into_iter()
+            .enumerate()
+        {
+            let k = i as f32 * 0.07;
+            let p = |x, y, c| V {
+                z: Some(0.0),
+                ..vc(x, y, c)
+            };
+            s.triangle(
+                0,
+                [
+                    p(x, y, [0.9 - k, 0.31, 0.13 + k, 1.0]),
+                    p(x + 120.0, y, [0.2, 0.77 - k, 0.45, 0.5]),
+                    p(x, y + 120.0, [0.04 + k, 0.5, 0.97 - k, 1.0]),
+                ],
+            );
+        }
+        out.push(s.finish());
+    }
+    out
+}
+
 fn colour_mask() -> Vec<Scene> {
     // A pixel bit where the mask is clear keeps the buffer; at 16 bits bit 0 (alpha) is never in the mask.
     let mut out = Vec::new();
@@ -2348,6 +2398,7 @@ pub fn pinning_scenes() -> Vec<Scene> {
         logic_ops(),
     ]);
     out.extend(colour_mask());
+    out.extend(dither());
     out.extend([
         stencil_words(),
         eight_bit(),

@@ -31,9 +31,9 @@ const EDGE: i64 = 4095;
 /// Doubled areas from here up need 128-bit products in the kernel.
 pub(super) const AREA_LIMIT: i64 = 1 << 34;
 
-/// State bits a triangle must not have for the kernel to draw it. Dither and
-/// stipple are no-ops in the CPU reference, which only notes them, so the
-/// kernel draws those and the engine adds the note.
+/// State bits a triangle must not have for the kernel to draw it. Polygon
+/// stipple is a no-op in the CPU reference, which only notes it, so the
+/// kernel draws it and the engine adds the note.
 const CPU_ONLY: u32 = mode::PIXEL_XFER;
 
 pub(super) const SMOOTH: u32 = 1;
@@ -49,6 +49,7 @@ pub(super) const MASK: u32 = 512;
 pub(super) const STENCIL: u32 = 1024;
 pub(super) const TEX: u32 = 2048;
 pub(super) const XFER: u32 = 4096;
+pub(super) const DITHER: u32 = 8192;
 
 /// A vertex's 1/w in Q28 and texture coordinates in Q16, `TexV` in tri.wgsl.
 #[repr(C)]
@@ -417,6 +418,11 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
         (colour.is_some() && on(mode::COLOUR_MASK), MASK),
         (depth.is_some() && on(mode::STENCIL_TEST), STENCIL),
         (textured, TEX),
+        // Only a 16-bit colour buffer is dithered, as the CPU reference does.
+        (
+            colour.is_some_and(|b| b.bpp == 2) && on(mode::DITHER),
+            DITHER,
+        ),
     ];
     let flags = stages
         .iter()

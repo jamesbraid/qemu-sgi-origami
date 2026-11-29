@@ -2,6 +2,7 @@
 //! Texture sampling in the 3D path, pinned by words from an independent
 //! restatement of the arithmetic (a small Python script, not in this tree).
 
+use super::fragment::dithered;
 use super::*;
 
 const H_FLAGS: u32 = 0x0021_0020;
@@ -65,10 +66,23 @@ pub(super) fn draw(
     c: [f32; 4],
     v: [[f32; 5]; 3],
 ) {
+    r.run(&packet(FMT32, mode::TEXTURE, tex, env, clip, c, v));
+}
+
+/// The packet of `draw` into a colour buffer of `fmt` under mode word `mode`.
+fn packet(
+    fmt: u32,
+    mode: u32,
+    tex: [u32; 4],
+    env: [u32; 2],
+    clip: bool,
+    c: [f32; 4],
+    v: [[f32; 5]; 3],
+) -> Vec<u32> {
     let mut p = vec![H_VIEWPORT];
     p.extend([1.0, 1.0, 1.0, 0.0, 0.0, 0.0].map(f32::to_bits));
     p.extend([H_FLAGS, if clip { 0x8000_0000 } else { 0 }]);
-    p.extend(setup(FMT32, mode::TEXTURE));
+    p.extend(setup(fmt, mode));
     p.push(H_TEX);
     p.extend(tex);
     p.extend([H_ENV, env[0], env[1], H_PRIM, 3 << 29]);
@@ -78,7 +92,7 @@ pub(super) fn draw(
         p.extend(c.map(f32::to_bits));
         p.extend([w, x * k, y * k, s, t].map(f32::to_bits));
     }
-    r.run(&p);
+    p
 }
 
 pub(super) const REPLACE: [u32; 2] = [3 << 29 | 1 << 25, 0];
@@ -379,4 +393,35 @@ fn rounding_clamps_and_filter_choices_at_the_edges_match_the_restatement() {
     }
     let mips = [TEX_TYPE4, 2 << 29 | 1 << 20 | 3 << 16, 3 << 28 | 3 << 21, 0];
     pinned(r, mips, REPLACE, false, tri([0.0, 6.0, 0.0], 0.75, [1.0; 3]), &[(1, 0, 0x3030_3030), (4, 0, 0x3130_3031)]);
+}
+
+#[test]
+fn a_textured_fragment_is_dithered_into_a_15_bit_buffer() {
+    let v = tri([0.0, 1.0, 0.0], 0.375, [1.0; 3]);
+    let tex = tex_words(0, 0, 0, 2, 0, 0);
+    let mut wide = rig4();
+    draw(&mut wide, tex, REPLACE, false, WHITE, v);
+    let mut r = rig4();
+    r.run(&packet(
+        FMT16,
+        mode::TEXTURE | 1 << 25,
+        tex,
+        REPLACE,
+        false,
+        WHITE,
+        v,
+    ));
+    let mut moved = 0;
+    for x in 0..8u64 {
+        let w = wide.get(4, x, 1);
+        let c = [w >> 24, w >> 16 & 255, w >> 8 & 255];
+        let plain = c
+            .iter()
+            .enumerate()
+            .fold(0, |a, (i, v)| a | (v >> 3) << (11 - 5 * i));
+        let got = r.get(2, x, 1);
+        assert_eq!(got, dithered(c, (4 + (x & 3)) as usize), "x {x}");
+        moved += u32::from(got != plain);
+    }
+    assert!(moved > 0, "no texel crossed a step, the test cannot tell");
 }

@@ -225,3 +225,141 @@ fn a_blend_code_outside_the_tables_is_logged_once() {
     r.run(&p);
     assert_eq!(unimp_count(&r), 1, "{:?}", r.ram.log);
 }
+
+/// Pixels (8..12, 8..12) of a buffer of `fmt` holding `dst`, after a flat triangle of colour `c`.
+fn grid(fmt: u32, dst: u32, mode: u32, state: &[u32], c: [f32; 4]) -> Vec<u32> {
+    let bytes = if fmt == FMT16 { 2 } else { 4 };
+    let mut p = setup(fmt, mode);
+    p.extend(state);
+    p.extend([H_PRIM, TRIANGLES]);
+    for (x, y) in [(2.0, 2.0), (30.0, 2.0), (2.0, 30.0)] {
+        p.extend([H_SECOND, 0, H_FOG_VALUE, 0, H_PORT_COLOUR]);
+        p.extend([c[0], c[1], c[2], c[3], x, y].map(fx));
+    }
+    let mut r = Rig::new();
+    for i in 0..16 {
+        r.put(bytes, 8 + i % 4, 8 + i / 4, dst);
+    }
+    r.run(&p);
+    (0..16)
+        .map(|i| r.get(bytes, 8 + i % 4, 8 + i / 4))
+        .collect()
+}
+
+/// The 15-bit pixel of the 8-bit channels `c` at grid position `i`: the Bayer matrix's
+/// entries halved are added, saturating, before the top five bits are kept.
+pub(super) fn dithered(c: [u32; 3], i: usize) -> u32 {
+    const T: [u32; 16] = [0, 4, 1, 5, 6, 2, 7, 3, 1, 5, 0, 4, 7, 3, 6, 2];
+    let [r, g, b] = c.map(|v| (v + T[i]).min(255) >> 3);
+    r << 11 | g << 6 | b << 1
+}
+
+fn byte(v: u32) -> f32 {
+    v as f32 / 255.0
+}
+
+#[test]
+fn dither_adds_the_ordered_matrix_before_a_15_bit_pixel_keeps_five_bits() {
+    // Low bits 4, 7 and 1 round up where the threshold reaches 4, 1 and 7; 253..255 saturate.
+    for c in [[0x84, 0x87, 0x81], [0xfd, 0xfe, 0xff]] {
+        let col = [byte(c[0]), byte(c[1]), byte(c[2]), 1.0];
+        let got = grid(FMT16, 0, DITHER, &[], col);
+        let want: Vec<u32> = (0..16).map(|i| dithered(c, i)).collect();
+        assert_eq!(got, want, "{c:x?}");
+    }
+    // The first row of the first colour, written out: thresholds 0, 4, 1, 5.
+    let col = [byte(0x84), byte(0x87), byte(0x81), 1.0];
+    assert_eq!(
+        grid(FMT16, 0, DITHER, &[], col)[..4],
+        [0x8420, 0x8c60, 0x8460, 0x8c60]
+    );
+}
+
+#[test]
+fn dither_leaves_32_bit_pixels_and_draws_without_the_bit_alone() {
+    let col = [byte(0x84), byte(0x87), byte(0x81), 1.0];
+    for mode in [0, DITHER] {
+        assert_eq!(grid(FMT32, 0, mode, &[], col), vec![0x8487_81ff; 16]);
+    }
+    assert_eq!(grid(FMT16, 0, 0, &[], col), vec![0x8420; 16]);
+}
+
+#[test]
+fn dither_happens_before_the_logic_operation_and_after_the_blend() {
+    // Xor with a zero buffer stores the logic operation's source: the dithered colour.
+    let c = [0x84, 0x87, 0x81];
+    let col = [byte(c[0]), byte(c[1]), byte(c[2]), 1.0];
+    let xor = [H_LOGIC, 6 << 28];
+    let got = grid(FMT16, 0, DITHER | LOGIC, &xor, col);
+    assert_eq!(got, (0..16).map(|i| dithered(c, i)).collect::<Vec<_>>());
+    // The blend's result is dithered: the 32-bit draw, which dithers nothing, gives its bytes.
+    let blend = [H_BLEND, 0x0800_0000, 0x8080_80ff];
+    let col = [byte(0x9d), byte(0xb6), byte(0xcb), 1.0];
+    let w = grid(FMT32, 0, BLEND, &blend, col)[0];
+    let c = [w >> 24, w >> 16 & 255, w >> 8 & 255];
+    assert!(c.iter().any(|v| v & 7 != 0), "{w:#x}");
+    let got = grid(FMT16, 0, DITHER | BLEND, &blend, col);
+    assert_eq!(got, (0..16).map(|i| dithered(c, i)).collect::<Vec<_>>());
+}
+
+fn col_of(c: [u32; 3]) -> [f32; 4] {
+    [byte(c[0]), byte(c[1]), byte(c[2]), 1.0]
+}
+
+#[test]
+fn dither_applies_under_a_colour_mask_and_a_passing_colour_test() {
+    let c = [0x84, 0x87, 0x81];
+    // Red only, in the 32-bit layout: the other channels keep the buffer's zeros.
+    let got = grid(
+        FMT16,
+        0,
+        DITHER | COLOUR_MASK,
+        &[H_MASK, 0xff00_0000],
+        col_of(c),
+    );
+    assert_eq!(
+        got,
+        (0..16).map(|i| dithered(c, i) & 0xf800).collect::<Vec<_>>()
+    );
+    // An alpha test that always passes.
+    let key = [H_KEY, 0x8000_0000 | 7 << 25, 0];
+    let got = grid(FMT16, 0, DITHER | COLOUR_TEST, &key, col_of(c));
+    assert_eq!(got, (0..16).map(|i| dithered(c, i)).collect::<Vec<_>>());
+}
+
+#[test]
+fn the_matrix_repeats_every_four_pixels_away_from_the_origin() {
+    let c = [0x84, 0x87, 0x81];
+    let mut p = setup(FMT16, DITHER);
+    p.extend([H_PRIM, TRIANGLES]);
+    for (x, y) in [(2.0, 2.0), (30.0, 2.0), (2.0, 30.0)] {
+        p.extend([H_SECOND, 0, H_FOG_VALUE, 0, H_PORT_COLOUR]);
+        p.extend([col_of(c)[0], col_of(c)[1], col_of(c)[2], 1.0, x, y].map(fx));
+    }
+    let mut r = Rig::new();
+    r.run(&p);
+    // Rows 3 to 6 reach past the first four rows, which the 8 to 11 of `grid` do not.
+    for y in 3..7u64 {
+        for x in 3..7u64 {
+            let i = ((y & 3) * 4 + (x & 3)) as usize;
+            assert_eq!(r.get(2, x, y), dithered(c, i), "{x},{y}");
+        }
+    }
+}
+
+#[test]
+fn a_dithered_draw_into_a_4_4_4_4_buffer_is_logged_once_and_a_15_bit_one_is_not() {
+    for (fmt, logged) in [(FMT16 + (1 << 27), 1), (FMT16, 0)] {
+        let mut p = setup(fmt, DITHER);
+        p.extend([H_PRIM, TRIANGLES]);
+        for _ in 0..2 {
+            for (x, y) in [(2.0, 2.0), (30.0, 2.0), (2.0, 30.0)] {
+                p.extend([H_SECOND, 0, H_FOG_VALUE, 0, H_PORT_COLOUR]);
+                p.extend([1.0, 1.0, 1.0, 1.0, x, y].map(fx));
+            }
+        }
+        let mut r = Rig::new();
+        r.run(&p);
+        assert_eq!(unimp_count(&r), logged, "{fmt:#x}: {:?}", r.ram.log);
+    }
+}

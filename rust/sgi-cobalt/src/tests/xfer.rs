@@ -466,6 +466,20 @@ fn a_16_bit_screen_copy_blends_red_over_green_at_half_alpha() {
     assert_eq!(r.get(2, 10, 5), 16 << 11 | 15 << 6);
 }
 
+/// Mode bit 25 does not dither a copy's blend: at (10, 5) the matrix adds 7 to a
+/// channel, which would lift the opaque source's 5-bit 4 (0x21) to 5.
+#[test]
+fn a_16_bit_screen_copy_is_not_dithered_through_the_blend() {
+    let src = 4 << 11 | 4 << 6 | 4 << 1;
+    let mut r = rig();
+    r.put(2, 0, 0, src);
+    let mut p = copy_setup(FMT16, mode::BLEND | mode::DITHER);
+    p.extend([H_BLEND, CONSTANT_ALPHA, 0xff]);
+    p.extend(copy(0x8000_0000, 1, 1, (0, 0), (10, 5)));
+    r.run(&p);
+    assert_eq!(r.get(2, 10, 5), src);
+}
+
 #[test]
 fn a_blend_packet_without_the_mode_bit_and_a_logic_operation_leave_a_copy_unblended() {
     for (extra, op) in [(0, None), (mode::BLEND | mode::LOGIC_OP, Some(6u32))] {
@@ -584,5 +598,29 @@ fn an_overlapping_screen_copy_is_a_move_for_each_direction_word_the_driver_sends
                 }
             }
         }
+    }
+}
+
+#[test]
+fn a_pixel_transfer_into_a_16_bit_screen_is_not_dithered() {
+    // Alone, and through a blend that passes the source: the matrix would change x = 1..3.
+    let h_blend = 0x928a_7040;
+    let passes = [h_blend, 0x0800_0000, 0xffff_ffff];
+    for (extra, bits, want) in [(&[][..], 0, 0x8421), (&passes[..], mode::BLEND, 0x8420)] {
+        let mut r = rig();
+        for x in 0..4 {
+            put_host(&mut r, 2048 + x * 4, &0x8487_81ffu32.to_le_bytes());
+        }
+        let lines = [[0, 4, 2, 0, 4, 1]];
+        let dst = FMT16 | FRONT;
+        r.run(&xfer(
+            dst,
+            host_tex(4, 2),
+            bits | mode::DITHER,
+            extra,
+            &lines,
+        ));
+        let got: Vec<_> = (0..4).map(|x| r.get(2, x, 2)).collect();
+        assert_eq!(got, [want; 4]);
     }
 }

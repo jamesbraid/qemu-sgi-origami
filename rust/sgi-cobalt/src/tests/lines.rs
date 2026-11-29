@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! 3D points and one-pixel lines.
 
+use super::fragment::dithered;
 use super::*;
 
 const H_PORT_COLOUR: u32 = 0x18a3_3062;
@@ -10,6 +11,7 @@ const LINES: u32 = 1 << 29 | 0x8000;
 const LINE_STRIP: u32 = 2 << 29 | 0x8000;
 const RED: [f32; 4] = [1.0, 0.0, 0.0, 1.0];
 const BLUE: [f32; 4] = [0.0, 0.0, 1.0, 1.0];
+const DITHER: u32 = 1 << 25;
 
 fn fx(v: f32) -> u32 {
     v.to_bits()
@@ -157,4 +159,36 @@ fn points_and_lines_stay_inside_the_scissor_box_and_the_buffer_edge() {
     p.extend(vertices(0, POINT, &[(RED, 5000.0, 3.0)]));
     r.run(&p);
     assert!(r.ram.log.is_empty(), "{:?}", r.ram.log);
+}
+
+#[test]
+fn points_and_lines_into_a_15_bit_buffer_are_dithered_at_their_own_pixels() {
+    // 0x84, 0x87, 0x81 is 16, 16, 16 plus 4, 7 and 1: the threshold decides each step.
+    let c = [0x84, 0x87, 0x81, 255].map(|v| v as f32 / 255.0);
+    for (word, y, vs) in [
+        (
+            POINT,
+            5,
+            vec![
+                (c, 13.0, 5.0),
+                (c, 14.0, 5.0),
+                (c, 15.0, 5.0),
+                (c, 16.0, 5.0),
+            ],
+        ),
+        (LINES, 6, vec![(c, 13.0, 6.0), (c, 16.0, 6.0)]),
+    ] {
+        let mut p = vertices(DITHER, word, &vs);
+        p[1] = FMT16 | FRONT;
+        let mut r = Rig::new();
+        r.run(&p);
+        for x in 13..17u64 {
+            let i = ((y & 3) * 4 + (x & 3)) as usize;
+            assert_eq!(
+                r.get(2, x, y),
+                dithered([0x84, 0x87, 0x81], i),
+                "{word:#x} {x},{y}"
+            );
+        }
+    }
 }
