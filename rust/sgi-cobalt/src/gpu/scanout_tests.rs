@@ -3,9 +3,14 @@
 //! CPU reference is the Arsenic crate's own `Scanout::compose`, compiled in
 //! here from its source so there is one copy of its arithmetic.
 
-use super::tests::{adapter, new_gpu};
+use std::sync::Mutex;
+
+use sgi_engine::BoardEngine;
+
+use super::tests::{adapter, new_gpu, Host};
 use super::tex_tests::Rng;
 use super::*;
+use crate::board::CobaltEngine;
 use crate::mem::Memory as _;
 use crate::replay::Sparse;
 
@@ -389,6 +394,35 @@ fn a_plane_the_cpu_has_to_draw_is_not_composed() {
     assert!(gpu
         .compose(&mut whole, &arsenic::plane(&reg).unwrap(), &small, 640)
         .is_err());
+    // A refusal is the caller's mistake, not a device failure.
+    assert_eq!(gpu.fault(), None);
+}
+
+#[test]
+fn a_failed_compose_faults_the_board_and_a_refused_one_does_not() {
+    let Some(a) = adapter() else { return };
+    let mut reg = block();
+    let p = Plane {
+        depth: 2,
+        kind: 5,
+        w: 640,
+        h: 100,
+        linear: true,
+        base: 0x30_0000,
+        rounded: false,
+    };
+    p.program(&mut reg);
+    identity(&mut reg);
+    let plane = arsenic::plane(&reg).unwrap();
+    let host = Host(Arc::new(Mutex::new(vec![0; 16 << 20])));
+    let mut e = CobaltEngine::new(host, None, 0, Some(Box::new(|| {})));
+    e.engine_mut().gpu = Some(Box::new(new_gpu(&a, POOL_PAGES)));
+    assert!(e.compose(&plane, &buffer(&a, 100), 640).is_err());
+    assert_eq!(e.fault(), None);
+    e.engine_mut().gpu.as_mut().unwrap().inject(Inject::Submit);
+    assert!(e.compose(&plane, &buffer(&a, 640 * 100), 640).is_err());
+    let why = e.fault().expect("a failed compose faults the engine");
+    assert!(why.contains("in a scan-out compose"), "{why}");
 }
 
 #[test]

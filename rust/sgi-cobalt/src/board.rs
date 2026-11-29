@@ -140,6 +140,13 @@ impl<M: GuestRam> CobaltEngine<M> {
         f(&mut self.eng, &mut guest)
     }
 
+    /// A GPU failure stops the engine for good: faulted here, and so across a reset.
+    fn settle_gpu_fault(&mut self) {
+        if let Some(why) = self.eng.gpu_fault() {
+            self.fail(&why);
+        }
+    }
+
     /// Announce a change of the interrupt level.
     fn sync_irq(&mut self) {
         let level = self.eng.irq_level();
@@ -162,6 +169,7 @@ impl<M: GuestRam> CobaltEngine<M> {
             return Ok(None);
         }
         let r = self.with_guest(|e, g| e.compose(g, plane, dst, stride));
+        self.settle_gpu_fault();
         self.sync_irq();
         r
     }
@@ -172,7 +180,9 @@ impl<M: GuestRam> CobaltEngine<M> {
         if self.fault.get().is_some() {
             return false;
         }
-        self.with_guest(|e, g| e.aperture(g, id, off, buf, write))
+        let r = self.with_guest(|e, g| e.aperture(g, id, off, buf, write));
+        self.settle_gpu_fault();
+        r
     }
 
     fn faulted(&self) -> Option<String> {
@@ -184,6 +194,7 @@ impl<M: GuestRam> CobaltEngine<M> {
         let mut ran = false;
         if self.fault.get().is_none() {
             ran = self.with_guest(|e, g| e.poll(g));
+            self.settle_gpu_fault();
             self.sync_irq();
         }
         ran
@@ -219,6 +230,7 @@ impl<M: GuestRam> BoardEngine for CobaltEngine<M> {
             return Write::Fault;
         }
         self.with_guest(|e, g| e.write(g, u64::from(off), val as u32));
+        self.settle_gpu_fault();
         // A start, a doorbell or a dump begins a new wait, at the short gap.
         if [EXEC, DOORBELL, CTX_DUMP].contains(&u64::from(off)) {
             self.poll_due = None;
@@ -358,6 +370,10 @@ impl<M: GuestRam> BoardEngine for CobaltEngine<M> {
             e.reset();
         });
         self.fault = OnceLock::new();
+        // A lost GPU stays lost: only a restart with x-gpu=off brings the engine back.
+        if let Some(why) = self.eng.gpu_fault() {
+            let _ = self.fault.set(why);
+        }
         self.irq = false;
         self.poll_due = None;
         self.misses = 0;

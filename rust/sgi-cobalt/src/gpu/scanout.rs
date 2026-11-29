@@ -158,7 +158,9 @@ impl Gpu3d {
     /// words a row: its size, or `None` where the CPU's scan-out has to draw it
     /// (the plane's size is not drawn, or a page of it is not RAM). Closes the
     /// open batch first, so the frame buffer is whole in guest memory, and
-    /// uploads the pages whose contents changed since the last frame.
+    /// uploads the pages whose contents changed since the last frame. A GPU
+    /// failure faults the device, as in a batch; a destination the kernel
+    /// refuses (too small for the plane) is the caller's, and does not.
     pub fn compose<M: Memory>(
         &mut self,
         mem: &mut M,
@@ -166,7 +168,7 @@ impl Gpu3d {
         dst: &wgpu::Buffer,
         stride: u32,
     ) -> Result<Option<(u32, u32)>, String> {
-        if self.broken() || plane.len() != PLANE_WORDS {
+        if self.broken("in a scan-out compose") || plane.len() != PLANE_WORDS {
             return Ok(None);
         }
         let (w, h) = (plane[WORD_WIDTH], plane[WORD_HEIGHT]);
@@ -174,6 +176,11 @@ impl Gpu3d {
             return Ok(None);
         }
         self.flush(mem);
+        if self.faulted() {
+            return Ok(None);
+        }
+        self.injected()
+            .inspect_err(|e| self.lose("in a scan-out compose", e))?;
         let Some(r) = reads(mem, plane) else {
             return Ok(None);
         };
@@ -181,7 +188,8 @@ impl Gpu3d {
             return Ok(None);
         }
         let needed: Vec<u64> = r.pages.iter().copied().collect();
-        let (loaded, reused) = self.pool.load(mem, &needed, &HashSet::new())?;
+        let loaded = self.pool.load(mem, &needed, &HashSet::new());
+        let (loaded, reused) = loaded.inspect_err(|e| self.lose("in a scan-out compose", e))?;
         self.stats.loaded += loaded as u64;
         self.stats.reused += reused as u64;
         if !needed.iter().all(|&p| self.pool.resident(p)) {
@@ -189,7 +197,8 @@ impl Gpu3d {
         }
         let pixels = w * h;
         if self.scanout.as_ref().is_none_or(|k| k.pixels < pixels) {
-            self.scanout = Some(Kernel::new(self, pixels.max(1280 * 1024))?);
+            let k = Kernel::new(self, pixels.max(1280 * 1024));
+            self.scanout = Some(k.inspect_err(|e| self.lose("in a scan-out compose", e))?);
         }
         let k = self.scanout.as_mut().expect("made above");
         let slot: Vec<u8> = plane
@@ -197,8 +206,15 @@ impl Gpu3d {
             .chain(&r.tiles)
             .flat_map(|v| v.to_le_bytes())
             .collect();
-        k.scan
-            .compose_into(&k.pipeline, w, h, &slot, &[&k.group], dst, stride)?;
+        let done = k
+            .scan
+            .compose_into(&k.pipeline, w, h, &slot, &[&k.group], dst, stride);
+        if let Err(e) = done {
+            if let Err(device) = self.pool.gpu().check() {
+                self.lose("in a scan-out compose", &device);
+            }
+            return Err(e);
+        }
         self.stats.composed += 1;
         Ok(Some((w, h)))
     }

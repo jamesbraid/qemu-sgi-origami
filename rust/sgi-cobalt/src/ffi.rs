@@ -243,6 +243,19 @@ impl Shared {
         self.publish(&eng);
     }
 
+    /// Fault the engine from any thread: at once if the worker is not running it, else after
+    /// its job.
+    fn fail(&self, why: &str) {
+        lock(&self.fault).get_or_insert_with(|| why.to_string());
+        match self.eng.try_lock() {
+            Ok(eng) => eng.fail(why),
+            Err(TryLockError::Poisoned(p)) => p.into_inner().fail(why),
+            Err(TryLockError::WouldBlock) => {
+                lock(&self.late_fail).get_or_insert_with(|| why.to_string());
+            }
+        }
+    }
+
     fn work(&self, hooks: ThreadHooks) {
         struct Leave(ThreadHooks);
         impl Drop for Leave {
@@ -421,6 +434,31 @@ impl Cobalt {
         None
     }
 
+    /// The test hook of `sgi_cobalt_test_gpu_fault`; false without a GPU back end or for another kind.
+    fn inject_gpu_fault(&mut self, kind: u32) -> bool {
+        self.sync();
+        #[cfg(feature = "gpu")]
+        {
+            use crate::gpu::Inject;
+            if kind == 4 {
+                // Not under the engine's lock: the loss callback faults an idle engine at once.
+                let dev = lock(&self.sh.eng).engine().gpu.as_ref().map(|g| g.device());
+                return dev.is_some_and(|d| {
+                    d.fail("wgpu device lost (Unknown): injected while idle");
+                    true
+                });
+            }
+            let kinds = [Inject::Submit, Inject::Timeout, Inject::Lost];
+            let kind = kinds.get((kind as usize).wrapping_sub(1));
+            if let (Some(k), Some(g)) = (kind, lock(&self.sh.eng).engine_mut().gpu.as_mut()) {
+                g.inject(*k);
+                return true;
+            }
+        }
+        let _ = kind;
+        false
+    }
+
     /// Frames the GPU has composed for a display, or None when there is no GPU back end.
     pub fn gpu_composed(&mut self) -> Option<u64> {
         self.sync();
@@ -456,7 +494,10 @@ impl Cobalt {
             }
         }
         self.sync();
-        lock(&self.sh.eng).aperture(id, off, buf, write)
+        let mut eng = lock(&self.sh.eng);
+        let r = eng.aperture(id, off, buf, write);
+        self.sh.publish(&eng);
+        r
     }
 }
 
@@ -675,14 +716,7 @@ impl BoardEngine for Cobalt {
     }
 
     fn fail(&self, why: &str) {
-        lock(&self.sh.fault).get_or_insert_with(|| why.to_string());
-        match self.sh.eng.try_lock() {
-            Ok(eng) => eng.fail(why),
-            Err(TryLockError::Poisoned(p)) => p.into_inner().fail(why),
-            Err(TryLockError::WouldBlock) => {
-                lock(&self.sh.late_fail).get_or_insert_with(|| why.to_string());
-            }
-        }
+        self.sh.fail(why);
     }
 }
 
@@ -741,10 +775,7 @@ fn gpu_unit(c: &IrisCobaltConfig, device: Device) -> Result<Option<Gpu3d>, Strin
         return Err("the GPU back end needs mode 1".into());
     }
     match (device, request) {
-        (Device::Shared(gpu, loss), _) => {
-            loss.attach(|why| log::error!("sgi-cobalt-engine: the GPU was lost ({why})"));
-            Gpu3d::new(&gpu, POOL_PAGES)
-        }
+        (Device::Shared(gpu, _), _) => Gpu3d::new(&gpu, POOL_PAGES),
         (Device::Open, Some((backend, software))) => Gpu3d::open(&backend, software),
         (Device::Open, None) => unreachable!(),
     }
@@ -775,6 +806,11 @@ unsafe fn construct(
         // SAFETY: `host_parts` accepted `host`.
         let user = unsafe { (*host).user } as usize;
         let threaded = c.common.threaded();
+        #[cfg(feature = "gpu")]
+        let loss = match &device {
+            Device::Shared(_, l) => Some(Arc::clone(l)),
+            Device::Open => None,
+        };
         let gpu = match gpu_unit(&c, device) {
             Ok(g) => g,
             Err(e) => {
@@ -809,6 +845,16 @@ unsafe fn construct(
         #[cfg(feature = "gpu")]
         if let Some(g) = gpu {
             engine.set_gpu(g);
+        }
+        // A device lost while the engine is idle faults it, as one lost in a batch does.
+        #[cfg(feature = "gpu")]
+        if let Some(loss) = loss {
+            let sh = Arc::downgrade(&engine.sh);
+            loss.attach(move |why| {
+                if let Some(sh) = sh.upgrade() {
+                    sh.fail(&format!("the GPU was lost: {why}"));
+                }
+            });
         }
         #[cfg(not(feature = "gpu"))]
         let _: Option<()> = gpu;
@@ -913,6 +959,23 @@ pub unsafe extern "C" fn sgi_cobalt_gpu_composed(h: *mut IrisEngine, out: *mut u
                     IRIS_ENGINE_OK
                 }
                 _ => IRIS_ENGINE_ERROR,
+            }
+        })
+    }
+}
+
+/// A test hook for the shell's fault path: see `sgi_cobalt.h`.
+///
+/// # Safety
+/// `h` is a live Cobalt handle.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_cobalt_test_gpu_fault(h: *mut IrisEngine, kind: u32) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Pixel, IRIS_ENGINE_FAULT, |e| {
+            if e.inject_gpu_fault(kind) {
+                IRIS_ENGINE_OK
+            } else {
+                IRIS_ENGINE_ERROR
             }
         })
     }

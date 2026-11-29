@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 use super::frag_tests::{notes, run_gpu, same_scene};
-use super::tests::{adapter, new_gpu, Adapter};
+use super::tests::{adapter, new_gpu, own_device, Adapter};
 use super::tex_tests::Rng;
 use super::*;
 use crate::draw3d::Notes;
@@ -745,6 +745,98 @@ fn a_changed_transfer_constant_is_caught() {
         assert!(
             caught(&a, &all, from, to),
             "a change to the {stage} ({from:?}) went unnoticed"
+        );
+    }
+}
+
+/// `words` as the one node the engine walks over `mem`.
+fn walk(mut mem: Memory, words: &[u32], gpu: Option<Gpu3d>) -> Memory {
+    let mut e = Engine::new();
+    e.gpu = gpu.map(Box::new);
+    for (off, v) in setup_writes().into_iter().chain(host_writes()) {
+        e.write(&mut mem, off, v);
+    }
+    let units = (words.len() * 4).div_ceil(32) as u32;
+    mem.write(POOL, &(LINK_OWNED | units << 3 | 512 << 12).to_le_bytes());
+    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    mem.write(POOL + 0x20, &bytes);
+    let (off, v) = start_write();
+    e.write(&mut mem, off, v);
+    mem
+}
+
+#[test]
+fn after_a_device_failure_neither_a_transfer_nor_a_2d_draw_runs_on_the_cpu() {
+    let Some(_a) = adapter() else { return };
+    let mut init = Memory::default();
+    init.write(HOST, &[0x5a; 4096]);
+    let screen = word(false, 4, 2, SCREEN_ID as u32);
+    let copy = [
+        H_FORMAT,
+        screen,
+        H_TEX,
+        word(true, 4, 2, HOST_ID),
+        0,
+        0,
+        0,
+        H_MODE,
+        mode::TEXTURE | mode::PIXEL_XFER,
+        H_BIAS,
+        fl(0.5),
+        fl(0.5),
+        0x1800_2020,
+        1 << 29,
+        0x18a3_3068,
+        fl(0.0),
+        fl(0.0),
+        fl(0.0),
+        fl(0.0),
+        0x18a3_3068,
+        fl(10.0),
+        fl(0.0),
+        fl(10.0),
+        fl(0.0),
+    ];
+    let mut triangle = copy[..12].to_vec();
+    triangle.extend([0x1800_2020, 3 << 29]);
+    for (x, y) in [(0.0, 0.0), (10.0, 0.0), (0.0, 10.0)] {
+        triangle.extend([0x18a3_3068, fl(x), fl(y), fl(x), fl(y)]);
+    }
+    let mut fill = vec![
+        H_FORMAT,
+        (SCREEN_ID as u32) << 19,
+        H_MODE,
+        0,
+        0x18e8_4020,
+        0x5a,
+    ];
+    fill.extend([0x1800_2020, 0xa000_0000]);
+    for (x, y) in [(10.0, 10.0), (14.0, 10.0), (14.0, 12.0), (10.0, 12.0)] {
+        fill.extend([0x18a3_3060, fl(x), fl(y)]);
+    }
+    // One device, lost before the engine starts: each walk finds it at its first draw.
+    let own = own_device();
+    let lost = [(); 3].map(|()| Gpu3d::new(&own, POOL_PAGES).unwrap());
+    own.fail("wgpu device lost (Unknown): gone");
+    let screen_of = |mut m: Memory| {
+        let mut bytes = vec![0; 24 * 0x10000];
+        assert!(m.read(SCREEN, &mut bytes));
+        bytes
+    };
+    for ((name, words), gpu) in [
+        ("line copy", &copy[..]),
+        ("triangle copy", &triangle[..]),
+        ("fill", &fill[..]),
+    ]
+    .into_iter()
+    .zip(lost)
+    {
+        let cpu = screen_of(walk(init.clone(), words, None));
+        assert!(cpu.iter().any(|&b| b != 0), "{name}: the CPU drew nothing");
+        let got = screen_of(walk(init.clone(), words, Some(gpu)));
+        assert!(
+            got.iter().all(|&b| b == 0),
+            "{name}: the CPU drew after the failure"
         );
     }
 }
