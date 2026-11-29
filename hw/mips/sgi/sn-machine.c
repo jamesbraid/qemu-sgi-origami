@@ -6656,8 +6656,9 @@ static void sgi_machine_restart(void *opaque, int n, int level)
             sgi_hub_power_off_cpu(&s->nodes[node]->hub, slice);
         }
     }
-    s->guest_restart = true;
     qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
+    /* With reboot=shutdown the request is a shutdown: no restart is owed. */
+    s->guest_restart = !qemu_shutdown_requested_get();
 }
 
 /* An Origin 200 node's own controller removed or restored its power. */
