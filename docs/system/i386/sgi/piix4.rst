@@ -107,14 +107,15 @@ means the stock part keeps the written byte and nothing reacts to it.
        choose which input pins read as general-purpose inputs.
    * - Function 0 ``0xcb`` (RTCCFG)
      - Plain storage, never reset, so it reads 0.
-     - Reset to ``0x21``. Bit 2 maps the upper clock RAM bank.
+     - Reset to ``0x21``. Bit 2 maps the upper clock RAM bank, and bit 0
+       connects the lower bank to ports ``0x70`` and ``0x71``.
    * - Function 0 ``0x4e`` (XBCS)
      - Reset to ``0x0003``. Plain storage.
      - Reserved bits read 0, and bits 9, 7, 6 and 2 drive the BIOS decode
        state.
    * - Ports ``0x70`` and ``0x71``
      - The MC146818 clock with its 128 bytes, always enabled.
-     - Unchanged.
+     - The same clock, answering only while RTCCFG bit 0 is set.
    * - Ports ``0x72`` and ``0x73``
      - Unclaimed.
      - The upper 128-byte bank, behind RTCCFG bit 2.
@@ -354,12 +355,28 @@ contents across a reset of the model and a change of RTCCFG bit 2, as
 battery-backed RAM does (*established*, p. 183), and it is part of migration.
 The index after a reset is *unknown*, and the model sets it to 0
 (*approximation*). The lower bank, the time and date registers and the
-clock's interrupt are the stock clock's, which leaves the lower bank enabled
-whatever bit 0 holds (*approximation*: the firmware's clearing of bit 0 is
-logged; where the cleared bit sends accesses on this board is *unknown*,
-because the Super I/O also holds a clock). Bit 5 and the two lock bits are
-stored with no effect, and setting a lock bit is logged
-(*approximation*).
+clock's interrupt are the stock clock's.
+
+RTCCFG bit 0 chooses which RAM answers at ports ``0x70`` and ``0x71``. With
+it set, the PIIX4's lower bank answers. With it clear, the PIIX4 does not
+decode the ports and the access goes on to the ISA bus (*established*,
+p. 68), where the board's Super I/O answers with its own clock RAM
+(:ref:`sgi-visws-pc87307`; *software expectation*: the firmware's
+``dumpcmos`` command prints a "PiiX4 256 byte CMOS" and, given ``-3`` and
+with bit 0 cleared around the reads, a "307 64 byte CMOS", and its self-test keeps a 16-byte tag
+and a one-shot reset marker in the second RAM, system firmware 1.1005). The
+firmware clears the bit only around those accesses and sets it again, and the
+HAL never touches it. The model follows: with bit 0 clear the PIIX4's own
+ports ``0x70`` and ``0x71``, including the NMI disable latch of port
+``0x70``, do not answer, and an access reaches the Super I/O's RAM if its
+clock device is active, or the bus's unclaimed value if not
+(*approximation*). The PIIX4's clock keeps counting and keeps its RAM while
+the ports are disconnected, and the upper bank stays reachable, as
+RTCCFG describes it (*approximation*: the datasheet does not say whether the
+internal clock keeps running with the bit clear). Which of the two clocks
+the board uses for the time of day is *inferred* from the firmware and the
+HAL using the PIIX4's. Bit 5 and the two lock bits are stored with no
+effect, and setting a lock bit is logged (*approximation*).
 
 An optional ``drive`` property backs the upper bank with a file of at least
 128 bytes. The model reads the bank from it at start and writes each changed
@@ -563,9 +580,14 @@ would settle it.
      - *approximation*, *unknown*
      - A read of ports ``0x72`` and ``0x74`` on a real chip, to settle the
        forward-or-alias conflict
-   * - RTCCFG bit 0 clear, bit 5 and the two lock bits
+   * - RTCCFG bit 5 and the two lock bits
      - *approximation*
      - A real machine, with and without the Super I/O clock
+   * - Whether the internal clock keeps counting and keeps its RAM while
+       RTCCFG bit 0 is clear
+     - *approximation*, *unknown*
+     - A read of the time registers on a real chip after a stretch with the
+       bit clear
    * - Which clock the board uses
      - *inferred*
      - The board schematic, or a PROM trace of the clock's first accesses
@@ -611,5 +633,8 @@ mechanism 1 host. It checks the reset values of the registers above, the
 base-address read-back and enable, the input and output ports through
 the board's input property and the output lines, the select bits of the shared
 inputs, the clock RAM bank behind RTCCFG bit 2 and its contents across a bank
-switch, the XBCS decode lines and their reset, the file-backed bank, and a
-migration round trip.
+switch, the lower bank's ports going silent while RTCCFG bit 0 is clear and
+coming back with their contents, the XBCS decode lines and their reset, the
+file-backed bank, and a migration round trip. ``tests/qtest/visws-test.c``
+checks the two RAMs together on the full machine: a pattern written through
+bit 0 set does not appear with it clear, and the reverse.

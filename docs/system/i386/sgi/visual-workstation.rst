@@ -1118,19 +1118,28 @@ which the PROM initialises with writes to ports ``0x08``, ``0x0b``, ``0xd0``,
 CMOS and real-time clock
 ========================
 
-The PROM uses CMOS at ports ``0x70`` and ``0x71`` and an extended bank at
-``0x72`` and ``0x73``, 128 bytes each (*software expectation*, PROM 1.1005). It looks for a marker byte ``0xa5`` in the standard bank, and
-when neither byte holds it the PROM writes ``0xa5`` to both and sets bit 0 of
-Cobalt processor block ``+0x18``. It then always zeroes both bytes, and it
-clears bit 0 of PIIX4 ISA register ``0xcb`` and sets it again whatever the
-marker held. It compares sixteen standard bytes with a fixed tag and rewrites them when they
-differ, stores the memory bank codes in sixteen standard bytes, and keeps test
-state and a checksummed record in the extended bank. Invalid contents are
-reinitialised and nothing halts. The model provides 256 bytes of CMOS in two
-banks, erased at start, that keep their contents while the machine runs
-(*approximation*). That the PIIX4 holds the clock is *inferred* from the
-extended bank, which is a PIIX4 feature. The NS87307 also has a clock, and
-which chip the board uses is *unknown*.
+The PROM uses two RAMs behind ports ``0x70`` and ``0x71``, chosen by bit 0 of
+PIIX4 ISA register ``0xcb``, and an extended bank at ``0x72`` and ``0x73``.
+With the bit set the PIIX4's 128 standard bytes answer, and with it clear
+the Super I/O's RAM does. Its ``dumpcmos`` command prints "PiiX4 256 byte
+CMOS", and with the argument ``-3`` also "307 64 byte CMOS" (*software
+expectation*, PROM 1.1005). The self-test uses the second RAM before it
+touches the Super I/O's configuration registers, so that RAM answers from
+reset (:ref:`sgi-visws-pc87307`). In the
+Super I/O's RAM it keeps a sixteen-byte fixed tag, rewritten when it differs,
+and a one-shot marker in bytes ``0x2e`` and ``0x2f``: when neither holds
+``0xa5`` the PROM writes ``0xa5`` to both and sets bit 0 of Cobalt processor
+block ``+0x18``, and it then always zeroes both bytes. It clears bit 0 of
+``0xcb`` for those accesses and sets it again. In the PIIX4's RAM it stores the
+memory bank codes in sixteen standard bytes and keeps test state and a
+checksummed record in the extended bank. Invalid contents are reinitialised
+and nothing halts. The model provides the PIIX4's 256 bytes in two banks and
+the Super I/O's 128 (:ref:`sgi-visws-pc87307`), erased at start, that keep
+their contents while the machine runs (*approximation*). That the PIIX4 holds
+the time of day is *inferred* from the extended bank, which is a PIIX4
+feature, and from the PROM and the HAL reading the time through it. The
+NS87307 also has a clock, and whether the board's runs, which would show
+in its bytes ``0`` to ``0xd``, is *unknown*.
 
 The HAL reads the clock in BCD, takes a year below 70 as 20xx and resets an
 out-of-range date to 1 January 1998 (*software expectation*, HAL). It uses the update-in-progress flag (register ``0x0a``, bit 7)
@@ -1752,8 +1761,10 @@ a row cites a register block, its page has the register.
        console does not work.
      - tolerated for the self-test, exact for a serial console
    * - CMOS ``0x70`` to ``0x73``
-     - 128 and 128 bytes, preset or erased
-     - Invalid contents are reinitialised
+     - 128 and 128 bytes behind ``0xcb`` bit 0 set, and a separate RAM
+       behind it clear, preset or erased
+     - Invalid contents are reinitialised. With one RAM for both, the tag and
+       marker land in the PIIX4's bytes and ``dumpcmos`` shows one RAM.
      - tolerated
    * - Real-time clock registers ``0x00``, ``0x02``, ``0x0a`` bit 7, ``0x0b``,
        ``0x0d``
