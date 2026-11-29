@@ -72,6 +72,7 @@ typedef struct SgiPiix4State {
     uint32_t gpo;
     uint32_t bios_decode;
     bool upper_enabled;
+    bool rtc_enabled;
     bool nmi_disabled;
     uint8_t upper_index;
     uint8_t upper_ram[UPPER_RAM_SIZE];
@@ -264,6 +265,14 @@ static void upper_enable(SgiPiix4State *s, bool enable)
     memory_region_set_enabled(&s->upper_io, enable);
 }
 
+/* With RTCCFG bit 0 clear, ports 0x70 and 0x71 go on to the ISA bus. */
+static void rtc_enable(SgiPiix4State *s, bool enable)
+{
+    s->rtc_enabled = enable;
+    memory_region_set_enabled(&s->parent_obj.rtc.io, enable);
+    memory_region_set_enabled(&s->nmi_io, enable);
+}
+
 static uint32_t bios_decode_of(uint16_t xbcs)
 {
     return FIELD_EX16(xbcs, PIIX4_F0_XBCS, LOWER_BIOS) << SGI_PIIX4_BIOS_LOWER |
@@ -315,11 +324,8 @@ static void sgi_piix4_config_write(PCIDevice *dev, uint32_t addr,
         }
     }
     if (ranges_overlap(addr, len, A_PIIX4_F0_RTCCFG, 1)) {
-        if (!(config[A_PIIX4_F0_RTCCFG] & R_PIIX4_F0_RTCCFG_RTC_EN_MASK) &&
-            (rtccfg & R_PIIX4_F0_RTCCFG_RTC_EN_MASK)) {
-            qemu_log_mask(LOG_UNIMP, "sgi-piix4-isa: RTCCFG bit 0 clear "
-                          "leaves ports 0x70 and 0x71 decoded\n");
-        }
+        rtc_enable(s, config[A_PIIX4_F0_RTCCFG] &
+                      R_PIIX4_F0_RTCCFG_RTC_EN_MASK);
         if (config[A_PIIX4_F0_RTCCFG] & ~rtccfg & RTCCFG_LOCKS) {
             qemu_log_mask(LOG_UNIMP, "sgi-piix4-isa: RTCCFG lock bits have "
                           "no effect\n");
@@ -347,6 +353,7 @@ static void sgi_piix4_reset_exit(Object *obj, ResetType type)
     pci_set_long(dev->config + A_PIIX4_F0_GENCFG, 0);
     dev->config[A_PIIX4_F0_RTCCFG] = RTCCFG_RESET;
     upper_enable(s, false);
+    rtc_enable(s, true);
     s->upper_index = 0;
     s->nmi_disabled = true;
     pmc->config_write(pm, A_PIIX4_F3_PMBA, R_PIIX4_F3_PMBA_RTE_MASK, 4);
@@ -370,10 +377,8 @@ static int sgi_piix4_post_load(void *opaque, int version_id)
 {
     SgiPiix4State *s = opaque;
 
-    if (version_id < 2) {
-        s->nmi_disabled = true;
-    }
     upper_enable(s, s->upper_enabled);
+    rtc_enable(s, s->rtc_enabled);
     gpo_set(s, s->gpo, true);
     bios_decode_set(s, s->bios_decode, true);
     if (s->blk && blk_pwrite(s->blk, 0, UPPER_RAM_SIZE, s->upper_ram, 0) < 0) {
@@ -388,14 +393,15 @@ static int sgi_piix4_post_load(void *opaque, int version_id)
  */
 static const VMStateDescription vmstate_sgi_piix4 = {
     .name = TYPE_SGI_PIIX4,
-    .version_id = 2,
+    .version_id = 1,
     .minimum_version_id = 1,
     .post_load = sgi_piix4_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32(gpo, SgiPiix4State),
         VMSTATE_UINT32(bios_decode, SgiPiix4State),
         VMSTATE_BOOL(upper_enabled, SgiPiix4State),
-        VMSTATE_BOOL_V(nmi_disabled, SgiPiix4State, 2),
+        VMSTATE_BOOL(nmi_disabled, SgiPiix4State),
+        VMSTATE_BOOL(rtc_enabled, SgiPiix4State),
         VMSTATE_UINT8(upper_index, SgiPiix4State),
         VMSTATE_UINT8_ARRAY(upper_ram, SgiPiix4State, UPPER_RAM_SIZE),
         VMSTATE_END_OF_LIST()

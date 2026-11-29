@@ -248,6 +248,54 @@ static void gpio_and_cmos(const void *data)
     qtest_quit(qts);
 }
 
+static void rtccfg(QTestState *qts, uint8_t val)
+{
+    qtest_outl(qts, 0xcf8, cfg(0, 4, 0, A_PIIX4_F0_RTCCFG & ~3));
+    qtest_outb(qts, 0xcfc + (A_PIIX4_F0_RTCCFG & 3), val);
+}
+
+static void cmos_write(QTestState *qts, uint8_t index, uint8_t val)
+{
+    qtest_outb(qts, A_PIIX4_RTCI, index);
+    qtest_outb(qts, A_PIIX4_RTCD, val);
+}
+
+static uint8_t cmos_read(QTestState *qts, uint8_t index)
+{
+    qtest_outb(qts, A_PIIX4_RTCI, index);
+    return qtest_inb(qts, A_PIIX4_RTCD);
+}
+
+/* The PIIX4's and the Super I/O's clock RAMs share ports 0x70 and 0x71. */
+static void two_cmos(const void *data)
+{
+    QTestState *qts = start(data, "");
+
+    /* Bit 0 is set at reset: the PIIX4's RAM, where the bank codes go. */
+    cmos_write(qts, 0x2e, 0x11);
+    cmos_write(qts, 0x30, 0x22);
+    g_assert_cmphex(cmos_read(qts, 0x2e), ==, 0x11);
+
+    /* Clear, as the firmware does for the tag and the marker. */
+    rtccfg(qts, 0x24);
+    g_assert_cmphex(cmos_read(qts, 0x2e), ==, 0);
+    g_assert_cmphex(cmos_read(qts, 0x30), ==, 0);
+    cmos_write(qts, 0x2e, 0xa5);
+    cmos_write(qts, 0x3f, 0x33);
+    g_assert_cmphex(cmos_read(qts, 0x2e), ==, 0xa5);
+
+    rtccfg(qts, 0x25);
+    g_assert_cmphex(cmos_read(qts, 0x2e), ==, 0x11);
+    g_assert_cmphex(cmos_read(qts, 0x30), ==, 0x22);
+    g_assert_cmphex(cmos_read(qts, 0x3f), ==, 0);
+
+    rtccfg(qts, 0x24);
+    g_assert_cmphex(cmos_read(qts, 0x2e), ==, 0xa5);
+    g_assert_cmphex(cmos_read(qts, 0x3f), ==, 0x33);
+    g_assert_cmphex(cmos_read(qts, 0x30), ==, 0);
+    qtest_quit(qts);
+}
+
 static void cpus(const void *data)
 {
     const Product *p = data;
@@ -1152,6 +1200,7 @@ int main(int argc, char **argv)
         { "kvm-window-stores", kvm_window_stores },
         { "cpuid-leaf2", cpuid_leaf2 },
         { "port61-refresh", port61_refresh_toggles },
+        { "two-cmos", two_cmos },
     };
     int ret;
 
