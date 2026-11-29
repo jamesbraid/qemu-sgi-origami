@@ -1147,6 +1147,31 @@ static void test_default_pipe_rm_count(void)
                    "none\n");
 }
 
+/*
+ * The default pipe overwrites the properties the catalogue sets on it, so a
+ * -global for one is refused there, and still honoured by a -device pipe.
+ */
+static void test_default_pipe_global(void)
+{
+    const Launch *l = launch_for("onyx3400-ir");
+    Launch with_option = *l;
+    g_autofree char *count = NULL;
+    QTestState *qts;
+
+    assert_refused(l, "-global sgi-kona.rm-count=4",
+                   "default pipe property 'rm-count' is set by the catalogue "
+                   "and cannot be overridden with -global sgi-kona.rm-count");
+    /* The machine option is no hint once the launch has used it. */
+    with_option.machine = "origin3000,topology=onyx3400-ir,rm-count=2";
+    assert_refused(&with_option, "-global sgi-kona.rm-count=4",
+                   "Name the pipe with -device.\n");
+    qts = start(l, "-global sgi-kona.rm-count=4 "
+                "-device sgi-kona,slot=gbrick0-pipe0-pipe");
+    count = qom_text(qts, l->default_path, "rm-count");
+    g_assert_cmpstr(count, ==, "4");
+    qtest_quit(qts);
+}
+
 #define G_SERIAL(n) (UINT64_C(0x51454d554700) | (n))
 #define RACK_IO3(off)       (SPACE_IO + (UINT64_C(15) << 24) + (off))
 
@@ -1577,6 +1602,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-graphics-pipes/multi/rm-count", test_multi_rm_count);
     qtest_add_func("/sgi-graphics-pipes/default-pipe-rm-count",
                    test_default_pipe_rm_count);
+    qtest_add_func("/sgi-graphics-pipes/default-pipe-global",
+                   test_default_pipe_global);
     qtest_add_func("/sgi-graphics-pipes/onyx3400-ir-config-answer",
                    test_onyx3400_ir_config_answer);
     qtest_add_func("/sgi-graphics-pipes/multi/geometry-board-part",
