@@ -18,6 +18,7 @@
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
 #include "system/memory.h"
+#include "system/qtest.h"
 #include "system/runstate.h"
 #include "hw/display/sgi/engine-host.h"
 #include "hw/display/sgi-gpu-engine.h"
@@ -83,13 +84,28 @@ static void cobalt_update_irq(SGICobaltEngineState *s)
     qemu_set_irq(s->irq, iris_engine_irq_levels(s->engine) & 1);
 }
 
-/* A stopped engine reads all ones and holds its line low; the VM runs on. */
+static void cobalt_stop_machine(void)
+{
+    qemu_system_vmstop_request_prepare();
+    qemu_system_vmstop_request(RUN_STATE_INTERNAL_ERROR);
+}
+
+/*
+ * A stopped engine reads all ones and holds its line low. With the GPU back
+ * end any engine fault stops the machine too: x-gpu=off is the way back.
+ */
 static void cobalt_check_fault(SGICobaltEngineState *s)
 {
     const char *why = iris_engine_fault(s->engine);
 
-    if (why && !s->fault_reported) {
-        s->fault_reported = true;
+    if (!why || s->fault_reported) {
+        return;
+    }
+    s->fault_reported = true;
+    if (s->gpu || s->ram_window) {
+        error_report("sgi-cobalt-engine: %s; stopping the machine", why);
+        cobalt_stop_machine();
+    } else {
         error_report("sgi-cobalt-engine: %s; the engine is stopped", why);
     }
 }
@@ -334,6 +350,22 @@ static char *cobalt_get_gpu_adapter(Object *obj, Error **errp)
     return g_strdup(name ? name : "");
 }
 
+/* For the qtest: see sgi_cobalt_test_gpu_fault. */
+static void cobalt_set_gpu_fault(Object *obj, Visitor *v, const char *name,
+                                 void *opaque, Error **errp)
+{
+    SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
+    uint32_t kind;
+
+    if (!visit_type_uint32(v, name, &kind, errp)) {
+        return;
+    }
+    if (!s->engine || sgi_cobalt_test_gpu_fault(s->engine, kind) !=
+                      IRIS_ENGINE_OK) {
+        error_setg(errp, "x-test-gpu-fault takes 1 to 4 with x-gpu=gpu");
+    }
+}
+
 static void cobalt_instance_init(Object *obj)
 {
     SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
@@ -367,6 +399,10 @@ static void cobalt_instance_init(Object *obj)
                             NULL);
     object_property_add_str(obj, "x-gpu-display-check",
                             cobalt_get_display_check, NULL);
+    if (qtest_driver()) {
+        object_property_add(obj, "x-test-gpu-fault", "uint32", NULL, NULL,
+                            cobalt_set_gpu_fault, NULL, NULL);
+    }
 }
 
 static void cobalt_vm_state(void *opaque, bool running, RunState state)
@@ -380,13 +416,23 @@ static void cobalt_vm_state(void *opaque, bool running, RunState state)
     qemu_flush_coalesced_mmio_buffer();
     if (running) {
         iris_engine_resume(s->engine);
+        /* A fault that came while paused found no running machine to stop. */
+        if (s->gpu == COBALT_GPU_GPU && s->fault_reported &&
+            iris_engine_fault(s->engine)) {
+            cobalt_stop_machine();
+        }
     } else {
         /* No compose is queued behind a stopped machine, or a saved one. */
         if (s->lend) {
             sgi_gpu_engine_lend_quiesce(s->lend);
         }
         if (!sgi_engine_quiesce(s->engine, COBALT_QUIESCE_NS, &err)) {
-            error_report_err(err);
+            /* A fault was reported when it happened. */
+            if (s->fault_reported) {
+                error_free(err);
+            } else {
+                error_report_err(err);
+            }
         }
     }
     cobalt_pump(s);
