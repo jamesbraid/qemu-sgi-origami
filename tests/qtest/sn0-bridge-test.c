@@ -1620,6 +1620,80 @@ static void test_dma_direct_window_swap_set(const void *data)
 }
 
 /*
+ * The direct map at its reset value has a zero offset field and the 512 MB
+ * step set, so a 32-bit direct transfer lands half a gigabyte above its
+ * PCI address; the bare address stays untouched. Every case above clears
+ * the register first.
+ */
+#define DIRECT_STEP             0x20000000u
+
+static void test_dma_direct_window_steps_512mb_at_reset(const void *data)
+{
+    QTestState *qts = qtest_init(MACHINE_WITH_BRIDGE " -m 1G" DMA_CARD);
+    uint8_t seen[SWAP_LEN];
+    unsigned int i;
+
+    bridge_start_the_transfer_source(qts);
+    bridge_source_with_swap(qts, DEV_SWAP_DIRECT);
+    g_assert_cmphex(qtest_readl(qts, REG(BRIDGE_DIRECT_MAP)), ==,
+                    DIRECT_MAP_RESET);
+    bridge_fill_sentinel(qts, TARGET_PAGE_A);
+    bridge_fill_sentinel(qts, TARGET_PAGE_A + DIRECT_STEP);
+
+    bridge_transfer(qts, PCI_DIRECT_32 | TARGET_PAGE_A, SWAP_LEN, SWAP_SEED);
+
+    qtest_memread(qts, TARGET_PAGE_A + DIRECT_STEP, seen, sizeof(seen));
+    for (i = 0; i < SWAP_LEN; i++) {
+        g_assert_cmpuint(seen[i], ==, (uint8_t)(SWAP_SEED + i));
+    }
+    qtest_memread(qts, TARGET_PAGE_A, seen, sizeof(seen));
+    for (i = 0; i < SWAP_LEN; i++) {
+        g_assert_cmpuint(seen[i], ==, SWAP_SENTINEL);
+    }
+
+    qtest_quit(qts);
+}
+
+/*
+ * A non-zero offset field replaces the step even with the step bit set: the
+ * field counts 2 GB units, so 2 names node 1's RAM at 4 GB, not 512 MB
+ * above it. Widget 0xa is the one that reaches memory.
+ */
+#define DIRECT_MEMORY_WIDGET    0xau
+#define DIRECT_NODE1_UNITS      2u
+#define DIRECT_NODE1_BASE       0x100000000ULL
+
+static void test_dma_direct_window_offset_field_replaces_the_step(
+    const void *data)
+{
+    QTestState *qts = qtest_init(MACHINE_TWO_NODE
+                                 " -device sgi-bridge-dma-test,addr=6,bus=pci");
+    uint8_t fill[SWAP_LEN], seen[SWAP_LEN];
+    unsigned int i;
+
+    sn0_program_nasid(qts, 1);
+    bridge_start_the_transfer_source(qts);
+    bridge_source_with_swap(qts, DEV_SWAP_DIRECT);
+    qtest_writel(qts, REG(BRIDGE_DIRECT_MAP),
+                 (DIRECT_MEMORY_WIDGET << 20) | DIRECT_ADD_512MB |
+                 DIRECT_NODE1_UNITS);
+    memset(fill, SWAP_SENTINEL, sizeof(fill));
+    qtest_memwrite(qts, TARGET_PAGE_A, fill, sizeof(fill));
+    qtest_memwrite(qts, DIRECT_NODE1_BASE + TARGET_PAGE_A, fill, sizeof(fill));
+
+    bridge_transfer(qts, PCI_DIRECT_32 | TARGET_PAGE_A, SWAP_LEN, SWAP_SEED);
+
+    qtest_memread(qts, DIRECT_NODE1_BASE + TARGET_PAGE_A, seen, sizeof(seen));
+    for (i = 0; i < SWAP_LEN; i++) {
+        g_assert_cmpuint(seen[i], ==, (uint8_t)(SWAP_SEED + i));
+    }
+    qtest_memread(qts, TARGET_PAGE_A, seen, sizeof(seen));
+    g_assert_cmpmem(seen, sizeof(seen), fill, sizeof(fill));
+
+    qtest_quit(qts);
+}
+
+/*
  * One register selects opposite byte orders for the two windows. A single
  * swap bit cannot model both; boot paths do not use the page-mapped window.
  */
@@ -5130,6 +5204,11 @@ int main(int argc, char **argv)
                         test_dma_direct_window_swap_clear);
     qtest_add_data_func("sn0/bridge/dma-direct-window-swap-set", NULL,
                         test_dma_direct_window_swap_set);
+    qtest_add_data_func("sn0/bridge/dma-direct-window-steps-512mb-at-reset",
+                        NULL, test_dma_direct_window_steps_512mb_at_reset);
+    qtest_add_data_func("sn0/bridge/dma-direct-window-offset-replaces-step",
+                        NULL,
+                        test_dma_direct_window_offset_field_replaces_the_step);
     qtest_add_data_func("sn0/bridge/dma-the-two-swap-bits-are-independent",
                         NULL, test_dma_the_two_swap_bits_are_independent);
     qtest_add_data_func("sn0/bridge/dma-local-space-is-never-swapped", NULL,
