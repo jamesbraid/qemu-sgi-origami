@@ -2006,9 +2006,9 @@ static void gdb_peer_unmask_timer(int fd)
 
     gdb_peer_command(fd, "Hg1", reply, sizeof(reply));
     g_assert_cmpstr(reply, ==, "OK");
-    gdb_peer_command(fd, "p20", reply, sizeof(reply));
+    gdb_peer_command(fd, "p23", reply, sizeof(reply));
     status = g_ascii_strtoull(reply, NULL, 16);
-    snprintf(command, sizeof(command), "P20=%016" PRIx64,
+    snprintf(command, sizeof(command), "P23=%016" PRIx64,
              status | STATUS_IM7 | 1);
     gdb_peer_command(fd, command, reply, sizeof(reply));
     g_assert_cmpstr(reply, ==, "OK");
@@ -2032,7 +2032,7 @@ static uint64_t gdb_peer_step(int fd, uint64_t from)
         g_assert_cmpstr(reply, ==, "T05thread:01;");
         gdb_peer_command(fd, "Hg1", reply, sizeof(reply));
         g_assert_cmpstr(reply, ==, "OK");
-        gdb_peer_command(fd, "p25", reply, sizeof(reply));
+        gdb_peer_command(fd, "p22", reply, sizeof(reply));
         pc = g_ascii_strtoull(reply, NULL, 16);
         if (pc == from) {
             g_test_message("single step at 0x%" PRIx64 " ran no instruction",
@@ -2134,10 +2134,10 @@ static void test_gdb_peer_hold(const void *data)
     gdb_peer_reply(gdb, reply, sizeof(reply));
     gdb_peer_command(gdb, "Hg1", reply, sizeof(reply));
     g_assert_cmpstr(reply, ==, "OK");
-    gdb_peer_command(gdb, "p25", reply, sizeof(reply));
+    gdb_peer_command(gdb, "p22", reply, sizeof(reply));
     g_assert_cmphex(g_ascii_strtoull(reply, NULL, 16), ==,
                     0xffffffff00000000ULL | IMAGE_KSEG1_BASE | gh_break_pos);
-    gdb_peer_command(gdb, "p24", reply, sizeof(reply));
+    gdb_peer_command(gdb, "p25", reply, sizeof(reply));
     g_assert_cmphex(g_ascii_strtoull(reply, NULL, 16) & CAUSE_IP7,
                     ==, CAUSE_IP7);
     if (migrate_vm) {
@@ -2260,19 +2260,19 @@ static void test_gdb_sn1_pc_write(void)
     g_assert_true(reply[0] == 'T' || reply[0] == 'S');
     gdb_peer_command(gdb, "Hg1", reply, sizeof(reply));
     g_assert_cmpstr(reply, ==, "OK");
-    gdb_peer_command(gdb, "P25=ffffffffbfc00040", reply, sizeof(reply));
+    gdb_peer_command(gdb, "P22=ffffffffbfc00040", reply, sizeof(reply));
     g_assert_cmpstr(reply, ==, "OK");
-    gdb_peer_command(gdb, "p25", reply, sizeof(reply));
+    gdb_peer_command(gdb, "p22", reply, sizeof(reply));
     g_assert_cmphex(g_ascii_strtoull(reply, NULL, 16), ==,
                     UINT64_C(0xffffffffbfc00040));
-    gdb_peer_command(gdb, "P25=ffffffffbfc00041", reply, sizeof(reply));
+    gdb_peer_command(gdb, "P22=ffffffffbfc00041", reply, sizeof(reply));
     g_assert_cmpstr(reply, ==, "OK");
-    gdb_peer_command(gdb, "p25", reply, sizeof(reply));
+    gdb_peer_command(gdb, "p22", reply, sizeof(reply));
     g_assert_cmphex(g_ascii_strtoull(reply, NULL, 16), ==,
                     UINT64_C(0xffffffffbfc00041));
-    gdb_peer_command(gdb, "P25=ffffffffbfc00040", reply, sizeof(reply));
+    gdb_peer_command(gdb, "P22=ffffffffbfc00040", reply, sizeof(reply));
     g_assert_cmpstr(reply, ==, "OK");
-    gdb_peer_command(gdb, "p25", reply, sizeof(reply));
+    gdb_peer_command(gdb, "p22", reply, sizeof(reply));
     g_assert_cmphex(g_ascii_strtoull(reply, NULL, 16), ==,
                     UINT64_C(0xffffffffbfc00040));
     close(gdb);
@@ -2416,10 +2416,10 @@ static void test_gdb_sn1_hold(const void *data)
     gdb_peer_reply(gdb, reply, sizeof(reply));
     gdb_peer_command(gdb, "Hg1", reply, sizeof(reply));
     g_assert_cmpstr(reply, ==, "OK");
-    gdb_peer_command(gdb, "p25", reply, sizeof(reply));
+    gdb_peer_command(gdb, "p22", reply, sizeof(reply));
     g_assert_cmphex(g_ascii_strtoull(reply, NULL, 16), ==,
                     break_pc);
-    gdb_peer_command(gdb, "p24", reply, sizeof(reply));
+    gdb_peer_command(gdb, "p25", reply, sizeof(reply));
     g_assert_cmphex(g_ascii_strtoull(reply, NULL, 16) & CAUSE_IP7,
                     ==, CAUSE_IP7);
     if (reset_vm) {
@@ -2430,7 +2430,7 @@ static void test_gdb_sn1_hold(const void *data)
         gdb_peer_command(gdb, "Hg1", reply, sizeof(reply));
         g_assert_cmpstr(reply, ==, "OK");
         /* Compare must be CPU A's first instruction after reset. */
-        snprintf(command, sizeof(command), "P25=%016" PRIx64,
+        snprintf(command, sizeof(command), "P22=%016" PRIx64,
                  (uint64_t)(0xffffffff00000000ULL | IMAGE_KSEG1_BASE |
                             gh_reset_compare_pos));
         gdb_peer_command(gdb, command, reply, sizeof(reply));
@@ -2442,13 +2442,13 @@ static void test_gdb_sn1_hold(const void *data)
         gdb_peer_command(gdb, "P0c=00000000000003e8", reply,
                          sizeof(reply));
         g_assert_cmpstr(reply, ==, "OK");
-        gdb_peer_command(gdb, "p20", reply, sizeof(reply));
+        gdb_peer_command(gdb, "p23", reply, sizeof(reply));
         status = g_ascii_strtoull(reply, NULL, 16);
-        snprintf(command, sizeof(command), "P20=%016" PRIx64,
+        snprintf(command, sizeof(command), "P23=%016" PRIx64,
                  (uint64_t)((status & ~(uint64_t)4) | STATUS_KX));
         gdb_peer_command(gdb, command, reply, sizeof(reply));
         g_assert_cmpstr(reply, ==, "OK");
-        gdb_peer_command(gdb, "p25", reply, sizeof(reply));
+        gdb_peer_command(gdb, "p22", reply, sizeof(reply));
         g_assert_cmphex(g_ascii_strtoull(reply, NULL, 16), ==,
                         0xffffffff00000000ULL | IMAGE_KSEG1_BASE |
                         gh_reset_compare_pos);
@@ -2466,7 +2466,7 @@ static void test_gdb_sn1_hold(const void *data)
                          GH_PEER_COUNT_OFF + 8), >, 1000);
         gdb_peer_command(gdb, "Hg1", reply, sizeof(reply));
         g_assert_cmpstr(reply, ==, "OK");
-        gdb_peer_command(gdb, "p25", reply, sizeof(reply));
+        gdb_peer_command(gdb, "p22", reply, sizeof(reply));
         g_assert_cmphex(g_ascii_strtoull(reply, NULL, 16), ==,
                         0xffffffff00000000ULL | IMAGE_KSEG1_BASE |
                         gh_reset_compare_pos);
@@ -2683,9 +2683,9 @@ static void test_gdb_status_unmask_delivers(const void *data)
     g_assert_cmphex(state_word(qts, MI_CAUSE_OFF) & CAUSE_IP7, ==, CAUSE_IP7);
     g_assert_cmphex(state_word(qts, EXC_MARK_OFF), ==, 0);
 
-    gdb_peer_command(gdb, "p20", reply, sizeof(reply));
+    gdb_peer_command(gdb, "p23", reply, sizeof(reply));
     status = g_ascii_strtoull(reply, NULL, 16);
-    snprintf(command, sizeof(command), "P20=%016" PRIx64,
+    snprintf(command, sizeof(command), "P23=%016" PRIx64,
              status | STATUS_IM7);
     gdb_peer_command(gdb, command, reply, sizeof(reply));
     g_assert_cmpstr(reply, ==, "OK");

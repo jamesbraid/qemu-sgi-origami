@@ -6,3 +6,4 @@ TARGET_SYSTBL_ABI=n32
 TARGET_SYSTBL=syscall_n32.tbl
 TARGET_BIG_ENDIAN=y
 TARGET_LONG_BITS=64
+TARGET_XML_FILES=mips32-cpu.xml mips32-cp0.xml mips32-fpu.xml mips64-cpu.xml mips64-cp0.xml mips64-fpu.xml
