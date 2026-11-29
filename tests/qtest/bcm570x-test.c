@@ -952,17 +952,129 @@ static QTestState *bcm_init_eeprom(const char *path, bool read_only,
                        device_id);
 }
 
-static void test_eeprom_missing_backing(void)
+static uint32_t eeprom_read(Bcm *b, uint32_t byte_off, uint32_t dev)
 {
+    bar_writel(b, BCM_EEPROM_ADDR,
+               BCM_EEPROM_READ | BCM_EEPROM_START | (dev << 26) | byte_off);
+    return bar_readl(b, BCM_EEPROM_DATA);
+}
+
+static uint32_t eeprom_le32(const uint8_t *p)
+{
+    return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+/* Standard CRC-32, which tg3 checks the two image regions with. */
+static uint32_t eeprom_crc32(const uint8_t *p, int len)
+{
+    uint32_t crc = ~0u;
+    int i, k;
+
+    for (i = 0; i < len; i++) {
+        crc ^= p[i];
+        for (k = 0; k < 8; k++) {
+            crc = (crc >> 1) ^ (0xedb88320u & -(crc & 1));
+        }
+    }
+    return ~crc;
+}
+
+static void eeprom_dump(Bcm *b, uint8_t *image, uint32_t len)
+{
+    uint32_t off;
+    int i;
+
+    for (off = 0; off < len; off += 4) {
+        uint32_t w = eeprom_read(b, off, 0);
+
+        g_assert_cmphex(bar_readl(b, BCM_EEPROM_ADDR) & BCM_EEPROM_COMPLETE,
+                        ==, BCM_EEPROM_COMPLETE);
+        for (i = 0; i < 4; i++) {
+            image[off + i] = w >> (8 * i);
+        }
+        bar_writel(b, BCM_EEPROM_ADDR, BCM_EEPROM_COMPLETE);
+    }
+}
+
+/* Without mac= the image must carry the generated address the MAC uses. */
+static void test_eeprom_default_image_generated_mac(void)
+{
+    uint8_t image[0x100];
+    uint32_t hi, lo;
     Bcm b;
 
     bcm_open(&b, bcm_init());
+    eeprom_dump(&b, image, sizeof(image));
+    hi = bar_readl(&b, BCM_MAC_ADDR_0_HIGH);
+    lo = bar_readl(&b, BCM_MAC_ADDR_0_LOW);
+    g_assert_cmpuint(hi | lo, !=, 0);
+    g_assert_cmphex(image[0x7e], ==, (hi >> 8) & 0xff);
+    g_assert_cmphex(image[0x7f], ==, hi & 0xff);
+    g_assert_cmphex(image[0x80], ==, lo >> 24);
+    g_assert_cmphex(image[0x81], ==, (lo >> 16) & 0xff);
+    g_assert_cmphex(image[0x82], ==, (lo >> 8) & 0xff);
+    g_assert_cmphex(image[0x83], ==, lo & 0xff);
+    bcm_close(&b);
+}
+
+/* With no drive the card serves the image the bge and tg3 drivers parse. */
+static void test_eeprom_default_image(void)
+{
+    uint8_t image[0x100];
+    Bcm b;
+    QTestState *qts = qtest_initf(BCM_MACHINE
+                                  " -netdev user,id=n0"
+                                  " -device bcm570x,addr=%02x.0,netdev=n0,"
+                                  "mac=52:54:00:ab:cd:ef", BCM_SLOT);
+
+    bcm_open(&b, qts);
+    eeprom_dump(&b, image, sizeof(image));
+
+    /* tg3's magic, which reads as 0xaa559966 in the data register. */
+    g_assert_cmphex(eeprom_le32(image), ==, 0xaa559966);
+    g_assert_cmphex(eeprom_le32(image + 0x10), ==, eeprom_crc32(image, 0x10));
+    g_assert_cmphex(eeprom_le32(image + 0xfc), ==,
+                    eeprom_crc32(image + 0x74, 0x88));
+
+    /* bge and tg3 read the address at 0x7e, behind the 0x484b tag. */
+    g_assert_cmphex(image[0x7c], ==, 0x48);
+    g_assert_cmphex(image[0x7d], ==, 0x4b);
+    g_assert_cmpmem(image + 0x7e, 6, "\x52\x54\x00\xab\xcd\xef", 6);
+    /* The hardware-config word bge reads for the media type: copper. */
+    g_assert_cmphex(image[0xcb] & 0x30, ==, 0x10);
+
+    /* Only device 0, the words inside the image, and no writes. */
     bar_writel(&b, BCM_EEPROM_DATA, 0x76543210);
-    bar_writel(&b, BCM_EEPROM_ADDR,
-               BCM_EEPROM_READ | BCM_EEPROM_START);
+    bar_writel(&b, BCM_EEPROM_ADDR, BCM_EEPROM_READ | BCM_EEPROM_START |
+               (1u << 26));
+    g_assert_cmphex(bar_readl(&b, BCM_EEPROM_ADDR) & BCM_EEPROM_COMPLETE,
+                    ==, 0);
+    bar_writel(&b, BCM_EEPROM_ADDR, BCM_EEPROM_READ | BCM_EEPROM_START |
+               0x100);
+    g_assert_cmphex(bar_readl(&b, BCM_EEPROM_ADDR) & BCM_EEPROM_COMPLETE,
+                    ==, 0);
+    bar_writel(&b, BCM_EEPROM_ADDR, BCM_EEPROM_START);
+    g_assert_cmphex(bar_readl(&b, BCM_EEPROM_ADDR) & BCM_EEPROM_COMPLETE,
+                    ==, 0);
+    g_assert_cmphex(eeprom_read(&b, 0, 0), ==, 0xaa559966);
+    bcm_close(&b);
+}
+
+/* The default image is for the BCM5701 only. */
+static void test_eeprom_no_default_on_bcm5704(void)
+{
+    Bcm b;
+    QTestState *qts = qtest_initf(BCM_MACHINE
+                                  " -netdev user,id=n0"
+                                  " -device bcm570x,model=bcm5704,"
+                                  "addr=%02x.0,netdev=n0", BCM_SLOT);
+
+    bcm_open(&b, qts);
+    bar_writel(&b, BCM_EEPROM_DATA, 0x76543210);
+    bar_writel(&b, BCM_EEPROM_ADDR, BCM_EEPROM_READ | BCM_EEPROM_START);
     g_assert_cmphex(bar_readl(&b, BCM_EEPROM_DATA), ==, 0x76543210);
-    g_assert_cmphex(bar_readl(&b, BCM_EEPROM_ADDR) &
-                    (BCM_EEPROM_COMPLETE | BCM_EEPROM_START), ==, 0);
+    g_assert_cmphex(bar_readl(&b, BCM_EEPROM_ADDR) & BCM_EEPROM_COMPLETE,
+                    ==, 0);
     bcm_close(&b);
 }
 
@@ -7563,8 +7675,12 @@ int main(int argc, char **argv)
                         test_indirect_register_window);
     qtest_add_func("/bcm570x/eeprom-bar-read-write",
                    test_eeprom_bar_read_write);
-    qtest_add_func("/bcm570x/eeprom-missing-backing",
-                   test_eeprom_missing_backing);
+    qtest_add_func("/bcm570x/eeprom-default-image",
+                   test_eeprom_default_image);
+    qtest_add_func("/bcm570x/eeprom-default-image-generated-mac",
+                   test_eeprom_default_image_generated_mac);
+    qtest_add_func("/bcm570x/eeprom-no-default-on-bcm5704",
+                   test_eeprom_no_default_on_bcm5704);
     qtest_add_func("/bcm570x/eeprom-read-only-backing",
                    test_eeprom_read_only_backing);
     qtest_add_func("/bcm570x/eeprom-bounds-and-device-id",

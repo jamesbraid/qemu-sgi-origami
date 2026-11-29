@@ -406,9 +406,10 @@ on every reset into two places: SRAM ``0x0c14``/``0x0c18`` as the mailbox
 the public drivers read (the high word carries the tag ``0x484b``), and
 MAC address 0 at ``0x0410``/``0x0414``. The first holds address bytes 0-1
 in the low half of the high word, and bytes 2-5 in the low word. Slots 1
-to 3 are zero. The model has no EEPROM image by default, so this
-is an *approximation* of the bootcode loading the address from the
-EEPROM. The real source is *unknown*.
+to 3 are zero. On the BCM5701 the :ref:`default EEPROM image
+<sgi-bcm570x-eeprom-default>` carries the same address. Loading the two
+places at reset rather than reading that image is an *approximation* of
+the bootcode, whose own behaviour is *unknown*.
 
 .. _sgi-bcm570x-mii:
 
@@ -876,12 +877,14 @@ register description of :src:`broadcom-57xx-pg105-r pp. 514-516`,
 (bit 30, write one to clear), controller reset (bit 29), device id
 (bits 28:26), start (bit 25, self-clearing) and a word address in bits 15:2.
 
-The model has no EEPROM by default, and the IO9 profile supplies none.
-A command with start set then logs ``LOG_GUEST_ERROR``, never sets complete
-and leaves the data word alone. A backing exists only when the ``eeprom``
+On the BCM5701 without an ``eeprom`` drive, the model serves the
+:ref:`default image <sgi-bcm570x-eeprom-default>` below. On the BCM5704
+a command with start set logs ``LOG_GUEST_ERROR``, never sets complete and
+leaves the data word alone. A backing exists only when the ``eeprom``
 block-device property and the ``eeprom-device-id`` property (0 to 7) are
-both given. The backing must be 4 to 65,536 bytes long, a multiple of four
-bytes, and the property is accepted only on the BCM5701 identity.
+both given, and it replaces the default image. The backing must be 4 to
+65,536 bytes long, a multiple of four bytes, and the property is accepted
+only on the BCM5701 identity.
 
 With a backing, a start command reads or writes the four bytes at
 ``4 * word address`` through the block layer, at once. The data
@@ -897,12 +900,80 @@ Migration refuses a stream whose backing size, id or read-only setting
 differ. Contents are the caller's responsibility and are not checked.
 
 The fitted EEPROM part, its capacity and its contents on the IO9 are
-*unknown*. A dump of one would settle it. The model never makes up a
-signature, a checksum or an address record. The Linux ``tg3`` driver
-expects the word ``0x669955aa`` at offset 0 and two CRC-32 regions at
-``0x00``-``0x0f`` and ``0x74``-``0xfb`` (Linux ``tg3.c``/``tg3.h`` at
-``db2ddb871435``), *software expectation*. A guest that checks them reads
-zeros and fails unless an image is supplied.
+*unknown*. A dump of one would settle it.
+
+.. _sgi-bcm570x-eeprom-default:
+
+Default EEPROM image
+--------------------
+
+A card with no ``eeprom`` drive would otherwise leave OpenBSD ``bge``
+without a media type (``failed to read media type``) and ``tg3``'s
+self-test without its signature, so the model builds a 256-byte image
+when it is realized. It is read-only: a write command logs
+``LOG_GUEST_ERROR`` and does not complete, a word at or beyond 0x100 does
+the same, and the image is not part of the migration stream because the
+``mac=`` property determines it. It is a *software expectation* built from
+what the drivers parse, not a dump of any board, and the IO9's own contents
+remain *unknown*. Every multi-byte field below is stored in the order the
+bytes appear in the EEPROM; the data register carries them least
+significant first (*software expectation*, ``bge_eeprom_getbyte`` and
+``tg3``'s ``swab32`` of the data word).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 30 56
+
+   * - Bytes
+     - Content
+     - Basis
+   * - ``0x00``-``0x03``
+     - ``66 99 55 aa``
+     - ``tg3`` ``TG3_EEPROM_MAGIC`` ``0x669955aa`` at offset 0 reads as
+       the data word ``0xaa559966`` (*software expectation*, Linux
+       ``tg3.h`` at ``db2ddb871435``).
+   * - ``0x04``-``0x0f``
+     - zero
+     - ``tg3_test_nvram`` checksums them and neither driver parses them.
+       The real bootstrap fields are *unknown*, so zero is an
+       *approximation*.
+   * - ``0x10``-``0x13``
+     - CRC-32 of ``0x00``-``0x0f``, least significant byte first
+     - ``tg3_test_nvram`` compares ``~crc32(~0, ...)``, the standard
+       CRC-32, with this little-endian word (*software expectation*,
+       Linux ``tg3.c`` at ``db2ddb871435``).
+   * - ``0x7c``-``0x7d``
+     - ``48 4b``
+     - The tag the SRAM address mailbox carries in the top half of its
+       high word (*software expectation*, both drivers). That the
+       EEPROM holds the same tag in front of the address is *inferred*:
+       the drivers read the address at ``0x7c`` plus 2 and never the tag.
+   * - ``0x7e``-``0x83``
+     - the ``mac=`` address, first byte first
+     - ``bge_attach`` reads six bytes at ``BGE_EE_MAC_OFFSET + 2``
+       (``0x7c`` + 2) and ``tg3_get_device_address`` takes bytes 2-3 of
+       the big-endian word at ``0x7c`` and the word at ``0x80``
+       (*software expectation*, OpenBSD ``if_bge.c`` and ``if_bgereg.h``
+       at ``2df91d80c104``, Linux ``tg3.c``).
+   * - ``0xc8``-``0xcb``
+     - ``00 00 00 10``
+     - ``bge`` reads four bytes at ``BGE_EE_HWCFG_OFFSET`` and takes the
+       media from mask ``0x30``, where ``0x10`` is copper
+       (*software expectation*). Voltage is zero, which ``bge`` names
+       1.3 V, and PHY LED mode is zero, which it names "unspecified".
+       The board's real values are *unknown* (*approximation*).
+   * - ``0xfc``-``0xff``
+     - CRC-32 of ``0x74``-``0xfb``, least significant byte first
+     - The manufacturing checksum ``tg3_test_nvram`` checks, taken over
+       the 0x88 bytes from ``0x74`` (*software expectation*).
+   * - everything else
+     - zero
+     - Nothing the drivers parse; the contents are *unknown* and zero is
+       an *approximation*.
+
+A guest that reads the image therefore finds a valid signature, address
+and checksums on every BCM5701 without a drive. Supply ``eeprom`` to model a
+particular board.
 
 .. _sgi-bcm570x-migration:
 
