@@ -806,6 +806,16 @@ class BedrockConfigurationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "local_region"):
             compile_model(model)
 
+    def test_an_offering_that_lists_no_guest_is_rejected(self):
+        model = _resolved("fuel")
+        product_models = {
+            product: _resolved(model_name)
+            for product, model_name in PRODUCT_MODELS.items()
+        }
+        product_models["fuel"]["machine"]["harness"]["supported_guests"] = []
+        with self.assertRaisesRegex(ValueError, "fuel lists no supported guest"):
+            _render_catalogue_json([model], product_models=product_models)
+
     def test_malformed_smdk_recipe_is_rejected(self):
         for field, value in (("tftp_mode", "unknown"), ("package_path", ""),
                              ("diagnostic_mac_bootarg", 1),
