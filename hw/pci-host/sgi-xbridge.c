@@ -1235,6 +1235,9 @@ static void xbridge_realize(DeviceState *dev, Error **errp)
                           s, "xbridge.undefined", WIDGET_SPACE);
     memory_region_add_subregion_overlap(&s->widget, 0, &s->undefined, -1);
     sysbus_init_mmio(SYS_BUS_DEVICE(s), &s->widget);
+
+    /* Flatviews pin this head, not its chip: hold the chip till we finalize. */
+    s->container = object_ref(OBJECT(s)->parent);
 }
 
 static void xbridge_unrealize(DeviceState *dev)
@@ -1262,6 +1265,22 @@ static void xbridge_unrealize(DeviceState *dev)
     address_space_destroy(&s->flush_as);
     address_space_destroy(&s->pci_mem_as);
     address_space_destroy(&s->pci_io_as);
+}
+
+static void xbridge_release_chip(struct rcu_head *rcu)
+{
+    object_unref(container_of(rcu, SGIXBridgeHeadState,
+                              release_rcu)->container);
+}
+
+static void xbridge_finalize(Object *obj)
+{
+    SGIXBridgeHeadState *s = SGI_XBRIDGE_HEAD(obj);
+
+    /* The head lives in the chip: free it only after its finalizers return. */
+    if (s->container) {
+        call_rcu1(&s->release_rcu, xbridge_release_chip);
+    }
 }
 
 static int xbridge_post_load(void *opaque, int version_id)
@@ -1342,6 +1361,7 @@ static const TypeInfo xbridge_type = {
     .instance_size = sizeof(SGIXBridgeHeadState),
     .class_init = xbridge_class_init,
     .instance_init = xbridge_init,
+    .instance_finalize = xbridge_finalize,
     .interfaces = (const InterfaceInfo[]) {
         { TYPE_HOTPLUG_HANDLER },
         { },
@@ -2151,6 +2171,9 @@ static void chip_unrealize(DeviceState *dev)
         qemu_free_irq(s->warm_reset_sink[n]);
     }
     for (i = 0; i < 2; i++) {
+        /* xio's subregion refs the head, which refs us: unmap or never free. */
+        memory_region_del_subregion(&s->xio, sysbus_mmio_get_region(
+                                    SYS_BUS_DEVICE(&s->head[i]), 0));
         object_unparent(OBJECT(&s->head[i]));
         for (n = 0; n < SGI_XBRIDGE_HEAD_RAW_PCI_IRQS; n++) {
             qemu_free_irq(s->head_intx_sink[i][n]);

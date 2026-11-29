@@ -62,5 +62,7 @@ int main(int argc, char **argv)
     qtest_add_data_func("sgi-chip-release/xbridge", "xbridge", test_release);
     qtest_add_data_func("sgi-chip-release/hub/migrate", "hub",
                         test_migrate_after_release);
+    qtest_add_data_func("sgi-chip-release/xbridge/migrate", "xbridge",
+                        test_migrate_after_release);
     return g_test_run();
 }
