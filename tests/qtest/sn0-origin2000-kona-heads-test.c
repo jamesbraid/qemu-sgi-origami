@@ -7,6 +7,7 @@
 #include "sn0-origin2000-kona-video.h"
 
 #define REQ_DISABLE_CHANNEL 0x18
+#define REQ_SETUP_FRAME_BUFFER 0x08
 
 /*
  * Channel 1 is a head of its own: 640x480 at 50 Hz beside channel 0's
@@ -84,6 +85,27 @@ static void test_head_follows_channel(void)
     qtest_quit(s);
 }
 
+/*
+ * A store of 1920x1200 takes that managed area from the frame-buffer
+ * set-up, and the heads follow the larger size: channel 0 shows it all, and
+ * channel 1 can take a window of the whole area.
+ */
+static void test_head_follows_larger_area(void)
+{
+    QTestState *s = qtest_init(PIPE_ARGS("dg5-2", ",\"rm-count\":2,"
+                                         "\"managed-width\":1920,"
+                                         "\"managed-height\":1200"));
+
+    assert_head(s, 0, 1280, 1024);
+    video_send(s, REQ_SETUP_FRAME_BUFFER, (uint32_t[]){ 1920, 1200,
+                                                         UINT32_MAX }, 3);
+    assert_head(s, 0, 1920, 1200);
+    load_format(s, 1, 1920, 1200, 60, 1);
+    resize(s, 1, 0, 1199, 1920, 1200);
+    assert_head(s, 1, 1920, 1200);
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -93,5 +115,7 @@ int main(int argc, char **argv)
                    test_head_0_retrace_rate);
     qtest_add_func("sn0/origin2000/kona-heads/head-follows-channel",
                    test_head_follows_channel);
+    qtest_add_func("sn0/origin2000/kona-heads/head-follows-larger-area",
+                   test_head_follows_larger_area);
     return g_test_run();
 }

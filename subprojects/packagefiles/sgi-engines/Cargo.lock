@@ -1820,6 +1820,8 @@ name = "sgi-engine"
 version = "0.1.0"
 dependencies = [
  "cbindgen",
+ "crossbeam-queue",
+ "crossbeam-utils",
  "log",
  "parking_lot",
  "sgi-engine",
