@@ -1522,6 +1522,45 @@ static void direct64_card_enable(QTestState *qts, unsigned head)
     qtest_writeq(qts, HEAD(head) + 0x200, 1U << 19);
 }
 
+/*
+ * A Tigon's block address goes in as one doubleword, high half at 0x608.
+ * Control bit 9 stays set: clear, the low half goes first.
+ */
+static void test_cpu_pio_doubleword_tigon_gib(void)
+{
+    const uint64_t gib = UINT64_C(0xa100000000001000);
+    const uint64_t regs = CPU_BASE + 0x40000000ULL + 0x01000000;
+    GError *error = NULL;
+    g_autofree char *dir = g_dir_make_tmp("sgi-pic-tigon-gib-XXXXXX", &error);
+    g_autofree char *out_path = NULL;
+    g_autofree char *extra = NULL;
+    g_autofree char *out = NULL;
+    QTestState *qts;
+
+    g_assert_no_error(error);
+    out_path = g_build_filename(dir, "trace", NULL);
+    extra = g_strdup_printf("-device tigon,bus=pic-head-0.0,addr=1 "
+                            "-trace enable=tigon_gib,file=%s", out_path);
+    qts = pic_runtime_cpu_start(false, extra);
+    qtest_writel(qts, HEAD(0) + 0x21010, 0x01000000);
+    qtest_writel(qts, HEAD(0) + 0x21004,
+                 PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
+    qtest_writeq(qts, HEAD(0) + 0x20, 0x0f003203);
+    qtest_writeq(qts, HEAD(0) + 0x80, 1ULL << 20);
+    qtest_writeq(qts, HEAD(0) + 0x200, 1U << 19);
+
+    qtest_writeq(qts, regs + 0x608, gib);
+    /* Clearing the halt bit makes the card read the block. */
+    qtest_writel(qts, regs + 0x140, 0);
+    qtest_quit(qts);
+
+    g_assert_true(g_file_get_contents(out_path, &out, NULL, &error));
+    g_assert_null(strstr(out, "target-zero"));
+    g_assert_nonnull(strstr(out, "block 0xa100000000001000 "));
+    unlink(out_path);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
 static void test_direct64_card_write(void)
 {
     static const uint8_t initial[16] = {
@@ -5882,6 +5921,10 @@ int main(int argc, char **argv)
                    test_cpu_pio_doubleword_half_order);
     qtest_add_func("/sgi-pic/cpu-pio-doubleword-failed-read",
                    test_cpu_pio_doubleword_failed_read);
+    if (qtest_has_device("tigon")) {
+        qtest_add_func("/sgi-pic/cpu-pio-doubleword-tigon-gib",
+                       test_cpu_pio_doubleword_tigon_gib);
+    }
     qtest_add_func("/sgi-pic/cpu-word-view-registers",
                    test_cpu_word_view_registers);
     qtest_add_func("/sgi-pic/cpu-word-view-profile-isolation",
