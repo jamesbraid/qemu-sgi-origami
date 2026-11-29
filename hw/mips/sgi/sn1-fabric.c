@@ -595,6 +595,9 @@ struct SN1MemoryMappings {
     GPtrArray *cables;
     VMChangeStateEntry *vm_handler;
     bool stopped;
+    /* Not migrated: how often, and over how many routes, the map is derived. */
+    uint64_t refreshes;
+    uint64_t routes_derived;
 };
 
 void sn1_memory_mappings_refresh(SN1MemoryMappings *maps, SN1NodeState *origin)
@@ -608,6 +611,7 @@ void sn1_memory_mappings_refresh(SN1MemoryMappings *maps, SN1NodeState *origin)
         return;
     }
     assert(bql_locked());
+    maps->refreshes++;
     memory_region_transaction_begin();
     for (unsigned i = 0; i < maps->aliases->len; i++) {
         SN1MemoryAlias *alias = g_ptr_array_index(maps->aliases, i);
@@ -623,11 +627,15 @@ void sn1_memory_mappings_refresh(SN1MemoryMappings *maps, SN1NodeState *origin)
                 SGI_BEDROCK(alias->target->bedrock));
             size = MIN(memory_region_size(&alias->target->ni_target[0]),
                        SN1_FABRIC_WINDOW_SIZE);
-            enabled = size && alias->origin->endpoint.ready &&
+            enabled = false;
+            if (size && alias->origin->endpoint.ready &&
                 alias->target->endpoint.ready &&
-                sn1_fabric_routed(&alias->origin->endpoint) &&
-                sn1_fabric_resolve_named(&alias->origin->endpoint, number) ==
+                sn1_fabric_routed(&alias->origin->endpoint)) {
+                maps->routes_derived++;
+                enabled = sn1_fabric_resolve_named(
+                    &alias->origin->endpoint, number) ==
                     &alias->target->endpoint;
+            }
         }
         memory_region_set_size(&alias->region, size);
         memory_region_set_address(&alias->region,
@@ -635,6 +643,13 @@ void sn1_memory_mappings_refresh(SN1MemoryMappings *maps, SN1NodeState *origin)
         memory_region_set_enabled(&alias->region, enabled);
     }
     memory_region_transaction_commit();
+}
+
+void sn1_memory_mappings_counts(SN1MemoryMappings *maps,
+                                uint64_t *refreshes, uint64_t *routes)
+{
+    *refreshes = maps ? maps->refreshes : 0;
+    *routes = maps ? maps->routes_derived : 0;
 }
 
 static void sn1_memory_ni_changed(Notifier *notifier, void *data)

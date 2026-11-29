@@ -16,6 +16,7 @@
 #include "qemu/bswap.h"
 #include "qemu/timer.h"
 #include "qobject/qdict.h"
+#include "qobject/qnum.h"
 #include "sgi-test.h"
 #include "sgi-wait.h"
 #include "sgi-mips-emit.h"
@@ -1756,6 +1757,60 @@ static void test_origin3800_routes_over_ports_7_and_8(void)
     cpu_vector_write(qts, 20, 0, ROUTER_LOCAL_TABLE(3, 1), 4);
     g_assert_cmphex(cpu_read_ok(qts, 16, ROUTED_PROBE), ==, WORD0);
     g_assert_cmphex(cpu_read_ok(qts, 20, NODE(1) + ROUTED_PROBE), ==, WORD1);
+    qtest_quit(qts);
+}
+
+/* How often node 0's machine re-derived its node-to-node memory map. */
+static uint64_t map_count(QTestState *qts, const char *property)
+{
+    QDict *response = qtest_qmp(qts,
+        "{'execute': 'qom-get', 'arguments': {'path': '/machine/node0', "
+        "'property': %s}}", property);
+    uint64_t value;
+
+    g_assert(qdict_haskey(response, "return"));
+    value = qnum_get_uint(qobject_to(QNum, qdict_get(response, "return")));
+
+    qobject_unref(response);
+    return value;
+}
+
+/*
+ * Only a write to a router's local route table can move a route. Every other
+ * register write used to make each router re-derive every node-to-node
+ * route of the machine, so the cost grew with the routers times the square
+ * of the nodes.
+ */
+static void test_router_writes_that_move_no_route_derive_none(void)
+{
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    QTestState *qts = qtest_initf(ORIGIN3800_ARGS " -bios %s", quoted);
+    /* Protection, global parameter 0 and 1, bus control, two scratch words. */
+    static const uint64_t quiet[] = { 0x10, 0x20, 0x28, 0x50, 0x100, 0x108 };
+    uint64_t refreshes, routes;
+
+    for (unsigned int node = 0; node < 8; node++) {
+        bte_cpu_writeq(qts, node * 4, BEDROCK_LOCAL + MD_MEMORY_CONFIG,
+                       MD_BANK0_512MB);
+    }
+    for (unsigned int node = 1; node < 8; node++) {
+        bte_cpu_writeq(qts, node * 4, BEDROCK_LOCAL + LB_REVISION,
+                       (uint64_t)node << REVISION_NODE_SHIFT);
+    }
+    refreshes = map_count(qts, "map-refreshes");
+    routes = map_count(qts, "map-routes-derived");
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(quiet); i++) {
+        cpu_vector_write(qts, 16, 0, quiet[i], UINT64_C(0x5a));
+    }
+    /* The meta table is not read when routing either. */
+    cpu_vector_write(qts, 16, 0, router_link_bank[1] + UINT64_C(0x100), 5);
+    g_assert_cmpuint(map_count(qts, "map-refreshes"), ==, refreshes);
+    g_assert_cmpuint(map_count(qts, "map-routes-derived"), ==, routes);
+
+    /* A local table word still moves the route to its node. */
+    cpu_vector_write(qts, 16, 0, ROUTER_LOCAL_TABLE(2, 1), 5);
+    g_assert_cmpuint(map_count(qts, "map-refreshes"), >, refreshes);
     qtest_quit(qts);
 }
 
@@ -5139,6 +5194,9 @@ int main(int argc, char **argv)
     qtest_add_func(
         "sn1/cross-node/origin3800-high-bandwidth/routes-over-ports-7-and-8",
         test_origin3800_routes_over_ports_7_and_8);
+    qtest_add_func("sn1/cross-node/origin3800-high-bandwidth/"
+                   "router-writes-that-move-no-route-derive-none",
+                   test_router_writes_that_move_no_route_derive_none);
     qtest_add_data_func("sn1/cross-node/routers-reset-unprogrammed/one",
                         &(const RouterResetCase){ ORIGIN3400_ARGS, 1, { 0 } },
                         test_routers_reset_unprogrammed);
