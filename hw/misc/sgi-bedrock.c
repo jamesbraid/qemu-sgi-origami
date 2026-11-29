@@ -2493,8 +2493,17 @@ static void bedrock_unrealize(DeviceState *dev)
     SGIBedrockState *s = SGI_BEDROCK(dev);
 
     sgi_bedrock_hold_reset(s);
-    qdev_unrealize(DEVICE(&s->io));
-    qdev_unrealize(DEVICE(&s->lb));
+    /*
+     * Embedded blocks sit on the system bus; its deferred release of them
+     * would otherwise outlive this storage.
+     */
+    object_unparent(OBJECT(&s->xb));
+    object_unparent(OBJECT(&s->md));
+    object_unparent(OBJECT(&s->ni));
+    object_unparent(OBJECT(&s->lb));
+    object_unparent(OBJECT(&s->io));
+    object_unparent(OBJECT(&s->pi[1]));
+    object_unparent(OBJECT(&s->pi[0]));
     if (s->dma_as_initialized) {
         address_space_destroy(&s->dma_as);
         s->dma_as_initialized = false;

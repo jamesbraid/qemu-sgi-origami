@@ -5663,6 +5663,13 @@ static void sgi_hub_unrealize(DeviceState *dev)
         }
         s->pi_io_installed = false;
     }
+    /* Embedded and on the system bus: see bedrock_unrealize(). */
+    if (s->junk_uart_present) {
+        object_unparent(OBJECT(&s->junk_uart));
+    }
+    if (s->population & SGI_HUB_POPULATION_I2C_CONTROLLER) {
+        object_unparent(OBJECT(&s->i2c));
+    }
     memory_region_del_subregion(&s->ii_packet_face, &s->ii_packet_memory);
     object_unparent(OBJECT(&s->ii_packet_memory));
     address_space_destroy(&s->ii_inbound_as);
@@ -5991,7 +5998,14 @@ void sgi_hub_set_net_peers(SGIHubState *s, SGIHubState *const *peers,
 
 static void sgi_hub_finalize(Object *obj)
 {
-    g_free(SGI_HUB(obj)->net_peers);
+    SGIHubState *s = SGI_HUB(obj);
+    unsigned int n;
+
+    for (n = 0; n < SGI_HUB_PROCESSORS; n++) {
+        timer_free(s->rt_timer[n]);
+    }
+    timer_free(s->prof_timer);
+    g_free(s->net_peers);
 }
 
 /* The link's far end takes the warm reset this Hub sends. */

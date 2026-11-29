@@ -580,6 +580,9 @@ sn1_board_qtests = \
     []) + \
   (config_all_devices.has_key('CONFIG_SGI_SN1_ROUTER_TEST') ?
     ['sgi-sn1-router-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_SGI_SN1') and
+   config_all_devices.has_key('CONFIG_SGI_SN0') ?
+    ['sgi-chip-release-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_SN1') ?
     ['sn1-address-map-test', 'sn1-cross-node-test',
      'sn1-cpu-identity-test', 'sn1-directory-state-test',

@@ -1243,6 +1243,9 @@ static void xbridge_unrealize(DeviceState *dev)
 
     unsigned i;
 
+    /* The registration put this head on the PCI core's host-bridge list. */
+    pci_unregister_root_bus(PCI_HOST_BRIDGE(s)->bus);
+
     for (i = 0; i < 16; i++) {
         if (s->target[i]) {
             sgi_dma_placement_destroy(&s->endpoint[i].placement);
@@ -2142,12 +2145,13 @@ static void chip_unrealize(DeviceState *dev)
     SGIXBridgeState *s = SGI_XBRIDGE(dev);
     unsigned i, n;
 
-    qdev_unrealize(DEVICE(&s->xbow));
+    /* Embedded and on the system bus: see bedrock_unrealize(). */
+    object_unparent(OBJECT(&s->xbow));
     for (n = 0; n < SGI_XBRIDGE_EXTERNAL_PORTS; n++) {
         qemu_free_irq(s->warm_reset_sink[n]);
     }
     for (i = 0; i < 2; i++) {
-        qdev_unrealize(DEVICE(&s->head[i]));
+        object_unparent(OBJECT(&s->head[i]));
         for (n = 0; n < SGI_XBRIDGE_HEAD_RAW_PCI_IRQS; n++) {
             qemu_free_irq(s->head_intx_sink[i][n]);
         }
