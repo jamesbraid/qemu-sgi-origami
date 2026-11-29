@@ -1846,6 +1846,54 @@ static void test_engine_fault_stops_the_machine(gconstpointer kind)
     qtest_quit(s);
 }
 
+static bool status_is(QTestState *s, const char *want)
+{
+    QDict *resp = qtest_qmp(s, "{'execute': 'query-status'}");
+    bool same = !strcmp(qdict_get_str(qdict_get_qdict(resp, "return"),
+                                      "status"), want);
+
+    qobject_unref(resp);
+    return same;
+}
+
+/*
+ * A fault while stopped is reported once with nothing to stop: resuming must
+ * stop the machine again. A stop and resume with no fault runs as usual.
+ */
+static void test_fault_while_stopped_stops_on_resume(void)
+{
+    QTestState *s = qtest_init(MACHINE_ARGS);
+    int tries;
+
+    qtest_qmp_assert_success(s, "{'execute': 'stop'}");
+    qtest_qmp_assert_success(s, "{'execute': 'cont'}");
+    g_assert_true(status_is(s, "running"));
+
+    qtest_qmp_assert_success(s, "{'execute': 'stop'}");
+    qtest_qmp_assert_success(s,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': 'x-test-engine-fault', 'value': 2}}", KONA_QOM_PATH);
+    /*
+     * Each round trip lets the main loop take the stop request, which finds
+     * the machine already stopped.
+     */
+    for (tries = 0; tries < 5; tries++) {
+        qtest_clock_step(s, 1000000);
+        g_assert_true(status_is(s, "paused"));
+    }
+
+    qtest_qmp_assert_success(s, "{'execute': 'cont'}");
+    for (tries = 0; tries < 100; tries++) {
+        if (status_is(s, "internal-error")) {
+            break;
+        }
+        qtest_clock_step(s, 1000000);
+        g_usleep(10000);
+    }
+    g_assert_cmpint(tries, <, 100);
+    qtest_quit(s);
+}
+
 /*
  * The kernel driver's own initialisation, reached through the kernel
  * operations table ahead of its map RAM probe: strobes REG_RESET_STROBE
@@ -1895,6 +1943,8 @@ int main(int argc, char **argv)
     qtest_add_data_func("sn0/origin2000/kona/gpu-loss-stops-the-machine",
                         GUINT_TO_POINTER(2),
                         test_engine_fault_stops_the_machine);
+    qtest_add_func("sn0/origin2000/kona/fault-while-stopped-stops-on-resume",
+                   test_fault_while_stopped_stops_on_resume);
     qtest_add_func("sn0/origin2000/kona/identity-and-aperture",
                    test_identity_and_aperture);
     qtest_add_func("sn0/origin2000/kona/widget-control-is-plain-storage",
