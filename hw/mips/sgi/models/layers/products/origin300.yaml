@@ -152,7 +152,7 @@ layer:
         default_topology: one-chassis
         identity_record_slots: [node-board, io-board]
         identity_inputs: [chassis-eeprom, board-eeprom, spd-eeprom, brick-serial, l1-debug-switches]
-        supported_guests: [irix]
+        supported_guests: [irix, smdk]
         install_media: [disk-image, netboot]
         provenance: derived
         sources: [qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-disk-bus, qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-metadata]

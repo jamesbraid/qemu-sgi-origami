@@ -571,7 +571,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "fuel"
     },
@@ -11752,7 +11755,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "onyx350-ip53"
     },
@@ -12038,7 +12044,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "onyx350-ip59"
     },
@@ -12317,7 +12326,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "onyx4"
     },
@@ -12713,7 +12725,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-dual"
@@ -13110,7 +13123,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-dual"
@@ -13511,7 +13525,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-dual"
@@ -13918,7 +13933,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-dual"
@@ -14238,7 +14254,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel-loopback"
@@ -14558,7 +14575,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel-loopback"
@@ -14878,7 +14896,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel-loopback"
@@ -15198,7 +15217,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel-loopback"
@@ -15522,7 +15542,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel-loopback"
@@ -15852,7 +15873,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel-loopback"
@@ -16183,7 +16205,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel"
@@ -16514,7 +16537,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel"
@@ -16845,7 +16869,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel"
@@ -17176,7 +17201,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel"
@@ -17511,7 +17537,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel"
@@ -17852,7 +17879,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel"
@@ -18172,7 +18200,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200"
@@ -18492,7 +18521,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200"
@@ -18812,7 +18842,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200"
@@ -19132,7 +19163,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200"
@@ -19456,7 +19488,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200"
@@ -19786,7 +19819,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200"
@@ -20181,7 +20215,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -20576,7 +20611,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -20971,7 +21007,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -21366,7 +21403,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -21761,7 +21799,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -22148,7 +22187,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -22535,7 +22575,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -22922,7 +22963,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -23309,7 +23351,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -23688,7 +23731,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -24067,7 +24111,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -24446,7 +24491,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -24817,7 +24863,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -25188,7 +25235,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -25583,7 +25631,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-rack"
@@ -25978,7 +26027,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-rack"
@@ -26373,7 +26423,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-rack"
@@ -26768,7 +26819,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-rack"
@@ -27163,7 +27215,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-rack"
@@ -27550,7 +27603,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-rack"
@@ -27937,7 +27991,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-rack"
@@ -28324,7 +28379,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-rack"
@@ -28711,7 +28767,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-rack"
@@ -29090,7 +29147,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-rack"
@@ -29469,7 +29527,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-rack"
@@ -29848,7 +29907,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-rack"
@@ -30219,7 +30279,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-rack"
@@ -30590,7 +30651,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-rack"
@@ -31013,7 +31075,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300-numalink-pci-expansion"
@@ -31436,7 +31499,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300-numalink-pci-expansion"
@@ -31859,7 +31923,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300-numalink-pci-expansion"
@@ -32282,7 +32347,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300-numalink-pci-expansion"
@@ -32614,7 +32680,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300-pci-expansion"
@@ -32946,7 +33013,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300-pci-expansion"
@@ -33315,7 +33383,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300-two-chassis"
@@ -33684,7 +33753,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300-two-chassis"
@@ -34053,7 +34123,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300-two-chassis"
@@ -34422,7 +34493,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300-two-chassis"
@@ -34708,7 +34780,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300"
@@ -34994,7 +35067,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300"
@@ -40294,7 +40368,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "origin350-ip53"
     },
@@ -40575,7 +40652,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "origin350-ip53"
     },
@@ -40854,7 +40934,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "origin350-ip59"
     },
@@ -47558,7 +47641,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "tezro-rack-ip53"
     },
@@ -47840,7 +47926,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "tezro-rack-ip53"
     },
@@ -48122,7 +48211,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "tezro-rack-ip53"
     },
@@ -48404,7 +48496,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "tezro-rack-ip53"
     },
@@ -48686,7 +48781,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "tezro-rack-ip53"
     },
@@ -48966,7 +49064,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "tezro-rack-ip59"
     },
@@ -49246,7 +49347,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "tezro-rack-ip59"
     },
@@ -49534,7 +49638,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "tezro-one-processor"
     },
@@ -49822,7 +49929,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "tezro-ip53"
     },
@@ -50110,7 +50220,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "tezro-ip53"
     },
@@ -50398,7 +50511,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "tezro-ip53"
     },
@@ -50686,7 +50802,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "tezro-ip53"
     },
@@ -50972,7 +51091,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "tezro-ip59"
     },
@@ -51258,7 +51380,10 @@
           "size": 16
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "irix",
+        "smdk"
+      ],
       "target": "mips64",
       "topology": "tezro-ip59"
     }

@@ -392,7 +392,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-dual"
@@ -789,7 +790,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-dual"
@@ -1190,7 +1192,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-dual"
@@ -1597,7 +1600,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-dual"

@@ -364,7 +364,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300-two-chassis"
@@ -733,7 +734,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300-two-chassis"
@@ -1102,7 +1104,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300-two-chassis"
@@ -1471,7 +1474,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300-two-chassis"

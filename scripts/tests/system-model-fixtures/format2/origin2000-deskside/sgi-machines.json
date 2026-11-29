@@ -390,7 +390,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -785,7 +786,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -1180,7 +1182,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -1575,7 +1578,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -1970,7 +1974,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -2357,7 +2362,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -2744,7 +2750,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -3131,7 +3138,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -3518,7 +3526,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -3897,7 +3906,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -4276,7 +4286,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -4655,7 +4666,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -5026,7 +5038,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"
@@ -5397,7 +5410,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin2000-deskside"

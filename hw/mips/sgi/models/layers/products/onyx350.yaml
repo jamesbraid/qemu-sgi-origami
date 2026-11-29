@@ -175,7 +175,7 @@ layer:
         operator_firmware: true
         firmware_bytes: 1476264
         identity_inputs: []
-        supported_guests: []
+        supported_guests: [irix, smdk]
         install_media: [netboot]
         provenance: derived
         sources: [onyx350-compatibility-proposal, onyx350-flash-candidate, onyx350-hinv]

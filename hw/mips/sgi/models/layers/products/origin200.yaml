@@ -102,7 +102,7 @@ layer:
         netboot_adapter: ioc3-ethernet
         default_topology: single-node
         needs_debug_leds_off: true
-        supported_guests: [irix, linux, openbsd, gentoo]
+        supported_guests: [irix, linux, openbsd, gentoo, mdk]
         install_media: [disk-image, netboot]
         provenance: derived
         sources: [qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-console, qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-metadata, qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-disk-bus, "QEMU commit bd935b711b0d71244c1e59fb1e18e7b73d8a3dfa (\"hw/mips/sgi/sn0: delete the node's synthesized-firmware hooks\") deletes the synthesized-firmware property from the SN0 machine class entirely; origin200-machine no longer has it under any value"]

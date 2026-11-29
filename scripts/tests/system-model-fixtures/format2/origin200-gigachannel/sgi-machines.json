@@ -326,7 +326,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel"
@@ -657,7 +658,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel"
@@ -988,7 +990,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel"
@@ -1319,7 +1322,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel"
@@ -1654,7 +1658,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel"
@@ -1995,7 +2000,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ],
       "target": "mips64",
       "topology": "origin200-gigachannel"

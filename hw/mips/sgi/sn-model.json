@@ -2,7 +2,7 @@
   "format": 4,
   "format_key": "sgi-sn",
   "outputs": {
-    "hw/mips/sgi/sgi-machines.json": "8186d6038c1c64e96995d2d03ae6206de5a9db83cc196925af63149d258502c3"
+    "hw/mips/sgi/sgi-machines.json": "f817bdf7396cce0522ea238e693a4b694ab9b38f1973a1272e45c8139d0739d7"
   },
-  "source_sha256": "b451bbbf7d3e9b69a3803cd860cbcfe8e30c932b3abb6b6f0f9cc255ca770c7a"
+  "source_sha256": "fa30026687f5e1de8630d70da77c4e2b896af5182ea5534140ac369e4649ac57"
 }
