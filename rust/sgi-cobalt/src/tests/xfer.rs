@@ -533,3 +533,56 @@ fn a_texture_fill_ignores_the_blend_bit() {
     r.run(&p);
     assert_eq!(r.get(4, 10, 5), SRC32);
 }
+
+/// A 6 by 5 copy over itself with the driver's direction word for the signs of
+/// dx and dy, the strip's vertices in either order.
+#[test]
+fn an_overlapping_screen_copy_is_a_move_for_each_direction_word_the_driver_sends() {
+    let word = |dx: i32, dy: i32| match (dx < 0, dy >= 0) {
+        (false, true) => 0x8000_0500,
+        (false, false) => 0x8000_0100,
+        (true, false) => 0x8000_0300,
+        (true, true) => 0x8000_0700,
+    };
+    let (w, h) = (6, 5);
+    for (dx, dy) in [
+        (3, 2),
+        (3, -2),
+        (-3, -2),
+        (-3, 2),
+        (3, 0),
+        (0, 2),
+        (-4, 0),
+        (0, -2),
+    ] {
+        for swapped in [false, true] {
+            let mut r = rig();
+            fill_gradient(&mut r, 1, 20, 20);
+            let before: Vec<Vec<u32>> = (0..20)
+                .map(|y| (0..20).map(|x| r.get(1, x, y)).collect())
+                .collect();
+            let (sx, sy) = (6, 6);
+            let (tx, ty) = (sx - dx, sy - dy);
+            let mut p = copy_setup(FMT8, 0);
+            p.extend([H_PRIM, word(dx, dy)]);
+            let strip = if swapped {
+                [(0, 0), (w, 0), (0, h), (w, h)]
+            } else {
+                [(0, 0), (0, h), (w, 0), (w, h)]
+            };
+            for (ox, oy) in strip {
+                p.extend([H_PORT_TEX, f(tx + ox), f(ty + oy), f(sx + ox), f(sy + oy)]);
+            }
+            r.run(&p);
+            for y in 0..h {
+                for x in 0..w {
+                    assert_eq!(
+                        r.get(1, (tx + x) as u64, (ty + y) as u64),
+                        before[(sy + y) as usize][(sx + x) as usize],
+                        "dx {dx} dy {dy} swapped {swapped} at {x},{y}"
+                    );
+                }
+            }
+        }
+    }
+}
