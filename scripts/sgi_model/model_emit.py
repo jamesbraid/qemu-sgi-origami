@@ -1655,6 +1655,10 @@ def _offerings_for(model: dict, topology: dict,
         raise ValueError(
             "ip53-discovery requires an explicit L1 or IOC4 console policy"
         )
+    if not harness["supported_guests"]:
+        raise ValueError(
+            f"{machine_name} lists no supported guest; a launcher refuses a "
+            "guest an offering does not name")
     networks = _networks_for(topology)
     firmware = {
         "kind": _BOOT_PROM_KINDS[topology["generation"]],
