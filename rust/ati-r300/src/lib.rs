@@ -14,6 +14,7 @@ pub mod clip;
 pub mod convert;
 pub mod cp;
 pub mod engine;
+pub mod ffi;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
 pub mod mem;
