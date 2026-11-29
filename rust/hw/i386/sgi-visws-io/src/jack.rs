@@ -22,6 +22,10 @@ const EXPANDER: u32 = 0x40;
 pub const DECODER_REGS: usize = 0x20;
 pub const ENCODER_REGS: usize = 0x80;
 
+/// The expander with the SD1100 fitted: all three sense pairs in state 0
+/// (even bit set), board version 0 (inferred and unknown; see the page).
+const SD1100_NO_SIGNAL: u32 = 0x15;
+
 /// Command values written to `COMMAND`.
 const CMD_FINISH: u32 = 0;
 const CMD_START: u32 = 4;
@@ -67,6 +71,11 @@ impl Default for Jack {
 impl Jack {
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Present the serial digital board's byte: no signal on any input.
+    pub fn fit_sd1100(&mut self) {
+        self.expander = SD1100_NO_SIGNAL;
     }
 
     pub fn read(&self, off: u32) -> u32 {
@@ -161,6 +170,14 @@ pub unsafe extern "C" fn sgi_jack_reset(s: *mut Jack) {
 /// # Safety
 /// `s` points to a `Jack`.
 #[no_mangle]
+pub unsafe extern "C" fn sgi_jack_fit_sd1100(s: *mut Jack) {
+    // SAFETY: as above.
+    unsafe { &mut *s }.fit_sd1100();
+}
+
+/// # Safety
+/// `s` points to a `Jack`.
+#[no_mangle]
 pub unsafe extern "C" fn sgi_jack_read(s: *const Jack, off: u32) -> u32 {
     // SAFETY: as above.
     unsafe { &*s }.read(off)
@@ -233,13 +250,33 @@ mod tests {
         assert_eq!(read_reg(&mut j, DECODER, 0x13), 0);
     }
 
-    #[test]
-    fn expander_has_no_register_number_and_reads_its_input_byte() {
-        let mut j = Jack::default();
+    fn read_expander(j: &mut Jack) -> u32 {
         j.write(COMMAND, CMD_START_READ, ALL);
         j.write(DATA, EXPANDER | 1, ALL);
         j.write(COMMAND, CMD_RECEIVE, ALL);
-        assert_eq!(j.read(DATA), 0);
+        j.read(DATA)
+    }
+
+    #[test]
+    fn expander_has_no_register_number_and_reads_its_input_byte() {
+        let mut j = Jack::default();
+        assert_eq!(read_expander(&mut j), 0);
+    }
+
+    #[test]
+    fn a_fitted_board_reports_no_signal_and_version_zero() {
+        let mut j = Jack::default();
+        j.fit_sd1100();
+        // Each sense pair has its even bit set (state 0); bits 7:6 are 0.
+        assert_eq!(read_expander(&mut j), 0x15);
+        // The byte is an input: a write to the expander leaves it alone.
+        j.write(COMMAND, CMD_START, ALL);
+        j.write(DATA, EXPANDER, ALL);
+        j.write(DATA, 0x2a, ALL);
+        j.write(COMMAND, CMD_FINISH, ALL);
+        assert_eq!(read_expander(&mut j), 0x15);
+        // The other chips are not disturbed.
+        assert_eq!(read_reg(&mut j, DECODER, 0x1f), 0);
     }
 
     #[test]

@@ -17,6 +17,7 @@ struct SGIJackState {
 
     MemoryRegion regs_mr;
     SGIJackCore core;
+    bool sd1100;
 };
 
 static uint64_t jack_read(void *opaque, hwaddr addr, unsigned size)
@@ -43,7 +44,17 @@ static const MemoryRegionOps jack_ops = {
 
 static void jack_reset_hold(Object *obj, ResetType type)
 {
-    sgi_jack_reset(&SGI_JACK(obj)->core);
+    SGIJackState *s = SGI_JACK(obj);
+
+    sgi_jack_reset(&s->core);
+    if (s->sd1100) {
+        sgi_jack_fit_sd1100(&s->core);
+    }
+}
+
+void sgi_jack_set_sd1100(SGIJackState *s, bool fitted)
+{
+    s->sd1100 = fitted;
 }
 
 static void jack_init(Object *obj)
