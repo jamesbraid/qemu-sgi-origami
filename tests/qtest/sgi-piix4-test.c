@@ -419,13 +419,54 @@ static void rtccfg_bits(void)
     cfg_write8(qts, 0, A_PIIX4_F0_RTCCFG, 0xff);
     g_assert_cmphex(cfg_read8(qts, 0, A_PIIX4_F0_RTCCFG), ==, 0x3d);
     g_assert_cmpuint(log_count("sgi-piix4-isa: RTCCFG lock"), ==, 1);
-    /* Clearing bit 0 is logged and leaves the lower bank decoded. */
+    g_assert_cmpuint(log_count("sgi-piix4-isa: RTCCFG bit 0"), ==, 0);
+    qtest_quit(qts);
+}
+
+static void lower_write(QTestState *qts, uint8_t index, uint8_t val)
+{
+    qtest_outb(qts, A_PIIX4_RTCI, index);
+    qtest_outb(qts, A_PIIX4_RTCD, val);
+}
+
+static uint8_t lower_read(QTestState *qts, uint8_t index)
+{
+    qtest_outb(qts, A_PIIX4_RTCI, index);
+    return qtest_inb(qts, A_PIIX4_RTCD);
+}
+
+/* RTCCFG bit 0 clear sends ports 0x70 and 0x71 to the ISA bus. */
+static void rtc_enable(void)
+{
+    QTestState *qts = start("");
+
+    g_assert_cmphex(cfg_read8(qts, 0, A_PIIX4_F0_RTCCFG) &
+                    R_PIIX4_F0_RTCCFG_RTC_EN_MASK, ==, 1);
+    lower_write(qts, 0x20, 0x44);
+    g_assert_cmphex(lower_read(qts, 0x20), ==, 0x44);
+
+    qtest_outb(qts, A_PIIX4_RTCI, 0x90);
     cfg_write8(qts, 0, A_PIIX4_F0_RTCCFG, 0x24);
-    g_assert_cmpuint(log_count("sgi-piix4-isa: RTCCFG bit 0"), ==, 1);
     qtest_outb(qts, A_PIIX4_RTCI, 0x20);
-    qtest_outb(qts, A_PIIX4_RTCD, 0x44);
-    qtest_outb(qts, A_PIIX4_RTCI, 0x20);
-    g_assert_cmphex(qtest_inb(qts, A_PIIX4_RTCD), ==, 0x44);
+    g_assert_cmphex(qtest_inb(qts, A_PIIX4_RTCD), ==, UNCLAIMED);
+    qtest_outb(qts, A_PIIX4_RTCD, 0x55);
+    /* The NMI disable latch is behind the same port, and stays set. */
+    g_assert_cmphex(qtest_inb(qts, A_PIIX4_RTCEI), ==, 0xff);
+    qtest_outb(qts, A_PIIX4_RTCI, 0x10);
+    g_assert_cmphex(qtest_inb(qts, A_PIIX4_RTCEI), ==, 0xff);
+    qtest_outb(qts, A_PIIX4_RTCEI, 0x05);
+    qtest_outb(qts, A_PIIX4_RTCED, 0x66);
+    g_assert_cmphex(qtest_inb(qts, A_PIIX4_RTCED), ==, 0x66);
+
+    cfg_write8(qts, 0, A_PIIX4_F0_RTCCFG, 0x25);
+    g_assert_cmphex(lower_read(qts, 0x20), ==, 0x44);
+    g_assert_cmphex(upper_read(qts, 0x05), ==, 0x66);
+
+    /* A reset after the firmware's clear connects the ports again. */
+    cfg_write8(qts, 0, A_PIIX4_F0_RTCCFG, 0x24);
+    qtest_system_reset(qts);
+    g_assert_cmphex(cfg_read8(qts, 0, A_PIIX4_F0_RTCCFG), ==, 0x21);
+    g_assert_cmphex(lower_read(qts, 0x20), ==, 0x44);
     qtest_quit(qts);
 }
 
@@ -504,14 +545,16 @@ static void migration(void)
     upper_write(from, 0x21, 0x88);
     qtest_outb(from, A_PIIX4_RTCEI, 0x20);
     qtest_outb(from, GPO + 3, 0x6f);
-    qtest_outb(from, A_PIIX4_RTCI, 0x10);
+    lower_write(from, 0x10, 0x66);
+    /* The firmware's clear of bit 0 is in force when the machine stops. */
+    cfg_write8(from, 0, A_PIIX4_F0_RTCCFG, 0x24);
     qtest_qmp_assert_success(to,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
     sgi_migrate_stopped(from, uri);
     sgi_migrate_resume(to);
 
     g_assert_cmphex(cfg_read32(to, 3, A_PIIX4_F3_PMBA), ==, 0x0f81);
-    g_assert_cmphex(cfg_read8(to, 0, A_PIIX4_F0_RTCCFG), ==, 0x25);
+    g_assert_cmphex(cfg_read8(to, 0, A_PIIX4_F0_RTCCFG), ==, 0x24);
     g_assert_cmphex(qtest_inb(to, GPI + 2), ==, 0x04);
     g_assert_cmphex(qtest_inb(to, GPO + 3), ==, 0x6f);
     g_assert_cmphex(gpo_lines(to), ==, 0x6fffbfff);
@@ -523,8 +566,10 @@ static void migration(void)
     g_assert_cmphex(qtest_inb(to, A_PIIX4_RTCED), ==, 0x77);
     g_assert_cmphex(qtest_inb(to, A_PIIX4_RTCEI), ==, 0x7f);
     g_assert_cmphex(upper_read(to, 0x21), ==, 0x88);
+    g_assert_cmphex(lower_read(to, 0x10), ==, UNCLAIMED);
     cfg_write8(to, 0, A_PIIX4_F0_RTCCFG, 0x21);
     g_assert_cmphex(qtest_inb(to, A_PIIX4_RTCED), ==, UNCLAIMED);
+    g_assert_cmphex(lower_read(to, 0x10), ==, 0x66);
     qtest_quit(from);
     qtest_quit(to);
     unlink(uri + 5);
@@ -547,6 +592,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-piix4/upper-bank", upper_bank);
     qtest_add_func("/sgi-piix4/nmi-alias", nmi_alias);
     qtest_add_func("/sgi-piix4/rtccfg-bits", rtccfg_bits);
+    qtest_add_func("/sgi-piix4/rtc-enable", rtc_enable);
     qtest_add_func("/sgi-piix4/bios-decode", bios_decode);
     qtest_add_func("/sgi-piix4/backed-bank", backed_bank);
     qtest_add_func("/sgi-piix4/migration", migration);

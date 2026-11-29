@@ -137,7 +137,7 @@ static void reset_state(void)
         uint16_t base = ld_read(qts, ld, R_B0H) << 8 | ld_read(qts, ld, R_B0L);
 
         g_assert_cmphex(base, ==, reset[i].base);
-        g_assert_cmphex(ld_read(qts, ld, R_ACT), ==, 0);
+        g_assert_cmphex(ld_read(qts, ld, R_ACT), ==, ld == RTC);
         if (ld != GPIO && ld != PM && ld != MOUSE) {
             g_assert_cmphex(ld_read(qts, ld, R_IRQ), ==, reset[i].irq);
             g_assert_cmphex(ld_read(qts, ld, R_TYPE), ==, reset[i].type);
@@ -483,6 +483,65 @@ static void power_management(void)
     qtest_quit(qts);
 }
 
+static void cmos_write(QTestState *qts, uint16_t base, uint8_t index,
+                       uint8_t val)
+{
+    qtest_outb(qts, base, index);
+    qtest_outb(qts, base + 1, val);
+}
+
+static uint8_t cmos_read(QTestState *qts, uint16_t base, uint8_t index)
+{
+    qtest_outb(qts, base, index);
+    return qtest_inb(qts, base + 1);
+}
+
+static uint8_t cmos_pattern(unsigned index)
+{
+    return 0x80 + index * 3;
+}
+
+/* The clock device's bank 0 is 128 bytes of RAM behind an index and data. */
+static void clock_ram(void)
+{
+    QTestState *qts = start("");
+
+    /* The PROM uses the RAM before it activates the device. */
+    for (unsigned i = 0; i < 0x80; i++) {
+        g_assert_cmphex(cmos_read(qts, 0x70, i), ==, 0);
+        cmos_write(qts, 0x70, i, cmos_pattern(i));
+    }
+    for (unsigned i = 0; i < 0x80; i++) {
+        g_assert_cmphex(cmos_read(qts, 0x70, i), ==, cmos_pattern(i));
+    }
+    /* The index port reads back (datasheet p. 49). */
+    qtest_outb(qts, 0x70, 0x2e);
+    g_assert_cmphex(qtest_inb(qts, 0x70), ==, 0x2e);
+    /* Approximation pin: bit 7 of the index is dropped. */
+    g_assert_cmphex(cmos_read(qts, 0x70, 0x80 | 0x2e), ==, cmos_pattern(0x2e));
+    g_assert_cmphex(qtest_inb(qts, 0x70), ==, 0x2e);
+
+    /* A reset keeps the RAM, and the device wakes up active. */
+    ld_write(qts, RTC, R_ACT, 0);
+    g_assert_cmphex(qtest_inb(qts, 0x71), ==, UNCLAIMED);
+    qtest_system_reset(qts);
+    g_assert_cmphex(cmos_read(qts, 0x70, 0x2f), ==, cmos_pattern(0x2f));
+
+    /* The window follows the base register, the activate bit and FER1. */
+    ld_base(qts, RTC, 0x0200);
+    g_assert_cmphex(qtest_inb(qts, 0x71), ==, UNCLAIMED);
+    g_assert_cmphex(cmos_read(qts, 0x200, 0x31), ==, cmos_pattern(0x31));
+    ld_write(qts, RTC, R_ACT, 0);
+    g_assert_cmphex(qtest_inb(qts, 0x201), ==, UNCLAIMED);
+    ld_write(qts, RTC, R_ACT, ACTIVE);
+    g_assert_cmphex(cmos_read(qts, 0x200, 0x31), ==, cmos_pattern(0x31));
+    enable_gpio(qts);
+    pm_write(qts, A_PC87307_FER1,
+             pm_read(qts, A_PC87307_FER1) & ~R_PC87307_FER1_RTC_MASK);
+    g_assert_cmphex(qtest_inb(qts, 0x201), ==, UNCLAIMED);
+    qtest_quit(qts);
+}
+
 static void unmodelled_logged(void)
 {
     QTestState *qts = start("");
@@ -519,6 +578,9 @@ static void migration(void)
     qtest_outb(from, 0x3e9, 0x02);
     qtest_outb(from, GPIO_BASE + A_PC87307_P1_DIR, 0x01);
     qtest_outb(from, GPIO_BASE, 0x00);
+    cmos_write(from, 0x70, 0x2e, 0xa5);
+    cmos_write(from, 0x70, 0x3f, 0x5c);
+    qtest_outb(from, 0x70, 0x2e);
     cfg_write(from, A_PC87307_LDN, FDC);
     qtest_qmp_assert_success(to,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
@@ -533,6 +595,8 @@ static void migration(void)
     g_assert_true(qtest_get_irq(to, 5));
     g_assert_cmphex(qtest_inb(to, GPIO_BASE), ==, 0x10);
     g_assert_cmphex(pm_read(to, A_PC87307_FER2), ==, 0xff);
+    g_assert_cmphex(qtest_inb(to, 0x71), ==, 0xa5);
+    g_assert_cmphex(cmos_read(to, 0x70, 0x3f), ==, 0x5c);
     qtest_outb(to, 0x3e9, 0x00);
     g_assert_false(qtest_get_irq(to, 5));
     qtest_quit(from);
@@ -559,6 +623,7 @@ int main(int argc, char **argv)
     qtest_add_func("/pc87307/parallel-irq", parallel_irq);
     qtest_add_func("/pc87307/gpio", gpio);
     qtest_add_func("/pc87307/power-management", power_management);
+    qtest_add_func("/pc87307/clock-ram", clock_ram);
     qtest_add_func("/pc87307/unmodelled-logged", unmodelled_logged);
     qtest_add_func("/pc87307/migration", migration);
     ret = g_test_run();

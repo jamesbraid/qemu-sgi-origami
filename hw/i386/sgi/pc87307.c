@@ -6,7 +6,8 @@
  *
  * Modelled: the nine logical devices' configuration, two UARTs, the floppy
  * controller and the parallel port (stock ISA devices that it moves and
- * enables), the GPIO and power-management blocks and interrupt routing.
+ * enables), the GPIO and power-management blocks, the clock device's RAM and
+ * interrupt routing.
  * Everything else is stored or ignored. See ns-pc87307.rst in docs/system/i386/sgi.
  */
 
@@ -44,6 +45,9 @@ enum {
     R_CFG0, R_CFG1, NUM_R
 };
 
+/* The clock device's bank 0: 7-bit index. Bank 1 is not modelled. */
+#define CMOS_SIZE 128
+
 /* Sizes of the GPIO register file and the power management registers. */
 #define NUM_GPIO (A_PC87307_P2_PULLUP + 1)
 #define NUM_PM   (A_PC87307_WDST + 1)
@@ -73,7 +77,8 @@ static const LDDef ld_defs[NUM_LD] = {
         .present = P(R_ACT) | P(R_IRC) | P_IRQ | P_DMA,
     },
     [LD_RTC] = {
-        .reset = { 0, 0, 0x00, 0x70, 0, 0, 0x08, 0x00, 0x04, 0x04 },
+        /* Active: the PROM uses the RAM before it activates the device. */
+        .reset = { 1, 0, 0x00, 0x70, 0, 0, 0x08, 0x00, 0x04, 0x04 },
         .wmask = { 1, 3, 0xff, 0xfe, 0, 0, 0x0f, 0x02, 0, 0 },
         .present = P_COMMON | P_IRQ | P_DMA,
     },
@@ -127,6 +132,7 @@ typedef struct PC87307State {
     MemoryRegion config_io;
     MemoryRegion gpio_io;
     MemoryRegion pm_io;
+    MemoryRegion rtc_io;
     ISADevice *uart[2];
     ISADevice *fdc;
     ISADevice *parallel;
@@ -149,6 +155,8 @@ typedef struct PC87307State {
     uint8_t pm[NUM_PM];
     uint8_t gpio[NUM_GPIO];
     uint8_t gpio_lock;
+    uint8_t cmos_index;
+    uint8_t cmos[CMOS_SIZE];
     bool fn_level[NUM_FN];
 } PC87307State;
 
@@ -300,6 +308,10 @@ static void ld_apply(PC87307State *s, int ld)
         memory_region_set_address(&s->pm_io, base & ~1);
         memory_region_set_enabled(&s->pm_io, on);
         break;
+    case LD_RTC:
+        memory_region_set_address(&s->rtc_io, base & ~1);
+        memory_region_set_enabled(&s->rtc_io, on);
+        break;
     }
 }
 
@@ -337,6 +349,7 @@ static void pc87307_reset_hold(Object *obj, ResetType type)
         ld_reset(s, ld, false);
     }
     s->pm_index = 0;
+    s->cmos_index = 0;
     s->pm[A_PC87307_FER1] = 0xff;
     s->pm[A_PC87307_FER2] = 0xff;
     s->pm[A_PC87307_PMC1] = 0x00;
@@ -634,6 +647,32 @@ static const MemoryRegionOps pm_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 1 },
 };
 
+/* The clock registers at indexes 0 to 0xd are RAM too; the PIIX4 keeps time. */
+static uint64_t rtc_read(void *opaque, hwaddr addr, unsigned size)
+{
+    PC87307State *s = opaque;
+
+    return addr == 0 ? s->cmos_index : s->cmos[s->cmos_index];
+}
+
+static void rtc_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    PC87307State *s = opaque;
+
+    if (addr == 0) {
+        s->cmos_index = val & (CMOS_SIZE - 1);
+    } else {
+        s->cmos[s->cmos_index] = val;
+    }
+}
+
+static const MemoryRegionOps rtc_ops = {
+    .read = rtc_read,
+    .write = rtc_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 1 },
+};
+
 static int pc87307_post_load(void *opaque, int version_id)
 {
     PC87307State *s = opaque;
@@ -660,6 +699,8 @@ static const VMStateDescription vmstate_pc87307 = {
         VMSTATE_UINT8_ARRAY(pm, PC87307State, NUM_PM),
         VMSTATE_UINT8_ARRAY(gpio, PC87307State, NUM_GPIO),
         VMSTATE_UINT8(gpio_lock, PC87307State),
+        VMSTATE_UINT8(cmos_index, PC87307State),
+        VMSTATE_UINT8_ARRAY(cmos, PC87307State, CMOS_SIZE),
         VMSTATE_BOOL_ARRAY(fn_level, PC87307State, NUM_FN),
         VMSTATE_END_OF_LIST()
     }
@@ -685,6 +726,7 @@ static void pc87307_init(Object *obj)
                           NUM_GPIO);
     memory_region_init_io(&s->pm_io, obj, &pm_ops, s, "pc87307-pm",
                           A_PC87307_PM_DATA + 1);
+    memory_region_init_io(&s->rtc_io, obj, &rtc_ops, s, "pc87307-rtc", 2);
     qdev_init_gpio_in_named(dev, pc87307_fn_irq, "function-irq", NUM_FN);
     qdev_init_gpio_out(dev, s->irq_out, PC87307_NUM_IRQS);
 
@@ -732,6 +774,10 @@ static void pc87307_realize(DeviceState *dev, Error **errp)
     memory_region_add_subregion(isa_address_space_io(isa), 0, &s->gpio_io);
     memory_region_set_enabled(&s->pm_io, false);
     memory_region_add_subregion(isa_address_space_io(isa), 0, &s->pm_io);
+    /* Below the PIIX4's clock, which owns ports 0x70 and 0x71 when it is on. */
+    memory_region_set_enabled(&s->rtc_io, false);
+    memory_region_add_subregion_overlap(isa_address_space_io(isa), 0,
+                                        &s->rtc_io, -1);
 
     /*
      * The children take their interrupt from the bus's input array. Give
