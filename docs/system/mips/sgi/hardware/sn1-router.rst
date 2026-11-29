@@ -415,12 +415,12 @@ router, ingress and turn combination, and it ends within 15 routers on a
 Bedrock port whose node is ready and carries the requested number. A
 failure leaves no partial effect and the access fails. The model reads
 the local table only. It never reads the global table, the protection
-configuration or any other register while routing. A write to the
-protection word, global parameters, bus control, scratch words or either
-route table makes the machine recompute its remote-memory mappings, and
-so does the local reset. Writes to link parameter, channel test, remote
-reset mask, global port definition, barrier and diagnostic registers do
-not.
+configuration or any other register while routing. A write to a local
+route table word makes the machine recompute its remote-memory mappings.
+A write to any other register does not, and neither does the local reset:
+the protection word, global parameters, bus control, scratch words, the
+meta route table, link parameter, channel test, remote reset mask, global
+port definition, barrier and diagnostic registers change no route.
 
 The public header gives the turn arithmetic. Neither it nor the cited
 patents define destination-indexed local-table selection, the three-bit

@@ -87,5 +87,8 @@ void sn1_memory_mappings_add_cable(SN1MemoryMappings *maps,
                                   SGINetCableState *cable);
 void sn1_memory_mappings_refresh(SN1MemoryMappings *maps, SN1NodeState *origin);
 void sn1_memory_mappings_stop(SN1MemoryMappings *maps);
+/* Map refreshes so far, and the node-to-node routes they walked. */
+void sn1_memory_mappings_counts(SN1MemoryMappings *maps,
+                                uint64_t *refreshes, uint64_t *routes);
 
 #endif

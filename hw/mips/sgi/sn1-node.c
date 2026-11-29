@@ -4269,12 +4269,29 @@ static void sn1_node_get_halted_cpus(Object *obj, Visitor *v,
     visit_type_uint32(v, name, &mask, errp);
 }
 
+/* Map refresh counts, for tests that bound what a router write costs. */
+static void sn1_node_get_map_count(Object *obj, Visitor *v, const char *name,
+                                   void *opaque, Error **errp)
+{
+    uint64_t counts[2];
+
+    sn1_memory_mappings_counts(SN1_NODE(obj)->memory_mappings, &counts[0],
+                               &counts[1]);
+    visit_type_uint64(v, name, &counts[GPOINTER_TO_UINT(opaque)], errp);
+}
+
 static void sn1_node_instance_init(Object *obj)
 {
     SN1NodeState *node = SN1_NODE(obj);
 
     object_property_add(obj, "halted-cpus", "uint32", NULL,
                         sn1_node_get_halted_cpus, NULL, NULL, NULL);
+    object_property_add(obj, "map-refreshes", "uint64", NULL,
+                        sn1_node_get_map_count, NULL, NULL,
+                        GUINT_TO_POINTER(0));
+    object_property_add(obj, "map-routes-derived", "uint64", NULL,
+                        sn1_node_get_map_count, NULL, NULL,
+                        GUINT_TO_POINTER(1));
     node->cpuclk = qdev_init_clock_in(DEVICE(obj), "cpu-refclk", NULL, NULL,
                                       0);
     qdev_init_gpio_in_named(DEVICE(obj), sn1_node_power, "power", 1);

@@ -176,7 +176,8 @@ SGINetPacketResult sgi_sn1_router_access(SGISN1RouterState *s,
     uint64_t *table = NULL;
     uint64_t mask = UINT64_MAX;
     bool write = packet->op == SGI_NET_PACKET_WRITE;
-    bool notify = true;
+    /* Only a local route table word is read when routing. */
+    bool notify = false;
 
     if (router_offline(s)) {
         /* No reply at all, as for a vector request into a dead chip. */
@@ -226,8 +227,6 @@ SGINetPacketResult sgi_sn1_router_access(SGISN1RouterState *s,
     if (address == 0x8 && write && s->synthetic_diagnostics) {
         if (packet->data == 1) {
             router_reset_local(s);
-            sgi_net_port_flood_start();
-            router_changed(s);
             return SGI_NET_PACKET_OK;
         }
     }
@@ -282,20 +281,17 @@ SGINetPacketResult sgi_sn1_router_access(SGISN1RouterState *s,
             return refuse(packet, SGI_NET_PACKET_FAILURE_COMMAND);
         }
         storage = &s->inactive_barrier[(address - 0x8000) / 8];
-        notify = false;
         break;
     default:
         for (unsigned p = 0; p < SGI_SN1_ROUTER_PORTS; p++) {
             if (address == bank[p]) {
                 storage = &s->parameter[p];
                 mask = PARAMETER_MASK;
-                notify = false;
                 break;
             }
             if (s->synthetic_diagnostics && address == bank[p] + 0x10) {
                 storage = &s->channel_test[p];
                 mask = CHANNEL_TEST_MASK;
-                notify = false;
                 break;
             }
             if (address == bank[p] + 0x18) {
@@ -308,7 +304,6 @@ SGINetPacketResult sgi_sn1_router_access(SGISN1RouterState *s,
                  */
                 storage = &s->remote_reset_mask[p];
                 mask = REMOTE_RESET_MASK;
-                notify = false;
                 break;
             }
             if (address == bank[p] + 8 || address == bank[p] + 0x88) {
@@ -326,6 +321,7 @@ SGINetPacketResult sgi_sn1_router_access(SGISN1RouterState *s,
                        address < bank[p] + 0x600) {
                 table = &s->local[p][(address - bank[p] - 0x200) / 8];
                 mask = s->synthetic_diagnostics ? UINT64_MAX : TABLE_FIELD_MASK;
+                notify = true;
             }
         }
     }
