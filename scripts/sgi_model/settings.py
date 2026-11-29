@@ -144,6 +144,10 @@ SETTING_DEFINITIONS: list[dict] = [
     _definition("junk-uart", "boolean", "machine", "junk-uart", "plain",
                 "A debug input: fit the Hub's junk-bus UART, a bring-up "
                 "serial port no shipped machine is known to have."),
+    _definition("rm-count", "enum", "machine", "rm-count", "plain",
+                "The raster managers of the default graphics pipe; a pipe "
+                "given with -device takes rm-count= itself.",
+                values=["1", "2", "4"]),
     _definition("gpu", "boolean", "board-property", None, "plain",
                 "Draw on the host's GPU: a capability of the model, not a "
                 "part of the hardware. Sets the gpu-property of every "
@@ -210,6 +214,11 @@ DEFAULT_BASIS = {
         "The state every working O2 boot has used, so an approximation; the "
         "board's lock states are unknown (hardware/at29c040a.rst). "
         "Approximated, approved by the owner 2026-11-29."),
+    "rm-count": (
+        "The default pipe's own value in the model file: the one captured "
+        "Onyx 3000 inventory prints two RM10 boards on each IR3 pipe, a "
+        "different configuration, and no source gives an Onyx 3400's "
+        "shipped count (hardware/kona.rst)."),
     "origin300-l1cmd-compat": (
         "The machine property's own default, off; the commands it "
         "enables are an approximation (hardware/l1.rst)."),
@@ -248,7 +257,7 @@ def default_provenance(product: str, name: str, value: str) -> str:
         # follows from the printed revision.
         return {"0xf14": "established", "0xf24": "established",
                 "0xe35": "inferred"}[value]
-    if name in ("prid", "fpu-id"):
+    if name in ("prid", "fpu-id", "rm-count"):
         return "inferred"
     if name in ("flash-select", "flash-strap", "debug-switches",
                 "origin300-l1cmd-compat", "l1-controller", "l2-controller",
@@ -423,6 +432,15 @@ def offering_settings(offering: dict, topology: dict,
     if topology["junk_uart"] != -1:
         # Off unless a launch fits it, so there is no default to mark.
         chosen.append(_entry("junk-uart"))
+    default_pipe = next((slot["default"] for slot in
+                         (topology.get("graphics") or {}).get("slots", [])
+                         if slot.get("default")), None)
+    count = next((setting["value"] for setting in
+                  (default_pipe or {}).get("settings", [])
+                  if setting["name"] == "rm-count"), None)
+    if product == "origin3000" and count is not None:
+        # The default pipe's raster managers; a pipe -device sets its own.
+        chosen.append(_entry("rm-count", default=count))
     if any("gpu-property" in family
            for slot in (topology.get("graphics") or {}).get("slots", [])
            for family in slot["families"]):

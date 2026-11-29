@@ -69,6 +69,8 @@ typedef struct SGIGraphicsPipes {
     bool uncatalogued;
     /* Created at init, realized or dropped at done. */
     DeviceState *default_pipe;
+    /* Set before init: the default pipe's rm-count, or 0 for the slot's. */
+    uint32_t default_rm_count;
     /* SGIGraphicsFitted, in plug order. */
     GPtrArray *fitted;
     /*
@@ -143,11 +145,10 @@ const SGIModelGraphicsSlot *sgi_graphics_pipe_slot(
 int sgi_graphics_slot_position(const SGIModelGraphics *g, const char *name);
 
 /*
- * @slot's default pipe as a device created but not realized, with its
- * placement, product and every setting set. A machine creates it while
- * it initializes, so it is not taken for a hot-plugged device, and
- * realizes it once every -device exists and none was a pipe.
+ * @slot's default pipe, created but not realized, with @rm_count (unless 0)
+ * in place of the slot's raster manager count.
  */
-DeviceState *sgi_graphics_new_default(const SGIModelGraphicsSlot *slot);
+DeviceState *sgi_graphics_new_default(const SGIModelGraphicsSlot *slot,
+                                      uint32_t rm_count);
 
 #endif /* HW_MIPS_SGI_SGI_GRAPHICS_H */

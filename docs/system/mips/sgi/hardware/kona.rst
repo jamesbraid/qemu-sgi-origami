@@ -183,7 +183,13 @@ attach.
      - Fixed by the product; another value is refused.
    * - ``rm-count``
      - 1 (default), 2, 4
-     - Four needs a Ktown record: a deskside pipe holds at most two.
+     - Four needs a Ktown record: a deskside pipe holds at most two. The
+       machine option ``rm-count`` sets the default pipe's count. The Onyx
+       3400's default is 2, *inferred*: the one captured Onyx 3000
+       inventory (:src:`nekonomicon-16719632`) prints two RM10 boards on
+       each IR3 pipe, a different configuration, and no source we hold
+       gives an Onyx 3400's shipped count. A pipe ``-device`` takes
+       ``rm-count=`` itself.
    * - ``texture-mb``
      - 64 (TM7 030-1053-001 rev F), 256 (030-1588-001)
      - Fixed by the product (64 for ``ir2`` and ``ir2e``, 256 for
