@@ -2289,6 +2289,37 @@ static const MemoryRegionOps mgras_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 8 },
 };
 
+/*
+ * The command-port page, its own region so its stores can be posted; the
+ * handlers are the aperture's at the page offset.
+ */
+#define MGRAS_COMMAND_PAGE (MGRAS_COMMAND & ~0xfffu)
+#define MGRAS_COMMAND_PAGE_SIZE 0x1000
+
+static MemTxResult mgras_command_page_read(void *opaque, hwaddr addr,
+                                           uint64_t *data, unsigned size,
+                                           MemTxAttrs attrs)
+{
+    return mgras_mmio_read(opaque, MGRAS_COMMAND_PAGE + addr, data, size,
+                           attrs);
+}
+
+static MemTxResult mgras_command_page_write(void *opaque, hwaddr addr,
+                                            uint64_t value, unsigned size,
+                                            MemTxAttrs attrs)
+{
+    return mgras_mmio_write(opaque, MGRAS_COMMAND_PAGE + addr, value, size,
+                            attrs);
+}
+
+static const MemoryRegionOps mgras_command_page_ops = {
+    .read_with_attrs = mgras_command_page_read,
+    .write_with_attrs = mgras_command_page_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8 },
+    .impl = { .min_access_size = 1, .max_access_size = 8 },
+};
+
 /* ---- Reset, realize and migration ---- */
 
 /*
@@ -2467,6 +2498,15 @@ static bool mgras_build_widget(SGIXioBoardState *board, Error **errp)
                            "sgi-mgras.regs", SGI_MGRAS_MMIO_SIZE);
     /* Polls skip the BQL; this also drops the guard, as a wait needs. */
     memory_region_enable_lockless_io(&s->regs);
+    memory_region_init_io(&s->command_page, OBJECT(s),
+                          &mgras_command_page_ops, s,
+                          "sgi-mgras.command-page", MGRAS_COMMAND_PAGE_SIZE);
+    memory_region_enable_lockless_io(&s->command_page);
+    if (s->posted_command) {
+        memory_region_enable_posted_writes(&s->command_page);
+        memory_region_add_subregion(&s->regs, MGRAS_COMMAND_PAGE,
+                                    &s->command_page);
+    }
     sysbus_init_mmio(SYS_BUS_DEVICE(s), &s->regs);
     address_space_init(&s->fabric_as, s->fabric, "sgi-mgras.fabric");
     board->cpu_face = &s->regs;
@@ -3055,6 +3095,8 @@ static const Property mgras_properties[] = {
     DEFINE_PROP_BOOL("x-engine-inline", SGIMgrasState, engine_inline, false),
     /* Off only to compare: the shell's plain registers then take the BQL. */
     DEFINE_PROP_BOOL("x-lockless-plain", SGIMgrasState, lockless_plain, true),
+    /* Off only to compare: command-port stores then end a translation block. */
+    DEFINE_PROP_BOOL("x-posted-command", SGIMgrasState, posted_command, true),
     DEFINE_PROP_BOOL("x-test-option-window", SGIMgrasState,
                      test_option_window, false),
     DEFINE_PROP_BOOL("x-test-hold-bh", SGIMgrasState, test_hold_bh, false),

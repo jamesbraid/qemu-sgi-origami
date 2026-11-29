@@ -90,6 +90,7 @@ struct SGIMgrasClass {
 struct SGIMgrasState {
     SGIXioBoardState parent_obj;
     MemoryRegion regs;
+    MemoryRegion command_page;  /* the 4 KiB page of 0x120400, in regs */
     MemoryRegion *fabric;
     AddressSpace fabric_as;
     /* Bytes per DMA page-list entry, 8 or 4, chosen by the machine. */
@@ -126,6 +127,7 @@ struct SGIMgrasState {
     VMChangeStateEntry *vm_state;
     bool engine_inline;         /* x-engine-inline: no engine threads */
     bool lockless_plain;        /* x-lockless-plain: plain words, no BQL */
+    bool posted_command;        /* x-posted-command: posted command stores */
     bool gpu_enabled;           /* x-gpu: the engine draws on a host GPU */
     bool test_option_window;    /* x-test-option-window */
     uint8_t test_option[16];

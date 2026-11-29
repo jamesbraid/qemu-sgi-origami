@@ -1411,9 +1411,17 @@ finished. That a board runs a list after the store that started it is
 machine stops, so it never migrates. The shell's identity words and the
 registers that only hold what is written, such as ``0x040068`` and
 ``0x040070``, are answered with the big lock released and without waiting
-for the engine: no work changes them. A register access from inside a
-graphics head's own work, such as one board's DMA aimed at another's registers, is
-refused with a bus error and logged.
+for the engine: no work changes them. The 4 KiB page at ``0x120000``, which
+holds the command port, is a region of its own whose stores are posted by
+default (``x-posted-command``): TCG then does not end a translation block at
+each command word. A store there changes no address space a processor uses,
+reads and writes no processor state and never leaves the processor's loop.
+What it raises, an error or a crosstalk interrupt packet, reaches the
+processor as an interrupt, and a store that must wait for the engine still
+waits in the handler. Reads, and the credit a counted store returns, are
+unchanged. A register access from inside a graphics head's own work, such as
+one board's DMA aimed at another's registers, is refused with a bus error and
+logged.
 
 .. _sgi-mgras-ge:
 
