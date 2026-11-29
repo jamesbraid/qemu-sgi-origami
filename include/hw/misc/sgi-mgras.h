@@ -226,6 +226,8 @@ struct SGIMgrasState {
     uint64_t test_fast_plain;   /* plain and identity words, no BQL */
     uint64_t test_fast_stores;  /* command words staged without the BQL */
     uint64_t test_slow_stores;  /* command words that took the BQL */
+    uint64_t test_slow_accesses; /* accesses at any offset that took the BQL */
+    uint64_t test_bh_runs;      /* runs of the bottom half */
     uint32_t test_queue_ops;    /* x-test-queue-ops: engine queue limit */
     uint64_t test_refused;      /* calls the engine refused: lock missing */
 };
