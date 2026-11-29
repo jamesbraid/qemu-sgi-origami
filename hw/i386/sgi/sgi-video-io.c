@@ -1,15 +1,18 @@
 /*
  * SPDX-License-Identifier: BSD-3-Clause
- * SGI Visual Workstation video in and out: four register files, the four time
- * stamp pairs and a field timer for each channel. Rated in
- * docs/system/i386/sgi/video-io.rst; the register state is in
- * rust/hw/i386/sgi-visws-io.
+ * SGI Visual Workstation video in and out: the MMIO windows, a field timer and
+ * guest memory for each channel. Rated in docs/system/i386/sgi/video-io.rst;
+ * the registers and field transfers are in rust/hw/i386/sgi-visws-io.
  */
 
 #include "qemu/osdep.h"
 #include "qemu/bitops.h"
+#include "qemu/error-report.h"
 #include "qemu/log.h"
+#include "qemu/rcu.h"
+#include "qapi/error.h"
 #include "hw/core/irq.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
 #include "qemu/timer.h"
 #include "migration/vmstate.h"
@@ -34,7 +37,70 @@ struct SGIVideoIOState {
     qemu_irq irq[SGI_VIDEO_IO_CHANNELS];
     int64_t epoch_ns;
     SGIVideoIOCore core;
+    MemoryRegion *dma_mr;
+    AddressSpace dma_as;
+    bool pattern;
+    char *out_file;
+    uint32_t out_max;
+    FILE *out_fp;
+    uint32_t out_fields;
+    bool sink_failed;
+    uint32_t skip_logged[SGI_VIDEO_IO_CHANNELS];
 };
+
+static const char *const skip_why[] = {
+    NULL,
+    "scaled capture or output",
+    "a filter field is set",
+    "a pixel format the model lacks",
+    "the page table cannot be read, or a page is not RAM",
+};
+
+/* RAM only: a device window would be written to while this device runs. */
+static bool dma_is_ram(SGIVideoIOState *s, uint64_t addr, size_t len,
+                       bool is_write)
+{
+    hwaddr xlat, l = len;
+    MemoryRegion *mr;
+
+    RCU_READ_LOCK_GUARD();
+    mr = address_space_translate(&s->dma_as, addr, &xlat, &l, is_write,
+                                 MEMTXATTRS_UNSPECIFIED);
+    return memory_region_is_ram(mr) && l == len;
+}
+
+static bool dma_read(void *opaque, uint64_t addr, uint8_t *buf, size_t len)
+{
+    SGIVideoIOState *s = opaque;
+
+    return dma_is_ram(s, addr, len, false) &&
+           address_space_read(&s->dma_as, addr, MEMTXATTRS_UNSPECIFIED, buf,
+                              len) == MEMTX_OK;
+}
+
+static bool dma_write(void *opaque, uint64_t addr, const uint8_t *buf,
+                      size_t len)
+{
+    SGIVideoIOState *s = opaque;
+
+    return dma_is_ram(s, addr, len, true) &&
+           address_space_write(&s->dma_as, addr, MEMTXATTRS_UNSPECIFIED, buf,
+                               len) == MEMTX_OK;
+}
+
+/* A failed write turns the sink off; the last record may be partial. */
+static void sink_field(void *opaque, const uint8_t *buf, size_t len)
+{
+    SGIVideoIOState *s = opaque;
+
+    if (fwrite(buf, 1, len, s->out_fp) != len || fflush(s->out_fp)) {
+        error_report("sgi-video-io: cannot write %s: %s; the file sink is off",
+                     s->out_file, g_strerror(errno));
+        s->sink_failed = true;
+        return;
+    }
+    s->out_fields++;
+}
 
 static void video_io_update(SGIVideoIOState *s, unsigned ch)
 {
@@ -55,10 +121,27 @@ static void video_io_field(void *opaque)
     SGIVideoIOWindow *w = opaque;
     SGIVideoIOState *s = w->s;
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    bool sink = s->out_fp && !s->sink_failed &&
+                (!s->out_max || s->out_fields < s->out_max);
+    SGIVideoIOOps ops = {
+        .opaque = s,
+        .read = dma_read,
+        .write = dma_write,
+        .sink = sink ? sink_field : NULL,
+        .pattern = s->pattern,
+    };
+    uint32_t skip;
 
     /* The time stamp counts microseconds since reset, like the audio page's. */
-    sgi_video_io_field_tick(&s->core, w->index,
-                            (uint32_t)((now - s->epoch_ns) / 1000));
+    skip = sgi_video_io_field_tick(&s->core, w->index,
+                                   (uint32_t)((now - s->epoch_ns) / 1000),
+                                   &ops);
+    if (skip && !(s->skip_logged[w->index] & BIT(skip))) {
+        s->skip_logged[w->index] |= BIT(skip);
+        qemu_log_mask(skip == 4 ? LOG_GUEST_ERROR : LOG_UNIMP,
+                      "sgi-video-io: channel %u: %s: a field moved no data\n",
+                      w->index, skip_why[skip]);
+    }
     timer_mod(s->field_timer[w->index], now + sgi_video_io_field_ns());
     video_io_update(s, w->index);
 }
@@ -156,9 +239,35 @@ static void video_io_realize(DeviceState *dev, Error **errp)
     SGIVideoIOState *s = SGI_VIDEO_IO(dev);
 
     g_assert(sgi_video_io_size() == sizeof(s->core));
+    if (!s->dma_mr) {
+        error_setg(errp, "sgi-video-io: the dma-memory link is not set");
+        return;
+    }
+    if (s->out_file) {
+        s->out_fp = fopen(s->out_file, "wb");
+        if (!s->out_fp) {
+            error_setg_errno(errp, errno, "sgi-video-io: cannot open %s",
+                             s->out_file);
+            return;
+        }
+    }
+    address_space_init(&s->dma_as, s->dma_mr, "sgi-video-io.dma");
     for (unsigned i = 0; i < SGI_VIDEO_IO_CHANNELS; i++) {
         s->field_timer[i] = timer_new_ns(QEMU_CLOCK_VIRTUAL, video_io_field,
                                          &s->window[i]);
+    }
+}
+
+static void video_io_unrealize(DeviceState *dev)
+{
+    SGIVideoIOState *s = SGI_VIDEO_IO(dev);
+
+    for (unsigned i = 0; i < SGI_VIDEO_IO_CHANNELS; i++) {
+        timer_free(s->field_timer[i]);
+    }
+    address_space_destroy(&s->dma_as);
+    if (s->out_fp) {
+        fclose(s->out_fp);
     }
 }
 
@@ -174,24 +283,35 @@ static int video_io_post_load(void *opaque, int version_id)
 
 static const VMStateDescription video_io_vmstate = {
     .name = "sgi-video-io",
-    .version_id = 2,
+    .version_id = 1,
     .minimum_version_id = 1,
     .post_load = video_io_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_2DARRAY(core.win, SGIVideoIOState,
                                SGI_VIDEO_IO_CHANNELS, WINDOW_BYTES / 4),
         VMSTATE_UINT32_ARRAY(core.pair, SGIVideoIOState, PAIR_BYTES / 4),
-        VMSTATE_UINT32_ARRAY_V(core.status, SGIVideoIOState,
-                               SGI_VIDEO_IO_CHANNELS, 2),
-        VMSTATE_UINT32_ARRAY_V(core.next_second, SGIVideoIOState,
-                               SGI_VIDEO_IO_CHANNELS, 2),
-        VMSTATE_UINT32_ARRAY_V(core.in_service, SGIVideoIOState,
-                               SGI_VIDEO_IO_CHANNELS, 2),
-        VMSTATE_UINT32_ARRAY_V(core.line, SGIVideoIOState,
-                               SGI_VIDEO_IO_CHANNELS, 2),
-        VMSTATE_INT64_V(epoch_ns, SGIVideoIOState, 2),
+        VMSTATE_UINT32_ARRAY(core.status, SGIVideoIOState,
+                             SGI_VIDEO_IO_CHANNELS),
+        VMSTATE_UINT32_ARRAY(core.next_second, SGIVideoIOState,
+                             SGI_VIDEO_IO_CHANNELS),
+        VMSTATE_UINT32_ARRAY(core.in_service, SGIVideoIOState,
+                             SGI_VIDEO_IO_CHANNELS),
+        VMSTATE_UINT32_ARRAY(core.line, SGIVideoIOState,
+                             SGI_VIDEO_IO_CHANNELS),
+        VMSTATE_INT64(epoch_ns, SGIVideoIOState),
+        VMSTATE_UINT32_ARRAY(core.taken, SGIVideoIOState,
+                             SGI_VIDEO_IO_CHANNELS * 2 * 8),
         VMSTATE_END_OF_LIST()
     }
+};
+
+static const Property video_io_properties[] = {
+    DEFINE_PROP_LINK("dma-memory", SGIVideoIOState, dma_mr,
+                     TYPE_MEMORY_REGION, MemoryRegion *),
+    DEFINE_PROP_BOOL("x-video-in-pattern", SGIVideoIOState, pattern, true),
+    DEFINE_PROP_STRING("x-video-out-file", SGIVideoIOState, out_file),
+    DEFINE_PROP_UINT32("x-video-out-max-fields", SGIVideoIOState, out_max,
+                       600),
 };
 
 static void video_io_class_init(ObjectClass *oc, const void *data)
@@ -200,7 +320,9 @@ static void video_io_class_init(ObjectClass *oc, const void *data)
     ResettableClass *rc = RESETTABLE_CLASS(oc);
 
     dc->desc = "SGI Visual Workstation video in and out";
+    device_class_set_props(dc, video_io_properties);
     dc->realize = video_io_realize;
+    dc->unrealize = video_io_unrealize;
     dc->vmsd = &video_io_vmstate;
     rc->phases.hold = video_io_reset_hold;
 }

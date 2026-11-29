@@ -493,6 +493,8 @@ static void visws_init(MachineState *machine)
                     LITHIUM_TABLE_WINDOW_PHYS);
 
     object_property_add_child(OBJECT(machine), "video-io", OBJECT(video));
+    object_property_set_link(OBJECT(video), "dma-memory", OBJECT(memory),
+                             &error_abort);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(video), &error_fatal);
     for (unsigned i = 0; i < SGI_VIDEO_IO_CHANNELS; i++) {
         visws_mmio_map(s, SYS_BUS_DEVICE(video), i,
