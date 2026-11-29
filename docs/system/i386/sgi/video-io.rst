@@ -45,8 +45,9 @@ Both products list video input and output as standard ports (*software
 expectation*, owner's guides), and the one driver pack covers both. The model
 provides the channels on ``visws320`` and ``visws540``. The 540's optional
 serial digital video board adds two serial digital inputs and outputs and a
-genlock reference input; it is not modelled, and no 320 option of that kind is
-known (*unknown*).
+genlock reference input. It is not modelled beyond the presence byte of its
+input expander, which ``-machine visws540,x-sd1100=on`` sets (see
+:ref:`sgi-visws-sd1100`); no 320 option of that kind is known (*unknown*).
 
 Windows and registers
 =====================

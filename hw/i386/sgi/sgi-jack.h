@@ -21,8 +21,12 @@ typedef struct SGIJackCore {
     uint32_t expander;
 } SGIJackCore;
 
+/* Present the serial digital board's expander byte; set before realize. */
+void sgi_jack_set_sd1100(SGIJackState *s, bool fitted);
+
 size_t sgi_jack_size(void);
 void sgi_jack_reset(SGIJackCore *s);
+void sgi_jack_fit_sd1100(SGIJackCore *s);
 uint32_t sgi_jack_read(const SGIJackCore *s, uint32_t off);
 void sgi_jack_write(SGIJackCore *s, uint32_t off, uint32_t val,
                     uint32_t lanes);

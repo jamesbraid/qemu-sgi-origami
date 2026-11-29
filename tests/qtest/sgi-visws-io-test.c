@@ -6,6 +6,8 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "qobject/qdict.h"
+#include "qobject/qlist.h"
 #include "sgi-migrate.h"
 
 #define VIDEO(n) (0xf8000000ULL + (n) * 0x1000000ULL)
@@ -501,6 +503,53 @@ static void jack_chips(const void *machine)
     qtest_quit(qts);
 }
 
+static uint32_t jack_read_expander(QTestState *qts)
+{
+    qtest_writel(qts, J_CMD, 5);
+    qtest_writel(qts, J_DATA, EXPANDER | 1);
+    qtest_writel(qts, J_CMD, 3);
+    return qtest_readl(qts, J_DATA);
+}
+
+/* With the board: every sense pair in state 0, version 0, also after reset. */
+static void jack_sd1100_on(void)
+{
+    QTestState *qts = qtest_init("-machine visws540,x-sd1100=on -nic none");
+
+    g_assert_cmphex(jack_read_expander(qts), ==, 0x15);
+    jack_write_reg(qts, DECODER, 0x0a, 0x80);
+    qtest_system_reset(qts);
+    g_assert_cmphex(jack_read_expander(qts), ==, 0x15);
+    g_assert_cmphex(jack_read_reg(qts, DECODER, 0x0a), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The option is the 540's: off by default there, absent on the 320. */
+static void jack_sd1100_option(void)
+{
+    QTestState *qts = qtest_init("-machine visws540 -nic none");
+    QDict *rsp;
+    bool found[2] = { false, false };
+    const char *const types[2] = { "visws320-machine", "visws540-machine" };
+
+    g_assert_cmphex(jack_read_expander(qts), ==, 0);
+    for (unsigned i = 0; i < 2; i++) {
+        rsp = qtest_qmp(qts, "{'execute': 'qom-list-properties',"
+                        " 'arguments': {'typename': %s}}", types[i]);
+        QList *props = qdict_get_qlist(rsp, "return");
+
+        for (const QListEntry *e = qlist_first(props); e; e = qlist_next(e)) {
+            QDict *prop = qobject_to(QDict, qlist_entry_obj(e));
+
+            found[i] |= !strcmp(qdict_get_str(prop, "name"), "x-sd1100");
+        }
+        qobject_unref(rsp);
+    }
+    g_assert_false(found[0]);
+    g_assert_true(found[1]);
+    qtest_quit(qts);
+}
+
 static void jack_words_and_reset(const void *machine)
 {
     QTestState *qts = start(machine);
@@ -613,6 +662,9 @@ int main(int argc, char **argv)
     add("jack-status-idle", jack_status_idle);
     add("jack-chips", jack_chips);
     add("jack-words-and-reset", jack_words_and_reset);
+    qtest_add_func("/sgi-visws-io/visws540/jack-sd1100-on", jack_sd1100_on);
+    qtest_add_func("/sgi-visws-io/visws540/jack-sd1100-option",
+                   jack_sd1100_option);
     add("link-window", link_window);
     add("link-phy-control", link_phy_control);
     add("link-irq-and-reset", link_irq_and_reset);

@@ -92,6 +92,7 @@ struct VisWSState {
 
     char *io_trace_path;
     bool io_trace_apertures;
+    bool sd1100;
     VisWSIOTrace *io_trace;
 };
 
@@ -507,6 +508,7 @@ static void visws_init(MachineState *machine)
                            visws_cobalt_line(s, cobalt,
                                              SGI_VIDEO_IO_LINE + i));
     }
+    sgi_jack_set_sd1100(SGI_JACK(jack), s->sd1100);
     object_property_add_child(OBJECT(machine), "jack", OBJECT(jack));
     sysbus_realize_and_unref(SYS_BUS_DEVICE(jack), &error_fatal);
     visws_mmio_map(s, SYS_BUS_DEVICE(jack), 0, SGI_JACK_BASE);
@@ -678,6 +680,16 @@ static void visws_set_io_trace_apertures(Object *obj, bool value, Error **errp)
     VISWS_MACHINE(obj)->io_trace_apertures = value;
 }
 
+static bool visws_get_sd1100(Object *obj, Error **errp)
+{
+    return VISWS_MACHINE(obj)->sd1100;
+}
+
+static void visws_set_sd1100(Object *obj, bool value, Error **errp)
+{
+    VISWS_MACHINE(obj)->sd1100 = value;
+}
+
 static void visws_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
@@ -726,6 +738,11 @@ static void visws540_class_init(ObjectClass *oc, const void *data)
     compat_props_add(mc->compat_props, visws_compat,
                      G_N_ELEMENTS(visws_compat));
     mc->desc = "SGI Visual Workstation 540";
+    object_class_property_add_bool(oc, "x-sd1100", visws_get_sd1100,
+                                   visws_set_sd1100);
+    object_class_property_set_description(oc, "x-sd1100",
+        "Report no signal on the serial digital video board's inputs "
+        "(the expander byte reads 0x15, not 0)");
     mc->max_cpus = 4;
     mc->default_cpu_type = X86_CPU_TYPE_NAME("pentium3");
     mc->default_ram_id = "visws540.ram";
