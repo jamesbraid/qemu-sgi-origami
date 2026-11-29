@@ -200,7 +200,7 @@ layer:
         operator_firmware: true
         firmware_bytes: 1476264
         identity_inputs: []
-        supported_guests: []
+        supported_guests: [irix, smdk]
         install_media: []
         provenance: derived
         sources:

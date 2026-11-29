@@ -81,6 +81,19 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(targets.pop("magnum"), "mips64el")
         self.assertEqual(set(targets.values()), {"mips64"})
 
+    def test_diagnostic_guests_follow_the_run_commands(self):
+        # run mdk and run smdk check these names before launching.
+        catalogue = json.loads(
+            (ROOT / "hw/mips/sgi/sgi-machines.json").read_text())
+        for offering in catalogue["offerings"]:
+            guests = offering["supported-guests"]
+            with self.subTest(offering=offering["id"]):
+                self.assertEqual("smdk" in guests, "smdk" in offering)
+                self.assertEqual("mdk" in guests, offering["product"]
+                                 in ("origin200", "origin2000"))
+                if "smdk" in guests:
+                    self.assertIn("irix", guests)
+
     def test_graphics_profiles_are_in_the_origin300_export(self):
         outputs = render_qemu_inputs(INPUTS, machines=("origin300",))
         catalogue = json.loads(outputs["hw/mips/sgi/sgi-machines.json"])

@@ -1820,7 +1820,8 @@
         "irix",
         "linux",
         "openbsd",
-        "gentoo"
+        "gentoo",
+        "mdk"
       ]
     },
     "kernel_ip": "IP27",

@@ -281,7 +281,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300"
@@ -567,7 +568,8 @@
         }
       ],
       "supported-guests": [
-        "irix"
+        "irix",
+        "smdk"
       ],
       "target": "mips64",
       "topology": "origin300"

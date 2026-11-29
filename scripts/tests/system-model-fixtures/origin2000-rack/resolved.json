@@ -5244,7 +5244,8 @@
         "qemu:docs/system/mips/sgi/sn.rst#sgi-sn-launch-metadata"
       ],
       "supported_guests": [
-        "irix"
+        "irix",
+        "mdk"
       ]
     },
     "kernel_ip": "IP27",
