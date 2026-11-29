@@ -6,8 +6,8 @@
  *
  * Modelled: the nine logical devices' configuration, two UARTs, the floppy
  * controller and the parallel port (stock ISA devices that it moves and
- * enables), the GPIO and power-management blocks, the clock device's RAM and
- * interrupt routing.
+ * enables), the floppy's status register A, the GPIO and power-management
+ * blocks, the clock device's RAM and interrupt routing.
  * Everything else is stored or ignored. See ns-pc87307.rst in docs/system/i386/sgi.
  */
 
@@ -133,6 +133,7 @@ typedef struct PC87307State {
     MemoryRegion gpio_io;
     MemoryRegion pm_io;
     MemoryRegion rtc_io;
+    MemoryRegion fdc_sra_io;
     ISADevice *uart[2];
     ISADevice *fdc;
     ISADevice *parallel;
@@ -295,6 +296,8 @@ static void ld_apply(PC87307State *s, int ld)
     case LD_FDC:
         move_ports(s->fdc, &s->fdc_base, base & ~7);
         isa_fdc_set_enabled(s->fdc, on);
+        memory_region_set_address(&s->fdc_sra_io, base & ~7);
+        memory_region_set_enabled(&s->fdc_sra_io, on);
         break;
     case LD_PARALLEL:
         move_ports(s->parallel, &s->parallel_base, base & ~3);
@@ -647,6 +650,27 @@ static const MemoryRegionOps pm_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 1 },
 };
 
+/* Approximation: bit 7 follows the controller's interrupt in any drive mode. */
+static uint64_t fdc_sra_read(void *opaque, hwaddr addr, unsigned size)
+{
+    PC87307State *s = opaque;
+
+    return s->fn_level[FN_FDC] ? 0x80 : 0;
+}
+
+static void fdc_sra_write(void *opaque, hwaddr addr, uint64_t val,
+                          unsigned size)
+{
+    qemu_log_mask(LOG_GUEST_ERROR, "pc87307: write to read-only SRA\n");
+}
+
+static const MemoryRegionOps fdc_sra_ops = {
+    .read = fdc_sra_read,
+    .write = fdc_sra_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 1 },
+};
+
 /* The clock registers at indexes 0 to 0xd are RAM too; the PIIX4 keeps time. */
 static uint64_t rtc_read(void *opaque, hwaddr addr, unsigned size)
 {
@@ -727,6 +751,8 @@ static void pc87307_init(Object *obj)
     memory_region_init_io(&s->pm_io, obj, &pm_ops, s, "pc87307-pm",
                           A_PC87307_PM_DATA + 1);
     memory_region_init_io(&s->rtc_io, obj, &rtc_ops, s, "pc87307-rtc", 2);
+    memory_region_init_io(&s->fdc_sra_io, obj, &fdc_sra_ops, s,
+                          "pc87307-fdc-sra", 1);
     qdev_init_gpio_in_named(dev, pc87307_fn_irq, "function-irq", NUM_FN);
     qdev_init_gpio_out(dev, s->irq_out, PC87307_NUM_IRQS);
 
@@ -774,6 +800,9 @@ static void pc87307_realize(DeviceState *dev, Error **errp)
     memory_region_add_subregion(isa_address_space_io(isa), 0, &s->gpio_io);
     memory_region_set_enabled(&s->pm_io, false);
     memory_region_add_subregion(isa_address_space_io(isa), 0, &s->pm_io);
+    memory_region_set_enabled(&s->fdc_sra_io, false);
+    memory_region_add_subregion(isa_address_space_io(isa), 0,
+                                &s->fdc_sra_io);
     /* Below the PIIX4's clock, which owns ports 0x70 and 0x71 when it is on. */
     memory_region_set_enabled(&s->rtc_io, false);
     memory_region_add_subregion_overlap(isa_address_space_io(isa), 0,

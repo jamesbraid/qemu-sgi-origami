@@ -500,13 +500,29 @@ disabled (Section 5.2.7, p. 69). Its DMA channel is channel 2 after reset
 first configuration register resets to 1, Section 2.4.3, p. 35).
 
 The PROM carries code to recover from a floppy (*software expectation*, PROM
-1.1005). What the board's drives are, and which of the controller's PS/2
-registers (status A and B) the software reads, are *unknown*. The model
-provides a standard ISA floppy controller whose registers sit at the
-configured base ignoring the low three bits, with its DMA channel fixed at 2
+1.1005). What the board's drives are is *unknown*. The model provides a
+standard ISA floppy controller whose registers sit at the configured base
+ignoring the low three bits, with its DMA channel fixed at 2
 (*approximation*). A write of any other channel to index ``0x74`` is stored and
-logged and does not move the channel (*approximation*). Status register A
-is not decoded, as in the standard ISA controller (*approximation*).
+logged and does not move the channel (*approximation*).
+
+Status register A at offset 0 is read only and valid only in the PS/2 drive
+mode; in the PC-AT mode all its bits are tri-state on a read (*established*,
+Section 5.3.1, p. 70). Bit 7 is the interrupt-pending bit. PROM 1.1005 reads
+the port at ``0x3f0`` after it sends READ ID, waits for bit 7 to set, and
+only then reads the seven result bytes, which the controller produces 20 ms
+after the command (*software expectation*, from the PROM's READ ID routine in
+RAM). The chip resets in the PC-AT mode and a read of index ``0x21`` at the
+monitor prompt on the model returns ``0x06``, so the PROM did not select the
+PS/2 mode (*inferred*; the model stores what is written there). The generic
+ISA controller does not decode offset 0, so the model's Super I/O decodes it
+while the floppy function is active, in either drive mode. Bit 7 follows the
+controller's interrupt output: clear until the controller raises its
+interrupt and clear again once it lowers it. Bits 6 to 0 are drive signals
+the model lacks and read 0, and a write is logged and ignored
+(*approximation*). On a PC machine, which has no Super I/O here, offset 0
+stays unclaimed. What a real board returns at ``0x3f0`` in the PC-AT mode is
+*unknown*.
 
 Parallel port
 =============
@@ -792,9 +808,14 @@ Each item below is an *approximation* or *unknown*, with what would settle it.
      - *unknown*, *approximation*
      - A PROM trace of its base writes, or a parallel port access on a
        real machine
-   * - Floppy controller's DMA channel and PS/2 status register A
+   * - Floppy controller's DMA channel
      - *approximation*
      - A floppy recovery trace
+   * - Status register A in the PC-AT drive mode: bit 7 following the
+       interrupt, bits 6 to 0 as 0 (drive signals not modelled)
+     - *approximation*; the PROM's use of bit 7 is a *software expectation*
+     - A read of ``0x3f0`` on a real machine before and after a READ ID, in
+       the mode the PROM leaves, with the drive's signals known
    * - Which functions and pins are wired: UART 2, infrared, port 2 pins, bit
        7 of port 1, the watchdog and chip select outputs, GPIO direction
        and default values

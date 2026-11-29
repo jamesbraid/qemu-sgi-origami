@@ -1048,9 +1048,11 @@ It provides two 16550 UARTs at the addresses above, activated by logical
 devices 5 and 6, with a loop-back that answers the PROM's test as a plain
 16550 does. The baud divisor is stored and does not pace the serial line
 (*approximation*). It provides the standard PC floppy and parallel port at
-their usual addresses and interrupts (*approximation*). The first serial port
-is a console that works without the display, whatever selects it. The model does not implement the
-interrupt steering. The part's reset values, its register map beyond what is
+their usual addresses and interrupts (*approximation*). Its status register A
+at the floppy base follows the controller's interrupt, which the generic
+controller does not decode (*approximation*; the Super I/O page has the
+detail). The first serial port is a console that works without the display,
+whatever selects it. The model does not implement the interrupt steering. The part's reset values, its register map beyond what is
 listed, and which of its blocks are on the board are *unknown*.
 
 PIIX4
@@ -1848,9 +1850,14 @@ a row cites a register block, its page has the register.
      - None
      - tolerated
    * - Floppy controller ``0x3f2`` and friends
-     - Used only for recovery
+     - Used for recovery and by the monitor's directory listing
      - None
      - tolerated
+   * - Floppy status register A ``0x3f0``, bit 7, after READ ID
+     - Set when the controller's result is ready
+     - The monitor's floppy listing prints ``IO error`` when the bit reads
+       set before the controller's result exists
+     - exact
    * - Display identification ``0xd0000014``, 32-bit read
      - ``0x666``
      - The self-test's display register test fails, and every display driver
