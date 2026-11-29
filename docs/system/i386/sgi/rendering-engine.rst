@@ -1073,9 +1073,13 @@ written back to guest RAM:
   the tiles of a batch run in parallel and only a tile's own primitives are
   ordered.
 
+Polygon offset, dither and polygon stipple do not send a triangle to the CPU:
+the kernels draw it without them, as the CPU reference does, and the engine adds
+the CPU's note once (*approximation*).
+
 Primitives the kernels do not support run on the CPU against guest RAM, in
-order: a point or line of a 3D draw, polygon offset, dither, polygon stipple,
-an 8-bit or flat (linear) colour buffer of a 3D triangle, a flat depth buffer,
+order: a point or line of a 3D draw, an 8-bit or flat (linear) colour buffer of
+a 3D triangle, a flat depth buffer,
 a descriptor or format that makes the CPU log something (among them a blend
 code outside the tables, a stencil test on a 16-bit depth buffer, and every
 texture or transfer state the CPU notes: a type, filter, wrap or environment
