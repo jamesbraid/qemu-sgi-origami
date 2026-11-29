@@ -16,7 +16,7 @@ use sgi_engine::{
     StateSource, Write,
 };
 
-use crate::backend::Backend;
+use crate::backend::{Backend, Failure};
 use crate::cp::{Cp, Op};
 use crate::mem::{read_dwords, BufSwap, HostMem};
 use crate::packet::op;
@@ -90,6 +90,31 @@ impl<M: HostMem> R300Engine<M> {
         if self.cp.pending() > 0 || self.cp.idle() == Idle::Working {
             if let Some(n) = &self.notify {
                 n();
+            }
+        }
+    }
+
+    /// Run `f` on the back end. A call it does not support is refused and logged; a back end that
+    /// failed faults the engine, which stops the machine. Nothing re-runs on the CPU. True if `f` ran.
+    fn offload(
+        &mut self,
+        what: &str,
+        f: &mut dyn FnMut(&mut dyn Backend) -> Result<(), Failure>,
+    ) -> bool {
+        match f(self.backend.as_mut()) {
+            Ok(()) => true,
+            Err(Failure::Unsupported(why)) => {
+                let name = self.backend.name();
+                self.cp
+                    .note_text(format!("R300: the {name} back end refused {what}: {why}"));
+                false
+            }
+            Err(Failure::Device(why)) => {
+                let name = self.backend.name();
+                self.fail(&format!(
+                    "R300: the {name} back end failed in {what}: {why}; restart with x-gpu=off"
+                ));
+                false
             }
         }
     }
@@ -215,8 +240,11 @@ impl<M: HostMem> R300Engine<M> {
             }
         }
         for chunk in states.chunks_mut(4096) {
-            if let Err(e) = self.backend.vertices(&cfg.vprog, &cfg.vconsts, chunk) {
-                return self.cp.fail(&e);
+            if !self.offload("the vertex program", &mut |b| {
+                b.vertices(&cfg.vprog, &cfg.vconsts, chunk)
+            }) {
+                self.stats.refused += 1;
+                return;
             }
         }
         let verts: Vec<Option<Vertex>> = states.iter().map(|s| pipeline::setup(&cfg, s)).collect();
@@ -271,7 +299,7 @@ impl<M: HostMem> R300Engine<M> {
         self.flush(&cfg, &mut batch);
     }
 
-    /// Shade and store the fragments in order; false when the engine faulted.
+    /// Shade and store the fragments in order.
     fn flush(&mut self, cfg: &Config, batch: &mut Vec<crate::raster::Sample>) -> bool {
         if batch.is_empty() {
             return true;
@@ -280,8 +308,10 @@ impl<M: HostMem> R300Engine<M> {
             .iter()
             .map(|s| pipeline::fragment_regs(cfg, &s.packet))
             .collect();
-        if let Err(e) = self.backend.fragments(&cfg.fprog, &cfg.fconsts, &mut frags) {
-            self.cp.fail(&e);
+        if !self.offload("the fragment program", &mut |b| {
+            b.fragments(&cfg.fprog, &cfg.fconsts, &mut frags)
+        }) {
+            self.stats.refused += 1;
             return false;
         }
         for (s, st) in batch.drain(..).zip(&frags) {
@@ -326,13 +356,13 @@ impl<M: HostMem> R300Engine<M> {
         }
         out.clear();
         out.resize((mode.width * mode.height) as usize, 0);
-        match self.backend.scanout(&mode, &src, out) {
-            Ok(()) => Ok(Some((mode.width, mode.height))),
-            Err(e) => {
-                self.cp.fail(&e);
-                Err(Fault(e))
-            }
+        if !self.offload("scan-out", &mut |b| b.scanout(&mode, &src, out)) {
+            return match self.cp.fault() {
+                Some(f) => Err(Fault(f)),
+                None => Ok(None),
+            };
         }
+        Ok(Some((mode.width, mode.height)))
     }
 
     fn execute_all(&mut self, max_ops: usize) -> usize {

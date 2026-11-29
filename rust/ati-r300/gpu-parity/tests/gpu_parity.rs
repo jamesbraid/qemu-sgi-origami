@@ -13,9 +13,6 @@
     clippy::chunks_exact_to_as_chunks
 )]
 
-mod common;
-
-use common::{gpus, Gpu, Rng};
 use ati_r300::shader::{
     float::{Format, FP24, FP32},
     fragment::{self, FragmentProgram, FragmentRegs, FragmentState, TextureUnit},
@@ -23,6 +20,7 @@ use ati_r300::shader::{
     wgsl::{self, KernelCache},
     wgsl_lib::{prefix, soft_float_lib},
 };
+use ati_r300_gpu_parity::common::{gpus, Gpu, Rng};
 
 const BINDINGS: &str = "
 @group(0) @binding(0) var<storage, read> consts: array<u32>;

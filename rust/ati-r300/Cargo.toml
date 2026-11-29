@@ -18,6 +18,8 @@ doctest = false
 [features]
 # The scene bench (`acceptance`), for the GPU parity package.
 acceptance = []
+# The GPU back end (`gpu`) on sgi-gpu-core.
+wgpu = ["dep:sgi-gpu-core", "dep:wgpu", "dep:pollster", "dep:parking_lot"]
 
 [dev-dependencies]
 sgi-engine = { path = "../../subprojects/sgi-engines/crates/sgi-engine", features = ["conformance", "fault-injection"] }
@@ -25,3 +27,7 @@ sgi-engine = { path = "../../subprojects/sgi-engines/crates/sgi-engine", feature
 [dependencies]
 sgi-engine = { path = "../../subprojects/sgi-engines/crates/sgi-engine" }
 log = "0.4"
+sgi-gpu-core = { path = "../../subprojects/sgi-engines/crates/sgi-gpu-core", default-features = false, optional = true }
+wgpu = { version = "30", default-features = false, features = ["wgsl", "vulkan", "metal", "dx12"], optional = true }
+pollster = { version = "0.4", optional = true }
+parking_lot = { version = "0.12", optional = true }

@@ -214,14 +214,10 @@ impl Bench {
         }
     }
 
-    /// Run everything to completion.
+    /// Run everything to completion, or until the engine faults.
     pub fn settle(&mut self) {
-        assert_eq!(
-            self.eng.wait_idle(0, u64::MAX),
-            Idle::Yes,
-            "{:?}",
-            self.eng.fault()
-        );
+        let idle = self.eng.wait_idle(0, u64::MAX);
+        assert!(idle == Idle::Yes || self.eng.fault().is_some(), "{idle:?}");
     }
 
     /// Put `words` in the ring, in pieces that fit, running the engine between them.

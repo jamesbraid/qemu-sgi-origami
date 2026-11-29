@@ -12,6 +12,8 @@ pub mod backend;
 pub mod convert;
 pub mod cp;
 pub mod engine;
+#[cfg(feature = "wgpu")]
+pub mod gpu;
 pub mod mem;
 pub mod packet;
 pub mod pipeline;
