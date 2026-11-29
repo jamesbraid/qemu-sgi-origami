@@ -209,8 +209,9 @@ board TM9-1024 030-1650-004, texture code 6 with the raster slot word
 3 and 3, and ten image engines to each raster manager where ``ir3`` has
 twenty (*observed*). The revision letters of the RM and TM follow the
 capture's first boards, which differ between its serials, an
-*approximation*, and the pipe's pixel depth stops at Medium where the
-capture reads Extra-Large. The capture's DG5-2 carried a TVO option board,
+*approximation*. The capture reads Extra-Large, which the budget in
+:ref:`sgi-kona-depth` allows for IR4. The capture's DG5-2 carried a TVO
+option board,
 which is not modelled. Two names are refused: ``ir``, since IRIX names no
 Onyx2 pipe InfiniteReality, and ``reality``, since no capture gives its
 boards. An ``ir4`` is placed only where a capture puts one, the
@@ -274,15 +275,13 @@ catalogue sets the product itself.
        when the machine is ready. Refused without ``display=dg5-2-gvo``,
        the only pipe with a video out.
    * - ``pixel-depth``
-     - ``small`` (default), ``medium``
-     - Refused when the raster managers' pixel memory cannot hold it.
+     - unset (the power-up depth), ``small``, ``medium``,
+       ``large``, ``extra-large``
+     - Refused when the pixel memory at the store's capacity cannot hold it
+       (:ref:`sgi-kona-depth`).
 
-The pixel-depth check follows the IRIX X server's rule: raster managers
-times 20,971,520, divided by the height times the width rounded up to a
-multiple of 160, must be
-at least 8 for Small and 16 for Medium, a *software expectation*. Large
-and Extra-Large are refused, an *approximation*: their visuals are
-untested.
+The pixel-depth check uses the budget in :ref:`sgi-kona-depth`, at the
+store's capacity rather than the live area.
 
 The one-wire chain is configured by three more inputs. ``other-identity-parts``
 lists the parts fitted besides the geometry board's by part number. The chain
@@ -305,8 +304,10 @@ tile workers the engine draws on, 0 drawing on the thread of the access, and
 with no hardware counterpart. ``x-engine-inline`` (default off) runs the
 command stream inside each access instead of on the worker, so a test reads
 what a store did; it has no hardware counterpart either. The shell turns it
-on for an Origin 3000 pipe. The engine's managed
-area is 1280 by 1024.
+on for an Origin 3000 pipe. ``managed-width`` and
+``managed-height`` set the store's capacity, at most 4096 a side and 1280 by
+1024 by default. A frame-buffer set-up sets the live area
+(:ref:`sgi-kona-depth`).
 
 ``-global sgi-kona.x-gpu=on`` turns on host GPU drawing (off by default) on
 every fitted pipe. The catalogue names it as the family's ``gpu-property``
@@ -891,6 +892,16 @@ refused before the engine reserves anything from it, so no header the guest
 sends makes the emulator allocate from its size (a qtest sends a height of
 ``0xffffffff``).
 
+Histogram and minmax
+~~~~~~~~~~~~~~~~~~~~
+
+Histogram sizes are 256, 1024 and 4096, with 16-byte bins (*established*). A
+reply of 4093 words or more goes through the driver's own request
+(*established*). The minmax seeds are 1.0 and 0.0 (*established*). The reply
+order, bins in turn with the channels interleaved, and which minmax group
+holds the minima are *inferred*. The counts read zero, since pixel transfers
+do not tally (*approximation*).
+
 .. _sgi-kona-config:
 
 Configuration answer
@@ -921,6 +932,81 @@ co-processor, display lists (15 MiB), geometry engines and texture. Their
 words are model choices within the kernel's checks, an *approximation*;
 the texture class follows ``texture-mb`` and the geometry class's copy
 count the engine count.
+
+
+.. _sgi-kona-depth:
+
+Pixel depth and colour
+======================
+
+An area's width rounds up to a multiple of 160 and its height up to a
+multiple of 8, with 16-bit fields and no upper clamp (*established*).
+
+Pixel memory is a budget in words a pixel: the raster managers times
+5 times 2^22, over the allocated area, on IR2 and IR3 (*established*). The
+per-manager constant is driver arithmetic, a *software expectation*. The
+budget counts 32-bit words (*inferred*). IR4 divides first: the managers
+times 2^23 over the area, times 80 (*inferred*). Small, Medium, Large and
+Extra-Large need 8, 16, 32 and 64 words (*established*).
+
+The IR3 budget at each area, by raster managers:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Area
+     - One manager
+     - Two managers
+     - Four managers
+   * - 1280x1024
+     - Medium
+     - Large
+     - Extra-Large
+   * - 1920x1200
+     - Small
+     - Medium
+     - Large
+   * - 2048x1120 (allocated 2080x1120)
+     - Small
+     - Medium
+     - Large
+
+On IR4, Extra-Large at every one of these areas.
+
+The frame-buffer set-up is display request 8. It sets the live area and the
+depth. The area is rounded as above and must lie within the store,
+``managed-width`` by ``managed-height``; an area the store does not hold is
+refused with the error flag.
+
+The pipe powers up at 1280 by 1024. Channel 0 showing that area at reset is
+*established*; taking it as the power-up area is *inferred*.
+
+The depth word of request 8 is a code from 0 to 3, which names a depth; a
+depth the budget does not hold raises the error flag. The value -1 takes
+Medium where the budget holds it and Small otherwise (*inferred*, from the
+deskside capture, which reads Medium at one and two raster managers at 1280
+by 1024). Any other value takes the deepest depth that fits (*inferred*).
+
+The configuration block's depth word (``0x8c``) holds the depth the last
+set-up left. Before any set-up it holds the -1 result (*inferred*) or the
+``pixel-depth`` property when one is given; the property must fit the store.
+
+Colour and visuals
+------------------
+
+A 12-bit buffer takes 48 bits, 1.5 words (*established*). The bit order is
+big-endian with red first and the buffers end to end (*inferred*). A 13-bit
+component converts to 12 bits by rounding to nearest (*approximation*).
+
+A window with 12-bit colour is drawn and shown at 12 bits on the CPU arm. X
+sees the top 8 bits of each component on these visuals (*established*; why
+is *unknown*).
+
+The visuals come in three tables, of 105, 133 and 126 visuals, and Large and
+Extra-Large share one table (*established*). The 12/12/12/12 double-buffered
+visual with accumulation and stencil (depth 32, stencil 8, accumulation 32)
+first appears at Medium. Small has only the single-buffered visual
+(*established*).
 
 
 .. _sgi-kona-flash:
@@ -1569,7 +1655,8 @@ and the Hubs behind the credit numbers, as their object paths in number
 order. Loading refuses a stream whose engine state version differs or that
 names a Hub the machine does not have, and checks the flash size. A
 command left part-way and a buffer swap still waiting for its retrace are
-saved with the rest. Migration works only between identical builds.
+saved with the rest. Migration works only between identical builds: the engine state version
+is 8, and a snapshot loads only into the build that saved it.
 
 Measurements
 ============
@@ -1592,9 +1679,15 @@ Model limits
 - The engine keeps at most 64 logical contexts; a 65th stops the pipe and
   the shell stops the machine with an error that names the command. X clip
   lists hold 64 rectangles. The cursor is drawn on channel 0 only.
-- One managed area of 1280x1024 is drawn whatever mode or combination the
-  guest loads. Display-ID configuration ``0x133`` and ``0x1ff`` are framed
-  and consumed without effect.
+- The pipe powers up at 1280 by 1024 (:ref:`sgi-kona-depth`). A frame-buffer
+  set-up sets the live area to any area the store holds after the rounding
+  there, and a larger request is refused with the error flag. The store is
+  ``managed-width`` by ``managed-height``, at most 4096 a side. The live area
+  is drawn whatever mode or combination the guest loads. Display-ID
+  configuration ``0x133`` and ``0x1ff`` are framed and consumed without
+  effect.
+- The large-reply request for histogram replies of 4093 words or more is not
+  modelled.
 - The low-water and activity rules are the model's readings. The interrupt
   acknowledge at ``0x800228`` is write-only and its data is ignored by every
   shipped caller (*software expectation*); whether the hardware needs the
@@ -1626,8 +1719,10 @@ Model limits
   whose source is off keeps its own: an *approximation*, since what it shows
   then is not in the sources. A gamma map other than 0 is not held: what map
   1 of a two-channel board is, is *unknown*.
-- ``x-gpu`` and ``record`` are refused: the pipe draws on the CPU and its
-  command stream is not recorded.
+- ``x-gpu`` is refused when ``SGI_GPU=off`` is set in the environment. On the
+  GPU arm a 12-bit window stops the machine with a device fault, a limitation
+  with no hardware counterpart. ``record`` is refused, and the command stream
+  is not recorded.
 - The Hub credit table holds 64 Hubs; a Hub past it is reported once and
   its credits go to the ``pi`` link.
 - The engine's raster, texture and pixel arithmetic is its own
