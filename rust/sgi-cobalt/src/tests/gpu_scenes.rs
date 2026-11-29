@@ -252,6 +252,7 @@ const H_VIEWPORT: u32 = 0x0362_a0c0;
 const H_BIAS: u32 = 0x0423_0040;
 const H_DEPTH_BUF: u32 = 0x930a_b020;
 const H_DEPTH_TEST: u32 = 0x936a_e020;
+const H_POLY_OFFSET: u32 = 0x932a_c040;
 const H_SCISSOR: u32 = 0x84e4_4040;
 const H_ORIGIN: u32 = 0x9845_b020;
 const H_CLIP: u32 = 0x9825_0160;
@@ -1230,6 +1231,68 @@ fn depth_functions() -> Scene {
         }
     }
     s.finish()
+}
+
+fn polygon_offset() -> Vec<Scene> {
+    // A red triangle writes depth 0.4; a green one under a polygon offset, sloping from 0.30 to
+    // 0.37, then wins (LESS) only where the offset leaves it nearer. Cases are cells of a grid.
+    #[rustfmt::skip]
+    let cases: [(bool, f32, f32, u32); 14] = [
+        (false, 0.0, 0.0, 1), (true, 0.0, 0.0, 1), (false, 12.0, 0.2, 1), (true, 5.0, 0.0, 1),
+        (true, 10.0, 0.0, 1), (true, 12.0, 0.0, 1), (true, 0.0, 0.06, 1), (true, 0.0, 0.2, 1),
+        (true, 3.0, 0.05, 1), (true, -4.0, -0.02, 1), (true, 0.0, 2.0, 7), (true, 0.0, -2.0, 1),
+        (true, 1e30, 0.0, 7), (true, f32::NAN, 0.0, 1),
+    ];
+    [(FMT_DEPTH24, "24-bit"), (FMT_DEPTH16, "16-bit")].map(|(fmt, bits)| {
+        let mut s = pin(
+            &format!("pin polygon offset, {bits} depth: factor, units, bit 28 and clamps, rendering-engine.rst 3D drawing"),
+            FMT32,
+            mode::DEPTH_TEST | mode::DEPTH_WRITE,
+        );
+        s.write_words(DEPTH, &vec![0xffff_ffff; 16384]);
+        let on = |on: bool| mode::DEPTH_TEST | mode::DEPTH_WRITE | if on { mode::DEPTH_OFFSET } else { 0 };
+        let at = |i: usize| ((i % 6) as f32 * 20.0 + 4.0, (i / 6) as f32 * 20.0 + 4.0);
+        for (i, (offset, factor, units, func)) in cases.into_iter().enumerate() {
+            let (x, y) = at(i);
+            s.mode(on(false));
+            s.depth(fmt, 7);
+            s.triangle(0, corner(x, y, 8.0, 0.4, [1.0, 0.0, 0.0, 1.0]));
+            s.mode(on(offset));
+            s.put(H_POLY_OFFSET, &fls([factor, units]));
+            s.depth(fmt, func);
+            let p = |dx, dy, z| V {
+                z: Some(z),
+                ..vc(x + dx, y + dy, [0.0, 1.0, 0.0, 1.0])
+            };
+            s.triangle(0, [p(0.0, 0.0, 0.30), p(8.0, 0.0, 0.34), p(0.0, 8.0, 0.37)]);
+        }
+        // Random triangles in either winding, each over a flat plane at 0.5 and near it in depth,
+        // so the offset decides where it wins.
+        let mut g = Rng::new(0x0ff5e7);
+        for _ in 0..40 {
+            let (x, y) = (g.float(0.0, 70.0), g.float(64.0, 70.0));
+            s.mode(on(false));
+            s.depth(fmt, 7);
+            s.triangle(0, [
+                V { z: Some(0.5), ..vc(x - 1.0, y - 1.0, [1.0, 0.0, 0.0, 1.0]) },
+                V { z: Some(0.5), ..vc(x + 49.0, y - 1.0, [1.0, 0.0, 0.0, 1.0]) },
+                V { z: Some(0.5), ..vc(x - 1.0, y + 49.0, [1.0, 0.0, 0.0, 1.0]) },
+            ]);
+            s.mode(on(g.chance(85)));
+            s.put(H_POLY_OFFSET, &fls([g.float(-8.0, 8.0), g.float(-0.05, 0.05)]));
+            s.depth(fmt, 1);
+            let p = |g: &mut Rng| {
+                let c = [g.float(0.0, 1.0), g.float(0.0, 1.0), g.float(0.0, 1.0), 1.0];
+                V {
+                    z: Some(g.float(0.35, 0.65)),
+                    ..vc(x + g.float(0.0, 20.0), y + g.float(0.0, 20.0), c)
+                }
+            };
+            let vs = [p(&mut g), p(&mut g), p(&mut g)];
+            s.triangle(0, vs);
+        }
+        s.finish()
+    }).into()
 }
 
 fn origin_clip() -> Scene {
@@ -2266,6 +2329,7 @@ pub fn pinning_scenes() -> Vec<Scene> {
     let mut out = vec![top_left(), snapping()];
     out.extend(depth_codes());
     out.push(depth_functions());
+    out.extend(polygon_offset());
     out.extend([
         origin_clip(),
         scissor_origin(),

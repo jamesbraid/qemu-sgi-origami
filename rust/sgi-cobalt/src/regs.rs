@@ -78,6 +78,7 @@ pub mod addr {
     pub const SCISSOR: u32 = 0x427;
     pub const COLOUR_FORMAT: u32 = 0x48d;
     pub const DEPTH_BUF: u32 = 0x498;
+    pub const POLY_OFFSET: u32 = 0x499;
     pub const DEPTH_TEST: u32 = 0x49b;
     pub const BACKGROUND: u32 = 0x48e;
     pub const TEX_ENV: u32 = 0x48f;
@@ -113,6 +114,7 @@ pub mod mode {
     pub const LINE_STIPPLE: u32 = 1 << f::en_line_stipple::SHIFT;
     pub const DEPTH_TEST: u32 = 1 << f::en_depth_test::SHIFT;
     pub const DEPTH_WRITE: u32 = 1 << f::en_depth_mask::SHIFT;
+    pub const DEPTH_OFFSET: u32 = 1 << f::en_depth_offset::SHIFT;
     pub const COLOUR_DISCARD: u32 = 1 << f::en_color_discard::SHIFT;
     pub const SMOOTH: u32 = 1 << f::en_smooth_shade::SHIFT;
     pub const SECOND_COLOUR: u32 = 1 << f::en_second_color::SHIFT;
@@ -164,6 +166,7 @@ pub mod header {
     pub const SCISSOR: u32 = 0x84e4_4040;
     pub const COLOUR_FORMAT: u32 = 0x91aa_0020;
     pub const DEPTH_BUF: u32 = 0x930a_b020;
+    pub const POLY_OFFSET: u32 = 0x932a_c040;
     pub const DEPTH_TEST: u32 = 0x936a_e020;
     pub const BACKGROUND: u32 = 0x91ca_1020;
     pub const TEX_ENV: u32 = 0x91ea_2040;

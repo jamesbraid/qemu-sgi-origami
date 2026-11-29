@@ -33,6 +33,8 @@ struct Rec {
     fog: u32,
     // 1 for a transfer's line, whose x0, y0, x1, y1 are pixels.
     kind: u32,
+    // The triangle's polygon offset in window z.
+    zoff: i32,
     tex0: TexV,
     tex1: TexV,
     tex2: TexV,
@@ -387,7 +389,7 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
     var n = i64_mul(w[0], I64(r.z0, 0u));
     n = i64_add(n, i64_mul(w[1], I64(r.z1, 0u)));
     n = i64_add(n, i64_mul(w[2], I64(r.z2, 0u)));
-    let z = div_bits(n, area, 30u);
+    let z = u32(clamp(i32(div_bits(n, area, 30u)) + r.zoff, 0, 0x3fffffff));
 
     // A texel no page backs drops the pixel before any test, as the CPU's sample does.
     var texel = 0u;

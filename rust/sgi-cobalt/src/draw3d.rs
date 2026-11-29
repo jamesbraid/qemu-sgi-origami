@@ -78,8 +78,7 @@ const LIMIT: f64 = 32768.0;
 const EDGE: i64 = 4095;
 
 /// State a 3D draw does not model: its enable bit and what to call it in the log.
-const IGNORED: [(u32, &str); 3] = [
-    (1 << m::en_depth_offset::SHIFT, "polygon offset"),
+const IGNORED: [(u32, &str); 2] = [
     (1 << m::en_dither::SHIFT, "dither"),
     (1 << m::en_poly_stipple::SHIFT, "polygon stipple"),
 ];
@@ -91,6 +90,37 @@ pub(crate) fn ignored(st: &State, notes: &mut Notes) {
             notes.push((0x8_0000 + bit.trailing_zeros(), what));
         }
     }
+}
+
+/// The offset one triangle's fragments get in window z, or 0 without mode bit 28. `p` holds the
+/// vertices as x and y in 1/64 pixel and z, in either winding; see "Polygon offset" in the page.
+pub(crate) fn polygon_offset(st: &State, p: [[i64; 3]; 3]) -> i32 {
+    if st.mode & mode::DEPTH_OFFSET == 0 {
+        return 0;
+    }
+    let [a, b, c] = p.map(|v| v.map(i128::from));
+    let area = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs();
+    if area == 0 {
+        return 0;
+    }
+    let (dzb, dzc) = (b[2] - a[2], c[2] - a[2]);
+    let px = dzb * (c[1] - a[1]) - dzc * (b[1] - a[1]);
+    let py = (b[0] - a[0]) * dzc - (c[0] - a[0]) * dzb;
+    let f = |bits: u32, scale: f64, lim: i64| {
+        (f64::from(f32::from_bits(bits)) * scale).clamp(-(lim as f64), lim as f64) as i64
+    };
+    let (factor, units) = (
+        f(st.poly_offset[0], 65536.0, 1 << 36),
+        f(st.poly_offset[1], Z_ONE, Z_ONE as i64),
+    );
+    // A slope is per 1/64 pixel here, so a pixel's is 64 times that.
+    let slope = i128::from(factor) * px.abs().max(py.abs()) * 64 / (area << 16);
+    (slope + i128::from(units)).clamp(-(Z_ONE as i128), Z_ONE as i128) as i32
+}
+
+/// A fragment's depth with the triangle's offset added, kept in range.
+pub(crate) fn offset_z(z: u32, o: i32) -> u32 {
+    (i64::from(z) + i64::from(o)).clamp(0, Z_ONE as i64) as u32
 }
 
 /// A colour of four floats as bytes, red in the top byte.
@@ -627,6 +657,7 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
     let Some(target) = Target::new(st, mem, notes, false) else {
         return;
     };
+    let zoff = polygon_offset(st, [a, b, c].map(|v| [v.x, v.y, i64::from(v.z)]));
     let smooth = st.mode & mode::SMOOTH != 0;
     let mut missed = false;
     scan(
@@ -638,6 +669,7 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
                 w[0] * i128::from(va) + w[1] * i128::from(vb) + w[2] * i128::from(vc)
             };
             let z = (mix(a.z.into(), b.z.into(), c.z.into()) / area) as u32;
+            let z = offset_z(z, zoff);
             let mean = |words: [u32; 3], bytes: &[u32]| mean(&words, w, area, bytes);
             let (rgba, sec) = if smooth {
                 (
@@ -682,6 +714,9 @@ fn line_notes(st: &State, notes: &mut Notes) {
     }
     if st.mode & mode::LINE_STIPPLE != 0 {
         notes.push((0x8_0202, "line stipple"));
+    }
+    if st.mode & mode::DEPTH_OFFSET != 0 {
+        notes.push((0x8_0203, "polygon offset on a point or line"));
     }
 }
 

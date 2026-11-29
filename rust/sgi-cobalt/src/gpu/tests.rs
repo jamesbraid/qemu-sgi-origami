@@ -784,13 +784,9 @@ fn the_states_the_model_only_notes_draw_on_the_gpu() {
         Vtx(30.0, 80.0, 0.9, BLUE),
     ];
     // A real GL driver keeps dither on; the CPU draws these without the state and notes it.
-    let on = [
-        1 << m::en_dither::SHIFT,
-        1 << m::en_depth_offset::SHIFT,
-        mode::POLY_STIPPLE,
-    ];
+    let on = [1 << m::en_dither::SHIFT, mode::POLY_STIPPLE];
     let tris = on.map(|bit| tri(TEST | WRITE | mode::SMOOTH | bit, 1, v));
-    let s = same(&a, "noted", noisy(5), &Setup::default(), &tris, 3);
+    let s = same(&a, "noted", noisy(5), &Setup::default(), &tris, 2);
     assert_eq!(s.cpu, 0, "{s:?}");
 }
 

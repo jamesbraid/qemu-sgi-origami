@@ -86,6 +86,8 @@ pub struct State {
     pub stencil: [u32; 2],
     pub depth_fmt: u32,
     pub depth_test: u32,
+    /// The polygon offset packet: the factor, and the units times the depth step, as float bits.
+    pub poly_offset: [u32; 2],
     pub tex_param: [u32; 4],
     pub tex_env: [u32; 2],
     pub key: [u32; 2],
@@ -121,7 +123,7 @@ pub struct State {
 
 /// Words a snapshot takes.
 pub const STATE_WORDS: usize =
-    TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 65 + 56 + 107 + 9 + 22 + 4 + 9 + 1;
+    TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 65 + 56 + 107 + 9 + 22 + 4 + 9 + 1 + 2;
 
 impl State {
     fn new() -> State {
@@ -161,6 +163,7 @@ impl State {
             stencil: [0; 2],
             depth_fmt: 0,
             depth_test: 0,
+            poly_offset: [0; 2],
             tex_param: [0; 4],
             tex_env: [0; 2],
             key: [0; 2],
@@ -236,6 +239,7 @@ impl State {
         v.extend(self.bias.iter_mut());
         v.extend(self.cmat.iter_mut());
         v.extend(self.cur_tex.iter_mut());
+        v.extend(self.poly_offset.iter_mut());
         v.extend(self.poly_stipple.iter_mut());
         v
     }
@@ -687,6 +691,7 @@ impl Engine {
         put(header::VIEWPORT, &s.viewport);
         put(header::DEPTH_BUF, &[s.depth_fmt]);
         put(header::DEPTH_TEST, &[s.depth_test]);
+        put(header::POLY_OFFSET, &s.poly_offset);
         // The bias sits where the driver edits it.
         let bias = [header::BIAS, s.bias[0], s.bias[1]];
         image[BIAS_DWORD..BIAS_DWORD + 3].copy_from_slice(&bias);
@@ -912,6 +917,7 @@ impl Engine {
             addr::STENCIL => p1(&mut s.stencil),
             addr::DEPTH_BUF => s.depth_fmt = p.first().copied().unwrap_or(0),
             addr::DEPTH_TEST => s.depth_test = p.first().copied().unwrap_or(0),
+            addr::POLY_OFFSET => p1(&mut s.poly_offset),
             addr::MODE => s.mode = p.first().copied().unwrap_or(0),
             addr::SCISSOR => p1(&mut s.scissor),
             addr::COLOUR_FORMAT => s.colour_fmt = p.first().copied().unwrap_or(0),
