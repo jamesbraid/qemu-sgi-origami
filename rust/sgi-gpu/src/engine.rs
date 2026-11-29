@@ -340,9 +340,11 @@ mod tests {
         assert!(lend.compose(&small, finished, opaque()).is_none(), "too small for {w} by {h}");
         assert_eq!(lend.size(), Some((w, h)), "the size to make the image at");
         assert!(unsafe { sgi_engine::ffi::iris_engine_fault(handle) }.is_null(), "no fault: {}", fault_text(handle));
+        assert!(gpu.check().is_ok(), "a refused image is not a device failure: {:?}", gpu.check());
         let big = SgiGpuFrame::new(gpu, 1920, 1200).unwrap();
         assert!(lend.compose(&big, finished, opaque()).is_none(), "larger than the picture is not published");
         assert!(unsafe { sgi_engine::ffi::iris_engine_fault(handle) }.is_null(), "no fault: {}", fault_text(handle));
+        assert!(gpu.check().is_ok(), "a refused image is not a device failure: {:?}", gpu.check());
         let fits = SgiGpuFrame::new(gpu, w, h).unwrap();
         assert!(lend.compose(&fits, finished, opaque()).is_some(), "an image of the engine's size takes it");
         lend.worker.quiesce();
