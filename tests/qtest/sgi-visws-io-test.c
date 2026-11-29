@@ -329,6 +329,37 @@ static void video_pattern(const void *machine)
     qtest_quit(qts);
 }
 
+/* The scaling test's field: window 720 by 243, vertical and horizontal half. */
+static void video_scaled_capture(const void *machine)
+{
+    QTestState *qts = start(machine);
+    uint8_t got[2 * 360 * 122];
+
+    for (unsigned i = 0; i < 22; i++) {
+        uint32_t pfn = (BUF_IN >> 12) + i;
+
+        qtest_memwrite(qts, TABLE_IN + 4 * i, &pfn, 4);
+    }
+    qtest_memset(qts, BUF_IN, 0xaa, 22 * 4096);
+    in_setup(qts, 3, 2);
+    qtest_writel(qts, VIDEO(3) + 0x30, 22);
+    qtest_writel(qts, VIDEO(3) + 0x40, 136 | 855 << 10);
+    qtest_writel(qts, VIDEO(3) + 0x50, 17 | 259 << 10);
+    qtest_writel(qts, VIDEO(3) + 0x60, 0x8080);
+    qtest_writel(qts, VIDEO(3) + 0x70, 4 << 8);
+    qtest_clock_step(qts, FIELD_NS + 1000);
+    qtest_memread(qts, BUF_IN, got, sizeof(got));
+    /* 360 pixels of 2 bytes on 121 lines: the next byte is untouched. */
+    g_assert_cmphex(got[2 * 360 * 121], ==, 0xaa);
+    /* White; then the bar edge: a quarter white, three quarters yellow. */
+    g_assert_cmphex(got[0], ==, 0x80);
+    g_assert_cmphex(got[1], ==, 0xeb);
+    g_assert_cmpuint(got[2 * 45 + 1], ==, 216);
+    /* The last line is the end of the ramp. */
+    g_assert_cmphex(got[2 * 360 * 121 - 1], ==, 0xeb);
+    qtest_quit(qts);
+}
+
 static void video_pattern_off(const void *machine)
 {
     QTestState *qts = qtest_initf("-machine %s -nic none "
@@ -576,6 +607,7 @@ int main(int argc, char **argv)
     add("video-dma-refuses-mmio", video_dma_refuses_mmio);
     add("video-pattern", video_pattern);
     add("video-pattern-off", video_pattern_off);
+    add("video-scaled-capture", video_scaled_capture);
     add("video-sink", video_sink);
     add("video-migrate-loopback", video_migrate_loopback);
     add("jack-status-idle", jack_status_idle);

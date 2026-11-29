@@ -347,12 +347,14 @@ pending (the existing rule above), the model also moves the field:
 - **Input.** It takes a source image for the field's parity (the field the
   bank names), cuts the window out of it and writes the lines through the
   table in the input's pixel format. Anything outside the source image reads
-  as black (Y 16, Cb and Cr 128; the real blank level is *unknown*).
+  as black (Y 16, Cb and Cr 128; the real blank level is *unknown*). With a
+  scale set, format 4 is scaled first, as under :ref:`sgi-visws-video-scaling`.
 
 A boundary that finds no pointer moves nothing, and the model reports no
 underflow or overflow (the status meaning is *unknown*). A field the model
 cannot move completes as before, without data, and the shell logs it once:
-a scale register other than 0 on an input (scaled capture), a width that
+a scale register other than 0 on an input in a pixel format other than 4 or
+on a window of an odd number of columns (scaled capture), a width that
 differs from the bytes in an output line (scaled output), a nonzero filter
 field, a pixel format outside the table above, or a table that cannot be
 read. The channel's configuration word, register 2, chooses the input source
@@ -412,6 +414,62 @@ into the registers it runs on. The sizes the registers ask for are bounded
 output's last field, not its pixels: the loopback reads them again from guest
 memory.
 
+.. _sgi-visws-video-scaling:
+
+Scaled capture
+--------------
+
+An input's scale register (12 and 13) holds the horizontal scale in bits 7:0
+and the vertical scale in bits 15:8, each 256 times the wanted size over the
+window's size, and 0 for no scaling. The user library programs values from 1
+to 255, so the hardware only reduces (*software expectation*). In the Windows
+2000 build of ``viddiag.exe`` the scaling test programs 0x80 and 0x40 for half
+and quarter width, 0x80 and 0x3f in bits 15:8 for half and a quarter of the
+243 lines, leaves the window registers and the filter fields as they are, and
+sets the table's page count (registers 6 and 7) to that of the scaled picture
+and the stride to 0 (*software expectation*). It then scales an unscaled
+capture itself to 720 / h by 243 / v pixels in integer division, so 360 and
+180 columns and 121 and 60 lines (``0x40845f``), and accepts a mean absolute
+difference of at most 5.1 per byte on the analogue inputs (*software
+expectation*). The Windows 2000 and NT 4.0 builds of the diagnostic differ in
+addresses, and no firmware registry entry names either image.
+
+The model scales format 4 (8-bit YCbCr 4:2:2 in the byte order U Y V Y) and
+leaves a field in any other format unmoved, with the reason logged once, as it
+does a window of an odd number of columns. It scales each byte lane on its own,
+the pass along the line first and then the pass across lines. The luma lane
+has one sample per pixel. The Cb and Cr lanes have one per two pixels, and
+each scales as a line of its own at the same factor, with the chroma pairs
+rounded up to whole pixels. A line of n samples at scale k has the most
+outputs m with (n - 2) * k + k / 2 + 256 >= 256 * m, and n when n is 1 (the
+rule the user library fits k to: Windows 2000 ``viddiag.exe`` ``0x40545d``,
+``sgival.dll`` ``0x6006906a``; *software expectation*). It gives 360 and 180
+columns from 720 at 0x80 and 0x40, and 121 and 60 lines from 243 at 0x80 and
+0x3f, the sizes the diagnostic compares. A count that rounds up instead would
+give 122 lines at 0x80; the hardware's own count is *unknown*. Each output is
+the mean of a window 256 / k samples wide, weighted by how much of each sample
+it covers, rounded to nearest. The first window starts half a sample early,
+and the first and last samples repeat for whatever of a window lies outside
+the line. Each line takes whole units of 8 bytes on the bus as an unscaled
+line does, so the diagnostic's widths (720, 360 and 180 pixels) pack with no
+gap, and the stride and start offset registers apply as they do unscaled.
+
+The diagnostic's own scaler along the line is an area-weighted box filter on
+8.8 factors, with +0x80 before the divide by 256 and a first window at half a
+factor (*software expectation*, NT 4.0 ``viddiag.exe`` ``0x405dc6``). The
+model's weights, rounding and half-sample phase follow it. The edge clamp, one
+factor for all three lanes (the library computes a second horizontal factor
+for the chroma count, equal to k for the seven values the diagnostic programs)
+and the same filter across lines are each an *approximation*, and the model's
+count rests on the sizes above, not on a capture. A field's two parities scale
+as two separate pictures. What the hardware does is *unknown*: the filter and
+its taps, the rounding, the number of lines and columns that come out when the
+ratio does not divide, the chroma factor for other widths, whether a field's
+lines scale together with the other field's, and the effect of the two filter
+fields. A capture of a known pattern through scales 0x80, 0x40 and 0x8000 on
+a real board would settle them, as would the diagnostic's pass across lines
+(NT 4.0 ``0x405c4c``) and its factor routine (``0x405ba2``).
+
 Timing
 ======
 
@@ -440,8 +498,13 @@ Model limits
        transfer is instantaneous at the boundary
      - *approximation*
      - A hardware capture of a transfer, or the specification
-   * - Scaled capture, scaled output, the filter fields, formats 1, 3, 5, 6, 8,
-       9 and 10, ten-bit byte order, notch, clamp and expand, dither
+   * - Scaled capture of format 4 as under :ref:`sgi-visws-video-scaling`
+     - *approximation*; the hardware filter, rounding and sizes *unknown*
+     - A hardware capture of a known pattern through scales 0x80, 0x40 and
+       0x8000, or the diagnostic's pass across lines
+   * - Scaled capture in other formats, scaled output, the filter fields,
+       formats 1, 3, 5, 6, 8, 9 and 10, ten-bit byte order, notch, clamp and
+       expand, dither
      - *unknown*, not modelled
      - The specification, or runs with the library's translation of each
        setting
@@ -491,15 +554,19 @@ regions, Active Video and Half of Active, on NT 4.0 and on Windows 2000
 its own conversion byte for byte, so the RGBA pass says the conversions above
 agree with ``viddiag.exe``'s. Before the pixel path these two tests failed.
 
-The scaling test now reports "Input Scaling Test Failed!" on both systems. It
-passed before only because a buffer nothing wrote is the same in every frame;
-it now captures one frame unscaled and one scaled and compares the second with
-its own software scaling, and the model moves no scaled capture (see the
-limits above). VidCap captured the pattern: its preview shows the eight bars
+The scaling test (Input Scaling Test, Composite In) reports "Input Scaling
+Test passed!" on NT 4.0 for all nine combinations of vertical and horizontal
+Full, Half and Quarter (on the model). It captures a field
+unscaled and one of the same parity scaled, scales the first itself and
+compares within 5.1 per byte, so the pass says the model's filter is within
+that tolerance of the diagnostic's, not that it equals the hardware's. Windows
+2000 was not run for it.
+
+VidCap captured the pattern: its preview shows the eight bars
 on both systems, and a frame written to disk by Capture Frames on both is a
 720 by 480 32-bit BGRA frame, stored bottom first, that equals the pattern
-byte for byte, with the first field on the odd rows of the buffer (*observed*
-on the model). The check is a separate implementation of the pattern but uses
+byte for byte, with the first field on the odd rows of the buffer (on the
+model). The check is a separate implementation of the pattern but uses
 the model's own YCbCr to RGB matrix and chroma placement, so it shows that
 the window, the interleave and the orientation are right and says nothing
 about SGI's colour arithmetic. The file sink wrote 60 fields
