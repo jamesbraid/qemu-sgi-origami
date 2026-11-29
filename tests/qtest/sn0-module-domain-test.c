@@ -544,6 +544,25 @@ static void test_port_reset_bits_7_and_0_restart_every_node(void)
     qtest_quit(qts);
 }
 
+/*
+ * With the machine told to shut down on a reboot, the port reset ends it,
+ * and a later QMP reset is still the AC cycle that restarts the controllers.
+ */
+static void test_port_reset_under_reboot_shutdown(void)
+{
+    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS
+                                 " -action reboot=shutdown,shutdown=pause");
+
+    assert_reply(qts, MASTER_HUB, "fan h", "ok");
+    hub_write(qts, 0, HUB_NI_PORT_RESET, PORT_RESET_LOCAL);
+    qtest_qmp_eventwait(qts, "SHUTDOWN");
+    qtest_qmp_assert_success(qts, "{ 'execute': 'set-action', "
+                             "'arguments': { 'reboot': 'reset' } }");
+    qtest_system_reset(qts);
+    assert_reply(qts, MASTER_HUB, "fan", "ok n");
+    qtest_quit(qts);
+}
+
 /* Bit 7 alone is unknown and no software writes it: nothing restarts. */
 static void test_port_reset_bit7_alone_does_nothing(void)
 {
@@ -1457,6 +1476,8 @@ int main(int argc, char **argv)
                    test_port_reset_bits_7_and_0_restart_every_node);
     qtest_add_func("/sn0/module-domain/port-reset-bit7-alone",
                    test_port_reset_bit7_alone_does_nothing);
+    qtest_add_func("/sn0/module-domain/port-reset-reboot-shutdown",
+                   test_port_reset_under_reboot_shutdown);
     qtest_add_func("/sn0/module-domain/hub-nmi",
                    test_hub_nmi_reaches_one_processor);
     qtest_add_func("/sn0/module-domain/hub-soft-reset",
