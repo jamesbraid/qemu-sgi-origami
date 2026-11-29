@@ -638,6 +638,9 @@ impl Engine {
             }
             // The CPU reference reads and writes the pixels the batch draws.
             g.flush(mem);
+            if g.faulted() {
+                return;
+            }
         }
         draw3d::triangle(&self.st, mem, notes, t);
     }
@@ -781,6 +784,9 @@ impl Engine {
             }
             self.link_next = link_word::next::get(link);
             self.exec_packets(mem, &words);
+            if self.gpu_faulted() {
+                return;
+            }
             self.release_or_hold(mem, base);
             self.st.exec_pos = link_word::next::get(link);
             // Sync only orders earlier writes, which this model already
@@ -937,8 +943,9 @@ impl Engine {
             addr::ORIGIN => s.origin = p.first().copied().unwrap_or(0),
             addr::CLIP_ID | addr::FLUSH => {}
             addr::CLEAR | addr::CLEAR_BANK2 => {
-                self.gpu_sync(mem);
-                draw::clear(&self.st, mem, p)
+                if self.gpu_sync(mem) {
+                    draw::clear(&self.st, mem, p)
+                }
             }
             _ => {
                 let msg = format!("sgi-cobalt-engine: packet at {a:#x} is not modelled");
@@ -1004,8 +1011,8 @@ impl Engine {
         }
         let ty = prim_mode::prim_type::get(self.st.prim);
         // A transfer's lines and triangles may join the open batch.
-        if !(self.transfer() && matches!(ty, prim::LINE | prim::TRIANGLES)) {
-            self.gpu_sync(mem);
+        if !(self.transfer() && matches!(ty, prim::LINE | prim::TRIANGLES)) && !self.gpu_sync(mem) {
+            return;
         }
         let (s, t) = v.st.unwrap_or((0, 0));
         let v = [v.x, v.y, s, t];
@@ -1109,8 +1116,9 @@ impl Engine {
         if !matches!(
             prim_mode::prim_type::get(self.st.prim),
             prim::TRIANGLES | prim::STRIP | prim::FAN
-        ) {
-            self.gpu_sync(mem);
+        ) && !self.gpu_sync(mem)
+        {
+            return;
         }
         let s = &mut self.st;
         let mut notes = draw3d::Notes::new();
@@ -1262,11 +1270,23 @@ fn window_access<M: Memory>(
 #[cfg(feature = "gpu")]
 impl Engine {
     /// Run the open batch: something is about to read or write its pixels.
-    fn gpu_sync<M: Memory>(&mut self, mem: &mut M) {
-        if let Some(g) = self.gpu.as_mut() {
+    /// False once the device has failed: the CPU does not draw in its place.
+    fn gpu_sync<M: Memory>(&mut self, mem: &mut M) -> bool {
+        let failed = self.gpu.as_mut().is_some_and(|g| {
             g.flush(mem);
-        }
+            g.fault().is_some()
+        });
         self.note_wide_flat(mem);
+        !failed
+    }
+
+    fn gpu_faulted(&self) -> bool {
+        self.gpu.as_ref().is_some_and(|g| g.faulted())
+    }
+
+    /// The GPU failure that stopped the engine, if any.
+    pub fn gpu_fault(&mut self) -> Option<String> {
+        self.gpu.as_mut()?.fault().map(str::to_string)
     }
 
     /// Record a transfer's primitive for the GPU; otherwise close the open
@@ -1279,8 +1299,8 @@ impl Engine {
         {
             return true;
         }
-        self.gpu_sync(mem);
-        false
+        // A failed device takes the primitive: the CPU does not draw in its place.
+        !self.gpu_sync(mem)
     }
 
     fn gpu_xfer_line<M: Memory>(&mut self, mem: &mut M, a: &[u32; 4], b: &[u32; 4]) -> bool {
@@ -1291,15 +1311,15 @@ impl Engine {
         {
             return true;
         }
-        self.gpu_sync(mem);
-        false
+        !self.gpu_sync(mem)
     }
 
     /// Run the batch, then hand back the nodes it kept.
     fn gpu_settle<M: Memory>(&mut self, mem: &mut M) {
-        self.gpu_sync(mem);
-        for base in std::mem::take(&mut self.held) {
-            self.release(mem, base);
+        if self.gpu_sync(mem) {
+            for base in std::mem::take(&mut self.held) {
+                self.release(mem, base);
+            }
         }
     }
 
@@ -1341,7 +1361,15 @@ impl Engine {
     fn gpu_xfer_line<M: Memory>(&mut self, _mem: &mut M, _a: &[u32; 4], _b: &[u32; 4]) -> bool {
         false
     }
-    fn gpu_sync<M: Memory>(&mut self, _mem: &mut M) {}
+    fn gpu_sync<M: Memory>(&mut self, _mem: &mut M) -> bool {
+        true
+    }
+    fn gpu_faulted(&self) -> bool {
+        false
+    }
+    pub fn gpu_fault(&mut self) -> Option<String> {
+        None
+    }
     fn gpu_settle<M: Memory>(&mut self, _mem: &mut M) {}
     fn gpu_settle_if_held<M: Memory>(&mut self, _mem: &mut M, _base: u64) {}
     fn gpu_table<M: Memory>(&mut self, _mem: &mut M, _desc: bool, _index: usize) {}

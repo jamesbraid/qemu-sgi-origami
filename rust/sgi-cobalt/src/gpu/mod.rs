@@ -64,6 +64,17 @@ pub struct Stats {
     pub composed: u64,
 }
 
+/// A GPU failure to provoke in the next batch, for the tests of the fault path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inject {
+    /// A submission the adapter refuses.
+    Submit,
+    /// A wait for the GPU that outlasts its bound.
+    Timeout,
+    /// The device is lost.
+    Lost,
+}
+
 pub struct Gpu3d {
     pool: Pool,
     kernels: Kernels,
@@ -85,8 +96,13 @@ pub struct Gpu3d {
     /// The pages the batch's last texture reads, for the next triangle of it.
     tex_reads: Option<(TexCfg, Arc<Reads>)>,
     slot: Option<(Slot, u32)>,
-    /// The device failed: the CPU draws from now on.
-    failed: bool,
+    /// What the open batch holds: 3D draws, pixel transfers, or both.
+    draws: bool,
+    xfers: bool,
+    /// The first GPU failure. It stops the engine: nothing draws after it, on the GPU or the CPU.
+    fault: Option<String>,
+    /// A failure to provoke in the next batch (`inject`).
+    inject: Option<Inject>,
     scanout: Option<scanout::Kernel>,
     /// A piece of the scan-out kernel's text to replace, for the test that a changed one is caught.
     scan_patch: Option<(String, String)>,
@@ -138,7 +154,10 @@ impl Gpu3d {
             read: HashSet::new(),
             tex_reads: None,
             slot: None,
-            failed: false,
+            draws: false,
+            xfers: false,
+            fault: None,
+            inject: None,
             scanout: None,
             scan_patch: None,
             stats: Stats::default(),
@@ -151,7 +170,28 @@ impl Gpu3d {
     }
 
     pub fn is_open(&self) -> bool {
-        !self.batch.is_empty()
+        self.fault.is_none() && !self.batch.is_empty()
+    }
+
+    /// The GPU failure that stopped the engine, if one has: a device lost since the last look
+    /// counts. The failed batch is dropped and never reused.
+    pub fn fault(&mut self) -> Option<&str> {
+        self.broken("between commands");
+        self.fault.as_deref()
+    }
+
+    pub fn faulted(&self) -> bool {
+        self.fault.is_some()
+    }
+
+    /// The device the back end draws on.
+    pub fn device(&self) -> Arc<sgi_gpu_core::Gpu> {
+        Arc::clone(self.pool.gpu())
+    }
+
+    /// Make the next batch fail as `kind` says.
+    pub fn inject(&mut self, kind: Inject) {
+        self.inject = Some(kind);
     }
 
     /// Whether the open batch reads table entry (or, with `desc`, descriptor) `index`.
@@ -169,12 +209,14 @@ impl Gpu3d {
     /// Forget the open batch: a reset, or state loaded.
     pub fn reset(&mut self) {
         self.reset_batch();
-        self.batch = Batch::new(
-            self.pool.gpu(),
-            &self.kernels.pipelines,
-            TileGrid::new(TARGET, TARGET),
-            MAX_SLOTS,
-        );
+        if self.fault.is_none() {
+            self.batch = Batch::new(
+                self.pool.gpu(),
+                &self.kernels.pipelines,
+                TileGrid::new(TARGET, TARGET),
+                MAX_SLOTS,
+            );
+        }
     }
 
     fn reset_batch(&mut self) {
@@ -189,12 +231,15 @@ impl Gpu3d {
         self.read.clear();
         self.tex_reads = None;
         self.slot = None;
+        self.draws = false;
+        self.xfers = false;
     }
 
     /// Record `tri` for a kernel. False when the CPU reference has to draw
-    /// it: the caller closes the batch first (`flush`).
+    /// it: the caller closes the batch first (`flush`), and draws nothing if
+    /// that finds the device failed.
     pub fn triangle<M: Memory>(&mut self, st: &State, mem: &mut M, tri: &[Win; 3]) -> bool {
-        if self.broken() {
+        if self.broken("while recording a 3D draw") {
             return false;
         }
         let p = prepare(st, tri);
@@ -203,7 +248,7 @@ impl Gpu3d {
 
     /// The same for a triangle of a pixel transfer (two make a rectangle copy).
     pub fn xfer_triangle<M: Memory>(&mut self, st: &State, mem: &mut M, t: &[[u32; 4]; 3]) -> bool {
-        if self.broken() {
+        if self.broken("while recording a pixel transfer") {
             return false;
         }
         let p = xfer::triangle(st, t);
@@ -218,18 +263,27 @@ impl Gpu3d {
         a: &[u32; 4],
         b: &[u32; 4],
     ) -> bool {
-        if self.broken() {
+        if self.broken("while recording a pixel transfer") {
             return false;
         }
         let p = xfer::line(st, a, b);
         self.take(st, mem, p)
     }
 
-    fn broken(&mut self) -> bool {
-        if self.failed || self.pool.gpu().check().is_err() {
-            self.failed = true;
+    /// Whether the device has failed, noting a failure it reports on its own as the first.
+    fn broken(&mut self, when: &str) -> bool {
+        if self.fault.is_none() {
+            if let Err(e) = self.pool.gpu().check() {
+                self.lose(when, &e);
+            }
         }
-        self.failed
+        self.fault.is_some()
+    }
+
+    fn lose(&mut self, when: &str, why: &str) {
+        let adapter = &self.adapter;
+        self.fault
+            .get_or_insert_with(|| format!("the GPU ({adapter}) failed {when}: {why}"));
     }
 
     fn take<M: Memory>(&mut self, st: &State, mem: &mut M, p: Prepared) -> bool {
@@ -348,7 +402,10 @@ impl Gpu3d {
         }
         self.stats.recorded += 1;
         self.stats.textured += u64::from(d.tex.is_some());
-        self.stats.transfers += u64::from(d.slot.flags & XFER != 0);
+        let xfer = d.slot.flags & XFER != 0;
+        self.stats.transfers += u64::from(xfer);
+        self.xfers |= xfer;
+        self.draws |= !xfer;
         true
     }
 
@@ -358,26 +415,37 @@ impl Gpu3d {
     }
 
     /// Run the open batch and write the pages its kernels stored to back to
-    /// guest RAM. A failure drops the batch and leaves the CPU to draw.
+    /// guest RAM. A failure drops the batch and faults the device.
     pub fn flush<M: Memory>(&mut self, mem: &mut M) {
-        if !self.batch.is_empty() {
+        if self.fault.is_none() && !self.batch.is_empty() {
             self.stats.batches += 1;
             if let Err(e) = self.run(mem) {
-                log::error!("sgi-cobalt GPU: {e}");
-                mem.log(LogKind::Unimp, &format!("sgi-cobalt-engine: the GPU failed ({e}); 3D drawing goes on the CPU, this batch is lost"));
-                self.failed = true;
-                self.batch = Batch::new(
-                    self.pool.gpu(),
-                    &self.kernels.pipelines,
-                    TileGrid::new(TARGET, TARGET),
-                    MAX_SLOTS,
-                );
+                let when = match (self.draws, self.xfers) {
+                    (true, true) => "in a 3D draw and pixel transfer batch",
+                    (false, true) => "in a pixel transfer batch",
+                    _ => "in a 3D draw batch",
+                };
+                self.lose(when, &e);
             }
         }
         self.reset_batch();
     }
 
+    /// Fail as `inject` asked, once.
+    fn injected(&mut self) -> Result<(), String> {
+        match self.inject.take() {
+            Some(Inject::Submit) => Err("injected: the adapter refused the submission".into()),
+            Some(Inject::Timeout) => Err("injected: wait for GPU: Timeout".into()),
+            Some(Inject::Lost) => {
+                self.pool.gpu().fail("wgpu device lost (Unknown): injected");
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
     fn run<M: Memory>(&mut self, mem: &mut M) -> Result<(), String> {
+        self.injected()?;
         let mut needed: Vec<u64> = self.needed.iter().copied().collect();
         needed.sort_unstable();
         let (loaded, reused) = self.pool.load(mem, &needed, &self.written)?;

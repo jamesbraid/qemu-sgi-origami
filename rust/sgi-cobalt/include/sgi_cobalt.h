@@ -105,6 +105,12 @@ int sgi_cobalt_set_plane(IrisEngine *h, const uint32_t *words, size_t n);
  */
 int sgi_cobalt_gpu_composed(IrisEngine *h, uint64_t *out);
 
+/*
+ * Test hook: fail the next GPU batch (1 submission, 2 wait, 3 lost device), or
+ * with 4 lose the device now. ERROR without a GPU back end or for another kind.
+ */
+int sgi_cobalt_test_gpu_fault(IrisEngine *h, uint32_t kind);
+
 #ifdef __cplusplus
 }
 #endif

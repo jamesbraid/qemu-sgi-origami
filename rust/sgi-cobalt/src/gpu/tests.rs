@@ -5,12 +5,15 @@
 
 use std::sync::{Arc, Mutex, OnceLock};
 
+use sgi_engine::{BoardEngine, Event, HostMem, Idle, MemFault, Read, Swap, Write};
 use sgi_gpu_core::{Gpu, GpuOptions};
 
 use super::*;
+use crate::board::CobaltEngine;
 use crate::engine::Engine;
 use crate::regs::*;
 use crate::rendering_engine::draw_mode as m;
+use crate::span::GuestRam;
 
 const RAM: usize = 16 << 20;
 const POOL: u64 = 0x10_0000;
@@ -198,6 +201,42 @@ fn run_ring(bytes: Vec<u8>, nodes: &[Vec<u32>], gpu: Option<Gpu3d>, ring: bool) 
     (ram, stats)
 }
 
+/// The writes that point the pool and the two buffers at guest RAM and open the interrupt line.
+fn program(w: &mut dyn FnMut(u64, u64)) {
+    w(DESC_BASE, 0x5200);
+    w(TLB_BASE, POOL >> 12);
+    for (id, base, slot) in [(SCREEN_ID, SCREEN, 16u64), (DEPTH_ID, DEPTH, 80)] {
+        w(
+            DESC_BASE + u64::from(id) * 8,
+            (slot << 21) | (3 << 14) | (1 << 13) | (2 << 10),
+        );
+        for i in 0..24 {
+            w(TLB_BASE + (slot + i) * 8, (base >> 12) + i * 16);
+        }
+    }
+    w(ENABLE, u64::from(CAUSE_LINE_MASK));
+}
+
+/// `nodes` as owned nodes of the packet pool, 128 units apart.
+fn place(bytes: &mut [u8], nodes: &[Vec<u32>], ring: bool) {
+    for (i, p) in nodes.iter().enumerate() {
+        let pos = i as u32 * 128;
+        let units = (p.len() * 4).div_ceil(32) as u32;
+        let next = if ring && i + 1 == nodes.len() {
+            0
+        } else {
+            pos + 128
+        };
+        let link = LINK_OWNED | (units << 3) | (next << 12);
+        let base = POOL as usize + pos as usize * 32;
+        bytes[base..base + 4].copy_from_slice(&link.to_le_bytes());
+        for (k, v) in p.iter().enumerate() {
+            let at = base + 0x20 + k * 4;
+            bytes[at..at + 4].copy_from_slice(&v.to_le_bytes());
+        }
+    }
+}
+
 /// Like `run_ring`, giving the back end back for the next scene.
 fn run_keep(
     bytes: Vec<u8>,
@@ -213,43 +252,9 @@ fn run_keep(
     if let Some(g) = gpu {
         e.gpu = Some(Box::new(g));
     }
-    let w = |e: &mut Engine, ram: &mut Ram, off: u64, v: u64| e.write(ram, off, v as u32);
-    w(&mut e, &mut ram, DESC_BASE, 0x5200);
-    w(&mut e, &mut ram, TLB_BASE, POOL >> 12);
-    for (id, base, slot) in [(SCREEN_ID, SCREEN, 16u64), (DEPTH_ID, DEPTH, 80)] {
-        w(
-            &mut e,
-            &mut ram,
-            DESC_BASE + u64::from(id) * 8,
-            (slot << 21) | (3 << 14) | (1 << 13) | (2 << 10),
-        );
-        for i in 0..24 {
-            w(
-                &mut e,
-                &mut ram,
-                TLB_BASE + (slot + i) * 8,
-                (base >> 12) + i * 16,
-            );
-        }
-    }
-    w(&mut e, &mut ram, ENABLE, u64::from(CAUSE_LINE_MASK));
-    for (i, p) in nodes.iter().enumerate() {
-        let pos = i as u32 * 128;
-        let units = (p.len() * 4).div_ceil(32) as u32;
-        let next = if ring && i + 1 == nodes.len() {
-            0
-        } else {
-            pos + 128
-        };
-        let link = LINK_OWNED | (units << 3) | (next << 12);
-        let base = POOL as usize + pos as usize * 32;
-        ram.bytes[base..base + 4].copy_from_slice(&link.to_le_bytes());
-        for (k, v) in p.iter().enumerate() {
-            let at = base + 0x20 + k * 4;
-            ram.bytes[at..at + 4].copy_from_slice(&v.to_le_bytes());
-        }
-    }
-    w(&mut e, &mut ram, EXEC, EXEC_START as u64);
+    place(&mut ram.bytes, nodes, ring);
+    program(&mut |off, v| e.write(&mut ram, off, v as u32));
+    e.write(&mut ram, EXEC, EXEC_START);
     // Every node handed back, in the pool's own bytes.
     for i in 0..nodes.len() {
         assert_eq!(
@@ -771,8 +776,11 @@ fn what_the_kernel_lacks_runs_on_the_cpu_in_order() {
         ),
         tri(TEST | WRITE | mode::TEXTURE, 1, va),
     ];
-    let s = same(&a, "mixed", noisy(5), &Setup::default(), &tris, 2);
+    let nodes = packets(&Setup::default(), &tris);
+    let (s, mut g) = same_keep("mixed", noisy(5), &nodes, new_gpu(&a, POOL_PAGES), 2);
     assert_eq!(s.cpu, 3, "{s:?}");
+    // Declining a primitive is routing, not a device failure.
+    assert_eq!(g.fault(), None);
 }
 
 #[test]
@@ -1265,4 +1273,210 @@ fn frame_time() {
             e.gpu.as_ref().map(|g| g.stats)
         );
     }
+}
+
+/// A device of a test's own: the shared one is every test's, and a lost one stays lost.
+pub(super) fn own_device() -> Arc<Gpu> {
+    let opts = GpuOptions {
+        software: std::env::var_os("COBALT_HARDWARE_GPU").is_none(),
+        ..Default::default()
+    };
+    Gpu::new(&opts, Box::new(|_| {})).unwrap_or_else(|e| panic!("{e}"))
+}
+
+/// Guest RAM for a `CobaltEngine`, shared with the test that reads it back.
+#[derive(Clone)]
+pub(super) struct Host(pub(super) Arc<Mutex<Vec<u8>>>);
+
+impl HostMem for Host {
+    fn ram_read(&self, addr: u64, out: &mut [u8], _: Swap) -> Result<(), MemFault> {
+        let m = self.0.lock().unwrap();
+        out.copy_from_slice(
+            m.get(addr as usize..addr as usize + out.len())
+                .ok_or(MemFault)?,
+        );
+        Ok(())
+    }
+
+    fn ram_write(&self, addr: u64, data: &[u8], _: Swap) -> Result<(), MemFault> {
+        let mut m = self.0.lock().unwrap();
+        m.get_mut(addr as usize..addr as usize + data.len())
+            .ok_or(MemFault)?
+            .copy_from_slice(data);
+        Ok(())
+    }
+}
+
+impl GuestRam for Host {}
+
+/// A board over `gpu` with a triangle the kernels draw, one they decline (a texture with none
+/// bound, which the CPU draws untextured) and a third, each in a node of its own.
+fn faulting_board(gpu: Gpu3d) -> (CobaltEngine<Host>, Host) {
+    let v = |x, y, z, c| Vtx(x, y, z, c);
+    let draw = TEST | WRITE | mode::SMOOTH;
+    let a = tri(
+        draw,
+        1,
+        [
+            v(10.0, 10.0, 0.5, RED),
+            v(110.0, 10.0, 0.5, RED),
+            v(10.0, 110.0, 0.5, RED),
+        ],
+    );
+    let declined = tri(
+        TEST | WRITE | mode::TEXTURE,
+        1,
+        [
+            v(20.0, 20.0, 0.4, GREEN),
+            v(120.0, 30.0, 0.4, GREEN),
+            v(30.0, 120.0, 0.4, GREEN),
+        ],
+    );
+    let c = tri(
+        draw,
+        1,
+        [
+            v(20.0, 20.0, 0.4, BLUE),
+            v(120.0, 30.0, 0.4, BLUE),
+            v(30.0, 120.0, 0.4, BLUE),
+        ],
+    );
+    let mut nodes = packets(&Setup::default(), &[a]);
+    for t in [declined, c] {
+        nodes.extend(packets(&Setup::default(), &[t]).into_iter().skip(1));
+    }
+    let mut bytes = cleared();
+    place(&mut bytes, &nodes, false);
+    let host = Host(Arc::new(Mutex::new(bytes)));
+    let mut e = CobaltEngine::new(host.clone(), None, 0, Some(Box::new(|| {})));
+    e.engine_mut().gpu = Some(Box::new(gpu));
+    program(&mut |off, v| assert!(matches!(e.write(off as u32, 32, v), Write::Done)));
+    (e, host)
+}
+
+/// The screen and depth are as cleared, and no node after the state ran or was handed back.
+fn assert_nothing_drawn(host: &Host) {
+    let (m, init) = (host.0.lock().unwrap(), cleared());
+    for base in [SCREEN as usize, DEPTH as usize] {
+        assert!(
+            m[base..][..0x18_0000] == init[base..][..0x18_0000],
+            "pixels at {base:#x}"
+        );
+    }
+    for i in 1..4 {
+        let owned = m[POOL as usize + i * 128 * 32] & 1;
+        assert_eq!(owned, 1, "node {i} ran or was handed back");
+    }
+}
+
+/// The engine is stopped: it refuses reads and writes, wakes the shell once, and stays so after a reset.
+fn assert_stopped(e: &mut CobaltEngine<Host>, adapter: &str, class: &str, text: &str) {
+    let why = e.fault().expect("the device failure faults the engine");
+    assert!(
+        why.contains(adapter) && why.contains(class) && why.contains(text),
+        "{why}"
+    );
+    assert!(matches!(
+        e.write(EXEC as u32, 32, u64::from(EXEC_START)),
+        Write::Fault
+    ));
+    assert!(matches!(e.read(CAUSE as u32, 32), Read::Fault));
+    assert_eq!(e.wait_idle(0, 0), Idle::Faulted);
+    let mut events = Vec::new();
+    e.drain_events(&mut events, 16);
+    let faults = events
+        .iter()
+        .filter(|x| matches!(x, Event::DeviceFault(_)))
+        .count();
+    assert_eq!(faults, 1, "{events:?}");
+    e.reset().unwrap();
+    assert_eq!(
+        e.fault().as_deref(),
+        Some(why.as_str()),
+        "a reset brought the GPU back"
+    );
+    assert!(matches!(e.read(CAUSE as u32, 32), Read::Fault));
+}
+
+#[test]
+fn a_failed_batch_stops_the_engine_and_the_cpu_does_not_redraw() {
+    let Some(a) = adapter() else { return };
+    for (kind, text) in [
+        (Inject::Submit, "refused the submission"),
+        (Inject::Timeout, "wait for GPU: Timeout"),
+    ] {
+        let mut gpu = new_gpu(&a, POOL_PAGES);
+        gpu.inject(kind);
+        let (mut e, host) = faulting_board(gpu);
+        // The batch holds the first triangle when the second, declined one closes it.
+        assert!(matches!(
+            e.write(EXEC as u32, 32, u64::from(EXEC_START)),
+            Write::Done
+        ));
+        let s = e.engine().gpu.as_ref().unwrap().stats;
+        assert_eq!((s.recorded, s.batches, s.cpu), (1, 1, 1), "{s:?}");
+        assert_nothing_drawn(&host);
+        assert_stopped(&mut e, &a.caps.adapter, "in a 3D draw batch", text);
+    }
+}
+
+#[test]
+fn a_lost_device_stops_the_engine_before_the_next_command() {
+    let Some(a) = adapter() else { return };
+    let own = own_device();
+    let (mut e, host) = faulting_board(Gpu3d::new(&own, POOL_PAGES).unwrap());
+    own.fail("wgpu device lost (Unknown): gone");
+    assert!(matches!(
+        e.write(EXEC as u32, 32, u64::from(EXEC_START)),
+        Write::Done
+    ));
+    let s = e.engine().gpu.as_ref().unwrap().stats;
+    assert_eq!((s.recorded, s.batches), (0, 0), "{s:?}");
+    assert_nothing_drawn(&host);
+    assert_stopped(
+        &mut e,
+        &a.caps.adapter,
+        "while recording a 3D draw",
+        "device lost",
+    );
+}
+
+#[test]
+fn a_device_lost_between_commands_stops_the_engine() {
+    let Some(a) = adapter() else { return };
+    let own = own_device();
+    let (mut e, host) = faulting_board(Gpu3d::new(&own, POOL_PAGES).unwrap());
+    own.fail("wgpu device lost (Unknown): gone");
+    // The next access finds it; no command runs.
+    assert!(matches!(e.write(ENABLE as u32, 32, 0), Write::Done));
+    assert_nothing_drawn(&host);
+    assert_stopped(&mut e, &a.caps.adapter, "between commands", "device lost");
+}
+
+#[test]
+fn a_page_above_4_gb_is_declined_not_failed() {
+    let Some(a) = adapter() else { return };
+    let draw = TEST | WRITE | mode::SMOOTH;
+    let v = [
+        Vtx(10.0, 10.0, 0.5, RED),
+        Vtx(110.0, 10.0, 0.5, RED),
+        Vtx(10.0, 110.0, 0.5, RED),
+    ];
+    let nodes = packets(&Setup::default(), &[tri(draw, 1, v)]);
+    let mut ram = Ram {
+        bytes: cleared(),
+        log: Vec::new(),
+    };
+    place(&mut ram.bytes, &nodes, false);
+    let mut e = Engine::new();
+    e.gpu = Some(Box::new(new_gpu(&a, POOL_PAGES)));
+    program(&mut |off, v| e.write(&mut ram, off, v as u32));
+    // The screen's pages move above the pool's 4 GB: the CPU's draw, which finds no RAM there.
+    for i in 0..24 {
+        e.write(&mut ram, TLB_BASE + (16 + i) * 8, (1 << 20) + 16 * i as u32);
+    }
+    e.write(&mut ram, EXEC, EXEC_START);
+    let g = e.gpu.as_mut().unwrap();
+    assert_eq!((g.stats.recorded, g.stats.cpu), (0, 1));
+    assert_eq!(g.fault(), None);
 }
