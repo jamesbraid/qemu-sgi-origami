@@ -109,7 +109,7 @@ static void video_io_update(SGIVideoIOState *s, unsigned ch)
     if (run && !timer_pending(s->field_timer[ch])) {
         timer_mod(s->field_timer[ch],
                   qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
-                  sgi_video_io_field_ns());
+                  sgi_video_io_field_ns(&s->core, ch));
     } else if (!run) {
         timer_del(s->field_timer[ch]);
     }
@@ -142,7 +142,8 @@ static void video_io_field(void *opaque)
                       "sgi-video-io: channel %u: %s: a field moved no data\n",
                       w->index, skip_why[skip]);
     }
-    timer_mod(s->field_timer[w->index], now + sgi_video_io_field_ns());
+    timer_mod(s->field_timer[w->index],
+              now + sgi_video_io_field_ns(&s->core, w->index));
     video_io_update(s, w->index);
 }
 

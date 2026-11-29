@@ -242,10 +242,36 @@ impl Source for Image {
     }
 }
 
+/// Where a standard's picture sits on the raster: the output column and line
+/// of its first pixel and its lines in a field.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Raster {
+    pub hplace: i32,
+    pub vplace: i32,
+    pub lines: i32,
+}
+
+impl Raster {
+    /// The library's defaults for 525 lines: output column 138, line 17.
+    pub const NTSC: Raster = Raster {
+        hplace: 138,
+        vplace: 17,
+        lines: 243,
+    };
+    /// For 625 lines: the input's default window, columns 142 to 861 (output
+    /// columns 144 to 863) and lines 22 to 309.
+    pub const PAL: Raster = Raster {
+        hplace: 144,
+        vplace: 22,
+        lines: 288,
+    };
+}
+
 /// Eight colour bars over a luma ramp on the active picture, black outside;
 /// `parity` makes a frame's two fields its even and odd lines.
 pub struct Pattern {
     pub parity: i32,
+    pub raster: Raster,
 }
 
 const BARS: [[u16; 3]; 8] = [
@@ -261,12 +287,14 @@ const BARS: [[u16; 3]; 8] = [
 
 impl Source for Pattern {
     fn line(&self, col: i32, line: i32, w: usize, out: &mut [u16]) {
-        let frame_line = 2 * (line - 17) + self.parity;
+        let r = &self.raster;
+        let frame_lines = 2 * r.lines;
+        let frame_line = 2 * (line - r.vplace) + self.parity;
         for (i, px) in out.chunks_mut(2).take(w).enumerate() {
-            let x = col + i as i32 - 138;
-            let (y, cb, cr) = if !(0..720).contains(&x) || !(0..486).contains(&frame_line) {
+            let x = col + i as i32 - r.hplace;
+            let (y, cb, cr) = if !(0..720).contains(&x) || !(0..frame_lines).contains(&frame_line) {
                 (16, 128, 128)
-            } else if frame_line < 364 {
+            } else if frame_line < frame_lines * 3 / 4 {
                 let b = BARS[x as usize / 90];
                 (b[0], b[1], b[2])
             } else {
@@ -548,6 +576,13 @@ mod tests {
     use super::mock::Mem;
     use super::*;
 
+    fn ntsc(parity: i32) -> Pattern {
+        Pattern {
+            parity,
+            raster: Raster::NTSC,
+        }
+    }
+
     fn out_bank(fmt: u32, w: u32, h: u32, offset: u32, stride: u32) -> Bank {
         [
             stride << 12 | offset,
@@ -657,7 +692,7 @@ mod tests {
         let mut bank = in_bank(7, 2, 1, 0, 0, 1);
         bank[R_H] = 136 | 137 << 10;
         bank[R_V] = 17 | 17 << 10;
-        write_input(&mut m, nda, &bank, &Pattern { parity: 0 }).unwrap();
+        write_input(&mut m, nda, &bank, &ntsc(0)).unwrap();
         assert_eq!(
             m.ram[0x10000..0x10008],
             [0, 0x80, 0, 0xeb, 0, 0x80, 0, 0xeb]
@@ -671,10 +706,10 @@ mod tests {
         let mut bank = in_bank(4, 2, 1, 0, 0, 1);
         bank[R_H] = 136 | 137 << 10;
         bank[R_V] = 17 | 17 << 10;
-        write_input(&mut m, nda, &bank, &Pattern { parity: 0 }).unwrap();
+        write_input(&mut m, nda, &bank, &ntsc(0)).unwrap();
         assert_eq!(m.ram[0x10000..0x10004], [0x80, 0xeb, 0x80, 0xeb]);
         bank[R_FORMAT] = 2 << 8 | 0x7f;
-        write_input(&mut m, nda, &bank, &Pattern { parity: 0 }).unwrap();
+        write_input(&mut m, nda, &bank, &ntsc(0)).unwrap();
         // White: all three channels equal; alpha from the register.
         assert_eq!(m.ram[0x10003], 0x7f);
         assert!(
@@ -717,7 +752,7 @@ mod tests {
         let mut bank = in_bank(4, 4, 2, 8, 8, 1);
         bank[R_H] = 136 | 139 << 10;
         bank[R_V] = 17 | 18 << 10;
-        write_input(&mut m, nda, &bank, &Pattern { parity: 0 }).unwrap();
+        write_input(&mut m, nda, &bank, &ntsc(0)).unwrap();
         let white = [0x80, 0xeb, 0x80, 0xeb, 0x80, 0xeb, 0x80, 0xeb];
         assert_eq!(m.ram[0x10000..0x10008], [0; 8]);
         assert_eq!(m.ram[0x10008..0x10010], white);
@@ -730,10 +765,7 @@ mod tests {
         let mut m = Mem::new();
         let nda = m.table(1);
         let mut bank = in_bank(7, 2, 1, 0, 0, u32::MAX);
-        assert_eq!(
-            write_input(&mut m, nda, &bank, &Pattern { parity: 0 }),
-            Err(Skip::Table)
-        );
+        assert_eq!(write_input(&mut m, nda, &bank, &ntsc(0)), Err(Skip::Table));
         bank = out_bank(7, 2, 1, 0, 0xfffff);
         bank[R_SIZE] = 0xfffff << 12 | 8;
         assert_eq!(read_output(&mut m, nda, &bank).err(), Some(Skip::Table));
@@ -857,13 +889,7 @@ mod tests {
         let mut m = Mem::new();
         let nda = m.table(22);
         m.ram[0x10000..0x10000 + 22 * 4096].fill(0xaa);
-        write_input(
-            &mut m,
-            nda,
-            &viddiag_bank(4, 0x8080),
-            &Pattern { parity: 0 },
-        )
-        .unwrap();
+        write_input(&mut m, nda, &viddiag_bank(4, 0x8080), &ntsc(0)).unwrap();
         let line = 360 * 2;
         let px = |p: usize, l: usize| &m.ram[0x10000 + l * line + 2 * p..][..2];
         // White up to pixel 44's luma; pixel 45 is a quarter white, three
@@ -974,35 +1000,77 @@ mod tests {
         let nda = m.table(22);
         for fmt in [0, 2, 7] {
             assert_eq!(
-                write_input(
-                    &mut m,
-                    nda,
-                    &viddiag_bank(fmt, 0x80),
-                    &Pattern { parity: 0 }
-                ),
+                write_input(&mut m, nda, &viddiag_bank(fmt, 0x80), &ntsc(0)),
                 Err(Skip::Scaled)
             );
         }
         let mut odd = viddiag_bank(4, 0x80);
         odd[R_H] = 136 | 854 << 10;
-        assert_eq!(
-            write_input(&mut m, nda, &odd, &Pattern { parity: 0 }),
-            Err(Skip::Scaled)
-        );
+        assert_eq!(write_input(&mut m, nda, &odd, &ntsc(0)), Err(Skip::Scaled));
     }
 
     #[test]
     fn the_pattern_is_the_same_each_frame_and_differs_by_field_only_at_the_ramp() {
         let (mut a, mut b) = ([0u16; 2], [0u16; 2]);
-        Pattern { parity: 0 }.line(138 + 90, 17, 1, &mut a);
-        Pattern { parity: 1 }.line(138 + 90, 17, 1, &mut b);
+        ntsc(0).line(138 + 90, 17, 1, &mut a);
+        ntsc(1).line(138 + 90, 17, 1, &mut b);
         assert_eq!(a, b);
         // Yellow's luma: bar 1.
         assert_eq!(a[1], 210 << 8);
-        Pattern { parity: 0 }.line(138, 17 + 200, 1, &mut a);
+        ntsc(0).line(138, 17 + 200, 1, &mut a);
         assert_eq!(a, [128 << 8, 16 << 8]);
         // The ramp reaches 235 at the last column.
-        Pattern { parity: 0 }.line(138 + 719, 17 + 200, 1, &mut a);
+        ntsc(0).line(138 + 719, 17 + 200, 1, &mut a);
         assert_eq!(a[1], 235 << 8);
+    }
+
+    #[test]
+    fn the_pal_pattern_fills_288_lines_from_line_22_and_column_144() {
+        let pal = |parity| Pattern {
+            parity,
+            raster: Raster::PAL,
+        };
+        let mut a = [0u16; 2];
+        // First pixel of the first line of each field: white bar luma.
+        pal(0).line(144, 22, 1, &mut a);
+        assert_eq!(a[1], 235 << 8);
+        // Black above the picture; the second field's line 287 is frame line
+        // 575, the last one, and the next line is black again.
+        pal(0).line(144, 21, 1, &mut a);
+        assert_eq!(a, [128 << 8, 16 << 8]);
+        pal(1).line(144 + 719, 22 + 287, 1, &mut a);
+        assert_eq!(a[1], 235 << 8);
+        pal(1).line(144 + 719, 22 + 288, 1, &mut a);
+        assert_eq!(a, [128 << 8, 16 << 8]);
+        // The bars end at three quarters of the 576 frame lines: line 432
+        // is the first of the ramp, 431 the last of the bars.
+        pal(0).line(144 + 90, 22 + 215, 1, &mut a);
+        assert_eq!(a[1], 210 << 8);
+        pal(0).line(144 + 90, 22 + 216, 1, &mut a);
+        assert_eq!(a[1], (16 + (90 * 219 + 360) / 719) << 8);
+        // The column before the first one is black.
+        pal(0).line(143, 22, 1, &mut a);
+        assert_eq!(a, [128 << 8, 16 << 8]);
+    }
+
+    #[test]
+    fn a_scaled_capture_of_the_625_line_window_takes_the_pal_picture() {
+        // The input's default 625 line window, 720 by 288, at half size: 360 by
+        // 144. The picture reaches its last line, whose last pixel is the ramp's
+        // end; the 525 line picture would be black there.
+        let capture = |raster| {
+            let mut m = Mem::new();
+            let nda = m.table(26);
+            let mut bank = viddiag_bank(4, 0x8080);
+            bank[R_SIZE] = 26;
+            bank[R_H] = 142 | 861 << 10;
+            bank[R_V] = 22 | 309 << 10;
+            let src = Pattern { parity: 0, raster };
+            write_input(&mut m, nda, &bank, &src).unwrap();
+            let px = |p: usize, l: usize| m.ram[0x10000 + l * 720 + 2 * p + 1];
+            (px(0, 0), px(359, 143))
+        };
+        assert_eq!(capture(Raster::PAL), (235, 235));
+        assert_eq!(capture(Raster::NTSC).1, 16);
     }
 }

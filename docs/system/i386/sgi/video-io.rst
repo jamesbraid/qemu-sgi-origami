@@ -147,9 +147,10 @@ started by an application.
 
 A channel starts counting fields when the driver writes control bit 1 (3 for
 an output, ``0x1003`` for an input) and stops when it clears it. A field is
-16.683 ms, one NTSC field of 59.94 Hz, whatever the channel's registers say
-(*approximation*: PAL timing, genlock and the input source's own timing are
-not modelled). At each boundary the model:
+half the frame the output's timing registers describe (`Timing`_): 16.683 ms
+for the 525 line values, 20 ms for the 625 line values (*approximation*: the
+fields of a real frame differ by a line; genlock and the input source's own
+timing are not modelled). At each boundary the model:
 
 - takes the pending next-descriptor pointer if bit 2 of register 3 is set and
   clears that bit, and names the field by its bit 0; with no pointer pending
@@ -378,12 +379,14 @@ whose output has put out nothing for that parity writes nothing.
 **Test pattern.** An input of any other source reads a deterministic pattern
 as the video signal (*approximation*: a model feature, not hardware). It is
 eight 90 pixel bars of 100% colour (white, yellow, cyan, green, magenta, red,
-blue, black, the ITU-R BT.601 values) over the top three quarters of the 243
-active lines, and a luma ramp from 16 to 235 with neutral chroma over the
-rest, on the raster of columns 138 to 857 and lines 17 to 259, with black
-outside. A frame's two fields are its even and odd lines, so the pattern is
-the same in every frame, as the scaling test requires. The PAL raster is not
-modelled, so a PAL window sees the same pattern at the NTSC columns and lines.
+blue, black, the ITU-R BT.601 values) over the top three quarters of the
+picture's lines, and a luma ramp from 16 to 235 with neutral chroma over the
+rest, with black outside. The picture is 243 lines on columns 138 to 857 and
+lines 17 to 259, unless the timing the input follows (see `Timing`_) has 625
+lines: then it is 288 lines on columns 144 to 863 and lines 22 to 309, the
+library's 625 line input window (*approximation*: the real signal's standard
+is the source's). A frame's two fields are its even and odd lines, so the
+pattern is the same in every frame, as the scaling test requires.
 ``x-video-in-pattern=off`` turns the pattern off, and such an input then
 writes nothing. The name is a proposal.
 
@@ -393,11 +396,12 @@ puts out to ``PATH``, as a 32-byte header of eight little-endian 32-bit words
 and line of the image, its width and height in pixels, 0) followed by the
 pixels in format 7. The file is created, and truncated if it exists, when the
 machine is built. ``x-video-out-max-fields=N`` (default 600, ten seconds, about
-420 MB at 720 by 243 pixels; 0 means no limit) stops appending after N fields
-of both outputs together. The write happens in the field timer, in the main
-loop and under the global lock. A write error switches the sink off with a
-message on the host's error output and can leave a partial last record. Both
-names are proposals. The file is a model feature, not hardware.
+420 MB at 720 by 243 pixels and 498 MB at 720 by 288; 0 means no limit) stops
+appending after N fields of both outputs together. The write happens in the
+field timer, in the main loop and under the global lock. A write error
+switches the sink off with a message on the host's error output and can leave a
+partial last record. Both names are proposals. The file is a model feature,
+not hardware.
 
 The engine takes no time to move a field. The model does the whole transfer at
 the boundary, so the guest sees the buffer filled when it sees the interrupt
@@ -454,6 +458,8 @@ and the first and last samples repeat for whatever of a window lies outside
 the line. Each line takes whole units of 8 bytes on the bus as an unscaled
 line does, so the diagnostic's widths (720, 360 and 180 pixels) pack with no
 gap, and the stride and start offset registers apply as they do unscaled.
+What is scaled is the window's own picture, so the 625 line input window (720
+by 288) gives 360 by 144 at 0x8080 and the last output line still holds picture.
 
 The diagnostic's own scaler along the line is an area-weighted box filter on
 8.8 factors, with +0x80 before the divide by 256 and a first window at half a
@@ -474,11 +480,56 @@ a real board would settle them, as would the diagnostic's pass across lines
 Timing
 ======
 
-The user library's defaults are 525 lines at 59.94 Hz (858 clocks by 525
-lines, 720 active) and 625 lines at 50 Hz (864 by 625), and a freshly loaded
-output channel already holds the 525-line values the driver writes
-(*software expectation*). The pixel clock is *unknown*. The model does not
-generate timing.
+The user library's defaults are 525 lines at 59.94 Hz (858 clocks by 525 lines,
+720 active) and 625 lines at 50 Hz (864 by 625), and a freshly loaded output
+channel already holds the 525-line values the driver writes (*software
+expectation*). The driver has no field for the standard: it stores the output's
+registers 8 to 11 as the library composes them, with no 525 or 625 in its code,
+so the registers are the only way the engine can learn it (*software
+expectation*, read from the NT 4.0 driver and library). Register 8 and 9 hold
+the blank and active clocks of a line and 10 and 11 the top blank, active and
+bottom blank lines of the first and second field. The library's defaults, as
+the driver stores them, are (*software expectation*):
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 38 38
+
+   * - Register
+     - 525 lines
+     - 625 lines
+   * - 8 and 9
+     - ``0xb408a`` (138 + 720 = 858)
+     - ``0xb4090`` (144 + 720 = 864)
+   * - 10
+     - ``0x23f806`` (6, 254, 2)
+     - ``0x248016`` (22, 288, 2)
+   * - 11
+     - ``0x33f407`` (7, 253, 3)
+     - ``0x248017`` (23, 288, 2)
+
+The pixel clock is 13.5 MHz for both standards (*inferred*: the guide
+(007-3870-001, chapter 3, p. 64) gives a 27 MHz sample clock with 1440 samples
+a line, 720 of them luma, so luma runs at half of it; 13.5 MHz divided by
+858 x 525 and by 864 x 625 gives 29.97 and 25.00 frames a second). The model
+adds each field's clocks per line times its lines for a frame, and halves it
+for a field: 16.683 ms for the 525 line set and 20 ms for the 625 line set
+(*approximation*: that the engine's field interrupt follows these registers is
+not stated anywhere, and the guest sees only the interval). A set that gives a
+field of less than 10 ms or more than 40 ms, or has a field with no clocks or
+no lines, is treated as holding no timing, and the model runs the 525 line field
+(*approximation*: this keeps a stray write from flooding the host, and what the
+hardware does with timing the driver never programs is *unknown*).
+
+An input has no timing registers; the standard belongs to its signal. The model
+gives an input the timing of the lowest-numbered running output, or of output 0
+when none runs, so a loopback and a test pattern keep the standard the guest
+programmed on the outputs (*approximation*: a PAL capture with the outputs
+still at their 525 line values runs at 59.94 Hz). The 625 line rasters of the
+test pattern are under `Pixel path`_. The half line of PAL's second field,
+genlock lock and the delay of a locked output are *unknown*; the Lithium
+specification's timing section, or a field interval measured on hardware with a
+PAL source, would settle them.
 
 Model limits
 ============
@@ -490,10 +541,11 @@ Model limits
    * - Behaviour
      - Rating
      - What would settle it
-   * - Field clock at 59.94 Hz, status, parity, descriptor take, time stamp
-       and interrupt as above
+   * - Field clock from the output's timing registers at 13.5 MHz, equal
+       fields, status, parity, descriptor take, time stamp and interrupt as
+       above
      - *approximation*
-     - A specification
+     - A specification, or a field interval measured on hardware
    * - Descriptor walk, line placement, formats 0, 2, 4 and 7, loopback,
        test pattern and file sink as under :ref:`sgi-visws-video-pixels`; the
        transfer is instantaneous at the boundary
@@ -513,8 +565,8 @@ Model limits
        the rounding of YCbCr to RGB
      - *unknown*
      - A hardware capture; the user library's source tables decoded
-   * - PAL and genlock timing, error and overflow status, general-purpose
-       input
+   * - Half line of PAL field two, genlock timing, error and overflow
+       status, general-purpose input
      - *unknown*, not modelled
      - The specification
    * - No second interrupt for a field the running handler collects, for at
@@ -610,3 +662,4 @@ its cap, and a migration between an output's field and the input that reads
 it. The field timers are not saved: a loaded channel restarts its field phase.
 The register state, the descriptor walk, the formats and conversions, the
 pattern and the loopback have unit tests in ``rust/hw/i386/sgi-visws-io``.
+A 625 line output's field interval has a qtest too.

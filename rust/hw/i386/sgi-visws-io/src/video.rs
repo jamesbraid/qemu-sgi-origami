@@ -4,11 +4,12 @@
 //! `0xfb000000`. Each is a file of 32-bit registers at `8 * n` plus a
 //! time stamp and counter pair in the Lithium audio page.
 //!
-//! A started channel counts fields at the NTSC rate, latches its time stamp
-//! pair and raises its interrupt each field (approximation); `pixels` moves
-//! the field a pending descriptor names at the same boundary.
+//! A started channel counts fields at the rate its output's timing registers
+//! give, latches its time stamp pair and raises its interrupt each field
+//! (approximation); `pixels` moves the field a pending descriptor names at the
+//! same boundary.
 
-use crate::pixels::{self, Bank, Ops, Pattern, Skip};
+use crate::pixels::{self, Bank, Ops, Pattern, Raster, Skip};
 use crate::store_lanes;
 use std::ffi::c_void;
 
@@ -38,8 +39,61 @@ const SOURCE_LOOPBACK: u32 = 3;
 const TAKEN_WORDS: usize = 8;
 /// The pair index of each window, from the driver's own table.
 const PAIR_OF: [usize; WINDOWS] = [2, 3, 0, 1];
-/// One NTSC field, 1001 / 60000 s.
-pub const FIELD_NS: i64 = 16_683_333;
+/// The pixel clock, 13.5 MHz for both standards (inferred).
+const PIXEL_HZ: u64 = 13_500_000;
+/// Field periods the model runs: 100 Hz to 25 Hz. Registers that give any
+/// other are treated as unprogrammed.
+const FIELD_NS_RANGE: std::ops::RangeInclusive<i64> = 10_000_000..=40_000_000;
+
+/// The raster an output's timing registers 8 to 11 describe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Timing {
+    /// Clocks in a frame: both fields' lines at their clocks per line.
+    clocks: u64,
+    /// Lines in a frame.
+    lines: u32,
+}
+
+impl Timing {
+    /// 858 clocks by 525 lines, what the driver loads into every output.
+    pub const NTSC: Timing = Timing {
+        clocks: 858 * 525,
+        lines: 525,
+    };
+
+    /// Registers 8 and 9 (blank, active clocks) and 10 and 11 (top blank,
+    /// active, bottom blank lines) of the first and second field. None when
+    /// a field has no clocks or no lines, or the period is out of range.
+    pub fn from_registers(h: [u32; 2], v: [u32; 2]) -> Option<Timing> {
+        let (mut clocks, mut lines) = (0u64, 0u32);
+        for (h, v) in h.into_iter().zip(v) {
+            let per_line = (h & 0x3ff) + (h >> 10 & 0x3ff);
+            let n = (v & 0x3ff) + (v >> 10 & 0x3ff) + (v >> 20 & 0x3ff);
+            if per_line == 0 || n == 0 {
+                return None;
+            }
+            clocks += per_line as u64 * n as u64;
+            lines += n;
+        }
+        let t = Timing { clocks, lines };
+        FIELD_NS_RANGE.contains(&t.field_ns()).then_some(t)
+    }
+
+    /// A field is half a frame; the real fields differ by a line (262 and
+    /// 263, or 312 and 313).
+    pub fn field_ns(&self) -> i64 {
+        (self.clocks * 1_000_000_000 / (2 * PIXEL_HZ)) as i64
+    }
+
+    /// Where the test pattern's picture sits: 625 lines is PAL.
+    pub fn raster(&self) -> Raster {
+        if self.lines == 625 {
+            Raster::PAL
+        } else {
+            Raster::NTSC
+        }
+    }
+}
 /// Bytes of the four pairs, at `0xff001340` in the audio page.
 pub const PAIR_BYTES: u32 = 0x20;
 const PAIR_WORDS: usize = PAIR_BYTES as usize / 4;
@@ -162,6 +216,25 @@ impl VideoIo {
         pending.then_some((second, value))
     }
 
+    /// The timing output `out`'s registers 8 to 11 program; NTSC while they
+    /// program none, as after reset.
+    fn output_timing(&self, out: usize) -> Timing {
+        let w = &self.win[out];
+        Timing::from_registers([w[16], w[18]], [w[20], w[22]]).unwrap_or(Timing::NTSC)
+    }
+
+    /// The timing of channel `win`. An input has no timing registers; it
+    /// takes the lowest-numbered running output's, else output 0's
+    /// (approximation: a real input follows its signal).
+    pub fn timing(&self, win: usize) -> Timing {
+        let out = if win < 2 {
+            win
+        } else {
+            (0..2).find(|&o| self.running(o)).unwrap_or(0)
+        };
+        self.output_timing(out)
+    }
+
     /// The registers of a field's bank: 4, 6, 8, 10, 12 and 14, or the odd ones.
     fn bank(&self, win: usize, second: bool) -> Bank {
         let w = &self.win[win];
@@ -216,6 +289,7 @@ impl VideoIo {
                 &bank,
                 &Pattern {
                     parity: second as i32,
+                    raster: self.timing(win).raster(),
                 },
             );
         }
@@ -332,9 +406,14 @@ pub unsafe extern "C" fn sgi_video_io_field_tick(
         .map_or(0, |e| e as u32)
 }
 
+/// The field period of channel `win`, in nanoseconds.
+///
+/// # Safety
+/// `s` points to a `VideoIo`.
 #[no_mangle]
-pub extern "C" fn sgi_video_io_field_ns() -> i64 {
-    FIELD_NS
+pub unsafe extern "C" fn sgi_video_io_field_ns(s: *const VideoIo, win: u32) -> i64 {
+    // SAFETY: as above.
+    unsafe { &*s }.timing(win as usize).field_ns()
 }
 
 /// # Safety
@@ -600,5 +679,112 @@ mod tests {
         assert_eq!(sunk[..4], *b"VWFD");
         assert_eq!(sunk[12..16], 7u32.to_le_bytes());
         assert_eq!(sunk[32..], [0x11, 0x22, 0x33, 0x44]);
+    }
+
+    /// Registers 8 to 11 as the driver writes them for 525 and 625 lines
+    /// (the defaults of the user library and the load-time values).
+    const NTSC_REGS: ([u32; 2], [u32; 2]) = ([0xb408a, 0xb408a], [0x23f806, 0x33f407]);
+    const PAL_REGS: ([u32; 2], [u32; 2]) = ([0xb4090, 0xb4090], [0x248016, 0x248017]);
+
+    fn program(v: &mut VideoIo, out: u32, (h, vt): ([u32; 2], [u32; 2])) {
+        for (off, val) in [0x40, 0x48, 0x50, 0x58]
+            .into_iter()
+            .zip([h[0], h[1], vt[0], vt[1]])
+        {
+            v.window_write(out as usize, off, val, 0xf);
+        }
+    }
+
+    #[test]
+    fn the_ntsc_registers_give_the_59_94_hz_field() {
+        let t = Timing::from_registers(NTSC_REGS.0, NTSC_REGS.1).unwrap();
+        assert_eq!(t, Timing::NTSC);
+        assert_eq!(t.field_ns(), 16_683_333);
+        assert_eq!(t.raster(), Raster::NTSC);
+    }
+
+    #[test]
+    fn the_pal_registers_give_the_50_hz_field_and_raster() {
+        let t = Timing::from_registers(PAL_REGS.0, PAL_REGS.1).unwrap();
+        assert_eq!(t.field_ns(), 20_000_000);
+        assert_eq!(t.raster(), Raster::PAL);
+    }
+
+    #[test]
+    fn registers_that_program_no_usable_timing_leave_ntsc() {
+        let mut v = VideoIo::default();
+        assert_eq!(v.timing(0), Timing::NTSC);
+        assert_eq!(Timing::from_registers([0; 2], [0; 2]), None);
+        // One line of one clock a field: 74 ns, which would flood the host.
+        assert_eq!(Timing::from_registers([1; 2], [1; 2]), None);
+        program(&mut v, 0, ([0xb4090; 2], [1; 2]));
+        assert_eq!(v.timing(0), Timing::NTSC);
+    }
+
+    /// Registers for two equal fields of `per_line` clocks and `n` lines.
+    fn equal_fields(per_line: u32, n: u32) -> Option<Timing> {
+        Timing::from_registers([per_line << 10; 2], [n << 10; 2])
+    }
+
+    #[test]
+    fn the_field_period_must_lie_within_10_and_40_ms() {
+        // 900 x 150 and 900 x 600 clocks a field are exactly 10 and 40 ms.
+        assert_eq!(equal_fields(900, 150).unwrap().field_ns(), 10_000_000);
+        assert_eq!(equal_fields(900, 600).unwrap().field_ns(), 40_000_000);
+        assert_eq!(equal_fields(900, 149), None);
+        assert_eq!(equal_fields(900, 601), None);
+    }
+
+    #[test]
+    fn a_field_with_no_clocks_or_no_lines_holds_no_timing() {
+        let [h, v] = [PAL_REGS.0, PAL_REGS.1];
+        // PAL's first field alone is 9.984 ms; 864 x 1000 alone is 32 ms.
+        assert_eq!(Timing::from_registers([h[0], 0], [v[0], 0]), None);
+        assert_eq!(
+            Timing::from_registers([864 << 10, 0], [1000 << 10, 0]),
+            None
+        );
+        assert_eq!(Timing::from_registers([0, h[1]], [v[0], v[1]]), None);
+        assert_eq!(Timing::from_registers(h, [v[0], 0]), None);
+        assert_eq!(Timing::from_registers(h, [0, v[1]]), None);
+    }
+
+    #[test]
+    fn an_output_timing_follows_its_own_registers() {
+        let mut v = VideoIo::default();
+        program(&mut v, 1, PAL_REGS);
+        assert_eq!(v.timing(0).field_ns(), 16_683_333);
+        assert_eq!(v.timing(1).field_ns(), 20_000_000);
+    }
+
+    #[test]
+    fn an_input_follows_the_lowest_running_output_else_output_0() {
+        let mut v = VideoIo::default();
+        program(&mut v, 0, NTSC_REGS);
+        program(&mut v, 1, PAL_REGS);
+        assert_eq!(v.timing(2).field_ns(), 16_683_333);
+        v.window_write(1, 0x00, 3, 0xf);
+        assert_eq!(v.timing(3).field_ns(), 20_000_000);
+        v.window_write(0, 0x00, 3, 0xf);
+        assert_eq!(v.timing(2).field_ns(), 16_683_333);
+    }
+
+    #[test]
+    fn the_pattern_of_a_pal_input_reaches_line_309_and_column_863() {
+        let mut m = Mem::new();
+        let mut v = VideoIo::default();
+        program(&mut v, 0, PAL_REGS);
+        v.window_write(2, 0x10, 2 << 4, 0xf);
+        v.window_write(2, 0x30, 1, 0xf);
+        // The library's PAL window ends at column 861 and line 309; the last
+        // pixel of the first field's last line is a ramp's end, white.
+        v.window_write(2, 0x40, 861 | 861 << 10, 0xf);
+        v.window_write(2, 0x50, 309 | 309 << 10, 0xf);
+        v.window_write(2, 0x70, 7 << 8, 0xf);
+        v.window_write(2, 0x00, 0x1003, 0xf);
+        input_nda(&mut m, &mut v);
+        let (second, nda) = v.field_tick(2, 2).unwrap();
+        v.move_field(2, second, nda, &mut m).ok().unwrap();
+        assert_eq!(m.ram[0x20000..0x20004], [0, 0x80, 0, 0xeb]);
     }
 }
