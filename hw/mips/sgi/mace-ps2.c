@@ -242,6 +242,9 @@ static void mace_ps2_unrealize(DeviceState *dev)
 {
     MACEPS2State *s = SGI_MACE_PS2(dev);
 
+    /* The system bus drops its reference through RCU, after we are freed. */
+    object_unparent(OBJECT(&s->keyboard));
+    object_unparent(OBJECT(&s->mouse));
     sgi_mace_ps2_free(s->rust_state);
     s->rust_state = NULL;
 }
