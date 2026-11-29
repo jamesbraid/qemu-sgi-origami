@@ -125,6 +125,7 @@ struct SGIMgrasState {
     QEMUBH *bh;
     VMChangeStateEntry *vm_state;
     bool engine_inline;         /* x-engine-inline: no engine threads */
+    bool lockless_plain;        /* x-lockless-plain: plain words, no BQL */
     bool gpu_enabled;           /* x-gpu: the engine draws on a host GPU */
     bool test_option_window;    /* x-test-option-window */
     uint8_t test_option[16];
@@ -220,6 +221,7 @@ struct SGIMgrasState {
     uint32_t test_compose_delay_ms; /* x-test-compose-delay-ms: slow compose */
     bool test_hold_bh;          /* x-test-hold-bh: no pump from the BH */
     uint64_t test_fast_polls;   /* polls answered without the BQL */
+    uint64_t test_fast_plain;   /* plain and identity words, no BQL */
     uint64_t test_fast_stores;  /* command words staged without the BQL */
     uint64_t test_slow_stores;  /* command words that took the BQL */
     uint32_t test_queue_ops;    /* x-test-queue-ops: engine queue limit */
