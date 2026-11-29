@@ -16,11 +16,11 @@
 #include "cpu.h"
 #include "internal.h"
 #include "../tcg-internal.h"
+#include "idle-detect.h"
 
 /*
  * The TCG breakpoint check for a BP_CPU breakpoint at the current PC.
- * Nothing else plants BP_CPU breakpoints on a MIPS CPU, so an unknown
- * PC is never a match.
+ * Idle detection plants them too; one these commands do not own is its.
  */
 bool mips_debug_check_breakpoint(CPUState *cs)
 {
@@ -46,6 +46,9 @@ bool mips_debug_check_breakpoint(CPUState *cs)
             (!bp->has_exccode || bp->exccode == exccode)) {
             return true;
         }
+    }
+    if (cpu->idle) {
+        mips_idle_detect_breakpoint(cpu);
     }
     return false;
 }

@@ -5,6 +5,9 @@ mips_system_ss.add(files(
   'special_helper.c',
   'tlb_helper.c',
 ))
+mips_system_ss.add(when: sgi_gpu_dep,
+  if_true: files('idle-detect.c'),
+  if_false: files('idle-detect-stub.c'))
 mips_system_ss.add(when: ['CONFIG_SEMIHOSTING'],
   if_true: files('mips-semi.c'),
   if_false: files('semihosting-stub.c')

@@ -39,6 +39,7 @@
 #ifndef CONFIG_USER_ONLY
 #include "semihosting/semihost.h"
 #include "system/memory.h"
+#include "tcg/system/idle-detect.h"
 #endif
 
 const char regnames[32][3] = {
@@ -472,6 +473,11 @@ static void mips_cpu_reset_hold(Object *obj, ResetType type)
                          (1 << CP0SC_EU) | (2 << CP0SC_C)) << 16;
     /* XKPhys (note, SegCtl2.XR = 0, so XAM won't be used) */
     env->CP0_SegCtl1 |= (CP0SC_AM_UK << CP0SC1_XAM);
+#ifdef CONFIG_TCG
+    if (cpu->idle) {
+        mips_idle_detect_reset(cpu);
+    }
+#endif
 #endif /* !CONFIG_USER_ONLY */
     if ((env->insn_flags & ISA_MIPS_R6) &&
         (env->active_fpu.fcr0 & (1 << FCR0_F64))) {
