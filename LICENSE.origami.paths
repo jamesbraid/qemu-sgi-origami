@@ -680,6 +680,9 @@ target/mips/system/r10k_addr.c
 target/mips/system/r10k_migrate.c
 target/mips/system/r10k_perf.c
 target/mips/tcg/system/debug.c
+target/mips/tcg/system/idle-detect-stub.c
+target/mips/tcg/system/idle-detect.c
+target/mips/tcg/system/idle-detect.h
 tests/audio/audio-test.h
 tests/data/mgras/char-modes.replay
 tests/data/mgras/cmap-high-byte.replay

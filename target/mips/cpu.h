@@ -1594,6 +1594,8 @@ struct ArchCPU {
     MIPSDebugBreakpoint debug_bp[MIPS_DEBUG_BREAKPOINTS];
     bool debug_bp_skip;
     uint64_t debug_bp_skip_pc;
+    /* Idle detection (tcg/system/idle-detect.c); NULL unless opted in. */
+    struct MIPSIdle *idle;
 
     /* Properties */
     bool is_big_endian;

@@ -34,6 +34,7 @@
 #include "hw/core/cpu.h"
 #include "exec/helper-proto.h"
 #include "../trace.h"
+#include "idle-detect.h"
 
 /* TLB management */
 void r4k_mips_tlb_flush_extra(CPUMIPSState *env, int first)
@@ -1372,6 +1373,9 @@ void mips_cpu_do_interrupt(CPUState *cs)
     if (cs->exception_index == EXCP_EXT_INTERRUPT &&
         (env->hflags & MIPS_HFLAG_DM)) {
         cs->exception_index = EXCP_DINT;
+    }
+    if (unlikely(cpu->idle)) {
+        mips_idle_detect_exception(cpu, last_pc);
     }
     if (cs->exception_index == EXCP_EXT_INTERRUPT) {
         trace_mips_ext_interrupt_entry(
