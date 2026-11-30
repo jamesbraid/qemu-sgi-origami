@@ -2,7 +2,7 @@
 /* Copyright (c) 2026 James Braid */
 #ifndef TESTS_CRIME_TEXTURE_361_REFERENCE_H
 #define TESTS_CRIME_TEXTURE_361_REFERENCE_H
-#include "hw/mips/sgi/crime-texture.h"
+#include "crime-sampler-api.h"
 typedef struct PreviousTexture PreviousTexture;
 PreviousTexture *previous_texture_new(const uint64_t *p, const uint64_t *tlb,
                                       int x, int y, bool point,

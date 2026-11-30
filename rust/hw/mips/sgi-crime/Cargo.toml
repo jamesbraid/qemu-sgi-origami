@@ -12,7 +12,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [lib]
-# "staticlib" is for the C unit test that links the resolver directly.
+# "staticlib" is for the C unit tests that link the crate directly.
 crate-type = ["lib", "staticlib"]
 
 [lints]

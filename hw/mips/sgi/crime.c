@@ -3105,10 +3105,10 @@ static MemTxResult crime_render_de_commit(SGICrimeState *s, hwaddr offset,
         if (!triangle || geometry.samples > CRIME_TEXTURE_MAX_FRAGMENTS) {
             return crime_transfer_fail(offset, "unsupported texture primitive");
         }
-        texture = crime_texture_new(p, s->render.texture,
-                                     geometry.shade_anchor[0],
-                                     geometry.shade_anchor[1], false,
-                                     crime_texture_ram, s);
+        texture = sgi_crime_texture_new(p, s->render.texture,
+                                        geometry.shade_anchor[0],
+                                        geometry.shade_anchor[1], false,
+                                        crime_texture_ram, s);
         if (!texture) {
             return crime_transfer_fail(offset, "unsupported texture state");
         }
@@ -3391,7 +3391,8 @@ static MemTxResult crime_render_de_commit(SGICrimeState *s, hwaddr offset,
                 !crime_triangle_shade(p, &geometry, cx, cy, &color)) {
                 return crime_transfer_fail(offset, "shade arithmetic overflow");
             }
-            if (texture && !crime_texture_sample(texture, cx, cy, &color)) {
+            if (texture &&
+                !sgi_crime_texture_sample(texture, cx, cy, &color)) {
                 return crime_transfer_fail(offset, "invalid texture sample");
             }
             alpha_pass = !alpha ||

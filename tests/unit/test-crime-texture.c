@@ -3,8 +3,7 @@
 #include "qemu/osdep.h"
 #include "qemu/host-utils.h"
 #include "qemu/bswap.h"
-#include "hw/mips/sgi/crime-rational.h"
-#include "hw/mips/sgi/crime-texture.h"
+#include "crime-sampler-api.h"
 #include "crime-rational-reference.h"
 #include "crime-rational-vectors.h"
 #include "crime-rational-361-reference.h"
@@ -218,7 +217,7 @@ static void test_point_constant(void)
     for (unsigned omitted = 0; omitted < ARRAY_SIZE(derivatives); omitted++) {
         /* A preceding command leaves one nonzero derivative behind. */
         p[derivatives[omitted] / 4] = 1;
-        g_autoptr(CrimeTexture) stale = crime_texture_new(
+        g_autoptr(CrimeTexture) stale = sgi_crime_texture_new(
             p, tlb, 0, 0, true, texture_ram, ram);
         g_assert_null(stale);
         p[derivatives[omitted] / 4] = 0;
@@ -230,38 +229,40 @@ static void test_point_constant(void)
         bool sampled = false;
         allocation_failure = failure;
         allocation_count = 0;
-        t = crime_texture_new(p, tlb, 0, 0, true, texture_ram, ram);
+        sgi_crime_test_fail_allocation(failure);
+        t = sgi_crime_texture_new(p, tlb, 0, 0, true, texture_ram, ram);
         if (t) {
-            sampled = crime_texture_sample(t, 0, 0, &color);
+            sampled = sgi_crime_texture_sample(t, 0, 0, &color);
         }
         allocation_failure = -1;
+        sgi_crime_test_fail_allocation(-1);
         g_assert_false(sampled);
         g_assert_cmphex(color, ==, 0x12345678);
-        crime_texture_free(t);
+        sgi_crime_texture_free(t);
     }
 #endif
 #ifdef CRIME_TEXTURE_TEST
     for (unsigned limit = 0; limit < 3; limit++) {
-        g_autoptr(CrimeTexture) t = crime_texture_new(
+        g_autoptr(CrimeTexture) t = sgi_crime_texture_new(
             p, tlb, 0, 0, true, texture_ram, ram);
         uint32_t color = 0x12345678;
         g_assert_nonnull(t);
-        crime_texture_test_work(t,
+        sgi_crime_texture_test_work(t,
             limit == 0 ? CRIME_TEXTURE_MAX_FRAGMENTS : 0,
             limit == 1 ? CRIME_TEXTURE_MAX_TAPS : 0,
             limit == 2 ? CRIME_TEXTURE_MAX_SNAPSHOT : 0);
-        g_assert_false(crime_texture_sample(t, 0, 0, &color));
+        g_assert_false(sgi_crime_texture_sample(t, 0, 0, &color));
         g_assert_cmphex(color, ==, 0x12345678);
         g_assert_cmphex(ldl_be_p(ram + 0xfc00), ==, 0x2371b9d5);
     }
 #endif
     {
-        g_autoptr(CrimeTexture) t = crime_texture_new(
+        g_autoptr(CrimeTexture) t = sgi_crime_texture_new(
             p, tlb, 17, -31, true, texture_ram, ram);
         g_assert_nonnull(t);
         for (int x = -4; x <= 4; x++) {
             uint32_t color = 0x12345678;
-            g_assert_true(crime_texture_sample(t, x, 3 * x, &color));
+            g_assert_true(sgi_crime_texture_sample(t, x, 3 * x, &color));
             g_assert_cmphex(color, ==, 0x2371b9d5);
         }
     }
@@ -356,9 +357,9 @@ static void test_texture_axis_setup64(void)
                     bool expected_ok = texture_axis_setup_reference(
                         value, sizes[s], wrap, linear, &expected_index,
                         expected_weights);
-                    int result =
-                        crime_texture_test_setup_axis64(&value, sizes[s], wrap,
-                            linear, &actual_index, actual_weights);
+                    int result = sgi_crime_texture_test_setup_axis64(
+                        &value, sizes[s], wrap, linear, &actual_index,
+                        actual_weights);
 
                     if (!expected_ok) {
                         g_assert_cmpint(result, ==,
@@ -386,7 +387,7 @@ static void test_texture_axis_setup64(void)
         };
         CrimeRational weights[2];
         int64_t index;
-        g_assert_cmpint(crime_texture_test_setup_axis64(
+        g_assert_cmpint(sgi_crime_texture_test_setup_axis64(
             &wide, 4, 0, true, &index, weights), ==,
             CRIME_TEXTURE_SETUP64_FALLBACK);
     }
@@ -831,12 +832,12 @@ static void test_texture_coordinate_rational(void)
                         }
                         p[0x130 / 4] = -p[0x130 / 4];
                     }
-                    g_autoptr(CrimeTexture) texture = crime_texture_new(
+                    g_autoptr(CrimeTexture) texture = sgi_crime_texture_new(
                         p, tlb, 597, 621, false, sampler_ram, &ram);
                     g_assert_nonnull(texture);
                     for (unsigned v = 0; v < ARRAY_SIZE(point); v++) {
                         CrimeRational actual[2], expected[2];
-                        bool ok = crime_texture_test_coordinates(
+                        bool ok = sgi_crime_texture_test_coordinates(
                             texture, point[v][0], point[v][1], actual);
                         bool reference = texture_coordinates_reference(
                             p, 597, 621, point[v][0], point[v][1], expected);
@@ -869,10 +870,11 @@ static void test_texture_coordinate_rational(void)
             p[0x128 / 4] = INT64_MAX;
             p[0x130 / 4] = negative_q ? (uint64_t)(int64_t)INT32_MIN :
                                          INT32_MAX;
-            g_autoptr(CrimeTexture) texture = crime_texture_new(
+            g_autoptr(CrimeTexture) texture = sgi_crime_texture_new(
                 p, tlb, 597, 621, false, sampler_ram, &ram);
             g_assert_nonnull(texture);
-            bool ok = crime_texture_test_coordinates(texture, 597, 621, actual);
+            bool ok = sgi_crime_texture_test_coordinates(
+                texture, 597, 621, actual);
             bool reference_ok = texture_coordinates_reference(
                 p, 597, 621, 597, 621, reference);
 
@@ -903,12 +905,12 @@ static void test_texture_coordinate_rational(void)
             p[0x130 / 4] = 0;
             p[0x158 / 4] = p[0x15c / 4] = 0;
         }
-        g_autoptr(CrimeTexture) texture = crime_texture_new(
+        g_autoptr(CrimeTexture) texture = sgi_crime_texture_new(
             p, tlb, 597, 621, false, sampler_ram, &ram);
         g_assert_nonnull(texture);
         actual[0] = actual[1] = crime_rational(7, 11);
         expected[0] = expected[1] = crime_rational(7, 11);
-        bool ok = crime_texture_test_coordinates(
+        bool ok = sgi_crime_texture_test_coordinates(
             texture, 598, 621, actual);
         bool reference = texture_coordinates_reference(
             p, 597, 621, 598, 621, expected);
@@ -939,18 +941,19 @@ static void test_texture_fallback_tap_failure(void)
     sampler_state(p, tlb);
     p[0x110 / 4] &= ~((3U << 4) | (3U << 2));
     ram.data = data;
-    g_autoptr(CrimeTexture) t = crime_texture_new(
+    g_autoptr(CrimeTexture) t = sgi_crime_texture_new(
         p, tlb, 0, 0, false, sampler_ram, &ram);
     g_assert_nonnull(t);
     for (unsigned axis = 0; axis < 2; axis++) {
-        g_assert_cmpint(crime_texture_test_setup_axis64(
+        g_assert_cmpint(sgi_crime_texture_test_setup_axis64(
             &coordinate[axis], 4, 0, true, &index, weights), ==,
             CRIME_TEXTURE_SETUP64_FALLBACK);
     }
     for (unsigned c = 0; c < 4; c++) {
         result[c] = crime_rational(7, 11);
     }
-    g_assert_false(crime_texture_test_level(t, coordinate, 4, true, result));
+    g_assert_false(sgi_crime_texture_test_level(t, coordinate, 4, true,
+                                                result));
     g_assert_cmpuint(ram.attempts, ==, 2);
     g_assert_cmpuint(ram.reads, ==, 1);
 }
@@ -975,12 +978,12 @@ static int64_t sampler_measure(bool previous, unsigned count, bool white,
             result = (result ^ color) * UINT64_C(0x100000001b3);
         }
     } else {
-        g_autoptr(CrimeTexture) t = crime_texture_new(
+        g_autoptr(CrimeTexture) t = sgi_crime_texture_new(
             p, tlb, 597, 621, false, sampler_ram, ram);
         g_assert_nonnull(t);
         for (unsigned i = 0; i < count; i++) {
             uint32_t color = white ? UINT32_MAX : 0x91b3d5f7U ^ i * 0x12345U;
-            g_assert_true(crime_texture_sample(t, 320 + i % 32,
+            g_assert_true(sgi_crime_texture_sample(t, 320 + i % 32,
                                                528 + i / 32, &color));
             result = (result ^ color) * UINT64_C(0x100000001b3);
         }
@@ -1070,7 +1073,7 @@ static void test_sampler_matrix(void)
                             p[index] = (uint32_t)-p[index];
                         }
                     }
-                    g_autoptr(CrimeTexture) t = crime_texture_new(
+                    g_autoptr(CrimeTexture) t = sgi_crime_texture_new(
                         p, tlb, 597, 621, false, sampler_ram, &current);
                     g_autoptr(Frozen82Texture) previous = frozen82_texture_new(
                         p, tlb, 597, 621, false, sampler_ram, &old);
@@ -1082,7 +1085,7 @@ static void test_sampler_matrix(void)
                     }
                     for (unsigned i = 0; i < ARRAY_SIZE(points); i++) {
                         uint32_t a = 0x91b3d5f7 ^ i * 0x12345U, b = a;
-                        bool ok = crime_texture_sample(t, points[i][0],
+                        bool ok = sgi_crime_texture_sample(t, points[i][0],
                                                        points[i][1], &a);
                         bool ref = frozen82_texture_sample(previous,
                             points[i][0], points[i][1], &b);
@@ -1114,7 +1117,7 @@ static bool environment_compare(CrimeTexture *t, Frozen82Texture *previous,
                               &reference[alias - 4].denominator.word[0];
     }
     uint32_t before = *out;
-    ok = crime_texture_test_environment(t, current, out);
+    ok = sgi_crime_texture_test_environment(t, current, out);
     ref = frozen82_texture_test_environment(previous, reference, expected);
     g_assert_cmpint(ok, ==, ref);
     g_assert_cmphex(*out, ==, *expected);
@@ -1155,7 +1158,7 @@ static void test_environment_boundaries(void)
                             formats[format][1] << 18 | function;
             p[0x168 / 4] = 0xff007f80;
             SamplerRam ram = { 0 };
-            g_autoptr(CrimeTexture) t = crime_texture_new(
+            g_autoptr(CrimeTexture) t = sgi_crime_texture_new(
                 p, tlb, 597, 621, false, sampler_ram, &ram);
             g_autoptr(Frozen82Texture) previous = frozen82_texture_new(
                 p, tlb, 597, 621, false, sampler_ram, &ram);
@@ -1228,7 +1231,7 @@ static void test_environment_boundaries(void)
             p[0x110 / 4] &= ~((15U << 20) | (3U << 18) | 3U);
             p[0x110 / 4] |= type << 20 | 1U << 18 | 2;
             p[0x168 / 4] = e * 0x01010101U;
-            g_autoptr(CrimeTexture) t = crime_texture_new(
+            g_autoptr(CrimeTexture) t = sgi_crime_texture_new(
                 p, tlb, 597, 621, false, sampler_ram, &ram);
             g_autoptr(Frozen82Texture) previous = frozen82_texture_new(
                 p, tlb, 597, 621, false, sampler_ram, &ram);
@@ -1245,7 +1248,8 @@ static void test_environment_boundaries(void)
             }
             if (!e) {
                 uint32_t color = UINT32_MAX;
-                g_assert_true(crime_texture_test_environment(t, texel, &color));
+                g_assert_true(sgi_crime_texture_test_environment(
+                    t, texel, &color));
                 g_assert_cmphex(color, ==, type == 6 ? 0 : 0x000000ff);
             }
         }

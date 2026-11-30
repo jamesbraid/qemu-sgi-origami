@@ -24,7 +24,7 @@ fork_unit_tests = [
   'test-sgi-kona-mesa-provider',
   'test-sgi-renderer', 'test-sgi-renderer-gl',
   'test-sgi-render-resource', 'test-sgi-egl-display', 'test-sgi-video-port',
-  'test-sgi-gbe-scan',
+  'test-sgi-gbe-scan', 'test-crime-texture-differential',
   'test-sgi-video-source',
 ]
 
@@ -66,9 +66,6 @@ tests = {
   'test-ia64-decode': ['../../target/ia64/decoder.c',
                        '../../target/ia64/decode/decode.c'],
   'test-mips-cp0-cause': [],
-  'test-crime-texture': ['../../hw/mips/sgi/crime-texture.c',
-                         'crime-texture-361-reference.c',
-                         'crime-texture-82-reference.c'],
   'rcutorture': [],
   'test-rcu-list': [],
   'test-rcu-simpleq': [],
@@ -375,7 +372,13 @@ if have_ga and host_os in ['freebsd', 'linux']
 endif
 
 if have_rust and have_system
-  tests += {'test-sgi-gbe-scan': ['gbe-scan-reference.c', sgi_crime_dep]}
+  tests += {
+    'test-sgi-gbe-scan': ['gbe-scan-reference.c', sgi_crime_dep],
+    'test-crime-texture': ['crime-texture-361-reference.c',
+                           'crime-texture-82-reference.c', sgi_crime_dep],
+    'test-crime-texture-differential': ['crime-texture-baseline.c',
+                                        sgi_crime_dep],
+  }
 endif
 
 test_env = environment()
@@ -438,10 +441,10 @@ foreach test_name, extra: tests
                    'test-sgi-odyssey-native-mesa']
     test_c_args += ['-ffp-contract=off']
   endif
-  if test_name == 'test-crime-texture'
+  if test_name in ['test-crime-texture', 'test-crime-texture-differential']
     test_c_args += ['-DCRIME_TEXTURE_TEST']
   endif
-  if test_name == 'test-crime-texture' and meson.get_compiler('c').has_link_argument('-Wl,--wrap=g_try_malloc')
+  if test_name in ['test-crime-texture', 'test-crime-texture-differential'] and meson.get_compiler('c').has_link_argument('-Wl,--wrap=g_try_malloc')
     test_link_args = ['-Wl,--wrap=g_try_malloc', '-Wl,--wrap=g_try_malloc0',
                       '-Wl,--wrap=g_try_malloc0_n']
     test_c_args += ['-DCRIME_TEXTURE_ALLOCATION_WRAP']

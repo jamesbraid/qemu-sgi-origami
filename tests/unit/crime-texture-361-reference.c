@@ -3,7 +3,7 @@
 /* Frozen361 sampler and arithmetic for complete old/new comparisons. */
 #include "qemu/osdep.h"
 #include "qemu/host-utils.h"
-#include "hw/mips/sgi/crime-rational.h"
+#include "crime-sampler-api.h"
 #include "crime-rational-361-reference.h"
 #include "crime-texture-361-reference.h"
 #define CrimeTexture PreviousTexture
