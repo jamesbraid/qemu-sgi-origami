@@ -33,6 +33,11 @@ jobs:
         username: ${{ vars.CI_REGISTRY_USER }}
         password: ${{ secrets.CI_BOT_TOKEN }}
     steps:
+      - name: note that the job started
+        run: |
+          mkdir -p "$RUNNER_TEMP/nightly-progress"
+          touch "$RUNNER_TEMP/nightly-progress/started"
+
       - name: check Docker access
         run: |
           command -v docker >/dev/null || {
@@ -92,6 +97,9 @@ jobs:
                     --gdb=/usr/bin/gdb-multiarch
                 ninja
               '
+
+      - name: note that the tests are next
+        run: touch "$RUNNER_TEMP/nightly-progress/tests"
 
       - name: run the selected functional tests
         env:
@@ -211,3 +219,39 @@ jobs:
             !build-nightly/tests/functional/**/scratch/**
           if-no-files-found: warn
           retention-days: 7
+
+      - name: report how far the job got
+        if: ${{ always() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v3
+        with:
+          name: nightly-progress
+          path: ${{ runner.temp }}/nightly-progress
+          if-no-files-found: ignore
+          retention-days: 1
+
+  # Names how far a failed nightly got; it skips green nights and uses a public
+  # image, so neither a pass nor a registry outage depends on it.
+  outcome:
+    needs: functional
+    if: ${{ always() && needs.functional.result != 'success' && github.server_url != 'https://github.com' }}
+    runs-on: podman-general
+    timeout-minutes: 10
+    container:
+      image: node:22-bookworm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # No artifact means no step of the functional job reported in.
+      - uses: actions/download-artifact@v3
+        continue-on-error: true
+        with:
+          name: nightly-progress
+          path: nightly-progress
+
+      - name: say how far the functional job got
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci/sgi-check nightly-outcome nightly-progress

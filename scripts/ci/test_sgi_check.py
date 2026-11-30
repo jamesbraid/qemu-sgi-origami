@@ -1094,5 +1094,44 @@ class PinImageScript(unittest.TestCase):
                 self.assertTrue(create.endswith('sha256:img true'))
 
 
+class NightlyOutcome(unittest.TestCase):
+    def verdict(self, result, *markers, progress=True):
+        env = {'NEEDS': json.dumps({'functional': {'result': result}})}
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, env):
+            for marker in markers:
+                (Path(tmp) / marker).touch()
+            # An artifact that was never uploaded leaves no directory.
+            args = argparse.Namespace(
+                progress=Path(tmp) if progress else Path(tmp) / 'absent')
+            with self.assertRaises(SystemExit) as raised:
+                sgi_check.nightly_outcome(args)
+        return str(raised.exception)
+
+    def test_no_marker_is_did_not_start(self):
+        for result in ('failure', 'cancelled'):
+            with self.subTest(result=result):
+                self.assertIn('time limit', self.verdict(result))
+                self.assertIn('did not start',
+                              self.verdict(result, progress=False))
+
+    def test_failure_before_the_tests(self):
+        got = self.verdict('failure', 'started')
+        self.assertIn('before the tests', got)
+        self.assertNotIn('did not start', got)
+
+    def test_failure_in_the_tests(self):
+        got = self.verdict('failure', 'started', 'tests')
+        self.assertIn('in the tests', got)
+        self.assertNotIn('did not start', got)
+
+    def test_missing_job_is_did_not_start(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {'NEEDS': '{}'}), \
+                self.assertRaises(SystemExit) as raised:
+            sgi_check.nightly_outcome(argparse.Namespace(progress=Path(tmp)))
+        self.assertIn('did not start', str(raised.exception))
+
+
 if __name__ == '__main__':
     unittest.main()
