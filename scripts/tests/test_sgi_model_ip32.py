@@ -5,6 +5,7 @@ import json
 import pathlib
 import sys
 import unittest
+import yaml
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from sgi_model.model_compile import CompileError, compile_model
 from sgi_model.model_qemu import render_qemu_inputs
@@ -168,6 +169,19 @@ class IP32CatalogueTests(unittest.TestCase):
         cpu_model["identity"]["clock_mhz"] = 195
         with self.assertRaises(CompileError):
             compile_model(model)
+
+    def test_o2plus_is_a_thin_layer_over_the_o2_product(self):
+        layers = MODELS / "layers"
+        thin = yaml.safe_load((layers / "products/o2plus.yaml").read_text())
+        self.assertEqual(set(thin["layer"]), {
+            "kind", "id", "extends", "cpu_selection", "data"})
+        self.assertFalse((layers / "modules/o2plus.yaml").exists())
+        plus = load_checked_system_model(MODELS / "o2plus.yaml",
+                                         model_schema=schema(MODELS))
+        # Only the processor module differs from the O2's parts.
+        others = lambda m: [c for c in m["components"] if c["id"] != "cpu0"]
+        self.assertEqual(others(plus), others(self.model()))
+        self.assertEqual(plus["composition"]["product"], "o2plus")
 
     def test_reset_words_come_from_the_architecture_layer(self):
         for name, part, word in (("o2", "r10000", 0x00198603),

@@ -95,7 +95,9 @@ fits its first module.
 
 Every other part is the same in both. The catalogue's configurations
 ``o2`` and ``o2plus`` (``hw/mips/sgi/models/o2.yaml`` and
-``o2plus.yaml``) describe these two selections.
+``o2plus.yaml``) describe these two selections from one set of layers:
+the O2+ product layer extends the O2's and changes only the name and the
+default processor module.
 
 .. _sgi-ip32-processor:
 
