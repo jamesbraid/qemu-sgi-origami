@@ -17,12 +17,15 @@ from . import model_composition
 from . import model_graphics
 
 
-def _cpu_variant_pair(value: Any, label: str) -> dict[str, int]:
-    if (not isinstance(value, dict) or set(value) - CPU_VARIANT_FIELDS or
+def _cpu_variant_pair(value: Any, label: str) -> dict[str, Any]:
+    if (not isinstance(value, dict) or
+            set(value) - CPU_VARIANT_FIELDS - {"part"} or
             not isinstance(value.get("clock_mhz"), int) or
             not isinstance(value.get("cache_mib"), int)):
-        raise ResolutionError(f"{label} must name only clock_mhz and cache_mib")
-    return {"clock_mhz": value["clock_mhz"], "cache_mib": value["cache_mib"]}
+        raise ResolutionError(
+            f"{label} must name only clock_mhz, cache_mib and optionally part")
+    return {key: value[key] for key in ("part", "clock_mhz", "cache_mib")
+            if key in value}
 
 
 CPU_IDENTITY_FIELDS = ("processor_identification", "fpu_identification", "cache_clock_mhz")
@@ -78,7 +81,11 @@ def _attach_cpu_selection(
                 f"CPU component '{slot}' authors {sorted(catalogued & set(identity))[0]} "
                 "directly; cpu_selection must supply it"
             )
-        part = component.get("hardware_kind")
+        part = default.get("part", component.get("hardware_kind"))
+        if part != component.get("hardware_kind"):
+            # A preset fits another part in the module's CPU slot.
+            component["hardware_kind"] = part
+            component["name"] = f"{part.upper()} processor"
         entry = catalogue_by_part.get(part)
         if entry is None:
             raise ResolutionError(
@@ -307,6 +314,16 @@ def _read_yaml(path: pathlib.Path, what: str) -> dict[str, Any]:
     return document
 
 
+def _overlay(base: dict[str, Any], over: dict[str, Any]) -> dict[str, Any]:
+    """@over on top of @base: mappings merge, anything else replaces."""
+    for key, value in over.items():
+        if isinstance(base.get(key), dict) and isinstance(value, dict):
+            _overlay(base[key], value)
+        else:
+            base[key] = value
+    return base
+
+
 def _layer(path: pathlib.Path, document: dict[str, Any] | None = None) -> dict[str, Any]:
     if document is None:
         document = _read_yaml(path, "layer")
@@ -315,6 +332,15 @@ def _layer(path: pathlib.Path, document: dict[str, Any] | None = None) -> dict[s
     layer = document.get("layer")
     if not isinstance(layer, dict):
         raise ResolutionError(f"layer '{path}' has no layer mapping")
+    if "extends" in layer:
+        # A preset: the base layer of the same kind with its own fields on top.
+        base_id = layer.pop("extends")
+        base = _layer(path.with_name(f"{base_id}.yaml"))
+        if base.get("kind") != layer.get("kind"):
+            raise ResolutionError(
+                f"layer '{path}' extends '{base_id}', which is not a "
+                f"{layer.get('kind')}")
+        layer = _overlay(base, layer)
     kind = layer.get("kind")
     ident = layer.get("id")
     if kind not in KNOWN_KINDS:

@@ -3,5 +3,5 @@ configuration_version: 1
 layers:
 - layers/architectures/ip32.yaml
 - layers/assemblies/ip32.yaml
-- layers/modules/o2plus.yaml
+- layers/modules/o2.yaml
 - layers/products/o2plus.yaml
