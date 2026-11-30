@@ -3538,6 +3538,9 @@ static void mtree_info_flatview(bool dispatch_tree, bool owner)
         if (!fv_address_spaces) {
             fv_address_spaces = g_array_new(false, false, sizeof(as));
             g_hash_table_insert(views, view, fv_address_spaces);
+        } else {
+            /* The table holds one reference per view; drop the extra one. */
+            flatview_unref(view);
         }
 
         g_array_append_val(fv_address_spaces, as);
