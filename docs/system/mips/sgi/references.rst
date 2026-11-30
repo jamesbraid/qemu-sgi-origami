@@ -1348,6 +1348,11 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 ``ip30-kernel-6.5.13f``
    *IP30 kernel of IRIX 6.5.13f*. Silicon Graphics. Firmware, cited by address. For Octane and Octane2 IP30 installed kernel. Version 6.5.13. Found on IRIX 6.5.13f (maintenance release f) installation of the IP30 kernel, a linked image; addresses are virtual addresses in it. Hashed as the payload image. SHA-256 ``5ab52e7574ef157af434805d7251ee731691eea4a8f090da8b44b419aa348bcc``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-ip30-kernel-6-5-13f-video:
+
+``ip30-kernel-6.5.13f-video``
+   *IP30 kernel of IRIX 6.5.13f with the Octane video driver*. Silicon Graphics. Firmware, cited by address. For Octane IP30 installed kernel with the Octane Digital Video option's driver linked in. Version 6.5.13. Found on the IRIX 6.5.13f installed kernel, /unix (9,578,008 bytes), after the 6.5.13 IMPACT video and digital media overlays were installed and the guest rebooted, so the video driver is linked in; the hash covers the whole file, a linked image, and addresses are virtual addresses in it. Hashed as the container image. SHA-256 ``2fedc90efea6785c487dea408b1a17323d4947c474b0114edfb1eeef3f7b7169``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-ip30-kernel-6-5-21:
 
 ``ip30-kernel-6.5.21``
@@ -1412,6 +1417,16 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 
 ``l1-firmware-1.44.0-mips``
    *L1 system controller firmware, MIPS 2MB image*. Silicon Graphics. Firmware, cited by address. For Origin 3000 C-brick and Origin 3900 Cx-brick L1 controllers. Version 1.44. Banner ``1.44.0, label MIPS 2MB image``. Found on IRIX 6.5.30 installation media, composite L1 firmware file l1.bin (the MIPS 2MB package). Hashed as the payload image. SHA-256 ``ac81f501f01c6789e756ab1f5ec69fadb1e4c04225511d541340831686e04e70``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-libvl-6-5-13-ip30:
+
+``libvl-6.5.13-ip30``
+   *IRIX video library for the Octane video option*. Silicon Graphics. Firmware, cited by address. For IRIX 6.5.13 video library (libvl) for the Octane Digital Video option. Version 6.5.13. Found on the same installation, /usr/lib32/dmedia/arch/videodvl/libvl.so.1 (172,460 bytes); addresses are virtual addresses in the shared object, which is prelinked at 0x0bfd0000. Hashed as the container image. SHA-256 ``80b4fb3a9eafa7bc4bf24bbfa10af114a3bd082d0df8647ad5002ce1a135e20b``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-smoke-5-0-ip30:
+
+``smoke-5.0-ip30``
+   *Discreet Smoke 5.0 application for IP30*. Discreet Logic. Firmware, cited by address. For Discreet Smoke 5.0 for IRIX 6.5 on IP30, application binary. Version 5.0. Found on the Smoke 5.0 installation, /usr/discreet/smoke\_5.0/bin/smoke\_IRIX\_6.5\_ip30 (34,050,584 bytes); addresses are virtual addresses in the executable. Hashed as the container image. SHA-256 ``ea2326969aae373f409be6bcc4a3625399f720524c18a0154815b806f6268160``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-sonic-dsp-programs-5-0:
 

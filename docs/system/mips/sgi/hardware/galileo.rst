@@ -332,12 +332,20 @@ for capture mode 0, which Smoke 5.0's Input Clip uses: the driver queues each
 frame buffer as two requests, a page list for each of its two fields written
 to the page list register one after the other, the first with bit 48 set, and
 completes the buffer on the second end of DMA, so the video library's
-transfer-complete event comes every two requests. The IMPACT Video
-Programmer's Guide, 007-3182-003, Table 4-1, gives that event once per video
-unit, a field or a frame by capture type; the frame period comes from the
-driver's count and Smoke's runs. The same length for playback and for capture
-mode 4 is *inferred* (mode 4 is counted twice like mode 0; no playback path
-was read), and a buffer with one list, whose count is one, is not shown. Each
+transfer-complete event comes every two requests. The expected count of ends is
+1, doubled for mode 0 (:src:`ip30-kernel-6.5.13f-video 0xa800000020125ca8`,
+:src:`ip30-kernel-6.5.13f-video 0xa80000002012a710`), and the buffer keeps a
+second page list only when a flag in the request is set (the test at
+:src:`ip30-kernel-6.5.13f-video 0xa800000020125ce4`, the store at
+:src:`ip30-kernel-6.5.13f-video 0xa800000020125cf0`). The alternating page list
+writes are in the model's register trace of the guest (a *software expectation*
+of the guest, from a model run). The IMPACT Video Programmer's Guide,
+007-3182-003, Table 4-1, gives that event once per video unit, a field or a
+frame by capture type; the frame period comes from the driver's count and
+Smoke's runs. The same length for playback and for capture mode 4 is *inferred*
+(mode 4 is counted twice like mode 0; no playback path was read). The doubling
+tests the mode and not the flag, so a buffer with one list in mode 0 or 4 still
+expects two ends; what the driver programs for one list is not shown. Each
 request still moves a whole frame into its page list (*approximation*: what a
 one-field request carries is *unknown*; both lists of a buffer are 86
 entries). A capture advances the source by one frame per pair: a request whose
@@ -362,8 +370,7 @@ fails the request in either direction (*approximation*). A frame is the lines
 of all the vparam counts at the stride. A pixel is three bytes, B G R, with
 the lines back to back, so a frame fills three quarters of the stride's worth
 of pages. Smoke 5.0's buffers decoded that way, read from guest memory on the
-model, give the clip's own picture (*inferred*; the IRIX 6.5 video library
-names the packing ``bgr_8_p``, a *software expectation*). The model converts
+model, give the clip's own picture (*inferred*). The model converts
 it to studio-range BT.601 4:2:2 (*approximation*: other formats are not read;
 the colour space follows the board's colour space converter, whose settings
 the model does not read). The frame is 30000/1001 per second, bottom field
@@ -388,24 +395,34 @@ QEMU's translation buffer, and the graphics model rasterising a pixel write
 while it holds the big QEMU lock. A late field reads to the driver as a missed
 field. The default stays one vertical per field: the driver steps its media
 clock by the field counter, which advances by one per pulse, so a longer
-period is a workaround, not hardware. The shipped IRIX 6.5 video driver uses
-16,683,350 ns for an NTSC field (*software expectation*). The model uses
-16683333 ns, exactly 1001/30000/2 (*approximation*, as above); the 17 ns
-difference does not reach the field counter.
+period is a workaround, not hardware. The 6.5.13f video driver stores
+16,683,350 ns as a channel's field period, at offset ``0x178`` of the channel
+block (:src:`ip30-kernel-6.5.13f-video 0xa800000020129b6c`,
+:src:`ip30-kernel-6.5.13f-video 0xa800000020129b70`, stored at
+:src:`ip30-kernel-6.5.13f-video 0xa800000020129b78`), and 20,000,000 ns on the
+other side of a byte test (:src:`ip30-kernel-6.5.13f-video 0xa8000000201299e0`,
+:src:`ip30-kernel-6.5.13f-video 0xa8000000201299e8`,
+:src:`ip30-kernel-6.5.13f-video 0xa8000000201299f8`) (*software expectation*
+for the values; that they are the NTSC and PAL field periods is *inferred*).
+The model uses 16683333 ns, exactly 1001/30000/2 (*approximation*, as above);
+the 17 ns difference does not reach the field counter.
 
-Smoke also logs ``vlSetControl failed (CSC)``, once for the playback input
-packing and once for the capture output packing. On the real board too, as
-far as the shipped IRIX 6.5 video library goes (*software expectation*):
-Smoke asks for packing 32 (``bgr_8_p``) on the colour space converter's
-input, the converter's packing list does not include 32, and the video
-daemon substitutes the first, ``rgba_8``, returns the error and still
-applies it. The model therefore must not accept 32 there. Whether the
-memory node's own packing control accepts 32 is *unknown*. On the model
-every driver call around it returns success. The converter's tables reach
-it through a graphics-board DMA (writes to graphics ``0x81018`` = ``0xc``,
-``0x81010`` = ``0x11``, ``0x81000`` = a descriptor, then a poll of bit 12
-of ``0x20000``; *software expectation*); the model completes it at once,
-with the bit reading clear, and does not deliver the table bytes, so the
+Smoke also logs ``vlSetControl failed (CSC)`` on the model. The guest's request
+trace of Output Clip (a ``par`` of the video daemon and Smoke on the model; no
+image address, and the video daemon was not read) shows the colour space
+converter's input packing set to 32 getting an error reply, packing control 7
+of node 1 set to 32 getting one too, and the converter's output packing set to
+5 succeeding, with every ioctl in the window returning success (*software
+expectation* of the guest, from a model run). Why the daemon refuses 32, and
+whether it would on hardware, is *unknown*. On the model every driver call
+around it returns success. The guest's graphics trace on the model (a model
+run, with no image address) shows writes to graphics
+``0x81018`` = ``0xc``, ``0x81010`` = ``0x11`` and ``0x81000`` = a descriptor,
+then reads of bit 12 of ``0x20000`` (*software expectation* of the guest, from
+a model run). Whether these writes load the converter's tables is *unknown*,
+because the converter's register traces and these writes are not correlated,
+and so is whether bit 12 is a busy flag. The model completes the sequence at
+once, with the bit reading clear, and does not deliver table bytes, so the
 converter keeps its power-on table and the model does not apply it to the
 frame (*approximation*).
 
@@ -419,36 +436,51 @@ for it: the registers, the page list, the event order and the field counter,
 the grid of verticals, the end of DMA as its own interrupt. A capture
 request differs in what the end of DMA does and in two bits.
 
-Software expectation, from the shipped IRIX 6.5 video driver, video library,
-video daemon and Smoke 5.0. Smoke 5.0's Input Clip on the model wrote interrupt
-enable ``0x2f1b`` to both channels, not ``0x211``, so the base is not
-confirmed by a trace:
+The software expectations below were read from three shipped images of one
+guest, an Octane with IRIX 6.5.13f and its video overlays: the kernel with the
+video driver linked in (:src:`ip30-kernel-6.5.13f-video`), the video library
+(:src:`libvl-6.5.13-ip30`) and the Smoke 5.0 application
+(:src:`smoke-5.0-ip30`). The video daemon, other IRIX releases and other Smoke
+releases were not read. The register values below are what the guest wrote in
+the model's register trace of Smoke 5.0 on that guest: a model run, not a
+capture of hardware.
 
-- Clip capture uses a channel in the write direction. It is set up by the
-  same request as playback.
-- The capture interrupt bits are vertical (status bit 0), trigger (bit 4) and
-  error (bit 9), with a base of ``0x211``; playback's base is ``0x2f1b``.
-- The horizontal, vertical and stride parameters read as for playback
-  (``0x05a00110``: start 272, width 1440 bytes; line 17 and 243 lines a field),
-  and one descriptor builder serves both directions.
-- On completion the driver invalidates the cache and builds a record of
-  time stamp, media stream count, address and length, which Smoke reads.
-- Smoke's frame tick is a completed buffer transfer, which the video library
-  makes from the end of DMA, so every capture request must end as a playback
-  one does. The library's event mask drops only the three vertical-retrace
-  events; its sync loop tolerates a lost sequence and aborts on an
-  unexpected event.
-- Setup word bits: 14 is the input round, 46 the round type (0 simple, 1
-  dynamic) and 47 the dynamic-round mode (0 repeat, 1 free), all capture
-  only; 5 (output blank), 15 (output expand) are playback only. Bit 47 in a
-  playback word is a capture default the hardware ignores (*inferred*). Bit 6
-  (field dominance) and bit 45 (a packed 24-bit variant) are *inferred*; bits
-  11, 48 and 49 are *unknown* (set by format code); 13, 16 to 22 and 50 to 63
-  are unused. The code read names no use for bits 7 to 10 and 12 either, but
-  the words observed below set bit 12 in both directions and bits 7 and 10 in
-  the capture word, so those bits are set by something that was not read and
-  their meaning is *unknown*.
-- Opening a capture sets up a paired channel (setup bit 13).
+- Input Clip sets up channel 1 and then channel 2 with the same values as
+  Output Clip apart from the setup word: stride ``0xb40``, interrupt enable
+  ``0x2f1b``, horizontal ``0x05a00110`` and vertical ``0x00f3001100f30011``.
+  Channel 2's setup word has bit 13 more than channel 1's in both directions,
+  and in capture the driver reads channel 2's status at each interrupt but
+  queues nothing on it (what bit 13 means is *unknown*). Which setup bit is the
+  direction is not known; the model's choice is below.
+- The kernel's channel setup keeps one of two interrupt-enable images, chosen
+  by bit 0 of the setup flags (:src:`ip30-kernel-6.5.13f-video
+  0xa800000020129908`): a set bit stores ``0x2f0b``
+  (:src:`ip30-kernel-6.5.13f-video 0xa800000020129960`) and a clear bit
+  ``0x211`` (:src:`ip30-kernel-6.5.13f-video 0xa800000020129b14`), and ``0x10``
+  is ORed in afterwards (:src:`ip30-kernel-6.5.13f-video 0xa800000020129aa8`).
+  Smoke's ``0x2f1b`` is ``0x2f0b`` with ``0x10`` ORed in. Which setup flag is
+  the direction is not known, so which image a capture takes is not either. The
+  ``0x211`` image has no end-of-DMA bit (bit 3).
+- The driver completes a buffer only when its count of ends of DMA (status bit
+  3) reaches the count the buffer expects (:src:`ip30-kernel-6.5.13f-video
+  0xa80000002013282c`: count at offset ``0x28``, expected count at offset
+  ``0x70``, compared at :src:`ip30-kernel-6.5.13f-video 0xa800000020132854`). A
+  capture request that never ends therefore never completes a buffer. The
+  expected count starts at 1 (:src:`ip30-kernel-6.5.13f-video
+  0xa800000020125ca8`) and is doubled for capture modes 0 and 4
+  (:src:`ip30-kernel-6.5.13f-video 0xa80000002012a710`, reached from the mode
+  tests at :src:`ip30-kernel-6.5.13f-video 0xa80000002012a4d0` and
+  :src:`ip30-kernel-6.5.13f-video 0xa80000002012a4d8`).
+- Smoke's capture loop handles transfer complete events in an event switch that
+  checks the type against 13 table entries (:src:`smoke-5.0-ip30 0x10f2ed34`),
+  loads the entry from the table at :src:`smoke-5.0-ip30 0x11859008`
+  (:src:`smoke-5.0-ip30 0x10f2ed48`) and jumps to it (:src:`smoke-5.0-ip30
+  0x10f2ed4c`). Types 8 and 11 share one handler (:src:`smoke-5.0-ip30
+  0x10f2ee08`), which adds 1.0 to a value kept on the stack
+  (:src:`smoke-5.0-ip30 0x10f2ee20`); that this is a frame count is *inferred*.
+  The video library's event name table gives type 11 as ``VLTransferComplete``
+  (:src:`libvl-6.5.13-ip30 0x0bff4f3c`) and type 8 as ``VLStreamStopped``
+  (:src:`libvl-6.5.13-ip30 0x0bff4f30`).
 
 What the model does:
 
@@ -457,17 +489,15 @@ What the model does:
   playback with ``0x9fff0080184c`` (channel 2 ``...384c``) and Input Clip
   with Live video, the capture, runs with ``0x9fff0020148c`` (channel 2
   ``...348c``), queuing requests from the moment the Input Clip screen opens.
-  The two words differ in bits 6, 7, 10, 11, 37 and 39 and agree in the rest,
-  in particular bit 0, which is clear in both, so the request word's bit 0 of
-  the software expectation above is not the register's bit 0. Which of the
-  differing bits is the direction is not known; the model takes bit 10
-  (playback has bit 11), the one nearest the format code bits, and a word that
-  has it clear is playback. The Input Clip monitor drawing the pattern shows
-  only that the model's direction follows a bit that is set on capture and
-  clear on playback, which bit 7 would also do, so the trace does not choose
-  bit 10 over bit 7. A trace that sets one without the other, or a capture of
-  a second format, would settle it. Bits 3:2 still start the channel, and
-  interrupt enable bit 0 is still required.
+  The two words differ in bits 6, 7, 10, 11, 21 and 23 and agree in the rest;
+  bit 0 is clear in both. Which of the differing bits is the direction is not
+  known; the model takes bit 10 (playback has bit 11), the one nearest the
+  format code bits, and a word that has it clear is playback. The Input Clip
+  monitor drawing the pattern shows only that the model's direction follows a
+  bit that is set on capture and clear on playback, which bit 7 would also do,
+  so the trace does not choose bit 10 over bit 7. A trace that sets one without
+  the other, or a capture of a second format, would settle it. Bits 3:2 still
+  start the channel, and interrupt enable bit 0 is still required.
 - Timing, events and counters are as for playback, on the same grid. At the
   end of DMA the model fetches the next frame from the source
   (:ref:`sgi-video-io`) and writes it through the page list and the Bridge's
@@ -481,10 +511,10 @@ What the model does:
   ``capture-y4m`` property. The frame count advances by one per captured
   frame, is part of the saved state, and a reset clears it.
 - Setup bits other than 3:2, 10 and 13 that are set on a capture setup are
-  logged as unimplemented; the rounding bits have no effect on 8-bit
-  sources. Whether the model's status bit 3 interrupts depends on the
-  guest's enable bits; the capture base ``0x211`` has no bit 3, so a guest that
-  waits for an interrupt on it gets none (*unknown*).
+  logged as unimplemented. Whether the model's status bit 3 interrupts depends
+  on the guest's enable bits. Smoke 5.0 writes ``0x2f1b``, which has it; a
+  guest that takes the ``0x211`` branch gets no end-of-DMA interrupt
+  (*unknown* for the model).
 - Not done: the live input preview. It is composited on the video board into
   the graphics output through the board's hardware overlay window, which the
   graphics model does not decode, so a capture produces no picture on a

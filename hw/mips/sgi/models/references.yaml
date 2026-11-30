@@ -2388,6 +2388,42 @@ firmware:
       distribution: "IRIX 6.5.13f (maintenance release f) installation of the IP30 kernel, a linked image; addresses are virtual addresses in it"
       image: payload
       sha256: 5ab52e7574ef157af434805d7251ee731691eea4a8f090da8b44b419aa348bcc
+  ip30-kernel-6.5.13f-video:
+    title: "IP30 kernel of IRIX 6.5.13f with the Octane video driver"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "Octane IP30 installed kernel with the Octane Digital Video option's driver linked in"
+    version: "6.5.13"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "the IRIX 6.5.13f installed kernel, /unix (9,578,008 bytes), after the 6.5.13 IMPACT video and digital media overlays were installed and the guest rebooted, so the video driver is linked in; the hash covers the whole file, a linked image, and addresses are virtual addresses in it"
+      image: container
+      sha256: 2fedc90efea6785c487dea408b1a17323d4947c474b0114edfb1eeef3f7b7169
+  libvl-6.5.13-ip30:
+    title: "IRIX video library for the Octane video option"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "IRIX 6.5.13 video library (libvl) for the Octane Digital Video option"
+    version: "6.5.13"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "the same installation, /usr/lib32/dmedia/arch/videodvl/libvl.so.1 (172,460 bytes); addresses are virtual addresses in the shared object, which is prelinked at 0x0bfd0000"
+      image: container
+      sha256: 80b4fb3a9eafa7bc4bf24bbfa10af114a3bd082d0df8647ad5002ce1a135e20b
+  smoke-5.0-ip30:
+    title: "Discreet Smoke 5.0 application for IP30"
+    publisher: Discreet Logic
+    kind: firmware
+    product: "Discreet Smoke 5.0 for IRIX 6.5 on IP30, application binary"
+    version: "5.0"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "the Smoke 5.0 installation, /usr/discreet/smoke_5.0/bin/smoke_IRIX_6.5_ip30 (34,050,584 bytes); addresses are virtual addresses in the executable"
+      image: container
+      sha256: ea2326969aae373f409be6bcc4a3625399f720524c18a0154815b806f6268160
   ip30-prom-3.7:
     title: "IP30 PROM"
     publisher: Silicon Graphics
