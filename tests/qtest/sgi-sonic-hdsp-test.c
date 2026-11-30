@@ -3946,16 +3946,20 @@ static void test_exact_park_wake(void)
     }
 }
 
-/* Step the clock 100 us, wait for that DSP slice to start, then step @ns. */
+/*
+ * Step 100 us, wait for the cores to start, then step @ns. The slice counts
+ * itself before it reads card time; a step on the count alone can beat it.
+ */
 static int64_t card_two_steps(Card *c, int64_t ns)
 {
-    uint64_t s = hdsp_u64(c, "x-dsp-card-slices");
+    uint64_t k = hdsp_u64(c, "x-dsp-exact-clk");
 
     qtest_clock_step(c->qts, 100 * 1000);
-    for (unsigned i = 0; i < 2000 && hdsp_u64(c, "x-dsp-card-slices") == s;
+    for (unsigned i = 0; i < 20000 && hdsp_u64(c, "x-dsp-exact-clk") == k;
          i++) {
         g_usleep(1000);
     }
+    g_assert_cmpuint(hdsp_u64(c, "x-dsp-exact-clk"), !=, k);
     return qtest_clock_step(c->qts, ns);
 }
 
@@ -4062,11 +4066,44 @@ static void test_card_wait_piece(void)
 }
 
 /*
- * The clock runs with the host while the host polls a card behind it. Each
- * poll ends the card thread's slice at its piece, so a slice runs about one
- * 200 us piece of the cores.
+ * Each host poll of a card that stays behind ends its slice at the piece, so
+ * card time advances one piece, not a step; three cores run flat out beside.
  */
 static void test_card_wait_piece_poll(void)
+{
+    const uint32_t busy[] = { 0x000008, JMP(0x100) };       /* inc a; jmp */
+    Card c;
+    uint64_t k0, k1, s;
+    int64_t c0, c1, v;
+
+    if (!have_jit()) {
+        return;
+    }
+    c = card_slow_start(",x-dsp-workers=4");
+    for (unsigned d = 1; d < 4; d++) {
+        dsp_release(&c, d);
+        dsp_boot(&c, d, 0x100, busy, ARRAY_SIZE(busy));
+    }
+    v = qtest_clock_step(c.qts, 1);
+    c1 = card_settled(&c, v, &k1);
+    for (unsigned n = 0; n < 4; n++) {
+        c0 = c1;
+        k0 = k1;
+        s = hdsp_u64(&c, "x-dsp-card-slices");
+        v = card_two_steps(&c, 10 * 1000 * 1000);
+        card_next_slice(&c, s + 2);
+        rd(&c, 0x18);
+        c1 = card_settled(&c, v, &k1);
+        g_test_message("poll %u: card +%" PRId64 " ns, cores +%" PRIu64
+                       " clocks", n, c1 - c0, k1 - k0);
+        card_near(c1 - c0, 300);
+        card_near((k1 - k0) * 25 / 2, 300);
+    }
+    card_quit(&c);
+}
+
+/* Perf only (-m perf): host-clocked, so slices per second depend on load. */
+static void test_card_wait_piece_poll_speed(void)
 {
     const uint32_t busy[] = { 0x000008, JMP(0x100) };       /* inc a; jmp */
     Card c;
@@ -7205,6 +7242,10 @@ int main(int argc, char **argv)
                    test_card_wait_piece);
     qtest_add_func("/sgi-sonic-hdsp/exact/card-wait-piece-poll",
                    test_card_wait_piece_poll);
+    if (g_test_perf()) {
+        qtest_add_func("/sgi-sonic-hdsp/exact/card-wait-piece-poll-speed",
+                       test_card_wait_piece_poll_speed);
+    }
     qtest_add_func("/sgi-sonic-hdsp/exact/card-defer-access",
                    test_card_defer_access);
     qtest_add_func("/sgi-sonic-hdsp/exact/overrun-once",

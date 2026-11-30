@@ -1251,6 +1251,16 @@ foreach dir : target_dirs
                 protocol: 'tap', timeout: 0, suite: ['speed'])
     endif
 
+    if target_base == 'mips64' and test == 'sgi-sonic-hdsp-test' and \
+       dsp56300_jit.found()
+      benchmark('sgi-sonic-hdsp-card-poll-bench', qtest_executables[test],
+                depends: [test_deps, qtest_emulator, emulator_modules],
+                env: qtest_env,
+                args: ['--tap', '-m', 'perf', '-p',
+                       '/mips64/sgi-sonic-hdsp/exact/card-wait-piece-poll-speed'],
+                protocol: 'tap', timeout: 0, suite: ['speed'])
+    endif
+
     # A slow_qtests entry is a timeout budget. It puts an upstream test in
     # the slow suite, which the quick setup leaves out, but not an SGI or
     # ia64 one: those stay in the quick setup and register their exhaustive
