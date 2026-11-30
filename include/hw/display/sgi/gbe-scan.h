@@ -3,10 +3,10 @@
 #ifndef HW_DISPLAY_SGI_GBE_SCAN_H
 #define HW_DISPLAY_SGI_GBE_SCAN_H
 
+#include "hw/display/sgi/gbe-regs.h"
 #include "qemu/bitops.h"
 #include "qemu/log.h"
 
-#define GBE_CMAP_COUNT 4608
 #define GBE_LIST_ENTRIES 4096
 
 typedef struct GBEScan {
@@ -86,7 +86,8 @@ static inline unsigned gbe_distance(unsigned point, unsigned start,
 
 static inline bool gbe_plane_held(const GBEScan *scan, unsigned plane)
 {
-    return plane ? scan->ovr[0] & BIT(13) : scan->frm[0] & BIT(15);
+    return plane ? scan->ovr[0] & R_GBE_OVR_WIDTH_TILE_FIFO_RESET_MASK :
+                   scan->frm[0] & R_GBE_FRM_SIZE_TILE_FIFO_RESET_MASK;
 }
 
 /* Rust, rust/hw/mips/sgi-crime/src/gbe.rs. */
