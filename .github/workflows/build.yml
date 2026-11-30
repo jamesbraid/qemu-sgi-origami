@@ -98,6 +98,11 @@ jobs:
           echo "the SGI files are listed and licensed" > "$CI_STEP"
           python3 scripts/ci/sgi-license-check.py
 
+      - name: the register header copies match their lock file
+        run: |
+          echo "the register header copies match their lock file" > "$CI_STEP"
+          python3 scripts/ci/sgi-regs-check.py
+
       # The pattern list is private and arrives as an Actions secret; the
       # check prints rule ids and file:line, never the patterns. Only the
       # main repository requires it, so a fork without the secret skips with
@@ -243,6 +248,12 @@ jobs:
         run: |
           echo "$PART: the SGI files are listed and licensed" > "$CI_STEP"
           python3 scripts/ci/sgi-license-check.py
+
+      - name: the register header copies match their lock file
+        if: ${{ startsWith(matrix.part, 'functional') }}
+        run: |
+          echo "$PART: the register header copies match their lock file" > "$CI_STEP"
+          python3 scripts/ci/sgi-regs-check.py
 
       # The pull-request check reads only what a change adds. Before a land,
       # scan the whole tree too, so text the private list has learned to
