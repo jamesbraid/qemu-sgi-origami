@@ -1628,6 +1628,32 @@ section order.
   with dither on, read back from a real O2, would settle the matrix and the
   rounding; none exists.
 
+Fog
+^^^
+
+``DrawMode`` bit 14 enables fog, and the fog colour and the start and two
+slopes of the factor are registers at ``+0x170``, ``+0x178``, ``+0x180``
+and ``+0x188`` (:src:`sgi-crime-1.5-spec PDF p. 169, 205-206`),
+*established*. The stage mixes red, green and blue with the fog colour as
+``f * (C - fog) + fog`` and leaves alpha alone, after texturing and before
+antialiasing, the alpha test and blending, with the factor ``f`` an 8-bit
+value stepped from the start and slopes, *established*. The register map
+words those registers as 9.12 fixed point and the section's table as 1.20;
+the IRIX driver writes 9.12 (*software expectation*). The IRIX 6.5.30
+OpenGL library sets bit 14 for GL_FOG on every RGB visual and writes a
+start of ``0xff000`` with both slopes zero for a fogged line it pre-colours
+itself (*software expectation*). A factor of 255 stands for one, so that
+line is unchanged, *inferred*: the specification's rule for that step
+breaks off mid-sentence. The rounding of the product is *unknown*.
+
+The model admits bit 14 on a GL point, line, rectangle or triangle only
+when the start is ``0xff000`` and both slopes are zero, and draws the
+command as if the bit were clear, an *approximation*. A factor of exactly
+one cannot differ from no fog, but if the chip's 255 means 255 over 256
+instead, some colours would change in the low bit.
+Any other start or slope, an anti-aliased line, a 2D command and a pixel
+transfer with the bit set stop the machine. The fog colour is not read.
+
 Clip plane
 ^^^^^^^^^^
 

@@ -358,6 +358,7 @@ gl-rectangle-geometry /mips64/sgi/crime/render/gl-rectangle/geometry
 gl-rectangle-alpha /mips64/sgi/crime/render/gl-rectangle/alpha
 gl-rectangle-sz /mips64/sgi/crime/render/gl-rectangle/sz
 gl-rectangle-failures /mips64/sgi/crime/render/gl-rectangle/failures
+gl-rectangle-failures /mips64/sgi/crime/render/gl-rectangle/fog
 gl-rectangle-mappings /mips64/sgi/crime/render/gl-rectangle/mappings
 gl-rectangle-starts /mips64/sgi/crime/render/gl-rectangle/starts
 gl-rectangle-start-refusals /mips64/sgi/crime/render/gl-rectangle/start-refusals
