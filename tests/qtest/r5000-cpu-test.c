@@ -314,6 +314,47 @@ static void test_external_pending(void)
     qtest_quit(qts);
 }
 
+/* The R5000 has no Cause IV: interrupts must keep the general vector. */
+static void test_cause_vector(void)
+{
+    const char *fixture = "/machine/peripheral/reset-fixture";
+    QTestState *qts = start(FIXTURE);
+    SgiWait wait;
+    uint32_t resume;
+
+    qtest_writel(qts, MAILBOX + 0x40, 0xffffffff);
+    qtest_writel(qts, MAILBOX + 0xb0, 0);
+    cp0_write(13, 0x00c00000);
+    cp0_read(13, 0x40);
+    cp0_write(12, 0x00402001); /* BEV, IM5 (Cause bit 13), IE; kernel */
+    resume = 0xa0000000 | (next_code + (length + 2) * 4);
+    qtest_writel(qts, MAILBOX + 0xa0, resume);
+    emit(0x1000ffff); /* b . */
+    emit(0);
+    emit(0x03e00008); /* jr ra */
+    emit(0);
+    submit(qts);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    sgi_wait_start(&wait, "R5000 Cause read-back");
+    while (qtest_readl(qts, MAILBOX + 0x40) == 0xffffffff) {
+        sgi_wait_pause(&wait, 1000);
+    }
+    qtest_set_irq_in(qts, fixture, "external-irq", 3, 1);
+    sgi_wait_start(&wait, "R5000 interrupt at the general vector");
+    while (qtest_readl(qts, MAILBOX + 0xb0) != 1) {
+        sgi_wait_pause(&wait, 1000);
+    }
+    qtest_set_irq_in(qts, fixture, "external-irq", 3, 0);
+    while (!qtest_readl(qts, MAILBOX + 4)) {
+        sgi_wait_pause(&wait, 1000);
+    }
+    qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+    qtest_qmp_eventwait(qts, "STOP");
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40) & 0x00c00000, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90) & 0x7c, ==, 0);
+    qtest_quit(qts);
+}
+
 static void test_count_divider(void)
 {
     QTestState *qts = qtest_initf("-M malta -m 64M -cpu %s -S", FIXTURE);
@@ -1472,6 +1513,7 @@ int main(int argc, char **argv)
         add_shared("timer-wrap-compare", test_timer);
         add_shared("status", test_status);
         qtest_add_func("/r5000/external-pending", test_external_pending);
+        qtest_add_func("/r5000/cause-vector", test_cause_vector);
         qtest_add_data_func("/r5000/migration", GINT_TO_POINTER(0),
                             test_migration);
         qtest_add_data_func("/r5000/migration-mode-mismatch",
