@@ -19,6 +19,7 @@
 #define PROBE_BASE   0x40
 #define PROBE_STRIDE 16
 #define DONE_MAGIC   0x600d600dU
+#define RESET_FLAG   0x20
 #define SENTINEL     UINT64_C(0xbad0bad0bad0bad0)
 #define FLASH_SIZE   524288
 #define FLASH_DATA   0x1ff8
@@ -115,7 +116,9 @@ static unsigned store_opc(unsigned size)
            size == 2 ? OPC_SH : OPC_SB;
 }
 
-static void build_image(SN0Image *p, bool little_endian)
+static void finish_image(SN0Image *p, bool little_endian);
+
+static void emit_start(SN0Image *p)
 {
     unsigned int jump = sn0_emit_branch(p, SN0_OPC_BEQ, 0, 0);
 
@@ -139,6 +142,11 @@ static void build_image(SN0Image *p, bool little_endian)
     sn0_emit_mfc0(p, SN0_R_T0, 16);
     sn0_emit_nop(p);
     sn0_emit_i(p, SN0_OPC_SD, SN0_R_S0, SN0_R_T0, HDR_CONFIG);
+}
+
+static void build_image(SN0Image *p, bool little_endian)
+{
+    emit_start(p);
 
     for (unsigned i = 0; i < NPROBES; i++) {
         unsigned off = PROBE_BASE + i * PROBE_STRIDE;
@@ -160,8 +168,13 @@ static void build_image(SN0Image *p, bool little_endian)
     sn0_emit_i(p, SN0_OPC_SD, SN0_R_S0, SN0_R_T0, HDR_DONE);
     sn0_emit_park(p);
 
+    finish_image(p, little_endian);
+}
+
+/* The words are emitted big-endian; the flash holds them little-endian. */
+static void finish_image(SN0Image *p, bool little_endian)
+{
     g_assert_cmpuint(p->pos, <, FLASH_DATA);
-    /* The words above are big-endian; the flash holds them little-endian. */
     if (little_endian) {
         for (unsigned i = 0; i < FLASH_DATA; i += 4) {
             stl_le_p(p->bytes + i, ldl_be_p(p->bytes + i));
@@ -246,6 +259,60 @@ static void run_case(bool little_endian, Result *r)
     unlink(serial);
 }
 
+/* A lone bit-11 store from a little-endian CPU; a RAM flag tells the second pass. */
+static void build_cold_reset_image(SN0Image *p)
+{
+    unsigned int again;
+
+    emit_start(p);
+    sn0_emit_i(p, SN0_OPC_LD, SN0_R_S0, SN0_R_T0, RESET_FLAG);
+    sn0_emit_nop(p);
+    again = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_T0, 0);
+    sn0_emit_i(p, SN0_OPC_ADDIU, 0, SN0_R_T0, 1);
+    sn0_emit_i(p, SN0_OPC_SD, SN0_R_S0, SN0_R_T0, RESET_FLAG);
+    sn0_emit_li(p, SN0_R_A0, CRIME + 8);
+    sn0_emit_li64(p, SN0_R_T1, UINT64_C(1) << (11 + 40));
+    sn0_emit_i(p, SN0_OPC_SD, SN0_R_A0, SN0_R_T1, 0);
+    sn0_emit_nop(p);
+    sn0_emit_park(p);
+    sn0_patch_branch(p, again, p->pos);
+    sn0_emit_li(p, SN0_R_T0, DONE_MAGIC);
+    sn0_emit_i(p, SN0_OPC_SD, SN0_R_S0, SN0_R_T0, HDR_DONE);
+    sn0_emit_park(p);
+    finish_image(p, true);
+}
+
+static void test_cold_reset(void)
+{
+    g_autofree SN0Image *image = g_new0(SN0Image, 1);
+    g_autofree char *path = NULL;
+    QTestState *qts;
+    SgiWait wait;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    build_cold_reset_image(image);
+    path = write_flash(image);
+    qts = qtest_initf("-M o2,register-test-profile=on,password-clear-input=0,"
+                      "rom-image=%s,rom-size=524288,rom-offset=0,"
+                      "rom-pad-byte=238 -cpu R10000 -m 64M -nodefaults "
+                      "-accel tcg,thread=single -S "
+                      "-global mips64-cpu.big-endian=off", path);
+    unlink(path);
+    qtest_memset(qts, FULL_RAM + STATE_PHYS, 0, 0x100);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    /* Only a second pass of the image, after the reset, sets the magic. */
+    sgi_wait_start(&wait, "image restarted by the cold reset");
+    while (!qtest_readl(qts, FULL_RAM + STATE_PHYS + HDR_DONE) &&
+           !qtest_readl(qts, FULL_RAM + STATE_PHYS + HDR_DONE + 4)) {
+        sgi_wait_pause(&wait, 1000);
+    }
+    qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+    qtest_quit(qts);
+}
+
 static void check(const Result *r, bool little_endian)
 {
     g_assert_cmpuint(!!(r->config & BIT(15)), ==, !little_endian);
@@ -294,5 +361,6 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/o2/little-endian/cpu-driven", test_cpu_driven);
+    qtest_add_func("/o2/little-endian/cold-reset", test_cold_reset);
     return g_test_run();
 }

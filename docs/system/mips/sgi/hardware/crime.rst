@@ -793,9 +793,10 @@ The model reads this register as ``0x120`` in the 1.5 profile, the reset
 of bits 7:5 and the endianness bit set (see :ref:`sgi-crime-registers`),
 *inferred*, and as ``0x100`` in the legacy profile, so bits 7:5 read 000,
 an *approximation*. In both profiles a write of exactly bit 11 requests a
-system reset and returns success; the bit never reads back, as the
-hardware clears it. A write that sets bit 11 together with any other bit
-is refused like any other unmodelled value, an *approximation*.
+system reset and returns success (see :ref:`the cold reset
+<sgi-crime-cold-reset>`); the bit never reads back, as the hardware
+clears it. A write that sets bit 11 together with any other bit is
+refused like any other unmodelled value, an *approximation*.
 Linux's restart path for the O2 writes bit 11 alone to this register
 (``ip32-reset.c``), a *software expectation*. In the 1.5 profile the
 bit's behaviour is *established* by the specification table above. In
@@ -1026,6 +1027,52 @@ CRIME 1.1 the first expiry, at 0.5 s, started a soft reset and the second,
 0.5 s later, a hard reset. CRIME 1.5 sets only the flag at the
 first expiry and always cold-resets at the second, as it has no warm
 reset (:src:`sgi-crime-1.5-spec PDF p. 118-119`), *established*.
+
+.. _sgi-crime-cold-reset:
+
+A write of exactly bit 11 resets the machine in both profiles, as if
+``system_reset`` had been requested. The specification lists the bit
+read/write with no "not used in CRIME 1.5" note, unlike bits 13, 12 and 10.
+It says a cold reset sequence can be started by software programming this
+register (:src:`sgi-crime-1.5-spec PDF p. 216`), that CRIME 1.5 always
+cold-resets at the watchdog's second expiry (PDF p. 118-119), and that cold
+reset stays supported (PDF p. 235), *established*. The legacy profile reads
+ID ``0xa1``, a CRIME 1.1, whose watchdog also ends in a hard reset
+(PDF p. 119); the same bit is the evidence there, *inferred* for that
+revision. Linux (``arch/mips/sgi-ip32/ip32-reset.c``) and NetBSD
+(``sys/arch/sgimips/dev/crime.c``) restart an O2 by storing ``0x800`` to
+the register as a doubleword and spinning, *software expectation*.
+
+The specification says the sequence resets "the system" and shows the
+processor reset and mode-word reload (PDF p. 216); it does not say which
+devices that covers. The model resets every device through the machine's
+reset path and keeps what that path keeps, *inferred*: RAM contents, the
+NVRAM and clock record and the boot flash. The clock and NVRAM are
+battery-backed and the flash is non-volatile, so a reset that does not
+remove power leaves them. Whether DRAM keeps its contents is *unknown*.
+The reset is requested, not immediate, so the guest can run a few
+instructions after the store, and under ``-no-reboot`` QEMU shuts down
+instead (``SHUTDOWN`` with reason ``guest-reset``). The bit reads back as 0
+because hardware clears it. A store that sets bit 11 together with any
+other bit is refused and resets nothing, an *approximation*: only the lone
+write Linux and NetBSD make is modelled. Whether a store that reads the register,
+sets bit 11 and writes the value back resets is *unknown*: no source says,
+and the model refuses it. A capture of such a store from a real O2, or a
+datasheet line, would settle it; a guest that needs it would add it as its
+own setting.
+
+The CPU interface registers take doubleword accesses only
+(:src:`sgi-crime-1.5-spec PDF p. 113`), *established*, so a 32-bit store of
+``0x800`` to the register or its upper word is refused like any narrow
+access and resets nothing. A little-endian CPU that stores the
+doubleword ``0x800`` byte-reversed reaches the register as a big-endian
+doubleword with bit 11 set. The model swaps a little-endian CPU's doublewords at this region, as
+at the rest of the board; the specification gives only the CPU's byte order
+in bit 8 (PDF p. 114) and no rule for the swap, so that is *inferred*. The watchdog that also sets the bit is
+not modelled. Cases: ``cold-reset``, ``cold-reset-no-reboot``,
+``cold-reset-narrow``, ``legacy/cold-reset``, ``o2/banked-approx-cold-reset``
+for the machine's reset window and ``o2/little-endian/cold-reset`` for the
+little-endian store.
 
 .. _sgi-crime-cpu-error:
 

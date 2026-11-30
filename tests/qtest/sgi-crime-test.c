@@ -334,6 +334,51 @@ static void test_reset_and_access(void)
     qtest_quit(s);
 }
 
+static void test_cold_reset(void)
+{
+    QTestState *s = crime_start("");
+
+    g_assert_cmpuint(memtx_writeq(s, CRIME_ENABLE, BIT64(4)), ==, MEMTX_OK);
+    g_assert_cmpuint(memtx_writeq(s, CRIME_SOFTWARE, BIT64(28)), ==, MEMTX_OK);
+    g_assert_cmphex(qtest_readq(s, CRIME_SOFTWARE), ==, BIT64(28));
+    g_assert_cmpuint(memtx_writeq(s, CRIME_CONTROL, BIT64(11)), ==, MEMTX_OK);
+    qtest_qmp_eventwait(s, "RESET");
+    g_assert_cmphex(qtest_readq(s, CRIME_ENABLE), ==, 0);
+    g_assert_cmphex(qtest_readq(s, CRIME_SOFTWARE), ==, 0);
+    g_assert_cmphex(qtest_readq(s, CRIME_CONTROL), ==, 0x120);
+    qtest_quit(s);
+}
+
+static void test_cold_reset_no_reboot(void)
+{
+    QTestState *s = crime_start("-no-reboot -no-shutdown");
+    g_autoptr(QDict) event = NULL;
+
+    g_assert_cmpuint(memtx_writeq(s, CRIME_CONTROL, BIT64(11)), ==, MEMTX_OK);
+    event = qtest_qmp_eventwait_ref(s, "SHUTDOWN");
+    g_assert_cmpstr(qdict_get_str(qdict_get_qdict(event, "data"), "reason"),
+                    ==, "guest-reset");
+    qtest_quit(s);
+}
+
+/* The register block takes doublewords only, so a narrow store is no reset. */
+static void test_cold_reset_narrow(void)
+{
+    QTestState *s = crime_start("-no-reboot -no-shutdown");
+    g_autoptr(QDict) status = NULL;
+
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    g_assert_cmpuint(memtx_writel(s, CRIME_CONTROL, BIT64(11)), !=, MEMTX_OK);
+    g_assert_cmpuint(memtx_writel(s, CRIME_CONTROL + 4, BIT64(11)),
+                     !=, MEMTX_OK);
+    g_assert_cmpuint(memtx_writeq(s, CRIME_CONTROL + 4, BIT64(11)),
+                     !=, MEMTX_OK);
+    status = qtest_qmp(s, "{'execute':'query-status'}");
+    g_assert_cmpstr(qdict_get_str(qdict_get_qdict(status, "return"),
+                                  "status"), ==, "running");
+    qtest_quit(s);
+}
+
 static void test_prom_id_word(void)
 {
     static const uint64_t other_words[] = {
@@ -1469,6 +1514,10 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/sgi/crime/reset-access", test_reset_and_access);
+    qtest_add_func("/sgi/crime/cold-reset", test_cold_reset);
+    qtest_add_func("/sgi/crime/cold-reset-no-reboot",
+                   test_cold_reset_no_reboot);
+    qtest_add_func("/sgi/crime/cold-reset-narrow", test_cold_reset_narrow);
     qtest_add_func("/sgi/crime/cpu-little-endian", test_cpu_little_endian);
     qtest_add_func("/sgi/crime/prom-id-word",
                    test_prom_id_word);

@@ -148,6 +148,20 @@ static void test_banked_approx_reset_ram(void)
     qtest_quit(qts);
 }
 
+static void test_banked_approx_cold_reset(void)
+{
+    QTestState *qts = o2_start_banked_approx();
+    uint8_t value;
+
+    qtest_writeb(qts, RAM_FULL, 0x5a);
+    g_assert_cmpint(memtx_writeq(qts, CRIME + 0x208, 0), ==, MEMTX_OK);
+    g_assert_cmpint(memtx_readb(qts, RAM_FULL, &value), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_writeq(qts, CRIME + 8, 1 << 11), ==, MEMTX_OK);
+    qtest_qmp_eventwait(qts, "RESET");
+    g_assert_cmphex(qtest_readb(qts, RAM_FULL), ==, 0x5a);
+    qtest_quit(qts);
+}
+
 static void test_banked_approx_first_write(void)
 {
     QTestState *qts = o2_start_banked_approx();
@@ -10135,6 +10149,7 @@ int main(int argc, char **argv)
                    test_banked_approx_reset_ram);
     add_case("o2/empty-renderer-status",
                    test_empty_renderer_status);
+    add_case("o2/banked-approx-cold-reset", test_banked_approx_cold_reset);
     add_case("o2/banked-approx-first-write",
                    test_banked_approx_first_write);
     add_case("o2/banked-approx-bank-one-cpu-error",

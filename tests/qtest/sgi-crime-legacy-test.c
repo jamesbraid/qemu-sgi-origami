@@ -289,6 +289,9 @@ static void test_controls(void)
 
 static void test_guest_reset(gconstpointer data)
 {
+    static const uint64_t with_other[] = {
+        0x900, 0xa00, 0xc00, 0x820, 0x810, 0x3800,
+    };
     bool legacy = GPOINTER_TO_UINT(data);
     QTestState *s = start_profile(legacy, "");
 
@@ -296,9 +299,25 @@ static void test_guest_reset(gconstpointer data)
     qtest_writeq(s, BASE + 8, 1ULL << 11);
     qtest_qmp_eventwait(s, "RESET");
     g_assert_cmphex(qtest_readq(s, BASE + 8), ==, legacy ? 0x100 : 0x120);
+    /* Bit 11 with any other bit is refused, including the byte-order bit. */
+    for (unsigned i = 0; i < ARRAY_SIZE(with_other); i++) {
+        g_assert_cmpint(memtx_writeq(s, BASE + 8, with_other[i]), !=,
+                        MEMTX_OK);
+    }
     g_assert_cmpint(memtx_writeq(s, BASE + 8, 1ULL << 9), !=, MEMTX_OK);
-    g_assert_cmpint(memtx_writeq(s, BASE + 8, (1ULL << 11) | 0x100), !=,
-                    MEMTX_OK);
+    qtest_quit(s);
+}
+
+static void test_cold_reset(void)
+{
+    QTestState *s = start_profile(true, "");
+
+    qtest_writeq(s, BASE + 8, 0x3100);
+    qtest_writeq(s, BASE + 0x18, 1U << 4);
+    g_assert_cmpint(memtx_writeq(s, BASE + 8, 1ULL << 11), ==, MEMTX_OK);
+    qtest_qmp_eventwait(s, "RESET");
+    g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x100);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==, 0);
     qtest_quit(s);
 }
 
@@ -3150,6 +3169,7 @@ int main(int argc, char **argv)
     add_data_case("sgi/crime/1.5/guest-reset", GUINT_TO_POINTER(0),
                   test_guest_reset);
     add_case("sgi/crime/legacy/control-check-bits", test_control_check_bits);
+    add_case("sgi/crime/legacy/cold-reset", test_cold_reset);
     add_case("sgi/crime/legacy/control-little-endian",
                    test_control_little_endian);
     add_case("sgi/crime/legacy/control-check-refusals",
