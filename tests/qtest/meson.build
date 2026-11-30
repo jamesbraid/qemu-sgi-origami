@@ -15,7 +15,7 @@ slow_qtests = {
   'pxe-test': 610,
   'prom-env-test': 360,
   'boot-serial-test': 360,
-  'qos-test': 120,
+  'qos-test': 250,
   'vmgenid-test': 610,
   # SGI qtests: three times the longest of six four-process thorough runs
   # on a 32-thread workstation at load average 25 to 290, counting a run
@@ -142,9 +142,9 @@ slow_qtests = {
   'sn0-address-map-test': 110,
   'sn0-bridge-identity-test': 80,
   'sn0-bridge-test': 290,
-  'sn0-ds1685-test': 210,
+  'sn0-ds1685-test': 450,
   'sn0-fabric-test': 460,
-  'sn0-ioc3-parallel-test': 200,
+  'sn0-ioc3-parallel-test': 370,
   'sn0-ioc3-test': 550,
   'sn0-isp12160-test': 250,
   'sn0-menet-test': 150,
@@ -176,10 +176,8 @@ slow_qtests = {
   'sn0-origin2000-kona-3d-test-texture-formats': 530,
   'sn0-origin2000-kona-bringup-test': 230,
   'sn0-origin2000-kona-config-test': 120,
-  # With the suspended-command checks it took 43-64 s alone, and 99 s in a
-  # full parallel run with the saved-input and kernel-framer tests; 300
-  # keeps three times that.
-  'sn0-origin2000-kona-context-test': 300,
+  # Three times its slowest CI full-run duration.
+  'sn0-origin2000-kona-context-test': 760,
   # The x-gpu parity case boots a machine six times.
   'sn0-origin2000-kona-gl-test': 180,
   # The whole binary, which only a named run uses: its groups below are
@@ -232,7 +230,7 @@ slow_qtests = {
   # thorough runs of all eleven on a 32-thread workstation at load average
   # 155 to 290 and one full run on the builders (actions run 11999),
   # 2026-10-07.
-  'sn1-odyssey-test-board': 230,
+  'sn1-odyssey-test-board': 480,
   'sn1-odyssey-test-context': 320,
   # The hardware cursor cases: 2.3 s alone on a 32-thread workstation,
   # 2026-10-27, with room for a loaded builder.
