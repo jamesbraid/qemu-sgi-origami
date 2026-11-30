@@ -1654,6 +1654,34 @@ instead, some colours would change in the low bit.
 Any other start or slope, an anti-aliased line, a 2D command and a pixel
 transfer with the bit set stop the machine. The fog colour is not read.
 
+Stencil, blend and the other states
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+- Stencil operations are numbered keep 0, zero 1, replace 2, increment 3,
+  decrement 4 and invert 5 in the three operation fields of the stencil
+  word, with the comparison in bits 14:12. The specification lists the
+  names in another order and gives no values (:src:`sgi-crime-1.5-spec PDF
+  p. 214`), *established*, so the numbers are what the IRIX 6.5.30 driver
+  writes, *software expectation*. The driver never sends codes 6 to 15 or
+  a comparison with bit 15 set, so the model refuses them. Increment and
+  decrement saturate at 255 and 0, the OpenGL rule and an *approximation*:
+  the chip's rule, and which operation runs when the depth test fails with
+  stencil off (the specification's section is ``TBD``), are *unknown*. A 2D
+  command with depth or stencil enabled is refused, since the X server
+  never sets those bits, *software expectation*.
+- Blend operations 0 to 4 (add, minimum, maximum, subtract, reverse
+  subtract) and destination factors 0 to 11 are *established*
+  (:src:`sgi-crime-1.5-spec PDF p. 181`). The specification gives source
+  factor 12, source alpha saturate, a name and no formula, and the
+  destination table has no such code, so the model refuses destination 12
+  to 15. The driver sends source 12 only for a visual with alpha bits
+  (*software expectation*). The model draws it as ``min(As, 1 - Ad)``
+  from OpenGL, an *approximation*: the chip's formula and the rounding of
+  each product are *unknown*, and the model applies it to a destination
+  without alpha as well, where the destination alpha reads one. A
+  capture of a blend of known colours with factor 12 over a destination
+  with alpha, read back from a real O2, would settle the formula.
+
 Clip plane
 ^^^^^^^^^^
 

@@ -1539,6 +1539,36 @@ mod tests {
     }
 
     #[test]
+    fn stencil_operation_codes_follow_the_driver_and_nothing_above_five_is_sent() {
+        // Keep 0, zero 1, replace 2, increment 3, decrement 4, invert 5.
+        for (code, want) in [(0, 7), (1, 0), (2, 0x55), (3, 8), (4, 6), (5, 0xf8)] {
+            let mut rig = deep(7 << 24);
+
+            rig.set(&[
+                (DRAWMODE, DRAW | 1),
+                (STENCIL, 0x55 << 24 | 0xff << 16 | 7 << 12 | code),
+                (STENCIL_MASK, 0xff),
+            ]);
+            rig.ok();
+            assert_eq!(stored(&rig, 1, 1) >> 24, want, "operation {code}");
+        }
+        // Each of the fail, depth-fail and pass fields takes 0 to 5 only.
+        for field in [0, 4, 8] {
+            for code in 6..16 {
+                let mut rig = deep(0);
+
+                rig.set(&[(DRAWMODE, DRAW | 1), (STENCIL, code << field)]);
+                assert_eq!(
+                    rig.run(),
+                    StopDump(UNSUPPORTED_CONTROLS),
+                    "{code} at {field}"
+                );
+                assert_eq!(rig.calls(), (0, 0, 0));
+            }
+        }
+    }
+
+    #[test]
     fn depth_state_outside_the_model_is_refused_before_any_call() {
         let cases: [(&[(usize, u64)], Outcome); 5] = [
             (&[(CONTROL, 0x1000_0000)], StopDump(UNSUPPORTED_CONTROLS)),

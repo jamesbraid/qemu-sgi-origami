@@ -225,6 +225,16 @@ mod tests {
     }
 
     #[test]
+    fn saturate_uses_the_one_bit_destination_alpha_of_a_five_bit_pixel() {
+        let p = words(DRAW_BLEND, 0, 12 << 4 | 1);
+        let src = bytes([255, 255, 255, 255]);
+
+        // Destination alpha clear: factor min(1, 1) = 1; set: factor 0.
+        assert_eq!(pack(&RGB5, &p, &src, 0, (0, 0)) >> 10 & 31, 31);
+        assert_eq!(pack(&RGB5, &p, &src, 0x8000, (0, 0)) >> 10 & 31, 0);
+    }
+
+    #[test]
     fn a_half_word_destination_reads_and_writes_its_own_half() {
         let split = Output {
             shift: 16,
