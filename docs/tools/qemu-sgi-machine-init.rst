@@ -11,6 +11,8 @@ Synopsis
 
 **qemu-sgi-machine-init** **--machine help**
 
+**qemu-sgi-machine-init** **--print-prom-variables** *FILE*
+
 Description
 -----------
 
@@ -91,6 +93,16 @@ Options
   the tool exits can leave *DIR* with missing or partial files. Meant for
   throwaway directories, such as tests', where waiting for the disk
   dominates the run time. Without it every file and directory is flushed.
+
+.. option:: --print-prom-variables FILE
+
+  Print the PROM variables held by the O2 flash file *FILE*, one
+  ``NAME=VALUE`` per line in record order, and create nothing. It takes no
+  other option. A record the PROM would discard (a failed checksum or
+  length) prints nothing. A file that is not 524288 bytes or holds no
+  environment record is refused. It reads the record layout the
+  ``--prom-variable`` writer uses, so a launcher need not carry a second
+  copy.
 
 .. option:: -h, --help
 

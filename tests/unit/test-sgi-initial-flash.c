@@ -735,6 +735,37 @@ static void test_o2_env_refused(void)
                                       &error_abort));
 }
 
+/* Reading gives the strings the encoder wrote; a dropped record reads empty. */
+static void test_o2_env_get(void)
+{
+    static const SGIAltix350PromVariable console_d = { "console", "d" };
+    g_autofree uint8_t *flash = g_malloc0(O2_FLASH_SIZE);
+    g_autoptr(GPtrArray) vars = NULL;
+    g_autofree char *joined = NULL;
+    Error *err = NULL;
+
+    /* No record at all, and a flash of the wrong size, are refused. */
+    g_assert_null(sgi_o2_prom_env_get(flash, O2_FLASH_SIZE, &err));
+    error_free_or_abort(&err);
+    g_assert_null(sgi_o2_prom_env_get(flash, O2_FLASH_SIZE - 1, &err));
+    error_free_or_abort(&err);
+
+    o2_set(flash, &console_d, 1);
+    vars = sgi_o2_prom_env_get(flash, O2_FLASH_SIZE, &error_abort);
+    g_ptr_array_add(vars, NULL);
+    joined = g_strjoinv("|", (char **)vars->pdata);
+    g_assert_cmpstr(joined, ==,
+                    "AutoLoad=Yes|console=d|diskless=0|dbaud=9600|volume=80|"
+                    "sgilogo=y|monitor=h|TimeZone=PST8PDT|netaddr=192.0.2.1|"
+                    "crt_option=1");
+
+    /* A failed checksum is a record the PROM replaces: no variables. */
+    flash[0x4048] ^= 1;
+    g_ptr_array_unref(vars);
+    vars = sgi_o2_prom_env_get(flash, O2_FLASH_SIZE, &error_abort);
+    g_assert_cmpuint(vars->len, ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -766,5 +797,6 @@ int main(int argc, char **argv)
     g_test_add_func("/sgi-initial-flash/o2-env-unterminated",
                     test_o2_env_unterminated);
     g_test_add_func("/sgi-initial-flash/o2-env-refused", test_o2_env_refused);
+    g_test_add_func("/sgi-initial-flash/o2-env-get", test_o2_env_get);
     return g_test_run();
 }

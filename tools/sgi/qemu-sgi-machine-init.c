@@ -48,6 +48,7 @@ static void usage(FILE *out)
             "                           [--prom-variable NAME=VALUE]... "
             "[--skip-fsync] DIR\n"
             "       " CMD_NAME " --machine help\n"
+            "       " CMD_NAME " --print-prom-variables FILE\n"
             "\n"
             "Create the directory DIR holding every writable store the SGI\n"
             "machine selected by OPTIONS attaches, one DIR/<name>.raw file\n"
@@ -66,6 +67,9 @@ static void usage(FILE *out)
             "      --skip-fsync       do not fsync the files or directories; "
             "for\n"
             "                         throwaway directories\n"
+            "      --print-prom-variables FILE\n"
+            "                         print the PROM variables of an O2 flash "
+            "file, one NAME=VALUE per line\n"
             "  -h, --help             print this text\n"
             "  -V, --version          print the version\n");
 }
@@ -812,6 +816,29 @@ out:
     return ok;
 }
 
+/* Print the PROM variables of the O2 flash file @path. */
+static bool print_prom_variables(const char *path, Error **errp)
+{
+    g_autofree char *contents = NULL;
+    g_autoptr(GPtrArray) vars = NULL;
+    g_autoptr(GError) gerr = NULL;
+    gsize length;
+
+    if (!g_file_get_contents(path, &contents, &length, &gerr)) {
+        error_setg(errp, "cannot read '%s': %s", path, gerr->message);
+        return false;
+    }
+    vars = sgi_o2_prom_env_get((uint8_t *)contents, length, errp);
+    if (!vars) {
+        error_prepend(errp, "'%s': ", path);
+        return false;
+    }
+    for (guint i = 0; i < vars->len; i++) {
+        printf("%s\n", (const char *)g_ptr_array_index(vars, i));
+    }
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     static const struct option long_options[] = {
@@ -821,6 +848,7 @@ int main(int argc, char **argv)
         { "io-prom", required_argument, NULL, 'i' },
         { "prom-variable", required_argument, NULL, 'e' },
         { "skip-fsync", no_argument, NULL, 'n' },
+        { "print-prom-variables", required_argument, NULL, 'r' },
         { "help", no_argument, NULL, 'h' },
         { "version", no_argument, NULL, 'V' },
         { NULL, 0, NULL, 0 },
@@ -828,6 +856,7 @@ int main(int argc, char **argv)
     InitInputs inputs = { 0 };
     const SGIModelOffering *offering;
     const char *machine = NULL, *population = NULL;
+    const char *print_file = NULL;
     g_autofree char *dir = NULL;
     Error *err = NULL;
     int c;
@@ -868,6 +897,9 @@ int main(int argc, char **argv)
         case 'n':
             sync_to_disk = false;
             break;
+        case 'r':
+            print_file = optarg;
+            break;
         case 'h':
             usage(stdout);
             return EXIT_SUCCESS;
@@ -882,6 +914,17 @@ int main(int argc, char **argv)
         }
     }
 
+    if (print_file) {
+        if (machine || optind != argc || inputs.boot_prom || inputs.io_prom ||
+            inputs.n_variables) {
+            usage_error("--print-prom-variables takes no other arguments");
+        }
+        if (!print_prom_variables(print_file, &err)) {
+            error_report_err(err);
+            return EXIT_FAILURE;
+        }
+        return EXIT_SUCCESS;
+    }
     if (!machine) {
         usage_error("--machine is required");
     }

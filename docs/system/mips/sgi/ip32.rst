@@ -554,6 +554,10 @@ and leaves every other flash byte alone. The result is an *approximation*
 until it is checked against a flash from a physical O2. The flash-state
 record starts as zeroes, so the machine skips its digest check; a flash
 edited some other way must have its digest refreshed or the record zeroed.
+``qemu-sgi-machine-init --print-prom-variables FILE`` reads the record back
+with the same layout code. A record that fails the checksum rule prints no
+variables, as the PROM would replace it. The layout is *inferred*; reading it
+back is a model run and carries no rating of its own.
 Writing a variable changes the flash, so a machine whose
 ``rom-at29c040a-protection`` is on cannot be set from the :term:`Command
 Monitor`.

@@ -174,6 +174,13 @@ bool sgi_o2_prom_env_set(uint8_t *flash, size_t flash_size,
                          const SGIAltix350PromVariable *variables,
                          size_t n_variables, Error **errp);
 
+/*
+ * The "NAME=VALUE" strings of the environment record in @flash, in order, as
+ * g_free'd strings (empty if the PROM discards it); NULL and @errp if none.
+ */
+GPtrArray *sgi_o2_prom_env_get(const uint8_t *flash, size_t flash_size,
+                               Error **errp);
+
 /* The BASEIO and GIGAchannel I/O PROM flash part. */
 #define SGI_IO6_FLASH_SIZE  0x100000
 

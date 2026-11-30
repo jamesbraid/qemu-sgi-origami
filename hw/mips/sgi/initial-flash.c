@@ -347,6 +347,12 @@ bool sgi_o2_prom_variable_check(const SGIAltix350PromVariable *variable,
     return true;
 }
 
+/* Whether @rec starts with an environment record's tag and name. */
+static bool sgi_o2_env_tagged(const uint8_t *rec)
+{
+    return !memcmp(rec + 8, sgi_o2_env_tag, 4) && !memcmp(rec + 0x14, "env", 4);
+}
+
 /* The strings of the valid record at @rec, or NULL if it is not one. */
 static GPtrArray *sgi_o2_env_read(const uint8_t *rec)
 {
@@ -354,7 +360,7 @@ static GPtrArray *sgi_o2_env_read(const uint8_t *rec)
     GPtrArray *vars;
     size_t at = SGI_O2_ENV_HEADER;
 
-    if (memcmp(rec + 8, sgi_o2_env_tag, 4) || memcmp(rec + 0x14, "env", 4) ||
+    if (!sgi_o2_env_tagged(rec) ||
         length < SGI_O2_ENV_HEADER + 4 || length > SGI_O2_ENV_SPAN ||
         (length & 3) || sgi_o2_env_sum(rec, SGI_O2_ENV_HEADER) ||
         sgi_o2_env_sum(rec + SGI_O2_ENV_HEADER, length - SGI_O2_ENV_HEADER)) {
@@ -393,6 +399,33 @@ static void sgi_o2_env_put(GPtrArray *vars,
     g_ptr_array_add(vars, text);
 }
 
+static bool sgi_o2_flash_size_check(size_t flash_size, Error **errp)
+{
+    if (flash_size != SGI_O2_FLASH_SIZE) {
+        error_setg(errp, "the O2 flash must be %d bytes, got %zu",
+                   SGI_O2_FLASH_SIZE, flash_size);
+        return false;
+    }
+    return true;
+}
+
+GPtrArray *sgi_o2_prom_env_get(const uint8_t *flash, size_t flash_size,
+                               Error **errp)
+{
+    const uint8_t *rec = flash + SGI_O2_ENV_OFFSET;
+    GPtrArray *vars;
+
+    if (!sgi_o2_flash_size_check(flash_size, errp)) {
+        return NULL;
+    }
+    if (!sgi_o2_env_tagged(rec)) {
+        error_setg(errp, "the flash holds no PROM environment record");
+        return NULL;
+    }
+    vars = sgi_o2_env_read(rec);
+    return vars ?: g_ptr_array_new_with_free_func(g_free);
+}
+
 bool sgi_o2_prom_env_set(uint8_t *flash, size_t flash_size,
                          const SGIAltix350PromVariable *variables,
                          size_t n_variables, Error **errp)
@@ -402,9 +435,7 @@ bool sgi_o2_prom_env_set(uint8_t *flash, size_t flash_size,
     size_t used = 1, at = SGI_O2_ENV_HEADER;
     guint i;
 
-    if (flash_size != SGI_O2_FLASH_SIZE) {
-        error_setg(errp, "the O2 flash must be %d bytes, got %zu",
-                   SGI_O2_FLASH_SIZE, flash_size);
+    if (!sgi_o2_flash_size_check(flash_size, errp)) {
         return false;
     }
     for (i = 0; i < n_variables; i++) {
