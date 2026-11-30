@@ -13,7 +13,6 @@
 #include "hw/mips/sgi/crime.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
-#include "migration/blocker.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
 #include "qapi/visitor.h"
@@ -883,7 +882,8 @@ static int crime_post_load(void *opaque, int version_id)
     uint32_t hardware;
 
     if (!s->transfer_state_received || !s->profile_state_received ||
-        !s->render_state_received || !s->ecc_state_received) {
+        !s->render_state_received || !s->ecc_state_received ||
+        (s->eight_128m_banks && !s->bank_state_received)) {
         return -EINVAL;
     }
     if ((incoming->hardware & software_mask) ||
@@ -919,6 +919,7 @@ static int crime_post_load(void *opaque, int version_id)
     s->engine.healthy_memory_reported = false;
     s->engine.render_mode_reported = 0;
     s->timer_epoch_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    crime_update_bank_mapping(s);
     crime_update_irq(s);
     return 0;
 }
@@ -1173,10 +1174,43 @@ static const VMStateDescription vmstate_crime_control = {
     },
 };
 
+static bool crime_banks_needed(void *opaque)
+{
+    return ((SGICrimeState *)opaque)->eight_128m_banks;
+}
+
+static int crime_banks_post_load(void *opaque, int version_id)
+{
+    SGICrimeState *s = opaque;
+
+    for (unsigned i = 0; i < SGI_CRIME_BANK_COUNT; i++) {
+        if (s->bank_control[i] & ~CRIME_BANK_FIELDS) {
+            return -EINVAL;
+        }
+    }
+    s->bank_state_received = true;
+    return 0;
+}
+
+static const VMStateDescription vmstate_crime_banks = {
+    .name = TYPE_SGI_CRIME "/banks",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = crime_banks_needed,
+    .post_load = crime_banks_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT16_ARRAY(bank_control, SGICrimeState,
+                             SGI_CRIME_BANK_COUNT),
+        VMSTATE_BOOL(reset_low_ram_active, SGICrimeState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static int crime_pre_load(void *opaque)
 {
     SGICrimeState *s = opaque;
 
+    s->bank_state_received = false;
     s->incoming_control_check = 0;
     s->transfer_state_received = false;
     s->profile_state_received = false;
@@ -1206,13 +1240,9 @@ static const VMStateDescription vmstate_crime = {
         &vmstate_crime_render,
         &vmstate_crime_ecc,
         &vmstate_crime_control,
+        &vmstate_crime_banks,
         NULL
     },
-};
-
-static const VMStateDescription vmstate_crime_populated_banks = {
-    .name = "sgi-crime-populated-banks",
-    .unmigratable = true,
 };
 
 static void crime_realize(DeviceState *dev, Error **errp)
@@ -1312,20 +1342,6 @@ static void crime_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "sgi-crime RAM backing, bank profile or decoded "
                    "carrier cannot change after realize");
         return;
-    }
-    if (s->eight_128m_banks) {
-        error_setg(&s->migration_blocker,
-                   "CRIME eight 128 MiB banks do not support migration");
-        if (migrate_add_blocker(&s->migration_blocker, errp) < 0) {
-            return;
-        }
-        if (vmstate_register_with_alias_id(
-                VMSTATE_IF(dev), VMSTATE_INSTANCE_ID_ANY,
-                &vmstate_crime_populated_banks, s, -1, 0, errp) < 0) {
-            migrate_del_blocker(&s->migration_blocker);
-            return;
-        }
-        s->bank_migration_marker_registered = true;
     }
     if (!s->ram_aliases_initialized) {
         MemoryRegion *target = s->ram;
@@ -1489,11 +1505,6 @@ static void crime_unrealize(DeviceState *dev)
         memory_region_del_subregion(get_system_memory(), &s->low_ram);
         s->ram_aliases_mapped = false;
     }
-    if (s->bank_migration_marker_registered) {
-        vmstate_unregister(VMSTATE_IF(dev), &vmstate_crime_populated_banks, s);
-        s->bank_migration_marker_registered = false;
-    }
-    migrate_del_blocker(&s->migration_blocker);
 }
 
 static void crime_check_decoded_carrier(const Object *obj,

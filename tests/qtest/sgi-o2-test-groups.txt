@@ -55,8 +55,9 @@ memory /mips64/o2/banked-aliases
 memory /mips64/o2/banked-bank-count
 memory /mips64/o2/banked-remap
 memory /mips64/o2/banked-reset
-memory /mips64/o2/banked-migration
-memory /mips64/o2/banked-incoming-migration
+memory /mips64/o2/banked-round-trip
+memory /mips64/o2/banked-approx-round-trip
+memory /mips64/o2/banked-approx-window-round-trip
 memory /mips64/o2/mace-ram-link
 memory /mips64/o2/ram-128m-aliases
 memory /mips64/o2/banked-approx-rom-aliases
@@ -65,6 +66,7 @@ memory /mips64/o2/cpu-reset-restarts-rom
 memory /mips64/o2/private-window-backing-isolation
 memory /mips64/o2/private-window-boundary
 memory /mips64/o2/private-window-backing-remap
+memory /mips64/o2/private-window-migration
 memory /mips64/o2/private-window-other-cache-algorithms
 memory /mips64/o2/private-window-missed-rom-trigger
 memory /mips64/o2/private-window-missed-rom-poll
@@ -81,7 +83,6 @@ memory /mips64/o2/uncached-mmio
 memory /mips64/o2/uncached-128m-boundary
 memory /mips64/o2/banked-uncached-window
 memory /mips64/o2/banked-approx-uncached-remap
-memory /mips64/o2/banked-approx-migration
 
 storage /mips64/o2/aic-pci-diagnostic-rejections
 storage /mips64/o2/mace-banked-dma-fixture-rejections
@@ -158,6 +159,7 @@ board /mips64/o2/product-serial-backends
 board /mips64/o2/product-external-ttl
 board /mips64/o2/option-slot-config
 board /mips64/o2/option-slot-refusals
+board /mips64/o2/option-slot-migration-refused
 dma /mips64/o2/option-slot-dma-irq
 board /mips64/o2/o2plus-composition
 dma /mips64/o2/o2plus-native-pci

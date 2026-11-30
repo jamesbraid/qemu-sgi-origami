@@ -581,10 +581,17 @@ A minimal command line, with a PROM image ``ip32prom.bin``::
 ``emu-id=42`` gives the station address ``08:00:69:e1:02:a0`` and the host
 id ``69e102a0``. The machine names any input that is missing or malformed.
 
-Migration is refused for the product: the eight-bank memory model has no
-saved state, so the machine registers a migration blocker and an
-unmigratable state description. The register test profile, with 64 or
-128 MiB of RAM, has no blocker.
+The product saves and restores. The stream carries CRIME's bank controls and
+reset low-RAM window, the PROM private window's phase and RAM, the identity
+line's wire state and the flash array, besides each device's own state.
+``savevm`` refuses a writable raw node, so a machine whose RTC and flash
+backing files are raw migrates to a file or socket but takes no internal
+snapshot. Migration is refused while a flash program cycle or command prefix
+is in progress, while a GBE or MACE I2C transfer is in progress, while an
+onboard AIC has a command or DMA in flight, with an LSI SCSI card in the
+option slot, and under the test hooks ``aic-pci-diagnostic`` and
+``diagnostic-lower-pci-byte-identity``. The flash, GBE, card and hook
+refusals name their cause; the AIC and MACE I2C ones do not.
 
 .. _sgi-ip32-system-serial:
 
@@ -739,7 +746,7 @@ Model limits
   is tested in this tree.
 - The processor reset words, the O2+ identity values and the pixel clock
   are model choices.
-- The product refuses migration; the register test profile does not.
+- Migration refusals are listed with the product's migration notes above.
 - The clock's silicon serial is synthetic, and its byte order and CRC
   algorithm are inferred (:ref:`sgi-ip32-system-serial`).
 - The identity chip's bytes 6 to 127 are ``0xff`` filler, an approximation:

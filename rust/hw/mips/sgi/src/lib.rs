@@ -31,12 +31,25 @@ unsafe extern "C" {
 
 #[repr(C)]
 pub struct MigrationState {
+    pub low_start_ns: i64,
+    pub startup_low_start_ns: i64,
+    pub high_start_ns: i64,
+    pub presence_start_ns: i64,
+    pub presence_end_ns: i64,
+    pub sample_start_ns: i64,
+    pub sample_end_ns: i64,
+    pub led_control: u32,
     pub password_clear_input: bool,
     pub flash_write_enabled: bool,
     pub released: bool,
-    pub led_control: u32,
+    pub high_seen: bool,
+    pub reset_ready: bool,
+    pub startup_pending: bool,
+    pub startup_low_valid: bool,
+    pub session: bool,
+    pub slot_pull: bool,
 }
-const _: () = assert!(std::mem::size_of::<MigrationState>() == 8);
+const _: () = assert!(std::mem::size_of::<MigrationState>() == 72);
 
 #[repr(C)]
 struct Core {
@@ -352,32 +365,93 @@ pub unsafe extern "C" fn sgi_mace_id_write(
 #[no_mangle]
 /// # Safety
 /// `core` must be live; `out` must point to writable migration state and not
-/// overlap `core`. QEMU holds the BQL for this call.
-pub unsafe extern "C" fn sgi_mace_id_export(core: *mut c_void, out: *mut MigrationState) {
+/// overlap `core`. QEMU holds the BQL for this call. Timestamps are saved
+/// relative to `now`, so a destination whose clock starts elsewhere keeps the
+/// same spacing.
+pub unsafe extern "C" fn sgi_mace_id_export(core: *mut c_void, now: i64, out: *mut MigrationState) {
     let state = unsafe { &*core.cast::<Core>() };
     unsafe {
         *out = MigrationState {
+            low_start_ns: state.low_start_ns.saturating_sub(now),
+            startup_low_start_ns: state.startup_low_start_ns.saturating_sub(now),
+            high_start_ns: state.high_start_ns.saturating_sub(now),
+            presence_start_ns: state.presence_start_ns.saturating_sub(now),
+            presence_end_ns: state.presence_end_ns.saturating_sub(now),
+            sample_start_ns: state.sample_start_ns.saturating_sub(now),
+            sample_end_ns: state.sample_end_ns.saturating_sub(now),
+            led_control: state.led_control,
             password_clear_input: state.password_clear_input,
             flash_write_enabled: state.flash_write_enabled,
             released: state.released,
-            led_control: state.led_control,
+            high_seen: state.high_seen,
+            reset_ready: state.reset_ready,
+            startup_pending: state.startup_pending,
+            startup_low_valid: state.startup_low_valid,
+            session: state.session,
+            slot_pull: state.slot_pull,
         };
     }
+}
+
+/// The saved offsets from the save-time clock, rebased onto `now`. A stream
+/// with an out-of-range timestamp or LED bits the write path masks is refused.
+fn rebase(input: &MigrationState, now: i64) -> Option<[i64; 7]> {
+    const LIMIT: i64 = i64::MAX / 4;
+    let saved = [
+        input.low_start_ns,
+        input.startup_low_start_ns,
+        input.high_start_ns,
+        input.presence_start_ns,
+        input.presence_end_ns,
+        input.sample_start_ns,
+        input.sample_end_ns,
+    ];
+    let mut out = [0; 7];
+    if input.led_control & !(RED_LED | GREEN_LED) as u32 != 0 || !(0..=LIMIT).contains(&now) {
+        return None;
+    }
+    for (slot, delta) in out.iter_mut().zip(saved) {
+        if !(-LIMIT..=LIMIT).contains(&delta) {
+            return None;
+        }
+        *slot = now + delta;
+    }
+    Some(out)
 }
 
 #[no_mangle]
 /// # Safety
 /// `core` must be live and exclusively accessed, and `input` must point to
 /// readable, non-overlapping migration state; QEMU holds the BQL for this call.
+/// Returns the flash write-enable level, or -1 for state that cannot be loaded.
 pub unsafe extern "C" fn sgi_mace_id_import(
     core: *mut c_void,
+    now: i64,
     input: *const MigrationState,
-) -> bool {
+) -> i32 {
     let state = unsafe { &mut *core.cast::<Core>() };
     let input = unsafe { &*input };
+    let Some(times) = rebase(input, now) else {
+        return -1;
+    };
+    [
+        state.low_start_ns,
+        state.startup_low_start_ns,
+        state.high_start_ns,
+        state.presence_start_ns,
+        state.presence_end_ns,
+        state.sample_start_ns,
+        state.sample_end_ns,
+    ] = times;
+    state.led_control = input.led_control;
     state.password_clear_input = input.password_clear_input;
     state.flash_write_enabled = input.flash_write_enabled;
     state.released = input.released;
-    state.led_control = input.led_control;
-    state.flash_write_enabled
+    state.high_seen = input.high_seen;
+    state.reset_ready = input.reset_ready;
+    state.startup_pending = input.startup_pending;
+    state.startup_low_valid = input.startup_low_valid;
+    state.session = input.session;
+    state.slot_pull = input.slot_pull;
+    i32::from(state.flash_write_enabled)
 }

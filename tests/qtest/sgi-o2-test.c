@@ -61,23 +61,22 @@ static QTestState *o2_start(void)
                        "-accel tcg,thread=single -S");
 }
 
+#define O2_BANKED_ARGS MEMTX_TEST_DEVICE \
+    "-M o2,register-test-profile=on,bank-profile=8x128m-synthetic " \
+    "-cpu R10000 -m 1G -nodefaults -accel tcg,thread=single -S"
+#define O2_BANKED_APPROX_ARGS MEMTX_TEST_DEVICE \
+    "-M o2,register-test-profile=on,bank-profile=8x128m-synthetic," \
+    "reset-low-ram-approx=on " \
+    "-cpu R10000 -m 1G -nodefaults -accel tcg,thread=single -S"
+
 static QTestState *o2_start_banked(void)
 {
-    return qtest_initf(MEMTX_TEST_DEVICE
-                       "-M o2,register-test-profile=on,"
-                       "bank-profile=8x128m-synthetic "
-                       "-cpu R10000 -m 1G -nodefaults "
-                       "-accel tcg,thread=single -S");
+    return qtest_init(O2_BANKED_ARGS);
 }
 
 static QTestState *o2_start_banked_approx(void)
 {
-    return qtest_initf(MEMTX_TEST_DEVICE
-                       "-M o2,register-test-profile=on,"
-                       "bank-profile=8x128m-synthetic,"
-                       "reset-low-ram-approx=on "
-                       "-cpu R10000 -m 1G -nodefaults "
-                       "-accel tcg,thread=single -S");
+    return qtest_init(O2_BANKED_APPROX_ARGS);
 }
 
 static QTestState *o2_start_empty_renderer_status(void)
@@ -522,78 +521,77 @@ static void test_banked_reset(void)
     qtest_quit(qts);
 }
 
-static void test_banked_migration(void)
+/* Start a paused destination from @args and migrate @from into it. */
+static QTestState *o2_migrate_to(QTestState *from, const char *args)
 {
-    QTestState *qts = o2_start_banked();
-    g_autoptr(QDict) reply;
-    QDict *error;
+    g_autofree char *dir = g_dir_make_tmp("o2-migrate-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", sock);
+    QTestState *to = qtest_initf("%s -incoming defer", args);
 
-    qtest_qmp_assert_success(qts,
-        "{'execute':'qom-set','arguments':{'path':'/machine/crime',"
-        "'property':'realized','value':false}}");
-    reply = qtest_qmp(qts,
-        "{'execute':'migrate','arguments':{'uri':'file:/dev/null'}}");
-    error = qdict_get_qdict(reply, "error");
-
-    g_assert_nonnull(error);
-    if (!strstr(qdict_get_str(error, "desc"),
-                "State blocked by non-migratable device "
-                "'o2/eight-bank-profile'")) {
-        g_error("unexpected migration error: %s",
-                qdict_get_str(error, "desc"));
-    }
-    qtest_qmp_assert_success(qts,
-        "{'execute':'qom-set','arguments':{'path':'/machine/crime',"
-        "'property':'realized','value':true}}");
-    qtest_quit(qts);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    g_assert_cmpint(rmdir(dir), ==, 0);
+    return to;
 }
 
-static void test_banked_incoming_migration(void)
+static void test_banked_round_trip(gconstpointer data)
 {
-    g_autofree char *path = NULL;
-    g_autofree char *uri = NULL;
-    QTestState *qts;
-    int64_t deadline;
-    int fd;
+    const char *args = data ? O2_BANKED_APPROX_ARGS : O2_BANKED_ARGS;
+    QTestState *from = qtest_init(args);
+    QTestState *to;
 
-    fd = g_file_open_tmp("o2-invalid-incoming-XXXXXX", &path, NULL);
-    g_assert_cmpint(fd, >=, 0);
-    g_assert_cmpint(write(fd, "invalid", 7), ==, 7);
-    g_assert_cmpint(close(fd), ==, 0);
-    uri = g_strdup_printf("file:%s", path);
-    qts = qtest_initf(MEMTX_TEST_DEVICE
-                      "-M o2,register-test-profile=on,"
-                      "bank-profile=8x128m-synthetic "
-                      "-cpu R10000 -m 1G -nodefaults "
-                      "-accel tcg,thread=single -S -incoming defer");
-    qtest_qmp_assert_success(qts,
-        "{'execute':'migrate-incoming','arguments':{'uri':%s,"
-        "'exit-on-error':false}}", uri);
-
-    deadline = g_get_monotonic_time() + 15 * G_TIME_SPAN_SECOND;
-    for (;;) {
-        g_autoptr(QDict) reply = qtest_qmp_assert_success_ref(qts,
-            "{'execute':'query-migrate'}");
-        const char *status = qdict_get_str(reply, "status");
-
-        if (g_str_equal(status, "failed")) {
-            const char *reason = qdict_get_try_str(reply, "error-desc");
-
-            if (!reason ||
-                !strstr(reason, "State blocked by non-migratable device "
-                                "'o2/eight-bank-profile'")) {
-                g_error("incoming migration bypassed O2 state guard: %s",
-                        reason ?: "(no error description)");
-            }
-            break;
-        }
-        if (g_get_monotonic_time() >= deadline) {
-            g_error("incoming migration did not fail: %s", status);
-        }
-        g_usleep(1000);
+    o2_program_banks(from);
+    for (unsigned bank = 0; bank < 8; bank++) {
+        qtest_writeb(from, RAM_FULL + bank * RAM_BANK_SIZE, 0x10 + bank);
     }
-    qtest_quit(qts);
-    g_assert_cmpint(unlink(path), ==, 0);
+    to = o2_migrate_to(from, args);
+    for (unsigned bank = 0; bank < 8; bank++) {
+        uint64_t offset = bank * RAM_BANK_SIZE;
+
+        g_assert_cmphex(qtest_readq(to, CRIME + 0x208 + 8 * bank), ==,
+                        0x100 | (bank << 2));
+        g_assert_cmphex(qtest_readb(to, RAM_FULL + offset), ==, 0x10 + bank);
+        g_assert_cmphex(qtest_readb(to, RAM_NO_ECC + offset), ==,
+                        0x10 + bank);
+        if (bank < 2) {
+            g_assert_cmphex(qtest_readb(to, offset), ==, 0x10 + bank);
+        }
+        if (bank >= 4) {
+            g_assert_cmphex(qtest_readb(to, RAM_HIGH +
+                                        (bank - 4) * RAM_BANK_SIZE), ==,
+                            0x10 + bank);
+        }
+    }
+    qtest_system_reset(to);
+    for (unsigned bank = 0; bank < 8; bank++) {
+        g_assert_cmphex(qtest_readq(to, CRIME + 0x208 + 8 * bank), ==, bank);
+    }
+    qtest_quit(to);
+    qtest_quit(from);
+}
+
+/*
+ * Programming bank 7 alone ends the reset low-RAM window but leaves
+ * bank 0 at its reset geometry, so the low RAM stops decoding.
+ */
+static void test_banked_approx_window_round_trip(void)
+{
+    QTestState *from = qtest_init(O2_BANKED_APPROX_ARGS);
+    QTestState *to;
+    uint8_t byte;
+
+    g_assert_cmpint(memtx_writeq(from, CRIME + 0x208 + 8 * 7, 0x11c), ==,
+                    MEMTX_OK);
+    g_assert_cmpint(memtx_readb(from, RAM_FULL, &byte), !=, MEMTX_OK);
+    to = o2_migrate_to(from, O2_BANKED_APPROX_ARGS);
+    g_assert_cmpint(memtx_readb(to, RAM_FULL, &byte), !=, MEMTX_OK);
+    qtest_system_reset(to);
+    g_assert_cmpint(memtx_readb(to, RAM_FULL, &byte), ==, MEMTX_OK);
+    qtest_quit(to);
+    qtest_quit(from);
 }
 
 static void test_mace_ram_link(void)
@@ -989,18 +987,17 @@ static void test_cpu_reset_restarts_rom(void)
     g_assert_cmpint(rmdir(dir), ==, 0);
 }
 
-static void assert_private_window_migration_blocked(QTestState *qts)
+/* Active: the CPU view routes through the router and the filter is off. */
+static void o2_assert_private_mapping(QTestState *qts, bool active)
 {
-    g_autoptr(QDict) reply = qtest_qmp(qts,
-        "{'execute':'migrate','arguments':{'uri':'file:/dev/null'}}");
-    QDict *error = qdict_get_qdict(reply, "error");
+    g_autofree char *flat = qtest_hmp(qts, "info mtree -f");
 
-    g_assert_nonnull(error);
-    g_assert_nonnull(strstr(qdict_get_str(error, "desc"),
-                            "o2/eight-bank-profile"));
+    g_assert_cmpint(!!strstr(flat, "o2.private-router"), ==, active);
+    g_assert_cmpint(!!strstr(flat, "o2.prom-private-window"), ==, !active);
 }
 
-static void run_private_window_backing_isolation(uint16_t offset, bool remap)
+static void run_private_window_backing_isolation(uint16_t offset, bool remap,
+                                                 bool migrate)
 {
     const uint32_t program[] = {
         mips_mfc0(8, SN0_CP0_STATUS), mips_ori(8, 8, 0x80),
@@ -1060,7 +1057,6 @@ static void run_private_window_backing_isolation(uint16_t offset, bool remap)
         o2_program_banks(qts);
     }
     qtest_writel(qts, offset, 0x11223344);
-    assert_private_window_migration_blocked(qts);
     g_assert_cmphex(qtest_readl(qts, offset), ==, 0x11223344);
     qtest_writel(qts, RAM_FULL + 0x300c, 0);
     qtest_writel(qts, RAM_FULL + 0x3010, 0);
@@ -1079,7 +1075,20 @@ static void run_private_window_backing_isolation(uint16_t offset, bool remap)
     while (qtest_readl(qts, RAM_FULL + 0x300c) != 1) {
         sgi_wait_pause(&wait, 1000);
     }
-    assert_private_window_migration_blocked(qts);
+    if (migrate) {
+        /* The window is active: the guest's store sits only in its RAM. */
+        g_autofree char *args = g_strdup_printf(MEMTX_TEST_DEVICE
+            "-M %s -cpu R10000 -m 1G -nodefaults "
+            "-accel tcg,thread=single -S", machine);
+        QTestState *to;
+
+        o2_assert_private_mapping(qts, true);
+        to = o2_migrate_to(qts, args);
+        qtest_quit(qts);
+        qts = to;
+        sgi_migrate_resume(qts);
+        o2_assert_private_mapping(qts, true);
+    }
     if (remap) {
         uint8_t mailbox[40];
 
@@ -1173,20 +1182,25 @@ static void run_private_window_backing_isolation(uint16_t offset, bool remap)
 
 static void test_private_window_backing_isolation(void)
 {
-    run_private_window_backing_isolation(0x40, false);
+    run_private_window_backing_isolation(0x40, false, false);
 }
 
 static void test_private_window_boundary(void)
 {
-    run_private_window_backing_isolation(0, false);
-    run_private_window_backing_isolation(0xffc, false);
-    run_private_window_backing_isolation(0x1000, false);
-    run_private_window_backing_isolation(0x1004, false);
+    run_private_window_backing_isolation(0, false, false);
+    run_private_window_backing_isolation(0xffc, false, false);
+    run_private_window_backing_isolation(0x1000, false, false);
+    run_private_window_backing_isolation(0x1004, false, false);
 }
 
 static void test_private_window_backing_remap(void)
 {
-    run_private_window_backing_isolation(0x40, true);
+    run_private_window_backing_isolation(0x40, true, false);
+}
+
+static void test_private_window_migration(void)
+{
+    run_private_window_backing_isolation(0x40, false, true);
 }
 
 static void test_private_window_other_cache_algorithms(void)
@@ -2895,7 +2909,6 @@ static void test_gbe_external_ttl_board(void)
         for (unsigned i = 0; i < 4; i++) {
             g_assert_cmpuint(qtest_get_irq_raise_count(qts, i), ==, 0);
         }
-        assert_private_window_migration_blocked(qts);
         qtest_quit(qts);
     }
     g_unlink(path);
@@ -3536,19 +3549,6 @@ static void test_banked_approx_child_immutable(void)
     qtest_quit(qts);
     qts = o2_start_banked();
     assert_banked_approx_child_immutable(qts, false);
-    qtest_quit(qts);
-}
-
-static void test_banked_approx_migration(void)
-{
-    QTestState *qts = o2_start_banked_approx();
-    g_autoptr(QDict) reply = qtest_qmp(qts,
-        "{'execute':'migrate','arguments':{'uri':'file:/dev/null'}}");
-    QDict *error = qdict_get_qdict(reply, "error");
-
-    g_assert_nonnull(error);
-    g_assert_nonnull(strstr(qdict_get_str(error, "desc"),
-                            "State blocked by non-migratable device"));
     qtest_quit(qts);
 }
 
@@ -4338,8 +4338,6 @@ static void test_mace_banked_dma_fixture(void)
     g_autoptr(QDict) latch = NULL;
     g_autoptr(QDict) unlatch = NULL;
     g_autoptr(QDict) master = NULL;
-    g_autoptr(QDict) migrate = NULL;
-    g_autofree char *save_reply = NULL;
     uint8_t byte;
 
     g_assert_cmpstr(qdict_get_str(mace_target, "return"), ==,
@@ -4450,13 +4448,6 @@ static void test_mace_banked_dma_fixture(void)
     g_assert_cmphex(qtest_readb(qts, RAM_FULL + 0x38000123), ==, 0x77);
     g_assert_cmphex(qtest_readb(qts, RAM_FULL + 0x3a000123), ==, 0x7b);
 
-    migrate = qtest_qmp(qts,
-        "{'execute':'migrate','arguments':{'uri':'unix:/nonexistent'}}");
-    g_assert_nonnull(strstr(qdict_get_str(qdict_get_qdict(migrate, "error"),
-                                         "desc"),
-                            "o2/eight-bank-profile"));
-    save_reply = qtest_hmp(qts, "savevm mace-bank-dma");
-    g_assert_nonnull(strstr(save_reply, "o2/eight-bank-profile"));
     qtest_quit(qts);
 }
 
@@ -6046,9 +6037,9 @@ static void test_storage_diagnostic_apertures(void)
         "{'execute':'migrate','arguments':{'uri':'unix:/nonexistent'}}");
     g_assert_nonnull(strstr(qdict_get_str(qdict_get_qdict(migrate, "error"),
                                          "desc"),
-                            "o2/eight-bank-profile"));
+                            "O2 storage diagnostic"));
     save_reply = qtest_hmp(t.qts, "savevm o2-storage");
-    g_assert_nonnull(strstr(save_reply, "o2/eight-bank-profile"));
+    g_assert_nonnull(strstr(save_reply, "O2 storage diagnostic"));
     events = o2_storage_stop(&t);
     g_assert_cmpstr(events, ==,
                     "{\"type\":\"complete\",\"attempts\":0,"
@@ -9753,7 +9744,6 @@ static void test_product_configuration(void)
     O2ProductTest t = { 0 };
     QTestState *qts;
     g_autoptr(QDict) add = NULL;
-    g_autoptr(QDict) migrate = NULL;
 
     o2_product_prepare(&t);
     assert_o2_banked_rejected("o2", "1G", NULL, NULL,
@@ -9821,9 +9811,6 @@ static void test_product_configuration(void)
     g_assert_nonnull(qdict_get_qdict(add, "error"));
     g_assert_cmphex(o2_aic_config_read(qts, 1, 0), ==, 0x80789004);
     g_assert_cmphex(o2_aic_config_read(qts, 2, 0), ==, 0x80789004);
-    migrate = qtest_qmp(qts,
-        "{'execute':'migrate','arguments':{'uri':'file:/dev/null'}}");
-    g_assert_nonnull(qdict_get_qdict(migrate, "error"));
     qtest_quit(qts);
     o2_product_cleanup(&t);
 }
@@ -10006,6 +9993,30 @@ static void test_option_slot_dma_irq(void)
     o2_product_cleanup(&t);
 }
 
+/* The stock LSI model asserts in pre_save while it has work queued. */
+static void test_option_slot_migration_refused(void)
+{
+    O2ProductTest t = { 0 };
+    QTestState *qts;
+    g_autoptr(QDict) migrate = NULL;
+    g_autoptr(QDict) status = NULL;
+    g_autofree char *save_reply = NULL;
+
+    o2_product_prepare(&t);
+    qts = o2_option_start(&t, OPTION_CARD);
+    migrate = qtest_qmp(qts,
+        "{'execute':'migrate','arguments':{'uri':'unix:/nonexistent'}}");
+    g_assert_nonnull(strstr(qdict_get_str(qdict_get_qdict(migrate, "error"),
+                                         "desc"),
+                            "option-slot LSI SCSI card"));
+    save_reply = qtest_hmp(qts, "savevm option-card");
+    g_assert_nonnull(strstr(save_reply, "option-slot LSI SCSI card"));
+    status = qtest_qmp(qts, "{'execute':'query-status'}");
+    g_assert_nonnull(qdict_get_qdict(status, "return"));
+    qtest_quit(qts);
+    o2_product_cleanup(&t);
+}
+
 static void test_option_slot_refusals(void)
 {
     O2ProductTest t = { 0 };
@@ -10102,6 +10113,14 @@ static void add_case(const char *path, GTestFunc fn)
     }
 }
 
+static void add_data_case(const char *path, gconstpointer data,
+                          GTestDataFunc fn)
+{
+    if (in_group(path)) {
+        qtest_add_data_func(path, data, fn);
+    }
+}
+
 int main(int argc, char **argv)
 {
     take_group_paths(&argc, argv);
@@ -10126,9 +10145,11 @@ int main(int argc, char **argv)
     add_case("o2/banked-bank-count", test_banked_bank_count);
     add_case("o2/banked-remap", test_banked_remap);
     add_case("o2/banked-reset", test_banked_reset);
-    add_case("o2/banked-migration", test_banked_migration);
-    add_case("o2/banked-incoming-migration",
-                   test_banked_incoming_migration);
+    add_data_case("o2/banked-round-trip", NULL, test_banked_round_trip);
+    add_data_case("o2/banked-approx-round-trip", GINT_TO_POINTER(1),
+                  test_banked_round_trip);
+    add_case("o2/banked-approx-window-round-trip",
+             test_banked_approx_window_round_trip);
     add_case("o2/mace-ram-link", test_mace_ram_link);
     add_case("o2/ram-128m-aliases", test_ram_128m_aliases);
     add_case("o2/reset-registers", test_reset_registers);
@@ -10146,6 +10167,7 @@ int main(int argc, char **argv)
                    test_private_window_backing_isolation);
     add_case("o2/private-window-boundary",
                    test_private_window_boundary);
+    add_case("o2/private-window-migration", test_private_window_migration);
     add_case("o2/private-window-backing-remap",
                    test_private_window_backing_remap);
     add_case("o2/private-window-other-cache-algorithms",
@@ -10324,8 +10346,6 @@ int main(int argc, char **argv)
                    test_banked_approx_immutable);
     add_case("o2/banked-approx-child-immutable",
                    test_banked_approx_child_immutable);
-    add_case("o2/banked-approx-migration",
-                   test_banked_approx_migration);
     add_case("o2/o2plus-cpu", test_o2plus_cpu);
     add_case("o2/config-k0/r10000", test_product_k0_transition);
     add_case("o2/config-k0/r12000", test_o2plus_k0_transition);
@@ -10365,5 +10385,7 @@ int main(int argc, char **argv)
     add_case("o2/option-slot-config", test_option_slot_config);
     add_case("o2/option-slot-dma-irq", test_option_slot_dma_irq);
     add_case("o2/option-slot-refusals", test_option_slot_refusals);
+    add_case("o2/option-slot-migration-refused",
+             test_option_slot_migration_refused);
     return g_test_run();
 }

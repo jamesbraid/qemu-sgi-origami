@@ -20,6 +20,7 @@
 #include "qemu/module.h"
 #include "qemu/timer.h"
 #include "qemu/units.h"
+#include "system/runstate.h"
 #include "trace/control.h"
 #include "trace.h"
 
@@ -55,7 +56,6 @@ struct SGIO2ROMState {
     char *image;
     BlockBackend *blk;
     BlockBackend *state_blk;
-    Error *backing_migration_blocker;
     bool backing_failed;
     bool write_enabled;
     bool mace_controlled;
@@ -70,6 +70,8 @@ struct SGIO2ROMState {
     char *at29_lower_lock_setting;
     char *at29_upper_lock_setting;
     Error *at29_migration_blocker;
+    VMChangeStateEntry *vm_change;
+    bool backing_stale;
     QEMUTimer *at29_timer;
     AT29Phase at29_phase;
     int64_t at29_deadline_ns;
@@ -267,11 +269,6 @@ static bool at29_restore_backing(SGIO2ROMState *s, uint8_t *array, Error **errp)
         s->at29_lower_lock = state[8] & 2;
         s->at29_upper_lock = state[8] & 4;
     }
-    error_setg(&s->backing_migration_blocker,
-               "O2 persistent AT29C040A backing cannot migrate or snapshot");
-    if (migrate_add_blocker(&s->backing_migration_blocker, errp) < 0) {
-        return false;
-    }
     return true;
 }
 
@@ -309,6 +306,35 @@ static bool at29_store_backing(SGIO2ROMState *s, const uint8_t *bytes)
                                AT29_SECTOR_SIZE, "array backend") &&
            at29_write_backend(s, s->state_blk, 0, state, sizeof(state),
                                "state backend");
+}
+
+/* The loaded array is the chip's content, so the files take it. */
+static void o2_rom_vm_changed(void *opaque, bool running, RunState state)
+{
+    SGIO2ROMState *s = opaque;
+    const uint8_t *array = memory_region_get_ram_ptr(&s->storage);
+    uint8_t flags = s->at29_protected | (s->at29_lower_lock << 1) |
+                    (s->at29_upper_lock << 2);
+    uint8_t record[AT29_STATE_SIZE];
+
+    if (!running || !s->backing_stale) {
+        return;
+    }
+    s->backing_stale = false;
+    /*
+     * A blank record is accepted at start, so a failure between the
+     * writes leaves a bootable pair.
+     */
+    memset(record, 0, sizeof(record));
+    if (!at29_write_backend(s, s->state_blk, 0, record, sizeof(record),
+                            "state backend") ||
+        !at29_write_backend(s, s->blk, 0, array, AT29_SIZE,
+                            "array backend")) {
+        return;
+    }
+    at29_state_bytes(array, flags, record);
+    at29_write_backend(s, s->state_blk, 0, record, sizeof(record),
+                       "state backend");
 }
 
 static void at29_complete(SGIO2ROMState *s, int64_t now, bool timer_callback)
@@ -697,6 +723,7 @@ static void o2_rom_realize(DeviceState *dev, Error **errp)
         if (!at29_restore_backing(s, (uint8_t *)contents, errp)) {
             return;
         }
+        s->vm_change = qemu_add_vm_change_state_handler(o2_rom_vm_changed, s);
         length = AT29_SIZE;
     } else {
         if (!s->image || s->image_offset == UINT32_MAX ||
@@ -784,7 +811,9 @@ static void o2_rom_finalize(Object *obj)
     SGIO2ROMState *s = SGI_O2_ROM(obj);
 
     migrate_del_blocker(&s->at29_migration_blocker);
-    migrate_del_blocker(&s->backing_migration_blocker);
+    if (s->vm_change) {
+        qemu_del_vm_change_state_handler(s->vm_change);
+    }
     timer_free(s->at29_timer);
 }
 
@@ -808,31 +837,26 @@ static const Property o2_rom_properties[] = {
                        at29_upper_lock_setting),
 };
 
-static int o2_rom_pre_save(void *opaque)
+static bool o2_rom_pre_save(void *opaque, Error **errp)
 {
     SGIO2ROMState *s = opaque;
 
-    if (s->blk) {
-        return -ENOTSUP;
+    if (s->at29_phase != AT29_IDLE) {
+        error_setg(errp, "sgi-o2-rom: AT29C040A program sequence in progress");
+        return false;
     }
-    return s->at29_phase == AT29_IDLE ? 0 : -EBUSY;
+    return true;
 }
 
-static int o2_rom_pre_load(void *opaque)
-{
-    return SGI_O2_ROM(opaque)->blk ? -ENOTSUP : 0;
-}
-
-static int o2_rom_post_load(void *opaque, int version_id)
+static bool o2_rom_post_load(void *opaque, int version_id, Error **errp)
 {
     SGIO2ROMState *s = opaque;
     bool selected_here = s->at29_protection_setting != NULL;
 
     if (s->at29_phase != AT29_IDLE) {
-        qemu_log_mask(LOG_GUEST_ERROR,
-                      "sgi-o2-rom: active AT29C040A target refuses "
-                      "incoming migration\n");
-        return -EBUSY;
+        error_setg(errp, "sgi-o2-rom: active AT29C040A target refuses "
+                   "incoming migration");
+        return false;
     }
     if (s->at29_diagnostic != selected_here ||
         (selected_here &&
@@ -840,20 +864,20 @@ static int o2_rom_post_load(void *opaque, int version_id)
           g_str_equal(s->at29_lower_lock_setting, "locked") ||
           s->at29_upper_lock !=
           g_str_equal(s->at29_upper_lock_setting, "locked")))) {
-        qemu_log_mask(LOG_GUEST_ERROR,
-                      "sgi-o2-rom: AT29C040A migration profile mismatch\n");
-        return -EINVAL;
+        error_setg(errp, "sgi-o2-rom: AT29C040A migration profile mismatch");
+        return false;
     }
-    return 0;
+    /* An incoming load has inactive block nodes; write when the VM runs. */
+    s->backing_stale = s->blk != NULL;
+    return true;
 }
 
 static const VMStateDescription vmstate_o2_rom = {
     .name = TYPE_SGI_O2_ROM,
     .version_id = 1,
     .minimum_version_id = 1,
-    .pre_save = o2_rom_pre_save,
-    .pre_load = o2_rom_pre_load,
-    .post_load = o2_rom_post_load,
+    .pre_save_errp = o2_rom_pre_save,
+    .post_load_errp = o2_rom_post_load,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32_EQUAL(flash_size, SGIO2ROMState),
         VMSTATE_UINT32_EQUAL(image_offset, SGIO2ROMState),

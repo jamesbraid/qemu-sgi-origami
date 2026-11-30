@@ -3627,6 +3627,7 @@ static const VMStateDescription vmstate_aic7880 = {
         VMSTATE_UINT8(host_fifo_read, AIC7880State),
         VMSTATE_UINT8(host_fifo_write, AIC7880State),
         VMSTATE_UINT16(host_fifo_len, AIC7880State),
+        VMSTATE_BOOL(host_fifo_scsi, AIC7880State),
         VMSTATE_BOOL(host_request_pending, AIC7880State),
         VMSTATE_BOOL(selected, AIC7880State),
         VMSTATE_BOOL(maskable_break_pending, AIC7880State),

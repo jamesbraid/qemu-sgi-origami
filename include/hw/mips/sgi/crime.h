@@ -76,7 +76,6 @@ struct SGICrimeState {
     uint64_t decoded_base;
     uint64_t alias_base;
     uint16_t bank_control[SGI_CRIME_BANK_COUNT];
-    Error *migration_blocker;
     uint8_t interface_revision;
     uint8_t transfer_policy;
     uint8_t profile_id;
@@ -92,6 +91,7 @@ struct SGICrimeState {
     bool functional_memory_transfer;
     bool transfer_state_received;
     bool render_state_received;
+    bool bank_state_received;
     CrimeEngine engine;
     CrimeEngineHost engine_host;
     CrimeRenderState incoming_render;
@@ -104,7 +104,6 @@ struct SGICrimeState {
     bool carrier_aliases_initialized;
     bool ram_aliases_initialized;
     bool ram_aliases_mapped;
-    bool bank_migration_marker_registered;
 };
 
 /* Pure qtest observation of the selected coverage approximation. */

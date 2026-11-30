@@ -13281,7 +13281,7 @@ static void test_sz_populated_banks(void)
         ifb_snapshot(s, &after);
         g_assert_cmpmem(&before, sizeof(before), &after, sizeof(after));
         shape_memory(s, &c, old_color);
-        /* Banked CRIME is deliberately non-migratable; observe raw rollback. */
+        /* Observe the raw rollback. */
         tile(s, 2, 0, page_for(2, 0));
         g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==, MEMTX_OK);
         g_assert_cmphex(pixel_read(s, pixel_address(2, 1, 1, 4), 4),
@@ -16819,7 +16819,6 @@ static void gl_transfer_snapshot(QTestState *s, const char *path,
     } else {
         const unsigned global[] = {0x10, 0x18, 0x20, 0x40, 0x48, 0x250, 0x258};
 
-        /* Populated-bank fixtures deliberately block migration snapshots. */
         for (unsigned n = 0; n < 192; n++) {
             state->renderer.words[n] = qtest_readq(s, RE + 0x1000 + 8 * n);
         }

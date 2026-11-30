@@ -7,6 +7,7 @@
 #include "libqtest.h"
 #include "memtx.h"
 #include "sgi-launch.h"
+#include "sgi-migrate.h"
 #include "sgi-o2-product-fixture.h"
 #include "qobject/qdict.h"
 
@@ -406,38 +407,35 @@ static void test_machine_memory_reset_and_mac(void)
     g_assert_cmpint(g_unlink(image), ==, 0);
 }
 
-static void test_machine_migration_boundary(void)
+/* The machine carries the chip and the MACE line state across a migration. */
+static void test_machine_migration(void)
 {
     g_autofree char *image = id_image_file();
-    QTestState *qts = qtest_init("-m 64M -M o2,register-test-profile=on "
-        "-nic none");
+    g_autofree char *dir = g_dir_make_tmp("o2-id-migrate-XXXXXX", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s/migration.sock", dir);
+    QTestState *from = id_machine_start(image);
+    QTestState *to = qtest_initf(
+        "-m 64M -M o2,register-test-profile=on,identity-diagnostic=on "
+        "-global sgi-mace-id.test-serial=1032547698ba "
+        "-global sgi-mace-id.eprom-file=%s "
+        "-global sgi-mace-id.status=0123456789abcd -nic none "
+        "-incoming defer", image);
 
-    {
-        g_autoptr(QDict) control = qtest_qmp(qts,
-            "{'execute':'migrate','arguments':{'uri':'file:/dev/null'}}");
-        QDict *error = qdict_get_qdict(control, "error");
-
-        if (error) {
-            g_assert_null(strstr(qdict_get_str(error, "desc"),
-                                 "identity diagnostic"));
-        }
-    }
-    qtest_quit(qts);
-
-    qts = id_machine_start(image);
-    {
-        g_autoptr(QDict) migration = qtest_qmp(qts,
-            "{'execute':'migrate','arguments':{'uri':'file:/dev/null'}}");
-        QDict *error = qdict_get_qdict(migration, "error");
-        g_autofree char *snapshot = NULL;
-
-        g_assert_nonnull(error);
-        g_assert_nonnull(strstr(qdict_get_str(error, "desc"),
-                                "identity diagnostic"));
-        snapshot = qtest_hmp(qts, "savevm o2-identity-test");
-        g_assert_nonnull(strstr(snapshot, "identity diagnostic"));
-    }
-    qtest_quit(qts);
+    id_reset(from);
+    id_write_byte(from, 0xcc);
+    id_write_byte(from, 0xf0);
+    id_write_byte(from, 0x19);
+    id_write_byte(from, 0x00);
+    g_assert_cmphex(id_read_byte(from), ==, 0xd3);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    g_assert_cmphex(id_read_byte(to), ==, 0x38);
+    g_assert_cmphex(id_read_byte(to), ==, id_eprom_byte(0x1a));
+    qtest_quit(to);
+    qtest_quit(from);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
     g_assert_cmpint(g_unlink(image), ==, 0);
 }
 
@@ -1019,7 +1017,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/o2-id/memory-reset-mac",
                    test_machine_memory_reset_and_mac);
     qtest_add_func("/sgi/o2-id/migration",
-                   test_machine_migration_boundary);
+                   test_machine_migration);
     qtest_add_func("/o2/identity/misc-word-default-off",
                    test_misc_word_pio_default_off);
     qtest_add_func("/o2/identity/diagnostic-disabled",
