@@ -1233,6 +1233,15 @@ hw/mips/sgi/mace.c
 hw/mips/sgi/mace-pci-offsets.LICENSE
 hw/mips/sgi/mace-pci-offsets.h
 hw/mips/sgi/re-regs.lock
+hw/mips/sgi/regs/mace_pci.h
+hw/mips/sgi/regs/mace_isa.h
+hw/mips/sgi/regs/mace_isa_ext.h
+hw/mips/sgi/regs/mace_timer.h
+hw/mips/sgi/regs/mace_uart.h
+hw/mips/sgi/regs/mace_serial_dma.h
+hw/mips/sgi/regs/mace_i2c.h
+hw/mips/sgi/regs/mace_video_in.h
+hw/mips/sgi/regs/mace_video_out.h
 hw/mips/sgi/mace-timer.h
 include/hw/mips/sgi/mace.h
 hw/mips/sgi/models/o2.yaml
