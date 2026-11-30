@@ -290,24 +290,6 @@
             }
           }
         },
-        "processor_refusals": {
-          "type": "array",
-          "minItems": 1,
-          "description": "The catalogued modules this product refuses because a source says it never shipped them, resolved from the product's cpu_selection.refused.",
-          "items": {
-            "type": "object",
-            "required": ["part", "clock_mhz", "cache_mib", "code", "rating", "source"],
-            "additionalProperties": false,
-            "properties": {
-              "part": { "$ref": "#/$defs/identifier" },
-              "clock_mhz": { "type": "integer", "minimum": 1 },
-              "cache_mib": { "type": "integer", "minimum": 1 },
-              "code": { "enum": ["not-shipped"], "description": "The machine-readable reason." },
-              "rating": { "enum": ["established", "inferred"], "description": "How well the source shows it." },
-              "source": { "type": "string", "minLength": 1, "description": "The published source, in words." }
-            }
-          }
-        },
         "processor_options": {
           "type": "array",
           "minItems": 1,

@@ -80,8 +80,8 @@ The modules and the model
      - Value the model reports
    * - R5000, 200 MHz, 1 MiB
      - see :ref:`sgi-ip32-r5000`
-     - ``o2``, ``processor=r5000-200mhz-1mb``, with ``r5000-ec`` and
-       ``r5000-ep`` required. ``o2plus`` refuses it, ``not-shipped``
+     - ``o2``, ``processor=r5000-200mhz-1mb``, with EC and EP set to 0 by ``o2.c`` (the R5000 has no
+       reset word), approximations
      - PRId ``0x00002321``, FCR0 ``0x00002310``: a model selection,
        *approximation*
    * - RM5271, 300 MHz, 1 MiB
@@ -436,15 +436,17 @@ Open items
 Model limits
 ============
 
-The model has no CPU definition for the RM5271 or the RM7000A. Its R5000, R10000 and R12000 definitions are described in
-:ref:`sgi-ip32-processor`, :ref:`sgi-ip32-r5000` and :ref:`sgi-ip32-o2plus`; the
-identity words the model reports for them are model selections. Cache contents
-are not modelled, so the 1 MB and 2 MB secondary caches and the RM7000A's
-256 KB and 1 MB caches are ordinary coherent memory, an *approximation*.
+The model has no CPU definition for the RM5271 or the RM7000A. Its R5000,
+R10000 and R12000 definitions are described in :ref:`sgi-ip32-processor`,
+:ref:`sgi-ip32-r5000` and :ref:`sgi-ip32-o2plus`; the identity words the
+model reports for them are model selections. Cache contents are not
+modelled, so the 1 MB and 2 MB secondary caches and the RM7000A's 256 KB
+and 1 MB caches are ordinary coherent memory, an *approximation*.
 
 Tests
 =====
 
-``tests/qtest/sgi-o2-test.c`` checks the R12000 identity inputs, the DSD and
-SysClkDiv inputs and the refusal of the A mode, and ``tests/qtest/r5000-cpu-test.c`` the R5000
-definition. No test covers a module on this page that the model does not fit.
+``tests/qtest/sgi-o2-test.c`` checks the R12000 identity inputs, the DSD
+and SysClkDiv inputs and the refusal of the A mode, and
+``tests/qtest/r5000-cpu-test.c`` the R5000 definition. No test covers a
+module on this page that the model does not fit.

@@ -6,19 +6,6 @@ layer:
   extends: o2
   cpu_selection:
     default: {part: r12000, clock_mhz: 400, cache_mib: 2}
-    refused:
-      - &not-shipped
-        part: r5000
-        clock_mhz: 200
-        cache_mib: 1
-        code: not-shipped
-        rating: inferred
-        source: >-
-          SGI O2+ manual 007-4486-001, which draws an RM7000-class and an
-          R12000-class workstation only, and the SGI announcement of
-          2001-08-14, which lists the RM7000A at 350 MHz and the R12000A
-          at 400 MHz
-      - {<<: *not-shipped, part: r10000, clock_mhz: 195}
   data:
     machine:
       name: O2+ functional profile

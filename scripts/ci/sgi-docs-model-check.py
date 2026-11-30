@@ -336,7 +336,8 @@ def check_o2_identity(table, cat):
         if cells[0].startswith('R12000 identity') and assemblies:
             cpu_findings_row(out, table, line, 'PRId of the ``o2`` R12000',
                              hexes(cells[2]) - {0x900},
-                             {a['prid'] for a in assemblies if 'prid' in a})
+                             {a['prid'] for a in assemblies
+                              if a['kind'] == 'R12000'})
     return out
 
 

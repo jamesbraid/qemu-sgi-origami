@@ -9076,7 +9076,7 @@ static void test_o2plus_configuration(void)
         qtest_quit(qts);
     }
     assert_o2_banked_rejected(t.machine, "1G", "-cpu", "R10000",
-                              "Invalid CPU model: R10000");
+                              "but -cpu names R10000");
     /* The board fits the module's part: -cpu R12000 alone is enough. */
     qts = qtest_initf("-M %s -cpu R12000,r12000-dsd=1 -nodefaults -S",
                       t.machine);
@@ -9215,15 +9215,6 @@ static void test_preset_catalogue_fields(void)
             plus ? "r12000-400mhz-2mb" : "r10000-195mhz-1mb");
         g_assert_cmpuint(qlist_size(qdict_get_qlist(o, "changeable-parts")),
                          ==, 2);
-        /* Only the O2+ refuses modules, with the reason as a code. */
-        g_assert_cmpuint(qdict_haskey(o, "part-refusals"), ==, plus);
-        if (plus) {
-            QDict *r = qobject_to(QDict, qlist_peek(
-                qdict_get_qlist(o, "part-refusals")));
-
-            g_assert_cmpstr(qdict_get_str(r, "code"), ==, "not-shipped");
-            g_assert_cmpstr(qdict_get_str(r, "slot"), ==, "cpu");
-        }
     }
     g_assert_cmpuint(seen, ==, 2);
     qtest_quit(qts);
@@ -9236,20 +9227,16 @@ static void test_processor_selection(void)
         bool plus;
         const char *id;
         const char *cpu;
-        const char *other;
         uint64_t hz;
     } products[] = {
-        /* The O2 refuses no module. */
-        { false, "r10000-195mhz-1mb", "R10000", NULL, 195000000 },
-        { true, "r12000-400mhz-2mb", O2PLUS_CPU, "r10000-195mhz-1mb",
-          400000000 },
+        { false, "r10000-195mhz-1mb", "R10000", 195000000 },
+        { true, "r12000-400mhz-2mb", O2PLUS_CPU, 400000000 },
     };
 
     for (unsigned i = 0; i < ARRAY_SIZE(products); i++) {
         O2ProductTest t = { 0 };
         g_autofree char *named = NULL;
         g_autofree char *bogus = NULL;
-        g_autofree char *other = NULL;
         g_autoptr(QDict) reply = NULL;
         QTestState *qts;
 
@@ -9261,13 +9248,6 @@ static void test_processor_selection(void)
         bogus = g_strdup_printf("%s,processor=bogus", t.machine);
         assert_o2_banked_rejected(bogus, "1G", NULL, NULL,
                                   "offers no processor 'bogus'");
-        if (products[i].other) {
-            other = g_strdup_printf("%s,processor=%s", t.machine,
-                                    products[i].other);
-            assert_o2_banked_rejected(other, "1G", NULL, NULL,
-                                      "refuses processor 'r10000-195mhz-1mb':"
-                                      " not-shipped");
-        }
         qts = qtest_initf("-M %s -cpu %s -nodefaults -S", named,
                           products[i].cpu);
         g_assert_cmpuint(o2_clock_property(qts, "/machine", "cpu-clock-hz"),
