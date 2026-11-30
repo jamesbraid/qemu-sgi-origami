@@ -1047,7 +1047,7 @@ mod tests {
     }
 
     #[test]
-    fn the_clip_plane_enable_is_refused_and_the_map_select_alone_does_nothing() {
+    fn a_clip_plane_test_is_refused_unless_an_empty_mask_stops_every_pixel() {
         let draw = |point: bool, clip: u64| {
             let mut rig = if point {
                 Rig::point(64, 64)
@@ -1067,6 +1067,42 @@ mod tests {
             // The enable, alone or with the map select, on any clip word.
             for clip in [1 << 11, 3 << 10, 1 << 11 | 1 << 5 | 1] {
                 assert_eq!(draw(point, clip).0, StopDump(c"unsupported clip mode"));
+            }
+        }
+    }
+
+    #[test]
+    fn an_empty_screen_mask_under_the_plane_bits_draws_nothing() {
+        let draw = |point: bool, clip: u64, mask: u64| {
+            let mut rig = if point {
+                Rig::point(64, 64)
+            } else {
+                Rig::new()
+            };
+
+            rig.set(&[(CLIPMODE, clip), (SCRMASK, mask)]);
+            (rig.run(), rig.stored(), rig.calls())
+        };
+
+        for point in [false, true] {
+            // Zero width or zero height, as the kernel loads an empty region.
+            for mask in [bounds(5, 0, 5, 9), bounds(0, 5, 9, 5), 0] {
+                for clip in [0x821, 0xc21] {
+                    assert_eq!(draw(point, clip, mask), (Outcome::Ok, vec![], (0, 0, 0)));
+                }
+            }
+            assert_eq!(
+                draw(point, 0x821, bounds(5, 0, 4, 9)).0,
+                Stop(c"invalid screen mask")
+            );
+            // A mask of the whole 16-bit range, which a wrapped size loads,
+            // would test the plane, and so does another enabled mask.
+            for (clip, mask) in [(0x821, bounds(0, 0, 0xffff, 0xffff)), (0x863, 0)] {
+                assert_eq!(
+                    draw(point, clip, mask).0,
+                    StopDump(c"unsupported clip mode"),
+                    "{clip:#x}"
+                );
             }
         }
     }

@@ -10,7 +10,7 @@ use crate::gl_transfer::{envelope, load_pixel, rop, store_pixel, tile, Tile, Tlb
 use crate::mte::{reserve, translate_byte, try_push, RamPort, OUT_OF_MEMORY};
 use crate::plan::COLOR_WRITE_FAILED;
 use crate::render::{
-    Clip, BUFMODE_DST, BUFMODE_SRC, CLIPMODE, COLORMASK, DRAW_BIT_MASK, DRAW_LOGIC_OP,
+    clip_word, Clip, BUFMODE_DST, BUFMODE_SRC, COLORMASK, DRAW_BIT_MASK, DRAW_LOGIC_OP,
     DRAW_SCISSOR, LOGICOP, SCISSOR, SCRMASK, XFER_DST_ADDR, XFER_DST_STRIDE, XFER_SRC_ADDR,
     XFER_SRC_XSTEP, XFER_SRC_YSTEP,
 };
@@ -144,7 +144,9 @@ struct Plan {
 /// Check a command in the C engine's order; everything here is pure.
 fn admit(p: &[u64; WORDS], g: &Geometry) -> Result<Plan, Refusal> {
     let draw = p[DRAWMODE] as u32;
-    let clip = p[CLIPMODE] as u32;
+    let Some(clip) = clip_word(p) else {
+        return Err(UNSUPPORTED);
+    };
     let (width, height) = (g.width, g.samples / g.width);
     let (Some(src), Some(dst)) = (
         Endpoint::new(p[BUFMODE_SRC] as u32),
@@ -473,7 +475,7 @@ pub(crate) fn run<P: RamPort>(
 mod tests {
     use super::*;
     use crate::mte::{Outcome, FAIL_ALLOCATION};
-    use crate::render::{ALPHATEST, PRIMITIVE, VERTEX_X};
+    use crate::render::{ALPHATEST, CLIPMODE, PRIMITIVE, VERTEX_X};
     use crate::testing::Board;
     use crate::two_d;
     use Outcome::Stop;
@@ -758,6 +760,19 @@ mod tests {
             assert_eq!(rig.board.writes.len(), 4);
             assert_eq!(rig.board.lengths()[0].0 as usize % 512 / 4, kept);
         }
+    }
+
+    #[test]
+    fn an_empty_screen_mask_under_the_plane_bits_stores_nothing() {
+        let mut rig = Rig::new();
+
+        rig.set(&[(CLIPMODE, 0x821), (SCRMASK, bounds(2, 0, 2, 2))]);
+        assert_eq!(rig.run(), Outcome::Ok);
+        assert!(rig.board.writes.is_empty());
+        rig.set(&[(SCRMASK, bounds(5, 0, 4, 2))]);
+        assert_eq!(rig.run(), Stop(BAD_SCREEN));
+        rig.set(&[(SCRMASK, bounds(0, 0, 0xffff, 0xffff))]);
+        assert_eq!(rig.run(), Stop(UNSUPPORTED));
     }
 
     #[test]

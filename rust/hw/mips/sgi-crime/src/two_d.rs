@@ -13,10 +13,11 @@ use crate::mte::{
 };
 use crate::plan::{self, Pixel};
 use crate::render::{
-    alpha_pass, Clip, Kind, Mode, Refused, AA_START, ALPHATEST, BG_COLOR, BUFMODE_DST, BUFMODE_SRC,
-    CLIPMODE, COLORMASK, DRAW_ALPHA_TEST, DRAW_BIT_MASK, DRAW_LOGIC_OP, DRAW_SCISSOR, FG_COLOR,
-    LOGICOP, PRIMITIVE, SCISSOR, SCRMASK, STIPPLE_MODE, STIPPLE_PATTERN, VERTEX_X, WINOFFSET_DST,
-    WINOFFSET_SRC, XFER_DST_ADDR, XFER_DST_STRIDE, XFER_SRC_ADDR, XFER_SRC_XSTEP, XFER_SRC_YSTEP,
+    alpha_pass, clip_word, Clip, Kind, Mode, Refused, AA_START, ALPHATEST, BG_COLOR, BUFMODE_DST,
+    BUFMODE_SRC, CLIPMODE, COLORMASK, DRAW_ALPHA_TEST, DRAW_BIT_MASK, DRAW_LOGIC_OP, DRAW_SCISSOR,
+    FG_COLOR, LOGICOP, PRIMITIVE, SCISSOR, SCRMASK, STIPPLE_MODE, STIPPLE_PATTERN, VERTEX_X,
+    WINOFFSET_DST, WINOFFSET_SRC, XFER_DST_ADDR, XFER_DST_STRIDE, XFER_SRC_ADDR, XFER_SRC_XSTEP,
+    XFER_SRC_YSTEP,
 };
 
 const OP_POINT: u32 = 0;
@@ -431,7 +432,7 @@ pub(crate) fn windows(
     draw: u32,
     (transfer, clip_bits): (bool, u32),
 ) -> Result<([Clip; 5], usize, Clip), Refused> {
-    let clip = p[CLIPMODE] as u32;
+    let clip = clip_word(p).ok_or(Refused::Dump(BAD_CLIP))?;
     let mut screens = [Clip::default(); 5];
     let mut count = 0;
 
@@ -1500,7 +1501,7 @@ mod tests {
         ("indexed draw bits", Upload, &[(DRAWMODE, DRAW | XFER | 0x20000)], Stop(BAD_INDEXED)),
         ("raster operation", Rect, &[(DRAWMODE, DRAW | 0x200), (LOGICOP, 16)], Stop(BAD_OPERATION)),
         ("clip bits", Rect, &[(CLIPMODE, 1 << 10)], StopDump(BAD_CLIP)),
-        ("clip plane enable", Rect, &[(CLIPMODE, 1 << 11)], StopDump(BAD_CLIP)),
+        ("clip plane test", Rect, &[(CLIPMODE, 1 << 11)], StopDump(BAD_CLIP)),
         ("polarity without a mask", Rect, &[(CLIPMODE, 1)], StopDump(BAD_CLIP)),
         ("empty screen mask", Rect, &[(CLIPMODE, 1 << 5), (SCRMASK, bounds(4, 0, 3, 4))], Stop(BAD_SCREEN)),
         ("mixed mask union", Rect, &[(CLIPMODE, 3 << 5 | 1)], Stop(BAD_UNION)),
@@ -1513,6 +1514,27 @@ mod tests {
         ("upload over 32 pages", Upload, &[(XFER_SRC_YSTEP, 0x40000)], Stop(BAD_ENVELOPE)),
         ("upload past 4 GiB", Upload, &[(XFER_SRC_ADDR, 0xffff_fffe)], Stop(BAD_ENVELOPE)),
     ];
+
+    #[test]
+    fn an_empty_screen_mask_under_the_plane_bits_draws_nothing_and_a_plane_test_refuses() {
+        for (base, plane) in [(Base::Rect, 0x821), (Base::CopyRect, 0xc21)] {
+            for mask in [bounds(5, 0, 5, 9), bounds(0, 5, 9, 5)] {
+                let (outcome, writes, _) = drawn(base, &[(CLIPMODE, plane), (SCRMASK, mask)]);
+
+                assert_eq!((outcome, writes.len()), (Outcome::Ok, 0), "{plane:#x}");
+            }
+            // An inverted mask is invalid, as it is without the plane bits.
+            let inverted = [(CLIPMODE, plane), (SCRMASK, bounds(5, 0, 4, 9))];
+            assert_eq!(drawn(base, &inverted).0, Stop(BAD_SCREEN));
+            // A full mask, as a wrapped size loads, or a second mask tests the plane.
+            for (clip, mask) in [(plane, bounds(0, 0, 0xffff, 0xffff)), (0x863, 0)] {
+                assert_eq!(
+                    drawn(base, &[(CLIPMODE, clip), (SCRMASK, mask)]).0,
+                    StopDump(BAD_CLIP)
+                );
+            }
+        }
+    }
 
     #[test]
     fn every_refusal_comes_with_the_c_engines_string_and_touches_nothing() {

@@ -1596,7 +1596,8 @@ stops the machine:
   command or a pixel transfer;
 - stencil operation codes 6 to 15 and a stencil comparison with bit 15 set;
 - depth or stencil on a 2D command;
-- ``ClipMode`` bit 11, and bit 10 on a 2D command or pixel transfer;
+- ``ClipMode`` bit 11 unless it is a plane bit over an empty screen mask 0,
+  and bit 10 on a 2D command or pixel transfer with bit 11 clear;
 - dither on a 2D colour pixel;
 - a blend operation above 4, a destination factor 12 to 15 and a source
   factor above 12;
@@ -1747,23 +1748,58 @@ clip IDs with the screen masks as window clipping for all four primitives,
 so the test is per fragment for each of them, *inferred*. What bit 10 does
 with bit 11 clear is *unknown*: no shipped software sets that combination.
 
-The IRIX 6.5.30 OpenGL library never writes ``ClipMode``, and the kernel
-and X server load ``0x0``, ``0x21``, ``0x63``, ``0xe7``, ``0x1ef`` or
-``0x3ff`` for a window (*software expectation*). The kernel also loads
-``0x821``, or ``0xc21``, for a window with no clip rectangles when two words
-of its clip description are set. The only writer of those words found is the
-kernel routine that gives a window with nothing visible the empty clip
-(*software expectation*). No source says whether a draw follows that load.
-A client can draw into such a window and leave the hardware to clip it, so
-whether a stock session issues a draw under ``0xc21`` is *unknown*. The
-model refuses bit 11 on every renderer command, so a draw under those words
-stops the machine. A GL draw takes bit 10 with bit 11 clear and ignores it,
-an *approximation*. A 2D command refuses bit 10 as well, and so do the GL
-and colour pixel transfers. The 2D and GL draw refusals read "unsupported
-clip mode", which also covers mixed screen-mask polarity. The pixel
-transfers read "unsupported GL pixel transfer" and "unsupported color
-transfer". The plane itself is only ever cleared, through the transfer
-engine; no draw reads it.
+The IRIX 6.5.30 OpenGL library never writes ``ClipMode``. The kernel loads
+``0x0``, ``0x21``, ``0x63``, ``0xe7``, ``0x1ef`` or ``0x3ff`` for a window
+with one to five clip rectangles. For a window with none it loads ``0x21``
+when the first word of its clip description is clear, as for a missing
+region or one equal to the window (*software expectation*). When that word
+is set it loads ``0x21`` plus bit 11, and bit 10 as well when a second word
+equals 1, with screen mask 0 set to the description's box. A negative origin
+is clamped to zero and the size reduced by it (*software expectation*).
+
+The X server builds that description. It sets the first word for a window
+whose region has no rectangles, with a size of zero by zero, so the kernel
+loads ``0x821`` or ``0xc21`` and the mask is empty (*software expectation*).
+Screen masks include their minimum and exclude their maximum
+(:src:`sgi-crime-1.5-spec PDF p. 176`), *established*, so a mask of zero
+size passes no pixel, and with inside-select on neither does the draw,
+whatever the plane holds, *inferred*. The OpenGL library asks for no clip
+check, so a program that draws while its window is covered or unmapped
+issues the draw under those words, and nothing guards it (*software
+expectation*). Whether a given guest does so depends on the program.
+
+A negative origin on both axes with an empty region wraps the clamped size
+and loads a mask of the whole 16-bit range, which defeats the empty mask
+(*inferred*, read from the code, not traced to a window that has it). An
+inverted mask, whose minimum exceeds its maximum, under the plane bits is
+refused as an invalid screen mask, with the string each owner gives for it,
+as it is without them.
+
+The same description also gets bit 11 for a region of six or more
+rectangles on a CRIME whose ID revision field, plus a driver flag, is not 1.
+The mask is then the whole window and the plane test applies
+(*software expectation*). Which case a CRIME 1.5 is in is *unknown*: the
+specification gives the revision field a reset value of 1 and no source says
+what a 1.5 part reads. What the plane holds for such a window is *unknown*:
+the routines that draw it run only when an environment variable asks for
+them, and the only unconditional write clears map 1.
+
+The model draws nothing for a command whose ClipMode is the plane enable
+(bit 11), with or without the map select (bit 10), over screen mask 0
+alone, inside-select and of zero size, an *approximation* of the rule above.
+Its limitation is that the chip's behaviour for an empty mask under the plane
+bits is inferred from the mask rule, not seen. A capture of a draw under
+``0x821`` or ``0xc21`` with an empty mask 0, read back from a real O2, would
+settle it; none exists.
+Any other command with bit 11 set tests a plane the model does not hold and
+stops the machine, for draws, GL pixel transfers and colour transfers alike,
+with "unsupported clip mode" for the 2D and GL draws, "unsupported GL pixel
+transfer" for the GL transfer and "unsupported color transfer" for the
+colour transfer. That covers the full-range mask of the wrapped corner. A GL
+draw takes bit 10 with bit 11 clear and ignores it, an *approximation*. A 2D
+command and the pixel transfers refuse bit 10 with bit 11 clear, with the
+same three strings. The plane itself is only ever cleared, through the
+transfer engine; no draw reads it.
 
 .. _sgi-crime-reset:
 
