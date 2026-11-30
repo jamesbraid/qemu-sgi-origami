@@ -118,12 +118,12 @@ typedef struct O2MachineState {
     Clock *cpuclk;
     PCIBus *pci_bus;
     PCIDevice *aic[2];
-    DeviceState *storage_target;
+    GSList *storage_targets;
     PCIDevice *mace_dma_card;
     Notifier machine_done;
     Notifier storage_exit;
     Error *migration_blocker;
-    Error *storage_target_unplug_blocker;
+    Error *storage_unplug_blocker;
     bool machine_done_registered;
     bool storage_exit_registered;
     bool vmstate_registered;
@@ -1117,28 +1117,59 @@ static int o2_note_aic_child(DeviceState *dev, void *opaque)
 
 typedef struct O2StorageTargets {
     unsigned count;
-    bool unsupported;
-    DeviceState *target;
+    GSList *devices;
+    /* The diagnostic fixture takes targets 0 to 6 on either bus. */
+    bool diagnostic;
+    /* The controller being walked. */
+    unsigned bus;
+    /* The first controller with a device the O2 does not take, or -1. */
+    int refused_bus;
 } O2StorageTargets;
+
+/*
+ * Target 0 is the controllers' own ID. The catalogue (model_emit.py) lists
+ * the same ranges.
+ */
+#define O2_SCSI_FIRST_TARGET 1
+static const int o2_scsi_last_target[2] = { 6, 15 };
 
 static int o2_note_storage_target(DeviceState *dev, void *opaque)
 {
     O2StorageTargets *targets = opaque;
     SCSIDevice *scsi;
+    int first = targets->diagnostic ? 0 : O2_SCSI_FIRST_TARGET;
+    int last = targets->diagnostic ? 6 : o2_scsi_last_target[targets->bus];
 
     if (!object_dynamic_cast(OBJECT(dev), TYPE_SCSI_DEVICE)) {
         return 0;
     }
     scsi = SCSI_DEVICE(dev);
     targets->count++;
-    if (!targets->target) {
-        targets->target = dev;
+    targets->devices = g_slist_prepend(targets->devices, dev);
+    if (targets->refused_bus < 0 &&
+        (scsi->channel != 0 || scsi->lun != 0 ||
+         scsi->id < first || scsi->id > last ||
+         (!object_dynamic_cast(OBJECT(dev), "scsi-cd") &&
+          !object_dynamic_cast(OBJECT(dev), "scsi-hd")))) {
+        targets->refused_bus = targets->bus;
     }
-    targets->unsupported |= scsi->channel != 0 || scsi->lun != 0 ||
-                            scsi->id > 6 ||
-                            (!object_dynamic_cast(OBJECT(dev), "scsi-cd") &&
-                             !object_dynamic_cast(OBJECT(dev), "scsi-hd"));
     return 0;
+}
+
+static void o2_block_storage_unplug(O2MachineState *s,
+                                    O2StorageTargets *targets,
+                                    const char *reason)
+{
+    if (!targets->devices) {
+        return;
+    }
+    error_setg(&s->storage_unplug_blocker, "%s", reason);
+    for (GSList *l = targets->devices; l; l = l->next) {
+        object_ref(OBJECT(l->data));
+        qdev_add_unplug_blocker(l->data, s->storage_unplug_blocker);
+    }
+    s->storage_targets = targets->devices;
+    targets->devices = NULL;
 }
 
 static void o2_machine_init_done(Notifier *notifier, void *data)
@@ -1146,7 +1177,7 @@ static void o2_machine_init_done(Notifier *notifier, void *data)
     O2MachineState *s = container_of(notifier, O2MachineState, machine_done);
     O2PCIPopulation population = { .machine = s };
     unsigned targets = 0;
-    O2StorageTargets storage_targets = { 0 };
+    O2StorageTargets storage_targets = { .refused_bus = -1 };
 
     pci_for_each_device_under_bus(s->pci_bus, o2_note_pci_device,
                                   &population);
@@ -1167,48 +1198,45 @@ static void o2_machine_init_done(Notifier *notifier, void *data)
             exit(1);
         }
     } else if (s->diagnostic_lower_pci_byte_identity) {
+        storage_targets.diagnostic = true;
         for (unsigned i = 0; i < 2; i++) {
+            storage_targets.bus = i;
             qdev_walk_children(DEVICE(s->aic[i]), NULL, NULL,
                                o2_note_storage_target, NULL,
                                &storage_targets);
         }
-        if (storage_targets.count > 1 || storage_targets.unsupported) {
+        if (storage_targets.count > 1 || storage_targets.refused_bus >= 0) {
             error_report("o2 storage diagnostic accepts one SCSI "
                          "CD or disk at LUN 0, target 0-6");
             exit(1);
         }
-        if (storage_targets.target) {
-            s->storage_target = storage_targets.target;
-            object_ref(OBJECT(s->storage_target));
-            error_setg(&s->storage_target_unplug_blocker,
-                       "o2 storage diagnostic target cannot be "
-                       "unplugged");
-            qdev_add_unplug_blocker(s->storage_target,
-                                    s->storage_target_unplug_blocker);
-        }
+        o2_block_storage_unplug(s, &storage_targets,
+                                "o2 storage diagnostic target cannot be "
+                                "unplugged");
         s->storage_exit.notify = o2_storage_exit;
         qemu_add_exit_notifier(&s->storage_exit);
         s->storage_exit_registered = true;
     } else {
         for (unsigned i = 0; i < 2; i++) {
+            storage_targets.bus = i;
             qdev_walk_children(DEVICE(s->aic[i]), NULL, NULL,
                                o2_note_storage_target, NULL,
                                &storage_targets);
         }
-        if (storage_targets.count > 1 || storage_targets.unsupported) {
-            error_report("o2 accepts one SCSI CD or disk at LUN 0, "
-                         "target 0-6");
+        if (storage_targets.refused_bus >= 0) {
+            unsigned bus = storage_targets.refused_bus;
+
+            error_report("o2 aic%u.0 accepts SCSI CDs and disks at LUN 0 "
+                         "and targets %d to %d", bus,
+                         O2_SCSI_FIRST_TARGET, o2_scsi_last_target[bus]);
             exit(1);
         }
-        if (s->product && storage_targets.target) {
-            s->storage_target = storage_targets.target;
-            object_ref(OBJECT(s->storage_target));
-            error_setg(&s->storage_target_unplug_blocker,
-                       "o2 does not support SCSI target unplug");
-            qdev_add_unplug_blocker(s->storage_target,
-                                    s->storage_target_unplug_blocker);
+        if (s->product) {
+            o2_block_storage_unplug(s, &storage_targets,
+                                    "o2 does not support SCSI target unplug");
         }
     }
+    g_slist_free(storage_targets.devices);
 }
 
 static char *o2_get_rom_image(Object *obj, Error **errp)
@@ -1611,12 +1639,12 @@ static void o2_instance_finalize(Object *obj)
     if (s->storage_event_fd >= 0) {
         close(s->storage_event_fd);
     }
-    if (s->storage_target) {
-        qdev_del_unplug_blocker(s->storage_target,
-                                s->storage_target_unplug_blocker);
-        error_free(s->storage_target_unplug_blocker);
-        object_unref(OBJECT(s->storage_target));
+    for (GSList *l = s->storage_targets; l; l = l->next) {
+        qdev_del_unplug_blocker(l->data, s->storage_unplug_blocker);
+        object_unref(OBJECT(l->data));
     }
+    g_slist_free(s->storage_targets);
+    error_free(s->storage_unplug_blocker);
     if (s->vmstate_registered) {
         vmstate_unregister(NULL, &vmstate_o2_banked, s);
     }

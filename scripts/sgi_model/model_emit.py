@@ -561,10 +561,12 @@ def _scsi_adapters_for(topology: dict) -> list[dict]:
     explicitly named onboard AIC controllers' child buses instead.
     """
     if topology["generation"] == "IP32":
+        # Target 0 is the controllers' own ID. The last targets are
+        # hw/mips/sgi/o2.c's o2_scsi_last_target.
         return [{"type": "scsi", "bus": f"aic{index}.0",
-                 "targets": list(range(7)) if index == 0 else [],
+                 "targets": list(range(1, last + 1)),
                  **({"boot-target": 1} if index == 0 else {})}
-                for index in range(2)]
+                for index, last in enumerate((6, 15))]
     if topology["generation"] == "IA64":
         # One adapter, one bus per channel; the PROM boots the first.
         kind = topology["scsi_hbas"][0]
