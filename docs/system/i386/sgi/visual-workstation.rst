@@ -829,17 +829,17 @@ change to the TCG memory path, commit ``85d895a2561``). To drop
 it, have the PROM's parse tolerate QEMU's answer or set the table words from
 firmware, then delete the two properties and the two compatibility lines.
 
-The 540's Pentium III reports SSE in CPUID leaf 1, and NT 4.0 never enables
-it: its kernel and SGI's NT 4.0 HAL write ``CR4`` only for the global-page,
-page-size and virtual-8086 bits, while Windows 2000 sets ``OSFXSR`` and
-``OSXMMEXCPT`` (*observed*, disassembly of both kernels and the HAL, ``CR4``
-read from a Windows 2000 guest). SGI's OpenGL driver takes its SSE path from
-CPUID alone unless the environment variable ``__GL_FORCE_KNI`` is ``0``
-(*software expectation*, ``sgcoicd.dll`` 5.2.4). On ``visws540`` NT 4.0
-therefore ends ``gltest2.exe`` in Dr. Watson, exception ``0xc000001d`` at a
-``movss``, and the same program runs after ``set __GL_FORCE_KNI=0``
-(*observed*). A real Pentium III would fault the same way (*inferred*; no
-540 was run), so the processor type is not at fault.
+The 540's Pentium III reports SSE in CPUID leaf 1. Windows 2000 sets
+``OSFXSR`` and ``OSXMMEXCPT`` (``CR4`` read from a Windows 2000 guest on the
+model), but stock NT 4.0 SP4 never sets ``OSFXSR``, so its first SSE
+instruction faults. The NT 4.0 facts, and the driver that changes this on
+SP4, are in :ref:`sgi-visws-guests`. SGI's OpenGL driver takes its SSE path
+from CPUID alone unless the environment variable ``__GL_FORCE_KNI`` is ``0``
+(*software expectation*, ``sgcoicd.dll`` 5.2.4). On ``visws540`` stock NT 4.0
+SP4 therefore ends ``gltest2.exe`` in Dr. Watson, exception ``0xc000001d`` at
+a ``movss``, and the same program runs after ``set __GL_FORCE_KNI=0``, both
+on the model. A real Pentium III would fault the same way (*inferred*), so
+the processor type is not at fault.
 
 The PROM's second-level cache hook reads and writes the P6 model-specific
 registers ``0x17``, ``0x2a``, ``0x88`` to ``0x8b``, ``0x116``, ``0x118`` to
@@ -1925,6 +1925,52 @@ a row cites a register block, its page has the register.
      - Any other value selects the display and keyboard, and a value other
        than ``g`` or ``G`` freezes the display
      - exact for a serial console
+
+.. _sgi-visws-guests:
+
+Guests
+======
+
+What the guests did on the model: one boot per run unless a line says
+otherwise, on the disks and machines named. A model run shows what the model
+does, never what the hardware does, so a line carries a rating only where it
+states a fact about the hardware, a shipped binary or a real machine.
+
+NT 4.0 and SSE
+--------------
+
+On ``visws540`` the CPUID that NT 4.0 reads reports FXSR and SSE (``EDX``
+``0x0383fbfd``). Stock NT 4.0 SP4 then never sets ``CR4.OSFXSR``: ``CR4``
+reads ``0x90`` after logon, and the first SSE instruction (``xorps``) raises
+illegal instruction ``0xc000001d``. SGI's NT 4.0 HAL (``halborg.dll`` 1.3)
+clears the global-page bit of ``CR4`` around a reload of ``CR3`` (*software
+expectation*, chips ``software/visws/hal-builds.md`` row ``VW-HAL-PRCB-03``,
+which gives no image address). The kernel's ``CR4`` writes touch only the
+global-page, page-size and virtual-8086 bits (*software expectation*, from a
+disassembly of the shipped kernel whose image addresses were not recorded;
+a re-read of the kernel settles them).
+
+The OEM driver ``intlfxsr.sys`` from the Visual Workstation driver disc sets
+``OSFXSR`` on SP4: ``CR4`` goes from ``0x90`` to ``0x290``, and SSE code runs,
+including across thread switches. It changes that bit of ``CR4`` only;
+``OSXMMEXCPT`` (``0x400``) stays clear. The run installed the file and its
+registry values by hand, not with the disc's installer. With the driver, the
+first five tests of the SGI GL test program run to exit without
+``__GL_FORCE_KNI``, each checked only for completion.
+
+The disc's copy of the driver does not run on SP6a: the System log holds a
+warning from ``intlfxsr`` that the driver is supported only on Windows NT 4.0
+Service Pack 4. Copying it over SP6a's own file of that name replaces the
+working driver, and SSE stops: ``CR4`` reads ``0x90`` after the restart and
+the SSE probe faults. SP6a installs its own driver for SSE: ``CR4`` reads
+``0x290`` on a disk where the disc driver was never installed. Setting its
+service to disabled puts ``CR4`` back to ``0x90`` and the GL test faults
+again. That SP6a's driver is the same driver service as the disc's is
+*inferred* from the replaced file, which keeps its name with another size
+and date (6,352 bytes dated 11/18/99 against 6,416), and from that test.
+
+Not run: KVM, SP5, the disc's own installer, a trace of the driver's SSE
+paths, and pixel comparisons of the GL tests.
 
 Approximations and unknowns
 ===========================
