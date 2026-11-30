@@ -189,6 +189,7 @@ DEF_HELPER_1(eret, void, env)
 DEF_HELPER_1(eretnc, void, env)
 DEF_HELPER_1(deret, void, env)
 DEF_HELPER_3(cache, void, env, tl, i32)
+DEF_HELPER_2(r4000_sc_fill, void, env, tl)
 
 #ifdef TARGET_MIPS64
 /* Longson CSR */

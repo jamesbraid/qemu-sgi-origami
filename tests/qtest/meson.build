@@ -903,6 +903,9 @@ qtests_mips64 = qtests_mips + qtests_jazz + sgi_qtests + ['qtest-debug-test',
     ['qtest-irq-test'] : []) + \
   (config_all_devices.has_key('CONFIG_MALTA') ?
     ['wacom-iv-test', 'ycable-test', 'rfc2217-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_MALTA') and
+   config_all_devices.has_key('CONFIG_SGI_INDIGO') ?
+    ['r4000-sc-tags-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_VICE') ?
     ['sgi-vice-test', 'sgi-vice-msp-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_CRIME') ? ['sgi-crime-test', 'sgi-crime-mte-test', 'sgi-crime-render-test', 'sgi-crime-legacy-test', 'sgi-crime-invalid-clear-test', 'sgi-crime-drain-test'] : []) + \

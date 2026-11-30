@@ -135,22 +135,52 @@ cache for an R4000SC, and that the kernel tests the bit). The R4000
 definition itself keeps ``SC`` = 1, no secondary cache, for the boards
 that fit no such cache; the IRIX 5.3 kernel reads that as no secondary cache
 and panics in its cache flush, and a guest write to Config keeps only bits
-2:0. The cache itself is not modelled, unlike the R10000's
-(:doc:`hardware/r10000`): ``CACHE`` does nothing, the line-size field ``SB``
-keeps the definition's value, and the capacity is not held anywhere in the
-processor, since the R4000's Config has no size field (*approximation*). The
-PROM and the IRIX kernel size the secondary cache the same way: they touch
-addresses at doubling distances, zero one line's tag with ``CACHE`` (Index
-Store Tag), then read the tag at each candidate size back with Index Load Tag
-and stop at the first that reads zero (*software expectation*, the PROM at
-``0xbfc07660``). With ``CACHE`` a no-op the first read always gives zero, so
-each probe returns its smallest candidate: 1024 Kbytes in the PROM's ``hinv``
-and 128 Kbytes in IRIX's, on 5.3 and 6.2. Neither is a measurement, and
-the inventories above show IRIX printing 1 Mbyte on real hardware
-(*observed*), so the IRIX figure is wrong (*approximation*). A model that gave
-IRIX the real figure needs a secondary tag array that cached loads fill and
-the two index operations read and write; the R10000's diagnostic cache is
-the precedent. The R4000SC's real ``SB`` value is *unknown*.
+2:0. The PROM and the IRIX kernel size the secondary cache the same way
+(*software expectation*, the PROM at ``0xbfc07660``). They load from
+``0x88000000`` plus doubling distances, discarding the result (the PROM
+from 1 MiB, the kernel from 128 KiB, both up to 4 MiB), zero line 0's tag
+with ``CACHE`` (Index Store Tag), then read the tag back with Index Load Tag
+at each candidate size and stop at the first that reads zero. Every
+candidate at or above the real size indexes line 0, so the first one to read
+zero is the size. Config has no size field.
+
+The model keeps the secondary cache's tags, not its data, in an array that
+the ``r4000-sc`` property adds (*approximation*; the R10000's cache, by
+contrast, holds data, :doc:`hardware/r10000`). The array is 1 MiB, direct
+mapped, with 128-byte lines. The size is the figure the inventories above
+report (*observed*) and the line size is *inferred* from the PROM's 0x80
+stride and the kernel's 0x7f mask, while the real ``SB`` value is *unknown*
+and ``SB`` keeps the definition's value. Each entry is a TagLo word: the
+physical address bits 35:17 in bits 31:13, the state in bits 12:10 and the
+virtual index, address bits 14:12, in bits 9:7 (:src:`007-2489-001` printed
+pages 94 and 252, *established*). The ECC field, bits 6:0, is not modelled:
+a store drops it and a load returns zero. Index Store Tag and Index Load Tag
+(the secondary selectors, ``0x0a``, ``0x0b``, ``0x06`` and ``0x07``) write
+and read the entry that address bits 19:7 select. Index Writeback
+Invalidate clears the state and keeps the address. A load that discards its
+result (destination ``$zero``, the idiom both probes use) from an address in
+kseg0 fills its line, clean exclusive (state 4), with its address and
+virtual index.
+
+Only that load fills (*approximation*): a load that keeps its result, a
+store and an instruction fetch leave the tags alone, hit operations and
+Create Dirty Exclusive do nothing, and index operations take address bits
+19:7 as given, which is right for kseg0 and kseg1, the addresses the probes
+use, and not for a mapped address. Software that fills lines with ordinary
+loads and then reads the tags reads zero. Filling on every access would be
+the closer model, but it puts a helper call on each one. A loop of four loads
+and four stores takes 0.97 s without the property and 0.99 s with it, and
+1.9 s with every load hooked (100 million iterations, debug build); only
+loads into ``$zero`` pay, about 2 ns each.
+Without the property the processor has no tags and ``CACHE`` does nothing,
+as before.
+
+Three more limits. The fill ignores the cache attribute in Config (``K0``):
+on hardware an uncached kseg0 load would not allocate a line (*unknown*, the
+model approximates). The 1 MiB is a constant of the model, not read from the
+catalogue's cache figure. A load through a 64-bit mapped address (xuseg above 4 GiB) is
+left alone by the address test; no qtest runs one, only a 32-bit mapped load
+and kseg0 loads with ``KX`` set.
 
 The processor leaves reset big-endian (*approximation*): the PROM tests the
 Config register's byte-order bit at reset and runs a byte-order flip
@@ -690,6 +720,12 @@ or a memory size the catalogue does not list. It also checks that a raised INT2
 source takes IP2 with the memory controller's interrupt-enable bit clear, that
 a fill DMA with its interrupt enabled holds IP2 up until ``dma_cause`` is
 cleared, and that the controller's bank word reads back. It starts no stock PROM.
+``tests/qtest/r4000-sc-tags-test.c`` runs the secondary-cache size probe on a
+Malta with the ``r4000-sc`` property, a Malta without it and the Indigo: the
+property finds 1 MiB, stored tags read back at every aliasing address, primary
+cache operations, loads that keep their result, a misaligned load and a
+TLB-mapped load leave the tags alone, ``lwu`` and ``ld`` into ``$zero`` fill,
+and without the property ``CACHE`` does nothing.
 :ref:`sgi-mc-tests` covers the memory controller,
 ``tests/qtest/sgi-int2-test.c`` tests INT2 (:doc:`hardware/int2`) and
 ``tests/qtest/sgi-hpc1-test.c`` tests the HPC1 (:doc:`hardware/hpc1`),
