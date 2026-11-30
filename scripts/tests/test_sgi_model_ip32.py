@@ -56,7 +56,7 @@ class IP32CatalogueTests(unittest.TestCase):
             "derived": True, "machine-property": "mac", "offset": 0,
             "default-address": "08:00:69:e1:00:00"})
 
-    def test_o2plus_is_a_cpu_variant_of_the_same_machine(self):
+    def test_o2plus_is_its_own_product(self):
         model = load_checked_system_model(MODELS / "o2plus.yaml",
                                           model_schema=schema(MODELS))
         topology = compile_model(model)
@@ -73,10 +73,13 @@ class IP32CatalogueTests(unittest.TestCase):
             "hw/mips/sgi/sgi-machines.json"])
         offering = next(o for o in catalogue["offerings"]
                         if o["topology"] == "o2plus")
-        self.assertEqual(offering["product"], "o2")
-        self.assertEqual(offering["machine-options"], "o2,variant=o2plus")
+        self.assertEqual(offering["product"], "o2plus")
+        self.assertEqual(offering["machine-options"], "o2plus")
         self.assertEqual(offering["default-cpu-model"], "R12000")
-        self.assertEqual(offering["default-topology"], "o2")
+        self.assertEqual(offering["default-topology"], "o2plus")
+        self.assertNotIn("variant", json.dumps(offering))
+        self.assertEqual({o["topology"] for o in catalogue["offerings"]
+                          if o["product"] == "o2"}, {"o2"})
         self.assertEqual(offering["memory-per-node-mib"], {
             "default": 1024, "accepted": [1024]})
         baseline = next(o for o in catalogue["offerings"]
@@ -88,6 +91,22 @@ class IP32CatalogueTests(unittest.TestCase):
         cpu_model["identity"]["clock_mhz"] = 195
         with self.assertRaises(CompileError):
             compile_model(model)
+
+    def test_reset_words_come_from_the_architecture_layer(self):
+        for name, part, word in (("o2", "r10000", 0x00198603),
+                                 ("o2plus", "r12000", 0x011a8603)):
+            model = load_checked_system_model(MODELS / f"{name}.yaml",
+                                              model_schema=schema(MODELS))
+            variant = next(v for p in model["processors"]
+                           if p["part"] == part for v in p["variants"])
+            self.assertEqual(int(variant["reset_mode_bits"], 16), word)
+            variant["reset_mode_bits"] = "0x00198604"
+            with self.subTest(part=part):
+                cpu = compile_model(model)["nodes"][0]["cpu_slots"][0]["assembly"]
+                self.assertEqual(cpu["mode_bits"], 0x00198604)
+                del variant["reset_mode_bits"]
+                with self.assertRaises(CompileError):
+                    compile_model(model)
 
     def test_fixed_inventory_is_required(self):
         for identifier in ("mace", "gbe", "aic0", "aic1", "flash", "phy"):

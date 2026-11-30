@@ -7,8 +7,8 @@ Running the O2
 
 The ``o2`` machine builds one IP32 board with one processor, the MACE
 I/O, the GBE display and two onboard SCSI controllers (:doc:`ip32`). It
-starts the boot :term:`PROM` image the user supplies. ``variant=o2plus`` selects
-the O2+ with an R12000.
+starts the boot :term:`PROM` image the user supplies. The ``o2plus``
+machine is the same board with the O2+'s R12000.
 
 No test in this tree runs a stock IP32 PROM or a guest on the O2; qtests
 cover its registers and its refusals (:ref:`sgi-running`).
@@ -21,16 +21,21 @@ Selections
 
 .. sgi-run:: machines o2
 
+.. sgi-run:: machines o2plus
+
 .. sgi-run:: facts o2
 
-``o2,variant=o2plus`` refuses the default R10000, so it needs
-``-cpu R12000`` and the R12000 properties described in
-:ref:`sgi-ip32-o2plus`.
+.. sgi-run:: facts o2plus
+
+``o2plus`` refuses the R10000 and takes ``-cpu R12000``, whose
+properties :ref:`sgi-ip32-o2plus` describes.
 
 Inputs and devices
 ------------------
 
 .. sgi-run:: inputs o2
+
+.. sgi-run:: inputs o2plus
 
 The machine refuses to start without every one of its explicit inputs
 and names the one that is missing:

@@ -2084,6 +2084,7 @@ void qtest_cb_for_every_machine(void (*cb)(const char *machine),
             g_str_equal("tezro", machines[i].name) ||
             g_str_equal("octane", machines[i].name) ||
             g_str_equal("octane2", machines[i].name) ||
+            g_str_equal("o2plus", machines[i].name) ||
             g_str_equal("fuel", machines[i].name) ||
             g_str_equal("vmapple", machines[i].name) ||
             g_str_equal("nitro", machines[i].name) ||

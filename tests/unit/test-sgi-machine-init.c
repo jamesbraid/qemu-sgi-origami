@@ -914,7 +914,7 @@ static void test_o2(void)
         { "node0-flash", O2_PROM_SIZE }, { "node0-flash-state", 512 },
         { "nvram0", 512 }, { "nvram0-clock", 24 },
     };
-    static const char *const machines[] = { "o2", "o2,variant=o2plus" };
+    static const char *const machines[] = { "o2", "o2plus" };
 
     for (size_t i = 0; i < ARRAY_SIZE(machines); i++) {
         g_autofree char *dir = create_and_check("o2", machines[i], false,

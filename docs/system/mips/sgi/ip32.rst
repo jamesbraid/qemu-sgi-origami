@@ -6,10 +6,10 @@
 IP32: O2 and O2+
 ================
 
-The ``o2`` machine (``hw/mips/sgi/o2.c``) builds one :term:`IP32 <IP
-number>` board with one processor, two serial ports, the MACE I/O, the
-GBE display and the two onboard SCSI controllers, and starts the boot
-:term:`PROM` image the user supplies. ``variant=o2plus`` selects the O2+
+The ``o2`` and ``o2plus`` machines (``hw/mips/sgi/o2.c``) build one
+:term:`IP32 <IP number>` board with one processor, two serial ports, the
+MACE I/O, the GBE display and the two onboard SCSI controllers, and start
+the boot :term:`PROM` image the user supplies. ``o2plus`` fits the O2+
 processor on the same board. No test in this tree runs a stock IP32 PROM
 or boots an operating system on the machine, so whether IRIX or another
 system boots on it is not established here. This page is the hardware
@@ -64,8 +64,8 @@ Each chip's own page lists the sources for its registers.
 Machines
 ========
 
-One machine type, ``o2``, builds both products. Its ``variant`` property
-is ``o2`` (the default) or ``o2plus``.
+Two machine types, ``o2`` and ``o2plus``, build the two products on one
+board.
 
 .. list-table::
    :header-rows: 1
@@ -78,12 +78,10 @@ is ``o2`` (the default) or ``o2plus``.
      - one R10000, 195 MHz, 1 MiB secondary cache
      - exactly 1 GiB
      - the product guide and a published 195 MHz capture
-   * - ``-M o2,variant=o2plus -cpu R12000,...``
+   * - ``-M o2plus -cpu R12000``
      - one R12000, 400 MHz, 2 MiB secondary cache
      - exactly 1 GiB
-     - a model selection (:ref:`sgi-ip32-o2plus`); the machine's default
-       R10000 is refused for this variant, so ``-cpu R12000`` with the
-       listed properties is required
+     - a model selection (:ref:`sgi-ip32-o2plus`); the R10000 is refused
 
 Every other part is the same in both. The catalogue's configurations
 ``o2`` and ``o2plus`` (``hw/mips/sgi/models/o2.yaml`` and
@@ -114,7 +112,7 @@ The O2 sold with other processors. The technical report lists the R5000
 and R10000 (:src:`o2-technical-report Table 2-1`), *established*, and the
 published hardware page lists RM5271, R5000, RM7000, R10000 and R12000
 modules (:src:`bukosek-sgi-o2 Processor options`), *observed*. The
-machine accepts only the R10000, and the R12000 with ``variant=o2plus``.
+``o2`` machine accepts only the R10000 and ``o2plus`` only the R12000.
 QEMU's ``R5000`` CPU type is refused.
 
 .. _sgi-ip32-o2plus:
@@ -122,7 +120,7 @@ QEMU's ``R5000`` CPU type is refused.
 O2+ processor
 -------------
 
-``variant=o2plus`` fits one R12000 at 400 MHz with 2 MiB secondary cache.
+``o2plus`` fits one R12000 at 400 MHz with 2 MiB secondary cache.
 The NetBSD report shows a real O2 with an R12000
 (:src:`dmesgd-5290 cpu0`), *observed*, and a published module list gives
 an R12000 at 400 MHz with 2048 KB secondary cache
@@ -135,11 +133,10 @@ reset mode word ``0x11a8603``, which selects a 2 MiB secondary cache with
 16-word blocks. It refuses a ``-cpu`` value that differs.
 
 Config0 then reads ``0x6d1a8603``. The CPU's R12000A mode is refused, so
-the variant has a plain R12000 identity although the catalogue names the
-configuration "O2+ R12000A". The reset word's fields are legal values
-from the processor manual (:src:`nec-vr10000-series-um-4`); the module's
-real word is *unknown*. The register test profile cannot select this
-variant.
+the machine has a plain R12000 identity. The reset word's fields are
+legal values from the processor manual
+(:src:`nec-vr10000-series-um-4`); the module's real word is *unknown*.
+``o2plus`` has no register test profile.
 
 .. _sgi-ip32-memory:
 

@@ -8856,10 +8856,10 @@ static void test_o2plus_configuration(void)
     QTestState *qts;
 
     o2_product_prepare(&t);
-    assert_o2_banked_rejected("o2,variant=unsupported", "1G", "-cpu",
-                              O2PLUS_CPU, "variant must be o2 or o2plus");
+    assert_o2_banked_rejected("o2,variant=o2plus", "1G", "-cpu", O2PLUS_CPU,
+                              "Property 'o2-machine.variant' not found");
     assert_o2_banked_rejected(t.machine, "1G", "-cpu", O2PLUS_CPU,
-                              "o2 requires R10000");
+                              "Invalid CPU model: R12000");
     o2_product_select_plus(&t);
     /* Omission and an explicit common capability retain product admission. */
     for (unsigned int common = 0; common < 2; common++) {
@@ -8868,8 +8868,8 @@ static void test_o2plus_configuration(void)
                           ",r12000-variant=r12000" : "");
         qtest_quit(qts);
     }
-    assert_o2_banked_rejected(t.machine, "1G", NULL, NULL,
-                              "o2plus requires R12000");
+    assert_o2_banked_rejected(t.machine, "1G", "-cpu", "R10000",
+                              "Invalid CPU model: R10000");
     /* The board fits the module's part: -cpu R12000 alone is enough. */
     qts = qtest_initf("-M %s -cpu R12000 -nodefaults -S", t.machine);
     {
@@ -8971,19 +8971,11 @@ static void test_o2plus_configuration(void)
         };
 
         assert_o2_banked_rejected(fixture, "1G", "-cpu", O2PLUS_CPU,
-                                  "does not support register-test-profile");
+                                  "Property 'o2plus-machine.register-test-"
+                                  "profile' not found");
         assert_qtest_launch_rejected(card,
                                      "does not support attached PCI devices");
     }
-    qts = o2_product_start(&t);
-    {
-        g_autoptr(QDict) change = qtest_qmp(qts,
-            "{'execute':'qom-set','arguments':{'path':'/machine',"
-            "'property':'variant','value':'o2'}}");
-
-        g_assert_nonnull(qdict_get_qdict(change, "error"));
-    }
-    qtest_quit(qts);
     o2_product_cleanup(&t);
 }
 
@@ -9131,11 +9123,12 @@ static void test_product_configuration(void)
             const char *name = qdict_get_str(machine, "name");
 
             if (g_str_has_prefix(name, "o2")) {
-                g_assert_cmpstr(name, ==, "o2");
+                g_assert_true(g_str_equal(name, "o2") ||
+                              g_str_equal(name, "o2plus"));
                 count++;
             }
         }
-        g_assert_cmpuint(count, ==, 1);
+        g_assert_cmpuint(count, ==, 2);
     }
     add = qtest_qmp(qts,
         "{'execute':'device_add','arguments':{'driver':'scsi-cd',"

@@ -35,20 +35,21 @@ def compile_ip32(model: dict) -> dict:
             population.get("memory_bank_mib_per_node") != [[128] * 8] or
             model["composition"]["topology"].get("supported_cpu_populations") != [[1]]):
         raise CompileError("O2 requires its selected CPU module and eight 128 MiB banks")
+    variant = next((v for cpu in model["processors"] if cpu["part"] == part
+                    for v in cpu["variants"] if v["clock_mhz"] == clock
+                    and v["cache_mib"] == cache), {})
+    if "reset_mode_bits" not in variant:
+        raise CompileError(f"the {part} variant carries no reset_mode_bits")
     processor = {"id": cpus[0]["id"], "kind": part.upper(),
                  "clock_hz": clock * 1000000, "cache_mib": cache,
-                 "mode_bits": 0x00198603}
+                 "mode_bits": num(variant["reset_mode_bits"])}
     if plus:
         identity = cpus[0]["identity"]
-        entry = next((v for cpu in model["processors"] if cpu["part"] == part
-                      for v in cpu["variants"] if v["clock_mhz"] == clock
-                      and v["cache_mib"] == cache), {})
-        prid = num(identity.get("processor_identification", 0))
-        fpu = num(identity.get("fpu_identification", 0))
-        mode = num(entry.get("reset_mode_bits", 0))
-        if (prid, fpu, mode) != (0x0e35, 0x0900, 0x011a8603):
-            raise CompileError("O2+ requires the selected R12000 identity and reset tuple")
-        processor.update({"prid": prid, "fpu_prid": fpu, "mode_bits": mode})
+        for field in ("processor_identification", "fpu_identification"):
+            if field not in identity:
+                raise CompileError(f"the O2+ R12000 variant carries no {field}")
+        processor.update({"prid": num(identity["processor_identification"]),
+                          "fpu_prid": num(identity["fpu_identification"])})
     node = {
         "id": crimes[0]["id"],
         "asic_kind": "CRIME", "cpu_slots": [{"interface": 0, "slot": 0,

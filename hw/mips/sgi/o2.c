@@ -1,9 +1,9 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2026 James Braid */
 /*
- * O2 (IP32) functional product with QTest register fixtures.
- * Product variants select a 195 MHz R10000 or 400 MHz R12000, with
- * 1 or 2 MiB L2 respectively and 1 GiB RAM.
+ * O2 and O2+ (IP32) functional products with QTest register fixtures.
+ * The O2 has a 195 MHz R10000 and the O2+ a 400 MHz R12000, with 1 or
+ * 2 MiB L2 respectively and 1 GiB RAM.
  * Coherent memory, reset geometry, boot-RAM routing and native PCI byte
  * mapping retain the documented functional approximations. Fitted reset
  * straps and DIMM mapping remain unknown. Firmware, flash protection,
@@ -1396,6 +1396,12 @@ static void o2_product_instance_init(Object *obj)
     o2_add_test_properties(obj);
 }
 
+static void o2plus_instance_init(Object *obj)
+{
+    o2_product_instance_init(obj);
+    ((O2MachineState *)obj)->o2plus = true;
+}
+
 static void o2_apply_product_defaults(O2MachineState *s)
 {
     s->banked_ram = true;
@@ -1528,15 +1534,16 @@ static void o2_set_identity_inputs(DeviceState *mace, O2MachineState *s,
  */
 static bool o2_check_storage(O2MachineState *s, Error **errp)
 {
+    const char *product = s->o2plus ? "o2plus" : "o2";
     const SGIModelTopology *chassis = sgi_model_product_topology(
-        sgi_machines(), "o2", s->o2plus ? "o2plus" : "o2");
+        sgi_machines(), product, product);
     const SGIModelTopology *model = chassis ?
         sgi_model_resolve_population(chassis, 0, errp) : NULL;
 
     if (!model) {
         return false;
     }
-    return sgi_storage_check(s->storage, "o2", "o2", model, errp);
+    return sgi_storage_check(s->storage, product, product, model, errp);
 }
 
 static void o2_instance_finalize(Object *obj)
@@ -1610,17 +1617,6 @@ static void o2_init(MachineState *machine)
     }
     renderer_status = s->empty_renderer_status || s->functional_memory_transfer;
 
-    if (s->o2plus && !s->product) {
-        error_report("o2plus does not support register-test-profile");
-        exit(1);
-    }
-    if (strcmp(machine->cpu_type, s->o2plus ? MIPS_CPU_TYPE_NAME("R12000") :
-                                            MIPS_CPU_TYPE_NAME("R10000"))) {
-        error_report("Invalid CPU model: %s; %s requires %s",
-                     machine->cpu_type, s->o2plus ? "o2plus" : "o2",
-                     s->o2plus ? "R12000" : "R10000");
-        exit(1);
-    }
     if (!s->product && !qtest_enabled() && !qtest_driver()) {
         error_report("register-test-profile requires QTest");
         exit(1);
@@ -2429,26 +2425,6 @@ static void o2_add_test_properties(Object *obj)
                              o2_set_prom_id_word);
 }
 
-static char *o2_get_variant(Object *obj, Error **errp)
-{
-    return g_strdup(((O2MachineState *)obj)->o2plus ? "o2plus" : "o2");
-}
-
-static void o2_set_variant(Object *obj, const char *value, Error **errp)
-{
-    O2MachineState *s = (O2MachineState *)obj;
-
-    if (phase_check(PHASE_MACHINE_INITIALIZED)) {
-        error_setg(errp, "variant cannot change once the machine is built");
-        return;
-    }
-    if (strcmp(value, "o2") && strcmp(value, "o2plus")) {
-        error_setg(errp, "variant must be o2 or o2plus");
-        return;
-    }
-    s->o2plus = !strcmp(value, "o2plus");
-}
-
 static bool o2_get_register_test_profile(Object *obj, Error **errp)
 {
     return !((O2MachineState *)obj)->product;
@@ -2467,18 +2443,28 @@ static void o2_set_register_test_profile(Object *obj, bool value, Error **errp)
 }
 
 
+/* O2 and O2+ differ only in catalogue data, so one class init serves both. */
 static void o2_class_init(ObjectClass *oc, const void *data)
 {
-    static const char * const cpu_types[] = {
-        MIPS_CPU_TYPE_NAME("R10000"), MIPS_CPU_TYPE_NAME("R12000"), NULL,
+    static const char * const r10000_types[] = {
+        MIPS_CPU_TYPE_NAME("R10000"), NULL,
     };
+    static const char * const r12000_types[] = {
+        MIPS_CPU_TYPE_NAME("R12000"), NULL,
+    };
+    const char *product = data;
+    const SGIModelTopology *t =
+        sgi_model_product_topology(sgi_machines(), product, product);
+    const char * const *cpu_types =
+        g_str_equal(product, "o2plus") ? r12000_types : r10000_types;
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    object_class_property_add_str(oc, "variant", o2_get_variant,
-                                  o2_set_variant);
-    object_class_property_add_bool(oc, "register-test-profile",
-                                   o2_get_register_test_profile,
-                                   o2_set_register_test_profile);
+    g_assert(t);
+    if (g_str_equal(product, "o2")) {
+        object_class_property_add_bool(oc, "register-test-profile",
+                                       o2_get_register_test_profile,
+                                       o2_set_register_test_profile);
+    }
     object_class_property_add_str(oc, "rom-image", o2_get_rom_image,
                                   o2_set_rom_image);
     object_class_property_add_str(oc, "rom-at29c040a-protection",
@@ -2514,7 +2500,7 @@ static void o2_class_init(ObjectClass *oc, const void *data)
     object_class_property_add(oc, "rom-pad-byte", "uint16", NULL,
                               o2_get_rom_pad_byte, o2_set_rom_pad_byte,
                               NULL, NULL);
-    mc->desc = "SGI O2 (IP32), R10000 195 MHz";
+    mc->desc = t->description;
     mc->init = o2_init;
     mc->reset = o2_reset;
     mc->hotplug_allowed = o2_hotplug_allowed;
@@ -2535,7 +2521,7 @@ static void o2_class_init(ObjectClass *oc, const void *data)
     sgi_machine_class_add_display_shm(oc);
     for (const SGIModelOfferingList *entry = sgi_machines()->offerings;
          entry; entry = entry->next) {
-        if (!g_str_equal(entry->value->product, "o2")) {
+        if (!g_str_equal(entry->value->product, product)) {
             continue;
         }
         for (const SGIModelStorageItemList *item = entry->value->storage;
@@ -2556,13 +2542,25 @@ static void o2_class_init(ObjectClass *oc, const void *data)
         offsetof(O2MachineState, identity), o2_hostids);
 }
 
-static const TypeInfo o2_product_machine_type = {
-    .name = MACHINE_TYPE_NAME("o2"),
-    .parent = TYPE_MACHINE,
-    .instance_size = sizeof(O2MachineState),
-    .instance_init = o2_product_instance_init,
-    .instance_finalize = o2_instance_finalize,
-    .class_init = o2_class_init,
+static const TypeInfo o2_machine_types[] = {
+    {
+        .name = MACHINE_TYPE_NAME("o2"),
+        .parent = TYPE_MACHINE,
+        .instance_size = sizeof(O2MachineState),
+        .instance_init = o2_product_instance_init,
+        .instance_finalize = o2_instance_finalize,
+        .class_init = o2_class_init,
+        .class_data = "o2",
+    },
+    {
+        .name = MACHINE_TYPE_NAME("o2plus"),
+        .parent = TYPE_MACHINE,
+        .instance_size = sizeof(O2MachineState),
+        .instance_init = o2plus_instance_init,
+        .instance_finalize = o2_instance_finalize,
+        .class_init = o2_class_init,
+        .class_data = "o2plus",
+    },
 };
 
 static void o2_machine_register(void)
@@ -2575,7 +2573,9 @@ static void o2_machine_register(void)
     };
 
     type_register_static(&private_router_type);
-    type_register_static(&o2_product_machine_type);
+    for (unsigned i = 0; i < ARRAY_SIZE(o2_machine_types); i++) {
+        type_register_static(&o2_machine_types[i]);
+    }
 }
 
 type_init(o2_machine_register)

@@ -358,7 +358,8 @@ static void test_launch(const void *opaque)
      * properties: an IP53 runtime profile and the Origin 3900's Cx-brick
      * node board both fit their R16000s themselves.
      */
-    bool ip32 = g_str_equal(qdict_get_str(o, "product"), "o2");
+    bool ip32 = qdict_haskey(o, "launch-recipe") &&
+                g_str_equal(qdict_get_str(o, "launch-recipe"), "ip32");
     /*
      * An Origin 2000 with a pipe needs a keyboard for its X server, which
      * only the BaseIO-G's MediaIO carries: the catalogue launch must

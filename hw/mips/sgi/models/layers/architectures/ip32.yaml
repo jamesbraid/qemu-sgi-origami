@@ -12,7 +12,13 @@ layer:
       notes: The product uses the existing processor and CRIME address-space implementation.
     processors:
     - part: r10000
-      variants: [{clock_mhz: 195, cache_mib: 1}]
+      variants:
+      - clock_mhz: 195
+        cache_mib: 1
+        reset_mode_bits: '0x00198603'
+        notes: >-
+          Approximation: a legal word, not the board's strap. Selects
+          64-byte secondary blocks.
       provenance: derived
       sources: ["qemu:docs/system/mips/sgi/ip32.rst#sgi-ip32-processor"]
     - part: r12000

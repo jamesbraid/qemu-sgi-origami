@@ -383,7 +383,7 @@ def offering_settings(offering: dict, topology: dict,
             chosen.append(_entry(
                 name, default="on" if flash.get(name[6:]) else "off"))
         chosen += prid_entries()
-    elif product == "o2":
+    elif product in ("o2", "o2plus"):
         chosen += [_entry("password-clear-input", required=True),
                    _entry("rom-at29c040a-protection", required=True),
                    _entry("rom-at29c040a-lower-lock", required=True),

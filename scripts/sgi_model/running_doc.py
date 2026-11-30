@@ -50,7 +50,7 @@ PAGES = ROOT / "docs/system/mips/sgi"
 # the catalogue that no page lists fails ``coverage_problems``.
 FAMILIES = {
     "running-ip30": ("octane", "octane2"),
-    "running-ip32": ("o2",),
+    "running-ip32": ("o2", "o2plus"),
     "running-ip27": ("origin200", "origin2000", "onyx2"),
     "running-ip35": ("origin300", "fuel", "origin3000"),
     "running-ip53": ("origin350", "onyx350", "tezro", "onyx4"),

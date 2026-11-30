@@ -64,7 +64,7 @@ config SGI_O2_ROM
     default y
     depends on MIPS64 && TARGET_BIG_ENDIAN
 
-config SGI_O2_TEST
+config SGI_O2
     bool
     default y
     depends on SGI_DEVICES && HAVE_RUST

@@ -60,7 +60,7 @@ class RunningPageTests(unittest.TestCase):
     def test_generated_launch_commands_match_the_catalogue(self):
         for items in rd.FAMILIES.values():
             for product in items:
-                if product == "o2":
+                if product in ("o2", "o2plus"):
                     continue
                 with self.subTest(product=product):
                     text = rd.render("launch", product)
@@ -69,8 +69,9 @@ class RunningPageTests(unittest.TestCase):
                     self.assertEqual(len(rd.commands(text)), 2)
 
     def test_the_o2_has_no_generated_launch(self):
-        with self.assertRaises(ValueError):
-            rd.render("launch", "o2")
+        for product in ("o2", "o2plus"):
+            with self.assertRaises(ValueError):
+                rd.render("launch", product)
 
     def test_unknown_product_is_refused(self):
         with self.assertRaises(ValueError):

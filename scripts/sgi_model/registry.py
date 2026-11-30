@@ -4,6 +4,7 @@
 
 PRODUCT_MODELS = {
     "o2": "o2",
+    "o2plus": "o2plus",
     "fuel": "fuel",
     "origin200": "origin200",
     "origin2000": "origin2000-rack",
@@ -125,7 +126,7 @@ HOSTID_SOURCES = {
     "origin2000": "module", "onyx2": "module",
     "octane": "address", "octane2": "address", "fuel": "address",
     "origin200": "address",
-    "o2": "o2",
+    "o2": "o2", "o2plus": "o2",
     "altix350": "address",
     "magnum": "none",
 }
@@ -155,6 +156,8 @@ DEVICES = {
                           "input": True}},
     "o2": {"usb": False, "tablet": False,
            "audio": {"device": "sgi-mace", "output": True, "input": True}},
+    "o2plus": {"usb": False, "tablet": False,
+               "audio": {"device": "sgi-mace", "output": True, "input": True}},
     "origin350": {"usb": False, "tablet": False},
     "onyx350": {"usb": False, "tablet": False},
     "onyx4": {"usb": False, "tablet": False},
@@ -183,7 +186,7 @@ def clock_record(machine_name: str) -> dict:
         return {"icount-shifts": [], "icount-off": True,
                 "default-rtc": "host", "rtc": ["host", "vm"],
                 "vm-needs-icount": False}
-    if machine_name == "o2":
+    if machine_name in ("o2", "o2plus"):
         return {"default-icount-shift": 3, "icount-shifts": [3],
                 "icount-off": True, "default-rtc": "vm",
                 "rtc": ["host", "vm"], "vm-needs-icount": False}
