@@ -870,6 +870,299 @@ static void analog_routing(void)
     fixture_stop(&t);
 }
 
+
+/* A stereo file for the wav backend: constant 1000/-2000, or the ramp n/-n. */
+static void write_wav_input(const char *path, unsigned frames, bool ramp)
+{
+    g_autofree uint8_t *wav = g_malloc0(44 + frames * 4);
+
+    memcpy(wav, "RIFF", 4);
+    stl_le_p(wav + 4, 36 + frames * 4);
+    memcpy(wav + 8, "WAVEfmt ", 8);
+    stl_le_p(wav + 16, 16);
+    stw_le_p(wav + 20, 1);
+    stw_le_p(wav + 22, 2);
+    stl_le_p(wav + 24, 48000);
+    stl_le_p(wav + 28, 48000 * 4);
+    stw_le_p(wav + 32, 4);
+    stw_le_p(wav + 34, 16);
+    memcpy(wav + 36, "data", 4);
+    stl_le_p(wav + 40, frames * 4);
+    for (unsigned i = 0; i < frames; i++) {
+        stw_le_p(wav + 44 + i * 4, ramp ? i + 1 : 1000);
+        stw_le_p(wav + 46 + i * 4, (uint16_t)(ramp ? -(int)(i + 1) : -2000));
+    }
+    g_assert_true(g_file_set_contents(path, (char *)wav, 44 + frames * 4,
+                                      NULL));
+}
+
+/* Capture one frame at offset 0 with the given left and right ADC selects. */
+static void capture_frame(AudioFixture *t, unsigned left, unsigned right,
+                          int32_t *l, int32_t *r)
+{
+    uint8_t data[8];
+
+    memory_pair(t, 0, 0, 0);
+    qtest_writeq(t->qts, AUDIO + 0x20, 0x400);
+    codec_set(t, 2, (left << 13) | (right << 5));
+    step(t, 5000000);
+    qtest_writeq(t->qts, AUDIO + 0x20, 0x200);
+    step(t, 1000000);
+    g_assert_cmpint(pread(t->fd, data, sizeof(data), 0), ==, sizeof(data));
+    *l = (int16_t)(ldl_be_p(data) >> 8);
+    *r = (int16_t)(ldl_be_p(data + 4) >> 8);
+}
+
+/* The host input reaches the analog input the guest's ADC select picks. */
+static void host_input_follows_select(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
+    g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
+    g_autofree char *out = g_build_filename(dir, "out.wav", NULL);
+    g_autofree char *args = NULL;
+    AudioFixture t;
+    int32_t l, r;
+
+    write_wav_input(in, 4800, false);
+    args = g_strdup_printf("-audiodev wav,id=host,path=%s,input-path=%s,"
+                           "input-loop=on "
+                           "-global sgi-mace-audio-test.audiodev=host",
+                           out, in);
+    t = fixture_start(args);
+    codec_power(&t);
+    codec_set(&t, 26, 0x55);
+    codec_set(&t, 27, 0x93);
+    /* Selects 6 and 7 take the DAC outputs, so the host is not heard. */
+    for (unsigned source = 0; source < 8; source++) {
+        capture_frame(&t, source, source, &l, &r);
+        g_assert_cmpint(l, ==, source < 6 ? 1000 : 0);
+        g_assert_cmpint(r, ==, source < 6 ? -2000 : 0);
+    }
+    capture_frame(&t, 0, 6, &l, &r);
+    g_assert_cmpint(l, ==, 1000);
+    g_assert_cmpint(r, ==, 0);
+    capture_frame(&t, 7, 3, &l, &r);
+    g_assert_cmpint(l, ==, 0);
+    g_assert_cmpint(r, ==, -2000);
+    /* Mixer tap of AUX1 stays silent unless the ADC selects AUX1. */
+    codec_set(&t, 27, 0x90);
+    codec_set(&t, 8, 0x8808);
+    codec_set(&t, 4, 0x0808);
+    codec_set(&t, 2, 2 << 13 | 2 << 5);
+    step(&t, 1000000);
+    g_assert_cmpint(node(&t, 0x100), ==, 1000);
+    codec_set(&t, 2, 1 << 13 | 1 << 5);
+    step(&t, 1000000);
+    g_assert_cmpint(node(&t, 0x100), ==, 0);
+    codec_set(&t, 2, 6 << 13 | 6 << 5);
+    step(&t, 1000000);
+    g_assert_cmpint(node(&t, 0x100), ==, 0);
+    fixture_stop(&t);
+    g_assert_cmpint(unlink(in), ==, 0);
+    unlink(out);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
+#define RING_FRAMES 508
+
+/* Fill the capture ring from the ADC and return its left/right samples. */
+static void capture_ring(AudioFixture *t, int32_t *l, int32_t *r)
+{
+    uint8_t data[RING_FRAMES * 8];
+
+    qtest_writeq(t->qts, AUDIO + 0x20, 0x400);
+    qtest_writeq(t->qts, AUDIO + 0x20, 0x200);
+    for (unsigned i = 0; i < 20 &&
+         qtest_readq(t->qts, AUDIO + 0x30) != 0xfe0; i++) {
+        step(t, 1000000);
+    }
+    g_assert_cmphex(qtest_readq(t->qts, AUDIO + 0x30), ==, 0xfe0);
+    g_assert_cmpint(pread(t->fd, data, sizeof(data), 0), ==, sizeof(data));
+    for (unsigned i = 0; i < RING_FRAMES; i++) {
+        l[i] = (int16_t)(ldl_be_p(data + i * 8) >> 8);
+        r[i] = (int16_t)(ldl_be_p(data + i * 8 + 4) >> 8);
+    }
+}
+
+static AudioFixture ramp_fixture(unsigned frames, const char *opts,
+                                 char **dir)
+{
+    g_autofree char *in = NULL;
+    g_autofree char *out = NULL;
+    g_autofree char *args = NULL;
+
+    *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
+    in = g_build_filename(*dir, "in.wav", NULL);
+    out = g_build_filename(*dir, "out.wav", NULL);
+    write_wav_input(in, frames, true);
+    args = g_strdup_printf("-audiodev wav,id=host,path=%s,input-path=%s%s "
+                           "-global sgi-mace-audio-test.audiodev=host",
+                           out, in, opts);
+    return fixture_start(args);
+}
+
+static void ramp_cleanup(char *dir)
+{
+    g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
+    g_autofree char *out = g_build_filename(dir, "out.wav", NULL);
+
+    g_assert_cmpint(unlink(in), ==, 0);
+    unlink(out);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+    g_free(dir);
+}
+
+/* Every ADC frame is the next host frame, not one sample per host batch. */
+static void host_input_every_frame(void)
+{
+    int32_t l[RING_FRAMES], r[RING_FRAMES];
+    char *dir;
+    AudioFixture t = ramp_fixture(40000, "", &dir);
+
+    codec_power(&t);
+    codec_set(&t, 26, 0x55);
+    codec_set(&t, 27, 0x93);
+    capture_ring(&t, l, r);
+    g_assert_cmpint(l[0], >, 0);
+    g_assert_cmpint(l[RING_FRAMES - 1], <=, 40000);
+    for (unsigned i = 0; i < RING_FRAMES; i++) {
+        if (i) {
+            g_assert_cmpint(l[i], ==, l[i - 1] + 1);
+        }
+        g_assert_cmpint(r[i], ==, -l[i]);
+    }
+    fixture_stop(&t);
+    ramp_cleanup(dir);
+}
+
+/* After a non-looping file ends the input reads as silence. */
+static void host_input_eof_is_silence(void)
+{
+    const int32_t last = 30000;
+    int32_t l[RING_FRAMES], r[RING_FRAMES];
+    unsigned end = 1;
+    char *dir;
+    AudioFixture t = ramp_fixture(last, "", &dir);
+
+    codec_power(&t);
+    codec_set(&t, 26, 0x55);
+    /* ADC still off: wait for the stream to near its last frames. */
+    for (unsigned i = 0; i < 20000 && node(&t, 0x138) < last - 300; i++) {
+        step(&t, 100000);
+    }
+    g_assert_cmpint(node(&t, 0x138), >=, last - 300);
+    codec_set(&t, 27, 0x93);
+    capture_ring(&t, l, r);
+    while (end < RING_FRAMES && l[end] == l[end - 1] + 1) {
+        end++;
+    }
+    /* The ramp reaches its last frame, one blended frame, then silence. */
+    g_assert_cmpint(end, <, RING_FRAMES);
+    g_assert_cmpint(l[end - 1], >=, last - 1);
+    g_assert_cmpint(l[end - 1], <=, last);
+    for (unsigned i = 0; i < RING_FRAMES; i++) {
+        g_assert_cmpint(r[i], ==, -l[i]);
+        g_assert_cmpint(l[i], ==, i > end ? 0 : l[i]);
+    }
+    fixture_stop(&t);
+    ramp_cleanup(dir);
+}
+
+/* The queue starts at 1024 frames and does not starve across batches. */
+static void host_input_prime_and_refill(void)
+{
+    int32_t l[RING_FRAMES], r[RING_FRAMES];
+    char *dir;
+    AudioFixture t = ramp_fixture(1500, ",input-loop=on", &dir);
+
+    codec_init(&t);
+    for (unsigned i = 0; i < 1000 && !node(&t, 0x138); i++) {
+        step(&t, 100000);
+    }
+    g_assert_cmpint(node(&t, 0x138), !=, 0);
+    g_assert_cmpuint(observe(&t, 0x360), >=, 1000);
+    codec_set(&t, 28, 0x4400);
+    step(&t, 474000000);
+    codec_set(&t, 26, 0x55);
+    codec_set(&t, 27, 0x93);
+    /* A 1500-frame loop never yields zero unless the queue ran dry. */
+    for (unsigned ring = 0; ring < 6; ring++) {
+        capture_ring(&t, l, r);
+        for (unsigned i = 0; i < RING_FRAMES; i++) {
+            g_assert_cmpint(l[i], !=, 0);
+            g_assert_cmpint(r[i], ==, -l[i]);
+        }
+    }
+    fixture_stop(&t);
+    ramp_cleanup(dir);
+}
+
+/* A batch bigger than the queue waits in the backend; nothing is lost. */
+static void host_input_queue_full(void)
+{
+    int32_t last = 0;
+    unsigned peak = 0;
+    char *dir;
+    AudioFixture t = ramp_fixture(40000,
+        ",timer-period=100000,in.mixing-engine=off", &dir);
+
+    codec_init(&t);
+    for (unsigned i = 0; i < 400; i++) {
+        int32_t v = node(&t, 0x138);
+        unsigned count = observe(&t, 0x360);
+
+        g_assert_cmpuint(count, <=, 2048);
+        peak = MAX(peak, count);
+        if (v && last) {
+            /* A dropped batch would show as a jump of about 2000. */
+            g_assert_cmpint(v - last, >=, 1);
+            g_assert_cmpint(v - last, <=, 100);
+        }
+        last = v ? v : last;
+        step(&t, 1000000);
+    }
+    g_assert_cmpuint(peak, >=, 2000);
+    fixture_stop(&t);
+    ramp_cleanup(dir);
+}
+
+/* A dry queue reads zero, then resumes the stream where it stopped. */
+static void host_input_underrun_and_reprime(void)
+{
+    int32_t last = 0;
+    unsigned dry = 0, resumed = 0;
+    bool zero = false;
+    char *dir;
+    AudioFixture t = ramp_fixture(40000, ",timer-period=60000", &dir);
+
+    codec_init(&t);
+    for (unsigned i = 0; i < 400; i++) {
+        int32_t v = node(&t, 0x138);
+
+        if (v) {
+            if (last) {
+                /* At most two polls of 48 frames; a lost batch is far more. */
+                g_assert_cmpint(v - last, >=, 1);
+                g_assert_cmpint(v - last, <=, 100);
+            }
+            if (zero) {
+                resumed++;
+                g_assert_cmpuint(observe(&t, 0x360), >=, 900);
+            }
+            zero = false;
+            last = v;
+        } else if (last) {
+            dry++;
+            zero = true;
+        }
+        step(&t, 1000000);
+    }
+    g_assert_cmpuint(dry, >, 0);
+    g_assert_cmpuint(resumed, >, 1);
+    fixture_stop(&t);
+    ramp_cleanup(dir);
+}
+
 static void dac_graph_and_gains(void)
 {
     AudioFixture t = fixture_start("");
@@ -1746,6 +2039,62 @@ static void migration_active(gconstpointer opaque)
     fixture_stop(&from);
 }
 
+static void migration_host_input(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
+    g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
+    g_autofree char *out = g_build_filename(dir, "out.wav", NULL);
+    g_autofree char *args = g_strdup_printf(
+        "-audiodev wav,id=host,path=%s,input-path=%s "
+        "-global sgi-mace-audio-test.audiodev=host", out, in);
+    AudioFixture from, to;
+    g_autofree char *uri = NULL;
+    int32_t left, previous;
+    uint64_t when, queued;
+
+    write_wav_input(in, 40000, true);
+    from = fixture_start(args);
+    /* No input on the destination: only the stream can carry the samples. */
+    to = fixture_start("-incoming defer -audiodev none,id=host "
+                       "-global sgi-mace-audio-test.audiodev=host");
+    uri = g_strdup_printf("unix:%s/migrate", from.dir);
+    codec_power(&from);
+    codec_set(&from, 27, 0x93);
+    step(&from, 5000000);
+    left = node(&from, 0x138);
+    g_assert_cmpint(left, >, 0);
+    g_assert_cmpint(node(&from, 0x140), ==, -left);
+    previous = node(&from, 0x368);
+    when = observe(&from, 0x378);
+    queued = observe(&from, 0x360);
+    g_assert_cmpint(previous, ==, left - 1);
+    g_assert_cmpuint(queued, >, 0);
+    qtest_clock_set(to.qts, observe(&from, 0x180));
+    qtest_qmp_assert_success(to.qts,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from.qts, uri);
+    sgi_wait_migration(to.qts, "completed");
+    g_assert_cmpint(node(&to, 0x138), ==, left);
+    g_assert_cmpint(node(&to, 0x140), ==, -left);
+    /* The blend's other end, its tick time and the queue come across. */
+    g_assert_cmpint(node(&to, 0x368), ==, previous);
+    g_assert_cmpuint(observe(&to, 0x378), ==, when);
+    g_assert_cmpuint(observe(&to, 0x360), ==, queued);
+    /* The queued frames carry on: 1 ms later the ramp is 48 frames on. */
+    step(&to, 1000000);
+    g_assert_cmpint(node(&to, 0x138), >=, left + 47);
+    g_assert_cmpint(node(&to, 0x138), <=, left + 49);
+    g_assert_cmpint(node(&to, 0x140), ==, -node(&to, 0x138));
+    fixture_stop(&to);
+    if (g_file_test(uri + 5, G_FILE_TEST_EXISTS)) {
+        g_assert_cmpint(unlink(uri + 5), ==, 0);
+    }
+    fixture_stop(&from);
+    g_assert_cmpint(unlink(in), ==, 0);
+    unlink(out);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
 static void migration_calibration(void)
 {
     AudioFixture from = fixture_start("");
@@ -1951,6 +2300,17 @@ int main(int argc, char **argv)
     qtest_add_func("/mace-audio/g711-encoding", g711_encoding);
     qtest_add_func("/mace-audio/capture-nodes", capture_nodes);
     qtest_add_func("/mace-audio/analog-routing", analog_routing);
+    qtest_add_func("/mace-audio/host-input-follows-select",
+                    host_input_follows_select);
+    qtest_add_func("/mace-audio/host-input-every-frame",
+                    host_input_every_frame);
+    qtest_add_func("/mace-audio/host-input-eof-is-silence",
+                    host_input_eof_is_silence);
+    qtest_add_func("/mace-audio/host-input-prime-and-refill",
+                    host_input_prime_and_refill);
+    qtest_add_func("/mace-audio/host-input-queue-full", host_input_queue_full);
+    qtest_add_func("/mace-audio/host-input-underrun-and-reprime",
+                    host_input_underrun_and_reprime);
     qtest_add_func("/mace-audio/dac-graph-gains", dac_graph_and_gains);
     qtest_add_func("/mace-audio/digital-mix-constraints",
                     digital_mix_constraints);
@@ -1974,6 +2334,7 @@ int main(int argc, char **argv)
     qtest_add_data_func("/mace-audio/migration-active", NULL, migration_active);
     qtest_add_data_func("/mace-audio/migration-backend",
                          GUINT_TO_POINTER(1), migration_active);
+    qtest_add_func("/mace-audio/migration-host-input", migration_host_input);
     qtest_add_func("/mace-audio/migration-calibration", migration_calibration);
     return g_test_run();
 }
