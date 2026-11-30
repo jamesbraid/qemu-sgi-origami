@@ -8,20 +8,24 @@
  */
 #include "qemu/osdep.h"
 #include "mace-i2c.h"
+#include "hw/mips/sgi/regs/mace_i2c.h"
 #include "qapi/error.h"
 #include "qemu/log.h"
 #include "qemu/module.h"
 
-#define CONFIG_RESET 1
-#define CONFIG_FAST 2
-#define CONFIG_OVERRIDE 0x0c
-#define CONFIG_RELEASED 0x30
-#define CONTROL_NONIDLE 1
-#define CONTROL_RECEIVE 2
-#define CONTROL_HOLD 4
-#define STATUS_BUSY 0x10
-#define STATUS_NACK 0x20
-#define STATUS_ERROR 0x80
+#define CONFIG_RESET R_MACE_I2C_CONFIG_RESET_MASK
+#define CONFIG_FAST R_MACE_I2C_CONFIG_FAST_MODE_MASK
+#define CONFIG_OVERRIDE (R_MACE_I2C_CONFIG_CLOCK_PIN_OVERRIDE_MASK | \
+                         R_MACE_I2C_CONFIG_DATA_PIN_OVERRIDE_MASK)
+#define CONFIG_RELEASED (R_MACE_I2C_CONFIG_CLOCK_IN_MASK | \
+                         R_MACE_I2C_CONFIG_DATA_IN_MASK)
+/* FORCE_IDLE is active low: it reads 1 while the bus is owned. */
+#define CONTROL_NONIDLE R_MACE_I2C_CONTROL_FORCE_IDLE_MASK
+#define CONTROL_RECEIVE R_MACE_I2C_CONTROL_DIRECTION_MASK
+#define CONTROL_HOLD R_MACE_I2C_CONTROL_HOLD_MASK
+#define STATUS_BUSY R_MACE_I2C_CONTROL_TRANSFER_BUSY_MASK
+#define STATUS_NACK R_MACE_I2C_CONTROL_ACK_MISSING_MASK
+#define STATUS_ERROR R_MACE_I2C_CONTROL_BUS_ERROR_MASK
 
 static int mace_i2c_stop(MACEI2C *s)
 {
@@ -151,7 +155,7 @@ static MemTxResult mace_i2c_data(MACEI2C *s, bool read, uint8_t *byte)
 static bool mace_i2c_valid(void *opaque, hwaddr offset, unsigned size,
                             bool write, MemTxAttrs attrs)
 {
-    return size == 8 && !(offset & 7) && offset <= 0x18;
+    return size == 8 && !(offset & 7) && offset <= A_MACE_I2C_DATA;
 }
 
 static MemTxResult mace_i2c_read(void *opaque, hwaddr offset, uint64_t *value,
@@ -165,8 +169,8 @@ static MemTxResult mace_i2c_read(void *opaque, hwaddr offset, uint64_t *value,
         return MEMTX_ERROR;
     }
     switch (offset) {
-    case 0:
-    case 8:
+    case A_MACE_I2C_CONFIG:
+    case A_MACE_I2C_CONFIG_ALIAS:
         if (s->owned || s->busy || i2c_bus_busy(s->bus) ||
             i2c_bus_validate_untimed_private(s->bus, NULL) < 0) {
             qemu_log_mask(LOG_UNIMP,
@@ -175,12 +179,12 @@ static MemTxResult mace_i2c_read(void *opaque, hwaddr offset, uint64_t *value,
         }
         *value = s->config | CONFIG_RELEASED;
         return MEMTX_OK;
-    case 0x10:
+    case A_MACE_I2C_CONTROL:
         *value = s->control | (s->owned ? CONTROL_NONIDLE : 0) |
                  (s->busy ? STATUS_BUSY : 0) | (s->nack ? STATUS_NACK : 0) |
                  (s->error ? STATUS_ERROR : 0);
         return MEMTX_OK;
-    case 0x18:
+    case A_MACE_I2C_DATA:
         ret = mace_i2c_data(s, true, &byte);
         if (ret == MEMTX_OK) {
             *value = byte;
@@ -203,8 +207,8 @@ static MemTxResult mace_i2c_write(void *opaque, hwaddr offset, uint64_t value,
         return MEMTX_ERROR;
     }
     switch (offset) {
-    case 0:
-    case 8:
+    case A_MACE_I2C_CONFIG:
+    case A_MACE_I2C_CONFIG_ALIAS:
         if (byte & CONFIG_OVERRIDE) {
             qemu_log_mask(LOG_UNIMP,
                           "sgi-mace-i2c: physical override unsupported\n");
@@ -217,7 +221,7 @@ static MemTxResult mace_i2c_write(void *opaque, hwaddr offset, uint64_t value,
             mace_i2c_reset(s, false);
         }
         return MEMTX_OK;
-    case 0x10:
+    case A_MACE_I2C_CONTROL:
         s->control = byte & (CONTROL_RECEIVE | CONTROL_HOLD);
         if (!(byte & CONTROL_NONIDLE) ||
             (s->pending_ack && (byte & CONTROL_RECEIVE) &&
@@ -231,7 +235,7 @@ static MemTxResult mace_i2c_write(void *opaque, hwaddr offset, uint64_t value,
             return ret < 0 ? MEMTX_ERROR : MEMTX_OK;
         }
         return MEMTX_OK;
-    case 0x18:
+    case A_MACE_I2C_DATA:
         return mace_i2c_data(s, false, &byte);
     default:
         g_assert_not_reached();
@@ -286,7 +290,9 @@ static int mace_i2c_state_valid(void *opaque)
         return 0;
     }
     if (s->busy || s->reset_pending || s->cold_pending ||
-        (s->config & ~3) || (s->control & ~6) || s->address > 0x7f ||
+        (s->config & ~(CONFIG_RESET | CONFIG_FAST)) ||
+        (s->control & ~(CONTROL_RECEIVE | CONTROL_HOLD)) ||
+        s->address > 0x7f ||
         (s->pending_ack && (!s->owned || !s->receive || !s->address_acked)) ||
         (!s->owned && (s->address || s->receive || s->address_acked)) ||
         i2c_bus_validate_untimed_private(s->bus, NULL) < 0) {

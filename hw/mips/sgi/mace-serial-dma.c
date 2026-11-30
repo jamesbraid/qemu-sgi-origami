@@ -3,15 +3,19 @@
 /* MACE serial packet transport; UART state remains in the shared core. */
 #include "qemu/osdep.h"
 #include "mace-serial-dma.h"
+#include "hw/mips/sgi/regs/mace_serial_dma.h"
 #include "qemu/log.h"
 #include "qemu/units.h"
 #include "system/dma.h"
 
-#define CHANNEL_RESET 0x400
-#define CHANNEL_ENABLE 0x200
-#define POINTER_MASK 0xfe0
-#define CONTROL_MASK 0x6e0
+#define CHANNEL_RESET R_MACE_SERIAL_DMA_CHANNEL_CONTROL_CHANNEL_RESET_MASK
+#define CHANNEL_ENABLE R_MACE_SERIAL_DMA_CHANNEL_CONTROL_DMA_ENABLE_MASK
+#define POINTER_MASK R_MACE_SERIAL_DMA_CHANNEL_READ_PTR_BLOCK_INDEX_MASK
+#define CONTROL_MASK (CHANNEL_RESET | CHANNEL_ENABLE | \
+                      R_MACE_SERIAL_DMA_CHANNEL_CONTROL_THRESHOLD_MASK)
+#define RING_BASE_MASK (~(MACE_SERIAL_DMA_RING_BASE_ALIGN - 1))
 #define RING_CAPACITY 0xfe0
+#define THRESHOLD(name) MACE_SERIAL_DMA_CHANNEL_CONTROL_THRESHOLD_##name
 
 static unsigned channel_depth(MACESerialChannel *c)
 {
@@ -34,25 +38,27 @@ static bool channel_eligible(MACESerialChannel *c)
 static bool channel_threshold(MACESerialChannel *c)
 {
     unsigned depth = channel_depth(c) / 32;
-    unsigned selector = (c->control >> 5) & 7;
+    unsigned selector =
+        (c->control >> R_MACE_SERIAL_DMA_CHANNEL_CONTROL_THRESHOLD_SHIFT) &
+        ((1U << R_MACE_SERIAL_DMA_CHANNEL_CONTROL_THRESHOLD_LENGTH) - 1);
 
     if (!channel_enabled(c) || c->fault) {
         return false;
     }
     switch (selector) {
-    case 0:
+    case THRESHOLD(OFF):
         return false;
-    case 1:
-    case 2:
-    case 3:
+    case THRESHOLD(DEPTH_QUARTER):
+    case THRESHOLD(DEPTH_HALF):
+    case THRESHOLD(DEPTH_THREE_QUARTER):
         return c->receive ? depth >= selector * 32 : depth < selector * 32;
-    case 4:
+    case THRESHOLD(EMPTY):
         return depth == 0;
-    case 5:
+    case THRESHOLD(NOT_EMPTY):
         return depth != 0;
-    case 6:
+    case THRESHOLD(FULL):
         return depth == 127;
-    case 7:
+    case THRESHOLD(NOT_FULL):
         return depth != 127;
     default:
         g_assert_not_reached();
@@ -93,13 +99,13 @@ uint64_t mace_serial_dma_read(MACESerialDMA *s, unsigned port, unsigned reg)
     MACESerialChannel *c = &s->channel[2 * port + (reg >= 4)];
 
     switch (reg & 3) {
-    case 0:
+    case R_MACE_SERIAL_DMA_CHANNEL_CONTROL:
         return c->control;
-    case 1:
+    case R_MACE_SERIAL_DMA_CHANNEL_READ_PTR:
         return c->read;
-    case 2:
+    case R_MACE_SERIAL_DMA_CHANNEL_WRITE_PTR:
         return c->write;
-    case 3:
+    case R_MACE_SERIAL_DMA_CHANNEL_DEPTH:
         return channel_depth(c);
     default:
         g_assert_not_reached();
@@ -114,15 +120,15 @@ void mace_serial_dma_write(MACESerialDMA *s, unsigned port, unsigned reg,
     unsigned advance;
 
     switch (reg & 3) {
-    case 0:
+    case R_MACE_SERIAL_DMA_CHANNEL_CONTROL:
         if (value & CHANNEL_RESET) {
             channel_reset(c);
         } else {
             c->control = value & CONTROL_MASK;
         }
         break;
-    case 1:
-    case 2:
+    case R_MACE_SERIAL_DMA_CHANNEL_READ_PTR:
+    case R_MACE_SERIAL_DMA_CHANNEL_WRITE_PTR:
         if ((reg & 3) == (c->receive ? 2 : 1)) {
             qemu_log_mask(LOG_GUEST_ERROR,
                           "sgi-mace: write to hardware serial DMA pointer\n");
@@ -141,7 +147,7 @@ void mace_serial_dma_write(MACESerialDMA *s, unsigned port, unsigned reg,
             c->write = pointer;
         }
         break;
-    case 3:
+    case R_MACE_SERIAL_DMA_CHANNEL_DEPTH:
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sgi-mace: write to serial DMA depth register\n");
         return;
@@ -151,7 +157,7 @@ void mace_serial_dma_write(MACESerialDMA *s, unsigned port, unsigned reg,
 
 bool mace_serial_dma_base_allowed(MACESerialDMA *s, uint32_t value)
 {
-    if (((value ^ *s->ring_base) & 0xffff8000U) == 0) {
+    if (((value ^ *s->ring_base) & RING_BASE_MASK) == 0) {
         return true;
     }
     for (unsigned i = 0; i < 4; i++) {
@@ -177,7 +183,7 @@ void mace_serial_dma_ack(MACESerialDMA *s, uint32_t value)
 static MemTxResult channel_transfer(MACESerialChannel *c)
 {
     MACESerialDMA *s = c->dma;
-    hwaddr ring = (*s->ring_base & 0xffff8000U) + 0x4000ULL +
+    hwaddr ring = (*s->ring_base & RING_BASE_MASK) + 0x4000ULL +
                   0x2000 * c->port + (c->receive ? 0x1000 : 0);
     unsigned pointer = c->receive ? c->write : c->read;
     hwaddr raw = ring + pointer;
