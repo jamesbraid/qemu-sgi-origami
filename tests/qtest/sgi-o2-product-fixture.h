@@ -10,8 +10,7 @@
 #include "qemu/osdep.h"
 #include "qemu/units.h"
 
-#define O2PLUS_CPU "R12000,r12000-prid=0xe35,r12000-fpu-id=0x900," \
-    "reset-mode=0x11a8603"
+#define O2PLUS_CPU "R12000"
 
 typedef struct O2ProductTest {
     char *dir;

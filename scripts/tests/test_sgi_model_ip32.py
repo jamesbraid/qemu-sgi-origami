@@ -24,10 +24,26 @@ class IP32CatalogueTests(unittest.TestCase):
         self.assertEqual(node["bank_mib"], [128] * 8)
         self.assertEqual(node["accepted_memory_mib"], [1024])
         self.assertEqual(node["cpu_slots"][0]["assembly"], {
-            "id": "cpu0", "kind": "R10000", "clock_hz": 195000000,
+            "id": "r10000-195mhz-1mb", "kind": "R10000",
+            "clock_hz": 195000000,
             "cache_mib": 1, "mode_bits": 0x00198603})
         for field in ("routers", "links", "crossbars", "xio_attachments", "xio_slots"):
             self.assertEqual(topology[field], [])
+
+    def test_each_product_offers_its_one_processor(self):
+        catalogue = json.loads(render_qemu_inputs(MODELS)[
+            "hw/mips/sgi/sgi-machines.json"])
+        for product, processor in (("o2", "r10000-195mhz-1mb"),
+                                   ("o2plus", "r12000-400mhz-2mb")):
+            topology = next(t for t in catalogue["topologies"]
+                            if t["product"] == product)
+            self.assertEqual(
+                [o["assembly"]["id"] for o in topology["processor-options"]],
+                [processor])
+            offering = next(o for o in catalogue["offerings"]
+                            if o["product"] == product)
+            self.assertEqual(offering["processor"]["id"], processor)
+            self.assertEqual(offering["id"], f"{product}.1")
 
     def test_offering(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)["hw/mips/sgi/sgi-machines.json"])

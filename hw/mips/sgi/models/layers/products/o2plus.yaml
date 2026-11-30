@@ -18,6 +18,8 @@ layer:
   cpu_selection:
     default: {clock_mhz: 400, cache_mib: 2}
     slots: [cpu0]
+    offered:
+      - {part: r12000, clock_mhz: 400, cache_mib: 2, processors_per_node: [1]}
   memory_kits_per_node: [selected-1g]
   data:
     machine:

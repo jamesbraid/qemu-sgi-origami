@@ -8979,6 +8979,50 @@ static void test_o2plus_configuration(void)
     o2_product_cleanup(&t);
 }
 
+/* processor= names one of the product's catalogue modules. */
+static void test_processor_selection(void)
+{
+    static const struct {
+        bool plus;
+        const char *id;
+        const char *other;
+        uint64_t hz;
+    } products[] = {
+        { false, "r10000-195mhz-1mb", "r12000-400mhz-2mb", 195000000 },
+        { true, "r12000-400mhz-2mb", "r10000-195mhz-1mb", 400000000 },
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(products); i++) {
+        O2ProductTest t = { 0 };
+        g_autofree char *named = NULL;
+        g_autofree char *bogus = NULL;
+        g_autofree char *other = NULL;
+        g_autoptr(QDict) reply = NULL;
+        QTestState *qts;
+
+        o2_product_prepare(&t);
+        if (products[i].plus) {
+            o2_product_select_plus(&t);
+        }
+        named = g_strdup_printf("%s,processor=%s", t.machine, products[i].id);
+        bogus = g_strdup_printf("%s,processor=bogus", t.machine);
+        other = g_strdup_printf("%s,processor=%s", t.machine,
+                                products[i].other);
+        assert_o2_banked_rejected(bogus, "1G", NULL, NULL,
+                                  "offers no processor 'bogus'");
+        assert_o2_banked_rejected(other, "1G", NULL, NULL,
+                                  "offers no processor");
+        qts = qtest_initf("-M %s -nodefaults -S", named);
+        g_assert_cmpuint(o2_clock_property(qts, "/machine", "cpu-clock-hz"),
+                         ==, products[i].hz);
+        reply = qtest_qmp(qts, "{'execute':'qom-set','arguments':{"
+            "'path':'/machine','property':'processor','value':'bogus'}}");
+        g_assert_nonnull(qdict_get_qdict(reply, "error"));
+        qtest_quit(qts);
+        o2_product_cleanup(&t);
+    }
+}
+
 static void test_product_external_ttl(void)
 {
     O2ProductTest t = { 0 };
@@ -9422,6 +9466,7 @@ int main(int argc, char **argv)
     add_case("o2/o2plus-configuration", test_o2plus_configuration);
     add_case("o2/o2plus-composition", test_o2plus_composition);
     add_case("o2/o2plus-native-pci", test_o2plus_native_pci);
+    add_case("o2/processor-selection", test_processor_selection);
     add_case("o2/product-external-ttl", test_product_external_ttl);
     add_case("o2/product-serial-backends", test_product_serial_backends);
     add_case("o2/product-composition", test_product_composition);
