@@ -12,7 +12,7 @@ use crate::mte::{
     reserve, translate_byte, Note, NoteSink, Outcome, RamPort, READ_FAILED, WRITE_FAILED,
 };
 use crate::render::{
-    Clip, AA_START, BUFMODE_DST, BUFMODE_SRC, CLIPMODE, COLORMASK, DRAW_BIT_MASK, DRAW_GL,
+    clip_word, Clip, AA_START, BUFMODE_DST, BUFMODE_SRC, COLORMASK, DRAW_BIT_MASK, DRAW_GL,
     DRAW_LOGIC_OP, DRAW_PIXEL_XFER, DRAW_SCISSOR, LOGICOP, PRIMITIVE, SCISSOR, SCRMASK,
     WINOFFSET_DST, WINOFFSET_SRC, XFER_DST_ADDR, XFER_DST_STRIDE, XFER_SRC_ADDR, XFER_SRC_XSTEP,
     XFER_SRC_YSTEP,
@@ -337,7 +337,9 @@ fn window_origin(word: u64) -> (i32, i32) {
 /// Everything a refusal can say about the registers alone, in the C's order.
 fn validate(p: &[u64; WORDS], start: Option<usize>) -> Result<Plan, Refusal> {
     let draw = p[DRAWMODE] as u32;
-    let clip = p[CLIPMODE] as u32;
+    let Some(clip) = clip_word(p) else {
+        return Err(UNSUPPORTED);
+    };
     let screens = (clip >> 5) & 31;
     let (Some(src), Some(dst), Some(g)) = (
         endpoint(p[BUFMODE_SRC] as u32, true),
@@ -710,6 +712,7 @@ mod tests {
     use super::*;
     use crate::color::BLEND_COLOR;
     use crate::mte::FAIL_ALLOCATION;
+    use crate::render::{CLIPMODE, SCRMASK};
     use crate::testing::Board;
 
     const BYTE_ENABLES: u64 = 0x78;
@@ -1038,6 +1041,23 @@ mod tests {
             [(Note::GlTransferReserved, [RECT_DOWN | 1 << 23, 1 << 23, 0])]
         );
         assert_eq!(rig.board.writes.len(), 16);
+    }
+
+    #[test]
+    fn an_empty_screen_mask_under_the_plane_bits_stores_nothing() {
+        let mut rig = Rig::new();
+
+        upload(&mut rig, 0x100, &[1; 16]);
+        rig.p[CLIPMODE] = 0xc21;
+        rig.p[SCRMASK] = 5 << 48 | 5 << 16;
+        rig.ok();
+        assert!(rig.board.writes.is_empty());
+        // An inverted mask is invalid, as it is without the plane bits.
+        rig.p[SCRMASK] = 5 << 48 | 4 << 16;
+        rig.refused(BAD_CLIPPING);
+        // A mask that holds pixels would test the plane.
+        rig.p[SCRMASK] = 0xffff << 16 | 0xffff;
+        rig.refused(UNSUPPORTED);
     }
 
     #[test]

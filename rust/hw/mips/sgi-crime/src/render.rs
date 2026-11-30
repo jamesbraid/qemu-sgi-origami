@@ -42,6 +42,20 @@ pub(crate) const DRAW_SCISSOR: u32 = 1 << 20;
 pub(crate) const DRAW_PIXEL_XFER: u32 = 1 << 21;
 pub(crate) const DRAW_GL: u32 = 1 << 22;
 
+const CLIP_PLANE_ENABLE: u32 = 1 << 11;
+
+/// `ClipMode` without the plane bits when they change nothing, or `None` for a
+/// plane test: only an empty screen mask 0 passes nothing whatever the plane holds.
+pub(crate) fn clip_word(p: &[u64; WORDS]) -> Option<u32> {
+    let clip = p[CLIPMODE] as u32;
+    let mask = Clip::new(p[SCRMASK]);
+
+    if clip & CLIP_PLANE_ENABLE == 0 {
+        return Some(clip);
+    }
+    (clip & !0xc00 == 0x21 && (mask.xmin >= mask.xmax || mask.ymin >= mask.ymax)).then_some(0x21)
+}
+
 /// How a command is refused: the reason, with the parameter words in the
 /// log for `Dump`, or left to the C path for `Declined`.
 pub(crate) enum Refused {

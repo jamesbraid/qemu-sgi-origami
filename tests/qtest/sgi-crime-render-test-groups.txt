@@ -21,6 +21,7 @@ state /mips64/sgi/crime/render/paired-start/copy
 state /mips64/sgi/crime/render/fill
 state /mips64/sgi/crime/render/fill-color-index-16
 state /mips64/sgi/crime/render/fill-color-index-dither
+state /mips64/sgi/crime/render/clip-plane-empty-mask
 state /mips64/sgi/crime/render/registers
 state /mips64/sgi/crime/render/tile-boundaries
 state /mips64/sgi/crime/render/rops

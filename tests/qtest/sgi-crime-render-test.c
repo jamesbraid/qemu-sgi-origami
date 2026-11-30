@@ -18004,6 +18004,53 @@ static void test_gl_rectangle_failures(void)
     g_rmdir(dir);
 }
 
+/* The plane bits over an empty screen mask 0 pass no pixel, in 2D and GL. */
+static void test_clip_plane_empty_mask(void)
+{
+    static const unsigned clips[] = { 0x21, 0x821, 0xc21 };
+    uint8_t bytes[12];
+    QTestState *s;
+    Shape c;
+    uint32_t expected[16];
+
+#ifdef TESTS_CRIME_QTEST_SHIM_H
+    shim_unsupported("the frozen reference refuses the clip plane bits");
+#endif
+    s = start();
+    tile(s, 0, 0, 3);
+    for (unsigned n = 0; n < ARRAY_SIZE(clips); n++) {
+        unsigned clip = clips[n];
+
+        qtest_memset(s, 0x30000, 0x5c, sizeof(bytes));
+        setup(s, 0x228, false);
+        qtest_writel(s, DE + 0x10, clip);
+        /* Only plain 0x21 gets a mask that holds the pixel, as a control. */
+        qtest_writeq(s, DE + 0x20, clip == 0x21 ? bounds(0, 0, 8, 8) : 0);
+        qtest_writel(s, DE + 0xd0, 0x1234abcd);
+        qtest_writel(s, DE + 0x70, xy(1, 0));
+        qtest_writel(s, DE + 0x74, xy(1, 0));
+        g_assert_cmpint(memtx_writel(s, DE + 0x874, xy(1, 0)), ==, MEMTX_OK);
+        qtest_memread(s, 0x30000, bytes, sizeof(bytes));
+        g_assert_cmphex(ldl_be_p(bytes + 4), ==,
+                        clip == 0x21 ? 0x1234abcd : 0x5c5c5c5c);
+    }
+    qtest_quit(s);
+
+    s = start_indexed_state();
+    c = gl_rectangle_prepare(s, 0x228, 0);
+    sz_rectangle(s, 2, 1, 2, 1, 2);
+    qtest_writel(s, DE + 0x18, TRIANGLE_DRAW);
+    qtest_writel(s, DE + 0xd0, 0x13579bdf);
+    qtest_writel(s, DE + 0x10, 0xc21);
+    qtest_writeq(s, DE + 0x20, 0);
+    for (unsigned i = 0; i < 16; i++) {
+        expected[i] = c.old;
+    }
+    g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==, MEMTX_OK);
+    shape_memory(s, &c, expected);
+    qtest_quit(s);
+}
+
 /* Fog draws the rectangle unchanged when its factor is one, else it stops. */
 static void test_gl_rectangle_fog(void)
 {
@@ -23652,6 +23699,8 @@ int main(int argc, char **argv)
     add_case("sgi/crime/render/gl-rectangle/sz",
              test_gl_rectangle_sz);
     add_case("sgi/crime/render/gl-rectangle/fog", test_gl_rectangle_fog);
+    add_case("sgi/crime/render/clip-plane-empty-mask",
+             test_clip_plane_empty_mask);
     add_case("sgi/crime/render/gl-rectangle/failures",
              test_gl_rectangle_failures);
     add_case("sgi/crime/render/gl-rectangle/mappings",
