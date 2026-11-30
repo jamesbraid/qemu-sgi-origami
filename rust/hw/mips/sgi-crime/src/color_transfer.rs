@@ -763,7 +763,7 @@ mod tests {
     #[test]
     fn refusals_in_the_c_engines_order_each_before_any_host_call() {
         type Case = (&'static CStr, Vec<(usize, u64)>);
-        let cases: [Case; 10] = [
+        let cases: [Case; 11] = [
             (
                 c"unsupported color transfer",
                 vec![(BUFMODE_DST, 4 << 10 | 0x220)],
@@ -773,6 +773,7 @@ mod tests {
                 vec![(DRAWMODE, DRAW | 0x2_0000)],
             ),
             (c"unsupported color transfer", vec![(CLIPMODE, 0x400)]),
+            (c"unsupported color transfer", vec![(CLIPMODE, 0x800)]),
             (c"unsupported color transfer", vec![(CLIPMODE, 1)]),
             (
                 c"unsupported color raster operation",

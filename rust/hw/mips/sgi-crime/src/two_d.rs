@@ -1472,6 +1472,7 @@ mod tests {
         ("indexed draw bits", Upload, &[(DRAWMODE, DRAW | XFER | 0x20000)], Stop(BAD_INDEXED)),
         ("raster operation", Rect, &[(DRAWMODE, DRAW | 0x200), (LOGICOP, 16)], Stop(BAD_OPERATION)),
         ("clip bits", Rect, &[(CLIPMODE, 1 << 10)], StopDump(BAD_CLIP)),
+        ("clip plane enable", Rect, &[(CLIPMODE, 1 << 11)], StopDump(BAD_CLIP)),
         ("polarity without a mask", Rect, &[(CLIPMODE, 1)], StopDump(BAD_CLIP)),
         ("empty screen mask", Rect, &[(CLIPMODE, 1 << 5), (SCRMASK, bounds(4, 0, 3, 4))], Stop(BAD_SCREEN)),
         ("mixed mask union", Rect, &[(CLIPMODE, 3 << 5 | 1)], Stop(BAD_UNION)),

@@ -1042,10 +1042,11 @@ mod tests {
 
     #[test]
     fn each_unsupported_state_refuses_with_its_own_reason() {
-        let cases: [Case; 14] = [
+        let cases: [Case; 15] = [
             (UNSUPPORTED, |r| r.p[BUFMODE_DST] = rgba(BANK_A)),
             (UNSUPPORTED, |r| r.p[DRAWMODE] |= 1 << 14),
             (UNSUPPORTED, |r| r.p[CLIPMODE] = 1 << 12),
+            (UNSUPPORTED, |r| r.p[CLIPMODE] = 1 << 11),
             (UNSUPPORTED, |r| r.p[VERTEX_GL] = 1),
             (UNSUPPORTED_COLOR, |r| {
                 r.p[DRAWMODE] |= u64::from(DRAW_LOGIC_OP);
