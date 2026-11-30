@@ -770,9 +770,9 @@ enum {
  *   on every call, on the port and in the saved copy; a pair whose bit is
  *   clear carries leftover stack contents that
  *   mean nothing.
- * - A window with one to four visible rectangles gets mode 1 and those
- *   rectangles. One with none, but a nonzero width, gets mode 1 and its
- *   own rectangle clamped to the screen.
+ * - A window gets mode 1 with rectangle 0 its whole area and rectangles 1
+ *   to 3 the parts other windows cover (traced: 0x11, 0x13, 0x17, 0x1f).
+ *   One with no rectangles but a nonzero width gets its own, clamped.
  * - One with five or more gets mode 1 and no enable bits: 0x10.
  * - The kernel's null clip (the null-clip routine, a window of no size and no
  *   rectangles) gets mode 2 with rectangles 0 and 1 both the whole
@@ -780,12 +780,12 @@ enum {
  *   image of perfly's context 0x84c6 in a captured run
  *   is this form.
  *
- * Inferred: that the board draws only inside the enabled rectangles in
- * mode 1, and that mode 2 excludes them, so a null clip draws nothing.
- * The model binds the union of the enabled rectangles in mode 1 and
- * nothing otherwise. What bounds a window of five or more rectangles
- * (0x10) is unknown; the model draws nothing for it and logs that, as it
- * does for any other mode. Only one window position has been captured.
+ * Inferred: in mode 1 a pixel is the window's when it lies inside an odd
+ * number of enabled rectangles (mgras_gl_owns()), and mode 2 excludes
+ * them, so a null clip draws nothing. What bounds a window of five or more
+ * rectangles (0x10) is unknown; the model draws nothing for it and logs
+ * that, as it does for any other mode. Only one window position has been
+ * captured.
  */
 #define MGRAS_GL_IMAGE_ORIGIN    2
 #define MGRAS_GL_IMAGE_CLIP_MODE 3
@@ -798,6 +798,12 @@ enum {
 static const uint8_t mgras_gl_clip_words[MGRAS_GL_CLIP_RECTS][2] = {
     { 11, 12 }, { 9, 10 }, { 7, 8 }, { 5, 6 },
 };
+
+/* Mode 1 with a rectangle beyond 0, which may cover part of rectangle 0. */
+static bool mgras_gl_clip_covered(uint32_t clip)
+{
+    return clip >> 4 == MGRAS_GL_CLIP_INSIDE && (clip & 0xe);
+}
 
 /*
  * Words 16 and 17 of every captured GL context image are 1, those of the
@@ -3335,9 +3341,24 @@ bool sgi_mgras_gl_post_load(SGIMgrasState *s)
 static bool mgras_gl_owns(SGIMgrasState *s, int x, int y)
 {
     uint32_t accept = (s->context[MGRAS_GL_IMAGE_CLIP_ID] >> 4) & 0xf;
+    uint32_t clip = s->context[MGRAS_GL_IMAGE_CLIP_MODE];
+    unsigned int inside = 0;
 
-    return !accept ||
-           (accept >> s->clip_id[(s->height - 1 - y) * s->width + x]) & 1;
+    if (accept &&
+        !((accept >> s->clip_id[(s->height - 1 - y) * s->width + x]) & 1)) {
+        return false;
+    }
+    if (!mgras_gl_clip_covered(clip)) {
+        return true;
+    }
+    for (int i = 0; i < MGRAS_GL_CLIP_RECTS; i++) {
+        uint32_t cx = s->context[mgras_gl_clip_words[i][0]];
+        uint32_t cy = s->context[mgras_gl_clip_words[i][1]];
+
+        inside += (clip >> i & 1) && x >= cx >> 16 && x <= (cx & 0xffff) &&
+                  y >= cy >> 16 && y <= (cy & 0xffff);
+    }
+    return inside & 1;
 }
 
 static void mgras_gl_put(SGIMgrasState *s, unsigned int banks, int x, int y,
