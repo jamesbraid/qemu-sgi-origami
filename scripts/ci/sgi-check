@@ -1111,6 +1111,31 @@ def needs_passed(args):
         sys.exit('jobs that did not succeed: ' + ', '.join(failed))
 
 
+def nightly_outcome(args):
+    """Say how far a failed nightly got, from its marker files and $NEEDS."""
+    try:
+        needs = json.loads(os.environ.get('NEEDS') or '{}')
+    except json.JSONDecodeError as exc:
+        sys.exit(f'$NEEDS is not JSON: {exc}')
+    job = needs.get('functional') if isinstance(needs, dict) else None
+    result = (job.get('result') if isinstance(job, dict) else None) or 'missing'
+    if not (args.progress / 'started').exists():
+        message = (f'the nightly did not start ({result}): no step reported '
+                   'in, so container setup failed, no runner was found or '
+                   'the job hit its time limit; no test was run')
+    elif not (args.progress / 'tests').exists():
+        message = (f'the nightly failed before the tests ({result}), in '
+                   'its Docker check, image or build; no test was run')
+    else:
+        message = (f'the nightly failed in the tests ({result}); see the '
+                   'functional job')
+    summary = os.environ.get('GITHUB_STEP_SUMMARY')
+    if summary:
+        with open(summary, 'a', encoding='utf-8') as out:
+            out.write(f'{message}\n')
+    sys.exit(message)
+
+
 def failing_step_reported(args):
     """Say whether this run already published its failing step.
 
@@ -1271,6 +1296,12 @@ def main(argv=None):
                              "workflow's toJSON(needs), succeeded")
     mode.add_argument('jobs', nargs='+')
     mode.set_defaults(func=needs_passed)
+
+    mode = modes.add_parser(
+        'nightly-outcome', help='say how far a failed nightly got, and fail')
+    mode.add_argument('progress', type=Path,
+                      help="directory of the functional job's marker files")
+    mode.set_defaults(func=nightly_outcome)
 
     mode = modes.add_parser(
         'failing-step-reported',
