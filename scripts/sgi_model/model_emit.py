@@ -1862,10 +1862,8 @@ def _preset_fields(model: dict, topology: dict, choice: dict) -> dict:
 
 
 def _link_presets(offerings: list[dict]) -> None:
-    """Name, in each preset's changeable processor modules, the offering
-    that launches with each, and refuse a catalogue in which an offering
-    of a preset's product is neither a preset nor named by one: it would
-    be listed as a machine of its own that the presets cannot reach."""
+    """Link each changeable module to its offering; refuse an offering of a
+    preset's product that no preset names or that needs a missing value."""
     ids = {(o["product"], o["topology"], o["processor"]["id"]): o["id"]
            for o in offerings}
     named = set()
@@ -1882,6 +1880,15 @@ def _link_presets(offerings: list[dict]) -> None:
     presets = {(o["product"], o["topology"]) for o in offerings
                if "default-parts" in o}
     for offering in offerings:
+        # An app launches a preset and each of its parts without asking,
+        # so every setting they require must carry a value.
+        if (offering["product"], offering["topology"]) in presets:
+            bare = [s["name"] for s in offering["settings"]
+                    if s["required"] and "default" not in s]
+            if bare:
+                raise ValueError(
+                    f"offering '{offering['id']}' requires {bare} with no "
+                    "default, so a preset could not launch it")
         if ((offering["product"], offering["topology"]) in presets and
                 "default-parts" not in offering and
                 offering["id"] not in named):

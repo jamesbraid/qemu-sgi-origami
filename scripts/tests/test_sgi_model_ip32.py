@@ -7,6 +7,7 @@ import sys
 import unittest
 import yaml
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+from sgi_model import settings
 from sgi_model.model_compile import CompileError, compile_model
 from sgi_model.model_qemu import render_qemu_inputs
 from sgi_model.model_validation import load_checked_system_model, schema
@@ -127,11 +128,18 @@ class IP32CatalogueTests(unittest.TestCase):
                     continue
                 with self.subTest(offering=new_id, field=field):
                     if field == "settings":
-                        # The R12000's DSD is the one setting a launch now
-                        # must give; every other entry is as it was.
-                        self.assertEqual(
-                            [e for e in now[new_id][field]
-                             if e["name"] != "dsd"], value)
+                        # An approved setting may gain a default; the
+                        # names and order are kept.
+                        got = now[new_id][field]
+                        self.assertEqual([e["name"] for e in got],
+                                         [e["name"] for e in value])
+                        for e, was in zip(got, value):
+                            self.assertEqual(
+                                {k: v for k, v in e.items()
+                                 if k not in ("required", "default",
+                                              "default-provenance")},
+                                {k: v for k, v in was.items()
+                                 if k != "required"})
                     else:
                         self.assertEqual(now[new_id][field], value)
 
@@ -199,16 +207,25 @@ class IP32CatalogueTests(unittest.TestCase):
                 self.assertEqual("default-parts" in offering,
                                  offering["id"] not in named, offering["id"])
 
-    def test_the_generator_refuses_an_unreachable_offering(self):
+    def test_generator_refuses_unreachable_or_unlaunchable(self):
         from sgi_model import model_emit
         offerings = [
             {"id": "p.1", "product": "p", "topology": "p",
-             "processor": {"id": "a"}, "default-parts": {},
+             "processor": {"id": "a"}, "default-parts": {}, "settings": [],
              "changeable-parts": [{"slot": "cpu", "values": [{"id": "a"}]}]},
             {"id": "p.1.b", "product": "p", "topology": "p",
-             "processor": {"id": "b"}}]
+             "processor": {"id": "b"}, "settings": []}]
         with self.assertRaisesRegex(ValueError, "p.1.b"):
             model_emit._link_presets(offerings)
+        # A preset or part that requires a setting with no default is
+        # refused, and one with a default is not.
+        offerings[1]["changeable-parts"] = []
+        offerings[0]["changeable-parts"][0]["values"].append({"id": "b"})
+        offerings[1]["settings"] = [{"name": "x", "required": True}]
+        with self.assertRaisesRegex(ValueError, "requires .*x"):
+            model_emit._link_presets(offerings)
+        offerings[1]["settings"][0]["default"] = "1"
+        model_emit._link_presets(offerings)
 
     def test_r12000_straps_are_in_the_module_words(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)[

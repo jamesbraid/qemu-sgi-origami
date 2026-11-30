@@ -109,22 +109,22 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - enum (0, 1)
      - none
      - -M ``password-clear-input``
-     - required
+     - ``1`` (approximated)
    * - ``rom-at29c040a-protection``
      - enum (disabled, enabled)
      - none
      - -M ``rom-at29c040a-protection``
-     - required
+     - ``disabled`` (approximated)
    * - ``rom-at29c040a-lower-lock``
      - enum (unlocked, locked)
      - none
      - -M ``rom-at29c040a-lower-lock``
-     - required
+     - ``unlocked`` (approximated)
    * - ``rom-at29c040a-upper-lock``
      - enum (unlocked, locked)
      - none
      - -M ``rom-at29c040a-upper-lock``
-     - required
+     - ``unlocked`` (approximated)
    * - ``identity-eprom-file``
      - file
      - none
@@ -151,22 +151,22 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - enum (0, 1)
      - none
      - -M ``password-clear-input``
-     - required
+     - ``1`` (approximated)
    * - ``rom-at29c040a-protection``
      - enum (disabled, enabled)
      - none
      - -M ``rom-at29c040a-protection``
-     - required
+     - ``disabled`` (approximated)
    * - ``rom-at29c040a-lower-lock``
      - enum (unlocked, locked)
      - none
      - -M ``rom-at29c040a-lower-lock``
-     - required
+     - ``unlocked`` (approximated)
    * - ``rom-at29c040a-upper-lock``
      - enum (unlocked, locked)
      - none
      - -M ``rom-at29c040a-upper-lock``
-     - required
+     - ``unlocked`` (approximated)
    * - ``identity-eprom-file``
      - file
      - none
@@ -690,6 +690,18 @@ tool never shows a value with nothing behind it.
    * - ``origin300-l1cmd-compat``
      - approximated
      - The machine property's own default, off; the commands it enables are an approximation (hardware/l1.rst).
+   * - ``password-clear-input``
+     - approximated
+     - The level of the IRIX boots that carry the option, so an approximation; whether the O2 fits the input, and its level, is unknown (hardware/mace.rst).
    * - ``prid``
      - established, inferred
      - The processor assembly in the model file, for the part revision the product's inventory prints. The Origin 3000's R14000 values are marked in hardware/bricks.rst; no product's raw PRId was read.
+   * - ``rom-at29c040a-lower-lock``
+     - approximated
+     - The state every working O2 boot has used, so an approximation; the board's lock states are unknown (hardware/at29c040a.rst).
+   * - ``rom-at29c040a-protection``
+     - approximated
+     - The shipped Atmel part has protection off (hardware/at29c040a.rst), but the board's own power-up state is unknown, so an approximation.
+   * - ``rom-at29c040a-upper-lock``
+     - approximated
+     - The state every working O2 boot has used, so an approximation; the board's lock states are unknown (hardware/at29c040a.rst).

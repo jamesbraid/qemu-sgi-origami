@@ -25,7 +25,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-128p", "origin3800-256p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "a2ff673fcc37a61861ecc1e4b5ed947d18d1d77a9a025c6682d59256c916dc80"
+    "211dfe6f51063b3f591500838c92d6554167b30b74d79b8205bb73d77b599dc8"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1751,13 +1751,18 @@ class FuelTests(unittest.TestCase):
                     self.assertNotIn("default", item)
                     self.assertFalse(item["required"])
             if row["product"] in ("o2", "o2plus"):
+                # No O2 setting is required: each input has a default.
                 self.assertEqual(
                     {item["name"] for item in row["settings"]
-                     if item["required"]},
-                    {"password-clear-input", "rom-at29c040a-protection",
-                     "rom-at29c040a-lower-lock", "rom-at29c040a-upper-lock"})
-                self.assertFalse([item for item in row["settings"]
-                                  if "default" in item])
+                     if item["required"]}, set())
+                # Each default is an approximation: the board's four. The
+                # CPU straps are in the module data, not settings.
+                board = ["password-clear-input", "rom-at29c040a-protection",
+                         "rom-at29c040a-lower-lock",
+                         "rom-at29c040a-upper-lock"]
+                self.assertEqual(
+                    [item["name"] for item in row["settings"]
+                     if "default" in item], board)
         for row in catalogue["offerings"]:
             for gone in ("overrides", "hardware-inputs", "identity-inputs",
                          "synthesized-firmware-toggle", "disk-bus", "board"):
