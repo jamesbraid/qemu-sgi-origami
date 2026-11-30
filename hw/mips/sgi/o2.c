@@ -160,6 +160,7 @@ typedef struct O2MachineState {
     bool private_low_exec_reported;
     bool private_memory_changed;
     bool private_router_ready;
+    bool private_release_at_stack;
     MIPSCPU *private_cpu;
     QEMUTimer *private_timer;
     uint8_t private_backing[O2_PRIVATE_SIZE];
@@ -958,11 +959,13 @@ static void o2_private_poll_cpu(CPUState *cs, run_on_cpu_data data)
     if (!o2_private_sp_in_uncached_ram(s)) {
         return;
     }
-    if (address_space_read(&address_space_memory, 0,
-                           MEMTXATTRS_UNSPECIFIED, s->private_backing,
-                           O2_PRIVATE_SIZE) != MEMTX_OK ||
-        memcmp(memory_region_get_ram_ptr(&s->private_ram),
-               s->private_backing, O2_PRIVATE_SIZE)) {
+    /* The R5000 stack reuses the low page, so the bytes never match again. */
+    if (!s->private_release_at_stack &&
+        (address_space_read(&address_space_memory, 0,
+                            MEMTXATTRS_UNSPECIFIED, s->private_backing,
+                            O2_PRIVATE_SIZE) != MEMTX_OK ||
+         memcmp(memory_region_get_ram_ptr(&s->private_ram),
+                s->private_backing, O2_PRIVATE_SIZE))) {
         if (!s->private_incomplete_reported) {
             s->private_incomplete_reported = true;
             trace_o2_private_phase("incomplete", pc, sp, false);
@@ -2122,6 +2125,7 @@ static void o2_init(MachineState *machine)
         object_property_set_uint(OBJECT(cpu_dev), "reset-mode",
                                  processor->mode_bits, &error_fatal);
     }
+    s->private_release_at_stack = g_str_equal(processor->kind, "R5000");
     if (s->prom_private_window) {
         memory_region_init(&s->cpu_cached, OBJECT(machine),
                            "o2.cpu-cached", UINT64_MAX);
