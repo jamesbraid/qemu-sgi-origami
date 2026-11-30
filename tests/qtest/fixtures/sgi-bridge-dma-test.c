@@ -6,6 +6,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 #include "qemu/log.h"
 #include "qemu/rcu.h"
 #include "system/dma.h"
@@ -857,7 +858,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIMacePIOTestState, SGI_MACE_PIO_TEST)
 struct SGIMacePIOTestState {
     PCIDevice parent_obj;
     MemoryRegion mmio;
+    MemoryRegion io;
     uint8_t bytes[0x100];
+    uint8_t io_bytes[0x100];
     uint32_t last_offset;
     uint32_t last_size;
     uint32_t read_count;
@@ -898,6 +901,39 @@ static const MemoryRegionOps sgi_mace_pio_test_ops = {
     .impl.max_access_size = 4,
 };
 
+/* Little-endian registers of any width, to see how a window places bytes. */
+static uint64_t sgi_mace_pio_test_io_read(void *opaque, hwaddr offset,
+                                          unsigned size)
+{
+    SGIMacePIOTestState *s = opaque;
+
+    s->last_offset = offset;
+    s->last_size = size;
+    s->read_count++;
+    return ldn_le_p(&s->io_bytes[offset], size);
+}
+
+static void sgi_mace_pio_test_io_write(void *opaque, hwaddr offset,
+                                       uint64_t value, unsigned size)
+{
+    SGIMacePIOTestState *s = opaque;
+
+    s->last_offset = offset;
+    s->last_size = size;
+    s->write_count++;
+    stn_le_p(&s->io_bytes[offset], size, value);
+}
+
+static const MemoryRegionOps sgi_mace_pio_test_io_ops = {
+    .read = sgi_mace_pio_test_io_read,
+    .write = sgi_mace_pio_test_io_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 4,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 4,
+};
+
 static void sgi_mace_pio_test_realize(PCIDevice *dev, Error **errp)
 {
     SGIMacePIOTestState *s = SGI_MACE_PIO_TEST(dev);
@@ -905,6 +941,9 @@ static void sgi_mace_pio_test_realize(PCIDevice *dev, Error **errp)
     memory_region_init_io(&s->mmio, OBJECT(s), &sgi_mace_pio_test_ops, s,
                           "sgi-mace-pio-test.mmio", sizeof(s->bytes));
     pci_register_bar(dev, 0, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->mmio);
+    memory_region_init_io(&s->io, OBJECT(s), &sgi_mace_pio_test_io_ops, s,
+                          "sgi-mace-pio-test.io", sizeof(s->io_bytes));
+    pci_register_bar(dev, 1, PCI_BASE_ADDRESS_SPACE_IO, &s->io);
 }
 
 static void sgi_mace_pio_test_init(Object *obj)
@@ -914,6 +953,9 @@ static void sgi_mace_pio_test_init(Object *obj)
     for (unsigned i = 0; i < 4; i++) {
         s->bytes[i] = 0x10 + i;
         s->bytes[0x84 + i] = 0x84 + i;
+    }
+    for (unsigned i = 0; i < 8; i++) {
+        s->io_bytes[i] = 0xa0 + i;
     }
     object_property_add_uint32_ptr(obj, "test-pio-last-offset",
                                    &s->last_offset, OBJ_PROP_FLAG_READ);

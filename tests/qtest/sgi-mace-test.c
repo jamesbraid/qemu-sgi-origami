@@ -4,6 +4,7 @@
 #include "qemu/osdep.h"
 #include <sys/socket.h>
 #include <sys/un.h>
+#include "qemu/units.h"
 #include "libqtest.h"
 #include "memtx.h"
 #include "hw/mips/sgi/mace-timer.h"
@@ -19,6 +20,7 @@
 #define MACE_PCI_REVISION (MACE_BASE + 0x08000c)
 #define MACE_PCI_CFGADDR (MACE_BASE + 0x080cf8)
 #define MACE_PCI_CFGDATA (MACE_BASE + 0x080cfc)
+#define MACE_PCI_IO_VIEW 0x18000000ULL
 #define MACE_ISTAT      (MACE_BASE + 0x310010)
 #define MACE_IMASK      (MACE_BASE + 0x310018)
 #define MACE_UST        (MACE_BASE + 0x340000)
@@ -757,6 +759,101 @@ static void test_pci_expansion_interrupt_pins(void)
     }
 }
 
+static uint32_t pio_card_get(QTestState *s, const char *property)
+{
+    g_autoptr(QDict) reply = qtest_qmp(s,
+        "{'execute':'qom-get','arguments':{'path':'/machine/peripheral/card',"
+        "'property':%s}}", property);
+
+    g_assert_nonnull(qdict_get(reply, "return"));
+    return qdict_get_int(reply, "return");
+}
+
+/* The test card's I/O BAR sits at PCI port 0x1000; it holds a0 a1 ... a7. */
+static QTestState *mace_start_pio_io(void)
+{
+    QTestState *s = qtest_init(MEMTX_TEST_DEVICE
+        "-M none -cpu R10000 -accel qtest -S -nodefaults "
+        "-device sgi-mace,id=mace,pio-byte-test=on "
+        "-device sgi-mace-pio-test,id=card,bus=mace.0,addr=3");
+
+    qtest_sysbus_mmio_map(s, "/machine/peripheral/mace", 0, MACE_BASE);
+    qtest_sysbus_mmio_map(s, "/machine/peripheral/mace", 3, MACE_PCI_IO_VIEW);
+    qtest_writel(s, MACE_PCI_CFGADDR, 3u << 11 | 0x14);
+    g_assert_cmpint(memtx_writel(s, MACE_PCI_CFGDATA, 0x1000), ==, MEMTX_OK);
+    qtest_writel(s, MACE_PCI_CFGADDR, 3u << 11 | 0x04);
+    g_assert_cmpint(memtx_writel(s, MACE_PCI_CFGDATA, 1), ==, MEMTX_OK);
+    return s;
+}
+
+static void test_pci_io_lanes(void)
+{
+    QTestState *s = mace_start_pio_io();
+    const uint64_t io = MACE_PCI_IO_VIEW + 0x1000;
+
+    /* A byte at CPU address a reaches port a ^ 3, a halfword port a ^ 2. */
+    for (unsigned lane = 0; lane < 4; lane++) {
+        g_assert_cmphex(qtest_readb(s, io + lane), ==, 0xa0 + (lane ^ 3));
+        g_assert_cmpuint(pio_card_get(s, "test-pio-last-offset"), ==,
+                         lane ^ 3);
+        g_assert_cmpuint(pio_card_get(s, "test-pio-last-size"), ==, 1);
+    }
+    g_assert_cmphex(qtest_readw(s, io), ==, 0xa3a2);
+    g_assert_cmpuint(pio_card_get(s, "test-pio-last-offset"), ==, 2);
+    g_assert_cmpuint(pio_card_get(s, "test-pio-last-size"), ==, 2);
+    g_assert_cmphex(qtest_readw(s, io + 2), ==, 0xa1a0);
+    g_assert_cmpuint(pio_card_get(s, "test-pio-last-offset"), ==, 0);
+    g_assert_cmphex(qtest_readl(s, io), ==, 0xa3a2a1a0);
+    g_assert_cmpuint(pio_card_get(s, "test-pio-last-size"), ==, 4);
+    g_assert_cmphex(qtest_readl(s, io + 4), ==, 0xa7a6a5a4);
+
+    qtest_writel(s, io + 4, 0x01020304);
+    g_assert_cmpuint(pio_card_get(s, "test-pio-last-offset"), ==, 4);
+    g_assert_cmphex(qtest_readl(s, io + 4), ==, 0x01020304);
+    qtest_writew(s, io + 4, 0x0506);
+    g_assert_cmpuint(pio_card_get(s, "test-pio-last-offset"), ==, 6);
+    g_assert_cmphex(qtest_readl(s, io + 4), ==, 0x05060304);
+    qtest_writeb(s, io + 4, 0x07);
+    g_assert_cmpuint(pio_card_get(s, "test-pio-last-offset"), ==, 7);
+    g_assert_cmphex(qtest_readl(s, io + 4), ==, 0x07060304);
+    qtest_quit(s);
+}
+
+static void test_pci_io_unclaimed(void)
+{
+    QTestState *s = mace_start_pio_io();
+    const uint64_t view = MACE_PCI_IO_VIEW;
+    uint64_t value;
+    uint8_t byte;
+
+    /* A port no BAR claims reads all ones and sets the master abort flag. */
+    g_assert_cmphex(qtest_readl(s, view + 0x3000), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readl(s, MACE_PCI_ERROR_FLAGS) &
+                    ((1u << 31) | (1u << 19)), ==, (1u << 31) | (1u << 19));
+    g_assert_cmphex(qtest_readl(s, MACE_PCI_ERROR_ADDR), ==, 0x3000);
+    qtest_writel(s, MACE_PCI_ERROR_FLAGS, 0);
+    g_assert_cmphex(qtest_readb(s, view + 0x3000), ==, 0xff);
+    g_assert_cmphex(qtest_readw(s, view + 0x3000), ==, 0xffff);
+    g_assert_cmphex(qtest_readl(s, MACE_PCI_ERROR_ADDR), ==, 0x3003);
+    qtest_writel(s, MACE_PCI_ERROR_FLAGS, 0);
+    qtest_writel(s, view + 0x3004, 0x12345678);
+    g_assert_true(qtest_readl(s, MACE_PCI_ERROR_FLAGS) & (1u << 31));
+    g_assert_cmphex(qtest_readl(s, MACE_PCI_ERROR_ADDR), ==, 0x3004);
+    qtest_writel(s, MACE_PCI_ERROR_FLAGS, 0);
+
+    /* The BAR answers only while the command register enables I/O. */
+    g_assert_cmphex(qtest_readb(s, view + 0x1003), ==, 0xa0);
+    qtest_writel(s, MACE_PCI_CFGADDR, 3u << 11 | 0x04);
+    g_assert_cmpint(memtx_writel(s, MACE_PCI_CFGDATA, 0), ==, MEMTX_OK);
+    g_assert_cmphex(qtest_readb(s, view + 0x1003), ==, 0xff);
+    g_assert_true(qtest_readl(s, MACE_PCI_ERROR_FLAGS) & (1u << 31));
+
+    /* Past the 32 MiB window nothing answers; 8-byte accesses are refused. */
+    g_assert_cmpint(memtx_readb(s, view + 32 * MiB, &byte), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_load(s, view + 0x1000, &value, 8), !=, MEMTX_OK);
+    qtest_quit(s);
+}
+
 static void test_pci_state_migration(void)
 {
     GError *error = NULL;
@@ -847,6 +944,8 @@ int main(int argc, char **argv)
                    test_pci_interrupt_inputs);
     qtest_add_func("/sgi/mace/pci-expansion-interrupt-pins",
                    test_pci_expansion_interrupt_pins);
+    qtest_add_func("/sgi/mace/pci-io-lanes", test_pci_io_lanes);
+    qtest_add_func("/sgi/mace/pci-io-unclaimed", test_pci_io_unclaimed);
     qtest_add_func("/sgi/mace/pci-state-migration",
                    test_pci_state_migration);
     return g_test_run();

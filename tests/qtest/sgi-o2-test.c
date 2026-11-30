@@ -34,6 +34,7 @@
 #define GBE_VT_1 0x010004
 #define MACE_PCI 0x1f080000ULL
 #define MACE_ETH 0x1f280000ULL
+#define O2_PCI_LOW_IO 0x18000000ULL
 #define AIC_PCI_VIEW 0x1a000000ULL
 #define MACE_CFGADDR (MACE_PCI + 0xcf8)
 #define MACE_CFGDATA (MACE_PCI + 0xcfc)
@@ -4931,6 +4932,24 @@ static void test_storage_pio_aic_hcntrl(void)
     g_assert_nonnull(strstr(events, "\"complete\":true"));
 }
 
+static void test_storage_pio_io_window(void)
+{
+    O2StorageTest t = o2_storage_start(false);
+    g_autofree char *events = NULL;
+
+    o2_aic_config_write(t.qts, 1, 0x10, 0x1000);
+    o2_aic_config_write(t.qts, 1, 4, 1);
+    qtest_writeb(t.qts, O2_PCI_LOW_IO + (0x1023 ^ 3), 0x5a);
+    g_assert_cmphex(qtest_readb(t.qts, O2_PCI_LOW_IO + (0x1023 ^ 3)), ==,
+                    0x5a);
+    g_assert_cmphex(qtest_readb(t.qts, O2_PCI_LOW_IO + (0x2023 ^ 3)), ==,
+                    0xff);
+    g_assert_cmphex(qtest_readl(t.qts, MACE_PCI + 4) &
+                    (1u << 31 | 1u << 19), ==, 1u << 31 | 1u << 19);
+    events = o2_storage_stop(&t);
+    g_assert_nonnull(strstr(events, "\"complete\":true"));
+}
+
 static void o2_storage_emit(uint8_t *program, size_t *n, uint32_t word)
 {
     for (unsigned byte = 0; byte < 4; byte++) {
@@ -9560,6 +9579,8 @@ int main(int argc, char **argv)
                    test_storage_diagnostic_apertures);
     add_case("o2/storage-pio-byte-lanes",
                    test_storage_pio_byte_lanes);
+    add_case("o2/storage-pio-io-window",
+                   test_storage_pio_io_window);
     add_case("o2/storage-pio-aic-hcntrl",
                    test_storage_pio_aic_hcntrl);
     add_case("o2/storage-diagnostic-pci-parity-readback",

@@ -361,6 +361,10 @@ model maps. Where the two differ, the modelled size is an
      - none, unmapped
      - VICE registers and RAM; :doc:`hardware/vice` models 1 MiB windows
        but the machine does not fit it
+   * - ``0x18000000``
+     - 32 MiB
+     - 32 MiB
+     - MACE window onto PCI I/O
    * - ``0x1a000000``
      - 32 MiB
      - 16 MiB
