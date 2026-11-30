@@ -314,6 +314,9 @@ hw/mips/sgi/origin300-pci-expansion.h
 hw/mips/sgi/pi-gfx-state.c
 hw/mips/sgi/pi-gfx.c
 hw/mips/sgi/prom-image.c
+hw/mips/sgi/regs/crime.h
+hw/mips/sgi/regs/mte.h
+hw/mips/sgi/regs/re.h
 hw/mips/sgi/scsi-hd-inquiry.c
 hw/mips/sgi/sgi-cpu.c
 hw/mips/sgi/sgi-graphics.c

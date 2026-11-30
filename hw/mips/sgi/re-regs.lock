@@ -1,2 +1,5 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Row: copy repository commit tag source sha256 (source: path at commit).
+hw/mips/sgi/regs/crime.h crime 506ecf97997deb7c16bca0c4bdd5f096c10b9e5f qemu-o2-regs-20261127b generated/qemu/crime.h 60dc78428403f57db2d3fe1290e5c374e3e456784333da86716008c378b054a1
+hw/mips/sgi/regs/mte.h crime 506ecf97997deb7c16bca0c4bdd5f096c10b9e5f qemu-o2-regs-20261127b generated/qemu/mte.h ea470573c1e91bfeac88846f983bfe3b7d3591e7459efb582848d6aaf331bd06
+hw/mips/sgi/regs/re.h crime 506ecf97997deb7c16bca0c4bdd5f096c10b9e5f qemu-o2-regs-20261127b generated/qemu/re.h 55125aedf5ee67c43152827d5c2c8732c8dbb60d6edf0d6e36932975dcdb0868
