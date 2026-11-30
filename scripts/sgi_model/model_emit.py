@@ -18,6 +18,7 @@ import json
 import re
 
 from .model_compile import CompileError, compile_model
+from .model_ip32 import offering_parts
 from .registry import (
     DEVICES, HOSTID_SOURCES, clock_record, ip53_runtime_profile,
 )
@@ -1818,6 +1819,14 @@ def _offerings_for(model: dict, topology: dict,
                 choice.get("board_id_word"), l2_default)
             offering["settings"] = settings
             offering["setting-groups"] = groups
+            if launch_recipe == "ip32":
+                offering.update(offering_parts(model, topology, choice))
+    ids = {o["processor"]["id"]: o["id"] for o in offerings}
+    for offering in offerings:
+        for part in offering.get("changeable-parts", []):
+            if part["slot"] == "cpu":
+                for value in part["values"]:
+                    value["offering"] = ids[value["id"]]
     return offerings
 
 

@@ -10,6 +10,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from sgi_model.model_compile import CompileError, compile_model
 from sgi_model.model_qemu import render_qemu_inputs
 from sgi_model.model_validation import load_checked_system_model, schema
+DATA = pathlib.Path(__file__).resolve().parents[2] / "tests/data/sgi-o2-presets"
 MODELS = pathlib.Path(__file__).resolve().parents[2] / "hw/mips/sgi/models"
 # Equal banks: 32 MiB banks below one 128 MiB bank, then 128 MiB banks.
 ACCEPTED = [32, 64, 96] + [128 * n for n in range(1, 9)]
@@ -75,16 +76,16 @@ class IP32CatalogueTests(unittest.TestCase):
             self.assertNotIn("ec", names)
             self.assertNotIn("ep", names)
         default = next(o for o in catalogue["offerings"]
-                       if o["id"] == "o2.1.r10000-195mhz-1mb")
+                       if o["id"] == "o2.1")
         self.assertEqual(default["machine-options"], "o2")
 
-    def test_offering_ids_keep_the_o2plus_default_bare(self):
+    def test_offering_ids_keep_each_default_bare(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)[
             "hw/mips/sgi/sgi-machines.json"])
         ids = {o["id"]: o["machine-options"] for o in catalogue["offerings"]
                if o["product"] in ("o2", "o2plus")}
         self.assertEqual(ids, {
-            "o2.1.r10000-195mhz-1mb": "o2",
+            "o2.1": "o2",
             "o2.1.r5000-200mhz-1mb": "o2,processor=r5000-200mhz-1mb",
             "o2.1.r12000-270mhz-1mb": "o2,processor=r12000-270mhz-1mb",
             "o2.1.r12000-300mhz-1mb": "o2,processor=r12000-300mhz-1mb",
@@ -123,6 +124,82 @@ class IP32CatalogueTests(unittest.TestCase):
                 "rom-at29c040a-lower-lock", "rom-at29c040a-upper-lock"}
             with self.subTest(offering=offering["id"]):
                 self.assertEqual(required, set())
+
+    def test_v3_fields_of_the_old_offerings_are_unchanged(self):
+        catalogue = json.loads(render_qemu_inputs(MODELS)[
+            "hw/mips/sgi/sgi-machines.json"])
+        now = {o["id"]: o for o in catalogue["offerings"]}
+        baseline = json.loads((DATA / "v3-baseline-offerings.json").read_text())
+        self.assertEqual(catalogue["version"], baseline["version"])
+        for old in baseline["offerings"]:
+            # The unified branch's own id for the R10000 default is o2.1.
+            new_id = baseline["renames"].get(old["id"], old["id"])
+            for field, value in old.items():
+                if field == "id":
+                    continue
+                with self.subTest(offering=new_id, field=field):
+                    if field == "settings":
+                        # The R12000's DSD is the one setting a launch now
+                        # must give; every other entry is as it was.
+                        self.assertEqual(
+                            [e for e in now[new_id][field]
+                             if e["name"] != "dsd"], value)
+                    else:
+                        self.assertEqual(now[new_id][field], value)
+
+    def test_no_pre_existing_offering_id_vanishes(self):
+        catalogue = json.loads(render_qemu_inputs(MODELS)[
+            "hw/mips/sgi/sgi-machines.json"])
+        pinned = json.loads((DATA / "v3-offering-ids.json").read_text())
+        now = {o["id"] for o in catalogue["offerings"]}
+        gone = {i for i in pinned["ids"] if i not in now} - set(
+            pinned["superseded"])
+        self.assertEqual(gone, set())
+        self.assertLessEqual(set(pinned["superseded"].values()), now)
+
+    def test_new_fields_are_optional_and_describe_the_presets(self):
+        catalogue = json.loads(render_qemu_inputs(MODELS)[
+            "hw/mips/sgi/sgi-machines.json"])
+        added = {"product-name", "base-system", "default-parts",
+                 "changeable-parts", "part-refusals"}
+        baseline = json.loads((DATA / "v3-baseline-offerings.json").read_text())
+        for offering in catalogue["offerings"]:
+            ours = offering["product"] in ("o2", "o2plus")
+            self.assertEqual(set(offering) & added != set(), ours,
+                             offering["id"])
+        plus = next(o for o in catalogue["offerings"] if o["id"] == "o2plus.1")
+        self.assertEqual((plus["product-name"], plus["base-system"]),
+                         ("O2+", "ip32"))
+        self.assertEqual(plus["default-parts"]["cpu"]["id"],
+                         "r12000-400mhz-2mb")
+        self.assertEqual(plus["default-parts"]["system-board"]["id"],
+                         "ip32-board")
+        self.assertEqual(plus["default-parts"]["graphics"]["id"], "gbe")
+        self.assertEqual(plus["default-parts"]["memory"]["id"], "8x128mib")
+        cpu = next(p for p in plus["changeable-parts"] if p["slot"] == "cpu")
+        self.assertEqual(cpu["option"], "--cpu")
+        self.assertEqual([v["name"] for v in cpu["values"]],
+                         ["r12000-400", "r12000-270", "r12000-300"])
+        # Each module names the offering that launches with it.
+        for value in cpu["values"]:
+            self.assertEqual(
+                next(o["processor"]["id"] for o in catalogue["offerings"]
+                     if o["id"] == value["offering"]), value["id"])
+        o2 = next(o for o in catalogue["offerings"]
+                  if o["id"] == "o2.1")
+        self.assertEqual(o2["product-name"], "O2")
+        self.assertNotIn("part-refusals", o2)
+
+    def test_the_o2_fixture_is_what_the_catalogue_says(self):
+        catalogue = json.loads(render_qemu_inputs(MODELS)[
+            "hw/mips/sgi/sgi-machines.json"])
+        fixture = json.loads(
+            (DATA / "query-sgi-machines-o2-o2plus.json").read_text())
+        self.assertEqual(fixture["version"], catalogue["version"])
+        self.assertEqual(
+            fixture["offerings"],
+            [o for o in catalogue["offerings"]
+             if o["product"] in ("o2", "o2plus")])
 
     def test_r12000_straps_are_in_the_module_words(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)[

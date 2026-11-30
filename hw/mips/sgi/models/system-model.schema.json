@@ -537,6 +537,7 @@
               }
             },
             "machine_name": { "type": "string", "description": "The -M name." },
+            "product_name": { "type": "string", "minLength": 1, "description": "The product's name for a person, such as O2+." },
             "display_description": { "type": "string", "description": "The product description exposed by the emulator." },
             "profile": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "description": "Stable emulated population profile within this machine." },
             "lifecycle": { "enum": ["implemented", "planned"], "description": "Whether this whole machine target is compiled into the emulator or remains a design projection. Component-level implementation inventory does not belong here." },

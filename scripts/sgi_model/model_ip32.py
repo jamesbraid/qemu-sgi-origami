@@ -114,3 +114,46 @@ def compile_ip32(model: dict) -> dict:
         **({"part_refusals": refusals} if refusals else {}),
     }
 
+
+def _cpu_part(assembly: dict) -> dict:
+    """A processor module as a changeable part: its catalogue id, the
+    short `PART-MHZ` name and a display name."""
+    kind, mhz = assembly["kind"], assembly["clock_hz"] // 1000000
+    return {"id": assembly["id"], "name": f"{kind.lower()}-{mhz}",
+            "display-name": f"{kind} {mhz} MHz, "
+                            f"{assembly['cache_mib']} MiB secondary cache"}
+
+
+def offering_parts(model: dict, topology: dict, choice: dict) -> dict:
+    """What one O2 or O2+ offering says about its parts: the base system,
+    the parts it launches with, the slots a launch may change and the
+    modules its product refuses. Every field is new and optional."""
+    components = {c["id"]: c for c in model["components"]}
+    banks = topology["nodes"][0]["bank_mib"]
+    total = sum(banks)
+
+    def part(component: dict) -> dict:
+        return {"id": component["id"], "display-name": component["name"]}
+
+    return {
+        "product-name": model["machine"]["emulation"]["product_name"],
+        "base-system": model["machine"]["board_ip"].lower(),
+        "default-parts": {
+            "cpu": _cpu_part(choice["assembly"]),
+            "system-board": part(components["ip32-board"]),
+            "graphics": part(components["gbe"]),
+            "memory": {"id": f"{len(banks)}x{banks[0]}mib",
+                       "display-name": f"{total} MiB "
+                                       f"({len(banks)} x {banks[0]} MiB)"},
+        },
+        "changeable-parts": [
+            {"slot": "cpu", "option": "--cpu", "values": [
+                _cpu_part(o["assembly"])
+                for o in topology.get("processor_options", [])]},
+            {"slot": "memory", "option": "--memory", "values": [
+                {"id": str(mib), "display-name": f"{mib} MiB"}
+                for mib in choice["accepted_memory_mib"]]},
+        ],
+        **({"part-refusals": topology["part_refusals"]}
+           if "part_refusals" in topology else {}),
+    }

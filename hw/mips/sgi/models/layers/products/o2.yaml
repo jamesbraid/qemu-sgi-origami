@@ -31,6 +31,7 @@ layer:
       model_role: emulation-target
       emulation:
         machine_name: o2
+        product_name: O2
         display_description: SGI O2 (IP32)
         lifecycle: implemented
         profile: serial
@@ -42,6 +43,7 @@ layer:
         default_cpu_model: R10000
         netboot_adapter: mace-ethernet
         default_topology: o2
+        bare_default_offering_id: true
         firmware_bytes: 524288
         identity_inputs: [identity-eprom-file, password-clear-input]
         supported_guests: [irix]
