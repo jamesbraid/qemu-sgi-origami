@@ -434,6 +434,7 @@ include/hw/display/sgi-gpu-vpro.h
 include/hw/display/sgi-gpu.h
 include/hw/display/sgi/board-memory.h
 include/hw/display/sgi/command-fetch.h
+include/hw/display/sgi/gbe-regs.h
 include/hw/display/sgi/gbe-scan.h
 include/hw/display/sgi/gl-context.h
 include/hw/display/sgi/head-ops.h
