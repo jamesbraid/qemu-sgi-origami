@@ -3,6 +3,7 @@
 /* Functional CPU policy, exercised by original synthetic instructions. */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
+#include "qemu/bitops.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
@@ -752,6 +753,144 @@ static void test_register_masks(void)
     qtest_quit(qts);
 }
 
+static void emit_cache(unsigned int op, unsigned int offset)
+{
+    emit(0xbd200000 | op << 16 | offset); /* cache op, offset(t1) */
+}
+
+/* Every CACHE op the stock PROM and kernel use must complete without a trap. */
+static void test_cache_ops(void)
+{
+    static const unsigned int ops[] = {
+        0x00, 0x01, 0x03, 0x04, 0x05, 0x07, 0x08, 0x09, 0x0b,
+        0x10, 0x11, 0x13, 0x14, 0x15, 0x17, 0x19,
+    };
+    QTestState *qts = start(FIXTURE);
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(ops); i++) {
+        cp0_write(28, 0xc0);
+        cp0_write(29, 0);
+        constant(9, 0x80000000);
+        for (unsigned int line = 0; line < 3; line++) {
+            emit_cache(ops[i], line * 0x20);
+        }
+        emit_cache(ops[i], 0x1fe0);
+        qtest_writel(qts, MAILBOX + 0xa0,
+                     0xa0000000 | (next_code + (length + 2) * 4));
+        emit(0x24080001);
+        emit(0xaf480040); /* reached only when no trap diverted the flow */
+        qtest_writel(qts, MAILBOX + 0x40, 0);
+        execute(qts);
+        g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 1);
+        g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90), ==, 0);
+    }
+    qtest_quit(qts);
+}
+
+/* The PROM's first RAM use: tag 4 KiB at 0x80000000, then a stack fill. */
+static void test_cache_early_ram(void)
+{
+    QTestState *qts = start(FIXTURE);
+
+    cp0_write(29, 0);
+    cp0_write(28, 0xc0);
+    constant(9, 0x80000000);
+    emit(0x240a0080); /* addiu t2, zero, 128 */
+    emit_cache(0x09, 0);
+    emit(0x25290020); /* addiu t1, t1, 32 */
+    emit(0x254affff); /* addiu t2, t2, -1 */
+    emit(0x1540fffc); /* bne t2, zero, loop */
+    emit(0);
+    constant(9, 0x80000000);
+    emit(0x240a0400); /* addiu t2, zero, 1024 */
+    emit(0xad2a0000); /* sw t2, 0(t1) */
+    emit(0x25290004); /* addiu t1, t1, 4 */
+    emit(0x254affff); /* addiu t2, t2, -1 */
+    emit(0x1540fffc); /* bne t2, zero, loop */
+    emit(0);
+    execute(qts);
+    for (unsigned int i = 0; i < 1024; i += 97) {
+        g_assert_cmpuint(qtest_readl(qts, i * 4), ==, 1024 - i);
+    }
+    g_assert_cmpuint(qtest_readl(qts, 0xffc), ==, 1);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90), ==, 0);
+    qtest_quit(qts);
+}
+
+/* SB is 32-byte secondary lines and FCR0 is nonzero, whatever Config writes. */
+static void test_cache_identity(void)
+{
+    static const uint32_t writes[] = { 0, 0xffffffff };
+    QTestState *qts = start(FIXTURE);
+
+    g_assert_cmpuint(extract32(qtest_readl(qts, MAILBOX + 0x24), 22, 2),
+                     ==, 1);
+    for (unsigned int i = 0; i < G_N_ELEMENTS(writes); i++) {
+        cp0_write(16, writes[i]);
+        cp0_read(16, 0x40);
+        cp0_write(12, 0x20400004 | i << 26); /* CU1 with FR clear, then set */
+        emit(0x44480000); /* cfc1 t0, fcr0 */
+        emit(0xaf480044);
+        execute(qts);
+        g_assert_cmpuint(extract32(qtest_readl(qts, MAILBOX + 0x40), 22, 2),
+                         ==, 1);
+        g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x44), ==, 0x2310);
+    }
+    qtest_quit(qts);
+}
+
+static void tlbp_read(QTestState *qts, uint32_t entryhi, unsigned int slot)
+{
+    cp0_write(10, entryhi);
+    emit(0x42000008); /* tlbp */
+    cp0_read(0, slot);
+}
+
+/* The refill handler probes, then writes a random entry only on a miss. */
+static void test_tlb_refill(void)
+{
+    QTestState *qts = start(FIXTURE);
+
+    cp0_write(5, 0);
+    cp0_write(6, 0);
+    for (unsigned int i = 0; i < 10; i++) {
+        cp0_write(0, i);
+        cp0_write(10, 0x200000 + i * 0x2000);
+        cp0_write(2, 0x1f);
+        cp0_write(3, 0x1f);
+        emit(0x42000002); /* tlbwi */
+        execute(qts);
+    }
+    cp0_write(6, 10);
+    cp0_read(6, 0x40);
+    execute(qts);
+    g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x40), ==, 10);
+    for (unsigned int k = 0; k < 80; k++) {
+        uint32_t hi = 0x800000 + k * 0x2000;
+
+        cp0_write(0, 3); /* a stale Index must not leak into the probe */
+        tlbp_read(qts, hi, 0x40);
+        execute(qts);
+        g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40) >> 31, ==, 1);
+        cp0_write(2, 0x1f);
+        cp0_write(3, 0x1f);
+        emit(0x42000006); /* tlbwr */
+        cp0_read(1, 0x44);
+        tlbp_read(qts, hi, 0x48);
+        execute(qts);
+        g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x44), >=, 10);
+        g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x44), <=, 47);
+        g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x48), >=, 10);
+        g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x48), <=, 47);
+    }
+    for (unsigned int i = 0; i < 10; i++) {
+        tlbp_read(qts, 0x200000 + i * 0x2000, 0x40);
+        execute(qts);
+        g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, i);
+    }
+    qtest_quit(qts);
+}
+
 static void test_physical_bound(void)
 {
     QTestState *qts = start(FIXTURE);
@@ -966,6 +1105,10 @@ int main(int argc, char **argv)
                             test_warm_reset);
         qtest_add_data_func("/r5000/nmi", GINT_TO_POINTER(1), test_warm_reset);
         qtest_add_func("/r5000/tlb", test_tlb);
+        qtest_add_func("/r5000/tlb-refill", test_tlb_refill);
+        qtest_add_func("/r5000/cache-ops", test_cache_ops);
+        qtest_add_func("/r5000/cache-early-ram", test_cache_early_ram);
+        qtest_add_func("/r5000/cache-identity", test_cache_identity);
         qtest_add_func("/r5000/mips4", test_mips4);
         qtest_add_data_func("/r5000/fp-admission", FIXTURE, test_fp_admission);
         qtest_add_data_func("/r5000/r10000-fp-admission", "R10000",
