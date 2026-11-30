@@ -12,10 +12,28 @@
 #include "qemu/host-utils.h"
 #include "qemu/units.h"
 
-#define CRIME_CLIP_TLB 0x10016e0
-#define CRIME_LINEAR_TLB 0x1001700
-#define CRIME_TRANSFER 0x1003000
+/* Absolute CRIME offsets, and offsets from the first render register. */
+#define RE_ABS(reg) CRIME_RE_ABS(CRIME_RE_##reg)
+#define MTE_ABS(reg) CRIME_RE_ABS(CRIME_MTE_##reg)
+#define RE_PARAM(reg) CRIME_RE_PARAM(CRIME_RE_##reg)
+#define RE_REG(reg) (A_CRIME_RE_##reg - A_CRIME_RE_BUFMODE_SRC)
+#define RE_ELEM(reg, i) (RE_REG(reg) + (i) * CRIME_RE_##reg##_STRIDE)
+#define MTE_REG(reg) (A_CRIME_MTE_##reg - A_CRIME_MTE_MODE)
+
+#define CRIME_CLIP_TLB RE_ABS(TLB_CID)
+#define CRIME_LINEAR_TLB RE_ABS(TLB_LIN_A)
+#define CRIME_TRANSFER MTE_ABS(MODE)
 #define CRIME_TRANSFER_PARAMETERS 10
+#define CRIME_RENDER_TLB RE_ABS(TLB_FB_A)
+#define CRIME_TEXTURE_TLB RE_ABS(TLB_TEX)
+#define CRIME_RENDER_REGS RE_ABS(BUFMODE_SRC)
+#define CRIME_DRAW_UPLOAD \
+    (R_CRIME_RE_DRAWMODE_GL_MASK | R_CRIME_RE_DRAWMODE_PIXEL_XFER_MASK)
+#define CRIME_BUFMODE_FIELDS \
+    (R_CRIME_RE_BUFMODE_BUF_TYPE_MASK | R_CRIME_RE_BUFMODE_BUF_DEPTH_MASK | \
+     R_CRIME_RE_BUFMODE_PIX_TYPE_MASK | R_CRIME_RE_BUFMODE_PIX_DEPTH_MASK | \
+     R_CRIME_RE_BUFMODE_DOUBLE_PIX_MASK | \
+     R_CRIME_RE_BUFMODE_DOUBLE_PIX_SEL_MASK)
 
 static MemTxResult crime_transfer_fail(CrimeEngine *s, hwaddr offset,
                                        const char *reason)
@@ -35,8 +53,9 @@ static void crime_note(CrimeEngine *s, CrimeNote note, uint64_t a, uint64_t b,
 static bool crime_transfer_parameter(unsigned offset, unsigned *index)
 {
     switch (offset) {
-    case 0x00: case 0x08: case 0x18: case 0x20: case 0x28:
-    case 0x30: case 0x38: case 0x40: case 0x48:
+    case MTE_REG(MODE): case MTE_REG(BYTEMASK): case MTE_REG(FG):
+    case MTE_REG(SRC0): case MTE_REG(SRC1): case MTE_REG(DST0):
+    case MTE_REG(DST1): case MTE_REG(SRC_YSTEP): case MTE_REG(DST_YSTEP):
         *index = offset / 8;
         return true;
     default:
@@ -89,43 +108,64 @@ typedef struct CrimeRenderRegister {
 } CrimeRenderRegister;
 
 static const CrimeRenderRegister crime_render_registers[] = {
-    { 0x000, 4, true }, { 0x008, 4, true },
-    { 0x010, 4, true }, { 0x018, 4, true },
-    { 0x020, 8, true }, { 0x028, 8, true }, { 0x030, 8, true },
-    { 0x038, 8, true }, { 0x040, 8, true }, { 0x048, 8, true },
-    { 0x050, 4, true }, { 0x058, 4, true },
-    { 0x060, 4, false }, { 0x070, 4, false }, { 0x074, 4, false },
-    { 0x078, 4, false }, { 0x0a0, 4, false },
-    { 0x0a8, 4, false }, { 0x0ac, 4, false },
-    { 0x0b0, 4, false }, { 0x0b4, 4, false },
-    { 0x0c0, 4, true }, { 0x0c4, 4, true },
-    { 0x0d0, 4, false }, { 0x0d8, 4, true },
-    { 0x1b0, 4, true }, { 0x1b8, 4, true },
+    { RE_REG(BUFMODE_SRC), 4, true }, { RE_REG(BUFMODE_DST), 4, true },
+    { RE_REG(CLIPMODE), 4, true }, { RE_REG(DRAWMODE), 4, true },
+    { RE_ELEM(SCRMASK, 0), 8, true }, { RE_ELEM(SCRMASK, 1), 8, true },
+    { RE_ELEM(SCRMASK, 2), 8, true },
+    { RE_ELEM(SCRMASK, 3), 8, true }, { RE_ELEM(SCRMASK, 4), 8, true },
+    { RE_REG(SCISSOR), 8, true },
+    { RE_REG(WINOFFSET_SRC), 4, true }, { RE_REG(WINOFFSET_DST), 4, true },
+    { RE_REG(PRIMITIVE), 4, false }, { RE_ELEM(VERTEX_X, 0), 4, false },
+    { RE_ELEM(VERTEX_X, 1), 4, false },
+    { RE_ELEM(VERTEX_X, 2), 4, false }, { RE_REG(XFER_SRC_ADDR), 4, false },
+    { RE_REG(XFER_SRC_XSTEP), 4, false }, { RE_REG(XFER_SRC_YSTEP), 4, false },
+    { RE_REG(XFER_DST_ADDR), 4, false }, { RE_REG(XFER_DST_STRIDE), 4, false },
+    { RE_REG(STIPPLE_MODE), 4, true }, { RE_REG(STIPPLE_PATTERN), 4, true },
+    { RE_REG(FG_COLOR), 4, false }, { RE_REG(BG_COLOR), 4, true },
+    { RE_REG(LOGICOP), 4, true }, { RE_REG(COLORMASK), 4, true },
     /* Parameter retention does not admit additional START commands. */
-    { 0x080, 4, false, true }, { 0x084, 4, false, true },
-    { 0x088, 4, false, true }, { 0x08c, 4, false, true },
-    { 0x090, 4, false, true }, { 0x094, 4, false, true },
-    { 0x0e0, 4, false, true }, { 0x0e4, 4, false, true },
-    { 0x0e8, 4, false, true }, { 0x0ec, 4, false, true },
-    { 0x0f0, 4, false, true }, { 0x0f4, 4, false, true },
-    { 0x0f8, 4, false, true }, { 0x0fc, 4, false, true },
-    { 0x100, 4, false, true }, { 0x104, 4, false, true },
-    { 0x108, 4, false, true }, { 0x10c, 4, false, true },
-    { 0x110, 4, true, true }, { 0x118, 8, true, true },
-    { 0x120, 8, false, true }, { 0x128, 8, false, true },
-    { 0x130, 4, false, true }, { 0x134, 4, false, true },
-    { 0x138, 8, false, true },
-    { 0x140, 8, false, true }, { 0x148, 8, false, true },
-    { 0x150, 8, false, true }, { 0x158, 4, false, true },
-    { 0x15c, 4, false, true }, { 0x160, 4, true, true },
-    { 0x168, 4, true, true }, { 0x170, 4, true, true },
-    { 0x178, 4, false, true }, { 0x180, 4, false, true },
-    { 0x188, 4, false, true }, { 0x190, 4, false, true },
-    { 0x194, 4, false, true }, { 0x198, 4, true, true },
-    { 0x1a0, 4, true, true }, { 0x1a8, 4, true, true },
-    { 0x1c0, 4, true, true }, { 0x1c8, 8, false, true },
-    { 0x1d0, 8, false, true }, { 0x1d8, 8, false, true },
-    { 0x1e0, 4, true, true }, { 0x1e8, 4, true, true },
+    { RE_ELEM(VERTEX_GL, 0), 4, false, true },
+    { RE_ELEM(VERTEX_GL, 1), 4, false, true },
+    { RE_ELEM(VERTEX_GL, 2), 4, false, true },
+    { RE_ELEM(VERTEX_GL, 3), 4, false, true },
+    { RE_ELEM(VERTEX_GL, 4), 4, false, true },
+    { RE_ELEM(VERTEX_GL, 5), 4, false, true },
+    { RE_ELEM(SHADE_START, 0), 4, false, true },
+    { RE_ELEM(SHADE_START, 1), 4, false, true },
+    { RE_ELEM(SHADE_START, 2), 4, false, true },
+    { RE_ELEM(SHADE_START, 3), 4, false, true },
+    { RE_REG(SHADE_DRDX), 4, false, true },
+    { RE_REG(SHADE_DGDX), 4, false, true },
+    { RE_REG(SHADE_DRDY), 4, false, true },
+    { RE_REG(SHADE_DGDY), 4, false, true },
+    { RE_REG(SHADE_DBDX), 4, false, true },
+    { RE_REG(SHADE_DADX), 4, false, true },
+    { RE_REG(SHADE_DBDY), 4, false, true },
+    { RE_REG(SHADE_DADY), 4, false, true },
+    { RE_REG(TEX_MODE), 4, true, true }, { RE_REG(TEX_FORMAT), 8, true, true },
+    { RE_REG(TEX_SQS), 8, false, true }, { RE_REG(TEX_TQS), 8, false, true },
+    { RE_REG(TEX_QS), 4, false, true },
+    { RE_REG(TEX_STFLAGS), 4, false, true },
+    { RE_REG(TEX_DSQDX), 8, false, true },
+    { RE_REG(TEX_DSQDY), 8, false, true },
+    { RE_REG(TEX_DTQDX), 8, false, true },
+    { RE_REG(TEX_DTQDY), 8, false, true },
+    { RE_REG(TEX_DQDX), 4, false, true },
+    { RE_REG(TEX_DQDY), 4, false, true },
+    { RE_REG(TEX_BORDER), 4, true, true },
+    { RE_REG(TEX_ENVCOLOR), 4, true, true },
+    { RE_REG(FOG_COLOR), 4, true, true },
+    { RE_REG(FOG_FS), 4, false, true }, { RE_REG(FOG_DFDX), 4, false, true },
+    { RE_REG(FOG_DFDY), 4, false, true }, { RE_REG(AA_LINE), 4, false, true },
+    { RE_REG(AA_COV), 4, false, true }, { RE_REG(ALPHATEST), 4, true, true },
+    { RE_REG(BLEND_COLOR), 4, true, true },
+    { RE_REG(BLEND_FUNC), 4, true, true },
+    { RE_REG(DEPTH_FUNC), 4, true, true },
+    { RE_REG(DEPTH_ZS), 8, false, true },
+    { RE_REG(DEPTH_DZDX), 8, false, true },
+    { RE_REG(DEPTH_DZDY), 8, false, true },
+    { RE_REG(STENCIL_MODE), 4, true, true },
+    { RE_REG(STENCIL_MASK), 4, true, true },
 };
 
 static const CrimeRenderRegister *crime_render_register(unsigned offset)
@@ -162,14 +202,15 @@ static bool crime_render_texture_start(unsigned offset)
 
 static bool crime_render_state_access(hwaddr offset, unsigned size)
 {
-    if (crime_renderer_touches(offset, size, 0x1001000, 0x800)) {
+    if (crime_renderer_touches(offset, size, CRIME_RENDER_TLB, 0x800)) {
         return true;
     }
     for (unsigned i = 0; i < ARRAY_SIZE(crime_render_registers); i++) {
         const CrimeRenderRegister *reg = &crime_render_registers[i];
 
-        if (crime_renderer_touches(offset, size, 0x1002000 + reg->offset,
-                                    reg->size)) {
+        if (crime_renderer_touches(offset, size,
+                                   CRIME_RENDER_REGS + reg->offset,
+                                   reg->size)) {
             return true;
         }
     }
@@ -213,11 +254,12 @@ static MemTxResult crime_render_de_commit(CrimeEngine *s, hwaddr offset,
     if (words == 2) {
         p[index + 1] = (uint32_t)value;
     }
-    draw = p[0x18 / 4];
-    copy = draw & 0x200000;
+    draw = p[RE_PARAM(DRAWMODE)];
+    copy = draw & R_CRIME_RE_DRAWMODE_PIXEL_XFER_MASK;
     for (unsigned role = 0; role < 2; role++) {
-        uint32_t raw = p[role ? 8 / 4 : 0];
-        uint32_t ignored = raw & 0xffffe000U;
+        uint32_t raw = p[role ? RE_PARAM(BUFMODE_DST) :
+                             RE_PARAM(BUFMODE_SRC)];
+        uint32_t ignored = raw & ~(uint32_t)CRIME_BUFMODE_FIELDS;
 
         if ((role || copy) && ignored &&
             !(s->render_mode_reported & (1U << role))) {
@@ -247,14 +289,14 @@ static MemTxResult crime_render_de_commit(CrimeEngine *s, hwaddr offset,
 static uint64_t *crime_render_translation_word(CrimeEngine *s,
                                                  hwaddr offset)
 {
-    if (offset < 0x1001000 || offset >= 0x1001800) {
+    if (offset < CRIME_RENDER_TLB || offset >= 0x1001800) {
         return NULL;
     }
-    if (offset < 0x1001600) {
-        return &s->render.tlb[(offset - 0x1001000) / 8];
+    if (offset < CRIME_TEXTURE_TLB) {
+        return &s->render.tlb[(offset - CRIME_RENDER_TLB) / 8];
     }
-    if (offset < 0x10016e0) {
-        return &s->render.texture[(offset - 0x1001600) / 8];
+    if (offset < CRIME_CLIP_TLB) {
+        return &s->render.texture[(offset - CRIME_TEXTURE_TLB) / 8];
     }
     if (offset < CRIME_LINEAR_TLB) {
         return &s->transfer.clip[(offset - CRIME_CLIP_TLB) / 8];
@@ -272,7 +314,7 @@ static MemTxResult crime_render_state_read(CrimeEngine *s, hwaddr offset,
         *value = *word;
         return MEMTX_OK;
     }
-    reg = crime_render_register(offset - 0x1002000);
+    reg = crime_render_register(offset - CRIME_RENDER_REGS);
     if (reg && reg->readable && size == reg->size) {
         *value = s->render.parameter[reg->offset / 4];
         return MEMTX_OK;
@@ -290,7 +332,7 @@ static MemTxResult crime_render_state_write(CrimeEngine *s, hwaddr offset,
         *word = value;
         return MEMTX_OK;
     }
-    reg = crime_render_register(offset - 0x1002000);
+    reg = crime_render_register(offset - CRIME_RENDER_REGS);
     if (reg && size == reg->size) {
         s->render.parameter[reg->offset / 4] = value;
         return MEMTX_OK;
@@ -331,19 +373,21 @@ static MemTxResult crime_render_state_write(CrimeEngine *s, hwaddr offset,
 
 static bool crime_renderer_must_stop(hwaddr offset, unsigned size, bool write)
 {
-    offset -= 0x1000000;
+    offset -= CRIME_RE_BASE;
     /* Bad setup must stop before a later command can use stale state. */
-    return crime_renderer_touches(offset, size, 0x16e0, 0x20) ||
+    return crime_renderer_touches(offset, size, A_CRIME_RE_TLB_CID, 0x20) ||
            crime_renderer_touches(offset, size, 0x1ee0, 0x20) ||
-           crime_renderer_touches(offset, size, 0x1700, 0x100) ||
+           crime_renderer_touches(offset, size, A_CRIME_RE_TLB_LIN_A, 0x100) ||
            crime_renderer_touches(offset, size, 0x2800, 0x800) ||
-           crime_renderer_touches(offset, size, 0x3000, 0x80) ||
+           crime_renderer_touches(offset, size, A_CRIME_MTE_MODE, 0x80) ||
            crime_renderer_touches(offset, size, 0x3800, 0x800) ||
-           crime_renderer_touches(offset, size, 0x4000, 0x1000) ||
+           crime_renderer_touches(offset, size, A_CRIME_RE_STATUS, 0x1000) ||
            (write &&
-            (crime_renderer_touches(offset, size, 0x400, 4) ||
-             crime_renderer_touches(offset, size, 0x21f0, 4) ||
-             crime_renderer_touches(offset, size, 0x21f8, 4)));
+            (crime_renderer_touches(offset, size, A_CRIME_RE_IB_CTL, 4) ||
+             crime_renderer_touches(offset, size,
+                                    A_CRIME_RE_PIXPIPE_NULL, 4) ||
+             crime_renderer_touches(offset, size,
+                                    A_CRIME_RE_PIXPIPE_FLUSH, 4)));
 }
 
 static MemTxResult crime_renderer_unsupported(CrimeEngine *s, hwaddr offset,
@@ -351,9 +395,9 @@ static MemTxResult crime_renderer_unsupported(CrimeEngine *s, hwaddr offset,
                                               uint64_t value)
 {
     if (s->legacy_software && s->functional &&
-        offset >= 0x1000000 && offset + size <= 0x1005000 &&
+        offset >= CRIME_RE_BASE && offset + size <= 0x1005000 &&
         (!crime_renderer_must_stop(offset, size, write) ||
-         (!write && offset == CRIME_TRANSFER + 0x70 && size == 4))) {
+         (!write && offset == MTE_ABS(NULL) && size == 4))) {
         if (write) {
             crime_note(s, CRIME_NOTE_RENDERER_WRITE_UNSUPPORTED, offset, size,
                        value);
@@ -379,11 +423,11 @@ static MemTxResult crime_ifb_access(CrimeEngine *s, hwaddr offset,
     unsigned index;
 
     if ((size != 4 && size != 8) || (offset & (size - 1)) ||
-        offset < 0x1000000 || offset + size > 0x1000400) {
+        offset < CRIME_RE_BASE || offset + size > 0x1000400) {
         return crime_renderer_unsupported(s, offset, size, write,
                                            write ? *value : 0);
     }
-    index = (offset - 0x1000000) / 8;
+    index = (offset - CRIME_RE_BASE) / 8;
     word = index < 64 ? &s->render.ifb_data[index] :
                         &s->render.ifb_address[index - 64];
     if (write) {
@@ -424,10 +468,10 @@ static MemTxResult crime_transfer_read(CrimeEngine *s, hwaddr offset,
     unsigned index;
 
     if (s->legacy_software &&
-        crime_renderer_touches(offset, size, 0x1000000, 0x400)) {
+        crime_renderer_touches(offset, size, CRIME_RE_BASE, 0x400)) {
         return crime_ifb_access(s, offset, value, size, false);
     }
-    if (s->legacy_software && offset == 0x1000400 && size == 4) {
+    if (s->legacy_software && offset == RE_ABS(IB_CTL) && size == 4) {
         crime_note(s, CRIME_NOTE_IFB_DIAGNOSTIC_READ, offset, size, 0);
         *value = 0;
         return MEMTX_OK;
@@ -462,18 +506,18 @@ static MemTxResult crime_transfer_write(CrimeEngine *s, hwaddr offset,
     unsigned index;
 
     if (s->legacy_software &&
-        crime_renderer_touches(offset, size, 0x1000000, 0x400)) {
+        crime_renderer_touches(offset, size, CRIME_RE_BASE, 0x400)) {
         return crime_ifb_access(s, offset, &value, size, true);
     }
     if (s->legacy_software) {
         const CrimeRenderRegister *reg =
             crime_render_register(offset - 0x1002800);
 
-        if (offset == 0x1000400 && size == 4) {
+        if (offset == RE_ABS(IB_CTL) && size == 4) {
             crime_note(s, CRIME_NOTE_IFB_CONTROL_WRITE, offset, size, value);
             return MEMTX_OK;
         }
-        if (offset == 0x1000408 && size == 4 && !value) {
+        if (offset == RE_ABS(IB_RESET) && size == 4 && !value) {
             /*
              * Guest init and error recovery write zero here (a reset, inferred);
              * nothing is queued, so it has no effect.
@@ -481,7 +525,7 @@ static MemTxResult crime_transfer_write(CrimeEngine *s, hwaddr offset,
             crime_note(s, CRIME_NOTE_ZERO_WRITE_NOOP, offset, 0, 0);
             return MEMTX_OK;
         }
-        if (offset == CRIME_TRANSFER + 0x10 && size == 4) {
+        if (offset == MTE_ABS(STIPPLEMASK) && size == 4) {
             s->transfer.parameter[2] = value;
             return MEMTX_OK;
         }
@@ -495,12 +539,17 @@ static MemTxResult crime_transfer_write(CrimeEngine *s, hwaddr offset,
         if (reg && reg->offset >= 0x080 && reg->offset <= 0x094 &&
             (size == 4 || (size == 8 && !(offset & 7)))) {
             const uint64_t *p = s->render.parameter;
-            unsigned opcode = p[0x60 / 4] >> 24;
-            unsigned source_bank = (p[0] >> 10) & 7;
-            bool point = !opcode && (p[0x18 / 4] & 0x400000);
-            bool upload = opcode == 3 &&
-                (p[0x18 / 4] & 0x600000) == 0x600000 &&
-                (source_bank == 4 || source_bank == 5);
+            unsigned opcode = p[RE_PARAM(PRIMITIVE)] >>
+                                R_CRIME_RE_PRIMITIVE_OP_SHIFT;
+            unsigned source_bank = FIELD_EX64(p[RE_PARAM(BUFMODE_SRC)],
+                                              CRIME_RE_BUFMODE, BUF_TYPE);
+            bool point = !opcode && (p[RE_PARAM(DRAWMODE)] &
+                                     R_CRIME_RE_DRAWMODE_GL_MASK);
+            bool upload = opcode == CRIME_RE_PRIMITIVE_OP_RECT &&
+                (p[RE_PARAM(DRAWMODE)] & CRIME_DRAW_UPLOAD) ==
+                CRIME_DRAW_UPLOAD &&
+                (source_bank == CRIME_RE_BUFMODE_BUF_TYPE_LIN_A ||
+                 source_bank == CRIME_RE_BUFMODE_BUF_TYPE_LIN_B);
 
             if (point || upload) {
                 return crime_render_de_commit(s, offset, reg->offset / 4,
@@ -522,9 +571,10 @@ static MemTxResult crime_transfer_write(CrimeEngine *s, hwaddr offset,
             }
         }
         if (size == 4) {
-            if (offset == 0x10021f0 || offset == CRIME_TRANSFER + 0x70 ||
-                ((!value) && (offset == 0x10021f8 ||
-                              offset == CRIME_TRANSFER + 0x78))) {
+            if (offset == RE_ABS(PIXPIPE_NULL) ||
+                offset == MTE_ABS(NULL) ||
+                ((!value) && (offset == RE_ABS(PIXPIPE_FLUSH) ||
+                              offset == MTE_ABS(FLUSH)))) {
                 return MEMTX_OK;
             }
             if (offset == 0x10029f0) {
@@ -606,7 +656,8 @@ MemTxResult crime_engine_write(CrimeEngine *s, const CrimeEngineHost *host,
     crime_engine_enter(s, host, refusal);
     result = crime_transfer_write(s, offset, value, size);
     if (result == MEMTX_OK && s->legacy_software &&
-        offset >= 0x1001000 && offset < 0x1004000) {
+        offset >= CRIME_RENDER_TLB &&
+        offset < CRIME_RENDER_STATUS) {
         crime_ifb_record(s, offset - 0x1000000, value, size);
     }
     crime_engine_leave(s);
