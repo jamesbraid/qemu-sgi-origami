@@ -266,10 +266,67 @@ Audio paths
 The model reproduces the digital and analog routing described in the data
 sheet's block diagram: ADC sources, the DAC mixers, gains, attenuation and
 the digital ADC-to-DAC mix. Only one output reaches the host. The DAC1 line
-output plays as 48 kHz signed 16-bit stereo, and one host input voice feeds
-the codec's AUX1 input. DAC2, the headphone and mono outputs and the other
-inputs are modelled internally and are silent, *approximation*. See
+output plays as 48 kHz signed 16-bit stereo. DAC2, the headphone and mono
+outputs are modelled internally and are silent, *approximation*. See
 :doc:`mace` for the ``audiodev`` property.
+
+.. _sgi-ad1843-input-select:
+
+Input select
+------------
+
+Register 2 holds a 3-bit source select for each ADC side: 0 line, 1
+microphone, 2 auxiliary 1, 3 auxiliary 2, 4 auxiliary 3, 5 mono input, 6
+DAC1 output and 7 DAC2 output :src:`ad1843-rev0 p. 29`, *established*. The
+model converts the node that code names, and codes 6 and 7 take the
+modelled DAC outputs.
+
+One host input voice feeds the codec. The model puts it on the analog node
+that each side's select currently names, so a guest's write to register 2
+moves the host signal with it. Left and right follow their own selects. A
+select of 6 or 7 takes the DAC output, so the host signal is not heard.
+Before the guest has written register 2 the reset value 0 selects line.
+The model does not choose a default jack: this is *approximation*, because
+which physical jack the board wires to each codec input is *unknown*
+(:doc:`../ip32`). Linux's record-source values 0 to 2 (``ad1843.c``,
+``ad1843_set_recsrc``, *software expectation*) ride on the select field, so
+the host input follows whichever the guest picks.
+
+The host signal also reaches the mixer tap of the node it is on, as a
+signal on that input would. Host input that arrives while the select
+names another node is not heard on any node. The part has a single mono
+pin, but the model keeps separate left and right host frames on the mono
+node, so a guest that selects 5 on both sides records two different
+signals, an *approximation*.
+
+The host voice is 48 kHz stereo. The model queues the frames the backend
+delivers (2048 at most; when the queue is full they wait in the backend)
+and takes one every 1/48000 s of virtual time, so a deterministic backend
+gives a reproducible capture. Taking starts once 1024 frames are queued,
+which absorbs the phase between the backend's batches and the 48 kHz
+clock. The two sizes assume a backend batch period of at most about 21 ms
+(the default is 10 ms); a longer period lets the queue run dry between
+batches and the input reads zero in the gaps.
+
+Each ADC conversion reads the blend of the two most recent frames at its
+own instant, as a converter does, so the guest receives the host signal at
+its own sample rate with one frame of delay and no decimation filter,
+*approximation*. A guest rate below 48 kHz therefore aliases content above
+its Nyquist frequency, and the two-frame blend is a low-pass whose gain
+falls as the cosine of pi times f over 48 kHz at a half-frame offset: about
+-2 dB at 10 kHz and zero at 24 kHz. The queue and its state migrate.
+
+The stream free-runs from the moment the codec leaves reset: a frame is
+taken every tick whether or not the ADC is enabled, and frames that
+arrive before the codec has left reset, or after the power-down pin has
+reset it, are dropped, as a live source would be. A non-looping file
+therefore plays out even if the guest has not started recording, so a
+guest that records after the file's length hears silence, and a looping
+file starts at an arbitrary offset, *approximation*. When the backend stops
+delivering, for example at the end of a non-looping file, the queue drains
+and the input reads as zero until 1024 frames are queued again, an
+*approximation* of a silent source. A file shorter than 1024 frames is
+never played.
 
 The two external control pins follow register 28 bits 9:8. The pins and
 the power-down and mono-feedthrough inputs are exposed as GPIOs on
@@ -288,7 +345,8 @@ project. Published captures are listed under Identity.
 Model limits
 ============
 
-- Only DAC1 line output and AUX1 input connect to the host. Everything
+- Only DAC1 line output and one input voice connect to the host. The input
+  voice sits on the node the guest's ADC source select names. Everything
   else is silent, as above.
 - The reset delay, power-up and power-down times and the 3.072 MHz phase
   grid are model choices.

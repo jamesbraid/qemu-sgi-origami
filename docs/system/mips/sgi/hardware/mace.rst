@@ -1188,7 +1188,9 @@ Host audio
 
 The model plays output 1 on the codec's DAC1 line output as 48 kHz
 signed 16-bit stereo through one host output voice and takes a single host
-input voice at the same format into the codec's AUX1 input. Other codec
+input voice at the same format. The host input goes to the codec analog
+node that the guest's ADC source select names, per side, and moves when the
+guest changes the select (:ref:`sgi-ad1843-input-select`). Other codec
 outputs are modelled internally and are not played, an *approximation*.
 ``sgi-mace`` has the standard ``audiodev`` property; the ``o2`` machine
 does not set it, so without a backend the codec runs against virtual time

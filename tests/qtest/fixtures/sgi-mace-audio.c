@@ -103,6 +103,9 @@ static uint64_t fixture_read(void *opaque, hwaddr offset, unsigned size)
         return (int32_t)a->headphone[(offset / 8) & 1];
     case 0x130:
         return (int32_t)a->mono;
+    case 0x138:
+    case 0x140:
+        return (int32_t)a->host_input[(offset - 0x138) / 8];
     case 0x150:
         return a->frames;
     case 0x158:
@@ -145,6 +148,13 @@ static uint64_t fixture_read(void *opaque, hwaddr offset, unsigned size)
         return (!!a->voice_out) | (!!a->voice_in << 1);
     case 0x358:
         return a->host_count;
+    case 0x360:
+        return a->host_in_count;
+    case 0x368:
+    case 0x370:
+        return (int32_t)a->host_previous[(offset - 0x368) / 8];
+    case 0x378:
+        return a->host_time;
     case 0x348:
         return a->converter[2].gain_wait |
                (uint32_t)a->converter[3].gain_wait << 16;

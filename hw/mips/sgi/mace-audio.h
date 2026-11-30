@@ -19,6 +19,8 @@ enum {
     MACE_AUDIO_INPUTS,
 };
 
+#define MACE_AUDIO_HOST_IN_FRAMES 2048
+
 typedef struct MACEAudioChannel {
     uint16_t control;
     uint16_t read;
@@ -98,6 +100,13 @@ typedef struct MACEAudio {
     int64_t next_host;
     uint64_t host_fraction;
     double input[MACE_AUDIO_INPUTS][2];
+    double host_input[2];
+    double host_previous[2];
+    int64_t host_time;
+    int16_t host_in[MACE_AUDIO_HOST_IN_FRAMES * 2];
+    uint16_t host_in_head;
+    uint16_t host_in_count;
+    bool host_in_primed;
     double line_negative[2];
     double line[2][2];
     double headphone[2];

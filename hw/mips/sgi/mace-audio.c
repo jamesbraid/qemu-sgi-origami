@@ -24,6 +24,8 @@
 #define AUDIO_RESET 0x400
 #define AUDIO_ENABLE 0x200
 #define AUDIO_POINTER 0xfe0
+/* Frames queued before the host input starts, to ride out batch jitter. */
+#define HOST_IN_PRIME 1024
 #define NEVER INT64_MAX
 #define RATE_SCALE 7ULL
 #define FIXED_RATE (48000 * RATE_SCALE)
@@ -479,6 +481,33 @@ static double converter_output(MACEAudioConverter *c, unsigned side,
            (c->output[side] - c->output_previous[side]) * fraction;
 }
 
+/* Linear blend between the last two 48 kHz host frames, as for a converter. */
+static double host_input_at(MACEAudio *s, unsigned side, int64_t now)
+{
+    double fraction = (double)(now - s->host_time) * 48000 / 1000000000.0;
+
+    fraction = MIN(1.0, MAX(0.0, fraction));
+    return s->host_previous[side] +
+           (s->host_input[side] - s->host_previous[side]) * fraction;
+}
+
+/* The host input sits on the node each side's ADC source select names. */
+static double codec_node(MACEAudio *s, unsigned node, unsigned side,
+                         int64_t now)
+{
+    static const uint8_t source_node[6] = {
+        MACE_AUDIO_LINE, MACE_AUDIO_MIC, MACE_AUDIO_AUX1, MACE_AUDIO_AUX2,
+        MACE_AUDIO_AUX3, MACE_AUDIO_MONO,
+    };
+    unsigned select = (s->reg[2] >> (side ? 5 : 13)) & 7;
+    double value = s->input[node][side];
+
+    if (select < 6 && source_node[select] == node) {
+        value += host_input_at(s, side, now);
+    }
+    return value;
+}
+
 static void codec_analog(MACEAudio *s, int64_t now)
 {
     bool analog = s->power_state == POWER_ON && (s->reg[27] & 128);
@@ -498,7 +527,7 @@ static void codec_analog(MACEAudio *s, int64_t now)
         if (mixer) {
             if (!all_mute) {
                 for (unsigned node = 0; node < 4; node++) {
-                    sum += s->input[MACE_AUDIO_AUX1 + node][side] *
+                    sum += codec_node(s, MACE_AUDIO_AUX1 + node, side, now) *
                            codec_gain(s->reg[4 + node], side, 5, 12, false);
                 }
                 if ((s->reg[27] & 0x1000) && codec_enabled(s->reg, 3)) {
@@ -506,7 +535,7 @@ static void codec_analog(MACEAudio *s, int64_t now)
                            codec_gain(s->reg[3], side, 5, 12, false);
                 }
             }
-            sum += s->input[MACE_AUDIO_MONO][side] *
+            sum += codec_node(s, MACE_AUDIO_MONO, side, now) *
                    codec_gain(s->reg[8], 0, 5, 12, false);
             if (!(s->reg[8] & 8)) {
                 sum += s->input[MACE_AUDIO_SUM][side];
@@ -524,8 +553,8 @@ static void codec_analog(MACEAudio *s, int64_t now)
     s->mono = !(s->reg[8] & 64) ?
               (s->line[0][0] + s->line[0][1]) * 0.5 : 0;
     if (!mixer) {
-        s->mono = s->pdmnft ? (s->input[MACE_AUDIO_MONO][0] +
-                              s->input[MACE_AUDIO_MONO][1]) * 0.5 : 0;
+        s->mono = s->pdmnft ? (codec_node(s, MACE_AUDIO_MONO, 0, now) +
+                              codec_node(s, MACE_AUDIO_MONO, 1, now)) * 0.5 : 0;
     }
 }
 
@@ -560,20 +589,20 @@ static void codec_convert(MACEAudio *s, unsigned index, int64_t now)
         } else {
             switch (analog) {
             case 0:
-                value = s->input[MACE_AUDIO_LINE][side] -
+                value = codec_node(s, MACE_AUDIO_LINE, side, now) -
                         (s->reg[28] & (1 << side) ?
                          s->line_negative[side] : 0);
                 break;
             case 1:
-                value = s->input[MACE_AUDIO_MIC][side];
+                value = codec_node(s, MACE_AUDIO_MIC, side, now);
                 break;
             case 2:
             case 3:
             case 4:
-                value = s->input[analog - 1][side];
+                value = codec_node(s, analog - 1, side, now);
                 break;
             case 5:
-                value = s->input[MACE_AUDIO_MONO][side];
+                value = codec_node(s, MACE_AUDIO_MONO, side, now);
                 break;
             default:
                 value = s->line[analog - 6][side];
@@ -655,10 +684,30 @@ static void codec_convert(MACEAudio *s, unsigned index, int64_t now)
     codec_analog(s, now);
 }
 
+static void audio_host_input(MACEAudio *s, int64_t now)
+{
+    memcpy(s->host_previous, s->host_input, sizeof(s->host_input));
+    s->host_time = now;
+    if (!s->host_in_primed && s->host_in_count >= HOST_IN_PRIME) {
+        s->host_in_primed = true;
+    }
+    if (s->host_in_primed && s->host_in_count) {
+        s->host_input[0] = s->host_in[s->host_in_head * 2];
+        s->host_input[1] = s->host_in[s->host_in_head * 2 + 1];
+        s->host_in_head = (s->host_in_head + 1) % MACE_AUDIO_HOST_IN_FRAMES;
+        s->host_in_count--;
+    } else {
+        /* Source ended or stalled: silence until the queue refills. */
+        s->host_in_primed = false;
+        s->host_input[0] = s->host_input[1] = 0;
+    }
+}
+
 static void audio_host_sample(MACEAudio *s, int64_t now)
 {
     uint64_t period = 1000000000ULL + s->host_fraction;
 
+    audio_host_input(s, now);
     codec_analog(s, now);
     if (s->voice_out) {
         if (s->host_count < ARRAY_SIZE(s->host_output) / 2) {
@@ -1013,6 +1062,10 @@ static void codec_reset_state(MACEAudio *s, int64_t now)
         }
     }
     s->host_head = s->host_count = 0;
+    s->host_in_head = s->host_in_count = 0;
+    s->host_in_primed = false;
+    memset(s->host_input, 0, sizeof(s->host_input));
+    memset(s->host_previous, 0, sizeof(s->host_previous));
     if (s->update_ttl) {
         s->update_ttl(s->opaque, 0);
     }
@@ -1193,7 +1246,7 @@ void mace_audio_sync(MACEAudio *s)
             s->clock[3].progress = 0;
             s->clock[3].rate = FIXED_RATE;
             codec_clock_schedule(&s->clock[3], event);
-            if (s->voice_out) {
+            if (s->voice_out || s->voice_in) {
                 s->next_host = event;
             }
         }
@@ -1551,22 +1604,29 @@ static void audio_output(void *opaque, int available)
 static void audio_input(void *opaque, int available)
 {
     MACEAudio *s = opaque;
-    int16_t samples[128];
+    int16_t scratch[128];
 
     mace_audio_sync(s);
     while (available >= 4) {
-        size_t received = audio_be_read(s->backend, s->voice_in, samples,
-                                        MIN(available, sizeof(samples)) & ~3);
+        /* Dropped while the codec is off; a full queue waits in the backend. */
+        bool queue = s->next_host != NEVER;
+        unsigned tail = (s->host_in_head + s->host_in_count) %
+                        MACE_AUDIO_HOST_IN_FRAMES;
+        size_t room = queue ? MIN(MACE_AUDIO_HOST_IN_FRAMES - tail,
+                                  MACE_AUDIO_HOST_IN_FRAMES -
+                                  s->host_in_count) : ARRAY_SIZE(scratch) / 2;
+        size_t received = room ? audio_be_read(s->backend, s->voice_in,
+                                  queue ? &s->host_in[tail * 2] : scratch,
+                                  MIN(available / 4, room) * 4) : 0;
 
         if (received < 4) {
             break;
         }
-        /* AUX1 is the selected host input; conversions own guest progress. */
-        s->input[MACE_AUDIO_AUX1][0] = samples[received / 2 - 2];
-        s->input[MACE_AUDIO_AUX1][1] = samples[received / 2 - 1];
+        if (queue) {
+            s->host_in_count += received / 4;
+        }
         available -= received;
     }
-    codec_analog(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL));
 }
 
 static void audio_open_voices(MACEAudio *s)
@@ -1585,7 +1645,7 @@ static void audio_open_voices(MACEAudio *s)
                                     "MACE DAC1 line output", s, audio_output,
                                     &settings);
     s->voice_in = audio_be_open_in(s->backend, s->voice_in,
-                                  "MACE AUX1 input", s, audio_input, &settings);
+                                  "MACE host input", s, audio_input, &settings);
     if (s->voice_out) {
         audio_be_set_active_out(s->backend, s->voice_out, true);
     }
@@ -1753,6 +1813,8 @@ int mace_audio_post_load(MACEAudio *s)
         s->serial_fraction >= s->sclk || s->power_state > POWER_STOPPING ||
         s->host_count > ARRAY_SIZE(s->host_output) / 2 ||
         s->host_head >= ARRAY_SIZE(s->host_output) / 2 ||
+        s->host_in_count > MACE_AUDIO_HOST_IN_FRAMES ||
+        s->host_in_head >= MACE_AUDIO_HOST_IN_FRAMES ||
         s->fixture_policy != 0) {
         return -EINVAL;
     }
@@ -1839,6 +1901,14 @@ const VMStateDescription vmstate_mace_audio = {
         VMSTATE_UINT64(host_fraction, MACEAudio),
         VMSTATE_2DARRAY(input, MACEAudio, MACE_AUDIO_INPUTS, 2, 0,
                         vmstate_audio_double, double),
+        VMSTATE_AUDIO_DOUBLE_ARRAY(host_input, MACEAudio, 2),
+        VMSTATE_AUDIO_DOUBLE_ARRAY(host_previous, MACEAudio, 2),
+        VMSTATE_INT64(host_time, MACEAudio),
+        VMSTATE_INT16_ARRAY(host_in, MACEAudio,
+                            MACE_AUDIO_HOST_IN_FRAMES * 2),
+        VMSTATE_UINT16(host_in_head, MACEAudio),
+        VMSTATE_UINT16(host_in_count, MACEAudio),
+        VMSTATE_BOOL(host_in_primed, MACEAudio),
         VMSTATE_AUDIO_DOUBLE_ARRAY(line_negative, MACEAudio, 2),
         VMSTATE_2DARRAY(line, MACEAudio, 2, 2, 0,
                         vmstate_audio_double, double),
