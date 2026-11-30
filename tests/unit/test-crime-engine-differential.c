@@ -323,6 +323,8 @@ static void test_linear_clear_by_hand(void)
     pair_init(&p, 7, false, RAM_SIZE, false);
     memset(p.live.host.ram + 0x3000, 0x5c, 4096);
     memset(p.frozen.host.ram + 0x3000, 0x5c, 4096);
+    crime_test_host_touch(&p.live.host, 0x3000, 4096);
+    crime_test_host_touch(&p.frozen.host, 0x3000, 4096);
     pair_write(&p, TLB, 0x8000000380000009ULL, 8);
     pair_write(&p, MTE, 4 << 2, 4);
     pair_write(&p, MTE + 8, UINT32_MAX, 4);

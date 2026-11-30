@@ -34,8 +34,12 @@ typedef struct CrimeRenderPixel {
     uint32_t sz_value, sz_mask;
 } CrimeRenderPixel;
 
-/* rust/hw/mips/sgi-crime/src/mte.rs: linear transfers and the CLIP clear. */
+/*
+ * rust/hw/mips/sgi-crime/src/mte.rs and tiled.rs: every transfer command, so
+ * the result is OK or STOP. render_tlb is the 192 tiled translation words.
+ */
 CrimeOutcome sgi_crime_mte_commit(CrimeTransferState *transfer,
+                                  const uint64_t *render_tlb,
                                   bool *healthy_memory_reported,
                                   bool legacy_software, unsigned index,
                                   uint32_t value, const CrimeEngineHost *host,

@@ -50,8 +50,8 @@ const PRIM_EDGE_TOP: u32 = 1 << 17;
 const MAX_SAMPLES: u64 = 4_194_304;
 const FB_LIMIT: i32 = 2048;
 /// Plan bytes the limit counts per pixel; the C engine's record size.
-const PLAN_PIXEL_BYTES: u64 = 72;
-const PLAN_LIMIT: u64 = 512 << 20;
+pub(crate) const PLAN_PIXEL_BYTES: u64 = 72;
+pub(crate) const PLAN_LIMIT: u64 = 512 << 20;
 /// Pages a linear envelope may span.
 const ENVELOPE_PAGES: u64 = 32;
 
@@ -254,7 +254,7 @@ fn envelope(first: u64, pitch: u64, (width, height): (u32, u32), bytes: u32) -> 
 }
 
 /// A byte of a tiled buffer: its bus address and RAM identity.
-fn framebuffer<P: RamPort>(
+pub(crate) fn framebuffer<P: RamPort>(
     port: &mut P,
     tlb: &[u64; 192],
     bank: u32,

@@ -48,6 +48,10 @@ void pair_init(Pair *p, uint64_t seed, bool legacy, uint64_t ram_size,
         memcpy(p->live.host.ram + i, &v, 8);
         memcpy(p->frozen.host.ram + i, &v, 8);
     }
+    if (random_ram) {
+        crime_test_host_touch(&p->live.host, 0, ram_size);
+        crime_test_host_touch(&p->frozen.host, 0, ram_size);
+    }
 }
 
 void pair_free(Pair *p)
@@ -125,7 +129,7 @@ static void compare(Pair *p)
     }
     g_assert(!memcmp(&a->e, &b->e, sizeof(a->e)));
     if (aw->len && !p->ram_at_end_only) {
-        g_assert(!memcmp(a->host.ram, b->host.ram, p->ram_size));
+        g_assert(crime_test_host_ram_equal(&a->host, &b->host));
     }
 
     p->ops++;
@@ -157,12 +161,36 @@ static void finish_op(Pair *p)
     p->live.host.write_calls = p->frozen.host.write_calls = wc;
 }
 
+/* True if the live engine made its allowed refusal and the access ends. */
+static bool live_only_refusal(Pair *p, const CrimeEngine *before)
+{
+    Side *a = &p->live;
+
+    if (!p->live_only_reason || !a->ref.reason ||
+        strcmp(a->ref.reason, p->live_only_reason)) {
+        return false;
+    }
+    g_assert_cmpint(a->result, ==, MEMTX_ERROR);
+    g_assert_false(a->ref.dump);
+    g_assert_cmpuint(a->host.calls->len, ==, 0);
+    g_assert_cmpuint(a->host.notes->len, ==, 0);
+    g_assert(!memcmp(&a->e, before, sizeof(*before)));
+    p->live_only++;
+    g_hash_table_add(p->reasons, (gpointer)a->ref.reason);
+    return true;
+}
+
 void pair_write(Pair *p, hwaddr offset, uint64_t value, unsigned size)
 {
+    CrimeEngine before = p->live.e;
+
     memset(&p->live.ref, 0, sizeof(p->live.ref));
     memset(&p->frozen.ref, 0, sizeof(p->frozen.ref));
     p->live.result = crime_engine_write(&p->live.e, &p->live.host.ops, offset,
                                         value, size, &p->live.ref);
+    if (live_only_refusal(p, &before)) {
+        return;
+    }
     p->frozen.result = frozen_crime_engine_write(&p->frozen.e,
                                                  &p->frozen.host.ops, offset,
                                                  value, size, &p->frozen.ref);
@@ -197,5 +225,5 @@ void pair_reset(Pair *p)
 
 void pair_end(Pair *p)
 {
-    g_assert(!memcmp(p->live.host.ram, p->frozen.host.ram, p->ram_size));
+    g_assert(crime_test_host_ram_equal(&p->live.host, &p->frozen.host));
 }
