@@ -192,12 +192,19 @@ expectation*, unreviewed listing):
    * - SGI 5.2.4 Windows 2000 display miniport
      - ``0x80020`` bytes
      - not recorded
+   * - Windows XP build 2223 boot video driver (``sgibvid.dll``)
+     - ``0x80020`` bytes
+     - ``0x70004``
    * - PROM 1.1005 main module
      - ``0x81`` pages, ``0x81000`` bytes
      - ``0x780fc``
    * - Linux
      - Reserves ``0x01000000`` bytes
      - not recorded
+
+The Windows XP row is the boot video driver of the pre-release build 2223 (chips
+``88df3b2a``, ``software/visws/hal-builds/xp-2223.md``), a *software
+expectation* for that build alone. Its HAL holds no ``0xd0000000`` constant.
 
 The ``0x80100`` bytes of the Windows 2000 frame buffer miniport are a reply to
 its display driver, not a mapping the NT display driver makes. The HAL's
@@ -745,6 +752,12 @@ data and stop), so their transfers are one protocol.
        retried and ignored. The panel's EDID bytes are not held.
      - NT miniport ``0x1d0ea``, ``0x1d182`` and ``0x1d20e``
      - *software expectation* (transfers), *unknown* (the bytes)
+   * - The Windows XP build 2223 boot video driver reads only the drive windows
+       at ``0x10028`` and ``0x1002c`` to choose one of two mode records. It
+       never reads ``0x010`` and has no I2C routine, so it does not depend on the
+       flat-panel status device.
+     - chips ``88df3b2a``, ``software/visws/hal-builds/xp-2223.md``
+     - *software expectation*, for build 2223 only, not shipped XP
    * - A second device at ``0x50`` takes a one-byte value in a sub-address of
        the form ``(channel or 0x24) << 2``, with levels 0 to 63. The panel
        library reaches it for brightness, the gamma ramp and a sensor, through
