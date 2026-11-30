@@ -25,6 +25,8 @@ fork_unit_tests = [
   'test-sgi-renderer', 'test-sgi-renderer-gl',
   'test-sgi-render-resource', 'test-sgi-egl-display', 'test-sgi-video-port',
   'test-sgi-gbe-scan', 'test-crime-texture-differential',
+  'test-crime-engine-differential', 'test-crime-mte-replay',
+  'test-crime-render-replay',
   'test-sgi-video-source',
 ]
 
@@ -378,6 +380,20 @@ if have_rust and have_system
                            'crime-texture-82-reference.c', sgi_crime_dep],
     'test-crime-texture-differential': ['crime-texture-baseline.c',
                                         sgi_crime_dep],
+    'test-crime-engine-differential': ['frozen_crime_engine.c',
+                                       'crime-engine-host.c',
+                                       'crime-engine-pair.c',
+                                       '../../hw/mips/sgi/crime-engine.c',
+                                       '../../fpu/softfloat.c',
+                                       sgi_crime_dep],
+    'test-crime-mte-replay': ['frozen_crime_engine.c', 'crime-engine-host.c',
+                              'crime-engine-pair.c',
+                              '../../hw/mips/sgi/crime-engine.c',
+                              '../../fpu/softfloat.c', sgi_crime_dep],
+    'test-crime-render-replay': ['frozen_crime_engine.c',
+                                 'crime-engine-host.c', 'crime-engine-pair.c',
+                                 '../../hw/mips/sgi/crime-engine.c',
+                                 '../../fpu/softfloat.c', sgi_crime_dep],
   }
 endif
 
@@ -438,7 +454,8 @@ foreach test_name, extra: tests
   if test_name in ['test-sgi-gl', 'test-sgi-gl-vmstate',
                    'test-sgi-kona-texture', 'test-sgi-renderer',
                    'test-sgi-renderer-gl', 'test-sgi-odyssey-planes',
-                   'test-sgi-odyssey-native-mesa']
+                   'test-sgi-odyssey-native-mesa',
+                   'test-crime-engine-differential']
     test_c_args += ['-ffp-contract=off']
   endif
   if test_name in ['test-crime-texture', 'test-crime-texture-differential']
