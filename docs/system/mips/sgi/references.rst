@@ -218,6 +218,11 @@ SGI manuals, service documents and papers, cited by document number.
 ``007-4480-001``
    *Silicon Graphics Fuel Visual Workstation Hardware User's Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/4000/007-4480-001/pdf/007-4480-001.pdf>`__ Published; may be quoted.
 
+.. _sgi-ref-007-4486-001:
+
+``007-4486-001``
+   *Silicon Graphics O2+ Workstation Hardware Reference Guide, January 2002*. Silicon Graphics. Manual, cited by page. `<https://irix7.com/techpubs/007-4486-001.pdf>`__ SHA-256 ``d6d3c17b009639284aa4e1eb1224261f91be074b7e745d1703ca64fcbeb11d67``. Published; may be quoted.
+
 .. _sgi-ref-007-4498-002:
 
 ``007-4498-002``
@@ -977,6 +982,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 
 ``sgi-mace-2.0-spec``
    *MACE I/O ASIC Specification, chip revision 2.0, 1996-07-16*. Silicon Graphics. Asic spec, cited by page. `<https://bukosek.si/hardware/collection/sgi-o2/o2-MACE-spec.pdf>`__ SHA-256 ``ecbb68807837ee71dffe6296331f6477f7b0990a4d459f9ec4e6e0d15cd748aa``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-sgi-o2-plus-announcement:
+
+``sgi-o2-plus-announcement``
+   *Silicon Graphics introduces the O2+ visual workstation, SGI press release, 14 August 2001*. Silicon Graphics. Web post, cited by section. `<https://web.archive.org/web/20011031180057/http://www.sgi.com:80/newsroom/press_releases/2001/august/o2plus.html>`__ SHA-256 ``24db7955d129b35307bb655cd7c0c6fcd3b71cb12b9e3e128e53d37d47d05954``. Public web page; may be quoted.
 
 .. _sgi-ref-sgi-o2-product-guide-1065:
 

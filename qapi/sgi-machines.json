@@ -3217,6 +3217,69 @@
             'rule': 'SGIModelSettingGroupRule' } }
 
 ##
+# @SGIModelPart:
+#
+# One part of an offering: a processor module, a board or a memory
+# size.
+#
+# @id: the part's stable id.  For a processor module it is the
+#     catalogue id ``--cpu`` and ``processor=`` take
+#
+# @name: a short name, for a processor module ``PART-MHZ``
+#
+# @display-name: what to show a person
+#
+# @offering: for a changeable part, the @SGIModelOffering @id of the
+#     offering of the same product that launches with it
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIModelPart',
+  'data': { 'id': 'str',
+            '*name': 'str',
+            'display-name': 'str',
+            '*offering': 'str' } }
+
+##
+# @SGIModelDefaultParts:
+#
+# The parts an offering launches with, resolved completely.
+#
+# @cpu: the processor module
+#
+# @system-board: the system board
+#
+# @graphics: the graphics board
+#
+# @memory: the memory population, the total in @display-name
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIModelDefaultParts',
+  'data': { 'cpu': 'SGIModelPart',
+            'system-board': 'SGIModelPart',
+            'graphics': 'SGIModelPart',
+            'memory': 'SGIModelPart' } }
+
+##
+# @SGIModelChangeablePart:
+#
+# A slot a launch may fill with another part.
+#
+# @slot: the slot: ``cpu`` or ``memory``
+#
+# @option: the launcher option that selects the part
+#
+# @values: every part the slot accepts, the offering's own among them
+#
+# Since: 11.2
+##
+{ 'struct': 'SGIModelChangeablePart',
+  'data': { 'slot': 'str',
+            'option': 'str',
+            'values': ['SGIModelPart'] } }
+
+##
 # @SGIModelPartRefusal:
 #
 # A part a product refuses because a source says it never shipped it.
@@ -3224,7 +3287,7 @@
 #
 # @slot: the slot the part fits, ``cpu``
 #
-# @value: the refused part, a processor module's id
+# @value: the refused part's @SGIModelPart @id
 #
 # @product: the product that refuses it
 #
@@ -3356,6 +3419,19 @@
 #
 # @setting-groups: the @settings that go together
 #
+# @product-name: the product's name for a person (``O2``, ``O2+``),
+#     which @display-name does not give
+#
+# @base-system: the system the product is built on, the same for
+#     every product that differs from another only in its default
+#     parts (``ip32`` for the O2 and the O2+)
+#
+# @default-parts: what the offering launches with
+#
+# @changeable-parts: what a launch may change
+#
+# @part-refusals: the parts this offering's product refuses
+#
 # Since: 11.2
 ##
 { 'struct': 'SGIModelOffering',
@@ -3393,7 +3469,12 @@
             'devices': 'SGIModelDevices',
             'serial-lines': ['SGIModelSerialLine'],
             'settings': ['SGIModelOfferingSetting'],
-            'setting-groups': ['SGIModelSettingGroup'] } }
+            'setting-groups': ['SGIModelSettingGroup'],
+            '*product-name': 'str',
+            '*base-system': 'str',
+            '*default-parts': 'SGIModelDefaultParts',
+            '*changeable-parts': ['SGIModelChangeablePart'],
+            '*part-refusals': ['SGIModelPartRefusal'] } }
 
 ##
 # @SGIMachines:

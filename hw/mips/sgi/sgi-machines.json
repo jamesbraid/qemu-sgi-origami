@@ -725,6 +725,95 @@
       "topology": "magnum"
     },
     {
+      "base-system": "ip32",
+      "changeable-parts": [
+        {
+          "option": "--cpu",
+          "slot": "cpu",
+          "values": [
+            {
+              "display-name": "R10000 195 MHz, 1 MiB secondary cache",
+              "id": "r10000-195mhz-1mb",
+              "name": "r10000-195",
+              "offering": "o2.1"
+            },
+            {
+              "display-name": "R5000 200 MHz, 1 MiB secondary cache",
+              "id": "r5000-200mhz-1mb",
+              "name": "r5000-200",
+              "offering": "o2.1.r5000-200mhz-1mb"
+            },
+            {
+              "display-name": "R12000 270 MHz, 1 MiB secondary cache",
+              "id": "r12000-270mhz-1mb",
+              "name": "r12000-270",
+              "offering": "o2.1.r12000-270mhz-1mb"
+            },
+            {
+              "display-name": "R12000 300 MHz, 1 MiB secondary cache",
+              "id": "r12000-300mhz-1mb",
+              "name": "r12000-300",
+              "offering": "o2.1.r12000-300mhz-1mb"
+            },
+            {
+              "display-name": "R12000 400 MHz, 2 MiB secondary cache",
+              "id": "r12000-400mhz-2mb",
+              "name": "r12000-400",
+              "offering": "o2.1.r12000-400mhz-2mb"
+            }
+          ]
+        },
+        {
+          "option": "--memory",
+          "slot": "memory",
+          "values": [
+            {
+              "display-name": "32 MiB",
+              "id": "32"
+            },
+            {
+              "display-name": "64 MiB",
+              "id": "64"
+            },
+            {
+              "display-name": "96 MiB",
+              "id": "96"
+            },
+            {
+              "display-name": "128 MiB",
+              "id": "128"
+            },
+            {
+              "display-name": "256 MiB",
+              "id": "256"
+            },
+            {
+              "display-name": "384 MiB",
+              "id": "384"
+            },
+            {
+              "display-name": "512 MiB",
+              "id": "512"
+            },
+            {
+              "display-name": "640 MiB",
+              "id": "640"
+            },
+            {
+              "display-name": "768 MiB",
+              "id": "768"
+            },
+            {
+              "display-name": "896 MiB",
+              "id": "896"
+            },
+            {
+              "display-name": "1024 MiB",
+              "id": "1024"
+            }
+          ]
+        }
+      ],
       "clock": {
         "default-icount-shift": 3,
         "default-rtc": "vm",
@@ -757,6 +846,25 @@
         1
       ],
       "default-cpu-model": "R10000",
+      "default-parts": {
+        "cpu": {
+          "display-name": "R10000 195 MHz, 1 MiB secondary cache",
+          "id": "r10000-195mhz-1mb",
+          "name": "r10000-195"
+        },
+        "graphics": {
+          "display-name": "GBE display controller",
+          "id": "gbe"
+        },
+        "memory": {
+          "display-name": "1024 MiB (8 x 128 MiB)",
+          "id": "8x128mib"
+        },
+        "system-board": {
+          "display-name": "O2 system board",
+          "id": "ip32-board"
+        }
+      },
       "default-topology": "o2",
       "devices": {
         "audio": {
@@ -778,7 +886,7 @@
         "size": 524288
       },
       "hostid-source": "o2",
-      "id": "o2.1.r10000-195mhz-1mb",
+      "id": "o2.1",
       "init-inputs": [
         {
           "kind": "ip32-prom",
@@ -836,6 +944,7 @@
         "part": "R10000"
       },
       "product": "o2",
+      "product-name": "O2",
       "prom-dialogue": "none",
       "resources": [],
       "scsi-adapters": [
@@ -951,6 +1060,95 @@
       "topology": "o2"
     },
     {
+      "base-system": "ip32",
+      "changeable-parts": [
+        {
+          "option": "--cpu",
+          "slot": "cpu",
+          "values": [
+            {
+              "display-name": "R10000 195 MHz, 1 MiB secondary cache",
+              "id": "r10000-195mhz-1mb",
+              "name": "r10000-195",
+              "offering": "o2.1"
+            },
+            {
+              "display-name": "R5000 200 MHz, 1 MiB secondary cache",
+              "id": "r5000-200mhz-1mb",
+              "name": "r5000-200",
+              "offering": "o2.1.r5000-200mhz-1mb"
+            },
+            {
+              "display-name": "R12000 270 MHz, 1 MiB secondary cache",
+              "id": "r12000-270mhz-1mb",
+              "name": "r12000-270",
+              "offering": "o2.1.r12000-270mhz-1mb"
+            },
+            {
+              "display-name": "R12000 300 MHz, 1 MiB secondary cache",
+              "id": "r12000-300mhz-1mb",
+              "name": "r12000-300",
+              "offering": "o2.1.r12000-300mhz-1mb"
+            },
+            {
+              "display-name": "R12000 400 MHz, 2 MiB secondary cache",
+              "id": "r12000-400mhz-2mb",
+              "name": "r12000-400",
+              "offering": "o2.1.r12000-400mhz-2mb"
+            }
+          ]
+        },
+        {
+          "option": "--memory",
+          "slot": "memory",
+          "values": [
+            {
+              "display-name": "32 MiB",
+              "id": "32"
+            },
+            {
+              "display-name": "64 MiB",
+              "id": "64"
+            },
+            {
+              "display-name": "96 MiB",
+              "id": "96"
+            },
+            {
+              "display-name": "128 MiB",
+              "id": "128"
+            },
+            {
+              "display-name": "256 MiB",
+              "id": "256"
+            },
+            {
+              "display-name": "384 MiB",
+              "id": "384"
+            },
+            {
+              "display-name": "512 MiB",
+              "id": "512"
+            },
+            {
+              "display-name": "640 MiB",
+              "id": "640"
+            },
+            {
+              "display-name": "768 MiB",
+              "id": "768"
+            },
+            {
+              "display-name": "896 MiB",
+              "id": "896"
+            },
+            {
+              "display-name": "1024 MiB",
+              "id": "1024"
+            }
+          ]
+        }
+      ],
       "clock": {
         "default-icount-shift": 3,
         "default-rtc": "vm",
@@ -983,6 +1181,25 @@
         1
       ],
       "default-cpu-model": "R5000",
+      "default-parts": {
+        "cpu": {
+          "display-name": "R5000 200 MHz, 1 MiB secondary cache",
+          "id": "r5000-200mhz-1mb",
+          "name": "r5000-200"
+        },
+        "graphics": {
+          "display-name": "GBE display controller",
+          "id": "gbe"
+        },
+        "memory": {
+          "display-name": "1024 MiB (8 x 128 MiB)",
+          "id": "8x128mib"
+        },
+        "system-board": {
+          "display-name": "O2 system board",
+          "id": "ip32-board"
+        }
+      },
       "default-topology": "o2",
       "devices": {
         "audio": {
@@ -1062,6 +1279,7 @@
         "part": "R5000"
       },
       "product": "o2",
+      "product-name": "O2",
       "prom-dialogue": "none",
       "resources": [],
       "scsi-adapters": [
@@ -1177,6 +1395,95 @@
       "topology": "o2"
     },
     {
+      "base-system": "ip32",
+      "changeable-parts": [
+        {
+          "option": "--cpu",
+          "slot": "cpu",
+          "values": [
+            {
+              "display-name": "R10000 195 MHz, 1 MiB secondary cache",
+              "id": "r10000-195mhz-1mb",
+              "name": "r10000-195",
+              "offering": "o2.1"
+            },
+            {
+              "display-name": "R5000 200 MHz, 1 MiB secondary cache",
+              "id": "r5000-200mhz-1mb",
+              "name": "r5000-200",
+              "offering": "o2.1.r5000-200mhz-1mb"
+            },
+            {
+              "display-name": "R12000 270 MHz, 1 MiB secondary cache",
+              "id": "r12000-270mhz-1mb",
+              "name": "r12000-270",
+              "offering": "o2.1.r12000-270mhz-1mb"
+            },
+            {
+              "display-name": "R12000 300 MHz, 1 MiB secondary cache",
+              "id": "r12000-300mhz-1mb",
+              "name": "r12000-300",
+              "offering": "o2.1.r12000-300mhz-1mb"
+            },
+            {
+              "display-name": "R12000 400 MHz, 2 MiB secondary cache",
+              "id": "r12000-400mhz-2mb",
+              "name": "r12000-400",
+              "offering": "o2.1.r12000-400mhz-2mb"
+            }
+          ]
+        },
+        {
+          "option": "--memory",
+          "slot": "memory",
+          "values": [
+            {
+              "display-name": "32 MiB",
+              "id": "32"
+            },
+            {
+              "display-name": "64 MiB",
+              "id": "64"
+            },
+            {
+              "display-name": "96 MiB",
+              "id": "96"
+            },
+            {
+              "display-name": "128 MiB",
+              "id": "128"
+            },
+            {
+              "display-name": "256 MiB",
+              "id": "256"
+            },
+            {
+              "display-name": "384 MiB",
+              "id": "384"
+            },
+            {
+              "display-name": "512 MiB",
+              "id": "512"
+            },
+            {
+              "display-name": "640 MiB",
+              "id": "640"
+            },
+            {
+              "display-name": "768 MiB",
+              "id": "768"
+            },
+            {
+              "display-name": "896 MiB",
+              "id": "896"
+            },
+            {
+              "display-name": "1024 MiB",
+              "id": "1024"
+            }
+          ]
+        }
+      ],
       "clock": {
         "default-icount-shift": 3,
         "default-rtc": "vm",
@@ -1209,6 +1516,25 @@
         1
       ],
       "default-cpu-model": "R12000",
+      "default-parts": {
+        "cpu": {
+          "display-name": "R12000 270 MHz, 1 MiB secondary cache",
+          "id": "r12000-270mhz-1mb",
+          "name": "r12000-270"
+        },
+        "graphics": {
+          "display-name": "GBE display controller",
+          "id": "gbe"
+        },
+        "memory": {
+          "display-name": "1024 MiB (8 x 128 MiB)",
+          "id": "8x128mib"
+        },
+        "system-board": {
+          "display-name": "O2 system board",
+          "id": "ip32-board"
+        }
+      },
       "default-topology": "o2",
       "devices": {
         "audio": {
@@ -1288,6 +1614,7 @@
         "part": "R12000"
       },
       "product": "o2",
+      "product-name": "O2",
       "prom-dialogue": "none",
       "resources": [],
       "scsi-adapters": [
@@ -1399,6 +1726,95 @@
       "topology": "o2"
     },
     {
+      "base-system": "ip32",
+      "changeable-parts": [
+        {
+          "option": "--cpu",
+          "slot": "cpu",
+          "values": [
+            {
+              "display-name": "R10000 195 MHz, 1 MiB secondary cache",
+              "id": "r10000-195mhz-1mb",
+              "name": "r10000-195",
+              "offering": "o2.1"
+            },
+            {
+              "display-name": "R5000 200 MHz, 1 MiB secondary cache",
+              "id": "r5000-200mhz-1mb",
+              "name": "r5000-200",
+              "offering": "o2.1.r5000-200mhz-1mb"
+            },
+            {
+              "display-name": "R12000 270 MHz, 1 MiB secondary cache",
+              "id": "r12000-270mhz-1mb",
+              "name": "r12000-270",
+              "offering": "o2.1.r12000-270mhz-1mb"
+            },
+            {
+              "display-name": "R12000 300 MHz, 1 MiB secondary cache",
+              "id": "r12000-300mhz-1mb",
+              "name": "r12000-300",
+              "offering": "o2.1.r12000-300mhz-1mb"
+            },
+            {
+              "display-name": "R12000 400 MHz, 2 MiB secondary cache",
+              "id": "r12000-400mhz-2mb",
+              "name": "r12000-400",
+              "offering": "o2.1.r12000-400mhz-2mb"
+            }
+          ]
+        },
+        {
+          "option": "--memory",
+          "slot": "memory",
+          "values": [
+            {
+              "display-name": "32 MiB",
+              "id": "32"
+            },
+            {
+              "display-name": "64 MiB",
+              "id": "64"
+            },
+            {
+              "display-name": "96 MiB",
+              "id": "96"
+            },
+            {
+              "display-name": "128 MiB",
+              "id": "128"
+            },
+            {
+              "display-name": "256 MiB",
+              "id": "256"
+            },
+            {
+              "display-name": "384 MiB",
+              "id": "384"
+            },
+            {
+              "display-name": "512 MiB",
+              "id": "512"
+            },
+            {
+              "display-name": "640 MiB",
+              "id": "640"
+            },
+            {
+              "display-name": "768 MiB",
+              "id": "768"
+            },
+            {
+              "display-name": "896 MiB",
+              "id": "896"
+            },
+            {
+              "display-name": "1024 MiB",
+              "id": "1024"
+            }
+          ]
+        }
+      ],
       "clock": {
         "default-icount-shift": 3,
         "default-rtc": "vm",
@@ -1431,6 +1847,25 @@
         1
       ],
       "default-cpu-model": "R12000",
+      "default-parts": {
+        "cpu": {
+          "display-name": "R12000 300 MHz, 1 MiB secondary cache",
+          "id": "r12000-300mhz-1mb",
+          "name": "r12000-300"
+        },
+        "graphics": {
+          "display-name": "GBE display controller",
+          "id": "gbe"
+        },
+        "memory": {
+          "display-name": "1024 MiB (8 x 128 MiB)",
+          "id": "8x128mib"
+        },
+        "system-board": {
+          "display-name": "O2 system board",
+          "id": "ip32-board"
+        }
+      },
       "default-topology": "o2",
       "devices": {
         "audio": {
@@ -1510,6 +1945,7 @@
         "part": "R12000"
       },
       "product": "o2",
+      "product-name": "O2",
       "prom-dialogue": "none",
       "resources": [],
       "scsi-adapters": [
@@ -1621,6 +2057,95 @@
       "topology": "o2"
     },
     {
+      "base-system": "ip32",
+      "changeable-parts": [
+        {
+          "option": "--cpu",
+          "slot": "cpu",
+          "values": [
+            {
+              "display-name": "R10000 195 MHz, 1 MiB secondary cache",
+              "id": "r10000-195mhz-1mb",
+              "name": "r10000-195",
+              "offering": "o2.1"
+            },
+            {
+              "display-name": "R5000 200 MHz, 1 MiB secondary cache",
+              "id": "r5000-200mhz-1mb",
+              "name": "r5000-200",
+              "offering": "o2.1.r5000-200mhz-1mb"
+            },
+            {
+              "display-name": "R12000 270 MHz, 1 MiB secondary cache",
+              "id": "r12000-270mhz-1mb",
+              "name": "r12000-270",
+              "offering": "o2.1.r12000-270mhz-1mb"
+            },
+            {
+              "display-name": "R12000 300 MHz, 1 MiB secondary cache",
+              "id": "r12000-300mhz-1mb",
+              "name": "r12000-300",
+              "offering": "o2.1.r12000-300mhz-1mb"
+            },
+            {
+              "display-name": "R12000 400 MHz, 2 MiB secondary cache",
+              "id": "r12000-400mhz-2mb",
+              "name": "r12000-400",
+              "offering": "o2.1.r12000-400mhz-2mb"
+            }
+          ]
+        },
+        {
+          "option": "--memory",
+          "slot": "memory",
+          "values": [
+            {
+              "display-name": "32 MiB",
+              "id": "32"
+            },
+            {
+              "display-name": "64 MiB",
+              "id": "64"
+            },
+            {
+              "display-name": "96 MiB",
+              "id": "96"
+            },
+            {
+              "display-name": "128 MiB",
+              "id": "128"
+            },
+            {
+              "display-name": "256 MiB",
+              "id": "256"
+            },
+            {
+              "display-name": "384 MiB",
+              "id": "384"
+            },
+            {
+              "display-name": "512 MiB",
+              "id": "512"
+            },
+            {
+              "display-name": "640 MiB",
+              "id": "640"
+            },
+            {
+              "display-name": "768 MiB",
+              "id": "768"
+            },
+            {
+              "display-name": "896 MiB",
+              "id": "896"
+            },
+            {
+              "display-name": "1024 MiB",
+              "id": "1024"
+            }
+          ]
+        }
+      ],
       "clock": {
         "default-icount-shift": 3,
         "default-rtc": "vm",
@@ -1653,6 +2178,25 @@
         1
       ],
       "default-cpu-model": "R12000",
+      "default-parts": {
+        "cpu": {
+          "display-name": "R12000 400 MHz, 2 MiB secondary cache",
+          "id": "r12000-400mhz-2mb",
+          "name": "r12000-400"
+        },
+        "graphics": {
+          "display-name": "GBE display controller",
+          "id": "gbe"
+        },
+        "memory": {
+          "display-name": "1024 MiB (8 x 128 MiB)",
+          "id": "8x128mib"
+        },
+        "system-board": {
+          "display-name": "O2 system board",
+          "id": "ip32-board"
+        }
+      },
       "default-topology": "o2",
       "devices": {
         "audio": {
@@ -1732,6 +2276,7 @@
         "part": "R12000"
       },
       "product": "o2",
+      "product-name": "O2",
       "prom-dialogue": "none",
       "resources": [],
       "scsi-adapters": [
@@ -1843,6 +2388,83 @@
       "topology": "o2"
     },
     {
+      "base-system": "ip32",
+      "changeable-parts": [
+        {
+          "option": "--cpu",
+          "slot": "cpu",
+          "values": [
+            {
+              "display-name": "R12000 400 MHz, 2 MiB secondary cache",
+              "id": "r12000-400mhz-2mb",
+              "name": "r12000-400",
+              "offering": "o2plus.1"
+            },
+            {
+              "display-name": "R12000 270 MHz, 1 MiB secondary cache",
+              "id": "r12000-270mhz-1mb",
+              "name": "r12000-270",
+              "offering": "o2plus.1.r12000-270mhz-1mb"
+            },
+            {
+              "display-name": "R12000 300 MHz, 1 MiB secondary cache",
+              "id": "r12000-300mhz-1mb",
+              "name": "r12000-300",
+              "offering": "o2plus.1.r12000-300mhz-1mb"
+            }
+          ]
+        },
+        {
+          "option": "--memory",
+          "slot": "memory",
+          "values": [
+            {
+              "display-name": "32 MiB",
+              "id": "32"
+            },
+            {
+              "display-name": "64 MiB",
+              "id": "64"
+            },
+            {
+              "display-name": "96 MiB",
+              "id": "96"
+            },
+            {
+              "display-name": "128 MiB",
+              "id": "128"
+            },
+            {
+              "display-name": "256 MiB",
+              "id": "256"
+            },
+            {
+              "display-name": "384 MiB",
+              "id": "384"
+            },
+            {
+              "display-name": "512 MiB",
+              "id": "512"
+            },
+            {
+              "display-name": "640 MiB",
+              "id": "640"
+            },
+            {
+              "display-name": "768 MiB",
+              "id": "768"
+            },
+            {
+              "display-name": "896 MiB",
+              "id": "896"
+            },
+            {
+              "display-name": "1024 MiB",
+              "id": "1024"
+            }
+          ]
+        }
+      ],
       "clock": {
         "default-icount-shift": 3,
         "default-rtc": "vm",
@@ -1875,6 +2497,25 @@
         1
       ],
       "default-cpu-model": "R12000",
+      "default-parts": {
+        "cpu": {
+          "display-name": "R12000 400 MHz, 2 MiB secondary cache",
+          "id": "r12000-400mhz-2mb",
+          "name": "r12000-400"
+        },
+        "graphics": {
+          "display-name": "GBE display controller",
+          "id": "gbe"
+        },
+        "memory": {
+          "display-name": "1024 MiB (8 x 128 MiB)",
+          "id": "8x128mib"
+        },
+        "system-board": {
+          "display-name": "O2 system board",
+          "id": "ip32-board"
+        }
+      },
       "default-topology": "o2plus",
       "devices": {
         "audio": {
@@ -1947,6 +2588,24 @@
         }
       ],
       "nodes": 1,
+      "part-refusals": [
+        {
+          "code": "not-shipped",
+          "product": "o2plus",
+          "rating": "inferred",
+          "slot": "cpu",
+          "source": "SGI O2+ manual 007-4486-001, which draws an RM7000-class and an R12000-class workstation only, and the SGI announcement of 2001-08-14, which lists the RM7000A at 350 MHz and the R12000A at 400 MHz",
+          "value": "r5000-200mhz-1mb"
+        },
+        {
+          "code": "not-shipped",
+          "product": "o2plus",
+          "rating": "inferred",
+          "slot": "cpu",
+          "source": "SGI O2+ manual 007-4486-001, which draws an RM7000-class and an R12000-class workstation only, and the SGI announcement of 2001-08-14, which lists the RM7000A at 350 MHz and the R12000A at 400 MHz",
+          "value": "r10000-195mhz-1mb"
+        }
+      ],
       "processor": {
         "cache-mib": 2,
         "clock-hz": 400000000,
@@ -1954,6 +2613,7 @@
         "part": "R12000"
       },
       "product": "o2plus",
+      "product-name": "O2+",
       "prom-dialogue": "none",
       "resources": [],
       "scsi-adapters": [
@@ -2065,6 +2725,83 @@
       "topology": "o2plus"
     },
     {
+      "base-system": "ip32",
+      "changeable-parts": [
+        {
+          "option": "--cpu",
+          "slot": "cpu",
+          "values": [
+            {
+              "display-name": "R12000 400 MHz, 2 MiB secondary cache",
+              "id": "r12000-400mhz-2mb",
+              "name": "r12000-400",
+              "offering": "o2plus.1"
+            },
+            {
+              "display-name": "R12000 270 MHz, 1 MiB secondary cache",
+              "id": "r12000-270mhz-1mb",
+              "name": "r12000-270",
+              "offering": "o2plus.1.r12000-270mhz-1mb"
+            },
+            {
+              "display-name": "R12000 300 MHz, 1 MiB secondary cache",
+              "id": "r12000-300mhz-1mb",
+              "name": "r12000-300",
+              "offering": "o2plus.1.r12000-300mhz-1mb"
+            }
+          ]
+        },
+        {
+          "option": "--memory",
+          "slot": "memory",
+          "values": [
+            {
+              "display-name": "32 MiB",
+              "id": "32"
+            },
+            {
+              "display-name": "64 MiB",
+              "id": "64"
+            },
+            {
+              "display-name": "96 MiB",
+              "id": "96"
+            },
+            {
+              "display-name": "128 MiB",
+              "id": "128"
+            },
+            {
+              "display-name": "256 MiB",
+              "id": "256"
+            },
+            {
+              "display-name": "384 MiB",
+              "id": "384"
+            },
+            {
+              "display-name": "512 MiB",
+              "id": "512"
+            },
+            {
+              "display-name": "640 MiB",
+              "id": "640"
+            },
+            {
+              "display-name": "768 MiB",
+              "id": "768"
+            },
+            {
+              "display-name": "896 MiB",
+              "id": "896"
+            },
+            {
+              "display-name": "1024 MiB",
+              "id": "1024"
+            }
+          ]
+        }
+      ],
       "clock": {
         "default-icount-shift": 3,
         "default-rtc": "vm",
@@ -2097,6 +2834,25 @@
         1
       ],
       "default-cpu-model": "R12000",
+      "default-parts": {
+        "cpu": {
+          "display-name": "R12000 270 MHz, 1 MiB secondary cache",
+          "id": "r12000-270mhz-1mb",
+          "name": "r12000-270"
+        },
+        "graphics": {
+          "display-name": "GBE display controller",
+          "id": "gbe"
+        },
+        "memory": {
+          "display-name": "1024 MiB (8 x 128 MiB)",
+          "id": "8x128mib"
+        },
+        "system-board": {
+          "display-name": "O2 system board",
+          "id": "ip32-board"
+        }
+      },
       "default-topology": "o2plus",
       "devices": {
         "audio": {
@@ -2169,6 +2925,24 @@
         }
       ],
       "nodes": 1,
+      "part-refusals": [
+        {
+          "code": "not-shipped",
+          "product": "o2plus",
+          "rating": "inferred",
+          "slot": "cpu",
+          "source": "SGI O2+ manual 007-4486-001, which draws an RM7000-class and an R12000-class workstation only, and the SGI announcement of 2001-08-14, which lists the RM7000A at 350 MHz and the R12000A at 400 MHz",
+          "value": "r5000-200mhz-1mb"
+        },
+        {
+          "code": "not-shipped",
+          "product": "o2plus",
+          "rating": "inferred",
+          "slot": "cpu",
+          "source": "SGI O2+ manual 007-4486-001, which draws an RM7000-class and an R12000-class workstation only, and the SGI announcement of 2001-08-14, which lists the RM7000A at 350 MHz and the R12000A at 400 MHz",
+          "value": "r10000-195mhz-1mb"
+        }
+      ],
       "processor": {
         "cache-mib": 1,
         "clock-hz": 270000000,
@@ -2176,6 +2950,7 @@
         "part": "R12000"
       },
       "product": "o2plus",
+      "product-name": "O2+",
       "prom-dialogue": "none",
       "resources": [],
       "scsi-adapters": [
@@ -2287,6 +3062,83 @@
       "topology": "o2plus"
     },
     {
+      "base-system": "ip32",
+      "changeable-parts": [
+        {
+          "option": "--cpu",
+          "slot": "cpu",
+          "values": [
+            {
+              "display-name": "R12000 400 MHz, 2 MiB secondary cache",
+              "id": "r12000-400mhz-2mb",
+              "name": "r12000-400",
+              "offering": "o2plus.1"
+            },
+            {
+              "display-name": "R12000 270 MHz, 1 MiB secondary cache",
+              "id": "r12000-270mhz-1mb",
+              "name": "r12000-270",
+              "offering": "o2plus.1.r12000-270mhz-1mb"
+            },
+            {
+              "display-name": "R12000 300 MHz, 1 MiB secondary cache",
+              "id": "r12000-300mhz-1mb",
+              "name": "r12000-300",
+              "offering": "o2plus.1.r12000-300mhz-1mb"
+            }
+          ]
+        },
+        {
+          "option": "--memory",
+          "slot": "memory",
+          "values": [
+            {
+              "display-name": "32 MiB",
+              "id": "32"
+            },
+            {
+              "display-name": "64 MiB",
+              "id": "64"
+            },
+            {
+              "display-name": "96 MiB",
+              "id": "96"
+            },
+            {
+              "display-name": "128 MiB",
+              "id": "128"
+            },
+            {
+              "display-name": "256 MiB",
+              "id": "256"
+            },
+            {
+              "display-name": "384 MiB",
+              "id": "384"
+            },
+            {
+              "display-name": "512 MiB",
+              "id": "512"
+            },
+            {
+              "display-name": "640 MiB",
+              "id": "640"
+            },
+            {
+              "display-name": "768 MiB",
+              "id": "768"
+            },
+            {
+              "display-name": "896 MiB",
+              "id": "896"
+            },
+            {
+              "display-name": "1024 MiB",
+              "id": "1024"
+            }
+          ]
+        }
+      ],
       "clock": {
         "default-icount-shift": 3,
         "default-rtc": "vm",
@@ -2319,6 +3171,25 @@
         1
       ],
       "default-cpu-model": "R12000",
+      "default-parts": {
+        "cpu": {
+          "display-name": "R12000 300 MHz, 1 MiB secondary cache",
+          "id": "r12000-300mhz-1mb",
+          "name": "r12000-300"
+        },
+        "graphics": {
+          "display-name": "GBE display controller",
+          "id": "gbe"
+        },
+        "memory": {
+          "display-name": "1024 MiB (8 x 128 MiB)",
+          "id": "8x128mib"
+        },
+        "system-board": {
+          "display-name": "O2 system board",
+          "id": "ip32-board"
+        }
+      },
       "default-topology": "o2plus",
       "devices": {
         "audio": {
@@ -2391,6 +3262,24 @@
         }
       ],
       "nodes": 1,
+      "part-refusals": [
+        {
+          "code": "not-shipped",
+          "product": "o2plus",
+          "rating": "inferred",
+          "slot": "cpu",
+          "source": "SGI O2+ manual 007-4486-001, which draws an RM7000-class and an R12000-class workstation only, and the SGI announcement of 2001-08-14, which lists the RM7000A at 350 MHz and the R12000A at 400 MHz",
+          "value": "r5000-200mhz-1mb"
+        },
+        {
+          "code": "not-shipped",
+          "product": "o2plus",
+          "rating": "inferred",
+          "slot": "cpu",
+          "source": "SGI O2+ manual 007-4486-001, which draws an RM7000-class and an R12000-class workstation only, and the SGI announcement of 2001-08-14, which lists the RM7000A at 350 MHz and the R12000A at 400 MHz",
+          "value": "r10000-195mhz-1mb"
+        }
+      ],
       "processor": {
         "cache-mib": 1,
         "clock-hz": 300000000,
@@ -2398,6 +3287,7 @@
         "part": "R12000"
       },
       "product": "o2plus",
+      "product-name": "O2+",
       "prom-dialogue": "none",
       "resources": [],
       "scsi-adapters": [

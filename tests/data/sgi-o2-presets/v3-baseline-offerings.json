@@ -1,0 +1,226 @@
+{
+ "offerings": [
+  {
+   "console": "mace-serial-a",
+   "cpus-per-node": [
+    1
+   ],
+   "default-cpu-model": "R10000",
+   "default-topology": "o2",
+   "display-name": "O2 functional profile",
+   "hostid-source": "o2",
+   "id": "o2.1.r10000-195mhz-1mb",
+   "install-media": [
+    "disk-image",
+    "netboot"
+   ],
+   "launch-recipe": "ip32",
+   "machine-options": "o2",
+   "memory-per-node-mib": {
+    "accepted": [
+     32,
+     64,
+     96,
+     128,
+     256,
+     384,
+     512,
+     640,
+     768,
+     896,
+     1024
+    ],
+    "default": 1024
+   },
+   "netboot-adapter": "mace-ethernet",
+   "processor": {
+    "cache-mib": 1,
+    "clock-hz": 195000000,
+    "id": "r10000-195mhz-1mb",
+    "part": "R10000"
+   },
+   "product": "o2",
+   "prom-dialogue": "none",
+   "settings": [
+    {
+     "name": "password-clear-input",
+     "required": true
+    },
+    {
+     "name": "rom-at29c040a-protection",
+     "required": true
+    },
+    {
+     "name": "rom-at29c040a-lower-lock",
+     "required": true
+    },
+    {
+     "name": "rom-at29c040a-upper-lock",
+     "required": true
+    },
+    {
+     "name": "identity-eprom-file",
+     "required": false
+    },
+    {
+     "name": "big-endian",
+     "required": false
+    }
+   ],
+   "smp": 1,
+   "supported-guests": [
+    "irix"
+   ],
+   "target": "mips64",
+   "topology": "o2"
+  },
+  {
+   "console": "mace-serial-a",
+   "cpus-per-node": [
+    1
+   ],
+   "default-cpu-model": "R5000",
+   "default-topology": "o2",
+   "display-name": "O2 functional profile",
+   "hostid-source": "o2",
+   "id": "o2.1.r5000-200mhz-1mb",
+   "install-media": [
+    "disk-image",
+    "netboot"
+   ],
+   "launch-recipe": "ip32",
+   "machine-options": "o2,processor=r5000-200mhz-1mb",
+   "memory-per-node-mib": {
+    "accepted": [
+     32,
+     64,
+     96,
+     128,
+     256,
+     384,
+     512,
+     640,
+     768,
+     896,
+     1024
+    ],
+    "default": 1024
+   },
+   "netboot-adapter": "mace-ethernet",
+   "processor": {
+    "cache-mib": 1,
+    "clock-hz": 200000000,
+    "id": "r5000-200mhz-1mb",
+    "part": "R5000"
+   },
+   "product": "o2",
+   "prom-dialogue": "none",
+   "settings": [
+    {
+     "name": "password-clear-input",
+     "required": true
+    },
+    {
+     "name": "rom-at29c040a-protection",
+     "required": true
+    },
+    {
+     "name": "rom-at29c040a-lower-lock",
+     "required": true
+    },
+    {
+     "name": "rom-at29c040a-upper-lock",
+     "required": true
+    },
+    {
+     "name": "identity-eprom-file",
+     "required": false
+    },
+    {
+     "name": "big-endian",
+     "required": false
+    }
+   ],
+   "smp": 1,
+   "supported-guests": [
+    "irix"
+   ],
+   "target": "mips64",
+   "topology": "o2"
+  },
+  {
+   "console": "mace-serial-a",
+   "cpus-per-node": [
+    1
+   ],
+   "default-cpu-model": "R12000",
+   "default-topology": "o2plus",
+   "display-name": "O2+ functional profile",
+   "hostid-source": "o2",
+   "id": "o2plus.1",
+   "install-media": [
+    "disk-image",
+    "netboot"
+   ],
+   "launch-recipe": "ip32",
+   "machine-options": "o2plus",
+   "memory-per-node-mib": {
+    "accepted": [
+     32,
+     64,
+     96,
+     128,
+     256,
+     384,
+     512,
+     640,
+     768,
+     896,
+     1024
+    ],
+    "default": 1024
+   },
+   "netboot-adapter": "mace-ethernet",
+   "processor": {
+    "cache-mib": 2,
+    "clock-hz": 400000000,
+    "id": "r12000-400mhz-2mb",
+    "part": "R12000"
+   },
+   "product": "o2plus",
+   "prom-dialogue": "none",
+   "settings": [
+    {
+     "name": "password-clear-input",
+     "required": true
+    },
+    {
+     "name": "rom-at29c040a-protection",
+     "required": true
+    },
+    {
+     "name": "rom-at29c040a-lower-lock",
+     "required": true
+    },
+    {
+     "name": "rom-at29c040a-upper-lock",
+     "required": true
+    },
+    {
+     "name": "identity-eprom-file",
+     "required": false
+    }
+   ],
+   "smp": 1,
+   "supported-guests": [
+    "irix"
+   ],
+   "target": "mips64",
+   "topology": "o2plus"
+  }
+ ],
+ "renames": {
+  "o2.1.r10000-195mhz-1mb": "o2.1"
+ },
+ "version": 3
+}

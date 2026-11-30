@@ -109,6 +109,20 @@ Every other part is the same in both. The catalogue's configurations
 the O2+ product layer extends the O2's and changes only the name and the
 default processor module.
 
+The two products are presets of one system. They share every part of the
+board and differ in the name the catalogue gives them (``O2``, ``O2+``) and
+the module they launch with. ``o2plus`` keeps its own machine type only
+because its catalogue ``machine-options`` value, ``o2plus``, was issued
+before the presets existed and a reader of the catalogue may hold it; the
+machine type adds no code of its own. Each offering of the two products
+carries optional catalogue fields that a reader of catalogue version 3
+ignores: ``product-name``, ``base-system`` (``ip32``), ``default-parts``
+(the processor module, system board, graphics and memory it launches
+with), ``changeable-parts`` (the modules ``--cpu`` and the sizes
+``--memory`` accept, with their display names and, for a module, the
+offering that launches with it) and ``part-refusals`` (the modules the
+product refuses, each with a reason code, its rating and its source).
+
 .. _sgi-ip32-processor:
 
 Processor
@@ -270,6 +284,20 @@ documents. That no O2+ shipped with an R5000 or an R10000 follows from
 them and is *inferred*. Whether an O2+ shipped with a 270 or 300 MHz
 R12000 is *unknown*, so ``o2plus`` accepts both.
 
+The O2+ is the O2 with the RM7000A at 350 MHz or the R12000A at 400 MHz
+module. SGI's O2+ manual draws one rear view for each of those two
+processor classes (:src:`007-4486-001 p. 23-24`), and the announcement of
+14 August 2001 lists the same two modules
+(:src:`sgi-o2-plus-announcement`), *established* for both documents.
+OpenBSD builds the O2 and the O2+ from the one kernel option ``TGT_O2``
+(``sys/arch/sgi/conf/GENERIC-IP32`` at ``2df91d80c104``), *software
+expectation*. That nothing a guest can read tells an O2+ from an O2 with
+the same module is *inferred*. The open gaps are that no O2+ ``hinv``
+capture or PROM dump has been read, that the contents of the DS2502
+identity part and of the processor module's XC1718 configuration PROM are
+unknown, and that an O2+ owner's ``hinv`` would settle it. So ``o2plus``
+sets no identity value of its own: it differs from ``o2`` in its name and
+its default module.
 ``o2plus`` has no register test profile.
 
 .. _sgi-ip32-memory:

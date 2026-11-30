@@ -9188,6 +9188,47 @@ static void test_o2plus_configuration(void)
     o2_product_cleanup(&t);
 }
 
+/* The preset fields a v3 reader ignores, as query-sgi-machines gives them. */
+static void test_preset_catalogue_fields(void)
+{
+    QTestState *qts = qtest_init("-machine none");
+    g_autoptr(QDict) reply = qtest_qmp(qts, "{'execute':'query-sgi-machines'}");
+    QDict *catalogue = qdict_get_qdict(reply, "return");
+    const QListEntry *e;
+    unsigned seen = 0;
+
+    g_assert_cmpint(qdict_get_int(catalogue, "version"), ==, 3);
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(catalogue, "offerings"), e) {
+        QDict *o = qobject_to(QDict, qlist_entry_obj(e));
+        const char *id = qdict_get_str(o, "id");
+        bool plus = g_str_equal(id, "o2plus.1");
+
+        if (!plus && !g_str_equal(id, "o2.1")) {
+            continue;
+        }
+        seen++;
+        g_assert_cmpstr(qdict_get_str(o, "product-name"), ==,
+                        plus ? "O2+" : "O2");
+        g_assert_cmpstr(qdict_get_str(o, "base-system"), ==, "ip32");
+        g_assert_cmpstr(qdict_get_str(qdict_get_qdict(qdict_get_qdict(
+            o, "default-parts"), "cpu"), "id"), ==,
+            plus ? "r12000-400mhz-2mb" : "r10000-195mhz-1mb");
+        g_assert_cmpuint(qlist_size(qdict_get_qlist(o, "changeable-parts")),
+                         ==, 2);
+        /* Only the O2+ refuses modules, with the reason as a code. */
+        g_assert_cmpuint(qdict_haskey(o, "part-refusals"), ==, plus);
+        if (plus) {
+            QDict *r = qobject_to(QDict, qlist_peek(
+                qdict_get_qlist(o, "part-refusals")));
+
+            g_assert_cmpstr(qdict_get_str(r, "code"), ==, "not-shipped");
+            g_assert_cmpstr(qdict_get_str(r, "slot"), ==, "cpu");
+        }
+    }
+    g_assert_cmpuint(seen, ==, 2);
+    qtest_quit(qts);
+}
+
 /* processor= names one of the product's catalogue modules. */
 static void test_processor_selection(void)
 {
@@ -10456,6 +10497,7 @@ int main(int argc, char **argv)
     add_case("o2/o2plus-performance-eret", test_o2plus_performance_eret);
     add_case("o2/o2plus-configuration", test_o2plus_configuration);
     add_case("o2/o2plus-dsd-input", test_o2plus_dsd_input);
+    add_case("o2/preset-catalogue-fields", test_preset_catalogue_fields);
     add_case("o2/o2plus-composition", test_o2plus_composition);
     add_case("o2/o2plus-native-pci", test_o2plus_native_pci);
     add_case("o2/processor-selection", test_processor_selection);

@@ -536,6 +536,15 @@ documents:
     obtain:
       url: https://techpubs.jurassic.nl/library/manuals/3000/007-3275-003/pdf/007-3275-003.pdf
       sha256: 65e260baa1657f1278624cc9abbfa96fca4e739f1c4151bb79e31e398e3648bc
+  007-4486-001:
+    title: "Silicon Graphics O2+ Workstation Hardware Reference Guide, January 2002"
+    publisher: Silicon Graphics
+    kind: manual
+    locator: page
+    rights: published
+    obtain:
+      url: https://irix7.com/techpubs/007-4486-001.pdf
+      sha256: d6d3c17b009639284aa4e1eb1224261f91be074b7e745d1703ca64fcbeb11d67
   099-0123-003:
     title: "VICE Design Specification, 1997-04-17"
     publisher: Silicon Graphics
@@ -555,6 +564,15 @@ web:
     rights: obtain-only
     obtain:
       url: https://www.t10.org/ftp/t10/document.08/08-309r1.pdf
+  sgi-o2-plus-announcement:
+    title: "Silicon Graphics introduces the O2+ visual workstation, SGI press release, 14 August 2001"
+    publisher: Silicon Graphics
+    kind: web-post
+    locator: section
+    rights: public-web
+    obtain:
+      url: https://web.archive.org/web/20011031180057/http://www.sgi.com:80/newsroom/press_releases/2001/august/o2plus.html
+      sha256: 24db7955d129b35307bb655cd7c0c6fcd3b71cb12b9e3e128e53d37d47d05954
   nekonomicon-16719032:
     title: "Nekochan forum archive thread 16719032, two-module rack Tezro inventory"
     publisher: "Nekochan forum archive"
