@@ -161,6 +161,8 @@ typedef struct MIPSCPUConfig {
      * guest never unmasks keeps no vCPU on the big lock.
      */
     bool drops_masked_interrupt_flag;
+    /* MAD and MADU (SPECIAL2 functions 0 and 1), without the rest of MIPS32. */
+    bool has_mad_madu;
 } MIPSCPUConfig;
 
 /* MSA Context */

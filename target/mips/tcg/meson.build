@@ -35,6 +35,7 @@ mips_ss.add(files(
   'op_helper.c',
   'r10k_fpu.c',
   'r10k_translate.c',
+  'r5000_translate.c',
   'rel6_translate.c',
   'translate.c',
   'translate_addr_const.c',
