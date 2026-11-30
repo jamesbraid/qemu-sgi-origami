@@ -25,6 +25,7 @@ board /mips64/o2/prom-id-word-configuration
 board /mips64/o2/gbe11-registers-configuration
 board /mips64/o2/serial-a
 board /mips64/o2/configuration
+board /mips64/o2/processor-selection
 board /mips64/o2/banked-configuration
 board /mips64/o2/banked-approx-configuration
 board /mips64/o2/empty-renderer-configuration

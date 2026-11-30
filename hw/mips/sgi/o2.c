@@ -70,7 +70,6 @@
 #define TYPE_O2_PRIVATE_ROUTER "o2-private-router"
 #define O2_RESET_ROM_VADDR 0xffffffffbfc00000ULL
 #define O2_PRIVATE_POLL_NS (1 * SCALE_MS)
-#define O2_PROM_SB64_RESET_MODE 0x00198603
 /* The identity chip's memory, DS2502 data bytes. */
 #define O2_IDENTITY_SIZE 128
 /*
@@ -125,7 +124,7 @@ typedef struct O2MachineState {
     bool rom_at29c040a;
     bool banked_ram;
     bool product;
-    bool o2plus;
+    char *processor_name;
     bool test_properties_set;
     bool reset_low_ram_approx;
     bool empty_renderer_status;
@@ -1396,12 +1395,6 @@ static void o2_product_instance_init(Object *obj)
     o2_add_test_properties(obj);
 }
 
-static void o2plus_instance_init(Object *obj)
-{
-    o2_product_instance_init(obj);
-    ((O2MachineState *)obj)->o2plus = true;
-}
-
 static void o2_apply_product_defaults(O2MachineState *s)
 {
     s->banked_ram = true;
@@ -1527,6 +1520,11 @@ static void o2_set_identity_inputs(DeviceState *mace, O2MachineState *s,
     }
 }
 
+static const SGIModelTopology *o2_topology(const char *product)
+{
+    return sgi_model_product_topology(sgi_machines(), product, product);
+}
+
 /*
  * The NVRAM, clock record and boot flash the machine keeps in files are the
  * catalogue's node0-flash, node0-flash-state, nvram0 and nvram0-clock items.
@@ -1534,9 +1532,8 @@ static void o2_set_identity_inputs(DeviceState *mace, O2MachineState *s,
  */
 static bool o2_check_storage(O2MachineState *s, Error **errp)
 {
-    const char *product = s->o2plus ? "o2plus" : "o2";
-    const SGIModelTopology *chassis = sgi_model_product_topology(
-        sgi_machines(), product, product);
+    const char *product = MACHINE_GET_CLASS(s)->name;
+    const SGIModelTopology *chassis = o2_topology(product);
     const SGIModelTopology *model = chassis ?
         sgi_model_resolve_population(chassis, 0, errp) : NULL;
 
@@ -1584,6 +1581,7 @@ static void o2_instance_finalize(Object *obj)
     g_free(s->rom_at29_upper_lock);
     g_free(s->storage_event_file);
     g_free(s->mac);
+    g_free(s->processor_name);
     if (s->storage) {
         g_hash_table_destroy(s->storage);
     }
@@ -1598,10 +1596,80 @@ static void o2_test_device_reset(void *opaque, int n, int level)
     }
 }
 
+/* The processor module processor= names, else the product's default. */
+static const SGIModelProcessorOption *o2_find_option(
+    const O2MachineState *s, Error **errp)
+{
+    const SGIModelTopology *t = o2_topology(MACHINE_GET_CLASS(s)->name);
+
+    if (s->processor_name) {
+        return sgi_model_find_processor_option(t, s->processor_name, errp);
+    }
+    return t->processor_options->value;
+}
+
+static const SGIModelProcessor *o2_selected_processor(O2MachineState *s,
+                                                      MachineState *machine)
+{
+    const SGIModelProcessorOption *option = o2_find_option(s, &error_fatal);
+    const SGIModelProcessor *processor = option->assembly;
+    g_autofree char *cpu_model = cpu_model_from_type(machine->cpu_type);
+    const char *product = MACHINE_GET_CLASS(s)->name;
+
+    if (!g_str_equal(cpu_model, processor->kind)) {
+        error_report("%s: processor '%s' is an %s, but -cpu names %s; pass "
+                     "-cpu %s, or name a module of that part with processor=",
+                     product, processor->id, processor->kind, cpu_model,
+                     processor->kind);
+        exit(1);
+    }
+    return processor;
+}
+
+/* Apply the module's PRId, FPU id and reset word; refuse a -cpu moving them. */
+static void o2_apply_processor(O2MachineState *s, DeviceState *cpu_dev,
+                               const SGIModelProcessor *processor)
+{
+    const char *product = MACHINE_GET_CLASS(s)->name;
+    bool r12000 = object_property_find(OBJECT(cpu_dev), "r12000-prid");
+    const struct {
+        const char *property;
+        uint32_t value;
+    } inputs[] = {
+        { "r12000-prid", processor->prid },
+        { "r12000-fpu-id", processor->fpu_prid },
+        { "reset-mode", processor->mode_bits & 0x01ffffff },
+    };
+
+    /* The A-only CPU interface has no qualified O2+ module admission. */
+    if (r12000 && mips_r12000a_enabled(MIPS_CPU(cpu_dev))) {
+        error_report("%s requires r12000-variant=r12000", product);
+        exit(1);
+    }
+    sgi_cpu_apply_processor(cpu_dev, processor, &error_fatal);
+    if (!r12000) {
+        return;
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(inputs); i++) {
+        if (object_property_get_uint(OBJECT(cpu_dev), inputs[i].property,
+                                     &error_fatal) != inputs[i].value) {
+            error_report("%s requires %s=0x%x", product,
+                         inputs[i].property, inputs[i].value);
+            exit(1);
+        }
+    }
+    if (!object_property_get_bool(OBJECT(cpu_dev), "big-endian",
+                                  &error_fatal)) {
+        error_report("%s requires a big-endian CPU", product);
+        exit(1);
+    }
+}
+
 static void o2_init(MachineState *machine)
 {
     O2MachineState *s = (O2MachineState *)machine;
     Clock *cpuclk;
+    const SGIModelProcessor *processor;
     MIPSCPU *cpu;
     DeviceState *cpu_dev;
     DeviceState *crime;
@@ -1967,9 +2035,10 @@ static void o2_init(MachineState *machine)
         }
     }
 
+    processor = o2_selected_processor(s, machine);
     /* Catalogued speed; external SysClk and reset straps are unknown. */
     cpuclk = clock_new(OBJECT(machine), "cpu-refclk");
-    clock_set_hz(cpuclk, (s->o2plus ? 400 : 195) * 1000 * 1000);
+    clock_set_hz(cpuclk, processor->clock_hz);
     s->cpuclk = cpuclk;
     memory_region_init(&s->cpu_uncached, OBJECT(machine),
                        "o2.cpu-uncached", UINT64_MAX);
@@ -1984,60 +2053,17 @@ static void o2_init(MachineState *machine)
                                 1ULL << MIPS_UNCACHED_WINDOW_SHIFT,
                                 &s->cpu_uncached_physical);
     cpu_dev = qdev_new(machine->cpu_type);
-    if (s->o2plus) {
-        /*
-         * The selected O2+ module's part (docs/system/mips/sgi/ip32.rst),
-         * applied as every board applies its catalogue processor; the
-         * catalogue compiler refuses an o2plus assembly that differs.
-         * A -cpu value that differs is refused: the module admits only
-         * this one.
-         */
-        static const SGIModelProcessor o2plus_cpu = {
-            .id = (char *)"cpu0", .kind = (char *)"R12000",
-            .has_prid = true, .prid = 0xe35,
-            .has_fpu_prid = true, .fpu_prid = 0x900,
-            .has_mode_bits = true, .mode_bits = 0x011a8603,
-            .clock_hz = 400000000, .cache_mib = 2,
-        };
-        static const struct {
-            const char *property;
-            uint32_t value;
-        } inputs[] = {
-            { "r12000-prid", 0xe35 },
-            { "r12000-fpu-id", 0x900 },
-            { "reset-mode", 0x011a8603 },
-        };
-
-        /* The A-only CPU interface has no qualified O2+ module admission. */
-        if (mips_r12000a_enabled(MIPS_CPU(cpu_dev))) {
-            error_report("o2plus requires r12000-variant=r12000");
-            exit(1);
-        }
-        sgi_cpu_apply_processor(cpu_dev, &o2plus_cpu, &error_fatal);
-        for (unsigned i = 0; i < ARRAY_SIZE(inputs); i++) {
-            if (object_property_get_uint(OBJECT(cpu_dev), inputs[i].property,
-                                         &error_fatal) != inputs[i].value) {
-                error_report("o2plus requires %s=0x%x", inputs[i].property,
-                             inputs[i].value);
-                exit(1);
-            }
-        }
-        if (!object_property_get_bool(OBJECT(cpu_dev), "big-endian",
-                                      &error_fatal)) {
-            error_report("o2plus requires a big-endian CPU");
-            exit(1);
-        }
-    }
+    o2_apply_processor(s, cpu_dev, processor);
     qdev_connect_clock_in(cpu_dev, "clk-in", cpuclk);
     object_property_set_bool(OBJECT(cpu_dev), "big-endian", true,
                              &error_fatal);
-    if (s->prom_sb64_reset && !s->o2plus) {
+    if (s->prom_sb64_reset && g_str_equal(processor->kind, "R10000")) {
         if (MIPS_CPU(cpu_dev)->r10k_profile->reset_mode_set) {
             error_report("o2 prom-sb64-reset rejects CPU reset-mode");
             exit(1);
         }
         object_property_set_uint(OBJECT(cpu_dev), "reset-mode",
-                                 O2_PROM_SB64_RESET_MODE, &error_fatal);
+                                 processor->mode_bits, &error_fatal);
     }
     if (s->prom_private_window) {
         memory_region_init(&s->cpu_cached, OBJECT(machine),
@@ -2425,6 +2451,73 @@ static void o2_add_test_properties(Object *obj)
                              o2_set_prom_id_word);
 }
 
+static char *o2_get_processor(Object *obj, Error **errp)
+{
+    O2MachineState *s = (O2MachineState *)obj;
+
+    return g_strdup(s->processor_name ? s->processor_name : "");
+}
+
+static void o2_set_processor(Object *obj, const char *value, Error **errp)
+{
+    O2MachineState *s = (O2MachineState *)obj;
+
+    if (phase_check(PHASE_MACHINE_INITIALIZED)) {
+        error_setg(errp, "processor cannot change once the machine is built");
+        return;
+    }
+    g_free(s->processor_name);
+    s->processor_name = *value ? g_strdup(value) : NULL;
+}
+
+/* The CPU types of the parts @t offers, each once, NULL-terminated. */
+static const char **o2_cpu_types(const SGIModelTopology *t)
+{
+    const char **types;
+    unsigned count = 0;
+    unsigned n = 0;
+
+    for (const SGIModelProcessorOptionList *o = t->processor_options; o;
+         o = o->next) {
+        n++;
+    }
+    types = g_new0(const char *, n + 1);
+
+    for (const SGIModelProcessorOptionList *o = t->processor_options; o;
+         o = o->next) {
+        char *type = g_strconcat(o->value->assembly->kind,
+                                 MIPS_CPU_TYPE_SUFFIX, NULL);
+        unsigned i;
+
+        for (i = 0; i < count && !g_str_equal(types[i], type); i++) {
+        }
+        if (i < count) {
+            g_free(type);
+            continue;
+        }
+        types[count++] = type;
+    }
+    return types;
+}
+
+/* With no -cpu, the part of the module processor= names. */
+static const char *o2_get_default_cpu_type(const MachineState *ms)
+{
+    O2MachineState *s = (O2MachineState *)ms;
+    MachineClass *mc = MACHINE_GET_CLASS(ms);
+    const SGIModelProcessorOption *option = o2_find_option(s, NULL);
+
+    for (const char * const *type = mc->valid_cpu_types; option && *type;
+         type++) {
+        g_autofree char *model = cpu_model_from_type(*type);
+
+        if (g_str_equal(model, option->assembly->kind)) {
+            return *type;
+        }
+    }
+    return mc->valid_cpu_types[0];
+}
+
 static bool o2_get_register_test_profile(Object *obj, Error **errp)
 {
     return !((O2MachineState *)obj)->product;
@@ -2446,20 +2539,20 @@ static void o2_set_register_test_profile(Object *obj, bool value, Error **errp)
 /* O2 and O2+ differ only in catalogue data, so one class init serves both. */
 static void o2_class_init(ObjectClass *oc, const void *data)
 {
-    static const char * const r10000_types[] = {
-        MIPS_CPU_TYPE_NAME("R10000"), NULL,
-    };
-    static const char * const r12000_types[] = {
-        MIPS_CPU_TYPE_NAME("R12000"), NULL,
-    };
     const char *product = data;
-    const SGIModelTopology *t =
-        sgi_model_product_topology(sgi_machines(), product, product);
-    const char * const *cpu_types =
-        g_str_equal(product, "o2plus") ? r12000_types : r10000_types;
+    const SGIModelTopology *t = o2_topology(product);
+    const char **cpu_types;
     MachineClass *mc = MACHINE_CLASS(oc);
 
-    g_assert(t);
+    g_assert(t && t->processor_options);
+    /* The catalogue's offered parts are the CPU types the board takes. */
+    cpu_types = o2_cpu_types(t);
+    object_class_property_add_str(oc, "processor", o2_get_processor,
+                                  o2_set_processor);
+    object_class_property_set_description(oc, "processor",
+        "The processor module to fit, by catalogue id, one of the "
+        "product's offered modules; -cpu must name its part. Defaults to "
+        "the product's shipped module.");
     if (g_str_equal(product, "o2")) {
         object_class_property_add_bool(oc, "register-test-profile",
                                        o2_get_register_test_profile,
@@ -2506,6 +2599,7 @@ static void o2_class_init(ObjectClass *oc, const void *data)
     mc->hotplug_allowed = o2_hotplug_allowed;
     mc->valid_cpu_types = cpu_types;
     mc->default_cpu_type = cpu_types[0];
+    mc->get_default_cpu_type = o2_get_default_cpu_type;
     mc->default_cpus = 1;
     mc->max_cpus = 1;
     mc->default_ram_size = O2_RAM_BANKED_SIZE;
@@ -2556,7 +2650,7 @@ static const TypeInfo o2_machine_types[] = {
         .name = MACHINE_TYPE_NAME("o2plus"),
         .parent = TYPE_MACHINE,
         .instance_size = sizeof(O2MachineState),
-        .instance_init = o2plus_instance_init,
+        .instance_init = o2_product_instance_init,
         .instance_finalize = o2_instance_finalize,
         .class_init = o2_class_init,
         .class_data = "o2plus",

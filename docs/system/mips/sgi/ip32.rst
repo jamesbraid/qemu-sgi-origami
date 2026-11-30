@@ -83,6 +83,10 @@ board.
      - exactly 1 GiB
      - a model selection (:ref:`sgi-ip32-o2plus`); the R10000 is refused
 
+``processor=`` names the catalogue's processor module by id
+(``r10000-195mhz-1mb``, ``r12000-400mhz-2mb``). Each product offers only
+its own, and ``-cpu`` must name that module's part.
+
 Every other part is the same in both. The catalogue's configurations
 ``o2`` and ``o2plus`` (``hw/mips/sgi/models/o2.yaml`` and
 ``o2plus.yaml``) describe these two selections.
