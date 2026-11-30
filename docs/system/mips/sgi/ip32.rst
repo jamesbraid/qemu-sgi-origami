@@ -578,7 +578,8 @@ The test that tells the choice apart is that a guest reads the supplied
 level and lock states back (``sgi-o2-platform-inputs-test.c`` and
 ``sgi-o2-rom-test.c``). ``--set NAME=VALUE`` overrides each. The machine
 itself still refuses to start without them, so a launcher must pass the
-catalogue's values.
+catalogue's values. Each default is an *approximation*, approved by the
+owner 2026-11-29 (:ref:`sgi-ip32-approvals`).
 
 The identity chip MACE reads back (:doc:`hardware/mace`) is built from the
 machine's identity properties, so it needs no input of its own
@@ -886,6 +887,31 @@ The machine differs from these. These are model limits:
    * - Parallel port
      - fitted
      - absent
+
+.. _sgi-ip32-approvals:
+
+Approved approximations
+=======================
+
+These defaults of the O2 models are approximations that no source settles.
+Each is an *approximation*, approved by the owner 2026-11-29, directly:
+
+- the R5000 module's EC 0 and EP 0 (:ref:`sgi-ip32-r5000`);
+- the 270 MHz R12000 module's SysClkDiv, EC 5, and the DSD bit of the R12000
+  words (:ref:`sgi-ip32-o2plus`, :ref:`sgi-ip32-cpu-modules-straps`);
+- ``password-clear-input=1``, ``rom-at29c040a-protection=disabled``,
+  ``rom-at29c040a-lower-lock=unlocked`` and
+  ``rom-at29c040a-upper-lock=unlocked`` (:ref:`sgi-ip32-firmware`).
+
+On 2026-11-29 the owner decided that the four CPU straps (R5000 EC and EP,
+R12000 DSD and SysClkDiv) are fixed module data. They are not catalogue
+settings, the launcher passes none of them, and the ``x-`` CPU properties
+stay as developer overrides. The four board settings above remain catalogue
+settings with these defaults.
+
+This records the owner's decision and is not independent review: a model
+change still needs a reviewer, and the approval says nothing about the
+real hardware, which the ratings above give.
 
 .. _sgi-ip32-limits:
 

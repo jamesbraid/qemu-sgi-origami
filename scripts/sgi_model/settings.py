@@ -196,17 +196,20 @@ DEFAULT_BASIS = {
     "password-clear-input": (
         "The level of the IRIX boots that carry the option, so an "
         "approximation; whether the O2 fits the input, and its level, is "
-        "unknown (hardware/mace.rst)."),
+        "unknown (hardware/mace.rst). Approximated, approved by the owner "
+        "2026-11-29."),
     "rom-at29c040a-protection": (
         "The shipped Atmel part has protection off (hardware/at29c040a.rst), "
         "but the board's own power-up state is unknown, so an "
-        "approximation."),
+        "approximation. Approximated, approved by the owner 2026-11-29."),
     "rom-at29c040a-lower-lock": (
         "The state every working O2 boot has used, so an approximation; the "
-        "board's lock states are unknown (hardware/at29c040a.rst)."),
+        "board's lock states are unknown (hardware/at29c040a.rst). "
+        "Approximated, approved by the owner 2026-11-29."),
     "rom-at29c040a-upper-lock": (
         "The state every working O2 boot has used, so an approximation; the "
-        "board's lock states are unknown (hardware/at29c040a.rst)."),
+        "board's lock states are unknown (hardware/at29c040a.rst). "
+        "Approximated, approved by the owner 2026-11-29."),
     "origin300-l1cmd-compat": (
         "The machine property's own default, off; the commands it "
         "enables are an approximation (hardware/l1.rst)."),

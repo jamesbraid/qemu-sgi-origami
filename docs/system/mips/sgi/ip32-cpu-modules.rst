@@ -649,7 +649,10 @@ the module's data, a model choice and an *approximation*. A guest reads the
 choice, not a measured strap, and each real value is *unknown*. The test that
 tells the choice from other legal values is the Config0 read-back of a launch
 that passes no strap. The ``x-`` properties on the CPU override the choice for
-development only. No catalogue setting or launcher option names them.
+development only. No catalogue setting or launcher option names them. Each
+value is an *approximation*, approved by the owner 2026-11-29, and fixed
+module data by the owner's decision of 2026-11-29
+(:ref:`sgi-ip32-approvals`).
 
 .. list-table::
    :header-rows: 1
