@@ -27,7 +27,10 @@ layer:
         cache_mib: 2
         processor_identification: '0x00000e35'
         fpu_identification: '0x00000900'
-        reset_mode_bits: '0x011a8603'
+        reset_mode_bits: '0x011a8e03'
+        notes: >-
+          EC 7 (divide-by-4) and SC code 3 are inferred readings. DSD set is
+          an approximation: no source gives the module's DSD strap.
       provenance: derived
       sources: ["qemu:docs/system/mips/sgi/ip32.rst#sgi-ip32-o2plus"]
     - part: r5000

@@ -4,6 +4,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/units.h"
+#include "qemu/bitops.h"
 #include "qemu/cutils.h"
 #include "qemu/log.h"
 #include "qapi/error.h"
@@ -200,6 +201,43 @@ static void mips_r12000_property_set(Object *obj, Visitor *v,
     cpu->r10k_profile->set[field] = true;
 }
 
+/* DSD and SysClkDiv override the reset-mode word, which carries them. */
+static void mips_r12000_input_set(Object *obj, Visitor *v, const char *name,
+                                  void *opaque, Error **errp)
+{
+    R10KCPUProfile *profile = MIPS_CPU(obj)->r10k_profile;
+    bool dsd = opaque;
+    uint32_t value;
+
+    if (DEVICE(obj)->realized) {
+        error_setg(errp, "%s cannot change after CPU realization", name);
+        return;
+    }
+    if (!visit_type_uint32(v, name, &value, errp)) {
+        return;
+    }
+    if (value > (dsd ? 1 : 15)) {
+        error_setg(errp, "%s must be in 0..%d", name, dsd ? 1 : 15);
+        return;
+    }
+    if (dsd) {
+        profile->dsd = value;
+        profile->dsd_set = true;
+    } else {
+        profile->sysclk_div = value;
+        profile->sysclk_div_set = true;
+    }
+}
+
+static void mips_r12000_input_get(Object *obj, Visitor *v, const char *name,
+                                  void *opaque, Error **errp)
+{
+    R10KCPUProfile *profile = MIPS_CPU(obj)->r10k_profile;
+    uint32_t value = opaque ? profile->dsd : profile->sysclk_div;
+
+    visit_type_uint32(v, name, &value, errp);
+}
+
 bool mips_r12000a_enabled(const MIPSCPU *cpu)
 {
     return cpu->r10k_profile && cpu->r10k_profile->r12000a;
@@ -294,6 +332,14 @@ static bool mips_r12000_validate(MIPSCPU *cpu, Error **errp)
     if (!profile->reset_mode_set) {
         error_setg(errp, "R12000 requires reset-mode");
         return false;
+    }
+    if (profile->dsd_set) {
+        profile->reset_mode = deposit32(profile->reset_mode, 24, 1,
+                                        profile->dsd);
+    }
+    if (profile->sysclk_div_set) {
+        profile->reset_mode = deposit32(profile->reset_mode, CP0C0_R10K_EC, 4,
+                                        profile->sysclk_div);
     }
     mode = profile->reset_mode;
     ss = (mode >> CP0C0_R10K_SS) & 7;
@@ -410,6 +456,16 @@ void mips_r10k_cpu_class_init(ObjectClass *oc, const void *data)
                                       mips_r12000_property_set,
                                       NULL, (void *)i);
         }
+        object_class_property_add(oc, "r12000-dsd", "uint32", NULL,
+                                  mips_r12000_input_get,
+                                  mips_r12000_input_set, NULL, (void *)1);
+        object_class_property_set_description(oc, "r12000-dsd",
+            "Config DSD, bit 24, replacing the reset-mode word's");
+        object_class_property_add(oc, "r12000-sysclk-div", "uint32", NULL,
+                                  mips_r12000_input_get,
+                                  mips_r12000_input_set, NULL, NULL);
+        object_class_property_set_description(oc, "r12000-sysclk-div",
+            "Config SysClkDiv, bits 12:9, replacing the reset-mode word's");
     }
 }
 

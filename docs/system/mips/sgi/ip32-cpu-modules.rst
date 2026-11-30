@@ -80,8 +80,8 @@ The modules and the model
      - Value the model reports
    * - R5000, 200 MHz, 1 MiB
      - see :ref:`sgi-ip32-r5000`
-     - ``o2``, ``processor=r5000-200mhz-1mb``, with ``r5000-ec`` and
-       ``r5000-ep`` required
+     - ``o2``, ``processor=r5000-200mhz-1mb``, with EC and EP set to 0 by ``o2.c`` (the R5000 has no
+       reset word), approximations
      - PRId ``0x00002321``, FCR0 ``0x00002310``: a model selection,
        *approximation*
    * - RM5271, 300 MHz, 1 MiB
@@ -107,7 +107,7 @@ The modules and the model
        (:ref:`details <sgi-ip32-cpu-modules-r12000a>`)
      - ``R12000`` revision 3.5
      - ``o2plus``, with an R12000 identity and no A mode
-     - PRId ``0x00000e35``, FCR0 ``0x00000900``, reset word ``0x011a8603``:
+     - PRId ``0x00000e35``, FCR0 ``0x00000900``, reset word ``0x011a8e03``:
        each an *approximation*
 
 .. _sgi-ip32-cpu-modules-clock:
@@ -368,12 +368,13 @@ R12000A, 400 MHz
      - *observed*
      - ``hinv`` as above
 
-What the model reports for the 400 MHz module differs from the readings above in
-two places. Its reset word ``0x011a8603`` decodes as EC 3, SC 3, SS 2, SB 0,
-big-endian and bits 24:22 = ``100`` (DSD set). The inferred EC is 7
-(divide-by-4), so the model's EC 3 is an *approximation*. DSD set is an
-*approximation*: the module's Config bit 24 is *unknown*. The A mode of the CPU
-is refused, so the machine has a plain R12000 identity (:ref:`sgi-ip32-o2plus`).
+What the model reports for the 400 MHz module follows the readings above.
+Its reset word ``0x011a8e03`` decodes as DSD set, EC 7, SC 3, SS 2, SB 0 and
+big-endian. EC and SC are the inferred values. DSD, Config bit 24, is
+*unknown*; the word carries it set, an *approximation*
+(:ref:`sgi-ip32-o2plus` gives the evidence). The A mode of the CPU is
+refused, so the machine has a plain R12000 identity
+(:ref:`sgi-ip32-o2plus`).
 
 .. _sgi-ip32-cpu-modules-open:
 
