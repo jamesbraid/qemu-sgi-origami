@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+//! CRIME render commands: owners are tried in a fixed order, each declining
+//! what is not its own before any host call so the C path can take it.
+
+use std::ffi::{c_char, c_uint, CStr};
+
+use crate::color::{DRAWMODE, WORDS};
+use crate::gl_transfer::{self, Tlbs};
+use crate::mte::{CHost, CrimeOutcome, Host, NoteSink, Outcome, RamPort};
+use crate::two_d;
+
+pub(crate) const BUFMODE_SRC: usize = 0;
+pub(crate) const BUFMODE_DST: usize = 0x08 / 4;
+pub(crate) const CLIPMODE: usize = 0x10 / 4;
+pub(crate) const SCRMASK: usize = 0x20 / 4;
+pub(crate) const SCISSOR: usize = 0x48 / 4;
+pub(crate) const WINOFFSET_SRC: usize = 0x50 / 4;
+pub(crate) const WINOFFSET_DST: usize = 0x58 / 4;
+pub(crate) const PRIMITIVE: usize = 0x60 / 4;
+pub(crate) const VERTEX_X: usize = 0x70 / 4;
+pub(crate) const XFER_SRC_ADDR: usize = 0xa0 / 4;
+pub(crate) const XFER_SRC_XSTEP: usize = 0xa8 / 4;
+pub(crate) const XFER_SRC_YSTEP: usize = 0xac / 4;
+pub(crate) const XFER_DST_ADDR: usize = 0xb0 / 4;
+pub(crate) const XFER_DST_STRIDE: usize = 0xb4 / 4;
+pub(crate) const STIPPLE_MODE: usize = 0xc0 / 4;
+pub(crate) const STIPPLE_PATTERN: usize = 0xc4 / 4;
+pub(crate) const FG_COLOR: usize = 0xd0 / 4;
+pub(crate) const BG_COLOR: usize = 0xd8 / 4;
+pub(crate) const ALPHATEST: usize = 0x198 / 4;
+pub(crate) const LOGICOP: usize = 0x1b0 / 4;
+pub(crate) const COLORMASK: usize = 0x1b8 / 4;
+/// START writes of these words refuse every command but a GL line.
+pub(crate) const AA_START: [usize; 2] = [0x190 / 4, 0x194 / 4];
+
+pub(crate) const DRAW_LOGIC_OP: u32 = 1 << 9;
+pub(crate) const DRAW_BIT_MASK: u32 = 1 << 7;
+pub(crate) const DRAW_ALPHA_TEST: u32 = 1 << 11;
+pub(crate) const DRAW_SCISSOR: u32 = 1 << 20;
+pub(crate) const DRAW_PIXEL_XFER: u32 = 1 << 21;
+pub(crate) const DRAW_GL: u32 = 1 << 22;
+
+/// How a command is refused: the reason, with the parameter words in the
+/// log for `Dump`, or left to the C path for `Declined`.
+pub(crate) enum Refused {
+    Stop(&'static CStr),
+    Dump(&'static CStr),
+    Declined,
+}
+
+impl From<Refused> for Outcome {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::Stop(why) => Self::Stop(why),
+            Refused::Dump(why) => Self::StopDump(why),
+            Refused::Declined => Self::Declined,
+        }
+    }
+}
+
+/// What the primitive and draw words ask for.
+pub(crate) struct Kind {
+    pub(crate) draw: u32,
+    pub(crate) copy: bool,
+    /// One of the GL kinds: a GL point, line or rectangle, or a triangle.
+    pub(crate) native: bool,
+}
+
+impl Kind {
+    pub(crate) fn of(p: &[u64; WORDS]) -> Self {
+        let draw = p[DRAWMODE] as u32;
+        let opcode = p[PRIMITIVE] >> 24;
+        let gl = draw & DRAW_GL != 0;
+
+        Self {
+            draw,
+            copy: draw & DRAW_PIXEL_XFER != 0,
+            native: opcode == 2 || (opcode <= 3 && gl),
+        }
+    }
+}
+
+/// Window or screen rectangle, bounds as the register holds them.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Clip {
+    pub(crate) xmin: u32,
+    pub(crate) ymin: u32,
+    pub(crate) xmax: u32,
+    pub(crate) ymax: u32,
+}
+
+impl Clip {
+    pub(crate) fn new(value: u64) -> Self {
+        Self {
+            xmin: (value >> 48) as u32,
+            ymin: ((value >> 32) & 0xffff) as u32,
+            xmax: ((value >> 16) & 0xffff) as u32,
+            ymax: (value & 0xffff) as u32,
+        }
+    }
+
+    pub(crate) fn empty(&self) -> bool {
+        self.xmin > self.xmax || self.ymin > self.ymax
+    }
+
+    /// A negative coordinate compares as a huge unsigned one, as in the C.
+    pub(crate) fn contains(&self, x: i32, y: i32) -> bool {
+        let (x, y) = (x as u32, y as u32);
+        x >= self.xmin && x < self.xmax && y >= self.ymin && y < self.ymax
+    }
+}
+
+/// A buffer mode word the 2D engine draws: which buffer, and the bytes a
+/// pixel and a stored pixel take.
+#[derive(Clone, Copy)]
+pub(crate) struct Mode {
+    pub(crate) bank: u32,
+    pub(crate) bytes: u32,
+    pub(crate) stride: u32,
+}
+
+impl Mode {
+    pub(crate) fn new(raw: u32) -> Option<Self> {
+        let storage_depth = (raw >> 8) & 3;
+        let pixel_type = (raw >> 4) & 15;
+        let pixel_depth = (raw >> 2) & 3;
+        let bank = (raw >> 10) & 7;
+
+        if (bank >= 3 && bank != 4 && bank != 5) || raw & 3 != 0 {
+            return None;
+        }
+        let ok = if bank >= 4 {
+            pixel_type == 0 && pixel_depth == 0 && storage_depth == 0
+        } else {
+            (pixel_type == 0 && pixel_depth == 0 && (storage_depth == 0 || storage_depth == 2))
+                || (pixel_type == 2
+                    && storage_depth == pixel_depth
+                    && (pixel_depth == 1 || pixel_depth == 2))
+        };
+        ok.then_some(Self {
+            bank,
+            bytes: 1 << pixel_depth,
+            stride: 1 << storage_depth,
+        })
+    }
+}
+
+/// Whether a fragment of `color` passes the alpha test word `test`. The
+/// function field is at most 7: commands with a larger one are refused first.
+pub(crate) fn alpha_pass(color: u32, test: u32) -> bool {
+    let (alpha, reference) = (color as u8, test as u8);
+
+    match (test >> 8) & 15 {
+        0 => false,
+        1 => alpha < reference,
+        2 => alpha == reference,
+        3 => alpha <= reference,
+        4 => alpha > reference,
+        5 => alpha != reference,
+        6 => alpha >= reference,
+        7 => true,
+        _ => unreachable!("alpha functions above 7 are refused first"),
+    }
+}
+
+/// Run a render command if an owner takes it; `Declined` otherwise, nothing changed.
+/// `p` holds the prospective words, `start` the one a START wrote; publish `p` after `Ok`.
+pub fn commit<P: RamPort + NoteSink>(
+    port: &mut P,
+    tlbs: &Tlbs,
+    legacy: bool,
+    p: &[u64; WORDS],
+    start: Option<usize>,
+) -> Outcome {
+    match gl_transfer::commit(port, tlbs, legacy, p, start) {
+        Outcome::Declined => two_d::commit(port, tlbs, p, start),
+        taken => taken,
+    }
+}
+
+/// Run a render command. On `Stop` and `StopDump`, `*reason` is a static
+/// string; the C caller logs it, with `p` for a dump, and stops the VM.
+///
+/// # Safety
+/// `render_tlb` points to 192 words, `linear_tlb` to 32, `p` to 128, `host`
+/// to a valid `CrimeEngineHost` and `reason` to writable storage. The host
+/// callbacks must not touch the words.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_crime_render_commit(
+    render_tlb: *const u64,
+    linear_tlb: *const u64,
+    legacy: bool,
+    p: *const u64,
+    index: c_uint,
+    words: c_uint,
+    host: *const Host,
+    reason: *mut *const c_char,
+) -> CrimeOutcome {
+    // SAFETY: guaranteed by the caller.
+    let (tlbs, p, host) = unsafe {
+        (
+            Tlbs {
+                render: &*render_tlb.cast(),
+                linear: &*linear_tlb.cast(),
+            },
+            &*p.cast::<[u64; WORDS]>(),
+            &*host,
+        )
+    };
+    let start = (words != 0).then_some(index as usize);
+    let (outcome, why) = match commit(&mut CHost(host), &tlbs, legacy, p, start) {
+        Outcome::Ok => return CrimeOutcome::Ok,
+        Outcome::Declined => return CrimeOutcome::Declined,
+        Outcome::Stop(why) => (CrimeOutcome::Stop, why),
+        Outcome::StopDump(why) => (CrimeOutcome::StopDump, why),
+    };
+    // SAFETY: as above.
+    unsafe {
+        *reason = why.as_ptr();
+    }
+    outcome
+}

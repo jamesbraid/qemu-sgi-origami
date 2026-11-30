@@ -13,7 +13,7 @@ const SOURCE_FAILED: &CStr = c"validated source failed";
 const DESTINATION_FAILED: &CStr = c"validated destination failed";
 const WRITE_FAILED: &CStr = c"validated RAM write failed";
 const TRIANGLE_READ_FAILED: &CStr = c"validated triangle read failed";
-const COLOR_WRITE_FAILED: &CStr = c"validated color write failed";
+pub(crate) const COLOR_WRITE_FAILED: &CStr = c"validated color write failed";
 const SZ_WRITE_FAILED: &CStr = c"validated SZ write failed";
 
 /// Mirror of `CrimeRenderPixel` in `hw/mips/sgi/crime-engine-rust.h`.
@@ -190,7 +190,7 @@ pub fn execute_planned<P: RamPort>(
     port: &mut P,
     pixels: &mut [Pixel],
     bytes: u32,
-    packer: Option<(&Output, &[u64; WORDS])>,
+    packer: (&Output, &[u64; WORDS]),
     (operation, sz): (u32, bool),
 ) -> Result<(), &'static CStr> {
     let n = bytes as usize;
@@ -202,9 +202,13 @@ pub fn execute_planned<P: RamPort>(
             return Err(TRIANGLE_READ_FAILED);
         }
         let old = load_pixel(&data[..n]);
-        let source = packer.map_or(pixel.color, |(o, p)| {
-            color::pack(o, p, &components(pixel.color), old, (pixel.x, pixel.y))
-        });
+        let source = color::pack(
+            packer.0,
+            packer.1,
+            &components(pixel.color),
+            old,
+            (pixel.x, pixel.y),
+        );
         let result = rop(operation, source, old);
 
         pixel.color = (old & !pixel.mask) | (result & pixel.mask);
@@ -291,42 +295,12 @@ unsafe fn outcome(done: Result<(), &'static CStr>, reason: *mut *const c_char) -
     }
 }
 
-/// `sgi_crime_plan_execute`: draw a 2D plan.
+/// `sgi_crime_plan_execute_planned`: `p` holds the 128 prospective words.
 ///
 /// # Safety
-/// `pixels` as for `plan`, `host` a valid `CrimeEngineHost`, `reason`
-/// writable. The host callbacks must not touch `pixels`.
-#[no_mangle]
-pub unsafe extern "C" fn sgi_crime_plan_execute(
-    pixels: *const Pixel,
-    count: c_uint,
-    bytes: c_uint,
-    copy: bool,
-    operation: c_uint,
-    read_destination: bool,
-    host: *const Host,
-    reason: *mut *const c_char,
-) -> CrimeOutcome {
-    // SAFETY: guaranteed by the caller.
-    let (pixels, host) = unsafe { (plan(pixels, count), &*host) };
-    let done = execute(
-        &mut CHost(host),
-        pixels,
-        bytes,
-        (copy, operation, read_destination),
-    );
-
-    // SAFETY: as above.
-    unsafe { outcome(done, reason) }
-}
-
-/// `sgi_crime_plan_execute_planned`: `output` is null for final colours, else
-/// `p` holds the 128 prospective words.
-///
-/// # Safety
-/// `pixels` as for `plan`, but writable; `output` null or valid, `p` valid
-/// when `output` is not null, `host` a valid `CrimeEngineHost`, `reason`
-/// writable. The host callbacks must not touch `pixels`.
+/// `pixels` as for `plan`, but writable; `output` and `p` valid, `host` a
+/// valid `CrimeEngineHost`, `reason` writable. The host callbacks must not
+/// touch `pixels`.
 #[no_mangle]
 pub unsafe extern "C" fn sgi_crime_plan_execute_planned(
     pixels: *mut Pixel,
@@ -346,12 +320,7 @@ pub unsafe extern "C" fn sgi_crime_plan_execute_planned(
         unsafe { std::slice::from_raw_parts_mut(pixels, count as usize) }
     };
     // SAFETY: as above.
-    let (packer, host) = unsafe {
-        (
-            output.as_ref().map(|o| (o, &*p.cast::<[u64; WORDS]>())),
-            &*host,
-        )
-    };
+    let (packer, host) = unsafe { ((&*output, &*p.cast::<[u64; WORDS]>()), &*host) };
     let done = execute_planned(&mut CHost(host), pixels, bytes, packer, (operation, sz));
 
     // SAFETY: as above.
@@ -401,6 +370,31 @@ mod tests {
         fn note(&mut self, note: Note, args: [u64; 3]) {
             self.board.note(note, args);
         }
+    }
+
+    /// An output that hands colours through: RGBA8888 with no blend, dither
+    /// or mask words set.
+    fn through() -> (Output, [u64; WORDS]) {
+        let o = Output {
+            bank: 0,
+            bytes: 4,
+            format: RGBA8888,
+            shift: 0,
+            mask: u32::MAX,
+        };
+
+        (o, [0; WORDS])
+    }
+
+    /// Draw a four-byte plan with raster operation 3 and `through` colours.
+    fn planned<P: RamPort>(
+        port: &mut P,
+        pixels: &mut [Pixel],
+        sz: bool,
+    ) -> Result<(), &'static CStr> {
+        let (o, p) = through();
+
+        execute_planned(port, pixels, 4, (&o, &p), (3, sz))
     }
 
     fn at(id: u64, mask: u32) -> Pixel {
@@ -602,7 +596,7 @@ mod tests {
 
         (a.sz_address, a.sz_mask, a.sz_value) = (0x400, 1, 0xdead_beef);
         (b.sz_address, b.sz_mask, b.sz_value) = (0x408, 1, 0x0102_0304);
-        execute_planned(&mut port, &mut [a, skipped, b], 4, None, (3, true)).unwrap();
+        planned(&mut port, &mut [a, skipped, b], true).unwrap();
         assert_eq!(
             port.calls,
             [
@@ -624,9 +618,9 @@ mod tests {
 
         (p.sz_address, p.sz_mask, p.sz_value) = (0x400, 1, 0x5555_5555);
         let before = ram(&board, 0x400, 4);
-        execute_planned(&mut board, &mut [p], 4, None, (3, false)).unwrap();
+        planned(&mut board, &mut [p], false).unwrap();
         assert!(board.writes.is_empty());
-        execute_planned(&mut board, &mut [p], 4, None, (3, true)).unwrap();
+        planned(&mut board, &mut [p], true).unwrap();
         assert_ne!(ram(&board, 0x400, 4), before);
         assert_eq!(board.lengths(), [(0x400, 4)]);
     }
@@ -638,7 +632,7 @@ mod tests {
 
         board.fail_read_at = Some(1);
         assert_eq!(
-            execute_planned(&mut board, &mut pixels.clone(), 4, None, (3, false)),
+            planned(&mut board, &mut pixels.clone(), false),
             Err(TRIANGLE_READ_FAILED)
         );
         assert!(board.writes.is_empty());
@@ -653,10 +647,7 @@ mod tests {
             let mut board = Board::new();
 
             board.fail_write_at = Some(at_write);
-            assert_eq!(
-                execute_planned(&mut board, &mut [p], 4, None, (3, true)),
-                Err(why)
-            );
+            assert_eq!(planned(&mut board, &mut [p], true), Err(why));
         }
     }
 
@@ -676,7 +667,7 @@ mod tests {
         // No blend, dither or masks: the colour goes through unchanged.
         p[DRAWMODE] = 0;
         pixel.color = 0x8040_20ff;
-        execute_planned(&mut board, &mut [pixel], 4, Some((&o, &p)), (3, false)).unwrap();
+        execute_planned(&mut board, &mut [pixel], 4, (&o, &p), (3, false)).unwrap();
         assert_eq!(ram(&board, 0x100, 4), [0x80, 0x40, 0x20, 0xff]);
     }
 
@@ -741,6 +732,7 @@ mod tests {
             note: None,
         };
         let mut pixel = at(8, u32::MAX);
+        let (output, words) = through();
         let mut overlap = true;
         let mut reason: *const c_char = std::ptr::null();
 
@@ -758,17 +750,12 @@ mod tests {
             ));
             assert!(sgi_crime_plan_sz_unaliased(&pixel, 1, 4));
             assert!(matches!(
-                sgi_crime_plan_execute(&pixel, 1, 4, false, 3, true, &host, &mut reason),
-                CrimeOutcome::Ok
-            ));
-            assert_eq!(ram.bytes[8..12], [1, 2, 3, 4]);
-            assert!(matches!(
                 sgi_crime_plan_execute_planned(
                     std::ptr::null_mut(),
                     0,
                     4,
-                    std::ptr::null(),
-                    std::ptr::null(),
+                    &output,
+                    words.as_ptr(),
                     3,
                     false,
                     &host,
@@ -782,8 +769,8 @@ mod tests {
                     &mut pixel,
                     1,
                     4,
-                    std::ptr::null(),
-                    std::ptr::null(),
+                    &output,
+                    words.as_ptr(),
                     3,
                     false,
                     &host,

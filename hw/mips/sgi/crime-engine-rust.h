@@ -10,6 +10,7 @@ typedef enum CrimeOutcome {
     CRIME_OUTCOME_OK,
     CRIME_OUTCOME_STOP,         /* refused; *reason is a static string */
     CRIME_OUTCOME_DECLINED,
+    CRIME_OUTCOME_STOP_DUMP,    /* as STOP, and the shell logs the words */
 } CrimeOutcome;
 
 /* A tiled output buffer's format; the Rust mirror is color::Output. */
@@ -46,16 +47,16 @@ CrimeOutcome sgi_crime_mte_commit(CrimeTransferState *transfer,
                                   const char **reason);
 
 /*
- * rust/hw/mips/sgi-crime/src/gl_transfer.rs: GL RGBA transfers. p holds the
- * prospective parameter words; the caller publishes them after OK.
+ * Run a render command (render.rs). p holds the prospective parameter
+ * words; the caller publishes them after OK. DECLINED is never returned.
  */
-CrimeOutcome sgi_crime_gl_transfer_commit(const uint64_t *render_tlb,
-                                          const uint64_t *linear_tlb,
-                                          bool legacy_software,
-                                          const uint64_t *p, unsigned index,
-                                          unsigned words,
-                                          const CrimeEngineHost *host,
-                                          const char **reason);
+CrimeOutcome sgi_crime_render_commit(const uint64_t *render_tlb,
+                                     const uint64_t *linear_tlb,
+                                     bool legacy_software,
+                                     const uint64_t *p, unsigned index,
+                                     unsigned words,
+                                     const CrimeEngineHost *host,
+                                     const char **reason);
 
 /*
  * Whole-plan checks and commits (plan.rs): a false check refuses the plan; a
@@ -66,12 +67,7 @@ bool sgi_crime_plan_validate(const CrimeRenderPixel *pixels, unsigned count,
                              bool *overlap);
 bool sgi_crime_plan_sz_unaliased(const CrimeRenderPixel *pixels,
                                  unsigned count, unsigned bytes);
-CrimeOutcome sgi_crime_plan_execute(const CrimeRenderPixel *pixels,
-                                    unsigned count, unsigned bytes, bool copy,
-                                    unsigned operation, bool read_destination,
-                                    const CrimeEngineHost *host,
-                                    const char **reason);
-/* output NULL: the colours are final; else p holds the 128 words. */
+/* p holds the 128 prospective words, for the output format's blend. */
 CrimeOutcome sgi_crime_plan_execute_planned(CrimeRenderPixel *pixels,
                                             unsigned count, unsigned bytes,
                                             const CrimeTriangleOutput *output,

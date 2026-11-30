@@ -65,6 +65,8 @@ pub enum Note {
     LinearClearSuppressed = 1,
     /// Primitive word, its ignored bits.
     GlTransferReserved = 2,
+    /// Kind (0 point, 1 line, 3 rectangle), fragments dropped. 3 is the shell's.
+    FragmentsSuppressed = 4,
 }
 
 /// RAM as the board decodes it. Every address is a bus address.
@@ -87,6 +89,9 @@ pub enum Outcome {
     Ok,
     /// Refused; the shell logs the reason and stops the VM.
     Stop(&'static CStr),
+    /// As `Stop`, and the log carries the parameter words, the written value
+    /// and its size.
+    StopDump(&'static CStr),
     /// Not this engine's command, so the C path takes it. Changes nothing.
     Declined,
 }
@@ -135,6 +140,17 @@ pub(crate) fn reserve<T>(len: usize) -> Option<Vec<T>> {
     let mut v = Vec::new();
     v.try_reserve_exact(len).ok()?;
     Some(v)
+}
+
+/// Append to `v`, or `None` if the host is out of memory.
+pub(crate) fn try_push<T>(v: &mut Vec<T>, item: T) -> Option<()> {
+    #[cfg(test)]
+    if FAIL_ALLOCATION.with(std::cell::Cell::get) {
+        return None;
+    }
+    v.try_reserve(1).ok()?;
+    v.push(item);
+    Some(())
 }
 
 #[cfg(test)]
@@ -476,6 +492,7 @@ pub enum CrimeOutcome {
     Ok = 0,
     Stop = 1,
     Declined = 2,
+    StopDump = 3,
 }
 
 /// Run one transfer command. On `Stop`, `*reason` is a static string.
