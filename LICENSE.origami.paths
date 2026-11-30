@@ -76,6 +76,7 @@ docs/system/mips/sgi/hardware/ioc3-boards.rst
 docs/system/mips/sgi/hardware/ioc3.rst
 docs/system/mips/sgi/ip30.rst
 docs/system/mips/sgi/ip32.rst
+docs/system/mips/sgi/ip32-cpu-modules.rst
 docs/system/mips/sgi/ip35.rst
 docs/system/mips/sgi/ip53.rst
 docs/system/mips/sgi/hardware/sn2-l1.rst

@@ -51,6 +51,7 @@ each platform page covers its own products.
    ip27
    ip30
    ip32
+   ip32-cpu-modules
    ip35
    ip53
    identity
