@@ -82,7 +82,7 @@ Family members and selection
      - 1 MiB, 128-byte blocks
    * - ``R12000``
      - ``octane2``; ``origin200`` with its 270 MHz processor;
-       ``origin3000`` C-bricks; ``o2`` with ``variant=o2plus``
+       ``origin3000`` C-bricks; ``o2plus``
      - ``r12000-prid`` and ``r12000-fpu-id``, required
      - ``reset-mode``, required
      - none: the reset mode word's SS and SB fields set it

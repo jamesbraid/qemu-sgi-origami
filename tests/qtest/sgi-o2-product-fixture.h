@@ -40,7 +40,7 @@ static inline void o2_product_prepare(O2ProductTest *t)
 
 static inline void o2_product_select_plus(O2ProductTest *t)
 {
-    char *machine = g_strdup_printf("%s,variant=o2plus", t->machine);
+    char *machine = g_strdup_printf("o2plus%s", t->machine + strlen("o2"));
 
     g_free(t->machine);
     t->machine = machine;

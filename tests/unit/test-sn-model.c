@@ -1883,41 +1883,23 @@ static void test_resolve_selection(void)
                     "octane,topology=octane,nodes=1");
 }
 
-static void test_resolve_ip32_variants(void)
+static void test_resolve_ip32_products(void)
 {
     const SGIModelOffering *offering;
 
     offering = resolve("o2", &error_abort);
     g_assert_cmpstr(offering->topology, ==, "o2");
-    offering = resolve("o2,variant=o2", &error_abort);
     g_assert_cmpstr(offering->machine_options, ==, "o2");
-    offering = resolve("o2,variant=o2plus", &error_abort);
+    offering = resolve("o2plus", &error_abort);
+    g_assert_cmpstr(offering->product, ==, "o2plus");
     g_assert_cmpstr(offering->topology, ==, "o2plus");
-    g_assert_cmpstr(offering->machine_options, ==, "o2,variant=o2plus");
-    offering = resolve("o2,topology=o2plus,variant=o2plus,nodes=1",
-                       &error_abort);
-    g_assert_cmpstr(offering->topology, ==, "o2plus");
+    g_assert_cmpstr(offering->machine_options, ==, "o2plus");
 
-    assert_refused("o2,variant=unknown", "o2 has no variant 'unknown'");
-    assert_refused("o2,variant=origin200", "o2 has no variant 'origin200'");
-    assert_refused("o2,variant=", "o2 has no variant ''");
-    assert_refused("origin200,variant=o2plus",
-                   "origin200 does not offer variant selection");
-    assert_refused("octane2,variant=o2plus",
-                   "octane2 does not offer variant selection");
-    assert_refused("o2,variant=o2plus,variant=o2plus",
-                   "variant must be specified only once");
-    assert_refused("o2,variant=o2,variant=o2plus",
-                   "variant must be specified only once");
-    assert_refused("o2,variant=o2plus,topology=o2",
-                   "variant 'o2plus' conflicts with topology 'o2'");
-    assert_refused("o2,variant=o2,topology=o2plus",
-                   "variant 'o2' conflicts with topology 'o2plus'");
-    assert_refused("o2,variant.0=o2plus", "variant must be a string");
-    assert_refused("o2,variant=o2plus,topology.0=o2plus",
-                   "topology must be a string");
-    assert_refused("o2,variant=o2plus,,variant=o2",
-                   "o2 has no variant 'o2plus,variant=o2'");
+    assert_refused("o2,variant=o2plus", "machine option 'variant' is not "
+                   "part of a catalogue selection; give only the machine, "
+                   "topology=, nodes=, population= or processor=");
+    assert_refused("o2,topology=o2plus", "o2 has no topology 'o2plus'");
+    assert_refused("o2plus,topology=o2", "o2plus has no topology 'o2'");
 }
 
 /* Refusals carry the machine's own wording for the same selection. */
@@ -1938,8 +1920,7 @@ static void test_resolve_refusals(void)
     assert_refused("origin2000,baseio-preset=io6g",
                    "machine option 'baseio-preset' is not part of a "
                    "catalogue selection; give only the machine, "
-                   "topology=, nodes=, population=, processor= or an "
-                   "offered variant=");
+                   "topology=, nodes=, population= or processor=");
     assert_refused("topology=origin200",
                    "no machine named in 'topology=origin200'");
 }
@@ -2193,8 +2174,8 @@ int main(int argc, char **argv)
     g_test_add_func("/sn-model/resolve/every-offering",
                     test_resolve_every_offering);
     g_test_add_func("/sn-model/resolve/selection", test_resolve_selection);
-    g_test_add_func("/sn-model/resolve/ip32-variants",
-                    test_resolve_ip32_variants);
+    g_test_add_func("/sn-model/resolve/ip32-products",
+                    test_resolve_ip32_products);
     g_test_add_func("/sn-model/resolve/refusals", test_resolve_refusals);
     g_test_add_func("/sn-model/resolve/product-scope",
                     test_resolve_product_scope);

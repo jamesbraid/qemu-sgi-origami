@@ -950,7 +950,9 @@ static GPtrArray *catalogue_cases(void)
         c = g_new0(MachineCase, 1);
         c->name = g_strdup(t->data);
         c->ip35 = boot_flash_is_ip35(offering);
-        c->ip32 = g_str_equal(qdict_get_str(offering, "product"), "o2");
+        c->ip32 = qdict_haskey(offering, "launch-recipe") &&
+                  g_str_equal(qdict_get_str(offering, "launch-recipe"),
+                              "ip32");
         c->storage = extra && extra->storage;
         c->io9 = extra && extra->io9;
         c->unmarked = extra && extra->unmarked;

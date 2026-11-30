@@ -954,7 +954,7 @@
         1
       ],
       "default-cpu-model": "R12000",
-      "default-topology": "o2",
+      "default-topology": "o2plus",
       "devices": {
         "audio": {
           "device": "sgi-mace",
@@ -967,7 +967,7 @@
       "dimms-per-node": [
         8
       ],
-      "display-name": "O2+ R12000A functional profile",
+      "display-name": "O2+ functional profile",
       "firmware": {
         "argument": "rom-image=",
         "kind": "ip32-prom",
@@ -988,7 +988,7 @@
         "netboot"
       ],
       "launch-recipe": "ip32",
-      "machine-options": "o2,variant=o2plus",
+      "machine-options": "o2plus",
       "memory-per-node-mib": {
         "accepted": [
           1024
@@ -1022,7 +1022,7 @@
         "id": "cpu0",
         "part": "R12000"
       },
-      "product": "o2",
+      "product": "o2plus",
       "prom-dialogue": "none",
       "resources": [],
       "scsi-adapters": [
@@ -52280,10 +52280,11 @@
       "console": 0,
       "controllers": [],
       "crossbars": [],
-      "description": "SGI O2+ R12000A (IP32)",
+      "description": "SGI O2+ (IP32)",
       "generation": "ip32",
       "io-boards": [],
       "junk-uart": -1,
+      "machine-default": true,
       "modules": [],
       "name": "o2plus",
       "node-populations": [
@@ -52343,7 +52344,7 @@
           "slave-role": false
         }
       ],
-      "product": "o2",
+      "product": "o2plus",
       "routers": [],
       "xio-attachments": [],
       "xio-slots": []

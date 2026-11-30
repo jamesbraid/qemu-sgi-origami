@@ -8,7 +8,6 @@
 #include "qapi/util.h"
 #include "qemu/cutils.h"
 #include "qemu/keyval.h"
-#include "qemu/option.h"
 #include "qobject/qdict.h"
 #include "hw/mips/sgi/sgi-machines.h"
 #include "hw/nvram/sgi-elsc-nvram.h"
@@ -1281,30 +1280,6 @@ static const char *sgi_model_offered_default(const SGIMachines *machines,
     return NULL;
 }
 
-/* keyval_parse() keeps the last value, so check repeated selectors first. */
-static bool sgi_model_check_variant_once(const char *options, Error **errp)
-{
-    const char *next = options;
-    bool seen = false;
-
-    while (*next) {
-        g_autofree char *field = NULL;
-
-        next = get_opt_value(next, &field);
-        if (g_str_has_prefix(field, "variant=")) {
-            if (seen) {
-                error_setg(errp, "variant must be specified only once");
-                return false;
-            }
-            seen = true;
-        }
-        if (*next) {
-            next++;
-        }
-    }
-    return true;
-}
-
 /* Whether @offering's per-node CPU counts are @text's ("4:2"). */
 static bool sgi_model_offering_has_population(
     const SGIModelOffering *offering, const char *text)
@@ -1334,7 +1309,7 @@ const SGIModelOffering *sgi_model_resolve_options(const SGIMachines *machines,
     const SGIModelOfferingList *entry;
     const SGIModelTopology *chassis, *view;
     const QDictEntry *option;
-    const char *product, *name, *nodes_text, *processor, *variant;
+    const char *product, *name, *nodes_text, *processor;
     const char *population;
     uint64_t nodes = 0;
 
@@ -1347,12 +1322,10 @@ const SGIModelOffering *sgi_model_resolve_options(const SGIMachines *machines,
 
         if (!g_str_equal(key, "type") && !g_str_equal(key, "topology") &&
             !g_str_equal(key, "nodes") && !g_str_equal(key, "processor") &&
-            !g_str_equal(key, "variant") &&
             !g_str_equal(key, "population")) {
             error_setg(errp, "machine option '%s' is not part of a "
                        "catalogue selection; give only the machine, "
-                       "topology=, nodes=, population=, processor= or "
-                       "an offered variant=", key);
+                       "topology=, nodes=, population= or processor=", key);
             return NULL;
         }
     }
@@ -1362,34 +1335,6 @@ const SGIModelOffering *sgi_model_resolve_options(const SGIMachines *machines,
         return NULL;
     }
     name = qdict_get_try_str(args, "topology");
-    variant = qdict_get_try_str(args, "variant");
-    if (qdict_haskey(args, "variant")) {
-        if (!variant) {
-            error_setg(errp, "variant must be a string");
-            return NULL;
-        }
-        if (!sgi_model_check_variant_once(options, errp)) {
-            return NULL;
-        }
-        if (!g_str_equal(product, "o2")) {
-            error_setg(errp, "%s does not offer variant selection", product);
-            return NULL;
-        }
-        if (!g_str_equal(variant, "o2") && !g_str_equal(variant, "o2plus")) {
-            error_setg(errp, "o2 has no variant '%s'", variant);
-            return NULL;
-        }
-        if (qdict_haskey(args, "topology") && !name) {
-            error_setg(errp, "topology must be a string");
-            return NULL;
-        }
-        if (name && !g_str_equal(name, variant)) {
-            error_setg(errp, "variant '%s' conflicts with topology '%s'",
-                       variant, name);
-            return NULL;
-        }
-        name = variant;
-    }
     if (!name) {
         name = sgi_model_offered_default(machines, product);
         if (!name) {

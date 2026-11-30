@@ -925,9 +925,9 @@ static void test_fallback_no_loader(void)
 static void test_properties_on_every_machine(void)
 {
     static const char *const machines[] = {
-        "octane", "octane2", "o2", "origin200", "origin2000", "onyx2",
-        "origin300", "origin3000", "origin350", "onyx4", "onyx350", "tezro",
-        "fuel",
+        "octane", "octane2", "o2", "o2plus", "origin200", "origin2000",
+        "onyx2", "origin300", "origin3000", "origin350", "onyx4", "onyx350",
+        "tezro", "fuel",
     };
     QTestState *qts = qtest_init("-machine none");
 

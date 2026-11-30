@@ -25,7 +25,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-128p", "origin3800-256p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "f817bdf7396cce0522ea238e693a4b694ab9b38f1973a1272e45c8139d0739d7"
+    "e678efc9d16d27c55a53a6e1b88625f8c3a5329fda79a3a2ea21c8632eb5e7e7"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -670,8 +670,7 @@ class StorageTests(unittest.TestCase):
                     continue
                 if offering.get("launch-recipe") == "ip32":
                     self.assertEqual(offering["machine-options"],
-                                     "o2" if offering["topology"] == "o2"
-                                     else "o2,variant=o2plus")
+                                     offering["product"])
                     self.assertEqual(
                         [(item["name"], item["size"], item["initial"])
                          for item in offering["storage"]],
@@ -813,7 +812,7 @@ class StorageTests(unittest.TestCase):
         for row in catalogue["offerings"]:
             with self.subTest(offering=row["id"]):
                 self.assertEqual(row["hostid-source"] == "o2",
-                                 row["product"] == "o2")
+                                 row["product"] in ("o2", "o2plus"))
                 self.assertIn(row["hostid-source"],
                               {"text", "module", "address", "o2", "none"})
                 self.assertIn("usb", row["devices"])
@@ -821,7 +820,7 @@ class StorageTests(unittest.TestCase):
                              if "serial" in line]
                 self.assertTrue(positions)
                 self.assertEqual(len(positions), len(set(positions)))
-                if row["product"] == "o2":
+                if row["product"] in ("o2", "o2plus"):
                     self.assertEqual(row["clock"]["icount-shifts"], [3])
                     self.assertEqual(row["clock"]["default-icount-shift"], 3)
 
@@ -1674,6 +1673,7 @@ class FuelTests(unittest.TestCase):
             "altix350": [],
             "magnum": [],
         }
+        expected["o2plus"] = expected["o2"]
         for row in catalogue["offerings"]:
             names = [item["name"] for item in row["settings"]]
             want = list(expected[row["product"]])
@@ -1714,7 +1714,7 @@ class FuelTests(unittest.TestCase):
                     # have the part, so there is no default to show.
                     self.assertNotIn("default", item)
                     self.assertFalse(item["required"])
-            if row["product"] == "o2":
+            if row["product"] in ("o2", "o2plus"):
                 self.assertEqual(
                     {item["name"] for item in row["settings"]
                      if item["required"]},

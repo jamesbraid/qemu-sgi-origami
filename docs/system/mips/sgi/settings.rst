@@ -131,6 +131,43 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - -M ``identity-eprom-file``
      - none
 
+``o2plus``
+----------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Setting
+     - Kind
+     - Slots
+     - Applied as
+     - Default
+   * - ``password-clear-input``
+     - enum (0, 1)
+     - none
+     - -M ``password-clear-input``
+     - required
+   * - ``rom-at29c040a-protection``
+     - enum (disabled, enabled)
+     - none
+     - -M ``rom-at29c040a-protection``
+     - required
+   * - ``rom-at29c040a-lower-lock``
+     - enum (unlocked, locked)
+     - none
+     - -M ``rom-at29c040a-lower-lock``
+     - required
+   * - ``rom-at29c040a-upper-lock``
+     - enum (unlocked, locked)
+     - none
+     - -M ``rom-at29c040a-upper-lock``
+     - required
+   * - ``identity-eprom-file``
+     - file
+     - none
+     - -M ``identity-eprom-file``
+     - none
+
 ``octane``
 ----------
 

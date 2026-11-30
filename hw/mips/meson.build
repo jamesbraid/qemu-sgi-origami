@@ -24,7 +24,7 @@ mips_ss.add(when: ['CONFIG_SGI_MACE', 'CONFIG_SGI_TEST_FIXTURES'],
                            '../../tests/qtest/fixtures/sgi-mace-audio.c',
                            '../../tests/qtest/fixtures/sgi-mace-i2c.c',
                            '../../tests/qtest/fixtures/sgi-mace-video.c'))
-mips_ss.add(when: 'CONFIG_SGI_O2_TEST', if_true: files('sgi/o2.c'))
+mips_ss.add(when: 'CONFIG_SGI_O2', if_true: files('sgi/o2.c'))
 mips_ss.add(when: 'CONFIG_SGI_SN0', if_true: files('sgi/sn0.c'))
 # These qtest-only fixtures live under tests/qtest, beside the qtest
 # programs that are their only consumer, and are pulled in here because
