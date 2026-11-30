@@ -51,19 +51,22 @@ slow_qtests = {
   'sgi-catalogue-launch-test': 900,
   # Three times its slowest CI full-run duration.
   'sgi-crime-mte-test': 690,
-  # Its 27 cases each start a Malta machine: 39 to 83 s alone in eleven runs on
-  # 2026-11-10, and 3 of 5 runs on a loaded host were killed at the 60 s
-  # default. About twice the slowest figure. It is listed with the
-  # SGI qtests so the budget does not move it to the slow suite and out of
-  # the pull-request checks.
-  'r5000-cpu-test': 180,
-  # 44.8 s in a four-process run of the queue's first qtest share, in the CI
-  # container, 2026-11-10, against the 60 s default; three times that,
-  # rounded up. Listed with the SGI qtests so the budget does not move it to
-  # the slow suite and out of the pull-request checks.
-  'sgi-mace-eth-test': 150,
-  # 43.1 s in the same first-share run, against the 60 s default.
+  # Its 27 cases each start a Malta machine. Three times its slowest CI
+  # full-run duration.
+  'r5000-cpu-test': 370,
+  # 93 cases; three times its slowest CI full-run duration.
+  'sgi-mace-eth-test': 420,
+  # 43.1 s in a CI run of the queue's first share, against the 60 s default.
   'sgi-l1-pbay-test': 150,
+  # Three times the slowest CI full-run duration of each.
+  'display-shm-machine-test': 170,
+  'octane-pci-boards-test': 130,
+  'octane-restart-le-test': 120,
+  'r10000-identity-test': 160,
+  'sgi-display-shm-test': 150,
+  'sgi-gbe-test': 150,
+  'sgi-machine-init-test': 130,
+  'sn-node-population-test': 110,
   # 50 cases, each starting a machine; three times its slowest CI kill.
   'sn0-r10k-test': 280,
   # Group budgets: three times the slowest CI full-run duration of each.
@@ -101,7 +104,7 @@ slow_qtests = {
   'sgi-mgras-migration-test': 150,
   'sgi-mgras-pixels-test': 330,
   'sgi-mgras-texture-test': 1050,
-  'sgi-migration-roundtrip-test': 170,
+  'sgi-migration-roundtrip-test': 480,
   # Both were killed at the 60 s default in loaded CI full runs, 2026-11-20,
   # with the DMA group at 54 s in another; twice the default.
   'sgi-o2-rom-test': 120,
@@ -248,7 +251,7 @@ slow_qtests = {
   'sn1-odyssey-test-texture-2d-stored': 630,
   'sn1-odyssey-test-texture-3d': 690,
   'sn1-xbridge-chip-test': 190,
-  'xframe-test': 70,
+  'xframe-test': 160,
   # Not yet re-measured: both run several times slower under meson's
   # MALLOC_PERTURB_ than alone, which is still being investigated.
   'sn0-baseio-test': 1090,
@@ -1290,8 +1293,11 @@ foreach dir : target_dirs
          protocol: 'tap',
          # The expanded 246-case AIC suite took 83-85s in completed runs.
          # Not in slow_qtests, which would move it to the slow suite. Three
-         # times its 105.8 s at load 80 to 110.
-         timeout: {'aic7880-test': 300, 'sgi-vice-msp-test': 330}.get(
+         # times its 105.8 s at load 80 to 110. sgi-mace-serial-dma-test and
+         # sgi-vice-test: three times their slowest CI full-run duration.
+         timeout: {'aic7880-test': 300, 'sgi-vice-msp-test': 330,
+                   'sgi-mace-serial-dma-test': 140,
+                   'sgi-vice-test': 150}.get(
                     test, slow_qtests.get(test, 60)),
          priority: test == 'sgi-replay-test' ? 1100 :
                    slow_qtests.get(test, 60),
