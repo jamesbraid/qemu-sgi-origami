@@ -27,6 +27,8 @@
 #include "qemu/units.h"
 #include "qom/object.h"
 #include "system/dma.h"
+#include "exec/target_page.h"
+#include "qemu/bitmap.h"
 
 #define TYPE_SGI_O2_GBE "sgi-o2-gbe"
 OBJECT_DECLARE_SIMPLE_TYPE(SGIO2GBEState, SGI_O2_GBE)
@@ -70,7 +72,7 @@ struct SGIO2GBEState {
     uint32_t vc[2];
     uint32_t palette_pending;
     GBEScan scan;
-    uint64_t frames, timer_ticks;
+    uint64_t frames, timer_ticks, rows_resolved;
     int64_t last_ns;
     uint64_t fraction;
     QEMUTimer *timer;
@@ -81,6 +83,10 @@ struct SGIO2GBEState {
     bitbang_i2c_interface i2c[2];
     uint8_t i2c_latch[2];
     Error *i2c_blocker;
+    /* False until a damage pass has run since reset, load or a RAM remap. */
+    bool damage_valid;
+    GPtrArray *logged;      /* RAM regions with dirty logging on */
+    MemoryListener topology;
 };
 
 static bool in_signal(SGIO2GBEState *s, unsigned index, unsigned p,
@@ -92,20 +98,28 @@ static bool in_signal(SGIO2GBEState *s, unsigned index, unsigned p,
     return n && gbe_distance(p, gbe_hi(reg), period) < n;
 }
 
-static bool dma_read(void *opaque, uint64_t addr, void *buf, size_t len)
+/* The offset in the linked RAM of a bus range, if it lies wholly inside. */
+static bool dma_offset(SGIO2GBEState *s, uint64_t addr, uint64_t len,
+                       uint64_t *offset)
 {
-    SGIO2GBEState *s = opaque;
     uint64_t base = s->dma_view == GBE_DMA_LEGACY ? 0 : 0x40000000;
     uint64_t limit = s->dma_view == GBE_DMA_LEGACY ? 0x10000000 : 0x80000000;
     uint64_t size = s->ram ? memory_region_size(s->ram) : 0;
-    uint64_t offset;
 
     if (!len || addr > UINT32_MAX || len > (1ULL << 32) - addr ||
         addr < base || addr + len > limit) {
-        goto invalid;
+        return false;
     }
-    offset = addr - base;
-    if (offset > size || len > size - offset ||
+    *offset = addr - base;
+    return *offset <= size && len <= size - *offset;
+}
+
+static bool dma_read(void *opaque, uint64_t addr, void *buf, size_t len)
+{
+    SGIO2GBEState *s = opaque;
+    uint64_t offset;
+
+    if (!dma_offset(s, addr, len, &offset) ||
         dma_memory_read(&s->dma_as, offset, buf, len,
                         MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
         goto invalid;
@@ -119,7 +133,8 @@ invalid:
     return false;
 }
 
-static void fetch_list(SGIO2GBEState *s, unsigned plane)
+/* Fetch a plane's tile list; true if it differs from the one it replaces. */
+static bool fetch_list(SGIO2GBEState *s, unsigned plane)
 {
     uint32_t shape = plane ? s->scan.ovr[0] : s->scan.frm[0];
     uint32_t control = plane ? s->scan.ovr[1] : s->scan.frm[2];
@@ -128,41 +143,270 @@ static void fetch_list(SGIO2GBEState *s, unsigned plane)
     uint32_t addr = control & ~31u;
     unsigned count = (whole + !!rhs) * DIV_ROUND_UP(height, 128);
     uint8_t bytes[GBE_LIST_ENTRIES * 2];
+    unsigned old = s->scan.list_count[plane];
+    bool changed = old != 0;
 
     s->scan.list_count[plane] = 0;
     s->scan.plane_fault[plane] = false;
     if (gbe_plane_held(&s->scan, plane) || !(control & 1)) {
-        return;
+        return changed;
     }
     if (rhs > 15 || !(whole || rhs) || !height ||
         (!plane && ((shape >> 13) & 3) == 3) ||
         count > GBE_LIST_ENTRIES || (addr & 8191) + count * 2 > 8192) {
         gbe_unsupported("plane geometry or descriptor extent");
         s->scan.plane_fault[plane] = true;
-        return;
+        return changed;
     }
     if (!dma_read(s, addr, bytes, count * 2)) {
         s->scan.plane_fault[plane] = true;
-        return;
+        return changed;
     }
+    changed = old != count;
     for (unsigned i = 0; i < count; i++) {
-        s->scan.lists[plane][i] = lduw_be_p(bytes + i * 2);
+        uint16_t entry = lduw_be_p(bytes + i * 2);
+
+        changed |= s->scan.lists[plane][i] != entry;
+        s->scan.lists[plane][i] = entry;
     }
     s->scan.list_count[plane] = count;
+    return changed;
+}
+
+#define GBE_TILE 0x10000u
+
+typedef struct GBESpan {
+    ram_addr_t key;
+    DirtyBitmapSnapshot *snap;
+} GBESpan;
+
+typedef struct GBEDirty {
+    GBESpan *spans;
+    unsigned n;
+    uint64_t span;
+    bool fresh;     /* logging was switched on, so earlier writes are unknown */
+} GBEDirty;
+
+/*
+ * A snapshot clears a whole span but resets TCG's TLB only for the range
+ * asked: ask for the span, clamped to the region, once per span.
+ */
+static DirtyBitmapSnapshot *span_snapshot(GBEDirty *g, MemoryRegion *mr,
+                                          hwaddr at)
+{
+    ram_addr_t base = memory_region_get_ram_addr(mr);
+    ram_addr_t key = (base + at) / g->span;
+    ram_addr_t lo = MAX(key * g->span, base);
+    ram_addr_t hi = MIN((key + 1) * g->span, base + memory_region_size(mr));
+
+    for (unsigned i = g->n; i > 0; i--) {
+        if (g->spans[i - 1].key == key) {
+            return g->spans[i - 1].snap;
+        }
+    }
+    g->spans[g->n].key = key;
+    g->spans[g->n].snap = memory_region_snapshot_and_clear_dirty(
+        mr, lo - base, hi - lo, DIRTY_MEMORY_VGA);
+    return g->spans[g->n++].snap;
+}
+
+/* A bank register can move RAM under the tiles with no write to it. */
+static void topology_commit(MemoryListener *l)
+{
+    SGIO2GBEState *s = container_of(l, SGIO2GBEState, topology);
+
+    s->damage_valid = false;
+}
+
+/*
+ * The 4 KiB pages of the 64 KiB at bus address addr written since the last
+ * pass; false unless it is all RAM.
+ */
+static bool tile_dirty(SGIO2GBEState *s, GBEDirty *g, uint64_t addr,
+                       uint16_t *pages)
+{
+    MemoryRegionSection sec;
+    uint64_t off;
+    bool ok = false;
+
+    *pages = 0;
+    if (!dma_offset(s, addr, GBE_TILE, &off)) {
+        return false;
+    }
+    sec = memory_region_find(s->ram, off, GBE_TILE);
+    if (sec.mr && memory_region_is_ram(sec.mr) &&
+        int128_get64(sec.size) == GBE_TILE) {
+        if (!g_ptr_array_find(s->logged, sec.mr, NULL)) {
+            memory_region_ref(sec.mr);
+            memory_region_set_log(sec.mr, true, DIRTY_MEMORY_VGA);
+            g_ptr_array_add(s->logged, sec.mr);
+            g->fresh = true;
+        }
+        for (unsigned pg = 0; pg < GBE_TILE / 4096; pg++) {
+            hwaddr at = sec.offset_within_region + pg * 4096;
+
+            if (memory_region_snapshot_get_dirty(
+                    sec.mr, span_snapshot(g, sec.mr, at), at, 4096)) {
+                *pages |= 1u << pg;
+            }
+        }
+        ok = true;
+    }
+    if (sec.mr) {
+        memory_region_unref(sec.mr);
+    }
+    return ok;
+}
+
+/*
+ * Mark the rows that read a written page; false if a plane's shape is one the
+ * resolver rejects.
+ */
+static bool damage_rows(GBEScan *sc, unsigned h, uint16_t *const pages[2],
+                        unsigned long *rows)
+{
+    unsigned xp = gbe_lo(sc->vt[1]), yp = gbe_hi(sc->vt[1]);
+    unsigned producer, ph;
+
+    if (gbe_hi(sc->vt[13]) > xp || gbe_lo(sc->vt[13]) > xp ||
+        gbe_hi(sc->vt[14]) > yp || gbe_lo(sc->vt[14]) > yp) {
+        return false;
+    }
+    producer = gbe_interval(sc, 13, gbe_hi(sc->vt[13]), gbe_lo(sc->vt[13]), xp);
+    ph = gbe_interval(sc, 14, gbe_hi(sc->vt[14]), gbe_lo(sc->vt[14]), yp);
+    producer = producer && producer + 2 <= xp ? producer + 2 : 0;
+    for (unsigned p = 0; p < 2 && producer >= 3; p++) {
+        uint32_t shape = p ? sc->ovr[0] : sc->frm[0];
+        unsigned depth = p ? 0 : (shape >> 13) & 3;
+        uint64_t width = (((shape >> 5) & 255) * 512 + (shape & 31) * 32) >>
+                         depth;
+        uint64_t tiles = ((shape >> 5) & 255) + !!(shape & 31);
+        uint64_t height = sc->frm[1] >> 16;
+
+        if (gbe_plane_held(sc, p) || !((p ? sc->ovr[1] : sc->frm[2]) & 1) ||
+            !sc->list_count[p]) {
+            continue;
+        }
+        if (!width || depth == 3) {
+            return false;
+        }
+        for (unsigned y = 0; y < h; y++) {
+            unsigned py = gbe_distance((gbe_lo(sc->vt[16]) + y) % yp,
+                                       gbe_hi(sc->vt[14]), yp);
+            uint64_t first = (uint64_t)py * producer;
+            uint64_t last = first + producer - 1;
+
+            for (uint64_t l = first / width;
+                 py < ph && l <= last / width; l++) {
+                uint64_t x0 = l == first / width ? first % width : 0;
+                uint64_t x1 = l == last / width ? last % width : width - 1;
+
+                if (l >= height) {
+                    return false;
+                }
+                for (uint64_t c = x0 >> (9 - depth); c <= x1 >> (9 - depth);
+                     c++) {
+                    uint64_t idx = l / 128 * tiles + c;
+
+                    if (idx >= sc->list_count[p]) {
+                        return false;
+                    }
+                    if ((pages[p][idx] >> (l % 128 / 8)) & 1) {
+                        set_bit(y, rows);
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+/*
+ * Mark only the rows whose RAM changed since the last pass, or all when that
+ * cannot be told; nothing to do while every row is still marked.
+ */
+static void damage_pass(SGIO2GBEState *s, bool full)
+{
+    SGIScanout *so = &s->scanout;
+    GBEScan *sc = &s->scan;
+    unsigned h = so->mode.height, n = sc->list_count[0] + sc->list_count[1];
+    unsigned xp = gbe_lo(sc->vt[1]), yp = gbe_hi(sc->vt[1]);
+    GBEDirty g = { .span = qemu_target_page_size() * BITS_PER_LONG };
+    g_autofree uint16_t *pages = NULL;
+    g_autofree unsigned long *rows = NULL;
+    uint16_t *list[2], mask = 0;
+    unsigned long y, end;
+
+    if (!so->frame || !h || bitmap_full(so->dirty, h)) {
+        return;
+    }
+    g.spans = g_new0(GBESpan, 2 * n + 4);
+    pages = g_new0(uint16_t, n + 1);
+    list[0] = pages;
+    list[1] = pages + sc->list_count[0];
+    full |= !s->damage_valid || !xp || !yp ||
+            sc->plane_fault[0] || sc->plane_fault[1] || sc->did_fault;
+    for (unsigned p = 0; p < 2; p++) {
+        if (gbe_plane_held(sc, p) || !((p ? sc->ovr[1] : sc->frm[2]) & 1)) {
+            continue;
+        }
+        for (unsigned i = 0; i < sc->list_count[p]; i++) {
+            mask = 0;
+            if (sc->lists[p][i] &&
+                !tile_dirty(s, &g, (uint64_t)sc->lists[p][i] << 16, &mask)) {
+                full = true;
+            }
+            list[p][i] = mask;
+        }
+    }
+    if (sc->fetched_did & BIT(16)) {
+        full |= !tile_dirty(s, &g, (uint64_t)(sc->fetched_did & 65535) << 16,
+                            &mask) || mask;
+    }
+    s->damage_valid = true;
+    full |= g.fresh;
+    if (!full) {
+        rows = bitmap_new(h);
+        full = !damage_rows(sc, h, list, rows);
+    }
+    for (unsigned i = 0; i < g.n; i++) {
+        g_free(g.spans[i].snap);
+    }
+    g_free(g.spans);
+    if (full) {
+        sgi_scanout_invalidate_all(so);
+        return;
+    }
+    for (y = find_first_bit(rows, h); y < h; y = find_next_bit(rows, h, end)) {
+        end = find_next_zero_bit(rows, h, y);
+        sgi_scanout_invalidate(so, y, end - y);
+    }
 }
 
 static void vertical_blank(SGIO2GBEState *s)
 {
+    /* The fetch below clears the faults, and the rows they blanked repaint. */
+    bool faulted = s->scan.plane_fault[0] || s->scan.plane_fault[1] ||
+                   s->scan.did_fault;
+
+    /* What the rows were last drawn from changes at this blank. */
+    bool moved = s->scan.ovr[1] != s->scan.ovr[2] ||
+                 s->scan.frm[2] != s->scan.frm[3] ||
+                 s->scan.fetched_did != s->scan.did[1];
+
     s->scan.ovr[1] = s->scan.ovr[2];
     s->scan.frm[2] = s->scan.frm[3];
     s->scan.did[0] = s->scan.did[1];
-    fetch_list(s, 0);
-    fetch_list(s, 1);
+    moved |= fetch_list(s, 0);
+    moved |= fetch_list(s, 1);
     s->scan.fetched_did = s->scan.did[0];
     s->scan.did_fault = false;
     memset(s->scan.did_valid, 0, sizeof(s->scan.did_valid));
     s->frames++;
-    sgi_scanout_invalidate_all(&s->scanout);
+    if (faulted) {
+        sgi_scanout_invalidate_all(&s->scanout);
+    }
+    damage_pass(s, moved);
 }
 
 /* Rational clocks retain sub-dot phase without accumulating rounded periods. */
@@ -447,6 +691,7 @@ static void resolve_row(void *opaque, unsigned y, uint32_t *dst)
         .clocked = clock_rate(s, &den) != 0,
     };
 
+    s->rows_resolved++;
     sgi_crime_gbe_resolve_row(&s->scan, &host, y, dst);
 }
 
@@ -615,11 +860,23 @@ static void write_shape(SGIO2GBEState *s, unsigned plane, uint32_t value)
     *shape = value & ((bit - 1) | (s->functional ? bit : 0));
 }
 
+/* Store v and mark the entry written; true if a pixel could change. */
+static bool table_store(uint32_t *slot, uint8_t *written, uint32_t v)
+{
+    bool changed = *slot != v || !(*written & 1);
+
+    *slot = v;
+    *written = 1;
+    return changed;
+}
+
 static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
 {
     SGIO2GBEState *s = opaque;
     uint32_t v = value;
     unsigned index;
+    /* Cleared by a stored field that keeps its value. */
+    bool changed = true;
     uint64_t old_den, old_num = clock_rate(s, &old_den);
     if (addr == 0x80000 || addr == 0x80004) {
         s->vc[(addr - 0x80000) / 4] = v & FIELDS;
@@ -629,7 +886,8 @@ static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
     if (addr >= 0x10000 && addr < 0x10050) {
         index = (addr - 0x10000) / 4;
         v &= index == 0 ? FREEZE | FIELDS : index == 6 ? 127 : FIELDS;
-        if (s->scan.vt[index] != v) {
+        changed = s->scan.vt[index] != v;
+        if (changed) {
             /* Repeated evaluation of unchanged invalid timing is noisy. */
             s->scan.invalid_timing_reported &= ~BIT(index);
             if (index == 1) {
@@ -657,7 +915,7 @@ static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
                 gbe_unsupported("horizontal producer length");
             }
         }
-        if (index == 1 || index == 15 || index == 16) {
+        if (changed && (index == 1 || index == 15 || index == 16)) {
             geometry(s);
         }
         if (!(s->scan.vt[0] & FREEZE) &&
@@ -668,50 +926,62 @@ static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
     }
     if (addr >= 0x20000 && addr < 0x2000c) {
         index = (addr - 0x20000) / 4;
+        uint32_t held = s->scan.ovr[index];
+
         if (!index) {
             write_shape(s, 1, v);
         } else {
             s->scan.ovr[index] = v & POINTER;
         }
+        changed = s->scan.ovr[index] != held;
         goto done;
     }
     if (addr >= 0x30000 && addr < 0x30010) {
         index = (addr - 0x30000) / 4;
+        uint32_t held = s->scan.frm[index];
+
         if (!index) {
             write_shape(s, 0, v);
         } else {
             s->scan.frm[index] = v & (index >= 2 ? POINTER : 0xffff0000u);
         }
+        changed = s->scan.frm[index] != held;
         goto done;
     }
     if (addr >= 0x40000 && addr < 0x40008) {
-        s->scan.did[(addr - 0x40000) / 4] = v & DID_MASK;
+        index = (addr - 0x40000) / 4;
+        changed = s->scan.did[index] != (v & DID_MASK);
+        s->scan.did[index] = v & DID_MASK;
         goto done;
     }
     if (addr >= 0x48000 && addr < 0x48080) {
         index = (addr - 0x48000) / 4;
-        s->scan.wid[index] = v & 8191;
-        s->scan.wid_written[index] = 1;
+        changed = table_store(&s->scan.wid[index], &s->scan.wid_written[index],
+                              v & 8191);
         goto done;
     }
     if (addr >= 0x50000 && addr < 0x54800) {
         index = (addr - 0x50000) / 4;
         s->palette_pending++;
-        s->scan.cmap[index] = v & GBE_RGB_MASK;
-        s->scan.cmap_written[index] = 1;
+        changed = table_store(&s->scan.cmap[index],
+                              &s->scan.cmap_written[index], v & GBE_RGB_MASK);
         s->palette_pending--;
         goto done;
     }
     if (addr >= 0x60000 && addr < 0x60400) {
         index = (addr - 0x60000) / 4;
-        s->scan.gmap[index] = v & GBE_RGB_MASK;
-        s->scan.gmap_written[index] = 1;
+        changed = table_store(&s->scan.gmap[index],
+                              &s->scan.gmap_written[index], v & GBE_RGB_MASK);
         goto done;
     }
     if (addr >= 0x70000 && addr < 0x70014) {
         index = (addr - 0x70000) / 4;
-        s->scan.crs[index] = v & (!index ? UINT32_MAX :
-                             index == 1 ? 3 : GBE_RGB_MASK);
+        uint32_t crs = v & (!index ? UINT32_MAX :
+                            index == 1 ? 3 : GBE_RGB_MASK);
+
+        changed = s->scan.crs[index] != crs ||
+                  (index >= 2 && !(s->scan.crs_written[index - 2] & 1));
+        s->scan.crs[index] = crs;
         if (index >= 2) {
             s->scan.crs_written[index - 2] = 1;
         }
@@ -722,8 +992,8 @@ static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
     }
     if (addr >= 0x78000 && addr < 0x78100) {
         index = (addr - 0x78000) / 4;
-        s->scan.glyph[index] = v;
-        s->scan.glyph_written[index] = 1;
+        changed = table_store(&s->scan.glyph[index],
+                              &s->scan.glyph_written[index], v);
         goto done;
     }
     switch (addr) {
@@ -768,7 +1038,7 @@ done:
             s->fraction = 0;
         }
     }
-    if (s->functional) {
+    if (s->functional && changed) {
         sgi_scanout_invalidate_all(&s->scanout);
     }
     outputs(s);
@@ -838,6 +1108,7 @@ static void reset_enter(Object *obj, ResetType type)
     memset(s->scan.did_valid, 0, sizeof(s->scan.did_valid));
     s->scan.fetched_did = s->frames = s->fraction = s->palette_pending = 0;
     s->scan.did_fault = s->frame_lock_pending = s->stereo = false;
+    s->damage_valid = false;
     s->last_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     for (unsigned i = 0; i < 2; i++) {
         bitbang_i2c_interface *b = &s->i2c[i];
@@ -871,6 +1142,7 @@ static int post_load(void *opaque, int version)
 {
     SGIO2GBEState *s = opaque;
     s->scan.invalid_timing_reported = 0;
+    s->damage_valid = false;
     if (s->scan.list_count[0] > GBE_LIST_ENTRIES ||
         s->scan.list_count[1] > GBE_LIST_ENTRIES ||
         (gbe_plane_held(&s->scan, 0) && s->scan.list_count[0]) ||
@@ -968,6 +1240,12 @@ static void realize(DeviceState *dev, Error **errp)
         return;
     }
     address_space_init(&s->dma_as, s->ram, "sgi-o2-gbe.dma");
+    s->topology = (MemoryListener) {
+        .name = "sgi-o2-gbe.damage",
+        .commit = topology_commit,
+        .priority = MEMORY_LISTENER_PRIORITY_DEV_BACKEND,
+    };
+    memory_listener_register(&s->topology, &s->dma_as);
     sgi_scanout_init(&s->scanout, dev, &scanout_ops, s);
 }
 
@@ -978,7 +1256,14 @@ static void unrealize(DeviceState *dev)
     migrate_del_blocker(&s->i2c_blocker);
     if (s->functional) {
         sgi_scanout_cleanup(&s->scanout);
+        memory_listener_unregister(&s->topology);
         address_space_destroy(&s->dma_as);
+    }
+    while (s->logged->len) {
+        MemoryRegion *mr = g_ptr_array_steal_index(s->logged, 0);
+
+        memory_region_set_log(mr, false, DIRTY_MEMORY_VGA);
+        memory_region_unref(mr);
     }
 }
 
@@ -1033,6 +1318,7 @@ static void init(Object *obj)
     s->aux_in = 1023;
     s->sense = true;
     s->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, timer_tick, s);
+    s->logged = g_ptr_array_new();
     s->buses[0] = i2c_init_bus(dev, "i2c");
     s->buses[1] = i2c_init_bus(dev, "i2cfp");
     for (unsigned i = 0; i < 2; i++) {
@@ -1044,11 +1330,14 @@ static void init(Object *obj)
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-timer-ticks", &s->timer_ticks,
                                    OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-rows-resolved",
+                                   &s->rows_resolved, OBJ_PROP_FLAG_READ);
 }
 
 static void finalize(Object *obj)
 {
     timer_free(SGI_O2_GBE(obj)->timer);
+    g_ptr_array_free(SGI_O2_GBE(obj)->logged, true);
 }
 
 static void class_init(ObjectClass *oc, const void *data)

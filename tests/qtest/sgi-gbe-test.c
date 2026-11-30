@@ -7,6 +7,7 @@
 #include "memtx.h"
 #include "qobject/qdict.h"
 #include "sgi-migrate.h"
+#include "sgi-mips-emit.h"
 #include <glib/gstdio.h>
 
 #define BASE 0x16000000u
@@ -480,7 +481,7 @@ static void test_dma_reset_planes(void)
         if (!plane) {
             const uint8_t transparent = 0;
             qtest_memwrite(q, 0x70000, &transparent, 1);
-            wr(q, WID(0), 3 | 5 << 2);
+            frame(q);
             g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x987654);
         }
         qtest_quit(q);
@@ -2503,7 +2504,8 @@ static void test_dma_address_migration(void)
 #define MTE_BASE 0x15003000u
 #define MTE_TLB 0x15001700u
 
-static QTestState *start_board(const char *image, bool legacy)
+static QTestState *start_board_with(const char *image, bool legacy,
+                                    const char *extra)
 {
     QTestState *q = qtest_initf(
         "-M o2,register-test-profile=on,bank-profile=8x128m-synthetic,"
@@ -2511,8 +2513,8 @@ static QTestState *start_board(const char *image, bool legacy)
         "functional-memory-transfer=on,prom-private-window=on,"
         "prom-sb64-reset=on,gbe11-registers=on,prom-id-word=on,"
         "password-clear-input=0,rom-image=%s,rom-size=524288,"
-        "rom-offset=0,rom-pad-byte=238 -cpu R10000 -m 1G -nodefaults",
-        legacy ? "legacy-software" : "1.5", image);
+        "rom-offset=0,rom-pad-byte=238 -cpu R10000 -m 1G -nodefaults %s",
+        legacy ? "legacy-software" : "1.5", image, extra);
 
     for (unsigned bank = 0; bank < 8; bank++) {
         qtest_writeq(q, CRIME_BASE + 0x208 + bank * 8,
@@ -2521,6 +2523,10 @@ static QTestState *start_board(const char *image, bool legacy)
     return q;
 }
 
+static QTestState *start_board(const char *image, bool legacy)
+{
+    return start_board_with(image, legacy, "");
+}
 
 static void test_dma_address_board_domains(void)
 {
@@ -3131,11 +3137,14 @@ static uint32_t counter_at(const LineMode *m, uint64_t ns)
     return (dots / m->xp % m->yp) << 12 | dots % m->xp;
 }
 
+/* The GBE's QOM path: the board tests move it. */
+static const char *gbe_node = PATH;
+
 static uint64_t gbe_prop(QTestState *q, const char *name)
 {
     g_autoptr(QDict) r = qtest_qmp(q,
         "{'execute':'qom-get','arguments':{'path':%s,'property':%s}}",
-        PATH, name);
+        gbe_node, name);
 
     g_assert_true(qdict_haskey(r, "return"));
     return qdict_get_int(r, "return");
@@ -3520,6 +3529,246 @@ static void test_line_did_start_line(void)
     qtest_quit(q);
 }
 
+/* 256x16 over two 128-dot tiles: display row y is storage line y. */
+#define DAMAGE_FRAME_NS 2100000
+
+static void damage_setup(QTestState *q)
+{
+    mode(q);
+    palette(q);
+    wr(q, VT(1), 300 | 67 << 12);
+    wr(q, VT(13), 235 | 281 << 12);
+    wr(q, VT(14), 16);
+    wr(q, VT(15), 256 << 12);
+    wr(q, VT(16), 16 << 12);
+    descriptor(q, 0, TILE >> 16);
+    descriptor(q, 1, (TILE >> 16) + 1);
+    wr(q, 0x30000, 2 << 13 | 2 << 5);
+    wr(q, 0x30004, 128 << 16);
+    wr(q, 0x3000c, LIST | 1);
+    wr(q, VT(0), 0);
+}
+
+static uint64_t rows_resolved(QTestState *q)
+{
+    return gbe_prop(q, "x-test-rows-resolved");
+}
+
+static void test_damage_unchanged_write(void)
+{
+    QTestState *q = start("");
+    uint64_t before;
+
+    damage_setup(q);
+    qtest_clock_step(q, DAMAGE_FRAME_NS);
+    screen(q, 256, 16, 0, 0);
+    before = rows_resolved(q);
+
+    /* Writes that store what the registers already hold repaint nothing. */
+    wr(q, GMAP(5), 5 << 24 | 5 << 16 | 5 << 8);
+    wr(q, WID(0), 3 | 5 << 2);
+    wr(q, VT(1), 300 | 67 << 12);
+    wr(q, VT(13), 235 | 281 << 12);
+    wr(q, 0x3000c, LIST | 1);
+    screen(q, 256, 16, 0, 0);
+    g_assert_cmpuint(rows_resolved(q), ==, before);
+
+    wr(q, GMAP(5), 0x70u << 24);
+    screen(q, 256, 16, 0, 0);
+    g_assert_cmpuint(rows_resolved(q), ==, before + 16);
+    qtest_quit(q);
+}
+
+/* Resolved rows when a viewer takes one more frame. */
+static uint64_t repaint(QTestState *q)
+{
+    uint64_t before = rows_resolved(q);
+
+    qtest_clock_step(q, DAMAGE_FRAME_NS);
+    screen(q, 256, 16, 0, 0);
+    return rows_resolved(q) - before;
+}
+
+/* The first frames repaint everything; then a still picture costs nothing. */
+static void damage_settle(QTestState *q)
+{
+    unsigned i = 0;
+
+    while (repaint(q) && ++i < 4) {
+    }
+    g_assert_cmpuint(repaint(q), ==, 0);
+}
+
+static void test_damage_idle(void)
+{
+    QTestState *q = start("");
+
+    damage_setup(q);
+    g_assert_cmpuint(repaint(q), ==, 16);
+    damage_settle(q);
+    for (unsigned i = 0; i < 3; i++) {
+        uint64_t blanks = gbe_prop(q, "x-test-frame-count");
+
+        g_assert_cmpuint(repaint(q), ==, 0);
+        g_assert_cmpuint(gbe_prop(q, "x-test-frame-count"), >, blanks);
+    }
+    qtest_quit(q);
+}
+
+static void test_damage_ram_write(void)
+{
+    QTestState *q = start("");
+
+    damage_setup(q);
+    damage_settle(q);
+    /* A write repaints the 8 rows of the 4 KiB page it lands in, no others. */
+    pixel(q, 3 * 512, 0x11223300);
+    g_assert_cmpuint(repaint(q), ==, 8);
+    g_assert_cmphex(screen(q, 256, 16, 0, 3), ==, 0x112233);
+    pixel(q, 65536 + 10 * 512, 0x44556600);
+    g_assert_cmpuint(repaint(q), ==, 8);
+    g_assert_cmphex(screen(q, 256, 16, 128, 10), ==, 0x445566);
+    /* Line 20 is below the 16 rows shown. */
+    pixel(q, 20 * 512, 0x77889900);
+    g_assert_cmpuint(repaint(q), ==, 0);
+    /*
+     * Both tiles share one dirty-bitmap span, which a snapshot clears whole:
+     * writes to each in one frame must both show.
+     */
+    pixel(q, 5 * 512 + 4, 0xaabbcc00);
+    pixel(q, 65536 + 12 * 512, 0xddeeff00);
+    g_assert_cmpuint(repaint(q), ==, 16);
+    g_assert_cmphex(screen(q, 256, 16, 1, 5), ==, 0xaabbcc);
+    g_assert_cmphex(screen(q, 256, 16, 128, 12), ==, 0xddeeff);
+    qtest_quit(q);
+}
+
+static void test_damage_changes_repaint_all(void)
+{
+    QTestState *q = start("");
+
+    damage_setup(q);
+    pixel(q, 3 * 512, 0x11223300);
+    pixel(q, 2 * 65536 + 3 * 512, 0x66778800);
+    damage_settle(q);
+
+    wr(q, GMAP(0x11), 0x55u << 24);
+    g_assert_cmpuint(repaint(q), ==, 16);
+    g_assert_cmphex(screen(q, 256, 16, 0, 3), ==, 0x552233);
+    damage_settle(q);
+
+    /* A new tile list moves the picture though no tile was written. */
+    descriptor(q, 0, (TILE >> 16) + 2);
+    g_assert_cmpuint(repaint(q), ==, 16);
+    g_assert_cmphex(screen(q, 256, 16, 0, 3), ==, 0x667788);
+    damage_settle(q);
+    descriptor(q, 0, TILE >> 16);
+    g_assert_cmpuint(repaint(q), ==, 16);
+    g_assert_cmphex(screen(q, 256, 16, 0, 3), ==, 0x552233);
+    qtest_quit(q);
+}
+
+/* A one-byte image: the board needs a ROM file but no test reads it. */
+static QTestState *start_board_tmp(const char *extra)
+{
+    g_autofree char *dir = g_dir_make_tmp("gbe-damage-XXXXXX", NULL);
+    g_autofree char *image = g_build_filename(dir, "synthetic.bin", NULL);
+    QTestState *q;
+
+    g_assert_true(g_file_set_contents(image, "\0", 1, NULL));
+    q = start_board_with(image, false, extra);
+    gbe_node = "/machine/gbe";
+    g_unlink(image);
+    g_rmdir(dir);
+    return q;
+}
+
+/* Two banks hold the same list but different tiles; bank 0 is mapped. */
+static QTestState *bank_swap_setup(void)
+{
+    const uint32_t bank1 = 0x8000000, tile1 = bank1 + 0x20000;
+    uint8_t second[4] = { 0x44, 0x55, 0x66, 0x00 }, lists[4];
+    QTestState *q = start_board_tmp("");
+
+    damage_setup(q);
+    pixel(q, 3 * 512, 0x11223300);
+    damage_settle(q);
+    g_assert_cmphex(screen(q, 256, 16, 0, 3), ==, 0x112233);
+    qtest_memwrite(q, tile1 + 3 * 512, second, sizeof(second));
+    stw_be_p(lists, 0x4802);
+    stw_be_p(lists + 2, 0x4803);
+    qtest_memwrite(q, bank1 + 0x10000, lists, sizeof(lists));
+    qtest_memwrite(q, 0x10000, lists, sizeof(lists));
+    damage_settle(q);
+    g_assert_cmphex(screen(q, 256, 16, 0, 3), ==, 0x445566);
+    return q;
+}
+
+static void bank_select(QTestState *q, unsigned first, unsigned second)
+{
+    qtest_writeq(q, CRIME_BASE + 0x208, 0x100 | first << 2);
+    qtest_writeq(q, CRIME_BASE + 0x210, 0x100 | second << 2);
+}
+
+/* Bank registers move a tile's RAM with no RAM write and no list change. */
+static void test_damage_bank_swap(void)
+{
+    QTestState *q = bank_swap_setup();
+
+    bank_select(q, 1, 0);
+    g_assert_cmpuint(repaint(q), ==, 16);
+    g_assert_cmphex(screen(q, 256, 16, 0, 3), ==, 0x112233);
+    qtest_quit(q);
+    gbe_node = PATH;
+}
+
+/* The same, back again before a blank, with the other mapping on screen. */
+static void test_damage_bank_swap_back(void)
+{
+    QTestState *q = bank_swap_setup();
+
+    bank_select(q, 1, 0);
+    wr(q, GMAP(200), 0x123456);
+    g_assert_cmphex(screen(q, 256, 16, 0, 3), ==, 0x112233);
+    bank_select(q, 0, 1);
+    repaint(q);
+    g_assert_cmphex(screen(q, 256, 16, 0, 3), ==, 0x445566);
+    qtest_quit(q);
+    gbe_node = PATH;
+}
+
+/*
+ * A guest store through a TLB entry that was writable before a pass cleared
+ * the page's dirty bit must still mark the page.
+ */
+static void test_damage_cpu_store(void)
+{
+    QTestState *q = start_board_tmp("-accel tcg,thread=single -S "
+        "-device loader,addr=0xffffffffa0001000,cpu-num=0");
+    uint32_t v;
+
+    qtest_writel(q, 0x1000, mips_lui(8, 0x8002));
+    qtest_writel(q, 0x1004, mips_addiu(9, 0, 0));
+    qtest_writel(q, 0x1008, mips_addiu(9, 9, 0x100));
+    qtest_writel(q, 0x100c, mips_sw(9, 8, 0x1000));
+    qtest_writel(q, 0x1010, mips_branch(MIPS_OPC_BEQ, 0, 0, -3));
+    qtest_writel(q, 0x1014, 0);
+    damage_setup(q);
+    qtest_qmp_assert_success(q, "{'execute':'cont'}");
+    /* Real time: the blanks fire by themselves while the loop stores. */
+    for (unsigned i = 0; i < 3; i++) {
+        g_usleep(100000);
+        screen(q, 256, 16, 0, 0);
+    }
+    g_usleep(300000);
+    qtest_qmp_assert_success(q, "{'execute':'stop'}");
+    v = qtest_readl(q, 0x21000);
+    g_assert_cmphex(v, !=, 0);
+    g_assert_cmphex(screen(q, 256, 16, 0, 8), ==, v >> 8);
+    qtest_quit(q);
+    gbe_node = PATH;
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -3617,5 +3866,15 @@ int main(int argc, char **argv)
                    test_line_compare_reprogram);
     qtest_add_func("/sgi-gbe/line/shadow-copy", test_line_shadow_copy);
     qtest_add_func("/sgi-gbe/line/did-start-line", test_line_did_start_line);
+    qtest_add_func("/sgi-gbe/damage/unchanged-write",
+                   test_damage_unchanged_write);
+    qtest_add_func("/sgi-gbe/damage/idle", test_damage_idle);
+    qtest_add_func("/sgi-gbe/damage/ram-write", test_damage_ram_write);
+    qtest_add_func("/sgi-gbe/damage/changes-repaint-all",
+                   test_damage_changes_repaint_all);
+    qtest_add_func("/sgi-gbe/damage/bank-swap", test_damage_bank_swap);
+    qtest_add_func("/sgi-gbe/damage/bank-swap-back",
+                   test_damage_bank_swap_back);
+    qtest_add_func("/sgi-gbe/damage/cpu-store", test_damage_cpu_store);
     return g_test_run();
 }
