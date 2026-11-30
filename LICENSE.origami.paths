@@ -1244,8 +1244,6 @@ hw/mips/sgi/models/layers/products/magnum.yaml
 scripts/sgi_model/model_jazz.py
 scripts/tests/test_sgi_model_jazz.py
 hw/mips/sgi/crime-test.c
-hw/mips/sgi/crime-rational.h
-hw/mips/sgi/crime-texture.c
 hw/mips/sgi/crime-texture.h
 tests/qtest/sgi-crime-line-vectors.h
 tests/qtest/sgi-crime-line-vectors.py
@@ -1301,6 +1299,11 @@ tests/unit/crime-rational-82-reference.h
 tests/unit/crime-texture-82-reference.c
 tests/unit/crime-texture-82-reference.h
 tests/unit/crime-texture-82-body.h
+tests/unit/crime-rational-baseline.h
+tests/unit/crime-texture-baseline.c
+tests/unit/crime-texture-baseline.h
+tests/unit/crime-sampler-api.h
+tests/unit/test-crime-texture-differential.c
 hw/display/sgi/gl-select.c
 hw/display/sgi/head-guard.c
 hw/display/sgi/head-work.c
@@ -1458,6 +1461,8 @@ rust/hw/mips/sgi-crime/Cargo.toml
 rust/hw/mips/sgi-crime/meson.build
 rust/hw/mips/sgi-crime/src/gbe.rs
 rust/hw/mips/sgi-crime/src/lib.rs
+rust/hw/mips/sgi-crime/src/rational.rs
+rust/hw/mips/sgi-crime/src/texture.rs
 rust/hw/misc/Kconfig
 rust/hw/misc/meson.build
 rust/hw/misc/sgi-bic-board-interface/Cargo.toml

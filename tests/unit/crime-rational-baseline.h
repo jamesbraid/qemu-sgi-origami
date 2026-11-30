@@ -1,27 +1,21 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2026 James Braid */
-#ifndef HW_MIPS_SGI_CRIME_RATIONAL_H
-#define HW_MIPS_SGI_CRIME_RATIONAL_H
+/*
+ * Baseline: d4755a0fc16 hw/mips/sgi/crime-rational.h, frozen; only the
+ * function names changed.
+ */
+#ifndef TESTS_CRIME_RATIONAL_BASELINE_H
+#define TESTS_CRIME_RATIONAL_BASELINE_H
 
 #include "qemu/int128.h"
 
-/* Fixed capacity is a model work bound, never a wrapping accumulator. */
-typedef struct CrimeInteger {
-    uint32_t word[16];
-} CrimeInteger;
-
-typedef struct CrimeRational {
-    CrimeInteger numerator, denominator;
-    bool negative;
-} CrimeRational;
-
-static inline CrimeInteger crime_integer(uint64_t n)
+static inline CrimeInteger base_integer(uint64_t n)
 {
     CrimeInteger r = { .word = { n, n >> 32 } };
     return r;
 }
 
-static inline unsigned crime_integer_words(const CrimeInteger *n)
+static inline unsigned base_integer_words(const CrimeInteger *n)
 {
     unsigned count = ARRAY_SIZE(n->word);
     while (count && !n->word[count - 1]) {
@@ -30,13 +24,13 @@ static inline unsigned crime_integer_words(const CrimeInteger *n)
     return count;
 }
 
-static inline unsigned crime_integer_bits(const CrimeInteger *n)
+static inline unsigned base_integer_bits(const CrimeInteger *n)
 {
-    unsigned words = crime_integer_words(n);
+    unsigned words = base_integer_words(n);
     return words ? (words - 1) * 32 + 32 - clz32(n->word[words - 1]) : 0;
 }
 
-static inline int crime_integer_compare(const CrimeInteger *a,
+static inline int base_integer_compare(const CrimeInteger *a,
                                          const CrimeInteger *b)
 {
     for (int i = 15; i >= 0; i--) {
@@ -47,7 +41,7 @@ static inline int crime_integer_compare(const CrimeInteger *a,
     return 0;
 }
 
-static inline void crime_integer_subtract(CrimeInteger *r,
+static inline void base_integer_subtract(CrimeInteger *r,
                                           const CrimeInteger *a,
                                     const CrimeInteger *b)
 {
@@ -61,7 +55,7 @@ static inline void crime_integer_subtract(CrimeInteger *r,
     *r = v;
 }
 
-static inline bool crime_integer_add(CrimeInteger *r, const CrimeInteger *a,
+static inline bool base_integer_add(CrimeInteger *r, const CrimeInteger *a,
                                const CrimeInteger *b)
 {
     uint64_t carry = 0;
@@ -78,11 +72,11 @@ static inline bool crime_integer_add(CrimeInteger *r, const CrimeInteger *a,
     return true;
 }
 
-static inline bool crime_integer_shift(CrimeInteger *r, const CrimeInteger *a,
+static inline bool base_integer_shift(CrimeInteger *r, const CrimeInteger *a,
                                  unsigned shift)
 {
     CrimeInteger v = { 0 };
-    unsigned bits = crime_integer_bits(a), part = shift % 32;
+    unsigned bits = base_integer_bits(a), part = shift % 32;
     unsigned whole = shift / 32;
 
     if (shift > 512 || bits > 512 - shift) {
@@ -99,13 +93,13 @@ static inline bool crime_integer_shift(CrimeInteger *r, const CrimeInteger *a,
     return true;
 }
 
-static inline bool crime_integer_multiply(CrimeInteger *r,
+static inline bool base_integer_multiply(CrimeInteger *r,
                                           const CrimeInteger *a,
                                     const CrimeInteger *b)
 {
     CrimeInteger v = { 0 };
-    unsigned na = crime_integer_words(a), nb = crime_integer_words(b);
-    if (na && nb && crime_integer_bits(a) + crime_integer_bits(b) > 513) {
+    unsigned na = base_integer_words(a), nb = base_integer_words(b);
+    if (na && nb && base_integer_bits(a) + base_integer_bits(b) > 513) {
         return false;
     }
     for (unsigned i = 0; i < na; i++) {
@@ -133,18 +127,18 @@ static inline bool crime_integer_multiply(CrimeInteger *r,
     return true;
 }
 
-static inline CrimeInteger crime_integer_from128(Int128 value)
+static inline CrimeInteger base_integer_from128(Int128 value)
 {
     uint64_t low = int128_getlo(value), high = int128_gethi(value);
     CrimeInteger result = { .word = {low, low >> 32, high, high >> 32} };
     return result;
 }
 
-static inline void crime_integer_divide(CrimeInteger *q, CrimeInteger *rem,
+static inline void base_integer_divide(CrimeInteger *q, CrimeInteger *rem,
                                   const CrimeInteger *a, const CrimeInteger *b)
 {
     CrimeInteger quotient = { 0 }, remainder = *a, shifted;
-    unsigned na = crime_integer_words(a), nb = crime_integer_words(b);
+    unsigned na = base_integer_words(a), nb = base_integer_words(b);
     unsigned divisor_bits;
     int shift;
 
@@ -152,8 +146,8 @@ static inline void crime_integer_divide(CrimeInteger *q, CrimeInteger *rem,
     if (na <= 2 && nb <= 2) {
         uint64_t av = (uint64_t)a->word[1] << 32 | a->word[0];
         uint64_t bv = (uint64_t)b->word[1] << 32 | b->word[0];
-        *q = crime_integer(av / bv);
-        *rem = crime_integer(av % bv);
+        *q = base_integer(av / bv);
+        *rem = base_integer(av % bv);
         return;
     }
     if (na <= 4 && nb <= 4) {
@@ -164,8 +158,8 @@ static inline void crime_integer_divide(CrimeInteger *q, CrimeInteger *rem,
             (uint64_t)b->word[1] << 32 | b->word[0],
             (uint64_t)b->word[3] << 32 | b->word[2]);
         Int128 qv = int128_divu(av, bv), rv = int128_remu(av, bv);
-        *q = crime_integer_from128(qv);
-        *rem = crime_integer_from128(rv);
+        *q = base_integer_from128(qv);
+        *rem = base_integer_from128(rv);
         return;
     }
     if (nb <= 2) {
@@ -183,21 +177,21 @@ static inline void crime_integer_divide(CrimeInteger *q, CrimeInteger *rem,
             quotient.word[2 * i + 1] = low >> 32;
         }
         *q = quotient;
-        *rem = crime_integer(carry);
+        *rem = base_integer(carry);
         return;
     }
     divisor_bits = (nb - 1) * 32 + 32 - clz32(b->word[nb - 1]);
-    shift = (int)crime_integer_bits(a) - (int)divisor_bits;
+    shift = (int)base_integer_bits(a) - (int)divisor_bits;
     if (shift >= 0) {
-        bool fit = crime_integer_shift(&shifted, b, shift);
+        bool fit = base_integer_shift(&shifted, b, shift);
         g_assert(fit);
     }
     for (; shift >= 0; shift--) {
         unsigned words = DIV_ROUND_UP(divisor_bits + shift, 32);
         uint32_t carry = 0;
 
-        if (crime_integer_compare(&remainder, &shifted) >= 0) {
-            crime_integer_subtract(&remainder, &remainder, &shifted);
+        if (base_integer_compare(&remainder, &shifted) >= 0) {
+            base_integer_subtract(&remainder, &remainder, &shifted);
             quotient.word[shift / 32] |= 1U << (shift % 32);
         }
         /* Shift the same exact divisor instead of rebuilding every bit. */
@@ -211,7 +205,7 @@ static inline void crime_integer_divide(CrimeInteger *q, CrimeInteger *rem,
     *rem = remainder;
 }
 
-static inline uint64_t crime_gcd64(uint64_t a, uint64_t b)
+static inline uint64_t base_gcd64(uint64_t a, uint64_t b)
 {
     while (b) {
         uint64_t r = a % b;
@@ -221,11 +215,11 @@ static inline uint64_t crime_gcd64(uint64_t a, uint64_t b)
     return a;
 }
 
-static inline Int128 crime_gcd128(Int128 a, Int128 b)
+static inline Int128 base_gcd128(Int128 a, Int128 b)
 {
     while (int128_nz(b)) {
         if (!(int128_gethi(a) | int128_gethi(b))) {
-            return int128_make64(crime_gcd64(int128_getlo(a), int128_getlo(b)));
+            return int128_make64(base_gcd64(int128_getlo(a), int128_getlo(b)));
         }
         Int128 r = int128_remu(a, b);
         a = b;
@@ -234,22 +228,22 @@ static inline Int128 crime_gcd128(Int128 a, Int128 b)
     return a;
 }
 
-static inline CrimeInteger crime_integer_gcd(CrimeInteger a, CrimeInteger b)
+static inline CrimeInteger base_integer_gcd(CrimeInteger a, CrimeInteger b)
 {
     CrimeInteger q, r;
     unsigned nb;
 
     for (;;) {
-        nb = crime_integer_words(&b);
+        nb = base_integer_words(&b);
         if (!nb) {
             return a;
         }
         if (nb <= 4) {
-            unsigned na = crime_integer_words(&a);
+            unsigned na = base_integer_words(&a);
             if (na <= 2 && nb <= 2) {
                 uint64_t av = (uint64_t)a.word[1] << 32 | a.word[0];
                 uint64_t bv = (uint64_t)b.word[1] << 32 | b.word[0];
-                return crime_integer(crime_gcd64(av, bv));
+                return base_integer(base_gcd64(av, bv));
             }
             if (na <= 4) {
                 Int128 av = int128_make128(
@@ -258,29 +252,29 @@ static inline CrimeInteger crime_integer_gcd(CrimeInteger a, CrimeInteger b)
                 Int128 bv = int128_make128(
                     (uint64_t)b.word[1] << 32 | b.word[0],
                     (uint64_t)b.word[3] << 32 | b.word[2]);
-                return crime_integer_from128(crime_gcd128(av, bv));
+                return base_integer_from128(base_gcd128(av, bv));
             }
         }
-        crime_integer_divide(&q, &r, &a, &b);
+        base_integer_divide(&q, &r, &a, &b);
         a = b;
         b = r;
     }
     return a;
 }
 
-static inline CrimeInteger crime_integer_quotient(const CrimeInteger *a,
+static inline CrimeInteger base_integer_quotient(const CrimeInteger *a,
                                            const CrimeInteger *b)
 {
     CrimeInteger q, r;
-    crime_integer_divide(&q, &r, a, b);
-    g_assert(!crime_integer_bits(&r));
+    base_integer_divide(&q, &r, a, b);
+    g_assert(!base_integer_bits(&r));
     return q;
 }
 
-static inline bool crime_rational_valid(const CrimeRational *r)
+static inline bool base_rational_valid(const CrimeRational *r)
 {
-    unsigned bits = crime_integer_bits(&r->numerator);
-    if (!crime_integer_bits(&r->denominator)) {
+    unsigned bits = base_integer_bits(&r->numerator);
+    if (!base_integer_bits(&r->denominator)) {
         return false;
     }
     if (bits <= 511) {
@@ -297,28 +291,28 @@ static inline bool crime_rational_valid(const CrimeRational *r)
     return true;
 }
 
-static inline bool crime_rational_reduce(CrimeRational *r)
+static inline bool base_rational_reduce(CrimeRational *r)
 {
     CrimeInteger gcd;
-    if (!crime_rational_valid(r)) {
+    if (!base_rational_valid(r)) {
         return false;
     }
-    if (!crime_integer_bits(&r->numerator)) {
+    if (!base_integer_bits(&r->numerator)) {
         r->negative = false;
-        r->denominator = crime_integer(1);
+        r->denominator = base_integer(1);
         return true;
     }
-    gcd = crime_integer_gcd(r->numerator, r->denominator);
-    r->numerator = crime_integer_quotient(&r->numerator, &gcd);
-    r->denominator = crime_integer_quotient(&r->denominator, &gcd);
-    return crime_rational_valid(r);
+    gcd = base_integer_gcd(r->numerator, r->denominator);
+    r->numerator = base_integer_quotient(&r->numerator, &gcd);
+    r->denominator = base_integer_quotient(&r->denominator, &gcd);
+    return base_rational_valid(r);
 }
 
-static inline CrimeRational crime_rational(int64_t n, uint64_t d)
+static inline CrimeRational base_rational(int64_t n, uint64_t d)
 {
     CrimeRational r = {
-        .numerator = crime_integer(n < 0 ? -(uint64_t)n : n),
-        .denominator = crime_integer(d), .negative = n < 0,
+        .numerator = base_integer(n < 0 ? -(uint64_t)n : n),
+        .denominator = base_integer(d), .negative = n < 0,
     };
     uint64_t magnitude = n < 0 ? -(uint64_t)n : n;
     uint64_t divisor = d;
@@ -328,17 +322,17 @@ static inline CrimeRational crime_rational(int64_t n, uint64_t d)
         magnitude = divisor;
         divisor = rem;
     }
-    r.numerator = crime_integer((n < 0 ? -(uint64_t)n : n) / magnitude);
-    r.denominator = crime_integer(d / magnitude);
+    r.numerator = base_integer((n < 0 ? -(uint64_t)n : n) / magnitude);
+    r.denominator = base_integer(d / magnitude);
     return r;
 }
 
-static inline uint64_t crime_integer_low64(const CrimeInteger *a)
+static inline uint64_t base_integer_low64(const CrimeInteger *a)
 {
     return (uint64_t)a->word[1] << 32 | a->word[0];
 }
 
-static inline bool crime_rational_is64(const CrimeRational *a)
+static inline bool base_rational_is64(const CrimeRational *a)
 {
     uint32_t upper = 0;
 
@@ -351,44 +345,44 @@ static inline bool crime_rational_is64(const CrimeRational *a)
     return !upper;
 }
 
-static inline Int128 crime_product64(uint64_t a, uint64_t b)
+static inline Int128 base_product64(uint64_t a, uint64_t b)
 {
     uint64_t low, high;
     mulu64(&low, &high, a, b);
     return int128_make128(low, high);
 }
 
-static inline void crime_rational_multiply64(CrimeRational *r,
+static inline void base_rational_multiply64(CrimeRational *r,
                                              const CrimeRational *a,
                                              const CrimeRational *b)
 {
-    uint64_t an = crime_integer_low64(&a->numerator);
-    uint64_t bn = crime_integer_low64(&b->numerator);
-    uint64_t ad = crime_integer_low64(&a->denominator);
-    uint64_t bd = crime_integer_low64(&b->denominator);
-    uint64_t ga = crime_gcd64(an, bd), gb = crime_gcd64(bn, ad);
-    Int128 n = crime_product64(an / ga, bn / gb);
-    Int128 d = crime_product64(ad / gb, bd / ga);
+    uint64_t an = base_integer_low64(&a->numerator);
+    uint64_t bn = base_integer_low64(&b->numerator);
+    uint64_t ad = base_integer_low64(&a->denominator);
+    uint64_t bd = base_integer_low64(&b->denominator);
+    uint64_t ga = base_gcd64(an, bd), gb = base_gcd64(bn, ad);
+    Int128 n = base_product64(an / ga, bn / gb);
+    Int128 d = base_product64(ad / gb, bd / ga);
     CrimeRational v = {
-        .numerator = crime_integer_from128(n),
-        .denominator = crime_integer_from128(d),
+        .numerator = base_integer_from128(n),
+        .denominator = base_integer_from128(d),
         .negative = int128_nz(n) && (a->negative != b->negative),
     };
     *r = v;
 }
 
-static inline bool crime_rational_add64(CrimeRational *r,
+static inline bool base_rational_add64(CrimeRational *r,
                                         const CrimeRational *a,
                                         const CrimeRational *b)
 {
-    uint64_t an = crime_integer_low64(&a->numerator);
-    uint64_t bn = crime_integer_low64(&b->numerator);
-    uint64_t ad = crime_integer_low64(&a->denominator);
-    uint64_t bd = crime_integer_low64(&b->denominator);
-    uint64_t g = crime_gcd64(ad, bd);
-    Int128 left = crime_product64(an, bd / g);
-    Int128 right = crime_product64(bn, ad / g);
-    Int128 n, d = crime_product64(ad / g, bd), common;
+    uint64_t an = base_integer_low64(&a->numerator);
+    uint64_t bn = base_integer_low64(&b->numerator);
+    uint64_t ad = base_integer_low64(&a->denominator);
+    uint64_t bd = base_integer_low64(&b->denominator);
+    uint64_t g = base_gcd64(ad, bd);
+    Int128 left = base_product64(an, bd / g);
+    Int128 right = base_product64(bn, ad / g);
+    Int128 n, d = base_product64(ad / g, bd), common;
     bool negative = a->negative;
     CrimeRational v;
 
@@ -406,45 +400,45 @@ static inline bool crime_rational_add64(CrimeRational *r,
     } else {
         n = int128_sub(left, right);
     }
-    common = crime_gcd128(n, d);
+    common = base_gcd128(n, d);
     v = (CrimeRational) {
-        .numerator = crime_integer_from128(int128_divu(n, common)),
-        .denominator = crime_integer_from128(int128_divu(d, common)),
+        .numerator = base_integer_from128(int128_divu(n, common)),
+        .denominator = base_integer_from128(int128_divu(d, common)),
         .negative = int128_nz(n) && negative,
     };
     *r = v;
     return true;
 }
 
-static inline bool crime_rational_multiply(CrimeRational *r,
+static inline bool base_rational_multiply(CrimeRational *r,
                                           const CrimeRational *a,
                                      const CrimeRational *b)
 {
     /* Every old cross-product is at most 128 bits under this guard. */
-    if (crime_rational_is64(a) && crime_rational_is64(b)) {
-        crime_rational_multiply64(r, a, b);
+    if (base_rational_is64(a) && base_rational_is64(b)) {
+        base_rational_multiply64(r, a, b);
         return true;
     }
-    CrimeInteger ga = crime_integer_gcd(a->numerator, b->denominator);
-    CrimeInteger gb = crime_integer_gcd(b->numerator, a->denominator);
-    CrimeInteger an = crime_integer_quotient(&a->numerator, &ga);
-    CrimeInteger bn = crime_integer_quotient(&b->numerator, &gb);
-    CrimeInteger ad = crime_integer_quotient(&a->denominator, &gb);
-    CrimeInteger bd = crime_integer_quotient(&b->denominator, &ga);
+    CrimeInteger ga = base_integer_gcd(a->numerator, b->denominator);
+    CrimeInteger gb = base_integer_gcd(b->numerator, a->denominator);
+    CrimeInteger an = base_integer_quotient(&a->numerator, &ga);
+    CrimeInteger bn = base_integer_quotient(&b->numerator, &gb);
+    CrimeInteger ad = base_integer_quotient(&a->denominator, &gb);
+    CrimeInteger bd = base_integer_quotient(&b->denominator, &ga);
     CrimeRational v = { .negative = a->negative != b->negative };
-    if (!crime_integer_multiply(&v.numerator, &an, &bn) ||
-        !crime_integer_multiply(&v.denominator, &ad, &bd) ||
-        !crime_rational_valid(&v)) {
+    if (!base_integer_multiply(&v.numerator, &an, &bn) ||
+        !base_integer_multiply(&v.denominator, &ad, &bd) ||
+        !base_rational_valid(&v)) {
         return false;
     }
-    if (!crime_integer_bits(&v.numerator)) {
+    if (!base_integer_bits(&v.numerator)) {
         v.negative = false;
     }
     *r = v;
     return true;
 }
 
-static inline bool crime_rational_equal_denominator(
+static inline bool base_rational_equal_denominator(
     CrimeRational *r, const CrimeRational *a, const CrimeRational *b)
 {
     CrimeRational v = { .denominator = a->denominator,
@@ -452,93 +446,93 @@ static inline bool crime_rational_equal_denominator(
 
     /* Old cross-products are exactly the valid input numerators times one. */
     if (a->negative == b->negative) {
-        if (!crime_integer_add(&v.numerator, &a->numerator, &b->numerator)) {
+        if (!base_integer_add(&v.numerator, &a->numerator, &b->numerator)) {
             return false;
         }
-    } else if (crime_integer_compare(&a->numerator, &b->numerator) >= 0) {
-        crime_integer_subtract(&v.numerator, &a->numerator, &b->numerator);
+    } else if (base_integer_compare(&a->numerator, &b->numerator) >= 0) {
+        base_integer_subtract(&v.numerator, &a->numerator, &b->numerator);
     } else {
-        crime_integer_subtract(&v.numerator, &b->numerator, &a->numerator);
+        base_integer_subtract(&v.numerator, &b->numerator, &a->numerator);
         v.negative = b->negative;
     }
     /* Reject an overwide signed sum before removing common factors. */
-    if (!crime_rational_valid(&v) || !crime_rational_reduce(&v)) {
+    if (!base_rational_valid(&v) || !base_rational_reduce(&v)) {
         return false;
     }
     *r = v;
     return true;
 }
 
-static inline bool crime_rational_add(CrimeRational *r, const CrimeRational *a,
+static inline bool base_rational_add(CrimeRational *r, const CrimeRational *a,
                                 const CrimeRational *b)
 {
     /* Old terms fit 128 bits and their sum fits 129, safely below 512. */
-    if (crime_rational_is64(a) && crime_rational_is64(b) &&
-        crime_rational_add64(r, a, b)) {
+    if (base_rational_is64(a) && base_rational_is64(b) &&
+        base_rational_add64(r, a, b)) {
         return true;
     }
-    if (!crime_integer_compare(&a->denominator, &b->denominator) &&
-        crime_rational_valid(a) && crime_rational_valid(b)) {
-        return crime_rational_equal_denominator(r, a, b);
+    if (!base_integer_compare(&a->denominator, &b->denominator) &&
+        base_rational_valid(a) && base_rational_valid(b)) {
+        return base_rational_equal_denominator(r, a, b);
     }
-    CrimeInteger g = crime_integer_gcd(a->denominator, b->denominator);
-    CrimeInteger ad = crime_integer_quotient(&a->denominator, &g);
-    CrimeInteger bd = crime_integer_quotient(&b->denominator, &g);
+    CrimeInteger g = base_integer_gcd(a->denominator, b->denominator);
+    CrimeInteger ad = base_integer_quotient(&a->denominator, &g);
+    CrimeInteger bd = base_integer_quotient(&b->denominator, &g);
     CrimeInteger an, bn, h, denominator;
     CrimeRational v = { .negative = a->negative,
-                        .denominator = crime_integer(1) };
-    CrimeRational term = { .denominator = crime_integer(1) };
-    if (!crime_integer_multiply(&an, &a->numerator, &bd) ||
-        !crime_integer_multiply(&bn, &b->numerator, &ad)) {
+                        .denominator = base_integer(1) };
+    CrimeRational term = { .denominator = base_integer(1) };
+    if (!base_integer_multiply(&an, &a->numerator, &bd) ||
+        !base_integer_multiply(&bn, &b->numerator, &ad)) {
         return false;
     }
     term.numerator = an;
     term.negative = a->negative;
-    if (!crime_rational_valid(&term)) {
+    if (!base_rational_valid(&term)) {
         return false;
     }
     term.numerator = bn;
     term.negative = b->negative;
-    if (!crime_rational_valid(&term)) {
+    if (!base_rational_valid(&term)) {
         return false;
     }
     if (a->negative == b->negative) {
-        if (!crime_integer_add(&v.numerator, &an, &bn)) {
+        if (!base_integer_add(&v.numerator, &an, &bn)) {
             return false;
         }
-    } else if (crime_integer_compare(&an, &bn) >= 0) {
-        crime_integer_subtract(&v.numerator, &an, &bn);
+    } else if (base_integer_compare(&an, &bn) >= 0) {
+        base_integer_subtract(&v.numerator, &an, &bn);
     } else {
-        crime_integer_subtract(&v.numerator, &bn, &an);
+        base_integer_subtract(&v.numerator, &bn, &an);
         v.negative = b->negative;
     }
-    if (!crime_rational_valid(&v)) {
+    if (!base_rational_valid(&v)) {
         return false;
     }
-    h = crime_integer_gcd(v.numerator, g);
-    v.numerator = crime_integer_quotient(&v.numerator, &h);
-    denominator = crime_integer_quotient(&b->denominator, &h);
-    if (!crime_integer_multiply(&v.denominator, &ad, &denominator) ||
-        !crime_rational_reduce(&v)) {
+    h = base_integer_gcd(v.numerator, g);
+    v.numerator = base_integer_quotient(&v.numerator, &h);
+    denominator = base_integer_quotient(&b->denominator, &h);
+    if (!base_integer_multiply(&v.denominator, &ad, &denominator) ||
+        !base_rational_reduce(&v)) {
         return false;
     }
     *r = v;
     return true;
 }
 
-static inline bool crime_rational_subtract(CrimeRational *r,
+static inline bool base_rational_subtract(CrimeRational *r,
                                           const CrimeRational *a,
                                      const CrimeRational *b)
 {
     CrimeRational negative = *b;
-    if (crime_integer_bits(&negative.numerator)) {
+    if (base_integer_bits(&negative.numerator)) {
         negative.negative = !negative.negative;
     }
-    return crime_rational_add(r, a, &negative);
+    return base_rational_add(r, a, &negative);
 }
 
 /* Continued fractions avoid an oversized cross-product during comparison. */
-static inline int crime_rational_compare(const CrimeRational *a,
+static inline int base_rational_compare(const CrimeRational *a,
                                    const CrimeRational *b)
 {
     CrimeInteger an = a->numerator, ad = a->denominator;
@@ -550,15 +544,15 @@ static inline int crime_rational_compare(const CrimeRational *a,
     for (;;) {
         CrimeInteger aq, ar, bq, br;
         int result;
-        crime_integer_divide(&aq, &ar, &an, &ad);
-        crime_integer_divide(&bq, &br, &bn, &bd);
-        result = crime_integer_compare(&aq, &bq);
+        base_integer_divide(&aq, &ar, &an, &ad);
+        base_integer_divide(&bq, &br, &bn, &bd);
+        result = base_integer_compare(&aq, &bq);
         if (result) {
             return result * direction;
         }
-        if (!crime_integer_bits(&ar) || !crime_integer_bits(&br)) {
-            return (crime_integer_bits(&ar) ? 1 :
-                    crime_integer_bits(&br) ? -1 : 0) * direction;
+        if (!base_integer_bits(&ar) || !base_integer_bits(&br)) {
+            return (base_integer_bits(&ar) ? 1 :
+                    base_integer_bits(&br) ? -1 : 0) * direction;
         }
         an = ad;
         ad = ar;
@@ -568,16 +562,16 @@ static inline int crime_rational_compare(const CrimeRational *a,
     }
 }
 
-static inline bool crime_rational_floor(const CrimeRational *a, int64_t *out)
+static inline bool base_rational_floor(const CrimeRational *a, int64_t *out)
 {
-    CrimeInteger q, rem, one = crime_integer(1);
+    CrimeInteger q, rem, one = base_integer(1);
     uint64_t value;
-    crime_integer_divide(&q, &rem, &a->numerator, &a->denominator);
-    if (a->negative && crime_integer_bits(&rem) &&
-        !crime_integer_add(&q, &q, &one)) {
+    base_integer_divide(&q, &rem, &a->numerator, &a->denominator);
+    if (a->negative && base_integer_bits(&rem) &&
+        !base_integer_add(&q, &q, &one)) {
         return false;
     }
-    if (crime_integer_bits(&q) > 64) {
+    if (base_integer_bits(&q) > 64) {
         return false;
     }
     value = ((uint64_t)q.word[1] << 32) | q.word[0];

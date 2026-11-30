@@ -1,21 +1,26 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2026 James Braid */
+/*
+ * Baseline: d4755a0fc16 hw/mips/sgi/crime-texture.c, frozen; only names
+ * and includes changed.
+ */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
 #include "qemu/host-utils.h"
 #include "qemu/int128.h"
-#include "crime-rational.h"
-#include "crime-texture.h"
+#include "crime-sampler-api.h"
+#include "crime-rational-baseline.h"
+#include "crime-texture-baseline.h"
 
 /* Retain sampled bytes before destination effects. */
-typedef struct CrimeTexturePage {
+typedef struct BaseTexturePage {
     uint64_t identity;
     uint8_t *data, *present;
-} CrimeTexturePage;
+} BaseTexturePage;
 
-struct CrimeTexture {
+struct BaseTexture {
     uint64_t tlb[28];
-    CrimeTexturePage pages[112];
+    BaseTexturePage pages[112];
     unsigned page_count, snapshot_bytes, taps, fragments, bytes, type, function;
     uint32_t environment, border;
     int64_t plane[3][3];
@@ -27,19 +32,19 @@ struct CrimeTexture {
     void *opaque;
 };
 
-typedef enum CrimeTextureSetup64Result {
-    CRIME_TEXTURE_SETUP64_ERROR,
-    CRIME_TEXTURE_SETUP64_FALLBACK,
-    CRIME_TEXTURE_SETUP64_READY,
-} CrimeTextureSetup64Result;
+typedef enum BaseTextureSetup64Result {
+    BASE_TEXTURE_SETUP64_ERROR,
+    BASE_TEXTURE_SETUP64_FALLBACK,
+    BASE_TEXTURE_SETUP64_READY,
+} BaseTextureSetup64Result;
 
-static bool crime_texture_read(CrimeTexture *t, unsigned entry, unsigned offset,
+static bool base_texture_read(BaseTexture *t, unsigned entry, unsigned offset,
                                 uint32_t *value)
 {
     uint16_t raw = t->tlb[entry / 4] >> (48 - 16 * (entry % 4));
     uint8_t data[4];
     uint64_t identity;
-    CrimeTexturePage *page = NULL;
+    BaseTexturePage *page = NULL;
     unsigned local;
 
     if (!(raw & 0x8000) ||
@@ -85,11 +90,11 @@ static bool crime_texture_read(CrimeTexture *t, unsigned entry, unsigned offset,
     return true;
 }
 
-CrimeTexture *crime_texture_new(const uint64_t *p, const uint64_t *tlb,
+BaseTexture *base_texture_new(const uint64_t *p, const uint64_t *tlb,
                                 int anchor_x, int anchor_y, bool point,
                                 CrimeTextureRead read, void *opaque)
 {
-    CrimeTexture *t;
+    BaseTexture *t;
 
     uint32_t mode = p[0x110 / 4];
     unsigned type = (mode >> 20) & 15, depth = (mode >> 18) & 3;
@@ -127,7 +132,7 @@ CrimeTexture *crime_texture_new(const uint64_t *p, const uint64_t *tlb,
             }
         }
     }
-    t = g_try_new0(CrimeTexture, 1);
+    t = g_try_new0(BaseTexture, 1);
     if (t) {
         memcpy(t->tlb, tlb, sizeof(t->tlb));
         t->mode = mode;
@@ -158,7 +163,7 @@ CrimeTexture *crime_texture_new(const uint64_t *p, const uint64_t *tlb,
     return t;
 }
 
-static void crime_texture_components(const CrimeTexture *t, uint32_t raw,
+static void base_texture_components(const BaseTexture *t, uint32_t raw,
                                       CrimeRational *components)
 {
     for (unsigned c = 0; c < 4; c++) {
@@ -176,11 +181,11 @@ static void crime_texture_components(const CrimeTexture *t, uint32_t raw,
             value = c == 3 ? (raw >> 15) & 1 : (raw >> (10 - 5 * c)) & 31;
             denominator = c == 3 ? 1 : 31;
         }
-        components[c] = crime_rational(value, denominator);
+        components[c] = base_rational(value, denominator);
     }
 }
 
-static Int128 crime_texture_scale128(Int128 value, unsigned factor)
+static Int128 base_texture_scale128(Int128 value, unsigned factor)
 {
     uint64_t low, high;
 
@@ -189,7 +194,7 @@ static Int128 crime_texture_scale128(Int128 value, unsigned factor)
     return int128_make128(low, high);
 }
 
-static Int128 crime_texture_add128(Int128 a, Int128 b)
+static Int128 base_texture_add128(Int128 a, Int128 b)
 {
     uint64_t low = int128_getlo(a) + int128_getlo(b);
     uint64_t high = (uint64_t)int128_gethi(a) + int128_gethi(b) +
@@ -198,7 +203,7 @@ static Int128 crime_texture_add128(Int128 a, Int128 b)
     return int128_make128(low, high);
 }
 
-static bool crime_texture_environment128(const CrimeTexture *t,
+static bool base_texture_environment128(const BaseTexture *t,
                                           const CrimeRational *texel,
                                           uint32_t *color)
 {
@@ -213,18 +218,18 @@ static bool crime_texture_environment128(const CrimeTexture *t,
         return false;
     }
     for (unsigned c = 0; c < 4; c++) {
-        unsigned bits = crime_integer_bits(&texel[c].denominator);
+        unsigned bits = base_integer_bits(&texel[c].denominator);
 
         if (texel[c].negative || !bits || bits > 120 ||
-            crime_integer_compare(&texel[c].numerator,
+            base_integer_compare(&texel[c].numerator,
                                   &texel[c].denominator) > 0) {
             return false;
         }
-        numerator[c] = int128_make128(crime_integer_low64(&texel[c].numerator),
+        numerator[c] = int128_make128(base_integer_low64(&texel[c].numerator),
             (uint64_t)texel[c].numerator.word[3] << 32 |
             texel[c].numerator.word[2]);
         denominator[c] = int128_make128(
-            crime_integer_low64(&texel[c].denominator),
+            base_integer_low64(&texel[c].denominator),
             (uint64_t)texel[c].denominator.word[3] << 32 |
             texel[c].denominator.word[2]);
     }
@@ -246,18 +251,18 @@ static bool crime_texture_environment128(const CrimeTexture *t,
             byte = f;
         } else {
             if (t->function == 3) {
-                value = crime_texture_scale128(numerator[c], 255);
+                value = base_texture_scale128(numerator[c], 255);
             } else if (t->function == 0 || (c == 3 && t->type != 6)) {
-                value = crime_texture_scale128(numerator[c], f);
+                value = base_texture_scale128(numerator[c], f);
             } else {
                 unsigned e = (t->environment >> shift) & 255;
                 Int128 complement = int128_sub(denominator[c], numerator[c]);
 
-                value = crime_texture_add128(
-                    crime_texture_scale128(complement, f),
-                    crime_texture_scale128(numerator[c], e));
+                value = base_texture_add128(
+                    base_texture_scale128(complement, f),
+                    base_texture_scale128(numerator[c], e));
             }
-            value = crime_texture_add128(value,
+            value = base_texture_add128(value,
                                           int128_urshift(denominator[c], 1));
             byte = int128_getlo(int128_divu(value, denominator[c]));
         }
@@ -267,21 +272,21 @@ static bool crime_texture_environment128(const CrimeTexture *t,
     return true;
 }
 
-static bool crime_texture_environment(const CrimeTexture *t,
+static bool base_texture_environment(const BaseTexture *t,
                                        const CrimeRational *texel,
                                        uint32_t *color)
 {
-    CrimeRational one = crime_rational(1, 1), zero = crime_rational(0, 1);
-    CrimeRational scale = crime_rational(255, 1), half = crime_rational(1, 2);
+    CrimeRational one = base_rational(1, 1), zero = base_rational(0, 1);
+    CrimeRational scale = base_rational(255, 1), half = base_rational(1, 2);
     uint32_t output = 0;
 
-    if (crime_texture_environment128(t, texel, color)) {
+    if (base_texture_environment128(t, texel, color)) {
         return true;
     }
     for (unsigned c = 0; c < 4; c++) {
         unsigned shift = 24 - 8 * c;
-        CrimeRational f = crime_rational((*color >> shift) & 255, 255);
-        CrimeRational e = crime_rational((t->environment >> shift) & 255, 255);
+        CrimeRational f = base_rational((*color >> shift) & 255, 255);
+        CrimeRational e = base_rational((t->environment >> shift) & 255, 255);
         CrimeRational result, inverse, left, right;
         bool present = c == 3 ? t->type != 1 && t->type != 7 : t->type != 5;
         int64_t byte;
@@ -293,27 +298,27 @@ static bool crime_texture_environment(const CrimeTexture *t,
             result = texel[c];
         } else if (t->function == 0 ||
                    (t->function == 2 && c == 3 && t->type != 6)) {
-            if (!crime_rational_multiply(&result, &f, &texel[c])) {
+            if (!base_rational_multiply(&result, &f, &texel[c])) {
                 return false;
             }
         } else {
             const CrimeRational *weight = &texel[t->function == 1 ? 3 : c];
             const CrimeRational *second = t->function == 1 ? &texel[c] : &e;
-            if (!crime_rational_subtract(&inverse, &one, weight) ||
-                !crime_rational_multiply(&left, &f, &inverse) ||
-                !crime_rational_multiply(&right, second, weight) ||
-                !crime_rational_add(&result, &left, &right)) {
+            if (!base_rational_subtract(&inverse, &one, weight) ||
+                !base_rational_multiply(&left, &f, &inverse) ||
+                !base_rational_multiply(&right, second, weight) ||
+                !base_rational_add(&result, &left, &right)) {
                 return false;
             }
         }
-        if (crime_rational_compare(&result, &zero) < 0) {
+        if (base_rational_compare(&result, &zero) < 0) {
             result = zero;
-        } else if (crime_rational_compare(&result, &one) > 0) {
+        } else if (base_rational_compare(&result, &one) > 0) {
             result = one;
         }
-        if (!crime_rational_multiply(&result, &result, &scale) ||
-            !crime_rational_add(&result, &result, &half) ||
-            !crime_rational_floor(&result, &byte)) {
+        if (!base_rational_multiply(&result, &result, &scale) ||
+            !base_rational_add(&result, &result, &half) ||
+            !base_rational_floor(&result, &byte)) {
             return false;
         }
         output |= (uint32_t)byte << shift;
@@ -322,14 +327,14 @@ static bool crime_texture_environment(const CrimeTexture *t,
     return true;
 }
 
-static Int128 crime_texture_product(int64_t a, int64_t b)
+static Int128 base_texture_product(int64_t a, int64_t b)
 {
     uint64_t low, high;
     muls64(&low, &high, a, b);
     return int128_make128(low, high);
 }
 
-static bool crime_texture_coordinates(const CrimeTexture *t, int x, int y,
+static bool base_texture_coordinates(const BaseTexture *t, int x, int y,
                                        CrimeRational *coordinate)
 {
     int64_t extracted[3];
@@ -340,9 +345,9 @@ static bool crime_texture_coordinates(const CrimeTexture *t, int x, int y,
         int64_t hi = i == 2 ? INT32_MAX : INT64_MAX;
 
         if (!t->point) {
-            value = int128_add(value, crime_texture_product(
+            value = int128_add(value, base_texture_product(
                 t->plane[i][1], (int64_t)x - t->anchor[0]));
-            value = int128_add(value, crime_texture_product(
+            value = int128_add(value, base_texture_product(
                 t->plane[i][2], (int64_t)y - t->anchor[1]));
         }
         if (int128_lt(value, int128_makes64(lo)) ||
@@ -363,76 +368,76 @@ static bool crime_texture_coordinates(const CrimeTexture *t, int x, int y,
         int64_t numerator = n - (int64_t)denominator;
 
         /* The plane bounds above keep this combined numerator within int64. */
-        coordinate[i] = crime_rational(numerator, denominator);
+        coordinate[i] = base_rational(numerator, denominator);
     }
     return true;
 }
 
-static bool crime_texture_wrap(CrimeRational *value, unsigned size,
+static bool base_texture_wrap(CrimeRational *value, unsigned size,
                                 unsigned mode)
 {
-    CrimeRational zero = crime_rational(0, 1), one = crime_rational(1, 1);
-    CrimeRational half_texel = crime_rational(1, 2 * size), lo, hi;
+    CrimeRational zero = base_rational(0, 1), one = base_rational(1, 1);
+    CrimeRational half_texel = base_rational(1, 2 * size), lo, hi;
     int64_t whole;
 
     if (mode == 1) {
-        if (!crime_rational_floor(value, &whole)) {
+        if (!base_rational_floor(value, &whole)) {
             return false;
         }
-        lo = crime_rational(whole, 1);
-        return crime_rational_subtract(value, value, &lo);
+        lo = base_rational(whole, 1);
+        return base_rational_subtract(value, value, &lo);
     }
     lo = zero;
     hi = one;
     if (mode == 2) {
         lo = half_texel;
-        if (!crime_rational_subtract(&hi, &one, &half_texel)) {
+        if (!base_rational_subtract(&hi, &one, &half_texel)) {
             return false;
         }
     } else if (mode == 3) {
         lo = half_texel;
         lo.negative = true;
-        if (!crime_rational_add(&hi, &one, &half_texel)) {
+        if (!base_rational_add(&hi, &one, &half_texel)) {
             return false;
         }
     }
-    if (crime_rational_compare(value, &lo) < 0) {
+    if (base_rational_compare(value, &lo) < 0) {
         *value = lo;
-    } else if (crime_rational_compare(value, &hi) > 0) {
+    } else if (base_rational_compare(value, &hi) > 0) {
         *value = hi;
     }
     return true;
 }
 
-static CrimeRational crime_texture_ratio128(Int128 numerator,
+static CrimeRational base_texture_ratio128(Int128 numerator,
                                              Int128 denominator)
 {
-    Int128 divisor = crime_gcd128(numerator, denominator);
+    Int128 divisor = base_gcd128(numerator, denominator);
 
     return (CrimeRational) {
-        .numerator = crime_integer_from128(int128_divu(numerator, divisor)),
-        .denominator = crime_integer_from128(int128_divu(denominator, divisor)),
+        .numerator = base_integer_from128(int128_divu(numerator, divisor)),
+        .denominator = base_integer_from128(int128_divu(denominator, divisor)),
     };
 }
 
-static int crime_texture_compare64(const CrimeRational *a, uint64_t numerator,
+static int base_texture_compare64(const CrimeRational *a, uint64_t numerator,
                                     uint64_t denominator, bool negative)
 {
-    uint64_t an = crime_integer_low64(&a->numerator);
-    uint64_t ad = crime_integer_low64(&a->denominator);
+    uint64_t an = base_integer_low64(&a->numerator);
+    uint64_t ad = base_integer_low64(&a->denominator);
     Int128 left, right;
     int result;
 
     if (a->negative != negative) {
         return a->negative ? -1 : 1;
     }
-    left = crime_product64(an, denominator);
-    right = crime_product64(numerator, ad);
+    left = base_product64(an, denominator);
+    right = base_product64(numerator, ad);
     result = int128_eq(left, right) ? 0 : int128_ult(left, right) ? -1 : 1;
     return a->negative ? -result : result;
 }
 
-static CrimeTextureSetup64Result crime_texture_setup_axis64(
+static BaseTextureSetup64Result base_texture_setup_axis64(
     const CrimeRational *coordinate, unsigned size, unsigned wrap, bool linear,
     int64_t *index, CrimeRational weights[2])
 {
@@ -441,16 +446,16 @@ static CrimeTextureSetup64Result crime_texture_setup_axis64(
     Int128 scaled, divisor, mapped, quotient, remainder, fraction;
     CrimeRational result[2];
 
-    if (!crime_rational_is64(coordinate) || !size || size > 1024 || wrap > 3) {
-        return CRIME_TEXTURE_SETUP64_FALLBACK;
+    if (!base_rational_is64(coordinate) || !size || size > 1024 || wrap > 3) {
+        return BASE_TEXTURE_SETUP64_FALLBACK;
     }
-    numerator = crime_integer_low64(&coordinate->numerator);
-    denominator = crime_integer_low64(&coordinate->denominator);
+    numerator = base_integer_low64(&coordinate->numerator);
+    denominator = base_integer_low64(&coordinate->denominator);
     negative = coordinate->negative;
     if (wrap == 1) {
         int64_t whole;
-        if (!crime_rational_floor(coordinate, &whole)) {
-            return CRIME_TEXTURE_SETUP64_ERROR;
+        if (!base_rational_floor(coordinate, &whole)) {
+            return BASE_TEXTURE_SETUP64_ERROR;
         }
         numerator %= denominator;
         if (negative && numerator) {
@@ -459,7 +464,7 @@ static CrimeTextureSetup64Result crime_texture_setup_axis64(
         if (!numerator) {
             denominator = 1;
         } else {
-            uint64_t gcd = crime_gcd64(numerator, denominator);
+            uint64_t gcd = base_gcd64(numerator, denominator);
             numerator /= gcd;
             denominator /= gcd;
         }
@@ -481,12 +486,12 @@ static CrimeTextureSetup64Result crime_texture_setup_axis64(
             hi_numerator = lo_denominator + 1;
             hi_denominator = lo_denominator;
         }
-        if (crime_texture_compare64(coordinate, lo_numerator, lo_denominator,
+        if (base_texture_compare64(coordinate, lo_numerator, lo_denominator,
                                     lo_negative) < 0) {
             numerator = lo_numerator;
             denominator = lo_denominator;
             negative = lo_negative;
-        } else if (crime_texture_compare64(coordinate, hi_numerator,
+        } else if (base_texture_compare64(coordinate, hi_numerator,
                                             hi_denominator, hi_negative) > 0) {
             numerator = hi_numerator;
             denominator = hi_denominator;
@@ -495,7 +500,7 @@ static CrimeTextureSetup64Result crime_texture_setup_axis64(
     }
 
     /* size <= 1024 keeps the scaled signed numerator below 75 bits. */
-    scaled = crime_product64(numerator, size);
+    scaled = base_product64(numerator, size);
     divisor = int128_make128(denominator, 0);
     negative = negative && numerator;
     if (linear) {
@@ -520,7 +525,7 @@ static CrimeTextureSetup64Result crime_texture_setup_axis64(
         Int128 limit = int128_make128(UINT64_C(1) << 63, 0);
         if (int128_ult(limit, quotient) ||
             (int128_eq(limit, quotient) && int128_nz(remainder))) {
-            return CRIME_TEXTURE_SETUP64_ERROR;
+            return BASE_TEXTURE_SETUP64_ERROR;
         }
         if (int128_nz(remainder)) {
             quotient = int128_add(quotient, int128_makes64(1));
@@ -530,44 +535,44 @@ static CrimeTextureSetup64Result crime_texture_setup_axis64(
     } else {
         Int128 limit = int128_makes64(INT64_MAX);
         if (int128_ult(limit, quotient)) {
-            return CRIME_TEXTURE_SETUP64_ERROR;
+            return BASE_TEXTURE_SETUP64_ERROR;
         }
         *index = int128_getlo(quotient);
     }
 
     fraction = negative && int128_nz(remainder) ?
                int128_sub(divisor, remainder) : remainder;
-    result[1] = crime_texture_ratio128(fraction, divisor);
+    result[1] = base_texture_ratio128(fraction, divisor);
     result[0] = (CrimeRational) {
         .numerator = result[1].denominator,
         .denominator = result[1].denominator,
     };
-    crime_integer_subtract(&result[0].numerator, &result[1].denominator,
+    base_integer_subtract(&result[0].numerator, &result[1].denominator,
                            &result[1].numerator);
-    if (linear && crime_integer_bits(&result[1].denominator) > 64) {
-        return CRIME_TEXTURE_SETUP64_FALLBACK;
+    if (linear && base_integer_bits(&result[1].denominator) > 64) {
+        return BASE_TEXTURE_SETUP64_FALLBACK;
     }
     if (!linear && wrap != 1 && *index == size &&
-        !crime_integer_bits(&result[1].numerator)) {
+        !base_integer_bits(&result[1].numerator)) {
         (*index)--;
     }
     weights[0] = result[0];
     weights[1] = result[1];
-    return CRIME_TEXTURE_SETUP64_READY;
+    return BASE_TEXTURE_SETUP64_READY;
 }
 
-static void crime_texture_border(const CrimeTexture *t, CrimeRational *value)
+static void base_texture_border(const BaseTexture *t, CrimeRational *value)
 {
     for (unsigned c = 0; c < 4; c++) {
         unsigned shift = 24 - 8 * c;
         if (t->type == 6 || (c != 3 && (t->type == 7 || t->type == 8))) {
             shift = 24;
         }
-        value[c] = crime_rational((t->border >> shift) & 255, 255);
+        value[c] = base_rational((t->border >> shift) & 255, 255);
     }
 }
 
-static bool crime_texture_tap(CrimeTexture *t, unsigned level, int64_t x,
+static bool base_texture_tap(BaseTexture *t, unsigned level, int64_t x,
                                int64_t y, CrimeRational *value)
 {
     static const unsigned first[] = {93, 93, 93, 93, 92, 93,
@@ -591,7 +596,7 @@ static bool crime_texture_tap(CrimeTexture *t, unsigned level, int64_t x,
         y = (y % height + height) % height;
     }
     if (x < 0 || x >= width || y < 0 || y >= height) {
-        crime_texture_border(t, value);
+        base_texture_border(t, value);
         return true;
     }
     byte_x = x * t->bytes;
@@ -607,28 +612,28 @@ static bool crime_texture_tap(CrimeTexture *t, unsigned level, int64_t x,
     }
     offset += packed[d];
     if (entry >= 112 || offset + t->bytes > 65536 ||
-        !crime_texture_read(t, entry, offset, &raw)) {
+        !base_texture_read(t, entry, offset, &raw)) {
         return false;
     }
-    crime_texture_components(t, raw, value);
+    base_texture_components(t, raw, value);
     return true;
 }
 
-static Int128 crime_texture_weight_product(uint64_t a, uint64_t b)
+static Int128 base_texture_weight_product(uint64_t a, uint64_t b)
 {
     uint64_t low, high;
     mulu64(&low, &high, a, b);
     return int128_make128(low, high);
 }
 
-static Int128 crime_texture_weight_scale(Int128 value, uint64_t scale)
+static Int128 base_texture_weight_scale(Int128 value, uint64_t scale)
 {
     uint64_t low, carry;
     mulu64(&low, &carry, int128_getlo(value), scale);
     return int128_make128(low, (uint64_t)int128_gethi(value) * scale + carry);
 }
 
-static bool crime_texture_linear128(CrimeTexture *t, unsigned level,
+static bool base_texture_linear128(BaseTexture *t, unsigned level,
                                      const int64_t index[2],
                                      CrimeRational weights[2][2],
                                      CrimeRational *result)
@@ -647,17 +652,17 @@ static bool crime_texture_linear128(CrimeTexture *t, unsigned level,
         weight[axis][0] = denominator[axis] - numerator[axis];
         weight[axis][1] = numerator[axis];
     }
-    common = crime_texture_weight_scale(crime_texture_weight_product(
+    common = base_texture_weight_scale(base_texture_weight_product(
         denominator[0], denominator[1]), component_one);
     for (unsigned row = 0; row < 2; row++) {
         for (unsigned col = 0; col < 2; col++) {
             CrimeRational tap[4];
-            Int128 w = crime_texture_weight_product(weight[0][col],
+            Int128 w = base_texture_weight_product(weight[0][col],
                                                      weight[1][row]);
             if (!int128_nz(w)) {
                 continue;
             }
-            if (!crime_texture_tap(t, level, index[0] + col, index[1] + row,
+            if (!base_texture_tap(t, level, index[0] + col, index[1] + row,
                                    tap)) {
                 return false;
             }
@@ -665,28 +670,28 @@ static bool crime_texture_linear128(CrimeTexture *t, unsigned level,
                 unsigned n = tap[c].numerator.word[0];
                 unsigned d = tap[c].denominator.word[0];
                 g_assert(d && !(component_one % d) && n <= d);
-                sum[c] = int128_add(sum[c], crime_texture_weight_scale(
+                sum[c] = int128_add(sum[c], base_texture_weight_scale(
                     w, n * (component_one / d)));
             }
         }
     }
     for (unsigned c = 0; c < 4; c++) {
-        Int128 divisor = crime_gcd128(sum[c], common);
+        Int128 divisor = base_gcd128(sum[c], common);
         result[c] = (CrimeRational) {
-            .numerator = crime_integer_from128(int128_divu(sum[c], divisor)),
-            .denominator = crime_integer_from128(int128_divu(common, divisor)),
+            .numerator = base_integer_from128(int128_divu(sum[c], divisor)),
+            .denominator = base_integer_from128(int128_divu(common, divisor)),
         };
     }
     return true;
 }
 
-static bool crime_texture_level(CrimeTexture *t,
+static bool base_texture_level(BaseTexture *t,
                                  const CrimeRational *coordinate,
                                  unsigned level, bool linear,
                                  CrimeRational *result)
 {
     CrimeRational weights[2][2];
-    CrimeRational one = crime_rational(1, 1);
+    CrimeRational one = base_rational(1, 1);
     int64_t index[2];
     bool setup64 = true;
 
@@ -694,53 +699,53 @@ static bool crime_texture_level(CrimeTexture *t,
         unsigned log = axis ? t->v : t->u;
         unsigned size = 1U << MAX((int)log - (int)level, 0);
         unsigned wrap = (t->mode >> (axis ? 2 : 4)) & 3;
-        CrimeTextureSetup64Result setup = crime_texture_setup_axis64(
+        BaseTextureSetup64Result setup = base_texture_setup_axis64(
             &coordinate[axis], size, wrap, linear, &index[axis], weights[axis]);
 
-        if (setup == CRIME_TEXTURE_SETUP64_ERROR) {
+        if (setup == BASE_TEXTURE_SETUP64_ERROR) {
             return false;
         }
-        if (setup == CRIME_TEXTURE_SETUP64_FALLBACK) {
+        if (setup == BASE_TEXTURE_SETUP64_FALLBACK) {
             setup64 = false;
             break;
         }
     }
     if (!setup64) {
-        CrimeRational half = crime_rational(1, 2);
+        CrimeRational half = base_rational(1, 2);
 
         for (unsigned axis = 0; axis < 2; axis++) {
             unsigned log = axis ? t->v : t->u;
             unsigned size = 1U << MAX((int)log - (int)level, 0);
             unsigned wrap = (t->mode >> (axis ? 2 : 4)) & 3;
             CrimeRational value = coordinate[axis];
-            CrimeRational scale = crime_rational(size, 1), integer;
+            CrimeRational scale = base_rational(size, 1), integer;
 
-            if (!crime_texture_wrap(&value, size, wrap) ||
-                !crime_rational_multiply(&value, &value, &scale) ||
-                (linear && !crime_rational_subtract(&value, &value, &half)) ||
-                !crime_rational_floor(&value, &index[axis])) {
+            if (!base_texture_wrap(&value, size, wrap) ||
+                !base_rational_multiply(&value, &value, &scale) ||
+                (linear && !base_rational_subtract(&value, &value, &half)) ||
+                !base_rational_floor(&value, &index[axis])) {
                 return false;
             }
-            integer = crime_rational(index[axis], 1);
-            if (!crime_rational_subtract(&weights[axis][1], &value,
+            integer = base_rational(index[axis], 1);
+            if (!base_rational_subtract(&weights[axis][1], &value,
                                          &integer) ||
-                !crime_rational_subtract(&weights[axis][0], &one,
+                !base_rational_subtract(&weights[axis][0], &one,
                                          &weights[axis][1])) {
                 return false;
             }
             if (!linear && wrap != 1 && index[axis] == size &&
-                !crime_integer_bits(&weights[axis][1].numerator)) {
+                !base_integer_bits(&weights[axis][1].numerator)) {
                 index[axis]--;
             }
         }
     }
     if (!linear) {
         /* A normalized tap times one plus zero has no arithmetic failure. */
-        return crime_texture_tap(t, level, index[0], index[1], result);
+        return base_texture_tap(t, level, index[0], index[1], result);
     }
     {
-        unsigned du = crime_integer_bits(&weights[0][1].denominator);
-        unsigned dv = crime_integer_bits(&weights[1][1].denominator);
+        unsigned du = base_integer_bits(&weights[0][1].denominator);
+        unsigned dv = base_integer_bits(&weights[1][1].denominator);
 
         /*
          * Every old reduced denominator divides D=7905*Du*Dv. Convex
@@ -750,30 +755,30 @@ static bool crime_texture_level(CrimeTexture *t,
          * before taps: no retry, prefetch or changed validation order.
          */
         if (du <= 64 && dv <= 64 && du + dv + 13 <= 127) {
-            return crime_texture_linear128(t, level, index, weights, result);
+            return base_texture_linear128(t, level, index, weights, result);
         }
     }
     for (unsigned c = 0; c < 4; c++) {
-        result[c] = crime_rational(0, 1);
+        result[c] = base_rational(0, 1);
     }
     for (unsigned row = 0; row < (linear ? 2 : 1); row++) {
         for (unsigned col = 0; col < (linear ? 2 : 1); col++) {
             CrimeRational tap[4], weight = one;
             if (linear &&
-                !crime_rational_multiply(&weight, &weights[0][col],
+                !base_rational_multiply(&weight, &weights[0][col],
                                          &weights[1][row])) {
                 return false;
             }
-            if (!crime_integer_bits(&weight.numerator)) {
+            if (!base_integer_bits(&weight.numerator)) {
                 continue;
             }
-            if (!crime_texture_tap(t, level, index[0] + col, index[1] + row,
+            if (!base_texture_tap(t, level, index[0] + col, index[1] + row,
                                    tap)) {
                 return false;
             }
             for (unsigned c = 0; c < 4; c++) {
-                if (!crime_rational_multiply(&tap[c], &tap[c], &weight) ||
-                    !crime_rational_add(&result[c], &result[c], &tap[c])) {
+                if (!base_rational_multiply(&tap[c], &tap[c], &weight) ||
+                    !base_rational_add(&result[c], &result[c], &tap[c])) {
                     return false;
                 }
             }
@@ -782,66 +787,66 @@ static bool crime_texture_level(CrimeTexture *t,
     return true;
 }
 
-static bool crime_texture_footprint(const CrimeTexture *t, int x, int y,
+static bool base_texture_footprint(const BaseTexture *t, int x, int y,
                                      const CrimeRational *coordinate,
                                      CrimeRational *squared)
 {
     CrimeRational next[2], delta[2], candidate, square;
-    *squared = crime_rational(0, 1);
+    *squared = base_rational(0, 1);
     if (t->point) {
-        *squared = crime_rational(1, 1);
+        *squared = base_rational(1, 1);
         return true;
     }
     for (unsigned axis = 0; axis < 2; axis++) {
-        if (!crime_texture_coordinates(t, x + !axis, y + !!axis, next)) {
+        if (!base_texture_coordinates(t, x + !axis, y + !!axis, next)) {
             return false;
         }
-        candidate = crime_rational(0, 1);
+        candidate = base_rational(0, 1);
         for (unsigned component = 0; component < 2; component++) {
-            CrimeRational size = crime_rational(
+            CrimeRational size = base_rational(
                 1U << (component ? t->v : t->u), 1);
-            if (!crime_rational_subtract(&delta[component], &next[component],
+            if (!base_rational_subtract(&delta[component], &next[component],
                                          &coordinate[component]) ||
-                !crime_rational_multiply(&delta[component],
+                !base_rational_multiply(&delta[component],
                                          &delta[component], &size) ||
-                !crime_rational_multiply(&square, &delta[component],
+                !base_rational_multiply(&square, &delta[component],
                                          &delta[component]) ||
-                !crime_rational_add(&candidate, &candidate, &square)) {
+                !base_rational_add(&candidate, &candidate, &square)) {
                 return false;
             }
         }
-        if (crime_rational_compare(&candidate, squared) > 0) {
+        if (base_rational_compare(&candidate, squared) > 0) {
             *squared = candidate;
         }
     }
     return true;
 }
 
-static bool crime_texture_lod(const CrimeTexture *t,
+static bool base_texture_lod(const BaseTexture *t,
                                const CrimeRational *squared, int *lod)
 {
-    CrimeInteger shifted, one = crime_integer(1);
-    CrimeRational scale = crime_rational(1, 1), normalized;
+    CrimeInteger shifted, one = base_integer(1);
+    CrimeRational scale = base_rational(1, 1), normalized;
     int exponent, shift;
     int64_t mantissa;
     unsigned fraction = 0;
 
-    if (!crime_integer_bits(&squared->numerator)) {
+    if (!base_integer_bits(&squared->numerator)) {
         *lod = INT_MIN / 2;
         return true;
     }
-    exponent = (int)crime_integer_bits(&squared->numerator) -
-                   crime_integer_bits(&squared->denominator);
+    exponent = (int)base_integer_bits(&squared->numerator) -
+                   base_integer_bits(&squared->denominator);
     if (exponent >= 0) {
-        if (!crime_integer_shift(&shifted, &squared->denominator, exponent)) {
+        if (!base_integer_shift(&shifted, &squared->denominator, exponent)) {
             return false;
         }
-        exponent -= crime_integer_compare(&squared->numerator, &shifted) < 0;
+        exponent -= base_integer_compare(&squared->numerator, &shifted) < 0;
     } else {
-        if (!crime_integer_shift(&shifted, &squared->numerator, -exponent)) {
+        if (!base_integer_shift(&shifted, &squared->numerator, -exponent)) {
             return false;
         }
-        exponent -= crime_integer_compare(&shifted, &squared->denominator) < 0;
+        exponent -= base_integer_compare(&shifted, &squared->denominator) < 0;
     }
     if (exponent > 2 * ((int)t->largest + 1)) {
         *lod = 256 * (t->largest + 1);
@@ -849,15 +854,15 @@ static bool crime_texture_lod(const CrimeTexture *t,
     }
     shift = 31 - exponent;
     if (shift >= 0) {
-        if (!crime_integer_shift(&scale.numerator, &one, shift)) {
+        if (!base_integer_shift(&scale.numerator, &one, shift)) {
             return false;
         }
-    } else if (!crime_integer_shift(&scale.denominator, &one, -shift)) {
+    } else if (!base_integer_shift(&scale.denominator, &one, -shift)) {
         return false;
     }
-    if (!crime_rational_valid(&scale) ||
-        !crime_rational_multiply(&normalized, squared, &scale) ||
-        !crime_rational_floor(&normalized, &mantissa)) {
+    if (!base_rational_valid(&scale) ||
+        !base_rational_multiply(&normalized, squared, &scale) ||
+        !base_rational_floor(&normalized, &mantissa)) {
         return false;
     }
     for (unsigned i = 0; i < 7; i++) {
@@ -873,7 +878,7 @@ static bool crime_texture_lod(const CrimeTexture *t,
     return true;
 }
 
-bool crime_texture_sample(CrimeTexture *t, int x, int y, uint32_t *color)
+bool base_texture_sample(BaseTexture *t, int x, int y, uint32_t *color)
 {
     CrimeRational texel[4], next_texel[4], coordinate[2], squared;
     unsigned minimum = (t->mode >> 7) & 7, magnification = (t->mode >> 6) & 1;
@@ -883,9 +888,9 @@ bool crime_texture_sample(CrimeTexture *t, int x, int y, uint32_t *color)
                          (minimum == 2 || minimum == 4) ? 128 : 0;
 
     if (++t->fragments > CRIME_TEXTURE_MAX_FRAGMENTS ||
-        !crime_texture_coordinates(t, x, y, coordinate) ||
-        !crime_texture_footprint(t, x, y, coordinate, &squared) ||
-        !crime_texture_lod(t, &squared, &lod)) {
+        !base_texture_coordinates(t, x, y, coordinate) ||
+        !base_texture_footprint(t, x, y, coordinate, &squared) ||
+        !base_texture_lod(t, &squared, &lod)) {
         return false;
     }
     if (lod <= transition) {
@@ -903,27 +908,27 @@ bool crime_texture_sample(CrimeTexture *t, int x, int y, uint32_t *color)
         weight = next == level ? 0 : lod % 256;
         linear = minimum == 5;
     }
-    if (!crime_texture_level(t, coordinate, level, linear, texel)) {
+    if (!base_texture_level(t, coordinate, level, linear, texel)) {
         return false;
     }
     if (weight) {
-        CrimeRational w = crime_rational(weight, 256);
-        CrimeRational inverse = crime_rational(256 - weight, 256);
-        if (!crime_texture_level(t, coordinate, next, linear, next_texel)) {
+        CrimeRational w = base_rational(weight, 256);
+        CrimeRational inverse = base_rational(256 - weight, 256);
+        if (!base_texture_level(t, coordinate, next, linear, next_texel)) {
             return false;
         }
         for (unsigned c = 0; c < 4; c++) {
-            if (!crime_rational_multiply(&texel[c], &texel[c], &inverse) ||
-                !crime_rational_multiply(&next_texel[c], &next_texel[c], &w) ||
-                !crime_rational_add(&texel[c], &texel[c], &next_texel[c])) {
+            if (!base_rational_multiply(&texel[c], &texel[c], &inverse) ||
+                !base_rational_multiply(&next_texel[c], &next_texel[c], &w) ||
+                !base_rational_add(&texel[c], &texel[c], &next_texel[c])) {
                 return false;
             }
         }
     }
-    return crime_texture_environment(t, texel, color);
+    return base_texture_environment(t, texel, color);
 }
 
-void crime_texture_free(CrimeTexture *t)
+void base_texture_free(BaseTexture *t)
 {
     if (t) {
         for (unsigned i = 0; i < t->page_count; i++) {
@@ -934,40 +939,38 @@ void crime_texture_free(CrimeTexture *t)
     }
 }
 
-#ifdef CRIME_TEXTURE_TEST
-int crime_texture_test_setup_axis64(
+int base_texture_test_setup_axis64(
     const CrimeRational *coordinate, unsigned size, unsigned wrap, bool linear,
     int64_t *index, CrimeRational *weights)
 {
-    return (int)crime_texture_setup_axis64(coordinate, size, wrap, linear,
+    return (int)base_texture_setup_axis64(coordinate, size, wrap, linear,
                                            index, weights);
 }
 
-bool crime_texture_test_coordinates(CrimeTexture *t, int x, int y,
+bool base_texture_test_coordinates(BaseTexture *t, int x, int y,
                                     CrimeRational *coordinate)
 {
-    return crime_texture_coordinates(t, x, y, coordinate);
+    return base_texture_coordinates(t, x, y, coordinate);
 }
 
-bool crime_texture_test_level(CrimeTexture *t,
+bool base_texture_test_level(BaseTexture *t,
                               const CrimeRational *coordinate,
                               unsigned level, bool linear,
                               CrimeRational *result)
 {
-    return crime_texture_level(t, coordinate, level, linear, result);
+    return base_texture_level(t, coordinate, level, linear, result);
 }
 
-bool crime_texture_test_environment(CrimeTexture *t, const CrimeRational *texel,
+bool base_texture_test_environment(BaseTexture *t, const CrimeRational *texel,
                                     uint32_t *color)
 {
-    return crime_texture_environment(t, texel, color);
+    return base_texture_environment(t, texel, color);
 }
 
-void crime_texture_test_work(CrimeTexture *t, unsigned fragments,
+void base_texture_test_work(BaseTexture *t, unsigned fragments,
                              unsigned taps, unsigned snapshot_bytes)
 {
     t->fragments = fragments;
     t->taps = taps;
     t->snapshot_bytes = snapshot_bytes;
 }
-#endif

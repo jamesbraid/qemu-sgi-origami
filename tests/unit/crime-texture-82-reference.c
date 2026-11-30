@@ -6,7 +6,7 @@
  */
 #include "qemu/osdep.h"
 #include "qemu/host-utils.h"
-#include "hw/mips/sgi/crime-rational.h"
+#include "crime-sampler-api.h"
 #include "crime-rational-82-reference.h"
 #include "crime-texture-82-reference.h"
 #define CrimeTexture Frozen82Texture

@@ -4,8 +4,7 @@
 #include "qemu/bswap.h"
 #include "qemu/host-utils.h"
 #include "qemu/int128.h"
-#include "hw/mips/sgi/crime-rational.h"
-#include "hw/mips/sgi/crime-texture.h"
+#include "crime-sampler-api.h"
 
 /* Retain sampled bytes before destination effects. */
 typedef struct CrimeTexturePage {
