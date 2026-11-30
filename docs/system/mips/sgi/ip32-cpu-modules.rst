@@ -564,6 +564,30 @@ rows below carry the rating of what the model does, not of the part.
      - *approximation*: the data sheet calls Status unchanged from the RM5200
        family, and the Cause positions are *unknown* for use
      - ``/rm7000a/status-cause``
+   * - CFC0 and CTC0 of registers 18, 19, 20, 26 and 27 (IPLLO, IPLHI,
+       IntControl, two imprecise-error registers) store and return the value,
+       with every bit stored. Any other register number raises Reserved
+       Instruction. IntControl, the priorities and the vector spacing have no
+       effect
+     - *approximation*: the registers are *established*, their layouts
+       *unknown*; CFC0 and CTC0 are 0x40400000 and 0x40c00000 in the binutils
+       opcode table (*software expectation*)
+     - ``/rm7000a/control-space``, ``/rm7000a/migration``
+   * - Info (CP0 register 7) reads zero, so a driver testing bit 29 sees a
+       48-entry JTLB. Writes are logged and dropped
+     - bit 29 *software expectation* (Linux); the other bits *unknown*
+     - ``/rm7000a/data-space``
+   * - PerfCtrl (22), WatchMask (24) and PerfCount (25) store and return the
+       value. Watch1 and Watch2 (18, 19) keep 64 bits. Nothing counts and no
+       watch, counter or priority exception or interrupt is raised
+     - *approximation*: the registers are *established*, the WatchMask packing
+       and the event rules are *unknown*
+     - ``/rm7000a/data-space``, ``/rm7000a/watch-no-exception``
+   * - Cause IV (bit 24) reads zero and each write that sets it is logged. The
+       exception and interrupt vector stays the general one
+     - *approximation*: the position is *established* in Table 11 of the data
+       sheet and *unknown* for use
+     - ``/rm7000a/cause-iv``
    * - MUL executes. WAIT executes without a trap and stays halted until an
        NMI or reset
      - *established* that both exist. The data sheet also wakes WAIT on an
@@ -581,12 +605,28 @@ rows below carry the rating of what the model does, not of the part.
    * - Count runs at half the clock input
      - *approximation*: *software expectation*, rate *unknown*
      - ``/rm7000a/count-divider``
+   * - Reset and warm-reset behaviour, the Status.XX gating of MIPS IV and
+       the 64-bit address-mode rules are the R5000 definition's
+     - inherited *approximation*: the R5000 rules are NEC R5000 text, and the
+       RM7000A sheet's reset values are *unknown*, so they do not transfer
+       as fact. Status has the R5000 mask because the data sheet calls it
+       unchanged from the RM5200 family
+     - the R5000 cases in ``r5000-cpu-test``; none is RM7000A-specific
+   * - Registers reset to zero where the sheet gives no reset value (Watch,
+       PerfCtrl, PerfCount, the control set)
+     - *approximation*: reset values are *unknown*
+     - none
 
-Not yet in the model, so a guest that needs them fails or reads zero: MAD and
-MADU (a Reserved Instruction), the Info register (CP0 register 7, a Reserved
-Instruction), CFC0 and CTC0 and the second register set (Reserved
-Instruction), PerfCtrl, WatchMask and PerfCount (read zero), the 64-bit
-Watch1 and Watch2 pair and Cause IV (not stored, and not logged).
+Not yet in the model: MAD and MADU, which are a Reserved Instruction. The
+binutils opcode table lists ``mad`` as 0x70000000 and ``madu`` as 0x70000001
+(mask 0xfc00ffff, the encoding space MUL shares) and counts the RM7000 among
+the CPUs that have them (*software expectation*, NetBSD
+``external/gpl3/binutils`` ``opcodes/mips-opc.c`` and
+``include/opcode/mips.h``). The shared decoder allows MADD and MADDU only
+with MIPS32; the change that lifts it is the RM5271 definition's and the
+RM7000A will take it from there. The definition also lacks the instruction
+watch exception (Cause code 16), the performance counter interrupt and the
+tertiary and secondary Fill and Page Invalidate effects.
 
 Model limits
 ============

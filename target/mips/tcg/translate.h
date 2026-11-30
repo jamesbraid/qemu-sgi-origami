@@ -58,6 +58,7 @@ typedef struct DisasContext {
     bool count_compare_adjacent_recovery;
     bool prefetch_requests;
     bool watch_is_physical;
+    bool rm7000a_cp0;
     bool has_cache_diagnostics;
     bool xx_gates_mips4;
     bool xx_mips4_fp_unimplemented;
@@ -226,6 +227,9 @@ R10KCp0Result gen_dmfc0_r10k(DisasContext *ctx, TCGv arg, int reg, int sel,
                              const char **register_name);
 R10KCp0Result gen_dmtc0_r10k(DisasContext *ctx, TCGv arg, int reg, int sel,
                              const char **register_name);
+
+/* RM7000A CP0 moves beyond the shared set; true means handled. */
+bool gen_cp0_rm7000a(DisasContext *ctx, int rt, int rd);
 
 void gen_base_offset_addr(DisasContext *ctx, TCGv addr, int base, int offset);
 void gen_base_index_addr(DisasContext *ctx, TCGv addr, int base, int index);
