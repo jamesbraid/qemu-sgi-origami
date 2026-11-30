@@ -122,7 +122,7 @@ model has no cache incoherence for software to manage.
 The O2 sold with other processors. The technical report lists the R5000
 and R10000 (:src:`o2-technical-report Table 2-1`), *established*, and the
 published hardware page lists RM5271, R5000, RM7000, R10000 and R12000
-modules (:src:`bukosek-sgi-o2 Processor options`), *observed*. The
+modules (:src:`bukosek-sgi-o2 Processor options`), *inferred*. The
 ``o2`` machine accepts the R10000 and the R5000 module below, and
 ``o2plus`` only the R12000. :doc:`ip32-cpu-modules` records what is known of
 each module, the 66.67 MHz ruling and the open items.
@@ -171,7 +171,7 @@ R5000 processor
 ``-M o2,processor=r5000-200mhz-1mb -cpu R5000``
 fits one R5000 at a nominal 200 MHz with 1 MiB secondary cache. A
 published module list gives a 200 MHz R5000 with 1 MiB secondary cache
-(:src:`bukosek-sgi-o2 Processor options`), *observed*. The model reports
+(:src:`bukosek-sgi-o2 Processor options`), *inferred*. The model reports
 the CPU definition's PRId ``0x00002321`` and FPU identification
 ``0x00002310``, a model selection, *approximation*. The CPU counts at half
 its clock, so Count runs at 100 MHz.
@@ -213,7 +213,7 @@ O2+ processor
 The NetBSD report shows a real O2 with an R12000
 (:src:`dmesgd-5290 cpu0`), *observed*, and a published module list gives
 an R12000 at 400 MHz with 2048 KB secondary cache
-(:src:`bukosek-sgi-o2 Processor options`), *observed*. The identity
+(:src:`bukosek-sgi-o2 Processor options`), *inferred*. The identity
 values below are model selections, not readings of an O2+ module,
 *approximation*; the capture's PRId and cache differ from them
 (`Published machines`_). ``-cpu R12000`` alone is enough: the board
@@ -746,9 +746,11 @@ Three published sources show real O2s. Each is rated *observed*.
   (NetBSD prints it in decimal, 17592186044577, converted here),
   a MACE PCI bridge revision 1 and a DP83840 PHY at MII address 8.
 - A published hardware inventory of an O2 with a 300 MHz R5000-family
-  processor (:src:`bukosek-sgi-o2 My O2`). The same page lists the
-  processor modules, among them an R12000 at 400 MHz with 2048 KB
-  secondary cache (:src:`bukosek-sgi-o2 Processor options`).
+  processor (:src:`bukosek-sgi-o2 My O2`).
+
+The same page's table of processor modules lists an R12000 at 400 MHz with
+2048 KB secondary cache (:src:`bukosek-sgi-o2 Processor options`),
+*inferred*.
 
 The machine differs from these. These are model limits:
 
@@ -775,8 +777,10 @@ The machine differs from these. These are model limits:
    * - R12000 secondary cache
      - 1024 KB, 64-byte blocks (:src:`dmesgd-5290 cpu0`), *observed*;
        1 MB in the product guide (:src:`sgi-o2-product-guide-1065 p. 4`);
-       2048 KB for the 400 MHz module
-       (:src:`bukosek-sgi-o2 Processor options`, part 030-1529)
+       2048 KB for the 400 MHz module (:ref:`hinv listings
+       <sgi-ip32-cpu-modules-r12000a>`, *observed*; the
+       :src:`bukosek-sgi-o2 Processor options` table gives part
+       ``030-1529-00x``, *inferred*)
      - 2 MiB, 64-byte blocks, *approximation*
    * - Processors
      - R5000, RM5271, RM7000, R10000 and R12000 modules

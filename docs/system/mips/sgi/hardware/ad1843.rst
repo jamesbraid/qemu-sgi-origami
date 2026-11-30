@@ -55,7 +55,7 @@ NetBSD report finds the same device at the same offset and prints
 "can't power up conversion resources" instead of a revision
 (:src:`dmesgd-5290 mavb0`), *observed*. The inventory says the AV1 and AV2
 modules carry an AD1843 (:src:`bukosek-sgi-o2 Audio/Video I/O options`),
-*observed*.
+*inferred*.
 
 The same inventory prints the string "Iris Audio Processor: version A3
 revision 0". What that string names, whether the codec, the MACE audio
