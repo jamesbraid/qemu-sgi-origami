@@ -402,7 +402,7 @@ static void mips_cpu_reset_hold(Object *obj, ResetType type)
         env->CP0_WatchLo[7] = 0;
         env->CP0_WatchHi[7] = 0;
     }
-    if (env->cfg.watch_is_physical) {
+    if (env->cfg.watch_is_physical || env->cfg.watch_has_no_chain) {
         int i;
 
         /*

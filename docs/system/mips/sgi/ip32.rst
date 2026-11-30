@@ -151,6 +151,12 @@ NVRAM. The test that tells the choice apart is the Config0 read-back:
 ``/o2/catalogue-default-straps`` launches the module with no strap given and
 reads EC 0 and EP 0. No reset mode word is carried; the CPU supplies its
 own Config.
+WatchLo and WatchHi accept writes. The stock PROMs write zero to each once
+and never read them or handle a watch exception, *established* for PROM
+4.8 and 4.18 from their code. The model keeps what is written under the
+MIPS32 field masks and raises no watch exception, an *approximation*: the
+R5000's own register layout and the exception are not modelled.
+
 This only admits the processor. No stock PROM or operating system is
 qualified on it, and only ``o2`` offers it; ``register-test-profile``
 still requires the R10000.

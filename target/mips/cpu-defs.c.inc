@@ -582,8 +582,11 @@ const mips_def_t mips_defs[] =
                        (1 << 14) | (1 << 13) | (3 << 9) | (3 << 6) |
                        (1 << 5) | (1 << 4) | 2,
         .CP0_Config0_rw_bitmask = 0x00001007,
-        /* Internal feature metadata: Config1 is not an R5000 register. */
-        .CP0_Config1 = (1 << CP0C1_FP) | (47 << CP0C1_MMU),
+        /*
+         * Internal feature metadata: Config1 is not an R5000 register. WR
+         * lets WatchLo and WatchHi be written; no watch exception is raised.
+         */
+        .CP0_Config1 = (1 << CP0C1_FP) | (1 << CP0C1_WR) | (47 << CP0C1_MMU),
         .CP0_PageMask_rw_bitmask = 0x01FFE000,
         .CP0_LLAddr_rw_bitmask = 0xFFFFFFFF,
         .CP0_LLAddr_shift = 4,
@@ -599,6 +602,7 @@ const mips_def_t mips_defs[] =
         .cfg = {
             .warm_reset_preserves_registers = true,
             .soft_reset_preserves_watch = true,
+            .watch_has_no_chain = true,
             .pamask_full_at_reset = true,
             .lladdr_includes_page_offset = true,
             .sx_gates_supervisor_64_bit = true,

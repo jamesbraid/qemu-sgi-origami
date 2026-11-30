@@ -817,6 +817,34 @@ static void test_cache_early_ram(void)
     qtest_quit(qts);
 }
 
+/* The PROM zeroes WatchLo and WatchHi once; neither write may log or trap. */
+static void test_watch(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("r5000-watch-XXXXXX", NULL);
+    g_autofree char *log_path = g_build_filename(dir, "unimp.log", NULL);
+    g_autofree char *quoted = g_shell_quote(log_path);
+    g_autofree char *extra = g_strdup_printf("-d unimp -D %s", quoted);
+    g_autofree char *log = NULL;
+    QTestState *qts = start_stopped(FIXTURE, extra);
+
+    wait_entry(qts, 0);
+    cp0_write(18, 0);
+    cp0_write(19, 0);
+    cp0_read(18, 0x40);
+    cp0_read(19, 0x44);
+    cp0_write(18, 0x12345678);
+    execute(qts);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x44), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90), ==, 0);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    g_assert_null(strstr(log, "mtc0 invalid"));
+    g_assert_null(strstr(log, "mfc0 invalid"));
+    g_assert_cmpint(unlink(log_path), ==, 0);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
 /* SB is 32-byte secondary lines and FCR0 is nonzero, whatever Config writes. */
 static void test_cache_identity(void)
 {
@@ -1109,6 +1137,7 @@ int main(int argc, char **argv)
         qtest_add_func("/r5000/cache-ops", test_cache_ops);
         qtest_add_func("/r5000/cache-early-ram", test_cache_early_ram);
         qtest_add_func("/r5000/cache-identity", test_cache_identity);
+        qtest_add_func("/r5000/watch", test_watch);
         qtest_add_func("/r5000/mips4", test_mips4);
         qtest_add_data_func("/r5000/fp-admission", FIXTURE, test_fp_admission);
         qtest_add_data_func("/r5000/r10000-fp-admission", "R10000",
