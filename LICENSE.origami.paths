@@ -1527,3 +1527,5 @@ rust/hw/misc/sgi-bic-board-interface/src/lib.rs
 ui/display-shm-mach.c
 ui/display-shm-mach-test.c
 configs/devices/ia64-softmmu/default.mak
+hw/mips/sgi/regs/aic7880.h
+hw/mips/sgi/regs/aic7880_limits.h
