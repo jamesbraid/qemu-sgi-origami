@@ -696,9 +696,6 @@ target/mips/system/r10k_perf.c
 target/mips/tcg/system/debug.c
 tests/audio/audio-test.h
 tests/data/mgras/char-modes.replay
-tests/data/sgi-o2-presets/query-sgi-machines-o2-o2plus.json
-tests/data/sgi-o2-presets/v3-baseline-offerings.json
-tests/data/sgi-o2-presets/v3-offering-ids.json
 tests/data/mgras/cmap-high-byte.replay
 tests/data/mgras/cmap-xmap-wid.replay
 tests/data/mgras/dma-image-transfer.replay
@@ -726,6 +723,8 @@ tests/data/mgras/minimal.replay
 tests/data/mgras/overlay.replay
 tests/data/mgras/pio-read-oglsnoop.replay
 tests/data/mgras/root-icon.replay
+tests/data/sgi-o2-presets/v3-baseline-offerings.json
+tests/data/sgi-o2-presets/v3-offering-ids.json
 tests/data/sgi-replay/kona-checkpoint.replay
 tests/data/sgi-replay/kona-ordering.replay
 tests/data/sgi-replay/odyssey-checkpoint.replay

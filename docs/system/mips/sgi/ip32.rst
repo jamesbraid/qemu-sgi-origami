@@ -119,8 +119,9 @@ ignores: ``product-name``, ``base-system`` (``ip32``), ``default-parts``
 (the processor module, system board, graphics and memory it launches
 with), ``changeable-parts`` (the modules ``--cpu`` and the sizes
 ``--memory`` accept, with their display names and, for a module, the
-offering that launches with it) and ``part-refusals`` (the modules the
-product refuses, each with a reason code, its rating and its source).
+offering that launches with it). A module whose offering needs a value no
+source gives (the R5000's EC and EP, the 270 MHz R12000's SysClkDiv) is
+left out of ``changeable-parts``, and stays reachable by naming it.
 
 .. _sgi-ip32-processor:
 

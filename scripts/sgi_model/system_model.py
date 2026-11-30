@@ -19,13 +19,16 @@ from . import model_graphics
 
 def _cpu_variant_pair(value: Any, label: str) -> dict[str, Any]:
     if (not isinstance(value, dict) or
-            set(value) - CPU_VARIANT_FIELDS - {"part"} or
+            set(value) - CPU_VARIANT_FIELDS - {"part", "id_suffix"} or
             not isinstance(value.get("clock_mhz"), int) or
             not isinstance(value.get("cache_mib"), int)):
         raise ResolutionError(
-            f"{label} must name only clock_mhz, cache_mib and optionally part")
-    return {key: value[key] for key in ("part", "clock_mhz", "cache_mib")
-            if key in value}
+            f"{label} must name clock_mhz and cache_mib, and may add part "
+            "and id_suffix")
+    if value.get("id_suffix", "processor") not in ("processor", "none"):
+        raise ResolutionError(f"{label} id_suffix must be processor or none")
+    return {key: value[key] for key in ("part", "clock_mhz", "cache_mib",
+                                        "id_suffix") if key in value}
 
 
 CPU_IDENTITY_FIELDS = ("processor_identification", "fpu_identification", "cache_clock_mhz")
@@ -234,6 +237,10 @@ def _attach_processor_options(
             (parts and parts != {first["part"]})):
         raise ResolutionError(
             "cpu_selection offered must include the default processor")
+    if default.get("id_suffix") == "none":
+        # The default's offering id keeps no processor suffix, as an id
+        # issued before the topology had a second module does.
+        first["bare_id"] = True
     resolved.setdefault("machine", {})["processor_options"] = options
 
 
