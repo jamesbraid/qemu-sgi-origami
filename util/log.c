@@ -590,9 +590,9 @@ ssize_t rust_fwrite(const void *ptr, size_t size, size_t nmemb, FILE *stream)
 {
     /*
      * Same as fwrite, but return -errno because Rust libc does not provide
-     * portable access to errno. :(
+     * portable access to errno. :(  A positive return is the item count.
      */
-    int ret = fwrite(ptr, size, nmemb, stream);
-    return ret < 0 ? -errno : 0;
+    size_t ret = fwrite(ptr, size, nmemb, stream);
+    return ret == 0 && nmemb != 0 ? -errno : (ssize_t)ret;
 }
 #endif
