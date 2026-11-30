@@ -197,7 +197,8 @@ slow_qtests = {
   'sn0-origin2000-kona-pixel-test': 1140,
   'sn0-origin2000-kona-record-test': 70,
   'sn0-origin2000-kona-xdma-test': 70,
-  'sn0-origin2000-pflash-test': 80,
+  # Nine cases, each starting a machine; three times its slowest CI kill.
+  'sn0-origin2000-pflash-test': 250,
   'sn0-origin2000-test': 430,
   'sn0-pci-carrier-test': 70,
   'sn0-pci-shoehorn-test': 100,
