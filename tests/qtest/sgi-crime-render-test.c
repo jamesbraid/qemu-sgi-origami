@@ -113,6 +113,30 @@ static void test_fill(void)
     qtest_quit(s);
 }
 
+/* IRIX clears a 16-bit color index buffer; the frozen reference refuses it. */
+static void test_fill_color_index_16(void)
+{
+    QTestState *s;
+    uint8_t bytes[8];
+
+#ifdef TESTS_CRIME_QTEST_SHIM_H
+    shim_unsupported("the frozen reference refuses a 16-bit color index");
+#endif
+    s = start();
+    tile(s, 0, 0, 3);
+    qtest_memset(s, 0x30000, 0x5c, sizeof(bytes));
+    setup(s, 0x104, false);
+    qtest_writel(s, DE + 0xd0, 0x1234abcd);
+    qtest_writel(s, DE + 0x70, xy(1, 0));
+    qtest_writel(s, DE + 0x74, xy(1, 0));
+    qtest_writel(s, DE + 0x874, xy(1, 0));
+    qtest_memread(s, 0x30000, bytes, sizeof(bytes));
+    g_assert_cmphex(lduw_be_p(bytes), ==, 0x5c5c);
+    g_assert_cmphex(lduw_be_p(bytes + 2), ==, 0xabcd);
+    g_assert_cmphex(lduw_be_p(bytes + 4), ==, 0x5c5c);
+    qtest_quit(s);
+}
+
 static void test_indexed_word_regression(void)
 {
     QTestState *s = start();
@@ -1018,7 +1042,7 @@ static void test_atomic_commands(void)
 {
     QTestState *s = start();
     const unsigned malformed[] = {
-        0xc00, 0x100, 0x001, 0x300, 0x224, 0x1c00,
+        0xc00, 0x108, 0x001, 0x300, 0x224, 0x1c00,
     };
     uint8_t bytes[16];
 
@@ -4363,7 +4387,7 @@ static void test_indexed_word_failure(void)
     QTestState *s = start_profile_ram("legacy-software", false, true, false,
         "-device sgi-crime-test-fixture,id=inject,"
         "crime=/machine/peripheral/crime");
-    const uint32_t bad_modes[] = { 0x100, 0x201, 0x204, 0x210, 0x300,
+    const uint32_t bad_modes[] = { 0x108, 0x201, 0x204, 0x210, 0x300,
                                    0xe00, 0x80000210 };
 
     qtest_irq_intercept_out_named(s, "/machine/peripheral/crime", "cpu-ip");
@@ -6772,7 +6796,7 @@ static void test_buffer_modes_transactions(void)
                 0x1030, 0x1001, 0x1002, 0x130c,
             };
             const uint32_t bad_destination[] = {
-                0xc00, 0x1800, 0x1c00, 0x100, 0x210,
+                0xc00, 0x1800, 0x1c00, 0x108, 0x210,
                 0x204, 0x201, 0x202, 0x230,
             };
             for (unsigned fault = 0; fault < ARRAY_SIZE(bad_source); fault++) {
@@ -7068,7 +7092,7 @@ static void test_ordinary_faults(void)
             qtest_writel(s, DE + 0x74, xy(2046, 100));
             break;
         case 16:
-            qtest_writel(s, DE + 8, (c.bank << 10) | 0x100);
+            qtest_writel(s, DE + 8, (c.bank << 10) | 0x108);
             break;
         case 17:
             qtest_writel(s, DE + 8, (c.bank << 10) | 0x210);
@@ -22994,6 +23018,7 @@ int main(int argc, char **argv)
     add_case("sgi/crime/render/paired-start/copy",
                    test_paired_start_copy);
     add_case("sgi/crime/render/fill", test_fill);
+    add_case("sgi/crime/render/fill-color-index-16", test_fill_color_index_16);
     add_case("sgi/crime/render/registers", test_registers);
     add_case("sgi/crime/render/tile-boundaries", test_tile_boundaries);
     add_case("sgi/crime/render/rops", test_rops);

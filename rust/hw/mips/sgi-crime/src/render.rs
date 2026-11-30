@@ -119,6 +119,10 @@ pub(crate) struct Mode {
     pub(crate) bank: u32,
     pub(crate) bytes: u32,
     pub(crate) stride: u32,
+    /// Where in a stored pixel the drawn pixel's first byte lies.
+    pub(crate) offset: u32,
+    /// A colour index, not a colour: a copy keeps the two apart.
+    pub(crate) index: bool,
 }
 
 impl Mode {
@@ -127,22 +131,36 @@ impl Mode {
         let pixel_type = (raw >> 4) & 15;
         let pixel_depth = (raw >> 2) & 3;
         let bank = (raw >> 10) & 7;
+        let split = raw & 2 != 0;
 
-        if (bank >= 3 && bank != 4 && bank != 5) || raw & 3 != 0 {
+        if (bank >= 3 && bank != 4 && bank != 5) || (raw & 1 != 0 && !split) {
             return None;
         }
+        let index = pixel_type == 0;
         let ok = if bank >= 4 {
-            pixel_type == 0 && pixel_depth == 0 && storage_depth == 0
+            index && pixel_depth == 0 && storage_depth == 0 && !split
+        } else if split {
+            // Only an 8-bit index in a 16-bit word has two halves to choose from.
+            index && pixel_depth == 0 && storage_depth == 1
         } else {
-            (pixel_type == 0 && pixel_depth == 0 && (storage_depth == 0 || storage_depth == 2))
+            (index && pixel_depth == 0 && storage_depth <= 2)
+                || (index && pixel_depth == 1 && storage_depth == 1)
                 || (pixel_type == 2
                     && storage_depth == pixel_depth
                     && (pixel_depth == 1 || pixel_depth == 2))
         };
-        ok.then_some(Self {
-            bank,
-            bytes: 1 << pixel_depth,
-            stride: 1 << storage_depth,
+        // The low half is the word's last bytes; select one picks the other.
+        ok.then(|| {
+            let (bytes, stride) = (1 << pixel_depth, 1 << storage_depth);
+            let offset = stride - bytes * (1 + u32::from(split && raw & 1 != 0));
+
+            Self {
+                bank,
+                bytes,
+                stride,
+                offset,
+                index,
+            }
         })
     }
 }

@@ -360,6 +360,7 @@ fn admit(p: &[u64; WORDS], start: Option<usize>) -> Result<Admission, Refused> {
             s.bank >= 4
                 || s.bytes != destination.bytes
                 || s.stride != destination.stride
+                || s.index != destination.index
                 || p[XFER_SRC_XSTEP] != 1
                 || p[XFER_SRC_YSTEP] != 1
         })
@@ -531,7 +532,7 @@ fn framebuffer_pixel<P: RamPort>(
     if x >= FB_LIMIT as u32 {
         return Tile::Bad;
     }
-    let byte_x = u64::from(x) * u64::from(mode.stride) + u64::from(mode.stride - mode.bytes);
+    let byte_x = u64::from(x) * u64::from(mode.stride) + u64::from(mode.offset);
 
     tile(port, tlbs.render, mode.bank, (byte_x, y), mode.bytes)
 }
@@ -560,7 +561,7 @@ fn fragment<P: RamPort>(
         let lane = if download {
             linear & 3
         } else {
-            (x as u32 * destination.stride + destination.stride - destination.bytes + b) & 3
+            (x as u32 * destination.stride + destination.offset + b) & 3
         };
 
         if a.draw & (1 << (6 - lane)) == 0 {
@@ -908,6 +909,213 @@ mod tests {
         ]);
         rig.ok();
         assert_eq!(rig.stored(), [(2, 2), (1, 2), (2, 1), (1, 1)]);
+    }
+
+    /// The outcome of a command, its stores and the RAM after it.
+    type Drawn = (Outcome, Vec<(u64, Vec<u8>)>, Vec<u8>);
+
+    /// Run `base` with `words` set and return the outcome, the stores and the RAM.
+    fn drawn(base: Base, words: &[(usize, u64)]) -> Drawn {
+        let mut rig = Rig::new(base);
+
+        rig.set(words);
+        (rig.run(), rig.board.writes.clone(), rig.board.ram.clone())
+    }
+
+    /// The `(x, y)` of each pixel row's stored bytes, rows 1 and 2.
+    fn rows(bytes: [usize; 2]) -> Vec<(usize, usize)> {
+        [1, 2]
+            .into_iter()
+            .flat_map(|y| bytes.map(|x| (x, y)))
+            .collect()
+    }
+
+    #[test]
+    fn every_buffer_mode_is_decided_without_arithmetic_overflow() {
+        // Pixels wider than their word are refused, not computed.
+        let (mut rect, mut copy) = (Rig::new(Base::Rect), Rig::new(Base::CopyRect));
+
+        for raw in 0..0x2000_u32 {
+            let _ = Mode::new(raw);
+            let _ = Mode::new(raw | 0xc000_0000);
+            for rig in [&mut rect, &mut copy] {
+                rig.set(&[(BUFMODE_DST, raw.into()), (BUFMODE_SRC, raw.into())]);
+                let _ = rig.run();
+            }
+        }
+        assert!(Mode::new(0x108).is_none());
+    }
+
+    #[test]
+    fn a_16_bit_color_index_fills_like_a_16_bit_pixel() {
+        let mut rig = Rig::new(Base::Rect);
+
+        rig.set(&[
+            (BUFMODE_DST, 0x104),
+            (COLORMASK, 0xffff),
+            (FG_COLOR, 0xabcd),
+        ]);
+        rig.ok();
+        assert_eq!(rig.stored(), rows([2, 4]));
+        assert_eq!((rig.byte(2, 1), rig.byte(3, 1)), (0xab, 0xcd));
+        assert_eq!((rig.byte(4, 2), rig.byte(5, 2)), (0xab, 0xcd));
+    }
+
+    #[test]
+    fn a_16_bit_index_acts_as_16_bit_rgba_for_every_command() {
+        let mixes: [(Base, &[(usize, u64)]); 5] = [
+            (Base::Rect, &[]),
+            (Base::Rect, &[(DRAWMODE, 0x80 | 0x28)]),
+            (
+                Base::Rect,
+                &[
+                    (PRIMITIVE, LINE),
+                    (VERTEX_X, xy(0, 3)),
+                    (VERTEX_X + 1, xy(5, 1)),
+                ],
+            ),
+            (Base::CopyRect, &[]),
+            (Base::CopyRect, &[(DRAWMODE, 0x80 | 0x50 | XFER)]),
+        ];
+
+        for (base, extra) in mixes {
+            let run = |mode: u64| {
+                let mut words = vec![
+                    (BUFMODE_DST, mode),
+                    (BUFMODE_SRC, mode),
+                    (COLORMASK, 0xffff),
+                    (FG_COLOR, 0xabcd),
+                ];
+                words.extend_from_slice(extra);
+                drawn(base, &words)
+            };
+
+            let index = run(0x104);
+            assert_eq!(index.0, Outcome::Ok);
+            assert_eq!(index, run(0x124), "{extra:?}");
+        }
+    }
+
+    #[test]
+    fn reserved_upper_bits_do_not_change_an_index_mode() {
+        let plain = drawn(Base::Rect, &[(BUFMODE_DST, 0x104), (FG_COLOR, 0xabcd)]);
+
+        for upper in [1 << 30, 1 << 31, 0xffff_e000_u64] {
+            let got = drawn(
+                Base::Rect,
+                &[(BUFMODE_DST, upper | 0x104), (FG_COLOR, 0xabcd)],
+            );
+            assert_eq!(got, plain, "{upper:#x}");
+        }
+        assert_eq!(
+            drawn(Base::Rect, &[(BUFMODE_DST, 1 << 30 | 0x108)]).0,
+            Stop(BAD_DESTINATION_MODE)
+        );
+    }
+
+    #[test]
+    fn a_32_bit_or_mismatched_index_is_refused() {
+        for mode in [2 << 8 | 2 << 2, 2 << 8 | 1 << 2, 1 << 8 | 2 << 2] {
+            assert_eq!(
+                drawn(Base::Rect, &[(BUFMODE_DST, mode)]).0,
+                Stop(BAD_DESTINATION_MODE),
+                "{mode:#x}"
+            );
+        }
+        // A copy between an index and a color is not drawn.
+        let copy = |source: u64| {
+            drawn(
+                Base::CopyRect,
+                &[(BUFMODE_SRC, source), (BUFMODE_DST, 0x104)],
+            )
+            .0
+        };
+
+        assert_eq!(copy(0x104), Outcome::Ok);
+        assert_eq!(copy(0x124), Stop(BAD_LAYOUT));
+    }
+
+    #[test]
+    fn an_8_bit_index_in_a_16_bit_word_goes_to_the_half_the_mode_selects() {
+        let stored = |mode: u64, mask: u64| {
+            let mut rig = Rig::new(Base::Rect);
+
+            rig.set(&[(BUFMODE_DST, mode), (DRAWMODE, 0x80 | mask)]);
+            (rig.run(), rig.stored())
+        };
+
+        // Last byte of the word, or the first when the second half is chosen.
+        assert_eq!(stored(0x100, 0x78), (Outcome::Ok, rows([3, 5])));
+        assert_eq!(stored(0x102, 0x78), (Outcome::Ok, rows([3, 5])));
+        assert_eq!(stored(0x103, 0x78), (Outcome::Ok, rows([2, 4])));
+        // The byte mask still limits it: bit 3 is the last byte of an odd pixel.
+        assert_eq!(stored(0x100, 0x08), (Outcome::Ok, vec![(3, 1), (3, 2)]));
+        assert_eq!(stored(0x103, 0x50), (Outcome::Ok, rows([2, 4])));
+        // A selector without double pixel, and double pixel on other layouts.
+        for mode in [0x101, 0x202, 0x106, 0x002] {
+            assert_eq!(
+                stored(mode, 0x78).0,
+                Stop(BAD_DESTINATION_MODE),
+                "{mode:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_in_an_index_word_uses_the_byte_mask_the_guest_gives() {
+        let stored = |mask: u64| {
+            let mut rig = Rig::new(Base::Rect);
+
+            rig.line((1, 1), (4, 1), 1);
+            rig.set(&[(BUFMODE_DST, 0x100), (DRAWMODE, 0x80 | mask)]);
+            rig.ok();
+            rig.stored()
+        };
+
+        // The recorded guest draws use mask bits 5 and 3, every pixel's last byte.
+        assert_eq!(stored(0x28), [(3, 1), (5, 1), (7, 1), (9, 1)]);
+        assert_eq!(stored(0x20), [(5, 1), (9, 1)]);
+    }
+
+    #[test]
+    fn an_upload_lands_in_the_selected_half() {
+        let mut rig = Rig::new(Base::Upload);
+
+        rig.set(&[(BUFMODE_DST, 0x103), (DRAWMODE, 0x80 | 0x50 | XFER)]);
+        rig.ok();
+        assert_eq!(rig.stored(), rows([2, 4]));
+        assert_eq!(rig.byte(2, 1), 1);
+    }
+
+    #[test]
+    fn a_download_reads_the_selected_half() {
+        for (mode, offset) in [(0x100_u64, 1), (0x102, 1), (0x103, 0)] {
+            let mut rig = Rig::new(Base::Download);
+
+            rig.set(&[(BUFMODE_SRC, mode)]);
+            rig.ok();
+            let want: Vec<u8> = [1, 2]
+                .into_iter()
+                .flat_map(|y| [1, 2].map(|x| (y, x)))
+                .map(|(y, x)| rig.board.ram[FRAME * TILE + y * 512 + x * 2 + offset])
+                .collect();
+            let got: Vec<u8> = rig.board.writes.iter().map(|w| w.1[0]).collect();
+
+            assert_eq!(got, want, "{mode:#x}");
+        }
+    }
+
+    #[test]
+    fn a_copy_between_the_two_halves_moves_the_selected_bytes() {
+        let mut rig = Rig::new(Base::CopyRect);
+        let ram = rig.board.ram.clone();
+        let at = |x: usize, y: usize| ram[FRAME * TILE + y * 512 + x];
+
+        rig.set(&[(BUFMODE_SRC, 0x102), (BUFMODE_DST, 0x103)]);
+        rig.ok();
+        // Source pixels (5, 5) and (6, 5) are bytes 11 and 13; the destination bytes 2 and 4.
+        assert_eq!((rig.byte(2, 1), rig.byte(4, 1)), (at(11, 5), at(13, 5)));
+        assert_eq!((rig.byte(2, 2), rig.byte(4, 2)), (at(11, 6), at(13, 6)));
     }
 
     #[test]
