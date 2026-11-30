@@ -6,6 +6,7 @@
 use std::ffi::{c_char, c_uint, CStr};
 
 use crate::color::{DRAWMODE, WORDS};
+use crate::gl_native;
 use crate::gl_transfer::{self, Tlbs};
 use crate::mte::{CHost, CrimeOutcome, Host, NoteSink, Outcome, RamPort};
 use crate::two_d;
@@ -173,23 +174,30 @@ pub fn commit<P: RamPort + NoteSink>(
     p: &[u64; WORDS],
     start: Option<usize>,
 ) -> Outcome {
-    match gl_transfer::commit(port, tlbs, legacy, p, start) {
-        Outcome::Declined => two_d::commit(port, tlbs, p, start),
-        taken => taken,
+    let mut outcome = gl_transfer::commit(port, tlbs, legacy, p, start);
+
+    if outcome == Outcome::Declined {
+        outcome = two_d::commit(port, tlbs, p, start);
     }
+    if outcome == Outcome::Declined {
+        outcome = gl_native::commit(port, tlbs, p, start);
+    }
+    outcome
 }
 
 /// Run a render command. On `Stop` and `StopDump`, `*reason` is a static
 /// string; the C caller logs it, with `p` for a dump, and stops the VM.
 ///
 /// # Safety
-/// `render_tlb` points to 192 words, `linear_tlb` to 32, `p` to 128, `host`
-/// to a valid `CrimeEngineHost` and `reason` to writable storage. The host
+/// `render_tlb` points to 192 words, `linear_tlb` to 32, `texture_tlb` to
+/// 28, `p` to 128, `host` to a valid `CrimeEngineHost` and `reason` to
+/// writable storage. The host
 /// callbacks must not touch the words.
 #[no_mangle]
 pub unsafe extern "C" fn sgi_crime_render_commit(
     render_tlb: *const u64,
     linear_tlb: *const u64,
+    texture_tlb: *const u64,
     legacy: bool,
     p: *const u64,
     index: c_uint,
@@ -203,6 +211,7 @@ pub unsafe extern "C" fn sgi_crime_render_commit(
             Tlbs {
                 render: &*render_tlb.cast(),
                 linear: &*linear_tlb.cast(),
+                texture: &*texture_tlb.cast(),
             },
             &*p.cast::<[u64; WORDS]>(),
             &*host,

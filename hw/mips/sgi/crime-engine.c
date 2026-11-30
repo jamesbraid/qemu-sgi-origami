@@ -1615,8 +1615,8 @@ static MemTxResult crime_render_de_commit(CrimeEngine *s, hwaddr offset,
         }
     }
     switch (sgi_crime_render_commit(s->render.tlb, s->transfer.tlb,
-                                    s->legacy_software, p, index, words,
-                                    s->host, &reason)) {
+                                    s->render.texture, s->legacy_software,
+                                    p, index, words, s->host, &reason)) {
     case CRIME_OUTCOME_OK:
         for (unsigned i = 0; i < words; i++) {
             s->render.parameter[index + i] = p[index + i];

@@ -14,7 +14,8 @@ static int render_test_main(int argc, char **argv);
 enum {
     R_POINT, R_LINE, R_THICK, R_LINE_STIPPLE, R_RECT, R_RECT_STIPPLE,
     R_RECT_CLIPPED, R_RECT_ALPHA, R_COPY, R_UPLOAD, R_DOWNLOAD,
-    R_COLOR_UP, R_COLOR_DOWN, R_COLOR_LINEAR, R_COUNT,
+    R_COLOR_UP, R_COLOR_DOWN, R_COLOR_LINEAR,
+    R_GL_POINT, R_GL_RECT, R_GL_SPAN, R_GL_TRI, R_GL_TEX, R_COUNT,
 };
 
 static unsigned below(QTestState *s, unsigned n)
@@ -49,11 +50,27 @@ static void map_all(QTestState *s)
     }
 }
 
+/* Four 64 KiB pages above the tiles' RAM that textures are read from. */
+#define TEXTURE_PAGE 784
+
+static void fill_textures(QTestState *s)
+{
+    g_autofree uint8_t *page = g_malloc(0x10000);
+
+    for (unsigned n = 0; n < 4; n++) {
+        for (unsigned i = 0; i < 0x10000; i += 4) {
+            stl_be_p(page + i, pair_rng(&s->pair));
+        }
+        qtest_memwrite(s, (uint64_t)(TEXTURE_PAGE + n) << 16, page, 0x10000);
+    }
+}
+
 static void start_state(QTestState **s, uint64_t seed)
 {
     *s = start_indexed_state();
     (*s)->pair.seed = seed;
     map_all(*s);
+    fill_textures(*s);
 }
 
 static void unmap_tile(QTestState *s, unsigned bank, unsigned index)
@@ -268,9 +285,227 @@ static void stage_color(QTestState *s, unsigned kind, unsigned wide)
     }
 }
 
+/* A GL vertex field: a pixel offset in 64ths, in any of the three encodings. */
+static uint32_t gl_field_value(QTestState *s, bool whole)
+{
+    static const uint32_t prefixes[] = { 0, 0x00800000, 0x48000000 };
+    static const unsigned ties[] = { 0, 1, 31, 32, 33, 63 };
+    unsigned pixels = chance(s, 80) ? below(s, 60) :
+                      chance(s, 50) ? 2040 + below(s, 16) : below(s, 8192);
+    unsigned fraction = whole || chance(s, 30) ? 0 :
+                        ties[below(s, ARRAY_SIZE(ties))];
+
+    return prefixes[chance(s, 85) ? 0 : below(s, 3)] + pixels * 64 + fraction;
+}
+
+static void stage_gl(QTestState *s, unsigned kind)
+{
+    static const unsigned modes[] = {
+        0x228, 0x229, 0x218, 0x219, 0x124, 0x125, 0x224, 0x225, 0x226, 0x227,
+    };
+    unsigned mode = modes[below(s, ARRAY_SIZE(modes))] | below(s, 3) << 10;
+    unsigned direction = below(s, 4), slot = below(s, 5);
+    uint32_t draw = 0x400000 | below(s, 16) << 3 |
+                    (chance(s, 30) ? 0x80 : 0) | (chance(s, 40) ? 0x200 : 0) |
+                    (chance(s, 40) ? 0x400 : 0) | (chance(s, 40) ? 0x800 : 0) |
+                    (chance(s, 30) ? 0x100 : 0) |
+                    (chance(s, 30) ? 0x100000 : 0);
+    uint32_t x0 = gl_field_value(s, kind != R_GL_POINT);
+    uint32_t y0 = gl_field_value(s, kind != R_GL_POINT);
+    uint32_t x1 = x0 + 64 * below(s, 24) * (direction & 1 ? -1 : 1);
+    uint32_t y1 = kind == R_GL_SPAN ? y0 :
+                  y0 + 64 * below(s, 6) * (direction & 2 ? 1 : -1);
+    unsigned ox = chance(s, 50) ? 0 : below(s, 40);
+    unsigned oy = chance(s, 50) ? 0 : below(s, 40);
+
+    if (chance(s, 15)) {
+        ox = (uint16_t)-below(s, 40);
+        oy = (uint16_t)-below(s, 40);
+    }
+    if (kind == R_GL_SPAN) {
+        draw |= 0x40000 | (chance(s, 50) ? 0x20000 : 0);
+    }
+    setup(s, mode, false);
+    qtest_writel(s, DE, 0);
+    qtest_writel(s, DE + 0x18, draw);
+    qtest_writel(s, DE + 0x58, xy(ox, oy));
+    qtest_writel(s, DE + 0x60, kind == R_GL_POINT ? 0 :
+                 0x03000000 | direction << 16 | (kind == R_GL_SPAN ?
+                                                 0x40000 : 0));
+    qtest_writeq(s, DE + 0x80, (uint64_t)x0 << 32 | y0);
+    qtest_writeq(s, DE + 0x88, (uint64_t)x1 << 32 | y1);
+    qtest_writel(s, DE + 0xc0, stipple_word(s));
+    qtest_writel(s, DE + 0xc4, rng32(s));
+    qtest_writel(s, DE + 0xd0, rng32(s));
+    qtest_writel(s, DE + 0xd8, rng32(s));
+    qtest_writel(s, DE + 0x198, below(s, 8) << 8 | below(s, 256));
+    qtest_writel(s, DE + 0x1a0, rng32(s));
+    qtest_writel(s, DE + 0x1a8, below(s, 5) << 8 | below(s, 13) << 4 |
+                 below(s, 12));
+    qtest_writel(s, DE + 0x1b0, below(s, 16));
+    qtest_writel(s, DE + 0x1b8, chance(s, 40) ? UINT32_MAX : rng32(s));
+    qtest_writeq(s, DE + 0x48, bounds(below(s, 30), below(s, 30),
+                                      20 + below(s, 80), 20 + below(s, 80)));
+    if (chance(s, 30)) {
+        qtest_writel(s, DE + 0x10, (1U << (5 + slot)) | below(s, 2) << slot);
+        qtest_writeq(s, DE + 0x20 + 8 * slot,
+                     bounds(below(s, 30), below(s, 30),
+                            20 + below(s, 60), 20 + below(s, 60)));
+    }
+}
+
+/* A 21-bit shade start or slope, with junk above bit 20 now and then. */
+static uint32_t shade_value(QTestState *s)
+{
+    switch (below(s, 5)) {
+    case 0:
+        return 0;
+    case 1:
+        return (below(s, 256) << 12) | below(s, 4096);
+    case 2:
+        return -(below(s, 1 << 14));
+    case 3:
+        return rng32(s) & 0x1fffff;
+    default:
+        return rng32(s);
+    }
+}
+
+static const unsigned shade_registers[] = {
+    0xe0, 0xe4, 0xe8, 0xec, 0xf0, 0xf4, 0xf8, 0xfc, 0x100, 0x104, 0x108,
+    0x10c,
+};
+
+/* Three vertices of a triangle, some collinear or repeated. */
+static void stage_triangle_vertices(QTestState *s, bool small)
+{
+    static const uint32_t prefixes[] = { 0, 0x00800000, 0x48000000 };
+    static const unsigned ties[] = { 0, 1, 31, 32, 33, 63 };
+    bool wide = !small && chance(s, 4);
+    uint32_t v[3][2];
+
+    /* Small triangles, so the plan stays small; a wide one is short. */
+    for (unsigned i = 0; i < 3; i++) {
+        for (unsigned axis = 0; axis < 2; axis++) {
+            unsigned pixels = below(s, small ? 14 : 50);
+
+            if (wide && !axis) {
+                pixels = 2000 + below(s, 60);
+            }
+            v[i][axis] = prefixes[chance(s, 85) ? 0 : below(s, 3)] +
+                         pixels * 64 +
+                         (chance(s, 60) ? 0 : ties[below(s, ARRAY_SIZE(ties))]);
+        }
+    }
+    if (chance(s, 8)) {
+        v[2][0] = v[1][0];
+        v[2][1] = v[1][1];
+    } else if (chance(s, 8)) {
+        v[2][0] = 2 * v[1][0] - v[0][0];
+        v[2][1] = 2 * v[1][1] - v[0][1];
+    }
+    for (unsigned i = 0; i < 3; i++) {
+        qtest_writeq(s, DE + 0x80 + 8 * i, (uint64_t)v[i][0] << 32 | v[i][1]);
+    }
+}
+
+static void stage_triangle(QTestState *s, bool small)
+{
+    uint32_t draw = qtest_readl(s, DE + 0x18) & ~0x800U;
+
+    qtest_writel(s, DE + 0x18, draw | (chance(s, 60) ? 0x10000 : 0));
+    qtest_writel(s, DE + 0x60, 0x02000000 | below(s, 4) << 16 |
+                 (chance(s, 50) ? 0x40000 : 0));
+    stage_triangle_vertices(s, small);
+    for (unsigned i = 0; i < ARRAY_SIZE(shade_registers); i++) {
+        qtest_writel(s, DE + shade_registers[i], shade_value(s));
+    }
+}
+
+/* A signed value of up to `range` either way, as a plane word. */
+static uint64_t plane_word(QTestState *s, int64_t range)
+{
+    uint64_t r = ((uint64_t)rng32(s) << 32 | rng32(s)) % (2 * range);
+
+    return (r - range) + 0x800;
+}
+
+static void texture_tlb(QTestState *s)
+{
+    for (unsigned w = 0; w < 28; w++) {
+        uint64_t word = 0;
+
+        for (unsigned i = 0; i < 4; i++) {
+            word = word << 16 | (chance(s, 4) ? 0 :
+                                 0x8000 | (TEXTURE_PAGE + below(s, 4)));
+        }
+        qtest_writeq(s, RE + 0x1600 + 8 * w, word);
+    }
+}
+
+/*
+ * A texture state of the shape the sampler models, with the dimensions and
+ * plane words at random; `alpha` makes the triangle a texture-alpha one.
+ */
+static void stage_texture(QTestState *s, bool alpha, unsigned format)
+{
+    static const unsigned alpha_modes[] = { 0x228, 0x226, 0x227 };
+    unsigned u = below(s, 4), v = chance(s, 70) ? u : below(s, 4);
+    unsigned d = MAX(u, v), depth = 1 + below(s, 2);
+    unsigned kind = depth == 2 || chance(s, 40) ? 1 + below(s, 2) :
+                    4 + below(s, 5);
+    unsigned min = chance(s, 92) ? below(s, 6) : 6 + below(s, 2);
+    int64_t unit = INT64_C(1) << 43;
+    uint32_t draw = qtest_readl(s, DE + 0x18) & ~0x800U;
+    uint32_t mode = kind << 20 | depth << 18 | (10 - d) << 14 | d << 10 |
+                    min << 7 | below(s, 2) << 6 | below(s, 4) << 4 |
+                    below(s, 4) << 2 | below(s, 4);
+
+    if (alpha) {
+        /* A texture-alpha triangle takes no shade, depth or blend. */
+        draw = 0x400000 | 0x78 | 0x800 | (draw & 0x100380);
+        qtest_writel(s, DE + 8, (qtest_readl(s, DE + 8) & ~0x3ffU) |
+                     alpha_modes[format % ARRAY_SIZE(alpha_modes)]);
+    }
+    qtest_writel(s, DE + 0x18, draw | 0x8000);
+    qtest_writel(s, DE + 0x110, mode);
+    qtest_writeq(s, DE + 0x118, (uint64_t)(10 - u) << 44 |
+                 (uint64_t)(10 - v) << 40 | (uint64_t)u << 36 |
+                 (uint64_t)v << 32 | (uint64_t)((1U << (u + 4)) - 1) << 16 |
+                 ((1U << (v + 4)) - 1));
+    qtest_writeq(s, DE + 0x120, plane_word(s, 3 * unit));
+    qtest_writeq(s, DE + 0x128, plane_word(s, 3 * unit));
+    qtest_writel(s, DE + 0x130, chance(s, 90) ? 0x20000800 :
+                 rng32(s));
+    qtest_writel(s, DE + 0x134, chance(s, 95) ? below(s, 4) : rng32(s));
+    for (unsigned offset = 0x138; offset <= 0x150; offset += 8) {
+        qtest_writeq(s, DE + offset,
+                     chance(s, 30) ? 0 : plane_word(s, unit >> below(s, 6)));
+    }
+    qtest_writel(s, DE + 0x158, chance(s, 50) ? 0 : rng32(s) >> 4);
+    qtest_writel(s, DE + 0x15c, chance(s, 50) ? 0 : rng32(s) >> 4);
+    qtest_writel(s, DE + 0x160, rng32(s));
+    qtest_writel(s, DE + 0x168, rng32(s));
+    texture_tlb(s);
+}
+
 static void stage(QTestState *s, unsigned kind)
 {
     switch (kind) {
+    case R_GL_TRI:
+        stage_gl(s, R_GL_RECT);
+        stage_triangle(s, false);
+        break;
+    case R_GL_TEX:
+        stage_gl(s, R_GL_RECT);
+        stage_triangle(s, true);
+        stage_texture(s, chance(s, 30), below(s, 3));
+        break;
+    case R_GL_POINT:
+    case R_GL_RECT:
+    case R_GL_SPAN:
+        stage_gl(s, kind);
+        break;
     case R_COLOR_UP:
     case R_COLOR_DOWN:
     case R_COLOR_LINEAR:
@@ -408,8 +643,17 @@ static uint64_t flip_value(QTestState *s, unsigned offset, uint32_t base)
     case 0x0c0:
         return chance(s, 50) ? stipple_word(s) :
                chance(s, 50) ? rng32(s) : base ^ (1U << below(s, 32));
+    case 0x0e0: case 0x0e4: case 0x0e8: case 0x0ec: case 0x0f0: case 0x0f4:
+    case 0x0f8: case 0x0fc: case 0x100: case 0x104: case 0x108: case 0x10c:
+        return shade_value(s);
+    case 0x080: case 0x084: case 0x088: case 0x08c: case 0x090: case 0x094:
+        return chance(s, 85) ? gl_field_value(s, false) : rng32(s);
     case 0x198:
         return below(s, 16) << 8 | below(s, 256);
+    case 0x1a8:
+        return chance(s, 70) ?
+               below(s, 5) << 8 | below(s, 13) << 4 | below(s, 12) :
+               rng32(s) & (chance(s, 50) ? 0x1fff : UINT32_MAX);
     case 0x1b0:
         return chance(s, 80) ? below(s, 16) : below(s, 20);
     case 0x1b8:
@@ -421,14 +665,25 @@ static uint64_t flip_value(QTestState *s, unsigned offset, uint32_t base)
 
 static const unsigned flip_offsets[] = {
     0x000, 0x008, 0x010, 0x018, 0x020, 0x028, 0x030, 0x038, 0x040, 0x048,
-    0x050, 0x058, 0x060, 0x070, 0x074, 0x078, 0x0a0, 0x0a8, 0x0ac, 0x0b0,
-    0x0b4, 0x0c0, 0x0c4, 0x0d0, 0x0d8, 0x198, 0x1b0, 0x1b8, 0x1c0, 0x1c8,
+    0x050, 0x058, 0x060, 0x070, 0x074, 0x078, 0x080, 0x084, 0x088, 0x08c,
+    0x0a0, 0x0a8, 0x0ac, 0x0b0, 0x0b4, 0x0c0, 0x0c4, 0x0d0, 0x0d8, 0x198,
+    0x090, 0x094, 0x0e0, 0x0e4, 0x0e8, 0x0ec, 0x0f0, 0x0f4, 0x0f8, 0x0fc,
+    0x100, 0x104, 0x108, 0x10c, 0x110, 0x118, 0x120, 0x128, 0x130, 0x134,
+    0x138, 0x140, 0x148, 0x150, 0x158, 0x15c, 0x160, 0x168,
+    0x1a0, 0x1a8, 0x1b0, 0x1b8, 0x1c0, 0x1c8,
     0x1d0, 0x1d8, 0x1e0, 0x1e8,
 };
 
+/* The 64-bit texture registers: formats and plane words. */
+static bool texture_wide(unsigned offset)
+{
+    return offset == 0x118 || offset == 0x120 || offset == 0x128 ||
+           (offset >= 0x138 && offset <= 0x150 && !(offset & 4));
+}
+
 static void write_register(QTestState *s, unsigned offset, uint64_t value)
 {
-    if (offset >= 0x20 && offset <= 0x48) {
+    if ((offset >= 0x20 && offset <= 0x48) || texture_wide(offset)) {
         qtest_writeq(s, DE + offset, value);
     } else {
         qtest_writel(s, DE + offset, value);
@@ -441,9 +696,18 @@ static void flip_registers(QTestState *s)
 
     for (unsigned n = 0; n < count; n++) {
         unsigned offset = flip_offsets[below(s, ARRAY_SIZE(flip_offsets))];
+        uint64_t base = s->pair.live.e.render.parameter[offset / 4];
 
-        write_register(s, offset, flip_value(s, offset,
-            s->pair.live.e.render.parameter[offset / 4]));
+        if (offset >= 0x110 && offset <= 0x168) {
+            /* One bit of the texture state, or a fresh word. */
+            write_register(s, offset, chance(s, 70) ?
+                           base ^ (1ULL << below(s, texture_wide(offset) ?
+                                                  48 : 32)) :
+                           ((uint64_t)rng32(s) << 32 | rng32(s)) >>
+                           below(s, 40));
+        } else {
+            write_register(s, offset, flip_value(s, offset, base));
+        }
     }
 }
 
@@ -451,7 +715,8 @@ static void flip_registers(QTestState *s)
 static const unsigned start_offsets[] = {
     0x800, 0x808, 0x810, 0x818, 0x850, 0x858, 0x860, 0x870, 0x874, 0x878,
     0x8a0, 0x8a8, 0x8ac, 0x8b0, 0x8b4, 0x8c0, 0x8c4, 0x8d0, 0x8d8, 0x990,
-    0x994, 0x9b0, 0x9b8, 0x9f0,
+    0x994, 0x9b0, 0x9b8, 0x9f0, 0x880, 0x884, 0x888, 0x88c, 0x890, 0x894,
+    0x8e0, 0x8f0, 0x8f8, 0x900, 0x908, 0x90c,
 };
 
 static void start_command(QTestState *s)
@@ -461,8 +726,8 @@ static void start_command(QTestState *s)
     uint32_t base = offset == 0x9f0 ? 0 :
                     s->pair.live.e.render.parameter[(offset - 0x800) / 4];
 
-    if ((offset == 0x870 || offset == 0x8a8 || offset == 0x8c0) &&
-        chance(s, 50)) {
+    if ((offset == 0x870 || offset == 0x8a8 || offset == 0x8c0 ||
+         offset == 0x880 || offset == 0x888) && chance(s, 50)) {
         qtest_writeq(s, DE + offset, ((uint64_t)rng32(s) << 32) | rng32(s));
     } else if (chance(s, 50)) {
         qtest_writel(s, DE + offset, base);
@@ -499,15 +764,18 @@ static void remap_tiles(QTestState *s)
 {
     unsigned bank = below(s, 3), index = below(s, 8);
 
-    switch (below(s, 3)) {
+    switch (below(s, 4)) {
     case 0:
         tile(s, bank, index, page_for(below(s, 3), below(s, 8)));
         break;
     case 1:
         unmap_tile(s, bank, index);
         break;
-    default:
+    case 2:
         tile(s, bank, 1, page_for(bank, 0));
+        break;
+    default:
+        texture_tlb(s);
         break;
     }
 }
@@ -529,14 +797,14 @@ static void end_command(QTestState *s)
 }
 
 /* One register or two broken, started through any START register. */
-static void test_flips(void)
+static void run_flips(unsigned first, unsigned end, unsigned seed)
 {
     for (unsigned n = 0; n < 16; n++) {
         QTestState *s;
 
-        start_state(&s, 7000 + n);
+        start_state(&s, seed + n);
         for (unsigned round = 0; round < 60; round++) {
-            for (unsigned kind = 0; kind < R_COUNT; kind++) {
+            for (unsigned kind = first; kind < end; kind++) {
                 stage(s, kind);
                 if (chance(s, 85)) {
                     flip_registers(s);
@@ -558,15 +826,25 @@ static void test_flips(void)
     }
 }
 
+static void test_flips(void)
+{
+    run_flips(0, R_GL_POINT, 7000);
+}
+
+static void test_gl_flips(void)
+{
+    run_flips(R_GL_POINT, R_COUNT, 7500);
+}
+
 /* Valid commands, with no flip: every kind is drawn many times. */
-static void test_valid(void)
+static void run_valid(unsigned first, unsigned end, unsigned seed)
 {
     for (unsigned n = 0; n < 12; n++) {
         QTestState *s;
 
-        start_state(&s, 8000 + n);
+        start_state(&s, seed + n);
         for (unsigned round = 0; round < 60; round++) {
-            for (unsigned kind = 0; kind < R_COUNT; kind++) {
+            for (unsigned kind = first; kind < end; kind++) {
                 stage(s, kind);
                 if (chance(s, 20)) {
                     unmap_tile(s, below(s, 3), below(s, 4));
@@ -578,15 +856,25 @@ static void test_valid(void)
     }
 }
 
+static void test_valid(void)
+{
+    run_valid(0, R_GL_POINT, 8000);
+}
+
+static void test_gl_valid(void)
+{
+    run_valid(R_GL_POINT, R_COUNT, 8500);
+}
+
 /* Every kind with its k-th resolve, read or write failing. */
-static void test_failures(void)
+static void run_failures(unsigned first, unsigned end, unsigned seed)
 {
     QTestState *s;
     CrimeTestHost *h;
 
-    start_state(&s, 9000);
+    start_state(&s, seed);
     h = &s->pair.live.host;
-    for (unsigned kind = 0; kind < R_COUNT; kind++) {
+    for (unsigned kind = first; kind < end; kind++) {
         for (unsigned k = 0; k < 40; k++) {
             for (unsigned which = 0; which < 3; which++) {
                 stage(s, kind);
@@ -600,6 +888,16 @@ static void test_failures(void)
         }
     }
     qtest_quit(s);
+}
+
+static void test_failures(void)
+{
+    run_failures(0, R_GL_POINT, 9000);
+}
+
+static void test_gl_failures(void)
+{
+    run_failures(R_GL_POINT, R_COUNT, 9100);
 }
 
 /* Every kind of colour transfer, valid, with the formats at random. */
@@ -705,13 +1003,13 @@ static void test_stipple(void)
 }
 
 /* The raster operation and byte masks of every kind, valid and not. */
-static void test_operations(void)
+static void run_operations(unsigned first, unsigned end, unsigned seed)
 {
     QTestState *s;
 
-    start_state(&s, 9800);
+    start_state(&s, seed);
     for (unsigned i = 0; i < 300; i++) {
-        stage(s, i % R_COUNT);
+        stage(s, first + i % (end - first));
         qtest_writel(s, DE + 0x1b0, below(s, 20));
         qtest_writel(s, DE + 0x18,
                      s->pair.live.e.render.parameter[0x18 / 4] ^
@@ -723,6 +1021,179 @@ static void test_operations(void)
 }
 
 /* The register tests' own colour transfers, through the same engines. */
+static void test_operations(void)
+{
+    run_operations(0, R_GL_POINT, 9800);
+}
+
+static void test_gl_operations(void)
+{
+    run_operations(R_GL_POINT, R_COUNT, 9900);
+}
+
+/* Points at every sample tie and framebuffer edge; boxes and spans past it. */
+static void test_gl_edges(void)
+{
+    static const unsigned pixels[] = {
+        0, 1, 2, 127, 128, 2045, 2046, 2047, 2048, 2049, 8191,
+    };
+    static const unsigned ties[] = { 0, 31, 32, 33, 63 };
+    QTestState *s;
+
+    start_state(&s, 9950);
+    for (unsigned i = 0; i < ARRAY_SIZE(pixels); i++) {
+        for (unsigned j = 0; j < ARRAY_SIZE(pixels); j += 3) {
+            for (unsigned t = 0; t < ARRAY_SIZE(ties); t++) {
+                unsigned x = pixels[i] * 64 + ties[t];
+                unsigned y = pixels[(i + j) % ARRAY_SIZE(pixels)] * 64 +
+                             ties[(t + 2) % ARRAY_SIZE(ties)];
+
+                stage_gl(s, R_GL_POINT);
+                qtest_writel(s, DE + 0x58, 0);
+                qtest_writeq(s, DE + 0x80, (uint64_t)x << 32 | y);
+                qtest_writel(s, DE + 0x9f0, 0);
+                stage_gl(s, R_GL_RECT);
+                qtest_writel(s, DE + 0x58, 0);
+                qtest_writel(s, DE + 0x60, 0x03020000);
+                qtest_writeq(s, DE + 0x80, (uint64_t)(x & ~63U) << 32 |
+                             (y & ~63U));
+                qtest_writeq(s, DE + 0x88,
+                             (uint64_t)((x & ~63U) + 64 * below(s, 40)) << 32 |
+                             ((y & ~63U) + 64 * below(s, 5)));
+                qtest_writel(s, DE + 0x9f0, 0);
+                stage_gl(s, R_GL_SPAN);
+                qtest_writel(s, DE + 0x58, 0);
+                qtest_writel(s, DE + 0x60, 0x03060000);
+                qtest_writeq(s, DE + 0x80, (uint64_t)(x & ~63U) << 32 |
+                             (y & ~63U));
+                qtest_writeq(s, DE + 0x88,
+                             (uint64_t)((x & ~63U) + 64 * below(s, 70)) << 32 |
+                             (y & ~63U));
+                qtest_writel(s, DE + 0x9f0, 0);
+            }
+        }
+    }
+    qtest_quit(s);
+}
+
+/* Triangles on pixel ties, in every vertex order, at the screen edges. */
+static void test_gl_triangles(void)
+{
+    static const int cases[][3][2] = {
+        { { 64, 64 }, { 320, 64 }, { 64, 320 } },
+        { { 16, 16 }, { 208, 16 }, { 16, 208 } },
+        { { -64, -64 }, { 256, -64 }, { -64, 256 } },
+        { { 64, 64 }, { 320, 64 }, { 64, 65 } },
+        { { 64, 64 }, { 320, 320 }, { 192, 192 } },
+        { { 32, 32 }, { 32 + 640, 32 }, { 32, 32 + 640 } },
+        { { 1984 * 64, 100 * 64 }, { 2047 * 64, 100 * 64 },
+          { 2047 * 64, 130 * 64 } },
+        { { 2040 * 64, 2040 * 64 }, { 2060 * 64, 2040 * 64 },
+          { 2040 * 64, 2060 * 64 } },
+        { { 0, 0 }, { 0, 0 }, { 0, 0 } },
+        { { 63, 63 }, { 127, 63 }, { 63, 127 } },
+    };
+    static const unsigned orders[][3] = {
+        { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 },
+        { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 },
+    };
+    QTestState *s;
+
+    start_state(&s, 9970);
+    for (unsigned n = 0; n < ARRAY_SIZE(cases); n++) {
+        for (unsigned o = 0; o < ARRAY_SIZE(orders); o++) {
+            for (unsigned direction = 0; direction < 4; direction++) {
+                /* A window origin of -8 lets the fields stay positive. */
+                int bias = (n + o) & 1 ? 8 * 64 : 0;
+
+                stage(s, R_GL_TRI);
+                qtest_writel(s, DE + 0x58, bias ? xy(0xfff8, 0xfff8) : 0);
+                qtest_writel(s, DE + 0x60, 0x02000000 | direction << 16);
+                for (unsigned i = 0; i < 3; i++) {
+                    int x = cases[n][orders[o][i]][0] + bias;
+                    int y = cases[n][orders[o][i]][1] + bias;
+
+                    qtest_writeq(s, DE + 0x80 + 8 * i,
+                                 (uint64_t)MAX(x, 0) << 32 | MAX(y, 0));
+                }
+                qtest_writel(s, DE + 0x9f0, 0);
+            }
+        }
+    }
+    qtest_quit(s);
+}
+
+/*
+ * Every texture format, filter and combine function on a small triangle, with
+ * the texture-alpha and split-buffer forms, and states just outside the model.
+ */
+static void test_gl_textures(void)
+{
+    static const unsigned kinds[][2] = {
+        { 1, 1 }, { 1, 2 }, { 2, 1 }, { 2, 2 }, { 4, 1 },
+        { 5, 1 }, { 6, 1 }, { 7, 1 }, { 8, 1 }, { 3, 2 }, { 9, 1 },
+    };
+    QTestState *s;
+    unsigned drawn = 0;
+
+    start_state(&s, 9980);
+    for (unsigned k = 0; k < ARRAY_SIZE(kinds); k++) {
+        for (unsigned function = 0; function < 4; function++) {
+            for (unsigned min = 0; min < 8; min++) {
+                unsigned d = 1 + below(s, 3);
+
+                stage(s, R_GL_TEX);
+                qtest_writel(s, DE + 0x110, kinds[k][0] << 20 |
+                             kinds[k][1] << 18 | (10 - d) << 14 | d << 10 |
+                             min << 7 | below(s, 2) << 6 | below(s, 4) << 4 |
+                             below(s, 4) << 2 | function);
+                qtest_writeq(s, DE + 0x118, (uint64_t)(10 - d) << 44 |
+                             (uint64_t)(10 - d) << 40 | (uint64_t)d << 36 |
+                             (uint64_t)d << 32 |
+                             (uint64_t)((1U << (d + 4)) - 1) << 16 |
+                             ((1U << (d + 4)) - 1));
+                qtest_writel(s, DE + 0x9f0, 0);
+                drawn += s->pair.live.result == MEMTX_OK;
+            }
+        }
+    }
+    for (unsigned n = 0; n < 60; n++) {
+        stage_gl(s, R_GL_RECT);
+        stage_triangle(s, true);
+        stage_texture(s, true, n);
+        qtest_writel(s, DE + 0x9f0, 0);
+        drawn += s->pair.live.result == MEMTX_OK;
+    }
+    g_test_message("textured commands accepted: %u", drawn);
+    g_assert_cmpuint(drawn, >, 100);
+    qtest_quit(s);
+}
+
+/* Every blend factor pair, usable or not, with alpha test and dither. */
+static void test_gl_pipeline(void)
+{
+    QTestState *s;
+
+    start_state(&s, 9960);
+    for (unsigned dst = 0; dst < 7; dst++) {
+        for (unsigned src = 0; src < 15; src++) {
+            for (unsigned op = 0; op < 14; op++) {
+                stage_gl(s, R_GL_RECT);
+                qtest_writel(s, DE + 0x18, 0x400000 | 0x78 | 0x400 |
+                             (op & 1 ? 0x100 : 0) | (op & 2 ? 0x800 : 0));
+                qtest_writel(s, DE + 0x58, 0);
+                qtest_writel(s, DE + 0x60, 0x03020000);
+                qtest_writeq(s, DE + 0x80, 64ULL << 32 | 64);
+                qtest_writeq(s, DE + 0x88, 70ULL * 64 << 32 | 3 * 64);
+                qtest_writel(s, DE + 0x1a8, dst << 8 | src << 4 | op);
+                qtest_writel(s, DE + 0x198, below(s, 8) << 8 | 0x80);
+                qtest_writel(s, DE + 0x9f0, 0);
+            }
+        }
+    }
+    qtest_quit(s);
+}
+
 static void test_colour_builders(void)
 {
     test_color_formats();
@@ -732,6 +1203,32 @@ static void test_colour_builders(void)
     test_color_tiled_traversal();
 }
 
+
+static void test_gl_refusals_reached(void)
+{
+    static const char *const reasons[] = {
+        "unsupported alpha comparison",
+        "unsupported primitive state",
+        "AA START requires native GL line",
+        "unsupported blend function",
+        "invalid stipple mode",
+        "destination START requires download",
+        "unsupported raster operation",
+        "unsupported clip mode",
+        "invalid screen mask",
+        "unsupported screen mask union",
+        "invalid scissor",
+        "invalid primitive mapping",
+        "primitive memory validation failed",
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(reasons); i++) {
+        if (!g_hash_table_contains(shim_reasons, reasons[i])) {
+            g_test_message("GL refusal never reached: %s", reasons[i]);
+            g_assert_not_reached();
+        }
+    }
+}
 
 static void test_refusals_reached(void)
 {
@@ -797,6 +1294,16 @@ static void test_refusals_reached(void)
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/crime-engine/gl/flips", test_gl_flips);
+    g_test_add_func("/crime-engine/gl/valid", test_gl_valid);
+    g_test_add_func("/crime-engine/gl/failures", test_gl_failures);
+    g_test_add_func("/crime-engine/gl/edges", test_gl_edges);
+    g_test_add_func("/crime-engine/gl/operations", test_gl_operations);
+    g_test_add_func("/crime-engine/gl/pipeline", test_gl_pipeline);
+    g_test_add_func("/crime-engine/gl/triangles", test_gl_triangles);
+    g_test_add_func("/crime-engine/gl/textures", test_gl_textures);
+    g_test_add_func("/crime-engine/gl/refusals-reached",
+                    test_gl_refusals_reached);
     g_test_add_func("/crime-engine/2d/flips", test_flips);
     g_test_add_func("/crime-engine/2d/valid", test_valid);
     g_test_add_func("/crime-engine/2d/failures", test_failures);

@@ -583,6 +583,7 @@ mod tests {
             let tlbs = Tlbs {
                 render: &self.render,
                 linear: &self.linear,
+                texture: &[0; 28],
             };
             two_d::commit(&mut self.board, &tlbs, &self.p, start)
         }

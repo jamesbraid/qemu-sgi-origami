@@ -5,6 +5,7 @@
 pub mod color;
 pub mod color_transfer;
 pub mod gbe;
+pub mod gl_native;
 pub mod gl_transfer;
 pub mod mte;
 pub mod plan;

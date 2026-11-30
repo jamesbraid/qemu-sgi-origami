@@ -5,7 +5,9 @@
 
 use std::ffi::CStr;
 
-use crate::color::{self, Output, ARGB1555, BLEND_FUNC, DRAWMODE, ONE, RGB8888, RGBA8888, WORDS};
+use crate::color::{
+    self, bad_blend_function, Output, ARGB1555, BLEND_FUNC, DRAWMODE, ONE, RGB8888, RGBA8888, WORDS,
+};
 use crate::mte::{
     reserve, translate_byte, Note, NoteSink, Outcome, RamPort, READ_FAILED, WRITE_FAILED,
 };
@@ -16,11 +18,11 @@ use crate::render::{
     XFER_SRC_YSTEP,
 };
 
-const VERTEX_GL: usize = 0x80 / 4;
+pub(crate) const VERTEX_GL: usize = 0x80 / 4;
 /// START writes of this word pair refuse a command unless it downloads.
 const DST_START: [usize; 2] = [XFER_DST_ADDR, XFER_DST_STRIDE];
 
-const DRAW_BLEND: u32 = 1 << 10;
+pub(crate) const DRAW_BLEND: u32 = 1 << 10;
 /// `DrawMode` bits a transfer admits: scissor, blend, logic op, dither, bit
 /// mask and byte masks, plus the GL, pixel-transfer and shade bits.
 const DRAW_ADMITTED: u32 = 0x7107f8;
@@ -63,6 +65,8 @@ pub struct Tlbs<'a> {
     pub render: &'a [u64; 192],
     /// Two linear banks of 16 words.
     pub linear: &'a [u64; 32],
+    /// The texture's 28 words of packed page entries.
+    pub texture: &'a [u64; 28],
 }
 
 /// The part of the primitive a transfer uses: the first two GL vertices as
@@ -88,7 +92,7 @@ struct Pixel {
 }
 
 /// The output format of a tiled buffer mode word, if the renderer draws it.
-fn output(raw: u32) -> Option<Output> {
+pub(crate) fn output(raw: u32) -> Option<Output> {
     let kind = (raw >> 4) & 15;
     let depth = (raw >> 2) & 3;
     let storage = (raw >> 8) & 3;
@@ -144,7 +148,7 @@ fn endpoint(raw: u32, source: bool) -> Option<Output> {
 }
 
 /// A GL vertex coordinate field: three raw encodings of the same 19 bits.
-fn gl_field(raw: u64) -> Option<i64> {
+pub(crate) fn gl_field(raw: u64) -> Option<i64> {
     match raw {
         0..=0x0007_ffff => Some(raw as i64),
         0x0080_0000..=0x0087_ffff => Some((raw - 0x0080_0000) as i64),
@@ -362,13 +366,7 @@ fn validate(p: &[u64; WORDS], start: Option<usize>) -> Result<Plan, Refusal> {
         3
     };
     let func = p[BLEND_FUNC];
-    if operation > 15
-        || (draw & DRAW_BLEND != 0
-            && (func & !0xfff != 0
-                || (func >> 8) & 15 > 4
-                || (func >> 4) & 15 > 12
-                || func & 15 > 11))
-    {
+    if operation > 15 || (draw & DRAW_BLEND != 0 && bad_blend_function(func)) {
         return Err(UNSUPPORTED_COLOR);
     }
     let mut screen = None;
@@ -795,6 +793,7 @@ mod tests {
             let tlbs = Tlbs {
                 render: &self.render,
                 linear: &self.linear,
+                texture: &[0; 28],
             };
             commit(&mut self.board, &tlbs, true, &self.p, start)
         }
@@ -1003,6 +1002,7 @@ mod tests {
         let tlbs = Tlbs {
             render: &rig.render,
             linear: &rig.linear,
+            texture: &[0; 28],
         };
 
         let mut p = rig.p;

@@ -46,19 +46,19 @@ const ALPHA_FORMAT: u64 = 0x228;
 // cannot be exceeded and a command needs no size refusal.
 const _: () = assert!(FB_LIMIT as u64 * FB_LIMIT as u64 * PLAN_PIXEL_BYTES <= PLAN_LIMIT);
 
-const BAD_ALPHA_FUNCTION: &CStr = c"unsupported alpha comparison";
-const UNSUPPORTED_PRIMITIVE: &CStr = c"unsupported primitive state";
-const AA_START_REFUSED: &CStr = c"AA START requires native GL line";
+pub(crate) const BAD_ALPHA_FUNCTION: &CStr = c"unsupported alpha comparison";
+pub(crate) const UNSUPPORTED_PRIMITIVE: &CStr = c"unsupported primitive state";
+pub(crate) const AA_START_REFUSED: &CStr = c"AA START requires native GL line";
 const UNSUPPORTED_CONTROLS: &CStr = c"unsupported depth/stencil state: controls";
 const BAD_ALPHA_PRIMITIVE: &CStr = c"unsupported alpha primitive";
 const BAD_COPY: &CStr = c"unsupported stipple or primitive copy";
-const BAD_STIPPLE: &CStr = c"invalid stipple mode";
+pub(crate) const BAD_STIPPLE: &CStr = c"invalid stipple mode";
 const BAD_DESTINATION_MODE: &CStr = c"unsupported destination mode";
 const BAD_SOURCE_MODE: &CStr = c"unsupported rectangle source";
 const BAD_INDEXED: &CStr = c"unsupported indexed transfer";
 const BAD_LAYOUT: &CStr = c"unsupported rectangle layout";
 pub(crate) const DESTINATION_START: &CStr = c"destination START requires download";
-const BAD_OPERATION: &CStr = c"unsupported raster operation";
+pub(crate) const BAD_OPERATION: &CStr = c"unsupported raster operation";
 const BAD_CLIP: &CStr = c"unsupported clip mode";
 const BAD_SCREEN: &CStr = c"invalid screen mask";
 const BAD_UNION: &CStr = c"unsupported screen mask union";
@@ -67,9 +67,9 @@ const BAD_DOWNLOAD: &CStr = c"invalid indexed download";
 const BAD_UPLOAD_STEP: &CStr = c"unsupported upload source step";
 const BAD_SOURCE_RECT: &CStr = c"invalid source rectangle";
 const BAD_ENVELOPE: &CStr = c"invalid indexed linear envelope";
-const PLAN_ALLOCATION: &CStr = c"primitive allocation failed";
-const BAD_MAPPING: &CStr = c"invalid primitive mapping";
-const BAD_PLAN: &CStr = c"primitive memory validation failed";
+pub(crate) const PLAN_ALLOCATION: &CStr = c"primitive allocation failed";
+pub(crate) const BAD_MAPPING: &CStr = c"invalid primitive mapping";
+pub(crate) const BAD_PLAN: &CStr = c"primitive memory validation failed";
 
 /// What a command draws: the sample positions of its primitive.
 pub(crate) struct Geometry {
@@ -199,8 +199,8 @@ impl Geometry {
 
 /// The stipple pattern position, as the stipple mode word programs it.
 #[derive(Clone, Copy)]
-struct Stipple {
-    bit: u32,
+pub(crate) struct Stipple {
+    pub(crate) bit: u32,
     first: u32,
     last: u32,
     repeat: u32,
@@ -208,7 +208,7 @@ struct Stipple {
 }
 
 impl Stipple {
-    fn new(word: u32) -> Option<Self> {
+    pub(crate) fn new(word: u32) -> Option<Self> {
         let s = Self {
             bit: (word >> 24) & 31,
             first: (word >> 24) & 31,
@@ -220,7 +220,7 @@ impl Stipple {
         (word & 0xe0e0_0000 == 0 && s.first <= s.last && s.repeat <= s.max_repeat).then_some(s)
     }
 
-    fn advance(&mut self) {
+    pub(crate) fn advance(&mut self) {
         if self.repeat < self.max_repeat {
             self.repeat += 1;
         } else {
@@ -379,7 +379,7 @@ fn admit(p: &[u64; WORDS], start: Option<usize>) -> Result<Admission, Refused> {
     } else {
         3
     };
-    let (screens, screen_count, scissor) = windows(p, draw, transfer.is_some())?;
+    let (screens, screen_count, scissor) = windows(p, draw, (transfer.is_some(), 0x3ff))?;
     let linear = indexed_range(p, &geometry, transfer)?;
     let source_at = (
         (p[XFER_SRC_ADDR] >> 16) as i32,
@@ -415,17 +415,18 @@ fn admit(p: &[u64; WORDS], start: Option<usize>) -> Result<Admission, Refused> {
     })))
 }
 
-/// The clip mode, screen masks and scissor.
-fn windows(
+/// The clip mode, screen masks and scissor; `clip_bits` are the mode bits
+/// the command may set.
+pub(crate) fn windows(
     p: &[u64; WORDS],
     draw: u32,
-    transfer: bool,
+    (transfer, clip_bits): (bool, u32),
 ) -> Result<([Clip; 5], usize, Clip), Refused> {
     let clip = p[CLIPMODE] as u32;
     let mut screens = [Clip::default(); 5];
     let mut count = 0;
 
-    if clip & !0x3ff != 0 || (clip & 31) & !((clip >> 5) & 31) != 0 {
+    if clip & !clip_bits != 0 || (clip & 31) & !((clip >> 5) & 31) != 0 {
         return Err(Refused::Dump(BAD_CLIP));
     }
     for n in (0..5).filter(|n| clip & (1 << (5 + n)) != 0) {
@@ -853,6 +854,7 @@ mod tests {
             let tlbs = Tlbs {
                 render: &self.render,
                 linear: &self.linear,
+                texture: &[0; 28],
             };
             commit(&mut self.board, &tlbs, &self.p, start)
         }
@@ -1337,6 +1339,7 @@ mod tests {
         let tlbs = Tlbs {
             render: &rig.render,
             linear: &rig.linear,
+            texture: &[0; 28],
         };
         let Ok(Admission::Draw(a)) = admit(&rig.p, None) else {
             panic!("refused");
