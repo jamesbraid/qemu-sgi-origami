@@ -9295,6 +9295,123 @@ static void test_vice_window(void)
     }
 }
 
+/* The R5000 stack sits in the private page: release follows the switch. */
+static void run_r5000_private_window(bool switch_stack)
+{
+    SN0Image code = { 0 };
+    O2ProductTest t = { 0 };
+    g_autofree char *log_path = NULL;
+    g_autofree char *log = NULL;
+    g_autofree char *machine = NULL;
+    unsigned loop, wait_loop, branch;
+    int64_t deadline;
+    SgiWait wait;
+    QTestState *qts;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    o2_product_prepare(&t);
+    log_path = g_build_filename(t.dir, "phase.log", NULL);
+    sn0_emit_mfc0(&code, SN0_R_T0, 16);
+    sn0_emit_li(&code, SN0_R_T1, 0xfffffff8);
+    sn0_emit(&code, mips_rtype(SN0_R_T0, SN0_R_T1, SN0_R_T0, 0, 0x24));
+    sn0_emit(&code, mips_ori(SN0_R_T0, SN0_R_T0, 3));
+    sn0_emit_mtc0(&code, SN0_R_T0, 16);
+    sn0_emit_li(&code, SN0_R_S0, 0xa0003000);
+    sn0_emit_li(&code, SN0_R_S1, 0x80000000);
+    sn0_emit_li(&code, SN0_R_S2, 0xa0000000);
+    sn0_emit_li(&code, 29, 0x80001000);
+    sn0_emit_li(&code, SN0_R_T0, 0x11111111);
+    sn0_emit(&code, mips_sw(SN0_R_T0, SN0_R_S1, 0));
+    sn0_emit_li(&code, SN0_R_T0, 0x22222222);
+    sn0_emit(&code, mips_sw(SN0_R_T0, SN0_R_S1, 0xd78));
+    sn0_emit_li(&code, SN0_R_T0, 0x33333333);
+    sn0_emit(&code, mips_sw(SN0_R_T0, SN0_R_S2, 0xd78));
+    sn0_emit_or(&code, SN0_R_T1, SN0_R_S1, SN0_R_ZERO);
+    sn0_emit_or(&code, SN0_R_T2, SN0_R_S2, SN0_R_ZERO);
+    sn0_emit_li(&code, 11, 0x1008 / 4);
+    loop = code.pos;
+    sn0_emit(&code, mips_lw(SN0_R_T0, SN0_R_T1, 0));
+    sn0_emit(&code, mips_sw(SN0_R_T0, SN0_R_T2, 0));
+    sn0_emit_i(&code, SN0_OPC_ADDIU, SN0_R_T1, SN0_R_T1, 4);
+    sn0_emit_i(&code, SN0_OPC_ADDIU, SN0_R_T2, SN0_R_T2, 4);
+    sn0_emit_i(&code, SN0_OPC_ADDIU, 11, 11, -1);
+    branch = sn0_emit_branch(&code, SN0_OPC_BNE, 11, 0);
+    sn0_patch_branch(&code, branch, loop);
+    if (switch_stack) {
+        sn0_emit_li(&code, 29, 0xa0001000);
+    }
+    sn0_emit_li(&code, SN0_R_T0, 0x44444444);
+    sn0_emit(&code, mips_sw(SN0_R_T0, SN0_R_S2, 0xd78));
+    sn0_emit_li(&code, SN0_R_T0, 1);
+    sn0_emit(&code, mips_sw(SN0_R_T0, SN0_R_S0, 0));
+    wait_loop = code.pos;
+    sn0_emit(&code, mips_lw(SN0_R_T0, SN0_R_S0, 4));
+    sn0_emit_li(&code, SN0_R_T1, 1);
+    branch = sn0_emit_branch(&code, SN0_OPC_BNE, SN0_R_T0, SN0_R_T1);
+    sn0_patch_branch(&code, branch, wait_loop);
+    sn0_emit(&code, mips_lw(SN0_R_T0, SN0_R_S1, 0xd78));
+    sn0_emit(&code, mips_sw(SN0_R_T0, SN0_R_S0, 8));
+    sn0_emit(&code, mips_lw(SN0_R_T0, SN0_R_S1, 0));
+    sn0_emit(&code, mips_sw(SN0_R_T0, SN0_R_S0, 12));
+    sn0_emit_li(&code, SN0_R_T0, 2);
+    sn0_emit(&code, mips_sw(SN0_R_T0, SN0_R_S0, 0));
+    sn0_emit_park(&code);
+    {
+        g_autofree uint8_t *rom = g_malloc0(512 * KiB);
+
+        memcpy(rom, code.bytes, code.pos);
+        g_assert_true(g_file_set_contents(t.rom, (char *)rom, 512 * KiB,
+                                          NULL));
+    }
+    machine = g_strdup_printf("%s,processor=" O2_R5000_ID, t.machine);
+    qts = qtest_initf("-M %s -cpu " O2_R5000_CPU " -nodefaults "
+                      "-accel tcg,thread=single -S "
+                      "-d trace:o2_private_phase -D %s", machine, log_path);
+    qtest_memset(qts, RAM_FULL + 0x3000, 0, 64);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    sgi_wait_start(&wait, "O2 R5000 stack reuse");
+    while (qtest_readl(qts, RAM_FULL + 0x3000) != 1) {
+        sgi_wait_pause(&wait, 1000);
+    }
+    deadline = g_get_monotonic_time() +
+               (switch_stack ? 5 : 1) * G_TIME_SPAN_SECOND;
+    for (;;) {
+        g_clear_pointer(&log, g_free);
+        g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+        if (strstr(log, "event release") ||
+            g_get_monotonic_time() >= deadline) {
+            break;
+        }
+        sgi_wait_pause(&wait, 1000);
+    }
+    g_assert_cmpint(!!strstr(log, "event release"), ==, switch_stack);
+    qtest_writel(qts, RAM_FULL + 0x3004, 1);
+    sgi_wait_start(&wait, "O2 R5000 cached reads");
+    while (qtest_readl(qts, RAM_FULL + 0x3000) != 2) {
+        sgi_wait_pause(&wait, 1000);
+    }
+    qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+    g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3008), ==,
+                    switch_stack ? 0x44444444 : 0x22222222);
+    g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x300c), ==, 0x11111111);
+    qtest_quit(qts);
+    g_assert_cmpint(unlink(log_path), ==, 0);
+    o2_product_cleanup(&t);
+}
+
+static void test_r5000_private_window_release(void)
+{
+    run_r5000_private_window(true);
+}
+
+static void test_r5000_private_window_active(void)
+{
+    run_r5000_private_window(false);
+}
+
 /* A bad EC or EP stops the machine before any persistent store is built. */
 static void test_r5000_requires_mode_inputs(void)
 {
@@ -9797,6 +9914,10 @@ int main(int argc, char **argv)
     add_case("o2/r5000-requires-mode-inputs",
              test_r5000_requires_mode_inputs);
     add_case("o2/vice-window", test_vice_window);
+    add_case("o2/r5000-private-window-release",
+             test_r5000_private_window_release);
+    add_case("o2/r5000-private-window-active",
+             test_r5000_private_window_active);
     add_case("o2/product-external-ttl", test_product_external_ttl);
     add_case("o2/product-serial-backends", test_product_serial_backends);
     add_case("o2/product-composition", test_product_composition);

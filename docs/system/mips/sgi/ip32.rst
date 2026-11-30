@@ -157,9 +157,14 @@ and never read them or handle a watch exception, *established* for PROM
 MIPS32 field masks and raises no watch exception, an *approximation*: the
 R5000's own register layout and the exception are not modelled.
 
-This only admits the processor. No stock PROM or operating system is
-qualified on it, and only ``o2`` offers it; ``register-test-profile``
-still requires the R10000.
+With EC 3 and EP 5, values chosen for the test and not read from any
+module, PROM 4.8 and 4.18 reach the System Maintenance menu and the
+command monitor on this model, and ``hinv`` there shows a 200 MHz R5000,
+1024 KB secondary cache and 1024 MB. IRIX 6.5.30 boots to the console login
+prompt and ``hinv`` reports the R5000. These are runs of the model, not
+measurements of an O2, so they say nothing about the fitted EC and EP.
+Only ``o2`` offers the module; ``register-test-profile`` still requires
+the R10000.
 
 .. _sgi-ip32-o2plus:
 
@@ -221,6 +226,16 @@ has programmed the memory controller. Both are *approximation*:
   is released once the PROM has moved its stack to uncached memory and
   the same bytes have reached RAM. Running code from that range, or
   switching stacks before the bytes match, logs ``LOG_UNIMP``.
+- On the R5000 the PROM keeps its stack in that same page after the switch
+  and the page then differs from the private bytes for good, so the store
+  is released at the first sample that finds the stack in uncached memory
+  and the bytes are not compared, an *approximation*. Both PROMs tag those
+  cache lines valid, copy them to RAM, switch the stack by setting the
+  uncached address bit, and then invalidate the whole data cache without
+  writing it back, *established* from the PROM code of 4.8 and 4.18. The
+  model cannot see that invalidation, because CACHE does nothing on this
+  CPU, and a PROM that switched stacks without the copy would lose its
+  cached data without a report.
 
 .. _sgi-ip32-test-profile:
 

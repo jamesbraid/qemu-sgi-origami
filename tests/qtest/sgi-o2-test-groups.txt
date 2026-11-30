@@ -71,6 +71,8 @@ memory /mips64/o2/private-window-uncached-low-fetch-release
 memory /mips64/o2/private-window-guest-copy-release
 memory /mips64/o2/private-window-incomplete-copy
 memory /mips64/o2/private-window-high-sp-release
+memory /mips64/o2/r5000-private-window-release
+memory /mips64/o2/r5000-private-window-active
 memory /mips64/o2/coherent-ram
 memory /mips64/o2/uncached-window
 memory /mips64/o2/uncached-mmio
