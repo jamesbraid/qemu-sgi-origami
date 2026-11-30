@@ -1051,8 +1051,8 @@ distance from ``vt_hcmap_off`` to ``vt_hcmap_on`` over the line period, and
 height likewise from VT_16 over the frame period. The window is the active
 area in the drivers' programming; NetBSD writes ``hdisplay`` and ``vdisplay``
 there (``crmfb.c``). Linux programs it the same way, *software expectation*.
-The model resolves each dirty line on demand and redraws everything after
-any register write and at each vertical blank.
+The model resolves each dirty line on demand; :ref:`sgi-gbe-damage` says
+what marks a line dirty.
 The resolver that turns the registers and the tile list into pixels is Rust,
 the ``sgi_crime`` crate in ``rust/hw/mips/sgi-crime``. Moving it from C
 changed no behaviour, so none of the facts on this page changed. A unit test
@@ -1086,6 +1086,47 @@ memory profile (``bank-profile=8x128m-synthetic`` with ``-m 1G``),
 machine prints the full list when one is missing. ``gbe-external-ttl-hz``
 needs ``gbe11-registers=on``. ``gbe-one-tile-diagnostic`` is rejected at
 start-up.
+
+.. _sgi-gbe-damage:
+
+Row damage
+----------
+
+This is how the model decides which lines to resolve again. It is a model
+choice, not a hardware behaviour, so nothing in this section carries a
+rating: a guest cannot see it, because the pixels are the ones a repaint of
+every line would give.
+
+At each vertical blank, after the list fetches, the model reads the dirty
+bits that QEMU keeps for the RAM under the tiles of each plane that is
+enabled and not held and, while its DMA is on, under the display-ID table.
+Tiles of a held or disabled plane are not watched. It uses the video
+dirty-memory client and one snapshot per 256 KiB span of RAM per pass, with
+no callback on a store. Each dirty 4 KiB page of a tile marks the lines that
+read it and no others. A dirty page anywhere in the display-ID table's
+64 KiB marks every line.
+
+Every line is marked instead when the pass cannot tell what changed:
+
+- a plane or display-ID fault, or a plane shape the page mapping does not
+  cover (a zero width, depth code 3, a line beyond the frame height or a tile
+  past the list);
+- timing the page mapping does not cover: a zero horizontal or vertical
+  raster period, or an active window (VT_13 or VT_14) longer than its
+  period;
+- a vertical blank that fetched a different list, display-ID base or enable
+  from the one on screen;
+- a tile that was not yet logged for writes, or that is not wholly RAM;
+- state invalidated since the last pass, which reset, a state load and a
+  memory-topology change (a bank register moving RAM with no store) do. An
+  invalidation that lands while a pass waits for its snapshot is counted, and
+  the pass then discards its result.
+
+A register write also marks every line, except a write to a video-capture
+register, which never marks one, and a write that stores the value software
+already wrote to a timing, plane, display-ID, WID, colour-map, gamma, cursor
+or glyph register. The first write to a table entry always counts, whatever
+its value. Reset and a state load mark every line too.
 
 Reset
 =====
@@ -1213,6 +1254,9 @@ is set. It uses synthetic fixtures, not captured data. Its cases cover:
   clock phase through a freeze, and frame-lock presets at and above
   ``vt_maxy``.
 - ``/sgi-gbe/dma-reset/*``: the FIFO-reset bits and plane holds.
+- ``/sgi-gbe/damage/*``: the rows the damage pass marks for a store into a
+  tile, a store outside the tiles, the display-ID table, a list or bank
+  change, reset and races with the pass.
 - ``/sgi-gbe/multitile``, ``shadow-bounds``, ``descriptor-cache``,
   ``formats``, ``depth-halves``, ``rgb8-geometry-cursor``,
   ``wrapped-producer`` and ``netbsd-vertical-phase``: tile lists, shadow
