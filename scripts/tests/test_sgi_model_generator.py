@@ -25,7 +25,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-128p", "origin3800-256p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "513568ec272869e0578a5626b00ade884ad2193cc31dac79628afede1888dd01"
+    "412118ead183c95de173da19aa858f72fe97d4f977e4e21a4ed5ce8140b322ff"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -670,7 +670,7 @@ class StorageTests(unittest.TestCase):
                     continue
                 if offering.get("launch-recipe") == "ip32":
                     self.assertEqual(offering["machine-options"],
-                                     offering["product"])
+                                     offering["product"] + processor)
                     self.assertEqual(
                         [(item["name"], item["size"], item["initial"])
                          for item in offering["storage"]],

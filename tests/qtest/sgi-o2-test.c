@@ -2,6 +2,7 @@
 /* Copyright (c) 2026 James Braid */
 /* O2 product composition and synthetic wiring tests. */
 #include "qemu/osdep.h"
+#include "qemu/bitops.h"
 #include "qemu/bswap.h"
 #include "qemu/units.h"
 #include "libqtest.h"
@@ -9023,6 +9024,203 @@ static void test_processor_selection(void)
     }
 }
 
+/*
+ * Test-owned EC and EP inputs, asymmetric so a swap shows. No factory value
+ * is known.
+ */
+#define O2_R5000_ID "r5000-200mhz-1mb"
+#define O2_R5000_CPU "R5000,r5000-ec=3,r5000-ep=5"
+
+static void test_r5000_selection(void)
+{
+    O2ProductTest t = { 0 };
+    g_autofree char *named = NULL;
+    g_autofree char *test_profile = NULL;
+
+    o2_product_prepare(&t);
+    named = g_strdup_printf("%s,processor=" O2_R5000_ID, t.machine);
+    test_profile = g_strdup_printf("o2,register-test-profile=on,"
+                                   "processor=" O2_R5000_ID);
+    assert_o2_banked_rejected(named, "1G", "-cpu", "R10000",
+                              "processor '" O2_R5000_ID "' is an R5000, "
+                              "but -cpu names R10000");
+    assert_o2_banked_rejected(t.machine, "1G", "-cpu", O2_R5000_CPU,
+                              "processor 'r10000-195mhz-1mb' is an R10000, "
+                              "but -cpu names R5000");
+    assert_o2_banked_rejected(test_profile, "64M", "-cpu", O2_R5000_CPU,
+                              "register-test-profile requires an R10000");
+    o2_product_cleanup(&t);
+}
+
+static void o2_r5000_image(O2ProductTest *t)
+{
+    g_autofree SN0Image *p = g_new0(SN0Image, 1);
+    g_autofree uint8_t *rom = g_malloc0(512 * KiB);
+
+    sn0_emit_li(p, SN0_R_T0, SN0_STATUS_KERNEL | (1u << 29));
+    sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_STATUS);
+    sn0_emit_li(p, SN0_R_S0, 0xa0003000);
+    sn0_emit_mfc0(p, SN0_R_T0, 15);
+    sn0_emit(p, mips_sw(SN0_R_T0, SN0_R_S0, 0));
+    sn0_emit(p, 0x44480000); /* cfc1 t0, fcr0 */
+    sn0_emit(p, mips_sw(SN0_R_T0, SN0_R_S0, 4));
+    sn0_emit_mfc0(p, SN0_R_T0, 16);
+    sn0_emit(p, mips_sw(SN0_R_T0, SN0_R_S0, 8));
+    sn0_emit_li(p, SN0_R_T0, 1);
+    sn0_emit(p, mips_sw(SN0_R_T0, SN0_R_S0, 0x3c));
+    sn0_emit_park(p);
+    memcpy(rom, p->bytes, p->pos);
+    g_assert_true(g_file_set_contents(t->rom, (char *)rom, 512 * KiB, NULL));
+}
+
+/* The catalogue's module reaches the CPU: its identity, clock and memory. */
+static void test_r5000_composition(void)
+{
+    g_autoptr(QDict) machines = NULL;
+    O2ProductTest t = { 0 };
+    g_autofree char *named = NULL;
+    const QListEntry *entry;
+    QTestState *qts;
+    SgiWait wait;
+    QDict *assembly = NULL;
+
+    o2_product_prepare(&t);
+    o2_r5000_image(&t);
+    named = g_strdup_printf("%s,processor=" O2_R5000_ID, t.machine);
+    qts = qtest_initf("-M %s -cpu " O2_R5000_CPU " -nodefaults -S "
+                      "-accel tcg,thread=single -icount shift=3,align=off,"
+                      "sleep=off -rtc clock=vm", named);
+    machines = qtest_qmp(qts, "{'execute':'query-sgi-machines'}");
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(qdict_get_qdict(machines, "return"),
+                                        "topologies"), entry) {
+        QDict *topology = qobject_to(QDict, qlist_entry_obj(entry));
+
+        if (g_str_equal(qdict_get_str(topology, "name"), "o2")) {
+            const QListEntry *option;
+
+            QLIST_FOREACH_ENTRY(qdict_get_qlist(topology, "processor-options"),
+                                option) {
+                QDict *a = qdict_get_qdict(qobject_to(QDict,
+                    qlist_entry_obj(option)), "assembly");
+
+                if (g_str_equal(qdict_get_str(a, "id"), O2_R5000_ID)) {
+                    assembly = a;
+                }
+            }
+        }
+    }
+    g_assert_nonnull(assembly);
+    g_assert_false(qdict_haskey(assembly, "mode-bits"));
+    for (unsigned pass = 0; pass < 2; pass++) {
+        g_autoptr(QDict) memory = NULL;
+
+        if (pass) {
+            qtest_system_reset(qts);
+        }
+        qtest_memset(qts, RAM_FULL + 0x3000, 0, 64);
+        qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+        sgi_wait_start(&wait, "O2 R5000 identity reads after reset %u", pass);
+        while (!qtest_readl(qts, RAM_FULL + 0x303c)) {
+            sgi_wait_pause(&wait, 1000);
+        }
+        qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+        g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3000), ==,
+                        qdict_get_int(assembly, "prid"));
+        g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3004), ==,
+                        qdict_get_int(assembly, "fpu-prid"));
+        g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3000), ==, 0x2321);
+        g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3004), ==, 0x2310);
+        /* EC 3, EP 5, big-endian and the CPU's own reset fields. */
+        g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3008) >> 24, ==, 0x35);
+        g_assert_cmpuint(o2_clock_property(qts, "/machine", "cpu-clock-hz"),
+                         ==, qdict_get_int(assembly, "clock-hz"));
+        memory = qtest_qmp(qts, "{'execute':'query-memory-size-summary'}");
+        g_assert_cmpuint(qdict_get_int(qdict_get_qdict(memory, "return"),
+                                      "base-memory"), ==, GiB);
+    }
+    qtest_quit(qts);
+    o2_product_cleanup(&t);
+}
+
+/* The module straps, launched without any CPU input and read back. */
+static void test_catalogue_default_straps(void)
+{
+    static const struct {
+        const char *id;
+        const char *cpu;
+        unsigned config0;
+    } straps[] = {
+        /* R5000: EC 0 (divide-by-2) and EP 0. */
+        { "r5000-200mhz-1mb", "R5000", 0 },
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(straps); i++) {
+        O2ProductTest t = { 0 };
+        g_autofree char *machine = NULL;
+        QTestState *qts;
+        uint32_t config0;
+
+        o2_product_prepare(&t);
+        machine = g_strdup_printf("%s,processor=%s", t.machine, straps[i].id);
+        qts = qtest_initf("-M %s -cpu %s -nodefaults -S", machine,
+                          straps[i].cpu);
+        config0 = o2_config0(qts);
+        g_assert_cmpint(extract32(config0, 28, 3), ==, 0);
+        g_assert_cmpint(extract32(config0, 24, 4), ==, 0);
+        qtest_quit(qts);
+        o2_product_cleanup(&t);
+    }
+}
+
+/* A bad EC or EP stops the machine before any persistent store is built. */
+static void test_r5000_requires_mode_inputs(void)
+{
+    static const struct {
+        const char *cpu;
+        const char *reason;
+    } cases[] = {
+        { "R5000,r5000-ec=7,r5000-ep=5", "r5000-ec must be in 0..6" },
+        { "R5000,r5000-ec=3,r5000-ep=9", "r5000-ep must be in 0..8" },
+    };
+    O2ProductTest t = { 0 };
+    g_autofree char *nvram = NULL;
+    g_autofree char *missing = NULL;
+    g_autofree char *block = NULL;
+    g_autofree char *machine = NULL;
+    uint8_t sentinel[512];
+
+    o2_product_prepare(&t);
+    nvram = g_build_filename(t.dir, "sentinel-nvram", NULL);
+    missing = g_build_filename(t.dir, "missing-input", NULL);
+    block = g_strdup_printf(
+        "driver=raw,node-name=nvram0,file.driver=file,file.filename=%s",
+        nvram);
+    machine = g_strdup_printf(
+        "%s,processor=" O2_R5000_ID ",rom-image=%s,identity-eprom-file=%s,"
+        "nvram0=nvram0", t.machine, missing, missing);
+    for (unsigned i = 0; i < sizeof(sentinel); i++) {
+        sentinel[i] = (i * 29) ^ 0x5a;
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        g_autofree char *after = NULL;
+        gsize size;
+        const char *args[] = {
+            qtest_qemu_binary(NULL), "-M", machine, "-cpu", cases[i].cpu,
+            "-m", "1G", "-nodefaults", "-display", "none", "-S", "-qmp",
+            "stdio", "-blockdev", block, NULL,
+        };
+
+        g_assert_true(g_file_set_contents(nvram, (char *)sentinel,
+                                          sizeof(sentinel), NULL));
+        assert_qtest_launch_rejected(args, cases[i].reason);
+        g_assert_true(g_file_get_contents(nvram, &after, &size, NULL));
+        g_assert_cmpmem(after, size, sentinel, sizeof(sentinel));
+        g_assert_false(g_file_test(missing, G_FILE_TEST_EXISTS));
+    }
+    g_assert_cmpint(g_unlink(nvram), ==, 0);
+    o2_product_cleanup(&t);
+}
+
 static void test_product_external_ttl(void)
 {
     O2ProductTest t = { 0 };
@@ -9467,6 +9665,11 @@ int main(int argc, char **argv)
     add_case("o2/o2plus-composition", test_o2plus_composition);
     add_case("o2/o2plus-native-pci", test_o2plus_native_pci);
     add_case("o2/processor-selection", test_processor_selection);
+    add_case("o2/r5000-selection", test_r5000_selection);
+    add_case("o2/r5000-composition", test_r5000_composition);
+    add_case("o2/catalogue-default-straps", test_catalogue_default_straps);
+    add_case("o2/r5000-requires-mode-inputs",
+             test_r5000_requires_mode_inputs);
     add_case("o2/product-external-ttl", test_product_external_ttl);
     add_case("o2/product-serial-backends", test_product_serial_backends);
     add_case("o2/product-composition", test_product_composition);

@@ -13,10 +13,18 @@ def _processor(model: dict, part: str, clock: int, cache: int) -> dict:
         raise CompileError(f"no catalogued {part} {clock} MHz/{cache} MiB variant")
     record = {"id": f"{part}-{clock}mhz-{cache}mb", "kind": part.upper(),
               "clock_hz": clock * 1000000, "cache_mib": cache}
-    if "reset_mode_bits" not in variant:
+    if part == "r5000":
+        # The CPU takes its Config from EC and EP, which the machine
+        # fits, and fixes the secondary cache at 1 MiB.
+        if "reset_mode" in variant or "reset_mode_bits" in variant:
+            raise CompileError("an r5000 variant carries no reset mode")
+        if cache != 1:
+            raise CompileError("the R5000 model has a 1 MiB secondary cache")
+    elif "reset_mode_bits" not in variant:
         raise CompileError(f"the {part} variant carries no reset_mode_bits")
-    record["mode_bits"] = num(variant["reset_mode_bits"])
-    if part == "r12000":
+    else:
+        record["mode_bits"] = num(variant["reset_mode_bits"])
+    if part != "r10000":
         for field, key in (("prid", "processor_identification"),
                            ("fpu_prid", "fpu_identification")):
             if key not in variant:

@@ -30,6 +30,18 @@ layer:
         reset_mode_bits: '0x011a8603'
       provenance: derived
       sources: ["qemu:docs/system/mips/sgi/ip32.rst#sgi-ip32-o2plus"]
+    - part: r5000
+      variants:
+      - clock_mhz: 200
+        cache_mib: 1
+        processor_identification: '0x00002321'
+        fpu_identification: '0x00002310'
+        notes: >-
+          No reset mode word is carried; the CPU supplies its own Config.
+          The model fits EC 0 (divide-by-2) and EP 0, an approximation: no
+          source gives the module's straps.
+      provenance: derived
+      sources: ["qemu:docs/system/mips/sgi/ip32.rst#sgi-ip32-r5000"]
     address_spaces:
     - id: physical
       name: IP32 physical address space
