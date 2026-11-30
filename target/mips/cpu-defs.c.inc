@@ -609,6 +609,8 @@ const mips_def_t mips_defs[] =
             .kseg0_uses_config = true,
             .xx_gates_cop1x_user_only = true,
             .xx_gates_mips4 = true,
+            /* No IV or WP: only the software interrupt bits are writable. */
+            .cause_rw_bitmask = 0x00000300,
         },
         .mmu_type = MMU_TYPE_R4000,
     },
