@@ -485,8 +485,27 @@ the base each device's configuration says, ignoring the low three bits. A
 device that is inactive does not decode, so a read of its window is the bus's
 unclaimed value. The baud divisor does not pace the line, and the extended
 mode, the infrared modes, the DMA channels and the register banks above 1
-are not modelled (*approximation*). The board's use of the second UART is
-*unknown*.
+are not modelled (*approximation*).
+
+The PROM enables logical devices 5 and 6 and writes nothing else to either,
+so they keep the part's reset values, ``0x2f8`` on IRQ 3 for device 5 and
+``0x3f8`` on IRQ 4 for device 6 (*software expectation*, PROM 1.1005 boot
+block ``0xffffc392`` to ``0xffffc3b2``, chips
+``software/visws/prom-super-io-power-l2-hinv.md``). On the model, the PROM
+monitor's ``ioread`` of the device registers returns those values for both
+devices on ``visws320`` and for device 5 on ``visws540``. The guests do not
+offer the second port (:ref:`sgi-visws-guests`). The owner's guides list one
+serial connector (*established*, chips
+``software/visws/prom-super-io-power-l2-hinv.md``); whether UART 2 is wired is
+*unknown*, as the table below says.
+
+In a PROM-only run on ``visws320``, writes to ``0x2f8`` reached the host's
+capture file, and bytes the host sent came back through the receive register
+and line status. This describes the model's connection to a host socket, not
+the part. A host client that closed its socket one second after writing
+delivered only the first byte, and one that held it open delivered all
+three. The cause is *unknown*; a ``qemu_chr`` trace of the hang-up settles
+it.
 
 Floppy controller
 =================
