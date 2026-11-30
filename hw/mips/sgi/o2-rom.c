@@ -7,6 +7,7 @@
 #include "qemu/osdep.h"
 #include <glib/gstdio.h>
 #include "hw/mips/sgi/o2-rom.h"
+#include "hw/mips/sgi/regs/at29c040a.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-properties-system.h"
@@ -28,12 +29,12 @@
 #define O2_ROM_MIN_SIZE (512 * KiB)
 #define O2_ROM_MAX_SIZE (2 * MiB)
 #define O2_ROM_MAX_ALIASES (O2_ROM_WINDOW / O2_ROM_MIN_SIZE)
-#define AT29_SIZE (512 * KiB)
+#define AT29_SIZE AT29C040A_ARRAY_BYTES
 #define AT29_STATE_SIZE 512
-#define AT29_SECTOR_SIZE 256
-#define AT29_BOOT_BLOCK_SIZE (16 * KiB)
-#define AT29_LOAD_NS (150 * SCALE_US)
-#define AT29_CYCLE_NS (10 * SCALE_MS)
+#define AT29_SECTOR_SIZE AT29C040A_SECTOR_BYTES
+#define AT29_BOOT_BLOCK_SIZE AT29C040A_BOOT_BLOCK_BYTES
+#define AT29_LOAD_NS (AT29C040A_T_BLC_MAX_US * SCALE_US)
+#define AT29_CYCLE_NS (AT29C040A_T_WC_MAX_US * SCALE_US)
 
 typedef enum AT29Phase {
     AT29_IDLE,
@@ -507,7 +508,7 @@ static MemTxResult at29_write_byte(SGIO2ROMState *s, uint32_t address,
                                    uint8_t value)
 {
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
-    uint32_t command_address = address & 0x7fff;
+    uint32_t command_address = address & AT29C040A_CMD_ADDR_MASK;
 
     at29_advance(s, now, false);
     if (s->backing_failed) {
@@ -534,7 +535,8 @@ static MemTxResult at29_write_byte(SGIO2ROMState *s, uint32_t address,
         return at29_load_byte(s, address, value, now);
     }
     if (s->at29_phase == AT29_PREFIX_AA) {
-        if (command_address != 0x2aaa || value != 0x55) {
+        if (command_address != AT29C040A_CMD_ADDR_SECOND ||
+            value != AT29C040A_CMD_UNLOCK_SECOND) {
             qemu_log_mask(LOG_UNIMP,
                           "sgi-o2-rom: invalid AT29C040A command address\n");
             at29_idle(s);
@@ -545,7 +547,8 @@ static MemTxResult at29_write_byte(SGIO2ROMState *s, uint32_t address,
         return MEMTX_OK;
     }
     if (s->at29_phase == AT29_PREFIX_55) {
-        if (command_address != 0x5555 || value != 0xa0) {
+        if (command_address != AT29C040A_CMD_ADDR_FIRST ||
+            value != AT29C040A_CMD_5555_DATA_SDP_ENABLE) {
             qemu_log_mask(LOG_UNIMP,
                           "sgi-o2-rom: unsupported AT29C040A command\n");
             at29_idle(s);
@@ -558,7 +561,8 @@ static MemTxResult at29_write_byte(SGIO2ROMState *s, uint32_t address,
     if (s->at29_phase == AT29_PREFIX_READY) {
         return at29_start_load(s, address, value, now, true);
     }
-    if (command_address == 0x5555 && value == 0xaa) {
+    if (command_address == AT29C040A_CMD_ADDR_FIRST &&
+        value == AT29C040A_CMD_UNLOCK_FIRST) {
         if (!at29_block_migration(s)) {
             return MEMTX_ERROR;
         }
@@ -592,10 +596,11 @@ static MemTxResult o2_rom_read(void *opaque, hwaddr offset, uint64_t *value,
         if (busy) {
             if (offset + i == s->at29_last_address) {
                 /* Only the last loaded address reports complementary I/O7. */
-                byte = s->at29_last_data ^ 0x80;
+                byte = s->at29_last_data ^
+                       R_AT29C040A_POLL_IO7_DATA_POLL_MASK;
             }
             if (s->at29_poll_toggle) {
-                byte ^= 0x40;
+                byte ^= R_AT29C040A_POLL_IO6_TOGGLE_MASK;
             }
         }
         *value = (*value << 8) | byte;

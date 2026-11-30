@@ -687,13 +687,13 @@ static void ds1685_periodic_tick(void *opaque)
 static bool ds1685_bank1_reserved(uint8_t reg)
 {
     switch (reg) {
-    case 0x4c:
-    case 0x4d:
-    case 0x51:
-    case 0x52:
+    case A_DS1685_RESERVED_4C ... A_DS1685_RESERVED_4C +
+         DS1685_RESERVED_4C_COUNT - 1:
+    case A_DS1685_RESERVED_51 ... A_DS1685_RESERVED_51 +
+         DS1685_RESERVED_51_COUNT - 1:
         return true;
     default:
-        return reg >= 0x54;
+        return reg >= A_DS1685_RESERVED_54;
     }
 }
 
