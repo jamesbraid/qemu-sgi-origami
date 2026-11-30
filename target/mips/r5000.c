@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2026 James Braid */
-/* R5000 functional mode inputs; no factory module mode word is implied. */
+/* R5000 and RM5271 mode inputs; no factory mode word is implied. */
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
@@ -17,19 +17,19 @@ static const Property r5000_properties[] = {
 
 bool mips_r5000_has_modes(const mips_def_t *def)
 {
-    return !strcmp(def->name, "R5000");
+    return !strcmp(def->name, "R5000") || !strcmp(def->name, "RM5271");
 }
 
 void mips_r5000_cpu_class_init(ObjectClass *oc, const mips_def_t *def)
 {
-    if (!strcmp(def->name, "R5000")) {
+    if (mips_r5000_has_modes(def)) {
         device_class_set_props(DEVICE_CLASS(oc), r5000_properties);
     }
 }
 
 bool mips_r5000_cpu_validate(MIPSCPU *cpu, Error **errp)
 {
-    if (strcmp(cpu->env.cpu_model->name, "R5000")) {
+    if (!mips_r5000_has_modes(cpu->env.cpu_model)) {
         return true;
     }
     if (cpu->r5000_ec == UINT32_MAX) {
@@ -53,7 +53,7 @@ bool mips_r5000_cpu_validate(MIPSCPU *cpu, Error **errp)
 
 uint32_t mips_r5000_config_reset(MIPSCPU *cpu, uint32_t config)
 {
-    if (!strcmp(cpu->env.cpu_model->name, "R5000")) {
+    if (mips_r5000_has_modes(cpu->env.cpu_model)) {
         config = deposit32(config, 28, 3, cpu->r5000_ec);
         config = deposit32(config, 24, 4, cpu->r5000_ep);
     }
@@ -66,7 +66,7 @@ int mips_r5000_cpu_post_load(MIPSCPU *cpu)
     uint32_t reset_config;
     uint32_t writable;
 
-    if (strcmp(env->cpu_model->name, "R5000")) {
+    if (!mips_r5000_has_modes(env->cpu_model)) {
         return 0;
     }
     reset_config = deposit32(env->cpu_model->CP0_Config0,
@@ -77,8 +77,8 @@ int mips_r5000_cpu_post_load(MIPSCPU *cpu)
         env->CP0_PRid != env->cpu_model->CP0_PRid ||
         env->active_fpu.fcr0 != env->cpu_model->CP1_fcr0 ||
         ((env->CP0_Config0 ^ reset_config) & ~writable)) {
-        error_report("R5000 migration requires matching CPU identity "
-                     "and modes");
+        error_report("%s migration requires matching CPU identity "
+                     "and modes", env->cpu_model->name);
         return -EINVAL;
     }
     return 0;

@@ -614,6 +614,49 @@ const mips_def_t mips_defs[] =
     },
     {
         /*
+         * RM5271: the R5000 model plus MAD/MADU. PRId and FCR0 are inferred;
+         * EC/EP are caller inputs as for the R5000.
+         */
+        .name = "RM5271",
+        .CP0_PRid = 0x000028a0,
+        .CP0_Config0 = (1 << 22) | (1 << 20) | (1 << 16) |
+                       (1 << 14) | (1 << 13) | (3 << 9) | (3 << 6) |
+                       (1 << 5) | (1 << 4) | 2,
+        .CP0_Config0_rw_bitmask = 0x00001007,
+        /* As the R5000: metadata only; watch writes are accepted. */
+        .CP0_Config1 = (1 << CP0C1_FP) | (1 << CP0C1_WR) | (47 << CP0C1_MMU),
+        .CP0_PageMask_rw_bitmask = 0x01FFE000,
+        .CP0_LLAddr_rw_bitmask = 0xFFFFFFFF,
+        .CP0_LLAddr_shift = 4,
+        .SYNCI_Step = 32,
+        .CCRes = 2,
+        /* Status 24:23 (lock bits) stay read-only and are logged. */
+        .CP0_Status_rw_bitmask = 0xF653FFFF,
+        .CP1_fcr0 = 0x000028a0,
+        .CP1_fcr31_rw_bitmask = 0xFF83FFFF,
+        .SEGBITS = 40,
+        .PABITS = 36,
+        .insn_flags = CPU_MIPS4,
+        .cfg = {
+            .warm_reset_preserves_registers = true,
+            .soft_reset_preserves_watch = true,
+            .watch_has_no_chain = true,
+            .pamask_full_at_reset = true,
+            .lladdr_includes_page_offset = true,
+            .sx_gates_supervisor_64_bit = true,
+            .kseg0_uses_config = true,
+            .xx_gates_cop1x_user_only = true,
+            .xx_gates_mips4 = true,
+            .has_mad_madu = true,
+            /* Only the two software interrupts are writable; IV stays 0. */
+            .cause_rw_bitmask = 0x00000300,
+            .unmodelled_status_bits = 0x01800000,
+            .unmodelled_cause_bits = 0x00800000,
+        },
+        .mmu_type = MMU_TYPE_R4000,
+    },
+    {
+        /*
          * The Origin 200 model uses this R10000. Config0 uses the processor's
          * own layout, whose bits 24..0 come from the reset mode bits the board
          * drives. On the Origin 200 machine the board does drive

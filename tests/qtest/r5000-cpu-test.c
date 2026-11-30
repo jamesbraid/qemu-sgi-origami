@@ -11,7 +11,8 @@
 #include "sgi-migrate.h"
 
 #define MAILBOX 0x1000
-#define FIXTURE "R5000,r5000-ec=3,r5000-ep=5"
+#define R5000_FIXTURE "R5000,r5000-ec=3,r5000-ep=5"
+#define RM5271_FIXTURE "RM5271,r5000-ec=3,r5000-ep=5"
 
 /*
  * Cause bits 15:10 follow the hardware interrupt lines. Malta's PIIX4 timer
@@ -21,6 +22,22 @@
  */
 #define CAUSE_EXTERNAL_IP 0xfc00u
 #define CONFIG_RO 0x3551e6f0u
+
+/* The CPUs sharing these tests; run_case() selects one per test. */
+typedef struct Variant {
+    const char *name;
+    const char *cpu;
+    const char *fixture;
+    uint32_t prid;
+    uint32_t fcr0;
+} Variant;
+
+static const Variant variants[] = {
+    { "r5000", "R5000", R5000_FIXTURE, 0x2321, 0x2310 },
+    { "rm5271", "RM5271", RM5271_FIXTURE, 0x28a0, 0x28a0 },
+};
+static const Variant *cur = &variants[0];
+#define FIXTURE (cur->fixture)
 
 static char *image_path;
 static uint32_t program[256];
@@ -86,7 +103,7 @@ static void execute(QTestState *qts)
     emit(0);
     submit(qts);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
-    sgi_wait_start(&wait, "R5000 synthetic instruction completion");
+    sgi_wait_start(&wait, "synthetic instruction completion");
     while (!qtest_readl(qts, MAILBOX + 4)) {
         sgi_wait_pause(&wait, 1000);
     }
@@ -136,14 +153,14 @@ static void test_reset(void)
     for (unsigned int i = 0; i < 2; i++) {
         g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x20), ==, 0x00400004);
         g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x24), ==, CONFIG_RO | 2);
-        g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x28), ==, 0x2321);
+        g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x28), ==, cur->prid);
         g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x2c), ==, 0);
         g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x30), <=, 47);
         cp0_write(12, 0x24400004); /* CU1 and FR, preserving kernel/ERL. */
         emit(0x44480000); /* cfc1 t0, fcr0 */
         emit(0xaf480034);
         execute(qts);
-        g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x34), ==, 0x2310);
+        g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x34), ==, cur->fcr0);
         cp0_write(16, 0xffffffff);
         execute(qts);
         qtest_system_reset(qts);
@@ -299,7 +316,7 @@ static void test_external_pending(void)
 
 static void test_count_divider(void)
 {
-    QTestState *qts = qtest_init("-M malta -m 64M -cpu " FIXTURE " -S");
+    QTestState *qts = qtest_initf("-M malta -m 64M -cpu %s -S", FIXTURE);
     g_autoptr(QDict) cpus = qtest_qmp(qts, "{'execute':'query-cpus-fast'}");
     QDict *cpu = qobject_to(QDict,
         qlist_peek(qdict_get_qlist(cpus, "return")));
@@ -317,19 +334,37 @@ static void test_count_divider(void)
 
 static void test_migration(gconstpointer opaque)
 {
+    static const struct {
+        const char *source;     /* NULL: start the R4000 reference */
+        const char *destination;
+        bool refused;
+    } cases[] = {
+        { R5000_FIXTURE, R5000_FIXTURE, false },
+        { R5000_FIXTURE, "R5000,r5000-ec=0,r5000-ep=5", true },
+        { NULL, R5000_FIXTURE, true },
+        { R5000_FIXTURE, "R5000,r5000-ec=3,r5000-ep=0", true },
+        { RM5271_FIXTURE, RM5271_FIXTURE, false },
+        { RM5271_FIXTURE, "RM5271,r5000-ec=0,r5000-ep=5", true },
+        { RM5271_FIXTURE, R5000_FIXTURE, true },
+        { R5000_FIXTURE, RM5271_FIXTURE, true },
+    };
     unsigned int variant = GPOINTER_TO_INT(opaque);
-    bool mismatch = variant != 0;
+    bool mismatch = cases[variant].refused;
     g_autofree char *dir = g_dir_make_tmp("r5000-migration-XXXXXX", NULL);
     g_autofree char *socket = g_build_filename(dir, "state.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
     g_autofree char *incoming = g_strdup_printf("-incoming %s", uri);
-    QTestState *from = variant == 2 ? start_stopped("R4000", "") :
-                                     start(FIXTURE);
-    const char *destination = variant == 1 ? "R5000,r5000-ec=0,r5000-ep=5" :
-        variant == 3 ? "R5000,r5000-ec=3,r5000-ep=0" : FIXTURE;
-    QTestState *to = start_stopped(destination, incoming);
+    QTestState *from;
+    QTestState *to;
 
-    if (variant != 2) {
+    if (cases[variant].source) {
+        from = start(cases[variant].source);
+    } else {
+        from = start_stopped("R4000", "");
+    }
+    to = start_stopped(cases[variant].destination, incoming);
+
+    if (cases[variant].source) {
         cp0_write(16, 0x1005);
         cp0_read(16, 0x40);
         execute(from);
@@ -368,23 +403,24 @@ static void test_invalid_modes(void)
         const char *cpu;
         const char *error;
     } cases[] = {
-        { "R5000", "r5000-ec must be explicitly supplied" },
-        { "R5000,r5000-ep=0", "r5000-ec must be explicitly supplied" },
-        { "R5000,r5000-ec=0", "r5000-ep must be explicitly supplied" },
-        { "R5000,r5000-ec=7,r5000-ep=0", "r5000-ec must be in 0..6" },
-        { "R5000,r5000-ec=0,r5000-ep=9", "r5000-ep must be in 0..8" },
+        { "%s", "r5000-ec must be explicitly supplied" },
+        { "%s,r5000-ep=0", "r5000-ec must be explicitly supplied" },
+        { "%s,r5000-ec=0", "r5000-ep must be explicitly supplied" },
+        { "%s,r5000-ec=7,r5000-ep=0", "r5000-ec must be in 0..6" },
+        { "%s,r5000-ec=0,r5000-ep=9", "r5000-ep must be in 0..8" },
     };
 
     for (unsigned int i = 0; i < G_N_ELEMENTS(cases); i++) {
+        g_autofree char *cpu = g_strdup_printf(cases[i].cpu, cur->cpu);
         const char *args[] = { qtest_qemu_binary(NULL), "-M", "malta",
-            "-cpu", cases[i].cpu, "-display", "none", "-S", NULL };
+            "-cpu", cpu, "-display", "none", "-S", NULL };
         g_autofree char *error = NULL;
         int status;
 
         g_assert_true(g_spawn_sync(NULL, (char **)args, NULL, 0, NULL, NULL,
                                    NULL, &error, &status, NULL));
         g_assert_false(g_spawn_check_exit_status(status, NULL));
-        g_test_message("%s: %s", cases[i].cpu, error);
+        g_test_message("%s: %s", cpu, error);
         g_assert_nonnull(strstr(error, cases[i].error));
     }
 }
@@ -397,7 +433,8 @@ static void test_legal_modes(void)
 
     for (unsigned int i = 0; i < G_N_ELEMENTS(modes); i++) {
         g_autofree char *cpu = g_strdup_printf(
-            "R5000,r5000-ec=%u,r5000-ep=%u", modes[i].ec, modes[i].ep);
+            "%s,r5000-ec=%u,r5000-ep=%u", cur->cpu, modes[i].ec,
+            modes[i].ep);
         QTestState *qts = start(cpu);
 
         g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x24), ==,
@@ -787,6 +824,49 @@ static void test_cache_ops(void)
     qtest_quit(qts);
 }
 
+/* Index Store Tag then Index Load Tag: the model keeps no tag to return. */
+static void test_cache_tag(void)
+{
+    static const unsigned int pairs[][2] = {
+        { 0x08, 0x04 }, { 0x09, 0x05 }, { 0x0b, 0x07 }, /* I, D, S */
+    };
+    QTestState *qts = start(FIXTURE);
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(pairs); i++) {
+        cp0_write(28, 0x5a5a5040);
+        cp0_write(29, 0);
+        constant(9, 0x80000000);
+        emit_cache(pairs[i][0], 0x40);
+        cp0_write(28, 0);
+        emit_cache(pairs[i][1], 0x40);
+        cp0_read(28, 0x40);
+        execute(qts);
+        g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 0);
+    }
+    qtest_quit(qts);
+}
+
+/* A cached store is visible to an uncached read at once: caches are RAM. */
+static void test_coherent_ram(void)
+{
+    QTestState *qts = start(FIXTURE);
+
+    qtest_writel(qts, 0x10000, 0xdeadbeef);
+    cp0_write(16, 3); /* KSEG0 cached */
+    constant(9, 0x80010000);
+    constant(10, 0xa0010000);
+    constant(8, 0x12345678);
+    emit(0x8d4b0000); /* lw t3, 0(t2): uncached, before the store */
+    emit(0xaf4b0044);
+    emit(0xad280000); /* sw t0, 0(t1): cached */
+    emit(0x8d4b0000); /* lw t3, 0(t2): uncached, after the store */
+    emit(0xaf4b0040);
+    execute(qts);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x44), ==, 0xdeadbeef);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 0x12345678);
+    qtest_quit(qts);
+}
+
 /* The PROM's first RAM use: tag 4 KiB at 0x80000000, then a stack fill. */
 static void test_cache_early_ram(void)
 {
@@ -862,7 +942,7 @@ static void test_cache_identity(void)
         execute(qts);
         g_assert_cmpuint(extract32(qtest_readl(qts, MAILBOX + 0x40), 22, 2),
                          ==, 1);
-        g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x44), ==, 0x2310);
+        g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x44), ==, cur->fcr0);
     }
     qtest_quit(qts);
 }
@@ -1073,6 +1153,237 @@ static void test_fp_admission(gconstpointer opaque)
     }
 }
 
+/* MAD and MADU add the 64-bit product to HI:LO; MUL keeps the low word. */
+static void test_rm5271_multiply(void)
+{
+    static const struct {
+        uint32_t insn, a, b, lo, hi;
+        uint64_t exp_hi, exp_lo, exp_rd;
+    } cases[] = {
+        /* mad: -3 * 5 + 10 */
+        { 0x71090000, 0xfffffffd, 5, 10, 0,
+          UINT64_MAX, UINT64_C(0xfffffffffffffffb), 0x1234 },
+        /* madu: 4294967293 * 5 + 10 carries into HI */
+        { 0x71090001, 0xfffffffd, 5, 10, 0,
+          4, UINT64_C(0xfffffffffffffffb), 0x1234 },
+        /* mad: carry out of LO */
+        { 0x71090000, 0x7fffffff, 2, 0xffffffff, 0,
+          1, UINT64_C(0xfffffffffffffffd), 0x1234 },
+        /* madu: sign-extends the 32-bit halves of the result */
+        { 0x71090001, 0xffffffff, 0xffffffff, 1, 0,
+          UINT64_C(0xfffffffffffffffe), 2, 0x1234 },
+        /* mul: result in rd, HI and LO untouched */
+        { 0x71095802, 0xfffffff9, 3, 10, 0,
+          0, 10, UINT64_C(0xffffffffffffffeb) },
+        { 0x71095802, 0x10000, 0x10001, 10, 0, 0, 10, 0x10000 },
+    };
+    QTestState *qts = start(RM5271_FIXTURE);
+
+    cp0_write(12, 0x00400000);
+    for (unsigned int i = 0; i < G_N_ELEMENTS(cases); i++) {
+        constant(8, cases[i].a);
+        constant(9, cases[i].b);
+        constant(10, cases[i].lo);
+        constant(11, 0x1234);
+        constant(12, cases[i].hi);
+        emit(0x01400013); /* mtlo t2 */
+        emit(0x01800011); /* mthi t4 */
+        /* A refusal returns to the next word: fail the compare, not hang. */
+        qtest_writel(qts, MAILBOX + 0xa0,
+                     0xa0000000 | (next_code + (length + 1) * 4));
+        emit(cases[i].insn);
+        emit(0x00006810); /* mfhi t5 */
+        emit(0xff4d0040); /* sd t5,64(k0) */
+        emit(0x00007012); /* mflo t6 */
+        emit(0xff4e0048); /* sd t6,72(k0) */
+        emit(0xff4b0050); /* sd t3,80(k0) */
+        execute(qts);
+        g_assert_cmphex(qtest_readq(qts, MAILBOX + 0x40), ==,
+                        cases[i].exp_hi);
+        g_assert_cmphex(qtest_readq(qts, MAILBOX + 0x48), ==,
+                        cases[i].exp_lo);
+        g_assert_cmphex(qtest_readq(qts, MAILBOX + 0x50), ==,
+                        cases[i].exp_rd);
+    }
+    qtest_quit(qts);
+}
+
+/* MAD, MADU and MUL need no privilege: run them from user mode. */
+static void test_rm5271_user_multiply(void)
+{
+    static const struct { uint32_t insn; uint64_t hi; } cases[] = {
+        { 0x71090000, UINT64_MAX }, /* mad: 10 + -3 * 5 */
+        { 0x71090001, 4 },          /* madu: 10 + 4294967293 * 5 */
+    };
+    QTestState *qts = start(RM5271_FIXTURE);
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(cases); i++) {
+        uint8_t code[12];
+        uint32_t resume;
+
+        stl_be_p(code, cases[i].insn);
+        stl_be_p(code + 4, 0x71095002); /* mul t2,t0,t1 */
+        stl_be_p(code + 8, 0x0000000c); /* syscall back to the fixture */
+        qtest_memwrite(qts, 0x200000, code, sizeof(code));
+        cp0_write(0, 0);
+        cp0_write(10, 0x400000);
+        cp0_write(2, (0x200000 >> 6) | 0x1f);
+        cp0_write(3, (0x201000 >> 6) | 0x1f);
+        emit(0x42000002); /* tlbwi */
+        cp0_write(14, 0x400000);
+        cp0_write(12, 0x00400012); /* BEV, EXL, user mode after eret */
+        constant(8, 0xfffffffd);
+        constant(9, 5);
+        constant(10, 10);
+        constant(12, 0);
+        emit(0x01400013); /* mtlo t2 */
+        emit(0x01800011); /* mthi t4 */
+        resume = 0xa0000000 | (next_code + (length + 5) * 4);
+        constant(11, resume);
+        emit(0xaf4b00a0);
+        emit(0x42000018); /* eret to the user mapping */
+        emit(0);
+        emit(0x00006810); /* mfhi t5 */
+        emit(0xff4d0040);
+        emit(0x00007012); /* mflo t6 */
+        emit(0xff4e0048);
+        execute(qts);
+        g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90) & 0x7c, ==, 0x20);
+        g_assert_cmphex(qtest_readl(qts, MAILBOX + 0xa4), ==, 0xfffffff1);
+        g_assert_cmphex(qtest_readq(qts, MAILBOX + 0x40), ==, cases[i].hi);
+        g_assert_cmphex(qtest_readq(qts, MAILBOX + 0x48), ==,
+                        UINT64_C(0xfffffffffffffffb));
+    }
+    qtest_quit(qts);
+}
+
+/* Words the CPU must refuse with Reserved Instruction (Cause ExcCode 10). */
+static void test_reserved(gconstpointer opaque)
+{
+    static const struct {
+        const char *cpu;
+        const char *name;
+        uint32_t insn;
+    } cases[] = {
+        { RM5271_FIXTURE, "msub", 0x71090004 },
+        { RM5271_FIXTURE, "msubu", 0x71090005 },
+        { RM5271_FIXTURE, "clz", 0x71095020 },
+        { RM5271_FIXTURE, "mad with rd", 0x71095000 },
+        { R5000_FIXTURE, "mad", 0x71090000 },
+        { R5000_FIXTURE, "madu", 0x71090001 },
+    };
+    unsigned int n = GPOINTER_TO_INT(opaque);
+    QTestState *qts = start(cases[n].cpu);
+    uint32_t resume;
+
+    cp0_write(12, 0x00400000);
+    resume = 0xa0000000 | (next_code + (length + 4) * 4);
+    constant(11, resume);
+    emit(0xaf4b00a0);
+    emit(cases[n].insn);
+    execute(qts);
+    g_test_message("%s %s", cases[n].cpu, cases[n].name);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90) & 0x7c, ==, 0x28);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x98), ==, resume - 4);
+    qtest_quit(qts);
+}
+
+/* WAIT stops the CPU until an enabled interrupt line is raised. */
+static void test_rm5271_wait(void)
+{
+    const char *fixture = "/machine/peripheral/reset-fixture";
+    QTestState *qts = start(RM5271_FIXTURE);
+    SgiWait wait;
+    uint32_t resume;
+
+    emit(0x24080001);
+    emit(0xaf480040); /* reached: about to wait */
+    cp0_write(12, 0x00402001); /* BEV, IM5 (Cause bit 13), IE; kernel */
+    resume = 0xa0000000 | (next_code + (length + 1) * 4);
+    qtest_writel(qts, MAILBOX + 0xa0, resume);
+    qtest_writel(qts, MAILBOX + 0xb0, 0);
+    emit(0x42000020); /* wait */
+    emit(0x24080002);
+    emit(0xaf480044); /* reached only after the wake-up */
+    emit(0x03e00008); /* jr ra */
+    emit(0);
+    submit(qts);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    sgi_wait_start(&wait, "RM5271 WAIT entry");
+    while (qtest_readl(qts, MAILBOX + 0x40) != 1) {
+        sgi_wait_pause(&wait, 1000);
+    }
+    /* Host time only bounds the check: a CPU that ignored WAIT runs on. */
+    g_usleep(G_USEC_PER_SEC);
+    g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x44), ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0xb0), ==, 0);
+    qtest_set_irq_in(qts, fixture, "external-irq", 3, 1);
+    sgi_wait_start(&wait, "RM5271 WAIT wake-up");
+    while (qtest_readl(qts, MAILBOX + 0xb0) != 1) {
+        sgi_wait_pause(&wait, 1000);
+    }
+    qtest_set_irq_in(qts, fixture, "external-irq", 3, 0);
+    while (!qtest_readl(qts, MAILBOX + 4)) {
+        sgi_wait_pause(&wait, 1000);
+    }
+    qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+    qtest_qmp_eventwait(qts, "STOP");
+    g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x44), ==, 2);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90) & 0x7c, ==, 0);
+    qtest_quit(qts);
+}
+
+/* Lock and vector bits read zero, are not acted on, and are logged. */
+static void test_rm5271_unmodelled_bits(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("rm5271-bits-XXXXXX", NULL);
+    g_autofree char *log_path = g_build_filename(dir, "unimp.log", NULL);
+    g_autofree char *quoted = g_shell_quote(log_path);
+    g_autofree char *extra = g_strdup_printf("-d unimp -D %s", quoted);
+    g_autofree char *log = NULL;
+    QTestState *qts = start_stopped(RM5271_FIXTURE, extra);
+
+    wait_entry(qts, 0);
+    cp0_write(12, 0x01c00004); /* bits 24:23 set, ERL keeps kernel mode */
+    cp0_read(12, 0x40);
+    cp0_write(13, 0x00c00300);
+    cp0_read(13, 0x44);
+    execute(qts);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 0x00400004);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x44) & 0x00c00300, ==, 0x300);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90), ==, 0);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    g_assert_nonnull(strstr(log, "RM5271: write of Status bits 0x01800000"));
+    g_assert_nonnull(strstr(log, "RM5271: write of Cause bits 0x00800000"));
+    g_assert_cmpint(unlink(log_path), ==, 0);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
+static void run_case(gconstpointer opaque)
+{
+    const struct { const Variant *variant; void (*fn)(void); } *c = opaque;
+
+    cur = c->variant;
+    c->fn();
+    cur = &variants[0];
+}
+
+/* Register @fn once per CPU as /<cpu>/<name>. */
+static void add_shared(const char *name, void (*fn)(void))
+{
+    for (unsigned int i = 0; i < G_N_ELEMENTS(variants); i++) {
+        g_autofree char *path = g_strdup_printf("/%s/%s", variants[i].name,
+                                                name);
+        struct { const Variant *variant; void (*fn)(void); } *c =
+            g_malloc(sizeof(*c));
+
+        c->variant = &variants[i];
+        c->fn = fn;
+        qtest_add_data_func(path, c, run_case);
+    }
+}
+
 int main(int argc, char **argv)
 {
     uint8_t image[0x2000] = { 0 };
@@ -1123,21 +1434,23 @@ int main(int argc, char **argv)
     g_assert_cmpint(fd, >=, 0);
     g_assert_cmpint(write(fd, image, sizeof(image)), ==, sizeof(image));
     close(fd);
-    qtest_add_func("/r5000/missing-invalid-modes", test_invalid_modes);
+    add_shared("missing-invalid-modes", test_invalid_modes);
     if (qtest_has_accel("tcg") &&
         qtest_has_device("mips-cpu-exception-fixture")) {
-        qtest_add_func("/r5000/reset", test_reset);
-        qtest_add_func("/r5000/legal-modes", test_legal_modes);
-        qtest_add_func("/r5000/immutable-modes", test_immutable_modes);
+        add_shared("reset", test_reset);
+        add_shared("legal-modes", test_legal_modes);
+        add_shared("immutable-modes", test_immutable_modes);
         qtest_add_data_func("/r5000/soft-reset", GINT_TO_POINTER(0),
                             test_warm_reset);
         qtest_add_data_func("/r5000/nmi", GINT_TO_POINTER(1), test_warm_reset);
-        qtest_add_func("/r5000/tlb", test_tlb);
+        add_shared("tlb", test_tlb);
         qtest_add_func("/r5000/tlb-refill", test_tlb_refill);
-        qtest_add_func("/r5000/cache-ops", test_cache_ops);
+        add_shared("cache-ops", test_cache_ops);
         qtest_add_func("/r5000/cache-early-ram", test_cache_early_ram);
-        qtest_add_func("/r5000/cache-identity", test_cache_identity);
-        qtest_add_func("/r5000/watch", test_watch);
+        add_shared("cache-identity", test_cache_identity);
+        add_shared("cache-tag", test_cache_tag);
+        add_shared("coherent-ram", test_coherent_ram);
+        add_shared("watch", test_watch);
         qtest_add_func("/r5000/mips4", test_mips4);
         qtest_add_data_func("/r5000/fp-admission", FIXTURE, test_fp_admission);
         qtest_add_data_func("/r5000/r10000-fp-admission", "R10000",
@@ -1153,11 +1466,11 @@ int main(int argc, char **argv)
                             test_user_mips4);
         qtest_add_data_func("/r5000/supervisor64-enabled", GINT_TO_POINTER(3),
                             test_user_mips4);
-        qtest_add_func("/r5000/config", test_config);
+        add_shared("config", test_config);
         qtest_add_func("/r5000/kseg0-attributes", test_kseg0_attributes);
-        qtest_add_func("/r5000/count-divider", test_count_divider);
-        qtest_add_func("/r5000/timer-wrap-compare", test_timer);
-        qtest_add_func("/r5000/status", test_status);
+        add_shared("count-divider", test_count_divider);
+        add_shared("timer-wrap-compare", test_timer);
+        add_shared("status", test_status);
         qtest_add_func("/r5000/external-pending", test_external_pending);
         qtest_add_data_func("/r5000/migration", GINT_TO_POINTER(0),
                             test_migration);
@@ -1167,6 +1480,25 @@ int main(int argc, char **argv)
                             GINT_TO_POINTER(2), test_migration);
         qtest_add_data_func("/r5000/migration-ep-mismatch",
                             GINT_TO_POINTER(3), test_migration);
+        qtest_add_data_func("/rm5271/migration", GINT_TO_POINTER(4),
+                            test_migration);
+        qtest_add_data_func("/rm5271/migration-mode-mismatch",
+                            GINT_TO_POINTER(5), test_migration);
+        qtest_add_data_func("/rm5271/migration-to-r5000", GINT_TO_POINTER(6),
+                            test_migration);
+        qtest_add_data_func("/r5000/migration-to-rm5271", GINT_TO_POINTER(7),
+                            test_migration);
+        qtest_add_func("/rm5271/multiply", test_rm5271_multiply);
+        qtest_add_func("/rm5271/user-multiply", test_rm5271_user_multiply);
+        qtest_add_func("/rm5271/wait", test_rm5271_wait);
+        qtest_add_func("/rm5271/unmodelled-bits",
+                       test_rm5271_unmodelled_bits);
+        for (unsigned int i = 0; i < 6; i++) {
+            g_autofree char *path = g_strdup_printf(
+                "/%s/reserved-%u", i < 4 ? "rm5271" : "r5000", i);
+
+            qtest_add_data_func(path, GINT_TO_POINTER(i), test_reserved);
+        }
     }
     result = g_test_run();
     unlink(image_path);
