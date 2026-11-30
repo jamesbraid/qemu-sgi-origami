@@ -70,7 +70,7 @@ struct SGIO2GBEState {
     uint32_t vc[2];
     uint32_t palette_pending;
     GBEScan scan;
-    uint64_t frames;
+    uint64_t frames, timer_ticks;
     int64_t last_ns;
     uint64_t fraction;
     QEMUTimer *timer;
@@ -234,23 +234,52 @@ static void outputs(SGIO2GBEState *s)
     }
 }
 
+/* Lines that act at their start: vertical blank, stereo toggle, four events. */
+enum { LINE_VBLANK, LINE_STEREO, LINE_EVENT0, LINE_TARGETS = LINE_EVENT0 + 4 };
+
+static void line_targets(SGIO2GBEState *s, unsigned *t)
+{
+    t[LINE_VBLANK] = gbe_hi(s->scan.vt[4]);
+    t[LINE_STEREO] = gbe_lo(s->scan.vt[7]);
+    t[LINE_EVENT0] = gbe_hi(s->scan.vt[8]);
+    t[LINE_EVENT0 + 1] = gbe_lo(s->scan.vt[8]);
+    t[LINE_EVENT0 + 2] = gbe_hi(s->scan.vt[9]);
+    t[LINE_EVENT0 + 3] = gbe_lo(s->scan.vt[9]);
+}
+
 static void line_start(SGIO2GBEState *s)
 {
     unsigned y = gbe_hi(s->scan.vt[0]), yp = gbe_hi(s->scan.vt[1]);
-    unsigned matches[] = { gbe_hi(s->scan.vt[8]), gbe_lo(s->scan.vt[8]),
-                           gbe_hi(s->scan.vt[9]), gbe_lo(s->scan.vt[9]) };
+    unsigned t[LINE_TARGETS];
 
-    if (gbe_hi(s->scan.vt[4]) <= yp && y == gbe_hi(s->scan.vt[4]) % yp) {
+    line_targets(s, t);
+    if (t[LINE_VBLANK] <= yp && y == t[LINE_VBLANK] % yp) {
         vertical_blank(s);
     }
-    if (gbe_lo(s->scan.vt[7]) <= yp && y == gbe_lo(s->scan.vt[7]) % yp) {
+    if (t[LINE_STEREO] <= yp && y == t[LINE_STEREO] % yp) {
         s->stereo = !s->stereo;
     }
-    for (unsigned i = 0; i < 4; i++) {
-        if (matches[i] <= yp && y == matches[i] % yp) {
-            qemu_irq_pulse(s->events[i]);
+    for (unsigned i = LINE_EVENT0; i < LINE_TARGETS; i++) {
+        if (t[i] <= yp && y == t[i] % yp) {
+            qemu_irq_pulse(s->events[i - LINE_EVENT0]);
         }
     }
+}
+
+/* Lines to the next line_start() that acts, 0 if none; stereo is state only. */
+static unsigned lines_to_event(SGIO2GBEState *s, unsigned y, bool stereo)
+{
+    unsigned yp = gbe_hi(s->scan.vt[1]), best = 0;
+    unsigned t[LINE_TARGETS];
+
+    line_targets(s, t);
+    for (unsigned i = 0; i < LINE_TARGETS; i++) {
+        if (t[i] <= yp && (stereo || i != LINE_STEREO)) {
+            unsigned d = (t[i] % yp + yp - y) % yp ?: yp;
+            best = best ? MIN(best, d) : d;
+        }
+    }
+    return best;
 }
 
 static void sync_clock(SGIO2GBEState *s, bool publish_outputs)
@@ -284,6 +313,15 @@ static void sync_clock(SGIO2GBEState *s, bool publish_outputs)
             }
             s->scan.vt[0] = y << 12;
             line_start(s);
+            if (ticks >= xp) {
+                /* Whole lines before the next acting line need no visit. */
+                unsigned next = lines_to_event(s, y, true);
+                uint64_t skip = MIN(ticks / xp, next ? next - 1 : UINT64_MAX);
+
+                y = (y + skip) % yp;
+                ticks -= skip * xp;
+                s->scan.vt[0] = y << 12;
+            }
         } else {
             s->scan.vt[0] = y << 12 | x;
         }
@@ -309,6 +347,15 @@ static void arm(SGIO2GBEState *s)
     next = xp - x;
     for (unsigned i = 0; i < TIMING_COUNT; i++) {
         connected |= s->timing[i] != NULL;
+    }
+    if (!connected && !s->frame_lock_pending) {
+        /* Nothing sees the line edges, so wake only for a line that acts. */
+        unsigned lines = lines_to_event(s, gbe_hi(s->scan.vt[0]) % yp, false);
+
+        if (!lines) {
+            return;
+        }
+        next += (lines - 1) * xp;
     }
     if (connected) {
         for (unsigned i = 0; i < ARRAY_SIZE(horizontal); i++) {
@@ -346,6 +393,7 @@ static void timing_link_changed(Object *obj, Visitor *v, const char *name,
 static void timer_tick(void *opaque)
 {
     SGIO2GBEState *s = opaque;
+    s->timer_ticks++;
     sync_clock(s, true);
     arm(s);
 }
@@ -991,7 +1039,10 @@ static void init(Object *obj)
         bitbang_i2c_init(&s->i2c[i], s->buses[i]);
         s->i2c[i].current_addr = -1;
     }
+    /* Read-only counters for qtests, not device state. */
     object_property_add_uint64_ptr(obj, "x-test-frame-count", &s->frames,
+                                   OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "x-test-timer-ticks", &s->timer_ticks,
                                    OBJ_PROP_FLAG_READ);
 }
 

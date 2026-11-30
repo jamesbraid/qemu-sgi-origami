@@ -391,6 +391,9 @@ programmed arbitrarily (:src:`sgi-gbe-1.1-spec p. 19`), *established*.
 The model runs the counters only while the dot clock produces a rate, VT_1
 has both maxima non-zero and ``vt_freeze`` is clear. It advances them in
 virtual time and brings them up to date before any register read or write.
+A timer wakes the model only at a line that acts when it starts (vertical
+blank, one of the four events), or at every line and signal edge while a timing output
+is connected; between wakes the counter values are computed, not stepped.
 The counters run from 0 to ``max - 1`` and then wrap, so VT_1 is the period
 of the line and of the frame. The specification says the counter resets
 when it equals the maximum (:src:`sgi-gbe-1.1-spec p. 38`), which read

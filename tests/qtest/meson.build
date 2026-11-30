@@ -64,7 +64,6 @@ slow_qtests = {
   'octane-restart-le-test': 120,
   'r10000-identity-test': 160,
   'sgi-display-shm-test': 150,
-  'sgi-gbe-test': 150,
   'sgi-machine-init-test': 130,
   'sn-node-population-test': 110,
   # 50 cases, each starting a machine; three times its slowest CI kill.
@@ -77,6 +76,9 @@ slow_qtests = {
   # The whole binary, run by name: 519 to 661 s at load average 125 to 300,
   # 2026-11-24, against the 60 s default; three times that, rounded up.
   'sgi-crime-legacy-test': 1800,
+  # 74 cases: 65.9 s at load average 345, 2026-11-24, and the 60 s default
+  # killed it at case 69; three times that, rounded up.
+  'sgi-gbe-test': 200,
   # Alone it took 55.6 s at load average 118, 2026-10-24 (11 s on a quiet
   # host), and overran the default in full runs; three times the loaded
   # figure, rounded up.
