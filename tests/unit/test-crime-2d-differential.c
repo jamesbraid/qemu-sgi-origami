@@ -5,6 +5,7 @@
  * and its frozen reference, built, broken and compared through the shim.
  */
 #include "crime-qtest-shim.h"
+#include "frozen_crime_engine.h"
 
 static int render_test_main(int argc, char **argv);
 #define main render_test_main
@@ -15,7 +16,9 @@ enum {
     R_POINT, R_LINE, R_THICK, R_LINE_STIPPLE, R_RECT, R_RECT_STIPPLE,
     R_RECT_CLIPPED, R_RECT_ALPHA, R_COPY, R_UPLOAD, R_DOWNLOAD,
     R_COLOR_UP, R_COLOR_DOWN, R_COLOR_LINEAR,
-    R_GL_POINT, R_GL_RECT, R_GL_SPAN, R_GL_TRI, R_GL_TEX, R_COUNT,
+    R_GL_POINT, R_GL_RECT, R_GL_SPAN, R_GL_TRI, R_GL_TEX,
+    R_SZ_POINT, R_SZ_RECT, R_SZ_SPAN, R_SZ_TRI, R_SZ_TEX,
+    R_GL_LINE, R_GL_AA, R_SZ_LINE, R_SZ_AA, R_COUNT,
 };
 
 static unsigned below(QTestState *s, unsigned n)
@@ -65,12 +68,34 @@ static void fill_textures(QTestState *s)
     }
 }
 
+/* The first tile of the depth and stencil bank, as the draws find it. */
+static void fill_depth(QTestState *s)
+{
+    uint8_t row[512];
+
+    for (unsigned y = 0; y < 128; y++) {
+        for (unsigned i = 0; i < sizeof(row); i += 4) {
+            uint32_t word = pair_rng(&s->pair);
+
+            /* Stencil bytes at the ends of their range, for the counters. */
+            if (word & 0x100) {
+                word = (word & 0x00ffffff) | (word & 0x200 ? 0xff000000 :
+                                              word & 0x400 ? 0xfe000000 :
+                                              word & 0x800 ? 0x01000000 : 0);
+            }
+            stl_be_p(row + i, word);
+        }
+        qtest_memwrite(s, pixel_address(2, 0, y, 4), row, sizeof(row));
+    }
+}
+
 static void start_state(QTestState **s, uint64_t seed)
 {
     *s = start_indexed_state();
     (*s)->pair.seed = seed;
     map_all(*s);
     fill_textures(*s);
+    fill_depth(*s);
 }
 
 static void unmap_tile(QTestState *s, unsigned bank, unsigned index)
@@ -422,6 +447,51 @@ static void stage_triangle(QTestState *s, bool small)
     }
 }
 
+/*
+ * A GL line between two points in 64ths of a pixel, thin to 8 wide, with
+ * stipple, shading and alpha; an anti-aliased one has no stipple.
+ */
+static void stage_line(QTestState *s, bool aa)
+{
+    uint32_t draw = qtest_readl(s, DE + 0x18) & ~0x4000U;
+    int64_t v[2][2], along, across;
+    uint32_t slope;
+
+    for (unsigned i = 0; i < 2; i++) {
+        for (unsigned axis = 0; axis < 2; axis++) {
+            v[i][axis] = (int64_t)below(s, chance(s, 6) ? 2100 : 40) * 64 +
+                         (chance(s, 70) ? below(s, 64) : 0);
+        }
+    }
+    if (chance(s, 6)) {
+        v[1][0] = v[0][0];
+        v[1][1] = v[0][1];
+    } else if (chance(s, 15)) {
+        v[1][chance(s, 50)] = v[0][chance(s, 50)];
+    }
+    along = v[1][0] - v[0][0];
+    across = v[1][1] - v[0][1];
+    if (llabs(along) < llabs(across)) {
+        int64_t swap = along;
+
+        along = across;
+        across = swap;
+    }
+    slope = (uint16_t)(along ? across * 16384 / along : 0);
+    draw |= chance(s, 40) ? 0x10000 : 0;
+    draw |= aa ? 0x1000 : (chance(s, 40) ? 0x80000 : 0);
+    qtest_writel(s, DE + 0x18, draw);
+    qtest_writel(s, DE + 0x60, 0x01000000 | below(s, 320));
+    qtest_writeq(s, DE + 0x80, (uint64_t)v[0][0] << 32 | v[0][1]);
+    qtest_writeq(s, DE + 0x88, (uint64_t)v[1][0] << 32 | v[1][1]);
+    qtest_writel(s, DE + 0x190, (chance(s, 90) ? slope : (uint16_t)rng32(s)) <<
+                 16 | below(s, 1 << 14));
+    qtest_writel(s, DE + 0x194, (1 + below(s, 64)) << 8 | (1 + below(s, 64)));
+    for (unsigned i = 0; i < ARRAY_SIZE(shade_registers); i++) {
+        qtest_writel(s, DE + shade_registers[i], shade_value(s));
+    }
+}
+
 /* A signed value of up to `range` either way, as a plane word. */
 static uint64_t plane_word(QTestState *s, int64_t range)
 {
@@ -489,9 +559,86 @@ static void stage_texture(QTestState *s, bool alpha, unsigned format)
     texture_tlb(s);
 }
 
+/*
+ * Depth and stencil state of the engine's shape, with control, stencil
+ * and plane words varied and now and then outside it.
+ */
+static void stage_depth(QTestState *s, bool triangle)
+{
+    uint32_t draw = qtest_readl(s, DE + 0x18);
+    unsigned bits = chance(s, 70) ? 4 | below(s, 2) : 1;
+    bool tag = chance(s, 12);
+    uint32_t control = below(s, 8) << 25 | (rng32(s) & 0xffffff) |
+                       (tag ? 0x1000000 : 0);
+    uint32_t stencil = rng32(s) & 0xff77f777;
+    int64_t unit = INT64_C(1) << 12;
+    int64_t limit = INT64_C(1) << 36;
+    int64_t slope = triangle && chance(s, 85) ? unit << below(s, 18) : 0;
+
+    if (chance(s, 50)) {
+        bits |= 2;
+    }
+    if (tag) {
+        bits = 5 | (chance(s, 50) ? 2 : 0);
+        stencil = below(s, 256) << 24 | 0xff0000 |
+                  (chance(s, 50) ? 5 : 7) << 12 |
+                  (chance(s, 50) ? 0 : 2) << 4 | 2;
+    }
+    if (chance(s, 3)) {
+        control |= 0xf0000000U;
+    }
+    if (chance(s, 3)) {
+        stencil |= 0x8000;
+    }
+    qtest_writel(s, DE + 0x18, draw | bits);
+    qtest_writel(s, DE + 0x1c0, control);
+    qtest_writel(s, DE + 0x1e0, stencil);
+    qtest_writel(s, DE + 0x1e8, tag ? (bits & 2 ? 255 : 0) :
+                 chance(s, 95) ? below(s, 256) : rng32(s));
+    qtest_writeq(s, DE + 0x1c8,
+                 chance(s, 90) ? (int64_t)below(s, 1 << 24) * unit - 4 * unit :
+                 chance(s, 50) ? limit + 4096 * (int64_t)below(s, 3) - 4096 :
+                 -limit - 8192 * (int64_t)below(s, 2));
+    qtest_writeq(s, DE + 0x1d0, chance(s, 5) ? limit * 3 : slope);
+    qtest_writeq(s, DE + 0x1d8, chance(s, 5) ? -limit * 2 :
+                 chance(s, 50) ? -slope : slope >> 3);
+    if (triangle && chance(s, 25)) {
+        /* An alpha-tested triangle: valid only into an RGBA buffer. */
+        qtest_writel(s, DE + 0x18, qtest_readl(s, DE + 0x18) | 0x800);
+        if (chance(s, 60)) {
+            qtest_writel(s, DE + 8, (qtest_readl(s, DE + 8) & ~0x3ffU) |
+                         0x228);
+        }
+    }
+}
+
 static void stage(QTestState *s, unsigned kind)
 {
     switch (kind) {
+    case R_GL_LINE:
+    case R_GL_AA:
+        stage_gl(s, R_GL_RECT);
+        stage_line(s, kind == R_GL_AA);
+        break;
+    case R_SZ_LINE:
+    case R_SZ_AA:
+        stage(s, kind - R_SZ_LINE + R_GL_LINE);
+        stage_depth(s, kind == R_SZ_LINE);
+        break;
+    case R_SZ_POINT:
+    case R_SZ_RECT:
+    case R_SZ_SPAN:
+        stage(s, kind - R_SZ_POINT + R_GL_POINT);
+        stage_depth(s, false);
+        break;
+    case R_SZ_TRI:
+        stage(s, R_GL_TRI);
+        stage_depth(s, true);
+        break;
+    case R_SZ_TEX:
+        stage(s, R_GL_TEX);
+        stage_depth(s, true);
+        break;
     case R_GL_TRI:
         stage_gl(s, R_GL_RECT);
         stage_triangle(s, false);
@@ -667,18 +814,20 @@ static const unsigned flip_offsets[] = {
     0x000, 0x008, 0x010, 0x018, 0x020, 0x028, 0x030, 0x038, 0x040, 0x048,
     0x050, 0x058, 0x060, 0x070, 0x074, 0x078, 0x080, 0x084, 0x088, 0x08c,
     0x0a0, 0x0a8, 0x0ac, 0x0b0, 0x0b4, 0x0c0, 0x0c4, 0x0d0, 0x0d8, 0x198,
-    0x090, 0x094, 0x0e0, 0x0e4, 0x0e8, 0x0ec, 0x0f0, 0x0f4, 0x0f8, 0x0fc,
+    0x090, 0x094, 0x190, 0x194, 0x0e0, 0x0e4, 0x0e8, 0x0ec, 0x0f0, 0x0f4,
+    0x0f8, 0x0fc,
     0x100, 0x104, 0x108, 0x10c, 0x110, 0x118, 0x120, 0x128, 0x130, 0x134,
     0x138, 0x140, 0x148, 0x150, 0x158, 0x15c, 0x160, 0x168,
-    0x1a0, 0x1a8, 0x1b0, 0x1b8, 0x1c0, 0x1c8,
+    0x1a0, 0x1a8, 0x1b0, 0x1b8, 0x1c0, 0x1c8, 0x1d0, 0x1d8, 0x1e0, 0x1e8,
     0x1d0, 0x1d8, 0x1e0, 0x1e8,
 };
 
-/* The 64-bit texture registers: formats and plane words. */
+/* The 64-bit texture and depth registers: formats and plane words. */
 static bool texture_wide(unsigned offset)
 {
     return offset == 0x118 || offset == 0x120 || offset == 0x128 ||
-           (offset >= 0x138 && offset <= 0x150 && !(offset & 4));
+           (offset >= 0x138 && offset <= 0x150 && !(offset & 4)) ||
+           offset == 0x1c8 || offset == 0x1d0 || offset == 0x1d8;
 }
 
 static void write_register(QTestState *s, unsigned offset, uint64_t value)
@@ -698,8 +847,9 @@ static void flip_registers(QTestState *s)
         unsigned offset = flip_offsets[below(s, ARRAY_SIZE(flip_offsets))];
         uint64_t base = s->pair.live.e.render.parameter[offset / 4];
 
-        if (offset >= 0x110 && offset <= 0x168) {
-            /* One bit of the texture state, or a fresh word. */
+        if ((offset >= 0x110 && offset <= 0x168) ||
+            (offset >= 0x1c0 && offset <= 0x1e8)) {
+            /* One bit of the texture or depth state, or a fresh word. */
             write_register(s, offset, chance(s, 70) ?
                            base ^ (1ULL << below(s, texture_wide(offset) ?
                                                   48 : 32)) :
@@ -716,7 +866,8 @@ static const unsigned start_offsets[] = {
     0x800, 0x808, 0x810, 0x818, 0x850, 0x858, 0x860, 0x870, 0x874, 0x878,
     0x8a0, 0x8a8, 0x8ac, 0x8b0, 0x8b4, 0x8c0, 0x8c4, 0x8d0, 0x8d8, 0x990,
     0x994, 0x9b0, 0x9b8, 0x9f0, 0x880, 0x884, 0x888, 0x88c, 0x890, 0x894,
-    0x8e0, 0x8f0, 0x8f8, 0x900, 0x908, 0x90c,
+    0x8e0, 0x8f0, 0x8f8, 0x900, 0x908, 0x90c, 0x9c0, 0x9c8, 0x9d0, 0x9d8,
+    0x9e0, 0x9e8,
 };
 
 static void start_command(QTestState *s)
@@ -1169,6 +1320,411 @@ static void test_gl_textures(void)
     qtest_quit(s);
 }
 
+/*
+ * Lines in each octant and on each axis, thin to wide, flat and shaded,
+ * with and without stipple, some anti-aliased, some needing the phase check.
+ */
+static void test_gl_lines(void)
+{
+    static const int dir[][2] = {
+        { 1, 0 }, { 1, 1 }, { 0, 1 }, { -1, 1 }, { -1, 0 }, { -1, -1 },
+        { 0, -1 }, { 1, -1 }, { 0, 0 },
+    };
+    static const unsigned widths[] = { 0, 32, 33, 64, 96, 200, 255 };
+    QTestState *s;
+    unsigned drawn = 0, aa_drawn = 0;
+
+    start_state(&s, 9990);
+    for (unsigned d = 0; d < ARRAY_SIZE(dir); d++) {
+        for (unsigned w = 0; w < ARRAY_SIZE(widths); w++) {
+            for (unsigned variant = 0; variant < 8; variant++) {
+                bool aa = variant == 7;
+                int64_t length = (variant & 1 ? 20 : 3) * 64 +
+                                 (variant & 2 ? 17 : 0);
+                int64_t x0 = (30 + (variant & 4 ? 0 : 32)) * 64 + 5 * variant;
+                int64_t y0 = 30 * 64 + 31 * (variant & 1);
+
+                stage(s, aa ? R_GL_AA : R_GL_LINE);
+                qtest_writel(s, DE + 0x58, 0);
+                qtest_writel(s, DE + 0x60, 0x01000000 | widths[w]);
+                qtest_writeq(s, DE + 0x80, (uint64_t)x0 << 32 | y0);
+                qtest_writeq(s, DE + 0x88,
+                             (uint64_t)(x0 + dir[d][0] * length) << 32 |
+                             (uint64_t)(y0 + dir[d][1] * length));
+                if (aa) {
+                    qtest_writel(s, DE + 0x190, ((dir[d][0] && dir[d][1] ?
+                                 (dir[d][0] * dir[d][1] < 0 ? -16384 : 16384) :
+                                 0) & 0xffff) << 16);
+                }
+                qtest_writel(s, DE + 0x9f0, 0);
+                if (s->pair.live.result == MEMTX_OK) {
+                    drawn++;
+                    aa_drawn += aa;
+                }
+            }
+        }
+    }
+    for (unsigned n = 0; n < 80; n++) {
+        stage(s, R_SZ_LINE);
+        qtest_writeq(s, DE + 0x1d0, (INT64_C(1) << 37) + below(s, 1 << 20));
+        qtest_writel(s, DE + 0x9f0, 0);
+    }
+    g_test_message("lines accepted: %u, anti-aliased: %u", drawn, aa_drawn);
+    g_assert_cmpuint(drawn, >, 200);
+    g_assert_cmpuint(aa_drawn, >, 5);
+    qtest_quit(s);
+}
+
+typedef struct CoverageStats {
+    unsigned probes, reported, partial, full;
+} CoverageStats;
+
+/* The area bits both engines report at one pixel, and whether they report. */
+static void compare_coverage(QTestState *s, int x, int y, CoverageStats *st)
+{
+    uint64_t live = 0, frozen = 0;
+    bool l = crime_engine_line_coverage(&s->pair.live.e, x, y, &live);
+    bool f = frozen_crime_engine_line_coverage(&s->pair.frozen.e, x, y,
+                                               &frozen);
+
+    g_assert_cmpint(l, ==, f);
+    st->probes++;
+    if (l) {
+        double area;
+
+        g_assert_cmphex(live, ==, frozen);
+        memcpy(&area, &live, sizeof(area));
+        st->reported++;
+        st->partial += area > 0 && area < 1;
+        st->full += area == 1;
+    }
+}
+
+static unsigned aa_width(QTestState *s)
+{
+    static const unsigned edge[] = {
+        0, 1, 15, 16, 17, 31, 32, 33, 47, 48, 64, 100, 0x7fff, 0xffff,
+    };
+
+    return chance(s, 40) ? edge[below(s, ARRAY_SIZE(edge))] : below(s, 320);
+}
+
+/*
+ * An anti-aliased line of a chosen kind over the staged one: whole-pixel
+ * and fractional ends, exact diagonals, near-flat runs, matching or noisy words.
+ */
+static void stage_aa_geometry(QTestState *s, int64_t v[2][2], unsigned *ox,
+                              unsigned *oy)
+{
+    int64_t len = chance(s, 80) ? 8 + below(s, 40) : 100 + below(s, 400);
+    int64_t base[2] = { (24 + below(s, 8)) * 64, (24 + below(s, 8)) * 64 };
+    int64_t along, across, d[2];
+    unsigned kind = below(s, 14), major = below(s, 2);
+    bool aligned = kind >= 12;
+    uint32_t slope, exact, offset, coverage;
+
+    stage(s, R_GL_AA);
+    if (chance(s, 70) && kind < 12) {
+        base[0] += below(s, 64);
+        base[1] += below(s, 64);
+    }
+    along = len * 64 + (chance(s, 50) ? below(s, 64) : 0);
+    across = 0;
+    switch (kind) {
+    case 1:                                 /* a diagonal */
+        across = along;
+        break;
+    case 2:                                 /* almost along the axis */
+        across = below(s, 3);
+        break;
+    case 3:                                 /* almost along the other axis */
+        across = along - below(s, 3);
+        break;
+    case 4:                                 /* a rational slope */
+        across = along * (1 + below(s, 7)) / (2 + below(s, 7));
+        break;
+    case 5:                                 /* no length */
+        along = 0;
+        break;
+    case 6:                                 /* one subpixel across a run */
+        along = 64 * (4 + below(s, 30)) + below(s, 64);
+        across = 1;
+        break;
+    case 12:                                /* whole pixels, flat or diagonal */
+    case 13:
+        base[0] = 64 * 4 * (6 + below(s, 3));
+        base[1] = 64 * 4 * (6 + below(s, 3));
+        along = 64 * (2 + below(s, 30));
+        across = chance(s, 50) ? along : 0;
+        break;
+    case 11:                                /* inside one pixel */
+        along = below(s, 64);
+        across = chance(s, 50) ? 0 : below(s, along + 1);
+        break;
+    default:
+        across = chance(s, 50) ? below(s, along + 1) : 0;
+        break;
+    }
+    if (chance(s, 50)) {
+        across = -across;
+    }
+    d[major] = chance(s, 50) ? along : -along;
+    d[1 - major] = across;
+    for (unsigned a = 0; a < 2; a++) {
+        v[0][a] = base[a];
+        v[1][a] = base[a] + d[a];
+    }
+    *ox = *oy = 0;
+    if (kind == 7) {
+        /* The origin moves the ends off the screen, or the field limits. */
+        *ox = chance(s, 50) ? (uint16_t)-(int)(20 + below(s, 60)) : 0;
+        *oy = chance(s, 50) ? (uint16_t)-(int)(20 + below(s, 60)) : 0;
+        v[0][0] = chance(s, 50) ? 0x7ffc0 - below(s, 8) * 64 :
+                  below(s, 20) * 64;
+        v[1][0] = v[0][0] + (chance(s, 50) ? 1 : -1) * 64 * (2 + below(s, 12));
+        v[0][1] = below(s, 20) * 64;
+        v[1][1] = v[0][1] + (chance(s, 50) ? 1 : -1) * 64 * (2 + below(s, 12));
+        v[0][0] = MAX(v[0][0], 0);
+        v[1][0] = CLAMP(v[1][0], 0, 0x7ffff);
+        v[1][1] = MAX(v[1][1], 0);
+        *ox = chance(s, 30) ? below(s, 100) : *ox;
+    }
+    for (unsigned i = 0; i < 2; i++) {
+        for (unsigned a = 0; a < 2; a++) {
+            v[i][a] = CLAMP(v[i][a], 0, 0x7ffff);
+        }
+    }
+    along = v[1][major] - v[0][major];
+    across = v[1][1 - major] - v[0][1 - major];
+    if (llabs(along) < llabs(across)) {
+        int64_t swap = along;
+
+        along = across;
+        across = swap;
+    }
+    slope = (uint16_t)(along ? across * 16384 / along : 0);
+    exact = slope;
+    switch (below(s, 10)) {
+    case 0:
+        slope = (uint16_t)16384;
+        break;
+    case 1:
+        slope = (uint16_t)-16384;
+        break;
+    case 2:
+        slope = (uint16_t)16385;
+        break;
+    case 3:
+        slope = (uint16_t)(slope + 1 + below(s, 3));
+        break;
+    case 4:
+        slope = (uint16_t)rng32(s);
+        break;
+    default:
+        break;
+    }
+    offset = chance(s, 70) ? below(s, 1 << 14) : (uint16_t)rng32(s);
+    if (chance(s, 10)) {
+        /* On the half way mark, where the offset rounds. */
+        offset = 0x4000 * (1 + below(s, 3));
+    }
+    if (aligned) {
+        /* Through the pixel centres, so the caps can meet pixel corners. */
+        offset = 0;
+        slope = exact;
+    }
+    coverage = (1 + below(s, 64)) << 8 | (1 + below(s, 64));
+    if (aligned && chance(s, 80)) {
+        static const unsigned ends[] = { 1, 32, 64 };
+
+        coverage = ends[below(s, 3)] << 8 | ends[below(s, 3)];
+    }
+    switch (aligned ? 99 : below(s, 16)) {
+    case 0:
+        coverage = 1 << 8 | 1;
+        break;
+    case 1:
+        coverage = 64 << 8 | 64;
+        break;
+    case 2:
+        coverage = 1 << 8 | 64;
+        break;
+    case 3:
+        coverage = rng32(s);
+        break;
+    case 4:                                 /* a field of zero */
+        coverage = (chance(s, 50) ? 0 : (1 + below(s, 64)) << 8) |
+                   (chance(s, 50) ? 0 : 1 + below(s, 64));
+        break;
+    case 5:                                 /* a field past 64 */
+        coverage = (chance(s, 50) ? 65 + below(s, 63) : 1 + below(s, 64)) << 8 |
+                   (chance(s, 50) ? 65 + below(s, 63) : 1 + below(s, 64));
+        break;
+    case 6:                                 /* a bit between the fields */
+        coverage |= chance(s, 50) ? 0x80 : 0x8000;
+        break;
+    case 7:                                 /* the two caps meet */
+        coverage = (1 + below(s, 63)) << 8;
+        coverage |= 64 - (coverage >> 8);
+        break;
+    default:
+        break;
+    }
+    qtest_writel(s, DE + 0x58, xy(*ox, *oy));
+    qtest_writel(s, DE + 0x60, 0x01000000 | aa_width(s));
+    qtest_writeq(s, DE + 0x80, (uint64_t)v[0][0] << 32 | v[0][1]);
+    qtest_writeq(s, DE + 0x88, (uint64_t)v[1][0] << 32 | v[1][1]);
+    qtest_writel(s, DE + 0x190, slope << 16 | offset);
+    qtest_writel(s, DE + 0x194, coverage);
+}
+
+/*
+ * Many anti-aliased lines probed one pixel at a time through the coverage
+ * export: along the line, far past it, at the range edge and at noise.
+ */
+static void test_gl_aa_lines(void)
+{
+    static const int far[] = {
+        0, 1, -1, (1 << 18) - 1, (1 << 18), (1 << 18) + 1, -(1 << 18) + 1,
+        -(1 << 18), -(1 << 18) - 1, INT32_MAX, INT32_MIN,
+    };
+    CoverageStats st = { 0 };
+    QTestState *s;
+    unsigned drawn = 0;
+
+    start_state(&s, 9991);
+    for (unsigned n = 0; n < 2400; n++) {
+        int64_t v[2][2];
+        unsigned ox, oy;
+
+        stage_aa_geometry(s, v, &ox, &oy);
+        qtest_writel(s, DE + 0x9f0, 0);
+        drawn += s->pair.live.result == MEMTX_OK;
+        for (unsigned i = 0; i <= 8; i++) {
+            int x = (v[0][0] + (v[1][0] - v[0][0]) * i / 8) / 64 +
+                    (int16_t)ox;
+            int y = (v[0][1] + (v[1][1] - v[0][1]) * i / 8) / 64 +
+                    (int16_t)oy;
+
+            /* The ends, where the caps cut the band, get the wider look. */
+            int reach = i == 0 || i == 8 ? 6 : 3;
+
+            for (int dx = -reach; dx <= reach; dx++) {
+                for (int dy = -reach; dy <= reach; dy++) {
+                    compare_coverage(s, x + dx, y + dy, &st);
+                }
+            }
+        }
+        for (unsigned i = 0; i < ARRAY_SIZE(far); i++) {
+            compare_coverage(s, far[i], far[below(s, ARRAY_SIZE(far))], &st);
+            compare_coverage(s, (int32_t)rng32(s), (int32_t)rng32(s), &st);
+        }
+    }
+    g_test_message("lines accepted: %u, probes: %u, reported: %u, partial: %u, "
+                   "full: %u", drawn, st.probes, st.reported, st.partial,
+                   st.full);
+    g_assert_cmpuint(drawn, >, 600);
+    g_assert_cmpuint(st.partial, >, 20000);
+    g_assert_cmpuint(st.full, >, 5000);
+    qtest_quit(s);
+}
+
+/*
+ * Lines shorter than a pixel whose caps cut the same pixel, so the last
+ * bit of the area depends on which cap is cut first.
+ */
+static void test_gl_aa_short_lines(void)
+{
+    CoverageStats st = { 0 };
+    QTestState *s;
+
+    start_state(&s, 9992);
+    for (unsigned n = 0; n < 6000; n++) {
+        int64_t v[2][2];
+        unsigned major = below(s, 2), length = 1 + below(s, 63);
+        int64_t at = (24 + below(s, 8)) * 64 + below(s, 64);
+
+        stage(s, R_GL_AA);
+        v[0][0] = (24 + below(s, 8)) * 64 + below(s, 64);
+        v[0][1] = at;
+        v[1][0] = v[0][0];
+        v[1][1] = at;
+        v[1][major] += chance(s, 50) ? length : -(int64_t)length;
+        qtest_writel(s, DE + 0x58, 0);
+        qtest_writel(s, DE + 0x60, 0x01000000 | below(s, 64));
+        qtest_writeq(s, DE + 0x80, (uint64_t)v[0][0] << 32 | v[0][1]);
+        qtest_writeq(s, DE + 0x88, (uint64_t)v[1][0] << 32 | v[1][1]);
+        qtest_writel(s, DE + 0x190, below(s, 1 << 14));
+        qtest_writel(s, DE + 0x194,
+                     (1 + below(s, 64)) << 8 | (1 + below(s, 64)));
+        qtest_writel(s, DE + 0x9f0, 0);
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dy = -2; dy <= 2; dy++) {
+                compare_coverage(s, v[0][0] / 64 + dx, v[0][1] / 64 + dy, &st);
+            }
+        }
+    }
+    g_test_message("probes: %u, reported: %u, partial: %u", st.probes,
+                   st.reported, st.partial);
+    g_assert_cmpuint(st.partial, >, 10000);
+    qtest_quit(s);
+}
+
+/*
+ * Sloped lines shorter than a pixel with overlapping caps: a fused multiply
+ * and add in the plane evaluation would round differently.
+ */
+static void test_gl_aa_sloped_short_lines(void)
+{
+    CoverageStats st = { 0 };
+    QTestState *s;
+
+    start_state(&s, 9993);
+    for (unsigned n = 0; n < 6000; n++) {
+        int64_t a = 1 + below(s, 63), b = below(s, a + 1);
+        int64_t v[2][2], along, across;
+        unsigned start = 1 + below(s, 64);
+        unsigned cov = start << 8 | MIN(64, 65 - start + below(s, 8));
+
+        v[0][0] = (24 + below(s, 4)) * 64 + below(s, 64);
+        v[0][1] = (24 + below(s, 4)) * 64 + below(s, 64);
+        v[1][0] = v[0][0] + (chance(s, 50) ? a : -a);
+        v[1][1] = v[0][1] + (chance(s, 50) ? b : -b);
+        if (chance(s, 50)) {
+            int64_t swap = v[1][0];
+
+            v[1][0] = v[1][1];
+            v[1][1] = swap;
+        }
+        along = v[1][0] - v[0][0];
+        across = v[1][1] - v[0][1];
+        if (llabs(along) < llabs(across)) {
+            int64_t swap = along;
+
+            along = across;
+            across = swap;
+        }
+        stage(s, R_GL_AA);
+        qtest_writel(s, DE + 0x58, 0);
+        qtest_writel(s, DE + 0x60, 0x01000000 | below(s, 64));
+        qtest_writeq(s, DE + 0x80, (uint64_t)v[0][0] << 32 | v[0][1]);
+        qtest_writeq(s, DE + 0x88, (uint64_t)v[1][0] << 32 | v[1][1]);
+        qtest_writel(s, DE + 0x190, (uint16_t)(across * 16384 / along) << 16 |
+                     (chance(s, 50) ? 0 : below(s, 1 << 14)));
+        qtest_writel(s, DE + 0x194, cov);
+        qtest_writel(s, DE + 0x9f0, 0);
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dy = -2; dy <= 2; dy++) {
+                compare_coverage(s, v[0][0] / 64 + dx, v[0][1] / 64 + dy, &st);
+            }
+        }
+    }
+    g_test_message("probes: %u, reported: %u, partial: %u", st.probes,
+                   st.reported, st.partial);
+    g_assert_cmpuint(st.partial, >, 10000);
+    qtest_quit(s);
+}
+
 /* Every blend factor pair, usable or not, with alpha test and dither. */
 static void test_gl_pipeline(void)
 {
@@ -1220,6 +1776,14 @@ static void test_gl_refusals_reached(void)
         "invalid scissor",
         "invalid primitive mapping",
         "primitive memory validation failed",
+        "unsupported alpha primitive",
+        "unsupported depth/stencil state: controls",
+        "unsupported depth/stencil state: coefficients",
+        "unsupported depth/stencil state: triangle sample range",
+        "depth arithmetic overflow",
+        "invalid SZ mapping",
+        "SZ memory validation failed",
+        "validated SZ write failed",
     };
 
     for (unsigned i = 0; i < ARRAY_SIZE(reasons); i++) {
@@ -1302,6 +1866,11 @@ int main(int argc, char **argv)
     g_test_add_func("/crime-engine/gl/pipeline", test_gl_pipeline);
     g_test_add_func("/crime-engine/gl/triangles", test_gl_triangles);
     g_test_add_func("/crime-engine/gl/textures", test_gl_textures);
+    g_test_add_func("/crime-engine/gl/lines", test_gl_lines);
+    g_test_add_func("/crime-engine/gl/aa-lines", test_gl_aa_lines);
+    g_test_add_func("/crime-engine/gl/aa-short-lines", test_gl_aa_short_lines);
+    g_test_add_func("/crime-engine/gl/aa-sloped-short-lines",
+                    test_gl_aa_sloped_short_lines);
     g_test_add_func("/crime-engine/gl/refusals-reached",
                     test_gl_refusals_reached);
     g_test_add_func("/crime-engine/2d/flips", test_flips);

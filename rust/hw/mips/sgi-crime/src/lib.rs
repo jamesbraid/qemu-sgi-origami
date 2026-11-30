@@ -5,6 +5,9 @@
 pub mod color;
 pub mod color_transfer;
 pub mod gbe;
+pub mod gl_aa_line;
+pub mod gl_depth;
+pub mod gl_line;
 pub mod gl_native;
 pub mod gl_transfer;
 pub mod mte;

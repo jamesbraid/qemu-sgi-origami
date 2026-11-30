@@ -6,6 +6,8 @@
 use std::ffi::{c_uint, c_void, CStr};
 
 use crate::color::{bad_blend_function, Output, BLEND_FUNC, DRAWMODE, WORDS};
+use crate::gl_depth::{Depth, NEED_DX, NEED_DY, NEED_START};
+use crate::gl_line::{Fragment, Line};
 use crate::gl_transfer::{gl_field, output, tile, Tile, Tlbs, DRAW_BLEND, VERTEX_GL};
 use crate::mte::{reserve, try_push, Note, NoteSink, Outcome, RamPort, OUT_OF_MEMORY};
 use crate::plan::{self, Pixel};
@@ -16,27 +18,56 @@ use crate::render::{
 };
 use crate::texture::Texture;
 use crate::two_d::{
-    windows, Stipple, AA_START_REFUSED, BAD_ALPHA_FUNCTION, BAD_MAPPING, BAD_OPERATION, BAD_PLAN,
-    BAD_STIPPLE, DESTINATION_START, PLAN_ALLOCATION, UNSUPPORTED_PRIMITIVE,
+    windows, Stipple, AA_START_REFUSED, BAD_ALPHA_FUNCTION, BAD_ALPHA_PRIMITIVE, BAD_MAPPING,
+    BAD_OPERATION, BAD_PLAN, BAD_STIPPLE, DESTINATION_START, PLAN_ALLOCATION, UNSUPPORTED_CONTROLS,
+    UNSUPPORTED_PRIMITIVE,
 };
 
 const OP_POINT: u32 = 0;
+const OP_LINE: u32 = 1;
 const OP_TRIANGLE: u32 = 2;
 const OP_RECT: u32 = 3;
 const DRAW_SPAN: u32 = 1 << 18;
 const DRAW_SHADE: u32 = 1 << 16;
 const DRAW_TEXTURE: u32 = 1 << 15;
+/// Depth and stencil enables.
 const DRAW_DEPTH_STENCIL: u32 = 5;
 /// The draw bits a point and a rectangle may carry.
 const DRAW_POINT: u32 = 0x51_1fff;
 const DRAW_RECT: u32 = 0x55_1fff;
 /// The draw bits a triangle may carry; alpha test needs depth or texture.
 const DRAW_TRIANGLE: u32 = 0x5b_97ff;
+/// The draw bits a line may carry; an anti-aliased one has its own set, with
+/// no depth, stencil or stipple.
+const DRAW_LINE: u32 = 0x59_0fff;
+const DRAW_AA_LINE: u32 = 0x51_1ff8;
+const DRAW_AA: u32 = 1 << 12;
+const DRAW_STIPPLE: u32 = 1 << 19;
 /// The clip mode bits a native command may set.
 const CLIP_BITS: u32 = 0x7ff;
 const FB_LIMIT: i32 = 2048;
 
 const BAD_BLEND: &CStr = c"unsupported blend function";
+const BAD_COEFFICIENTS: &CStr = c"unsupported depth/stencil state: coefficients";
+const BAD_TRIANGLE_RANGE: &CStr = c"unsupported depth/stencil state: triangle sample range";
+const BAD_DEPTH: &CStr = c"depth arithmetic overflow";
+const BAD_SZ_MAPPING: &CStr = c"invalid SZ mapping";
+const BAD_SZ_PLAN: &CStr = c"SZ memory validation failed";
+const BAD_PRODUCER: &CStr = c"invalid GL line producer";
+const BAD_LINE_PHASE: &CStr = c"unsupported depth/stencil state: GL line phase";
+const BAD_COMPOSED_START: &CStr = c"unsupported composed GL line START";
+/// Texture plane registers, whose START a line with other state refuses.
+const TEXTURE_START: [usize; 9] = [
+    0x120 / 4,
+    0x128 / 4,
+    0x130 / 4,
+    0x138 / 4,
+    0x140 / 4,
+    0x148 / 4,
+    0x150 / 4,
+    0x158 / 4,
+    0x15c / 4,
+];
 const BAD_TEXTURE: &CStr = c"unsupported texture state";
 const BAD_TEXTURE_SAMPLE: &CStr = c"invalid texture sample";
 /// Draw bits that keep a texture-alpha triangle from the alpha rule: shade,
@@ -65,6 +96,8 @@ struct Shape {
     vertex: [[i64; 2]; 3],
     /// Triangles: the sample the shade words start from.
     anchor: (i32, i32),
+    /// Lines: the pixels to draw, with colour and depth.
+    fragments: Vec<Fragment>,
 }
 
 impl Shape {
@@ -303,6 +336,64 @@ unsafe extern "C" fn read_ram<P: RamPort>(
     true
 }
 
+/// Load a triangle's depth plane from what its samples need; if wide, check every
+/// sample's depth now so the draw cannot fail halfway.
+fn triangle_plane(p: &[u64; WORDS], shape: &Shape, depth: &mut Depth) -> Result<(), Refused> {
+    let (ax, ay) = shape.anchor;
+    let mut required = 0;
+    let covered = |i: u32| {
+        let (x, y) = shape.sample(i);
+
+        shape.covers(x, y).then_some((x, y))
+    };
+
+    for (x, y) in (0..shape.samples).filter_map(covered) {
+        required |=
+            NEED_START | if x != ax { NEED_DX } else { 0 } | if y != ay { NEED_DY } else { 0 };
+    }
+    // An affine plane is never refused; one past the limit goes wide.
+    depth.plane(p, required, true);
+    if depth.extended
+        && (0..shape.samples)
+            .filter_map(covered)
+            .any(|at| depth.at(Some(shape.anchor), at).is_none())
+    {
+        return Err(Refused::Dump(BAD_TRIANGLE_RANGE));
+    }
+    Ok(())
+}
+
+/// Walk a line into fragments, loading its depth plane from what they need; the
+/// stipple runs in the walk, so the planner sees only the pixels that are on.
+fn line_fragments(p: &[u64; WORDS], shape: &mut Shape, depth: &mut Depth) -> Result<(), Refused> {
+    let line = Line::new(p).ok_or(Refused::Stop(BAD_PRODUCER))?;
+
+    if p[DRAWMODE] as u32 & DRAW_AA != 0 {
+        let fragments = line
+            .aa(p)
+            .and_then(|aa| line.aa_fragments(p, &aa))
+            .ok_or(Refused::Stop(BAD_PRODUCER))?;
+
+        shape.samples = fragments.len() as u32;
+        shape.capacity = shape.samples;
+        shape.fragments = fragments;
+        return Ok(());
+    }
+    if depth.depth {
+        // An affine plane is never refused; one past the limit goes wide.
+        depth.plane(p, line.needs(p), true);
+    }
+    if depth.extended && !depth.phase_ok(line.vertex[0]) {
+        return Err(Refused::Dump(BAD_LINE_PHASE));
+    }
+    shape.fragments = line
+        .fragments(p, depth)
+        .ok_or(Refused::Stop(BAD_PRODUCER))?;
+    shape.samples = shape.fragments.len() as u32;
+    shape.capacity = shape.samples;
+    Ok(())
+}
+
 /// A command that passed admission.
 struct Admitted {
     draw: u32,
@@ -317,6 +408,7 @@ struct Admitted {
     origin: (i32, i32),
     plane: u32,
     stipple: Option<Stipple>,
+    depth: Depth,
     alpha: bool,
     alpha_pass: bool,
     texture: Option<Box<Texture>>,
@@ -332,9 +424,10 @@ fn admit<P: RamPort>(
     let draw = p[DRAWMODE] as u32;
     let opcode = (p[PRIMITIVE] >> 24) as u32;
 
-    if !matches!(opcode, OP_POINT | OP_TRIANGLE | OP_RECT)
-        || draw & DRAW_GL == 0
-        || draw & DRAW_DEPTH_STENCIL != 0
+    // The 2D owner has the commands without the GL bit, except that a
+    // triangle always lands here.
+    if !matches!(opcode, OP_POINT | OP_LINE | OP_TRIANGLE | OP_RECT)
+        || (draw & DRAW_GL == 0 && opcode != OP_TRIANGLE)
     {
         return Err(Refused::Declined);
     }
@@ -343,6 +436,10 @@ fn admit<P: RamPort>(
     if alpha && (p[ALPHATEST] >> 8) & 15 > 7 {
         return Err(Refused::Stop(BAD_ALPHA_FUNCTION));
     }
+    if draw & DRAW_GL == 0 {
+        return Err(Refused::Dump(UNSUPPORTED_PRIMITIVE));
+    }
+    let active = draw & DRAW_DEPTH_STENCIL != 0;
     let span = opcode == OP_RECT && draw & DRAW_SPAN != 0;
     let destination = p[BUFMODE_DST];
     // A triangle may alpha-test only when textured with an RGBA buffer, plain
@@ -356,15 +453,37 @@ fn admit<P: RamPort>(
     let (allowed, shape) = match opcode {
         OP_RECT => (DRAW_RECT, rectangle(p, span)),
         OP_TRIANGLE => (
-            DRAW_TRIANGLE | if alpha_allowed { DRAW_ALPHA_TEST } else { 0 },
+            DRAW_TRIANGLE
+                | if alpha_allowed || active {
+                    DRAW_ALPHA_TEST
+                } else {
+                    0
+                },
             triangle(p),
+        ),
+        OP_LINE => (
+            if draw & DRAW_AA != 0 {
+                DRAW_AA_LINE
+            } else {
+                DRAW_LINE
+            },
+            (p[PRIMITIVE] & 0x00f8_0000 == 0).then(|| Shape {
+                opcode: OP_LINE,
+                ..Shape::default()
+            }),
         ),
         _ => (DRAW_POINT, point(p)),
     };
     let (Some(output), Some(shape)) = (output(destination as u32), shape) else {
         return Err(Refused::Dump(UNSUPPORTED_PRIMITIVE));
     };
-    if draw & !allowed != 0 {
+    // With depth on the mask admits the alpha bit, so a split-form request
+    // that is not a texture-alpha triangle needs its own refusal.
+    let split_refused = opcode == OP_TRIANGLE
+        && draw & DRAW_TEXTURE_ALPHA == DRAW_TEXTURE_ALPHA
+        && split_form
+        && !(alpha_texture && draw & 2 == 0);
+    if split_refused || draw & !allowed != 0 {
         return Err(Refused::Dump(UNSUPPORTED_PRIMITIVE));
     }
     let texture = if opcode == OP_TRIANGLE && draw & DRAW_TEXTURE != 0 {
@@ -384,17 +503,41 @@ fn admit<P: RamPort>(
     } else {
         None
     };
-    if start.is_some_and(|word| AA_START.contains(&word)) {
+    // A composed line START (stipple or depth with an AA or texture word) is
+    // refused; for any other command the AA words alone are.
+    let line = opcode == OP_LINE;
+    let composed = draw & (DRAW_STIPPLE | DRAW_DEPTH_STENCIL | 2) != 0;
+
+    if line
+        && composed
+        && start.is_some_and(|word| AA_START.contains(&word) || TEXTURE_START.contains(&word))
+    {
+        return Err(Refused::Stop(BAD_COMPOSED_START));
+    }
+    if !line && start.is_some_and(|word| AA_START.contains(&word)) {
         return Err(Refused::Stop(AA_START_REFUSED));
+    }
+    let mut depth = Depth::new(p, opcode).ok_or(Refused::Dump(UNSUPPORTED_CONTROLS))?;
+
+    if opcode != OP_TRIANGLE && !line && !depth.flat(p) {
+        return Err(Refused::Dump(BAD_COEFFICIENTS));
     }
     if draw & DRAW_BLEND != 0 && bad_blend_function(p[BLEND_FUNC]) {
         return Err(Refused::Stop(BAD_BLEND));
     }
-    let stipple = if span {
+    if alpha
+        && opcode == OP_TRIANGLE
+        && !(destination & 0x3ff == 0x228 || (alpha_texture && split_form && draw & 2 == 0))
+    {
+        return Err(Refused::Stop(BAD_ALPHA_PRIMITIVE));
+    }
+    // A line's stipple runs in its walk; the planner steps a span's.
+    let stipple = if span || (line && draw & DRAW_STIPPLE != 0) {
         Some(Stipple::new(p[STIPPLE_MODE] as u32).ok_or(Refused::Stop(BAD_STIPPLE))?)
     } else {
         None
-    };
+    }
+    .filter(|_| span);
     if start.is_some_and(|word| word == XFER_DST_ADDR || word == XFER_DST_STRIDE) {
         return Err(Refused::Stop(DESTINATION_START));
     }
@@ -414,6 +557,15 @@ fn admit<P: RamPort>(
         u32::MAX
     };
 
+    let mut shape = shape;
+
+    if opcode == OP_TRIANGLE && depth.depth {
+        triangle_plane(p, &shape, &mut depth)?;
+    }
+    if line {
+        line_fragments(p, &mut shape, &mut depth)?;
+    }
+
     Ok(Admitted {
         draw,
         shape,
@@ -426,6 +578,7 @@ fn admit<P: RamPort>(
         origin: (i32::from(origin(p, 0)), i32::from(origin(p, 1))),
         plane: plane & output.mask,
         stipple,
+        depth,
         alpha,
         alpha_pass: !alpha || alpha_pass(p[FG_COLOR] as u32, p[ALPHATEST] as u32),
         texture,
@@ -465,10 +618,15 @@ fn plan_pixels<P: RamPort>(
         if !foreground {
             continue;
         }
-        let (x, y) = a.shape.sample(i);
+        let fragment = a.shape.fragments.get(i as usize).copied();
+        let (x, y) = fragment.map_or_else(|| a.shape.sample(i), |f| (f.x, f.y));
         let mut mask = a.plane;
-        let mut color = fg;
+        let mut color = fragment.map_or(fg, |f| f.color);
         let mut alpha_ok = a.alpha_pass;
+
+        if fragment.is_some() {
+            alpha_ok = !a.alpha || alpha_pass(color, p[ALPHATEST] as u32);
+        }
 
         if a.shape.opcode == OP_TRIANGLE {
             if !a.shape.covers(x, y) {
@@ -486,6 +644,13 @@ fn plan_pixels<P: RamPort>(
             // A triangle's alpha test sees its own, textured colour.
             alpha_ok = !a.alpha || alpha_pass(color, p[ALPHATEST] as u32);
         }
+        let mut sample_depth = fragment.map_or(0, |f| f.depth);
+
+        if a.depth.active() && fragment.is_none() {
+            let anchor = (a.shape.opcode == OP_TRIANGLE).then_some(a.shape.anchor);
+
+            sample_depth = a.depth.at(anchor, (x, y)).ok_or(Refused::Stop(BAD_DEPTH))?;
+        }
 
         if !(0..FB_LIMIT).contains(&x)
             || !(0..FB_LIMIT).contains(&y)
@@ -501,26 +666,42 @@ fn plan_pixels<P: RamPort>(
                 mask &= !(0xff << (8 * (bytes - 1 - b)));
             }
         }
-        if mask == 0 || !alpha_ok {
+        let active = a.depth.active();
+
+        if (mask == 0 && !active) || !alpha_ok {
             continue;
         }
         let mut pixel = Pixel::default();
 
-        match tile(
-            port,
-            tlbs.render,
-            a.output.bank,
-            (u64::from(x as u32) * u64::from(bytes), y as u32),
-            bytes,
-        ) {
-            Tile::Mapped(bus, identity) => {
-                (pixel.destination, pixel.destination_id) = (bus, identity)
+        // A fragment that fails the depth or stencil test draws no colour but
+        // may still update the depth bank.
+        if active {
+            match a.depth.sample(port, tlbs, (x, y), sample_depth, &mut pixel) {
+                None => return Err(Refused::Stop(BAD_SZ_MAPPING)),
+                Some(false) => mask = 0,
+                Some(true) => {}
             }
-            Tile::Invalid => {
-                suppressed += 1;
-                continue;
+        }
+        if mask != 0 {
+            match tile(
+                port,
+                tlbs.render,
+                a.output.bank,
+                (u64::from(x as u32) * u64::from(bytes), y as u32),
+                bytes,
+            ) {
+                Tile::Mapped(bus, identity) => {
+                    (pixel.destination, pixel.destination_id) = (bus, identity)
+                }
+                Tile::Invalid => {
+                    suppressed += 1;
+                    if !active {
+                        continue;
+                    }
+                    mask = 0;
+                }
+                Tile::Bad => return Err(Refused::Stop(BAD_MAPPING)),
             }
-            Tile::Bad => return Err(Refused::Stop(BAD_MAPPING)),
         }
         (pixel.mask, pixel.color, pixel.x, pixel.y) = (mask, color, x as u32, y as u32);
         try_push(&mut pixels, pixel).ok_or(Refused::Stop(OUT_OF_MEMORY))?;
@@ -537,18 +718,24 @@ fn run<P: RamPort + NoteSink>(
     let mut a = admit::<P>(p, tlbs.texture, start)?;
     let (mut pixels, suppressed) = plan_pixels(port, tlbs, &mut a, p)?;
 
+    let active = a.depth.active();
+
     plan::validate(&pixels, a.output.bytes, false).ok_or(Refused::Stop(BAD_PLAN))?;
+    if active && !plan::sz_unaliased(&pixels, a.output.bytes) {
+        return Err(Refused::Stop(BAD_SZ_PLAN));
+    }
     plan::execute_planned(
         port,
         &mut pixels,
         a.output.bytes,
         (&a.output, p),
-        (a.operation, false),
+        (a.operation, active),
     )
     .map_err(Refused::Stop)?;
     if suppressed != 0 {
         let kind = match a.shape.opcode {
             OP_POINT => 0,
+            OP_LINE => 1,
             OP_TRIANGLE => 2,
             _ => 3,
         };
@@ -851,13 +1038,7 @@ mod tests {
 
     #[test]
     fn other_commands_are_declined_before_any_call() {
-        let cases: [&[(usize, u64)]; 5] = [
-            &[(PRIMITIVE, 1 << 24)],
-            &[(DRAWMODE, DRAW | 1)],
-            &[(DRAWMODE, DRAW | 4)],
-            &[(DRAWMODE, 0x78)],
-            &[(PRIMITIVE, 4 << 24)],
-        ];
+        let cases: [&[(usize, u64)]; 2] = [&[(DRAWMODE, 0x78)], &[(PRIMITIVE, 4 << 24)]];
 
         for words in cases {
             let mut rig = Rig::new();
@@ -1194,20 +1375,420 @@ mod tests {
     }
 
     #[test]
-    fn textured_and_depth_triangles_are_declined_and_alpha_is_a_state_refusal() {
-        for draw in [DRAW | 1 << 15 | 4, DRAW | 4, DRAW | 1] {
-            let mut rig = triangle_rig(SMALL);
-
-            rig.set(&[(DRAWMODE, draw)]);
-            assert_eq!(rig.run(), Outcome::Declined);
-            assert_eq!(rig.calls(), (0, 0, 0));
-        }
+    fn an_alpha_tested_triangle_is_a_state_refusal() {
         let mut rig = triangle_rig(SMALL);
 
         rig.set(&[(DRAWMODE, DRAW | 1 << 11), (ALPHATEST, 1 << 8)]);
         assert_eq!(rig.run(), StopDump(UNSUPPORTED_PRIMITIVE));
         rig.set(&[(ALPHATEST, 8 << 8)]);
         assert_eq!(rig.run(), Stop(BAD_ALPHA_FUNCTION));
+    }
+
+    const CONTROL: usize = 0x1c0 / 4;
+    const PLANE_START: usize = 0x1c8 / 4;
+    const PLANE_DX: usize = 0x1d0 / 4;
+    const PLANE_DY: usize = 0x1d8 / 4;
+    const STENCIL: usize = 0x1e0 / 4;
+    const STENCIL_MASK: usize = 0x1e8 / 4;
+    const Z_FRAME: usize = 3;
+
+    /// A rectangle with depth: bank 2's first tile is frame 3, holding `old`
+    /// in every word.
+    fn deep(old: u32) -> Rig {
+        let mut rig = Rig::new();
+
+        rig.render[128] = (0x8000 | Z_FRAME as u64) << 48;
+        for word in rig.board.ram[Z_FRAME * TILE..(Z_FRAME + 1) * TILE].chunks_mut(4) {
+            word.copy_from_slice(&old.to_be_bytes());
+        }
+        rig
+    }
+
+    fn stored(rig: &Rig, x: usize, y: usize) -> u32 {
+        let at = Z_FRAME * TILE + y * 512 + x * 4;
+
+        u32::from_be_bytes(rig.board.ram[at..at + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn a_depth_test_draws_where_it_passes_and_writes_the_nearer_depth() {
+        let mut rig = deep(0x0700_0014);
+
+        // Depth 10 is less than the stored 20 at (1, 1) but not at (2, 1).
+        rig.board.ram[Z_FRAME * TILE + 512 + 8..][..4].copy_from_slice(&5u32.to_be_bytes());
+        rig.set(&[
+            (DRAWMODE, DRAW | 4 | 2),
+            (CONTROL, 1 << 25),
+            (PLANE_START, 10 * 4096),
+        ]);
+        let old = rig.pixel(2, 1);
+
+        rig.ok();
+        assert_eq!(rig.pixel(1, 1), RECT_PIXELS);
+        assert_eq!(rig.pixel(2, 1), old);
+        // The stencil byte is kept; the depth is the new one.
+        assert_eq!(stored(&rig, 1, 1), 0x0700_000a);
+        assert_eq!(stored(&rig, 2, 1), 5);
+    }
+
+    #[test]
+    fn a_stencil_test_counts_up_where_it_passes() {
+        let mut rig = deep(7 << 24);
+
+        // Equal to 7 passes and counts up; the other word holds 6 and fails.
+        rig.board.ram[Z_FRAME * TILE + 512 + 8..][..4].copy_from_slice(&(6u32 << 24).to_be_bytes());
+        rig.set(&[
+            (DRAWMODE, DRAW | 1),
+            (STENCIL, 7 << 24 | 0xff << 16 | 2 << 12 | 3),
+            (STENCIL_MASK, 0xff),
+        ]);
+        let old = rig.pixel(2, 1);
+
+        rig.ok();
+        assert_eq!(rig.pixel(1, 1), RECT_PIXELS);
+        assert_eq!(rig.pixel(2, 1), old);
+        assert_eq!((stored(&rig, 1, 1) >> 24, stored(&rig, 2, 1) >> 24), (8, 6));
+    }
+
+    #[test]
+    fn depth_state_outside_the_model_is_refused_before_any_call() {
+        let cases: [(&[(usize, u64)], Outcome); 5] = [
+            (&[(CONTROL, 0x1000_0000)], StopDump(UNSUPPORTED_CONTROLS)),
+            (
+                &[(STENCIL, 6 << 8), (DRAWMODE, DRAW | 1)],
+                StopDump(UNSUPPORTED_CONTROLS),
+            ),
+            (&[(PLANE_DX, 4096)], StopDump(BAD_COEFFICIENTS)),
+            (&[(PLANE_START, (1 << 36) + 1)], StopDump(BAD_COEFFICIENTS)),
+            (
+                &[(DRAWMODE, DRAW | 4 | 1 << 21)],
+                StopDump(UNSUPPORTED_PRIMITIVE),
+            ),
+        ];
+
+        for (words, expected) in cases {
+            let mut rig = deep(0);
+
+            rig.set(&[(DRAWMODE, DRAW | 4)]);
+            rig.set(words);
+            assert_eq!(rig.run(), expected);
+            assert_eq!(rig.calls(), (0, 0, 0));
+        }
+    }
+
+    #[test]
+    fn an_unmapped_or_shared_depth_tile_refuses_the_command() {
+        let mut rig = deep(0);
+
+        rig.set(&[(DRAWMODE, DRAW | 4)]);
+        rig.render[128] = 0;
+        assert_eq!(rig.run(), Stop(BAD_SZ_MAPPING));
+        assert!(rig.board.writes.is_empty());
+
+        // Depth words over the colour bytes would be stored twice.
+        rig = deep(0);
+        rig.set(&[(DRAWMODE, DRAW | 4 | 2), (CONTROL, 7 << 25)]);
+        rig.render[128] = (0x8000 | FRAME as u64) << 48;
+        assert_eq!(rig.run(), Stop(BAD_SZ_PLAN));
+        assert!(rig.board.writes.is_empty());
+    }
+
+    #[test]
+    fn a_depth_triangle_slopes_by_the_distance_from_its_anchor() {
+        let mut rig = triangle_rig(SMALL);
+        let z = deep(0);
+
+        rig.board.ram = z.board.ram;
+        rig.render[128] = z.render[128];
+        // Depth grows by 3 a pixel in x and 5 in y from vertex 0 at (1, 1).
+        rig.set(&[
+            (DRAWMODE, DRAW | 4 | 2),
+            (CONTROL, 7 << 25),
+            (PLANE_START, 100 * 4096),
+            (PLANE_DX, 3 * 4096),
+            (PLANE_DY, 5 * 4096),
+        ]);
+        rig.ok();
+        assert_eq!(stored(&rig, 1, 1), 100);
+        assert_eq!(stored(&rig, 3, 2), 100 + 6 + 5);
+        // A slope past the limit is refused only if a sample goes out of range.
+        rig.set(&[(PLANE_DX, 1 << 40)]);
+        assert_eq!(rig.run(), StopDump(BAD_TRIANGLE_RANGE));
+    }
+
+    #[test]
+    fn a_slope_on_an_axis_the_samples_never_leave_is_not_loaded() {
+        // A sliver on the anchor's row: only dx can matter, so a dy past the
+        // limit is ignored, and a start of exactly the limit stays narrow.
+        let mut rig = triangle_rig([(64, 64), (320, 64), (64, 65)]);
+        let z = deep(0);
+
+        rig.board.ram = z.board.ram;
+        rig.render[128] = z.render[128];
+        rig.set(&[
+            (DRAWMODE, DRAW | 4 | 2),
+            (CONTROL, 7 << 25),
+            (PLANE_START, 1 << 36),
+            (PLANE_DY, (1 << 36) + 1),
+        ]);
+        rig.ok();
+        assert_eq!(
+            (rig.pixel(1, 1), rig.pixel(4, 1)),
+            (RECT_PIXELS, RECT_PIXELS)
+        );
+        assert_eq!(stored(&rig, 1, 1), 0xff_ffff);
+    }
+
+    #[test]
+    fn a_depth_triangle_that_leaves_the_range_refuses_before_drawing() {
+        let mut rig = triangle_rig(SMALL);
+        let z = deep(0);
+
+        rig.board.ram = z.board.ram;
+        rig.render[128] = z.render[128];
+        // Within the limit at the anchor, past it a few samples away.
+        rig.set(&[(DRAWMODE, DRAW | 4), (PLANE_DX, (1 << 35) + 1)]);
+        assert_eq!(rig.run(), Stop(BAD_DEPTH));
+        assert!(rig.board.writes.is_empty());
+    }
+
+    /// A line of `width` 32nds of a pixel from `from` to `to` (pixels).
+    fn line_rig(from: (u64, u64), to: (u64, u64), width: u64) -> Rig {
+        let mut rig = Rig::new();
+
+        rig.set(&[(PRIMITIVE, 1 << 24 | width)]);
+        rig.rect(from, to);
+        rig
+    }
+
+    #[test]
+    fn a_horizontal_line_draws_a_row_in_the_direction_it_runs() {
+        let mut rig = line_rig((1, 3), (5, 3), 32);
+
+        rig.ok();
+        let row = rig.stored();
+        assert!(row.len() >= 4 && row.iter().all(|&(_, y)| y == 3));
+        assert!(row.windows(2).all(|w| w[0].0 < w[1].0));
+
+        // Run the other way and the pixels come the other way round.
+        let mut back = line_rig((5, 3), (1, 3), 32);
+
+        back.ok();
+        assert!(back.stored().windows(2).all(|w| w[0].0 > w[1].0));
+        assert_eq!(back.stored().len(), row.len());
+    }
+
+    #[test]
+    fn a_wide_line_covers_that_many_pixels_across() {
+        let mut rig = line_rig((1, 3), (8, 3), 96);
+
+        rig.ok();
+        let rows: std::collections::BTreeSet<_> = rig.stored().iter().map(|&(_, y)| y).collect();
+
+        assert_eq!(rows.len(), 3);
+        // A vertical one spreads across x instead.
+        let mut tall = line_rig((3, 1), (3, 8), 96);
+
+        tall.ok();
+        let columns: std::collections::BTreeSet<_> =
+            tall.stored().iter().map(|&(x, _)| x).collect();
+        assert_eq!(columns.len(), 3);
+    }
+
+    #[test]
+    fn a_point_line_draws_nothing_and_a_diagonal_one_a_pixel_a_step() {
+        let mut rig = line_rig((4, 4), (4, 4), 32);
+
+        rig.ok();
+        assert_eq!(rig.calls(), (0, 0, 0));
+        let mut diagonal = line_rig((1, 1), (6, 6), 32);
+
+        diagonal.ok();
+        assert!(diagonal.stored().iter().all(|&(x, y)| x == y));
+    }
+
+    #[test]
+    fn stipple_turns_whole_major_steps_on_and_off_in_pattern_order() {
+        let mut plain = line_rig((1, 3), (9, 3), 32);
+        let mut dotted = line_rig((1, 3), (9, 3), 32);
+
+        plain.ok();
+        // Bits 0 to 1 of the pattern, alternating: one pixel in two.
+        dotted.set(&[
+            (DRAWMODE, DRAW | 1 << 19),
+            (STIPPLE_MODE, 1 << 16),
+            (STIPPLE_PATTERN, 0xaaaa_aaaa),
+        ]);
+        dotted.ok();
+        let (all, some) = (plain.stored(), dotted.stored());
+
+        assert_eq!(some.len() * 2, all.len());
+        assert!(some.iter().all(|p| all.contains(p)));
+        // A repeat of one makes each bit last two steps.
+        let mut doubled = line_rig((1, 3), (9, 3), 32);
+
+        doubled.set(&[
+            (DRAWMODE, DRAW | 1 << 19),
+            (STIPPLE_MODE, 1 << 16 | 1),
+            (STIPPLE_PATTERN, 0xaaaa_aaaa),
+        ]);
+        doubled.ok();
+        assert_eq!(doubled.stored().len() * 2, all.len());
+        assert_ne!(doubled.stored(), some);
+    }
+
+    #[test]
+    fn shading_runs_along_the_line_from_its_first_vertex() {
+        let mut rig = line_rig((1, 3), (9, 3), 32);
+
+        rig.set(&[(DRAWMODE, DRAW | 1 << 16)]);
+        // Red grows by one step a pixel in x, from 10 at the first vertex.
+        rig.set(&[(0xe0 / 4, 10 * 4096), (0xf0 / 4, 4096)]);
+        rig.ok();
+        assert_eq!(rig.pixel(1, 3) >> 24, 10);
+        assert_eq!(rig.pixel(5, 3) >> 24, 14);
+    }
+
+    #[test]
+    fn depth_on_a_line_is_the_plane_at_each_pixels_corner() {
+        let mut rig = deep(0);
+        let z = Rig::new();
+
+        rig.board.ram[..FRAME * TILE].copy_from_slice(&z.board.ram[..FRAME * TILE]);
+        rig.set(&[(PRIMITIVE, 1 << 24 | 32)]);
+        rig.rect((1, 3), (9, 3));
+        rig.set(&[
+            (DRAWMODE, DRAW | 4 | 2),
+            (CONTROL, 7 << 25),
+            (PLANE_START, 100 * 4096),
+            (PLANE_DX, 4096),
+        ]);
+        rig.ok();
+        assert_eq!(stored(&rig, 1, 3), 100);
+        assert_eq!(stored(&rig, 4, 3), 103);
+        // A wide plane must agree with the start's fraction: whole pixels do.
+        rig.rect((1, 3), (2, 3));
+        rig.set(&[
+            (PLANE_START, (-(1i64 << 36)) as u64),
+            (PLANE_DX, (1 << 36) + 1),
+        ]);
+        assert_eq!(rig.run(), Outcome::Ok);
+        rig.set(&[(VERTEX_GL, 64 + 5)]);
+        assert_eq!(rig.run(), StopDump(BAD_LINE_PHASE));
+    }
+
+    #[test]
+    fn a_composed_start_and_a_bad_vertex_are_refused() {
+        let mut rig = line_rig((1, 3), (9, 3), 32);
+
+        rig.set(&[(DRAWMODE, DRAW | 1 << 19)]);
+        for word in [AA_START[0], AA_START[1], 0x120 / 4, 0x15c / 4] {
+            assert_eq!(rig.run_from(Some(word)), Stop(BAD_COMPOSED_START));
+        }
+        assert_eq!(rig.calls(), (0, 0, 0));
+        // Without stipple or depth the same START draws.
+        let mut plain = line_rig((1, 3), (9, 3), 32);
+
+        assert_eq!(plain.run_from(Some(AA_START[0])), Outcome::Ok);
+        let mut bad = line_rig((1, 3), (9, 3), 32);
+
+        bad.set(&[(VERTEX_GL, 0x0090_0000)]);
+        bad.refused_with(Stop(BAD_PRODUCER));
+        // The primitive's unused bits are a state refusal, as for any shape.
+        let mut state = line_rig((1, 3), (9, 3), 32);
+
+        state.set(&[(PRIMITIVE, 1 << 24 | 1 << 20)]);
+        state.refused_with(StopDump(UNSUPPORTED_PRIMITIVE));
+    }
+
+    /// An anti-aliased horizontal line from x = 1 to 9 in row 4, one pixel
+    /// wide, with no offset: rows 3 and 5 are half covered.
+    fn aa_rig() -> Rig {
+        let mut rig = line_rig((1, 3), (9, 3), 32);
+
+        rig.set(&[
+            (PRIMITIVE, 1 << 24 | 32),
+            (VERTEX_GL + 1, 4 * 64),
+            (VERTEX_GL + 3, 4 * 64),
+            (DRAWMODE, DRAW | 1 << 12),
+            (0x190 / 4, 0),
+            (0x194 / 4, 0x2020),
+            (FG_COLOR, 0x80ff_80c0),
+        ]);
+        rig
+    }
+
+    #[test]
+    fn an_anti_aliased_line_scales_the_alpha_byte_by_the_area() {
+        let mut rig = aa_rig();
+
+        rig.ok();
+        // Half, all and half the pixel: 0xc0 * 128 / 256 and 0xc0 * 255 / 256.
+        assert_eq!(rig.pixel(5, 3), 0x80ff_8060);
+        assert_eq!(rig.pixel(5, 4), 0x80ff_80bf);
+        assert_eq!(rig.pixel(5, 5), 0x80ff_8060);
+        assert_ne!(rig.pixel(5, 6), 0x80ff_8060);
+    }
+
+    #[test]
+    fn the_anti_aliased_words_must_name_a_line_the_engine_models() {
+        // Slope too large, a coverage field of zero or past 64, a reserved
+        // bit in the coverage word.
+        for words in [
+            [(0x190 / 4, 0x4001_0000), (0x194 / 4, 0x2020)],
+            [(0x190 / 4, 0), (0x194 / 4, 0x2000)],
+            [(0x190 / 4, 0), (0x194 / 4, 0x0020)],
+            [(0x190 / 4, 0), (0x194 / 4, 0x2041)],
+            [(0x190 / 4, 0), (0x194 / 4, 0x20a0)],
+            [(0x190 / 4, 0), (0x194 / 4, 0x4120)],
+            [(0x190 / 4, 0), (0x194 / 4, 0x8020)],
+            [(0x190 / 4, 0), (0x194 / 4, 0x2020 | 1 << 16)],
+        ] {
+            let mut rig = aa_rig();
+
+            rig.set(&words);
+            rig.refused_with(Stop(BAD_PRODUCER));
+        }
+        let mut rig = aa_rig();
+
+        rig.rect((1, 3), (1, 3));
+        rig.set(&[(VERTEX_GL + 1, 4 * 64), (VERTEX_GL + 3, 4 * 64)]);
+        rig.ok();
+        assert_eq!(rig.calls(), (0, 0, 0));
+    }
+
+    #[test]
+    fn the_coverage_export_returns_the_area_bits_or_refuses() {
+        let rig = aa_rig();
+        let mut bits = 0u64;
+        let at = |x: i32, y: i32, out: &mut u64| {
+            // SAFETY: the words are 128 and `out` is a local.
+            unsafe { crate::gl_aa_line::sgi_crime_aa_line_area(rig.p.as_ptr(), x, y, out) }
+        };
+
+        assert!(at(5, 3, &mut bits));
+        assert_eq!(f64::from_bits(bits), 0.5);
+        assert!(at(5, 4, &mut bits));
+        assert_eq!(f64::from_bits(bits), 1.0);
+        assert!(at(5, 7, &mut bits));
+        assert_eq!(f64::from_bits(bits), 0.0);
+        assert!(!at(1 << 18, 3, &mut bits));
+        // Not an anti-aliased line: nothing to report.
+        let plain = line_rig((1, 3), (9, 3), 32);
+
+        assert!(!unsafe {
+            crate::gl_aa_line::sgi_crime_aa_line_area(plain.p.as_ptr(), 5, 3, &mut bits)
+        });
+    }
+
+    #[test]
+    fn a_line_off_the_screen_keeps_only_its_pixels_on_it() {
+        let mut rig = line_rig((0, 3), (4, 3), 32);
+
+        rig.set(&[(WINOFFSET_DST, 0xfffd_0000)]);
+        rig.ok();
+        assert!(rig.stored().iter().all(|&(x, _)| x < 2));
+        assert!(!rig.stored().is_empty());
     }
 
     /// A 1 by 1 RGBA texture of `texel`, in the last packed mip slot of page

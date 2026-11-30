@@ -60,14 +60,18 @@ CrimeOutcome sgi_crime_render_commit(const uint64_t *render_tlb,
                                      const char **reason);
 
 /*
+ * The float64 bits of the area an anti-aliased line covers of pixel (x, y);
+ * false if p describes no such line or the area is out of range.
+ */
+bool sgi_crime_aa_line_area(const uint64_t *p, int x, int y, uint64_t *bits);
+
+/*
  * Whole-plan checks and commits (plan.rs): a false check refuses the plan; a
  * Stop result names the failed access and nothing is published.
  */
 bool sgi_crime_plan_validate(const CrimeRenderPixel *pixels, unsigned count,
                              unsigned bytes, bool check_overlap,
                              bool *overlap);
-bool sgi_crime_plan_sz_unaliased(const CrimeRenderPixel *pixels,
-                                 unsigned count, unsigned bytes);
 /* p holds the 128 prospective words, for the output format's blend. */
 CrimeOutcome sgi_crime_plan_execute_planned(CrimeRenderPixel *pixels,
                                             unsigned count, unsigned bytes,
