@@ -1,0 +1,1349 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+//! CRIME 2D drawing: points, lines, rectangles, copies, stipple and indexed
+//! transfers, planned pixel by pixel and checked for aliases before RAM is touched.
+
+use std::ffi::CStr;
+
+use crate::color::WORDS;
+use crate::color_transfer;
+use crate::gl_transfer::{tile, Tile, Tlbs, PLAN_LIMIT, PLAN_PIXEL_BYTES};
+use crate::mte::{
+    reserve, translate_byte, try_push, Note, NoteSink, Outcome, RamPort, OUT_OF_MEMORY,
+};
+use crate::plan::{self, Pixel};
+use crate::render::{
+    alpha_pass, Clip, Kind, Mode, Refused, AA_START, ALPHATEST, BG_COLOR, BUFMODE_DST, BUFMODE_SRC,
+    CLIPMODE, COLORMASK, DRAW_ALPHA_TEST, DRAW_BIT_MASK, DRAW_LOGIC_OP, DRAW_SCISSOR, FG_COLOR,
+    LOGICOP, PRIMITIVE, SCISSOR, SCRMASK, STIPPLE_MODE, STIPPLE_PATTERN, VERTEX_X, WINOFFSET_DST,
+    WINOFFSET_SRC, XFER_DST_ADDR, XFER_DST_STRIDE, XFER_SRC_ADDR, XFER_SRC_XSTEP, XFER_SRC_YSTEP,
+};
+
+const OP_POINT: u32 = 0;
+const OP_LINE: u32 = 1;
+const OP_RECT: u32 = 3;
+const PRIM_IGNORED: u32 = 0x00f8_0000;
+const PRIM_SKIP_LAST: u32 = 1 << 18;
+const PRIM_EDGE_RIGHT: u32 = 1 << 16;
+const PRIM_EDGE_TOP: u32 = 1 << 17;
+const DRAW_OPAQUE_STIPPLE: u32 = 1 << 17;
+const DRAW_POLY_STIPPLE: u32 = 1 << 18;
+const DRAW_LINE_STIPPLE: u32 = 1 << 19;
+/// Draw bits a 2D command may carry: depth and stencil (refused later), masks, logic op,
+/// alpha test, stipple, scissor and pixel transfer.
+const DRAW_2D: u32 = 0x3e_0aff;
+/// The draw bits an indexed transfer may carry.
+const DRAW_INDEXED: u32 = 0x30_02f8;
+const DRAW_DEPTH_STENCIL: u32 = 7;
+const FB_LIMIT: i32 = 2048;
+/// A linear buffer's pages a transfer may span.
+const ENVELOPE_PAGES: u64 = 32;
+/// A mode word's source and destination pixel types, with no 8-bit index.
+const MODE_TYPE_BITS: u64 = 0xf0;
+/// The pixel format of an alpha-tested destination.
+const ALPHA_FORMAT: u64 = 0x228;
+// Every plan pixel is a distinct framebuffer pixel, so the shared plan limit
+// cannot be exceeded and a command needs no size refusal.
+const _: () = assert!(FB_LIMIT as u64 * FB_LIMIT as u64 * PLAN_PIXEL_BYTES <= PLAN_LIMIT);
+
+const BAD_ALPHA_FUNCTION: &CStr = c"unsupported alpha comparison";
+const UNSUPPORTED_PRIMITIVE: &CStr = c"unsupported primitive state";
+const AA_START_REFUSED: &CStr = c"AA START requires native GL line";
+const UNSUPPORTED_CONTROLS: &CStr = c"unsupported depth/stencil state: controls";
+const BAD_ALPHA_PRIMITIVE: &CStr = c"unsupported alpha primitive";
+const BAD_COPY: &CStr = c"unsupported stipple or primitive copy";
+const BAD_STIPPLE: &CStr = c"invalid stipple mode";
+const BAD_DESTINATION_MODE: &CStr = c"unsupported destination mode";
+const BAD_SOURCE_MODE: &CStr = c"unsupported rectangle source";
+const BAD_INDEXED: &CStr = c"unsupported indexed transfer";
+const BAD_LAYOUT: &CStr = c"unsupported rectangle layout";
+pub(crate) const DESTINATION_START: &CStr = c"destination START requires download";
+const BAD_OPERATION: &CStr = c"unsupported raster operation";
+const BAD_CLIP: &CStr = c"unsupported clip mode";
+const BAD_SCREEN: &CStr = c"invalid screen mask";
+const BAD_UNION: &CStr = c"unsupported screen mask union";
+const BAD_SCISSOR: &CStr = c"invalid scissor";
+const BAD_DOWNLOAD: &CStr = c"invalid indexed download";
+const BAD_UPLOAD_STEP: &CStr = c"unsupported upload source step";
+const BAD_SOURCE_RECT: &CStr = c"invalid source rectangle";
+const BAD_ENVELOPE: &CStr = c"invalid indexed linear envelope";
+const PLAN_ALLOCATION: &CStr = c"primitive allocation failed";
+const BAD_MAPPING: &CStr = c"invalid primitive mapping";
+const BAD_PLAN: &CStr = c"primitive memory validation failed";
+
+/// What a command draws: the sample positions of its primitive.
+pub(crate) struct Geometry {
+    opcode: u32,
+    pub(crate) samples: u32,
+    /// Lines: the larger axis distance; zero for a one-sample line.
+    steps: u32,
+    /// Rectangles: samples per row.
+    pub(crate) width: u32,
+    /// Lines: stripe width.
+    thickness: u32,
+    /// Plan size a rectangle reserves.
+    capacity: u32,
+    pub(crate) x0: i32,
+    pub(crate) y0: i32,
+    pub(crate) x1: i32,
+    pub(crate) y1: i32,
+    dx: i32,
+    dy: i32,
+    /// Lines: offset of the first stripe pixel from the line.
+    lower: i32,
+    xmajor: bool,
+}
+
+impl Geometry {
+    /// The primitive of `p`, if it is a plain point, line or rectangle.
+    fn new(p: &[u64; WORDS]) -> Option<Self> {
+        let primitive = p[PRIMITIVE] as u32;
+        let opcode = primitive >> 24;
+        let (v0, v1) = (p[VERTEX_X], p[VERTEX_X + 1]);
+        let mut g = Self {
+            opcode,
+            samples: 0,
+            steps: 0,
+            width: 0,
+            thickness: 0,
+            capacity: 0,
+            x0: (v0 >> 16) as i32,
+            y0: (v0 & 0xffff) as i32,
+            x1: (v1 >> 16) as i32,
+            y1: (v1 & 0xffff) as i32,
+            dx: 0,
+            dy: 0,
+            lower: 0,
+            xmajor: false,
+        };
+
+        if opcode <= OP_LINE {
+            if primitive & PRIM_IGNORED != 0 {
+                return None;
+            }
+            g.samples = 1;
+            g.thickness = 1;
+            if opcode == OP_POINT {
+                return Some(g);
+            }
+            let (ax, ay) = ((g.x1 - g.x0).unsigned_abs(), (g.y1 - g.y0).unsigned_abs());
+
+            g.steps = ax.max(ay);
+            g.samples = g.steps + 1 - u32::from(primitive & PRIM_SKIP_LAST != 0);
+            g.thickness = (primitive & 0xffff).div_ceil(32).max(1);
+            g.lower = -((g.thickness - 1) as i32 / 2);
+            g.xmajor = ax >= ay;
+        } else {
+            if primitive & !0x3_0000 != OP_RECT << 24
+                || [g.x0, g.y0, g.x1, g.y1].iter().any(|&c| c >= FB_LIMIT)
+            {
+                return None;
+            }
+            g.dx = if primitive & PRIM_EDGE_RIGHT != 0 {
+                -1
+            } else {
+                1
+            };
+            g.dy = if primitive & PRIM_EDGE_TOP != 0 {
+                1
+            } else {
+                -1
+            };
+            if (g.x1 - g.x0) * g.dx < 0 || (g.y1 - g.y0) * g.dy < 0 {
+                return None;
+            }
+            g.width = (g.x1 - g.x0).unsigned_abs() + 1;
+            g.samples = g.width * ((g.y1 - g.y0).unsigned_abs() + 1);
+            g.capacity = g.samples;
+            g.thickness = 1;
+        }
+        Some(g)
+    }
+
+    /// Sample `i` of the primitive.
+    pub(crate) fn sample(&self, i: u32) -> (i32, i32) {
+        if self.opcode >= 2 {
+            (
+                self.x0 + self.dx * (i % self.width) as i32,
+                self.y0 + self.dy * (i / self.width) as i32,
+            )
+        } else if self.opcode == OP_LINE && self.steps != 0 {
+            let (n, steps) = (i64::from(i), i64::from(self.steps));
+            // Floor interpolation; a skipped last sample keeps the denominator.
+            let at =
+                |a: i32, b: i32| (((steps - n) * i64::from(a) + n * i64::from(b)) / steps) as i32;
+
+            (at(self.x0, self.x1), at(self.y0, self.y1))
+        } else {
+            (self.x0, self.y0)
+        }
+    }
+
+    /// The pixels sample `(x, y)` covers: a stripe for a line, else one.
+    fn stripe(&self, (x, y): (i32, i32)) -> ((i32, i32), (u32, u32)) {
+        let (mut at, mut size) = ((x, y), (1, 1));
+
+        if self.opcode == OP_LINE {
+            if self.steps == 0 || !self.xmajor {
+                size.0 = self.thickness;
+                at.0 += self.lower;
+            }
+            if self.steps == 0 || self.xmajor {
+                size.1 = self.thickness;
+                at.1 += self.lower;
+            }
+        }
+        (at, size)
+    }
+}
+
+/// The stipple pattern position, as the stipple mode word programs it.
+#[derive(Clone, Copy)]
+struct Stipple {
+    bit: u32,
+    first: u32,
+    last: u32,
+    repeat: u32,
+    max_repeat: u32,
+}
+
+impl Stipple {
+    fn new(word: u32) -> Option<Self> {
+        let s = Self {
+            bit: (word >> 24) & 31,
+            first: (word >> 24) & 31,
+            last: (word >> 16) & 31,
+            repeat: (word >> 8) & 255,
+            max_repeat: word & 255,
+        };
+
+        (word & 0xe0e0_0000 == 0 && s.first <= s.last && s.repeat <= s.max_repeat).then_some(s)
+    }
+
+    fn advance(&mut self) {
+        if self.repeat < self.max_repeat {
+            self.repeat += 1;
+        } else {
+            self.repeat = 0;
+            self.bit = if self.bit == self.last {
+                self.first
+            } else {
+                self.bit + 1
+            };
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Transfer {
+    /// A linear buffer into a tiled one.
+    Upload,
+    /// A tiled buffer into a linear one.
+    Download,
+}
+
+/// What admission found: a command to plan here, or a colour transfer for
+/// `color_transfer`.
+enum Admission {
+    Draw(Box<Admitted>),
+    Color(Geometry),
+}
+
+/// A command that passed admission.
+struct Admitted {
+    draw: u32,
+    geometry: Geometry,
+    destination: Mode,
+    source: Option<Mode>,
+    transfer: Option<Transfer>,
+    operation: u32,
+    /// The screen masks admit what is inside them, not outside.
+    inside: bool,
+    screens: [Clip; 5],
+    screen_count: usize,
+    scissor: Clip,
+    /// Window origin of the destination, added to every sample.
+    origin: (i32, i32),
+    /// Position of a copy's source rectangle.
+    source_at: (i32, i32),
+    /// Indexed transfer: first linear address and row pitch.
+    linear: (u64, u64),
+    plane: u32,
+    stipple: Option<Stipple>,
+    alpha_pass: bool,
+}
+
+impl Admitted {
+    fn copy(&self) -> bool {
+        self.source.is_some()
+    }
+
+    fn screen_pass(&self, x: i32, y: i32) -> bool {
+        self.screen_count == 0
+            || self.screens[..self.screen_count]
+                .iter()
+                .any(|s| s.contains(x, y) == self.inside)
+    }
+}
+
+/// Check a command and gather what drawing needs; refuse in the order the
+/// C engine does. Everything here is pure.
+fn admit(p: &[u64; WORDS], start: Option<usize>) -> Result<Admission, Refused> {
+    let kind = Kind::of(p);
+    let (draw, copy) = (kind.draw, kind.copy);
+    let alpha = draw & DRAW_ALPHA_TEST != 0;
+
+    if kind.native {
+        return Err(Refused::Declined);
+    }
+    if alpha && (p[ALPHATEST] >> 8) & 15 > 7 {
+        return Err(Refused::Stop(BAD_ALPHA_FUNCTION));
+    }
+    let window = p[WINOFFSET_DST];
+    // A copy takes the whole window word; others only its two sign bits.
+    let plain = draw & !DRAW_2D == 0
+        && p[WINOFFSET_SRC] == 0
+        && window & if copy { u64::MAX } else { 0x8000_8000 } == 0;
+    let Some(geometry) = Geometry::new(p).filter(|_| plain) else {
+        return Err(Refused::Dump(UNSUPPORTED_PRIMITIVE));
+    };
+    if start.is_some_and(|word| AA_START.contains(&word)) {
+        return Err(Refused::Stop(AA_START_REFUSED));
+    }
+    if draw & DRAW_DEPTH_STENCIL != 0 {
+        return Err(Refused::Dump(UNSUPPORTED_CONTROLS));
+    }
+    let opcode = geometry.opcode;
+    let stipple = (opcode == OP_LINE && draw & DRAW_LINE_STIPPLE != 0)
+        || (opcode == OP_RECT && draw & DRAW_POLY_STIPPLE != 0);
+    if alpha && (copy || stipple || p[BUFMODE_DST] & 0x3ff != ALPHA_FORMAT) {
+        return Err(Refused::Stop(BAD_ALPHA_PRIMITIVE));
+    }
+    if copy && (opcode != OP_RECT || stipple) {
+        return Err(Refused::Stop(BAD_COPY));
+    }
+    let stipple = if stipple {
+        Some(Stipple::new(p[STIPPLE_MODE] as u32).ok_or(Refused::Stop(BAD_STIPPLE))?)
+    } else {
+        None
+    };
+    let bank = |word: u64| (word >> 10) & 7;
+    if copy
+        && (p[BUFMODE_SRC] | p[BUFMODE_DST]) & MODE_TYPE_BITS != 0
+        && (bank(p[BUFMODE_SRC]) >= 4 || bank(p[BUFMODE_DST]) >= 4)
+    {
+        return Ok(Admission::Color(geometry));
+    }
+    let destination =
+        Mode::new(p[BUFMODE_DST] as u32).ok_or(Refused::Stop(BAD_DESTINATION_MODE))?;
+    let source = copy
+        .then(|| Mode::new(p[BUFMODE_SRC] as u32).ok_or(Refused::Stop(BAD_SOURCE_MODE)))
+        .transpose()?;
+    let transfer = source.and_then(|s| {
+        if s.bank >= 4 && destination.bank < 3 {
+            Some(Transfer::Upload)
+        } else if s.bank < 3 && destination.bank >= 4 {
+            Some(Transfer::Download)
+        } else {
+            None
+        }
+    });
+    if transfer.is_some() {
+        if destination.bytes != 1
+            || source.is_some_and(|s| s.bytes != 1)
+            || draw & !DRAW_INDEXED != 0
+        {
+            return Err(Refused::Stop(BAD_INDEXED));
+        }
+    } else if destination.bank >= 4
+        || source.is_some_and(|s| {
+            s.bank >= 4
+                || s.bytes != destination.bytes
+                || s.stride != destination.stride
+                || p[XFER_SRC_XSTEP] != 1
+                || p[XFER_SRC_YSTEP] != 1
+        })
+    {
+        return Err(Refused::Stop(BAD_LAYOUT));
+    }
+    if start.is_some_and(|word| word == XFER_DST_ADDR || word == XFER_DST_STRIDE)
+        && transfer != Some(Transfer::Download)
+    {
+        return Err(Refused::Stop(DESTINATION_START));
+    }
+    let operation = if draw & DRAW_LOGIC_OP != 0 {
+        if p[LOGICOP] > 15 {
+            return Err(Refused::Stop(BAD_OPERATION));
+        }
+        p[LOGICOP] as u32
+    } else {
+        3
+    };
+    let (screens, screen_count, scissor) = windows(p, draw, transfer.is_some())?;
+    let linear = indexed_range(p, &geometry, transfer)?;
+    let source_at = (
+        (p[XFER_SRC_ADDR] >> 16) as i32,
+        (p[XFER_SRC_ADDR] & 0xffff) as i32,
+    );
+    if transfer.is_none() && copy && !source_in_bounds(source_at, &geometry) {
+        return Err(Refused::Stop(BAD_SOURCE_RECT));
+    }
+    let plane = if draw & DRAW_BIT_MASK != 0 {
+        p[COLORMASK] as u32
+    } else {
+        u32::MAX
+    };
+    let clip = p[CLIPMODE] as u32;
+
+    Ok(Admission::Draw(Box::new(Admitted {
+        draw,
+        geometry,
+        destination,
+        source,
+        transfer,
+        operation,
+        inside: clip & 31 != 0,
+        screens,
+        screen_count,
+        scissor,
+        origin: ((window >> 16) as i32, (window & 0xffff) as i32),
+        source_at,
+        linear,
+        plane: plane & (u32::MAX >> (32 - 8 * destination.bytes)),
+        stipple,
+        alpha_pass: !alpha || alpha_pass(p[FG_COLOR] as u32, p[ALPHATEST] as u32),
+    })))
+}
+
+/// The clip mode, screen masks and scissor.
+fn windows(
+    p: &[u64; WORDS],
+    draw: u32,
+    transfer: bool,
+) -> Result<([Clip; 5], usize, Clip), Refused> {
+    let clip = p[CLIPMODE] as u32;
+    let mut screens = [Clip::default(); 5];
+    let mut count = 0;
+
+    if clip & !0x3ff != 0 || (clip & 31) & !((clip >> 5) & 31) != 0 {
+        return Err(Refused::Dump(BAD_CLIP));
+    }
+    for n in (0..5).filter(|n| clip & (1 << (5 + n)) != 0) {
+        let screen = Clip::new(p[SCRMASK + 2 * n]);
+
+        if screen.empty() {
+            return Err(Refused::Stop(BAD_SCREEN));
+        }
+        screens[count] = screen;
+        count += 1;
+    }
+    if count > 1 && ((clip & 31) != ((clip >> 5) & 31) || transfer) {
+        return Err(Refused::Stop(BAD_UNION));
+    }
+    let scissor = Clip::new(p[SCISSOR]);
+    if draw & DRAW_SCISSOR != 0 && scissor.empty() {
+        return Err(Refused::Stop(BAD_SCISSOR));
+    }
+    Ok((screens, count, scissor))
+}
+
+/// An indexed transfer's linear range as (first address, row pitch); (0, 0)
+/// for anything else.
+fn indexed_range(
+    p: &[u64; WORDS],
+    g: &Geometry,
+    transfer: Option<Transfer>,
+) -> Result<(u64, u64), Refused> {
+    let (sx, sy) = (
+        (p[XFER_SRC_ADDR] >> 16) as u32,
+        (p[XFER_SRC_ADDR] & 0xffff) as u32,
+    );
+    let (first, pitch, last);
+
+    match transfer {
+        Some(Transfer::Download) => {
+            if sx >= 2048
+                || sy >= 2048
+                || sx + g.width > 2048
+                || sy + g.samples / g.width > 2048
+                || p[XFER_SRC_XSTEP] != 1
+                || p[XFER_SRC_YSTEP] != 1
+                || p[XFER_DST_STRIDE] != 1
+            {
+                return Err(Refused::Stop(BAD_DOWNLOAD));
+            }
+            first = p[XFER_DST_ADDR];
+            pitch = u64::from(g.width);
+            last = first + u64::from(g.samples) - 1;
+        }
+        Some(Transfer::Upload) => {
+            let step = p[XFER_SRC_YSTEP];
+
+            if p[XFER_SRC_XSTEP] != 1 || step == 0 || step >= 0x1000_0000 {
+                return Err(Refused::Stop(BAD_UPLOAD_STEP));
+            }
+            first = p[XFER_SRC_ADDR];
+            pitch = u64::from(g.width - 1) + step;
+            last = first + u64::from(g.samples / g.width - 1) * pitch + u64::from(g.width - 1);
+        }
+        None => return Ok((0, 0)),
+    }
+    if last > u64::from(u32::MAX) || (last >> 12).wrapping_sub(first >> 12) >= ENVELOPE_PAGES {
+        return Err(Refused::Stop(BAD_ENVELOPE));
+    }
+    Ok((first, pitch))
+}
+
+/// Whether a copy's source rectangle, placed at `(sx, sy)`, stays in the
+/// framebuffer.
+fn source_in_bounds((sx, sy): (i32, i32), g: &Geometry) -> bool {
+    let (right, bottom) = (sx + g.x1 - g.x0, sy + g.y1 - g.y0);
+
+    sx < FB_LIMIT
+        && sy < FB_LIMIT
+        && (0..FB_LIMIT).contains(&right)
+        && (0..FB_LIMIT).contains(&bottom)
+}
+
+/// What one pixel of a sample becomes.
+enum Fragment {
+    /// Clipped, masked or failing the alpha test.
+    Skipped,
+    /// On a tile with no valid entry: counted, not drawn.
+    Suppressed,
+    Drawn(Pixel),
+}
+
+/// The linear byte at `address` of linear buffer `bank` (4 or 5).
+fn linear_byte<P: RamPort>(port: &mut P, tlbs: &Tlbs, bank: u32, address: u32) -> Tile {
+    translate_byte(port, tlbs.linear, bank - 4, address)
+        .map_or(Tile::Bad, |span| Tile::Mapped(span.physical, span.offset))
+}
+
+/// Pixel `(x, y)` of a tiled buffer; an `x` past the buffer is outside it.
+fn framebuffer_pixel<P: RamPort>(
+    port: &mut P,
+    tlbs: &Tlbs,
+    mode: &Mode,
+    (x, y): (u32, u32),
+) -> Tile {
+    if x >= FB_LIMIT as u32 {
+        return Tile::Bad;
+    }
+    let byte_x = u64::from(x) * u64::from(mode.stride) + u64::from(mode.stride - mode.bytes);
+
+    tile(port, tlbs.render, mode.bank, (byte_x, y), mode.bytes)
+}
+
+/// Where pixel `(x, y)` of `a`, at linear address `linear` for a transfer,
+/// goes and comes from. `local` is the position before the window origin.
+fn fragment<P: RamPort>(
+    port: &mut P,
+    tlbs: &Tlbs,
+    a: &Admitted,
+    (x, y, local): (i32, i32, (i32, i32)),
+    (linear, color): (u32, u32),
+) -> Result<Fragment, Refused> {
+    let destination = &a.destination;
+    let mut mask = a.plane;
+    let download = a.transfer == Some(Transfer::Download);
+
+    if !(0..FB_LIMIT).contains(&x)
+        || !(0..FB_LIMIT).contains(&y)
+        || (a.draw & DRAW_SCISSOR != 0 && !a.scissor.contains(local.0, local.1))
+        || !a.screen_pass(x, y)
+    {
+        return Ok(Fragment::Skipped);
+    }
+    for b in 0..destination.bytes {
+        let lane = if download {
+            linear & 3
+        } else {
+            (x as u32 * destination.stride + destination.stride - destination.bytes + b) & 3
+        };
+
+        if a.draw & (1 << (6 - lane)) == 0 {
+            mask &= !(0xff << (8 * (destination.bytes - 1 - b)));
+        }
+    }
+    if mask == 0 || !a.alpha_pass {
+        return Ok(Fragment::Skipped);
+    }
+    let mut pixel = Pixel::default();
+    let at = if download {
+        linear_byte(port, tlbs, destination.bank, linear)
+    } else {
+        framebuffer_pixel(port, tlbs, destination, (x as u32, y as u32))
+    };
+    match at {
+        Tile::Mapped(bus, identity) => (pixel.destination, pixel.destination_id) = (bus, identity),
+        Tile::Invalid if !a.copy() => return Ok(Fragment::Suppressed),
+        _ => return Err(Refused::Stop(BAD_MAPPING)),
+    }
+    if let Some(source) = &a.source {
+        let g = &a.geometry;
+        let from = if a.transfer == Some(Transfer::Upload) {
+            linear_byte(port, tlbs, source.bank, linear)
+        } else {
+            let (ox, oy) = if download {
+                (g.x0.min(g.x1), g.y0.min(g.y1))
+            } else {
+                (g.x0, g.y0)
+            };
+            let (sx, sy) = a.source_at;
+
+            framebuffer_pixel(
+                port,
+                tlbs,
+                source,
+                ((sx + x - ox) as u32, (sy + y - oy) as u32),
+            )
+        };
+        let Tile::Mapped(bus, identity) = from else {
+            return Err(Refused::Stop(BAD_MAPPING));
+        };
+        (pixel.source, pixel.source_id) = (bus, identity);
+    }
+    (pixel.mask, pixel.color, pixel.x, pixel.y) = (mask, color, x as u32, y as u32);
+    Ok(Fragment::Drawn(pixel))
+}
+
+/// Every pixel the command draws, in order, and how many fragments fell on
+/// an unmapped tile. Translates through the host as the C planner does.
+fn plan_pixels<P: RamPort>(
+    port: &mut P,
+    tlbs: &Tlbs,
+    a: &Admitted,
+    p: &[u64; WORDS],
+) -> Result<(Vec<Pixel>, u32), Refused> {
+    let g = &a.geometry;
+    let mut pixels = if g.opcode > OP_LINE {
+        reserve::<Pixel>(g.capacity as usize).ok_or(Refused::Stop(PLAN_ALLOCATION))?
+    } else {
+        Vec::new()
+    };
+    let (mut suppressed, mut stipple) = (0, a.stipple);
+
+    for i in 0..g.samples {
+        let mut color = p[FG_COLOR] as u32;
+        let linear = match a.transfer {
+            Some(_) => {
+                let (first, pitch) = a.linear;
+                let (row, col) = (u64::from(i / g.width), u64::from(i % g.width));
+
+                (first + row * pitch + col) as u32
+            }
+            None => 0,
+        };
+        let foreground = stipple.is_none_or(|s| p[STIPPLE_PATTERN] & (1 << (31 - s.bit)) != 0);
+
+        if let Some(s) = stipple.as_mut() {
+            s.advance();
+        }
+        if !foreground {
+            if a.draw & DRAW_OPAQUE_STIPPLE == 0 {
+                continue;
+            }
+            color = p[BG_COLOR] as u32;
+        }
+        let ((cx, cy), (width, height)) = g.stripe(g.sample(i));
+        let (left, top) = (i64::from(cx + a.origin.0), i64::from(cy + a.origin.1));
+
+        if g.opcode <= OP_LINE
+            && (left >= 2048
+                || top >= 2048
+                || left + i64::from(width) <= 0
+                || top + i64::from(height) <= 0)
+        {
+            continue;
+        }
+        let (first_col, first_row) = if g.opcode <= OP_LINE {
+            ((-left).max(0) as u32, (-top).max(0) as u32)
+        } else {
+            (0, 0)
+        };
+        let (width, height) = if g.opcode <= OP_LINE {
+            (
+                i64::from(width).min(2048 - left) as u32,
+                i64::from(height).min(2048 - top) as u32,
+            )
+        } else {
+            (width, height)
+        };
+        for row in first_row..height {
+            for col in first_col..width {
+                let local = (cx + col as i32, cy + row as i32);
+                let at = (local.0 + a.origin.0, local.1 + a.origin.1, local);
+
+                match fragment(port, tlbs, a, at, (linear, color))? {
+                    Fragment::Drawn(pixel) => {
+                        try_push(&mut pixels, pixel).ok_or(Refused::Stop(OUT_OF_MEMORY))?;
+                    }
+                    Fragment::Suppressed => suppressed += 1,
+                    Fragment::Skipped => {}
+                }
+            }
+        }
+    }
+    Ok((pixels, suppressed))
+}
+
+fn run<P: RamPort + NoteSink>(
+    port: &mut P,
+    tlbs: &Tlbs,
+    p: &[u64; WORDS],
+    start: Option<usize>,
+) -> Result<(), Refused> {
+    let a = match admit(p, start)? {
+        Admission::Draw(a) => *a,
+        Admission::Color(g) => {
+            return color_transfer::run(port, tlbs, p, start, &g).map_err(Refused::Stop);
+        }
+    };
+    let (pixels, suppressed) = plan_pixels(port, tlbs, &a, p)?;
+    let bytes = a.destination.bytes;
+    let transfer = a.transfer.is_some();
+
+    match plan::validate(&pixels, bytes, transfer) {
+        None => return Err(Refused::Stop(BAD_PLAN)),
+        Some(overlap) if overlap && transfer => return Err(Refused::Stop(BAD_PLAN)),
+        Some(_) => {}
+    }
+    plan::execute(port, &pixels, bytes, (a.copy(), a.operation, true)).map_err(Refused::Stop)?;
+    if suppressed != 0 {
+        let kind = a.geometry.opcode.min(OP_RECT);
+        port.note(
+            Note::FragmentsSuppressed,
+            [u64::from(kind), u64::from(suppressed), 0],
+        );
+    }
+    Ok(())
+}
+
+/// Run a 2D command if `p` is one (`start` is the word a START wrote); `Declined`
+/// otherwise, nothing changed. The caller publishes `p` after `Ok`.
+pub fn commit<P: RamPort + NoteSink>(
+    port: &mut P,
+    tlbs: &Tlbs,
+    p: &[u64; WORDS],
+    start: Option<usize>,
+) -> Outcome {
+    run(port, tlbs, p, start).map_or_else(Outcome::from, |()| Outcome::Ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::DRAWMODE;
+    use crate::mte::FAIL_ALLOCATION;
+    use crate::testing::Board;
+    use Outcome::{Stop, StopDump};
+
+    const TILE: usize = 0x10000;
+    const FRAME: usize = 2;
+    const RECT: u64 = 3 << 24 | 1 << 17;
+    const LINE: u64 = 1 << 24;
+    const SKIP_LAST: u64 = 1 << 18;
+    const XFER: u64 = 1 << 21;
+    /// Bit mask and the four byte lanes; no logic operation.
+    const DRAW: u64 = 0xf8;
+
+    const fn xy(x: u64, y: u64) -> u64 {
+        x << 16 | y
+    }
+
+    const fn bounds(x0: u64, y0: u64, x1: u64, y1: u64) -> u64 {
+        x0 << 48 | y0 << 32 | x1 << 16 | y1
+    }
+
+    #[derive(Clone, Copy)]
+    enum Base {
+        Rect,
+        CopyRect,
+        Upload,
+        Download,
+    }
+
+    /// An 8-bit rectangle (1, 1) to (2, 2) of 0xaa in tiled bank 0, or a
+    /// copy or transfer of the same size, starting at word `start`.
+    struct Rig {
+        board: Board,
+        render: [u64; 192],
+        linear: [u64; 32],
+        p: [u64; WORDS],
+    }
+
+    impl Rig {
+        fn new(base: Base) -> Self {
+            let mut rig = Self {
+                board: Board::new(),
+                render: [0; 192],
+                linear: [0; 32],
+                p: [0; WORDS],
+            };
+            rig.set(&[
+                (DRAWMODE, DRAW),
+                (COLORMASK, 0xff),
+                (FG_COLOR, 0xaa),
+                (PRIMITIVE, RECT),
+                (VERTEX_X, xy(1, 1)),
+                (VERTEX_X + 1, xy(2, 2)),
+            ]);
+            rig.tile(0);
+            if !matches!(base, Base::Rect) {
+                rig.set(&[
+                    (DRAWMODE, DRAW | XFER),
+                    (XFER_SRC_XSTEP, 1),
+                    (XFER_SRC_YSTEP, 1),
+                    (XFER_SRC_ADDR, xy(5, 5)),
+                ]);
+            }
+            match base {
+                Base::Upload => {
+                    rig.set(&[(BUFMODE_SRC, 4 << 10), (XFER_SRC_ADDR, 0x100)]);
+                    rig.page(4);
+                    let at = 4 * 4096 + 0x100;
+                    rig.board.ram[at..at + 16].copy_from_slice(&(1..=16).collect::<Vec<u8>>());
+                }
+                Base::Download => {
+                    rig.set(&[
+                        (BUFMODE_DST, 4 << 10),
+                        (XFER_SRC_ADDR, xy(1, 1)),
+                        (XFER_DST_ADDR, 0x200),
+                        (XFER_DST_STRIDE, 1),
+                    ]);
+                    rig.page(4);
+                }
+                _ => {}
+            }
+            rig
+        }
+
+        fn set(&mut self, words: &[(usize, u64)]) {
+            for &(word, value) in words {
+                self.p[word] = value;
+            }
+        }
+
+        /// Map tile `index` of tiled bank 0 to the test frame.
+        fn tile(&mut self, index: usize) {
+            let shift = 48 - 16 * (index % 4);
+
+            self.render[index / 4] |= (0x8000 | FRAME as u64) << shift;
+        }
+
+        fn unmap(&mut self, index: usize) {
+            self.render[index / 4] &= !(0x8000 << (48 - 16 * (index % 4)));
+        }
+
+        /// Map page 0 of linear bank A to 4 KiB frame `frame`.
+        fn page(&mut self, frame: u64) {
+            self.linear[0] = (0x8000_0000 | frame) << 32;
+        }
+
+        fn line(&mut self, from: (u64, u64), to: (u64, u64), width: u64) {
+            self.set(&[
+                (PRIMITIVE, LINE | width),
+                (VERTEX_X, xy(from.0, from.1)),
+                (VERTEX_X + 1, xy(to.0, to.1)),
+            ]);
+        }
+
+        fn run_from(&mut self, start: Option<usize>) -> Outcome {
+            let tlbs = Tlbs {
+                render: &self.render,
+                linear: &self.linear,
+            };
+            commit(&mut self.board, &tlbs, &self.p, start)
+        }
+
+        fn run(&mut self) -> Outcome {
+            self.run_from(None)
+        }
+
+        fn ok(&mut self) {
+            assert_eq!(self.run(), Outcome::Ok);
+        }
+
+        /// Byte `(x, y)` of the 8-bit tile, as RAM holds it.
+        fn byte(&self, x: usize, y: usize) -> u8 {
+            self.board.ram[FRAME * TILE + y * 512 + x]
+        }
+
+        /// The `(x, y)` of every store, in order.
+        fn stored(&self) -> Vec<(usize, usize)> {
+            let at = |bus: u64| bus as usize - FRAME * TILE;
+
+            (self.board.writes.iter())
+                .map(|(bus, _)| (at(*bus) % 512, at(*bus) / 512))
+                .collect()
+        }
+
+        /// Resolves, reads and stores made.
+        fn calls(&self) -> (usize, usize, usize) {
+            (
+                self.board.resolves,
+                self.board.reads,
+                self.board.writes.len(),
+            )
+        }
+    }
+
+    #[test]
+    fn a_rectangle_fills_in_row_order_in_the_direction_its_edge_bits_give() {
+        let mut rig = Rig::new(Base::Rect);
+
+        rig.ok();
+        assert_eq!(rig.stored(), [(1, 1), (2, 1), (1, 2), (2, 2)]);
+        assert_eq!(rig.byte(2, 2), 0xaa);
+        assert_eq!(rig.byte(3, 3), Board::new().ram[FRAME * TILE + 3 * 512 + 3]);
+
+        rig = Rig::new(Base::Rect);
+        rig.set(&[
+            (PRIMITIVE, 3 << 24 | 1 << 16),
+            (VERTEX_X, xy(2, 2)),
+            (VERTEX_X + 1, xy(1, 1)),
+        ]);
+        rig.ok();
+        assert_eq!(rig.stored(), [(2, 2), (1, 2), (2, 1), (1, 1)]);
+    }
+
+    #[test]
+    fn a_point_lands_at_its_window_origin_offset() {
+        let mut rig = Rig::new(Base::Rect);
+
+        rig.set(&[(PRIMITIVE, 0x0007_ffff), (WINOFFSET_DST, xy(3, 4))]);
+        rig.ok();
+        assert_eq!(rig.stored(), [(4, 5)]);
+    }
+
+    #[test]
+    fn a_line_interpolates_by_floor_and_may_skip_its_last_sample() {
+        let mut rig = Rig::new(Base::Rect);
+
+        rig.line((0, 0), (4, 2), 1);
+        rig.ok();
+        assert_eq!(rig.stored(), [(0, 0), (1, 0), (2, 1), (3, 1), (4, 2)]);
+
+        rig = Rig::new(Base::Rect);
+        rig.line((0, 0), (4, 2), 1 | SKIP_LAST);
+        rig.ok();
+        assert_eq!(rig.stored(), [(0, 0), (1, 0), (2, 1), (3, 1)]);
+
+        rig = Rig::new(Base::Rect);
+        rig.line((5, 5), (5, 5), SKIP_LAST);
+        rig.ok();
+        assert_eq!(rig.calls(), (0, 0, 0));
+    }
+
+    #[test]
+    fn a_thick_line_is_a_stripe_across_its_minor_axis() {
+        let mut rig = Rig::new(Base::Rect);
+
+        // Width 96 / 32 = 3 pixels, starting one before the line.
+        rig.line((2, 3), (3, 3), 96);
+        rig.ok();
+        let rows: Vec<_> = rig.stored().iter().map(|&(_, y)| y).collect();
+        assert_eq!(rows, [2, 3, 4, 2, 3, 4]);
+
+        // A line with no length is a square.
+        rig = Rig::new(Base::Rect);
+        rig.line((5, 5), (5, 5), 96);
+        rig.ok();
+        assert_eq!((rig.stored()[0], rig.stored()[8]), ((4, 4), (6, 6)));
+    }
+
+    #[test]
+    fn stripes_over_the_framebuffer_edges_keep_what_is_inside() {
+        let mut rig = Rig::new(Base::Rect);
+
+        // A 33 pixel square from (-16, -16): 17 by 17 are inside.
+        rig.line((0, 0), (0, 0), 33 * 32 - 31);
+        rig.ok();
+        assert_eq!(rig.stored().len(), 17 * 17);
+        assert_eq!(rig.stored()[0], (0, 0));
+
+        rig = Rig::new(Base::Rect);
+        rig.line((2045, 0), (2050, 0), 1);
+        rig.tile(3);
+        rig.ok();
+        assert_eq!(rig.stored().len(), 3);
+    }
+
+    #[test]
+    fn stipple_advances_once_per_sample_and_repeats_each_bit() {
+        let mut rig = Rig::new(Base::Rect);
+
+        rig.line((0, 0), (7, 0), 1);
+        rig.set(&[
+            (DRAWMODE, DRAW | 0x80000),
+            (STIPPLE_MODE, 3 << 16),
+            (STIPPLE_PATTERN, 0xa0 << 24),
+        ]);
+        rig.ok();
+        assert_eq!(rig.stored(), [(0, 0), (2, 0), (4, 0), (6, 0)]);
+
+        rig = Rig::new(Base::Rect);
+        rig.line((0, 0), (5, 0), 1);
+        rig.set(&[
+            (DRAWMODE, DRAW | 0x80000),
+            (STIPPLE_MODE, 1 << 16 | 1),
+            (STIPPLE_PATTERN, 0x80 << 24),
+        ]);
+        rig.ok();
+        assert_eq!(rig.stored(), [(0, 0), (1, 0), (4, 0), (5, 0)]);
+    }
+
+    #[test]
+    fn opaque_stipple_draws_the_background_colour() {
+        let mut rig = Rig::new(Base::Rect);
+
+        rig.line((0, 0), (3, 0), 1);
+        rig.set(&[
+            (DRAWMODE, DRAW | 0x80000 | 0x20000),
+            (STIPPLE_MODE, 1 << 16),
+            (STIPPLE_PATTERN, 0x80 << 24),
+            (BG_COLOR, 0x11),
+        ]);
+        rig.ok();
+        assert_eq!(
+            (0..4).map(|x| rig.byte(x, 0)).collect::<Vec<_>>(),
+            [0xaa, 0x11, 0xaa, 0x11]
+        );
+    }
+
+    #[test]
+    fn the_scissor_is_in_window_coordinates_and_screen_masks_pick_inside_or_outside() {
+        let mut rig = Rig::new(Base::Rect);
+
+        rig.set(&[
+            (WINOFFSET_DST, xy(10, 10)),
+            (DRAWMODE, DRAW | 1 << 20),
+            (SCISSOR, bounds(2, 1, 3, 3)),
+        ]);
+        rig.ok();
+        assert_eq!(rig.stored(), [(12, 11), (12, 12)]);
+
+        for (mode, want) in [(1 << 5 | 1, [(2, 1), (2, 2)]), (1 << 5, [(1, 1), (1, 2)])] {
+            let mut masked = Rig::new(Base::Rect);
+
+            masked.set(&[(CLIPMODE, mode), (SCRMASK, bounds(2, 0, 4, 4))]);
+            masked.ok();
+            assert_eq!(masked.stored(), want);
+        }
+        rig = Rig::new(Base::Rect);
+        rig.set(&[
+            (CLIPMODE, 3 << 5 | 3),
+            (SCRMASK, bounds(1, 1, 2, 2)),
+            (SCRMASK + 2, bounds(2, 2, 3, 3)),
+        ]);
+        rig.ok();
+        assert_eq!(rig.stored(), [(1, 1), (2, 2)]);
+    }
+
+    #[test]
+    fn byte_lanes_and_the_plane_mask_pick_the_bytes_written() {
+        let mut rig = Rig::new(Base::Rect);
+
+        // A 32-bit pixel at x = 1 covers lanes 0 to 3; lane 1 alone is on,
+        // and the plane mask keeps only the pixel's byte 1.
+        rig.set(&[
+            (BUFMODE_DST, 2 << 8 | 2 << 4 | 2 << 2),
+            (VERTEX_X + 1, xy(1, 1)),
+            (DRAWMODE, 0x80 | 0x40 >> 1),
+            (COLORMASK, 0x00ff_ff00),
+            (FG_COLOR, 0x1122_3344),
+        ]);
+        let before = rig.board.ram.clone();
+        rig.ok();
+        let at = FRAME * TILE + 512 + 4;
+        assert_eq!(
+            rig.board.ram[at..at + 4],
+            [before[at], 0x22, before[at + 2], before[at + 3]]
+        );
+        assert_eq!(rig.board.writes.len(), 1);
+    }
+
+    #[test]
+    fn an_alpha_test_gates_the_whole_command() {
+        let mut rig = Rig::new(Base::Rect);
+
+        rig.set(&[
+            (BUFMODE_DST, 0x228),
+            (DRAWMODE, DRAW | 0x800),
+            (ALPHATEST, 4 << 8 | 0x80),
+            (FG_COLOR, 0x40),
+        ]);
+        rig.ok();
+        assert!(rig.board.writes.is_empty());
+        rig.set(&[(FG_COLOR, 0xc0)]);
+        rig.ok();
+        assert_eq!(rig.board.writes.len(), 4);
+    }
+
+    #[test]
+    fn a_copy_reads_source_then_destination_per_pixel_and_sees_its_own_stores() {
+        let mut rig = Rig::new(Base::CopyRect);
+        let before = rig.board.ram.clone();
+
+        rig.ok();
+        let at = |x: usize, y: usize| FRAME * TILE + y * 512 + x;
+        assert_eq!(
+            (rig.byte(1, 1), rig.byte(2, 2)),
+            (before[at(5, 5)], before[at(6, 6)])
+        );
+        assert_eq!((rig.board.resolves, rig.board.reads), (8, 8));
+
+        // Source (0, 1) overlaps the destination one pixel along.
+        rig = Rig::new(Base::CopyRect);
+        rig.set(&[(XFER_SRC_ADDR, xy(0, 1))]);
+        let first = rig.byte(0, 1);
+        rig.ok();
+        assert_eq!((rig.byte(1, 1), rig.byte(2, 1)), (first, first));
+    }
+
+    #[test]
+    fn an_upload_copies_linear_bytes_with_the_row_pitch() {
+        let mut rig = Rig::new(Base::Upload);
+
+        // Pitch is width - 1 + step = 4: rows start at +0 and +4.
+        rig.set(&[(XFER_SRC_YSTEP, 3)]);
+        rig.ok();
+        assert_eq!(
+            [
+                rig.byte(1, 1),
+                rig.byte(2, 1),
+                rig.byte(1, 2),
+                rig.byte(2, 2)
+            ],
+            [1, 2, 5, 6]
+        );
+    }
+
+    #[test]
+    fn a_download_stores_linear_bytes_in_row_order() {
+        let mut rig = Rig::new(Base::Download);
+        let before = rig.board.ram.clone();
+        let at = |x: usize, y: usize| FRAME * TILE + y * 512 + x;
+
+        rig.ok();
+        let out = &rig.board.ram[4 * 4096 + 0x200..][..4];
+        assert_eq!(
+            out,
+            [
+                before[at(1, 1)],
+                before[at(2, 1)],
+                before[at(1, 2)],
+                before[at(2, 2)]
+            ]
+        );
+        assert_eq!(rig.board.writes[0].0, 4 * 4096 + 0x200);
+    }
+
+    #[test]
+    fn pixels_on_an_unmapped_tile_are_counted_and_reported() {
+        let mut rig = Rig::new(Base::Rect);
+
+        // x = 511 is the last byte of tile 0, 512 the first of tile 1.
+        rig.set(&[(WINOFFSET_DST, xy(510, 0)), (VERTEX_X + 1, xy(2, 1))]);
+        rig.ok();
+        assert_eq!(rig.board.writes.len(), 1);
+        assert_eq!(rig.board.notes, [(Note::FragmentsSuppressed, [3, 1, 0])]);
+    }
+
+    #[test]
+    fn an_unmapped_source_tile_refuses_a_copy() {
+        let mut rig = Rig::new(Base::CopyRect);
+
+        rig.set(&[(XFER_SRC_ADDR, xy(600, 0))]);
+        assert_eq!(rig.run(), Stop(BAD_MAPPING));
+        assert!(rig.board.writes.is_empty());
+    }
+
+    type Case = (&'static str, Base, &'static [(usize, u64)], Outcome);
+
+    const BAD_ALPHA: &[(usize, u64)] = &[(DRAWMODE, DRAW | 0x800), (ALPHATEST, 9 << 8)];
+    const BAD_STIPPLE_MODE: &[(usize, u64)] = &[
+        (PRIMITIVE, LINE),
+        (DRAWMODE, DRAW | 0x80000),
+        (STIPPLE_MODE, 5 << 24 | 4 << 16),
+    ];
+    use Base::{CopyRect, Download, Rect, Upload};
+    #[rustfmt::skip]
+    const REFUSALS: &[Case] = &[
+        ("alpha function", Rect, BAD_ALPHA, Stop(BAD_ALPHA_FUNCTION)),
+        ("draw bits", Rect, &[(DRAWMODE, DRAW | 1 << 14)], StopDump(UNSUPPORTED_PRIMITIVE)),
+        ("source window", Rect, &[(WINOFFSET_SRC, 1)], StopDump(UNSUPPORTED_PRIMITIVE)),
+        ("destination sign", Rect, &[(WINOFFSET_DST, 0x8000)], StopDump(UNSUPPORTED_PRIMITIVE)),
+        ("copy window", CopyRect, &[(WINOFFSET_DST, 1)], StopDump(UNSUPPORTED_PRIMITIVE)),
+        ("rectangle edge", Rect, &[(VERTEX_X + 1, xy(2048, 2))], StopDump(UNSUPPORTED_PRIMITIVE)),
+        ("reversed rectangle", Rect, &[(VERTEX_X + 1, xy(0, 2))], StopDump(UNSUPPORTED_PRIMITIVE)),
+        ("opcode", Rect, &[(PRIMITIVE, 5 << 24)], StopDump(UNSUPPORTED_PRIMITIVE)),
+        ("depth test", Rect, &[(DRAWMODE, DRAW | 4)], StopDump(UNSUPPORTED_CONTROLS)),
+        ("stencil", Rect, &[(DRAWMODE, DRAW | 1)], StopDump(UNSUPPORTED_CONTROLS)),
+        ("alpha format", Rect, &[(DRAWMODE, DRAW | 0x800)], Stop(BAD_ALPHA_PRIMITIVE)),
+        ("copy of a line", CopyRect, &[(PRIMITIVE, LINE)], Stop(BAD_COPY)),
+        ("stipple mode", Rect, BAD_STIPPLE_MODE, Stop(BAD_STIPPLE)),
+        ("destination mode", Rect, &[(BUFMODE_DST, 3 << 10)], Stop(BAD_DESTINATION_MODE)),
+        ("source mode", CopyRect, &[(BUFMODE_SRC, 3 << 10)], Stop(BAD_SOURCE_MODE)),
+        ("copy step", CopyRect, &[(XFER_SRC_XSTEP, 2)], Stop(BAD_LAYOUT)),
+        ("indexed draw bits", Upload, &[(DRAWMODE, DRAW | XFER | 0x20000)], Stop(BAD_INDEXED)),
+        ("raster operation", Rect, &[(DRAWMODE, DRAW | 0x200), (LOGICOP, 16)], Stop(BAD_OPERATION)),
+        ("clip bits", Rect, &[(CLIPMODE, 1 << 10)], StopDump(BAD_CLIP)),
+        ("polarity without a mask", Rect, &[(CLIPMODE, 1)], StopDump(BAD_CLIP)),
+        ("empty screen mask", Rect, &[(CLIPMODE, 1 << 5), (SCRMASK, bounds(4, 0, 3, 4))], Stop(BAD_SCREEN)),
+        ("mixed mask union", Rect, &[(CLIPMODE, 3 << 5 | 1)], Stop(BAD_UNION)),
+        ("empty scissor", Rect, &[(DRAWMODE, DRAW | 1 << 20), (SCISSOR, bounds(4, 0, 3, 4))], Stop(BAD_SCISSOR)),
+        ("source rectangle", CopyRect, &[(XFER_SRC_ADDR, xy(2047, 2047))], Stop(BAD_SOURCE_RECT)),
+        ("download window", Download, &[(XFER_SRC_ADDR, xy(2047, 0))], Stop(BAD_DOWNLOAD)),
+        ("download stride", Download, &[(XFER_DST_STRIDE, 2)], Stop(BAD_DOWNLOAD)),
+        ("upload step", Upload, &[(XFER_SRC_YSTEP, 0)], Stop(BAD_UPLOAD_STEP)),
+        ("upload step too large", Upload, &[(XFER_SRC_YSTEP, 0x1000_0000)], Stop(BAD_UPLOAD_STEP)),
+        ("upload over 32 pages", Upload, &[(XFER_SRC_YSTEP, 0x40000)], Stop(BAD_ENVELOPE)),
+        ("upload past 4 GiB", Upload, &[(XFER_SRC_ADDR, 0xffff_fffe)], Stop(BAD_ENVELOPE)),
+    ];
+
+    #[test]
+    fn every_refusal_comes_with_the_c_engines_string_and_touches_nothing() {
+        for &(name, base, words, want) in REFUSALS {
+            let mut rig = Rig::new(base);
+
+            rig.set(words);
+            assert_eq!(rig.run(), want, "{name}");
+            assert_eq!(rig.calls(), (0, 0, 0), "{name}");
+            assert!(rig.board.notes.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_start_word_can_refuse_the_command() {
+        for word in AA_START {
+            let mut rig = Rig::new(Base::Rect);
+
+            rig.set(&[(DRAWMODE, DRAW | 4)]);
+            assert_eq!(rig.run_from(Some(word)), Stop(AA_START_REFUSED));
+        }
+        for word in [XFER_DST_ADDR, XFER_DST_STRIDE] {
+            let mut rig = Rig::new(Base::CopyRect);
+
+            assert_eq!(rig.run_from(Some(word)), Stop(DESTINATION_START));
+        }
+        let mut download = Rig::new(Base::Download);
+        assert_eq!(download.run_from(Some(XFER_DST_ADDR)), Outcome::Ok);
+    }
+
+    #[test]
+    fn checks_run_in_the_c_engines_order() {
+        let mut rig = Rig::new(Base::Rect);
+
+        // Everything wrong at once: each refusal hides the ones after it.
+        rig.set(&[
+            (DRAWMODE, DRAW | 0x800 | 1 << 14 | 4),
+            (ALPHATEST, 9 << 8),
+            (CLIPMODE, 1 << 10),
+        ]);
+        assert_eq!(rig.run(), Stop(BAD_ALPHA_FUNCTION));
+        rig.set(&[(DRAWMODE, DRAW | 1 << 14 | 4)]);
+        assert_eq!(rig.run(), StopDump(UNSUPPORTED_PRIMITIVE));
+        rig.set(&[(DRAWMODE, DRAW | 4)]);
+        assert_eq!(rig.run_from(Some(AA_START[1])), Stop(AA_START_REFUSED));
+        assert_eq!(rig.run(), StopDump(UNSUPPORTED_CONTROLS));
+        rig.set(&[(DRAWMODE, DRAW), (BUFMODE_DST, 3 << 10)]);
+        assert_eq!(rig.run(), Stop(BAD_DESTINATION_MODE));
+        rig.set(&[(BUFMODE_DST, 0)]);
+        assert_eq!(rig.run(), StopDump(BAD_CLIP));
+    }
+
+    #[test]
+    fn other_owners_commands_are_declined_before_any_call() {
+        let colour = [
+            (BUFMODE_SRC, 2 << 8 | 2 << 4 | 2 << 2),
+            (BUFMODE_DST, 4 << 10 | 2 << 4),
+        ];
+        let cases: [&[(usize, u64)]; 2] = [
+            &[(PRIMITIVE, 0), (DRAWMODE, DRAW | 1 << 22)],
+            &[(PRIMITIVE, 2 << 24)],
+        ];
+
+        for words in cases {
+            let mut rig = Rig::new(Base::CopyRect);
+
+            rig.set(words);
+            assert_eq!(rig.run(), Outcome::Declined);
+            assert_eq!(rig.calls(), (0, 0, 0));
+            assert!(rig.board.notes.is_empty());
+        }
+        // The checks before the colour branch apply to a colour transfer too,
+        // and the branch itself is `color_transfer`'s.
+        let mut copy = Rig::new(Base::CopyRect);
+        copy.set(&colour);
+        copy.set(&[(DRAWMODE, DRAW | XFER | 0x800)]);
+        assert_eq!(copy.run(), Stop(BAD_ALPHA_PRIMITIVE));
+        copy.set(&[(DRAWMODE, DRAW | XFER)]);
+        assert_eq!(copy.run(), Stop(c"unsupported color transfer"));
+    }
+
+    #[test]
+    fn host_failures_refuse_with_the_stage_that_failed() {
+        let mut rig = Rig::new(Base::Rect);
+        rig.board.fail_resolve_at = Some(2);
+        assert_eq!(rig.run(), Stop(BAD_MAPPING));
+        assert_eq!(rig.calls(), (3, 0, 0));
+
+        rig = Rig::new(Base::Rect);
+        rig.board.fail_write_at = Some(2);
+        assert_eq!(rig.run(), Stop(c"validated RAM write failed"));
+        assert_eq!(rig.board.writes.len(), 2);
+        assert!(rig.board.notes.is_empty());
+
+        rig = Rig::new(Base::CopyRect);
+        rig.board.fail_read_at = Some(0);
+        assert_eq!(rig.run(), Stop(c"validated source failed"));
+    }
+
+    #[test]
+    fn two_stores_to_one_byte_refuse_the_plan() {
+        let mut rig = Rig::new(Base::Rect);
+
+        // Tiles 0 and 1 are one frame, so x = 0 and x = 512 are one byte.
+        rig.tile(1);
+        rig.set(&[(VERTEX_X, xy(0, 1)), (VERTEX_X + 1, xy(512, 1))]);
+        assert_eq!(rig.run(), Stop(BAD_PLAN));
+        assert!(rig.board.writes.is_empty());
+        rig.unmap(1);
+        assert_eq!(rig.run(), Outcome::Ok);
+    }
+
+    #[test]
+    fn running_out_of_memory_refuses_where_the_c_engine_would_abort() {
+        let mut rig = Rig::new(Base::Rect);
+
+        FAIL_ALLOCATION.with(|f| f.set(true));
+        let rect = rig.run();
+        rig.line((0, 0), (3, 0), 1);
+        let line = rig.run();
+        FAIL_ALLOCATION.with(|f| f.set(false));
+        assert_eq!((rect, line), (Stop(PLAN_ALLOCATION), Stop(OUT_OF_MEMORY)));
+        assert_eq!(rig.calls().2, 0);
+    }
+
+    #[test]
+    fn the_widest_line_plans_the_whole_framebuffer_and_no_more() {
+        let mut rig = Rig::new(Base::Rect);
+
+        rig.render = [0x8002_8002_8002_8002; 192];
+        // 65536 samples of a 2048-wide stripe; only those on the screen plan.
+        rig.line((0, 1023), (65535, 1023), 65535);
+        let tlbs = Tlbs {
+            render: &rig.render,
+            linear: &rig.linear,
+        };
+        let Ok(Admission::Draw(a)) = admit(&rig.p, None) else {
+            panic!("refused");
+        };
+        let Ok((pixels, suppressed)) = plan_pixels(&mut rig.board, &tlbs, &a, &rig.p) else {
+            panic!("refused");
+        };
+        assert_eq!((pixels.len(), suppressed), (2048 * 2048, 0));
+    }
+}

@@ -3,41 +3,24 @@
 //! CRIME GL RGBA pixel transfers: upload, download and tiled copies, planned
 //! and validated first, then drawn inline; a refusal leaves RAM alone.
 
-use std::ffi::{c_char, c_uint, CStr};
+use std::ffi::CStr;
 
 use crate::color::{self, Output, ARGB1555, BLEND_FUNC, DRAWMODE, ONE, RGB8888, RGBA8888, WORDS};
 use crate::mte::{
-    reserve, translate_byte, CHost, CrimeOutcome, Host, Note, NoteSink, Outcome, RamPort,
-    READ_FAILED, WRITE_FAILED,
+    reserve, translate_byte, Note, NoteSink, Outcome, RamPort, READ_FAILED, WRITE_FAILED,
+};
+use crate::render::{
+    Clip, AA_START, BUFMODE_DST, BUFMODE_SRC, CLIPMODE, COLORMASK, DRAW_BIT_MASK, DRAW_GL,
+    DRAW_LOGIC_OP, DRAW_PIXEL_XFER, DRAW_SCISSOR, LOGICOP, PRIMITIVE, SCISSOR, SCRMASK,
+    WINOFFSET_DST, WINOFFSET_SRC, XFER_DST_ADDR, XFER_DST_STRIDE, XFER_SRC_ADDR, XFER_SRC_XSTEP,
+    XFER_SRC_YSTEP,
 };
 
-const BUFMODE_SRC: usize = 0;
-const BUFMODE_DST: usize = 0x08 / 4;
-const CLIPMODE: usize = 0x10 / 4;
-const SCRMASK: usize = 0x20 / 4;
-const SCISSOR: usize = 0x48 / 4;
-const WINOFFSET_SRC: usize = 0x50 / 4;
-const WINOFFSET_DST: usize = 0x58 / 4;
-const PRIMITIVE: usize = 0x60 / 4;
 const VERTEX_GL: usize = 0x80 / 4;
-const XFER_SRC_ADDR: usize = 0xa0 / 4;
-const XFER_SRC_XSTEP: usize = 0xa8 / 4;
-const XFER_SRC_YSTEP: usize = 0xac / 4;
-const XFER_DST_ADDR: usize = 0xb0 / 4;
-const XFER_DST_STRIDE: usize = 0xb4 / 4;
-const LOGICOP: usize = 0x1b0 / 4;
-const COLORMASK: usize = 0x1b8 / 4;
-/// START writes of these words refuse a command (the antialias pair; the
-/// destination pair unless it downloads).
-const AA_START: [usize; 2] = [0x190 / 4, 0x194 / 4];
+/// START writes of this word pair refuse a command unless it downloads.
 const DST_START: [usize; 2] = [XFER_DST_ADDR, XFER_DST_STRIDE];
 
-const DRAW_SCISSOR: u32 = 1 << 20;
-const DRAW_PIXEL_XFER: u32 = 1 << 21;
-const DRAW_GL: u32 = 1 << 22;
 const DRAW_BLEND: u32 = 1 << 10;
-const DRAW_LOGIC_OP: u32 = 1 << 9;
-const DRAW_BIT_MASK: u32 = 1 << 7;
 /// `DrawMode` bits a transfer admits: scissor, blend, logic op, dither, bit
 /// mask and byte masks, plus the GL, pixel-transfer and shade bits.
 const DRAW_ADMITTED: u32 = 0x7107f8;
@@ -91,35 +74,6 @@ struct Geometry {
     dy: i32,
     width: u32,
     samples: u32,
-}
-
-/// Window or screen rectangle, bounds as the register holds them.
-struct Clip {
-    xmin: u32,
-    ymin: u32,
-    xmax: u32,
-    ymax: u32,
-}
-
-impl Clip {
-    fn new(value: u64) -> Self {
-        Self {
-            xmin: (value >> 48) as u32,
-            ymin: ((value >> 32) & 0xffff) as u32,
-            xmax: ((value >> 16) & 0xffff) as u32,
-            ymax: (value & 0xffff) as u32,
-        }
-    }
-
-    fn empty(&self) -> bool {
-        self.xmin > self.xmax || self.ymin > self.ymax
-    }
-
-    /// A negative coordinate compares as a huge unsigned one, as in the C.
-    fn contains(&self, x: i32, y: i32) -> bool {
-        let (x, y) = (x as u32, y as u32);
-        x >= self.xmin && x < self.xmax && y >= self.ymin && y < self.ymax
-    }
 }
 
 /// What the plan holds for one drawn pixel: the bus address of every source
@@ -244,7 +198,7 @@ fn geometry(p: &[u64; WORDS]) -> Option<Geometry> {
 }
 
 /// Whether a linear block stays inside 32 bits and 32 pages.
-fn envelope(first: u64, pitch: u64, (width, height): (u32, u32), bytes: u32) -> bool {
+pub(crate) fn envelope(first: u64, pitch: u64, (width, height): (u32, u32), bytes: u32) -> bool {
     let last = first
         .wrapping_add(u64::from(height - 1).wrapping_mul(pitch))
         .wrapping_add(u64::from(width) * u64::from(bytes))
@@ -253,26 +207,51 @@ fn envelope(first: u64, pitch: u64, (width, height): (u32, u32), bytes: u32) -> 
     last <= u64::from(u32::MAX) && (last >> 12).wrapping_sub(first >> 12) < ENVELOPE_PAGES
 }
 
+/// A tiled buffer byte range seen through the translation words.
+pub(crate) enum Tile {
+    /// Outside the buffer, or RAM that is not the board's.
+    Bad,
+    /// The tile has no valid translation entry.
+    Invalid,
+    /// Bus address and RAM identity.
+    Mapped(u64, u64),
+}
+
+/// The `bytes` bytes of a tiled buffer at `(byte_x, y)`.
+pub(crate) fn tile<P: RamPort>(
+    port: &mut P,
+    tlb: &[u64; 192],
+    bank: u32,
+    (byte_x, y): (u64, u32),
+    bytes: u32,
+) -> Tile {
+    let index = u64::from(y / 128) * 16 + byte_x / 512;
+
+    if bank >= 3 || byte_x >= 8192 || y >= 2048 || index >= 256 {
+        return Tile::Bad;
+    }
+    let word = tlb[bank as usize * 64 + (index / 4) as usize];
+    let entry = (word >> (48 - 16 * (index % 4))) as u16;
+    if entry & 0x8000 == 0 {
+        return Tile::Invalid;
+    }
+    let address = (u64::from(entry & 0x7fff) << 16) + u64::from(y % 128) * 512 + byte_x % 512;
+
+    port.resolve(address, bytes)
+        .map_or(Tile::Bad, |identity| Tile::Mapped(address, identity))
+}
+
 /// A byte of a tiled buffer: its bus address and RAM identity.
 pub(crate) fn framebuffer<P: RamPort>(
     port: &mut P,
     tlb: &[u64; 192],
     bank: u32,
-    (byte_x, y): (u64, u32),
+    at: (u64, u32),
 ) -> Option<(u64, u64)> {
-    let index = u64::from(y / 128) * 16 + byte_x / 512;
-
-    if bank >= 3 || byte_x >= 8192 || y >= 2048 || index >= 256 {
-        return None;
+    match tile(port, tlb, bank, at, 1) {
+        Tile::Mapped(address, identity) => Some((address, identity)),
+        _ => None,
     }
-    let word = tlb[bank as usize * 64 + (index / 4) as usize];
-    let entry = (word >> (48 - 16 * (index % 4))) as u16;
-    if entry & 0x8000 == 0 {
-        return None;
-    }
-    let address = (u64::from(entry & 0x7fff) << 16) + u64::from(y % 128) * 512 + byte_x % 512;
-
-    port.resolve(address, 1).map(|identity| (address, identity))
 }
 
 pub(crate) fn load_pixel(data: &[u8]) -> u32 {
@@ -726,49 +705,6 @@ pub fn commit<P: RamPort + NoteSink>(
         return Outcome::Declined;
     }
     transfer(port, tlbs, p, start).map_or_else(Outcome::Stop, |()| Outcome::Ok)
-}
-
-/// Run a GL RGBA transfer; the C caller handles `Stop` and publishes `p`.
-///
-/// # Safety
-/// `render_tlb` points to 192 words, `linear_tlb` to 32, `p` to 128, `host`
-/// to a valid `CrimeEngineHost` and `reason` to writable storage. The host
-/// callbacks must not touch the words.
-#[no_mangle]
-pub unsafe extern "C" fn sgi_crime_gl_transfer_commit(
-    render_tlb: *const u64,
-    linear_tlb: *const u64,
-    legacy: bool,
-    p: *const u64,
-    index: c_uint,
-    words: c_uint,
-    host: *const Host,
-    reason: *mut *const c_char,
-) -> CrimeOutcome {
-    // SAFETY: guaranteed by the caller.
-    let (tlbs, p, host) = unsafe {
-        (
-            Tlbs {
-                render: &*render_tlb.cast(),
-                linear: &*linear_tlb.cast(),
-            },
-            &*p.cast::<[u64; WORDS]>(),
-            &*host,
-        )
-    };
-    let start = (words != 0).then_some(index as usize);
-
-    match commit(&mut CHost(host), &tlbs, legacy, p, start) {
-        Outcome::Ok => CrimeOutcome::Ok,
-        Outcome::Declined => CrimeOutcome::Declined,
-        Outcome::Stop(why) => {
-            // SAFETY: as above.
-            unsafe {
-                *reason = why.as_ptr();
-            }
-            CrimeOutcome::Stop
-        }
-    }
 }
 
 #[cfg(test)]

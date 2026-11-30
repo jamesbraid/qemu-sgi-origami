@@ -28,6 +28,7 @@ fork_unit_tests = [
   'test-crime-engine-differential', 'test-crime-mte-replay',
   'test-crime-render-replay', 'test-crime-gl-transfer-differential',
   'test-crime-plan-differential', 'test-crime-tiled-differential',
+  'test-crime-2d-differential',
   'test-sgi-video-source',
 ]
 
@@ -413,6 +414,12 @@ if have_rust and have_system
                                      '../../hw/mips/sgi/crime-engine.c',
                                      '../../fpu/softfloat.c',
                                      sgi_crime_dep],
+    'test-crime-2d-differential': ['frozen_crime_engine.c',
+                                   'crime-engine-host.c',
+                                   'crime-engine-pair.c',
+                                   '../../hw/mips/sgi/crime-engine.c',
+                                   '../../fpu/softfloat.c',
+                                   sgi_crime_dep],
   }
 endif
 
