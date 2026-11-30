@@ -43,6 +43,7 @@
 #define MACE_PCI_ADDR_VALID   (1U << 19)
 #define MACE_PCI_SUPPORTED_CONTROL (0xff0085ffU)
 #define MACE_PCI_NO_PIN 8
+#define MACE_PCI_IO_VIEW_SIZE (32 * MiB)
 #define MACE_UART_A        0x390000
 #define MACE_UART_B        0x398000
 #define MACE_ISTAT         0x310010
@@ -75,7 +76,6 @@ struct SGIMACEState {
     MemoryRegion pci_memory;
     MemoryRegion pci_io;
     MemoryRegion pci_mem_block;
-    MemoryRegion pci_io_block;
     MemoryRegion pci_lower_ram;
     MemoryRegion pci_native_ram;
     MemoryRegion cpu_pci_view;
@@ -83,6 +83,8 @@ struct SGIMACEState {
     MemoryRegion cpu_pci_high_view;
     MemoryRegion cpu_pci_pio_low;
     MemoryRegion cpu_pci_pio_high;
+    MemoryRegion cpu_pci_io_view;
+    MemoryRegion cpu_pci_io;
     MACEI2C i2c;
     bool i2c_untimed_test_profile;
     bool i2c_mapped;
@@ -95,6 +97,7 @@ struct SGIMACEState {
     MemoryRegion peripheral_native_ram;
     MemoryRegion peripheral_no_ecc_ram;
     AddressSpace pci_dma_as;
+    AddressSpace pci_io_as;
     AddressSpace pci_ram_as;
     MemoryRegion *ram;
     DS1685State rtc;
@@ -575,7 +578,7 @@ static MemTxResult mace_pci_write(void *opaque, hwaddr offset, uint64_t value,
                 return MEMTX_ERROR;
             }
             if ((next & 7) && !mace_pci_onboard_aic(s, addr) &&
-                !(mace_pci_byte_test_card(s, addr) && (next & 7) == 2)) {
+                !(mace_pci_byte_test_card(s, addr) && (next & 7) <= 3)) {
                 qemu_log_mask(LOG_UNIMP,
                               "sgi-mace: PCI BAR and bus-master enables "
                               "require a reviewed address view\n");
@@ -587,7 +590,7 @@ static MemTxResult mace_pci_write(void *opaque, hwaddr offset, uint64_t value,
              !((mace_pci_onboard_aic(s, addr) &&
                 ((addr & 0xfc) == 0x10 || (addr & 0xfc) == 0x14)) ||
                (mace_pci_byte_test_card(s, addr) &&
-                (addr & 0xfc) == 0x10))) ||
+                ((addr & 0xfc) == 0x10 || (addr & 0xfc) == 0x14)))) ||
             (addr & 0xfc) == PCI_ROM_ADDRESS ||
             ((addr & 0xfc) == PCI_ROM_ADDRESS1 &&
              (pci_data_read(PCI_HOST_BRIDGE(s)->bus,
@@ -783,6 +786,69 @@ static MemTxResult mace_cpu_pci_write(void *opaque, hwaddr offset,
 static const MemoryRegionOps mace_cpu_pci_ops = {
     .read_with_attrs = mace_cpu_pci_read,
     .write_with_attrs = mace_cpu_pci_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 4,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 4,
+};
+
+/* The bus keeps byte lanes: a byte at a is port a ^ 3, a halfword a ^ 2. */
+static MemTxResult mace_cpu_pci_io_access(SGIMACEState *s, hwaddr offset,
+                                          uint64_t *value, unsigned size,
+                                          bool is_write, MemTxAttrs attrs)
+{
+    hwaddr addr = offset ^ (4 - size), target_offset, length = size;
+    uint8_t bytes[8];
+    MemoryRegion *target;
+    MemTxResult result;
+
+    RCU_READ_LOCK_GUARD();
+    target = address_space_translate(&s->pci_io_as, addr, &target_offset,
+                                     &length, is_write, attrs);
+    if (!memory_region_owner(target)) {
+        /* No BAR claims the port, so the bridge master-aborts. */
+        mace_pci_master_abort(s, addr);
+        if (!is_write) {
+            *value = MAKE_64BIT_MASK(0, size * 8);
+        }
+        return MEMTX_OK;
+    }
+    /* Refuse widths the target rejects before QEMU splits them. */
+    if (length != size ||
+        !memory_region_access_valid(target, target_offset, size, is_write,
+                                    attrs)) {
+        if (!is_write) {
+            *value = 0;
+        }
+        return MEMTX_ERROR;
+    }
+    if (is_write) {
+        stn_le_p(bytes, size, *value);
+        return address_space_write(&s->pci_io_as, addr, attrs, bytes, size);
+    }
+    result = address_space_read(&s->pci_io_as, addr, attrs, bytes, size);
+    *value = ldn_le_p(bytes, size);
+    return result;
+}
+
+static MemTxResult mace_cpu_pci_io_read(void *opaque, hwaddr offset,
+                                        uint64_t *value, unsigned size,
+                                        MemTxAttrs attrs)
+{
+    return mace_cpu_pci_io_access(opaque, offset, value, size, false, attrs);
+}
+
+static MemTxResult mace_cpu_pci_io_write(void *opaque, hwaddr offset,
+                                         uint64_t value, unsigned size,
+                                         MemTxAttrs attrs)
+{
+    return mace_cpu_pci_io_access(opaque, offset, &value, size, true, attrs);
+}
+
+static const MemoryRegionOps mace_cpu_pci_io_ops = {
+    .read_with_attrs = mace_cpu_pci_io_read,
+    .write_with_attrs = mace_cpu_pci_io_write,
     .endianness = DEVICE_BIG_ENDIAN,
     .valid.min_access_size = 1,
     .valid.max_access_size = 4,
@@ -1191,6 +1257,9 @@ static void mace_init(Object *obj)
     memory_region_init(&s->cpu_pci_high_view, obj,
                        "sgi-mace-cpu-pci-high-view", 2 * GiB);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->cpu_pci_high_view);
+    memory_region_init(&s->cpu_pci_io_view, obj, "sgi-mace-cpu-pci-io-view",
+                       MACE_PCI_IO_VIEW_SIZE);
+    sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->cpu_pci_io_view);
     qdev_init_gpio_out_named(DEVICE(obj), s->crime, "crime", 16);
     qdev_init_gpio_out_named(DEVICE(obj), &s->isa_reset, "isa-reset", 1);
     qdev_init_gpio_in_named(DEVICE(obj), mace_eth_irq, "eth", 1);
@@ -1434,13 +1503,8 @@ static void mace_realize(DeviceState *dev, Error **errp)
     memory_region_init_io(&s->pci_mem_block, OBJECT(dev),
                           &mace_pci_dma_block_ops, s,
                           "sgi-mace-pci-memory-blocked", 1ULL << 31);
-    memory_region_init_io(&s->pci_io_block, OBJECT(dev),
-                          &mace_pci_dma_block_ops, s,
-                          "sgi-mace-pci-io-blocked", 1ULL << 31);
     memory_region_add_subregion_overlap(&s->pci_memory, 0,
                                         &s->pci_mem_block, 2);
-    memory_region_add_subregion_overlap(&s->pci_io, 0,
-                                        &s->pci_io_block, 2);
     if (s->ram && !s->aic_pci_diagnostic) {
         uint64_t size = MIN(memory_region_size(s->ram), 1ULL << 30);
 
@@ -1468,6 +1532,7 @@ static void mace_realize(DeviceState *dev, Error **errp)
         }
     }
     address_space_init(&s->pci_dma_as, &s->pci_memory, "sgi-mace-pci-dma");
+    address_space_init(&s->pci_io_as, &s->pci_io, "sgi-mace-pci-io");
     if (s->aic_pci_diagnostic) {
         memory_region_init_alias(&s->cpu_pci_alias, OBJECT(dev),
                                  "sgi-mace-cpu-pci-alias", &s->pci_memory,
@@ -1486,6 +1551,10 @@ static void mace_realize(DeviceState *dev, Error **errp)
                               2 * GiB);
         memory_region_add_subregion(&s->cpu_pci_high_view, 0,
                                     &s->cpu_pci_pio_high);
+        memory_region_init_io(&s->cpu_pci_io, OBJECT(dev),
+                              &mace_cpu_pci_io_ops, s, "sgi-mace-cpu-pci-io",
+                              MACE_PCI_IO_VIEW_SIZE);
+        memory_region_add_subregion(&s->cpu_pci_io_view, 0, &s->cpu_pci_io);
     }
     if (s->o2_storage_diagnostic) {
         s->storage_diagnostic_realized = true;
@@ -1607,6 +1676,7 @@ static void mace_unrealize(DeviceState *dev)
     mace_serial_dma_cleanup(&SGI_MACE(dev)->serial_dma);
     address_space_destroy(&SGI_MACE(dev)->serial_dma_as);
     address_space_destroy(&SGI_MACE(dev)->pci_dma_as);
+    address_space_destroy(&SGI_MACE(dev)->pci_io_as);
     if (SGI_MACE(dev)->ram && !SGI_MACE(dev)->aic_pci_diagnostic &&
         SGI_MACE(dev)->pci_native_word_swap) {
         address_space_destroy(&SGI_MACE(dev)->pci_ram_as);
@@ -1620,6 +1690,8 @@ static void mace_unrealize(DeviceState *dev)
                                     &SGI_MACE(dev)->cpu_pci_pio_low);
         memory_region_del_subregion(&SGI_MACE(dev)->cpu_pci_high_view,
                                     &SGI_MACE(dev)->cpu_pci_pio_high);
+        memory_region_del_subregion(&SGI_MACE(dev)->cpu_pci_io_view,
+                                    &SGI_MACE(dev)->cpu_pci_io);
     }
 }
 

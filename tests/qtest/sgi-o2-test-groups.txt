@@ -82,6 +82,7 @@ storage /mips64/o2/aic-pci-diagnostic-rejections
 storage /mips64/o2/mace-banked-dma-fixture-rejections
 storage /mips64/o2/storage-diagnostic-apertures
 storage /mips64/o2/storage-pio-byte-lanes
+storage /mips64/o2/storage-pio-io-window
 storage /mips64/o2/storage-pio-aic-hcntrl
 storage /mips64/o2/storage-diagnostic-tcg-inventory
 storage /mips64/o2/storage-queue-before-completion-interrupt

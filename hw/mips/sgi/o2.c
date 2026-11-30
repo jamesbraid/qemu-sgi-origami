@@ -64,6 +64,7 @@
     "RAM must be 32, 64 or 96 MiB, or a multiple of 128 MiB up to 1 GiB"
 #define O2_CRIME_BASE 0x14000000ULL
 #define O2_GBE_BASE 0x16000000ULL
+#define O2_PCI_LOW_IO 0x18000000ULL
 #define O2_AIC_PCI_VIEW 0x1a000000ULL
 #define O2_PCI_HIGH_VIEW 0x280000000ULL
 #define O2_MACE_BASE 0x1f000000ULL
@@ -2278,6 +2279,7 @@ static void o2_init(MachineState *machine)
     sysbus_mmio_map(SYS_BUS_DEVICE(mace), 0, O2_MACE_BASE);
     sysbus_mmio_map(SYS_BUS_DEVICE(mace), 1, O2_AIC_PCI_VIEW);
     sysbus_mmio_map(SYS_BUS_DEVICE(mace), 2, O2_PCI_HIGH_VIEW);
+    sysbus_mmio_map(SYS_BUS_DEVICE(mace), 3, O2_PCI_LOW_IO);
     s->pci_bus = PCI_HOST_BRIDGE(mace)->bus;
     if (s->mace_bank_dma_fixture) {
         s->mace_dma_card = pci_new(PCI_DEVFN(3, 0), "sgi-bridge-dma-test");

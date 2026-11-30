@@ -400,13 +400,45 @@ uses ``0x1a000000`` for low memory, ``0x18000000`` for low I/O and
 ``0x2_8000_0000`` for high memory (``mace.h``, ``pci-ip32.c``), *software
 expectation*.
 
-The model maps two windows: a 16 MiB low window at ``0x1a000000`` and a
-2 GiB high window at ``0x2_8000_0000``. Both start at PCI address
-``0x80000000``. They accept only 1-byte and 4-byte accesses, big-endian
-with a byte-lane swap for 1-byte accesses, and fail other widths with a
-bus error. The specification draws the low window as 32 MiB. The PCI I/O
-windows at ``0x18000000`` and ``0x1_0000_0000`` are absent. Both limits
-are each an *approximation*.
+The model maps three windows: a 32 MiB low I/O window at ``0x18000000``, a
+16 MiB low memory window at ``0x1a000000`` and a 2 GiB high memory window at
+``0x2_8000_0000``. The memory windows start at PCI address ``0x80000000``.
+They accept only 1-byte and 4-byte accesses, big-endian with a byte-lane
+swap for 1-byte accesses, and fail other widths with a bus error. The
+specification draws the low memory window as 32 MiB. The 4 GiB PCI I/O
+window at ``0x1_0000_0000`` is absent. Both limits are each an *approximation*.
+
+The I/O window starts at PCI I/O address 0. Linux maps 32 MiB there for port
+access (``arch/mips/sgi-ip32/crime.c`` at ``db2ddb871435``), a *software
+expectation*. It reaches only the I/O space of devices on the PCI bus: no
+MACE register is visible there :src:`sgi-mace-2.0-spec p. 161`,
+*established*. A device answers only while its BAR is programmed and the
+command register enables I/O. The window accepts 1-, 2- and 4-byte
+accesses; the specification lists halfword and byte accesses to PCI I/O
+space :src:`sgi-mace-2.0-spec p. 167`, *established*, and an 8-byte access
+fails with a bus error, an *approximation*. The bus keeps byte lanes: a byte
+at CPU address *a* reaches port *a* xor 3, a halfword port *a* xor 2 and a
+word port *a*, and wider data reaches the CPU in register order with no
+swap. That is Linux's IP32 port swizzle (``mangle-port.h`` at
+``db2ddb871435``, which swaps no port data), a *software expectation*. The
+specification gives no lane table, so the model's placement is *inferred*
+from it. The memory windows' word order differs, which the specification
+does not explain. The byte placement under a little-endian CPU is *unknown*.
+
+A port that no BAR claims is master-aborted: a read returns all ones and
+the bridge sets the received-master-abort flag (error flags bit 31, address
+valid bit 19) with the PCI I/O address in the error address register,
+raising CRIME slot 7 when control bit 31 enables it. The specification
+describes the flag :src:`sgi-mace-2.0-spec p. 162` but not the data an I/O
+read returns or whether I/O cycles set it, so both are an *approximation*
+taken from the configuration-cycle rule above. No CPU bus error results.
+A write to an unclaimed port sets the flag and is discarded, an
+*approximation*. A claimed target that refuses the access width, as the
+onboard SCSI controllers do for anything wider than a byte, fails the
+access with a bus error, which is how the memory windows refuse it too.
+The address captured is the byte-lane-adjusted port; the specification's rev 0
+bug list says the bridge sends a 4-byte aligned address on I/O cycles, and
+whether revision 1 still does is *unknown*.
 
 The specification's bug list adds that an early version of CRIME, which it
 calls Petty Crime, does not alias the upper 16 MiB of the low I/O window
@@ -418,7 +450,7 @@ there hangs the system. The lower 16 MiB of each (``0x18000000`` and
 resolved in the final version of CRIME". Published O2s read a CRIME ID byte of
 ``0xa1``, ID ``0xa`` revision 1, where the early part is revision 0
 (:ref:`sgi-crime-identity`), so they are not the early part, *inferred*. The
-model's 16 MiB low window covers only the span the note calls correct, an
+model's 16 MiB low memory window covers only the span the note calls correct, an
 *approximation* to the 32 MiB figure.
 
 Bus-master views
@@ -1269,9 +1301,10 @@ project. Published captures are listed under `Identity and placement`_.
 Model limits
 ============
 
-- The model has no parallel port, machine I2C interface, video inputs or output,
-  PCI interrupt inputs 3 to 7, PCI I/O windows, DP-RAM, game port or UST
-  test mode. Accesses log ``LOG_UNIMP`` and read zero.
+- The model has no parallel port, machine I2C interface, video inputs or
+  output, PCI interrupt inputs 3 to 7, the PCI I/O window at
+  ``0x1_0000_0000``, DP-RAM, game port or UST test mode. Accesses log
+  ``LOG_UNIMP`` and read zero.
 - The PCI error flags other than master abort, the interrupt-test bit,
   the illegal-transaction flag and the arbiter and read-ahead behaviours
   are absent. The PCI control register refuses writes outside
