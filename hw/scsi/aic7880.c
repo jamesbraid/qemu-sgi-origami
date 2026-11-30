@@ -26,6 +26,8 @@
 #include "hw/scsi/scsi.h"
 #include "hw/scsi/aic7880.h"
 #include "hw/scsi/sgi-scsi-cd.h"
+#include "hw/mips/sgi/regs/aic7880.h"
+#include "hw/mips/sgi/regs/aic7880_limits.h"
 #include "scsi/utils.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
@@ -36,102 +38,27 @@
 #define TYPE_AIC7880 "aic7880"
 OBJECT_DECLARE_SIMPLE_TYPE(AIC7880State, AIC7880)
 
-#define AIC_REG_SPACE 0x100
-#define AIC_SEQ_INSNS 512
-#define AIC_SEQ_BYTES (AIC_SEQ_INSNS * 4)
+#define AIC_REG_SPACE AIC7880_LIMITS_REGISTER_BLOCK_BYTES
+#define AIC_SEQ_INSNS AIC7880_LIMITS_SEQUENCER_WORDS
+#define AIC_SEQ_BYTES (AIC_SEQ_INSNS * AIC7880_LIMITS_SEQUENCER_WORD_BYTES)
 #define AIC_SEQ_WORK_BUDGET 256
 #define AIC_SEQ_HISTORY 128
-#define AIC_SCB_PAGES 16
-#define AIC_SCB_EXTERNAL_PAGES 256
-#define AIC_SCB_PAGE_BYTES 32
+#define AIC_SCB_PAGES AIC7880_LIMITS_SCB_PAGES_INTERNAL
+#define AIC_SCB_EXTERNAL_PAGES AIC7880_LIMITS_SCB_PAGES_EXTERNAL_MAX
+#define AIC_SCB_PAGE_BYTES AIC7880_LIMITS_SCB_PAGE_BYTES
 
-#define REG_SCSISEQ  0x00
-#define REG_SXFRCTL0 0x01
-#define REG_SXFRCTL1 0x02
-#define REG_SCSISIGI 0x03
-#define REG_SCSIRATE 0x04
-#define REG_SCSIBUSL 0x12
-#define REG_SCSIID   0x05
-#define REG_SCSIDATL 0x06
-#define REG_STCNT    0x08
-#define REG_SSTAT0   0x0b
-#define REG_SSTAT1   0x0c
-#define REG_SIMODE0  0x10
-#define REG_SIMODE1  0x11
-#define REG_SHADDR   0x14
-#define REG_SLEEPCTL 0x1c
-#define REG_BRDCTL   0x1d
-#define REG_SEECTL   0x1e
-#define REG_SBLKCTL  0x1f
-#define REG_SEQCTL   0x60
-#define REG_SEQRAM   0x61
-#define REG_SEQADDR0 0x62
-#define REG_SEQADDR1 0x63
-#define REG_ACCUM    0x64
-#define REG_SINDEX   0x65
-#define REG_DINDEX   0x66
-#define REG_BRKADDR0 0x67
-#define REG_BRKADDR1 0x68
-#define REG_SINDIR   0x6c
-#define REG_DINDIR   0x6d
-#define REG_ALLONES  0x69
-#define REG_ALLZEROS 0x6a
-#define REG_FLAGS    0x6b
-#define REG_FUNCTION1 0x6e
-#define REG_STACK    0x6f
-#define REG_DSIDENT  0x80 /* 0x80-0x83: vendor and device ID mirror */
-#define REG_DSCOMMAND 0x84
-#define REG_DSPCISTATUS 0x86
-#define REG_HCNTRL   0x87
-#define REG_HCNT_RSVD 0x8f
-#define REG_SCBPTR   0x90
-#define REG_SCBCNT   0x9a
-#define REG_QINFIFO  0x9b
-#define REG_QINCNT   0x9c
-#define REG_SCB_BASE 0xa0
-#define REG_INTSTAT  0x91
-#define REG_CLRINT   0x92
-#define REG_ERROR    0x92
-#define REG_DFCNTRL  0x93
-#define REG_DFSTATUS 0x94
-#define REG_DFDAT    0x99
-#define REG_QOUTFIFO 0x9d
-#define REG_QOUTCNT  0x9e
-
-#define SEQ_LOADRAM  0x01
-#define SEQ_RESET    0x02
-#define SEQ_STEP     0x04
-#define SEQ_BRKINTEN 0x08
-#define SEQ_FASTMODE 0x10
-#define SEQ_FAILDIS  0x20
-#define SEQ_PAUSEDIS 0x40
-#define HOST_CHIPRST 0x01
-#define HOST_INTEN   0x02
-#define HOST_PAUSE   0x04
-#define HOST_SWINT   0x10
-#define HOST_POWRDN  0x40
-#define FLAGS_CARRY  0x01
-#define FLAGS_ZERO   0x02
-#define SXFR_CLRSTCNT 0x10
-#define SXFR_CLRCHN   0x02
-#define DFC_FIFOFLUSH 0x02
-#define DFC_FIFORESET 0x01
-#define DFS_FIFOQWDEMP 0x20
-#define DFS_HDONE 0x08
-#define DFS_MREQPEND 0x10
-#define DFS_DFTHRSH 0x04
-#define DFS_FIFOFULL 0x02
-#define DFS_FIFOEMP 0x01
-#define SBLK_AUTOFLUSHDIS 0x20
-#define SBLK_SELWIDE 0x02
-
-#define SCSI_SIG_COMMAND 0x86
-#define SCSI_SIG_DATA_IN 0x46
-#define SCSI_SIG_DATA_OUT 0x06
-#define SCSI_SIG_STATUS 0xc6
-#define SCSI_SIG_MSG_IN 0xe6
-#define SCSI_SIG_MSG_OUT 0xa6
-#define SCSI_SIG_ATN 0x10
+/* SCSISIGI values of the bus phases the model drives. */
+#define SCSI_SIG_COMMAND (R_AIC7880_SCSISIGI_CDI_MASK | \
+                          R_AIC7880_SCSISIGI_BSYI_MASK | \
+                          R_AIC7880_SCSISIGI_REQI_MASK)
+#define SCSI_SIG_DATA_IN (R_AIC7880_SCSISIGI_IOI_MASK | \
+                          R_AIC7880_SCSISIGI_BSYI_MASK | \
+                          R_AIC7880_SCSISIGI_REQI_MASK)
+#define SCSI_SIG_DATA_OUT (R_AIC7880_SCSISIGI_BSYI_MASK | \
+                           R_AIC7880_SCSISIGI_REQI_MASK)
+#define SCSI_SIG_STATUS (SCSI_SIG_COMMAND | R_AIC7880_SCSISIGI_IOI_MASK)
+#define SCSI_SIG_MSG_IN (SCSI_SIG_STATUS | R_AIC7880_SCSISIGI_MSGI_MASK)
+#define SCSI_SIG_MSG_OUT (SCSI_SIG_COMMAND | R_AIC7880_SCSISIGI_MSGI_MASK)
 
 enum {
     AIC_PHASE_BUS_FREE,
@@ -272,7 +199,8 @@ static void aic7880_process_command(AIC7880State *s);
 static int64_t aic7880_seq_period_ns(AIC7880State *s)
 {
     /* Selected 40 MHz AIC-7870 sibling clock, not measured AIC-7880 timing. */
-    return (s->regs[REG_SEQCTL] & SEQ_FASTMODE) ? 100 : 125;
+    return (s->regs[A_AIC7880_SEQCTL] &
+            R_AIC7880_SEQCTL_FASTMODE_MASK) ? 100 : 125;
 }
 
 static int64_t aic7880_event_time_ns(AIC7880State *s)
@@ -283,8 +211,8 @@ static int64_t aic7880_event_time_ns(AIC7880State *s)
 
 static bool aic7880_seq_runnable(AIC7880State *s)
 {
-    return !(s->regs[REG_HCNTRL] & HOST_PAUSE) &&
-           !(s->regs[REG_SEQCTL] & SEQ_LOADRAM) &&
+    return !(s->regs[A_AIC7880_HCNTRL] & R_AIC7880_HCNTRL_PAUSE_MASK) &&
+           !(s->regs[A_AIC7880_SEQCTL] & R_AIC7880_SEQCTL_LOADRAM_MASK) &&
            !s->error_pending && !s->parity_break_pending;
 }
 
@@ -309,39 +237,39 @@ static void aic7880_seq_invalidate(AIC7880State *s)
 static bool aic7880_seq_local_read(uint8_t reg)
 {
     if ((reg >= 0x20 && reg <= 0x5f) ||
-        (reg >= REG_STCNT && reg < REG_STCNT + 3) ||
-        (reg >= REG_SHADDR && reg < REG_SHADDR + 4) ||
+        (reg >= A_AIC7880_STCNT && reg < A_AIC7880_STCNT + 3) ||
+        (reg >= A_AIC7880_SHADDR && reg < A_AIC7880_SHADDR + 4) ||
         (reg >= 0x88 && reg <= 0x8e)) {
         return true;
     }
     switch (reg) {
-    case REG_SCSISEQ:
-    case REG_SXFRCTL0:
-    case REG_SXFRCTL1:
-    case REG_SCSISIGI:
-    case REG_SCSIRATE:
-    case REG_SCSIID:
-    case REG_SSTAT0:
-    case REG_SSTAT1:
-    case REG_SIMODE0:
-    case REG_SIMODE1:
-    case REG_SBLKCTL:
-    case REG_SEQCTL:
-    case REG_ACCUM:
-    case REG_SINDEX:
-    case REG_DINDEX:
-    case REG_FLAGS:
-    case REG_BRKADDR0:
-    case REG_BRKADDR1:
-    case REG_SCBPTR:
-    case REG_SCBCNT:
-    case REG_ALLONES:
-    case REG_ALLZEROS:
-    case REG_FUNCTION1:
-    case REG_QINCNT:
-    case REG_DFCNTRL:
+    case A_AIC7880_SCSISEQ:
+    case A_AIC7880_SXFRCTL0:
+    case A_AIC7880_SXFRCTL1:
+    case A_AIC7880_SCSISIGI:
+    case A_AIC7880_SCSIRATE:
+    case A_AIC7880_SCSIID:
+    case A_AIC7880_SSTAT0:
+    case A_AIC7880_SSTAT1:
+    case A_AIC7880_SIMODE0:
+    case A_AIC7880_SIMODE1:
+    case A_AIC7880_SBLKCTL:
+    case A_AIC7880_SEQCTL:
+    case A_AIC7880_ACCUM:
+    case A_AIC7880_SINDEX:
+    case A_AIC7880_DINDEX:
+    case A_AIC7880_FLAGS:
+    case A_AIC7880_BRKADDR0:
+    case A_AIC7880_BRKADDR1:
+    case A_AIC7880_SCBPTR:
+    case A_AIC7880_SCBCNT:
+    case A_AIC7880_ALLONES:
+    case A_AIC7880_ALLZEROS:
+    case A_AIC7880_FUNCTION1:
+    case A_AIC7880_QINCNT:
+    case A_AIC7880_DFCNTRL:
         return true;
-    case REG_DFSTATUS:
+    case A_AIC7880_DFSTATUS:
         /*
          * A DFSTATUS read recomputes DFSTATUS, SSTAT0.DMADONE and the
          * request latch from host_fifo_len, host_fifo_read, DSPCISTATUS,
@@ -361,9 +289,10 @@ static bool aic7880_seq_local_read(uint8_t reg)
 
 static bool aic7880_seq_local_write(uint8_t reg)
 {
-    return (reg >= 0x20 && reg <= 0x5f) || reg == REG_ACCUM ||
-           reg == REG_SINDEX || reg == REG_DINDEX || reg == REG_SCBPTR ||
-           reg == REG_SCBCNT || reg == REG_FUNCTION1 || reg == REG_ALLZEROS;
+    return (reg >= 0x20 && reg <= 0x5f) || reg == A_AIC7880_ACCUM ||
+           reg == A_AIC7880_SINDEX || reg == A_AIC7880_DINDEX ||
+           reg == A_AIC7880_SCBPTR || reg == A_AIC7880_SCBCNT ||
+           reg == A_AIC7880_FUNCTION1 || reg == A_AIC7880_ALLZEROS;
 }
 
 static bool aic7880_seq_recurrent(AIC7880State *s, unsigned *span)
@@ -403,8 +332,8 @@ static void aic7880_seq_stop(AIC7880State *s, const char *reason)
     if (timer_pending(s->seq_timer) || s->running) {
         trace_aic7880_seq_clock(PCI_DEVICE(s)->devfn, reason,
             s->seq_deadline_ns, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
-            aic7880_seq_period_ns(s), s->regs[REG_HCNTRL],
-            s->regs[REG_SEQCTL], s->regs[REG_INTSTAT]);
+            aic7880_seq_period_ns(s), s->regs[A_AIC7880_HCNTRL],
+            s->regs[A_AIC7880_SEQCTL], s->regs[A_AIC7880_INTSTAT]);
     }
     timer_del(s->seq_timer);
 }
@@ -412,14 +341,15 @@ static void aic7880_seq_stop(AIC7880State *s, const char *reason)
 static bool aic7880_command_dma_owned(AIC7880State *s)
 {
     return s->selected && s->phase == AIC_PHASE_COMMAND &&
-           (s->regs[REG_DFCNTRL] & 0x30);
+           (s->regs[A_AIC7880_DFCNTRL] & 0x30);
 }
 
 static void aic7880_dma_done(AIC7880State *s)
 {
-    s->regs[REG_SSTAT0] &= ~1;
-    if ((s->regs[REG_SSTAT0] & 4) && (s->regs[REG_DFSTATUS] & DFS_HDONE)) {
-        s->regs[REG_SSTAT0] |= 1;
+    s->regs[A_AIC7880_SSTAT0] &= ~1;
+    if ((s->regs[A_AIC7880_SSTAT0] & 4) &&
+        (s->regs[A_AIC7880_DFSTATUS] & R_AIC7880_DFSTATUS_HDONE_MASK)) {
+        s->regs[A_AIC7880_SSTAT0] |= 1;
     }
 }
 
@@ -433,8 +363,8 @@ static bool aic7880_pio_pending(AIC7880State *s)
         return false;
     }
     if (s->phase == AIC_PHASE_DATA) {
-        return !(s->regs[REG_SXFRCTL0] & 8) &&
-               !(s->regs[REG_DFCNTRL] & 0x38) &&
+        return !(s->regs[A_AIC7880_SXFRCTL0] & 8) &&
+               !(s->regs[A_AIC7880_DFCNTRL] & 0x38) &&
                !s->peer_nexus_disconnected && s->req &&
                s->scsi_data_pos < s->scsi_data_len;
     }
@@ -453,7 +383,7 @@ static bool aic7880_manual_busy(AIC7880State *s)
 
 static bool aic7880_host_fifo_accessible(AIC7880State *s)
 {
-    return !(s->regs[REG_DFCNTRL] & 0x30) &&
+    return !(s->regs[A_AIC7880_DFCNTRL] & 0x30) &&
            !s->peer_nexus_disconnected && !aic7880_manual_busy(s);
 }
 
@@ -463,7 +393,7 @@ static bool aic7880_host_fifo_accessible(AIC7880State *s)
  */
 static bool aic7880_cdb_fifo_writable(AIC7880State *s)
 {
-    return s->selected && (s->regs[REG_DFCNTRL] & 0x3c) == 0x34 &&
+    return s->selected && (s->regs[A_AIC7880_DFCNTRL] & 0x3c) == 0x34 &&
            !s->host_fifo_scsi && !s->peer_nexus_disconnected &&
            !aic7880_manual_busy(s) &&
            ((s->cdb_need && s->cdb_len == s->cdb_need) ||
@@ -478,17 +408,18 @@ static void aic7880_manual_clear(AIC7880State *s)
 
 static void aic7880_pio_retire(AIC7880State *s)
 {
-    s->regs[REG_SSTAT1] &= ~0x11;
-    s->regs[REG_SSTAT0] &= ~2;
-    s->regs[REG_SCSISIGI] &= ~2;
+    s->regs[A_AIC7880_SSTAT1] &= ~0x11;
+    s->regs[A_AIC7880_SSTAT0] &= ~2;
+    s->regs[A_AIC7880_SCSISIGI] &= ~2;
 }
 
 static void aic7880_pio_phase(AIC7880State *s)
 {
-    s->regs[REG_SSTAT1] &= ~0x10;
-    if ((s->regs[REG_SSTAT1] & 1) &&
-        (s->regs[REG_SCSISIGI] & 0xe0) != s->expected_phase) {
-        s->regs[REG_SSTAT1] |= 0x10;
+    s->regs[A_AIC7880_SSTAT1] &= ~0x10;
+    if ((s->regs[A_AIC7880_SSTAT1] & 1) &&
+        (s->regs[A_AIC7880_SCSISIGI] & AIC7880_PHASE_MASK) !=
+        s->expected_phase) {
+        s->regs[A_AIC7880_SSTAT1] |= 0x10;
     }
 }
 
@@ -496,20 +427,20 @@ static void aic7880_pio_present(AIC7880State *s)
 {
     aic7880_pio_retire(s);
     if (aic7880_pio_pending(s)) {
-        s->regs[REG_SSTAT1] |= 1;
-        s->regs[REG_SCSISIGI] |= 2;
-        if ((s->regs[REG_SXFRCTL0] & 8) &&
+        s->regs[A_AIC7880_SSTAT1] |= 1;
+        s->regs[A_AIC7880_SCSISIGI] |= 2;
+        if ((s->regs[A_AIC7880_SXFRCTL0] & 8) &&
             !aic7880_command_dma_owned(s)) {
-            s->regs[REG_SSTAT0] |= 2;
+            s->regs[A_AIC7880_SSTAT0] |= 2;
         }
         aic7880_pio_phase(s);
     } else if (s->selected && s->phase == AIC_PHASE_DATA &&
                !(s->signal_outputs & 1) && !s->peer_nexus_disconnected &&
                s->req && s->scsi_data_pos < s->scsi_data_len) {
         /* DATA requests are observable even when DMA owns their handshake. */
-        s->regs[REG_SCSISIGI] |= 2;
+        s->regs[A_AIC7880_SCSISIGI] |= 2;
         if (s->command_dma_wait) {
-            s->regs[REG_SSTAT1] |= 1;
+            s->regs[A_AIC7880_SSTAT1] |= 1;
             aic7880_pio_phase(s);
         }
     }
@@ -517,41 +448,43 @@ static void aic7880_pio_present(AIC7880State *s)
 
 static bool aic7880_pio_enabled(AIC7880State *s)
 {
-    return (s->regs[REG_SXFRCTL0] & 8) &&
-           !(s->regs[REG_SSTAT1] & 0x10);
+    return (s->regs[A_AIC7880_SXFRCTL0] & 8) &&
+           !(s->regs[A_AIC7880_SSTAT1] & 0x10);
 }
 
 static void aic7880_update_irq(AIC7880State *s)
 {
-    bool enabled = s->regs[REG_HCNTRL] & HOST_INTEN;
+    bool enabled = s->regs[A_AIC7880_HCNTRL] & R_AIC7880_HCNTRL_INTEN_MASK;
     bool decoded = PCI_DEVICE(s)->config[PCI_COMMAND] &
                    (PCI_COMMAND_IO | PCI_COMMAND_MEMORY);
-    bool swint = (s->regs[REG_HCNTRL] & HOST_SWINT) && decoded;
-    bool exception = (s->regs[REG_INTSTAT] & 0x08) &&
+    bool swint = (s->regs[A_AIC7880_HCNTRL] &
+                  R_AIC7880_HCNTRL_SWINT_MASK) && decoded;
+    bool exception = (s->regs[A_AIC7880_INTSTAT] & 0x08) &&
                      (!s->maskable_break_pending || s->parity_break_pending ||
                       (s->error & 0x04) ||
-                      (s->regs[REG_SEQCTL] & SEQ_BRKINTEN));
-    bool scsiint = (s->regs[REG_INTSTAT] & 0x04) &&
+                      (s->regs[A_AIC7880_SEQCTL] &
+                       R_AIC7880_SEQCTL_BRKADRINTEN_MASK));
+    bool scsiint = (s->regs[A_AIC7880_INTSTAT] & 0x04) &&
                    (!s->peer_scsi_irq_latched || decoded);
-    bool pending = (s->regs[REG_INTSTAT] & 0x03) || scsiint ||
+    bool pending = (s->regs[A_AIC7880_INTSTAT] & 0x03) || scsiint ||
                    exception || swint;
 
     bool level = enabled && pending &&
-                 !(s->regs[REG_HCNTRL] & HOST_POWRDN) &&
+                 !(s->regs[A_AIC7880_HCNTRL] & R_AIC7880_HCNTRL_POWRDN_MASK) &&
                  (PCI_DEVICE(s)->config[PCI_COMMAND] & PCI_COMMAND_MASTER);
 
-    trace_aic7880_irq(PCI_DEVICE(s)->devfn, level, s->regs[REG_INTSTAT],
-                      s->regs[REG_HCNTRL],
+    trace_aic7880_irq(PCI_DEVICE(s)->devfn, level, s->regs[A_AIC7880_INTSTAT],
+                      s->regs[A_AIC7880_HCNTRL],
                       pci_get_word(PCI_DEVICE(s)->config + PCI_COMMAND));
     pci_set_irq(PCI_DEVICE(s), level);
 }
 
 static void aic7880_update_scsi_irq(AIC7880State *s)
 {
-    if ((s->regs[REG_SSTAT0] & s->regs[REG_SIMODE0]) ||
-        (s->regs[REG_SSTAT1] & s->regs[REG_SIMODE1])) {
-        s->regs[REG_INTSTAT] |= 0x04;
-        s->regs[REG_HCNTRL] |= HOST_PAUSE;
+    if ((s->regs[A_AIC7880_SSTAT0] & s->regs[A_AIC7880_SIMODE0]) ||
+        (s->regs[A_AIC7880_SSTAT1] & s->regs[A_AIC7880_SIMODE1])) {
+        s->regs[A_AIC7880_INTSTAT] |= 0x04;
+        s->regs[A_AIC7880_HCNTRL] |= R_AIC7880_HCNTRL_PAUSE_MASK;
         aic7880_seq_stop(s, "scsi-irq");
     }
     aic7880_update_irq(s);
@@ -584,7 +517,7 @@ static void aic7880_write_config_impl(PCIDevice *pci, uint32_t addr,
             pci_get_word(pci->config + PCI_COMMAND),
             ldl_le_p(&s->regs[0x88]),
             ldl_le_p(&s->regs[0x8c]) & 0xffffff,
-            s->regs[REG_DFCNTRL]);
+            s->regs[A_AIC7880_DFCNTRL]);
         aic7880_update_irq(s);
         aic7880_host_dma(s);
         if (!s->error_pending &&
@@ -632,40 +565,44 @@ static void aic7880_fifo_status(AIC7880State *s)
                               fifo_len >= head ? (fifo_len - head) / 8 : 0;
     unsigned occupied_words = fifo_len ?
         MIN(capacity_words, DIV_ROUND_UP((read & 7) + fifo_len, 8)) : 0;
-    unsigned threshold = thresholds[s->regs[REG_DSPCISTATUS] >> 6];
-    uint8_t control = s->regs[REG_DFCNTRL];
+    unsigned threshold = thresholds[s->regs[A_AIC7880_DSPCISTATUS] >> 6];
+    uint8_t control = s->regs[A_AIC7880_DFCNTRL];
     bool from_memory = control & 0x04;
     bool ready = from_memory ? capacity_words - occupied_words >= threshold :
                               complete_words >= threshold;
-    uint8_t status = s->regs[REG_DFSTATUS] &
-        ~(DFS_FIFOQWDEMP | DFS_FIFOFULL | DFS_FIFOEMP | DFS_DFTHRSH |
-          DFS_MREQPEND);
+    uint8_t status = s->regs[A_AIC7880_DFSTATUS] &
+        ~(R_AIC7880_DFSTATUS_FIFOQWDEMP_MASK |
+          R_AIC7880_DFSTATUS_FIFOFULL_MASK |
+          R_AIC7880_DFSTATUS_FIFOEMP_MASK |
+          R_AIC7880_DFSTATUS_DFTHRSH_MASK |
+          R_AIC7880_DFSTATUS_MREQPEND_MASK);
 
     if (!complete_words) {
-        status |= DFS_FIFOQWDEMP;
+        status |= R_AIC7880_DFSTATUS_FIFOQWDEMP_MASK;
     }
     if (ready) {
-        status |= DFS_DFTHRSH;
+        status |= R_AIC7880_DFSTATUS_DFTHRSH_MASK;
     }
     if (!(control & 0x08) || !aic7880_count(s, 0x8c) || s->error_pending ||
         (from_memory ? fifo_len == sizeof(s->host_fifo) : !fifo_len)) {
         s->host_request_pending = false;
-    } else if (ready || (!from_memory && (control & DFC_FIFOFLUSH))) {
+    } else if (ready || (!from_memory &&
+                         (control & R_AIC7880_DFCNTRL_FIFOFLUSH_MASK))) {
         s->host_request_pending = true;
     }
     /* A started request survives falling below its start threshold. */
     if (s->host_request_pending) {
-        status |= DFS_MREQPEND;
+        status |= R_AIC7880_DFSTATUS_MREQPEND_MASK;
     }
     if (fifo_len == sizeof(s->host_fifo)) {
-        status |= DFS_FIFOFULL;
+        status |= R_AIC7880_DFSTATUS_FIFOFULL_MASK;
     }
     if (!fifo_len) {
-        status |= DFS_FIFOEMP;
+        status |= R_AIC7880_DFSTATUS_FIFOEMP_MASK;
         s->command_fifo_stale = false;
         s->host_fifo_scsi = false;
     }
-    s->regs[REG_DFSTATUS] = status;
+    s->regs[A_AIC7880_DFSTATUS] = status;
     aic7880_dma_done(s);
 }
 
@@ -673,7 +610,7 @@ static void aic7880_stop_diagnostic(AIC7880State *s)
 {
     s->error_serial++;
     s->error_pending = true;
-    s->regs[REG_HCNTRL] |= HOST_PAUSE;
+    s->regs[A_AIC7880_HCNTRL] |= R_AIC7880_HCNTRL_PAUSE_MASK;
     aic7880_seq_stop(s, "diagnostic");
     aic7880_update_irq(s);
 }
@@ -690,14 +627,14 @@ static void aic7880_error(AIC7880State *s, const char *reason)
 
     /* Trace events accept at most ten arguments. */
     trace_aic7880_error_state(PCI_DEVICE(s)->devfn, reason, s->phase,
-        s->expected_phase, s->selected, s->regs[REG_SXFRCTL0],
-        s->regs[REG_DFCNTRL], s->regs[REG_SCSISIGI], s->signal_outputs,
-        s->manual_valid);
+        s->expected_phase, s->selected, s->regs[A_AIC7880_SXFRCTL0],
+        s->regs[A_AIC7880_DFCNTRL], s->regs[A_AIC7880_SCSISIGI],
+        s->signal_outputs, s->manual_valid);
     trace_aic7880_error_transfer(PCI_DEVICE(s)->devfn, s->target, s->lun,
         s->cdb_len, s->cdb_need, s->host_fifo_len, s->host_dma_active,
         s->host_request_pending, s->req != NULL, peer_flags);
-    trace_aic7880_error_latch(PCI_DEVICE(s)->devfn, s->regs[REG_SSTAT0],
-        s->regs[REG_SSTAT1], s->regs[REG_SCSIDATL], s->manual_data,
+    trace_aic7880_error_latch(PCI_DEVICE(s)->devfn, s->regs[A_AIC7880_SSTAT0],
+        s->regs[A_AIC7880_SSTAT1], s->regs[A_AIC7880_SCSIDATL], s->manual_data,
         s->scsi_data_pos, s->scsi_data_len, s->command_dma_wait,
         s->command_fifo_stale, s->peer_nexus_message);
     if (s->running) {
@@ -716,8 +653,8 @@ static void aic7880_bad_opcode(AIC7880State *s, uint8_t opcode)
     s->error_serial++;
     s->error |= 0x04;
     s->error_pending = true;
-    s->regs[REG_INTSTAT] |= 0x08;
-    s->regs[REG_HCNTRL] |= HOST_PAUSE;
+    s->regs[A_AIC7880_INTSTAT] |= 0x08;
+    s->regs[A_AIC7880_HCNTRL] |= R_AIC7880_HCNTRL_PAUSE_MASK;
     aic7880_seq_stop(s, "illegal-opcode");
     aic7880_update_irq(s);
 }
@@ -758,7 +695,7 @@ static void aic7880_host_dma(AIC7880State *s)
     uint8_t data[256];
     uint32_t addr = ldl_le_p(&s->regs[0x88]);
     uint32_t count = aic7880_count(s, 0x8c);
-    uint8_t control = s->regs[REG_DFCNTRL];
+    uint8_t control = s->regs[A_AIC7880_DFCNTRL];
     bool from_memory = control & 0x04;
     uint32_t len;
     bool success;
@@ -837,13 +774,13 @@ static void aic7880_host_dma(AIC7880State *s)
         s->host_fifo_read += len;
         s->host_fifo_len -= len;
         if (!s->host_fifo_len) {
-            s->regs[REG_DFCNTRL] &= ~DFC_FIFOFLUSH;
+            s->regs[A_AIC7880_DFCNTRL] &= ~R_AIC7880_DFCNTRL_FIFOFLUSH_MASK;
         }
     }
     stl_le_p(&s->regs[0x88], addr + len);
     aic7880_set_count(s, 0x8c, count - len);
     if (count == len) {
-        s->regs[REG_DFSTATUS] |= DFS_HDONE;
+        s->regs[A_AIC7880_DFSTATUS] |= R_AIC7880_DFSTATUS_HDONE_MASK;
     }
     aic7880_fifo_status(s);
     if (!from_memory && !s->req && s->phase == AIC_PHASE_STATUS &&
@@ -854,19 +791,20 @@ static void aic7880_host_dma(AIC7880State *s)
 
 static void aic7880_advance_scsi(AIC7880State *s, uint32_t count)
 {
-    uint32_t shaddr = ldl_le_p(&s->regs[REG_SHADDR]);
-    uint32_t stcnt = aic7880_count(s, REG_STCNT);
+    uint32_t shaddr = ldl_le_p(&s->regs[A_AIC7880_SHADDR]);
+    uint32_t stcnt = aic7880_count(s, A_AIC7880_STCNT);
 
     if (!count) {
         return;
     }
-    stl_le_p(&s->regs[REG_SHADDR], shaddr + count);
-    aic7880_set_count(s, REG_STCNT, stcnt - count);
+    stl_le_p(&s->regs[A_AIC7880_SHADDR], shaddr + count);
+    aic7880_set_count(s, A_AIC7880_STCNT, stcnt - count);
     if (stcnt == count) {
-        s->regs[REG_SSTAT0] |= 0x04;
+        s->regs[A_AIC7880_SSTAT0] |= 0x04;
         if (s->phase == AIC_PHASE_DATA && s->host_fifo_len &&
-            !(s->regs[REG_SBLKCTL] & SBLK_AUTOFLUSHDIS)) {
-            s->regs[REG_DFCNTRL] |= DFC_FIFOFLUSH;
+            !(s->regs[A_AIC7880_SBLKCTL] &
+              R_AIC7880_SBLKCTL_AUTOFLUSHDIS_MASK)) {
+            s->regs[A_AIC7880_DFCNTRL] |= R_AIC7880_DFCNTRL_FIFOFLUSH_MASK;
         }
     }
     aic7880_update_scsi_irq(s);
@@ -877,30 +815,32 @@ static void aic7880_complete_impl(SCSIRequest *req, size_t residual)
     AIC7880State *s = req->hba_private;
     bool from_data = s->phase == AIC_PHASE_DATA;
 
-    s->regs[REG_SCSIDATL] = req->status;
-    s->regs[REG_SCSISIGI] = SCSI_SIG_STATUS;
+    s->regs[A_AIC7880_SCSIDATL] = req->status;
+    s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_STATUS;
     s->phase = AIC_PHASE_STATUS;
     aic7880_pio_present(s);
-    if (s->regs[REG_SSTAT1] & 0x10) {
+    if (s->regs[A_AIC7880_SSTAT1] & 0x10) {
         if (from_data && s->host_fifo_len &&
-            !(s->regs[REG_SBLKCTL] & SBLK_AUTOFLUSHDIS)) {
-            s->regs[REG_DFCNTRL] |= DFC_FIFOFLUSH;
+            !(s->regs[A_AIC7880_SBLKCTL] &
+              R_AIC7880_SBLKCTL_AUTOFLUSHDIS_MASK)) {
+            s->regs[A_AIC7880_DFCNTRL] |= R_AIC7880_DFCNTRL_FIFOFLUSH_MASK;
         }
     } else if (from_data && s->host_fifo_len &&
-               aic7880_count(s, REG_STCNT) &&
-               !(s->regs[REG_SBLKCTL] & SBLK_AUTOFLUSHDIS)) {
+               aic7880_count(s, A_AIC7880_STCNT) &&
+               !(s->regs[A_AIC7880_SBLKCTL] &
+                 R_AIC7880_SBLKCTL_AUTOFLUSHDIS_MASK)) {
         aic7880_error(s, "phase change without mismatch is unsupported");
     }
     s->command_dma_wait = false;
     s->phase = AIC_PHASE_STATUS;
     if (!s->host_fifo_len) {
-        s->regs[REG_DFCNTRL] &= ~DFC_FIFOFLUSH;
+        s->regs[A_AIC7880_DFCNTRL] &= ~R_AIC7880_DFCNTRL_FIFOFLUSH_MASK;
     }
     aic7880_update_scsi_irq(s);
     s->req = NULL;
     s->scsi_data_len = s->scsi_data_pos = 0;
     scsi_req_unref(req);
-    if (s->host_fifo_len && (s->regs[REG_DFCNTRL] & 0x0a) == 0x0a) {
+    if (s->host_fifo_len && (s->regs[A_AIC7880_DFCNTRL] & 0x0a) == 0x0a) {
         aic7880_host_dma(s);
     } else if (!s->running) {
         aic7880_run(s);
@@ -926,8 +866,8 @@ static void aic7880_cancel_impl(SCSIRequest *req)
         s->peer_nexus_saved = false;
         s->peer_nexus_message = 0;
         s->scsi_data_len = s->scsi_data_pos = 0;
-        s->regs[REG_DFSTATUS] |= 1;
-        s->regs[REG_DFCNTRL] &= ~DFC_FIFOFLUSH;
+        s->regs[A_AIC7880_DFSTATUS] |= 1;
+        s->regs[A_AIC7880_DFCNTRL] &= ~R_AIC7880_DFCNTRL_FIFOFLUSH_MASK;
         s->peer_data_in_pending = false;
         s->peer_data_len = s->peer_data_pos = 0;
         s->peer_messages_active = s->peer_message_hold = false;
@@ -960,31 +900,32 @@ static void aic7880_process_scsi_data(AIC7880State *s)
         s->peer_nexus_disconnected) {
         return;
     }
-    if ((s->regs[REG_DFCNTRL] & 0x30) != 0x30) {
+    if ((s->regs[A_AIC7880_DFCNTRL] & 0x30) != 0x30) {
         return;
     }
     if (s->command_dma_wait) {
-        if (s->expected_phase != (s->regs[REG_SCSISIGI] & 0xe0) ||
-            !!(s->regs[REG_DFCNTRL] & 4) ==
+        if (s->expected_phase !=
+            (s->regs[A_AIC7880_SCSISIGI] & AIC7880_PHASE_MASK) ||
+            !!(s->regs[A_AIC7880_DFCNTRL] & 4) ==
             (req->cmd.mode == SCSI_XFER_FROM_DEV) || s->command_fifo_stale ||
             (req->cmd.mode == SCSI_XFER_FROM_DEV && s->host_fifo_len)) {
             return;
         }
         s->command_dma_wait = false;
     }
-    if (s->regs[REG_SCSIRATE] & 0x8f) {
+    if (s->regs[A_AIC7880_SCSIRATE] & 0x8f) {
         aic7880_error(s, "synchronous or wide DATA is unsupported");
         scsi_req_cancel(req);
         return;
     }
     from_target = req->cmd.mode == SCSI_XFER_FROM_DEV;
-    if (!!(s->regs[REG_DFCNTRL] & 0x04) == from_target) {
+    if (!!(s->regs[A_AIC7880_DFCNTRL] & 0x04) == from_target) {
         aic7880_error(s, "SCSI data direction does not match target");
         scsi_req_cancel(req);
         return;
     }
     for (;;) {
-        uint32_t stcnt = aic7880_count(s, REG_STCNT);
+        uint32_t stcnt = aic7880_count(s, A_AIC7880_STCNT);
         uint32_t len = MIN(s->scsi_data_len - s->scsi_data_pos, stcnt);
         uint8_t *data = scsi_req_get_buf(req) + s->scsi_data_pos;
 
@@ -993,7 +934,7 @@ static void aic7880_process_scsi_data(AIC7880State *s)
             scsi_req_cancel(req);
             return;
         }
-        if ((s->regs[REG_DFCNTRL] & 0x30) != 0x30) {
+        if ((s->regs[A_AIC7880_DFCNTRL] & 0x30) != 0x30) {
             return;
         }
         if (from_target) {
@@ -1037,7 +978,7 @@ static void aic7880_process_scsi_data(AIC7880State *s)
         }
         if (s->scsi_data_pos == s->scsi_data_len) {
             if (from_target && s->host_fifo_len && !req->residual &&
-                !aic7880_count(s, REG_STCNT)) {
+                !aic7880_count(s, A_AIC7880_STCNT)) {
                 return;
             }
             s->scsi_data_len = s->scsi_data_pos = 0;
@@ -1056,7 +997,7 @@ static void aic7880_transfer_data_impl(SCSIRequest *req, uint32_t len)
     bool from_target = req->cmd.mode == SCSI_XFER_FROM_DEV;
 
     s->phase = AIC_PHASE_DATA;
-    s->regs[REG_SCSISIGI] = from_target ? SCSI_SIG_DATA_IN :
+    s->regs[A_AIC7880_SCSISIGI] = from_target ? SCSI_SIG_DATA_IN :
                              SCSI_SIG_DATA_OUT;
     if (s->test_peer && s->peer_hold_data_in && from_target && len) {
         s->peer_hold_data_in = false;
@@ -1100,7 +1041,7 @@ static void aic7880_start_request(AIC7880State *s)
     int32_t length;
 
     if (!target) {
-        s->regs[REG_SSTAT1] |= 0x80;
+        s->regs[A_AIC7880_SSTAT1] |= 0x80;
         aic7880_update_scsi_irq(s);
         return;
     }
@@ -1136,19 +1077,19 @@ static void aic7880_process_command(AIC7880State *s)
     uint32_t count;
 
     if (!s->selected || s->phase != AIC_PHASE_COMMAND || s->req ||
-        s->error_pending || !(s->regs[REG_DFCNTRL] & 0x10)) {
+        s->error_pending || !(s->regs[A_AIC7880_DFCNTRL] & 0x10)) {
         return;
     }
-    count = aic7880_count(s, REG_STCNT);
+    count = aic7880_count(s, A_AIC7880_STCNT);
     if (!count) {
-        s->regs[REG_SSTAT0] |= 4;
+        s->regs[A_AIC7880_SSTAT0] |= 4;
         aic7880_dma_done(s);
         return;
     }
-    if (!(s->regs[REG_DFCNTRL] & 0x20)) {
+    if (!(s->regs[A_AIC7880_DFCNTRL] & 0x20)) {
         return;
     }
-    if (!(s->regs[REG_DFCNTRL] & 4)) {
+    if (!(s->regs[A_AIC7880_DFCNTRL] & 4)) {
         aic7880_error(s, "COMMAND DMA direction is unsupported");
         return;
     }
@@ -1195,7 +1136,8 @@ static void aic7880_bus_free_qualify(AIC7880State *s)
     timer_mod(s->bus_free_timer, origin + 400);
     trace_aic7880_bus_free(PCI_DEVICE(s)->devfn, false, origin,
                           qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
-                          s->regs[REG_SSTAT1], s->regs[REG_SIMODE1]);
+                          s->regs[A_AIC7880_SSTAT1],
+                          s->regs[A_AIC7880_SIMODE1]);
 }
 
 static void aic7880_bus_free_timer_cb_impl(void *opaque)
@@ -1211,11 +1153,12 @@ static void aic7880_bus_free_timer_cb_impl(void *opaque)
         s->signal_outputs = 0;
         s->initiator_atn = false;
         aic7880_manual_clear(s);
-        s->regs[REG_SSTAT1] |= 0x08;
+        s->regs[A_AIC7880_SSTAT1] |= 0x08;
         trace_aic7880_bus_free(PCI_DEVICE(s)->devfn, true,
                               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
                               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
-                              s->regs[REG_SSTAT1], s->regs[REG_SIMODE1]);
+                              s->regs[A_AIC7880_SSTAT1],
+                              s->regs[A_AIC7880_SIMODE1]);
         aic7880_update_scsi_irq(s);
     }
 }
@@ -1237,8 +1180,8 @@ static void aic7880_selection_timer_cb_impl(void *opaque)
         return;
     }
     s->selection_pending = false;
-    s->regs[REG_SCSISIGI] &= ~0x08;
-    s->regs[REG_SSTAT1] |= 0x80;
+    s->regs[A_AIC7880_SCSISIGI] &= ~0x08;
+    s->regs[A_AIC7880_SSTAT1] |= 0x80;
     aic7880_bus_free_qualify(s);
     aic7880_update_scsi_irq(s);
 }
@@ -1254,7 +1197,7 @@ static void aic7880_selection_timer_cb(void *opaque)
 
 static void aic7880_selection_timer_update(AIC7880State *s, uint8_t old)
 {
-    uint8_t control = s->regs[REG_SXFRCTL1];
+    uint8_t control = s->regs[A_AIC7880_SXFRCTL1];
     int64_t interval;
 
     if (!s->selection_pending || !(control & 0x04)) {
@@ -1275,16 +1218,16 @@ static void aic7880_cancel_selection(AIC7880State *s)
     timer_del(s->selection_timer);
     if (s->selection_pending) {
         s->selection_pending = false;
-        s->regs[REG_SCSISIGI] &= ~0x08;
+        s->regs[A_AIC7880_SCSISIGI] &= ~0x08;
         aic7880_bus_free_qualify(s);
     }
 }
 
 static void aic7880_select(AIC7880State *s)
 {
-    uint8_t target = (s->regs[REG_SCSIID] >> 4) & 0x0f;
-    uint8_t initiator = s->regs[REG_SCSIID] & 0x0f;
-    bool wide = s->regs[REG_SBLKCTL] & SBLK_SELWIDE;
+    uint8_t target = (s->regs[A_AIC7880_SCSIID] >> 4) & 0x0f;
+    uint8_t initiator = s->regs[A_AIC7880_SCSIID] & 0x0f;
+    bool wide = s->regs[A_AIC7880_SBLKCTL] & R_AIC7880_SBLKCTL_SELWIDE_MASK;
 
     if (target == initiator || (!wide && initiator > 7)) {
         aic7880_error(s, "unsupported initiator selection address");
@@ -1319,18 +1262,18 @@ static void aic7880_select(AIC7880State *s)
     s->selected = (wide || target < 8) &&
                   scsi_device_find(&s->bus, 0, target, 0) != NULL;
     if (s->selected) {
-        s->initiator_atn = s->regs[REG_SCSISEQ] & 0x08;
+        s->initiator_atn = s->regs[A_AIC7880_SCSISEQ] & 0x08;
         s->phase = s->initiator_atn ? AIC_PHASE_MSG_OUT : AIC_PHASE_COMMAND;
-        s->regs[REG_SCSISIGI] = s->initiator_atn ? SCSI_SIG_MSG_OUT :
+        s->regs[A_AIC7880_SCSISIGI] = s->initiator_atn ? SCSI_SIG_MSG_OUT :
                                  SCSI_SIG_COMMAND;
-        s->regs[REG_SSTAT0] = (s->regs[REG_SSTAT0] & ~0x10) | 0x42;
-        s->regs[REG_SSTAT1] &= ~0x08;
+        s->regs[A_AIC7880_SSTAT0] = (s->regs[A_AIC7880_SSTAT0] & ~0x10) | 0x42;
+        s->regs[A_AIC7880_SSTAT1] &= ~0x08;
         aic7880_pio_present(s);
         aic7880_update_scsi_irq(s);
     } else {
         s->selection_pending = true;
-        s->regs[REG_SCSISIGI] = 0x08;
-        s->regs[REG_SSTAT0] = (s->regs[REG_SSTAT0] & ~0x42) | 0x10;
+        s->regs[A_AIC7880_SCSISIGI] = 0x08;
+        s->regs[A_AIC7880_SSTAT0] = (s->regs[A_AIC7880_SSTAT0] & ~0x42) | 0x10;
         aic7880_selection_timer_update(s, 0);
         aic7880_update_scsi_irq(s);
     }
@@ -1352,11 +1295,11 @@ static void aic7880_finish_message_out(AIC7880State *s)
     if (aic7880_message_complete(s)) {
         s->phase = AIC_PHASE_MSG_IN;
         s->message_resume_command = true;
-        s->regs[REG_SCSIDATL] = 7; /* MESSAGE REJECT. */
-        s->regs[REG_SCSISIGI] = SCSI_SIG_MSG_IN;
+        s->regs[A_AIC7880_SCSIDATL] = 7; /* MESSAGE REJECT. */
+        s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_MSG_IN;
     } else {
         s->phase = AIC_PHASE_COMMAND;
-        s->regs[REG_SCSISIGI] = SCSI_SIG_COMMAND;
+        s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_COMMAND;
     }
     aic7880_pio_present(s);
     aic7880_update_scsi_irq(s);
@@ -1422,10 +1365,10 @@ static void aic7880_scsi_reset(AIC7880State *s)
     s->cdb_len = s->cdb_need = 0;
     s->command_dma_wait = false;
     s->command_fifo_stale = false;
-    s->regs[REG_SCSISEQ] = 1;
-    s->regs[REG_SCSISIGI] = 0;
-    s->regs[REG_SSTAT0] = 0;
-    s->regs[REG_SSTAT1] = 0x08 | (s->regs[REG_SSTAT1] & 0x04);
+    s->regs[A_AIC7880_SCSISEQ] = 1;
+    s->regs[A_AIC7880_SCSISIGI] = 0;
+    s->regs[A_AIC7880_SSTAT0] = 0;
+    s->regs[A_AIC7880_SSTAT1] = 0x08 | (s->regs[A_AIC7880_SSTAT1] & 0x04);
     aic7880_update_scsi_irq(s);
 }
 
@@ -1485,11 +1428,14 @@ static void aic7880_chip_reset(AIC7880State *s)
     s->peer_data_len = s->peer_data_pos = 0;
     s->maskable_break_pending = false;
     s->error_pending = false;
-    s->regs[REG_DFSTATUS] = DFS_FIFOQWDEMP | DFS_FIFOEMP;
-    s->regs[REG_SBLKCTL] = 0xc2; /* Selected native wide connection. */
-    s->regs[REG_SEQCTL] = 0x90;
-    s->regs[REG_BRKADDR1] = 0x80;
-    s->regs[REG_HCNTRL] = HOST_PAUSE | HOST_CHIPRST;
+    s->regs[A_AIC7880_DFSTATUS] =
+        R_AIC7880_DFSTATUS_FIFOQWDEMP_MASK |
+        R_AIC7880_DFSTATUS_FIFOEMP_MASK;
+    s->regs[A_AIC7880_SBLKCTL] = 0xc2; /* Selected native wide connection. */
+    s->regs[A_AIC7880_SEQCTL] = AIC7880_SEQCTL_RESET;
+    s->regs[A_AIC7880_BRKADDR1] = AIC7880_BRKADDR1_RESET;
+    s->regs[A_AIC7880_HCNTRL] = R_AIC7880_HCNTRL_PAUSE_MASK |
+                                R_AIC7880_HCNTRL_CHIPRST_MASK;
     s->seqaddr = 0;
     s->seqbyte = 0;
     pci_set_irq(PCI_DEVICE(s), 0);
@@ -1533,8 +1479,8 @@ static void aic7880_nexus_message(AIC7880State *s, uint8_t message)
 {
     s->peer_nexus_message = message;
     s->phase = AIC_PHASE_MSG_IN;
-    s->regs[REG_SCSISIGI] = SCSI_SIG_MSG_IN;
-    s->regs[REG_SCSIDATL] = message;
+    s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_MSG_IN;
+    s->regs[A_AIC7880_SCSIDATL] = message;
     aic7880_pio_present(s);
     aic7880_update_scsi_irq(s);
 }
@@ -1552,8 +1498,8 @@ static void aic7880_nexus_message_done(AIC7880State *s)
         s->signal_outputs = 0;
         aic7880_manual_clear(s);
         s->expected_phase = 0;
-        s->regs[REG_SCSISIGI] = 0;
-        s->regs[REG_SSTAT0] &= ~0x62;
+        s->regs[A_AIC7880_SCSISIGI] = 0;
+        s->regs[A_AIC7880_SSTAT0] &= ~0x62;
         aic7880_bus_free_qualify(s);
     } else {
         if (message == 2) { /* SAVE DATA POINTER. */
@@ -1565,7 +1511,7 @@ static void aic7880_nexus_message_done(AIC7880State *s)
             s->peer_nexus_disconnected = false; /* IDENTIFY accepted. */
         }
         s->phase = AIC_PHASE_DATA;
-        s->regs[REG_SCSISIGI] = s->peer_nexus_signal;
+        s->regs[A_AIC7880_SCSISIGI] = s->peer_nexus_signal;
     }
     aic7880_pio_present(s);
     aic7880_update_scsi_irq(s);
@@ -1590,7 +1536,7 @@ static unsigned aic7880_scb_index(AIC7880State *s, unsigned offset)
     unsigned pages = s->external_scb_ram ?
                      s->external_scb_size / AIC_SCB_PAGE_BYTES : AIC_SCB_PAGES;
 
-    return (s->regs[REG_SCBPTR] % pages) * AIC_SCB_PAGE_BYTES + offset;
+    return (s->regs[A_AIC7880_SCBPTR] % pages) * AIC_SCB_PAGE_BYTES + offset;
 }
 
 static uint8_t aic7880_scb_parity(uint8_t value)
@@ -1602,7 +1548,7 @@ static bool aic7880_scb_parity_bad(AIC7880State *s, unsigned index)
 {
     return s->external_scb_width == 9 &&
            (PCI_DEVICE(s)->config[0x40] & 0x10) &&
-           (s->regs[REG_DSCOMMAND] & 0x20) &&
+           (s->regs[A_AIC7880_DSCOMMAND] & 0x20) &&
            s->scb_parity[index] != aic7880_scb_parity(s->scb_ram[index]);
 }
 
@@ -1612,10 +1558,10 @@ static void aic7880_check_scb_parity(AIC7880State *s, unsigned index)
         return;
     }
     s->error |= 0x20;
-    if (!(s->regs[REG_SEQCTL] & SEQ_FAILDIS)) {
+    if (!(s->regs[A_AIC7880_SEQCTL] & R_AIC7880_SEQCTL_FAILDIS_MASK)) {
         s->parity_break_pending = true;
-        s->regs[REG_INTSTAT] |= 8;
-        s->regs[REG_HCNTRL] |= HOST_PAUSE;
+        s->regs[A_AIC7880_INTSTAT] |= 8;
+        s->regs[A_AIC7880_HCNTRL] |= R_AIC7880_HCNTRL_PAUSE_MASK;
         aic7880_seq_stop(s, "pause");
     }
     aic7880_update_irq(s);
@@ -1643,14 +1589,14 @@ static void aic7880_pio_advance(AIC7880State *s)
         if (s->peer_message_pos == ARRAY_SIZE(s->peer_messages)) {
             s->peer_messages_active = false;
             s->phase = AIC_PHASE_DATA;
-            s->regs[REG_SCSISIGI] = s->peer_nexus_signal;
+            s->regs[A_AIC7880_SCSISIGI] = s->peer_nexus_signal;
             aic7880_pio_present(s);
         } else if (s->peer_message_hold) {
             /* Withhold REQ while retaining the previous latch/readiness. */
-            s->regs[REG_SCSISIGI] &= ~2;
-            s->regs[REG_SSTAT1] &= ~0x11;
+            s->regs[A_AIC7880_SCSISIGI] &= ~2;
+            s->regs[A_AIC7880_SSTAT1] &= ~0x11;
         } else {
-            s->regs[REG_SCSIDATL] = s->peer_messages[s->peer_message_pos];
+            s->regs[A_AIC7880_SCSIDATL] = s->peer_messages[s->peer_message_pos];
             aic7880_pio_present(s);
         }
         aic7880_update_scsi_irq(s);
@@ -1660,15 +1606,15 @@ static void aic7880_pio_advance(AIC7880State *s)
         aic7880_nexus_message_done(s);
     } else if (s->phase == AIC_PHASE_STATUS) {
         s->phase = AIC_PHASE_MSG_IN;
-        s->regs[REG_SCSISIGI] = SCSI_SIG_MSG_IN;
-        s->regs[REG_SCSIDATL] = 0; /* Command Complete. */
+        s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_MSG_IN;
+        s->regs[A_AIC7880_SCSIDATL] = 0; /* Command Complete. */
         aic7880_pio_present(s);
         aic7880_update_scsi_irq(s);
     } else if (s->phase == AIC_PHASE_MSG_IN && s->message_resume_command) {
         s->message_resume_command = false;
         s->message_out_len = 0;
         s->phase = AIC_PHASE_COMMAND;
-        s->regs[REG_SCSISIGI] = SCSI_SIG_COMMAND;
+        s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_COMMAND;
         aic7880_pio_present(s);
         aic7880_update_scsi_irq(s);
     } else if (s->phase == AIC_PHASE_MSG_IN) {
@@ -1680,8 +1626,8 @@ static void aic7880_pio_advance(AIC7880State *s)
         s->identify_seen = false;
         s->message_out_len = 0;
         s->message_resume_command = false;
-        s->regs[REG_SCSISIGI] = 0;
-        s->regs[REG_SSTAT0] &= ~0x62;
+        s->regs[A_AIC7880_SCSISIGI] = 0;
+        s->regs[A_AIC7880_SSTAT0] &= ~0x62;
         s->selected = false;
         aic7880_release_identity(s);
         s->lun = 0;
@@ -1695,9 +1641,9 @@ static void aic7880_pio_advance(AIC7880State *s)
 static bool aic7880_manual_admitted(AIC7880State *s)
 {
     if (!s->selected ||
-        ((s->regs[REG_SXFRCTL0] & 8) &&
+        ((s->regs[A_AIC7880_SXFRCTL0] & 8) &&
          s->phase != AIC_PHASE_STATUS && s->phase != AIC_PHASE_MSG_IN) ||
-        (s->regs[REG_DFCNTRL] & 0x38) || s->peer_reselection ||
+        (s->regs[A_AIC7880_DFCNTRL] & 0x38) || s->peer_reselection ||
         s->peer_nexus_disconnected || s->peer_data_in_pending ||
         s->peer_faulted_command ||
         (s->phase != AIC_PHASE_DATA && s->phase != AIC_PHASE_STATUS &&
@@ -1707,7 +1653,7 @@ static bool aic7880_manual_admitted(AIC7880State *s)
     }
     if (s->phase == AIC_PHASE_DATA &&
         (s->host_fifo_len || s->host_dma_active || s->host_request_pending ||
-         (s->regs[REG_SCSIRATE] & 0x8f))) {
+         (s->regs[A_AIC7880_SCSIRATE] & 0x8f))) {
         aic7880_error(s, "manual DATA conflicts with FIFO, DMA or mode");
         return false;
     }
@@ -1729,14 +1675,14 @@ static uint8_t aic7880_bus_data(AIC7880State *s)
     if (s->phase == AIC_PHASE_DATA) {
         return scsi_req_get_buf(s->req)[s->scsi_data_pos];
     }
-    return s->regs[REG_SCSIDATL];
+    return s->regs[A_AIC7880_SCSIDATL];
 }
 
 static void aic7880_signal_write(AIC7880State *s, uint8_t val)
 {
     bool rising = (val & 1) && !(s->signal_outputs & 1);
     bool falling = !(val & 1) && (s->signal_outputs & 1);
-    bool new_atn = (val & SCSI_SIG_ATN) && !s->initiator_atn;
+    bool new_atn = (val & R_AIC7880_SCSISIGI_ATNI_MASK) && !s->initiator_atn;
 
     if (new_atn && (!s->selected || s->peer_nexus_disconnected ||
                     s->req || s->cdb_len ||
@@ -1746,12 +1692,12 @@ static void aic7880_signal_write(AIC7880State *s, uint8_t val)
         return;
     }
     if (rising && (!aic7880_manual_admitted(s) ||
-                   !(s->regs[REG_SCSISIGI] & 2) ||
+                   !(s->regs[A_AIC7880_SCSISIGI] & 2) ||
                    (!aic7880_incoming(s) && !s->manual_valid))) {
         aic7880_error(s, "manual ACK without a sampled or staged request");
         return;
     }
-    s->expected_phase = val & 0xe0;
+    s->expected_phase = val & AIC7880_PHASE_MASK;
     aic7880_pio_phase(s);
     if (new_atn) {
         s->initiator_atn = true;
@@ -1760,12 +1706,12 @@ static void aic7880_signal_write(AIC7880State *s, uint8_t val)
             s->identify_seen = true;
             s->message_out_len = 0;
             s->message_resume_command = false;
-            s->regs[REG_SCSISIGI] = SCSI_SIG_MSG_OUT;
+            s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_MSG_OUT;
             aic7880_pio_present(s);
         }
     }
     /* A new expected phase qualifies this ACK before it can consume data. */
-    if (rising && (s->regs[REG_SSTAT1] & 0x10)) {
+    if (rising && (s->regs[A_AIC7880_SSTAT1] & 0x10)) {
         s->signal_outputs = val & 0x0c;
         aic7880_update_scsi_irq(s);
         return;
@@ -1782,11 +1728,11 @@ static void aic7880_signal_write(AIC7880State *s, uint8_t val)
             }
             s->scsi_data_pos++;
         }
-        s->regs[REG_SCSISIGI] &= ~2;
-        s->regs[REG_SSTAT1] &= ~0x11;
+        s->regs[A_AIC7880_SCSISIGI] &= ~2;
+        s->regs[A_AIC7880_SSTAT1] &= ~0x11;
         /* Explicit ACK is not a data-latch access. */
-        if (!(s->regs[REG_SXFRCTL0] & 8)) {
-            s->regs[REG_SSTAT0] &= ~2;
+        if (!(s->regs[A_AIC7880_SXFRCTL0] & 8)) {
+            s->regs[A_AIC7880_SSTAT0] &= ~2;
         }
     } else if (falling) {
         aic7880_manual_clear(s);
@@ -1799,7 +1745,7 @@ static uint8_t aic7880_dscommand(AIC7880State *s)
 {
     uint16_t cmd = pci_get_word(PCI_DEVICE(s)->config + PCI_COMMAND);
 
-    return (s->regs[REG_DSCOMMAND] & 0xf0) |
+    return (s->regs[A_AIC7880_DSCOMMAND] & 0xf0) |
            ((cmd & PCI_COMMAND_MASTER) ? 1 : 0) |
            ((cmd & PCI_COMMAND_INVALIDATE) ? 2 : 0) |
            ((cmd & PCI_COMMAND_PARITY) ? 4 : 0) |
@@ -1809,7 +1755,7 @@ static uint8_t aic7880_dscommand(AIC7880State *s)
 /* No SEEPROM and no other port user: granted at once, MD0 pulled up. */
 static uint8_t aic7880_seectl(AIC7880State *s)
 {
-    uint8_t ctl = s->regs[REG_SEECTL] & 0x2e;
+    uint8_t ctl = s->regs[A_AIC7880_SEECTL] & 0x2e;
 
     return ctl | 0x10 | ((ctl & 0x20) ? 0x01 : 0x40);
 }
@@ -1819,22 +1765,24 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
     AIC7880State *s = opaque;
 
     addr &= AIC_REG_SPACE - 1;
-    if (addr == REG_HCNTRL || addr == REG_INTSTAT ||
-        addr == REG_ERROR || addr == REG_QOUTCNT) {
-        uint8_t value = addr == REG_QOUTCNT ? s->qout_count :
-                        addr == REG_ERROR ? aic7880_error_status(s) :
+    if (addr == A_AIC7880_HCNTRL || addr == A_AIC7880_INTSTAT ||
+        addr == A_AIC7880_ERROR || addr == A_AIC7880_QOUTCNT) {
+        uint8_t value = addr == A_AIC7880_QOUTCNT ? s->qout_count :
+                        addr == A_AIC7880_ERROR ? aic7880_error_status(s) :
                         s->regs[addr];
 
         trace_aic7880_host_reg(PCI_DEVICE(s)->devfn, false, addr, value,
                                ldl_le_p(&s->regs[0x88]),
                                aic7880_count(s, 0x8c),
-                               s->regs[REG_DFCNTRL], s->regs[REG_INTSTAT]);
+                               s->regs[A_AIC7880_DFCNTRL],
+                               s->regs[A_AIC7880_INTSTAT]);
     }
 
-    if (addr == REG_SCSIDATL) {
+    if (addr == A_AIC7880_SCSIDATL) {
         uint8_t data;
 
-        if (!s->running && !(s->regs[REG_HCNTRL] & HOST_PAUSE)) {
+        if (!s->running &&
+            !(s->regs[A_AIC7880_HCNTRL] & R_AIC7880_HCNTRL_PAUSE_MASK)) {
             aic7880_error(s, "unpaused host SCSIDATL read");
             return 0xff;
         }
@@ -1844,19 +1792,19 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
             return 0xff;
         }
         if ((s->signal_outputs & 1) && s->manual_valid) {
-            if (s->regs[REG_SXFRCTL0] & 8) {
-                s->regs[REG_SSTAT0] &= ~2;
+            if (s->regs[A_AIC7880_SXFRCTL0] & 8) {
+                s->regs[A_AIC7880_SSTAT0] &= ~2;
             }
             return s->manual_data;
         }
-        if (!s->selected || !(s->regs[REG_SCSISIGI] & 2)) {
+        if (!s->selected || !(s->regs[A_AIC7880_SCSISIGI] & 2)) {
             aic7880_error(s, "input data latch without target REQ");
             return 0xff;
         }
-        if (!(s->regs[REG_SXFRCTL0] & 8)) {
+        if (!(s->regs[A_AIC7880_SXFRCTL0] & 8)) {
             if (!aic7880_manual_admitted(s) ||
                 (!(s->signal_outputs & 1) &&
-                 !(s->regs[REG_SCSISIGI] & 2))) {
+                 !(s->regs[A_AIC7880_SCSISIGI] & 2))) {
                 aic7880_error(s, "manual input without target REQ");
                 return 0xff;
             }
@@ -1867,7 +1815,7 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
             }
             return data;
         }
-        data = s->regs[REG_SCSIDATL];
+        data = s->regs[A_AIC7880_SCSIDATL];
         if (s->phase == AIC_PHASE_DATA) {
             aic7880_error(s, "automatic DATA PIO is unsupported");
             return 0xff;
@@ -1875,100 +1823,103 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
         if (aic7880_pio_enabled(s)) {
             if (s->test_peer && s->peer_messages_active) {
                 /* A held peer need not publish a replacement request. */
-                s->regs[REG_SSTAT0] &= ~2;
+                s->regs[A_AIC7880_SSTAT0] &= ~2;
             }
             aic7880_pio_advance(s);
         }
         return data;
     }
-    if (addr >= REG_SCB_BASE &&
-        addr < REG_SCB_BASE + AIC_SCB_PAGE_BYTES) {
-        unsigned offset = (s->regs[REG_SCBCNT] & 0x80) ?
-                          s->regs[REG_SCBCNT] & 0x1f : addr - REG_SCB_BASE;
+    if (addr >= A_AIC7880_SCB &&
+        addr < A_AIC7880_SCB + AIC_SCB_PAGE_BYTES) {
+        unsigned offset = (s->regs[A_AIC7880_SCBCNT] & 0x80) ?
+                          s->regs[A_AIC7880_SCBCNT] & 0x1f :
+                          addr - A_AIC7880_SCB;
         unsigned index = aic7880_scb_index(s, offset);
         uint8_t data = s->scb_ram[index];
 
         if (s->external_scb_ram) {
             aic7880_check_scb_parity(s, index);
         }
-        if (s->regs[REG_SCBCNT] & 0x80) {
-            s->regs[REG_SCBCNT] = 0x80 | ((offset + 1) & 0x1f);
+        if (s->regs[A_AIC7880_SCBCNT] & 0x80) {
+            s->regs[A_AIC7880_SCBCNT] = 0x80 | ((offset + 1) & 0x1f);
         }
         return data;
     }
-    if ((addr >= REG_SHADDR && addr < REG_SHADDR + 4) ||
+    if ((addr >= A_AIC7880_SHADDR && addr < A_AIC7880_SHADDR + 4) ||
         (addr >= 0x88 && addr <= 0x8e) ||
-        addr == REG_DFCNTRL ||
+        addr == A_AIC7880_DFCNTRL ||
         (addr >= 0x20 && addr <= 0x5f)) {
         return s->regs[addr];
     }
-    if (addr == REG_DFSTATUS) {
+    if (addr == A_AIC7880_DFSTATUS) {
         aic7880_fifo_status(s);
         trace_aic7880_host_reg(PCI_DEVICE(s)->devfn, false, addr,
                                s->regs[addr],
                                ldl_le_p(&s->regs[0x88]),
                                aic7880_count(s, 0x8c),
-                               s->regs[REG_DFCNTRL], s->regs[REG_INTSTAT]);
+                               s->regs[A_AIC7880_DFCNTRL],
+                               s->regs[A_AIC7880_INTSTAT]);
         return s->regs[addr];
     }
     switch (addr) {
-    case REG_DSIDENT ... REG_DSIDENT + 3:
-        return PCI_DEVICE(s)->config[addr - REG_DSIDENT];
-    case REG_DSCOMMAND:
+    case A_AIC7880_DSVENDID0 ... A_AIC7880_DSDEVID1:
+        return PCI_DEVICE(s)->config[addr - A_AIC7880_DSVENDID0];
+    case A_AIC7880_DSCOMMAND:
         return aic7880_dscommand(s);
-    case REG_BRDCTL:
+    case A_AIC7880_BRDCTL:
         /* With BRDRW set, BRDDAT[7:5] read the undriven board pins. */
         return s->regs[addr] & ((s->regs[addr] & 4) ? 0x1c : 0xfc);
-    case REG_SEECTL:
+    case A_AIC7880_SEECTL:
         return aic7880_seectl(s);
-    case REG_SLEEPCTL:
+    case A_AIC7880_SLEEPCTL:
         qemu_log_mask(LOG_UNIMP,
                       "aic7880: read of SLEEPCTL at 0x1c\n");
         return 0;
-    case REG_ALLONES:
+    case A_AIC7880_ALLONES:
         return 0xff;
-    case REG_ALLZEROS:
+    case A_AIC7880_ALLZEROS:
         return 0;
-    case REG_FUNCTION1:
+    case A_AIC7880_FUNCTION1:
         return 1u << ((s->regs[addr] >> 4) & 7);
-    case REG_SCSISIGI:
+    case A_AIC7880_SCSISIGI:
         return s->regs[addr] | s->signal_outputs |
-               (s->initiator_atn ? SCSI_SIG_ATN : 0);
-    case REG_SCSISEQ:
-    case REG_SXFRCTL0:
-    case REG_SXFRCTL1:
-    case REG_SCSIID:
-    case REG_STCNT:
-    case REG_STCNT + 1:
-    case REG_STCNT + 2:
-    case REG_SCSIRATE:
-    case REG_SSTAT1:
-    case REG_SIMODE0:
-    case REG_SIMODE1:
-    case REG_SBLKCTL:
-    case REG_SEQCTL:
-    case REG_ACCUM:
-    case REG_SINDEX:
-    case REG_DINDEX:
-    case REG_FLAGS:
-    case REG_BRKADDR0:
-    case REG_BRKADDR1:
-    case REG_HCNTRL:
-    case REG_SCBPTR:
-    case REG_SCBCNT:
-    case REG_INTSTAT:
+               (s->initiator_atn ? R_AIC7880_SCSISIGI_ATNI_MASK : 0);
+    case A_AIC7880_SCSISEQ:
+    case A_AIC7880_SXFRCTL0:
+    case A_AIC7880_SXFRCTL1:
+    case A_AIC7880_SCSIID:
+    case A_AIC7880_STCNT:
+    case A_AIC7880_STCNT + 1:
+    case A_AIC7880_STCNT + 2:
+    case A_AIC7880_SCSIRATE:
+    case A_AIC7880_SSTAT1:
+    case A_AIC7880_SIMODE0:
+    case A_AIC7880_SIMODE1:
+    case A_AIC7880_SBLKCTL:
+    case A_AIC7880_SEQCTL:
+    case A_AIC7880_ACCUM:
+    case A_AIC7880_SINDEX:
+    case A_AIC7880_DINDEX:
+    case A_AIC7880_FLAGS:
+    case A_AIC7880_BRKADDR0:
+    case A_AIC7880_BRKADDR1:
+    case A_AIC7880_HCNTRL:
+    case A_AIC7880_SCBPTR:
+    case A_AIC7880_SCBCNT:
+    case A_AIC7880_INTSTAT:
         return s->regs[addr];
-    case REG_SSTAT0:
+    case A_AIC7880_SSTAT0:
         aic7880_dma_done(s);
         return s->regs[addr];
-    case REG_SCSIBUSL:
-        if (!s->running && !(s->regs[REG_HCNTRL] & HOST_PAUSE)) {
+    case A_AIC7880_SCSIBUSL:
+        if (!s->running &&
+            !(s->regs[A_AIC7880_HCNTRL] & R_AIC7880_HCNTRL_PAUSE_MASK)) {
             aic7880_error(s, "unpaused host SCSIBUSL read");
             return 0xff;
         }
         if (s->phase == AIC_PHASE_DATA && aic7880_incoming(s) &&
             aic7880_manual_admitted(s) &&
-            ((s->signal_outputs & 1) || (s->regs[REG_SCSISIGI] & 2))) {
+            ((s->signal_outputs & 1) || (s->regs[A_AIC7880_SCSISIGI] & 2))) {
             return aic7880_bus_data(s);
         }
         if (s->selected &&
@@ -1976,16 +1927,16 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
             if ((s->signal_outputs & 1) && s->manual_valid) {
                 return s->manual_data;
             }
-            if (s->regs[REG_SCSISIGI] & 2) {
-                return s->regs[REG_SCSIDATL];
+            if (s->regs[A_AIC7880_SCSISIGI] & 2) {
+                return s->regs[A_AIC7880_SCSIDATL];
             }
         }
         aic7880_error(s, "unqualified SCSIBUSL data");
         return 0xff;
-    case REG_DSPCISTATUS:
+    case A_AIC7880_DSPCISTATUS:
         return (s->regs[addr] & 0xc0) | aic7880_pci_status(s);
-    case REG_SEQRAM:
-        if (!(s->regs[REG_SEQCTL] & SEQ_LOADRAM) ||
+    case A_AIC7880_SEQRAM:
+        if (!(s->regs[A_AIC7880_SEQCTL] & R_AIC7880_SEQCTL_LOADRAM_MASK) ||
             s->seqaddr >= AIC_SEQ_INSNS) {
             return 0xff;
         }
@@ -1995,11 +1946,11 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
             s->seqaddr++;
         }
         return s->seqram[addr];
-    case REG_SEQADDR0:
+    case A_AIC7880_SEQADDR0:
         return s->seqaddr & 0xff;
-    case REG_SEQADDR1:
+    case A_AIC7880_SEQADDR1:
         return (s->seqaddr >> 8) & 1;
-    case REG_STACK: {
+    case A_AIC7880_STACK: {
         uint8_t data = s->return_pc[s->return_ptr] >> (8 * s->stack_byte);
 
         if (s->stack_byte) {
@@ -2008,11 +1959,11 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
         s->stack_byte ^= 1;
         return data;
     }
-    case REG_ERROR:
+    case A_AIC7880_ERROR:
         return aic7880_error_status(s);
-    case REG_HCNT_RSVD:
+    case A_AIC7880_RSVD_8F:
         return 0;
-    case REG_DFDAT:
+    case A_AIC7880_DFDAT:
         if (!aic7880_host_fifo_accessible(s)) {
             aic7880_error(s, "DFDAT mixed with SCSI data path");
             return 0xff;
@@ -2027,7 +1978,7 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
         aic7880_fifo_status(s);
         aic7880_host_dma(s);
         return data;
-    case REG_QOUTFIFO:
+    case A_AIC7880_QOUTFIFO:
         if (s->qout_count) {
             uint8_t id = s->qout[s->qout_head];
 
@@ -2036,11 +1987,11 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
             return id;
         }
         return 0xff;
-    case REG_QOUTCNT:
+    case A_AIC7880_QOUTCNT:
         return s->qout_count;
-    case REG_QINCNT:
+    case A_AIC7880_QINCNT:
         return s->qin_count;
-    case REG_DINDIR:
+    case A_AIC7880_DINDIR:
         qemu_log_mask(LOG_UNIMP,
                       "aic7880: host read of DINDIR is unsupported\n");
         aic7880_stop_diagnostic(s);
@@ -2071,26 +2022,28 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
     uint8_t val = value;
 
     addr &= AIC_REG_SPACE - 1;
-    if (s->running && (addr == REG_SINDEX || addr == REG_DINDEX ||
-                       addr == REG_SCBPTR || addr == REG_SCBCNT)) {
+    if (s->running && (addr == A_AIC7880_SINDEX || addr == A_AIC7880_DINDEX ||
+                       addr == A_AIC7880_SCBPTR || addr == A_AIC7880_SCBCNT)) {
         uint16_t at = s->seqaddr - 1;
 
         trace_aic7880_seq_index_write(PCI_DEVICE(s)->devfn, at,
             ldl_le_p(&s->seqram[at * 4]), addr, val,
-            s->regs[REG_SCBPTR], s->regs[REG_SCBCNT]);
+            s->regs[A_AIC7880_SCBPTR], s->regs[A_AIC7880_SCBCNT]);
     }
     if ((addr >= 0x88 && addr <= 0x8e) ||
-        addr == REG_DFCNTRL || addr == REG_HCNTRL) {
+        addr == A_AIC7880_DFCNTRL || addr == A_AIC7880_HCNTRL) {
         trace_aic7880_host_reg(PCI_DEVICE(s)->devfn, true, addr, val,
                                ldl_le_p(&s->regs[0x88]),
                                aic7880_count(s, 0x8c),
-                               s->regs[REG_DFCNTRL], s->regs[REG_INTSTAT]);
+                               s->regs[A_AIC7880_DFCNTRL],
+                               s->regs[A_AIC7880_INTSTAT]);
     }
 
-    if (addr >= REG_SCB_BASE &&
-        addr < REG_SCB_BASE + AIC_SCB_PAGE_BYTES) {
-        unsigned offset = (s->regs[REG_SCBCNT] & 0x80) ?
-                          s->regs[REG_SCBCNT] & 0x1f : addr - REG_SCB_BASE;
+    if (addr >= A_AIC7880_SCB &&
+        addr < A_AIC7880_SCB + AIC_SCB_PAGE_BYTES) {
+        unsigned offset = (s->regs[A_AIC7880_SCBCNT] & 0x80) ?
+                          s->regs[A_AIC7880_SCBCNT] & 0x1f :
+                          addr - A_AIC7880_SCB;
 
         unsigned index = aic7880_scb_index(s, offset);
 
@@ -2098,52 +2051,52 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         if (s->external_scb_ram && s->external_scb_width == 9) {
             s->scb_parity[index] = aic7880_scb_parity(val);
         }
-        if (s->regs[REG_SCBCNT] & 0x80) {
-            s->regs[REG_SCBCNT] = 0x80 | ((offset + 1) & 0x1f);
+        if (s->regs[A_AIC7880_SCBCNT] & 0x80) {
+            s->regs[A_AIC7880_SCBCNT] = 0x80 | ((offset + 1) & 0x1f);
         }
         return;
     }
     if ((addr >= 0x20 && addr <= 0x5f) ||
-        (addr >= REG_SHADDR && addr < REG_SHADDR + 4) ||
+        (addr >= A_AIC7880_SHADDR && addr < A_AIC7880_SHADDR + 4) ||
         (addr >= 0x88 && addr <= 0x8e) ||
-        (addr >= REG_STCNT && addr < REG_STCNT + 3)) {
+        (addr >= A_AIC7880_STCNT && addr < A_AIC7880_STCNT + 3)) {
         s->regs[addr] = val;
         if (addr >= 0x88 && addr <= 0x8b) {
-            s->regs[REG_SHADDR + addr - 0x88] = val;
+            s->regs[A_AIC7880_SHADDR + addr - 0x88] = val;
         }
-        if (addr >= REG_STCNT && addr < REG_STCNT + 3) {
-            if (aic7880_count(s, REG_STCNT)) {
-                s->regs[REG_SSTAT0] &= ~0x04;
+        if (addr >= A_AIC7880_STCNT && addr < A_AIC7880_STCNT + 3) {
+            if (aic7880_count(s, A_AIC7880_STCNT)) {
+                s->regs[A_AIC7880_SSTAT0] &= ~0x04;
             } else if (aic7880_command_dma_owned(s) &&
-                       (s->regs[REG_DFCNTRL] & 0x10)) {
-                s->regs[REG_SSTAT0] |= 0x04;
+                       (s->regs[A_AIC7880_DFCNTRL] & 0x10)) {
+                s->regs[A_AIC7880_SSTAT0] |= 0x04;
             }
             aic7880_dma_done(s);
             aic7880_update_scsi_irq(s);
         }
         if (addr >= 0x8c && addr <= 0x8e && aic7880_count(s, 0x8c)) {
-            s->regs[REG_DFSTATUS] &= ~DFS_HDONE;
+            s->regs[A_AIC7880_DFSTATUS] &= ~R_AIC7880_DFSTATUS_HDONE_MASK;
             aic7880_dma_done(s);
         }
         return;
     }
     switch (addr) {
-    case REG_DSIDENT ... REG_DSIDENT + 3:
+    case A_AIC7880_DSVENDID0 ... A_AIC7880_DSDEVID1:
         qemu_log_mask(LOG_GUEST_ERROR,
                       "aic7880: write to read-only register 0x%02" HWADDR_PRIx
                       "\n", addr);
         break;
-    case REG_BRDCTL:
+    case A_AIC7880_BRDCTL:
         s->regs[addr] = val & 0xfc;
         break;
-    case REG_SEECTL:
+    case A_AIC7880_SEECTL:
         s->regs[addr] = val & 0x2e;
         break;
-    case REG_SLEEPCTL:
+    case A_AIC7880_SLEEPCTL:
         qemu_log_mask(LOG_UNIMP,
                       "aic7880: write to SLEEPCTL at 0x1c\n");
         break;
-    case REG_DSCOMMAND:
+    case A_AIC7880_DSCOMMAND:
         /* Bits 3:0 mirror PCI COMMAND; only MPARCKEN of 7:4 is modelled. */
         if (val & 0xd0) {
             aic7880_error(s, "unsupported DSCOMMAND control");
@@ -2151,20 +2104,20 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
             s->regs[addr] = val & 0xf0;
         }
         break;
-    case REG_SCSIRATE:
+    case A_AIC7880_SCSIRATE:
         s->regs[addr] = val;
         break;
-    case REG_SSTAT0: /* CLRSINT0 on writes. */
-        s->regs[REG_SSTAT0] &= ~(val & 0x7a);
+    case A_AIC7880_CLRSINT0:
+        s->regs[A_AIC7880_SSTAT0] &= ~(val & 0x7a);
         aic7880_update_scsi_irq(s);
         break;
-    case REG_SSTAT1: /* CLRSINT1 on writes. */
-        s->regs[REG_SSTAT1] &= ~(val & 0xef);
+    case A_AIC7880_CLRSINT1:
+        s->regs[A_AIC7880_SSTAT1] &= ~(val & 0xef);
         if (val & 1) {
-            s->regs[REG_SSTAT1] &= ~0x10;
+            s->regs[A_AIC7880_SSTAT1] &= ~0x10;
         }
         if ((val & 0x04) && s->peer_last_parity_bad) {
-            s->regs[REG_SSTAT1] |= 0x04;
+            s->regs[A_AIC7880_SSTAT1] |= 0x04;
         }
         if (val & 0x40) {
             s->initiator_atn = false;
@@ -2172,7 +2125,7 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         }
         aic7880_update_scsi_irq(s);
         break;
-    case REG_SIMODE0:
+    case A_AIC7880_SIMODE0:
         if (val & ~0x66) {
             aic7880_error(s, "unsupported SIMODE0 event mask");
             break;
@@ -2180,7 +2133,7 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         s->regs[addr] = val;
         aic7880_update_scsi_irq(s);
         break;
-    case REG_SIMODE1:
+    case A_AIC7880_SIMODE1:
         if (val & ~0xbd) {
             aic7880_error(s, "unsupported SIMODE1 event mask");
             break;
@@ -2188,7 +2141,7 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         s->regs[addr] = val;
         aic7880_update_scsi_irq(s);
         break;
-    case REG_SXFRCTL0: {
+    case A_AIC7880_SXFRCTL0: {
         bool pio_was_enabled = s->regs[addr] & 8;
 
         if (val & ~0x9a) {
@@ -2199,24 +2152,24 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
             aic7880_error(s, "PIO mode change during a manual byte");
             break;
         }
-        if ((val & SXFR_CLRCHN) &&
-            ((s->signal_outputs & 1) || (s->regs[REG_DFCNTRL] & 0x30))) {
+        if ((val & R_AIC7880_SXFRCTL0_CLRCHN_MASK) &&
+            ((s->signal_outputs & 1) || (s->regs[A_AIC7880_DFCNTRL] & 0x30))) {
             aic7880_error(s, "channel clear during ACK or SCSI DMA");
             break;
         }
-        if (val & SXFR_CLRSTCNT) {
-            memset(&s->regs[REG_STCNT], 0, 3);
-            memset(&s->regs[REG_SHADDR], 0, 4);
-            s->regs[REG_SSTAT0] &= ~0x04;
+        if (val & R_AIC7880_SXFRCTL0_CLRSTCNT_MASK) {
+            memset(&s->regs[A_AIC7880_STCNT], 0, 3);
+            memset(&s->regs[A_AIC7880_SHADDR], 0, 4);
+            s->regs[A_AIC7880_SSTAT0] &= ~0x04;
         }
-        if (val & SXFR_CLRCHN) {
+        if (val & R_AIC7880_SXFRCTL0_CLRCHN_MASK) {
             /* The target request and PCI FIFO have separate ownership. */
             aic7880_manual_clear(s);
         }
         /* DFON is a latch; REQ#/ACK# filter timing is not modeled. */
         s->regs[addr] = val & 0x88;
         if (!(val & 0x08)) {
-            s->regs[REG_SSTAT0] &= ~0x02;
+            s->regs[A_AIC7880_SSTAT0] &= ~0x02;
             if (pio_was_enabled && s->phase == AIC_PHASE_DATA) {
                 aic7880_pio_present(s);
             }
@@ -2229,7 +2182,7 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         aic7880_update_scsi_irq(s);
         break;
     }
-    case REG_SXFRCTL1: {
+    case A_AIC7880_SXFRCTL1: {
         uint8_t old = s->regs[addr];
 
         if (val & ~0x3f) {
@@ -2244,20 +2197,21 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         aic7880_selection_timer_update(s, old);
         break;
     }
-    case REG_SCSISIGI: /* SCSISIGO on writes. */
-        if (!s->running && !(s->regs[REG_HCNTRL] & HOST_PAUSE)) {
+    case A_AIC7880_SCSISIGO:
+        if (!s->running &&
+            !(s->regs[A_AIC7880_HCNTRL] & R_AIC7880_HCNTRL_PAUSE_MASK)) {
             aic7880_error(s, "unpaused host SCSISIGO write");
             break;
         }
         aic7880_signal_write(s, val);
         aic7880_process_scsi_data(s);
         break;
-    case REG_SBLKCTL:
+    case A_AIC7880_SBLKCTL:
         if (val & ~0xea) {
             aic7880_error(s, "unsupported SBLKCTL control");
             break;
         }
-        if (((val ^ s->regs[addr]) & SBLK_SELWIDE) &&
+        if (((val ^ s->regs[addr]) & R_AIC7880_SBLKCTL_SELWIDE_MASK) &&
             (s->identity_valid || s->req || s->peer_reselection ||
              s->phase == AIC_PHASE_DATA)) {
             aic7880_error(s, "connection width change on an occupied bus");
@@ -2265,7 +2219,7 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         }
         s->regs[addr] = val & ~0x08; /* SELBUSB is inert on one channel. */
         break;
-    case REG_DFCNTRL: {
+    case A_AIC7880_DFCNTRL: {
         bool command_was_owned = aic7880_command_dma_owned(s);
 
         if ((val & 0x38) && aic7880_manual_busy(s)) {
@@ -2280,19 +2234,19 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         if (s->regs[addr] & 0x38) {
             val = (val & ~0x04) | (s->regs[addr] & 0x04);
         }
-        if ((s->regs[addr] & DFC_FIFOFLUSH) &&
+        if ((s->regs[addr] & R_AIC7880_DFCNTRL_FIFOFLUSH_MASK) &&
             s->host_fifo_len &&
-            !(val & (DFC_FIFORESET | 0x04))) {
-            val |= DFC_FIFOFLUSH;
+            !(val & (R_AIC7880_DFCNTRL_FIFORESET_MASK | 0x04))) {
+            val |= R_AIC7880_DFCNTRL_FIFOFLUSH_MASK;
         }
         if (!(val & 0x10)) {
-            s->regs[REG_SSTAT0] &= ~4;
+            s->regs[A_AIC7880_SSTAT0] &= ~4;
         }
-        s->regs[addr] = val & ~DFC_FIFORESET;
+        s->regs[addr] = val & ~R_AIC7880_DFCNTRL_FIFORESET_MASK;
         if (command_was_owned != aic7880_command_dma_owned(s)) {
             aic7880_pio_present(s);
         }
-        if (val & DFC_FIFORESET) {
+        if (val & R_AIC7880_DFCNTRL_FIFORESET_MASK) {
             /* A reset drops only the SCSI path's bytes with its request. */
             if (s->host_fifo_len && s->host_fifo_scsi && s->req &&
                 !s->command_fifo_stale && !s->command_dma_wait) {
@@ -2303,14 +2257,15 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
             s->host_fifo_len = 0;
             s->command_fifo_stale = false;
             s->host_request_pending = false;
-            s->regs[REG_DFSTATUS] =
-                (s->regs[REG_DFSTATUS] & ~DFS_HDONE) |
-                DFS_FIFOQWDEMP | DFS_FIFOEMP;
+            s->regs[A_AIC7880_DFSTATUS] =
+                (s->regs[A_AIC7880_DFSTATUS] & ~R_AIC7880_DFSTATUS_HDONE_MASK) |
+                R_AIC7880_DFSTATUS_FIFOQWDEMP_MASK |
+                R_AIC7880_DFSTATUS_FIFOEMP_MASK;
             aic7880_fifo_status(s);
         }
-        if ((val & DFC_FIFOFLUSH) &&
+        if ((val & R_AIC7880_DFCNTRL_FIFOFLUSH_MASK) &&
             (!s->host_fifo_len || (s->regs[addr] & 0x04))) {
-            s->regs[addr] &= ~DFC_FIFOFLUSH;
+            s->regs[addr] &= ~R_AIC7880_DFCNTRL_FIFOFLUSH_MASK;
         }
         if (s->phase == AIC_PHASE_DATA && (val & 0x38)) {
             aic7880_pio_present(s);
@@ -2320,7 +2275,7 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         aic7880_update_scsi_irq(s);
         break;
     }
-    case REG_DFDAT: {
+    case A_AIC7880_DFDAT: {
         bool cdb_fifo = aic7880_cdb_fifo_writable(s);
         bool cdb_sent = s->cdb_need && s->cdb_len == s->cdb_need;
 
@@ -2343,18 +2298,18 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         aic7880_host_dma(s);
         break;
     }
-    case REG_SCSIID:
-    case REG_SCBPTR:
-    case REG_SINDEX:
-    case REG_DINDEX:
-    case REG_BRKADDR0:
-    case REG_ACCUM:
-    case REG_FUNCTION1:
+    case A_AIC7880_SCSIID:
+    case A_AIC7880_SCBPTR:
+    case A_AIC7880_SINDEX:
+    case A_AIC7880_DINDEX:
+    case A_AIC7880_BRKADDR0:
+    case A_AIC7880_ACCUM:
+    case A_AIC7880_FUNCTION1:
         s->regs[addr] = val;
         break;
-    case REG_ALLZEROS: /* NONE on writes. */
+    case A_AIC7880_NONE:
         break;
-    case REG_DSPCISTATUS:
+    case A_AIC7880_DSPCISTATUS:
         if (s->running) {
             aic7880_error(s, "sequencer write to DSPCISTATUS is unsupported");
             break;
@@ -2363,32 +2318,32 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         aic7880_host_dma(s);
         aic7880_process_scsi_data(s);
         break;
-    case REG_HCNT_RSVD:
+    case A_AIC7880_RSVD_8F:
         if (s->running) {
             aic7880_error(s, "sequencer write to reserved HCNT byte");
         }
         break;
-    case REG_DINDIR:
+    case A_AIC7880_DINDIR:
         qemu_log_mask(LOG_UNIMP,
                       "aic7880: host write to DINDIR is unsupported\n");
         aic7880_stop_diagnostic(s);
         break;
-    case REG_FLAGS:
+    case A_AIC7880_FLAGS:
         aic7880_error(s, "FLAGS is read-only");
         break;
-    case REG_BRKADDR1:
+    case A_AIC7880_BRKADDR1:
         if (val & 0x7e) {
             aic7880_error(s, "unsupported breakpoint control");
             break;
         }
         s->regs[addr] = val;
         break;
-    case REG_SCBCNT:
+    case A_AIC7880_SCBCNT:
         s->regs[addr] = val & 0x9f;
         break;
-    case REG_QINFIFO: {
+    case A_AIC7880_QINFIFO: {
         unsigned int count_before = s->qin_count;
-        bool paused = s->regs[REG_HCNTRL] & HOST_PAUSE;
+        bool paused = s->regs[A_AIC7880_HCNTRL] & R_AIC7880_HCNTRL_PAUSE_MASK;
 
         if (s->external_scb_ram &&
             s->qin_count == aic7880_queue_limit(s)) {
@@ -2408,13 +2363,13 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         trace_aic7880_qinfifo(PCI_DEVICE(s)->devfn, true, val,
                               count_before, s->qin_count, paused,
                               s->running, true);
-        if (!(s->regs[REG_HCNTRL] & HOST_PAUSE) &&
-            !(s->regs[REG_SEQCTL] & SEQ_LOADRAM)) {
+        if (!(s->regs[A_AIC7880_HCNTRL] & R_AIC7880_HCNTRL_PAUSE_MASK) &&
+            !(s->regs[A_AIC7880_SEQCTL] & R_AIC7880_SEQCTL_LOADRAM_MASK)) {
             aic7880_run(s);
         }
         break;
     }
-    case REG_SCSISEQ: {
+    case A_AIC7880_SCSISEQ: {
         bool select = (val & 0x40) && !(s->regs[addr] & 0x40);
 
         if (val != 1 && (val & ~0x5a)) {
@@ -2436,12 +2391,13 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         }
         break;
     }
-    case REG_SCSIDATL:
+    case A_AIC7880_SCSIDATL:
         if (aic7880_command_dma_owned(s)) {
             aic7880_error(s, "command PIO while DMA owns the byte path");
             break;
         }
-        if (!s->running && !(s->regs[REG_HCNTRL] & HOST_PAUSE)) {
+        if (!s->running &&
+            !(s->regs[A_AIC7880_HCNTRL] & R_AIC7880_HCNTRL_PAUSE_MASK)) {
             aic7880_error(s, "unpaused host SCSIDATL write");
             break;
         }
@@ -2450,9 +2406,9 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
             break;
         }
         if (s->phase == AIC_PHASE_DATA &&
-            !(s->regs[REG_SXFRCTL0] & 8)) {
+            !(s->regs[A_AIC7880_SXFRCTL0] & 8)) {
             if (!aic7880_manual_admitted(s) || aic7880_incoming(s) ||
-                !(s->regs[REG_SCSISIGI] & 2)) {
+                !(s->regs[A_AIC7880_SCSISIGI] & 2)) {
                 aic7880_error(s, "manual output without target DATA OUT REQ");
                 break;
             }
@@ -2490,39 +2446,39 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         }
         aic7880_update_scsi_irq(s);
         break;
-    case REG_SEQCTL: {
-        uint8_t old = s->regs[REG_SEQCTL];
+    case A_AIC7880_SEQCTL: {
+        uint8_t old = s->regs[A_AIC7880_SEQCTL];
 
-        if (!s->running && (val & SEQ_PAUSEDIS)) {
+        if (!s->running && (val & R_AIC7880_SEQCTL_PAUSEDIS_MASK)) {
             qemu_log_mask(LOG_UNIMP,
                           "aic7880: unsupported host SEQCTL control 0x%02x\n",
                           val);
             aic7880_stop_diagnostic(s);
             break;
         }
-        if (val & SEQ_LOADRAM) {
+        if (val & R_AIC7880_SEQCTL_LOADRAM_MASK) {
             aic7880_seq_stop(s, "load");
         }
-        if (val & SEQ_RESET) {
+        if (val & R_AIC7880_SEQCTL_SEQRESET_MASK) {
             s->seqaddr = 0;
             s->seqbyte = 0;
         }
-        if ((val ^ s->regs[REG_SEQCTL]) & SEQ_LOADRAM) {
+        if ((val ^ s->regs[A_AIC7880_SEQCTL]) & R_AIC7880_SEQCTL_LOADRAM_MASK) {
             s->seqbyte = 0;
         }
-        s->regs[REG_SEQCTL] = val & ~SEQ_RESET;
-        if ((old ^ val) & SEQ_FASTMODE) {
+        s->regs[A_AIC7880_SEQCTL] = val & ~R_AIC7880_SEQCTL_SEQRESET_MASK;
+        if ((old ^ val) & R_AIC7880_SEQCTL_FASTMODE_MASK) {
             trace_aic7880_seq_clock(PCI_DEVICE(s)->devfn, "rate",
                 s->seq_deadline_ns, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
-                aic7880_seq_period_ns(s), s->regs[REG_HCNTRL],
-                s->regs[REG_SEQCTL], s->regs[REG_INTSTAT]);
+                aic7880_seq_period_ns(s), s->regs[A_AIC7880_HCNTRL],
+                s->regs[A_AIC7880_SEQCTL], s->regs[A_AIC7880_INTSTAT]);
         }
         aic7880_update_irq(s);
         aic7880_run(s);
         break;
     }
-    case REG_SEQRAM:
-        if (!(s->regs[REG_SEQCTL] & SEQ_LOADRAM) ||
+    case A_AIC7880_SEQRAM:
+        if (!(s->regs[A_AIC7880_SEQCTL] & R_AIC7880_SEQCTL_LOADRAM_MASK) ||
             s->seqaddr >= AIC_SEQ_INSNS) {
             qemu_log_mask(LOG_GUEST_ERROR,
                           "aic7880: sequencer RAM write outside load mode\n");
@@ -2534,47 +2490,49 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
             s->seqaddr++;
         }
         break;
-    case REG_SEQADDR0:
+    case A_AIC7880_SEQADDR0:
         s->seqaddr = (s->seqaddr & 0x100) | val;
         s->seqbyte = 0;
         break;
-    case REG_SEQADDR1:
+    case A_AIC7880_SEQADDR1:
         s->seqaddr = (s->seqaddr & 0xff) | ((val & 1) << 8);
         s->seqbyte = 0;
         break;
-    case REG_HCNTRL:
-        if (val & HOST_CHIPRST) {
+    case A_AIC7880_HCNTRL:
+        if (val & R_AIC7880_HCNTRL_CHIPRST_MASK) {
             aic7880_chip_reset(s);
         } else {
-            bool was_paused = s->regs[REG_HCNTRL] & HOST_PAUSE;
+            bool was_paused = s->regs[A_AIC7880_HCNTRL] &
+                              R_AIC7880_HCNTRL_PAUSE_MASK;
 
-            s->regs[REG_HCNTRL] = val & (HOST_INTEN | HOST_PAUSE |
-                                         HOST_SWINT | HOST_POWRDN);
-            if (val & HOST_PAUSE) {
+            s->regs[A_AIC7880_HCNTRL] = val &
+                (R_AIC7880_HCNTRL_INTEN_MASK | R_AIC7880_HCNTRL_PAUSE_MASK |
+                 R_AIC7880_HCNTRL_SWINT_MASK | R_AIC7880_HCNTRL_POWRDN_MASK);
+            if (val & R_AIC7880_HCNTRL_PAUSE_MASK) {
                 aic7880_seq_stop(s, "pause");
             }
             aic7880_update_irq(s);
-            if (was_paused && !(val & HOST_PAUSE)) {
+            if (was_paused && !(val & R_AIC7880_HCNTRL_PAUSE_MASK)) {
                 aic7880_run(s);
             }
         }
         break;
-    case REG_CLRINT:
+    case A_AIC7880_CLRINT:
         if (s->external_scb_ram && (val & 0x10)) {
             s->error &= ~0x20;
             if (s->parity_break_pending && !(s->error & 4) &&
                 !aic7880_pci_status(s) && !s->maskable_break_pending) {
-                s->regs[REG_INTSTAT] &= ~8;
+                s->regs[A_AIC7880_INTSTAT] &= ~8;
             }
             s->parity_break_pending = false;
         }
-        s->regs[REG_INTSTAT] &= ~(val & 0x0f);
+        s->regs[A_AIC7880_INTSTAT] &= ~(val & 0x0f);
         if (s->parity_break_pending) {
-            s->regs[REG_INTSTAT] |= 8;
+            s->regs[A_AIC7880_INTSTAT] |= 8;
         }
         if ((val & 0x04) &&
-            !(s->regs[REG_SSTAT0] & s->regs[REG_SIMODE0] & 0x20) &&
-            !(s->regs[REG_SSTAT1] & s->regs[REG_SIMODE1] & 0x04)) {
+            !(s->regs[A_AIC7880_SSTAT0] & s->regs[A_AIC7880_SIMODE0] & 0x20) &&
+            !(s->regs[A_AIC7880_SSTAT1] & s->regs[A_AIC7880_SIMODE1] & 0x04)) {
             s->peer_scsi_irq_latched = false;
         }
         if (val & 0x08) {
@@ -2619,37 +2577,37 @@ static uint8_t aic7880_seq_read(AIC7880State *s, uint8_t reg)
     uint8_t value, scbptr, scbcnt, fifo_read;
     uint16_t fifo_len;
 
-    if (reg != REG_SINDIR && !aic7880_seq_local_read(reg)) {
+    if (reg != A_AIC7880_SINDIR && !aic7880_seq_local_read(reg)) {
         s->seq_pure = false;
     }
-    if (reg == REG_DINDIR) {
+    if (reg == A_AIC7880_DINDIR) {
         aic7880_error(s, "sequencer read of write-only DINDIR");
         return 0xff;
     }
-    if (reg == REG_SINDIR) {
-        uint8_t indexed = s->regs[REG_SINDEX]++;
+    if (reg == A_AIC7880_SINDIR) {
+        uint8_t indexed = s->regs[A_AIC7880_SINDEX]++;
 
         trace_aic7880_seq_indirect(PCI_DEVICE(s)->devfn, at, insn,
-            indexed, s->regs[REG_DINDEX], s->regs[REG_SCBPTR],
-            s->regs[REG_SCBCNT]);
-        if (indexed == REG_SINDIR) {
+            indexed, s->regs[A_AIC7880_DINDEX], s->regs[A_AIC7880_SCBPTR],
+            s->regs[A_AIC7880_SCBCNT]);
+        if (indexed == A_AIC7880_SINDIR) {
             aic7880_error(s, "self-referential SINDIR source");
             return 0xff;
         }
         return aic7880_seq_read(s, indexed);
     }
     switch (reg) {
-    case REG_DSPCISTATUS:
-    case REG_HCNTRL:
-    case REG_INTSTAT:
-    case REG_ERROR:
-    case REG_QOUTFIFO:
-    case REG_QOUTCNT:
+    case A_AIC7880_DSPCISTATUS:
+    case A_AIC7880_HCNTRL:
+    case A_AIC7880_INTSTAT:
+    case A_AIC7880_ERROR:
+    case A_AIC7880_QOUTFIFO:
+    case A_AIC7880_QOUTCNT:
         trace_aic7880_seq_host_only(PCI_DEVICE(s)->devfn, at, insn,
             (insn >> 8) & 0xff, (insn >> 16) & 0xff, reg,
-            s->regs[REG_SINDEX], s->regs[REG_DINDEX],
-            s->regs[REG_SCBPTR], s->regs[REG_SCBCNT]);
-        if (reg == REG_INTSTAT) {
+            s->regs[A_AIC7880_SINDEX], s->regs[A_AIC7880_DINDEX],
+            s->regs[A_AIC7880_SCBPTR], s->regs[A_AIC7880_SCBCNT]);
+        if (reg == A_AIC7880_INTSTAT) {
             qemu_log_mask(LOG_UNIMP,
                           "aic7880: unsupported sequencer read at pc 0x%03x "
                           "of host-only register 0x%02x\n", at, reg);
@@ -2661,14 +2619,15 @@ static uint8_t aic7880_seq_read(AIC7880State *s, uint8_t reg)
     default:
         break;
     }
-    if (reg == REG_QINFIFO) {
+    if (reg == A_AIC7880_QINFIFO) {
         uint8_t id;
         unsigned int count_before = s->qin_count;
 
         if (!s->qin_count) {
             trace_aic7880_qinfifo(PCI_DEVICE(s)->devfn, false, 0xff,
                                   count_before, count_before,
-                                  s->regs[REG_HCNTRL] & HOST_PAUSE,
+                                  s->regs[A_AIC7880_HCNTRL] &
+                                          R_AIC7880_HCNTRL_PAUSE_MASK,
                                   s->running, false);
             if (!s->external_scb_ram) {
                 aic7880_error(s, "sequencer read of empty queue-in FIFO");
@@ -2680,24 +2639,25 @@ static uint8_t aic7880_seq_read(AIC7880State *s, uint8_t reg)
         s->qin_count--;
         trace_aic7880_qinfifo(PCI_DEVICE(s)->devfn, false, id,
                               count_before, s->qin_count,
-                              s->regs[REG_HCNTRL] & HOST_PAUSE,
+                              s->regs[A_AIC7880_HCNTRL] &
+                                  R_AIC7880_HCNTRL_PAUSE_MASK,
                               s->running, true);
         return id;
     }
-    if (reg == REG_ALLZEROS) {
+    if (reg == A_AIC7880_ALLZEROS) {
         return 0;
     }
-    if (reg == REG_ALLONES) {
+    if (reg == A_AIC7880_ALLONES) {
         return 0xff;
     }
-    scbptr = s->regs[REG_SCBPTR];
-    scbcnt = s->regs[REG_SCBCNT];
+    scbptr = s->regs[A_AIC7880_SCBPTR];
+    scbcnt = s->regs[A_AIC7880_SCBCNT];
     fifo_read = s->host_fifo_read;
     fifo_len = s->host_fifo_len;
     value = aic7880_read_impl(s, reg, 1);
 
-    if ((reg >= 0x20 && reg <= 0x5f) || reg == REG_DFDAT ||
-        (reg >= REG_SCB_BASE && reg < REG_SCB_BASE + AIC_SCB_PAGE_BYTES)) {
+    if ((reg >= 0x20 && reg <= 0x5f) || reg == A_AIC7880_DFDAT ||
+        (reg >= A_AIC7880_SCB && reg < A_AIC7880_SCB + AIC_SCB_PAGE_BYTES)) {
         trace_aic7880_seq_data(PCI_DEVICE(s)->devfn, at, insn, reg, value,
             scbptr, scbcnt, fifo_read, fifo_len);
     }
@@ -2772,42 +2732,42 @@ static uint8_t aic7880_shift_byte(AICShiftKind kind, unsigned count,
 
 static bool aic7880_dindir_target_supported(uint8_t reg)
 {
-    if ((reg >= REG_STCNT && reg < REG_STCNT + 3) ||
-        (reg >= REG_SHADDR && reg < REG_SHADDR + 4) ||
+    if ((reg >= A_AIC7880_STCNT && reg < A_AIC7880_STCNT + 3) ||
+        (reg >= A_AIC7880_SHADDR && reg < A_AIC7880_SHADDR + 4) ||
         (reg >= 0x20 && reg <= 0x5f) ||
         (reg >= 0x88 && reg <= 0x8e)) {
         return true;
     }
-    if (reg >= REG_SCB_BASE && reg < REG_SCB_BASE + AIC_SCB_PAGE_BYTES) {
+    if (reg >= A_AIC7880_SCB && reg < A_AIC7880_SCB + AIC_SCB_PAGE_BYTES) {
         return true;
     }
     /* Pointer aliases and unselected write paths remain unsupported. */
     switch (reg) {
-    case REG_SCSISEQ:
-    case REG_SXFRCTL0:
-    case REG_SXFRCTL1:
-    case REG_SCSISIGI:
-    case REG_SCSIID:
-    case REG_SCSIRATE:
-    case REG_SCSIDATL:
-    case REG_SSTAT0:
-    case REG_SSTAT1:
-    case REG_SIMODE0:
-    case REG_SIMODE1:
-    case REG_SBLKCTL:
-    case REG_SEQCTL:
-    case REG_SEQADDR0:
-    case REG_SEQADDR1:
-    case REG_ACCUM:
-    case REG_BRKADDR0:
-    case REG_BRKADDR1:
-    case REG_ALLZEROS:
-    case REG_FUNCTION1:
-    case REG_SCBPTR:
-    case REG_SCBCNT:
-    case REG_DFCNTRL:
-    case REG_INTSTAT:
-    case REG_QOUTFIFO:
+    case A_AIC7880_SCSISEQ:
+    case A_AIC7880_SXFRCTL0:
+    case A_AIC7880_SXFRCTL1:
+    case A_AIC7880_SCSISIGI:
+    case A_AIC7880_SCSIID:
+    case A_AIC7880_SCSIRATE:
+    case A_AIC7880_SCSIDATL:
+    case A_AIC7880_SSTAT0:
+    case A_AIC7880_SSTAT1:
+    case A_AIC7880_SIMODE0:
+    case A_AIC7880_SIMODE1:
+    case A_AIC7880_SBLKCTL:
+    case A_AIC7880_SEQCTL:
+    case A_AIC7880_SEQADDR0:
+    case A_AIC7880_SEQADDR1:
+    case A_AIC7880_ACCUM:
+    case A_AIC7880_BRKADDR0:
+    case A_AIC7880_BRKADDR1:
+    case A_AIC7880_ALLZEROS:
+    case A_AIC7880_FUNCTION1:
+    case A_AIC7880_SCBPTR:
+    case A_AIC7880_SCBCNT:
+    case A_AIC7880_DFCNTRL:
+    case A_AIC7880_INTSTAT:
+    case A_AIC7880_QOUTFIFO:
         return true;
     default:
         return false;
@@ -2824,7 +2784,7 @@ static bool aic7880_dindir_equal_target_supported(uint8_t reg)
 static void aic7880_run(AIC7880State *s)
 {
     if (s->parity_break_pending) {
-        s->regs[REG_HCNTRL] |= HOST_PAUSE;
+        s->regs[A_AIC7880_HCNTRL] |= R_AIC7880_HCNTRL_PAUSE_MASK;
         aic7880_seq_stop(s, "parity");
         return;
     }
@@ -2841,8 +2801,8 @@ static void aic7880_run(AIC7880State *s)
     timer_mod(s->seq_timer, s->seq_deadline_ns);
     trace_aic7880_seq_clock(PCI_DEVICE(s)->devfn, "start",
         s->seq_deadline_ns, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
-        aic7880_seq_period_ns(s), s->regs[REG_HCNTRL],
-        s->regs[REG_SEQCTL], s->regs[REG_INTSTAT]);
+        aic7880_seq_period_ns(s), s->regs[A_AIC7880_HCNTRL],
+        s->regs[A_AIC7880_SEQCTL], s->regs[A_AIC7880_INTSTAT]);
 }
 
 static void aic7880_execute_one(AIC7880State *s)
@@ -2850,7 +2810,7 @@ static void aic7880_execute_one(AIC7880State *s)
     uint32_t insn;
     uint16_t at = s->seqaddr;
     uint8_t op, imm, result;
-    uint8_t updated_flags = s->regs[REG_FLAGS];
+    uint8_t updated_flags = s->regs[A_AIC7880_FLAGS];
     uint8_t src, dst;
     uint32_t error_before;
     AICShiftKind shift_kind = AIC_SHIFT_INVALID;
@@ -2867,12 +2827,12 @@ static void aic7880_execute_one(AIC7880State *s)
         aic7880_error(s, "sequencer ran past instruction RAM");
         goto done;
     }
-    if (!(s->regs[REG_BRKADDR1] & 0x80) &&
-        at == (s->regs[REG_BRKADDR0] |
-               ((s->regs[REG_BRKADDR1] & 1) << 8))) {
+    if (!(s->regs[A_AIC7880_BRKADDR1] & 0x80) &&
+        at == (s->regs[A_AIC7880_BRKADDR0] |
+               ((s->regs[A_AIC7880_BRKADDR1] & 1) << 8))) {
         s->maskable_break_pending = true;
-        s->regs[REG_INTSTAT] |= 0x08;
-        s->regs[REG_HCNTRL] |= HOST_PAUSE;
+        s->regs[A_AIC7880_INTSTAT] |= 0x08;
+        s->regs[A_AIC7880_HCNTRL] |= R_AIC7880_HCNTRL_PAUSE_MASK;
         aic7880_update_irq(s);
         goto done;
     }
@@ -2882,45 +2842,48 @@ static void aic7880_execute_one(AIC7880State *s)
     imm = insn;
     src = (insn >> 8) & 0xff;
     dst = (insn >> 16) & 0xff;
-    if (op == 0x0b || (op < 8 && (insn & (1u << 24)))) {
+    if (op == AIC7880_SEQ_BRANCH_INSTRUCTION_OPCODE_CALL ||
+        (op < 8 && (insn & (1u << 24)))) {
         s->seq_pure = false;
     }
     if (op >= 0x08) {
         uint16_t target = (insn >> 16) & 0x1ff;
-        uint8_t mask = imm ? imm : s->regs[REG_ACCUM];
+        uint8_t mask = imm ? imm : s->regs[A_AIC7880_ACCUM];
         uint8_t value = 0;
         bool taken;
 
         value = aic7880_seq_read(s, src);
-        if (s->regs[REG_HCNTRL] & HOST_PAUSE) {
+        if (s->regs[A_AIC7880_HCNTRL] & R_AIC7880_HCNTRL_PAUSE_MASK) {
             goto done;
         }
         switch (op) {
-        case 0x08: /* JMP */
-        case 0x09: /* JC */
-        case 0x0a: /* JNC */
-        case 0x0b: /* CALL */
+        case AIC7880_SEQ_BRANCH_INSTRUCTION_OPCODE_JMP:
+        case AIC7880_SEQ_BRANCH_INSTRUCTION_OPCODE_JC:
+        case AIC7880_SEQ_BRANCH_INSTRUCTION_OPCODE_JNC:
+        case AIC7880_SEQ_BRANCH_INSTRUCTION_OPCODE_CALL:
             value |= imm;
-            aic7880_seq_write(s, REG_SINDEX, value);
+            aic7880_seq_write(s, A_AIC7880_SINDEX, value);
             /* Selected transfer flag policy; fitted effects are unknown. */
-            s->regs[REG_FLAGS] = (updated_flags & FLAGS_CARRY) |
-                                 (value == 0 ? FLAGS_ZERO : 0);
-            if (op == 0x09) {
-                taken = updated_flags & FLAGS_CARRY;
+            s->regs[A_AIC7880_FLAGS] =
+                (updated_flags & R_AIC7880_FLAGS_CARRY_MASK) |
+                (value == 0 ? R_AIC7880_FLAGS_ZERO_MASK : 0);
+            if (op == AIC7880_SEQ_BRANCH_INSTRUCTION_OPCODE_JC) {
+                taken = updated_flags & R_AIC7880_FLAGS_CARRY_MASK;
             } else {
-                taken = op != 0x0a || !(updated_flags & FLAGS_CARRY);
+                taken = op != AIC7880_SEQ_BRANCH_INSTRUCTION_OPCODE_JNC ||
+                        !(updated_flags & R_AIC7880_FLAGS_CARRY_MASK);
             }
             break;
-        case 0x0c: /* JNE */
+        case AIC7880_SEQ_BRANCH_INSTRUCTION_OPCODE_JNE:
             taken = value != mask;
             break;
-        case 0x0d: /* JNZ */
+        case AIC7880_SEQ_BRANCH_INSTRUCTION_OPCODE_JNZ:
             taken = (value & mask) != 0;
             break;
-        case 0x0e: /* JE */
+        case AIC7880_SEQ_BRANCH_INSTRUCTION_OPCODE_JE:
             taken = value == mask;
             break;
-        case 0x0f: /* JZ */
+        case AIC7880_SEQ_BRANCH_INSTRUCTION_OPCODE_JZ:
             taken = (value & mask) == 0;
             break;
         default:
@@ -2928,7 +2891,7 @@ static void aic7880_execute_one(AIC7880State *s)
             goto done;
         }
         if (taken) {
-            if (op == 0x0b) {
+            if (op == AIC7880_SEQ_BRANCH_INSTRUCTION_OPCODE_CALL) {
                 s->return_ptr = (s->return_ptr +
                                  ARRAY_SIZE(s->return_pc) - 1) %
                                 ARRAY_SIZE(s->return_pc);
@@ -2937,8 +2900,8 @@ static void aic7880_execute_one(AIC7880State *s)
             }
             s->seqaddr = target;
         }
-        if (s->regs[REG_SEQCTL] & SEQ_STEP) {
-            s->regs[REG_HCNTRL] |= HOST_PAUSE;
+        if (s->regs[A_AIC7880_SEQCTL] & R_AIC7880_SEQCTL_STEP_MASK) {
+            s->regs[A_AIC7880_HCNTRL] |= R_AIC7880_HCNTRL_PAUSE_MASK;
             goto done;
         }
         goto done;
@@ -2947,15 +2910,15 @@ static void aic7880_execute_one(AIC7880State *s)
         aic7880_bad_opcode(s, op);
         goto done;
     }
-    if (dst == REG_HCNTRL) {
+    if (dst == A_AIC7880_HCNTRL) {
         aic7880_error(s, "sequencer write to host-only HCNTRL");
         goto done;
     }
-    if (dst == REG_CLRINT) {
+    if (dst == A_AIC7880_CLRINT) {
         aic7880_error(s, "sequencer write to host-only CLRINT");
         goto done;
     }
-    if (dst == REG_FLAGS) {
+    if (dst == A_AIC7880_FLAGS) {
         aic7880_error(s, "sequencer write to read-only FLAGS");
         goto done;
     }
@@ -2966,14 +2929,14 @@ static void aic7880_execute_one(AIC7880State *s)
             goto done;
         }
     }
-    if (dst == REG_DINDIR) {
-        uint8_t target = s->regs[REG_DINDEX];
+    if (dst == A_AIC7880_DINDIR) {
+        uint8_t target = s->regs[A_AIC7880_DINDEX];
 
         /* Other source and destination aliases have no reviewed order. */
         if (!aic7880_dindir_target_supported(target) ||
             target == src ||
-            (src == REG_SINDIR &&
-             target == s->regs[REG_SINDEX] &&
+            (src == A_AIC7880_SINDIR &&
+             target == s->regs[A_AIC7880_SINDEX] &&
              !aic7880_dindir_equal_target_supported(target))) {
             aic7880_error(s, "unsupported DINDIR destination");
             goto done;
@@ -2984,13 +2947,13 @@ static void aic7880_execute_one(AIC7880State *s)
     if (!aic7880_seq_local_write(dst)) {
         s->seq_pure = false;
     }
-    source = src == REG_SINDIR ? s->regs[REG_SINDEX] : src;
-    scb_counter = s->regs[REG_SCBCNT];
+    source = src == A_AIC7880_SINDIR ? s->regs[A_AIC7880_SINDEX] : src;
+    scb_counter = s->regs[A_AIC7880_SCBCNT];
     scb_rmw = s->external_scb_ram && (scb_counter & 0x80) &&
-              source >= REG_SCB_BASE &&
-              source < REG_SCB_BASE + AIC_SCB_PAGE_BYTES &&
-              dst >= REG_SCB_BASE &&
-              dst < REG_SCB_BASE + AIC_SCB_PAGE_BYTES;
+              source >= A_AIC7880_SCB &&
+              source < A_AIC7880_SCB + AIC_SCB_PAGE_BYTES &&
+              dst >= A_AIC7880_SCB &&
+              dst < A_AIC7880_SCB + AIC_SCB_PAGE_BYTES;
     if (scb_rmw && aic7880_scb_parity_bad(s,
                       aic7880_scb_index(s, scb_counter & 0x1f))) {
         /* Fault-time RMW ordering is unqualified; start neither half. */
@@ -2999,44 +2962,45 @@ static void aic7880_execute_one(AIC7880State *s)
         goto done;
     }
     result = aic7880_seq_read(s, src);
-    if (s->regs[REG_HCNTRL] & HOST_PAUSE) {
+    if (s->regs[A_AIC7880_HCNTRL] & R_AIC7880_HCNTRL_PAUSE_MASK) {
         goto done;
     }
     if (op == 0) {
-        result |= imm ? imm : s->regs[REG_ACCUM];
+        result |= imm ? imm : s->regs[A_AIC7880_ACCUM];
     } else if (op == 1) {
-        result &= imm ? imm : s->regs[REG_ACCUM];
+        result &= imm ? imm : s->regs[A_AIC7880_ACCUM];
     } else if (op >= 2 && op <= 4) {
-        uint8_t operand = imm ? imm : s->regs[REG_ACCUM];
+        uint8_t operand = imm ? imm : s->regs[A_AIC7880_ACCUM];
 
         /* Synthetic flag policy; fitted AIC-7880 effects are unknown. */
         if (op == 2) {
             result ^= operand;
-            updated_flags = (updated_flags & FLAGS_CARRY) |
-                            (result == 0 ? FLAGS_ZERO : 0);
+            updated_flags = (updated_flags & R_AIC7880_FLAGS_CARRY_MASK) |
+                            (result == 0 ? R_AIC7880_FLAGS_ZERO_MASK : 0);
         } else {
             unsigned sum = (unsigned)result + operand +
-                           (op == 4 && (updated_flags & FLAGS_CARRY));
+                           (op == 4 &&
+                            (updated_flags & R_AIC7880_FLAGS_CARRY_MASK));
 
             result = sum;
-            updated_flags = (sum > 0xff ? FLAGS_CARRY : 0) |
-                            (result == 0 ? FLAGS_ZERO : 0);
+            updated_flags = (sum > 0xff ? R_AIC7880_FLAGS_CARRY_MASK : 0) |
+                            (result == 0 ? R_AIC7880_FLAGS_ZERO_MASK : 0);
         }
     } else {
         result = aic7880_shift_byte(shift_kind, shift_count, result);
     }
     error_before = s->error_serial;
-    if (dst == REG_INTSTAT) {
+    if (dst == A_AIC7880_INTSTAT) {
         if (result & 1) {
-            s->regs[REG_INTSTAT] = (s->regs[REG_INTSTAT] & 0x0f) |
+            s->regs[A_AIC7880_INTSTAT] = (s->regs[A_AIC7880_INTSTAT] & 0x0f) |
                                    (result & 0xf0);
         }
-        s->regs[REG_INTSTAT] |= result & 0x0f;
+        s->regs[A_AIC7880_INTSTAT] |= result & 0x0f;
         if (result & 0x0d) {
-            s->regs[REG_HCNTRL] |= HOST_PAUSE;
+            s->regs[A_AIC7880_HCNTRL] |= R_AIC7880_HCNTRL_PAUSE_MASK;
         }
         aic7880_update_irq(s);
-    } else if (dst == REG_QOUTFIFO) {
+    } else if (dst == A_AIC7880_QOUTFIFO) {
         if (!s->external_scb_ram && result >= AIC_SCB_PAGES) {
             aic7880_error(s, "unsupported completion identifier");
             goto done;
@@ -3054,22 +3018,22 @@ static void aic7880_execute_one(AIC7880State *s)
     } else {
         if (scb_rmw) {
             /* One logical access reads and writes the selected byte. */
-            s->regs[REG_SCBCNT] = scb_counter;
+            s->regs[A_AIC7880_SCBCNT] = scb_counter;
         }
         aic7880_seq_write(s, dst, result);
     }
     if (indirect_dest && s->error_serial == error_before) {
-        s->regs[REG_DINDEX]++;
+        s->regs[A_AIC7880_DINDEX]++;
     }
     if (op >= 2 && op <= 4 && s->error_serial == error_before) {
-        s->regs[REG_FLAGS] = updated_flags;
+        s->regs[A_AIC7880_FLAGS] = updated_flags;
     }
     if ((insn & (1u << 24)) && s->error_serial == error_before) {
         s->seqaddr = s->return_pc[s->return_ptr];
         s->return_ptr = (s->return_ptr + 1) % ARRAY_SIZE(s->return_pc);
     }
-    if (s->regs[REG_SEQCTL] & SEQ_STEP) {
-        s->regs[REG_HCNTRL] |= HOST_PAUSE;
+    if (s->regs[A_AIC7880_SEQCTL] & R_AIC7880_SEQCTL_STEP_MASK) {
+        s->regs[A_AIC7880_HCNTRL] |= R_AIC7880_HCNTRL_PAUSE_MASK;
         goto done;
     }
 
@@ -3151,7 +3115,7 @@ static MemTxResult aic7880_dspc_read(void *opaque, hwaddr addr,
         *value = 0xffff;
         return MEMTX_ERROR;
     }
-    *value = aic7880_read(opaque, REG_DSPCISTATUS + addr, size);
+    *value = aic7880_read(opaque, A_AIC7880_DSPCISTATUS + addr, size);
     return MEMTX_OK;
 }
 
@@ -3162,7 +3126,7 @@ static MemTxResult aic7880_dspc_write(void *opaque, hwaddr addr, uint64_t value,
         aic7880_error(opaque, "unsupported DSPCISTATUS width");
         return MEMTX_ERROR;
     }
-    aic7880_write(opaque, REG_DSPCISTATUS + addr, value, size);
+    aic7880_write(opaque, A_AIC7880_DSPCISTATUS + addr, value, size);
     return MEMTX_OK;
 }
 
@@ -3200,9 +3164,9 @@ static MemTxResult aic7880_external_write_impl(void *opaque, hwaddr addr,
         aic7880_write_impl(s, addr, value, 1);
         return MEMTX_OK;
     }
-    if (size != 4 || (addr & 3) || reg < REG_SCB_BASE ||
-        reg > REG_SCB_BASE + AIC_SCB_PAGE_BYTES - 4 ||
-        !(s->regs[REG_SCBCNT] & 0x80)) {
+    if (size != 4 || (addr & 3) || reg < A_AIC7880_SCB ||
+        reg > A_AIC7880_SCB + AIC_SCB_PAGE_BYTES - 4 ||
+        !(s->regs[A_AIC7880_SCBCNT] & 0x80)) {
         aic7880_error(s, "unsupported register write width");
         return MEMTX_ERROR;
     }
@@ -3254,11 +3218,11 @@ static int aic7880_pre_save(void *opaque)
             s->scsi_data_len || s->command_fifo_stale ||
             s->phase == AIC_PHASE_DATA ||
             (s->selected && s->host_fifo_len) || s->host_dma_active ||
-            ((s->regs[REG_DFCNTRL] & 8) && aic7880_count(s, 0x8c)) ||
+            ((s->regs[A_AIC7880_DFCNTRL] & 8) && aic7880_count(s, 0x8c)) ||
             s->peer_reselection || s->peer_data_in_pending ||
             s->peer_faulted_command || s->peer_hold_data_in ||
             s->peer_scsi_irq_latched || s->initiator_atn ||
-            (s->regs[REG_SSTAT1] & 0x04) ||
+            (s->regs[A_AIC7880_SSTAT1] & 0x04) ||
             s->phase == AIC_PHASE_MSG_OUT) ? -EBUSY : 0;
 
     if (!ret && s->seq_waiting) {
@@ -3288,19 +3252,19 @@ static void aic7880_peer_event_set_impl(Object *obj, const char *value,
             !s->scsi_data_len || s->peer_nexus_disconnected ||
             s->peer_nexus_message || s->peer_messages_active ||
             s->peer_data_in_pending || s->peer_faulted_command ||
-            aic7880_manual_busy(s) || (s->regs[REG_DFCNTRL] & 0x38)) {
+            aic7880_manual_busy(s) || (s->regs[A_AIC7880_DFCNTRL] & 0x38)) {
             error_setg(errp, "invalid synthetic incoming message stream");
             return;
         }
-        s->peer_nexus_signal = s->regs[REG_SCSISIGI];
+        s->peer_nexus_signal = s->regs[A_AIC7880_SCSISIGI];
         s->peer_messages[0] = byte;
         s->peer_messages[1] = second;
         s->peer_message_pos = 0;
         s->peer_message_hold = hold;
         s->peer_messages_active = true;
         s->phase = AIC_PHASE_MSG_IN;
-        s->regs[REG_SCSISIGI] = SCSI_SIG_MSG_IN;
-        s->regs[REG_SCSIDATL] = byte;
+        s->regs[A_AIC7880_SCSISIGI] = SCSI_SIG_MSG_IN;
+        s->regs[A_AIC7880_SCSIDATL] = byte;
         aic7880_pio_present(s);
         aic7880_update_scsi_irq(s);
         return;
@@ -3308,7 +3272,7 @@ static void aic7880_peer_event_set_impl(Object *obj, const char *value,
     if (g_str_equal(value, "release-messages") && s->peer_messages_active &&
         s->peer_message_pos == 1 && s->peer_message_hold) {
         s->peer_message_hold = false;
-        s->regs[REG_SCSIDATL] = s->peer_messages[1];
+        s->regs[A_AIC7880_SCSIDATL] = s->peer_messages[1];
         aic7880_pio_present(s);
         aic7880_update_scsi_irq(s);
         return;
@@ -3332,7 +3296,7 @@ static void aic7880_peer_event_set_impl(Object *obj, const char *value,
             error_setg(errp, "invalid synthetic nexus message");
             return;
         }
-        s->peer_nexus_signal = s->regs[REG_SCSISIGI];
+        s->peer_nexus_signal = s->regs[A_AIC7880_SCSISIGI];
         aic7880_nexus_message(s, message);
         return;
     }
@@ -3345,13 +3309,13 @@ static void aic7880_peer_event_set_impl(Object *obj, const char *value,
             initiator_id == target_id || initiator_id != s->initiator ||
             !s->req || !s->peer_nexus_disconnected || s->selected ||
             s->phase != AIC_PHASE_BUS_FREE || s->peer_nexus_message ||
-            !(s->regs[REG_SCSISEQ] & 0x10)) {
+            !(s->regs[A_AIC7880_SCSISEQ] & 0x10)) {
             error_setg(errp, "invalid synthetic nexus reselection");
             return;
         }
         timer_del(s->bus_free_timer);
         s->selected = true;
-        s->regs[REG_SSTAT0] = (s->regs[REG_SSTAT0] & ~0xa0) | 0x20;
+        s->regs[A_AIC7880_SSTAT0] = (s->regs[A_AIC7880_SSTAT0] & ~0xa0) | 0x20;
         aic7880_nexus_message(s, 0x80 | s->lun);
         return;
     }
@@ -3361,10 +3325,10 @@ static void aic7880_peer_event_set_impl(Object *obj, const char *value,
             qemu_strtoul(parts[2], NULL, 10, &initiator_id) ||
             target_id > 7 || initiator_id > 7 ||
             target_id == initiator_id ||
-            target_id != ((s->regs[REG_SCSIID] >> 4) & 15) ||
-            initiator_id != (s->regs[REG_SCSIID] & 15) ||
+            target_id != ((s->regs[A_AIC7880_SCSIID] >> 4) & 15) ||
+            initiator_id != (s->regs[A_AIC7880_SCSIID] & 15) ||
             !scsi_device_find(&s->bus, 0, target_id, 0) ||
-            !(s->regs[REG_SCSISEQ] & 0x10) ||
+            !(s->regs[A_AIC7880_SCSISEQ] & 0x10) ||
             s->phase != AIC_PHASE_BUS_FREE || s->selected || s->req ||
             s->peer_reselection) {
             error_setg(errp, "invalid synthetic SCSI reselection");
@@ -3373,10 +3337,10 @@ static void aic7880_peer_event_set_impl(Object *obj, const char *value,
         timer_del(s->bus_free_timer);
         s->peer_reselection = true;
         s->initiator_atn = false;
-        s->regs[REG_SCSISIGI] = 0;
-        s->regs[REG_SSTAT0] = (s->regs[REG_SSTAT0] & ~0xe0) | 0x20;
-        s->regs[REG_SSTAT1] &= ~0x08;
-        if (s->regs[REG_SIMODE0] & 0x20) {
+        s->regs[A_AIC7880_SCSISIGI] = 0;
+        s->regs[A_AIC7880_SSTAT0] = (s->regs[A_AIC7880_SSTAT0] & ~0xe0) | 0x20;
+        s->regs[A_AIC7880_SSTAT1] &= ~0x08;
+        if (s->regs[A_AIC7880_SIMODE0] & 0x20) {
             s->peer_scsi_irq_latched = true;
         }
         aic7880_update_scsi_irq(s);
@@ -3389,8 +3353,8 @@ static void aic7880_peer_event_set_impl(Object *obj, const char *value,
         s->peer_nexus_saved = false;
         s->peer_nexus_message = 0;
         s->initiator_atn = false;
-        s->regs[REG_SSTAT0] &= ~0x20;
-        s->regs[REG_SCSISIGI] = 0;
+        s->regs[A_AIC7880_SSTAT0] &= ~0x20;
+        s->regs[A_AIC7880_SCSISIGI] = 0;
         aic7880_bus_free_qualify(s);
         aic7880_update_scsi_irq(s);
         return;
@@ -3420,7 +3384,7 @@ static void aic7880_peer_event_set_impl(Object *obj, const char *value,
                      s->phase == AIC_PHASE_STATUS) ||
                     (g_str_equal(parts[1], "msg-in") &&
                      s->phase == AIC_PHASE_MSG_IN))) {
-            expected = s->regs[REG_SCSIDATL];
+            expected = s->regs[A_AIC7880_SCSIDATL];
         } else {
             error_setg(errp, "synthetic SCSI sample has no pending byte");
             return;
@@ -3433,14 +3397,14 @@ static void aic7880_peer_event_set_impl(Object *obj, const char *value,
             s->peer_data_pos++;
         }
         s->peer_last_parity_bad = g_str_equal(parts[0], "bad") &&
-                                  (s->regs[REG_SXFRCTL1] & 0x20);
+                                  (s->regs[A_AIC7880_SXFRCTL1] & 0x20);
         if (s->peer_last_parity_bad) {
             s->peer_faulted_command = true;
-            s->regs[REG_SSTAT1] |= 0x04;
-            if (s->regs[REG_SCSISEQ] & 0x02) {
+            s->regs[A_AIC7880_SSTAT1] |= 0x04;
+            if (s->regs[A_AIC7880_SCSISEQ] & 0x02) {
                 s->initiator_atn = true;
             }
-            if (s->regs[REG_SIMODE1] & 0x04) {
+            if (s->regs[A_AIC7880_SIMODE1] & 0x04) {
                 s->peer_scsi_irq_latched = true;
             }
         }
@@ -3461,8 +3425,8 @@ static void aic7880_peer_event_set_impl(Object *obj, const char *value,
         s->signal_outputs = 0;
         aic7880_manual_clear(s);
         s->expected_phase = 0;
-        s->regs[REG_SCSISIGI] = 0;
-        s->regs[REG_SSTAT0] &= ~0x62;
+        s->regs[A_AIC7880_SCSISIGI] = 0;
+        s->regs[A_AIC7880_SSTAT0] &= ~0x62;
         aic7880_bus_free_qualify(s);
         aic7880_update_scsi_irq(s);
         return;
@@ -3507,7 +3471,7 @@ static int aic7880_post_load(void *opaque, int version_id)
     if (s->seqaddr > AIC_SEQ_INSNS ||
         s->seqbyte >= 4 ||
         s->phase >= AIC_PHASE_MSG_OUT || s->lun > 7 || s->target > 15 ||
-        s->initiator > 15 || (s->regs[REG_SBLKCTL] & ~0xe2) ||
+        s->initiator > 15 || (s->regs[A_AIC7880_SBLKCTL] & ~0xe2) ||
         s->cdb_len > sizeof(s->cdb) ||
         s->cdb_need > sizeof(s->cdb) ||
         s->qout_count > aic7880_queue_limit(s) ||
@@ -3522,13 +3486,14 @@ static int aic7880_post_load(void *opaque, int version_id)
          (s->target == s->initiator ||
           (!s->selection_wide && (s->initiator > 7 ||
                                  (s->selected && s->target > 7))) ||
-          s->selection_wide != !!(s->regs[REG_SBLKCTL] & SBLK_SELWIDE) ||
+          s->selection_wide !=
+          !!(s->regs[A_AIC7880_SBLKCTL] & R_AIC7880_SBLKCTL_SELWIDE_MASK) ||
           (!s->selected && !s->selection_pending &&
            !timer_pending(s->bus_free_timer))))) {
         return -EINVAL;
     }
     if (s->selection_pending &&
-        (s->selected || s->req || !(s->regs[REG_SCSISEQ] & 0x40))) {
+        (s->selected || s->req || !(s->regs[A_AIC7880_SCSISEQ] & 0x40))) {
         return -EINVAL;
     }
     if (s->qin_count > aic7880_queue_limit(s) ||
@@ -3545,9 +3510,9 @@ static int aic7880_post_load(void *opaque, int version_id)
         return -EINVAL;
     }
     if (s->host_request_pending &&
-        (!(s->regs[REG_DFCNTRL] & 8) || !aic7880_count(s, 0x8c) ||
+        (!(s->regs[A_AIC7880_DFCNTRL] & 8) || !aic7880_count(s, 0x8c) ||
          s->error_pending ||
-         ((s->regs[REG_DFCNTRL] & 4) ?
+         ((s->regs[A_AIC7880_DFCNTRL] & 4) ?
           s->host_fifo_len == sizeof(s->host_fifo) : !s->host_fifo_len))) {
         return -EINVAL;
     }
@@ -3657,10 +3622,10 @@ static void aic7880_test_pci_error_set_impl(Object *obj, const char *value,
     }
     pci_word_test_and_set_mask(pci->config + PCI_STATUS,
                               PCI_STATUS_REC_MASTER_ABORT);
-    if (!(s->regs[REG_SEQCTL] & SEQ_FAILDIS)) {
-        s->regs[REG_INTSTAT] |= 0x08;
+    if (!(s->regs[A_AIC7880_SEQCTL] & R_AIC7880_SEQCTL_FAILDIS_MASK)) {
+        s->regs[A_AIC7880_INTSTAT] |= 0x08;
         s->maskable_break_pending = true;
-        s->regs[REG_HCNTRL] |= HOST_PAUSE;
+        s->regs[A_AIC7880_HCNTRL] |= R_AIC7880_HCNTRL_PAUSE_MASK;
         aic7880_seq_stop(s, "pause");
     }
     aic7880_update_irq(s);
@@ -3805,7 +3770,7 @@ static void aic7880_realize(PCIDevice *pci, Error **errp)
     /* Keep a word at 0x86 intact for byte-only validation. */
     memory_region_init_io(&s->dspc_io, OBJECT(s), &aic7880_dspc_ops, s,
                           "aic7880-dspc-io", 2);
-    memory_region_add_subregion(&s->io, REG_DSPCISTATUS, &s->dspc_io);
+    memory_region_add_subregion(&s->io, A_AIC7880_DSPCISTATUS, &s->dspc_io);
     dspc_windows = ARRAY_SIZE(s->dspc_mem);
     for (unsigned i = 0; i < dspc_windows; i++) {
         g_autofree char *name = g_strdup_printf("aic7880-dspc-mmio-%u", i);
@@ -3813,7 +3778,7 @@ static void aic7880_realize(PCIDevice *pci, Error **errp)
         memory_region_init_io(&s->dspc_mem[i], OBJECT(s), &aic7880_dspc_ops,
                               s, name, 2);
         memory_region_add_subregion(&s->mem, i * AIC_REG_SPACE +
-                                    REG_DSPCISTATUS, &s->dspc_mem[i]);
+                                    A_AIC7880_DSPCISTATUS, &s->dspc_mem[i]);
     }
     pci_register_bar(pci, 0, PCI_BASE_ADDRESS_SPACE_IO, &s->io);
     pci_register_bar(pci, 1, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->mem);
@@ -3853,8 +3818,8 @@ static void aic7880_class_init(ObjectClass *klass, const void *data)
     pc->realize = aic7880_realize;
     pc->exit = aic7880_exit;
     pc->config_write = aic7880_write_config;
-    pc->vendor_id = 0x9004;
-    pc->device_id = 0x8078;
+    pc->vendor_id = AIC7880_LIMITS_PCI_VENDOR_ID;
+    pc->device_id = AIC7880_LIMITS_PCI_DEVICE_ID;
     pc->class_id = PCI_CLASS_STORAGE_SCSI;
     rc->phases.hold = aic7880_reset_hold;
     dc->desc = "Adaptec AIC-7880 SCSI host adapter";
