@@ -816,8 +816,8 @@ static IOMMUTLBEntry pic_ate_translate(SGIPICDMA *dma, hwaddr addr)
 }
 
 /*
- * Device bit 19 set keeps byte addresses, clear exchanges each 32-bit word;
- * a self-ordered requester numbers its bytes the other way, so it cancels.
+ * Device bit 19 set keeps byte addresses, clear exchanges each 32-bit word,
+ * and Control bit 9 clear swaps that. A self-ordered requester cancels it.
  */
 static bool pic_dma_exchanges(SGIPICDMA *dma)
 {
@@ -827,7 +827,8 @@ static bool pic_dma_exchanges(SGIPICDMA *dma)
     if (pic_uses_shub_profile(dma->head->pic)) {
         return stream;
     }
-    return stream == pic_dma_self_ordered(dma);
+    return (stream ^ pic_cpu_little_endian(dma->head)) ==
+           pic_dma_self_ordered(dma);
 }
 
 static IOMMUTLBEntry pic_translate(IOMMUMemoryRegion *iommu, hwaddr addr,
