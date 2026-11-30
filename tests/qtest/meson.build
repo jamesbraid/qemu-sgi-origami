@@ -116,7 +116,8 @@ slow_qtests = {
   # memory 55.8 s, storage 59.4 s, galileo 87.4 s, l1-o3k 66.2 s.
   'sgi-o2-test-board': 300,
   'sgi-o2-test-memory': 170,
-  'sgi-o2-test-storage': 180,
+  # Storage passed in up to 177.1 s (run 21292); three times that, rounded.
+  'sgi-o2-test-storage': 540,
   'galileo-test': 270,
   'sgi-l1-o3k-test': 200,
   'sgi-pci-expansion-ni-test': 2050,
