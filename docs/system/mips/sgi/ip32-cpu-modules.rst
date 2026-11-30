@@ -80,8 +80,8 @@ The modules and the model
      - Value the model reports
    * - R5000, 200 MHz, 1 MiB
      - see :ref:`sgi-ip32-r5000`
-     - ``o2``, ``processor=r5000-200mhz-1mb``, with EC and EP set to 0 by ``o2.c`` (the R5000 has no
-       reset word), approximations
+     - ``o2``, ``processor=r5000-200mhz-1mb``, with ``r5000-ec`` and
+       ``r5000-ep`` required. ``o2plus`` refuses it, ``not-shipped``
      - PRId ``0x00002321``, FCR0 ``0x00002310``: a model selection,
        *approximation*
    * - RM5271, 300 MHz, 1 MiB
@@ -101,12 +101,16 @@ The modules and the model
    * - R12000, 270 and 300 MHz, 1 MiB
        (:ref:`details <sgi-ip32-cpu-modules-r12000>`)
      - ``R12000`` revision 2.3
-     - no. ``o2`` refuses an R12000
-     - none
+     - ``o2`` and ``o2plus``, ``processor=r12000-270mhz-1mb`` and
+       ``r12000-300mhz-1mb``, with DSD set and the 270 MHz module's
+       SysClkDiv code 5 fixed in the reset words
+     - PRId ``0x00000e23``, FCR0 ``0x00000900``, reset words
+       ``0x01118a03`` (270 MHz) and ``0x01118a03`` (300 MHz): each an
+       *approximation*
    * - R12000A, 400 MHz, 2 MiB
        (:ref:`details <sgi-ip32-cpu-modules-r12000a>`)
      - ``R12000`` revision 3.5
-     - ``o2plus``, with an R12000 identity and no A mode
+     - ``o2`` and ``o2plus``, with an R12000 identity and no A mode
      - PRId ``0x00000e35``, FCR0 ``0x00000900``, reset word ``0x011a8e03``:
        each an *approximation*
 
@@ -376,6 +380,21 @@ big-endian. EC and SC are the inferred values. DSD, Config bit 24, is
 refused, so the machine has a plain R12000 identity
 (:ref:`sgi-ip32-o2plus`).
 
+The 270 and 300 MHz modules take the same treatment with their own
+inferred fields. The 300 MHz word ``0x01118a03`` is DSD set, EC 5, SC 2,
+SS 1, SB 0 and big-endian. The 270 MHz module's SysClkDiv is *unknown*; its
+word uses the same code 5 (``0101``, divide-by-3), an *approximation*: 270 MHz
+over 3 is 90 MHz, inside the 87.5 to 100 MHz processor bus clocks of CRIME
+1.5 Table 5-2, and 5 is the code the 300 MHz module is *inferred* to use,
+with no source for this module. A guest reads the chosen code, not a
+measured strap. These straps are fixed in the model data (``ip32.yaml``), not
+catalogue settings. ``r12000-dsd`` and ``r12000-sysclk-div`` on the CPU replace the
+word's DSD bit and EC field for development, and a launch without them is
+the default. Each of these words is an *approximation*; the test that tells
+it from other legal words is the Config0 read-back of a launch with no strap
+given and of the overridden fields (``/o2/r12000-module-selection``,
+``/o2/catalogue-default-straps``).
+
 .. _sgi-ip32-cpu-modules-open:
 
 Open items
@@ -417,8 +436,7 @@ Open items
 Model limits
 ============
 
-The model has no CPU definition for the RM5271 or the RM7000A, and offers no
-R12000 on ``o2``. Its R5000, R10000 and R12000 definitions are described in
+The model has no CPU definition for the RM5271 or the RM7000A. Its R5000, R10000 and R12000 definitions are described in
 :ref:`sgi-ip32-processor`, :ref:`sgi-ip32-r5000` and :ref:`sgi-ip32-o2plus`; the
 identity words the model reports for them are model selections. Cache contents
 are not modelled, so the 1 MB and 2 MB secondary caches and the RM7000A's
@@ -427,6 +445,6 @@ are not modelled, so the 1 MB and 2 MB secondary caches and the RM7000A's
 Tests
 =====
 
-``tests/qtest/sgi-o2-test.c`` checks the ``o2plus`` identity inputs and the
-refusal of the A mode, and ``tests/qtest/r5000-cpu-test.c`` the R5000
+``tests/qtest/sgi-o2-test.c`` checks the R12000 identity inputs, the DSD and
+SysClkDiv inputs and the refusal of the A mode, and ``tests/qtest/r5000-cpu-test.c`` the R5000
 definition. No test covers a module on this page that the model does not fit.

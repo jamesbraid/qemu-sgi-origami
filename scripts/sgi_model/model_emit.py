@@ -437,6 +437,8 @@ def _render_topology(topology: dict, machine_name: str,
         result["ip35-firmware"] = _kebab_keys(topology["ip35_firmware"])
     if "processor_options" in topology:
         result["processor-options"] = _kebab_keys(topology["processor_options"])
+    if "part_refusals" in topology:
+        result["part-refusals"] = topology["part_refusals"]
     if "graphics" in topology:
         result["graphics"] = _kebab_keys(topology["graphics"])
     if "ip53_runtime" in topology:
@@ -1739,7 +1741,10 @@ def _offerings_for(model: dict, topology: dict,
             offerings.append({
                 "id": _offering_id(
                     topology, tuple(cpu_population),
-                    assembly["id"] if len(choices) > 1 else None),
+                    assembly["id"] if len(choices) > 1 and not (
+                        choice["default"] and
+                        model_harness.get("bare_default_offering_id"))
+                    else None),
                 "product": machine_name,
                 "target": _EMULATOR_TARGETS.get(topology["generation"],
                                                 _EMULATOR_TARGET),

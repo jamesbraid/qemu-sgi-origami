@@ -136,14 +136,13 @@ class SystemModelResolutionTests(unittest.TestCase):
                 ("layers/products/origin200.yaml", edit),
             ])
 
-    def test_cpu_selection_offered_must_start_with_the_default(self):
+    def test_cpu_selection_offered_must_include_the_default(self):
         def edit(document):
-            offered = document["layer"]["cpu_selection"]["offered"]
-            offered.append(offered.pop(0))
+            document["layer"]["cpu_selection"]["offered"].pop(0)
 
         with self.assertRaisesRegex(
                 self.resolver.ResolutionError,
-                "list the default processor first"):
+                "include the default processor"):
             self.load_layer_changes([
                 ("layers/products/origin200.yaml", edit),
             ])

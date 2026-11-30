@@ -805,7 +805,8 @@ static void test_machine_admission(void)
                    NULL, NULL, "legacy-software requires");
     reject_machine(selected, "192M", "R10000", NULL, NULL,
                    "legacy-software requires");
-    reject_machine(selected, "1G", "R12000", NULL, NULL, "Invalid CPU model");
+    reject_machine(selected, "1G", "R12000", NULL, NULL,
+                   "is an R10000, but -cpu names R12000");
     reject_machine(selected, "1G", "R10000", "-smp", "2", "max CPUs");
     reject_machine(selected, "1G", "R10000", "-device",
                    "e1000,bus=mace.0,addr=3", "does not support attached PCI");

@@ -367,11 +367,11 @@ static void append_cpu_memory(GPtrArray *args, QDict *o, int64_t memory_mib)
 {
     int64_t nodes = qdict_get_int(o, "nodes");
     QDict *memory = qdict_get_qdict(o, "memory-per-node-mib");
+    const char *part = qdict_get_str(o, "default-cpu-model");
     int64_t ram_mib;
 
     g_ptr_array_add(args, g_strdup("-cpu"));
-    /* The bare part: the O2+ board fits its module's values itself. */
-    g_ptr_array_add(args, g_strdup(qdict_get_str(o, "default-cpu-model")));
+    g_ptr_array_add(args, g_strdup(part));
     g_ptr_array_add(args, g_strdup("-smp"));
     g_ptr_array_add(args, g_strdup_printf("%" PRId64,
                                           qdict_get_int(o, "smp")));

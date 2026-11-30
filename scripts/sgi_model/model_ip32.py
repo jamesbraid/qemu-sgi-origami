@@ -73,6 +73,7 @@ def compile_ip32(model: dict) -> dict:
             population.get("memory_bank_mib_per_node") != [[128] * 8] or
             model["composition"]["topology"].get("supported_cpu_populations") != [[1]]):
         raise CompileError("O2 requires its selected CPU module and eight 128 MiB banks")
+    product = model["machine"]["emulation"]["machine_name"]
     processor = _processor(model, part, clock, cache)
     accepted = _accepted_memory(
         model, population["memory_bank_mib_per_node"][0])
@@ -81,6 +82,12 @@ def compile_ip32(model: dict) -> dict:
                 "accepted_memory_mib": accepted,
                 "cpus_per_node": list(o["processors_per_node"])}
                for o in model["machine"].get("processor_options", [])]
+    refusals = [{"slot": "cpu", "product": product,
+                 "value": _processor(model, r["part"], r["clock_mhz"],
+                                     r["cache_mib"])["id"],
+                 "code": r["code"], "rating": r["rating"],
+                 "source": " ".join(r["source"].split())}
+                for r in model["machine"].get("processor_refusals", [])]
     if options and options[0]["assembly"] != processor:
         raise CompileError(
             "the first offered processor is not the node's default assembly")
@@ -104,4 +111,6 @@ def compile_ip32(model: dict) -> dict:
             "xio_slots": [], "supported_cpu_populations": [[1]],
             "grade": "INFERRED"}],
         **({"processor_options": options} if options else {}),
+        **({"part_refusals": refusals} if refusals else {}),
     }
+

@@ -757,6 +757,8 @@ static SGIModelTopology *sgi_model_build_view(const SGIModelTopology *t,
     view->ip35_firmware = t->ip35_firmware;
     view->has_processor_options = t->has_processor_options;
     view->processor_options = t->processor_options;
+    view->has_part_refusals = t->has_part_refusals;
+    view->part_refusals = t->part_refusals;
     view->graphics = t->graphics;
     view->ip53_runtime = t->ip53_runtime;
     view->has_machine_default = t->has_machine_default;
@@ -1151,6 +1153,16 @@ const SGIModelProcessorOption *sgi_model_find_processor_option(
     if (!t->processor_options) {
         error_setg(errp, "topology '%s' offers no processor choice", t->name);
         return NULL;
+    }
+    for (const SGIModelPartRefusalList *r = t->part_refusals; r;
+         r = r->next) {
+        if (g_str_equal(r->value->slot, "cpu") &&
+            g_str_equal(r->value->value, id)) {
+            error_setg(errp, "%s refuses processor '%s': %s (%s)",
+                       r->value->product, id, r->value->code,
+                       r->value->source);
+            return NULL;
+        }
     }
     ids = g_string_new(NULL);
     for (entry = t->processor_options; entry; entry = entry->next) {

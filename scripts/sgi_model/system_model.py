@@ -55,7 +55,8 @@ def _attach_cpu_selection(
         return
     if not isinstance(selection, dict) or set(selection) - CPU_SELECTION_FIELDS:
         raise ResolutionError(
-            "cpu_selection must contain only default, slots and offered")
+            "cpu_selection must contain only default, slots, offered "
+            "and refused")
     default = _cpu_variant_pair(selection.get("default"), "cpu_selection default")
     slots = selection.get("slots", [])
     if (not isinstance(slots, list) or
@@ -224,13 +225,35 @@ def _attach_processor_options(
                 f"{item['cache_mib']} MiB twice")
         options.append(copy.deepcopy(item))
     default = selection.get("default") or {}
+    key = (default.get("clock_mhz"), default.get("cache_mib"))
+    # A product that extends another changes only the default, so the
+    # inherited list is put in the default's order here.
+    options.sort(key=lambda option: (option["clock_mhz"],
+                                     option["cache_mib"]) != key)
     first = options[0]
-    if ((first["clock_mhz"], first["cache_mib"]) !=
-            (default.get("clock_mhz"), default.get("cache_mib")) or
+    if ((first["clock_mhz"], first["cache_mib"]) != key or
             (parts and parts != {first["part"]})):
         raise ResolutionError(
-            "cpu_selection offered must list the default processor first")
-    resolved.setdefault("machine", {})["processor_options"] = options
+            "cpu_selection offered must include the default processor")
+    refusals = []
+    for item in selection.get("refused", []):
+        gone = [option for option in options
+                if (option["part"], option["clock_mhz"], option["cache_mib"])
+                == (item.get("part"), item.get("clock_mhz"),
+                    item.get("cache_mib"))]
+        if (len(gone) != 1 or gone[0] is first or
+                set(item) != PROCESSOR_REFUSAL_FIELDS or
+                not item["source"]):
+            raise ResolutionError(
+                "cpu_selection refused must name an offered, non-default "
+                "module once, with " + ", ".join(sorted(
+                    PROCESSOR_REFUSAL_FIELDS)))
+        options.remove(gone[0])
+        refusals.append(copy.deepcopy(item))
+    machine = resolved.setdefault("machine", {})
+    machine["processor_options"] = options
+    if refusals:
+        machine["processor_refusals"] = refusals
 
 
 REQUIRED_KINDS = {"architecture", "assembly", "product"}
@@ -246,7 +269,11 @@ MODULE_INSTANCE_FIELDS = {
 }
 NESTED_MODULE_INSTANCE_FIELDS = {"model", "id", "parent", "physical_slot"}
 OBSERVED_HARDWARE_FIELDS = {"mode", "sources", "note"}
-CPU_SELECTION_FIELDS = {"default", "slots", "offered"}
+CPU_SELECTION_FIELDS = {"default", "slots", "offered", "refused"}
+# A module a product never shipped: the reason code, how well that is
+# known and the source that says so.
+PROCESSOR_REFUSAL_FIELDS = {"part", "clock_mhz", "cache_mib", "code",
+                            "rating", "source"}
 PROCESSOR_OPTION_REQUIRED = {"part", "clock_mhz", "cache_mib",
                              "processors_per_node"}
 # What an offered module adds when its board, not its clock and cache

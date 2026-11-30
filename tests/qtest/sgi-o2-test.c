@@ -2664,7 +2664,7 @@ static void test_banked_configuration(void)
     assert_o2_banked_rejected(banked, "1G", "-bios", "unused",
                               "does not support -bios");
     assert_o2_banked_rejected(banked, "1G", "-cpu", "R12000",
-                              "Invalid CPU model: R12000");
+                              "but -cpu names R12000");
     assert_o2_banked_rejected(banked, "1G", "-smp", "2", "max CPUs");
     assert_o2_banked_rejected(banked, "1G", "-device",
                               "e1000,bus=mace.0,addr=1",
@@ -3261,7 +3261,7 @@ static void test_prom_id_word_configuration(void)
     assert_o2_banked_rejected(selected, "1G", "-smp", "2",
                               "max CPUs");
     assert_o2_banked_rejected(selected, "1G", "-cpu", "R12000",
-                              "Invalid CPU model: R12000");
+                              "but -cpu names R12000");
     assert_o2_banked_rejected("origin200,prom-id-word=on", "64M",
                               NULL, NULL, "prom-id-word");
     g_assert_cmpint(unlink(path), ==, 0);
@@ -3310,7 +3310,7 @@ static void test_gbe11_registers_configuration(void)
     assert_o2_banked_rejected(selected, "192M", NULL, NULL,
                               "eight-bank profile RAM must be");
     assert_o2_banked_rejected(selected, "1G", "-cpu", "R12000",
-                              "Invalid CPU model: R12000");
+                              "but -cpu names R12000");
     assert_o2_banked_rejected("origin200,gbe11-registers=on", "64M",
                               NULL, NULL, "gbe11-registers");
     g_assert_cmpint(unlink(path), ==, 0);
@@ -3350,7 +3350,7 @@ static void test_prom_sb64_reset_configuration(void)
     assert_o2_banked_rejected(selected, "192M", NULL, NULL,
                               "eight-bank profile RAM must be");
     assert_o2_banked_rejected(selected, "1G", "-cpu", "R12000",
-                              "Invalid CPU model: R12000");
+                              "but -cpu names R12000");
     assert_o2_banked_rejected(selected, "1G", "-cpu",
                               "R10000,reset-mode=0x19a603",
                               "prom-sb64-reset rejects CPU reset-mode");
@@ -3603,7 +3603,7 @@ static void test_configuration(void)
     assert_o2_rejected("-m", "256M", "o2 requires 64 or 128 MiB");
     assert_o2_rejected("-m", "64M,slots=1,maxmem=128M",
                        "o2 does not support memory slots");
-    assert_o2_rejected("-cpu", "R12000", "Invalid CPU model: R12000");
+    assert_o2_rejected("-cpu", "R12000", "but -cpu names R12000");
     assert_o2_rejected("-smp", "2", "max CPUs");
     assert_o2_rejected("-kernel", "unused", "o2 does not support -kernel");
     assert_o2_rejected("-bios", "unused", "o2 does not support -bios");
@@ -9066,7 +9066,7 @@ static void test_o2plus_configuration(void)
     assert_o2_banked_rejected("o2,variant=o2plus", "1G", "-cpu", O2PLUS_CPU,
                               "Property 'o2-machine.variant' not found");
     assert_o2_banked_rejected(t.machine, "1G", "-cpu", O2PLUS_CPU,
-                              "Invalid CPU model: R12000");
+                              "but -cpu names R12000");
     o2_product_select_plus(&t);
     /* Omission and an explicit common capability retain product admission. */
     for (unsigned int common = 0; common < 2; common++) {
@@ -9194,11 +9194,14 @@ static void test_processor_selection(void)
     static const struct {
         bool plus;
         const char *id;
+        const char *cpu;
         const char *other;
         uint64_t hz;
     } products[] = {
-        { false, "r10000-195mhz-1mb", "r12000-400mhz-2mb", 195000000 },
-        { true, "r12000-400mhz-2mb", "r10000-195mhz-1mb", 400000000 },
+        /* The O2 refuses no module. */
+        { false, "r10000-195mhz-1mb", "R10000", NULL, 195000000 },
+        { true, "r12000-400mhz-2mb", O2PLUS_CPU, "r10000-195mhz-1mb",
+          400000000 },
     };
 
     for (unsigned i = 0; i < ARRAY_SIZE(products); i++) {
@@ -9215,18 +9218,74 @@ static void test_processor_selection(void)
         }
         named = g_strdup_printf("%s,processor=%s", t.machine, products[i].id);
         bogus = g_strdup_printf("%s,processor=bogus", t.machine);
-        other = g_strdup_printf("%s,processor=%s", t.machine,
-                                products[i].other);
         assert_o2_banked_rejected(bogus, "1G", NULL, NULL,
                                   "offers no processor 'bogus'");
-        assert_o2_banked_rejected(other, "1G", NULL, NULL,
-                                  "offers no processor");
-        qts = qtest_initf("-M %s -nodefaults -S", named);
+        if (products[i].other) {
+            other = g_strdup_printf("%s,processor=%s", t.machine,
+                                    products[i].other);
+            assert_o2_banked_rejected(other, "1G", NULL, NULL,
+                                      "refuses processor 'r10000-195mhz-1mb':"
+                                      " not-shipped");
+        }
+        qts = qtest_initf("-M %s -cpu %s -nodefaults -S", named,
+                          products[i].cpu);
         g_assert_cmpuint(o2_clock_property(qts, "/machine", "cpu-clock-hz"),
                          ==, products[i].hz);
         reply = qtest_qmp(qts, "{'execute':'qom-set','arguments':{"
             "'path':'/machine','property':'processor','value':'bogus'}}");
         g_assert_nonnull(qdict_get_qdict(reply, "error"));
+        qtest_quit(qts);
+        o2_product_cleanup(&t);
+    }
+}
+
+/* The 270 and 300 MHz R12000 modules on either product. */
+static void test_r12000_module_selection(void)
+{
+    static const struct {
+        const char *id;
+        const char *cpu;
+        unsigned config0;
+    } fitted[] = {
+        { "r12000-300mhz-1mb", "R12000,r12000-dsd=1", 0x6d118a03 },
+        { "r12000-300mhz-1mb", "R12000,r12000-dsd=0", 0x6c118a03 },
+        /* Test-owned SysClkDiv, divide-by-4: no source gives the module's. */
+        { "r12000-270mhz-1mb", "R12000,r12000-dsd=0,r12000-sysclk-div=7",
+          0x6c118e03 },
+    };
+
+    for (unsigned plus = 0; plus < 2; plus++) {
+        O2ProductTest t = { 0 };
+        QTestState *qts;
+        g_autofree char *m300 = NULL;
+        g_autofree char *m270 = NULL;
+
+        o2_product_prepare(&t);
+        if (plus) {
+            o2_product_select_plus(&t);
+        }
+        m300 = g_strdup_printf("%s,processor=r12000-300mhz-1mb", t.machine);
+        m270 = g_strdup_printf("%s,processor=r12000-270mhz-1mb", t.machine);
+        for (unsigned i = 0; i < ARRAY_SIZE(fitted); i++) {
+            g_autofree char *machine = g_strdup_printf(
+                "%s,processor=%s", t.machine, fitted[i].id);
+            qts = qtest_initf("-M %s -cpu %s -nodefaults -S", machine,
+                              fitted[i].cpu);
+
+            g_assert_cmphex(o2_config0(qts), ==, fitted[i].config0);
+            qtest_quit(qts);
+        }
+        /* Without the inputs the module word's DSD set and EC 5 apply. */
+        qts = qtest_initf("-M %s -cpu R12000 -nodefaults -S", m300);
+        g_assert_cmphex(o2_config0(qts), ==, 0x6d118a03);
+        qtest_quit(qts);
+        qts = qtest_initf("-M %s -cpu R12000 -nodefaults -S", m270);
+        g_assert_cmphex(o2_config0(qts), ==, 0x6d118a03);
+        qtest_quit(qts);
+        /* The inputs replace the word's fields on any module. */
+        qts = qtest_initf("-M %s -cpu R12000,r12000-sysclk-div=7 "
+                          "-nodefaults -S", m300);
+        g_assert_cmphex(o2_config0(qts), ==, 0x6d118e03);
         qtest_quit(qts);
         o2_product_cleanup(&t);
     }
@@ -9791,7 +9850,7 @@ static void test_product_configuration(void)
     assert_o2_banked_rejected(t.machine, "192M", NULL, NULL,
                               "o2 RAM must be");
     assert_o2_banked_rejected(t.machine, "1G", "-cpu", "R12000",
-                              "Invalid CPU model: R12000");
+                              "but -cpu names R12000");
     assert_o2_banked_rejected(t.machine, "1G", "-cpu",
                               "R10000,cache-data-visibility=on",
                               "cache-data-visibility");
@@ -10400,6 +10459,7 @@ int main(int argc, char **argv)
     add_case("o2/o2plus-composition", test_o2plus_composition);
     add_case("o2/o2plus-native-pci", test_o2plus_native_pci);
     add_case("o2/processor-selection", test_processor_selection);
+    add_case("o2/r12000-module-selection", test_r12000_module_selection);
     add_case("o2/r5000-selection", test_r5000_selection);
     add_case("o2/r5000-composition", test_r5000_composition);
     add_case("o2/catalogue-default-straps", test_catalogue_default_straps);
