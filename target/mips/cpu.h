@@ -1719,6 +1719,9 @@ uint32_t cpu_rddsp(uint32_t mask_num, const CPUMIPSState *env);
 #define MMU_SUPERVISOR_IDX 1
 #define MMU_USER_IDX 2
 #define MMU_ERL_IDX 3
+/* The R3000 keeps instruction fetches in a TLB of their own: the mode | 4. */
+#define MMU_R3K_IFETCH 4
+#define MMU_MODE_MASK 3
 
 /*
  * Every index a MIPS translation can be installed under: the three the

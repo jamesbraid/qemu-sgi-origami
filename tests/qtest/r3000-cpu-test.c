@@ -867,6 +867,36 @@ static void test_cache_isolates_uncached(void)
     qtest_quit(qts);
 }
 
+/* Fetches have their own TLB, so a page code runs from still isolates data. */
+static void test_cache_isolates_code_page(void)
+{
+    QTestState *qts = start();
+    const uint32_t stub[] = {
+        mips_sw(T2, T1, 0x800),
+        mips_lw(S0, T1, 0x800),
+        mips_rtype(S1, 0, 0, 0, 0x08), /* jr s1 */
+        mips_nop(),
+    };
+    uint8_t bytes[sizeof(stub)];
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(stub); i++) {
+        stl_be_p(bytes + i * 4, stub[i]);
+    }
+    qtest_memwrite(qts, 0x8000, bytes, sizeof(bytes));
+    constant(T1, 0x80008000);
+    constant(T2, 0xc0debabe);
+    status_set(SR_BEV | SR_ISC);
+    emit(mips_rtype(T1, 0, S1, 0, 0x09)); /* jalr s1, t1: fetch from kseg0 */
+    emit(mips_nop());
+    status_set(SR_BEV);
+    emit(mips_sw(S0, K0, 0x40));
+    execute(qts);
+    g_assert_cmphex(rd(qts, 0x40), ==, 0xc0debabe);
+    g_assert_cmphex(qtest_readl(qts, 0x8800), ==, 0);
+    g_assert_cmpuint(rd(qts, COUNT), ==, 0);
+    qtest_quit(qts);
+}
+
 /* The monitor's virtual memory reads see memory, not the isolated caches. */
 static void test_cache_debug_access(void)
 {
@@ -1474,6 +1504,8 @@ int main(int argc, char **argv)
         qtest_add_func("/r3000/cache-sizing", test_cache_sizing);
         qtest_add_func("/r3000/cache-isolates-uncached",
                        test_cache_isolates_uncached);
+        qtest_add_func("/r3000/cache-isolates-code-page",
+                       test_cache_isolates_code_page);
         qtest_add_func("/r3000/cache-debug-access", test_cache_debug_access);
         qtest_add_func("/r3000/migration", test_migration);
         qtest_add_func("/r3000/fpu", test_fpu);
