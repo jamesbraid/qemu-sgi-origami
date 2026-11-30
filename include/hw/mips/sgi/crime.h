@@ -66,6 +66,10 @@ struct SGICrimeState {
     MemoryRegion reset_low_ram;
     MemoryRegion bank_ram[SGI_CRIME_BANK_COUNT];
     MemoryRegion wrong_geometry[SGI_CRIME_BANK_COUNT];
+    MemoryRegion bank_wrap[SGI_CRIME_BANK_COUNT][3];
+    MemoryRegion empty_bank[SGI_CRIME_BANK_COUNT];
+    uint64_t bank_size;
+    unsigned banks;
     qemu_irq cpu_ip[5];
     uint32_t inputs;
     uint32_t latched;

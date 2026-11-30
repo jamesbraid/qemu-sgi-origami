@@ -276,10 +276,12 @@ same names, sets ``eight-128m-banks`` from its
   ID word, so the legacy ID does not match every captured unit.
 
 ``eight-128m-banks``
-  Presents eight 128 MiB banks, 1 GiB in all, with writable bank
-  controls and the high alias at ``0x20000000``. The RAM region must be
-  1 GiB. It is a synthetic layout and an *approximation*. Without it the
-  RAM region must be 64 or 128 MiB.
+  Presents eight bank controls, writable, and the high alias at
+  ``0x20000000``. The RAM region sets how many banks are fitted: a
+  multiple of 128 MiB up to 1 GiB gives that many 128 MiB banks, and
+  32, 64 or 96 MiB gives that many 32 MiB banks. It is a synthetic
+  layout and an *approximation*. Without it the RAM region must be 64 or
+  128 MiB.
 
 ``reset-low-ram-approx``
   Needs the eight-bank option. Until the first bank-control write, the
@@ -1047,14 +1049,23 @@ The model's behaviour depends on the profile:
 - Default: RAM of 64 or 128 MiB answers at ``0``, ``0x40000000`` and
   ``0x80000000`` for its own size only. Bank controls read as the bank
   number and writes are rejected. Memory error registers fault.
-- Eight-bank: the RAM region is 1 GiB, split into eight 128 MiB banks
-  with fixed backing; bank N is the Nth 128 MiB of the RAM region and
+- Eight-bank: the RAM region is split into equal banks with fixed
+  backing; bank N is the Nth bank of the RAM region. A 128 MiB bank
   appears at ``((control >> 2) & 7) * 128 MiB``. Writes with bits 7:5 or
   above bit 8 set are rejected rather than ignored. A bank set to
   16 Mbit is not implemented: accesses to it fail with
   ``LOG_GUEST_ERROR`` and a bus error. An address that no bank decodes
   records the invalid-address bit and the address in the error registers
-  and fails with a bus error. It does not raise interrupt bit 21. With
+  and fails with a bus error. A control that selects an address for a
+  bank with no backing, one of the eight beyond the fitted count, does
+  not: reads return zero and writes are dropped, with ``LOG_UNIMP``. A
+  stock :term:`PROM` hangs on a bus error while it sizes memory, *software
+  expectation*, and the response of a real empty bank is *unknown*, so
+  the zero is an *approximation*.
+  A 32 MiB bank sets bit 8 clear for its real geometry, 32 MiB at
+  ``(control & 0x1f) * 32 MiB``. With bit 8 set it repeats every 32 MiB
+  across the 128 MiB window, which is how the PROM recognises it; the
+  wrap is *inferred*, nothing observed it on hardware. It does not raise interrupt bit 21. With
   ``functional-memory-transfer`` or the legacy profile, a write of zero
   to ``0x250`` is accepted; otherwise it is rejected. See
   :ref:`sgi-crime-memory-errors` for what the write does.
@@ -1433,7 +1444,8 @@ Tests
   access and migration, interrupt routing from MACE, software
   interrupts, reset and migration of pending interrupts, the memory error
   status write rule, the RAM aliases and their holes, populated-bank reset values, views, priority, remap,
-  unmatched writes and the reset low-RAM approximation.
+  unmatched writes, the reset low-RAM approximation, fewer fitted banks
+  with their empty-bank responses and the 32 MiB geometry.
 - ``tests/qtest/sgi-crime-error-test.c``: seeded error latch clearing,
   validation and migration. It needs the test fixture device.
 - ``tests/qtest/sgi-crime-mte-test.c``: linear and tiled memory
