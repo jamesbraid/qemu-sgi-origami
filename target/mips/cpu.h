@@ -163,6 +163,9 @@ typedef struct MIPSCPUConfig {
     bool drops_masked_interrupt_flag;
     /* MAD and MADU (SPECIAL2 functions 0 and 1), without the rest of MIPS32. */
     bool has_mad_madu;
+    /* Status and Cause bits the model does not implement; writes are logged. */
+    uint32_t unmodelled_status_bits;
+    uint32_t unmodelled_cause_bits;
 } MIPSCPUConfig;
 
 /* MSA Context */

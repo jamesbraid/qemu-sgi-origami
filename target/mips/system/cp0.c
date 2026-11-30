@@ -24,6 +24,7 @@
 #include "cpu.h"
 #include "internal.h"
 #include "exec/cputlb.h"
+#include "r5000.h"
 #include "../tcg/trace.h"
 
 /* Called for updates to CP0_Status.  */
@@ -146,6 +147,8 @@ void cpu_mips_store_status(CPUMIPSState *env, target_ulong val)
     bool tracing = trace_event_get_state_backends(TRACE_MIPS_CP0_STATUS_WRITE);
     uint32_t old_status = tracing ? env->CP0_Status : 0;
 
+    /* Log writes to Status bits the CPU model leaves unimplemented. */
+    mips_r5000_log_status_write(env, val);
     /*
      * The only writer of a CPU's CP0_Status from another thread is
      * helper_mttc0_status() (cp0_helper.c). It reaches the field through
@@ -246,6 +249,8 @@ static void mips_store_cause(CPUMIPSState *env, target_ulong val)
 
 void cpu_mips_store_cause(CPUMIPSState *env, target_ulong val)
 {
+    /* As for Status: log writes to Cause bits the model leaves out. */
+    mips_r5000_log_cause_write(env, val);
     /*
      * Where the MT ASE is present, helper_mttc0_cause() runs this same
      * store against this CPU's Cause from another VPE's thread, under the
