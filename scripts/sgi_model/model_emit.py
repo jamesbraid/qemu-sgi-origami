@@ -1576,8 +1576,8 @@ _IP32_FLATPANEL_SLOT = {
                    "I2C bus",
     "placement": [{"name": "bus", "value": "i2cfp"}],
     "products": [{
-        "product": "flatpanel-1600sw", "kind": "device",
-        "device": "sgi-o2-flatpanel-1600sw",
+        "product": "1600sw-flat-panel-adapter", "kind": "device",
+        "device": "sgi-o2-1600sw-flat-panel-adapter",
         "description": "the 1600SW flat-panel adapter board",
         "properties": []}],
 }

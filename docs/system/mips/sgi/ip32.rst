@@ -313,7 +313,7 @@ Components and connections
    * - 1600SW flat-panel adapter
      - Optional flat-panel identity port on GBE's panel bus
      - GBE I2CFP bus, 7-bit address ``0x38``
-     - :doc:`hardware/flat-panel-1600sw`
+     - :doc:`hardware/1600sw-flat-panel-adapter`
    * - MACE
      - PCI host, peripheral controller, serial, PS/2, audio interface,
        timers

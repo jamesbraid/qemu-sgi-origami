@@ -12,7 +12,7 @@
 #define BASE 0x16000000u
 #define PATH "/machine/peripheral/gbe"
 #define I2CFP 0x10
-#define ADAPTER "-device sgi-o2-flatpanel-1600sw,bus=/gbe/i2cfp"
+#define ADAPTER "-device sgi-o2-1600sw-flat-panel-adapter,bus=/gbe/i2cfp"
 
 static QTestState *start(const char *extra)
 {
@@ -220,7 +220,8 @@ static void test_address(void)
         "-display", "none", "-nodefaults", "-S", "-qmp", "stdio",
         "-device", "sgi-o2-gbe,id=gbe,functional-display=on,"
         "dma-view=crime-1.5,ram=/objects/ram/ram[0]",
-        "-device", "sgi-o2-flatpanel-1600sw,bus=/gbe/i2cfp,address=57", NULL
+        "-device",
+        "sgi-o2-1600sw-flat-panel-adapter,bus=/gbe/i2cfp,address=57", NULL
     };
 
     assert_qtest_launch_rejected(args, "address must be 0x38");
@@ -231,7 +232,7 @@ static void test_hotplug(void)
     QTestState *q = start("");
     g_autoptr(QDict) resp = qtest_qmp(q,
         "{'execute':'device_add','arguments':{'driver':"
-        "'sgi-o2-flatpanel-1600sw','bus':'/gbe/i2cfp','id':'late'}}");
+        "'sgi-o2-1600sw-flat-panel-adapter','bus':'/gbe/i2cfp','id':'late'}}");
 
     g_assert_nonnull(strstr(qdict_get_str(qdict_get_qdict(resp, "error"),
                                           "desc"), "hotplug"));

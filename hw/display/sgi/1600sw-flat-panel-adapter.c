@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * SGI O2 1600SW flat-panel adapter on GBE's flat-panel I2C bus. The page
- * docs/system/mips/sgi/hardware/flat-panel-1600sw.rst rates every fact.
+ * SGI O2 1600SW flat-panel adapter on GBE's I2C bus; the page
+ * hardware/1600sw-flat-panel-adapter.rst rates every fact.
  */
 #include "qemu/osdep.h"
 #include "hw/core/qdev-properties.h"
@@ -12,9 +12,10 @@
 #include "qemu/module.h"
 #include "qom/object.h"
 
-#define TYPE_SGI_O2_FLATPANEL_1600SW "sgi-o2-flatpanel-1600sw"
+#define TYPE_SGI_O2_1600SW_FLAT_PANEL_ADAPTER "sgi-o2-1600sw-flat-panel-adapter"
 #define TYPE_SGI_O2_FLATPANEL_BACKLIGHT "sgi-o2-flatpanel-backlight"
-OBJECT_DECLARE_SIMPLE_TYPE(SGIO2FlatPanelState, SGI_O2_FLATPANEL_1600SW)
+OBJECT_DECLARE_SIMPLE_TYPE(SGIO2FlatPanelState,
+                           SGI_O2_1600SW_FLAT_PANEL_ADAPTER)
 
 /* 7-bit forms of the guest's 8-bit addresses 0x70 and 0x50. */
 #define PORT_ADDRESS 0x38
@@ -31,23 +32,23 @@ struct SGIO2FlatPanelState {
 
 static int port_send(I2CSlave *i2c, uint8_t data)
 {
-    SGI_O2_FLATPANEL_1600SW(i2c)->port = data & PORT_LATCH;
+    SGI_O2_1600SW_FLAT_PANEL_ADAPTER(i2c)->port = data & PORT_LATCH;
     return 0;
 }
 
 static uint8_t port_recv(I2CSlave *i2c)
 {
-    return PORT_ID | SGI_O2_FLATPANEL_1600SW(i2c)->port;
+    return PORT_ID | SGI_O2_1600SW_FLAT_PANEL_ADAPTER(i2c)->port;
 }
 
 static void port_reset_hold(Object *obj, ResetType type)
 {
-    SGI_O2_FLATPANEL_1600SW(obj)->port = 0;
+    SGI_O2_1600SW_FLAT_PANEL_ADAPTER(obj)->port = 0;
 }
 
 static void port_realize(DeviceState *dev, Error **errp)
 {
-    SGIO2FlatPanelState *s = SGI_O2_FLATPANEL_1600SW(dev);
+    SGIO2FlatPanelState *s = SGI_O2_1600SW_FLAT_PANEL_ADAPTER(dev);
     I2CSlave *i2c = I2C_SLAVE(dev);
 
     if (i2c->address != PORT_ADDRESS) {
@@ -71,7 +72,7 @@ static const Property port_properties[] = {
 };
 
 static const VMStateDescription vmstate_port = {
-    .name = TYPE_SGI_O2_FLATPANEL_1600SW,
+    .name = TYPE_SGI_O2_1600SW_FLAT_PANEL_ADAPTER,
     .version_id = 1,
     .minimum_version_id = 1,
     .fields = (const VMStateField[]) {
@@ -120,7 +121,7 @@ static void backlight_class_init(ObjectClass *oc, const void *data)
 
 static const TypeInfo flatpanel_types[] = {
     {
-        .name = TYPE_SGI_O2_FLATPANEL_1600SW,
+        .name = TYPE_SGI_O2_1600SW_FLAT_PANEL_ADAPTER,
         .parent = TYPE_I2C_SLAVE,
         .instance_size = sizeof(SGIO2FlatPanelState),
         .instance_init = port_init,
