@@ -154,6 +154,7 @@ hw/mips/sgi/board-gigachannel.c
 hw/mips/sgi/board-mac.c
 hw/mips/sgi/board-pci-expansion.c
 hw/mips/sgi/board-pci-shoehorn.c
+hw/mips/sgi/crime-engine.c
 hw/mips/sgi/crime.c
 hw/mips/sgi/initial-flash.c
 hw/mips/sgi/machine-storage.c
@@ -449,6 +450,7 @@ include/hw/mips/r10k-coherence.h
 include/hw/mips/sgi-net-port.h
 include/hw/mips/sgi/baseio-flash.h
 include/hw/mips/sgi/baseio.h
+include/hw/mips/sgi/crime-engine.h
 include/hw/mips/sgi/crime.h
 include/hw/mips/sgi/initial-flash.h
 include/hw/mips/sgi/net-cable.h
@@ -1304,6 +1306,16 @@ tests/unit/crime-texture-baseline.c
 tests/unit/crime-texture-baseline.h
 tests/unit/crime-sampler-api.h
 tests/unit/test-crime-texture-differential.c
+tests/unit/crime-engine-host.c
+tests/unit/crime-engine-host.h
+tests/unit/crime-engine-pair.c
+tests/unit/crime-engine-pair.h
+tests/unit/frozen_crime_engine.c
+tests/unit/frozen_crime_engine.h
+tests/unit/test-crime-engine-differential.c
+tests/unit/crime-qtest-shim.h
+tests/unit/test-crime-mte-replay.c
+tests/unit/test-crime-render-replay.c
 hw/display/sgi/gl-select.c
 hw/display/sgi/head-guard.c
 hw/display/sgi/head-work.c

@@ -1677,6 +1677,12 @@ F: tests/unit/crime-texture-82-*
 F: tests/unit/crime-texture-baseline.*
 F: tests/unit/crime-sampler-api.h
 F: tests/unit/test-crime-texture-differential.c
+F: tests/unit/frozen_crime_engine.*
+F: tests/unit/crime-engine-host.*
+F: tests/unit/crime-engine-pair.*
+F: tests/unit/test-crime-engine-differential.c
+F: tests/unit/crime-qtest-shim.h
+F: tests/unit/test-crime-*-replay.c
 F: tests/unit/test-sgi-dma.c
 F: tests/bench/sgi-raster-bench.c
 F: tests/unit/test-sgi-kona-*.c

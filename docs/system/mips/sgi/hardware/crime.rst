@@ -13,8 +13,9 @@ MACE, GBE, VICE and its own units, keeps a timer and a watchdog, and
 contains the rendering engine that draws into main memory
 (:src:`sgi-crime-1.5-spec PDF p. 13`; interrupts on PDF p. 106, timers
 on PDF p. 112-119, address map on PDF p. 47-52). QEMU models it as
-``sgi-crime`` in ``hw/mips/sgi/crime.c``, with state in
-``include/hw/mips/sgi/crime.h``. The ``o2`` machine (:doc:`../ip32`)
+``sgi-crime`` in ``hw/mips/sgi/crime.c`` (memory controller) and
+``hw/mips/sgi/crime-engine.c`` (rendering and transfer engine), with state in
+``include/hw/mips/sgi/crime.h`` and ``crime-engine.h``. The ``o2`` machine (:doc:`../ip32`)
 fits it with the ``legacy-software`` profile, the eight-bank memory and
 the functional memory transfer engine. VICE, whose interrupt CRIME
 collects, has its own page (:doc:`vice`).

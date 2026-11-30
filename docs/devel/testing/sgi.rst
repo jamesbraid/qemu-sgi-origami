@@ -325,9 +325,19 @@ its image and runners provide:
   ``xorrisofs`` ``cdrom-test`` registers one case that reports the missing
   prerequisite, so the binary is never empty.
 
+``CRIME_REPLAY_MODEL``
+  The in-process CRIME replay (``test-crime-*-replay``) runs the unchanged
+  qtest sources against the engine without a machine. It models only what the
+  engine decodes, and skips a case that reaches anything else, such as a
+  banked profile or another controller register. The qtest binaries run
+  those cases on a real machine, so CI declares the replay's skips rather than
+  failing on them. Each replay source sets ``CRIME_REPLAY_MIN_RUN_PERCENT``,
+  and a last case fails the test when fewer cases ran than that.
+
 A prerequisite CI lacks is declared, not listed in the source:
-``run-tests`` exports ``QEMU_TEST_UNAVAILABLE=SGI_RENDER_NODE,XORRISOFS``, a
-comma-separated list of names. Every prerequisite skip carries the reason
+``run-tests`` exports
+``QEMU_TEST_UNAVAILABLE=SGI_RENDER_NODE,XORRISOFS,VULKAN_EXPORT,CRIME_REPLAY_MODEL``,
+a comma-separated list of names. Every prerequisite skip carries the reason
 ``prerequisite unavailable: <NAME> (...)``, and
 ``scripts/check-sgi-test-results.py`` accepts a skip only when its reason
 names a prerequisite in ``QEMU_TEST_UNAVAILABLE``. Every other skip is an

@@ -274,14 +274,15 @@ case "${1-}" in
     # No runner exposes a DRM render node, and the image has no xorrisofs
     # (cdrom-test only covers upstream boards, none of them SGI), and the
     # runners give the container no GPU and the image only lavapipe, so the
-    # display export's Vulkan case may find no device. QEMU_TEST_UNAVAILABLE
-    # names all three: the result checker then accepts those skips and no
-    # other.
+    # display export's Vulkan case may find no device. The CRIME replay shim
+    # models no banked profile or other controller register, so it skips
+    # those cases; the qtest binaries run them. QEMU_TEST_UNAVAILABLE names
+    # all four: the result checker then accepts those skips and no other.
     tap_options=()
     if [ "$1" = run-tests ]; then
       tap_options=(--device /dev/net/tun --cap-add NET_ADMIN
                    -e QEMU_TEST_REQUIRE_TAP=1
-                   -e QEMU_TEST_UNAVAILABLE=SGI_RENDER_NODE,XORRISOFS,VULKAN_EXPORT)
+                   -e QEMU_TEST_UNAVAILABLE=SGI_RENDER_NODE,XORRISOFS,VULKAN_EXPORT,CRIME_REPLAY_MODEL)
     fi
     shift
     : "${IMAGE_ID:?IMAGE_ID is required}"

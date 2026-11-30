@@ -4,6 +4,7 @@
 #define HW_MIPS_SGI_CRIME_H
 
 #include "hw/core/sysbus.h"
+#include "hw/mips/sgi/crime-engine.h"
 #include "qapi/error.h"
 
 #define TYPE_SGI_CRIME "sgi-crime"
@@ -29,22 +30,6 @@ typedef struct CrimeProfileState {
     uint32_t memory_error_status;
     uint32_t memory_error_address;
 } CrimeProfileState;
-
-typedef struct CrimeTransferState {
-    uint64_t tlb[32];
-    uint32_t parameter[10];
-    uint64_t ecc_enable;
-    uint64_t clip[4];
-} CrimeTransferState;
-
-typedef struct CrimeRenderState {
-    uint64_t tlb[192];
-    uint64_t parameter[128];
-    uint64_t texture[28];
-    uint64_t ifb_data[64];
-    uint64_t ifb_address[64];
-    uint8_t ifb_head;
-} CrimeRenderState;
 
 struct SGICrimeState {
     SysBusDevice parent_obj;
@@ -106,13 +91,11 @@ struct SGICrimeState {
     bool empty_renderer_status;
     bool functional_memory_transfer;
     bool transfer_state_received;
-    bool healthy_memory_reported;
-    uint8_t render_mode_reported;
     bool render_state_received;
-    CrimeRenderState render;
+    CrimeEngine engine;
+    CrimeEngineHost engine_host;
     CrimeRenderState incoming_render;
     CrimeMigrationState incoming;
-    CrimeTransferState transfer;
     CrimeTransferState incoming_transfer;
     uint32_t incoming_memory_error_status;
     uint32_t incoming_memory_error_address;

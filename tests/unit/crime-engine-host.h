@@ -1,0 +1,44 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/* Copyright (c) 2026 James Braid */
+#ifndef TESTS_CRIME_ENGINE_HOST_H
+#define TESTS_CRIME_ENGINE_HOST_H
+
+#include "hw/mips/sgi/crime-engine.h"
+
+typedef struct CrimeTestWrite {
+    uint64_t bus;
+    unsigned length;
+    size_t data;                /* offset into CrimeTestHost.bytes */
+} CrimeTestWrite;
+
+typedef struct CrimeTestNote {
+    CrimeNote note;
+    uint64_t a, b, c;
+} CrimeTestNote;
+
+/*
+ * RAM as an unbanked CRIME decodes it: the same bytes at 0, 0x40000000
+ * and 0x80000000. Every call is logged; a call number from fail_* on fails.
+ */
+typedef struct CrimeTestHost {
+    CrimeEngineHost ops;
+    uint8_t *ram;
+    uint64_t size;
+    uint64_t block_start, block_end;    /* RAM offsets resolve refuses */
+    GArray *writes;                     /* CrimeTestWrite */
+    GByteArray *bytes;
+    GArray *notes;                      /* CrimeTestNote */
+    unsigned resolves, reads, write_calls;
+    unsigned fail_resolve, fail_read, fail_write;
+} CrimeTestHost;
+
+#define CRIME_TEST_NEVER UINT_MAX
+
+void crime_test_host_init(CrimeTestHost *h, uint64_t size);
+void crime_test_host_free(CrimeTestHost *h);
+/* RAM behind a bus range, or NULL if the board decodes none there. */
+uint8_t *crime_test_host_ptr(CrimeTestHost *h, uint64_t bus, unsigned length);
+/* Forget logged calls and counters, keep RAM and the block range. */
+void crime_test_host_clear_log(CrimeTestHost *h);
+
+#endif
