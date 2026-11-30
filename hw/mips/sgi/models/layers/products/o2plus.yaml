@@ -30,7 +30,7 @@ layer:
         display_description: SGI O2+ (IP32)
         lifecycle: implemented
         profile: serial
-        emulator_constraints: {accepted_bank_sizes_mib: [128]}
+        emulator_constraints: {accepted_bank_sizes_mib: [32, 128]}
       harness:
         console: mace-serial-a
         launch_recipe: ip32

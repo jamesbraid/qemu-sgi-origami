@@ -172,7 +172,8 @@ static void check_topology_ownership(const SGIModelTopology *t)
 /* The selected O2 records fix eight 128 MiB banks, not CRIME's limits. */
 static void check_crime_node_shape(const SGIModelNode *node)
 {
-    const uint64List *bank;
+    const uint64List *bank, *size;
+    unsigned int n;
 
     g_assert_null(node->identity);
     g_assert_null(node->heart);
@@ -185,8 +186,12 @@ static void check_crime_node_shape(const SGIModelNode *node)
     for (bank = node->bank_mib; bank; bank = bank->next) {
         g_assert_cmpuint(bank->value, ==, 128);
     }
-    g_assert_cmpuint(QAPI_LIST_LENGTH(node->accepted_memory_mib), ==, 1);
-    g_assert_cmpuint(node->accepted_memory_mib->value, ==, 1024);
+    /* 32 MiB banks below one 128 MiB bank, then up to eight 128 MiB banks. */
+    g_assert_cmpuint(QAPI_LIST_LENGTH(node->accepted_memory_mib), ==, 11);
+    for (size = node->accepted_memory_mib, n = 0; size; size = size->next) {
+        g_assert_cmpuint(size->value, ==, n < 3 ? 32 * (n + 1) : 128 * (n - 2));
+        n++;
+    }
     g_assert_nonnull(node->flash);
     g_assert_cmpint(node->flash->kind, ==, SGI_MODEL_FLASH_KIND_OPERATOR_PROM);
     g_assert_cmpuint(node->flash->size, ==, 524288);

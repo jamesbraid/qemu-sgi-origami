@@ -49,6 +49,7 @@ memory /mips64/o2/banked-approx-first-write
 memory /mips64/o2/banked-approx-bank-one-cpu-error
 memory /mips64/o2/banked-approx-uncached-ram
 memory /mips64/o2/banked-aliases
+memory /mips64/o2/banked-bank-count
 memory /mips64/o2/banked-remap
 memory /mips64/o2/banked-reset
 memory /mips64/o2/banked-migration

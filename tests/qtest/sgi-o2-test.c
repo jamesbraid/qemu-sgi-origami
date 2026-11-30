@@ -424,6 +424,33 @@ static void test_banked_aliases(void)
     qtest_quit(qts);
 }
 
+static void test_banked_bank_count(void)
+{
+    QTestState *qts = qtest_initf(MEMTX_TEST_DEVICE
+        "-M o2,register-test-profile=on,bank-profile=8x128m-synthetic "
+        "-cpu R10000 -m 256M -nodefaults -accel tcg,thread=single -S");
+    uint64_t value;
+
+    o2_program_banks(qts);
+    qtest_writeq(qts, RAM_FULL, 0x1111111111111111ULL);
+    qtest_writeq(qts, RAM_FULL + RAM_BANK_SIZE, 0x2222222222222222ULL);
+    g_assert_cmphex(qtest_readq(qts, RAM_FULL), ==, 0x1111111111111111ULL);
+    g_assert_cmphex(qtest_readq(qts, RAM_NO_ECC + RAM_BANK_SIZE), ==,
+                    0x2222222222222222ULL);
+    /* The six empty banks complete and read zero (an approximation). */
+    for (unsigned bank = 2; bank < 8; bank++) {
+        uint64_t address = RAM_FULL + bank * RAM_BANK_SIZE;
+
+        g_assert_cmpint(memtx_writeq(qts, address, 0x3333333333333333ULL),
+                        ==, MEMTX_OK);
+        g_assert_cmpint(memtx_readq(qts, address, &value), ==, MEMTX_OK);
+        g_assert_cmphex(value, ==, 0);
+    }
+    g_assert_cmphex(qtest_readq(qts, CRIME + 0x250) &
+                    ((1ULL << 25) | (1ULL << 26)), ==, 0);
+    qtest_quit(qts);
+}
+
 static void test_banked_remap(void)
 {
     QTestState *qts = o2_start_banked();
@@ -2593,8 +2620,8 @@ static void test_banked_configuration(void)
         "bank-profile=8x128m-synthetic";
 
     assert_o2_rejected("-m", "1G", "o2 requires 64 or 128 MiB");
-    assert_o2_banked_rejected(banked, "128M", NULL, NULL,
-                              "eight-bank profile requires 1 GiB");
+    assert_o2_banked_rejected(banked, "192M", NULL, NULL,
+                              "eight-bank profile RAM must be");
     assert_o2_banked_rejected(banked, "1G,slots=1,maxmem=2G", NULL, NULL,
                               "does not support memory slots");
     assert_o2_banked_rejected("o2,register-test-profile=on,"
@@ -2636,8 +2663,8 @@ static void test_banked_approx_configuration(void)
                               NULL, NULL,
                               "reset-low-ram-approx requires "
                               "bank-profile=8x128m-synthetic");
-    assert_o2_banked_rejected(approx, "128M", NULL, NULL,
-                              "eight-bank profile requires 1 GiB");
+    assert_o2_banked_rejected(approx, "192M", NULL, NULL,
+                              "eight-bank profile RAM must be");
     assert_o2_banked_rejected(approx, "1G", "-bios", "unused",
                               "does not support -bios");
 }
@@ -2657,8 +2684,8 @@ static void test_empty_renderer_configuration(void)
     assert_o2_banked_rejected("o2,register-test-profile=on,"
         "bank-profile=8x128m-synthetic,"
                               "reset-low-ram-approx=on,"
-                              "empty-renderer-status=on", "128M", NULL, NULL,
-                              "eight-bank profile requires 1 GiB");
+                              "empty-renderer-status=on", "192M", NULL, NULL,
+                              "eight-bank profile RAM must be");
 }
 
 static void test_functional_transfer_configuration(void)
@@ -2745,8 +2772,8 @@ static void test_private_window_configuration(void)
                               "reset-low-ram-approx=on,"
                               "prom-private-window=on", "1G", NULL, NULL,
                               "empty-renderer-status=on");
-    assert_o2_banked_rejected(selected, "128M", NULL, NULL,
-                              "eight-bank profile requires 1 GiB");
+    assert_o2_banked_rejected(selected, "192M", NULL, NULL,
+                              "eight-bank profile RAM must be");
     qts = qtest_initf(MEMTX_TEST_DEVICE "-M %s -cpu R10000 -m 1G "
                       "-nodefaults -accel tcg,thread=single -S", selected);
     get = qtest_qmp(qts,
@@ -3201,7 +3228,7 @@ static void test_prom_id_word_configuration(void)
     assert_o2_banked_rejected(partial_rom, "1G", NULL, NULL,
                               "prom-id-word requires");
     selected = g_strdup_printf("%s,rom-pad-byte=238", partial_rom);
-    assert_o2_banked_rejected(selected, "128M", NULL, NULL,
+    assert_o2_banked_rejected(selected, "192M", NULL, NULL,
                               "prom-id-word requires");
     assert_o2_banked_rejected(selected, "1G", "-smp", "2",
                               "max CPUs");
@@ -3252,8 +3279,8 @@ static void test_gbe11_registers_configuration(void)
                               "gbe11-registers requires");
     selected = g_strdup_printf(
         "%s,rom-pad-byte=238", partial_rom);
-    assert_o2_banked_rejected(selected, "128M", NULL, NULL,
-                              "eight-bank profile requires 1 GiB");
+    assert_o2_banked_rejected(selected, "192M", NULL, NULL,
+                              "eight-bank profile RAM must be");
     assert_o2_banked_rejected(selected, "1G", "-cpu", "R12000",
                               "Invalid CPU model: R12000");
     assert_o2_banked_rejected("origin200,gbe11-registers=on", "64M",
@@ -3292,8 +3319,8 @@ static void test_prom_sb64_reset_configuration(void)
                               "prom-sb64-reset requires");
     assert_o2_banked_rejected(without_rom, "1G", NULL, NULL,
                               "prom-sb64-reset requires");
-    assert_o2_banked_rejected(selected, "128M", NULL, NULL,
-                              "eight-bank profile requires 1 GiB");
+    assert_o2_banked_rejected(selected, "192M", NULL, NULL,
+                              "eight-bank profile RAM must be");
     assert_o2_banked_rejected(selected, "1G", "-cpu", "R12000",
                               "Invalid CPU model: R12000");
     assert_o2_banked_rejected(selected, "1G", "-cpu",
@@ -3975,11 +4002,11 @@ static void test_mace_low_dma_option_scope(void)
     assert_o2_banked_rejected("o2,register-test-profile=on,"
         "mace-eth-low-dma-compat=on",
                               "64M", "-accel", "qtest",
-                              "requires the 1 GiB eight-bank profile");
+                              "requires the eight-bank profile");
     assert_o2_banked_rejected(
         "o2,register-test-profile=on,bank-profile=8x128m-synthetic,"
-        "mace-eth-low-dma-compat=on", "128M", "-accel", "qtest",
-        "requires the 1 GiB eight-bank profile");
+        "mace-eth-low-dma-compat=on", "192M", "-accel", "qtest",
+        "requires the eight-bank profile");
     qts = qtest_init(MEMTX_TEST_DEVICE
         "-M o2,register-test-profile=on,bank-profile=8x128m-synthetic,"
         "mace-eth-low-dma-compat=on -cpu R10000 -m 1G "
@@ -8920,8 +8947,8 @@ static void test_o2plus_configuration(void)
         }
     }
     qtest_quit(qts);
-    assert_o2_banked_rejected(t.machine, "512M", "-cpu", O2PLUS_CPU,
-                              "requires exactly 1 GiB");
+    assert_o2_banked_rejected(t.machine, "192M", "-cpu", O2PLUS_CPU,
+                              "o2 RAM must be");
     for (unsigned i = 0; i < ARRAY_SIZE(invalid); i++) {
         g_autofree char *cpu = g_strdup_printf("%s,%s", O2PLUS_CPU,
                                                invalid[i].override);
@@ -9315,8 +9342,8 @@ static void test_product_configuration(void)
     o2_product_prepare(&t);
     assert_o2_banked_rejected("o2", "1G", NULL, NULL,
                               "requires explicit ROM and password-clear");
-    assert_o2_banked_rejected(t.machine, "128M", NULL, NULL,
-                              "requires exactly 1 GiB");
+    assert_o2_banked_rejected(t.machine, "192M", NULL, NULL,
+                              "o2 RAM must be");
     assert_o2_banked_rejected(t.machine, "1G", "-cpu", "R12000",
                               "Invalid CPU model: R12000");
     assert_o2_banked_rejected(t.machine, "1G", "-cpu",
@@ -9453,6 +9480,7 @@ int main(int argc, char **argv)
     add_case("o2/banked-approx-uncached-ram",
                    test_banked_approx_uncached_ram);
     add_case("o2/banked-aliases", test_banked_aliases);
+    add_case("o2/banked-bank-count", test_banked_bank_count);
     add_case("o2/banked-remap", test_banked_remap);
     add_case("o2/banked-reset", test_banked_reset);
     add_case("o2/banked-migration", test_banked_migration);

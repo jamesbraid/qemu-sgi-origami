@@ -76,16 +76,16 @@ board.
      - Basis
    * - ``-M o2``
      - one R10000, 195 MHz, 1 MiB secondary cache
-     - exactly 1 GiB
+     - 1 GiB by default (:ref:`sgi-ip32-memory`)
      - the product guide and a published 195 MHz capture
    * - ``-M o2,processor=r5000-200mhz-1mb -cpu R5000,...``
      - one R5000, 200 MHz, 1 MiB secondary cache
-     - exactly 1 GiB
+     - 1 GiB by default (:ref:`sgi-ip32-memory`)
      - a catalogue offering (:ref:`sgi-ip32-r5000`);
        no stock PROM or guest is qualified
    * - ``-M o2plus -cpu R12000``
      - one R12000, 400 MHz, 2 MiB secondary cache
-     - exactly 1 GiB
+     - 1 GiB by default (:ref:`sgi-ip32-memory`)
      - a model selection (:ref:`sgi-ip32-o2plus`); the R10000 is refused
 
 ``processor=`` names a catalogue processor module by id
@@ -186,12 +186,23 @@ Memory
 The guide describes four pairs of DIMMs of equal capacity and requires
 the first pair to be fitted (:src:`007-3275-003 p. 28-31`), and the
 product guide gives 64 MB to 1 GB (:src:`sgi-o2-product-guide-1065 p. 12`),
-*established*. The machine accepts exactly 1 GiB and nothing else, held
-as eight 128 MiB CRIME banks; ``-m 1G`` is the default. The eight banks
-are a model selection that gives the full capacity, not the board's
-socket-to-bank wiring, *approximation*: DIMM pairs and CRIME's logical
-banks are different things, and how a fitted board maps one to the other
-is *unknown*. Memory slots and extra RAM are refused.
+*established*. The machine takes the count of fitted banks from ``-m``:
+a multiple of 128 MiB up to 1 GiB gives that many 128 MiB banks, and 32,
+64 or 96 MiB gives that many 32 MiB banks. ``-m 1G``, eight 128 MiB
+banks, is the default. Which of these an O2 shipped with is *unknown*,
+and so is the board's socket-to-bank wiring, so both are *approximation*:
+DIMM pairs and CRIME's logical banks are different things. The CRIME
+bank encoding is 128 MiB when bit 8 is set and 32 MiB when clear, with no
+valid bit and no 64 MiB size (:doc:`hardware/crime`), a *software
+expectation* of the stock PROM and the IRIX 6.5.30 kernel
+(:src:`ip32-prom-4.18`). A mix of bank sizes is not modelled. Memory
+slots and extra RAM are refused. The catalogue lists these sizes for
+the O2 and O2+ offerings, with 1 GiB as the default.
+
+An address that a bank control selects but no DIMM backs answers reads
+with zero and drops writes, without a bus error. The stock PROM hangs on
+a bus error while it sizes memory, *software expectation*. What a real
+empty bank returns is *unknown*, so the zero is an *approximation*.
 
 Two reset-time choices stand in for behaviour the model does not
 otherwise have, the PROM using memory and the processor cache before it
@@ -609,7 +620,7 @@ The machine differs from these. These are model limits:
      - R10000 at 195 MHz, or R12000 at 400 MHz
    * - Memory
      - 64 MB to 1 GB
-     - 1 GiB only
+     - 32 MiB to 1 GiB in equal banks
    * - Parallel port
      - fitted
      - absent
@@ -622,8 +633,10 @@ Model limits
 - No stock PROM run or operating system boot is tested in this tree.
 - VICE, the parallel port, USB, the camera and video inputs, and PCI
   expansion cards are not fitted.
-- Memory is 1 GiB only, as eight logical banks. ECC, cache incoherence
-  and the board's DIMM wiring are not modelled.
+- Memory is a count of equal banks, all 128 MiB or all 32 MiB; mixed
+  sizes are not modelled. ECC, cache incoherence and the board's DIMM
+  wiring are not modelled. No stock PROM run at a size other than 1 GiB
+  is tested in this tree.
 - The processor reset words, the O2+ identity values and the pixel clock
   are model choices.
 - The product refuses migration; the register test profile does not.

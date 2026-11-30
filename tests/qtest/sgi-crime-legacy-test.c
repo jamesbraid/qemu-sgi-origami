@@ -771,7 +771,7 @@ static void test_machine_admission(void)
     reject_machine("o2,register-test-profile=on,"
         "crime-profile=legacy-software", "64M", "R10000",
                    NULL, NULL, "legacy-software requires");
-    reject_machine(selected, "128M", "R10000", NULL, NULL,
+    reject_machine(selected, "192M", "R10000", NULL, NULL,
                    "legacy-software requires");
     reject_machine(selected, "1G", "R12000", NULL, NULL, "Invalid CPU model");
     reject_machine(selected, "1G", "R10000", "-smp", "2", "max CPUs");
