@@ -1016,6 +1016,31 @@ mod tests {
     }
 
     #[test]
+    fn the_clip_plane_enable_is_refused_and_the_map_select_alone_does_nothing() {
+        let draw = |point: bool, clip: u64| {
+            let mut rig = if point {
+                Rig::point(64, 64)
+            } else {
+                Rig::new()
+            };
+
+            rig.set(&[(CLIPMODE, clip), (SCRMASK, bounds(0, 0, 2, 9))]);
+            (rig.run(), rig.stored(), rig.board.ram)
+        };
+
+        for point in [false, true] {
+            // Bit 10 with the enable clear, with and without a screen mask.
+            for clip in [0, 1 << 5 | 1] {
+                assert_eq!(draw(point, clip | 1 << 10), draw(point, clip), "{clip:#x}");
+            }
+            // The enable, alone or with the map select, on any clip word.
+            for clip in [1 << 11, 3 << 10, 1 << 11 | 1 << 5 | 1] {
+                assert_eq!(draw(point, clip).0, StopDump(c"unsupported clip mode"));
+            }
+        }
+    }
+
+    #[test]
     fn plane_mask_lanes_and_raster_operation_apply_to_the_stored_pixel() {
         let mut rig = Rig::new();
         let old = rig.pixel(1, 1);

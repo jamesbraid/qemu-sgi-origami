@@ -1628,6 +1628,38 @@ section order.
   with dither on, read back from a real O2, would settle the matrix and the
   rounding; none exists.
 
+Clip plane
+^^^^^^^^^^
+
+``ClipMode`` bit 11 enables a one-bit-per-pixel clip plane and bit 10
+selects which of two maps of it is read. The specification words both as
+"enable clip ID testing" (:src:`sgi-crime-1.5-spec PDF p. 173`),
+*established*. No register holds an ID to compare, so the plane bit of the
+pixel is the pass flag, *inferred*. The plane is the transfer engine's
+buffer type 6 (PDF p. 184-185), *established*, and shipped software
+selects map 1 with bit 10, *software expectation*. The specification lists
+clip IDs with the screen masks as window clipping for all four primitives,
+so the test is per fragment for each of them, *inferred*. What bit 10 does
+with bit 11 clear is *unknown*: no shipped software sets that combination.
+
+The IRIX 6.5.30 OpenGL library never writes ``ClipMode``, and the kernel
+and X server load ``0x0``, ``0x21``, ``0x63``, ``0xe7``, ``0x1ef`` or
+``0x3ff`` for a window (*software expectation*). The kernel also loads
+``0x821``, or ``0xc21``, for a window with no clip rectangles when two words
+of its clip description are set. The only writer of those words found is the
+kernel routine that gives a window with nothing visible the empty clip
+(*software expectation*). No source says whether a draw follows that load.
+A client can draw into such a window and leave the hardware to clip it, so
+whether a stock session issues a draw under ``0xc21`` is *unknown*. The
+model refuses bit 11 on every renderer command, so a draw under those words
+stops the machine. A GL draw takes bit 10 with bit 11 clear and ignores it,
+an *approximation*. A 2D command refuses bit 10 as well, and so do the GL
+and colour pixel transfers. The 2D and GL draw refusals read "unsupported
+clip mode", which also covers mixed screen-mask polarity. The pixel
+transfers read "unsupported GL pixel transfer" and "unsupported color
+transfer". The plane itself is only ever cleared, through the transfer
+engine; no draw reads it.
+
 .. _sgi-crime-reset:
 
 Reset
