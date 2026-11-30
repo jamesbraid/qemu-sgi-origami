@@ -38,13 +38,14 @@
 
 /* Registers by name; k0 holds the mailbox for the programs too. */
 enum { ZERO = 0, AT = 1, T0 = 8, T1 = 9, T2 = 10, T3 = 11, S0 = 16, S1 = 17,
-       S2 = 18, S3 = 19, S4 = 20, S5 = 21, K0 = 26, K1 = 27, RA = 31 };
+       S2 = 18, S3 = 19, S4 = 20, S5 = 21, S6 = 22, S7 = 23, K0 = 26, K1 = 27,
+       RA = 31 };
 enum { C0_INDEX = 0, C0_RANDOM = 1, C0_ENTRYLO = 2, C0_CONTEXT = 4,
        C0_BADVADDR = 8, C0_ENTRYHI = 10, C0_STATUS = 12, C0_CAUSE = 13,
        C0_EPC = 14, C0_PRID = 15 };
 
 static char *image_path;
-static uint32_t program[512];
+static uint32_t program[768];
 static unsigned int length;
 static uint32_t next_code;
 
@@ -421,17 +422,19 @@ static void test_coprocessor_unusable(void)
     qtest_quit(qts);
 }
 
-/* Misaligned data and a misaligned jump target are address errors. */
+/* Misaligned data and jump targets are address errors, in a delay slot too. */
 static void test_address_errors(void)
 {
     QTestState *qts = start();
     uint32_t target = KSEG1 | 0x2002;
+    uint32_t branch, after;
 
     constant(T0, 0x80002000);
     emit(mips_lw(T1, T0, 1));
     emit(mips_sw(T1, T0, 2));
     emit(mips_itype(0x21, T0, T1, 1)); /* lh t1, 1(t0) */
     emit(mips_itype(0x29, T0, T1, 3)); /* sh t1, 3(t0) */
+    emit(mips_lw(T1, T0, 2));
     execute(qts);
     /* The fetch at the target faults; resume at the end of the program. */
     constant(T1, target);
@@ -439,8 +442,17 @@ static void test_address_errors(void)
     emit(mips_nop());
     wr(qts, RESUME, here());
     execute(qts);
-    g_assert_cmpuint(rd(qts, COUNT), ==, 5);
-    for (unsigned int n = 0; n < 5; n++) {
+    /* A load in a delay slot: EPC is the branch and BD is set. */
+    constant(T0, 0x80002000);
+    branch = here();
+    emit(mips_branch(MIPS_OPC_BEQ, ZERO, ZERO, 1));
+    emit(mips_lw(T1, T0, 2));
+    emit(mips_nop());
+    after = here();
+    wr(qts, RESUME, after);
+    execute(qts);
+    g_assert_cmpuint(rd(qts, COUNT), ==, 7);
+    for (unsigned int n = 0; n < 7; n++) {
         g_assert_cmpuint(CAUSE_CODE(logged(qts, n, L_CAUSE)), ==,
                          n == 1 || n == 3 ? 5 : 4);
         g_assert_cmpuint(logged(qts, n, L_VECTOR), ==, 2);
@@ -449,8 +461,12 @@ static void test_address_errors(void)
     g_assert_cmphex(logged(qts, 1, L_BADVADDR), ==, 0x80002002);
     g_assert_cmphex(logged(qts, 2, L_BADVADDR), ==, 0x80002001);
     g_assert_cmphex(logged(qts, 3, L_BADVADDR), ==, 0x80002003);
-    g_assert_cmphex(logged(qts, 4, L_BADVADDR), ==, target);
-    g_assert_cmphex(logged(qts, 4, L_EPC), ==, target);
+    g_assert_cmphex(logged(qts, 4, L_BADVADDR), ==, 0x80002002);
+    g_assert_cmphex(logged(qts, 5, L_BADVADDR), ==, target);
+    g_assert_cmphex(logged(qts, 5, L_EPC), ==, target);
+    g_assert_cmphex(logged(qts, 6, L_BADVADDR), ==, 0x80002002);
+    g_assert_cmphex(logged(qts, 6, L_EPC), ==, branch);
+    g_assert_cmphex(logged(qts, 6, L_CAUSE) & CAUSE_BD, ==, CAUSE_BD);
     qtest_quit(qts);
 }
 
@@ -867,6 +883,263 @@ static void test_cache_isolates_uncached(void)
     qtest_quit(qts);
 }
 
+/* kseg0 is cached memory and kseg1 the same memory uncached. */
+#define CACHED(pa)      (0x80000000u | (pa))
+#define UNCACHED(pa)    (KSEG1 | (pa))
+
+static void sb_store(unsigned int base, uint8_t value, int16_t offset)
+{
+    emit(mips_addiu(T2, ZERO, value));
+    emit(mips_itype(0x28, base, T2, offset)); /* sb t2, offset(base) */
+}
+
+/* An isolated store through a page above 3 Gbytes cannot be hit by RAM. */
+static void test_cache_high_tag(void)
+{
+    QTestState *qts = start();
+
+    qtest_writel(qts, 0x3040, 0x0e0e0e0e);
+    tlb_write(4, 0x00400000, 0x00003600 | 0xc0000000u);
+    emit(mips_lui(T1, 0x40));
+    constant(T3, CACHED(0x3040));
+    constant(T2, 0x0badf00d);
+    status_set(SR_BEV | SR_ISC);
+    emit(mips_sw(T2, T1, 0x40));
+    status_set(SR_BEV);
+    /* A byte store does not hit that line either, and the load misses. */
+    emit(mips_itype(0x28, T3, T2, 0)); /* sb t2, 0(t3) */
+    emit(mips_lw(S0, T3, 0));
+    emit(mips_sw(S0, K0, 0x40));
+    execute(qts);
+    g_assert_cmphex(rd(qts, 0x40), ==, 0x0d0e0e0e);
+    g_assert_cmpuint(rd(qts, COUNT), ==, 0);
+    qtest_quit(qts);
+}
+
+/*
+ * The PROM's diagnostic: a cached load sees a cached store that an uncached
+ * one went around, until an isolated store retags.
+ */
+static void test_cache_stale_line(void)
+{
+    QTestState *qts = start();
+
+    constant(T1, CACHED(0x3000));
+    constant(T3, UNCACHED(0x3000));
+    constant(S3, 0x9f003000);
+    emit(mips_addiu(T2, ZERO, -1));
+    emit(mips_sw(T2, T1, 0));
+    emit(mips_lw(S0, T3, 0));
+    emit(mips_sw(ZERO, T3, 0));
+    emit(mips_lw(S1, T1, 0));
+    emit(mips_lw(S2, T3, 0));
+    constant(S5, 0x0badf00d);
+    status_set(SR_BEV | SR_ISC);
+    emit(mips_sw(S5, S3, 0));
+    status_set(SR_BEV);
+    emit(mips_lw(S4, T1, 0));
+    emit(mips_sw(S0, K0, 0x40));
+    emit(mips_sw(S1, K0, 0x44));
+    emit(mips_sw(S2, K0, 0x48));
+    emit(mips_sw(S4, K0, 0x4c));
+    execute(qts);
+    g_assert_cmphex(rd(qts, 0x40), ==, 0xffffffff);
+    g_assert_cmphex(rd(qts, 0x44), ==, 0xffffffff);
+    g_assert_cmphex(rd(qts, 0x48), ==, 0);
+    g_assert_cmphex(rd(qts, 0x4c), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, 0x3000), ==, 0);
+    g_assert_cmpuint(rd(qts, COUNT), ==, 0);
+    qtest_quit(qts);
+}
+
+/* A miss fills a word, a hit keeps it, and a word store writes through. */
+static void test_cache_fill_and_write_through(void)
+{
+    QTestState *qts = start();
+
+    qtest_writel(qts, 0x3010, 0x11111111);
+    qtest_writel(qts, 0x3018, 0x66666666);
+    constant(T1, CACHED(0x3010));
+    constant(T3, UNCACHED(0x3010));
+    emit(mips_lw(S0, T1, 0));
+    constant(T2, 0x33333333);
+    emit(mips_sw(T2, T3, 0));
+    emit(mips_lw(S1, T1, 0));
+    emit(mips_lw(S2, T3, 0));
+    /* A word store allocates the line: the later uncached store is stale. */
+    constant(T2, 0x44444444);
+    emit(mips_sw(T2, T1, 4));
+    emit(mips_lw(S3, T3, 4));
+    constant(T2, 0x55555555);
+    emit(mips_sw(T2, T3, 4));
+    emit(mips_lw(S4, T1, 4));
+    /* A word never filled reads memory. */
+    emit(mips_lw(S5, T1, 8));
+    constant(T2, 0x77777777);
+    emit(mips_sw(T2, T3, 12));
+    emit(mips_lw(S6, T1, 12));
+    for (unsigned int i = 0; i < 7; i++) {
+        emit(mips_sw(S0 + i, K0, 0x40 + 4 * i));
+    }
+    /* A word store that hits updates the cached word. */
+    constant(T2, 0x99999999);
+    emit(mips_sw(T2, T1, 8));
+    emit(mips_sw(ZERO, T3, 8));
+    emit(mips_lw(S0, T1, 8));
+    emit(mips_sw(S0, K0, 0x5c));
+    execute(qts);
+    g_assert_cmphex(rd(qts, 0x40), ==, 0x11111111);
+    g_assert_cmphex(rd(qts, 0x44), ==, 0x11111111);
+    g_assert_cmphex(rd(qts, 0x48), ==, 0x33333333);
+    g_assert_cmphex(rd(qts, 0x4c), ==, 0x44444444);
+    g_assert_cmphex(rd(qts, 0x50), ==, 0x44444444);
+    g_assert_cmphex(rd(qts, 0x54), ==, 0x66666666);
+    g_assert_cmphex(rd(qts, 0x58), ==, 0x77777777);
+    g_assert_cmphex(rd(qts, 0x5c), ==, 0x99999999);
+    g_assert_cmphex(qtest_readl(qts, 0x3010), ==, 0x33333333);
+    g_assert_cmphex(qtest_readl(qts, 0x3014), ==, 0x55555555);
+    g_assert_cmpuint(rd(qts, COUNT), ==, 0);
+    qtest_quit(qts);
+}
+
+/* A partial-word store updates a cached word and leaves a missing one out. */
+static void test_cache_partial_store(void)
+{
+    QTestState *qts = start();
+
+    qtest_writel(qts, 0x3020, 0xaabbccdd);
+    qtest_writel(qts, 0x3024, 0x55667788);
+    qtest_writel(qts, 0x3028, 0x01020304);
+    qtest_writel(qts, 0x302c, 0xa1b2c3d4);
+    qtest_writel(qts, 0x3030, 0x55667788);
+    qtest_writel(qts, 0x3034, 0x66778899);
+    constant(T1, CACHED(0x3020));
+    constant(T3, UNCACHED(0x3020));
+    /* A miss: memory takes the byte, and the cache takes nothing. */
+    sb_store(T1, 0x11, 0);
+    emit(mips_lw(S0, T3, 0));
+    constant(T2, 0x01020304);
+    emit(mips_sw(T2, T3, 0));
+    emit(mips_lw(S1, T1, 0));
+    /* A hit: the cached word merges the byte and memory takes it too. */
+    emit(mips_lw(S2, T1, 4));
+    sb_store(T1, 0x99, 4);
+    emit(mips_lw(S3, T3, 4));
+    emit(mips_sw(ZERO, T3, 4));
+    emit(mips_lw(S4, T1, 4));
+    for (unsigned int i = 0; i < 5; i++) {
+        emit(mips_sw(S0 + i, K0, 0x40 + 4 * i));
+    }
+    /* A byte lands in its own lane, a byte load fills the whole word. */
+    emit(mips_lw(S0, T1, 8));
+    sb_store(T1, 0x99, 10);
+    emit(mips_sw(ZERO, T3, 8));
+    emit(mips_lw(S1, T1, 8));
+    emit(mips_itype(0x24, T1, S2, 10)); /* lbu s2, 10(t1) */
+    emit(mips_itype(0x24, T1, S3, 15)); /* lbu s3, 15(t1): a miss */
+    /* A halfword and swl on hits merge into their own bytes. */
+    emit(mips_lw(S4, T1, 16));
+    emit(mips_lw(S5, T1, 20));
+    emit(mips_addiu(T2, ZERO, 0x1234));
+    emit(mips_itype(0x29, T1, T2, 18)); /* sh t2, 18(t1) */
+    constant(T2, 0xaabbccdd);
+    emit(mips_itype(0x2a, T1, T2, 21)); /* swl t2, 21(t1) */
+    emit(mips_sw(ZERO, T3, 16));
+    emit(mips_sw(ZERO, T3, 20));
+    emit(mips_lw(S4, T1, 16));
+    emit(mips_lw(S5, T1, 20));
+    for (unsigned int i = 0; i < 6; i++) {
+        emit(mips_sw(S0 + i, K0, 0x60 + 4 * i));
+    }
+    execute(qts);
+    g_assert_cmphex(rd(qts, 0x60), ==, 0x01020304);
+    g_assert_cmphex(rd(qts, 0x64), ==, 0x01029904);
+    g_assert_cmphex(rd(qts, 0x68), ==, 0x99);
+    g_assert_cmphex(rd(qts, 0x6c), ==, 0xd4);
+    g_assert_cmphex(rd(qts, 0x70), ==, 0x55661234);
+    g_assert_cmphex(rd(qts, 0x74), ==, 0x66aabbcc);
+    g_assert_cmphex(rd(qts, 0x40), ==, 0x11bbccdd);
+    g_assert_cmphex(rd(qts, 0x44), ==, 0x01020304);
+    g_assert_cmphex(rd(qts, 0x48), ==, 0x55667788);
+    g_assert_cmphex(rd(qts, 0x4c), ==, 0x99667788);
+    g_assert_cmphex(rd(qts, 0x50), ==, 0x99667788);
+    g_assert_cmphex(qtest_readl(qts, 0x3024), ==, 0);
+    g_assert_cmpuint(rd(qts, COUNT), ==, 0);
+    qtest_quit(qts);
+}
+
+/* The cache is direct mapped: a word 32 Kbytes away takes the line. */
+static void test_cache_conflict(void)
+{
+    QTestState *qts = start();
+
+    qtest_writel(qts, 0x3030, 0x0a0a0a0a);
+    qtest_writel(qts, 0xb030, 0x0b0b0b0b);
+    qtest_writel(qts, 0x3034, 0x0c0c0c0c);
+    qtest_writel(qts, 0x3038, 0x0e0e0e0e);
+    qtest_writel(qts, 0x803038, 0x0f0f0f0f);
+    constant(T1, CACHED(0x3030));
+    constant(T3, UNCACHED(0x3030));
+    constant(S6, CACHED(0xb030));
+    constant(T2, 0x0d0d0d0d);
+    emit(mips_lw(S0, T1, 0));
+    emit(mips_lw(S1, T1, 4));
+    emit(mips_lw(S2, S6, 0));
+    emit(mips_sw(T2, T3, 0));
+    emit(mips_sw(T2, T3, 4));
+    emit(mips_lw(S3, T1, 0));
+    emit(mips_lw(S4, T1, 4));
+    emit(mips_lw(S5, S6, 0));
+    for (unsigned int i = 0; i < 6; i++) {
+        emit(mips_sw(S0 + i, K0, 0x40 + 4 * i));
+    }
+    /* Addresses that differ only in the high tag bits conflict too. */
+    constant(S6, CACHED(0x803038));
+    emit(mips_lw(S0, T1, 8));
+    emit(mips_lw(S1, S6, 0));
+    emit(mips_sw(T2, T3, 8));
+    emit(mips_lw(S2, T1, 8));
+    emit(mips_lw(S3, S6, 0));
+    for (unsigned int i = 0; i < 4; i++) {
+        emit(mips_sw(S0 + i, K0, 0x60 + 4 * i));
+    }
+    execute(qts);
+    g_assert_cmphex(rd(qts, 0x4c), ==, 0x0d0d0d0d);
+    g_assert_cmphex(rd(qts, 0x50), ==, 0x0c0c0c0c);
+    g_assert_cmphex(rd(qts, 0x54), ==, 0x0b0b0b0b);
+    g_assert_cmphex(rd(qts, 0x68), ==, 0x0d0d0d0d);
+    g_assert_cmphex(rd(qts, 0x6c), ==, 0x0f0f0f0f);
+    g_assert_cmpuint(rd(qts, COUNT), ==, 0);
+    qtest_quit(qts);
+}
+
+/* A cached TLB page uses the cache; an N page and kseg1 do not. */
+static void test_cache_tlb_pages(void)
+{
+    QTestState *qts = start();
+
+    tlb_write(4, 0x00400000, 0x00003600); /* cached page onto 0x3000 */
+    tlb_write(5, 0x00500000, 0x00003e00); /* the same, N set: uncached */
+    emit(mips_lui(T1, 0x40));
+    emit(mips_lui(T3, 0x50));
+    emit(mips_addiu(T2, ZERO, -1));
+    emit(mips_sw(T2, T1, 0x40));
+    emit(mips_sw(ZERO, T3, 0x40));
+    emit(mips_lw(S0, T1, 0x40));
+    emit(mips_lw(S1, T3, 0x40));
+    constant(S3, UNCACHED(0x3040));
+    emit(mips_lw(S2, S3, 0));
+    for (unsigned int i = 0; i < 3; i++) {
+        emit(mips_sw(S0 + i, K0, 0x40 + 4 * i));
+    }
+    execute(qts);
+    g_assert_cmphex(rd(qts, 0x40), ==, 0xffffffff);
+    g_assert_cmphex(rd(qts, 0x44), ==, 0);
+    g_assert_cmphex(rd(qts, 0x48), ==, 0);
+    g_assert_cmpuint(rd(qts, COUNT), ==, 0);
+    qtest_quit(qts);
+}
+
 /* Fetches have their own TLB, so a page code runs from still isolates data. */
 static void test_cache_isolates_code_page(void)
 {
@@ -914,6 +1187,216 @@ static void test_cache_debug_access(void)
     qtest_quit(qts);
 }
 
+/* A store through the cache to a page that code ran from changes the code. */
+static void test_cache_store_to_code(void)
+{
+    QTestState *qts = start();
+    uint8_t bytes[12];
+
+    stl_be_p(bytes, mips_addiu(S0, ZERO, 1));
+    stl_be_p(bytes + 4, mips_rtype(RA, 0, 0, 0, 0x08)); /* jr ra */
+    stl_be_p(bytes + 8, mips_nop());
+    qtest_memwrite(qts, 0x6000, bytes, sizeof(bytes));
+    emit(mips_rtype(RA, ZERO, S6, 0, 0x21)); /* move s6, ra */
+    for (unsigned int i = 0; i < 2; i++) {
+        constant(T1, UNCACHED(0x6000));
+        emit(mips_rtype(T1, 0, RA, 0, 0x09)); /* jalr t1 */
+        emit(mips_nop());
+        emit(mips_sw(S0, K0, 0x40 + 4 * i));
+        if (!i) {
+            constant(T2, mips_addiu(S0, ZERO, 2));
+            constant(T3, CACHED(0x6000));
+            emit(mips_sw(T2, T3, 0));
+        }
+    }
+    emit(mips_rtype(S6, ZERO, RA, 0, 0x21)); /* move ra, s6 */
+    execute(qts);
+    g_assert_cmphex(rd(qts, 0x40), ==, 1);
+    g_assert_cmphex(rd(qts, 0x44), ==, 2);
+    g_assert_cmphex(qtest_readl(qts, 0x6000), ==, mips_addiu(S0, ZERO, 2));
+    qtest_quit(qts);
+}
+
+/*
+ * The data cache against a model of its rules: random loads and stores, then
+ * a probe of every word.
+ */
+#define RAND_REGIONS    3
+#define RAND_WORDS      16
+#define RAND_RESULTS    0x10000
+
+static const uint32_t rand_phys[RAND_REGIONS] = { 0x20000, 0x28000, 0x30000 };
+static const uint32_t rand_alias[4] = { 0x80000000, KSEG1, 0x00400000,
+                                        0x00800000 };
+
+typedef struct {
+    uint8_t mem[RAND_REGIONS][RAND_WORDS * 4];
+    uint8_t line[RAND_WORDS][4];
+    uint32_t tag[RAND_WORDS];
+    bool valid[RAND_WORDS];
+} CacheModel;
+
+static uint32_t model_load(CacheModel *m, bool cached, unsigned int r,
+                           unsigned int off, unsigned int size)
+{
+    unsigned int w = off / 4;
+    uint32_t tag = rand_phys[r] >> 15;
+    const uint8_t *src = m->mem[r] + off;
+
+    if (cached) {
+        if (!m->valid[w] || m->tag[w] != tag) {
+            memcpy(m->line[w], m->mem[r] + w * 4, 4);
+            m->valid[w] = true;
+            m->tag[w] = tag;
+        }
+        src = m->line[w] + (off & 3);
+    }
+    return size == 1 ? ldub_p(src) : size == 2 ? lduw_be_p(src) :
+                                                 ldl_be_p(src);
+}
+
+static void model_store(CacheModel *m, bool cached, unsigned int r,
+                        unsigned int off, unsigned int size, uint32_t val)
+{
+    unsigned int w = off / 4;
+    uint32_t tag = rand_phys[r] >> 15;
+    uint8_t bytes[4];
+
+    stl_be_p(bytes, val << (32 - 8 * size));
+    memcpy(m->mem[r] + off, bytes, size);
+    if (cached && (size == 4 || (m->valid[w] && m->tag[w] == tag))) {
+        memcpy(m->line[w] + (off & 3), bytes, size);
+        m->valid[w] = true;
+        m->tag[w] = tag;
+    }
+}
+
+/* Emit one reference and apply it to the model; loads return into results. */
+static void rand_ref(CacheModel *m, unsigned int *loads, uint32_t *expect,
+                     unsigned int kind, unsigned int alias, unsigned int r,
+                     unsigned int off, uint32_t val)
+{
+    static const struct { uint8_t op; uint8_t size; int8_t sign; } k[] = {
+        { 0x23, 4, 0 }, { 0x21, 2, 1 }, { 0x25, 2, 0 }, { 0x20, 1, 1 },
+        { 0x24, 1, 0 }, { 0x2b, 4, 0 }, { 0x29, 2, 0 }, { 0x28, 1, 0 },
+    };
+    bool cached = alias == 0 || alias == 2;
+    uint32_t va = rand_alias[alias] +
+                  (alias < 2 ? rand_phys[r] : r * 0x10000) + off;
+
+    constant(T0, va);
+    if (kind < 5) {
+        uint32_t v = model_load(m, cached, r, off, k[kind].size);
+
+        if (k[kind].sign) {
+            v = k[kind].size == 1 ? (int8_t)v : (int16_t)v;
+        }
+        emit(mips_itype(k[kind].op, T0, T2, 0));
+        emit(mips_sw(T2, S7, 4 * *loads));
+        expect[(*loads)++] = v;
+    } else {
+        constant(T1, val);
+        emit(mips_itype(k[kind].op, T0, T1, 0));
+        model_store(m, cached, r, off, k[kind].size, val);
+    }
+}
+
+static void run_random(uint32_t seed)
+{
+    GRand *rng = g_rand_new_with_seed(seed);
+    CacheModel *m = g_new0(CacheModel, 1);
+    uint32_t expect[256];
+    unsigned int loads = 0;
+    QTestState *qts = start();
+
+    for (unsigned int r = 0; r < RAND_REGIONS; r++) {
+        for (unsigned int w = 0; w < RAND_WORDS; w++) {
+            uint32_t v = 0x01010101 * (r * RAND_WORDS + w + 1);
+
+            stl_be_p(m->mem[r] + w * 4, v);
+            qtest_writel(qts, rand_phys[r] + w * 4, v);
+        }
+        tlb_write(8 + 2 * r, 0x00400000 + r * 0x10000,
+                  rand_phys[r] | LO_V | LO_D | LO_G);
+        tlb_write(9 + 2 * r, 0x00800000 + r * 0x10000,
+                  rand_phys[r] | LO_V | LO_D | LO_G | LO_N);
+    }
+    constant(S7, UNCACHED(RAND_RESULTS));
+    for (unsigned int n = 0; n < 60; n++) {
+        unsigned int kind = g_rand_int_range(rng, 0, 8);
+        unsigned int size = kind == 0 || kind == 5 ? 4 :
+                            kind == 1 || kind == 2 || kind == 6 ? 2 : 1;
+        unsigned int off = g_rand_int_range(rng, 0, RAND_WORDS * 4 / size) *
+                           size;
+
+        rand_ref(m, &loads, expect, kind, g_rand_int_range(rng, 0, 4),
+                 g_rand_int_range(rng, 0, RAND_REGIONS), off,
+                 g_rand_int(rng));
+    }
+    execute(qts);
+    /* Probe each word: an uncached store, then what a cached load sees. */
+    for (unsigned int r = 0; r < RAND_REGIONS; r++) {
+        for (unsigned int w = 0; w < RAND_WORDS; w++) {
+            rand_ref(m, &loads, expect, 5, 1, r, w * 4,
+                     0xa5000000 + r * 64 + w);
+            rand_ref(m, &loads, expect, 0, 0, r, w * 4, 0);
+        }
+    }
+    execute(qts);
+    for (unsigned int n = 0; n < loads; n++) {
+        g_assert_cmphex(qtest_readl(qts, RAND_RESULTS + 4 * n), ==, expect[n]);
+    }
+    for (unsigned int r = 0; r < RAND_REGIONS; r++) {
+        for (unsigned int w = 0; w < RAND_WORDS; w++) {
+            g_assert_cmphex(qtest_readl(qts, rand_phys[r] + w * 4), ==,
+                            (uint32_t)ldl_be_p(m->mem[r] + w * 4));
+        }
+    }
+    g_assert_cmpuint(rd(qts, COUNT), ==, 0);
+    qtest_quit(qts);
+    g_free(m);
+    g_rand_free(rng);
+}
+
+static void test_cache_random(void)
+{
+    for (uint32_t seed = 1; seed <= 4; seed++) {
+        run_random(seed);
+    }
+}
+
+/*
+ * A cached reference to ROM or unassigned space: a store the bus refuses
+ * leaves the line alone, one it ignores fills it.
+ */
+static void test_cache_not_ram(void)
+{
+    QTestState *qts = start();
+
+    constant(T1, CACHED(0x1fc00040));
+    emit(mips_lw(S0, T1, 0));
+    constant(T2, 0x12345678);
+    emit(mips_sw(T2, T1, 8));
+    emit(mips_lw(S1, T1, 8));
+    constant(T3, UNCACHED(0x1fc00048));
+    emit(mips_lw(S2, T3, 0));
+    constant(T1, CACHED(0x0c000000));
+    emit(mips_sw(T2, T1, 0));
+    emit(mips_lw(S3, T1, 0));
+    emit(mips_sw(S0, K0, 0x40));
+    emit(mips_sw(S1, K0, 0x44));
+    emit(mips_sw(S2, K0, 0x48));
+    emit(mips_sw(S3, K0, 0x4c));
+    execute(qts);
+    g_assert_cmpuint(rd(qts, COUNT), ==, 1);
+    g_assert_cmpuint(CAUSE_CODE(logged(qts, 0, L_CAUSE)), ==, 7);
+    g_assert_cmphex(rd(qts, 0x40), ==, qtest_readl(qts, 0x1fc00040));
+    g_assert_cmphex(rd(qts, 0x44), ==, qtest_readl(qts, 0x1fc00048));
+    g_assert_cmphex(rd(qts, 0x48), ==, qtest_readl(qts, 0x1fc00048));
+    g_assert_cmphex(rd(qts, 0x4c), ==, 0x12345678);
+    qtest_quit(qts);
+}
+
 /* Isolated cache contents and the TLB survive a migration. */
 static void test_migration(void)
 {
@@ -928,6 +1411,12 @@ static void test_migration(void)
 
     constant(T1, 0x80002000);
     tlb_write(11, 0x00600040, 0x00004600);
+    /* A stale line in the data cache, too. */
+    constant(T3, 0x80010040);
+    emit(mips_addiu(T2, ZERO, -1));
+    emit(mips_sw(T2, T3, 0));
+    constant(T3, 0xa0010040);
+    emit(mips_sw(ZERO, T3, 0));
     status_set(SR_BEV | SR_ISC);
     word_store(T1, 0xfeedface, 0x20);
     spin = emit_spin();
@@ -938,6 +1427,9 @@ static void test_migration(void)
     status_set(SR_BEV);
     emit(mips_sw(S0, K0, 0x40));
     emit(mips_sw(S1, K0, 0x44));
+    constant(T3, 0x80010040);
+    emit(mips_lw(S2, T3, 0));
+    emit(mips_sw(S2, K0, 0x4c));
     cp0_write(C0_ENTRYHI, 0x00600040);
     emit(OP_TLBP);
     cp0_read(C0_INDEX, 0x48);
@@ -952,6 +1444,7 @@ static void test_migration(void)
     g_assert_cmphex(rd(to, 0x40), ==, 0xfeedface);
     g_assert_cmphex(rd(to, 0x44) & (SR_ISC | SR_CM), ==, SR_ISC);
     g_assert_cmphex(rd(to, 0x48), ==, 11 << 8);
+    g_assert_cmphex(rd(to, 0x4c), ==, 0xffffffff);
     qtest_quit(from);
     qtest_quit(to);
     g_unlink(socket);
@@ -1504,9 +1997,19 @@ int main(int argc, char **argv)
         qtest_add_func("/r3000/cache-sizing", test_cache_sizing);
         qtest_add_func("/r3000/cache-isolates-uncached",
                        test_cache_isolates_uncached);
+        qtest_add_func("/r3000/cache-stale-line", test_cache_stale_line);
+        qtest_add_func("/r3000/cache-fill-write-through",
+                       test_cache_fill_and_write_through);
+        qtest_add_func("/r3000/cache-partial-store", test_cache_partial_store);
+        qtest_add_func("/r3000/cache-conflict", test_cache_conflict);
+        qtest_add_func("/r3000/cache-tlb-pages", test_cache_tlb_pages);
+        qtest_add_func("/r3000/cache-high-tag", test_cache_high_tag);
         qtest_add_func("/r3000/cache-isolates-code-page",
                        test_cache_isolates_code_page);
         qtest_add_func("/r3000/cache-debug-access", test_cache_debug_access);
+        qtest_add_func("/r3000/cache-store-to-code", test_cache_store_to_code);
+        qtest_add_func("/r3000/cache-random", test_cache_random);
+        qtest_add_func("/r3000/cache-not-ram", test_cache_not_ram);
         qtest_add_func("/r3000/migration", test_migration);
         qtest_add_func("/r3000/fpu", test_fpu);
         qtest_add_func("/r3000/fpu-conditions", test_fpu_conditions);

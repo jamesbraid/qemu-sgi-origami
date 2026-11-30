@@ -289,7 +289,7 @@ int get_physical_address(CPUMIPSState *env, hwaddr *physical,
                                           attrs);
     }
     if (env->cfg.mips1_cp0 && ret == TLBRET_MATCH) {
-        r3k_isolate_attrs(env, access_type, attrs);
+        r3k_data_attrs(env, address, access_type, attrs);
     }
     return ret;
 }

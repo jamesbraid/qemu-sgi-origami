@@ -2139,6 +2139,77 @@ static void gen_uncached_load_hint(DisasContext *ctx, int base, int offset)
 }
 #endif
 
+#ifndef CONFIG_USER_ONLY
+/* R3000 data references outside kseg1 call the cache helper (r3k_helper.c). */
+static bool gen_r3k_mem(DisasContext *ctx, uint32_t opc, int rt, TCGv addr,
+                        TCGv val)
+{
+    MemOp memop;
+    bool store = val != NULL;
+    TCGLabel *inline_access, *done;
+    TCGv t;
+
+    if (ctx->base.plugin_enabled) {
+        return false;
+    }
+    switch (opc) {
+    case OPC_LW:
+        memop = mo_endian(ctx) | MO_SL | ctx->default_tcg_memop_mask;
+        break;
+    case OPC_LH:
+        memop = mo_endian(ctx) | MO_SW | ctx->default_tcg_memop_mask;
+        break;
+    case OPC_LHU:
+        memop = mo_endian(ctx) | MO_UW | ctx->default_tcg_memop_mask;
+        break;
+    case OPC_LB:
+        memop = MO_SB;
+        break;
+    case OPC_LBU:
+        memop = MO_UB;
+        break;
+    case OPC_SW:
+        memop = mo_endian(ctx) | MO_UL | ctx->default_tcg_memop_mask;
+        break;
+    case OPC_SH:
+        memop = mo_endian(ctx) | MO_UW | ctx->default_tcg_memop_mask;
+        break;
+    case OPC_SB:
+        memop = MO_8;
+        break;
+    default:
+        return false;
+    }
+    inline_access = gen_new_label();
+    done = gen_new_label();
+    t = tcg_temp_new();
+
+    tcg_gen_andi_tl(t, addr, (target_long)(int32_t)0xe0000000);
+    tcg_gen_brcondi_tl(TCG_COND_EQ, t, (target_long)(int32_t)0xa0000000,
+                       inline_access);
+    if (store) {
+        gen_helper_r3k_st(tcg_env, addr, val,
+                          tcg_constant_i32(make_memop_idx(memop,
+                                                          ctx->mem_idx)));
+    } else {
+        gen_helper_r3k_ld(t, tcg_env, addr,
+                          tcg_constant_i32(make_memop_idx(memop,
+                                                          ctx->mem_idx)));
+        gen_store_gpr(t, rt);
+    }
+    tcg_gen_br(done);
+    gen_set_label(inline_access);
+    if (store) {
+        tcg_gen_qemu_st_tl(val, addr, ctx->mem_idx, memop);
+    } else {
+        tcg_gen_qemu_ld_tl(t, addr, ctx->mem_idx, memop);
+        gen_store_gpr(t, rt);
+    }
+    gen_set_label(done);
+    return true;
+}
+#endif
+
 /* Load */
 static void gen_ld(DisasContext *ctx, uint32_t opc,
                    int rt, int base, int offset)
@@ -2162,6 +2233,11 @@ static void gen_ld(DisasContext *ctx, uint32_t opc,
     t0 = tcg_temp_new();
     gen_base_offset_addr(ctx, t0, base, offset);
 
+#ifndef CONFIG_USER_ONLY
+    if (ctx->mips1_cp0 && gen_r3k_mem(ctx, opc, rt, t0, NULL)) {
+        return;
+    }
+#endif
     switch (opc) {
 #if defined(TARGET_MIPS64)
     case OPC_LWU:
@@ -2296,6 +2372,11 @@ static void gen_st(DisasContext *ctx, uint32_t opc, int rt,
 
     gen_base_offset_addr(ctx, t0, base, offset);
     gen_load_gpr(t1, rt);
+#ifndef CONFIG_USER_ONLY
+    if (ctx->mips1_cp0 && gen_r3k_mem(ctx, opc, rt, t0, t1)) {
+        return;
+    }
+#endif
     switch (opc) {
 #if defined(TARGET_MIPS64)
     case OPC_SD:

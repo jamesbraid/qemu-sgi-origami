@@ -17,17 +17,19 @@
 
 /* Each primary cache, 32 Kbytes on the Indigo's R3000A, one-word lines. */
 #define R3K_CACHE_BYTES (32 * 1024)
+#define R3K_CACHE_TAG_SHIFT 15
 
 typedef struct R3KState {
     /* Bit n set once a reference to unimplemented CP0 register n is logged. */
     uint32_t cp0_logged;
     /* Virtual time of the last reset: Random counts down from 63 there. */
     uint64_t random_origin_ns;
-    /* The caches as an isolated Status sees them: data and word-valid flags. */
+    /* The caches: data and word-valid flags, and the data cache's tags. */
     uint8_t icache[R3K_CACHE_BYTES];
     uint8_t dcache[R3K_CACHE_BYTES];
     uint8_t ivalid[R3K_CACHE_BYTES / 4];
     uint8_t dvalid[R3K_CACHE_BYTES / 4];
+    uint32_t dtag[R3K_CACHE_BYTES / 4];
 } R3KState;
 
 #endif

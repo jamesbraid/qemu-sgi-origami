@@ -110,8 +110,9 @@ feeds the 33 MHz clock to the processor's clock input and does not use it:
 the processor has no Count and Compare registers, so the machine starts no
 processor timer, and the timer interrupt that every other model of the family
 uses is a plain hardware line here (*software expectation*: the kernel
-reads the HPC1's counter and the 8254 for time). The caches are not modelled
-beyond what :doc:`hardware/r3000` says (*approximation*).
+reads the HPC1's counter and the 8254 for time). The data cache keeps stale
+lines and the instruction cache is not modelled outside isolation, as
+:doc:`hardware/r3000` says (*approximation*).
 
 .. _sgi-ip12-memory:
 
@@ -298,8 +299,8 @@ line (the model's own behaviour, not a hardware fact):
   ``console=g``. With no graphics board it then prints "Error-- cannot open
   console "gfx(0)"" and carries on over the serial line. With an Entry board
   (:ref:`sgi-ip12-gio`) the message does not appear, and the PROM draws its
-  diagnostics on the board's console, where the cache and SCSI failures show
-  as on the serial line and no graphics diagnostic fails. It then waits for a
+  diagnostics on the board's console, where the SCSI failure shows as on the
+  serial line and no graphics diagnostic fails. It then waits for a
   key on that console, from the keyboard (:ref:`sgi-ip12-keyboard`); a byte on
   the serial line does not release it. ``console=d``,
   which the Command Monitor's ``setenv console d`` stores in the EEPROM
@@ -307,11 +308,10 @@ line (the model's own behaviour, not a hardware fact):
   The variable's values are *software expectation* from the strings at
   ``0xbfc3bda8`` and ``0xbfc3bdd0``; that ``d`` is the serial line is
   *inferred* from this run.
-- It reports "Cache diagnostic \*FAILED\*" and, with no disk, "SCSI
+- It passes the cache diagnostic and, with no disk, reports "SCSI
   device/cable diagnostic \*FAILED\*", then "Diagnostics failed." and waits
-  for a key. The cache diagnostic wants cache lines that go stale
-  (:doc:`hardware/r3000`), which the model does not have: the failure is not
-  fatal, and what the real test checks is *unknown*.
+  for a key. The cache diagnostic reads a line gone stale through the data
+  cache and then flushed (:doc:`hardware/r3000`).
 - A key brings the System Maintenance Menu: start the system, install system
   software, run diagnostics, recover the system and enter the Command Monitor.
   Option 5 gives the ``>>`` prompt. ``hinv`` there lists 32 Mbytes of memory,
@@ -570,9 +570,9 @@ line up (:doc:`hardware/kbd-mouse`).
 Model limits
 ============
 
-- The stock PROM's cache diagnostic fails, since the model has no cache
-  lines that go stale (:ref:`sgi-ip12-firmware`). The cache isolation it
-  sizes the caches with is only an *approximation* in :doc:`hardware/r3000`.
+- The data cache is an *approximation* in :doc:`hardware/r3000`: one-word
+  lines, no write buffer, parity or eviction by instruction traffic, and no
+  instruction cache outside isolation.
 - Parity, the three-way transfer, the VME locked cycle and the watchdog are not
   modelled, and the graphics DMA runs a chain at once and raises no interrupt
   (:ref:`sgi-pic1-limits`). The PROM's graphics DMA routine at ``0xbfc06e64`` is
@@ -644,7 +644,7 @@ Open questions
   register fallback at ``0xbfc2c500`` needs modelling (:ref:`sgi-ip12-clock`).
 - What the PROM's stores at ``0x1fb801f0`` do on the board, and what the
   fourth HPC1 block's converters take (:ref:`sgi-ip12-firmware`).
-- What the real cache diagnostic checks, and whether it needs stale lines.
+- Whether the board's data cache refills one word or four on a miss.
 - Where the audio processor revision in ``hinv`` comes from with no audio
   board fitted.
 - The reset values of every PIC1 register, what an unmapped address returns,
