@@ -1450,8 +1450,9 @@ Migration
 =========
 
 The device migrates as ``sgi-crime`` version 2, with subsections for
-transfer, profile, renderer and ECC state. Version 1 streams are
-rejected. The eight-bank and reset low-RAM options block migration.
+transfer, profile, renderer, ECC and, with ``eight-128m-banks``, the eight
+bank controls and the reset low-RAM window flag, from which the load
+rebuilds the RAM map. Version 1 streams are rejected.
 Migration works only between identical builds. The configuration byte that
 every profile input joins also carries ``cpu-big-endian`` (set when the
 processor is little-endian), so a destination whose byte order differs

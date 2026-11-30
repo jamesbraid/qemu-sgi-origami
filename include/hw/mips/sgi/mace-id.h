@@ -9,12 +9,25 @@
 #define TYPE_SGI_MACE_ID "sgi-mace-id"
 OBJECT_DECLARE_SIMPLE_TYPE(SGIMACEIDState, SGI_MACE_ID)
 
-/* Fixed C/Rust snapshot used to preserve the existing VMState v1 layout. */
+/* The Rust core's whole state, so a load resumes a half-done identity read. */
 typedef struct SGIMACEIDMigrationState {
+    int64_t low_start_ns;
+    int64_t startup_low_start_ns;
+    int64_t high_start_ns;
+    int64_t presence_start_ns;
+    int64_t presence_end_ns;
+    int64_t sample_start_ns;
+    int64_t sample_end_ns;
+    uint32_t led_control;
     bool password_clear_input;
     bool flash_write_enabled;
     bool released;
-    uint32_t led_control;
+    bool high_seen;
+    bool reset_ready;
+    bool startup_pending;
+    bool startup_low_valid;
+    bool session;
+    bool slot_pull;
 } SGIMACEIDMigrationState;
 
 enum {
@@ -33,8 +46,11 @@ int sgi_mace_id_read(void *core, int64_t now, uint64_t offset, uint32_t size,
                      uint64_t *value);
 int sgi_mace_id_write(void *core, int64_t now, uint64_t offset, uint32_t size,
                       uint64_t value);
-void sgi_mace_id_export(void *core, SGIMACEIDMigrationState *state);
-bool sgi_mace_id_import(void *core,
-                        const SGIMACEIDMigrationState *state);
+/* Saved timestamps are offsets from @now, the virtual clock at save. */
+void sgi_mace_id_export(void *core, int64_t now,
+                        SGIMACEIDMigrationState *state);
+/* Returns the flash write-enable level, or -1 for state it rejects. */
+int sgi_mace_id_import(void *core, int64_t now,
+                       const SGIMACEIDMigrationState *state);
 
 #endif

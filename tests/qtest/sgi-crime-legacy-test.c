@@ -1033,7 +1033,6 @@ static void test_banks(void)
         "crime-profile=legacy-software,eight-128m-banks=on,"
         "reset-low-ram-approx=on");
     uint8_t byte;
-    g_autoptr(QDict) migration = NULL;
 
     qtest_sysbus_mmio_map(s, CRIME_PATH, 0, BASE);
     qtest_writeb(s, 0x40000100, 0x61);
@@ -1071,11 +1070,6 @@ static void test_banks(void)
     g_assert_cmpint(memtx_writeq(s, BASE + 0x208, 0x120), !=, MEMTX_OK);
     g_assert_cmphex(qtest_readb(s, 0x40000100), ==, 0xa0);
     assert_stopped(s);
-    migration = qtest_qmp(s, "{'execute':'migrate',"
-        "'arguments':{'uri':'unix:/no-crime-legacy-migration'}}");
-    g_assert_nonnull(qdict_get_qdict(migration, "error"));
-    g_assert_nonnull(strstr(qdict_get_str(qdict_get_qdict(migration, "error"),
-                                         "desc"), "non-migratable device"));
     qtest_quit(s);
 }
 

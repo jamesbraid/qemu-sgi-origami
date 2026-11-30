@@ -1247,7 +1247,8 @@ LED off).
 ``sgi-mace`` migrates as version 1, with the serial DMA, audio and UART
 state embedded. The Ethernet MAC, PS/2 ports, identity line and clock are
 child devices with their own state. A stream loaded into a different
-build is not supported. The identity diagnostic blocks migration.
+build is not supported. The identity line saves the Rust core's whole
+wire protocol state, with its timestamps as offsets from the saving clock.
 
 .. _sgi-mace-i2c:
 

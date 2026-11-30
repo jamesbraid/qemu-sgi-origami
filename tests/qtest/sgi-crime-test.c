@@ -1129,10 +1129,9 @@ static void test_memory_error_status_write(void)
     }
 }
 
-static void test_populated_reset_geometry_and_migration(void)
+static void test_populated_reset_geometry(void)
 {
     QTestState *s = crime_start_populated();
-    QDict *response;
     uint64_t value;
 
     qtest_writeq(s, CRIME_BANK(0), 0x100);
@@ -1146,13 +1145,61 @@ static void test_populated_reset_geometry_and_migration(void)
     g_assert_cmpuint(memtx_readq(s, CRIME_FULL_RAM, &value), !=, MEMTX_OK);
     g_assert_cmphex(qtest_readq(s, CRIME_MEMORY_ERROR_STATUS) & BIT64(25),
                     ==, 0);
-    response = qtest_qmp(s, "{'execute':'migrate',"
-                        "'arguments':{'uri':'unix:/no-crime-migration'}}");
-    g_assert_nonnull(qdict_get_qdict(response, "error"));
-    g_assert_nonnull(strstr(qdict_get_str(qdict_get_qdict(response, "error"),
-                                          "desc"), "non-migratable device"));
-    qobject_unref(response);
     qtest_quit(s);
+}
+
+/* One byte per 32 MiB of the full view: whether the read decodes to RAM. */
+static void crime_probe_banks(QTestState *s, bool decoded[32])
+{
+    for (unsigned i = 0; i < 32; i++) {
+        uint8_t byte;
+
+        decoded[i] = memtx_readb(s, CRIME_FULL_RAM + i * 32 * MiB,
+                                 &byte) == MEMTX_OK;
+    }
+}
+
+/* The bank controls and reset low-RAM window are state; the maps follow. */
+static void test_populated_bank_migration(gconstpointer data)
+{
+    bool approx = GPOINTER_TO_INT(data);
+    GError *error = NULL;
+    g_autofree char *directory = g_dir_make_tmp("crime-banks-XXXXXX", &error);
+    g_autofree char *socket = NULL;
+    g_autofree char *uri = NULL;
+    bool before[32], reset[32], after[32];
+    QTestState *from, *to;
+
+    g_assert_no_error(error);
+    socket = g_build_filename(directory, "migration.sock", NULL);
+    uri = g_strdup_printf("unix:%s", socket);
+    from = crime_start_populated_options(approx, "");
+    to = crime_start_populated_options(approx, "-incoming defer");
+    qtest_writeq(from, CRIME_BANK(1), 0x104);
+    qtest_writeq(from, CRIME_BANK(3), 0x10c);
+    crime_probe_banks(from, before);
+    crime_probe_banks(to, reset);
+    g_assert_true(memcmp(before, reset, sizeof(before)) != 0);
+
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    for (unsigned bank = 0; bank < 8; bank++) {
+        g_assert_cmphex(qtest_readq(to, CRIME_BANK(bank)), ==,
+                        qtest_readq(from, CRIME_BANK(bank)));
+    }
+    crime_probe_banks(to, after);
+    g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
+    qtest_system_reset(to);
+    for (unsigned bank = 0; bank < 8; bank++) {
+        g_assert_cmphex(qtest_readq(to, CRIME_BANK(bank)), ==, bank);
+    }
+    crime_probe_banks(to, after);
+    g_assert_cmpmem(reset, sizeof(reset), after, sizeof(after));
+    qtest_quit(from);
+    qtest_quit(to);
+    g_rmdir(directory);
 }
 
 static void test_populated_reset_low_ram_approx(void)
@@ -1367,40 +1414,6 @@ static void test_populated_carrier_lifecycle(void)
     qtest_quit(s);
 }
 
-static bool crime_migration_reason(QTestState *s, const char *needle)
-{
-    g_autoptr(QDict) info =
-        qtest_qmp_assert_success_ref(s, "{'execute':'query-migrate'}");
-    QList *reasons = qdict_get_qlist(info, "blocked-reasons");
-    QListEntry *entry;
-
-    if (!reasons) {
-        return false;
-    }
-    QLIST_FOREACH_ENTRY(reasons, entry) {
-        QString *reason = qobject_to(QString, qlist_entry_obj(entry));
-
-        if (strstr(qstring_get_str(reason), needle)) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static void crime_assert_outgoing_unmigratable(QTestState *s)
-{
-    g_autoptr(QDict) reply = qtest_qmp(s,
-        "{'execute':'migrate',"
-        "'arguments':{'uri':'unix:/no-crime-migration'}}");
-    QDict *error = qdict_get_qdict(reply, "error");
-    const char *description;
-
-    g_assert_nonnull(error);
-    description = qdict_get_str(error, "desc");
-    g_assert_nonnull(strstr(description, "non-migratable device"));
-    g_assert_nonnull(strstr(description, "sgi-crime"));
-}
-
 static char *crime_invalid_incoming_error(QTestState *s)
 {
     GError *error = NULL;
@@ -1440,40 +1453,6 @@ static char *crime_invalid_incoming_error(QTestState *s)
     g_assert_cmpint(g_unlink(stream), ==, 0);
     g_assert_cmpint(g_rmdir(directory), ==, 0);
     return description;
-}
-
-static void test_populated_migration_marker_lifecycle(void)
-{
-    QTestState *s = crime_start_populated_approx("");
-
-    g_assert_true(crime_migration_reason(s, "non-migratable device"));
-    crime_assert_outgoing_unmigratable(s);
-    /* A valid same-value write ends the reset approximation. */
-    qtest_writeq(s, CRIME_BANK(0), 0);
-    crime_assert_outgoing_unmigratable(s);
-    qtest_qmp_assert_success(s,
-        "{'execute':'qom-set','arguments':{'path':%s,"
-        "'property':'realized','value':false}}", CRIME_PATH);
-    g_assert_false(crime_migration_reason(s, "non-migratable device"));
-    g_assert_false(crime_migration_reason(s, "CRIME eight 128 MiB banks"));
-    qtest_qmp_assert_success(s,
-        "{'execute':'qom-set','arguments':{'path':%s,"
-        "'property':'realized','value':true}}", CRIME_PATH);
-    g_assert_true(crime_migration_reason(s, "non-migratable device"));
-    crime_assert_outgoing_unmigratable(s);
-    qtest_quit(s);
-}
-
-static void test_populated_invalid_incoming(gconstpointer data)
-{
-    bool approx = GPOINTER_TO_INT(data);
-    QTestState *s = crime_start_populated_options(approx, "-incoming defer");
-    g_autofree char *description = crime_invalid_incoming_error(s);
-
-    g_assert_nonnull(strstr(description, "non-migratable device"));
-    g_assert_nonnull(strstr(description, "sgi-crime"));
-    g_assert_null(strstr(description, "magic"));
-    qtest_quit(s);
 }
 
 static void test_flat_invalid_incoming(void)
@@ -1535,8 +1514,8 @@ int main(int argc, char **argv)
                    test_populated_bank_sizes_rejected);
     qtest_add_func("/sgi/crime/memory-error-status-write",
                    test_memory_error_status_write);
-    qtest_add_func("/sgi/crime/populated-reset-geometry-migration",
-                   test_populated_reset_geometry_and_migration);
+    qtest_add_func("/sgi/crime/populated-reset-geometry",
+                   test_populated_reset_geometry);
     qtest_add_func("/sgi/crime/populated-reset-low-ram-approx",
                    test_populated_reset_low_ram_approx);
     qtest_add_func("/sgi/crime/populated-approx-same-value-reset",
@@ -1551,12 +1530,10 @@ int main(int argc, char **argv)
                    test_populated_approx_requires_profile);
     qtest_add_func("/sgi/crime/populated-carrier-lifecycle",
                    test_populated_carrier_lifecycle);
-    qtest_add_func("/sgi/crime/populated-migration-marker-lifecycle",
-                   test_populated_migration_marker_lifecycle);
-    qtest_add_data_func("/sgi/crime/populated-incoming-no-approx",
-                        GINT_TO_POINTER(0), test_populated_invalid_incoming);
-    qtest_add_data_func("/sgi/crime/populated-incoming-approx",
-                        GINT_TO_POINTER(1), test_populated_invalid_incoming);
+    qtest_add_data_func("/sgi/crime/populated-bank-migration",
+                        GINT_TO_POINTER(0), test_populated_bank_migration);
+    qtest_add_data_func("/sgi/crime/populated-bank-migration-approx",
+                        GINT_TO_POINTER(1), test_populated_bank_migration);
     qtest_add_func("/sgi/crime/flat-incoming-checks-magic",
                    test_flat_invalid_incoming);
     return g_test_run();

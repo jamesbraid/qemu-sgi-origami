@@ -37,6 +37,7 @@
 #include "libqtest.h"
 #include "sgi-migrate.h"
 #include "sgi-test.h"
+#include "sgi-o2-product-fixture.h"
 
 typedef enum RtKind {
     RT_END,
@@ -67,6 +68,7 @@ typedef struct RtStep {
 #define M16(a)          { RT_MOVED, 2, 0, (a), 0 }
 #define M32(a)          { RT_MOVED, 4, 0, (a), 0 }
 #define M64(a)          { RT_MOVED, 8, 0, (a), 0 }
+#define K8(a)           { RT_KEPT, 1, 0, (a), 0 }
 #define K64(a)          { RT_KEPT, 8, 0, (a), 0 }
 /*
  * An index or select register that picks what the next probes read. Each
@@ -74,6 +76,7 @@ typedef struct RtStep {
  * sides read the same registers; it must leave the state it selects alone.
  */
 #define S8(a, v)        { RT_SELECT, 1, 0, (a), (v) }
+#define S32(a, v)       { RT_SELECT, 4, 0, (a), (v) }
 /* The same through one processor's view, for state off node 0. */
 #define CW32(c, a, v)   { RT_WRITE, 4, (c) + 1, (a), (v) }
 #define CW64(c, a, v)   { RT_WRITE, 8, (c) + 1, (a), (v) }
@@ -985,6 +988,68 @@ static const RtRam node0_ram[] = {
 #define ONE_RE                  origin2000_mgras_devices
 #define TWO_RE                  origin2000_mgras_two_re_devices
 
+/* ---- O2 and O2+ product: CRIME, MACE, RTC, AIC config, GBE ---- */
+
+#define O2_AIC_CFG(o)           ((1u << 11) | (o))
+#define MACE_CFGADDR            0x080cf8
+#define MACE_CFGDATA            0x080cfc
+
+static const RtStep o2_crime[] = {
+    W64(0x208, 0x100), W64(0x210, 0x104), W64(0x218, 0x108),
+    W64(0x220, 0x10c), W64(0x228, 0x110), W64(0x230, 0x114),
+    W64(0x238, 0x118), W64(0x240, 0x11c),
+    M64(0x208), M64(0x210), M64(0x218), M64(0x220),
+    M64(0x228), M64(0x230), M64(0x238), M64(0x240),
+    RT_DONE
+};
+
+static const RtStep o2_mace[] = {
+    W64(0x310018, 0x2000),                      /* interrupt mask */
+    W64(0x340008, 0x12345678),                  /* timer compare 0 */
+    W8(0x3a2000, 0x5a),                         /* RTC NVRAM, both banks */
+    W8(0x3a2107, 0x7c),
+    /* An onboard AIC's first memory BAR, selected through MACE. */
+    W32(MACE_CFGADDR, O2_AIC_CFG(0x14)), W32(MACE_CFGDATA, UINT32_MAX),
+    M64(0x310018), M64(0x340008), K8(0x3a2007), K8(0x3a2100),
+    S32(MACE_CFGADDR, O2_AIC_CFG(0x14)), M32(MACE_CFGDATA),
+    RT_DONE
+};
+
+static const RtStep o2_eth[] = {
+    W64(0xa0, 0x02a14c7395e6ULL),               /* station address */
+    K64(0xa0),
+    RT_DONE
+};
+
+static const RtStep o2_gbe[] = {
+    W32(0x50000, 0xa0b0c000),                   /* colour map entry 0 */
+    W32(0x60000, 0x10203000),                   /* gamma entry 0 */
+    W32(0x48000, 0x1234),                       /* WID entry 0 */
+    W32(0x80000, 0xabcd),                       /* video capture 0 */
+    M32(0x50000), M32(0x60000), M32(0x48000), M32(0x80000),
+    RT_DONE
+};
+
+static const RtDevice dev_o2_crime = { "sgi-crime", o2_crime, 0x14000000 };
+static const RtDevice dev_o2_mace = { "sgi-mace, rtc, aic0", o2_mace,
+                                      0x1f000000 };
+static const RtDevice dev_o2_eth = { "sgi-mace-eth", o2_eth, 0x1f280000 };
+static const RtDevice dev_o2_gbe = { "sgi-o2-gbe", o2_gbe, 0x16000000 };
+
+static const RtDevice *const o2_devices[] = {
+    &dev_o2_crime, &dev_o2_mace, &dev_o2_eth, &dev_o2_gbe, NULL
+};
+
+/* Banks 0 and 5 of the eight the CRIME workload programs at 128 MiB steps. */
+static const RtRam o2_ram[] = {
+    { 0x40000000, 0x1000 },
+    { 0x40000000 + 5 * 0x08000000, 0x1000 },
+    { 0, 0 }
+};
+
+#define O2_R5000_ID "r5000-200mhz-1mb"
+#define O2_R5000_CPU "R5000,r5000-ec=3,r5000-ep=5"
+
 static const RtMachine machines[] = {
     { "origin200", "origin200", NULL, "-M origin200", 0,
       origin200_devices, node0_ram },
@@ -1248,8 +1313,35 @@ static void test_round_trip(const void *data)
 
 int main(int argc, char **argv)
 {
+    O2ProductTest o2 = { 0 };
+    RtMachine o2_machines[4] = { { NULL } };
+    int result;
+
     g_test_init(&argc, &argv, NULL);
 
+    o2_product_prepare(&o2);
+    o2_machines[0] = (RtMachine) { "o2-r10000", "o2", NULL,
+        g_strdup_printf("-M %s -cpu R10000 -m 1G -nodefaults", o2.machine),
+        0, o2_devices, o2_ram };
+    o2_machines[1] = (RtMachine) { "o2-r5000", "o2", NULL,
+        g_strdup_printf("-M %s,processor=" O2_R5000_ID " -cpu " O2_R5000_CPU
+                        " -m 1G -nodefaults", o2.machine),
+        0, o2_devices, o2_ram };
+    o2_product_select_plus(&o2);
+    o2_machines[2] = (RtMachine) { "o2plus-r12000", "o2plus", NULL,
+        g_strdup_printf("-M %s -cpu " O2PLUS_CPU " -m 1G -nodefaults",
+                        o2.machine),
+        0, o2_devices, o2_ram };
+
+    for (const RtMachine *m = o2_machines; m->name; m++) {
+        g_autofree char *path = NULL;
+
+        if (!qtest_has_machine(m->machine)) {
+            continue;
+        }
+        path = g_strdup_printf("sgi/migration-round-trip/%s", m->name);
+        qtest_add_data_func(path, m, test_round_trip);
+    }
     for (const RtMachine *m = machines; m->name; m++) {
         g_autofree char *path = NULL;
 
@@ -1260,5 +1352,7 @@ int main(int argc, char **argv)
         path = g_strdup_printf("sgi/migration-round-trip/%s", m->name);
         qtest_add_data_func(path, m, test_round_trip);
     }
-    return g_test_run();
+    result = g_test_run();
+    o2_product_cleanup(&o2);
+    return result;
 }

@@ -1024,6 +1024,25 @@ static void test_at29_migration(void)
     test_at29_migration_case(true);
 }
 
+/* The incoming side fails the load and reports why, instead of exiting. */
+static char *incoming_failure(QTestState *to)
+{
+    SgiWait wait;
+
+    sgi_wait_start(&wait, "incoming AT29 migration fails");
+    for (;;) {
+        g_autoptr(QDict) reply = qtest_qmp_assert_success_ref(to,
+            "{'execute':'query-migrate'}");
+        const char *status = qdict_get_str(reply, "status");
+
+        if (!strcmp(status, "failed")) {
+            return g_strdup(qdict_get_str(reply, "error-desc"));
+        }
+        g_assert_cmpstr(status, !=, "completed");
+        sgi_wait_pause(&wait, 1000);
+    }
+}
+
 static void test_at29_migration_rejects_active_target(void)
 {
     g_autofree char *path = NULL;
@@ -1032,37 +1051,28 @@ static void test_at29_migration_rejects_active_target(void)
     g_autofree char *socket =
         g_build_filename(test_dir, "at29-active-target.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-    g_autofree char *log_path =
-        g_build_filename(test_dir, "at29-active-target.log", NULL);
-    g_autofree char *extra = g_strdup_printf(
-        "-incoming defer -d guest_errors -D %s", log_path);
-    g_autofree char *log = NULL;
+    g_autofree char *reason = NULL;
     g_autofree char *seed_after = NULL;
     gsize seed_length;
     QTestState *from = start_at29(path, "disabled", "unlocked",
                                    "unlocked");
     QTestState *to = start_at29_extra(path, "disabled", "unlocked",
-                                      "unlocked", extra);
-    SgiWait wait;
+                                      "unlocked", "-incoming defer");
 
-    qtest_set_expected_status(to, EXIT_FAILURE);
     qtest_writeq(to, MACE_MISC, 1);
     g_assert_cmpint(memtx_writeb(to, ROM_BASE + 0x28000, 0x5a), ==,
                     MEMTX_OK);
     qtest_qmp_assert_success(to,
-        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+        "{'execute':'migrate-incoming','arguments':{'uri':%s,"
+        "'exit-on-error':false}}", uri);
     qtest_qmp_assert_success(from,
         "{'execute':'migrate','arguments':{'uri':%s}}", uri);
-    sgi_wait_start(&wait, "active AT29 target refuses incoming migration");
-    while (qtest_probe_child(to)) {
-        sgi_wait_pause(&wait, 1000);
-    }
+    reason = incoming_failure(to);
+    g_assert_nonnull(strstr(reason, "active AT29C040A target refuses "
+                                    "incoming migration"));
     qtest_quit(from);
     qtest_quit(to);
     unlink(socket);
-    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
-    g_assert_nonnull(strstr(log, "active AT29C040A target refuses "
-                                 "incoming migration"));
     g_assert_true(g_file_get_contents(path, &seed_after, &seed_length, NULL));
     g_assert_cmpuint(seed_length, ==, 512 * 1024);
     g_assert_cmpmem(seed_after, seed_length, seed, 512 * 1024);
@@ -1075,20 +1085,18 @@ static void test_at29_migration_rejects_read_only_target(void)
     g_autofree char *socket =
         g_build_filename(test_dir, "at29-mismatch.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    g_autofree char *reason = NULL;
     QTestState *from = start_at29(path, "disabled", "unlocked",
                                    "unlocked");
     QTestState *to = start_o2(path, "", "-incoming defer");
-    SgiWait wait;
 
-    qtest_set_expected_status(to, EXIT_FAILURE);
     qtest_qmp_assert_success(to,
-        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+        "{'execute':'migrate-incoming','arguments':{'uri':%s,"
+        "'exit-on-error':false}}", uri);
     qtest_qmp_assert_success(from,
         "{'execute':'migrate','arguments':{'uri':%s}}", uri);
-    sgi_wait_start(&wait, "read-only ROM refuses AT29 migration");
-    while (qtest_probe_child(to)) {
-        sgi_wait_pause(&wait, 1000);
-    }
+    reason = incoming_failure(to);
+    g_assert_nonnull(strstr(reason, "profile mismatch"));
     qtest_quit(from);
     qtest_quit(to);
     unlink(socket);
@@ -1498,11 +1506,6 @@ static void test_at29_backing_validation(void)
                                        "unlocked", extra);
     backing_startup_error(seed_path, array_drive, state_drive, true,
                            "Failed to get");
-    g_autoptr(QDict) reply = qtest_qmp(qts,
-        "{'execute':'migrate','arguments':{'uri':'file:/dev/null'}}");
-    const char *description = qdict_get_str(qdict_get_qdict(reply, "error"),
-                                             "desc");
-    g_assert_nonnull(strstr(description, "persistent AT29C040A backing"));
     qtest_quit(qts);
     g_clear_pointer(&stored, g_free);
     g_assert_true(g_file_get_contents(array, &stored, &length, NULL));
@@ -1720,56 +1723,70 @@ static void test_at29_backing_io_errors(void)
 }
 
 
-static void test_at29_backing_incoming(void)
+/*
+ * The destination's backing files held a different array. The load makes
+ * them the stream's array with a matching record, whatever they held.
+ */
+static void test_at29_backing_migration(void)
 {
     g_autofree char *seed_path = NULL;
     g_autofree uint8_t *seed = make_image(512 * 1024,
         "at29-incoming-seed.bin", &seed_path);
-    g_autofree char *array = g_build_filename(test_dir, "incoming.raw", NULL);
-    g_autofree char *state = g_build_filename(test_dir, "incoming.state", NULL);
+    g_autofree uint8_t *other = g_memdup2(seed, 512 * 1024);
+    g_autofree char *src_raw = g_build_filename(test_dir, "src.raw", NULL);
+    g_autofree char *src_state = g_build_filename(test_dir, "src.state", NULL);
+    g_autofree char *dst_raw = g_build_filename(test_dir, "dst.raw", NULL);
+    g_autofree char *dst_state = g_build_filename(test_dir, "dst.state", NULL);
+    g_autofree char *want_state = g_build_filename(test_dir, "want.state",
+                                                   NULL);
     g_autofree char *socket = g_build_filename(test_dir, "incoming.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-    g_autofree char *extra = g_strdup_printf(
+    g_autofree char *src_extra = g_strdup_printf(
         "-drive if=none,id=o2flash,file=%s,format=raw "
-        "-drive if=none,id=o2flash-state,file=%s,format=raw", array, state);
-    g_autofree char *incoming = g_strdup_printf("%s -incoming defer", extra);
+        "-drive if=none,id=o2flash-state,file=%s,format=raw",
+        src_raw, src_state);
+    g_autofree char *dst_extra = g_strdup_printf(
+        "-drive if=none,id=o2flash,file=%s,format=raw "
+        "-drive if=none,id=o2flash-state,file=%s,format=raw -incoming defer",
+        dst_raw, dst_state);
+    g_autofree char *reopen_extra = g_strdup_printf(
+        "-drive if=none,id=o2flash,file=%s,format=raw "
+        "-drive if=none,id=o2flash-state,file=%s,format=raw",
+        dst_raw, dst_state);
     g_autofree char *stored = NULL;
+    g_autofree char *want = NULL;
     gsize length;
     QTestState *from, *to;
-    SgiWait wait;
 
-    seed[0x10020] ^= 0x80;
-    g_assert_true(g_file_set_contents(array, (const char *)seed,
+    other[0x10020] ^= 0x80;
+    g_assert_true(g_file_set_contents(src_raw, (const char *)seed,
                                       512 * 1024, NULL));
-    make_at29_state(state, seed, 0);
-    from = start_at29(seed_path, "disabled", "unlocked", "unlocked");
+    make_at29_state(src_state, seed, 0);
+    g_assert_true(g_file_set_contents(dst_raw, (const char *)other,
+                                      512 * 1024, NULL));
+    make_at29_state(dst_state, other, 0);
+    make_at29_state(want_state, seed, 0);
+    from = start_at29_extra(seed_path, "disabled", "unlocked", "unlocked",
+                            src_extra);
     to = start_at29_extra(seed_path, "disabled", "unlocked", "unlocked",
-                           incoming);
+                          dst_extra);
     qtest_qmp_assert_success(to,
-        "{'execute':'migrate-incoming','arguments':{'uri':%s,"
-        "'exit-on-error':false}}", uri);
-    qtest_qmp_assert_success(from,
-        "{'execute':'migrate','arguments':{'uri':%s}}", uri);
-    sgi_wait_start(&wait, "persistent AT29 refuses incoming migration");
-    for (;;) {
-        g_autoptr(QDict) reply = qtest_qmp_assert_success_ref(to,
-            "{'execute':'query-migrate'}");
-        const char *status = qdict_get_str(reply, "status");
-
-        if (!strcmp(status, "failed")) {
-            g_assert_nonnull(strstr(qdict_get_str(reply, "error-desc"),
-                                    "sgi-o2-rom"));
-            break;
-        }
-        g_assert_cmpstr(status, !=, "completed");
-        sgi_wait_pause(&wait, 1000);
-    }
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    /* The files are written once the destination runs. */
+    sgi_migrate_resume(to);
+    g_assert_cmphex(qtest_readb(to, ROM_BASE + 0x10020), ==, seed[0x10020]);
     qtest_quit(from);
     qtest_quit(to);
-    g_assert_true(g_file_get_contents(array, &stored, &length, NULL));
+    g_assert_true(g_file_get_contents(dst_raw, &stored, &length, NULL));
     g_assert_cmpmem(stored, length, seed, 512 * 1024);
+    g_clear_pointer(&stored, g_free);
+    g_assert_true(g_file_get_contents(dst_state, &stored, &length, NULL));
+    g_assert_true(g_file_get_contents(want_state, &want, &length, NULL));
+    g_assert_cmpmem(stored, 512, want, 512);
+    /* The files now reopen as the chip the stream carried. */
     to = start_at29_extra(seed_path, "disabled", "unlocked", "unlocked",
-                           extra);
+                          reopen_extra);
     g_assert_cmphex(qtest_readb(to, ROM_BASE + 0x10020), ==, seed[0x10020]);
     qtest_quit(to);
     unlink(socket);
@@ -1837,7 +1854,8 @@ int main(int argc, char **argv)
                     test_at29_backing_incomplete);
     qtest_add_func("/sgi/o2-rom/backing/io-errors",
                     test_at29_backing_io_errors);
-    qtest_add_func("/sgi/o2-rom/backing/incoming", test_at29_backing_incoming);
+    qtest_add_func("/sgi/o2-rom/backing/migration",
+                   test_at29_backing_migration);
     result = g_test_run();
     g_free(test_dir);
     return result;

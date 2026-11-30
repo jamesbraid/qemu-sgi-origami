@@ -9,13 +9,12 @@
 #include "hw/core/resettable.h"
 #include "hw/core/irq.h"
 #include "hw/mips/sgi/mace-id.h"
-#include "migration/blocker.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
 #include "qemu/timer.h"
 
-QEMU_BUILD_BUG_ON(sizeof(SGIMACEIDMigrationState) != 8);
+QEMU_BUILD_BUG_ON(sizeof(SGIMACEIDMigrationState) != 72);
 
 struct SGIMACEIDState {
     SysBusDevice parent_obj;
@@ -23,15 +22,12 @@ struct SGIMACEIDState {
     OneWireBus *bus;
     DeviceState *part;
     qemu_irq flash_write_enable_irq;
-    Error *migration_blocker;
+    SGIMACEIDMigrationState mig;
     char *test_serial;
     char *eprom_file;
     char *eprom_hex;
     char *status_hex;
     bool password_clear_input;
-    bool flash_write_enabled;
-    bool released;
-    uint32_t led_control;
     bool no_responder;
     bool misc_word_pio;
     void *rust_state;
@@ -186,16 +182,6 @@ static bool mace_id_create_responder(SGIMACEIDState *s, Error **errp)
         return false;
     }
     s->part = part;
-    error_setg(&s->migration_blocker,
-               "O2 identity diagnostic does not support migration or "
-               "snapshots");
-    if (migrate_add_blocker(&s->migration_blocker, errp) < 0) {
-        migrate_del_blocker(&s->migration_blocker);
-        qdev_unrealize(part);
-        object_unparent(OBJECT(part));
-        s->part = NULL;
-        return false;
-    }
     return true;
 }
 
@@ -216,9 +202,6 @@ static void mace_id_unrealize(DeviceState *dev)
     if (s->rust_state) {
         sgi_mace_id_free(s->rust_state);
         s->rust_state = NULL;
-    }
-    if (s->migration_blocker) {
-        migrate_del_blocker(&s->migration_blocker);
     }
     if (s->part) {
         qdev_unrealize(s->part);
@@ -242,26 +225,24 @@ static void mace_id_init(Object *obj)
 static int mace_id_pre_save(void *opaque)
 {
     SGIMACEIDState *s = opaque;
-    SGIMACEIDMigrationState state;
-    sgi_mace_id_export(s->rust_state, &state);
-    s->password_clear_input = state.password_clear_input;
-    s->flash_write_enabled = state.flash_write_enabled;
-    s->released = state.released;
-    s->led_control = state.led_control;
+
+    sgi_mace_id_export(s->rust_state, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                       &s->mig);
     return 0;
 }
 
 static int mace_id_post_load(void *opaque, int version_id)
 {
     SGIMACEIDState *s = opaque;
-    SGIMACEIDMigrationState state = {
-        .password_clear_input = s->password_clear_input,
-        .flash_write_enabled = s->flash_write_enabled,
-        .released = s->released,
-        .led_control = s->led_control,
-    };
-    qemu_set_irq(s->flash_write_enable_irq,
-                 sgi_mace_id_import(s->rust_state, &state));
+    int level = sgi_mace_id_import(s->rust_state,
+                                   qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                                   &s->mig);
+
+    if (level < 0) {
+        return -EINVAL;
+    }
+    s->password_clear_input = s->mig.password_clear_input;
+    qemu_set_irq(s->flash_write_enable_irq, level);
     return 0;
 }
 
@@ -272,10 +253,23 @@ static const VMStateDescription vmstate_mace_id = {
     .pre_save = mace_id_pre_save,
     .post_load = mace_id_post_load,
     .fields = (const VMStateField[]) {
-        VMSTATE_BOOL(password_clear_input, SGIMACEIDState),
-        VMSTATE_BOOL(flash_write_enabled, SGIMACEIDState),
-        VMSTATE_BOOL(released, SGIMACEIDState),
-        VMSTATE_UINT32(led_control, SGIMACEIDState),
+        VMSTATE_INT64(mig.low_start_ns, SGIMACEIDState),
+        VMSTATE_INT64(mig.startup_low_start_ns, SGIMACEIDState),
+        VMSTATE_INT64(mig.high_start_ns, SGIMACEIDState),
+        VMSTATE_INT64(mig.presence_start_ns, SGIMACEIDState),
+        VMSTATE_INT64(mig.presence_end_ns, SGIMACEIDState),
+        VMSTATE_INT64(mig.sample_start_ns, SGIMACEIDState),
+        VMSTATE_INT64(mig.sample_end_ns, SGIMACEIDState),
+        VMSTATE_UINT32(mig.led_control, SGIMACEIDState),
+        VMSTATE_BOOL(mig.password_clear_input, SGIMACEIDState),
+        VMSTATE_BOOL(mig.flash_write_enabled, SGIMACEIDState),
+        VMSTATE_BOOL(mig.released, SGIMACEIDState),
+        VMSTATE_BOOL(mig.high_seen, SGIMACEIDState),
+        VMSTATE_BOOL(mig.reset_ready, SGIMACEIDState),
+        VMSTATE_BOOL(mig.startup_pending, SGIMACEIDState),
+        VMSTATE_BOOL(mig.startup_low_valid, SGIMACEIDState),
+        VMSTATE_BOOL(mig.session, SGIMACEIDState),
+        VMSTATE_BOOL(mig.slot_pull, SGIMACEIDState),
         VMSTATE_END_OF_LIST()
     },
 };

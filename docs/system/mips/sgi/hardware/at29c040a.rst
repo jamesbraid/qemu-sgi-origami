@@ -289,8 +289,9 @@ Model limits
   organisation, and the board's real protection and lockout settings are
   unknown.
 - While a program cycle runs, or while a prefix is half sent, migration is
-  refused. A persistent backing blocks migration and snapshots. Migration
-  works only between identical builds.
+  refused. With a persistent backing, a load rewrites the array and state
+  files from the stream once the VM runs. Migration works only between
+  identical builds.
 
 Tests
 =====

@@ -9,7 +9,7 @@
  * straps and DIMM mapping remain unknown. Firmware, flash protection,
  * platform identity and password-clear inputs are supplied by the caller.
  * QTest alone admits diagnostic populations and optional test devices.
- * Eight-bank machine migration is unsupported.
+ * Migration refusals are listed in ip32.rst.
  */
 #include "qemu/osdep.h"
 #include <glib/gstdio.h>
@@ -124,6 +124,7 @@ typedef struct O2MachineState {
     Notifier machine_done;
     Notifier storage_exit;
     Error *migration_blocker;
+    Error *option_blocker;
     Error *storage_unplug_blocker;
     bool machine_done_registered;
     bool storage_exit_registered;
@@ -292,11 +293,6 @@ static void o2_storage_exit(Notifier *notifier, void *data)
     close(s->storage_event_fd);
     s->storage_event_fd = -1;
 }
-
-static const VMStateDescription vmstate_o2_banked = {
-    .name = "o2/eight-bank-profile",
-    .unmigratable = true,
-};
 
 static char *o2_get_bank_profile(Object *obj, Error **errp)
 {
@@ -997,6 +993,37 @@ static void o2_private_poll(void *opaque)
               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + O2_PRIVATE_POLL_NS);
 }
 
+static int o2_private_post_load(void *opaque, int version_id)
+{
+    O2MachineState *s = opaque;
+
+    if (s->private_armed && s->private_active) {
+        return -EINVAL;
+    }
+    o2_private_update_mapping(s);
+    if (s->private_armed || s->private_active) {
+        timer_mod(s->private_timer,
+                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + O2_PRIVATE_POLL_NS);
+    } else {
+        timer_del(s->private_timer);
+    }
+    return 0;
+}
+
+static const VMStateDescription vmstate_o2_private = {
+    .name = "o2/prom-private-window",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .post_load = o2_private_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_BOOL(private_armed, O2MachineState),
+        VMSTATE_BOOL(private_active, O2MachineState),
+        VMSTATE_BOOL(private_incomplete_reported, O2MachineState),
+        VMSTATE_BOOL(private_low_exec_reported, O2MachineState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static void o2_private_reset(void *opaque)
 {
     O2MachineState *s = opaque;
@@ -1094,6 +1121,7 @@ static void o2_get_cpu_clock_hz(Object *obj, Visitor *v, const char *name,
 typedef struct O2PCIPopulation {
     O2MachineState *machine;
     bool unexpected;
+    bool lsi_card;
 } O2PCIPopulation;
 
 /* The one option card of the product's PCI slot: device 3, not a bridge. */
@@ -1114,6 +1142,9 @@ static void o2_note_pci_device(PCIBus *bus, PCIDevice *dev, void *opaque)
         return;
     }
     population->unexpected |= !o2_is_option_card(s, dev);
+    /* The stock LSI model asserts in pre_save while it has work queued. */
+    population->lsi_card |= o2_is_option_card(s, dev) &&
+                            object_dynamic_cast(OBJECT(dev), "lsi53c895a");
 }
 
 static int o2_note_aic_child(DeviceState *dev, void *opaque)
@@ -1195,6 +1226,16 @@ static void o2_machine_init_done(Notifier *notifier, void *data)
                      "o2 takes one PCI option card at device 3, not a "
                      "bridge" : "o2 does not support attached PCI devices");
         exit(1);
+    }
+    if (population.lsi_card) {
+        Error *err = NULL;
+
+        error_setg(&s->option_blocker,
+                   "O2 option-slot LSI SCSI card does not support migration");
+        if (migrate_add_blocker(&s->option_blocker, &err) < 0) {
+            error_report_err(err);
+            exit(1);
+        }
     }
     if (s->aic_pci_diagnostic || s->mace_bank_dma_fixture) {
         for (unsigned i = 0; i < 2; i++) {
@@ -1656,9 +1697,10 @@ static void o2_instance_finalize(Object *obj)
     g_slist_free(s->storage_targets);
     error_free(s->storage_unplug_blocker);
     if (s->vmstate_registered) {
-        vmstate_unregister(NULL, &vmstate_o2_banked, s);
+        vmstate_unregister(NULL, &vmstate_o2_private, s);
     }
     migrate_del_blocker(&s->migration_blocker);
+    migrate_del_blocker(&s->option_blocker);
     g_free(s->rom_image);
     g_free(s->rom_at29_protection);
     g_free(s->rom_at29_lower_lock);
@@ -2109,21 +2151,17 @@ static void o2_init(MachineState *machine)
         error_report("o2 ROM image must be a regular file");
         exit(1);
     }
-    if (s->banked_ram) {
-        if (vmstate_register_any(NULL, &vmstate_o2_banked, s) < 0) {
-            error_report("o2 cannot register eight-bank migration state");
+    if (s->prom_private_window) {
+        if (vmstate_register_any(NULL, &vmstate_o2_private, s) < 0) {
+            error_report("o2 cannot register PROM private window state");
             exit(1);
         }
         s->vmstate_registered = true;
-        error_setg(&s->migration_blocker,
-                   "O2 eight-bank profile does not support migration");
-        if (migrate_add_blocker(&s->migration_blocker, &err) < 0) {
-            error_report_err(err);
-            exit(1);
-        }
-    } else if (s->aic_pci_diagnostic) {
-        error_setg(&s->migration_blocker,
-                   "O2 AIC PCI diagnostic does not support migration");
+    }
+    if (s->aic_pci_diagnostic || s->diagnostic_lower_pci_byte_identity) {
+        error_setg(&s->migration_blocker, "O2 %s does not support migration",
+                   s->aic_pci_diagnostic ? "AIC PCI diagnostic" :
+                                           "storage diagnostic");
         if (migrate_add_blocker(&s->migration_blocker, &err) < 0) {
             error_report_err(err);
             exit(1);
@@ -2178,11 +2216,9 @@ static void o2_init(MachineState *machine)
                               "o2.prom-private-window", O2_PRIVATE_SIZE);
         memory_region_add_subregion_overlap(&s->cpu_cached, 0,
                                             &s->private_filter, 1);
-        memory_region_init_ram_flags_nomigrate(&s->private_ram,
-                                               OBJECT(machine),
-                                               "o2.private-ram",
-                                               O2_PRIVATE_SIZE, 0,
-                                               &error_fatal);
+        /* A machine is no DeviceState, so the migratable RAM has no owner. */
+        memory_region_init_ram(&s->private_ram, NULL, "o2.private-ram",
+                               O2_PRIVATE_SIZE, &error_fatal);
         address_space_init(&s->private_as, &s->private_ram, "o2.private-ram");
         memory_region_init_iommu(&s->private_router, sizeof(s->private_router),
                                  TYPE_O2_PRIVATE_ROUTER, OBJECT(machine),

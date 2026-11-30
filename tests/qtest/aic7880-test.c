@@ -15312,6 +15312,30 @@ static void check_dfdat_refused(unsigned kind, uint8_t control)
     g_rmdir(dir);
 }
 
+/*
+ * The FIFO-ownership flag outlives the command, so the stream carries
+ * it; this checks the saved field list, which the stream describes in JSON.
+ */
+static void test_host_fifo_scsi_in_stream(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("aic-fifo-scsi-XXXXXX", NULL);
+    g_autofree char *stream = g_build_filename(dir, "stream", NULL);
+    g_autofree char *uri = g_strdup_printf("file:%s", stream);
+    g_autofree char *bytes = NULL;
+    QTestState *qts = start_cdb_disk("");
+    gsize length;
+
+    qtest_qmp_assert_success(qts,
+        "{'execute':'migrate','arguments':{'uri':%s}}", uri);
+    sgi_wait_migration(qts, "completed");
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(stream, &bytes, &length, NULL));
+    g_assert_nonnull(memmem(bytes, length, "host_fifo_scsi",
+                            strlen("host_fifo_scsi")));
+    g_assert_cmpint(g_unlink(stream), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 static void test_dfdat_cdb_guards(void)
 {
     g_autofree char *path = NULL, *log = NULL;
@@ -16284,6 +16308,8 @@ int main(int argc, char **argv)
     qtest_add_func("aic7880/dfdat-cdb-scsi-first", test_dfdat_cdb_scsi_first);
     qtest_add_func("aic7880/dfdat-cdb-fifo-first", test_dfdat_cdb_fifo_first);
     qtest_add_func("aic7880/dfdat-cdb-guards", test_dfdat_cdb_guards);
+    qtest_add_func("aic7880/host-fifo-scsi-in-stream",
+                   test_host_fifo_scsi_in_stream);
     qtest_add_func("aic7880/host-dfdat-rejects-underrun",
                    test_host_dfdat_rejects_underrun);
     qtest_add_func("aic7880/host-dfdat-rejects-overrun",

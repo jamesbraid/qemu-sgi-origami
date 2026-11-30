@@ -5,6 +5,9 @@
 #include "qemu/osdep.h"
 #include <glib/gstdio.h>
 #include "libqtest.h"
+#include "qemu/bswap.h"
+#include "qobject/qdict.h"
+#include "sgi-migrate.h"
 
 #define MACE_ID_REG 0x1f310008ULL
 #define MACE_ID_RELEASE (1ULL << 2)
@@ -31,17 +34,22 @@ static char *id_image_file(void)
     return path;
 }
 
-static QTestState *id_start(const char *image)
+static QTestState *id_start_with(const char *image, const char *extra)
 {
     QTestState *qts = qtest_initf("-M none -cpu R10000 "
                                   "-device sgi-mace-id,id=identity,"
                                   "test-serial=1032547698ba,"
-                                  "eprom-file=%s,status=0123456789abcd",
-                                  image);
+                                  "eprom-file=%s,status=0123456789abcd %s",
+                                  image, extra);
 
     qtest_sysbus_mmio_map(qts, "/machine/peripheral/identity", 0,
                           MACE_ID_REG);
     return qts;
+}
+
+static QTestState *id_start(const char *image)
+{
+    return id_start_with(image, "");
 }
 
 static QTestState *id_start_misc(const char *image)
@@ -744,34 +752,7 @@ static void test_machine_reset_during_search(void)
     id_stop(qts, image);
 }
 
-static void id_assert_migration_blocked(QTestState *qts)
-{
-    g_autoptr(QDict) reply = qtest_qmp(qts,
-        "{'execute':'migrate','arguments':{'uri':'file:/dev/null'}}");
-    g_autofree char *save_reply = qtest_hmp(qts, "savevm identity-diagnostic");
-    QDict *error = qdict_get_qdict(reply, "error");
-
-    g_assert_nonnull(error);
-    g_assert_nonnull(strstr(qdict_get_str(error, "desc"),
-                            "identity diagnostic"));
-    g_assert_nonnull(strstr(save_reply, "identity diagnostic"));
-}
-
-static void test_absent_device_has_no_identity_blocker(void)
-{
-    QTestState *qts = qtest_init("-M none -cpu R10000");
-    g_autoptr(QDict) reply = qtest_qmp(qts,
-        "{'execute':'migrate','arguments':{'uri':'file:/dev/null'}}");
-    QDict *error = qdict_get_qdict(reply, "error");
-
-    if (error) {
-        g_assert_null(strstr(qdict_get_str(error, "desc"),
-                             "identity diagnostic"));
-    }
-    qtest_quit(qts);
-}
-
-static void test_immutable_config_and_migration(void)
+static void test_immutable_config(void)
 {
     g_autofree char *image = id_image_file();
     QTestState *qts = id_start(image);
@@ -794,13 +775,134 @@ static void test_immutable_config_and_migration(void)
         "'path':'/machine/peripheral/identity',"
         "'property':'eprom-file','value':'/dev/null'}}");
     g_assert_nonnull(qdict_get_qdict(change, "error"));
-    id_assert_migration_blocked(qts);
+    id_stop(qts, image);
+}
+
+static QTestState *id_migrate(QTestState *from, const char *image)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-id-migrate-XXXXXX", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s/migration.sock", dir);
+    QTestState *to = id_start_with(image, "-incoming defer");
+
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    qtest_quit(from);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+    return to;
+}
+
+/* The Rust core's session, release and slot timing cross, and the part's. */
+static void test_migration_mid_read(void)
+{
+    g_autofree char *image = id_image_file();
+    QTestState *qts = id_start(image);
 
     id_select_skip(qts);
     id_read_header(qts, 0xf0, 0x19);
     g_assert_cmphex(id_read_byte(qts), ==, eprom_byte(0x19));
-    id_assert_migration_blocked(qts);
+    qts = id_migrate(qts, image);
+    g_assert_cmphex(id_read_byte(qts), ==, eprom_byte(0x1a));
+    g_assert_cmphex(id_read_byte(qts), ==, eprom_byte(0x1b));
     id_stop(qts, image);
+}
+
+/* Inside the presence pulse, so the pulse window itself has to cross. */
+static void test_migration_in_presence(void)
+{
+    g_autofree char *image = id_image_file();
+    QTestState *qts = id_start(image);
+
+    id_pulse_reset(qts);
+    qtest_clock_step(qts, 65000);
+    g_assert_false(id_level(qts));
+    qts = id_migrate(qts, image);
+    g_assert_false(id_level(qts));
+    qtest_clock_step(qts, 100000);
+    g_assert_true(id_level(qts));
+    id_write_byte(qts, 0xcc);
+    id_write_byte(qts, 0xf0);
+    id_write_byte(qts, 0x42);
+    id_write_byte(qts, 0x00);
+    g_assert_cmphex(id_read_byte(qts), ==,
+                    id_crc8((const uint8_t[]){ 0xf0, 0x42, 0x00 }, 3));
+    g_assert_cmphex(id_read_byte(qts), ==, eprom_byte(0x42));
+    id_stop(qts, image);
+}
+
+/* The sample window of a 0 bit: the part still holds the line low. */
+static void test_migration_in_read_slot(void)
+{
+    g_autofree char *image = id_image_file();
+    QTestState *qts = id_start(image);
+    uint8_t value = 0;
+
+    id_select_skip(qts);
+    id_read_header(qts, 0xf0, 0x19);
+    qtest_writeq(qts, MACE_ID_REG, 0);
+    qtest_clock_step(qts, 6000);
+    qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
+    qtest_clock_step(qts, 9000);
+    g_assert_cmpint(eprom_byte(0x19) & 1, ==, 0);
+    g_assert_false(id_level(qts));
+    qts = id_migrate(qts, image);
+    g_assert_false(id_level(qts));
+    qtest_clock_step(qts, 105000);
+    for (unsigned i = 1; i < 8; i++) {
+        value |= id_read_bit(qts) << i;
+    }
+    g_assert_cmphex(value, ==, eprom_byte(0x19));
+    id_stop(qts, image);
+}
+
+/* LED bits outside the two the write path keeps are not the part's state. */
+static void test_migration_rejects_bad_led_bits(void)
+{
+    g_autofree char *image = id_image_file();
+    g_autofree char *dir = g_dir_make_tmp("mace-id-corrupt-XXXXXX", NULL);
+    g_autofree char *stream = g_build_filename(dir, "stream", NULL);
+    g_autofree char *uri = g_strdup_printf("file:%s", stream);
+    g_autofree char *bytes = NULL;
+    QTestState *from = id_start(image);
+    QTestState *to;
+    gsize length;
+    char *name;
+    uint32_t *led;
+    int64_t deadline = g_get_monotonic_time() + 60 * G_TIME_SPAN_SECOND;
+
+    qtest_qmp_assert_success(from,
+        "{'execute':'migrate','arguments':{'uri':%s}}", uri);
+    sgi_wait_migration(from, "completed");
+    qtest_quit(from);
+    g_assert_true(g_file_get_contents(stream, &bytes, &length, NULL));
+    /* Section header, then 7 timestamps and led_control, big endian. */
+    name = memmem(bytes, length, "sgi-mace-id", strlen("sgi-mace-id"));
+    g_assert_nonnull(name);
+    led = (uint32_t *)(void *)(name + strlen("sgi-mace-id") + 4 + 4 + 7 * 8);
+    g_assert_cmphex(ldl_be_p(led), ==, 0x20);
+    stl_be_p(led, 0x21);
+    g_assert_true(g_file_set_contents(stream, bytes, length, NULL));
+
+    to = id_start_with(image, "-incoming defer");
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s,"
+        "'exit-on-error':false}}", uri);
+    for (;;) {
+        g_autoptr(QDict) info =
+            qtest_qmp_assert_success_ref(to, "{'execute':'query-migrate'}");
+
+        if (g_str_equal(qdict_get_str(info, "status"), "failed")) {
+            break;
+        }
+        g_assert_cmpstr(qdict_get_str(info, "status"), !=, "completed");
+        g_assert_cmpint(g_get_monotonic_time(), <, deadline);
+        g_usleep(1000);
+    }
+    qtest_quit(to);
+    g_assert_cmpint(g_unlink(stream), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+    g_assert_cmpint(g_unlink(image), ==, 0);
 }
 
 static void id_assert_start_rejected(const char *device, const char *reason)
@@ -967,10 +1069,15 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/mace-id/machine-reset", test_machine_reset_state);
     qtest_add_func("/sgi/mace-id/machine-reset-search",
                    test_machine_reset_during_search);
-    qtest_add_func("/sgi/mace-id/immutable-migration",
-                   test_immutable_config_and_migration);
-    qtest_add_func("/sgi/mace-id/absent-migration",
-                   test_absent_device_has_no_identity_blocker);
+    qtest_add_func("/sgi/mace-id/immutable-config",
+                   test_immutable_config);
+    qtest_add_func("/sgi/mace-id/migration-mid-read", test_migration_mid_read);
+    qtest_add_func("/sgi/mace-id/migration-in-presence",
+                   test_migration_in_presence);
+    qtest_add_func("/sgi/mace-id/migration-in-read-slot",
+                   test_migration_in_read_slot);
+    qtest_add_func("/sgi/mace-id/migration-bad-led-bits",
+                   test_migration_rejects_bad_led_bits);
     qtest_add_func("/sgi/mace-id/input-validation",
                    test_missing_and_wrong_size_input);
     qtest_add_func("/sgi/mace-id/hex-image", test_hex_image);
