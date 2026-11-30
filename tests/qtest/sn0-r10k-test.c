@@ -2,8 +2,9 @@
  * SPDX-License-Identifier: BSD-3-Clause
  *
  * Test R10000 NMI, Status.RE logging and deterministic LL/SC link breaks
- * independent of Hub and XIO. Origin 200 is this fork's only R10000 machine;
- * firmware is off so each fragment owns the reset vector and low RAM.
+ * independent of Hub and XIO. Fragments run on the Origin 200 and, for
+ * two-processor cases, on Malta; firmware is off so each fragment owns the
+ * reset vector and low RAM.
  */
 
 #include "qemu/osdep.h"
@@ -804,6 +805,190 @@ static void test_cpu(gconstpointer opaque)
     g_assert_cmphex(wrong_value_mask, ==, 0);
     g_assert_cmphex(observed_success_mask, ==, cpu_case->success_mask);
     g_assert_cmphex(qtest_readq(qts, STATE_PHYS + EXC_COUNT_OFF), ==, 2);
+    qtest_quit(qts);
+}
+
+/*
+ * llsc-peer: two Malta processors share RAM at one KSEG0 address. The manual
+ * fails SC after any peer store to the linked block; the model sees the word.
+ */
+
+#define PEER_LINK_OFF       0x100
+#define PEER_NEIGH_OFF      0x108
+#define PEER_TICKET_OFF     0x300
+#define PEER_LINKED_OFF     0x308
+#define PEER_DONE_OFF       0x310
+#define PEER_LL_VALUE_OFF   0x318
+#define PEER_SC_OFF         0x320
+#define PEER_FINAL_OFF      0x328
+#define PEER_SAW_OFF        0x330
+
+#define PEER_MID_VALUE      0x33
+#define PEER_STATE_KSEG0_HI 0x8010
+#define R_T4                12
+
+typedef enum PeerAction {
+    PEER_NEIGHBOUR,     /* store to another word of the linked block */
+    PEER_ABA,           /* change the linked word, then restore it */
+    PEER_CHANGE,        /* leave a different value in the linked word */
+} PeerAction;
+
+typedef struct PeerCase {
+    const char *path;
+    const char *cpu;
+    PeerAction action;
+    uint64_t sc_result;
+    uint64_t final_value;
+} PeerCase;
+
+#define PEER_R10000 "R10000"
+#define PEER_R12000 "R12000,r12000-prid=0xe12,r12000-fpu-id=0x4567," \
+                    "reset-mode=0x198683"
+
+static const PeerCase peer_cases[] = {
+    { "/r10k-llsc/peer/r10000/block-store", PEER_R10000, PEER_NEIGHBOUR,
+      1, NEW_VALUE },
+    { "/r10k-llsc/peer/r10000/aba", PEER_R10000, PEER_ABA, 1, NEW_VALUE },
+    { "/r10k-llsc/peer/r10000/changed-word", PEER_R10000, PEER_CHANGE,
+      0, OTHER_VALUE },
+    { "/r10k-llsc/peer/r12000/block-store", PEER_R12000, PEER_NEIGHBOUR,
+      1, NEW_VALUE },
+    { "/r10k-llsc/peer/r12000/aba", PEER_R12000, PEER_ABA, 1, NEW_VALUE },
+    { "/r10k-llsc/peer/r12000/changed-word", PEER_R12000, PEER_CHANGE,
+      0, OTHER_VALUE },
+};
+
+static void peer_emit_store_value(GuestImage *img, int16_t off, int16_t value)
+{
+    emit_addiu(img, R_T0, R_ZERO, value);
+    emit_sd(img, R_T0, R_S0, off);
+}
+
+static void peer_emit_wait_for(GuestImage *img, int16_t off)
+{
+    unsigned int spin = img->pos;
+
+    emit_ld(img, R_T0, R_S0, off);
+    emit_branch(img, OPC_BEQ, R_T0, R_ZERO, spin);
+    emit_nop(img);
+}
+
+static void peer_patch_branch(GuestImage *img, unsigned int at,
+                              uint32_t opcode, int rs, int rt,
+                              unsigned int target)
+{
+    unsigned int pos = img->pos;
+
+    img->pos = at;
+    emit_branch(img, opcode, rs, rt, target);
+    img->pos = pos;
+}
+
+static void peer_write_guest_image(int fd, PeerAction action)
+{
+    uint8_t image[IMAGE_SIZE] = { };
+    GuestImage img = { .code = image, .pos = 0 };
+    unsigned int elect, peer_branch;
+    ssize_t written;
+
+    emit_branch(&img, OPC_BEQ, R_ZERO, R_ZERO, CODE_START);
+    emit_nop(&img);
+
+    img.pos = VEC_TLB_REFILL;
+    llsc_emit_fault_stub(&img);
+    img.pos = VEC_XTLB_REFILL;
+    llsc_emit_fault_stub(&img);
+    img.pos = VEC_CACHE_ERROR;
+    llsc_emit_fault_stub(&img);
+    img.pos = VEC_GENERAL;
+    llsc_emit_fault_stub(&img);
+
+    /* Both processors run this image; the first to bump the ticket links. */
+    img.pos = CODE_START;
+    emit_lui(&img, R_S0, PEER_STATE_KSEG0_HI);
+    emit_clear_status_bit(&img, STATUS_ERL_CLEAR);
+    elect = img.pos;
+    emit_lld(&img, R_T0, R_S0, PEER_TICKET_OFF);
+    peer_branch = img.pos;
+    emit_branch(&img, OPC_BNE, R_T0, R_ZERO, 0);
+    emit_addiu(&img, R_T1, R_ZERO, 1);
+    emit_scd(&img, R_T1, R_S0, PEER_TICKET_OFF);
+    emit_branch(&img, OPC_BEQ, R_T1, R_ZERO, elect);
+    emit_nop(&img);
+
+    /* Linking processor. */
+    peer_emit_store_value(&img, PEER_LINK_OFF, OLD_VALUE);
+    emit_lld(&img, R_T2, R_S0, PEER_LINK_OFF);
+    emit_sd(&img, R_T2, R_S0, PEER_LL_VALUE_OFF);
+    peer_emit_store_value(&img, PEER_LINKED_OFF, 1);
+    emit(&img, OPC_SYNC);
+    peer_emit_wait_for(&img, PEER_DONE_OFF);
+    emit_addiu(&img, R_T1, R_ZERO, NEW_VALUE);
+    emit_scd(&img, R_T1, R_S0, PEER_LINK_OFF);
+    emit_sd(&img, R_T1, R_S0, PEER_SC_OFF);
+    emit_ld(&img, R_T3, R_S0, PEER_LINK_OFF);
+    emit_sd(&img, R_T3, R_S0, PEER_FINAL_OFF);
+    emit_report_and_spin(&img, LLSC_DONE_MAGIC, LLSC_DONE_OFF);
+
+    /* Peer: wait for the link, make its store, then park. */
+    peer_patch_branch(&img, peer_branch, OPC_BNE, R_T0, R_ZERO, img.pos);
+    peer_emit_wait_for(&img, PEER_LINKED_OFF);
+    switch (action) {
+    case PEER_NEIGHBOUR:
+        peer_emit_store_value(&img, PEER_NEIGH_OFF, OTHER_VALUE);
+        break;
+    case PEER_ABA:
+        peer_emit_store_value(&img, PEER_LINK_OFF, PEER_MID_VALUE);
+        emit_ld(&img, R_T4, R_S0, PEER_LINK_OFF);
+        emit_sd(&img, R_T4, R_S0, PEER_SAW_OFF);
+        peer_emit_store_value(&img, PEER_LINK_OFF, OLD_VALUE);
+        break;
+    case PEER_CHANGE:
+        peer_emit_store_value(&img, PEER_LINK_OFF, OTHER_VALUE);
+        break;
+    }
+    emit(&img, OPC_SYNC);
+    peer_emit_store_value(&img, PEER_DONE_OFF, 1);
+    emit(&img, OPC_SYNC);
+    emit_branch(&img, OPC_BEQ, R_ZERO, R_ZERO, img.pos);
+    emit_nop(&img);
+
+    written = write(fd, image, sizeof(image));
+    g_assert_cmpint(written, ==, sizeof(image));
+}
+
+static void test_llsc_peer(gconstpointer opaque)
+{
+    const PeerCase *peer_case = opaque;
+    g_autofree char *image = NULL;
+    QTestState *qts;
+    int fd;
+
+    fd = g_file_open_tmp("mips64-r10k-llsc-peer-XXXXXX", &image, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    peer_write_guest_image(fd, peer_case->action);
+    close(fd);
+
+    qts = qtest_initf("-M malta -smp 2 -m 64M -cpu %s -bios %s "
+                      "-accel tcg -no-reboot -no-shutdown",
+                      peer_case->cpu, image);
+    unlink(image);
+    wait_for_done(qts);
+
+    g_assert_cmphex(qtest_readq(qts, STATE_PHYS + PEER_LL_VALUE_OFF), ==,
+                    OLD_VALUE);
+    g_assert_cmphex(qtest_readq(qts, STATE_PHYS + PEER_DONE_OFF), ==, 1);
+    g_assert_cmphex(qtest_readq(qts, STATE_PHYS + PEER_SC_OFF), ==,
+                    peer_case->sc_result);
+    g_assert_cmphex(qtest_readq(qts, STATE_PHYS + PEER_FINAL_OFF), ==,
+                    peer_case->final_value);
+    if (peer_case->action == PEER_NEIGHBOUR) {
+        g_assert_cmphex(qtest_readq(qts, STATE_PHYS + PEER_NEIGH_OFF), ==,
+                        OTHER_VALUE);
+    } else if (peer_case->action == PEER_ABA) {
+        g_assert_cmphex(qtest_readq(qts, STATE_PHYS + PEER_SAW_OFF), ==,
+                        PEER_MID_VALUE);
+    }
     qtest_quit(qts);
 }
 
@@ -4498,6 +4683,10 @@ int main(int argc, char **argv)
     qtest_add_func("/status-re/r10000-logs-unimp", test_r10000_logs_unimp);
     for (unsigned int i = 0; i < ARRAY_SIZE(cpu_cases); i++) {
         g_test_add_data_func(cpu_cases[i].path, &cpu_cases[i], test_cpu);
+    }
+    for (unsigned int i = 0; i < ARRAY_SIZE(peer_cases); i++) {
+        g_test_add_data_func(peer_cases[i].path, &peer_cases[i],
+                             test_llsc_peer);
     }
     for (unsigned int i = 0; i < ARRAY_SIZE(r16000_llsc_cases); i++) {
         qtest_add_data_func(r16000_llsc_cases[i].path,
