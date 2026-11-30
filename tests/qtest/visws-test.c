@@ -643,6 +643,164 @@ static void flash_unlock(QTestState *qts)
     qtest_writew(qts, FLASH + 0x5554, 0x55);
 }
 
+/* A flash image whose environment sector holds data, so it is not seeded. */
+static QTestState *flash_with_env(const void *data, uint8_t *image,
+                                  const char *path, const char *args)
+{
+    QTestState *qts;
+
+    for (unsigned i = 0; i < FLASH_SIZE; i++) {
+        image[i] = i * 7 + (i >> 8);
+    }
+    image[ENV] = 'x';
+    g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
+    qts = start(data, args);
+    xbcs(qts, 0xf4);
+    return qts;
+}
+
+static QTestState *flash_bios(const void *data, uint8_t *image)
+{
+    g_autofree char *path = g_strdup_printf("%s/flash-env.bin", tmp_dir);
+    g_autofree char *args = g_strdup_printf("-bios %s", path);
+
+    return flash_with_env(data, image, path, args);
+}
+
+static void flash_erase_start(QTestState *qts)
+{
+    flash_unlock(qts);
+    qtest_writew(qts, FLASH + 0xaaaa, 0x80);
+    flash_unlock(qts);
+    qtest_writew(qts, FLASH + ENV, 0x30);
+}
+
+/* A guest stalled for 10 ms still reads the window open, then busy 8 times. */
+static void flash_erase_stall(const void *data)
+{
+    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
+    QTestState *qts = flash_bios(data, image);
+    unsigned busy;
+    uint16_t status;
+
+    flash_erase_start(qts);
+    qtest_clock_step(qts, 10 * SECOND / 1000);
+    /* DQ7 and DQ3 are clear while the 50 us window is open. */
+    g_assert_cmphex(qtest_readw(qts, FLASH + ENV) & 0x88, ==, 0);
+    /* Then DQ3 is set, DQ7 clear and DQ6 and DQ2 toggle while it erases. */
+    status = qtest_readw(qts, FLASH + ENV);
+    g_assert_cmphex(status & 0x88, ==, 0x08);
+    g_assert_cmphex((status ^ qtest_readw(qts, FLASH + ENV)) & 0x44, ==, 0x44);
+    busy = 2;
+    while (qtest_readw(qts, FLASH + ENV) != 0xffff && busy < 64) {
+        busy++;
+    }
+    /* The PROM needs three busy reads; the model gives eight. */
+    g_assert_cmpuint(busy, >=, 3);
+    g_assert_cmpuint(busy, <=, 8);
+    g_assert_cmphex(qtest_readw(qts, FLASH + ENV + 8), ==, 0xffff);
+    g_assert_cmphex(qtest_readw(qts, FLASH + ENV - 0x1000), ==,
+                    le16(image + ENV - 0x1000));
+    qtest_quit(qts);
+}
+
+/* The window and the erase end by the clock, however often they are read. */
+static void flash_erase_clock(const void *data)
+{
+    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
+    QTestState *qts = flash_bios(data, image);
+
+    flash_erase_start(qts);
+    for (unsigned i = 0; i < 100; i++) {
+        g_assert_cmphex(qtest_readw(qts, FLASH + ENV) & 0x88, ==, 0);
+    }
+    qtest_clock_step(qts, 50 * 1000);
+    for (unsigned i = 0; i < 100; i++) {
+        g_assert_cmphex(qtest_readw(qts, FLASH + ENV) & 0x88, ==, 0x08);
+    }
+    qtest_clock_step(qts, 512 * 1000);
+    g_assert_cmphex(qtest_readw(qts, FLASH + ENV), ==, 0xffff);
+    qtest_quit(qts);
+}
+
+static void flash_word(QTestState *qts, const uint8_t *image, uint32_t off,
+                       bool erased)
+{
+    g_assert_cmphex(qtest_readw(qts, FLASH + off), ==,
+                    erased ? 0xffff : le16(image + off));
+    g_assert_cmphex(le16(image + off), !=, 0xffff);
+}
+
+/* An erase covers its sector and no more; sectors in one window all go. */
+static void flash_erase_sectors(const void *data)
+{
+    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
+    QTestState *qts = flash_bios(data, image);
+
+    flash_erase_start(qts);
+    qtest_clock_step(qts, SECOND);
+    g_assert_cmphex(qtest_readw(qts, FLASH + ENV), ==, 0xffff);
+    g_assert_cmphex(qtest_readw(qts, FLASH + ENV + 0x1ffe), ==, 0xffff);
+    flash_word(qts, image, ENV - 2, false);
+    flash_word(qts, image, ENV + 0x2000, false);
+
+    flash_unlock(qts);
+    qtest_writew(qts, FLASH + 0xaaaa, 0x80);
+    flash_unlock(qts);
+    qtest_writew(qts, FLASH + 0x78000, 0x30);
+    qtest_writew(qts, FLASH + 0x7c000, 0x30);
+    qtest_clock_step(qts, SECOND);
+    g_assert_cmphex(qtest_readw(qts, FLASH + 0x78000), ==, 0xffff);
+    g_assert_cmphex(qtest_readw(qts, FLASH + 0x79ffe), ==, 0xffff);
+    g_assert_cmphex(qtest_readw(qts, FLASH + 0x7c000), ==, 0xffff);
+    g_assert_cmphex(qtest_readw(qts, FLASH + 0x7fffe), ==, 0xffff);
+    flash_word(qts, image, 0x77ffe, false);
+    qtest_quit(qts);
+}
+
+/* Erase and program through -drive reach the file; a program clears bits. */
+static void flash_drive_persists(const void *data)
+{
+    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
+    g_autofree uint8_t *file = NULL;
+    g_autofree char *path = g_strdup_printf("%s/flash-drive.bin", tmp_dir);
+    g_autofree char *args = g_strdup_printf("-drive if=pflash,format=raw,"
+                                            "file=%s", path);
+    QTestState *qts = flash_with_env(data, image, path, args);
+    gsize len;
+
+    flash_erase_start(qts);
+    qtest_clock_step(qts, SECOND);
+    g_assert_cmphex(qtest_readw(qts, FLASH + ENV), ==, 0xffff);
+    for (unsigned i = 0; i < 2; i++) {
+        flash_unlock(qts);
+        qtest_writew(qts, FLASH + 0xaaaa, 0xa0);
+        qtest_writew(qts, FLASH + ENV + 8, i ? 0xff0f : 0x1234);
+    }
+    g_assert_cmphex(qtest_readw(qts, FLASH + ENV + 8), ==, 0x1204);
+    qtest_quit(qts);
+
+    memset(image + ENV, 0xff, 0x2000);
+    stw_le_p(image + ENV + 8, 0x1204);
+    g_assert_true(g_file_get_contents(path, (char **)&file, &len, NULL));
+    g_assert_cmpuint(len, ==, FLASH_SIZE);
+    g_assert_cmpmem(file, len, image, FLASH_SIZE);
+}
+
+/* A reset command in the window aborts the erase and keeps the data. */
+static void flash_erase_abort(const void *data)
+{
+    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
+    QTestState *qts = flash_bios(data, image);
+
+    flash_erase_start(qts);
+    qtest_writew(qts, FLASH, 0xf0);
+    qtest_clock_step(qts, 5 * SECOND);
+    g_assert_cmphex(qtest_readw(qts, FLASH + ENV + 8), ==,
+                    le16(image + ENV + 8));
+    qtest_quit(qts);
+}
+
 /*
  * Hand-assembled boot code and application-processor stub; the disassembly is
  * in the message of "tests/qtest: say what the visws wake-up bytes do".
@@ -1192,6 +1350,11 @@ int main(int argc, char **argv)
         { "atapi-mode-sense", atapi_mode_sense }, { "wiring-usb", wiring_usb },
         { "usb-frame-list", usb_frame_list_survives_reset },
         { "reset", reset }, { "unclaimed", unclaimed }, { "flash", flash },
+        { "flash-erase-stall", flash_erase_stall },
+        { "flash-erase-abort", flash_erase_abort },
+        { "flash-erase-clock", flash_erase_clock },
+        { "flash-erase-sectors", flash_erase_sectors },
+        { "flash-drive", flash_drive_persists },
         { "smp-wake", smp_wake }, { "smp-wake-prompt", smp_wake_prompt },
         { "smp-wake-kvm", smp_wake_kvm },
         { "smp-one-thread", smp_one_thread }, { "no-apic-icr", no_apic_icr },
