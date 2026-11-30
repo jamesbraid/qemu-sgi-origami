@@ -68,9 +68,8 @@ slow_qtests = {
   'sgi-mace-eth-test': 150,
   # 43.1 s in the same first-share run, against the 60 s default.
   'sgi-l1-pbay-test': 150,
-  # 27.3 s in a four-process run of the second share, against the 60 s
-  # default.
-  'sn0-r10k-test': 90,
+  # 50 cases, each starting a machine; three times its slowest CI kill.
+  'sn0-r10k-test': 280,
   # Group budgets: 28.8 s (renderer) and 72.8 s (indexed) in the first and
   # second share runs of 2026-11-10, against 60 s and 180 s.
   'sgi-crime-legacy-test-renderer': 90,
