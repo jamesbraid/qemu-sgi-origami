@@ -59,6 +59,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(AIC7880State, AIC7880)
 #define REG_SIMODE0  0x10
 #define REG_SIMODE1  0x11
 #define REG_SHADDR   0x14
+#define REG_SLEEPCTL 0x1c
+#define REG_BRDCTL   0x1d
+#define REG_SEECTL   0x1e
 #define REG_SBLKCTL  0x1f
 #define REG_SEQCTL   0x60
 #define REG_SEQRAM   0x61
@@ -76,6 +79,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(AIC7880State, AIC7880)
 #define REG_FLAGS    0x6b
 #define REG_FUNCTION1 0x6e
 #define REG_STACK    0x6f
+#define REG_DSIDENT  0x80 /* 0x80-0x83: vendor and device ID mirror */
 #define REG_DSCOMMAND 0x84
 #define REG_DSPCISTATUS 0x86
 #define REG_HCNTRL   0x87
@@ -1772,6 +1776,25 @@ static void aic7880_signal_write(AIC7880State *s, uint8_t val)
     aic7880_update_scsi_irq(s);
 }
 
+static uint8_t aic7880_dscommand(AIC7880State *s)
+{
+    uint16_t cmd = pci_get_word(PCI_DEVICE(s)->config + PCI_COMMAND);
+
+    return (s->regs[REG_DSCOMMAND] & 0xf0) |
+           ((cmd & PCI_COMMAND_MASTER) ? 1 : 0) |
+           ((cmd & PCI_COMMAND_INVALIDATE) ? 2 : 0) |
+           ((cmd & PCI_COMMAND_PARITY) ? 4 : 0) |
+           ((cmd & PCI_COMMAND_SERR) ? 8 : 0);
+}
+
+/* No SEEPROM and no other port user: granted at once, MD0 pulled up. */
+static uint8_t aic7880_seectl(AIC7880State *s)
+{
+    uint8_t ctl = s->regs[REG_SEECTL] & 0x2e;
+
+    return ctl | 0x10 | ((ctl & 0x20) ? 0x01 : 0x40);
+}
+
 static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
 {
     AIC7880State *s = opaque;
@@ -1869,10 +1892,20 @@ static uint64_t aic7880_read_impl(void *opaque, hwaddr addr, unsigned size)
                                s->regs[REG_DFCNTRL], s->regs[REG_INTSTAT]);
         return s->regs[addr];
     }
-    if (addr == REG_DSCOMMAND && s->external_scb_ram) {
-        return s->regs[addr];
-    }
     switch (addr) {
+    case REG_DSIDENT ... REG_DSIDENT + 3:
+        return PCI_DEVICE(s)->config[addr - REG_DSIDENT];
+    case REG_DSCOMMAND:
+        return aic7880_dscommand(s);
+    case REG_BRDCTL:
+        /* With BRDRW set, BRDDAT[7:5] read the undriven board pins. */
+        return s->regs[addr] & ((s->regs[addr] & 4) ? 0x1c : 0xfc);
+    case REG_SEECTL:
+        return aic7880_seectl(s);
+    case REG_SLEEPCTL:
+        qemu_log_mask(LOG_UNIMP,
+                      "aic7880: read of SLEEPCTL at 0x1c\n");
+        return 0;
     case REG_ALLONES:
         return 0xff;
     case REG_ALLZEROS:
@@ -2075,15 +2108,30 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         }
         return;
     }
-    if (addr == REG_DSCOMMAND && s->external_scb_ram) {
-        if (val & ~0x20) {
+    switch (addr) {
+    case REG_DSIDENT ... REG_DSIDENT + 3:
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "aic7880: write to read-only register 0x%02" HWADDR_PRIx
+                      "\n", addr);
+        break;
+    case REG_BRDCTL:
+        s->regs[addr] = val & 0xfc;
+        break;
+    case REG_SEECTL:
+        s->regs[addr] = val & 0x2e;
+        break;
+    case REG_SLEEPCTL:
+        qemu_log_mask(LOG_UNIMP,
+                      "aic7880: write to SLEEPCTL at 0x1c\n");
+        break;
+    case REG_DSCOMMAND:
+        /* Bits 3:0 mirror PCI COMMAND; only MPARCKEN of 7:4 is modelled. */
+        if (val & 0xd0) {
             aic7880_error(s, "unsupported DSCOMMAND control");
         } else {
-            s->regs[addr] = val;
+            s->regs[addr] = val & 0xf0;
         }
-        return;
-    }
-    switch (addr) {
+        break;
     case REG_SCSIRATE:
         s->regs[addr] = val;
         break;

@@ -2792,7 +2792,7 @@ static void test_external_scb_migrates(const void *opaque)
     sgi_migrate_stopped(from, uri);
     sgi_wait_migration(to, "completed");
     g_assert_cmphex(config_readl(to, 0x40) & 0x630, ==, 0x630);
-    g_assert_cmphex(qtest_readb(to, REG_BASE + 0x84), ==, 0x20);
+    g_assert_cmphex(qtest_readb(to, REG_BASE + 0x84) & 0xf0, ==, 0x20);
     g_assert_cmphex(qtest_readb(to, REG_BASE + 0x90), ==, 255);
     g_assert_cmphex(qtest_readb(to, REG_BASE + 0x9a), ==, 0x9f);
     g_assert_cmphex(qtest_readb(to, REG_BASE + 0x92) & 0x20, ==, 0x20);
@@ -15575,6 +15575,168 @@ static void test_dfstatus_park_refused_save(void)
     g_rmdir(dir);
 }
 
+static char *read_log_and_close(QTestState *qts, const char *path)
+{
+    char *log = NULL;
+
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(path, &log, NULL, NULL));
+    g_assert_cmpint(g_unlink(path), ==, 0);
+    return log;
+}
+
+static void test_device_space_id_alias(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("aic7880-ds-id-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *log = NULL;
+    QTestState *qts = start_aic_logged(path);
+    /* Byte lanes of PCI vendor 0x9004 and device 0x8078. */
+    static const uint8_t id[] = { 0x04, 0x90, 0x78, 0x80 };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(id); i++) {
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x80 + i), ==, id[i]);
+    }
+    qtest_writeb(qts, REG_BASE + 0x80, 0xff);
+    qtest_writeb(qts, REG_BASE + 0x83, 0xff);
+    for (unsigned i = 0; i < ARRAY_SIZE(id); i++) {
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x80 + i), ==, id[i]);
+    }
+    log = read_log_and_close(qts, path);
+    g_assert_nonnull(strstr(log, "write to read-only register 0x80"));
+    g_assert_null(strstr(log, "unsupported register"));
+    g_rmdir(dir);
+}
+
+static void test_dscommand_mirrors_pci_command(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("aic7880-dscmd-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *log = NULL;
+    QTestState *qts = start_aic_logged(path);
+
+    /* Bits 3:0 follow PCI COMMAND bits 2, 4, 6 and 8; start has bit 2. */
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x84), ==, 0x01);
+    config_writew(qts, 0x04, 0x0146);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x84), ==, 0x0d);
+    /* Writes to the mirrored bits change nothing, here or in COMMAND. */
+    qtest_writeb(qts, REG_BASE + 0x84, 0x04);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x84), ==, 0x0d);
+    qtest_writeb(qts, REG_BASE + 0x84, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x84), ==, 0x0d);
+    g_assert_cmphex(config_readl(qts, 0x04) & 0x1ff, ==, 0x146);
+    /* MPARCKEN is stored, and chip reset clears it but not the mirror. */
+    qtest_writeb(qts, REG_BASE + 0x84, 0x22);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x84), ==, 0x2d);
+    qtest_writeb(qts, REG_BASE + 0x87, 1);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x84), ==, 0x0d);
+    config_writew(qts, 0x04, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x84), ==, 0);
+    log = read_log_and_close(qts, path);
+    g_assert_null(strstr(log, "aic7880:"));
+    g_rmdir(dir);
+}
+
+static void test_dscommand_refuses_unmodeled_controls(void)
+{
+    static const uint8_t controls[] = { 0x80, 0x40, 0x10 };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(controls); i++) {
+        g_autofree char *dir = g_dir_make_tmp("aic7880-dscmd-XXXXXX", NULL);
+        g_autofree char *path = g_build_filename(dir, "qemu.log", NULL);
+        g_autofree char *log = NULL;
+        QTestState *qts = start_aic_logged(path);
+
+        qtest_writeb(qts, REG_BASE + 0x84, controls[i]);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x84) & 0xf0, ==, 0);
+        log = read_log_and_close(qts, path);
+        g_assert_nonnull(strstr(log, "unsupported DSCOMMAND control"));
+        g_rmdir(dir);
+    }
+}
+
+static void test_seectl_without_seeprom(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("aic7880-seectl-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *log = NULL;
+    QTestState *qts = start_aic_logged(path);
+    static const struct { uint8_t write, read; } steps[] = {
+        /* Port request pending: EXTARBREQ# high, SEERDY set, SEEMS clear. */
+        { 0x00, 0x50 },
+        /* SEEMS grants at once; SEEDI reads the pulled-up, empty MD0. */
+        { 0x20, 0x31 },
+        { 0x28, 0x39 },
+        { 0x2c, 0x3d },
+        { 0x2e, 0x3f },
+        /* Without SEEMS the SEEPROM data line is not connected. */
+        { 0x0e, 0x5e },
+        /* EXTARBACK, EXTARBREQ, SEERDY and SEEDI ignore writes. */
+        { 0xff, 0x3f },
+        { 0x00, 0x50 },
+    };
+
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x1e), ==, 0x50);
+    for (unsigned i = 0; i < ARRAY_SIZE(steps); i++) {
+        qtest_writeb(qts, REG_BASE + 0x1e, steps[i].write);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x1e), ==, steps[i].read);
+    }
+    qtest_writeb(qts, REG_BASE + 0x1e, 0x2e);
+    qtest_writeb(qts, REG_BASE + 0x87, 1);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x1e), ==, 0x50);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    log = read_log_and_close(qts, path);
+    g_assert_null(strstr(log, "aic7880:"));
+    g_rmdir(dir);
+}
+
+static void test_brdctl_without_board_logic(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("aic7880-brdctl-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *log = NULL;
+    QTestState *qts = start_aic_logged(path);
+    static const struct { uint8_t write, read; } steps[] = {
+        /* BRDRW=0: BRDDAT[7:5] are outputs and read back. */
+        { 0xe0, 0xe0 },
+        { 0xf8, 0xf8 },
+        /* BRDRW=1: they read the undriven pins; bits 1:0 read zero. */
+        { 0xff, 0x1c },
+        { 0x04, 0x04 },
+        { 0x03, 0x00 },
+    };
+
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x1d), ==, 0);
+    for (unsigned i = 0; i < ARRAY_SIZE(steps); i++) {
+        qtest_writeb(qts, REG_BASE + 0x1d, steps[i].write);
+        g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x1d), ==, steps[i].read);
+    }
+    qtest_writeb(qts, REG_BASE + 0x1d, 0xf8);
+    qtest_writeb(qts, REG_BASE + 0x87, 1);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x1d), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    log = read_log_and_close(qts, path);
+    g_assert_null(strstr(log, "aic7880:"));
+    g_rmdir(dir);
+}
+
+static void test_sleepctl_register_0x1c(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("aic7880-reg1c-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *log = NULL;
+    QTestState *qts = start_aic_logged(path);
+
+    qtest_writeb(qts, REG_BASE + 0x1c, 0xff);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x1c), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x92), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x87) & 4, ==, 4);
+    log = read_log_and_close(qts, path);
+    g_assert_nonnull(strstr(log, "SLEEPCTL at 0x1c"));
+    g_assert_null(strstr(log, "unsupported register"));
+    g_rmdir(dir);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -15629,6 +15791,16 @@ int main(int argc, char **argv)
                    test_internal_scb_alias_bounds);
     qtest_add_func("aic7880/internal-scb-alias/queue-limits",
                    test_internal_scb_alias_queue_limits);
+    qtest_add_func("aic7880/device-space/id-alias", test_device_space_id_alias);
+    qtest_add_func("aic7880/device-space/dscommand-mirror",
+                   test_dscommand_mirrors_pci_command);
+    qtest_add_func("aic7880/device-space/dscommand-refusals",
+                   test_dscommand_refuses_unmodeled_controls);
+    qtest_add_func("aic7880/memory-port/seectl", test_seectl_without_seeprom);
+    qtest_add_func("aic7880/memory-port/brdctl",
+                   test_brdctl_without_board_logic);
+    qtest_add_func("aic7880/memory-port/sleepctl-0x1c",
+                   test_sleepctl_register_0x1c);
     qtest_add_func("aic7880/external-scb-capacity", test_external_scb_capacity);
     qtest_add_func("aic7880/external-scb-queues", test_external_scb_queues);
     qtest_add_func("aic7880/external-scb-auto", test_external_scb_auto);

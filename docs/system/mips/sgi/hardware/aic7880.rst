@@ -141,10 +141,83 @@ depends on the WIDEPS# strap. The model resets it to ``0xc2``, with wide
 selection set, an *approximation*: the board's strap is unknown. Linux
 calls the register at ``0x84`` DSCOMMAND0; the book calls it DSCOMMAND.
 
-An access to a register the model does not implement logs ``LOG_UNIMP``.
-A read returns ``0xff`` on the model. Either access pauses the sequencer, sets the error
-state and raises the host interrupt, so a guest sees a stopped chip rather
-than a silent success.
+An access to a register the model does not implement, other than the
+answered registers below, logs ``LOG_UNIMP``. A read returns ``0xff`` on the
+model. Either access pauses the sequencer, sets the error state and raises the
+host interrupt, so a guest sees a stopped chip rather than a silent success.
+
+Answered registers
+------------------
+
+These registers answer on every instance. None of them pauses the sequencer,
+sets the error state or raises the host interrupt.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Offset
+     - Model
+     - Rating
+   * - ``0x80``-``0x83``
+     - Read-only copy of the PCI vendor and device ID bytes, ``0x04``,
+       ``0x90``, ``0x78``, ``0x80``. A write is dropped and logs
+       ``LOG_GUEST_ERROR``.
+     - The book defines the bytes as dual-access aliases of the
+       configuration space :src:`adaptec-aic-7870-data-book p. 131-132`,
+       *established* for the AIC-7870 and *inferred* for the AIC-7880.
+   * - ``0x84`` bits 3:0
+     - Read-only mirrors of COMMAND bits 2, 4, 6 and 8 (bus master,
+       memory-write-and-invalidate, parity error response, SERR response).
+       A write is ignored.
+     - :src:`adaptec-aic-7870-data-book p. 133`, *established* for the
+       AIC-7870 and *inferred* for the AIC-7880. The AIC-7890A book makes bit
+       2 RAMPSM instead. The model keeps the AIC-7870 layout because public
+       drivers read RAMPSM from the configuration register on the AIC-7880,
+       *software expectation*.
+   * - ``0x84`` bits 7:4
+     - MPARCKEN (bit 5) is stored and a chip reset clears it. A write that
+       sets CACHETHEN, DPARCKEN or EXTREQLCK stops the chip with
+       ``unsupported DSCOMMAND control``.
+     - The storage is :src:`adaptec-aic-7870-data-book p. 134`, *established*
+       for the AIC-7870 and *inferred* for the AIC-7880. MPARCKEN has no
+       effect because nothing in the model can cause a memory parity error, an
+       *approximation*.
+   * - ``0x1d`` BRDCTL
+     - Stores bits 7:2. Bits 1:0 read zero and ignore writes. With BRDRW set,
+       BRDDAT bits 7:5 read zero. A chip reset clears it.
+     - The layout and the two read-zero bits are
+       :src:`adaptec-aic-7870-data-book p. 163`, *established* for the
+       AIC-7870 and *inferred* for the AIC-7880. The book says BRDDAT reads
+       the board pins when BRDRW is set and does not define an undriven pin, so
+       the zero is an *approximation*.
+   * - ``0x1e`` SEECTL
+     - Stores SEEMS, SEECS, SEECK and SEEDO. EXTARBACK reads 0. EXTARBREQ reads
+       1 until SEEMS is set and 0 after, SEERDY always reads 1, and SEEDI reads
+       1 while SEEMS is set and 0 otherwise, so a bit-banged serial EEPROM read
+       returns all ones, as on a board with no SEEPROM. A chip reset clears the
+       stored bits.
+     - The layout is :src:`adaptec-aic-7870-data-book p. 161-162`,
+       *established* for the AIC-7870 and *inferred* for the AIC-7880. An
+       immediate grant with EXTARBACK 0 is *inferred* from the book's note
+       that the single-user strap level is low. SEERDY always set is an
+       *approximation*: the book clears it for 800 ns after each write. SEEDI 1
+       is an *approximation*: the book says high with an external pull-up and
+       otherwise unknown.
+   * - ``0x1c``
+     - Reads zero and drops writes, each logged with ``LOG_UNIMP``. The model
+       has no sequencer sleep mode.
+     - The book assigns SLEEPCTL here (SLEEPDIS bit 7, SLP1 and SLP0, reset
+       zero) :src:`adaptec-aic-7870-data-book p. 59, 152`, *established* for
+       the AIC-7870 and *inferred* for the AIC-7880. Reading zero matches only
+       the reset value and ignoring writes leaves the sleep mode out, an
+       *approximation*.
+
+The book says an address it leaves unassigned reads the last value on the
+internal data bus and drops writes
+:src:`adaptec-aic-7870-data-book p. 130`, *established* for the AIC-7870. The
+model does not copy that: such an access stops the chip as described above, an
+*approximation* that keeps a guest's use of a register nobody has modelled
+visible. ``0x1c`` is not unassigned, so it answers instead.
 
 Sequencer
 =========
