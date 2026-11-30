@@ -48,6 +48,7 @@ board /mips64/o2/banked-approx-child-immutable
 memory /mips64/o2/ram-aliases
 memory /mips64/o2/banked-registers
 memory /mips64/o2/banked-approx-reset-ram
+memory /mips64/o2/banked-approx-cold-reset
 memory /mips64/o2/banked-approx-first-write
 memory /mips64/o2/banked-approx-bank-one-cpu-error
 memory /mips64/o2/banked-approx-uncached-ram
