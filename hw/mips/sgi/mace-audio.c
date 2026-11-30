@@ -18,12 +18,27 @@
 #include "system/dma.h"
 #include "migration/qemu-file.h"
 #include "mace-audio.h"
+#include "hw/mips/sgi/regs/ad1843.h"
+#include "hw/mips/sgi/regs/mace_audio.h"
 #include "trace.h"
 
 #define AUDIO_INIT_NS 400000
-#define AUDIO_RESET 0x400
-#define AUDIO_ENABLE 0x200
-#define AUDIO_POINTER 0xfe0
+#define AUDIO_RESET R_MACE_AUDIO_CHANNEL_CONTROL_CHANNEL_RESET_MASK
+#define AUDIO_ENABLE R_MACE_AUDIO_CHANNEL_CONTROL_DMA_ENABLE_MASK
+#define AUDIO_POINTER R_MACE_AUDIO_CHANNEL_READ_PTR_BLOCK_INDEX_MASK
+#define AUDIO_CHANNEL_WRITABLE (AUDIO_RESET | AUDIO_ENABLE | \
+                                R_MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_MASK)
+#define AUDIO_VOLUME_EDGES \
+    ((uint32_t)(R_MACE_AUDIO_CONTROL_VOLUME_EDGE_23_MASK | \
+                R_MACE_AUDIO_CONTROL_VOLUME_EDGE_24_MASK))
+#define AUDIO_CODEC_RESET R_MACE_AUDIO_CONTROL_CODEC_RESET_MASK
+#define AUDIO_CONTROL_STORED (AUDIO_VOLUME_EDGES | AUDIO_CODEC_RESET)
+#define AUDIO_CH_REG(r) (R_MACE_AUDIO_CHANNEL_##r & 3)
+#define AUDIO_CODEC_DIRECTION R_MACE_AUDIO_CODEC_CONTROL_CODEC_DIRECTION_MASK
+#define AUDIO_CODEC_WORD R_MACE_AUDIO_CODEC_CONTROL_CODEC_WORD_MASK
+#define AUDIO_COMMAND_MASK \
+    ((uint32_t)(R_MACE_AUDIO_CODEC_CONTROL_CODEC_ADDRESS_MASK | \
+                AUDIO_CODEC_DIRECTION | AUDIO_CODEC_WORD))
 /* Frames queued before the host input starts, to ride out batch jitter. */
 #define HOST_IN_PRIME 1024
 #define NEVER INT64_MAX
@@ -42,10 +57,37 @@ enum {
 };
 
 static const uint16_t codec_reset[32] = {
-    0xc001, 0, 0, 0x8888, 0x8888, 0x8888, 0x8888, 0x8888,
-    0x8868, 0x8888, 0x8888, 0, 0, 0x8080, 0x8080, 0,
-    0x00ff, 0xbb80, 0, 0x00ff, 0xbb80, 0, 0x00ff, 0xbb80,
-    0, 0, 0, 0x00c0, 0xc400, 0, 0, 0,
+    [AD1843_STATUS_ID_INDEX] = AD1843_STATUS_ID_RESET,
+    [AD1843_UNDERRUN_PEAK_INDEX] = AD1843_UNDERRUN_PEAK_RESET,
+    [AD1843_ADC_INPUT_INDEX] = AD1843_ADC_INPUT_RESET,
+    [AD1843_DAC2_TO_DAC1_MIX_INDEX] = AD1843_DAC2_TO_DAC1_MIX_RESET,
+    [AD1843_AUX1_MIX_INDEX] = AD1843_AUX1_MIX_RESET,
+    [AD1843_AUX2_MIX_INDEX] = AD1843_AUX2_MIX_RESET,
+    [AD1843_AUX3_MIX_INDEX] = AD1843_AUX3_MIX_RESET,
+    [AD1843_MIC_MIX_INDEX] = AD1843_MIC_MIX_RESET,
+    [AD1843_MONO_CONTROL_INDEX] = AD1843_MONO_CONTROL_RESET,
+    [AD1843_DAC1_OUTPUT_INDEX] = AD1843_DAC1_OUTPUT_RESET,
+    [AD1843_DAC2_OUTPUT_INDEX] = AD1843_DAC2_OUTPUT_RESET,
+    [AD1843_DAC1_DIGITAL_ATTENUATION_INDEX] =
+        AD1843_DAC1_DIGITAL_ATTENUATION_RESET,
+    [AD1843_DAC2_DIGITAL_ATTENUATION_INDEX] =
+        AD1843_DAC2_DIGITAL_ATTENUATION_RESET,
+    [AD1843_ADC_TO_DAC1_MIX_INDEX] = AD1843_ADC_TO_DAC1_MIX_RESET,
+    [AD1843_ADC_TO_DAC2_MIX_INDEX] = AD1843_ADC_TO_DAC2_MIX_RESET,
+    [AD1843_CLOCK_SELECT_INDEX] = AD1843_CLOCK_SELECT_RESET,
+    [AD1843_CLOCK1_MODE_INDEX] = AD1843_CLOCK1_MODE_RESET,
+    [AD1843_CLOCK1_HZ_INDEX] = AD1843_CLOCK1_HZ_RESET,
+    [AD1843_CLOCK1_PHASE_INDEX] = AD1843_CLOCK1_PHASE_RESET,
+    [AD1843_CLOCK2_MODE_INDEX] = AD1843_CLOCK2_MODE_RESET,
+    [AD1843_CLOCK2_HZ_INDEX] = AD1843_CLOCK2_HZ_RESET,
+    [AD1843_CLOCK2_PHASE_INDEX] = AD1843_CLOCK2_PHASE_RESET,
+    [AD1843_CLOCK3_MODE_INDEX] = AD1843_CLOCK3_MODE_RESET,
+    [AD1843_CLOCK3_HZ_INDEX] = AD1843_CLOCK3_HZ_RESET,
+    [AD1843_CLOCK3_PHASE_INDEX] = AD1843_CLOCK3_PHASE_RESET,
+    [AD1843_DIGITAL_FILTER_INDEX] = AD1843_DIGITAL_FILTER_RESET,
+    [AD1843_FORMAT_LOCK_INDEX] = AD1843_FORMAT_LOCK_RESET,
+    [AD1843_ENABLES_INDEX] = AD1843_ENABLES_RESET,
+    [AD1843_POWER_CLOCK_INDEX] = AD1843_POWER_CLOCK_RESET,
 };
 
 static const uint16_t codec_mask[32] = {
@@ -252,23 +294,26 @@ static uint16_t audio_depth(MACEAudioChannel *c)
 static bool audio_threshold(MACEAudioChannel *c, unsigned channel)
 {
     unsigned blocks = audio_depth(c) >> 5;
-    unsigned mode = (c->control >> 5) & 7;
+    unsigned mode = (c->control >>
+                     R_MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_SHIFT) &
+                    (R_MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_MASK >>
+                     R_MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_SHIFT);
 
     if (c->control & AUDIO_RESET) {
         return false;
     }
     switch (mode) {
-    case 1:
-    case 2:
-    case 3:
+    case MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_DEPTH_QUARTER:
+    case MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_DEPTH_HALF:
+    case MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_DEPTH_THREE_QUARTER:
         return channel ? blocks < mode * 32 : blocks >= mode * 32;
-    case 4:
+    case MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_EMPTY:
         return blocks == 0;
-    case 5:
+    case MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_NOT_EMPTY:
         return blocks != 0;
-    case 6:
+    case MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_FULL:
         return blocks == 127;
-    case 7:
+    case MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_NOT_FULL:
         return blocks != 127;
     default:
         return false;
@@ -278,7 +323,7 @@ static bool audio_threshold(MACEAudioChannel *c, unsigned channel)
 static void audio_update_irq(MACEAudio *s)
 {
     uint32_t status = (!!(s->response & s->mask)) |
-                      (!!(s->control & 0x1800000) << 1);
+                      (!!(s->control & AUDIO_VOLUME_EDGES) << 1);
 
     for (unsigned i = 0; i < 3; i++) {
         MACEAudioChannel *c = &s->channel[i];
@@ -952,8 +997,8 @@ static void codec_write(MACEAudio *s, unsigned reg, uint16_t value)
                       reg, value & ~codec_mask[reg]);
     }
     value &= codec_mask[reg];
-    if (!reg || reg >= 29 || (s->control & 1) || s->pwrdwn ||
-        s->pwrdwn_pending ||
+    if (!reg || reg >= 29 || (s->control & AUDIO_CODEC_RESET) ||
+        s->pwrdwn || s->pwrdwn_pending ||
         (s->reg[0] & 0x8000)) {
         return;
     }
@@ -1125,13 +1170,14 @@ static void codec_serial_event(MACEAudio *s)
             }
         }
         s->latched_command = s->command;
-        reg = (s->latched_command >> 17) & 127;
+        reg = FIELD_EX32(s->latched_command, MACE_AUDIO_CODEC_CONTROL,
+                        CODEC_ADDRESS);
         s->transaction_valid = reg < 32;
         if (!s->transaction_valid) {
             qemu_log_mask(LOG_UNIMP,
                           "sgi-mace-audio: unsupported codec address %u\n",
                           reg);
-        } else if (s->latched_command & 0x10000) {
+        } else if (s->latched_command & AUDIO_CODEC_DIRECTION) {
             s->current_response = codec_read(s, reg, true);
         }
         /* Do not overwrite the response still due at this group's slot 1. */
@@ -1164,7 +1210,8 @@ static void codec_serial_event(MACEAudio *s)
             s->response = s->pending_response;
             s->response_pending = false;
         }
-        if (s->transaction_valid && (s->latched_command & 0x10000)) {
+        if (s->transaction_valid &&
+            (s->latched_command & AUDIO_CODEC_DIRECTION)) {
             s->pending_response = s->current_response;
             s->response_pending = true;
         }
@@ -1191,11 +1238,14 @@ static void codec_serial_event(MACEAudio *s)
         codec_serial_advance(s, 32);
         break;
     case 5:
-        if (s->transaction_valid && !(s->latched_command & 0x10000)) {
-            reg = (s->latched_command >> 17) & 31;
+        if (s->transaction_valid &&
+            !(s->latched_command & AUDIO_CODEC_DIRECTION)) {
+            /* The AD1843 decodes 5 address bits; the field is 7 wide. */
+            reg = (s->latched_command >>
+                   R_MACE_AUDIO_CODEC_CONTROL_CODEC_ADDRESS_SHIFT) & 31;
             s->pending_response = codec_read(s, reg, false);
             s->response_pending = true;
-            codec_write(s, reg, s->latched_command & 0xffff);
+            codec_write(s, reg, s->latched_command & AUDIO_CODEC_WORD);
         }
         codec_analog(s, s->next_serial);
         if ((s->reg[26] & 128 ? 16384000U : 12288000U) != s->sclk) {
@@ -1267,7 +1317,7 @@ void mace_audio_sync(MACEAudio *s)
                 if (s->pwrdwn_pending) {
                     codec_reset_state(s, event);
                     s->pwrdwn_pending = false;
-                    if (!s->pwrdwn && !(s->control & 1)) {
+                    if (!s->pwrdwn && !(s->control & AUDIO_CODEC_RESET)) {
                         s->init_deadline = event + AUDIO_INIT_NS;
                     }
                 }
@@ -1321,8 +1371,9 @@ static void audio_timer(void *opaque)
 /* Events can only reach an interrupt, DMA, a host stream or a TTL pin. */
 static bool audio_observable(MACEAudio *s)
 {
-    if (s->mask || (s->control & 0x1800000) || s->voice_out || s->voice_in ||
-        s->next_host != NEVER || (s->ttl_wired && s->ttl_wired(s->opaque))) {
+    if (s->mask || (s->control & AUDIO_VOLUME_EDGES) || s->voice_out ||
+        s->voice_in || s->next_host != NEVER ||
+        (s->ttl_wired && s->ttl_wired(s->opaque))) {
         return true;
     }
     for (unsigned i = 0; i < 3; i++) {
@@ -1372,35 +1423,39 @@ uint64_t mace_audio_read(MACEAudio *s, hwaddr offset, unsigned size)
         return 0;
     }
     switch (reg) {
-    case 0:
-        value = (s->control & 0x1800001) | (s->presence << 1) |
-                ((s->channel[0].write >> 5) << 2) |
-                ((s->channel[1].read >> 5) << 9) |
-                ((s->channel[2].read >> 5) << 16);
+    case R_MACE_AUDIO_CONTROL:
+        value = (s->control & AUDIO_CONTROL_STORED) |
+                (s->presence << R_MACE_AUDIO_CONTROL_CODEC_PRESENT_SHIFT) |
+                ((s->channel[0].write >> 5) <<
+                 R_MACE_AUDIO_CONTROL_CAPTURE_WRITE_ALIAS_SHIFT) |
+                ((s->channel[1].read >> 5) <<
+                 R_MACE_AUDIO_CONTROL_PLAYBACK1_READ_ALIAS_SHIFT) |
+                ((s->channel[2].read >> 5) <<
+                 R_MACE_AUDIO_CONTROL_PLAYBACK2_READ_ALIAS_SHIFT);
         break;
-    case 1:
+    case R_MACE_AUDIO_CODEC_CONTROL:
         value = s->command;
         break;
-    case 2:
+    case R_MACE_AUDIO_CODEC_MASK:
         value = s->mask;
         break;
-    case 3:
+    case R_MACE_AUDIO_CODEC_READ:
         value = s->response;
         break;
     default: {
         MACEAudioChannel *c = &s->channel[reg / 4 - 1];
 
         switch (reg & 3) {
-        case 0:
+        case AUDIO_CH_REG(CONTROL):
             value = c->control;
             break;
-        case 1:
+        case AUDIO_CH_REG(READ_PTR):
             value = c->read;
             break;
-        case 2:
+        case AUDIO_CH_REG(WRITE_PTR):
             value = c->write;
             break;
-        case 3:
+        case AUDIO_CH_REG(DEPTH):
             value = audio_depth(c);
             break;
         }
@@ -1426,12 +1481,12 @@ void mace_audio_write(MACEAudio *s, hwaddr offset, uint64_t value,
         return;
     }
     switch (reg) {
-    case 0: {
-        bool asserting = value & 1;
-        bool old_reset = s->control & 1;
+    case R_MACE_AUDIO_CONTROL: {
+        bool asserting = value & AUDIO_CODEC_RESET;
+        bool old_reset = s->control & AUDIO_CODEC_RESET;
 
-        s->control &= (value & 0x1800000) | ~0x1800000U;
-        s->control = (s->control & ~1U) | asserting;
+        s->control &= (value & AUDIO_VOLUME_EDGES) | ~AUDIO_VOLUME_EDGES;
+        s->control = (s->control & ~(uint32_t)AUDIO_CODEC_RESET) | asserting;
         if (asserting && !old_reset) {
             codec_reset_state(s, now);
             s->pwrdwn_pending = false;
@@ -1445,43 +1500,44 @@ void mace_audio_write(MACEAudio *s, hwaddr offset, uint64_t value,
         }
         break;
     }
-    case 1:
-        s->command = value & 0xffffff;
+    case R_MACE_AUDIO_CODEC_CONTROL:
+        s->command = value & AUDIO_COMMAND_MASK;
         break;
-    case 2:
-        s->mask = value & 0xffff;
+    case R_MACE_AUDIO_CODEC_MASK:
+        s->mask = value & R_MACE_AUDIO_CODEC_MASK_MASK_MASK;
         break;
-    case 3:
+    case R_MACE_AUDIO_CODEC_READ:
         break;
     default: {
         unsigned channel = reg / 4 - 1;
         MACEAudioChannel *c = &s->channel[channel];
 
         switch (reg & 3) {
-        case 0:
+        case AUDIO_CH_REG(CONTROL):
             if (value & AUDIO_RESET) {
                 memset(c, 0, sizeof(*c));
                 c->control = AUDIO_RESET;
             } else {
-                c->control = value & 0x6e0;
+                c->control = value & AUDIO_CHANNEL_WRITABLE;
             }
             break;
-        case 1:
-        case 2:
+        case AUDIO_CH_REG(READ_PTR):
+        case AUDIO_CH_REG(WRITE_PTR):
             if (!(c->control & AUDIO_RESET) &&
-                (!((reg & 3) == (channel ? 1 : 2)) ||
+                (!((reg & 3) == (channel ? AUDIO_CH_REG(READ_PTR) :
+                                           AUDIO_CH_REG(WRITE_PTR))) ||
                  !(c->control & AUDIO_ENABLE))) {
-                if ((reg & 3) == 1) {
+                if ((reg & 3) == AUDIO_CH_REG(READ_PTR)) {
                     c->read = value & AUDIO_POINTER;
                 } else {
                     c->write = value & AUDIO_POINTER;
                 }
             }
             break;
-        case 3:
+        case AUDIO_CH_REG(DEPTH):
             break;
         }
-        if (!channel && (reg & 3) != 3) {
+        if (!channel && (reg & 3) != AUDIO_CH_REG(DEPTH)) {
             audio_capture_drain(s);
         }
         break;
@@ -1544,7 +1600,8 @@ void mace_audio_volume(MACEAudio *s, unsigned button, bool level)
 {
     mace_audio_sync(s);
     if (level && !s->volume[button]) {
-        s->control |= 1 << (23 + button);
+        s->control |= 1 << (R_MACE_AUDIO_CONTROL_VOLUME_EDGE_23_SHIFT +
+                            button);
     }
     s->volume[button] = level;
     audio_update_irq(s);
@@ -1590,7 +1647,8 @@ void mace_audio_pwrdwn(MACEAudio *s, bool level)
             codec_reset_state(s, now);
             s->pwrdwn_pending = false;
         }
-    } else if (!(s->control & 1) && s->power_state == POWER_DOWN) {
+    } else if (!(s->control & AUDIO_CODEC_RESET) &&
+               s->power_state == POWER_DOWN) {
         if (now - s->reset_start >= 100) {
             s->init_deadline = now + AUDIO_INIT_NS;
         } else {
@@ -1707,7 +1765,7 @@ void mace_audio_reset(MACEAudio *s)
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     s->control = 1;
-    s->command = 0x10000;
+    s->command = MACE_AUDIO_CODEC_CONTROL_RESET;
     s->mask = 0;
     s->response = 0;
     s->pwrdwn = false;
@@ -1829,7 +1887,8 @@ static const VMStateDescription vmstate_audio_converter = {
 
 int mace_audio_post_load(MACEAudio *s)
 {
-    if ((s->control & ~0x1800001U) || (s->command & ~0xffffffU) ||
+    if ((s->control & ~AUDIO_CONTROL_STORED) ||
+        (s->command & ~AUDIO_COMMAND_MASK) ||
         s->serial_stage >= 6 || s->group > 1 ||
         (s->frame_slots != 16 && s->frame_slots != 32) ||
         (s->sclk != 12288000 && s->sclk != 16384000) ||
@@ -1849,7 +1908,8 @@ int mace_audio_post_load(MACEAudio *s)
     for (unsigned i = 0; i < 3; i++) {
         MACEAudioChannel *c = &s->channel[i];
 
-        if ((c->control & ~0x6e0) || (c->read & ~AUDIO_POINTER) ||
+        if ((c->control & ~AUDIO_CHANNEL_WRITABLE) ||
+            (c->read & ~AUDIO_POINTER) ||
             (c->write & ~AUDIO_POINTER) || c->count > 4 || c->cursor > 4 ||
             c->fault > 3) {
             return -EINVAL;

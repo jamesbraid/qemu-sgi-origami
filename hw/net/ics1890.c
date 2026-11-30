@@ -11,16 +11,26 @@
 #include "qapi/error.h"
 #include "hw/net/ics1890.h"
 #include "hw/net/mii.h"
+#include "hw/mips/sgi/regs/ics1890.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
 #include "migration/vmstate.h"
 #include "trace.h"
 
-#define ICS_ECR 16
-#define ICS_QPR 17
-#define ICS_TENBT 18
-#define ICS_ECR2 19
+#define ICS_ECR ICS1890_EXTENDED_CONTROL_INDEX
+#define ICS_QPR ICS1890_QUICKPOLL_INDEX
+#define ICS_TENBT ICS1890_TENBASET_OPERATIONS_INDEX
+#define ICS_ECR2 ICS1890_EXTENDED_CONTROL2_INDEX
+/* The synthetic peer's abilities; they happen to equal the ANAR reset. */
 #define ICS_PEER 0x01e1
+#define ICS_AN_PROGRESS_DONE \
+    (ICS1890_QUICKPOLL_AN_PROGRESS_CONSISTENCY_MATCHED_OR_COMPLETE << \
+     R_ICS1890_QUICKPOLL_AN_PROGRESS_SHIFT)
+#define ICS_LINK_LOSS_INHIBIT \
+    R_ICS1890_TENBASET_OPERATIONS_LINK_LOSS_INHIBIT_MASK
+#define ICS_COMMAND_OVERRIDE R_ICS1890_EXTENDED_CONTROL_COMMAND_OVERRIDE_MASK
+/* Bits a register leaves writable: neither read-only nor reserved. */
+#define ICS_WRITABLE(ro, rsvd) ((uint16_t)~((ro) | (rsvd)))
 #define ICS_NEGOTIATION_NS (NANOSECONDS_PER_SECOND / 10)
 
 static bool ics1890_powerdown(ICS1890State *s)
@@ -47,7 +57,8 @@ static bool ics1890_live_link(ICS1890State *s)
     if (s->regs[MII_BMCR] & MII_BMCR_AUTOEN) {
         return s->autoneg_done && !s->link_down;
     }
-    return !s->link_down || (!s->speed100 && (s->regs[ICS_TENBT] & 2));
+    return !s->link_down ||
+           (!s->speed100 && (s->regs[ICS_TENBT] & ICS_LINK_LOSS_INHIBIT));
 }
 
 static void ics1890_set_link_low(ICS1890State *s)
@@ -80,7 +91,7 @@ static void ics1890_negotiation_done(void *opaque)
     s->full_duplex = common & (s->speed100 ? MII_ANAR_TXFD : MII_ANAR_10FD);
     s->regs[MII_ANLPAR] = ICS_PEER;
     s->regs[MII_ANER] |= 3;
-    s->regs[ICS_QPR] |= 0x3800;
+    s->regs[ICS_QPR] |= ICS_AN_PROGRESS_DONE;
     trace_ics1890_negotiation(s->speed100, s->full_duplex);
     if (s->link_ready_notify) {
         s->link_ready_notify(s->link_ready_opaque);
@@ -124,9 +135,9 @@ void ics1890_update_link(ICS1890State *s, bool link_down)
 
 static uint16_t ics1890_quick_poll_status(ICS1890State *s)
 {
-    return (s->speed100 ? 0x8000 : 0) |
-           (s->full_duplex ? 0x4000 : 0) |
-           (s->autoneg_done ? 0x0010 : 0) |
+    return (s->speed100 ? R_ICS1890_QUICKPOLL_DATA_RATE_MASK : 0) |
+           (s->full_duplex ? R_ICS1890_QUICKPOLL_DUPLEX_MASK : 0) |
+           (s->autoneg_done ? R_ICS1890_QUICKPOLL_AUTONEG_COMPLETE_MASK : 0) |
            (s->link_down ? 0x0008 : 0);
 }
 
@@ -134,7 +145,10 @@ static uint16_t ics1890_transmitted_fault(ICS1890State *s)
 {
     /* An up synthetic peer supplies receive activity (RevG p35). */
     return (s->regs[MII_ANAR] & MII_ANAR_RFAULT) ||
-           ((s->regs[ICS_ECR2] & 0x10) && s->link_down) ? 0x0400 : 0;
+           ((s->regs[ICS_ECR2] &
+             R_ICS1890_EXTENDED_CONTROL2_AUTONEG_POWERUP_REMOTE_FAULT_MASK) &&
+            s->link_down) ?
+           R_ICS1890_EXTENDED_CONTROL2_TRANSMITTED_REMOTE_FAULT_MASK : 0;
 }
 
 static bool ics1890_implemented(unsigned reg)
@@ -155,7 +169,7 @@ uint16_t ics1890_read(ICS1890State *s, unsigned reg)
     switch (reg) {
     case ICS_ECR:
         /* RevG p29 permits either value for this reserved read bit. */
-        val |= 0x0010;
+        val |= R_ICS1890_EXTENDED_CONTROL_RESERVED_FOR_ICS_4_MASK;
         break;
     case MII_BMSR:
         val |= s->autoneg_done ? MII_BMSR_AN_COMP : 0;
@@ -163,25 +177,25 @@ uint16_t ics1890_read(ICS1890State *s, unsigned reg)
             val |= MII_BMSR_LINK_ST;
         }
         s->link_low &= ~1;
-        s->regs[reg] &= ~0x0012;
+        s->regs[reg] &= ~ICS1890_STATUS_COR;
         break;
     case MII_ANER:
-        s->regs[reg] &= ~0x0012;
+        s->regs[reg] &= ~ICS1890_AUTONEG_EXPANSION_COR;
         break;
     case ICS_QPR:
         val |= ics1890_powerdown(s) ? s->powerdown_qpr :
                                      ics1890_quick_poll_status(s);
         if (ics1890_live_link(s) && !(s->link_low & 2)) {
-            val |= 1;
+            val |= R_ICS1890_QUICKPOLL_LINK_STATUS_MASK;
         }
         s->link_low &= ~2;
         s->regs[reg] &= ~0x3fe6;
         if (s->autoneg_done && !ics1890_powerdown(s)) {
-            s->regs[reg] |= 0x3800;
+            s->regs[reg] |= ICS_AN_PROGRESS_DONE;
         }
         break;
     case ICS_TENBT:
-        s->regs[reg] &= ~0x4000;
+        s->regs[reg] &= ~ICS1890_TENBASET_OPERATIONS_COR;
         break;
     case ICS_ECR2:
         val |= ics1890_powerdown(s) ? s->powerdown_fault :
@@ -196,10 +210,10 @@ static void ics1890_reset(ICS1890State *s)
 {
     memset(s->regs, 0, sizeof(s->regs));
     s->regs[MII_BMCR] = 0x3000 | (s->addr ? 0 : MII_BMCR_ISOLATE);
-    s->regs[MII_BMSR] = 0x7809;
-    s->regs[MII_PHYID1] = 0x0015;
-    s->regs[MII_PHYID2] = 0xf423;
-    s->regs[MII_ANAR] = ICS_PEER;
+    s->regs[MII_BMSR] = ICS1890_STATUS_RESET;
+    s->regs[MII_PHYID1] = ICS1890_PHYSID1_RESET;
+    s->regs[MII_PHYID2] = ICS1890_PHYSID2_RESET;
+    s->regs[MII_ANAR] = ICS1890_AUTONEG_ADVERTISEMENT_RESET;
     s->regs[ICS_ECR] = (s->addr << 6) | 8;
     s->regs[ICS_TENBT] = 0x0010;
     s->regs[ICS_ECR2] = 0x4001;
@@ -211,13 +225,13 @@ static void ics1890_reset(ICS1890State *s)
 
 void ics1890_write(ICS1890State *s, unsigned reg, uint16_t val)
 {
-    bool override = s->regs[ICS_ECR] & 0x8000;
+    bool override = s->regs[ICS_ECR] & ICS_COMMAND_OVERRIDE;
     uint16_t mask = 0;
     uint16_t old;
 
     trace_ics1890_write(val, reg);
     /* Every addressed write consumes override, including unsupported ones. */
-    s->regs[ICS_ECR] &= ~0x8000;
+    s->regs[ICS_ECR] &= ~ICS_COMMAND_OVERRIDE;
     if (!ics1890_implemented(reg)) {
         qemu_log_mask(LOG_UNIMP,
                       "ics1890: write to unimplemented register %u\n",
@@ -239,14 +253,14 @@ void ics1890_write(ICS1890State *s, unsigned reg, uint16_t val)
             s->powerdown_qpr = ics1890_quick_poll_status(s);
             s->powerdown_fault = ics1890_transmitted_fault(s);
             s->regs[MII_BMSR] &= ~0x0016;
-            s->regs[MII_ANER] &= ~0x0012;
+            s->regs[MII_ANER] &= ~ICS1890_AUTONEG_EXPANSION_COR;
             s->regs[ICS_QPR] &= ~0x3fe7;
-            s->regs[ICS_TENBT] &= ~0x4000;
+            s->regs[ICS_TENBT] &= ~ICS1890_TENBASET_OPERATIONS_COR;
             s->link_low = 3;
         } else if ((old & MII_BMCR_PDOWN) && !ics1890_powerdown(s)) {
-            s->regs[MII_BMSR] &= ~0x0012;
+            s->regs[MII_BMSR] &= ~ICS1890_STATUS_COR;
             s->regs[MII_ANER] &= ~0x0010;
-            s->regs[ICS_QPR] &= ~0x07e6;
+            s->regs[ICS_QPR] &= ~ICS1890_QUICKPOLL_COR;
         }
         if (old != s->regs[reg] ||
             ((val & MII_BMCR_ANRESTART) && (val & MII_BMCR_AUTOEN))) {
@@ -254,21 +268,25 @@ void ics1890_write(ICS1890State *s, unsigned reg, uint16_t val)
         }
         return;
     case MII_BMSR:
-        mask = override ? 0x7f80 : 0;
+        mask = override ? ICS_WRITABLE(ICS1890_STATUS_RO, 0) : 0;
         break;
     case MII_PHYID1:
     case MII_PHYID2:
         mask = override ? 0xffff : 0;
         break;
     case MII_ANAR:
-        mask = override ? 0x3dff : 0x21e0;
+        mask = override ? ICS_WRITABLE(ICS1890_AUTONEG_ADVERTISEMENT_RO,
+                                     ICS1890_AUTONEG_ADVERTISEMENT_RSVD) :
+                          0x21e0;
         break;
     case MII_ANER:
-        mask = override ? 0xffe0 : 0;
+        mask = override ? ICS_WRITABLE(ICS1890_AUTONEG_EXPANSION_RO, 0) : 0;
         break;
     case ICS_ECR:
-        mask = 0x002d | (override ? 0 : 0x8000);
-        if (val & 0x7812) {
+        mask = ICS_WRITABLE(ICS1890_EXTENDED_CONTROL_RO,
+                            ICS1890_EXTENDED_CONTROL_RSVD) &
+               ~(override ? ICS_COMMAND_OVERRIDE : 0);
+        if (val & ICS1890_EXTENDED_CONTROL_RSVD) {
             qemu_log_mask(LOG_GUEST_ERROR,
                           "ics1890: reserved extended-control bits\n");
         }
@@ -277,7 +295,8 @@ void ics1890_write(ICS1890State *s, unsigned reg, uint16_t val)
         }
         break;
     case ICS_TENBT:
-        mask = 0x002f;
+        mask = ICS_WRITABLE(ICS1890_TENBASET_OPERATIONS_RO,
+                            ICS1890_TENBASET_OPERATIONS_RSVD);
         if ((val & 0xbfc0) || !(val & 0x10)) {
             qemu_log_mask(LOG_GUEST_ERROR, "ics1890: reserved 10BASE-T bits\n");
         }
@@ -286,7 +305,8 @@ void ics1890_write(ICS1890State *s, unsigned reg, uint16_t val)
         }
         break;
     case ICS_ECR2:
-        mask = 0x0011;
+        mask = ICS_WRITABLE(ICS1890_EXTENDED_CONTROL2_RO,
+                            ICS1890_EXTENDED_CONTROL2_RSVD);
         if (val & 0x1fee) {
             qemu_log_mask(LOG_GUEST_ERROR,
                           "ics1890: reserved extended-control-2 bits\n");
