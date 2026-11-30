@@ -1027,6 +1027,11 @@ area in the drivers' programming; NetBSD writes ``hdisplay`` and ``vdisplay``
 there (``crmfb.c``). Linux programs it the same way, *software expectation*.
 The model resolves each dirty line on demand and redraws everything after
 any register write and at each vertical blank.
+The resolver that turns the registers and the tile list into pixels is Rust,
+the ``sgi_crime`` crate in ``rust/hw/mips/sgi-crime``. Moving it from C
+changed no behaviour, so none of the facts on this page changed. A unit test
+(``tests/unit/test-sgi-gbe-scan.c``) checks it against a frozen copy of the C
+resolver.
 
 While the selected pixel clock is absent, for example after software
 selects the external TTL clock on a board without one, the console shows
