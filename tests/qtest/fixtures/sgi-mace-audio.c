@@ -31,7 +31,13 @@ struct MACEAudioTest {
     uint32_t base;
     uint32_t status;
     uint32_t mask;
+    bool ttl_wired;
 };
+
+static bool fixture_ttl_wired(void *opaque)
+{
+    return MACE_AUDIO_TEST(opaque)->ttl_wired;
+}
 
 static uint32_t fixture_ust(void *opaque, int64_t event_ns)
 {
@@ -155,6 +161,11 @@ static uint64_t fixture_read(void *opaque, hwaddr offset, unsigned size)
         return (int32_t)a->host_previous[(offset - 0x368) / 8];
     case 0x378:
         return a->host_time;
+    case 0x380:
+        return timer_pending(a->timer);
+    case 0x390:
+        return timer_expire_time_ns(a->timer) -
+               qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     case 0x348:
         return a->converter[2].gain_wait |
                (uint32_t)a->converter[3].gain_wait << 16;
@@ -198,6 +209,9 @@ static void fixture_write(void *opaque, hwaddr offset, uint64_t value,
         break;
     case 0x188:
         s->base = value & 0xffff8001U;
+        break;
+    case 0x388:
+        s->ttl_wired = value & 1;
         break;
     case 0x198:
         s->mask = value & 255;
@@ -297,6 +311,7 @@ static void fixture_init(Object *obj)
     mace_audio_init(&s->audio, &s->as, &s->base,
                      fixture_ust, fixture_irq, s);
     s->audio.ring_offsets = &s->ring_offsets;
+    s->audio.ttl_wired = fixture_ttl_wired;
     memory_region_init_io(&s->audio_regs, obj, &mace_audio_ops, &s->audio,
                           "audio-test-registers", 0x10000);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->audio_regs);

@@ -121,6 +121,7 @@ typedef struct MACEAudio {
     uint32_t (*get_ust)(void *opaque, int64_t event_ns);
     void (*update_irq)(void *opaque, uint32_t status);
     void (*update_ttl)(void *opaque, unsigned outputs);
+    bool (*ttl_wired)(void *opaque);
     void *opaque;
     AudioBackend *backend;
     SWVoiceOut *voice_out;

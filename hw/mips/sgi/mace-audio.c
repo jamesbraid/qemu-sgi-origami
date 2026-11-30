@@ -27,6 +27,7 @@
 /* Frames queued before the host input starts, to ride out batch jitter. */
 #define HOST_IN_PRIME 1024
 #define NEVER INT64_MAX
+#define AUDIO_IDLE_NS 100000000LL
 #define RATE_SCALE 7ULL
 #define FIXED_RATE (48000 * RATE_SCALE)
 /* Exact common units for Hz/7, nanoseconds and 1/3000-cycle phase work. */
@@ -1317,14 +1318,36 @@ static void audio_timer(void *opaque)
     mace_audio_sync(opaque);
 }
 
+/* Events can only reach an interrupt, DMA, a host stream or a TTL pin. */
+static bool audio_observable(MACEAudio *s)
+{
+    if (s->mask || (s->control & 0x1800000) || s->voice_out || s->voice_in ||
+        s->next_host != NEVER || (s->ttl_wired && s->ttl_wired(s->opaque))) {
+        return true;
+    }
+    for (unsigned i = 0; i < 3; i++) {
+        MACEAudioChannel *c = &s->channel[i];
+
+        if ((c->control & (AUDIO_RESET | AUDIO_ENABLE)) == AUDIO_ENABLE &&
+            (!i || audio_depth(c))) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Unobserved events replay at the next access or a slow tick, never later. */
 static void audio_schedule(MACEAudio *s)
 {
     int64_t next = audio_next(s);
 
     if (next == NEVER) {
         timer_del(s->timer);
-    } else {
+    } else if (audio_observable(s)) {
         timer_mod(s->timer, next);
+    } else {
+        timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                            AUDIO_IDLE_NS);
     }
 }
 
