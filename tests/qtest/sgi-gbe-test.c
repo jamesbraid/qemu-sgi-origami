@@ -3737,6 +3737,46 @@ static void test_damage_changes_repaint_all(void)
     qtest_quit(q);
 }
 
+static void pass_intervene(QTestState *q, int mode)
+{
+    qtest_qmp_assert_success(q,
+        "{'execute':'qom-set','arguments':{'path':%s,"
+        "'property':'x-test-pass-intervene','value':%d}}", gbe_node, mode);
+}
+
+/*
+ * A real pass can wait without the BQL while a vCPU invalidates the damage
+ * state: the pass in flight is stale, and so is the next until it is redone.
+ */
+static void test_damage_invalidate_in_pass(void)
+{
+    QTestState *q = start("");
+
+    damage_setup(q);
+    pixel(q, 3 * 512, 0x11223300);
+    damage_settle(q);
+    pass_intervene(q, 1);
+    g_assert_cmpuint(repaint(q), ==, 16);
+    g_assert_cmpuint(repaint(q), ==, 16);
+    damage_settle(q);
+    g_assert_cmphex(screen(q, 256, 16, 0, 3), ==, 0x112233);
+    qtest_quit(q);
+}
+
+/* A list refetched longer mid-pass must not outrun the pass's buffers. */
+static void test_damage_list_grows_in_pass(void)
+{
+    QTestState *q = start("");
+
+    damage_setup(q);
+    pixel(q, 3 * 512, 0x11223300);
+    damage_settle(q);
+    pass_intervene(q, 2);
+    g_assert_cmpuint(repaint(q), ==, 16);
+    damage_settle(q);
+    qtest_quit(q);
+}
+
 /* A one-byte image: the board needs a ROM file but no test reads it. */
 static QTestState *start_board_tmp(const char *extra)
 {
@@ -3943,6 +3983,10 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-gbe/damage/ram-write", test_damage_ram_write);
     qtest_add_func("/sgi-gbe/damage/changes-repaint-all",
                    test_damage_changes_repaint_all);
+    qtest_add_func("/sgi-gbe/damage/invalidate-in-pass",
+                   test_damage_invalidate_in_pass);
+    qtest_add_func("/sgi-gbe/damage/list-grows-in-pass",
+                   test_damage_list_grows_in_pass);
     qtest_add_func("/sgi-gbe/damage/bank-swap", test_damage_bank_swap);
     qtest_add_func("/sgi-gbe/damage/bank-swap-back",
                    test_damage_bank_swap_back);
