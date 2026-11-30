@@ -10,6 +10,7 @@ use std::{
 
 use super::*;
 
+mod scenes;
 
 const PAGE: usize = 0x10000;
 
