@@ -302,6 +302,77 @@ static void test_guest_reset(gconstpointer data)
     qtest_quit(s);
 }
 
+static void test_control_check_bits(void)
+{
+    QTestState *s = start_profile(true, "");
+
+    /* IRIX's R5000 write is 0x3100; below an R5000 it writes 0x100. */
+    qtest_writeq(s, BASE + 8, 0x3100);
+    g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x3100);
+    qtest_writeq(s, BASE + 8, 0x100);
+    g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x100);
+    qtest_writeq(s, BASE + 8, 0x3000);
+    g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x3100);
+    qtest_writeq(s, BASE + 8, 0);
+    g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x100);
+    qtest_writeq(s, BASE + 8, 0x3100);
+    qtest_system_reset(s);
+    g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x100);
+    qtest_writeq(s, BASE + 8, 0x3100);
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    g_assert_cmpint(memtx_writeq(s, BASE + 8, 0x1100), !=, MEMTX_OK);
+    g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x3100);
+    assert_stopped(s);
+    qtest_quit(s);
+}
+
+static void test_control_check_refusals(void)
+{
+    static const uint64_t refused[] = {
+        0x1000, 0x2000, 0x3200, 0x3800, 0x3120, 0x13100,
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(refused); i++) {
+        QTestState *s = start_profile(true, "");
+
+        qtest_qmp_assert_success(s, "{'execute':'cont'}");
+        g_assert_cmpint(memtx_writeq(s, BASE + 8, refused[i]), !=, MEMTX_OK);
+        g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x100);
+        assert_stopped(s);
+        qtest_quit(s);
+    }
+}
+
+static void test_control_check_migration(void)
+{
+    GError *error = NULL;
+    g_autofree char *directory = g_dir_make_tmp("crime-control-XXXXXX", &error);
+    g_autofree char *socket = NULL;
+    g_autofree char *uri = NULL;
+
+    for (unsigned set = 0; set < 2; set++) {
+        QTestState *from = start_profile(true, "");
+        QTestState *to = start_profile(true, "-incoming defer");
+
+        g_assert_no_error(error);
+        socket = g_build_filename(directory, "migration.sock", NULL);
+        uri = g_strdup_printf("unix:%s", socket);
+        qtest_irq_intercept_out_named(to, CRIME_PATH, "cpu-ip");
+        qtest_writeq(from, BASE + 8, set ? 0x3100 : 0x100);
+        qtest_qmp_assert_success(to,
+            "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+        sgi_migrate_stopped(from, uri);
+        sgi_wait_migration(to, "completed");
+        g_assert_cmphex(qtest_readq(to, BASE + 8), ==, set ? 0x3100 : 0x100);
+        qtest_system_reset(to);
+        g_assert_cmphex(qtest_readq(to, BASE + 8), ==, 0x100);
+        qtest_quit(from);
+        qtest_quit(to);
+        g_unlink(socket);
+    }
+    g_rmdir(directory);
+}
+
 static void test_level_latches(void)
 {
     QTestState *s = start_profile(true, "");
@@ -1265,6 +1336,32 @@ static void assert_run_status(QTestState *s, const char *expected)
         qtest_qmp_assert_success_ref(s, "{'execute':'query-status'}");
 
     g_assert_cmpstr(qdict_get_str(status, "status"), ==, expected);
+}
+
+/*
+ * The legacy profile accepts 0, 0x100 and the same with bits 13:12 both set.
+ * A store with only one of those bits, or any other bit, stops the machine.
+ */
+static void test_control_refusal(void)
+{
+    static const struct {
+        uint64_t value;
+        bool accepted;
+    } writes[] = {
+        { 0, true }, { 0x100, true }, { 0x3000, true }, { 0x3100, true },
+        { 0x1000, false }, { 0x2000, false }, { 0x1100, false },
+        { 0x3200, false },
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(writes); i++) {
+        QTestState *s = start_profile(true, "");
+
+        qtest_qmp_assert_success(s, "{'execute':'cont'}");
+        g_assert_cmpint(memtx_writeq(s, BASE + 8, writes[i].value), ==,
+                        writes[i].accepted ? MEMTX_OK : MEMTX_ERROR);
+        assert_run_status(s, writes[i].accepted ? "running" : "internal-error");
+        qtest_quit(s);
+    }
 }
 
 static void test_interrupt_mask_upper(void)
@@ -3045,9 +3142,15 @@ int main(int argc, char **argv)
                   test_guest_reset);
     add_data_case("sgi/crime/1.5/guest-reset", GUINT_TO_POINTER(0),
                   test_guest_reset);
+    add_case("sgi/crime/legacy/control-check-bits", test_control_check_bits);
+    add_case("sgi/crime/legacy/control-check-refusals",
+                   test_control_check_refusals);
+    add_case("sgi/crime/legacy/control-check-migration",
+                   test_control_check_migration);
     add_case("sgi/crime/legacy/software-causes", test_software_causes);
     add_case("sgi/crime/legacy/error-enable-zero",
                    test_error_enable_zero);
+    add_case("sgi/crime/legacy/control-refusal", test_control_refusal);
     add_case("sgi/crime/legacy/error-enable-refusal",
                    test_error_enable_refusal);
     add_case("sgi/crime/legacy/register-access", test_register_access);

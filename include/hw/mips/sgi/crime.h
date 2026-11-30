@@ -79,6 +79,8 @@ struct SGICrimeState {
     int64_t timer_epoch_ns;
     uint32_t memory_error_status;
     uint32_t memory_error_address;
+    uint8_t control_check;
+    uint8_t incoming_control_check;
     uint8_t ecc_replacement;
     uint64_t incoming_ecc_replacement;
     bool ecc_state_received;
