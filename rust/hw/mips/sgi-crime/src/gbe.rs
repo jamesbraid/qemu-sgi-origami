@@ -177,7 +177,12 @@ fn plane_pixel(
     }
 }
 
+#[cfg(test)]
+thread_local!(static DID_READS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) });
+
 fn did_read(scan: &mut GbeScan, env: &mut dyn Env, offset: u32, size: u32) -> Option<u32> {
+    #[cfg(test)]
+    DID_READS.with(|n| n.set(n.get() + 1));
     if offset > 65536 - size {
         scan.did_fault = 1;
         env.unsupported(c"DID table extent");
@@ -219,7 +224,23 @@ fn did_read(scan: &mut GbeScan, env: &mut dyn Env, offset: u32, size: u32) -> Op
     })
 }
 
-fn display_id(scan: &mut GbeScan, env: &mut dyn Env, raster_x: u32, raster_y: u32) -> usize {
+/// What one display row has learned from the DID table: it is read-only for
+/// the frame and the row's table `y` is fixed, so each lookup is done once.
+#[derive(Default)]
+struct DidRow {
+    /// Offset of the run list for the row's `y`.
+    runs: Option<u32>,
+    /// The last run found: dots `lo..=hi` share an ID.
+    run: Option<(i32, i32, usize)>,
+}
+
+fn display_id(
+    scan: &mut GbeScan,
+    env: &mut dyn Env,
+    row: &mut DidRow,
+    raster_x: u32,
+    raster_y: u32,
+) -> usize {
     let (xp, yp) = (lo(scan.vt[1]), hi(scan.vt[1]));
 
     if scan.fetched_did & (1 << 16) == 0 || scan.did_fault != 0 {
@@ -235,7 +256,7 @@ fn display_id(scan: &mut GbeScan, env: &mut dyn Env, raster_x: u32, raster_y: u3
         env.unsupported(c"DID coordinate");
         return 0;
     }
-    match find_run(scan, env, x, y) {
+    match find_run(scan, env, row, x, y) {
         Run::Found(id) => return id,
         // The table read has already logged and latched its own fault.
         Run::Unreadable => return 0,
@@ -253,27 +274,35 @@ enum Run {
 }
 
 /// Walk the row table for `y`, then that row's runs for `x`.
-fn find_run(scan: &mut GbeScan, env: &mut dyn Env, x: i32, y: i32) -> Run {
+fn find_run(scan: &mut GbeScan, env: &mut dyn Env, cached: &mut DidRow, x: i32, y: i32) -> Run {
+    if let Some((lo, hi, id)) = cached.run {
+        if (lo..=hi).contains(&x) {
+            return Run::Found(id);
+        }
+    }
     let mut last = -1;
-    let mut row = None;
+    let mut row = cached.runs;
 
-    for i in 0..16384 {
-        let Some(entry) = did_read(scan, env, i * 4, 4) else {
-            return Run::Unreadable;
-        };
-        let end = (entry & 2047) as i32;
-        if end <= last {
-            break;
+    if row.is_none() {
+        for i in 0..16384 {
+            let Some(entry) = did_read(scan, env, i * 4, 4) else {
+                return Run::Unreadable;
+            };
+            let end = (entry & 2047) as i32;
+            if end <= last {
+                break;
+            }
+            if y <= end {
+                row = Some(((entry >> 19) & 127) * 512 + ((entry >> 11) & 255) * 2);
+                break;
+            }
+            last = end;
         }
-        if y <= end {
-            row = Some(((entry >> 19) & 127) * 512 + ((entry >> 11) & 255) * 2);
-            break;
-        }
-        last = end;
     }
     let Some(mut offset) = row else {
         return Run::Malformed;
     };
+    cached.runs = row;
     let limit = (offset & !511) + 512;
     last = -1;
     while offset + 2 <= limit {
@@ -285,7 +314,9 @@ fn find_run(scan: &mut GbeScan, env: &mut dyn Env, x: i32, y: i32) -> Run {
             break;
         }
         if x <= end {
-            return Run::Found((entry >> 11) as usize);
+            let id = (entry >> 11) as usize;
+            cached.run = Some((last + 1, end, id));
+            return Run::Found(id);
         }
         last = end;
         offset += 2;
@@ -454,6 +485,7 @@ pub fn resolve_row(scan: &mut GbeScan, env: &mut dyn Env, y: u32, clocked: bool,
     let mut producer = interval(scan, env, 13, hi(scan.vt[13]), lo(scan.vt[13]), xp);
     let ph = interval(scan, env, 14, hi(scan.vt[14]), lo(scan.vt[14]), yp);
     let mut cache = [PlaneRow::EMPTY, PlaneRow::EMPTY];
+    let mut did = DidRow::default();
     let ry = if yp != 0 {
         (lo(scan.vt[16]) + y) % yp
     } else {
@@ -491,7 +523,7 @@ pub fn resolve_row(scan: &mut GbeScan, env: &mut dyn Env, y: u32, clocked: bool,
             let stream = u64::from(py) * u64::from(producer) + u64::from(px);
             let normal = plane_pixel(scan, env, 0, stream, &mut cache[0]);
             let overlay = plane_pixel(scan, env, 1, stream, &mut cache[1]);
-            let id = display_id(scan, env, rx, ry);
+            let id = display_id(scan, env, &mut did, rx, ry);
             let color = normal_color(scan, env, normal, id);
             if overlay != 0 {
                 let mapped = color_map(scan, env, 4352 + overlay);
@@ -500,7 +532,7 @@ pub fn resolve_row(scan: &mut GbeScan, env: &mut dyn Env, y: u32, clocked: bool,
                 color
             }
         } else {
-            let id = display_id(scan, env, rx, ry);
+            let id = display_id(scan, env, &mut did, rx, ry);
             normal_color(scan, env, 0, id)
         };
         *out = cursor_color(scan, env, x, y, color);
@@ -805,6 +837,32 @@ mod tests {
         // Id 2 has no buffer: refused dot by dot.
         assert_eq!(dst[64..], [0; 64]);
         assert_eq!(env.log, ["normal pixel mode or buffer depth"; 64]);
+    }
+
+    #[test]
+    fn did_runs_repeat_along_a_row() {
+        let (mut scan, mut env) = scene();
+        did_table(&mut env, &mut scan, 2047);
+        // Id 1 on dots 0..=9 and from 50, id 2 (4-4-4 colour) on 10..=49.
+        let table = &mut env.ram[DID_PAGE + 512..];
+        table[0..2].copy_from_slice(&(9u16 | 1 << 11).to_be_bytes());
+        table[2..4].copy_from_slice(&(49u16 | 2 << 11).to_be_bytes());
+        table[4..6].copy_from_slice(&(2047u16 | 1 << 11).to_be_bytes());
+        scan.wid[2] = 3 | 3 << 2 | 1 << 10;
+
+        DID_READS.with(|n| n.set(0));
+        let dst = row(&mut scan, &mut env, 2, 128);
+        // Uncached, every dot walks the row table and the run list.
+        assert!(DID_READS.with(|n| n.get()) < 32);
+        for (x, dot) in dst.iter().enumerate() {
+            let expected = if (10..50).contains(&x) {
+                0x44_0000
+            } else {
+                (x as u32) << 16 | 2 << 8 | 0x40
+            };
+            assert_eq!(*dot, expected, "dot {x}");
+        }
+        assert!(env.log.is_empty());
     }
 
     #[test]
