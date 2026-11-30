@@ -456,15 +456,15 @@ void mips_r10k_cpu_class_init(ObjectClass *oc, const void *data)
                                       mips_r12000_property_set,
                                       NULL, (void *)i);
         }
-        object_class_property_add(oc, "r12000-dsd", "uint32", NULL,
+        object_class_property_add(oc, "x-r12000-dsd", "uint32", NULL,
                                   mips_r12000_input_get,
                                   mips_r12000_input_set, NULL, (void *)1);
-        object_class_property_set_description(oc, "r12000-dsd",
+        object_class_property_set_description(oc, "x-r12000-dsd",
             "Config DSD, bit 24, replacing the reset-mode word's");
-        object_class_property_add(oc, "r12000-sysclk-div", "uint32", NULL,
+        object_class_property_add(oc, "x-r12000-sysclk-div", "uint32", NULL,
                                   mips_r12000_input_get,
                                   mips_r12000_input_set, NULL, NULL);
-        object_class_property_set_description(oc, "r12000-sysclk-div",
+        object_class_property_set_description(oc, "x-r12000-sysclk-div",
             "Config SysClkDiv, bits 12:9, replacing the reset-mode word's");
     }
 }

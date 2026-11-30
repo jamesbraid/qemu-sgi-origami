@@ -11,8 +11,8 @@
 #include "sgi-migrate.h"
 
 #define MAILBOX 0x1000
-#define R5000_FIXTURE "R5000,r5000-ec=3,r5000-ep=5"
-#define RM5271_FIXTURE "RM5271,r5000-ec=3,r5000-ep=5"
+#define R5000_FIXTURE "R5000,x-r5000-ec=3,x-r5000-ep=5"
+#define RM5271_FIXTURE "RM5271,x-r5000-ec=3,x-r5000-ep=5"
 
 /*
  * Cause bits 15:10 follow the hardware interrupt lines. Malta's PIIX4 timer
@@ -189,7 +189,7 @@ static void test_config(void)
 
 static void test_immutable_modes(void)
 {
-    static const char *names[] = { "r5000-ec", "r5000-ep" };
+    static const char *names[] = { "x-r5000-ec", "x-r5000-ep" };
     QTestState *qts = start(FIXTURE);
     g_autoptr(QDict) cpus = qtest_qmp(qts, "{'execute':'query-cpus-fast'}");
     QDict *cpu = qobject_to(QDict,
@@ -381,11 +381,11 @@ static void test_migration(gconstpointer opaque)
         bool refused;
     } cases[] = {
         { R5000_FIXTURE, R5000_FIXTURE, false },
-        { R5000_FIXTURE, "R5000,r5000-ec=0,r5000-ep=5", true },
+        { R5000_FIXTURE, "R5000,x-r5000-ec=0,x-r5000-ep=5", true },
         { NULL, R5000_FIXTURE, true },
-        { R5000_FIXTURE, "R5000,r5000-ec=3,r5000-ep=0", true },
+        { R5000_FIXTURE, "R5000,x-r5000-ec=3,x-r5000-ep=0", true },
         { RM5271_FIXTURE, RM5271_FIXTURE, false },
-        { RM5271_FIXTURE, "RM5271,r5000-ec=0,r5000-ep=5", true },
+        { RM5271_FIXTURE, "RM5271,x-r5000-ec=0,x-r5000-ep=5", true },
         { RM5271_FIXTURE, R5000_FIXTURE, true },
         { R5000_FIXTURE, RM5271_FIXTURE, true },
     };
@@ -444,11 +444,11 @@ static void test_invalid_modes(void)
         const char *cpu;
         const char *error;
     } cases[] = {
-        { "%s", "r5000-ec must be explicitly supplied" },
-        { "%s,r5000-ep=0", "r5000-ec must be explicitly supplied" },
-        { "%s,r5000-ec=0", "r5000-ep must be explicitly supplied" },
-        { "%s,r5000-ec=7,r5000-ep=0", "r5000-ec must be in 0..6" },
-        { "%s,r5000-ec=0,r5000-ep=9", "r5000-ep must be in 0..8" },
+        { "%s", "x-r5000-ec must be explicitly supplied" },
+        { "%s,x-r5000-ep=0", "x-r5000-ec must be explicitly supplied" },
+        { "%s,x-r5000-ec=0", "x-r5000-ep must be explicitly supplied" },
+        { "%s,x-r5000-ec=7,x-r5000-ep=0", "x-r5000-ec must be in 0..6" },
+        { "%s,x-r5000-ec=0,x-r5000-ep=9", "x-r5000-ep must be in 0..8" },
     };
 
     for (unsigned int i = 0; i < G_N_ELEMENTS(cases); i++) {
@@ -474,7 +474,7 @@ static void test_legal_modes(void)
 
     for (unsigned int i = 0; i < G_N_ELEMENTS(modes); i++) {
         g_autofree char *cpu = g_strdup_printf(
-            "%s,r5000-ec=%u,r5000-ep=%u", cur->cpu, modes[i].ec,
+            "%s,x-r5000-ec=%u,x-r5000-ep=%u", cur->cpu, modes[i].ec,
             modes[i].ep);
         QTestState *qts = start(cpu);
 

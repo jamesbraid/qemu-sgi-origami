@@ -9021,7 +9021,7 @@ static void test_o2plus_k0_transition(void)
     check_product_k0_transition(true);
 }
 
-/* DSD is Config bit 24: r12000-dsd, else the module word's, set. */
+/* DSD is Config bit 24: x-r12000-dsd, else the module word's, set. */
 static void test_o2plus_dsd_input(void)
 {
     O2ProductTest t = { 0 };
@@ -9029,7 +9029,7 @@ static void test_o2plus_dsd_input(void)
     o2_product_prepare(&t);
     o2_product_select_plus(&t);
     for (unsigned dsd = 0; dsd < 2; dsd++) {
-        QTestState *qts = qtest_initf("-M %s -cpu R12000,r12000-dsd=%u "
+        QTestState *qts = qtest_initf("-M %s -cpu R12000,x-r12000-dsd=%u "
                                       "-nodefaults -S", t.machine, dsd);
 
         g_assert_cmphex(o2_config0(qts), ==, dsd ? 0x6d1a8e03 : 0x6c1a8e03);
@@ -9057,7 +9057,7 @@ static void test_o2plus_configuration(void)
         { "r12000-fpu-id=0x901", "requires r12000-fpu-id" },
         { "reset-mode=0x11aa603", "conflicts with the board's" },
         { "big-endian=off", "requires a big-endian CPU" },
-        { "r12000-dsd=2", "r12000-dsd must be in 0..1" },
+        { "x-r12000-dsd=2", "x-r12000-dsd must be in 0..1" },
     };
     O2ProductTest t = { 0 };
     QTestState *qts;
@@ -9078,7 +9078,7 @@ static void test_o2plus_configuration(void)
     assert_o2_banked_rejected(t.machine, "1G", "-cpu", "R10000",
                               "but -cpu names R10000");
     /* The board fits the module's part: -cpu R12000 alone is enough. */
-    qts = qtest_initf("-M %s -cpu R12000,r12000-dsd=1 -nodefaults -S",
+    qts = qtest_initf("-M %s -cpu R12000,x-r12000-dsd=1 -nodefaults -S",
                       t.machine);
     {
         g_autoptr(QDict) cpus = qtest_qmp(qts,
@@ -9268,10 +9268,10 @@ static void test_r12000_module_selection(void)
         const char *cpu;
         unsigned config0;
     } fitted[] = {
-        { "r12000-300mhz-1mb", "R12000,r12000-dsd=1", 0x6d118a03 },
-        { "r12000-300mhz-1mb", "R12000,r12000-dsd=0", 0x6c118a03 },
+        { "r12000-300mhz-1mb", "R12000,x-r12000-dsd=1", 0x6d118a03 },
+        { "r12000-300mhz-1mb", "R12000,x-r12000-dsd=0", 0x6c118a03 },
         /* Test-owned SysClkDiv, divide-by-4: no source gives the module's. */
-        { "r12000-270mhz-1mb", "R12000,r12000-dsd=0,r12000-sysclk-div=7",
+        { "r12000-270mhz-1mb", "R12000,x-r12000-dsd=0,x-r12000-sysclk-div=7",
           0x6c118e03 },
     };
 
@@ -9304,7 +9304,7 @@ static void test_r12000_module_selection(void)
         g_assert_cmphex(o2_config0(qts), ==, 0x6d118a03);
         qtest_quit(qts);
         /* The inputs replace the word's fields on any module. */
-        qts = qtest_initf("-M %s -cpu R12000,r12000-sysclk-div=7 "
+        qts = qtest_initf("-M %s -cpu R12000,x-r12000-sysclk-div=7 "
                           "-nodefaults -S", m300);
         g_assert_cmphex(o2_config0(qts), ==, 0x6d118e03);
         qtest_quit(qts);
@@ -9392,7 +9392,7 @@ static void test_register_test_profile_gate(void)
  * is known.
  */
 #define O2_R5000_ID "r5000-200mhz-1mb"
-#define O2_R5000_CPU "R5000,r5000-ec=3,r5000-ep=5"
+#define O2_R5000_CPU "R5000,x-r5000-ec=3,x-r5000-ep=5"
 
 static void test_r5000_selection(void)
 {
@@ -9778,8 +9778,8 @@ static void test_r5000_requires_mode_inputs(void)
         const char *cpu;
         const char *reason;
     } cases[] = {
-        { "R5000,r5000-ec=7,r5000-ep=5", "r5000-ec must be in 0..6" },
-        { "R5000,r5000-ec=3,r5000-ep=9", "r5000-ep must be in 0..8" },
+        { "R5000,x-r5000-ec=7,x-r5000-ep=5", "x-r5000-ec must be in 0..6" },
+        { "R5000,x-r5000-ec=3,x-r5000-ep=9", "x-r5000-ep must be in 0..8" },
     };
     O2ProductTest t = { 0 };
     g_autofree char *nvram = NULL;

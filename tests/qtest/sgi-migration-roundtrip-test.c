@@ -1048,7 +1048,7 @@ static const RtRam o2_ram[] = {
 };
 
 #define O2_R5000_ID "r5000-200mhz-1mb"
-#define O2_R5000_CPU "R5000,r5000-ec=3,r5000-ep=5"
+#define O2_R5000_CPU "R5000,x-r5000-ec=3,x-r5000-ep=5"
 
 static const RtMachine machines[] = {
     { "origin200", "origin200", NULL, "-M origin200", 0,

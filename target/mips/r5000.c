@@ -11,8 +11,8 @@
 #include "r5000.h"
 
 static const Property r5000_properties[] = {
-    DEFINE_PROP_UINT32("r5000-ec", MIPSCPU, r5000_ec, UINT32_MAX),
-    DEFINE_PROP_UINT32("r5000-ep", MIPSCPU, r5000_ep, UINT32_MAX),
+    DEFINE_PROP_UINT32("x-r5000-ec", MIPSCPU, r5000_ec, UINT32_MAX),
+    DEFINE_PROP_UINT32("x-r5000-ep", MIPSCPU, r5000_ep, UINT32_MAX),
 };
 
 bool mips_r5000_has_modes(const mips_def_t *def)
@@ -33,19 +33,19 @@ bool mips_r5000_cpu_validate(MIPSCPU *cpu, Error **errp)
         return true;
     }
     if (cpu->r5000_ec == UINT32_MAX) {
-        error_setg(errp, "r5000-ec must be explicitly supplied");
+        error_setg(errp, "x-r5000-ec must be explicitly supplied");
         return false;
     }
     if (cpu->r5000_ep == UINT32_MAX) {
-        error_setg(errp, "r5000-ep must be explicitly supplied");
+        error_setg(errp, "x-r5000-ep must be explicitly supplied");
         return false;
     }
     if (cpu->r5000_ec > 6) {
-        error_setg(errp, "r5000-ec must be in 0..6");
+        error_setg(errp, "x-r5000-ec must be in 0..6");
         return false;
     }
     if (cpu->r5000_ep > 8) {
-        error_setg(errp, "r5000-ep must be in 0..8");
+        error_setg(errp, "x-r5000-ep must be in 0..8");
         return false;
     }
     return true;

@@ -1759,7 +1759,9 @@ static void o2_apply_processor(O2MachineState *s, DeviceState *cpu_dev,
 {
     const char *product = MACHINE_GET_CLASS(s)->name;
     bool r12000 = object_property_find(OBJECT(cpu_dev), "r12000-prid");
-    static const char *const r5000_straps[] = { "r5000-ec", "r5000-ep" };
+    static const char *const r5000_straps[] = {
+        "x-r5000-ec", "x-r5000-ep"
+    };
     const struct {
         const char *property;
         uint32_t value;
