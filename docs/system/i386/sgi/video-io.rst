@@ -657,9 +657,10 @@ pointer names, the in-service rule, a monitor read of status, migration of a
 running channel, the pairs and the audio page's counter beside them, and reset.
 For the pixel path it runs an output into an input through the loopback and
 checks the bytes, an output that stopped and restarted, the pattern at known
-columns and with ``x-video-in-pattern=off``, the file sink with its header and
-its cap, and a migration between an output's field and the input that reads
-it. The field timers are not saved: a loaded channel restarts its field phase.
-The register state, the descriptor walk, the formats and conversions, the
-pattern and the loopback have unit tests in ``rust/hw/i386/sgi-visws-io``.
+columns and with ``x-video-in-pattern=off``, a half-scale capture of the
+pattern, the file sink with its header and its cap, and a migration between
+an output's field and the input that reads it. The field timers are not
+saved: a loaded channel restarts its field phase. The register state, the
+descriptor walk, the formats and conversions, the pattern, the loopback and
+the scaler have unit tests in ``rust/hw/i386/sgi-visws-io``.
 A 625 line output's field interval has a qtest too.

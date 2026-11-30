@@ -21,8 +21,8 @@ covers the registers and behaviours those programs need, which is the
 "frame-buffer floor": what must be exact for the PROM, SGI's Windows NT 4.0
 display miniport and the two Windows 2000 display drivers to start and draw,
 and what may be approximated. The rendering engine has its own page
-(:ref:`sgi-visws-rendering-engine`). The video input and output ports are not
-covered here, and the model has neither.
+(:ref:`sgi-visws-rendering-engine`), and so do the video input and output
+channels (:ref:`sgi-visws-video-io`).
 
 No blit engine exists. The display back end takes no blit, and every GDI and
 DirectDraw operation in SGI's NT 4.0 display driver is a packet sequence for
@@ -1036,6 +1036,7 @@ Each item below is an *approximation* or *unknown*, with what would settle it.
    * - Cursor, capture block and the 10-bit gamma map
      - *approximation*, *unknown*
      - The O2 page's field tables tested on a real machine
-   * - 3D engine and video in and out; no blit engine exists
+   * - No blit engine exists. The rendering engine and the video in and out
+       channels are other blocks
      - not covered here
-     - A later page
+     - :ref:`sgi-visws-rendering-engine` and :ref:`sgi-visws-video-io`

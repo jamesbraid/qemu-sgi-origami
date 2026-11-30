@@ -1458,9 +1458,11 @@ Windows NT boots
 through the PROM's ARC interface, so NT needs the firmware and is
 unsupported without it. A Windows XP x64 guest is not covered: the processors
 cannot run it, and whether it needs ACPI is unverified (chips quotes a Server
-2003 article). The graphics and audio are unsupported by this page's
-contract. Video input and output, the analog video chips and IEEE 1394 are on
-:ref:`sgi-visws-video-io`, :ref:`sgi-visws-jack` and :ref:`sgi-visws-ieee1394`.
+2003 article). Graphics, audio, video input and output, the analog video chips
+and IEEE 1394 are on :ref:`sgi-visws-arsenic`,
+:ref:`sgi-visws-rendering-engine`, :ref:`sgi-visws-lithium`,
+:ref:`sgi-visws-video-io`, :ref:`sgi-visws-jack` and
+:ref:`sgi-visws-ieee1394`.
 
 The report and the pause follow these rules (*software expectation*, PROM
 1.1005, chips ``3bed10c1d586``). The CMOS marker bytes ``0x7d`` = ``0xbb`` and
