@@ -219,15 +219,15 @@ system interface, which is not an O2 bus clock, and no source gives this
 module's clock. EP 0 is the lowest legal code and a model choice with no
 source behind it. The fitted values are *unknown*. A guest that reads
 Config sees the chosen straps, not measured ones. The values are fixed in
-the module, not catalogue settings; ``-cpu R5000,r5000-ec=N,r5000-ep=N``
+the module, not catalogue settings; ``-cpu R5000,x-r5000-ec=N,x-r5000-ep=N``
 overrides them for development. The test that tells the choice apart from
 other legal values is the Config0 read-back: ``/o2/catalogue-default-straps``
 launches the module with no strap given and reads EC 0 and EP 0, and
 ``r5000-cpu-test.c`` reads back asymmetric EC and EP inputs. No reset mode
 word is carried; the CPU supplies its own Config. The R5000's straps are
-set in code, not model data: ``o2.c`` sets ``r5000-ec`` and ``r5000-ep`` to 0
-when ``-cpu`` leaves them unset, whereas the R12000 reset words are in the
-model data (``ip32.yaml``).
+set in code, not model data: ``o2.c`` sets ``x-r5000-ec`` and
+``x-r5000-ep`` to 0 when ``-cpu`` leaves them unset, whereas the R12000 reset
+words are in the model data (``ip32.yaml``).
 WatchLo and WatchHi accept writes. The stock PROMs write zero to each once
 and never read them or handle a watch exception, *established* for PROM
 4.8 and 4.18 from their code. The model keeps what is written under the
@@ -270,10 +270,10 @@ set (``docs/boot-logs/irix.boot.2026-10-30T11:33:49-07:00`` in the Origami
 repository), and OpenBSD sets Status.DSD itself on every O2 R12000
 (:ref:`sgi-ip32-cpu-modules-r12000`), a *software expectation*. The fitted
 value is *unknown*. The bit is fixed in the module's word, not a catalogue
-setting; ``r12000-dsd=0`` on the CPU overrides it for development. The limit
+setting; ``x-r12000-dsd=0`` on the CPU overrides it for development. The limit
 is that a guest reads the chosen bit, not a measured strap. The test that
 tells the choice apart is the Config0 read-back: ``0x6d1a8e03`` by default
-and with ``r12000-dsd=1``, ``0x6c1a8e03`` with ``r12000-dsd=0``
+and with ``x-r12000-dsd=1``, ``0x6c1a8e03`` with ``x-r12000-dsd=0``
 (``/o2/o2plus-dsd-input``). The CPU's R12000A mode is refused, so the
 machine has a plain R12000 identity. The reset word's fields are legal
 values from the processor manual (:src:`nec-vr10000-series-um-4`); the

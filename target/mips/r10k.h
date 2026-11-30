@@ -169,7 +169,7 @@ typedef struct R10KCPUProfile {
     uint32_t reset_mode;
     bool reset_mode_set;
     uint32_t migration_reset_mode;
-    /* r12000-dsd and r12000-sysclk-div, folded into reset_mode at realize. */
+    /* x-r12000-dsd, x-r12000-sysclk-div: folded into reset_mode at realize. */
     uint32_t dsd, sysclk_div;
     bool dsd_set, sysclk_div_set;
     struct mips_def_t *cpu_model;

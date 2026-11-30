@@ -208,8 +208,8 @@ The RM5271 CPU definition
 -------------------------
 
 ``-cpu RM5271`` is the R5000 model with the changes below. It needs
-``r5000-ec`` and ``r5000-ep`` as the R5000 does, and it is not offered by the
-``o2`` machine. The test column names cases in
+``x-r5000-ec`` and ``x-r5000-ep`` as the R5000 does, and it is not offered
+by the ``o2`` machine. The test column names cases in
 ``tests/qtest/r5000-cpu-test.c`` under ``/rm5271/``.
 
 .. list-table::
@@ -473,11 +473,11 @@ over 3 is 90 MHz, inside the 87.5 to 100 MHz processor bus clocks of CRIME
 1.5 Table 5-2, and 5 is the code the 300 MHz module is *inferred* to use,
 with no source for this module. A guest reads the chosen code, not a
 measured strap. These straps are fixed in the model data (``ip32.yaml``), not
-catalogue settings. ``r12000-dsd`` and ``r12000-sysclk-div`` on the CPU replace the
-word's DSD bit and EC field for development, and a launch without them is
-the default. Each of these words is an *approximation*; the test that tells
-it from other legal words is the Config0 read-back of a launch with no strap
-given and of the overridden fields (``/o2/r12000-module-selection``,
+catalogue settings. ``x-r12000-dsd`` and ``x-r12000-sysclk-div`` on the CPU
+replace the word's DSD bit and EC field for development, and a launch without
+them is the default. Each of these words is an *approximation*; the test that
+tells it from other legal words is the Config0 read-back of a launch with no
+strap given and of the overridden fields (``/o2/r12000-module-selection``,
 ``/o2/catalogue-default-straps``).
 
 .. _sgi-ip32-cpu-modules-open:
