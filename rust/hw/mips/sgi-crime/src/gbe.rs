@@ -7,6 +7,10 @@ use std::{
     slice,
 };
 
+mod span;
+
+pub use span::resolve_row_spans;
+
 pub const CMAP_COUNT: usize = 4608;
 pub const LIST_ENTRIES: usize = 4096;
 
