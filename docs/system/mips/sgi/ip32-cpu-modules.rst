@@ -94,8 +94,10 @@ The modules and the model
    * - RM7000A, 350 MHz, 256 KiB and 1 MiB
        (:ref:`details <sgi-ip32-cpu-modules-rm7000a>`)
      - ``RM7000`` revision 3.3, FPU revision 2.0
-     - no
-     - none
+     - no. ``-cpu RM7000A`` exists with four required inputs, and no
+       offering selects it
+     - PRId ``0x00002733``, FCR0 ``0x00002720``: a model selection,
+       *approximation*
    * - R10000, 195 MHz, 1 MiB
      - see :ref:`sgi-ip32-processor`
      - ``o2``, the default
@@ -516,11 +518,81 @@ Open items
      - *unknown*
      - the vendor errata sheets
 
+.. _sgi-ip32-cpu-modules-rm7000a-model:
+
+The RM7000A CPU definition
+==========================
+
+``-cpu RM7000A`` is a bounded functional model of the part, with no machine
+offering. Its Config layout is not the R5000's (SE is bit 3 and TE bit 12), so
+it has its own policy in ``target/mips/rm7000a.c``. The properties
+``rm7000a-ep`` (write-back pattern, 0 to 8), ``rm7000a-se``, ``rm7000a-te``
+and ``rm7000a-si`` (Config bits 21:20, 0 to 3) have no default: no source gives
+the factory straps, so a launch without one is refused. ``rm7000a-si`` has no
+default although a 1 MB tertiary cache reads as 1 under the OpenBSD formula
+above: that reading is *inferred*, and the module's strap is *unknown*. The
+rows below carry the rating of what the model does, not of the part.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Behaviour
+     - Rating
+     - Discriminating test
+   * - PRId ``0x00002733`` and FCR0 ``0x00002720``
+     - *approximation*: the O2 words, tied to the 350 MHz module by inference
+     - ``/rm7000a/reset`` reads both back
+   * - Config reset image: IC 2, DC 2 (16 KB each), IB and DB 32-byte lines,
+       SC 0, TC 0, K0 3, big-endian bit from the machine; EP, SE, TE and SI
+       from the inputs; EC bits 30:28 read zero
+     - *approximation*. The sizes are *observed*; K0 and EC have no reading
+     - ``/rm7000a/reset``, ``/rm7000a/legal-modes``
+   * - Config writes reach K0, SE and TE only; every other bit is read-only,
+       and TE does not touch SE
+     - *approximation*: the write mask is *unknown*, and drivers are *software
+       expectation* for these three bits
+     - ``/rm7000a/config``
+   * - Required inputs are immutable after realize and checked on migration
+     - model rule
+     - ``/rm7000a/missing-invalid-modes``, ``/rm7000a/immutable-modes``,
+       ``/rm7000a/migration``
+   * - 48 TLB pairs: entry 47 usable, an index of 48 refused
+     - *observed* for 48 on the module
+     - ``/rm7000a/tlb``
+   * - Status writes use the R5000 mask. Cause writes reach the two software
+       interrupt bits only, so IV (bit 24) and IP15:8 read zero
+     - *approximation*: the data sheet calls Status unchanged from the RM5200
+       family, and the Cause positions are *unknown* for use
+     - ``/rm7000a/status-cause``
+   * - MUL executes. WAIT executes without a trap and stays halted until an
+       NMI or reset
+     - *established* that both exist. The data sheet also wakes WAIT on an
+       interrupt (INT[9:0]*, timer, Reset*), which no test covers
+     - ``/rm7000a/mul``, ``/rm7000a/wait`` (interrupts masked)
+   * - CACHE operations, including the secondary and tertiary codes in the
+       evidence above, complete as no-ops. Index Load Tag returns no tag
+       stored earlier
+     - *approximation*: Linux probes the tertiary size through the tags and
+       would misdetect
+     - ``/rm7000a/cache-ops``, ``/rm7000a/cache-tag-gap``
+   * - The on-chip secondary and the tertiary cache are coherent RAM
+     - *approximation*: no incoherence for software to manage
+     - ``/rm7000a/coherent-ram``
+   * - Count runs at half the clock input
+     - *approximation*: *software expectation*, rate *unknown*
+     - ``/rm7000a/count-divider``
+
+Not yet in the model, so a guest that needs them fails or reads zero: MAD and
+MADU (a Reserved Instruction), the Info register (CP0 register 7, a Reserved
+Instruction), CFC0 and CTC0 and the second register set (Reserved
+Instruction), PerfCtrl, WatchMask and PerfCount (read zero), the 64-bit
+Watch1 and Watch2 pair and Cause IV (not stored, and not logged).
+
 Model limits
 ============
 
-The model has no CPU definition for the RM7000A and no ``o2`` offering for
-the RM5271. Its R5000, R10000 and R12000 definitions are described in
+The model has RM5271 and RM7000A CPU definitions and offers neither on
+``o2``. Its R5000, R10000 and R12000 definitions are described in
 :ref:`sgi-ip32-processor`, :ref:`sgi-ip32-r5000` and :ref:`sgi-ip32-o2plus`; the
 identity words the model reports for them are model selections. Cache contents
 are not modelled, so the 1 MB and 2 MB secondary caches and the RM7000A's
@@ -530,6 +602,7 @@ Tests
 =====
 
 ``tests/qtest/sgi-o2-test.c`` checks the R12000 identity inputs, the DSD
-and SysClkDiv inputs and the refusal of the A mode, and
-``tests/qtest/r5000-cpu-test.c`` the R5000 and RM5271 definitions. No test
-covers a module on this page that the model does not fit.
+and SysClkDiv inputs and the refusal of the A mode,
+``tests/qtest/r5000-cpu-test.c`` the R5000 and RM5271 definitions and
+``tests/qtest/rm7000a-cpu-test.c`` the RM7000A definition. No test covers a
+module on this page that the model does not fit.

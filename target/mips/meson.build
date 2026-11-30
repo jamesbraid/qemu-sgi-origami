@@ -8,6 +8,7 @@ mips_ss.add(files(
   'msa.c',
   'r10k_cpu.c',
   'r5000.c',
+  'rm7000a.c',
 ))
 mips_ss.add(zlib)
 

@@ -705,7 +705,7 @@ sn0_machine_qtests = \
                                                    'sn0-display-heads-test'] : [])
 
 sgi_qtests = \
-  ['ds1742-test', 'r5000-cpu-test'] + \
+  ['ds1742-test', 'r5000-cpu-test', 'rm7000a-cpu-test'] + \
   (config_all_devices.has_key('CONFIG_M48T35') and
    config_all_devices.has_key('CONFIG_DS1685') ?
     ['sgi-store-format-test'] : []) + \
