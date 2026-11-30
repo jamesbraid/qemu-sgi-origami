@@ -4,6 +4,7 @@
 #define HW_1WIRE_DS2502_H
 
 #include "hw/core/qdev.h"
+#include "hw/mips/sgi/regs/ds2502.h"
 
 /*
  * The DS2502-family add-only EPROM: the DS2502 itself (four programmable
@@ -23,9 +24,9 @@
 #define TYPE_ONEWIRE_DS2501 "ds2501"
 #define TYPE_ONEWIRE_DS2502 "ds2502"
 
-#define DS2502_PAGE_SIZE 32
-#define DS2502_DATA_SIZE 128   /* 0000h-007Fh on both parts */
-#define DS2502_STATUS_SIZE 7
+#define DS2502_PAGE_SIZE DS2502_PAGE_BYTES
+#define DS2502_DATA_SIZE DS2502_EPROM_BYTES   /* 0000h-007Fh on both parts */
+#define DS2502_STATUS_SIZE DS2502_STATUS_PROGRAMMABLE_BYTES
 
 /*
  * Load the part's EPROM image before realize. Bytes at or beyond the part's

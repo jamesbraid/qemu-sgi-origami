@@ -38,14 +38,6 @@
  * a part's function_byte declines.
  */
 
-#define DS2502_CMD_READ_MEMORY   0xf0
-#define DS2502_CMD_READ_DATA_CRC 0xc3
-#define DS2502_CMD_READ_STATUS   0xaa
-#define DS2502_CMD_WRITE_MEMORY  0x0f
-#define DS2502_CMD_WRITE_STATUS  0x55
-
-#define DS2502_STATUS_FACTORY_ADDR 0x0007
-
 /*
  * What the *previous* function_byte call placed on the wire, so this call
  * knows how to account for it before
@@ -110,7 +102,8 @@ static uint8_t ds2502_status_byte(DS2502State *d, uint16_t addr)
     if (addr < DS2502_STATUS_SIZE) {
         return d->status[addr];
     }
-    return (addr == DS2502_STATUS_FACTORY_ADDR) ? 0x00 : 0xff;
+    return (addr == A_DS2502_STATUS_FACTORY) ?
+           DS2502_STATUS_FACTORY_RESET : 0xff;
 }
 
 /* Read Memory (F0h): flat stream, one CRC-8 only at the true end of memory
@@ -124,7 +117,7 @@ static uint8_t ds2502_advance_read_memory(DS2502State *d)
 
     d->crc_acc = onewire_crc8(d->crc_acc, &d->sent_byte, 1);
 
-    if (d->addr == DS2502_DATA_SIZE - 1) {
+    if (d->addr == DS2502_ADDRESS_MAX) {
         d->unit = DS2502_UNIT_FINAL_CRC;
         return d->crc_acc;
     }
@@ -142,7 +135,7 @@ static uint8_t ds2502_advance_read_memory(DS2502State *d)
 static uint8_t ds2502_advance_read_data_crc(DS2502State *d)
 {
     if (d->unit == DS2502_UNIT_PAGE_CRC) {
-        if (d->strict_readonly && d->addr == DS2502_DATA_SIZE - 1) {
+        if (d->strict_readonly && d->addr == DS2502_ADDRESS_MAX) {
             d->finished = true;
             return 0xff;
         }
@@ -184,7 +177,7 @@ static uint8_t ds2502_advance_read_status(DS2502State *d)
 
     d->crc_acc = onewire_crc8(d->crc_acc, &d->sent_byte, 1);
 
-    if (d->addr == DS2502_STATUS_FACTORY_ADDR) {
+    if (d->addr == A_DS2502_STATUS_FACTORY) {
         d->unit = DS2502_UNIT_FINAL_CRC;
         return d->crc_acc;
     }
@@ -233,7 +226,7 @@ static uint16_t ds2502_start_address(const DS2502State *d)
     uint16_t raw = ((uint16_t)d->hdr[2] << 8) | d->hdr[1];
 
     return d->strict_readonly || d->cmd == DS2502_CMD_READ_STATUS
-           ? raw : raw & (DS2502_DATA_SIZE - 1);
+           ? raw : raw & DS2502_ADDRESS_MAX;
 }
 
 static bool ds2502_valid_start_address(const DS2502State *d)
@@ -244,7 +237,7 @@ static bool ds2502_valid_start_address(const DS2502State *d)
         return true;
     }
     return addr < (d->cmd == DS2502_CMD_READ_STATUS ?
-                   DS2502_STATUS_FACTORY_ADDR + 1 : DS2502_DATA_SIZE);
+                   A_DS2502_STATUS_FACTORY + 1 : DS2502_DATA_SIZE);
 }
 
 /*

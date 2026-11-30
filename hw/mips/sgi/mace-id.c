@@ -168,7 +168,7 @@ static bool mace_id_create_responder(SGIMACEIDState *s, Error **errp)
     }
     part = qdev_new(TYPE_ONEWIRE_DS2502);
     object_property_add_child(OBJECT(s), "ds2502", OBJECT(part));
-    qdev_prop_set_uint8(part, "family", 0x09);
+    qdev_prop_set_uint8(part, "family", DS2502_FAMILY_CODE);
     qdev_prop_set_uint64(part, "serial", serial);
     qdev_prop_set_bit(part, "strict-readonly-diagnostic", true);
     ds2502_set_image(part, image, sizeof(image));
