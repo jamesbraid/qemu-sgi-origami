@@ -1001,20 +1001,28 @@
       "setting-groups": [],
       "settings": [
         {
+          "default": "1",
+          "default-provenance": "approximated",
           "name": "password-clear-input",
-          "required": true
+          "required": false
         },
         {
+          "default": "disabled",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-protection",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-lower-lock",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-upper-lock",
-          "required": true
+          "required": false
         },
         {
           "name": "identity-eprom-file",
@@ -1227,20 +1235,28 @@
       "setting-groups": [],
       "settings": [
         {
+          "default": "1",
+          "default-provenance": "approximated",
           "name": "password-clear-input",
-          "required": true
+          "required": false
         },
         {
+          "default": "disabled",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-protection",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-lower-lock",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-upper-lock",
-          "required": true
+          "required": false
         },
         {
           "name": "identity-eprom-file",
@@ -1453,20 +1469,28 @@
       "setting-groups": [],
       "settings": [
         {
+          "default": "1",
+          "default-provenance": "approximated",
           "name": "password-clear-input",
-          "required": true
+          "required": false
         },
         {
+          "default": "disabled",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-protection",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-lower-lock",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-upper-lock",
-          "required": true
+          "required": false
         },
         {
           "name": "identity-eprom-file",
@@ -1675,20 +1699,28 @@
       "setting-groups": [],
       "settings": [
         {
+          "default": "1",
+          "default-provenance": "approximated",
           "name": "password-clear-input",
-          "required": true
+          "required": false
         },
         {
+          "default": "disabled",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-protection",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-lower-lock",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-upper-lock",
-          "required": true
+          "required": false
         },
         {
           "name": "identity-eprom-file",
@@ -1897,20 +1929,28 @@
       "setting-groups": [],
       "settings": [
         {
+          "default": "1",
+          "default-provenance": "approximated",
           "name": "password-clear-input",
-          "required": true
+          "required": false
         },
         {
+          "default": "disabled",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-protection",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-lower-lock",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-upper-lock",
-          "required": true
+          "required": false
         },
         {
           "name": "identity-eprom-file",
@@ -2227,20 +2267,28 @@
       "setting-groups": [],
       "settings": [
         {
+          "default": "1",
+          "default-provenance": "approximated",
           "name": "password-clear-input",
-          "required": true
+          "required": false
         },
         {
+          "default": "disabled",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-protection",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-lower-lock",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-upper-lock",
-          "required": true
+          "required": false
         },
         {
           "name": "identity-eprom-file",
@@ -2449,20 +2497,28 @@
       "setting-groups": [],
       "settings": [
         {
+          "default": "1",
+          "default-provenance": "approximated",
           "name": "password-clear-input",
-          "required": true
+          "required": false
         },
         {
+          "default": "disabled",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-protection",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-lower-lock",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-upper-lock",
-          "required": true
+          "required": false
         },
         {
           "name": "identity-eprom-file",
@@ -2675,20 +2731,28 @@
       "setting-groups": [],
       "settings": [
         {
+          "default": "1",
+          "default-provenance": "approximated",
           "name": "password-clear-input",
-          "required": true
+          "required": false
         },
         {
+          "default": "disabled",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-protection",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-lower-lock",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-upper-lock",
-          "required": true
+          "required": false
         },
         {
           "name": "identity-eprom-file",
@@ -2901,20 +2965,28 @@
       "setting-groups": [],
       "settings": [
         {
+          "default": "1",
+          "default-provenance": "approximated",
           "name": "password-clear-input",
-          "required": true
+          "required": false
         },
         {
+          "default": "disabled",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-protection",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-lower-lock",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-upper-lock",
-          "required": true
+          "required": false
         },
         {
           "name": "identity-eprom-file",
@@ -3123,20 +3195,28 @@
       "setting-groups": [],
       "settings": [
         {
+          "default": "1",
+          "default-provenance": "approximated",
           "name": "password-clear-input",
-          "required": true
+          "required": false
         },
         {
+          "default": "disabled",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-protection",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-lower-lock",
-          "required": true
+          "required": false
         },
         {
+          "default": "unlocked",
+          "default-provenance": "approximated",
           "name": "rom-at29c040a-upper-lock",
-          "required": true
+          "required": false
         },
         {
           "name": "identity-eprom-file",

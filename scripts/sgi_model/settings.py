@@ -193,6 +193,20 @@ DEFAULT_BASIS = {
         "The device property's own default, off. The setting is a model "
         "capability, not hardware (hardware/odyssey.rst, "
         "hardware/kona.rst)."),
+    "password-clear-input": (
+        "The level of the IRIX boots that carry the option, so an "
+        "approximation; whether the O2 fits the input, and its level, is "
+        "unknown (hardware/mace.rst)."),
+    "rom-at29c040a-protection": (
+        "The shipped Atmel part has protection off (hardware/at29c040a.rst), "
+        "but the board's own power-up state is unknown, so an "
+        "approximation."),
+    "rom-at29c040a-lower-lock": (
+        "The state every working O2 boot has used, so an approximation; the "
+        "board's lock states are unknown (hardware/at29c040a.rst)."),
+    "rom-at29c040a-upper-lock": (
+        "The state every working O2 boot has used, so an approximation; the "
+        "board's lock states are unknown (hardware/at29c040a.rst)."),
     "origin300-l1cmd-compat": (
         "The machine property's own default, off; the commands it "
         "enables are an approximation (hardware/l1.rst)."),
@@ -236,6 +250,11 @@ def default_provenance(product: str, name: str, value: str) -> str:
     if name in ("flash-select", "flash-strap", "debug-switches",
                 "origin300-l1cmd-compat", "l1-controller", "l2-controller",
                 "gpu"):
+        return "approximated"
+    # The state every working O2+ IRIX boot has used; the fitted one is unknown.
+    if name in ("password-clear-input", "rom-at29c040a-protection",
+                "rom-at29c040a-lower-lock",
+                "rom-at29c040a-upper-lock"):
         return "approximated"
     raise KeyError(f"no basis for the default of {name} on {product}")
 
@@ -389,10 +408,10 @@ def offering_settings(offering: dict, topology: dict,
                 name, default="on" if flash.get(name[6:]) else "off"))
         chosen += prid_entries()
     elif product in ("o2", "o2plus"):
-        chosen += [_entry("password-clear-input", required=True),
-                   _entry("rom-at29c040a-protection", required=True),
-                   _entry("rom-at29c040a-lower-lock", required=True),
-                   _entry("rom-at29c040a-upper-lock", required=True),
+        chosen += [_entry("password-clear-input", default="1"),
+                   _entry("rom-at29c040a-protection", default="disabled"),
+                   _entry("rom-at29c040a-lower-lock", default="unlocked"),
+                   _entry("rom-at29c040a-upper-lock", default="unlocked"),
                    _entry("identity-eprom-file")]
         if part != "R12000":
             # Optional; the CPU property's own default, on, is the shipped
