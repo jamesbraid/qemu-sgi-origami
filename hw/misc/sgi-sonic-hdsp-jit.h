@@ -55,6 +55,8 @@ void sonic_dsp_jit_take_owed(SonicDspJit *j);
 uint64_t sonic_dsp_jit_steps(SonicDspJit *j);
 /* Compiled blocks dispatched, the run loop's unit of work. */
 uint64_t sonic_dsp_jit_blocks(SonicDspJit *j);
+/* Blocks compiled, counted for the x-compiles property. */
+uint64_t sonic_dsp_jit_compiles(SonicDspJit *j);
 /* Time is counted from the cycle count: a new budget replaces the overrun. */
 void sonic_dsp_jit_set_budget_absolute(SonicDspJit *j, bool on);
 void sonic_dsp_jit_set_idle_skip(SonicDspJit *j, bool on);

@@ -2936,6 +2936,77 @@ static void test_exact_goal_fit(void)
 }
 
 /*
+ * Runs cut at 40 different points of a loop of two blocks compile those two
+ * blocks: the instructions after a cut are stepped to the end of the block
+ * the cut fell in. Each cut point used to compile a block of its own.
+ */
+static void test_exact_cut_compiles(void)
+{
+    Card c;
+    uint32_t prog[64];
+    unsigned i = 0;
+    uint64_t compiles;
+
+    if (!have_jit()) {
+        return;
+    }
+    while (i < 48) {
+        prog[i++] = 0x000008;                       /* inc a */
+    }
+    prog[i++] = JMP(0x100);
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, prog, i);
+    compiles = dsp_u64(&c, 0, "x-compiles");
+    for (unsigned n = 0; n < 40; n++) {
+        qtest_clock_step(c.qts, 37 * 1000);
+    }
+    compiles = dsp_u64(&c, 0, "x-compiles") - compiles;
+    g_test_message("blocks compiled: %" PRIu64, compiles);
+    g_assert_cmpuint(compiles, <=, 2);
+    card_quit(&c);
+}
+
+/*
+ * A poll loop that falls out of a block a timer event cut is a loop again
+ * once it branches back: its passes run compiled, not stepped.
+ */
+static void test_exact_cut_loop(void)
+{
+    Card c;
+    uint32_t prog[64];
+    unsigned i = 0, loop;
+    uint64_t steps;
+
+    if (!have_jit()) {
+        return;
+    }
+    PUT_QQ(prog, i, X_TLR0, 0);
+    PUT_QQ(prog, i, X_TCPR0, 4);
+    PUT_QQ(prog, i, X_TCSR0, 0x5);              /* TE, TCIE: an event */
+    while (i < 26) {
+        prog[i++] = 0x000008;                   /* inc a */
+    }
+    loop = i;
+    prog[i++] = 0x5cf000;                       /* L: move y:$10,a1 */
+    prog[i++] = 0x10;
+    prog[i++] = 0x0acc00;                       /* jclr #0,a1,L */
+    prog[i++] = 0x100 + loop;
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    card_boot(&c);
+    dsp_release(&c, 0);
+    dsp_boot(&c, 0, 0x100, prog, i);
+    qtest_clock_step(c.qts, 100 * 1000);
+    steps = hdsp_u64(&c, "x-dsp-steps");
+    qtest_clock_step(c.qts, 1000 * 1000);
+    steps = hdsp_u64(&c, "x-dsp-steps") - steps;
+    g_test_message("steps in 1 ms of polling: %" PRIu64, steps);
+    g_assert_cmpuint(steps, <, 100);
+    card_quit(&c);
+}
+
+/*
  * Four cores trade timer counts through the shared RAM at different paces,
  * DSP 0 drives IRQC edges into DSP 3's loop, then three park until DSP 0 is
  * done: what each saw, and each core's clock mid-run, are the same on one,
@@ -7145,6 +7216,9 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-hdsp/exact/fit-steps", test_exact_fit_steps);
     qtest_add_func("/sgi-sonic-hdsp/exact/rep-event", test_exact_rep_event);
     qtest_add_func("/sgi-sonic-hdsp/exact/goal-fit", test_exact_goal_fit);
+    qtest_add_func("/sgi-sonic-hdsp/exact/cut-compiles",
+                   test_exact_cut_compiles);
+    qtest_add_func("/sgi-sonic-hdsp/exact/cut-loop", test_exact_cut_loop);
     qtest_add_func("/sgi-sonic-hdsp/exact/workers", test_exact_workers);
     qtest_add_func("/sgi-sonic-hdsp/exact/card-thread",
                    test_exact_card_thread);
