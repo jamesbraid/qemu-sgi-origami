@@ -132,6 +132,7 @@ struct SGIMACEState {
     bool aic_pci_diagnostic;
     bool o2_storage_diagnostic;
     bool pio_byte_test;
+    bool option_slot;
     bool cpu_big_endian;
     bool identity_diagnostic;
     bool misc_word_pio;
@@ -437,12 +438,20 @@ static bool mace_pci_onboard_aic(SGIMACEState *s, uint32_t addr)
            dev && object_dynamic_cast(OBJECT(dev), "aic7880");
 }
 
-static bool mace_pci_unused_aic_region(SGIMACEState *s, uint32_t addr)
+/* The card in the O2's one PCI option slot, device 3 on bus 0. */
+static bool mace_pci_option_card(SGIMACEState *s, uint32_t addr)
+{
+    return s->option_slot && !(addr >> 16) &&
+           PCI_SLOT((addr >> 8) & 0xff) == 3 &&
+           mace_pci_config_claimed(s, addr);
+}
+
+static bool mace_pci_unused_region(SGIMACEState *s, uint32_t addr)
 {
     PCIDevice *dev;
     unsigned reg = addr & 0xfc;
 
-    if (!mace_pci_onboard_aic(s, addr)) {
+    if (!mace_pci_onboard_aic(s, addr) && !mace_pci_option_card(s, addr)) {
         return false;
     }
     dev = pci_find_device(PCI_HOST_BRIDGE(s)->bus,
@@ -573,12 +582,14 @@ static MemTxResult mace_pci_write(void *opaque, hwaddr offset, uint64_t value,
                                          addr & ~3U, 4);
             uint32_t next = (old & ~mask) | (value << shift);
 
-            if (mace_pci_onboard_aic(s, addr) && (next & 0xffb8)) {
+            if ((mace_pci_onboard_aic(s, addr) ||
+                 mace_pci_option_card(s, addr)) && (next & 0xffb8)) {
                 qemu_log_mask(LOG_UNIMP,
-                              "sgi-mace: unsupported AIC PCI COMMAND bits\n");
+                              "sgi-mace: unsupported PCI COMMAND bits\n");
                 return MEMTX_ERROR;
             }
             if ((next & 7) && !mace_pci_onboard_aic(s, addr) &&
+                !mace_pci_option_card(s, addr) &&
                 !(mace_pci_byte_test_card(s, addr) && (next & 7) <= 3)) {
                 qemu_log_mask(LOG_UNIMP,
                               "sgi-mace: PCI BAR and bus-master enables "
@@ -586,9 +597,10 @@ static MemTxResult mace_pci_write(void *opaque, hwaddr offset, uint64_t value,
                 return MEMTX_ERROR;
             }
         }
-        if (!mace_pci_unused_aic_region(s, addr) &&
+        if (!mace_pci_unused_region(s, addr) &&
             (((addr & 0xfc) >= 0x10 && (addr & 0xfc) < 0x28 &&
-             !((mace_pci_onboard_aic(s, addr) &&
+             !(mace_pci_option_card(s, addr) ||
+               (mace_pci_onboard_aic(s, addr) &&
                 ((addr & 0xfc) == 0x10 || (addr & 0xfc) == 0x14)) ||
                (mace_pci_byte_test_card(s, addr) &&
                 ((addr & 0xfc) == 0x10 || (addr & 0xfc) == 0x14)))) ||
@@ -1729,6 +1741,7 @@ static const Property mace_properties[] = {
     DEFINE_PROP_BOOL("pci-native-word-swap", SGIMACEState,
                      pci_native_word_swap, false),
     DEFINE_PROP_BOOL("pio-byte-test", SGIMACEState, pio_byte_test, false),
+    DEFINE_PROP_BOOL("option-slot", SGIMACEState, option_slot, false),
     DEFINE_PROP_BOOL("cpu-big-endian", SGIMACEState, cpu_big_endian, true),
     DEFINE_PROP_BOOL("identity-diagnostic", SGIMACEState,
                      identity_diagnostic, false),

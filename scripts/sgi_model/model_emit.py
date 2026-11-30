@@ -1557,6 +1557,19 @@ def _ip30_board_slots(result: dict) -> list[dict]:
              _IP30_PCI_CAGE)]
 
 
+# The O2's one PCI option slot is device 3 on the MACE bus; the one product
+# is the card the model has been run with, not a limit on what PCI accepts.
+_IP32_PCI_OPTION_SLOT = {
+    "name": "pci",
+    "description": "the O2's PCI option slot, PCI device 3",
+    "placement": [{"name": "bus", "value": "mace.0"},
+                  {"name": "addr", "value": "3"}],
+    "products": [{
+        "product": "lsi53c810", "kind": "device", "device": "lsi53c810",
+        "description": "an LSI 53C810 PCI SCSI card", "properties": []}],
+}
+
+
 def _board_slots_for(result: dict) -> list[dict]:
     """The slots of one rendered topology that take a board other than a
     graphics pipe: the BaseIO slot, whose card QEMU builds before any
@@ -1564,6 +1577,8 @@ def _board_slots_for(result: dict) -> list[dict]:
     empty XIO slots, which take each XIO card by -device slot=NAME."""
     if result["generation"] == "ip30":
         return _ip30_board_slots(result)
+    if result["generation"] == "ip32":
+        return [_IP32_PCI_OPTION_SLOT]
     slots = []
     for board in result["io-boards"]:
         preset = board.get("preset")

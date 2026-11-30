@@ -523,8 +523,9 @@ controllers report their own SCSI ID as 0 (:src:`dmesgd-5290 ahc0`),
 controllers report (:src:`dmesgd-5290 ahc0`) and the unit 15 above, *inferred*
 for the units between those seen. The upper end of ``aic0.0`` is the model's
 earlier limit, kept for want of a source that sets it, an *approximation*.
-A second device at one target is refused, as is any LUN but 0, unplugging, any
-other PCI device, and PCI and SCSI hotplug.
+A second device at one target is refused, as is any LUN but 0, unplugging, and
+PCI and SCSI hotplug. Other PCI devices are refused except the one option card
+(:ref:`sgi-ip32-pci-slot`).
 
 The CD-ROM's block length and INQUIRY text follow
 :doc:`hardware/scsi-cdrom`: the O2 PROM sets 512-byte blocks on any type-5
@@ -540,6 +541,27 @@ shows in ``info network`` and in packet captures.
 
 MACE's two serial ports take the first two ``-serial`` backends. The
 first is the console port. A third is refused.
+
+.. _sgi-ip32-pci-slot:
+
+PCI option slot
+===============
+
+The O2 has one PCI option board position, in the PCI tray
+(:src:`007-3275-003 p. 34, 43`), *established*. The product puts it at PCI
+device 3 of bus ``mace.0``, beside the AIC-7880s at devices 1 and 2: Linux and
+OpenBSD both number it so, *software expectation*. Its INTA is MACE input 2,
+CRIME bit 10, *established* (:ref:`sgi-mace-pci`). How the board wires IDSEL,
+and the slot's width and voltage, are *unknown*.
+
+``-device lsi53c810,bus=mace.0,addr=3`` fits a card; the catalogue offers the
+same as ``--board lsi53c810``. Any PCI function at device 3 is accepted
+except a bridge, so the one card is not limited to a SCSI controller, an
+*approximation* that only the LSI 53C810 has been run with. A second card,
+another device number, a bridge and hotplug are refused. The card masters
+the bus through the same views as the AIC-7880s (:ref:`sgi-mace-pci`). Only
+INTA is wired; a card that asserts INTB to INTD logs ``LOG_UNIMP`` and
+raises nothing, an *approximation* to the chip's inputs 5 to 7.
 
 .. _sgi-ip32-running:
 
@@ -709,8 +731,8 @@ Model limits
 ============
 
 - No stock PROM run or operating system boot is tested in this tree.
-- VICE, the parallel port, USB, the camera and video inputs, and PCI
-  expansion cards are not fitted.
+- VICE, the parallel port, USB, and the camera and video inputs are not
+  fitted. The PCI option slot takes one card (:ref:`sgi-ip32-pci-slot`).
 - Memory is a count of equal banks, all 128 MiB or all 32 MiB; mixed
   sizes are not modelled. ECC, cache incoherence and the board's DIMM
   wiring are not modelled. No stock PROM run at a size other than 1 GiB

@@ -69,6 +69,7 @@
 #define O2_PCI_LOW_IO 0x18000000ULL
 #define O2_AIC_PCI_VIEW 0x1a000000ULL
 #define O2_PCI_HIGH_VIEW 0x280000000ULL
+#define O2_OPTION_SLOT 3
 #define O2_MACE_BASE 0x1f000000ULL
 #define O2_ROM_BASE 0x1fc00000ULL
 #define O2_PRIVATE_SIZE 0x1008
@@ -1092,19 +1093,27 @@ static void o2_get_cpu_clock_hz(Object *obj, Visitor *v, const char *name,
 
 typedef struct O2PCIPopulation {
     O2MachineState *machine;
-    unsigned count;
     bool unexpected;
 } O2PCIPopulation;
+
+/* The one option card of the product's PCI slot: device 3, not a bridge. */
+static bool o2_is_option_card(O2MachineState *s, PCIDevice *dev)
+{
+    return s->product && PCI_SLOT(dev->devfn) == O2_OPTION_SLOT &&
+           pci_get_word(dev->config + PCI_CLASS_DEVICE) >> 8 !=
+           PCI_BASE_CLASS_BRIDGE;
+}
 
 static void o2_note_pci_device(PCIBus *bus, PCIDevice *dev, void *opaque)
 {
     O2PCIPopulation *population = opaque;
     O2MachineState *s = population->machine;
 
-    population->count++;
-    population->unexpected |=
-        dev != s->aic[0] && dev != s->aic[1] &&
-        (!s->mace_bank_dma_fixture || dev != s->mace_dma_card);
+    if (dev == s->aic[0] || dev == s->aic[1] ||
+        (s->mace_bank_dma_fixture && dev == s->mace_dma_card)) {
+        return;
+    }
+    population->unexpected |= !o2_is_option_card(s, dev);
 }
 
 static int o2_note_aic_child(DeviceState *dev, void *opaque)
@@ -1181,9 +1190,10 @@ static void o2_machine_init_done(Notifier *notifier, void *data)
 
     pci_for_each_device_under_bus(s->pci_bus, o2_note_pci_device,
                                   &population);
-    if (population.unexpected ||
-        population.count != 2 + !!s->mace_bank_dma_fixture) {
-        error_report("o2 does not support attached PCI devices");
+    if (population.unexpected) {
+        error_report(s->product ?
+                     "o2 takes one PCI option card at device 3, not a "
+                     "bridge" : "o2 does not support attached PCI devices");
         exit(1);
     }
     if (s->aic_pci_diagnostic || s->mace_bank_dma_fixture) {
@@ -2318,6 +2328,7 @@ static void o2_init(MachineState *machine)
     }
     object_property_add_child(OBJECT(machine), "mace", OBJECT(mace));
     qdev_prop_set_bit(mace, "aic-pci-diagnostic", s->aic_pci_diagnostic);
+    qdev_prop_set_bit(mace, "option-slot", s->product);
     qdev_prop_set_bit(mace, "pci-native-word-swap",
                      !s->aic_pci_diagnostic &&
                      !s->diagnostic_lower_pci_byte_identity);

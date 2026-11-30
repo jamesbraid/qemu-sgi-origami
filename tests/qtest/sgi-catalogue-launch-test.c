@@ -36,6 +36,8 @@ typedef struct Launch {
     int64_t memory_mib;
     /* With a disk on every target of every listed SCSI bus. */
     bool scsi_targets;
+    /* With the card the first board slot lists, placed as it says. */
+    bool board_card;
 } Launch;
 
 static QDict *topology_record(const char *name)
@@ -103,6 +105,20 @@ static char *first_pipe(QDict *graphics, int64_t nodes)
         return g_string_free(device, false);
     }
     return NULL;
+}
+
+/* The -device for the first board slot's first product, placed as listed. */
+static char *first_board_card(QDict *topology)
+{
+    QDict *slot = qobject_to(QDict, qlist_peek(
+        qdict_get_qlist(topology, "board-slots")));
+    QDict *product = qobject_to(QDict, qlist_peek(
+        qdict_get_qlist(slot, "products")));
+    GString *device = g_string_new(qdict_get_str(product, "device"));
+
+    append_properties(device, qdict_get_qlist(product, "properties"));
+    append_properties(device, qdict_get_qlist(slot, "placement"));
+    return g_string_free(device, false);
 }
 
 /*
@@ -467,6 +483,10 @@ static void test_launch(const void *opaque)
     append_networks(args, o, l->all_networks);
     if (l->scsi_targets) {
         append_scsi_targets(args, o);
+    }
+    if (l->board_card) {
+        g_ptr_array_add(args, g_strdup("-device"));
+        g_ptr_array_add(args, first_board_card(topology_record(topology)));
     }
     g_ptr_array_add(args, NULL);
 
@@ -860,6 +880,19 @@ int main(int argc, char **argv)
 
             l->offering = o;
             l->scsi_targets = true;
+            g_ptr_array_add(launches, l);
+            g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
+                         '-');
+            qtest_add_data_func(path, l, test_launch);
+        }
+        /* The O2's PCI option card launches where the catalogue puts it. */
+        if (g_str_has_prefix(qdict_get_str(o, "machine-options"), "o2")) {
+            Launch *l = g_new0(Launch, 1);
+            g_autofree char *path = g_strdup_printf(
+                "/sgi-catalogue-launch/%s/board-card", id);
+
+            l->offering = o;
+            l->board_card = true;
             g_ptr_array_add(launches, l);
             g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
                          '-');
