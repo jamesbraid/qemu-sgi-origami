@@ -127,6 +127,8 @@ struct SGIO2GBEState {
     Error *i2c_blocker;
     /* False until a damage pass has run since reset, load or a RAM remap. */
     bool damage_valid;
+    unsigned damage_gen;    /* counts invalidations, to catch one mid-pass */
+    uint32_t test_intervene;    /* qtest: act as a vCPU access in a pass */
     GPtrArray *logged;      /* RAM regions with dirty logging on */
     MemoryListener topology;
 };
@@ -254,12 +256,33 @@ static DirtyBitmapSnapshot *span_snapshot(GBEDirty *g, MemoryRegion *mr,
     return g->spans[g->n++].snap;
 }
 
+static void damage_invalidate(SGIO2GBEState *s)
+{
+    s->damage_valid = false;
+    s->damage_gen++;
+}
+
 /* A bank register can move RAM under the tiles with no write to it. */
 static void topology_commit(MemoryListener *l)
 {
-    SGIO2GBEState *s = container_of(l, SGIO2GBEState, topology);
+    damage_invalidate(container_of(l, SGIO2GBEState, topology));
+}
 
-    s->damage_valid = false;
+static void vertical_blank(SGIO2GBEState *s);
+
+/* qtest: what a vCPU access does while a snapshot waits without the BQL. */
+static void pass_intervene(SGIO2GBEState *s)
+{
+    uint32_t mode = s->test_intervene;
+
+    s->test_intervene = 0;
+    if (mode == 1) {
+        topology_commit(&s->topology);
+    } else if (mode == 2) {
+        /* A longer list, fetched by the real blank a register access runs. */
+        s->scan.frm[0] = (s->scan.frm[0] & ~(255u << 5)) | 200u << 5;
+        vertical_blank(s);
+    }
 }
 
 /*
@@ -307,7 +330,7 @@ static bool tile_dirty(SGIO2GBEState *s, GBEDirty *g, uint64_t addr,
  * resolver rejects.
  */
 static bool damage_rows(GBEScan *sc, unsigned h, uint16_t *const pages[2],
-                        unsigned long *rows)
+                        const unsigned count[2], unsigned long *rows)
 {
     unsigned xp = gbe_lo(sc->vt[1]), yp = gbe_hi(sc->vt[1]);
     unsigned producer, ph;
@@ -328,7 +351,7 @@ static bool damage_rows(GBEScan *sc, unsigned h, uint16_t *const pages[2],
         uint64_t height = sc->frm[1] >> 16;
 
         if (gbe_plane_held(sc, p) || !((p ? sc->ovr[1] : sc->frm[2]) & 1) ||
-            !sc->list_count[p]) {
+            !count[p]) {
             continue;
         }
         if (!width || depth == 3) {
@@ -352,7 +375,7 @@ static bool damage_rows(GBEScan *sc, unsigned h, uint16_t *const pages[2],
                      c++) {
                     uint64_t idx = l / 128 * tiles + c;
 
-                    if (idx >= sc->list_count[p]) {
+                    if (idx >= count[p]) {
                         return false;
                     }
                     if ((pages[p][idx] >> (l % 128 / 8)) & 1) {
@@ -373,7 +396,9 @@ static void damage_pass(SGIO2GBEState *s, bool full)
 {
     SGIScanout *so = &s->scanout;
     GBEScan *sc = &s->scan;
-    unsigned h = so->mode.height, n = sc->list_count[0] + sc->list_count[1];
+    unsigned count[2] = { sc->list_count[0], sc->list_count[1] };
+    unsigned h = so->mode.height, n = count[0] + count[1];
+    unsigned gen = s->damage_gen;
     unsigned xp = gbe_lo(sc->vt[1]), yp = gbe_hi(sc->vt[1]);
     GBEDirty g = { .span = qemu_target_page_size() * BITS_PER_LONG };
     g_autofree uint16_t *pages = NULL;
@@ -387,14 +412,17 @@ static void damage_pass(SGIO2GBEState *s, bool full)
     g.spans = g_new0(GBESpan, 2 * n + 4);
     pages = g_new0(uint16_t, n + 1);
     list[0] = pages;
-    list[1] = pages + sc->list_count[0];
+    list[1] = pages + count[0];
     full |= !s->damage_valid || !xp || !yp ||
             sc->plane_fault[0] || sc->plane_fault[1] || sc->did_fault;
     for (unsigned p = 0; p < 2; p++) {
         if (gbe_plane_held(sc, p) || !((p ? sc->ovr[1] : sc->frm[2]) & 1)) {
             continue;
         }
-        for (unsigned i = 0; i < sc->list_count[p]; i++) {
+        if (s->test_intervene) {
+            pass_intervene(s);
+        }
+        for (unsigned i = 0; i < count[p]; i++) {
             mask = 0;
             if (sc->lists[p][i] &&
                 !tile_dirty(s, &g, (uint64_t)sc->lists[p][i] << 16, &mask)) {
@@ -408,11 +436,16 @@ static void damage_pass(SGIO2GBEState *s, bool full)
 
         full |= !tile_dirty(s, &g, did << 16, &mask) || mask;
     }
-    s->damage_valid = true;
+    /* An invalidation while the snapshots waited leaves this pass stale. */
+    if (s->damage_gen == gen) {
+        s->damage_valid = true;
+    } else {
+        full = true;
+    }
     full |= g.fresh;
     if (!full) {
         rows = bitmap_new(h);
-        full = !damage_rows(sc, h, list, rows);
+        full = !damage_rows(sc, h, list, count, rows);
     }
     for (unsigned i = 0; i < g.n; i++) {
         g_free(g.spans[i].snap);
@@ -1165,7 +1198,7 @@ static void reset_enter(Object *obj, ResetType type)
     memset(s->scan.did_valid, 0, sizeof(s->scan.did_valid));
     s->scan.fetched_did = s->frames = s->fraction = s->palette_pending = 0;
     s->scan.did_fault = s->frame_lock_pending = s->stereo = false;
-    s->damage_valid = false;
+    damage_invalidate(s);
     s->last_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     for (unsigned i = 0; i < 2; i++) {
         bitbang_i2c_interface *b = &s->i2c[i];
@@ -1199,7 +1232,7 @@ static int post_load(void *opaque, int version)
 {
     SGIO2GBEState *s = opaque;
     s->scan.invalid_timing_reported = 0;
-    s->damage_valid = false;
+    damage_invalidate(s);
     if (s->scan.list_count[0] > GBE_LIST_ENTRIES ||
         s->scan.list_count[1] > GBE_LIST_ENTRIES ||
         (gbe_plane_held(&s->scan, 0) && s->scan.list_count[0]) ||
@@ -1382,13 +1415,15 @@ static void init(Object *obj)
         bitbang_i2c_init(&s->i2c[i], s->buses[i]);
         s->i2c[i].current_addr = -1;
     }
-    /* Read-only counters for qtests, not device state. */
+    /* Counters and a fault-injection hook for qtests, not device state. */
     object_property_add_uint64_ptr(obj, "x-test-frame-count", &s->frames,
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-timer-ticks", &s->timer_ticks,
                                    OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "x-test-rows-resolved",
                                    &s->rows_resolved, OBJ_PROP_FLAG_READ);
+    object_property_add_uint32_ptr(obj, "x-test-pass-intervene",
+                                   &s->test_intervene, OBJ_PROP_FLAG_READWRITE);
 }
 
 static void finalize(Object *obj)
