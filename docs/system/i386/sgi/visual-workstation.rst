@@ -46,6 +46,10 @@ table at the end of each page lists each with what would settle it.
   platform code for the machine (kernels 2.2 to 3.14, "Linux"), SGI's Windows
   NT 4.0 hardware abstraction layer revision 1.3 (the "HAL"), SGI's drivers
   and the system firmware (the "PROM") do.
+- The chips repository's ``software/visws/hal-builds/xp-2223.md`` and the
+  ``HR-PWR-05`` row of ``software/visws/hal-requirements.md`` at chips
+  ``88df3b2a``: the reading of the pre-release Windows XP build 2223 HAL and
+  its comparison with the Windows 2000 SP4 and NT 4.0 HALs.
 - The cobalt repository (``github.com/jamesbraid/cobalt``) at commit
   ``1cc0cc99f375``: the graphics windows, and the hardware export of one
   running 320 that ran PROM 1.1005 (the "registry export").
@@ -1107,9 +1111,9 @@ load 120 to 430). The model must not repeat the line's
 message ahead of the second stage's vector: see the sequence in
 :ref:`sgi-visws-cobalt`. The build 2223 pre-release Windows XP HAL does the
 same on IRQ 9 and also registers a power-state handler with
-``ZwPowerInformation(6, ...)`` (*software expectation*, chips xp-2223 record).
-The Windows 2000 SP4 HAL registers one too (*software expectation*, same
-record).
+``ZwPowerInformation(6, ...)`` (*software expectation*, chips ``88df3b2a``,
+``software/visws/hal-builds/xp-2223.md``, for that build alone). The Windows
+2000 SP4 HAL registers one too (*software expectation*, same record).
 
 The model powers the machine off on the write of ``0x2000`` to the control
 word, whether or not the special cycle follows (*approximation*; enough
@@ -1207,6 +1211,20 @@ HAL's single write are stated). It does not reset on Cobalt ``+0x18`` bit 0
 (:ref:`sgi-visws-cobalt`). It returns every device to its reset values,
 which are *unknown* (see the chip pages), and the processors to their reset
 state at ``0xfffffff0``.
+
+The kernel's call into the HAL to halt, power off or restart,
+``HalReturnToFirmware``, takes an action from 0 to 3. In NT 4.0's HAL action 0
+executes one ``hlt`` and returns, so NT 4.0 stops, action 1 powers off and
+actions 2 and 3 restart. In the Windows 2000 SP4 HAL and the HAL of the
+pre-release Windows XP build 2223, action 0 no longer halts: actions 0, 2 and 3
+take one path (display ownership, a helper that probably commits the
+firmware variables, and a reboot helper), and only action 1 powers off (*software expectation*, chips ``88df3b2a``, ``HR-PWR-05`` and
+``software/visws/hal-builds/xp-2223.md``; for XP this is the pre-release build
+2223 alone, not shipped XP). Only NT 4.0 halts, then, and the other two HALs
+restart the machine on action 0. That the reboot helper writes 6 to ``0xcf9``
+as NT 4.0's reboot routine does is *inferred*: the record reads the helper's
+address and not its port writes. The model needs no state for any action: a
+halt is the processor's own ``hlt`` and a restart is the reset above.
 
 Flash
 =====
