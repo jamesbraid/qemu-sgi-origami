@@ -13,6 +13,7 @@
 #include "hw/core/sysbus.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/irq.h"
+#include "hw/display/sgi/gbe-regs.h"
 #include "hw/display/sgi/gbe-scan.h"
 #include "hw/display/sgi/scanout.h"
 #include "hw/i2c/bitbang_i2c.h"
@@ -49,11 +50,52 @@ static const QAPITypeInfo dma_view_type_info = {
     .lookup = &dma_view_lookup,
 };
 
-#define FREEZE BIT(31)
-#define FIELDS 0xffffffu
-#define GBE_RGB_MASK 0xffffff00u
+#define FREEZE R_GBE_VT_XY_FREEZE_MASK
+/* Two 12-bit fields: every timing and video-capture pair register. */
+#define FIELDS (R_GBE_VT_XY_Y_MASK | R_GBE_VT_XY_X_MASK)
+#define GBE_RGB_MASK \
+    (R_GBE_CMAP_R_MASK | R_GBE_CMAP_G_MASK | R_GBE_CMAP_B_MASK)
+/* Also applied to the INHWCTRL words, whose undefined bits the model keeps. */
 #define POINTER 0xffffffe1u
-#define DID_MASK 0x1ffffu
+#define DID_MASK \
+    (R_GBE_DID_CONTROL_DMA_ENABLE_MASK | R_GBE_DID_CONTROL_DID_BASE_MASK)
+#define WID_MASK \
+    (R_GBE_WID_BUF_MASK | R_GBE_WID_TYP_MASK | R_GBE_WID_CM_MASK | \
+     R_GBE_WID_GM_MASK | R_GBE_WID_AUX_MASK)
+#define VT_FLAGS_MASK \
+    (R_GBE_VT_FLAGS_VERTICAL_INVERT_MASK | \
+     R_GBE_VT_FLAGS_VERTICAL_FORCED_LOW_MASK | \
+     R_GBE_VT_FLAGS_HORIZONTAL_INVERT_MASK | \
+     R_GBE_VT_FLAGS_HORIZONTAL_FORCED_LOW_MASK | \
+     R_GBE_VT_FLAGS_COMPOSITE_SYNC_HIGH_MASK | \
+     R_GBE_VT_FLAGS_SYNC_LOW_MASK | R_GBE_VT_FLAGS_STEREO_FORCED_HIGH_MASK)
+#define I2C_LINES (R_GBE_I2C_SDC_MASK | R_GBE_I2C_SDA_MASK)
+#define CRS_CTL_MASK (R_GBE_CRS_CTL_ENABLE_MASK | R_GBE_CRS_CTL_CROSSHAIR_MASK)
+#define PLL_STATUS \
+    (R_GBE_DOTCLOCK_OUT_OF_LOCK_MASK | R_GBE_DOTCLOCK_OUT_OF_RANGE_MASK)
+#define DOTCLOCK_WRITE \
+    (R_GBE_DOTCLOCK_RUN_MASK | R_GBE_DOTCLOCK_P_MASK | \
+     R_GBE_DOTCLOCK_N_MINUS_1_MASK | R_GBE_DOTCLOCK_M_MINUS_1_MASK)
+#define SYSCLK_CONTROLS \
+    (R_GBE_SYSCLK_TM_MASK | R_GBE_SYSCLK_VOLTAGE_GAIN_MASK | \
+     R_GBE_SYSCLK_CURRENT_GAIN_MASK | R_GBE_SYSCLK_DIVIDER_MASK)
+/* Aux pin i is the i-th data and output-enable pair, ten pairs in all. */
+#define AUX_PINS MAKE_64BIT_MASK(R_GBE_CTRLSTAT_IO0_DATA_SHIFT, 20)
+#define AUX_DATA(i) BIT(R_GBE_CTRLSTAT_IO0_DATA_SHIFT + 2 * (i))
+#define AUX_OE_N(i) BIT(R_GBE_CTRLSTAT_IO0_OE_N_SHIFT + 2 * (i))
+#define CTRLSTAT_WRITE \
+    (R_GBE_CTRLSTAT_PCLK_SELECT_MASK | R_GBE_CTRLSTAT_CSYNC_POLARITY_MASK | \
+     R_GBE_CTRLSTAT_HALF_PHASE_MASK | AUX_PINS)
+/* One past the last word of each register block the model dispatches. */
+#define VT_END (A_GBE_VC_START_XY + 4)
+#define OVR_END (A_GBE_OVR_CONTROL + 4)
+#define FRM_END (A_GBE_FRM_CONTROL + 4)
+#define DID_END (A_GBE_DID_CONTROL + 4)
+#define WID_END (A_GBE_WID + GBE_WID_COUNT * GBE_WID_STRIDE)
+#define CMAP_END (A_GBE_CMAP + GBE_CMAP_COUNT * GBE_CMAP_STRIDE)
+#define GMAP_END (A_GBE_GMAP + GBE_GMAP_COUNT * GBE_GMAP_STRIDE)
+#define CRS_END (A_GBE_CRS_CM + GBE_CRS_CM_COUNT * GBE_CRS_CM_STRIDE)
+#define GLY_END (A_GBE_CRS_GLY + GBE_CRS_GLY_COUNT * GBE_CRS_GLY_STRIDE)
 #define TIMING_COUNT 10
 
 /* SysBus IRQs 0..3 are one-shot CRIME cause events, not held levels. */
@@ -361,9 +403,10 @@ static void damage_pass(SGIO2GBEState *s, bool full)
             list[p][i] = mask;
         }
     }
-    if (sc->fetched_did & BIT(16)) {
-        full |= !tile_dirty(s, &g, (uint64_t)(sc->fetched_did & 65535) << 16,
-                            &mask) || mask;
+    if (sc->fetched_did & R_GBE_DID_CONTROL_DMA_ENABLE_MASK) {
+        uint64_t did = sc->fetched_did & R_GBE_DID_CONTROL_DID_BASE_MASK;
+
+        full |= !tile_dirty(s, &g, did << 16, &mask) || mask;
     }
     s->damage_valid = true;
     full |= g.fresh;
@@ -414,7 +457,7 @@ static void vertical_blank(SGIO2GBEState *s)
 /* Rational clocks retain sub-dot phase without accumulating rounded periods. */
 static uint64_t clock_rate(SGIO2GBEState *s, uint64_t *den)
 {
-    unsigned source = s->ctrl >> 28 & 3;
+    unsigned source = FIELD_EX32(s->ctrl, GBE_CTRLSTAT, PCLK_SELECT);
     uint64_t num;
 
     *den = 1;
@@ -422,9 +465,10 @@ static uint64_t clock_rate(SGIO2GBEState *s, uint64_t *den)
         return source == 0 ? s->ttl_hz : source == 1 ?
                s->differential_hz : 0;
     }
-    *den = (((s->dot >> 8) & 63) + 1) << ((s->dot >> 14) & 3);
-    num = s->reference_hz * ((s->dot & 255) + 1);
-    if (!(s->dot & BIT(20)) || (s->dot & (3u << 22))) {
+    *den = (FIELD_EX32(s->dot, GBE_DOTCLOCK, N_MINUS_1) + 1)
+           << FIELD_EX32(s->dot, GBE_DOTCLOCK, P);
+    num = s->reference_hz * (FIELD_EX32(s->dot, GBE_DOTCLOCK, M_MINUS_1) + 1);
+    if (!(s->dot & R_GBE_DOTCLOCK_RUN_MASK) || (s->dot & PLL_STATUS)) {
         *den = 1;
         return 0;
     }
@@ -441,14 +485,15 @@ static uint64_t clock_rate(SGIO2GBEState *s, uint64_t *den)
 
 static void pll_status(SGIO2GBEState *s)
 {
-    uint64_t num = s->reference_hz * ((s->dot & 255) + 1);
-    unsigned den = ((s->dot >> 8) & 63) + 1;
+    uint64_t num = s->reference_hz *
+                   (FIELD_EX32(s->dot, GBE_DOTCLOCK, M_MINUS_1) + 1);
+    unsigned den = FIELD_EX32(s->dot, GBE_DOTCLOCK, N_MINUS_1) + 1;
 
-    s->dot &= ~(3u << 22);
+    s->dot &= ~PLL_STATUS;
     if (num < 80000000ull * den || num > 220000000ull * den) {
-        s->dot |= 3u << 22;
-    } else if (!(s->dot & BIT(20))) {
-        s->dot |= BIT(23);
+        s->dot |= PLL_STATUS;
+    } else if (!(s->dot & R_GBE_DOTCLOCK_RUN_MASK)) {
+        s->dot |= R_GBE_DOTCLOCK_OUT_OF_LOCK_MASK;
     }
 }
 
@@ -468,13 +513,17 @@ static void outputs(SGIO2GBEState *s)
         levels[5] = in_signal(s, 11, y, yp);
         levels[6] = in_signal(s, 12, x, xp);
     }
-    levels[0] = !(control & 2) && (levels[0] ^ !!(control & 1));
-    levels[1] = !(control & 8) && (levels[1] ^ !!(control & 4));
-    levels[7] = s->stereo || (control & 64);
-    levels[8] = !!(s->ctrl & BIT(26));
+    levels[0] = !(control & R_GBE_VT_FLAGS_VERTICAL_FORCED_LOW_MASK) &&
+                (levels[0] ^ !!(control & R_GBE_VT_FLAGS_VERTICAL_INVERT_MASK));
+    levels[1] = !(control & R_GBE_VT_FLAGS_HORIZONTAL_FORCED_LOW_MASK) &&
+                (levels[1] ^
+                 !!(control & R_GBE_VT_FLAGS_HORIZONTAL_INVERT_MASK));
+    levels[7] = s->stereo || (control & R_GBE_VT_FLAGS_STEREO_FORCED_HIGH_MASK);
+    levels[8] = !!(s->ctrl & R_GBE_CTRLSTAT_HALF_PHASE_MASK);
     /* Composite sync uses its independently programmed force controls. */
-    levels[9] = (control & 16) || (!(control & 32) &&
-                                  (levels[0] ^ levels[1]));
+    levels[9] = (control & R_GBE_VT_FLAGS_COMPOSITE_SYNC_HIGH_MASK) ||
+                (!(control & R_GBE_VT_FLAGS_SYNC_LOW_MASK) &&
+                 (levels[0] ^ levels[1]));
     for (unsigned i = 0; i < TIMING_COUNT; i++) {
         qemu_set_irq(s->timing[i], levels[i]);
     }
@@ -721,24 +770,23 @@ static void i2c_migration(SGIO2GBEState *s)
 static void i2c_write(SGIO2GBEState *s, unsigned bus, uint8_t value)
 {
     bitbang_i2c_interface *b = &s->i2c[bus];
-    unsigned lines = ~value & 3;
-    if (!(lines & 2)) {
+    unsigned lines = ~value & I2C_LINES;
+    if (!(lines & R_GBE_I2C_SDC_MASK)) {
         bitbang_i2c_set(b, BITBANG_I2C_SCL, 0);
     }
-    bitbang_i2c_set(b, BITBANG_I2C_SDA, lines & 1);
-    if (lines & 2) {
+    bitbang_i2c_set(b, BITBANG_I2C_SDA, lines & R_GBE_I2C_SDA_MASK);
+    if (lines & R_GBE_I2C_SDC_MASK) {
         bitbang_i2c_set(b, BITBANG_I2C_SCL, 1);
     }
-    s->i2c_latch[bus] = value & 3;
+    s->i2c_latch[bus] = value & I2C_LINES;
     i2c_migration(s);
 }
 
 static void aux_outputs(SGIO2GBEState *s)
 {
     for (unsigned i = 0; i < 10; i++) {
-        qemu_set_irq(s->aux_out[i * 2], !!(s->ctrl & BIT(6 + 2 * i)));
-        qemu_set_irq(s->aux_out[i * 2 + 1],
-                     !(s->ctrl & BIT(7 + 2 * i)));
+        qemu_set_irq(s->aux_out[i * 2], !!(s->ctrl & AUX_DATA(i)));
+        qemu_set_irq(s->aux_out[i * 2 + 1], !(s->ctrl & AUX_OE_N(i)));
     }
 }
 
@@ -758,67 +806,70 @@ static uint64_t read_reg(void *opaque, hwaddr addr, unsigned size)
 {
     SGIO2GBEState *s = opaque;
     unsigned index;
-    if (addr == 0x80000 || addr == 0x80004) {
-        return s->vc[(addr - 0x80000) / 4];
+    if (addr == A_GBE_VC_0 || addr == A_GBE_VC_1) {
+        return s->vc[(addr - A_GBE_VC_0) / 4];
     }
     sync_clock(s, true);
     arm(s);
-    if (addr >= 0x10000 && addr < 0x10050) {
-        return s->scan.vt[(addr - 0x10000) / 4];
+    if (addr >= A_GBE_VT_XY && addr < VT_END) {
+        return s->scan.vt[(addr - A_GBE_VT_XY) / 4];
     }
-    if (addr >= 0x20000 && addr < 0x2000c) {
-        return s->scan.ovr[(addr - 0x20000) / 4];
+    if (addr >= A_GBE_OVR_WIDTH_TILE && addr < OVR_END) {
+        return s->scan.ovr[(addr - A_GBE_OVR_WIDTH_TILE) / 4];
     }
-    if (addr >= 0x30000 && addr < 0x30010) {
-        return s->scan.frm[(addr - 0x30000) / 4];
+    if (addr >= A_GBE_FRM_SIZE_TILE && addr < FRM_END) {
+        return s->scan.frm[(addr - A_GBE_FRM_SIZE_TILE) / 4];
     }
-    if (addr >= 0x40000 && addr < 0x40008) {
-        return s->scan.did[(addr - 0x40000) / 4];
+    if (addr >= A_GBE_DID_INHWCTRL && addr < DID_END) {
+        return s->scan.did[(addr - A_GBE_DID_INHWCTRL) / 4];
     }
-    if (addr >= 0x48000 && addr < 0x48080) {
-        index = (addr - 0x48000) / 4;
+    if (addr >= A_GBE_WID && addr < WID_END) {
+        index = (addr - A_GBE_WID) / 4;
         gbe_table_input(&s->scan.wid_written[index], "uninitialized WID");
         return s->scan.wid[index];
     }
-    if (addr >= 0x50000 && addr < 0x54800) {
-        index = (addr - 0x50000) / 4;
+    if (addr >= A_GBE_CMAP && addr < CMAP_END) {
+        index = (addr - A_GBE_CMAP) / 4;
         gbe_table_input(&s->scan.cmap_written[index],
                         "uninitialized color-map entry");
         return s->scan.cmap[index];
     }
-    if (addr >= 0x60000 && addr < 0x60400) {
-        index = (addr - 0x60000) / 4;
+    if (addr >= A_GBE_GMAP && addr < GMAP_END) {
+        index = (addr - A_GBE_GMAP) / 4;
         gbe_table_input(&s->scan.gmap_written[index],
                         "uninitialized gamma entry");
         return s->scan.gmap[index];
     }
-    if (addr >= 0x70000 && addr < 0x70014) {
-        return s->scan.crs[(addr - 0x70000) / 4];
+    if (addr >= A_GBE_CRS_POS && addr < CRS_END) {
+        return s->scan.crs[(addr - A_GBE_CRS_POS) / 4];
     }
-    if (addr >= 0x78000 && addr < 0x78100) {
-        return s->scan.glyph[(addr - 0x78000) / 4];
+    if (addr >= A_GBE_CRS_GLY && addr < GLY_END) {
+        return s->scan.glyph[(addr - A_GBE_CRS_GLY) / 4];
     }
     switch (addr) {
-    case 0: {
-        uint32_t result = s->ctrl | (s->sense ? BIT(4) : 0);
+    case A_GBE_CTRLSTAT: {
+        uint32_t result = s->ctrl |
+                          (s->sense ? R_GBE_CTRLSTAT_MONITOR_SENSE_MASK : 0);
         for (unsigned i = 0; i < 10; i++) {
-            if (s->ctrl & BIT(7 + 2 * i)) {
-                result &= ~BIT(6 + 2 * i);
-                result |= !!(s->aux_in & BIT(i)) << (6 + 2 * i);
+            if (s->ctrl & AUX_OE_N(i)) {
+                result &= ~AUX_DATA(i);
+                result |= !!(s->aux_in & BIT(i)) <<
+                          (R_GBE_CTRLSTAT_IO0_DATA_SHIFT + 2 * i);
             }
         }
         return result;
     }
-    case 4: return s->dot;
-    case 8:
-    case 0x10: {
-        unsigned bus = addr == 8 ? 0 : 1;
+    case A_GBE_DOTCLOCK: return s->dot;
+    case A_GBE_I2C:
+    case A_GBE_I2CFP: {
+        unsigned bus = addr == A_GBE_I2C ? 0 : 1;
         bitbang_i2c_interface *b = &s->i2c[bus];
-        return (~((b->last_clock << 1) | (b->last_data & b->device_out))) & 3;
+        return (~((b->last_clock << R_GBE_I2C_SDC_SHIFT) |
+                  (b->last_data & b->device_out))) & I2C_LINES;
     }
-    case 0xc: return s->sysclk;
-    case 0x14: return 0x666;
-    case 0x58000:
+    case A_GBE_SYSCLK: return s->sysclk;
+    case A_GBE_DEVICE_ID: return GBE_DEVICE_ID_VALUE;
+    case A_GBE_CMAP_FIFO:
         /*
          * Both revisions count free entries of the 64-entry FIFO, as the
          * GBE specification describes. They differ only when it is empty:
@@ -834,8 +885,10 @@ static uint64_t read_reg(void *opaque, hwaddr addr, unsigned size)
          * value, 0 or 63. No drain rate is documented, so blanking-only
          * draining, a partly full queue and overflow are not modeled.
          */
-        return s->revision < 2 ? (64 - s->palette_pending) & 63 :
-                                 MIN(64 - s->palette_pending, 63);
+        return s->revision < 2 ?
+               (GBE_CMAP_FIFO_DEPTH_REV1 - s->palette_pending) &
+               R_GBE_CMAP_FIFO_FREE_MASK :
+               MIN(GBE_CMAP_FIFO_DEPTH_REV1 - s->palette_pending, 63);
     default:
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sgi-o2-gbe: unsupported access read at 0x%06"
@@ -847,7 +900,8 @@ static uint64_t read_reg(void *opaque, hwaddr addr, unsigned size)
 static void write_shape(SGIO2GBEState *s, unsigned plane, uint32_t value)
 {
     uint32_t *shape = plane ? &s->scan.ovr[0] : &s->scan.frm[0];
-    uint32_t bit = plane ? BIT(13) : BIT(15);
+    uint32_t bit = plane ? R_GBE_OVR_WIDTH_TILE_FIFO_RESET_MASK :
+                           R_GBE_FRM_SIZE_TILE_FIFO_RESET_MASK;
 
     if ((value & bit) && !s->functional) {
         gbe_unsupported(plane ? "overlay diagnostic reset" :
@@ -880,14 +934,14 @@ static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
     /* Cleared by a stored field that keeps its value. */
     bool changed = true;
     uint64_t old_den, old_num = clock_rate(s, &old_den);
-    if (addr == 0x80000 || addr == 0x80004) {
-        s->vc[(addr - 0x80000) / 4] = v & FIELDS;
+    if (addr == A_GBE_VC_0 || addr == A_GBE_VC_1) {
+        s->vc[(addr - A_GBE_VC_0) / 4] = v & FIELDS;
         return;
     }
     sync_clock(s, true);
-    if (addr >= 0x10000 && addr < 0x10050) {
-        index = (addr - 0x10000) / 4;
-        v &= index == 0 ? FREEZE | FIELDS : index == 6 ? 127 : FIELDS;
+    if (addr >= A_GBE_VT_XY && addr < VT_END) {
+        index = (addr - A_GBE_VT_XY) / 4;
+        v &= index == 0 ? FREEZE | FIELDS : index == 6 ? VT_FLAGS_MASK : FIELDS;
         changed = s->scan.vt[index] != v;
         if (changed) {
             /* Repeated evaluation of unchanged invalid timing is noisy. */
@@ -926,8 +980,8 @@ static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
         }
         goto done;
     }
-    if (addr >= 0x20000 && addr < 0x2000c) {
-        index = (addr - 0x20000) / 4;
+    if (addr >= A_GBE_OVR_WIDTH_TILE && addr < OVR_END) {
+        index = (addr - A_GBE_OVR_WIDTH_TILE) / 4;
         uint32_t held = s->scan.ovr[index];
 
         if (!index) {
@@ -938,48 +992,49 @@ static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
         changed = s->scan.ovr[index] != held;
         goto done;
     }
-    if (addr >= 0x30000 && addr < 0x30010) {
-        index = (addr - 0x30000) / 4;
+    if (addr >= A_GBE_FRM_SIZE_TILE && addr < FRM_END) {
+        index = (addr - A_GBE_FRM_SIZE_TILE) / 4;
         uint32_t held = s->scan.frm[index];
 
         if (!index) {
             write_shape(s, 0, v);
         } else {
-            s->scan.frm[index] = v & (index >= 2 ? POINTER : 0xffff0000u);
+            s->scan.frm[index] = v & (index >= 2 ? POINTER :
+                                           R_GBE_FRM_SIZE_PIXEL_HEIGHT_MASK);
         }
         changed = s->scan.frm[index] != held;
         goto done;
     }
-    if (addr >= 0x40000 && addr < 0x40008) {
-        index = (addr - 0x40000) / 4;
+    if (addr >= A_GBE_DID_INHWCTRL && addr < DID_END) {
+        index = (addr - A_GBE_DID_INHWCTRL) / 4;
         changed = s->scan.did[index] != (v & DID_MASK);
         s->scan.did[index] = v & DID_MASK;
         goto done;
     }
-    if (addr >= 0x48000 && addr < 0x48080) {
-        index = (addr - 0x48000) / 4;
+    if (addr >= A_GBE_WID && addr < WID_END) {
+        index = (addr - A_GBE_WID) / 4;
         changed = table_store(&s->scan.wid[index], &s->scan.wid_written[index],
-                              v & 8191);
+                              v & WID_MASK);
         goto done;
     }
-    if (addr >= 0x50000 && addr < 0x54800) {
-        index = (addr - 0x50000) / 4;
+    if (addr >= A_GBE_CMAP && addr < CMAP_END) {
+        index = (addr - A_GBE_CMAP) / 4;
         s->palette_pending++;
         changed = table_store(&s->scan.cmap[index],
                               &s->scan.cmap_written[index], v & GBE_RGB_MASK);
         s->palette_pending--;
         goto done;
     }
-    if (addr >= 0x60000 && addr < 0x60400) {
-        index = (addr - 0x60000) / 4;
+    if (addr >= A_GBE_GMAP && addr < GMAP_END) {
+        index = (addr - A_GBE_GMAP) / 4;
         changed = table_store(&s->scan.gmap[index],
                               &s->scan.gmap_written[index], v & GBE_RGB_MASK);
         goto done;
     }
-    if (addr >= 0x70000 && addr < 0x70014) {
-        index = (addr - 0x70000) / 4;
+    if (addr >= A_GBE_CRS_POS && addr < CRS_END) {
+        index = (addr - A_GBE_CRS_POS) / 4;
         uint32_t crs = v & (!index ? UINT32_MAX :
-                            index == 1 ? 3 : GBE_RGB_MASK);
+                            index == 1 ? CRS_CTL_MASK : GBE_RGB_MASK);
 
         changed = s->scan.crs[index] != crs ||
                   (index >= 2 && !(s->scan.crs_written[index - 2] & 1));
@@ -992,40 +1047,40 @@ static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
         }
         goto done;
     }
-    if (addr >= 0x78000 && addr < 0x78100) {
-        index = (addr - 0x78000) / 4;
+    if (addr >= A_GBE_CRS_GLY && addr < GLY_END) {
+        index = (addr - A_GBE_CRS_GLY) / 4;
         changed = table_store(&s->scan.glyph[index],
                               &s->scan.glyph_written[index], v);
         goto done;
     }
     switch (addr) {
-    case 0:
-        if ((v >> 28 & 3) == 2) {
+    case A_GBE_CTRLSTAT:
+        if (FIELD_EX32(v, GBE_CTRLSTAT, PCLK_SELECT) == 2) {
             gbe_unsupported("clock source 2");
         }
-        s->ctrl = (v & 0x3fffffc0u) | s->revision;
+        s->ctrl = (v & CTRLSTAT_WRITE) | s->revision;
         aux_outputs(s);
         break;
-    case 4:
-        if (v & (3u << 24)) {
+    case A_GBE_DOTCLOCK:
+        if (v & R_GBE_DOTCLOCK_TEST_MASK) {
             gbe_unsupported("PLL test controls");
             break;
         }
-        s->dot = v & 0x10ffffu;
+        s->dot = v & DOTCLOCK_WRITE;
         pll_status(s);
         break;
-    case 8:
+    case A_GBE_I2C:
         i2c_write(s, 0, v);
         break;
-    case 0x10:
+    case A_GBE_I2CFP:
         i2c_write(s, 1, v);
         break;
-    case 0xc:
-        if ((v & 0x7f0f) != 8) {
+    case A_GBE_SYSCLK:
+        if ((v & SYSCLK_CONTROLS) != 8) {
             gbe_unsupported("system-clock test or analog controls");
         }
         break;
-    case 0x14:
+    case A_GBE_DEVICE_ID:
         break;
     default:
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -1034,7 +1089,7 @@ static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
         break;
     }
 done:
-    if (addr == 0 || addr == 4) {
+    if (addr == A_GBE_CTRLSTAT || addr == A_GBE_DOTCLOCK) {
         uint64_t new_den, new_num = clock_rate(s, &new_den);
         if (new_num != old_num || new_den != old_den) {
             s->fraction = 0;
