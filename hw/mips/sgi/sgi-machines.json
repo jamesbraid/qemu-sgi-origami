@@ -794,6 +794,16 @@
       "machine-options": "o2",
       "memory-per-node-mib": {
         "accepted": [
+          32,
+          64,
+          96,
+          128,
+          256,
+          384,
+          512,
+          640,
+          768,
+          896,
           1024
         ],
         "default": 1024
@@ -991,6 +1001,16 @@
       "machine-options": "o2,processor=r5000-200mhz-1mb",
       "memory-per-node-mib": {
         "accepted": [
+          32,
+          64,
+          96,
+          128,
+          256,
+          384,
+          512,
+          640,
+          768,
+          896,
           1024
         ],
         "default": 1024
@@ -1188,6 +1208,16 @@
       "machine-options": "o2plus",
       "memory-per-node-mib": {
         "accepted": [
+          32,
+          64,
+          96,
+          128,
+          256,
+          384,
+          512,
+          640,
+          768,
+          896,
           1024
         ],
         "default": 1024
@@ -52433,6 +52463,16 @@
       "nodes": [
         {
           "accepted-memory-mib": [
+            32,
+            64,
+            96,
+            128,
+            256,
+            384,
+            512,
+            640,
+            768,
+            896,
             1024
           ],
           "asic-kind": "crime",
@@ -52470,6 +52510,16 @@
       "processor-options": [
         {
           "accepted-memory-mib": [
+            32,
+            64,
+            96,
+            128,
+            256,
+            384,
+            512,
+            640,
+            768,
+            896,
             1024
           ],
           "assembly": {
@@ -52485,6 +52535,16 @@
         },
         {
           "accepted-memory-mib": [
+            32,
+            64,
+            96,
+            128,
+            256,
+            384,
+            512,
+            640,
+            768,
+            896,
             1024
           ],
           "assembly": {
@@ -52538,6 +52598,16 @@
       "nodes": [
         {
           "accepted-memory-mib": [
+            32,
+            64,
+            96,
+            128,
+            256,
+            384,
+            512,
+            640,
+            768,
+            896,
             1024
           ],
           "asic-kind": "crime",
@@ -52577,6 +52647,16 @@
       "processor-options": [
         {
           "accepted-memory-mib": [
+            32,
+            64,
+            96,
+            128,
+            256,
+            384,
+            512,
+            640,
+            768,
+            896,
             1024
           ],
           "assembly": {

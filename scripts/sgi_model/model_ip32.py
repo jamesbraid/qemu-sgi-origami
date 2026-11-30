@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Compile the fixed O2 population without Scalable Node topology."""
-from .model_compile import CompileError
+from .model_compile import CompileError, _accepted_memory_mib
 from .model_shared import num
 
 
@@ -33,6 +33,18 @@ def _processor(model: dict, part: str, clock: int, cache: int) -> dict:
     return record
 
 
+def _accepted_memory(model: dict, banks: list[int]) -> list[int]:
+    """Totals of equal banks: the largest size in up to every bank, a
+    smaller size only as far as one large bank."""
+    sizes = sorted(_accepted_memory_mib(model))
+    if not sizes or sizes[-1] != banks[0]:
+        raise CompileError(
+            "O2 accepted_bank_sizes_mib must end with its default bank size")
+    return sorted({sizes[-1] * n for n in range(1, len(banks) + 1)} |
+                  {size * n for size in sizes[:-1]
+                   for n in range(1, sizes[-1] // size)})
+
+
 def compile_ip32(model: dict) -> dict:
     cpu = next((c for c in model["components"] if c["kind"] == "cpu"), {})
     part = cpu.get("hardware_kind")
@@ -62,9 +74,11 @@ def compile_ip32(model: dict) -> dict:
             model["composition"]["topology"].get("supported_cpu_populations") != [[1]]):
         raise CompileError("O2 requires its selected CPU module and eight 128 MiB banks")
     processor = _processor(model, part, clock, cache)
+    accepted = _accepted_memory(
+        model, population["memory_bank_mib_per_node"][0])
     options = [{"assembly": _processor(model, o["part"], o["clock_mhz"],
                                        o["cache_mib"]),
-                "accepted_memory_mib": [1024],
+                "accepted_memory_mib": accepted,
                 "cpus_per_node": list(o["processors_per_node"])}
                for o in model["machine"].get("processor_options", [])]
     if options and options[0]["assembly"] != processor:
@@ -75,7 +89,7 @@ def compile_ip32(model: dict) -> dict:
         "asic_kind": "CRIME", "cpu_slots": [{"interface": 0, "slot": 0,
             "assembly": processor}],
         "bank_mib": list(population["memory_bank_mib_per_node"][0]),
-        "accepted_memory_mib": [1024],
+        "accepted_memory_mib": accepted,
         "flash": {"kind": "OPERATOR_PROM", "size": 524288},
         "slave_role": False,
     }

@@ -60,6 +60,8 @@
 #define O2_RAM_SIZE (64 * MiB)
 #define O2_RAM_OPTIONAL_SIZE (128 * MiB)
 #define O2_RAM_BANKED_SIZE (1 * GiB)
+#define O2_BANKED_RAM_MESSAGE \
+    "RAM must be 32, 64 or 96 MiB, or a multiple of 128 MiB up to 1 GiB"
 #define O2_CRIME_BASE 0x14000000ULL
 #define O2_GBE_BASE 0x16000000ULL
 #define O2_AIC_PCI_VIEW 0x1a000000ULL
@@ -1395,6 +1397,14 @@ static void o2_product_instance_init(Object *obj)
     o2_add_test_properties(obj);
 }
 
+/* The PROM sizes 32 MiB or 128 MiB banks; CRIME takes the count from this. */
+static bool o2_banked_ram_valid(uint64_t size)
+{
+    uint64_t step = size < 128 * MiB ? 32 * MiB : 128 * MiB;
+
+    return size && size <= O2_RAM_BANKED_SIZE && !(size % step);
+}
+
 static void o2_apply_product_defaults(O2MachineState *s)
 {
     s->banked_ram = true;
@@ -1734,8 +1744,8 @@ static void o2_init(MachineState *machine)
         for (unsigned i = 0; i < ARRAY_SIZE(test_properties); i++) {
             object_property_del(OBJECT(machine), test_properties[i]);
         }
-        if (machine->ram_size != O2_RAM_BANKED_SIZE) {
-            error_report("o2 requires exactly 1 GiB of RAM");
+        if (!o2_banked_ram_valid(machine->ram_size)) {
+            error_report("o2 " O2_BANKED_RAM_MESSAGE);
             exit(1);
         }
         if (!s->rom_image || !s->password_clear_input) {
@@ -1750,9 +1760,9 @@ static void o2_init(MachineState *machine)
     }
 
     if (s->legacy_crime_software &&
-        (!s->banked_ram || machine->ram_size != O2_RAM_BANKED_SIZE)) {
-        error_report("o2 legacy-software requires the 1 GiB "
-                     "eight-bank synthetic population");
+        (!s->banked_ram || !o2_banked_ram_valid(machine->ram_size))) {
+        error_report("o2 legacy-software requires the eight-bank "
+                     "synthetic population and valid banked RAM");
         exit(1);
     }
     if (s->legacy_crime_software && s->mace_bank_dma_fixture) {
@@ -1839,9 +1849,9 @@ static void o2_init(MachineState *machine)
     }
 
     if (s->mace_eth_low_dma_compat &&
-        (!s->banked_ram || machine->ram_size != O2_RAM_BANKED_SIZE)) {
+        (!s->banked_ram || !o2_banked_ram_valid(machine->ram_size))) {
         error_report("o2 mace-eth-low-dma-compat requires the "
-                     "1 GiB eight-bank profile");
+                     "eight-bank profile and valid banked RAM");
         exit(1);
     }
 
@@ -1885,7 +1895,7 @@ static void o2_init(MachineState *machine)
         exit(1);
     }
     if (s->prom_id_word &&
-        (!s->banked_ram || machine->ram_size != O2_RAM_BANKED_SIZE ||
+        (!s->banked_ram || !o2_banked_ram_valid(machine->ram_size) ||
          !s->reset_low_ram_approx || !renderer_status ||
          !s->prom_private_window || !s->prom_sb64_reset ||
          !s->gbe11_registers || !s->rom_image || !s->rom_size ||
@@ -1935,8 +1945,8 @@ static void o2_init(MachineState *machine)
         exit(1);
     }
     if (s->banked_ram) {
-        if (machine->ram_size != O2_RAM_BANKED_SIZE) {
-            error_report("o2 eight-bank profile requires 1 GiB of RAM");
+        if (!o2_banked_ram_valid(machine->ram_size)) {
+            error_report("o2 eight-bank profile " O2_BANKED_RAM_MESSAGE);
             exit(1);
         }
     } else if (machine->ram_size != O2_RAM_SIZE &&

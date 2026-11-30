@@ -10,6 +10,8 @@ from sgi_model.model_compile import CompileError, compile_model
 from sgi_model.model_qemu import render_qemu_inputs
 from sgi_model.model_validation import load_checked_system_model, schema
 MODELS = pathlib.Path(__file__).resolve().parents[2] / "hw/mips/sgi/models"
+# Equal banks: 32 MiB banks below one 128 MiB bank, then 128 MiB banks.
+ACCEPTED = [32, 64, 96] + [128 * n for n in range(1, 9)]
 
 class IP32CatalogueTests(unittest.TestCase):
     def model(self):
@@ -22,7 +24,7 @@ class IP32CatalogueTests(unittest.TestCase):
         node = topology["nodes"][0]
         self.assertEqual(node["asic_kind"], "CRIME")
         self.assertEqual(node["bank_mib"], [128] * 8)
-        self.assertEqual(node["accepted_memory_mib"], [1024])
+        self.assertEqual(node["accepted_memory_mib"], ACCEPTED)
         self.assertEqual(node["cpu_slots"][0]["assembly"], {
             "id": "r10000-195mhz-1mb", "kind": "R10000",
             "clock_hz": 195000000,
@@ -56,7 +58,7 @@ class IP32CatalogueTests(unittest.TestCase):
                          "o2,processor=r5000-200mhz-1mb")
         self.assertEqual(offering["default-cpu-model"], "R5000")
         self.assertEqual(offering["memory-per-node-mib"], {
-            "default": 1024, "accepted": [1024]})
+            "default": 1024, "accepted": ACCEPTED})
         topology = next(t for t in catalogue["topologies"]
                         if t["name"] == "o2")
         assembly = topology["processor-options"][1]["assembly"]
@@ -134,7 +136,7 @@ class IP32CatalogueTests(unittest.TestCase):
         self.assertEqual({o["topology"] for o in catalogue["offerings"]
                           if o["product"] == "o2"}, {"o2"})
         self.assertEqual(offering["memory-per-node-mib"], {
-            "default": 1024, "accepted": [1024]})
+            "default": 1024, "accepted": ACCEPTED})
         baseline = next(o for o in catalogue["offerings"]
                         if o["topology"] == "o2")
         for field in ("console", "consoles", "storage", "firmware",
@@ -160,6 +162,19 @@ class IP32CatalogueTests(unittest.TestCase):
                 del variant["reset_mode_bits"]
                 with self.assertRaises(CompileError):
                     compile_model(model)
+
+    def test_memory_follows_the_declared_bank_sizes(self):
+        model = self.model()
+        model["machine"]["emulation"]["emulator_constraints"][
+            "accepted_bank_sizes_mib"] = [128]
+        self.assertEqual(compile_model(model)["nodes"][0][
+            "accepted_memory_mib"], [128 * n for n in range(1, 9)])
+        for sizes in ([], [32], [32, 256]):
+            model = self.model()
+            model["machine"]["emulation"]["emulator_constraints"][
+                "accepted_bank_sizes_mib"] = sizes
+            with self.subTest(sizes=sizes), self.assertRaises(CompileError):
+                compile_model(model)
 
     def test_fixed_inventory_is_required(self):
         for identifier in ("mace", "gbe", "aic0", "aic1", "flash", "phy"):

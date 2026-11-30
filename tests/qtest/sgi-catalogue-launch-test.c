@@ -17,6 +17,7 @@
 #include "sgi-l1-l2-stub.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
+#include "qobject/qnum.h"
 #include "qobject/qstring.h"
 
 static QDict *catalogue;
@@ -31,6 +32,8 @@ typedef struct Launch {
      * no model, rather than one on the default network only.
      */
     bool all_networks;
+    /* Memory per node in MiB; 0 for the offering's default. */
+    int64_t memory_mib;
 } Launch;
 
 static QDict *topology_record(const char *name)
@@ -310,9 +313,9 @@ static void check_networks(QDict *o, const char *machine, const char *out,
 
 /*
  * The offering's processor part, CPU count and memory, as the catalogue
- * lists them.
+ * lists them; @memory_mib replaces the default per-node memory.
  */
-static void append_cpu_memory(GPtrArray *args, QDict *o)
+static void append_cpu_memory(GPtrArray *args, QDict *o, int64_t memory_mib)
 {
     int64_t nodes = qdict_get_int(o, "nodes");
     QDict *memory = qdict_get_qdict(o, "memory-per-node-mib");
@@ -329,7 +332,8 @@ static void append_cpu_memory(GPtrArray *args, QDict *o)
      * cannot back one plain -m reservation, so those launches map their
      * RAM unreserved.
      */
-    ram_mib = qdict_get_int(memory, "default") * nodes;
+    ram_mib = (memory_mib ? memory_mib : qdict_get_int(memory, "default")) *
+              nodes;
     if (ram_mib >= 16 * 1024) {
         g_autofree char *ram =
             g_strdup_printf(SGI_UNRESERVED_RAM("%" PRId64 "M"), ram_mib);
@@ -426,7 +430,7 @@ static void test_launch(const void *opaque)
     }
     g_ptr_array_add(args, g_strdup("-M"));
     g_ptr_array_add(args, g_strdup(machine->str));
-    append_cpu_memory(args, o);
+    append_cpu_memory(args, o, l->memory_mib);
     for (const char *const *word = (const char *const[]) {
              "-nodefaults", "-display", "none", "-S", "-accel", "qtest",
              "-qmp", "stdio", NULL }; *word; word++) {
@@ -507,7 +511,7 @@ static void test_l2_links(const void *opaque)
     g_assert_cmpuint(stubs->len, >, 0);
     g_ptr_array_add(args, g_strdup("-M"));
     g_ptr_array_add(args, g_strdup(machine->str));
-    append_cpu_memory(args, o);
+    append_cpu_memory(args, o, 0);
     g_ptr_array_add(args, g_strdup("-bios"));
     g_ptr_array_add(args, g_strdup(prom));
     g_ptr_array_add(args, g_strdup("-nodefaults"));
@@ -600,7 +604,7 @@ static void test_l1_links(const void *opaque)
     g_assert_cmpuint(paths->len, >, 0);
     g_ptr_array_add(args, g_strdup("-M"));
     g_ptr_array_add(args, g_strdup(machine->str));
-    append_cpu_memory(args, o);
+    append_cpu_memory(args, o, 0);
     g_ptr_array_add(args, g_strdup("-bios"));
     g_ptr_array_add(args, g_strdup(prom));
     g_ptr_array_add(args, g_strdup("-nodefaults"));
@@ -637,7 +641,7 @@ static void test_l1_behavioural_identity(const void *opaque)
 
     g_ptr_array_add(args, g_strdup("-M"));
     g_ptr_array_add(args, g_strdup(qdict_get_str(o, "machine-options")));
-    append_cpu_memory(args, o);
+    append_cpu_memory(args, o, 0);
     g_ptr_array_add(args, g_strdup("-bios"));
     g_ptr_array_add(args, g_strdup(prom));
     g_ptr_array_add(args, g_strdup("-nodefaults"));
@@ -790,6 +794,32 @@ int main(int argc, char **argv)
             g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
                          '-');
             qtest_add_data_func(path, l, test_l1_behavioural_identity);
+        }
+        /* Every memory size an O2 offering lists launches. */
+        if (g_str_has_prefix(qdict_get_str(o, "machine-options"), "o2")) {
+            QDict *memory = qdict_get_qdict(o, "memory-per-node-mib");
+            const QListEntry *m;
+
+            QLIST_FOREACH_ENTRY(qdict_get_qlist(memory, "accepted"), m) {
+                QNum *n = qobject_to(QNum, qlist_entry_obj(m));
+                int64_t mib = 0;
+                Launch *l;
+                g_autofree char *path = NULL;
+
+                g_assert_true(qnum_get_try_int(n, &mib));
+                if (mib == qdict_get_int(memory, "default")) {
+                    continue;
+                }
+                l = g_new0(Launch, 1);
+                path = g_strdup_printf("/sgi-catalogue-launch/%s/memory-%"
+                                       PRId64, id, mib);
+                l->offering = o;
+                l->memory_mib = mib;
+                g_ptr_array_add(launches, l);
+                g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
+                             '-');
+                qtest_add_data_func(path, l, test_launch);
+            }
         }
         if (qlist_size(qdict_get_qlist(o, "networks")) > 1) {
             Launch *l = g_new0(Launch, 1);
