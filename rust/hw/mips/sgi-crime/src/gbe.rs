@@ -586,7 +586,7 @@ pub unsafe extern "C" fn sgi_crime_gbe_resolve_row(
     let (scan, host) = unsafe { (&mut *scan, &*host) };
     let dst = unsafe { slice::from_raw_parts_mut(dst, host.width as usize) };
 
-    resolve_row(scan, &mut HostEnv(host), y, host.clocked, dst);
+    resolve_row_spans(scan, &mut HostEnv(host), y, host.clocked, dst);
 }
 
 /// # Safety
