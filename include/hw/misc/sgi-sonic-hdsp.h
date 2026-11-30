@@ -325,9 +325,10 @@ struct SonicHDSPState {
     unsigned card_depth;
     int card_waiters;
     uint64_t card_bql_drops;    /* lock waits that let the BQL go */
-    QemuMutex iop_wake_lock;    /* a leaf: guards the four flags below */
+    QemuMutex iop_wake_lock;    /* a leaf: guards the flags below */
     QemuCond iop_wake;
     bool iop_due, iop_kicked, iop_quit, iop_done;
+    bool iop_busy;              /* the thread has taken work and not slept */
     QemuCond iop_done_cond;     /* waited on with the BQL */
     bool xint_dirty;            /* a core thread changed the i960's inputs */
 
@@ -428,6 +429,7 @@ void sonic_hdsp_iop_catch_up(SonicHDSPState *h);
 void sonic_hdsp_iop_thread_start(SonicHDSPState *h);
 void sonic_hdsp_iop_thread_stop(SonicHDSPState *h);
 void sonic_hdsp_card_slice(SonicHDSPState *h);
+bool sonic_hdsp_iop_idle(SonicHDSPState *h);
 void sonic_hdsp_card_lock(SonicHDSPState *h);
 void sonic_hdsp_card_unlock(SonicHDSPState *h);
 bool sonic_hdsp_card_held(SonicHDSPState *h);

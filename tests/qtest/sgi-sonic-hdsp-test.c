@@ -3860,16 +3860,14 @@ static void test_order_cross(void)
     }
 }
 
-/* Card time once the cores stop; a slowed piece takes ~150 ms of host time. */
+/* Card time once the card thread has no slice running or posted. */
 static int64_t card_settled(Card *c, int64_t vclock, uint64_t *clk)
 {
-    uint64_t k = UINT64_MAX;
-
-    for (unsigned i = 0; i < 100 && hdsp_u64(c, "x-dsp-exact-clk") != k; i++) {
-        k = hdsp_u64(c, "x-dsp-exact-clk");
-        g_usleep(600 * 1000);
+    for (unsigned i = 0; i < 60000 && !hdsp_u64(c, "x-card-idle"); i++) {
+        g_usleep(1000);
     }
-    *clk = k;
+    g_assert_cmpuint(hdsp_u64(c, "x-card-idle"), ==, 1);
+    *clk = hdsp_u64(c, "x-dsp-exact-clk");
     return vclock - (int64_t)hdsp_u64(c, "x-card-lag-ns");
 }
 

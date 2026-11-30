@@ -1969,9 +1969,11 @@ static void *iop_thread(void *opaque)
         bool due = h->iop_due, dsp = h->dsp_due;
 
         if (!due && !dsp && !h->iop_kicked) {
+            h->iop_busy = false;
             qemu_cond_wait(&h->iop_wake, &h->iop_wake_lock);
             continue;
         }
+        h->iop_busy = true;
         h->iop_due = h->dsp_due = h->iop_kicked = false;
         qemu_mutex_unlock(&h->iop_wake_lock);
         if (due || dsp || qatomic_read(&h->threads_run)) {
@@ -2013,6 +2015,19 @@ void sonic_hdsp_iop_thread_start(SonicHDSPState *h)
     qemu_thread_create(&h->iop_thread, "hdsp-i960", iop_thread, h,
                        QEMU_THREAD_JOINABLE);
     h->iop_thread_live = true;
+}
+
+/* Whether the thread has no slice running or posted. */
+bool sonic_hdsp_iop_idle(SonicHDSPState *h)
+{
+    bool idle = true;
+
+    if (h->iop_thread_live) {
+        qemu_mutex_lock(&h->iop_wake_lock);
+        idle = !h->iop_busy && !h->iop_due && !h->dsp_due && !h->iop_kicked;
+        qemu_mutex_unlock(&h->iop_wake_lock);
+    }
+    return idle;
 }
 
 /* The thread may be waiting for the BQL: let it go while it leaves. */
