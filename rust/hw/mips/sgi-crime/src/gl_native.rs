@@ -43,6 +43,12 @@ const DRAW_LINE: u32 = 0x59_0fff;
 const DRAW_AA_LINE: u32 = 0x51_1ff8;
 const DRAW_AA: u32 = 1 << 12;
 const DRAW_STIPPLE: u32 = 1 << 19;
+const DRAW_FOG: u32 = 1 << 14;
+/// Fog start, and the two slopes, as the fog stage reads them.
+const FOG_START: usize = 0x178 / 4;
+const FOG_SLOPES: [usize; 2] = [0x180 / 4, 0x188 / 4];
+/// The start value for a fog factor of one, the only fog the model admits.
+const FOG_IDENTITY: u64 = 0xff000;
 /// The clip mode bits a native command may set.
 const CLIP_BITS: u32 = 0x7ff;
 const FB_LIMIT: i32 = 2048;
@@ -421,9 +427,17 @@ fn admit<P: RamPort>(
     texture_tlb: &[u64; 28],
     start: Option<usize>,
 ) -> Result<Admitted, Refused> {
-    let draw = p[DRAWMODE] as u32;
+    let mut draw = p[DRAWMODE] as u32;
     let opcode = (p[PRIMITIVE] >> 24) as u32;
 
+    // Fog with a factor of one leaves every colour alone; any other is refused.
+    if draw & DRAW_FOG != 0
+        && draw & DRAW_AA == 0
+        && p[FOG_START] == FOG_IDENTITY
+        && FOG_SLOPES.iter().all(|&slope| p[slope] == 0)
+    {
+        draw &= !DRAW_FOG;
+    }
     // The 2D owner has the commands without the GL bit, except that a
     // triangle always lands here.
     if !matches!(opcode, OP_POINT | OP_LINE | OP_TRIANGLE | OP_RECT)
@@ -1038,6 +1052,55 @@ mod tests {
                 assert_eq!(draw(point, clip).0, StopDump(c"unsupported clip mode"));
             }
         }
+    }
+
+    #[test]
+    fn fog_is_admitted_only_with_a_factor_of_one() {
+        let draw = |point: bool, words: &[(usize, u64)]| {
+            let mut rig = if point {
+                Rig::point(64, 64)
+            } else {
+                Rig::new()
+            };
+
+            rig.set(&[(DRAWMODE, DRAW | u64::from(DRAW_FOG))]);
+            rig.set(words);
+            (rig.run(), rig.stored(), rig.board.ram)
+        };
+        let identity = [(FOG_START, FOG_IDENTITY)];
+        let refused = StopDump(UNSUPPORTED_PRIMITIVE);
+
+        for point in [false, true] {
+            let mut plain = if point {
+                Rig::point(64, 64)
+            } else {
+                Rig::new()
+            };
+
+            plain.ok();
+            assert_eq!(
+                draw(point, &identity),
+                (Outcome::Ok, plain.stored(), plain.board.ram),
+            );
+            // An unwritten or different start, or either slope set, is not a factor of one.
+            for words in [
+                &[][..],
+                &[(FOG_START, FOG_IDENTITY + 1)],
+                &[(FOG_START, 0x100000)],
+                &[(FOG_START, FOG_IDENTITY), (FOG_SLOPES[0], 1)],
+                &[(FOG_START, FOG_IDENTITY), (FOG_SLOPES[1], 1)],
+            ] {
+                assert_eq!(draw(point, words).0, refused, "{words:x?}");
+            }
+        }
+        // An anti-aliased line composes fog with coverage: refused.
+        let mut line = Rig::new();
+        line.set(&[
+            (DRAWMODE, 0x40_1000 | u64::from(DRAW_FOG)),
+            (PRIMITIVE, 1 << 24),
+            (FOG_START, FOG_IDENTITY),
+        ]);
+        assert_eq!(line.run(), refused);
     }
 
     #[test]

@@ -17992,6 +17992,43 @@ static void test_gl_rectangle_failures(void)
     g_rmdir(dir);
 }
 
+/* Fog draws the rectangle unchanged when its factor is one, else it stops. */
+static void test_gl_rectangle_fog(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("crime-gl-rect-fog-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "state", NULL);
+    QTestState *s;
+
+#ifdef TESTS_CRIME_QTEST_SHIM_H
+    shim_unsupported("the frozen reference refuses fog");
+#endif
+    s = start_indexed_state();
+    for (unsigned bad = 0; bad < 4; bad++) {
+        Shape c = gl_rectangle_prepare(s, 0x228, 0);
+        uint32_t expected[16];
+
+        sz_rectangle(s, 2, 1, 2, 1, 2);
+        qtest_writel(s, DE + 0x18, TRIANGLE_DRAW | 0x4000);
+        qtest_writel(s, DE + 0xd0, 0x13579bdf);
+        qtest_writel(s, DE + 0x170, 0x80402000);
+        qtest_writel(s, DE + 0x178, bad == 1 ? 0xff001 : 0xff000);
+        qtest_writel(s, DE + 0x180, bad == 2 ? 1 : 0);
+        qtest_writel(s, DE + 0x188, bad == 3 ? 1 : 0);
+        if (bad) {
+            sz_atomic_failure(s, &c, path, DE + 0x9f0, 0, 4);
+            continue;
+        }
+        for (unsigned i = 0; i < 16; i++) {
+            expected[i] = i == 9 ? 0x13579bdf : c.old;
+        }
+        g_assert_cmpint(memtx_writel(s, DE + 0x9f0, 0), ==, MEMTX_OK);
+        shape_memory(s, &c, expected);
+    }
+    qtest_quit(s);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
 static void test_gl_rectangle_mappings(void)
 {
     g_autofree char *dir = g_dir_make_tmp("crime-gl-rect-map-XXXXXX", NULL);
@@ -23602,6 +23639,7 @@ int main(int argc, char **argv)
              test_gl_rectangle_alpha);
     add_case("sgi/crime/render/gl-rectangle/sz",
              test_gl_rectangle_sz);
+    add_case("sgi/crime/render/gl-rectangle/fog", test_gl_rectangle_fog);
     add_case("sgi/crime/render/gl-rectangle/failures",
              test_gl_rectangle_failures);
     add_case("sgi/crime/render/gl-rectangle/mappings",
