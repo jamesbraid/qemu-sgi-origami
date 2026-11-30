@@ -30,20 +30,57 @@ class IP32CatalogueTests(unittest.TestCase):
         for field in ("routers", "links", "crossbars", "xio_attachments", "xio_slots"):
             self.assertEqual(topology[field], [])
 
-    def test_each_product_offers_its_one_processor(self):
+    def test_each_product_offers_its_processors(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)[
             "hw/mips/sgi/sgi-machines.json"])
-        for product, processor in (("o2", "r10000-195mhz-1mb"),
-                                   ("o2plus", "r12000-400mhz-2mb")):
+        for product, processors in (
+                ("o2", ["r10000-195mhz-1mb", "r5000-200mhz-1mb"]),
+                ("o2plus", ["r12000-400mhz-2mb"])):
             topology = next(t for t in catalogue["topologies"]
                             if t["product"] == product)
             self.assertEqual(
                 [o["assembly"]["id"] for o in topology["processor-options"]],
-                [processor])
-            offering = next(o for o in catalogue["offerings"]
-                            if o["product"] == product)
-            self.assertEqual(offering["processor"]["id"], processor)
-            self.assertEqual(offering["id"], f"{product}.1")
+                processors)
+            offerings = [o for o in catalogue["offerings"]
+                         if o["product"] == product]
+            self.assertEqual([o["processor"]["id"] for o in offerings],
+                             processors)
+
+    def test_r5000_straps_are_not_settings(self):
+        catalogue = json.loads(render_qemu_inputs(MODELS)[
+            "hw/mips/sgi/sgi-machines.json"])
+        offering = next(o for o in catalogue["offerings"]
+                        if o["processor"]["id"] == "r5000-200mhz-1mb")
+        self.assertEqual(offering["id"], "o2.1.r5000-200mhz-1mb")
+        self.assertEqual(offering["machine-options"],
+                         "o2,processor=r5000-200mhz-1mb")
+        self.assertEqual(offering["default-cpu-model"], "R5000")
+        self.assertEqual(offering["memory-per-node-mib"], {
+            "default": 1024, "accepted": [1024]})
+        topology = next(t for t in catalogue["topologies"]
+                        if t["name"] == "o2")
+        assembly = topology["processor-options"][1]["assembly"]
+        self.assertEqual(assembly, {
+            "id": "r5000-200mhz-1mb", "kind": "R5000", "clock-hz": 200000000,
+            "cache-mib": 1, "prid": 0x2321, "fpu-prid": 0x2310})
+        # EC and EP are fixed in the module, not settings.
+        for other in catalogue["offerings"]:
+            names = [e["name"] for e in other["settings"]]
+            self.assertNotIn("ec", names)
+            self.assertNotIn("ep", names)
+        default = next(o for o in catalogue["offerings"]
+                       if o["id"] == "o2.1.r10000-195mhz-1mb")
+        self.assertEqual(default["machine-options"], "o2")
+
+    def test_r5000_carries_no_reset_mode(self):
+        for field, value in (("reset_mode_bits", "0x00198603"),
+                             ("reset_mode", {})):
+            model = self.model()
+            variant = next(v for p in model["processors"]
+                           if p["part"] == "r5000" for v in p["variants"])
+            variant[field] = value
+            with self.subTest(field=field), self.assertRaises(CompileError):
+                compile_model(model)
 
     def test_offering(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)["hw/mips/sgi/sgi-machines.json"])

@@ -1632,6 +1632,7 @@ static void o2_apply_processor(O2MachineState *s, DeviceState *cpu_dev,
 {
     const char *product = MACHINE_GET_CLASS(s)->name;
     bool r12000 = object_property_find(OBJECT(cpu_dev), "r12000-prid");
+    static const char *const r5000_straps[] = { "r5000-ec", "r5000-ep" };
     const struct {
         const char *property;
         uint32_t value;
@@ -1648,6 +1649,15 @@ static void o2_apply_processor(O2MachineState *s, DeviceState *cpu_dev,
     }
     sgi_cpu_apply_processor(cpu_dev, processor, &error_fatal);
     if (!r12000) {
+        /* No source gives the R5000 module's EC and EP: 0 and 0 unless -cpu does. */
+        for (unsigned i = 0; i < ARRAY_SIZE(r5000_straps); i++) {
+            if (object_property_find(OBJECT(cpu_dev), r5000_straps[i]) &&
+                object_property_get_uint(OBJECT(cpu_dev), r5000_straps[i],
+                                         &error_fatal) == UINT32_MAX) {
+                object_property_set_uint(OBJECT(cpu_dev), r5000_straps[i], 0,
+                                         &error_fatal);
+            }
+        }
         return;
     }
     for (unsigned i = 0; i < ARRAY_SIZE(inputs); i++) {
@@ -2036,6 +2046,10 @@ static void o2_init(MachineState *machine)
     }
 
     processor = o2_selected_processor(s, machine);
+    if (!s->product && !g_str_equal(processor->kind, "R10000")) {
+        error_report("o2 register-test-profile requires an R10000");
+        exit(1);
+    }
     /* Catalogued speed; external SysClk and reset straps are unknown. */
     cpuclk = clock_new(OBJECT(machine), "cpu-refclk");
     clock_set_hz(cpuclk, processor->clock_hz);

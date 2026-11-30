@@ -1191,7 +1191,8 @@ def _machine_options(machine_name: str, topology: dict, nodes: int,
     if topology["generation"] in ("IA64", "JAZZ"):
         return machine_name
     if topology["generation"] == "IP32":
-        return machine_name
+        return (machine_name if processor is None
+                else f"{machine_name},processor={processor}")
     options = f"{machine_name},topology={topology['name']},nodes={nodes}"
     if population is not None:
         options += ",population=" + ":".join(str(c) for c in population)

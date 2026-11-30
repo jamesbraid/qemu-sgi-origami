@@ -78,14 +78,20 @@ board.
      - one R10000, 195 MHz, 1 MiB secondary cache
      - exactly 1 GiB
      - the product guide and a published 195 MHz capture
+   * - ``-M o2,processor=r5000-200mhz-1mb -cpu R5000,...``
+     - one R5000, 200 MHz, 1 MiB secondary cache
+     - exactly 1 GiB
+     - a catalogue offering (:ref:`sgi-ip32-r5000`);
+       no stock PROM or guest is qualified
    * - ``-M o2plus -cpu R12000``
      - one R12000, 400 MHz, 2 MiB secondary cache
      - exactly 1 GiB
      - a model selection (:ref:`sgi-ip32-o2plus`); the R10000 is refused
 
-``processor=`` names the catalogue's processor module by id
-(``r10000-195mhz-1mb``, ``r12000-400mhz-2mb``). Each product offers only
-its own, and ``-cpu`` must name that module's part.
+``processor=`` names a catalogue processor module by id
+(``r10000-195mhz-1mb``, ``r5000-200mhz-1mb``, ``r12000-400mhz-2mb``);
+``-cpu`` must name that module's part. A product with no ``processor=``
+fits its first module.
 
 Every other part is the same in both. The catalogue's configurations
 ``o2`` and ``o2plus`` (``hw/mips/sgi/models/o2.yaml`` and
@@ -116,8 +122,38 @@ The O2 sold with other processors. The technical report lists the R5000
 and R10000 (:src:`o2-technical-report Table 2-1`), *established*, and the
 published hardware page lists RM5271, R5000, RM7000, R10000 and R12000
 modules (:src:`bukosek-sgi-o2 Processor options`), *observed*. The
-``o2`` machine accepts only the R10000 and ``o2plus`` only the R12000.
-QEMU's ``R5000`` CPU type is refused.
+``o2`` machine accepts the R10000 and the R5000 module below, and
+``o2plus`` only the R12000.
+
+.. _sgi-ip32-r5000:
+
+R5000 processor
+---------------
+
+``-M o2,processor=r5000-200mhz-1mb -cpu R5000``
+fits one R5000 at a nominal 200 MHz with 1 MiB secondary cache. A
+published module list gives a 200 MHz R5000 with 1 MiB secondary cache
+(:src:`bukosek-sgi-o2 Processor options`), *observed*. The model reports
+the CPU definition's PRId ``0x00002321`` and FPU identification
+``0x00002310``, a model selection, *approximation*. The CPU counts at half
+its clock, so Count runs at 100 MHz.
+
+The Config fields EC (clock divisor, 0 to 6) and EP (writeback pattern,
+0 to 8) have no known fitted value, and neither follows from the clock.
+The module fits EC 0 (divide-by-2, which puts a 200 MHz R5000 on a
+100 MHz system clock) and EP 0 (the lowest legal code), each an
+*approximation* with no source behind it; the fitted values are *unknown*,
+and a guest that reads Config sees the chosen straps, not measured ones.
+The values are fixed in the module, not catalogue settings;
+``-cpu R5000,r5000-ec=N,r5000-ep=N`` overrides them for development, and
+the machine refuses a value out of range before it builds the flash or
+NVRAM. The test that tells the choice apart is the Config0 read-back:
+``/o2/catalogue-default-straps`` launches the module with no strap given and
+reads EC 0 and EP 0. No reset mode word is carried; the CPU supplies its
+own Config.
+This only admits the processor. No stock PROM or operating system is
+qualified on it, and only ``o2`` offers it; ``register-test-profile``
+still requires the R10000.
 
 .. _sgi-ip32-o2plus:
 
