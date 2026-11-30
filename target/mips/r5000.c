@@ -4,6 +4,7 @@
 #include "qemu/osdep.h"
 #include "qapi/error.h"
 #include "qemu/error-report.h"
+#include "qemu/log.h"
 #include "hw/core/qdev-properties.h"
 #include "cpu.h"
 #include "internal.h"
@@ -76,4 +77,11 @@ int mips_r5000_cpu_post_load(MIPSCPU *cpu)
         return -EINVAL;
     }
     return 0;
+}
+
+void mips_r5000_log_unmodelled(CPUMIPSState *env, const char *reg,
+                               uint32_t bits)
+{
+    qemu_log_mask(LOG_UNIMP, "%s: write of %s bits 0x%08x is not modelled "
+                  "and is ignored\n", env->cpu_model->name, reg, bits);
 }
