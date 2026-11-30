@@ -12,6 +12,7 @@ state-mask /mips64/sgi/crime/legacy/controls
 state-mask /mips64/sgi/crime/legacy/guest-reset
 state-mask /mips64/sgi/crime/1.5/guest-reset
 state-mask /mips64/sgi/crime/legacy/control-check-bits
+state-mask /mips64/sgi/crime/legacy/control-little-endian
 state-mask /mips64/sgi/crime/legacy/control-check-refusals
 state-registers /mips64/sgi/crime/legacy/control-check-migration
 state-mask /mips64/sgi/crime/legacy/software-causes
@@ -48,6 +49,7 @@ state-profile /mips64/sgi/crime/legacy/invalid-timer-fraction
 state-profile /mips64/sgi/crime/legacy/invalid-version
 state-profile /mips64/sgi/crime/legacy/feature-id-word
 state-profile /mips64/sgi/crime/legacy/feature-inert-renderer
+state-profile /mips64/sgi/crime/legacy/feature-cpu-byte-order
 renderer /mips64/sgi/crime/renderer/ifb/read
 renderer /mips64/sgi/crime/renderer/ifb/write
 renderer /mips64/sgi/crime/renderer/status-bank/write

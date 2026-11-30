@@ -282,6 +282,17 @@ static void assert_cpu_ip(QTestState *s, unsigned expected)
     }
 }
 
+static void test_cpu_little_endian(void)
+{
+    QTestState *s = crime_start("-global sgi-crime.cpu-big-endian=off");
+
+    /* Bit 8 reads 0 for a little-endian CPU and stays read-only. */
+    g_assert_cmphex(qtest_readq(s, CRIME_CONTROL), ==, 0x20);
+    g_assert_cmpuint(memtx_writeq(s, CRIME_CONTROL, BIT64(8)), !=, MEMTX_OK);
+    g_assert_cmphex(qtest_readq(s, CRIME_CONTROL), ==, 0x20);
+    qtest_quit(s);
+}
+
 static void test_reset_and_access(void)
 {
     QTestState *s = crime_start("");
@@ -1479,6 +1490,7 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/sgi/crime/reset-access", test_reset_and_access);
+    qtest_add_func("/sgi/crime/cpu-little-endian", test_cpu_little_endian);
     qtest_add_func("/sgi/crime/prom-id-word",
                    test_prom_id_word);
     qtest_add_func("/sgi/crime/timer-counter", test_timer_counter);

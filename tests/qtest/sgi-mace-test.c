@@ -770,12 +770,13 @@ static uint32_t pio_card_get(QTestState *s, const char *property)
 }
 
 /* The test card's I/O BAR sits at PCI port 0x1000; it holds a0 a1 ... a7. */
-static QTestState *mace_start_pio_io(void)
+static QTestState *mace_start_pio_io(const char *mace_options)
 {
-    QTestState *s = qtest_init(MEMTX_TEST_DEVICE
+    QTestState *s = qtest_initf(MEMTX_TEST_DEVICE
         "-M none -cpu R10000 -accel qtest -S -nodefaults "
-        "-device sgi-mace,id=mace,pio-byte-test=on "
-        "-device sgi-mace-pio-test,id=card,bus=mace.0,addr=3");
+        "-device sgi-mace,id=mace,pio-byte-test=on%s "
+        "-device sgi-mace-pio-test,id=card,bus=mace.0,addr=3",
+        mace_options);
 
     qtest_sysbus_mmio_map(s, "/machine/peripheral/mace", 0, MACE_BASE);
     qtest_sysbus_mmio_map(s, "/machine/peripheral/mace", 3, MACE_PCI_IO_VIEW);
@@ -788,7 +789,7 @@ static QTestState *mace_start_pio_io(void)
 
 static void test_pci_io_lanes(void)
 {
-    QTestState *s = mace_start_pio_io();
+    QTestState *s = mace_start_pio_io("");
     const uint64_t io = MACE_PCI_IO_VIEW + 0x1000;
 
     /* A byte at CPU address a reaches port a ^ 3, a halfword port a ^ 2. */
@@ -819,9 +820,45 @@ static void test_pci_io_lanes(void)
     qtest_quit(s);
 }
 
+/* A little-endian CPU gets straight lanes; qtest reads big-endian. */
+static void test_pci_io_lanes_little_endian(void)
+{
+    QTestState *s = mace_start_pio_io(",cpu-big-endian=off");
+    const uint64_t io = MACE_PCI_IO_VIEW + 0x1000;
+
+    for (unsigned lane = 0; lane < 4; lane++) {
+        g_assert_cmphex(qtest_readb(s, io + lane), ==, 0xa0 + lane);
+        g_assert_cmpuint(pio_card_get(s, "test-pio-last-offset"), ==, lane);
+        g_assert_cmpuint(pio_card_get(s, "test-pio-last-size"), ==, 1);
+    }
+    g_assert_cmphex(qtest_readw(s, io), ==, 0xa0a1);
+    g_assert_cmpuint(pio_card_get(s, "test-pio-last-offset"), ==, 0);
+    g_assert_cmpuint(pio_card_get(s, "test-pio-last-size"), ==, 2);
+    g_assert_cmphex(qtest_readw(s, io + 2), ==, 0xa2a3);
+    g_assert_cmpuint(pio_card_get(s, "test-pio-last-offset"), ==, 2);
+    g_assert_cmphex(qtest_readl(s, io), ==, 0xa0a1a2a3);
+    g_assert_cmpuint(pio_card_get(s, "test-pio-last-size"), ==, 4);
+    g_assert_cmphex(qtest_readl(s, io + 4), ==, 0xa4a5a6a7);
+
+    qtest_writel(s, io + 4, 0x01020304);
+    g_assert_cmpuint(pio_card_get(s, "test-pio-last-offset"), ==, 4);
+    g_assert_cmphex(qtest_readl(s, io + 4), ==, 0x01020304);
+    qtest_writew(s, io + 4, 0x0506);
+    g_assert_cmpuint(pio_card_get(s, "test-pio-last-offset"), ==, 4);
+    g_assert_cmphex(qtest_readl(s, io + 4), ==, 0x05060304);
+    qtest_writeb(s, io + 4, 0x07);
+    g_assert_cmpuint(pio_card_get(s, "test-pio-last-offset"), ==, 4);
+    g_assert_cmphex(qtest_readl(s, io + 4), ==, 0x07060304);
+
+    /* The port a byte reaches is the address, so the abort records it. */
+    g_assert_cmphex(qtest_readb(s, MACE_PCI_IO_VIEW + 0x3000), ==, 0xff);
+    g_assert_cmphex(qtest_readl(s, MACE_PCI_ERROR_ADDR), ==, 0x3000);
+    qtest_quit(s);
+}
+
 static void test_pci_io_unclaimed(void)
 {
-    QTestState *s = mace_start_pio_io();
+    QTestState *s = mace_start_pio_io("");
     const uint64_t view = MACE_PCI_IO_VIEW;
     uint64_t value;
     uint8_t byte;
@@ -945,6 +982,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/mace/pci-expansion-interrupt-pins",
                    test_pci_expansion_interrupt_pins);
     qtest_add_func("/sgi/mace/pci-io-lanes", test_pci_io_lanes);
+    qtest_add_func("/sgi/mace/pci-io-lanes-little-endian",
+                   test_pci_io_lanes_little_endian);
     qtest_add_func("/sgi/mace/pci-io-unclaimed", test_pci_io_unclaimed);
     qtest_add_func("/sgi/mace/pci-state-migration",
                    test_pci_state_migration);

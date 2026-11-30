@@ -1198,6 +1198,7 @@ include/hw/net/sgi-mace-eth.h
 include/hw/scsi/aic7880.h
 tests/qtest/aic7880-test.c
 tests/qtest/fixtures/aic7880-short-inquiry-target.c
+tests/qtest/o2-little-endian-test.c
 tests/qtest/o2-r10k-scache-reset-test.c
 tests/qtest/sgi-mace-dma-test.c
 tests/qtest/sgi-mace-eth-test.c

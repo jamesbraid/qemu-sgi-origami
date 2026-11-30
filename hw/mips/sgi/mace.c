@@ -132,6 +132,7 @@ struct SGIMACEState {
     bool aic_pci_diagnostic;
     bool o2_storage_diagnostic;
     bool pio_byte_test;
+    bool cpu_big_endian;
     bool identity_diagnostic;
     bool misc_word_pio;
     bool password_clear_input;
@@ -793,12 +794,16 @@ static const MemoryRegionOps mace_cpu_pci_ops = {
     .impl.max_access_size = 4,
 };
 
-/* The bus keeps byte lanes: a byte at a is port a ^ 3, a halfword a ^ 2. */
+/*
+ * A big-endian CPU keeps byte lanes: a byte at a is port a ^ 3, a halfword
+ * a ^ 2. A little-endian CPU's lanes are straight (an approximation).
+ */
 static MemTxResult mace_cpu_pci_io_access(SGIMACEState *s, hwaddr offset,
                                           uint64_t *value, unsigned size,
                                           bool is_write, MemTxAttrs attrs)
 {
-    hwaddr addr = offset ^ (4 - size), target_offset, length = size;
+    hwaddr addr = s->cpu_big_endian ? offset ^ (4 - size) : offset;
+    hwaddr target_offset, length = size;
     uint8_t bytes[8];
     MemoryRegion *target;
     MemTxResult result;
@@ -850,6 +855,17 @@ static const MemoryRegionOps mace_cpu_pci_io_ops = {
     .read_with_attrs = mace_cpu_pci_io_read,
     .write_with_attrs = mace_cpu_pci_io_write,
     .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 4,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 4,
+};
+
+/* Declared little-endian so wide data reaches the CPU as the register value. */
+static const MemoryRegionOps mace_cpu_pci_io_le_ops = {
+    .read_with_attrs = mace_cpu_pci_io_read,
+    .write_with_attrs = mace_cpu_pci_io_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
     .valid.min_access_size = 1,
     .valid.max_access_size = 4,
     .impl.min_access_size = 1,
@@ -1552,8 +1568,9 @@ static void mace_realize(DeviceState *dev, Error **errp)
         memory_region_add_subregion(&s->cpu_pci_high_view, 0,
                                     &s->cpu_pci_pio_high);
         memory_region_init_io(&s->cpu_pci_io, OBJECT(dev),
-                              &mace_cpu_pci_io_ops, s, "sgi-mace-cpu-pci-io",
-                              MACE_PCI_IO_VIEW_SIZE);
+                              s->cpu_big_endian ? &mace_cpu_pci_io_ops :
+                              &mace_cpu_pci_io_le_ops, s,
+                              "sgi-mace-cpu-pci-io", MACE_PCI_IO_VIEW_SIZE);
         memory_region_add_subregion(&s->cpu_pci_io_view, 0, &s->cpu_pci_io);
     }
     if (s->o2_storage_diagnostic) {
@@ -1712,6 +1729,7 @@ static const Property mace_properties[] = {
     DEFINE_PROP_BOOL("pci-native-word-swap", SGIMACEState,
                      pci_native_word_swap, false),
     DEFINE_PROP_BOOL("pio-byte-test", SGIMACEState, pio_byte_test, false),
+    DEFINE_PROP_BOOL("cpu-big-endian", SGIMACEState, cpu_big_endian, true),
     DEFINE_PROP_BOOL("identity-diagnostic", SGIMACEState,
                      identity_diagnostic, false),
     DEFINE_PROP_BOOL("misc-word-pio", SGIMACEState, misc_word_pio, false),

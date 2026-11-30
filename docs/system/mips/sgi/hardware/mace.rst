@@ -423,7 +423,18 @@ swap. That is Linux's IP32 port swizzle (``mangle-port.h`` at
 ``db2ddb871435``, which swaps no port data), a *software expectation*. The
 specification gives no lane table, so the model's placement is *inferred*
 from it. The memory windows' word order differs, which the specification
-does not explain. The byte placement under a little-endian CPU is *unknown*.
+does not explain.
+
+Where the bytes land for a little-endian CPU is *unknown*. With the
+``cpu-big-endian`` property off the model gives the I/O window straight
+lanes instead: a byte, halfword or word at *a* reaches port *a*, and wide
+data reaches the CPU as the register value, so a driver that reads plain
+bytes at the base plus the port number works. That is an *approximation*
+(:ref:`sgi-mace-byte-order`). The window's region is then declared
+little-endian, and accesses that are not the CPU's, such as a test's
+big-endian reads, see the register value byte-reversed. The memory windows
+keep their rule for both byte orders, so the same question is *unknown* for
+them.
 
 A port that no BAR claims is master-aborted: a read returns all ones and
 the bridge sets the received-master-abort flag (error flags bit 31, address
@@ -1288,6 +1299,47 @@ each endpoint's state, and refuses a stream whose endpoint list differs.
 Not modelled: repeated START, clock stretching, arbitration, standard and
 fast mode timing, the line override bits, and the sampled line inputs.
 
+.. _sgi-mace-byte-order:
+
+Byte order
+==========
+
+MACE has no register that selects a byte order or a swap: the PCI control
+register holds interrupt, arbitration, read-ahead, error-reporting and
+invalidate bits only (:src:`sgi-mace-2.0-spec p. 164-165`), *established*. The
+"selectable byte swapper for bus master traffic" is the pair of views of host
+memory that a PCI master chooses by address
+(:src:`sgi-mace-2.0-spec p. 8, 159-160`), *established*; the model reverses
+their roles (`Bus-master views`_). Everything that crosses the link from CRIME
+is big-endian, with no switch (:src:`sgi-mace-2.0-spec p. 170`),
+*established*. The peripheral, audio, PS/2, I2C, timer, Ethernet and video
+registers sit on 64-bit boundaries and take 64-bit accesses
+(:src:`sgi-mace-2.0-spec p. 32, 62, 70, 122, 140, 148`), *established*; the
+PCI host bridge registers are 32-bit, and only the configuration data
+register also takes byte, halfword and three-byte accesses
+(:src:`sgi-mace-2.0-spec p. 161-162`), *established*. Serial DMA words pack
+their control and data bytes "in big endian format"
+(:src:`sgi-mace-2.0-spec p. 129`), *established*, and video pixel formats
+for DMA are big-endian only (:src:`sgi-mace-2.0-spec p. 11, 27`),
+*established*. The specification says nothing about a little-endian
+processor.
+
+For a little-endian processor the model changes no address, register
+decode or DMA layout, with one exception: the lanes of the PCI I/O window
+(`CPU view of PCI`_). The processor reaches the same bytes at the same
+addresses as a big-endian one and reads them in its own order, so each
+access returns the byte reversal of the big-endian result, an
+*approximation*: the doubleword at ``0x1f310008`` reads
+``0x2000000000000000``, the 32-bit revision register at ``0x1f08000c``
+reads ``0x01000000``, and a software that selects PCI device 1 writes
+``0x00080000`` to the configuration address register. A configuration data
+byte is read at its address as before, and a wide store to a UART splits into
+bytes in the processor's own order. A driver for a little-endian processor
+writes the big-endian descriptor and sample layouts above. The PCI bus-master
+views take no input from the processor, so they are unchanged, *inferred*
+from the model's code; which view a little-endian driver needs to keep byte
+addresses is *unknown*.
+
 .. _sgi-mace-measurements:
 
 Measurements
@@ -1330,7 +1382,8 @@ Tests
   interrupt gating, writes to unused AIC base address and ROM registers,
   interrupt routes and receive backends, and the PCI host bridge: reset, configuration lane
   swap, refused BAR and ROM writes, absent devices, control bits, flush,
-  master abort, interrupt inputs, expansion pins and migration.
+  master abort, interrupt inputs, expansion pins, migration, and the PCI
+  I/O window's lanes for both byte orders.
 - ``tests/qtest/sgi-mace-ps2-test.c`` covers reset aliases, pending
   transmit, access widths, keyboard and mouse input, clock inhibit,
   mouse command order, interrupt and poll outputs, migration and the board route.

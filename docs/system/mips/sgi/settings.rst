@@ -130,6 +130,11 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - none
      - -M ``identity-eprom-file``
      - none
+   * - ``big-endian``
+     - boolean
+     - none
+     - -global ``mips64-cpu.big-endian``
+     - none
 
 ``o2plus``
 ----------

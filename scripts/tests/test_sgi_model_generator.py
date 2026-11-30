@@ -25,7 +25,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-128p", "origin3800-256p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "0046453c51504cb2e1706224085dc6575e28fea69449262736a82742dd8b8642"
+    "df9ee4a511ab8ed7956a39e8a4609cd5f93f4c6dbcbc7671876da401f2209939"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1669,11 +1669,11 @@ class FuelTests(unittest.TestCase):
             "octane2": ["flash-select", "flash-strap", "prid"],
             "o2": ["password-clear-input", "rom-at29c040a-protection",
                    "rom-at29c040a-lower-lock", "rom-at29c040a-upper-lock",
-                   "identity-eprom-file"],
+                   "identity-eprom-file", "big-endian"],
             "altix350": [],
             "magnum": [],
         }
-        expected["o2plus"] = expected["o2"]
+        expected["o2plus"] = expected["o2"][:-1]
         for row in catalogue["offerings"]:
             names = [item["name"] for item in row["settings"]]
             want = list(expected[row["product"]])
