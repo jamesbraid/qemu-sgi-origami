@@ -588,6 +588,14 @@ rows below carry the rating of what the model does, not of the part.
      - *approximation*: the position is *established* in Table 11 of the data
        sheet and *unknown* for use
      - ``/rm7000a/cause-iv``
+   * - MAD and MADU (SPECIAL2 functions 0 and 1) add the product into HI and
+       LO, signed and unsigned. MSUB, MSUBU, CLZ and CLO stay Reserved
+       Instruction, as they are not among the part's named instructions
+     - the instructions are *established*, their encoding *inferred*: GNU
+       binutils ``mips-opc.c`` lists ``mad`` and ``madu`` for the R4650 family
+       only (flag ``P3``, ``INSN_4650``, which ``mips.h`` also grants
+       RM7000), and the data sheet gives the names without encodings
+     - ``/rm7000a/mad-madu``
    * - MUL executes. WAIT executes without a trap and stays halted until an
        NMI or reset
      - *established* that both exist. The data sheet also wakes WAIT on an
@@ -617,16 +625,9 @@ rows below carry the rating of what the model does, not of the part.
      - *approximation*: reset values are *unknown*
      - none
 
-Not yet in the model: MAD and MADU, which are a Reserved Instruction. The
-binutils opcode table lists ``mad`` as 0x70000000 and ``madu`` as 0x70000001
-(mask 0xfc00ffff, the encoding space MUL shares) and counts the RM7000 among
-the CPUs that have them (*software expectation*, NetBSD
-``external/gpl3/binutils`` ``opcodes/mips-opc.c`` and
-``include/opcode/mips.h``). The shared decoder allows MADD and MADDU only
-with MIPS32; the change that lifts it is the RM5271 definition's and the
-RM7000A will take it from there. The definition also lacks the instruction
-watch exception (Cause code 16), the performance counter interrupt and the
-tertiary and secondary Fill and Page Invalidate effects.
+Not in the model: the instruction watch exception (Cause code 16), the
+performance counter interrupt and the tertiary and secondary Fill and Page
+Invalidate effects.
 
 Model limits
 ============
