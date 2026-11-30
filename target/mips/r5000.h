@@ -3,6 +3,7 @@
 #ifndef MIPS_R5000_H
 #define MIPS_R5000_H
 
+bool mips_r5000_has_modes(const mips_def_t *def);
 void mips_r5000_cpu_class_init(ObjectClass *oc, const mips_def_t *def);
 bool mips_r5000_cpu_validate(MIPSCPU *cpu, Error **errp);
 int mips_r5000_cpu_post_load(MIPSCPU *cpu);

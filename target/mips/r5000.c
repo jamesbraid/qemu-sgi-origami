@@ -15,6 +15,11 @@ static const Property r5000_properties[] = {
     DEFINE_PROP_UINT32("r5000-ep", MIPSCPU, r5000_ep, UINT32_MAX),
 };
 
+bool mips_r5000_has_modes(const mips_def_t *def)
+{
+    return !strcmp(def->name, "R5000");
+}
+
 void mips_r5000_cpu_class_init(ObjectClass *oc, const mips_def_t *def)
 {
     if (!strcmp(def->name, "R5000")) {
