@@ -108,6 +108,7 @@ typedef struct MACEAudio {
     QEMUTimer *timer;
     AddressSpace *as;
     uint32_t *ring_base;
+    const uint8_t *ring_offsets;
     uint32_t (*get_ust)(void *opaque, int64_t event_ns);
     void (*update_irq)(void *opaque, uint32_t status);
     void (*update_ttl)(void *opaque, unsigned outputs);
@@ -126,7 +127,6 @@ void mace_audio_init(MACEAudio *s, AddressSpace *as, uint32_t *ring_base,
 bool mace_audio_realize(MACEAudio *s, Error **errp);
 void mace_audio_reset(MACEAudio *s);
 void mace_audio_cleanup(MACEAudio *s);
-bool mace_audio_base_allowed(MACEAudio *s);
 uint64_t mace_audio_read(MACEAudio *s, hwaddr offset, unsigned size);
 void mace_audio_write(MACEAudio *s, hwaddr offset, uint64_t value,
                       unsigned size);

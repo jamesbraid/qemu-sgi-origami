@@ -25,6 +25,7 @@ struct MACEAudioTest {
     MemoryRegion no_ecc;
     MemoryRegion *ram;
     uint64_t mapped_bytes;
+    uint8_t ring_offsets;
     AddressSpace as;
     qemu_irq irq;
     uint32_t base;
@@ -186,10 +187,6 @@ static void fixture_write(void *opaque, hwaddr offset, uint64_t value,
         mace_audio_volume(a, 1, value & 2);
         break;
     case 0x188:
-        if (((s->base ^ value) & 0xffff8000U) &&
-            !mace_audio_base_allowed(a)) {
-            break;
-        }
         s->base = value & 0xffff8001U;
         break;
     case 0x198:
@@ -289,6 +286,7 @@ static void fixture_init(Object *obj)
     qdev_init_gpio_out(DEVICE(obj), &s->irq, 1);
     mace_audio_init(&s->audio, &s->as, &s->base,
                      fixture_ust, fixture_irq, s);
+    s->audio.ring_offsets = &s->ring_offsets;
     memory_region_init_io(&s->audio_regs, obj, &mace_audio_ops, &s->audio,
                           "audio-test-registers", 0x10000);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->audio_regs);
@@ -308,6 +306,7 @@ static void fixture_finalize(Object *obj)
 static const Property fixture_properties[] = {
     DEFINE_AUDIO_PROPERTIES(MACEAudioTest, audio.backend),
     DEFINE_PROP_UINT64("mapped-bytes", MACEAudioTest, mapped_bytes, 0),
+    DEFINE_PROP_UINT8("ring-offsets", MACEAudioTest, ring_offsets, 0),
     DEFINE_PROP_LINK("ram", MACEAudioTest, ram, TYPE_MEMORY_REGION,
                      MemoryRegion *),
 };

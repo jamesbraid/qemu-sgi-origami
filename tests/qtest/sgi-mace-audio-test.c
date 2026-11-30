@@ -131,7 +131,7 @@ static void codec_init(AudioFixture *t)
 {
     step(t, 100);
     qtest_writeq(t->qts, AUDIO, 0);
-    step(t, 600000);
+    step(t, 400000);
     g_assert_cmphex(raw(t, 0), ==, 0x4001);
     g_assert_cmphex(qtest_readq(t->qts, AUDIO), ==, 2);
 }
@@ -163,31 +163,31 @@ static void controller_registers(void)
     for (unsigned alias = 0; alias < 4; alias++) {
         uint64_t addr = AUDIO + alias * 0x1780;
 
-        g_assert_cmphex(qtest_readq(t.qts, addr), ==, 1);
+        g_assert_cmphex(qtest_readq(t.qts, addr), ==, 3);
         g_assert_cmphex(qtest_readq(t.qts, addr + 8), ==, 0x10000);
         g_assert_cmphex(qtest_readl(t.qts, addr), ==, 0);
-        g_assert_cmphex(qtest_readl(t.qts, addr + 4), ==, 1);
+        g_assert_cmphex(qtest_readl(t.qts, addr + 4), ==, 3);
         for (unsigned reg = 2; reg < 16; reg++) {
             g_assert_cmphex(qtest_readq(t.qts, addr + 8 * reg), ==,
                             reg >= 4 && !(reg & 3) ? 0x400 : 0);
         }
     }
     qtest_writeq(t.qts, FIXTURE + 0x148, 3);
-    g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 0x1800001);
+    g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 0x1800003);
     qtest_writel(t.qts, AUDIO, 0);
-    g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 0x1800001);
+    g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 0x1800003);
     qtest_writel(t.qts, AUDIO + 4, 0x1000001);
-    g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 0x1000001);
+    g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 0x1000003);
     qtest_writeq(t.qts, AUDIO + 0x18, 0xffff);
     g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x18), ==, 0);
     qtest_writeq(t.qts, AUDIO + 0x10, UINT64_MAX);
     g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x10), ==, 0xffff);
     for (unsigned size = 1; size <= 2; size++) {
         memtx_store(t.qts, AUDIO + 4, 0, size);
-        g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 0x1000001);
+        g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 0x1000003);
     }
     memtx_store(t.qts, AUDIO + 5, 0, 4);
-    g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 0x1000001);
+    g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 0x1000003);
     memtx_load(t.qts, AUDIO + 3, &value, 8);
     g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x18), ==, 0);
     fixture_stop(&t);
@@ -244,9 +244,9 @@ static void power_timing(void)
     step(&t, 100);
     qtest_writeq(t.qts, AUDIO, 0);
     for (unsigned i = 0; i < 32; i++) {
-        g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 0);
+        g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 2);
     }
-    step(&t, 599999);
+    step(&t, 399999);
     g_assert_cmphex(raw(&t, 0), ==, 0xc001);
     step(&t, 1);
     g_assert_cmphex(raw(&t, 0), ==, 0x4001);
@@ -278,7 +278,7 @@ static void power_timing(void)
     g_assert_cmphex(raw(&t, 0), ==, 0xc001);
     step(&t, 100);
     qtest_writeq(t.qts, AUDIO, 0);
-    step(&t, 600000);
+    step(&t, 400000);
     codec_set(&t, 28, 0x0400);
     step(&t, 100000000);
     qtest_writeq(t.qts, AUDIO, 1);
@@ -357,7 +357,7 @@ static void thresholds(void)
     }
     qtest_writeq(t.qts, AUDIO + 0x20, 0);
     qtest_writeq(t.qts, FIXTURE + 0x188, 0x80000000);
-    g_assert_cmphex(observe(&t, 0x188), ==, 0x40000000);
+    g_assert_cmphex(observe(&t, 0x188), ==, 0x80000000);
     qtest_writeq(t.qts, FIXTURE + 0x188, 0x40000001);
     g_assert_cmphex(observe(&t, 0x188), ==, 0x40000001);
     fixture_stop(&t);
@@ -548,6 +548,85 @@ static void dma_formats(void)
         qtest_writeq(t.qts, AUDIO + 0x40, 0x400);
     }
     fixture_stop(&t);
+}
+
+static void power_on_presence(void)
+{
+    AudioFixture t = fixture_start("");
+
+    /* The PROM, IRIX and NetBSD read bit 1 before writing anything. */
+    g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 3);
+    step(&t, 100);
+    qtest_writeq(t.qts, AUDIO, 1);
+    qtest_writeq(t.qts, AUDIO, 0);
+    g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 2);
+    step(&t, 400000);
+    g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 2);
+    /* A reset asserted from released state stops the clock again. */
+    qtest_writeq(t.qts, AUDIO, 1);
+    g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 1);
+    step(&t, 100);
+    qtest_writeq(t.qts, AUDIO, 0);
+    step(&t, 399999);
+    g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 0);
+    step(&t, 80001);
+    g_assert_cmphex(qtest_readq(t.qts, AUDIO), ==, 2);
+    fixture_stop(&t);
+}
+
+static void init_write_window(void)
+{
+    AudioFixture t = fixture_start("");
+
+    /*
+     * Guests write register 26 at 100-170 us and register 28 380-480 us
+     * later; the model clears INIT at 400 us, between the two.
+     */
+    step(&t, 100);
+    qtest_writeq(t.qts, AUDIO, 0);
+    step(&t, 100000);
+    qtest_writeq(t.qts, AUDIO + 8, (26 << 17) | 0x0595);
+    step(&t, 376000);
+    qtest_writeq(t.qts, AUDIO + 8, (28 << 17) | 0x4400);
+    step(&t, 80000);
+    g_assert_cmphex(raw(&t, 26), ==, 0x0595);
+    fixture_stop(&t);
+}
+
+static void ring_low_offsets(void)
+{
+    for (unsigned policy = 0; policy < 2; policy++) {
+        AudioFixture t = fixture_start(policy ?
+            "-global sgi-mace-audio-test.ring-offsets=1" : "");
+        uint8_t data[32];
+
+        /* The PROM's ring base is a RAM offset below 0x40000000. */
+        qtest_writeq(t.qts, FIXTURE + 0x188, 0);
+        codec_power(&t);
+        for (unsigned i = 0; i < 127 * 4; i++) {
+            memory_pair(&t, 0x1000 + i * 8, (12345 << 8) | 0x12,
+                        ((uint32_t)-23456 << 8) | 0x34);
+        }
+        codec_set(&t, 25, 0xa0);
+        codec_set(&t, 26, 0x155);
+        qtest_writeq(t.qts, AUDIO + 0x40, 0);
+        qtest_writeq(t.qts, AUDIO + 0x50, 0xfe0);
+        qtest_writeq(t.qts, AUDIO + 0x40, 0x200);
+        qtest_writeq(t.qts, AUDIO + 0x20, 0x200);
+        codec_set(&t, 27, 0x103);
+        step(&t, 2000000);
+        if (!policy) {
+            g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x48), ==, 0);
+            g_assert_cmpuint((observe(&t, 0x168) >> 8) & 255, ==, 2);
+        } else {
+            g_assert_cmphex(qtest_readq(t.qts, AUDIO + 0x48), !=, 0);
+            g_assert_cmpuint((observe(&t, 0x168) >> 8) & 255, ==, 0);
+            g_assert_cmpint(pread(t.fd, data, sizeof(data), 0x100), ==,
+                            sizeof(data));
+            g_assert_cmphex((ldl_be_p(data) >> 8) & 0xffff, ==, 12345);
+        }
+        fixture_stop(&t);
+    }
 }
 
 static unsigned g711_table_character(unsigned format, unsigned interval)
@@ -1658,7 +1737,7 @@ static void migration_active(gconstpointer opaque)
                     sizeof(second));
     g_assert_cmpmem(first, sizeof(first), second, sizeof(second));
     qtest_qmp_assert_success(to.qts, "{'execute':'system_reset'}");
-    g_assert_cmphex(qtest_readq(to.qts, AUDIO), ==, 1);
+    g_assert_cmphex(qtest_readq(to.qts, AUDIO), ==, 3);
     g_assert_cmphex(raw(&to, 0), ==, 0xc001);
     fixture_stop(&to);
     if (g_file_test(uri + 5, G_FILE_TEST_EXISTS)) {
@@ -1807,12 +1886,13 @@ static void mace_connection(void)
 
     qtest_sysbus_mmio_map(qts, "/machine/peripheral/mace", 0, 0x1f000000);
     qtest_irq_intercept_out_named(qts, "/machine/peripheral/mace", "crime");
-    g_assert_cmphex(qtest_readq(qts, AUDIO), ==, 1);
+    g_assert_cmphex(qtest_readq(qts, AUDIO), ==, 3);
     g_assert_cmphex(qtest_readq(qts, AUDIO + 0x20), ==, 0x400);
     qtest_writeq(qts, 0x1f310000, 0x40000000);
+    /* The PROM leaves audio out of reset, then IRIX moves the base. */
     qtest_writeq(qts, AUDIO + 0x20, 0);
     qtest_writeq(qts, 0x1f310000, 0x40008000);
-    g_assert_cmphex(qtest_readq(qts, 0x1f310000), ==, 0x40000000);
+    g_assert_cmphex(qtest_readq(qts, 0x1f310000), ==, 0x40008000);
     qtest_writeq(qts, 0x1f310000, 0x40000001);
     g_assert_cmphex(qtest_readq(qts, 0x1f310000), ==, 0x40000001);
     qtest_clock_step(qts, 100);
@@ -1845,7 +1925,7 @@ static void mace_connection(void)
         g_assert_cmphex(qtest_readl(qts, pair + 4), ==, (uint32_t)value);
     }
     qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
-    g_assert_cmphex(qtest_readq(qts, AUDIO), ==, 1);
+    g_assert_cmphex(qtest_readq(qts, AUDIO), ==, 3);
     g_assert_cmphex(qtest_readq(qts, 0x1f340020), ==, 0);
     qtest_quit(qts);
 }
@@ -1865,6 +1945,9 @@ int main(int argc, char **argv)
     qtest_add_func("/mace-audio/rates-and-domains", rates_and_domains);
     qtest_add_func("/mace-audio/serial-start-status", serial_start_and_status);
     qtest_add_func("/mace-audio/dma-formats", dma_formats);
+    qtest_add_func("/mace-audio/power-on-presence", power_on_presence);
+    qtest_add_func("/mace-audio/init-write-window", init_write_window);
+    qtest_add_func("/mace-audio/ring-low-offsets", ring_low_offsets);
     qtest_add_func("/mace-audio/g711-encoding", g711_encoding);
     qtest_add_func("/mace-audio/capture-nodes", capture_nodes);
     qtest_add_func("/mace-audio/analog-routing", analog_routing);

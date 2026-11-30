@@ -1008,13 +1008,6 @@ static void mace_write(void *opaque, hwaddr offset, uint64_t value,
         case MACE_RING_BASE: {
             bool assert_reset = !(s->ring_base & 1) && (value & 1);
 
-            if (((s->ring_base ^ value) & 0xffff8000U) &&
-                !mace_audio_base_allowed(&s->audio)) {
-                qemu_log_mask(LOG_GUEST_ERROR,
-                              "sgi-mace: ring base change with audio DMA "
-                              "out of reset\n");
-                return;
-            }
             if (!mace_serial_dma_base_allowed(&s->serial_dma, value)) {
                 return;
             }
@@ -1312,6 +1305,7 @@ static void mace_init(Object *obj)
     mace_audio_init(&s->audio, &s->serial_dma_as, &s->ring_base,
                      mace_audio_ust, mace_audio_irq, s);
     s->audio.update_ttl = mace_audio_ttl;
+    s->audio.ring_offsets = &s->serial_dma.ring_offsets;
     memory_region_init_io(&s->audio_regs, obj, &mace_audio_ops, &s->audio,
                           "sgi-mace-audio", 0x10000);
     memory_region_add_subregion_overlap(&s->aperture, 0x300000,
