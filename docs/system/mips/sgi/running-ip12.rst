@@ -73,7 +73,14 @@ diagnostics on the board's display, where it waits for a key from the machine's
 keyboard; set ``console d`` as above to get the menu on the serial line
 (:ref:`sgi-ip12-firmware`).
 
-Disks go on the SCSI controller's bus, ``scsi.0``, and
+Disks and a CD-ROM go on the SCSI controller's bus, ``scsi.0``. The PROM
+reads a CD-ROM only with 512-byte blocks::
+
+    -drive file=disk.img,format=raw,if=none,id=d1 \
+    -device scsi-hd,bus=scsi.0,scsi-id=1,drive=d1 \
+    -drive file=irix.iso,format=raw,if=none,id=cd,readonly=on \
+    -device scsi-cd,bus=scsi.0,scsi-id=4,drive=cd,logical_block_size=512,physical_block_size=512
+
 ``-nic user,model=seeq8003`` gives the Ethernet controller a network.
 
 For example, with an Express board::

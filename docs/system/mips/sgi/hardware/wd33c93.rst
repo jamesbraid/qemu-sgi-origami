@@ -285,13 +285,16 @@ The bus is a QEMU SCSI bus named ``scsi.0`` with targets 0 to 7 and LUNs 0 to
 7. The chip's own ID is the own ID register's bits 2 to 0, zero by default
 (the ``scsihostid`` the PROM and IRIX use, *software expectation*). A
 CD-ROM attached to it is a ``scsi-cd`` with the SGI quirks of
-:doc:`scsi-cdrom`. The older PROM of the Indigo reads a CD-ROM only at 512-byte
-blocks (*software expectation*, from the notes cited on :doc:`scsi-cdrom`
-that older machines need a drive already at 512): with the drive at its
-power-on 2048 bytes the PROM sends MODE SELECT for 512 and then stops with
-"execute format error" without reading the file, so the model's CD-ROM
-must be attached with ``logical_block_size=512`` and ``physical_block_size=512``
-(*observed*, on the model).
+:doc:`scsi-cdrom`. The PROMs of both Indigo boards read a CD-ROM only at
+512-byte blocks (*software expectation*, from the notes cited on
+:doc:`scsi-cdrom` that older machines need a drive already at 512). With the
+drive at its power-on 2048 bytes the R4000 board's PROM sends MODE SELECT for
+512 and then stops with "execute format error" without reading the file, and
+the R3000 board's prints "Unexpected info phase 46, state 49. Resetting SCSI
+bus." and fails with "SCSI driver error 2" (the model's behaviour,
+:ref:`sgi-ip12-firmware`). The model's CD-ROM must be attached with
+``logical_block_size=512`` and ``physical_block_size=512``, which the
+catalogue's ``cdrom-block-size`` names for both boards.
 
 .. _sgi-wd33c93-migration:
 

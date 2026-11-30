@@ -9,6 +9,7 @@
 
 #define HPC1        UINT64_C(0x1fb80000)
 #define PROM_SIZE   524288
+#define R3000_PROM_SIZE 262144
 #define SRAM        (HPC1 + HPC1_DSP_SRAM_OFFSET)
 #define SRAM_WORDS  HPC1_DSP_SRAM_COUNT
 #define RESET_HELD  0x1
@@ -19,14 +20,25 @@
 
 static char *tmpdir;
 
-static QTestState *start(const char *extra)
+static QTestState *start_on(const char *machine, size_t prom_size,
+                            const char *extra)
 {
-    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    g_autofree uint8_t *image = g_malloc0(prom_size);
     g_autofree char *path = g_build_filename(tmpdir, "spin.bin", NULL);
 
     stl_be_p(image, 0x1000ffff);    /* b . */
-    g_assert_true(g_file_set_contents(path, (char *)image, PROM_SIZE, NULL));
-    return qtest_initf("-M indigo-r4000 -bios %s %s", path, extra);
+    g_assert_true(g_file_set_contents(path, (char *)image, prom_size, NULL));
+    return qtest_initf("-M %s -bios %s %s", machine, path, extra);
+}
+
+static QTestState *start(const char *extra)
+{
+    return start_on("indigo-r4000", PROM_SIZE, extra);
+}
+
+static QTestState *start_r3000(void)
+{
+    return start_on("indigo-r3000", R3000_PROM_SIZE, "");
 }
 
 static uint32_t rd(QTestState *qts, unsigned off)
@@ -150,6 +162,38 @@ static void test_revision_probe(void)
     set_word(qts, 2, 0);
     wr(qts, HPC1_DSP_MISC_OFFSET, 0x48);
     g_assert_cmphex(word(qts, 0), ==, 2);
+    qtest_quit(qts);
+}
+
+/* The R3000 board has no audio device; the HPC1's DSP memory answers alone. */
+static void test_revision_probe_r3000(void)
+{
+    QTestState *qts = start_r3000();
+
+    /* The PROM's start-up store, then its probe: volume zero, then a tune. */
+    wr(qts, HPC1_DSP_MISC_OFFSET, 9);
+    probe(qts, 0);
+    g_assert_cmphex(word(qts, 0), ==, 2);
+    g_assert_cmphex(word(qts, 1), ==, 10);
+    probe(qts, 0x40);
+    g_assert_cmphex(word(qts, 0), ==, 1);
+    g_assert_cmphex(word(qts, 1), ==, 10);
+    qtest_quit(qts);
+}
+
+/* The alive reply reaches INT2 local 1 bit 4 on the R3000 board as well. */
+static void test_irix_alive_r3000(void)
+{
+    QTestState *qts = start_r3000();
+
+    g_assert_cmphex(qtest_readb(qts, LOCAL1) & INT2_LOCAL1_DSP, ==, 0);
+    irix_run(qts);
+    g_assert_cmphex(rd(qts, HPC1_DSP_HAND_TX_OFFSET), ==, 0xffff);
+    g_assert_cmphex(rd(qts, HPC1_DSP_INT_STATUS_OFFSET), ==, STATUS_HS);
+    g_assert_cmphex(qtest_readb(qts, LOCAL1) & INT2_LOCAL1_DSP, ==,
+                    INT2_LOCAL1_DSP);
+    wr(qts, HPC1_DSP_INT_STATUS_OFFSET, 0xfffffffd);
+    g_assert_cmphex(qtest_readb(qts, LOCAL1) & INT2_LOCAL1_DSP, ==, 0);
     qtest_quit(qts);
 }
 
@@ -298,8 +342,11 @@ int main(int argc, char **argv)
     tmpdir = g_dir_make_tmp("sgi-hpc1-dsp-XXXXXX", NULL);
     qtest_add_func("/sgi-hpc1-dsp/memory-words", test_memory_words);
     qtest_add_func("/sgi-hpc1-dsp/revision-probe", test_revision_probe);
+    qtest_add_func("/sgi-hpc1-dsp/revision-probe-r3000",
+                   test_revision_probe_r3000);
     qtest_add_func("/sgi-hpc1-dsp/every-word", test_every_word);
     qtest_add_func("/sgi-hpc1-dsp/irix-alive", test_irix_alive);
+    qtest_add_func("/sgi-hpc1-dsp/irix-alive-r3000", test_irix_alive_r3000);
     qtest_add_func("/sgi-hpc1-dsp/registers", test_registers);
     qtest_add_func("/sgi-hpc1-dsp/refused", test_refused);
     qtest_add_func("/sgi-hpc1-dsp/reset", test_reset);

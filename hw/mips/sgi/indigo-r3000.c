@@ -258,6 +258,7 @@ static void indigo_r3000_init(MachineState *machine)
     int2 = indigo_r3000_create_int2(machine, cpu);
     indigo_create_gio_irqs(machine, int2);
     indigo_create_scc(machine, int2);
+    indigo_wire_dsp(machine, int2);
     indigo_create_rtc(machine);
     indigo_create_scsi(machine, int2);
     indigo_create_enet(machine, int2);
