@@ -119,9 +119,12 @@ ignores: ``product-name``, ``base-system`` (``ip32``), ``default-parts``
 (the processor module, system board, graphics and memory it launches
 with), ``changeable-parts`` (the modules ``--cpu`` and the sizes
 ``--memory`` accept, with their display names and, for a module, the
-offering that launches with it). A module whose offering needs a value no
-source gives (the R5000's EC and EP, the 270 MHz R12000's SysClkDiv) is
-left out of ``changeable-parts``, and stays reachable by naming it.
+offering that launches with it). Only the default offering of each
+product, the preset, carries these fields; every other offering of the
+product is a part of a preset, named by some preset's ``changeable-parts``,
+and a machine list hides it. A module whose offering requires a setting
+with no default is named all the same, and that offering's settings say
+what the user must supply; none has one now.
 
 .. _sgi-ip32-processor:
 

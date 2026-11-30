@@ -3226,7 +3226,8 @@
 # @display-name: what to show a person
 #
 # @offering: for a changeable part, the @SGIModelOffering @id of the
-#     offering of the same product that launches with it
+#     offering of the same product that launches with it; absent for
+#     the preset's own part
 #
 # Since: 11.2
 ##
@@ -3266,7 +3267,9 @@
 #
 # @option: the launcher option that selects the part
 #
-# @values: every part the slot accepts, the offering's own among them
+# @values: every part the slot accepts, the offering's own among them;
+#     for a processor module each names the offering that launches
+#     with it
 #
 # Since: 11.2
 ##
@@ -3387,15 +3390,24 @@
 # @setting-groups: the @settings that go together
 #
 # @product-name: the product's name for a person (``O2``, ``O2+``),
-#     which @display-name does not give
+#     which @display-name does not give; present only on a preset
 #
 # @base-system: the system the product is built on, the same for
 #     every product that differs from another only in its default
-#     parts (``ip32`` for the O2 and the O2+)
+#     parts (``ip32`` for the O2 and the O2+); present only on a
+#     preset
 #
-# @default-parts: what the offering launches with
+# @default-parts: what the offering launches with.  An offering
+#     carries it, with @product-name, @base-system and
+#     @changeable-parts, exactly when it is a preset of its system; an
+#     offering for one module of the system carries none of them
 #
-# @changeable-parts: what a launch may change
+# @changeable-parts: what a launch may change.  An offering is a part
+#     of a preset (hidden from a machine list) exactly when some
+#     preset's @changeable-parts names it; every other offering is
+#     listed.  A module whose offering requires a setting with no
+#     default is named all the same: that offering's @settings say
+#     what the user must supply
 #
 # Since: 11.2
 ##

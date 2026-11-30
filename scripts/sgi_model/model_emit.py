@@ -18,7 +18,6 @@ import json
 import re
 
 from .model_compile import CompileError, compile_model
-from .model_ip32 import offering_parts
 from .registry import (
     DEVICES, HOSTID_SOURCES, clock_record, ip53_runtime_profile,
 )
@@ -1817,25 +1816,78 @@ def _offerings_for(model: dict, topology: dict,
                 choice.get("board_id_word"), l2_default)
             offering["settings"] = settings
             offering["setting-groups"] = groups
-            if launch_recipe == "ip32":
-                offering.update(offering_parts(model, topology, choice))
-    ids = {o["processor"]["id"]: o["id"] for o in offerings}
-    # A module whose offering needs a value no source gives (EC, EP,
-    # SysClkDiv) stays out of the changeable parts: a user can reach it
-    # only by naming the module and giving the setting.
-    cpu_settings = {d["name"] for d in SETTING_DEFINITIONS
-                    if d["target"]["kind"] == "cpu"}
-    unfit = {o["processor"]["id"] for o in offerings
-             if any(s["required"] and "default" not in s
-                    and s["name"] in cpu_settings for s in o["settings"])}
+            if "parts" in model["machine"]["emulation"] and choice["default"]:
+                offering.update(_preset_fields(model, topology, choice))
+    _link_presets(offerings)
+    return offerings
+
+
+def _cpu_part(assembly: dict) -> dict:
+    """A processor module as a changeable part: its catalogue id, the
+    short `PART-MHZ` name and a display name."""
+    kind, mhz = assembly["kind"], assembly["clock_hz"] // 1000000
+    return {"id": assembly["id"], "name": f"{kind.lower()}-{mhz}",
+            "display-name": f"{kind} {mhz} MHz, "
+                            f"{assembly['cache_mib']} MiB secondary cache"}
+
+
+def _preset_fields(model: dict, topology: dict, choice: dict) -> dict:
+    """A preset's product name, base system, default parts and changeable
+    slots; `machine.emulation.parts` names each board slot's component."""
+    emulation = model["machine"]["emulation"]
+    components = {c["id"]: c for c in model["components"]}
+    banks = topology["nodes"][0]["bank_mib"]
+    total = sum(banks)
+    default = {slot: {"id": ident, "display-name": components[ident]["name"]}
+               for slot, ident in emulation["parts"].items()}
+    return {
+        "product-name": emulation["product_name"],
+        "base-system": model["machine"]["board_ip"].lower(),
+        "default-parts": {
+            "cpu": _cpu_part(choice["assembly"]), **default,
+            # The id is the total in MiB, as each changeable memory value's is.
+            "memory": {"id": str(total),
+                       "display-name": f"{total} MiB "
+                                       f"({len(banks)} x {banks[0]} MiB)"},
+        },
+        "changeable-parts": [
+            {"slot": "cpu", "option": "--cpu", "values": [
+                _cpu_part(o["assembly"])
+                for o in topology.get("processor_options", [])]},
+            {"slot": "memory", "option": "--memory", "values": [
+                {"id": str(mib), "display-name": f"{mib} MiB"}
+                for mib in choice["accepted_memory_mib"]]},
+        ],
+    }
+
+
+def _link_presets(offerings: list[dict]) -> None:
+    """Name, in each preset's changeable processor modules, the offering
+    that launches with each, and refuse a catalogue in which an offering
+    of a preset's product is neither a preset nor named by one: it would
+    be listed as a machine of its own that the presets cannot reach."""
+    ids = {(o["product"], o["topology"], o["processor"]["id"]): o["id"]
+           for o in offerings}
+    named = set()
     for offering in offerings:
         for part in offering.get("changeable-parts", []):
             if part["slot"] == "cpu":
-                part["values"] = [v for v in part["values"]
-                                  if v["id"] not in unfit]
                 for value in part["values"]:
-                    value["offering"] = ids[value["id"]]
-    return offerings
+                    other = ids[(offering["product"], offering["topology"],
+                                 value["id"])]
+                    # The preset's own module names no other offering.
+                    if other != offering["id"]:
+                        value["offering"] = other
+                        named.add(other)
+    presets = {(o["product"], o["topology"]) for o in offerings
+               if "default-parts" in o}
+    for offering in offerings:
+        if ((offering["product"], offering["topology"]) in presets and
+                "default-parts" not in offering and
+                offering["id"] not in named):
+            raise ValueError(
+                f"offering '{offering['id']}' is not a preset and no "
+                "preset's changeable-parts names it")
 
 
 def render_catalogue_json(models: list[dict], *,
