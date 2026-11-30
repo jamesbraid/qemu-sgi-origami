@@ -513,6 +513,14 @@ static void texture_tlb(QTestState *s)
     }
 }
 
+/* The frozen copy refuses decal on kinds 5 to 8; the live sampler draws it. */
+static uint32_t not_live_only_texture(uint32_t mode)
+{
+    unsigned kind = mode >> 20 & 15;
+
+    return (mode & 3) == 1 && kind >= 5 && kind <= 8 ? mode & ~3U : mode;
+}
+
 /*
  * A texture state of the shape the sampler models, with the dimensions and
  * plane words at random; `alpha` makes the triangle a texture-alpha one.
@@ -538,7 +546,7 @@ static void stage_texture(QTestState *s, bool alpha, unsigned format)
                      alpha_modes[format % ARRAY_SIZE(alpha_modes)]);
     }
     qtest_writel(s, DE + 0x18, draw | 0x8000);
-    qtest_writel(s, DE + 0x110, mode);
+    qtest_writel(s, DE + 0x110, not_live_only_texture(mode));
     qtest_writeq(s, DE + 0x118, (uint64_t)(10 - u) << 44 |
                  (uint64_t)(10 - v) << 40 | (uint64_t)u << 36 |
                  (uint64_t)v << 32 | (uint64_t)((1U << (u + 4)) - 1) << 16 |
@@ -889,11 +897,12 @@ static void flip_registers(QTestState *s)
         if ((offset >= 0x110 && offset <= 0x168) ||
             (offset >= 0x1c0 && offset <= 0x1e8)) {
             /* One bit of the texture or depth state, or a fresh word. */
-            write_register(s, offset, chance(s, 70) ?
-                           base ^ (1ULL << below(s, texture_wide(offset) ?
-                                                  48 : 32)) :
-                           ((uint64_t)rng32(s) << 32 | rng32(s)) >>
-                           below(s, 40));
+            uint64_t value = chance(s, 70) ?
+                base ^ (1ULL << below(s, texture_wide(offset) ? 48 : 32)) :
+                ((uint64_t)rng32(s) << 32 | rng32(s)) >> below(s, 40);
+
+            write_register(s, offset, offset == 0x110 ?
+                           not_live_only_texture(value) : value);
         } else {
             write_register(s, offset, flip_value(s, offset, base));
         }
@@ -1333,10 +1342,11 @@ static void test_gl_textures(void)
                 unsigned d = 1 + below(s, 3);
 
                 stage(s, R_GL_TEX);
-                qtest_writel(s, DE + 0x110, kinds[k][0] << 20 |
+                qtest_writel(s, DE + 0x110, not_live_only_texture(
+                             kinds[k][0] << 20 |
                              kinds[k][1] << 18 | (10 - d) << 14 | d << 10 |
                              min << 7 | below(s, 2) << 6 | below(s, 4) << 4 |
-                             below(s, 4) << 2 | function);
+                             below(s, 4) << 2 | function));
                 qtest_writeq(s, DE + 0x118, (uint64_t)(10 - d) << 44 |
                              (uint64_t)(10 - d) << 40 | (uint64_t)d << 36 |
                              (uint64_t)d << 32 |
