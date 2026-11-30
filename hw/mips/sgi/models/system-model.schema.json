@@ -290,6 +290,24 @@
             }
           }
         },
+        "processor_refusals": {
+          "type": "array",
+          "minItems": 1,
+          "description": "The catalogued modules this product refuses because a source says it never shipped them, resolved from the product's cpu_selection.refused.",
+          "items": {
+            "type": "object",
+            "required": ["part", "clock_mhz", "cache_mib", "code", "rating", "source"],
+            "additionalProperties": false,
+            "properties": {
+              "part": { "$ref": "#/$defs/identifier" },
+              "clock_mhz": { "type": "integer", "minimum": 1 },
+              "cache_mib": { "type": "integer", "minimum": 1 },
+              "code": { "enum": ["not-shipped"], "description": "The machine-readable reason." },
+              "rating": { "enum": ["established", "inferred"], "description": "How well the source shows it." },
+              "source": { "type": "string", "minLength": 1, "description": "The published source, in words." }
+            }
+          }
+        },
         "processor_options": {
           "type": "array",
           "minItems": 1,
@@ -940,6 +958,7 @@
             "prom_dialogue": { "enum": ["ip27-menu", "ip35-l1-prompt", "efi-shell", "arc-menu", "none"], "description": "Which stock-firmware dialogue a launcher drives: the IP27 command monitor, the IP35 L1 system controller's prompt in front of it, the IA-64 PROM's EFI shell and then the boot loader on the disk, or the ARC firmware's boot menu, which a Jazz machine draws on its display." },
             "netboot_adapter": { "type": "string", "minLength": 1, "description": "Adapter kind the stock PROM's netboot command has been confirmed to drive." },
             "default_topology": { "type": "string", "minLength": 1, "description": "Stable harness label for this product's one wiring shape today; not a selectable property." },
+            "bare_default_offering_id": { "type": "boolean", "description": "Keep the default processor's offering id without the processor suffix a topology with several processors gives the others, for a product whose id was issued when it had one." },
             "timekeeper_nvram": { "type": "boolean", "description": "Whether the selected board exposes a Timekeeper NVRAM store. Omitted means the documented base I/O board default applies." },
             "needs_debug_leds_off": { "type": "boolean", "description": "True when a launch with no -display needs debug-leds=off, since the firmware's indicator-code display has nothing to show them on. Independent of has_synthesized_firmware_toggle." },
             "identity_inputs": {

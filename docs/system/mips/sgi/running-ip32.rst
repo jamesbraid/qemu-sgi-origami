@@ -27,8 +27,8 @@ Selections
 
 .. sgi-run:: facts o2plus
 
-``o2plus`` refuses the R10000 and takes ``-cpu R12000``, whose
-properties :ref:`sgi-ip32-o2plus` describes.
+``o2plus`` refuses the R5000 and the R10000 as ``not-shipped`` and takes
+``-cpu R12000``, whose properties :ref:`sgi-ip32-o2plus` describes.
 
 Inputs and devices
 ------------------

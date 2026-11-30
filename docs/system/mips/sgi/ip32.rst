@@ -81,17 +81,27 @@ board.
    * - ``-M o2,processor=r5000-200mhz-1mb -cpu R5000,...``
      - one R5000, 200 MHz, 1 MiB secondary cache
      - 1 GiB by default (:ref:`sgi-ip32-memory`)
-     - a catalogue offering (:ref:`sgi-ip32-r5000`);
-       no stock PROM or guest is qualified
+     - a catalogue offering (:ref:`sgi-ip32-r5000`); no stock PROM or guest
+       is qualified
+   * - ``-M o2,processor=r12000-300mhz-1mb -cpu R12000``
+     - one R12000, 270 or 300 MHz with 1 MiB, or 400 MHz with 2 MiB,
+       secondary cache
+     - 1 GiB by default (:ref:`sgi-ip32-memory`)
+     - catalogue offerings with approximated Config straps
+       (:ref:`sgi-ip32-cpu-modules-r12000`); no stock PROM or guest is
+       qualified
    * - ``-M o2plus -cpu R12000``
      - one R12000, 400 MHz, 2 MiB secondary cache
      - 1 GiB by default (:ref:`sgi-ip32-memory`)
-     - a model selection (:ref:`sgi-ip32-o2plus`); the R10000 is refused
+     - a model selection (:ref:`sgi-ip32-o2plus`)
 
 ``processor=`` names a catalogue processor module by id
-(``r10000-195mhz-1mb``, ``r5000-200mhz-1mb``, ``r12000-400mhz-2mb``);
-``-cpu`` must name that module's part. A product with no ``processor=``
-fits its first module.
+(``r10000-195mhz-1mb``, ``r5000-200mhz-1mb``, ``r12000-270mhz-1mb``,
+``r12000-300mhz-1mb``, ``r12000-400mhz-2mb``); ``-cpu`` must name that
+module's part. A product with no ``processor=`` fits its first module, and
+either product takes any module it does not refuse. ``o2plus`` refuses the
+R5000 and the R10000 with the reason ``not-shipped``
+(:ref:`sgi-ip32-o2plus`).
 
 Every other part is the same in both. The catalogue's configurations
 ``o2`` and ``o2plus`` (``hw/mips/sgi/models/o2.yaml`` and
@@ -125,8 +135,9 @@ The O2 sold with other processors. The technical report lists the R5000
 and R10000 (:src:`o2-technical-report Table 2-1`), *established*, and the
 published hardware page lists RM5271, R5000, RM7000, R10000 and R12000
 modules (:src:`bukosek-sgi-o2 Processor options`), *inferred*. The
-``o2`` machine accepts the R10000 and the R5000 module below, and
-``o2plus`` only the R12000. :doc:`ip32-cpu-modules` records what is known of
+``o2`` machine accepts the R10000, the R5000 module below and the three
+R12000 modules, and ``o2plus`` every one of those but the R5000 and the
+R10000. :doc:`ip32-cpu-modules` records what is known of
 each module, the 66.67 MHz ruling and the open items.
 
 .. _sgi-ip32-byte-order:
@@ -142,8 +153,8 @@ to the CPU's default, on. Off stands in for a mode PROM reprogrammed
 little-endian: the R10000 and R5000 take their byte order at reset from a
 mode stream (:ref:`sgi-crime-byte-order`, :ref:`sgi-r10000-config`), but
 the module's wiring is *unknown* and no hardware shows a little-endian CPU on
-CRIME or MACE, so the setting is an *approximation*. ``o2plus`` does not
-offer it, and the machine refuses a little-endian R12000 with "requires a
+CRIME or MACE, so the setting is an *approximation*. No R12000 offering
+carries it, and the machine refuses a little-endian R12000 with "requires a
 big-endian CPU".
 
 The machine reads the property instead of forcing it, and gives the value to
@@ -218,8 +229,8 @@ the R10000.
 O2+ processor
 -------------
 
-``o2plus`` fits one R12000 at 400 MHz with 2 MiB secondary cache.
-The NetBSD report shows a real O2 with an R12000
+``o2plus`` fits one R12000 at 400 MHz with 2 MiB secondary cache by
+default. The NetBSD report shows a real O2 with an R12000
 (:src:`dmesgd-5290 cpu0`), *observed*, and a published module list gives
 an R12000 at 400 MHz with 2048 KB secondary cache
 (:src:`bukosek-sgi-o2 Processor options`), *inferred*. The identity
@@ -248,6 +259,17 @@ and with ``r12000-dsd=1``, ``0x6c1a8e03`` with ``r12000-dsd=0``
 machine has a plain R12000 identity. The reset word's fields are legal
 values from the processor manual (:src:`nec-vr10000-series-um-4`); the
 module's real word is *unknown*.
+
+``o2plus`` also takes the 270 and 300 MHz R12000 modules, and refuses the
+R5000 and the R10000 with the reason ``not-shipped``, a machine-readable
+code the catalogue lists with its source. The source is SGI's O2+ manual
+(007-4486-001), which draws an RM7000-class and an R12000-class
+workstation only, and SGI's announcement of 2001-08-14, which lists the
+RM7000A at 350 MHz and the R12000A at 400 MHz, *established* for the two
+documents. That no O2+ shipped with an R5000 or an R10000 follows from
+them and is *inferred*. Whether an O2+ shipped with a 270 or 300 MHz
+R12000 is *unknown*, so ``o2plus`` accepts both.
+
 ``o2plus`` has no register test profile.
 
 .. _sgi-ip32-memory:
@@ -799,8 +821,8 @@ The machine differs from these. These are model limits:
    * - R12000 identity (PRId)
      - ``0xe23``, revision 2.3, FPU ``0x900``
        (:src:`dmesgd-5290 cpu0`), *observed*
-     - ``0xe35`` and FPU ``0x900``, fitted by the board,
-       *approximation*
+     - ``0xe23`` for the 270 and 300 MHz modules, ``0xe35`` for the 400 MHz
+       module, FPU ``0x900``, fitted by the board, *approximation*
    * - R12000 secondary cache
      - 1024 KB, 64-byte blocks (:src:`dmesgd-5290 cpu0`), *observed*;
        1 MB in the product guide (:src:`sgi-o2-product-guide-1065 p. 4`);

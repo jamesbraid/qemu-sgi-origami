@@ -394,9 +394,9 @@ def offering_settings(offering: dict, topology: dict,
                    _entry("rom-at29c040a-lower-lock", required=True),
                    _entry("rom-at29c040a-upper-lock", required=True),
                    _entry("identity-eprom-file")]
-        if product == "o2":
+        if part != "R12000":
             # Optional; the CPU property's own default, on, is the shipped
-            # machine. The O2+'s R12000 word and its check stay big-endian.
+            # machine. The R12000's word and its check stay big-endian.
             chosen.append(_entry("big-endian"))
     if topology["junk_uart"] != -1:
         # Off unless a launch fits it, so there is no default to mark.

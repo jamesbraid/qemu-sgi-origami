@@ -1891,6 +1891,7 @@ static void test_resolve_selection(void)
 static void test_resolve_ip32_products(void)
 {
     const SGIModelOffering *offering;
+    Error *err = NULL;
 
     offering = resolve("o2", &error_abort);
     g_assert_cmpstr(offering->topology, ==, "o2");
@@ -1904,9 +1905,17 @@ static void test_resolve_ip32_products(void)
     g_assert_cmpstr(offering->id, ==, "o2.1.r5000-200mhz-1mb");
     g_assert_cmpstr(offering->machine_options, ==,
                     "o2,processor=r5000-200mhz-1mb");
-    assert_refused("o2plus,processor=r5000-200mhz-1mb",
-                   "topology 'o2plus' offers no processor "
-                   "'r5000-200mhz-1mb'; it offers r12000-400mhz-2mb");
+    /* The O2+ refuses what no source says it shipped, with the reason. */
+    g_assert_null(resolve("o2plus,processor=r5000-200mhz-1mb", &err));
+    g_assert_true(g_str_has_prefix(
+        error_get_pretty(err), "o2plus refuses processor "
+        "'r5000-200mhz-1mb': not-shipped (SGI O2+ manual 007-4486-001"));
+    error_free(err);
+    err = NULL;
+    offering = resolve("o2plus,processor=r12000-300mhz-1mb", &error_abort);
+    g_assert_cmpstr(offering->id, ==, "o2plus.1.r12000-300mhz-1mb");
+    offering = resolve("o2plus", &error_abort);
+    g_assert_cmpstr(offering->id, ==, "o2plus.1");
     assert_refused("o2,variant=o2plus", "machine option 'variant' is not "
                    "part of a catalogue selection; give only the machine, "
                    "topology=, nodes=, population= or processor=");

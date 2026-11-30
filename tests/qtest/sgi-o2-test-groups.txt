@@ -26,6 +26,7 @@ board /mips64/o2/gbe11-registers-configuration
 board /mips64/o2/serial-a
 board /mips64/o2/configuration
 board /mips64/o2/processor-selection
+board /mips64/o2/r12000-module-selection
 board /mips64/o2/r5000-selection
 board /mips64/o2/catalogue-default-straps
 board /mips64/o2/r5000-composition

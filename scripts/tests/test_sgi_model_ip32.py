@@ -36,9 +36,12 @@ class IP32CatalogueTests(unittest.TestCase):
     def test_each_product_offers_its_processors(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)[
             "hw/mips/sgi/sgi-machines.json"])
+        r12000 = ["r12000-270mhz-1mb", "r12000-300mhz-1mb",
+                  "r12000-400mhz-2mb"]
         for product, processors in (
-                ("o2", ["r10000-195mhz-1mb", "r5000-200mhz-1mb"]),
-                ("o2plus", ["r12000-400mhz-2mb"])):
+                ("o2", ["r10000-195mhz-1mb", "r5000-200mhz-1mb"] + r12000),
+                ("o2plus", ["r12000-400mhz-2mb", "r12000-270mhz-1mb",
+                            "r12000-300mhz-1mb"])):
             topology = next(t for t in catalogue["topologies"]
                             if t["product"] == product)
             self.assertEqual(
@@ -75,20 +78,68 @@ class IP32CatalogueTests(unittest.TestCase):
                        if o["id"] == "o2.1.r10000-195mhz-1mb")
         self.assertEqual(default["machine-options"], "o2")
 
-    def test_r12000_straps_are_in_the_module_word(self):
+    def test_offering_ids_keep_the_o2plus_default_bare(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)[
             "hw/mips/sgi/sgi-machines.json"])
-        offering = next(o for o in catalogue["offerings"]
-                        if o["product"] == "o2plus")
-        names = [e["name"] for e in offering["settings"]]
-        self.assertNotIn("dsd", names)
-        self.assertNotIn("sysclk-div", names)
-        # DSD (bit 24) set and EC 7: the word a default launch reads back.
+        ids = {o["id"]: o["machine-options"] for o in catalogue["offerings"]
+               if o["product"] in ("o2", "o2plus")}
+        self.assertEqual(ids, {
+            "o2.1.r10000-195mhz-1mb": "o2",
+            "o2.1.r5000-200mhz-1mb": "o2,processor=r5000-200mhz-1mb",
+            "o2.1.r12000-270mhz-1mb": "o2,processor=r12000-270mhz-1mb",
+            "o2.1.r12000-300mhz-1mb": "o2,processor=r12000-300mhz-1mb",
+            "o2.1.r12000-400mhz-2mb": "o2,processor=r12000-400mhz-2mb",
+            "o2plus.1": "o2plus",
+            "o2plus.1.r12000-270mhz-1mb": "o2plus,processor=r12000-270mhz-1mb",
+            "o2plus.1.r12000-300mhz-1mb": "o2plus,processor=r12000-300mhz-1mb",
+        })
+
+    def test_o2plus_refuses_what_its_sources_say_it_never_shipped(self):
+        catalogue = json.loads(render_qemu_inputs(MODELS)[
+            "hw/mips/sgi/sgi-machines.json"])
+        refusals = {t["name"]: t.get("part-refusals", [])
+                    for t in catalogue["topologies"]
+                    if t["product"] in ("o2", "o2plus")}
+        self.assertEqual(refusals["o2"], [])
+        self.assertEqual([(r["slot"], r["value"], r["product"], r["code"],
+                           r["rating"]) for r in refusals["o2plus"]],
+                         [("cpu", "r5000-200mhz-1mb", "o2plus", "not-shipped",
+                           "inferred"),
+                          ("cpu", "r10000-195mhz-1mb", "o2plus", "not-shipped",
+                           "inferred")])
+        for refusal in refusals["o2plus"]:
+            self.assertIn("007-4486-001", refusal["source"])
+
+    def test_r12000_offerings_need_no_input(self):
+        catalogue = json.loads(render_qemu_inputs(MODELS)[
+            "hw/mips/sgi/sgi-machines.json"])
+        for offering in catalogue["offerings"]:
+            if (offering["product"] not in ("o2", "o2plus") or
+                    offering["processor"]["part"] != "R12000"):
+                continue
+            required = {e["name"] for e in offering["settings"]
+                        if e["required"]} - {
+                "password-clear-input", "rom-at29c040a-protection",
+                "rom-at29c040a-lower-lock", "rom-at29c040a-upper-lock"}
+            with self.subTest(offering=offering["id"]):
+                self.assertEqual(required, set())
+
+    def test_r12000_straps_are_in_the_module_words(self):
+        catalogue = json.loads(render_qemu_inputs(MODELS)[
+            "hw/mips/sgi/sgi-machines.json"])
+        for offering in catalogue["offerings"]:
+            names = [e["name"] for e in offering["settings"]]
+            self.assertNotIn("dsd", names)
+            self.assertNotIn("sysclk-div", names)
+        # DSD (bit 24) is set and EC is 5, 5 and 7 in the 270, 300 and
+        # 400 MHz words, the values a default launch read back before.
         model = load_checked_system_model(MODELS / "o2plus.yaml",
                                           model_schema=schema(MODELS))
-        variant = next(v for p in model["processors"] if p["part"] == "r12000"
-                       for v in p["variants"])
-        self.assertEqual(int(variant["reset_mode_bits"], 16), 0x011a8e03)
+        words = {v["clock_mhz"]: int(v["reset_mode_bits"], 16)
+                 for p in model["processors"] if p["part"] == "r12000"
+                 for v in p["variants"]}
+        self.assertEqual(words, {270: 0x01118a03, 300: 0x01118a03,
+                                 400: 0x011a8e03})
 
     def test_big_endian_setting_targets_the_cpu(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)[
@@ -102,7 +153,9 @@ class IP32CatalogueTests(unittest.TestCase):
         for offering in catalogue["offerings"]:
             entry = [e for e in offering["settings"]
                      if e["name"] == "big-endian"]
-            if offering["product"] != "o2":
+            # An R12000's word and its check stay big-endian.
+            if (offering["product"] not in ("o2", "o2plus") or
+                    offering["processor"]["part"] == "R12000"):
                 self.assertEqual(entry, [], offering["id"])
                 continue
             # Optional, and no default: the shipped O2 is big-endian
@@ -199,12 +252,14 @@ class IP32CatalogueTests(unittest.TestCase):
         self.assertEqual(plus["composition"]["product"], "o2plus")
 
     def test_reset_words_come_from_the_architecture_layer(self):
-        for name, part, word in (("o2", "r10000", 0x00198603),
-                                 ("o2plus", "r12000", 0x011a8e03)):
+        for name, part, clock, word in (
+                ("o2", "r10000", 195, 0x00198603),
+                ("o2plus", "r12000", 400, 0x011a8e03)):
             model = load_checked_system_model(MODELS / f"{name}.yaml",
                                               model_schema=schema(MODELS))
             variant = next(v for p in model["processors"]
-                           if p["part"] == part for v in p["variants"])
+                           if p["part"] == part for v in p["variants"]
+                           if v["clock_mhz"] == clock)
             self.assertEqual(int(variant["reset_mode_bits"], 16), word)
             variant["reset_mode_bits"] = "0x00198604"
             with self.subTest(part=part):

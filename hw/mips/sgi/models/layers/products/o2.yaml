@@ -21,6 +21,9 @@ layer:
     offered:
       - {part: r10000, clock_mhz: 195, cache_mib: 1, processors_per_node: [1]}
       - {part: r5000, clock_mhz: 200, cache_mib: 1, processors_per_node: [1]}
+      - {part: r12000, clock_mhz: 270, cache_mib: 1, processors_per_node: [1]}
+      - {part: r12000, clock_mhz: 300, cache_mib: 1, processors_per_node: [1]}
+      - {part: r12000, clock_mhz: 400, cache_mib: 2, processors_per_node: [1]}
   memory_kits_per_node: [selected-1g]
   data:
     machine:
