@@ -1681,6 +1681,11 @@ Stencil, blend and the other states
   without alpha as well, where the destination alpha reads one. A
   capture of a blend of known colours with factor 12 over a destination
   with alpha, read back from a real O2, would settle the formula.
+- Bits 31:13 of a buffer mode are ignored for the source as well as the
+  destination, so the ``0x40000104`` and ``0x40000504`` the IRIX 6.5.30
+  X server writes to the two roles draw as ``0x104`` and ``0x504``
+  (*software expectation* for the writes, *approximation* for ignoring the
+  bits).
 
 Clip plane
 ^^^^^^^^^^

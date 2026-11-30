@@ -1019,6 +1019,34 @@ mod tests {
             drawn(Base::Rect, &[(BUFMODE_DST, 1 << 30 | 0x108)]).0,
             Stop(BAD_DESTINATION_MODE)
         );
+        // The same tag on a copy's source, and the 16-bit index in a 16-bit
+        // word that the X server pairs with it.
+        let copy = |source: u64| {
+            drawn(
+                Base::CopyRect,
+                &[
+                    (BUFMODE_SRC, source),
+                    (BUFMODE_DST, 0x104),
+                    (COLORMASK, 0xffff),
+                ],
+            )
+        };
+        assert_eq!(copy(1 << 30 | 0x104), copy(0x104));
+        assert_eq!(copy(0x104).0, Outcome::Ok);
+        // Bank 1 holds the X server's source, mapped to the same frame.
+        let from_bank_1 = |source: u64| {
+            let mut rig = Rig::new(Base::CopyRect);
+
+            rig.render[64] = (0x8000 | FRAME as u64) << 48;
+            rig.set(&[
+                (BUFMODE_SRC, source),
+                (BUFMODE_DST, 0x104),
+                (COLORMASK, 0xffff),
+            ]);
+            (rig.run(), rig.board.writes.clone(), rig.board.ram.clone())
+        };
+        assert_eq!(from_bank_1(1 << 30 | 0x504), from_bank_1(0x504));
+        assert_eq!(from_bank_1(0x504).0, Outcome::Ok);
     }
 
     #[test]

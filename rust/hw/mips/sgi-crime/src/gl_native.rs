@@ -1030,6 +1030,23 @@ mod tests {
     }
 
     #[test]
+    fn reserved_upper_bits_of_the_buffer_mode_are_ignored() {
+        let mut plain = Rig::new();
+
+        plain.ok();
+        for upper in [1 << 30, 1 << 31, 0xffff_e000_u64] {
+            let mut rig = Rig::new();
+
+            rig.set(&[(BUFMODE_DST, upper | RGBA)]);
+            rig.ok();
+            assert_eq!(
+                (rig.stored(), &rig.board.ram),
+                (plain.stored(), &plain.board.ram)
+            );
+        }
+    }
+
+    #[test]
     fn the_clip_plane_enable_is_refused_and_the_map_select_alone_does_nothing() {
         let draw = |point: bool, clip: u64| {
             let mut rig = if point {
