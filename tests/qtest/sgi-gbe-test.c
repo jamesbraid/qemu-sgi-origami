@@ -3100,6 +3100,426 @@ static void test_indexed_migration(void)
     g_rmdir(dir);
 }
 
+/* Closed form: after the freeze, t ns make t * M / ((N << P) * 50) dots. */
+typedef struct {
+    const char *name;
+    unsigned xp, yp, vblank, m, n, p;
+} LineMode;
+
+static const LineMode line_modes[] = {
+    { "10MHz 97x67", 97, 67, 5, 4, 1, 3 },
+    { "odd 101x59", 101, 59, 7, 4, 1, 3 },
+    { "27.5MHz 858x525", 858, 525, 20, 11, 2, 2 },
+    { "fractional 31.7MHz 1000x37", 1000, 37, 9, 19, 3, 2 },
+    { "VESA 65MHz 1344x806", 1344, 806, 3, 13, 2, 1 },
+};
+
+static uint64_t dot_time(const LineMode *m, uint64_t dots)
+{
+    return DIV_ROUND_UP(dots * (m->n << m->p) * 50, m->m);
+}
+
+static uint64_t dots_by(const LineMode *m, uint64_t ns)
+{
+    return ns * m->m / ((m->n << m->p) * 50);
+}
+
+static uint32_t counter_at(const LineMode *m, uint64_t ns)
+{
+    uint64_t dots = dots_by(m, ns);
+
+    return (dots / m->xp % m->yp) << 12 | dots % m->xp;
+}
+
+static uint64_t gbe_prop(QTestState *q, const char *name)
+{
+    g_autoptr(QDict) r = qtest_qmp(q,
+        "{'execute':'qom-get','arguments':{'path':%s,'property':%s}}",
+        PATH, name);
+
+    g_assert_true(qdict_haskey(r, "return"));
+    return qdict_get_int(r, "return");
+}
+
+/* Frozen, programmed and with every compare event pointed past the frame. */
+static void program_line_mode(QTestState *q, const LineMode *m)
+{
+    wr(q, VT(0), 1u << 31);
+    wr(q, VT(1), m->xp | m->yp << 12);
+    wr(q, VT(4), 4 | m->vblank << 12);
+    wr(q, VT(8), 0xfff | 0xfffu << 12);
+    wr(q, VT(9), 0xfff | 0xfffu << 12);
+    wr(q, VT(15), 64 << 12);
+    wr(q, VT(16), 8 << 12);
+    wr(q, 0, 3u << 28);
+    wr(q, 4, (m->m - 1) | (m->n - 1) << 8 | m->p << 14 | 1u << 20);
+}
+
+/* Returns the virtual time of the write; the clock cannot be read in place. */
+static uint64_t unfreeze(QTestState *q)
+{
+    wr(q, VT(0), 0);
+    return qtest_clock_step(q, 1) - 1;
+}
+
+static void test_line_counter_sweep(void)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(line_modes); i++) {
+        const LineMode *m = &line_modes[i];
+        QTestState *q = start("");
+        uint64_t t0, now, seed = 12345 + i;
+        unsigned probe[] = { 1, 2, m->yp - 1, m->yp, m->yp + 1, 2 * m->yp + 3 };
+
+        program_line_mode(q, m);
+        t0 = unfreeze(q);
+        now = t0 + 1;
+        g_assert_cmphex(rd(q, VT(0)), ==, 0);
+        /* Arbitrary instants, from a nanosecond up to several lines. */
+        for (unsigned n = 0; n < 200; n++) {
+            seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+            now = qtest_clock_step(q, 1 + (seed >> 33) % (n % 3 ? 4000 : 300));
+            g_assert_cmphex(rd(q, VT(0)), ==, counter_at(m, now - t0));
+        }
+        /* Both sides of line starts, including the frame wrap. */
+        for (unsigned n = 0; n < ARRAY_SIZE(probe); n++) {
+            uint64_t start_ns = t0 + dot_time(m, (uint64_t)probe[n] * m->xp);
+
+            if (start_ns - 1 > now) {
+                now = qtest_clock_step(q, start_ns - 1 - now);
+                g_assert_cmphex(rd(q, VT(0)), ==, counter_at(m, now - t0));
+                g_assert_cmpuint(rd(q, VT(0)) & 0xfff, ==, m->xp - 1);
+            }
+            if (start_ns > now) {
+                now = qtest_clock_step(q, start_ns - now);
+                g_assert_cmphex(rd(q, VT(0)), ==, counter_at(m, now - t0));
+                g_assert_cmpuint(rd(q, VT(0)) & 0xfff, ==, 0);
+            }
+        }
+        qtest_quit(q);
+    }
+}
+
+enum { EV_VBLANK = 4, EV_COUNT };
+
+typedef struct {
+    uint64_t when;
+    unsigned kind;
+} LineEvent;
+
+static int event_order(const void *a, const void *b)
+{
+    const LineEvent *x = a, *y = b;
+
+    return (x->when > y->when) - (x->when < y->when);
+}
+
+/* Events on lines 2, yp - 1 and 0 (VT_9 high = yp); the fourth is off. */
+static void test_line_event_times(void)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(line_modes); i++) {
+        const LineMode *m = &line_modes[i];
+        QTestState *q = start("");
+        LineEvent ev[16];
+        unsigned count = 0, seen[EV_COUNT] = { 0 };
+        unsigned lines[EV_COUNT] = { 2, m->yp - 1, m->yp, 0xfff, m->vblank };
+        uint64_t t0, now;
+
+        program_line_mode(q, m);
+        wr(q, VT(8), lines[0] << 12 | lines[1]);
+        wr(q, VT(9), lines[2] << 12 | lines[3]);
+        qtest_irq_intercept_out_named(q, PATH, "sysbus-irq");
+        t0 = unfreeze(q);
+        now = t0 + 1;
+        for (unsigned f = 0; f < 3; f++) {
+            for (unsigned k = 0; k < EV_COUNT; k++) {
+                uint64_t line = f * m->yp + lines[k] % m->yp;
+
+                if (lines[k] != 0xfff && line) {
+                    ev[count].when = t0 + dot_time(m, line * m->xp);
+                    ev[count++].kind = k;
+                }
+            }
+        }
+        qsort(ev, count, sizeof(ev[0]), event_order);
+        for (unsigned n = 0; n < count; n++) {
+            now = qtest_clock_step(q, ev[n].when - 1 - now);
+            for (unsigned k = 0; k < 4; k++) {
+                g_assert_cmpuint(qtest_get_irq_raise_count(q, k), ==, seen[k]);
+            }
+            g_assert_cmpuint(gbe_prop(q, "x-test-frame-count"), ==,
+                             seen[EV_VBLANK]);
+            now = qtest_clock_step(q, 1);
+            seen[ev[n].kind]++;
+            for (unsigned k = 0; k < 4; k++) {
+                g_assert_cmpuint(qtest_get_irq_raise_count(q, k), ==, seen[k]);
+            }
+            g_assert_cmpuint(gbe_prop(q, "x-test-frame-count"), ==,
+                             seen[EV_VBLANK]);
+        }
+        qtest_quit(q);
+    }
+}
+
+/* Dots at 100 ns, so a read never leaves a fractional phase behind. */
+static void test_line_mode_change_midframe(void)
+{
+    QTestState *q = start("");
+    uint64_t x, y, pos;
+
+    program_line_mode(q, &line_modes[0]);
+    unfreeze(q);
+    qtest_clock_step(q, 4399);
+    g_assert_cmphex(rd(q, VT(0)), ==, 44);
+
+    /* New periods reduce the counters; the vertical blank moves to line 9. */
+    wr(q, VT(1), 41 | 13 << 12);
+    wr(q, VT(4), 4 | 9 << 12);
+    g_assert_cmphex(rd(q, VT(0)), ==, 44 % 41);
+    qtest_clock_step(q, 150000);
+    pos = 44 % 41 + 1500;
+    g_assert_cmphex(rd(q, VT(0)), ==, (pos / 41 % 13) << 12 | pos % 41);
+    /* Lines 9, 22 and 35 of the 36 started are vertical blank. */
+    g_assert_cmpuint(gbe_prop(q, "x-test-frame-count"), ==, 3);
+
+    /* A faster dot clock restarts the sub-dot phase at the write. */
+    x = rd(q, VT(0)) & 0xfff;
+    y = rd(q, VT(0)) >> 12;
+    wr(q, 4, 7 | 3u << 14 | 1u << 20); /* 160 MHz VCO / 8 = 20 MHz */
+    qtest_clock_step(q, 1000);
+    pos = y * 41 + x + 20;
+    g_assert_cmphex(rd(q, VT(0)), ==, (pos / 41 % 13) << 12 | pos % 41);
+    qtest_quit(q);
+}
+
+static void test_line_counter_idle(void)
+{
+    const LineMode *m = &line_modes[4];
+    QTestState *q = start("");
+    uint64_t t0, now, pos;
+
+    /* Frozen: the counter holds and nothing wakes. */
+    program_line_mode(q, m);
+    wr(q, VT(0), 1u << 31 | 0x123);
+    qtest_clock_step(q, 1000000000);
+    g_assert_cmphex(rd(q, VT(0)), ==, 1u << 31 | 0x123);
+    g_assert_cmpuint(gbe_prop(q, "x-test-timer-ticks"), ==, 0);
+
+    /* Dot clock not running: the same, and no credit once it starts. */
+    wr(q, VT(0), 0x45);
+    wr(q, 4, (m->m - 1) | (m->n - 1) << 8 | m->p << 14);
+    qtest_clock_step(q, 1000000000);
+    g_assert_cmphex(rd(q, VT(0)), ==, 0x45);
+    g_assert_cmpuint(gbe_prop(q, "x-test-timer-ticks"), ==, 0);
+    wr(q, 4, (m->m - 1) | (m->n - 1) << 8 | m->p << 14 | 1u << 20);
+    t0 = qtest_clock_step(q, 1) - 1;
+    now = qtest_clock_step(q, 123456);
+    pos = 0x45 + dots_by(m, now - t0);
+    g_assert_cmphex(rd(q, VT(0)), ==,
+                    (pos / m->xp % m->yp) << 12 | pos % m->xp);
+    qtest_quit(q);
+}
+
+/* Wakes over one virtual second are the events crossed, not the lines. */
+static void wakes_for(const LineMode *m, bool compare)
+{
+    QTestState *q = start("");
+    uint64_t t0, now, wakes = 0, vblanks = 0;
+
+    program_line_mode(q, m);
+    if (compare) {
+        wr(q, VT(8), 2 << 12 | (m->yp - 1));
+    }
+    t0 = unfreeze(q);
+    for (unsigned n = 0; n < 100; n++) {
+        now = qtest_clock_step(q, 10000000);
+        /* Reads at arbitrary instants add no wakes. */
+        g_assert_cmphex(rd(q, VT(0)), ==, counter_at(m, now - t0));
+    }
+    for (uint64_t line = 1; t0 + dot_time(m, line * m->xp) <= now; line++) {
+        unsigned y = line % m->yp;
+        bool vb = y == m->vblank;
+
+        wakes += vb || (compare && (y == 2 || y == m->yp - 1));
+        vblanks += vb;
+    }
+    g_assert_cmpuint(gbe_prop(q, "x-test-timer-ticks"), ==, wakes);
+    g_assert_cmpuint(gbe_prop(q, "x-test-frame-count"), ==, vblanks);
+    g_assert_cmpuint(vblanks, >=, 14);
+    qtest_quit(q);
+}
+
+static void test_line_wakes(void)
+{
+    for (unsigned i = 0; i < ARRAY_SIZE(line_modes); i++) {
+        wakes_for(&line_modes[i], false);
+        if (i == 0 || i == 4) {
+            wakes_for(&line_modes[i], true);
+        }
+    }
+}
+
+/* An NT-style driver: program, load colours, never observe a line. */
+static void test_line_unobserved_driver(void)
+{
+    const LineMode *m = &line_modes[4];
+
+    for (unsigned revision = 1; revision <= 2; revision++) {
+        g_autofree char *extra = g_strdup_printf(
+            "-global sgi-o2-gbe.revision=%u", revision);
+        QTestState *q = start(extra);
+        uint32_t free_entries = revision == 1 ? 0 : 63;
+        uint64_t t0, now, vblanks = 0;
+
+        program_line_mode(q, m);
+        for (unsigned i = 0; i < 256; i++) {
+            g_assert_cmphex(rd(q, 0x58000), ==, free_entries);
+            wr(q, CMAP(i), i << 24 | i << 16 | i << 8);
+        }
+        wr(q, WID(0), 3 | 5 << 2);
+        wr(q, 0x30000, 2 << 13 | 1 << 5);
+        wr(q, 0x30004, 768 << 16);
+        wr(q, 0x3000c, LIST);
+        wr(q, 0x40000, 0);
+        qtest_irq_intercept_out_named(q, PATH, "sysbus-irq");
+        t0 = unfreeze(q);
+        rd(q, 0);
+        now = qtest_clock_step(q, 1000000000);
+        g_assert_cmpuint(qtest_get_irq_raise_count(q, 0) +
+                         qtest_get_irq_raise_count(q, 1) +
+                         qtest_get_irq_raise_count(q, 2) +
+                         qtest_get_irq_raise_count(q, 3), ==, 0);
+        for (uint64_t line = 1; t0 + dot_time(m, line * m->xp) <= now; line++) {
+            vblanks += line % m->yp == m->vblank;
+        }
+        g_assert_cmpuint(gbe_prop(q, "x-test-timer-ticks"), ==, vblanks);
+        now = qtest_clock_step(q, 777);
+        g_assert_cmphex(rd(q, VT(0)), ==, counter_at(m, now - t0));
+        g_assert_cmphex(rd(q, 0x58000), ==, free_entries);
+        qtest_quit(q);
+    }
+}
+
+/* The stereo line's parity survives frames nothing was woken for. */
+static void test_line_stereo_parity(void)
+{
+    const LineMode *m = &line_modes[0];
+
+    for (unsigned toggles = 3; toggles <= 4; toggles++) {
+        QTestState *q = start("");
+        uint64_t ticks;
+
+        program_line_mode(q, m);
+        wr(q, VT(7), 6);
+        unfreeze(q);
+        /* Line 6 starts once a frame; stop 7 lines in. */
+        qtest_clock_step(q, dot_time(m, ((toggles - 1) * m->yp + 7) * m->xp));
+        qtest_irq_intercept_out_named(q, PATH, "timing");
+        rd(q, VT(0));
+        g_assert_cmpint(qtest_get_irq(q, 7), ==, toggles & 1);
+        /* A connected output still sees every line edge. */
+        ticks = gbe_prop(q, "x-test-timer-ticks");
+        qtest_clock_step(q, dot_time(m, 100 * m->xp));
+        g_assert_cmpuint(gbe_prop(q, "x-test-timer-ticks") - ticks, >=, 100);
+        qtest_quit(q);
+    }
+}
+
+static void to_line(QTestState *q, const LineMode *m, uint64_t t0,
+                    uint64_t *now, uint64_t line, int offset_ns)
+{
+    uint64_t when = t0 + dot_time(m, line * m->xp) + offset_ns;
+
+    if (when > *now) {
+        *now = qtest_clock_step(q, when - *now);
+    }
+}
+
+/* A compare fires on entering its line; an earlier line waits a frame. */
+static void test_line_compare_reprogram(void)
+{
+    const LineMode *m = &line_modes[0];
+    QTestState *q = start("");
+    uint64_t t0, now;
+
+    program_line_mode(q, m);
+    wr(q, VT(8), 40 << 12 | 0xfff);
+    qtest_irq_intercept_out_named(q, PATH, "sysbus-irq");
+    t0 = unfreeze(q);
+    now = t0 + 1;
+    to_line(q, m, t0, &now, 45, 0);
+    g_assert_cmpuint(qtest_get_irq_raise_count(q, 0), ==, 1);
+    wr(q, VT(8), 20 << 12 | 0xfff);
+    to_line(q, m, t0, &now, m->yp + 20, -1);
+    g_assert_cmpuint(qtest_get_irq_raise_count(q, 0), ==, 1);
+    to_line(q, m, t0, &now, m->yp + 20, 0);
+    g_assert_cmpuint(qtest_get_irq_raise_count(q, 0), ==, 2);
+    /* Moving it onto the line already running does not fire it. */
+    to_line(q, m, t0, &now, m->yp + 30, 0);
+    wr(q, VT(8), 30 << 12 | 0xfff);
+    to_line(q, m, t0, &now, 2 * m->yp + 30, -1);
+    g_assert_cmpuint(qtest_get_irq_raise_count(q, 0), ==, 2);
+    to_line(q, m, t0, &now, 2 * m->yp + 30, 0);
+    g_assert_cmpuint(qtest_get_irq_raise_count(q, 0), ==, 3);
+    qtest_quit(q);
+}
+
+/* The pending pointers become current once a frame, on entering VT_4's line. */
+static void test_line_shadow_copy(void)
+{
+    const LineMode *m = &line_modes[0];
+    QTestState *q = start("");
+    uint64_t t0, now;
+
+    program_line_mode(q, m);
+    wr(q, 0x3000c, 0x40010020);
+    t0 = unfreeze(q);
+    now = t0 + 1;
+    to_line(q, m, t0, &now, m->vblank, -1);
+    g_assert_cmphex(rd(q, 0x30008), ==, 0);
+    to_line(q, m, t0, &now, m->vblank, 0);
+    g_assert_cmphex(rd(q, 0x30008), ==, 0x40010020);
+    wr(q, 0x3000c, 0x40010040);
+    to_line(q, m, t0, &now, m->yp + m->vblank, -1);
+    g_assert_cmphex(rd(q, 0x30008), ==, 0x40010020);
+    to_line(q, m, t0, &now, m->yp + m->vblank, 0);
+    g_assert_cmphex(rd(q, 0x30008), ==, 0x40010040);
+    g_assert_cmpuint(gbe_prop(q, "x-test-frame-count"), ==, 2);
+    qtest_quit(q);
+}
+
+/* Row 0 of the display-ID table is DID Y = VT_17 + 63. */
+static void test_line_did_start_line(void)
+{
+    QTestState *q = start("");
+    uint8_t table[1026] = { 0 }, tile[65536];
+
+    setup(q);
+    for (unsigned i = 0; i < sizeof(tile); i += 4) {
+        stl_be_p(tile + i, 1);
+    }
+    qtest_memwrite(q, TILE - 0x40000000, tile, sizeof(tile));
+    stl_be_p(table, 1 | 1 << 19);
+    stl_be_p(table + 4, 2047 | 2 << 19);
+    stw_be_p(table + 512, 2047 | 1 << 11);
+    stw_be_p(table + 1024, 2047 | 2 << 11);
+    qtest_memwrite(q, 0x60000, table, sizeof(table));
+    wr(q, WID(1), 3 | 1 << 5);
+    wr(q, WID(2), 3 | 2 << 5);
+    wr(q, CMAP(257), 0x12345600);
+    wr(q, CMAP(513), 0xabcdef00);
+    wr(q, 0x40004, 0x14006);
+    /* Entry 0 covers Y 0 and 1: VT_17 -62 puts row 0 on Y 1, -61 on Y 2. */
+    for (int y17 = -62; y17 <= -60; y17++) {
+        wr(q, VT(17), 77 | (uint32_t)(y17 & 4095) << 12);
+        rd(q, VT(0));
+        frame(q);
+        g_assert_cmphex(screen(q, 31, 4, 0, 0), ==,
+                        y17 == -62 ? 0x123456 : 0xabcdef);
+        g_assert_cmphex(screen(q, 31, 4, 0, 1), ==, 0xabcdef);
+    }
+    qtest_quit(q);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -3184,5 +3604,18 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-gbe/board-interrupts", test_board_interrupts);
     qtest_add_func("/sgi-gbe/dma-reset/board", test_board_dma_reset);
     qtest_add_func("/sgi-gbe/board-mte-scanout", test_board_mte_scanout);
+    qtest_add_func("/sgi-gbe/line/counter-sweep", test_line_counter_sweep);
+    qtest_add_func("/sgi-gbe/line/event-times", test_line_event_times);
+    qtest_add_func("/sgi-gbe/line/mode-change-midframe",
+                   test_line_mode_change_midframe);
+    qtest_add_func("/sgi-gbe/line/idle", test_line_counter_idle);
+    qtest_add_func("/sgi-gbe/line/wakes", test_line_wakes);
+    qtest_add_func("/sgi-gbe/line/unobserved-driver",
+                   test_line_unobserved_driver);
+    qtest_add_func("/sgi-gbe/line/stereo-parity", test_line_stereo_parity);
+    qtest_add_func("/sgi-gbe/line/compare-reprogram",
+                   test_line_compare_reprogram);
+    qtest_add_func("/sgi-gbe/line/shadow-copy", test_line_shadow_copy);
+    qtest_add_func("/sgi-gbe/line/did-start-line", test_line_did_start_line);
     return g_test_run();
 }
