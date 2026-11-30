@@ -415,7 +415,7 @@ static bool mips_r5000_modes_needed(void *opaque)
 {
     MIPSCPU *cpu = opaque;
 
-    return !strcmp(cpu->env.cpu_model->name, "R5000");
+    return mips_r5000_has_modes(cpu->env.cpu_model);
 }
 
 static int mips_r5000_modes_pre_load(void *opaque)
