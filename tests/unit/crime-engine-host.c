@@ -17,12 +17,21 @@ static bool decode(CrimeTestHost *h, uint64_t bus, unsigned length,
     return false;
 }
 
+static void log_call(CrimeTestHost *h, char kind, uint64_t bus,
+                     unsigned length)
+{
+    CrimeTestCall c = { kind, bus, length };
+
+    g_array_append_val(h->calls, c);
+}
+
 static bool test_resolve(void *opaque, uint64_t bus, unsigned length,
                          uint64_t *identity)
 {
     CrimeTestHost *h = opaque;
     uint64_t id;
 
+    log_call(h, 'r', bus, length);
     if (h->resolves++ >= h->fail_resolve || !decode(h, bus, length, &id) ||
         (id < h->block_end && h->block_start < id + length)) {
         return false;
@@ -36,6 +45,7 @@ static bool test_read(void *opaque, uint64_t bus, void *data, unsigned length)
     CrimeTestHost *h = opaque;
     uint64_t id;
 
+    log_call(h, 'R', bus, length);
     if (h->reads++ >= h->fail_read || !decode(h, bus, length, &id)) {
         return false;
     }
@@ -50,6 +60,7 @@ static bool test_write(void *opaque, uint64_t bus, const void *data,
     CrimeTestWrite w = { bus, length, h->bytes->len };
     uint64_t id;
 
+    log_call(h, 'w', bus, length);
     if (h->write_calls++ >= h->fail_write || !decode(h, bus, length, &id)) {
         return false;
     }
@@ -90,6 +101,7 @@ void crime_test_host_init(CrimeTestHost *h, uint64_t size)
         .writes = g_array_new(false, false, sizeof(CrimeTestWrite)),
         .bytes = g_byte_array_new(),
         .notes = g_array_new(false, false, sizeof(CrimeTestNote)),
+        .calls = g_array_new(false, false, sizeof(CrimeTestCall)),
     };
     crime_test_host_clear_log(h);
 }
@@ -100,6 +112,7 @@ void crime_test_host_free(CrimeTestHost *h)
     g_array_free(h->writes, true);
     g_byte_array_free(h->bytes, true);
     g_array_free(h->notes, true);
+    g_array_free(h->calls, true);
 }
 
 void crime_test_host_clear_log(CrimeTestHost *h)
@@ -107,6 +120,7 @@ void crime_test_host_clear_log(CrimeTestHost *h)
     g_array_set_size(h->writes, 0);
     g_byte_array_set_size(h->bytes, 0);
     g_array_set_size(h->notes, 0);
+    g_array_set_size(h->calls, 0);
     h->resolves = h->reads = h->write_calls = 0;
     h->fail_resolve = h->fail_read = h->fail_write = CRIME_TEST_NEVER;
 }

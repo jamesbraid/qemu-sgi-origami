@@ -1,0 +1,797 @@
+// SPDX-License-Identifier: BSD-3-Clause
+
+//! CRIME render plans: the C planner lists every pixel; this checks the list
+//! for aliases and commits it in guest order. Nothing here logs or stops the VM.
+
+use std::ffi::{c_char, c_uint, CStr};
+
+use crate::color::{self, Output, WORDS};
+use crate::gl_transfer::{load_pixel, rop, store_pixel};
+use crate::mte::{reserve, CHost, CrimeOutcome, Host, RamPort};
+
+const SOURCE_FAILED: &CStr = c"validated source failed";
+const DESTINATION_FAILED: &CStr = c"validated destination failed";
+const WRITE_FAILED: &CStr = c"validated RAM write failed";
+const TRIANGLE_READ_FAILED: &CStr = c"validated triangle read failed";
+const COLOR_WRITE_FAILED: &CStr = c"validated color write failed";
+const SZ_WRITE_FAILED: &CStr = c"validated SZ write failed";
+
+/// Mirror of `CrimeRenderPixel` in `hw/mips/sgi/crime-engine-rust.h`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C)]
+pub struct Pixel {
+    pub source: u64,
+    pub destination: u64,
+    pub source_id: u64,
+    pub destination_id: u64,
+    pub mask: u32,
+    pub color: u32,
+    pub x: c_uint,
+    pub y: c_uint,
+    pub sz_address: u64,
+    pub sz_identity: u64,
+    pub sz_value: u32,
+    pub sz_mask: u32,
+}
+
+const _: () = assert!(std::mem::size_of::<Pixel>() == 72);
+const _: () = assert!(std::mem::offset_of!(Pixel, destination) == 8);
+const _: () = assert!(std::mem::offset_of!(Pixel, source_id) == 16);
+const _: () = assert!(std::mem::offset_of!(Pixel, destination_id) == 24);
+const _: () = assert!(std::mem::offset_of!(Pixel, mask) == 32);
+const _: () = assert!(std::mem::offset_of!(Pixel, color) == 36);
+const _: () = assert!(std::mem::offset_of!(Pixel, x) == 40);
+const _: () = assert!(std::mem::offset_of!(Pixel, y) == 44);
+const _: () = assert!(std::mem::offset_of!(Pixel, sz_address) == 48);
+const _: () = assert!(std::mem::offset_of!(Pixel, sz_identity) == 56);
+const _: () = assert!(std::mem::offset_of!(Pixel, sz_value) == 64);
+const _: () = assert!(std::mem::offset_of!(Pixel, sz_mask) == 68);
+
+/// Whether byte `byte` of the pixel is written.
+fn lane(p: &Pixel, byte: u64, bytes: u32) -> bool {
+    (p.mask >> (8 * (u64::from(bytes) - 1 - byte))) & 0xff != 0
+}
+
+/// Indices of `pixels` that pass `keep`, in the order of `key`.
+fn sorted(pixels: &[Pixel], keep: fn(&Pixel) -> bool, key: fn(&Pixel) -> u64) -> Option<Vec<u32>> {
+    let mut order = reserve::<u32>(pixels.len())?;
+
+    order.extend((0..pixels.len() as u32).filter(|&i| keep(&pixels[i as usize])));
+    // The checks below do not depend on how equal keys are ordered.
+    order.sort_unstable_by_key(|&i| key(&pixels[i as usize]));
+    Some(order)
+}
+
+/// `None` if two drawn bytes land on the same RAM byte, or the host is out of
+/// memory. Otherwise whether a pixel's source byte is a drawn destination.
+pub fn validate(pixels: &[Pixel], bytes: u32, check_overlap: bool) -> Option<bool> {
+    let mut overlap = false;
+
+    if pixels.is_empty() {
+        return Some(false);
+    }
+    let order = sorted(pixels, |p| p.mask != 0, |p| p.destination_id)?;
+
+    for (i, &n) in order.iter().enumerate() {
+        let p = &pixels[n as usize];
+
+        for &m in order[..i].iter().rev() {
+            let q = &pixels[m as usize];
+
+            if q.destination_id.wrapping_add(u64::from(bytes)) <= p.destination_id {
+                break;
+            }
+            for b in 0..u64::from(bytes) {
+                let address = p.destination_id.wrapping_add(b);
+
+                if lane(p, b, bytes)
+                    && address >= q.destination_id
+                    && address < q.destination_id.wrapping_add(u64::from(bytes))
+                    && lane(q, address - q.destination_id, bytes)
+                {
+                    return None;
+                }
+            }
+        }
+        if check_overlap {
+            let at = order.partition_point(|&m| pixels[m as usize].destination_id < p.source_id);
+
+            overlap |= order
+                .get(at)
+                .is_some_and(|&m| pixels[m as usize].destination_id == p.source_id);
+        }
+    }
+    Some(overlap)
+}
+
+/// False if two SZ words, or an SZ word and a drawn colour byte, share RAM,
+/// or the host is out of memory.
+pub fn sz_unaliased(pixels: &[Pixel], bytes: u32) -> bool {
+    if pixels.is_empty() {
+        return true;
+    }
+    let (Some(sz), Some(color)) = (
+        sorted(pixels, |_| true, |p| p.sz_identity),
+        sorted(pixels, |p| p.mask != 0, |p| p.destination_id),
+    ) else {
+        return false;
+    };
+
+    if sz.windows(2).any(|w| {
+        let (a, b) = (&pixels[w[0] as usize], &pixels[w[1] as usize]);
+
+        a.sz_identity.wrapping_add(4) > b.sz_identity && (a.sz_mask != 0 || b.sz_mask != 0)
+    }) {
+        return false;
+    }
+    let (mut z, mut c) = (0, 0);
+
+    while z < sz.len() && c < color.len() {
+        let word = pixels[sz[z] as usize].sz_identity;
+        let byte = pixels[color[c] as usize].destination_id;
+
+        if word.wrapping_add(4) <= byte {
+            z += 1;
+        } else if byte.wrapping_add(u64::from(bytes)) <= word {
+            c += 1;
+        } else {
+            return false;
+        }
+    }
+    true
+}
+
+/// Draw a 2D plan: per pixel read the source (a copy) and the destination,
+/// apply the raster operation under the byte mask, and store.
+pub fn execute<P: RamPort>(
+    port: &mut P,
+    pixels: &[Pixel],
+    bytes: u32,
+    (copy, operation, read_destination): (bool, u32, bool),
+) -> Result<(), &'static CStr> {
+    let n = bytes as usize;
+
+    for p in pixels {
+        let mut source_data = [0u8; 4];
+        let mut data = [0u8; 4];
+        let mut source = p.color;
+        let mut destination = 0;
+
+        if copy {
+            if !port.read(p.source, &mut source_data[..n]) {
+                return Err(SOURCE_FAILED);
+            }
+            source = load_pixel(&source_data[..n]);
+        }
+        if read_destination {
+            if !port.read(p.destination, &mut data[..n]) {
+                return Err(DESTINATION_FAILED);
+            }
+            destination = load_pixel(&data[..n]);
+        }
+        let result = rop(operation, source, destination);
+
+        store_pixel(&mut data[..n], (destination & !p.mask) | (result & p.mask));
+        if !port.write(p.destination, &data[..n]) {
+            return Err(WRITE_FAILED);
+        }
+    }
+    Ok(())
+}
+
+/// The colour as eight-bit components scaled the way `pack` takes them.
+fn components(color: u32) -> [i64; 4] {
+    std::array::from_fn(|k| i64::from((color >> (24 - 8 * k)) & 255) * 31)
+}
+
+/// Draw a triangle, GL or depth plan: read every drawn pixel first, then
+/// store colour and depth per pixel. `packer` blends and packs the colour.
+pub fn execute_planned<P: RamPort>(
+    port: &mut P,
+    pixels: &mut [Pixel],
+    bytes: u32,
+    packer: Option<(&Output, &[u64; WORDS])>,
+    (operation, sz): (u32, bool),
+) -> Result<(), &'static CStr> {
+    let n = bytes as usize;
+
+    for pixel in pixels.iter_mut().filter(|p| p.mask != 0) {
+        let mut data = [0u8; 4];
+
+        if !port.read(pixel.destination, &mut data[..n]) {
+            return Err(TRIANGLE_READ_FAILED);
+        }
+        let old = load_pixel(&data[..n]);
+        let source = packer.map_or(pixel.color, |(o, p)| {
+            color::pack(o, p, &components(pixel.color), old, (pixel.x, pixel.y))
+        });
+        let result = rop(operation, source, old);
+
+        pixel.color = (old & !pixel.mask) | (result & pixel.mask);
+    }
+    for pixel in pixels.iter() {
+        let mut data = [0u8; 4];
+
+        if pixel.mask != 0 {
+            store_pixel(&mut data[..n], pixel.color);
+            if !port.write(pixel.destination, &data[..n]) {
+                return Err(COLOR_WRITE_FAILED);
+            }
+        }
+        if sz && pixel.sz_mask != 0 {
+            data = pixel.sz_value.to_be_bytes();
+            if !port.write(pixel.sz_address, &data) {
+                return Err(SZ_WRITE_FAILED);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// # Safety
+/// `pixels` points to `count` pixels, or is anything if `count` is zero.
+unsafe fn plan<'a>(pixels: *const Pixel, count: c_uint) -> &'a [Pixel] {
+    if count == 0 {
+        return &[];
+    }
+    // SAFETY: guaranteed by the caller.
+    unsafe { std::slice::from_raw_parts(pixels, count as usize) }
+}
+
+/// `sgi_crime_plan_validate`: false refuses the plan; `*overlap` is then 0.
+///
+/// # Safety
+/// `pixels` as for `plan`, `overlap` writable.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_crime_plan_validate(
+    pixels: *const Pixel,
+    count: c_uint,
+    bytes: c_uint,
+    check_overlap: bool,
+    overlap: *mut bool,
+) -> bool {
+    // SAFETY: guaranteed by the caller.
+    let found = validate(unsafe { plan(pixels, count) }, bytes, check_overlap);
+
+    // SAFETY: as above.
+    unsafe {
+        *overlap = found == Some(true);
+    }
+    found.is_some()
+}
+
+/// `sgi_crime_plan_sz_unaliased`: false refuses the plan.
+///
+/// # Safety
+/// `pixels` as for `plan`.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_crime_plan_sz_unaliased(
+    pixels: *const Pixel,
+    count: c_uint,
+    bytes: c_uint,
+) -> bool {
+    // SAFETY: guaranteed by the caller.
+    sz_unaliased(unsafe { plan(pixels, count) }, bytes)
+}
+
+/// Report a result in the shared outcome form; on `Stop`, `*reason` is set.
+///
+/// # Safety
+/// `reason` is writable.
+unsafe fn outcome(done: Result<(), &'static CStr>, reason: *mut *const c_char) -> CrimeOutcome {
+    match done {
+        Ok(()) => CrimeOutcome::Ok,
+        Err(why) => {
+            // SAFETY: guaranteed by the caller.
+            unsafe {
+                *reason = why.as_ptr();
+            }
+            CrimeOutcome::Stop
+        }
+    }
+}
+
+/// `sgi_crime_plan_execute`: draw a 2D plan.
+///
+/// # Safety
+/// `pixels` as for `plan`, `host` a valid `CrimeEngineHost`, `reason`
+/// writable. The host callbacks must not touch `pixels`.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_crime_plan_execute(
+    pixels: *const Pixel,
+    count: c_uint,
+    bytes: c_uint,
+    copy: bool,
+    operation: c_uint,
+    read_destination: bool,
+    host: *const Host,
+    reason: *mut *const c_char,
+) -> CrimeOutcome {
+    // SAFETY: guaranteed by the caller.
+    let (pixels, host) = unsafe { (plan(pixels, count), &*host) };
+    let done = execute(
+        &mut CHost(host),
+        pixels,
+        bytes,
+        (copy, operation, read_destination),
+    );
+
+    // SAFETY: as above.
+    unsafe { outcome(done, reason) }
+}
+
+/// `sgi_crime_plan_execute_planned`: `output` is null for final colours, else
+/// `p` holds the 128 prospective words.
+///
+/// # Safety
+/// `pixels` as for `plan`, but writable; `output` null or valid, `p` valid
+/// when `output` is not null, `host` a valid `CrimeEngineHost`, `reason`
+/// writable. The host callbacks must not touch `pixels`.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_crime_plan_execute_planned(
+    pixels: *mut Pixel,
+    count: c_uint,
+    bytes: c_uint,
+    output: *const Output,
+    p: *const u64,
+    operation: c_uint,
+    sz: bool,
+    host: *const Host,
+    reason: *mut *const c_char,
+) -> CrimeOutcome {
+    let pixels = if count == 0 {
+        &mut []
+    } else {
+        // SAFETY: guaranteed by the caller.
+        unsafe { std::slice::from_raw_parts_mut(pixels, count as usize) }
+    };
+    // SAFETY: as above.
+    let (packer, host) = unsafe {
+        (
+            output.as_ref().map(|o| (o, &*p.cast::<[u64; WORDS]>())),
+            &*host,
+        )
+    };
+    let done = execute_planned(&mut CHost(host), pixels, bytes, packer, (operation, sz));
+
+    // SAFETY: as above.
+    unsafe { outcome(done, reason) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::{DRAWMODE, RGBA8888};
+    use crate::mte::{Note, NoteSink, FAIL_ALLOCATION};
+    use crate::testing::Board;
+    use std::ffi::c_void;
+
+    /// A board that also keeps the order of its host calls.
+    struct Logged {
+        board: Board,
+        calls: Vec<(char, u64)>,
+    }
+
+    impl Logged {
+        fn new() -> Self {
+            Self {
+                board: Board::new(),
+                calls: Vec::new(),
+            }
+        }
+    }
+
+    impl RamPort for Logged {
+        fn resolve(&mut self, bus: u64, len: u32) -> Option<u64> {
+            self.board.resolve(bus, len)
+        }
+
+        fn read(&mut self, bus: u64, data: &mut [u8]) -> bool {
+            self.calls.push(('R', bus));
+            self.board.read(bus, data)
+        }
+
+        fn write(&mut self, bus: u64, data: &[u8]) -> bool {
+            self.calls.push(('w', bus));
+            self.board.write(bus, data)
+        }
+    }
+
+    impl NoteSink for Logged {
+        fn note(&mut self, note: Note, args: [u64; 3]) {
+            self.board.note(note, args);
+        }
+    }
+
+    fn at(id: u64, mask: u32) -> Pixel {
+        Pixel {
+            destination: id,
+            destination_id: id,
+            source_id: u64::MAX,
+            mask,
+            ..Pixel::default()
+        }
+    }
+
+    fn word(address: u64, mask: u32) -> Pixel {
+        Pixel {
+            sz_address: address,
+            sz_identity: address,
+            sz_mask: mask,
+            ..Pixel::default()
+        }
+    }
+
+    #[test]
+    fn drawn_bytes_may_not_overlap() {
+        let full = u32::MAX;
+
+        assert_eq!(validate(&[], 4, true), Some(false));
+        assert_eq!(validate(&[at(0, full), at(4, full)], 4, false), Some(false));
+        assert_eq!(validate(&[at(4, full), at(0, full)], 4, false), Some(false));
+        assert_eq!(validate(&[at(0, full), at(0, full)], 4, false), None);
+        assert_eq!(validate(&[at(0, full), at(2, full)], 4, false), None);
+        assert_eq!(validate(&[at(0, full), at(2, full)], 2, false), Some(false));
+        assert_eq!(validate(&[at(0, full), at(3, full)], 4, false), None);
+    }
+
+    #[test]
+    fn overlap_needs_both_pixels_to_draw_the_same_byte() {
+        let (high, low) = (0xffff_0000, 0x0000_ffff);
+
+        // Same word, disjoint byte lanes: fine. Overlapping lanes: refused.
+        assert_eq!(validate(&[at(8, high), at(8, low)], 4, false), Some(false));
+        assert_eq!(
+            validate(&[at(8, high), at(10, high)], 4, false),
+            Some(false)
+        );
+        assert_eq!(validate(&[at(8, high), at(10, low)], 4, false), Some(false));
+        assert_eq!(validate(&[at(8, low), at(10, high)], 4, false), None);
+        // A pixel with no enabled byte takes no part.
+        assert_eq!(
+            validate(&[at(8, 0), at(8, u32::MAX)], 4, false),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn a_source_that_is_a_drawn_destination_is_reported() {
+        let mut copy = at(0, u32::MAX);
+
+        copy.source_id = 64;
+        assert_eq!(validate(&[copy, at(64, u32::MAX)], 4, true), Some(true));
+        assert_eq!(validate(&[copy, at(64, u32::MAX)], 4, false), Some(false));
+        assert_eq!(validate(&[copy, at(68, u32::MAX)], 4, true), Some(false));
+        assert_eq!(validate(&[copy, at(64, 0)], 4, true), Some(false));
+    }
+
+    #[test]
+    fn validating_without_memory_refuses() {
+        FAIL_ALLOCATION.with(|f| f.set(true));
+        let result = validate(&[at(0, 1), at(4, 1)], 4, false);
+        FAIL_ALLOCATION.with(|f| f.set(false));
+        assert_eq!(result, None);
+    }
+
+    #[test]
+    fn sz_words_may_not_alias_each_other_or_a_drawn_byte() {
+        let full = u32::MAX;
+        let mut color = at(100, full);
+
+        assert!(sz_unaliased(&[], 4));
+        assert!(sz_unaliased(&[word(0, full), word(4, full)], 4));
+        assert!(!sz_unaliased(
+            &[word(4, full), word(0, full), word(6, full)],
+            4
+        ));
+        assert!(!sz_unaliased(&[word(0, 1), word(0, 0)], 4));
+        // Words that write nothing may overlap.
+        assert!(sz_unaliased(&[word(0, 0), word(2, 0)], 4));
+        color.sz_identity = 200;
+        assert!(sz_unaliased(&[color, word(96, full)], 4));
+        assert!(!sz_unaliased(&[color, word(98, full)], 4));
+        assert!(!sz_unaliased(&[color, word(103, full)], 4));
+        assert!(sz_unaliased(&[color, word(104, full)], 4));
+        // A colour with no enabled byte is not a conflict.
+        assert!(sz_unaliased(&[at(100, 0), word(100, full)], 4));
+    }
+
+    #[test]
+    fn checking_sz_without_memory_refuses() {
+        FAIL_ALLOCATION.with(|f| f.set(true));
+        let result = sz_unaliased(&[word(0, 1)], 4);
+        FAIL_ALLOCATION.with(|f| f.set(false));
+        assert!(!result);
+    }
+
+    fn ram(board: &Board, at: usize, len: usize) -> Vec<u8> {
+        board.ram[at..at + len].to_vec()
+    }
+
+    #[test]
+    fn a_fill_stores_the_masked_result_and_keeps_the_rest() {
+        let mut board = Board::new();
+        let old = ram(&board, 0x100, 4);
+        let mut p = at(0x100, 0x00ff_ff00);
+
+        p.color = 0x1122_3344;
+        execute(&mut board, &[p], 4, (false, 3, true)).unwrap();
+        assert_eq!(ram(&board, 0x100, 4), [old[0], 0x22, 0x33, old[3]]);
+        assert_eq!(board.lengths(), [(0x100, 4)]);
+    }
+
+    #[test]
+    fn a_fill_without_a_destination_read_never_reads() {
+        let mut board = Board::new();
+        let mut p = at(0x100, 0xff);
+
+        p.color = 0x7;
+        execute(&mut board, &[p], 1, (false, 3, false)).unwrap();
+        assert_eq!((board.reads, ram(&board, 0x100, 1)), (0, vec![7]));
+    }
+
+    #[test]
+    fn a_copy_reads_source_then_destination_for_each_pixel() {
+        let mut port = Logged::new();
+        let mut a = at(0x200, u32::MAX);
+        let mut b = at(0x210, u32::MAX);
+
+        (a.source, b.source) = (0x300, 0x310);
+        execute(&mut port, &[a, b], 4, (true, 3, true)).unwrap();
+        assert_eq!(
+            port.calls,
+            [
+                ('R', 0x300),
+                ('R', 0x200),
+                ('w', 0x200),
+                ('R', 0x310),
+                ('R', 0x210),
+                ('w', 0x210)
+            ]
+        );
+        assert_eq!(ram(&port.board, 0x200, 4), ram(&port.board, 0x300, 4));
+    }
+
+    #[test]
+    fn two_byte_pixels_use_the_big_endian_halves() {
+        let mut board = Board::new();
+        let mut p = at(0x100, 0xff00);
+
+        p.color = 0xabcd;
+        board.ram[0x100..0x102].copy_from_slice(&[0x11, 0x22]);
+        execute(&mut board, &[p], 2, (false, 7, true)).unwrap();
+        // Source ORed into the destination, high byte only.
+        assert_eq!(ram(&board, 0x100, 2), [0xab | 0x11, 0x22]);
+    }
+
+    #[test]
+    fn a_failed_access_names_which_one_after_validation() {
+        let mut copy = at(0x200, u32::MAX);
+
+        copy.source = 0x300;
+        for (copying, fail_at, why) in [
+            (true, 0, SOURCE_FAILED),
+            (true, 1, DESTINATION_FAILED),
+            (false, 0, DESTINATION_FAILED),
+        ] {
+            let mut board = Board::new();
+
+            board.fail_read_at = Some(fail_at);
+            assert_eq!(
+                execute(&mut board, &[copy], 4, (copying, 3, true)),
+                Err(why)
+            );
+        }
+        // Earlier stores stay.
+        let mut board = Board::new();
+
+        board.fail_write_at = Some(1);
+        assert_eq!(
+            execute(&mut board, &[at(0, 1), at(4, 1)], 1, (false, 3, true)),
+            Err(WRITE_FAILED)
+        );
+        assert_eq!(board.writes.len(), 1);
+    }
+
+    #[test]
+    fn a_planned_draw_reads_everything_before_it_writes() {
+        let mut port = Logged::new();
+        let mut a = at(0x100, u32::MAX);
+        let mut b = at(0x108, u32::MAX);
+        let skipped = at(0x110, 0);
+
+        (a.sz_address, a.sz_mask, a.sz_value) = (0x400, 1, 0xdead_beef);
+        (b.sz_address, b.sz_mask, b.sz_value) = (0x408, 1, 0x0102_0304);
+        execute_planned(&mut port, &mut [a, skipped, b], 4, None, (3, true)).unwrap();
+        assert_eq!(
+            port.calls,
+            [
+                ('R', 0x100),
+                ('R', 0x108),
+                ('w', 0x100),
+                ('w', 0x400),
+                ('w', 0x108),
+                ('w', 0x408)
+            ]
+        );
+        assert_eq!(ram(&port.board, 0x400, 4), [0xde, 0xad, 0xbe, 0xef]);
+    }
+
+    #[test]
+    fn depth_words_are_stored_only_when_asked_for() {
+        let mut board = Board::new();
+        let mut p = at(0x100, 0);
+
+        (p.sz_address, p.sz_mask, p.sz_value) = (0x400, 1, 0x5555_5555);
+        let before = ram(&board, 0x400, 4);
+        execute_planned(&mut board, &mut [p], 4, None, (3, false)).unwrap();
+        assert!(board.writes.is_empty());
+        execute_planned(&mut board, &mut [p], 4, None, (3, true)).unwrap();
+        assert_ne!(ram(&board, 0x400, 4), before);
+        assert_eq!(board.lengths(), [(0x400, 4)]);
+    }
+
+    #[test]
+    fn a_planned_read_failure_leaves_ram_alone() {
+        let mut board = Board::new();
+        let pixels = [at(0x100, u32::MAX), at(0x108, u32::MAX)];
+
+        board.fail_read_at = Some(1);
+        assert_eq!(
+            execute_planned(&mut board, &mut pixels.clone(), 4, None, (3, false)),
+            Err(TRIANGLE_READ_FAILED)
+        );
+        assert!(board.writes.is_empty());
+    }
+
+    #[test]
+    fn a_planned_write_failure_names_colour_or_depth() {
+        let mut p = at(0x100, u32::MAX);
+
+        (p.sz_address, p.sz_mask) = (0x400, 1);
+        for (at_write, why) in [(0, COLOR_WRITE_FAILED), (1, SZ_WRITE_FAILED)] {
+            let mut board = Board::new();
+
+            board.fail_write_at = Some(at_write);
+            assert_eq!(
+                execute_planned(&mut board, &mut [p], 4, None, (3, true)),
+                Err(why)
+            );
+        }
+    }
+
+    #[test]
+    fn a_packer_blends_and_packs_into_the_output_format() {
+        let o = Output {
+            bank: 0,
+            bytes: 4,
+            format: RGBA8888,
+            shift: 0,
+            mask: u32::MAX,
+        };
+        let mut p = [0u64; WORDS];
+        let mut board = Board::new();
+        let mut pixel = at(0x100, u32::MAX);
+
+        // No blend, dither or masks: the colour goes through unchanged.
+        p[DRAWMODE] = 0;
+        pixel.color = 0x8040_20ff;
+        execute_planned(&mut board, &mut [pixel], 4, Some((&o, &p)), (3, false)).unwrap();
+        assert_eq!(ram(&board, 0x100, 4), [0x80, 0x40, 0x20, 0xff]);
+    }
+
+    /// One byte per RAM address, as the C host table sees it.
+    struct Ram {
+        bytes: Vec<u8>,
+        fail_reads: bool,
+    }
+
+    unsafe extern "C" fn host_resolve(_: *mut c_void, _: u64, _: c_uint, _: *mut u64) -> bool {
+        false
+    }
+
+    unsafe extern "C" fn host_read(
+        opaque: *mut c_void,
+        bus: u64,
+        data: *mut c_void,
+        len: c_uint,
+    ) -> bool {
+        // SAFETY: the tests pass a `Ram` and a buffer of `len` bytes.
+        let ram = unsafe { &*opaque.cast::<Ram>() };
+        let at = bus as usize;
+
+        if ram.fail_reads || at + len as usize > ram.bytes.len() {
+            return false;
+        }
+        // SAFETY: as above.
+        unsafe {
+            std::ptr::copy_nonoverlapping(ram.bytes[at..].as_ptr(), data.cast(), len as usize);
+        }
+        true
+    }
+
+    unsafe extern "C" fn host_write(
+        opaque: *mut c_void,
+        bus: u64,
+        data: *const c_void,
+        len: c_uint,
+    ) -> bool {
+        // SAFETY: as above.
+        let ram = unsafe { &mut *opaque.cast::<Ram>() };
+        let at = bus as usize;
+
+        // SAFETY: as above.
+        unsafe {
+            std::ptr::copy_nonoverlapping(data.cast(), ram.bytes[at..].as_mut_ptr(), len as usize);
+        }
+        true
+    }
+
+    #[test]
+    fn the_c_entry_points_report_results_and_reasons() {
+        let mut ram = Ram {
+            bytes: vec![0xaa; 64],
+            fail_reads: false,
+        };
+        let host = Host {
+            opaque: std::ptr::addr_of_mut!(ram).cast(),
+            resolve: Some(host_resolve),
+            read: Some(host_read),
+            write: Some(host_write),
+            note: None,
+        };
+        let mut pixel = at(8, u32::MAX);
+        let mut overlap = true;
+        let mut reason: *const c_char = std::ptr::null();
+
+        pixel.color = 0x0102_0304;
+        // SAFETY: the pointers are to live locals and the host is valid.
+        unsafe {
+            assert!(sgi_crime_plan_validate(&pixel, 1, 4, true, &mut overlap));
+            assert!(!overlap);
+            assert!(sgi_crime_plan_validate(
+                std::ptr::null(),
+                0,
+                4,
+                true,
+                &mut overlap
+            ));
+            assert!(sgi_crime_plan_sz_unaliased(&pixel, 1, 4));
+            assert!(matches!(
+                sgi_crime_plan_execute(&pixel, 1, 4, false, 3, true, &host, &mut reason),
+                CrimeOutcome::Ok
+            ));
+            assert_eq!(ram.bytes[8..12], [1, 2, 3, 4]);
+            assert!(matches!(
+                sgi_crime_plan_execute_planned(
+                    std::ptr::null_mut(),
+                    0,
+                    4,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    3,
+                    false,
+                    &host,
+                    &mut reason
+                ),
+                CrimeOutcome::Ok
+            ));
+            ram.fail_reads = true;
+            assert!(matches!(
+                sgi_crime_plan_execute_planned(
+                    &mut pixel,
+                    1,
+                    4,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    3,
+                    false,
+                    &host,
+                    &mut reason
+                ),
+                CrimeOutcome::Stop
+            ));
+            assert_eq!(CStr::from_ptr(reason), TRIANGLE_READ_FAILED);
+        }
+    }
+}

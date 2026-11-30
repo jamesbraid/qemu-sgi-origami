@@ -11,6 +11,13 @@ typedef struct CrimeTestWrite {
     size_t data;                /* offset into CrimeTestHost.bytes */
 } CrimeTestWrite;
 
+/* One host call the engine made, whether or not it succeeded. */
+typedef struct CrimeTestCall {
+    char kind;                  /* 'r'esolve, 'R'ead or 'w'rite */
+    uint64_t bus;
+    unsigned length;
+} CrimeTestCall;
+
 typedef struct CrimeTestNote {
     CrimeNote note;
     uint64_t a, b, c;
@@ -28,6 +35,7 @@ typedef struct CrimeTestHost {
     GArray *writes;                     /* CrimeTestWrite */
     GByteArray *bytes;
     GArray *notes;                      /* CrimeTestNote */
+    GArray *calls;                      /* CrimeTestCall, in call order */
     unsigned resolves, reads, write_calls;
     unsigned fail_resolve, fail_read, fail_write;
 } CrimeTestHost;

@@ -71,6 +71,23 @@ void pair_fail(Pair *p, unsigned resolve, unsigned read, unsigned write)
     p->live.host.fail_write = p->frozen.host.fail_write = write;
 }
 
+/*
+ * Same resolves, reads and writes in the same order: a reordered or dropped
+ * call changes which one an injected failure hits.
+ */
+static void compare_calls(GArray *a, GArray *b)
+{
+    g_assert_cmpuint(a->len, ==, b->len);
+    for (unsigned i = 0; i < a->len; i++) {
+        CrimeTestCall *x = &g_array_index(a, CrimeTestCall, i);
+        CrimeTestCall *y = &g_array_index(b, CrimeTestCall, i);
+
+        g_assert_cmpint(x->kind, ==, y->kind);
+        g_assert_cmphex(x->bus, ==, y->bus);
+        g_assert_cmpuint(x->length, ==, y->length);
+    }
+}
+
 static void compare(Pair *p)
 {
     Side *a = &p->live, *b = &p->frozen;
@@ -103,6 +120,9 @@ static void compare(Pair *p)
     }
     g_assert(!memcmp(a->host.bytes->data, b->host.bytes->data,
                      a->host.bytes->len));
+    if (!p->ignore_calls) {
+        compare_calls(a->host.calls, b->host.calls);
+    }
     g_assert(!memcmp(&a->e, &b->e, sizeof(a->e)));
     if (aw->len && !p->ram_at_end_only) {
         g_assert(!memcmp(a->host.ram, b->host.ram, p->ram_size));
