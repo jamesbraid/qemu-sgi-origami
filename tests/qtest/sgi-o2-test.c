@@ -4893,7 +4893,7 @@ static void test_storage_pio_aic_hcntrl(void)
         expected[slot - 1] = qtest_readb(t.qts,
             O2_PCI_HIGH_VIEW + offset + 0x84);
         g_assert_cmphex(qtest_readb(t.qts,
-            AIC_PCI_VIEW + offset + 0x87), ==, 0xff);
+            AIC_PCI_VIEW + offset + 0x86), ==, 0xff);
     }
     qtest_writeb(t.qts, AIC_PCI_VIEW + 0x1084, 0x14);
     expected[0] = 0x14;
