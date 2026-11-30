@@ -193,6 +193,72 @@ static void controller_registers(void)
     fixture_stop(&t);
 }
 
+/* Observed events are timed one by one; idle ones only by a slow tick. */
+static void expect_timer(AudioFixture *t, bool observed)
+{
+    uint64_t wait;
+
+    g_assert_cmpuint(observe(t, 0x380), ==, 1);
+    wait = observe(t, 0x390);
+    if (observed) {
+        g_assert_cmpuint(wait, <, 1000000);
+    } else {
+        g_assert_cmpuint(wait, >=, 50000000);
+        g_assert_cmpuint(wait, <=, 100000000);
+    }
+}
+
+static void idle_events_deferred(void)
+{
+    AudioFixture t = fixture_start("");
+
+    codec_init(&t);
+    step(&t, 1000000);
+    /* Idle: the next access replays the elapsed events. */
+    expect_timer(&t, false);
+    g_assert_cmpuint(observe(&t, 0x178), >, observe(&t, 0x180));
+    qtest_writeq(t.qts, AUDIO + 0x10, 1);
+    expect_timer(&t, true);
+    qtest_writeq(t.qts, AUDIO + 0x10, 0);
+    expect_timer(&t, false);
+    qtest_writeq(t.qts, AUDIO + 0x20, 0x200);
+    expect_timer(&t, true);
+    qtest_writeq(t.qts, AUDIO + 0x20, 0x400);
+    expect_timer(&t, false);
+    qtest_writeq(t.qts, FIXTURE + 0x388, 1);
+    expect_timer(&t, true);
+    qtest_writeq(t.qts, FIXTURE + 0x388, 0);
+    expect_timer(&t, false);
+    /* A playback ring with data is observed. */
+    qtest_writeq(t.qts, AUDIO + 0x40, 0);
+    qtest_writeq(t.qts, AUDIO + 0x50, 0xfe0);
+    qtest_writeq(t.qts, AUDIO + 0x40, 0x280);
+    expect_timer(&t, true);
+    fixture_stop(&t);
+}
+
+static void idle_matches_timed(void)
+{
+    AudioFixture idle = fixture_start("");
+    AudioFixture timed = fixture_start("");
+    uint64_t state[] = { 0x150, 0x158, 0x160, 0x178, 0x500, 0x540, 0x580 };
+
+    codec_init(&idle);
+    codec_init(&timed);
+    /* A pending interrupt mask keeps the timer armed on one side only. */
+    qtest_writeq(timed.qts, AUDIO + 0x10, 1);
+    step(&idle, 5000000);
+    step(&timed, 5000000);
+    expect_timer(&idle, false);
+    expect_timer(&timed, true);
+    for (unsigned i = 0; i < ARRAY_SIZE(state); i++) {
+        g_assert_cmpuint(observe(&idle, state[i]), ==,
+                         observe(&timed, state[i]));
+    }
+    fixture_stop(&idle);
+    fixture_stop(&timed);
+}
+
 static void codec_registers(void)
 {
     AudioFixture t = fixture_start("");
@@ -2287,6 +2353,8 @@ int main(int argc, char **argv)
     qtest_add_func("/mace-audio/crime-dma-holes", crime_dma_holes);
     qtest_add_func("/mace-audio/capture-partial-ram", capture_partial_ram);
     qtest_add_func("/mace-audio/controller-registers", controller_registers);
+    qtest_add_func("/mace-audio/idle-events-deferred", idle_events_deferred);
+    qtest_add_func("/mace-audio/idle-matches-timed", idle_matches_timed);
     qtest_add_func("/mace-audio/codec-registers", codec_registers);
     qtest_add_func("/mace-audio/power-timing", power_timing);
     qtest_add_func("/mace-audio/response-pipeline", response_pipeline);

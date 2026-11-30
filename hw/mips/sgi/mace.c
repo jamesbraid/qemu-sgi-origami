@@ -228,6 +228,13 @@ static void mace_audio_ttl(void *opaque, unsigned outputs)
     }
 }
 
+static bool mace_audio_ttl_wired(void *opaque)
+{
+    SGIMACEState *s = opaque;
+
+    return s->audio_ttl[0] || s->audio_ttl[1];
+}
+
 static void mace_audio_button(void *opaque, int n, int level)
 {
     mace_audio_volume(&SGI_MACE(opaque)->audio, n, level);
@@ -1305,6 +1312,7 @@ static void mace_init(Object *obj)
     mace_audio_init(&s->audio, &s->serial_dma_as, &s->ring_base,
                      mace_audio_ust, mace_audio_irq, s);
     s->audio.update_ttl = mace_audio_ttl;
+    s->audio.ttl_wired = mace_audio_ttl_wired;
     s->audio.ring_offsets = &s->serial_dma.ring_offsets;
     memory_region_init_io(&s->audio_regs, obj, &mace_audio_ops, &s->audio,
                           "sgi-mace-audio", 0x10000);
