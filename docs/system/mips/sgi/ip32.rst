@@ -124,7 +124,8 @@ and R10000 (:src:`o2-technical-report Table 2-1`), *established*, and the
 published hardware page lists RM5271, R5000, RM7000, R10000 and R12000
 modules (:src:`bukosek-sgi-o2 Processor options`), *observed*. The
 ``o2`` machine accepts the R10000 and the R5000 module below, and
-``o2plus`` only the R12000.
+``o2plus`` only the R12000. :doc:`ip32-cpu-modules` records what is known of
+each module, the 66.67 MHz ruling and the open items.
 
 .. _sgi-ip32-byte-order:
 

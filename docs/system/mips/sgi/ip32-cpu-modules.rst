@@ -1,0 +1,418 @@
+.. SPDX-License-Identifier: BSD-3-Clause
+
+.. _sgi-ip32-cpu-modules:
+
+================================================================
+IP32 processor modules: offerings, identity words and open items
+================================================================
+
+Used in :ref:`sgi-ip32` (the ``o2`` and ``o2plus`` machines).
+
+.. seealso::
+
+   Platform page: :ref:`sgi-ip32`, in particular :ref:`sgi-ip32-processor`,
+   :ref:`sgi-ip32-r5000` and :ref:`sgi-ip32-o2plus`. Related parts:
+   :doc:`hardware/r10000`, :doc:`hardware/crime`.
+
+SGI sold the O2 and O2+ with six processors: the R5000, the RM5271
+(marketed as the RM5200), the RM7000A, the R10000, the R12000 and the R12000A.
+This page records, for each, what real machines print for the identity words
+and cache sizes, what clock and strap reading the evidence supports, what the
+model fits and what is not known. The machines the model builds and the
+options that select a module are on :ref:`sgi-ip32`. Facts carry the ratings
+in :ref:`sgi-ratings`.
+
+No raw Config word and no strap word from a running O2 module of any kind is
+held. Every Config field and strap code below is a reading from a printed size
+or a driver formula, not a read, so none is *observed*. A statement made by one
+owner or one reseller is *unknown*, not *observed*, unless it is a pasted
+listing or boot print, or an owner's reading of a label on his own module that
+resellers' posts repeat.
+
+.. _sgi-ip32-cpu-modules-sources:
+
+Sources
+=======
+
+The module readings come from the reverse-engineering notes of the chips
+repository at commit ``0e4aa5d``: ``devices/rm5271/README.md``,
+``devices/rm7000a/README.md``, ``platforms/ip32/cpu-modules.md`` and the
+R12000 section of ``devices/r10000_identity/README.md``. They cite the
+following, which this page cites through them.
+
+- QED, *RM5271 Microprocessor with External Cache Interface*, revision 1.3
+  (February 2000), RM5271-DS0012000001, and PMC-Sierra, *RM7000A
+  Microprocessor with On-chip Secondary Cache Data Sheet*, PMC-2002227
+  issue 5 (August 2002).
+- NEC *VR10000 Series User's Manual*, fourth edition,
+  :src:`nec-vr10000-series-um-4`, appendices B and C for the R12000 and
+  R12000A.
+- *CRIME 1.5 Specification*, :src:`sgi-crime-1.5-spec`.
+- SGI upgrade instructions 007-3998-003 and 007-4323-001 and the O2+ data
+  sheets, forms 3104 and 3104a.
+- Published ``hinv`` listings and boot prints, cited by newsgroup or list and
+  message identifier, and a NetBSD boot of an O2 with an R12000,
+  :src:`dmesgd-5290`.
+- Public drivers at Linux ``db2ddb871435``, OpenBSD ``2df91d80c104`` and NetBSD
+  ``07004b2a9dac``, as *software expectation* only.
+- An owner's article on fitting a 600 MHz part to a 300 MHz module, text dated
+  16 November 2003, cited as "the 600 MHz article". It is third-party: it may
+  confirm a fact and never supplies one.
+
+.. _sgi-ip32-cpu-modules-table:
+
+The modules and the model
+=========================
+
+.. list-table::
+   :header-rows: 1
+
+   * - Module
+     - Printed identity
+     - Model fits it
+     - Value the model reports
+   * - R5000, 200 MHz, 1 MiB
+     - see :ref:`sgi-ip32-r5000`
+     - ``o2``, ``processor=r5000-200mhz-1mb``, with ``r5000-ec`` and
+       ``r5000-ep`` required
+     - PRId ``0x00002321``, FCR0 ``0x00002310``: a model selection,
+       *approximation*
+   * - RM5271, 300 MHz, 1 MiB
+       (:ref:`details <sgi-ip32-cpu-modules-rm5271>`)
+     - implementation ``0x28``, revision 10.0
+     - no
+     - none
+   * - RM7000A, 350 MHz, 256 KiB and 1 MiB
+       (:ref:`details <sgi-ip32-cpu-modules-rm7000a>`)
+     - ``RM7000`` revision 3.3, FPU revision 2.0
+     - no
+     - none
+   * - R10000, 195 MHz, 1 MiB
+     - see :ref:`sgi-ip32-processor`
+     - ``o2``, the default
+     - QEMU's R10000 identity, revision 2.6: *approximation*
+   * - R12000, 270 and 300 MHz, 1 MiB
+       (:ref:`details <sgi-ip32-cpu-modules-r12000>`)
+     - ``R12000`` revision 2.3
+     - no. ``o2`` refuses an R12000
+     - none
+   * - R12000A, 400 MHz, 2 MiB
+       (:ref:`details <sgi-ip32-cpu-modules-r12000a>`)
+     - ``R12000`` revision 3.5
+     - ``o2plus``, with an R12000 identity and no A mode
+     - PRId ``0x00000e35``, FCR0 ``0x00000900``, reset word ``0x011a8603``:
+       each an *approximation*
+
+.. _sgi-ip32-cpu-modules-clock:
+
+The 66.67 MHz clock is CRIME's, not the processor's
+===================================================
+
+CRIME 1.5 gives 66.67 MHz as one of CRIME's two clock inputs, the clock of its
+memory, rendering and I/O side (:src:`sgi-crime-1.5-spec section 2.2.2, p. 2-8`),
+*established*. It lists a separate processor bus clock for each processor speed
+in Table 5-2 (:src:`sgi-crime-1.5-spec Table 5-2, p. 5-12`): 87.5 MHz at
+175 MHz, 97.5 at 195, 90 at 225, 100 at 250, 100 at 300 and 100 at 400,
+*established* for what the table states (a design table of 1997, not a
+measurement of a shipped module). So 66.67 MHz is CRIME's own 1X clock and the
+CRIME timer rate. No source shows it as the SysClock of the RM5271, RM7000A or
+R12000 modules.
+
+Read as SysClock, it would need a 4.5 multiplier for a 300 MHz RM5271, a
+multiplier of 5.25 (not listed) for a 350 MHz RM7000A and no legal divisor for
+a 270 MHz R12000. None of those has a source. The readings the evidence supports are in
+the module tables below and are all *inferred*: the module supplies its own
+SysClock, and a model must not derive a multiplier from 66.67 MHz.
+
+.. _sgi-ip32-cpu-modules-rm5271:
+
+RM5271, 300 MHz
+===============
+
+.. list-table::
+   :header-rows: 1
+
+   * - Fact
+     - Rating
+     - Basis
+   * - SGI part ``030-1493-001``, "300MHZ O2 CPU MODULE, RM5200"
+     - *observed*
+     - an owner's post reading the number, with a trailing "C", from his own
+       module, repeated in a reseller stock list and a second reseller post
+   * - PRId implementation ``0x28``: an O2 with an old :term:`PROM` prints
+       ``Not supported CPU type. PRid<impl>=0x28`` with the module fitted
+     - *observed*
+     - linux-mips list ``46D3ABA1.4070907@gentoo.org``
+   * - IRIX ``hinv`` prints ``MIPS R5000 ... Revision: 10.0`` for CPU and FPU,
+       OpenBSD prints ``PMC-Sierra RM52X0 CPU rev 10.0 300 MHz with RM52X0 FPC
+       rev 10.0``
+     - *observed*
+     - a dozen listings from 1999 to 2004; OpenBSD porting log part 4
+   * - IRIX names the part R5000 because its kernel rewrites implementation
+       ``0x28`` to ``0x23`` in the copy it keeps and prints
+     - *software expectation*
+     - a reading of the shipped IP32 kernel recorded in the reverse-engineering
+       notes; no firmware registry entry or image address is cited here
+   * - raw PRId ``0x000028a0`` and FCR0 ``0x000028a0``; bits 31:16 not printed
+     - *inferred*
+     - the prints above: revision 10.0 is the byte ``0xa0``, and both
+       implementation bytes are ``0x28``. Bits 31:16 are *unknown*
+   * - L1 32 KB instruction and 32 KB data, two-way, 32-byte lines
+     - *observed* for the sizes, *established* for the part
+     - ``hinv``; the data sheet
+   * - L2 1 MB external, direct mapped, block write-through
+     - *observed*
+     - ``hinv`` in at least a dozen posts; O2+ data sheet 3104a. The data
+       sheet's own list (512 KB or 2 MB in the text, 1 MB in Table 3) is
+       settled for the module by this
+   * - TLB 48 pairs
+     - *established*
+     - the data sheet
+   * - Config IC 3, DC 3, SC 0, SS 1 (1 MB)
+     - *inferred*
+     - the kernel's size formulas applied to the printed sizes. EC, EP, SE,
+       K0 and every other field are *unknown*
+   * - SysClock 100 MHz from a crystal and PLL on the module, multiplier 3:
+       strap bits 7:5 = ``001`` and bit 20 = 0
+     - *inferred*
+     - one third-party report (the 600 MHz article) by division. No strap word
+       has been printed
+   * - MAD, MADU, three-operand MUL and WAIT exist
+     - *established*
+     - the data sheet
+   * - Cause bit 23 is the dedicated interrupt vector enable
+     - *software expectation*
+     - Linux. The data sheet gives no position
+   * - Count runs at half the pipeline clock
+     - *software expectation*
+     - Linux, NetBSD and the IP32 kernel
+
+.. _sgi-ip32-cpu-modules-rm7000a:
+
+RM7000A, 350 MHz
+================
+
+.. list-table::
+   :header-rows: 1
+
+   * - Fact
+     - Rating
+     - Basis
+   * - The PROM ``hinv`` prints ``350 Mhz RM7000``, 16 Kbytes of each primary
+       cache, ``Secondary cache size: 256 Kbytes``, ``Ternary cache size: 1024
+       Kbytes`` and 512 Mbytes. ``/proc/cpuinfo`` prints ``RM7000 V3.3  FPU
+       V2.0``, ``BogoMIPS : 350.20`` and ``tlb_entries : 48``
+     - *observed*
+     - linux-mips list ``4687DCE2.8070302@gentoo.org``
+   * - PRId ``0x00002733`` and FCR0 ``0x00002720`` from a Linux boot on an
+       RM7000 O2
+     - *observed* for the words. That they are the 350 MHz module's is
+       *inferred*
+     - linux-mips list ``4FE6195F.7030505@gentoo.org``: its owner posted the
+       350 MHz listing above and the revisions match (3.3 and 2.0)
+   * - L1 16 KB and 16 KB, four-way. A figure of 32 KB and 32 KB is the RM5271
+       module's
+     - *observed* for the module, *established* for the part; 32 and 32 is
+       refuted for this part
+     - the PROM ``hinv``; both PMC-Sierra data sheets
+   * - L2 256 KB on chip, four-way. L3 1 MB external, direct mapped
+     - sizes *observed*; the organisation *established* for the part
+     - the PROM ``hinv``; O2+ data sheet 3104; the data sheet
+   * - JTLB 48 pairs on the module; 64 is a mode-bit option
+     - *observed* for 48, *established* for the option
+     - ``tlb_entries`` above; the data sheet
+   * - Config IC 2, DC 2, SC (bit 31) 0, TC (bit 17) 0, SI (bits 21:20) 1
+     - *inferred*
+     - sizes from ``hinv``, fields from driver formulas. SE moves to bit 3 and
+       TE is bit 12; both reset values are *unknown*
+   * - SysClock 100 MHz, multiplier 3.5: strap bits 7:5 = ``101`` and
+       bit 20 = 1
+     - *inferred*
+     - one third-party report by division. BogoMIPS 350.20 puts Count at
+       175.1 MHz but does not discriminate: 350.2 MHz is also 70 MHz times 5
+   * - SGI part number
+     - *unknown*
+     - none found in the stock list that prices the RM5200 and R12000 modules
+   * - Cause IV at bit 24, IP[15:0] at 23:8
+     - *established* as the position the data sheet's Table 11 gives, *unknown*
+       for use
+     - the data sheet's watch text says Cause[25:24] where Table 11 puts W2 at
+       26 and W1 at 25; nothing on an O2 is shown to set either. Linux's bit 23
+       is for the RM52xx and does not apply
+   * - a second CP0 register set (CFC0 and CTC0), performance counters, Watch1
+       and Watch2, PREF and PREFX
+     - *established*
+     - the data sheet
+   * - 300 MHz RM7000 modules reported by owners
+     - *unknown*
+     - user statements with no pasted print; not a factory offering
+   * - Count runs at half the pipeline clock
+     - *software expectation*
+     - Linux, NetBSD
+
+.. _sgi-ip32-cpu-modules-r12000:
+
+R12000, 270 and 300 MHz
+=======================
+
+.. list-table::
+   :header-rows: 1
+
+   * - Fact
+     - Rating
+     - Basis
+   * - IRIX ``hinv`` prints ``R12000 ... Revision: 2.3`` with FPU ``R12010 ...
+       Revision: 0.0``, 1 Mbyte of secondary cache and 32 Kbytes of each
+       primary, at 270 MHz and at 300 MHz. One 300 MHz listing prints
+       revision 2.1
+     - *observed*
+     - eight listings from 1999 to 2004
+   * - PRId ``0x00000e23``: NetBSD prints ``MIPS R12000 CPU (0xe23) Rev. 2.3``
+       on an O2
+     - *observed*
+     - :src:`dmesgd-5290 cpu0`
+   * - PRId ``0x00000e21``
+     - *inferred*
+     - derived from the one printed revision 2.1
+   * - the implementation byte is ``0x0e``, not NEC's ``0x09``, which is the
+       R10000's
+     - *observed* on the O2, *software expectation* in three drivers
+     - :src:`dmesgd-5290 cpu0`; :src:`nec-vr10000-series-um-4 p. 229`
+   * - FCR0 ``0x00000900``: implementation byte ``0x09``, revision 0
+     - *observed*
+     - :src:`dmesgd-5290 cpu0`. "The FCR0 implementation stays ``0x09``" and
+       "FCR0 is ``0x0900``" are the same reading: the word's bits 15:8 are
+       ``0x09``
+   * - TLB 64 pairs, L1 32 KB and 32 KB two-way, L2 1 MB two-way
+     - *observed* as printed
+     - :src:`dmesgd-5290 cpu0`; NetBSD takes the L2 figures from the firmware's
+       component tree, not from Config
+   * - L2 line 64 bytes, so Config SB 0
+     - *inferred*
+     - NetBSD takes the line from the firmware's component tree, not from
+       Config
+   * - 300 MHz: SysClkDiv divide-by-3, code ``0101``, SysClock 100 MHz
+     - *inferred*
+     - CRIME 1.5 Table 5-2 and NEC Table B-1
+   * - 270 MHz SysClkDiv
+     - *unknown*
+     - no table row; 90 MHz at divide-by-3 and 67.5 MHz at divide-by-4 are both
+       legal
+   * - SCClkDiv: CRIME 1.5 recommends code 2 (divide-by-1.5)
+     - *inferred* for the shipped modules
+     - :src:`sgi-crime-1.5-spec Table 8-1, p. 8-5`
+   * - DSD (Config bit 24)
+     - *unknown*
+     - no Config word has been printed. OpenBSD sets Status.DSD itself on every
+       O2 R12000 (*software expectation*)
+   * - SGI parts ``030-0994-001`` (270 MHz) and ``030-0993-001`` (300 MHz)
+     - *unknown*
+     - one reseller stock list and no second source
+
+.. _sgi-ip32-cpu-modules-r12000a:
+
+R12000A, 400 MHz
+================
+
+.. list-table::
+   :header-rows: 1
+
+   * - Fact
+     - Rating
+     - Basis
+   * - IRIX ``hinv`` prints ``R12000 ... Revision: 3.5``, 2 Mbytes of
+       secondary cache and 32 Kbytes of each primary (the clock prints as 401
+       in some listings)
+     - *observed*
+     - five listings from 2001 to 2005
+   * - PRId ``0x00000e35``
+     - *inferred*
+     - derived from the printed revision. A 360 MHz R12000 revision 3.5 in an
+       Origin 200 prints ``CPU revision is: 00000e35`` (linux-mips list
+       ``20050305150227.GA27220@spartan.ac.BrockU.CA``), *observed* for that
+       machine, which is not an O2
+   * - FCR0 ``0x00000900``
+     - *inferred*
+     - the same FPU print on every listing; the Origin 200 prints the raw word
+   * - 400 MHz: SysClkDiv divide-by-4, code ``0111``, SysClock 100 MHz
+     - *inferred*
+     - CRIME 1.5 Table 5-2 and NEC Table C-1. EC code 3 (divide-by-2, 200 MHz)
+       has no source
+   * - SCClkDiv code 3 (200 MHz)
+     - *inferred*
+     - code 2 would give 266.7 MHz at 400 MHz, above the 200 MHz SSRAM limit
+       in the first NEC data sheet
+   * - the module carries the A die
+     - *unknown*
+     - SGI's data sheet names the part R12000A and IRIX prints R12000. NEC's A
+       part adds a 9-bit syndrome field, and no print shows which revisions are
+       A parts
+   * - SGI part ``030-1529-004``, "400MHZ CPU MODULE FOR O2, 2MB"
+     - *unknown*
+     - one reseller stock list that names no processor; that it is this module
+       follows from the 2 MB of L2 (*inferred*)
+   * - the O2+ module's L2 is 2 MB
+     - *observed*
+     - ``hinv`` as above
+
+What the model reports for the 400 MHz module differs from the readings above in
+two places. Its reset word ``0x011a8603`` decodes as EC 3, SC 3, SS 2, SB 0,
+big-endian and bits 24:22 = ``100`` (DSD set). The inferred EC is 7
+(divide-by-4), so the model's EC 3 is an *approximation*. DSD set is an
+*approximation*: the module's Config bit 24 is *unknown*. The A mode of the CPU
+is refused, so the machine has a plain R12000 identity (:ref:`sgi-ip32-o2plus`).
+
+.. _sgi-ip32-cpu-modules-open:
+
+Open items
+==========
+
+.. list-table::
+   :header-rows: 1
+
+   * - Item
+     - State
+     - What settles it
+   * - Config word of any module
+     - *unknown*
+     - a Linux or NetBSD boot with a Config print, or a PROM CP0 dump, on an O2
+   * - Strap word and SysClkDiv, SCClkDiv, multiplier
+     - *unknown* as words; *inferred* readings above
+     - the module's boot-mode PROM contents (an eight-lead serial PROM, per the
+       600 MHz article) or a Config print
+   * - DSD on the R12000 modules
+     - *unknown*
+     - a Config print. A model that sets it makes a choice
+   * - Cause vector bit
+     - RM5271 bit 23 *software expectation*; RM7000A bit 24 *established* for
+       the table, *unknown* for use
+     - the RM52xx and RM7000 family manuals, or a guest that sets the bit
+   * - PRId bits 31:16 and the RM5271's raw FCR0
+     - *unknown*
+     - a boot print on an RM5200 O2
+   * - RM7000A part number and board revision
+     - *unknown*
+     - a parts list or a legible photograph
+   * - 270 MHz R12000 SysClock
+     - *unknown*
+     - a table row, a Config print or the module's PROM
+   * - Errata for the RM5271, RM7000A and R12000A
+     - *unknown*
+     - the vendor errata sheets
+
+Model limits
+============
+
+The model has no CPU definition for the RM5271 or the RM7000A, and offers no
+R12000 on ``o2``. Its R5000, R10000 and R12000 definitions are described in
+:ref:`sgi-ip32-processor`, :ref:`sgi-ip32-r5000` and :ref:`sgi-ip32-o2plus`; the
+identity words the model reports for them are model selections. Cache contents
+are not modelled, so the 1 MB and 2 MB secondary caches and the RM7000A's
+256 KB and 1 MB caches are ordinary coherent memory, an *approximation*.
+
+Tests
+=====
+
+``tests/qtest/sgi-o2-test.c`` checks the ``o2plus`` identity inputs and the
+refusal of the A mode, and ``tests/qtest/r5000-cpu-test.c`` the R5000
+definition. No test covers a module on this page that the model does not fit.
