@@ -3777,9 +3777,10 @@ static void test_runtime_profile_reserved_device_and_dma(void)
         qtest_writel(qts, CARD(head) + 0xc, 1);
         qtest_memread(qts, TARGET + 0x1000 + head * 0x1000,
                       bytes, sizeof(bytes));
+        /* Control bit 9 is clear, so Device bit 19 set exchanges. */
         for (unsigned i = 0; i < sizeof(bytes); i++) {
             g_assert_cmpuint(bytes[i], ==,
-                             pattern + (head ? (i ^ 3) : i));
+                             pattern + (head ? i : (i ^ 3)));
         }
     }
 
@@ -3791,7 +3792,7 @@ static void test_runtime_profile_reserved_device_and_dma(void)
     qtest_writel(qts, CARD(0) + 0xc, 2);
     qtest_memread(qts, TARGET + 0x2000, copied, sizeof(copied));
     for (unsigned i = 0; i < sizeof(copied); i++) {
-        g_assert_cmpuint(copied[i], ==, 0x31 + i);
+        g_assert_cmpuint(copied[i], ==, 0x31 + (i ^ 3));
     }
 
     for (unsigned i = 0; i < G_N_ELEMENTS(unsupported_sources); i++) {
@@ -4424,6 +4425,46 @@ static void test_direct_dma_swap_sense(void)
     qtest_memread(qts, TARGET + 0x2000, bytes, sizeof(bytes));
     for (i = 0; i < sizeof(bytes); i++) {
         g_assert_cmphex(bytes[i], ==, 0x31 + i);
+    }
+    qtest_quit(qts);
+}
+
+/*
+ * Control bit 9 set is a big-endian system and clear a little-endian one,
+ * which swaps the two meanings of Device bit 19 (Bridge Appendix A).
+ */
+static void test_direct_dma_swap_follows_bit9(void)
+{
+    QTestState *qts = pic_runtime_start(true, NULL);
+    const uint64_t control = qtest_readq(qts, HEAD(0) + 0x20);
+    uint8_t bytes[8];
+
+    for (unsigned big = 0; big < 2; big++) {
+        for (unsigned stream = 0; stream < 2; stream++) {
+            /* Big-endian system: stream keeps bytes. Little: clear does. */
+            bool keeps = big == stream;
+            uint32_t address = 0x80001000 + (big * 2 + stream) * 0x1000;
+            unsigned i;
+
+            qtest_writeq(qts, HEAD(0) + 0x20,
+                         big ? control | (1U << 9) : control & ~(1U << 9));
+            g_assert_cmphex(qtest_readq(qts, HEAD(0) + 0x20) >> 9 & 1, ==,
+                            big);
+            qtest_writel(qts, HEAD(0) + 0x21010, 0x01000000);
+            qtest_writel(qts, HEAD(0) + 0x21004, PCI_COMMAND_MEMORY |
+                         PCI_COMMAND_MASTER);
+            qtest_writeq(qts, HEAD(0) + 0x80, 0);
+            qtest_writeq(qts, HEAD(0) + 0x200, stream ? 1U << 19 : 0);
+            qtest_writel(qts, CARD(0), address);
+            qtest_writel(qts, CARD(0) + 4, 8);
+            qtest_writel(qts, CARD(0) + 8, 0x21);
+            qtest_writel(qts, CARD(0) + 0xc, 1);
+            qtest_memread(qts, TARGET + (address & 0xffff), bytes,
+                          sizeof(bytes));
+            for (i = 0; i < sizeof(bytes); i++) {
+                g_assert_cmphex(bytes[i], ==, 0x21 + (keeps ? i : i ^ 3));
+            }
+        }
     }
     qtest_quit(qts);
 }
@@ -5859,6 +5900,8 @@ int main(int argc, char **argv)
                    test_cpu_pio_isp12160);
     qtest_add_func("/sgi-pic/direct-dma-swap-sense",
                    test_direct_dma_swap_sense);
+    qtest_add_func("/sgi-pic/direct-dma-swap-follows-bit9",
+                   test_direct_dma_swap_follows_bit9);
     qtest_add_func("/sgi-pic/direct64-isp-load", test_direct64_isp_load);
     qtest_add_func("/sgi-pic/direct64-card-write", test_direct64_card_write);
     qtest_add_func("/sgi-pic/direct64-requester-and-dir-map-controls",

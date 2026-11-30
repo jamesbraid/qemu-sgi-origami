@@ -707,15 +707,13 @@ mirrored against IRIX's. The IOC4 halfword is derived from the same
 geometry, not observed; the Altix page records only the 16-bit ATA data
 register at the base of its word.
 
-Device bit 13 and Control bit 22 are refused as before. Device bit 19 and
-address bit 55 keep their senses (:ref:`sgi-pic-direct32`,
-:ref:`sgi-pic-direct64`). DMA placement does not read control bit 9: that
-is a model choice, an *approximation*. The XBridge follows the bit for DMA,
-and no PIC source says which the PIC does. A guest that clears the bit
-therefore gets little-endian programmed I/O with the big-endian sense of
-address bit 55: for 64-bit direct DMA a clear bit still exchanges bytes.
-With Device bit 19 clear, 32-bit direct DMA leaves a card's bytes in
-address order whatever bit 9 holds.
+Device bit 13 and Control bit 22 are refused as before. 32-bit direct DMA
+follows control bit 9 (:ref:`sgi-pic-direct32`), an *approximation*. The
+64-bit window does not read it, and whether it should is *unknown*: no
+source ties address bit 55 to bit 9 (:ref:`sgi-pic-direct64`). A guest that
+clears the bit therefore gets little-endian programmed I/O with the
+big-endian sense of address bit 55: for 64-bit direct DMA a clear bit
+still exchanges bytes.
 
 A PIC specification's byte-placement tables, or a bus capture of narrow
 accesses by a little-endian processor behind a PIC with the bit clear,
@@ -765,9 +763,56 @@ read off a model run of the guest, which shows what the guest writes and
 not what silicon does. That PIC silicon follows the Bridge is *inferred*.
 
 The Bridge and XBridge state the sense with control bit 9 set, and the
-Bridge swaps the two meanings with it clear. The model does not read
-control bit 9 for DMA, an *approximation*: whether PIC DMA follows it, as
-the Bridge's does, is *unknown* (:ref:`sgi-pic-little-endian`).
+Bridge swaps the two meanings with it clear: Appendix A's little-endian
+tables keep a word's bytes in their lanes on a clear swap bit and reverse
+them on a set one (:src:`bridge-asic-spec-4.0 p. 131-146`, Tables 81, 83
+and 91, against Tables 65 and 73; Control bit 9 is the system's byte order,
+Table 11). The tables run from the system bus to PCI only, so using their
+permutation for DMA is *inferred*. In the runtime profiles the model follows
+control bit 9 here, an *approximation*; no PIC specification is held. With
+bit 9 set a clear bit 19 reverses each word, and with bit 9 clear a clear
+bit 19 keeps each byte at its address:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 20 40 20
+
+   * - Control bit 9
+     - Device bit 19
+     - Each aligned 32-bit word of an ordinary card
+     - Rating
+   * - set (big-endian)
+     - set
+     - Keeps byte addresses
+     - *software expectation*
+   * - set
+     - clear
+     - Reversed
+     - *inferred*
+   * - clear (little-endian)
+     - clear
+     - Keeps byte addresses
+     - *software expectation*, *inferred* from the Bridge for why
+   * - clear
+     - set
+     - Reversed
+     - *inferred*
+
+The clear-and-clear row rests on SGI's Linux 2.4 for Itanium, whose PROM
+leaves bit 9 clear and whose driver layer never asks a PIC for a byte
+stream: in the Linux 2.4 SGI SN2 tree, ``arch/ia64/sn/io/snia_if.c`` strips
+the byte-stream flag and ``sn2/pcibr/pcibr_dvr.c`` sets bit 19 only on that
+flag (no commit is recorded for the tree). Mainline Linux
+``arch/ia64/sn/pci/pcibr/pcibr_dma.c`` writes no swap on its 32-bit direct
+path (``pcibr_dmatrans_direct32``). A PIC that ignored bit 9 would
+hand every little-endian driver word-reversed rings. Nothing observed on a
+PIC separates "follows the Bridge" from "always uses the bit-9-set sense", so
+the limitation is that the bit-9-clear sense is carried over from the Bridge.
+A PIC specification, or a read on silicon of a word-structured ring behind a
+PIC with bit 9 clear, would settle it. The qtest
+``/sgi-pic/direct-dma-swap-follows-bit9`` runs all four settings. The
+64-bit window and the SHub profile do not read bit 9
+(:ref:`sgi-pic-direct64`).
 
 Under ``pic-rev3-shub-compat`` the sense is the other one: a set bit
 exchanges each word and a clear bit keeps the bytes, as the Altix 350's
@@ -1120,8 +1165,9 @@ Model limits
   0. The short windows log ``LOG_GUEST_ERROR`` instead, without a limit.
 - PCI transaction failures never set PIC status or send an error
   interrupt.
-- Control bit 9 changes only the processor view of the Bedrock runtime
-  profiles, and not DMA placement (:ref:`sgi-pic-little-endian`).
+- Control bit 9 sets the processor view and the 32-bit direct DMA sense of
+  the Bedrock runtime profiles, but not the 64-bit window or the SHub
+  profile (:ref:`sgi-pic-little-endian`, :ref:`sgi-pic-direct32`).
 - The stock IP35 PROM's bridge checks shape several reset values and
   the processor word view; a passing PROM run shows the model satisfies
   that software, not that the values are right.
@@ -1137,8 +1183,9 @@ slot bounds, register widths and unsupported registers, the processor word
 view, the widget timeout and destination slots, the runtime reset values, the
 short windows with their attribute refusals and boundaries, processor byte
 lanes against conventional devices. It also covers the IOC4 and the ISP12160,
-32-bit and 64-bit direct DMA with the 32-bit swap sense, the attribute
-matrix, requester width and refusals, swapped transfers written a data phase at a time, interrupt pins,
+32-bit and 64-bit direct DMA with the 32-bit swap sense (the case
+``/sgi-pic/direct-dma-swap-follows-bit9`` runs it at each control bit 9
+setting), the attribute matrix, requester width and refusals, swapped transfers written a data phase at a time, interrupt pins,
 edges, clear and enable effects, the force registers on both views, packets to
 a Bedrock, held-input reassertion with migration, the link-error interrupt, the
 direct-map mask, and migration between matching and mismatched profiles and
