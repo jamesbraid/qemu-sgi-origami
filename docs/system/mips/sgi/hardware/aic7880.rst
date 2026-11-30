@@ -360,6 +360,27 @@ model returns zero from ``0x8f`` and ignores writes to it, also after a chip
 reset and a PCI reset, and a write there leaves HADDR, HCNT and DFSTATUS
 unchanged.
 
+With DIRECTION set, a sequencer write to DFDAT goes to the data FIFO and on
+to the SCSI cell, and FIFOFLUSH makes the hardware take a partial quad word
+that the sequencer loaded
+:src:`adaptec-aic-7870-data-book p. 146`, *established* for the AIC-7870. The
+stock sequencer sends a CDB of up to 12 bytes this way
+(:src:`openbsd-sgi sys/dev/microcode/aic7xxx/aic7xxx.seq p_command_embedded`):
+STCNT holds the CDB length, DFCNTRL is written with
+SCSIEN|SDMAEN|DIRECTION|FIFORESET, twelve bytes go to DFDAT, and FIFOFLUSH
+is set, *software expectation*. The model takes DFDAT writes in that state as
+CDB bytes while a selected target is in COMMAND and HDMAEN is clear. The
+target gets the first STCNT bytes. Later bytes stay in the FIFO until the next
+FIFORESET. Filling the FIFO first (DIRECTION|FIFORESET), then writing
+SCSIEN|SDMAEN|DIRECTION|FIFOFLUSH, gives the same CDB. The byte-by-byte
+hand-off and the surplus bytes are an *approximation*, because the book
+describes neither. A DFDAT write stops the chip with ``DFDAT mixed with
+SCSI data path`` when SCSIEN or SDMAEN is set and no target is selected,
+DIRECTION is clear, HDMAEN is set or the SCSI path has put bytes in the FIFO.
+That refusal is an *approximation* too: the book allows a sequencer write
+regardless of DIRECTION only when HDMAEN and SDMAEN are inactive and does not
+say what a write does otherwise.
+
 SHADDR (``0x14``-``0x17``) takes the same value as HADDR when HADDR is loaded.
 Afterwards HADDR counts bytes moved on the host side and SHADDR counts bytes
 moved on the SCSI side

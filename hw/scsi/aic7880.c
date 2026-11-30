@@ -457,6 +457,19 @@ static bool aic7880_host_fifo_accessible(AIC7880State *s)
            !s->peer_nexus_disconnected && !aic7880_manual_busy(s);
 }
 
+/*
+ * The stock sequencer writes an embedded CDB to DFDAT with SCSIEN and SDMAEN
+ * already set; bytes the SCSI path put in the FIFO keep the port closed.
+ */
+static bool aic7880_cdb_fifo_writable(AIC7880State *s)
+{
+    return s->selected && (s->regs[REG_DFCNTRL] & 0x3c) == 0x34 &&
+           !s->host_fifo_scsi && !s->peer_nexus_disconnected &&
+           !aic7880_manual_busy(s) &&
+           ((s->cdb_need && s->cdb_len == s->cdb_need) ||
+            (s->phase == AIC_PHASE_COMMAND && !s->req));
+}
+
 static void aic7880_manual_clear(AIC7880State *s)
 {
     s->manual_valid = false;
@@ -2307,8 +2320,11 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         aic7880_update_scsi_irq(s);
         break;
     }
-    case REG_DFDAT:
-        if (!aic7880_host_fifo_accessible(s)) {
+    case REG_DFDAT: {
+        bool cdb_fifo = aic7880_cdb_fifo_writable(s);
+        bool cdb_sent = s->cdb_need && s->cdb_len == s->cdb_need;
+
+        if (!cdb_fifo && !aic7880_host_fifo_accessible(s)) {
             aic7880_error(s, "DFDAT mixed with SCSI data path");
             break;
         }
@@ -2319,8 +2335,14 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
         s->host_fifo[s->host_fifo_write++] = val;
         s->host_fifo_len++;
         aic7880_fifo_status(s);
+        if (cdb_fifo) {
+            /* Bytes past the CDB stay behind, as with command DMA. */
+            s->command_fifo_stale |= cdb_sent;
+            aic7880_process_scsi_data(s);
+        }
         aic7880_host_dma(s);
         break;
+    }
     case REG_SCSIID:
     case REG_SCBPTR:
     case REG_SINDEX:
