@@ -1588,6 +1588,8 @@ void HELPER(mtc0_taglo)(CPUMIPSState *env, target_ulong arg1)
          * Tag will take care of the read-only bits.
          */
         env->CP0_TagLo = arg1;
+    } else if (env->r4k_sc) {
+        env->CP0_TagLo = (uint32_t)arg1;
     } else {
         env->CP0_TagLo = arg1 & (env->r10k ? env->r10k->CP0_TagLo_rw_bitmask :
                                  0xFFFFFCF6);

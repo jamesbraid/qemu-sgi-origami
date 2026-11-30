@@ -2215,6 +2215,9 @@ static void gen_ld(DisasContext *ctx, uint32_t opc,
                    int rt, int base, int offset)
 {
     TCGv t0, t1;
+#ifndef CONFIG_USER_ONLY
+    TCGv fill = NULL;
+#endif
     int mem_idx = ctx->mem_idx;
 
     if (rt == 0 && ctx->insn_flags & (INSN_LOONGSON2E | INSN_LOONGSON2F |
@@ -2232,6 +2235,13 @@ static void gen_ld(DisasContext *ctx, uint32_t opc,
 #endif
     t0 = tcg_temp_new();
     gen_base_offset_addr(ctx, t0, base, offset);
+#ifndef CONFIG_USER_ONLY
+    if (rt == 0 && ctx->has_r4000_sc_tags) {
+        /* A load that discards its result fills the R4000SC's line. */
+        fill = tcg_temp_new();
+        tcg_gen_mov_tl(fill, t0);
+    }
+#endif
 
 #ifndef CONFIG_USER_ONLY
     if (ctx->mips1_cp0 && gen_r3k_mem(ctx, opc, rt, t0, NULL)) {
@@ -2360,6 +2370,11 @@ static void gen_ld(DisasContext *ctx, uint32_t opc,
         gen_store_gpr(t0, rt);
         break;
     }
+#ifndef CONFIG_USER_ONLY
+    if (fill) {
+        gen_helper_r4000_sc_fill(tcg_env, fill);
+    }
+#endif
 }
 
 /* Store */
@@ -11608,7 +11623,13 @@ static void gen_cache_operation(DisasContext *ctx, uint32_t op, int base,
                                 int16_t offset)
 {
     TCGv_i32 t0 = tcg_constant_i32(op);
-    TCGv t1 = tcg_temp_new();
+    TCGv t1;
+
+    /* The R4000SC model acts on the secondary selectors only. */
+    if (ctx->has_r4000_sc_tags && (op & 3) < 2) {
+        return;
+    }
+    t1 = tcg_temp_new();
     gen_base_offset_addr(ctx, t1, base, offset);
     gen_helper_cache(tcg_env, t1, t0);
 }
@@ -15088,7 +15109,7 @@ static bool decode_opc_legacy(CPUMIPSState *env, DisasContext *ctx)
         check_cp0_enabled(ctx);
         check_insn(ctx, ISA_MIPS3 | ISA_MIPS_R1);
         if ((ctx->hflags & MIPS_HFLAG_ITC_CACHE) ||
-            ctx->has_cache_diagnostics) {
+            ctx->has_cache_diagnostics || ctx->has_r4000_sc_tags) {
             gen_cache_operation(ctx, rt, rs, imm);
         }
         if (ctx->has_cache_diagnostics && ctx->base.is_jmp == DISAS_NEXT) {
@@ -15614,6 +15635,11 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     ctx->watch_is_physical = env->cfg.watch_is_physical;
     ctx->rm7000a_cp0 = env->cfg.rm7000a_cp0;
     ctx->has_cache_diagnostics = env->cfg.has_cache_diagnostics;
+#ifndef CONFIG_USER_ONLY
+    ctx->has_r4000_sc_tags = env->r4k_sc != NULL;
+#else
+    ctx->has_r4000_sc_tags = false;
+#endif
     ctx->xx_gates_mips4 = env->cfg.xx_gates_mips4;
     ctx->xx_mips4_fp_unimplemented = env->cfg.xx_mips4_fp_unimplemented;
     ctx->fp_single_result_clears_upper =

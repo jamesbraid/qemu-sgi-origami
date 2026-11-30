@@ -60,6 +60,7 @@ typedef struct DisasContext {
     bool watch_is_physical;
     bool rm7000a_cp0;
     bool has_cache_diagnostics;
+    bool has_r4000_sc_tags;
     bool xx_gates_mips4;
     bool xx_mips4_fp_unimplemented;
     bool fp_single_result_clears_upper;

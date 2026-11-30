@@ -487,6 +487,40 @@ static const VMStateDescription mips_vmstate_rm7000a_modes = {
     },
 };
 
+static bool mips_r4000_sc_needed(void *opaque)
+{
+    return MIPS_CPU(opaque)->env.r4k_sc != NULL;
+}
+
+static const VMStateDescription vmstate_r4000_sc_tags = {
+    .name = "mips/r4000-sc-tags",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(tag, R4000SCState, R4000_SC_LINES),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static int mips_r4000_sc_pre_load(void *opaque)
+{
+    /* A destination without r4000-sc has nowhere to load the tags. */
+    return MIPS_CPU(opaque)->env.r4k_sc ? 0 : -EINVAL;
+}
+
+static const VMStateDescription mips_vmstate_r4000_sc = {
+    .name = "cpu/r4000-sc",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = mips_r4000_sc_needed,
+    .pre_load = mips_r4000_sc_pre_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_STRUCT_POINTER(env.r4k_sc, MIPSCPU, vmstate_r4000_sc_tags,
+                               R4000SCState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static bool mips_nmi_needed(void *opaque)
 {
     MIPSCPU *cpu = opaque;
@@ -827,6 +861,7 @@ const VMStateDescription vmstate_mips_cpu = {
         &mips_vmstate_nmi,
         &mips_vmstate_r5000_modes,
         &mips_vmstate_rm7000a_modes,
+        &mips_vmstate_r4000_sc,
         &mips_vmstate_timer,
         &mips_vmstate_timer_adjacent,
         &mips_vmstate_timer_ip7,

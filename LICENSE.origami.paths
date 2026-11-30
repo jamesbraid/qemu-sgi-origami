@@ -834,6 +834,7 @@ target/mips/tcg/system/idle-detect-stub.c
 target/mips/tcg/system/idle-detect.c
 target/mips/tcg/system/idle-detect.h
 target/mips/tcg/system/r3k_helper.c
+target/mips/tcg/system/r4000_sc.c
 tests/audio/audio-test.h
 tests/data/mgras/char-modes.replay
 tests/data/mgras/cmap-high-byte.replay

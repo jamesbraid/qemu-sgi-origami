@@ -3,6 +3,7 @@ mips_system_ss.add(files(
   'debug.c',
   'r10k_helper.c',
   'r3k_helper.c',
+  'r4000_sc.c',
   'special_helper.c',
   'tlb_helper.c',
 ))

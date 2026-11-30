@@ -250,6 +250,11 @@ bool r10k_staged_code_lines(CPUMIPSState *env, vaddr pc, int mmu_idx,
                             uint64_t *lines, unsigned int *line_shift);
 #endif
 
+#if defined(CONFIG_TCG) && !defined(CONFIG_USER_ONLY)
+/* r4000_sc.c: the R4000SC secondary tag model. */
+void r4000_sc_cache_op(CPUMIPSState *env, target_ulong addr, uint32_t op);
+#endif
+
 /* r10k_migrate.c: the R10000-family state carried behind env->r10k. */
 extern const VMStateDescription mips_vmstate_r10k;
 extern const VMStateDescription mips_vmstate_r12000_profile;

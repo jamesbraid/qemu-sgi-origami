@@ -281,6 +281,11 @@ static void mips_cpu_reset_hold(Object *obj, ResetType type)
     if (cpu->r4000_sc) {
         env->CP0_Config0 &= ~(1 << CP0C0_R4K_SC);
     }
+#ifndef CONFIG_USER_ONLY
+    if (env->r4k_sc) {
+        memset(env->r4k_sc, 0, sizeof(*env->r4k_sc));
+    }
+#endif
     env->CP0_Config1 = env->cpu_model->CP0_Config1;
     env->CP0_Config2 = env->cpu_model->CP0_Config2;
     env->CP0_Config3 = env->cpu_model->CP0_Config3;
@@ -675,6 +680,11 @@ static void mips_cpu_realizefn(DeviceState *dev, Error **errp)
     fpu_init(env, env->cpu_model);
     mvp_init(env);
     mips_r10k_cpu_realize(cpu);
+#ifndef CONFIG_USER_ONLY
+    if (cpu->r4000_sc) {
+        env->r4k_sc = g_new0(R4000SCState, 1);
+    }
+#endif
 
     cpu_reset(cs);
 #ifndef CONFIG_USER_ONLY
@@ -720,6 +730,9 @@ static void mips_cpu_unrealizefn(DeviceState *dev)
     MIPSCPUClass *mcc = MIPS_CPU_GET_CLASS(dev);
 
     g_free(cpu->mvp);
+#ifndef CONFIG_USER_ONLY
+    g_clear_pointer(&cpu->env.r4k_sc, g_free);
+#endif
     mcc->parent_unrealize(dev);
 #if defined(CONFIG_TCG) && !defined(CONFIG_USER_ONLY)
     r10k_staged_window_destroy(cpu);

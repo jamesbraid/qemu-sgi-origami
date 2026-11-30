@@ -191,6 +191,10 @@ void HELPER(cache)(CPUMIPSState *env, target_ulong addr, uint32_t op)
         r10k_cache_op(env, addr, op, GETPC());
         return;
     }
+    if (env->r4k_sc) {
+        r4000_sc_cache_op(env, addr, op);
+        return;
+    }
 
     switch (cache_operation) {
     case 0b010: /* Index Store Tag */

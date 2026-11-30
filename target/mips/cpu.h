@@ -17,6 +17,15 @@
 #include "rm7000a_state.h"
 #include "r3k.h"
 
+/* R4000SC secondary cache, direct mapped; size and line inferred (ip20.rst). */
+#define R4000_SC_SIZE        0x100000
+#define R4000_SC_LINE_SHIFT  7
+#define R4000_SC_LINES       (R4000_SC_SIZE >> R4000_SC_LINE_SHIFT)
+
+typedef struct R4000SCState {
+    uint32_t tag[R4000_SC_LINES];
+} R4000SCState;
+
 typedef struct CPUMIPSTLBContext CPUMIPSTLBContext;
 
 /*
@@ -1541,6 +1550,8 @@ typedef struct CPUArchState {
      * unrealize; NULL on every other processor.
      */
     R10KState *r10k;
+    /* R4000SC secondary tags (TagLo words), set by r4000-sc; else NULL. */
+    R4000SCState *r4k_sc;
     /* R3000 state, allocated by mips_r3k_cpu_init(); NULL elsewhere. */
     R3KState *r3k;
     /*
