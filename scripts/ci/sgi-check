@@ -112,6 +112,7 @@ SCRIPT_SUITES = MODEL_SUITES + [
     'scripts/ci/test_sgi_check.py',
     'packaging/test_sgi_package.py',
     'scripts/tests/test_sgi_license_check.py',
+    'scripts/tests/test_sgi_regs_check.py',
     'scripts/tests/test_sgi_rust_licences.py',
     'scripts/tests/test_sgi_leak_check.py',
     'scripts/tests/test_sgi_leak_workflows.py',

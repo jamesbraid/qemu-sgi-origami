@@ -24,7 +24,7 @@ fork_unit_tests = [
   'test-sgi-kona-mesa-provider',
   'test-sgi-renderer', 'test-sgi-renderer-gl',
   'test-sgi-render-resource', 'test-sgi-egl-display', 'test-sgi-video-port',
-  'test-sgi-gbe-scan', 'test-crime-texture-differential',
+  'test-sgi-gbe-scan', 'test-sgi-o2-regs', 'test-crime-texture-differential',
   'test-crime-engine-differential', 'test-crime-mte-replay',
   'test-crime-render-replay', 'test-crime-gl-transfer-differential',
   'test-crime-plan-differential', 'test-crime-tiled-differential',
@@ -157,6 +157,8 @@ tests = {
   # all code tested by test-sgi-board-identity is inside its header
   'test-sgi-board-identity': [],
   'test-sgi-board-mac': ['../../hw/mips/sgi/board-mac.c', qom, hwcore],
+  # all code tested by test-sgi-o2-regs is inside the generated headers
+  'test-sgi-o2-regs': [],
   'test-sgi-l1-settings': ['../../hw/nvram/sgi-l1-settings-image.c'],
   # all code tested by test-sgi-rad1-audio-pcm is inside sgi-rad1-audio-pcm.h
   'test-sgi-rad1-audio-pcm': [],
