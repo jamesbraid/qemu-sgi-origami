@@ -2281,15 +2281,17 @@ static void test_dma_address_fields(void)
         QTestState *q = start_view(legacy, "64M", args);
         unsigned faults = 0;
         uint32_t base = legacy ? 0 : 0x40000000u;
+        /* A base no window of this view accepts. */
+        uint32_t refused = legacy ? 0x20000000u : 0;
         uint32_t first = base + 0xd50020, second = base + 0xd50080;
         uint16_t entry = (base + 0xd60000) >> 16;
         uint8_t table[514] = { 0 };
         const uint32_t invalid_lists[] = {
-            first ^ 0x40000000u, 0x80000020, 0xffffffe0,
+            refused + 0xd50020, 0x80000020, 0xffffffe0,
             legacy ? 0x10000020 : 0x80000020,
         };
         const uint16_t invalid_tiles[] = {
-            bswap16(entry), entry ^ 0x4000, 0x8000, 0xffff,
+            bswap16(entry), (refused + 0xd60000) >> 16, 0x8000, 0xffff,
             legacy ? 0x1000 : 0x8000,
         };
 
@@ -2331,19 +2333,19 @@ static void test_dma_address_fields(void)
         frame(q);
         g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x89abcd);
         g_assert_cmphex(screen(q, 31, 4, 1, 0), ==, 0xabcdef);
-        wr(q, 0x3000c, (first ^ 0x40000000u) | 1);
+        wr(q, 0x3000c, (refused + 0xd50020) | 1);
         frame(q);
         g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x89abcd);
         g_assert_cmphex(screen(q, 31, 4, 1, 0), ==, 0);
         wr(q, 0x3000c, first | 1);
         frame(q);
-        qtest_writew(q, 0xd50100, ((base ^ 0x40000000u) + 0xd80000) >> 16);
+        qtest_writew(q, 0xd50100, (refused + 0xd80000) >> 16);
         frame(q);
         g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x123456);
         qtest_writew(q, 0xd50100, 0);
         frame(q);
         g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x123456);
-        wr(q, 0x20008, ((base ^ 0x40000000u) + 0xd50100) | 1);
+        wr(q, 0x20008, (refused + 0xd50100) | 1);
         frame(q);
         g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x123456);
         wr(q, 0x20008, 0);
@@ -2358,7 +2360,7 @@ static void test_dma_address_fields(void)
         frame(q);
         g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x246813);
         const uint32_t invalid_did[] = {
-            ((base ^ 0x40000000u) + 0xd90000) >> 16,
+            (refused + 0xd90000) >> 16,
             0x8000, 0xffff, legacy ? 0x1000 : 0x8000,
         };
         for (unsigned i = 0; i < ARRAY_SIZE(invalid_did); i++) {
@@ -2383,12 +2385,71 @@ static void test_dma_address_fields(void)
     }
 }
 
+/* The legacy view takes the CRIME window as well as the low one. */
+static void test_dma_address_legacy_crime_window(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("gbe-crime-window-XXXXXX", NULL);
+    g_autofree char *log = g_build_filename(dir, "dma.txt", NULL);
+    g_autofree char *args = g_strdup_printf("-d guest_errors -D %s", log);
+    QTestState *q = start_view(true, "64M", args);
+    const uint32_t base = 0x40000000u;
+    const uint32_t refused[] = { 0x20000020, 0x80000020, 0xffffffe0 };
+    uint8_t table[514] = { 0 };
+    unsigned faults = 0;
+
+    dma_address_setup(q, false);
+    g_assert_cmphex(rd(q, 0x30008), ==, (base + 0xd50020) | 1);
+    g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x123456);
+    g_assert_cmphex(screen(q, 31, 4, 1, 0), ==, 0xabcdef);
+    g_assert_cmpuint(dma_faults(log), ==, 0);
+    /* The low-form tile entry names the same RAM. */
+    qtest_writew(q, 0xd50020, 0xd7);
+    frame(q);
+    g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x987654);
+    qtest_writew(q, 0xd50020, (base + 0xd60000) >> 16);
+    wr(q, 0x3000c, 0xd50020 | 1);
+    frame(q);
+    g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x123456);
+    wr(q, 0x3000c, (base + 0xd50020) | 1);
+    frame(q);
+    for (unsigned i = 0; i < ARRAY_SIZE(refused); i++) {
+        wr(q, 0x3000c, refused[i] | 1);
+        frame(q);
+        g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0);
+        g_assert_cmpuint(dma_faults(log), ==, ++faults);
+    }
+    wr(q, 0x3000c, (base + 0xd50020) | 1);
+    qtest_writew(q, 0xd50100, (base + 0xd80000) >> 16);
+    qtest_writel(q, 0xd80000, 0x07000900);
+    wr(q, CMAP(4359), 0x89abcd00);
+    wr(q, 0x20000, 1 << 5);
+    wr(q, 0x20008, (base + 0xd50100) | 1);
+    frame(q);
+    g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x89abcd);
+    wr(q, 0x20008, 0);
+    stl_be_p(table, 2047 | 1 << 19);
+    stw_be_p(table + 512, 2047 | 1 << 11);
+    qtest_memwrite(q, 0xd90000, table, sizeof(table));
+    wr(q, WID(0), 3);
+    wr(q, WID(1), 3 | 1 << 5);
+    wr(q, CMAP(0xa7), 0x13579b00);
+    wr(q, CMAP(0x1a7), 0x24681300);
+    wr(q, 0x40004, (base + 0xd90000) >> 16 | 1 << 16);
+    frame(q);
+    g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x246813);
+    qtest_quit(q);
+    g_unlink(log);
+    g_rmdir(dir);
+}
+
 static void test_dma_address_boundaries(void)
 {
-    for (unsigned legacy = 0; legacy < 2; legacy++) {
+    /* Form 0 is the legacy view's low window, 2 its CRIME window. */
+    for (unsigned form = 0; form < 3; form++) {
+        bool legacy = form != 1;
         QTestState *q = start_view(legacy, "1G", "");
-        uint32_t base = legacy ? 0 : 0x40000000u;
-        uint32_t end = legacy ? 0x10000000u : 0x80000000u;
+        uint32_t base = form ? 0x40000000u : 0;
+        uint32_t end = form ? 0x80000000u : 0x10000000u;
 
         mode(q);
         palette(q);
@@ -2407,7 +2468,7 @@ static void test_dma_address_boundaries(void)
         qtest_writeb(q, 0xd6ffff, 0xa7);
         qtest_writew(q, 0x20, (base + 0xd60000) >> 16);
         qtest_writew(q, end - base - 32, (base + 0xd60000) >> 16);
-        if (legacy) {
+        if (!form) {
             qtest_writeb(q, 0x1000ffff, 0xa7);
             qtest_writew(q, 0x10000020, 0xd6);
         }
@@ -2553,10 +2614,16 @@ static void test_dma_address_board_domains(void)
         g_assert_cmphex(rd(q, 0x30008), ==, list | 1);
         g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x123456);
         g_assert_cmphex(screen(q, 31, 4, 1, 0), ==, 0xabcdef);
-        /* The opposite raw domain must not become a second RAM alias. */
-        wr(q, 0x3000c, (list ^ 0x40000000u) | 1);
+        /* An address in no window of the view must not alias RAM. */
+        wr(q, 0x3000c, ((legacy ? 0x20000000u : 0) + 0xd50020) | 1);
         frame(q);
         g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0);
+        if (legacy) {
+            /* The CRIME window reaches the same RAM. */
+            wr(q, 0x3000c, (0x40000000u + 0xd50020) | 1);
+            frame(q);
+            g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x123456);
+        }
         wr(q, 0x3000c, list | 1);
         frame(q);
         g_assert_cmphex(screen(q, 31, 4, 0, 0), ==, 0x123456);
@@ -2604,9 +2671,11 @@ static void test_dma_address_mte_banks(void)
     };
 
     g_assert_true(g_file_set_contents(image, "\0", 1, NULL));
-    for (unsigned legacy = 0; legacy < 2; legacy++) {
+    /* Form 0 is the legacy view's low window, 2 its CRIME window. */
+    for (unsigned form = 0; form < 3; form++) {
+        bool legacy = form != 1;
         QTestState *q = start_board(image, legacy);
-        uint32_t base = legacy ? 0 : 0x40000000u;
+        uint32_t base = form ? 0x40000000u : 0;
         uint8_t actual[24];
 
         mode(q);
@@ -3842,6 +3911,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-gbe/fractional-clock",
                    test_fractional_and_changed_clock);
     qtest_add_func("/sgi-gbe/dma-address/fields", test_dma_address_fields);
+    qtest_add_func("/sgi-gbe/dma-address/legacy-crime-window",
+                   test_dma_address_legacy_crime_window);
     qtest_add_func("/sgi-gbe/dma-address/boundaries",
                    test_dma_address_boundaries);
     qtest_add_func("/sgi-gbe/dma-address/migration",

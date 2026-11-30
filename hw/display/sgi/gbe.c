@@ -102,8 +102,10 @@ static bool in_signal(SGIO2GBEState *s, unsigned index, unsigned p,
 static bool dma_offset(SGIO2GBEState *s, uint64_t addr, uint64_t len,
                        uint64_t *offset)
 {
-    uint64_t base = s->dma_view == GBE_DMA_LEGACY ? 0 : 0x40000000;
-    uint64_t limit = s->dma_view == GBE_DMA_LEGACY ? 0x10000000 : 0x80000000;
+    /* The legacy view adds the low window to the CRIME one. */
+    bool low = s->dma_view == GBE_DMA_LEGACY && addr < 0x10000000;
+    uint64_t base = low ? 0 : 0x40000000;
+    uint64_t limit = low ? 0x10000000 : 0x80000000;
     uint64_t size = s->ram ? memory_region_size(s->ram) : 0;
 
     if (!len || addr > UINT32_MAX || len > (1ULL << 32) - addr ||
