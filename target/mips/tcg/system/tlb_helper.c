@@ -1221,6 +1221,12 @@ bool mips_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
     int mode = mmu_idx & MMU_MODE_MASK;
     int ret = TLBRET_BADADDR;
 
+    if (mmu_idx == MMU_R3K_PHYS) {
+        tlb_set_page(cs, address & TARGET_PAGE_MASK, address & TARGET_PAGE_MASK,
+                     PAGE_READ | PAGE_WRITE, mmu_idx, TARGET_PAGE_SIZE);
+        return true;
+    }
+
     /* data access */
     /* XXX: put correct access by using cpu_restore_state() correctly */
     ret = get_physical_address(env, &physical, &prot, address,

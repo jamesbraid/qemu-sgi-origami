@@ -381,27 +381,84 @@ the data side reaches the instruction cache instead (page 5-3,
 *established*). CM tells a miss after an isolated load (pages 5-5 and 5-8,
 *established*, the reading of CM described under Status).
 
-The model has no cache outside isolation, so it gives the CPU two private
-arrays of 32 Kbytes, one for each cache, and a valid flag per word
-(*approximation*). While IsC is set, every data reference goes to the data
-array, or to the instruction array when SwC is set too. It never reaches
-memory or a device. The array wraps at its size, so a software size probe
-finds the end. A word store sets the word's valid flag, a partial store
-clears it and CM follows each load, set when the word is not valid
-(*approximation*). What the real chip does with a partial store's data
-or a load from a word never stored is *unknown*.
+The model gives the CPU two private arrays of 32 Kbytes, one for each cache,
+with a valid flag per word and, for the data cache, a tag per word: the
+physical address above the array's 32 Kbytes (*approximation*). While IsC is
+set, every data reference goes to the data array, or to the instruction array
+when SwC is set too. It never reaches memory or a device. The array wraps at
+its size, so a software size probe finds the end. A word store sets the
+word's valid flag and, in the data array, its tag from the address stored to,
+which is how software marks a word as belonging to another address (page 5-5,
+*established*: the flush routine writes "correct tag, data and parity"). A
+partial store clears the valid flag, and CM follows each load, set when the
+word is not valid (*approximation*). What the real chip does with a partial
+store's data or a load from a word never stored is *unknown*.
 
-Debugger and monitor reads bypass the arrays, so they see memory while
-IsC is set. Instruction fetches fill TLB entries of their own, so a page that
-code runs from still sends its data references to the arrays. SwC without IsC should swap the caches for instruction
-fetches; the model logs it with ``LOG_UNIMP`` and does nothing else
-(*approximation*), and the manual says it is unlikely ever to be useful
-(page 5-3, *established*). The stock :term:`PROM` sets it alone for a few uncached
-instructions only (:ref:`sgi-ip12-firmware`). Outside isolation a cached reference sees
-memory: a line that goes stale after a device writes memory, which the
-manual says software must invalidate (pages 5-1 and 5-6, *established*), is
-not modelled (*approximation*). The four-entry write buffer (page 5-9,
-*established*) is not modelled either.
+Outside isolation the data cache is direct mapped, write through, physically
+indexed and tagged, with one-word lines (pages 5-1 to 5-3, *established* for
+the family). A cached load, from kseg0 or a mapped page without N, reads the
+word when its slot is valid with a matching tag. Otherwise it reads the word
+from memory and fills the slot (page 5-1, *established*). A cached word store
+writes memory and takes the slot, whether or not it hit (page 5-2,
+*established*). A byte or halfword store writes memory and merges into the
+slot only on a hit; the manual's words for a miss are "the cache is left
+alone" (pages 5-2 and 5-3, *established* for the R30xx family; no R3000A data
+sheet is held, so whether the R3000A differs is *unknown*). A reference
+through kseg1 or an N page does not consult or change the cache (page 5-2,
+*established*); an uncached store to a word with no cached copy changes only
+memory (*approximation*: the manual says no more).
+
+A word that memory then holds a different value for, because an uncached
+store wrote it, stays cached as a stale line until a miss at its index, a
+store to it or an isolated store replaces it. A device that writes memory,
+DMA included, does not invalidate lines either: the R3000A has no snooping, so
+a cached load can read old data after DMA until software invalidates it (the
+manual says so on pages 5-1 and 5-6, *established*, except for the R3071 and
+R3081). The model matches that,
+which is a risk for any guest driver to check at bring-up. A stale line is what
+the stock :term:`PROM`'s power-on cache diagnostic looks for: it stores -1
+through kseg0 and zero through kseg1 of the same word, expects the cached
+load to read -1, flushes the line with isolated word stores of zero through
+``0x9f000000`` plus the address's low bits, which carry a tag no memory
+address has, and expects the cached load to read zero
+(*software expectation*, 4.0.1 Rev C at ``0xbfc03f70`` and ``0xbfc0f190``;
+:ref:`sgi-ip12-firmware`).
+
+A line the model fills is a single word. The manual says a miss may refill
+four words (page 5-3, *established*) and does not say how the board sets it,
+so the refill width is *unknown*. A cached byte or halfword load reads and
+fills the whole aligned word, so a cached read of a device register is a word
+read, as a refill would be; IRIX maps devices uncached (*inferred*). Lines the instruction stream would evict, the
+four-entry write buffer (page 5-9, *established*), parity and the instruction
+cache outside isolation are not modelled (*approximation*): instruction fetch
+reads memory.
+
+Debugger and monitor reads bypass the arrays, so they see memory, never a
+stale line. Instruction fetches fill TLB entries of their own, so a page
+that code runs from still sends its data references to the arrays.
+
+Byte, halfword and word loads and stores that are not through kseg1 run in
+a helper that does the arrays' work in place and reaches plain RAM through a
+physical translation of its own, so the translation block goes on. The
+arrays' memory region still serves a reference to a device, a store to
+ROM, a cached ``lwl``, ``lwr``, ``swl`` or ``swr``, a floating point load
+or store, a reference to a page with a gdb watchpoint, and every
+reference translated while a plugin is attached; TCG ends the block at
+each of those. The helper and the region run one set of rules
+(``tests/qtest/r3000-cpu-test.c`` runs random references against a model of
+them). On a loop of two cached loads and two cached stores to kseg0, four
+million references, one run of the parent and one of this change, the host
+spent about 2300 user instructions per reference before and about 210 after
+(the same loop through kseg1 is about 17 and 26). A loop of the same four
+references on a TLB-mapped cached page costs about 346. The PROM's boot to
+its menu, which runs from kseg1, spent host instructions within the
+run-to-run spread (three runs each). These are model runs, not a board's.
+
+SwC without IsC should swap the caches for instruction fetches; the model logs
+it with ``LOG_UNIMP`` and does nothing else (*approximation*), and the manual
+says it is unlikely ever to be useful (page 5-3, *established*). The stock
+:term:`PROM` sets it alone for a few uncached instructions only
+(:ref:`sgi-ip12-firmware`).
 
 .. _sgi-r3000-fpu:
 
@@ -534,8 +591,12 @@ Model limits
   after a partial store are not modelled; duplicate matching entries take
   the first match.
 - Status.RE, the reversal of user-mode byte order, has no effect.
-- Instruction fetch from the isolated or swapped cache is not modelled,
-  nor are cache lines outside isolation.
+- Instruction fetch from the isolated or swapped cache is not modelled, and
+  the instruction cache outside isolation is not modelled at all. The data
+  cache has no write buffer, parity, eviction by the instruction stream or
+  multi-word refill. A cached load or store of a device, a store to ROM, an
+  unaligned merge or a floating point access takes the slow path through the
+  cache window, which is about ten times slower than the in-place path.
 - A floating point exception is an interrupt at the next instruction
   boundary with the result written, not the immediate exception of the
   manual, and the unimplemented-operation bit is never set.
@@ -576,7 +637,20 @@ R3000A`` and a stand-in ROM whose vectors log each exception. It covers:
   isolation, a page that code runs from, SwC, monitor reads and migration
   (``cache-isolation``, ``cache-sizing``, ``cache-isolates-uncached``,
   ``cache-isolates-code-page``, ``cache-debug-access``, ``migration``);
+- the data cache outside isolation: the stale line the PROM's diagnostic
+  looks for and its flush, fills and write through, partial-word stores,
+  direct-mapped conflicts and mapped pages (``cache-stale-line``,
+  ``cache-fill-write-through``, ``cache-partial-store``, ``cache-conflict``,
+  ``cache-tlb-pages``, ``cache-high-tag``), random references of every
+  width through kseg0, kseg1 and cached and N pages against a model of
+  the rules above, a store through the cache to a page that code ran from,
+  and cached references to ROM and to unassigned space
+  (``cache-random``, ``cache-store-to-code``, ``cache-not-ram``);
 - the FPU, its sixteen compare conditions and its interrupt (``fpu``,
   ``fpu-conditions``, ``fpu-interrupt``);
 - reserved instructions and MIPS I arithmetic (``reserved``,
   ``mips1-arithmetic``).
+
+``tests/functional/mips64/test_r3000_watchpoint.py`` drives the gdbstub: a
+write and a read watchpoint each stop the guest on a cached kseg0 word and on
+a cached mapped word.

@@ -12,6 +12,14 @@
 #include "exec/cputlb.h"
 #include "exec/page-protection.h"
 #include "exec/helper-proto.h"
+#include "accel/tcg/cpu-ldst.h"
+#include "accel/tcg/cpu-ops.h"
+#include "accel/tcg/probe.h"
+#include "exec/memop.h"
+#include "exec/target_page.h"
+#include "exec/tlb-flags.h"
+#include "system/memory.h"
+#include "system/ram_addr.h"
 #include "hw/core/irq.h"
 #include "../tcg-internal.h"
 #include "../trace.h"
@@ -361,7 +369,7 @@ void r3k_mmu_exception_regs(CPUMIPSState *env, target_ulong address,
                                  (address & R3K_PAGE_MASK));
 }
 
-/* IsC: cached data references hit a wrapping array (SwC: the I one). */
+/* IsC: every data reference hits a wrapping array (SwC: the I one). */
 static uint8_t *r3k_cache_array(CPUMIPSState *env, uint8_t **valid)
 {
     bool swapped = env->CP0_Status & (1 << R3K_SR_SWC);
@@ -370,40 +378,272 @@ static uint8_t *r3k_cache_array(CPUMIPSState *env, uint8_t **valid)
     return swapped ? env->r3k->icache : env->r3k->dcache;
 }
 
-static uint64_t r3k_cache_read(void *opaque, hwaddr addr, unsigned size)
+/* A copy of 1, 2 or 4 bytes, which the compiler turns into a move. */
+static inline QEMU_ALWAYS_INLINE void r3k_copy(void *dst, const void *src,
+                                               unsigned size)
 {
-    CPUMIPSState *env = &MIPS_CPU(opaque)->env;
+    switch (size) {
+    case 1:
+        memcpy(dst, src, 1);
+        break;
+    case 2:
+        memcpy(dst, src, 2);
+        break;
+    default:
+        memcpy(dst, src, 4);
+        break;
+    }
+}
+
+/* A reference the helpers cannot finish in place; nothing has changed. */
+#define R3K_MEMTX_SLOW  0x100
+
+/* With @ra (the helpers) plain RAM goes through the physical mmu index. */
+static inline QEMU_ALWAYS_INLINE MemTxResult
+r3k_memory(CPUMIPSState *env, hwaddr addr, void *buf, unsigned size,
+           bool is_write, uintptr_t ra)
+{
+    CPUState *cs = env_cpu(env);
+
+    if (ra) {
+        void *host;
+
+        if (probe_access_flags(env, addr, size,
+                               is_write ? MMU_DATA_STORE : MMU_DATA_LOAD,
+                               MMU_R3K_PHYS, true, &host, ra)) {
+            return R3K_MEMTX_SLOW;
+        }
+        if (is_write) {
+            r3k_copy(host, buf, size);
+        } else {
+            r3k_copy(buf, host, size);
+        }
+        return MEMTX_OK;
+    }
+    return is_write ? address_space_write(cs->as, addr, MEMTXATTRS_UNSPECIFIED,
+                                          buf, size)
+                    : address_space_read(cs->as, addr, MEMTXATTRS_UNSPECIFIED,
+                                         buf, size);
+}
+
+/* Outside isolation: a hit in the data cache, else memory fills the word. */
+static inline QEMU_ALWAYS_INLINE MemTxResult
+r3k_dcache_read(CPUMIPSState *env, hwaddr addr, uint64_t *data, unsigned size,
+                uintptr_t ra)
+{
+    R3KState *r3k = env->r3k;
+    unsigned int off = addr & (R3K_CACHE_BYTES - 1);
+    uint32_t tag = addr >> R3K_CACHE_TAG_SHIFT;
+
+    if (!r3k->dvalid[off / 4] || r3k->dtag[off / 4] != tag) {
+        MemTxResult res = r3k_memory(env, addr & ~3, r3k->dcache + (off & ~3),
+                                     4, false, ra);
+
+        if (res != MEMTX_OK) {
+            return res;
+        }
+        r3k->dvalid[off / 4] = 1;
+        r3k->dtag[off / 4] = tag;
+    }
+    *data = ldn_be_p(r3k->dcache + off, size);
+    return MEMTX_OK;
+}
+
+/* Write through; a word store takes the line, a partial one only a hit. */
+static inline QEMU_ALWAYS_INLINE MemTxResult
+r3k_dcache_write(CPUMIPSState *env, hwaddr addr, uint64_t val, unsigned size,
+                 uintptr_t ra)
+{
+    R3KState *r3k = env->r3k;
+    unsigned int off = addr & (R3K_CACHE_BYTES - 1);
+    uint32_t tag = addr >> R3K_CACHE_TAG_SHIFT;
+    uint8_t bytes[8];
+    MemTxResult res;
+
+    stn_be_p(bytes, size, val);
+    res = r3k_memory(env, addr, bytes, size, true, ra);
+    if (res != MEMTX_OK) {
+        return res;
+    }
+    if (size == 4 || (r3k->dvalid[off / 4] && r3k->dtag[off / 4] == tag)) {
+        r3k_copy(r3k->dcache + off, bytes, size);
+        r3k->dvalid[off / 4] = 1;
+        r3k->dtag[off / 4] = tag;
+    }
+    return MEMTX_OK;
+}
+
+/* A reference to the window: isolated (IsC) or data cache, by Status. */
+static inline QEMU_ALWAYS_INLINE MemTxResult
+r3k_window_read(CPUMIPSState *env, hwaddr addr, uint64_t *data, unsigned size,
+                uintptr_t ra)
+{
     unsigned int off = addr & (R3K_CACHE_BYTES - 1);
     uint8_t *valid;
-    uint8_t *data = r3k_cache_array(env, &valid);
+    uint8_t *array;
 
+    if (!(env->CP0_Status & (1 << R3K_SR_ISC))) {
+        return r3k_dcache_read(env, addr, data, size, ra);
+    }
+    array = r3k_cache_array(env, &valid);
     if (valid[off / 4]) {
         env->CP0_Status &= ~(1 << R3K_SR_CM);
     } else {
         env->CP0_Status |= 1 << R3K_SR_CM;
     }
-    return ldn_be_p(data + off, size);
+    *data = ldn_be_p(array + off, size);
+    return MEMTX_OK;
 }
 
-static void r3k_cache_write(void *opaque, hwaddr addr, uint64_t val,
-                            unsigned size)
+static inline QEMU_ALWAYS_INLINE MemTxResult
+r3k_window_write(CPUMIPSState *env, hwaddr addr, uint64_t val, unsigned size,
+                 uintptr_t ra)
 {
-    CPUMIPSState *env = &MIPS_CPU(opaque)->env;
     unsigned int off = addr & (R3K_CACHE_BYTES - 1);
     uint8_t *valid;
-    uint8_t *data = r3k_cache_array(env, &valid);
+    uint8_t *array;
 
-    stn_be_p(data + off, size, val);
+    if (!(env->CP0_Status & (1 << R3K_SR_ISC))) {
+        return r3k_dcache_write(env, addr, val, size, ra);
+    }
+    array = r3k_cache_array(env, &valid);
+    stn_be_p(array + off, size, val);
     valid[off / 4] = size == 4;
+    if (size == 4 && array == env->r3k->dcache) {
+        env->r3k->dtag[off / 4] = addr >> R3K_CACHE_TAG_SHIFT;
+    }
+    return MEMTX_OK;
+}
+
+static MemTxResult r3k_cache_read(void *opaque, hwaddr addr, uint64_t *data,
+                                  unsigned size, MemTxAttrs attrs)
+{
+    return r3k_window_read(&MIPS_CPU(opaque)->env, addr, data, size, 0);
+}
+
+static MemTxResult r3k_cache_write(void *opaque, hwaddr addr, uint64_t val,
+                                   unsigned size, MemTxAttrs attrs)
+{
+    return r3k_window_write(&MIPS_CPU(opaque)->env, addr, val, size, 0);
 }
 
 static const MemoryRegionOps r3k_cache_ops = {
-    .read = r3k_cache_read,
-    .write = r3k_cache_write,
+    .read_with_attrs = r3k_cache_read,
+    .write_with_attrs = r3k_cache_write,
     .endianness = DEVICE_BIG_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 4 },
     .impl = { .min_access_size = 1, .max_access_size = 4 },
 };
+
+/* The window is big-endian; a little-endian reference swaps either way. */
+static uint64_t r3k_swap(uint64_t val, MemOp mop)
+{
+    if ((mop & MO_BSWAP) == MO_BE) {
+        return val;
+    }
+    switch (mop & MO_SIZE) {
+    case MO_16:
+        return bswap16(val);
+    case MO_32:
+        return bswap32(val);
+    default:
+        return val;
+    }
+}
+
+static target_ulong r3k_extend(uint64_t val, MemOp mop)
+{
+    return mop & MO_SIGN ? (target_ulong)sextract64(val, 0,
+                                                    8 << (mop & MO_SIZE)) :
+                           val;
+}
+
+/* Kernel kseg0 is always cached; a watchpoint sends it the old way. */
+static inline QEMU_ALWAYS_INLINE bool
+r3k_window_ref(CPUMIPSState *env, target_ulong addr, unsigned size,
+               MMUAccessType type, int mmu_idx, uintptr_t ra, hwaddr *pa)
+{
+    CPUState *cs = env_cpu(env);
+    CPUTLBEntryFull *full;
+    void *host;
+    int flags;
+
+    if (mmu_idx == MMU_KERNEL_IDX && ((uint32_t)addr >> 29) == 4 &&
+        QTAILQ_EMPTY(&cs->watchpoints)) {
+        *pa = addr & 0x1fffffff;
+        return true;
+    }
+    flags = probe_access_full(env, addr, size, type, mmu_idx, false, &host,
+                              &full, ra);
+    *pa = full->phys_addr | (addr & ~TARGET_PAGE_MASK);
+    return !(flags & TLB_WATCHPOINT) && mips_attrs_staged(full->attrs);
+}
+
+/* The window's work in place; whatever it cannot finish takes the old path. */
+target_ulong HELPER(r3k_ld)(CPUMIPSState *env, target_ulong addr, uint32_t oi)
+{
+    MemOp mop = get_memop(oi);
+    unsigned size = memop_size(mop);
+    int mmu_idx = get_mmuidx(oi);
+    CPUState *cs = env_cpu(env);
+    uintptr_t ra = GETPC();
+    uint64_t data;
+    hwaddr pa;
+
+    if (addr & ((1 << memop_alignment_bits(mop)) - 1)) {
+        cs->cc->tcg_ops->do_unaligned_access(cs, addr, MMU_DATA_LOAD, mmu_idx,
+                                             ra);
+    }
+    if (r3k_window_ref(env, addr, size, MMU_DATA_LOAD, mmu_idx, ra, &pa) &&
+        r3k_window_read(env, pa, &data, size, ra) == MEMTX_OK) {
+        return r3k_extend(r3k_swap(data, mop), mop);
+    }
+    switch (size) {
+    case 1:
+        data = cpu_ldb_mmu(env, addr, oi, ra);
+        break;
+    case 2:
+        data = cpu_ldw_mmu(env, addr, oi, ra);
+        break;
+    default:
+        data = cpu_ldl_mmu(env, addr, oi, ra);
+        break;
+    }
+    return r3k_extend(data, mop);
+}
+
+void HELPER(r3k_st)(CPUMIPSState *env, target_ulong addr, target_ulong val,
+                    uint32_t oi)
+{
+    MemOp mop = get_memop(oi);
+    unsigned size = memop_size(mop);
+    int mmu_idx = get_mmuidx(oi);
+    CPUState *cs = env_cpu(env);
+    uintptr_t ra = GETPC();
+    hwaddr pa;
+
+    if (addr & ((1 << memop_alignment_bits(mop)) - 1)) {
+        cs->cc->tcg_ops->do_unaligned_access(cs, addr, MMU_DATA_STORE,
+                                             mmu_idx, ra);
+    }
+    if (r3k_window_ref(env, addr, size, MMU_DATA_STORE, mmu_idx, ra, &pa) &&
+        r3k_window_write(env, pa,
+                         r3k_swap(val & MAKE_64BIT_MASK(0, 8 * size), mop),
+                         size, ra) == MEMTX_OK) {
+        return;
+    }
+    switch (size) {
+    case 1:
+        cpu_stb_mmu(env, addr, val, oi, ra);
+        break;
+    case 2:
+        cpu_stw_mmu(env, addr, val, oi, ra);
+        break;
+    default:
+        cpu_stl_mmu(env, addr, val, oi, ra);
+        break;
+    }
+}
 
 void r3k_cache_window_init(MIPSCPU *cpu)
 {

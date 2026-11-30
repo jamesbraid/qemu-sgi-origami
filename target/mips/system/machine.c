@@ -513,6 +513,29 @@ static const VMStateDescription vmstate_r3k_state = {
     }
 };
 
+/* A subsection of its own so older streams load; not named "cpu/r3k...". */
+static const VMStateDescription vmstate_r3k_dtag_state = {
+    .name = "cpu/r3k-dtag-state",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(dtag, R3KState, R3K_CACHE_BYTES / 4),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static const VMStateDescription mips_vmstate_r3k_dtag = {
+    .name = "cpu/dtag-r3k",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = mips_r3k_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_STRUCT_POINTER(env.r3k, MIPSCPU, vmstate_r3k_dtag_state,
+                               R3KState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription mips_vmstate_r3k = {
     .name = "cpu/r3k",
     .version_id = 1,
@@ -810,6 +833,7 @@ const VMStateDescription vmstate_mips_cpu = {
         &mips_vmstate_r14k_performance,
         &mips_vmstate_r10k,
         &mips_vmstate_r3k,
+        &mips_vmstate_r3k_dtag,
         &mips_vmstate_r14k_scache,
         &mips_vmstate_r12000_extra,
         &mips_vmstate_r10k_scache_4m,

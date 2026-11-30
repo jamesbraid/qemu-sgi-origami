@@ -1721,13 +1721,14 @@ uint32_t cpu_rddsp(uint32_t mask_num, const CPUMIPSState *env);
 #define MMU_ERL_IDX 3
 /* The R3000 keeps instruction fetches in a TLB of their own: the mode | 4. */
 #define MMU_R3K_IFETCH 4
+/* Physical addresses as plain RAM, for the R3000 cache's own references. */
+#define MMU_R3K_PHYS 8
 #define MMU_MODE_MASK 3
 
 /*
  * Every index a MIPS translation can be installed under: the three the
- * KSU field selects, plus the one an error-level reference uses. Nothing
- * this target fills reaches any other index, so a flush naming these
- * reaches every entry the target owns.
+ * KSU field selects, plus the one an error-level reference uses. The R3000's
+ * own indexes (4 to 8) are outside it.
  */
 #define MIPS_MMU_IDXMAP (BIT(MMU_KERNEL_IDX) | BIT(MMU_SUPERVISOR_IDX) | \
                          BIT(MMU_USER_IDX) | BIT(MMU_ERL_IDX))

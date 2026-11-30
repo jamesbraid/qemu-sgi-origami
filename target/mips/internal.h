@@ -201,13 +201,17 @@ void mips_r3k_cpu_reset(MIPSCPU *cpu);
 void mips_r3k_cpu_finalize(MIPSCPU *cpu);
 #ifndef CONFIG_USER_ONLY
 void mips_r3k_status_changed(CPUMIPSState *env, uint32_t old);
-/* With IsC set, every data reference goes to the cache arrays, not memory. */
-static inline void r3k_isolate_attrs(const CPUMIPSState *env,
-                                     MMUAccessType access_type,
-                                     MemTxAttrs *attrs)
+/* IsC sends every data reference to the cache window; else only cached ones. */
+static inline void r3k_data_attrs(const CPUMIPSState *env,
+                                  target_ulong address,
+                                  MMUAccessType access_type,
+                                  MemTxAttrs *attrs)
 {
-    if ((env->CP0_Status & (1 << R3K_SR_ISC)) &&
-        access_type != MMU_INST_FETCH && !attrs->debug) {
+    if (access_type == MMU_INST_FETCH || attrs->debug) {
+        return;
+    }
+    if ((env->CP0_Status & (1 << R3K_SR_ISC)) || attrs->mips_cca == 3 ||
+        (address >= KSEG0_BASE && address < KSEG1_BASE)) {
         /* Routed by mips_asidx_from_attrs(): uncached with a cached CCA. */
         attrs->mips_uncached = 1;
         attrs->mips_cca = 3;
