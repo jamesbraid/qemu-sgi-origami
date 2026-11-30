@@ -1456,7 +1456,7 @@ static bool crime_render_alpha_pass(uint32_t color, uint32_t test)
 {
     uint8_t alpha = color, reference = test;
 
-    switch (test >> 8) {
+    switch ((test >> 8) & 15) {
     case 0: return false;
     case 1: return alpha < reference;
     case 2: return alpha == reference;
@@ -3015,7 +3015,9 @@ static MemTxResult crime_render_de_commit(SGICrimeState *s, hwaddr offset,
     int sx, sy, destination_x, destination_y;
     bool copy, stipple, overlap, inside, upload, download, transfer;
     bool alpha, alpha_pass, triangle, sz_active, gl_rectangle;
-    bool native_gl, gl_line, gl_point, gl_span, textured_alpha_triangle;
+    bool native_gl, gl_line, gl_point, gl_span;
+    bool textured_alpha_mode, textured_alpha_triangle;
+    bool textured_alpha_split, textured_alpha_split_requested;
     CrimeRenderClip scissor, screen[5];
     CrimeRenderGeometry geometry = { 0 };
     CrimeTriangleOutput output = { 0 };
@@ -3062,13 +3064,19 @@ static MemTxResult crime_render_de_commit(SGICrimeState *s, hwaddr offset,
     }
     triangle = (p[0x60 / 4] >> 24) == 2;
     sz_active = draw & 5;
-    textured_alpha_triangle = triangle &&
+    textured_alpha_mode = triangle &&
         (draw & 0x408800) == 0x408800 &&
         !(draw & (0x10000 | 0xe0000 | 0x200000 | 0x4000 | 0x1000 |
-                  0x400 | 5)) &&
+                  0x2000 | 0x400 | 5));
+    textured_alpha_triangle = textured_alpha_mode &&
         (p[0x8 / 4] & 0x3ff) == 0x228;
+    textured_alpha_split = textured_alpha_mode && !(draw & 2) &&
+        (p[0x8 / 4] & 0x3fe) == 0x226;
+    textured_alpha_split_requested = triangle &&
+        (draw & 0x408800) == 0x408800 &&
+        ((p[0x8 / 4] & 0x3fe) == 0x226);
     alpha = draw & 0x800;
-    if (alpha && (p[0x198 / 4] & ~0x7ffULL)) {
+    if (alpha && ((p[0x198 / 4] >> 8) & 15) > 7) {
         return crime_transfer_fail(offset, "unsupported alpha comparison");
     }
     gl_rectangle = (p[0x60 / 4] >> 24) == 3 && (draw & 0x400000);
@@ -3076,10 +3084,12 @@ static MemTxResult crime_render_de_commit(SGICrimeState *s, hwaddr offset,
     gl_point = !(p[0x60 / 4] >> 24) && (draw & 0x400000);
     native_gl = triangle || gl_rectangle || gl_line || gl_point;
     gl_span = gl_rectangle && (draw & 0x40000);
-    if ((draw & ~(gl_line ? (draw & 0x1000 ? 0x511ff8U : 0x590fffU) :
+    if ((textured_alpha_split_requested && !textured_alpha_split) ||
+        (draw & ~(gl_line ? (draw & 0x1000 ? 0x511ff8U : 0x590fffU) :
                  gl_rectangle ? 0x551fffU : gl_point ? 0x511fffU :
                     triangle ? (0x5b97ffU |
-                                (sz_active || textured_alpha_triangle ?
+                                (sz_active || textured_alpha_triangle ||
+                                 textured_alpha_split ?
                                  0x800U : 0)) :
                                0x3e0affU)) ||
         (native_gl ? (!(draw & 0x400000) ||
@@ -3139,7 +3149,8 @@ static MemTxResult crime_render_de_commit(SGICrimeState *s, hwaddr offset,
               (geometry.opcode == 3 && (draw & 0x40000));
     if (alpha && (copy || (stipple && !gl_line && !gl_span) ||
                   (!gl_line && !gl_rectangle && !gl_point &&
-                   (p[0x8 / 4] & 0x3ffU) != 0x228))) {
+                   (p[0x8 / 4] & 0x3ffU) != 0x228 &&
+                   !textured_alpha_split))) {
         return crime_transfer_fail(offset, "unsupported alpha primitive");
     }
     if (copy && (geometry.opcode != 3 || stipple)) {
