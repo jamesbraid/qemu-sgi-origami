@@ -569,10 +569,28 @@ routine that starts that thread passes an interval of 12500 at
 A 128-slot ring of 250 µs completions is 32 ms, which fits the message.
 The model keeps completing slots whether or not the driver reads them,
 so a guest whose thread does not run for 32 ms of guest time logs the
-alert; that is *inferred*. Why the thread goes 32 ms without running
-is not explained. Seen (*observed*) in runs on 2026-11-11 with the 6.5.13f
-image above: one alert at a shutdown after a graphical session with
-``--icount 3``, and three alerts at the same step without ``--icount``.
+alert; that is *inferred*. Without ``--icount`` the virtual clock follows
+host time. The model writes completions from timers on that clock, run
+by the main loop, and from the register handlers when an access finds
+some owed. They stay on schedule while the host does not run the vCPU
+thread, so a vCPU preempted for more than about 32 ms returns to a full
+ring and the alert follows. Stalls injected into the vCPU thread alone
+of a 6.5.30 Octane2 guest show this is sufficient, with the switch-on
+between 25 and 35 ms; the Origami datasheet's late-completion section
+has the counts. A loaded host without ``--icount`` can therefore log
+many alerts, which are host load and not a model fault. The same stalls
+under ``--icount 3`` gave none. Alerts under ``--icount`` outside
+shutdown, or with the vCPU's host run-queue wait near zero, would not be
+host load and need a look at the model. Stalling the main loop or the
+whole process alerts only for 30 to 32 ms, where the catch-up burst
+fills the ring; a longer lag restarts the schedule instead (the
+approximation above).
+
+Seen in emulator runs on 2026-11-11 with the 6.5.13f image above: one
+alert at a shutdown after a graphical session with ``--icount 3``, and
+three alerts at the same step without ``--icount``. Host preemption
+cannot produce the ``--icount 3`` alert, and its cause is *unknown*;
+the guest not running the reader during shutdown is one possibility.
 Earlier logs, not re-run, show the same message on iris, on 6.5.21f
 (43 in one SYSLOG) and during Discreet Flame start-up. Whether the chip
 keeps completing slots while the driver has stopped polling is
