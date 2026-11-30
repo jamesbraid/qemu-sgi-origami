@@ -35,6 +35,8 @@ typedef struct MIPSCPUConfig {
      * store enables, and have no M bit or ASID.
      */
     bool watch_is_physical;
+    /* WatchHi has no M bit, though the watch registers are not physical. */
+    bool watch_has_no_chain;
     /*
      * Soft Reset and NMI both set SR and clear TS, NMI additionally sets NMI,
      * and Cause is left untouched by either.
