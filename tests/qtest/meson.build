@@ -107,7 +107,9 @@ slow_qtests = {
   'sgi-migration-roundtrip-test': 480,
   # Both were killed at the 60 s default in loaded CI full runs, 2026-11-20,
   # with the DMA group at 54 s in another; twice the default.
-  'sgi-o2-rom-test': 120,
+  # Killed again at 120 s in runs 20870, 21544 and 21558 (60 runs passed in
+  # 24 to 110 s); three times that.
+  'sgi-o2-rom-test': 360,
   'sgi-o2-test-dma': 120,
   # All but memory were killed at 60 s in loaded CI full runs, 2026-11-21 and
   # 22. Three times the slowest of three runs at load 80 to 110: board 99.5 s,
