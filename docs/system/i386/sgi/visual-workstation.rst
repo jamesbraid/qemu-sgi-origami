@@ -2019,6 +2019,29 @@ shape, COM1 at ``0x3f8`` on IRQ 4, and lists COM1 only in its serial map
 (*observed*). That the guests build their serial devices from the PROM's
 tree is *inferred* from this behaviour.
 
+RAM seen by the guests
+----------------------
+
+The RAM the OS reports is smaller than the ``-m`` size by a constant amount
+at each size tried: 38,100 KB under NT 4.0 SP4 on ``visws320`` (256 MB,
+512 MB and 1 GB), and 37,836 KB under Windows 2000 SP4 on ``visws540``
+(512 MB, 1 GB and 2 GB) and ``visws320`` (1 GB), as NT Diagnostics and Task
+Manager report it. The shortfall is 37.2 MiB under NT 4.0 and 36.9 MiB under
+Windows 2000. A gap that does not change with size is a fixed reservation
+(*inferred*); that does not exclude the HAL, the firmware's low memory or
+kernel structures, and the 264 KB between the two systems is unexplained.
+
+Graphics memory is one candidate. The HAL takes it from the firmware's
+descriptor list in 4 MiB units (:ref:`sgi-visws-cobalt`), and the PROM's
+default setting carves out 12 MiB (*software expectation*, chips
+``software/visws/boot-path.md``, the graphics memory split), a third of the
+shortfall. The model's setting was not read in these runs. The registry
+export of a real 512 MB machine lists 455.1 MiB of RAM and nine reserved
+ranges totalling 56 MiB (*observed*, cobalt
+``devices/cobalt-graphics/board-data.md``), and no figure from a real
+machine's Task Manager is available. What makes up the model's shortfall is
+*unknown*.
+
 Approximations and unknowns
 ===========================
 
@@ -2115,3 +2138,11 @@ would settle it. Chip behaviour is in the tables of the chip pages.
    * - Processor type, count limits
      - *approximation*
      - The guides and a capture from each product
+   * - The RAM the guests lose against the ``-m`` size, 37.2 MiB under NT 4.0
+       and 36.9 MiB under Windows 2000, and what makes it up
+     - *unknown*
+     - The banks the HAL publishes under
+       ``HKLM\SYSTEM\CurrentControlSet\Control\SGICtrl\Memory``
+       (``NumberOfBanks``, ``BankSizeNN``), read in a guest, and a run that
+       changes the PROM's graphics memory setting and shows whether the
+       shortfall moves with it
