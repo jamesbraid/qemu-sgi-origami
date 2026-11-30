@@ -49,8 +49,8 @@ const _: () = assert!(FB_LIMIT as u64 * FB_LIMIT as u64 * PLAN_PIXEL_BYTES <= PL
 pub(crate) const BAD_ALPHA_FUNCTION: &CStr = c"unsupported alpha comparison";
 pub(crate) const UNSUPPORTED_PRIMITIVE: &CStr = c"unsupported primitive state";
 pub(crate) const AA_START_REFUSED: &CStr = c"AA START requires native GL line";
-const UNSUPPORTED_CONTROLS: &CStr = c"unsupported depth/stencil state: controls";
-const BAD_ALPHA_PRIMITIVE: &CStr = c"unsupported alpha primitive";
+pub(crate) const UNSUPPORTED_CONTROLS: &CStr = c"unsupported depth/stencil state: controls";
+pub(crate) const BAD_ALPHA_PRIMITIVE: &CStr = c"unsupported alpha primitive";
 const BAD_COPY: &CStr = c"unsupported stipple or primitive copy";
 pub(crate) const BAD_STIPPLE: &CStr = c"invalid stipple mode";
 const BAD_DESTINATION_MODE: &CStr = c"unsupported destination mode";

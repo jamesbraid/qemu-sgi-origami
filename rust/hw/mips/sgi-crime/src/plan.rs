@@ -264,20 +264,6 @@ pub unsafe extern "C" fn sgi_crime_plan_validate(
     found.is_some()
 }
 
-/// `sgi_crime_plan_sz_unaliased`: false refuses the plan.
-///
-/// # Safety
-/// `pixels` as for `plan`.
-#[no_mangle]
-pub unsafe extern "C" fn sgi_crime_plan_sz_unaliased(
-    pixels: *const Pixel,
-    count: c_uint,
-    bytes: c_uint,
-) -> bool {
-    // SAFETY: guaranteed by the caller.
-    sz_unaliased(unsafe { plan(pixels, count) }, bytes)
-}
-
 /// Report a result in the shared outcome form; on `Stop`, `*reason` is set.
 ///
 /// # Safety
@@ -748,7 +734,6 @@ mod tests {
                 true,
                 &mut overlap
             ));
-            assert!(sgi_crime_plan_sz_unaliased(&pixel, 1, 4));
             assert!(matches!(
                 sgi_crime_plan_execute_planned(
                     std::ptr::null_mut(),
