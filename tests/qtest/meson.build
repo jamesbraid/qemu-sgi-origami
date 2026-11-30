@@ -110,7 +110,9 @@ slow_qtests = {
   # Killed again at 120 s in runs 20870, 21544 and 21558 (60 runs passed in
   # 24 to 110 s); three times that.
   'sgi-o2-rom-test': 360,
-  'sgi-o2-test-dma': 120,
+  # The DMA group was then killed at 120 s in merge-queue runs 21079 and
+  # 21313 (47 runs passed in 14 to 112 s); three times that.
+  'sgi-o2-test-dma': 360,
   # All but memory were killed at 60 s in loaded CI full runs, 2026-11-21 and
   # 22. Three times the slowest of three runs at load 80 to 110: board 99.5 s,
   # memory 55.8 s, storage 59.4 s, galileo 87.4 s, l1-o3k 66.2 s.
