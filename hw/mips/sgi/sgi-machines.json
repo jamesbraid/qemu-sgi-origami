@@ -52783,7 +52783,7 @@
                 "fpu-prid": 2304,
                 "id": "r12000-400mhz-2mb",
                 "kind": "R12000",
-                "mode-bits": 18515459,
+                "mode-bits": 18517507,
                 "prid": 3637
               },
               "interface": 0,
@@ -52819,7 +52819,7 @@
             "fpu-prid": 2304,
             "id": "r12000-400mhz-2mb",
             "kind": "R12000",
-            "mode-bits": 18515459,
+            "mode-bits": 18517507,
             "prid": 3637
           },
           "cpus-per-node": [

@@ -25,7 +25,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-128p", "origin3800-256p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "d9e60a61c20fbba746110fbada2816d3f1c47cb53bd6a5715248a63012c8c998"
+    "359efa43344326b61060960042f2ba63e9839b86d8968eb5f10f6be14d694da9"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1701,16 +1701,20 @@ class FuelTests(unittest.TestCase):
             "octane2": ["flash-select", "flash-strap", "prid"],
             "o2": ["password-clear-input", "rom-at29c040a-protection",
                    "rom-at29c040a-lower-lock", "rom-at29c040a-upper-lock",
-                   "identity-eprom-file", "big-endian"],
+                   "identity-eprom-file"],
             "altix350": [],
             "magnum": [],
         }
-        expected["o2plus"] = expected["o2"][:-1]
+        expected["o2plus"] = expected["o2"]
         for row in catalogue["offerings"]:
             names = [item["name"] for item in row["settings"]]
             want = list(expected[row["product"]])
             if row["processor"]["part"] == "R12000" and "prid" in want:
                 want.insert(want.index("prid") + 1, "fpu-id")
+            if row["product"] in ("o2", "o2plus"):
+                # The R12000's word and check stay big-endian.
+                if row["processor"]["part"] != "R12000":
+                    want.append("big-endian")
             if row["product"] == "origin3000" and (
                     row["topology"] in routerless or
                     row["topology"] in L2_DEFAULT_ON or

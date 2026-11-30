@@ -180,17 +180,24 @@ its clock, so Count runs at 100 MHz.
 
 The Config fields EC (clock divisor, 0 to 6) and EP (writeback pattern,
 0 to 8) have no known fitted value, and neither follows from the clock.
-The module fits EC 0 (divide-by-2, which puts a 200 MHz R5000 on a
-100 MHz system clock) and EP 0 (the lowest legal code), each an
-*approximation* with no source behind it; the fitted values are *unknown*,
-and a guest that reads Config sees the chosen straps, not measured ones.
-The values are fixed in the module, not catalogue settings;
-``-cpu R5000,r5000-ec=N,r5000-ep=N`` overrides them for development, and
-the machine refuses a value out of range before it builds the flash or
-NVRAM. The test that tells the choice apart is the Config0 read-back:
-``/o2/catalogue-default-straps`` launches the module with no strap given and
-reads EC 0 and EP 0. No reset mode word is carried; the CPU supplies its
-own Config.
+The module fits EC 0 and EP 0, each an *approximation*. EC 0
+is divide-by-2, which puts a 200 MHz R5000 on a 100 MHz system clock. That
+sits inside the 87.5 to 100 MHz processor bus clocks of CRIME 1.5
+Table 5-2 (:src:`sgi-crime-1.5-spec Table 5-2, p. 5-12`, a design table
+for R10000-family speeds) and at the R5000 data sheet's limit of a 100 MHz
+system interface, which is not an O2 bus clock, and no source gives this
+module's clock. EP 0 is the lowest legal code and a model choice with no
+source behind it. The fitted values are *unknown*. A guest that reads
+Config sees the chosen straps, not measured ones. The values are fixed in
+the module, not catalogue settings; ``-cpu R5000,r5000-ec=N,r5000-ep=N``
+overrides them for development. The test that tells the choice apart from
+other legal values is the Config0 read-back: ``/o2/catalogue-default-straps``
+launches the module with no strap given and reads EC 0 and EP 0, and
+``r5000-cpu-test.c`` reads back asymmetric EC and EP inputs. No reset mode
+word is carried; the CPU supplies its own Config. The R5000's straps are
+set in code, not model data: ``o2.c`` sets ``r5000-ec`` and ``r5000-ep`` to 0
+when ``-cpu`` leaves them unset, whereas the R12000 reset words are in the
+model data (``ip32.yaml``).
 WatchLo and WatchHi accept writes. The stock PROMs write zero to each once
 and never read them or handle a watch exception, *established* for PROM
 4.8 and 4.18 from their code. The model keeps what is written under the
@@ -218,15 +225,29 @@ an R12000 at 400 MHz with 2048 KB secondary cache
 (:src:`bukosek-sgi-o2 Processor options`), *inferred*. The identity
 values below are model selections, not readings of an O2+ module,
 *approximation*; the capture's PRId and cache differ from them
-(`Published machines`_). ``-cpu R12000`` alone is enough: the board
-fits the module's part, PRId ``0xe35``, FPU identification ``0x900`` and
-reset mode word ``0x11a8603``, which selects a 2 MiB secondary cache with
-16-word blocks. It refuses a ``-cpu`` value that differs.
+(`Published machines`_). ``-cpu R12000`` is enough: the
+board fits the module's part, PRId ``0xe35``, FPU identification
+``0x900`` and reset mode word ``0x011a8e03``, which selects a 2 MiB
+secondary cache with 16-word blocks. It refuses a ``-cpu`` value that
+differs.
 
-Config0 then reads ``0x6d1a8603``. The CPU's R12000A mode is refused, so
-the machine has a plain R12000 identity. The reset word's fields are
-legal values from the processor manual
-(:src:`nec-vr10000-series-um-4`); the module's real word is *unknown*.
+The word's EC field is 7 (divide-by-4, a 100 MHz SysClock) and its SC
+code 3, both *inferred* from CRIME 1.5 Table 5-2 and the NEC manual
+(:ref:`sgi-ip32-cpu-modules-r12000a`). DSD, Config bit 24, has no
+source, so the word carries it set, an *approximation*:
+IRIX 6.5.30 booted on the O2+ with the earlier reset word, which had DSD
+set (``docs/boot-logs/irix.boot.2026-10-30T11:33:49-07:00`` in the Origami
+repository), and OpenBSD sets Status.DSD itself on every O2 R12000
+(:ref:`sgi-ip32-cpu-modules-r12000`), a *software expectation*. The fitted
+value is *unknown*. The bit is fixed in the module's word, not a catalogue
+setting; ``r12000-dsd=0`` on the CPU overrides it for development. The limit
+is that a guest reads the chosen bit, not a measured strap. The test that
+tells the choice apart is the Config0 read-back: ``0x6d1a8e03`` by default
+and with ``r12000-dsd=1``, ``0x6c1a8e03`` with ``r12000-dsd=0``
+(``/o2/o2plus-dsd-input``). The CPU's R12000A mode is refused, so the
+machine has a plain R12000 identity. The reset word's fields are legal
+values from the processor manual (:src:`nec-vr10000-series-um-4`); the
+module's real word is *unknown*.
 ``o2plus`` has no register test profile.
 
 .. _sgi-ip32-memory:

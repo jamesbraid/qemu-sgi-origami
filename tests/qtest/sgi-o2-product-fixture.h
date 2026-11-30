@@ -10,7 +10,7 @@
 #include "qemu/osdep.h"
 #include "qemu/units.h"
 
-#define O2PLUS_CPU "R12000"
+#define O2PLUS_CPU "R12000,r12000-dsd=1"
 
 typedef struct O2ProductTest {
     char *dir;

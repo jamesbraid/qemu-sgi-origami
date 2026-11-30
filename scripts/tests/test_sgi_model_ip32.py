@@ -49,7 +49,7 @@ class IP32CatalogueTests(unittest.TestCase):
             self.assertEqual([o["processor"]["id"] for o in offerings],
                              processors)
 
-    def test_r5000_straps_are_not_settings(self):
+    def test_r5000_module_carries_no_strap_settings(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)[
             "hw/mips/sgi/sgi-machines.json"])
         offering = next(o for o in catalogue["offerings"]
@@ -74,6 +74,21 @@ class IP32CatalogueTests(unittest.TestCase):
         default = next(o for o in catalogue["offerings"]
                        if o["id"] == "o2.1.r10000-195mhz-1mb")
         self.assertEqual(default["machine-options"], "o2")
+
+    def test_r12000_straps_are_in_the_module_word(self):
+        catalogue = json.loads(render_qemu_inputs(MODELS)[
+            "hw/mips/sgi/sgi-machines.json"])
+        offering = next(o for o in catalogue["offerings"]
+                        if o["product"] == "o2plus")
+        names = [e["name"] for e in offering["settings"]]
+        self.assertNotIn("dsd", names)
+        self.assertNotIn("sysclk-div", names)
+        # DSD (bit 24) set and EC 7: the word a default launch reads back.
+        model = load_checked_system_model(MODELS / "o2plus.yaml",
+                                          model_schema=schema(MODELS))
+        variant = next(v for p in model["processors"] if p["part"] == "r12000"
+                       for v in p["variants"])
+        self.assertEqual(int(variant["reset_mode_bits"], 16), 0x011a8e03)
 
     def test_big_endian_setting_targets_the_cpu(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)[
@@ -144,7 +159,7 @@ class IP32CatalogueTests(unittest.TestCase):
         self.assertEqual(cpu["cache_mib"], 2)
         self.assertEqual(cpu["prid"], 0x0e35)
         self.assertEqual(cpu["fpu_prid"], 0x0900)
-        self.assertEqual(cpu["mode_bits"], 0x011a8603)
+        self.assertEqual(cpu["mode_bits"], 0x011a8e03)
         # The board fits the module's part; the launcher passes nothing.
         self.assertNotIn("required_properties", cpu)
         catalogue = json.loads(render_qemu_inputs(MODELS)[
@@ -185,7 +200,7 @@ class IP32CatalogueTests(unittest.TestCase):
 
     def test_reset_words_come_from_the_architecture_layer(self):
         for name, part, word in (("o2", "r10000", 0x00198603),
-                                 ("o2plus", "r12000", 0x011a8603)):
+                                 ("o2plus", "r12000", 0x011a8e03)):
             model = load_checked_system_model(MODELS / f"{name}.yaml",
                                               model_schema=schema(MODELS))
             variant = next(v for p in model["processors"]
