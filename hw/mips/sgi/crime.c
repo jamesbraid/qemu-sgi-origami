@@ -4271,7 +4271,8 @@ static MemTxResult crime_read(void *opaque, hwaddr offset, uint64_t *value,
         *value = s->legacy_software ? 0xa1 : CRIME_ID_REVISION;
         break;
     case 0x0008:
-        *value = s->legacy_software ? 0x100 : 0x120;
+        *value = s->legacy_software ?
+                 0x100 | (uint32_t)s->control_check << 12 : 0x120;
         break;
     case 0x0010:
         *value = s->hardware | s->software;
@@ -4418,7 +4419,9 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
     if (s->legacy_software) {
         switch (offset) {
         case 0x0008:
-            if (!value || value == 0x100) {
+            /* Bit 8 is read-only; bits 13:12 are both clear or both set. */
+            if (!(value & ~0x100ULL) || (value & ~0x100ULL) == 0x3000) {
+                s->control_check = (value >> 12) & 3;
                 return MEMTX_OK;
             }
             break;
@@ -4560,6 +4563,7 @@ static void crime_reset_enter(Object *obj, ResetType type)
     s->timer_epoch_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     s->memory_error_status = 0;
     s->memory_error_address = 0;
+    s->control_check = 0;
     s->ecc_replacement = 0;
     s->reset_low_ram_active = s->reset_low_ram_approx;
     if (s->reset_low_ram_active) {
@@ -4640,6 +4644,7 @@ static int crime_post_load(void *opaque, int version_id)
     s->timer_fraction = incoming->timer_fraction;
     s->transfer = s->incoming_transfer;
     s->ecc_replacement = s->incoming_ecc_replacement;
+    s->control_check = s->incoming_control_check;
     s->render = s->incoming_render;
     s->healthy_memory_reported = false;
     s->render_mode_reported = 0;
@@ -4858,10 +4863,50 @@ static const VMStateDescription vmstate_crime_ecc = {
     },
 };
 
+static bool crime_control_needed(void *opaque)
+{
+    SGICrimeState *s = opaque;
+
+    return s->control_check;
+}
+
+static bool crime_control_pre_save(void *opaque, Error **errp)
+{
+    SGICrimeState *s = opaque;
+
+    s->incoming_control_check = s->control_check;
+    return true;
+}
+
+static int crime_control_post_load(void *opaque, int version_id)
+{
+    SGICrimeState *s = opaque;
+
+    if (!s->legacy_software || s->incoming_control_check != 3) {
+        return -EINVAL;
+    }
+    return 0;
+}
+
+/* Sent only when set, so streams from before it existed still load. */
+static const VMStateDescription vmstate_crime_control = {
+    .name = TYPE_SGI_CRIME "/control-check",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = crime_control_needed,
+    .pre_save_errp = crime_control_pre_save,
+    .post_load = crime_control_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(incoming_control_check, SGICrimeState),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static int crime_pre_load(void *opaque)
 {
     SGICrimeState *s = opaque;
 
+    s->incoming_control_check = 0;
     s->transfer_state_received = false;
     s->profile_state_received = false;
     s->render_state_received = false;
@@ -4889,6 +4934,7 @@ static const VMStateDescription vmstate_crime = {
         &vmstate_crime_profile,
         &vmstate_crime_render,
         &vmstate_crime_ecc,
+        &vmstate_crime_control,
         NULL
     },
 };

@@ -167,7 +167,7 @@ model's registers are big-endian.
      - CPU interface control
      - ``0x20`` + bit 8 (inferred)
      - Reads ``0x120`` (``0x100`` legacy). Writes rejected; legacy
-       accepts 0 and ``0x100`` as no-ops.
+       accepts 0, ``0x100``, ``0x3000`` and ``0x3100`` (see below).
    * - ``0x010``
      - Interrupt status
      - 0
@@ -739,10 +739,22 @@ the legacy profile it is *inferred*: the specification describes CRIME
 expiry (:src:`sgi-crime-1.5-spec PDF p. 118-119`), and Linux uses the
 bit on shipped O2s.
 
-Otherwise the 1.5 profile refuses a write of bit 9 and the legacy profile
-accepts a write of 0 or ``0x100``, which changes nothing, and refuses a
-write of any other single bit. The cases are ``reset-access`` in
-``sgi-crime-test.c`` and ``controls`` in ``sgi-crime-legacy-test.c``.
+Otherwise the 1.5 profile refuses a write of bit 9. The legacy profile
+stores bits 13:12 and reads them
+back, *approximation*: the specification lists them read/write
+(:src:`sgi-crime-1.5-spec PDF p. 114-115`), *established*, and their
+effect is *unknown*. It accepts a write whose bits 13:12 are both clear
+or both set and whose other bits are clear except bit 8, which reads only,
+so ``0``, ``0x100``, ``0x3000`` and ``0x3100`` are accepted and read back
+as ``0x100`` or ``0x3100``. It refuses every other value
+(``sgi-crime-legacy-test.c``, cases ``controls``, ``control-check-bits``
+and ``control-check-refusals``; ``reset-access`` in ``sgi-crime-test.c``
+for the 1.5 profile). The values are the ones the IRIX 6.5.30
+IP32 kernel writes at start-up: the saved value with bit 9 clear and bits
+13:12 set for a CPU implementation number of ``0x23`` or higher, such as
+the R5000, and with bits 13:12 and 9 clear below that, *software
+expectation*. Reset clears the stored bits, and migration carries them
+(case ``control-check-migration``).
 
 .. _sgi-crime-interrupts:
 
@@ -1392,9 +1404,10 @@ Model limits
   and the VICE interrupt are not modelled. Memory error bit 27 is never
   set.
 - The control register accepts only the cold reset bit written alone
-  (and, in the legacy profile, a write of 0 or ``0x100``), so the
-  watchdog enable, the processor soft reset bit and the coherent read
-  limit field cannot be set.
+  and, in the legacy profile, a write of 0 or ``0x100`` with bits 13:12
+  both clear or both set, so the watchdog enable, the processor soft reset
+  bit and the coherent read limit field cannot be set. Bits 13:12 have no
+  effect.
 - Registers reject widths other than eight bytes, except in the legacy
   profile, which answers 4-byte reads of the timer low word and the bank
   controls, and with ``prom-id-word``, which answers a 4-byte ID read.
