@@ -1457,8 +1457,11 @@ USB controller. With it, Esc clears the report, a dialog says
 "Failed to start system: Unable to load bootfile", and the next key shows the
 "Silicon Graphics 320 Visual Workstation" welcome menu. Keys after that, and
 ``-device usb-mouse``, changed nothing on the screen in the runs made: the
-mouse sat behind a hub that the PROM never gave an address (*observed*, cause
-*unknown*).
+mouse sat behind a hub. Whether the PROM gives that hub an address is
+*unknown*: the hub traces of the guest runs show the hub given address 4
+before any guest driver starts (see :ref:`sgi-visws-guests`). A PROM-only run
+stopped at the menu, with ``-msg timestamp=on`` and the ``usb_*`` trace
+events, settles it.
 Windows NT boots
 through the PROM's ARC interface, so NT needs the firmware and is
 unsupported without it. A Windows XP x64 guest is not covered: the processors
@@ -1971,6 +1974,35 @@ and date (6,352 bytes dated 11/18/99 against 6,416), and from that test.
 
 Not run: KVM, SP5, the disc's own installer, a trace of the driver's SSE
 paths, and pixel comparisons of the GL tests.
+
+USB
+---
+
+The only USB software on the NT 4.0 install disc is ``sgiusb00.sys``
+(*software expectation*, chips ``software/visws/ethernet-and-usb-input.md``,
+section 2). Its interface matcher, at image address ``0x14920``, accepts
+interfaces of class 3 (HID) only, a keyboard or a pointer, and rejects a hub
+(class 9) or a disk (class 8) (*software expectation*, same page). Whether
+the NT 4.0 guest disk, with SP6a applied, holds another USB driver or a hub
+or disk driver is *unknown*; a listing of its ``system32\drivers`` directory
+and its USB INF files settles it.
+
+On ``visws320`` and ``visws540``, NT 4.0 SP6a does not see a USB disk behind
+a hub, and no SCSI command reaches the disk (USB traces of both machines).
+Every hub run, Windows 2000 included, opens with the same block before the
+guest's own driver: the hub gets address 4, its descriptors are read, and it
+receives SET_CONFIGURATION 1 and port power. NT 4.0's own traffic after that
+is reads of the hub's device descriptor (18 bytes) and configuration
+descriptor (127 bytes) and nothing more, so NT 4.0 never configures the hub.
+The opening block comes from the PROM or the loader (*inferred*, because
+Windows 2000 never loads ``sgiusb00.sys``; the trace has no timestamps).
+With the disk on a root port of ``visws320``, the disk gets only port resets.
+A USB pointer behind the hub does not move the NT 4.0 pointer on
+``visws320``.
+
+Windows 2000 SP4 has its own USB stack. A USB disk behind the hub passes a
+3 MiB write, read-back and ``fc /b`` check on both ``visws320`` and
+``visws540``.
 
 Approximations and unknowns
 ===========================
