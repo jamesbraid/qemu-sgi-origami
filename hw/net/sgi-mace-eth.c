@@ -4,6 +4,7 @@
 
 #include "qemu/osdep.h"
 #include "hw/net/sgi-mace-eth.h"
+#include "hw/mips/sgi/regs/mace_ethernet.h"
 #include "hw/core/irq.h"
 #include "migration/vmstate.h"
 #include "hw/core/qdev-properties.h"
@@ -16,36 +17,49 @@
 
 #define MACE_ETH_SIZE 0x80000
 #define MACE_ETH_REGISTER_MASK 0x1ff
-#define MACE_ETH_MAC_CONTROL 0x00
-#define MACE_ETH_DMA_CONTROL 0x10
-#define MACE_ETH_STATION 0xa0
-#define MACE_ETH_INT_STATUS 0x08
-#define MACE_ETH_INTERRUPT_REQUEST 0x58
-#define MACE_ETH_RX_DELAY 0x18
-#define MACE_ETH_TX_INT_ALIAS 0x20
-#define MACE_ETH_RX_INT_ALIAS 0x28
-#define MACE_ETH_SECONDARY_STATION 0xa8
-#define MACE_ETH_MULTICAST_MASK 0xb0
-#define MACE_ETH_TX_POINTER 0x30
-#define MACE_ETH_TX_POINTER_ALIAS 0x38
-#define MACE_ETH_TX_BASE 0xb8
-#define MACE_ETH_RX_FIFO_INFO 0x40
-#define MACE_ETH_RX_FIFO_INFO_ALIAS1 0x48
-#define MACE_ETH_RX_FIFO_INFO_ALIAS2 0x50
-#define MACE_ETH_RX_FIFO_PORT 0x100
-#define MACE_ETH_RX_FIFO_PORT_END 0x1f8
-#define MACE_ETH_RX_ENABLE (1U << 15)
-#define MACE_ETH_RX_INT_ENABLE (1U << 9)
-#define MACE_ETH_RX_THRESHOLD_INT (1U << 5)
-#define MACE_ETH_RX_UNDERFLOW_INT (1U << 6)
+#define MACE_ETH_MAC_CONTROL A_MACE_ETHERNET_MAC_CONTROL
+#define MACE_ETH_DMA_CONTROL A_MACE_ETHERNET_DMA_CONTROL
+#define MACE_ETH_STATION A_MACE_ETHERNET_STATION
+#define MACE_ETH_INT_STATUS A_MACE_ETHERNET_INT_STATUS
+#define MACE_ETH_INTERRUPT_REQUEST A_MACE_ETHERNET_INT_REQUEST
+#define MACE_ETH_RX_DELAY A_MACE_ETHERNET_TIMER
+#define MACE_ETH_TX_INT_ALIAS A_MACE_ETHERNET_TX_INT_ALIAS
+#define MACE_ETH_RX_INT_ALIAS A_MACE_ETHERNET_RX_INT_ALIAS
+#define MACE_ETH_SECONDARY_STATION A_MACE_ETHERNET_STATION_ALT
+#define MACE_ETH_MULTICAST_MASK A_MACE_ETHERNET_MCAST_FILTER
+#define MACE_ETH_TX_POINTER A_MACE_ETHERNET_TX_RING_PTR
+#define MACE_ETH_TX_POINTER_ALIAS \
+    (A_MACE_ETHERNET_TX_RING_PTR + MACE_ETHERNET_TX_RING_PTR_STRIDE)
+#define MACE_ETH_TX_BASE A_MACE_ETHERNET_TX_RING_BASE
+#define MACE_ETH_RX_FIFO_INFO A_MACE_ETHERNET_RX_FIFO
+#define MACE_ETH_RX_FIFO_INFO_ALIAS1 \
+    (A_MACE_ETHERNET_RX_FIFO + MACE_ETHERNET_RX_FIFO_STRIDE)
+#define MACE_ETH_RX_FIFO_INFO_ALIAS2 \
+    (A_MACE_ETHERNET_RX_FIFO + 2 * MACE_ETHERNET_RX_FIFO_STRIDE)
+#define MACE_ETH_RX_FIFO_PORT A_MACE_ETHERNET_MCL_RX_FIFO
+#define MACE_ETH_RX_FIFO_PORT_END \
+    (A_MACE_ETHERNET_MCL_RX_FIFO + \
+     (MACE_ETHERNET_MCL_RX_FIFO_COUNT - 1) * MACE_ETHERNET_MCL_RX_FIFO_STRIDE)
+#define MACE_ETH_RX_ENABLE \
+    (1U << R_MACE_ETHERNET_DMA_CONTROL_RX_DMA_ENABLE_SHIFT)
+#define MACE_ETH_RX_INT_ENABLE \
+    (1U << R_MACE_ETHERNET_DMA_CONTROL_RX_INTERRUPT_ENABLE_SHIFT)
+#define MACE_ETH_RX_THRESHOLD_INT \
+    (1U << R_MACE_ETHERNET_INT_STATUS_RX_THRESHOLD_SHIFT)
+#define MACE_ETH_RX_UNDERFLOW_INT \
+    (1U << R_MACE_ETHERNET_INT_STATUS_RX_CLUSTER_FIFO_UNDERFLOW_SHIFT)
 #define MACE_ETH_RX_STATUS_VALID (UINT64_C(1) << 63)
 #define MACE_ETH_RX_STATUS_BROADCAST (1U << 20)
 #define MACE_ETH_RX_STATUS_PHYSICAL (1U << 26)
-#define MACE_ETH_TX_ENABLE (1U << 1)
-#define MACE_ETH_TX_INT_ENABLE 1U
+#define MACE_ETH_TX_ENABLE \
+    (1U << R_MACE_ETHERNET_DMA_CONTROL_TX_DMA_ENABLE_SHIFT)
+#define MACE_ETH_TX_INT_ENABLE \
+    (1U << R_MACE_ETHERNET_DMA_CONTROL_TX_INTERRUPT_ENABLE_SHIFT)
 #define MACE_ETH_TX_DONE_INT (1U << 1)
-#define MACE_ETH_TX_EMPTY_INT 1U
-#define MACE_ETH_MEMORY_ERROR_INT (1U << 3)
+#define MACE_ETH_TX_EMPTY_INT \
+    (1U << R_MACE_ETHERNET_INT_STATUS_TX_RING_EMPTY_SHIFT)
+#define MACE_ETH_MEMORY_ERROR_INT \
+    (1U << R_MACE_ETHERNET_INT_STATUS_TX_MEMORY_ERROR_SHIFT)
 #define MACE_ETH_TX_STATUS_DONE (UINT64_C(1) << 63)
 #define MACE_ETH_TX_STATUS_SUCCESS (1U << 23)
 #define MACE_ETH_TX_REINIT_STOP  0x01
@@ -55,19 +69,33 @@
 #define MACE_ETH_RX_REINIT_DMA_OFF 0x01
 #define MACE_ETH_RX_REINIT_MAC_HELD 0x02
 #define MACE_ETH_RX_REINIT_MAC_PULSED 0x04
-#define MACE_ETH_MDIO_DATA 0x60
-#define MACE_ETH_MDIO_ADDRESS 0x68
-#define MACE_ETH_MDIO_READ 0x70
-#define MACE_ETH_BACKOFF 0x78
-#define MACE_ETH_MDIO_BUSY (1U << 16)
+#define MACE_ETH_MDIO_DATA A_MACE_ETHERNET_PHY_DATA
+#define MACE_ETH_MDIO_ADDRESS A_MACE_ETHERNET_PHY_ADDRESS
+#define MACE_ETH_MDIO_READ A_MACE_ETHERNET_PHY_READ_INITIATE
+#define MACE_ETH_BACKOFF A_MACE_ETHERNET_BACKOFF_SEED
+#define MACE_ETH_MDIO_BUSY (1U << R_MACE_ETHERNET_PHY_DATA_BUSY_SHIFT)
 /* The specification leaves MDIO duration open; keep busy visible to polls. */
 #define MACE_ETH_MDIO_NS 1000
-#define MACE_ETH_RX_TICK_NS 30690
-#define MACE_ETH_REVISION (1U << 29)
-#define MACE_ETH_MAC_RESET 1U
-#define MACE_ETH_MAC_LOOPBACK (1U << 2)
-#define MACE_ETH_MAC_SIA (1U << 4)
-#define MACE_ETH_RX_GATHER (1U << 11)
+#define MACE_ETH_RX_TICK_NS ((int)MACE_ETHERNET_INTERRUPT_DELAY_TICK_NS)
+#define MACE_ETH_REVISION (1U << R_MACE_ETHERNET_MAC_CONTROL_REVISION_SHIFT)
+#define MACE_ETH_MAC_RESET (1U << R_MACE_ETHERNET_MAC_CONTROL_CORE_RESET_SHIFT)
+#define MACE_ETH_MAC_LOOPBACK \
+    (1U << R_MACE_ETHERNET_MAC_CONTROL_LOOPBACK_INTERNAL_SHIFT)
+#define MACE_ETH_MAC_SIA \
+    (1U << R_MACE_ETHERNET_MAC_CONTROL_M10T_SIA_SELECT_SHIFT)
+#define MACE_ETH_RX_GATHER \
+    (1U << R_MACE_ETHERNET_DMA_CONTROL_RX_GATHER_ENABLE_SHIFT)
+#define MACE_ETH_FIFO_ADDRESS R_MACE_ETHERNET_MCL_RX_FIFO_CLUSTER_BASE_MASK
+#define MACE_ETH_TX_WRITE_MASK R_MACE_ETHERNET_TX_RING_PTR_WRITE_POINTER_MASK
+#define MACE_ETH_STATION_ALT_MASK R_MACE_ETHERNET_STATION_ALT_ADDRESS_MASK
+#define MACE_ETH_MDIO_ADDRESS_MASK \
+    (R_MACE_ETHERNET_PHY_ADDRESS_DEVICE_ADDRESS_MASK | \
+     R_MACE_ETHERNET_PHY_ADDRESS_REGISTER_ADDRESS_MASK)
+#define MACE_ETH_TX_RING_SIZE_MASK \
+    ((uint64_t)R_MACE_ETHERNET_DMA_CONTROL_TX_RING_SIZE_MASK)
+#define MACE_ETH_RX_INT_ALIAS_MASK \
+    ((uint64_t)(R_MACE_ETHERNET_RX_INT_ALIAS_RX_INTERRUPT_ENABLE_MASK | \
+                R_MACE_ETHERNET_RX_INT_ALIAS_RX_INTERRUPT_THRESHOLD_MASK))
 
 static void sgi_mace_eth_schedule_flush(SGIMACEEthState *s)
 {
@@ -84,8 +112,12 @@ static void sgi_mace_eth_phy_ready(void *opaque)
 static void sgi_mace_eth_mdio_complete(void *opaque)
 {
     SGIMACEEthState *s = opaque;
-    unsigned phy = (s->mdio_address >> 5) & 31;
-    unsigned reg = s->mdio_address & 31;
+    unsigned phy = (s->mdio_address >>
+                    R_MACE_ETHERNET_PHY_ADDRESS_DEVICE_ADDRESS_SHIFT) &
+                   (R_MACE_ETHERNET_PHY_ADDRESS_DEVICE_ADDRESS_MASK >>
+                    R_MACE_ETHERNET_PHY_ADDRESS_DEVICE_ADDRESS_SHIFT);
+    unsigned reg = s->mdio_address &
+                   R_MACE_ETHERNET_PHY_ADDRESS_REGISTER_ADDRESS_MASK;
     bool selected = s->phy_ics1890 && phy == s->phy_address;
 
     if (s->mdio_pending_read) {
@@ -260,7 +292,7 @@ static void sgi_mace_eth_fifo_push(SGIMACEEthState *s, uint32_t address)
                       "sgi-mace-eth: RX address FIFO overrun is unsupported\n");
         return;
     }
-    s->rx_fifo[s->rx_write] = address & UINT32_C(0xfffff000);
+    s->rx_fifo[s->rx_write] = address & MACE_ETH_FIFO_ADDRESS;
     sgi_mace_eth_fifo_advance(&s->rx_write, &s->rx_write_generation);
     s->rx_count++;
     sgi_mace_eth_rx_retire(s);
@@ -631,7 +663,8 @@ static uint64_t sgi_mace_eth_read(void *opaque, hwaddr offset, unsigned size)
         case MACE_ETH_DMA_CONTROL:
             return s->dma_control;
         case MACE_ETH_INT_STATUS:
-            return s->int_status | (sgi_mace_eth_fifo_info(s) & 0x1f00) |
+            return s->int_status | (sgi_mace_eth_fifo_info(s) &
+                    R_MACE_ETHERNET_INT_STATUS_RX_CLUSTER_READ_POINTER_MASK) |
                    ((uint64_t)s->tx_read << 16) |
                    ((uint64_t)s->rx_sequence << 25);
         case MACE_ETH_RX_FIFO_INFO:
@@ -745,10 +778,11 @@ static void sgi_mace_eth_write(void *opaque, hwaddr offset, uint64_t value,
                 value &= ~MACE_ETH_RX_ENABLE;
             }
             if ((s->dma_control & (MACE_ETH_TX_ENABLE | MACE_ETH_RX_ENABLE)) &&
-                ((value ^ s->dma_control) & 0x0c)) {
+                ((value ^ s->dma_control) & MACE_ETH_TX_RING_SIZE_MASK)) {
                 qemu_log_mask(LOG_GUEST_ERROR,
                               "sgi-mace-eth: live TX ring size change\n");
-                value = (value & ~UINT64_C(0x0c)) | (s->dma_control & 0x0c);
+                value = (value & ~MACE_ETH_TX_RING_SIZE_MASK) |
+                        (s->dma_control & MACE_ETH_TX_RING_SIZE_MASK);
             }
             if (!(value & MACE_ETH_TX_ENABLE)) {
                 s->tx_reinit_seen |= MACE_ETH_TX_REINIT_STOP;
@@ -799,18 +833,18 @@ static void sgi_mace_eth_write(void *opaque, hwaddr offset, uint64_t value,
             return;
         case MACE_ETH_TX_POINTER:
         case MACE_ETH_TX_POINTER_ALIAS:
-            if ((value & 0x1ff) >=
+            if ((value & MACE_ETH_TX_WRITE_MASK) >=
                 (64U << ((s->dma_control >> 2) & 3))) {
                 qemu_log_mask(LOG_UNIMP,
                               "sgi-mace-eth: TX pointer outside active ring\n");
                 return;
             }
-            s->tx_write = value & 0x1ff;
+            s->tx_write = value & MACE_ETH_TX_WRITE_MASK;
             sgi_mace_eth_tx_run(s);
             sgi_mace_eth_update_irq(s);
             return;
         case MACE_ETH_TX_BASE:
-            s->tx_base = value & UINT32_C(0xffffe000);
+            s->tx_base = value & R_MACE_ETHERNET_TX_RING_BASE_BASE_MASK;
             if (!(s->dma_control & MACE_ETH_TX_ENABLE) &&
                 (s->tx_reinit_seen & (MACE_ETH_TX_REINIT_STOP |
                                       MACE_ETH_TX_REINIT_RESET)) ==
@@ -822,7 +856,7 @@ static void sgi_mace_eth_write(void *opaque, hwaddr offset, uint64_t value,
             s->station = value & UINT64_C(0xffffffffffff);
             return;
         case MACE_ETH_SECONDARY_STATION:
-            s->secondary_station = value & UINT64_C(0xffffffffffff);
+            s->secondary_station = value & MACE_ETH_STATION_ALT_MASK;
             if (s->secondary_station) {
                 qemu_log_mask(LOG_UNIMP,
                               "sgi-mace-eth: secondary station filtering "
@@ -838,7 +872,7 @@ static void sgi_mace_eth_write(void *opaque, hwaddr offset, uint64_t value,
             }
             return;
         case MACE_ETH_RX_DELAY:
-            s->rx_delay = value & 0x3f;
+            s->rx_delay = value & R_MACE_ETHERNET_TIMER_COUNT_MASK;
             return;
         case MACE_ETH_TX_INT_ALIAS:
             s->dma_control = (s->dma_control & ~MACE_ETH_TX_INT_ENABLE) |
@@ -847,17 +881,17 @@ static void sgi_mace_eth_write(void *opaque, hwaddr offset, uint64_t value,
             sgi_mace_eth_update_irq(s);
             return;
         case MACE_ETH_RX_INT_ALIAS:
-            s->dma_control = (s->dma_control & ~UINT64_C(0x3f0)) |
-                             (value & UINT64_C(0x3f0));
+            s->dma_control = (s->dma_control & ~MACE_ETH_RX_INT_ALIAS_MASK) |
+                             (value & MACE_ETH_RX_INT_ALIAS_MASK);
             sgi_mace_eth_rx_retire(s);
             sgi_mace_eth_update_irq(s);
             return;
         case MACE_ETH_MDIO_DATA:
-            s->mdio_data = value & 0xffff;
+            s->mdio_data = value & R_MACE_ETHERNET_PHY_DATA_DATA_MASK;
             sgi_mace_eth_mdio_start(s, false);
             return;
         case MACE_ETH_MDIO_ADDRESS:
-            s->mdio_address = value & 0x3ff;
+            s->mdio_address = value & MACE_ETH_MDIO_ADDRESS_MASK;
             return;
         case MACE_ETH_MDIO_READ:
             sgi_mace_eth_mdio_start(s, true);
@@ -865,7 +899,8 @@ static void sgi_mace_eth_write(void *opaque, hwaddr offset, uint64_t value,
         case MACE_ETH_BACKOFF:
             qemu_log_mask(LOG_UNIMP,
                           "sgi-mace-eth: collision backoff seed 0x%" PRIx64
-                          " has no collision model\n", value & 0x7ff);
+                          " has no collision model\n",
+                          value & R_MACE_ETHERNET_BACKOFF_SEED_SEED_MASK);
             return;
         }
     }
@@ -904,7 +939,7 @@ static void sgi_mace_eth_reset_hold(Object *obj, ResetType type)
 {
     SGIMACEEthState *s = SGI_MACE_ETH(obj);
 
-    s->mac_control = MACE_ETH_REVISION | MACE_ETH_MAC_RESET;
+    s->mac_control = MACE_ETHERNET_MAC_CONTROL_RESET;
     s->dma_control = 0;
     s->rx_delay = 0;
     sgi_mace_eth_rx_cancel(s);
