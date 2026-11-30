@@ -54,6 +54,7 @@ test_mips64_timeouts = {
   # menu boots. The six tests took 219s together at host load near 190 and
   # 200s at load near 280; 900s is four times that.
   'origin300_prom' : 900,
+  'o2_prom_env' : 300,
   # One-processor Origin 200 PROM under record/replay: a record and replay
   # to the menu (20-30s each when measured on 2026-10-04), a partial
   # record with a seek, two more records and replays with the module-start
@@ -424,6 +425,10 @@ if is_variable('qemu_sgi_machine_init')
   tests_mips64_system_quick += ['sgi_manual_commands']
   test_mips64_system_extra_deps += {
     'sgi_manual_commands': qemu_sgi_machine_init,
+  }
+  tests_mips64_system_thorough += ['o2_prom_env']
+  test_mips64_system_extra_deps += {
+    'o2_prom_env': qemu_sgi_machine_init,
   }
 endif
 

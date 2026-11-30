@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * Initial IP27, IP30, IP35, Altix 350 and I/O PROM flash contents, over
+ * Initial IP27, IP30, IP35, Altix 350, O2 and I/O PROM flash contents, over
  * synthetic payloads: no SGI firmware bytes appear here. Offsets and values
  * are repeated as literals rather than taken from the header under test.
  *
@@ -481,6 +481,260 @@ static void test_altix350_refused(void)
     assert_altix_record(flash, 0x100, fits[0].name, fits[0].value);
 }
 
+#define O2_FLASH_SIZE   (512 * KiB)
+#define O2_DEFAULTS \
+    "AutoLoad=Yes|console=g|diskless=0|dbaud=9600|volume=80|sgilogo=y|" \
+    "monitor=h|TimeZone=PST8PDT|netaddr=192.0.2.1|crt_option=1"
+
+static const uint8_t o2_tag[4] = { 0x53, 0x48, 0x44, 0x52 };
+
+static uint32_t word_sum(const uint8_t *p, size_t len)
+{
+    uint32_t sum = 0;
+
+    for (size_t i = 0; i < len; i += 4) {
+        sum += ldl_be_p(p + i);
+    }
+    return sum;
+}
+
+/*
+ * Read the record at 0x4000 without the code under test: the strings joined
+ * with '|', or NULL if the magic, length or either zero-sum rule fails.
+ */
+static char *o2_decode(const uint8_t *flash)
+{
+    const uint8_t *rec = flash + 0x4000;
+    uint32_t length = ldl_be_p(rec + 0xc);
+    GString *out = g_string_new(NULL);
+    size_t at = 0x40;
+
+    if (memcmp(rec + 8, o2_tag, 4) || length < 0x44 || length > 0x400 ||
+        word_sum(rec, 0x40) || word_sum(rec + 0x40, length - 0x40)) {
+        g_string_free(out, true);
+        return NULL;
+    }
+    while (at < length - 4 && rec[at]) {
+        size_t n = strlen((const char *)rec + at);
+
+        g_string_append_printf(out, "%s%s", out->len ? "|" : "",
+                               (const char *)rec + at);
+        at += n + 1;
+    }
+    return g_string_free(out, false);
+}
+
+static void o2_set(uint8_t *flash, const SGIAltix350PromVariable *v, size_t n)
+{
+    g_assert_true(sgi_o2_prom_env_set(flash, O2_FLASH_SIZE, v, n,
+                                      &error_abort));
+}
+
+/*
+ * No record: the defaults, laid out as a PROM writes it. The checksum words
+ * are those of model-PROM records, so they check the rule, not the encoder.
+ */
+static void test_o2_env_layout(void)
+{
+    static const SGIAltix350PromVariable console_d = { "console", "d" };
+    g_autofree uint8_t *flash = g_malloc0(O2_FLASH_SIZE);
+    g_autofree char *seen = NULL;
+
+    memset(flash + 0x3fff, 0xa5, 1);
+    memset(flash + 0x4400, 0xa5, 1);
+    o2_set(flash, NULL, 0);
+    seen = o2_decode(flash);
+    g_assert_cmpstr(seen, ==, O2_DEFAULTS);
+    g_assert_cmpmem(flash + 0x4000, 0x10,
+                    "\0\0\0\0\0\0\0\0\x53\x48\x44\x52\0\0\x03\xf0", 0x10);
+    g_assert_cmpmem(flash + 0x4010, 4, "\x03\x04\0\0", 4);
+    g_assert_cmpstr((char *)flash + 0x4014, ==, "env");
+    g_assert_cmpstr((char *)flash + 0x4034, ==, "v1.0");
+    g_assert_cmphex((uint32_t)ldl_be_p(flash + 0x403c), ==, 0xce14138e);
+    g_assert_cmphex((uint32_t)ldl_be_p(flash + 0x43ec), ==, 0xc11fb2ba);
+    for (int i = 0x43f0; i < 0x4400; i++) {
+        g_assert_cmphex(flash[i], ==, 0xff);
+    }
+    g_assert_cmphex(flash[0x3fff], ==, 0xa5);
+    g_assert_cmphex(flash[0x4400], ==, 0xa5);
+
+    o2_set(flash, &console_d, 1);
+    g_free(seen);
+    seen = o2_decode(flash);
+    g_assert_cmpstr(seen, ==,
+                    "AutoLoad=Yes|console=d|diskless=0|dbaud=9600|volume=80|"
+                    "sgilogo=y|monitor=h|TimeZone=PST8PDT|netaddr=192.0.2.1|"
+                    "crt_option=1");
+    g_assert_cmphex((uint32_t)ldl_be_p(flash + 0x43ec), ==, 0xc122b2ba);
+}
+
+/* Replace in place, append new names in order, keep what is there, repeat. */
+static void test_o2_env_replace_add_keep(void)
+{
+    static const SGIAltix350PromVariable first[] = {
+        { "volume", "90" }, { "bootfile", "a b" }, { "console", "d" },
+        { "volume", "91" }, { "vol", "1" },
+    };
+    static const SGIAltix350PromVariable second = { "diskless", "1" };
+    g_autofree uint8_t *flash = g_malloc0(O2_FLASH_SIZE);
+    g_autofree uint8_t *again = g_malloc(O2_FLASH_SIZE);
+    g_autofree char *seen = NULL;
+
+    o2_set(flash, first, G_N_ELEMENTS(first));
+    seen = o2_decode(flash);
+    g_assert_cmpstr(seen, ==,
+                    "AutoLoad=Yes|console=d|diskless=0|dbaud=9600|volume=91|"
+                    "sgilogo=y|monitor=h|TimeZone=PST8PDT|netaddr=192.0.2.1|"
+                    "crt_option=1|bootfile=a b|vol=1");
+
+    /* A second run keeps the first run's variables and is repeatable. */
+    memcpy(again, flash, O2_FLASH_SIZE);
+    o2_set(flash, first, G_N_ELEMENTS(first));
+    g_assert_cmpmem(flash, O2_FLASH_SIZE, again, O2_FLASH_SIZE);
+    o2_set(flash, &second, 1);
+    g_free(seen);
+    seen = o2_decode(flash);
+    g_assert_cmpstr(seen, ==,
+                    "AutoLoad=Yes|console=d|diskless=1|dbaud=9600|volume=91|"
+                    "sgilogo=y|monitor=h|TimeZone=PST8PDT|netaddr=192.0.2.1|"
+                    "crt_option=1|bootfile=a b|vol=1");
+}
+
+/* A record whose body or header checksum fails is what the PROM replaces. */
+static void test_o2_env_corrupt_record(void)
+{
+    static const SGIAltix350PromVariable console_d = { "console", "d" };
+    static const SGIAltix350PromVariable volume = { "volume", "90" };
+    static const int flips[] = { 0x4048, 0x4012 };
+    g_autofree uint8_t *flash = g_malloc0(O2_FLASH_SIZE);
+
+    for (size_t i = 0; i < G_N_ELEMENTS(flips); i++) {
+        g_autofree char *seen = NULL;
+
+        o2_set(flash, &console_d, 1);
+        flash[flips[i]] ^= 1;
+        g_assert_null(o2_decode(flash));
+        o2_set(flash, &volume, 1);
+        seen = o2_decode(flash);
+        g_assert_cmpstr(seen, ==,
+                        "AutoLoad=Yes|console=g|diskless=0|dbaud=9600|"
+                        "volume=90|sgilogo=y|monitor=h|TimeZone=PST8PDT|"
+                        "netaddr=192.0.2.1|crt_option=1");
+    }
+}
+
+/* A checksummed 0x400-form record at 0x4000 holding @body. */
+static void o2_record(uint8_t *flash, const void *body, size_t len)
+{
+    uint8_t *rec = flash + 0x4000;
+
+    memset(rec, 0, 0x400);
+    memcpy(rec + 8, o2_tag, 4);
+    stl_be_p(rec + 0xc, 0x400);
+    memcpy(rec + 0x10, "\x03\x03\0\0env", 8);
+    memcpy(rec + 0x34, "1.0", 3);
+    stl_be_p(rec + 0x3c, -word_sum(rec, 0x3c));
+    memcpy(rec + 0x40, body, len);
+    stl_be_p(rec + 0x3fc, -word_sum(rec + 0x40, 0x3bc));
+}
+
+/* A record the image already carries, in the 0x400 form, is kept. */
+static void test_o2_env_existing_record(void)
+{
+    static const SGIAltix350PromVariable console_d = { "console", "d" };
+    g_autofree uint8_t *flash = g_malloc0(O2_FLASH_SIZE);
+    g_autofree char *seen = NULL;
+    const char body[] = "netaddr=10.0.0.9\0volume=7";
+
+    o2_record(flash, body, sizeof(body));
+    seen = o2_decode(flash);
+    g_assert_cmpstr(seen, ==, "netaddr=10.0.0.9|volume=7");
+
+    o2_set(flash, &console_d, 1);
+    g_free(seen);
+    seen = o2_decode(flash);
+    g_assert_cmpstr(seen, ==, "netaddr=10.0.0.9|volume=7|console=d");
+}
+
+/* A valid record with no variables, as the PROM seed holds, gets defaults. */
+static void test_o2_env_empty_record(void)
+{
+    static const SGIAltix350PromVariable console_d = { "console", "d" };
+    g_autofree uint8_t *flash = g_malloc0(O2_FLASH_SIZE);
+    g_autofree char *seen = NULL;
+
+    o2_record(flash, "", 0);
+    seen = o2_decode(flash);
+    g_assert_cmpstr(seen, ==, "");
+
+    o2_set(flash, &console_d, 1);
+    g_free(seen);
+    seen = o2_decode(flash);
+    g_assert_cmpstr(seen, ==,
+                    "AutoLoad=Yes|console=d|diskless=0|dbaud=9600|volume=80|"
+                    "sgilogo=y|monitor=h|TimeZone=PST8PDT|netaddr=192.0.2.1|"
+                    "crt_option=1");
+}
+
+/* A checksummed record whose last string runs into the checksum word is bad. */
+static void test_o2_env_unterminated(void)
+{
+    static const SGIAltix350PromVariable volume = { "volume", "90" };
+    g_autofree uint8_t *flash = g_malloc0(O2_FLASH_SIZE);
+    g_autofree char *body = g_strnfill(0x3bc, 'x');
+    g_autofree char *seen = NULL;
+
+    o2_record(flash, body, 0x3bc);
+    o2_set(flash, &volume, 1);
+    seen = o2_decode(flash);
+    g_assert_cmpstr(seen, ==,
+                    "AutoLoad=Yes|console=g|diskless=0|dbaud=9600|volume=90|"
+                    "sgilogo=y|monitor=h|TimeZone=PST8PDT|netaddr=192.0.2.1|"
+                    "crt_option=1");
+}
+
+static void test_o2_env_refused(void)
+{
+    static const SGIAltix350PromVariable bad[] = {
+        { "", "d" }, { "con=sole", "d" }, { "con sole", "d" },
+        { "console", "d\n" }, { "console", "\xc3\xa9" }, { "con-sole", "d" },
+    };
+    g_autofree uint8_t *flash = g_malloc(O2_FLASH_SIZE);
+    g_autofree uint8_t *untouched = g_malloc(O2_FLASH_SIZE);
+    g_autofree char *big = g_strnfill(0x3ac, 'x');
+    SGIAltix350PromVariable too_big = { "big", big };
+    size_t fits;
+    Error *err = NULL;
+
+    memset(untouched, 0xa5, O2_FLASH_SIZE);
+    memcpy(flash, untouched, O2_FLASH_SIZE);
+    for (size_t i = 0; i < G_N_ELEMENTS(bad); i++) {
+        g_assert_false(sgi_o2_prom_variable_check(&bad[i], &err));
+        error_free_or_abort(&err);
+        g_assert_false(sgi_o2_prom_env_set(flash, O2_FLASH_SIZE, &bad[i], 1,
+                                           &err));
+        error_free_or_abort(&err);
+    }
+    /* A record that cannot hold the defaults and the new text is refused. */
+    g_assert_false(sgi_o2_prom_env_set(flash, O2_FLASH_SIZE, &too_big, 1,
+                                       &err));
+    error_free_or_abort(&err);
+    g_assert_false(sgi_o2_prom_env_set(flash, O2_FLASH_SIZE - 1, NULL, 0,
+                                       &err));
+    error_free_or_abort(&err);
+    g_assert_cmpmem(flash, O2_FLASH_SIZE, untouched, O2_FLASH_SIZE);
+
+    /* One byte over the room left is refused, the longest that fits taken. */
+    fits = 0x3ac - strlen(O2_DEFAULTS) - 1 - strlen("big=") - 1 - 1;
+    big[fits + 1] = '\0';
+    g_assert_false(sgi_o2_prom_env_set(flash, O2_FLASH_SIZE, &too_big, 1,
+                                       &err));
+    error_free_or_abort(&err);
+    big[fits] = '\0';
+    g_assert_true(sgi_o2_prom_env_set(flash, O2_FLASH_SIZE, &too_big, 1,
+                                      &error_abort));
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -500,5 +754,17 @@ int main(int argc, char **argv)
                     test_altix350_no_variables);
     g_test_add_func("/sgi-initial-flash/altix350-refused",
                     test_altix350_refused);
+    g_test_add_func("/sgi-initial-flash/o2-env-layout", test_o2_env_layout);
+    g_test_add_func("/sgi-initial-flash/o2-env-replace-add-keep",
+                    test_o2_env_replace_add_keep);
+    g_test_add_func("/sgi-initial-flash/o2-env-corrupt-record",
+                    test_o2_env_corrupt_record);
+    g_test_add_func("/sgi-initial-flash/o2-env-existing-record",
+                    test_o2_env_existing_record);
+    g_test_add_func("/sgi-initial-flash/o2-env-empty-record",
+                    test_o2_env_empty_record);
+    g_test_add_func("/sgi-initial-flash/o2-env-unterminated",
+                    test_o2_env_unterminated);
+    g_test_add_func("/sgi-initial-flash/o2-env-refused", test_o2_env_refused);
     return g_test_run();
 }

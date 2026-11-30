@@ -899,6 +899,7 @@ tests/functional/mips64/test_mgras_matrix_si_t.py
 tests/functional/mips64/test_mgras_matrix_ssi.py
 tests/functional/mips64/test_mips_tlb_performance.py
 tests/functional/mips64/test_mips_tlb_replacement.py
+tests/functional/mips64/test_o2_prom_env.py
 tests/functional/mips64/test_octane_flash_execution.py
 tests/functional/mips64/test_onyx2_deskside_prom.py
 tests/functional/mips64/test_onyx2_rack_prom.py

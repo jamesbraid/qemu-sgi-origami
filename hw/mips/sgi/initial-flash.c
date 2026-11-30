@@ -296,3 +296,158 @@ bool sgi_altix350_initial_flash(uint8_t *flash, size_t flash_size,
     memcpy(flash + SGI_ALTIX350_FIRMWARE_OFFSET, firmware, firmware_size);
     return true;
 }
+
+/*
+ * Header, NAME=VALUE strings, padding and a last checksum word; header
+ * and body each sum to zero as big-endian words (inferred from model runs).
+ */
+static const uint8_t sgi_o2_env_tag[4] = { 0x53, 0x48, 0x44, 0x52 };
+#define SGI_O2_ENV_HEADER   0x40
+#define SGI_O2_ENV_STRINGS  (SGI_O2_ENV_LENGTH - SGI_O2_ENV_HEADER - 4)
+
+static const char *const sgi_o2_env_defaults[] = {
+    "AutoLoad=Yes", "console=g", "diskless=0", "dbaud=9600", "volume=80",
+    "sgilogo=y", "monitor=h", "TimeZone=PST8PDT", "netaddr=192.0.2.1",
+    "crt_option=1",
+};
+
+static uint32_t sgi_o2_env_sum(const uint8_t *p, size_t len)
+{
+    uint32_t sum = 0;
+
+    for (size_t i = 0; i < len; i += 4) {
+        sum += ldl_be_p(p + i);
+    }
+    return sum;
+}
+
+bool sgi_o2_prom_variable_check(const SGIAltix350PromVariable *variable,
+                                Error **errp)
+{
+    const char *c;
+
+    if (!variable->name[0]) {
+        error_setg(errp, "a PROM variable needs a name");
+        return false;
+    }
+    for (c = variable->name; *c; c++) {
+        if (!g_ascii_isalnum(*c) && *c != '_') {
+            error_setg(errp, "PROM variable name '%s' must be letters, "
+                       "digits and '_'", variable->name);
+            return false;
+        }
+    }
+    for (c = variable->value; *c; c++) {
+        if ((unsigned char)*c < 0x20 || (unsigned char)*c > 0x7e) {
+            error_setg(errp, "the value of PROM variable '%s' must be "
+                       "printable ASCII", variable->name);
+            return false;
+        }
+    }
+    return true;
+}
+
+/* The strings of the valid record at @rec, or NULL if it is not one. */
+static GPtrArray *sgi_o2_env_read(const uint8_t *rec)
+{
+    uint32_t length = ldl_be_p(rec + 0xc);
+    GPtrArray *vars;
+    size_t at = SGI_O2_ENV_HEADER;
+
+    if (memcmp(rec + 8, sgi_o2_env_tag, 4) || memcmp(rec + 0x14, "env", 4) ||
+        length < SGI_O2_ENV_HEADER + 4 || length > SGI_O2_ENV_SPAN ||
+        (length & 3) || sgi_o2_env_sum(rec, SGI_O2_ENV_HEADER) ||
+        sgi_o2_env_sum(rec + SGI_O2_ENV_HEADER, length - SGI_O2_ENV_HEADER)) {
+        return NULL;
+    }
+    vars = g_ptr_array_new_with_free_func(g_free);
+    while (at < length - 4 && rec[at]) {
+        size_t n = strnlen((const char *)rec + at, length - 4 - at);
+
+        if (at + n == length - 4) {
+            g_ptr_array_free(vars, true);
+            return NULL;
+        }
+        g_ptr_array_add(vars, g_strdup((const char *)rec + at));
+        at += n + 1;
+    }
+    return vars;
+}
+
+/* Replace @variable's entry in place, or add it last. */
+static void sgi_o2_env_put(GPtrArray *vars,
+                           const SGIAltix350PromVariable *variable)
+{
+    size_t n = strlen(variable->name);
+    char *text = g_strdup_printf("%s=%s", variable->name, variable->value);
+
+    for (guint i = 0; i < vars->len; i++) {
+        const char *have = g_ptr_array_index(vars, i);
+
+        if (!strncmp(have, variable->name, n) && have[n] == '=') {
+            g_free(vars->pdata[i]);
+            vars->pdata[i] = text;
+            return;
+        }
+    }
+    g_ptr_array_add(vars, text);
+}
+
+bool sgi_o2_prom_env_set(uint8_t *flash, size_t flash_size,
+                         const SGIAltix350PromVariable *variables,
+                         size_t n_variables, Error **errp)
+{
+    uint8_t *rec = flash + SGI_O2_ENV_OFFSET;
+    g_autoptr(GPtrArray) vars = NULL;
+    size_t used = 1, at = SGI_O2_ENV_HEADER;
+    guint i;
+
+    if (flash_size != SGI_O2_FLASH_SIZE) {
+        error_setg(errp, "the O2 flash must be %d bytes, got %zu",
+                   SGI_O2_FLASH_SIZE, flash_size);
+        return false;
+    }
+    for (i = 0; i < n_variables; i++) {
+        if (!sgi_o2_prom_variable_check(&variables[i], errp)) {
+            return false;
+        }
+    }
+    vars = sgi_o2_env_read(rec);
+    if (!vars || !vars->len) {
+        if (vars) {
+            g_ptr_array_free(vars, true);
+        }
+        vars = g_ptr_array_new_with_free_func(g_free);
+        for (i = 0; i < G_N_ELEMENTS(sgi_o2_env_defaults); i++) {
+            g_ptr_array_add(vars, g_strdup(sgi_o2_env_defaults[i]));
+        }
+    }
+    for (i = 0; i < n_variables; i++) {
+        sgi_o2_env_put(vars, &variables[i]);
+    }
+    for (i = 0; i < vars->len; i++) {
+        used += strlen(g_ptr_array_index(vars, i)) + 1;
+    }
+    if (used > SGI_O2_ENV_STRINGS) {
+        error_setg(errp, "the PROM variables need %zu bytes; the "
+                   "environment record holds %d", used, SGI_O2_ENV_STRINGS);
+        return false;
+    }
+
+    memset(rec, 0, SGI_O2_ENV_LENGTH);
+    memset(rec + SGI_O2_ENV_LENGTH, 0xff, SGI_O2_ENV_SPAN - SGI_O2_ENV_LENGTH);
+    memcpy(rec + 8, sgi_o2_env_tag, 4);
+    stl_be_p(rec + 0xc, SGI_O2_ENV_LENGTH);
+    memcpy(rec + 0x10, "\x03\x04\0\0env", 7);
+    memcpy(rec + 0x34, "v1.0", 4);
+    stl_be_p(rec + 0x3c, -sgi_o2_env_sum(rec, 0x3c));
+    for (i = 0; i < vars->len; i++) {
+        const char *text = g_ptr_array_index(vars, i);
+
+        strcpy((char *)rec + at, text);
+        at += strlen(text) + 1;
+    }
+    stl_be_p(rec + SGI_O2_ENV_LENGTH - 4,
+             -sgi_o2_env_sum(rec + SGI_O2_ENV_HEADER, SGI_O2_ENV_STRINGS));
+    return true;
+}

@@ -506,6 +506,53 @@ At reset the processor fetches from ``0xbfc00000``, the uncached view of
 the flash. What happens next depends on the image. The qtests run
 synthetic images only.
 
+.. _sgi-ip32-prom-environment:
+
+PROM environment
+================
+
+The stock 4.18 PROM keeps its environment variables (``console``, ``volume``
+and the rest) in the flash array, not in the DS1685's RAM, in a record at
+flash offset ``0x4000``; that the PROM does so on a physical O2 is *inferred*
+from runs of the PROM on this model. The evidence is in the Origami
+repository's research note on the O2 PROM environment (commit
+``eaff748fc08``).
+
+- The record is a 64-byte header, then ``NAME=value`` strings, each ending in
+  a NUL, an empty string, zero padding and a last 32-bit word. The header is
+  eight zero bytes, a 4-byte record tag, the record length, four meta bytes,
+  the name ``env``, a version text and a header checksum word at ``0x403c``.
+  The record in the O2 seed image (sha256 ``8c1898c1a2288f51...``, offset
+  ``0x4000``) has this layout with length ``0x400`` and no strings, a
+  *software expectation*. The PROM wrote length ``0x3f0``, meta bytes
+  ``03 04 00 00`` and version ``v1.0`` in every model run, and the model
+  writes that form, an *approximation*. What the meta bytes mean and why the
+  length differs are *unknown*.
+- Header and body each sum to zero as big-endian 32-bit words, so each
+  checksum word is the negated sum of the words before it. This holds on the
+  four records of the seed image and on four records the PROM wrote in model
+  runs, and the PROM replaces a record that fails it with its defaults; the
+  rule is *inferred*.
+- The model's defaults are ``AutoLoad=Yes``, ``console=g``, ``diskless=0``,
+  ``dbaud=9600``, ``volume=80``, ``sgilogo=y``, ``monitor=h``,
+  ``TimeZone=PST8PDT``, ``netaddr=192.0.2.1`` and ``crt_option=1``, in that
+  order, an *approximation*; a factory O2's defaults are *unknown*. ``eaddr``
+  and the other values the PROM reads from the identity chip are not in the
+  record, a *software expectation*.
+
+``qemu-sgi-machine-init --prom-variable NAME=VALUE`` writes this record into
+``node0-flash`` (:doc:`/tools/qemu-sgi-machine-init`): the variables of the
+record the image already holds if it is valid and has some, else the
+defaults, with each requested one replaced in place or added last. It writes
+the form above (length ``0x3f0``, the last 16 bytes of the 1 KiB span erased)
+and leaves every other flash byte alone. The result is an *approximation*
+until it is checked against a flash from a physical O2. The flash-state
+record starts as zeroes, so the machine skips its digest check; a flash
+edited some other way must have its digest refreshed or the record zeroed.
+Writing a variable changes the flash, so a machine whose
+``rom-at29c040a-protection`` is on cannot be set from the :term:`Command
+Monitor`.
+
 .. _sgi-ip32-storage:
 
 Storage, network and serial
@@ -741,7 +788,8 @@ The machine differs from these. These are model limits:
 Model limits
 ============
 
-- No stock PROM run or operating system boot is tested in this tree.
+- No operating system boot is tested in this tree. The one stock PROM run is
+  ``tests/functional/mips64/test_o2_prom_env.py``, which needs the image.
 - VICE, the parallel port, USB, and the camera and video inputs are not
   fitted. The PCI option slot takes one card (:ref:`sgi-ip32-pci-slot`).
 - Memory is a count of equal banks, all 128 MiB or all 32 MiB; mixed
@@ -777,6 +825,11 @@ Tests
   and the DS1685 backends and silicon serial.
 - ``tests/qtest/sgi-o2-rom-test.c``: the flash window and synthetic
   images.
+- ``tests/unit/test-sgi-initial-flash.c`` and ``tests/unit/test-sgi-machine-init.c``:
+  the PROM environment record's layout, checksums and refusals.
+- ``tests/functional/mips64/test_o2_prom_env.py``: the stock PROM, on a flash
+  made with ``--prom-variable console=d``, prints on the serial line, and on
+  one without it draws on the graphics head and prints no banner.
 - ``tests/qtest/o2-r10k-scache-reset-test.c``: the secondary cache
   selection after a CPU reset.
 - ``tests/qtest/o2-little-endian-test.c``: a flash image run by a

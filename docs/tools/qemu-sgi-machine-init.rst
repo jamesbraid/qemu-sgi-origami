@@ -72,11 +72,17 @@ Options
 
 .. option:: -e NAME=VALUE, --prom-variable NAME=VALUE
 
-  Set a PROM variable in an Altix 350 flash, for example ``NoACPIIO=1``.
-  It may be given more than once, and variables are stored in the order
-  given. A name is at most 14 bytes and a value at most 47. A selection
-  whose flash holds no PROM variables refuses it; only ``altix350`` takes
-  it.
+  Set a PROM variable in an Altix 350 or O2 flash, for example
+  ``NoACPIIO=1`` or ``console=d``. It may be given more than once.
+  An Altix 350 stores its variables in the order given, a name at most 14
+  bytes and a value at most 47. An O2 flash holds one environment record,
+  which the tool rewrites: the record's variables, or the PROM's defaults if
+  the image has none, with each variable replaced in place or added last. An
+  O2 name is letters, digits and ``_``, a value printable ASCII, and the
+  variables together must fit the record's 940 bytes, which an image whose
+  record already holds more is refused for too. A selection whose
+  flash holds no PROM variables refuses the option; only ``altix350``,
+  ``o2`` and ``o2plus`` take it.
 
 .. option:: --skip-fsync
 
@@ -109,7 +115,9 @@ Each store starts from one of these:
   first PROM position and the blank-media label in its second, with the mode
   word and clock of the processor the selection fits. Octane boot flash
   holds the image followed by erased bytes. The O2's flash array is the
-  image. An Altix 350's 8 MiB flash holds the 6 MiB firmware at
+  image, with its PROM environment record rewritten when
+  ``--prom-variable`` is given (the O2 machine page's *PROM environment*
+  section). An Altix 350's 8 MiB flash holds the 6 MiB firmware at
   ``0x200000``, a variable header and the ``--prom-variable`` records
   below it, and erased bytes elsewhere; the layout is in the Altix 350
   machine page's *PROM flash* section.
