@@ -532,14 +532,28 @@ does not exist is an exception
 (:src:`idt-r30xx-software-reference-1.0 pages 1-4 and 4-1`,
 *established*). The instructions the manual lists are in its appendices A
 to C. An opcode a MIPS I processor does not have takes the reserved
-instruction exception: the MIPS II branch-likely forms, ``LL`` and ``SC``,
-the trap and conditional-move instructions, ``SYNC``, ``CACHE``, ``PREF``,
-SPECIAL2 and SPECIAL3, the 64-bit loads, stores and arithmetic, ``ERET``,
-``WAIT`` and the TLB invalidate and debug instructions (*inferred*: the
+instruction exception: the MIPS II branch-likely forms other than
+``BGEZL`` (below), ``LL`` and ``SC``, the trap and conditional-move
+instructions, ``SYNC``, ``CACHE``, ``PREF``, SPECIAL2 and SPECIAL3, the
+64-bit loads, stores and arithmetic, ``ERET``, ``WAIT`` and the TLB
+invalidate and debug instructions (*inferred*: the
 manual lists none of them). Coprocessor 0 accepts only MFC0, MTC0, TLBR,
 TLBWI, TLBWR, TLBP and RFE (pages A-6, A-22 and C-1, *established*). RFE
 and the TLB instructions are coprocessor unusable in user mode unless CU0
 is set (pages 3-5 and C-2 to C-6, *established*).
+
+``BGEZL`` is the exception. The runtime linker of the shipped IRIX 5.3
+install image, which has no registry entry, loads -2 into a register at
+run-time address ``0x0fb984b8`` and runs ``BGEZL`` at ``0x0fb984bc`` with an
+``ADDI`` of 1 in its delay slot and another after it. It takes its
+``LL``/``SC`` path only when the register ends up nonzero, that is when the
+slot was annulled, and a MIPS I chip cannot run that path. The 5.3 kernel
+delivers a reserved-instruction trap on this word to the program as SIGILL
+and does not emulate it. The linker's code therefore needs the chip to run the
+word as a plain branch (*software expectation*). The model runs it as
+``BGEZ``: no trap, and a delay slot that always executes
+(*approximation*). Which other undefined ``REGIMM`` encodings the chip
+accepts is *unknown*; they stay reserved (*inferred*).
 
 .. _sgi-r3000-hazards:
 
