@@ -156,6 +156,24 @@ bool sgi_altix350_initial_flash(uint8_t *flash, size_t flash_size,
                                 const SGIAltix350PromVariable *variables,
                                 size_t n_variables, Error **errp);
 
+/* O2 PROM environment: a checksummed flash record, as the PROM writes it. */
+#define SGI_O2_FLASH_SIZE       0x80000
+#define SGI_O2_ENV_OFFSET       0x4000
+#define SGI_O2_ENV_SPAN         0x400   /* four 256-byte flash sectors */
+#define SGI_O2_ENV_LENGTH       0x3f0
+
+/* Whether @variable's name and value suit the record; sets @errp if not. */
+bool sgi_o2_prom_variable_check(const SGIAltix350PromVariable *variable,
+                                Error **errp);
+
+/*
+ * Rewrite the O2 environment record in @flash with @variables replaced or
+ * appended; false, @errp set and @flash untouched on an unusable argument.
+ */
+bool sgi_o2_prom_env_set(uint8_t *flash, size_t flash_size,
+                         const SGIAltix350PromVariable *variables,
+                         size_t n_variables, Error **errp);
+
 /* The BASEIO and GIGAchannel I/O PROM flash part. */
 #define SGI_IO6_FLASH_SIZE  0x100000
 

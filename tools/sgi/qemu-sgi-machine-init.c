@@ -62,7 +62,7 @@ static void usage(FILE *out)
             "  -i, --io-prom FILE     the BASEIO or GIGAchannel I/O PROM image\n"
             "  -e, --prom-variable NAME=VALUE\n"
             "                         set a PROM variable in an Altix 350 "
-            "flash; repeatable\n"
+            "or O2 flash; repeatable\n"
             "      --skip-fsync       do not fsync the files or directories; "
             "for\n"
             "                         throwaway directories\n"
@@ -233,15 +233,18 @@ static bool check_inputs(const SGIModelOffering *offering,
     }
     if (inputs->n_variables) {
         const SGIModelInitInput *boot = find_input(offering, "boot-prom");
+        bool o2 = boot && boot->kind == SGI_MODEL_INIT_INPUT_KIND_IP32_PROM;
 
-        if (!boot || boot->kind != SGI_MODEL_INIT_INPUT_KIND_ALTIX350_PROM) {
+        if (!o2 && (!boot ||
+                    boot->kind != SGI_MODEL_INIT_INPUT_KIND_ALTIX350_PROM)) {
             error_setg(errp, "%s takes no --prom-variable",
                        offering->machine_options);
             return false;
         }
         for (i = 0; i < inputs->n_variables; i++) {
-            if (!sgi_altix350_prom_variable_check(&inputs->variables[i],
-                                                  errp)) {
+            if (!(o2 ? sgi_o2_prom_variable_check(&inputs->variables[i], errp)
+                     : sgi_altix350_prom_variable_check(&inputs->variables[i],
+                                                        errp))) {
                 return false;
             }
         }
@@ -483,6 +486,10 @@ static void build_item(const SGIModelStorageItem *item,
     case SGI_MODEL_INIT_INPUT_KIND_IP32_PROM:
         g_assert(length == item->size);
         memcpy(buf, data, length);
+        if (inputs->n_variables) {
+            sgi_o2_prom_env_set(buf, item->size, inputs->variables,
+                                inputs->n_variables, &error_abort);
+        }
         break;
     case SGI_MODEL_INIT_INPUT_KIND_ALTIX350_PROM:
         sgi_altix350_initial_flash(buf, item->size, data, length,
@@ -726,6 +733,17 @@ static bool create_machine(const SGIModelOffering *offering,
             return false;
         }
         g_hash_table_insert(images, (gpointer)name, image);
+        /* Refuse variables the record cannot hold before a file is made. */
+        if (input->kind == SGI_MODEL_INIT_INPUT_KIND_IP32_PROM &&
+            inputs->n_variables) {
+            g_autofree uint8_t *probe = g_memdup2(
+                g_bytes_get_data(image->payload, NULL), item->size);
+
+            if (!sgi_o2_prom_env_set(probe, item->size, inputs->variables,
+                                     inputs->n_variables, errp)) {
+                return false;
+            }
+        }
         /*
          * A Bedrock machine takes only a payload of exactly its node's
          * PROM size as -bios; build no flash it could not have built.

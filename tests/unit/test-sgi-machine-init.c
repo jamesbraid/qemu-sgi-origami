@@ -933,6 +933,66 @@ static void test_o2(void)
     }
 }
 
+/* The O2 flash with --prom-variable: the record at 0x4000, the rest kept. */
+static void test_o2_prom_variable(void)
+{
+    static const char *const machines[] = { "o2", "o2plus" };
+
+    for (size_t i = 0; i < ARRAY_SIZE(machines); i++) {
+        g_autofree char *dir = scratch_path("o2-variable");
+        g_autofree uint8_t *flash = NULL;
+        ToolRun run = run_tool("--machine", machines[i], "--boot-prom", o2_prom,
+                               "--prom-variable", "console=d",
+                               "--prom-variable", "volume=90", dir, NULL);
+        const uint8_t *rec;
+        uint32_t sum = 0;
+        gsize size;
+
+        g_assert_true(run_succeeded(&run));
+        tool_run_clear(&run);
+        flash = read_store(dir, "node0-flash", &size);
+        g_assert_cmpuint(size, ==, O2_PROM_SIZE);
+        rec = flash + 0x4000;
+        g_assert_cmpmem(rec + 8, 4, "\x53\x48\x44\x52", 4);
+        for (size_t at = 0; at < 0x3f0; at += 4) {
+            sum += ldl_be_p(rec + at);
+            if (at == 0x3c) {
+                g_assert_cmphex(sum, ==, 0);
+                sum = 0;
+            }
+        }
+        g_assert_cmphex(sum, ==, 0);
+        g_assert_cmpstr((char *)rec + 0x40, ==, "AutoLoad=Yes");
+        g_assert_cmpstr((char *)rec + 0x4d, ==, "console=d");
+        g_assert_cmpstr((char *)rec + 0x6d, ==, "volume=90");
+        for (size_t offset = 0; offset < size; offset++) {
+            if (offset < 0x4000 || offset >= 0x4400) {
+                g_assert_cmphex(flash[offset], ==,
+                                (uint8_t)(0x31 + offset * 7));
+            }
+        }
+        assert_zero_store(dir, "node0-flash-state");
+        remove_tree(dir);
+    }
+}
+
+/* A bad variable or an unfit record is refused before anything is made. */
+static void test_o2_prom_variable_refused(void)
+{
+    g_autofree char *dir = scratch_path("o2-variable-refused");
+    g_autofree char *big = g_strdup_printf("big=%01000d", 0);
+    const char *const bad[] = { "bad name=1", "=1", "console=d\n", big };
+    ToolRun run;
+
+    for (size_t i = 0; i < ARRAY_SIZE(bad); i++) {
+        run = run_tool("--machine", "o2", "--boot-prom", o2_prom,
+                       "--prom-variable", bad[i], dir, NULL);
+        assert_refused(&run, "PROM variable");
+        tool_run_clear(&run);
+        g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
+    }
+}
+
 /* An O2 PROM of any other size is refused, and nothing is created. */
 static void test_o2_prom_size(void)
 {
@@ -1299,6 +1359,10 @@ int main(int argc, char **argv)
                     test_population_refused);
     g_test_add_func("/sgi-machine-init/population-named-twice",
                     test_population_named_twice);
+    g_test_add_func("/sgi-machine-init/o2-prom-variable",
+                    test_o2_prom_variable);
+    g_test_add_func("/sgi-machine-init/o2-prom-variable-refused",
+                    test_o2_prom_variable_refused);
     g_test_add_func("/sgi-machine-init/ip35-prom-size", test_ip35_prom_size);
     g_test_add_func("/sgi-machine-init/altix350", test_altix350);
     g_test_add_func("/sgi-machine-init/altix350-prom-size",
