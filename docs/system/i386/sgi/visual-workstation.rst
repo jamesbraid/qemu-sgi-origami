@@ -20,8 +20,11 @@ running pages.
 .. seealso::
 
    Chip pages: :ref:`sgi-visws-cobalt`, :ref:`sgi-visws-lithium`,
-   :ref:`sgi-visws-arsenic`, :ref:`sgi-visws-video-io`,
-   :ref:`sgi-visws-jack`, :ref:`sgi-visws-ieee1394`.
+   :ref:`sgi-visws-arsenic`, :ref:`sgi-visws-rendering-engine`,
+   :ref:`sgi-visws-video-io`, :ref:`sgi-visws-jack`,
+   :ref:`sgi-visws-ieee1394`. Option cards: :ref:`sgi-visws-da1100`,
+   :ref:`sgi-visws-qlogic-isp1080` and the SD1100 section of
+   :ref:`sgi-visws-jack` (:ref:`sgi-visws-sd1100`).
 
 .. _sgi-visws-sources:
 
@@ -516,7 +519,9 @@ device (*inferred*, because the guides list no SCSI port). The PROM binds a
 SCSI driver only to a QLogic ISP1080 (see "Boot devices"). The model has no
 SCSI controller by default; :ref:`sgi-visws-qlogic-isp1080` is added with
 ``-device``. The DA1100 digital audio card is an option card too
-(:ref:`sgi-visws-da1100`).
+(:ref:`sgi-visws-da1100`). The 540's SD1100 serial digital video board is not
+a PCI card, and the model gives only its input expander's byte
+(:ref:`sgi-visws-sd1100`).
 
 IEEE 1394 is not found by the Windows driver by scanning PCI (*software
 expectation*). Where the 1394 controller sits is *unknown*. The model has a
