@@ -29,6 +29,7 @@ pub fn bad_blend_function(func: u64) -> bool {
 pub const ONE: i64 = 7905;
 const DENOMINATOR: i64 = ONE * ONE;
 
+// An approximation: the chip's matrix is unknown (manual page, "Dither").
 const DITHER_RANK: [[i64; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
 
 /// Mirror of `CrimeTriangleOutput` in `hw/mips/sgi/crime-engine-rust.h`.

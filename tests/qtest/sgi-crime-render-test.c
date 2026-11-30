@@ -137,6 +137,40 @@ static void test_fill_color_index_16(void)
     qtest_quit(s);
 }
 
+/* A color index is not dithered: the bit changes no stored byte. */
+static void test_fill_color_index_dither(void)
+{
+    static const unsigned modes[] = { 0x000, 0x100, 0x104 };
+    uint8_t bytes[2][8];
+
+#ifdef TESTS_CRIME_QTEST_SHIM_H
+    shim_unsupported("the frozen reference refuses dither on an index");
+#endif
+    for (unsigned m = 0; m < ARRAY_SIZE(modes); m++) {
+        bool drew = false;
+
+        for (unsigned dither = 0; dither < 2; dither++) {
+            QTestState *s = start();
+
+            tile(s, 0, 0, 3);
+            qtest_memset(s, 0x30000, 0x5c, sizeof(bytes[0]));
+            setup(s, modes[m], false);
+            qtest_writel(s, DE + 0x18, 0xf8 | dither << 8);
+            qtest_writel(s, DE + 0xd0, 0x1234abcd);
+            qtest_writel(s, DE + 0x70, xy(1, 0));
+            qtest_writel(s, DE + 0x74, xy(2, 0));
+            qtest_writel(s, DE + 0x874, xy(2, 0));
+            qtest_memread(s, 0x30000, bytes[dither], sizeof(bytes[0]));
+            qtest_quit(s);
+        }
+        g_assert_cmpmem(bytes[0], sizeof(bytes[0]), bytes[1], sizeof(bytes[1]));
+        for (unsigned i = 0; i < sizeof(bytes[0]); i++) {
+            drew |= bytes[0][i] != 0x5c;
+        }
+        g_assert_true(drew);
+    }
+}
+
 static void test_indexed_word_regression(void)
 {
     QTestState *s = start();
@@ -2458,7 +2492,7 @@ static void test_stipple_invalid(void)
     for (unsigned flag = 0; flag < 4; flag++) {
         Shape bad = shape_default();
 
-        bad.draw |= flag == 0 ? 0x200000 : flag == 1 ? 0x100 :
+        bad.draw |= flag == 0 ? 0x200000 : flag == 1 ? 0x400 :
                     flag == 2 ? 1 : 0x10000;
         bad.plane = 0;
         shape_memory(s, &bad, NULL);
@@ -3300,7 +3334,7 @@ static void test_validity_faults(void)
 
 static void test_validity_semantics(void)
 {
-    const uint32_t bad_draw[] = { 0x200000, 0x100, 1, 0x10000 };
+    const uint32_t bad_draw[] = { 0x200000, 0x400, 1, 0x10000 };
     ValidityLog v = validity_start(false, "");
     uint16_t entries[256] = { 0 };
     Shape c = shape_default();
@@ -10288,7 +10322,7 @@ static void test_x_domain_bounds(void)
         } else if (fault == 1) {
             qtest_writel(s, DE + 0x58, 0x8000);
         } else if (fault == 2) {
-            qtest_writel(s, DE + 0x18, c.draw | 0x100);
+            qtest_writel(s, DE + 0x18, c.draw | 0x400);
         } else {
             qtest_writel(s, DE + 0x18, c.draw | (1U << 19));
             qtest_writel(s, DE + 0xc0, 0x08070000);
@@ -23019,6 +23053,8 @@ int main(int argc, char **argv)
                    test_paired_start_copy);
     add_case("sgi/crime/render/fill", test_fill);
     add_case("sgi/crime/render/fill-color-index-16", test_fill_color_index_16);
+    add_case("sgi/crime/render/fill-color-index-dither",
+             test_fill_color_index_dither);
     add_case("sgi/crime/render/registers", test_registers);
     add_case("sgi/crime/render/tile-boundaries", test_tile_boundaries);
     add_case("sgi/crime/render/rops", test_rops);

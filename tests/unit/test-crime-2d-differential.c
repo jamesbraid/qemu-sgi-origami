@@ -719,6 +719,20 @@ static uint32_t not_live_only(uint32_t mode)
     return mode;
 }
 
+/*
+ * The live engine ignores the dither bit on a tiled colour index and the
+ * reference refuses it, so a state never holds both.
+ */
+static bool tiled_index(uint32_t mode)
+{
+    return !(mode >> 4 & 15) && (mode >> 10 & 7) < 3;
+}
+
+static bool live_has_dither(QTestState *s)
+{
+    return s->pair.live.e.render.parameter[0x18 / 4] & 0x100;
+}
+
 static uint64_t box_value(QTestState *s)
 {
     unsigned x0 = below(s, 80), y0 = below(s, 80);
@@ -772,14 +786,26 @@ static uint64_t flip_value(QTestState *s, unsigned offset, uint32_t base)
     switch (offset) {
     case 0x000:
     case 0x008:
-        return not_live_only(chance(s, 30) ? base ^ (1U << below(s, 14)) :
-                             mode_value(s));
+    {
+        uint32_t mode = not_live_only(chance(s, 30) ?
+                                      base ^ (1U << below(s, 14)) :
+                                      mode_value(s));
+
+        return tiled_index(mode) && live_has_dither(s) ? mode | 0x10 : mode;
+    }
     case 0x010:
         return chance(s, 50) ? below(s, 0x800) :
                (1U << (5 + below(s, 5))) | below(s, 32) | below(s, 8) << 5;
-    case 0x018:
-        return base ^ (1U << below(s, 23)) ^
-               (chance(s, 25) ? 1U << below(s, 23) : 0);
+    case 0x018: {
+        uint32_t draw = base ^ (1U << below(s, 23)) ^
+                        (chance(s, 25) ? 1U << below(s, 23) : 0);
+
+        if (tiled_index(s->pair.live.e.render.parameter[0]) ||
+            tiled_index(s->pair.live.e.render.parameter[0x08 / 4])) {
+            draw &= ~0x100U;
+        }
+        return draw;
+    }
     case 0x020: case 0x028: case 0x030: case 0x038: case 0x040: case 0x048:
         return box_value(s);
     case 0x050:

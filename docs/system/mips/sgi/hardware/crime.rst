@@ -1567,12 +1567,66 @@ above, *software expectation*).
 Anything outside the accepted combinations logs ``LOG_GUEST_ERROR``
 naming the reason and stops the virtual machine with an internal error.
 The renderer is not a model of the hardware pipeline. Drawing is
-instantaneous, the interface buffer never fills, the renderer sets no
-interrupt, and texture mapping, fog, blending, the depth and stencil
-tests, antialiasing and smooth shading are not drawn. The choice of
-which combinations to accept is an *approximation*. How a real engine
-treats the rest is *unknown* in this page; the spec leaves parts of it
-blank or marked TBD.
+instantaneous, the interface buffer never fills and the renderer sets no
+interrupt. The choice of which combinations to accept is an
+*approximation*; :ref:`sgi-crime-draw-states` lists the states it draws and
+refuses. How a real engine treats the rest is *unknown* in this page; the
+spec leaves parts of it blank or marked TBD.
+
+.. _sgi-crime-draw-states:
+
+Draw states
+~~~~~~~~~~~
+
+A state the model refuses stops the machine with the reason logged. The
+ratings below say how well the chip's behaviour is known. Where the chip is
+unknown and the model draws anyway, the model's rule is an *approximation*.
+The reverse-engineering notes behind them are
+:src:`crime devices/re/refused-states.md`, at commit ``b0bc966176ac``.
+
+Dither
+^^^^^^
+
+``DrawMode`` bit 8 is the dither enable and bit 9 the logic-operation
+enable (NetBSD ``crmfbreg.h`` at ``07004b2a9dac``, *software expectation*).
+The specification's table lists them the other way round
+(:src:`sgi-crime-1.5-spec PDF p. 174`). The IRIX 6.5.30 X server sets bit 9
+for every raster operation and never sets bit 8 (*software expectation*),
+which a dither bit at position 9 would not allow, so the chip follows the
+software, *inferred*.
+The specification's dithering section is blank (``TBD``, PDF p. 210), so
+the matrix, its index rule, the rounding and any seed are *unknown* and no
+register holds them. The feature list names dithering for 8-bit and 16-bit
+RGB pixels (PDF p. 159), *established*; the model reads that as the RG3_B2
+and A1_RGB5 formats of the pixel-format figure (PDF p. 188), *inferred*.
+The logic operation takes the dithered colour (PDF p. 210),
+*established*, and blending comes before dithering, *inferred* from the
+section order.
+
+- A colour-index draw ignores the bit, *inferred*. The IRIX 6.5.30 OpenGL
+  library turns it on with GL_DITHER, which is the default, on every visual
+  including colour-index ones, *software expectation*, and an engine that
+  dithered an index would corrupt each default colour-index draw. The
+  specification says "RGB dithering" (PDF p. 174). The model admits the bit
+  on a 2D draw into a tiled index buffer, and draws the same pixels with or
+  without it.
+- A 2D colour draw or an index transfer with the bit set is refused. The X
+  server never sets it, *software expectation*.
+- A GL draw into 16-bit RGBA dithers with a fixed four by four matrix, and a
+  32-bit RGBA or RGB draw ignores the bit (nothing is dropped there,
+  *inferred*). The model draws no 8-bit RGB format. The matrix is a model
+  choice, an *approximation*. The only matrix any source holds is the OpenGL
+  library's software renderer, *software expectation*: rows ``0 8 2 10``,
+  ``12 4 14 6``, ``3 11 1 9`` and ``15 7 13 5``, indexed by
+  ``((y & 3) << 2) + (x & 3)``, which adds the entry to ``trunc(16 c + 0.5)``,
+  shifts right by four and clamps, on a channel already cut to five bits.
+  The model uses the same sixteen numbers the other way round: it rounds a
+  channel up when its fraction exceeds ``(2 t + 1) / 32`` and scales an
+  eight-bit channel by ``31 v / 255`` where the library truncates. Which
+  pixels round up therefore differ from the software rule and may differ
+  from the chip. A capture of a flat mid-grey fill in a 16-bit RGBA window
+  with dither on, read back from a real O2, would settle the matrix and the
+  rounding; none exists.
 
 .. _sgi-crime-reset:
 
