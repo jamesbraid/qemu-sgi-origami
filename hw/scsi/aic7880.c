@@ -208,6 +208,7 @@ struct AIC7880State {
     uint8_t host_fifo_read;
     uint8_t host_fifo_write;
     uint16_t host_fifo_len;
+    bool host_fifo_scsi;
     bool host_dma_active;
     bool host_request_pending;
     uint8_t qout_head;
@@ -649,6 +650,7 @@ static void aic7880_fifo_status(AIC7880State *s)
     if (!fifo_len) {
         status |= DFS_FIFOEMP;
         s->command_fifo_stale = false;
+        s->host_fifo_scsi = false;
     }
     s->regs[REG_DFSTATUS] = status;
     aic7880_dma_done(s);
@@ -799,6 +801,8 @@ static void aic7880_host_dma(AIC7880State *s)
         }
         s->host_fifo_write += len;
         s->host_fifo_len += len;
+        s->host_fifo_scsi |= s->req && s->phase == AIC_PHASE_DATA &&
+                             (control & 0x30);
     } else {
         unsigned first;
 
@@ -992,6 +996,7 @@ static void aic7880_process_scsi_data(AIC7880State *s)
             }
             s->host_fifo_write += len;
             s->host_fifo_len += len;
+            s->host_fifo_scsi |= len != 0;
         } else {
             len = MIN(len, s->host_fifo_len);
             if (len) {
@@ -1443,6 +1448,7 @@ static void aic7880_chip_reset(AIC7880State *s)
     s->host_fifo_read = 0;
     s->host_fifo_write = 0;
     s->host_fifo_len = 0;
+    s->host_fifo_scsi = false;
     s->host_dma_active = false;
     s->host_request_pending = false;
     s->selected = false;
@@ -2274,8 +2280,9 @@ static void aic7880_write_impl(void *opaque, hwaddr addr, uint64_t value,
             aic7880_pio_present(s);
         }
         if (val & DFC_FIFORESET) {
-            if (s->host_fifo_len && s->req && !s->command_fifo_stale &&
-                !s->command_dma_wait) {
+            /* A reset drops only the SCSI path's bytes with its request. */
+            if (s->host_fifo_len && s->host_fifo_scsi && s->req &&
+                !s->command_fifo_stale && !s->command_dma_wait) {
                 scsi_req_cancel(s->req);
             }
             s->host_fifo_read = s->regs[0x88] & 7;

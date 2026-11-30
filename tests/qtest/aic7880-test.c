@@ -10851,6 +10851,185 @@ static void test_read_write_two_segments(void)
     unlink(path);
 }
 
+static void sg_wait_segment(QTestState *qts)
+{
+    for (unsigned i = 0; i < 1000; i++) {
+        if (!host_dma_read_bytes(qts, 0x8c, 3) &&
+            !host_dma_read_bytes(qts, 0x08, 3)) {
+            return;
+        }
+        qtest_clock_step(qts, 1000);
+        g_usleep(1000);
+    }
+    g_assert_not_reached();
+}
+
+/* Fetch each element through the FIFO, leaving its eighth byte unread. */
+static void check_sg_stream(bool write, const uint32_t *lens, unsigned n)
+{
+    static const uint8_t read_cdb[10] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    static const uint8_t write_cdb[10] = { 0x2a, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    static const uint8_t sense_cdb[6] = { 0x03, 0, 0, 0, 18, 0 };
+    const uint32_t sg_list = 0x60000;
+    uint8_t cdb[10], program[128] = { 0 }, list[8 * 8];
+    uint8_t disk[4096], mem[4096], got[4096 + 16];
+    uint32_t addr[8], total = 0;
+    g_autofree char *path = NULL;
+    QTestState *qts;
+    int fd = g_file_open_tmp("aic7880-sg-XXXXXX", &path, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    for (unsigned i = 0; i < n; i++) {
+        addr[i] = 0x100008 + i * 0x2000;
+        stl_le_p(list + i * 8, addr[i]);
+        stl_le_p(list + i * 8 + 4, lens[i]);
+        total += lens[i];
+    }
+    g_assert_cmpuint(total % 512, ==, 0);
+    for (unsigned i = 0; i < total; i++) {
+        disk[i] = (i * 37 + 11) ^ (i >> 8);
+        mem[i] = (i * 91 + 5) ^ (i >> 7);
+    }
+    g_assert_cmpint(ftruncate(fd, 8192), ==, 0);
+    g_assert_cmpint(pwrite(fd, disk, total, 0), ==, total);
+    close(fd);
+    memcpy(cdb, write ? write_cdb : read_cdb, sizeof(cdb));
+    cdb[8] = total / 512;
+
+    qts = start_file_disk(path, NULL);
+    g_assert_cmphex(run_disk_cdb(qts, read_cdb, sizeof(read_cdb),
+                                  0x10000, 512, false), ==, 2);
+    g_assert_cmphex(run_disk_cdb(qts, sense_cdb, sizeof(sense_cdb),
+                                  0x11000, 18, false), ==, 0);
+    memset(got, 0xa5, sizeof(got));
+    for (unsigned i = 0, off = 0; i < n; off += lens[i++]) {
+        qtest_memwrite(qts, addr[i] - 8, got, lens[i] + 16);
+        if (write) {
+            qtest_memwrite(qts, addr[i], mem + off, lens[i]);
+        }
+    }
+    qtest_memwrite(qts, sg_list, list, n * 8);
+
+    qtest_writeb(qts, REG_BASE + 0x87, 0x04);
+    host_dma_program(qts, addr[0], lens[0]);
+    for (unsigned b = 0; b < 3; b++) {
+        qtest_writeb(qts, REG_BASE + 0x08 + b, lens[0] >> (b * 8));
+    }
+    start_program(qts, program,
+                  build_command_program(program, cdb, sizeof(cdb), write));
+    for (unsigned i = 1; i < n; i++) {
+        sg_wait_segment(qts);
+        qtest_writeb(qts, REG_BASE + 0x93, 0);
+        host_dma_program(qts, sg_list + i * 8, 8);
+        qtest_writeb(qts, REG_BASE + 0x93, 0x0d);
+        qtest_writeb(qts, REG_BASE + 0x93, 0x04);
+        for (unsigned b = 0; b < 7; b++) {
+            qtest_readb(qts, REG_BASE + 0x99);
+        }
+        host_dma_program(qts, addr[i], lens[i]);
+        for (unsigned b = 0; b < 3; b++) {
+            qtest_writeb(qts, REG_BASE + 0x08 + b, lens[i] >> (b * 8));
+        }
+        qtest_writeb(qts, REG_BASE + 0x93, write ? 0x3d : 0x39);
+    }
+    for (unsigned i = 0; i < 1000; i++) {
+        if (qtest_readb(qts, REG_BASE + 0x91) & 2) {
+            break;
+        }
+        qtest_clock_step(qts, 1000);
+        g_usleep(1000);
+    }
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x91) & 2, ==, 2);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x22), ==, 0);
+    qtest_writeb(qts, REG_BASE + 0x92, 2);
+    for (unsigned i = 0, off = 0; i < n; off += lens[i++]) {
+        qtest_memread(qts, addr[i] - 8, got, lens[i] + 16);
+        for (unsigned b = 0; b < 8; b++) {
+            g_assert_cmphex(got[b], ==, 0xa5);
+            g_assert_cmphex(got[lens[i] + 8 + b], ==, 0xa5);
+        }
+        if (!write) {
+            g_assert_cmpmem(got + 8, lens[i], disk + off, lens[i]);
+        }
+    }
+    qtest_quit(qts);
+    if (write) {
+        fd = open(path, O_RDONLY);
+        g_assert_cmpint(fd, >=, 0);
+        g_assert_cmpint(pread(fd, disk, total, 0), ==, total);
+        g_assert_cmpmem(disk, total, mem, total);
+        close(fd);
+    }
+    unlink(path);
+}
+
+static void test_sg_two_elements(void)
+{
+    static const uint32_t lens[] = { 256, 256 };
+
+    check_sg_stream(false, lens, G_N_ELEMENTS(lens));
+    check_sg_stream(true, lens, G_N_ELEMENTS(lens));
+}
+
+static void test_sg_eight_elements(void)
+{
+    /* Lengths off the FIFO size, one byte long and a short last element. */
+    static const uint32_t lens[] = { 100, 412, 700, 324, 1, 511, 1025, 1023 };
+
+    check_sg_stream(false, lens, G_N_ELEMENTS(lens));
+    check_sg_stream(true, lens, G_N_ELEMENTS(lens));
+}
+
+static void test_fifo_reset_cancels_pending_write_data(void)
+{
+    static const uint8_t write_cdb[10] = { 0x2a, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    static const uint8_t read_cdb[10] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    static const uint8_t sense_cdb[6] = { 0x03, 0, 0, 0, 18, 0 };
+    uint8_t program[128] = { 0 }, mem[512];
+    g_autofree char *path = NULL;
+    g_autofree char *trace_path = NULL;
+    g_autofree char *trace = NULL;
+    g_autofree char *extra = NULL;
+    QTestState *qts;
+    int fd = g_file_open_tmp("aic7880-sg-cancel-XXXXXX", &path, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(ftruncate(fd, 4096), ==, 0);
+    close(fd);
+    memset(mem, 0x6b, sizeof(mem));
+    trace_path = g_strdup_printf("%s.trace", path);
+    extra = g_strdup_printf("-trace enable=scsi_req_cancel,file=%s",
+                            trace_path);
+    qts = start_file_target(path, NULL, "scsi-hd", extra);
+    g_assert_cmphex(run_disk_cdb(qts, read_cdb, sizeof(read_cdb),
+                                  0x10000, 512, false), ==, 2);
+    g_assert_cmphex(run_disk_cdb(qts, sense_cdb, sizeof(sense_cdb),
+                                  0x11000, 18, false), ==, 0);
+    qtest_memwrite(qts, 0x20008, mem, sizeof(mem));
+    qtest_writeb(qts, REG_BASE + 0x87, 0x04);
+    host_dma_program(qts, 0x20008, 512);
+    qtest_writeb(qts, REG_BASE + 0x08, 100);
+    start_program(qts, program,
+                  build_command_program(program, write_cdb,
+                                        sizeof(write_cdb), true));
+    for (unsigned i = 0; i < 1000 &&
+         host_dma_read_bytes(qts, 0x08, 3); i++) {
+        qtest_clock_step(qts, 1000);
+        g_usleep(1000);
+    }
+    g_assert_cmphex(host_dma_read_bytes(qts, 0x08, 3), ==, 0);
+    /* Bytes the SCSI path staged but never sent die with the request. */
+    qtest_writeb(qts, REG_BASE + 0x93, 0);
+    qtest_writeb(qts, REG_BASE + 0x93, 1);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x94) & 0x2b, ==, 0x21);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x9e), ==, 0);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(trace_path, &trace, NULL, NULL));
+    g_assert_nonnull(strstr(trace, "scsi_req_cancel"));
+    unlink(trace_path);
+    unlink(path);
+}
+
 static void test_empty_fifo_flush_during_request(void)
 {
     static const uint8_t read_cdb[10] = {
@@ -16297,6 +16476,10 @@ int main(int argc, char **argv)
                    test_read_callback_buffers_stream);
     qtest_add_func("aic7880/read-write-two-segments",
                    test_read_write_two_segments);
+    qtest_add_func("aic7880/sg-two-elements", test_sg_two_elements);
+    qtest_add_func("aic7880/sg-eight-elements", test_sg_eight_elements);
+    qtest_add_func("aic7880/fifo-reset-cancels-pending-write-data",
+                   test_fifo_reset_cancels_pending_write_data);
     qtest_add_func("aic7880/empty-fifo-flush-during-request",
                    test_empty_fifo_flush_during_request);
     qtest_add_func("aic7880/coupled-read-host-stall",

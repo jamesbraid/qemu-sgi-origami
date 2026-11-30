@@ -328,6 +328,17 @@ data path, an *approximation*. A write that sets bit 7 is refused and logs
 ``unsupported DFCNTRL control``. A write of ``0x43`` leaves ``0x40``, because
 FIFORESET clears itself and the FIFO is empty.
 
+FIFORESET forces the FIFO status to empty and reloads the byte-offset pointers
+from HADDR bits 2:0, ready for a new transfer
+:src:`adaptec-aic-7870-data-book p. 146`, *established* for the AIC-7870. The
+book does not say what happens to a SCSI command whose data was in the FIFO.
+The model cancels the active command when the reset discards bytes that the
+SCSI data path put there (data read from the target, or bytes fetched from
+memory while SCSIEN and SDMAEN were set), because it cannot recover them, an
+*approximation*. Bytes left by a host-only transfer, such as the unread end of
+a scatter/gather element fetch, are discarded without affecting the command,
+so a microcode image can start each element with FIFORESET.
+
 DIRECTION set moves data from PCI memory to the data FIFO, and DIRECTION
 clear moves it from the FIFO to memory
 :src:`adaptec-aic-7870-data-book p. 146`, *established* for the AIC-7870.
