@@ -798,7 +798,7 @@ sgi_qtests = \
   sn0_mgras_qtests + \
   sgi_board_qtests + \
   (config_all_devices.has_key('CONFIG_SGI_O2_GBE') ?
-    ['sgi-gbe-test'] : []) + \
+    ['sgi-gbe-test', 'sgi-flatpanel-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_KONA') and
    config_all_devices.has_key('CONFIG_TEST_DEVICES') ?
     ['sgi-kona-read-defense-test'] : [])

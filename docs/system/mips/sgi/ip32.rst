@@ -306,6 +306,10 @@ Components and connections
      - Display back end, revision 1.1
      - physical ``0x16000000``
      - :doc:`hardware/gbe`
+   * - 1600SW flat-panel adapter
+     - Optional flat-panel identity port on GBE's panel bus
+     - GBE I2CFP bus, 7-bit address ``0x38``
+     - :doc:`hardware/flat-panel-1600sw`
    * - MACE
      - PCI host, peripheral controller, serial, PS/2, audio interface,
        timers

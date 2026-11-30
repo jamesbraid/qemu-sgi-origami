@@ -1569,6 +1569,19 @@ _IP32_PCI_OPTION_SLOT = {
         "description": "an LSI 53C810 PCI SCSI card", "properties": []}],
 }
 
+# The adapter sits on GBE's flat-panel I2C bus, not in a PCI or XIO slot.
+_IP32_FLATPANEL_SLOT = {
+    "name": "flatpanel",
+    "description": "the O2's flat-panel connector, on GBE's flat-panel "
+                   "I2C bus",
+    "placement": [{"name": "bus", "value": "i2cfp"}],
+    "products": [{
+        "product": "flatpanel-1600sw", "kind": "device",
+        "device": "sgi-o2-flatpanel-1600sw",
+        "description": "the 1600SW flat-panel adapter board",
+        "properties": []}],
+}
+
 
 def _board_slots_for(result: dict) -> list[dict]:
     """The slots of one rendered topology that take a board other than a
@@ -1578,7 +1591,7 @@ def _board_slots_for(result: dict) -> list[dict]:
     if result["generation"] == "ip30":
         return _ip30_board_slots(result)
     if result["generation"] == "ip32":
-        return [_IP32_PCI_OPTION_SLOT]
+        return [_IP32_PCI_OPTION_SLOT, _IP32_FLATPANEL_SLOT]
     slots = []
     for board in result["io-boards"]:
         preset = board.get("preset")

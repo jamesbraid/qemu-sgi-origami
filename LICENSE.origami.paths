@@ -62,6 +62,7 @@ docs/system/mips/sgi/hardware/crime.rst
 docs/system/mips/sgi/hardware/mace.rst
 docs/system/mips/sgi/hardware/mace-ethernet.rst
 docs/system/mips/sgi/hardware/gbe.rst
+docs/system/mips/sgi/hardware/flat-panel-1600sw.rst
 docs/system/mips/sgi/hardware/vice.rst
 docs/system/mips/sgi/hardware/wacom-iv.rst
 docs/system/mips/sgi/hardware/ad1843.rst
@@ -121,6 +122,7 @@ hw/display/psitech-rad4.c
 hw/display/sgi-gpu-stub.c
 hw/display/sgi/board-memory.c
 hw/display/sgi/command-fetch.c
+hw/display/sgi/flatpanel-1600sw.c
 hw/display/sgi/gbe.c
 hw/display/sgi/gl-context.c
 hw/display/sgi/gpu-board.c
@@ -994,6 +996,7 @@ tests/qtest/sgi-divo-test.c
 tests/qtest/sgi-dm8-pic-test.c
 tests/qtest/sgi-dm8-test.c
 tests/qtest/sgi-fc-board-test.c
+tests/qtest/sgi-flatpanel-test.c
 tests/qtest/sgi-gbe-test.c
 tests/qtest/sgi-gpu-test.c
 tests/qtest/sgi-graphics-pipes-test.c

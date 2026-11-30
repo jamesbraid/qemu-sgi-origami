@@ -52520,6 +52520,25 @@
               "properties": []
             }
           ]
+        },
+        {
+          "description": "the O2's flat-panel connector, on GBE's flat-panel I2C bus",
+          "name": "flatpanel",
+          "placement": [
+            {
+              "name": "bus",
+              "value": "i2cfp"
+            }
+          ],
+          "products": [
+            {
+              "description": "the 1600SW flat-panel adapter board",
+              "device": "sgi-o2-flatpanel-1600sw",
+              "kind": "device",
+              "product": "flatpanel-1600sw",
+              "properties": []
+            }
+          ]
         }
       ],
       "cables": [],
@@ -52677,6 +52696,25 @@
               "device": "lsi53c810",
               "kind": "device",
               "product": "lsi53c810",
+              "properties": []
+            }
+          ]
+        },
+        {
+          "description": "the O2's flat-panel connector, on GBE's flat-panel I2C bus",
+          "name": "flatpanel",
+          "placement": [
+            {
+              "name": "bus",
+              "value": "i2cfp"
+            }
+          ],
+          "products": [
+            {
+              "description": "the 1600SW flat-panel adapter board",
+              "device": "sgi-o2-flatpanel-1600sw",
+              "kind": "device",
+              "product": "flatpanel-1600sw",
               "properties": []
             }
           ]

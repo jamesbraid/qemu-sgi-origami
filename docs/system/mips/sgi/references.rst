@@ -18,6 +18,11 @@ Source trees
 
 Code citations name one of these trees, a commit and a path.
 
+.. _sgi-ref-crime:
+
+``crime``
+   Reverse-engineering notes on the O2's CRIME, GBE and related parts. `<https://github.com/jamesbraid/crime>`__
+
 .. _sgi-ref-linux:
 
 ``linux``
@@ -948,6 +953,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``r10000-users-manual-2.0``
    *MIPS R10000 Microprocessor User's Manual, Version 2.0*. MIPS Technologies. Part datasheet, cited by page. `<https://nekofiles.irixnet.org/Documents/doc/R10000/User_Manual/t5.ver.2.0.book.pdf>`__ SHA-256 ``6023b060b52e136cc3bda8a4ed348b3eb9a99d7947f2390eedf775d431213006``. Published; may be quoted.
 
+.. _sgi-ref-renesas-x9221a:
+
+``renesas-x9221a``
+   *X9221A 64 Taps, 2-Wire Serial Bus Dual Digitally Controlled Potentiometer (XDCP), FN8163, Rev 2.00, August 30, 2006*. Renesas (Intersil). Part datasheet, cited by page. `<https://www.renesas.com/en/document/dst/x9221a-datasheet>`__ SHA-256 ``6ccc2afb63765be5bea78f04cfe0dc212a649d83bbc8030e29d8106fc0f44cf1``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-sgi-crime-1-5-spec:
 
 ``sgi-crime-1.5-spec``
@@ -1128,6 +1138,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``usenet-3a23907e``
    *comp.sys.sgi.admin, 2000-11-28, sysinfo doesn't work anymore after upgrade. (D. Voetelink), Message-ID <3A23907E.A0A6BD61@ecn.nl>*. Usenet. Capture, cited by line. Message-ID ``<3A23907E.A0A6BD61@ecn.nl>``. Public web page; may be quoted.
 
+.. _sgi-ref-usenet-3a2ecb15:
+
+``usenet-3a2ecb15``
+   *comp.sys.sgi.graphics, 2000-12-06, Re: No.9 Revolution IV + Drivers for Linux, Message-ID <3A2ECB15.E7BD1F8@brussels.sgi.com>*. Usenet. Capture, cited by line. Message-ID ``<3A2ECB15.E7BD1F8@brussels.sgi.com>``. Public web page; may be quoted.
+
 .. _sgi-ref-usenet-3a4eb9bb:
 
 ``usenet-3a4eb9bb``
@@ -1257,6 +1272,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 
 ``usenet-bqfo2p``
    *comp.sys.sgi.apps, 2003-12-01, Octane with an ESSI under IRIX 6.5.21f, gfxinfo*. Usenet. Capture, cited by line. Message-ID ``<bqfo2p$35k$1@news.mie>``. Public web page; may be quoted.
+
+.. _sgi-ref-usenet-bzyvgort:
+
+``usenet-bzyvgort``
+   *comp.sys.sgi.hardware, 2001-03-30, Re: mangled o2 PROM, Message-ID <bzyvgortlk8.fsf@capelle.demeern.sgi.com>*. Usenet. Capture, cited by line. Message-ID ``<bzyvgortlk8.fsf@capelle.demeern.sgi.com>``. Public web page; may be quoted.
 
 .. _sgi-ref-usenet-g6j8y1:
 

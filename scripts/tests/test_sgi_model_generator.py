@@ -25,7 +25,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-128p", "origin3800-256p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "bcf29619bdfcd4e623b94c39ddb2b453f8608710816d97a2acf0a346d9508b3a"
+    "d5d90824d31d1d4e863f8df105ad7f56c364f42c1f2c13752807e9904f115595"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1110,14 +1110,25 @@ class StorageTests(unittest.TestCase):
                      product["properties"]),
                     ("pci-cage", "sgi-octane-pci-cage", []))
 
-    def test_o2_board_slots_list_the_one_pci_option_slot(self):
+    def test_o2_board_slots_list_the_pci_option_slot_and_flat_panel(self):
         """An O2 or O2+ lists its one PCI slot, device 3 of bus mace.0, and
-        the card a launch puts there, with no default: the slot is empty."""
+        the card a launch puts there, with no default: the slot is empty.
+        The flat-panel slot is GBE's i2cfp bus and takes the 1600SW."""
         for topology in self.catalogue["topologies"]:
             if topology["generation"] != "ip32":
                 continue
             with self.subTest(topology=topology["name"]):
-                [slot] = topology["board-slots"]
+                [slot, panel] = topology["board-slots"]
+                self.assertEqual(
+                    (panel["name"], panel["placement"]),
+                    ("flatpanel", [{"name": "bus", "value": "i2cfp"}]))
+                self.assertNotIn("default", panel)
+                [adapter] = panel["products"]
+                self.assertEqual(
+                    (adapter["product"], adapter["device"], adapter["kind"],
+                     adapter["properties"]),
+                    ("flatpanel-1600sw", "sgi-o2-flatpanel-1600sw",
+                     "device", []))
                 self.assertEqual(slot["name"], "pci")
                 self.assertNotIn("default", slot)
                 self.assertEqual(
