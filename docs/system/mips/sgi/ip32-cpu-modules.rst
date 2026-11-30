@@ -87,8 +87,10 @@ The modules and the model
    * - RM5271, 300 MHz, 1 MiB
        (:ref:`details <sgi-ip32-cpu-modules-rm5271>`)
      - implementation ``0x28``, revision 10.0
-     - no
-     - none
+     - not yet: the CPU definition exists (``-cpu RM5271``, see
+       :ref:`sgi-ip32-cpu-modules-rm5271-model`), no ``o2`` offering
+     - PRId ``0x000028a0``, FCR0 ``0x000028a0`` from the definition:
+       *approximation*
    * - RM7000A, 350 MHz, 256 KiB and 1 MiB
        (:ref:`details <sgi-ip32-cpu-modules-rm7000a>`)
      - ``RM7000`` revision 3.3, FPU revision 2.0
@@ -197,6 +199,87 @@ RM5271, 300 MHz
    * - Count runs at half the pipeline clock
      - *software expectation*
      - Linux, NetBSD and the IP32 kernel
+
+.. _sgi-ip32-cpu-modules-rm5271-model:
+
+The RM5271 CPU definition
+-------------------------
+
+``-cpu RM5271`` is the R5000 model with the changes below. It needs
+``r5000-ec`` and ``r5000-ep`` as the R5000 does, and it is not offered by the
+``o2`` machine. The test column names cases in
+``tests/qtest/r5000-cpu-test.c`` under ``/rm5271/``.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Model behaviour
+     - Rating
+     - Test
+   * - PRId ``0x000028a0`` and FCR0 ``0x000028a0``, bits 31:16 zero
+     - *approximation*: the words are *inferred* from the prints above
+     - ``reset``, ``cache-identity``
+   * - Config reset image as the R5000's: IC 3, DC 3, IB and DB 1, SS 1
+       (1 MiB), SC 0. EC and EP are required inputs, and only SE (bit 12)
+       and K0 are writable
+     - *approximation*: no source gives the module's EC, EP or writable bits
+     - ``missing-invalid-modes``, ``legal-modes``, ``immutable-modes``,
+       ``config``
+   * - TLB 48 even and odd pairs
+     - *established*
+     - ``tlb``
+   * - MAD and MADU add the 64-bit product to HI and LO. They are SPECIAL2
+       functions 0 and 1 with rd and sa zero, so MSUB, MSUBU, CLZ and CLO stay
+       Reserved Instruction, as on the R5000
+     - the instructions are *established*, their encoding *inferred*: GNU
+       binutils ``mips-opc.c`` lists ``mad`` and ``madu`` for the R4650 family
+       only (flag ``P3``), and the data sheet gives the names without
+       encodings
+     - ``multiply``, ``user-multiply`` (user mode), ``reserved-0`` to
+       ``reserved-3``, ``/r5000/reserved-4`` and ``/r5000/reserved-5``
+   * - three-operand MUL writes the low word, sign-extended, to rd and leaves
+       HI and LO alone
+     - *established*
+     - ``multiply``
+   * - WAIT stops the CPU until an enabled interrupt is pending. The model
+       wakes only on an interrupt it could take (IE set, IM bit set, EXL and
+       ERL clear), where the data sheet says WAIT itself enables interrupts
+     - *established* for WAIT, *approximation* for the wake rule
+     - ``wait``
+   * - Status bits 24 and 23 (cache locking) and Cause bit 23 (dedicated
+       vector) read zero and have no effect. A write that sets one logs an
+       unimplemented-access line. The interrupt vector stays at offset
+       ``0x180``
+     - *approximation*: the bit positions are *software expectation*
+     - ``unmodelled-bits``, ``status``
+   * - Count at half the pipeline clock
+     - *software expectation*
+     - ``count-divider``
+   * - CACHE operations complete without effect and Index Load Tag returns
+       no stored tag
+     - *approximation*
+     - ``cache-ops``, ``cache-tag`` (Index Store Tag then Index Load Tag on
+       the instruction, data and secondary caches returns no stored tag:
+       TagLo reads zero)
+   * - Primary and secondary caches are coherent RAM: a cached store is seen
+       by an uncached read at once, as a write-back cache would not allow
+     - *approximation*
+     - ``coherent-ram``
+   * - WatchLo and WatchHi accept writes and raise no exception
+     - *approximation*: the data sheet does not say whether they exist
+     - ``watch``
+   * - a migration stream is accepted only between RM5271 models with equal
+       EC and EP, never to or from an R5000
+     - model rule, no hardware counterpart
+     - ``migration``, ``migration-mode-mismatch``, ``migration-to-r5000``,
+       ``/r5000/migration-to-rm5271``
+
+The R5000 definition shares the MUL and WAIT implementation, so both execute on
+the R5000 model too and are not RM5271 differences in the model, although the
+RM5271 data sheet lists MUL as a difference from the baseline instruction set.
+Only MAD and MADU are Reserved Instruction on the R5000 model. WAIT is a
+coprocessor 0 instruction, so outside kernel mode it needs Status.CU0, which
+no test exercises.
 
 .. _sgi-ip32-cpu-modules-rm7000a:
 
@@ -436,17 +519,17 @@ Open items
 Model limits
 ============
 
-The model has no CPU definition for the RM5271 or the RM7000A. Its R5000,
-R10000 and R12000 definitions are described in :ref:`sgi-ip32-processor`,
-:ref:`sgi-ip32-r5000` and :ref:`sgi-ip32-o2plus`; the identity words the
-model reports for them are model selections. Cache contents are not
-modelled, so the 1 MB and 2 MB secondary caches and the RM7000A's 256 KB
-and 1 MB caches are ordinary coherent memory, an *approximation*.
+The model has no CPU definition for the RM7000A and no ``o2`` offering for
+the RM5271. Its R5000, R10000 and R12000 definitions are described in
+:ref:`sgi-ip32-processor`, :ref:`sgi-ip32-r5000` and :ref:`sgi-ip32-o2plus`; the
+identity words the model reports for them are model selections. Cache contents
+are not modelled, so the 1 MB and 2 MB secondary caches and the RM7000A's
+256 KB and 1 MB caches are ordinary coherent memory, an *approximation*.
 
 Tests
 =====
 
 ``tests/qtest/sgi-o2-test.c`` checks the R12000 identity inputs, the DSD
 and SysClkDiv inputs and the refusal of the A mode, and
-``tests/qtest/r5000-cpu-test.c`` the R5000 definition. No test covers a
-module on this page that the model does not fit.
+``tests/qtest/r5000-cpu-test.c`` the R5000 and RM5271 definitions. No test
+covers a module on this page that the model does not fit.
