@@ -2004,6 +2004,21 @@ Windows 2000 SP4 has its own USB stack. A USB disk behind the hub passes a
 3 MiB write, read-back and ``fc /b`` check on both ``visws320`` and
 ``visws540``.
 
+Serial ports
+------------
+
+The PROM publishes one serial node, ``COM1``, and no second one (*software
+expectation*, PROM 1.1005 string search, chips
+``software/visws/prom-super-io-power-l2-hinv.md``, "Second serial port"). On
+both machines the PROM's ``hinv -t -p`` lists one serial controller. On
+``visws320`` the NT 4.0 registry node of that controller reads COM1 at
+``0x3f8`` on IRQ 4, and the NT 4.0 registry and the Windows 2000 serial map
+list COM1 only. On both machines ``mode COM2:`` reports an illegal device
+name. The registry export of a real 320 has one serial controller of the same
+shape, COM1 at ``0x3f8`` on IRQ 4, and lists COM1 only in its serial map
+(*observed*). That the guests build their serial devices from the PROM's
+tree is *inferred* from this behaviour.
+
 Approximations and unknowns
 ===========================
 
