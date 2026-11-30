@@ -1689,21 +1689,27 @@ Stencil, blend and the other states
   a comparison with bit 15 set, so the model refuses them. Increment and
   decrement saturate at 255 and 0, the OpenGL rule and an *approximation*:
   the chip's rule, and which operation runs when the depth test fails with
-  stencil off (the specification's section is ``TBD``), are *unknown*. A 2D
-  command with depth or stencil enabled is refused, since the X server
-  never sets those bits, *software expectation*.
+  stencil off (the specification's section is ``TBD``), are *unknown*.
 - Blend operations 0 to 4 (add, minimum, maximum, subtract, reverse
   subtract) and destination factors 0 to 11 are *established*
   (:src:`sgi-crime-1.5-spec PDF p. 181`). The specification gives source
   factor 12, source alpha saturate, a name and no formula, and the
   destination table has no such code, so the model refuses destination 12
-  to 15. The driver sends source 12 only for a visual with alpha bits
-  (*software expectation*). The model draws it as ``min(As, 1 - Ad)``
-  from OpenGL, an *approximation*: the chip's formula and the rounding of
-  each product are *unknown*, and the model applies it to a destination
-  without alpha as well, where the destination alpha reads one. A
-  capture of a blend of known colours with factor 12 over a destination
-  with alpha, read back from a real O2, would settle the formula.
+  to 15. The specification's formula cell for source 12 is empty,
+  *established*. The driver sends source 12 for source alpha saturate only
+  for a visual with alpha bits, and a constant zero otherwise, so a
+  destination without alpha never reaches the chip with factor 12
+  (*software expectation*). Its software path computes the factor as
+  ``min(As, 1 - Ad)`` on red, green and blue and leaves the alpha result at
+  the source alpha, a factor of one (*software expectation*). The model
+  draws it the same way, an *approximation*: the library handing the chip
+  the function it computes itself suggests the same colour factor, which is
+  too weak to rate *inferred*, and the chip's formula and the rounding of
+  each product are *unknown*. A capture of a blend of known colours with
+  factor 12 over a destination with alpha, read back from a real O2, would
+  settle the formula. The model's destination-without-alpha case, where the
+  destination alpha reads one and the factor is zero, agrees with the
+  library's constant.
 - Bits 31:13 of a buffer mode are ignored for the source as well as the
   destination, so the ``0x40000104`` and ``0x40000504`` the IRIX 6.5.30
   X server writes to the two roles draw as ``0x104`` and ``0x504``
@@ -1729,10 +1735,35 @@ Stencil, blend and the other states
   supplies, are unknown. A capture of an antialiased line through each of
   those textures under replace, read back from a real O2, would settle it;
   none exists.
-- The alpha test takes comparisons 0 to 7 and the logic operation codes 0
-  to 15, the only ones the driver sends (*software expectation*). Codes 8
-  to 15 of the alpha test have no entry in the specification, so the model
-  refuses them, *unknown*.
+- The remaining refusals are values the stock software was not seen to
+  write. Each audit found the stores to the register by its offset in the
+  OpenGL library builds, the X server module and the kernel's CRIME code, so
+  a write through a computed base is not counted. Each is *software
+  expectation*, not a fact about the chip, whose behaviour for those values
+  is *unknown*:
+
+  - An alpha-test comparison above 7, which the specification's table has
+    no entry for: the library's only writer sends the OpenGL function minus
+    the first, 0 to 7, and the X server and kernel never write the register.
+  - A stencil operation above 5 or a comparison with bit 15 set: the
+    library's only builders send 0 to 5 and bits 14:12 from the low three
+    bits of the function, and clears use comparison 5 or 7 with replace.
+  - Bits 31:28 of the depth control word: the library's builder sets the
+    function in bits 27:25, clears bit 24 and puts the clear value in bits
+    23:0.
+  - A logic operation above 15: the library sends 0 to 15 through a table
+    bounded at 16. The X server module has 47 stores to it, 28 traced to
+    the constant 3 or the graphics context's function byte, which the core
+    protocol limits to 0 to 15 (*inferred*), and 19 not traced. The kernel
+    stores 3.
+  - Blend, stencil or depth on a 2D command: the X server module writes
+    none of the registers, and the library is the only writer of the blend
+    function.
+
+  Not audited, so nothing is claimed: the draw-mode bits each primitive
+  mask admits (a bit the library or X server sets that a mask leaves out
+  would stop a stock session), the fog start and slope values for points and
+  textured triangles, and the structural limits of the pixel transfers.
 
 Clip plane
 ^^^^^^^^^^
