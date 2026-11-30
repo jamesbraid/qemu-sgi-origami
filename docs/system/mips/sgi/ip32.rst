@@ -113,7 +113,9 @@ board and differ in the name the catalogue gives them (``O2``, ``O2+``) and
 the module they launch with. ``o2plus`` keeps its own machine type only
 because its catalogue ``machine-options`` value, ``o2plus``, was issued
 before the presets existed and a reader of the catalogue may hold it; the
-machine type adds no code of its own. Each offering of the two products
+machine type adds no code of its own, since QEMU registers one machine type
+for each IP32 product the catalogue lists, and ``-M o2plus`` is to be
+removed at the next machine-list version. Each offering of the two products
 carries optional catalogue fields that a reader of catalogue version 3
 ignores: ``product-name``, ``base-system`` (``ip32``), ``default-parts``
 (the processor module, system board, graphics and memory it launches

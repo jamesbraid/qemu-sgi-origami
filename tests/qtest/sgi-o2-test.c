@@ -9312,6 +9312,81 @@ static void test_r12000_module_selection(void)
     }
 }
 
+/* The module straps, launched without any CPU input and read back. */
+static void test_catalogue_default_straps(void)
+{
+    static const struct {
+        const char *id;
+        const char *cpu;
+        unsigned config0;
+    } straps[] = {
+        /* R5000: EC 0 (divide-by-2) and EP 0. */
+        { "r5000-200mhz-1mb", "R5000", 0 },
+        /* R12000: DSD set; EC 5 on the 270 and 300 MHz modules, 7 on 400. */
+        { "r12000-270mhz-1mb", "R12000", 0x6d118a03 },
+        { "r12000-300mhz-1mb", "R12000", 0x6d118a03 },
+        { "r12000-400mhz-2mb", "R12000", 0x6d1a8e03 },
+    };
+
+    for (unsigned plus = 0; plus < 2; plus++) {
+        for (unsigned i = 0; i < ARRAY_SIZE(straps); i++) {
+            O2ProductTest t = { 0 };
+            g_autofree char *machine = NULL;
+            QTestState *qts;
+            uint32_t config0;
+
+            /* The O2+ does not offer the 400 MHz module. */
+            if (plus && i == 3) {
+                continue;
+            }
+            o2_product_prepare(&t);
+            if (plus) {
+                o2_product_select_plus(&t);
+            }
+            machine = g_strdup_printf("%s,processor=%s", t.machine,
+                                      straps[i].id);
+            qts = qtest_initf("-M %s -cpu %s -nodefaults -S", machine,
+                              straps[i].cpu);
+            config0 = o2_config0(qts);
+            if (i == 0) {
+                g_assert_cmpint(extract32(config0, 28, 3), ==, 0);
+                g_assert_cmpint(extract32(config0, 24, 4), ==, 0);
+            } else {
+                g_assert_cmphex(config0, ==, straps[i].config0);
+            }
+            qtest_quit(qts);
+            o2_product_cleanup(&t);
+        }
+    }
+}
+
+/* Only the base product, whose machine type comes first, has the profile. */
+static void test_register_test_profile_gate(void)
+{
+    QTestState *qts = qtest_init("-machine none");
+    static const struct {
+        const char *type;
+        bool has;
+    } types[] = { { "o2-machine", true }, { "o2plus-machine", false } };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(types); i++) {
+        g_autoptr(QDict) reply = qtest_qmp(qts,
+            "{'execute':'qom-list-properties','arguments':{'typename':%s}}",
+            types[i].type);
+        const QListEntry *e;
+        bool found = false;
+
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(reply, "return"), e) {
+            QDict *p = qobject_to(QDict, qlist_entry_obj(e));
+
+            found |= g_str_equal(qdict_get_str(p, "name"),
+                                 "register-test-profile");
+        }
+        g_assert_cmpint(found, ==, types[i].has);
+    }
+    qtest_quit(qts);
+}
+
 /*
  * Test-owned EC and EP inputs, asymmetric so a swap shows. No factory value
  * is known.
@@ -9433,36 +9508,6 @@ static void test_r5000_composition(void)
     }
     qtest_quit(qts);
     o2_product_cleanup(&t);
-}
-
-/* The module straps, launched without any CPU input and read back. */
-static void test_catalogue_default_straps(void)
-{
-    static const struct {
-        const char *id;
-        const char *cpu;
-        unsigned config0;
-    } straps[] = {
-        /* R5000: EC 0 (divide-by-2) and EP 0. */
-        { "r5000-200mhz-1mb", "R5000", 0 },
-    };
-
-    for (unsigned i = 0; i < ARRAY_SIZE(straps); i++) {
-        O2ProductTest t = { 0 };
-        g_autofree char *machine = NULL;
-        QTestState *qts;
-        uint32_t config0;
-
-        o2_product_prepare(&t);
-        machine = g_strdup_printf("%s,processor=%s", t.machine, straps[i].id);
-        qts = qtest_initf("-M %s -cpu %s -nodefaults -S", machine,
-                          straps[i].cpu);
-        config0 = o2_config0(qts);
-        g_assert_cmpint(extract32(config0, 28, 3), ==, 0);
-        g_assert_cmpint(extract32(config0, 24, 4), ==, 0);
-        qtest_quit(qts);
-        o2_product_cleanup(&t);
-    }
 }
 
 #define O2_CONFIG0_BE (1u << 15)
@@ -10482,9 +10527,10 @@ int main(int argc, char **argv)
     add_case("o2/o2plus-native-pci", test_o2plus_native_pci);
     add_case("o2/processor-selection", test_processor_selection);
     add_case("o2/r12000-module-selection", test_r12000_module_selection);
+    add_case("o2/catalogue-default-straps", test_catalogue_default_straps);
+    add_case("o2/register-test-profile-gate", test_register_test_profile_gate);
     add_case("o2/r5000-selection", test_r5000_selection);
     add_case("o2/r5000-composition", test_r5000_composition);
-    add_case("o2/catalogue-default-straps", test_catalogue_default_straps);
     add_case("o2/cpu-byte-order", test_cpu_byte_order);
     add_case("o2/o2plus-little-endian-refused",
              test_o2plus_little_endian_refused);

@@ -13,6 +13,7 @@
  */
 #include "qemu/osdep.h"
 #include <glib/gstdio.h>
+#include "qemu/cutils.h"
 #include "qemu/bswap.h"
 #include "qemu/log.h"
 #include "qemu/main-loop.h"
@@ -2681,7 +2682,10 @@ static void o2_set_register_test_profile(Object *obj, bool value, Error **errp)
 }
 
 
-/* O2 and O2+ differ only in catalogue data, so one class init serves both. */
+/* The first IP32 product of the catalogue: the base system's machine. */
+static const char *o2_base_product;
+
+/* Products of one system differ only in catalogue data: one class init. */
 static void o2_class_init(ObjectClass *oc, const void *data)
 {
     const char *product = data;
@@ -2698,7 +2702,8 @@ static void o2_class_init(ObjectClass *oc, const void *data)
         "The processor module to fit, by catalogue id, one of the "
         "product's offered modules; -cpu must name its part. Defaults to "
         "the product's shipped module.");
-    if (g_str_equal(product, "o2")) {
+    /* The other products are presets of the base one, with no test profile. */
+    if (g_str_equal(product, o2_base_product)) {
         object_class_property_add_bool(oc, "register-test-profile",
                                        o2_get_register_test_profile,
                                        o2_set_register_test_profile);
@@ -2781,27 +2786,6 @@ static void o2_class_init(ObjectClass *oc, const void *data)
         offsetof(O2MachineState, identity), o2_hostids);
 }
 
-static const TypeInfo o2_machine_types[] = {
-    {
-        .name = MACHINE_TYPE_NAME("o2"),
-        .parent = TYPE_MACHINE,
-        .instance_size = sizeof(O2MachineState),
-        .instance_init = o2_product_instance_init,
-        .instance_finalize = o2_instance_finalize,
-        .class_init = o2_class_init,
-        .class_data = "o2",
-    },
-    {
-        .name = MACHINE_TYPE_NAME("o2plus"),
-        .parent = TYPE_MACHINE,
-        .instance_size = sizeof(O2MachineState),
-        .instance_init = o2_product_instance_init,
-        .instance_finalize = o2_instance_finalize,
-        .class_init = o2_class_init,
-        .class_data = "o2plus",
-    },
-};
-
 static void o2_machine_register(void)
 {
     static const TypeInfo private_router_type = {
@@ -2811,10 +2795,39 @@ static void o2_machine_register(void)
         .class_init = o2_private_router_class_init,
     };
 
+    GHashTable *seen = g_hash_table_new(g_str_hash, g_str_equal);
+
     type_register_static(&private_router_type);
-    for (unsigned i = 0; i < ARRAY_SIZE(o2_machine_types); i++) {
-        type_register_static(&o2_machine_types[i]);
+    /* One type per catalogue IP32 product; -M o2plus: remove next version. */
+    for (const SGIModelOfferingList *entry = sgi_machines()->offerings; entry;
+         entry = entry->next) {
+        const SGIModelOffering *offering = entry->value;
+        char *product;
+        TypeInfo info;
+
+        if (!offering->has_launch_recipe ||
+            offering->launch_recipe != SGI_MODEL_LAUNCH_RECIPE_IP32 ||
+            g_hash_table_contains(seen, offering->product)) {
+            continue;
+        }
+        product = g_strdup(offering->product);
+        g_hash_table_add(seen, product);
+        if (!o2_base_product) {
+            o2_base_product = product;
+        }
+        info = (TypeInfo) {
+            .name = g_strconcat(product, TYPE_MACHINE_SUFFIX, NULL),
+            .parent = TYPE_MACHINE,
+            .instance_size = sizeof(O2MachineState),
+            .instance_init = o2_product_instance_init,
+            .instance_finalize = o2_instance_finalize,
+            .class_init = o2_class_init,
+            .class_data = product,
+        };
+        type_register_static(&info);
+        g_free((char *)info.name);
     }
+    g_hash_table_destroy(seen);
 }
 
 type_init(o2_machine_register)
