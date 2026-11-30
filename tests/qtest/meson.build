@@ -713,7 +713,8 @@ sgi_qtests = \
     ['sgi-mace-eth-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_O2_ROM') ? ['sgi-o2-rom-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_O2') ?
-    ['o2-r10k-scache-reset-test', 'o2-little-endian-test'] : []) + \
+    ['o2-r10k-scache-reset-test', 'o2-little-endian-test',
+     'o2-timer-read-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_O2') and
    config_all_devices.has_key('CONFIG_MEMORY_TRANSACTION_TEST') ?
     ['sgi-o2-test'] : []) + \

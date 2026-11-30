@@ -83,6 +83,9 @@ typedef struct DisasContext {
     bool staged_from_copy;
     unsigned int staged_line_shift;
     uint64_t staged_lines;
+#ifndef CONFIG_USER_ONLY
+    CPUMIPSState *env;
+#endif
 } DisasContext;
 
 #define DISAS_STOP       DISAS_TARGET_0

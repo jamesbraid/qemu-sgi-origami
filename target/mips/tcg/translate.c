@@ -28,6 +28,10 @@
 #include "exec/helper-proto.h"
 #include "exec/translation-block.h"
 #include "exec/target_page.h"
+#ifndef CONFIG_USER_ONLY
+#include "system/memory.h"
+#include "qemu/rcu.h"
+#endif
 #include "semihosting/semihost.h"
 #include "trace.h"
 #include "fpu_helper.h"
@@ -2087,6 +2091,54 @@ void gen_lx(DisasContext *ctx, int rd, int base, int index, MemOp mop)
     gen_store_gpr(t0, rd);
 }
 
+#ifndef CONFIG_USER_ONLY
+/*
+ * Likely MMIO: an unmapped uncached address outside RAM and ROM. End the TB
+ * after it so it needs no rewind; a wrong guess only costs speed.
+ */
+static void gen_uncached_load_hint(DisasContext *ctx, int base, int offset)
+{
+    CPUState *cs = env_cpu(ctx->env);
+    TranslateForDebugResult res;
+    AddressSpace *as;
+    MemoryRegion *mr;
+    hwaddr xlat, len = 1;
+    target_ulong addr;
+
+    if (base == 0 || (ctx->hflags & MIPS_HFLAG_BMASK)) {
+        return;
+    }
+    addr = ctx->env->active_tc.gpr[base] + offset;
+    if (ctx->hflags & MIPS_HFLAG_AWRAP) {
+        addr = (int32_t)addr;
+    }
+#if defined(TARGET_MIPS64)
+    if ((addr >> 62) == 2) {
+        /* xkphys: cache attribute 2 is uncached, 7 uncached accelerated. */
+        unsigned cca = (addr >> 59) & 7;
+
+        if (cca != 2 && cca != 7) {
+            return;
+        }
+    } else
+#endif
+    if ((target_long)addr != (int32_t)addr ||
+        (uint32_t)addr < 0xa0000000u || (uint32_t)addr >= 0xc0000000u) {
+        return;
+    }
+    if (!cpu_translate_for_debug(cs, addr, &res)) {
+        return;
+    }
+    RCU_READ_LOCK_GUARD();
+    as = cpu_get_address_space(cs, cpu_asidx_from_attrs(cs, res.attrs));
+    mr = address_space_translate(as, res.physaddr, &xlat, &len, false,
+                                 res.attrs);
+    if (!memory_access_is_direct(mr, false, res.attrs)) {
+        translator_io_start(&ctx->base);
+    }
+}
+#endif
+
 /* Load */
 static void gen_ld(DisasContext *ctx, uint32_t opc,
                    int rt, int base, int offset)
@@ -2104,6 +2156,9 @@ static void gen_ld(DisasContext *ctx, uint32_t opc,
         return;
     }
 
+#ifndef CONFIG_USER_ONLY
+    gen_uncached_load_hint(ctx, base, offset);
+#endif
     t0 = tcg_temp_new();
     gen_base_offset_addr(ctx, t0, base, offset);
 
@@ -15377,6 +15432,7 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     ctx->diagnostic_rw_bitmask = env->cfg.diagnostic_rw_bitmask;
 #ifndef CONFIG_USER_ONLY
     ctx->has_store_transaction = env_archcpu(env)->store_transaction != NULL;
+    ctx->env = env;
 #endif
     restore_cpu_state(env, ctx);
 #ifdef CONFIG_USER_ONLY
