@@ -1230,8 +1230,6 @@ hw/mips/sgi/mace-ps2.c
 include/hw/mips/sgi/mace-ps2.h
 tests/qtest/sgi-mace-ps2-test.c
 hw/mips/sgi/mace.c
-hw/mips/sgi/mace-pci-offsets.LICENSE
-hw/mips/sgi/mace-pci-offsets.h
 hw/mips/sgi/re-regs.lock
 hw/mips/sgi/regs/mace_pci.h
 hw/mips/sgi/regs/mace_isa.h

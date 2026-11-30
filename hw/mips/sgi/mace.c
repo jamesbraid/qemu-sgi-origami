@@ -17,7 +17,13 @@
 #include "hw/pci/pci_device.h"
 #include "hw/pci/pci_host.h"
 #include "hw/mips/sgi/mace-timer.h"
-#include "mace-pci-offsets.h"
+#include "hw/mips/sgi/regs/mace_pci.h"
+#include "hw/mips/sgi/regs/mace_isa.h"
+#include "hw/mips/sgi/regs/mace_isa_ext.h"
+#include "hw/mips/sgi/regs/mace_timer.h"
+#include "hw/mips/sgi/regs/mace_uart.h"
+#include "hw/mips/sgi/regs/mace_serial_dma.h"
+#include "hw/mips/sgi/regs/mace_i2c.h"
 #include "mace-serial-dma.h"
 #include "mace-audio.h"
 #include "mace-i2c.h"
@@ -34,25 +40,57 @@
 #include "system/runstate.h"
 
 #define MACE_APERTURE_SIZE 0x400000
-#define MACE_RING_BASE     0x310000
-#define MACE_ID_BASE       0x310008
+/* Inferred: the RE address map names no MACE region, only block bases. */
+#define MACE_APERTURE_BASE 0x1f000000u
+#define MACE_OFFSET(base) ((base) - MACE_APERTURE_BASE)
+#define MACE_ISA_OFFSET MACE_OFFSET(MACE_ISA_BASE)
+#define MACE_TIMER_OFFSET MACE_OFFSET(MACE_TIMER_BASE)
+#define MACE_PCI_OFFSET MACE_OFFSET(MACE_PCI_BASE)
+#define MACE_RING_BASE     (MACE_ISA_OFFSET + A_MACE_ISA_RINGBASE)
+#define MACE_ID_BASE       (MACE_ISA_OFFSET + A_MACE_ISA_MISC)
 #define MACE_ETH_BASE      0x280000
-#define MACE_PCI_BASE      0x080000
+#define MACE_PCI_ERR_ADDR  (MACE_PCI_OFFSET + A_MACE_PCI_ERROR_ADDR)
+#define MACE_PCI_ERR_FLAGS (MACE_PCI_OFFSET + A_MACE_PCI_ERROR_FLAGS)
+#define MACE_PCI_CONTROL   (MACE_PCI_OFFSET + A_MACE_PCI_CONTROL)
+#define MACE_PCI_FLUSH_REV (MACE_PCI_OFFSET + A_MACE_PCI_REV)
+#define MACE_PCI_CONFIG_ADDR (MACE_PCI_OFFSET + A_MACE_PCI_CONFIG_ADDR)
+#define MACE_PCI_CONFIG_DATA (MACE_PCI_OFFSET + A_MACE_PCI_CONFIG_DATA)
 #define MACE_PCI_SIZE      0x080000
-#define MACE_PCI_MASTER_ABORT (1U << 31)
+#define MACE_PCI_MASTER_ABORT \
+    ((uint32_t)R_MACE_PCI_ERROR_FLAGS_MASTER_ABORT_MASK)
 #define MACE_PCI_ADDR_VALID   (1U << 19)
-#define MACE_PCI_SUPPORTED_CONTROL (0xff0085ffU)
+#define MACE_PCI_SUPPORTED_CONTROL \
+    ((uint32_t)(R_MACE_PCI_CONTROL_ERROR_ENABLE_MASK | \
+                R_MACE_PCI_CONTROL_PARK_LAST_IN_USE_MASK | \
+                R_MACE_PCI_CONTROL_PARITY_RESPONSE_MASK | \
+                R_MACE_PCI_CONTROL_SERR_ENABLE_MASK | \
+                R_MACE_PCI_CONTROL_IRQ_ENABLE_MASK))
 #define MACE_PCI_NO_PIN 8
 #define MACE_PCI_IO_VIEW_SIZE (32 * MiB)
-#define MACE_UART_A        0x390000
-#define MACE_UART_B        0x398000
-#define MACE_ISTAT         0x310010
-#define MACE_IMASK         0x310018
-#define MACE_UST           0x340000
-#define MACE_COMPARE0      0x340008
+#define MACE_UART_A        MACE_OFFSET(MACE_UART_SERIAL_A_BASE)
+#define MACE_UART_B        MACE_OFFSET(MACE_UART_SERIAL_B_BASE)
+#define MACE_ISTAT         (MACE_ISA_OFFSET + A_MACE_ISA_INT_STATUS)
+#define MACE_IMASK         (MACE_ISA_OFFSET + A_MACE_ISA_INT_MASK)
+#define MACE_UST           (MACE_TIMER_OFFSET + A_MACE_TIMER_UST)
+/* QEMU numbers the compares from 0; the generated names count from 1. */
+#define MACE_COMPARE0      (MACE_TIMER_OFFSET + A_MACE_TIMER_COMPARE1)
+#define MACE_COMPARE_LAST  (MACE_TIMER_OFFSET + A_MACE_TIMER_COMPARE3)
+#define MACE_COMPARE_ALIAS MACE_OFFSET(MACE_TIMER_COMPARE1_ALIAS)
+#define MACE_AUDIO_TIMER   (MACE_TIMER_OFFSET + A_MACE_TIMER_AUDIO_IN)
+#define MACE_AUDIO_TIMER_END (MACE_TIMER_OFFSET + A_MACE_TIMER_VIDEO_IN1)
 #define MACE_TIMER_NS      960
-#define MACE_TIMER_BIT(i)  (1U << (13 + (i)))
-#define MACE_RING_WRITABLE 0xffff8001U
+#define MACE_TIMER_BIT(i)  \
+    (1U << (R_MACE_ISA_INT_STATUS_TIMER_COMPARE0_SHIFT + (i)))
+#define MACE_TIMER_BITS \
+    ((uint32_t)(R_MACE_ISA_INT_STATUS_TIMER_COMPARE0_MASK | \
+                R_MACE_ISA_INT_STATUS_TIMER_COMPARE1_MASK | \
+                R_MACE_ISA_INT_STATUS_TIMER_COMPARE2_MASK))
+#define MACE_RING_WRITABLE \
+    ((uint32_t)(R_MACE_ISA_RINGBASE_DMA_RING_BASE_MASK | \
+                R_MACE_ISA_RINGBASE_EXT_RESET_MASK))
+#define MACE_SERIAL_RESET_ENABLE \
+    (R_MACE_SERIAL_DMA_CHANNEL_CONTROL_CHANNEL_RESET_MASK | \
+     R_MACE_SERIAL_DMA_CHANNEL_CONTROL_DMA_ENABLE_MASK)
 #define MACE_IRQ_MASK UINT16_MAX
 
 typedef struct MACEUARTPort {
@@ -252,7 +290,7 @@ static void mace_audio_feedthrough(void *opaque, int n, int level)
 
 static bool mace_audio_timer_access(hwaddr offset, unsigned size)
 {
-    return offset >= 0x340020 && offset < 0x340038 &&
+    return offset >= MACE_AUDIO_TIMER && offset < MACE_AUDIO_TIMER_END &&
            (size == 4 || size == 8) && !(offset & (size - 1));
 }
 
@@ -339,8 +377,12 @@ static void mace_serial_update_irq(void *opaque, uint32_t status)
     s->istat = (s->istat & ~0xfbe00000U) | status;
     for (unsigned p = 0; p < 2; p++) {
         uint32_t bit = 1U << (20 + 6 * p);
-        bool rx = (s->serial_dma.channel[2 * p + 1].control & 0x600) == 0x200;
-        bool tx = (s->serial_dma.channel[2 * p].control & 0x600) == 0x200;
+        bool rx = (s->serial_dma.channel[2 * p + 1].control &
+                   MACE_SERIAL_RESET_ENABLE) ==
+                  R_MACE_SERIAL_DMA_CHANNEL_CONTROL_DMA_ENABLE_MASK;
+        bool tx = (s->serial_dma.channel[2 * p].control &
+                   MACE_SERIAL_RESET_ENABLE) ==
+                  R_MACE_SERIAL_DMA_CHANNEL_CONTROL_DMA_ENABLE_MASK;
         bool level = s->uart_irq_level & (1U << p);
 
         if (rx || tx) {
@@ -516,7 +558,7 @@ static MemTxResult mace_pci_read(void *opaque, hwaddr offset, uint64_t *value,
 {
     SGIMACEState *s = opaque;
     uint32_t addr;
-    hwaddr reg = MACE_PCI_BASE + offset;
+    hwaddr reg = MACE_PCI_OFFSET + offset;
 
     if (reg >= MACE_PCI_CONFIG_DATA && reg < MACE_PCI_CONFIG_DATA + 4 &&
         size <= 4 && !(reg & (size - 1)) &&
@@ -572,7 +614,7 @@ static MemTxResult mace_pci_write(void *opaque, hwaddr offset, uint64_t value,
 {
     SGIMACEState *s = opaque;
     uint32_t addr, unsupported;
-    hwaddr reg = MACE_PCI_BASE + offset;
+    hwaddr reg = MACE_PCI_OFFSET + offset;
 
     if (reg >= MACE_PCI_CONFIG_DATA && reg < MACE_PCI_CONFIG_DATA + 4 &&
         size <= 4 && !(reg & (size - 1)) &&
@@ -942,12 +984,12 @@ static void mace_compare_fire(void *opaque)
 
 static int mace_compare_index(hwaddr offset)
 {
-    if (offset >= MACE_COMPARE0 && offset <= MACE_COMPARE0 + 16 &&
+    if (offset >= MACE_COMPARE0 && offset <= MACE_COMPARE_LAST &&
         !(offset & 7)) {
         return (offset - MACE_COMPARE0) / 8;
     }
-    if (offset >= 0x350000 && offset < 0x380000 && !(offset & 7)) {
-        return (offset - 0x350000) / 0x10000;
+    if (offset >= MACE_COMPARE_ALIAS && offset < 0x380000 && !(offset & 7)) {
+        return (offset - MACE_COMPARE_ALIAS) / 0x10000;
     }
     return -1;
 }
@@ -958,8 +1000,9 @@ static uint64_t mace_read(void *opaque, hwaddr offset, unsigned size)
     int index = mace_compare_index(offset);
 
     if (mace_audio_timer_access(offset, size)) {
-        return mace_audio_timestamp_read(&s->audio, (offset - 0x340020) / 8,
-                                          (offset & 4) != 0, size);
+        return mace_audio_timestamp_read(&s->audio,
+                                         (offset - MACE_AUDIO_TIMER) / 8,
+                                         (offset & 4) != 0, size);
     }
     if (size == 8) {
         if (index >= 0) {
@@ -992,7 +1035,7 @@ static void mace_write(void *opaque, hwaddr offset, uint64_t value,
     int index = mace_compare_index(offset);
 
     if (mace_audio_timer_access(offset, size)) {
-        mace_audio_timestamp_write(&s->audio, (offset - 0x340020) / 8,
+        mace_audio_timestamp_write(&s->audio, (offset - MACE_AUDIO_TIMER) / 8,
                                      (offset & 4) != 0, size, value);
         return;
     }
@@ -1034,7 +1077,7 @@ static void mace_write(void *opaque, hwaddr offset, uint64_t value,
             mace_update_irqs(s);
             return;
         case MACE_ISTAT:
-            if (value & 0x0000e000U) {
+            if (value & MACE_TIMER_BITS) {
                 qemu_log_mask(LOG_GUEST_ERROR,
                               "sgi-mace: timer status clears through compare writes\n");
             }
@@ -1054,7 +1097,7 @@ static uint64_t mace_uart_read(void *opaque, hwaddr offset, unsigned size)
 {
     MACEUARTPort *port = opaque;
     SGIMACEState *s = port->mace;
-    unsigned reg = offset >> 8;
+    unsigned reg = offset / MACE_UART_REG_STRIDE;
 
     if (s->ring_base & 1) {
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -1074,7 +1117,7 @@ static void mace_uart_write(void *opaque, hwaddr offset, uint64_t value,
 {
     MACEUARTPort *port = opaque;
     SGIMACEState *s = port->mace;
-    unsigned reg = offset >> 8;
+    unsigned reg = offset / MACE_UART_REG_STRIDE;
 
     if (s->ring_base & 1) {
         qemu_log_mask(LOG_GUEST_ERROR,
@@ -1484,7 +1527,8 @@ static void mace_realize(DeviceState *dev, Error **errp)
     if (!sysbus_realize(SYS_BUS_DEVICE(&s->rtc), errp)) {
         return;
     }
-    memory_region_add_subregion_overlap(&s->aperture, 0x3a0000,
+    memory_region_add_subregion_overlap(&s->aperture,
+        MACE_OFFSET(MACE_ISA_EXT_RTC_BASE),
         sysbus_mmio_get_region(SYS_BUS_DEVICE(&s->rtc), 2), 1);
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->rtc), 0,
                        qdev_get_gpio_in_named(dev, "rtc", 0));
@@ -1518,13 +1562,15 @@ static void mace_realize(DeviceState *dev, Error **errp)
         memory_region_init_io(&port->mmio, OBJECT(dev), &mace_serial_ops, port,
                               p ? "sgi-mace-serial-b" : "sgi-mace-serial-a",
                               0x40);
-        memory_region_add_subregion_overlap(&s->aperture, 0x318000 + p * 0x4000,
-                                            &port->mmio, 1);
+        memory_region_add_subregion_overlap(&s->aperture,
+            MACE_OFFSET(MACE_SERIAL_DMA_BASE) +
+            p * (MACE_SERIAL_DMA_PORT2_BASE - MACE_SERIAL_DMA_BASE),
+            &port->mmio, 1);
     }
 
     memory_region_init_io(&s->pci_regs, OBJECT(dev), &mace_pci_ops, s,
                           "sgi-mace-pci-regs", MACE_PCI_SIZE);
-    memory_region_add_subregion_overlap(&s->aperture, MACE_PCI_BASE,
+    memory_region_add_subregion_overlap(&s->aperture, MACE_PCI_OFFSET,
                                         &s->pci_regs, 1);
     memory_region_init(&s->pci_memory, OBJECT(dev), "sgi-mace-pci-memory",
                        1ULL << 32);
@@ -1660,7 +1706,8 @@ static void mace_realize(DeviceState *dev, Error **errp)
         if (!sysbus_realize(SYS_BUS_DEVICE(&s->i2c), errp)) {
             return;
         }
-        memory_region_add_subregion_overlap(&s->aperture, 0x330000,
+        memory_region_add_subregion_overlap(&s->aperture,
+                                            MACE_OFFSET(MACE_I2C_BASE),
                                             &s->i2c.regs, 1);
         s->i2c_mapped = true;
     }

@@ -11,11 +11,18 @@
 
 #include "qemu/osdep.h"
 #include "mace-video.h"
+#include "hw/mips/sgi/regs/mace_video_in.h"
+#include "hw/mips/sgi/regs/mace_video_out.h"
 #include "qemu/log.h"
 #include "qemu/bswap.h"
 #include "qemu/rcu.h"
 #include "qemu/host-utils.h"
 #include "system/dma.h"
+
+/* Input and output place these registers alike (pinned in test-sgi-o2-regs). */
+#define VIDEO_FIELD(value, reg, field) \
+    (((value) >> R_##reg##_##field##_SHIFT) & \
+     (R_##reg##_##field##_MASK >> R_##reg##_##field##_SHIFT))
 
 enum {
     VIDEO_OUTPUT_SOF = 16,
@@ -41,11 +48,13 @@ static void video_abort(MACEVideoChannel *c, uint32_t cause)
 
 static bool input_sync(MACEVideo *s, unsigned channel)
 {
-    uint64_t cfg = s->channel[channel].reg[2];
-    unsigned source = (cfg >> 2) & 3;
+    uint64_t cfg = s->channel[channel].reg[R_MACE_VIDEO_IN_CONFIG];
+    unsigned source = VIDEO_FIELD(cfg, MACE_VIDEO_IN_CONFIG, SOURCE);
 
     return (cfg & 2) && s->lock[source] &&
-        (source >= 2 || (s->channel[2].reg[11] & (1U << (source * 2))));
+        (source >= 2 ||
+         (s->channel[2].reg[R_MACE_VIDEO_OUT_VHW_CFG] &
+          (1U << (source * 2))));
 }
 
 static bool video_span(MACEVideoActive *a, uint32_t offset)
@@ -63,24 +72,33 @@ static bool video_span(MACEVideoActive *a, uint32_t offset)
 static bool input_geometry(MACEVideoChannel *c, unsigned bank,
                             MACEVideoActive *a)
 {
-    uint64_t h = c->reg[bank ? 9 : 6];
-    uint64_t v = c->reg[bank ? 10 : 7];
-    unsigned hs = h & 0x3ff, he = (h >> 10) & 0x3ff;
-    unsigned vs = v & 0x3ff, ve = (v >> 20) & 0x3ff;
-    unsigned black = (v >> 10) & 0x3ff;
+    uint64_t h = c->reg[bank ? R_MACE_VIDEO_IN_HCLIP_EVEN :
+                             R_MACE_VIDEO_IN_HCLIP_ODD];
+    uint64_t v = c->reg[bank ? R_MACE_VIDEO_IN_VCLIP_EVEN :
+                             R_MACE_VIDEO_IN_VCLIP_ODD];
+    unsigned hs = h & R_MACE_VIDEO_IN_HCLIP_ODD_START_MASK;
+    unsigned he = VIDEO_FIELD(h, MACE_VIDEO_IN_HCLIP_ODD, END);
+    unsigned vs = v & R_MACE_VIDEO_IN_VCLIP_ODD_START_MASK;
+    unsigned ve = VIDEO_FIELD(v, MACE_VIDEO_IN_VCLIP_ODD, END);
+    unsigned black = VIDEO_FIELD(v, MACE_VIDEO_IN_VCLIP_ODD, BLANK_END);
 
-    if (((c->reg[2] >> 10) & 7) != 2 || (c->reg[2] & 0xe3f0) ||
+    if (VIDEO_FIELD(c->reg[R_MACE_VIDEO_IN_CONFIG], MACE_VIDEO_IN_CONFIG,
+                    PIXEL_FORMAT) !=
+        MACE_VIDEO_IN_CONFIG_PIXEL_FORMAT_YUV422_8 ||
+        (c->reg[R_MACE_VIDEO_IN_CONFIG] & 0xe3f0) ||
         (h >> 38) || (v >> 38) || he < hs || ve < vs || !vs ||
         ((hs + 2) & 1) || ((he - hs + 1) & 3) ||
         (black && (black < vs || black > ve))) {
         return false;
     }
-    a->width = c->reg[5] & 0xff8;
+    a->width = c->reg[R_MACE_VIDEO_IN_LINE_WIDTH] &
+               R_MACE_VIDEO_IN_LINE_WIDTH_BYTES_MASK;
     a->lines = ve - vs + 1;
     a->first_x = hs + 2;
     a->first_y = vs;
     a->black_end = black;
-    a->interleaved = c->reg[2] & (1U << 16);
+    a->interleaved = c->reg[R_MACE_VIDEO_IN_CONFIG] &
+                     R_MACE_VIDEO_IN_CONFIG_INTERLEAVED_MASK;
     return a->width && a->width == 2 * (he - hs + 1);
 }
 
@@ -157,15 +175,19 @@ static void video_admit(MACEVideo *s, unsigned channel,
     MACEVideoChannel *c = &s->channel[channel];
     MACEVideoActive next = { 0 };
     uint8_t table[64];
-    uint32_t descriptor = c->reg[3];
-    unsigned selector = descriptor & 3;
+    uint32_t descriptor = c->reg[R_MACE_VIDEO_IN_NEXT_DESC];
+    unsigned selector =
+        descriptor & R_MACE_VIDEO_IN_NEXT_DESC_FIELD_SELECT_MASK;
 
     if (!(c->reg[0] & c->reg[2] & 1) || c->halted || c->active.valid ||
-        !(descriptor & 4)) {
+        !(descriptor & R_MACE_VIDEO_IN_NEXT_DESC_VALID_MASK)) {
         return;
     }
     if (channel < 2) {
-        if ((selector == 2 && e->field) || (selector == 3 && !e->field)) {
+        if ((selector == MACE_VIDEO_IN_NEXT_DESC_FIELD_SELECT_ODD &&
+             e->field) ||
+            (selector == MACE_VIDEO_IN_NEXT_DESC_FIELD_SELECT_EVEN &&
+             !e->field)) {
             return;
         }
         if (!input_geometry(c, e->field, &next) ||
@@ -177,9 +199,11 @@ static void video_admit(MACEVideo *s, unsigned channel,
         MACEVideoOutput *r = &s->output;
         unsigned cfg = c->reg[2];
 
-        next.width = c->reg[5] & 0xff8;
-        next.lines = (c->reg[5] >> 12) & 0x3ff;
-        next.interleaved = cfg & (1U << 20);
+        next.width = c->reg[R_MACE_VIDEO_OUT_FIELD_SIZE] &
+                     R_MACE_VIDEO_OUT_FIELD_SIZE_BYTES_MASK;
+        next.lines = VIDEO_FIELD(c->reg[R_MACE_VIDEO_OUT_FIELD_SIZE],
+                                 MACE_VIDEO_OUT_FIELD_SIZE, LINES);
+        next.interleaved = cfg & R_MACE_VIDEO_OUT_CONFIG_INTERLEAVED_MASK;
         next.first_x = r->image_x;
         next.first_y = r->image_y;
         if ((descriptor & 1) != e->field || !next.width || !next.lines ||
@@ -188,20 +212,22 @@ static void video_admit(MACEVideo *s, unsigned channel,
             goto unsupported;
         }
     }
-    next.cursor = c->reg[4];
+    next.cursor = c->reg[R_MACE_VIDEO_IN_FLD_OFFSET];
     if (!video_span(&next, next.cursor)) {
         goto unsupported;
     }
-    c->reg[3] &= ~4ULL;
-    if (!video_dma(s, descriptor & 0xffffffc0U, table, 64, false)) {
+    c->reg[R_MACE_VIDEO_IN_NEXT_DESC] &=
+        ~(uint64_t)R_MACE_VIDEO_IN_NEXT_DESC_VALID_MASK;
+    if (!video_dma(s, descriptor & R_MACE_VIDEO_IN_NEXT_DESC_TABLE_ADDRESS_MASK,
+                   table, 64, false)) {
         video_abort(c, 1U << 8);
         return;
     }
     for (unsigned i = 0; i < 32; i++) {
         next.page[i] = lduw_be_p(table + 2 * i);
     }
-    for (unsigned i = 0; i < 8; i++) {
-        c->reg[16 + i] = ldq_be_p(table + 8 * i);
+    for (unsigned i = 0; i < MACE_VIDEO_IN_DMA_DESC_COUNT; i++) {
+        c->reg[R_MACE_VIDEO_IN_DMA_DESC + i] = ldq_be_p(table + 8 * i);
     }
     next.valid = true;
     c->active = next;
@@ -422,7 +448,11 @@ static void output_emit(MACEVideo *s, MACEVideoEvent *e)
     for (unsigned port = 0; port < 2; port++) {
         MACEVideoEvent loop = *e;
 
-        if (((c->reg[2] >> (1 + 2 * port)) & 3) != 2) {
+        if (((c->reg[R_MACE_VIDEO_OUT_CONFIG] >>
+              (R_MACE_VIDEO_OUT_CONFIG_PORT_E_SOURCE_SHIFT + 2 * port)) &
+             (R_MACE_VIDEO_OUT_CONFIG_PORT_E_SOURCE_MASK >>
+              R_MACE_VIDEO_OUT_CONFIG_PORT_E_SOURCE_SHIFT)) !=
+            MACE_VIDEO_OUT_CONFIG_PORT_E_SOURCE_YUV) {
             continue;
         }
         e->port = 2 + port;
@@ -470,7 +500,8 @@ static void output_clock(MACEVideo *s, const MACEVideoEvent *reference)
         .generation = o->generation, .sequence = ++o->next_sequence,
     };
     MACEVideoOutput r = { 0 };
-    unsigned ref = (c->reg[2] >> 6) & 3;
+    unsigned ref = VIDEO_FIELD(c->reg[R_MACE_VIDEO_OUT_CONFIG],
+                               MACE_VIDEO_OUT_CONFIG, GENLOCK_SOURCE);
 
     if (reference) {
         if (!reference->period_num || !reference->period_den ||
@@ -487,7 +518,8 @@ static void output_clock(MACEVideo *s, const MACEVideoEvent *reference)
         e.period_num = reference->period_num;
         e.period_den = reference->period_den;
         e.field = reference->field;
-        e.ticks = (ref == 1 ? 10 : 15) + c->reg[10];
+        e.ticks = (ref == MACE_VIDEO_OUT_CONFIG_GENLOCK_SOURCE_EXTERNAL ?
+                   10 : 15) + c->reg[R_MACE_VIDEO_OUT_GEN_DLY];
     }
     if (output_deadline(e.origin, e.ticks, e.period_num, e.period_den,
                         &e.time)) {
@@ -531,8 +563,12 @@ static void output_event(MACEVideo *s, const MACEVideoEvent *event)
         c->field = event->field;
         c->ust = s->get_ust(s->opaque, event->time);
         c->reg[1] |= 2;
-        s->lock[2] = ((c->reg[2] >> 1) & 3) == 2;
-        s->lock[3] = ((c->reg[2] >> 3) & 3) == 2;
+        s->lock[2] = VIDEO_FIELD(c->reg[R_MACE_VIDEO_OUT_CONFIG],
+                                 MACE_VIDEO_OUT_CONFIG, PORT_E_SOURCE) ==
+                     MACE_VIDEO_OUT_CONFIG_PORT_E_SOURCE_YUV;
+        s->lock[3] = VIDEO_FIELD(c->reg[R_MACE_VIDEO_OUT_CONFIG],
+                                 MACE_VIDEO_OUT_CONFIG, PORT_F_SOURCE) ==
+                     MACE_VIDEO_OUT_CONFIG_PORT_F_SOURCE_YUV;
         e.field = c->field;
         e.type = MACE_VIDEO_SOF;
         e.x = o->pixels;
@@ -607,7 +643,8 @@ static void output_event(MACEVideo *s, const MACEVideoEvent *event)
         e.type = MACE_VIDEO_EOF;
         e.y = o->lines;
         output_emit(s, &e);
-        if (!((c->reg[2] >> 6) & 3)) {
+        if (!VIDEO_FIELD(c->reg[R_MACE_VIDEO_OUT_CONFIG],
+                         MACE_VIDEO_OUT_CONFIG, GENLOCK_SOURCE)) {
             e.type = VIDEO_OUTPUT_SOF;
             e.field ^= 1;
             e.origin = o->origin;
@@ -629,10 +666,14 @@ static void video_event(MACEVideo *s, const MACEVideoEvent *e)
     }
     if (e->port < 2 || e->port == 4) {
         MACEVideoChannel *out = &s->channel[2];
-        unsigned ref = (out->reg[2] >> 6) & 3;
-        unsigned port = ref == 1 ? 4 : ref == 2 ? 0 : 1;
+        unsigned ref = VIDEO_FIELD(out->reg[R_MACE_VIDEO_OUT_CONFIG],
+                                   MACE_VIDEO_OUT_CONFIG, GENLOCK_SOURCE);
+        unsigned port =
+            ref == MACE_VIDEO_OUT_CONFIG_GENLOCK_SOURCE_EXTERNAL ? 4 :
+            ref == MACE_VIDEO_OUT_CONFIG_GENLOCK_SOURCE_PORT_AB ? 0 : 1;
         bool enabled = port == 4 ||
-            (s->channel[2].reg[11] & (1U << (2 * port)));
+            (s->channel[2].reg[R_MACE_VIDEO_OUT_VHW_CFG] &
+             (1U << (2 * port)));
 
         if ((out->reg[2] & 32) && ref && port == e->port) {
             if (e->type == MACE_VIDEO_LOSS) {
@@ -645,7 +686,8 @@ static void video_event(MACEVideo *s, const MACEVideoEvent *e)
     for (unsigned i = 0; i < 2; i++) {
         MACEVideoChannel *c = &s->channel[i];
 
-        if (((c->reg[2] >> 2) & 3) != e->port) {
+        if (VIDEO_FIELD(c->reg[R_MACE_VIDEO_IN_CONFIG], MACE_VIDEO_IN_CONFIG,
+                        SOURCE) != e->port) {
             continue;
         }
         if (e->type == MACE_VIDEO_LOSS) {
@@ -795,7 +837,11 @@ static const uint64_t video_masks[2][12] = {
 static bool video_register(unsigned channel, hwaddr addr, unsigned size)
 {
     if (size != 8 || (addr & 7) ||
-        !(addr <= 0x58 || (addr >= 0x80 && addr <= 0xb8))) {
+        !(addr <= A_MACE_VIDEO_OUT_VHW_CFG ||
+          (addr >= A_MACE_VIDEO_OUT_DMA_DESC &&
+           addr <= A_MACE_VIDEO_OUT_DMA_DESC +
+                   (MACE_VIDEO_OUT_DMA_DESC_COUNT - 1) *
+                   MACE_VIDEO_OUT_DMA_DESC_STRIDE))) {
         qemu_log_mask(LOG_GUEST_ERROR,
                       "sgi-mace-video: unsupported channel %u access "
                       "at 0x%" HWADDR_PRIx " size %u\n", channel, addr, size);
@@ -817,12 +863,14 @@ static MemTxResult video_read(void *opaque, hwaddr addr, uint64_t *value,
     }
     mace_video_sync(s);
     *value = c->reg[addr / 8];
-    if (p->channel == 2 && addr == 0x58) {
-        *value |= (uint64_t)s->revision << 32;
+    if (p->channel == 2 && addr == A_MACE_VIDEO_OUT_VHW_CFG) {
+        *value |= (uint64_t)s->revision <<
+                  R_MACE_VIDEO_OUT_VHW_CFG_REVISION_SHIFT;
     }
-    if (addr == 8) {
-        *value |= c->active.valid ? 1 : 0;
-        *value |= p->channel < 2 && input_sync(s, p->channel) ? 0x400 : 0;
+    if (addr == A_MACE_VIDEO_IN_STATUS) {
+        *value |= c->active.valid ? R_MACE_VIDEO_IN_STATUS_DMA_ACTIVE_MASK : 0;
+        *value |= p->channel < 2 && input_sync(s, p->channel) ?
+                  R_MACE_VIDEO_IN_STATUS_SYNC_PRESENT_MASK : 0;
         c->reg[1] = 0;
         video_irq(s);
     }
@@ -868,8 +916,9 @@ static bool video_configuration(MACEVideoChannel *c, unsigned channel,
             (source_f != 0 && source_f != 2)) {
             return false;
         }
-        if (((value >> 6) & 3) && (!c->reg[10] ||
-            c->reg[10] > 2 * raster.pixels)) {
+        if (VIDEO_FIELD(value, MACE_VIDEO_OUT_CONFIG, GENLOCK_SOURCE) &&
+            (!c->reg[R_MACE_VIDEO_OUT_GEN_DLY] ||
+             c->reg[R_MACE_VIDEO_OUT_GEN_DLY] > 2 * raster.pixels)) {
             return false;
         }
         if ((value & 1) && (((value >> 14) & 7) != 2 ||
@@ -910,7 +959,7 @@ static MemTxResult video_write(void *opaque, hwaddr addr, uint64_t value,
         return MEMTX_ERROR;
     }
     mace_video_sync(s);
-    if (addr == 8) {
+    if (addr == A_MACE_VIDEO_IN_STATUS) {
         return MEMTX_OK;
     }
     mask = reg < 12 ? video_masks[p->channel == 2][reg] : UINT64_MAX;
@@ -919,13 +968,15 @@ static MemTxResult video_write(void *opaque, hwaddr addr, uint64_t value,
     value &= mask;
     if (p->channel == 2 && reg == 2 && value != old) {
         for (unsigned i = 0; i < 2; i++) {
-            if (((s->channel[i].reg[2] >> 2) & 3) >= 2 &&
+            if (VIDEO_FIELD(s->channel[i].reg[R_MACE_VIDEO_IN_CONFIG],
+                            MACE_VIDEO_IN_CONFIG, SOURCE) >= 2 &&
                 s->channel[i].active.valid) {
                 goto unsupported;
             }
         }
     }
-    if (p->channel == 2 && reg == 10 && (c->reg[2] & 32)) {
+    if (p->channel == 2 && reg == R_MACE_VIDEO_OUT_GEN_DLY &&
+        (c->reg[2] & 32)) {
         goto unsupported;
     }
     if (reg == 2 && !video_configuration(c, p->channel, value)) {
@@ -935,13 +986,16 @@ static MemTxResult video_write(void *opaque, hwaddr addr, uint64_t value,
         !video_bank(c, p->channel, reg)) {
         goto unsupported;
     }
-    if (p->channel == 2 && reg == 11) {
-        uint64_t changed = c->reg[11] ^ value;
-        unsigned ref = (c->reg[2] >> 6) & 3;
+    if (p->channel == 2 && reg == R_MACE_VIDEO_OUT_VHW_CFG) {
+        uint64_t changed = c->reg[R_MACE_VIDEO_OUT_VHW_CFG] ^ value;
+        unsigned ref = VIDEO_FIELD(c->reg[R_MACE_VIDEO_OUT_CONFIG],
+                                   MACE_VIDEO_OUT_CONFIG, GENLOCK_SOURCE);
         bool consuming = c->active.valid || c->field_open;
 
         for (unsigned i = 0; i < 2; i++) {
-            unsigned source = (s->channel[i].reg[2] >> 2) & 3;
+            unsigned source =
+                VIDEO_FIELD(s->channel[i].reg[R_MACE_VIDEO_IN_CONFIG],
+                            MACE_VIDEO_IN_CONFIG, SOURCE);
 
             if (source < 2 && (s->channel[i].active.valid ||
                 s->channel[i].field_open) &&
@@ -951,7 +1005,8 @@ static MemTxResult video_write(void *opaque, hwaddr addr, uint64_t value,
         }
         for (unsigned i = 0; i < 2; i++) {
             consuming |= s->channel[i].field_open &&
-                         ((s->channel[i].reg[2] >> 2) & 3) >= 2;
+                         VIDEO_FIELD(s->channel[i].reg[R_MACE_VIDEO_IN_CONFIG],
+                                     MACE_VIDEO_IN_CONFIG, SOURCE) >= 2;
         }
         if (ref >= 2 && consuming && (changed & (3U << (2 * (ref - 2))))) {
             goto unsupported;
@@ -973,7 +1028,7 @@ static MemTxResult video_write(void *opaque, hwaddr addr, uint64_t value,
     if (p->channel == 2 && reg == 2 && ((old ^ value) & 32)) {
         if (value & 32) {
             s->output.generation++;
-            if (!((value >> 6) & 3)) {
+            if (!VIDEO_FIELD(value, MACE_VIDEO_OUT_CONFIG, GENLOCK_SOURCE)) {
                 output_clock(s, NULL);
             }
         } else {
