@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2026 James Braid */
 #include "qemu/osdep.h"
+#include "qemu/units.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
@@ -91,6 +92,17 @@ static QTestState *crime_start_populated(void)
 static QTestState *crime_start_populated_approx(const char *extra)
 {
     return crime_start_populated_options(true, extra);
+}
+
+static QTestState *crime_start_banks(const char *ram_size)
+{
+    QTestState *s = qtest_initf(MEMTX_TEST_DEVICE "-M none -cpu R10000 "
+        "-S -object memory-backend-ram,id=fit,size=%s "
+        "-device sgi-crime,id=crime,interface-revision=1,"
+        "ram=/objects/fit/fit[0],eight-128m-banks=on", ram_size);
+
+    qtest_sysbus_mmio_map(s, CRIME_PATH, 0, CRIME_BASE);
+    return s;
 }
 
 static QTestState *crime_start_empty_renderer_status(void)
@@ -941,6 +953,125 @@ static void test_populated_unmatched_write(void)
     qtest_quit(s);
 }
 
+static const uint64_t probe_pattern[4] = {
+    0x5ac3a5c35ac3a5c3ULL, 0xa55aa55aa55aa55aULL,
+    0x0123456789abcdefULL, 0xfedcba9876543210ULL,
+};
+static const uint64_t probe_offset[4] = {
+    0, 32 * MiB - 8, 32 * MiB, CRIME_BANK_SIZE - 8,
+};
+
+/* The stock PROM's sizing step for one bank: program, store, read back. */
+static void crime_probe_bank(QTestState *s, unsigned bank, uint64_t got[4])
+{
+    uint64_t base = CRIME_FULL_RAM + bank * CRIME_BANK_SIZE;
+
+    for (unsigned i = bank; i < 8; i++) {
+        qtest_writeq(s, CRIME_BANK(i), 0x100 | (bank << 2));
+    }
+    for (unsigned i = 0; i < 4; i++) {
+        g_assert_cmpuint(memtx_writeq(s, base + probe_offset[i],
+                                      probe_pattern[i]), ==, MEMTX_OK);
+    }
+    for (unsigned i = 0; i < 4; i++) {
+        g_assert_cmpuint(memtx_readq(s, base + probe_offset[i], &got[i]),
+                         ==, MEMTX_OK);
+    }
+}
+
+static void test_populated_bank_count(void)
+{
+    for (unsigned count = 1; count <= 8; count++) {
+        g_autofree char *size = g_strdup_printf("%uM", count * 128);
+        QTestState *s = crime_start_banks(size);
+        uint64_t got[4], value;
+
+        for (unsigned bank = 0; bank < 8; bank++) {
+            crime_probe_bank(s, bank, got);
+            for (unsigned i = 0; i < 4; i++) {
+                if (bank < count) {
+                    g_assert_cmphex(got[i], ==, probe_pattern[i]);
+                } else {
+                    /* Empty: completes and reads zero (an approximation). */
+                    g_assert_cmphex(got[i], ==, 0);
+                }
+            }
+        }
+        /* Final pass: banks by number, then each empty bank copies bank 0. */
+        for (unsigned bank = 0; bank < 8; bank++) {
+            qtest_writeq(s, CRIME_BANK(bank),
+                         bank < count ? 0x100 | (bank << 2) : 0x100);
+        }
+        for (unsigned bank = 0; bank < count; bank++) {
+            qtest_writeq(s, CRIME_FULL_RAM + bank * CRIME_BANK_SIZE,
+                         0x1111111100000000ULL + bank);
+        }
+        for (unsigned bank = 0; bank < count; bank++) {
+            g_assert_cmphex(qtest_readq(s, CRIME_FULL_RAM +
+                                        bank * CRIME_BANK_SIZE), ==,
+                            0x1111111100000000ULL + bank);
+        }
+        for (unsigned bank = count; bank < 8; bank++) {
+            g_assert_cmphex(qtest_readq(s, CRIME_BANK(bank)), ==,
+                            qtest_readq(s, CRIME_BANK(0)));
+        }
+        g_assert_cmphex(qtest_readq(s, CRIME_MEMORY_ERROR_STATUS) &
+                        (BIT64(25) | BIT64(26)), ==, 0);
+        /* Beyond the last bank nothing matches: still the address error. */
+        if (count < 8) {
+            g_assert_cmpuint(memtx_readq(s, CRIME_FULL_RAM +
+                                         count * CRIME_BANK_SIZE, &value),
+                             !=, MEMTX_OK);
+            g_assert_cmphex(qtest_readq(s, CRIME_MEMORY_ERROR_STATUS) &
+                            BIT64(25), ==, BIT64(25));
+        }
+        qtest_quit(s);
+    }
+}
+
+static void test_populated_32m_banks(void)
+{
+    QTestState *s = crime_start_banks("64M");
+    uint64_t got[4], value;
+
+    /* Reset selects 16 Mbit geometry, which is right for 32 MiB banks. */
+    qtest_writeq(s, CRIME_FULL_RAM, 0x1111111111111111ULL);
+    qtest_writeq(s, CRIME_FULL_RAM + 32 * MiB, 0x2222222222222222ULL);
+    g_assert_cmphex(qtest_readq(s, CRIME_FULL_RAM), ==, 0x1111111111111111ULL);
+    g_assert_cmphex(qtest_readq(s, CRIME_FULL_RAM + 32 * MiB), ==,
+                    0x2222222222222222ULL);
+    g_assert_cmpuint(memtx_readq(s, CRIME_FULL_RAM + 64 * MiB, &value),
+                     ==, MEMTX_OK);
+
+    /* The PROM's 128 MiB probe wraps modulo 32 MiB on a 32 MiB bank. */
+    crime_probe_bank(s, 0, got);
+    g_assert_cmphex(got[0], ==, probe_pattern[2]);
+    g_assert_cmphex(got[1], ==, probe_pattern[3]);
+    g_assert_cmphex(got[2], ==, probe_pattern[2]);
+    g_assert_cmphex(got[3], ==, probe_pattern[3]);
+
+    /* Final layout: two 32 MiB banks, back to back. */
+    qtest_writeq(s, CRIME_BANK(0), 0x00);
+    qtest_writeq(s, CRIME_BANK(1), 0x01);
+    qtest_writeq(s, CRIME_FULL_RAM, 0x3333333333333333ULL);
+    qtest_writeq(s, CRIME_FULL_RAM + 32 * MiB, 0x4444444444444444ULL);
+    g_assert_cmphex(qtest_readq(s, CRIME_FULL_RAM), ==, 0x3333333333333333ULL);
+    g_assert_cmphex(qtest_readq(s, CRIME_FULL_RAM + 32 * MiB), ==,
+                    0x4444444444444444ULL);
+    qtest_quit(s);
+}
+
+static void test_populated_bank_sizes_rejected(void)
+{
+    if (!g_test_subprocess()) {
+        g_test_trap_subprocess(NULL, 0, 0);
+        g_test_trap_assert_failed();
+        g_test_trap_assert_stderr("*128 MiB banks*");
+        return;
+    }
+    qtest_quit(crime_start_banks("192M"));
+}
+
 static void test_memory_error_status_write(void)
 {
     /*
@@ -1384,6 +1515,12 @@ int main(int argc, char **argv)
                    test_populated_all_controls_at_zero);
     qtest_add_func("/sgi/crime/populated-unmatched-write",
                    test_populated_unmatched_write);
+    qtest_add_func("/sgi/crime/populated-bank-count",
+                   test_populated_bank_count);
+    qtest_add_func("/sgi/crime/populated-32m-banks",
+                   test_populated_32m_banks);
+    qtest_add_func("/sgi/crime/populated-bank-sizes-rejected",
+                   test_populated_bank_sizes_rejected);
     qtest_add_func("/sgi/crime/memory-error-status-write",
                    test_memory_error_status_write);
     qtest_add_func("/sgi/crime/populated-reset-geometry-migration",

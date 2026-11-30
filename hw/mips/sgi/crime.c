@@ -4117,30 +4117,51 @@ static uint32_t crime_timer_value(SGICrimeState *s)
 
 static void crime_update_bank_mapping(SGICrimeState *s)
 {
+    bool small = s->bank_size == CRIME_SMALL_BANK_SIZE;
+
     if (!s->alias_profile || !s->ram_aliases_initialized) {
         return;
     }
 
     memory_region_transaction_begin();
     for (unsigned bank = 0; bank < SGI_CRIME_BANK_COUNT; bank++) {
-        memory_region_set_enabled(&s->bank_ram[bank], false);
         memory_region_set_enabled(&s->wrong_geometry[bank], false);
+        if (bank >= s->banks) {
+            memory_region_set_enabled(&s->empty_bank[bank], false);
+            continue;
+        }
+        memory_region_set_enabled(&s->bank_ram[bank], false);
+        for (unsigned part = 0; small && part < 3; part++) {
+            memory_region_set_enabled(&s->bank_wrap[bank][part], false);
+        }
     }
     memory_region_set_enabled(&s->reset_low_ram, false);
     for (unsigned bank = 0; bank < SGI_CRIME_BANK_COUNT; bank++) {
         uint16_t control = s->bank_control[bank];
+        bool big = control & CRIME_BANK_64_MBIT;
+        hwaddr address = big ? ((control >> 2) & 7) * CRIME_BANK_SIZE :
+                               (control & 0x1f) * CRIME_SMALL_BANK_SIZE;
 
-        if (control & CRIME_BANK_64_MBIT) {
-            hwaddr address = ((control >> 2) & 7) * CRIME_BANK_SIZE;
-
+        if (bank >= s->banks) {
+            memory_region_set_size(&s->empty_bank[bank],
+                                   big ? CRIME_BANK_SIZE :
+                                         CRIME_SMALL_BANK_SIZE);
+            memory_region_set_address(&s->empty_bank[bank], address);
+            memory_region_set_enabled(&s->empty_bank[bank], true);
+        } else if (big || small) {
             memory_region_set_address(&s->bank_ram[bank], address);
             memory_region_set_enabled(&s->bank_ram[bank], true);
         } else {
-            hwaddr address = (control & 0x1f) * CRIME_SMALL_BANK_SIZE;
-
             memory_region_set_address(&s->wrong_geometry[bank], address);
             memory_region_set_enabled(&s->wrong_geometry[bank],
                                       bank != 0 || !s->reset_low_ram_active);
+        }
+        /* A 32 MiB part under the 128 MiB geometry repeats four times. */
+        for (unsigned part = 0; bank < s->banks && big && small &&
+             part < 3; part++) {
+            memory_region_set_address(&s->bank_wrap[bank][part], address +
+                                      (part + 1) * CRIME_SMALL_BANK_SIZE);
+            memory_region_set_enabled(&s->bank_wrap[bank][part], true);
         }
     }
     memory_region_set_enabled(&s->reset_low_ram, s->reset_low_ram_active);
@@ -4179,6 +4200,32 @@ static MemTxResult crime_unsupported_geometry_write(void *opaque,
 static const MemoryRegionOps crime_wrong_geometry_ops = {
     .read_with_attrs = crime_unsupported_geometry_read,
     .write_with_attrs = crime_unsupported_geometry_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8,
+               .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 8,
+              .unaligned = true },
+};
+
+static uint64_t crime_empty_bank_read(void *opaque, hwaddr offset,
+                                      unsigned size)
+{
+    qemu_log_mask(LOG_UNIMP, "sgi-crime: read of an empty bank at offset "
+                  "0x%" HWADDR_PRIx " returns zero\n", offset);
+    return 0;
+}
+
+static void crime_empty_bank_write(void *opaque, hwaddr offset,
+                                   uint64_t value, unsigned size)
+{
+    qemu_log_mask(LOG_UNIMP, "sgi-crime: write to an empty bank at offset "
+                  "0x%" HWADDR_PRIx " dropped\n", offset);
+}
+
+/* An empty bank must complete: the PROM hangs on a bus error. */
+static const MemoryRegionOps crime_empty_bank_ops = {
+    .read = crime_empty_bank_read,
+    .write = crime_empty_bank_write,
     .endianness = DEVICE_BIG_ENDIAN,
     .valid = { .min_access_size = 1, .max_access_size = 8,
                .unaligned = true },
@@ -4989,12 +5036,15 @@ static void crime_realize(DeviceState *dev, Error **errp)
     }
     ram_size = memory_region_size(s->ram);
     if (!memory_region_is_ram(s->ram) ||
-        (s->eight_128m_banks && ram_size != CRIME_BANKED_RAM) ||
+        (s->eight_128m_banks &&
+         (ram_size > CRIME_BANKED_RAM ||
+          ram_size % (ram_size < CRIME_BANK_SIZE ? CRIME_SMALL_BANK_SIZE :
+                                                   CRIME_BANK_SIZE))) ||
         (!s->eight_128m_banks && ram_size != CRIME_FITTED_RAM &&
          ram_size != CRIME_OPTIONAL_RAM)) {
         if (s->eight_128m_banks) {
-            error_setg(errp, "sgi-crime requires a 1 GiB RAM region for "
-                       "eight 128 MiB banks");
+            error_setg(errp, "sgi-crime RAM for 128 MiB banks must be 32, "
+                       "64 or 96 MiB, or a multiple of 128 MiB up to 1 GiB");
         } else {
             error_setg(errp, "sgi-crime requires a 64 or 128 MiB RAM region "
                        "for the synthetic fit");
@@ -5062,29 +5112,54 @@ static void crime_realize(DeviceState *dev, Error **errp)
             memory_region_add_subregion_overlap(&s->decoded_ram, 0,
                                                 &s->reset_low_ram,
                                                 SGI_CRIME_BANK_COUNT);
+            s->bank_size = ram_size < CRIME_BANK_SIZE ? CRIME_SMALL_BANK_SIZE :
+                                                        CRIME_BANK_SIZE;
+            s->banks = ram_size / s->bank_size;
             for (unsigned bank = 0; bank < SGI_CRIME_BANK_COUNT; bank++) {
                 g_autofree char *name =
                     g_strdup_printf("sgi-crime.bank%u", bank);
                 g_autofree char *guard_name =
                     g_strdup_printf("sgi-crime.bank%u-geometry", bank);
+                int priority = SGI_CRIME_BANK_COUNT - bank;
 
-                memory_region_init_alias(&s->bank_ram[bank], OBJECT(dev),
-                                         name, s->ram,
-                                         bank * CRIME_BANK_SIZE,
-                                         CRIME_BANK_SIZE);
-                memory_region_set_enabled(&s->bank_ram[bank], false);
-                memory_region_add_subregion_overlap(&s->decoded_ram, 0,
-                                                    &s->bank_ram[bank],
-                                                    SGI_CRIME_BANK_COUNT -
-                                                    bank);
+                if (bank < s->banks) {
+                    memory_region_init_alias(&s->bank_ram[bank], OBJECT(dev),
+                                             name, s->ram,
+                                             bank * s->bank_size,
+                                             s->bank_size);
+                    memory_region_set_enabled(&s->bank_ram[bank], false);
+                    memory_region_add_subregion_overlap(
+                        &s->decoded_ram, 0, &s->bank_ram[bank], priority);
+                    for (unsigned part = 0; part < 3 &&
+                         s->bank_size == CRIME_SMALL_BANK_SIZE; part++) {
+                        g_autofree char *wrap =
+                            g_strdup_printf("%s-wrap%u", name, part);
+
+                        memory_region_init_alias(&s->bank_wrap[bank][part],
+                                                 OBJECT(dev), wrap, s->ram,
+                                                 bank * s->bank_size,
+                                                 CRIME_SMALL_BANK_SIZE);
+                        memory_region_set_enabled(&s->bank_wrap[bank][part],
+                                                  false);
+                        memory_region_add_subregion_overlap(
+                            &s->decoded_ram, 0, &s->bank_wrap[bank][part],
+                            priority);
+                    }
+                } else {
+                    memory_region_init_io(&s->empty_bank[bank], OBJECT(dev),
+                                          &crime_empty_bank_ops, s, name,
+                                          CRIME_BANK_SIZE);
+                    memory_region_set_enabled(&s->empty_bank[bank], false);
+                    memory_region_add_subregion_overlap(
+                        &s->decoded_ram, 0, &s->empty_bank[bank], priority);
+                }
                 memory_region_init_io(&s->wrong_geometry[bank], OBJECT(dev),
                                       &crime_wrong_geometry_ops,
                                       &s->bank_control[bank], guard_name,
                                       CRIME_SMALL_BANK_SIZE);
                 memory_region_set_enabled(&s->wrong_geometry[bank], false);
                 memory_region_add_subregion_overlap(
-                    &s->decoded_ram, 0, &s->wrong_geometry[bank],
-                    SGI_CRIME_BANK_COUNT - bank);
+                    &s->decoded_ram, 0, &s->wrong_geometry[bank], priority);
                 s->bank_control[bank] = bank;
             }
             target = &s->decoded_ram;
