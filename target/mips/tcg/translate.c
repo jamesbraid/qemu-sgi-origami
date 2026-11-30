@@ -14788,6 +14788,10 @@ static bool decode_opc_legacy(CPUMIPSState *env, DisasContext *ctx)
         break;
     case OPC_REGIMM:
         op1 = MASK_REGIMM(ctx->opcode);
+        /* The R3000A runs BGEZL as a plain BGEZ; see r3000.rst. */
+        if (op1 == OPC_BGEZL && !(ctx->insn_flags & ISA_MIPS2)) {
+            op1 = OPC_BGEZ;
+        }
         switch (op1) {
         case OPC_BLTZL: /* REGIMM branches */
         case OPC_BGEZL:

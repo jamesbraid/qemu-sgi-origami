@@ -226,6 +226,21 @@ static void test_kseg0_attributes(void)
     qtest_quit(qts);
 }
 
+/* A MIPS II+ core annuls the delay slot of a not-taken BGEZL. */
+static void test_bgezl_annuls(void)
+{
+    QTestState *qts = start(FIXTURE);
+
+    emit(0x2408fffe); /* addiu t0, zero, -2 */
+    emit(0x05030002); /* bgezl t0, +2: not taken */
+    emit(0x21080001); /* addi t0, t0, 1: annulled */
+    emit(0x21080001);
+    emit(0xaf480040);
+    execute(qts);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 0xffffffff);
+    qtest_quit(qts);
+}
+
 static uint64_t property(QTestState *qts, const char *path, const char *name)
 {
     g_autoptr(QDict) reply = qtest_qmp(qts,
@@ -1591,6 +1606,7 @@ int main(int argc, char **argv)
                             test_user_mips4);
         add_shared("config", test_config);
         qtest_add_func("/r5000/kseg0-attributes", test_kseg0_attributes);
+        qtest_add_func("/r5000/bgezl-annuls", test_bgezl_annuls);
         add_shared("count-divider", test_count_divider);
         add_shared("timer-wrap-compare", test_timer);
         add_shared("status", test_status);

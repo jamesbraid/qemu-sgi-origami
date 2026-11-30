@@ -1748,7 +1748,6 @@ static const uint32_t reserved[] = {
     0x58000000, /* blezl */
     0x5c000000, /* bgtzl */
     0x04020000, /* bltzl */
-    0x04030000, /* bgezl */
     0x00000034, /* teq */
     0x00000030, /* tge */
     0x00000036, /* tne */
@@ -1825,6 +1824,28 @@ static void test_reserved(void)
     }
     g_assert_cmpuint(missing, ==, 0);
     g_assert_cmpuint(rd(qts, COUNT), ==, G_N_ELEMENTS(reserved));
+    qtest_quit(qts);
+}
+
+/* BGEZL runs as BGEZ here: the delay slot is never annulled. */
+static void test_bgezl(void)
+{
+    QTestState *qts = start();
+
+    emit(mips_addiu(T0, ZERO, -2));
+    emit(mips_itype(1, T0, 3, 2)); /* bgezl t0, +2: not taken */
+    emit(mips_itype(0x08, T0, T0, 1)); /* addi t0, t0, 1: delay slot */
+    emit(mips_itype(0x08, T0, T0, 1));
+    emit(mips_sw(T0, K0, 0x40));
+    emit(mips_addiu(T1, ZERO, 5));
+    emit(mips_itype(1, T1, 3, 2)); /* bgezl t1, +2: taken */
+    emit(mips_itype(0x08, T1, T1, 1)); /* addi t1, t1, 1: delay slot */
+    emit(mips_itype(0x08, T1, T1, 100)); /* skipped */
+    emit(mips_sw(T1, K0, 0x44));
+    execute(qts);
+    g_assert_cmphex(rd(qts, 0x40), ==, 0);
+    g_assert_cmphex(rd(qts, 0x44), ==, 6);
+    g_assert_cmpuint(rd(qts, COUNT), ==, 0);
     qtest_quit(qts);
 }
 
@@ -2015,6 +2036,7 @@ int main(int argc, char **argv)
         qtest_add_func("/r3000/fpu-conditions", test_fpu_conditions);
         qtest_add_func("/r3000/fpu-interrupt", test_fpu_interrupt);
         qtest_add_func("/r3000/reserved", test_reserved);
+        qtest_add_func("/r3000/bgezl", test_bgezl);
         qtest_add_func("/r3000/mips1-arithmetic", test_mips1_arithmetic);
     }
     result = g_test_run();
