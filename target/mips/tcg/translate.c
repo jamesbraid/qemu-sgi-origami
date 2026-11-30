@@ -15328,6 +15328,10 @@ static void decode_opc(CPUMIPSState *env, DisasContext *ctx)
     if (cpu_supports_isa(env, INSN_R10K) && decode_ext_r10k(ctx, ctx->opcode)) {
         return;
     }
+    /* MAD and MADU only, for MIPS IV CPUs that add them (RM5271). */
+    if (env->cfg.has_mad_madu && decode_ext_r5000(ctx, ctx->opcode)) {
+        return;
+    }
     if (TARGET_LONG_BITS == 64 && decode_ext_loongson(ctx, ctx->opcode)) {
         return;
     }
