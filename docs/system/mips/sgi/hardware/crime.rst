@@ -269,8 +269,8 @@ eliminated" (:src:`sgi-crime-1.5-spec PDF p. 29`), *established*. Whether any
 board wires the pin is *unknown*. Mode bit 15 (``MemEnd``) defaults to 1,
 big-endian, and CRIME reads the mode word from a serial ROM on the
 processor board at power-on and cold reset
-(:src:`sgi-crime-1.5-spec PDF p. 216-219`), *established*. The revision
-history lists "Remove Support for Little Endian" among its other issues
+(:src:`sgi-crime-1.5-spec PDF p. 216-219`), *established*. The open-issues
+chapter lists "Remove Support for Little Endian" among its other issues
 (:src:`sgi-crime-1.5-spec PDF p. 234`), *established* as a written item;
 its outcome is *unknown*.
 
@@ -296,17 +296,71 @@ profile reads ``0`` before a write of bits 13:12, *inferred* from the
 specification's status bit. Bit 8 stays read only and the write rules above
 do not change.
 
-The model has no conversion for a little-endian processor. It reaches the
-same bytes at the same addresses as a big-endian one and reads them in its
-own order, so the byte reversal of the big-endian result comes back at each
-width: the ID register at offset 0 reads ``0xb100000000000000`` as a
-doubleword, and the legacy profile's ``prom-id-word`` read at offset 4 gives
-``0xa1000000``. The same widths are refused. This is an *approximation*:
-no hardware shows a little-endian processor on CRIME, and the structure
-above only fixes what the clients behind it see. The CPU-driven cases of
-``o2-little-endian-test.c`` give values that differ under the other
-candidate rules (value-steered lanes, or the processor's lanes kept), so a
-capture of a little-endian module would settle the rule.
+The processor's part is *established* for a transfer of less than a
+doubleword: the byte positions on SysAD[63:0] come from the address and the
+``MemEnd`` mode bit. A byte at an address that is 1 modulo 8 uses SysAD[15:8]
+little-endian and SysAD[55:48] big-endian
+(:src:`r10000-users-manual-2.0 p. 104`, printed page, the SysAD data cycle
+encoding). A doubleword then keeps the register's 64 bits on SysAD[63:0] in
+either order, *inferred*: the byte at the lowest address sits at SysAD[7:0]
+little-endian and SysAD[63:56] big-endian, which is where the architecture
+puts it in the register. So a little-endian word at ``+0`` travels in the half
+of the bus that a big-endian word at ``+4`` uses. The R5000 module's bus is
+taken to match, *inferred*, because its own manual is not held.
+
+What CRIME does with a little-endian processor is *unknown*. The
+specification tells CRIME the processor's order (the ``Big_Endian`` pin for
+the "CRIME / CPU protocol", the mode stream, control bit 8), so the processor
+side is told the order, but no page says what CRIME does with it
+(:src:`sgi-crime-1.5-spec PDF p. 29`). The client side of the processor
+interface has a data bus and a byte mask and no endian signal
+(:src:`sgi-crime-1.5-spec PDF p. 102`), so any conversion would sit before
+it. The open-issues list carries "Remove Support for Little Endian" with no
+recorded outcome (PDF p. 234). The reverse-endian memory alias swaps the bytes
+of PCI masters' sub-doubleword references (PDF p. 51-52) and is not the
+processor's path. The link to MACE carries data in big-endian order with no
+switching (PDF p. 66): for an access that goes on to MACE, any order handling
+happens in CRIME or before it, not on the link. That does not separate the
+rules below, and it says nothing about accesses CRIME answers itself. It also
+does not explain the model's straight PCI I/O window, which is MACE's own
+placement (:ref:`sgi-mace-byte-order`). Two rules remain, and no source
+favours either:
+
+- Passed through: CRIME and its clients take the bus as the processor drives
+  it. A doubleword reaches the register unchanged, so a little-endian ``ld``
+  of the ID at offset 0 returns ``0xb1``, and a narrower access of *n* bytes
+  reaches the register at the address with ``8 - n`` XORed in, bytes
+  unchanged. This rule is *unknown*: the processor's half is *inferred* above, but the pin
+  tells CRIME the protocol's order, and nothing says it is ignored.
+- Address-invariant: CRIME reverses the bytes so that a byte address names
+  the same register byte for both processors, *unknown*.
+
+The model implements the second rule, as an *approximation*: the regions are
+declared big-endian, so QEMU reverses the bytes of every access by size and
+changes no address. That is the emulator's convention for a big-endian
+device, not evidence. The CPU's ``big-endian`` property stands for the mode
+stream's ``MemEnd``; CRIME's ``cpu-big-endian`` copy of it only sets bit 8
+and the configuration word, and the model has no property for the pin and
+no conversion switch in the data path. In the model a little-endian ``ld``
+of the ID register at offset 0 reads ``0xb100000000000000``, and the legacy
+profile's ``prom-id-word`` read at offset 4 gives ``0xa1000000``. A word
+access to CRIME is refused as for a big-endian processor, and no model
+region applies the ``8 - n`` address change; the PCI I/O window of MACE is
+the one place with its own rule (:ref:`sgi-mace-byte-order`). A store of a
+byte-reversed value sets the register to the unreversed value, so a
+little-endian CPU's store of the reversed doubleword reaches the
+register as the doubleword ``0x800`` that Linux and NetBSD store on a
+big-endian CPU (:ref:`the cold reset <sgi-crime-cold-reset>`), and the reset runs
+(``o2-little-endian-test.c``, case ``cold-reset``). Under the passed-through
+rule the same store would set bit 51 and leave bit 11 clear.
+
+One run on a little-endian processor would separate the two *unknown* rules: ``ld`` of the ID
+at offset 0 reads ``0xb1`` if the bus passes through and
+``0xb100000000000000`` if CRIME reverses; ``lw`` of GBE's ``DEVICE_ID`` at
+``+0x14`` reads ``0x666`` if words arrive unchanged and ``0x66060000`` if
+they arrive reversed. The model's values are pinned in
+``o2-little-endian-test.c`` (cases ``cpu-driven`` and ``gbe-device-id``) as
+model behaviour only.
 
 .. _sgi-crime-profiles:
 

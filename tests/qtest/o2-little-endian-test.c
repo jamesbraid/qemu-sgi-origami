@@ -39,6 +39,7 @@
 #define OPC_SD   0x3f
 
 #define CRIME 0xb4000000u
+#define GBE   0xb6000000u
 #define MACE  0xbf000000u
 #define UART  (MACE + 0x390000)
 #define PCI_IO (0xb8000000u + PIO_BAR)
@@ -259,7 +260,77 @@ static void run_case(bool little_endian, Result *r)
     unlink(serial);
 }
 
-/* A lone bit-11 store from a little-endian CPU; a RAM flag tells the second pass. */
+/* The GBE read the CRIME page proposes; GBE needs the banked profile. */
+static void test_gbe_device_id(void)
+{
+    SN0Image *image = g_new0(SN0Image, 1);
+    uint8_t raw[8];
+    QTestState *qts;
+    SgiWait wait;
+    g_autofree char *path = NULL;
+    int fd = g_file_open_tmp("o2-le-probe-XXXXXX", &path, NULL);
+    static const uint8_t rom[4];
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(write(fd, rom, sizeof(rom)), ==, sizeof(rom));
+    close(fd);
+    sn0_emit_li(image, SN0_R_T0, SN0_STATUS_KERNEL);
+    sn0_emit_mtc0(image, SN0_R_T0, SN0_CP0_STATUS);
+    sn0_emit_li(image, SN0_R_S0, STATE_GUEST);
+    sn0_emit_li(image, SN0_R_A0, GBE + 0x14);
+    sn0_emit_i(image, OPC_LWU, SN0_R_A0, SN0_R_T2, 0);
+    sn0_emit_nop(image);
+    sn0_emit_i(image, SN0_OPC_SD, SN0_R_S0, SN0_R_T2, 8);
+    sn0_emit_li(image, SN0_R_T0, DONE_MAGIC);
+    sn0_emit_i(image, SN0_OPC_SD, SN0_R_S0, SN0_R_T0, HDR_DONE);
+    sn0_emit_park(image);
+    for (int little_endian = 0; little_endian < 2; little_endian++) {
+        uint8_t code[sizeof(image->bytes)];
+
+        memcpy(code, image->bytes, image->pos);
+        for (unsigned i = 0; little_endian && i < image->pos; i += 4) {
+            stl_le_p(code + i, ldl_be_p(image->bytes + i));
+        }
+        qts = qtest_initf("-M o2,register-test-profile=on,"
+                          "bank-profile=8x128m-synthetic,"
+                          "reset-low-ram-approx=on,functional-memory-transfer=on,"
+                          "prom-private-window=on,prom-sb64-reset=on,"
+                          "gbe11-registers=on,password-clear-input=0,"
+                          "rom-image=%s,rom-size=524288,rom-offset=0,"
+                          "rom-pad-byte=238 -cpu R10000 -m 1G -nodefaults "
+                          "-accel tcg,thread=single -S "
+                          "-device loader,addr=0xffffffffa0002000,cpu-num=0 %s",
+                          path, little_endian ?
+                          "-global mips64-cpu.big-endian=off" : "");
+        qtest_memwrite(qts, 0x2000, code, image->pos);
+        qtest_memset(qts, FULL_RAM + STATE_PHYS, 0, 0x20);
+        qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+        sgi_wait_start(&wait, "probe values");
+        while (!qtest_readl(qts, FULL_RAM + STATE_PHYS + HDR_DONE) &&
+               !qtest_readl(qts, FULL_RAM + STATE_PHYS + HDR_DONE + 4)) {
+            sgi_wait_pause(&wait, 1000);
+        }
+        qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+        qtest_memread(qts, FULL_RAM + STATE_PHYS + 8, raw, sizeof(raw));
+        qtest_quit(qts);
+        if (little_endian) {
+            g_assert_cmphex(ldq_le_p(raw), ==, 0x66060000);
+        } else {
+            g_assert_cmphex(ldq_be_p(raw), ==, 0x666);
+        }
+    }
+    unlink(path);
+    g_free(image);
+}
+
+/*
+ * A lone bit-11 store from a little-endian CPU; a RAM flag survives the
+ * reset and tells the second pass from the first.
+ */
 static void build_cold_reset_image(SN0Image *p)
 {
     unsigned int again;
@@ -361,6 +432,7 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("/o2/little-endian/cpu-driven", test_cpu_driven);
+    qtest_add_func("/o2/little-endian/gbe-device-id", test_gbe_device_id);
     qtest_add_func("/o2/little-endian/cold-reset", test_cold_reset);
     return g_test_run();
 }
