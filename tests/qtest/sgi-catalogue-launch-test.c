@@ -36,7 +36,7 @@ typedef struct Launch {
     int64_t memory_mib;
     /* With a disk on every target of every listed SCSI bus. */
     bool scsi_targets;
-    /* With the card the first board slot lists, placed as it says. */
+    /* With the first card of each board slot, placed as the slot says. */
     bool board_card;
 } Launch;
 
@@ -107,18 +107,22 @@ static char *first_pipe(QDict *graphics, int64_t nodes)
     return NULL;
 }
 
-/* The -device for the first board slot's first product, placed as listed. */
-static char *first_board_card(QDict *topology)
+/* A -device for each board slot's first product, placed as listed. */
+static void append_board_cards(GPtrArray *args, QDict *topology)
 {
-    QDict *slot = qobject_to(QDict, qlist_peek(
-        qdict_get_qlist(topology, "board-slots")));
-    QDict *product = qobject_to(QDict, qlist_peek(
-        qdict_get_qlist(slot, "products")));
-    GString *device = g_string_new(qdict_get_str(product, "device"));
+    const QListEntry *e;
 
-    append_properties(device, qdict_get_qlist(product, "properties"));
-    append_properties(device, qdict_get_qlist(slot, "placement"));
-    return g_string_free(device, false);
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(topology, "board-slots"), e) {
+        QDict *slot = qobject_to(QDict, qlist_entry_obj(e));
+        QDict *product = qobject_to(QDict, qlist_peek(
+            qdict_get_qlist(slot, "products")));
+        GString *device = g_string_new(qdict_get_str(product, "device"));
+
+        append_properties(device, qdict_get_qlist(product, "properties"));
+        append_properties(device, qdict_get_qlist(slot, "placement"));
+        g_ptr_array_add(args, g_strdup("-device"));
+        g_ptr_array_add(args, g_string_free(device, false));
+    }
 }
 
 /*
@@ -485,8 +489,7 @@ static void test_launch(const void *opaque)
         append_scsi_targets(args, o);
     }
     if (l->board_card) {
-        g_ptr_array_add(args, g_strdup("-device"));
-        g_ptr_array_add(args, first_board_card(topology_record(topology)));
+        append_board_cards(args, topology_record(topology));
     }
     g_ptr_array_add(args, NULL);
 
@@ -885,7 +888,7 @@ int main(int argc, char **argv)
                          '-');
             qtest_add_data_func(path, l, test_launch);
         }
-        /* The O2's PCI option card launches where the catalogue puts it. */
+        /* The O2's option cards launch where the catalogue puts them. */
         if (g_str_has_prefix(qdict_get_str(o, "machine-options"), "o2")) {
             Launch *l = g_new0(Launch, 1);
             g_autofree char *path = g_strdup_printf(

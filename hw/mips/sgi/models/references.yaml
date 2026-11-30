@@ -45,6 +45,9 @@ trees:
     title: "NetBSD source, mainline"
     url: https://github.com/NetBSD/src.git
     browse: https://github.com/NetBSD/src
+  crime:
+    title: "Reverse-engineering notes on the O2's CRIME, GBE and related parts"
+    url: https://github.com/jamesbraid/crime
 
 documents:
   007-2392-003:
@@ -776,6 +779,33 @@ web:
     obtain:
       url: https://web.archive.org/web/20260620055955id_/http://miod.online.fr/software/openbsd/stories/sgi4.html
       sha256: 307c9d4678f52b8fb0c43d1690f552fd774ac1620bdf9aa1299c6f85ff40b91e
+  renesas-x9221a:
+    title: "X9221A 64 Taps, 2-Wire Serial Bus Dual Digitally Controlled Potentiometer (XDCP), FN8163, Rev 2.00, August 30, 2006"
+    publisher: "Renesas (Intersil)"
+    kind: part-datasheet
+    locator: page
+    rights: obtain-only
+    obtain:
+      url: https://www.renesas.com/en/document/dst/x9221a-datasheet
+      sha256: 6ccc2afb63765be5bea78f04cfe0dc212a649d83bbc8030e29d8106fc0f44cf1
+  usenet-bzyvgort:
+    title: "comp.sys.sgi.hardware, 2001-03-30, Re: mangled o2 PROM, Message-ID <bzyvgortlk8.fsf@capelle.demeern.sgi.com>"
+    publisher: "Usenet"
+    kind: capture
+    locator: line
+    rights: public-web
+    obtain:
+      url: null
+      message_id: "<bzyvgortlk8.fsf@capelle.demeern.sgi.com>"
+  usenet-3a2ecb15:
+    title: "comp.sys.sgi.graphics, 2000-12-06, Re: No.9 Revolution IV + Drivers for Linux, Message-ID <3A2ECB15.E7BD1F8@brussels.sgi.com>"
+    publisher: "Usenet"
+    kind: capture
+    locator: line
+    rights: public-web
+    obtain:
+      url: null
+      message_id: "<3A2ECB15.E7BD1F8@brussels.sgi.com>"
   usenet-396673aa:
     title: "comp.sys.sgi.hardware, 2000-07-07, Re: Digital audio port on Indigo2, Message-ID <396673AA.968E9BCB@cartsys.com>"
     publisher: "Usenet"

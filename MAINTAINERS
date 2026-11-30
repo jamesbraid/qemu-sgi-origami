@@ -1534,6 +1534,7 @@ F: hw/coproc/dsp56300/
 F: include/hw/coproc/dsp56300/
 F: tests/unit/test-dsp56300.c
 F: tests/qtest/sgi-gbe-test.c
+F: tests/qtest/sgi-flatpanel-test.c
 F: hw/i2c/pcf8584.c
 F: hw/i2c/i2c-wire.c
 F: hw/char/sgi-ioc-serial-dma.c
