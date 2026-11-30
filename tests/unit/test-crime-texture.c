@@ -1077,10 +1077,14 @@ static void test_sampler_matrix(void)
                         p, tlb, 597, 621, false, sampler_ram, &current);
                     g_autoptr(Frozen82Texture) previous = frozen82_texture_new(
                         p, tlb, 597, 621, false, sampler_ram, &old);
+                    /* Only the live sampler draws decal on kinds 5 to 8. */
+                    if (function == 1 && formats[format][0] >= 5) {
+                        g_assert_nonnull(t);
+                        g_assert_null(previous);
+                        continue;
+                    }
                     g_assert_cmpint(t != NULL, ==, previous != NULL);
                     if (!t) {
-                        g_assert_cmpint(function, ==, 1);
-                        g_assert_cmpuint(formats[format][0], >=, 5);
                         continue;
                     }
                     for (unsigned i = 0; i < ARRAY_SIZE(points); i++) {
@@ -1162,10 +1166,14 @@ static void test_environment_boundaries(void)
                 p, tlb, 597, 621, false, sampler_ram, &ram);
             g_autoptr(Frozen82Texture) previous = frozen82_texture_new(
                 p, tlb, 597, 621, false, sampler_ram, &ram);
+            /* Only the live sampler draws decal on kinds 5 to 8. */
+            if (function == 1 && formats[format][0] >= 5) {
+                g_assert_nonnull(t);
+                g_assert_null(previous);
+                continue;
+            }
             g_assert_cmpint(t != NULL, ==, previous != NULL);
             if (!t) {
-                g_assert_cmpuint(formats[format][0], >=, 5);
-                g_assert_cmpuint(function, ==, 1);
                 continue;
             }
             for (unsigned d = 0; d < ARRAY_SIZE(denominators); d++) {

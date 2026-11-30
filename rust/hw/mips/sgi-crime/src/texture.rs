@@ -303,7 +303,6 @@ impl Texture {
         let (u, v) = (10 - us, 10 - vs);
         let d = u.max(v);
         if !format
-            || ((mode & 3) == 1 && kind >= 5)
             || ((format_word >> 36) & 15) as u32 != u
             || ((format_word >> 32) & 15) as u32 != v
             || ((format_word >> 16) & 65535) != u64::from((1u32 << (u + 4)) - 1)
@@ -503,7 +502,17 @@ impl Texture {
             };
             let mut result;
 
-            if !present || (self.function == 1 && c == 3) {
+            if self.function == 1 && c < 3 && self.kind >= 5 {
+                // Decal on a one or two channel texel: OpenGL's RGBA rule on
+                // the expanded texel. The chip's rule is unknown.
+                let (alpha, tint) = match self.kind {
+                    5 => (texel[3], zero),
+                    7 => (one, texel[c]),
+                    _ => (texel[3], texel[c]),
+                };
+                let inverse = one.subtract(&alpha)?;
+                result = f.multiply(&inverse)?.add(&tint.multiply(&alpha)?)?;
+            } else if !present || (self.function == 1 && c == 3) {
                 result = f;
             } else if self.function == 3 || (self.function == 1 && self.kind == 1) {
                 result = texel[c];
@@ -1232,6 +1241,36 @@ mod tests {
         derivative[0x138 / 4] = 1;
         assert!(texture(&derivative, &tlb, true, &ram).is_none());
         assert!(texture(&derivative, &tlb, false, &ram).is_some());
+    }
+
+    #[test]
+    fn decal_on_a_one_or_two_channel_texel_uses_the_expanded_rgba_rule() {
+        // Texel (high, low) byte; fragment 0x50281440. Alpha stays 0x40.
+        let cases = [
+            // Alpha reads the low byte: colour times 1 - 0.2.
+            (5, [0x77, 51], 0x40201040),
+            // Intensity is color and alpha at once: 0.8 * Cf + 0.2 * 51.
+            (6, [51, 0x99], 0x4a2a1a40),
+            // Luminance has no alpha, so the texel color replaces it.
+            (7, [51, 0x99], 0x33333340),
+            // Luminance-alpha: 0.8 * C + 0.2 * 255.
+            (8, [255, 51], 0x73534340),
+            (8, [255, 0], 0x50281440),
+            (8, [255, 255], 0xffffff40),
+        ];
+
+        for (kind, texel, want) in cases {
+            let (mut p, tlb) = constant_state();
+            let ram = Ram::new();
+
+            p[0x110 / 4] = kind << 20 | 1 << 18 | 10 << 14 | 2 << 4 | 2 << 2 | 1;
+            ram.set_texel(u32::from_be_bytes([texel[0], texel[1], 0, 0]));
+            let mut t = texture(&p, &tlb, true, &ram).expect("decal on kinds 5 to 8");
+            let mut color = 0x5028_1440;
+
+            assert!(t.sample(0, 0, &mut color));
+            assert_eq!(color, want, "kind {kind} texel {texel:x?}");
+        }
     }
 
     #[test]

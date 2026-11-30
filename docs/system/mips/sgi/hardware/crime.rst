@@ -1583,7 +1583,7 @@ A state the model refuses stops the machine with the reason logged. The
 ratings below say how well the chip's behaviour is known. Where the chip is
 unknown and the model draws anyway, the model's rule is an *approximation*.
 The reverse-engineering notes behind them are
-:src:`crime devices/re/refused-states.md`, at commit ``b0bc966176ac``.
+:src:`crime devices/re/refused-states.md`, at commit ``bf1b67d6fb73``.
 
 The model draws GL points, lines, rectangles and triangles, flat or
 smooth-shaded or textured, with stipple, blending, the alpha test, depth
@@ -1601,7 +1601,7 @@ stops the machine:
 - a blend operation above 4, a destination factor 12 to 15 and a source
   factor above 12;
 - an alpha-test comparison above 7 and a logic operation above 15;
-- texture kinds 0, 3 and 9 to 15, and the decal function on kinds 5 to 8;
+- texture kinds 0, 3 and 9 to 15;
 - output formats other than 16-bit 1:5:5:5 RGBA, 32-bit RGB and RGBA, the
   colour indexes listed above and the linear banks of a transfer, such as
   3:3:2 RGB.
@@ -1711,13 +1711,23 @@ Stencil, blend and the other states
 - A texture takes the (type, depth) pairs the IRIX 6.5.30 driver sends:
   alpha, luminance, luminance-alpha and intensity at 16 bits, 4:4:4:4 RGBA
   at 16 bits, and RGB and RGBA at 16 or 32 bits (*software expectation*).
-  The driver also sends the decal function for the single-channel kinds,
-  where OpenGL leaves the result undefined and no source gives the chip's,
-  so the model refuses it, *unknown*. No capture or trace made for this
-  project shows a stock session doing so, so whether one does is *unknown*.
-  A program that sets a decal environment on an alpha, luminance,
-  luminance-alpha or intensity texture stops the machine with "unsupported
-  texture state" at its first textured triangle.
+  The specification gives no formula for any texture function (PDF p. 178-179,
+  205), so the result of decal on a one or two channel texel is *unknown*.
+  The driver drops a texture under the decal environment unless its base
+  format is RGB or RGBA, but forces decal for an antialiased line drawn
+  with a texture under the replace environment, whatever the texel kind
+  (*software expectation*). It appears to do the same for an antialiased
+  point and an antialiased polygon (*inferred*). A stock program that draws
+  antialiased lines with an alpha, intensity, luminance or luminance-alpha
+  texture reaches the chip with decal on those kinds. The model draws it
+  with OpenGL's RGBA decal rule on the texel expanded as OpenGL does
+  (alpha: colour zero, alpha A; intensity: I in all four; luminance: L and
+  alpha one; luminance-alpha: L and A), so colour is ``Cf * (1 - At) + Ct *
+  At`` and alpha stays ``Af``. That is an *approximation*. Its limitation is
+  that the chip's formula, and which channels a one or two channel texel
+  supplies, are unknown. A capture of an antialiased line through each of
+  those textures under replace, read back from a real O2, would settle it;
+  none exists.
 - The alpha test takes comparisons 0 to 7 and the logic operation codes 0
   to 15, the only ones the driver sends (*software expectation*). Codes 8
   to 15 of the alpha test have no entry in the specification, so the model

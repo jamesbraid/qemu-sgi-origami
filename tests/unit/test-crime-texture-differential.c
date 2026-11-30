@@ -293,6 +293,15 @@ static bool side_ram(void *opaque, uint64_t address, unsigned size,
     return true;
 }
 
+/* The frozen copy refuses decal on kinds 5 to 8; the live sampler draws it. */
+static uint64_t not_live_only(uint64_t mode)
+{
+    unsigned kind = mode >> 20 & 15;
+
+    return (mode & 3) == 1 && kind >= 5 && kind <= 8 ? mode & ~UINT64_C(3) :
+           mode;
+}
+
 static const unsigned formats[][2] = {
     {1, 1}, {1, 2}, {2, 1}, {2, 2}, {4, 1}, {5, 1}, {6, 1}, {7, 1}, {8, 1},
 };
@@ -348,6 +357,7 @@ static void random_case(uint64_t *s, Case *c, unsigned format, unsigned filter,
         c->p[below(s, 2) ? 0x110 / 4 : 0x118 / 4] ^=
             UINT64_C(1) << below(s, 48);
     }
+    c->p[0x110 / 4] = not_live_only(c->p[0x110 / 4]);
     for (unsigned axis = 0; axis < 2; axis++) {
         int64_t fraction = (int64_t)below(s, 4096) - 1536;
         int64_t base = q * scale[axis] * 4096;
