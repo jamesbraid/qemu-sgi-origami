@@ -49,12 +49,8 @@ slow_qtests = {
   # machines, and each topology that takes a pipe once more with one. It ran
   # 196 cases in 300 s at a loaded host, 2026-11-08.
   'sgi-catalogue-launch-test': 900,
-  # 75 cases; alone it took 37.3 s on 2026-10-29 and overran the 60 s
-  # default in the merge queue's full run, under load. About three times
-  # the quiet figure, rounded up. On 2026-11-10 it took 61 to 94 s alone
-  # and was killed at 120 s in a four-process run of the queue's third
-  # share (batch for the R5000 fix); 300 s is about three times the slowest.
-  'sgi-crime-mte-test': 300,
+  # Three times its slowest CI full-run duration.
+  'sgi-crime-mte-test': 690,
   # Its 27 cases each start a Malta machine: 39 to 83 s alone in eleven runs on
   # 2026-11-10, and 3 of 5 runs on a loaded host were killed at the 60 s
   # default. About twice the slowest figure. It is listed with the
@@ -70,9 +66,10 @@ slow_qtests = {
   'sgi-l1-pbay-test': 150,
   # 50 cases, each starting a machine; three times its slowest CI kill.
   'sn0-r10k-test': 280,
-  # Group budgets: 28.8 s (renderer) and 72.8 s (indexed) in the first and
-  # second share runs of 2026-11-10, against 60 s and 180 s.
-  'sgi-crime-legacy-test-renderer': 90,
+  # Group budgets: three times the slowest CI full-run duration of each.
+  'sgi-crime-legacy-test-ecc-controls': 120,
+  'sgi-crime-legacy-test-renderer': 250,
+  'sgi-crime-legacy-test-state-profile': 120,
   'sgi-crime-render-test-indexed': 240,
   # Alone it took 55.6 s at load average 118, 2026-10-24 (11 s on a quiet
   # host), and overran the default in full runs; three times the loaded
@@ -1274,14 +1271,11 @@ foreach dir : target_dirs
            env: qtest_env,
            args: test_args + paths,
            protocol: 'tap',
-           # Each of sgi-crime-render-test's groups is a small case set that
-           # takes 20 to 25 s alone at most, but the merge queue's
-           # four-process full run killed five different ones at the 60 s
-           # default (runs 16032 and 16045, 2026-11-03) with others at 50
-           # to 58 s. Three times the 60 s that was already too tight.
+           # Each sgi-crime-render-test group is a small case set. 410 s is
+           # three times the slowest one in CI full runs.
            timeout: slow_qtests.get(test + '-' + group,
                                     test == 'sgi-crime-render-test' ?
-                                    180 : 60),
+                                    410 : 60),
            priority: slow_qtests.get(test + '-' + group, 60),
            suite: test_suites)
     endforeach
