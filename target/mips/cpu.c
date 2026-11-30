@@ -820,7 +820,11 @@ static const Property mips_cpu_properties[] = {
 
 static int mips_cpu_mmu_index(CPUState *cs, bool ifunc)
 {
-    return mips_env_mmu_index(cpu_env(cs));
+    CPUMIPSState *env = cpu_env(cs);
+
+    /* Fetches never reach the R3000's cache window: give them own entries. */
+    return mips_env_mmu_index(env) |
+           (ifunc && env->r3k ? MMU_R3K_IFETCH : 0);
 }
 
 static TCGTBCPUState mips_get_tb_cpu_state(CPUState *cs)

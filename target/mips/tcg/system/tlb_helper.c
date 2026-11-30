@@ -1218,12 +1218,13 @@ bool mips_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
     MemTxAttrs attrs = MEMTXATTRS_UNSPECIFIED;
     hwaddr physical;
     int prot;
+    int mode = mmu_idx & MMU_MODE_MASK;
     int ret = TLBRET_BADADDR;
 
     /* data access */
     /* XXX: put correct access by using cpu_restore_state() correctly */
     ret = get_physical_address(env, &physical, &prot, address,
-                               access_type, mmu_idx, &attrs);
+                               access_type, mode, &attrs);
     switch (ret) {
     case TLBRET_MATCH:
         qemu_log_mask(CPU_LOG_MMU,
@@ -1266,7 +1267,7 @@ bool mips_cpu_tlb_fill(CPUState *cs, vaddr address, int size,
 
         if (page_table_walk_refill(env, address, ptw_mmu_idx)) {
             ret = get_physical_address(env, &physical, &prot, address,
-                                       access_type, mmu_idx, &attrs);
+                                       access_type, mode, &attrs);
             if (ret == TLBRET_MATCH) {
                 tlb_set_page(cs, address & TARGET_PAGE_MASK,
                              physical & TARGET_PAGE_MASK, prot,

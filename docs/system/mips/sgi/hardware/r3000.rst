@@ -392,11 +392,8 @@ clears it and CM follows each load, set when the word is not valid
 or a load from a word never stored is *unknown*.
 
 Debugger and monitor reads bypass the arrays, so they see memory while
-IsC is set. A TLB entry that an instruction fetch filled, kseg1 included,
-carries ordinary attributes for its whole page, so a data reference to
-that page while IsC is set goes to memory; the usual flush routine runs
-code from kseg1 and touches data in kseg0 and does not meet this
-(*approximation*). SwC without IsC should swap the caches for instruction
+IsC is set. Instruction fetches fill TLB entries of their own, so a page that
+code runs from still sends its data references to the arrays. SwC without IsC should swap the caches for instruction
 fetches; the model logs it with ``LOG_UNIMP`` and does nothing else
 (*approximation*), and the manual says it is unlikely ever to be useful
 (page 5-3, *established*). The stock :term:`PROM` sets it alone for a few uncached
@@ -576,9 +573,9 @@ R3000A`` and a stand-in ROM whose vectors log each exception. It covers:
   TLB, including what user mode may not do (``tlb-entries``,
   ``tlb-refill``, ``tlb-mapped``, ``tlb-user``);
 - cache isolation, the sizing idiom, uncached references taken by
-  isolation, SwC, monitor reads and migration (``cache-isolation``,
-  ``cache-sizing``, ``cache-isolates-uncached``, ``cache-debug-access``,
-  ``migration``);
+  isolation, a page that code runs from, SwC, monitor reads and migration
+  (``cache-isolation``, ``cache-sizing``, ``cache-isolates-uncached``,
+  ``cache-isolates-code-page``, ``cache-debug-access``, ``migration``);
 - the FPU, its sixteen compare conditions and its interrupt (``fpu``,
   ``fpu-conditions``, ``fpu-interrupt``);
 - reserved instructions and MIPS I arithmetic (``reserved``,
