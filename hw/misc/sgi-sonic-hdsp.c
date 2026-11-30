@@ -371,6 +371,14 @@ static void hdsp_get_atomic_u64(Object *obj, Visitor *v, const char *name,
     visit_type_uint64(v, name, &val, errp);
 }
 
+static void hdsp_get_card_idle(Object *obj, Visitor *v, const char *name,
+                               void *opaque, Error **errp)
+{
+    uint64_t val = sonic_hdsp_iop_idle(SGI_SONIC_HDSP(obj));
+
+    visit_type_uint64(v, name, &val, errp);
+}
+
 static void hdsp_instance_init(Object *obj)
 {
     /* A multifunction device from the start: no multifunction=on needed. */
@@ -429,6 +437,8 @@ static void hdsp_instance_init(Object *obj)
     object_property_add(obj, "x-dsp-order-checked", "uint64", NULL,
                         hdsp_get_atomic_u64, NULL, NULL,
                         &SGI_SONIC_HDSP(obj)->dsp_order_checked);
+    object_property_add(obj, "x-card-idle", "uint64", NULL,
+                        hdsp_get_card_idle, NULL, NULL, NULL);
     object_property_add(obj, "x-dsp-card-slices", "uint64", NULL,
                         hdsp_get_atomic_u64, NULL, NULL,
                         &SGI_SONIC_HDSP(obj)->card_dsp_slices);

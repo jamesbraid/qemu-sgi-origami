@@ -2452,7 +2452,8 @@ ATU moves the cores only as far as the i960's own accesses to them take
 them; a host-port access runs them to its time as well.
 A window access to local DRAM takes the card lock too, so it lands between
 slices and the order stays that of one thread. ``x-dsp-card-slices``
-counts the DSP slices the thread ran. ``exact/card-thread`` compares four
+counts the DSP slices the thread ran, and ``x-card-idle`` reads 1 once it
+has no slice running or posted. ``exact/card-thread`` compares four
 cores' words and clocks with it on and off, on one and four workers, with
 ``x-iop-sync``; ``exact/card-async`` turns ``x-iop-sync`` off and makes
 host-port and DRAM accesses against slices in progress on one, two and four
