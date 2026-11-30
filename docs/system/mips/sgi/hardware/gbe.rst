@@ -84,7 +84,9 @@ All registers and RAMs sit in the 16 MiB physical range
 ``0x16000000``-``0x16ffffff`` (:src:`sgi-gbe-1.1-spec p. 34`),
 *established*. Linux (``gbefb.c`` ``GBE_BASE``) and OpenBSD
 (``gbereg.h`` ``GBE_BASE``) use the same base, *software expectation*.
-The model maps a 16 MiB big-endian region there.
+The model maps a 16 MiB big-endian region there. For a little-endian CPU the
+model reverses each word, so the model's value for ``DEVICE_ID`` at ``+0x14``
+is ``0x66060000``, an *approximation* (:ref:`sgi-crime-byte-order`).
 
 On the board GBE reads memory over a 64-bit, 133 MHz point-to-point link
 to CRIME, and CRIME forwards processor accesses to it

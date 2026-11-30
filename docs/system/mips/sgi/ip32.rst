@@ -148,7 +148,11 @@ CRIME's ``cpu-big-endian`` property, which sets control bit 8, and to MACE
 (:ref:`sgi-mace-byte-order`). No address, region table or device changes:
 the CPU reaches the same bytes at the same addresses and reads them in its
 own order, so an access of *n* bytes returns the byte reversal of what a
-big-endian CPU gets, an *approximation*. In the model flash reads give the
+big-endian CPU gets, an *approximation*. The exception is MACE's PCI I/O
+window, which places bytes straight: a byte, halfword or word at *a* reaches
+port *a*. Whether CRIME reverses a little-endian CPU's data or
+passes it through is *unknown*, and no source favours either
+(:ref:`sgi-crime-byte-order`). In the model flash reads give the
 image's bytes in that order and instruction fetch works. Config0
 bit 15 reads 0 and nothing else in it moves (``sgi-o2-test.c``, case
 ``cpu-byte-order``); the R10000 reset word ``0x00198603`` keeps its bit 15
@@ -834,7 +838,8 @@ Tests
   selection after a CPU reset.
 - ``tests/qtest/o2-little-endian-test.c``: a flash image run by a
   little-endian CPU and by a big-endian one, with CRIME, MACE, PCI I/O,
-  UART, flash and RAM accesses at each width.
+  UART, flash and RAM accesses at each width, and a read of GBE's
+  ``DEVICE_ID``.
 - ``tests/qtest/sgi-catalogue-launch-test.c``: launches every catalogue
   offering, including ``o2`` and ``o2plus``, with synthetic inputs.
 - ``scripts/tests/test_sgi_model_ip32.py``: the catalogue's two
