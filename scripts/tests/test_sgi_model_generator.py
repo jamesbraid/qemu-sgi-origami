@@ -25,7 +25,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-128p", "origin3800-256p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "d5d90824d31d1d4e863f8df105ad7f56c364f42c1f2c13752807e9904f115595"
+    "d9e60a61c20fbba746110fbada2816d3f1c47cb53bd6a5715248a63012c8c998"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1127,8 +1127,8 @@ class StorageTests(unittest.TestCase):
                 self.assertEqual(
                     (adapter["product"], adapter["device"], adapter["kind"],
                      adapter["properties"]),
-                    ("flatpanel-1600sw", "sgi-o2-flatpanel-1600sw",
-                     "device", []))
+                    ("1600sw-flat-panel-adapter",
+                     "sgi-o2-1600sw-flat-panel-adapter", "device", []))
                 self.assertEqual(slot["name"], "pci")
                 self.assertNotIn("default", slot)
                 self.assertEqual(

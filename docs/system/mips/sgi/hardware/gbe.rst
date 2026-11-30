@@ -304,7 +304,7 @@ for each bit and says the outputs drive external open-collector buffers
 (:src:`sgi-gbe-1.1-spec p. 22, 37`). Each register drives a
 QEMU I2C bus, named ``i2c`` and ``i2cfp``, through the generic bit-bang
 interface. Both buses are empty unless a test attaches slaves or the
-1600SW adapter is fitted to ``i2cfp`` (:doc:`flat-panel-1600sw`), so no
+1600SW adapter is fitted to ``i2cfp`` (:doc:`1600sw-flat-panel-adapter`), so no
 monitor answers DDC reads.
 
 A write sets the output pins, but a read returns the state of the bus,

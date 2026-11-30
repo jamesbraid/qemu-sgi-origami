@@ -62,7 +62,7 @@ docs/system/mips/sgi/hardware/crime.rst
 docs/system/mips/sgi/hardware/mace.rst
 docs/system/mips/sgi/hardware/mace-ethernet.rst
 docs/system/mips/sgi/hardware/gbe.rst
-docs/system/mips/sgi/hardware/flat-panel-1600sw.rst
+docs/system/mips/sgi/hardware/1600sw-flat-panel-adapter.rst
 docs/system/mips/sgi/hardware/vice.rst
 docs/system/mips/sgi/hardware/wacom-iv.rst
 docs/system/mips/sgi/hardware/ad1843.rst
@@ -122,7 +122,7 @@ hw/display/psitech-rad4.c
 hw/display/sgi-gpu-stub.c
 hw/display/sgi/board-memory.c
 hw/display/sgi/command-fetch.c
-hw/display/sgi/flatpanel-1600sw.c
+hw/display/sgi/1600sw-flat-panel-adapter.c
 hw/display/sgi/gbe.c
 hw/display/sgi/gl-context.c
 hw/display/sgi/gpu-board.c

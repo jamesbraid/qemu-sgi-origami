@@ -52533,9 +52533,9 @@
           "products": [
             {
               "description": "the 1600SW flat-panel adapter board",
-              "device": "sgi-o2-flatpanel-1600sw",
+              "device": "sgi-o2-1600sw-flat-panel-adapter",
               "kind": "device",
-              "product": "flatpanel-1600sw",
+              "product": "1600sw-flat-panel-adapter",
               "properties": []
             }
           ]
@@ -52712,9 +52712,9 @@
           "products": [
             {
               "description": "the 1600SW flat-panel adapter board",
-              "device": "sgi-o2-flatpanel-1600sw",
+              "device": "sgi-o2-1600sw-flat-panel-adapter",
               "kind": "device",
-              "product": "flatpanel-1600sw",
+              "product": "1600sw-flat-panel-adapter",
               "properties": []
             }
           ]

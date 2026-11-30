@@ -171,7 +171,7 @@ Graphics
    hardware/odyssey
    hardware/kona
    hardware/gbe
-   hardware/flat-panel-1600sw
+   hardware/1600sw-flat-panel-adapter
    hardware/vice
    hardware/xt-digvid
    hardware/galileo

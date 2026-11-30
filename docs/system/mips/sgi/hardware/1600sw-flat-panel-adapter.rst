@@ -1,6 +1,6 @@
 .. SPDX-License-Identifier: BSD-3-Clause
 
-.. _sgi-flatpanel-1600sw:
+.. _sgi-1600sw-flat-panel-adapter:
 
 =======================================================
 1600SW flat-panel adapter: panel detection on GBE's bus
@@ -11,13 +11,13 @@ The 1600SW flat-panel adapter is an option board for the O2 that carries a
 Silicon Graphics 1600SW flat panel on GBE's flat-panel connector. The guest
 learns that it is fitted by reading one byte from a port on GBE's flat-panel
 two-wire bus, not from an EDID and not from a monitor-sense pin. QEMU models
-that port as ``sgi-o2-flatpanel-1600sw`` in
-``hw/display/sgi/flatpanel-1600sw.c`` and fits it on the ``i2cfp`` bus that
-GBE creates (:doc:`gbe`). The adapter is optional: without it the bus is
-empty and the guest finds no panel. ``-device
-sgi-o2-flatpanel-1600sw,bus=i2cfp`` fits one, and the catalogue offers the
-same as ``--board flatpanel-1600sw``. The board name is a working name, not
-a Silicon Graphics product name.
+that port as ``sgi-o2-1600sw-flat-panel-adapter`` in
+``hw/display/sgi/1600sw-flat-panel-adapter.c`` and fits it on the ``i2cfp``
+bus that GBE creates (:doc:`gbe`). The adapter is optional: without it the
+bus is empty and the guest finds no panel. ``-device
+sgi-o2-1600sw-flat-panel-adapter,bus=i2cfp`` fits one, and the catalogue
+offers the same as ``--board 1600sw-flat-panel-adapter``. The panel itself is
+not modelled.
 
 .. seealso::
 
@@ -33,7 +33,7 @@ adapter exists, so every statement about what the adapter answers is what
 software needs of it, a *software expectation*, never a measurement of the
 board.
 
-.. _sgi-flatpanel-1600sw-sources:
+.. _sgi-1600sw-flat-panel-adapter-sources:
 
 Sources
 =======
@@ -61,8 +61,10 @@ panel is found), *software expectation*. The kernel calls the panel type
 ``0x84``, *software expectation*. That is a software code, not a hardware
 identifier.
 
-The model does not give the adapter a marketing name. The QOM type name is
-``sgi-o2-flatpanel-1600sw``.
+The catalogue product and the ``--board`` value are
+``1600sw-flat-panel-adapter``, after that text. The QOM type name is
+``sgi-o2-1600sw-flat-panel-adapter``. A modelled panel would be
+``1600sw-flat-panel-monitor`` in a child slot ``panel``.
 
 The bus
 =======
