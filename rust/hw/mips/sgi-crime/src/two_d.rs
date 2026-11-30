@@ -32,6 +32,8 @@ const DRAW_LINE_STIPPLE: u32 = 1 << 19;
 /// Draw bits a 2D command may carry: depth and stencil (refused later), masks, logic op,
 /// alpha test, stipple, scissor and pixel transfer.
 const DRAW_2D: u32 = 0x3e_0aff;
+/// Dither: set by every GL context, and a colour index has nothing to dither.
+const DRAW_DITHER: u32 = 1 << 8;
 /// The draw bits an indexed transfer may carry.
 const DRAW_INDEXED: u32 = 0x30_02f8;
 const DRAW_DEPTH_STENCIL: u32 = 7;
@@ -300,8 +302,14 @@ fn admit(p: &[u64; WORDS], start: Option<usize>) -> Result<Admission, Refused> {
         return Err(Refused::Stop(BAD_ALPHA_FUNCTION));
     }
     let window = p[WINOFFSET_DST];
+    let tiled_index = |raw: u64| Mode::new(raw as u32).is_some_and(|m| m.index && m.bank < 3);
+    let dither = if tiled_index(p[BUFMODE_DST]) && (!copy || tiled_index(p[BUFMODE_SRC])) {
+        DRAW_DITHER
+    } else {
+        0
+    };
     // A copy takes the whole window word; others only its two sign bits.
-    let plain = draw & !DRAW_2D == 0
+    let plain = draw & !(DRAW_2D | dither) == 0
         && p[WINOFFSET_SRC] == 0
         && window & if copy { u64::MAX } else { 0x8000_8000 } == 0;
     let Some(geometry) = Geometry::new(p).filter(|_| plain) else {
@@ -1011,6 +1019,70 @@ mod tests {
             drawn(Base::Rect, &[(BUFMODE_DST, 1 << 30 | 0x108)]).0,
             Stop(BAD_DESTINATION_MODE)
         );
+    }
+
+    #[test]
+    fn the_dither_bit_does_not_change_a_color_index_draw() {
+        let line = [
+            (PRIMITIVE, LINE),
+            (VERTEX_X, xy(0, 3)),
+            (VERTEX_X + 1, xy(5, 1)),
+        ];
+
+        // Plain 8-bit, 16-bit and split-word indexes, a line and a copy.
+        for (base, mode, extra) in [
+            (Base::Rect, 0x000_u64, &[][..]),
+            (Base::Rect, 0x100, &[][..]),
+            (Base::Rect, 0x104, &[][..]),
+            (Base::Rect, 0x103, &[][..]),
+            (Base::Rect, 0x104, &line[..]),
+            (Base::CopyRect, 0x104, &[][..]),
+        ] {
+            let xfer = if matches!(base, Base::CopyRect) {
+                XFER
+            } else {
+                0
+            };
+            let run = |dither: u64| {
+                let mut words = vec![
+                    (BUFMODE_DST, mode),
+                    (BUFMODE_SRC, mode),
+                    (COLORMASK, 0xffff),
+                    (FG_COLOR, 0x5ad3),
+                    (DRAWMODE, DRAW | dither | xfer),
+                ];
+                words.extend_from_slice(extra);
+                drawn(base, &words)
+            };
+
+            let plain = run(0);
+            assert_eq!(plain.0, Outcome::Ok, "{mode:#x}");
+            assert_eq!(run(DRAW_DITHER.into()), plain, "{mode:#x}");
+        }
+    }
+
+    #[test]
+    fn dither_stays_refused_on_color_pixels_and_on_index_transfers() {
+        for (base, words) in [
+            (Base::Rect, vec![(BUFMODE_DST, 0x124)]),
+            (Base::Rect, vec![(BUFMODE_DST, 0x228)]),
+            (
+                Base::CopyRect,
+                vec![(BUFMODE_DST, 0x104), (BUFMODE_SRC, 0x124)],
+            ),
+            (Base::Upload, vec![(BUFMODE_DST, 0x000)]),
+            (Base::Download, vec![(BUFMODE_SRC, 0x000)]),
+        ] {
+            let mut words = words;
+            let xfer = if matches!(base, Base::Rect) { 0 } else { XFER };
+
+            words.push((DRAWMODE, DRAW | xfer | u64::from(DRAW_DITHER)));
+            assert_eq!(
+                drawn(base, &words).0,
+                StopDump(UNSUPPORTED_PRIMITIVE),
+                "{words:x?}"
+            );
+        }
     }
 
     #[test]
