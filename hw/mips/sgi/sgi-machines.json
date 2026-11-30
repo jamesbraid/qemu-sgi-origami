@@ -6036,6 +6036,7 @@
         {
           "boot-target": 1,
           "bus": "scsi.0",
+          "cdrom-block-size": 512,
           "targets": [
             1,
             2,

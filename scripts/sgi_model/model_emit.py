@@ -608,9 +608,9 @@ def _scsi_adapters_for(topology: dict,
         return [{"type": "scsi", "bus": "scsi.0", "targets": list(range(1, 8)),
                  "boot-target": 1, "cdrom-block-size": 512}]
     if topology["generation"] == "IP12":
-        # The same bus; the IP12 PROM's CD block size is not known.
+        # The same bus; this PROM also reads a CD only at 512-byte blocks.
         return [{"type": "scsi", "bus": "scsi.0", "targets": list(range(1, 8)),
-                 "boot-target": 1}]
+                 "boot-target": 1, "cdrom-block-size": 512}]
     if topology["generation"] == "IA64":
         # One adapter per fitted riser or base I/O card, one bus per
         # channel; the PROM boots the first channel.

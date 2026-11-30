@@ -66,10 +66,10 @@ class IP12CatalogueTests(unittest.TestCase):
         self.assertEqual(offering["init-inputs"], [])
         self.assertEqual([line["name"] for line in offering["serial-lines"]],
                          ["serial-1", "serial-2"])
-        # The IP12 PROM's CD block size is not known, so none is offered.
+        # The PROM reads an install CD only in 512-byte blocks.
         self.assertEqual(offering["scsi-adapters"], [
             {"type": "scsi", "bus": "scsi.0", "targets": [1, 2, 3, 4, 5, 6, 7],
-             "boot-target": 1}])
+             "boot-target": 1, "cdrom-block-size": 512}])
         [network] = offering["networks"]
         self.assertEqual((network["kind"], network["nic-model"]),
                          ("seeq8003-ethernet", "seeq8003"))

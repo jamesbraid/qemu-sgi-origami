@@ -316,7 +316,7 @@ void indigo_create_rtc(MachineState *machine)
 }
 
 /* The first HPC1's DSP interrupt, INT2 local 1 bit 4. */
-static void indigo_wire_dsp(MachineState *machine, DeviceState *int2)
+void indigo_wire_dsp(MachineState *machine, DeviceState *int2)
 {
     Object *hpc1 = object_resolve_path_component(OBJECT(machine), "hpc1");
 

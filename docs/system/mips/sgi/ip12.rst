@@ -184,8 +184,9 @@ Components and connections
      - *software expectation*
    * - Audio processor
      - audio
-     - no
-     - *unknown*
+     - no core; the PROM's probe answer and the DSP interrupt only,
+       :doc:`hardware/hpc1`
+     - *approximation*
    * - Entry graphics board (LG1)
      - graphics, optional, one in each of two heads
      - yes, :doc:`hardware/lg1`; none fitted by default
@@ -318,9 +319,13 @@ line (the model's own behaviour, not a hardware fact):
   32 Kbytes of instruction and data cache, an audio processor of revision 10
   and "IP12 30 MHz, with FPU"; ``version`` prints "PROM Monitor SGI Version
   4.0.1 Rev C LG1/GR2, Jul 9, 1992". The 30 MHz derives from the model's
-  counting (:ref:`sgi-ip12-clock`) and is not the part's speed; the audio
-  line comes with no audio board fitted, from the placeholder at ``+0x5f``
-  that answers zero, a cause not traced (*unknown*).
+  counting (:ref:`sgi-ip12-clock`) and is not the part's speed. The audio line
+  comes from the HPC1's DSP memory, with no audio board fitted: when the PROM
+  releases the DSP, the model writes the answer the PROM's audio probe
+  expects, revision 10 in word 1 (:ref:`sgi-hpc1-dsp`, an
+  *approximation*). One published R3000 Indigo inventory shows revision 3
+  (*observed*); the model's 10 differs from it, and which revision this
+  board's PROM would read is *unknown*.
 - With an Express board (``-device sgi-gr2,slot=head-0``, run with each of
   ``xs24``, ``xz``, ``elan`` and ``xs``) the graphics diagnostic passes, which
   takes the model's answer to the PROM's pixel-transfer command
@@ -330,6 +335,17 @@ line (the model's own behaviour, not a hardware fact):
   and Command Monitor are on the serial line as above, and ``hinv`` lists the
   audio line once. These are the model's behaviour with PROM 4.0.1 Rev C, not
   hardware facts.
+
+The PROM reads a CD-ROM only at 512-byte blocks, as the R4000 board's does
+(*software expectation*, :doc:`hardware/wd33c93`), so the catalogue's SCSI
+adapter names that size as ``cdrom-block-size``. On the model, an IRIX 5.3
+install CD-ROM attached at 2048-byte blocks was unreadable: ``ls
+dksc(0,4,8)`` printed "Unexpected info phase 46, state 49. Resetting SCSI
+bus." six times, then "SCSI driver error 2" and "can't read dksc(0,4,8)".
+Attached at 512 bytes, the standalone shell loaded, ``fx`` ran, menu option 2
+copied the miniroot, and the kernel booted to a root shell where ``hinv``
+ran. That is the model's behaviour with PROM 4.0.1 Rev C, not a hardware
+fact.
 
 The cache sizing routine at ``0xbfc0f48c`` sets Status.IsC on top of the
 Status it finds and probes the isolated cache with stores and loads. The PROM
@@ -451,7 +467,7 @@ report of the failure; what an empty graphics slot does to the PIC1 is
 graphics window is silent for a related reason (:ref:`sgi-ip20-gio`). The
 consequence is that a kernel probe of this window that relies on the interrupt,
 as the kernel's probe of an absent address does, would find a board there; no
-IRIX guest runs on the model to show it (*unknown*).
+IRIX guest run has checked it (*unknown*).
 
 The option slots and the second HPC1's slot answer as empty and raise the
 PIC1's bus-error interrupt (:ref:`sgi-pic1-errors`) on a read or a write, which
@@ -603,7 +619,17 @@ Model limits
 - The real-time clock is the R4000 board's part, and the HPC1 is too apart
   from its endian register and counter; other differences are *unknown*
   (:ref:`sgi-ip12-components`).
-- The audio board is not fitted.
+- The audio board is not fitted: no DSP core runs, so the DSP's own programs
+  and the host audio backend are not connected, and the model plays no sound.
+  The HPC1's synthetic alive reply to an IRIX driver's release raises INT2
+  local 1 bit 4; connecting that line is the model's choice (*approximation*).
+  The vector is *software expectation* on the R4000 board and *inferred* here,
+  and nothing is *observed* on an R3000 Indigo. Whether this board's pre-1.5
+  HPC1 has the handshake registers at ``+0x198`` and ``+0x1a0`` or the DSP
+  interrupt at all is *unknown*: everything about the IRIX release is read
+  from R4000 board drivers on a later HPC1. The DSP core's reset, wake and
+  interrupt lines to the audio block are not wired, because what this board's
+  audio block is and how it connects are *unknown*.
 - INT2's INTR0 output and its FPINT input are not modelled, and the PAL that
   joins INTR0 with the R3010's FPINT is a plain connection from the
   processor model's FPU line to INT0 (:ref:`sgi-ip12-fpint`).
@@ -627,11 +653,16 @@ raises no interrupt while an option slot does, the PIC1's graphics reset
 reaching an Entry board and an Express board, the probe word of each Express
 product, the counter's two clock rates and the refusals of a third Entry
 board, a bad head or product, and an Express board beside an Entry board.
+``scripts/tests/test_sgi_model_ip12.py`` pins the catalogue's 512-byte CD-ROM
+block size.
 ``tests/qtest/sgi-gr2-test.c`` also runs a context save and restore through
 the PIC1's descriptors.
 ``tests/qtest/sgi-kbd-mouse-test.c`` runs on this board too: the keyboard's
 configuration reply, key presses and releases, a mouse packet, and the
 interrupt into INT2 local 0 bit 5, through the registers the PROM uses.
+``tests/qtest/sgi-hpc1-dsp-test.c`` also runs the PROM's audio probe on this
+board, which answers from the HPC1's DSP memory alone, and an IRIX-style
+release, whose alive reply reaches INT2 local 1 bit 4.
 ``tests/qtest/sgi-pic1-test.c`` runs the chip's own contract
 (:ref:`sgi-pic1-tests`).
 
@@ -645,8 +676,8 @@ Open questions
 - What the PROM's stores at ``0x1fb801f0`` do on the board, and what the
   fourth HPC1 block's converters take (:ref:`sgi-ip12-firmware`).
 - Whether the board's data cache refills one word or four on a miss.
-- Where the audio processor revision in ``hinv`` comes from with no audio
-  board fitted.
+- Which audio processor revision the PROM's probe reads on this board; the
+  model answers the R4000 board's 10, and one published inventory shows 3.
 - The reset values of every PIC1 register, what an unmapped address returns,
   and the parts of the graphics DMA that no software shows
   (:ref:`sgi-pic1-gdma`).
