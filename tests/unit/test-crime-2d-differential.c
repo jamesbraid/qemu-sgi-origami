@@ -707,6 +707,18 @@ static uint32_t mode_value(QTestState *s)
     return mode;
 }
 
+/* Tiled index modes only the live engine draws: 16-bit, or 8-bit in 16. */
+static uint32_t not_live_only(uint32_t mode)
+{
+    unsigned depth = mode >> 2 & 3, word = mode >> 8 & 3, low = mode & 3;
+
+    if ((mode >> 10 & 7) < 3 && !(mode >> 4 & 15) && word == 1 &&
+        ((depth == 0 && low != 1) || (depth == 1 && !low))) {
+        mode |= 0x10;
+    }
+    return mode;
+}
+
 static uint64_t box_value(QTestState *s)
 {
     unsigned x0 = below(s, 80), y0 = below(s, 80);
@@ -760,7 +772,8 @@ static uint64_t flip_value(QTestState *s, unsigned offset, uint32_t base)
     switch (offset) {
     case 0x000:
     case 0x008:
-        return chance(s, 30) ? base ^ (1U << below(s, 14)) : mode_value(s);
+        return not_live_only(chance(s, 30) ? base ^ (1U << below(s, 14)) :
+                             mode_value(s));
     case 0x010:
         return chance(s, 50) ? below(s, 0x800) :
                (1U << (5 + below(s, 5))) | below(s, 32) | below(s, 8) << 5;

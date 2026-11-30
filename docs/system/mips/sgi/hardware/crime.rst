@@ -1471,6 +1471,45 @@ What the model implements depends on the options:
   code accepts. The status register echoes the interface buffer
   write position with the level always zero.
 
+The legacy profile draws a 2D fill or copy in a tiled bank with these
+buffer modes (bits 12:10 select the bank and are ORed in): ``0x000``,
+``0x100`` and ``0x200`` (8-bit colour index in an 8, 16 or 32-bit word),
+``0x104`` (16-bit colour index), ``0x124`` (16-bit RGBA) and ``0x228``
+(32-bit RGBA). ``0x102`` and ``0x103`` (double pixel, select 0 or 1) also
+draw an 8-bit index in a 16-bit word. The mode fields, the 8, 16 and 32-bit
+pixel depths of a colour index and the double-pixel bits are *established*
+(:src:`sgi-crime-1.5-spec PDF p. 171-172`). A flat fill assigns the
+foreground colour register to every pixel, least significant bit aligned,
+as a 12-bit index when the pixel is 16 or 32 bits wide (PDF p. 200),
+*established*. Where the spec is silent the model chooses:
+
+- A 16-bit index stores the register's low 16 bits big-endian, as 16-bit
+  RGBA does, an *approximation*: the spec does not say where a 12-bit index
+  sits in the pixel or what the upper four bits hold.
+- An 8-bit index in a wider word goes in the word's last byte, as in a
+  32-bit word, and the byte mask must enable that byte, an *inferred*
+  layout. The spec does not say how the four byte-mask bits number the
+  bytes of a 16-bit word's pixels; the model numbers them by byte address,
+  bit 6 for byte 0 down to bit 3 for byte 3, so a lone bit 5 with mode
+  ``0x100`` draws every second pixel. The masks the IRIX 6.5.30 IP32 kernel
+  programs (disk registry entry ``ip32-6.5.30-registry-e4d27c86``) fit this
+  numbering: lines in ``0x100`` with bits 5 and 3, the last byte of every
+  pixel, and uploads in ``0x103`` with bits 6 and 4, the first byte of
+  every pixel (*software expectation*).
+- Double pixel with select 0 draws the last byte, select 1 the first,
+  an *approximation*: the spec does not say which half is front or back.
+  The renderer's GL path makes the same choice.
+- A copy needs matching index or colour formats on both sides. A 32-bit
+  colour index, a double pixel on any other layout and a select bit
+  without double pixel are refused, *unknown*.
+- Bits 31:13 of a buffer mode are reserved (PDF p. 171-172, *established*)
+  and ignored, with one logged note per role, so ``0x40000104`` and
+  ``0x80000103`` draw as ``0x104`` and ``0x103`` (*approximation*).
+
+The IRIX 6.5.30 IP32 kernel issues a fill in ``0x104``, line draws in
+``0x100`` and uploads in ``0x103`` on a 32 MiB machine (registry entry
+above, *software expectation*).
+
 Anything outside the accepted combinations logs ``LOG_GUEST_ERROR``
 naming the reason and stops the virtual machine with an internal error.
 The renderer is not a model of the hardware pipeline. Drawing is
