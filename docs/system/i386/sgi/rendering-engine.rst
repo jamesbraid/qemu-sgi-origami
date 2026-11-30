@@ -35,22 +35,27 @@ under Model limits. The rating words, the other sources and the meaning of
 Sources
 =======
 
-This page draws on the cobalt repository (``github.com/jamesbraid/cobalt``)
-at commit ``43aab73``, files ``devices/cobalt-graphics/graphics-engine.md``,
-``packet-set.md``, ``draw-and-buffers.md``, ``2d-blit-video.md`` and
-``family-comparison.md`` and ``devices/rendering-engine/registers.toml``.
+This page draws on the cobalt repository (``github.com/jamesbraid/cobalt``) at
+commit ``43aab73``, files ``devices/cobalt-graphics/graphics-engine.md``,
+``devices/cobalt-graphics/packet-set.md``,
+``devices/cobalt-graphics/draw-and-buffers.md``,
+``devices/cobalt-graphics/2d-blit-video.md`` and
+``devices/cobalt-graphics/family-comparison.md`` and
+``devices/rendering-engine/registers.toml``. Later sections name these records
+by file name without the extension.
 Those pages read SGI's NT 4.0 miniport, display driver and OpenGL driver
 (version 5.2.4) function by function. They are unreviewed; a fact that rests
-only on them is *inferred* at best, whatever the driver code establishes.
-The register and field names are those of the cobalt repository's generated
+only on them is *inferred* at best, whatever the driver code establishes. The
+register and field names are those of the cobalt repository's generated
 definitions, copied into ``rust/sgi-cobalt/src/rendering_engine.rs`` at that
 commit. The 3D path also draws on ``software/windows/opengl-triangle-path.md``
 (commit ``7b06314``), ``opengl-depth-stencil-fog.md`` (``aae42e1``),
 ``opengl-swap-points-formats-faces.md`` (``8a82c9b``),
 ``engine-clip-degenerate-and-line-ends.md`` (``ba21e08``),
-``opengl-pixel-transfers.md`` and ``opengl-texture-levels.md`` (``aae42e1``) and
-``devices/cobalt-graphics/textures.md`` (``ba21e08``); the link word is its ``node_link`` word, the pixel-pipe mode word its
-``pixel_pipe_flags`` and a buffer descriptor its ``tlb_desc``.
+``opengl-pixel-transfers.md`` and ``opengl-texture-levels.md`` (``aae42e1``)
+and ``devices/cobalt-graphics/textures.md`` (``ba21e08``); the link word is
+its ``node_link`` word, the pixel-pipe mode word its ``pixel_pipe_flags`` and
+a buffer descriptor its ``tlb_desc``.
 
 Window
 ======
@@ -70,16 +75,18 @@ the second (*approximation*). Offsets are from the base.
      - No driver touches it. Reads return 0 and writes are logged.
      - *unknown*
    * - ``0x8000`` to ``0xbfff``
-     - ``tlb_entry``, the translation table, 2048 entries 8 bytes apart. An entry is the number
-       of the first 4 KB page of one tile, in its low 24 bits.
+     - ``tlb_entry``, the translation table, 2048 entries 8 bytes apart. An
+       entry is the number of the first 4 KB page of one tile, in its low 24
+       bits.
      - *inferred*
    * - ``0xc000`` to ``0xc1ff``
-     - ``tlb_desc``, the buffer descriptors, 64 entries 8 bytes apart, described below.
+     - ``tlb_desc``, the buffer descriptors, 64 entries 8 bytes apart,
+       described below.
      - *inferred*
    * - ``0x10000``
-     - ``exec_ctl``, the start. A write sets the position in bits 31:12; with bit 11 set the
-       engine also starts at it. A read returns the position in bits 31:12.
-       The idle count in the low bits is kept and ignored.
+     - ``exec_ctl``, the start. A write sets the position in bits 31:12; with
+       bit 11 set the engine also starts at it. A read returns the position in
+       bits 31:12. The idle count in the low bits is kept and ignored.
      - *inferred*
    * - ``0x10008``
      - ``doorbell``. A write with bit 10 set makes a waiting engine look again
@@ -87,16 +94,17 @@ the second (*approximation*). Offsets are from the base.
        owned. A stopped engine ignores it (see Queue).
      - *inferred*
    * - ``0x10018``
-     - ``int_cause``, the interrupt cause. A zero written to a bit clears it and a one leaves
-       it, so the handler's write of 0 clears everything and the context
-       switch's write of ``0x7fffffff`` clears only bit 31.
+     - ``int_cause``, the interrupt cause. A zero written to a bit clears it
+       and a one leaves it, so the handler's write of 0 clears everything and
+       the context switch's write of ``0x7fffffff`` clears only bit 31.
      - *inferred*
    * - ``0x10020``
-     - ``int_enable``, the interrupt enable. The line is high while a cause in bits 30:29 is
-       also enabled.
+     - ``int_enable``, the interrupt enable. The line is high while a cause in
+       bits 30:29 is also enabled.
      - *inferred*
    * - ``0x18138``, ``0x18140``
-     - ``scissor_min`` and ``scissor_max``, the corners. Stored and read back, not applied.
+     - ``scissor_min`` and ``scissor_max``, the corners. Stored and read back,
+       not applied.
      - *inferred*, *approximation*
    * - ``0x185c0``, ``0x185c8``, ``0x185d0``
      - ``chain_next``, ``chain_this`` and ``tex_id``, the chain
@@ -104,8 +112,8 @@ the second (*approximation*). Offsets are from the base.
        them, and a stop leaves them for the driver to read.
      - *inferred*
    * - ``0x18800``
-     - ``ctx_dump``, the dump offset. A write saves the state into the node it names and sets
-       cause bit 31 (see Context switch).
+     - ``ctx_dump``, the dump offset. A write saves the state into the node it
+       names and sets cause bit 31 (see Context switch).
      - *inferred*, *approximation*
    * - rest of ``0x18000`` to ``0x18fff``
      - Plain storage.
@@ -126,14 +134,15 @@ descriptor 0, so every fetch goes through the translation table
 
 A node is a 32-byte header unit followed by packets. The first dword of the
 header is the link word: bit 0 means the engine owns the node, bit 1 asks for
-an interrupt and bit 2 for a sync, bits 11:3 are the number of 32-byte units of
-packets after the header unit and bits 31:12 the position of the next node
+an interrupt and bit 2 for a sync, bits 11:3 are the number of 32-byte units
+of packets after the header unit and bits 31:12 the position of the next node
 (*inferred*). Every driver stores it there, through a second window onto the
-pool at ``0xc0000000`` (see Aperture windows), and every wait of the drivers tests bit 0 of that dword and nothing
-else. The OpenGL and display drivers also copy the link word to dword 2 and
-keep a serial in dword 3; the engine reads neither and writes neither
-(*inferred*). All three drivers count the units the same way, so the engine
-reads exactly that many units after the header (*inferred*).
+pool at ``0xc0000000`` (see Aperture windows), and every wait of the drivers
+tests bit 0 of that dword and nothing else. The OpenGL and display drivers
+also copy the link word to dword 2 and keep a serial in dword 3; the engine
+reads neither and writes neither (*inferred*). All three drivers count the
+units the same way, so the engine reads exactly that many units after the
+header (*inferred*).
 
 Starting at a position, the model reads the link word. A node whose owner bit
 is clear is not run. Otherwise it runs the packets, clears the owner bit in
@@ -146,9 +155,9 @@ stop raises is an *approximation* (bit 30 for the interrupt flag, the one that
 decrements the display driver's chunk count; what the two causes tell apart in
 hardware is *unknown*).
 
-An engine that reaches an unowned node, whether at the start position or
-after running nodes, raises no cause: it waits there and runs the node once
-its owner bit is set, with no further register write. The drivers expect this
+An engine that reaches an unowned node, whether at the start position or after
+running nodes, raises no cause: it waits there and runs the node once its
+owner bit is set, with no further register write. The drivers expect this
 (*software expectation*): the stop handler restarts the engine at the unowned
 node it stopped at, and the OpenGL driver closes its next node with a plain
 store and asks for no restart unless the node before it carried the interrupt
@@ -156,36 +165,37 @@ flag. The NT 4.0 miniport 5.2.4 starts a context's restore nodes and only
 afterwards builds the chunk at the position they resume at (the start word at
 ``0x169d6``, then the clear or swap chunk and its link word from ``0x16a25``),
 and closes a chunk's first node before it writes the others (*software
-expectation*). A model that did not look again froze the guest
-under SGI's OpenGL driver on Windows 2000 and NT 4.0, with the engine waiting
-at a node the driver had closed in memory; that shows the drivers need the
-look, not how the hardware makes it. The model looks at the waiting node's link
-word again every 100 microseconds of virtual time at first and less often
-after a long wait (see Model limits); how often the hardware looks, and what
-the idle count in ``exec_ctl`` bits 10:0 does, are *unknown*, and the
-period is an *approximation*. A context dump write or a write to ``exec_ctl``
-ends the wait (*inferred*: the driver reads the dump's cause bit 31 as "saved
-and stopped", and a start names a new position). A doorbell that finds the
-node still unowned stops the engine with cause bit 29 instead (*inferred*). The
-miniport rings the doorbell from three places (*software expectation*): when
-work is appended to a node, which happens before its stop handler has run;
-from its timer; and when suspending a node, only while the node in the engine
-has no interrupt-flagged work left. Its stop handler is what switches to the
-next ready node. A model with no such stop left Quake II and a GL program that
+expectation*). A model that did not look again froze the guest under SGI's
+OpenGL driver on Windows 2000 and NT 4.0, with the engine waiting at a node
+the driver had closed in memory; that shows the drivers need the look, not how
+the hardware makes it. The model looks at the waiting node's link word again
+every 100 microseconds of virtual time at first and less often after a long
+wait (see Model limits); how often the hardware looks, and what the idle count
+in ``exec_ctl`` bits 10:0 does, are *unknown*, and the period is an
+*approximation*. A context dump write or a write to ``exec_ctl`` ends the wait
+(*inferred*: the driver reads the dump's cause bit 31 as "saved and stopped",
+and a start names a new position). A doorbell that finds the node still
+unowned stops the engine with cause bit 29 instead (*inferred*). The miniport
+rings the doorbell from three places (*software expectation*): when work is
+appended to a node, which happens before its stop handler has run; from its
+timer; and when suspending a node, only while the node in the engine has no
+interrupt-flagged work left. Its stop handler is what switches to the next
+ready node. A model with no such stop left Quake II and a GL program that
 exits without drawing frozen, with the miniport ringing the doorbell a hundred
 times a second and display driver nodes waiting; that shows the miniport needs
 an answer to the ring (*software expectation*). A doorbell to an engine that
 has stopped, after an interrupt flag or the idle cause, does nothing until
-software starts it again (*inferred*). The stop handler retires one queued item
-of the resource manager's node for every stop it sees (*software expectation*).
-A model that ran a second node on the doorbell gave a second stop with nothing
-queued, and Windows 2000 (Quake II) and NT 4.0 (GL test 1) stopped with STOP
-0xA in the miniport, so the model ignores a doorbell to a stopped engine. The
-sync flag is not a stop: it orders earlier writes before the node's result,
-which the model gives by finishing each node before the next (*approximation*; the drivers send it
-alone only from the occlusion-query routines, which neither wait nor restart
-the ring, and what hardware does with it is *unknown*). The readings are in
-the cobalt repository, commit ``a984c3f``.
+software starts it again (*inferred*). The stop handler retires one queued
+item of the resource manager's node for every stop it sees (*software
+expectation*). A model that ran a second node on the doorbell gave a second
+stop with nothing queued, and Windows 2000 (Quake II) and NT 4.0 (GL test 1)
+stopped with STOP 0xA in the miniport, so the model ignores a doorbell to a
+stopped engine. The sync flag is not a stop: it orders earlier writes before
+the node's result, which the model gives by finishing each node before the
+next (*approximation*; the drivers send it alone only from the occlusion-query
+routines, which neither wait nor restart the ring, and what hardware does with
+it is *unknown*). The readings are in the cobalt repository, commit
+``a984c3f``.
 
 The work is done before the register write that starts it returns, so a node
 is complete as soon as it is queued. That satisfies the driver's wait for the
@@ -222,18 +232,18 @@ The model fills dwords 0 to 201 of the node at the position written with the
 state it keeps, each register as the packet that sets it (mode word, colour
 format, colour, background, texture environment, colour test, logic operation,
 texture parameters, stipple, line pattern and repeat, primitive mode,
-transform flags, scissor), then the bias packet at dword 199, and sets
-cause bit 31 (*approximation*). It leaves the long chain packet alone. The form
-is the model's own, since what the engine saves, and how much of the 208 dwords
+transform flags, scissor), then the bias packet at dword 199, and sets cause
+bit 31 (*approximation*). It leaves the long chain packet alone. The form is
+the model's own, since what the engine saves, and how much of the 208 dwords
 it covers, is *unknown*. The window origin is not saved: the driver's blank
 image has no packet for it, and the restore node sets it, so a saved one would
 override the node's (a texture upload then draws at the window's offset, off
 its buffer; *software expectation*). The model also writes the
 model-view-projection and normal matrices, the viewport, the depth buffer
 descriptor, the depth test word and the polygon offset packet, and the current
-colour while it is the one written last, so a switch keeps them. State of the 3D pixel pipe the model
-does not apply (lights, materials, texture, blend, stencil, fog) is not kept, so
-it is not saved.
+colour while it is the one written last, so a switch keeps them. State of the
+3D pixel pipe the model does not apply (lights, materials, texture, blend,
+stencil, fog) is not kept, so it is not saved.
 
 Packets
 =======
@@ -299,15 +309,15 @@ Setup and the display driver's CPU paths draw through the id 2 window
 
 A window address is the id in bits 29:24, a line in bits 23:13 and a byte of
 the line in bits 12:0, so every line is ``0x2000`` bytes whatever the buffer's
-row length (*software expectation*). That the engine converts the line and byte to the
-buffer's tiles, with the descriptor's slot and row length and the
+row length (*software expectation*). That the engine converts the line and
+byte to the buffer's tiles, with the descriptor's slot and row length and the
 translation table, is *inferred*; the model does so, rows of 512 bytes in
-tiles of 128 lines at the usual descriptor. The pool is a flat run of bytes
-at its window. A second window at ``0xc0000000`` reaches the same pool
-memory (*inferred*); what it does differently is *unknown*. Accesses may be 8, 16 or 32 bits,
-little-endian (*approximation*). A byte the buffer does not back, such as
-one past its last tile column, reads 0 and ignores writes, and the log says
-so once for each window (*approximation*). Which block decodes the
+tiles of 128 lines at the usual descriptor. The pool is a flat run of bytes at
+its window. A second window at ``0xc0000000`` reaches the same pool memory
+(*inferred*); what it does differently is *unknown*. Accesses may be 8, 16 or
+32 bits, little-endian (*approximation*). A byte the buffer does not back,
+such as one past its last tile column, reads 0 and ignores writes, and the log
+says so once for each window (*approximation*). Which block decodes the
 windows is *unknown*: the miniport touches no memory-controller register.
 
 Under KVM the CPU's stores to the four buffer windows are queued and flushed
@@ -464,13 +474,13 @@ glyphs, keep the 2D rules above.
   rule (left and top edges in), so a rectangle covers its pixels once
   (*approximation*: "one past the last pixel" is the driver's rectangle; the
   hardware's rule is *unknown*). The texel is the texture coordinate
-  interpolated in screen space with the exact edge weights, in Q16 (``s * 65536``
-  rounded to nearest, saturating), floored, plus the bias in Q16, shifted right
-  16 (*approximation*). No culling. The direction bits of the primitive mode
-  word, which the driver sets for an overlapping copy, are ignored, so the
-  second triangle sees what the first wrote (*unknown*; the driver copies an
-  overlap through a scratch image instead). A triangle over 4096 pixels wide
-  or tall is not drawn and is logged once.
+  interpolated in screen space with the exact edge weights, in Q16 (``s *
+  65536`` rounded to nearest, saturating), floored, plus the bias in Q16,
+  shifted right 16 (*approximation*). No culling. The direction bits of the
+  primitive mode word, which the driver sets for an overlapping copy, are
+  ignored, so the second triangle sees what the first wrote (*unknown*; the
+  driver copies an overlap through a scratch image instead). A triangle over
+  4096 pixels wide or tall is not drawn and is logged once.
 - A linear buffer, the texture word's bit 31 or the draw buffer word's bit 31
   and its descriptor, is a run of 2048-byte rows through the page list; the
   texel ``(s, t)`` is byte ``t * 2048 + s * bytes`` (*inferred*; see Buffers).
@@ -516,19 +526,20 @@ green, blue and alpha bytes, and a buffer type turns them back.
      - *unknown*
 
 A source word goes to a buffer of the same depth unchanged when the matrix is
-off and the type is 9 or 10, or is 0, 2, 3 or 4 and the buffer's colour type is
-the same or no colour type (*approximation*: it holds for the pairs the
+off and the type is 9 or 10, or is 0, 2, 3 or 4 and the buffer's colour type
+is the same or no colour type (*approximation*: it holds for the pairs the
 readings define; whether a copy of a type 2 colour buffer sends type 3, which
-the model converts, is *unknown*). The engine does no depth conversion: a read of depth returns the
-buffer's words, and the driver decodes the 16-bit code with its own table
-(*inferred*, cobalt ``opengl-depth-stencil-fog.md`` at ``aae42e1``). Every
-other pair goes through the four channels: bytes widened by bit replication,
-then narrowed by truncation, a 16-bit alpha bit set when alpha is 128 or more
-(*approximation*), and stored as buffer type 2, 3, 4 or 5; any other pair is
-logged once and not drawn. A draw into the depth or stencil bytes is a 32-bit
-colour draw under a colour mask of ``0x00ffffff`` or ``0xff000000``, and a
-colour from RGB bytes is three passes of an 8-bit source of three times the
-width, each under the mask of one channel, which the colour mask stage does.
+the model converts, is *unknown*). The engine does no depth conversion: a read
+of depth returns the buffer's words, and the driver decodes the 16-bit code
+with its own table (*inferred*, cobalt ``opengl-depth-stencil-fog`` at
+``aae42e1``). Every other pair goes through the four channels: bytes widened
+by bit replication, then narrowed by truncation, a 16-bit alpha bit set when
+alpha is 128 or more (*approximation*), and stored as buffer type 2, 3, 4 or
+5; any other pair is logged once and not drawn. A draw into the depth or
+stencil bytes is a 32-bit colour draw under a colour mask of ``0x00ffffff`` or
+``0xff000000``, and a colour from RGB bytes is three passes of an 8-bit source
+of three times the width, each under the mask of one channel, which the colour
+mask stage does.
 
 The colour matrix (packet ``0x944c42c0``, mode bit 20) is 22 words: four rows
 of four coefficients and a bias, as floats, then two clamp words. Each output
@@ -635,9 +646,9 @@ What the model chooses:
   Width above 1, anti-aliasing and line stipple are logged once and ignored.
 - Colour is 8 bits a channel from ``trunc(255 * c + 0.5)`` worked out exactly
   in integers (0.7 is 178, not the 179 that f32 arithmetic gives), stored in
-  the buffer's own layout: red in the top byte at 32 bits, 16-bit colour truncated
-  to five bits a channel. A 3D draw into an 8-bit buffer is logged and not
-  drawn.
+  the buffer's own layout: red in the top byte at 32 bits, 16-bit colour
+  truncated to five bits a channel. A 3D draw into an 8-bit buffer is logged
+  and not drawn.
 
 Dither (mode bit 25) and polygon stipple are not modelled: the model draws
 without them and logs each once (``unimplemented: 3D ... is not modelled``).
@@ -795,8 +806,9 @@ becomes Q16 fixed point as ``floor(clamp(f, -256, 256) * 65536)`` (a NaN is
      - ``the_normal_is_scaled_to_unit_length_only_when_the_mode_word_says_so``
    * - Host colour added before the clamp
      - *unknown*
-     - ``emission_the_host_colour_and_the_alpha_sum_reach_the_colour``; a lit scene with a
-       host colour that pushes a channel past 1 under SGI's driver
+     - ``emission_the_host_colour_and_the_alpha_sum_reach_the_colour``; a lit
+       scene with a host colour that pushes a channel past 1 under SGI's
+       driver
    * - Two-sided: back material and reversed normal
      - *unknown*
      - ``two_sided_lighting_lights_a_back_facing_triangle_with_the_back_material``;
@@ -810,9 +822,9 @@ becomes Q16 fixed point as ``floor(clamp(f, -256, 256) * 65536)`` (a NaN is
 
 A fragment from a 3D triangle, line or point passes these stages in order,
 which is GL's order and not the mode word's bit order (*approximation*): the
-texture, the colour sum, fog, the alpha test, the stencil and depth tests and the depth
-write, blend or logic operation, the colour mask, then the store. Each stage is on when its
-pixel-pipe mode word bit is set.
+texture, the colour sum, fog, the alpha test, the stencil and depth tests and
+the depth write, blend or logic operation, the colour mask, then the store.
+Each stage is on when its pixel-pipe mode word bit is set.
 
 - Colour sum (bit 17). SGI's driver sends a secondary colour before each
   vertex (header ``0x190b1020``, three bytes in bits 31:8, red first) and
@@ -878,10 +890,10 @@ pixel-pipe mode word bit is set.
   never sets both (*inferred*).
 - Colour mask (bit 26). Header ``0x92eaa020``, a 32-bit mask with red in the
   top byte; a pixel bit where the mask is clear keeps the buffer's value. At
-  16 bits the mask is read in the buffer's layout through the top five bits
-  of each channel (*inferred*), so bit 0, the alpha bit of a 5551 pixel, is
-  never in it: a masked 16-bit store, a transfer's too, always keeps the
-  buffer's bit 0 (*approximation*). A mask of zero is mode bit 27, which discards
+  16 bits the mask is read in the buffer's layout through the top five bits of
+  each channel (*inferred*), so bit 0, the alpha bit of a 5551 pixel, is never
+  in it: a masked 16-bit store, a transfer's too, always keeps the buffer's
+  bit 0 (*approximation*). A mask of zero is mode bit 27, which discards
   colour and is separate.
 
 .. list-table::
@@ -1003,20 +1015,21 @@ integers only, so that a back end on another processor agrees (*approximation*).
   coordinate modulo the size, clamp to the edge the nearest texel, and clamp
   the border colour for each texel outside.
 - Types 2 to 8 are texels as the pixel transfers read them (see Pixel
-  transfers); any other type, a filter code above 5, wrap code 3, a base format
-  above 5 or decal on luminance, alpha, intensity or luminance-alpha (which GL
-  leaves undefined) logs once and draws untextured. The texel is classed
-  first, and the functions work on bytes with a product rounded to the nearest
-  byte as the blend does (``(a * b + 127) / 255``). Modulate multiplies colour
-  and alpha. Decal replaces the colour of an RGB texel and mixes by the
-  texel's alpha for RGBA. Blend mixes the fragment towards the environment
-  colour by the texel (``(f * (255 - t) + c * t + 127) / 255``) and multiplies
-  the alpha, or for intensity mixes it. Replace takes the texel, keeping the
-  fragment's alpha for RGB and luminance. Add sums the colour, saturating,
-  and multiplies the alpha; the environment colour the driver sends with it is
-  not used (*unknown*). Open question: the driver masks that colour by base
-  format for Add (cobalt ``textures.md``), which suggests the engine uses it;
-  the model's behaviour is unchanged. An alpha texel leaves the fragment's colour alone.
+  transfers); any other type, a filter code above 5, wrap code 3, a base
+  format above 5 or decal on luminance, alpha, intensity or luminance-alpha
+  (which GL leaves undefined) logs once and draws untextured. The texel is
+  classed first, and the functions work on bytes with a product rounded to the
+  nearest byte as the blend does (``(a * b + 127) / 255``). Modulate
+  multiplies colour and alpha. Decal replaces the colour of an RGB texel and
+  mixes by the texel's alpha for RGBA. Blend mixes the fragment towards the
+  environment colour by the texel (``(f * (255 - t) + c * t + 127) / 255``)
+  and multiplies the alpha, or for intensity mixes it. Replace takes the
+  texel, keeping the fragment's alpha for RGB and luminance. Add sums the
+  colour, saturating, and multiplies the alpha; the environment colour the
+  driver sends with it is not used (*unknown*). Open question: the driver
+  masks that colour by base format for Add (cobalt ``textures``), which
+  suggests the engine uses it; the model's behaviour is unchanged. An alpha
+  texel leaves the fragment's colour alone.
 
 Reset and migration
 ===================
@@ -1048,17 +1061,17 @@ before it returns, and the engine reaches guest memory through the
 memory for the length of the call and the pages written are marked dirty when
 it ends; anything else is a bus access.
 
-``x-gpu`` is ``off`` (the default), ``on`` or ``gpu``. With
-``-global sgi-cobalt-engine.x-gpu=on`` the engine runs on a thread of its own,
-off the vCPU and the big lock; ``gpu`` does the same and adds the GPU back end
-below. A write that starts the packet queue (a start in the execution register,
-or a doorbell kick) joins the thread's queue and returns, and the thread walks the nodes. The thread reaches
-memory without the big lock: RAM only, borrowed as above with its 2 and 4 byte
-accesses ordered, so a driver polling a node's owner bit sees the node's
-drawing first. A node or buffer in MMIO or unmapped space is a guest error, as
-inline, but is no longer a bus access. The borrows end, and the pages written
-are marked dirty, when the thread finishes a start or a kick, and only then
-does the shell hear of the interrupt.
+``x-gpu`` is ``off`` (the default), ``on`` or ``gpu``. With ``-global
+sgi-cobalt-engine.x-gpu=on`` the engine runs on a thread of its own, off the
+vCPU and the big lock; ``gpu`` does the same and adds the GPU back end below.
+A write that starts the packet queue (a start in the execution register, or a
+doorbell kick) joins the thread's queue and returns, and the thread walks the
+nodes. The thread reaches memory without the big lock: RAM only, borrowed as
+above with its 2 and 4 byte accesses ordered, so a driver polling a node's
+owner bit sees the node's drawing first. A node or buffer in MMIO or unmapped
+space is a guest error, as inline, but is no longer a bus access. The borrows
+end, and the pages written are marked dirty, when the thread finishes a start
+or a kick, and only then does the shell hear of the interrupt.
 
 The CPU's accesses to the packet pool through its two windows do not wait
 for the thread: the shell reaches the pool as RAM, beside a walk, through a
@@ -1090,13 +1103,14 @@ trace keeps the order of the guest's accesses.
 Every other access to the engine waits for the thread to finish what is queued
 and runs on the caller's thread, so a register read or a framebuffer window
 access sees the effect of every write before it. A guest that reads a status
-register while the engine draws therefore waits for it, with the big lock held:
-a batch that takes seconds (llvmpipe) stops every vCPU and the main loop for
-that long (*approximation*; not measured on real guests). The timed look of a
-waiting engine runs on the thread too. The shell waits the same way when the
-guest stops, on reset, and before the engine's state is saved or loaded. The screen
-dump does not wait: Arsenic reads guest RAM while the thread may still draw, so
-a dump taken during a frame may show part of it (*approximation*).
+register while the engine draws therefore waits for it, with the big lock
+held: a batch that takes seconds (llvmpipe) stops every vCPU and the main loop
+for that long (*approximation*; not measured on real guests). The timed look
+of a waiting engine runs on the thread too. The shell waits the same way when
+the guest stops, on reset, and before the engine's state is saved or loaded.
+The screen dump does not wait: Arsenic reads guest RAM while the thread may
+still draw, so a dump taken during a frame may show part of it
+(*approximation*).
 
 The thread never asks QEMU which RAM the CPU wrote. A GPU back end that holds
 copies of RAM pages reads the guest's copy of every page a batch needs and
@@ -1392,31 +1406,31 @@ property, here for a 320, and run the guest as usual:
    qemu-system-i386 -machine visws320 ... -d unimp,guest_errors -D engine.log \
        -global sgi-cobalt-engine.trace=engine.trace
 
-The file is written as the guest runs and flushed every line. A ``W`` line
-is a guest write to the window, as hex offset and value. An ``N`` line is a
-node the engine walked: its position, its link word and the packet words
-after the header unit. An ``S`` line is where the engine stopped and the
-cause bits then. A start or doorbell write is followed by its ``N`` lines and
-one ``S`` line. A ``P`` line, with the position, is a waiting engine that
-found its node owned on its timed look; its ``N`` lines and ``S`` line follow
-it in the same way, and the replay runs the look there. Looks that find
-nothing are not written. An ``A`` line is a run of CPU window accesses: the
-window id, the 4 KB page of the window as hex, ``R`` or ``W``, the number of accesses and
-the bytes they moved. Accesses to one page in one direction are one line, and
-any other line ends the run, so a run still open when QEMU exits is lost. The
+The file is written as the guest runs and flushed every line. A ``W`` line is
+a guest write to the window, as hex offset and value. An ``N`` line is a node
+the engine walked: its position, its link word and the packet words after the
+header unit. An ``S`` line is where the engine stopped and the cause bits
+then. A start or doorbell write is followed by its ``N`` lines and one ``S``
+line. A ``P`` line, with the position, is a waiting engine that found its node
+owned on its timed look; its ``N`` lines and ``S`` line follow it in the same
+way, and the replay runs the look there. Looks that find nothing are not
+written. An ``A`` line is a run of CPU window accesses: the window id, the 4
+KB page of the window as hex, ``R`` or ``W``, the number of accesses and the
+bytes they moved. Accesses to one page in one direction are one line, and any
+other line ends the run, so a run still open when QEMU exits is lost. The
 replay skips ``A`` lines. They show whether a guest draws through the windows:
-runs on window 2 are writes to the screen by the CPU, as against the packets in
-the ``N`` lines. ``-global sgi-cobalt-engine.trace-aperture-values=N`` adds to
-each write run the offset in the page and the value of its first N writes,
+runs on window 2 are writes to the screen by the CPU, as against the packets
+in the ``N`` lines. ``-global sgi-cobalt-engine.trace-aperture-values=N`` adds
+to each write run the offset in the page and the value of its first N writes,
 as ``offset:value`` in hex with the most significant byte first, one digit
-pair for each byte written, for example ``A 2 3 W 128 128 0:ff 1:00``.
-That shows the colours and widths a driver writes. Reads show no values.
-The first line is a comment naming the format version: 2 since ``P`` lines
-were added, and version 1 traces, which have none, replay as before. Version
-3 traces come from the engine that waits at an unowned node after running
-nodes. In a trace before version 3, an ``S`` line with cause bit 29 after a
-start or a look matches a replay that waits at the same position with the
-same cause bits but 29; after a doorbell it must match exactly.
+pair for each byte written, for example ``A 2 3 W 128 128 0:ff 1:00``. That
+shows the colours and widths a driver writes. Reads show no values. The first
+line is a comment naming the format version: 2 since ``P`` lines were added,
+and version 1 traces, which have none, replay as before. Version 3 traces come
+from the engine that waits at an unowned node after running nodes. In a trace
+before version 3, an ``S`` line with cause bit 29 after a start or a look
+matches a replay that waits at the same position with the same cause bits but
+29; after a doorbell it must match exactly.
 
 Replay a trace with ``scripts/sgi-cobalt-replay.py``, which runs the crate's
 ``replay`` example with cargo (the build image has it):
@@ -1635,55 +1649,54 @@ Each item is an *approximation* or *unknown*, with what would settle it.
 Tests
 =====
 
-The crate's own tests (``rust/sgi-cobalt``) cover the arithmetic:
-every logic operation at three depths, rectangle coverage, clear masks,
-colour keys, pattern alignment, overlapping copies, tile addressing and the
-queue. They also run the shared engine interface's conformance clauses and
-replay a recorded run through the interface and through the bare engine,
-which must store the same words. With ``COBALT_REPLAY_TRACE`` naming a trace
-of a guest run, that test replays it the same way.
-With the ``gpu`` feature, tests run packet streams over the same guest RAM on
-the CPU path and the GPU path and compare every byte: shaded and flat
-triangles, both depth formats with every comparison, a cube, culled, clipped
-and unbacked triangles, scissor, window clip and origin, 16-bit colour, depth
-only, the CPU reference in order with GPU triangles, a small pool, a full batch,
-a table entry rewritten between triangles, a ring of nodes, the pool kept
-current by the engine's own stores alone, polygon offset, and 200 random streams. Each of five changes
-to a kernel's text (edge rule, depth table, depth shift, colour packing, a
-rounding term) must fail the comparison. The fragment stages are tested in
-three ways. The arithmetic runs on the adapter over whole input ranges against
-the CPU's: the blend scale for every byte and factor, fog for every value,
-colour and fog colour byte (2^24 cases), the colour sum for every pair of
-bytes, blend for every source and destination byte under forty factor and
-equation words and for every code to 15 on random colours, every logic
-operation, every stencil operation under eight write masks, and the 16-bit
-pixel layouts. Every pinning scene and 200 ``random_scene_full`` scenes are
-drawn through the engine both ways and must leave the same words and notes,
-the pinning scene of each stage drawing on the kernel. And one change to a
-constant or an operand in each stage's kernel text (colour sum, fog and its
-interpolation, alpha test reference and mask, blend rounding and factors, the
-16-bit blend, logic operation, colour mask, stencil operation, write mask,
-read mask and function, the offset's add and its two clamps) must make a scene
-differ. A batch that fails (a refused submission, a timed-out wait) and a
-device lost before a command each stop the engine with the CPU drawing
-nothing, its nodes still owned, and the fault kept across a reset, while a
-primitive the kernels decline, and a compose into a destination too small, are
-no fault. They need an adapter and skip without one (``COBALT_REQUIRE_GPU=1``
-makes that a failure).
-The 3D path has pinning tests for coverage and the edge rule, snapping,
-shading, the viewport and matrix paths, depth in both formats and every
-comparison function, culling, rejects, the scissor and window clip, points
-and lines, and for lighting (the lit cube face of SGI's driver, two-sided and
-separate specular), fog, the colour sum, the alpha test, blend, logic
-operation, colour mask and stencil, each pinned by exact pixel values from an
-independent restatement of the arithmetic. Texturing has pinning tests for the
-wrap modes and filters, every environment function on every base format, packed
-and host-order texels, perspective correction, the descriptor chain with the
-shared small-level rows, and the level of detail for each mipmap filter. Pixel
-transfers have pinning tests
-for the byte order of host types, the matrix rounding and clamp, 16-bit and
-32-bit conversion, depth words read and written raw, the three-pass RGB draw,
-the coverage of a copy by two triangles and its source rounding. The qtest ``sgi-cobalt-engine-test``
+The crate's own tests (``rust/sgi-cobalt``) cover the arithmetic: every logic
+operation at three depths, rectangle coverage, clear masks, colour keys,
+pattern alignment, overlapping copies, tile addressing and the queue. They
+also run the shared engine interface's conformance clauses and replay a
+recorded run through the interface and through the bare engine, which must
+store the same words. With ``COBALT_REPLAY_TRACE`` naming a trace of a guest
+run, that test replays it the same way. With the ``gpu`` feature, tests run
+packet streams over the same guest RAM on the CPU path and the GPU path and
+compare every byte: shaded and flat triangles, both depth formats with every
+comparison, a cube, culled, clipped and unbacked triangles, scissor, window
+clip and origin, 16-bit colour, depth only, the CPU reference in order with
+GPU triangles, a small pool, a full batch, a table entry rewritten between
+triangles, a ring of nodes, the pool kept current by the engine's own stores
+alone, polygon offset, and 200 random streams. Each of five changes to a
+kernel's text (edge rule, depth table, depth shift, colour packing, a rounding
+term) must fail the comparison. The fragment stages are tested in three ways.
+The arithmetic runs on the adapter over whole input ranges against the CPU's:
+the blend scale for every byte and factor, fog for every value, colour and fog
+colour byte (2^24 cases), the colour sum for every pair of bytes, blend for
+every source and destination byte under forty factor and equation words and
+for every code to 15 on random colours, every logic operation, every stencil
+operation under eight write masks, and the 16-bit pixel layouts. Every pinning
+scene and 200 ``random_scene_full`` scenes are drawn through the engine both
+ways and must leave the same words and notes, the pinning scene of each stage
+drawing on the kernel. And one change to a constant or an operand in each
+stage's kernel text (colour sum, fog and its interpolation, alpha test
+reference and mask, blend rounding and factors, the 16-bit blend, logic
+operation, colour mask, stencil operation, write mask, read mask and function,
+the offset's add and its two clamps) must make a scene differ. A batch that
+fails (a refused submission, a timed-out wait) and a device lost before a
+command each stop the engine with the CPU drawing nothing, its nodes still
+owned, and the fault kept across a reset, while a primitive the kernels
+decline, and a compose into a destination too small, are no fault. They need
+an adapter and skip without one (``COBALT_REQUIRE_GPU=1`` makes that a
+failure). The 3D path has pinning tests for coverage and the edge rule,
+snapping, shading, the viewport and matrix paths, depth in both formats and
+every comparison function, culling, rejects, the scissor and window clip,
+points and lines, and for lighting (the lit cube face of SGI's driver,
+two-sided and separate specular), fog, the colour sum, the alpha test, blend,
+logic operation, colour mask and stencil, each pinned by exact pixel values
+from an independent restatement of the arithmetic. Texturing has pinning tests
+for the wrap modes and filters, every environment function on every base
+format, packed and host-order texels, perspective correction, the descriptor
+chain with the shared small-level rows, and the level of detail for each
+mipmap filter. Pixel transfers have pinning tests for the byte order of host
+types, the matrix rounding and clamp, 16-bit and 32-bit conversion, depth
+words read and written raw, the three-pass RGB draw, the coverage of a copy by
+two triangles and its source rounding. The qtest ``sgi-cobalt-engine-test``
 drives the device with packets in guest memory and checks the buffer, the
 interrupt line, the timed look of a waiting engine, reset and migration, and
 draws one shaded triangle, one lit translucent triangle and the catalogue's
@@ -1695,16 +1708,16 @@ reset and ``cont`` stop it again at the first access. A device lost with no
 batch in flight, and a failure while paused, stop it too. A primitive the GPU
 declines is drawn by the CPU with the machine running.
 
-The GPU back end is accepted on scenes held in ``rust/sgi-cobalt/src/tests/gpu_scenes.rs``.
-A scene is a guest RAM image with one owned node of packets, so the CPU
-reference and a GPU run start from the same words. ``random_scene(seed)`` draws
-unlit triangles, lines and points in the three coordinate modes with random
-depth, cull, scissor, origin and window clip state, 16 and 32-bit colour, and
-vertices at the snap, depth-code and rejection boundaries;
-``random_scene_full(seed)`` adds lighting, fog, colour sum, the fragment
-stages, stencil, textures and pixel transfers. ``pinning_scenes()`` holds one
-hand-built scene for each behaviour a port could get wrong, such as the
-top-left rule, 1/64 snapping, the depth code bands, the row-by-row matrix and
-``w`` at or below zero. ``run_cpu`` gives the reference memory and ``compare``
-lists every differing word; a back end passes with none, on every scene on
-each adapter tested.
+The GPU back end is accepted on scenes held in
+``rust/sgi-cobalt/src/tests/gpu_scenes.rs``. A scene is a guest RAM image with
+one owned node of packets, so the CPU reference and a GPU run start from the
+same words. ``random_scene(seed)`` draws unlit triangles, lines and points in
+the three coordinate modes with random depth, cull, scissor, origin and window
+clip state, 16 and 32-bit colour, and vertices at the snap, depth-code and
+rejection boundaries; ``random_scene_full(seed)`` adds lighting, fog, colour
+sum, the fragment stages, stencil, textures and pixel transfers.
+``pinning_scenes()`` holds one hand-built scene for each behaviour a port
+could get wrong, such as the top-left rule, 1/64 snapping, the depth code
+bands, the row-by-row matrix and ``w`` at or below zero. ``run_cpu`` gives the
+reference memory and ``compare`` lists every differing word; a back end passes
+with none, on every scene on each adapter tested.
