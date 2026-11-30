@@ -993,6 +993,56 @@ static void test_o2_prom_variable_refused(void)
     }
 }
 
+/* --print-prom-variables lists what --prom-variable wrote, one per line. */
+static void test_o2_print_prom_variables(void)
+{
+    g_autofree char *dir = scratch_path("o2-print");
+    g_autofree char *flash = scratch_path("o2-print/node0-flash.raw");
+    g_autofree uint8_t *bytes = NULL;
+    ToolRun run = run_tool("--machine", "o2", "--boot-prom", o2_prom,
+                           "--prom-variable", "console=d", dir, NULL);
+    gsize size;
+
+    g_assert_true(run_succeeded(&run));
+    tool_run_clear(&run);
+
+    run = run_tool("--print-prom-variables", flash, NULL);
+    g_assert_true(run_succeeded(&run));
+    g_assert_cmpstr(run.out, ==,
+                    "AutoLoad=Yes\nconsole=d\ndiskless=0\ndbaud=9600\n"
+                    "volume=80\nsgilogo=y\nmonitor=h\nTimeZone=PST8PDT\n"
+                    "netaddr=192.0.2.1\ncrt_option=1\n");
+    tool_run_clear(&run);
+
+    /* A record the PROM would discard lists nothing. */
+    g_assert_true(g_file_get_contents(flash, (char **)&bytes, &size, NULL));
+    bytes[0x4048] ^= 1;
+    g_assert_true(g_file_set_contents(flash, (char *)bytes, size, NULL));
+    run = run_tool("--print-prom-variables", flash, NULL);
+    g_assert_true(run_succeeded(&run));
+    g_assert_cmpstr(run.out, ==, "");
+    tool_run_clear(&run);
+    remove_tree(dir);
+}
+
+/* A file with no record, or not a flash, is refused; so is mixing modes. */
+static void test_o2_print_prom_variables_refused(void)
+{
+    ToolRun run = run_tool("--print-prom-variables", o2_prom, NULL);
+
+    assert_refused(&run, "no PROM environment record");
+    tool_run_clear(&run);
+    run = run_tool("--print-prom-variables", boot_prom, NULL);
+    assert_refused(&run, "must be 524288 bytes");
+    tool_run_clear(&run);
+    run = run_tool("--print-prom-variables", o2_prom, "--machine", "o2", NULL);
+    assert_refused(&run, "--print-prom-variables takes no other arguments");
+    tool_run_clear(&run);
+    run = run_tool("--print-prom-variables", "/nonexistent/flash.raw", NULL);
+    assert_refused(&run, "/nonexistent/flash.raw");
+    tool_run_clear(&run);
+}
+
 /* An O2 PROM of any other size is refused, and nothing is created. */
 static void test_o2_prom_size(void)
 {
@@ -1363,6 +1413,10 @@ int main(int argc, char **argv)
                     test_o2_prom_variable);
     g_test_add_func("/sgi-machine-init/o2-prom-variable-refused",
                     test_o2_prom_variable_refused);
+    g_test_add_func("/sgi-machine-init/o2-print-prom-variables",
+                    test_o2_print_prom_variables);
+    g_test_add_func("/sgi-machine-init/o2-print-prom-variables-refused",
+                    test_o2_print_prom_variables_refused);
     g_test_add_func("/sgi-machine-init/ip35-prom-size", test_ip35_prom_size);
     g_test_add_func("/sgi-machine-init/altix350", test_altix350);
     g_test_add_func("/sgi-machine-init/altix350-prom-size",
