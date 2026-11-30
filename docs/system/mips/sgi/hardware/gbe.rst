@@ -973,7 +973,9 @@ addresses in that space. The device has a ``dma-view`` property:
   offsets 0 and up of the linked memory, as the table says.
 - ``legacy-software`` maps bus addresses ``0x00000000``-``0x0fffffff`` to
   the same offsets, a window for software written against an earlier CRIME,
-  an *approximation* with no source for its bounds.
+  an *approximation* with no source for its bounds. It also takes the
+  ``crime-1.5`` window, because OpenBSD's attached driver programs
+  addresses of that form (below).
 
 The ``o2`` machine selects ``legacy-software``. The register test
 profile selects the view from its ``crime-profile`` option. Both link the CRIME model's decoded memory region. A read outside the
@@ -992,26 +994,29 @@ bounds and models no bursts or queue, an *approximation*.
 
 The two views exclude each other for a device. The property cannot change
 after realize, reset keeps the view, and the saved state carries it, so a
-destination with the other view refuses the stream. The model checks a
-request against the window of the device's own view before it forms an
-offset: the whole span must lie in one window, with a non-zero length and
-no 32-bit overflow. An address in the other view's window is refused, so
-``0x00d60000`` is valid only with ``legacy-software`` and ``0x40d60000``
-only with ``crime-1.5``. The CRIME table marks ``0x80000000`` and above reserved for GBE
-(:src:`sgi-crime-1.5-spec PDF p. 49-50` Table 3-3), *established* for the
-``crime-1.5`` view. The model refuses it in both views, an *approximation*,
-because the ``legacy-software`` view has no CRIME table. The model never masks an address, ORs in ``0x40000000`` or
-falls back to the other window. A refused request logs ``LOG_GUEST_ERROR``
-with the raw address and length, stops the affected plane's list or tile
-reads or the DID traversal, and gives zero pixels, with no partial data and
-no wrap into memory. The list pointer uses all of bits 31:5, a non-zero
-descriptor entry supplies address bits 31:16, and the DID base field
-supplies the same bits of the DID block, each checked in the view's window.
-The ``legacy-software`` window ends at ``0x0fffffff``. Whether legacy GBE DMA
-reaches above it is *unknown*. An address that passes becomes an offset into the
-CRIME model's decoded memory, which applies its bank gaps, overlaps and
-priority, so GBE reads the bytes that the CRIME renderer and
-memory-transfer engine write (``/sgi-gbe/dma-address/*``).
+destination with the other view refuses the stream. The model checks a request
+against the window of the device's own view before it forms an offset: the
+whole span must lie in one window, with a non-zero length and no 32-bit
+overflow. ``crime-1.5`` refuses the low window, so ``0x00d60000`` is valid
+only with ``legacy-software``, while ``0x40d60000`` is valid with both views
+and names the same memory in each. The CRIME table marks ``0x80000000`` and
+above reserved for GBE (:src:`sgi-crime-1.5-spec PDF p. 49-50` Table 3-3),
+*established* for the ``crime-1.5`` view. The model refuses it in both views,
+an *approximation*, because the ``legacy-software`` view has no CRIME table.
+The model never masks an address or ORs in ``0x40000000``: each window decodes
+to its own offset and a span cannot straddle the gap between them. A refused
+request logs ``LOG_GUEST_ERROR`` with the raw address and length, stops the
+affected plane's list or tile reads or the DID traversal, and gives zero
+pixels, with no partial data and no wrap into memory. The list pointer uses
+all of bits 31:5, a non-zero descriptor entry supplies address bits 31:16, and
+the DID base field supplies the same bits of the DID block, each checked in
+the view's window. The ``legacy-software`` low window ends at ``0x0fffffff``,
+and the addresses from there to ``0x3fffffff`` are refused. Whether legacy GBE
+DMA reaches above it other than through the CRIME window is *unknown*. An
+address that passes becomes an offset into the CRIME model's decoded memory,
+which applies its bank gaps, overlaps and priority, so GBE reads the bytes
+that the CRIME renderer and memory-transfer engine write
+(``/sgi-gbe/dma-address/*``).
 
 The low window comes from public driver behaviour, not from the CRIME
 table. NetBSD programs its list pointer and tile entries from DMA map
@@ -1021,6 +1026,21 @@ adds ``0x40000000`` only when its device argument is null, and ``gbefb.c``
 passes the platform device (``ip32-dma.c``, ``gbefb.c``), *software
 expectation*. Neither shows the numeric address a fitted CRIME sees, so the
 low window is an *approximation*.
+
+OpenBSD's attached driver loads its DMA maps through the Mace tag's
+``_pa_to_device``, which returns ``pa | 0x40000000``, and programs the
+tile map, tile entries and framebuffer from the stored segment
+addresses (``gbe.c``, ``bus_dma.c``, ``macebus.c``), *software
+expectation*. Its early console path programs raw physical addresses
+with no offset (``gbe.c``), so OpenBSD uses both forms. The CRIME
+table puts the memory at ``0x40000000`` for GBE
+(:src:`sgi-crime-1.5-spec PDF p. 50` Table 3-3) and lists the low
+gigabyte as reserved, so no document shows the low window on hardware.
+The ``legacy-software`` view therefore takes both windows, an
+*approximation*: the union of two software expectations, so that software
+using either form can fetch. A request through either window
+reaches the same decoded memory, so bank views and the row-damage
+tracking see one set of pages.
 
 Display output
 ==============
@@ -1154,8 +1174,8 @@ Model limits
 - **Auxiliary pins.** The ten pins and their output enables are exposed as
   twenty ``auxiliary`` output lines and ten inputs, with no board wiring.
 - **Capture.** Only the VC_0 and VC_1 rectangle is kept.
-- **Memory.** No DMA writes. The ``legacy-software`` window is an
-  approximation. The memory size limit is 3 GiB.
+- **Memory.** No DMA writes. The ``legacy-software`` windows are
+  approximations. The memory size limit is 3 GiB.
 - **Access.** A wrong width or alignment is a bus error. The model reads an unmapped
   offset inside the 16 MiB region as ``0xffffffff``. Both log
   ``LOG_GUEST_ERROR``. Unsupported fields and malformed tables log
