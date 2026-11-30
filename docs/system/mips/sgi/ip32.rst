@@ -99,9 +99,8 @@ board.
 (``r10000-195mhz-1mb``, ``r5000-200mhz-1mb``, ``r12000-270mhz-1mb``,
 ``r12000-300mhz-1mb``, ``r12000-400mhz-2mb``); ``-cpu`` must name that
 module's part. A product with no ``processor=`` fits its first module, and
-either product takes any module it does not refuse. ``o2plus`` refuses the
-R5000 and the R10000 with the reason ``not-shipped``
-(:ref:`sgi-ip32-o2plus`).
+either product takes any of the modules (:ref:`sgi-ip32-o2plus` says what
+is known of the O2+ with each).
 
 Every other part is the same in both. The catalogue's configurations
 ``o2`` and ``o2plus`` (``hw/mips/sgi/models/o2.yaml`` and
@@ -274,15 +273,14 @@ machine has a plain R12000 identity. The reset word's fields are legal
 values from the processor manual (:src:`nec-vr10000-series-um-4`); the
 module's real word is *unknown*.
 
-``o2plus`` also takes the 270 and 300 MHz R12000 modules, and refuses the
-R5000 and the R10000 with the reason ``not-shipped``, a machine-readable
-code the catalogue lists with its source. The source is SGI's O2+ manual
-(007-4486-001), which draws an RM7000-class and an R12000-class
-workstation only, and SGI's announcement of 2001-08-14, which lists the
-RM7000A at 350 MHz and the R12000A at 400 MHz, *established* for the two
-documents. That no O2+ shipped with an R5000 or an R10000 follows from
-them and is *inferred*. Whether an O2+ shipped with a 270 or 300 MHz
-R12000 is *unknown*, so ``o2plus`` accepts both.
+``o2plus`` also takes the 270 and 300 MHz R12000 modules and the O2's R5000
+and R10000. SGI's O2+ manual draws an RM7000-class and an R12000-class
+workstation only (:src:`007-4486-001 p. 23-24`), and the announcement of
+2001-08-14 lists two configurations, the RM7000A at 350 MHz and the
+R12000A at 400 MHz (:src:`sgi-o2-plus-announcement`). Neither says any other
+module never shipped, so the O2+ with a 270 or 300 MHz R12000, an R5000 or
+an R10000 is not known to have shipped and is *unknown*, and the model
+accepts each.
 
 The O2+ is the O2 with the RM7000A at 350 MHz or the R12000A at 400 MHz
 module. SGI's O2+ manual draws one rear view for each of those two

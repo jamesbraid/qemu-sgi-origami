@@ -2146,9 +2146,6 @@
 #     the nodes' own part first; absent where the topology offers no
 #     choice
 #
-# @part-refusals: the parts the product refuses, with their reasons;
-#     absent where it refuses none
-#
 # @graphics: the graphics pipes the topology takes; absent where it
 #     has no graphics slot
 #
@@ -2197,7 +2194,6 @@
             '*ip27-firmware': 'SGIModelIp27FirmwareConfig',
             '*ip35-firmware': 'SGIModelIp35FirmwareConfig',
             '*processor-options': ['SGIModelProcessorOption'],
-            '*part-refusals': ['SGIModelPartRefusal'],
             '*graphics': 'SGIModelGraphics',
             '*ip53-runtime': 'SGIModelIp53Runtime',
             '*machine-default': 'bool',
@@ -3280,35 +3276,6 @@
             'values': ['SGIModelPart'] } }
 
 ##
-# @SGIModelPartRefusal:
-#
-# A part a product refuses because a source says it never shipped it.
-# The product has no offering for it.
-#
-# @slot: the slot the part fits, ``cpu``
-#
-# @value: the refused part's @SGIModelPart @id
-#
-# @product: the product that refuses it
-#
-# @code: the machine-readable reason, ``not-shipped``
-#
-# @rating: how well the source shows it, ``established`` or
-#     ``inferred``
-#
-# @source: the published source, in words
-#
-# Since: 11.2
-##
-{ 'struct': 'SGIModelPartRefusal',
-  'data': { 'slot': 'str',
-            'value': 'str',
-            'product': 'str',
-            'code': 'str',
-            'rating': 'str',
-            'source': 'str' } }
-
-##
 # @SGIModelOffering:
 #
 # One accepted configuration a launcher may select: a product, a
@@ -3430,8 +3397,6 @@
 #
 # @changeable-parts: what a launch may change
 #
-# @part-refusals: the parts this offering's product refuses
-#
 # Since: 11.2
 ##
 { 'struct': 'SGIModelOffering',
@@ -3473,8 +3438,7 @@
             '*product-name': 'str',
             '*base-system': 'str',
             '*default-parts': 'SGIModelDefaultParts',
-            '*changeable-parts': ['SGIModelChangeablePart'],
-            '*part-refusals': ['SGIModelPartRefusal'] } }
+            '*changeable-parts': ['SGIModelChangeablePart'] } }
 
 ##
 # @SGIMachines:

@@ -2401,6 +2401,18 @@
               "offering": "o2plus.1"
             },
             {
+              "display-name": "R10000 195 MHz, 1 MiB secondary cache",
+              "id": "r10000-195mhz-1mb",
+              "name": "r10000-195",
+              "offering": "o2plus.1.r10000-195mhz-1mb"
+            },
+            {
+              "display-name": "R5000 200 MHz, 1 MiB secondary cache",
+              "id": "r5000-200mhz-1mb",
+              "name": "r5000-200",
+              "offering": "o2plus.1.r5000-200mhz-1mb"
+            },
+            {
               "display-name": "R12000 270 MHz, 1 MiB secondary cache",
               "id": "r12000-270mhz-1mb",
               "name": "r12000-270",
@@ -2588,24 +2600,6 @@
         }
       ],
       "nodes": 1,
-      "part-refusals": [
-        {
-          "code": "not-shipped",
-          "product": "o2plus",
-          "rating": "inferred",
-          "slot": "cpu",
-          "source": "SGI O2+ manual 007-4486-001, which draws an RM7000-class and an R12000-class workstation only, and the SGI announcement of 2001-08-14, which lists the RM7000A at 350 MHz and the R12000A at 400 MHz",
-          "value": "r5000-200mhz-1mb"
-        },
-        {
-          "code": "not-shipped",
-          "product": "o2plus",
-          "rating": "inferred",
-          "slot": "cpu",
-          "source": "SGI O2+ manual 007-4486-001, which draws an RM7000-class and an R12000-class workstation only, and the SGI announcement of 2001-08-14, which lists the RM7000A at 350 MHz and the R12000A at 400 MHz",
-          "value": "r10000-195mhz-1mb"
-        }
-      ],
       "processor": {
         "cache-mib": 2,
         "clock-hz": 400000000,
@@ -2736,6 +2730,688 @@
               "id": "r12000-400mhz-2mb",
               "name": "r12000-400",
               "offering": "o2plus.1"
+            },
+            {
+              "display-name": "R10000 195 MHz, 1 MiB secondary cache",
+              "id": "r10000-195mhz-1mb",
+              "name": "r10000-195",
+              "offering": "o2plus.1.r10000-195mhz-1mb"
+            },
+            {
+              "display-name": "R5000 200 MHz, 1 MiB secondary cache",
+              "id": "r5000-200mhz-1mb",
+              "name": "r5000-200",
+              "offering": "o2plus.1.r5000-200mhz-1mb"
+            },
+            {
+              "display-name": "R12000 270 MHz, 1 MiB secondary cache",
+              "id": "r12000-270mhz-1mb",
+              "name": "r12000-270",
+              "offering": "o2plus.1.r12000-270mhz-1mb"
+            },
+            {
+              "display-name": "R12000 300 MHz, 1 MiB secondary cache",
+              "id": "r12000-300mhz-1mb",
+              "name": "r12000-300",
+              "offering": "o2plus.1.r12000-300mhz-1mb"
+            }
+          ]
+        },
+        {
+          "option": "--memory",
+          "slot": "memory",
+          "values": [
+            {
+              "display-name": "32 MiB",
+              "id": "32"
+            },
+            {
+              "display-name": "64 MiB",
+              "id": "64"
+            },
+            {
+              "display-name": "96 MiB",
+              "id": "96"
+            },
+            {
+              "display-name": "128 MiB",
+              "id": "128"
+            },
+            {
+              "display-name": "256 MiB",
+              "id": "256"
+            },
+            {
+              "display-name": "384 MiB",
+              "id": "384"
+            },
+            {
+              "display-name": "512 MiB",
+              "id": "512"
+            },
+            {
+              "display-name": "640 MiB",
+              "id": "640"
+            },
+            {
+              "display-name": "768 MiB",
+              "id": "768"
+            },
+            {
+              "display-name": "896 MiB",
+              "id": "896"
+            },
+            {
+              "display-name": "1024 MiB",
+              "id": "1024"
+            }
+          ]
+        }
+      ],
+      "clock": {
+        "default-icount-shift": 3,
+        "default-rtc": "vm",
+        "icount-off": true,
+        "icount-shifts": [
+          3
+        ],
+        "rtc": [
+          "host",
+          "vm"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "mace-serial-a",
+      "consoles": [
+        {
+          "argument": "-serial chardev:mace_a",
+          "kind": "console",
+          "launcher-name": "mace-a",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:mace_b",
+          "kind": "second-port",
+          "launcher-name": "mace-b",
+          "node": 0
+        }
+      ],
+      "cpus-per-node": [
+        1
+      ],
+      "default-cpu-model": "R10000",
+      "default-parts": {
+        "cpu": {
+          "display-name": "R10000 195 MHz, 1 MiB secondary cache",
+          "id": "r10000-195mhz-1mb",
+          "name": "r10000-195"
+        },
+        "graphics": {
+          "display-name": "GBE display controller",
+          "id": "gbe"
+        },
+        "memory": {
+          "display-name": "1024 MiB (8 x 128 MiB)",
+          "id": "8x128mib"
+        },
+        "system-board": {
+          "display-name": "O2 system board",
+          "id": "ip32-board"
+        }
+      },
+      "default-topology": "o2plus",
+      "devices": {
+        "audio": {
+          "device": "sgi-mace",
+          "input": true,
+          "output": true
+        },
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        8
+      ],
+      "display-name": "O2+ functional profile",
+      "firmware": {
+        "argument": "rom-image=",
+        "kind": "ip32-prom",
+        "per-node-flash": false,
+        "size": 524288
+      },
+      "hostid-source": "o2",
+      "id": "o2plus.1.r10000-195mhz-1mb",
+      "init-inputs": [
+        {
+          "kind": "ip32-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [
+        "disk-image",
+        "netboot"
+      ],
+      "launch-recipe": "ip32",
+      "machine-options": "o2plus,processor=r10000-195mhz-1mb",
+      "memory-per-node-mib": {
+        "accepted": [
+          32,
+          64,
+          96,
+          128,
+          256,
+          384,
+          512,
+          640,
+          768,
+          896,
+          1024
+        ],
+        "default": 1024
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "mace-ethernet",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "ec0",
+          "kind": "mace-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "sgi-mace-eth",
+          "required": false
+        }
+      ],
+      "nodes": 1,
+      "processor": {
+        "cache-mib": 1,
+        "clock-hz": 195000000,
+        "id": "r10000-195mhz-1mb",
+        "part": "R10000"
+      },
+      "product": "o2plus",
+      "product-name": "O2+",
+      "prom-dialogue": "none",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "aic0.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "aic1.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "mace_a",
+          "kind": "console",
+          "name": "mace-a",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "mace_b",
+          "kind": "second-port",
+          "name": "mace-b",
+          "node": 0,
+          "serial": 1
+        }
+      ],
+      "setting-groups": [],
+      "settings": [
+        {
+          "name": "password-clear-input",
+          "required": true
+        },
+        {
+          "name": "rom-at29c040a-protection",
+          "required": true
+        },
+        {
+          "name": "rom-at29c040a-lower-lock",
+          "required": true
+        },
+        {
+          "name": "rom-at29c040a-upper-lock",
+          "required": true
+        },
+        {
+          "name": "identity-eprom-file",
+          "required": false
+        },
+        {
+          "name": "big-endian",
+          "required": false
+        }
+      ],
+      "smp": 1,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 524288
+        },
+        {
+          "initial": "zero",
+          "name": "node0-flash-state",
+          "read-only": false,
+          "size": 512
+        },
+        {
+          "initial": "zero",
+          "name": "nvram0",
+          "read-only": false,
+          "size": 512
+        },
+        {
+          "initial": "zero",
+          "name": "nvram0-clock",
+          "read-only": false,
+          "size": 24
+        }
+      ],
+      "supported-guests": [
+        "irix"
+      ],
+      "target": "mips64",
+      "topology": "o2plus"
+    },
+    {
+      "base-system": "ip32",
+      "changeable-parts": [
+        {
+          "option": "--cpu",
+          "slot": "cpu",
+          "values": [
+            {
+              "display-name": "R12000 400 MHz, 2 MiB secondary cache",
+              "id": "r12000-400mhz-2mb",
+              "name": "r12000-400",
+              "offering": "o2plus.1"
+            },
+            {
+              "display-name": "R10000 195 MHz, 1 MiB secondary cache",
+              "id": "r10000-195mhz-1mb",
+              "name": "r10000-195",
+              "offering": "o2plus.1.r10000-195mhz-1mb"
+            },
+            {
+              "display-name": "R5000 200 MHz, 1 MiB secondary cache",
+              "id": "r5000-200mhz-1mb",
+              "name": "r5000-200",
+              "offering": "o2plus.1.r5000-200mhz-1mb"
+            },
+            {
+              "display-name": "R12000 270 MHz, 1 MiB secondary cache",
+              "id": "r12000-270mhz-1mb",
+              "name": "r12000-270",
+              "offering": "o2plus.1.r12000-270mhz-1mb"
+            },
+            {
+              "display-name": "R12000 300 MHz, 1 MiB secondary cache",
+              "id": "r12000-300mhz-1mb",
+              "name": "r12000-300",
+              "offering": "o2plus.1.r12000-300mhz-1mb"
+            }
+          ]
+        },
+        {
+          "option": "--memory",
+          "slot": "memory",
+          "values": [
+            {
+              "display-name": "32 MiB",
+              "id": "32"
+            },
+            {
+              "display-name": "64 MiB",
+              "id": "64"
+            },
+            {
+              "display-name": "96 MiB",
+              "id": "96"
+            },
+            {
+              "display-name": "128 MiB",
+              "id": "128"
+            },
+            {
+              "display-name": "256 MiB",
+              "id": "256"
+            },
+            {
+              "display-name": "384 MiB",
+              "id": "384"
+            },
+            {
+              "display-name": "512 MiB",
+              "id": "512"
+            },
+            {
+              "display-name": "640 MiB",
+              "id": "640"
+            },
+            {
+              "display-name": "768 MiB",
+              "id": "768"
+            },
+            {
+              "display-name": "896 MiB",
+              "id": "896"
+            },
+            {
+              "display-name": "1024 MiB",
+              "id": "1024"
+            }
+          ]
+        }
+      ],
+      "clock": {
+        "default-icount-shift": 3,
+        "default-rtc": "vm",
+        "icount-off": true,
+        "icount-shifts": [
+          3
+        ],
+        "rtc": [
+          "host",
+          "vm"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "mace-serial-a",
+      "consoles": [
+        {
+          "argument": "-serial chardev:mace_a",
+          "kind": "console",
+          "launcher-name": "mace-a",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:mace_b",
+          "kind": "second-port",
+          "launcher-name": "mace-b",
+          "node": 0
+        }
+      ],
+      "cpus-per-node": [
+        1
+      ],
+      "default-cpu-model": "R5000",
+      "default-parts": {
+        "cpu": {
+          "display-name": "R5000 200 MHz, 1 MiB secondary cache",
+          "id": "r5000-200mhz-1mb",
+          "name": "r5000-200"
+        },
+        "graphics": {
+          "display-name": "GBE display controller",
+          "id": "gbe"
+        },
+        "memory": {
+          "display-name": "1024 MiB (8 x 128 MiB)",
+          "id": "8x128mib"
+        },
+        "system-board": {
+          "display-name": "O2 system board",
+          "id": "ip32-board"
+        }
+      },
+      "default-topology": "o2plus",
+      "devices": {
+        "audio": {
+          "device": "sgi-mace",
+          "input": true,
+          "output": true
+        },
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        8
+      ],
+      "display-name": "O2+ functional profile",
+      "firmware": {
+        "argument": "rom-image=",
+        "kind": "ip32-prom",
+        "per-node-flash": false,
+        "size": 524288
+      },
+      "hostid-source": "o2",
+      "id": "o2plus.1.r5000-200mhz-1mb",
+      "init-inputs": [
+        {
+          "kind": "ip32-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [
+        "disk-image",
+        "netboot"
+      ],
+      "launch-recipe": "ip32",
+      "machine-options": "o2plus,processor=r5000-200mhz-1mb",
+      "memory-per-node-mib": {
+        "accepted": [
+          32,
+          64,
+          96,
+          128,
+          256,
+          384,
+          512,
+          640,
+          768,
+          896,
+          1024
+        ],
+        "default": 1024
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "mace-ethernet",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "ec0",
+          "kind": "mace-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "sgi-mace-eth",
+          "required": false
+        }
+      ],
+      "nodes": 1,
+      "processor": {
+        "cache-mib": 1,
+        "clock-hz": 200000000,
+        "id": "r5000-200mhz-1mb",
+        "part": "R5000"
+      },
+      "product": "o2plus",
+      "product-name": "O2+",
+      "prom-dialogue": "none",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "aic0.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "aic1.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "mace_a",
+          "kind": "console",
+          "name": "mace-a",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "mace_b",
+          "kind": "second-port",
+          "name": "mace-b",
+          "node": 0,
+          "serial": 1
+        }
+      ],
+      "setting-groups": [],
+      "settings": [
+        {
+          "name": "password-clear-input",
+          "required": true
+        },
+        {
+          "name": "rom-at29c040a-protection",
+          "required": true
+        },
+        {
+          "name": "rom-at29c040a-lower-lock",
+          "required": true
+        },
+        {
+          "name": "rom-at29c040a-upper-lock",
+          "required": true
+        },
+        {
+          "name": "identity-eprom-file",
+          "required": false
+        },
+        {
+          "name": "big-endian",
+          "required": false
+        }
+      ],
+      "smp": 1,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 524288
+        },
+        {
+          "initial": "zero",
+          "name": "node0-flash-state",
+          "read-only": false,
+          "size": 512
+        },
+        {
+          "initial": "zero",
+          "name": "nvram0",
+          "read-only": false,
+          "size": 512
+        },
+        {
+          "initial": "zero",
+          "name": "nvram0-clock",
+          "read-only": false,
+          "size": 24
+        }
+      ],
+      "supported-guests": [
+        "irix"
+      ],
+      "target": "mips64",
+      "topology": "o2plus"
+    },
+    {
+      "base-system": "ip32",
+      "changeable-parts": [
+        {
+          "option": "--cpu",
+          "slot": "cpu",
+          "values": [
+            {
+              "display-name": "R12000 400 MHz, 2 MiB secondary cache",
+              "id": "r12000-400mhz-2mb",
+              "name": "r12000-400",
+              "offering": "o2plus.1"
+            },
+            {
+              "display-name": "R10000 195 MHz, 1 MiB secondary cache",
+              "id": "r10000-195mhz-1mb",
+              "name": "r10000-195",
+              "offering": "o2plus.1.r10000-195mhz-1mb"
+            },
+            {
+              "display-name": "R5000 200 MHz, 1 MiB secondary cache",
+              "id": "r5000-200mhz-1mb",
+              "name": "r5000-200",
+              "offering": "o2plus.1.r5000-200mhz-1mb"
             },
             {
               "display-name": "R12000 270 MHz, 1 MiB secondary cache",
@@ -2925,24 +3601,6 @@
         }
       ],
       "nodes": 1,
-      "part-refusals": [
-        {
-          "code": "not-shipped",
-          "product": "o2plus",
-          "rating": "inferred",
-          "slot": "cpu",
-          "source": "SGI O2+ manual 007-4486-001, which draws an RM7000-class and an R12000-class workstation only, and the SGI announcement of 2001-08-14, which lists the RM7000A at 350 MHz and the R12000A at 400 MHz",
-          "value": "r5000-200mhz-1mb"
-        },
-        {
-          "code": "not-shipped",
-          "product": "o2plus",
-          "rating": "inferred",
-          "slot": "cpu",
-          "source": "SGI O2+ manual 007-4486-001, which draws an RM7000-class and an R12000-class workstation only, and the SGI announcement of 2001-08-14, which lists the RM7000A at 350 MHz and the R12000A at 400 MHz",
-          "value": "r10000-195mhz-1mb"
-        }
-      ],
       "processor": {
         "cache-mib": 1,
         "clock-hz": 270000000,
@@ -3073,6 +3731,18 @@
               "id": "r12000-400mhz-2mb",
               "name": "r12000-400",
               "offering": "o2plus.1"
+            },
+            {
+              "display-name": "R10000 195 MHz, 1 MiB secondary cache",
+              "id": "r10000-195mhz-1mb",
+              "name": "r10000-195",
+              "offering": "o2plus.1.r10000-195mhz-1mb"
+            },
+            {
+              "display-name": "R5000 200 MHz, 1 MiB secondary cache",
+              "id": "r5000-200mhz-1mb",
+              "name": "r5000-200",
+              "offering": "o2plus.1.r5000-200mhz-1mb"
             },
             {
               "display-name": "R12000 270 MHz, 1 MiB secondary cache",
@@ -3262,24 +3932,6 @@
         }
       ],
       "nodes": 1,
-      "part-refusals": [
-        {
-          "code": "not-shipped",
-          "product": "o2plus",
-          "rating": "inferred",
-          "slot": "cpu",
-          "source": "SGI O2+ manual 007-4486-001, which draws an RM7000-class and an R12000-class workstation only, and the SGI announcement of 2001-08-14, which lists the RM7000A at 350 MHz and the R12000A at 400 MHz",
-          "value": "r5000-200mhz-1mb"
-        },
-        {
-          "code": "not-shipped",
-          "product": "o2plus",
-          "rating": "inferred",
-          "slot": "cpu",
-          "source": "SGI O2+ manual 007-4486-001, which draws an RM7000-class and an R12000-class workstation only, and the SGI announcement of 2001-08-14, which lists the RM7000A at 350 MHz and the R12000A at 400 MHz",
-          "value": "r10000-195mhz-1mb"
-        }
-      ],
       "processor": {
         "cache-mib": 1,
         "clock-hz": 300000000,
@@ -54879,24 +55531,6 @@
           "slave-role": false
         }
       ],
-      "part-refusals": [
-        {
-          "code": "not-shipped",
-          "product": "o2plus",
-          "rating": "inferred",
-          "slot": "cpu",
-          "source": "SGI O2+ manual 007-4486-001, which draws an RM7000-class and an R12000-class workstation only, and the SGI announcement of 2001-08-14, which lists the RM7000A at 350 MHz and the R12000A at 400 MHz",
-          "value": "r5000-200mhz-1mb"
-        },
-        {
-          "code": "not-shipped",
-          "product": "o2plus",
-          "rating": "inferred",
-          "slot": "cpu",
-          "source": "SGI O2+ manual 007-4486-001, which draws an RM7000-class and an R12000-class workstation only, and the SGI announcement of 2001-08-14, which lists the RM7000A at 350 MHz and the R12000A at 400 MHz",
-          "value": "r10000-195mhz-1mb"
-        }
-      ],
       "processor-options": [
         {
           "accepted-memory-mib": [
@@ -54920,6 +55554,57 @@
             "kind": "R12000",
             "mode-bits": 18517507,
             "prid": 3637
+          },
+          "cpus-per-node": [
+            1
+          ]
+        },
+        {
+          "accepted-memory-mib": [
+            32,
+            64,
+            96,
+            128,
+            256,
+            384,
+            512,
+            640,
+            768,
+            896,
+            1024
+          ],
+          "assembly": {
+            "cache-mib": 1,
+            "clock-hz": 195000000,
+            "id": "r10000-195mhz-1mb",
+            "kind": "R10000",
+            "mode-bits": 1672707
+          },
+          "cpus-per-node": [
+            1
+          ]
+        },
+        {
+          "accepted-memory-mib": [
+            32,
+            64,
+            96,
+            128,
+            256,
+            384,
+            512,
+            640,
+            768,
+            896,
+            1024
+          ],
+          "assembly": {
+            "cache-mib": 1,
+            "clock-hz": 200000000,
+            "fpu-prid": 8976,
+            "id": "r5000-200mhz-1mb",
+            "kind": "R5000",
+            "prid": 8993
           },
           "cpus-per-node": [
             1

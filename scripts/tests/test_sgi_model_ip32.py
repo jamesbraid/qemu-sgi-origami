@@ -41,7 +41,8 @@ class IP32CatalogueTests(unittest.TestCase):
                   "r12000-400mhz-2mb"]
         for product, processors in (
                 ("o2", ["r10000-195mhz-1mb", "r5000-200mhz-1mb"] + r12000),
-                ("o2plus", ["r12000-400mhz-2mb", "r12000-270mhz-1mb",
+                ("o2plus", ["r12000-400mhz-2mb", "r10000-195mhz-1mb",
+                            "r5000-200mhz-1mb", "r12000-270mhz-1mb",
                             "r12000-300mhz-1mb"])):
             topology = next(t for t in catalogue["topologies"]
                             if t["product"] == product)
@@ -91,25 +92,12 @@ class IP32CatalogueTests(unittest.TestCase):
             "o2.1.r12000-300mhz-1mb": "o2,processor=r12000-300mhz-1mb",
             "o2.1.r12000-400mhz-2mb": "o2,processor=r12000-400mhz-2mb",
             "o2plus.1": "o2plus",
+            "o2plus.1.r10000-195mhz-1mb":
+                "o2plus,processor=r10000-195mhz-1mb",
+            "o2plus.1.r5000-200mhz-1mb": "o2plus,processor=r5000-200mhz-1mb",
             "o2plus.1.r12000-270mhz-1mb": "o2plus,processor=r12000-270mhz-1mb",
             "o2plus.1.r12000-300mhz-1mb": "o2plus,processor=r12000-300mhz-1mb",
         })
-
-    def test_o2plus_refuses_what_its_sources_say_it_never_shipped(self):
-        catalogue = json.loads(render_qemu_inputs(MODELS)[
-            "hw/mips/sgi/sgi-machines.json"])
-        refusals = {t["name"]: t.get("part-refusals", [])
-                    for t in catalogue["topologies"]
-                    if t["product"] in ("o2", "o2plus")}
-        self.assertEqual(refusals["o2"], [])
-        self.assertEqual([(r["slot"], r["value"], r["product"], r["code"],
-                           r["rating"]) for r in refusals["o2plus"]],
-                         [("cpu", "r5000-200mhz-1mb", "o2plus", "not-shipped",
-                           "inferred"),
-                          ("cpu", "r10000-195mhz-1mb", "o2plus", "not-shipped",
-                           "inferred")])
-        for refusal in refusals["o2plus"]:
-            self.assertIn("007-4486-001", refusal["source"])
 
     def test_r12000_offerings_need_no_input(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)[
@@ -161,7 +149,7 @@ class IP32CatalogueTests(unittest.TestCase):
         catalogue = json.loads(render_qemu_inputs(MODELS)[
             "hw/mips/sgi/sgi-machines.json"])
         added = {"product-name", "base-system", "default-parts",
-                 "changeable-parts", "part-refusals"}
+                 "changeable-parts"}
         baseline = json.loads((DATA / "v3-baseline-offerings.json").read_text())
         for offering in catalogue["offerings"]:
             ours = offering["product"] in ("o2", "o2plus")
@@ -179,7 +167,8 @@ class IP32CatalogueTests(unittest.TestCase):
         cpu = next(p for p in plus["changeable-parts"] if p["slot"] == "cpu")
         self.assertEqual(cpu["option"], "--cpu")
         self.assertEqual([v["name"] for v in cpu["values"]],
-                         ["r12000-400", "r12000-270", "r12000-300"])
+                         ["r12000-400", "r10000-195", "r5000-200",
+                          "r12000-270", "r12000-300"])
         # Each module names the offering that launches with it.
         for value in cpu["values"]:
             self.assertEqual(
@@ -188,7 +177,6 @@ class IP32CatalogueTests(unittest.TestCase):
         o2 = next(o for o in catalogue["offerings"]
                   if o["id"] == "o2.1")
         self.assertEqual(o2["product-name"], "O2")
-        self.assertNotIn("part-refusals", o2)
 
     def test_the_o2_fixture_is_what_the_catalogue_says(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)[

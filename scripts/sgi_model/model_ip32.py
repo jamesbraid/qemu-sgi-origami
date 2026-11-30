@@ -73,7 +73,6 @@ def compile_ip32(model: dict) -> dict:
             population.get("memory_bank_mib_per_node") != [[128] * 8] or
             model["composition"]["topology"].get("supported_cpu_populations") != [[1]]):
         raise CompileError("O2 requires its selected CPU module and eight 128 MiB banks")
-    product = model["machine"]["emulation"]["machine_name"]
     processor = _processor(model, part, clock, cache)
     accepted = _accepted_memory(
         model, population["memory_bank_mib_per_node"][0])
@@ -82,12 +81,6 @@ def compile_ip32(model: dict) -> dict:
                 "accepted_memory_mib": accepted,
                 "cpus_per_node": list(o["processors_per_node"])}
                for o in model["machine"].get("processor_options", [])]
-    refusals = [{"slot": "cpu", "product": product,
-                 "value": _processor(model, r["part"], r["clock_mhz"],
-                                     r["cache_mib"])["id"],
-                 "code": r["code"], "rating": r["rating"],
-                 "source": " ".join(r["source"].split())}
-                for r in model["machine"].get("processor_refusals", [])]
     if options and options[0]["assembly"] != processor:
         raise CompileError(
             "the first offered processor is not the node's default assembly")
@@ -111,7 +104,6 @@ def compile_ip32(model: dict) -> dict:
             "xio_slots": [], "supported_cpu_populations": [[1]],
             "grade": "INFERRED"}],
         **({"processor_options": options} if options else {}),
-        **({"part_refusals": refusals} if refusals else {}),
     }
 
 
@@ -126,8 +118,8 @@ def _cpu_part(assembly: dict) -> dict:
 
 def offering_parts(model: dict, topology: dict, choice: dict) -> dict:
     """What one O2 or O2+ offering says about its parts: the base system,
-    the parts it launches with, the slots a launch may change and the
-    modules its product refuses. Every field is new and optional."""
+    the parts it launches with and the slots a launch may change. Every
+    field is new and optional."""
     components = {c["id"]: c for c in model["components"]}
     banks = topology["nodes"][0]["bank_mib"]
     total = sum(banks)
@@ -154,6 +146,4 @@ def offering_parts(model: dict, topology: dict, choice: dict) -> dict:
                 {"id": str(mib), "display-name": f"{mib} MiB"}
                 for mib in choice["accepted_memory_mib"]]},
         ],
-        **({"part-refusals": topology["part_refusals"]}
-           if "part_refusals" in topology else {}),
     }
