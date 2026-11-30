@@ -19,3 +19,6 @@ hw/mips/sgi/regs/mace_audio.h chips 69d53ebb904b1c9edee1fdeeef22901207db8bd4 qem
 hw/mips/sgi/regs/mace_ethernet.h chips 69d53ebb904b1c9edee1fdeeef22901207db8bd4 qemu-o2-regs-20261127b generated/qemu/mace_ethernet.h bfa8cb92b561527ef914c8aef302b2042d1bc1f23488d481cf1c572453979046
 hw/mips/sgi/regs/aic7880.h chips 69d53ebb904b1c9edee1fdeeef22901207db8bd4 qemu-o2-regs-20261127b generated/qemu/aic7880.h ff20c7de907f9f5b5db1d8e0cf42b946b88852cf04108aec3b05c9373f0c84a4
 hw/mips/sgi/regs/aic7880_limits.h chips 69d53ebb904b1c9edee1fdeeef22901207db8bd4 qemu-o2-regs-20261127b generated/qemu/aic7880_limits.h 4b9d7b51c8f46477cb4e1926830ea2e2eab9899d146586f95f2611a2294ce4ca
+hw/mips/sgi/regs/ds1685.h chips 69d53ebb904b1c9edee1fdeeef22901207db8bd4 qemu-o2-regs-20261127b generated/qemu/ds1685.h 315e0c96794514649c595b6b93b183dc478a6f40bec1407de73f558df954f7e7
+hw/mips/sgi/regs/ds2502.h chips 69d53ebb904b1c9edee1fdeeef22901207db8bd4 qemu-o2-regs-20261127b generated/qemu/ds2502.h d409905e9eb4294e92f2f4dbf001666b01e68c94bd43cda831cd72b50e00d0a7
+hw/mips/sgi/regs/at29c040a.h chips 69d53ebb904b1c9edee1fdeeef22901207db8bd4 qemu-o2-regs-20261127b generated/qemu/at29c040a.h d53c2a42f3ea1108944a44ac21f3de423fafec54176a39cc2cc3559f5524abcb

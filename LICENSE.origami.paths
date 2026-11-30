@@ -1244,6 +1244,9 @@ hw/mips/sgi/regs/ad1843.h
 hw/mips/sgi/regs/ics1890.h
 hw/mips/sgi/regs/mace_audio.h
 hw/mips/sgi/regs/mace_ethernet.h
+hw/mips/sgi/regs/ds1685.h
+hw/mips/sgi/regs/ds2502.h
+hw/mips/sgi/regs/at29c040a.h
 hw/mips/sgi/mace-timer.h
 include/hw/mips/sgi/mace.h
 hw/mips/sgi/models/o2.yaml
