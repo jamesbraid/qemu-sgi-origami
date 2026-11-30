@@ -1479,6 +1479,7 @@ rust/hw/mips/sgi-crime/meson.build
 rust/hw/mips/sgi-crime/src/color.rs
 rust/hw/mips/sgi-crime/src/color_transfer.rs
 rust/hw/mips/sgi-crime/src/gbe.rs
+rust/hw/mips/sgi-crime/src/gl_native.rs
 rust/hw/mips/sgi-crime/src/gl_transfer.rs
 rust/hw/mips/sgi-crime/src/lib.rs
 rust/hw/mips/sgi-crime/src/mte.rs

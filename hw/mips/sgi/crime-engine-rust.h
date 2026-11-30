@@ -52,6 +52,7 @@ CrimeOutcome sgi_crime_mte_commit(CrimeTransferState *transfer,
  */
 CrimeOutcome sgi_crime_render_commit(const uint64_t *render_tlb,
                                      const uint64_t *linear_tlb,
+                                     const uint64_t *texture_tlb,
                                      bool legacy_software,
                                      const uint64_t *p, unsigned index,
                                      unsigned words,

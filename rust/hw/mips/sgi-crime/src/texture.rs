@@ -840,6 +840,12 @@ impl Texture {
         Some(128 * exponent + fraction as i32)
     }
 
+    /// Point the read callback at a different opaque value, for an owner that
+    /// lends out a short-lived borrow of its port for each sample.
+    pub fn bind(&mut self, opaque: *mut c_void) {
+        self.opaque = opaque;
+    }
+
     /// Sample one fragment. `color` is read as the fragment's own color and
     /// replaced only on success.
     pub fn sample(&mut self, x: i32, y: i32, color: &mut u32) -> bool {

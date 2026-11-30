@@ -20,6 +20,11 @@ pub const RGBA8888: u32 = 2;
 /// RGB with the alpha byte left alone.
 pub const RGB8888: u32 = 3;
 
+/// Whether a blend function word names a factor the blender lacks.
+pub fn bad_blend_function(func: u64) -> bool {
+    func & !0xfff != 0 || (func >> 8) & 15 > 4 || (func >> 4) & 15 > 12 || func & 15 > 11
+}
+
 /// Colour one is 255 * 31, so five-bit and eight-bit codes both stay exact.
 pub const ONE: i64 = 7905;
 const DENOMINATOR: i64 = ONE * ONE;
