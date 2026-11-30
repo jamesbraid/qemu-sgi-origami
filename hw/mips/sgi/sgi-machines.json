@@ -858,7 +858,7 @@
         },
         "memory": {
           "display-name": "1024 MiB (8 x 128 MiB)",
-          "id": "8x128mib"
+          "id": "1024"
         },
         "system-board": {
           "display-name": "O2 system board",
@@ -1193,7 +1193,7 @@
         },
         "memory": {
           "display-name": "1024 MiB (8 x 128 MiB)",
-          "id": "8x128mib"
+          "id": "1024"
         },
         "system-board": {
           "display-name": "O2 system board",
@@ -1528,7 +1528,7 @@
         },
         "memory": {
           "display-name": "1024 MiB (8 x 128 MiB)",
-          "id": "8x128mib"
+          "id": "1024"
         },
         "system-board": {
           "display-name": "O2 system board",
@@ -1859,7 +1859,7 @@
         },
         "memory": {
           "display-name": "1024 MiB (8 x 128 MiB)",
-          "id": "8x128mib"
+          "id": "1024"
         },
         "system-board": {
           "display-name": "O2 system board",
@@ -2190,7 +2190,7 @@
         },
         "memory": {
           "display-name": "1024 MiB (8 x 128 MiB)",
-          "id": "8x128mib"
+          "id": "1024"
         },
         "system-board": {
           "display-name": "O2 system board",
@@ -2521,7 +2521,7 @@
         },
         "memory": {
           "display-name": "1024 MiB (8 x 128 MiB)",
-          "id": "8x128mib"
+          "id": "1024"
         },
         "system-board": {
           "display-name": "O2 system board",
@@ -2852,7 +2852,7 @@
         },
         "memory": {
           "display-name": "1024 MiB (8 x 128 MiB)",
-          "id": "8x128mib"
+          "id": "1024"
         },
         "system-board": {
           "display-name": "O2 system board",
@@ -3187,7 +3187,7 @@
         },
         "memory": {
           "display-name": "1024 MiB (8 x 128 MiB)",
-          "id": "8x128mib"
+          "id": "1024"
         },
         "system-board": {
           "display-name": "O2 system board",
@@ -3522,7 +3522,7 @@
         },
         "memory": {
           "display-name": "1024 MiB (8 x 128 MiB)",
-          "id": "8x128mib"
+          "id": "1024"
         },
         "system-board": {
           "display-name": "O2 system board",
@@ -3853,7 +3853,7 @@
         },
         "memory": {
           "display-name": "1024 MiB (8 x 128 MiB)",
-          "id": "8x128mib"
+          "id": "1024"
         },
         "system-board": {
           "display-name": "O2 system board",

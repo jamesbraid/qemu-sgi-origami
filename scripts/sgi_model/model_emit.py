@@ -437,7 +437,9 @@ def _render_topology(topology: dict, machine_name: str,
     if "ip35_firmware" in topology:
         result["ip35-firmware"] = _kebab_keys(topology["ip35_firmware"])
     if "processor_options" in topology:
-        result["processor-options"] = _kebab_keys(topology["processor_options"])
+        result["processor-options"] = _kebab_keys([
+            {k: v for k, v in option.items() if k != "bare_id"}
+            for option in topology["processor_options"]])
     if "graphics" in topology:
         result["graphics"] = _kebab_keys(topology["graphics"])
     if "ip53_runtime" in topology:
@@ -1740,10 +1742,8 @@ def _offerings_for(model: dict, topology: dict,
             offerings.append({
                 "id": _offering_id(
                     topology, tuple(cpu_population),
-                    assembly["id"] if len(choices) > 1 and not (
-                        choice["default"] and
-                        model_harness.get("bare_default_offering_id"))
-                    else None),
+                    assembly["id"] if len(choices) > 1 and
+                    not choice.get("bare_id") else None),
                 "product": machine_name,
                 "target": _EMULATOR_TARGETS.get(topology["generation"],
                                                 _EMULATOR_TARGET),
@@ -1820,9 +1820,19 @@ def _offerings_for(model: dict, topology: dict,
             if launch_recipe == "ip32":
                 offering.update(offering_parts(model, topology, choice))
     ids = {o["processor"]["id"]: o["id"] for o in offerings}
+    # A module whose offering needs a value no source gives (EC, EP,
+    # SysClkDiv) stays out of the changeable parts: a user can reach it
+    # only by naming the module and giving the setting.
+    cpu_settings = {d["name"] for d in SETTING_DEFINITIONS
+                    if d["target"]["kind"] == "cpu"}
+    unfit = {o["processor"]["id"] for o in offerings
+             if any(s["required"] and "default" not in s
+                    and s["name"] in cpu_settings for s in o["settings"])}
     for offering in offerings:
         for part in offering.get("changeable-parts", []):
             if part["slot"] == "cpu":
+                part["values"] = [v for v in part["values"]
+                                  if v["id"] not in unfit]
                 for value in part["values"]:
                     value["offering"] = ids[value["id"]]
     return offerings

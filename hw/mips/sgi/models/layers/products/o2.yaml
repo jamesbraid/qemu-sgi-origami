@@ -16,7 +16,7 @@ layer:
     provenance: derived
     sources: ["qemu:docs/system/mips/sgi/ip32.rst#sgi-ip32-memory"]
   cpu_selection:
-    default: {clock_mhz: 195, cache_mib: 1}
+    default: {clock_mhz: 195, cache_mib: 1, id_suffix: none}
     slots: [cpu0]
     offered:
       - {part: r10000, clock_mhz: 195, cache_mib: 1, processors_per_node: [1]}
@@ -43,7 +43,6 @@ layer:
         default_cpu_model: R10000
         netboot_adapter: mace-ethernet
         default_topology: o2
-        bare_default_offering_id: true
         firmware_bytes: 524288
         identity_inputs: [identity-eprom-file, password-clear-input]
         supported_guests: [irix]

@@ -79,7 +79,8 @@ def compile_ip32(model: dict) -> dict:
     options = [{"assembly": _processor(model, o["part"], o["clock_mhz"],
                                        o["cache_mib"]),
                 "accepted_memory_mib": accepted,
-                "cpus_per_node": list(o["processors_per_node"])}
+                "cpus_per_node": list(o["processors_per_node"]),
+                **({"bare_id": True} if o.get("bare_id") else {})}
                for o in model["machine"].get("processor_options", [])]
     if options and options[0]["assembly"] != processor:
         raise CompileError(
@@ -134,7 +135,8 @@ def offering_parts(model: dict, topology: dict, choice: dict) -> dict:
             "cpu": _cpu_part(choice["assembly"]),
             "system-board": part(components["ip32-board"]),
             "graphics": part(components["gbe"]),
-            "memory": {"id": f"{len(banks)}x{banks[0]}mib",
+            # The id is the total in MiB, as each changeable memory value's is.
+            "memory": {"id": str(total),
                        "display-name": f"{total} MiB "
                                        f"({len(banks)} x {banks[0]} MiB)"},
         },
