@@ -150,10 +150,10 @@ class IP32CatalogueTests(unittest.TestCase):
             "hw/mips/sgi/sgi-machines.json"])
         added = {"product-name", "base-system", "default-parts",
                  "changeable-parts"}
-        baseline = json.loads((DATA / "v3-baseline-offerings.json").read_text())
+        # Only a preset, an O2 or O2+ default offering, carries them.
         for offering in catalogue["offerings"]:
-            ours = offering["product"] in ("o2", "o2plus")
-            self.assertEqual(set(offering) & added != set(), ours,
+            preset = offering["id"] in ("o2.1", "o2plus.1")
+            self.assertEqual(set(offering) & added, added if preset else set(),
                              offering["id"])
         plus = next(o for o in catalogue["offerings"] if o["id"] == "o2plus.1")
         self.assertEqual((plus["product-name"], plus["base-system"]),
@@ -174,14 +174,41 @@ class IP32CatalogueTests(unittest.TestCase):
         self.assertEqual([v["name"] for v in cpu["values"]],
                          ["r12000-400", "r10000-195", "r5000-200",
                           "r12000-270", "r12000-300"])
-        # Each module names the offering that launches with it.
+        # Each module names the offering that launches with it; the
+        # preset's own module names none.
         for value in cpu["values"]:
+            if "offering" not in value:
+                self.assertEqual(value["id"], plus["processor"]["id"])
+                continue
             self.assertEqual(
                 next(o["processor"]["id"] for o in catalogue["offerings"]
                      if o["id"] == value["offering"]), value["id"])
         o2 = next(o for o in catalogue["offerings"]
                   if o["id"] == "o2.1")
         self.assertEqual(o2["product-name"], "O2")
+
+    def test_every_offering_of_a_preset_is_named_by_one(self):
+        catalogue = json.loads(render_qemu_inputs(MODELS)[
+            "hw/mips/sgi/sgi-machines.json"])
+        named = {v["offering"] for o in catalogue["offerings"]
+                 for p in o.get("changeable-parts", [])
+                 if p["slot"] == "cpu" for v in p["values"]
+                 if "offering" in v}
+        for offering in catalogue["offerings"]:
+            if offering["product"] in ("o2", "o2plus"):
+                self.assertEqual("default-parts" in offering,
+                                 offering["id"] not in named, offering["id"])
+
+    def test_the_generator_refuses_an_unreachable_offering(self):
+        from sgi_model import model_emit
+        offerings = [
+            {"id": "p.1", "product": "p", "topology": "p",
+             "processor": {"id": "a"}, "default-parts": {},
+             "changeable-parts": [{"slot": "cpu", "values": [{"id": "a"}]}]},
+            {"id": "p.1.b", "product": "p", "topology": "p",
+             "processor": {"id": "b"}}]
+        with self.assertRaisesRegex(ValueError, "p.1.b"):
+            model_emit._link_presets(offerings)
 
     def test_r12000_straps_are_in_the_module_words(self):
         catalogue = json.loads(render_qemu_inputs(MODELS)[

@@ -521,6 +521,7 @@
             },
             "machine_name": { "type": "string", "description": "The -M name." },
             "product_name": { "type": "string", "minLength": 1, "description": "The product's name for a person, such as O2+." },
+            "parts": { "type": "object", "minProperties": 1, "additionalProperties": { "$ref": "#/$defs/identifier" }, "description": "The component that fills each board slot a preset names (system-board, graphics), by component id. A product that carries it is a preset in the catalogue: its default offering lists these as default-parts." },
             "display_description": { "type": "string", "description": "The product description exposed by the emulator." },
             "profile": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$", "description": "Stable emulated population profile within this machine." },
             "lifecycle": { "enum": ["implemented", "planned"], "description": "Whether this whole machine target is compiled into the emulator or remains a design projection. Component-level implementation inventory does not belong here." },

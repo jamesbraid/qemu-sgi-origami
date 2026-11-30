@@ -32,6 +32,7 @@ layer:
       emulation:
         machine_name: o2
         product_name: O2
+        parts: {system-board: ip32-board, graphics: gbe}
         display_description: SGI O2 (IP32)
         lifecycle: implemented
         profile: serial
