@@ -3878,6 +3878,72 @@ static void test_damage_cpu_store(void)
     gbe_node = PATH;
 }
 
+/* A store outside the scanned tiles, even in their dirty span, is no damage. */
+static void test_damage_store_outside(void)
+{
+    const uint64_t outside[] = { 0x8000, 0x1f600, 0x40000 + 3 * 512, 0x70000 };
+    uint8_t b[4] = { 0x11, 0x22, 0x33, 0 };
+    QTestState *q = start("");
+
+    damage_setup(q);
+    damage_settle(q);
+    for (unsigned i = 0; i < ARRAY_SIZE(outside); i++) {
+        qtest_memwrite(q, outside[i], b, sizeof(b));
+        g_assert_cmpuint(repaint(q), ==, 0);
+    }
+    qtest_quit(q);
+}
+
+/* The system reset invalidates the damage state, so the next pass repaints. */
+static void test_damage_reset(void)
+{
+    QTestState *q = start("");
+
+    damage_setup(q);
+    pixel(q, 3 * 512, 0x11223300);
+    damage_settle(q);
+    qtest_system_reset(q);
+    damage_setup(q);
+    /* The first blank finds every row marked; the second has only reset. */
+    g_assert_cmpuint(repaint(q), ==, 16);
+    g_assert_cmpuint(repaint(q), ==, 16);
+    damage_settle(q);
+    g_assert_cmphex(screen(q, 256, 16, 0, 3), ==, 0x112233);
+    qtest_quit(q);
+}
+
+/* The display-ID table is read from RAM each frame: a store there repaints. */
+static void test_damage_did_table(void)
+{
+    const uint64_t table = 0x60000;
+    uint8_t b[4];
+    uint32_t before;
+    QTestState *q = start("");
+
+    damage_setup(q);
+    pixel(q, 3 * 512, 0x11223300);
+    wr(q, WID(1), 3 | 7 << 2);
+    stl_be_p(b, 2047 | 1 << 19);
+    qtest_memwrite(q, table, b, 4);
+    stw_be_p(b, 2047);
+    qtest_memwrite(q, table + 512, b, 2);
+    wr(q, 0x40004, 1 << 16 | 0x4006);
+    damage_settle(q);
+    before = screen(q, 256, 16, 0, 3);
+
+    /* DID 1 selects a window type that shows the pixel differently. */
+    stw_be_p(b, 2047 | 1 << 11);
+    qtest_memwrite(q, table + 512, b, 2);
+    g_assert_cmpuint(repaint(q), ==, 16);
+    g_assert_cmphex(screen(q, 256, 16, 0, 3), !=, before);
+    damage_settle(q);
+    /* Any page of the table's 64 KiB counts, used or not. */
+    qtest_memwrite(q, table + 0xf000, b, 2);
+    g_assert_cmpuint(repaint(q), ==, 16);
+    damage_settle(q);
+    qtest_quit(q);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -3991,5 +4057,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-gbe/damage/bank-swap-back",
                    test_damage_bank_swap_back);
     qtest_add_func("/sgi-gbe/damage/cpu-store", test_damage_cpu_store);
+    qtest_add_func("/sgi-gbe/damage/store-outside", test_damage_store_outside);
+    qtest_add_func("/sgi-gbe/damage/reset", test_damage_reset);
+    qtest_add_func("/sgi-gbe/damage/did-table", test_damage_did_table);
     return g_test_run();
 }
