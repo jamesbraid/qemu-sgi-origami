@@ -155,3 +155,31 @@ macro_rules! log_mask_ln {
         }
     }};
 }
+
+#[cfg(test)]
+mod tests {
+    use std::{ffi::CString, fs, ptr};
+
+    use super::*;
+
+    #[test]
+    fn log_mask_ln_writes_every_piece() {
+        let path = std::env::temp_dir().join(format!("qemu-rust-log-{}", std::process::id()));
+        let name = CString::new(path.to_str().unwrap()).unwrap();
+        let ok = unsafe {
+            bindings::qemu_set_log_filename_flags(
+                name.as_ptr(),
+                bindings::LOG_GUEST_ERROR as i32,
+                ptr::null_mut(),
+            )
+        };
+        assert!(ok);
+
+        let (a, b) = (0x10u32, "two");
+        log_mask_ln!(Log::GuestError, "x {a:#x} y {} z", b);
+
+        let text = fs::read_to_string(&path).unwrap();
+        let _ = fs::remove_file(&path);
+        assert_eq!(text, "x 0x10 y two z\n");
+    }
+}
