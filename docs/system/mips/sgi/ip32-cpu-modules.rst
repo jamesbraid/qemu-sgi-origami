@@ -26,8 +26,9 @@ No raw Config word and no strap word from a running O2 module of any kind is
 held. Every Config field and strap code below is a reading from a printed size
 or a driver formula, not a read, so none is *observed*. A statement made by one
 owner or one reseller is *unknown*, not *observed*, unless it is a pasted
-listing or boot print, or an owner's reading of a label on his own module that
-resellers' posts repeat.
+listing or boot print. A part number taken from listings is at most *inferred*,
+from two or more independent ones; only a photographed label or a printed
+``hinv`` or FRU line would make it *observed*.
 
 .. _sgi-ip32-cpu-modules-sources:
 
@@ -35,7 +36,7 @@ Sources
 =======
 
 The module readings come from the reverse-engineering notes of the chips
-repository at commit ``0e4aa5d``: ``devices/rm5271/README.md``,
+repository at commit ``d121ef28``: ``devices/rm5271/README.md``,
 ``devices/rm7000a/README.md``, ``platforms/ip32/cpu-modules.md`` and the
 R12000 section of ``devices/r10000_identity/README.md``. They cite the
 following, which this page cites through them.
@@ -50,6 +51,12 @@ following, which this page cites through them.
 - *CRIME 1.5 Specification*, :src:`sgi-crime-1.5-spec`.
 - SGI upgrade instructions 007-3998-003 and 007-4323-001 and the O2+ data
   sheets, forms 3104 and 3104a.
+- Andrej Bukosek's O2 hardware collection page, its "Processor options" table,
+  :src:`bukosek-sgi-o2`. It gives part families, not suffixes, and cites no
+  source for the table.
+- The 4dwm.com part-number catalogue, index text only (no part page is held),
+  for ``030-0993-001``, ``030-0994-001``, ``030-1493-001``, ``030-1529-003``,
+  ``030-1529-004`` and ``030-1733-002``.
 - Published ``hinv`` listings and boot prints, cited by newsgroup or list and
   message identifier, and a NetBSD boot of an O2 with an R12000,
   :src:`dmesgd-5290`.
@@ -105,8 +112,8 @@ The modules and the model
 
 .. _sgi-ip32-cpu-modules-clock:
 
-The 66.67 MHz clock is CRIME's, not the processor's
-===================================================
+The 66.67 MHz clock is CRIME's
+==============================
 
 CRIME 1.5 gives 66.67 MHz as one of CRIME's two clock inputs, the clock of its
 memory, rendering and I/O side (:src:`sgi-crime-1.5-spec section 2.2.2, p. 2-8`),
@@ -136,9 +143,9 @@ RM5271, 300 MHz
      - Rating
      - Basis
    * - SGI part ``030-1493-001``, "300MHZ O2 CPU MODULE, RM5200"
-     - *observed*
-     - an owner's post reading the number, with a trailing "C", from his own
-       module, repeated in a reseller stock list and a second reseller post
+     - *inferred*
+     - four listings: an owner's post (with a trailing "C"), a reseller stock
+       list, a second reseller post and the 4dwm part index
    * - PRId implementation ``0x28``: an O2 with an old :term:`PROM` prints
        ``Not supported CPU type. PRid<impl>=0x28`` with the module fitted
      - *observed*
@@ -230,9 +237,11 @@ RM7000A, 350 MHz
      - *inferred*
      - one third-party report by division. BogoMIPS 350.20 puts Count at
        175.1 MHz but does not discriminate: 350.2 MHz is also 70 MHz times 5
-   * - SGI part number
-     - *unknown*
-     - none found in the stock list that prices the RM5200 and R12000 modules
+   * - SGI part ``030-1733-00x``
+     - *inferred*
+     - two listings: the bukosek O2 table and one 4dwm index row
+       (``030-1733-002``, the suffix *unknown* on one source). The stock list
+       that prices the RM5200 and R12000 modules has none
    * - Cause IV at bit 24, IP[15:0] at 23:8
      - *established* as the position the data sheet's Table 11 gives, *unknown*
        for use
@@ -268,8 +277,9 @@ R12000, 270 and 300 MHz
      - *observed*
      - eight listings from 1999 to 2004
    * - PRId ``0x00000e23``: NetBSD prints ``MIPS R12000 CPU (0xe23) Rev. 2.3``
-       on an O2
-     - *observed*
+       on an O2. The print names no clock, so the word as the 270 or 300 MHz
+       module's is *inferred*
+     - *observed* for the print
      - :src:`dmesgd-5290 cpu0`
    * - PRId ``0x00000e21``
      - *inferred*
@@ -306,8 +316,9 @@ R12000, 270 and 300 MHz
      - no Config word has been printed. OpenBSD sets Status.DSD itself on every
        O2 R12000 (*software expectation*)
    * - SGI parts ``030-0994-001`` (270 MHz) and ``030-0993-001`` (300 MHz)
-     - *unknown*
-     - one reseller stock list and no second source
+     - *inferred*
+     - the family from three listings (the stock list, the bukosek O2 table and
+       the 4dwm index), ``-001`` from two (the list and the index)
 
 .. _sgi-ip32-cpu-modules-r12000a:
 
@@ -348,9 +359,11 @@ R12000A, 400 MHz
        part adds a 9-bit syndrome field, and no print shows which revisions are
        A parts
    * - SGI part ``030-1529-004``, "400MHZ CPU MODULE FOR O2, 2MB"
-     - *unknown*
-     - one reseller stock list that names no processor; that it is this module
-       follows from the 2 MB of L2 (*inferred*)
+     - *inferred*
+     - the family from three listings (the stock list, the bukosek O2 table and
+       the 4dwm index), ``-004`` from two (the list and the index); ``-003``
+       has one source and is *unknown*. The list names no processor, the 4dwm
+       index says R12000A and the bukosek table says R12000
    * - the O2+ module's L2 is 2 MB
      - *observed*
      - ``hinv`` as above
@@ -390,9 +403,9 @@ Open items
    * - PRId bits 31:16 and the RM5271's raw FCR0
      - *unknown*
      - a boot print on an RM5200 O2
-   * - RM7000A part number and board revision
+   * - RM7000A board revision and the suffix of ``030-1733-00x``
      - *unknown*
-     - a parts list or a legible photograph
+     - a second listing or a legible photograph
    * - 270 MHz R12000 SysClock
      - *unknown*
      - a table row, a Config print or the module's PROM
