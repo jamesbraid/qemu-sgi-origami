@@ -217,6 +217,15 @@ uint64_t sonic_dsp_jit_blocks(SonicDspJit *j)
     return st.block_entries;
 }
 
+/* Blocks translated, content-cache reuse not counted. */
+uint64_t sonic_dsp_jit_compiles(SonicDspJit *j)
+{
+    Dsp56300JitStats st;
+
+    dsp56300_get_jit_stats((Dsp56300Jit *)j, &st);
+    return st.compiles;
+}
+
 void sonic_dsp_jit_set_budget_absolute(SonicDspJit *j, bool on)
 {
     dsp56300_set_budget_absolute((Dsp56300Jit *)j, on);

@@ -2310,24 +2310,31 @@ timer, or two different peripheral registers, does not park. Each core fires its
 stretch that ends at one of them runs a block only when the block's
 longest path fits before the event, and steps the instructions of the one
 that does not, so the event is taken at the first instruction boundary at
-or after its time. A run that ends at the end of a slice, or where DSP 3
-meets DSP 0's bound with IRQC open, ends the same way, so where a run is
-cut changes nothing the guest sees. An inlined DO or REP ends at the last
+or after its time. The rest of that block is stepped as well, here or in
+the next run, up to a branch back, rather than compiled again from where
+the step stopped. The part arbitrates interrupts after every instruction
+(*established*, :src:`nxp-dsp56300fm-5` section 2.3.2.6), and the stepped
+rest, like the steps before it, takes a pending interrupt at its next
+instruction boundary. A compiled block arbitrates only at its end, an
+*approximation*: an interrupt raised inside a block is taken up to that
+block's length late. A run that ends at the end of a slice, or where DSP 3
+meets DSP 0's bound with IRQC open, ends the same way, so where a run is cut
+changes nothing else the guest sees. An inlined DO or REP ends at the last
 pass that fits, short of the instructions after it in the block; a REP
-stopped that way
-finishes from compiled code, its interrupts held as on the part. The
-option does not support migration, because the JIT blocks it, and refuses
-``x-essi1-chain``. Every access, timer read included, is ordered at the
-clock of the instruction that makes it, inside a block or an inlined loop
-as well. A run ends at the first instruction boundary at or past the
-slice's end, so no access falls past it and no core waits across slices.
-An exact tie at one clock is not tested.
+stopped that way finishes from compiled code, its interrupts held as on the
+part. The option does not support migration, because the JIT blocks it, and
+refuses ``x-essi1-chain``. Every access, timer read included, is ordered at
+the clock of the instruction that makes it, inside a block or an inlined
+loop as well. A run ends at the first instruction boundary at or past the
+slice's end, so no access falls past it and no core waits across slices. An
+exact tie at one clock is not tested.
 ``x-dsp-wakes``
 counts parked cores woken, ``x-dsp-word-wakes`` those woken by a write that
 changed a word they watch and ``x-dsp-parks`` the parks. A loop that reads
 two peripheral registers is not parked. Each DSP's ``x-blocks`` counts the compiled blocks it
-ran. ``x-dsp-idle-skip=off`` (test only) makes the JIT run every pass of a
-poll loop, the reference ``exact/poll-skip`` compares a parked core with.
+ran and ``x-compiles`` the blocks it compiled. ``x-dsp-idle-skip=off`` (test
+only) makes the JIT run every pass of a poll loop, the reference
+``exact/poll-skip`` compares a parked core with.
 
 ``x-dsp-order-window`` (core clocks, default 0; needs ``x-dsp-exact``) lets
 most shared accesses go ahead without waiting, an *approximation* of the

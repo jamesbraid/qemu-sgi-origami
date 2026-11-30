@@ -2477,6 +2477,21 @@ static void dsp_get_blocks(Object *obj, Visitor *v, const char *name,
     visit_type_uint64(v, name, &n, errp);
 }
 
+static void dsp_get_compiles(Object *obj, Visitor *v, const char *name,
+                             void *opaque, Error **errp)
+{
+    uint64_t n = 0;
+
+#ifdef CONFIG_DSP56300_JIT
+    SonicHDSPDSPState *s = SGI_SONIC_HDSP_DSP(obj);
+
+    if (s->jit) {
+        n = sonic_dsp_jit_compiles(s->jit);
+    }
+#endif
+    visit_type_uint64(v, name, &n, errp);
+}
+
 static void dsp_instance_init(Object *obj)
 {
     object_property_add_uint64_ptr(obj, "x-exact-clk",
@@ -2484,6 +2499,8 @@ static void dsp_instance_init(Object *obj)
                                    OBJ_PROP_FLAG_READ);
     object_property_add(obj, "x-blocks", "uint64", NULL, dsp_get_blocks, NULL,
                         NULL, NULL);
+    object_property_add(obj, "x-compiles", "uint64", NULL, dsp_get_compiles,
+                        NULL, NULL, NULL);
 }
 
 static const TypeInfo dsp_info = {
