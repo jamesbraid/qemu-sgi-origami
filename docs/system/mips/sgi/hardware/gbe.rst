@@ -126,7 +126,6 @@ the rest read as zero. Resets come from the specification pages given,
    qemu="-M none -cpu R10000 -display none -device sgi-o2-gbe,id=gbe"
    map=/machine/peripheral/gbe:0:0x16000000
    skiprow="VT_0 to VT_19:per-register" skiprow="CMFIFO:revision-dependent"
-   skiprow="VC_2 to VC_8:not-modelled"
 
 .. list-table::
    :header-rows: 1
@@ -234,13 +233,27 @@ the rest read as zero. Resets come from the specification pages given,
      - 0
      - bits 23:0
      - Capture region bounds, spec p. 47.
-   * - ``0x080008``-``0x080020``
-     - VC_2 to VC_8
-     - VC_2 ``0x6`` (``vc_flick`` and ``vc_autofield`` set); VC_3 bit 4
-       (``vc_oddeven``) set
+   * - ``0x080008``
+     - VC_2
+     - ``0x6``
+     - bits 4:0
+     - Capture filter and DMA control, spec p. 47 (`Video capture control`_).
+   * - ``0x08000c``
+     - VC_3
+     - ``0x10``
+     - bits 31:5 and 3:0
+     - Descriptor pointer and field control, spec p. 47. Bit 4 is read-only
+       and reads 1.
+   * - ``0x080010``-``0x08001c``
+     - VC_4 to VC_7
+     - 0
+     - all 32 bits
+     - Descriptor-list tile addresses, spec pp. 47-48.
+   * - ``0x080020``
+     - VC_8
      - none
-     - Capture control and descriptors, spec p. 47. Not modelled: the
-       model reads ``0xffffffff`` and logs.
+     - all 32 bits, read as 0
+     - Tile addresses; reset 0, write-only, spec p. 48.
 
 The specification prints the glyph RAM range as ``0x0780000``-``0x0780FC``
 on p. 46 and as ``0x078000``-``0x0780FC`` in the memory map on p. 34. The
@@ -925,7 +938,8 @@ listed by a descriptor list in memory, 512 bytes at a time
 area with an inclusive rectangle and the filter with VC_2
 (:src:`sgi-gbe-1.1-spec p. 28`).
 
-The model implements only the rectangle:
+The model keeps the rectangle and the control registers described under
+`Video capture control`_, and does no capture:
 
 - VC_0 holds ``vc_left`` in 11:0 and ``vc_right`` in 23:12. VC_1 holds
   ``vc_top`` in 11:0 and ``vc_bottom`` in 23:12
@@ -936,17 +950,69 @@ The model implements only the rectangle:
 - Reads and writes of the two registers do no capture, no DMA and no
   display work, and do not raise an interrupt. The saved state includes
   them.
-- The model has no filter, no descriptor list and no capture DMA. VC_2
-  to VC_8, and the rest of the capture window up to ``0x080fff`` and
-  beyond, read ``0xffffffff`` and ignore writes, each with a
-  ``LOG_GUEST_ERROR`` line. The VC_3 descriptor-list enable is documented
-  as not functional on revision 1.1, and VC_8 is write-only
-  (:src:`sgi-gbe-1.1-spec p. 47-48`), *established*.
+- The model has no filter, no descriptor list and no capture DMA. The
+  rest of the capture window past VC_8, up to ``0x080fff`` and beyond,
+  reads ``0xffffffff`` and ignores writes, each with a ``LOG_GUEST_ERROR``
+  line.
 
 The specification's memory map lists nine capture registers in a four-word
 span (``VC_{0..8}`` at ``0x080000``-``0x08000c``, p. 34) while the
 register tables put VC_8 at ``0x080020``. The tables are consistent with
 each other and the model follows them.
+
+Video capture control
+---------------------
+
+VC_2 to VC_8 hold the filter and DMA controls, the descriptor-list pointer
+and the ten tile addresses of the capture DMA stage. The model stores and
+reads them back and starts nothing.
+
+- VC_2 (``0x080008``) has five fields: ``vc_dmavideo`` in bit 0 (capture
+  DMA enable), ``vc_flick`` in bit 1 (flicker filter), ``vc_autofield`` in
+  bit 2 (odd and even fields alternate on their own), ``vc_fullscreen`` in
+  bit 3 and ``vc_cscbypass`` in bit 4 (RGB555 colour-space bypass, for
+  diagnostics) (:src:`sgi-gbe-1.1-spec p. 47`), *established*. It resets
+  to ``0x6``, ``vc_flick`` and ``vc_autofield`` set
+  (:src:`sgi-gbe-1.1-spec p. 47`), *established*.
+- VC_3 (``0x08000c``) holds ``vc_field`` in bit 0 (field to capture),
+  ``vc_discdmaenb`` in bit 1 (descriptor-list DMA enable),
+  ``vc_fieldcorrupt`` in bit 2, ``vc_eof`` in bit 3, ``vc_oddeven`` in
+  bit 4 (read-only, the field type being captured) and ``vc_descr_ptr`` in
+  31:5, a 32-byte-aligned address (:src:`sgi-gbe-1.1-spec p. 29, 47`),
+  *established*. It resets to ``0x10``, ``vc_oddeven`` set
+  (:src:`sgi-gbe-1.1-spec p. 47`), *established*.
+- VC_4 to VC_8 (``0x080010`` to ``0x080020``) hold two 16-bit tile
+  addresses each, the first in 31:16, ten in all, which are the entries of
+  the descriptor list that software writes by hand. All reset to 0.
+  VC_8 is write-only (:src:`sgi-gbe-1.1-spec p. 47-48`), *established*.
+- The specification calls descriptor-list DMA (``vc_discdmaenb``) not
+  functional on revision 1.1 and says software must write the descriptor
+  list by hand (:src:`sgi-gbe-1.1-spec p. 47`), *established*.
+
+The model's behaviour:
+
+- VC_2 keeps bits 4:0. Bits 31:5 are undefined in the specification and
+  read as zero, a model choice that is an *approximation*.
+- VC_3 keeps bits 31:5 and 3:0 as written and reads bit 4 as 1 whatever is
+  written. Hardware sets ``vc_fieldcorrupt`` and ``vc_eof``, and software
+  clears them (:src:`sgi-gbe-1.1-spec p. 47`), *established*. Hardware
+  flips ``vc_oddeven`` as fields are captured, an *inferred* reading from
+  the description of ``vc_autofield`` (:src:`sgi-gbe-1.1-spec p. 47`).
+  The model never sets, clears or flips them: bits 3:2 hold what software
+  wrote, including a 1, and bit 4 holds 1. That is an *approximation*.
+- VC_4 to VC_7 keep all 32 bits. A read of VC_8 returns 0 and logs
+  ``LOG_GUEST_ERROR``; what hardware returns is *unknown*. VC_8 still keeps
+  the value written, and a reset clears it.
+- Writing a 1 to ``vc_dmavideo`` or to ``vc_discdmaenb`` is stored and logs
+  ``LOG_UNIMP`` (``unsupported video capture DMA`` and ``unsupported video
+  capture descriptor list DMA``). Nothing else follows: no descriptor read,
+  no write to memory, no change to the display and no interrupt.
+- What GBE does when capture is enabled, the pixel format and filter
+  output, when the descriptor list is read, the order in which ``vc_eof``
+  and ``vc_fieldcorrupt`` appear, the effect of ``vc_autofield``,
+  ``vc_fullscreen`` and ``vc_field``, and whether a read of VC_8 or of the
+  undefined bits returns data are all *unknown*.
+- Other widths and alignments are refused as for every GBE register.
 
 .. _sgi-gbe-dma:
 
@@ -1135,7 +1201,8 @@ Reset restores the values in the register map, stops the counters, clears
 the shadow copies, tile lists, DID cache and faults, forgets which table
 entries software has written, writes 3 to both I2C registers (see the I2C description above) and
 re-evaluates the outputs. The colour, gamma, WID, cursor and capture
-registers reset to 0. The specification gives no reset for those tables.
+registers reset to 0, except VC_2 (``0x6``) and VC_3 (``0x10``). The
+specification gives no reset for those tables.
 
 .. _sgi-gbe-vice:
 
@@ -1160,7 +1227,7 @@ Migration
 
 The device saves version 1 of its state. That covers every register and
 table, the fetched tile lists, the DID cache and fetched DID base, the
-counter phase, the capture bounds and the I2C pin latches. The saved
+counter phase, the capture registers and the I2C pin latches. The saved
 ``model_config`` byte and the three clock inputs must match on the
 destination, because the stream carries equality checks on them. Migration
 is only valid between identical builds. It is blocked while an I2C transfer
@@ -1214,7 +1281,8 @@ Model limits
   The ``aux`` field of WID is ignored.
 - **Auxiliary pins.** The ten pins and their output enables are exposed as
   twenty ``auxiliary`` output lines and ten inputs, with no board wiring.
-- **Capture.** Only the VC_0 and VC_1 rectangle is kept.
+- **Capture.** The VC_0 to VC_8 registers are stored. No filter, descriptor
+  read or capture DMA exists, and VC_3 status bits are not driven.
 - **Memory.** No DMA writes. The ``legacy-software`` windows are
   approximations. The memory size limit is 3 GiB.
 - **Access.** A wrong width or alignment is a bus error. The model reads an unmapped
@@ -1241,11 +1309,14 @@ is set. It uses synthetic fixtures, not captured data. Its cases cover:
 - ``/sgi-gbe/coverage/*`` and ``/sgi-gbe/reset``: every indexed table
   at its first and last entry, the timing registers, the scalar resets,
   reset and migration.
-- ``/sgi-gbe/capture/*``: the capture bounds. ``registers`` covers storage,
-  independence, inverted values, unused bits and reset. ``access`` covers
-  refusal of other widths and alignments. ``no-effects`` shows no display,
-  DMA, counter or interrupt change and the refusal of VC_2 and up.
-  ``migration`` covers the saved bounds.
+- ``/sgi-gbe/capture/*``: the capture registers. ``registers`` covers the
+  VC_0 and VC_1 bounds: storage, independence, inverted values, unused
+  bits and reset. ``control`` covers the VC_2 to VC_8 resets, stored bits,
+  the read-only VC_3 bit and the write-only VC_8. ``dma-enable-log`` shows
+  that only the two DMA enable bits log ``LOG_UNIMP``. ``access`` covers
+  refusal of other widths and alignments, ``no-effects`` shows no display,
+  DMA, counter or interrupt change with both enables set and the refusal
+  past VC_8, and ``migration`` covers the saved registers.
 - ``/sgi-gbe/clock``, ``fractional-clock``, ``clock-pin-phase``,
   ``invalid-timing-reports`` and ``events``: PLL maths, the external
   inputs, the lock window, one-shot events and the frame-lock preset.

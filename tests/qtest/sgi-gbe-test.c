@@ -189,6 +189,112 @@ static void test_capture_registers(void)
     }
 }
 
+static void capture_control_reset(QTestState *q)
+{
+    g_assert_cmphex(rd(q, VC(2)), ==, 0x6);
+    g_assert_cmphex(rd(q, VC(3)), ==, 0x10);
+    for (unsigned word = 4; word < 8; word++) {
+        g_assert_cmphex(rd(q, VC(word)), ==, 0);
+    }
+}
+
+static void test_capture_control(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("gbe-capture-ctl-XXXXXX", NULL);
+    g_autofree char *log = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *extra = g_strdup_printf("-d guest_errors,unimp -D %s",
+                                             log);
+    g_autofree char *text = NULL;
+    QTestState *q = qtest_initf("-M none -cpu R10000 -display none "
+                                "-device sgi-o2-gbe,id=gbe %s", extra);
+
+    qtest_sysbus_mmio_map(q, PATH, 0, BASE);
+    capture_control_reset(q);
+
+    /* VC_2 keeps bits 4:0; the DMA enable (bit 0) is kept but does nothing. */
+    wr(q, VC(2), 0xffffffe0 | 0x1a);
+    g_assert_cmphex(rd(q, VC(2)), ==, 0x1a);
+    wr(q, VC(2), 0);
+    g_assert_cmphex(rd(q, VC(2)), ==, 0);
+
+    /* VC_3 bit 4 is read-only; the pointer and bits 3:0 are kept. */
+    wr(q, VC(3), 0xffffffe0 | 0xc);
+    g_assert_cmphex(rd(q, VC(3)), ==, 0xffffffe0 | 0x1c);
+    wr(q, VC(3), 0);
+    g_assert_cmphex(rd(q, VC(3)), ==, 0x10);
+
+    /* VC_4 to VC_7 keep all 32 bits, each on its own. */
+    for (unsigned word = 4; word < 8; word++) {
+        wr(q, VC(word), 0x01020304 * word);
+    }
+    for (unsigned word = 4; word < 8; word++) {
+        g_assert_cmphex(rd(q, VC(word)), ==, 0x01020304 * word);
+    }
+    capture_values(q, 0, 0);
+
+    /* VC_8 is write-only: a write is accepted and a read returns zero. */
+    wr(q, VC(8), UINT32_MAX);
+    g_assert_cmphex(rd(q, VC(8)), ==, 0);
+    g_assert_cmphex(rd(q, VC(7)), ==, 0x01020304 * 7);
+
+    wr(q, VC(2), 0x1f);
+    wr(q, VC(3), 0xfffffe0f);
+    qtest_system_reset(q);
+    capture_control_reset(q);
+    qtest_quit(q);
+
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "read of write-only VC_8"));
+    g_assert_nonnull(strstr(text, "unsupported video capture DMA"));
+    g_assert_nonnull(strstr(text,
+                            "unsupported video capture descriptor list DMA"));
+    g_unlink(log);
+    g_rmdir(dir);
+}
+
+static void test_capture_dma_enable_log(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("gbe-capture-unimp-XXXXXX", NULL);
+    g_autofree char *log = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *extra = g_strdup_printf("-d unimp -D %s", log);
+    g_autofree char *text = NULL;
+    QTestState *q = qtest_initf("-M none -cpu R10000 -display none "
+                                "-device sgi-o2-gbe,id=gbe %s", extra);
+
+    qtest_sysbus_mmio_map(q, PATH, 0, BASE);
+    /* Every other control bit is silent. */
+    wr(q, VC(2), 0x1e);
+    wr(q, VC(3), 0xfffffe0d);
+    qtest_quit(q);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_null(strstr(text, "video capture"));
+    g_unlink(log);
+
+    q = qtest_initf("-M none -cpu R10000 -display none "
+                    "-device sgi-o2-gbe,id=gbe %s", extra);
+    qtest_sysbus_mmio_map(q, PATH, 0, BASE);
+    wr(q, VC(2), 0x1);
+    qtest_quit(q);
+    g_free(text);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "unsupported video capture DMA\n"));
+    g_assert_null(strstr(text, "descriptor list"));
+    g_unlink(log);
+
+    q = qtest_initf("-M none -cpu R10000 -display none "
+                    "-device sgi-o2-gbe,id=gbe %s", extra);
+    qtest_sysbus_mmio_map(q, PATH, 0, BASE);
+    wr(q, VC(3), 0x2);
+    qtest_quit(q);
+    g_free(text);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text,
+                            "unsupported video capture descriptor list DMA"));
+    g_assert_null(strstr(text, "capture DMA\n"));
+    g_unlink(log);
+    g_rmdir(dir);
+}
+
 static void test_capture_access(void)
 {
     g_autofree char *dir = g_dir_make_tmp("gbe-capture-access-XXXXXX", NULL);
@@ -220,10 +326,30 @@ static void test_capture_access(void)
             capture_values(q, 0x00a5312c, 0x003d7e46);
         }
     }
+    wr(q, VC(2), 0x16);
+    wr(q, VC(3), 0xfffffe0c);
+    for (unsigned word = 2; word < 9; word++) {
+        for (unsigned width = 1; width <= 8; width *= 2) {
+            if (width == 4) {
+                continue;
+            }
+            g_assert_cmpint(memtx_store(q, BASE + VC(word), UINT64_MAX, width),
+                            !=, MEMTX_OK);
+            g_assert_cmpint(memtx_load(q, BASE + VC(word), &value, width),
+                            !=, MEMTX_OK);
+        }
+        g_assert_cmpint(memtx_store(q, BASE + VC(word) + 2, UINT32_MAX, 4),
+                        !=, MEMTX_OK);
+    }
+    g_assert_cmphex(rd(q, VC(2)), ==, 0x16);
+    g_assert_cmphex(rd(q, VC(3)), ==, 0xfffffe1c);
+    capture_values(q, 0x00a5312c, 0x003d7e46);
     qtest_quit(q);
     g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
     g_assert_nonnull(strstr(text,
                             "unsupported access write at 0x080000 (8 bytes)"));
+    g_assert_nonnull(strstr(text,
+                            "unsupported access write at 0x080020 (8 bytes)"));
     g_assert_nonnull(strstr(text,
                             "unsupported access read at 0x080001 (4 bytes)"));
     g_unlink(log);
@@ -232,10 +358,7 @@ static void test_capture_access(void)
 
 static void capture_unsupported(QTestState *q)
 {
-    const unsigned addresses[] = {
-        0x80008, 0x8000c, 0x80010, 0x80014, 0x80018,
-        0x8001c, 0x80020, 0x800fc, 0x88000,
-    };
+    const unsigned addresses[] = { 0x80024, 0x800fc, 0x88000 };
 
     for (unsigned i = 0; i < ARRAY_SIZE(addresses); i++) {
         wr(q, addresses[i], UINT32_MAX);
@@ -247,7 +370,8 @@ static void test_capture_no_effects(void)
 {
     g_autofree char *dir = g_dir_make_tmp("gbe-capture-effects-XXXXXX", NULL);
     g_autofree char *log = g_build_filename(dir, "qemu.log", NULL);
-    g_autofree char *extra = g_strdup_printf("-d guest_errors -D %s", log);
+    g_autofree char *extra = g_strdup_printf("-d guest_errors,unimp -D %s",
+                                             log);
     g_autofree char *text = NULL;
     QTestState *q = start(extra);
     uint8_t before[64], after[64];
@@ -266,6 +390,11 @@ static void test_capture_no_effects(void)
     capture_values(q, 0, 0);
     wr(q, VC(0), 0x00a5312c);
     wr(q, VC(1), 0x003d7e46);
+    /* Both DMA enables set with a descriptor list over the watched bytes. */
+    wr(q, VC(3), 0x00090002);
+    wr(q, VC(2), 0x1f);
+    g_assert_cmphex(rd(q, VC(2)), ==, 0x1f);
+    g_assert_cmphex(rd(q, VC(3)), ==, 0x00090012);
     capture_unsupported(q);
     capture_values(q, 0x00a5312c, 0x003d7e46);
     for (unsigned i = 0; i < 3; i++) {
@@ -284,7 +413,10 @@ static void test_capture_no_effects(void)
     }
     qtest_quit(q);
     g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
-    g_assert_nonnull(strstr(text, "unsupported access write at 0x080008"));
+    g_assert_nonnull(strstr(text, "unsupported video capture DMA"));
+    g_assert_nonnull(strstr(text,
+                            "unsupported video capture descriptor list DMA"));
+    g_assert_nonnull(strstr(text, "unsupported access write at 0x080024"));
     g_assert_nonnull(strstr(text, "unsupported access write at 0x088000"));
     g_unlink(log);
     g_rmdir(dir);
@@ -308,8 +440,15 @@ static void test_capture_migration(void)
     counter = rd(from, VT(0));
     wr(from, VC(0), 0x0012ca53);
     wr(from, VC(1), 0x003d7e46);
+    wr(from, VC(2), 0x19);
+    wr(from, VC(3), 0x12345600 | 0xc);
+    for (unsigned word = 4; word < 8; word++) {
+        wr(from, VC(word), 0xa5000000 | word * 0x111);
+    }
     wr(to, VC(0), 0x00ffffff);
     wr(to, VC(1), 0x00555555);
+    wr(to, VC(2), 0);
+    wr(to, VC(3), 0xffffffe0);
     qtest_irq_intercept_out_named(to, PATH, "sysbus-irq");
     qtest_qmp_assert_success(to,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
@@ -317,6 +456,11 @@ static void test_capture_migration(void)
     sgi_wait_migration(to, "completed");
     wr(from, VC(0), 0);
     wr(from, VC(1), 0);
+    g_assert_cmphex(rd(to, VC(2)), ==, 0x19);
+    g_assert_cmphex(rd(to, VC(3)), ==, 0x1234561c);
+    for (unsigned word = 4; word < 8; word++) {
+        g_assert_cmphex(rd(to, VC(word)), ==, 0xa5000000 | word * 0x111);
+    }
     capture_values(to, 0x0012ca53, 0x003d7e46);
     g_assert_cmphex(rd(to, VT(0)), ==, counter);
     g_assert_cmphex(rd(to, 0x30008), ==, LIST | 1);
@@ -331,6 +475,7 @@ static void test_capture_migration(void)
     }
     qtest_system_reset(to);
     capture_values(to, 0, 0);
+    capture_control_reset(to);
     qtest_quit(from);
     qtest_quit(to);
     g_unlink(sock);
@@ -3014,7 +3159,7 @@ static void test_indexed_coverage(void)
 {
     QTestState *q = start(MEMTX_TEST_DEVICE);
     const unsigned holes[] = { 0x48080, 0x54800, 0x60400, 0x70014,
-                               0x78100, 0x80008, 0x90000, 0x10050 };
+                               0x78100, 0x80024, 0x90000, 0x10050 };
 
     qtest_irq_intercept_out_named(q, PATH, "sysbus-irq");
     indexed_values(q, true, false);
@@ -3953,6 +4098,9 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-gbe/coverage/scalars", test_scalar_coverage);
     qtest_add_func("/sgi-gbe/coverage/migration", test_indexed_migration);
     qtest_add_func("/sgi-gbe/capture/registers", test_capture_registers);
+    qtest_add_func("/sgi-gbe/capture/control", test_capture_control);
+    qtest_add_func("/sgi-gbe/capture/dma-enable-log",
+                   test_capture_dma_enable_log);
     qtest_add_func("/sgi-gbe/capture/access", test_capture_access);
     qtest_add_func("/sgi-gbe/capture/no-effects", test_capture_no_effects);
     qtest_add_func("/sgi-gbe/capture/migration", test_capture_migration);

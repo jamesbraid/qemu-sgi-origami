@@ -51,6 +51,19 @@ static const QAPITypeInfo dma_view_type_info = {
 };
 
 #define FREEZE R_GBE_VT_XY_FREEZE_MASK
+/* VC_0 to VC_8; the five VC_TILES words end at VC_8, which is write-only. */
+#define VC_LAST \
+    (A_GBE_VC_TILES + (GBE_VC_TILES_COUNT - 1) * GBE_VC_TILES_STRIDE)
+#define VC_INDEX(a) (((a) - A_GBE_VC_0) / 4)
+#define VC_WORDS (VC_INDEX(VC_LAST) + 1)
+#define VC_2_MASK (R_GBE_VC_2_CS_BYPASS_MASK | R_GBE_VC_2_FULL_SCREEN_MASK | \
+                   R_GBE_VC_2_AUTO_FIELD_MASK | \
+                   R_GBE_VC_2_FLICKER_FILTER_MASK | \
+                   R_GBE_VC_2_DMA_ENABLE_MASK)
+#define VC_3_WRITE (R_GBE_VC_3_DESCR_PTR_MASK | R_GBE_VC_3_END_OF_FIELD_MASK | \
+                    R_GBE_VC_3_FIELD_CORRUPT_MASK | \
+                    R_GBE_VC_3_DESCR_DMA_ENABLE_MASK | \
+                    R_GBE_VC_3_FIELD_SELECT_MASK)
 /* Two 12-bit fields: every timing and video-capture pair register. */
 #define FIELDS (R_GBE_VT_XY_Y_MASK | R_GBE_VT_XY_X_MASK)
 #define GBE_RGB_MASK \
@@ -111,7 +124,7 @@ struct SGIO2GBEState {
     uint8_t model_config;
     uint64_t reference_hz, ttl_hz, differential_hz;
     uint32_t ctrl, dot, sysclk;
-    uint32_t vc[2];
+    uint32_t vc[VC_WORDS];
     uint32_t palette_pending;
     GBEScan scan;
     uint64_t frames, timer_ticks, rows_resolved;
@@ -839,8 +852,13 @@ static uint64_t read_reg(void *opaque, hwaddr addr, unsigned size)
 {
     SGIO2GBEState *s = opaque;
     unsigned index;
-    if (addr == A_GBE_VC_0 || addr == A_GBE_VC_1) {
-        return s->vc[(addr - A_GBE_VC_0) / 4];
+    if (addr >= A_GBE_VC_0 && addr <= VC_LAST) {
+        if (addr == VC_LAST) {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "sgi-o2-gbe: read of write-only VC_8\n");
+            return 0;
+        }
+        return s->vc[VC_INDEX(addr)];
     }
     sync_clock(s, true);
     arm(s);
@@ -967,8 +985,27 @@ static void write_reg(void *opaque, hwaddr addr, uint64_t value, unsigned size)
     /* Cleared by a stored field that keeps its value. */
     bool changed = true;
     uint64_t old_den, old_num = clock_rate(s, &old_den);
-    if (addr == A_GBE_VC_0 || addr == A_GBE_VC_1) {
-        s->vc[(addr - A_GBE_VC_0) / 4] = v & FIELDS;
+    if (addr >= A_GBE_VC_0 && addr <= VC_LAST) {
+        switch (addr) {
+        case A_GBE_VC_0:
+        case A_GBE_VC_1:
+            v &= FIELDS;
+            break;
+        case A_GBE_VC_2:
+            v &= VC_2_MASK;
+            if (v & R_GBE_VC_2_DMA_ENABLE_MASK) {
+                gbe_unsupported("video capture DMA");
+            }
+            break;
+        case A_GBE_VC_3:
+            /* The field type being captured is read-only and reads 1. */
+            v = (v & VC_3_WRITE) | R_GBE_VC_3_CURRENT_FIELD_MASK;
+            if (v & R_GBE_VC_3_DESCR_DMA_ENABLE_MASK) {
+                gbe_unsupported("video capture descriptor list DMA");
+            }
+            break;
+        }
+        s->vc[VC_INDEX(addr)] = v;
         return;
     }
     sync_clock(s, true);
@@ -1181,6 +1218,9 @@ static void reset_enter(Object *obj, ResetType type)
     memset(s->scan.frm, 0, sizeof(s->scan.frm));
     memset(s->scan.did, 0, sizeof(s->scan.did));
     memset(s->vc, 0, sizeof(s->vc));
+    s->vc[VC_INDEX(A_GBE_VC_2)] = R_GBE_VC_2_FLICKER_FILTER_MASK |
+                                  R_GBE_VC_2_AUTO_FIELD_MASK;
+    s->vc[VC_INDEX(A_GBE_VC_3)] = R_GBE_VC_3_CURRENT_FIELD_MASK;
     memset(s->scan.wid, 0, sizeof(s->scan.wid));
     memset(s->scan.cmap, 0, sizeof(s->scan.cmap));
     memset(s->scan.gmap, 0, sizeof(s->scan.gmap));
@@ -1275,7 +1315,7 @@ static const VMStateDescription vmstate_gbe = {
         VMSTATE_UINT32_ARRAY(scan.ovr, SGIO2GBEState, 3),
         VMSTATE_UINT32_ARRAY(scan.frm, SGIO2GBEState, 4),
         VMSTATE_UINT32_ARRAY(scan.did, SGIO2GBEState, 2),
-        VMSTATE_UINT32_ARRAY(vc, SGIO2GBEState, 2),
+        VMSTATE_UINT32_ARRAY(vc, SGIO2GBEState, VC_WORDS),
         VMSTATE_UINT32_ARRAY(scan.wid, SGIO2GBEState, 32),
         VMSTATE_UINT32_ARRAY(scan.cmap, SGIO2GBEState, GBE_CMAP_COUNT),
         VMSTATE_UINT32_ARRAY(scan.gmap, SGIO2GBEState, 256),
