@@ -2042,6 +2042,41 @@ ranges totalling 56 MiB (*observed*, cobalt
 machine's Task Manager is available. What makes up the model's shortfall is
 *unknown*.
 
+Windows 2000 Server under TCG
+-----------------------------
+
+On ``visws540`` under TCG, the Windows 2000 Server GUI-mode install
+sometimes restarts the machine at the COM+ registration step, before the
+Finish page. Without a debugger, 12 passes at one processor (``-smp 1``) on
+two builds of the model gave 10 finished and 2 restarts, and ``-icount``
+passes gave both outcomes. Four passes at ``-smp 2`` and four at
+``-smp 4`` all finished, which is too few to tell whether more processors
+lower the rate. Two passes at ``-smp 1`` under a gdbstub with breakpoints on
+the guest's system calls both restarted, so a debugger raises the rate. The
+install is not a deterministic failure.
+
+In the two traced passes ``setup.exe`` raised an access violation at the
+start address of a thread that ``msdtctm.dll`` had created, after the DLL had
+been unmapped. The fault is at ``0x73155304`` in one pass, where the thread
+had run its first instruction before the unmap, and at ``0x73155300`` in the
+other, where its first instruction came after it. The process then ended in a
+stack overflow in the unhandled-exception filter. The guest then wrote 6 to
+the reset port, which is the restart. The guest process that wrote it is
+*inferred* to be ``winlogon``. A pass that logged CPU exceptions other than
+page faults and device-not-available found none, and there was no triple
+fault. The two orders point to a race between ``setup.exe``'s threads, with
+no sign of a model fault (*inferred*).
+
+On a Server disk installed under KVM, TCG boots at ``-smp 4`` to the desktop
+with four processors counted, restarts and shuts down. A disk installed under
+TCG at ``-smp 4`` boots the same way under TCG and under KVM. One KVM install
+pass at ``-smp 1`` finished, and a KVM pass with hardware breakpoints ended
+with the Setup window gone and the PROM on screen, so it is not a clean
+comparison. Whether KVM restarts at a rate like TCG's is *unknown*; a dozen
+or more untraced KVM install passes settle it. Why the main thread's unmap
+runs before the new thread's first instruction is also *unknown*; a trace of
+thread dispatch around the unmap in a restarting pass settles it.
+
 Approximations and unknowns
 ===========================
 
@@ -2138,6 +2173,12 @@ would settle it. Chip behaviour is in the tables of the chip pages.
    * - Processor type, count limits
      - *approximation*
      - The guides and a capture from each product
+   * - Why the main thread's unmap of ``msdtctm.dll`` can run before a new
+       thread's first instruction in the Windows 2000 Server install under
+       TCG, and whether KVM restarts at a similar rate
+     - *unknown*
+     - A trace of thread dispatch around the unmap in a restarting pass, and
+       a dozen or more untraced KVM install passes
    * - The RAM the guests lose against the ``-m`` size, 37.2 MiB under NT 4.0
        and 36.9 MiB under Windows 2000, and what makes it up
      - *unknown*
