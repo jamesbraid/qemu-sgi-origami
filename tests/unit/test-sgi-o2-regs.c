@@ -567,6 +567,129 @@ PIN_MACE_CORE(A_MACE_I2C_DATA, 0x18);
 /* end mace-serial-dma-i2c */
 
 /* begin mace-audio-ad1843 */
+#include "hw/mips/sgi/regs/mace_audio.h"
+#include "hw/mips/sgi/regs/ad1843.h"
+
+_Static_assert(R_MACE_AUDIO_CONTROL == 0 && R_MACE_AUDIO_CODEC_CONTROL == 1 &&
+               R_MACE_AUDIO_CODEC_MASK == 2 && R_MACE_AUDIO_CODEC_READ == 3,
+               "mace audio register numbers");
+_Static_assert(A_MACE_AUDIO_CHANNEL_CONTROL == 0x20 &&
+               MACE_AUDIO_CHANNEL_CONTROL_COUNT == 3 &&
+               MACE_AUDIO_CHANNEL_CONTROL_STRIDE == 0x20,
+               "mace audio channel layout");
+_Static_assert((R_MACE_AUDIO_CHANNEL_CONTROL & 3) == 0 &&
+               (R_MACE_AUDIO_CHANNEL_READ_PTR & 3) == 1 &&
+               (R_MACE_AUDIO_CHANNEL_WRITE_PTR & 3) == 2 &&
+               (R_MACE_AUDIO_CHANNEL_DEPTH & 3) == 3,
+               "mace audio channel register order");
+_Static_assert(R_MACE_AUDIO_CHANNEL_CONTROL_CHANNEL_RESET_MASK == 0x400,
+               "mace audio channel reset");
+_Static_assert(R_MACE_AUDIO_CHANNEL_CONTROL_DMA_ENABLE_MASK == 0x200,
+               "mace audio channel enable");
+_Static_assert(R_MACE_AUDIO_CHANNEL_READ_PTR_BLOCK_INDEX_MASK == 0xfe0 &&
+               R_MACE_AUDIO_CHANNEL_WRITE_PTR_BLOCK_INDEX_MASK == 0xfe0 &&
+               R_MACE_AUDIO_CHANNEL_READ_PTR_BLOCK_INDEX_SHIFT == 5 &&
+               R_MACE_AUDIO_CHANNEL_DEPTH_BLOCKS_SHIFT == 5,
+               "mace audio ring pointer");
+_Static_assert((R_MACE_AUDIO_CHANNEL_CONTROL_CHANNEL_RESET_MASK |
+                R_MACE_AUDIO_CHANNEL_CONTROL_DMA_ENABLE_MASK |
+                R_MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_MASK) == 0x6e0 &&
+               R_MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_SHIFT == 5 &&
+               R_MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_LENGTH == 3,
+               "mace audio channel control writable bits");
+_Static_assert(MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_DEPTH_QUARTER == 1 &&
+               MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_DEPTH_HALF == 2 &&
+               MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_DEPTH_THREE_QUARTER == 3 &&
+               MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_EMPTY == 4 &&
+               MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_NOT_EMPTY == 5 &&
+               MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_FULL == 6 &&
+               MACE_AUDIO_CHANNEL_CONTROL_THRESHOLD_NOT_FULL == 7,
+               "mace audio threshold modes");
+_Static_assert((R_MACE_AUDIO_CONTROL_VOLUME_EDGE_23_MASK |
+                R_MACE_AUDIO_CONTROL_VOLUME_EDGE_24_MASK) == 0x1800000 &&
+               R_MACE_AUDIO_CONTROL_VOLUME_EDGE_23_SHIFT == 23 &&
+               R_MACE_AUDIO_CONTROL_CODEC_RESET_MASK == 1,
+               "mace audio control stored bits");
+_Static_assert(R_MACE_AUDIO_CONTROL_CODEC_PRESENT_SHIFT == 1 &&
+               R_MACE_AUDIO_CONTROL_CAPTURE_WRITE_ALIAS_SHIFT == 2 &&
+               R_MACE_AUDIO_CONTROL_PLAYBACK1_READ_ALIAS_SHIFT == 9 &&
+               R_MACE_AUDIO_CONTROL_PLAYBACK2_READ_ALIAS_SHIFT == 16,
+               "mace audio control read-only fields");
+_Static_assert((R_MACE_AUDIO_CODEC_CONTROL_CODEC_ADDRESS_MASK |
+                R_MACE_AUDIO_CODEC_CONTROL_CODEC_DIRECTION_MASK |
+                R_MACE_AUDIO_CODEC_CONTROL_CODEC_WORD_MASK) == 0xffffff &&
+               R_MACE_AUDIO_CODEC_CONTROL_CODEC_ADDRESS_SHIFT == 17 &&
+               R_MACE_AUDIO_CODEC_CONTROL_CODEC_ADDRESS_LENGTH == 7 &&
+               R_MACE_AUDIO_CODEC_CONTROL_CODEC_DIRECTION_MASK == 0x10000 &&
+               R_MACE_AUDIO_CODEC_CONTROL_CODEC_WORD_MASK == 0xffff,
+               "mace audio codec command");
+_Static_assert(MACE_AUDIO_CODEC_CONTROL_RESET == 0x10000 &&
+               R_MACE_AUDIO_CODEC_MASK_MASK_MASK == 0xffff,
+               "mace audio codec command reset and mask");
+
+_Static_assert(AD1843_STATUS_ID_INDEX == 0 &&
+               AD1843_STATUS_ID_RESET == 0xc001, "ad1843_status_id");
+_Static_assert(AD1843_UNDERRUN_PEAK_INDEX == 1 &&
+               AD1843_UNDERRUN_PEAK_RESET == 0x0000, "ad1843_underrun_peak");
+_Static_assert(AD1843_ADC_INPUT_INDEX == 2 &&
+               AD1843_ADC_INPUT_RESET == 0x0000, "ad1843_adc_input");
+_Static_assert(AD1843_DAC2_TO_DAC1_MIX_INDEX == 3 &&
+               AD1843_DAC2_TO_DAC1_MIX_RESET == 0x8888,
+               "ad1843_dac2_to_dac1_mix");
+_Static_assert(AD1843_AUX1_MIX_INDEX == 4 &&
+               AD1843_AUX1_MIX_RESET == 0x8888, "ad1843_aux1_mix");
+_Static_assert(AD1843_AUX2_MIX_INDEX == 5 &&
+               AD1843_AUX2_MIX_RESET == 0x8888, "ad1843_aux2_mix");
+_Static_assert(AD1843_AUX3_MIX_INDEX == 6 &&
+               AD1843_AUX3_MIX_RESET == 0x8888, "ad1843_aux3_mix");
+_Static_assert(AD1843_MIC_MIX_INDEX == 7 &&
+               AD1843_MIC_MIX_RESET == 0x8888, "ad1843_mic_mix");
+_Static_assert(AD1843_MONO_CONTROL_INDEX == 8 &&
+               AD1843_MONO_CONTROL_RESET == 0x8868, "ad1843_mono_control");
+_Static_assert(AD1843_DAC1_OUTPUT_INDEX == 9 &&
+               AD1843_DAC1_OUTPUT_RESET == 0x8888, "ad1843_dac1_output");
+_Static_assert(AD1843_DAC2_OUTPUT_INDEX == 10 &&
+               AD1843_DAC2_OUTPUT_RESET == 0x8888, "ad1843_dac2_output");
+_Static_assert(AD1843_DAC1_DIGITAL_ATTENUATION_INDEX == 11 &&
+               AD1843_DAC1_DIGITAL_ATTENUATION_RESET == 0x0000,
+               "ad1843_dac1_digital_attenuation");
+_Static_assert(AD1843_DAC2_DIGITAL_ATTENUATION_INDEX == 12 &&
+               AD1843_DAC2_DIGITAL_ATTENUATION_RESET == 0x0000,
+               "ad1843_dac2_digital_attenuation");
+_Static_assert(AD1843_ADC_TO_DAC1_MIX_INDEX == 13 &&
+               AD1843_ADC_TO_DAC1_MIX_RESET == 0x8080,
+               "ad1843_adc_to_dac1_mix");
+_Static_assert(AD1843_ADC_TO_DAC2_MIX_INDEX == 14 &&
+               AD1843_ADC_TO_DAC2_MIX_RESET == 0x8080,
+               "ad1843_adc_to_dac2_mix");
+_Static_assert(AD1843_CLOCK_SELECT_INDEX == 15 &&
+               AD1843_CLOCK_SELECT_RESET == 0x0000, "ad1843_clock_select");
+_Static_assert(AD1843_CLOCK1_MODE_INDEX == 16 &&
+               AD1843_CLOCK1_MODE_RESET == 0x00ff, "ad1843_clock1_mode");
+_Static_assert(AD1843_CLOCK1_HZ_INDEX == 17 &&
+               AD1843_CLOCK1_HZ_RESET == 0xbb80, "ad1843_clock1_hz");
+_Static_assert(AD1843_CLOCK1_PHASE_INDEX == 18 &&
+               AD1843_CLOCK1_PHASE_RESET == 0x0000, "ad1843_clock1_phase");
+_Static_assert(AD1843_CLOCK2_MODE_INDEX == 19 &&
+               AD1843_CLOCK2_MODE_RESET == 0x00ff, "ad1843_clock2_mode");
+_Static_assert(AD1843_CLOCK2_HZ_INDEX == 20 &&
+               AD1843_CLOCK2_HZ_RESET == 0xbb80, "ad1843_clock2_hz");
+_Static_assert(AD1843_CLOCK2_PHASE_INDEX == 21 &&
+               AD1843_CLOCK2_PHASE_RESET == 0x0000, "ad1843_clock2_phase");
+_Static_assert(AD1843_CLOCK3_MODE_INDEX == 22 &&
+               AD1843_CLOCK3_MODE_RESET == 0x00ff, "ad1843_clock3_mode");
+_Static_assert(AD1843_CLOCK3_HZ_INDEX == 23 &&
+               AD1843_CLOCK3_HZ_RESET == 0xbb80, "ad1843_clock3_hz");
+_Static_assert(AD1843_CLOCK3_PHASE_INDEX == 24 &&
+               AD1843_CLOCK3_PHASE_RESET == 0x0000, "ad1843_clock3_phase");
+_Static_assert(AD1843_DIGITAL_FILTER_INDEX == 25 &&
+               AD1843_DIGITAL_FILTER_RESET == 0x0000, "ad1843_digital_filter");
+_Static_assert(AD1843_FORMAT_LOCK_INDEX == 26 &&
+               AD1843_FORMAT_LOCK_RESET == 0x0000, "ad1843_format_lock");
+_Static_assert(AD1843_ENABLES_INDEX == 27 &&
+               AD1843_ENABLES_RESET == 0x00c0, "ad1843_enables");
+_Static_assert(AD1843_POWER_CLOCK_INDEX == 28 &&
+               AD1843_POWER_CLOCK_RESET == 0xc400, "ad1843_power_clock");
 /* end mace-audio-ad1843 */
 
 /* begin mace-video */
@@ -663,6 +786,131 @@ PIN_MACE_CORE(MACE_VIDEO_OUT_CONFIG_PORT_F_SOURCE_YUV, 2);
 /* end mace-video */
 
 /* begin mace-ethernet-ics1890 */
+#include "hw/mips/sgi/regs/mace_ethernet.h"
+#include "hw/mips/sgi/regs/ics1890.h"
+
+_Static_assert(A_MACE_ETHERNET_MAC_CONTROL == 0x00 &&
+               A_MACE_ETHERNET_INT_STATUS == 0x08 &&
+               A_MACE_ETHERNET_DMA_CONTROL == 0x10 &&
+               A_MACE_ETHERNET_TIMER == 0x18 &&
+               A_MACE_ETHERNET_TX_INT_ALIAS == 0x20 &&
+               A_MACE_ETHERNET_RX_INT_ALIAS == 0x28,
+               "mace ethernet registers 0x00 to 0x28");
+_Static_assert(A_MACE_ETHERNET_TX_RING_PTR == 0x30 &&
+               A_MACE_ETHERNET_TX_RING_PTR + MACE_ETHERNET_TX_RING_PTR_STRIDE ==
+               0x38 && MACE_ETHERNET_TX_RING_PTR_COUNT == 2 &&
+               A_MACE_ETHERNET_RX_FIFO == 0x40 &&
+               A_MACE_ETHERNET_RX_FIFO + MACE_ETHERNET_RX_FIFO_STRIDE == 0x48 &&
+               A_MACE_ETHERNET_RX_FIFO + 2 * MACE_ETHERNET_RX_FIFO_STRIDE ==
+               0x50 && MACE_ETHERNET_RX_FIFO_COUNT == 3,
+               "mace ethernet pointer and fifo aliases");
+_Static_assert(A_MACE_ETHERNET_INT_REQUEST == 0x58 &&
+               A_MACE_ETHERNET_PHY_DATA == 0x60 &&
+               A_MACE_ETHERNET_PHY_ADDRESS == 0x68 &&
+               A_MACE_ETHERNET_PHY_READ_INITIATE == 0x70 &&
+               A_MACE_ETHERNET_BACKOFF_SEED == 0x78 &&
+               A_MACE_ETHERNET_STATION == 0xa0 &&
+               A_MACE_ETHERNET_STATION_ALT == 0xa8 &&
+               A_MACE_ETHERNET_MCAST_FILTER == 0xb0 &&
+               A_MACE_ETHERNET_TX_RING_BASE == 0xb8,
+               "mace ethernet registers 0x58 to 0xb8");
+_Static_assert(A_MACE_ETHERNET_MCL_RX_FIFO == 0x100 &&
+               A_MACE_ETHERNET_MCL_RX_FIFO +
+               31 * MACE_ETHERNET_MCL_RX_FIFO_STRIDE == 0x1f8 &&
+               MACE_ETHERNET_MCL_RX_FIFO_COUNT == 32,
+               "mace ethernet receive cluster fifo ports");
+_Static_assert(R_MACE_ETHERNET_DMA_CONTROL_RX_DMA_ENABLE_MASK == (1U << 15) &&
+               R_MACE_ETHERNET_DMA_CONTROL_RX_INTERRUPT_ENABLE_MASK ==
+               (1U << 9) &&
+               R_MACE_ETHERNET_DMA_CONTROL_TX_DMA_ENABLE_MASK == (1U << 1) &&
+               R_MACE_ETHERNET_DMA_CONTROL_TX_INTERRUPT_ENABLE_MASK == 1U &&
+               R_MACE_ETHERNET_DMA_CONTROL_RX_GATHER_ENABLE_MASK ==
+               (1U << 11) &&
+               R_MACE_ETHERNET_DMA_CONTROL_TX_RING_SIZE_MASK == 0x0c,
+               "mace ethernet dma control bits");
+_Static_assert((R_MACE_ETHERNET_RX_INT_ALIAS_RX_INTERRUPT_ENABLE_MASK |
+                R_MACE_ETHERNET_RX_INT_ALIAS_RX_INTERRUPT_THRESHOLD_MASK) ==
+               0x3f0, "mace ethernet receive interrupt alias writable bits");
+_Static_assert(R_MACE_ETHERNET_INT_STATUS_RX_THRESHOLD_MASK == (1U << 5) &&
+               R_MACE_ETHERNET_INT_STATUS_RX_CLUSTER_FIFO_UNDERFLOW_MASK ==
+               (1U << 6) &&
+               R_MACE_ETHERNET_INT_STATUS_TX_RING_EMPTY_MASK == 1U &&
+               R_MACE_ETHERNET_INT_STATUS_TX_MEMORY_ERROR_MASK == (1U << 3) &&
+               R_MACE_ETHERNET_INT_STATUS_RX_CLUSTER_READ_POINTER_MASK ==
+               0x1f00, "mace ethernet interrupt status bits");
+_Static_assert(MACE_ETHERNET_MAC_CONTROL_RESET == ((1U << 29) | 1U) &&
+               R_MACE_ETHERNET_MAC_CONTROL_CORE_RESET_MASK == 1U &&
+               R_MACE_ETHERNET_MAC_CONTROL_LOOPBACK_INTERNAL_MASK ==
+               (1U << 2) &&
+               R_MACE_ETHERNET_MAC_CONTROL_M10T_SIA_SELECT_MASK == (1U << 4) &&
+               R_MACE_ETHERNET_MAC_CONTROL_REVISION_SHIFT == 29,
+               "mace ethernet mac control bits");
+_Static_assert(R_MACE_ETHERNET_PHY_DATA_BUSY_MASK == (1U << 16) &&
+               R_MACE_ETHERNET_PHY_DATA_DATA_MASK == 0xffff &&
+               R_MACE_ETHERNET_PHY_ADDRESS_DEVICE_ADDRESS_SHIFT == 5 &&
+               R_MACE_ETHERNET_PHY_ADDRESS_DEVICE_ADDRESS_LENGTH == 5 &&
+               R_MACE_ETHERNET_PHY_ADDRESS_REGISTER_ADDRESS_SHIFT == 0 &&
+               R_MACE_ETHERNET_PHY_ADDRESS_REGISTER_ADDRESS_LENGTH == 5 &&
+               (R_MACE_ETHERNET_PHY_ADDRESS_DEVICE_ADDRESS_MASK |
+                R_MACE_ETHERNET_PHY_ADDRESS_REGISTER_ADDRESS_MASK) == 0x3ff,
+               "mace ethernet mdio data and address");
+_Static_assert(R_MACE_ETHERNET_TX_RING_PTR_WRITE_POINTER_MASK == 0x1ff &&
+               R_MACE_ETHERNET_TX_RING_BASE_BASE_MASK == 0xffffe000 &&
+               R_MACE_ETHERNET_STATION_ALT_ADDRESS_MASK == 0xffffffffffffull &&
+               R_MACE_ETHERNET_TIMER_COUNT_MASK == 0x3f &&
+               R_MACE_ETHERNET_BACKOFF_SEED_SEED_MASK == 0x7ff &&
+               R_MACE_ETHERNET_MCL_RX_FIFO_CLUSTER_BASE_MASK == 0xfffff000,
+               "mace ethernet register field masks");
+_Static_assert(MACE_ETHERNET_INTERRUPT_DELAY_TICK_NS == 30690,
+               "mace ethernet receive delay tick");
+_Static_assert(ICS1890_CONTROL_INDEX == 0 && ICS1890_STATUS_INDEX == 1 &&
+               ICS1890_PHYSID1_INDEX == 2 && ICS1890_PHYSID2_INDEX == 3 &&
+               ICS1890_AUTONEG_ADVERTISEMENT_INDEX == 4 &&
+               ICS1890_AUTONEG_LINK_PARTNER_INDEX == 5 &&
+               ICS1890_AUTONEG_EXPANSION_INDEX == 6 &&
+               ICS1890_EXTENDED_CONTROL_INDEX == 16 &&
+               ICS1890_QUICKPOLL_INDEX == 17 &&
+               ICS1890_TENBASET_OPERATIONS_INDEX == 18 &&
+               ICS1890_EXTENDED_CONTROL2_INDEX == 19,
+               "ics1890 register indexes");
+_Static_assert(ICS1890_STATUS_RESET == 0x7809 &&
+               ICS1890_PHYSID1_RESET == 0x0015 &&
+               ICS1890_PHYSID2_RESET == 0xf423 &&
+               ICS1890_AUTONEG_ADVERTISEMENT_RESET == 0x01e1,
+               "ics1890 reset values");
+_Static_assert(ICS1890_STATUS_COR == 0x0012 &&
+               ICS1890_AUTONEG_EXPANSION_COR == 0x0012 &&
+               ICS1890_TENBASET_OPERATIONS_COR == 0x4000 &&
+               ICS1890_QUICKPOLL_COR == 0x07e6,
+               "ics1890 clear-on-read masks");
+_Static_assert((ICS1890_QUICKPOLL_AN_PROGRESS_CONSISTENCY_MATCHED_OR_COMPLETE <<
+                R_ICS1890_QUICKPOLL_AN_PROGRESS_SHIFT) == 0x3800 &&
+               R_ICS1890_QUICKPOLL_DATA_RATE_MASK == 0x8000 &&
+               R_ICS1890_QUICKPOLL_DUPLEX_MASK == 0x4000 &&
+               R_ICS1890_QUICKPOLL_AUTONEG_COMPLETE_MASK == 0x0010,
+               "ics1890 quickpoll bits");
+_Static_assert(R_ICS1890_EXTENDED_CONTROL_RESERVED_FOR_ICS_4_MASK == 0x0010 &&
+               R_ICS1890_EXTENDED_CONTROL_COMMAND_OVERRIDE_MASK == 0x8000 &&
+               R_ICS1890_EXTENDED_CONTROL2_TRANSMITTED_REMOTE_FAULT_MASK ==
+               0x0400 &&
+               R_ICS1890_EXTENDED_CONTROL2_AUTONEG_POWERUP_REMOTE_FAULT_MASK ==
+               0x0010 &&
+               R_ICS1890_QUICKPOLL_LINK_STATUS_MASK == 0x0001 &&
+               R_ICS1890_TENBASET_OPERATIONS_LINK_LOSS_INHIBIT_MASK == 0x0002,
+               "ics1890 register bits");
+_Static_assert((uint16_t)~ICS1890_STATUS_RO == 0x7f80 &&
+               (uint16_t)~ICS1890_AUTONEG_EXPANSION_RO == 0xffe0 &&
+               (uint16_t)~(ICS1890_AUTONEG_ADVERTISEMENT_RO |
+                           ICS1890_AUTONEG_ADVERTISEMENT_RSVD) == 0x3dff &&
+               (uint16_t)~(ICS1890_EXTENDED_CONTROL_RO |
+                           ICS1890_EXTENDED_CONTROL_RSVD) == 0x802d &&
+               (uint16_t)~(ICS1890_TENBASET_OPERATIONS_RO |
+                           ICS1890_TENBASET_OPERATIONS_RSVD) == 0x002f &&
+               (uint16_t)~(ICS1890_EXTENDED_CONTROL2_RO |
+                           ICS1890_EXTENDED_CONTROL2_RSVD) == 0x0011,
+               "ics1890 writable masks");
+_Static_assert(ICS1890_EXTENDED_CONTROL_RSVD == 0x7812,
+               "ics1890 extended control reserved bits");
 /* end mace-ethernet-ics1890 */
 
 /* begin aic7880 */

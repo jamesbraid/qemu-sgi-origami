@@ -1240,6 +1240,10 @@ hw/mips/sgi/regs/mace_serial_dma.h
 hw/mips/sgi/regs/mace_i2c.h
 hw/mips/sgi/regs/mace_video_in.h
 hw/mips/sgi/regs/mace_video_out.h
+hw/mips/sgi/regs/ad1843.h
+hw/mips/sgi/regs/ics1890.h
+hw/mips/sgi/regs/mace_audio.h
+hw/mips/sgi/regs/mace_ethernet.h
 hw/mips/sgi/mace-timer.h
 include/hw/mips/sgi/mace.h
 hw/mips/sgi/models/o2.yaml
