@@ -11,6 +11,7 @@
 #include "qemu/osdep.h"
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include "libqtest.h"
 #include "qemu/bswap.h"
 #include "qemu/timer.h"
@@ -2901,6 +2902,158 @@ static void test_load_clears_an_owed_start(void)
     g_assert_cmpint(unlink(prom), ==, 0);
 }
 
+/* A unix socket at @path: listening, or connected to a listener there. */
+static int stream_socket(const char *path, bool listener)
+{
+    struct sockaddr_un addr = { .sun_family = AF_UNIX };
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpuint(g_strlcpy(addr.sun_path, path, sizeof(addr.sun_path)), <,
+                     sizeof(addr.sun_path));
+    if (listener) {
+        g_assert_cmpint(bind(fd, (struct sockaddr *)&addr, sizeof(addr)), ==,
+                        0);
+        g_assert_cmpint(listen(fd, 1), ==, 0);
+    } else {
+        g_assert_cmpint(connect(fd, (struct sockaddr *)&addr, sizeof(addr)),
+                        ==, 0);
+    }
+    return fd;
+}
+
+static void stream_send(int fd, const uint8_t *data, size_t length)
+{
+    while (length) {
+        ssize_t sent = send(fd, data, length, MSG_NOSIGNAL);
+
+        g_assert_cmpint(sent, >, 0);
+        data += sent;
+        length -= sent;
+    }
+}
+
+/* Migrate @from to a listener at @path and return everything it sends. */
+static GByteArray *capture_stream(QTestState *from, const char *path)
+{
+    g_autofree char *uri = g_strdup_printf("unix:%s", path);
+    GByteArray *stream = g_byte_array_new();
+    int listener = stream_socket(path, true), fd;
+    uint8_t chunk[65536];
+    ssize_t got;
+
+    qtest_qmp_assert_success(from,
+        "{'execute':'migrate','arguments':{'uri':%s}}", uri);
+    fd = accept(listener, NULL, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    while ((got = read(fd, chunk, sizeof(chunk))) > 0) {
+        g_byte_array_append(stream, chunk, got);
+    }
+    g_assert_cmpint(got, ==, 0);
+    close(fd);
+    close(listener);
+    sgi_wait_migration(from, "completed");
+    sgi_wait_postmigrate(from);
+    return stream;
+}
+
+/* Where the second node's "sn1-node" section starts: after its processors. */
+static size_t second_node_section(const GByteArray *stream)
+{
+    static const uint8_t header[] = {
+        8, 's', 'n', '1', '-', 'n', 'o', 'd', 'e', 0, 0, 0, 1, 0, 0, 0, 2
+    };
+    size_t found = 0;
+
+    for (size_t i = 5; i + sizeof(header) <= stream->len; i++) {
+        if (!memcmp(stream->data + i, header, sizeof(header))) {
+            found = i - 5;
+        }
+    }
+    /* A full section: its type byte, a four-byte number, then the name. */
+    g_assert_cmpuint(found, >, 0);
+    g_assert_cmpuint(stream->data[found], ==, 0x04);
+    return found;
+}
+
+/*
+ * A start delay that runs out mid-stream must not reset loaded processors.
+ * A destination slower than the delay skips: the race was never reached.
+ */
+static void test_load_ignores_a_start_delay_mid_stream(void)
+{
+    g_autoptr(GError) error = NULL;
+    g_autofree char *dir = g_dir_make_tmp("sn1-owed-stream-XXXXXX", &error);
+    g_autofree char *capture = g_build_filename(dir, "capture.sock", NULL);
+    g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    g_autofree char *prom = NULL;
+    g_autofree char *quoted = NULL;
+    g_autofree char *delayed = g_strdup_printf("%s -global "
+        "sgi-sn1-node.x-test-start-delay-ms=1500", MACHINE_ARGS);
+    QTestState *from, *to;
+    GByteArray *stream;
+    SgiWait w;
+    size_t split;
+    int64_t armed;
+    uint64_t last;
+    bool raced;
+    int fd;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    g_assert_no_error(error);
+    from = counter_start(&prom, MACHINE_ARGS, PROM_SIZE);
+    quoted = g_shell_quote(prom);
+    to = qtest_initf("%s -bios %s -accel tcg,thread=multi -no-shutdown -S "
+                     "-incoming defer", delayed, quoted);
+    qtest_qmp_assert_success(from, "{'execute':'cont'}");
+    while (node_count(from, 2) < 3000000) {
+        g_usleep(10000);
+    }
+    stream = capture_stream(from, capture);
+    split = second_node_section(stream);
+    last = node_count(from, 2);
+
+    qtest_set_irq_in(to, "/machine/node1", "power", 0, 0);
+    qtest_set_irq_in(to, "/machine/node1", "power", 0, 1);
+    armed = g_get_monotonic_time();
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    fd = stream_socket(socket, false);
+    stream_send(fd, stream->data, split);
+    /* The processor's counter is loaded with its node's interface. */
+    sgi_wait_start(&w, "the destination to load the counting processor");
+    while (node_count(to, 2) != last) {
+        g_assert_true(sgi_wait_continue(&w, 10000));
+    }
+    /* Past the delay already: the timer ran before the load, no race. */
+    raced = g_get_monotonic_time() < armed + 1500 * 1000;
+    /* Let the delay run out with the stream still half sent. */
+    while (g_get_monotonic_time() < armed + 2 * G_USEC_PER_SEC) {
+        g_usleep(10000);
+    }
+    stream_send(fd, stream->data + split, stream->len - split);
+    close(fd);
+    sgi_wait_migration(to, "completed");
+    qtest_qmp_assert_success(to, "{'execute':'cont'}");
+    g_usleep(200 * 1000);
+    g_assert_cmpuint(node_count(to, 2), >=, last);
+    wait_count_advances(to, 2);
+    qtest_quit(to);
+    qtest_quit(from);
+    g_byte_array_unref(stream);
+    g_unlink(socket);
+    g_unlink(capture);
+    g_rmdir(dir);
+    g_assert_cmpint(unlink(prom), ==, 0);
+    if (!raced) {
+        g_test_skip("the start delay ran out before the processor loaded");
+    }
+}
+
 /*
  * The first node loses and regains its supply with the second running: only
  * the first is touched. Run on the accelerator qtest uses, where nothing
@@ -4764,6 +4917,8 @@ int main(int argc, char **argv)
                    test_reset_clears_an_owed_start);
     qtest_add_func("sn1/cross-node/load-clears-an-owed-start",
                    test_load_clears_an_owed_start);
+    qtest_add_func("sn1/cross-node/load-ignores-a-start-delay-mid-stream",
+                   test_load_ignores_a_start_delay_mid_stream);
     qtest_add_func("sn1/cross-node/node-power-halts-only-its-processors",
                    test_node_power_halts_only_its_processors);
     qtest_add_func("sn1/cross-node/node-power-stops-one-node",
