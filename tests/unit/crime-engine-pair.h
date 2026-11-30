@@ -24,6 +24,12 @@ typedef struct Pair {
     bool noisy;
     bool ram_at_end_only;           /* skip the per-write RAM compare */
     bool ignore_calls;              /* skip the host call order compare */
+    /*
+     * A refusal only the live engine makes: it makes no call and changes
+     * nothing, and the frozen engine is not run.
+     */
+    const char *live_only_reason;
+    unsigned live_only;
 } Pair;
 
 uint64_t pair_rng(Pair *p);

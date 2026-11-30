@@ -11,3 +11,4 @@ pub mod rational;
 #[cfg(test)]
 mod testing;
 pub mod texture;
+pub mod tiled;

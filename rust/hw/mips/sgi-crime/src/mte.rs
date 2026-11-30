@@ -5,6 +5,8 @@
 
 use std::ffi::{c_char, c_uint, c_void, CStr};
 
+use crate::tiled;
+
 pub const PARAMETERS: usize = 10;
 pub const LINEAR_TLB_WORDS: usize = 32;
 pub const CLIP_TLB_WORDS: usize = 4;
@@ -39,7 +41,7 @@ const BAD_CLIP_DESTINATION: &CStr = c"invalid CLIP destination";
 const CLIP_ALIASES: &CStr = c"CLIP destination aliases itself";
 const CLIP_WRITE_FAILED: &CStr = c"validated CLIP RAM write failed";
 /// The C engine aborts on these allocations; the port refuses instead.
-const OUT_OF_MEMORY: &CStr = c"host out of memory";
+pub(crate) const OUT_OF_MEMORY: &CStr = c"host out of memory";
 
 /// Mirror of `CrimeTransferState` in `include/hw/mips/sgi/crime-engine.h`.
 #[repr(C)]
@@ -218,7 +220,7 @@ fn translate<P: RamPort>(
     Some(out)
 }
 
-fn healthy_memory_notice<P: NoteSink>(port: &mut P, reported: &mut bool) {
+pub(crate) fn healthy_memory_notice<P: NoteSink>(port: &mut P, reported: &mut bool) {
     if !*reported {
         port.note(Note::HealthyMemory, [0; 3]);
         *reported = true;
@@ -388,33 +390,31 @@ fn linear<P: RamPort + NoteSink>(
     Ok(())
 }
 
-/// Start a transfer: parameter `index` becomes `value` (none changes if it is
-/// past the last) and the command runs. `Declined` is a tiled command.
+/// Start a transfer: parameter `index` becomes `value` (none changes if past the
+/// last) and the command runs; `render_tlb` holds the tiled translation words.
 pub fn commit<P: RamPort + NoteSink>(
     port: &mut P,
-    words: &mut TransferState,
+    (words, render_tlb): (&mut TransferState, &[u64; 192]),
     reported: &mut bool,
     legacy: bool,
     (index, value): (u32, u32),
-) -> Outcome {
+) -> Result<(), Refusal> {
     let mut p = words.parameter;
     if let Some(slot) = p.get_mut(index as usize) {
         *slot = value;
     }
     let dst = (p[0] >> 2) & 7;
     if legacy && dst < BUF_TEX {
-        return Outcome::Declined;
-    }
-    let result = if legacy && dst == BUF_CID {
-        let done = clip_clear(port, words, reported, &p);
-        if done.is_ok() {
-            publish(words, index, value);
-        }
-        done
+        tiled::commit(port, render_tlb, reported, &p)?;
+        publish(words, index, value);
+        Ok(())
+    } else if legacy && dst == BUF_CID {
+        clip_clear(port, words, reported, &p)?;
+        publish(words, index, value);
+        Ok(())
     } else {
         linear(port, words, reported, &p, (index, value))
-    };
-    result.map_or_else(Outcome::Stop, |()| Outcome::Ok)
+    }
 }
 
 /// Mirror of `CrimeEngineHost` in `include/hw/mips/sgi/crime-engine.h`.
@@ -481,12 +481,13 @@ pub enum CrimeOutcome {
 /// Run one transfer command. On `Stop`, `*reason` is a static string.
 ///
 /// # Safety
-/// `words` must point to a `CrimeTransferState`, `reported` to a `bool`,
-/// `host` to a valid `CrimeEngineHost` and `reason` to writable storage. The
-/// host callbacks must not touch `words`.
+/// `words` must point to a `CrimeTransferState`, `render_tlb` to 192 words,
+/// `reported` to a `bool`, `host` to a valid `CrimeEngineHost` and `reason` to
+/// writable storage. The host callbacks must not touch `words`.
 #[no_mangle]
 pub unsafe extern "C" fn sgi_crime_mte_commit(
     words: *mut TransferState,
+    render_tlb: *const u64,
     reported: *mut bool,
     legacy: bool,
     index: c_uint,
@@ -495,12 +496,18 @@ pub unsafe extern "C" fn sgi_crime_mte_commit(
     reason: *mut *const c_char,
 ) -> CrimeOutcome {
     // SAFETY: guaranteed by the caller.
-    let (words, reported, host) = unsafe { (&mut *words, &mut *reported, &*host) };
+    let (words, tlb, reported, host) =
+        unsafe { (&mut *words, &*render_tlb.cast(), &mut *reported, &*host) };
 
-    match commit(&mut CHost(host), words, reported, legacy, (index, value)) {
-        Outcome::Ok => CrimeOutcome::Ok,
-        Outcome::Declined => CrimeOutcome::Declined,
-        Outcome::Stop(why) => {
+    match commit(
+        &mut CHost(host),
+        (words, tlb),
+        reported,
+        legacy,
+        (index, value),
+    ) {
+        Ok(()) => CrimeOutcome::Ok,
+        Err(why) => {
             // SAFETY: as above.
             unsafe {
                 *reason = why.as_ptr();
@@ -548,10 +555,16 @@ mod tests {
         [mode, u32::MAX, 0, fill, src.0, src.1, dst.0, dst.1, 0, 0]
     }
 
+    /// Start a command with a write of `value` to parameter `index`.
+    fn start(b: &mut Board, w: &mut TransferState, legacy: bool, at: (u32, u32)) -> Outcome {
+        commit(b, (w, &[0; 192]), &mut false, legacy, at)
+            .map_or_else(Outcome::Stop, |()| Outcome::Ok)
+    }
+
     /// Load `p`, then start with a write of its parameter 7.
     fn go(b: &mut Board, w: &mut TransferState, legacy: bool, p: [u32; PARAMETERS]) -> Outcome {
         w.parameter = p;
-        commit(b, w, &mut false, legacy, (7, p[7]))
+        start(b, w, legacy, (7, p[7]))
     }
 
     fn stop(reason: &'static CStr) -> Outcome {
@@ -785,10 +798,7 @@ mod tests {
         b.fail_write_at = Some(0);
         w.parameter = params(COPY_A_TO_B, 0, (0, 0x3f), (0, 0));
 
-        assert_eq!(
-            commit(&mut b, &mut w, &mut false, false, (7, 0x3f)),
-            stop(WRITE_FAILED)
-        );
+        assert_eq!(start(&mut b, &mut w, false, (7, 0x3f)), stop(WRITE_FAILED));
         assert_eq!(w.parameter[7], 0);
     }
 
@@ -822,7 +832,7 @@ mod tests {
         w.parameter = p;
 
         assert_eq!(
-            commit(&mut b, &mut w, &mut false, false, (PARAMETERS as u32, 0)),
+            start(&mut b, &mut w, false, (PARAMETERS as u32, 0)),
             Outcome::Ok
         );
         assert_eq!(w.parameter, p);
@@ -898,16 +908,17 @@ mod tests {
     }
 
     #[test]
-    fn tiled_destinations_are_left_to_the_c_engine() {
+    fn tiled_destinations_run_only_for_the_legacy_profile() {
         let (mut b, mut w) = rig();
         for dst in 0..3 {
             let p = params(dst << 2 | 1, 0, (0, 0), (0, 3));
             w.parameter = p;
             let mut reported = false;
 
+            // The command is the tiled engine's: it refuses what the linear one would not.
             assert_eq!(
-                commit(&mut b, &mut w, &mut reported, true, (7, 3)),
-                Outcome::Declined
+                commit(&mut b, (&mut w, &[0; 192]), &mut reported, true, (7, 3)),
+                Err(c"unsupported tiled transfer")
             );
             assert!(w.parameter == p && !reported && b.notes.is_empty() && b.writes.is_empty());
         }
@@ -915,6 +926,28 @@ mod tests {
             go(&mut b, &mut w, false, params(0, 0, (0, 0), (0, 3))),
             stop(UNSUPPORTED_MODE)
         );
+    }
+
+    #[test]
+    fn a_tiled_fill_publishes_its_start_only_when_it_runs() {
+        let (mut b, mut w) = rig();
+        let mut tlb = [0u64; 192];
+        // Mode: 32-bit pixels into tiled bank 0. Bytes 0 to 3 of row 0.
+        w.parameter = [2 << 8, u32::MAX, 0, 0x01020304, 0, 0, 0, 0, 0, 1];
+
+        assert_eq!(
+            commit(&mut b, (&mut w, &tlb), &mut false, true, (7, 3 << 16)),
+            Err(c"invalid tiled mapping")
+        );
+        assert_eq!(w.parameter[7], 0);
+        tlb[0] = 0x8002 << 48;
+        assert_eq!(
+            commit(&mut b, (&mut w, &tlb), &mut false, true, (7, 3 << 16)),
+            Ok(())
+        );
+        assert_eq!(w.parameter[7], 3 << 16);
+        assert_eq!(b.writes.len(), 4);
+        assert_eq!(&b.ram[2 * 65536..2 * 65536 + 4], [1, 2, 3, 4]);
     }
 
     #[test]

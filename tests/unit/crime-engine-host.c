@@ -1,7 +1,29 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2026 James Braid */
 #include "qemu/osdep.h"
+#include "qemu/bitmap.h"
 #include "crime-engine-host.h"
+
+/* Dirty tracking granularity; untouched pages stay zero and are never read. */
+#define RAM_PAGE_SHIFT 12
+
+/*
+ * Anonymous mappings: pages cost nothing until written, and unlike calloc
+ * they ignore MALLOC_PERTURB_, which Meson sets and which touches every page.
+ */
+static uint8_t *ram_alloc(uint64_t size)
+{
+    uint64_t align;
+    void *p = qemu_anon_ram_alloc(size, &align, false, false);
+
+    g_assert(p);
+    return p;
+}
+
+static void ram_free(uint8_t *ram, uint64_t size)
+{
+    qemu_anon_ram_free(ram, size);
+}
 
 static const uint64_t windows[] = { 0, 0x40000000ULL, 0x80000000ULL };
 
@@ -66,6 +88,7 @@ static bool test_write(void *opaque, uint64_t bus, const void *data,
     }
     g_byte_array_append(h->bytes, data, length);
     g_array_append_val(h->writes, w);
+    crime_test_host_touch(h, id, length);
     memcpy(h->ram + id, data, length);
     return true;
 }
@@ -83,11 +106,91 @@ uint8_t *crime_test_host_ptr(CrimeTestHost *h, uint64_t bus, unsigned length)
 {
     uint64_t id;
 
-    return decode(h, bus, length, &id) ? h->ram + id : NULL;
+    if (!decode(h, bus, length, &id)) {
+        return NULL;
+    }
+    crime_test_host_touch(h, id, length);
+    return h->ram + id;
+}
+
+void crime_test_host_touch(CrimeTestHost *h, uint64_t offset, uint64_t length)
+{
+    if (length) {
+        bitmap_set(h->dirty, offset >> RAM_PAGE_SHIFT,
+                   ((offset + length - 1) >> RAM_PAGE_SHIFT) -
+                   (offset >> RAM_PAGE_SHIFT) + 1);
+    }
+}
+
+static bool dirty_pages_equal(CrimeTestHost *a, CrimeTestHost *b)
+{
+    unsigned long pages = DIV_ROUND_UP(a->size, 1UL << RAM_PAGE_SHIFT);
+
+    for (unsigned long p = find_first_bit(a->dirty, pages); p < pages;
+         p = find_next_bit(a->dirty, pages, p + 1)) {
+        uint64_t at = (uint64_t)p << RAM_PAGE_SHIFT;
+        uint64_t n = MIN(1ULL << RAM_PAGE_SHIFT, a->size - at);
+
+        if (memcmp(a->ram + at, b->ram + at, n)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool crime_test_host_ram_equal(CrimeTestHost *a, CrimeTestHost *b)
+{
+    return a->size == b->size && dirty_pages_equal(a, b) &&
+           dirty_pages_equal(b, a);
+}
+
+CrimeTestRamImage *crime_test_host_save_ram(CrimeTestHost *h)
+{
+    CrimeTestRamImage *img = g_new0(CrimeTestRamImage, 1);
+    unsigned long pages = DIV_ROUND_UP(h->size, 1UL << RAM_PAGE_SHIFT);
+
+    img->size = h->size;
+    img->data = ram_alloc(h->size);
+    img->dirty = bitmap_new(pages);
+    bitmap_copy(img->dirty, h->dirty, pages);
+    for (unsigned long p = find_first_bit(h->dirty, pages); p < pages;
+         p = find_next_bit(h->dirty, pages, p + 1)) {
+        uint64_t at = (uint64_t)p << RAM_PAGE_SHIFT;
+
+        memcpy(img->data + at, h->ram + at,
+               MIN(1ULL << RAM_PAGE_SHIFT, h->size - at));
+    }
+    return img;
+}
+
+void crime_test_host_load_ram(CrimeTestHost *h, const CrimeTestRamImage *img)
+{
+    unsigned long pages = DIV_ROUND_UP(h->size, 1UL << RAM_PAGE_SHIFT);
+    g_autofree unsigned long *both = bitmap_new(pages);
+
+    g_assert_cmpuint(img->size, ==, h->size);
+    bitmap_or(both, h->dirty, img->dirty, pages);
+    for (unsigned long p = find_first_bit(both, pages); p < pages;
+         p = find_next_bit(both, pages, p + 1)) {
+        uint64_t at = (uint64_t)p << RAM_PAGE_SHIFT;
+
+        memcpy(h->ram + at, img->data + at,
+               MIN(1ULL << RAM_PAGE_SHIFT, h->size - at));
+    }
+    bitmap_copy(h->dirty, both, pages);
+}
+
+void crime_test_ram_image_free(CrimeTestRamImage *img)
+{
+    ram_free(img->data, img->size);
+    g_free(img->dirty);
+    g_free(img);
 }
 
 void crime_test_host_init(CrimeTestHost *h, uint64_t size)
 {
+    uint8_t *ram = ram_alloc(size);
+
     *h = (CrimeTestHost) {
         .ops = {
             .opaque = h,
@@ -96,8 +199,9 @@ void crime_test_host_init(CrimeTestHost *h, uint64_t size)
             .write = test_write,
             .note = test_note,
         },
-        .ram = g_malloc0(size),
+        .ram = ram,
         .size = size,
+        .dirty = bitmap_new(DIV_ROUND_UP(size, 1UL << RAM_PAGE_SHIFT)),
         .writes = g_array_new(false, false, sizeof(CrimeTestWrite)),
         .bytes = g_byte_array_new(),
         .notes = g_array_new(false, false, sizeof(CrimeTestNote)),
@@ -108,7 +212,8 @@ void crime_test_host_init(CrimeTestHost *h, uint64_t size)
 
 void crime_test_host_free(CrimeTestHost *h)
 {
-    g_free(h->ram);
+    ram_free(h->ram, h->size);
+    g_free(h->dirty);
     g_array_free(h->writes, true);
     g_byte_array_free(h->bytes, true);
     g_array_free(h->notes, true);

@@ -1319,6 +1319,7 @@ tests/unit/test-crime-mte-replay.c
 tests/unit/test-crime-render-replay.c
 tests/unit/test-crime-gl-transfer-differential.c
 tests/unit/test-crime-plan-differential.c
+tests/unit/test-crime-tiled-differential.c
 hw/display/sgi/gl-select.c
 hw/display/sgi/head-guard.c
 hw/display/sgi/head-work.c
@@ -1482,6 +1483,7 @@ rust/hw/mips/sgi-crime/src/mte.rs
 rust/hw/mips/sgi-crime/src/plan.rs
 rust/hw/mips/sgi-crime/src/rational.rs
 rust/hw/mips/sgi-crime/src/texture.rs
+rust/hw/mips/sgi-crime/src/tiled.rs
 rust/hw/mips/sgi-crime/src/testing.rs
 rust/hw/misc/Kconfig
 rust/hw/misc/meson.build

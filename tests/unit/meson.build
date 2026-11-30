@@ -27,7 +27,7 @@ fork_unit_tests = [
   'test-sgi-gbe-scan', 'test-crime-texture-differential',
   'test-crime-engine-differential', 'test-crime-mte-replay',
   'test-crime-render-replay', 'test-crime-gl-transfer-differential',
-  'test-crime-plan-differential',
+  'test-crime-plan-differential', 'test-crime-tiled-differential',
   'test-sgi-video-source',
 ]
 
@@ -401,6 +401,12 @@ if have_rust and have_system
                                             '../../hw/mips/sgi/crime-engine.c',
                                             '../../fpu/softfloat.c',
                                             sgi_crime_dep],
+    'test-crime-tiled-differential': ['frozen_crime_engine.c',
+                                      'crime-engine-host.c',
+                                      'crime-engine-pair.c',
+                                      '../../hw/mips/sgi/crime-engine.c',
+                                      '../../fpu/softfloat.c',
+                                      sgi_crime_dep],
     'test-crime-plan-differential': ['frozen_crime_engine.c',
                                      'crime-engine-host.c',
                                      'crime-engine-pair.c',
@@ -430,7 +436,18 @@ unit_timeouts = {
   # About 70 tool runs, each writing a 16 MiB flash per node; with
   # --skip-fsync, 17-35 s on a loaded host.
   'test-sgi-machine-init': 120,
+  # The replays take 0.1 s (MTE) and 4 s (each render part) here, and about
+  # twice that on a slow CI runner; the limit leaves room for a loaded one.
+  'test-crime-mte-replay': 120,
+  'test-crime-render-replay': 120,
+  # 10 to 18 s on CI runners against the 30 s default.
+  'test-crime-engine-differential': 120,
+  'test-crime-tiled-differential': 120,
+  'test-crime-2d-differential': 120,
 }
+
+# Replays split by the shim's CRIME_REPLAY_SHARD, so each part fits its timeout.
+replay_shards = {'test-crime-render-replay': 2}
 
 slow_tests = {
   'test-aio-multithread' : 120,
@@ -489,16 +506,27 @@ foreach test_name, extra: tests
   exe = executable(test_name, src, genh, dependencies: deps,
                    link_args: test_link_args, c_args: test_c_args)
 
-  test(test_name, exe,
-       depends: test_deps.get(test_name, []),
-       env: test_env,
-       args: ['--tap', '-k'],
-       protocol: 'tap',
-       timeout: slow_tests.get(test_name, unit_timeouts.get(test_name, 30)),
-       priority: slow_tests.get(test_name, 30),
-       suite: ['unit'] +
-              (test_name in fork_unit_tests ? ['sgi', 'sgi-unit'] : []) +
-              (slow_tests.has_key(test_name) ? ['slow'] : []))
+  shards = replay_shards.get(test_name, 1)
+  foreach shard : range(shards)
+    shard_env = test_env
+    shard_name = test_name
+    if shards > 1
+      shard_env = {'G_TEST_SRCDIR': meson.current_source_dir(),
+                   'G_TEST_BUILDDIR': meson.current_build_dir(),
+                   'CRIME_REPLAY_SHARD': '@0@/@1@'.format(shard, shards)}
+      shard_name = '@0@-@1@of@2@'.format(test_name, shard + 1, shards)
+    endif
+    test(shard_name, exe,
+         depends: test_deps.get(test_name, []),
+         env: shard_env,
+         args: ['--tap', '-k'],
+         protocol: 'tap',
+         timeout: slow_tests.get(test_name, unit_timeouts.get(test_name, 30)),
+         priority: slow_tests.get(test_name, 30),
+         suite: ['unit'] +
+                (test_name in fork_unit_tests ? ['sgi', 'sgi-unit'] : []) +
+                (slow_tests.has_key(test_name) ? ['slow'] : []))
+  endforeach
 endforeach
 
 # Multi targets test

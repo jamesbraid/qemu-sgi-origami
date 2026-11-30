@@ -31,6 +31,7 @@ typedef struct CrimeTestHost {
     CrimeEngineHost ops;
     uint8_t *ram;
     uint64_t size;
+    unsigned long *dirty;               /* pages RAM may have written to */
     uint64_t block_start, block_end;    /* RAM offsets resolve refuses */
     GArray *writes;                     /* CrimeTestWrite */
     GByteArray *bytes;
@@ -44,8 +45,22 @@ typedef struct CrimeTestHost {
 
 void crime_test_host_init(CrimeTestHost *h, uint64_t size);
 void crime_test_host_free(CrimeTestHost *h);
-/* RAM behind a bus range, or NULL if the board decodes none there. */
+/* RAM behind a bus range, or NULL; the caller may write it, so it is marked. */
 uint8_t *crime_test_host_ptr(CrimeTestHost *h, uint64_t bus, unsigned length);
+/* A copy of RAM that holds only the pages written so far. */
+typedef struct CrimeTestRamImage {
+    uint8_t *data;
+    unsigned long *dirty;
+    uint64_t size;
+} CrimeTestRamImage;
+
+CrimeTestRamImage *crime_test_host_save_ram(CrimeTestHost *h);
+void crime_test_host_load_ram(CrimeTestHost *h, const CrimeTestRamImage *img);
+void crime_test_ram_image_free(CrimeTestRamImage *img);
+/* Mark RAM pages that code outside the host calls writes through ram. */
+void crime_test_host_touch(CrimeTestHost *h, uint64_t offset, uint64_t length);
+/* Whether two hosts' RAM match, reading only pages either may have written. */
+bool crime_test_host_ram_equal(CrimeTestHost *a, CrimeTestHost *b);
 /* Forget logged calls and counters, keep RAM and the block range. */
 void crime_test_host_clear_log(CrimeTestHost *h);
 

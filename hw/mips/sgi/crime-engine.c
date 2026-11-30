@@ -60,14 +60,6 @@ static void crime_note(CrimeEngine *s, CrimeNote note, uint64_t a, uint64_t b,
     s->host->note(s->host->opaque, note, a, b, c);
 }
 
-static void crime_healthy_memory_notice(CrimeEngine *s)
-{
-    if (!s->healthy_memory_reported) {
-        crime_note(s, CRIME_NOTE_HEALTHY_MEMORY, 0, 0, 0);
-        s->healthy_memory_reported = true;
-    }
-}
-
 static bool crime_transfer_parameter(unsigned offset, unsigned *index)
 {
     switch (offset) {
@@ -140,15 +132,10 @@ static bool crime_transfer_spans(CrimeEngine *s, unsigned bank,
     return true;
 }
 
-static MemTxResult crime_tiled_commit(CrimeEngine *s, hwaddr offset,
-                                       const uint32_t *parameter);
-
 static MemTxResult crime_transfer_commit(CrimeEngine *s, hwaddr offset,
                                           unsigned index, uint32_t value)
 {
-    uint32_t parameter[CRIME_TRANSFER_PARAMETERS];
     const char *reason = NULL;
-    MemTxResult result;
 
     QEMU_BUILD_BUG_ON(sizeof(CrimeTransferState) != 336);
     QEMU_BUILD_BUG_ON(offsetof(CrimeTransferState, parameter) != 256);
@@ -165,25 +152,13 @@ static MemTxResult crime_transfer_commit(CrimeEngine *s, hwaddr offset,
                       CRIME_NOTE_LINEAR_CLEAR_SUPPRESSED != 1 ||
                       CRIME_NOTE_GL_TRANSFER_RESERVED != 2);
 
-    switch (sgi_crime_mte_commit(&s->transfer, &s->healthy_memory_reported,
-                                 s->legacy_software, index, value, s->host,
-                                 &reason)) {
-    case CRIME_OUTCOME_OK:
+    if (sgi_crime_mte_commit(&s->transfer, s->render.tlb,
+                             &s->healthy_memory_reported, s->legacy_software,
+                             index, value, s->host, &reason) ==
+        CRIME_OUTCOME_OK) {
         return MEMTX_OK;
-    case CRIME_OUTCOME_STOP:
-        return crime_transfer_fail(s, offset, reason);
-    case CRIME_OUTCOME_DECLINED:
-        break;
     }
-    memcpy(parameter, s->transfer.parameter, sizeof(parameter));
-    if (index < CRIME_TRANSFER_PARAMETERS) {
-        parameter[index] = value;
-    }
-    result = crime_tiled_commit(s, offset, parameter);
-    if (result == MEMTX_OK && index < CRIME_TRANSFER_PARAMETERS) {
-        s->transfer.parameter[index] = value;
-    }
-    return result;
+    return crime_transfer_fail(s, offset, reason);
 }
 
 static bool crime_renderer_touches(hwaddr offset, unsigned size,
@@ -2646,121 +2621,6 @@ static MemTxResult crime_render_de_commit(CrimeEngine *s, hwaddr offset,
         crime_note(s, CRIME_NOTE_FRAGMENTS_SUPPRESSED,
                    geometry.opcode == 0 ? 0 : geometry.opcode == 1 ? 1 :
                    triangle ? 2 : 3, suppressed, 0);
-    }
-    return MEMTX_OK;
-}
-
-static void crime_render_record_tile(uint64_t *bases, bool *seen,
-                                      unsigned index, uint64_t identity,
-                                      unsigned x, unsigned y, bool *unique)
-{
-    uint64_t base = identity - (y % 128) * 512 - x % 512;
-
-    if (!seen[index]) {
-        for (unsigned i = 0; i < 256; i++) {
-            if (seen[i] && bases[i] == base) {
-                *unique = false;
-            }
-        }
-        seen[index] = true;
-        bases[index] = base;
-    } else if (bases[index] != base) {
-        *unique = false;
-    }
-}
-
-static MemTxResult crime_tiled_commit(CrimeEngine *s, hwaddr offset,
-                                       const uint32_t *p)
-{
-    unsigned mode = p[0], source_bank = (mode >> 5) & 7;
-    unsigned destination_bank = (mode >> 2) & 7;
-    bool copy = mode & 0x800, stipple = mode & 0x400;
-    bool overlap, unique = true;
-    unsigned depth = (mode >> 8) & 3, pixel_bytes = 1U << depth;
-    int dy = p[9] == 1 ? 1 : -1;
-    int dx0 = p[6] >> 16, dx1 = p[7] >> 16;
-    int dy0 = p[6] & 0xffff, dy1 = p[7] & 0xffff;
-    int sx0 = p[4] >> 16, sx1 = p[5] >> 16;
-    int sy0 = p[4] & 0xffff, sy1 = p[5] & 0xffff;
-    unsigned width, height, count = 0, enabled = 0;
-    uint64_t bases[256] = { 0 };
-    bool seen[256] = { false };
-    g_autofree CrimeRenderPixel *pixels = NULL;
-    const char *reason = NULL;
-
-    if ((mode & ~0xfffU) || depth == 3 || destination_bank >= 3 ||
-        (copy && (source_bank >= 3 || depth || stipple)) ||
-        (!copy && (depth != 2 || stipple) &&
-         (dx0 % pixel_bytes || (dx1 + 1) % pixel_bytes)) ||
-        (p[9] != 1 && (!copy || p[9] != UINT32_MAX)) ||
-        (copy && p[8] != p[9]) ||
-        dx0 >= 8192 || dx1 >= 8192 || dy0 >= 2048 || dy1 >= 2048 ||
-        dx1 < dx0 || (dy1 - dy0) * dy < 0) {
-        return crime_transfer_fail(s, offset, "unsupported tiled transfer");
-    }
-    width = dx1 - dx0 + 1;
-    height = abs(dy1 - dy0) + 1;
-    if (copy &&
-        (sx0 >= 8192 || sx1 >= 8192 || sy0 >= 2048 || sy1 >= 2048 ||
-         sx1 < sx0 || (sy1 - sy0) * dy < 0 ||
-         sx1 - sx0 + 1 != width || abs(sy1 - sy0) + 1 != height)) {
-        return crime_transfer_fail(s, offset, "invalid tiled source bounds");
-    }
-    pixels = g_new(CrimeRenderPixel, width * height);
-    for (unsigned row = 0; row < height; row++) {
-        unsigned y = dy0 + dy * (int)row;
-        unsigned sy = sy0 + dy * (int)row;
-
-        for (unsigned col = 0; col < width; col++) {
-            unsigned x = dx0 + col, sx = sx0 + col;
-            CrimeRenderPixel *pixel = &pixels[count++];
-
-            pixel->mask = 0xff;
-            pixel->color = (p[3] >> (8 * (3 - (x & 3)))) & 0xff;
-            if (crime_framebuffer_translate(s, destination_bank, x, y, 1,
-                                            &pixel->destination,
-                                            &pixel->destination_id) !=
-                CRIME_RENDER_MAPPED ||
-                (copy &&
-                 crime_framebuffer_translate(s, source_bank, sx, sy, 1,
-                                             &pixel->source,
-                                             &pixel->source_id) !=
-                 CRIME_RENDER_MAPPED)) {
-                return crime_transfer_fail(s, offset, "invalid tiled mapping");
-            }
-            if (copy && source_bank == destination_bank) {
-                crime_render_record_tile(bases, seen, (y / 128) * 16 + x / 512,
-                                           pixel->destination_id,
-                                           x, y, &unique);
-                crime_render_record_tile(bases, seen,
-                                           (sy / 128) * 16 + sx / 512,
-                                           pixel->source_id, sx, sy, &unique);
-            }
-        }
-    }
-    if (!sgi_crime_plan_validate(pixels, count, 1, copy, &overlap) ||
-        (overlap && (source_bank != destination_bank ||
-                     sx0 != dx0 || sx1 != dx1 || !unique))) {
-        return crime_transfer_fail(s, offset,
-                                   "unsupported tiled alias or overlap");
-    }
-    if ((mode & 1) || (copy && (mode & 2))) {
-        crime_healthy_memory_notice(s);
-    }
-    /* A disabled byte still participates in full-rectangle preflight. */
-    for (unsigned i = 0; i < count; i++) {
-        unsigned x = dx0 + i % width;
-
-        unsigned bit = ((x - (dx0 & ~31U)) / pixel_bytes) & 31;
-
-        if ((p[1] & (0x80000000U >> (x & 31))) &&
-            (!stipple || (p[2] & (0x80000000U >> bit)))) {
-            pixels[enabled++] = pixels[i];
-        }
-    }
-    if (sgi_crime_plan_execute(pixels, enabled, 1, copy, 3, false, s->host,
-                               &reason) != CRIME_OUTCOME_OK) {
-        return crime_transfer_fail(s, offset, reason);
     }
     return MEMTX_OK;
 }
