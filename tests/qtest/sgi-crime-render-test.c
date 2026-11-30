@@ -8161,7 +8161,7 @@ static void test_alpha_admission(void)
     QTestState *s = start_indexed_state();
     const uint32_t bad_alpha[] = {
         0x880, 0x980, 0xa80, 0xb80, 0xc80, 0xd80, 0xe80, 0xf80,
-        0x1000, 0x80000000, UINT32_MAX,
+        0x1800, 0x80000800, UINT32_MAX,
     };
     const uint32_t bad_modes[] = { 0, 0x124, 0x200, 0x224, 0x229, 0x1028 };
 
@@ -8369,9 +8369,17 @@ static void test_alpha_state(void)
 
 static void test_alpha_migration(void)
 {
-    const uint32_t values[] = { 0x280, 0, UINT32_MAX, 0xa5b6c7d8 };
+    uint32_t values[27] = {
+        0x280, 0, UINT32_MAX, 0xa5b6c7d8,
+        0x000004a9, 0x208ea4a9, 0xfffff4a9,
+    };
+    unsigned count = 7;
 
-    for (unsigned i = 0; i < ARRAY_SIZE(values); i++) {
+    for (unsigned bit = 12; bit < 32; bit++) {
+        values[count++] = 0x4a9 | (1U << bit);
+    }
+    g_assert_cmpuint(count, ==, ARRAY_SIZE(values));
+    for (unsigned i = 0; i < count; i++) {
         g_autofree char *dir =
             g_dir_make_tmp("crime-alpha-migrate-XXXXXX", NULL);
         g_autofree char *sock = g_build_filename(dir, "migration.sock", NULL);
@@ -8380,7 +8388,9 @@ static void test_alpha_migration(void)
         QTestState *from = start();
         QTestState *to = start_options("-incoming defer");
         Shape c = alpha_shape();
-        g_autofree uint32_t *expected = alpha_expected(&c, i != 1);
+        bool invalid_function = ((values[i] >> 8) & 15) > 7;
+        g_autofree uint32_t *expected = alpha_expected(
+            &c, invalid_function || i == 0 || i == 3);
         g_autofree uint32_t *unchanged = alpha_expected(&c, false);
 
         alpha_prepare(from, &c, values[i]);
@@ -8391,13 +8401,13 @@ static void test_alpha_migration(void)
         g_assert_cmphex(qtest_readl(to, ALPHA_STATE), ==, values[i]);
         g_assert_cmphex(qtest_readl(to, DE + 0x18), ==, c.draw);
         shape_memory(to, &c, unchanged);
-        if (i >= 2) {
+        if (invalid_function) {
             alpha_failure(to, &c, path, DE + 0x9f0, 0, 4);
             qtest_writel(to, DE + 0x18, c.draw & ~ALPHA_ENABLE);
         }
         g_assert_cmpint(memtx_writel(to, DE + 0x9f0, 0), ==, MEMTX_OK);
         shape_memory(to, &c, expected);
-        qtest_readl(to, ALPHA_STATE);
+        g_assert_cmphex(qtest_readl(to, ALPHA_STATE), ==, values[i]);
         qtest_writel(to, DE + 0x1f0, 0x87654321);
         qtest_writel(to, DE + 0x1f8, 0);
         assert_idle(to);
@@ -13933,11 +13943,17 @@ static void test_texture_output_order(void)
 static void test_texture_alpha_composition(void)
 {
     static const struct {
-        uint32_t foreground, texture;
+        uint32_t foreground, texture, alpha_test;
         bool pass;
     } cases[] = {
-        { 0x13579b80, 0x2468ac20, false },
-        { 0x13579b20, 0x97531b80, true },
+        { 0x13579bf0, 0x2468aca9, 0x000004a9, false },
+        { 0x13579b20, 0x97531baa, 0x000004a9, true },
+        { 0x13579bf0, 0x2468aca9, 0x000014a9, false },
+        { 0x13579b20, 0x97531baa, 0x000014a9, true },
+        { 0x13579bf0, 0x2468aca9, 0x208ea4a9, false },
+        { 0x13579b20, 0x97531baa, 0x208ea4a9, true },
+        { 0x13579bf0, 0x2468aca9, 0xfffff4a9, false },
+        { 0x13579b20, 0x97531baa, 0xfffff4a9, true },
     };
     QTestState *s = start_indexed_state();
 
@@ -13954,15 +13970,37 @@ static void test_texture_alpha_composition(void)
         texture_constant(s);
         qtest_writel(s, 0xafc00, cases[n].texture);
         qtest_writel(s, DE + 0x18, TRIANGLE_DRAW | 0x8000 | 0x800);
-        qtest_writel(s, DE + 0x198, 0x440);
+        qtest_writel(s, DE + 0x198, cases[n].alpha_test);
+        g_assert_cmphex(qtest_readl(s, DE + 0x198), ==, cases[n].alpha_test);
         qtest_writel(s, DE + 0xd0, cases[n].foreground);
         g_assert_cmpint(memtx_writel(s, DE + 0x8d0, TRIANGLE_COLOR), ==,
                         MEMTX_OK);
         triangle_pixels(s, &c, rows, cases[n].texture, 3, UINT32_MAX);
+        g_assert_cmphex(qtest_readl(s, DE + 0x198), ==, cases[n].alpha_test);
     }
     qtest_quit(s);
 
-    for (unsigned invalid = 0; invalid < 4; invalid++) {
+    static const struct {
+        uint32_t mode, draw, alpha_test;
+        bool invalid_texture;
+    } invalid[] = {
+        { 0x224, TRIANGLE_DRAW | 0x8000 | 0x800, 0x4a9, false },
+        { 0x228, TRIANGLE_DRAW | 0x8000 | 0x800, 0xfffff8a9, false },
+        { 0x228, TRIANGLE_DRAW | 0x800, 0x4a9, false },
+        { 0x228, TRIANGLE_DRAW | 0x8000 | 0x800 | 0x400, 0x4a9, false },
+        { 0x227, TRIANGLE_DRAW | 0x8000 | 0x800, 0xfffff8a9, false },
+        { 0x227, TRIANGLE_DRAW | 0x8000 | 0x800 | 0x400, 0x4a9, false },
+        { 0x227, TRIANGLE_DRAW | 0x8000 | 0x800 | 4, 0x4a9, false },
+        { 0x227, TRIANGLE_DRAW | 0x8000 | 0x800 | 2, 0x4a9, false },
+        { 0x226, TRIANGLE_DRAW | 0x8000 | 0x800, 0xfffff8a9, false },
+        { 0x226, TRIANGLE_DRAW | 0x8000 | 0x800 | 0x400, 0x4a9, false },
+        { 0x226, TRIANGLE_DRAW | 0x8000 | 0x800 | 4, 0x4a9, false },
+        { 0x226, TRIANGLE_DRAW | 0x8000 | 0x800 | 2, 0x4a9, false },
+        { 0x228, TRIANGLE_DRAW | 0x8000 | 0x800, 0xfffff4a9, true },
+        { 0x226, TRIANGLE_DRAW | 0x8000 | 0x800, 0xfffff4a9, true },
+    };
+
+    for (unsigned n = 0; n < ARRAY_SIZE(invalid); n++) {
         g_autofree char *dir =
             g_dir_make_tmp("crime-texture-alpha-fail-XXXXXX", NULL);
         g_autofree char *path = g_build_filename(dir, "state", NULL);
@@ -13971,17 +14009,186 @@ static void test_texture_alpha_composition(void)
 
         triangle_vertices(failed, triangle_integer, NULL, true);
         texture_constant(failed);
-        qtest_writel(failed, DE + 0x18, invalid == 2 ?
-                     TRIANGLE_DRAW | 0x800 :
-                     TRIANGLE_DRAW | 0x8000 | 0x800 |
-                     (invalid == 3 ? 0x400 : 0));
-        qtest_writel(failed, DE + 0x198, invalid == 1 ? 0x208ea4a9 : 0x440);
-        qtest_writel(failed, DE + 8, invalid == 0 ? 0x227 : 0x228);
+        qtest_writel(failed, DE + 8, invalid[n].mode);
+        qtest_writel(failed, DE + 0x18, invalid[n].draw);
+        qtest_writel(failed, DE + 0x198, invalid[n].alpha_test);
+        if (invalid[n].invalid_texture) {
+            qtest_writeq(failed, RE + 0x1600 + (93 / 4) * 8, 0);
+        }
         pipeline_failure(failed, &c, path, DE + 0x8d0, TRIANGLE_COLOR, 4);
         qtest_quit(failed);
         g_unlink(path);
         g_rmdir(dir);
     }
+}
+
+static void texture_alpha_split_draw(QTestState *s, unsigned mode,
+                                     uint32_t foreground,
+                                     uint32_t texture, uint32_t alpha_test,
+                                     unsigned draw, bool pass,
+                                     bool invalid_destination)
+{
+    Shape c = triangle_prepare(s, 0, 0, 0);
+    uint32_t expected[64];
+
+    c.old = 0x5a3c9696;
+    shape_memory(s, &c, NULL);
+    triangle_vertices(s, triangle_integer, NULL, true);
+    texture_constant(s);
+    qtest_writel(s, 0xafc00, texture);
+    qtest_writel(s, DE + 8, mode);
+    qtest_writel(s, DE + 0x18, draw);
+    qtest_writel(s, DE + 0x198, alpha_test);
+    qtest_writel(s, DE + 0x1a8, 0x45);
+    qtest_writel(s, DE + 0xd0, foreground);
+    g_assert_cmphex(qtest_readl(s, DE + 0x198), ==, alpha_test);
+    if (invalid_destination) {
+        tile(s, 0, 0, 0x7fff);
+    }
+    for (unsigned y = 0; y < 8; y++) {
+        for (unsigned x = 0; x < 8; x++) {
+            if (pass && (triangle_ten[y] & (1U << x))) {
+                expected[8 * y + x] = pipeline_reference(
+                    mode, texture, c.old, 0, 3, draw,
+                    3, UINT32_MAX, x, y);
+            } else {
+                expected[8 * y + x] = c.old;
+            }
+        }
+    }
+    g_assert_cmpint(memtx_writel(s, DE + 0x8d0, TRIANGLE_COLOR), ==,
+                    MEMTX_OK);
+    shape_memory(s, &c, expected);
+    g_assert_cmphex(qtest_readl(s, DE + 0x198), ==, alpha_test);
+    g_assert_cmphex(qtest_readl(s, DE + 0x1a8), ==, 0x45);
+    for (unsigned y = 0; y < 8; y++) {
+        for (unsigned x = 0; x < 8; x++) {
+            uint32_t pixel = pixel_read(s, pixel_address(0, x, y, 4), 4);
+
+            uint32_t selected = mode == 0x226 ? pixel & 0xffff : pixel >> 16;
+            uint32_t sibling = mode == 0x226 ? pixel >> 16 : pixel & 0xffff;
+            uint32_t expected_sibling = mode == 0x226 ?
+                                        c.old >> 16 : c.old & 0xffff;
+
+            g_assert_cmphex(sibling, ==, expected_sibling);
+            if (pass && (triangle_ten[y] & (1U << x))) {
+                g_assert_cmphex(selected >> 15, ==, (texture & 0xff) >= 0x80);
+            }
+        }
+    }
+}
+
+static void test_texture_alpha_split(void)
+{
+    static const unsigned modes[] = { 0x226, 0x227 };
+    static const struct {
+        uint32_t foreground, texture;
+        bool pass, dither, invalid_destination;
+    } cases[] = {
+        { 0x13579bf0, 0x2468ac20, false, true, true },
+        { 0x13579b20, 0x97531b80, true, false, false },
+        { 0x13579b20, 0x97531b80, true, true, false },
+        { 0x13579b20, 0xa1b2c341, true, false, false },
+        { 0x13579b20, 0xa1b2c341, true, true, false },
+    };
+    QTestState *s = start_indexed_state();
+
+    for (unsigned m = 0; m < ARRAY_SIZE(modes); m++) {
+        for (unsigned n = 0; n < ARRAY_SIZE(cases); n++) {
+            unsigned draw = TRIANGLE_DRAW | 0x8000 | 0x800;
+
+            if (cases[n].dither) {
+                draw |= 0x100;
+            }
+            texture_alpha_split_draw(s, modes[m], cases[n].foreground,
+                cases[n].texture, 0x440, draw, cases[n].pass,
+                cases[n].invalid_destination);
+        }
+    }
+
+    /* Zero, each reserved bit, the observed mask and all high bits. */
+    for (unsigned m = 0; m < ARRAY_SIZE(modes); m++) {
+        for (unsigned pattern = 0; pattern < 23; pattern++) {
+            uint32_t alpha_test;
+
+            if (!pattern) {
+                alpha_test = 0x4a9;
+            } else if (pattern <= 20) {
+                alpha_test = 0x4a9 | (1U << (11 + pattern));
+            } else if (pattern == 21) {
+                alpha_test = 0x208ea4a9;
+            } else {
+                alpha_test = 0xfffff4a9;
+            }
+            for (unsigned pass = 0; pass < 2; pass++) {
+                uint32_t texture = pass ? 0x97531baa : 0x2468aca9;
+                uint32_t foreground = pass ? 0x13579b20 : 0x13579bf0;
+                unsigned draw = TRIANGLE_DRAW | 0x8000 | 0x800;
+
+                if ((pattern + pass) & 1) {
+                    draw |= 0x100;
+                }
+                texture_alpha_split_draw(s, modes[m], foreground, texture,
+                                         alpha_test, draw, pass, false);
+            }
+        }
+    }
+
+    /* Dithered output still ignores AlphaTest when its enable bit is clear. */
+    for (unsigned m = 0; m < ARRAY_SIZE(modes); m++) {
+        texture_alpha_split_draw(s, modes[m], 0x13579b20, 0x97531b80,
+            0x208ea4a9, TRIANGLE_DRAW | 0x8000 | 0x100, true, false);
+    }
+
+    for (unsigned m = 0; m < ARRAY_SIZE(modes); m++) {
+        for (unsigned function = 8; function < 16; function++) {
+            for (unsigned reserved = 0; reserved < 2; reserved++) {
+                g_autofree char *dir =
+                    g_dir_make_tmp("crime-texture-alpha-split-fail-XXXXXX",
+                                   NULL);
+                g_autofree char *path = g_build_filename(dir, "state", NULL);
+                Shape c = triangle_prepare(s, 0, 0, 0);
+                uint32_t high = reserved ? 0xfffff000 : 0;
+
+                c.old = 0x5a3c9696;
+                shape_memory(s, &c, NULL);
+                triangle_vertices(s, triangle_integer, NULL, true);
+                texture_constant(s);
+                qtest_writel(s, 0xafc00, 0x97531baa);
+                qtest_writel(s, DE + 8, modes[m]);
+                qtest_writel(s, DE + 0x18,
+                             TRIANGLE_DRAW | 0x8000 | 0x800 | 0x100);
+                qtest_writel(s, DE + 0x198, high | function << 8 | 0xa9);
+                pipeline_failure(s, &c, path, DE + 0x8d0, TRIANGLE_COLOR, 4);
+                g_unlink(path);
+                g_rmdir(dir);
+            }
+        }
+    }
+
+    /* Alpha cannot hide a required texture mapping fault. */
+    for (unsigned m = 0; m < ARRAY_SIZE(modes); m++) {
+        g_autofree char *dir =
+            g_dir_make_tmp("crime-texture-alpha-split-fail-XXXXXX", NULL);
+        g_autofree char *path = g_build_filename(dir, "state", NULL);
+        Shape c = triangle_prepare(s, 0, 0, 0);
+
+        c.old = 0x5a3c9696;
+        shape_memory(s, &c, NULL);
+        triangle_vertices(s, triangle_integer, NULL, true);
+        texture_constant(s);
+        qtest_writel(s, 0xafc00, 0x2468aca9);
+        qtest_writel(s, DE + 8, modes[m]);
+        qtest_writel(s, DE + 0x18, TRIANGLE_DRAW | 0x8000 | 0x800);
+        qtest_writel(s, DE + 0x198, 0xfffff4a9);
+        qtest_writel(s, DE + 0x1a8, 0x45);
+        qtest_writel(s, DE + 0xd0, 0x13579bf0);
+        qtest_writeq(s, RE + 0x1600 + (93 / 4) * 8, 0);
+        pipeline_failure(s, &c, path, DE + 0x8d0, TRIANGLE_COLOR, 4);
+        g_unlink(path);
+        g_rmdir(dir);
+    }
+    qtest_quit(s);
 }
 
 static void test_texture_anchor(void)
@@ -17681,7 +17888,7 @@ static void test_gl_rectangle_failures(void)
             qtest_writel(s, DE + 0x198, 0x800);
             break;
         case 17:
-            qtest_writel(s, DE + 0x198, 0x1000);
+            qtest_writel(s, DE + 0x198, 0x1800);
             break;
         case 18:
             qtest_writeq(s, DE + 0x1c8, (INT64_C(1) << 36) + 1);
@@ -18414,7 +18621,7 @@ static void test_gl_point_failures(gconstpointer selection)
         { 0x48, 8, 0x0002000200010003ULL },
         { 0x1a8, 4, 0x500 }, { 0x1a8, 4, 0xd0 },
         { 0x1a8, 4, 0xc }, { 0x1a8, 4, 0x1000 },
-        { 0x198, 4, 0x800 }, { 0x198, 4, 0x1000 },
+        { 0x198, 4, 0x800 }, { 0x198, 4, 0x1800 },
         { 0x1c8, 8, (UINT64_C(1) << 36) + 1 },
         { 0x1c8, 8, -(UINT64_C(1) << 36) - 1 },
         { 0x1d0, 8, 1 }, { 0x1d8, 8, UINT64_MAX },
@@ -19080,7 +19287,7 @@ static void test_gl_point_coordinate_failures(gconstpointer selection)
         { 0x48, 8, 0x0002000200010003ULL },
         { 0x1a8, 4, 0x500 }, { 0x1a8, 4, 0xd0 },
         { 0x1a8, 4, 0xc }, { 0x1a8, 4, 0x1000 },
-        { 0x198, 4, 0x800 }, { 0x198, 4, 0x1000 },
+        { 0x198, 4, 0x800 }, { 0x198, 4, 0x1800 },
         { 0x1c8, 8, (UINT64_C(1) << 36) + 1 },
         { 0x1c8, 8, -(UINT64_C(1) << 36) - 1 },
         { 0x1d0, 8, 1 }, { 0x1d8, 8, UINT64_MAX },
@@ -21441,7 +21648,7 @@ static void test_gl_stipple_span_failures(gconstpointer selection)
         { 8, 4, 0x200 }, { 0x60, 4, 0 }, { 0x60, 4, 0x01000000 },
         { 0x1a8, 4, 0x500 }, { 0x1a8, 4, 0xd0 },
         { 0x1a8, 4, 0xc }, { 0x1a8, 4, 0x1000 },
-        { 0x198, 4, 0x800 }, { 0x198, 4, 0x1000 },
+        { 0x198, 4, 0x800 }, { 0x198, 4, 0x1800 },
         { 0x1c8, 8, (UINT64_C(1) << 36) + 1 },
         { 0x1c8, 8, -(UINT64_C(1) << 36) - 1 },
         { 0x1d0, 8, 1 }, { 0x1d8, 8, UINT64_MAX },
@@ -23179,6 +23386,8 @@ int main(int argc, char **argv)
              test_texture_output_order);
     add_case("sgi/crime/render/texture/alpha-composition",
              test_texture_alpha_composition);
+    add_case("sgi/crime/render/texture/alpha-split",
+             test_texture_alpha_split);
     add_case("sgi/crime/render/texture/anchor", test_texture_anchor);
     add_case("sgi/crime/render/texture/migration", test_texture_migration);
     add_case("sgi/crime/render/texture/border-components",
