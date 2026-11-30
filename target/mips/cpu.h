@@ -1598,6 +1598,12 @@ struct ArchCPU {
     uint32_t r5000_ep;
     /* Load-time receipt marker, not guest or migrated state. */
     bool r5000_modes_loaded;
+    /* Required RM7000A Config inputs; UINT32_MAX denotes an absent input. */
+    uint32_t rm7000a_ep;
+    uint32_t rm7000a_se;
+    uint32_t rm7000a_te;
+    uint32_t rm7000a_si;
+    bool rm7000a_modes_loaded;
     /*
      * Where an uncached or uncached-accelerated reference resolves when a
      * board links one: a second address space, selected by the

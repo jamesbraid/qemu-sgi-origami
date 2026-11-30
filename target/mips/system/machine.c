@@ -3,6 +3,7 @@
 #include "cpu.h"
 #include "internal.h"
 #include "r5000.h"
+#include "rm7000a.h"
 #include "migration/cpu.h"
 #include "migration/qemu-file-types.h"
 #include "fpu_helper.h"
@@ -44,6 +45,7 @@ static int cpu_pre_load(void *opaque)
     MIPSCPU *cpu = opaque;
 
     cpu->r5000_modes_loaded = false;
+    cpu->rm7000a_modes_loaded = false;
     cpu->env.timer_adjacent_pending = false;
     /*
      * The Count-sample window is deliberately not migrated: the virtual
@@ -62,6 +64,9 @@ static int cpu_post_load(void *opaque, int version_id)
     CPUMIPSState *env = &cpu->env;
 
     if (mips_r5000_cpu_post_load(cpu)) {
+        return -EINVAL;
+    }
+    if (mips_rm7000a_cpu_post_load(cpu)) {
         return -EINVAL;
     }
     if (mips_r10k_profile_post_load(cpu)) {
@@ -443,6 +448,40 @@ static const VMStateDescription mips_vmstate_r5000_modes = {
     },
 };
 
+static bool mips_rm7000a_modes_needed(void *opaque)
+{
+    MIPSCPU *cpu = opaque;
+
+    return !strcmp(cpu->env.cpu_model->name, "RM7000A");
+}
+
+static int mips_rm7000a_modes_pre_load(void *opaque)
+{
+    return mips_rm7000a_modes_needed(opaque) ? 0 : -EINVAL;
+}
+
+static int mips_rm7000a_modes_post_load(void *opaque, int version_id)
+{
+    MIPS_CPU(opaque)->rm7000a_modes_loaded = true;
+    return 0;
+}
+
+static const VMStateDescription mips_vmstate_rm7000a_modes = {
+    .name = "cpu/rm7000a-modes",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = mips_rm7000a_modes_needed,
+    .pre_load = mips_rm7000a_modes_pre_load,
+    .post_load = mips_rm7000a_modes_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_EQUAL(rm7000a_ep, MIPSCPU),
+        VMSTATE_UINT32_EQUAL(rm7000a_se, MIPSCPU),
+        VMSTATE_UINT32_EQUAL(rm7000a_te, MIPSCPU),
+        VMSTATE_UINT32_EQUAL(rm7000a_si, MIPSCPU),
+        VMSTATE_END_OF_LIST()
+    },
+};
+
 static bool mips_nmi_needed(void *opaque)
 {
     MIPSCPU *cpu = opaque;
@@ -729,6 +768,7 @@ const VMStateDescription vmstate_mips_cpu = {
         &mips_vmstate_r10k_syndrome,
         &mips_vmstate_nmi,
         &mips_vmstate_r5000_modes,
+        &mips_vmstate_rm7000a_modes,
         &mips_vmstate_timer,
         &mips_vmstate_timer_adjacent,
         &mips_vmstate_timer_ip7,

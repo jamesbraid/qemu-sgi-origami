@@ -657,6 +657,44 @@ const mips_def_t mips_defs[] =
     },
     {
         /*
+         * Bounded functional RM7000A. EP, SE, TE and SI must come from the
+         * caller; caches are coherent RAM with no diagnostic arrays.
+         */
+        .name = "RM7000A",
+        .CP0_PRid = 0x00002733,
+        .CP0_Config0 = (2 << 9) | (2 << 6) | (1 << 5) | (1 << 4) | 3,
+        .CP0_Config0_rw_bitmask = 0x0000100f,
+        /* Internal feature metadata: Config1 is not an RM7000A register. */
+        .CP0_Config1 = (1 << CP0C1_FP) | (47 << CP0C1_MMU),
+        .CP0_PageMask_rw_bitmask = 0x01FFE000,
+        .CP0_LLAddr_rw_bitmask = 0xFFFFFFFF,
+        .CP0_LLAddr_shift = 4,
+        .SYNCI_Step = 32,
+        .CCRes = 2,
+        /* Status is "unchanged from the RM5200 family": the R5000 mask. */
+        .CP0_Status_rw_bitmask = 0xF653FFFF,
+        .CP1_fcr0 = 0x00002720,
+        .CP1_fcr31_rw_bitmask = 0xFF83FFFF,
+        .SEGBITS = 40,
+        .PABITS = 36,
+        .insn_flags = CPU_MIPS4,
+        .cfg = {
+            .warm_reset_preserves_registers = true,
+            .soft_reset_preserves_watch = true,
+            .watch_has_no_chain = true,
+            .pamask_full_at_reset = true,
+            .lladdr_includes_page_offset = true,
+            .sx_gates_supervisor_64_bit = true,
+            .kseg0_uses_config = true,
+            .xx_gates_cop1x_user_only = true,
+            .xx_gates_mips4 = true,
+            /* Cause IV (bit 24) and IP15:8 are not modelled. */
+            .cause_rw_bitmask = 0x00000300,
+        },
+        .mmu_type = MMU_TYPE_R4000,
+    },
+    {
+        /*
          * The Origin 200 model uses this R10000. Config0 uses the processor's
          * own layout, whose bits 24..0 come from the reset mode bits the board
          * drives. On the Origin 200 machine the board does drive
