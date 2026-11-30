@@ -9144,14 +9144,15 @@ static void test_o2plus_configuration(void)
         const char *card[] = {
             qtest_qemu_binary(NULL), "-M", t.machine, "-cpu", O2PLUS_CPU,
             "-m", "1G", "-nodefaults", "-display", "none", "-S", "-qmp",
-            "stdio", "-device", "e1000,bus=mace.0,addr=3", NULL,
+            "stdio", "-device",
+            "pci-bridge,chassis_nr=1,bus=mace.0,addr=3", NULL,
         };
 
         assert_o2_banked_rejected(fixture, "1G", "-cpu", O2PLUS_CPU,
                                   "Property 'o2plus-machine.register-test-"
                                   "profile' not found");
         assert_qtest_launch_rejected(card,
-                                     "does not support attached PCI devices");
+                                     "one PCI option card at device 3");
     }
     o2_product_cleanup(&t);
 }
@@ -9768,8 +9769,8 @@ static void test_product_configuration(void)
                               "R10000,reset-mode=0x198603",
                               "rejects CPU reset-mode");
     assert_o2_banked_rejected(t.machine, "1G", "-device",
-                              "e1000,bus=mace.0,addr=3",
-                              "does not support attached PCI devices");
+                              "pci-bridge,chassis_nr=1,bus=mace.0,addr=3",
+                              "one PCI option card at device 3");
     for (unsigned i = 0; i < ARRAY_SIZE(diagnostic); i++) {
         g_autofree char *machine = g_strdup_printf("%s,%s", t.machine,
                                                    diagnostic[i]);
@@ -9823,6 +9824,233 @@ static void test_product_configuration(void)
     migrate = qtest_qmp(qts,
         "{'execute':'migrate','arguments':{'uri':'file:/dev/null'}}");
     g_assert_nonnull(qdict_get_qdict(migrate, "error"));
+    qtest_quit(qts);
+    o2_product_cleanup(&t);
+}
+
+/* The card's I/O BAR at PCI port 0x1000, MMIO BAR at 0x80002000. */
+#define OPTION_IO_PORT 0x1000
+#define OPTION_MMIO 0x2000
+#define OPTION_CARD "lsi53c810,bus=mace.0,addr=3,id=card"
+
+static QTestState *o2_option_start(O2ProductTest *t, const char *card)
+{
+    return qtest_initf(MEMTX_TEST_DEVICE "-M %s -cpu R10000 -nodefaults "
+                       "-accel tcg,thread=single -S -device %s",
+                       t->machine, card);
+}
+
+static uint64_t o2_option_reg(unsigned reg)
+{
+    return o2_storage_pio(AIC_PCI_VIEW + OPTION_MMIO + reg);
+}
+
+static void o2_option_configure(QTestState *qts)
+{
+    o2_aic_config_write(qts, 3, 0x10, OPTION_IO_PORT | 1);
+    o2_aic_config_write(qts, 3, 0x14, 0x80000000 + OPTION_MMIO);
+    o2_aic_config_write(qts, 3, 0x18, 0x80004000);
+    o2_aic_config_write(qts, 3, 4, 7);
+}
+
+static void put_le32(uint8_t *p, uint32_t v)
+{
+    p[0] = v;
+    p[1] = v >> 8;
+    p[2] = v >> 16;
+    p[3] = v >> 24;
+}
+
+/* Writing the last DSP byte starts the card's SCRIPTS at @script. */
+static void o2_option_run(QTestState *qts, uint32_t script)
+{
+    for (unsigned i = 0; i < 4; i++) {
+        qtest_writeb(qts, o2_option_reg(0x2c + i), script >> (i * 8));
+    }
+}
+
+/* CRIME status bits 8 to 10: the two AICs and the option slot's INTA. */
+static uint64_t o2_option_irq_status(QTestState *qts)
+{
+    uint64_t status;
+
+    g_assert_cmpint(memtx_readq(qts, CRIME + 0x28, &status), ==, MEMTX_OK);
+    return status & (7ULL << 8);
+}
+
+static void test_option_slot_config(void)
+{
+    O2ProductTest t = { 0 };
+    QTestState *qts;
+    uint8_t byte;
+
+    o2_product_prepare(&t);
+    qts = o2_option_start(&t, OPTION_CARD);
+    g_assert_cmphex(o2_aic_config_read(qts, 1, 0), ==, 0x80789004);
+    g_assert_cmphex(o2_aic_config_read(qts, 2, 0), ==, 0x80789004);
+    g_assert_cmphex(o2_aic_config_read(qts, 3, 0), ==, 0x00011000);
+    g_assert_cmphex(o2_aic_config_read(qts, 3, 8) & 0xffffff00, ==,
+                    0x01000000);
+    g_assert_cmphex(o2_aic_config_readb(qts, 3, 0x3d), ==, 1);
+    g_assert_cmphex(o2_aic_config_read(qts, 4, 0), ==, UINT32_MAX);
+    for (unsigned bar = 0x10; bar < 0x28; bar += 4) {
+        static const uint32_t sized[] = {
+            0xffffff01, 0xfffffc00, 0xffffe000, 0, 0, 0,
+        };
+
+        o2_aic_config_write(qts, 3, bar, UINT32_MAX);
+        g_assert_cmphex(o2_aic_config_read(qts, 3, bar), ==,
+                        sized[(bar - 0x10) / 4]);
+    }
+    o2_aic_config_write(qts, 3, 0x30, UINT32_MAX);
+    g_assert_cmphex(o2_aic_config_read(qts, 3, 0x30), ==, 0);
+    o2_option_configure(qts);
+    g_assert_cmphex(o2_aic_config_read(qts, 3, 0x10), ==,
+                    OPTION_IO_PORT | 1);
+    g_assert_cmphex(o2_aic_config_readw(qts, 3, 4) & 7, ==, 7);
+    /* A bit the model does not support is refused, as on the AICs. */
+    qtest_writel(qts, MACE_CFGADDR, 3u << 11 | 4);
+    g_assert_cmpint(memtx_writel(qts, MACE_CFGDATA, 0x100), !=, MEMTX_OK);
+    g_assert_cmphex(o2_aic_config_readw(qts, 3, 4) & 7, ==, 7);
+
+    /* One scratch register, through the memory BAR and the I/O BAR. */
+    qtest_writeb(qts, o2_option_reg(0x34), 0xa5);
+    g_assert_cmphex(qtest_readb(qts, o2_option_reg(0x34)), ==, 0xa5);
+    g_assert_cmphex(qtest_readb(qts, o2_storage_pio(O2_PCI_LOW_IO +
+                                                    OPTION_IO_PORT + 0x34)),
+                    ==, 0xa5);
+    qtest_writeb(qts, o2_storage_pio(O2_PCI_LOW_IO + OPTION_IO_PORT + 0x35),
+                 0x5a);
+    g_assert_cmphex(qtest_readb(qts, o2_option_reg(0x35)), ==, 0x5a);
+    o2_aic_config_write(qts, 3, 4, 1);
+    g_assert_cmpint(memtx_readb(qts, o2_option_reg(0x34), &byte), !=,
+                    MEMTX_OK);
+
+    /* The AICs sit beside it, each on its own window. */
+    o2_storage_configure_aic(qts, 1);
+    o2_storage_configure_aic(qts, 2);
+    qtest_writeb(qts, o2_storage_aic_slot(1, 0x27), 0x51);
+    qtest_writeb(qts, o2_storage_aic_slot(2, 0x27), 0x52);
+    g_assert_cmphex(qtest_readb(qts, o2_storage_aic_slot(1, 0x127)), ==,
+                    0x51);
+    g_assert_cmphex(qtest_readb(qts, o2_storage_aic_slot(2, 0x127)), ==,
+                    0x52);
+
+    qtest_system_reset(qts);
+    g_assert_cmphex(o2_aic_config_readw(qts, 3, 4) & 7, ==, 0);
+    g_assert_cmphex(o2_aic_config_read(qts, 3, 0), ==, 0x00011000);
+    qtest_quit(qts);
+    o2_product_cleanup(&t);
+}
+
+static void test_option_slot_dma_irq(void)
+{
+    static const uint8_t pattern[16] = {
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77,
+        0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff,
+    };
+    O2ProductTest t = { 0 };
+    QTestState *qts;
+    uint8_t script[20], copy[16];
+
+    o2_product_prepare(&t);
+    qts = o2_option_start(&t, OPTION_CARD);
+    o2_program_banks(qts);
+    o2_option_configure(qts);
+    o2_storage_configure_aic(qts, 1);
+    qtest_memwrite(qts, RAM_FULL + 0x2000, pattern, sizeof(pattern));
+    /* Move 16 bytes by DMA, then interrupt the host with 0xdeadbeef. */
+    for (unsigned view = 0; view < 2; view++) {
+        uint32_t source = view ? 0x40002000 : 0x2000;
+
+        put_le32(script, 0xc0000010);
+        put_le32(script + 4, source);
+        put_le32(script + 8, 0x3000);
+        put_le32(script + 12, 0x98080000);
+        put_le32(script + 16, 0xdeadbeef);
+        qtest_memwrite(qts, RAM_FULL + 0x1000, script, sizeof(script));
+        memset(copy, 0, sizeof(copy));
+        qtest_memwrite(qts, RAM_FULL + 0x3000, copy, sizeof(copy));
+        qtest_writel(qts, MACE_PCI + 8, 4);
+        qtest_writeq(qts, CRIME + 0x18, 1ULL << 10);
+        qtest_writeb(qts, o2_option_reg(0x39), 0x04);
+
+        g_assert_cmphex(o2_option_irq_status(qts), ==, 0);
+        o2_option_run(qts, 0x1000);
+        qtest_memread(qts, RAM_FULL + 0x3000, copy, sizeof(copy));
+        for (unsigned i = 0; i < sizeof(copy); i++) {
+            /* The native view reverses the bytes of each word. */
+            g_assert_cmphex(copy[i], ==, pattern[view ? i ^ 3 : i]);
+        }
+        g_assert_cmphex(qtest_readb(qts, o2_option_reg(0x14)) & 1, ==, 1);
+        g_assert_cmphex(qtest_readb(qts, o2_option_reg(0x30)), ==, 0xef);
+        g_assert_cmphex(qtest_readb(qts, o2_option_reg(0x33)), ==, 0xde);
+
+        /* INTA is MACE input 2, CRIME bit 10, and nothing else. */
+        g_assert_cmphex(o2_option_irq_status(qts), ==, 1ULL << 10);
+        /* An AIC interrupt shares the chain without disturbing it. */
+        qtest_writeq(qts, CRIME + 0x18, 5ULL << 8);
+        qtest_writel(qts, MACE_PCI + 8, 5);
+        qtest_writeb(qts, o2_storage_aic_slot(1, 0x87), 0x16);
+        g_assert_cmphex(o2_option_irq_status(qts), ==, 5ULL << 8);
+        qtest_writeb(qts, o2_storage_aic_slot(1, 0x87), 0x06);
+        qtest_writel(qts, MACE_PCI + 8, 0);
+        g_assert_cmphex(o2_option_irq_status(qts), ==, 0);
+        qtest_writel(qts, MACE_PCI + 8, 4);
+        g_assert_cmphex(o2_option_irq_status(qts), ==, 1ULL << 10);
+        /* Reading DSTAT drops the card's interrupt. */
+        g_assert_cmphex(qtest_readb(qts, o2_option_reg(0x0c)) & 4, ==, 4);
+        g_assert_cmphex(o2_option_irq_status(qts), ==, 0);
+    }
+    qtest_quit(qts);
+    o2_product_cleanup(&t);
+}
+
+static void test_option_slot_refusals(void)
+{
+    O2ProductTest t = { 0 };
+    QTestState *qts;
+    g_autoptr(QDict) hotplug = NULL;
+    static const struct {
+        const char *devices[4];
+        const char *message;
+    } refused[] = {
+        { { "lsi53c810,bus=mace.0,addr=3", "lsi53c895a,bus=mace.0,addr=3" },
+          "slot 3 function 0 not available" },
+        { { "lsi53c810,bus=mace.0,addr=4" },
+          "slot 4 function 0 not available" },
+        { { "lsi53c810,bus=mace.0,addr=1" },
+          "slot 1 function 0 not available" },
+        { { "lsi53c810,bus=mace.0,addr=3", "lsi53c810,bus=mace.0" },
+          "no slot" },
+        { { "pci-bridge,chassis_nr=1,bus=mace.0,addr=3" },
+          "one PCI option card at device 3, not a bridge" },
+    };
+
+    o2_product_prepare(&t);
+    for (unsigned i = 0; i < ARRAY_SIZE(refused); i++) {
+        const char *args[16] = {
+            qtest_qemu_binary(NULL), "-M", t.machine, "-cpu", "R10000",
+            "-nodefaults", "-display", "none", "-S", "-qmp", "stdio",
+        };
+        unsigned n = 11;
+
+        for (unsigned d = 0; refused[i].devices[d]; d++) {
+            args[n++] = "-device";
+            args[n++] = refused[i].devices[d];
+        }
+        assert_qtest_launch_rejected(args, refused[i].message);
+    }
+
+    /* With no address the card takes the one free slot. */
+    qts = o2_option_start(&t, "lsi53c810,bus=mace.0,id=card");
+    g_assert_cmphex(o2_aic_config_read(qts, 3, 0), ==, 0x00011000);
+    hotplug = qtest_qmp(qts,
+        "{'execute':'device_add','arguments':{'driver':'lsi53c895a',"
+        "'bus':'mace.0','addr':'3','id':'extra'}}");
+    g_assert_nonnull(strstr(qdict_get_str(qdict_get_qdict(hotplug, "error"),
+                                         "desc"),
+                            "mace.0' does not support hotplugging"));
     qtest_quit(qts);
     o2_product_cleanup(&t);
 }
@@ -10134,5 +10362,8 @@ int main(int argc, char **argv)
     add_case("o2/product-system-serial", test_product_system_serial);
     add_case("o2/product-serial-no-hostid", test_product_serial_no_hostid);
     add_case("o2/product-serial-refused", test_product_serial_refused);
+    add_case("o2/option-slot-config", test_option_slot_config);
+    add_case("o2/option-slot-dma-irq", test_option_slot_dma_irq);
+    add_case("o2/option-slot-refusals", test_option_slot_refusals);
     return g_test_run();
 }

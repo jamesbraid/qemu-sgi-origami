@@ -260,7 +260,9 @@ the two onboard SCSI controllers at devices 1 and 2
 (:src:`dmesgd-2432 ahc0`, :src:`dmesgd-5290 ahc0`), *observed*, and Linux
 routes their interrupts for devices 1 and 2 (``irq_tab_mace`` in
 ``fixup-ip32.c``). The ``o2`` machine
-fits an AIC-7880 at each (:doc:`aic7880`).
+fits an AIC-7880 at each (:doc:`aic7880`). Device 3 is the option slot
+(:ref:`sgi-ip32-pci-slot`); the ``o2`` machine sets the ``option-slot``
+property, and the standalone bridge leaves it off.
 
 The model refuses some configuration writes with ``LOG_UNIMP`` and a bus
 error. It refuses any write to a base address register or the expansion
@@ -272,9 +274,11 @@ has no region there completes, any payload is accepted and the register reads
 does not implement is *unknown* for this bridge, since the PCI text was not
 available to check. ``pci-unused-aic-regions`` in ``sgi-mace-test`` checks the
 model's behaviour. It refuses a COMMAND write that enables memory,
-I/O or bus-master access on any device but an onboard AIC-7880. On an
-AIC-7880 it refuses COMMAND bits other than I/O enable, memory enable,
-bus master and parity error response. These are model limits, not
+I/O or bus-master access on any device but an onboard AIC-7880 and the
+option card. On those it refuses COMMAND bits other than I/O enable, memory
+enable, bus master and parity error response. The option card may program
+all six base address registers and, like an AIC-7880, accepts and discards
+writes to the ones it has no region for. These are model limits, not
 hardware behaviour, *approximation*.
 
 Error flags
@@ -1361,9 +1365,9 @@ Model limits
   the illegal-transaction flag and the arbiter and read-ahead behaviours
   are absent. The PCI control register refuses writes outside
   ``0xff0085ff`` with a bus error.
-- Bus-master DMA by expansion cards is refused. Only the onboard SCSI
-  controllers can master the bus, and the low 1 GiB view is an
-  approximation (`Bus-master views`_).
+- The option card masters the bus through the same views as the onboard
+  SCSI controllers, and the low 1 GiB view is an approximation
+  (`Bus-master views`_). Only the option slot's INTA is wired.
 - The byte swap of the view at ``0x40000000`` replaces the swap the
   specification puts on the low view.
 - Peripheral registers are 64-bit only, except where noted.

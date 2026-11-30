@@ -25,7 +25,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-128p", "origin3800-256p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "5a32d1f69525e388a38679425104eadd32e184deaf696607f93e7017c19de3bb"
+    "bcf29619bdfcd4e623b94c39ddb2b453f8608710816d97a2acf0a346d9508b3a"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1041,17 +1041,18 @@ class StorageTests(unittest.TestCase):
         """An Origin 2000 or Onyx 2 topology lists its BaseIO slot, whose
         card a machine property picks (a plain BaseIO may be built as the
         BaseIO-G, a BaseIO-G only as itself), and each empty XIO slot with
-        the five cards it takes by -device. Other topologies list none."""
+        the five cards it takes by -device. The Octanes and O2s have their
+        own."""
         catalogue = json.loads(_rendered()[
             "hw/mips/sgi/sgi-machines.json"])
         with_slots = {item["name"] for item in catalogue["topologies"]
                       if "board-slots" in item}
         self.assertEqual(with_slots, {
-            "octane", "octane2", "onyx2-deskside", "onyx2-rack",
-            "origin200-gigachannel", "origin2000-deskside",
+            "o2", "o2plus", "octane", "octane2", "onyx2-deskside",
+            "onyx2-rack", "origin200-gigachannel", "origin2000-deskside",
             "origin2000-rack"})
         for topology in catalogue["topologies"]:
-            if topology["generation"] == "ip30":
+            if topology["generation"] in ("ip30", "ip32"):
                 continue
             for slot in topology.get("board-slots", []):
                 with self.subTest(topology=topology["name"],
@@ -1108,6 +1109,26 @@ class StorageTests(unittest.TestCase):
                     (product["product"], product["device"],
                      product["properties"]),
                     ("pci-cage", "sgi-octane-pci-cage", []))
+
+    def test_o2_board_slots_list_the_one_pci_option_slot(self):
+        """An O2 or O2+ lists its one PCI slot, device 3 of bus mace.0, and
+        the card a launch puts there, with no default: the slot is empty."""
+        for topology in self.catalogue["topologies"]:
+            if topology["generation"] != "ip32":
+                continue
+            with self.subTest(topology=topology["name"]):
+                [slot] = topology["board-slots"]
+                self.assertEqual(slot["name"], "pci")
+                self.assertNotIn("default", slot)
+                self.assertEqual(
+                    {item["name"]: item["value"]
+                     for item in slot["placement"]},
+                    {"bus": "mace.0", "addr": "3"})
+                [product] = slot["products"]
+                self.assertEqual(
+                    (product["product"], product["device"], product["kind"],
+                     product["properties"]),
+                    ("lsi53c810", "lsi53c810", "device", []))
 
     def test_ip53_offerings_list_the_io9_isp12160(self):
         for offering in self.catalogue["offerings"]:

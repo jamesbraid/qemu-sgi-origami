@@ -156,6 +156,9 @@ board /mips64/o2/product-serial-no-hostid
 board /mips64/o2/product-serial-refused
 board /mips64/o2/product-serial-backends
 board /mips64/o2/product-external-ttl
+board /mips64/o2/option-slot-config
+board /mips64/o2/option-slot-refusals
+dma /mips64/o2/option-slot-dma-irq
 board /mips64/o2/o2plus-composition
 dma /mips64/o2/o2plus-native-pci
 board /mips64/o2/o2plus-cpu

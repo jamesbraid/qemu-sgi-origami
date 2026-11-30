@@ -2953,6 +2953,10 @@
 # @default: the product the machine fits here with none asked; absent
 #     for an empty slot
 #
+# @placement: the ``-device`` properties that put a board here, when
+#     the slot is not named by a ``slot`` property (a PCI slot is
+#     ``bus`` and ``addr``)
+#
 # @products: the products the slot takes
 #
 # Since: 11.2
@@ -2961,6 +2965,7 @@
   'data': { 'name': 'str',
             'description': 'str',
             '*default': 'str',
+            '*placement': ['SGIModelGraphicsProperty'],
             'products': ['SGIModelBoardProduct'] } }
 
 ##

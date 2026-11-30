@@ -52497,6 +52497,31 @@
       "xio-slots": []
     },
     {
+      "board-slots": [
+        {
+          "description": "the O2's PCI option slot, PCI device 3",
+          "name": "pci",
+          "placement": [
+            {
+              "name": "bus",
+              "value": "mace.0"
+            },
+            {
+              "name": "addr",
+              "value": "3"
+            }
+          ],
+          "products": [
+            {
+              "description": "an LSI 53C810 PCI SCSI card",
+              "device": "lsi53c810",
+              "kind": "device",
+              "product": "lsi53c810",
+              "properties": []
+            }
+          ]
+        }
+      ],
       "cables": [],
       "console": 0,
       "controllers": [],
@@ -52632,6 +52657,31 @@
       "xio-slots": []
     },
     {
+      "board-slots": [
+        {
+          "description": "the O2's PCI option slot, PCI device 3",
+          "name": "pci",
+          "placement": [
+            {
+              "name": "bus",
+              "value": "mace.0"
+            },
+            {
+              "name": "addr",
+              "value": "3"
+            }
+          ],
+          "products": [
+            {
+              "description": "an LSI 53C810 PCI SCSI card",
+              "device": "lsi53c810",
+              "kind": "device",
+              "product": "lsi53c810",
+              "properties": []
+            }
+          ]
+        }
+      ],
       "cables": [],
       "console": 0,
       "controllers": [],
