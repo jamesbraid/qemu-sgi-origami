@@ -5726,10 +5726,16 @@ static void test_storage_host_offset_four_disabled(void)
     g_assert_null(strstr(events, "\"type\":\"dma\""));
 }
 
+/*
+ * A host thread reads the CD medium, so the wait is host time: loaded CI
+ * runners have stalled it for over 39 s.
+ */
+#define O2_STORAGE_HOST_WAIT (120 * G_TIME_SPAN_SECOND)
+
 static void o2_storage_wait_command(QTestState *qts, unsigned slot,
                                      unsigned dma_wait_pc)
 {
-    int64_t deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    int64_t deadline = g_get_monotonic_time() + O2_STORAGE_HOST_WAIT;
     bool master = o2_aic_config_read(qts, slot, 4) & 4;
 
     qtest_clock_timers(qts, true);
@@ -5742,6 +5748,7 @@ static void o2_storage_wait_command(QTestState *qts, unsigned slot,
             (!master && o2_storage_seq_pc(qts, slot) == dma_wait_pc)) {
             return;
         }
+        g_usleep(1000);
     }
 }
 
@@ -5840,7 +5847,7 @@ static void o2_storage_command(QTestState *qts, const uint8_t *cdb,
 
 static void o2_storage_wait_completion(QTestState *qts, unsigned slot)
 {
-    int64_t deadline = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    int64_t deadline = g_get_monotonic_time() + O2_STORAGE_HOST_WAIT;
 
     while (!(qtest_readb(qts, o2_storage_aic_slot(slot, 0x91)) & 2) &&
            !qtest_readb(qts, o2_storage_aic_slot(slot, 0x92)) &&
