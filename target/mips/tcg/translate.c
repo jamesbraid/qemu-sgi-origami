@@ -8627,6 +8627,9 @@ static void gen_cp0(CPUMIPSState *env, DisasContext *ctx, uint32_t opc,
     const char *opn = "ldst";
 
     check_cp0_enabled(ctx);
+    if (ctx->rm7000a_cp0 && gen_cp0_rm7000a(ctx, rt, rd)) {
+        return;
+    }
     switch (opc) {
     case OPC_MFC0:
         if (rt == 0) {
@@ -15415,6 +15418,7 @@ static void mips_tr_init_disas_context(DisasContextBase *dcbase, CPUState *cs)
     ctx->partial_lwr_preserves_upper =
         env->cfg.partial_lwr_preserves_upper;
     ctx->watch_is_physical = env->cfg.watch_is_physical;
+    ctx->rm7000a_cp0 = env->cfg.rm7000a_cp0;
     ctx->has_cache_diagnostics = env->cfg.has_cache_diagnostics;
     ctx->xx_gates_mips4 = env->cfg.xx_gates_mips4;
     ctx->xx_mips4_fp_unimplemented = env->cfg.xx_mips4_fp_unimplemented;

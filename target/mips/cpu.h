@@ -14,6 +14,7 @@
 #include "mips-defs.h"
 #include "qemu/qtree.h"
 #include "r10k.h"
+#include "rm7000a_state.h"
 
 typedef struct CPUMIPSTLBContext CPUMIPSTLBContext;
 
@@ -153,6 +154,8 @@ typedef struct MIPSCPUConfig {
     bool cop0_branches_reserved;
     /* Raising Status.RE logs an unimplemented message. */
     bool status_re_logs_unimp;
+    /* RM7000A CP0 extras: second register set, Info, counters. */
+    bool rm7000a_cp0;
     /* Writable bits in the Cause register. */
     uint32_t cause_rw_bitmask;
     /*
@@ -1504,6 +1507,8 @@ typedef struct CPUArchState {
     int tlb_last_match;
     int8_t tlb_hash[MIPS_TLB_HASH_SIZE];
     uint64_t tlb_active_mask;
+
+    RM7000AState rm7000a;
 
     /* Fields up to this point are cleared by a CPU reset */
     struct {} end_reset_fields;

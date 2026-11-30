@@ -35,6 +35,16 @@ static void constant(unsigned int reg, uint32_t value)
     emit(0x34000000 | reg << 21 | reg << 16 | (value & 0xffff));
 }
 
+static void constant64(unsigned int reg, uint64_t value)
+{
+    emit(0x34000000 | reg << 16 | (value >> 48));
+    for (int shift = 32; shift >= 0; shift -= 16) {
+        emit(reg << 16 | reg << 11 | 16 << 6 | 0x38); /* dsll */
+        emit(0x34000000 | reg << 21 | reg << 16 |
+             ((value >> shift) & 0xffff));
+    }
+}
+
 static void cp0_read(unsigned int reg, unsigned int offset)
 {
     emit(0x40080000 | reg << 11); /* mfc0 t0, reg */
@@ -349,6 +359,172 @@ static void test_wait(void)
     qtest_quit(qts);
 }
 
+/* Control-space registers 18, 19, 20, 26 and 27 read back what CTC0 wrote. */
+static void test_control_space(void)
+{
+    static const unsigned int regs[] = { 18, 19, 20, 26, 27 };
+    QTestState *qts = start(FIXTURE);
+    uint32_t resume;
+
+    for (unsigned int pass = 0; pass < 2; pass++) {
+        for (unsigned int i = 0; i < G_N_ELEMENTS(regs); i++) {
+            constant(8, (pass ? 0x5a5a0000u : 0xa5a5ffffu) ^ (i * 0x111));
+            emit(0x40c80000 | regs[i] << 11); /* ctc0 t0, reg */
+        }
+        for (unsigned int i = 0; i < G_N_ELEMENTS(regs); i++) {
+            emit(0x40480000 | regs[i] << 11); /* cfc0 t0, reg */
+            emit(0xaf480040 + i * 4);
+        }
+        execute(qts);
+        for (unsigned int i = 0; i < G_N_ELEMENTS(regs); i++) {
+            g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40 + i * 4), ==,
+                            (pass ? 0x5a5a0000u : 0xa5a5ffffu) ^ (i * 0x111));
+        }
+    }
+    /* No other control register exists: CFC0 and CTC0 refuse, not read zero. */
+    cp0_write(12, 0x00400000);
+    for (unsigned int reg = 0; reg < 32; reg++) {
+        if (reg == 18 || reg == 19 || reg == 20 || reg == 26 || reg == 27) {
+            continue;
+        }
+        for (unsigned int ctc = 0; ctc < 2; ctc++) {
+            qtest_writel(qts, MAILBOX + 0x90, 0);
+            resume = 0xa0000000 | (next_code + (length + 3) * 4);
+            qtest_writel(qts, MAILBOX + 0xa0, resume);
+            emit((ctc ? 0x40c80000 : 0x40480000) | reg << 11);
+            emit(0);
+            emit(0);
+            execute(qts);
+            g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90) & 0x7c, ==, 0x28);
+        }
+    }
+    qtest_quit(qts);
+}
+
+/* MAD and MADU are Reserved Instruction until the shared decoder allows it. */
+static void test_mad_reserved(void)
+{
+    static const uint32_t ops[] = {
+        0x71090000, /* mad t0, t1 */
+        0x71090001, /* madu t0, t1 */
+        0x71090004, /* msub t0, t1: reserved on the part as well */
+    };
+    QTestState *qts = start(FIXTURE);
+
+    cp0_write(12, 0x00400000);
+    for (unsigned int i = 0; i < G_N_ELEMENTS(ops); i++) {
+        qtest_writel(qts, MAILBOX + 0x90, 0);
+        qtest_writel(qts, MAILBOX + 0xa0,
+                     0xa0000000 | (next_code + (length + 3) * 4));
+        emit(ops[i]);
+        emit(0);
+        emit(0);
+        execute(qts);
+        g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90) & 0x7c, ==, 0x28);
+    }
+    qtest_quit(qts);
+}
+
+/* Info reads without a trap; the counter and watch registers store only. */
+static void test_data_space(void)
+{
+    const uint64_t watch = UINT64_C(0xe000000012345678);
+    QTestState *qts = start(FIXTURE);
+
+    cp0_write(7, 0xffffffff);
+    cp0_read(7, 0x40);
+    cp0_write(22, 0x00000705);
+    cp0_write(24, 0x00001ff8);
+    cp0_write(25, 5);
+    emit(0x240a4000); /* addiu t2, zero, 0x4000 */
+    emit(0x254affff); /* addiu t2, t2, -1 */
+    emit(0x1540fffe); /* bne t2, zero, -2 */
+    emit(0);
+    cp0_read(22, 0x44);
+    cp0_read(24, 0x48);
+    cp0_read(25, 0x4c);
+    constant64(8, watch);
+    emit(0x40a89000); /* dmtc0 t0, Watch1 */
+    emit(0x40289000); /* dmfc0 t0, Watch1 */
+    emit(0xff480060); /* sd t0, 96(k0) */
+    cp0_read(18, 0x50);
+    cp0_write(19, 0x80000000); /* mtc0 sign-extends into the 64-bit register */
+    emit(0x40289800); /* dmfc0 t0, Watch2 */
+    emit(0xff480068);
+    /* Reads with bit 31 set are sign-extended through MFC0 and DMFC0. */
+    cp0_write(25, 0x80000001);
+    emit(0x4008c800); /* mfc0 t0, PerfCount */
+    emit(0xff480070); /* sd t0, 112(k0) */
+    emit(0x4028c800); /* dmfc0 t0, PerfCount */
+    emit(0xff480078);
+    emit(0x40089800); /* mfc0 t0, Watch2 */
+    emit(0xff480080);
+    constant(8, 0x80000001);
+    emit(0x40c8a000); /* ctc0 t0, IntControl */
+    emit(0x4048a000); /* cfc0 t0, IntControl */
+    emit(0xff480088);
+    execute(qts);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x44), ==, 0x705);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x48), ==, 0x1ff8);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x4c), ==, 5); /* no counting */
+    g_assert_cmphex(qtest_readq(qts, MAILBOX + 0x60), ==, watch);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x50), ==, 0x12345678);
+    g_assert_cmphex(qtest_readq(qts, MAILBOX + 0x68), ==,
+                    UINT64_C(0xffffffff80000000));
+    g_assert_cmphex(qtest_readq(qts, MAILBOX + 0x70), ==,
+                    UINT64_C(0xffffffff80000001));
+    g_assert_cmphex(qtest_readq(qts, MAILBOX + 0x78), ==,
+                    UINT64_C(0xffffffff80000001));
+    g_assert_cmphex(qtest_readq(qts, MAILBOX + 0x80), ==,
+                    UINT64_C(0xffffffff80000000));
+    g_assert_cmphex(qtest_readq(qts, MAILBOX + 0x88), ==,
+                    UINT64_C(0xffffffff80000001));
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90), ==, 0);
+    qtest_quit(qts);
+}
+
+/* A watched load and store raise no exception: approximation A5. */
+static void test_watch_no_exception(void)
+{
+    QTestState *qts = start(FIXTURE);
+
+    constant64(8, UINT64_C(0xc000000000002000)); /* store and load, 0x2000 */
+    emit(0x40a89000); /* dmtc0 t0, Watch1 */
+    constant(9, 0xa0002000);
+    emit(0x8d2a0000); /* lw t2, 0(t1) */
+    emit(0xad2a0000); /* sw t2, 0(t1) */
+    emit(0x24080001);
+    emit(0xaf480040);
+    execute(qts);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 1);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90), ==, 0);
+    qtest_quit(qts);
+}
+
+/* Cause IV (bit 24) reads zero and the write is logged as unimplemented. */
+static void test_cause_iv(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("rm7000a-cause-XXXXXX", NULL);
+    g_autofree char *log_path = g_build_filename(dir, "unimp.log", NULL);
+    g_autofree char *quoted = g_shell_quote(log_path);
+    g_autofree char *extra = g_strdup_printf("-d unimp -D %s", quoted);
+    g_autofree char *log = NULL;
+    QTestState *qts = start_stopped(FIXTURE, extra);
+
+    wait_entry(qts, 0);
+    cp0_write(12, 0x00400004);
+    cp0_write(13, 0x01000000);
+    cp0_read(13, 0x40);
+    execute(qts);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40) & 0x01000000, ==, 0);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    g_assert_nonnull(strstr(log, "Cause bits 0x01000000"));
+    g_assert_cmpint(unlink(log_path), ==, 0);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
 static void emit_cache(unsigned int op, unsigned int offset)
 {
     emit(0xbd200000 | op << 16 | offset); /* cache op, offset(t1) */
@@ -472,6 +648,8 @@ static void test_migration(gconstpointer opaque)
     if (variant != 2) {
         cp0_write(16, 0x1008);
         cp0_read(16, 0x40);
+        constant(8, 0x1234);
+        emit(0x40c8a000); /* ctc0 t0, IntControl */
         execute(from);
     }
 
@@ -489,9 +667,12 @@ static void test_migration(gconstpointer opaque)
         sgi_migrate_stopped(from, uri);
         sgi_wait_migration(to, "completed");
         cp0_read(16, 0x40);
+        emit(0x4048a000); /* cfc0 t0, IntControl */
+        emit(0xaf480044);
         execute(to);
         g_assert_cmphex(qtest_readl(to, MAILBOX + 0x40), ==,
                         CONFIG_RO | 0x1008);
+        g_assert_cmphex(qtest_readl(to, MAILBOX + 0x44), ==, 0x1234);
     }
     qtest_quit(from);
     qtest_quit(to);
@@ -558,6 +739,11 @@ int main(int argc, char **argv)
         qtest_add_func("/rm7000a/immutable-modes", test_immutable_modes);
         qtest_add_func("/rm7000a/tlb", test_tlb);
         qtest_add_func("/rm7000a/status-cause", test_status_cause);
+        qtest_add_func("/rm7000a/control-space", test_control_space);
+        qtest_add_func("/rm7000a/data-space", test_data_space);
+        qtest_add_func("/rm7000a/watch-no-exception", test_watch_no_exception);
+        qtest_add_func("/rm7000a/cause-iv", test_cause_iv);
+        qtest_add_func("/rm7000a/mad-reserved", test_mad_reserved);
         qtest_add_func("/rm7000a/mul", test_mul);
         qtest_add_func("/rm7000a/wait", test_wait);
         qtest_add_func("/rm7000a/cache-ops", test_cache_ops);

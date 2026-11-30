@@ -478,6 +478,11 @@ static const VMStateDescription mips_vmstate_rm7000a_modes = {
         VMSTATE_UINT32_EQUAL(rm7000a_se, MIPSCPU),
         VMSTATE_UINT32_EQUAL(rm7000a_te, MIPSCPU),
         VMSTATE_UINT32_EQUAL(rm7000a_si, MIPSCPU),
+        VMSTATE_UINT64_ARRAY(env.rm7000a.watch, MIPSCPU, 2),
+        VMSTATE_UINT32(env.rm7000a.watch_mask, MIPSCPU),
+        VMSTATE_UINT32(env.rm7000a.perf_ctrl, MIPSCPU),
+        VMSTATE_UINT32(env.rm7000a.perf_count, MIPSCPU),
+        VMSTATE_UINT32_ARRAY(env.rm7000a.control, MIPSCPU, 5),
         VMSTATE_END_OF_LIST()
     },
 };
