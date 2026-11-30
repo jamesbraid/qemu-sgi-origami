@@ -297,9 +297,15 @@ assignment (:src:`sgi-crime-1.5-spec PDF p. 106-108`). MACE's Ethernet,
 peripheral and PCI DMA reach memory through CRIME's decoded banks.
 
 The machine always builds every part in the table except VICE. QEMU has
-a VICE model, but the machine does not fit it, so the VICE aperture is
-unmapped. The machine fixes these settings, each described on its chip's
-page:
+a VICE model, but the machine does not fit it. The first 1 MiB of the
+VICE aperture accepts and discards every write and fails every read,
+standing in for an absent chip behind CRIME's accept-every-write rule
+(:src:`sgi-crime-1.5-spec`, Table 5-1), an *approximation*: the draft
+covers CRIME 1.5 only, and what an R10000 or R5000 board does with a
+write nothing claims is *unknown*. IRIX stores to that window at start-up
+to find out whether VICE is fitted, and treats a clear VICE bit in
+CRIME's interrupt status as "not fitted" (:doc:`hardware/vice`). The
+machine fixes these settings, each described on its chip's page:
 
 - CRIME interface revision 1 with the ``legacy-software`` profile, whose
   ID matches the published O2 captures (:ref:`sgi-ip32-published`), and
@@ -358,7 +364,7 @@ model maps. Where the two differ, the modelled size is an
      - GBE registers
    * - ``0x17000000``
      - 16 MiB
-     - none, unmapped
+     - 1 MiB, writes discarded, reads fail
      - VICE registers and RAM; :doc:`hardware/vice` models 1 MiB windows
        but the machine does not fit it
    * - ``0x18000000``

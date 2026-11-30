@@ -18,8 +18,9 @@ between its own memories and main memory
 ``sgi-vice`` sysbus device in ``hw/misc/sgi-vice.c``, with the MSP's
 scalar unit in ``hw/misc/sgi-vice-msp.c`` and
 ``include/hw/misc/sgi-vice-msp.h``. No machine fits it. The ``o2``
-machine in ``hw/mips/sgi/o2.c`` does not create it, leaves the
-``0x17000000`` aperture unmapped and wires nothing to CRIME interrupt
+machine in ``hw/mips/sgi/o2.c`` does not create it, gives the first 1 MiB
+of the ``0x17000000`` aperture a stand-in that discards writes and fails
+reads (:ref:`sgi-ip32-address-map`) and wires nothing to CRIME interrupt
 bit 31, and no other machine creates it either. The device is built only
 when ``CONFIG_SGI_VICE`` is set, which the
 qtest fixture configuration selects, and the qtests reach it with

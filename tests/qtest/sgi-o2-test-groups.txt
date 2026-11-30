@@ -30,6 +30,7 @@ board /mips64/o2/r5000-selection
 board /mips64/o2/catalogue-default-straps
 board /mips64/o2/r5000-composition
 board /mips64/o2/r5000-requires-mode-inputs
+board /mips64/o2/vice-window
 board /mips64/o2/banked-configuration
 board /mips64/o2/banked-approx-configuration
 board /mips64/o2/empty-renderer-configuration

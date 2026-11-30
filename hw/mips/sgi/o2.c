@@ -64,6 +64,8 @@
     "RAM must be 32, 64 or 96 MiB, or a multiple of 128 MiB up to 1 GiB"
 #define O2_CRIME_BASE 0x14000000ULL
 #define O2_GBE_BASE 0x16000000ULL
+#define O2_VICE_BASE 0x17000000ULL
+#define O2_VICE_SIZE (1 * MiB)
 #define O2_PCI_LOW_IO 0x18000000ULL
 #define O2_AIC_PCI_VIEW 0x1a000000ULL
 #define O2_PCI_HIGH_VIEW 0x280000000ULL
@@ -112,6 +114,7 @@ typedef struct O2MachineState {
     AddressSpace private_as;
     MemoryListener private_memory_listener;
     MemoryRegion cpu_uncached_physical;
+    MemoryRegion vice_window;
     Clock *cpuclk;
     PCIBus *pci_bus;
     PCIDevice *aic[2];
@@ -1037,6 +1040,35 @@ static MemTxResult o2_private_write(void *opaque, hwaddr addr, uint64_t val,
 static const MemoryRegionOps o2_private_ops = {
     .read_with_attrs = o2_private_read,
     .write_with_attrs = o2_private_write,
+    .endianness = DEVICE_BIG_ENDIAN,
+    .valid.min_access_size = 1,
+    .valid.max_access_size = 8,
+    .valid.unaligned = true,
+    .impl.min_access_size = 1,
+    .impl.max_access_size = 8,
+    .impl.unaligned = true,
+};
+
+static MemTxResult o2_vice_read(void *opaque, hwaddr addr, uint64_t *val,
+                                unsigned size, MemTxAttrs attrs)
+{
+    qemu_log_mask(LOG_UNIMP, "o2: read of the unfitted VICE window at "
+                  "0x%" HWADDR_PRIx "\n", addr);
+    return MEMTX_DECODE_ERROR;
+}
+
+static MemTxResult o2_vice_write(void *opaque, hwaddr addr, uint64_t val,
+                                 unsigned size, MemTxAttrs attrs)
+{
+    qemu_log_mask(LOG_UNIMP, "o2: write to the unfitted VICE window at "
+                  "0x%" HWADDR_PRIx " discarded\n", addr);
+    return MEMTX_OK;
+}
+
+/* Writes are accepted, as CRIME does for any CPU write; reads still fail. */
+static const MemoryRegionOps o2_vice_ops = {
+    .read_with_attrs = o2_vice_read,
+    .write_with_attrs = o2_vice_write,
     .endianness = DEVICE_BIG_ENDIAN,
     .valid.min_access_size = 1,
     .valid.max_access_size = 8,
@@ -2173,6 +2205,11 @@ static void o2_init(MachineState *machine)
         qdev_connect_gpio_out_named(crime, "cpu-ip", ip,
                                     cpu->env.irq[ip + 2]);
     }
+
+    memory_region_init_io(&s->vice_window, OBJECT(machine), &o2_vice_ops, s,
+                          "o2.vice-window", O2_VICE_SIZE);
+    memory_region_add_subregion(get_system_memory(), O2_VICE_BASE,
+                                &s->vice_window);
 
     if (s->gbe11_registers) {
         gbe = qdev_new("sgi-o2-gbe");
