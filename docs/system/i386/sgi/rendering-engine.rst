@@ -22,7 +22,8 @@ model of the engine (:ref:`sgi-visws-arsenic`). This page covers the window
 the kernel driver maps, the queue the engine walks, the buffers it draws
 into, the 2D operations the display driver uses, pixel transfers and the 3D path
 (points, lines and triangles with lighting, textures and the fragment
-stages). Dither, polygon stipple and video in and out are not modelled.
+stages). Dither and polygon stipple are not modelled. Video in and out are
+other blocks, on :ref:`sgi-visws-video-io`.
 
 No document describes this block and no public driver drives it, so every
 behaviour here is read from SGI's drivers and none is measured on a
@@ -1626,9 +1627,10 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        under a mirrored depth scale, and effect on points and lines
      - *approximation*
      - A depth read-back or a screenshot of coplanar decals from a 320 or 540
-   * - Dither and polygon stipple of 3D primitives, and video in and out
-     - not covered here
-     - A later page. The 3D path logs each once and ignores it
+   * - Dither and polygon stipple of 3D primitives
+     - *approximation*
+     - A capture of dithered and stippled output, or the specification. The 3D
+       path logs each once and draws without it
 
 Tests
 =====
