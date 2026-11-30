@@ -26,7 +26,8 @@ fork_unit_tests = [
   'test-sgi-render-resource', 'test-sgi-egl-display', 'test-sgi-video-port',
   'test-sgi-gbe-scan', 'test-crime-texture-differential',
   'test-crime-engine-differential', 'test-crime-mte-replay',
-  'test-crime-render-replay',
+  'test-crime-render-replay', 'test-crime-gl-transfer-differential',
+  'test-crime-plan-differential',
   'test-sgi-video-source',
 ]
 
@@ -394,6 +395,18 @@ if have_rust and have_system
                                  'crime-engine-host.c', 'crime-engine-pair.c',
                                  '../../hw/mips/sgi/crime-engine.c',
                                  '../../fpu/softfloat.c', sgi_crime_dep],
+    'test-crime-gl-transfer-differential': ['frozen_crime_engine.c',
+                                            'crime-engine-host.c',
+                                            'crime-engine-pair.c',
+                                            '../../hw/mips/sgi/crime-engine.c',
+                                            '../../fpu/softfloat.c',
+                                            sgi_crime_dep],
+    'test-crime-plan-differential': ['frozen_crime_engine.c',
+                                     'crime-engine-host.c',
+                                     'crime-engine-pair.c',
+                                     '../../hw/mips/sgi/crime-engine.c',
+                                     '../../fpu/softfloat.c',
+                                     sgi_crime_dep],
   }
 endif
 

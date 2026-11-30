@@ -23,6 +23,7 @@ typedef struct Pair {
     uint64_t seed, ram_size;
     bool noisy;
     bool ram_at_end_only;           /* skip the per-write RAM compare */
+    bool ignore_calls;              /* skip the host call order compare */
 } Pair;
 
 uint64_t pair_rng(Pair *p);

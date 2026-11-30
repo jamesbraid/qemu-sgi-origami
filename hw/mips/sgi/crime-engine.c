@@ -6,6 +6,7 @@
  */
 #include "qemu/osdep.h"
 #include "crime-texture.h"
+#include "crime-engine-rust.h"
 #include "hw/mips/sgi/crime-engine.h"
 #include "qemu/bswap.h"
 #include "qemu/bitops.h"
@@ -139,179 +140,50 @@ static bool crime_transfer_spans(CrimeEngine *s, unsigned bank,
     return true;
 }
 
-static bool crime_transfer_overlap(const CrimeTransferSpan *a,
-                                    const CrimeTransferSpan *b)
-{
-    return a->offset < b->offset + b->length &&
-           b->offset < a->offset + a->length;
-}
-
 static MemTxResult crime_tiled_commit(CrimeEngine *s, hwaddr offset,
                                        const uint32_t *parameter);
-
-static MemTxResult crime_clip_commit(CrimeEngine *s, hwaddr offset,
-                                       const uint32_t *p)
-{
-    unsigned x0 = p[6] >> 16, y0 = p[6] & 0xffff;
-    unsigned x1 = p[7] >> 16, y1 = p[7] & 0xffff;
-    unsigned width, height;
-    g_autofree CrimeTransferSpan *spans = NULL;
-    uint8_t fill[512];
-
-    if ((p[0] & ~0xffU) || p[1] != UINT32_MAX || p[9] != 1 ||
-        x0 > x1 || y0 > y1 || x1 >= 512 || y1 >= 2048) {
-        return crime_transfer_fail(s, offset, "unsupported CLIP clear");
-    }
-    width = x1 - x0 + 1;
-    height = y1 - y0 + 1;
-    spans = g_new(CrimeTransferSpan, height);
-    for (unsigned row = 0; row < height; row++) {
-        unsigned y = y0 + row, index = y / 128;
-        uint64_t word = s->transfer.clip[index / 4];
-        uint16_t entry = word >> (48 - 16 * (index % 4));
-        uint64_t physical = ((uint64_t)(entry & 0x7fff) << 16) +
-                            (y % 128) * 512 + x0;
-
-        if (!(entry & 0x8000) ||
-            !crime_transfer_resolve(s, physical, width, &spans[row])) {
-            return crime_transfer_fail(s, offset, "invalid CLIP destination");
-        }
-        for (unsigned earlier = 0; earlier < row; earlier++) {
-            if (crime_transfer_overlap(&spans[row], &spans[earlier])) {
-                return crime_transfer_fail(s, offset,
-                                           "CLIP destination aliases itself");
-            }
-        }
-    }
-    if (p[0] & 1) {
-        crime_healthy_memory_notice(s);
-    }
-    /* MMIO holds the BQL across preflight and these ordinary RAM writes. */
-    memset(fill, p[3] & 0xff, width);
-    for (unsigned row = 0; row < height; row++) {
-        if (crime_ram_write(s, spans[row].physical, fill, width) !=
-            MEMTX_OK) {
-            return crime_transfer_fail(s, offset,
-                                       "validated CLIP RAM write failed");
-        }
-    }
-    return MEMTX_OK;
-}
 
 static MemTxResult crime_transfer_commit(CrimeEngine *s, hwaddr offset,
                                           unsigned index, uint32_t value)
 {
-    static const uint8_t zero_page[4096];
     uint32_t parameter[CRIME_TRANSFER_PARAMETERS];
-    CrimeTransferSpan source[32], destination[32];
-    CrimeTransferSuppression suppressed = { 0 };
-    unsigned source_count = 0, destination_count;
-    uint64_t source_length, destination_length;
-    uint32_t mode, src, dst;
-    bool copy;
-    g_autofree uint8_t *buffer = NULL;
-    const uint8_t *fill = zero_page;
-    unsigned position;
+    const char *reason = NULL;
+    MemTxResult result;
 
+    QEMU_BUILD_BUG_ON(sizeof(CrimeTransferState) != 336);
+    QEMU_BUILD_BUG_ON(offsetof(CrimeTransferState, parameter) != 256);
+    QEMU_BUILD_BUG_ON(offsetof(CrimeTransferState, clip) != 304);
+    QEMU_BUILD_BUG_ON(sizeof(CrimeEngineHost) != 40);
+    QEMU_BUILD_BUG_ON(sizeof(CrimeTriangleOutput) != 20);
+    QEMU_BUILD_BUG_ON(sizeof(CrimeRenderPixel) != 72);
+    QEMU_BUILD_BUG_ON(offsetof(CrimeRenderPixel, destination_id) != 24);
+    QEMU_BUILD_BUG_ON(offsetof(CrimeRenderPixel, mask) != 32);
+    QEMU_BUILD_BUG_ON(offsetof(CrimeRenderPixel, x) != 40);
+    QEMU_BUILD_BUG_ON(offsetof(CrimeRenderPixel, sz_address) != 48);
+    QEMU_BUILD_BUG_ON(offsetof(CrimeRenderPixel, sz_value) != 64);
+    QEMU_BUILD_BUG_ON(CRIME_NOTE_HEALTHY_MEMORY != 0 ||
+                      CRIME_NOTE_LINEAR_CLEAR_SUPPRESSED != 1 ||
+                      CRIME_NOTE_GL_TRANSFER_RESERVED != 2);
+
+    switch (sgi_crime_mte_commit(&s->transfer, &s->healthy_memory_reported,
+                                 s->legacy_software, index, value, s->host,
+                                 &reason)) {
+    case CRIME_OUTCOME_OK:
+        return MEMTX_OK;
+    case CRIME_OUTCOME_STOP:
+        return crime_transfer_fail(s, offset, reason);
+    case CRIME_OUTCOME_DECLINED:
+        break;
+    }
     memcpy(parameter, s->transfer.parameter, sizeof(parameter));
     if (index < CRIME_TRANSFER_PARAMETERS) {
         parameter[index] = value;
     }
-    mode = parameter[0];
-    copy = mode & (1U << 11);
-    src = (mode >> 5) & 7;
-    dst = (mode >> 2) & 7;
-    if (s->legacy_software && (dst < 3 || dst == 6)) {
-        MemTxResult result = dst == 6 ?
-            crime_clip_commit(s, offset, parameter) :
-            crime_tiled_commit(s, offset, parameter);
-
-        if (result == MEMTX_OK && index < CRIME_TRANSFER_PARAMETERS) {
-            s->transfer.parameter[index] = value;
-        }
-        return result;
+    result = crime_tiled_commit(s, offset, parameter);
+    if (result == MEMTX_OK && index < CRIME_TRANSFER_PARAMETERS) {
+        s->transfer.parameter[index] = value;
     }
-    if ((mode & ~0x8ffU) || (dst != 4 && dst != 5) ||
-        (copy && src != 4 && src != 5) || parameter[1] != UINT32_MAX) {
-        return crime_transfer_fail(s, offset,
-                                   "unsupported transfer mode or mask");
-    }
-    if (!crime_transfer_spans(s, dst - 4, parameter[6], parameter[7],
-                              destination, &destination_count,
-                              &destination_length, copy ? NULL : &suppressed)) {
-        return crime_transfer_fail(s, offset,
-                                   "invalid destination translation or bounds");
-    }
-    if (copy &&
-        (!crime_transfer_spans(s, src - 4, parameter[4], parameter[5],
-                               source, &source_count, &source_length, NULL) ||
-         source_length != destination_length)) {
-        return crime_transfer_fail(s, offset,
-                                   "invalid source translation or bounds");
-    }
-    for (unsigned i = 0; i < destination_count; i++) {
-        for (unsigned j = 0; j < i; j++) {
-            if (crime_transfer_overlap(&destination[i], &destination[j])) {
-                return crime_transfer_fail(s, offset,
-                                           "destination aliases itself");
-            }
-        }
-        for (unsigned j = 0; j < source_count; j++) {
-            if (crime_transfer_overlap(&destination[i], &source[j])) {
-                return crime_transfer_fail(s, offset,
-                                           "source and destination overlap");
-            }
-        }
-    }
-    if ((mode & 1) || (copy && (mode & 2))) {
-        crime_healthy_memory_notice(s);
-    }
-    /* MMIO holds the BQL, so the validated RAM mappings remain stable. */
-    if (copy) {
-        buffer = g_malloc(destination_length);
-        position = 0;
-        for (unsigned i = 0; i < source_count; i++) {
-            CrimeTransferSpan *span = &source[i];
-
-            if (crime_ram_read(s, span->physical, buffer + position,
-                               span->length) != MEMTX_OK) {
-                return crime_transfer_fail(s, offset,
-                                           "validated RAM read failed");
-            }
-            position += span->length;
-        }
-    } else {
-        if ((parameter[3] & 0xff) && destination_count) {
-            size_t fill_size = MIN(destination_length, sizeof(zero_page));
-
-            buffer = g_malloc(fill_size);
-            memset(buffer, parameter[3] & 0xff, fill_size);
-            fill = buffer;
-        }
-        if (index < CRIME_TRANSFER_PARAMETERS) {
-            s->transfer.parameter[index] = value;
-        }
-    }
-    position = 0;
-    for (unsigned i = 0; i < destination_count; i++) {
-        CrimeTransferSpan *span = &destination[i];
-
-        if (crime_ram_write(s, span->physical, copy ? buffer + position : fill,
-                            span->length) != MEMTX_OK) {
-            return crime_transfer_fail(s, offset, "validated RAM write failed");
-        }
-        position += span->length;
-    }
-    if (copy) {
-        if (index < CRIME_TRANSFER_PARAMETERS) {
-            s->transfer.parameter[index] = value;
-        }
-    } else if (suppressed.validity_clear || suppressed.outside_mask) {
-        crime_note(s, CRIME_NOTE_LINEAR_CLEAR_SUPPRESSED,
-                   suppressed.validity_clear + suppressed.outside_mask,
-                   suppressed.validity_clear, suppressed.outside_mask);
-    }
-    return MEMTX_OK;
+    return result;
 }
 
 static bool crime_renderer_touches(hwaddr offset, unsigned size,
@@ -416,18 +288,6 @@ static bool crime_render_state_access(hwaddr offset, unsigned size)
     return false;
 }
 
-typedef struct CrimeRenderPixel {
-    uint64_t source;
-    uint64_t destination;
-    uint64_t source_id;
-    uint64_t destination_id;
-    uint32_t mask;
-    uint32_t color;
-    unsigned x, y;
-    uint64_t sz_address, sz_identity;
-    uint32_t sz_value, sz_mask;
-} CrimeRenderPixel;
-
 typedef enum CrimeRenderTranslation {
     CRIME_RENDER_TRANSLATION_ERROR,
     CRIME_RENDER_INVALID_TILE,
@@ -501,89 +361,6 @@ static CrimeRenderTranslation crime_render_linear(CrimeEngine *s,
     return CRIME_RENDER_MAPPED;
 }
 
-static int crime_render_compare_destination(const void *a, const void *b,
-                                             void *opaque)
-{
-    const CrimeRenderPixel *pixels = opaque;
-    uint64_t x = pixels[*(const uint32_t *)a].destination_id;
-    uint64_t y = pixels[*(const uint32_t *)b].destination_id;
-
-    return (x > y) - (x < y);
-}
-
-static uint32_t crime_render_byte_mask(const CrimeRenderPixel *p,
-                                        unsigned byte, unsigned bytes)
-{
-    return (p->mask >> (8 * (bytes - 1 - byte))) & 0xff;
-}
-
-/* Sorting identities must not change the programmed retirement order. */
-static bool crime_render_validate(CrimeRenderPixel *pixels, unsigned count,
-                                   unsigned bytes, bool check_overlap,
-                                   bool *overlap)
-{
-    g_autofree uint32_t *order = NULL;
-
-    unsigned enabled = 0;
-
-    *overlap = false;
-    if (!count) {
-        return true;
-    }
-    order = g_try_new(uint32_t, count);
-    if (!order) {
-        return false;
-    }
-    for (unsigned i = 0; i < count; i++) {
-        if (pixels[i].mask) {
-            order[enabled++] = i;
-        }
-    }
-    g_qsort_with_data(order, enabled, sizeof(*order),
-                      crime_render_compare_destination, pixels);
-    for (unsigned i = 0; i < enabled; i++) {
-        CrimeRenderPixel *p = &pixels[order[i]];
-
-        for (unsigned j = i; j > 0; j--) {
-            CrimeRenderPixel *q = &pixels[order[j - 1]];
-
-            if (q->destination_id + bytes <= p->destination_id) {
-                break;
-            }
-            for (unsigned b = 0; b < bytes; b++) {
-                uint64_t address = p->destination_id + b;
-
-                if (crime_render_byte_mask(p, b, bytes) &&
-                    address >= q->destination_id &&
-                    address < q->destination_id + bytes &&
-                    crime_render_byte_mask(q, address - q->destination_id,
-                                            bytes)) {
-                    return false;
-                }
-            }
-        }
-        if (check_overlap) {
-            unsigned lo = 0, hi = enabled;
-
-            while (lo < hi) {
-                unsigned mid = lo + (hi - lo) / 2;
-                uint64_t destination = pixels[order[mid]].destination_id;
-
-                if (destination < p->source_id) {
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
-                }
-            }
-            if (lo < enabled && pixels[order[lo]].destination_id ==
-                              p->source_id) {
-                *overlap = true;
-            }
-        }
-    }
-    return true;
-}
-
 static uint32_t crime_render_load_pixel(const uint8_t *data, unsigned bytes)
 {
     switch (bytes) {
@@ -633,43 +410,6 @@ static uint32_t crime_render_rop(unsigned operation, uint32_t source,
     case 14: return ~(source & destination);
     default: return UINT32_MAX;
     }
-}
-
-static MemTxResult crime_render_execute(CrimeEngine *s, hwaddr offset,
-                                         CrimeRenderPixel *pixels,
-                                         unsigned count, unsigned bytes,
-                                         bool copy, unsigned rop,
-                                         bool read_destination)
-{
-    for (unsigned i = 0; i < count; i++) {
-        CrimeRenderPixel *p = &pixels[i];
-        uint8_t source_data[4], destination_data[4];
-        uint32_t source = p->color, destination = 0, result;
-
-        if (copy) {
-            if (crime_ram_read(s, p->source, source_data, bytes) != MEMTX_OK) {
-                return crime_transfer_fail(s, offset,
-                                           "validated source failed");
-            }
-            source = crime_render_load_pixel(source_data, bytes);
-        }
-        if (read_destination) {
-            if (crime_ram_read(s, p->destination, destination_data,
-                               bytes) != MEMTX_OK) {
-                return crime_transfer_fail(s, offset,
-                                           "validated destination failed");
-            }
-            destination = crime_render_load_pixel(destination_data, bytes);
-        }
-        result = crime_render_rop(rop, source, destination);
-        result = (destination & ~p->mask) | (result & p->mask);
-        crime_render_store_pixel(destination_data, bytes, result);
-        if (crime_ram_write(s, p->destination, destination_data,
-                            bytes) != MEMTX_OK) {
-            return crime_transfer_fail(s, offset, "validated RAM write failed");
-        }
-    }
-    return MEMTX_OK;
 }
 
 static bool crime_render_mode(uint32_t mode, unsigned *bank, unsigned *bytes,
@@ -1690,11 +1430,6 @@ static MemTxResult crime_render_color(CrimeEngine *s, hwaddr offset,
     return MEMTX_OK;
 }
 
-typedef struct CrimeTriangleOutput {
-    unsigned bank, bytes, format, shift;
-    uint32_t mask;
-} CrimeTriangleOutput;
-
 static bool crime_triangle_output(uint32_t raw, CrimeTriangleOutput *o)
 {
     unsigned type = (raw >> 4) & 15;
@@ -1721,496 +1456,6 @@ static bool crime_triangle_output(uint32_t raw, CrimeTriangleOutput *o)
     }
     o->bytes = 1U << storage;
     return true;
-}
-
-/* Selected model precision, preserving exact five-bit destination values. */
-#define CRIME_COLOR_ONE INT64_C(7905)
-#define CRIME_COLOR_DEN (CRIME_COLOR_ONE * CRIME_COLOR_ONE)
-
-static int64_t crime_blend_factor(unsigned selector, unsigned channel,
-                                   const int64_t *source,
-                                   const int64_t *destination,
-                                   const int64_t *constant, bool source_factor)
-{
-    switch (selector) {
-    case 0:
-        return 0;
-    case 1:
-        return CRIME_COLOR_ONE;
-    case 2:
-        return source_factor ? destination[channel] : source[channel];
-    case 3:
-        return CRIME_COLOR_ONE -
-               (source_factor ? destination[channel] : source[channel]);
-    case 4:
-        return source[3];
-    case 5:
-        return CRIME_COLOR_ONE - source[3];
-    case 6:
-        return destination[3];
-    case 7:
-        return CRIME_COLOR_ONE - destination[3];
-    case 8:
-        return constant[channel];
-    case 9:
-        return CRIME_COLOR_ONE - constant[channel];
-    case 10:
-        return constant[3];
-    case 11:
-        return CRIME_COLOR_ONE - constant[3];
-    case 12:
-        return channel == 3 ? CRIME_COLOR_ONE :
-               MIN(source[3], CRIME_COLOR_ONE - destination[3]);
-    default:
-        g_assert_not_reached();
-    }
-}
-
-static uint32_t crime_color_pack(const CrimeTriangleOutput *o,
-                                  const uint64_t *p, const int64_t src[4],
-                                  uint32_t old, unsigned x, unsigned y)
-{
-    static const unsigned rank[4][4] = {
-        { 0, 8, 2, 10 }, { 12, 4, 14, 6 },
-        { 3, 11, 1, 9 }, { 15, 7, 13, 5 },
-    };
-    int64_t dst[4], constant[4];
-    uint32_t draw = p[0x18 / 4], func = p[0x1a8 / 4];
-    uint32_t selected = old >> o->shift, packed = 0;
-    unsigned operation = (func >> 8) & 15;
-
-    for (unsigned k = 0; k < 4; k++) {
-        unsigned shift = 24 - 8 * k;
-
-        constant[k] = ((p[0x1a0 / 4] >> shift) & 255) * 31;
-        if (o->format == 1) {
-            dst[k] = k == 3 ? ((selected >> 15) & 1) * CRIME_COLOR_ONE :
-                     ((selected >> (10 - 5 * k)) & 31) * 255;
-        } else {
-            dst[k] = o->format == 3 && k == 3 ? CRIME_COLOR_ONE :
-                     ((selected >> shift) & 255) * 31;
-        }
-    }
-    for (unsigned k = 0; k < 4; k++) {
-        int64_t n = src[k] * CRIME_COLOR_ONE, q;
-
-        if (draw & 0x400) {
-            int64_t a = src[k] * crime_blend_factor((func >> 4) & 15,
-                k, src, dst, constant, true);
-            int64_t b = dst[k] * crime_blend_factor(func & 15,
-                k, src, dst, constant, false);
-
-            switch (operation) {
-            case 0:
-                n = a + b;
-                break;
-            case 1:
-                n = MIN(src[k], dst[k]) * CRIME_COLOR_ONE;
-                break;
-            case 2:
-                n = MAX(src[k], dst[k]) * CRIME_COLOR_ONE;
-                break;
-            case 3:
-                n = a - b;
-                break;
-            case 4:
-                n = b - a;
-                break;
-            default:
-                g_assert_not_reached();
-            }
-            n = CLAMP(n, 0, CRIME_COLOR_DEN);
-        }
-        if (o->format == 1 && k < 3) {
-            int64_t scaled = 31 * n;
-
-            q = scaled / CRIME_COLOR_DEN;
-            if ((draw & 0x100) &&
-                (scaled % CRIME_COLOR_DEN) * 32 >
-                (2 * rank[y & 3][x & 3] + 1) * CRIME_COLOR_DEN) {
-                q++;
-            }
-            packed |= MIN(q, 31) << (10 - 5 * k);
-        } else if (o->format == 1) {
-            packed |= MIN(1, 2 * n / CRIME_COLOR_DEN) << 15;
-        } else {
-            q = (255 * n + CRIME_COLOR_DEN / 2) / CRIME_COLOR_DEN;
-            packed |= q << (24 - 8 * k);
-        }
-    }
-    return packed << o->shift;
-}
-
-static uint32_t crime_triangle_pack(const CrimeTriangleOutput *o,
-                                     const uint64_t *p, uint32_t source,
-                                     uint32_t old, unsigned x, unsigned y)
-{
-    int64_t normalized[4];
-
-    for (unsigned k = 0; k < 4; k++) {
-        normalized[k] = ((source >> (24 - 8 * k)) & 255) * 31;
-    }
-    return crime_color_pack(o, p, normalized, old, x, y);
-}
-
-typedef struct CrimeGLTransferPixel {
-    uint64_t source[4], destination[4];
-    uint32_t mask;
-    uint16_t x, y;
-} CrimeGLTransferPixel;
-
-static bool crime_gl_transfer_mode(uint32_t raw, CrimeTriangleOutput *o,
-                                    bool source)
-{
-    unsigned bank = (raw >> 10) & 7;
-
-    if (bank == 4 || bank == 5) {
-        if (((raw >> 4) & 15) != 2 || ((raw >> 8) & 3) != 2 ||
-            ((raw >> 2) & 3) != 2 || (raw & 2)) {
-            return false;
-        }
-        *o = (CrimeTriangleOutput) {
-            .bank = bank, .bytes = 4, .format = 2, .mask = UINT32_MAX,
-        };
-        return true;
-    }
-    return crime_triangle_output(raw, o) && (!source || o->format != 3);
-}
-
-static bool crime_gl_transfer_geometry(const uint64_t *p,
-                                        CrimeRenderGeometry *g)
-{
-    uint32_t primitive = p[0x60 / 4];
-    int *points[2][2] = { {&g->x0, &g->y0}, {&g->x1, &g->y1} };
-    uint64_t samples;
-
-    for (unsigned v = 0; v < 2; v++) {
-        for (unsigned a = 0; a < 2; a++) {
-            int64_t field;
-            int16_t origin = p[0x58 / 4] >> (a ? 0 : 16);
-
-            if (!crime_render_gl_field(p[(0x80 + 8 * v + 4 * a) / 4],
-                                       &field) || (field & 63)) {
-                return false;
-            }
-            *points[v][a] = field / 64 + origin;
-        }
-    }
-    g->dx = primitive & 0x10000 ? -1 : 1;
-    g->dy = primitive & 0x20000 ? 1 : -1;
-    if ((g->x1 - g->x0) * g->dx < 0 ||
-        (g->y1 - g->y0) * g->dy < 0) {
-        return false;
-    }
-    g->width = abs(g->x1 - g->x0) + 1;
-    samples = (uint64_t)g->width * (abs(g->y1 - g->y0) + 1);
-    if (samples > 4194304) {
-        return false;
-    }
-    g->samples = samples;
-    return true;
-}
-
-static void crime_gl_transfer_sift(uint64_t *ids, unsigned root, unsigned count)
-{
-    uint64_t value = ids[root];
-
-    while (root < count / 2) {
-        unsigned child = 2 * root + 1;
-
-        if (child + 1 < count && ids[child] < ids[child + 1]) {
-            child++;
-        }
-        if (value >= ids[child]) {
-            break;
-        }
-        ids[root] = ids[child];
-        root = child;
-    }
-    ids[root] = value;
-}
-
-/* In-place heapsort keeps alias metadata inside the command's memory bound. */
-static void crime_gl_transfer_sort(uint64_t *ids, unsigned count)
-{
-    for (unsigned root = count / 2; root > 0; root--) {
-        crime_gl_transfer_sift(ids, root - 1, count);
-    }
-    for (unsigned end = count; end > 1; end--) {
-        uint64_t value = ids[0];
-
-        ids[0] = ids[end - 1];
-        ids[end - 1] = value;
-        crime_gl_transfer_sift(ids, 0, end - 1);
-    }
-}
-
-static void crime_gl_transfer_read(CrimeEngine *s, const uint64_t *physical,
-                                   unsigned bytes, uint8_t *data)
-{
-    for (unsigned b = 0; b < bytes; b++) {
-        MemTxResult result = crime_ram_read(s, physical[b], &data[b], 1);
-
-        /* Preflight and the BQL guarantee ordinary RAM at each byte. */
-        g_assert(result == MEMTX_OK);
-    }
-}
-
-static MemTxResult crime_render_gl_transfer(CrimeEngine *s, hwaddr offset,
-                                             const uint64_t *p,
-                                             unsigned index, unsigned words)
-{
-    CrimeTriangleOutput src, dst;
-    CrimeRenderGeometry g = { 0 };
-    CrimeRenderClip scissor = crime_render_clip(p[0x48 / 4]), screen = { 0 };
-    uint32_t draw = p[0x18 / 4], clip = p[0x10 / 4];
-    uint32_t primitive = p[0x60 / 4], ignored = primitive & 0x00f80000U;
-    unsigned height, kx = 1, ky = 1, count = 0, identities = 0, operation;
-    int sx = 0, sy = 0, hx = 1, hy = 1;
-    int ox = (int16_t)(p[0x58 / 4] >> 16), oy = (int16_t)p[0x58 / 4];
-    uint64_t source_pitch = 0, destination_pitch = 0, metadata;
-    bool upload, download, has_screen = false, inside = clip & 31;
-    g_autofree CrimeGLTransferPixel *pixels = NULL;
-    g_autofree uint64_t *destination_ids = NULL;
-
-    if (!crime_gl_transfer_mode(p[0], &src, true) ||
-        !crime_gl_transfer_mode(p[8 / 4], &dst, false) ||
-        (src.bank >= 4 && dst.bank >= 4) || (draw & ~0x7107f8U) ||
-        !crime_gl_transfer_geometry(p, &g) || (clip & ~0x3ffU) ||
-        ((clip & 31) & ~((clip >> 5) & 31)) ||
-        ctpop32((clip >> 5) & 31) > 1) {
-        return crime_transfer_fail(s, offset, "unsupported GL pixel transfer");
-    }
-    upload = src.bank >= 4;
-    download = dst.bank >= 4;
-    height = g.samples / g.width;
-    if (words && ((index == 0x190 / 4 || index == 0x194 / 4) ||
-        ((index == 0xb0 / 4 || index == 0xb4 / 4) && !download))) {
-        return crime_transfer_fail(s, offset, "unsupported GL transfer START");
-    }
-    operation = draw & 0x200 ? p[0x1b0 / 4] : 3;
-    if (operation > 15 || ((draw & 0x400) &&
-        ((p[0x1a8 / 4] & ~0xfffULL) ||
-         ((p[0x1a8 / 4] >> 8) & 15) > 4 ||
-         ((p[0x1a8 / 4] >> 4) & 15) > 12 ||
-         (p[0x1a8 / 4] & 15) > 11))) {
-        return crime_transfer_fail(s, offset,
-                                   "unsupported GL transfer color state");
-    }
-    for (unsigned n = 0; n < 5; n++) {
-        if (clip & (1U << (5 + n))) {
-            screen = crime_render_clip(p[(0x20 + 8 * n) / 4]);
-            has_screen = true;
-        }
-    }
-    if ((has_screen && (screen.xmin > screen.xmax ||
-                        screen.ymin > screen.ymax)) ||
-        ((draw & 0x100000) && (scissor.xmin > scissor.xmax ||
-                              scissor.ymin > scissor.ymax))) {
-        return crime_transfer_fail(s, offset, "invalid GL transfer clipping");
-    }
-    if (upload) {
-        uint32_t xstep = p[0xa8 / 4], ystep = p[0xac / 4];
-        unsigned columns, rows, advance = ystep & 0x1ffff;
-
-        if ((xstep & 0x0ffe0000U) || (ystep & 0x0ffe0000U) ||
-            (xstep & 0x1ffff) != 4 || advance < 4) {
-            return crime_transfer_fail(s, offset,
-                                       "unsupported GL upload steps");
-        }
-        kx = (xstep >> 28) + 1;
-        ky = (ystep >> 28) + 1;
-        columns = DIV_ROUND_UP(g.width, kx);
-        rows = DIV_ROUND_UP(height, ky);
-        source_pitch = (uint64_t)(columns - 1) * 4 + advance;
-        if (!crime_color_envelope(p[0xa0 / 4], source_pitch,
-                                  columns, rows, 4)) {
-            return crime_transfer_fail(s, offset, "invalid GL upload envelope");
-        }
-    } else {
-        int last_x, last_y;
-        uint32_t xstep = p[0xa8 / 4], ystep = p[0xac / 4];
-
-        if ((p[0xa0 / 4] & ~0x07ff07ffULL) ||
-            (xstep != 1 && (download || xstep != 0x7ff)) ||
-            (ystep != 1 && (download || ystep != 0x7ff))) {
-            return crime_transfer_fail(s, offset,
-                                       "unsupported GL tiled source");
-        }
-        hx = xstep == 1 ? 1 : -1;
-        hy = ystep == 1 ? 1 : -1;
-        sx = 4096 + (int)((p[0xa0 / 4] >> 16) & 0x7ff) +
-             (int16_t)(p[0x50 / 4] >> 16);
-        sy = 4096 + (int)(p[0xa0 / 4] & 0x7ff) + (int16_t)p[0x50 / 4];
-        last_x = sx + g.dx * hx * (int)(g.width - 1);
-        last_y = sy + g.dy * hy * (int)(height - 1);
-        if (MIN(sx, last_x) < 0 || MAX(sx, last_x) >= 2048 ||
-            MIN(sy, last_y) < 0 || MAX(sy, last_y) >= 2048) {
-            return crime_transfer_fail(s, offset,
-                                       "invalid GL source coordinates");
-        }
-    }
-    if (download) {
-        if (p[0xb4 / 4] < 4 || p[0xb4 / 4] > 0x1ffff) {
-            return crime_transfer_fail(s, offset,
-                                   "unsupported GL download stride");
-        }
-        destination_pitch = (uint64_t)(g.width - 1) * 4 + p[0xb4 / 4];
-        if (!crime_color_envelope(p[0xb0 / 4], destination_pitch,
-                                  g.width, height, 4)) {
-            return crime_transfer_fail(s, offset,
-                                       "invalid GL download envelope");
-        }
-    }
-    if (ignored) {
-        crime_note(s, CRIME_NOTE_GL_TRANSFER_RESERVED, primitive, ignored, 0);
-    }
-    metadata = (uint64_t)g.samples *
-               (sizeof(*pixels) + dst.bytes * sizeof(*destination_ids));
-    if (metadata > 512 * MiB) {
-        return crime_transfer_fail(s, offset, "GL transfer plan exceeds limit");
-    }
-    pixels = g_try_new(CrimeGLTransferPixel, g.samples);
-    destination_ids = g_try_new(uint64_t, (size_t)g.samples * dst.bytes);
-    if (!pixels || !destination_ids) {
-        return crime_transfer_fail(s, offset,
-                                   "GL transfer plan allocation failed");
-    }
-    for (unsigned r = 0; r < height; r++) {
-        int y = g.y0 + g.dy * (int)r;
-
-        for (unsigned c = 0; c < g.width; c++) {
-            int x = g.x0 + g.dx * (int)c;
-            uint64_t source = p[0xa0 / 4] + (r / ky) * source_pitch +
-                              (uint64_t)(c / kx) * 4;
-            uint64_t destination = p[0xb0 / 4] + r * destination_pitch +
-                                   (uint64_t)c * 4;
-            uint32_t mask = dst.mask &
-                (draw & 0x80 ? p[0x1b8 / 4] : UINT32_MAX);
-            CrimeGLTransferPixel *pixel = &pixels[count];
-
-            if (x < 0 || x >= 2048 || y < 0 || y >= 2048 ||
-                (has_screen && crime_render_inside(&screen, x, y) != inside) ||
-                ((draw & 0x100000) &&
-                 !crime_render_inside(&scissor, x - ox, y - oy))) {
-                continue;
-            }
-            for (unsigned b = 0; b < dst.bytes; b++) {
-                unsigned lane = (download ? destination + b :
-                                 (uint64_t)x * dst.bytes + b) & 3;
-
-                if (!(draw & (1U << (6 - lane)))) {
-                    mask &= ~(0xffU << (8 * (dst.bytes - 1 - b)));
-                }
-            }
-            if (!mask) {
-                continue;
-            }
-            pixel->mask = mask;
-            pixel->x = x;
-            pixel->y = y;
-            for (unsigned endpoint = 0; endpoint < 2; endpoint++) {
-                const CrimeTriangleOutput *o = endpoint ? &dst : &src;
-                int tx = endpoint ? x : sx + g.dx * hx * (int)c;
-                int ty = endpoint ? y : sy + g.dy * hy * (int)r;
-
-                for (unsigned b = 0; b < o->bytes; b++) {
-                    uint64_t identity, *physical = endpoint ?
-                        &pixel->destination[b] : &pixel->source[b];
-                    CrimeRenderTranslation mapped;
-
-                    if (o->bank >= 4) {
-                        mapped = crime_render_linear(s, o->bank,
-                            (endpoint ? destination : source) + b,
-                            physical, &identity);
-                    } else {
-                        mapped = crime_framebuffer_translate(s, o->bank,
-                            (uint64_t)tx * o->bytes + b, ty, 1,
-                            physical, &identity);
-                    }
-                    if (mapped != CRIME_RENDER_MAPPED ||
-                        identity > UINT64_MAX / 2) {
-                        return crime_transfer_fail(s, offset,
-                                                   "invalid GL transfer mapping");
-                    }
-                    if (endpoint) {
-                        bool enabled =
-                            (mask >> (8 * (dst.bytes - 1 - b))) & 255;
-
-                        destination_ids[identities++] = identity * 2 + enabled;
-                    }
-                }
-            }
-            count++;
-        }
-    }
-    crime_gl_transfer_sort(destination_ids, identities);
-    for (unsigned i = 1; i < identities; i++) {
-        uint64_t a = destination_ids[i - 1], b = destination_ids[i];
-
-        if (a / 2 == b / 2 && (a & b & 1)) {
-            return crime_transfer_fail(s, offset,
-                                   "GL transfer destination aliases");
-        }
-    }
-    if (upload || download) {
-        for (unsigned i = 0; i < count; i++) {
-            for (unsigned b = 0; b < src.bytes; b++) {
-                CrimeTransferSpan span;
-                unsigned lo = 0, hi = identities;
-
-                if (!crime_transfer_resolve(s, pixels[i].source[b], 1, &span)) {
-                    return crime_transfer_fail(s, offset,
-                                               "invalid GL transfer source RAM");
-                }
-                while (lo < hi) {
-                    unsigned mid = lo + (hi - lo) / 2;
-
-                    if (destination_ids[mid] / 2 < span.offset) {
-                        lo = mid + 1;
-                    } else {
-                        hi = mid;
-                    }
-                }
-                if (lo < identities && destination_ids[lo] / 2 == span.offset) {
-                    return crime_transfer_fail(s, offset,
-                                               "GL linear transfer overlaps");
-                }
-            }
-        }
-    }
-    /* Stable RAM and bounded pure color arithmetic cannot fail here. */
-    for (unsigned i = 0; i < count; i++) {
-        CrimeGLTransferPixel *pixel = &pixels[i];
-        uint8_t source_data[4], destination_data[4];
-        int64_t normalized[4];
-        uint32_t source, old, packed, result;
-
-        crime_gl_transfer_read(s, pixel->source, src.bytes, source_data);
-        crime_gl_transfer_read(s, pixel->destination, dst.bytes,
-                               destination_data);
-        source = crime_render_load_pixel(source_data, src.bytes) >> src.shift;
-        old = crime_render_load_pixel(destination_data, dst.bytes);
-        for (unsigned k = 0; k < 4; k++) {
-            normalized[k] = src.format == 1 ?
-                (k == 3 ? ((source >> 15) & 1) * CRIME_COLOR_ONE :
-                          ((source >> (10 - 5 * k)) & 31) * 255) :
-                ((source >> (24 - 8 * k)) & 255) * 31;
-        }
-        packed = crime_color_pack(&dst, p, normalized, old, pixel->x, pixel->y);
-        result = (old & ~pixel->mask) |
-                 (crime_render_rop(operation, packed, old) & pixel->mask);
-        crime_render_store_pixel(destination_data, dst.bytes, result);
-        for (unsigned b = 0; b < dst.bytes; b++) {
-            if ((pixel->mask >> (8 * (dst.bytes - 1 - b))) & 255) {
-                MemTxResult tx = crime_ram_write(s, pixel->destination[b],
-                                                 &destination_data[b], 1);
-
-                g_assert(tx == MEMTX_OK);
-            }
-        }
-    }
-    return MEMTX_OK;
 }
 
 #define CRIME_Z_LIMIT (INT64_C(1) << 36)
@@ -2482,111 +1727,6 @@ static bool crime_render_sz_sample(CrimeEngine *s, const CrimeRenderSZ *sz,
     pixel->sz_value = (old & ~mask) |
         (((next_stencil << 24) | depth) & mask);
     return true;
-}
-
-static int crime_render_compare_sz(const void *a, const void *b, void *opaque)
-{
-    const CrimeRenderPixel *pixels = opaque;
-    uint64_t x = pixels[*(const uint32_t *)a].sz_identity;
-    uint64_t y = pixels[*(const uint32_t *)b].sz_identity;
-
-    return (x > y) - (x < y);
-}
-
-static bool crime_render_sz_aliases(CrimeRenderPixel *pixels, unsigned count,
-                                      unsigned bytes)
-{
-    g_autofree uint32_t *sz_order = NULL;
-    g_autofree uint32_t *color_order = NULL;
-    unsigned colors = 0, z = 0, c = 0;
-
-    if (!count) {
-        return true;
-    }
-    sz_order = g_try_new(uint32_t, count);
-    color_order = g_try_new(uint32_t, count);
-    if (!sz_order || !color_order) {
-        return false;
-    }
-    for (unsigned i = 0; i < count; i++) {
-        sz_order[i] = i;
-        if (pixels[i].mask) {
-            color_order[colors++] = i;
-        }
-    }
-    g_qsort_with_data(sz_order, count, sizeof(*sz_order),
-                      crime_render_compare_sz, pixels);
-    g_qsort_with_data(color_order, colors, sizeof(*color_order),
-                      crime_render_compare_destination, pixels);
-    for (unsigned i = 1; i < count; i++) {
-        CrimeRenderPixel *a = &pixels[sz_order[i - 1]];
-        CrimeRenderPixel *b = &pixels[sz_order[i]];
-
-        if (a->sz_identity + 4 > b->sz_identity && (a->sz_mask || b->sz_mask)) {
-            return false;
-        }
-    }
-    while (z < count && c < colors) {
-        uint64_t sz = pixels[sz_order[z]].sz_identity;
-        uint64_t color = pixels[color_order[c]].destination_id;
-
-        if (sz + 4 <= color) {
-            z++;
-        } else if (color + bytes <= sz) {
-            c++;
-        } else {
-            return false;
-        }
-    }
-    return true;
-}
-
-static MemTxResult crime_render_execute_plan(CrimeEngine *s, hwaddr offset,
-                                           CrimeRenderPixel *pixels,
-                                           unsigned count, unsigned bytes,
-                                           const CrimeTriangleOutput *o,
-                                           const uint64_t *p,
-                                           unsigned operation, bool sz)
-{
-    /* Read and stage every result before the first destination write. */
-    for (unsigned i = 0; i < count; i++) {
-        CrimeRenderPixel *pixel = &pixels[i];
-        uint8_t data[4];
-        uint32_t old, source, result;
-
-        if (!pixel->mask) {
-            continue;
-        }
-        if (crime_ram_read(s, pixel->destination, data, bytes) != MEMTX_OK) {
-            return crime_transfer_fail(s, offset,
-                                       "validated triangle read failed");
-        }
-        old = crime_render_load_pixel(data, bytes);
-        source = o ? crime_triangle_pack(o, p, pixel->color, old,
-                                          pixel->x, pixel->y) : pixel->color;
-        result = crime_render_rop(operation, source, old);
-        pixel->color = (old & ~pixel->mask) | (result & pixel->mask);
-    }
-    for (unsigned i = 0; i < count; i++) {
-        uint8_t data[4];
-
-        if (pixels[i].mask) {
-            crime_render_store_pixel(data, bytes, pixels[i].color);
-            if (crime_ram_write(s, pixels[i].destination, data,
-                                bytes) != MEMTX_OK) {
-                return crime_transfer_fail(s, offset,
-                                           "validated color write failed");
-            }
-        }
-        if (sz && pixels[i].sz_mask) {
-            stl_be_p(data, pixels[i].sz_value);
-            if (crime_ram_write(s, pixels[i].sz_address, data, 4) != MEMTX_OK) {
-                return crime_transfer_fail(s, offset,
-                                           "validated SZ write failed");
-            }
-        }
-    }
-    return MEMTX_OK;
 }
 
 /* Modular iteration and ideal signed clamp are functional policies. */
@@ -2962,6 +2102,8 @@ static MemTxResult crime_render_de_commit(CrimeEngine *s, hwaddr offset,
     g_autoptr(CrimeTexture) texture = NULL;
     g_autofree CrimeRenderPixel *pixels = NULL;
     g_autoptr(GArray) bounded_pixels = NULL;
+    const char *reason = NULL;
+    CrimeOutcome plan;
     MemTxResult result;
 
     memcpy(p, s->render.parameter, sizeof(p));
@@ -2984,15 +2126,18 @@ static MemTxResult crime_render_de_commit(CrimeEngine *s, hwaddr offset,
             s->render_mode_reported |= 1U << role;
         }
     }
-    if (s->legacy_software && (p[0x60 / 4] >> 24) == 3 &&
-        (draw & 0x600000) == 0x600000) {
-        result = crime_render_gl_transfer(s, offset, p, index, words);
-        if (result == MEMTX_OK) {
-            for (unsigned i = 0; i < words; i++) {
-                s->render.parameter[index + i] = p[index + i];
-            }
+    switch (sgi_crime_gl_transfer_commit(s->render.tlb, s->transfer.tlb,
+                                         s->legacy_software, p, index, words,
+                                         s->host, &reason)) {
+    case CRIME_OUTCOME_OK:
+        for (unsigned i = 0; i < words; i++) {
+            s->render.parameter[index + i] = p[index + i];
         }
-        return result;
+        return MEMTX_OK;
+    case CRIME_OUTCOME_STOP:
+        return crime_transfer_fail(s, offset, reason);
+    case CRIME_OUTCOME_DECLINED:
+        break;
     }
     triangle = (p[0x60 / 4] >> 24) == 2;
     sz_active = draw & 5;
@@ -3473,32 +2618,36 @@ static MemTxResult crime_render_de_commit(CrimeEngine *s, hwaddr offset,
         pixels = (CrimeRenderPixel *)g_array_free(
             g_steal_pointer(&bounded_pixels), false);
     }
-    if (!crime_render_validate(pixels, count, bytes, transfer, &overlap) ||
+    if (!sgi_crime_plan_validate(pixels, count, bytes, transfer, &overlap) ||
         (transfer && overlap)) {
         return crime_transfer_fail(s, offset,
                                    "primitive memory validation failed");
     }
-    if (sz_active && !crime_render_sz_aliases(pixels, count, bytes)) {
+    if (sz_active && !sgi_crime_plan_sz_unaliased(pixels, count, bytes)) {
         return crime_transfer_fail(s, offset, "SZ memory validation failed");
     }
     /* MMIO holds the BQL, keeping prevalidated RAM mappings stable. */
-    result = native_gl || sz_active ?
-        crime_render_execute_plan(s, offset, pixels, count, bytes,
-                                   native_gl ? &output : NULL, p,
-                                   operation, sz_active) :
-        crime_render_execute(s, offset, pixels, count, bytes, copy,
-                              operation, true);
-    if (result == MEMTX_OK) {
-        for (unsigned i = 0; i < words; i++) {
-            s->render.parameter[index + i] = p[index + i];
-        }
-        if (suppressed) {
-            crime_note(s, CRIME_NOTE_FRAGMENTS_SUPPRESSED,
-                       geometry.opcode == 0 ? 0 : geometry.opcode == 1 ? 1 :
-                       triangle ? 2 : 3, suppressed, 0);
-        }
+    if (native_gl || sz_active) {
+        plan = sgi_crime_plan_execute_planned(pixels, count, bytes,
+                                              native_gl ? &output : NULL, p,
+                                              operation, sz_active, s->host,
+                                              &reason);
+    } else {
+        plan = sgi_crime_plan_execute(pixels, count, bytes, copy, operation,
+                                      true, s->host, &reason);
     }
-    return result;
+    if (plan != CRIME_OUTCOME_OK) {
+        return crime_transfer_fail(s, offset, reason);
+    }
+    for (unsigned i = 0; i < words; i++) {
+        s->render.parameter[index + i] = p[index + i];
+    }
+    if (suppressed) {
+        crime_note(s, CRIME_NOTE_FRAGMENTS_SUPPRESSED,
+                   geometry.opcode == 0 ? 0 : geometry.opcode == 1 ? 1 :
+                   triangle ? 2 : 3, suppressed, 0);
+    }
+    return MEMTX_OK;
 }
 
 static void crime_render_record_tile(uint64_t *bases, bool *seen,
@@ -3537,6 +2686,7 @@ static MemTxResult crime_tiled_commit(CrimeEngine *s, hwaddr offset,
     uint64_t bases[256] = { 0 };
     bool seen[256] = { false };
     g_autofree CrimeRenderPixel *pixels = NULL;
+    const char *reason = NULL;
 
     if ((mode & ~0xfffU) || depth == 3 || destination_bank >= 3 ||
         (copy && (source_bank >= 3 || depth || stipple)) ||
@@ -3588,7 +2738,7 @@ static MemTxResult crime_tiled_commit(CrimeEngine *s, hwaddr offset,
             }
         }
     }
-    if (!crime_render_validate(pixels, count, 1, copy, &overlap) ||
+    if (!sgi_crime_plan_validate(pixels, count, 1, copy, &overlap) ||
         (overlap && (source_bank != destination_bank ||
                      sx0 != dx0 || sx1 != dx1 || !unique))) {
         return crime_transfer_fail(s, offset,
@@ -3608,7 +2758,11 @@ static MemTxResult crime_tiled_commit(CrimeEngine *s, hwaddr offset,
             pixels[enabled++] = pixels[i];
         }
     }
-    return crime_render_execute(s, offset, pixels, enabled, 1, copy, 3, false);
+    if (sgi_crime_plan_execute(pixels, enabled, 1, copy, 3, false, s->host,
+                               &reason) != CRIME_OUTCOME_OK) {
+        return crime_transfer_fail(s, offset, reason);
+    }
+    return MEMTX_OK;
 }
 
 static uint64_t *crime_render_translation_word(CrimeEngine *s,

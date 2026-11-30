@@ -119,6 +119,15 @@ static void random_linear(Pair *p)
     if (pair_chance(p, 2)) {
         param[5] = param[4] + 0x20000;
     }
+    if (pair_chance(p, 6)) {
+        /* Equal ranges at the top of the 4 GiB address space. */
+        uint32_t len = pair_below(p, 2 * 4096);
+
+        param[4] = UINT32_MAX - len - pair_below(p, 4096);
+        param[5] = param[4] + len;
+        param[6] = UINT32_MAX - len - pair_below(p, 4096);
+        param[7] = param[6] + len;
+    }
     for (unsigned i = 0; i < ARRAY_SIZE(slots); i++) {
         pair_write(p, MTE + 8 * slots[i], param[slots[i]],
                   pair_chance(p, 97) ? 4 : 8);

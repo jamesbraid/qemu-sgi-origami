@@ -39,6 +39,9 @@ typedef struct QTestState {
     Pair pair;
     bool stopped;       /* a refusal stopped the VM */
     bool running;
+    uint64_t mask;      /* the interrupt mask, CRIME+0x18 */
+    uint32_t inputs, latched;
+    bool ip[5];         /* the CPU interrupt outputs */
 } QTestState;
 
 static QTestState *shim_current;
@@ -202,15 +205,71 @@ static void shim_note_result(QTestState *s)
     }
 }
 
+/* The interrupt controller of hw/mips/sgi/crime.c, with no software bits. */
+#define SHIM_LATCH_MASK 0x41cf0000U
+#define SHIM_LEGACY_LATCH_MASK 0x81cf0000U
+#define SHIM_SOFTWARE_MASK 0x30000000U
+#define SHIM_LEGACY_SOFTWARE_MASK 0x70000000U
+
+static uint32_t shim_hardware(const QTestState *s)
+{
+    bool legacy = s->pair.live.e.legacy_software;
+    uint32_t latch = legacy ? SHIM_LEGACY_LATCH_MASK : SHIM_LATCH_MASK;
+
+    return (s->inputs & ~(legacy ? SHIM_LEGACY_SOFTWARE_MASK :
+                                   SHIM_SOFTWARE_MASK) & ~latch) |
+           s->latched;
+}
+
+static void shim_irq_update(QTestState *s)
+{
+    static const uint32_t ip[5] = {
+        0x8fc00038U, 0x000fff07U, 1U << 28, (1U << 6) | (1U << 29),
+        0x40300080U,
+    };
+    bool legacy = s->pair.live.e.legacy_software;
+    uint32_t pending;
+
+    s->latched |= s->inputs &
+                  (legacy ? SHIM_LEGACY_LATCH_MASK : SHIM_LATCH_MASK);
+    pending = shim_hardware(s) & s->mask;
+    for (unsigned i = 0; i < ARRAY_SIZE(ip); i++) {
+        s->ip[i] = legacy ? i == 0 && pending : !!(pending & ip[i]);
+    }
+}
+
+/* 64-bit stores to the mask and reads of the pending bits; the rest is not. */
+static MemTxResult shim_irq_register(QTestState *s, unsigned offset,
+                                     uint64_t *value, bool write)
+{
+    if (offset == 0x10 && !write) {
+        *value = shim_hardware(s);
+    } else if (offset == 0x18 && !write) {
+        *value = s->mask;
+    } else if (offset == 0x18 && s->pair.live.e.legacy_software) {
+        s->mask = (uint32_t)*value;
+    } else if (offset == 0x18 && !(*value >> 32)) {
+        s->mask = *value;
+    } else {
+        shim_unsupported(g_strdup_printf("CRIME register 0x%x", offset));
+    }
+    shim_irq_update(s);
+    return MEMTX_OK;
+}
+
 static MemTxResult shim_access(QTestState *s, uint64_t addr, uint64_t *value,
                                unsigned size, bool write)
 {
     uint8_t *ram;
 
     if (addr >= CRIME_BASE && addr < CRIME_BASE + CRIME_SPAN) {
+        if (size == 8 && (addr - CRIME_BASE == 0x18 ||
+                          (addr - CRIME_BASE == 0x10 && !write))) {
+            return shim_irq_register(s, addr - CRIME_BASE, value, write);
+        }
         /*
-         * The memory controller is not modelled. Its CPU error status
-         * (0x10 to 0x1f) reads as the idle zero the engine must leave.
+         * The rest of the memory controller is not modelled. Its CPU error
+         * status (0x10 to 0x1f) reads as the idle zero the engine must leave.
          */
         if (!write && addr - CRIME_BASE >= 0x10 &&
             addr - CRIME_BASE + size <= 0x20) {
@@ -345,6 +404,8 @@ static void qtest_memset(QTestState *s, uint64_t addr, uint8_t pattern,
 
 static void qtest_system_reset(QTestState *s)
 {
+    s->mask = s->latched = 0;
+    shim_irq_update(s);
     pair_reset(&s->pair);
 }
 
@@ -418,10 +479,22 @@ static bool qtest_has_machine(const char *name)
     return false;
 }
 
-/* The engine raises no interrupt; every line it could drive stays low. */
 static bool qtest_get_irq(QTestState *s, int n)
 {
-    return false;
+    return s->ip[n];
+}
+
+/* Only the two input banks the engine tests drive. */
+static void qtest_set_irq_in(QTestState *s, const char *path, const char *name,
+                             int n, int level)
+{
+    unsigned bit = n + (!g_strcmp0(name, "external") ? 16 : 0);
+
+    if (g_strcmp0(name, "mace") && g_strcmp0(name, "external")) {
+        shim_unsupported("IRQ input");
+    }
+    s->inputs = (s->inputs & ~(1U << bit)) | (!!level << bit);
+    shim_irq_update(s);
 }
 
 static void qtest_irq_intercept_out_named(QTestState *s, const char *path,
@@ -429,15 +502,16 @@ static void qtest_irq_intercept_out_named(QTestState *s, const char *path,
 {
 }
 
+/* The engine has no timer: virtual time passing changes nothing. */
+static int64_t qtest_clock_step(QTestState *s, int64_t step)
+{
+    return 0;
+}
+
 /* Anything else a case reaches is outside the engine. */
 #define SHIM_UNSUPPORTED(ret, name, args, what) \
     static ret name args { shim_unsupported(what); }
-SHIM_UNSUPPORTED(void, qtest_set_irq_in,
-                 (QTestState *s, const char *p, const char *n, int i, int l),
-                 "IRQ")
 SHIM_UNSUPPORTED(int, qtest_pid, (QTestState *s), "process id")
-SHIM_UNSUPPORTED(int64_t, qtest_clock_step, (QTestState *s, int64_t s2),
-                 "clock")
 SHIM_UNSUPPORTED(void, sgi_wait_migration,
                  (QTestState *s, const char *status), "migration")
 SHIM_UNSUPPORTED(void, sgi_migrate_stopped, (QTestState *s, const char *u),
