@@ -639,6 +639,51 @@ identity words the model reports for them are model selections. Cache contents
 are not modelled, so the 1 MB and 2 MB secondary caches and the RM7000A's
 256 KB and 1 MB caches are ordinary coherent memory, an *approximation*.
 
+.. _sgi-ip32-cpu-modules-straps:
+
+Strap values
+============
+
+Each Config field that a module's strap sets and no source gives is fixed in
+the module's data, a model choice and an *approximation*. A guest reads the
+choice, not a measured strap, and each real value is *unknown*. The test that
+tells the choice from other legal values is the Config0 read-back of a launch
+that passes no strap. The ``x-`` properties on the CPU override the choice for
+development only. No catalogue setting or launcher option names them.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Module
+     - Fixed value
+     - Limitation and test
+   * - R5000, 200 MHz (``o2``)
+     - EC 0 and EP 0 (``x-r5000-ec``, ``x-r5000-ep``)
+     - A fitted EC or EP that differs goes unseen.
+       ``/o2/catalogue-default-straps`` reads EC 0 and EP 0;
+       ``r5000-cpu-test.c`` reads back other values through the overrides
+   * - RM5271, 300 MHz (not offered)
+     - none: EC and EP are required inputs
+     - An offering must fix both and carry the same limitation and test
+   * - RM7000A, 350 MHz (not offered)
+     - none: EP, SE, TE and SI are required inputs
+     - The reset state of SE and TE and the SI strap have no reading. An
+       offering must fix them and carry the same limitation and test
+   * - R12000, 270 and 300 MHz (``o2``)
+     - word ``0x01118a03``: DSD set, EC 5 (divide-by-3), SC code 2, SS 1,
+       SB 0. EC 5 and SC 2 are *inferred* at 300 MHz. The 270 MHz module
+       takes the same word, an *approximation*
+     - DSD and the 270 MHz SysClkDiv are *unknown*, so the word carries a
+       stated choice and no required input. ``/o2/r12000-module-selection``
+       and ``/o2/catalogue-default-straps`` read Config0 ``0x6d118a03``;
+       ``x-r12000-dsd`` and ``x-r12000-sysclk-div`` move the two fields
+   * - R12000, 400 MHz (``o2plus``)
+     - word ``0x011a8e03``: DSD set, EC 7 (divide-by-4), SC code 3, SS 2,
+       SB 0. EC and SC are *inferred*, DSD an *approximation*
+     - The word once carried EC 3, which has no source. DSD is a choice no
+       source supports. ``/o2/o2plus-dsd-input`` reads Config0 ``0x6d1a8e03``
+       by default and ``0x6c1a8e03`` with ``x-r12000-dsd=0``
+
 Tests
 =====
 
