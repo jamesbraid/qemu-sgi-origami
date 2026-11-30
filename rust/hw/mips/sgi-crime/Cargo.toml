@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: BSD-3-Clause
+[package]
+name = "sgi_crime"
+version = "0.1.0"
+description = "SGI O2 graphics arithmetic for QEMU"
+publish = false
+
+edition.workspace = true
+homepage.workspace = true
+license = "BSD-3-Clause"
+repository.workspace = true
+rust-version.workspace = true
+
+[lib]
+# "staticlib" is for the C unit test that links the resolver directly.
+crate-type = ["lib", "staticlib"]
+
+[lints]
+workspace = true

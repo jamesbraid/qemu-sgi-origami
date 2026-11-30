@@ -427,6 +427,7 @@ include/hw/display/sgi-gpu-vpro.h
 include/hw/display/sgi-gpu.h
 include/hw/display/sgi/board-memory.h
 include/hw/display/sgi/command-fetch.h
+include/hw/display/sgi/gbe-scan.h
 include/hw/display/sgi/gl-context.h
 include/hw/display/sgi/head-ops.h
 include/hw/display/sgi/pixel-dma.h
@@ -1250,6 +1251,9 @@ tests/qtest/sgi-crime-line-vectors.h
 tests/qtest/sgi-crime-line-vectors.py
 tests/qtest/sgi-crime-texture-addresses.h
 tests/unit/test-crime-texture.c
+tests/unit/test-sgi-gbe-scan.c
+tests/unit/gbe-scan-reference.c
+tests/unit/gbe-scan-reference.h
 tests/unit/test-net-crc.c
 tests/unit/crime-rational-reference.h
 tests/unit/crime-rational-vectors.h
@@ -1450,6 +1454,10 @@ include/hw/misc/sgi-l1-identity.h
 hw/m68k/sgi-l1-board-peers.c
 hw/m68k/sgi-l1-quart.c
 include/hw/m68k/sgi-l1-board-peers.h
+rust/hw/mips/sgi-crime/Cargo.toml
+rust/hw/mips/sgi-crime/meson.build
+rust/hw/mips/sgi-crime/src/gbe.rs
+rust/hw/mips/sgi-crime/src/lib.rs
 rust/hw/misc/Kconfig
 rust/hw/misc/meson.build
 rust/hw/misc/sgi-bic-board-interface/Cargo.toml

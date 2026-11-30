@@ -24,6 +24,7 @@ fork_unit_tests = [
   'test-sgi-kona-mesa-provider',
   'test-sgi-renderer', 'test-sgi-renderer-gl',
   'test-sgi-render-resource', 'test-sgi-egl-display', 'test-sgi-video-port',
+  'test-sgi-gbe-scan',
   'test-sgi-video-source',
 ]
 
@@ -371,6 +372,10 @@ endif
 if have_ga and host_os in ['freebsd', 'linux']
   tests += {'test-qga': ['../qtest/libqmp.c', '../qtest/libqtest.c']}
   test_deps += {'test-qga': qga}
+endif
+
+if have_rust and have_system
+  tests += {'test-sgi-gbe-scan': ['gbe-scan-reference.c', sgi_crime_dep]}
 endif
 
 test_env = environment()

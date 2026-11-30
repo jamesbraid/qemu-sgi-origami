@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: BSD-3-Clause
+_sgi_crime_rs = cargo_ws.package('sgi_crime').library(rust_abi: 'rust')
+_sgi_crime_c = cargo_ws.package('sgi_crime').library(rust_abi: 'c')
+
+rust_devices_ss.add(when: 'CONFIG_SGI_O2_GBE', if_true: [declare_dependency(
+  link_whole: [_sgi_crime_rs],
+  variables: {'crate': 'sgi_crime'},
+)])
+
+sgi_crime_dep = declare_dependency(link_with: _sgi_crime_c)
+
+rust.test('sgi-crime-rust-tests', _sgi_crime_rs,
+          suite: ['unit', 'rust', 'sgi-unit'])

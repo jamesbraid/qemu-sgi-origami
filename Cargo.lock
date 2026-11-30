@@ -354,6 +354,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "sgi_crime"
+version = "0.1.0"
+
+[[package]]
 name = "smallvec"
 version = "1.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
