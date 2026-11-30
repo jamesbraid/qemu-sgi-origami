@@ -232,6 +232,15 @@ from SB. A word with bits above 24 set is refused.
   SB=1, 128-byte lines, and a BE bit that matches ``big-endian``.
 - In every case BE follows ``big-endian`` at reset.
 
+Mode bit 15 (``MemEnd``) is the processor's byte order: it defaults to 1,
+big-endian, and the board's serial ROM supplies it
+(:src:`sgi-crime-1.5-spec PDF p. 216-219`), *established*. The model takes
+the order from ``big-endian``, not from the word, so a word whose bit 15
+disagrees is not refused for the R10000 or R14000 and Config0 shows the
+property, an *approximation*. The ``o2`` word ``0x00198603`` has bit 15
+set; with ``big-endian`` off the R10000 reads bit 15 clear
+(:ref:`sgi-ip32-byte-order`).
+
 The ``octane2`` catalogue supplies ``0x001aa683``, giving Config
 ``0x6c1aa683``: big-endian, SS=``010`` (2 MiB), SB=1 (32-word blocks),
 Kseg0 algorithm 3, and divisor and mode fields chosen only to be valid

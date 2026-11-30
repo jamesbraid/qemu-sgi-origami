@@ -74,6 +74,27 @@ class IP32CatalogueTests(unittest.TestCase):
                        if o["id"] == "o2.1.r10000-195mhz-1mb")
         self.assertEqual(default["machine-options"], "o2")
 
+    def test_big_endian_setting_targets_the_cpu(self):
+        catalogue = json.loads(render_qemu_inputs(MODELS)[
+            "hw/mips/sgi/sgi-machines.json"])
+        definition = next(d for d in catalogue["setting-definitions"]
+                          if d["name"] == "big-endian")
+        self.assertEqual(definition["kind"], "boolean")
+        self.assertEqual(definition["target"], {
+            "kind": "global", "device": "mips64-cpu",
+            "property": "big-endian", "form": "plain"})
+        for offering in catalogue["offerings"]:
+            entry = [e for e in offering["settings"]
+                     if e["name"] == "big-endian"]
+            if offering["product"] != "o2":
+                self.assertEqual(entry, [], offering["id"])
+                continue
+            # Optional, and no default: the shipped O2 is big-endian
+            # because the CPU property is.
+            self.assertEqual(len(entry), 1, offering["id"])
+            self.assertFalse(entry[0]["required"])
+            self.assertNotIn("default", entry[0])
+
     def test_r5000_carries_no_reset_mode(self):
         for field, value in (("reset_mode_bits", "0x00198603"),
                              ("reset_mode", {})):

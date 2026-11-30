@@ -1735,6 +1735,7 @@ static void o2_init(MachineState *machine)
     Error *err = NULL;
     GStatBuf image_stat;
     bool renderer_status;
+    bool cpu_big_endian;
 
     if (s->product) {
         o2_apply_product_defaults(s);
@@ -2115,8 +2116,8 @@ static void o2_init(MachineState *machine)
     cpu_dev = qdev_new(machine->cpu_type);
     o2_apply_processor(s, cpu_dev, processor);
     qdev_connect_clock_in(cpu_dev, "clk-in", cpuclk);
-    object_property_set_bool(OBJECT(cpu_dev), "big-endian", true,
-                             &error_fatal);
+    cpu_big_endian = object_property_get_bool(OBJECT(cpu_dev), "big-endian",
+                                              &error_fatal);
     if (s->prom_sb64_reset && g_str_equal(processor->kind, "R10000")) {
         if (MIPS_CPU(cpu_dev)->r10k_profile->reset_mode_set) {
             error_report("o2 prom-sb64-reset rejects CPU reset-mode");
@@ -2198,6 +2199,7 @@ static void o2_init(MachineState *machine)
     qdev_prop_set_bit(crime, "empty-renderer-status",
                       s->empty_renderer_status);
     qdev_prop_set_bit(crime, "prom-id-word", s->prom_id_word);
+    qdev_prop_set_bit(crime, "cpu-big-endian", cpu_big_endian);
     object_property_set_link(OBJECT(crime), "ram", OBJECT(machine->ram),
                              &error_fatal);
     if (!sysbus_realize_and_unref(SYS_BUS_DEVICE(crime), &err)) {
@@ -2262,6 +2264,7 @@ static void o2_init(MachineState *machine)
     qdev_prop_set_bit(mace, "password-clear-input",
                       s->password_clear_input &&
                       !strcmp(s->password_clear_input, "1"));
+    qdev_prop_set_bit(mace, "cpu-big-endian", cpu_big_endian);
     qdev_prop_set_bit(mace, "phy-ics1890", s->phy_ics1890);
     qdev_prop_set_uint8(mace, "phy-address", s->phy_address);
     qdev_prop_set_bit(mace, "identity-diagnostic", s->identity_diagnostic);

@@ -99,6 +99,11 @@ SETTING_DEFINITIONS: list[dict] = [
                 "The FPU revision register of the offering's part (the "
                 "-cpu property r12000-fpu-id).",
                 minimum=0, maximum=(1 << 32) - 1),
+    _definition("big-endian", "boolean", "global", "big-endian", "plain",
+                "The CPU's byte order: on is the shipped O2. Off stands in "
+                "for a mode PROM reprogrammed little-endian, an "
+                "approximation (the CPU's own big-endian property).",
+                device="mips64-cpu"),
     _definition("password-clear-input", "enum", "machine",
                 "password-clear-input", "plain",
                 "The O2 board's password clear input, whose fitted value "
@@ -389,6 +394,10 @@ def offering_settings(offering: dict, topology: dict,
                    _entry("rom-at29c040a-lower-lock", required=True),
                    _entry("rom-at29c040a-upper-lock", required=True),
                    _entry("identity-eprom-file")]
+        if product == "o2":
+            # Optional; the CPU property's own default, on, is the shipped
+            # machine. The O2+'s R12000 word and its check stay big-endian.
+            chosen.append(_entry("big-endian"))
     if topology["junk_uart"] != -1:
         # Off unless a launch fits it, so there is no default to mark.
         chosen.append(_entry("junk-uart"))

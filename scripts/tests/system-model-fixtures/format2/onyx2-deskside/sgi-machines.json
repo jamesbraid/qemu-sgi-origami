@@ -2182,6 +2182,19 @@
     },
     {
       "allow-empty": false,
+      "description": "The CPU's byte order: on is the shipped O2. Off stands in for a mode PROM reprogrammed little-endian, an approximation (the CPU's own big-endian property).",
+      "identity": false,
+      "kind": "boolean",
+      "name": "big-endian",
+      "target": {
+        "device": "mips64-cpu",
+        "form": "plain",
+        "kind": "global",
+        "property": "big-endian"
+      }
+    },
+    {
+      "allow-empty": false,
       "description": "The O2 board's password clear input, whose fitted value is unknown.",
       "identity": false,
       "kind": "enum",

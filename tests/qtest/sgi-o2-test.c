@@ -9098,7 +9098,7 @@ static void test_r5000_selection(void)
     o2_product_cleanup(&t);
 }
 
-static void o2_r5000_image(O2ProductTest *t)
+static void o2_r5000_image(O2ProductTest *t, bool little_endian)
 {
     g_autofree SN0Image *p = g_new0(SN0Image, 1);
     g_autofree uint8_t *rom = g_malloc0(512 * KiB);
@@ -9116,6 +9116,11 @@ static void o2_r5000_image(O2ProductTest *t)
     sn0_emit(p, mips_sw(SN0_R_T0, SN0_R_S0, 0x3c));
     sn0_emit_park(p);
     memcpy(rom, p->bytes, p->pos);
+    if (little_endian) {
+        for (unsigned i = 0; i < p->pos; i += 4) {
+            stl_le_p(rom + i, ldl_be_p(rom + i));
+        }
+    }
     g_assert_true(g_file_set_contents(t->rom, (char *)rom, 512 * KiB, NULL));
 }
 
@@ -9131,7 +9136,7 @@ static void test_r5000_composition(void)
     QDict *assembly = NULL;
 
     o2_product_prepare(&t);
-    o2_r5000_image(&t);
+    o2_r5000_image(&t, false);
     named = g_strdup_printf("%s,processor=" O2_R5000_ID, t.machine);
     qts = qtest_initf("-M %s -cpu " O2_R5000_CPU " -nodefaults -S "
                       "-accel tcg,thread=single -icount shift=3,align=off,"
@@ -9216,6 +9221,73 @@ static void test_catalogue_default_straps(void)
         qtest_quit(qts);
         o2_product_cleanup(&t);
     }
+}
+
+#define O2_CONFIG0_BE (1u << 15)
+
+/* Config0 as the guest reads it, with the CPU's byte order and CRIME's view. */
+static uint32_t o2_booted_config0(const char *cpu, bool little_endian,
+                           bool *crime_big)
+{
+    O2ProductTest t = { 0 };
+    uint8_t word[4];
+    QTestState *qts;
+    SgiWait wait;
+
+    o2_product_prepare(&t);
+    o2_r5000_image(&t, little_endian);
+    if (g_str_has_prefix(cpu, "R5000")) {
+        char *machine = g_strdup_printf("%s,processor=" O2_R5000_ID, t.machine);
+
+        g_free(t.machine);
+        t.machine = machine;
+    }
+    qts = qtest_initf("-M %s -cpu %s %s -nodefaults -S "
+                      "-accel tcg,thread=single -icount shift=3,align=off,"
+                      "sleep=off -rtc clock=vm", t.machine, cpu,
+                      little_endian ? "-global mips64-cpu.big-endian=off" : "");
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    sgi_wait_start(&wait, "O2 Config0 read, little-endian %u", little_endian);
+    while (!qtest_readl(qts, RAM_FULL + 0x303c)) {
+        sgi_wait_pause(&wait, 1000);
+    }
+    qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+    qtest_memread(qts, RAM_FULL + 0x3008, word, sizeof(word));
+    *crime_big = qtest_qom_get_bool(qts, "/machine/crime", "cpu-big-endian");
+    qtest_quit(qts);
+    o2_product_cleanup(&t);
+    return little_endian ? ldl_le_p(word) : ldl_be_p(word);
+}
+
+/* The CPU setting reaches Config0 and CRIME; nothing else in Config0 moves. */
+static void test_cpu_byte_order(void)
+{
+    static const char *cpus[] = { "R10000", O2_R5000_CPU };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(cpus); i++) {
+        bool be_crime, le_crime;
+        uint32_t be = o2_booted_config0(cpus[i], false, &be_crime);
+        uint32_t le = o2_booted_config0(cpus[i], true, &le_crime);
+
+        g_assert_true(be & O2_CONFIG0_BE);
+        g_assert_true(be_crime);
+        g_assert_false(le & O2_CONFIG0_BE);
+        g_assert_false(le_crime);
+        g_assert_cmphex(le, ==, be & ~O2_CONFIG0_BE);
+    }
+}
+
+/* The O2+ module is a big-endian board; its refusal stands. */
+static void test_o2plus_little_endian_refused(void)
+{
+    O2ProductTest t = { 0 };
+
+    o2_product_prepare(&t);
+    o2_product_select_plus(&t);
+    assert_o2_banked_rejected(t.machine, "1G", "-global",
+                              "mips64-cpu.big-endian=off",
+                              "requires a big-endian CPU");
+    o2_product_cleanup(&t);
 }
 
 /* The VICE window takes a store and fails a load, on both processors. */
@@ -9911,6 +9983,9 @@ int main(int argc, char **argv)
     add_case("o2/r5000-selection", test_r5000_selection);
     add_case("o2/r5000-composition", test_r5000_composition);
     add_case("o2/catalogue-default-straps", test_catalogue_default_straps);
+    add_case("o2/cpu-byte-order", test_cpu_byte_order);
+    add_case("o2/o2plus-little-endian-refused",
+             test_o2plus_little_endian_refused);
     add_case("o2/r5000-requires-mode-inputs",
              test_r5000_requires_mode_inputs);
     add_case("o2/vice-window", test_vice_window);

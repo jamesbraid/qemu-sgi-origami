@@ -166,8 +166,10 @@ model's registers are big-endian.
    * - ``0x008``
      - CPU interface control
      - ``0x20`` + bit 8 (inferred)
-     - Reads ``0x120`` (``0x100`` legacy). Writes rejected; legacy
-       accepts 0, ``0x100``, ``0x3000`` and ``0x3100`` (see below).
+     - Reads ``0x120`` (``0x100`` legacy), with bit 8 clear when
+       ``cpu-big-endian`` is off (:ref:`sgi-crime-byte-order`). Writes
+       rejected; legacy accepts 0, ``0x100``, ``0x3000`` and ``0x3100``
+       (see below).
    * - ``0x010``
      - Interrupt status
      - 0
@@ -251,6 +253,60 @@ read limit field in bits 7:5 (001) plus the endianness bit 8, which the spec lis
 as read-only with no reset value; setting it to big-endian is
 *inferred* from the O2 running big-endian.
 
+.. _sgi-crime-byte-order:
+
+Byte order
+==========
+
+The specification gives CRIME one read-only report of the processor's byte
+order and no control over it. Control register bit 8 reads 0 for a
+little-endian processor and 1 for a big-endian one, with no reset value
+(:src:`sgi-crime-1.5-spec PDF p. 114-115`), *established*. The
+``Big_Endian`` input pin carries the processor protocol's order; CRIME 1.5
+takes the information from the R10000 mode stream, so the pin "could be
+eliminated" (:src:`sgi-crime-1.5-spec PDF p. 29`), *established*. Whether any
+board wires the pin is *unknown*. Mode bit 15 (``MemEnd``) defaults to 1,
+big-endian, and CRIME reads the mode word from a serial ROM on the
+processor board at power-on and cold reset
+(:src:`sgi-crime-1.5-spec PDF p. 216-219`), *established*. The revision
+history lists "Remove Support for Little Endian" among its other issues
+(:src:`sgi-crime-1.5-spec PDF p. 234`), *established* as a written item;
+its outcome is *unknown*.
+
+Everything behind CRIME is big-endian by wiring: the link to MACE carries
+no endian switch and sends a doubleword as two words, high word first
+(:src:`sgi-crime-1.5-spec PDF p. 66-67`), *established*. Each client of the
+processor interface takes a 64-bit data bus and an 8-bit byte mask, mask
+bit 0 covering data bits 7:0 (:src:`sgi-crime-1.5-spec PDF p. 102-105`),
+*established*. PCI masters see memory twice, at ``0x40000000`` with bytes
+passed through in the memory system's native order and at 0 with
+sub-doubleword references reversed (:src:`sgi-crime-1.5-spec PDF p. 51-52`),
+*established*; whether the memory system's order follows the processor's is
+*unknown*. The specification does not say how CRIME turns a little-endian
+processor's narrower accesses into byte masks and data lanes, *unknown*. The
+CRIME of the R5000 module has no specification the project holds, and
+whether it reports bit 8 is *unknown*.
+
+The ``cpu-big-endian`` property (default on) is the processor's order. The
+``o2`` machine reads it from the CPU's own ``big-endian`` property
+(:ref:`sgi-ip32-byte-order`). The model reads control bit 8 from the
+property in both profiles, so the 1.5 profile reads ``0x20`` and the legacy
+profile reads ``0`` before a write of bits 13:12, *inferred* from the
+specification's status bit. Bit 8 stays read only and the write rules above
+do not change.
+
+The model has no conversion for a little-endian processor. It reaches the
+same bytes at the same addresses as a big-endian one and reads them in its
+own order, so the byte reversal of the big-endian result comes back at each
+width: the ID register at offset 0 reads ``0xb100000000000000`` as a
+doubleword, and the legacy profile's ``prom-id-word`` read at offset 4 gives
+``0xa1000000``. The same widths are refused. This is an *approximation*:
+no hardware shows a little-endian processor on CRIME, and the structure
+above only fixes what the clients behind it see. The CPU-driven cases of
+``o2-little-endian-test.c`` give values that differ under the other
+candidate rules (value-steered lanes, or the processor's lanes kept), so a
+capture of a little-endian module would settle the rule.
+
 .. _sgi-crime-profiles:
 
 Profiles and options
@@ -304,6 +360,12 @@ same names, sets ``eight-128m-banks`` from its
 ``prom-id-word``
   Lets a 4-byte read at offset 4 return the low ID word. A model option
   with no hardware basis; the specification says doubleword access only.
+
+``cpu-big-endian``
+  The processor's byte order, on by default. Off clears control bit 8 and
+  nothing else in the device (:ref:`sgi-crime-byte-order`). It is part of
+  the machine's configuration, so a stream from a build with a different
+  value is refused.
 
 ``interface-revision``
   Accepts only 1.
@@ -1389,7 +1451,10 @@ Migration
 The device migrates as ``sgi-crime`` version 2, with subsections for
 transfer, profile, renderer and ECC state. Version 1 streams are
 rejected. The eight-bank and reset low-RAM options block migration.
-Migration works only between identical builds.
+Migration works only between identical builds. The configuration byte that
+every profile input joins also carries ``cpu-big-endian`` (set when the
+processor is little-endian), so a destination whose byte order differs
+refuses the stream.
 
 .. _sgi-crime-measurements:
 
@@ -1432,6 +1497,8 @@ Model limits
   :ref:`sgi-crime-renderer`. The spec registers the model does not
   store, including interface buffer control and the diagnostic fields,
   fail or log as shown there.
+- A little-endian processor is an approximation: bit 8 follows the
+  property and the registers keep their addresses (:ref:`sgi-crime-byte-order`).
 - Migration is limited as described above.
 
 .. _sgi-crime-tests:
@@ -1440,7 +1507,7 @@ Tests
 =====
 
 - ``tests/qtest/sgi-crime-test.c``: ID and control reset values and
-  access rules, the ``prom-id-word`` option, timer count, invalid
+  access rules, control bit 8 with ``cpu-big-endian`` off, the ``prom-id-word`` option, timer count, invalid
   access and migration, interrupt routing from MACE, software
   interrupts, reset and migration of pending interrupts, the memory error
   status write rule, the RAM aliases and their holes, populated-bank reset values, views, priority, remap,
@@ -1455,6 +1522,7 @@ Tests
   interface buffer and refusal of unsupported state.
 - ``tests/qtest/sgi-crime-legacy-test.c``: the legacy profile, the
   cold reset write in both profiles, the ECC replacement register,
-  interface buffer and status accesses, hard stops and migration.
+  interface buffer and status accesses, hard stops, migration and the
+  refusal of a stream with a different processor byte order.
 - ``tests/qtest/sgi-crime-invalid-clear-test.c``: clears that touch
   pages with invalid TLB entries.

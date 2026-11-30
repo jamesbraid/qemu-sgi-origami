@@ -4318,8 +4318,10 @@ static MemTxResult crime_read(void *opaque, hwaddr offset, uint64_t *value,
         *value = s->legacy_software ? 0xa1 : CRIME_ID_REVISION;
         break;
     case 0x0008:
-        *value = s->legacy_software ?
-                 0x100 | (uint32_t)s->control_check << 12 : 0x120;
+        /* Bit 8 reports the CPU's byte order; bits 13:12 are legacy only. */
+        *value = (s->cpu_big_endian ? 0x100 : 0) |
+                 (s->legacy_software ?
+                  (uint32_t)s->control_check << 12 : 0x20);
         break;
     case 0x0010:
         *value = s->hardware | s->software;
@@ -4999,7 +5001,8 @@ static void crime_realize(DeviceState *dev, Error **errp)
     s->profile_id = s->legacy_software ? 1 : 0;
     s->configuration = s->empty_renderer_status | (s->prom_id_word << 1) |
                        (s->eight_128m_banks << 2) |
-                       (s->reset_low_ram_approx << 3);
+                       (s->reset_low_ram_approx << 3) |
+                       (!s->cpu_big_endian << 4);
     s->transfer_policy = s->functional_memory_transfer ? 1 : 0;
     if (s->functional_memory_transfer && s->empty_renderer_status) {
         error_setg(errp, "sgi-crime functional-memory-transfer conflicts with "
@@ -5413,6 +5416,7 @@ static const Property crime_properties[] = {
     DEFINE_PROP_BOOL("eight-128m-banks", SGICrimeState, eight_128m_banks,
                      false),
     DEFINE_PROP_BOOL("prom-id-word", SGICrimeState, prom_id_word, false),
+    DEFINE_PROP_BOOL("cpu-big-endian", SGICrimeState, cpu_big_endian, true),
 };
 
 static void crime_class_init(ObjectClass *klass, const void *data)

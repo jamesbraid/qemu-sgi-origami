@@ -97,6 +97,7 @@ struct SGICrimeState {
     uint8_t profile_id;
     uint8_t configuration;
     bool legacy_software;
+    bool cpu_big_endian;
     bool profile_state_received;
     CrimeProfileState incoming_profile;
     bool eight_128m_banks;

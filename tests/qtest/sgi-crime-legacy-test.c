@@ -326,6 +326,19 @@ static void test_control_check_bits(void)
     qtest_quit(s);
 }
 
+static void test_control_little_endian(void)
+{
+    QTestState *s = start_profile(true, "-global sgi-crime.cpu-big-endian=off");
+
+    /* Bit 8 reports the CPU's byte order; the write mask is unchanged. */
+    g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0);
+    qtest_writeq(s, BASE + 8, 0x3000);
+    g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x3000);
+    qtest_writeq(s, BASE + 8, 0x100);
+    g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0);
+    qtest_quit(s);
+}
+
 static void test_control_check_refusals(void)
 {
     static const uint64_t refused[] = {
@@ -1296,7 +1309,7 @@ static void test_immutable(void)
 
 static void test_feature_mismatch(gconstpointer data)
 {
-    const char *property = data;
+    const char *setting = data;
 
     for (unsigned legacy = 0; legacy < 2; legacy++) {
         GError *error = NULL;
@@ -1305,7 +1318,7 @@ static void test_feature_mismatch(gconstpointer data)
         g_autofree char *socket = NULL;
         g_autofree char *uri = NULL;
         g_autofree char *option =
-            g_strdup_printf("-global sgi-crime.%s=on", property);
+            g_strdup_printf("-global sgi-crime.%s", setting);
         QTestState *from = start_profile(legacy, option);
         QTestState *to = start_profile(legacy, "-incoming defer");
 
@@ -3143,6 +3156,8 @@ int main(int argc, char **argv)
     add_data_case("sgi/crime/1.5/guest-reset", GUINT_TO_POINTER(0),
                   test_guest_reset);
     add_case("sgi/crime/legacy/control-check-bits", test_control_check_bits);
+    add_case("sgi/crime/legacy/control-little-endian",
+                   test_control_little_endian);
     add_case("sgi/crime/legacy/control-check-refusals",
                    test_control_check_refusals);
     add_case("sgi/crime/legacy/control-check-migration",
@@ -3210,10 +3225,12 @@ int main(int argc, char **argv)
                         GUINT_TO_POINTER(7), test_invalid_profile_state);
     add_data_case("sgi/crime/legacy/invalid-version",
                         GUINT_TO_POINTER(8), test_invalid_profile_state);
-    add_data_case("sgi/crime/legacy/feature-id-word", "prom-id-word",
+    add_data_case("sgi/crime/legacy/feature-id-word", "prom-id-word=on",
                         test_feature_mismatch);
     add_data_case("sgi/crime/legacy/feature-inert-renderer",
-                        "empty-renderer-status", test_feature_mismatch);
+                        "empty-renderer-status=on", test_feature_mismatch);
+    add_data_case("sgi/crime/legacy/feature-cpu-byte-order",
+                        "cpu-big-endian=off", test_feature_mismatch);
     add_case("sgi/crime/legacy/ecc-replacement/stage",
                    test_ecc_replacement_stage);
     add_data_case("sgi/crime/legacy/ecc-replacement/values/1.5-plain-clean",
