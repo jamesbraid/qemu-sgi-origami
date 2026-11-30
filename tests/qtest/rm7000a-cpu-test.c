@@ -401,22 +401,54 @@ static void test_control_space(void)
     qtest_quit(qts);
 }
 
-/* MAD and MADU are Reserved Instruction until the shared decoder allows it. */
-static void test_mad_reserved(void)
+/* Make a trap on the next emitted instruction resume right after it. */
+static void resume_after_next(unsigned int reg)
 {
-    static const uint32_t ops[] = {
-        0x71090000, /* mad t0, t1 */
-        0x71090001, /* madu t0, t1 */
-        0x71090004, /* msub t0, t1: reserved on the part as well */
+    constant(reg, 0xa0000000 | (next_code + (length + 4) * 4));
+    emit(0xaf400000 | reg << 16 | 0xa0); /* sw reg, 0xa0(k0) */
+}
+
+/* MAD and MADU accumulate into HI and LO. The rest of MIPS32 stays reserved. */
+static void test_mad_madu(void)
+{
+    static const uint32_t reserved[] = {
+        0x71090004, /* msub t0, t1 */
+        0x71090005, /* msubu t0, t1 */
+        0x71084020, /* clz t0, t0 */
+        0x71084021, /* clo t0, t0 */
     };
     QTestState *qts = start(FIXTURE);
 
-    cp0_write(12, 0x00400000);
-    for (unsigned int i = 0; i < G_N_ELEMENTS(ops); i++) {
+    cp0_write(12, 0x00400000); /* ERL clear, so a trap returns through EPC */
+    emit(0x00000011); /* mthi zero */
+    emit(0x00000013); /* mtlo zero */
+    constant(8, 0xfffffffd);
+    constant(9, 7);
+    /* A trap resumes after the instruction, so a missing flag fails below. */
+    resume_after_next(11);
+    emit(0x71090000); /* mad t0, t1: -3 * 7 */
+    emit(0x00005012); /* mflo t2 */
+    emit(0xaf4a0040);
+    emit(0x00005010); /* mfhi t2 */
+    emit(0xaf4a0044);
+    resume_after_next(11);
+    emit(0x71090001); /* madu t0, t1: 0xfffffffd * 7 */
+    emit(0x00005012);
+    emit(0xaf4a0048);
+    emit(0x00005010);
+    emit(0xaf4a004c);
+    execute(qts);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 0xffffffeb);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x44), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x48), ==, 0xffffffd6);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x4c), ==, 6);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90), ==, 0);
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(reserved); i++) {
         qtest_writel(qts, MAILBOX + 0x90, 0);
         qtest_writel(qts, MAILBOX + 0xa0,
                      0xa0000000 | (next_code + (length + 3) * 4));
-        emit(ops[i]);
+        emit(reserved[i]);
         emit(0);
         emit(0);
         execute(qts);
@@ -743,7 +775,7 @@ int main(int argc, char **argv)
         qtest_add_func("/rm7000a/data-space", test_data_space);
         qtest_add_func("/rm7000a/watch-no-exception", test_watch_no_exception);
         qtest_add_func("/rm7000a/cause-iv", test_cause_iv);
-        qtest_add_func("/rm7000a/mad-reserved", test_mad_reserved);
+        qtest_add_func("/rm7000a/mad-madu", test_mad_madu);
         qtest_add_func("/rm7000a/mul", test_mul);
         qtest_add_func("/rm7000a/wait", test_wait);
         qtest_add_func("/rm7000a/cache-ops", test_cache_ops);

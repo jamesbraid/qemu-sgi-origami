@@ -690,6 +690,7 @@ const mips_def_t mips_defs[] =
             .xx_gates_mips4 = true,
             .rm7000a_cp0 = true,
             .unmodelled_cause_bits = 1u << 24,
+            .has_mad_madu = true,
             /* Cause IV (bit 24) and IP15:8 are not modelled. */
             .cause_rw_bitmask = 0x00000300,
         },
