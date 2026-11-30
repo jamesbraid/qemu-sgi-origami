@@ -1520,9 +1520,10 @@ What the model implements depends on the options:
   also the interface buffer RAM, the frame buffer and clip ID TLBs,
   a stored copy of the pixel pipeline registers, tiled and clip ID
   clears, and synchronous two-dimensional fills, copies, stipples,
-  alpha-tested draws, indexed uploads and downloads and bounded flat
-  triangles, with the drawing state restricted to the combinations the
-  code accepts. The status register echoes the interface buffer
+  alpha-tested draws, indexed uploads and downloads, colour and GL pixel
+  transfers, and GL points, lines, rectangles and triangles
+  (:ref:`sgi-crime-draw-states`), with the drawing state restricted to the
+  combinations the code accepts. The status register echoes the interface buffer
   write position with the level always zero.
 
 The legacy profile draws a 2D fill or copy in a tiled bank with these
@@ -1583,6 +1584,27 @@ ratings below say how well the chip's behaviour is known. Where the chip is
 unknown and the model draws anyway, the model's rule is an *approximation*.
 The reverse-engineering notes behind them are
 :src:`crime devices/re/refused-states.md`, at commit ``b0bc966176ac``.
+
+The model draws GL points, lines, rectangles and triangles, flat or
+smooth-shaded or textured, with stipple, blending, the alpha test, depth
+and stencil, the logic operation, the colour and bit masks and
+anti-aliased lines, and it draws 2D points, lines, rectangles, copies and
+transfers. It draws a 5:5:5 pixel with dither. It refuses these and
+stops the machine:
+
+- fog except a factor of one, and any fog on an anti-aliased line, a 2D
+  command or a pixel transfer;
+- stencil operation codes 6 to 15 and a stencil comparison with bit 15 set;
+- depth or stencil on a 2D command;
+- ``ClipMode`` bit 11, and bit 10 on a 2D command or pixel transfer;
+- dither on a 2D colour pixel;
+- a blend operation above 4, a destination factor 12 to 15 and a source
+  factor above 12;
+- an alpha-test comparison above 7 and a logic operation above 15;
+- texture kinds 0, 3 and 9 to 15, and the decal function on kinds 5 to 8;
+- output formats other than 16-bit 1:5:5:5 RGBA, 32-bit RGB and RGBA, the
+  colour indexes listed above and the linear banks of a transfer, such as
+  3:3:2 RGB.
 
 Dither
 ^^^^^^
@@ -1686,6 +1708,20 @@ Stencil, blend and the other states
   X server writes to the two roles draw as ``0x104`` and ``0x504``
   (*software expectation* for the writes, *approximation* for ignoring the
   bits).
+- A texture takes the (type, depth) pairs the IRIX 6.5.30 driver sends:
+  alpha, luminance, luminance-alpha and intensity at 16 bits, 4:4:4:4 RGBA
+  at 16 bits, and RGB and RGBA at 16 or 32 bits (*software expectation*).
+  The driver also sends the decal function for the single-channel kinds,
+  where OpenGL leaves the result undefined and no source gives the chip's,
+  so the model refuses it, *unknown*. No capture or trace made for this
+  project shows a stock session doing so, so whether one does is *unknown*.
+  A program that sets a decal environment on an alpha, luminance,
+  luminance-alpha or intensity texture stops the machine with "unsupported
+  texture state" at its first textured triangle.
+- The alpha test takes comparisons 0 to 7 and the logic operation codes 0
+  to 15, the only ones the driver sends (*software expectation*). Codes 8
+  to 15 of the alpha test have no entry in the specification, so the model
+  refuses them, *unknown*.
 
 Clip plane
 ^^^^^^^^^^

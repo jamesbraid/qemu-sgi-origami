@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 
-//! CRIME anti-aliased GL lines: state words, per-pixel area and coverage fragments.
-//! Plain f64 arithmetic gives the bits the C softfloat did. Register names follow crime 5008c3d.
+//! CRIME anti-aliased GL lines: state words, per-pixel area and coverage
+//! fragments; plain f64 arithmetic gives the bits the C softfloat did.
 
 use std::cell::Cell;
 
