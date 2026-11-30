@@ -1670,13 +1670,10 @@ static void emit_cdb_issue(uint8_t *program, size_t *n,
     emit_or(program, n, (write ? 0x34 : 0x30) | (host_dma ? 10 : 0), 0x93);
 }
 
-static void emit_cdb_completion(uint8_t *program, size_t *n,
-                                 const uint8_t *cdb, size_t cdb_len,
-                                 bool write, bool host_dma)
+static void emit_cdb_status(uint8_t *program, size_t *n)
 {
     unsigned wait_at, free_at, idle_at;
 
-    emit_cdb_issue(program, n, cdb, cdb_len, write, host_dma);
     wait_at = *n / 4;
     emit(program, n, branch_word(0xf, 2, 0x0b, wait_at));
     emit_or(program, n, 0xc0, 0x03);
@@ -1689,6 +1686,14 @@ static void emit_cdb_completion(uint8_t *program, size_t *n,
     emit_or(program, n, 2, 0x91);
     idle_at = *n / 4;
     emit(program, n, branch_word(8, 0, 0x65, idle_at));
+}
+
+static void emit_cdb_completion(uint8_t *program, size_t *n,
+                                 const uint8_t *cdb, size_t cdb_len,
+                                 bool write, bool host_dma)
+{
+    emit_cdb_issue(program, n, cdb, cdb_len, write, host_dma);
+    emit_cdb_status(program, n);
 }
 
 static void emit_command_setup(uint8_t *program, size_t *n, bool write,
@@ -8051,7 +8056,7 @@ static void test_dindir_unmodeled_target(void)
 
     g_assert_no_error(error);
     log_path = g_build_filename(dir, "qemu.log", NULL);
-    qts = qtest_initf("-M pc -m 128M -nodefaults -d guest_errors -D %s "
+    qts = qtest_initf("-M pc -m 128M -nodefaults -d unimp,guest_errors -D %s "
                       "-device aic7880,id=hba,bus=pci.0,addr=04.0",
                       log_path);
     config_writel(qts, 0x14, REG_BASE);
@@ -11391,7 +11396,7 @@ static void test_dspcistatus_rejects_host_words(void)
 
     g_assert_no_error(error);
     log_path = g_build_filename(dir, "qemu.log", NULL);
-    qts = qtest_initf("-M pc -m 128M -nodefaults -d guest_errors -D %s "
+    qts = qtest_initf("-M pc -m 128M -nodefaults -d unimp,guest_errors -D %s "
                       "-device aic7880,id=hba,bus=pci.0,addr=04.0"
                       MEMTX_TEST_DEVICE, log_path);
     config_writel(qts, 0x14, REG_BASE);
@@ -15143,6 +15148,194 @@ static void test_command_dma_inquiry(void)
     qtest_quit(qts);
 }
 
+/* The stock sequencer sends an embedded CDB as 12 DFDAT bytes. */
+static void emit_cdb_dfdat(uint8_t *program, size_t *n, const uint8_t *cdb,
+                           size_t cdb_len, bool fifo_first)
+{
+    uint8_t bytes[12] = { 0 };
+    unsigned wait_at;
+
+    memcpy(bytes, cdb, cdb_len);
+    emit_or(program, n, cdb_len, 0x08);
+    emit_or(program, n, 0, 0x09);
+    emit_or(program, n, 0, 0x0a);
+    emit_or(program, n, fifo_first ? 0x05 : 0x35, 0x93);
+    for (unsigned i = 0; i < sizeof(bytes); i++) {
+        emit_or(program, n, bytes[i], 0x99);
+    }
+    if (fifo_first) {
+        emit_or(program, n, 0x36, 0x93);
+    } else {
+        emit(program, n, alu_word(0, 2, 0x93, 0x93, false));
+    }
+    wait_at = *n / 4;
+    emit(program, n, branch_word(0xf, 4, 0x0b, wait_at)); /* SDONE */
+    emit(program, n, alu_word(1, 0xc7, 0x93, 0x93, false));
+}
+
+static QTestState *start_cdb_disk(const char *extra)
+{
+    QTestState *qts = qtest_initf(
+        "-M pc -m 128M -nodefaults %s "
+        "-drive if=none,id=disk0,file=null-co://,format=raw "
+        "-device aic7880,id=hba,bus=pci.0,addr=04.0 "
+        "-device scsi-hd,drive=disk0,bus=hba.0,scsi-id=0,lun=0,"
+        "vendor=LABTEST,product=SEGMENTED-DISK,ver=1.0", extra);
+
+    config_writel(qts, 0x14, REG_BASE);
+    config_writew(qts, 0x04, 0x0006);
+    return qts;
+}
+
+static void check_dfdat_cdb(const uint8_t *cdb, size_t cdb_len,
+                            unsigned data_len, bool fifo_first)
+{
+    static const uint8_t prime[10] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    g_autofree char *dir = g_dir_make_tmp("aic-dfdat-cdb-XXXXXX", NULL);
+    g_autofree char *trace = g_build_filename(dir, "trace", NULL);
+    g_autoptr(GString) expect = g_string_new("data=");
+    g_autofree char *seen = NULL, *line = NULL;
+    uint8_t program[256] = { 0 }, data[36] = { 0 };
+    g_autofree char *events = g_strdup_printf(
+        "-trace enable=scsi_disk_new_request,file=%s", trace);
+    QTestState *qts = start_cdb_disk(events);
+    size_t n = 0;
+
+    /* The first command after power on reports the unit attention. */
+    g_assert_cmphex(run_disk_cdb(qts, prime, sizeof(prime), 0x20000, 512,
+                                 false), ==, 2);
+    host_dma_program(qts, 0x10000, data_len);
+    emit_command_setup(program, &n, false, -1);
+    emit_cdb_dfdat(program, &n, cdb, cdb_len, fifo_first);
+    if (data_len) {
+        emit_or(program, &n, 0x40, 0x03);
+        emit_or(program, &n, data_len, 0x08);
+        emit_or(program, &n, 0x3b, 0x93);
+    }
+    emit_cdb_status(program, &n);
+    start_program(qts, program, n);
+    for (unsigned i = 0; i < 1000; i++) {
+        if (qtest_readb(qts, REG_BASE + 0x91) & 2) {
+            break;
+        }
+        qtest_clock_step(qts, 1000);
+        g_usleep(1000);
+    }
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x91) & 2, ==, 2);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x22), ==, 0);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x23), ==, 0);
+    if (data_len) {
+        qtest_memread(qts, 0x10000, data, data_len);
+    }
+    qtest_quit(qts);
+    if (cdb[0] == 0x12) {
+        g_assert_cmpmem(data + 8, 7, "LABTEST", 7);
+    } else if (cdb[0] == 0x25) {
+        g_assert_cmphex(ldl_be_p(data + 4), ==, 512);
+    }
+    for (unsigned i = 0; i < cdb_len; i++) {
+        g_string_append_printf(expect, "%s%02x", i ? " " : "", cdb[i]);
+    }
+    line = g_strdup_printf("%s\n", expect->str);
+    g_assert_true(g_file_get_contents(trace, &seen, NULL, NULL));
+    g_assert_nonnull(strstr(seen, line));
+    unlink(trace);
+    g_rmdir(dir);
+}
+
+static void check_dfdat_cdbs(bool fifo_first)
+{
+    static const uint8_t tur[6] = { 0 };
+    static const uint8_t inquiry[6] = { 0x12, 0, 0, 0, 36, 0 };
+    static const uint8_t sync[10] = { 0x35 };
+    static const uint8_t capacity[10] = { 0x25 };
+
+    check_dfdat_cdb(tur, sizeof(tur), 0, fifo_first);
+    check_dfdat_cdb(inquiry, sizeof(inquiry), 36, fifo_first);
+    check_dfdat_cdb(sync, sizeof(sync), 0, fifo_first);
+    check_dfdat_cdb(capacity, sizeof(capacity), 8, fifo_first);
+}
+
+static void test_dfdat_cdb_scsi_first(void)
+{
+    check_dfdat_cdbs(false);
+}
+
+static void test_dfdat_cdb_fifo_first(void)
+{
+    check_dfdat_cdbs(true);
+}
+
+/* DFDAT writes that would mix with bytes the SCSI side owns stop the chip. */
+enum { REFUSE_PLAIN, REFUSE_DATA_IN, REFUSE_DATA_OUT };
+
+static void check_dfdat_refused(unsigned kind, uint8_t control)
+{
+    static const uint8_t inquiry[6] = { 0x12, 0, 0, 0, 36, 0 };
+    static const uint8_t write10[10] = { 0x2a, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    static const uint8_t read10[10] = { 0x28, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
+    g_autofree char *dir = g_dir_make_tmp("aic-dfdat-guard-XXXXXX", NULL);
+    g_autofree char *log = g_build_filename(dir, "log", NULL);
+    g_autofree char *logging = g_strdup_printf("-d guest_errors -D %s", log);
+    g_autofree char *errors = NULL;
+    uint8_t program[256] = { 0 };
+    QTestState *qts = start_cdb_disk(logging);
+    size_t n = 0;
+
+    emit_command_setup(program, &n, kind == REFUSE_DATA_OUT, -1);
+    if (kind == REFUSE_DATA_IN) {
+        /* No HDMAEN, so the response stays in the FIFO. */
+        emit_or(program, &n, 36, 0x08);
+        emit_cdb_issue(program, &n, inquiry, sizeof(inquiry), false, false);
+        emit(program, &n, branch_word(0xd, 1, 0x94, n / 4)); /* FIFOEMP */
+    } else if (kind == REFUSE_DATA_OUT) {
+        /* The host fetch fills the FIFO past what the target takes. */
+        g_assert_cmphex(run_disk_cdb(qts, read10, sizeof(read10), 0x20000,
+                                     512, false), ==, 2);
+        host_dma_program(qts, 0x10000, 1024);
+        emit_or(program, &n, 0, 0x08);
+        emit_or(program, &n, 2, 0x09);
+        emit_cdb_issue(program, &n, write10, sizeof(write10), true, true);
+        emit_or(program, &n, 0x34, 0x93);
+    } else {
+        emit_or(program, &n, control, 0x93);
+    }
+    emit_or(program, &n, 0x5a, 0x99);
+    emit_or(program, &n, 0x77, 0x20);
+    start_program(qts, program, n);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x87) & 4, ==, 4);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x20), !=, 0x77);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(log, &errors, NULL, NULL));
+    g_assert_nonnull(strstr(errors, "DFDAT mixed with SCSI data path"));
+    unlink(log);
+    g_rmdir(dir);
+}
+
+static void test_dfdat_cdb_guards(void)
+{
+    g_autofree char *path = NULL, *log = NULL;
+    QTestState *qts;
+    int fd = g_file_open_tmp("aic-dfdat-idle-XXXXXX", &path, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    /* With no target selected the enables still own the FIFO. */
+    qts = start_aic_logged(path);
+    qtest_writeb(qts, REG_BASE + 0x93, 0x34);
+    qtest_writeb(qts, REG_BASE + 0x99, 0x5a);
+    g_assert_cmphex(qtest_readb(qts, REG_BASE + 0x94) & 1, ==, 1);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(path, &log, NULL, NULL));
+    g_assert_nonnull(strstr(log, "DFDAT mixed with SCSI data path"));
+    g_assert_cmpint(g_unlink(path), ==, 0);
+
+    /* Toward the host, so the sequencer's byte is not for the SCSI bus. */
+    check_dfdat_refused(REFUSE_PLAIN, 0x30);
+    check_dfdat_refused(REFUSE_DATA_IN, 0);
+    check_dfdat_refused(REFUSE_DATA_OUT, 0);
+}
+
 /*
  * DFSTATUS polls in the functional sequencer. The register file is the
  * recurrence key, so a poll loop with no pending event parks the sequencer
@@ -16088,6 +16281,9 @@ int main(int argc, char **argv)
                    test_host_dma_read_capacity);
     qtest_add_func("aic7880/host-dfdat-rejects-mixed-scsi",
                    test_host_dfdat_rejects_mixed_scsi);
+    qtest_add_func("aic7880/dfdat-cdb-scsi-first", test_dfdat_cdb_scsi_first);
+    qtest_add_func("aic7880/dfdat-cdb-fifo-first", test_dfdat_cdb_fifo_first);
+    qtest_add_func("aic7880/dfdat-cdb-guards", test_dfdat_cdb_guards);
     qtest_add_func("aic7880/host-dfdat-rejects-underrun",
                    test_host_dfdat_rejects_underrun);
     qtest_add_func("aic7880/host-dfdat-rejects-overrun",
