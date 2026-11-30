@@ -507,10 +507,24 @@ synthetic images only.
 Storage, network and serial
 ===========================
 
-The two AIC-7880 buses are ``aic0.0`` and ``aic1.0``. The machine accepts
-one SCSI disk or CD-ROM in total, at LUN 0 and target 0 to 6, on either
-bus. It refuses a second, other device kinds and unplugging. It refuses
-any other PCI device, and PCI and SCSI hotplug.
+The two AIC-7880 buses are ``aic0.0`` and ``aic1.0``. IRIX lists the
+internal disks and the CD-ROM under SCSI controller 0, at units 1, 2 and 4,
+and an external disk and CD-ROM under controller 1, at units 15 and 3
+(:src:`usenet-b7he5g02mms`, :src:`usenet-42def1a`), *observed*. Taking
+controller 0 to be the controller at PCI device 1 is *inferred*, from the
+order both lists follow.
+
+The machine accepts SCSI disks and CD-ROMs at LUN 0 and no other device kind.
+``aic0.0`` takes targets 1 to 6 and ``aic1.0`` targets 1 to 15, any number of
+devices on each up to those ranges. Target 0 is refused because the
+controllers report their own SCSI ID as 0 (:src:`dmesgd-5290 ahc0`),
+*observed*; the guest can change that ID, so the refusal is an
+*approximation*. Targets 1 to 15 on ``aic1.0`` follow the wide connection both
+controllers report (:src:`dmesgd-5290 ahc0`) and the unit 15 above, *inferred*
+for the units between those seen. The upper end of ``aic0.0`` is the model's
+earlier limit, kept for want of a source that sets it, an *approximation*.
+A second device at one target is refused, as is any LUN but 0, unplugging, any
+other PCI device, and PCI and SCSI hotplug.
 
 The CD-ROM's block length and INQUIRY text follow
 :doc:`hardware/scsi-cdrom`: the O2 PROM sets 512-byte blocks on any type-5

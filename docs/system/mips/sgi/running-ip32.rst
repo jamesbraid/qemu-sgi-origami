@@ -64,6 +64,10 @@ onboard controller, ``aic0.0``::
         -device scsi-hd,bus=aic0.0,scsi-id=1,drive=d0 \
         -display none -serial stdio -monitor none
 
+A CD-ROM goes on either controller, for example
+``-device scsi-cd,bus=aic1.0,scsi-id=3,drive=cd0``, and each controller
+takes several devices (:ref:`sgi-ip32-storage`).
+
 The console is the first ``-serial``, MACE serial port A.
 
 Graphics

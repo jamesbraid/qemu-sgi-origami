@@ -5354,7 +5354,7 @@ static void test_storage_high_id_selection_timeout(void)
                 "-M o2,register-test-profile=on "
                 "-cpu R10000 -m 64M -nodefaults -nic none "
                 "-accel qtest -S "
-                "-device scsi-cd,bus=aic0.0,scsi-id=0");
+                "-device scsi-cd,bus=aic0.0,scsi-id=1");
             int64_t interval = 256000000LL >> setting;
             unsigned first = permutation + 1, second = 3 - first;
             unsigned remaining = 1u << (second - 1);
@@ -8496,6 +8496,136 @@ static void check_product_native_pci(bool plus)
     o2_product_cleanup(&t);
 }
 
+/* A scsi-hd or scsi-cd of a null backend on @bus, target @id, LUN @lun. */
+static char *o2_scsi_device(const char *driver, const char *name,
+                            const char *bus, int id, int lun)
+{
+    return g_strdup_printf("-drive if=none,id=%s,file=null-co://,"
+                           "format=raw -device %s,id=%s,drive=%s,bus=%s,"
+                           "scsi-id=%d,lun=%d",
+                           name, driver, name, name, bus, id, lun);
+}
+
+static void test_product_scsi_targets(void)
+{
+    /* The same target on both buses, the ends of each range, a CD each. */
+    static const struct {
+        const char *driver, *bus;
+        int id;
+    } devices[] = {
+        { "scsi-hd", "aic0.0", 1 }, { "scsi-hd", "aic1.0", 1 },
+        { "scsi-cd", "aic0.0", 4 }, { "scsi-cd", "aic1.0", 3 },
+        { "scsi-hd", "aic0.0", 6 }, { "scsi-hd", "aic1.0", 15 },
+    };
+    g_autoptr(GString) args = g_string_new(NULL);
+    O2ProductTest t = { 0 };
+    QTestState *qts;
+
+    o2_product_prepare(&t);
+    for (unsigned i = 0; i < ARRAY_SIZE(devices); i++) {
+        g_autofree char *name = g_strdup_printf("d%u", i);
+        g_autofree char *device = o2_scsi_device(devices[i].driver, name,
+                                                 devices[i].bus,
+                                                 devices[i].id, 0);
+
+        g_string_append_printf(args, " %s", device);
+    }
+    qts = qtest_initf(MEMTX_TEST_DEVICE "-M %s -cpu R10000 -nodefaults "
+                      "-accel tcg,thread=single -S%s", t.machine, args->str);
+    for (unsigned i = 0; i < ARRAY_SIZE(devices); i++) {
+        g_autofree char *path = g_strdup_printf("/machine/peripheral/d%u",
+                                                i);
+        g_autoptr(QDict) id = qtest_qmp(qts,
+            "{'execute':'qom-get','arguments':{'path':%s,"
+            "'property':'scsi-id'}}", path);
+        g_autoptr(QDict) bus = qtest_qmp(qts,
+            "{'execute':'qom-get','arguments':{'path':%s,"
+            "'property':'parent_bus'}}", path);
+
+        g_assert_cmpint(qdict_get_int(id, "return"), ==, devices[i].id);
+        g_assert_true(g_str_has_suffix(qdict_get_str(bus, "return"),
+                                       devices[i].bus));
+    }
+    qtest_quit(qts);
+    o2_product_cleanup(&t);
+}
+
+static void o2_scsi_rejected(O2ProductTest *t, const char *devices,
+                             const char *message)
+{
+    g_auto(GStrv) words = g_strsplit(devices, " ", -1);
+    g_autoptr(GPtrArray) args = g_ptr_array_new();
+
+    g_ptr_array_add(args, (void *)qtest_qemu_binary(NULL));
+    for (const char *const *option = (const char *const[]) {
+             "-M", t->machine, "-cpu", "R10000", "-nodefaults", "-accel",
+             "tcg,thread=single", "-S", "-qmp", "stdio", NULL };
+         *option; option++) {
+        g_ptr_array_add(args, (void *)*option);
+    }
+    for (char **word = words; *word; word++) {
+        g_ptr_array_add(args, *word);
+    }
+    g_ptr_array_add(args, NULL);
+    assert_qtest_launch_rejected((const char *const *)args->pdata, message);
+}
+
+static void o2_scsi_rejected_one(O2ProductTest *t, const char *driver,
+                                 const char *bus, int id, int lun,
+                                 const char *message)
+{
+    g_autofree char *device = o2_scsi_device(driver, "d0", bus, id, lun);
+
+    o2_scsi_rejected(t, device, message);
+}
+
+static void test_product_scsi_refusals(void)
+{
+    g_autofree char *first = o2_scsi_device("scsi-hd", "d0", "aic1.0", 3, 0);
+    g_autofree char *second = o2_scsi_device("scsi-cd", "d1", "aic1.0", 3, 0);
+    g_autofree char *both = g_strdup_printf("%s %s", first, second);
+    O2ProductTest t = { 0 };
+
+    o2_product_prepare(&t);
+    /* Target 0 is the controllers' own ID. */
+    o2_scsi_rejected_one(&t, "scsi-hd", "aic0.0", 0, 0,
+                         "o2 aic0.0 accepts SCSI CDs and disks at LUN 0 "
+                         "and targets 1 to 6");
+    o2_scsi_rejected_one(&t, "scsi-cd", "aic1.0", 0, 0, "o2 aic1.0 accepts");
+    /* Past the last target of the bus. */
+    o2_scsi_rejected_one(&t, "scsi-hd", "aic0.0", 7, 0, "targets 1 to 6");
+    /* Only LUN 0. */
+    o2_scsi_rejected_one(&t, "scsi-hd", "aic1.0", 4, 1, "targets 1 to 15");
+    /* The same target twice on one bus. */
+    o2_scsi_rejected(&t, both, "lun already used");
+    o2_product_cleanup(&t);
+}
+
+static void test_product_scsi_unplug(void)
+{
+    g_autofree char *disk = o2_scsi_device("scsi-hd", "d0", "aic0.0", 1, 0);
+    g_autofree char *cd = o2_scsi_device("scsi-cd", "d1", "aic1.0", 3, 0);
+    O2ProductTest t = { 0 };
+    QTestState *qts;
+
+    o2_product_prepare(&t);
+    qts = qtest_initf(MEMTX_TEST_DEVICE "-M %s -cpu R10000 -nodefaults "
+                      "-accel tcg,thread=single -S %s %s", t.machine, disk,
+                      cd);
+    for (unsigned i = 0; i < 2; i++) {
+        g_autofree char *id = g_strdup_printf("d%u", i);
+        g_autoptr(QDict) reply = qtest_qmp(qts,
+            "{'execute':'device_del','arguments':{'id':%s}}", id);
+
+        g_assert_nonnull(strstr(qdict_get_str(qdict_get_qdict(reply,
+                                                              "error"),
+                                              "desc"),
+                                "o2 does not support SCSI target unplug"));
+    }
+    qtest_quit(qts);
+    o2_product_cleanup(&t);
+}
+
 static void test_product_native_pci(void)
 {
     check_product_native_pci(false);
@@ -9997,6 +10127,9 @@ int main(int argc, char **argv)
     add_case("o2/product-serial-backends", test_product_serial_backends);
     add_case("o2/product-composition", test_product_composition);
     add_case("o2/product-native-pci", test_product_native_pci);
+    add_case("o2/product-scsi-targets", test_product_scsi_targets);
+    add_case("o2/product-scsi-refusals", test_product_scsi_refusals);
+    add_case("o2/product-scsi-unplug", test_product_scsi_unplug);
     add_case("o2/product-configuration", test_product_configuration);
     add_case("o2/product-system-serial", test_product_system_serial);
     add_case("o2/product-serial-no-hostid", test_product_serial_no_hostid);

@@ -1188,6 +1188,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``usenet-4197ca17``
    *comp.sys.sgi post describing a two-port XIO Fibre Channel card, with its hinv and fcadp loop-initialisation log, Message-ID <4197CA17.AF164514@kpp.kiev.ua>*. Usenet. Capture, cited by line. Message-ID ``<4197CA17.AF164514@kpp.kiev.ua>``. Public web page; may be quoted.
 
+.. _sgi-ref-usenet-42def1a:
+
+``usenet-42def1a``
+   *Usenet post, O2 hinv with CD-ROMs on both SCSI controllers, Message-ID <42def1a.0401202107.38cb78ce@posting.google.com>*. Usenet. Capture, cited by line. Message-ID ``<42def1a.0401202107.38cb78ce@posting.google.com>``. Public web page; may be quoted.
+
 .. _sgi-ref-usenet-4eofac:
 
 ``usenet-4eofac``
@@ -1237,6 +1242,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 
 ``usenet-au03s8``
    *Usenet post, Octane V6 gfxinfo, Message-ID <au03s8$3d2kg$1@ID-18853.news.dfncis.de>*. Usenet. Capture, cited by line. Message-ID ``<au03s8$3d2kg$1@ID-18853.news.dfncis.de>``. Public web page; may be quoted.
+
+.. _sgi-ref-usenet-b7he5g02mms:
+
+``usenet-b7he5g02mms``
+   *Usenet post, O2 hinv -v with a disk on the second SCSI controller, Message-ID <b7he5g02mms@enews1.newsguy.com>*. Usenet. Capture, cited by line. Message-ID ``<b7he5g02mms@enews1.newsguy.com>``. Public web page; may be quoted.
 
 .. _sgi-ref-usenet-b92bss:
 

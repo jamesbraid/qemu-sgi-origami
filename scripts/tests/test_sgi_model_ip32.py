@@ -124,7 +124,8 @@ class IP32CatalogueTests(unittest.TestCase):
         self.assertEqual([c["launcher-name"] for c in offering["consoles"]], ["mace-a", "mace-b"])
         self.assertEqual([a["bus"] for a in offering["scsi-adapters"]],
                          ["aic0.0", "aic1.0"])
-        self.assertEqual(offering["scsi-adapters"][1]["targets"], [])
+        self.assertEqual([a["targets"] for a in offering["scsi-adapters"]],
+                         [list(range(1, 7)), list(range(1, 16))])
         self.assertEqual(offering["scsi-adapters"][0]["boot-target"], 1)
         self.assertEqual(offering["hostid-source"], "o2")
         self.assertEqual(offering["networks"][0]["nic-model"], "sgi-mace-eth")

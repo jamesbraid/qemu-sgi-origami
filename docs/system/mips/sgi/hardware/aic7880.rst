@@ -473,8 +473,9 @@ Model limits
 - Configuration register ``0x40`` reads zero on the ``o2`` machine, and
   ``0x600`` after reset with ``external-scb-ram`` set. The model has no
   counterpart of the Ultra bit Linux ORs in on the O2.
-- The ``o2`` machine accepts at most one SCSI disk or CD-ROM, at logical
-  unit 0 and target 0 to 6, across both controllers, and refuses hotplug.
+- The ``o2`` machine accepts SCSI disks and CD-ROMs at logical unit 0, at
+  targets 1 to 6 on the first controller and 1 to 15 on the second, and
+  refuses hotplug (:ref:`sgi-ip32-storage`).
 - ``o2-pci-diagnostic`` (QTest only) and ``o2-storage-diagnostic`` (reports
   every DMA to the machine) are test hooks, not hardware features.
 - Revision and subsystem IDs are a model choice. An unsupported register

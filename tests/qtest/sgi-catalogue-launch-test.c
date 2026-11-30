@@ -34,6 +34,8 @@ typedef struct Launch {
     bool all_networks;
     /* Memory per node in MiB; 0 for the offering's default. */
     int64_t memory_mib;
+    /* With a disk on every target of every listed SCSI bus. */
+    bool scsi_targets;
 } Launch;
 
 static QDict *topology_record(const char *name)
@@ -223,6 +225,32 @@ static void check_scsi_adapters(QDict *o, const char *machine,
         g_test_message("%s builds a QLogic SCSI adapter it does not list",
                        machine);
         g_assert_false(qlist_empty(adapters));
+    }
+}
+
+/* A disk on every target the offering lists for each of its buses. */
+static void append_scsi_targets(GPtrArray *args, QDict *o)
+{
+    const QListEntry *a, *t;
+    unsigned int i = 0;
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(o, "scsi-adapters"), a) {
+        QDict *adapter = qobject_to(QDict, qlist_entry_obj(a));
+
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(adapter, "targets"), t) {
+            int64_t id = 0;
+
+            g_assert_true(qnum_get_try_int(
+                qobject_to(QNum, qlist_entry_obj(t)), &id));
+            g_ptr_array_add(args, g_strdup("-drive"));
+            g_ptr_array_add(args, g_strdup_printf(
+                "if=none,id=scsi%u,file=null-co://,format=raw", i));
+            g_ptr_array_add(args, g_strdup("-device"));
+            g_ptr_array_add(args, g_strdup_printf(
+                "scsi-hd,drive=scsi%u,bus=%s,scsi-id=%" PRId64, i,
+                qdict_get_str(adapter, "bus"), id));
+            i++;
+        }
     }
 }
 
@@ -437,6 +465,9 @@ static void test_launch(const void *opaque)
         g_ptr_array_add(args, g_strdup(*word));
     }
     append_networks(args, o, l->all_networks);
+    if (l->scsi_targets) {
+        append_scsi_targets(args, o);
+    }
     g_ptr_array_add(args, NULL);
 
     status = run_qemu(args, mediaio ?
@@ -820,6 +851,19 @@ int main(int argc, char **argv)
                              '-');
                 qtest_add_data_func(path, l, test_launch);
             }
+        }
+        /* Every SCSI target an O2 offering lists takes a disk at once. */
+        if (g_str_has_prefix(qdict_get_str(o, "machine-options"), "o2")) {
+            Launch *l = g_new0(Launch, 1);
+            g_autofree char *path = g_strdup_printf(
+                "/sgi-catalogue-launch/%s/scsi-targets", id);
+
+            l->offering = o;
+            l->scsi_targets = true;
+            g_ptr_array_add(launches, l);
+            g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
+                         '-');
+            qtest_add_data_func(path, l, test_launch);
         }
         if (qlist_size(qdict_get_qlist(o, "networks")) > 1) {
             Launch *l = g_new0(Launch, 1);

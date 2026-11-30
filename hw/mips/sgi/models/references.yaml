@@ -2006,6 +2006,24 @@ web:
     obtain:
       url: null
       message_id: "<1154846834.587752.145330@m79g2000cwm.googlegroups.com>"
+  usenet-42def1a:
+    title: "Usenet post, O2 hinv with CD-ROMs on both SCSI controllers, Message-ID <42def1a.0401202107.38cb78ce@posting.google.com>"
+    publisher: "Usenet"
+    kind: capture
+    locator: line
+    rights: public-web
+    obtain:
+      url: null
+      message_id: "<42def1a.0401202107.38cb78ce@posting.google.com>"
+  usenet-b7he5g02mms:
+    title: "Usenet post, O2 hinv -v with a disk on the second SCSI controller, Message-ID <b7he5g02mms@enews1.newsguy.com>"
+    publisher: "Usenet"
+    kind: capture
+    locator: line
+    rights: public-web
+    obtain:
+      url: null
+      message_id: "<b7he5g02mms@enews1.newsguy.com>"
   usenet-338549df:
     title: "comp.sys.sgi.graphics, 1997-05-23, Octane MXI gfxinfo beside hinv's Graphics board: MXI"
     publisher: "Usenet"
