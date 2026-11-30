@@ -20613,6 +20613,59 @@ static void test_sz_affine_line_phase(void)
     qtest_quit(s);
 }
 
+static void test_render_depth_rejection_context(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("crime-depth-reject-XXXXXX", NULL);
+    g_autofree char *log = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *state = g_build_filename(dir, "state", NULL);
+    g_autofree char *extra = g_strdup_printf("-D %s", log);
+    g_autofree char *contents = NULL;
+    QTestState *s = start_profile_ram("legacy-software", false, true,
+                                      false, extra);
+    Shape c = triangle_prepare(s, 0, 0, 0);
+    SZCase v = sz_case();
+    char *snapshot;
+    char *first_line_end;
+
+    sz_initialize(s, &c, v.old);
+    triangle_vertices(s, sz_one_triangle, NULL, true);
+    qtest_writel(s, DE + 0x60, 0x02000000);
+    v.draw = TRIANGLE_DRAW | 6;
+    v.start = 18 * 4096;
+    v.dx = 0;
+    v.dy = 0;
+    sz_program(s, &v);
+    sz_atomic_failure(s, &c, state, DE + 0x9c8,
+                      (INT64_C(1) << 36) + 1, 8);
+    qtest_quit(s);
+
+    g_assert_true(g_file_get_contents(log, &contents, NULL, NULL));
+    g_assert_true(g_str_has_prefix(contents,
+                                   "sgi-crime: rejected access at "));
+    g_assert_nonnull(strstr(contents,
+                           "unsupported depth/stencil state: triangle "
+                           "sample range"));
+    g_assert_nonnull(strstr(contents,
+                           "renderer offset 0x1c8 size 8 value 0x1000000001"));
+    g_assert_nonnull(strstr(contents, "draw 0x0040007e"));
+    g_assert_nonnull(strstr(contents, "primitive 0x02000000"));
+    g_assert_nonnull(strstr(contents, "clip 0x00000000"));
+    snapshot = strstr(contents, "prospective renderer parameters");
+    first_line_end = strchr(contents, '\n');
+    g_assert_nonnull(snapshot);
+    g_assert_nonnull(first_line_end);
+    g_assert_true(snapshot > first_line_end);
+    g_assert_nonnull(strstr(contents, "058=0x00000000f000f000"));
+    g_assert_nonnull(strstr(contents, "080=0x0000000048040040"));
+    g_assert_nonnull(strstr(contents, "084=0x0000000048040040"));
+    g_assert_nonnull(strstr(contents, "088=0x0000000048040080"));
+    g_assert_nonnull(strstr(contents, "08c=0x0000000048040040"));
+    g_assert_nonnull(strstr(contents, "1c8=0x0000001000000001"));
+    g_unlink(log);
+    g_unlink(state);
+    g_rmdir(dir);
+}
+
 static void test_sz_dependencies_discards(void)
 {
     const int a[] = {64, 64}, b[] = {192, 64};
@@ -20930,6 +20983,7 @@ typedef struct GLSpanCase {
     Shape pixels;
     int start, end, row, ox, oy, invalid_color_tile;
     unsigned buffer, direction, draw, stipple, pattern, alpha, blend, logic;
+    unsigned primitive_extra;
     uint32_t prefix;
     uint32_t foreground, plane, constant;
     uint32_t clip;
@@ -21024,7 +21078,8 @@ static Shape gl_span_program(QTestState *s, const GLSpanCase *v)
     map_region(s, c.bank, c.bytes, c.x, c.y,
                c.x + c.width - 1, c.y + c.height - 1);
     shape_memory(s, &c, NULL);
-    qtest_writel(s, DE + 0x60, 0x03000000 | v->direction << 16);
+    qtest_writel(s, DE + 0x60, 0x03000000 | v->direction << 16 |
+                 v->primitive_extra);
     qtest_writel(s, DE + 0x58, xy((uint16_t)v->ox, (uint16_t)v->oy));
     for (unsigned n = 0; n < 2; n++) {
         int64_t x = 64 * ((int64_t)endpoint[n] - v->ox);
@@ -21147,6 +21202,8 @@ static void test_gl_stipple_span_geometry(void)
                 v.end = d & 1 ? -4096 : 4095;
                 v.pixels.width = 2048;
             }
+            gl_span_commit(s, &v);
+            v.primitive_extra = 0x40000;
             gl_span_commit(s, &v);
         }
     }
@@ -21369,7 +21426,8 @@ static void test_gl_stipple_span_failures(gconstpointer selection)
         unsigned offset, width;
         uint64_t value;
     } faults[] = {
-        { 0x60, 4, 0x03020001 }, { 0x60, 4, 0x03060000 },
+        { 0x60, 4, 0x03020001 }, { 0x60, 4, 0x03080000 },
+        { 0x60, 4, 0x01040000 },
         { 0x84, 4, 65 }, { 0x8c, 4, 128 }, { 0x80, 4, 1 },
         { 0x88, 4, 0x480c0400 }, { 0x60, 4, 0x03030000 },
         { 0x18, 4, 0x553fff }, { 0x18, 4, 0x555fff },
@@ -23047,6 +23105,8 @@ int main(int argc, char **argv)
              test_sz_affine_recorded_triangle);
     add_case("sgi/crime/render/sz/affine-line-phase",
              test_sz_affine_line_phase);
+    add_case("sgi/crime/render/depth-rejection-context",
+             test_render_depth_rejection_context);
     add_case("sgi/crime/render/sz/dependencies-discards",
              test_sz_dependencies_discards);
     add_case("sgi/crime/render/sz/dependencies-starts",

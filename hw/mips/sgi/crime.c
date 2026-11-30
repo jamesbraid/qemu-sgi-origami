@@ -1251,10 +1251,14 @@ static bool crime_render_triangle_inside(const CrimeRenderGeometry *g,
 static bool crime_render_gl_rectangle(const uint64_t *p, CrimeRenderGeometry *g)
 {
     uint32_t primitive = p[0x60 / 4];
+    uint32_t traversal = 0x30000U;
     int xy[2][2];
     int xmin, xmax, ymin, ymax;
 
-    if ((primitive & ~0x30000U) != 0x03000000) {
+    if (p[0x18 / 4] & 0x40000) {
+        traversal |= 0x40000;
+    }
+    if ((primitive & ~traversal) != 0x03000000) {
         return false;
     }
     for (unsigned v = 0; v < 2; v++) {
@@ -3109,10 +3113,16 @@ static MemTxResult crime_render_de_commit(SGICrimeState *s, hwaddr offset,
         return crime_transfer_fail(offset, "AA START requires native GL line");
     }
     if (((draw & 7) && (copy || !native_gl)) ||
-        !crime_render_sz_state(p, geometry.opcode, &sz) ||
-        (!triangle && !gl_line &&
-         !crime_render_sz_coefficients(p, geometry.opcode, &sz))) {
-        return crime_transfer_fail(offset, "unsupported depth/stencil state");
+        !crime_render_sz_state(p, geometry.opcode, &sz)) {
+        return crime_render_fail(offset,
+                                 "unsupported depth/stencil state: controls",
+                                 p, value, access_size);
+    }
+    if (!triangle && !gl_line &&
+        !crime_render_sz_coefficients(p, geometry.opcode, &sz)) {
+        return crime_render_fail(
+            offset, "unsupported depth/stencil state: coefficients", p,
+            value, access_size);
     }
     if (native_gl && (draw & 0x400) &&
         ((p[0x1a8 / 4] & ~0xfffULL) ||
@@ -3261,14 +3271,23 @@ static MemTxResult crime_render_de_commit(SGICrimeState *s, hwaddr offset,
         }
         /* Include stipple-disabled, width-replicated and offscreen samples. */
         if (sz.depth &&
-            (!crime_gl_line_generate(p, &line, &sz, NULL, &required) ||
-             !crime_render_sz_plane(p, required, &sz, !line.aa))) {
-            return crime_transfer_fail(offset,
-                                       "unsupported depth/stencil state");
+            !crime_gl_line_generate(p, &line, &sz, NULL, &required)) {
+            return crime_render_fail(offset,
+                                     "unsupported depth/stencil state: GL "
+                                     "line geometry",
+                                     p, value, access_size);
+        }
+        if (sz.depth && !crime_render_sz_plane(p, required, &sz, !line.aa)) {
+            return crime_render_fail(offset,
+                                     "unsupported depth/stencil state: GL "
+                                     "line plane",
+                                     p, value, access_size);
         }
         if (sz.extended && !crime_gl_line_sz_phase(&sz, &line)) {
-            return crime_transfer_fail(offset,
-                                       "unsupported depth/stencil state");
+            return crime_render_fail(offset,
+                                     "unsupported depth/stencil state: GL "
+                                     "line phase",
+                                     p, value, access_size);
         }
         if (!crime_gl_line_generate(p, &line, &sz, &line_fragments, NULL)) {
             return crime_transfer_fail(offset, "invalid GL line producer");
@@ -3287,8 +3306,10 @@ static MemTxResult crime_render_de_commit(SGICrimeState *s, hwaddr offset,
             }
         }
         if (!crime_render_sz_plane(p, required, &sz, true)) {
-            return crime_transfer_fail(offset,
-                                       "unsupported depth/stencil state");
+            return crime_render_fail(offset,
+                                     "unsupported depth/stencil state: "
+                                     "triangle plane",
+                                     p, value, access_size);
         }
         if (sz.extended) {
             uint32_t depth;
@@ -3300,8 +3321,10 @@ static MemTxResult crime_render_de_commit(SGICrimeState *s, hwaddr offset,
                 crime_render_sample(&geometry, i, &x, &y);
                 if (crime_render_triangle_inside(&geometry, x, y) &&
                     !crime_render_sz_depth(&sz, &geometry, x, y, &depth)) {
-                    return crime_transfer_fail(
-                        offset, "unsupported depth/stencil state");
+                    return crime_render_fail(
+                        offset, "unsupported depth/stencil state: triangle "
+                                "sample range",
+                        p, value, access_size);
                 }
             }
         }
