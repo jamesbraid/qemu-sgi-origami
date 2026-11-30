@@ -5,10 +5,11 @@
 
 #include "hw/core/sysbus.h"
 #include "hw/mips/sgi/crime-engine.h"
+#include "hw/mips/sgi/regs/crime.h"
 #include "qapi/error.h"
 
 #define TYPE_SGI_CRIME "sgi-crime"
-#define SGI_CRIME_BANK_COUNT 8
+#define SGI_CRIME_BANK_COUNT CRIME_MEM_BANK_CONTROL_COUNT
 OBJECT_DECLARE_SIMPLE_TYPE(SGICrimeState, SGI_CRIME)
 
 void sgi_crime_update_mace_inputs(DeviceState *dev, uint16_t mask,

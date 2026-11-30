@@ -9,9 +9,19 @@
 
 #include "exec/hwaddr.h"
 #include "exec/memattrs.h"
+#include "hw/mips/sgi/regs/mte.h"
+#include "hw/mips/sgi/regs/re.h"
 
-#define CRIME_RENDER_STATUS 0x01004000
-#define CRIME_EMPTY_RENDER_STATUS 0x1e000000U
+/* CRIME offset of the render engine; the generated offsets count from it. */
+#define CRIME_RE_BASE 0x1000000
+#define CRIME_RE_ABS(reg) (CRIME_RE_BASE + A_##reg)
+/* Index of a render register in the engine's 32-bit parameter words. */
+#define CRIME_RE_PARAM(reg) ((A_##reg - A_CRIME_RE_BUFMODE_SRC) / 4)
+
+#define CRIME_RENDER_STATUS CRIME_RE_ABS(CRIME_RE_STATUS)
+#define CRIME_EMPTY_RENDER_STATUS \
+    (R_CRIME_RE_STATUS_IDLE_MASK | R_CRIME_RE_STATUS_SETUP_IDLE_MASK | \
+     R_CRIME_RE_STATUS_PIXPIPE_IDLE_MASK | R_CRIME_RE_STATUS_MTE_IDLE_MASK)
 
 typedef struct CrimeTransferState {
     uint64_t tlb[32];

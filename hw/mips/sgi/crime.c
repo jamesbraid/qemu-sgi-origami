@@ -29,35 +29,46 @@
 #define CRIME_BANK_SIZE (128 * MiB)
 #define CRIME_SMALL_BANK_SIZE (32 * MiB)
 #define CRIME_BANKED_RAM (1 * GiB)
-#define CRIME_LOW_RAM_SIZE (256 * MiB)
-#define CRIME_HIGH_RAM 0x20000000ULL
-#define CRIME_HIGH_RAM_SIZE (512 * MiB)
-#define CRIME_BANK_FIELDS 0x11fU
+#define CRIME_LOW_RAM_SIZE CRIME_PHYS_LOW_ALIAS_BYTES
+#define CRIME_HIGH_RAM CRIME_PHYS_HIGH_ALIAS_BASE
+#define CRIME_HIGH_RAM_SIZE CRIME_PHYS_HIGH_ALIAS_BYTES
+#define CRIME_BANK_FIELDS \
+    ((uint32_t)(R_CRIME_MEM_BANK_CONTROL_SDRAM_GEOMETRY_MASK | \
+                R_CRIME_MEM_BANK_CONTROL_BASE_MATCH_MASK))
 #define CRIME_BANK_64_MBIT 0x100U
-#define CRIME_ERROR_READ (1U << 25)
-#define CRIME_ERROR_WRITE (1U << 26)
-#define CRIME_ERROR_RMW (1U << 27)
-#define CRIME_FULL_RAM 0x40000000ULL
-#define CRIME_NO_ECC_RAM 0x80000000ULL
+#define CRIME_ERROR_READ R_CRIME_MEM_ERROR_STAT_INVALID_ADDR_READ_MASK
+#define CRIME_ERROR_WRITE R_CRIME_MEM_ERROR_STAT_INVALID_ADDR_WRITE_MASK
+#define CRIME_ERROR_RMW R_CRIME_MEM_ERROR_STAT_INVALID_ADDR_RMW_MASK
+#define CRIME_FULL_RAM CRIME_PHYS_FULL_MEM_BASE
+#define CRIME_NO_ECC_RAM CRIME_PHYS_NOECC_MEM_BASE
 #define CRIME_CARRIER_SPAN (CRIME_NO_ECC_RAM + CRIME_BANKED_RAM)
-#define CRIME_MACE_MASK 0xffffU
-#define CRIME_SOFTWARE_MASK 0x30000000U
-#define CRIME_LEGACY_SOFTWARE_MASK 0x70000000U
-#define CRIME_LATCH_MASK 0x41cf0000U
-#define CRIME_LEGACY_LATCH_MASK 0x81cf0000U
-#define CRIME_IP2_MASK 0x8fc00038U
-#define CRIME_IP3_MASK 0x000fff07U
-#define CRIME_IP4_MASK (1U << 28)
-#define CRIME_IP5_MASK ((1U << 6) | (1U << 29))
-#define CRIME_IP6_MASK 0x40300080U
+#define CRIME_MACE_MASK R_CRIME_INTBIT_MACE_MASK
+#define CRIME_SOFTWARE_MASK \
+    (R_CRIME_INTBIT_SOFT0_MASK | R_CRIME_INTBIT_SOFT1_MASK)
+#define CRIME_LEGACY_SOFTWARE_MASK \
+    (CRIME_SOFTWARE_MASK | R_CRIME_INTBIT_SYSCORERR_MASK)
+#define CRIME_LATCHED_INPUTS \
+    (R_CRIME_INTBIT_RE_IDLE_EDGE_MASK | R_CRIME_INTBIT_RE_FULL_EDGE_MASK | \
+     R_CRIME_INTBIT_RE_EMPTY_EDGE_MASK | R_CRIME_INTBIT_GBE0_MASK | \
+     R_CRIME_INTBIT_GBE1_MASK | R_CRIME_INTBIT_GBE2_MASK | \
+     R_CRIME_INTBIT_GBE3_MASK)
+#define CRIME_LATCH_MASK (CRIME_LATCHED_INPUTS | R_CRIME_INTBIT_SYSCORERR_MASK)
+#define CRIME_LEGACY_LATCH_MASK \
+    (CRIME_LATCHED_INPUTS | R_CRIME_INTBIT_VICE_MASK)
 #define CRIME_ID_REVISION 0xb1U
 #define CRIME_TIMER_HZ 66666666U
+#define CRIME_BANK_BASE R_CRIME_MEM_BANK_CONTROL_BASE_MATCH_MASK
+#define CRIME_BANK_LAST (A_CRIME_MEM_BANK_CONTROL + \
+                         (CRIME_MEM_BANK_CONTROL_COUNT - 1) * \
+                         CRIME_MEM_BANK_CONTROL_STRIDE)
+#define CRIME_BANK_INDEX(offset) \
+    (((offset) - A_CRIME_MEM_BANK_CONTROL) / CRIME_MEM_BANK_CONTROL_STRIDE)
 
 static MemTxResult crime_transfer_fail(hwaddr offset, const char *reason)
 {
     qemu_log_mask(LOG_GUEST_ERROR,
                   "sgi-crime: rejected access at 0x%" HWADDR_PRIx ": %s\n",
-                  (hwaddr)(0x14000000ULL + offset), reason);
+                  (hwaddr)(CRIME_BLOCK_ADDR + offset), reason);
     vm_stop(RUN_STATE_INTERNAL_ERROR);
     return MEMTX_ERROR;
 }
@@ -105,7 +116,7 @@ static bool crime_host_write(void *opaque, uint64_t address, const void *data,
 static void crime_host_note(void *opaque, CrimeNote note, uint64_t a,
                             uint64_t b, uint64_t c)
 {
-    hwaddr bus = (hwaddr)(0x14000000ULL + a);
+    hwaddr bus = (hwaddr)(CRIME_BLOCK_ADDR + a);
 
     switch (note) {
     case CRIME_NOTE_HEALTHY_MEMORY:
@@ -211,11 +222,12 @@ static MemTxResult crime_engine_result(MemTxResult result,
                " draw 0x%08x primitive 0x%08x clip 0x%08x)",
                refusal->reason, (unsigned)(refusal->offset - 0x1002800),
                refusal->size, refusal->value,
-               (uint32_t)p[0x18 / 4], (uint32_t)p[0x60 / 4],
-               (uint32_t)p[0x10 / 4]);
+               (uint32_t)p[CRIME_RE_PARAM(CRIME_RE_DRAWMODE)],
+               (uint32_t)p[CRIME_RE_PARAM(CRIME_RE_PRIMITIVE)],
+               (uint32_t)p[CRIME_RE_PARAM(CRIME_RE_CLIPMODE)]);
     qemu_log_mask(LOG_GUEST_ERROR,
                   "sgi-crime: rejected access at 0x%" HWADDR_PRIx ": %s\n",
-                  (hwaddr)(0x14000000ULL + refusal->offset), detail);
+                  (hwaddr)(CRIME_BLOCK_ADDR + refusal->offset), detail);
 
     /* Failed STARTs discard prospective state and write-only parameters. */
     used = g_snprintf(snapshot, sizeof(snapshot),
@@ -265,11 +277,11 @@ static void crime_update_irq(SGICrimeState *s)
         }
         return;
     }
-    qemu_set_irq(s->cpu_ip[0], !!(pending & CRIME_IP2_MASK));
-    qemu_set_irq(s->cpu_ip[1], !!(pending & CRIME_IP3_MASK));
-    qemu_set_irq(s->cpu_ip[2], !!(pending & CRIME_IP4_MASK));
-    qemu_set_irq(s->cpu_ip[3], !!(pending & CRIME_IP5_MASK));
-    qemu_set_irq(s->cpu_ip[4], !!(pending & CRIME_IP6_MASK));
+    qemu_set_irq(s->cpu_ip[0], !!(pending & CRIME_IP2_CAUSES));
+    qemu_set_irq(s->cpu_ip[1], !!(pending & CRIME_IP3_CAUSES));
+    qemu_set_irq(s->cpu_ip[2], !!(pending & CRIME_IP4_CAUSES));
+    qemu_set_irq(s->cpu_ip[3], !!(pending & CRIME_IP5_CAUSES));
+    qemu_set_irq(s->cpu_ip[4], !!(pending & CRIME_IP6_CAUSES));
 }
 
 static void crime_update_hardware(SGICrimeState *s)
@@ -360,7 +372,8 @@ static void crime_update_bank_mapping(SGICrimeState *s)
         uint16_t control = s->bank_control[bank];
         bool big = control & CRIME_BANK_64_MBIT;
         hwaddr address = big ? ((control >> 2) & 7) * CRIME_BANK_SIZE :
-                               (control & 0x1f) * CRIME_SMALL_BANK_SIZE;
+                               (control & CRIME_BANK_BASE) *
+                               CRIME_SMALL_BANK_SIZE;
 
         if (bank >= s->banks) {
             memory_region_set_size(&s->empty_bank[bank],
@@ -391,7 +404,8 @@ static void crime_update_bank_mapping(SGICrimeState *s)
 static MemTxResult crime_unsupported_geometry(void *opaque, hwaddr offset)
 {
     const uint16_t *control = opaque;
-    hwaddr address = (*control & 0x1f) * CRIME_SMALL_BANK_SIZE + offset;
+    hwaddr address = (*control & CRIME_BANK_BASE) * CRIME_SMALL_BANK_SIZE +
+                      offset;
 
     qemu_log_mask(LOG_GUEST_ERROR,
                   "sgi-crime: unsupported 16 Mbit bank geometry at "
@@ -457,7 +471,7 @@ static MemTxResult crime_invalid_ram_access(SGICrimeState *s, hwaddr address,
                                              bool write)
 {
     s->memory_error_status |= write ? CRIME_ERROR_WRITE : CRIME_ERROR_READ;
-    s->memory_error_address = address & 0x3fffffff;
+    s->memory_error_address = address & R_CRIME_MEM_ERROR_ADDR_ADDRESS_MASK;
     qemu_log_mask(LOG_GUEST_ERROR,
                   "sgi-crime: unmatched RAM %s at offset 0x%" HWADDR_PRIx
                   "\n", write ? "write" : "read", address);
@@ -494,7 +508,7 @@ static MemTxResult crime_read(void *opaque, hwaddr offset, uint64_t *value,
 {
     SGICrimeState *s = opaque;
 
-    if (s->functional_memory_transfer && offset >= 0x1000000) {
+    if (s->functional_memory_transfer && offset >= CRIME_RE_BASE) {
         CrimeRefusal refusal;
         MemTxResult result = crime_engine_read(&s->engine, &s->engine_host,
                                                offset, value, size, &refusal);
@@ -511,13 +525,14 @@ static MemTxResult crime_read(void *opaque, hwaddr offset, uint64_t *value,
         return MEMTX_OK;
     }
     if (s->prom_id_word && offset == 0x0004 && size == 4) {
-        *value = s->legacy_software ? 0xa1 : CRIME_ID_REVISION;
+        *value = s->legacy_software ? CRIME_ID_LOW_BYTE_SHIPPED :
+                                       CRIME_ID_REVISION;
         return MEMTX_OK;
     }
     /* Legacy compatibility reads extend the documented doubleword interface. */
     if (s->legacy_software && size == 4 && !(offset & 3) &&
-        offset >= 0x208 && offset <= 0x244) {
-        unsigned bank = (offset - 0x208) / 8;
+        offset >= A_CRIME_MEM_BANK_CONTROL && offset <= CRIME_BANK_LAST + 4) {
+        unsigned bank = CRIME_BANK_INDEX(offset);
         uint64_t control = s->eight_128m_banks ? s->bank_control[bank] : bank;
 
         *value = offset & 4 ? (uint32_t)control : control >> 32;
@@ -531,69 +546,71 @@ static MemTxResult crime_read(void *opaque, hwaddr offset, uint64_t *value,
             crime_transfer_fail(offset, "invalid register width or alignment") :
             MEMTX_ERROR;
     }
-    if (offset >= 0x208 && offset <= 0x240) {
-        unsigned bank = (offset - 0x208) / 8;
+    if (offset >= A_CRIME_MEM_BANK_CONTROL && offset <= CRIME_BANK_LAST) {
+        unsigned bank = CRIME_BANK_INDEX(offset);
 
         *value = s->eight_128m_banks ? s->bank_control[bank] : bank;
         return MEMTX_OK;
     }
     switch (offset) {
-    case 0x0000:
-        *value = s->legacy_software ? 0xa1 : CRIME_ID_REVISION;
+    case A_CRIME_ID:
+        *value = s->legacy_software ? CRIME_ID_LOW_BYTE_SHIPPED :
+                                       CRIME_ID_REVISION;
         break;
-    case 0x0008:
+    case A_CRIME_CONTROL:
         /* Bit 8 reports the CPU's byte order; bits 13:12 are legacy only. */
-        *value = (s->cpu_big_endian ? 0x100 : 0) |
+        *value = (s->cpu_big_endian ? R_CRIME_CONTROL_ENDIAN_MASK : 0) |
                  (s->legacy_software ?
-                  (uint32_t)s->control_check << 12 : 0x20);
+                  (uint32_t)s->control_check << 12 :
+                  (uint32_t)CRIME_CONTROL_RESET);
         break;
-    case 0x0010:
+    case A_CRIME_INTSTAT:
         *value = s->hardware | s->software;
         break;
-    case 0x0018:
+    case A_CRIME_INTMASK:
         *value = s->enable;
         break;
-    case 0x0020:
+    case A_CRIME_SOFTINT:
         *value = s->software;
         break;
-    case 0x0028:
+    case A_CRIME_HARDINT:
         *value = s->hardware;
         break;
-    case 0x0030: /* Watchdog remains disabled. */
+    case A_CRIME_WATCHDOG: /* Watchdog remains disabled. */
         *value = 0;
         break;
-    case 0x0040:
+    case A_CRIME_CPU_ERROR_ADDR:
         *value = s->legacy_software ? s->cpu_error_address : 0;
         break;
-    case 0x0048:
+    case A_CRIME_CPU_ERROR_STAT:
         if (!s->legacy_software) {
             goto unsupported;
         }
         *value = s->cpu_error_status;
         break;
-    case 0x4048:
+    case A_CRIME_CPU_ERROR_STAT_15:
         if (s->legacy_software) {
             goto unsupported;
         }
         *value = 0;
         break;
-    case 0x0038:
+    case A_CRIME_TIMER:
         *value = crime_timer_value(s);
         break;
-    case 0x0200:
+    case A_CRIME_MEM_CONTROL:
         *value = s->functional_memory_transfer ?
                  s->engine.transfer.ecc_enable : 0;
         break;
-    case 0x0270:
+    case A_CRIME_MEM_ERROR_ECC_REPL:
         *value = s->ecc_replacement;
         break;
-    case 0x0058:
-    case 0x0268:
+    case A_CRIME_VICE_ERROR_ADDR:
+    case A_CRIME_MEM_ERROR_ECC_CHK:
         if (!s->legacy_software) {
             goto unsupported;
         }
         /* fall through */
-    case 0x0260:
+    case A_CRIME_MEM_ERROR_ECC_SYN:
         if (s->legacy_software) {
             /*
              * Approximation: no VICE error source, syndrome or check-bit
@@ -602,7 +619,7 @@ static MemTxResult crime_read(void *opaque, hwaddr offset, uint64_t *value,
             qemu_log_mask(LOG_UNIMP,
                           "sgi-crime: error register 0x%" HWADDR_PRIx
                           " read as zero (approximation)\n",
-                          (hwaddr)(0x14000000ULL + offset));
+                          (hwaddr)(CRIME_BLOCK_ADDR + offset));
             *value = 0;
             break;
         }
@@ -611,14 +628,14 @@ static MemTxResult crime_read(void *opaque, hwaddr offset, uint64_t *value,
             break;
         }
         goto unsupported;
-    case 0x0250:
+    case A_CRIME_MEM_ERROR_STAT:
         if (s->eight_128m_banks || s->functional_memory_transfer ||
             s->legacy_software) {
             *value = s->memory_error_status;
             break;
         }
         goto unsupported;
-    case 0x0258:
+    case A_CRIME_MEM_ERROR_ADDR:
         if (s->eight_128m_banks || s->functional_memory_transfer ||
             s->legacy_software) {
             *value = s->memory_error_address;
@@ -642,7 +659,7 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
 {
     SGICrimeState *s = opaque;
 
-    if (s->functional_memory_transfer && offset >= 0x1000000) {
+    if (s->functional_memory_transfer && offset >= CRIME_RE_BASE) {
         CrimeRefusal refusal;
         MemTxResult result = crime_engine_write(&s->engine, &s->engine_host,
                                                 offset, value, size, &refusal);
@@ -657,12 +674,14 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
             crime_transfer_fail(offset, "invalid register width or alignment") :
             MEMTX_ERROR;
     }
-    if (offset == 0x08 && value == BIT_ULL(11)) {
+    if (offset == A_CRIME_CONTROL &&
+        value == R_CRIME_CONTROL_COLD_RESET_MASK) {
         /* Cold reset, self-clearing; only the lone bit is modelled. */
         qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
         return MEMTX_OK;
     }
-    if (offset == 0x200 && (value & 2)) {
+    if (offset == A_CRIME_MEM_CONTROL &&
+        (value & R_CRIME_MEM_CONTROL_USE_REPL_CHECK_MASK)) {
         qemu_log_mask(LOG_UNIMP,
                       "sgi-crime: unsupported ECC replacement request "
                       "at 0x14000200 value 0x%" PRIx64 "\n", value);
@@ -670,8 +689,9 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
             crime_transfer_fail(offset, "unsupported ECC replacement") :
             MEMTX_ERROR;
     }
-    if (offset >= 0x208 && offset <= 0x240 && s->eight_128m_banks) {
-        unsigned bank = (offset - 0x208) / 8;
+    if (offset >= A_CRIME_MEM_BANK_CONTROL && offset <= CRIME_BANK_LAST &&
+        s->eight_128m_banks) {
+        unsigned bank = CRIME_BANK_INDEX(offset);
 
         if (!(value & ~(uint64_t)CRIME_BANK_FIELDS)) {
             s->bank_control[bank] = value;
@@ -690,38 +710,41 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
     }
     if (s->legacy_software) {
         switch (offset) {
-        case 0x0008:
+        case A_CRIME_CONTROL:
             /* Bit 8 is read-only; bits 13:12 are both clear or both set. */
-            if (!(value & ~0x100ULL) || (value & ~0x100ULL) == 0x3000) {
+            if (!(value & ~(uint64_t)R_CRIME_CONTROL_ENDIAN_MASK) ||
+                (value & ~(uint64_t)R_CRIME_CONTROL_ENDIAN_MASK) ==
+                (R_CRIME_CONTROL_SYSADC_GEN_ENABLE_MASK |
+                 R_CRIME_CONTROL_SYSADC_CHECK_ENABLE_MASK)) {
                 s->control_check = (value >> 12) & 3;
                 return MEMTX_OK;
             }
             break;
-        case 0x0010:
-        case 0x0030:
+        case A_CRIME_INTSTAT:
+        case A_CRIME_WATCHDOG:
             if (!value) {
                 return MEMTX_OK;
             }
             break;
-        case 0x0250:
+        case A_CRIME_MEM_ERROR_STAT:
             if (!value) {
                 /* The error address latch is kept. */
                 s->memory_error_status = 0;
                 return MEMTX_OK;
             }
             break;
-        case 0x0200:
+        case A_CRIME_MEM_CONTROL:
             if (!s->functional_memory_transfer && !value) {
                 return MEMTX_OK;
             }
             break;
-        case 0x0048:
+        case A_CRIME_CPU_ERROR_STAT:
             if (!value) {
                 s->cpu_error_status = 0;
                 return MEMTX_OK;
             }
             break;
-        case 0x0050:
+        case A_CRIME_CPU_ERROR_ENA:
             if (!value) {
                 /* Public evidence leaves the legacy enable bits unknown. */
                 qemu_log_mask(LOG_UNIMP,
@@ -737,7 +760,7 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
     }
     if (s->functional_memory_transfer) {
         switch (offset) {
-        case 0x0200:
+        case A_CRIME_MEM_CONTROL:
             if (value <= 1) {
                 s->engine.transfer.ecc_enable = value;
                 if (value) {
@@ -746,7 +769,7 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
                 return MEMTX_OK;
             }
             break;
-        case 0x0250:
+        case A_CRIME_MEM_ERROR_STAT:
             if (!value) {
                 return MEMTX_OK;
             }
@@ -756,13 +779,13 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
         }
     }
     switch (offset) {
-    case 0x0270:
+    case A_CRIME_MEM_ERROR_ECC_REPL:
         if (value <= UINT8_MAX) {
             s->ecc_replacement = value;
             return MEMTX_OK;
         }
         break;
-    case 0x0018:
+    case A_CRIME_INTMASK:
         if (s->legacy_software && (value >> 32)) {
             qemu_log_mask(LOG_UNIMP,
                           "sgi-crime: ignoring legacy interrupt-mask upper "
@@ -775,21 +798,21 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
             return MEMTX_OK;
         }
         break;
-    case 0x0020:
+    case A_CRIME_SOFTINT:
         if (!(value & ~(uint64_t)crime_software_mask(s))) {
             s->software = value;
             crime_update_irq(s);
             return MEMTX_OK;
         }
         break;
-    case 0x0028:
+    case A_CRIME_HARDINT:
         if (!(value >> 32)) {
             s->latched &= value;
             crime_update_hardware(s);
             return MEMTX_OK;
         }
         break;
-    case 0x0038:
+    case A_CRIME_TIMER:
         if (s->legacy_software || !(value >> 32)) {
             s->timer_base = value;
             s->timer_fraction = 0;
@@ -944,7 +967,8 @@ static int crime_transfer_post_load(void *opaque, int version_id)
         (!s->functional_memory_transfer && incoming->ecc_enable) ||
         (s->incoming_memory_error_status &
          ~(CRIME_ERROR_READ | CRIME_ERROR_WRITE | CRIME_ERROR_RMW)) ||
-        s->incoming_memory_error_address > 0x3fffffff) {
+        s->incoming_memory_error_address >
+            R_CRIME_MEM_ERROR_ADDR_ADDRESS_MASK) {
         return -EINVAL;
     }
     for (unsigned i = 0; i < ARRAY_SIZE(incoming->tlb); i++) {
@@ -1012,7 +1036,8 @@ static int crime_profile_post_load(void *opaque, int version_id)
         (profile->cpu_error_status & ~7U) ||
         (profile->memory_error_status &
          ~(CRIME_ERROR_READ | CRIME_ERROR_WRITE | CRIME_ERROR_RMW)) ||
-        profile->memory_error_address > 0x3fffffff ||
+        profile->memory_error_address >
+            R_CRIME_MEM_ERROR_ADDR_ADDRESS_MASK ||
         (!s->legacy_software &&
          (profile->cpu_error_status || profile->cpu_error_address))) {
         return -EINVAL;
