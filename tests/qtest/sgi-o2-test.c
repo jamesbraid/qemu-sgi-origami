@@ -9218,6 +9218,83 @@ static void test_catalogue_default_straps(void)
     }
 }
 
+/* The VICE window takes a store and fails a load, on both processors. */
+static void o2_vice_image(O2ProductTest *t, bool load)
+{
+    g_autofree SN0Image *p = g_new0(SN0Image, 1);
+    g_autofree SN0Image *handler = g_new0(SN0Image, 1);
+    g_autofree uint8_t *rom = g_malloc0(512 * KiB);
+
+    sn0_emit_li(p, SN0_R_S0, 0xa0003000);
+    sn0_emit_li(p, SN0_R_T1, 0xb700e014);
+    if (load) {
+        sn0_emit(p, mips_lw(SN0_R_T0, SN0_R_T1, 0));
+    } else {
+        sn0_emit_li(p, SN0_R_T0, 4);
+        sn0_emit(p, mips_sw(SN0_R_T0, SN0_R_T1, 0));
+        sn0_emit_li(p, SN0_R_T1, 0xb70001bc);
+        sn0_emit(p, mips_sw(SN0_R_ZERO, SN0_R_T1, 0));
+    }
+    sn0_emit_li(p, SN0_R_T1, 0xb4000010); /* CRIME interrupt status */
+    sn0_emit(p, mips_ld(SN0_R_T0, SN0_R_T1, 0));
+    sn0_emit(p, mips_sd(SN0_R_T0, SN0_R_S0, 0x10));
+    sn0_emit_li(p, SN0_R_T0, 1);
+    sn0_emit(p, mips_sw(SN0_R_T0, SN0_R_S0, 0x3c));
+    sn0_emit_park(p);
+    g_assert_cmpuint(p->pos, <, 0x380);
+    sn0_emit_li(handler, SN0_R_S0, 0xa0003000);
+    sn0_emit_li(handler, SN0_R_T0, 1);
+    sn0_emit(handler, mips_sw(SN0_R_T0, SN0_R_S0, 8));
+    sn0_emit(handler, mips_sw(SN0_R_T0, SN0_R_S0, 0x3c));
+    sn0_emit_park(handler);
+    memcpy(rom, p->bytes, p->pos);
+    memcpy(rom + 0x380, handler->bytes, handler->pos);
+    g_assert_true(g_file_set_contents(t->rom, (char *)rom, 512 * KiB, NULL));
+}
+
+static void run_vice_window(bool r5000, bool load)
+{
+    O2ProductTest t = { 0 };
+    g_autofree char *machine = NULL;
+    uint32_t word;
+    SgiWait wait;
+    QTestState *qts;
+
+    o2_product_prepare(&t);
+    o2_vice_image(&t, load);
+    machine = g_strdup_printf("%s%s", t.machine,
+                              r5000 ? ",processor=" O2_R5000_ID : "");
+    qts = qtest_initf(MEMTX_TEST_DEVICE "-M %s -cpu %s -nodefaults "
+                      "-accel tcg,thread=single -S", machine,
+                      r5000 ? O2_R5000_CPU : "R10000");
+    g_assert_cmpint(memtx_writel(qts, 0x1700e014, 4), ==, MEMTX_OK);
+    g_assert_cmpint(memtx_writel(qts, 0x170001bc, 0), ==, MEMTX_OK);
+    g_assert_cmpint(memtx_writeb(qts, 0x17000000, 1), ==, MEMTX_OK);
+    g_assert_cmpint(memtx_writeq(qts, 0x170ffff8, 1), ==, MEMTX_OK);
+    g_assert_cmpint(memtx_readl(qts, 0x1700e014, &word), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_readl(qts, 0x17000000, &word), !=, MEMTX_OK);
+    g_assert_cmpint(memtx_writel(qts, 0x17100000, 1), !=, MEMTX_OK);
+    qtest_memset(qts, RAM_FULL + 0x3000, 0, 64);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    sgi_wait_start(&wait, "O2 VICE probe on %s", r5000 ? "R5000" : "R10000");
+    while (!qtest_readl(qts, RAM_FULL + 0x303c)) {
+        sgi_wait_pause(&wait, 1000);
+    }
+    qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+    /* Bit 31 stays clear, so the probe finds no chip. */
+    g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3014) & 0x80000000, ==, 0);
+    g_assert_cmpuint(qtest_readl(qts, RAM_FULL + 0x3008), ==, load ? 1 : 0);
+    qtest_quit(qts);
+    o2_product_cleanup(&t);
+}
+
+static void test_vice_window(void)
+{
+    for (unsigned i = 0; i < 4; i++) {
+        run_vice_window(i & 1, i & 2);
+    }
+}
+
 /* A bad EC or EP stops the machine before any persistent store is built. */
 static void test_r5000_requires_mode_inputs(void)
 {
@@ -9719,6 +9796,7 @@ int main(int argc, char **argv)
     add_case("o2/catalogue-default-straps", test_catalogue_default_straps);
     add_case("o2/r5000-requires-mode-inputs",
              test_r5000_requires_mode_inputs);
+    add_case("o2/vice-window", test_vice_window);
     add_case("o2/product-external-ttl", test_product_external_ttl);
     add_case("o2/product-serial-backends", test_product_serial_backends);
     add_case("o2/product-composition", test_product_composition);
