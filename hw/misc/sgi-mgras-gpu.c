@@ -454,9 +454,9 @@ static bool smg_clear(void *opaque, const SGIRasterOp *op,
 
 void sgi_mgras_gpu_target(SGIMgrasState *s, SGIRasterTarget *t)
 {
-    /* Only in a slice off the big lock; clip-ID stores are per pixel. */
+    /* Only in a slice off the big lock; ownership tests are per pixel. */
     if (!s->gpu || !s->work.drawing || !sgi_head_work_may_unlock(&s->work) ||
-        sgi_mgras_gl_clip_id_active(s) || !sgi_board_gpu_usable(s->gpu)) {
+        sgi_mgras_gl_owns_per_pixel(s) || !sgi_board_gpu_usable(s->gpu)) {
         return;
     }
     t->gpu_triangle = smg_triangle;

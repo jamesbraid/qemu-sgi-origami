@@ -1011,7 +1011,12 @@ The model's rule, an *approximation* of that expectation:
 - 64-bit writes to ``0x120400`` before any selection are ignored.
 
 The model reads only the image words its OpenGL execution needs, to find
-the context's GL state and its window and buffers. A cold reset discards
+the context's GL state and its window and buffers. Under clip mode 1 the
+image's rectangle 0 is the window and rectangles 1 to 3 are the parts other
+windows cover (*observed* in traces of IRIX 6.5 window validation); the model
+treats a pixel as the window's when it lies inside an odd number of enabled
+rectangles (*inferred*). Rectangle 3 under word ``0x1f``, overlapping
+rectangles, and raster-path writes under these modes have not been traced. A cold reset discards
 any handshake in progress, including both acknowledgements. The board's
 reset retention is *unknown*.
 
@@ -1196,8 +1201,8 @@ rasterizer's, which the ``gl-gpu-parity`` qtest checks on seeded scenes,
 and the migration stream is the same either way. It is off by default,
 excludes ``x-mesa-renderer``, and is rated *model capability, not
 hardware*. Draws under ``x-gpu-min-pixels`` (default 4096), draws that
-need depth, blending, a texture or a clip ID test, the overlay and the
-deep slots stay on the CPU.
+need depth, blending, a texture, a clip ID test or a covered part of the
+window, the overlay and the deep slots stay on the CPU.
 
 Each colour bank keeps a GPU copy of its words, tags and alpha, with an
 owner per row. Triangles queue per surface and are submitted in batches.

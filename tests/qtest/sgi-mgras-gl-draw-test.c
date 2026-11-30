@@ -3003,9 +3003,8 @@ static void gl_clip_clear(QTestState *qts)
 }
 
 /*
- * A window partly covered has two visible rectangles, both enabled in
- * word 3 (0x13): a clear fills both and nothing between them. A window
- * with four fills all four, rectangle 3 from words 5 and 6.
+ * Disjoint enabled rectangles each take the clear and nothing between
+ * them, rectangle 3 from words 5 and 6.
  */
 static void test_gl_clip_takes_every_enabled_rectangle(void)
 {
@@ -3077,6 +3076,36 @@ static void test_gl_clip_id_owns_the_tagged_pixels(void)
     gl_clip_clear(qts);
     g_assert_cmphex(mgras_test_pixel(qts, 150, 120), ==, 0xffffff);
     g_assert_cmphex(mgras_test_pixel(qts, 640, 512), ==, 0xffffff);
+}
+
+/*
+ * The Icon Catalog's icon pane under winterm and an xclock (traced words):
+ * rectangle 0 is the pane, 1 and 2 the parts the other windows cover.
+ */
+static void test_gl_clip_leaves_covered_rectangles_alone(void)
+{
+    const uint32_t rects[4][2] = {
+        { GL_CLIP_SPAN(653, 1207), GL_CLIP_SPAN(82, 404) },
+        { GL_CLIP_SPAN(653, 900), GL_CLIP_SPAN(321, 404) },
+        { GL_CLIP_SPAN(942, 1057), GL_CLIP_SPAN(196, 335) },
+        { 0, 0 },
+    };
+
+    mgras_reset();
+    mgras_enter_gl_clip(qts, (82 << 16) | 653, 0x13, rects);
+    gl_clip_clear(qts);
+    /* Rows 321-404 from the bottom are screen rows 619-702. */
+    g_assert_cmphex(mgras_test_pixel(qts, 700, 650), ==, 0);
+    g_assert_cmphex(mgras_test_pixel(qts, 900, 619), ==, 0);
+    g_assert_cmphex(mgras_test_pixel(qts, 901, 650), ==, 0xffffff);
+    g_assert_cmphex(mgras_test_pixel(qts, 700, 703), ==, 0xffffff);
+
+    mgras_reset();
+    mgras_enter_gl_clip(qts, (82 << 16) | 653, 0x17, rects);
+    gl_clip_clear(qts);
+    g_assert_cmphex(mgras_test_pixel(qts, 700, 650), ==, 0);
+    g_assert_cmphex(mgras_test_pixel(qts, 1000, 750), ==, 0);
+    g_assert_cmphex(mgras_test_pixel(qts, 1100, 750), ==, 0xffffff);
 }
 
 /*
@@ -5306,6 +5335,9 @@ int main(int argc, char **argv)
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/gl-clip-id-owns-the-tagged-pixels",
         test_gl_clip_id_owns_the_tagged_pixels, true);
+    mgras_qtest_add_func(
+        "sn0/origin2000/mgras/gl-clip-leaves-covered-rectangles-alone",
+        test_gl_clip_leaves_covered_rectangles_alone, true);
     mgras_qtest_add_func(
         "sn0/origin2000/mgras/gl-clip-ignores-disabled-rectangles",
         test_gl_clip_ignores_disabled_rectangles, true);
