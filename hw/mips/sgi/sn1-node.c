@@ -1292,6 +1292,13 @@ static void sn1_node_queue_starts(SN1NodeState *node)
 
 static void sn1_node_test_start_timer(void *opaque)
 {
+    /*
+     * The stream carries any start still owed; running one now would
+     * reset a processor the stream has already loaded.
+     */
+    if (runstate_check(RUN_STATE_INMIGRATE)) {
+        return;
+    }
     sn1_node_queue_starts(opaque);
 }
 
