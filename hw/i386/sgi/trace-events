@@ -4,3 +4,8 @@
 # sgi-arsenic.c
 sgi_arsenic_panel(uint32_t kind, uint32_t byte) "flat-panel bus: %u (1 address acknowledged, 2 not acknowledged, 3 status written, 4 status sent) byte 0x%02x"
 sgi_arsenic_plane(uint32_t size, uint32_t height, uint32_t control, uint32_t mode_word, int code, uint32_t width, uint32_t lines, uint32_t bits, int linear, uint32_t address) "0x30000=0x%08x 0x30004=0x%08x 0x3000c=0x%08x mode word 0x%x: %d, %ux%u %u bpp linear %d at 0x%08x"
+
+# sgi-visws-flash.c
+sgi_visws_flash_erase(uint32_t sectors) "sector erase starts, sector mask 0x%x"
+sgi_visws_flash_erase_done(void) "sector erase done"
+sgi_visws_flash_abort(uint32_t sectors) "erase aborted in its window, sector mask 0x%x"

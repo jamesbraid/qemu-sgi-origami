@@ -1253,6 +1253,28 @@ PROM 1.1005 and HAL):
      - Poll data polling (bit 7), time-out (bit 5) and the toggle bits (6
        and 2). The HAL allows up to 30,000 polls for a program.
 
+The PROM 1.1005 environment writer (flash image ``0x7a000``, expanded main
+module routines at ``0x01112d31`` for the erase, ``0x01112c7b`` for the
+status poll and ``0x0111216b`` for the writer) erases the sector in this
+order (*software expectation*, PROM 1.1005):
+
+1. After each ``0x30`` it reads the sector once. DQ3 (bit 3) clear means the
+   time-out window is open and another sector may be added. DQ3 set means the
+   window has already closed: the PROM counts a failed attempt, runs the
+   status reads of step 3, writes ``0xf0`` and starts the erase again.
+2. With all sectors issued it reads DQ3 up to 3000 times for it to set. If it
+   never sets, the PROM writes ``0xf0`` and gives up.
+3. It then reads the status word twice and goes on only if the two differ,
+   which is DQ6 and DQ2 toggling. Equal reads mean the erase is not running,
+   and the PROM writes ``0xf0`` and starts the whole erase again. It makes
+   three attempts in all, then fails.
+4. It polls DQ7 with a delay of 1000 units between reads, up to 30,000 times,
+   then reads each sector back to check that DQ2 is steady.
+
+A failed erase makes the writer report error 6. The monitor prints "Error
+updating environment variables in FLASH" and leaves the sector erased, so the
+next reset loads the built-in defaults, which select the display console.
+
 A part that gives other autoselect words is marked unknown, with settings
 saving and the flash upgrade disabled and no halt (the codes are the usual
 ones for the named part, *inferred*). The HAL erases the 8 KiB at
@@ -1261,14 +1283,54 @@ from defaults at each start. The flash tool also reads a protection word of
 the boot sector at ``0x7c004`` and leaves the boot block unwritten when it is
 protected, and the update package's file adds a 512-byte text header that
 the tool skips (*software expectation*, PROM 1.0006). The model implements the
-commands above with a persistent erasable backing store of 512 KiB at
-``0xfff80000`` and the autoselect words ``0x20`` and ``0xd5``
-(*approximation*). The model takes the raw 512 KiB image, from ``-bios``,
-whose writes are not kept, or from ``-drive if=pflash``, whose writes are.
-The PROM's default console is the display. When the
-environment sector of a ``-bios`` image is erased, the machine fills it with
-a valid environment holding only ``console=d``, the first serial port
-(*approximation*).
+commands above (*approximation*), with a persistent erasable backing store of
+512 KiB at ``0xfff80000`` and the autoselect words ``0x20`` and ``0xd5``.
+Chip erase, erase suspend, unlock bypass and the CFI query are not
+implemented and reset the command state, because neither the PROM nor the HAL
+sends them (*software expectation*).
+
+The erase has three phases, all decided from the virtual clock when the guest
+next touches the flash and never by a timer. A time-out window of 50 us opens
+at each ``0x30`` and a further ``0x30`` restarts it (*inferred*, the AMD
+command set; no datasheet is held). Any other command inside it aborts the
+erase and leaves the data (*inferred*). When the window closes the sectors
+are erased and DQ3 is set, DQ7 is clear and DQ6 and DQ2 toggle on every read
+for 512 us per sector (*approximation*: the part is not held). Then the array
+reads back as ``0xff``.
+
+Two rules keep a slow host from changing what a polling guest sees
+(*approximation*):
+
+- The window stays open until the guest has read it once, and the erase stays
+  busy for eight reads. The PROM needs one window read and three busy reads:
+  the read that finds DQ3 set and the pair it compares for toggling.
+- Both rules lapse once a phase has been due to end for 100 ms of virtual
+  time, so a guest that waits and then reads the array sees the array. The
+  100 ms runs from the nominal end of the phase (50 us after the last
+  ``0x30``, or the end of the erase), not from the guest's last access.
+
+Without ``-icount`` the virtual clock runs at host speed, so the 50 us,
+512 us and 100 ms are host time. The read counts, not the times, make the
+PROM's sequence independent of the host, and only while the guest runs again
+within 100 ms. A processor that is not scheduled for longer than that between
+a ``0x30`` and the first read finds DQ3 already set after no reads, which the
+PROM counts as a failed attempt (step 1). It fails only if all three
+attempts are hit. No such failure was seen in 360 lines under heavy host
+load, but the model does not exclude it.
+
+The eight reads, the 100 ms and the 512 us are not measured. A flash datasheet
+or a capture of the PROM's erase on hardware would settle them. A guest run
+with ``-icount shift=0`` executes the PROM's 3000 reads of DQ3 in less than the
+50 us window, so the erase fails there (*approximation*; real flash reads
+take longer than one instruction). What a guest that polls the window once and
+then waits does is *unknown*, since no supported guest does it; a part
+datasheet or a hardware capture of such a guest would settle it.
+
+The model takes the raw 512 KiB image, from ``-bios``, whose writes are not
+kept, or from ``-drive if=pflash``, whose writes are. The PROM's default
+console is the display. When the environment sector of a ``-bios`` image is
+erased, the machine fills it with a valid environment holding only
+``console=d``, the first serial port (*approximation*).
 
 Firmware start and hand-off
 ===========================
@@ -1900,6 +1962,10 @@ would settle it. Chip behaviour is in the tables of the chip pages.
    * - Flash sector sizes the model fixes
      - *approximation*
      - The part datasheet or the firmware's sector table
+   * - Flash erase: 50 us window, 512 us per sector, eight busy reads, 100 ms
+       stall limit
+     - *approximation*, *inferred*
+     - The part datasheet, or a capture of the PROM erasing on hardware
    * - Processor table written by the loader, local APIC identifiers, local
        vector tables of the other processors
      - *approximation*, *unknown*

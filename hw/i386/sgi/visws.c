@@ -15,7 +15,6 @@
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/audio/pcspk.h"
-#include "hw/block/flash.h"
 #include "hw/i386/apic_internal.h"
 #include "hw/i386/pc.h"
 #include "hw/i386/x86.h"
@@ -50,6 +49,7 @@
 #include "sgi-jack.h"
 #include "sgi-ieee1394.h"
 #include "visws-io-trace.h"
+#include "sgi-visws-flash.h"
 
 #define TYPE_VISWS_MACHINE MACHINE_TYPE_NAME("visws")
 OBJECT_DECLARE_TYPE(VisWSState, VisWSClass, VISWS_MACHINE)
@@ -364,7 +364,7 @@ static void visws_init(MachineState *machine)
     DeviceState *jack = qdev_new(TYPE_SGI_JACK);
     DeviceState *link1394 = qdev_new(TYPE_SGI_IEEE1394);
     DeviceState *engine = qdev_new(TYPE_SGI_COBALT_ENGINE);
-    DeviceState *flash = qdev_new(TYPE_PFLASH_CFI02);
+    DeviceState *flash = qdev_new(TYPE_SGI_VISWS_FLASH);
     SysBusDevice *cbd = SYS_BUS_DEVICE(cobalt);
     SysBusDevice *lbd = SYS_BUS_DEVICE(lithium);
     SysBusDevice *abd = SYS_BUS_DEVICE(audio);
@@ -607,21 +607,6 @@ static void visws_init(MachineState *machine)
     if (flash_drive) {
         qdev_prop_set_drive(flash, "drive", blk_by_legacy_dinfo(flash_drive));
     }
-    qdev_prop_set_uint32(flash, "num-blocks0", 7);
-    qdev_prop_set_uint32(flash, "sector-length0", 64 * KiB);
-    qdev_prop_set_uint32(flash, "num-blocks1", 1);
-    qdev_prop_set_uint32(flash, "sector-length1", 32 * KiB);
-    qdev_prop_set_uint32(flash, "num-blocks2", 2);
-    qdev_prop_set_uint32(flash, "sector-length2", 8 * KiB);
-    qdev_prop_set_uint32(flash, "num-blocks3", 1);
-    qdev_prop_set_uint32(flash, "sector-length3", 16 * KiB);
-    qdev_prop_set_uint8(flash, "width", 2);
-    /* AMD unlock cycles at words 0x5555 and 0x2aaa; ids as the board page. */
-    qdev_prop_set_uint16(flash, "unlock-addr0", 0x5555);
-    qdev_prop_set_uint16(flash, "unlock-addr1", 0x2aaa);
-    qdev_prop_set_uint16(flash, "id0", 0x20);
-    qdev_prop_set_uint16(flash, "id1", 0xd5);
-    qdev_prop_set_string(flash, "name", "visws.flash");
     object_property_add_child(OBJECT(machine), "flash", OBJECT(flash));
     sysbus_realize_and_unref(SYS_BUS_DEVICE(flash), &error_fatal);
     visws_map_flash(s, sysbus_mmio_get_region(SYS_BUS_DEVICE(flash), 0));

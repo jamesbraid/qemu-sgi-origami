@@ -17,4 +17,5 @@ i386_ss.add(when: 'CONFIG_SGI_PIIX4', if_true: files('sgi-piix4.c'))
 i386_ss.add(when: 'CONFIG_SGI_PIIX4_TEST_FIXTURE',
             if_true: files('sgi-piix4-test.c'))
 i386_ss.add(when: 'CONFIG_SGI_VISWS',
-            if_true: files('visws.c', 'visws-io-trace.c', 'sgi-i82557.c'))
+            if_true: files('visws.c', 'visws-io-trace.c', 'sgi-i82557.c',
+                         'sgi-visws-flash.c'))
