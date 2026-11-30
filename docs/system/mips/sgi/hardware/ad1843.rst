@@ -80,10 +80,11 @@ and the MACE specification give no frame-level timing for register
 access. An address of 32 or more is not passed on: the access logs
 ``LOG_UNIMP`` and returns nothing, an *approximation*.
 
-Codec presence, the bit MACE reports in its control register, rises when
-the serial clock first runs after INIT clears. The specification says only
-"clock active" :src:`sgi-mace-2.0-spec p. 62`, so the delay is an
-*approximation*.
+Codec presence, the bit MACE reports in its control register, is set from
+machine reset (:doc:`mace`, *approximation*). After a reset the guest
+asserts, it rises when the serial clock first runs after INIT clears. The
+specification says only "clock active" :src:`sgi-mace-2.0-spec p. 62`, so the
+delay is an *approximation*.
 
 Register map
 ============
@@ -203,9 +204,13 @@ Reset, INIT and power-down
 INIT is set after reset and clears "usually within 400 to 800 µs" once
 reset is released, depending on the crystal circuit
 :src:`ad1843-rev0 p. 28`, *established*. Register writes are blocked while
-it is set. The model clears INIT 600 µs after the MACE codec reset is
-released. A reset pulse shorter than 100 ns is ignored and logs
-``LOG_GUEST_ERROR``, an *approximation*.
+it is set. The model clears INIT 400 µs after the MACE codec reset is
+released, the data sheet's lower bound: the :term:`PROM` and IRIX each write register
+26 about 100 to 170 µs after the release, replace the repeating command with
+register 28 380 to 480 µs after the register 26 write and never rewrite
+register 26, *software expectation*, so the part must accept the first write by then, *inferred*.
+A reset pulse shorter than 100 ns is ignored and logs ``LOG_GUEST_ERROR``,
+an *approximation*.
 
 PDNO stays set until register 28 bit 15 (PDNI) is cleared and the part has
 finished powering up. While PDNO is set the registers other than 16-24, 26

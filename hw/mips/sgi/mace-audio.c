@@ -18,7 +18,9 @@
 #include "system/dma.h"
 #include "migration/qemu-file.h"
 #include "mace-audio.h"
+#include "trace.h"
 
+#define AUDIO_INIT_NS 400000
 #define AUDIO_RESET 0x400
 #define AUDIO_ENABLE 0x200
 #define AUDIO_POINTER 0xfe0
@@ -306,6 +308,10 @@ static bool audio_dma(MACEAudio *s, unsigned channel, bool write)
     MemoryRegion *mr;
     MemTxResult result;
 
+    /* The serial rings' legacy policy: the PROM's ring base is a RAM offset. */
+    if (addr < 0x40000000 && s->ring_offsets && *s->ring_offsets) {
+        addr += 0x40000000;
+    }
     RCU_READ_LOCK_GUARD();
     mr = address_space_translate(s->as, addr, &translated, &length, write,
                                   MEMTXATTRS_UNSPECIFIED);
@@ -1208,7 +1214,7 @@ void mace_audio_sync(MACEAudio *s)
                     codec_reset_state(s, event);
                     s->pwrdwn_pending = false;
                     if (!s->pwrdwn && !(s->control & 1)) {
-                        s->init_deadline = event + 600000;
+                        s->init_deadline = event + AUDIO_INIT_NS;
                     }
                 }
             }
@@ -1325,7 +1331,10 @@ uint64_t mace_audio_read(MACEAudio *s, hwaddr offset, unsigned size)
         break;
     }
     }
-    return size == 4 && !(offset & 4) ? 0 : value;
+    value = size == 4 && !(offset & 4) ? 0 : value;
+    trace_mace_audio_read(qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL), offset, size,
+                          value, s->presence);
+    return value;
 }
 
 void mace_audio_write(MACEAudio *s, hwaddr offset, uint64_t value,
@@ -1335,6 +1344,7 @@ void mace_audio_write(MACEAudio *s, hwaddr offset, uint64_t value,
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
 
     mace_audio_sync(s);
+    trace_mace_audio_write(now, offset, size, value);
     if (!audio_access_valid(offset, size) ||
         (size == 4 && !(offset & 4))) {
         return;
@@ -1351,7 +1361,7 @@ void mace_audio_write(MACEAudio *s, hwaddr offset, uint64_t value,
             s->pwrdwn_pending = false;
         } else if (!asserting && old_reset && !s->pwrdwn) {
             if (now - s->reset_start >= 100) {
-                s->init_deadline = now + 600000;
+                s->init_deadline = now + AUDIO_INIT_NS;
             } else {
                 qemu_log_mask(LOG_GUEST_ERROR,
                               "sgi-mace-audio: codec reset shorter than 100ns\n");
@@ -1454,16 +1464,6 @@ void mace_audio_timestamp_write(MACEAudio *s, unsigned channel,
     }
 }
 
-bool mace_audio_base_allowed(MACEAudio *s)
-{
-    for (unsigned i = 0; i < 3; i++) {
-        if (!(s->channel[i].control & AUDIO_RESET)) {
-            return false;
-        }
-    }
-    return true;
-}
-
 void mace_audio_volume(MACEAudio *s, unsigned button, bool level)
 {
     mace_audio_sync(s);
@@ -1516,7 +1516,7 @@ void mace_audio_pwrdwn(MACEAudio *s, bool level)
         }
     } else if (!(s->control & 1) && s->power_state == POWER_DOWN) {
         if (now - s->reset_start >= 100) {
-            s->init_deadline = now + 600000;
+            s->init_deadline = now + AUDIO_INIT_NS;
         } else {
             qemu_log_mask(LOG_GUEST_ERROR,
                           "sgi-mace-audio: PWRDWN shorter than 100ns\n");
@@ -1634,6 +1634,8 @@ void mace_audio_reset(MACEAudio *s)
         s->channel[i].control = AUDIO_RESET;
     }
     codec_reset_state(s, now);
+    /* Software tests bit 1 before its first reset pulse; see mace.rst. */
+    s->presence = true;
     timer_del(s->timer);
     audio_update_irq(s);
 }

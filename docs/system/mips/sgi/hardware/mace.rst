@@ -44,8 +44,8 @@ Sources
   ``arch/mips/sgi-ip32/ip32-platform.c``,
   ``drivers/input/serio/maceps2.c`` and ``sound/mips/sgio2audio.c`` at
   ``db2ddb871435``, as software expectations.
-- NetBSD ``sys/arch/sgimips/mace/macereg.h`` at ``07004b2a9dac`` and
-  OpenBSD ``sys/arch/sgi/localbus/macebus.c`` at ``2df91d80c104``, as
+- NetBSD ``sys/arch/sgimips/mace/macereg.h`` and ``mavb.c`` at
+  ``07004b2a9dac`` and OpenBSD ``sys/arch/sgi/localbus/macebus.c`` at ``2df91d80c104``, as
   software expectations.
 - Two published boot reports of real O2s, an OpenBSD 5.2 report
   (:src:`dmesgd-2432`) and a NetBSD 9.99.31 report (:src:`dmesgd-5290`),
@@ -586,9 +586,14 @@ A 0-to-1 transition of bit 0 resets both UARTs. While bit 0 is set, the
 UARTs discard received characters, and register accesses to them log
 ``LOG_GUEST_ERROR``, return 0 and drop writes. The same bit drives the
 ``isa-reset`` output. A change of bits 31:15 is refused with
-``LOG_GUEST_ERROR`` unless the three audio channels and the four serial
-channels are all held in reset. The specification does not say when the
-base may change, an *approximation*.
+``LOG_GUEST_ERROR`` unless the four serial channels are held in reset. The
+specification does not say when the base may change, an *approximation*.
+Audio channels do not take part. The stock :term:`PROM` leaves audio output 1
+enabled after its start-up chime and IRIX moves the base during early boot,
+*software expectation*, seen when the shipped images ran on the model and not
+traced in the images. The model lets the move through, an *approximation*:
+refusing it kept the base at the PROM's value and the boot never reached
+login.
 
 Miscellaneous control
 ---------------------
@@ -1072,8 +1077,8 @@ Other widths and misaligned accesses log ``LOG_GUEST_ERROR``.
      - Notes
    * - ``0x00``
      - Control and status
-     - ``0x1``
-     - Bit 0 codec reset; bit 1 codec present (R); bits 8:2, 15:9 and
+     - ``0x3``
+     - Bit 0 codec reset; bit 1 codec present (R, see below); bits 8:2, 15:9 and
        22:16 alias the input write pointer and the two output read
        pointers; bits 24:23 latch the volume inputs, cleared by writing
        zero.
@@ -1116,6 +1121,22 @@ more with ``LOG_UNIMP``. Interrupt cause 0, status word AND mask not
 zero, is raised on peripheral status bit 0 :src:`sgi-mace-2.0-spec
 p. 63, 125`.
 
+Bit 1 reads 1 while the codec's serial clock runs :src:`sgi-mace-2.0-spec
+p. 62`, *established*, and the specification gives its reset as 0 together
+with bit 0 (codec held in reset) at 1. Yet every program that uses the codec
+reads the register first and gives up when bit 1 is clear, before it has
+written the register: the stock PROM 4.18 tune routine (image address
+``0x81000994``, unverified), the IRIX 6.5.30 audio probe and NetBSD's
+``mavb_attach``, *software expectation*. Both BSDs attach ``mavb0`` on real
+O2s (:src:`dmesgd-2432 mavb0`, :src:`dmesgd-5290 mavb0`), *observed*; no
+capture shows the PROM chime on one, so that stays a *software expectation*.
+So the codec clock must run while reset is still asserted at
+power-on, *inferred*; why it does is *unknown*. The model reads 1 in bit 1
+from machine reset, an *approximation*. A write that asserts reset from the
+released state clears it until the first serial frame after INIT clears
+(:doc:`ad1843`); the first pulse from power-on writes 1 over 1, which is not
+an assertion, so bit 1 stays set.
+
 The three rings are 4 KiB and sit in the first three pages of the shared
 32 KiB ring block: ring IDs 0 for input, 1 for output 1 and 2 for output
 2 :src:`sgi-mace-2.0-spec p. 66`. The control register has the same
@@ -1136,7 +1157,12 @@ data, the interface sends zero samples to the codec.
 
 The model reads a ring entry as one 32-byte block into RAM through the
 serial DMA address space and treats a block that is not whole RAM as a DMA
-fault.
+fault. The audio rings follow the serial rings' legacy-address policy
+(`Serial DMA`_ lists it): the stock PROM 4.18 programs one ring base below
+``0x40000000`` for both, *software expectation*, seen when the image ran on
+the model and not traced in it. With ``crime-profile=legacy-software`` the
+model reads a ring address below that as a RAM offset, an *approximation* with
+no source.
 
 Timestamps and sample counters
 ------------------------------
