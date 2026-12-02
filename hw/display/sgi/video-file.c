@@ -238,6 +238,7 @@ static void sink_realize(DeviceState *dev, Error **errp)
         if (s->idx_fd < 0) {
             close(s->fd);
             s->fd = -1;
+            unlink(s->path);
             g_free(s->idx_path);
             s->idx_path = NULL;
             return;
