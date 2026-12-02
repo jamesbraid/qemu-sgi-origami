@@ -684,11 +684,13 @@ The model decodes these indices:
   Their read-back is at ``0x233a00`` and ``0x233c00``, and status at
   ``0x233a08`` and ``0x233c08``. Status reads bit 22 (ready) always and
   bit 9 (done) when the last command was nonzero. Bit 8 is no
-  acknowledge, and the engine never sets it. The driver's compositor probe
-  addresses a compositor with the bytes ``0xaa`` and ``0xab`` and reads
-  bit 8 clear as an acknowledge, both a *software expectation*, so the probe
-  succeeds and gfxinfo prints a compositor line that most published
-  listings lack: of 99 gfxinfo records from real boards, 95 print none
+  acknowledge: the engine sets it when the last command word starts a
+  transfer (bit 8) whose address byte (bits 7:0) is ``0xaa`` or ``0xab``,
+  and otherwise leaves it clear. The driver's compositor probe addresses a
+  compositor with those two bytes and reads bit 8 clear as an acknowledge,
+  both a *software expectation*, so with the bit set the probe should fail
+  and gfxinfo should print no compositor line, as in most published
+  listings: of 99 gfxinfo records from real boards, 95 print none
   (*observed*, for example :src:`usenet-au03s8`). The engine
   follows the byte writes to two clock parts, at bus addresses ``0x26`` and
   ``0x58``, and works the pixel clock out from their divider registers
