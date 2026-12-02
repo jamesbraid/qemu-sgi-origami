@@ -29,6 +29,8 @@
 /* Poll every 50 us while any processor runs, every 1 ms while none does. */
 #define IDLE_POLL_RUNNING_US 50
 #define IDLE_POLL_PARKED_US  1000
+/* Proofs a park refused for its own reasons may repeat, per interrupt. */
+#define IDLE_REPROVES        8
 /* The crate's bound on the words one proof touches. */
 #define IDLE_MAX_INPUTS      512
 
@@ -52,6 +54,7 @@ struct MIPSIdle {
     /* The vCPU thread's own. */
     bool armed;
     bool hit;
+    unsigned int reproves;
     uint64_t anchor;
 
     /* Under idle.lock; parked is also read without it. */
@@ -348,9 +351,9 @@ static bool idle_park(MIPSIdle *s)
                                         idle_load(ramblock_ptr(w->block,
                                                                w->offset)));
     }
+    /* A kick alone (exit_request) is no reason: the halt leaves the loop. */
     if (!ok || qatomic_read(&s->map_gen) != map_gen || cpu_has_work(cs) ||
         !cpu_work_list_empty(cs) || cs->stop ||
-        qatomic_read(&cs->exit_request) ||
         (cs->interrupt_request & ~CPU_INTERRUPT_HARD)) {
         idle_unpark(s);
         return false;
@@ -387,6 +390,7 @@ void mips_idle_detect_exception(MIPSCPU *cpu, uint64_t pc)
         return;
     }
     idle_arm(s, pc);
+    s->reproves = 0;
     s->arms++;
     trace_mips_idle_detect_arm(cs->cpu_index, pc);
 }
@@ -423,10 +427,17 @@ void mips_idle_detect_breakpoint(MIPSCPU *cpu)
         trace_mips_idle_detect_park(cs->cpu_index, s->anchor, s->n);
         cs->halted = 1;
         cs->exception_index = EXCP_HLT;
+    } else if (r == IDLE_DETECT_PARK && s->reproves++ < IDLE_REPROVES) {
+        /* The engine said park and the machine was busy: prove again. */
+        idle_arm(s, s->anchor);
+        cs->exception_index = EXCP_NONE;
     } else {
         s->refusals++;
         if (r == IDLE_DETECT_STOP) {
             s->last_reason = reason;
+        } else {
+            /* The machine kept refusing a park the engine allowed. */
+            idle_detect_breakpoint_not_hit(s->engine);
         }
         trace_mips_idle_detect_refuse(cs->cpu_index, s->anchor,
                                       r == IDLE_DETECT_STOP ?
