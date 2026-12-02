@@ -89,7 +89,7 @@ static void emit_back(SN0Image *p, unsigned int op, unsigned int rs,
  */
 static void build_rom(SN0Image *p, bool numbered, PeerKind peer)
 {
-    unsigned int at, oneshot, fail, cpu1, skip, wait, timer, far;
+    unsigned int at, oneshot, fail, cpu1, skip, wait, timer, far, periodic;
 
     emit_back(p, SN0_OPC_BEQ, 0, 0, ENTRY);
     for (unsigned int vec = SN0_VEC_TLB_REFILL; vec <= SN0_VEC_GENERAL;
@@ -124,13 +124,20 @@ static void build_rom(SN0Image *p, bool numbered, PeerKind peer)
     sn0_emit_li(p, SN0_R_K0, SN0_KSEG1(MODE));
     sn0_emit_i(p, SN0_OPC_LW, SN0_R_K0, SN0_R_K1, 0);
     oneshot = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_K1, SN0_R_ZERO);
+    periodic = p->pos;
     sn0_emit_mfc0(p, SN0_R_K0, CP0_COUNT);
     sn0_emit_li(p, SN0_R_K1, PERIOD);
     sn0_emit_addu(p, SN0_R_K0, SN0_R_K0, SN0_R_K1);
     sn0_emit_mtc0(p, SN0_R_K0, CP0_COMPARE);
     sn0_emit_eret(p);
 
+    /* Stop ticking only once the tick lands in the loop, in xkphys. */
     sn0_patch_branch(p, oneshot, p->pos);
+    sn0_emit(p, 0x40200000 | (SN0_R_K0 << 16) | (SN0_CP0_EPC << 11));
+    sn0_emit(p, mips_dsrl32(SN0_R_K0, SN0_R_K0));
+    sn0_emit_srl(p, SN0_R_K0, SN0_R_K0, 24);
+    sn0_emit_i(p, SN0_OPC_ADDIU, 0, SN0_R_K1, 0xa8);
+    emit_back(p, SN0_OPC_BNE, SN0_R_K0, SN0_R_K1, periodic);
     sn0_emit_mfc0(p, SN0_R_K0, SN0_CP0_STATUS);
     sn0_emit_li(p, SN0_R_K1, 0xffff7fffu);
     sn0_emit(p, mips_and(SN0_R_K0, SN0_R_K0, SN0_R_K1));
