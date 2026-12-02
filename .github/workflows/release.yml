@@ -194,6 +194,15 @@ jobs:
             mingw-w64-clang-aarch64-pkgconf mingw-w64-clang-aarch64-python
             mingw-w64-clang-aarch64-cmake mingw-w64-clang-aarch64-rust
             mingw-w64-clang-aarch64-rust-bindgen mingw-w64-clang-aarch64-clang
+      # The r770 MinGW runtime drops __mingw_setjmp, which meson.build requires
+      # on arm64; hold the runtime at the last snapshot that links.
+      - name: pin the MinGW runtime
+        shell: msys2 {0}
+        run: |
+          v=14.0.0.r598.ge3d18511f-1
+          pacman -U --noconfirm $(for p in crt headers libwinpthread winpthreads; do
+            echo https://repo.msys2.org/mingw/clangarm64/mingw-w64-clang-aarch64-$p-$v-any.pkg.tar.zst
+          done)
       # vcpkg builds under x86-64 emulation here, so a cold build takes hours.
       # Save the binary cache even when the build fails, so a rerun resumes.
       - name: restore vcpkg binaries
