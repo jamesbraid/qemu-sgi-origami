@@ -126,6 +126,43 @@ static QTestState *start(const char *cpu)
     return qts;
 }
 
+/* Watch, PerfCtrl, PerfCount and the control set have no sheet reset value. */
+static void check_unspecified_reset(QTestState *qts)
+{
+    static const unsigned int control[] = { 18, 19, 20, 26, 27 };
+
+    qtest_memset(qts, MAILBOX + 0x100, 0xff, 0x30);
+    for (unsigned int i = 0; i < 2; i++) {
+        emit(0x40280000 | (18 + i) << 11); /* dmfc0 t0, Watch1 or Watch2 */
+        emit(0xff480100 + i * 8);
+    }
+    cp0_read(22, 0x110);
+    cp0_read(24, 0x114);
+    cp0_read(25, 0x118);
+    for (unsigned int i = 0; i < G_N_ELEMENTS(control); i++) {
+        emit(0x40480000 | control[i] << 11); /* cfc0 t0, reg */
+        emit(0xaf48011c + i * 4);
+    }
+    execute(qts);
+    g_assert_cmphex(qtest_readq(qts, MAILBOX + 0x100), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, MAILBOX + 0x108), ==, 0);
+    for (unsigned int i = 0; i < 3 + G_N_ELEMENTS(control); i++) {
+        g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x110 + i * 4), ==, 0);
+    }
+    /* Leave every one nonzero, so the next pass shows reset clearing it. */
+    constant64(8, UINT64_C(0xe000000012345678));
+    emit(0x40a89000); /* dmtc0 t0, Watch1 */
+    emit(0x40a89800); /* dmtc0 t0, Watch2 */
+    cp0_write(22, 0x705);
+    cp0_write(24, 0x1ff8);
+    cp0_write(25, 5);
+    for (unsigned int i = 0; i < G_N_ELEMENTS(control); i++) {
+        constant(8, 0xa5a5ffffu ^ i * 0x111);
+        emit(0x40c80000 | control[i] << 11); /* ctc0 t0, reg */
+    }
+    execute(qts);
+}
+
 /* Contract: PRId and FCR0 are the inferred O2 350 MHz words (A2). */
 static void test_reset(void)
 {
@@ -143,6 +180,7 @@ static void test_reset(void)
         g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x34), ==, 0x2720);
         cp0_write(16, 0xffffffff);
         execute(qts);
+        check_unspecified_reset(qts);
         qtest_system_reset(qts);
         wait_entry(qts, i + 1);
     }

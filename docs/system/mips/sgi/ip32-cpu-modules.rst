@@ -620,10 +620,11 @@ rows below carry the rating of what the model does, not of the part.
        as fact. Status has the R5000 mask because the data sheet calls it
        unchanged from the RM5200 family
      - the R5000 cases in ``r5000-cpu-test``; none is RM7000A-specific
-   * - Registers reset to zero where the sheet gives no reset value (Watch,
-       PerfCtrl, PerfCount, the control set)
+   * - Registers reset to zero where the sheet gives no reset value (Watch1,
+       Watch2, WatchMask, PerfCtrl, PerfCount, the control set)
      - *approximation*: reset values are *unknown*
-     - none
+     - ``/rm7000a/reset`` reads each as zero after power-on and after a reset
+       that follows nonzero writes
 
 Not in the model: the instruction watch exception (Cause code 16), the
 performance counter interrupt and the tertiary and secondary Fill and Page
