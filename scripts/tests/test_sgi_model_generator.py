@@ -25,7 +25,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-128p", "origin3800-256p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "c905e418a0e9e868a764fdff66d21b94da67224553ec7a95edae1d0651d2f829"
+    "755935858acd1a47531879d9d8255c799af9d2312473dfd55d454e47e8536d78"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1789,6 +1789,11 @@ class FuelTests(unittest.TestCase):
                 self.assertEqual(
                     [item["name"] for item in row["settings"]
                      if "default" in item], board)
+                # The boot matrix and recent runs use password-clear-input=0.
+                self.assertEqual(
+                    [item["default"] for item in row["settings"]
+                     if "default" in item],
+                    ["0", "disabled", "unlocked", "unlocked"])
         for row in catalogue["offerings"]:
             for gone in ("overrides", "hardware-inputs", "identity-inputs",
                          "synthesized-firmware-toggle", "disk-bus", "board"):

@@ -1001,7 +1001,7 @@
       "setting-groups": [],
       "settings": [
         {
-          "default": "1",
+          "default": "0",
           "default-provenance": "approximated",
           "name": "password-clear-input",
           "required": false
@@ -1235,7 +1235,7 @@
       "setting-groups": [],
       "settings": [
         {
-          "default": "1",
+          "default": "0",
           "default-provenance": "approximated",
           "name": "password-clear-input",
           "required": false
@@ -1469,7 +1469,7 @@
       "setting-groups": [],
       "settings": [
         {
-          "default": "1",
+          "default": "0",
           "default-provenance": "approximated",
           "name": "password-clear-input",
           "required": false
@@ -1699,7 +1699,7 @@
       "setting-groups": [],
       "settings": [
         {
-          "default": "1",
+          "default": "0",
           "default-provenance": "approximated",
           "name": "password-clear-input",
           "required": false
@@ -1929,7 +1929,7 @@
       "setting-groups": [],
       "settings": [
         {
-          "default": "1",
+          "default": "0",
           "default-provenance": "approximated",
           "name": "password-clear-input",
           "required": false
@@ -2267,7 +2267,7 @@
       "setting-groups": [],
       "settings": [
         {
-          "default": "1",
+          "default": "0",
           "default-provenance": "approximated",
           "name": "password-clear-input",
           "required": false
@@ -2497,7 +2497,7 @@
       "setting-groups": [],
       "settings": [
         {
-          "default": "1",
+          "default": "0",
           "default-provenance": "approximated",
           "name": "password-clear-input",
           "required": false
@@ -2731,7 +2731,7 @@
       "setting-groups": [],
       "settings": [
         {
-          "default": "1",
+          "default": "0",
           "default-provenance": "approximated",
           "name": "password-clear-input",
           "required": false
@@ -2965,7 +2965,7 @@
       "setting-groups": [],
       "settings": [
         {
-          "default": "1",
+          "default": "0",
           "default-provenance": "approximated",
           "name": "password-clear-input",
           "required": false
@@ -3195,7 +3195,7 @@
       "setting-groups": [],
       "settings": [
         {
-          "default": "1",
+          "default": "0",
           "default-provenance": "approximated",
           "name": "password-clear-input",
           "required": false
