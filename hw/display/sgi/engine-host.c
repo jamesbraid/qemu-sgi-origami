@@ -78,10 +78,26 @@ static int64_t engine_piece(MemoryRegionCache *cache, AddressSpace *as,
                             uint64_t addr, size_t len)
 {
     int64_t l = address_space_cache_init(cache, as, addr, len, true);
-    Int128 at = int128_sub(int128_make64(cache->xlat),
-                           int128_make64(cache->mrs.offset_within_region));
-    Int128 room = int128_sub(cache->mrs.size, at);
+    Int128 at;
+    Int128 room;
 
+    /* The cache does not follow an IOMMU: resolve to the final space. */
+    if (!cache->ptr && memory_region_get_iommu(cache->mrs.mr)) {
+        IOMMUTLBEntry tlb = address_space_get_iotlb_entry(
+            as, addr, true, MEMTXATTRS_UNSPECIFIED);
+        hwaddr in = addr & tlb.addr_mask;
+
+        address_space_cache_destroy(cache);
+        if (!tlb.target_as) {
+            return 0;
+        }
+        l = address_space_cache_init(cache, tlb.target_as,
+                                     tlb.translated_addr | in,
+                                     MIN(len, tlb.addr_mask + 1 - in), true);
+    }
+    at = int128_sub(int128_make64(cache->xlat),
+                    int128_make64(cache->mrs.offset_within_region));
+    room = int128_sub(cache->mrs.size, at);
     if (l <= 0 || !cache->ptr || cache->mrs.readonly ||
         int128_lt(at, int128_zero()) || int128_le(room, int128_zero())) {
         return 0;
