@@ -305,6 +305,11 @@ static void flash_realize(DeviceState *dev, Error **errp)
         }
         s->flash_mmio[i] =
             sysbus_mmio_get_region(SYS_BUS_DEVICE(s->flash[i]), 0);
+        /*
+         * The windows dispatch to the part directly and never map it. Kept
+         * enabled, every command-mode switch rebuilt all address spaces.
+         */
+        memory_region_set_enabled(s->flash_mmio[i], false);
     }
 }
 
