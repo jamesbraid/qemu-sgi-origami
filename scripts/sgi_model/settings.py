@@ -198,10 +198,11 @@ DEFAULT_BASIS = {
         "capability, not hardware (hardware/odyssey.rst, "
         "hardware/kona.rst)."),
     "password-clear-input": (
-        "The level of the IRIX boots that carry the option, so an "
-        "approximation; whether the O2 fits the input, and its level, is "
-        "unknown (hardware/mace.rst). Approximated, approved by the owner "
-        "2026-11-29."),
+        "The level the release boot matrix and recent model runs use, 0, so "
+        "an approximation; IRIX reaches its login at both levels, and "
+        "whether the O2 fits the input, and its level, is unknown "
+        "(hardware/mace.rst). Approximated; the owner decided the default "
+        "2026-11-29 and set it to 0 on 2026-12-02."),
     "rom-at29c040a-protection": (
         "The shipped Atmel part has protection off (hardware/at29c040a.rst), "
         "but the board's own power-up state is unknown, so an "
@@ -420,7 +421,7 @@ def offering_settings(offering: dict, topology: dict,
                 name, default="on" if flash.get(name[6:]) else "off"))
         chosen += prid_entries()
     elif product in ("o2", "o2plus"):
-        chosen += [_entry("password-clear-input", default="1"),
+        chosen += [_entry("password-clear-input", default="0"),
                    _entry("rom-at29c040a-protection", default="disabled"),
                    _entry("rom-at29c040a-lower-lock", default="unlocked"),
                    _entry("rom-at29c040a-upper-lock", default="unlocked"),

@@ -61,7 +61,7 @@ onboard controller, ``aic0.0``::
     qemu-system-mips64 -M o2,rom-image=ip32prom.bin,rom-size=524288,\
     rom-offset=0,rom-pad-byte=255,rom-at29c040a-protection=disabled,\
     rom-at29c040a-lower-lock=unlocked,rom-at29c040a-upper-lock=unlocked,\
-    emu-id=42,password-clear-input=1 \
+    emu-id=42,password-clear-input=0 \
         -m 1G -drive if=none,id=d0,file=disk.img,format=raw \
         -device scsi-hd,bus=aic0.0,scsi-id=1,drive=d0 \
         -display none -serial stdio -monitor none

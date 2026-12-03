@@ -109,7 +109,7 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - enum (0, 1)
      - none
      - -M ``password-clear-input``
-     - ``1`` (approximated)
+     - ``0`` (approximated)
    * - ``rom-at29c040a-protection``
      - enum (disabled, enabled)
      - none
@@ -151,7 +151,7 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - enum (0, 1)
      - none
      - -M ``password-clear-input``
-     - ``1`` (approximated)
+     - ``0`` (approximated)
    * - ``rom-at29c040a-protection``
      - enum (disabled, enabled)
      - none
@@ -692,7 +692,7 @@ tool never shows a value with nothing behind it.
      - The machine property's own default, off; the commands it enables are an approximation (hardware/l1.rst).
    * - ``password-clear-input``
      - approximated
-     - The level of the IRIX boots that carry the option, so an approximation; whether the O2 fits the input, and its level, is unknown (hardware/mace.rst). Approximated, approved by the owner 2026-11-29.
+     - The level the release boot matrix and recent model runs use, 0, so an approximation; IRIX reaches its login at both levels, and whether the O2 fits the input, and its level, is unknown (hardware/mace.rst). Approximated; the owner decided the default 2026-11-29 and set it to 0 on 2026-12-02.
    * - ``prid``
      - established, inferred
      - The processor assembly in the model file, for the part revision the product's inventory prints. The Origin 3000's R14000 values are marked in hardware/bricks.rst; no product's raw PRId was read.

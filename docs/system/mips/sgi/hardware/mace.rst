@@ -657,12 +657,15 @@ model treats bit 1 as a level, not storage: a guest write cannot change it, a
 reset of the machine leaves it at the level the board supplies, and a change of
 the ``password-clear-input`` line updates it at once. The machine requires the
 property to be given as 0 or 1 when it loads a boot ROM image and refuses a
-later change, an *approximation*. ``password-clear-input`` in
-``sgi-mace-id-test`` checks that a guest write leaves bit 1 alone, that the line
-updates it and that a reset keeps it. ``board-input`` in
-``sgi-o2-platform-inputs-test`` checks that the level survives a machine reset
-and that a later change is refused, and ``refused-inputs`` there checks that a
-boot ROM image needs the property and that only 0 or 1 is accepted.
+later change, an *approximation*. The catalogue's default is 0, an
+*approximation*: the level the release boot matrix and recent model runs use,
+which says nothing of the fitted level, since IRIX reaches its login at both.
+``password-clear-input`` in ``sgi-mace-id-test`` checks that a guest write
+leaves bit 1 alone, that the line updates it and that a reset keeps it.
+``board-input`` in ``sgi-o2-platform-inputs-test`` checks that the level
+survives a machine reset and that a later change is refused, and
+``refused-inputs`` there checks that a boot ROM image needs the property and
+that only 0 or 1 is accepted.
 
 Interrupt status and mask
 -------------------------

@@ -575,9 +575,13 @@ requires all of these:
   whose fitted level is *unknown*.
 
 The catalogue gives each of these four a default, so a launcher passes
-them without asking: ``password-clear-input=1``, protection ``disabled``
-and both locks ``unlocked``, each *approximation*. They are the state of
-every working O2 boot in this tree. The shipped Atmel part has protection
+them without asking: ``password-clear-input=0``, protection ``disabled``
+and both locks ``unlocked``, each *approximation*. Every working O2 boot in
+this tree used the protection and lock defaults. The release boot matrix and
+recent model runs passed ``password-clear-input=0``; Origami's archived boot
+logs from 2026-10-23 to 2026-11-26 passed ``1``. IRIX 6.5.30 reached its
+login at both levels on the model, so a model run does not say which level
+an O2 fits. The shipped Atmel part has protection
 off (:doc:`hardware/at29c040a`, *established* for the part), but the
 board's own power-up protection and lock states are *unknown*, as is whether
 the O2 fits the password-clear input and at what level
@@ -586,8 +590,8 @@ The test that tells the choice apart is that a guest reads the supplied
 level and lock states back (``sgi-o2-platform-inputs-test.c`` and
 ``sgi-o2-rom-test.c``). ``--set NAME=VALUE`` overrides each. The machine
 itself still refuses to start without them, so a launcher must pass the
-catalogue's values. Each default is an *approximation*, approved by the
-owner 2026-11-29 (:ref:`sgi-ip32-approvals`).
+catalogue's values. Each default is an *approximation* the owner decided
+(:ref:`sgi-ip32-approvals`).
 
 The identity chip MACE reads back (:doc:`hardware/mace`) is built from the
 machine's identity properties, so it needs no input of its own
@@ -734,7 +738,7 @@ A minimal command line, with a PROM image ``ip32prom.bin``::
       -M o2,rom-image=ip32prom.bin,rom-size=524288,rom-offset=0,\
     rom-pad-byte=255,rom-at29c040a-protection=disabled,\
     rom-at29c040a-lower-lock=unlocked,rom-at29c040a-upper-lock=unlocked,\
-    emu-id=42,password-clear-input=1 \
+    emu-id=42,password-clear-input=0 \
       -drive if=none,id=d0,file=disk.img,format=raw \
       -device scsi-hd,bus=aic0.0,scsi-id=1,drive=d0
 
@@ -902,14 +906,20 @@ Approved approximations
 =======================
 
 These defaults of the O2 models are approximations that no source settles.
-Each is an *approximation*, approved by the owner 2026-11-29, directly:
+Each is an *approximation* the owner decided, directly:
 
-- the R5000 module's EC 0 and EP 0 (:ref:`sgi-ip32-r5000`);
+- the R5000 module's EC 0 and EP 0 (:ref:`sgi-ip32-r5000`), approved
+  2026-11-29;
 - the 270 MHz R12000 module's SysClkDiv, EC 5, and the DSD bit of the R12000
-  words (:ref:`sgi-ip32-o2plus`, :ref:`sgi-ip32-cpu-modules-straps`);
-- ``password-clear-input=1``, ``rom-at29c040a-protection=disabled``,
-  ``rom-at29c040a-lower-lock=unlocked`` and
-  ``rom-at29c040a-upper-lock=unlocked`` (:ref:`sgi-ip32-firmware`).
+  words (:ref:`sgi-ip32-o2plus`, :ref:`sgi-ip32-cpu-modules-straps`),
+  approved 2026-11-29;
+- ``rom-at29c040a-protection=disabled``, ``rom-at29c040a-lower-lock=unlocked``
+  and ``rom-at29c040a-upper-lock=unlocked`` (:ref:`sgi-ip32-firmware`),
+  approved 2026-11-29;
+- ``password-clear-input=0`` (:ref:`sgi-ip32-firmware`), changed by the owner
+  on 2026-12-02 from the ``1`` approved with the others on 2026-11-29. It is
+  the level the release boot matrix and the recent model runs use; some of
+  the archived runs that passed ``1`` also reached the IRIX login.
 
 On 2026-11-29 the owner decided that the four CPU straps (R5000 EC and EP,
 R12000 DSD and SysClkDiv) are fixed module data. They are not catalogue
