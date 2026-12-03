@@ -21,6 +21,7 @@ sgi-engine = { path = "../../subprojects/sgi-engines/crates/sgi-engine" }
 # test-hold: the VPro shell's qtests hold the board's next slice open.
 sgi-odyssey = { path = "../../subprojects/sgi-engines/crates/sgi-odyssey", features = ["test-hold"] }
 psitech-rad4 = { path = "../psitech-rad4" }
+idle-detect = { path = "../../subprojects/sgi-engines/crates/idle-detect", features = ["ffi"] }
 sgi-kona = { path = "../../subprojects/sgi-engines/crates/sgi-kona" }
 sgi-mgras = { path = "../../subprojects/sgi-engines/crates/sgi-mgras" }
 ati-r300 = { path = "../ati-r300", features = ["wgpu"] }
