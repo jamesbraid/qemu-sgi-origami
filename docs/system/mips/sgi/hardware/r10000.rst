@@ -630,17 +630,23 @@ the pass comes back to the PC with every register it read first
 unchanged and every store writing what memory already held; a byte within
 1 KiB of ``sp`` may change and be restored within the pass. It refuses
 CP0, ``LL``, ``SC``, ``CACHE``, floating point, an uncached, device or
-staged-line access, a pending interrupt line, masked or not, and a PC in
-a branch delay slot. The model refuses Debug mode, single-stepping, a gdb
+staged-line access, a line that is both pending in Cause.IP and enabled
+in Status.IM, and a PC in a branch delay slot. The model refuses Debug mode, single-stepping, a gdb
 breakpoint on the loop's page, an armed Watch register or watchpoint,
 little-endian mode, ``-icount`` and record/replay.
 
 A proven processor halts at that PC with its registers unchanged, and
 runs again on:
 
-- an interrupt that Status enables. Count and Compare follow the virtual
-  clock, so the timer interrupt still ends the halt and Count reads the
-  same as without one;
+- a deliverable interrupt: Cause.IP and Status.IM come to share a bit,
+  the test QEMU makes for any halted MIPS processor. A pending line that
+  Status masks neither prevents nor ends the halt: the loop never changes
+  Status, so it could not take that line either. A line an interrupt
+  controller masks, in a :term:`Hub` or Bedrock mask register, is not in
+  Cause.IP until the controller raises it, and raising it is a wake when
+  Status.IM has it. Count and Compare follow the virtual clock, so with
+  IM7 set the timer still ends the halt, and Count reads the same as
+  without one;
 - a change to a byte the pass read, found by one host thread per machine
   that compares those bytes by value every 50 µs while any processor runs
   and every 1 ms while every one is halted. It sees stores by other
@@ -649,7 +655,7 @@ runs again on:
   stop ends every halt, so a snapshot or a migration stream never holds
   one.
 
-The :term:`Hub` and :term:`Bedrock` treat such a processor as running,
+The Hub and :term:`Bedrock` treat such a processor as running,
 and the SN1 node's ``halted-cpus`` does not report it.
 
 .. _sgi-r10000-measurements:
@@ -819,8 +825,10 @@ Tests
   ``tezro``, ``fuel``, ``octane``, ``octane2`` and ``o2`` a waiting loop
   halts on its timer and a monitor store ends a halt that no interrupt
   can; on ``origin200``, a waiting loop halts and the timer, a monitor store
-  and another processor's store each end the halt; a masked pending line,
-  an uncached load and a counting loop never halt; a stop, a reset and a
+  and another processor's store each end the halt; a loop halts with a
+  masked line pending, and neither that line nor a timer behind a clear
+  IM7 ends the halt, while unmasking a pending line in the Hub does; an
+  uncached load and a counting loop never halt; a stop, a reset and a
   Hub disable each end or hold the halt as the guest would see; a change to
   the processor's memory map ends the halt; the Hub's and Bedrock's holds
   treat a halted processor as running, and the node's ``halted-cpus``
