@@ -236,9 +236,11 @@ set in code, not model data: ``o2.c`` sets ``x-r5000-ec`` and
 words are in the model data (``ip32.yaml``).
 WatchLo and WatchHi accept writes. The stock PROMs write zero to each once
 and never read them or handle a watch exception, *software expectation* for
-PROM 4.8 and 4.18 from their code. The model keeps what is written under the
-MIPS32 field masks and raises no watch exception, an *approximation*: the
-R5000's own register layout and the exception are not modelled.
+PROM 4.8 and 4.18 from their code (the stores are at
+:src:`ip32-prom-4.18 0xbfc0065c` and :src:`ip32-prom-4.18 0xbfc00660`, the
+same addresses in 4.8). The model keeps what is written under the MIPS32
+field masks and raises no watch exception, an *approximation*: the R5000's
+own register layout and the exception are not modelled.
 
 With EC 3 and EP 5, values chosen for the test and not read from any
 module, PROM 4.8 and 4.18 reach the System Maintenance menu and the
@@ -353,15 +355,21 @@ has programmed the memory controller. Both are *approximation*:
   low page can still see the private bytes for up to 1 ms after the stack
   switch. No test covers this lag.
 - On the R5000 the PROM keeps its stack in that same page after the switch
-  and the page then differs from the private bytes for good, so the store
-  is released at the first sample that finds the stack in uncached memory
-  and the bytes are not compared, an *approximation*. Both PROMs tag those
-  cache lines valid, copy them to RAM, switch the stack by setting the
-  uncached address bit, and then invalidate the whole data cache without
-  writing it back, *software expectation* from the PROM code of 4.8 and
-  4.18. The model cannot see that invalidation, because CACHE does nothing
-  on this CPU, and a PROM that switched stacks without the copy would lose
-  its cached data without a report.
+  (:src:`ip32-prom-4.18 0xbfc04498-0xbfc044ac`) and the page then differs from
+  the private bytes for good, so the store is released at the first sample
+  that finds the stack in uncached memory and the bytes are not compared, an
+  *approximation*. Both PROMs tag those cache lines valid, copy them to RAM,
+  switch the stack by setting the uncached address bit, and then invalidate
+  the whole data cache without writing it back, *software expectation* from
+  the PROM code of 4.8 and 4.18. The addresses are for 4.18: the tags are
+  written at :src:`ip32-prom-4.18 0xbfc008f0-0xbfc00a58`, the copy is at
+  :src:`ip32-prom-4.18 0xbfc060a0`, the stack switch at
+  :src:`ip32-prom-4.18 0xbfc04498-0xbfc044ac` and the invalidation is the
+  cache initialiser at :src:`ip32-prom-4.18 0xbfc06b28`. The notes record
+  4.8's copy and invalidation at different addresses (``0xbfc06080`` and
+  ``0xbfc06a10``). The model cannot see that invalidation, because CACHE does
+  nothing on this CPU, and a PROM that switched stacks without the copy would
+  lose its cached data without a report.
 
 .. _sgi-ip32-test-profile:
 
