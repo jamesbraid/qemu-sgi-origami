@@ -235,8 +235,8 @@ set in code, not model data: ``o2.c`` sets ``x-r5000-ec`` and
 ``x-r5000-ep`` to 0 when ``-cpu`` leaves them unset, whereas the R12000 reset
 words are in the model data (``ip32.yaml``).
 WatchLo and WatchHi accept writes. The stock PROMs write zero to each once
-and never read them or handle a watch exception, *established* for PROM
-4.8 and 4.18 from their code. The model keeps what is written under the
+and never read them or handle a watch exception, *software expectation* for
+PROM 4.8 and 4.18 from their code. The model keeps what is written under the
 MIPS32 field masks and raises no watch exception, an *approximation*: the
 R5000's own register layout and the exception are not modelled.
 
@@ -355,10 +355,10 @@ has programmed the memory controller. Both are *approximation*:
   and the bytes are not compared, an *approximation*. Both PROMs tag those
   cache lines valid, copy them to RAM, switch the stack by setting the
   uncached address bit, and then invalidate the whole data cache without
-  writing it back, *established* from the PROM code of 4.8 and 4.18. The
-  model cannot see that invalidation, because CACHE does nothing on this
-  CPU, and a PROM that switched stacks without the copy would lose its
-  cached data without a report.
+  writing it back, *software expectation* from the PROM code of 4.8 and
+  4.18. The model cannot see that invalidation, because CACHE does nothing
+  on this CPU, and a PROM that switched stacks without the copy would lose
+  its cached data without a report.
 
 .. _sgi-ip32-test-profile:
 
