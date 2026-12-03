@@ -954,10 +954,25 @@ static void test_watch(void)
     cp0_write(19, 0);
     cp0_read(18, 0x40);
     cp0_read(19, 0x44);
-    cp0_write(18, 0x12345678);
     execute(qts);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 0);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x44), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90), ==, 0);
+    /* Nonzero writes keep the MIPS32 masks; a watched access is silent. */
+    cp0_write(18, 0x1234567f);
+    cp0_write(19, 0xffffffff);
+    cp0_read(18, 0x48);
+    cp0_read(19, 0x4c);
+    cp0_write(18, 0x2007);
+    constant(9, 0xa0002000);
+    emit(0x8d2a0000); /* lw t2, 0(t1) */
+    emit(0xad2a0000); /* sw t2, 0(t1) */
+    emit(0x24080001);
+    emit(0xaf480050);
+    execute(qts);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x48), ==, 0x12345678);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x4c), ==, 0x40ff0ff8);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x50), ==, 1);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90), ==, 0);
     qtest_quit(qts);
     g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
