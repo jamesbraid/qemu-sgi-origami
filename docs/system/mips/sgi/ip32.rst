@@ -454,9 +454,15 @@ standing in for an absent chip behind CRIME's accept-every-write rule
 (:src:`sgi-crime-1.5-spec`, Table 5-1), an *approximation*: the draft
 covers CRIME 1.5 only, and what an R10000 or R5000 board does with a
 write nothing claims is *unknown*. IRIX stores to that window at start-up
-to find out whether VICE is fitted, and treats a clear VICE bit in
-CRIME's interrupt status as "not fitted" (:doc:`hardware/vice`). The
-machine fixes these settings, each described on its chip's page:
+and returns early when the VICE bit in CRIME's interrupt status is clear, a
+*software expectation* from analysis of the IRIX 6.5.30 kernel, recorded in
+the crime reverse-engineering repository's ``software/kernel/r5000.md``
+(jamesb/crime, tag ``qemu-o2-regs-20261127b``; :doc:`hardware/vice`). The
+4.18 PROM does not appear to touch the window: a scan of its address
+constants finds none inside it, a *software expectation*; that no other
+construction reaches the window is *inferred*. The notes do not record a
+separate scan of 4.8. The machine fixes these settings, each described on
+its chip's page:
 
 - CRIME interface revision 1 with the ``legacy-software`` profile, whose
   ID matches the published O2 captures (:ref:`sgi-ip32-published`), and
