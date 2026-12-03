@@ -10,8 +10,10 @@ I/O, the GBE display and two onboard SCSI controllers (:doc:`ip32`). It
 starts the boot :term:`PROM` image the user supplies. The ``o2plus``
 machine is the same board with the O2+'s R12000.
 
-No test in this tree runs a stock IP32 PROM or a guest on the O2; qtests
-cover its registers and its refusals (:ref:`sgi-running`).
+No qtest or functional test in this tree boots a guest on the O2; the one
+stock PROM run is a functional test that needs the image, and qtests cover
+its registers and its refusals (:ref:`sgi-running`). IRIX boots were run by
+hand (:ref:`sgi-ip32-model-boots`).
 
 Configure QEMU with ``--enable-rust`` to include the O2 machine. The MACE
 identity device requires Rust support.
