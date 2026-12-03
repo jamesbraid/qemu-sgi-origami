@@ -3,6 +3,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "crates/idle-detect",
     "crates/sgi-engine",
     "crates/sgi-gl-math",
     "crates/sgi-gpu-core",

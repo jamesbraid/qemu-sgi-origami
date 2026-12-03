@@ -29,3 +29,5 @@ pub use sgi_mgras::ffi as mgras_ffi;
 pub use sgi_odyssey::ffi as vpro_ffi;
 pub use psitech_rad4::ffi as psitech_rad4_ffi;
 pub use ati_r300::ffi as ati_r300_ffi;
+// Its C entries are for target/mips; nothing here calls them.
+extern crate idle_detect;

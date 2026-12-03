@@ -3891,7 +3891,7 @@ if have_sgi_gpu
   # reach them: run each one's own tests in the same suite as the others. A
   # build with no GPU driver skips the cases that need one.
   if not meson.is_cross_build()
-    foreach crate : ['sgi-engine', 'sgi-gl-math', 'sgi-gpu-core',
+    foreach crate : ['idle-detect', 'sgi-engine', 'sgi-gl-math', 'sgi-gpu-core',
                      'sgi-odyssey', 'sgi-kona', 'sgi-mgras', 'sgi-gr2', 'ati-r300', 'psitech-rad4', 'sgi-gpu']
       # The engine crates are members of the pinned iris checkout's workspace.
       crate_dir = crate in ['ati-r300', 'psitech-rad4', 'sgi-gpu'] ? \
