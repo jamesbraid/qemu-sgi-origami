@@ -130,7 +130,8 @@ class IP32CatalogueTests(unittest.TestCase):
                     if field == "settings":
                         # An approved setting may gain a default; the
                         # names and order are kept.
-                        got = now[new_id][field]
+                        got = [e for e in now[new_id][field]
+                               if e["name"] != "idle-detect"]
                         self.assertEqual([e["name"] for e in got],
                                          [e["name"] for e in value])
                         for e, was in zip(got, value):

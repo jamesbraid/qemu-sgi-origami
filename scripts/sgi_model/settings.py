@@ -141,6 +141,11 @@ SETTING_DEFINITIONS: list[dict] = [
                 "serial lines and the console lines that name this setting "
                 "only when it asks for firmware.",
                 values=["behavioural", "firmware"]),
+    _definition("idle-detect", "boolean", "machine", "idle-detect", "plain",
+                "Not hardware: halt a processor that waits in a loop for "
+                "memory or an interrupt and wake it when either changes, so "
+                "an idle guest does not spin a host core per processor. "
+                "Only the guest's timing changes; refused with -icount."),
     _definition("junk-uart", "boolean", "machine", "junk-uart", "plain",
                 "A debug input: fit the Hub's junk-bus UART, a bring-up "
                 "serial port no shipped machine is known to have."),
@@ -220,6 +225,10 @@ DEFAULT_BASIS = {
         "Onyx 3000 inventory prints two RM10 boards on each IR3 pipe, a "
         "different configuration, and no source gives an Onyx 3400's "
         "shipped count (hardware/kona.rst)."),
+    "idle-detect": (
+        "The machine property's own default, off. An approximation: a woken "
+        "processor resumes up to one poll period after the store that ends "
+        "its wait (hardware/r10000.rst)."),
     "origin300-l1cmd-compat": (
         "The machine property's own default, off; the commands it "
         "enables are an approximation (hardware/l1.rst)."),
@@ -262,7 +271,7 @@ def default_provenance(product: str, name: str, value: str) -> str:
         return "inferred"
     if name in ("flash-select", "flash-strap", "debug-switches",
                 "origin300-l1cmd-compat", "l1-controller", "l2-controller",
-                "gpu"):
+                "gpu", "idle-detect"):
         return "approximated"
     # The state every working O2+ IRIX boot has used; the fitted one is unknown.
     if name in ("password-clear-input", "rom-at29c040a-protection",
@@ -271,6 +280,11 @@ def default_provenance(product: str, name: str, value: str) -> str:
         return "approximated"
     raise KeyError(f"no basis for the default of {name} on {product}")
 
+
+# Every product whose processors idle-detect can park.
+_MIPS_PRODUCTS = ("origin200", "origin2000", "onyx2", "origin300", "fuel",
+                  "origin3000", "origin350", "onyx350", "onyx4", "tezro",
+                  "octane", "octane2", "o2", "o2plus")
 
 _BEDROCK = ("board-id-word", "bedrock-revision", "l1-type-code",
             "l1-revision")
@@ -450,6 +464,8 @@ def offering_settings(offering: dict, topology: dict,
     if any(line.get("setting") == "l1-controller"
            for line in offering["serial-lines"]):
         chosen.append(_entry("l1-controller", default="behavioural"))
+    if product in _MIPS_PRODUCTS:
+        chosen.append(_entry("idle-detect", default="off"))
     for entry in chosen:
         if "default" in entry and "default-provenance" not in entry:
             entry["default-provenance"] = default_provenance(

@@ -86,6 +86,11 @@ offering's.
      - none
      - -global on each fitted graphics board's ``gpu-property``
      - ``off`` (approximated)
+   * - ``idle-detect``
+     - boolean
+     - none
+     - -M ``idle-detect``
+     - ``off`` (approximated)
 
 Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``.
 
@@ -135,6 +140,11 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - none
      - -global ``mips64-cpu.big-endian``
      - none
+   * - ``idle-detect``
+     - boolean
+     - none
+     - -M ``idle-detect``
+     - ``off`` (approximated)
 
 ``o2plus``
 ----------
@@ -172,6 +182,11 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - none
      - -M ``identity-eprom-file``
      - none
+   * - ``idle-detect``
+     - boolean
+     - none
+     - -M ``idle-detect``
+     - ``off`` (approximated)
 
 ``octane``
 ----------
@@ -199,6 +214,11 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - none
      - -cpu ``prid``
      - ``0x927`` (inferred)
+   * - ``idle-detect``
+     - boolean
+     - none
+     - -M ``idle-detect``
+     - ``off`` (approximated)
 
 ``octane2``
 -----------
@@ -236,6 +256,11 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - none
      - -global on each fitted graphics board's ``gpu-property``
      - ``off`` (approximated)
+   * - ``idle-detect``
+     - boolean
+     - none
+     - -M ``idle-detect``
+     - ``off`` (approximated)
 
 ``onyx2``
 ---------
@@ -262,6 +287,11 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - boolean
      - none
      - -global on each fitted graphics board's ``gpu-property``
+     - ``off`` (approximated)
+   * - ``idle-detect``
+     - boolean
+     - none
+     - -M ``idle-detect``
      - ``off`` (approximated)
 
 ``onyx350``
@@ -315,6 +345,11 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - none
      - -global on each fitted graphics board's ``gpu-property``
      - ``off`` (approximated)
+   * - ``idle-detect``
+     - boolean
+     - none
+     - -M ``idle-detect``
+     - ``off`` (approximated)
 
 ``onyx4``
 ---------
@@ -362,6 +397,11 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - board: 0
      - -M ``board-eeprom``
      - none
+   * - ``idle-detect``
+     - boolean
+     - none
+     - -M ``idle-detect``
+     - ``off`` (approximated)
 
 ``origin200``
 -------------
@@ -389,6 +429,11 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - none
      - -M ``junk-uart``
      - none
+   * - ``idle-detect``
+     - boolean
+     - none
+     - -M ``idle-detect``
+     - ``off`` (approximated)
 
 ``origin2000``
 --------------
@@ -411,6 +456,11 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - none
      - -M ``elsc-dip-switches``
      - none
+   * - ``idle-detect``
+     - boolean
+     - none
+     - -M ``idle-detect``
+     - ``off`` (approximated)
 
 ``origin300``
 -------------
@@ -493,6 +543,11 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - controller-component: 0/0, 0/1, 0/2, 0/3
      - -M ``controller-board-eeprom``
      - none
+   * - ``idle-detect``
+     - boolean
+     - none
+     - -M ``idle-detect``
+     - ``off`` (approximated)
 
 ``origin3000``
 --------------
@@ -550,6 +605,11 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - none
      - the serial lines that name it
      - ``behavioural`` (approximated)
+   * - ``idle-detect``
+     - boolean
+     - none
+     - -M ``idle-detect``
+     - ``off`` (approximated)
 
 The ``l1-controller`` setting is offered by the topologies ``onyx3000``, ``origin3200``, ``origin3200-two-ibricks`` default ``behavioural`` (approximated). The product's other topologies do not offer it.
 
@@ -601,6 +661,11 @@ The ``l2-controller`` setting is offered by the topologies ``onyx3000``, ``origi
      - board: 0
      - -M ``board-eeprom``
      - none
+   * - ``idle-detect``
+     - boolean
+     - none
+     - -M ``idle-detect``
+     - ``off`` (approximated)
 
 ``tezro``
 ---------
@@ -648,6 +713,11 @@ The ``l2-controller`` setting is offered by the topologies ``onyx3000``, ``origi
      - board: 0
      - -M ``board-eeprom``
      - none
+   * - ``idle-detect``
+     - boolean
+     - none
+     - -M ``idle-detect``
+     - ``off`` (approximated)
 
 Where the defaults come from
 ----------------------------
@@ -681,6 +751,9 @@ tool never shows a value with nothing behind it.
    * - ``gpu``
      - approximated
      - The device property's own default, off. The setting is a model capability, not hardware (hardware/odyssey.rst, hardware/kona.rst).
+   * - ``idle-detect``
+     - approximated
+     - The machine property's own default, off. An approximation: a woken processor resumes up to one poll period after the store that ends its wait (hardware/r10000.rst).
    * - ``l1-controller``
      - approximated
      - A launch choice, so an approximation: the default is today's behaviour, the model's L1, while a real C-brick runs the firmware, which a launch opts into (hardware/l1.rst).
