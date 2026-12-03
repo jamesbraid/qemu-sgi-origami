@@ -536,6 +536,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -1031,6 +1037,12 @@
         {
           "name": "big-endian",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 1,
@@ -1265,6 +1277,12 @@
         {
           "name": "big-endian",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 1,
@@ -1494,6 +1512,12 @@
         },
         {
           "name": "identity-eprom-file",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -1725,6 +1749,12 @@
         {
           "name": "identity-eprom-file",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 1,
@@ -1954,6 +1984,12 @@
         },
         {
           "name": "identity-eprom-file",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -2293,6 +2329,12 @@
         {
           "name": "identity-eprom-file",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 1,
@@ -2526,6 +2568,12 @@
         },
         {
           "name": "big-endian",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -2761,6 +2809,12 @@
         {
           "name": "big-endian",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 1,
@@ -2991,6 +3045,12 @@
         {
           "name": "identity-eprom-file",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 1,
@@ -3220,6 +3280,12 @@
         },
         {
           "name": "identity-eprom-file",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -3468,6 +3534,12 @@
           "default": "0x927",
           "default-provenance": "inferred",
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -3774,6 +3846,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "gpu",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -4140,6 +4218,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "gpu",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -4531,6 +4615,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 2,
@@ -4921,6 +5011,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 3,
@@ -5309,6 +5405,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 2,
@@ -5690,6 +5792,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "gpu",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -6078,6 +6186,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "gpu",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -6491,6 +6605,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 4,
@@ -6902,6 +7022,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "gpu",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -7315,6 +7441,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 6,
@@ -7727,6 +7859,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 7,
@@ -8137,6 +8275,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 6,
@@ -8540,6 +8684,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "gpu",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -8945,6 +9095,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 4,
@@ -9349,6 +9505,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 5,
@@ -9751,6 +9913,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 4,
@@ -10146,6 +10314,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "gpu",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -10543,6 +10717,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 3,
@@ -10937,6 +11117,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 2,
@@ -11324,6 +11510,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "gpu",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -11791,6 +11983,12 @@
           "default-provenance": "approximated",
           "name": "l1-controller",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 8,
@@ -12232,6 +12430,12 @@
           "default": "behavioural",
           "default-provenance": "approximated",
           "name": "l1-controller",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -12675,6 +12879,12 @@
           "default-provenance": "approximated",
           "name": "l1-controller",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 8,
@@ -13115,6 +13325,12 @@
           "default-provenance": "approximated",
           "name": "l1-controller",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 8,
@@ -13546,6 +13762,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 16,
@@ -13868,6 +14090,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -14163,6 +14391,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -14445,6 +14679,12 @@
             ],
             "scope": "board"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -14732,6 +14972,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "gpu",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -15105,6 +15351,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -15503,6 +15755,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -15905,6 +16163,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -16314,6 +16578,12 @@
         {
           "name": "junk-uart",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 4,
@@ -16659,6 +16929,12 @@
         {
           "name": "junk-uart",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 1,
@@ -16979,6 +17255,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -17301,6 +17583,12 @@
         {
           "name": "junk-uart",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 1,
@@ -17621,6 +17909,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -17946,6 +18240,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -18278,6 +18578,12 @@
         {
           "name": "junk-uart",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 2,
@@ -18603,6 +18909,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -18936,6 +19248,12 @@
         {
           "name": "junk-uart",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 1,
@@ -19268,6 +19586,12 @@
         {
           "name": "junk-uart",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 2,
@@ -19599,6 +19923,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -19935,6 +20265,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -20278,6 +20614,12 @@
         {
           "name": "junk-uart",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 2,
@@ -20605,6 +20947,12 @@
         {
           "name": "junk-uart",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 1,
@@ -20925,6 +21273,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -21247,6 +21601,12 @@
         {
           "name": "junk-uart",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 1,
@@ -21567,6 +21927,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -21892,6 +22258,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -22223,6 +22595,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -22598,6 +22976,12 @@
             }
           ],
           "name": "dip-switches",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -22995,6 +23379,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 4,
@@ -23390,6 +23780,12 @@
             }
           ],
           "name": "dip-switches",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -23787,6 +24183,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 6,
@@ -24183,6 +24585,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 7,
@@ -24577,6 +24985,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 6,
@@ -24964,6 +25378,12 @@
             }
           ],
           "name": "dip-switches",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -25353,6 +25773,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 4,
@@ -25741,6 +26167,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 5,
@@ -26127,6 +26559,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 4,
@@ -26506,6 +26944,12 @@
             }
           ],
           "name": "dip-switches",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -26887,6 +27331,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 3,
@@ -27265,6 +27715,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 2,
@@ -27636,6 +28092,12 @@
             }
           ],
           "name": "dip-switches",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -28014,6 +28476,12 @@
             }
           ],
           "name": "dip-switches",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -28411,6 +28879,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 4,
@@ -28806,6 +29280,12 @@
             }
           ],
           "name": "dip-switches",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -29203,6 +29683,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 6,
@@ -29599,6 +30085,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 7,
@@ -29993,6 +30485,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 6,
@@ -30380,6 +30878,12 @@
             }
           ],
           "name": "dip-switches",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -30769,6 +31273,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 4,
@@ -31157,6 +31667,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 5,
@@ -31543,6 +32059,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 4,
@@ -31922,6 +32444,12 @@
             }
           ],
           "name": "dip-switches",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -32303,6 +32831,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 3,
@@ -32681,6 +33215,12 @@
           ],
           "name": "dip-switches",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 2,
@@ -33052,6 +33592,12 @@
             }
           ],
           "name": "dip-switches",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -33454,6 +34000,12 @@
             ],
             "scope": "controller-component"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -33878,6 +34430,12 @@
             ],
             "scope": "controller-component"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -34302,6 +34860,12 @@
             ],
             "scope": "controller-component"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -34726,6 +35290,12 @@
             ],
             "scope": "controller-component"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -35077,6 +35647,12 @@
             ],
             "scope": "controller-component"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -35410,6 +35986,12 @@
             ],
             "scope": "controller-component"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -35767,6 +36349,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "origin300-l1cmd-compat",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -36138,6 +36726,12 @@
           "default-provenance": "approximated",
           "name": "origin300-l1cmd-compat",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -36507,6 +37101,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "origin300-l1cmd-compat",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -36878,6 +37478,12 @@
           "default-provenance": "approximated",
           "name": "origin300-l1cmd-compat",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -37183,6 +37789,12 @@
           "default-provenance": "approximated",
           "name": "origin300-l1cmd-compat",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -37469,6 +38081,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "origin300-l1cmd-compat",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -38067,6 +38685,12 @@
           "default-provenance": "approximated",
           "name": "l1-controller",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 8,
@@ -38521,6 +39145,12 @@
           "default-provenance": "approximated",
           "name": "l1-controller",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 8,
@@ -38956,6 +39586,12 @@
           "default": "behavioural",
           "default-provenance": "approximated",
           "name": "l1-controller",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -39393,6 +40029,12 @@
           "default-provenance": "approximated",
           "name": "l1-controller",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 8,
@@ -39826,6 +40468,12 @@
           "default": "behavioural",
           "default-provenance": "approximated",
           "name": "l1-controller",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -40347,6 +40995,12 @@
           "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 8,
@@ -40777,6 +41431,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "l2-controller",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -41209,6 +41869,12 @@
           "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 16,
@@ -41633,6 +42299,12 @@
           "default": "on",
           "default-provenance": "approximated",
           "name": "l2-controller",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -42059,6 +42731,12 @@
           "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 16,
@@ -42482,6 +43160,12 @@
           "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 16,
@@ -42775,6 +43459,12 @@
             ],
             "scope": "board"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -43059,6 +43749,12 @@
             ],
             "scope": "board"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -43341,6 +44037,12 @@
             ],
             "scope": "board"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -44434,6 +45136,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "l2-controller",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -46474,6 +47182,12 @@
           "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 256,
@@ -47554,6 +48268,12 @@
           "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 64,
@@ -48153,6 +48873,12 @@
           "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 32,
@@ -48704,6 +49430,12 @@
           "default-provenance": "approximated",
           "name": "l2-controller",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 32,
@@ -49070,6 +49802,12 @@
         {
           "name": "prid",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 12,
@@ -49411,6 +50149,12 @@
         },
         {
           "name": "prid",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -49754,6 +50498,12 @@
         {
           "name": "prid",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 16,
@@ -50048,6 +50798,12 @@
             ],
             "scope": "board"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -50333,6 +51089,12 @@
             ],
             "scope": "board"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -50618,6 +51380,12 @@
             ],
             "scope": "board"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -50903,6 +51671,12 @@
             ],
             "scope": "board"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -51188,6 +51962,12 @@
             ],
             "scope": "board"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -51471,6 +52251,12 @@
             ],
             "scope": "board"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -51754,6 +52540,12 @@
             ],
             "scope": "board"
           }
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -52044,6 +52836,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "gpu",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -52336,6 +53134,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -52626,6 +53430,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "gpu",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -52918,6 +53728,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -53209,6 +54025,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -53498,6 +54320,12 @@
           "default-provenance": "approximated",
           "name": "gpu",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smdk": {
@@ -53786,6 +54614,12 @@
           "default": "off",
           "default-provenance": "approximated",
           "name": "gpu",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -54235,6 +55069,18 @@
         "behavioural",
         "firmware"
       ]
+    },
+    {
+      "allow-empty": false,
+      "description": "Not hardware: halt a processor that waits in a loop for memory or an interrupt and wake it when either changes, so an idle guest does not spin a host core per processor. Only the guest's timing changes; refused with -icount.",
+      "identity": false,
+      "kind": "boolean",
+      "name": "idle-detect",
+      "target": {
+        "form": "plain",
+        "kind": "machine",
+        "property": "idle-detect"
+      }
     },
     {
       "allow-empty": false,

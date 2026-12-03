@@ -25,7 +25,7 @@ L2_DEFAULT_OFF = {"origin3400-two-routers", "origin3800",
                   "origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-128p", "origin3800-256p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "755935858acd1a47531879d9d8255c799af9d2312473dfd55d454e47e8536d78"
+    "2fc20dafb9e9eac9819064edb6bbeb96449ab6514a62c6571bb1ff8434f739b0"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1751,6 +1751,8 @@ class FuelTests(unittest.TestCase):
                 # The Origin 300 expansion topologies add their controllers.
                 want += ["controller-brick-serial",
                          "controller-board-eeprom"]
+            if row["product"] not in ("altix350", "magnum"):
+                want.append("idle-detect")
             with self.subTest(offering=row["id"]):
                 self.assertEqual(names, want)
                 self.assertLessEqual(set(names), definitions)
@@ -1788,12 +1790,12 @@ class FuelTests(unittest.TestCase):
                          "rom-at29c040a-upper-lock"]
                 self.assertEqual(
                     [item["name"] for item in row["settings"]
-                     if "default" in item], board)
+                     if "default" in item], board + ["idle-detect"])
                 # The boot matrix and recent runs use password-clear-input=0.
                 self.assertEqual(
                     [item["default"] for item in row["settings"]
                      if "default" in item],
-                    ["0", "disabled", "unlocked", "unlocked"])
+                    ["0", "disabled", "unlocked", "unlocked", "off"])
         for row in catalogue["offerings"]:
             for gone in ("overrides", "hardware-inputs", "identity-inputs",
                          "synthesized-firmware-toggle", "disk-bus", "board"):

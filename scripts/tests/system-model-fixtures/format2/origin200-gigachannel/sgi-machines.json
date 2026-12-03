@@ -287,6 +287,12 @@
         {
           "name": "junk-uart",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 2,
@@ -618,6 +624,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -951,6 +963,12 @@
         {
           "name": "junk-uart",
           "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
         }
       ],
       "smp": 2,
@@ -1282,6 +1300,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -1618,6 +1642,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -1960,6 +1990,12 @@
         },
         {
           "name": "junk-uart",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
           "required": false
         }
       ],
@@ -2379,6 +2415,18 @@
         "behavioural",
         "firmware"
       ]
+    },
+    {
+      "allow-empty": false,
+      "description": "Not hardware: halt a processor that waits in a loop for memory or an interrupt and wake it when either changes, so an idle guest does not spin a host core per processor. Only the guest's timing changes; refused with -icount.",
+      "identity": false,
+      "kind": "boolean",
+      "name": "idle-detect",
+      "target": {
+        "form": "plain",
+        "kind": "machine",
+        "property": "idle-detect"
+      }
     },
     {
       "allow-empty": false,
