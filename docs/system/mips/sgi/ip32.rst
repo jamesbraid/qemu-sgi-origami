@@ -348,7 +348,10 @@ has programmed the memory controller. Both are *approximation*:
   the first ``0x1008`` bytes of memory go to a private store. The store
   is released once the PROM has moved its stack to uncached memory and
   the same bytes have reached RAM. Running code from that range, or
-  switching stacks before the bytes match, logs ``LOG_UNIMP``.
+  switching stacks before the bytes match, logs ``LOG_UNIMP``. The release
+  is decided by a sample every 1 ms of virtual time, so cached reads of the
+  low page can still see the private bytes for up to 1 ms after the stack
+  switch. No test covers this lag.
 - On the R5000 the PROM keeps its stack in that same page after the switch
   and the page then differs from the private bytes for good, so the store
   is released at the first sample that finds the stack in uncached memory
