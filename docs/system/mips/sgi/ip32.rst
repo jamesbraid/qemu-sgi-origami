@@ -10,9 +10,11 @@ The ``o2`` and ``o2plus`` machines (``hw/mips/sgi/o2.c``) build one
 :term:`IP32 <IP number>` board with one processor, two serial ports, the
 MACE I/O, the GBE display and the two onboard SCSI controllers, and start
 the boot :term:`PROM` image the user supplies. ``o2plus`` fits the O2+
-processor on the same board. No test in this tree runs a stock IP32 PROM
-or boots an operating system on the machine, so whether IRIX or another
-system boots on it is not established here. This page is the hardware
+processor on the same board. No qtest or functional test in this tree boots
+an operating system on the machine, and the one stock PROM run is a
+functional test that needs the image (:ref:`sgi-ip32-limits`). IRIX 6.5.30
+has been booted on it by hand (:ref:`sgi-ip32-model-boots`), runs of the
+model only. This page is the hardware
 contract the machine models in ``hw/mips/sgi/models/`` cite for the O2:
 what is fitted, how it is wired, what the emulator chose where the
 hardware is not known, and which sources back each statement.
@@ -81,19 +83,23 @@ board.
    * - ``-M o2,processor=r5000-200mhz-1mb -cpu R5000,...``
      - one R5000, 200 MHz, 1 MiB secondary cache
      - 1 GiB by default (:ref:`sgi-ip32-memory`)
-     - a catalogue offering (:ref:`sgi-ip32-r5000`); no stock PROM or guest
-       is qualified
+     - a catalogue offering (:ref:`sgi-ip32-r5000`); IRIX 6.5.30 boots on
+       the model (:ref:`sgi-ip32-model-boots`), which is not a
+       qualification of the module
    * - ``-M o2,processor=r12000-300mhz-1mb -cpu R12000``
      - one R12000, 270 or 300 MHz with 1 MiB, or 400 MHz with 2 MiB,
        secondary cache
      - 1 GiB by default (:ref:`sgi-ip32-memory`)
      - catalogue offerings with approximated Config straps
-       (:ref:`sgi-ip32-cpu-modules-r12000`); no stock PROM or guest is
-       qualified
+       (:ref:`sgi-ip32-cpu-modules-r12000`); IRIX 6.5.30 boots on the model
+       with the 270 MHz module, and with the 300 MHz module on an earlier
+       build (:ref:`sgi-ip32-model-boots`); the 400 MHz module has booted
+       only as ``-M o2plus``. None of these is a qualification of a module
    * - ``-M o2plus -cpu R12000``
      - one R12000, 400 MHz, 2 MiB secondary cache
      - 1 GiB by default (:ref:`sgi-ip32-memory`)
-     - a model selection (:ref:`sgi-ip32-o2plus`)
+     - a model selection (:ref:`sgi-ip32-o2plus`); IRIX 6.5.30 boots on the
+       model (:ref:`sgi-ip32-model-boots`)
 
 ``processor=`` names a catalogue processor module by id
 (``r10000-195mhz-1mb``, ``r5000-200mhz-1mb``, ``r12000-270mhz-1mb``,
@@ -239,7 +245,9 @@ module, PROM 4.8 and 4.18 reach the System Maintenance menu and the
 command monitor on this model, and ``hinv`` there shows a 200 MHz R5000,
 1024 KB secondary cache and 1024 MB. IRIX 6.5.30 boots to the console login
 prompt and ``hinv`` reports the R5000. These are runs of the model, not
-measurements of an O2, so they say nothing about the fitted EC and EP.
+measurements of an O2, so they say nothing about the fitted EC and EP. With
+the module's own EC 0 and EP 0, IRIX 6.5.30 also reaches a root shell
+(:ref:`sgi-ip32-model-boots`).
 Only ``o2`` offers the module; ``register-test-profile`` still requires
 the R10000.
 
@@ -913,19 +921,83 @@ This records the owner's decision and is not independent review: a model
 change still needs a reviewer, and the approval says nothing about the
 real hardware, which the ratings above give.
 
+.. _sgi-ip32-model-boots:
+
+Model boots
+===========
+
+IRIX 6.5.30 has been booted on the model to an authenticated root shell,
+where ``hinv`` ran. These are runs of the model, not of an O2: what IRIX
+printed is what the model presented, and no other CPU or memory population
+is qualified. The conditions of every run:
+
+- the stock 4.18 PROM image with its environment set to ``console=d``, and
+  an IRIX 6.5.30 O2 disk opened with writes discarded;
+- the four board settings given explicitly, ``password-clear-input=0``,
+  protection ``disabled`` and both locks ``unlocked``, and no CPU strap
+  override, so each module ran with the strap values it fixes
+  (:ref:`sgi-ip32-approvals`);
+- one CPU, with the launcher's single-threaded TCG and instruction-counted
+  clock.
+
+Three runs used the merged series at commit ``8f9142eb14b``. Their disk is a
+local variant of the published 6.5.30 O2 image: its size and hash differ
+from the published image, and it was modified at an unknown time after the
+earlier runs below. It is a valid image and reached the same greeter, but it
+is not the published image. ``gfxinfo`` printed "Could not contact X
+server" in two of them, the R5000 and ``o2plus`` runs; the 270 MHz run
+printed its monitor and channel lines.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Selection
+     - Memory
+     - ``hinv`` processor
+   * - ``o2`` with ``r5000-200mhz-1mb``
+     - 1 GiB
+     - R5000 revision 2.1, 200 MHz, 1 MiB secondary cache
+   * - ``o2plus``
+     - 128 MiB
+     - R12000 revision 3.5, 400 MHz, 2 MiB secondary cache
+   * - ``o2`` with ``r12000-270mhz-1mb``
+     - 128 MiB
+     - R12000 revision 2.3, 270 MHz, 1 MiB secondary cache
+
+Earlier runs used a build of the same series before it merged and the
+published 6.5.30 O2 image. They reached a root shell with ``o2`` and the
+R10000 at 64, 128, 256 MiB and 1 GiB; with ``o2plus`` at 128 MiB; with
+``o2`` and ``r12000-270mhz-1mb``, ``r12000-300mhz-1mb`` and
+``r5000-200mhz-1mb`` at 128 MiB; and with the 1600SW flat panel adapter
+board option at 128 MiB. Their ``hinv`` printed the same processor lines as
+above for the same selection, and R10000 revision 2.6 at 195 MHz with 1 MiB
+secondary cache for ``o2`` at 64, 128 and 256 MiB (the 1 GiB run's ``hinv``
+was not captured); the 300 MHz module printed R12000 revision 2.3 at 300 MHz
+with 1 MiB.
+
+What these runs do not show: the fitted R5000 EC and EP and the R12000 DSD
+and SysClkDiv straps stay *unknown*; no hardware measurement is behind any
+of them. The RM5271 and RM7000A have no O2 offering in this tree, so no
+guest ran on either.
+
 .. _sgi-ip32-limits:
 
 Model limits
 ============
 
-- No operating system boot is tested in this tree. The one stock PROM run is
-  ``tests/functional/mips64/test_o2_prom_env.py``, which needs the image.
+- No qtest or functional test in this tree boots an operating system. The
+  one stock PROM run is ``tests/functional/mips64/test_o2_prom_env.py``,
+  which needs the image. The release boot matrix
+  (``scripts/ci/sgi-boot-matrix.py``) is set up to boot the R10000 O2 at
+  1 GiB; its results were not checked for this page. The IRIX boots in
+  :ref:`sgi-ip32-model-boots` were run by hand.
 - VICE, the parallel port, USB, and the camera and video inputs are not
   fitted. The PCI option slot takes one card (:ref:`sgi-ip32-pci-slot`).
 - Memory is a count of equal banks, all 128 MiB or all 32 MiB; mixed
   sizes are not modelled. ECC, cache incoherence and the board's DIMM
-  wiring are not modelled. No stock PROM run at a size other than 1 GiB
-  is tested in this tree.
+  wiring are not modelled. No test in this tree runs the stock PROM at a
+  size other than 1 GiB; the hand-run boots used 64 MiB to 1 GiB, and no
+  other size or memory population is qualified.
 - The processor reset words, the O2+ identity values and the pixel clock
   are model choices.
 - Migration refusals are listed with the product's migration notes above.
