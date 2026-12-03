@@ -9678,6 +9678,7 @@ static void run_vice_window(bool r5000, bool load)
     g_assert_cmpint(memtx_writel(qts, 0x170001bc, 0), ==, MEMTX_OK);
     g_assert_cmpint(memtx_writeb(qts, 0x17000000, 1), ==, MEMTX_OK);
     g_assert_cmpint(memtx_writeq(qts, 0x170ffff8, 1), ==, MEMTX_OK);
+    g_assert_cmpint(memtx_writeb(qts, 0x170fffff, 1), ==, MEMTX_OK);
     g_assert_cmpint(memtx_readl(qts, 0x1700e014, &word), !=, MEMTX_OK);
     g_assert_cmpint(memtx_readl(qts, 0x17000000, &word), !=, MEMTX_OK);
     g_assert_cmpint(memtx_writel(qts, 0x17100000, 1), !=, MEMTX_OK);
