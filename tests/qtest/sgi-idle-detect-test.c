@@ -33,14 +33,19 @@
 /* The loop's own page and the word it waits on, cached through xkphys. */
 #define FLAG            0x00801000u
 #define DONE            0x00801100u
+#define LOCK            0x00801200u
+#define COUNTER         0x00801300u
 #define LOOP            0x00802000u
 #define XKPHYS(pa)      (UINT64_C(0xa800000000000000) | (pa))
+#define KSEG0(pa)       (0x80000000u | (pa))
 
 #define PERIOD          0x40000u
 /* Status: BEV, KX, IM7 (the timer), IM2 (Hub bank 0), IM0 (never raised). */
 #define STATUS_RUN      0x00408581u
 #define CAUSE_IP7       0x8000u
 
+#define R_T3            11
+#define R_T4            12
 #define R_S3            19
 #define CP0_COUNT       9
 #define CP0_COMPARE     11
@@ -69,6 +74,10 @@ typedef enum {
     LOOP_IDLE,      /* waits for FLAG through a cached address */
     LOOP_UNCACHED,  /* the same wait, uncached */
     LOOP_COUNT,     /* counts a register down: never the same state twice */
+    LOOP_LOCK,      /* takes and releases a lock word around the wait */
+    LOOP_COUNTER,   /* bumps a counter word it never reads otherwise */
+    LOOP_STATUS,    /* turns IE off around the wait, as local_irq_save does */
+    LOOP_KX_CLEAR,  /* the wait of a 32-bit kernel: KX clear, kseg0, lw */
 } LoopKind;
 
 static void emit_jr(SN0Image *p, unsigned int rs)
@@ -231,12 +240,53 @@ static void build_loop(SN0Image *p, LoopKind kind)
 {
     unsigned int at;
 
+    if (kind == LOOP_KX_CLEAR) {
+        /* Move to the same page through kseg0, then drop KX. */
+        sn0_emit_li(p, SN0_R_T9, KSEG0(LOOP + p->pos + 16));
+        emit_jr(p, SN0_R_T9);
+        sn0_emit_mfc0(p, SN0_R_T0, SN0_CP0_STATUS);
+        sn0_emit_li(p, SN0_R_T1, ~0x80u);
+        sn0_emit(p, mips_and(SN0_R_T0, SN0_R_T0, SN0_R_T1));
+        sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_STATUS);
+        sn0_emit_li(p, SN0_R_T2, KSEG0(FLAG));
+        at = p->pos;
+        sn0_emit_i(p, SN0_OPC_LW, SN0_R_T2, SN0_R_T1, 0);
+        emit_back(p, SN0_OPC_BEQ, SN0_R_T1, SN0_R_ZERO, at);
+        sn0_emit_li(p, SN0_R_T2, KSEG0(DONE));
+        sn0_emit_i(p, SN0_OPC_SW, SN0_R_T2, SN0_R_T1, 0);
+        sn0_emit_park(p);
+        return;
+    }
     if (kind == LOOP_COUNT) {
         sn0_emit_i(p, SN0_OPC_LUI, 0, SN0_R_T2, 0x0800);
         at = p->pos;
         sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_T2, SN0_R_T2, 0xffff);
         emit_back(p, SN0_OPC_BNE, SN0_R_T2, SN0_R_ZERO, at);
         sn0_emit_i(p, SN0_OPC_ORI, 0, SN0_R_T1, 1);
+    } else if (kind == LOOP_LOCK || kind == LOOP_COUNTER) {
+        sn0_emit_li64(p, R_T3, XKPHYS(kind == LOOP_LOCK ? LOCK : COUNTER));
+        at = p->pos;
+        if (kind == LOOP_LOCK) {
+            sn0_emit_i(p, SN0_OPC_ORI, 0, R_T4, 1);
+            sn0_emit_i(p, SN0_OPC_SD, R_T3, R_T4, 0);
+            sn0_emit_i(p, SN0_OPC_LD, SN0_R_S0, SN0_R_T1, 0);
+            sn0_emit_i(p, SN0_OPC_SD, R_T3, SN0_R_ZERO, 0);
+        } else {
+            sn0_emit_i(p, SN0_OPC_LD, R_T3, R_T4, 0);
+            sn0_emit(p, mips_daddiu(R_T4, R_T4, 1));
+            sn0_emit_i(p, SN0_OPC_SD, R_T3, R_T4, 0);
+            sn0_emit_i(p, SN0_OPC_LD, SN0_R_S0, SN0_R_T1, 0);
+        }
+        emit_back(p, SN0_OPC_BEQ, SN0_R_T1, SN0_R_ZERO, at);
+    } else if (kind == LOOP_STATUS) {
+        at = p->pos;
+        sn0_emit_mfc0(p, R_T4, SN0_CP0_STATUS);
+        sn0_emit_i(p, SN0_OPC_ADDIU, 0, SN0_R_T1, 0xfffe);
+        sn0_emit(p, mips_and(SN0_R_T2, R_T4, SN0_R_T1));
+        sn0_emit_mtc0(p, SN0_R_T2, SN0_CP0_STATUS);
+        sn0_emit_i(p, SN0_OPC_LD, SN0_R_S0, SN0_R_T1, 0);
+        sn0_emit_mtc0(p, R_T4, SN0_CP0_STATUS);
+        emit_back(p, SN0_OPC_BEQ, SN0_R_T1, SN0_R_ZERO, at);
     } else {
         at = p->pos;
         sn0_emit_i(p, SN0_OPC_LD, kind == LOOP_IDLE ? SN0_R_S0 : R_S3,
@@ -661,6 +711,82 @@ static void test_hub_line_wakes(void)
     qtest_quit(qts);
 }
 
+/*
+ * A lock taken and released around the wait parks, and a peer that writes
+ * the lock word wakes the processor, which then releases it again.
+ */
+static void test_lock_word_parks(void)
+{
+    QTestState *qts;
+    SgiWait w;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_LOCK, 1, false);
+    wait_parked(qts);
+    put_word(qts, LOCK, 0x77);
+    sgi_wait_start(&w, "lock word released");
+    while (get_word(qts, LOCK) == 0x77) {
+        sgi_wait_pause(&w, 1000);
+    }
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-store"), >=, 1);
+    qtest_quit(qts);
+}
+
+/* A counter bumped in the pass parks on one processor only. */
+static void test_counter_parks_on_one_cpu(void)
+{
+    g_autofree char *why = NULL;
+    QTestState *qts;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_COUNTER, 0, false);
+    wait_counter(qts, "idle-detect-parks", 3);
+    qtest_quit(qts);
+
+    qts = start("origin200,idle-detect=on -smp 2", LOOP_COUNTER, 0, false);
+    wait_counter(qts, "idle-detect-arms", 3);
+    wait_ticks(qts, 20);
+    why = last_refusal(qts);
+    g_assert_cmpstr(why, ==, "not-idempotent");
+    g_assert_cmpuint(counter(qts, "idle-detect-parks"), ==, 0);
+    qtest_quit(qts);
+}
+
+/* A 32-bit kernel's wait (KX clear, kseg0, lw) parks like a 64-bit one. */
+static void test_kx_clear_parks(void)
+{
+    QTestState *qts;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_KX_CLEAR, false, false);
+    wait_counter(qts, "idle-detect-parks", 3);
+    wait_counter(qts, "idle-detect-wakes-interrupt", 2);
+    put_word32(qts, FLAG, 1);
+    wait_done(qts);
+    qtest_quit(qts);
+}
+
+/* A pass that turns IE off and back on parks: Status reaches the crate. */
+static void test_status_toggle_parks(void)
+{
+    QTestState *qts;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_STATUS, 0, false);
+    wait_counter(qts, "idle-detect-parks", 3);
+    put_word(qts, FLAG, 8);
+    wait_done(qts);
+    qtest_quit(qts);
+}
+
 static void test_uncached_refuses(void)
 {
     g_autofree char *why = NULL;
@@ -1034,6 +1160,12 @@ int main(int argc, char **argv)
                    test_masked_timer_no_wake);
     qtest_add_func("/sgi-idle-detect/hub-line-wakes", test_hub_line_wakes);
     qtest_add_func("/sgi-idle-detect/uncached-refuses", test_uncached_refuses);
+    qtest_add_func("/sgi-idle-detect/lock-word-parks", test_lock_word_parks);
+    qtest_add_func("/sgi-idle-detect/counter-parks-on-one-cpu",
+                   test_counter_parks_on_one_cpu);
+    qtest_add_func("/sgi-idle-detect/status-toggle-parks",
+                   test_status_toggle_parks);
+    qtest_add_func("/sgi-idle-detect/kx-clear-parks", test_kx_clear_parks);
     qtest_add_func("/sgi-idle-detect/counting-loop-refuses",
                    test_counting_loop_refuses);
     qtest_add_func("/sgi-idle-detect/stop-ends-park", test_stop_ends_park);

@@ -14,6 +14,7 @@
 #include "exec/icount.h"
 #include "exec/target_page.h"
 #include "accel/tcg/cpu-loop.h"
+#include "hw/core/boards.h"
 #include "hw/core/cpu.h"
 #include "system/cpus.h"
 #include "system/memory.h"
@@ -32,7 +33,7 @@
 /* Proofs a park refused for its own reasons may repeat, per interrupt. */
 #define IDLE_REPROVES        8
 /* The crate's bound on the words one proof touches. */
-#define IDLE_MAX_INPUTS      512
+#define IDLE_MAX_INPUTS      1024
 
 typedef struct MIPSIdle MIPSIdle;
 
@@ -230,6 +231,7 @@ static void idle_snapshot(MIPSCPU *cpu, uint64_t pc, IdleDetectSnapshot *o)
         .erl = extract32(status, CP0St_ERL, 1),
         .delay_slot = !!(env->hflags & MIPS_HFLAG_BMASK),
         .watch = watch,
+        .status = status,
     };
 }
 
@@ -637,6 +639,12 @@ bool mips_idle_detect_attach(MIPSCPU *cpu, Error **errp)
         return false;
     }
     idle_detect_config_default(&cfg);
+    /*
+     * A lock taken and released in the pass may park. A counter it bumps
+     * may only on one processor: a peer that reads it would see it stall.
+     */
+    cfg.transient_stores = 1;
+    cfg.counters = MACHINE(qdev_get_machine())->smp.cpus == 1;
     s = g_new0(MIPSIdle, 1);
     /* The engine needs a large stack to build: this is the main thread. */
     s->engine = idle_detect_engine_new(&cfg);
