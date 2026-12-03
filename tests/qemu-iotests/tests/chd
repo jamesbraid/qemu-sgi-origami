@@ -424,6 +424,41 @@ class TestFold(ChdTestCase):
         fixture('create', chd_img, raw_img, codecs)
 
 
+class TestBackingParent(ChdTestCase):
+    # A CHD under a qcow2 overlay is opened read-only, so it never gets a
+    # diff and an uncompressed one is not written in place.
+    overlay = os.path.join(iotests.test_dir, 'overlay.qcow2')
+    WRITES = ['write -P 0x5a 0 512', 'write -P 0xa5 1000 20000',
+              f'write -P 0x77 {RAW_SIZE - 512} 512']
+
+    def tearDown(self):
+        remove(self.overlay)
+        super().tearDown()
+
+    def test_writes_land_in_the_overlay_and_survive_a_reopen(self):
+        for codecs in ['none', 'lzma']:
+            with self.subTest(codecs=codecs):
+                remove(self.overlay)
+                fixture('create', chd_img, raw_img, codecs)
+                base = digest(chd_img)
+                qemu_img('create', '-f', 'qcow2', '-b', chd_img, '-F', 'chd',
+                         self.overlay)
+                write('qcow2', self.overlay, *self.WRITES)
+                shutil.copyfile(raw_img, expected_img)
+                write('raw', expected_img, *self.WRITES)
+
+                # compare opens the overlay and its parent afresh
+                self.assertEqual(base, digest(chd_img))
+                self.assertFalse(os.path.exists(diff_img))
+                self.assertEqual(qemu_img(
+                    'compare', '-f', 'raw', '-F', 'qcow2', expected_img,
+                    self.overlay, check=False).returncode, 0)
+                self.assertTrue(compare(raw_img))
+                self.assertNotEqual(qemu_img(
+                    'compare', '-f', 'raw', '-F', 'qcow2', raw_img,
+                    self.overlay, check=False).returncode, 0)
+
+
 if __name__ == '__main__':
     if fixture_prog() is None or not os.access(fixture_prog(), os.X_OK):
         iotests.notrun('chd-fixture is not built (configure --enable-chd and '
