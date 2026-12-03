@@ -9510,6 +9510,54 @@ static void test_r5000_composition(void)
     o2_product_cleanup(&t);
 }
 
+/* The R12000 modules' PRId and FCR0, read by the running CPU. */
+static void test_r12000_module_identity(void)
+{
+    static const struct {
+        const char *id;
+        unsigned prid;
+    } modules[] = {
+        { "r12000-270mhz-1mb", 0xe23 },
+        { "r12000-300mhz-1mb", 0xe23 },
+        { "r12000-400mhz-2mb", 0xe35 },
+    };
+
+    for (unsigned plus = 0; plus < 2; plus++) {
+        for (unsigned i = 0; i < ARRAY_SIZE(modules); i++) {
+            O2ProductTest t = { 0 };
+            g_autofree char *machine = NULL;
+            QTestState *qts;
+            SgiWait wait;
+
+            /* The O2+'s 400 MHz module is its default; o2plus-cpu reads it. */
+            if (plus && i == 2) {
+                continue;
+            }
+            o2_product_prepare(&t);
+            if (plus) {
+                o2_product_select_plus(&t);
+            }
+            o2_r5000_image(&t, false);
+            machine = g_strdup_printf("%s,processor=%s", t.machine,
+                                      modules[i].id);
+            qts = qtest_initf("-M %s -cpu R12000 -nodefaults -S "
+                              "-accel tcg,thread=single -icount shift=3,"
+                              "align=off,sleep=off -rtc clock=vm", machine);
+            qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+            sgi_wait_start(&wait, "O2 %s identity reads", modules[i].id);
+            while (!qtest_readl(qts, RAM_FULL + 0x303c)) {
+                sgi_wait_pause(&wait, 1000);
+            }
+            qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+            g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3000), ==,
+                            modules[i].prid);
+            g_assert_cmphex(qtest_readl(qts, RAM_FULL + 0x3004), ==, 0x900);
+            qtest_quit(qts);
+            o2_product_cleanup(&t);
+        }
+    }
+}
+
 #define O2_CONFIG0_BE (1u << 15)
 
 /* Config0 as the guest reads it, with the CPU's byte order and CRIME's view. */
@@ -10531,6 +10579,7 @@ int main(int argc, char **argv)
     add_case("o2/register-test-profile-gate", test_register_test_profile_gate);
     add_case("o2/r5000-selection", test_r5000_selection);
     add_case("o2/r5000-composition", test_r5000_composition);
+    add_case("o2/r12000-module-identity", test_r12000_module_identity);
     add_case("o2/cpu-byte-order", test_cpu_byte_order);
     add_case("o2/o2plus-little-endian-refused",
              test_o2plus_little_endian_refused);

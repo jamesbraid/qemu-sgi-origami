@@ -31,6 +31,7 @@ board /mips64/o2/catalogue-default-straps
 board /mips64/o2/register-test-profile-gate
 board /mips64/o2/r5000-selection
 board /mips64/o2/r5000-composition
+board /mips64/o2/r12000-module-identity
 board /mips64/o2/cpu-byte-order
 board /mips64/o2/o2plus-little-endian-refused
 board /mips64/o2/r5000-requires-mode-inputs
