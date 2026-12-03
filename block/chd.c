@@ -688,6 +688,8 @@ static int chd_open(BlockDriverState *bs, QDict *options, int flags,
     if (ret < 0) {
         goto out_opts;
     }
+    /* The file child is only stable under the graph read lock. */
+    bdrv_graph_rdlock_main_loop();
     want_write = bs->open_flags & BDRV_O_RDWR;
     bs->supported_write_flags = BDRV_REQ_FUA;
 
@@ -697,11 +699,11 @@ static int chd_open(BlockDriverState *bs, QDict *options, int flags,
     if (file_len < 0) {
         ret = file_len;
         error_setg_errno(errp, -ret, "Could not get the size of the CHD");
-        goto out_opts;
+        goto out_unlock;
     }
     ret = chd_check_header(bs->file, file_len, errp);
     if (ret < 0) {
-        goto out_opts;
+        goto out_unlock;
     }
     s->base_path = chd_base_path(bs->file->bs);
     s->diff_path = s->base_path ?
@@ -811,9 +813,12 @@ static int chd_open(BlockDriverState *bs, QDict *options, int flags,
          * it is an image child: qemu-img info opens without I/O, and only a
          * metadata child is exempt from that.
          */
+        /* Opening a child takes the graph write lock. */
+        bdrv_graph_rdunlock_main_loop();
         s->diff = bdrv_open_child(NULL, options, "diff", bs, &child_of_bds,
                                   BDRV_CHILD_DATA | BDRV_CHILD_METADATA,
                                   false, errp);
+        bdrv_graph_rdlock_main_loop();
         if (!s->diff) {
             ret = -EIO;
             goto fail;
@@ -846,7 +851,7 @@ static int chd_open(BlockDriverState *bs, QDict *options, int flags,
     }
 
     ret = 0;
-    goto out_opts;
+    goto out_unlock;
 
 fail:
     if (s->top && s->top != s->base) {
@@ -868,6 +873,8 @@ fail:
     s->base_path = s->diff_path = NULL;
     s->cache_tag = NULL;
     s->cache_data = NULL;
+out_unlock:
+    bdrv_graph_rdunlock_main_loop();
 out_opts:
     qemu_opts_del(opts);
     return ret;
