@@ -5,6 +5,7 @@
  */
 
 #include "qemu/osdep.h"
+#include "qemu/cutils.h"
 #include "qemu/units.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
@@ -18,10 +19,15 @@
 #define ENTRY           0x800
 
 /* Words the image and the test share, read uncached by the image. */
-#define MODE            0x00800000u /* nonzero: one timer interrupt only */
+/*
+ * MODE: 0 a tick every PERIOD; after the first tick, 1 no more ticks, 2
+ * ticks that IM7 masks.
+ */
+#define MODE            0x00800000u
 #define SWINT           0x00800008u /* nonzero: leave a masked line pending */
 #define GO              0x00800010u /* CPU 1 stores FLAG once this is set */
 #define TICKS           0x00800100u
+#define HUBS            0x00800108u /* Hub interrupts taken */
 #define START           0x00800200u /* one doubleword per CPU */
 #define FAIL            0x00800300u
 /* The loop's own page and the word it waits on, cached through xkphys. */
@@ -31,13 +37,17 @@
 #define XKPHYS(pa)      (UINT64_C(0xa800000000000000) | (pa))
 
 #define PERIOD          0x40000u
-/* Status: BEV, KX, IM7 (the timer), IM0 (never raised), IE. */
-#define STATUS_RUN      0x00408181u
+/* Status: BEV, KX, IM7 (the timer), IM2 (Hub bank 0), IM0 (never raised). */
+#define STATUS_RUN      0x00408581u
+#define CAUSE_IP7       0x8000u
 
 #define R_S3            19
 #define CP0_COUNT       9
 #define CP0_COMPARE     11
 #define PI_CPU_ENABLE_A 0x000050
+#define PI_INT_MODIFY   0x000090
+#define PI_INT_MODIFY_SET 0x100
+#define PI_INT_MASK0_A  0x0000a8
 
 #define PI_RT_COMPARE_B 0x000110
 #define IO_BWIN_ENTRY1  0x400168 /* Hub big window 1: aiming it moves the map */
@@ -79,7 +89,7 @@ static void emit_back(SN0Image *p, unsigned int op, unsigned int rs,
  */
 static void build_rom(SN0Image *p, bool numbered, PeerKind peer)
 {
-    unsigned int at, oneshot, fail, cpu1, skip, wait;
+    unsigned int at, oneshot, fail, cpu1, skip, wait, timer, far;
 
     emit_back(p, SN0_OPC_BEQ, 0, 0, ENTRY);
     for (unsigned int vec = SN0_VEC_TLB_REFILL; vec <= SN0_VEC_GENERAL;
@@ -92,6 +102,21 @@ static void build_rom(SN0Image *p, bool numbered, PeerKind peer)
     sn0_emit_mfc0(p, SN0_R_K0, SN0_CP0_CAUSE);
     sn0_emit_i(p, SN0_OPC_ANDI, SN0_R_K0, SN0_R_K0, 0x7c);
     fail = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_K0, SN0_R_ZERO);
+    /* A Hub line: count it and mask IM2, since the line stays raised. */
+    sn0_emit_mfc0(p, SN0_R_K0, SN0_CP0_CAUSE);
+    sn0_emit_i(p, SN0_OPC_ANDI, SN0_R_K0, SN0_R_K0, 0x400);
+    timer = sn0_emit_branch(p, SN0_OPC_BEQ, SN0_R_K0, SN0_R_ZERO);
+    sn0_emit_li(p, SN0_R_K0, SN0_KSEG1(HUBS));
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_K0, SN0_R_K1, 0);
+    sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_K1, SN0_R_K1, 1);
+    sn0_emit_i(p, SN0_OPC_SW, SN0_R_K0, SN0_R_K1, 0);
+    sn0_emit_mfc0(p, SN0_R_K0, SN0_CP0_STATUS);
+    sn0_emit_li(p, SN0_R_K1, 0xfffffbffu);
+    sn0_emit(p, mips_and(SN0_R_K0, SN0_R_K0, SN0_R_K1));
+    sn0_emit_mtc0(p, SN0_R_K0, SN0_CP0_STATUS);
+    sn0_emit_eret(p);
+
+    sn0_patch_branch(p, timer, p->pos);
     sn0_emit_li(p, SN0_R_K0, SN0_KSEG1(TICKS));
     sn0_emit_i(p, SN0_OPC_LW, SN0_R_K0, SN0_R_K1, 0);
     sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_K1, SN0_R_K1, 1);
@@ -110,6 +135,16 @@ static void build_rom(SN0Image *p, bool numbered, PeerKind peer)
     sn0_emit_li(p, SN0_R_K1, 0xffff7fffu);
     sn0_emit(p, mips_and(SN0_R_K0, SN0_R_K0, SN0_R_K1));
     sn0_emit_mtc0(p, SN0_R_K0, SN0_CP0_STATUS);
+    sn0_emit_li(p, SN0_R_K0, SN0_KSEG1(MODE));
+    sn0_emit_i(p, SN0_OPC_LW, SN0_R_K0, SN0_R_K1, 0);
+    sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_K1, SN0_R_K1, 0xfffe);
+    far = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_K1, SN0_R_ZERO);
+    sn0_emit_mfc0(p, SN0_R_K0, CP0_COUNT);
+    sn0_emit_li(p, SN0_R_K1, PERIOD);
+    sn0_emit_addu(p, SN0_R_K0, SN0_R_K0, SN0_R_K1);
+    sn0_emit_mtc0(p, SN0_R_K0, CP0_COMPARE);
+    sn0_emit_eret(p);
+    sn0_patch_branch(p, far, p->pos);
     sn0_emit_mfc0(p, SN0_R_K0, CP0_COUNT);
     sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_K0, SN0_R_K0, 0xffff);
     sn0_emit_mtc0(p, SN0_R_K0, CP0_COMPARE);
@@ -237,8 +272,8 @@ static uint32_t get_word32(QTestState *qts, uint64_t pa)
     return ldl_be_p(b);
 }
 
-static QTestState *start(const char *machine, LoopKind kind, bool oneshot,
-                         bool swint)
+static QTestState *start(const char *machine, LoopKind kind,
+                         unsigned int mode, bool swint)
 {
     g_autofree SN0Image *rom = g_new0(SN0Image, 1);
     g_autofree SN0Image *loop = g_new0(SN0Image, 1);
@@ -251,7 +286,7 @@ static QTestState *start(const char *machine, LoopKind kind, bool oneshot,
     qts = qtest_initf("-M %s " MACHINE_ARGS " -bios %s", machine, path);
     unlink(path);
     g_assert_true(qtest_memwrite_cpu(qts, 0, LOOP, loop->bytes, loop->pos));
-    put_word32(qts, MODE, oneshot);
+    put_word32(qts, MODE, mode);
     put_word32(qts, SWINT, swint);
     qtest_qmp_assert_success(qts, "{ 'execute': 'cont' }");
     return qts;
@@ -530,8 +565,8 @@ static void test_cpu_store_wakes(void)
     qtest_quit(qts);
 }
 
-/* The real loop would spin past a masked line forever; a park is refused. */
-static void test_masked_pending_refuses(void)
+/* A masked pending line the loop cannot unmask still parks it. */
+static void test_masked_pending_parks(void)
 {
     g_autofree char *why = NULL;
     QTestState *qts;
@@ -539,12 +574,83 @@ static void test_masked_pending_refuses(void)
     if (skip_without_tcg()) {
         return;
     }
-    qts = start("origin200,idle-detect=on", LOOP_IDLE, false, true);
-    wait_counter(qts, "idle-detect-arms", 3);
-    wait_ticks(qts, 20);
+    qts = start("origin200,idle-detect=on", LOOP_IDLE, 0, true);
+    wait_counter(qts, "idle-detect-parks", 3);
+    wait_counter(qts, "idle-detect-wakes-interrupt", 2);
     why = last_refusal(qts);
-    g_assert_cmpstr(why, ==, "pending");
-    g_assert_cmpuint(counter(qts, "idle-detect-parks"), ==, 0);
+    g_assert_cmpstr(why, !=, "pending");
+    qtest_quit(qts);
+
+    qts = start("origin200,idle-detect=on", LOOP_IDLE, 1, true);
+    wait_parked(qts);
+    put_word(qts, FLAG, 4);
+    wait_done(qts);
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-store"), >=, 1);
+    qtest_quit(qts);
+}
+
+/* CPU 0's Cause, from the monitor's register dump. */
+static uint32_t cause(QTestState *qts)
+{
+    g_autofree char *regs = qtest_hmp(qts, "info registers");
+    const char *at = strstr(regs, "Cause");
+    const char *end;
+    unsigned long value;
+
+    g_assert_nonnull(at);
+    g_assert_cmpint(qemu_strtoul(at + strlen("Cause"), &end, 16, &value),
+                    ==, 0);
+    return value;
+}
+
+/* The timer keeps matching behind a clear IM7: no wake until a store. */
+static void test_masked_timer_no_wake(void)
+{
+    QTestState *qts;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_IDLE, 2, false);
+    wait_parked(qts);
+    g_usleep(300 * 1000);
+    g_assert_true(parked(qts));
+    g_assert_cmphex(cause(qts) & CAUSE_IP7, ==, CAUSE_IP7);
+    g_assert_cmpuint(get_word32(qts, TICKS), ==, 1);
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-interrupt"), ==, 0);
+    put_word(qts, FLAG, 6);
+    wait_done(qts);
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-store"), >=, 1);
+    qtest_quit(qts);
+}
+
+/*
+ * A Hub line pending behind the Hub's own mask is not in Cause; unmasking
+ * it in the Hub raises IP2, which Status enables, and that ends the park.
+ */
+static void test_hub_line_wakes(void)
+{
+    QTestState *qts;
+    uint64_t wakes;
+    SgiWait w;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_IDLE, 1, false);
+    wait_parked(qts);
+    qtest_writeq(qts, HUB_LOCAL + PI_INT_MODIFY, PI_INT_MODIFY_SET | 5);
+    g_usleep(200 * 1000);
+    g_assert_true(parked(qts));
+    g_assert_cmpuint(get_word32(qts, HUBS), ==, 0);
+    wakes = counter(qts, "idle-detect-wakes-interrupt");
+    qtest_writeq(qts, HUB_LOCAL + PI_INT_MASK0_A, 1u << 5);
+    sgi_wait_start(&w, "Hub interrupt taken");
+    while (!get_word32(qts, HUBS)) {
+        sgi_wait_pause(&w, 1000);
+    }
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-interrupt"), ==,
+                     wakes + 1);
     qtest_quit(qts);
 }
 
@@ -915,8 +1021,11 @@ int main(int argc, char **argv)
                    test_parks_and_timer_wakes);
     qtest_add_func("/sgi-idle-detect/host-store-wakes", test_host_store_wakes);
     qtest_add_func("/sgi-idle-detect/cpu-store-wakes", test_cpu_store_wakes);
-    qtest_add_func("/sgi-idle-detect/masked-pending-refuses",
-                   test_masked_pending_refuses);
+    qtest_add_func("/sgi-idle-detect/masked-pending-parks",
+                   test_masked_pending_parks);
+    qtest_add_func("/sgi-idle-detect/masked-timer-no-wake",
+                   test_masked_timer_no_wake);
+    qtest_add_func("/sgi-idle-detect/hub-line-wakes", test_hub_line_wakes);
     qtest_add_func("/sgi-idle-detect/uncached-refuses", test_uncached_refuses);
     qtest_add_func("/sgi-idle-detect/counting-loop-refuses",
                    test_counting_loop_refuses);
