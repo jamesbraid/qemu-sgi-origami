@@ -1588,6 +1588,39 @@ static void test_program(void)
 }
 
 /*
+ * The parts are never mapped, so switching one in and out of read array must
+ * not rebuild the address-space maps; flatview_new traces each rebuild.
+ */
+static void test_commands_keep_the_memory_map(void)
+{
+    g_autofree char *image = flash_image("map");
+    g_autofree char *log = log_file("map");
+    g_autofree char *found = NULL;
+    g_autofree char *extra = NULL;
+    const char *first_cycle;
+    QTestState *s;
+
+    image_erase_sector(image, 0);
+    extra = g_strdup_printf("-d trace:flatview_new,trace:pflash_io_write "
+                            "-D %s", log);
+    s = flash_start(image, "", extra);
+    flash_program(s, LOCAL, 0, 0x1234);
+    g_assert_cmphex(qtest_readw(s, PRIMARY + 0), ==, 0x1234);
+    qtest_quit(s);
+
+    g_assert_true(g_file_get_contents(log, &found, NULL, NULL));
+    first_cycle = strstr(found, "pflash_io_write");
+    g_assert_nonnull(first_cycle);
+    /* Mapping the boot spaces rebuilt the maps, so the trace can see it. */
+    g_assert_cmpuint(count_lines(found, "flatview_new") -
+                     count_lines(first_cycle, "flatview_new"), >, 0);
+    g_assert_cmpuint(count_lines(first_cycle, "flatview_new"), ==, 0);
+
+    g_assert_cmpint(unlink(log), ==, 0);
+    g_assert_cmpint(unlink(image), ==, 0);
+}
+
+/*
  * An erase clears one 64 KiB sector and leaves the sectors either side of it
  * alone, whether it is the first sector or one further up.
  * The higher erase covers the penultimate sector in each 8 MiB position and
@@ -2709,6 +2742,8 @@ int main(int argc, char **argv)
     qtest_add_func("sn1/bedrock-flash/ip53-execution-view-migration",
                    test_ip53_execution_view_migration);
     qtest_add_func("sn1/bedrock-flash/program", test_program);
+    qtest_add_func("sn1/bedrock-flash/commands-keep-the-memory-map",
+                   test_commands_keep_the_memory_map);
     qtest_add_func("sn1/bedrock-flash/sector-erase", test_sector_erase);
     qtest_add_func("sn1/bedrock-flash/local-aperture",
                    test_local_aperture);
