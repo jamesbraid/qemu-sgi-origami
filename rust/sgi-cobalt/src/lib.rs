@@ -18,6 +18,7 @@ mod rendering_engine;
 pub mod replay;
 mod span;
 mod surface;
+mod texcache;
 mod texture;
 mod xfer;
 

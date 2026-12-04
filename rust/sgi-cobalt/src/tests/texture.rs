@@ -70,7 +70,7 @@ pub(super) fn draw(
 }
 
 /// The packet of `draw` into a colour buffer of `fmt` under mode word `mode`.
-fn packet(
+pub(super) fn packet(
     fmt: u32,
     mode: u32,
     tex: [u32; 4],

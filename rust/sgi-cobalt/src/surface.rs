@@ -110,12 +110,36 @@ impl<'a> Surface<'a> {
         Some((base + at, u64::from(d.row_bytes - in_row)))
     }
 
+    /// The layout words and tile table entries that place the first `rows` rows of `width`
+    /// bytes; none for a flat buffer or a table that does not reach the tiles.
+    pub fn footprint(&self, width: u32, rows: u32) -> Option<Footprint<'_>> {
+        let d = &self.desc;
+        let cols = width.div_ceil(d.row_bytes);
+        if self.flat || cols == 0 || rows == 0 || cols > d.tiles_per_row {
+            return None;
+        }
+        let tile_rows = rows.div_ceil(d.tile_bytes / d.row_bytes);
+        let first = d.first_slot as usize;
+        let last = first + ((tile_rows - 1) * d.tiles_per_row + cols) as usize;
+        Some(Footprint {
+            layout: [d.tiles_per_row, d.row_bytes, d.tile_bytes],
+            tiles: self.tlb.get(first..last)?,
+        })
+    }
+
     /// The same for a byte offset into the buffer taken as one flat run.
     pub fn locate_offset(&self, offset: u64) -> Option<(u64, u64)> {
         let tile = u64::from(self.desc.tile_bytes);
         let base = self.tile_base(u64::from(self.desc.first_slot) + offset / tile)?;
         Some((base + offset % tile, tile - offset % tile))
     }
+}
+
+/// The words that fix where a run of rows lives: see `Surface::footprint`.
+pub struct Footprint<'a> {
+    /// Tiles in a row, bytes in a tile row, bytes in a tile.
+    pub layout: [u32; 3],
+    pub tiles: &'a [u64],
 }
 
 /// Position in 32-byte units to a byte offset in the packet pool.

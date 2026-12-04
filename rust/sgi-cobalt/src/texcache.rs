@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Decoded texture levels, so a texel is an array lookup. A copy goes stale at an engine store to
+//! its pages and is compared with the guest's bytes at its first use in each engine call.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use crate::draw::read_span;
+use crate::mem::{LogKind, Memory};
+use crate::pixel::{texel_to_rgba, Depth};
+use crate::surface::Surface;
+use crate::texture::classed;
+
+const PAGE_SHIFT: u32 = 12;
+/// Decoded and raw bytes the cache holds before it starts over.
+const BUDGET: usize = 192 << 20;
+
+/// A level to decode: `w` by `h` texels from row `row0` of the surface.
+pub struct LevelSpec<'a> {
+    pub surf: &'a Surface<'a>,
+    pub row0: u32,
+    pub w: u32,
+    pub h: u32,
+    pub ty: u32,
+    pub depth: Depth,
+    pub class: u32,
+}
+
+/// A decoded level: colour bytes as the sampler uses them, row by row.
+pub struct Level {
+    pub w: u32,
+    texels: Vec<[u8; 4]>,
+    /// The engine stored to a page the level was read from.
+    stale: AtomicBool,
+}
+
+impl Level {
+    #[inline]
+    pub fn texel(&self, x: u32, y: u32) -> [u8; 4] {
+        self.texels[(y * self.w + x) as usize]
+    }
+
+    #[inline]
+    pub fn is_stale(&self) -> bool {
+        self.stale.load(Ordering::Relaxed)
+    }
+}
+
+/// What a level was decoded for: equal keys read the same bytes the same way.
+#[derive(PartialEq, Eq)]
+struct Key {
+    shape: [u32; 10],
+    tiles: Vec<u64>,
+}
+
+struct Entry {
+    key: Key,
+    level: Arc<Level>,
+    /// The guest bytes the level was decoded from.
+    raw: Vec<u8>,
+    /// The call the bytes were last compared in; 0 once stale.
+    epoch: u64,
+    /// Page ranges (first, end) of the tiles.
+    pages: Vec<(u64, u64)>,
+}
+
+#[derive(Default)]
+pub struct TexCache {
+    epoch: u64,
+    entries: HashMap<u64, Entry>,
+    bytes: usize,
+    /// One bit for each page some entry reads.
+    tracked: Vec<u64>,
+    pub(crate) off: bool,
+}
+
+fn hash(shape: &[u32], tiles: &[u64]) -> u64 {
+    let mix = |h: u64, v: u64| (h ^ v).wrapping_mul(0x100_0000_01b3);
+    let h = shape
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325, |h, &v| mix(h, v.into()));
+    tiles.iter().fold(h, |h, &v| mix(h, v))
+}
+
+impl TexCache {
+    /// An engine call begins: the guest may have stored since the last one.
+    pub fn begin(&mut self) {
+        self.epoch += 1;
+    }
+
+    fn is_tracked(&self, page: u64) -> bool {
+        self.tracked
+            .get((page / 64) as usize)
+            .is_some_and(|w| w >> (page % 64) & 1 != 0)
+    }
+
+    /// The engine stored `len` bytes at `addr`.
+    #[inline]
+    pub fn written(&mut self, addr: u64, len: usize) {
+        if self.entries.is_empty() || len == 0 {
+            return;
+        }
+        let (p0, p1) = (addr >> PAGE_SHIFT, (addr + len as u64 - 1) >> PAGE_SHIFT);
+        if (p0..=p1).any(|p| self.is_tracked(p)) {
+            self.mark_stale(p0, p1);
+        }
+    }
+
+    fn mark_stale(&mut self, p0: u64, p1: u64) {
+        for e in self.entries.values_mut() {
+            if e.pages.iter().any(|&(a, b)| a <= p1 && p0 < b) {
+                e.level.stale.store(true, Ordering::Relaxed);
+                e.epoch = 0;
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        for e in self.entries.values() {
+            e.level.stale.store(true, Ordering::Relaxed);
+        }
+        self.entries.clear();
+        self.tracked.clear();
+        self.bytes = 0;
+    }
+
+    /// The level decoded, or None where a texel is not backed.
+    pub fn level<M: Memory>(&mut self, mem: &mut M, s: &LevelSpec<'_>) -> Option<Arc<Level>> {
+        if self.off {
+            return None;
+        }
+        let n = s.depth.bytes() as u32;
+        let fp = s.surf.footprint(s.w * n, s.row0 + s.h)?;
+        let shape = [
+            fp.layout[0],
+            fp.layout[1],
+            fp.layout[2],
+            s.row0,
+            s.w,
+            s.h,
+            s.ty,
+            n,
+            s.class,
+            0,
+        ];
+        let id = hash(&shape, fp.tiles);
+        let mut raw = vec![0u8; (s.w * s.h * n) as usize];
+        let known = self
+            .entries
+            .get_mut(&id)
+            .filter(|e| e.key.shape == shape && e.key.tiles == fp.tiles);
+        if let Some(e) = known {
+            if e.epoch == self.epoch {
+                return Some(e.level.clone());
+            }
+            // Same pages: read them again, and keep the decode if they hold the same bytes.
+            if !read_rows(mem, s, n, &mut raw) {
+                return None;
+            }
+            if raw == e.raw {
+                e.epoch = self.epoch;
+                e.level.stale.store(false, Ordering::Relaxed);
+                return Some(e.level.clone());
+            }
+        } else if !read_rows(mem, s, n, &mut raw) {
+            return None;
+        }
+        let texels = decode(s, n, &raw)?;
+        let size = raw.len() + texels.len() * 4;
+        if size > BUDGET {
+            return None;
+        }
+        if self.bytes + size > BUDGET {
+            self.clear();
+        }
+        if let Some(old) = self.entries.remove(&id) {
+            old.level.stale.store(true, Ordering::Relaxed);
+            self.bytes -= old.raw.len() + old.level.texels.len() * 4;
+        }
+        let tile_pages = u64::from(fp.layout[2]) >> PAGE_SHIFT;
+        let pages: Vec<(u64, u64)> = fp
+            .tiles
+            .iter()
+            .map(|t| {
+                let first = t & 0xff_ffff;
+                (first, first + tile_pages)
+            })
+            .collect();
+        for &(a, b) in &pages {
+            let need = (b as usize).div_ceil(64);
+            if self.tracked.len() < need {
+                self.tracked.resize(need, 0);
+            }
+            for p in a..b {
+                self.tracked[(p / 64) as usize] |= 1 << (p % 64);
+            }
+        }
+        let level = Arc::new(Level {
+            w: s.w,
+            texels,
+            stale: AtomicBool::new(false),
+        });
+        self.bytes += size;
+        self.entries.insert(
+            id,
+            Entry {
+                key: Key {
+                    shape,
+                    tiles: fp.tiles.to_vec(),
+                },
+                level: level.clone(),
+                raw,
+                epoch: self.epoch,
+                pages,
+            },
+        );
+        Some(level)
+    }
+}
+
+/// The level's bytes, row by row; false where a row is not backed.
+fn read_rows<M: Memory>(mem: &mut M, s: &LevelSpec<'_>, n: u32, raw: &mut [u8]) -> bool {
+    let row = (s.w * n) as usize;
+    raw.chunks_exact_mut(row)
+        .enumerate()
+        .all(|(y, buf)| read_span(mem, s.surf, 0, s.row0 + y as u32, buf))
+}
+
+fn decode(s: &LevelSpec<'_>, n: u32, raw: &[u8]) -> Option<Vec<[u8; 4]>> {
+    raw.chunks_exact(n as usize)
+        .map(|b| texel_to_rgba(s.ty, s.depth.load(b)).map(|c| classed(c, s.class)))
+        .collect()
+}
+
+/// Guest memory as the engine sees it during one call, with the stores
+/// reported to the cache and the cache offered to the sampler.
+pub struct Watch<'a, M: Memory> {
+    mem: &'a mut M,
+    cache: &'a mut TexCache,
+}
+
+impl<'a, M: Memory> Watch<'a, M> {
+    pub fn new(mem: &'a mut M, cache: &'a mut TexCache) -> Watch<'a, M> {
+        cache.begin();
+        Watch { mem, cache }
+    }
+}
+
+impl<M: Memory> Memory for Watch<'_, M> {
+    #[inline]
+    fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+        self.mem.read(addr, buf)
+    }
+
+    #[inline]
+    fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+        self.cache.written(addr, data.len());
+        self.mem.write(addr, data)
+    }
+
+    fn log(&mut self, kind: LogKind, msg: &str) {
+        self.mem.log(kind, msg);
+    }
+
+    fn tracing(&self) -> bool {
+        self.mem.tracing()
+    }
+
+    fn trace(&mut self, line: &str) {
+        self.mem.trace(line);
+    }
+
+    fn texture_level(&mut self, spec: &LevelSpec<'_>) -> Option<Arc<Level>> {
+        self.cache.level(self.mem, spec)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::regs::TLB_ENTRIES;
+    use crate::surface::Desc;
+
+    struct Flat(Vec<u8>);
+
+    impl Memory for Flat {
+        fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+            let at = addr as usize;
+            self.0
+                .get(at..at + buf.len())
+                .map(|s| buf.copy_from_slice(s))
+                .is_some()
+        }
+
+        fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+            let at = addr as usize;
+            self.0
+                .get_mut(at..at + data.len())
+                .map(|s| s.copy_from_slice(data))
+                .is_some()
+        }
+
+        fn log(&mut self, _: LogKind, _: &str) {}
+    }
+
+    /// A 4 by 4 texture of 32-bit texels in one 4 KB tile at slot `slot`.
+    fn tlb(slot: usize, pfn: u64) -> Box<[u64; TLB_ENTRIES]> {
+        let mut t = Box::new([0; TLB_ENTRIES]);
+        t[slot] = pfn;
+        t
+    }
+
+    fn level(c: &mut TexCache, m: &mut Flat, t: &[u64; TLB_ENTRIES]) -> Option<Arc<Level>> {
+        level_h(c, m, t, 4)
+    }
+
+    fn level_h(
+        c: &mut TexCache,
+        m: &mut Flat,
+        t: &[u64; TLB_ENTRIES],
+        h: u32,
+    ) -> Option<Arc<Level>> {
+        let desc = Desc::decode(3 << 21 | 1 << 14).unwrap();
+        let surf = Surface::new(desc, t, false);
+        let spec = LevelSpec {
+            surf: &surf,
+            row0: 0,
+            w: 4,
+            h,
+            ty: 4,
+            depth: Depth::B32,
+            class: 1,
+        };
+        c.level(m, &spec)
+    }
+
+    /// Memory of four pages, each texel's bytes `page * 16 + 1`.
+    fn pages() -> Flat {
+        let mut m = Flat(vec![0; 4 * 4096]);
+        for (p, page) in m.0.chunks_mut(4096).enumerate() {
+            page.fill(p as u8 * 16 + 1);
+        }
+        m
+    }
+
+    #[test]
+    fn two_tile_tables_in_one_call_give_two_levels() {
+        let (mut c, mut m) = (TexCache::default(), pages());
+        c.begin();
+        let a = level(&mut c, &mut m, &tlb(3, 1)).unwrap();
+        let b = level(&mut c, &mut m, &tlb(3, 2)).unwrap();
+        assert_eq!(a.texel(0, 0), [0x11; 4]);
+        assert_eq!(b.texel(0, 0), [0x21; 4]);
+    }
+
+    #[test]
+    fn an_engine_store_to_a_page_makes_the_level_stale_and_it_is_decoded_again() {
+        let (mut c, mut m) = (TexCache::default(), pages());
+        let t = tlb(3, 1);
+        c.begin();
+        let old = level(&mut c, &mut m, &t).unwrap();
+        m.write(4096 + 8, &[0x77; 4]);
+        c.written(4096 + 8, 4);
+        assert!(old.is_stale());
+        let new = level(&mut c, &mut m, &t).unwrap();
+        assert_eq!(new.texel(2, 0), [0x77; 4]);
+        // A store elsewhere leaves it alone.
+        c.written(0, 4096);
+        assert!(!new.is_stale());
+    }
+
+    #[test]
+    fn a_store_to_a_later_tile_of_the_level_makes_it_stale() {
+        let (mut c, mut m) = (TexCache::default(), pages());
+        let mut t = tlb(3, 1);
+        t[4] = 2;
+        c.begin();
+        // 40 rows of 128 bytes cover two 4 KB tiles.
+        let old = level_h(&mut c, &mut m, &t, 40).unwrap();
+        c.written(2 * 4096 + 100, 4);
+        assert!(old.is_stale());
+    }
+
+    #[test]
+    fn a_guest_store_between_calls_is_seen_at_the_next_use() {
+        let (mut c, mut m) = (TexCache::default(), pages());
+        let t = tlb(3, 1);
+        c.begin();
+        level(&mut c, &mut m, &t).unwrap();
+        m.0[4096 + 12] = 0x55;
+        // Same call: the cached copy stands.
+        assert_eq!(level(&mut c, &mut m, &t).unwrap().texel(3, 0), [0x11; 4]);
+        c.begin();
+        assert_eq!(
+            level(&mut c, &mut m, &t).unwrap().texel(3, 0),
+            [0x11, 0x11, 0x11, 0x55]
+        );
+    }
+
+    #[test]
+    fn a_level_with_an_unbacked_texel_is_not_kept() {
+        let (mut c, mut m) = (TexCache::default(), pages());
+        c.begin();
+        assert!(level(&mut c, &mut m, &tlb(3, 9)).is_none());
+    }
+}
