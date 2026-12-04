@@ -199,6 +199,21 @@ impl<'a> Sampler<'a> {
         })
     }
 
+    /// What the frame statistics group fragments by.
+    #[cfg(feature = "frag-stats")]
+    pub fn shape(&self) -> crate::draw3d::stats::Shape {
+        let [w, h] = self.log2;
+        [
+            w,
+            h,
+            self.min,
+            u32::from(self.mag),
+            self.func,
+            self.class,
+            u32::from(self.linear),
+        ]
+    }
+
     /// The position the vertices' texture inputs give at weights `w`.
     fn at(&self, w: &[i128], v: &[TexVert]) -> (i128, i128) {
         let den: i128 = w.iter().zip(v).map(|(w, v)| w * v.q).sum();

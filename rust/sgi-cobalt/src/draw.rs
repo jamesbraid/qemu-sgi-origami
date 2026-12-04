@@ -223,6 +223,10 @@ pub fn clear<M: Memory>(st: &State, mem: &mut M, p: &[u32]) {
         fault(mem);
         return;
     };
+    #[cfg(feature = "frag-stats")]
+    if desc & 0x3f == crate::rendering_engine::sz_format::desc_id::get(st.depth_fmt) {
+        crate::draw3d::stats::depth_clear();
+    }
     let (c0, c1) = (fb_addr::x::get(min), fb_addr::x::get(max));
     let (y0, y1) = (fb_addr::y::get(min), fb_addr::y::get(max));
     if c1 < c0 || y1 < y0 {
