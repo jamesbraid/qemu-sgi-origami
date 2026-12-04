@@ -148,19 +148,21 @@ resets on the level of bit 0, so any of the three sequences resets it
 Station address
 ===============
 
-The PROM reads the station address from the serial EEPROM, bytes 250 to 255,
-stores it in its interface block and refuses to attach (``ec0: bad ethernet
-address``) unless the first byte is ``0x08`` (*software expectation*). It then
-writes the six bytes to registers 0 to 5, byte 0 first, and the chip matches
-frames against those registers and not against the EEPROM
-(*software expectation*; *established* for the chip, data sheet p. 4-6). Byte
-0, bit 0 goes on the wire first.
+The R4000 board's PROM reads the station address from the serial EEPROM,
+bytes 250 to 255, stores it in its interface block and refuses to attach
+(``ec0: bad ethernet address``) unless the first byte is ``0x08`` (*software
+expectation*). The R3000 board keeps it in bytes 122 to 127, and its IRIX
+kernel is stricter (:ref:`sgi-ip12-eaddr`). The PROM then writes the six
+bytes to registers 0 to 5, byte 0 first, and the chip matches frames against
+those registers and not against the EEPROM (*software expectation*;
+*established* for the chip, data sheet p. 4-6). Byte 0, bit 0 goes on the wire
+first.
 
 The machine's ``mac`` property, or the default derived from the identity
 inputs, is the station address, unless the EEPROM's store already holds one
-(:ref:`sgi-ip20-nvram`). At start-up the machine writes it to bytes 250
-to 255 of the HPC1's EEPROM image (:ref:`sgi-hpc1-ethernet`) where nothing
-holds an address, so the stock
+(:ref:`sgi-ip20-nvram`). At start-up the machine writes it to the board's
+address bytes of the HPC1's EEPROM image (:ref:`sgi-hpc1-ethernet`) where
+nothing holds an address, so the stock
 PROM reads it there and programs it into the chip; it also gives the network
 client the same address, which is what ``info network`` and a packet capture
 name (*approximation*: nothing on the board holds a second copy). A ``-nic``

@@ -526,6 +526,13 @@ after each word; word 0 ``0xa306`` with every other word zero is valid
 ``0x8400`` into word 0, is undone later, which the model cannot show
 (*unknown*).
 
+The R3000 board's PROM uses 64 of the words with another layout: byte 1 holds
+the state the PROM stores, byte 49 the checksum (:ref:`sgi-ip12-eaddr`), and
+the station address bytes 122 to 127 where the R4000 board has 250 to 255
+(*software expectation*). The machine seeds the address through two accessors
+for single words and does the board's checksum itself; the device knows no
+layout.
+
 .. _sgi-hpc1-board-rev:
 
 Board revision

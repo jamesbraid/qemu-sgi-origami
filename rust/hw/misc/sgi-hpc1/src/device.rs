@@ -490,17 +490,18 @@ pub unsafe extern "C" fn sgi_hpc1_enet_rx(
     taken
 }
 
-/// Put the station address in the EEPROM's Ethernet address bytes.
+/// Program EEPROM word @word as the machine does when it seeds the part.
 ///
 /// # Safety
 ///
-/// `s` must point to an HPC1 and `mac` to six bytes.
+/// `s` must point to an HPC1; `word` is checked against the part's size.
 #[no_mangle]
-pub unsafe extern "C" fn sgi_hpc1_set_eaddr(s: *const Hpc1State, mac: *const u8) {
-    // SAFETY: the caller passes a valid device and six bytes.
-    let (s, mac) = unsafe { (&*s, &*mac.cast::<[u8; 6]>()) };
+pub unsafe extern "C" fn sgi_hpc1_set_nvram_word(s: *const Hpc1State, word: c_uint, value: u16) {
+    // SAFETY: the caller passes a valid device.
+    let s = unsafe { &*s };
+    assert!((word as usize) < WORDS);
     let before = s.regs.borrow().image();
-    s.regs.borrow_mut().set_eaddr(mac);
+    s.regs.borrow_mut().set_word(word as usize, value);
     s.persist(Some(&before));
 }
 
@@ -544,16 +545,17 @@ pub unsafe extern "C" fn sgi_hpc1_flush_nvram(s: *const Hpc1State) {
     unsafe { &*s }.persist(None);
 }
 
-/// Read the station address out of the EEPROM's bytes 250 to 255.
+/// EEPROM word @word.
 ///
 /// # Safety
 ///
-/// `s` must point to an HPC1 and `mac` to six writable bytes.
+/// `s` must point to an HPC1; `word` is checked against the part's size.
 #[no_mangle]
-pub unsafe extern "C" fn sgi_hpc1_get_eaddr(s: *const Hpc1State, mac: *mut u8) {
-    // SAFETY: the caller passes a valid device and six bytes.
-    let (s, mac) = unsafe { (&*s, &mut *mac.cast::<[u8; 6]>()) };
-    *mac = s.regs.borrow().eaddr();
+pub unsafe extern "C" fn sgi_hpc1_nvram_word(s: *const Hpc1State, word: c_uint) -> u16 {
+    // SAFETY: the caller passes a valid device.
+    let s = unsafe { &*s };
+    assert!((word as usize) < WORDS);
+    s.regs.borrow().word(word as usize)
 }
 
 /// Tell the controller a DSP core runs the program, so the stand-in replies stop.

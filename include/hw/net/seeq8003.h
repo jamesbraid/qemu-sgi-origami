@@ -41,6 +41,5 @@ uint32_t sgi_hpc1_enet_tx_fetch(DeviceState *hpc1, uint8_t *buf, uint32_t cap);
 void sgi_hpc1_enet_tx_done(DeviceState *hpc1, uint8_t status, bool interrupt);
 bool sgi_hpc1_enet_rx(DeviceState *hpc1, const uint8_t *frame, uint32_t len,
                       uint8_t status, bool interrupt);
-void sgi_hpc1_set_eaddr(DeviceState *hpc1, const uint8_t mac[6]);
 
 #endif

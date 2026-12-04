@@ -133,17 +133,6 @@ impl Regs {
         self.endian & mask!(endian: enet_little) != 0
     }
 
-    /// Store the station address in the Ethernet address bytes, 250 to 255:
-    /// byte 250 is the high byte of word 125.
-    pub fn set_eaddr(&mut self, mac: &[u8; 6]) {
-        for (i, pair) in mac.chunks(2).enumerate() {
-            self.set_word(
-                regs::NVRAM_ENET_OFFSET as usize / 2 + i,
-                u16::from_be_bytes([pair[0], pair[1]]),
-            );
-        }
-    }
-
     /// The EEPROM as it stands.
     pub fn image(&self) -> Image {
         self.eeprom
@@ -155,16 +144,6 @@ impl Regs {
         for (i, pair) in bytes.chunks(2).enumerate() {
             self.set_word(i, u16::from_be_bytes([pair[0], pair[1]]));
         }
-    }
-
-    /// The station address the EEPROM holds, bytes 250 to 255.
-    pub fn eaddr(&self) -> [u8; 6] {
-        let mut mac = [0; 6];
-        for i in 0..3 {
-            let w = self.word(regs::NVRAM_ENET_OFFSET as usize / 2 + i);
-            mac[2 * i..2 * i + 2].copy_from_slice(&w.to_be_bytes());
-        }
-        mac
     }
 
     pub fn led(&self) -> bool {
@@ -210,11 +189,11 @@ impl Regs {
         self.aux & aux::eeprom_cs::MASK << aux::eeprom_cs::SHIFT != 0 && (self.ready || self.out)
     }
 
-    fn word(&self, addr: usize) -> u16 {
+    pub fn word(&self, addr: usize) -> u16 {
         (self.eeprom[addr / 4] >> (16 * (addr % 4))) as u16
     }
 
-    fn set_word(&mut self, addr: usize, data: u16) {
+    pub fn set_word(&mut self, addr: usize, data: u16) {
         let shift = 16 * (addr % 4);
         let entry = &mut self.eeprom[addr / 4];
         *entry = *entry & !(0xffff << shift) | u64::from(data) << shift;
