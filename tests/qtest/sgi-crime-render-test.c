@@ -9898,6 +9898,176 @@ static void test_ifb_wrap(void)
     qtest_quit(s);
 }
 
+/*
+ * Poll-site guards (crime repo software/renderer-poll-sites.md, df07f9a).
+ * They hold for this engine and for any engine idle only when done.
+ */
+static void poll_idle(QTestState *s)
+{
+    for (unsigned i = 0; i < 20; i++) {
+        uint32_t status = qtest_readl(s, STATUS);
+
+        g_assert_cmpuint((status >> 18) & 0x7f, <=, 64);
+        if ((status & (1U << 28)) && !((status >> 18) & 0x7f)) {
+            return;
+        }
+        qtest_clock_step(s, 1000 << i);
+    }
+    g_assert_not_reached();
+}
+
+static void poll_fill(QTestState *s)
+{
+    tile(s, 0, 0, 3);
+    qtest_memset(s, 0x30000, 0x5c, 12);
+    setup(s, 0x228, false);
+    qtest_writel(s, DE + 0xd0, 0x1234abcd);
+    qtest_writel(s, DE + 0x70, xy(1, 0));
+    qtest_writel(s, DE + 0x874, xy(1, 0));
+}
+
+/* Idle means done: once status polls idle, the work is in memory. */
+static void test_poll_sites_no_stale_idle(void)
+{
+    uint8_t pattern[EVIDENCE_CHUNK];
+    QTestState *s = start();
+
+    poll_fill(s);
+    poll_idle(s);
+    g_assert_cmphex(qtest_readl(s, 0x30004), ==, 0x1234abcd);
+
+    /* The GL library's flush: a zero store, then an unbounded status poll. */
+    g_assert_cmpint(memtx_writel(s, DE + 0x1f8, 0), ==, MEMTX_OK);
+    poll_idle(s);
+
+    linear_identity(s, LINEAR_A, EVIDENCE_A);
+    linear_identity(s, LINEAR_B, EVIDENCE_B);
+    qtest_memset(s, EVIDENCE_A, 0x77, EVIDENCE_CHUNK);
+    linear_clear(s, EVIDENCE_A, EVIDENCE_CHUNK, 0, true);
+    poll_idle(s);
+    g_assert_cmphex(qtest_readl(s, EVIDENCE_A), ==, 0);
+
+    memset(pattern, 0x6b, sizeof(pattern));
+    qtest_memwrite(s, EVIDENCE_A, pattern, sizeof(pattern));
+    qtest_writel(s, MTE, 0x897);
+    qtest_writel(s, MTE + 0x20, EVIDENCE_A);
+    qtest_writel(s, MTE + 0x28, EVIDENCE_A + EVIDENCE_CHUNK - 1);
+    qtest_writel(s, MTE + 0x40, 1);
+    qtest_writel(s, MTE + 0x30, EVIDENCE_B);
+    g_assert_cmpint(memtx_writel(s, MTE + 0x838,
+                                 EVIDENCE_B + EVIDENCE_CHUNK - 1),
+                    ==, MEMTX_OK);
+    poll_idle(s);
+    g_assert_cmphex(qtest_readl(s, EVIDENCE_B), ==, 0x6b6b6b6b);
+    qtest_quit(s);
+}
+
+/* The level never exceeds 64 and is zero whenever status reads idle. */
+static void test_poll_sites_level_bounded(void)
+{
+    QTestState *s = start();
+
+    for (unsigned n = 0; n < 3 * 64 + 5; n++) {
+        uint32_t status;
+
+        if (n == 0) {
+            poll_fill(s);
+        } else {
+            ifb_varied_write(s, n);
+        }
+        status = qtest_readl(s, STATUS);
+        g_assert_cmpuint((status >> 18) & 0x7f, <=, 64);
+        if (status & (1U << 28)) {
+            g_assert_cmpuint((status >> 18) & 0x7f, ==, 0);
+        }
+    }
+    poll_idle(s);
+    qtest_quit(s);
+}
+
+/* Write pointer counts stores; entries from start to write match ring RAM. */
+static void test_poll_sites_ring_pointers(void)
+{
+    QTestState *s = start();
+
+    for (unsigned n = 0; n < 150; n++) {
+        unsigned write = (n + 1) % 64;
+        uint32_t status;
+
+        qtest_writel(s, DE + 0xd0, 0x11000000U + n);
+        status = qtest_readl(s, STATUS);
+        g_assert_cmpuint((status >> 6) & 63, ==, write);
+        for (unsigned i = status & 63; i != write; i = (i + 1) % 64) {
+            unsigned store = n - (n % 64 + 64 - i) % 64;
+
+            ifb_entry(s, i, 0x121a00000000ULL,
+                      (uint64_t)(0x11000000U + store) << 32);
+        }
+    }
+    qtest_quit(s);
+}
+
+/* Small work reaches neither threshold: causes 25 and 26 stay clear. */
+static void test_poll_sites_no_interrupt(void)
+{
+    QTestState *s = start();
+
+    qtest_irq_intercept_out_named(s, "/machine/peripheral/crime", "cpu-ip");
+    qtest_writeq(s, CRIME + 0x18, 3U << 25);
+    poll_fill(s);
+    linear_identity(s, LINEAR_A, EVIDENCE_A);
+    linear_clear(s, EVIDENCE_A, EVIDENCE_CHUNK, 0, true);
+    for (unsigned n = 0; n < 200; n++) {
+        ifb_varied_write(s, n);
+        poll_idle(s);
+        g_assert_cmphex(qtest_readq(s, CRIME + 0x10) & (3U << 25), ==, 0);
+        g_assert_cmphex(qtest_readq(s, CRIME + 0x28) & (3U << 25), ==, 0);
+        triangle_irq_levels(s, 0);
+    }
+    qtest_quit(s);
+}
+
+/* Boot zeroing never waits: a chunk lands before the next CPU access. */
+static void test_poll_sites_mte_order(void)
+{
+    uint8_t expected[EVIDENCE_CHUNK], pattern[EVIDENCE_CHUNK];
+    QTestState *s = start();
+
+    qtest_memset(s, EVIDENCE_A, 0x77, 2 * EVIDENCE_CHUNK);
+    linear_identity(s, LINEAR_A, EVIDENCE_A);
+    linear_clear(s, EVIDENCE_A, EVIDENCE_CHUNK, 0, true);
+    g_assert_cmphex(qtest_readl(s, EVIDENCE_A + 0x100), ==, 0);
+    qtest_writel(s, EVIDENCE_A + 0x100, 0xdeadbeef);
+    linear_identity(s, LINEAR_A, EVIDENCE_B);
+    linear_clear(s, EVIDENCE_B, EVIDENCE_CHUNK, 0, true);
+    g_assert_cmphex(qtest_readl(s, EVIDENCE_A + 0x100), ==, 0xdeadbeef);
+    memset(expected, 0, sizeof(expected));
+    assert_bytes(s, EVIDENCE_B, expected, sizeof(expected));
+    stl_be_p(expected + 0x100, 0xdeadbeef);
+    assert_bytes(s, EVIDENCE_A, expected, sizeof(expected));
+
+    /* A copy is complete at once, and a store after it is not overwritten. */
+    for (unsigned i = 0; i < sizeof(pattern); i++) {
+        pattern[i] = i * 7 ^ i >> 9;
+    }
+    linear_identity(s, LINEAR_A, EVIDENCE_A);
+    linear_identity(s, LINEAR_B, EVIDENCE_B);
+    qtest_memwrite(s, EVIDENCE_A, pattern, sizeof(pattern));
+    qtest_writel(s, MTE, 0x897);
+    qtest_writel(s, MTE + 0x20, EVIDENCE_A);
+    qtest_writel(s, MTE + 0x28, EVIDENCE_A + EVIDENCE_CHUNK - 1);
+    qtest_writel(s, MTE + 0x40, 1);
+    qtest_writel(s, MTE + 0x30, EVIDENCE_B);
+    g_assert_cmpint(memtx_writel(s, MTE + 0x838,
+                                 EVIDENCE_B + EVIDENCE_CHUNK - 1),
+                    ==, MEMTX_OK);
+    assert_bytes(s, EVIDENCE_B, pattern, sizeof(pattern));
+    qtest_writeb(s, EVIDENCE_B + 0x40, 0xa5);
+    pattern[0x40] = 0xa5;
+    assert_bytes(s, EVIDENCE_B, pattern, sizeof(pattern));
+    qtest_quit(s);
+}
+
 static void ifb_refusal(QTestState *s, const Shape *c, const char *path,
                         uint64_t address, unsigned size, bool write)
 {
@@ -23260,6 +23430,16 @@ int main(int argc, char **argv)
     add_case("sgi/crime/render/ifb/wrap", test_ifb_wrap);
     add_case("sgi/crime/render/ifb/status-bank-zero",
              test_ifb_status_bank_zero);
+    add_case("sgi/crime/render/poll-sites/no-stale-idle",
+             test_poll_sites_no_stale_idle);
+    add_case("sgi/crime/render/poll-sites/level-bounded",
+             test_poll_sites_level_bounded);
+    add_case("sgi/crime/render/poll-sites/ring-pointers",
+             test_poll_sites_ring_pointers);
+    add_case("sgi/crime/render/poll-sites/no-interrupt",
+             test_poll_sites_no_interrupt);
+    add_case("sgi/crime/render/poll-sites/mte-order",
+             test_poll_sites_mte_order);
     add_case("sgi/crime/render/driver-evidence/linear-identity",
              test_evidence_linear_identity);
     add_case("sgi/crime/render/driver-evidence/mte-block-copy",
