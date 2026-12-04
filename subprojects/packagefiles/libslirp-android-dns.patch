@@ -1,0 +1,491 @@
+Changes in this patch use each modified libslirp file's existing license.
+New files are BSD-3-Clause. Existing copyright and license notices are
+preserved.
+
+From: origami QEMU Android port
+Subject: [PATCH] slirp: answer guest DNS through the Android resolver
+
+Android apps have no /etc/resolv.conf, so a guest query to the virtual
+nameserver found no upstream. Where the NDK has android_res_nsend (API
+29), send the guest's UDP query through the system resolver, which
+follows the device's network, VPN and Private DNS, and answer SERVFAIL
+when it fails, is refused or takes more than five seconds. A query that
+finds all 32 slots busy gets SERVFAIL too. Other hosts build none of
+this.
+
+The poll hooks are in slirp_pollfds_fill and slirp_pollfds_poll as
+libslirp 4.8.0 has them. QEMU's net/slirp.c maps slirp_pollfds_fill_socket
+onto slirp_pollfds_fill with a define before libslirp 4.9, so a 4.9 or
+later wrap needs the hooks revisited.
+
+diff --git a/meson.build b/meson.build
+--- a/meson.build
++++ b/meson.build
+@@ -83,6 +83,14 @@ add_project_arguments(cc.get_supported_arguments('-Wmissing-prototypes', '-Wstri
+ 
+ platform_deps = []
+ 
++android_dns = false
++libandroid = cc.find_library('android', required: false)
++if libandroid.found() and cc.has_function('android_res_nsend',
++    prefix: '#include <android/multinetwork.h>', dependencies: libandroid)
++  android_dns = true
++  platform_deps += libandroid
++endif
++
+ if host_system == 'windows'
+   platform_deps += [
+     cc.find_library('ws2_32'),
+@@ -103,6 +111,10 @@ cargs = [
+   '-DBUILDING_LIBSLIRP',
+ ]
+ 
++if android_dns
++  cargs += [ '-DSLIRP_ANDROID_DNS' ]
++endif
++
+ if cc.check_header('valgrind/valgrind.h')
+   cargs += [ '-DHAVE_VALGRIND=1' ]
+ endif
+@@ -148,6 +160,10 @@ if cc.has_link_argument(vflag_test)
+   vflag += vflag_test
+ endif
+ 
++if android_dns
++  sources += 'src/android_dns.c'
++endif
++
+ if fuzzer_build
+   cargs += '-fsanitize-coverage=edge,indirect-calls,trace-cmp'
+   cargs += '-fsanitize=fuzzer-no-link,address'
+@@ -233,6 +249,18 @@ bootptest = executable('bootptest', 'test/bootptest.c',
+ 
+ test('bootp', bootptest)
+ 
++if android_dns
++  android_dns_test = executable('androiddnstest', 'test/androiddnstest.c',
++    link_with: [lib],
++    c_args : cargs,
++    link_args : vflag,
++    include_directories: ['src'],
++    dependencies: [glib_dep, platform_deps]
++  )
++
++  test('android-dns', android_dns_test)
++endif
++
+ if install_devel
+   install_headers(['src/libslirp.h'], subdir : 'slirp')
+ 
+diff --git a/src/android_dns.c b/src/android_dns.c
+new file mode 100644
+--- /dev/null
++++ b/src/android_dns.c
+@@ -0,0 +1,163 @@
++/* SPDX-License-Identifier: BSD-3-Clause */
++/*
++ * Guest DNS over the NDK resolver: an Android app has no /etc/resolv.conf,
++ * and the system resolver follows the device's network, VPN and Private DNS.
++ */
++#include "slirp.h"
++
++#ifdef SLIRP_ANDROID_DNS
++#include <android/multinetwork.h>
++
++#define DNS_HEADER 12
++#define DNS_MAX 4096
++#define DNS_SLOTS 32
++#define DNS_TIMEOUT_US (5 * G_USEC_PER_SEC)
++
++struct dns_query {
++    int fd; /* -1 when free */
++    int poll_index;
++    gint64 deadline;
++    struct sockaddr_in guest;
++    uint16_t length;
++    uint8_t packet[DNS_MAX];
++};
++
++struct android_dns {
++    struct dns_query query[DNS_SLOTS];
++};
++
++void android_dns_cleanup(Slirp *slirp)
++{
++    struct android_dns *dns = slirp->android_dns;
++
++    for (int i = 0; dns && i < DNS_SLOTS; i++) {
++        if (dns->query[i].fd >= 0) {
++            android_res_cancel(dns->query[i].fd);
++        }
++    }
++    g_free(dns);
++}
++
++static void reply(Slirp *slirp, struct dns_query *q,
++                  const uint8_t *packet, int length)
++{
++    struct sockaddr_in src = {
++        .sin_family = AF_INET,
++        .sin_port = htons(53),
++        .sin_addr = slirp->vnameserver_addr,
++    };
++    struct mbuf *m = m_get(slirp);
++
++    if (!m) {
++        return;
++    }
++    m->m_data += IF_MAXLINKHDR + sizeof(struct udpiphdr);
++    if (length > M_FREEROOM(m)) {
++        m_inc(m, (m->m_data - m->m_dat) + length + 1);
++    }
++    memcpy(m->m_data, packet, length);
++    m->m_len = length;
++    udp_output(NULL, m, &src, &q->guest, 0);
++}
++
++/* The guest's retry timer is longer than a refusal, so answer SERVFAIL. */
++static void servfail(Slirp *slirp, struct dns_query *q)
++{
++    uint8_t packet[DNS_MAX];
++
++    memcpy(packet, q->packet, q->length);
++    packet[2] |= 0x80;
++    packet[3] = (packet[3] & 0xf0) | 2;
++    reply(slirp, q, packet, q->length);
++}
++
++void android_dns_input(Slirp *slirp, const struct sockaddr_in *guest,
++                       const uint8_t *packet, int length)
++{
++    struct android_dns *dns = slirp->android_dns;
++    struct dns_query *q = NULL;
++    struct dns_query refused = { .guest = *guest, .length = length };
++    int fd;
++
++    if (length < DNS_HEADER || length > DNS_MAX || (packet[2] & 0x80)) {
++        return;
++    }
++    memcpy(refused.packet, packet, length);
++    if (!dns) {
++        dns = slirp->android_dns = g_new0(struct android_dns, 1);
++        for (int i = 0; i < DNS_SLOTS; i++) {
++            dns->query[i].fd = -1;
++        }
++    }
++    for (int i = 0; i < DNS_SLOTS && !q; i++) {
++        if (dns->query[i].fd < 0) {
++            q = &dns->query[i];
++        }
++    }
++    fd = q ? android_res_nsend(NETWORK_UNSPECIFIED, packet, length, 0) : -1;
++    if (fd < 0) {
++        /* No free slot, or the resolver refused the query. */
++        servfail(slirp, &refused);
++        return;
++    }
++    q->fd = fd;
++    q->poll_index = -1;
++    q->deadline = g_get_monotonic_time() + DNS_TIMEOUT_US;
++    q->guest = *guest;
++    q->length = length;
++    memcpy(q->packet, packet, length);
++}
++
++void android_dns_poll_fill(Slirp *slirp, uint32_t *timeout,
++                           SlirpAddPollCb add_poll, void *opaque)
++{
++    struct android_dns *dns = slirp->android_dns;
++    gint64 now = g_get_monotonic_time();
++
++    for (int i = 0; dns && i < DNS_SLOTS; i++) {
++        struct dns_query *q = &dns->query[i];
++
++        if (q->fd >= 0) {
++            *timeout = MIN(*timeout, MAX(0, q->deadline - now + 999) / 1000);
++            q->poll_index = add_poll(q->fd, SLIRP_POLL_IN | SLIRP_POLL_ERR |
++                                     SLIRP_POLL_HUP, opaque);
++        }
++    }
++}
++
++void android_dns_poll_dispatch(Slirp *slirp, int select_error,
++                               SlirpGetREventsCb get_revents, void *opaque)
++{
++    struct android_dns *dns = slirp->android_dns;
++    gint64 now = g_get_monotonic_time();
++
++    for (int i = 0; dns && i < DNS_SLOTS; i++) {
++        struct dns_query *q = &dns->query[i];
++        uint8_t answer[DNS_MAX];
++        int rcode, n, events;
++
++        if (q->fd < 0) {
++            continue;
++        }
++        events = select_error || q->poll_index < 0 ? 0 :
++                 get_revents(q->poll_index, opaque);
++        q->poll_index = -1;
++        if (!events && now < q->deadline) {
++            continue;
++        }
++        if (!events) {
++            android_res_cancel(q->fd);
++            servfail(slirp, q);
++        } else {
++            /* nresult closes the descriptor */
++            n = android_res_nresult(q->fd, &rcode, answer, sizeof(answer));
++            if (n >= DNS_HEADER && !memcmp(answer, q->packet, 2)) {
++                reply(slirp, q, answer, n);
++            } else {
++                servfail(slirp, q);
++            }
++        }
++        q->fd = -1;
++    }
++}
++#endif
+diff --git a/src/slirp.c b/src/slirp.c
+--- a/src/slirp.c
++++ b/src/slirp.c
+@@ -741,6 +741,7 @@ void slirp_cleanup(Slirp *slirp)
+         g_free(e);
+     }
+ 
++    android_dns_cleanup(slirp);
+     ip_cleanup(slirp);
+     ip6_cleanup(slirp);
+     m_cleanup(slirp);
+@@ -927,6 +928,7 @@ void slirp_pollfds_fill(Slirp *slirp, uint32_t *timeout,
+         }
+     }
+ 
++    android_dns_poll_fill(slirp, timeout, add_poll, opaque);
+     slirp_update_timeout(slirp, timeout);
+ }
+ 
+@@ -953,6 +955,8 @@ void slirp_pollfds_poll(Slirp *slirp, int select_error,
+         slirp->last_slowtimo = curtime;
+     }
+ 
++    android_dns_poll_dispatch(slirp, select_error, get_revents, opaque);
++
+     /*
+      * Check sockets
+      */
+diff --git a/src/slirp.h b/src/slirp.h
+--- a/src/slirp.h
++++ b/src/slirp.h
+@@ -58,6 +58,20 @@
+ #include "bootp.h"
+ #include "tftp.h"
+ 
++#ifdef SLIRP_ANDROID_DNS
++void android_dns_cleanup(Slirp *slirp);
++void android_dns_input(Slirp *slirp, const struct sockaddr_in *guest,
++                       const uint8_t *packet, int length);
++void android_dns_poll_fill(Slirp *slirp, uint32_t *timeout,
++                           SlirpAddPollCb add_poll, void *opaque);
++void android_dns_poll_dispatch(Slirp *slirp, int select_error,
++                               SlirpGetREventsCb get_revents, void *opaque);
++#else
++#define android_dns_cleanup(slirp) ((void)0)
++#define android_dns_poll_fill(slirp, timeout, add_poll, opaque) ((void)0)
++#define android_dns_poll_dispatch(slirp, err, get_revents, opaque) ((void)0)
++#endif
++
+ #define ARPOP_REQUEST 1 /* ARP request */
+ #define ARPOP_REPLY 2 /* ARP reply   */
+ 
+@@ -144,6 +158,7 @@ struct Slirp {
+     struct in6_addr vhost_addr6;
+     bool disable_dhcp; /* slirp will not reply to any DHCP requests */
+     struct in_addr vdhcp_startaddr;
++    struct android_dns *android_dns;
+     struct in_addr vnameserver_addr;
+     struct in6_addr vnameserver_addr6;
+ 
+diff --git a/src/udp.c b/src/udp.c
+--- a/src/udp.c
++++ b/src/udp.c
+@@ -167,6 +167,16 @@ void udp_input(register struct mbuf *m, int iphlen)
+         goto bad;
+     }
+ 
++#ifdef SLIRP_ANDROID_DNS
++    if (!slirp->disable_dns &&
++        ip->ip_dst.s_addr == slirp->vnameserver_addr.s_addr &&
++        uh->uh_dport == htons(53)) {
++        android_dns_input(slirp, lhost4, (const uint8_t *)(uh + 1),
++                          len - (int)sizeof(*uh));
++        goto bad;
++    }
++#endif
++
+     /*
+      * Locate pcb for datagram.
+      */
+diff --git a/test/androiddnstest.c b/test/androiddnstest.c
+new file mode 100644
+--- /dev/null
++++ b/test/androiddnstest.c
+@@ -0,0 +1,159 @@
++/* SPDX-License-Identifier: BSD-3-Clause */
++
++/*
++ * This test sends guest DNS queries to the virtual nameserver and checks that
++ * a reply for each comes back through the NDK resolver, and that the queries
++ * past the 32 it can hold are answered SERVFAIL at once. A device with no
++ * network answers SERVFAIL for the rest, so the test needs no connectivity.
++ */
++
++#include <assert.h>
++#include <poll.h>
++#include <stdint.h>
++#include <string.h>
++
++#include <glib.h>
++
++#include "slirp.h"
++
++#define QUERIES 40
++#define FIRST_ID 0x1000
++
++/* The reply to each query, by id: 0 none yet, else 1 plus its rcode. */
++static uint8_t answered[QUERIES];
++static unsigned n_answered;
++
++static slirp_ssize_t send_packet(const void *buf, size_t len, void *opaque)
++{
++    const uint8_t *frame = buf;
++    const struct udphdr *uh = (const void *)(frame + ETH_HLEN +
++                                              sizeof(struct ip));
++    const uint8_t *dns = (const uint8_t *)(uh + 1);
++
++    /* ARP requests for the guest are ignored; only a UDP reply is kept. */
++    if (len > ETH_HLEN + sizeof(struct udpiphdr) + 12 &&
++        frame[12] == 0x08 && frame[13] == 0x00) {
++        unsigned id = dns[0] << 8 | dns[1];
++
++        assert(ntohs(uh->uh_sport) == 53 && ntohs(uh->uh_dport) == 9053);
++        assert(dns[2] & 0x80);
++        assert(id >= FIRST_ID && id < FIRST_ID + QUERIES);
++        assert(!answered[id - FIRST_ID]);
++        answered[id - FIRST_ID] = 1 + (dns[3] & 0xf);
++        n_answered++;
++    }
++    return len;
++}
++
++static int64_t clock_get_ns(void *opaque)
++{
++    return g_get_monotonic_time() * 1000;
++}
++
++static struct pollfd fds[64];
++static unsigned nfds;
++
++static int add_poll(int fd, int events, void *opaque)
++{
++    int flags = 0;
++
++    assert(nfds < G_N_ELEMENTS(fds));
++    flags |= events & SLIRP_POLL_IN ? POLLIN : 0;
++    flags |= events & SLIRP_POLL_OUT ? POLLOUT : 0;
++    fds[nfds] = (struct pollfd){ .fd = fd, .events = flags };
++    return nfds++;
++}
++
++static int get_revents(int idx, void *opaque)
++{
++    int r = fds[idx].revents, events = 0;
++
++    events |= r & POLLIN ? SLIRP_POLL_IN : 0;
++    events |= r & POLLOUT ? SLIRP_POLL_OUT : 0;
++    events |= r & POLLERR ? SLIRP_POLL_ERR : 0;
++    events |= r & POLLHUP ? SLIRP_POLL_HUP : 0;
++    return events;
++}
++
++/* An ARP reply teaching slirp the guest's address. */
++static const uint8_t arp[] = {
++    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x52, 0x54, 0, 0x12, 0x34, 0x56,
++    0x08, 0x06,
++    0, 1, 8, 0, 6, 4, 0, 2,
++    0x52, 0x54, 0, 0x12, 0x34, 0x56, 10, 0, 2, 15,
++    0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
++};
++
++/* A query for example.com, type A, recursion desired; the id is filled in. */
++static const uint8_t query[] = {
++    0, 0, 0x01, 0x00, 0, 1, 0, 0, 0, 0, 0, 0,
++    7, 'e', 'x', 'a', 'm', 'p', 'l', 'e', 3, 'c', 'o', 'm', 0, 0, 1, 0, 1,
++};
++
++/* 10.0.2.15:9053 to 10.0.2.3:53 */
++static size_t build_query(uint8_t *frame, unsigned id)
++{
++    uint8_t *ip = frame + ETH_HLEN;
++    size_t total = sizeof(struct ip) + sizeof(struct udphdr) + sizeof(query);
++    uint32_t sum = 0;
++
++    memcpy(frame, (uint8_t[]){ 0x52, 0x55, 10, 0, 2, 2, 0x52, 0x54, 0, 0x12,
++                               0x34, 0x56, 0x08, 0x00 }, ETH_HLEN);
++    memcpy(ip, (uint8_t[]){ 0x45, 0, total >> 8, total, 0, 0, 0, 0, 64, 17,
++                            0, 0, 10, 0, 2, 15, 10, 0, 2, 3 }, 20);
++    for (int i = 0; i < 20; i += 2) {
++        sum += ip[i] << 8 | ip[i + 1];
++    }
++    sum = (sum & 0xffff) + (sum >> 16);
++    sum = ~((sum & 0xffff) + (sum >> 16));
++    ip[10] = sum >> 8;
++    ip[11] = sum;
++    memcpy(ip + 20, (uint8_t[]){ 0x23, 0x5d, 0, 53, 0,
++                                 sizeof(struct udphdr) + sizeof(query), 0, 0 },
++           8);
++    memcpy(ip + 28, query, sizeof(query));
++    ip[28] = id >> 8;
++    ip[29] = id;
++    return ETH_HLEN + total;
++}
++
++int main(void)
++{
++    SlirpConfig config = {
++        .version = SLIRP_CONFIG_VERSION_MAX,
++        .in_enabled = true,
++        .vnetwork.s_addr = htonl(0x0a000200),
++        .vnetmask.s_addr = htonl(0xffffff00),
++        .vhost.s_addr = htonl(0x0a000202),
++        .vnameserver.s_addr = htonl(0x0a000203),
++        .vdhcp_start.s_addr = htonl(0x0a00020f),
++    };
++    SlirpCb callbacks = {
++        .send_packet = send_packet,
++        .clock_get_ns = clock_get_ns,
++    };
++    Slirp *slirp = slirp_new(&config, &callbacks, NULL);
++    uint8_t frame[128];
++    gint64 end = g_get_monotonic_time() + 15 * G_USEC_PER_SEC;
++
++    slirp_input(slirp, arp, sizeof(arp));
++    for (unsigned i = 0; i < QUERIES; i++) {
++        slirp_input(slirp, frame, build_query(frame, FIRST_ID + i));
++    }
++    /* Nothing has been polled: only a refused query has an answer. */
++    assert(n_answered >= QUERIES - 32);
++    for (unsigned i = 32; i < QUERIES; i++) {
++        assert(answered[i] == 1 + 2);
++    }
++    while (n_answered < QUERIES && g_get_monotonic_time() < end) {
++        uint32_t timeout = 1000;
++
++        nfds = 0;
++        slirp_pollfds_fill(slirp, &timeout, add_poll, NULL);
++        poll(fds, nfds, timeout);
++        slirp_pollfds_poll(slirp, 0, get_revents, NULL);
++    }
++    assert(n_answered == QUERIES);
++    slirp_cleanup(slirp);
++    return 0;
++}
