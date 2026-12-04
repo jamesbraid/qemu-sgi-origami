@@ -1401,6 +1401,47 @@ static void test_round_trip(const void *data)
     rt_plan_free(plan);
 }
 
+/*
+ * A page re-dirtied after it was sent, in a RAM block that follows a smaller
+ * one: TCG's TLB reset must name the block by address, not by its offset.
+ */
+#define REDIRTY_ARGS "-accel tcg -M octane -m 128M -cpu R10000 -vga none " \
+                     "-bios %s -S"
+
+static void test_redirty_after_send(void)
+{
+    g_autoptr(GError) error = NULL;
+    g_autofree char *dir = g_dir_make_tmp("sgi-redirty-XXXXXX", &error);
+    g_autofree char *uri = g_strdup_printf("unix:%s/migrate.sock", dir);
+    g_autofree char *prom = rt_erased_prom(4);
+    const uint64_t addr = 0x1000;   /* the low alias of main memory */
+    QTestState *from, *to;
+
+    g_assert_no_error(error);
+    from = qtest_initf(REDIRTY_ARGS, prom);
+    to = qtest_initf(REDIRTY_ARGS " -incoming defer", prom);
+    qtest_qmp_assert_success(from, "{ 'execute': 'migrate-set-capabilities',"
+        " 'arguments': { 'capabilities': [ { 'capability':"
+        " 'pause-before-switchover', 'state': true } ] } }");
+    qtest_qmp_assert_success(to, "{ 'execute': 'migrate-incoming',"
+                             " 'arguments': { 'uri': %s } }", uri);
+    qtest_qmp_assert_success(from, "{ 'execute': 'migrate',"
+                             " 'arguments': { 'uri': %s } }", uri);
+    sgi_wait_migration(from, "pre-switchover");
+    /* Every page has gone over once; this store must be sent again. */
+    qtest_writel(from, addr, 0xfeedbeef);
+    qtest_qmp_assert_success(from, "{ 'execute': 'migrate-continue',"
+                             " 'arguments': { 'state': 'pre-switchover' } }");
+    sgi_wait_migration(from, "completed");
+    sgi_wait_migration(to, "completed");
+    g_assert_cmphex(qtest_readl(to, addr), ==, 0xfeedbeef);
+
+    qtest_quit(to);
+    qtest_quit(from);
+    unlink(prom);
+    g_rmdir(dir);
+}
+
 int main(int argc, char **argv)
 {
     O2ProductTest o2 = { 0 };
@@ -1441,6 +1482,10 @@ int main(int argc, char **argv)
         }
         path = g_strdup_printf("sgi/migration-round-trip/%s", m->name);
         qtest_add_data_func(path, m, test_round_trip);
+    }
+    if (qtest_has_machine("octane")) {
+        qtest_add_func("sgi/migration-round-trip/octane-redirty-after-send",
+                       test_redirty_after_send);
     }
     result = g_test_run();
     o2_product_cleanup(&o2);
