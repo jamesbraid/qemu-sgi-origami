@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 # Build the SGI release archives for Linux, Windows and macOS with
-# packaging/sgi-package.py, and publish them as a GitHub Release.
+# packaging/sgi-package.py, and for Android with packaging/android-build.py,
+# and publish them as a GitHub Release.
 #
 # This runs on github.com only, which holds the public mirror. Forgejo reads
 # this directory too, so every job carries the same guard as the other
@@ -372,11 +373,64 @@ jobs:
           path: build-package/dist/*
           if-no-files-found: error
 
+  android-arm64:
+    name: Build Android arm64 archive
+    if: ${{ github.server_url == 'https://github.com' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      # r28c, from dl.google.com. This is the SHA-256 of the zip whose SHA-1,
+      # a7b54a5d..., is the one Google publishes; Google lists no SHA-256.
+      NDK_SHA256: dfb20d396df28ca02a8c708314b814a4d961dc9074f9a161932746f815aa552f
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+      - name: fetch the NDK
+        run: |
+          set -eu
+          curl -fsSL -o "$RUNNER_TEMP/ndk.zip" \
+              https://dl.google.com/android/repository/android-ndk-r28c-linux.zip
+          echo "$NDK_SHA256  $RUNNER_TEMP/ndk.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/ndk.zip" -d "$RUNNER_TEMP"
+      - name: cache vcpkg binaries
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ${{ runner.temp }}/android-work/binary-cache
+          key: vcpkg-android-arm64-${{ hashFiles('packaging/vcpkg-commit', 'packaging/android-build.py', 'packaging/debian-bookworm.docker') }}
+      - name: build the packaging image
+        run: docker build -t sgi-package -f packaging/debian-bookworm.docker packaging
+      - name: build the archive
+        run: |
+          mkdir -p "$RUNNER_TEMP/android-work" build-package/dist
+          docker run --rm -e RELEASE_TAG -v "$PWD":/src \
+              -v "$RUNNER_TEMP/android-ndk-r28c":/ndk:ro \
+              -v "$RUNNER_TEMP/android-work":/work -w /src sgi-package sh -ec '
+            git config --global --add safe.directory /src
+            python3 packaging/android-build.py --ndk /ndk --work-dir /work \
+                --arch arm64 --revision "$(git rev-parse HEAD)" \
+                --output-dir /src/build-package/dist ${RELEASE_TAG:+--tag "$RELEASE_TAG"}
+          ' sh
+      - name: the archive holds Android programs
+        run: |
+          set -eu
+          mkdir unpacked
+          tar -xzf build-package/dist/*android-arm64.tar.gz -C unpacked
+          for p in qemu-system-mips64 qemu-img qemu-sgi-machine-init; do
+            file unpacked/bin/$p | tee /dev/stderr | grep -q 'ARM aarch64'
+          done
+          ls unpacked/licenses unpacked/lib
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: archive-android-arm64
+          path: build-package/dist/*
+          if-no-files-found: error
+
   publish:
     name: Publish GitHub release
     # A tag push only. The other triggers stop after the builds.
     if: ${{ github.server_url == 'https://github.com' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/sgi-origami-') }}
-    needs: [linux, windows, windows-arm64, macos]
+    needs: [linux, windows, windows-arm64, macos, android-arm64]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
