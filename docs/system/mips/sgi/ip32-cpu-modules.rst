@@ -243,11 +243,23 @@ by the ``o2`` machine. The test column names cases in
        HI and LO alone
      - *established*
      - ``multiply``
-   * - WAIT stops the CPU until an enabled interrupt is pending. The model
-       wakes only on an interrupt it could take (IE set, IM bit set, EXL and
-       ERL clear), where the data sheet says WAIT itself enables interrupts
-     - *established* for WAIT, *approximation* for the wake rule
-     - ``wait``
+   * - WAIT stops the CPU until an interrupt is pending. With IE set, EXL
+       and ERL clear and the line's IM bit set, the interrupt is taken. With
+       IE clear and the IM bit set, the CPU resumes at the next instruction
+       and takes nothing, so a guest can idle with interrupts off. A line
+       whose IM bit is clear leaves it halted
+     - *established* for WAIT and that an interrupt ends it (the data sheet
+       says WAIT enables interrupts and lists the pins and the timer as
+       exits, pages 11 and 12). The wake with IE clear is *inferred* from
+       that text and is a *software expectation* of OpenBSD, whose
+       ``cpu_idle_cycle_rm7k`` clears IE before WAIT and is selected for the
+       R4600, R4700, R5000, RM52X0 and RM7000 (``sys/arch/mips64/mips64/cpu.c``
+       line 400; its errata comment in ``context.S`` groups the R5000 with
+       the RM52xx and RM7xxx). That the CPU resumes without taking the
+       interrupt is *inferred*: the data sheet's "enables interrupts" could
+       also mean the exception is taken. Honouring IM is an *approximation*:
+       the data sheet does not say whether a masked line also ends standby
+     - ``wait``, ``wait-ie-clear``, ``wait-im-clear``
    * - Status bits 24 and 23 (cache locking) and Cause bit 23 (dedicated
        vector) read zero and have no effect. A write that sets one logs an
        unimplemented-access line. The interrupt vector stays at offset
@@ -279,6 +291,11 @@ by the ``o2`` machine. The test column names cases in
 The R5000 definition shares the MUL and WAIT implementation, so both execute on
 the R5000 model too and are not RM5271 differences in the model, although the
 RM5271 data sheet lists MUL as a difference from the baseline instruction set.
+The R5000 has the same wake rules (``/r5000/wait-ie-clear`` and
+``/r5000/wait-im-clear``). They are *inferred* there: no R5000 document held
+describes WAIT, and the NEC VR5000 manual (chapter 18, page 303) gives the same
+exits. Linux idles an R5000 with the IE-enabled ``r4k_wait``, so it is no
+evidence for the IE-clear wake on this part.
 Only MAD and MADU are Reserved Instruction on the R5000 model. WAIT is a
 coprocessor 0 instruction, so outside kernel mode it needs Status.CU0, which
 no test exercises.
@@ -597,10 +614,19 @@ rows below carry the rating of what the model does, not of the part.
        RM7000), and the data sheet gives the names without encodings
      - ``/rm7000a/mad-madu``
    * - MUL executes. WAIT executes without a trap and stays halted until an
-       NMI or reset
-     - *established* that both exist. The data sheet also wakes WAIT on an
-       interrupt (INT[9:0]*, timer, Reset*), which no test covers
-     - ``/rm7000a/mul``, ``/rm7000a/wait`` (interrupts masked)
+       interrupt, NMI or reset. An interrupt line whose IM bit is set resumes
+       it at the next instruction even with IE clear, taking no exception. A
+       line whose IM bit is clear leaves it halted
+     - *established* that both exist and that INT[9:0]*, NMI*, the timer and
+       the resets end standby (data sheet section 4.36, page 42). The wake
+       with IE clear is *inferred* (the section lists no Status condition)
+       and a *software expectation* of OpenBSD (``cpu_idle_cycle_rm7k``) and
+       Linux (``rm7k_wait_irqoff``, which runs with IE already off in its
+       caller). That the CPU resumes without taking the interrupt is
+       *inferred*, as for the RM5271. Honouring IM is an *approximation*:
+       the data sheet does not say whether a masked line also ends standby
+     - ``/rm7000a/mul``, ``/rm7000a/wait`` (interrupts and IM clear, only an
+       NMI wakes), ``/rm7000a/wait-ie-clear``, ``/rm7000a/wait-im-clear``
    * - CACHE operations, including the secondary and tertiary codes in the
        evidence above, complete as no-ops. Index Load Tag returns no tag
        stored earlier

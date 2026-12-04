@@ -1390,6 +1390,72 @@ static void test_rm5271_wait(void)
     qtest_quit(qts);
 }
 
+/*
+ * WAIT with IE clear: a raised line whose IM bit is set ends it without
+ * taking the interrupt, as OpenBSD idles these parts. A line with its IM bit
+ * clear leaves it halted.
+ */
+static void wait_ie_clear(const char *cpu, uint32_t status, bool wakes)
+{
+    const char *fixture = "/machine/peripheral/reset-fixture";
+    QTestState *qts = start(cpu);
+    SgiWait wait;
+
+    emit(0x24080001);
+    emit(0xaf480040); /* reached: about to wait */
+    cp0_write(12, status); /* IE clear; kernel */
+    qtest_writel(qts, MAILBOX + 0xb0, 0);
+    emit(0x42000020); /* wait */
+    emit(0x24080002);
+    emit(0xaf480044); /* reached only after the wake-up */
+    emit(0x03e00008); /* jr ra */
+    emit(0);
+    submit(qts);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    sgi_wait_start(&wait, "WAIT entry with IE clear");
+    while (qtest_readl(qts, MAILBOX + 0x40) != 1) {
+        sgi_wait_pause(&wait, 1000);
+    }
+    /* Host time only bounds the check: a CPU that ignored WAIT runs on. */
+    g_usleep(G_USEC_PER_SEC);
+    g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x44), ==, 0);
+    qtest_set_irq_in(qts, fixture, "external-irq", 3, 1);
+    if (wakes) {
+        sgi_wait_start(&wait, "WAIT wake-up with IE clear");
+        while (!qtest_readl(qts, MAILBOX + 4)) {
+            sgi_wait_pause(&wait, 1000);
+        }
+        g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x44), ==, 2);
+    } else {
+        g_usleep(G_USEC_PER_SEC);
+        g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x44), ==, 0);
+    }
+    /* IE was clear throughout, so no handler ran. */
+    g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0xb0), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90), ==, 0);
+    qtest_quit(qts);
+}
+
+#define WAIT_STATUS_IM5 0x00402000 /* BEV, IM5 (Cause bit 13), IE clear */
+#define WAIT_STATUS_NO_IM 0x00400000 /* BEV, every IM bit clear, IE clear */
+
+static void test_wait_ie_clear(void)
+{
+    wait_ie_clear(FIXTURE, WAIT_STATUS_IM5, true);
+}
+
+/* The model still filters by IM: a masked line leaves WAIT halted. */
+static void test_wait_im_clear(void)
+{
+    wait_ie_clear(FIXTURE, WAIT_STATUS_NO_IM, false);
+}
+
+/* A model without the wake rule keeps its WAIT halted, as upstream does. */
+static void test_wait_ie_clear_unchanged(void)
+{
+    wait_ie_clear("4Kc", WAIT_STATUS_IM5, false);
+}
+
 /* Lock and vector bits read zero, are not acted on, and are logged. */
 static void test_rm5271_unmodelled_bits(void)
 {
@@ -1549,6 +1615,9 @@ int main(int argc, char **argv)
         qtest_add_func("/rm5271/multiply", test_rm5271_multiply);
         qtest_add_func("/rm5271/user-multiply", test_rm5271_user_multiply);
         qtest_add_func("/rm5271/wait", test_rm5271_wait);
+        add_shared("wait-ie-clear", test_wait_ie_clear);
+        add_shared("wait-im-clear", test_wait_im_clear);
+        qtest_add_func("/4kc/wait-ie-clear", test_wait_ie_clear_unchanged);
         qtest_add_func("/rm5271/unmodelled-bits",
                        test_rm5271_unmodelled_bits);
         for (unsigned int i = 0; i < 6; i++) {
