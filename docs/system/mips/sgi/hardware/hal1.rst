@@ -96,10 +96,13 @@ of each byte is *unknown* here:
 The PROM treats a value with bit 7 set as no audio and prints the low byte as
 the revision (*software expectation*, :src:`ip20-prom-4.0.5` address
 ``0xbfc01f5c``). Every published hinv of an R4000 or R4400 Indigo that lists
-audio shows revision 10, and one of an R3000 Indigo shows 3 (*observed*:
-Usenet posts named in the notes at chips ``cfd636fa``). Which board revisions
-return which value is *unknown*. The meaning of the bytes above is *unknown*
-here.
+audio shows revision 10 (*observed*, chips ``cfd636fa``), and one of an R3000
+Indigo shows 3 (*observed*, :src:`usenet-376577a2`). The R3000 Indigo's
+PROM loads the same DSP program, byte for byte, and neither board's IRIX
+driver reads the revision from the hardware, so software cannot tell 3 from 10
+(*software expectation*, :ref:`sgi-ip12-audio`). Revision 3 is *inferred* to
+be the first-assembly gate array and 10 the later one. The meaning of the
+bytes above is *unknown* here.
 
 .. _sgi-hal1-microcode-registers:
 

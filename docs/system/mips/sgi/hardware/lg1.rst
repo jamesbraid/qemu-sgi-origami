@@ -523,21 +523,48 @@ piece is *inferred*. The PROM sends a glyph's rows from the bottom up and
 NetBSD from the top down (*software expectation*, read from the rows they
 store).
 
-The IRIS GL library clears through these rows while a fill pattern is set,
-since ``clear`` is affected by the current polygon fill pattern (``clear(3G)``
-in the IRIX 6.2 manual pages; *software expectation*). The IRIX 6.2 ``bongo``
-demo, in its single-buffered phase (``AUX1`` ``0x2c2``), clears its 100 by 100
-window with 100 black rows of ``0x3004c5a9``, one word a row, where its
-double-buffered phase stores the ``0x3004c329`` block fill. Every fourth row's
-word is ``0x11111111``, ``0x22222222``, ``0x44444444`` or ``0x88888888`` and
-the rows between are zero: one pixel in sixteen is cleared, and the lattice
-takes one of 16 positions in turn, a new one each frame (*observed* in a model
-trace; no board was traced). The model leaves the other fifteen pixels as they
-were, as the command says (*inferred* for the chip), so the shapes of earlier
-frames pile up and the window fills with random colour and horizontal
-streaks. Whether a board does the same is *unknown*: it follows if ``bongo``
-sets a sparse pattern before ``clear``, which its disassembly would show, and a
-board running ``bongo`` would show directly.
+The IRIS GL ``clear`` is affected by the current polygon fill pattern, and
+pattern 0 is the solid default (``clear(3G)`` and ``defpattern(3G)`` in the
+IRIX 6.5 manual pages; *established*). The 6.5 Entry board's graphics library
+does this: it stores the solid block fill (``0x3004c329`` in RGB mode) only
+when the context has no pattern, which is pattern 0, an undefined index or
+a pattern of all ones. Otherwise it writes 0 to the GO alias to latch the
+rectangle, stores ``0x3004c5a9`` and writes one word to ``ZPATTERN`` for each
+row, entry ``y & 31`` of the pattern's 32-word table rotated left by the start
+x. It orders both x values and both y values first, so the rows step toward
+higher y (*software expectation*, newport ``dbe08b8``; the IRIX 6.2 library
+stores the same command words in a model trace).
+
+The IRIX ``bongo`` demo defines 16 patterns, each with one set pixel in every
+4 by 4 cell, which together cover every pixel. It counts frames
+(*software expectation*, from the 6.5 binary; the 6.2 demo was not compared,
+and the frame numbers are *inferred* from a model trace of 1024 solid clears
+before the first patterned one). Before frame 1024 it clears solid and
+double-buffered. At 1024 it clears, then goes single-buffered
+(``AUX1`` ``0x2c2``) and selects pattern 1, so the first patterned clear is
+frame 1025 and the 1024th is still solid. Frames 1025 to 3583 select pattern
+``(n & 15) + 1`` before each clear. Frame 3584 goes double-buffered and
+selects pattern 0 again, and the counter drops back to 1022 when it reaches
+4096. A patterned clear of its 100 by 100 window is 100 rows of ``0x3004c5a9``,
+every fourth row's word ``0x11111111``, ``0x22222222``, ``0x44444444`` or
+``0x88888888`` and the rows between zero: one pixel in sixteen is cleared, and
+the lattice takes a new one of 16 positions each frame.
+
+The demo means this as a fade, since each frame erases a different sixteenth of
+the pixels and older frames pile up meanwhile (*inferred*; nothing documents
+the intent). The model leaves the other fifteen pixels as they were, as the
+command says (*inferred* for the chip), so a solid clear in that phase would be
+a fault in the model. The phase is *unknown*: the library computes the row
+and the rotation from window-relative coordinates, while ``defpattern(3G)``
+aligns the tiles to the left and bottom edges of the screen. The two agree
+for a window whose origin is a multiple of 32 in both axes, or if the chip
+adds the window origin to the phase. The demo's window is at (25, 25) in the
+model trace and the library never writes ``XYWIN``. The model starts the word
+at ``XSTARTI`` and ``XYWIN`` only moves the row, so a pattern follows its
+window (*approximation*, pinned by a test with a non-zero origin). A board
+test would settle it, and which screen row table entry 0 lands on: draw one
+patterned row with ``XYWIN`` at 0 and then at a non-zero origin, with start x
+0 and 5, and read back where the set pixels fall.
 
 .. _sgi-lg1-probe-board-info:
 
@@ -1346,6 +1373,11 @@ Open questions
 - The hardware's y origin: no manual states it, so the top-down reading is
   *inferred* from software.
 - What a pattern command does for a row sent after y has reached ``YENDI``.
+- Whether a pattern word starts at ``XSTARTI`` or on a grid in a window at a
+  non-zero ``XYWIN`` origin.
+- What a pattern row whose start is past ``XENDI`` draws (the model draws
+  nothing, an *approximation*; the library orders the two values, so none is
+  sent), what ``INITFRAC`` does and what opcodes 4 to 7 do.
 - Which part of the console geometry belongs to the board: a 1024 by 768
   board's own preference is unknown, since the PROM picks the 80 by 20 grid
   from a fixed ROM word.

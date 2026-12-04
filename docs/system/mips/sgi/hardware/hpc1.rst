@@ -814,8 +814,8 @@ does nothing). The value 10 is the revision of the published R4000 boards
 program would read. The ``indigo-r3000`` machine fits no audio device, yet
 its PROM finds audio present from this answer alone. It reports the same
 revision 10, where one published inventory of an R3000 Indigo shows 3
-(*observed*, :src:`usenet-376577a2`); which revision that board's PROM would
-read is *unknown*.
+(*observed*, :src:`usenet-376577a2`). Software cannot tell the two apart
+(:ref:`sgi-ip12-audio`), so the machine has no setting for it.
 
 The IRIX 5.3 and 6.5 audio drivers, when the PROM found audio, release the DSP
 in the same way but wait for it. A boot script runs a loader in the foreground
@@ -832,7 +832,7 @@ driver objects). The DSP program's first act is to store ``0xffff`` to its
 side of ``+0x198`` (*inferred*, the notes' decoding of the microcode). The
 interrupt is the DSP line, INT2 local 1 bit 4 (:ref:`sgi-int2-lines`). The
 ``indigo-r3000`` machine connects the line there too, by the same vector
-(*inferred* for that board).
+(*software expectation* for that board, :ref:`sgi-ip12-audio`).
 
 The model gives that one reply and no other. When a store takes bit 0 of
 ``+0x1b0`` from set to clear and SRAM word 0 does not hold all ones, which is

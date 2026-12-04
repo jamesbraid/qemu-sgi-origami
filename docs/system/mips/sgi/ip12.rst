@@ -210,8 +210,9 @@ board is the pre-1.5 variant (:ref:`sgi-hpc1-endian`): the register at
 bus-error interrupt, as for an empty GIO window, and the counter at offset
 ``0x194``, which the kernel reads as its cycle counter, counts virtual time
 (:ref:`sgi-hpc1-counter`). The notes leave its other differences open
-(*unknown*). The audio board,
-whose revision varies across published inventories, is not modelled.
+(*unknown*). The audio hardware,
+whose revision varies across published inventories, is not modelled beyond the
+PROM's probe answer.
 
 .. _sgi-ip12-address-map:
 
@@ -324,8 +325,8 @@ line (the model's own behaviour, not a hardware fact):
   releases the DSP, the model writes the answer the PROM's audio probe
   expects, revision 10 in word 1 (:ref:`sgi-hpc1-dsp`, an
   *approximation*). One published R3000 Indigo inventory shows revision 3
-  (*observed*); the model's 10 differs from it, and which revision this
-  board's PROM would read is *unknown*.
+  (*observed*); the model's 10 differs from it, which no software can tell
+  (:ref:`sgi-ip12-audio`).
 - With an Express board (``-device sgi-gr2,slot=head-0``, run with each of
   ``xs24``, ``xz``, ``elan`` and ``xs``) the graphics diagnostic passes, which
   takes the model's answer to the PROM's pixel-transfer command
@@ -417,6 +418,77 @@ message above. Where the store holds an image the PROM takes as valid, the
 machine recomputes byte 49 after writing the address, or the PROM would reset
 the image's variables at the next start; a blank store is left for the PROM
 to initialise (*approximation*: a shipped board's EEPROM was programmed).
+
+.. _sgi-ip12-irix:
+
+IRIX 5.3 on the model
+=====================
+
+The model installs IRIX 5.3 from the install CD and boots the result. This
+is the model's behaviour with PROM 4.0.1 Rev C and not a hardware fact. The
+configuration is a machine with no graphics board, a blank 2 GiB disk on SCSI
+unit 1, the CD at unit 4 with 512-byte blocks (:ref:`sgi-ip12-firmware`) and
+``console=d``.
+
+- ``fx`` labels the disk and menu option 2 copies the miniroot, which boots.
+  Its installer reaches its ``Inst>`` prompt because ``BGEZL`` runs as
+  ``BGEZ`` (:ref:`sgi-r3000-reserved`); without that it dies on an illegal
+  instruction.
+- A minimal selection of 8 subsystems, 7212 KB in the root file system and
+  31431 KB in ``/usr``, installs to "Installations and removals were
+  successful". The restart boots the installed disk by itself and reaches a
+  ``login:`` on the serial line, where ``root`` logs in with no password.
+- ``hinv`` lists a 30 MHz IP12 processor, an R2000A/R3000 revision 3.0 with an
+  R2010A/R3010 revision 4.0, 32 Kbytes of data and instruction cache, 32 Mbytes
+  of memory, a WD33C93A, a disk on unit 1 and an Iris Audio Processor revision
+  10. The 30 MHz comes from the model's counting (:ref:`sgi-ip12-clock`), and
+  the audio line from the HPC1's stand-in answer (:ref:`sgi-hpc1-dsp`).
+- No illegal instruction, panic or core dump appears in either boot or in a
+  light session of ``cp``, ``cmp``, ``sort``, ``tar`` and ``find``.
+- The boot prints "missing" lines for the optional ``xpi0`` and ``gtr0``
+  boards that are not fitted (*software expectation*: the kernel probes for
+  them). Without a station address in the EEPROM it also prints the ``ec0``
+  message of :ref:`sgi-ip12-eaddr`; the install was not repeated with the
+  seeded address.
+
+Not exercised: a graphics console, the installer's default selection of about
+237 MB, networking (the minimal selection leaves out the TCP/IP subsystem, and
+the interface was refused) and the audio loader. No qtest or functional test
+covers the install, and its console transcripts are not part of this tree.
+
+.. _sgi-ip12-audio:
+
+Audio
+=====
+
+The audio hardware is on the CPU board: a DSP56001 with its memory behind the
+HPC1 and a gate array that the DSP reads for the "Audio processor, revision
+N" number (*software expectation*: :src:`ip12-prom-4.0.1c` address
+``0xbfc02440`` and the IRIX 5.3 kernel). The notes at chips commit
+``42e860ce``, confirmed at the binary level, say:
+
+- The PROM's DSP program and its table pairs, 2224 bytes at ``0xbfc31140`` and
+  ``0xbfc31770``, are byte for byte those of :src:`ip20-prom-4.0.5` at
+  ``0xbfc43360`` and ``0xbfc43990`` (*software expectation*, from comparing the
+  images). The R3000 board runs the R4000 board's DSP program.
+- The IRIX audio drivers for the two boards make the same register accesses in
+  the same order, and neither reads the revision from the hardware. The kernel
+  copies it from the PROM's audio node and uses it only to open the device
+  and to add the inventory entry (*software expectation*). Revisions 3 and 10
+  therefore behave the same in software, and the machine has no revision
+  property: nothing could observe it.
+- Revision 3 is the gate array of the first board assembly and 10 the later
+  one (*inferred* from a parts list; no document names the numbers). One
+  published inventory shows 3 (*observed*).
+- The DSP's interrupt is vector 12, which the kernel maps to INT2 local 1
+  bit 4 and enables by ORing the bit into the mask, as on the R4000 board
+  (*software expectation*). The machine wires the line there; nothing is
+  *observed* on an R3000 Indigo.
+
+Still *unknown*: the audio part of the schematic is not held; whether a pre-1.5 HPC1
+differs in its DSP block, since no assembly with one was found; and whether a
+board with no audio part reads bit 7 of word 1 set, which would make the PROM
+report no audio (*inferred* only).
 
 .. _sgi-ip12-clock:
 
@@ -669,14 +741,13 @@ Model limits
 - The audio board is not fitted: no DSP core runs, so the DSP's own programs
   and the host audio backend are not connected, and the model plays no sound.
   The HPC1's synthetic alive reply to an IRIX driver's release raises INT2
-  local 1 bit 4; connecting that line is the model's choice (*approximation*).
-  The vector is *software expectation* on the R4000 board and *inferred* here,
-  and nothing is *observed* on an R3000 Indigo. Whether this board's pre-1.5
-  HPC1 has the handshake registers at ``+0x198`` and ``+0x1a0`` or the DSP
-  interrupt at all is *unknown*: everything about the IRIX release is read
-  from R4000 board drivers on a later HPC1. The DSP core's reset, wake and
-  interrupt lines to the audio block are not wired, because what this board's
-  audio block is and how it connects are *unknown*.
+  local 1 bit 4, the line the R3000 kernel's vector 12 uses
+  (:ref:`sgi-ip12-audio`, *software expectation*), and nothing is *observed*
+  on an R3000 Indigo. Whether this board's pre-1.5 HPC1 differs in the
+  handshake registers at ``+0x198`` and ``+0x1a0`` is *unknown*: both boards'
+  drivers make the same accesses, but no assembly with a pre-1.5 part was
+  found. The DSP core's reset, wake and interrupt lines to the audio block are
+  not wired, because the audio schematic is not held.
 - INT2's INTR0 output and its FPINT input are not modelled, and the PAL that
   joins INTR0 with the R3010's FPINT is a plain connection from the
   processor model's FPU line to INT0 (:ref:`sgi-ip12-fpint`).
@@ -726,9 +797,10 @@ Open questions
   register fallback at ``0xbfc2c500`` needs modelling (:ref:`sgi-ip12-clock`).
 - What the PROM's stores at ``0x1fb801f0`` do on the board, and what the
   fourth HPC1 block's converters take (:ref:`sgi-ip12-firmware`).
-- Whether the board's data cache refills one word or four on a miss.
-- Which audio processor revision the PROM's probe reads on this board; the
-  model answers the R4000 board's 10, and one published inventory shows 3.
+- What a real board's PIC1 ``mode`` register reads, and so its cache refill
+  width (:ref:`sgi-pic1-mode`).
+- Which board assembly reads which audio revision; software cannot tell 3 from
+  10 (:ref:`sgi-ip12-audio`).
 - The reset values of every PIC1 register, what an unmapped address returns,
   and the parts of the graphics DMA that no software shows
   (:ref:`sgi-pic1-gdma`).
