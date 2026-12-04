@@ -111,12 +111,17 @@ class SgiManualCommands(QemuBaseTest):
     def test_commands_generated_from_the_catalogue(self):
         problems = []
         for product in rd.products(self.catalogue):
-            if product != 'o2':
+            if not self.is_ip32(product):
                 problems += self.run_block(
                     f'generated launch of {product}',
                     rd.commands(rd.render('launch', product,
                                           self.catalogue)))
         self.fail_with(problems)
+
+    def is_ip32(self, product):
+        """The O2 products take their own PROM, so no stores to create."""
+        o = rd.default_offering(self.catalogue, product)
+        return o.get('firmware', {}).get('kind') == 'ip32-prom'
 
     def test_every_catalogue_product_is_a_machine(self):
         done = subprocess.run([self.qemu_bin, '-M', 'help'],
@@ -147,7 +152,7 @@ class SgiManualCommands(QemuBaseTest):
             directory = Path(tmp)
             self.stand_ins(directory)
             for product in rd.products(self.catalogue):
-                if product == 'o2':
+                if self.is_ip32(product):
                     continue
                 said = self.refusal(product, ['-kernel', 'disk.img'],
                                     directory)
