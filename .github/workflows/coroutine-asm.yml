@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Run QEMU's coroutine, thread-pool and event-loop unit tests with the AArch64
+# assembly coroutine backend on a native arm64 runner, with every thread
+# given its own pointer authentication keys as Android gives them. Linux
+# shares the keys, so without scripts/ci/pac-reset-threads.c a backend that
+# keeps a signed return address would pass here and crash on Android.
+#
+# The forge's pull-request jobs run on vars.CI_RUNNER and none of them is an
+# arm64 host, so this runs on github.com, which holds the public mirror and
+# has the arm64 runners: on a release tag, on a push to sgi-origami that
+# edits the backend, its test or this job, weekly, and on request.
+name: coroutine asm backend (arm64)
+
+on:
+  push:
+    tags: ["sgi-origami-*"]
+    branches: [sgi-origami]
+    paths:
+      - "util/coroutine-asm.c"
+      - "tests/unit/test-coroutine.c"
+      - "scripts/ci/pac-reset-threads*.c"
+      - ".github/workflows/coroutine-asm.yml"
+  pull_request:
+    paths:
+      - "util/coroutine-asm.c"
+      - "tests/unit/test-coroutine.c"
+      - "scripts/ci/pac-reset-threads*.c"
+      - ".github/workflows/coroutine-asm.yml"
+  schedule:
+    - cron: "41 4 * * 2"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: coroutine-asm-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  coroutine-asm:
+    if: ${{ github.server_url == 'https://github.com' }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 1
+      - name: install the build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+              build-essential ninja-build python3-venv pkg-config \
+              libglib2.0-dev libpixman-1-dev flex bison
+      - name: check the runner has pointer authentication, and the shim works
+        run: |
+          grep -qw paca /proc/cpuinfo
+          cc -O2 -march=armv8.3-a -o pac-check scripts/ci/pac-reset-threads-check.c
+          cc -O2 -shared -fPIC -mbranch-protection=none -o pac-reset-threads.so \
+              scripts/ci/pac-reset-threads.c
+          test "$(./pac-check)" = shared
+          test "$(LD_PRELOAD=$PWD/pac-reset-threads.so ./pac-check)" = distinct
+      # Return address signing is off explicitly: Ubuntu's compiler turns it on,
+      # and meson refuses the backend with it.
+      - name: build the tests with --with-coroutine=asm
+        run: |
+          mkdir build
+          cd build
+          ../configure --with-coroutine=asm --extra-cflags=-mbranch-protection=none \
+              --disable-system --disable-user --enable-tools --disable-docs \
+              --disable-rust --disable-slirp --disable-chd --disable-guest-agent \
+              --target-list=
+          grep -q 'coroutine backend *: asm' meson-logs/meson-log.txt
+          ninja tests/unit/test-coroutine tests/unit/test-thread-pool \
+              tests/unit/test-aio tests/unit/test-aio-multithread \
+              tests/unit/test-block-iothread
+      - name: run them with a fresh key for every thread
+        run: |
+          cd build
+          for t in test-coroutine test-thread-pool test-aio \
+                   test-aio-multithread test-block-iothread; do
+            LD_PRELOAD=$PWD/../pac-reset-threads.so ./tests/unit/$t --tap
+          done
