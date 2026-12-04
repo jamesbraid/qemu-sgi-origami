@@ -87,8 +87,8 @@ fn textures(r: &mut Rng, rig: &mut Rig) {
     }
 }
 
-fn scene(r: &mut Rng) -> Vec<Tri> {
-    let mut tris: Vec<Tri> = (0..TRIANGLES)
+fn scene(r: &mut Rng, n: usize) -> Vec<Tri> {
+    let mut tris: Vec<Tri> = (0..n)
         .map(|_| {
             let size = r.range(12.0, 48.0);
             let (x0, y0) = (
@@ -154,7 +154,7 @@ fn fragments(tris: &[Tri]) -> u64 {
     n
 }
 
-struct Config {
+pub(super) struct Config {
     name: &'static str,
     min: u32,
     mag: u32,
@@ -228,9 +228,8 @@ fn digest(rig: &Rig) -> u64 {
 /// Frames timed per configuration; the first is a warm-up.
 const FRAMES: usize = 7;
 
-#[test]
-#[ignore = "timing"]
-fn bench_textured_scene() {
+/// A rig with the depth buffer and the eight textures, and `n` triangles.
+fn setup_scene(n: usize) -> (Rig, Vec<Tri>) {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let mut rig = Rig::lent(false, Lend::new(1 << 20), Windows::new());
     rig.set_desc(
@@ -241,36 +240,48 @@ fn bench_textured_scene() {
         rig.set_tlb(80 + i, (DEPTH >> 12) + i * 16);
     }
     textures(&mut rng, &mut rig);
-    let tris = scene(&mut rng);
+    let tris = scene(&mut rng, n);
+    (rig, tris)
+}
+
+fn configs() -> [Config; 4] {
+    let c = |name, min, mag, smooth| Config {
+        name,
+        min,
+        mag,
+        smooth,
+    };
+    [
+        c("nearest, no mip, flat", 0, 0, false),
+        c("linear mip nearest, flat", 3, 1, false),
+        c("linear mip nearest, smooth", 3, 1, true),
+        c("trilinear, flat", 5, 1, false),
+    ]
+}
+
+/// The digest of each configuration's frame of `n` triangles, with the
+/// decoded texture copies on or off.
+pub(super) fn frame_digests(cached: bool, n: usize) -> Vec<u64> {
+    let (mut rig, tris) = setup_scene(n);
+    rig.e.texcache.off = !cached;
+    configs()
+        .iter()
+        .map(|cfg| {
+            rig.ram.bytes[DEPTH as usize..DEPTH as usize + 0x18_0000].fill(0xff);
+            nodes(&mut rig, &tris, cfg);
+            rig.start(0);
+            digest(&rig)
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "timing"]
+fn bench_textured_scene() {
+    let (mut rig, tris) = setup_scene(TRIANGLES);
     let frags = fragments(&tris);
-    let configs = [
-        Config {
-            name: "nearest, no mip, flat",
-            min: 0,
-            mag: 0,
-            smooth: false,
-        },
-        Config {
-            name: "linear mip nearest, flat",
-            min: 3,
-            mag: 1,
-            smooth: false,
-        },
-        Config {
-            name: "linear mip nearest, smooth",
-            min: 3,
-            mag: 1,
-            smooth: true,
-        },
-        Config {
-            name: "trilinear, flat",
-            min: 5,
-            mag: 1,
-            smooth: false,
-        },
-    ];
     println!("{TRIANGLES} triangles, {frags} fragments a frame");
-    for cfg in &configs {
+    for cfg in &configs() {
         let mut times = Vec::new();
         let mut last = 0;
         for f in 0..FRAMES {

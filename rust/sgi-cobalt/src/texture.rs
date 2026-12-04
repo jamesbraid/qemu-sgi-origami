@@ -2,10 +2,13 @@
 //! Texture sampling for 3D primitives. The reference arithmetic is in the
 //! "3D texturing" section of docs/system/i386/sgi/rendering-engine.rst.
 
+use std::cell::RefCell;
+use std::sync::Arc;
+
 use crate::draw::{read_span, surface};
 use crate::draw3d::Cover;
 use crate::engine::State;
-use crate::mem::Memory;
+use crate::mem::{Level, LevelSpec, Memory};
 use crate::pixel::{texel_to_rgba, Depth};
 use crate::rendering_engine::{
     texenv_mode as env, texgen_format as fmt, texgen_lod as lod, texgen_mode as md,
@@ -109,11 +112,22 @@ pub struct Sampler<'a> {
     hi: i64,
     frac: u32,
     border: [u8; 4],
+    /// Each level's decoded copy, once asked for.
+    levels: RefCell<[Slot; 13]>,
+}
+
+#[derive(Default)]
+enum Slot {
+    #[default]
+    Unknown,
+    /// The machine keeps no copy, or a texel is not backed: read the guest's bytes.
+    Uncached,
+    Cached(Arc<Level>),
 }
 
 /// Texel bytes of a base format: alpha is 1 for the formats without it and
 /// the colour 0 for alpha alone.
-fn classed(c: [u8; 4], class: u32) -> [u8; 4] {
+pub(crate) fn classed(c: [u8; 4], class: u32) -> [u8; 4] {
     match class {
         RGB | LUMINANCE => [c[0], c[1], c[2], 255],
         ALPHA => [0, 0, 0, c[3]],
@@ -173,6 +187,7 @@ impl<'a> Sampler<'a> {
             hi,
             frac: lod::lod_frac_size::get(l).min(8),
             border: classed(st.tex_param[3].to_be_bytes(), class),
+            levels: RefCell::default(),
         })
     }
 
@@ -232,8 +247,8 @@ impl<'a> Sampler<'a> {
         Coords { u: u0, v: v0, lod }
     }
 
-    /// The texel `(x, y)` of level `k`, in the texture's own layout.
-    fn texel<M: Memory>(&self, mem: &mut M, k: i64, x: i64, y: i64) -> Option<[u8; 4]> {
+    /// The descriptor and first row of level `k`.
+    fn level_at(&self, k: i64) -> Option<(u32, u32)> {
         let top = i64::from(self.log2[0].max(self.log2[1]));
         // Levels with a longer side of 32 or more have a descriptor each; the
         // smaller ones share the next, each from its own start row.
@@ -243,9 +258,51 @@ impl<'a> Sampler<'a> {
         } else {
             (self.id + big as u32, 32 - 2 * (1u32 << (top - k)))
         };
-        if id > 63 {
-            return None;
+        (id <= 63).then_some((id, row0))
+    }
+
+    /// Texels along `axis` of level `k`.
+    fn size(&self, axis: usize, k: i64) -> i64 {
+        1i64 << (i64::from(self.log2[axis]) - k).max(0)
+    }
+
+    /// Have level `k`'s decoded copy current, if the machine keeps one.
+    fn resolve<M: Memory>(&self, mem: &mut M, k: i64) {
+        let mut slots = self.levels.borrow_mut();
+        let slot = &mut slots[k as usize];
+        match slot {
+            Slot::Uncached => return,
+            Slot::Cached(l) if !l.is_stale() => return,
+            _ => {}
         }
+        let level = self.level_at(k).and_then(|(id, row0)| {
+            let surf = surface(self.st, id as usize, self.linear)?;
+            mem.texture_level(&LevelSpec {
+                surf: &surf,
+                row0,
+                w: self.size(0, k) as u32,
+                h: self.size(1, k) as u32,
+                ty: self.ty,
+                depth: self.depth,
+                class: self.class,
+            })
+        });
+        *slot = level.map_or(Slot::Uncached, Slot::Cached);
+    }
+
+    /// The texel `(x, y)` of level `k`, in the texture's own layout.
+    fn texel<M: Memory>(
+        &self,
+        mem: &mut M,
+        lv: Option<&Level>,
+        k: i64,
+        x: i64,
+        y: i64,
+    ) -> Option<[u8; 4]> {
+        if let Some(l) = lv {
+            return Some(l.texel(x as u32, y as u32));
+        }
+        let (id, row0) = self.level_at(k)?;
         let s = surface(self.st, id as usize, self.linear)?;
         let mut b = [0u8; 4];
         let n = self.depth.bytes();
@@ -259,18 +316,24 @@ impl<'a> Sampler<'a> {
     }
 
     /// A texel by the wrap modes: repeat, clamp to the border colour or to the edge.
-    fn fetch<M: Memory>(&self, mem: &mut M, k: i64, x: i64, y: i64) -> Option<[u8; 4]> {
+    fn fetch<M: Memory>(
+        &self,
+        mem: &mut M,
+        lv: Option<&Level>,
+        k: i64,
+        x: i64,
+        y: i64,
+    ) -> Option<[u8; 4]> {
         let wrap = |i: i64, size: i64, code: u32| match code {
             0 => Some(i & (size - 1)),
             1 => (0..size).contains(&i).then_some(i),
             _ => Some(i.clamp(0, size - 1)),
         };
-        let size = |axis: usize| 1i64 << (i64::from(self.log2[axis]) - k).max(0);
         match (
-            wrap(x, size(0), self.wrap[0]),
-            wrap(y, size(1), self.wrap[1]),
+            wrap(x, self.size(0, k), self.wrap[0]),
+            wrap(y, self.size(1, k), self.wrap[1]),
         ) {
-            (Some(x), Some(y)) => self.texel(mem, k, x, y),
+            (Some(x), Some(y)) => self.texel(mem, lv, k, x, y),
             _ => Some(self.border),
         }
     }
@@ -283,8 +346,14 @@ impl<'a> Sampler<'a> {
             k.min(i64::from(self.log2[1])),
         ];
         let (u, v) = (c.u >> su, c.v >> sv);
+        self.resolve(mem, k);
+        let slots = self.levels.borrow();
+        let lv = match &slots[k as usize] {
+            Slot::Cached(l) => Some(&**l),
+            _ => None,
+        };
         if !linear {
-            return self.fetch(mem, k, (u >> 16) as i64, (v >> 16) as i64);
+            return self.fetch(mem, lv, k, (u >> 16) as i64, (v >> 16) as i64);
         }
         let (u, v) = (u - 32768, v - 32768);
         let (x, y) = ((u >> 16) as i64, (v >> 16) as i64);
@@ -299,7 +368,7 @@ impl<'a> Sampler<'a> {
         let mut out = [0u8; 4];
         let mut sum = [0u32; 4];
         for ((x, y), w) in t.into_iter().zip(wt) {
-            let c = self.fetch(mem, k, x, y)?;
+            let c = self.fetch(mem, lv, k, x, y)?;
             for (s, c) in sum.iter_mut().zip(c) {
                 *s += w * u32::from(c);
             }

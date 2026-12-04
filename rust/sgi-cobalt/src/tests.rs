@@ -1802,6 +1802,7 @@ mod light;
 mod lines;
 mod raster;
 mod span;
+mod texcache;
 mod texture;
 mod threed;
 mod xfer;

@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! What the engine needs from the machine: guest physical memory and a log.
 
+use std::sync::Arc;
+
+pub use crate::texcache::{Level, LevelSpec};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LogKind {
     /// Guest behaviour the model does not implement.
@@ -21,4 +25,9 @@ pub trait Memory {
         false
     }
     fn trace(&mut self, _line: &str) {}
+    /// A decoded copy of a texture level, or None where the machine keeps none
+    /// or a texel of the level is not backed.
+    fn texture_level(&mut self, _spec: &LevelSpec<'_>) -> Option<Arc<Level>> {
+        None
+    }
 }

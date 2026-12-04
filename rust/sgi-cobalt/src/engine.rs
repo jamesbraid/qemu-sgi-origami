@@ -11,6 +11,7 @@ use crate::mem::{LogKind, Memory};
 use crate::regs::*;
 use crate::rendering_engine::{link_word, prim_mode};
 use crate::surface::{self, unit_offset, Desc, Surface};
+use crate::texcache::{TexCache, Watch};
 use crate::xfer;
 
 /// Nodes one start or doorbell may walk before the engine gives up on a
@@ -289,6 +290,8 @@ pub struct Engine {
     held: Vec<u64>,
     /// The copy of the pool's translation `share_map` handed out.
     map: Option<Arc<RwLock<PoolMap>>>,
+    /// Decoded texture levels, lent to the call that is running.
+    pub(crate) texcache: TexCache,
 }
 
 impl Default for Engine {
@@ -314,6 +317,7 @@ impl Engine {
             #[cfg(feature = "gpu")]
             held: Vec::new(),
             map: None,
+            texcache: TexCache::default(),
         }
     }
 
@@ -506,6 +510,12 @@ impl Engine {
 
     /// A write from the guest.
     pub fn write<M: Memory>(&mut self, mem: &mut M, off: u64, v: u32) {
+        let mut cache = std::mem::take(&mut self.texcache);
+        self.write_watched(&mut Watch::new(mem, &mut cache), off, v);
+        self.texcache = cache;
+    }
+
+    fn write_watched<M: Memory>(&mut self, mem: &mut M, off: u64, v: u32) {
         if mem.tracing() {
             self.trace(mem, &format!("W {off:x} {v:x}"));
         }
@@ -710,6 +720,13 @@ impl Engine {
     /// A parked engine looks at its node again and runs it once it is owned;
     /// true when it ran. A node it can no longer read stops it.
     pub fn poll<M: Memory>(&mut self, mem: &mut M) -> bool {
+        let mut cache = std::mem::take(&mut self.texcache);
+        let ran = self.poll_watched(&mut Watch::new(mem, &mut cache));
+        self.texcache = cache;
+        ran
+    }
+
+    fn poll_watched<M: Memory>(&mut self, mem: &mut M) -> bool {
         let mut w = [0u8; 4];
         let base = unit_offset(self.st.exec_pos) + NODE_LINK_OFFSET;
         if self.st.parked == 0 {
@@ -1188,6 +1205,20 @@ impl Engine {
     /// converted to its tiles. The packet pool, id 0, is a flat run of bytes.
     /// Returns false, and logs once, where the buffer does not back the access.
     pub fn aperture<M: Memory>(
+        &mut self,
+        mem: &mut M,
+        id: usize,
+        offset: u64,
+        buf: &mut [u8],
+        write: bool,
+    ) -> bool {
+        let mut cache = std::mem::take(&mut self.texcache);
+        let ok = self.aperture_watched(&mut Watch::new(mem, &mut cache), id, offset, buf, write);
+        self.texcache = cache;
+        ok
+    }
+
+    fn aperture_watched<M: Memory>(
         &mut self,
         mem: &mut M,
         id: usize,
