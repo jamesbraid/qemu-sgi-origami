@@ -144,6 +144,8 @@ typedef struct MIPSCPUConfig {
     bool no_ejtag;
     /* WAIT instruction is undefined. */
     bool no_wait;
+    /* WAIT ends on any IM-enabled pending line, whatever Status.IE says. */
+    bool wait_wake_ignores_ie;
     /* SPECIAL2 MUL instruction is undefined. */
     bool no_special2_mul;
     /* MDMX major opcode is undefined. */

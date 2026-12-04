@@ -398,6 +398,62 @@ static void test_wait(void)
     qtest_quit(qts);
 }
 
+/*
+ * WAIT with IE clear: a raised line whose IM bit is set ends it without
+ * taking the interrupt, as OpenBSD idles this part. A line with its IM bit
+ * clear leaves it halted.
+ */
+static void wait_ie_clear(uint32_t status, bool wakes)
+{
+    const char *fixture = "/machine/peripheral/reset-fixture";
+    QTestState *qts = start(FIXTURE);
+    SgiWait wait;
+
+    emit(0x24080001);
+    emit(0xaf480040); /* reached: about to wait */
+    cp0_write(12, status); /* IE clear; kernel */
+    qtest_writel(qts, MAILBOX + 0xb0, 0);
+    emit(0x42000020); /* wait */
+    emit(0x24080002);
+    emit(0xaf480044); /* reached only after the wake-up */
+    emit(0x03e00008); /* jr ra */
+    emit(0);
+    submit(qts);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    sgi_wait_start(&wait, "RM7000A WAIT entry with IE clear");
+    while (qtest_readl(qts, MAILBOX + 0x40) != 1) {
+        sgi_wait_pause(&wait, 1000);
+    }
+    /* Host time only bounds the check: a CPU that ignored WAIT runs on. */
+    g_usleep(G_USEC_PER_SEC);
+    g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x44), ==, 0);
+    qtest_set_irq_in(qts, fixture, "external-irq", 3, 1);
+    if (wakes) {
+        sgi_wait_start(&wait, "RM7000A WAIT wake-up with IE clear");
+        while (!qtest_readl(qts, MAILBOX + 4)) {
+            sgi_wait_pause(&wait, 1000);
+        }
+        g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x44), ==, 2);
+    } else {
+        g_usleep(G_USEC_PER_SEC);
+        g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x44), ==, 0);
+    }
+    /* IE was clear throughout, so no handler ran. */
+    g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0xb0), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90), ==, 0);
+    qtest_quit(qts);
+}
+
+static void test_wait_ie_clear(void)
+{
+    wait_ie_clear(0x00402000, true); /* BEV, IM5 (Cause bit 13) */
+}
+
+static void test_wait_im_clear(void)
+{
+    wait_ie_clear(0x00400000, false); /* BEV, every IM bit clear */
+}
+
 /* Control-space registers 18, 19, 20, 26 and 27 read back what CTC0 wrote. */
 static void test_control_space(void)
 {
@@ -817,6 +873,8 @@ int main(int argc, char **argv)
         qtest_add_func("/rm7000a/mad-madu", test_mad_madu);
         qtest_add_func("/rm7000a/mul", test_mul);
         qtest_add_func("/rm7000a/wait", test_wait);
+        qtest_add_func("/rm7000a/wait-ie-clear", test_wait_ie_clear);
+        qtest_add_func("/rm7000a/wait-im-clear", test_wait_im_clear);
         qtest_add_func("/rm7000a/cache-ops", test_cache_ops);
         qtest_add_func("/rm7000a/cache-tag-gap", test_cache_tag_gap);
         qtest_add_func("/rm7000a/coherent-ram", test_coherent_ram);
