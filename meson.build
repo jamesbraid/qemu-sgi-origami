@@ -528,6 +528,10 @@ else
     supported_backends += ['ucontext']
   endif
   supported_backends += ['sigaltstack']
+  # The assembly uses ELF directives.
+  if cpu == 'aarch64' and host_os != 'darwin'
+    supported_backends += ['asm']
+  endif
 endif
 
 if coroutine_backend == 'auto'
@@ -535,6 +539,20 @@ if coroutine_backend == 'auto'
 elif coroutine_backend not in supported_backends
   error('"@0@" backend requested but not available.  Available backends: @1@' \
         .format(coroutine_backend, ', '.join(supported_backends)))
+endif
+
+# The asm backend keeps no signed address, but QEMU's own frames on a
+# coroutine stack would, and a thread-keyed signature fails on another thread.
+if coroutine_backend == 'asm'
+  scs_probe = '''
+    #if !defined(__has_feature) || !__has_feature(shadow_call_stack)
+    #error no shadow call stack
+    #endif'''
+  if cc.get_define('__ARM_FEATURE_PAC_DEFAULT') not in ['', '0'] or \
+     cc.compiles(scs_probe, name: 'shadow call stack')
+    error('the asm coroutine backend does not work with return address ' +
+          'signing (-mbranch-protection=pac-ret) or shadow call stack')
+  endif
 endif
 
 # Compiles if SafeStack *not* enabled
