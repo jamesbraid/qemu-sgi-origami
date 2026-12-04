@@ -3894,6 +3894,7 @@ sgi_gpu_dep = not_found
 if have_sgi_gpu
   sgi_gpu_args = []
   sgi_gpu_link = []
+  sgi_gpu_deps = []
   if meson.is_cross_build()
     sgi_gpu_args = [rust.compiler_target(native: false)]
   endif
@@ -3905,7 +3906,9 @@ if have_sgi_gpu
   elif host_os == 'windows'
     sgi_gpu_link = ['-lkernel32', '-lntdll', '-luserenv', '-lws2_32', '-ldbghelp']
   else
-    sgi_gpu_link = ['-ldl', '-lpthread', '-lm']
+    # Bionic has no libpthread: threads adds -pthread where one is wanted.
+    sgi_gpu_link = ['-ldl', '-lm']
+    sgi_gpu_deps = [threads]
   endif
   sgi_gpu_lib = custom_target('sgi_gpu',
     output: 'libsgi_gpu.a',
@@ -3917,6 +3920,7 @@ if have_sgi_gpu
     build_by_default: false)
   sgi_gpu_dep = declare_dependency(link_with: sgi_gpu_lib,
                                    link_args: sgi_gpu_link,
+                                   dependencies: sgi_gpu_deps,
                                    include_directories: [sgi_engines,
                                      include_directories(
                                        'rust/ati-r300/include',
