@@ -900,6 +900,7 @@ static void crime_reset_enter(Object *obj, ResetType type)
 {
     SGICrimeState *s = SGI_CRIME(obj);
 
+    crime_drain(s, CRIME_DRAIN_RESET);
     crime_engine_reset(&s->engine);
     s->latched = 0;
     s->cpu_error_status = 0;
@@ -939,6 +940,12 @@ static bool crime_pre_save(void *opaque, Error **errp)
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     uint32_t count, fraction;
 
+    /* The stream has no field for queued drawing, so none may remain. */
+    crime_drain(s, CRIME_DRAIN_MIGRATION);
+    if (crime_engine_pending(&s->engine)) {
+        error_setg(errp, "sgi-crime: drawing still queued after a drain");
+        return false;
+    }
     crime_timer_snapshot(s, now, &count, &fraction);
     s->timer_base = count;
     s->timer_fraction = fraction;
