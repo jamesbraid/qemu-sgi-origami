@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::sync::Arc;
 
+use crate::divide::div_floor;
 use crate::draw::{read_span, surface};
 use crate::draw3d::Cover;
 use crate::engine::State;
@@ -212,8 +213,8 @@ impl<'a> Sampler<'a> {
                 .sum()
         };
         (
-            num(|v| v.s, su).div_euclid(den),
-            num(|v| v.t, sv).div_euclid(den),
+            div_floor(num(|v| v.s, su), den),
+            div_floor(num(|v| v.t, sv), den),
         )
     }
 
@@ -253,7 +254,7 @@ impl<'a> Sampler<'a> {
             if sums[0] <= 0 {
                 return (0, 0);
             }
-            (sums[1].div_euclid(sums[0]), sums[2].div_euclid(sums[0]))
+            (div_floor(sums[1], sums[0]), div_floor(sums[2], sums[0]))
         };
         let base: [i128; 3] = std::array::from_fn(|k| (0..3).map(|i| c.w[i] * t.terms[i][k]).sum());
         let (u0, v0) = at(base);
