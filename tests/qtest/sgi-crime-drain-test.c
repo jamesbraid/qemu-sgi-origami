@@ -8,6 +8,7 @@
 #include <glib/gstdio.h>
 #include "libqtest.h"
 #include "memtx.h"
+#include "qobject/qdict.h"
 #include "sgi-migrate.h"
 
 #define CRIME_PATH "/machine/peripheral/crime"
@@ -21,6 +22,9 @@
 #define RENDER (BASE + 0x1000000ULL)
 #define RENDER_STATUS (RENDER + 0x4000)
 #define RENDER_PARAMETER (RENDER + 0x2800)
+#define GBE_PATH "/machine/peripheral/gbe"
+#define GBE_BASE 0x16000000ULL
+#define GBE_VT(n) (GBE_BASE + 0x10000 + (n) * 4)
 
 /* Offsets of the translation banks the trace requires a drain on. */
 static const unsigned tlb_banks[] = {
@@ -91,6 +95,9 @@ static void finish(Drain *d, unsigned reads, unsigned tlb, unsigned bank,
     /* pending() is false while every START completes before it returns. */
     g_assert_null(strstr(trace, "pending 1"));
     g_assert_null(strstr(trace, "sgi_crime_drain_arm"));
+    /* The blank looks CRIME up once, however many blanks there are. */
+    g_assert_cmpuint(count(trace, "sgi_crime_drain_resolve found 1"), ==,
+                     scan_out ? 1 : 0);
     g_assert_cmpuint(count(trace, "sgi_crime_drain "), ==, total);
     g_assert_cmpint(g_unlink(d->trace), ==, 0);
     g_free(d->trace);
@@ -179,6 +186,36 @@ static void test_deadline_dormant(void)
     finish(&d, 1, 1, 0, BOOT_RESET, 0, 0);
 }
 
+/* Each vertical blank drains before it reads RAM. */
+static void test_scan_out(void)
+{
+    g_autoptr(QDict) frames = NULL;
+    Drain d = start_with("-device sgi-o2-gbe,id=gbe,functional-display=on,"
+                         "ram=/objects/fit/fit[0] -display none");
+
+    qtest_sysbus_mmio_map(d.qts, GBE_PATH, 0, GBE_BASE);
+    /* A 97x67 dot frame at 10 MHz: the same timing sgi-gbe-test starts. */
+    qtest_writel(d.qts, GBE_VT(1), 97 | 67 << 12);
+    qtest_writel(d.qts, GBE_VT(4), 4 | 5 << 12);
+    qtest_writel(d.qts, GBE_VT(15), 31 << 12);
+    qtest_writel(d.qts, GBE_VT(16), 4 << 12);
+    qtest_writel(d.qts, GBE_VT(13), 10 | 78 << 12);
+    qtest_writel(d.qts, GBE_VT(14), 4);
+    qtest_writel(d.qts, GBE_VT(17), 77 | (uint32_t)(-63 & 4095) << 12);
+    qtest_writel(d.qts, GBE_VT(18), 43 | (uint32_t)(-62 & 4095) << 12);
+    qtest_writel(d.qts, GBE_BASE, 3u << 28);
+    qtest_writel(d.qts, GBE_BASE + 4, 3 | 3u << 14 | 1u << 20);
+    qtest_writel(d.qts, GBE_VT(0), 0);
+    qtest_clock_step(d.qts, 5 * 1000000LL);
+    /* The timing catches up when the registers are next touched. */
+    qtest_readl(d.qts, GBE_VT(0));
+    frames = qtest_qmp(d.qts, "{'execute':'qom-get','arguments':"
+                       "{'path':%s,'property':'x-test-frame-count'}}",
+                       GBE_PATH);
+    g_assert_cmpint(qdict_get_int(frames, "return"), >, 1);
+    finish(&d, 0, 0, 0, BOOT_RESET, 0, qdict_get_int(frames, "return"));
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -187,6 +224,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/crime/drain/bank-write", test_bank_write);
     qtest_add_func("/sgi/crime/drain/reset", test_reset);
     qtest_add_func("/sgi/crime/drain/migration", test_migration);
+    qtest_add_func("/sgi/crime/drain/scan-out", test_scan_out);
     qtest_add_func("/sgi/crime/drain/deadline-dormant",
                    test_deadline_dormant);
     return g_test_run();

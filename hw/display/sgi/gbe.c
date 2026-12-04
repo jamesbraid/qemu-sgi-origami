@@ -17,6 +17,7 @@
 #include "hw/display/sgi/gbe-scan.h"
 #include "hw/display/sgi/scanout.h"
 #include "hw/i2c/bitbang_i2c.h"
+#include "hw/mips/sgi/crime.h"
 #include "migration/blocker.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
@@ -118,6 +119,8 @@ struct SGIO2GBEState {
     MemoryRegion *ram;
     AddressSpace dma_as;
     SGIScanout scanout;
+    SGICrimeState *crime;   /* found at the first blank; NULL if none */
+    bool crime_resolved;
     bool functional;
     int dma_view;
     uint8_t revision;
@@ -485,6 +488,12 @@ static void vertical_blank(SGIO2GBEState *s)
                  s->scan.frm[2] != s->scan.frm[3] ||
                  s->scan.fetched_did != s->scan.did[1];
 
+    /* Drawing queued in CRIME must land before this blank reads any RAM. */
+    if (!s->crime_resolved) {
+        s->crime = sgi_crime_find();
+        s->crime_resolved = true;
+    }
+    sgi_crime_drain_scan_out(s->crime);
     s->scan.ovr[1] = s->scan.ovr[2];
     s->scan.frm[2] = s->scan.frm[3];
     s->scan.did[0] = s->scan.did[1];
@@ -1383,6 +1392,8 @@ static void unrealize(DeviceState *dev)
 {
     SGIO2GBEState *s = SGI_O2_GBE(dev);
     timer_del(s->timer);
+    s->crime = NULL;
+    s->crime_resolved = false;
     migrate_del_blocker(&s->i2c_blocker);
     if (s->functional) {
         sgi_scanout_cleanup(&s->scanout);

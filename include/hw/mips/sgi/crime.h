@@ -16,6 +16,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGICrimeState, SGI_CRIME)
 void sgi_crime_update_mace_inputs(DeviceState *dev, uint16_t mask,
                                   uint16_t value);
 
+/* The one CRIME in the machine, NULL if there is none or more than one. */
+SGICrimeState *sgi_crime_find(void);
+/* Finish queued drawing before the GBE reads RAM; a no-op without a CRIME. */
+void sgi_crime_drain_scan_out(SGICrimeState *crime);
+
 typedef struct CrimeMigrationState {
     uint32_t hardware;
     uint32_t enable;
