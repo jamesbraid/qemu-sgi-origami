@@ -13,6 +13,7 @@
 #include "qemu/main-loop.h"
 #include "qemu/timer.h"
 #include "qemu/units.h"
+#include "hw/core/boards.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
@@ -25,8 +26,11 @@
 #include "sgi_cobalt.h"
 #include "sgi-arsenic.h"
 #include "sgi-cobalt-engine.h"
+#include "trace.h"
 
 #define COBALT_QUIESCE_NS (10 * NANOSECONDS_PER_SECOND)
+/* The most tiles of the 16 MB window: 4 KB is the smallest tile. */
+#define COBALT_POOL_TILES 4096
 
 /* x-gpu: the engine's thread, then the GPU back end. */
 enum { COBALT_GPU_OFF, COBALT_GPU_ON, COBALT_GPU_GPU };
@@ -77,7 +81,79 @@ struct SGICobaltEngineState {
     uint32_t engine_version;
     uint32_t saved_len;
     uint8_t *saved_state;
+
+    /* x-ram-window: RAM aliases of the pool's tiles, and the doorbell. */
+    bool ram_window;
+    uint64_t pool_gen;
+    uint32_t pool_bytes;
+    uint64_t pool_base[COBALT_POOL_TILES];
+    MemoryRegion *pool_tile[COBALT_POOL_TILES];
+    uint64_t trapped;
+    uint64_t tile_maps;
 };
+
+/*
+ * Mirror the pool's translation as RAM aliases, so the guest's stores do not
+ * trap. A tile whose entry goes away is disabled and comes back with it.
+ */
+static void cobalt_pool_sync(SGICobaltEngineState *s)
+{
+    uint64_t base[COBALT_POOL_TILES];
+    uint32_t bytes = 0;
+    bool open = false;
+
+    /* A trace holds every store, which RAM does not show it. */
+    if (!s->ram_window || s->trace_path || !s->engine ||
+        sgi_cobalt_pool_tiles(s->engine, &s->pool_gen, &bytes, base,
+                              COBALT_POOL_TILES) != 1) {
+        return;
+    }
+    for (unsigned i = 0; i < COBALT_POOL_TILES; i++) {
+        bool want = bytes &&
+                    (uint64_t)i * bytes < SGI_COBALT_ENGINE_APERTURE_SIZE &&
+                    base[i] &&
+                    base[i] + bytes <= SGI_COBALT_ENGINE_APERTURE_BASE(0);
+        MemoryRegion *mr = s->pool_tile[i];
+
+        /* pool_base is 0 while a tile is off: a wanted base is never 0. */
+        if (!want && (!mr || !s->pool_base[i])) {
+            continue;
+        }
+        if (want && mr && s->pool_base[i] == base[i] &&
+            s->pool_bytes == bytes) {
+            continue;
+        }
+        if (!open) {
+            memory_region_transaction_begin();
+            open = true;
+        }
+        if (!want) {
+            memory_region_set_enabled(mr, false);
+            s->pool_base[i] = 0;
+            continue;
+        }
+        if (!mr) {
+            mr = g_new0(MemoryRegion, 1);
+            memory_region_init_alias(mr, OBJECT(s),
+                                     "sgi-cobalt-engine.pool-ram",
+                                     s->dma_mr, base[i], bytes);
+            memory_region_add_subregion_overlap(&s->pool,
+                                                (hwaddr)i * bytes, mr, 1);
+            s->pool_tile[i] = mr;
+        } else {
+            memory_region_set_size(mr, bytes);
+            memory_region_set_address(mr, (hwaddr)i * bytes);
+            memory_region_set_alias_offset(mr, base[i]);
+        }
+        memory_region_set_enabled(mr, true);
+        s->pool_base[i] = base[i];
+        s->tile_maps++;
+    }
+    s->pool_bytes = bytes;
+    if (open) {
+        memory_region_transaction_commit();
+    }
+}
 
 static void cobalt_update_irq(SGICobaltEngineState *s)
 {
@@ -136,6 +212,7 @@ static void cobalt_pump(SGICobaltEngineState *s)
         }
     }
     cobalt_update_irq(s);
+    cobalt_pool_sync(s);
     s->in_pump = false;
 }
 
@@ -248,13 +325,44 @@ static const MemoryRegionOps cobalt_window_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
 };
 
+/*
+ * A 4-byte link store with the owner bit set is the doorbell: it reaches the
+ * pool, then wakes an engine that waits at that node.
+ */
+static void cobalt_flush_write(void *opaque, hwaddr addr, uint64_t val,
+                               unsigned size)
+{
+    SGICobaltAperture *w = opaque;
+    SGICobaltEngineState *s = w->owner;
+
+    cobalt_window_write(opaque, addr, val, size);
+    if (s->ram_window && size == 4 && (val & 1)) {
+        bool woke = sgi_cobalt_doorbell(s->engine, addr) == IRIS_ENGINE_OK;
+
+        trace_sgi_cobalt_doorbell(addr, val, woke);
+        s->trapped++;
+        if (woke) {
+            cobalt_pump(s);
+        }
+    }
+}
+
+static const MemoryRegionOps cobalt_flush_ops = {
+    .read = cobalt_window_read,
+    .write = cobalt_flush_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+    .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
+};
+
 static void cobalt_window_init(SGICobaltEngineState *s, MemoryRegion *mr,
-                               unsigned slot, uint32_t id, const char *name)
+                               unsigned slot, uint32_t id, const char *name,
+                               const MemoryRegionOps *ops)
 {
     Object *obj = OBJECT(s);
 
     s->window[slot] = (SGICobaltAperture) { .owner = s, .id = id };
-    memory_region_init_io(mr, obj, &cobalt_window_ops, &s->window[slot], name,
+    memory_region_init_io(mr, obj, ops, &s->window[slot], name,
                           SGI_COBALT_ENGINE_APERTURE_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), mr);
 }
@@ -276,6 +384,19 @@ static char *cobalt_get_gpu_stats(Object *obj, Error **errp)
                            " composed=%" PRIu64,
                            st.recorded, st.cpu, st.batches, st.loaded,
                            st.reused, st.written_back, composed);
+}
+
+/* Test-only counters: the render FIFO, the trapped stores and the tile maps. */
+static char *cobalt_get_window_stats(Object *obj, Error **errp)
+{
+    SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
+    uint64_t q[4] = {};
+
+    sgi_cobalt_fifo_stats(s->engine, q);
+    return g_strdup_printf("consumed=%" PRIu64 " drawn=%" PRIu64
+                           " drains=%" PRIu64 " peak=%" PRIu64
+                           " trapped=%" PRIu64 " tile-maps=%" PRIu64,
+                           q[0], q[1], q[2], q[3], s->trapped, s->tile_maps);
 }
 
 static bool cobalt_display_compose(void *opaque, const uint32_t *plane,
@@ -374,13 +495,16 @@ static void cobalt_instance_init(Object *obj)
     memory_region_init_io(&s->regs, obj, &cobalt_regs_ops, s,
                           "sgi-cobalt-engine", SGI_COBALT_ENGINE_WINDOW_SIZE);
     sysbus_init_mmio(sbd, &s->regs);
-    cobalt_window_init(s, &s->pool, 0, 0, "sgi-cobalt-engine.pool");
-    cobalt_window_init(s, &s->front, 1, 2, "sgi-cobalt-engine.front");
-    cobalt_window_init(s, &s->overlay, 2, 5, "sgi-cobalt-engine.overlay");
+    cobalt_window_init(s, &s->pool, 0, 0,
+                       "sgi-cobalt-engine.pool", &cobalt_window_ops);
+    cobalt_window_init(s, &s->front, 1, 2,
+                       "sgi-cobalt-engine.front", &cobalt_window_ops);
+    cobalt_window_init(s, &s->overlay, 2, 5,
+                       "sgi-cobalt-engine.overlay", &cobalt_window_ops);
     cobalt_window_init(s, &s->overlay_back, 3, 6,
-                       "sgi-cobalt-engine.overlay-back");
+                       "sgi-cobalt-engine.overlay-back", &cobalt_window_ops);
     cobalt_window_init(s, &s->pool_flush, 4, 0,
-                       "sgi-cobalt-engine.pool-flush");
+                       "sgi-cobalt-engine.pool-flush", &cobalt_flush_ops);
     /*
      * KVM queues the CPU's window stores. A register, pool-flush or window
      * read, the pump and the scan-out flush the queue; plain RAM reads do not.
@@ -395,6 +519,8 @@ static void cobalt_instance_init(Object *obj)
                                  SGI_COBALT_ENGINE_APERTURE_SIZE);
     sysbus_init_irq(sbd, &s->irq);
     object_property_add_str(obj, "x-gpu-stats", cobalt_get_gpu_stats, NULL);
+    object_property_add_str(obj, "x-ram-window-stats", cobalt_get_window_stats,
+                            NULL);
     object_property_add_str(obj, "x-gpu-adapter", cobalt_get_gpu_adapter,
                             NULL);
     object_property_add_str(obj, "x-gpu-display-check",
@@ -507,11 +633,16 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
 {
     SGICobaltEngineState *s = SGI_COBALT_ENGINE(dev);
     bool threaded = s->gpu != COBALT_GPU_OFF;
+    bool ram_only = threaded || s->ram_window;
     IrisCobaltConfig cfg;
     IrisEngineHost host;
 
     if (!s->dma_mr) {
         error_setg(errp, "sgi-cobalt-engine: the dma-memory link is not set");
+        return;
+    }
+    if (s->ram_window && current_machine && current_machine->smp.cpus > 1) {
+        error_setg(errp, "sgi-cobalt-engine: x-ram-window needs one vCPU");
         return;
     }
     if (s->gpu == COBALT_GPU_GPU) {
@@ -545,13 +676,14 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         .ram_unmap = sgi_engine_host_ram_unmap,
         .thread_enter = sgi_engine_host_thread_enter,
         .thread_leave = sgi_engine_host_thread_leave,
+        .render_fifo = s->ram_window,
     };
-    /* The thread has no BQL, so its DMA is the RAM-only path. */
+    /* The threads have no BQL, so their DMA is the RAM-only path. */
     s->host = (SGIEngineHostCtx) {
         .as = &s->dma_as,
         .notify = cobalt_notify,
-        .bus_read = threaded ? NULL : cobalt_bus_read,
-        .bus_write = threaded ? NULL : cobalt_bus_write,
+        .bus_read = ram_only ? NULL : cobalt_bus_read,
+        .bus_write = ram_only ? NULL : cobalt_bus_write,
         .opaque = s,
     };
     sgi_engine_host_init(&host, &s->host);
@@ -598,6 +730,14 @@ static void cobalt_unrealize(DeviceState *dev)
         sgi_gpu_remove_release(&s->release);
     }
     cobalt_gpu_release(s);
+    for (unsigned i = 0; i < COBALT_POOL_TILES; i++) {
+        if (s->pool_tile[i]) {
+            memory_region_del_subregion(&s->pool, s->pool_tile[i]);
+            object_unparent(OBJECT(s->pool_tile[i]));
+            g_free(s->pool_tile[i]);
+            s->pool_tile[i] = NULL;
+        }
+    }
     timer_free(s->poll_timer);
     qemu_bh_delete(s->bh);
     address_space_destroy(&s->dma_as);
@@ -725,6 +865,7 @@ static const Property cobalt_properties[] = {
     DEFINE_PROP_LINK("display", SGICobaltEngineState, display,
                      TYPE_SGI_ARSENIC, SGIArsenicState *),
     /* How many writes of each CPU window run the trace shows the value of. */
+    DEFINE_PROP_BOOL("x-ram-window", SGICobaltEngineState, ram_window, false),
     DEFINE_PROP_UINT32("trace-aperture-values", SGICobaltEngineState,
                        aperture_values, 0),
     /* A file of every guest write, node and stop, for the replay tool. */

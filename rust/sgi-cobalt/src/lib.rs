@@ -10,6 +10,7 @@ pub use draw3d::stats as frag_stats;
 mod divide;
 mod draw3d;
 mod engine;
+mod fifo;
 pub mod ffi;
 #[cfg(feature = "gpu")]
 pub mod gpu;
@@ -32,6 +33,7 @@ mod tests;
 
 pub use board::{open_trace, CobaltEngine, STATE_VERSION};
 pub use engine::{Engine, STATE_WORDS};
+pub use fifo::{Fifo, FifoStats};
 pub use mem::{LogKind, Memory};
 pub use regs::WINDOW_SIZE;
 pub use span::{GuestRam, Span};

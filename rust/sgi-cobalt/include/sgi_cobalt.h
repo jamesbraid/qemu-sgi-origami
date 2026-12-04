@@ -44,6 +44,12 @@ typedef struct IrisCobaltConfig {
      */
     void (*thread_enter)(void *user);
     void (*thread_leave)(void *user);
+    /*
+     * Non-zero: the walk copies each node and clears its owner bit as it
+     * passes, and a thread of its own draws the copies in order. The guest is
+     * reached through ram_read and ram_write only. Ignored with a trace file.
+     */
+    uint32_t render_fifo;
 } IrisCobaltConfig;
 
 /*
@@ -85,6 +91,12 @@ IrisEngine *sgi_cobalt_new(const IrisCobaltConfig *cfg,
  */
 int sgi_cobalt_aperture(IrisEngine *h, uint32_t id, uint64_t off,
                         uint8_t *buf, size_t len, int write);
+
+/* The doorbell, the render FIFO's counters and the pool's tiles; see ffi.rs. */
+int sgi_cobalt_doorbell(IrisEngine *h, uint64_t off);
+int sgi_cobalt_pool_tiles(IrisEngine *h, uint64_t *gen, uint32_t *bytes,
+                          uint64_t *bases, size_t n);
+int sgi_cobalt_fifo_stats(IrisEngine *h, uint64_t *out);
 
 /*
  * The GPU back end's counters, after the engine's thread has finished what is
