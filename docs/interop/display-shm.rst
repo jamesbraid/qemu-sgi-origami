@@ -124,7 +124,8 @@ Rectangles span the head's width; the producer does not track columns.
 Storage
 =======
 
-Class ``shm`` is the one every viewer has; ``dmabuf`` is described below. On
+Class ``shm`` is the one every viewer has; the GPU classes are described
+below. On
 Linux a slot is a memfd sealed against growing and shrinking and against
 further seals; a set the viewer may not write is also sealed against new
 writable mappings. ``RW_PIXELS`` gives the viewer a
@@ -294,6 +295,35 @@ host-fence mode: the producer has waited for the GPU before it sends
 is moved to shared memory. Sandboxed viewers need a ``mach-lookup`` exception
 for the service name. The ``MTLSharedEvent`` that would replace the wait is
 not built.
+
+GPU frames on Android (``android.ahb``)
+=======================================
+
+The same offer with class 6 and the extension ``android.ahb`` (version 1, an
+eight-byte offer payload of zero flags, accepted with the eight bytes of
+``linux.dmabuf`` version 1). A slot is an ``AHardwareBuffer`` of
+``R8G8B8A8_UNORM`` pixels, the picture's red, green and blue with alpha set,
+so a ``REGION`` of class 6 says ``AB24`` (the DRM name for that byte order)
+in its 32-byte payload and the buffer's row pitch in bytes. Never map a slot.
+
+Unlike the desktop classes, no GPU draws these images: the producer's
+workers copy the head's reference frame into a free buffer once a viewer has
+asked for a frame, and ``FRAME`` follows when the copy has finished, so the
+picture is the newest one a worker has finished and its ``serial`` says which.
+The viewer's GPU samples the buffer; ``released[lease]`` means it has
+finished. A head that cannot be copied (the producer's allocation or write
+failed) moves the viewer to shared memory as ``IMPORT_FAILED`` does.
+
+A buffer cannot ride ``SCM_RIGHTS``. After ``WELCOME`` the producer sends one
+extension message of local number 1 whose handle is a connected stream
+socket, the viewer's end of a pair. A ``REGION`` of class 6 carries no
+handle. Its buffer follows on that socket, once the ``REGION`` is queued and
+in the same order: the eight bytes ``DAHB`` and the ``REGION``'s id, as
+little-endian u32, then the bytes of ``AHardwareBuffer_sendHandleToUnixSocket``,
+which the viewer reads with ``AHardwareBuffer_recvHandleFromUnixSocket``. The
+two may reach the viewer in either order, and a viewer that does not read the
+socket in time has the connection ended with ``LIMIT``. The sockets, buffers
+and workers end with the connection.
 
 Input
 =====

@@ -16,8 +16,12 @@
 #include "qemu/memfd.h"
 #include <sys/mman.h>
 #endif
-/* The test head's GPU images: memfds, pagefile sections or IOSurfaces. */
-#if defined(CONFIG_LINUX) || defined(CONFIG_DARWIN) || defined(_WIN32)
+/*
+ * The test head's GPU images: memfds, pagefile sections or IOSurfaces. Android
+ * has none: the producer draws its own images from the head's CPU frame.
+ */
+#if (defined(CONFIG_LINUX) && !defined(CONFIG_ANDROID_AHB)) || \
+    defined(CONFIG_DARWIN) || defined(_WIN32)
 #define TEST_GPU 1
 #endif
 
@@ -625,6 +629,14 @@ static void control(DShmViewer *v, const DShmControl *m)
             result = 0;
         }
         break;
+#ifdef CONFIG_ANDROID_AHB
+    case 7:
+    case 8:
+        /* hold the workers that fill AHardwareBuffers, or let them go */
+        dshm_ahb_test_hold(m->op == 7);
+        result = 0;
+        break;
+#endif
     default:
         break;
     }

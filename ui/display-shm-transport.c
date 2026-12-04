@@ -365,6 +365,9 @@ static void viewer_unref(DShmViewer *v)
 #ifdef CONFIG_DARWIN
     dshm_mach_viewer_free(v);
 #endif
+#ifdef CONFIG_ANDROID_AHB
+    dshm_ahb_viewer_free(v);
+#endif
     g_free(v->in);
     g_free(v->vh);
     g_free(v);
@@ -448,6 +451,8 @@ bool dshm_region_announce(DShmViewer *v, DShmRegion *r, uint32_t access)
     DShmOut *o;
     DShmHandle h = DSHM_NO_HANDLE;
     uint32_t mach_port = 0;
+    /* An AHardwareBuffer rides the viewer's side socket, not this one. */
+    bool ahb = DSHM_GPU_CLASS == DSHM_STORAGE_AHB && r->gpu;
 
 #ifdef CONFIG_DARWIN
     /* An IOSurface rides a Mach message, not the socket: no handle here. */
@@ -458,7 +463,7 @@ bool dshm_region_announce(DShmViewer *v, DShmRegion *r, uint32_t access)
         }
     }
 #endif
-    if (!mach_port) {
+    if (!mach_port && !ahb) {
         h = dshm_region_dup(r, access);
         if (!DSHM_HANDLE_OK(h)) {
             return false;
@@ -507,6 +512,12 @@ bool dshm_region_announce(DShmViewer *v, DShmRegion *r, uint32_t access)
 #endif
     o->region = r->id;
     g_hash_table_add(v->announced, GUINT_TO_POINTER(r->id));
+#ifdef CONFIG_ANDROID_AHB
+    if (ahb && !dshm_ahb_lend(v, r)) {
+        dshm_viewer_doom(v, DSHM_ERR_LIMIT, "AHB socket full");
+        return false;
+    }
+#endif
     return true;
 }
 
@@ -903,6 +914,12 @@ static void viewer_hello(DShmViewer *v, const DShmHdr *hdr,
         pos += gpu_len;
     }
     dshm_queue(v, wb, wlen, DSHM_NO_HANDLE, false);
+#ifdef CONFIG_ANDROID_AHB
+    if (v->ext_gpu && !dshm_ahb_viewer_socket(v, gpu_idx)) {
+        dshm_viewer_doom(v, DSHM_ERR_INTERNAL, "AHB socket failed");
+        return;
+    }
+#endif
 #ifdef _WIN32
     if (!dshm_win_hello(v, &h)) {
         return;
@@ -1134,6 +1151,9 @@ static void accept_ready(void *opaque)
     v->refs = 1;
     v->d = d;
     v->fd = fd;
+#ifdef CONFIG_ANDROID_AHB
+    v->ahb_fd = -1;
+#endif
 #ifdef _WIN32
     ok = dshm_win_peer(v);
 #else

@@ -44,8 +44,14 @@ typedef int DShmHandle;
 #define DSHM_HANDLE_OK(h) ((h) >= 0)
 #endif
 
-/* GPU slots: dma-bufs on Linux, NT handles on Windows, IOSurfaces on macOS. */
-#if defined(CONFIG_LINUX)
+/*
+ * GPU slots: AHardwareBuffers on Android, dma-bufs on Linux, NT handles on
+ * Windows, IOSurfaces on macOS.
+ */
+#if defined(CONFIG_ANDROID_AHB)
+#define DSHM_GPU_CLASS DSHM_STORAGE_AHB
+#define DSHM_GPU_EXT DSHM_EXT_AHB
+#elif defined(CONFIG_LINUX)
 #define DSHM_GPU_CLASS DSHM_STORAGE_DMABUF
 #define DSHM_GPU_EXT DSHM_EXT_DMABUF
 #define DSHM_GPU_VERSION_MAX 2
@@ -97,6 +103,10 @@ struct DShmSet {
     bool gpu;                   /* dma-buf images; at most one per head */
     bool wide;                  /* XB30 words, copied from the head's ref10 */
     DShmSlot *cur;              /* gpu: the newest picture */
+#ifdef CONFIG_ANDROID_AHB
+    uint64_t cur_serial;        /* the serial cur was drawn from */
+    DShmSlot *drawing;          /* the image a worker is filling */
+#endif
     bool current;               /* matches the head's mode */
     uint32_t width, height, stride;
     size_t slot_bytes;
@@ -208,6 +218,9 @@ struct DShmViewer {
     unsigned n_vh;
     unsigned wholly_queued_max;
     unsigned test_idx, steer_idx;
+#ifdef CONFIG_ANDROID_AHB
+    int ahb_fd;                 /* android.ahb: our end of the buffer socket */
+#endif
 #ifdef CONFIG_DARWIN
     uint64_t mach_token;        /* macos.iosurface: what the viewer registers */
     uint32_t mach_port;         /* the viewer's receive port, once it has */
@@ -443,6 +456,21 @@ void dshm_region_forget(DShmViewer *v, DShmRegion *r);
 DShmViewer *dshm_viewer_by_id(DisplayShm *d, uint32_t id);
 unsigned dshm_live_viewers(DisplayShm *d);
 void dshm_message(DShmViewer *v, const DShmHdr *hdr, const uint8_t *msg);
+
+#ifdef CONFIG_ANDROID_AHB
+/* display-shm-ahb.c: AHardwareBuffer slots, drawn from the CPU frame */
+bool dshm_ahb_slot_new(uint32_t width, uint32_t height, bool readable,
+                       DisplayShmGpuSlot *out);
+void dshm_ahb_slot_drop(int64_t handle);
+bool dshm_ahb_viewer_socket(DShmViewer *v, unsigned ext_index);
+bool dshm_ahb_lend(DShmViewer *v, const DShmRegion *r);
+void dshm_ahb_viewer_free(DShmViewer *v);
+void dshm_ahb_draw(int64_t handle, const uint32_t *ref, size_t ref_stride,
+                   uint32_t width, uint32_t height,
+                   void (*done)(void *opaque, bool ok), void *opaque);
+void dshm_ahb_stop(void);
+void dshm_ahb_test_hold(bool hold);
+#endif
 
 #ifdef CONFIG_DARWIN
 /* display-shm-mach.c: IOSurface slots, their ports sent over Mach */

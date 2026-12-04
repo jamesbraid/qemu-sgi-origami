@@ -90,14 +90,22 @@ static DShmSlot *slot_new(DShmHead *h, DShmSet *set)
     if (set->gpu) {
         DisplayShmGpuSlot g = { .fence = -1 };
         uint32_t id = ++h->gpu_next_id;
+        bool made;
 
-        if (!h->gpu_ops->slot_new(h->opaque, id, set->width, set->height,
-                                  &g)) {
+#ifdef CONFIG_ANDROID_AHB
+        made = dshm_ahb_slot_new(set->width, set->height, h->d->x_test, &g);
+#else
+        made = h->gpu_ops->slot_new(h->opaque, id, set->width, set->height,
+                                    &g);
+#endif
+        if (!made) {
             return NULL;
         }
         r = dshm_region_new_gpu(h->d, &g, id);
         if (!r) {
-            h->gpu_ops->slot_free(h->opaque, id);
+            if (h->gpu_ops) {
+                h->gpu_ops->slot_free(h->opaque, id);
+            }
             return NULL;
         }
     } else {
@@ -499,8 +507,10 @@ static bool vh_gpu_ok(DShmVH *vh)
 {
     DShmSet *set;
 
+    /* Android draws its own images from the CPU frame, whatever the source. */
     if (!DSHM_GPU_CLASS || !vh->v->ext_gpu || vh->gpu_off ||
-        vh->h->lend_off || !vh->h->gpu_ops ||
+        vh->h->lend_off ||
+        (DSHM_GPU_CLASS != DSHM_STORAGE_AHB && !vh->h->gpu_ops) ||
         !dshm_storage_has(vh->v->storage, DSHM_GPU_CLASS)) {
         return false;
     }
@@ -577,7 +587,8 @@ static bool vh_join_set(DShmVH *vh)
         if (gpu) {
             /* no images to be had: shared memory instead */
             vh->gpu_off = true;
-            vh->gpu_wait = h->gpu_ops->ready && !h->gpu_ops->ready(h->opaque);
+            vh->gpu_wait = h->gpu_ops && h->gpu_ops->ready &&
+                           !h->gpu_ops->ready(h->opaque);
             return vh_join_set(vh);
         }
         vh->nothing = true;
@@ -1099,7 +1110,7 @@ static uint32_t gpu_acquire(DShmHead *h)
 {
     DShmSet *set = head_gpu_set(h);
 
-    if (!set || h->gpu_pending) {
+    if (!set || h->gpu_pending || !h->gpu_ops) {
         return 0;
     }
     head_refresh_leases(h);
@@ -1300,6 +1311,9 @@ void dshm_head_set_gpu(DShmHead *h, const DShmGpuOps *ops)
     if (!h) {
         return;
     }
+#ifdef CONFIG_ANDROID_AHB
+    ops = NULL;                 /* the producer draws its own images */
+#endif
     h->gpu_ops = ops;
     d = h->d;
     if (!d || h->idx == UINT_MAX || !h->present) {
@@ -1360,6 +1374,18 @@ void dshm_head_gpu_ready(DShmHead *h)
 static unsigned stale_count(const DShmSlot *s)
 {
     return bitmap_count_one(s->stale, s->set->height);
+}
+
+/* The serial of the picture the viewer would be lent. */
+static uint64_t vh_serial(const DShmVH *vh)
+{
+#ifdef CONFIG_ANDROID_AHB
+    /* The image lags the head by the time a worker takes to fill it. */
+    if (vh->set->gpu) {
+        return vh->set->cur_serial;
+    }
+#endif
+    return vh->h->n;
 }
 
 static DShmSlot *pick_slot(DShmVH *vh)
@@ -1504,7 +1530,7 @@ static void vh_deliver(DShmVH *vh)
     f->hdr.flags = DSHM_F_MUST;
     f->head = h->idx;
     f->region = slot->r->id;
-    f->serial = h->n;
+    f->serial = vh_serial(vh);
     f->mode_serial = vh->mode_serial;
     f->sample_ns = h->sample_ns;
     f->publish_ns = dshm_now_ns();
@@ -1538,7 +1564,7 @@ static void vh_deliver(DShmVH *vh)
     vh->lease[lease].slot = slot;
     slot->lent++;
     vh->queued = o;
-    vh->last_lent = h->n;
+    vh->last_lent = vh_serial(vh);
     vh->req.frame = false;
     vh->req.sample_now = false;
     vh->req.bound = 0;
@@ -1605,6 +1631,85 @@ void dshm_viewer_eval_flagged(DShmViewer *v)
     }
 }
 
+#ifdef CONFIG_ANDROID_AHB
+typedef struct AhbDraw {
+    DShmHead *h;
+    uint32_t id;
+    uint64_t serial;
+} AhbDraw;
+
+/* A worker has filled image id from the reference frame of that serial. */
+static void ahb_done(void *opaque, bool ok)
+{
+    g_autofree AhbDraw *c = opaque;
+    DShmHead *h = c->h;
+    DShmSlot *s = gpu_slot_find(h, c->id);
+    DShmSet *set;
+    bool live;
+
+    /* A rendering slot keeps its set and head alive, so s is found. */
+    if (s && s->set && s->set->drawing == s) {
+        s->set->drawing = NULL;
+    }
+    if (!s || !s->rendering || !h->d) {
+        return;
+    }
+    set = s->set;
+    live = set && set->current && set->viewers;
+    s->rendering = false;
+    for (unsigned i = 0; live && i < h->d->n_viewers; i++) {
+        DShmVH *vh = viewer_vh(h->d->viewers[i], h);
+
+        if (vh && vh->set == set && ok) {
+            vh->damage_all = true;
+        } else if (vh && vh->set == set && h->d->viewers[i]->ready) {
+            /* The buffer cannot be written: shared memory instead. */
+            vh->gpu_off = true;
+            vh_rehome(vh, false);
+        }
+    }
+    if (live && ok) {
+        set->cur = s;
+        set->cur_serial = c->serial;
+        head_eval_all(h);
+    } else if (!live) {
+        if (s->retired && !slot_busy(s)) {
+            slot_free(h, s);
+        } else {
+            set_maybe_free(set);
+        }
+    }
+}
+
+/* Draw the head's newest picture into a free image, one at a time. */
+static void ahb_draw(DShmVH *vh)
+{
+    DShmHead *h = vh->h;
+    DShmSet *set = vh->set;
+    DShmSlot *s = NULL;
+    AhbDraw *c;
+
+    if (set->drawing || set->cur_serial >= h->n || !h->ref) {
+        return;
+    }
+    head_refresh_leases(h);
+    for (unsigned i = 0; i < set->n && !s; i++) {
+        if (!slot_busy(set->slot[i]) && set->slot[i] != set->cur) {
+            s = set->slot[i];
+        }
+    }
+    if (!s) {
+        return;
+    }
+    c = g_new(AhbDraw, 1);
+    *c = (AhbDraw) { .h = h, .id = s->r->gpu_id, .serial = h->n };
+    s->rendering = true;
+    set->drawing = s;
+    dshm_ahb_draw(s->r->gpu_slot.handle, h->ref, h->ref_stride, set->width,
+                  set->height, ahb_done, c);
+}
+#endif
+
 static void vh_bind(DShmVH *vh)
 {
     DShmHead *h = vh->h;
@@ -1660,13 +1765,18 @@ void dshm_vh_eval(DShmVH *vh)
     if (vh->req.bound && vh->req.bound > h->completed_seq) {
         return;
     }
+#ifdef CONFIG_ANDROID_AHB
+    if (vh->set->gpu) {
+        ahb_draw(vh);
+    }
+#endif
     if (vh->set->gpu && (!vh->set->cur || h->gpu_pending)) {
         /* the picture arrives with the GPU's publish */
         return;
     }
     seen = vh->reset ? 0 : vh->req.frame_seen;
     last = vh->reset ? 0 : vh->last_lent;
-    if (h->n > MAX(seen, last)) {
+    if (vh_serial(vh) > MAX(seen, last)) {
         vh_deliver(vh);
     }
 }
@@ -2502,6 +2612,9 @@ static void display_shm_exit(Notifier *n, void *data)
 
     d->exiting = true;
     dshm_transport_stop(d);
+#ifdef CONFIG_ANDROID_AHB
+    dshm_ahb_stop();
+#endif
 }
 
 static void display_shm_realize(DeviceState *dev, Error **errp)
@@ -2565,6 +2678,9 @@ static void display_shm_unrealize(DeviceState *dev)
         d->vm_entry = NULL;
     }
     dshm_transport_stop(d);
+#ifdef CONFIG_ANDROID_AHB
+    dshm_ahb_stop();
+#endif
     /* Sources go back to being inert; their heads stay for them to remove. */
     for (unsigned i = 0; i < d->n_heads; i++) {
         DShmHead *h = d->heads[i];

@@ -156,10 +156,12 @@ DShmRegion *dshm_region_new(DisplayShm *d, uint32_t kind, size_t size,
     return r;
 }
 
-/* Release what a GPU slot owns: a descriptor, NT handles or a Mach port. */
+/* Release what a GPU slot owns: a descriptor, handles, a port or a buffer. */
 static void dshm_gpu_handle_drop(const DisplayShmGpuSlot *g)
 {
-#if defined(CONFIG_DARWIN)
+#if defined(CONFIG_ANDROID_AHB)
+    dshm_ahb_slot_drop(g->handle);
+#elif defined(CONFIG_DARWIN)
     if (g->kind == DSHM_GPU_IOSURFACE) {
         dshm_mach_port_drop(g->handle);
     }
@@ -183,7 +185,9 @@ DShmRegion *dshm_region_new_gpu(DisplayShm *d, const DisplayShmGpuSlot *g,
 {
 #if defined(CONFIG_LINUX) || defined(CONFIG_DARWIN) || defined(_WIN32)
     DShmRegion *r;
-#if defined(CONFIG_DARWIN)
+#if defined(CONFIG_ANDROID_AHB)
+    bool kind_ok = g->kind == DSHM_GPU_AHB && g->handle > 0;
+#elif defined(CONFIG_DARWIN)
     bool kind_ok = g->kind == DSHM_GPU_IOSURFACE && g->handle > 0;
 #elif defined(_WIN32)
     bool kind_ok = g->kind == DSHM_GPU_WIN32 && g->handle > 0;
@@ -202,8 +206,8 @@ DShmRegion *dshm_region_new_gpu(DisplayShm *d, const DisplayShmGpuSlot *g,
         r->fence_h = (HANDLE)(intptr_t)g->fence;
     }
     r->h = (HANDLE)(intptr_t)g->handle;
-#elif defined(CONFIG_DARWIN)
-    r->h = DSHM_NO_HANDLE;      /* the Mach port rides its own message */
+#elif defined(CONFIG_DARWIN) || defined(CONFIG_ANDROID_AHB)
+    r->h = DSHM_NO_HANDLE;      /* the Mach port or buffer rides its own */
 #else
     r->h = g->handle;
 #endif
