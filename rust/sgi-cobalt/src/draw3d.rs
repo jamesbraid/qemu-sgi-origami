@@ -2,6 +2,7 @@
 //! The 3D path. Its reference arithmetic is on the "3D drawing" page of
 //! docs/system/i386/sgi/rendering-engine.rst.
 
+use crate::divide::div_floor;
 use crate::draw::{corner, dest, fault, origin, write_span, Dest};
 use crate::draw::{read_span, surface};
 use crate::engine::State;
@@ -580,7 +581,7 @@ fn mean(words: &[u32], w: &[i128], total: i128, bytes: &[u32]) -> u32 {
             .zip(w)
             .map(|(v, w)| i128::from(v >> sh & 0xff) * w)
             .sum();
-        out | (((2 * sum + total) / (2 * total)) as u32) << sh
+        out | (div_floor(2 * sum + total, 2 * total) as u32) << sh
     })
 }
 
@@ -727,7 +728,7 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
             let mix = |va: i64, vb: i64, vc: i64| {
                 w[0] * i128::from(va) + w[1] * i128::from(vb) + w[2] * i128::from(vc)
             };
-            let z = (mix(a.z.into(), b.z.into(), c.z.into()) / area) as u32;
+            let z = div_floor(mix(a.z.into(), b.z.into(), c.z.into()), area) as u32;
             let z = offset_z(z, zoff);
             let mean = |words: [u32; 3], bytes: &[u32]| mean(&words, w, area, bytes);
             // The secondary colour and fog value are only read when their stage is on.
