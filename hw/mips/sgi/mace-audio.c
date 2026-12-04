@@ -709,7 +709,8 @@ static void codec_convert(MACEAudio *s, unsigned index, int64_t now)
                            codec_gain(s->reg[11 + dac], side, 6, 0, false);
         }
     }
-    memcpy(c->previous, c->sample, sizeof(c->sample));
+    c->previous[0] = c->sample[0];
+    c->previous[1] = c->sample[1];
     memcpy(c->sample, sample, sizeof(sample));
     c->sample_time = now;
     c->converted++;
@@ -741,7 +742,8 @@ static void codec_convert(MACEAudio *s, unsigned index, int64_t now)
                 c->gain_wait = 0;
             }
         }
-        memcpy(c->output_previous, c->output, sizeof(c->output));
+        c->output_previous[0] = c->output[0];
+        c->output_previous[1] = c->output[1];
         memcpy(c->output, output, sizeof(output));
         c->output_time = now;
     }
