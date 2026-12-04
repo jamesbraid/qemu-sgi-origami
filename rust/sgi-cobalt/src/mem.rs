@@ -30,4 +30,7 @@ pub trait Memory {
     fn texture_level(&mut self, _spec: &LevelSpec<'_>) -> Option<Arc<Level>> {
         None
     }
+    /// Make the pages written so far visible as dirty; the render thread calls it when the
+    /// FIFO empties, before anything waiting on the FIFO is told.
+    fn flush(&mut self) {}
 }

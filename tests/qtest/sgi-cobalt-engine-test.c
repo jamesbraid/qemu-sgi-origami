@@ -20,6 +20,7 @@
 #define EXEC 0x10000
 #define DOORBELL 0x10008
 #define CAUSE 0x10018
+#define SCISSOR_MIN 0x18138
 #define ENABLE 0x10020
 #define CHAIN_NEXT 0x185c0
 #define CHAIN_THIS 0x185c8
@@ -91,12 +92,16 @@ static uint32_t rd(QTestState *qts, uint32_t off)
 
 /*
  * With the engine on its thread, a register read waits for the work before
- * it, so one read is enough to see its memory and interrupt.
+ * it, so one read is enough to see its memory and interrupt. With the render
+ * FIFO only a register the draws set waits for them.
  */
 static void settle(QTestState *qts)
 {
     if (gpu) {
         rd(qts, CAUSE);
+    }
+    if (ram_window) {
+        rd(qts, SCISSOR_MIN);
     }
 }
 
@@ -1628,7 +1633,10 @@ static uint8_t px(QTestState *qts, unsigned x, unsigned y)
     return byte_at(qts, screen_at(x, y));
 }
 
-/* Three nodes rung tail first with the engine waiting at the head. */
+/*
+ * Rung tail first, a node keeps its bit; the head's doorbell consumes all
+ * three in order.
+ */
 static void ram_tail_first(void)
 {
     QTestState *qts = start("");
@@ -1642,76 +1650,55 @@ static void ram_tail_first(void)
     go(qts, 0);
     bell(qts, 256, 384, p[2], n[2], 0);
     bell(qts, 128, 256, p[1], n[1], 0);
-    /* The bits clear at once; nothing draws until the head is rung. */
-    g_assert_false(owned(qts, 256));
-    g_assert_false(owned(qts, 128));
-    g_assert_cmpuint(ram_stat(qts, "taken"), ==, 2);
-    g_assert_cmpuint(ram_stat(qts, "held"), ==, 2);
+    g_assert_true(owned(qts, 256));
+    g_assert_true(owned(qts, 128));
+    g_assert_cmpuint(ram_stat(qts, "consumed"), ==, 0);
     g_assert_cmphex(px(qts, 0, 0), ==, 0);
     bell(qts, 0, 128, p[0], n[0], 0);
+    g_assert_false(owned(qts, 0) || owned(qts, 128) || owned(qts, 256));
+    g_assert_cmpuint(ram_stat(qts, "consumed"), ==, 3);
     settle(qts);
-    /* The tail's colour is last: ring order would have left the head's. */
+    /* Link order: the tail's colour is last. */
     g_assert_cmphex(px(qts, 0, 0), ==, 3);
-    g_assert_cmpuint(ram_stat(qts, "ran-copy"), ==, 3);
-    g_assert_cmpuint(ram_stat(qts, "held"), ==, 0);
+    g_assert_false(owned(qts, 0) || owned(qts, 128) || owned(qts, 256));
     qtest_quit(qts);
 }
 
-/* A second ring of a queued position is left to the store. */
-static void ram_double_ring(void)
+/* A stopped engine consumes nothing: only a start runs what was rung. */
+static void ram_stopped_engine(void)
 {
     QTestState *qts = start("");
     uint32_t p[3][32];
     size_t n[3];
 
     for (unsigned k = 0; k < 3; k++) {
-        n[k] = fill8(p[k], k * 4 + 1, 0, 0, 2, 2);
+        n[k] = fill8(p[k], k + 1, 0, 0, 2, 2);
     }
     buffers(qts);
     go(qts, 0);
-    bell(qts, 128, 256, p[1], n[1], 0);
-    /* The driver reads the clear bit as consumed and reuses the node. */
-    bell(qts, 128, 256, p[2], n[2], 0);
-    g_assert_cmpuint(ram_stat(qts, "taken"), ==, 1);
-    g_assert_cmpuint(ram_stat(qts, "dup"), ==, 1);
-    g_assert_true(owned(qts, 128));
-    bell(qts, 0, 128, p[0], n[0], 0);
-    settle(qts);
-    /* The first body ran, then the second at the chain's end. */
-    g_assert_cmphex(px(qts, 0, 0), ==, 9);
-    g_assert_false(owned(qts, 128));
-    qtest_quit(qts);
-}
-
-/* The 65th ring waits in memory. */
-static void ram_queue_full(void)
-{
-    QTestState *qts = start("");
-    uint32_t p[32];
-    size_t n = fill8(p, 1, 0, 0, 2, 2);
-
-    buffers(qts);
-    go(qts, 0);
-    for (unsigned k = 1; k <= 65; k++) {
-        bell(qts, 8 * k, 8 * (k + 1), p, n, 0);
+    wr(qts, DOORBELL, 0x400);
+    g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_IDLE);
+    for (unsigned k = 0; k < 3; k++) {
+        bell(qts, 128 * k, 128 * (k + 1), p[k], n[k], 0);
+        g_assert_true(owned(qts, 128 * k));
     }
-    g_assert_cmpuint(ram_stat(qts, "taken"), ==, 64);
-    g_assert_cmpuint(ram_stat(qts, "full"), ==, 1);
-    g_assert_false(owned(qts, 8 * 64));
-    g_assert_true(owned(qts, 8 * 65));
+    g_assert_cmpuint(ram_stat(qts, "consumed"), ==, 0);
+    g_assert_cmphex(px(qts, 0, 0), ==, 0);
+    go(qts, 0);
+    g_assert_cmphex(px(qts, 0, 0), ==, 3);
+    g_assert_false(owned(qts, 0) || owned(qts, 128) || owned(qts, 256));
     qtest_quit(qts);
 }
 
 /*
- * An interrupt node and a sync node keep their owner bit. The interrupt node
- * clears it, and stops the engine, only after the node before it has drawn.
+ * A finish node clears its bit only after the draws before it; a stopped
+ * engine keeps a sync node's.
  */
 static void ram_finish_and_sync(void)
 {
     QTestState *qts = start("");
     uint32_t p[3][32];
     size_t n[3];
-    unsigned i;
 
     n[0] = fill8(p[0], 1, 0, 0, 2, 2);
     n[1] = fill8(p[1], 2, 4, 4, 6, 6);
@@ -1721,91 +1708,71 @@ static void ram_finish_and_sync(void)
     bell(qts, 256, 384, p[2], n[2], 0);
     bell(qts, 128, 256, p[1], n[1], LINK_INTERRUPT);
     g_assert_true(owned(qts, 128));
-    g_assert_cmpuint(ram_stat(qts, "trapped"), ==, 1);
+    g_assert_true(owned(qts, 256));
     bell(qts, 0, 128, p[0], n[0], 0);
-    /* No register read: only the node view tells when it is done. */
-    for (i = 0; i < 5000 && owned(qts, 128); i++) {
-        qtest_clock_step(qts, POLL_NS);
-        g_usleep(1000);
-    }
+    /* No register read: the node view alone shows the draws are done. */
     g_assert_false(owned(qts, 128));
+    g_assert_cmpuint(ram_stat(qts, "drains"), >=, 1);
     g_assert_cmphex(px(qts, 0, 0), ==, 1);
     g_assert_cmphex(px(qts, 4, 4), ==, 2);
     settle(qts);
     g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_PACKET);
-    /* The engine stopped there: the tail's copy waits for the start. */
+    /* The engine stopped there: the tail waits for a start, bit set. */
     g_assert_cmphex(px(qts, 8, 8), ==, 0);
-    g_assert_cmpuint(ram_stat(qts, "held"), ==, 1);
+    g_assert_true(owned(qts, 256));
     go(qts, 256);
     g_assert_cmphex(px(qts, 8, 8), ==, 3);
-    g_assert_cmpuint(ram_stat(qts, "held"), ==, 0);
     bell(qts, 512, 640, p[0], n[0], LINK_SYNC);
     g_assert_true(owned(qts, 512));
-    g_assert_cmpuint(ram_stat(qts, "taken"), ==, 2);
-    g_assert_cmpuint(ram_stat(qts, "trapped"), ==, 2);
     qtest_quit(qts);
 }
 
-/* A reset drops the queued copies. */
+/* A node reused after its bit cleared is drawn once as each body. */
+static void ram_reuse_after_clear(void)
+{
+    QTestState *qts = start("");
+    uint32_t a[32], b[32];
+    size_t na = fill8(a, 1, 0, 0, 2, 2), nb = fill8(b, 2, 8, 8, 10, 10);
+
+    buffers(qts);
+    go(qts, 0);
+    bell(qts, 0, 128, a, na, 0);
+    g_assert_false(owned(qts, 0));
+    /* The engine waits at the next node: the new body waits for a start. */
+    bell(qts, 0, 128, b, nb, 0);
+    g_assert_true(owned(qts, 0));
+    go(qts, 0);
+    g_assert_false(owned(qts, 0));
+    g_assert_cmphex(px(qts, 0, 0), ==, 1);
+    g_assert_cmphex(px(qts, 8, 8), ==, 2);
+    g_assert_cmpuint(ram_stat(qts, "consumed"), ==, 2);
+    qtest_quit(qts);
+}
+
+/* A reset leaves no entries behind and the engine runs again. */
 static void ram_reset(void)
 {
     QTestState *qts = start("");
-    uint32_t p[2][32];
-    size_t n[2];
+    uint32_t a[32];
+    size_t na = fill8(a, 5, 0, 0, 2, 2);
 
-    n[0] = fill8(p[0], 1, 0, 0, 2, 2);
-    n[1] = fill8(p[1], 2, 0, 0, 2, 2);
     buffers(qts);
     go(qts, 0);
-    bell(qts, 128, 256, p[1], n[1], 0);
-    g_assert_cmpuint(ram_stat(qts, "held"), ==, 1);
+    bell(qts, 0, 128, a, na, 0);
+    g_assert_cmpuint(ram_stat(qts, "consumed"), ==, 1);
     qtest_system_reset(qts);
-    g_assert_cmpuint(ram_stat(qts, "held"), ==, 0);
+    g_assert_cmpuint(ram_stat(qts, "consumed"), ==, 0);
     buffers(qts);
     go(qts, 0);
-    bell(qts, 0, 128, p[0], n[0], 0);
+    bell(qts, 0, 128, a, na, 0);
     settle(qts);
-    g_assert_cmphex(px(qts, 0, 0), ==, 1);
+    g_assert_cmpuint(ram_stat(qts, "consumed"), ==, 1);
+    g_assert_cmphex(px(qts, 0, 0), ==, 5);
     qtest_quit(qts);
 }
 
-/* The copies a save finds queued run on the destination. */
-static void ram_migration(void)
-{
-    g_autofree char *uri = g_strdup_printf("unix:%s/migrate-ram", tmp_dir);
-    QTestState *from = start("");
-    QTestState *to = start("-incoming defer");
-    uint32_t p[4][32];
-    size_t n[4];
-
-    for (unsigned k = 0; k < 4; k++) {
-        n[k] = fill8(p[k], k + 1, 0, 0, 2, 2);
-    }
-    buffers(from);
-    go(from, 0);
-    bell(from, 256, 384, p[2], n[2], 0);
-    bell(from, 128, 256, p[1], n[1], 0);
-    /* The node at 128 rewritten as a sync node behind its copy. */
-    bell(from, 128, 384, p[3], n[3], LINK_SYNC);
-    qtest_qmp_assert_success(to,
-        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
-    sgi_migrate_stopped(from, uri);
-    sgi_migrate_resume(to);
-    g_assert_cmpuint(ram_stat(to, "held"), ==, 2);
-    bell(to, 0, 128, p[0], n[0], 0);
-    settle(to);
-    /* The copies in link order, then the sync node the copy hid. */
-    g_assert_cmphex(px(to, 0, 0), ==, 4);
-    g_assert_false(owned(to, 128));
-    g_assert_cmpuint(ram_stat(to, "held"), ==, 0);
-    qtest_quit(from);
-    qtest_quit(to);
-    unlink(uri + 5);
-}
-
 /*
- * A GPU fault after a node was taken stops the machine, and the finish node
- * behind it never completes.
+ * A GPU fault stops the machine, and the finish node behind it never completes.
  */
 static void ram_gpu_fault(void)
 {
@@ -1826,7 +1793,6 @@ static void ram_gpu_fault(void)
     go(qts, 0);
     bell(qts, 128, 256, f, nf, LINK_INTERRUPT);
     bell(qts, 0, 128, a, na, 0);
-    g_assert_false(owned(qts, 0));
     wait_status(qts, "internal-error");
     g_assert_cmpuint(count_of(errs, "stopping the machine"), ==, 1);
     g_assert_true(owned(qts, 128));
@@ -1908,38 +1874,9 @@ static void ram_trace(void)
     tile = ram_tile(qts);
     g_assert_cmpstr(tile, ==, "");
     g_assert_cmpuint(ram_stat(qts, "tile-maps"), ==, 0);
-    g_assert_cmpuint(ram_stat(qts, "taken"), ==, 0);
+    g_assert_cmpuint(ram_stat(qts, "consumed"), ==, 0);
     qtest_quit(qts);
     unlink(path);
-}
-
-/*
- * The driver rewrites a node as a sync node while its copy waits: the copy runs
- * in its turn and the node at the chain's end, not before.
- */
-static void ram_reused_sync(void)
-{
-    QTestState *qts = start("");
-    uint32_t p[3][32];
-    size_t n[3];
-
-    for (unsigned k = 0; k < 3; k++) {
-        n[k] = fill8(p[k], k * 4 + 1, 0, 0, 2, 2);
-    }
-    buffers(qts);
-    go(qts, 0);
-    bell(qts, 128, 256, p[1], n[1], 0);
-    bell(qts, 128, 256, p[2], n[2], LINK_SYNC);
-    g_assert_true(owned(qts, 128));
-    /* A start at the unrung head ends no chain: the node waits. */
-    go(qts, 0);
-    g_assert_true(owned(qts, 128));
-    g_assert_cmphex(px(qts, 0, 0), ==, 0);
-    bell(qts, 0, 128, p[0], n[0], 0);
-    settle(qts);
-    g_assert_cmphex(px(qts, 0, 0), ==, 9);
-    g_assert_false(owned(qts, 128));
-    qtest_quit(qts);
 }
 
 static void ram_refuses_two_cpus(void)
@@ -2092,15 +2029,13 @@ int main(int argc, char **argv)
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/migration",
                         gpu_migration, run_gpu_back);
     add_ram("tail-first", ram_tail_first);
+    add_ram("stopped-engine", ram_stopped_engine);
     add_ram("tiles", ram_tiles);
-    add_ram("reused-sync", ram_reused_sync);
     qtest_add_data_func("/sgi-cobalt-engine/ram-window/trace", ram_trace,
                         run_ram);
-    add_ram("double-ring", ram_double_ring);
-    add_ram("queue-full", ram_queue_full);
     add_ram("finish-and-sync", ram_finish_and_sync);
+    add_ram("reuse-after-clear", ram_reuse_after_clear);
     add_ram("reset", ram_reset);
-    add_ram("migration", ram_migration);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/ram-window/fault",
                         ram_gpu_fault, run_ram);
     qtest_add_func("/sgi-cobalt-engine/ram-window/refuses-two-cpus",

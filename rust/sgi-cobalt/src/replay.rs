@@ -570,6 +570,39 @@ mod tests {
         assert!(matches!(err, sgi_engine::Refused::Mismatch(m) if m.contains("version")));
     }
 
+    struct Dirt(SparseHost, Arc<std::sync::atomic::AtomicUsize>);
+
+    impl HostMem for Dirt {
+        fn ram_read(&self, addr: u64, out: &mut [u8], swap: Swap) -> Result<(), MemFault> {
+            self.0.ram_read(addr, out, swap)
+        }
+        fn ram_write(&self, addr: u64, data: &[u8], swap: Swap) -> Result<(), MemFault> {
+            self.0.ram_write(addr, data, swap)
+        }
+    }
+
+    impl GuestRam for Dirt {
+        fn map(&self, addr: u64, len: usize) -> Option<Span> {
+            self.0.map(addr, len)
+        }
+        fn dirty(&self, _: &Span, _: usize, _: usize) {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    /// The render thread keeps one `Guest` across entries; flushing reports what it wrote.
+    #[test]
+    fn flushing_the_guest_reports_the_pages_it_wrote() {
+        let n = Arc::<std::sync::atomic::AtomicUsize>::default();
+        let host = Dirt(SparseHost::mapped(), n.clone());
+        let mut trace = None;
+        let mut g = crate::board::Guest::new(&host, &mut trace);
+        assert!(g.write(0x1000, &[1]));
+        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 0);
+        g.flush();
+        assert_eq!(n.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
     /// COBALT_REPLAY_TRACE names a guest run's trace, too big for the tree.
     #[test]
     fn a_guest_trace_stores_the_same_words_through_the_board() {
@@ -585,5 +618,43 @@ mod tests {
             report.nodes,
             mem.digest()
         );
+    }
+
+    /// With the render FIFO, drawn on the caller or on a serving thread, a trace leaves the
+    /// memory the in-walk engine leaves.
+    #[test]
+    fn a_guest_trace_through_the_render_fifo_leaves_the_same_memory() {
+        let Some(path) = std::env::var_os("COBALT_REPLAY_TRACE") else {
+            return;
+        };
+        let log = std::fs::read_to_string(path).unwrap();
+        let (_, inwalk, base) = replay_board(&log).unwrap();
+        for threaded in [false, true] {
+            let host = SparseHost::mapped();
+            let mut eng = CobaltEngine::new(host.clone(), None, 0, None);
+            let fifo = eng.engine_mut().enable_fifo();
+            let th = threaded.then(|| {
+                fifo.serve();
+                let (f, h) = (fifo.clone(), host.clone());
+                std::thread::spawn(move || {
+                    let mut tr = None;
+                    while f.wait_work() {
+                        let mut g = crate::board::Guest::new(&h, &mut tr);
+                        while f.run_one(&mut g) {}
+                    }
+                })
+            });
+            let mut t = Board(eng, host.clone());
+            let report = drive(&mut t, &parse(&log).unwrap(), format(&log)).unwrap();
+            t.0.read(crate::regs::SCISSOR_MIN as u32, 32);
+            let digest = host.0.lock().unwrap().digest();
+            fifo.stop();
+            if let Some(th) = th {
+                th.join().unwrap();
+            }
+            assert!(report.mismatches.is_empty(), "threaded={threaded}");
+            assert_eq!((report.starts, report.nodes), (base.starts, base.nodes));
+            assert_eq!(digest, inwalk.digest(), "threaded={threaded}");
+        }
     }
 }

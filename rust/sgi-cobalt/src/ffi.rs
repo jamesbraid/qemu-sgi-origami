@@ -25,9 +25,10 @@ use sgi_engine::{
 
 use crate::board::{open_trace, CobaltEngine, Guest, STATE_VERSION};
 use crate::engine::PoolMap;
+use crate::fifo::Fifo;
 #[cfg(feature = "gpu")]
 use crate::gpu::{Gpu3d, POOL_PAGES};
-use crate::regs::{DOORBELL, DOORBELL_KICK, EXEC, EXEC_START};
+use crate::regs::{DOORBELL, DOORBELL_KICK, EXEC, EXEC_START, UNIT};
 use crate::span::{GuestRam, Span};
 
 type RamMapFn = unsafe extern "C" fn(
@@ -68,6 +69,8 @@ pub struct IrisCobaltConfig {
     /// shell whose callbacks need the thread registered (QEMU's RCU).
     pub thread_enter: Option<unsafe extern "C" fn(user: *mut c_void)>,
     pub thread_leave: Option<unsafe extern "C" fn(user: *mut c_void)>,
+    /// Non-zero: the walk consumes nodes and a thread of its own draws them.
+    pub render_fifo: u32,
 }
 
 /// What the GPU back end has done: triangles drawn by a kernel and by the CPU reference instead,
@@ -158,6 +161,55 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
+    p.downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| p.downcast_ref::<String>().cloned())
+        .unwrap_or_else(|| "unknown panic".into())
+}
+
+/// Calls the host's leave hook when the thread ends.
+struct Leave(ThreadHooks);
+
+impl Drop for Leave {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.leave {
+            // SAFETY: the shell's contract for the hook.
+            unsafe { f(self.0.user as *mut c_void) }
+        }
+    }
+}
+
+/// The render thread: draw what the walk consumed, in order, until stopped. A fault is told to
+/// the shell, which stops the machine; the guest sees it at its next completion at the latest.
+fn render_loop(
+    fifo: &Fifo,
+    mem: &Shell,
+    hooks: ThreadHooks,
+    notify: Option<&(dyn Fn() + Send + Sync)>,
+) {
+    if let Some(f) = hooks.enter {
+        // SAFETY: as `Leave`.
+        unsafe { f(hooks.user as *mut c_void) }
+    }
+    let _leave = Leave(hooks);
+    while fifo.wait_work() {
+        let done = catch_unwind(AssertUnwindSafe(|| {
+            let mut trace = None;
+            let mut guest = Guest::new(mem, &mut trace);
+            while fifo.run_one(&mut guest) {}
+        }));
+        if let Err(p) = done {
+            fifo.set_fault(&format!("panic in the render thread: {}", panic_text(&*p)));
+        }
+        if fifo.fault().is_some() {
+            if let Some(n) = notify {
+                n();
+            }
+        }
+    }
+}
+
 /// What the worker runs: the writes that start a walk of the packet queue, and the pump's look
 /// at a node a waiting engine is due to see.
 enum Job {
@@ -228,12 +280,7 @@ impl Shared {
             }
         }));
         if let Err(p) = done {
-            let why = p
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| p.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unknown panic".into());
-            let why = format!("panic in the engine's thread: {why}");
+            let why = format!("panic in the engine's thread: {}", panic_text(&*p));
             lock(&self.fault).get_or_insert_with(|| why.clone());
             eng.fail(&why);
         }
@@ -257,15 +304,6 @@ impl Shared {
     }
 
     fn work(&self, hooks: ThreadHooks) {
-        struct Leave(ThreadHooks);
-        impl Drop for Leave {
-            fn drop(&mut self) {
-                if let Some(f) = self.0.leave {
-                    // SAFETY: the shell's contract for the hook.
-                    unsafe { f(self.0.user as *mut c_void) }
-                }
-            }
-        }
         if let Some(f) = hooks.enter {
             // SAFETY: as above.
             unsafe { f(hooks.user as *mut c_void) }
@@ -318,6 +356,11 @@ pub struct Cobalt {
     waiting: Arc<AtomicBool>,
     /// What the CPU's pool window uses instead of the engine: threaded, untraced.
     pool: Option<(Shell, Arc<RwLock<PoolMap>>)>,
+    /// The pool's translation, whatever the mode, and the doorbell's nodes.
+    map: Arc<RwLock<PoolMap>>,
+    /// The nodes the walk consumed and the thread that draws them, with the render FIFO.
+    fifo: Option<Arc<Fifo>>,
+    render: Option<JoinHandle<()>>,
 }
 
 impl Cobalt {
@@ -327,14 +370,19 @@ impl Cobalt {
         aperture_values: u32,
         notify: Option<Box<dyn Fn() + Send + Sync>>,
         hooks: Option<ThreadHooks>,
+        render_hooks: Option<ThreadHooks>,
     ) -> Cobalt {
         let notify: Option<Arc<dyn Fn() + Send + Sync>> = notify.map(Arc::from);
         let hook = notify
             .clone()
             .map(|n| Box::new(move || n()) as Box<dyn Fn() + Send + Sync>);
-        let pool_mem = (hooks.is_some() && trace.is_none()).then(|| mem.clone());
+        let pool_mem =
+            ((hooks.is_some() || render_hooks.is_some()) && trace.is_none()).then(|| mem.clone());
+        let render_mem = render_hooks.is_some().then(|| mem.clone());
         let mut eng = CobaltEngine::new(mem, trace, aperture_values, hook);
-        let pool = pool_mem.map(|m| (m, eng.engine_mut().share_map()));
+        let map = eng.engine_mut().share_map();
+        let fifo = render_hooks.map(|_| eng.engine_mut().enable_fifo());
+        let pool = pool_mem.map(|m| (m, map.clone()));
         let waiting = eng.events_waiting().expect("the outbox keeps its flag");
         let sh = Arc::new(Shared {
             eng: Mutex::new(eng),
@@ -355,12 +403,57 @@ impl Cobalt {
                 .spawn(move || sh.work(hooks))
                 .expect("spawn the engine's thread")
         });
+        let render = fifo
+            .clone()
+            .zip(render_hooks)
+            .zip(render_mem)
+            .map(|((f, hooks), mem)| {
+                f.serve();
+                let notify = sh.notify.clone();
+                std::thread::Builder::new()
+                    .name("sgi-cobalt-render".into())
+                    .spawn(move || render_loop(&f, &mem, hooks, notify.as_deref()))
+                    .expect("spawn the render thread")
+            });
         Cobalt {
             sh,
             thread,
             quiesced: false,
             waiting,
             pool,
+            map,
+            fifo,
+            render,
+        }
+    }
+
+    /// The doorbell: a store set the owner bit of the node at pool offset `off`; wake the engine
+    /// if it waits there. True when it woke.
+    pub fn doorbell(&mut self, off: u64) -> bool {
+        if self.faulted().is_some() || self.quiesced || off % UNIT != 0 || self.thread.is_some() {
+            return false;
+        }
+        let mut eng = lock(&self.sh.eng);
+        if !eng.doorbell(off) {
+            return false;
+        }
+        self.sh.deadline.store(NONE, Ordering::Release);
+        self.sh.publish(&eng);
+        true
+    }
+
+    /// The render FIFO's counters: nodes consumed, entries drawn, drains, most held.
+    pub fn fifo_stats(&self) -> [u64; 4] {
+        self.fifo.as_ref().map_or([0; 4], |f| {
+            let s = f.stats();
+            [s.consumed, s.drawn, s.drains, s.peak]
+        })
+    }
+
+    /// Wait for the render thread to draw what the walk consumed.
+    fn fifo_idle(&self) {
+        if let Some(f) = &self.fifo {
+            f.wait_idle(None);
         }
     }
 
@@ -368,12 +461,37 @@ impl Cobalt {
         lock(&self.sh.fault).clone()
     }
 
+    /// Where the pool's tiles are: see `sgi_cobalt_pool_tiles`.
+    pub fn pool_tiles(&self, gen: &mut u64, bytes: &mut u32, bases: &mut [u64]) -> c_int {
+        let map = self.map.read().unwrap_or_else(|e| e.into_inner());
+        if map.gen == *gen {
+            return 0;
+        }
+        *gen = map.gen;
+        match map.tiles(bases) {
+            Some(b) => {
+                *bytes = b;
+                1
+            }
+            None => {
+                *bytes = 0;
+                bases.fill(0);
+                1
+            }
+        }
+    }
+
     /// Wait for the worker to finish what is queued, for at most `budget`; false if it has not.
     fn drain(&self, budget: Duration) -> bool {
+        let end = Instant::now().checked_add(budget);
+        if let Some(f) = &self.fifo {
+            if !f.wait_idle(Some(budget)) && f.fault().is_none() {
+                return false;
+            }
+        }
         if self.thread.is_none() {
             return true;
         }
-        let end = Instant::now().checked_add(budget);
         let mut q = lock(&self.sh.queue);
         while q.pending() {
             let wait = match end {
@@ -398,7 +516,7 @@ impl Cobalt {
     }
 
     fn pending(&self) -> bool {
-        lock(&self.sh.queue).pending()
+        lock(&self.sh.queue).pending() || self.fifo.as_ref().is_some_and(|f| f.pending())
     }
 
     fn push(&self, job: Job) -> bool {
@@ -413,36 +531,39 @@ impl Cobalt {
 
     #[cfg(feature = "gpu")]
     fn set_gpu(&self, g: Gpu3d) {
-        lock(&self.sh.eng).engine_mut().gpu = Some(Box::new(g));
+        lock(&self.sh.eng).engine_mut().install_gpu(g);
     }
 
     /// What the GPU back end has done so far, or None when there is none.
     pub fn gpu_stats(&mut self) -> Option<IrisCobaltGpuStats> {
         self.sync();
+        self.fifo_idle();
         #[cfg(feature = "gpu")]
-        if let Some(g) = lock(&self.sh.eng).engine().gpu.as_ref() {
+        return lock(&self.sh.eng).engine_mut().with_gpu(|g| {
             let s = g.stats;
-            return Some(IrisCobaltGpuStats {
+            IrisCobaltGpuStats {
                 recorded: s.recorded,
                 cpu: s.cpu,
                 batches: s.batches,
                 loaded: s.loaded,
                 reused: s.reused,
                 written_back: s.written_back,
-            });
-        }
+            }
+        });
+        #[cfg(not(feature = "gpu"))]
         None
     }
 
     /// The test hook of `sgi_cobalt_test_gpu_fault`; false without a GPU back end or for another kind.
     fn inject_gpu_fault(&mut self, kind: u32) -> bool {
         self.sync();
+        self.fifo_idle();
         #[cfg(feature = "gpu")]
         {
             use crate::gpu::Inject;
             if kind == 4 {
                 // Not under the engine's lock: the loss callback faults an idle engine at once.
-                let dev = lock(&self.sh.eng).engine().gpu.as_ref().map(|g| g.device());
+                let dev = lock(&self.sh.eng).engine_mut().with_gpu(|g| g.device());
                 return dev.is_some_and(|d| {
                     d.fail("wgpu device lost (Unknown): injected while idle");
                     true
@@ -450,9 +571,11 @@ impl Cobalt {
             }
             let kinds = [Inject::Submit, Inject::Timeout, Inject::Lost];
             let kind = kinds.get((kind as usize).wrapping_sub(1));
-            if let (Some(k), Some(g)) = (kind, lock(&self.sh.eng).engine_mut().gpu.as_mut()) {
-                g.inject(*k);
-                return true;
+            if let Some(k) = kind {
+                return lock(&self.sh.eng)
+                    .engine_mut()
+                    .with_gpu(|g| g.inject(*k))
+                    .is_some();
             }
         }
         let _ = kind;
@@ -462,10 +585,12 @@ impl Cobalt {
     /// Frames the GPU has composed for a display, or None when there is no GPU back end.
     pub fn gpu_composed(&mut self) -> Option<u64> {
         self.sync();
+        self.fifo_idle();
         #[cfg(feature = "gpu")]
-        if let Some(g) = lock(&self.sh.eng).engine().gpu.as_ref() {
-            return Some(g.stats.composed);
-        }
+        return lock(&self.sh.eng)
+            .engine_mut()
+            .with_gpu(|g| g.stats.composed);
+        #[cfg(not(feature = "gpu"))]
         None
     }
 
@@ -503,6 +628,10 @@ impl Cobalt {
 
 impl Drop for Cobalt {
     fn drop(&mut self) {
+        if let (Some(f), Some(t)) = (&self.fifo, self.render.take()) {
+            f.stop();
+            let _ = t.join();
+        }
         if let Some(t) = self.thread.take() {
             lock(&self.sh.queue).stop = true;
             self.sh.wake.notify_all();
@@ -818,11 +947,13 @@ unsafe fn construct(
                 return None;
             }
         };
+        // The render thread has no big lock: with the FIFO, guest memory is the RAM-only path.
+        let fifo = c.render_fifo != 0 && c.trace_path.is_null();
         let mem = Shell {
             bus: Arc::new(bus),
             user,
             map,
-            threaded,
+            threaded: threaded || fifo,
         };
         let trace = if c.trace_path.is_null() {
             None
@@ -836,12 +967,15 @@ unsafe fn construct(
                 }
             }
         };
-        let hooks = threaded.then_some(ThreadHooks {
+        let thread_hooks = ThreadHooks {
             enter: c.thread_enter,
             leave: c.thread_leave,
             user,
-        });
-        let engine = Engine::new(mem, trace, c.aperture_values, notify, hooks);
+        };
+        // The walk is cheap and runs on the caller; only the drawing has a thread.
+        let hooks = (threaded && !fifo).then_some(thread_hooks);
+        let render_hooks = fifo.then_some(thread_hooks);
+        let engine = Engine::new(mem, trace, c.aperture_values, notify, hooks, render_hooks);
         #[cfg(feature = "gpu")]
         if let Some(g) = gpu {
             engine.set_gpu(g);
@@ -892,6 +1026,64 @@ pub unsafe extern "C" fn sgi_cobalt_aperture(
             } else {
                 IRIS_ENGINE_ERROR
             }
+        })
+    }
+}
+
+/// The doorbell: the guest stored the owner bit of the node at pool offset `off`. OK when a
+/// waiting engine at that node walked at once, ERROR when it was not waiting there.
+///
+/// # Safety
+/// `h` is a live Cobalt handle.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_cobalt_doorbell(h: *mut IrisEngine, off: u64) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Pixel, IRIS_ENGINE_FAULT, |e| {
+            if e.doorbell(off) {
+                IRIS_ENGINE_OK
+            } else {
+                IRIS_ENGINE_ERROR
+            }
+        })
+    }
+}
+
+/// The render FIFO's counters in the order the stats property prints them, four words written to
+/// `out`: nodes consumed, entries drawn, drains, most held at once.
+///
+/// # Safety
+/// `h` is a live Cobalt handle and `out` points to four words.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_cobalt_fifo_stats(h: *mut IrisEngine, out: *mut u64) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Pixel, IRIS_ENGINE_FAULT, |e| {
+            let v = e.fifo_stats();
+            std::ptr::copy_nonoverlapping(v.as_ptr(), out, v.len());
+            IRIS_ENGINE_OK
+        })
+    }
+}
+
+/// The pool's translation if it changed since `*gen`: 1 and the tile size and the guest address
+/// of each of `n` tiles of the window (0 for none), or 0 for no change.
+///
+/// # Safety
+/// `h` is live; `gen` and `bytes` point to values, `bases` to `n` words.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_cobalt_pool_tiles(
+    h: *mut IrisEngine,
+    gen: *mut u64,
+    bytes: *mut u32,
+    bases: *mut u64,
+    n: usize,
+) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Pixel, IRIS_ENGINE_FAULT, |e| {
+            e.pool_tiles(
+                &mut *gen,
+                &mut *bytes,
+                std::slice::from_raw_parts_mut(bases, n),
+            )
         })
     }
 }
@@ -1088,6 +1280,7 @@ mod tests {
             ram_unmap: Some(unmap),
             thread_enter: None,
             thread_leave: None,
+            render_fifo: 0,
         };
         tweak(&mut cfg);
         unsafe { sgi_cobalt_new(&cfg, &host) }
@@ -1199,6 +1392,30 @@ mod tests {
 
     fn window(h: *mut IrisEngine, id: u32, off: u64, data: &mut [u8], write: bool) -> c_int {
         unsafe { sgi_cobalt_aperture(h, id, off, data.as_mut_ptr(), data.len(), write as c_int) }
+    }
+
+    #[test]
+    fn the_walk_consumes_on_the_callers_thread_and_a_render_thread_draws() {
+        let mut ram = Ram(vec![0; RAM]);
+        let h = engine_with(&mut ram, true, |c| c.render_fifo = 1);
+        assert!(!h.is_null());
+        scene(h, &mut ram);
+        put(h, 0x10000, 0x800);
+        // The last node asks for an interrupt: every draw before it is in memory by now.
+        let cause = get(h, CAUSE);
+        let mut px = [0u8];
+        let at = crate::regs::APERTURE_PITCH + 4 * u64::from(NODES - 1) + 1;
+        let r = window(h, 2, at, &mut px, false);
+        let mut stats = [0u64; 4];
+        unsafe { sgi_cobalt_fifo_stats(h, stats.as_mut_ptr()) };
+        let released =
+            (0..NODES).all(|k| ram.0[(POOL + 128 * 32 * u64::from(k)) as usize] & 1 == 0);
+        unsafe { iris_engine_free(h) };
+        assert_eq!(cause & 0x4000_0000, 0x4000_0000);
+        assert_eq!((r, px[0]), (IRIS_ENGINE_OK, NODES as u8));
+        assert!(released);
+        // The finish node's drain and the screen read's; the table writes are entries too.
+        assert_eq!((stats[0], stats[1], stats[2]), (40, 40 + 27, 2));
     }
 
     #[test]

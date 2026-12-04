@@ -9,3 +9,6 @@ sgi_arsenic_plane(uint32_t size, uint32_t height, uint32_t control, uint32_t mod
 sgi_visws_flash_erase(uint32_t sectors) "sector erase starts, sector mask 0x%x"
 sgi_visws_flash_erase_done(void) "sector erase done"
 sgi_visws_flash_abort(uint32_t sectors) "erase aborted in its window, sector mask 0x%x"
+
+# sgi-cobalt-engine.c
+sgi_cobalt_doorbell(uint64_t offset, uint32_t link, bool woke) "flush view 0x%" PRIx64 " link 0x%08x woke %d"

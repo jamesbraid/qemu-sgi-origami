@@ -81,6 +81,10 @@ impl<M: GuestRam> Memory for Guest<'_, M> {
             let _ = writeln!(file, "{line}");
         }
     }
+
+    fn flush(&mut self) {
+        self.windows.close(self.mem);
+    }
 }
 
 /// Create the trace file `-global sgi-cobalt-engine.trace` names.
@@ -200,6 +204,23 @@ impl<M: GuestRam> CobaltEngine<M> {
         ran
     }
 
+    /// A guest store set the owner bit of the node at pool offset `off`: a waiting engine at that
+    /// node walks now instead of at its next look. True when it woke.
+    pub fn doorbell(&mut self, off: u64) -> bool {
+        if self.fault.get().is_some() || !self.eng.doorbell_hits(off) {
+            return false;
+        }
+        self.kick();
+        true
+    }
+
+    /// Let a parked engine look at its node now.
+    pub fn kick(&mut self) {
+        self.poll_due = None;
+        self.misses = 0;
+        self.poll();
+    }
+
     /// Poll when due; the deadline exists only while the engine is parked. The
     /// gap grows with the looks in a row that found nothing.
     fn advance_poll(&mut self, now_ns: u64) {
@@ -248,7 +269,12 @@ impl<M: GuestRam> BoardEngine for CobaltEngine<M> {
         if bits != 32 || self.fault.get().is_some() {
             return Read::Fault;
         }
-        Read::Value(u64::from(self.eng.read(u64::from(off))))
+        let v = self.with_guest(|e, g| e.read_synced(g, u64::from(off)));
+        self.settle_gpu_fault();
+        if self.fault.get().is_some() {
+            return Read::Fault;
+        }
+        Read::Value(u64::from(v))
     }
 
     fn access_waits(&self, _off: u32, _bits: u32, _write: bool) -> bool {
@@ -261,6 +287,7 @@ impl<M: GuestRam> BoardEngine for CobaltEngine<M> {
 
     fn advance(&mut self, now_ns: u64) -> Pump {
         self.outbox.rearm();
+        self.settle_gpu_fault();
         self.advance_poll(now_ns);
         Pump {
             idle: self.wait_idle(0, 0),
@@ -311,6 +338,7 @@ impl<M: GuestRam> BoardEngine for CobaltEngine<M> {
             meta.extend_from_slice(&w.to_le_bytes());
         }
         let mut words = vec![0u32; STATE_WORDS];
+        self.with_guest(|e, g| e.pull_render(g));
         self.eng.export(&mut words);
         let state = words.iter().flat_map(|w| w.to_le_bytes()).collect();
         for (name, bytes) in [("meta", meta), ("state", state)] {

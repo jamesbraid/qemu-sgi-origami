@@ -20,6 +20,11 @@ pub struct Desc {
 }
 
 impl Desc {
+    /// The first table slot and the bytes a tile covers.
+    pub fn tile(&self) -> (u32, u32) {
+        (self.first_slot, self.tile_bytes)
+    }
+
     pub fn decode(word: u32) -> Option<Desc> {
         let pages_log4 = b::page_size::get(word);
         if pages_log4 > 4 {

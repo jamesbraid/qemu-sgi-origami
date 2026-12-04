@@ -48,6 +48,7 @@ pub const NODE_DATA_OFFSET: u64 = 0x20;
 pub const UNIT: u64 = 32;
 pub const LINK_OWNED: u32 = 1 << g::link_word::ready::SHIFT;
 pub const LINK_INTERRUPT: u32 = 1 << g::link_word::intr::SHIFT;
+pub const LINK_SYNC: u32 = 1 << g::link_word::sync::SHIFT;
 
 /// Packet addresses: header bits 31:21.
 pub mod addr {
