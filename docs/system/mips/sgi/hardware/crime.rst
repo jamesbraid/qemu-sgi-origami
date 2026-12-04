@@ -1832,6 +1832,101 @@ command and the pixel transfers refuse bit 10 with bit 11 clear, with the
 same three strings. The plane itself is only ever cleared, through the
 transfer engine; no draw reads it.
 
+.. _sgi-crime-drain-points:
+
+Drain points
+============
+
+The model has one engine entry point, ``crime_engine_drain``, that finishes
+every drawing command still queued, and each point below calls it. The
+model's renderer completes each command inside the write that starts it,
+so nothing is ever queued and every drain is a no-op that the
+``sgi_crime_drain`` trace event records with the reason and the queue
+state. What the points rest on:
+
+- The specification says a single processor read flushes the DMA writes
+  still pending in CRIME (:src:`sgi-crime-1.5-spec PDF p. 67-69`),
+  *established*.
+- The specification types every TLB register global, and says global
+  registers are not updated until all pixels are flushed from the pipeline
+  to memory (:src:`sgi-crime-1.5-spec PDF p. 164`), *established*.
+- Every path found in the shipped IRIX 6.5.30 software where the CPU reads
+  memory the renderer wrote reads a status word first. The anchors are the
+  idle wait's status read at ``.text`` offset 0x2de8 inside the CRIME
+  driver member of the graphics kernel archive (SHA-256
+  ``bbea587ce476a475461f8d0147d651ffc4aec7d39e6da61d33435dc9650e182a``),
+  and the flush-and-confirm status reads at 0xd944d94 and 0xd944da4 in the
+  N32 OpenGL core library (SHA-256
+  ``b33ef449a0ffa93afd9242bc331eeb81111e22e81e3d8b7f1b6045c666cc9492``).
+  The search covered loops of 10 instructions or fewer, and whether the
+  X server's host-pixmap routines read tile memory directly is unknown,
+  *software expectation*.
+- Of the translation and memory-bank registers, that software writes only
+  the TLB banks between a render and the read-back of its result, and no
+  memory-bank or memory-control register. The anchor is the o32 OpenGL
+  core library's read-back at 0xd958870 to 0xd958948 (SHA-256
+  ``f3a2f0f865030e7271df3ccebe6099dc4b832cbdf7ce87fcab38cdaee2667837``;
+  the N32 build's addresses differ), *software expectation*.
+- The kernel's idle and FIFO waits give up after a bound that runs from
+  4,096 at initialisation, where the result is ignored, to 1,000,000 for a
+  context switch (idle wait at ``.text`` offset 0x2dbc of the same
+  member). Only the context-switch, pixel-DMA and queue-drain waits then
+  reset the engine and drop queued work. The other waits ignore the result
+  or print a warning, *software expectation*.
+- The unit of those counts is microseconds: each round adds a call to a
+  one-microsecond delay whose loop body was not read, *inferred*.
+
+The drain points:
+
+- Any read of a CRIME register, the renderer registers at ``0x15000000``
+  included. The model applies the flush rule to render output, *inferred*
+  from the first and third facts above.
+- A write to a translation bank. The hardware applies it only after the
+  pipeline has flushed its pixels to memory, so a queued command never
+  meets the new translation, *established* by the second fact.
+- A write to a bank control register or to the memory control register.
+  The shipped software never writes them between a render and its
+  read-back, and no source gives the hardware's ordering for them, so the
+  model drains as a precaution, an *approximation*. Its limitation is that
+  the hardware may order them differently.
+- Reset, and the save before a migration, which fails if drawing is still
+  queued after the drain. The chip's treatment of accepted drawing at
+  reset is not known and migration has no hardware counterpart, so the
+  model finishes the drawing first, an *approximation*. Its limitation is
+  that hardware may drop that drawing.
+- A deadline on the virtual clock, armed when drawing is first queued, so
+  a guest that polls a memory word without reading a register still sees
+  the drawing land. The bound is 2 ms, half the shortest limit in the
+  fifth fact, an *approximation*. Its limitation is that hardware has no
+  such bound and its real drawing time is unknown. The timer never arms
+  while nothing is queued, so no test shows it draining.
+- The GBE's vertical blank, before the GBE fetches its tile lists and
+  reads the frame buffer, an *approximation*. The GBE scans out without
+  waiting for the renderer on some paths of that software (a decoupled
+  swap, a single-buffered window), so hardware can show a partly drawn
+  frame that the model shows whole.
+
+One drain reason has no caller: a CPU engine taking the renderer over from
+another engine, which this tree has no second engine to do. These are not
+drained, and a first real queue must add them or show they cannot see
+queued drawing before it can land:
+
+- The GBE's per-row resolution for a viewer. Only the vertical blank
+  drains.
+- Memory dumps through QMP ``pmemsave`` and ``dump-guest-memory``, the
+  monitor's ``xp`` and gdbstub reads, which read RAM without reaching a
+  CRIME register.
+- MACE DMA and the video-out reads. Whether either reads memory the
+  renderer writes is *unknown*.
+- VICE, which reads pixels after the shipped software has flushed the
+  engine. What VICE does with them was not traced, *unknown*.
+
+The ``tests/qtest/sgi-crime-drain-test.c`` cases read the trace events to
+check that each point is reached, not the order of a drain against the
+access it guards. The queue change must add a test that each drain runs
+before the access it protects, because a drain moved after the access
+passes every test today.
+
 .. _sgi-crime-reset:
 
 Reset
@@ -1926,3 +2021,5 @@ Tests
   refusal of a stream with a different processor byte order.
 - ``tests/qtest/sgi-crime-invalid-clear-test.c``: clears that touch
   pages with invalid TLB entries.
+- ``tests/qtest/sgi-crime-drain-test.c``: that each drain point is
+  reached, and that the deadline never fires while nothing is queued.
