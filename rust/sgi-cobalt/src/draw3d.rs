@@ -730,15 +730,24 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
             let z = (mix(a.z.into(), b.z.into(), c.z.into()) / area) as u32;
             let z = offset_z(z, zoff);
             let mean = |words: [u32; 3], bytes: &[u32]| mean(&words, w, area, bytes);
+            // The secondary colour and fog value are only read when their stage is on.
             let (rgba, sec) = if smooth {
                 (
                     mean([a.rgba, b.rgba, c.rgba], &RGBA),
-                    mean([a.sec, b.sec, c.sec], &RGBA[..3]),
+                    if target.colour_sum {
+                        mean([a.sec, b.sec, c.sec], &RGBA[..3])
+                    } else {
+                        0
+                    },
                 )
             } else {
                 (v2.rgba, v2.sec)
             };
-            let fog = mean([a.fog, b.fog, c.fog], &[0]);
+            let fog = if target.fog.is_some() {
+                mean([a.fog, b.fog, c.fog], &[0])
+            } else {
+                0
+            };
             let f = Frag {
                 z,
                 rgba,
