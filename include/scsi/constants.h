@@ -23,6 +23,23 @@
 #ifndef SCSI_CONSTANTS_H
 #define SCSI_CONSTANTS_H
 
+#ifdef CONFIG_LINUX
+/*
+ * Bionic's <scsi/sg.h> defines other values under the status names below.
+ * Include it first so the #undefs hold in whichever order callers include.
+ */
+#include <scsi/sg.h>
+#undef CHECK_CONDITION
+#undef CONDITION_GOOD
+#undef BUSY
+#undef INTERMEDIATE_GOOD
+#undef INTERMEDIATE_C_GOOD
+#undef RESERVATION_CONFLICT
+#undef COMMAND_TERMINATED
+#undef ACA_ACTIVE
+#undef TASK_ABORTED
+#endif
+
 /*
  *      SCSI opcodes
  */

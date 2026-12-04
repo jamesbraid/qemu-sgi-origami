@@ -348,6 +348,11 @@ if host_os != 'windows'
   tests += {'test-shm-alloc': []}
 endif
 
+# Bionic's <scsi/sg.h> reuses QEMU's SCSI status names with other values.
+if host_os == 'linux'
+  tests += {'test-scsi-status': ['test-scsi-status-sg.c']}
+endif
+
 if have_ga and host_os in ['freebsd', 'linux']
   tests += {'test-qga': ['../qtest/libqmp.c', '../qtest/libqtest.c']}
   test_deps += {'test-qga': qga}
