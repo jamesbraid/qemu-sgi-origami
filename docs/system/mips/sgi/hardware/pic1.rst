@@ -80,9 +80,14 @@ life, then one more saying that it will log no more (*approximation*).
 Register map
 ============
 
-Offsets are from the base. Reset values are *unknown* for every register,
-since no PROM or kernel reads one before writing it; the model's choice is
-given where it has one and is an *approximation*.
+Offsets are from the base. Reset values are *unknown* for every register:
+no software reads a writable PIC1 register and uses the value before writing
+it (*software expectation*, the notes at chips commits ``e4fab64`` and
+``a7bee8d``), so no reset value can be rated from the code. On the PROM's
+normal path the first store to the chip is the ``parity_clear`` at
+``0xbfc00250`` (:src:`ip12-prom-4.0.1c`), and the error path also touches
+``cpuctrl``. The model's choice is given where it has one and is an
+*approximation*.
 
 .. list-table::
    :header-rows: 1
@@ -110,7 +115,9 @@ given where it has one and is an *approximation*.
      - read
      - The reset-configuration straps of the processor's cache and bus
        options. A write is refused and logged (*software expectation*). The
-       model has no straps, so it reads zero (*approximation*).
+       model has no straps, so it reads zero (*approximation*). The PROM
+       prints the data cache's refill width from it, ``4 << (~mode & 3)``
+       words (:ref:`sgi-pic1-mode`).
    * - ``0x00008``
      - ``sysid``
      - not specified; model 2 in bits 8:6
@@ -419,6 +426,24 @@ Model limits
   wires to an INT2 input) is not driven.
 - Timing: the arbiter's burst and delay registers have no effect, and no
   access is slowed.
+
+.. _sgi-pic1-mode:
+
+The mode register and the cache refill width
+============================================
+
+The PROM prints "Data refill size: N words" from bits 1:0 of ``mode``, as
+``4 << (~mode & 3)`` (``0xbfc15a88`` to ``0xbfc15b30`` in
+:src:`ip12-prom-4.0.1c`, *software expectation*), and the instruction refill
+size the same way from bits 3:2. The model's ``mode`` reads zero, so the PROM
+prints 32 words for both. A second-hand note says real boards print 8 words;
+it was not checked against a capture, so what a real board reads is *unknown*.
+The IRIX 5.3 kernel never reads ``mode`` and assumes 32-byte cache lines
+(*software expectation*), and no cache routine in the kernel or the PROM uses a
+byte or halfword access, so nothing depends on what a partial-word store that
+misses does to the cache (*software expectation*: the scan covers those
+routines only). The R3000 manual is not held, so that behaviour itself is
+*unknown*.
 
 .. _sgi-pic1-tests:
 
