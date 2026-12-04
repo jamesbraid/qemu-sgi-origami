@@ -539,10 +539,15 @@ static void wait_ticks(QTestState *qts, uint32_t min)
     }
 }
 
+/*
+ * The parked flag is set before the park's last recheck, which a store in
+ * between undoes with no wake. The parks counter moves only once it holds.
+ */
 static void wait_parked(QTestState *qts)
 {
     SgiWait w;
 
+    wait_counter(qts, "idle-detect-parks", 1);
     sgi_wait_start(&w, "CPU 0 parked");
     while (!parked(qts)) {
         sgi_wait_pause(&w, 1000);
