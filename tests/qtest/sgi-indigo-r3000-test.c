@@ -709,6 +709,165 @@ static void test_ram_sizing(void)
     rmdir(dir);
 }
 
+/* The serial EEPROM through the HPC1's auxiliary byte, pin by pin. */
+#define AUX_BYTE    (HPC1_BASE + 0x1bf)
+#define AUX_CS      0x02
+#define AUX_SK      0x04
+#define AUX_DI      0x08
+#define AUX_DO      0x10
+#define EEPROM_READ 0xc000
+
+static void ee_pins(QTestState *qts, unsigned value)
+{
+    qtest_writeb(qts, AUX_BYTE, value);
+}
+
+static uint16_t ee_read(QTestState *qts, unsigned word)
+{
+    uint16_t value = 0;
+
+    ee_pins(qts, 0);
+    ee_pins(qts, AUX_CS);
+    ee_pins(qts, AUX_CS | AUX_SK);
+    /* The start bit, two opcode bits and the 8-bit address, MSB first. */
+    for (int i = 15; i >= 5; i--) {
+        unsigned di = ((EEPROM_READ | word << 5) >> i & 1) ? AUX_DI : 0;
+
+        ee_pins(qts, AUX_CS | AUX_SK | di);
+        ee_pins(qts, AUX_CS | di);
+        ee_pins(qts, AUX_CS | AUX_SK | di);
+    }
+    for (int i = 0; i < 16; i++) {
+        ee_pins(qts, AUX_CS);
+        ee_pins(qts, AUX_CS | AUX_SK);
+        value = value << 1 | !!(qtest_readb(qts, AUX_BYTE) & AUX_DO);
+    }
+    ee_pins(qts, 0);
+    return value;
+}
+
+/* The six bytes at EEPROM byte @offset. */
+static void ee_bytes(QTestState *qts, unsigned offset, uint8_t out[6])
+{
+    for (unsigned i = 0; i < 3; i++) {
+        uint16_t word = ee_read(qts, offset / 2 + i);
+
+        out[2 * i] = word >> 8;
+        out[2 * i + 1] = word;
+    }
+}
+
+/* The address is at EEPROM bytes 122 to 127, not the R4000 board's 250. */
+static void test_eaddr_seeded(void)
+{
+    static const uint8_t ones[6] = { 0xff, 0xff, 0xff, 0xff, 0xff, 0xff };
+    static const uint8_t given[6] = { 0x08, 0x00, 0x69, 0x12, 0x34, 0x56 };
+    uint8_t bytes[6];
+    QTestState *qts;
+    char *dir;
+
+    qts = start_idle("-machine mac=08:00:69:12:34:56", &dir);
+    ee_bytes(qts, 122, bytes);
+    g_assert_cmpmem(bytes, 6, given, 6);
+    ee_bytes(qts, 250, bytes);
+    g_assert_cmpmem(bytes, 6, ones, 6);
+    stop_idle(qts, dir);
+
+    /* Without mac= the derived default is in the 08:00:69 block. */
+    qts = start_idle("", &dir);
+    ee_bytes(qts, 122, bytes);
+    g_assert_cmphex(bytes[0], ==, 0x08);
+    g_assert_cmphex(bytes[1], ==, 0x00);
+    g_assert_cmphex(bytes[2], ==, 0x69);
+    stop_idle(qts, dir);
+}
+
+/* A PROM-written image; its own `eaddr 08:00:69:12:34:56` made byte 49 0xd0. */
+static const uint8_t prom_image[128] = {
+    0x63, 0x56, 0x31, 0x39, 0x32, 0x2e, 0x30, 0x2e, 0x32, 0x2e, 0x31, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x39, 0x36, 0x30, 0x30, 0x00, 0x31,
+    0x32, 0x30, 0x30, 0x00, 0x67, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x64,
+    0x00, 0xb9, 0x30, 0x00, 0x64, 0x6b, 0x73, 0x63, 0x28, 0x30, 0x2c, 0x31,
+    0x2c, 0x38, 0x29, 0x73, 0x61, 0x73, 0x68, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x31,
+    0x32, 0x38, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+};
+
+static char *write_store(const char *dir, const uint8_t *image, size_t len)
+{
+    char *path = g_build_filename(dir, "nvram.bin", NULL);
+    g_autofree uint8_t *store = g_malloc0(256);
+
+    memcpy(store, image, len);
+    g_assert_true(g_file_set_contents(path, (char *)store, 256, NULL));
+    return path;
+}
+
+static void read_store(const char *path, uint8_t *out)
+{
+    g_autofree char *data = NULL;
+    gsize len;
+
+    g_assert_true(g_file_get_contents(path, &data, &len, NULL));
+    g_assert_cmpuint(len, ==, 256);
+    memcpy(out, data, 256);
+}
+
+static QTestState *start_store(const char *dir, const char *path,
+                               const char *extra)
+{
+    g_autofree char *prom = NULL;
+
+    begin();
+    prom = write_prom(dir);
+    return qtest_initf("-M indigo-r3000,nvram0=nv -bios %s -blockdev "
+                       "driver=file,node-name=nv,filename=%s %s", prom, path,
+                       extra);
+}
+
+/* Seeding keeps a valid image valid, or the PROM resets it. */
+static void test_eaddr_store(void)
+{
+    static const uint8_t given[6] = { 0x08, 0x00, 0x69, 0x12, 0x34, 0x56 };
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r3000-XXXXXX", NULL);
+    g_autofree char *path = write_store(dir, prom_image, sizeof(prom_image));
+    uint8_t file[256];
+    QTestState *qts;
+
+    qts = start_store(dir, path, "-machine mac=08:00:69:12:34:56");
+    qtest_quit(qts);
+    read_store(path, file);
+    g_assert_cmpmem(file + 122, 6, given, 6);
+    g_assert_cmphex(file[1], ==, 0x56);
+    g_assert_cmphex(file[49], ==, 0xd0);
+    g_assert_cmpmem(file + 2, 47, prom_image + 2, 47);
+
+    /* The next start finds the address held, and the image still valid. */
+    qts = start_store(dir, path, "");
+    qtest_quit(qts);
+    read_store(path, file);
+    g_assert_cmpmem(file + 122, 6, given, 6);
+    g_assert_cmphex(file[49], ==, 0xd0);
+    unlink(path);
+
+    /* A blank store is not made to look valid. */
+    g_free(path);
+    path = write_store(dir, prom_image, 0);
+    qts = start_store(dir, path, "-machine mac=08:00:69:12:34:56");
+    qtest_quit(qts);
+    read_store(path, file);
+    g_assert_cmpmem(file + 122, 6, given, 6);
+    g_assert_cmphex(file[1], ==, 0);
+    g_assert_cmphex(file[49], ==, 0);
+    unlink(path);
+    rmdir(dir);
+}
+
+
 /* A launch the board cannot take is refused with a reason. */
 static void test_refusals(void)
 {
@@ -777,6 +936,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-indigo-r3000/gr2-graphics-reset",
                    test_gr2_graphics_reset);
     qtest_add_func("/sgi-indigo-r3000/gr2-refusals", test_gr2_refusals);
+    qtest_add_func("/sgi-indigo-r3000/eaddr-seeded", test_eaddr_seeded);
+    qtest_add_func("/sgi-indigo-r3000/eaddr-store", test_eaddr_store);
     qtest_add_func("/sgi-indigo-r3000/ram-sizing", test_ram_sizing);
     qtest_add_func("/sgi-indigo-r3000/refusals", test_refusals);
     return g_test_run();

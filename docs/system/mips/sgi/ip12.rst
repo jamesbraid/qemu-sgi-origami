@@ -371,6 +371,53 @@ the R4000 board's PROM gives it. The model fits two controllers
 (:ref:`z85c30-identity`), so the stores are dropped and logged as
 unimplemented, as on the R4000 board.
 
+.. _sgi-ip12-eaddr:
+
+Ethernet station address
+========================
+
+The IRIX 5.3 kernel for this board prints ``ec0: machine has bad ethernet
+address: 00:00:00:00:00:00`` and skips the interface when the six bytes it is
+given are not an SGI address. The kernel is a *software expectation*: it has no
+registry entry, so its facts are the notes at commits ``51012ae3`` and
+``cf1526d`` of the chips repository, checked against the binaries at
+``5263f000``. The PROM's addresses are :src:`ip12-prom-4.0.1c`'s.
+
+- The kernel never reads the PROM's environment variable ``eaddr``. At start-up
+  it asks the PROM through the fixed entry at ``0xbfc001a8``, which jumps to
+  ``0xbfc0b838``, which calls the EEPROM reader at ``0xbfc0c128`` with start
+  byte 122 and a count of 6.
+- The reader takes whole 16-bit words from the serial EEPROM through the word
+  read at ``0xbfc0bb14``, words 61 to 63, high byte first. It applies no
+  default and no check, so a part that holds nothing gives the kernel what it
+  holds: zeros in a store file that is new, ones in a part that was never
+  written.
+- The kernel's Ethernet driver accepts the six bytes only if they start with
+  08:00:69 or 00:00:1d.
+- The PROM's variable table, 15 entries at ``0xbfc307e0``, has no ``eaddr``.
+  The monitor command ``eaddr 08:00:69:xx:xx:xx`` (``0xbfc14aa0``) is what
+  writes bytes 122 to 127, and then rewrites the checksum byte.
+- The PROM takes its image as valid when byte 49 equals a checksum of the 64
+  words (``0xbfc0b860``) and byte 1 has a bit of ``0x56`` set. The checksum
+  starts at ``0xa5``; each word xors in its high byte xor its low byte, except
+  word 24, which holds bytes 48 and 49 and gives only its high byte; after each
+  word the running byte rotates left by one. An invalid image makes the PROM
+  print "NVRAM checksum is incorrect" and write the defaults of its table, which
+  has no entry at bytes 122 to 127 (``0xbfc013c0``), so the address survives.
+
+All four are *software expectation*; no board was read. The PROM's own Ethernet
+driver (``0xbfc2dcb8``) checks only that the first byte is ``0x08``.
+
+The machine writes its station address, the ``mac`` property or the default
+derived from the identity inputs, into bytes 122 to 127 where those are blank,
+and a store file that holds an address keeps it (:ref:`seeq8003-station`). The
+default is in the 08:00:69 block. A ``mac=`` is written as given: one that
+starts with anything but 08:00:69 or 00:00:1d still makes the kernel print the
+message above. Where the store holds an image the PROM takes as valid, the
+machine recomputes byte 49 after writing the address, or the PROM would reset
+the image's variables at the next start; a blank store is left for the PROM
+to initialise (*approximation*: a shipped board's EEPROM was programmed).
+
 .. _sgi-ip12-clock:
 
 Time
@@ -652,7 +699,11 @@ checks the probe of an Entry board in each head, that the empty graphics window
 raises no interrupt while an option slot does, the PIC1's graphics reset
 reaching an Entry board and an Express board, the probe word of each Express
 product, the counter's two clock rates and the refusals of a third Entry
-board, a bad head or product, and an Express board beside an Entry board.
+board, a bad head or product, and an Express board beside an Entry board. It
+reads the serial EEPROM through the pins to check the station address at bytes
+122 to 127, and that an image the PROM wrote on the model stays valid, with the
+checksum the PROM computed for the same address, when the address is seeded into
+a store file.
 ``scripts/tests/test_sgi_model_ip12.py`` pins the catalogue's 512-byte CD-ROM
 block size.
 ``tests/qtest/sgi-gr2-test.c`` also runs a context save and restore through

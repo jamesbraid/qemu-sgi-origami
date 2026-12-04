@@ -108,6 +108,8 @@ void indigo_create_scc(MachineState *machine, DeviceState *int2);
 void indigo_wire_dsp(MachineState *machine, DeviceState *int2);
 void indigo_create_rtc(MachineState *machine);
 void indigo_create_scsi(MachineState *machine, DeviceState *int2);
-void indigo_create_enet(MachineState *machine, DeviceState *int2);
+/* The station address is bytes @eaddr_offset to +5 of the serial EEPROM. */
+void indigo_create_enet(MachineState *machine, DeviceState *int2,
+                        unsigned eaddr_offset);
 
 #endif

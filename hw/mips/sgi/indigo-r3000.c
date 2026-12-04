@@ -5,6 +5,7 @@
 #include CONFIG_DEVICES
 #include "qemu/log.h"
 #include "qemu/error-report.h"
+#include "qemu/bitops.h"
 #include "qemu/units.h"
 #include "qapi/error.h"
 #include "hw/core/boards.h"
@@ -35,6 +36,10 @@
 /* INT0 to INT5 are irq[2] to irq[7]; the CPU model raises INT0 (FPINT). */
 #define INDIGO_R3000_IRQ_INT2_FIRST 3
 #define INDIGO_R3000_IRQ_PIC1       7
+/* The PROM's 64-word EEPROM image: address at byte 122, checksum at byte 49. */
+#define INDIGO_R3000_EADDR_OFFSET 122
+#define INDIGO_R3000_NVRAM_WORDS  64
+#define INDIGO_R3000_SUM_WORD     24
 /* An empty GIO window logs this many accesses before it goes quiet. */
 #define INDIGO_R3000_LOG_CAP     16
 
@@ -193,6 +198,27 @@ static DeviceState *indigo_r3000_create_int2(MachineState *machine,
     return int2;
 }
 
+/* The PROM's checksum of its image, which leaves out byte 49 itself. */
+static uint8_t indigo_r3000_nvram_sum(DeviceState *hpc1)
+{
+    uint8_t sum = 0xa5;
+
+    for (unsigned i = 0; i < INDIGO_R3000_NVRAM_WORDS; i++) {
+        uint16_t word = sgi_hpc1_nvram_word(hpc1, i);
+
+        sum ^= i == INDIGO_R3000_SUM_WORD ? word >> 8 : (word >> 8) ^ word;
+        sum = rol8(sum, 1);
+    }
+    return sum;
+}
+
+static bool indigo_r3000_nvram_valid(DeviceState *hpc1)
+{
+    uint16_t word = sgi_hpc1_nvram_word(hpc1, INDIGO_R3000_SUM_WORD);
+
+    return (uint8_t)word == indigo_r3000_nvram_sum(hpc1);
+}
+
 /* The HPC1's counter runs the GIO clock, 25 MHz with two Entry boards. */
 static void indigo_r3000_plug(const HotplugHandler *hotplug_dev,
                               DeviceState *dev, Error **errp)
@@ -218,6 +244,7 @@ static void indigo_r3000_init(MachineState *machine)
     DeviceState *int2;
     MIPSCPU *cpu;
     Clock *cpuclk;
+    bool valid;
 
     indigo_check_launch(machine, "indigo-r3000", node);
     indigo_load_prom(s, node->flash->size);
@@ -244,6 +271,7 @@ static void indigo_r3000_init(MachineState *machine)
     hpc1 = indigo_create_hpc1(machine, "hpc1", INDIGO_HPC1_BASE, true);
     r->hpc1 = hpc1;
     indigo_bind_nvram(s, hpc1);
+    valid = indigo_r3000_nvram_valid(hpc1);
     /* The endian register is absent: a store to it is an unanswered access. */
     sgi_hpc1_set_pre_1_5(hpc1);
     sysbus_connect_irq(SYS_BUS_DEVICE(hpc1), SGI_HPC1_OUT_ABSENT,
@@ -261,7 +289,14 @@ static void indigo_r3000_init(MachineState *machine)
     indigo_wire_dsp(machine, int2);
     indigo_create_rtc(machine);
     indigo_create_scsi(machine, int2);
-    indigo_create_enet(machine, int2);
+    indigo_create_enet(machine, int2, INDIGO_R3000_EADDR_OFFSET);
+    /* The PROM reinitialises an image whose checksum is wrong. */
+    if (valid) {
+        uint16_t word = sgi_hpc1_nvram_word(hpc1, INDIGO_R3000_SUM_WORD);
+
+        sgi_hpc1_set_nvram_word(hpc1, INDIGO_R3000_SUM_WORD,
+                                (word & 0xff00) | indigo_r3000_nvram_sum(hpc1));
+    }
 }
 
 static void indigo_r3000_class_init(ObjectClass *oc, const void *data)

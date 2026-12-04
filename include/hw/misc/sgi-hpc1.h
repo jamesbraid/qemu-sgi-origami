@@ -24,17 +24,16 @@ void sgi_hpc1_set_pre_1_5(DeviceState *hpc1);
 void sgi_hpc1_set_slow_gio_clock(DeviceState *hpc1, bool slow);
 
 /*
- * The serial EEPROM's store. The machine loads the 256 bytes of the store
- * file (byte 2n is the high byte of word n), then gives a hook that the
- * device calls for every word the guest programs, the station address
- * seeded by sgi_hpc1_set_eaddr() included.
+ * The serial EEPROM's store: 256 bytes, byte 2n the high byte of word n. The
+ * hook gets every word the guest programs, and every word the machine seeds.
  */
 typedef void (*SGIHpc1NvramWriter)(void *opaque, unsigned word,
                                    uint16_t value);
 void sgi_hpc1_load_nvram(DeviceState *hpc1, const uint8_t bytes[256]);
 void sgi_hpc1_set_nvram_writer(DeviceState *hpc1, SGIHpc1NvramWriter fn,
                                void *opaque);
-void sgi_hpc1_get_eaddr(DeviceState *hpc1, uint8_t mac[6]);
+uint16_t sgi_hpc1_nvram_word(DeviceState *hpc1, unsigned word);
+void sgi_hpc1_set_nvram_word(DeviceState *hpc1, unsigned word, uint16_t value);
 /* Hand the hook every word, so a store agrees with a migrated part. */
 void sgi_hpc1_flush_nvram(DeviceState *hpc1);
 

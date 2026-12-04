@@ -32,7 +32,10 @@ is not 262144 bytes.
 ``emu-id``, ``serial`` and ``hostid`` are accepted as on the other machines
 and kept without effect. ``mac`` is the Ethernet controller's station
 address: it is written to the serial EEPROM, where the PROM reads it, and the
-host id derives from it.
+host id derives from it. IRIX 5.3 takes only an address that starts with
+08:00:69 or 00:00:1d and otherwise prints "bad ethernet address" and leaves the
+interface down (:ref:`sgi-ip12-eaddr`), so give ``mac=`` in one of those blocks
+or keep the default.
 
 Start the PROM
 --------------

@@ -45,6 +45,8 @@
 #include "net/util.h"
 
 #define INDIGO_MC_BASE    0x1fa00000ULL
+/* Where this board's PROM keeps the station address in the EEPROM. */
+#define INDIGO_R4000_EADDR_OFFSET 250
 /* The first 512 KiB of memory also answers at physical zero. */
 #define INDIGO_RAM_ALIAS  (512 * KiB)
 /* Writes logged for each GIO window before it goes quiet. */
@@ -361,12 +363,29 @@ void indigo_create_scsi(MachineState *machine, DeviceState *int2)
     wd33c93_set_dma(WD33C93(chip), sgi_hpc1_scsi_dma, hpc1);
 }
 
-/*
- * The Ethernet controller over the first HPC1's window. The station address
- * goes into the EEPROM, where the PROM reads it; the chip's own copy comes
- * from the guest. A -nic mac= that differs from it is refused.
- */
-void indigo_create_enet(MachineState *machine, DeviceState *int2)
+/* The station address in the EEPROM's big-endian words from byte @offset. */
+static void indigo_eaddr_get(DeviceState *hpc1, unsigned offset, uint8_t mac[6])
+{
+    for (unsigned i = 0; i < 3; i++) {
+        uint16_t word = sgi_hpc1_nvram_word(hpc1, offset / 2 + i);
+
+        mac[2 * i] = word >> 8;
+        mac[2 * i + 1] = word;
+    }
+}
+
+static void indigo_eaddr_set(DeviceState *hpc1, unsigned offset,
+                             const uint8_t mac[6])
+{
+    for (unsigned i = 0; i < 3; i++) {
+        sgi_hpc1_set_nvram_word(hpc1, offset / 2 + i,
+                                lduw_be_p(mac + 2 * i));
+    }
+}
+
+/* The station address goes in the EEPROM where the PROM reads it. */
+void indigo_create_enet(MachineState *machine, DeviceState *int2,
+                        unsigned eaddr_offset)
 {
     IndigoMachineState *s = (IndigoMachineState *)machine;
     DeviceState *hpc1 = DEVICE(object_resolve_path_component(OBJECT(machine),
@@ -382,7 +401,7 @@ void indigo_create_enet(MachineState *machine, DeviceState *int2)
 
     net_parse_macaddr(address.a, text);
     if (s->nvram) {
-        sgi_hpc1_get_eaddr(hpc1, stored);
+        indigo_eaddr_get(hpc1, eaddr_offset, stored);
         if (!indigo_blank_address(stored)) {
             /* The store's address stands: the PROM does not change it. */
             if (s->mac && memcmp(stored, address.a, sizeof(stored))) {
@@ -421,7 +440,7 @@ void indigo_create_enet(MachineState *machine, DeviceState *int2)
     sysbus_connect_irq(SYS_BUS_DEVICE(hpc1), SGI_HPC1_OUT_ENET_IRQ,
                        qdev_get_gpio_in(int2, INDIGO_INT2_ENET));
     if (seed) {
-        sgi_hpc1_set_eaddr(hpc1, address.a);
+        indigo_eaddr_set(hpc1, eaddr_offset, address.a);
     }
 }
 
@@ -739,7 +758,7 @@ static void indigo_init(MachineState *machine)
     indigo_wire_dsp(machine, int2);
     indigo_create_audio(machine);
     indigo_create_scsi(machine, int2);
-    indigo_create_enet(machine, int2);
+    indigo_create_enet(machine, int2, INDIGO_R4000_EADDR_OFFSET);
 }
 
 static uint64_t indigo_default_ram(const SGIModelNode *node)
