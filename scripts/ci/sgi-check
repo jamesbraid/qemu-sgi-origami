@@ -125,6 +125,7 @@ SCRIPT_SUITES = MODEL_SUITES + [
     'scripts/tests/test_archive_source.py',
     'scripts/ci/test_sgi_check.py',
     'packaging/test_sgi_package.py',
+    'packaging/test_android_build.py',
     'scripts/tests/test_sgi_license_check.py',
     'scripts/tests/test_sgi_regs_check.py',
     'scripts/tests/test_sgi_rust_licences.py',

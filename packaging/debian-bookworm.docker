@@ -35,3 +35,7 @@ RUN set -eu; \
     rm rustup-init; \
     cargo install bindgen-cli --version 0.73.2 --locked; \
     rm -rf /opt/cargo/registry
+
+# The Android builds (packaging/android-build.py) cross-compile QEMU's Rust
+# devices and the GPU library for these targets.
+RUN rustup target add aarch64-linux-android x86_64-linux-android
