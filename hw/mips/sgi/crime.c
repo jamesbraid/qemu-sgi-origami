@@ -58,6 +58,8 @@
     (CRIME_LATCHED_INPUTS | R_CRIME_INTBIT_VICE_MASK)
 #define CRIME_ID_REVISION 0xb1U
 #define CRIME_TIMER_HZ 66666666U
+/* Half the shortest idle bound in the poll-site trace (4 ms at init). */
+#define CRIME_DRAIN_DEADLINE_NS (2 * SCALE_MS)
 #define CRIME_BANK_BASE R_CRIME_MEM_BANK_CONTROL_BASE_MATCH_MASK
 #define CRIME_BANK_LAST (A_CRIME_MEM_BANK_CONTROL + \
                          (CRIME_MEM_BANK_CONTROL_COUNT - 1) * \
@@ -84,7 +86,25 @@ static void crime_drain(SGICrimeState *s, CrimeDrainReason reason)
     trace_sgi_crime_drain(crime_drain_names[reason], pending);
     if (pending) {
         crime_engine_drain(&s->engine, &s->engine_host, reason);
+        timer_del(&s->drain_deadline);
     }
+}
+
+/* Called when drawing is queued; the first queued command sets the bound. */
+static void crime_deadline_arm(SGICrimeState *s)
+{
+    if (!timer_pending(&s->drain_deadline)) {
+        int64_t when = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                       CRIME_DRAIN_DEADLINE_NS;
+
+        trace_sgi_crime_drain_arm(when);
+        timer_mod(&s->drain_deadline, when);
+    }
+}
+
+static void crime_deadline_expire(void *opaque)
+{
+    crime_drain(opaque, CRIME_DRAIN_DEADLINE);
 }
 
 static MemTxResult crime_transfer_fail(hwaddr offset, const char *reason)
@@ -691,7 +711,10 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
             crime_drain(s, CRIME_DRAIN_TLB_WRITE);
         }
         result = crime_engine_write(&s->engine, &s->engine_host,
-                                                offset, value, size, &refusal);
+                                    offset, value, size, &refusal);
+        if (crime_engine_pending(&s->engine)) {
+            crime_deadline_arm(s);
+        }
 
         return crime_engine_result(result, &refusal);
     }
@@ -1536,6 +1559,7 @@ static void crime_unrealize(DeviceState *dev)
 {
     SGICrimeState *s = SGI_CRIME(dev);
 
+    timer_del(&s->drain_deadline);
     if (s->carrier_aliases_initialized) {
         if (s->carrier_no_ecc_ram.container) {
             memory_region_del_subregion(s->carrier_no_ecc_ram.container,
@@ -1685,6 +1709,8 @@ static void crime_init(Object *obj)
     memory_region_init_io(&s->registers, obj, &crime_ops, s,
                           "sgi-crime.registers", CRIME_REGISTER_SIZE);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->registers);
+    timer_init_ns(&s->drain_deadline, QEMU_CLOCK_VIRTUAL,
+                  crime_deadline_expire, s);
     qdev_init_gpio_in_named(DEVICE(obj), crime_mace_input, "mace", 16);
     qdev_init_gpio_in_named(DEVICE(obj), crime_external_input, "external", 16);
     qdev_init_gpio_out_named(DEVICE(obj), s->cpu_ip, "cpu-ip", 5);
