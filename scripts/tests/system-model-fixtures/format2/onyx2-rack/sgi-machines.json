@@ -339,12 +339,6 @@
         {
           "default": "off",
           "default-provenance": "approximated",
-          "name": "gpu",
-          "required": false
-        },
-        {
-          "default": "off",
-          "default-provenance": "approximated",
           "name": "idle-detect",
           "required": false
         }
@@ -752,12 +746,6 @@
             }
           ],
           "name": "dip-switches",
-          "required": false
-        },
-        {
-          "default": "off",
-          "default-provenance": "approximated",
-          "name": "gpu",
           "required": false
         },
         {
@@ -1175,12 +1163,6 @@
         {
           "default": "off",
           "default-provenance": "approximated",
-          "name": "gpu",
-          "required": false
-        },
-        {
-          "default": "off",
-          "default-provenance": "approximated",
           "name": "idle-detect",
           "required": false
         }
@@ -1588,12 +1570,6 @@
             }
           ],
           "name": "dip-switches",
-          "required": false
-        },
-        {
-          "default": "off",
-          "default-provenance": "approximated",
-          "name": "gpu",
           "required": false
         },
         {
@@ -2011,12 +1987,6 @@
         {
           "default": "off",
           "default-provenance": "approximated",
-          "name": "gpu",
-          "required": false
-        },
-        {
-          "default": "off",
-          "default-provenance": "approximated",
           "name": "idle-detect",
           "required": false
         }
@@ -2427,12 +2397,6 @@
         {
           "default": "off",
           "default-provenance": "approximated",
-          "name": "gpu",
-          "required": false
-        },
-        {
-          "default": "off",
-          "default-provenance": "approximated",
           "name": "idle-detect",
           "required": false
         }
@@ -2832,12 +2796,6 @@
             }
           ],
           "name": "dip-switches",
-          "required": false
-        },
-        {
-          "default": "off",
-          "default-provenance": "approximated",
-          "name": "gpu",
           "required": false
         },
         {
@@ -3247,12 +3205,6 @@
         {
           "default": "off",
           "default-provenance": "approximated",
-          "name": "gpu",
-          "required": false
-        },
-        {
-          "default": "off",
-          "default-provenance": "approximated",
           "name": "idle-detect",
           "required": false
         }
@@ -3652,12 +3604,6 @@
             }
           ],
           "name": "dip-switches",
-          "required": false
-        },
-        {
-          "default": "off",
-          "default-provenance": "approximated",
-          "name": "gpu",
           "required": false
         },
         {
@@ -4065,12 +4011,6 @@
         {
           "default": "off",
           "default-provenance": "approximated",
-          "name": "gpu",
-          "required": false
-        },
-        {
-          "default": "off",
-          "default-provenance": "approximated",
           "name": "idle-detect",
           "required": false
         }
@@ -4462,12 +4402,6 @@
             }
           ],
           "name": "dip-switches",
-          "required": false
-        },
-        {
-          "default": "off",
-          "default-provenance": "approximated",
-          "name": "gpu",
           "required": false
         },
         {
@@ -4869,12 +4803,6 @@
         {
           "default": "off",
           "default-provenance": "approximated",
-          "name": "gpu",
-          "required": false
-        },
-        {
-          "default": "off",
-          "default-provenance": "approximated",
           "name": "idle-detect",
           "required": false
         }
@@ -5269,12 +5197,6 @@
         {
           "default": "off",
           "default-provenance": "approximated",
-          "name": "gpu",
-          "required": false
-        },
-        {
-          "default": "off",
-          "default-provenance": "approximated",
           "name": "idle-detect",
           "required": false
         }
@@ -5658,12 +5580,6 @@
             }
           ],
           "name": "dip-switches",
-          "required": false
-        },
-        {
-          "default": "off",
-          "default-provenance": "approximated",
-          "name": "gpu",
           "required": false
         },
         {
@@ -6150,18 +6066,6 @@
         "2",
         "4"
       ]
-    },
-    {
-      "allow-empty": false,
-      "description": "Draw on the host's GPU: a capability of the model, not a part of the hardware. Sets the gpu-property of every fitted graphics board whose family names one.",
-      "identity": false,
-      "kind": "boolean",
-      "name": "gpu",
-      "target": {
-        "field": "gpu-property",
-        "form": "plain",
-        "kind": "board-property"
-      }
     }
   ],
   "topologies": [

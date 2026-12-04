@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "f9a467040059ce8ad3c5eed58c20fa41bc97a6d077a8a268daae724c59127ae4"
+    "9be18cf49005f31f6ff4efd18c115cd91e3d1277c6eb44ba38e6d12fea55d80b"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1827,17 +1827,16 @@ class FuelTests(unittest.TestCase):
              for c in topology["xio-cables"]],
             [("c0-to-ibrick", [0, 0]), ("c1-to-ibrick2", [1, 1])])
 
-    def test_gpu_setting_follows_the_boards_that_name_a_property(self):
-        """gpu is one setting, off by default, offered where a graphics
-        family names a gpu-property; VPro and InfiniteReality do."""
+    def test_host_gpu_is_a_board_fact_not_a_setting(self):
+        """Host GPU drawing is a launch option: the catalogue names the
+        property on the boards that take it and lists no setting for it."""
         catalogue = json.loads(_rendered()[
             "hw/mips/sgi/sgi-machines.json"])
-        definition = next(item for item in catalogue["setting-definitions"]
-                          if item["name"] == "gpu")
-        self.assertEqual(definition["kind"], "boolean")
-        self.assertEqual(definition["target"], {
-            "kind": "board-property", "form": "plain",
-            "field": "gpu-property"})
+        self.assertNotIn("gpu", {item["name"] for item in
+                                 catalogue["setting-definitions"]})
+        self.assertNotIn("board-property", {
+            item["target"]["kind"] for item in
+            catalogue["setting-definitions"]})
         properties = {}
         for topology in catalogue["topologies"]:
             for slot in (topology.get("graphics") or {}).get("slots", []):
@@ -1846,17 +1845,6 @@ class FuelTests(unittest.TestCase):
         self.assertEqual(properties, {
             "sgi-odyssey": "x-gpu", "sgi-kona": "x-gpu",
             "sgi-mgras": None, "psitech-rad4": None, "ati-r300": "x-gpu"})
-        offered = {row["product"] for row in catalogue["offerings"]
-                   if any(item["name"] == "gpu" for item in row["settings"])}
-        self.assertEqual(offered, {"fuel", "octane2", "onyx2", "onyx350",
-                                   "onyx4", "origin3000", "tezro"})
-        for row in catalogue["offerings"]:
-            for item in row["settings"]:
-                if item["name"] == "gpu":
-                    self.assertEqual(item["default"], "off")
-                    self.assertEqual(item["default-provenance"],
-                                     "approximated")
-                    self.assertFalse(item["required"])
 
     def test_settings_follow_what_each_machine_binds(self):
         """The Bedrock board values are offered only where a Bedrock, an
@@ -1873,11 +1861,6 @@ class FuelTests(unittest.TestCase):
         records = ["chassis-eeprom", "board-eeprom"]
         routerless = {item["name"] for item in catalogue["topologies"]
                       if not item["routers"]}
-        vpro = {item["name"] for item in catalogue["topologies"]
-                if any("gpu-property" in family
-                       for slot in (item.get("graphics") or {}).get(
-                           "slots", [])
-                       for family in slot["families"])}
         expected = {
             "fuel": bedrock + ["ioc3-subsystem-id", "prid"] + records +
                     ["fuel-mac-eeprom"],
@@ -1918,8 +1901,6 @@ class FuelTests(unittest.TestCase):
             if row["topology"] == "onyx3400-ir":
                 # The one origin3000 topology with a default pipe.
                 want.append("rm-count")
-            if row["topology"] in vpro:
-                want.append("gpu")
             if row["topology"] in ("onyx3000", "origin3200",
                                    "origin3200-two-ibricks",
                                    "origin3200-xbrick",

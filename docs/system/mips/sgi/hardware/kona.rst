@@ -308,8 +308,9 @@ what a store did; it has no hardware counterpart either. The shell turns it
 on for an Origin 3000 pipe. The engine's managed
 area is 1280 by 1024.
 
-The catalogue's ``gpu`` setting turns on ``x-gpu`` (host GPU drawing, off
-by default) on every fitted pipe; it is rated *model capability, not
+``-global sgi-kona.x-gpu=on`` turns on host GPU drawing (off by default) on
+every fitted pipe. The catalogue names it as the family's ``gpu-property``
+but lists no setting for it, since it is rated *model capability, not
 hardware*.
 
 With ``x-gpu`` the shared engine draws and composes on the host GPU, built on

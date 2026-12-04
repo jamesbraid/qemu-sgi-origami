@@ -1852,8 +1852,9 @@
 #     ATI R300)
 #
 # @gpu-property: the bool property of @device that draws on the host's
-#     GPU; absent when the device has none.  A @board-property setting
-#     sets it on every fitted board that names one
+#     GPU; absent when the device has none.  A launch that wants host
+#     GPU drawing sets it with ``-global DEVICE.PROPERTY=on`` for each
+#     @device it fits.  It is a model capability, not a setting
 #
 # @products: the products offered at this slot
 #
@@ -3069,15 +3070,10 @@
 #     companion backs, an @l1-board line and an @l1-cable line, which
 #     bind none
 #
-# @board-property: a property of each fitted graphics board that
-#     declares one: the target's @field names the family member that
-#     holds the property (@SGIModelGraphicsFamily), and a launch sets
-#     it as ``-global DEVICE.PROPERTY=VALUE``, once per @device
-#
 # Since: 11.2
 ##
 { 'enum': 'SGIModelSettingTargetKind',
-  'data': ['machine', 'global', 'cpu', 'serial-lines', 'board-property'] }
+  'data': ['machine', 'global', 'cpu', 'serial-lines'] }
 
 ##
 # @SGIModelSettingForm:
@@ -3125,8 +3121,7 @@
 #
 # @kind: the target
 #
-# @property: the property's name; absent for @serial-lines and
-#     @board-property.  For a
+# @property: the property's name; absent for @serial-lines.  For a
 #     @cpu target it is the suffix of the CPU property: the offering's
 #     processor part (@SGIModelOffering @processor @part) in lower
 #     case, a hyphen and this name give the QEMU property, so ``prid``
@@ -3136,9 +3131,6 @@
 #
 # @device: the QOM type, for @global only
 #
-# @field: the @SGIModelGraphicsFamily member naming the property, for
-#     @board-property only
-#
 # @form: how the value is written; absent for @serial-lines
 #
 # Since: 11.2
@@ -3147,7 +3139,6 @@
   'data': { 'kind': 'SGIModelSettingTargetKind',
             '*property': 'str',
             '*device': 'str',
-            '*field': 'str',
             '*form': 'SGIModelSettingForm' } }
 
 ##

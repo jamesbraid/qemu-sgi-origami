@@ -81,11 +81,6 @@ offering's.
      - none
      - -M ``fuel-mac-eeprom``
      - none
-   * - ``gpu``
-     - boolean
-     - none
-     - -global on each fitted graphics board's ``gpu-property``
-     - ``off`` (approximated)
    * - ``idle-detect``
      - boolean
      - none
@@ -251,11 +246,6 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - none
      - -cpu ``fpu-id``
      - ``0x900`` (inferred)
-   * - ``gpu``
-     - boolean
-     - none
-     - -global on each fitted graphics board's ``gpu-property``
-     - ``off`` (approximated)
    * - ``idle-detect``
      - boolean
      - none
@@ -283,11 +273,6 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - none
      - -M ``elsc-dip-switches``
      - none
-   * - ``gpu``
-     - boolean
-     - none
-     - -global on each fitted graphics board's ``gpu-property``
-     - ``off`` (approximated)
    * - ``idle-detect``
      - boolean
      - none
@@ -340,11 +325,6 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - board: 0
      - -M ``board-eeprom``
      - none
-   * - ``gpu``
-     - boolean
-     - none
-     - -global on each fitted graphics board's ``gpu-property``
-     - ``off`` (approximated)
    * - ``idle-detect``
      - boolean
      - none
@@ -600,11 +580,6 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - none
      - the serial lines that name it
      - ``off`` (approximated)
-   * - ``gpu``
-     - boolean
-     - none
-     - -global on each fitted graphics board's ``gpu-property``
-     - ``off`` (approximated)
    * - ``l1-controller``
      - enum (behavioural, firmware)
      - none
@@ -753,9 +728,6 @@ tool never shows a value with nothing behind it.
    * - ``fpu-id``
      - inferred
      - The processor assembly in the model file, for the FPU revision the product's inventory prints; not a raw read.
-   * - ``gpu``
-     - approximated
-     - The device property's own default, off. The setting is a model capability, not hardware (hardware/odyssey.rst, hardware/kona.rst).
    * - ``idle-detect``
      - approximated
      - The machine property's own default, off. An approximation: a woken processor resumes up to one poll period after the store that ends its wait (hardware/r10000.rst).
