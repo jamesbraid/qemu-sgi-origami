@@ -385,6 +385,11 @@ static void ds1685_save(DS1685State *s)
         s->storage_deferred = true;
         return;
     }
+    /* A synchronous write inside a drained section never completes. */
+    if (blk_in_drain(s->blk) || (s->clock_blk && blk_in_drain(s->clock_blk))) {
+        s->storage_deferred = true;
+        return;
+    }
     s->storage_deferred = false;
     s->load_pending = false;
     s->incoming = false;
@@ -410,6 +415,19 @@ static void ds1685_save_after_load(void *opaque)
 {
     ds1685_save(opaque);
 }
+
+static void ds1685_drained_end(void *opaque)
+{
+    DS1685State *s = opaque;
+
+    if (s->storage_deferred) {
+        qemu_bh_schedule(s->save_bh);
+    }
+}
+
+static const BlockDevOps ds1685_block_ops = {
+    .drained_end = ds1685_drained_end,
+};
 
 static int ds1685_storage_load_setup(QEMUFile *f, void *opaque, Error **errp)
 {
@@ -1162,6 +1180,10 @@ static void ds1685_realize(DeviceState *dev, Error **errp)
 
     if (s->blk) {
         s->save_bh = qemu_bh_new(ds1685_save_after_load, s);
+        blk_set_dev_ops(s->blk, &ds1685_block_ops, s);
+        if (s->clock_blk) {
+            blk_set_dev_ops(s->clock_blk, &ds1685_block_ops, s);
+        }
         register_savevm_live("ds1685-storage", VMSTATE_INSTANCE_ID_ANY, 0,
                              &ds1685_storage_handlers, s);
         s->vmstate_change =

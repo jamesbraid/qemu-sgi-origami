@@ -1215,6 +1215,7 @@ static void test_storage_failed_incoming(const void *data)
 
 static void test_storage_snapshot(const void *data)
 {
+    bool paused = data;
     g_autofree char *dir = g_dir_make_tmp("ds1685-snapshot-XXXXXX", NULL);
     g_autofree char *store = g_build_filename(dir, "rtc.qcow2", NULL);
     g_autofree char *clock = g_build_filename(dir, "rtc-clock.qcow2", NULL);
@@ -1250,6 +1251,9 @@ static void test_storage_snapshot(const void *data)
     g_assert_nonnull(reply);
     g_assert_null(strstr(reply, "Error"));
     g_clear_pointer(&reply, g_free);
+    if (paused) {
+        qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+    }
     for (int i = 0; i < 3; i++) {
         reg_write(qts, R_RAM_LOW, 0x5a + i);
         reg_write(qts, R_SECONDS, 33 + i);
@@ -1260,6 +1264,9 @@ static void test_storage_snapshot(const void *data)
         g_assert_cmphex(reg_read(qts, R_RAM_LOW), ==, 0xa5);
         g_assert_cmpuint(reg_read(qts, R_SECONDS), ==, 55);
         g_assert_cmphex(reg_read(qts, R_CTRL_A) & A_DV1, ==, 0);
+    }
+    if (paused) {
+        qtest_qmp_assert_success(qts, "{'execute':'cont'}");
     }
     qtest_system_reset(qts);
     octane_attach(qts);
@@ -1852,6 +1859,8 @@ int main(int argc, char **argv)
     qtest_add_data_func("/sn0/ds1685/storage-invalid-helper", "helper",
                         test_storage_failed_incoming);
     qtest_add_data_func("/sn0/ds1685/storage-snapshot", NULL,
+                        test_storage_snapshot);
+    qtest_add_data_func("/sn0/ds1685/storage-snapshot-paused", "paused",
                         test_storage_snapshot);
     qtest_add_data_func("/sn0/ds1685/storage-octane", "octane",
                         test_storage_octane_named_drive);
