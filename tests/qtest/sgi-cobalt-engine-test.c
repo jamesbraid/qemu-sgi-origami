@@ -32,6 +32,7 @@
 #define CAUSE_IDLE 0x20000000u
 #define LINK_OWNED 1
 #define LINK_INTERRUPT 2
+#define LINK_SYNC 4
 #define APERTURE(id) (0x80000000ULL + ((uint64_t)(id) << 24))
 #define POOL_FLUSH 0xc0000000ULL
 #define POLL_NS 100000
@@ -46,18 +47,22 @@ static unsigned serial;
  */
 static bool gpu;
 static const char *x_gpu;
+/* Map the pool window as RAM and take plain nodes at the flush view. */
+static bool ram_window;
 static const char *machine_name = "visws320";
 
 static QTestState *start_mode(const char *mode, const char *args)
 {
     g_autofree char *global = mode ?
         g_strdup_printf("-global sgi-cobalt-engine.x-gpu=%s", mode) : NULL;
+    const char *ram = ram_window ? "-global sgi-cobalt-engine.x-ram-window=on"
+                                 : "";
 
     g_free(log_path);
     log_path = g_strdup_printf("%s/log-%u", tmp_dir, serial++);
     return qtest_initf("-machine %s -nic none -d unimp,guest_errors "
-                       "-D %s %s %s", machine_name, log_path,
-                       global ? global : "", args);
+                       "-D %s %s %s %s", machine_name, log_path,
+                       global ? global : "", ram, args);
 }
 
 static QTestState *start(const char *args)
@@ -1124,12 +1129,13 @@ static GpuStats gpu_stats(QTestState *qts)
  * Start a machine with x-gpu=mode in the environment env, and say whether it
  * realized. What it printed goes to *err.
  */
-static bool machine_realizes(char **env, const char *mode, char **err)
+static bool machine_realizes_with(char **env, const char *mode,
+                                  const char *extra, char **err)
 {
     g_autofree char *cmd = g_strdup_printf(
         "%s -display none -serial none -monitor stdio -machine visws320 "
-        "-nic none -S -global sgi-cobalt-engine.x-gpu=%s",
-        qtest_qemu_binary(NULL), mode);
+        "-nic none -S -global sgi-cobalt-engine.x-gpu=%s %s",
+        qtest_qemu_binary(NULL), mode, extra);
     g_auto(GStrv) argv = NULL;
     GString *text = g_string_new("");
     char buf[512];
@@ -1154,6 +1160,11 @@ static bool machine_realizes(char **env, const char *mode, char **err)
     g_spawn_close_pid(pid);
     *err = g_string_free(text, false);
     return WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static bool machine_realizes(char **env, const char *mode, char **err)
+{
+    return machine_realizes_with(env, mode, "", err);
 }
 
 static bool need_gpu(void)
@@ -1580,6 +1591,397 @@ static void gpu_declined_is_not_a_fault(void)
     qtest_quit(qts);
 }
 
+/*
+ * The pool window as RAM: a driver writes a node's body through the node view
+ * and rings it with a 4-byte store of the link word through the flush view.
+ */
+static void bell(QTestState *qts, uint32_t pos, uint32_t next,
+                 const uint32_t *words, size_t n, uint32_t flags)
+{
+    uint64_t base = (uint64_t)pos * 32;
+    uint32_t link = LINK_OWNED | flags | (((n * 4 + 31) / 32) << 3) |
+                    (next << 12);
+
+    for (size_t i = 0; i < n; i++) {
+        qtest_writel(qts, APERTURE(0) + base + 0x20 + 4 * i, words[i]);
+    }
+    qtest_writel(qts, POOL_FLUSH + base, link);
+}
+
+static uint64_t ram_stat(QTestState *qts, const char *key)
+{
+    g_autofree char *text = qom_str(qts, "x-ram-window-stats");
+    g_autofree char *pat = g_strdup_printf("%s=", key);
+    const char *at = strstr(text, pat);
+
+    g_assert_nonnull(at);
+    return g_ascii_strtoull(at + strlen(pat), NULL, 10);
+}
+
+static bool owned(QTestState *qts, uint32_t pos)
+{
+    return qtest_readl(qts, POOL + (uint64_t)pos * 32) & LINK_OWNED;
+}
+
+static uint8_t px(QTestState *qts, unsigned x, unsigned y)
+{
+    return byte_at(qts, screen_at(x, y));
+}
+
+/* Three nodes rung tail first with the engine waiting at the head. */
+static void ram_tail_first(void)
+{
+    QTestState *qts = start("");
+    uint32_t p[3][32];
+    size_t n[3];
+
+    for (unsigned k = 0; k < 3; k++) {
+        n[k] = fill8(p[k], k + 1, 0, 0, 2, 2);
+    }
+    buffers(qts);
+    go(qts, 0);
+    bell(qts, 256, 384, p[2], n[2], 0);
+    bell(qts, 128, 256, p[1], n[1], 0);
+    /* The bits clear at once; nothing draws until the head is rung. */
+    g_assert_false(owned(qts, 256));
+    g_assert_false(owned(qts, 128));
+    g_assert_cmpuint(ram_stat(qts, "taken"), ==, 2);
+    g_assert_cmpuint(ram_stat(qts, "held"), ==, 2);
+    g_assert_cmphex(px(qts, 0, 0), ==, 0);
+    bell(qts, 0, 128, p[0], n[0], 0);
+    settle(qts);
+    /* The tail's colour is last: ring order would have left the head's. */
+    g_assert_cmphex(px(qts, 0, 0), ==, 3);
+    g_assert_cmpuint(ram_stat(qts, "ran-copy"), ==, 3);
+    g_assert_cmpuint(ram_stat(qts, "held"), ==, 0);
+    qtest_quit(qts);
+}
+
+/* A second ring of a queued position is left to the store. */
+static void ram_double_ring(void)
+{
+    QTestState *qts = start("");
+    uint32_t p[3][32];
+    size_t n[3];
+
+    for (unsigned k = 0; k < 3; k++) {
+        n[k] = fill8(p[k], k * 4 + 1, 0, 0, 2, 2);
+    }
+    buffers(qts);
+    go(qts, 0);
+    bell(qts, 128, 256, p[1], n[1], 0);
+    /* The driver reads the clear bit as consumed and reuses the node. */
+    bell(qts, 128, 256, p[2], n[2], 0);
+    g_assert_cmpuint(ram_stat(qts, "taken"), ==, 1);
+    g_assert_cmpuint(ram_stat(qts, "dup"), ==, 1);
+    g_assert_true(owned(qts, 128));
+    bell(qts, 0, 128, p[0], n[0], 0);
+    settle(qts);
+    /* The first body ran, then the second at the chain's end. */
+    g_assert_cmphex(px(qts, 0, 0), ==, 9);
+    g_assert_false(owned(qts, 128));
+    qtest_quit(qts);
+}
+
+/* The 65th ring waits in memory. */
+static void ram_queue_full(void)
+{
+    QTestState *qts = start("");
+    uint32_t p[32];
+    size_t n = fill8(p, 1, 0, 0, 2, 2);
+
+    buffers(qts);
+    go(qts, 0);
+    for (unsigned k = 1; k <= 65; k++) {
+        bell(qts, 8 * k, 8 * (k + 1), p, n, 0);
+    }
+    g_assert_cmpuint(ram_stat(qts, "taken"), ==, 64);
+    g_assert_cmpuint(ram_stat(qts, "full"), ==, 1);
+    g_assert_false(owned(qts, 8 * 64));
+    g_assert_true(owned(qts, 8 * 65));
+    qtest_quit(qts);
+}
+
+/*
+ * An interrupt node and a sync node keep their owner bit. The interrupt node
+ * clears it, and stops the engine, only after the node before it has drawn.
+ */
+static void ram_finish_and_sync(void)
+{
+    QTestState *qts = start("");
+    uint32_t p[3][32];
+    size_t n[3];
+    unsigned i;
+
+    n[0] = fill8(p[0], 1, 0, 0, 2, 2);
+    n[1] = fill8(p[1], 2, 4, 4, 6, 6);
+    n[2] = fill8(p[2], 3, 8, 8, 10, 10);
+    buffers(qts);
+    go(qts, 0);
+    bell(qts, 256, 384, p[2], n[2], 0);
+    bell(qts, 128, 256, p[1], n[1], LINK_INTERRUPT);
+    g_assert_true(owned(qts, 128));
+    g_assert_cmpuint(ram_stat(qts, "trapped"), ==, 1);
+    bell(qts, 0, 128, p[0], n[0], 0);
+    /* No register read: only the node view tells when it is done. */
+    for (i = 0; i < 5000 && owned(qts, 128); i++) {
+        qtest_clock_step(qts, POLL_NS);
+        g_usleep(1000);
+    }
+    g_assert_false(owned(qts, 128));
+    g_assert_cmphex(px(qts, 0, 0), ==, 1);
+    g_assert_cmphex(px(qts, 4, 4), ==, 2);
+    settle(qts);
+    g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_PACKET);
+    /* The engine stopped there: the tail's copy waits for the start. */
+    g_assert_cmphex(px(qts, 8, 8), ==, 0);
+    g_assert_cmpuint(ram_stat(qts, "held"), ==, 1);
+    go(qts, 256);
+    g_assert_cmphex(px(qts, 8, 8), ==, 3);
+    g_assert_cmpuint(ram_stat(qts, "held"), ==, 0);
+    bell(qts, 512, 640, p[0], n[0], LINK_SYNC);
+    g_assert_true(owned(qts, 512));
+    g_assert_cmpuint(ram_stat(qts, "taken"), ==, 2);
+    g_assert_cmpuint(ram_stat(qts, "trapped"), ==, 2);
+    qtest_quit(qts);
+}
+
+/* A reset drops the queued copies. */
+static void ram_reset(void)
+{
+    QTestState *qts = start("");
+    uint32_t p[2][32];
+    size_t n[2];
+
+    n[0] = fill8(p[0], 1, 0, 0, 2, 2);
+    n[1] = fill8(p[1], 2, 0, 0, 2, 2);
+    buffers(qts);
+    go(qts, 0);
+    bell(qts, 128, 256, p[1], n[1], 0);
+    g_assert_cmpuint(ram_stat(qts, "held"), ==, 1);
+    qtest_system_reset(qts);
+    g_assert_cmpuint(ram_stat(qts, "held"), ==, 0);
+    buffers(qts);
+    go(qts, 0);
+    bell(qts, 0, 128, p[0], n[0], 0);
+    settle(qts);
+    g_assert_cmphex(px(qts, 0, 0), ==, 1);
+    qtest_quit(qts);
+}
+
+/* The copies a save finds queued run on the destination. */
+static void ram_migration(void)
+{
+    g_autofree char *uri = g_strdup_printf("unix:%s/migrate-ram", tmp_dir);
+    QTestState *from = start("");
+    QTestState *to = start("-incoming defer");
+    uint32_t p[4][32];
+    size_t n[4];
+
+    for (unsigned k = 0; k < 4; k++) {
+        n[k] = fill8(p[k], k + 1, 0, 0, 2, 2);
+    }
+    buffers(from);
+    go(from, 0);
+    bell(from, 256, 384, p[2], n[2], 0);
+    bell(from, 128, 256, p[1], n[1], 0);
+    /* The node at 128 rewritten as a sync node behind its copy. */
+    bell(from, 128, 384, p[3], n[3], LINK_SYNC);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_migrate_resume(to);
+    g_assert_cmpuint(ram_stat(to, "held"), ==, 2);
+    bell(to, 0, 128, p[0], n[0], 0);
+    settle(to);
+    /* The copies in link order, then the sync node the copy hid. */
+    g_assert_cmphex(px(to, 0, 0), ==, 4);
+    g_assert_false(owned(to, 128));
+    g_assert_cmpuint(ram_stat(to, "held"), ==, 0);
+    qtest_quit(from);
+    qtest_quit(to);
+    unlink(uri + 5);
+}
+
+/*
+ * A GPU fault after a node was taken stops the machine, and the finish node
+ * behind it never completes.
+ */
+static void ram_gpu_fault(void)
+{
+    g_autofree char *errs = g_strdup_printf("%s/stderr-%u", tmp_dir, serial++);
+    g_autofree char *redirect = g_strdup_printf("2>%s", errs);
+    uint32_t a[64], f[32];
+    size_t na = shaded_triangle(a, 4, 4), nf = fill8(f, 2, 20, 20, 22, 22);
+    QTestState *qts;
+
+    if (!need_gpu()) {
+        return;
+    }
+    qts = start_mode("gpu", redirect);
+    buffers(qts);
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': %s, 'property': 'x-test-gpu-fault', 'value': 1}}",
+        ENGINE_PATH);
+    go(qts, 0);
+    bell(qts, 128, 256, f, nf, LINK_INTERRUPT);
+    bell(qts, 0, 128, a, na, 0);
+    g_assert_false(owned(qts, 0));
+    wait_status(qts, "internal-error");
+    g_assert_cmpuint(count_of(errs, "stopping the machine"), ==, 1);
+    g_assert_true(owned(qts, 128));
+    g_assert_cmphex(rd(qts, CAUSE), ==, 0xffffffff);
+    qtest_quit(qts);
+}
+
+/* The enabled RAM alias of the pool window in the memory tree, or "". */
+static char *ram_tile(QTestState *qts)
+{
+    g_autofree char *tree = qtest_hmp(qts, "info mtree");
+    g_auto(GStrv) lines = g_strsplit(tree, "\n", -1);
+
+    for (GStrv l = lines; *l; l++) {
+        if (strstr(*l, "sgi-cobalt-engine.pool-ram") &&
+            !strstr(*l, "[disabled]")) {
+            return g_strstrip(g_strdup(strstr(*l, "alias")));
+        }
+    }
+    return g_strdup("");
+}
+
+#define TILE_1M "alias sgi-cobalt-engine.pool-ram @system " \
+                "0000000001000000-00000000010fffff"
+
+/* A tile follows the table: set, cleared, set again, moved, and resized. */
+static void ram_tiles(void)
+{
+    QTestState *qts = start("");
+    g_autofree char *tile = NULL;
+
+    buffers(qts);
+    rd(qts, CAUSE);
+    tile = ram_tile(qts);
+    g_assert_cmpstr(tile, ==, TILE_1M);
+    g_assert_cmpuint(ram_stat(qts, "tile-maps"), ==, 1);
+    /* The entry goes: the window is a bus access again. */
+    wr(qts, TLB(0), 0);
+    rd(qts, CAUSE);
+    g_free(tile);
+    tile = ram_tile(qts);
+    g_assert_cmpstr(tile, ==, "");
+    /* The same frame back: the tile is RAM again. */
+    wr(qts, TLB(0), POOL >> 12);
+    rd(qts, CAUSE);
+    g_free(tile);
+    tile = ram_tile(qts);
+    g_assert_cmpstr(tile, ==, TILE_1M);
+    g_assert_cmpuint(ram_stat(qts, "tile-maps"), ==, 2);
+    /* Another frame. */
+    wr(qts, TLB(0), (POOL + 0x100000) >> 12);
+    rd(qts, CAUSE);
+    g_free(tile);
+    tile = ram_tile(qts);
+    g_assert_nonnull(strstr(tile, "@system 0000000001100000-00000000011fffff"));
+    /* Another tile size: 256 KB. */
+    wr(qts, DESC(0), 0x4e00);
+    rd(qts, CAUSE);
+    g_free(tile);
+    tile = ram_tile(qts);
+    g_assert_nonnull(strstr(tile, "@system 0000000001100000-000000000113ffff"));
+    qtest_quit(qts);
+}
+
+/* With a trace file the stores stay device accesses, so it holds them. */
+static void ram_trace(void)
+{
+    g_autofree char *path = g_strdup_printf("%s/trace-ram", tmp_dir);
+    g_autofree char *args = g_strdup_printf(
+        "-global sgi-cobalt-engine.trace=%s", path);
+    QTestState *qts = start(args);
+    g_autofree char *tile = NULL;
+    uint32_t p[32];
+    size_t n = fill8(p, 1, 0, 0, 2, 2);
+
+    buffers(qts);
+    go(qts, 0);
+    bell(qts, 128, 256, p, n, 0);
+    tile = ram_tile(qts);
+    g_assert_cmpstr(tile, ==, "");
+    g_assert_cmpuint(ram_stat(qts, "tile-maps"), ==, 0);
+    g_assert_cmpuint(ram_stat(qts, "taken"), ==, 0);
+    qtest_quit(qts);
+    unlink(path);
+}
+
+/*
+ * The driver rewrites a node as a sync node while its copy waits: the copy runs
+ * in its turn and the node at the chain's end, not before.
+ */
+static void ram_reused_sync(void)
+{
+    QTestState *qts = start("");
+    uint32_t p[3][32];
+    size_t n[3];
+
+    for (unsigned k = 0; k < 3; k++) {
+        n[k] = fill8(p[k], k * 4 + 1, 0, 0, 2, 2);
+    }
+    buffers(qts);
+    go(qts, 0);
+    bell(qts, 128, 256, p[1], n[1], 0);
+    bell(qts, 128, 256, p[2], n[2], LINK_SYNC);
+    g_assert_true(owned(qts, 128));
+    /* A start at the unrung head ends no chain: the node waits. */
+    go(qts, 0);
+    g_assert_true(owned(qts, 128));
+    g_assert_cmphex(px(qts, 0, 0), ==, 0);
+    bell(qts, 0, 128, p[0], n[0], 0);
+    settle(qts);
+    g_assert_cmphex(px(qts, 0, 0), ==, 9);
+    g_assert_false(owned(qts, 128));
+    qtest_quit(qts);
+}
+
+static void ram_refuses_two_cpus(void)
+{
+    g_autofree char *err = NULL;
+    char **env = g_get_environ();
+
+    g_assert_true(machine_realizes_with(env, "off", "-smp 1", &err));
+    g_free(err);
+    g_assert_false(machine_realizes_with(env, "off",
+        "-global sgi-cobalt-engine.x-ram-window=on -smp 2", &err));
+    g_assert_nonnull(strstr(err, "x-ram-window needs one vCPU"));
+    g_strfreev(env);
+}
+
+static void run_with(const void *fn, const char *mode);
+
+static void run_ram(const void *fn)
+{
+    ram_window = true;
+    ((void (*)(void))fn)();
+    ram_window = false;
+}
+
+static void run_ram_gpu(const void *fn)
+{
+    ram_window = true;
+    run_with(fn, "on");
+    ram_window = false;
+}
+
+static void add_ram(const char *name, void (*fn)(void))
+{
+    g_autofree char *inline_path =
+        g_strdup_printf("/sgi-cobalt-engine/ram-window/%s", name);
+    g_autofree char *thread_path =
+        g_strdup_printf("/sgi-cobalt-engine/x-gpu/ram-window/%s", name);
+
+    qtest_add_data_func(inline_path, fn, run_ram);
+    qtest_add_data_func(thread_path, fn, run_ram_gpu);
+}
+
 static void run_with(const void *fn, const char *mode)
 {
     gpu = true;
@@ -1689,6 +2091,20 @@ int main(int argc, char **argv)
                         gpu_declined_is_not_a_fault, run_gpu_back);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/migration",
                         gpu_migration, run_gpu_back);
+    add_ram("tail-first", ram_tail_first);
+    add_ram("tiles", ram_tiles);
+    add_ram("reused-sync", ram_reused_sync);
+    qtest_add_data_func("/sgi-cobalt-engine/ram-window/trace", ram_trace,
+                        run_ram);
+    add_ram("double-ring", ram_double_ring);
+    add_ram("queue-full", ram_queue_full);
+    add_ram("finish-and-sync", ram_finish_and_sync);
+    add_ram("reset", ram_reset);
+    add_ram("migration", ram_migration);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/ram-window/fault",
+                        ram_gpu_fault, run_ram);
+    qtest_add_func("/sgi-cobalt-engine/ram-window/refuses-two-cpus",
+                   ram_refuses_two_cpus);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);
