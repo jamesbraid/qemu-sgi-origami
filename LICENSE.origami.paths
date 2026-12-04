@@ -1481,6 +1481,7 @@ tests/qtest/fixtures/sgi-xio-test-target.c
 tests/qtest/octane-restart-le-test.c
 tests/qtest/octane-timer-test.c
 tests/qtest/sgi-catalogue-launch-test.c
+tests/qtest/sgi-crime-drain-test.c
 tests/qtest/sgi-crime-error-test.c
 tests/qtest/sgi-crime-invalid-clear-test.c
 tests/qtest/sgi-crime-legacy-test.c
