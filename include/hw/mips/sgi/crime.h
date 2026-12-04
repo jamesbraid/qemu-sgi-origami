@@ -7,6 +7,7 @@
 #include "hw/mips/sgi/crime-engine.h"
 #include "hw/mips/sgi/regs/crime.h"
 #include "qapi/error.h"
+#include "qemu/timer.h"
 
 #define TYPE_SGI_CRIME "sgi-crime"
 #define SGI_CRIME_BANK_COUNT CRIME_MEM_BANK_CONTROL_COUNT
@@ -95,6 +96,7 @@ struct SGICrimeState {
     bool bank_state_received;
     CrimeEngine engine;
     CrimeEngineHost engine_host;
+    QEMUTimer drain_deadline;
     CrimeRenderState incoming_render;
     CrimeMigrationState incoming;
     CrimeTransferState incoming_transfer;
