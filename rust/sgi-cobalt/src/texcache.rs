@@ -15,6 +15,9 @@ use crate::texture::classed;
 const PAGE_SHIFT: u32 = 12;
 /// Decoded and raw bytes the cache holds before it starts over.
 const BUDGET: usize = 192 << 20;
+/// Texels in the largest level kept: a call that reads a bigger one pays for all of it however
+/// few texels it samples, so it is read texel by texel instead.
+const MAX_TEXELS: u32 = 1 << 20;
 
 /// A level to decode: `w` by `h` texels from row `row0` of the surface.
 pub struct LevelSpec<'a> {
@@ -50,7 +53,7 @@ impl Level {
 /// What a level was decoded for: equal keys read the same bytes the same way.
 #[derive(PartialEq, Eq)]
 struct Key {
-    shape: [u32; 10],
+    shape: [u32; 9],
     tiles: Vec<u64>,
 }
 
@@ -65,7 +68,6 @@ struct Entry {
     pages: Vec<(u64, u64)>,
 }
 
-#[derive(Default)]
 pub struct TexCache {
     epoch: u64,
     entries: HashMap<u64, Entry>,
@@ -73,6 +75,20 @@ pub struct TexCache {
     /// One bit for each page some entry reads.
     tracked: Vec<u64>,
     pub(crate) off: bool,
+    pub(crate) max_texels: u32,
+}
+
+impl Default for TexCache {
+    fn default() -> TexCache {
+        TexCache {
+            epoch: 0,
+            entries: HashMap::new(),
+            bytes: 0,
+            tracked: Vec::new(),
+            off: false,
+            max_texels: MAX_TEXELS,
+        }
+    }
 }
 
 fn hash(shape: &[u32], tiles: &[u64]) -> u64 {
@@ -127,7 +143,7 @@ impl TexCache {
 
     /// The level decoded, or None where a texel is not backed.
     pub fn level<M: Memory>(&mut self, mem: &mut M, s: &LevelSpec<'_>) -> Option<Arc<Level>> {
-        if self.off {
+        if self.off || u64::from(s.w) * u64::from(s.h) > u64::from(self.max_texels) {
             return None;
         }
         let n = s.depth.bytes() as u32;
@@ -142,18 +158,17 @@ impl TexCache {
             s.ty,
             n,
             s.class,
-            0,
         ];
         let id = hash(&shape, fp.tiles);
-        let mut raw = vec![0u8; (s.w * s.h * n) as usize];
-        let known = self
-            .entries
-            .get_mut(&id)
-            .filter(|e| e.key.shape == shape && e.key.tiles == fp.tiles);
-        if let Some(e) = known {
+        let same = |e: &Entry| e.key.shape == shape && e.key.tiles == fp.tiles;
+        if let Some(e) = self.entries.get(&id).filter(|e| same(e)) {
             if e.epoch == self.epoch {
                 return Some(e.level.clone());
             }
+        }
+        let mut raw = vec![0u8; (s.w * s.h * n) as usize];
+        let known = self.entries.get_mut(&id).filter(|e| same(e));
+        if let Some(e) = known {
             // Same pages: read them again, and keep the decode if they hold the same bytes.
             if !read_rows(mem, s, n, &mut raw) {
                 return None;
@@ -399,9 +414,66 @@ mod tests {
     }
 
     #[test]
+    fn a_level_over_the_texel_limit_is_read_texel_by_texel() {
+        let (mut c, mut m) = (TexCache::default(), pages());
+        c.begin();
+        c.max_texels = 15;
+        assert!(level(&mut c, &mut m, &tlb(3, 1)).is_none());
+        c.max_texels = 16;
+        assert!(level(&mut c, &mut m, &tlb(3, 1)).is_some());
+    }
+
+    #[test]
     fn a_level_with_an_unbacked_texel_is_not_kept() {
         let (mut c, mut m) = (TexCache::default(), pages());
         c.begin();
         assert!(level(&mut c, &mut m, &tlb(3, 9)).is_none());
+    }
+
+    #[test]
+    fn a_level_read_another_way_is_decoded_again_in_the_same_call() {
+        let (mut c, mut m) = (TexCache::default(), pages());
+        m.0[4096..4096 + 4].copy_from_slice(&[1, 2, 3, 4]);
+        m.0[4096 + 512..4096 + 516].copy_from_slice(&[9, 8, 7, 6]);
+        let t = tlb(3, 1);
+        let desc = Desc::decode(3 << 21 | 1 << 14).unwrap();
+        let surf = Surface::new(desc, &t, false);
+        let spec = |ty, class, row0| LevelSpec {
+            surf: &surf,
+            row0,
+            w: 4,
+            h: 4,
+            ty,
+            depth: Depth::B32,
+            class,
+        };
+        c.begin();
+        let base = c.level(&mut m, &spec(4, 1, 0)).unwrap().texel(0, 0);
+        for (ty, class, row0) in [(5, 1, 0), (4, 0, 0), (4, 1, 4)] {
+            let other = c.level(&mut m, &spec(ty, class, row0)).unwrap().texel(0, 0);
+            assert_ne!(base, other, "{ty} {class} {row0}");
+        }
+    }
+
+    /// A tile of four pages, a store to its third page.
+    #[test]
+    fn a_store_to_a_later_page_of_a_big_tile_makes_the_level_stale() {
+        let (mut c, mut m) = (TexCache::default(), Flat(vec![0x11; 8 * 4096]));
+        let t = tlb(3, 1);
+        let desc = Desc::decode(3 << 21 | 1 << 14 | 1 << 10).unwrap();
+        let surf = Surface::new(desc, &t, false);
+        let spec = LevelSpec {
+            surf: &surf,
+            row0: 0,
+            w: 4,
+            h: 4,
+            ty: 4,
+            depth: Depth::B32,
+            class: 1,
+        };
+        c.begin();
+        let old = c.level(&mut m, &spec).unwrap();
+        c.written(3 * 4096 + 100, 4);
+        assert!(old.is_stale());
     }
 }
