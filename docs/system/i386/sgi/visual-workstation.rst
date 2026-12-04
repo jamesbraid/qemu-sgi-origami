@@ -777,6 +777,29 @@ processor (MSR ``0x10``), so the processors' counters must agree. Whether they
 agree on real hardware is *unknown* (*software expectation*, HAL, chips
 hal-requirements HR-EXP rows, not yet re-reviewed).
 
+Under TCG the model drops that write: ``helper_wrmsr`` has no case for MSR
+``0x10`` and ``helper_rdmsr`` has none either, as the source of
+``target/i386/tcg/system/misc_helper.c`` reads. Both HALs scale the
+performance counter from the counter itself: the calibration writes 0 at the
+start of two laps between clock update flags, reads the counter at the end
+and stores the low 32 bits, rounded to 10 kHz, as the counter frequency, and
+``KeQueryPerformanceCounter`` returns the counter (*software expectation*,
+NT 4.0 HAL 1.3 image ``0926cd50``, calibration routine ``0x8002c840`` with the
+write at ``0x8002c8ab``, chips ``software/visws/hal-requirements.md``
+HR-CLK-06; Windows 2000 SP4 HAL image ``213b3d97``, write at
+``0x8002ea0b``). With the write dropped the stored frequency is the host
+counter since QEMU started, modulo 2^32, so every boot calibrates to a
+different rate and a program that times with ``QueryPerformanceCounter``
+reads wrong seconds. On one host with a 2.000 GHz counter, 23 boots
+calibrated to rates from 19 to 4,074 MHz: 12 Windows 2000 boots from 19 to
+4,074 MHz and 11 NT 4.0 boots from 369 to 2,370 MHz. The rate follows the
+counter: from the time of the last calibration read in three traced boots,
+the stored value is predicted to 13 ppm on NT 4.0 (two boots) and 0.15
+percent on Windows 2000 (one). Six boots of a build that implements the write
+calibrated to 1.9999 to 2.0000 GHz. KVM is not affected (*inferred*, not
+run). Whether the processors' counters agree on real hardware stays
+*unknown*, as above.
+
 The PROM needs local APICs that accept the start-up and INIT broadcasts, RAM
 at ``0x50000`` and ``0x1000`` to ``0x1fff``, and port ``0x92``. A non-zero
 local APIC version in the first entry makes the HAL send start-up interrupts
@@ -1853,8 +1876,9 @@ a row cites a register block, its page has the register.
    * - MSRs ``0x17``, ``0x2a``, ``0x10``, ``0x11e``, ``0x200`` to ``0x20f``,
        ``0x250``, ``0x258``, ``0x259``, ``0x268`` to ``0x26f``, ``0x2ff``,
        ``0xfe``, and CPUID leaves 1 and 2
-     - Readable and writable, time-stamp counter counts, signature the same on
-       every processor
+     - Readable and writable except the MSR ``0x10`` write under TCG, which
+       is dropped (see the calibration paragraph above); time-stamp counter
+       counts, signature the same on every processor
      - An unknown clock ratio is taken as 666 MHz in the boot block and 333 MHz
        in the report. A mismatch between processors is reported, not fatal.
        Leaf 2 with a zero descriptor byte makes ``hinv -v`` fault.
@@ -2187,3 +2211,8 @@ would settle it. Chip behaviour is in the tables of the chip pages.
        (``NumberOfBanks``, ``BankSizeNN``), read in a guest, and a run that
        changes the PROM's graphics memory setting and shows whether the
        shortfall moves with it
+   * - The MSR ``0x10`` write under TCG: dropped, so the counter runs at the
+       host's rate and the HALs calibrate to a different frequency each boot
+     - *approximation*
+     - A capture from a real board of the frequency the HAL stores, and of
+       whether the processors' counters agree
