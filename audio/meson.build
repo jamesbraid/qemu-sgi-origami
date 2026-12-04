@@ -16,6 +16,7 @@ endif
 
 audio_modules = {}
 foreach m : [
+  ['aaudio', aaudio, files('aaudio.c')],
   ['alsa', alsa, files('alsaaudio.c')],
   ['coreaudio', coreaudio, files('coreaudio.m')],
   ['dsound', dsound, files('dsoundaudio.c', 'audio_win_int.c')],

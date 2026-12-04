@@ -191,6 +191,9 @@ static void audio_create_pdos(Audiodev *dev)
         break
 
         CASE(NONE, none, );
+#ifdef CONFIG_AUDIO_AAUDIO
+        CASE(AAUDIO, aaudio, );
+#endif
 #ifdef CONFIG_AUDIO_ALSA
         CASE(ALSA, alsa, Alsa);
 #endif
@@ -276,6 +279,10 @@ static AudiodevPerDirectionOptions *audio_get_pdo_out(Audiodev *dev)
     switch (dev->driver) {
     case AUDIODEV_DRIVER_NONE:
         return dev->u.none.out;
+#ifdef CONFIG_AUDIO_AAUDIO
+    case AUDIODEV_DRIVER_AAUDIO:
+        return dev->u.aaudio.out;
+#endif
 #ifdef CONFIG_AUDIO_ALSA
     case AUDIODEV_DRIVER_ALSA:
         return qapi_AudiodevAlsaPerDirectionOptions_base(dev->u.alsa.out);
@@ -335,6 +342,10 @@ static AudiodevPerDirectionOptions *audio_get_pdo_in(Audiodev *dev)
     switch (dev->driver) {
     case AUDIODEV_DRIVER_NONE:
         return dev->u.none.in;
+#ifdef CONFIG_AUDIO_AAUDIO
+    case AUDIODEV_DRIVER_AAUDIO:
+        return dev->u.aaudio.in;
+#endif
 #ifdef CONFIG_AUDIO_ALSA
     case AUDIODEV_DRIVER_ALSA:
         return qapi_AudiodevAlsaPerDirectionOptions_base(dev->u.alsa.in);

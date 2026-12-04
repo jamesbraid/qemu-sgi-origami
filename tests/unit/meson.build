@@ -417,6 +417,14 @@ if is_variable('qemu_sgi_machine_init')
   test_env.set('QEMU_SGI_MACHINE_INIT', qemu_sgi_machine_init.full_path())
 endif
 
+# Runs the built emulator against the AAudio device.
+if aaudio.found() and emulators.has_key('qemu-system-mips64')
+  tests += {'test-aaudio': []}
+  test_deps += {'test-aaudio': emulators['qemu-system-mips64']}
+  test_env.set('QEMU_AUDIO_TEST_BINARY',
+               emulators['qemu-system-mips64'].full_path())
+endif
+
 # Longer timeouts that leave a test in its quick suites, unlike slow_tests.
 unit_timeouts = {
   'test-sgi-renderer-gl': 240,
