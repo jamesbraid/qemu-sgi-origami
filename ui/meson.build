@@ -14,6 +14,9 @@ system_ss.add(files('display-shm.c', 'display-shm-transport.c',
 if host_os == 'windows'
   system_ss.add(files('display-shm-win32.c'))
 endif
+if android_ahb
+  system_ss.add(files('display-shm-ahb.c'), libandroid)
+endif
 if host_os == 'darwin'
   system_ss.add(files('display-shm-mach.c', 'display-shm-mach-test.c'))
   system_ss.add(dependency('appleframeworks', modules: ['IOSurface', 'CoreFoundation']))

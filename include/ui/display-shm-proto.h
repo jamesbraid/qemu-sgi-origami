@@ -83,6 +83,7 @@
 #define DSHM_STORAGE_DMABUF     2
 #define DSHM_STORAGE_WIN32      4
 #define DSHM_STORAGE_IOSURFACE  5
+#define DSHM_STORAGE_AHB        6
 
 /* linux.dmabuf: slots are dma-bufs the producer's GPU draws; never map them. */
 #define DSHM_EXT_DMABUF         "linux.dmabuf"
@@ -96,6 +97,17 @@
 #define DSHM_MACH_SERVICE_BYTES 64
 #define DSHM_MACH_REGISTER      0x44534d01      /* msgh_id, viewer to service */
 #define DSHM_MACH_SLOT          0x44534d02      /* msgh_id, to the viewer */
+
+/*
+ * android.ahb: slots are AHardwareBuffers, which cannot ride SCM_RIGHTS. The
+ * producer sends one extension message of local number 1 after WELCOME, with
+ * a socket as its handle; each REGION of class 6 has no handle, and its
+ * buffer follows on that socket as DSHM_AHB_MAGIC and the region id, then
+ * AHardwareBuffer_sendHandleToUnixSocket's bytes.
+ */
+#define DSHM_EXT_AHB            "android.ahb"
+#define DSHM_EXT_AHB_SOCKET     1
+#define DSHM_AHB_MAGIC          0x42484144u     /* "DAHB", little endian */
 
 /* Region kinds. */
 #define DSHM_KIND_STATE         1
@@ -122,6 +134,7 @@
 #define DSHM_FOURCC_XB30        0x30334258u     /* x2b10g10r10, red low */
 #define DSHM_FOURCC_AR24        0x34325241u
 #define DSHM_FOURCC_BGRA        0x42475241u     /* 'BGRA': an IOSurface */
+#define DSHM_FOURCC_AB24        0x34324241u     /* R, G, B, A bytes: AHB */
 
 /* REQUEST kinds and flags. */
 #define DSHM_REQ_FRAME          (1u << 0)

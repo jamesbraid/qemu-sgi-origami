@@ -2246,7 +2246,8 @@ static void expect_slots(Viewer *v, uint32_t storage, unsigned n)
 
         g_assert_nonnull(r);
         g_assert_cmpuint(r->storage, ==, storage);
-        g_assert_true(V_HANDLE_OK(r->h) || storage == DSHM_STORAGE_IOSURFACE);
+        g_assert_true(V_HANDLE_OK(r->h) || storage == DSHM_STORAGE_IOSURFACE ||
+                      storage == DSHM_STORAGE_AHB);
         if (storage == V_GPU_CLASS) {
             g_assert_cmpuint(r->gflags & DSHM_GPU_WRITTEN, ==,
                              DSHM_GPU_WRITTEN);
@@ -2267,7 +2268,7 @@ static void expect_slots(Viewer *v, uint32_t storage, unsigned n)
     }
 }
 
-#ifdef CONFIG_LINUX
+#if defined(CONFIG_LINUX) && !defined(CONFIG_ANDROID_AHB)
 /* A viewer that sets no new bit gets today's bytes from every extension. */
 static void test_old_viewer(void)
 {
@@ -2363,12 +2364,16 @@ static void test_dmabuf_frames(void)
     }
     after = v_stats(v);
     g_assert_cmpuint(after.frames_sent - before.frames_sent, ==, 3);
+#ifndef CONFIG_ANDROID_AHB
+    /* Android draws its images from the CPU frame, which a GPU head skips. */
     g_assert_cmpuint(after.lines_produced, ==, before.lines_produced);
     g_assert_cmpuint(after.lines_copied, ==, before.lines_copied);
+#endif
     v_close(v);
     qtest_quit(qts);
 }
 
+#ifndef CONFIG_ANDROID_AHB
 /* A viewer that comes while the GPU is still opening gets it once it is. */
 static void test_dmabuf_gpu_opens_late(void)
 {
@@ -2400,6 +2405,8 @@ static void test_dmabuf_gpu_opens_late(void)
     v_close(v);
     qtest_quit(qts);
 }
+
+#endif
 
 /* Both halves of the negotiation, and an old viewer, keep shared memory. */
 static void test_dmabuf_negotiation(void)
@@ -2546,6 +2553,52 @@ static void test_dmabuf_mode_change(void)
     v_close(v);
     qtest_quit(qts);
 }
+
+#ifdef CONFIG_ANDROID_AHB
+/* A slot is a buffer on the producer's socket, and no descriptor of its own. */
+static void test_ahb_buffers(void)
+{
+    QTestState *qts = start();
+    Viewer *v = open_gpu(1, true, V_GPU_CLASS);
+    const VHead *h = &v->head[0];
+
+    g_assert_cmpuint(v->gpu_len, ==, 8);
+    g_assert_cmpint(v->ahb_fd, >=, 0);
+    expect_slots(v, DSHM_STORAGE_AHB, 3);
+    for (unsigned i = 0; i < h->n_slots; i++) {
+        VRegion *r = v_region(v, h->slot[i]);
+        AHardwareBuffer_Desc desc;
+
+        g_assert_false(V_HANDLE_OK(r->h));
+        g_assert_cmpuint(r->fourcc, ==, DSHM_FOURCC_AB24);
+        AHardwareBuffer_describe(v_ahb(v, r->id), &desc);
+        g_assert_cmpuint(desc.width, ==, h->width);
+        g_assert_cmpuint(desc.height, ==, h->height);
+        g_assert_cmpuint(desc.stride * 4, ==, r->gstride);
+    }
+    v_close(v);
+    qtest_quit(qts);
+}
+
+/* A frame waits for the worker that fills its buffer. */
+static void test_ahb_workers_held(void)
+{
+    QTestState *qts = start();
+    Viewer *v = open_gpu(1, true, V_GPU_CLASS);
+    VFrame f;
+
+    g_assert_cmpuint(v_control(v, 7, 0, 0, 0), ==, 0);
+    v_pattern(v, 0, 1, 2, 1);
+    past_shared_sample(v, 0);
+    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    g_assert_false(v_frame(v, &f, V_QUIET_MS));
+    g_assert_cmpuint(v_control(v, 8, 0, 0, 0), ==, 0);
+    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    check_gpu_picture(v, &f, 1, 2, 1);
+    v_close(v);
+    qtest_quit(qts);
+}
+#endif
 
 #ifdef CONFIG_DARWIN
 static int cmp_double(const void *a, const void *b)
@@ -2700,10 +2753,12 @@ int main(int argc, char **argv)
     qtest_add_func("display-shm/connections", test_connections);
 #ifdef V_GPU
     qtest_add_func("display-shm/dmabuf-frames", test_dmabuf_frames);
+#ifndef CONFIG_ANDROID_AHB
     qtest_add_func("display-shm/dmabuf-gpu-opens-late",
                    test_dmabuf_gpu_opens_late);
+#endif
     qtest_add_func("display-shm/dmabuf-negotiation", test_dmabuf_negotiation);
-#ifdef CONFIG_LINUX
+#if defined(CONFIG_LINUX) && !defined(CONFIG_ANDROID_AHB)
     qtest_add_func("display-shm/dmabuf-v2", test_dmabuf_v2);
     qtest_add_func("display-shm/old-viewer", test_old_viewer);
 #endif
@@ -2713,6 +2768,10 @@ int main(int argc, char **argv)
                    test_dmabuf_import_failed);
     qtest_add_func("display-shm/dmabuf-lend-off", test_dmabuf_lend_off);
     qtest_add_func("display-shm/dmabuf-mode-change", test_dmabuf_mode_change);
+#ifdef CONFIG_ANDROID_AHB
+    qtest_add_func("display-shm/ahb-buffers", test_ahb_buffers);
+    qtest_add_func("display-shm/ahb-workers-held", test_ahb_workers_held);
+#endif
 #ifdef CONFIG_DARWIN
     qtest_add_func("display-shm/iosurface-latency", test_iosurface_latency);
 #endif

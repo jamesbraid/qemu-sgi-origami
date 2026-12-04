@@ -88,13 +88,15 @@ typedef enum DisplayShmGpuKind {
     DSHM_GPU_DMABUF,
     DSHM_GPU_IOSURFACE,
     DSHM_GPU_WIN32,
+    DSHM_GPU_AHB,
 } DisplayShmGpuKind;
 
 typedef struct DisplayShmGpuSlot {
     DisplayShmGpuKind kind;
     uint32_t width, height, stride, fourcc;
     uint64_t modifier;
-    int64_t handle;             /* fd, Mach port or HANDLE; the producer's */
+    /* fd, Mach port, HANDLE or AHardwareBuffer pointer; the producer's */
+    int64_t handle;
     /*
      * The head waits on its GPU itself. Windows also lends this shared fence
      * HANDLE (the producer's; 0 or less for none) so the viewer may wait.

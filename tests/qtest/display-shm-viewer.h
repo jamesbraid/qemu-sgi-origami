@@ -22,6 +22,9 @@
 /* A test that reads real D3D12 slots defines V_D3D12 and links d3d12, dxgi. */
 #include "display-shm-viewer-d3d12.h"
 #endif
+#ifdef CONFIG_ANDROID_AHB
+#include <android/hardware_buffer.h>
+#endif
 #ifdef CONFIG_DARWIN
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
@@ -56,6 +59,10 @@ typedef int VHandle;
 #ifdef _WIN32
 #define V_GPU_CLASS DSHM_STORAGE_WIN32
 #define V_GPU_EXT DSHM_EXT_WIN32
+#define V_GPU 1
+#elif defined(CONFIG_ANDROID_AHB)
+#define V_GPU_CLASS DSHM_STORAGE_AHB
+#define V_GPU_EXT DSHM_EXT_AHB
 #define V_GPU 1
 #elif defined(CONFIG_LINUX)
 #define V_GPU_CLASS DSHM_STORAGE_DMABUF
@@ -131,6 +138,14 @@ typedef struct Viewer {
     uint32_t gpu_alloc;         /* the GPU extension accepted: the allocator */
     unsigned gpu_ver, gpu_len, steer_ver, steer_len;    /* accept versions */
     uint8_t gpu_acc[48], steer_acc[16];                 /* and payloads */
+#ifdef CONFIG_ANDROID_AHB
+    unsigned gpu_idx;           /* android.ahb: the extension's index */
+    int ahb_fd;                 /* the socket the producer sends buffers on */
+    struct {
+        uint32_t region;
+        AHardwareBuffer *buffer;
+    } ahb[V_REGIONS];
+#endif
 #ifdef CONFIG_DARWIN
     uint64_t mach_token;        /* macos.iosurface: accepted with these */
     char mach_service[DSHM_MACH_SERVICE_BYTES];
@@ -403,7 +418,8 @@ static inline bool v_parse(Viewer *v, VMsg *m)
         }
         g_assert_nonnull(r);
         g_assert_true(V_HANDLE_OK(m->h) ||
-                      le32(m->d + 16) == DSHM_STORAGE_IOSURFACE);
+                      le32(m->d + 16) == DSHM_STORAGE_IOSURFACE ||
+                      le32(m->d + 16) == DSHM_STORAGE_AHB);
         v_unmap(r);
         v_handle_close(r->h);
         *r = (VRegion) { .id = le32(m->d + 8), .kind = le32(m->d + 12),
@@ -668,6 +684,9 @@ static inline Viewer *v_open(const char *path, VOpts o)
                 v->gpu_ver = le16(a + 32);
                 v->gpu_len = plen;
                 memcpy(v->gpu_acc, a + 40, MIN(plen, sizeof(v->gpu_acc)));
+#ifdef CONFIG_ANDROID_AHB
+                v->gpu_idx = a[34];
+#endif
 #ifdef CONFIG_DARWIN
                 v->mach_token = le64(a + 48);
                 g_assert_cmpuint(strnlen((const char *)a + 56,
@@ -680,6 +699,18 @@ static inline Viewer *v_open(const char *path, VOpts o)
         }
     }
     v_msg_free(&m);
+#ifdef CONFIG_ANDROID_AHB
+    v->ahb_fd = -1;
+    if (v->gpu_idx) {
+        g_assert_true(v_take(v, DSHM_EXT_TYPE(v->gpu_idx,
+                                              DSHM_EXT_AHB_SOCKET),
+                             &m, V_WAIT_MS));
+        g_assert_true(V_HANDLE_OK(m.h));
+        v->ahb_fd = m.h;
+        m.h = V_NO_HANDLE;
+        v_msg_free(&m);
+    }
+#endif
 #ifdef CONFIG_DARWIN
     if (v->mach_token) {
         v_mach_register(v);
@@ -745,6 +776,16 @@ static inline void v_close(Viewer *v)
 #ifndef _WIN32
     for (unsigned i = 0; i < v->fdq_n; i++) {
         close(v->fdq[i]);
+    }
+#endif
+#ifdef CONFIG_ANDROID_AHB
+    for (unsigned i = 0; i < V_REGIONS; i++) {
+        if (v->ahb[i].buffer) {
+            AHardwareBuffer_release(v->ahb[i].buffer);
+        }
+    }
+    if (v->ahb_fd >= 0) {
+        close(v->ahb_fd);
     }
 #endif
 #ifdef CONFIG_DARWIN
@@ -893,10 +934,62 @@ static inline const uint8_t *v_d3d_frame(Viewer *v, const VFrame *f)
 }
 #endif
 
+#ifdef CONFIG_ANDROID_AHB
+/* The buffer of a region: they arrive on the socket in announcement order. */
+static inline AHardwareBuffer *v_ahb(Viewer *v, uint32_t region)
+{
+    for (;;) {
+        struct pollfd p = { .fd = v->ahb_fd, .events = POLLIN };
+        AHardwareBuffer *buffer;
+        uint8_t head[8];
+        unsigned i;
+
+        for (i = 0; i < V_REGIONS; i++) {
+            if (v->ahb[i].buffer && v->ahb[i].region == region) {
+                return v->ahb[i].buffer;
+            }
+        }
+        g_assert_cmpint(poll(&p, 1, V_WAIT_MS), >, 0);
+        g_assert_cmpint(recv(v->ahb_fd, head, sizeof(head), MSG_WAITALL), ==,
+                        sizeof(head));
+        g_assert_cmphex(le32(head), ==, DSHM_AHB_MAGIC);
+        g_assert_cmpint(AHardwareBuffer_recvHandleFromUnixSocket(v->ahb_fd,
+                                                                 &buffer),
+                        ==, 0);
+        for (i = 0; v->ahb[i].buffer; i++) {
+            g_assert_cmpuint(i, <, V_REGIONS - 1);
+        }
+        v->ahb[i].region = le32(head + 4);
+        v->ahb[i].buffer = buffer;
+    }
+}
+
+/* One pixel as an XR24 word, locking the buffer for each read. */
+static inline uint32_t v_ahb_px(Viewer *v, uint32_t region, unsigned x,
+                                unsigned y)
+{
+    AHardwareBuffer *buffer = v_ahb(v, region);
+    AHardwareBuffer_Desc desc;
+    void *map;
+    uint32_t w;
+
+    AHardwareBuffer_describe(buffer, &desc);
+    g_assert_cmpint(AHardwareBuffer_lock(buffer,
+                                         AHARDWAREBUFFER_USAGE_CPU_READ_RARELY,
+                                         -1, NULL, &map), ==, 0);
+    w = ldl_le_p((uint8_t *)map + ((size_t)y * desc.stride + x) * 4);
+    g_assert_cmpint(AHardwareBuffer_unlock(buffer, NULL), ==, 0);
+    return (w & 0xff) << 16 | (w & 0xff00) | (w >> 16 & 0xff);
+}
+#endif
+
 /* A GPU slot's pixels: a memfd or IOSurface here, so the CPU reads them. */
 static inline uint32_t v_gpu_px(Viewer *v, const VFrame *f, unsigned x,
                                 unsigned y)
 {
+#ifdef CONFIG_ANDROID_AHB
+    return v_ahb_px(v, f->region, x, y);
+#else
 #if defined(_WIN32) && defined(V_D3D12)
     const uint8_t *m = v_d3d_frame(v, f);
     uint32_t stride = v_region(v, f->region)->gstride;
@@ -910,6 +1003,7 @@ static inline uint32_t v_gpu_px(Viewer *v, const VFrame *f, unsigned x,
 #endif
 
     return ldl_le_p(m + (size_t)y * stride + x * 4) & 0xffffff;
+#endif
 }
 
 /* Whether (x, y) is inside the frame's damage. */

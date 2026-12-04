@@ -1498,6 +1498,12 @@ if get_option('spice') \
 endif
 spice_headers = spice.partial_dependency(compile_args: true, includes: true)
 
+# Android hands the display's slots to its viewer as AHardwareBuffers.
+libandroid = cc.find_library('android', required: false)
+android_ahb = have_system and libandroid.found() and cc.has_function(
+    'AHardwareBuffer_allocate', dependencies: libandroid,
+    prefix: '#include <android/hardware_buffer.h>')
+
 rt = not_found
 have_shm_open = false
 if host_os != 'windows'
@@ -2398,6 +2404,7 @@ endif
 
 config_host_data = configuration_data()
 
+config_host_data.set('CONFIG_ANDROID_AHB', android_ahb)
 config_host_data.set('CONFIG_POSIX_SHM', have_shm_open)
 config_host_data.set('CONFIG_HMP', have_hmp)
 config_host_data.set('CONFIG_HAVE_RUST', have_rust)
