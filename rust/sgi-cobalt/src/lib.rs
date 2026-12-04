@@ -5,6 +5,8 @@
 
 pub mod board;
 mod draw;
+#[cfg(feature = "frag-stats")]
+pub use draw3d::stats as frag_stats;
 mod draw3d;
 mod engine;
 pub mod ffi;

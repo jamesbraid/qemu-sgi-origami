@@ -308,3 +308,68 @@ fn bench_textured_scene() {
     }
     assert!(rig.ram.log.is_empty(), "{:?}", rig.ram.log);
 }
+
+/// Counts of one run, printed with the overdraw over `pixels` screen pixels.
+#[cfg(feature = "frag-stats")]
+fn print_stats(what: &str, counts: [u64; 6], pixels: u64, frames: u64) {
+    let seen: u64 = counts[..3].iter().sum();
+    println!("{what}: {frames} frames, {pixels} screen pixels");
+    for (name, n) in crate::frag_stats::NAMES.iter().zip(counts) {
+        println!(
+            "  {name:24} {n:10} ({:9.0} a frame)",
+            n as f64 / frames as f64
+        );
+    }
+    println!(
+        "  fragments a frame {:.0}, untextured {:.0}, overdraw {:.2}",
+        seen as f64 / frames as f64,
+        (seen - counts[3]) as f64 / frames as f64,
+        seen as f64 / frames as f64 / pixels as f64,
+    );
+}
+
+/// The fragments of the synthetic scene by kind.
+#[cfg(feature = "frag-stats")]
+#[test]
+#[ignore = "statistics"]
+fn frag_stats_scene() {
+    let (mut rig, tris) = setup_scene(TRIANGLES);
+    rig.ram.bytes[DEPTH as usize..DEPTH as usize + 0x18_0000].fill(0xff);
+    nodes(&mut rig, &tris, &configs()[1]);
+    crate::frag_stats::take();
+    rig.start(0);
+    print_stats(
+        "scene",
+        crate::frag_stats::take(),
+        (WIDTH * HEIGHT) as u64,
+        1,
+    );
+}
+
+/// The fragments of the trace named by TRACE, over FRAMES frames and PIXELS screen pixels.
+#[cfg(feature = "frag-stats")]
+#[test]
+#[ignore = "statistics"]
+fn frag_stats_trace() {
+    let var = |k: &str, d: u64| {
+        std::env::var(k)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let path = std::env::var("TRACE").expect("TRACE names a trace file");
+    let text = std::fs::read_to_string(&path).unwrap();
+    crate::frag_stats::take();
+    let t = Instant::now();
+    let (_, _, report) = crate::replay::replay(&text).unwrap();
+    let secs = t.elapsed().as_secs_f64();
+    let counts = crate::frag_stats::take();
+    print_stats(&path, counts, var("PIXELS", 640 * 480), var("FRAMES", 1));
+    let seen: u64 = counts[..3].iter().sum();
+    println!(
+        "  {} writes, replay {:.2} s, {:.0} ns a fragment of the whole replay",
+        report.writes,
+        secs,
+        secs * 1e9 / seen.max(1) as f64
+    );
+}
