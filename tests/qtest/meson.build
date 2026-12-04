@@ -1193,6 +1193,13 @@ if host_os == 'windows'
   endforeach
 endif
 
+# Makes AAudioStream_write fail once, to test the output's reconnect.
+if aaudio.found()
+  aaudio_inject = shared_library('aaudio-inject', 'aaudio-inject.c',
+                                 dependencies: cc.find_library('dl'),
+                                 build_by_default: false)
+endif
+
 qtest_executables = {}
 foreach dir : target_dirs
   if not dir.endswith('-softmmu')
@@ -1228,6 +1235,10 @@ foreach dir : target_dirs
     test_deps += [qemu_sgi_machine_init]
   endif
 
+  if is_variable('aaudio_inject') and target_base == 'mips64'
+    qtest_env.set('QTEST_AAUDIO_INJECT', aaudio_inject.full_path())
+    test_deps += [aaudio_inject]
+  endif
   qtest_env.set('PYTHON', python.full_path())
 
   foreach test : target_qtests

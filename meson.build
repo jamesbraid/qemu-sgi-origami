@@ -1453,6 +1453,11 @@ if not get_option('pa').auto() or (host_os == 'linux' and have_system)
   pulse = dependency('libpulse', version: '>=0.9.13', required: get_option('pa'),
                      method: 'pkg-config')
 endif
+aaudio = not_found
+if not get_option('aaudio').auto() or (host_os == 'linux' and have_system)
+  aaudio = cc.find_library('aaudio', has_headers: ['aaudio/AAudio.h'],
+                           required: get_option('aaudio'))
+endif
 alsa = not_found
 if not get_option('alsa').auto() or (host_os == 'linux' and have_system)
   alsa = dependency('alsa', required: get_option('alsa'),
@@ -2400,6 +2405,7 @@ config_host_data.set('CONFIG_HAVE_SGI_GPU', have_sgi_gpu)
 audio_drivers_selected = []
 if have_system
   audio_drivers_available = {
+    'aaudio': aaudio.found(),
     'alsa': alsa.found(),
     'coreaudio': coreaudio.found(),
     'dsound': dsound.found(),
@@ -2416,7 +2422,7 @@ if have_system
 
   # Default to native drivers first, OSS second, SDL third
   audio_drivers_priority = \
-    [ 'pa', 'coreaudio', 'dsound', 'sndio', 'oss' ] + \
+    [ 'aaudio', 'pa', 'coreaudio', 'dsound', 'sndio', 'oss' ] + \
     (host_os == 'linux' ? [] : [ 'sdl' ])
   audio_drivers_default = []
   foreach k: audio_drivers_priority
@@ -5205,6 +5211,7 @@ elif host_os == 'windows'
   summary_info += {'DirectSound support': dsound}
 endif
 if host_os == 'linux'
+  summary_info += {'AAudio support':  aaudio}
   summary_info += {'ALSA support':    alsa}
   summary_info += {'PulseAudio support': pulse}
 endif

@@ -1182,6 +1182,172 @@ static void test_audio_out_reset_drops_queue(void)
     g_unlink(log);
 }
 
+#ifdef CONFIG_AUDIO_AAUDIO
+static void test_aaudio_output_and_mute(void)
+{
+    g_autofree char *log = NULL, *text = NULL, *extra = NULL;
+    g_auto(GStrv) lines = NULL;
+    int fd = g_file_open_tmp("sgi-aaudio-trace-XXXXXX", &log, NULL);
+    uint8_t samples[4096];
+    uint64_t ring;
+    unsigned active[3] = { 0, 0, 0 };
+    unsigned phase_seen = 0;
+    Rad r;
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    extra = g_strdup_printf("-audiodev aaudio,id=a -D %s "
+                            "-trace aaudio_write", log);
+    r = rad_boot_with("sgi-rad1-audio,audiodev=a", extra);
+    ring = guest_alloc(&alloc, sizeof(samples));
+    memset(samples, 0x5a, sizeof(samples));
+    qtest_memwrite(r.qts, ring, samples, sizeof(samples));
+    chan_start(&r, &ANALOG_OUT, ring, sizeof(samples));
+    for (int phase = 0; phase < 3; phase++) {
+        if (phase == 1) {
+            qtest_qmp_assert_success(r.qts,
+                "{'execute':'qom-set','arguments':{'path':'/audiodevs/a',"
+                "'property':'muted','value':true}}");
+        } else if (phase == 2) {
+            qtest_qmp_assert_success(r.qts,
+                "{'execute':'qom-set','arguments':{'path':'/audiodevs/a',"
+                "'property':'muted','value':false}}");
+        }
+        for (int i = 0; i < 20; i++) {
+            qtest_clock_step(r.qts, MS(10));
+            g_usleep(10000);
+        }
+    }
+    {
+        QDict *response = qtest_qmp(r.qts,
+            "{'execute':'qom-get','arguments':{'path':'/audiodevs/a',"
+            "'property':'output-state'}}");
+        const char *state = qdict_get_try_str(response, "return");
+
+        g_assert_nonnull(state);
+        g_assert_cmpstr(state, !=, "idle");
+        g_assert_cmpstr(state, !=, "unavailable");
+        qobject_unref(response);
+        response = qtest_qmp(r.qts,
+            "{'execute':'qom-get','arguments':{'path':'/audiodevs/a',"
+            "'property':'last-error'}}");
+        g_assert_cmpstr(qdict_get_try_str(response, "return"), ==, "");
+        qobject_unref(response);
+    }
+    rad_quit(&r);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    lines = g_strsplit(text, "\n", -1);
+    for (unsigned i = 0; lines[i]; i++) {
+        const char *at = strstr(lines[i], "aaudio_write ");
+        int frames, written, muted, signal;
+        unsigned long long underruns;
+
+        if (at && sscanf(at, "aaudio_write frames %d written %d muted %d "
+                         "signal %d underruns %llu",
+                         &frames, &written, &muted, &signal, &underruns) == 5 &&
+            muted >= 0 && muted <= 1 && written > 0) {
+            if (muted) {
+                g_assert_cmpint(signal, ==, 0);
+            } else if (!signal) {
+                continue;
+            }
+            if (phase_seen == 0 && muted) {
+                phase_seen = 1;
+            } else if (phase_seen == 1 && !muted) {
+                phase_seen = 2;
+            }
+            active[phase_seen] += written;
+        }
+    }
+    g_assert_cmpuint(active[0], >, 0);
+    g_assert_cmpuint(active[1], >, 0);
+    g_assert_cmpuint(active[2], >, 0);
+    g_unlink(log);
+}
+
+static void test_aaudio_reconnect(void)
+{
+    const char *inject = g_getenv("QTEST_AAUDIO_INJECT");
+    const char *preload = g_getenv("LD_PRELOAD");
+    g_autofree char *saved = preload ? g_strdup(preload) : NULL;
+    g_autofree char *combined = saved ? g_strconcat(saved, ":", inject, NULL) :
+                                       g_strdup(inject);
+    g_autofree char *log = NULL, *text = NULL, *extra = NULL;
+    uint8_t samples[4096];
+    int fd = g_file_open_tmp("sgi-aaudio-reconnect-XXXXXX", &log, NULL);
+    bool disconnected = false, recovered = false;
+    uint64_t ring;
+    Rad r;
+
+    g_assert_nonnull(inject);
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    g_setenv("LD_PRELOAD", combined, true);
+    extra = g_strdup_printf("-audiodev aaudio,id=a -D %s "
+                            "-trace aaudio_write", log);
+    r = rad_boot_with("sgi-rad1-audio,audiodev=a", extra);
+    ring = guest_alloc(&alloc, sizeof(samples));
+    memset(samples, 0x5a, sizeof(samples));
+    qtest_memwrite(r.qts, ring, samples, sizeof(samples));
+    chan_start(&r, &ANALOG_OUT, ring, sizeof(samples));
+    for (int i = 0; i < 50 && !disconnected; i++) {
+        QDict *response;
+        const char *state;
+
+        qtest_clock_step(r.qts, MS(10));
+        response = qtest_qmp(r.qts,
+            "{'execute':'qom-get','arguments':{'path':'/audiodevs/a',"
+            "'property':'output-state'}}");
+        state = qdict_get_try_str(response, "return");
+        disconnected = state && !strcmp(state, "unavailable");
+        qobject_unref(response);
+        if (!disconnected) {
+            g_usleep(1000);
+        }
+    }
+    g_assert_true(disconnected);
+    {
+        QDict *response = qtest_qmp(r.qts,
+            "{'execute':'qom-get','arguments':{'path':'/audiodevs/a',"
+            "'property':'last-error'}}");
+        const char *message = qdict_get_try_str(response, "return");
+        g_assert_nonnull(message);
+        g_assert_cmpstr(message, !=, "");
+        qobject_unref(response);
+    }
+    g_usleep(600000);
+    for (int i = 0; i < 50 && !recovered; i++) {
+        QDict *response;
+        const char *message;
+
+        qtest_clock_step(r.qts, MS(10));
+        response = qtest_qmp(r.qts,
+            "{'execute':'qom-get','arguments':{'path':'/audiodevs/a',"
+            "'property':'last-error'}}");
+        message = qdict_get_try_str(response, "return");
+        recovered = message && !*message;
+        qobject_unref(response);
+        if (!recovered) {
+            g_usleep(10000);
+        }
+    }
+    g_assert_true(recovered);
+    for (int i = 0; i < 20; i++) {
+        qtest_clock_step(r.qts, MS(10));
+        g_usleep(10000);
+    }
+    rad_quit(&r);
+    if (saved) {
+        g_setenv("LD_PRELOAD", saved, true);
+    } else {
+        g_unsetenv("LD_PRELOAD");
+    }
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "muted 0 signal 1"));
+    g_unlink(log);
+}
+#endif
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -1219,6 +1385,14 @@ int main(int argc, char **argv)
                    test_audio_out_stop_drains);
     qtest_add_func("/sgi-rad1-pci/audio-out-reset-drops-queue",
                    test_audio_out_reset_drops_queue);
+#ifdef CONFIG_AUDIO_AAUDIO
+    qtest_add_func("/sgi-rad1-pci/aaudio-output-and-mute",
+                   test_aaudio_output_and_mute);
+    if (g_getenv("QTEST_AAUDIO_INJECT")) {
+        qtest_add_func("/sgi-rad1-pci/aaudio-reconnect",
+                       test_aaudio_reconnect);
+    }
+#endif
     qtest_add_func("/sgi-rad1-pci/reset", test_reset);
     qtest_add_func("/sgi-rad1-pci/migration", test_migration);
 
