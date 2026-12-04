@@ -146,6 +146,11 @@ ifb-ram /mips64/sgi/crime/render/ifb/ram
 ifb-transactions /mips64/sgi/crime/render/ifb/transactions
 ifb-wrap /mips64/sgi/crime/render/ifb/wrap
 ifb-status-bank-zero /mips64/sgi/crime/render/ifb/status-bank-zero
+poll-sites /mips64/sgi/crime/render/poll-sites/no-stale-idle
+poll-sites /mips64/sgi/crime/render/poll-sites/level-bounded
+poll-sites /mips64/sgi/crime/render/poll-sites/ring-pointers
+poll-sites /mips64/sgi/crime/render/poll-sites/no-interrupt
+poll-sites /mips64/sgi/crime/render/poll-sites/mte-order
 driver-evidence /mips64/sgi/crime/render/driver-evidence
 ifb-atomic /mips64/sgi/crime/render/ifb/atomic
 ifb-restore /mips64/sgi/crime/render/ifb/restore
