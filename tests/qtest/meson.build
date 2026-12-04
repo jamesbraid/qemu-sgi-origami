@@ -842,7 +842,7 @@ qtests_mips64 = qtests_mips + qtests_jazz + sgi_qtests + ['qtest-debug-test',
     ['wacom-iv-test', 'ycable-test', 'rfc2217-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_VICE') ?
     ['sgi-vice-test', 'sgi-vice-msp-test'] : []) + \
-  (config_all_devices.has_key('CONFIG_SGI_CRIME') ? ['sgi-crime-test', 'sgi-crime-mte-test', 'sgi-crime-render-test', 'sgi-crime-legacy-test', 'sgi-crime-invalid-clear-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_SGI_CRIME') ? ['sgi-crime-test', 'sgi-crime-mte-test', 'sgi-crime-render-test', 'sgi-crime-legacy-test', 'sgi-crime-invalid-clear-test', 'sgi-crime-drain-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_CRIME') and
    config_all_devices.has_key('CONFIG_SGI_TEST_FIXTURES') ?
     ['sgi-crime-error-test'] : []) + \
