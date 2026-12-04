@@ -16,7 +16,7 @@ use crate::rendering_engine::{
     sz_format,
 };
 use crate::surface::Surface;
-use crate::texture::{Coords, Sampler, TexVert};
+use crate::texture::{Coords, Sampler, TexSetup, TexVert};
 
 /// Fragment counts by kind, for `cargo test --features frag-stats`.
 #[cfg(feature = "frag-stats")]
@@ -718,6 +718,7 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
     let zoff = polygon_offset(st, [a, b, c].map(|v| [v.x, v.y, i64::from(v.z)]));
     let smooth = st.mode & mode::SMOOTH != 0;
     let mut missed = false;
+    let mut shared: Option<TexSetup> = None;
     scan(
         [(a.x, a.y), (b.x, b.y), (c.x, c.y)],
         target.bounds(),
@@ -744,10 +745,10 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
                 sec,
                 fog,
                 raw: None,
-                tc: target
-                    .tex
-                    .as_ref()
-                    .map(|t| t.coords(cover, &[a.tex, b.tex, c.tex])),
+                tc: target.tex.as_ref().map(|t| {
+                    let s = shared.get_or_insert_with(|| t.setup(cover, &[a.tex, b.tex, c.tex]));
+                    t.coords(s, cover)
+                }),
             };
             missed |= !target.pixel(mem, x, y, &f);
         },

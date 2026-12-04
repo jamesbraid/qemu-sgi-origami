@@ -95,6 +95,13 @@ fn log2_q8(x: u128) -> i64 {
     n * 256 + bits
 }
 
+/// The sums of `Sampler::at` that a triangle's pixels share, see `Sampler::setup`.
+pub struct TexSetup {
+    terms: [[i128; 3]; 3],
+    dx: [i128; 3],
+    dy: [i128; 3],
+}
+
 /// The texture of the state's texture words, ready to sample.
 pub struct Sampler<'a> {
     st: &'a State,
@@ -223,17 +230,39 @@ impl<'a> Sampler<'a> {
         self.min >= 2 || (self.min & 1 != 0) != self.mag
     }
 
+    /// What a triangle's pixels share: `at`'s sums, one term for each vertex, and how they change a
+    /// pixel along x and along y.
+    pub fn setup(&self, c: &Cover, v: &[TexVert; 3]) -> TexSetup {
+        let [su, sv] = self.log2;
+        let terms: [[i128; 3]; 3] =
+            std::array::from_fn(|i| [v[i].q, v[i].q * (v[i].s << su), v[i].q * (v[i].t << sv)]);
+        let sum = |w: &[i128; 3]| -> [i128; 3] {
+            std::array::from_fn(|k| (0..3).map(|i| w[i] * terms[i][k]).sum())
+        };
+        TexSetup {
+            terms,
+            dx: sum(&c.dx),
+            dy: sum(&c.dy),
+        }
+    }
+
     /// The position at a triangle's pixel, with the level of detail from the
     /// larger of the four texel steps one pixel along x and y makes.
-    pub fn coords(&self, c: &Cover, v: &[TexVert; 3]) -> Coords {
-        let (u0, v0) = self.at(&c.w, v);
+    pub fn coords(&self, t: &TexSetup, c: &Cover) -> Coords {
+        let at = |sums: [i128; 3]| -> (i128, i128) {
+            if sums[0] <= 0 {
+                return (0, 0);
+            }
+            (sums[1].div_euclid(sums[0]), sums[2].div_euclid(sums[0]))
+        };
+        let base: [i128; 3] = std::array::from_fn(|k| (0..3).map(|i| c.w[i] * t.terms[i][k]).sum());
+        let (u0, v0) = at(base);
         let lod = self.wants_lod().then(|| {
             let step = |d: &[i128; 3]| {
-                let w: [i128; 3] = std::array::from_fn(|i| c.w[i] + d[i]);
-                let (u, v) = self.at(&w, v);
+                let (u, v) = at(std::array::from_fn(|k| base[k] + d[k]));
                 [(u - u0).abs(), (v - v0).abs()]
             };
-            let rho = [step(&c.dx), step(&c.dy)]
+            let rho = [step(&t.dx), step(&t.dy)]
                 .into_iter()
                 .flatten()
                 .max()
