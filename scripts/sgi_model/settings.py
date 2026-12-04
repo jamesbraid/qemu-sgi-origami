@@ -22,20 +22,17 @@ _L1_REVISION = r"[0-9]+\.[0-9]+\.[0-9]+"
 
 def _definition(name: str, kind: str, target_kind: str, property_name: str,
                 form: str | None, description: str, *,
-                device: str | None = None, field: str | None = None,
+                device: str | None = None,
                 identity: bool = False, allow_empty: bool = False,
                 **limits) -> dict:
-    # Serial-lines targets carry no property; a board-property target
-    # names the graphics family field that holds it.
+    # A serial-lines target has no property or form: the boolean turns on
+    # the serial lines that name it, and each carries its own property.
     target = {"kind": target_kind}
     if property_name is not None:
         target["property"] = property_name
-    if form is not None:
         target["form"] = form
     if device is not None:
         target["device"] = device
-    if field is not None:
-        target["field"] = field
     return {"name": name, "kind": kind, "target": target,
             "allow-empty": allow_empty, "identity": identity,
             "description": description, **limits}
@@ -163,11 +160,6 @@ SETTING_DEFINITIONS: list[dict] = [
                 "The raster managers of the default graphics pipe; a pipe "
                 "given with -device takes rm-count= itself.",
                 values=["1", "2", "4"]),
-    _definition("gpu", "boolean", "board-property", None, "plain",
-                "Draw on the host's GPU: a capability of the model, not a "
-                "part of the hardware. Sets the gpu-property of every "
-                "fitted graphics board whose family names one.",
-                field="gpu-property"),
 ]
 
 # The firmware's own names for the switch values; podlib-style lookups OR
@@ -208,10 +200,6 @@ DEFAULT_BASIS = {
     "debug-switches": (
         "The sgi-l1 device's own default; the stock :term:`PROM`'s read of the "
         "word is marked in hardware/l1.rst."),
-    "gpu": (
-        "The device property's own default, off. The setting is a model "
-        "capability, not hardware (hardware/odyssey.rst, "
-        "hardware/kona.rst)."),
     "password-clear-input": (
         "The level the release boot matrix and recent model runs use, 0, so "
         "an approximation; IRIX reaches its login at both levels, and "
@@ -474,11 +462,6 @@ def offering_settings(offering: dict, topology: dict,
     if product == "origin3000" and count is not None:
         # The default pipe's raster managers; a pipe -device sets its own.
         chosen.append(_entry("rm-count", default=count))
-    if any("gpu-property" in family
-           for slot in (topology.get("graphics") or {}).get("slots", [])
-           for family in slot["families"]):
-        # The model's host-GPU drawing, off unless a launch asks for it.
-        chosen.append(_entry("gpu", default="off"))
     if any(line.get("setting") == "l1-controller"
            for line in offering["serial-lines"]):
         chosen.append(_entry("l1-controller", default="behavioural"))

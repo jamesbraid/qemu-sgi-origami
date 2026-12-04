@@ -197,8 +197,10 @@ machines' graphics catalogue offers only ``product=v12``; the other
 products need ``x-uncatalogued-graphics=on`` on the machine
 (:ref:`sgi-sn-graphics-pipes`).
 
-The catalogue's ``gpu`` setting names ``x-gpu``, which this board takes
-(:ref:`sgi-odyssey-gpu`).
+``-global sgi-odyssey.x-gpu=on`` turns on host GPU drawing
+(:ref:`sgi-odyssey-gpu`). The catalogue names it as the family's
+``gpu-property`` but lists no setting for it, since it is rated *model
+capability, not hardware*.
 
 .. _sgi-odyssey-placement:
 
