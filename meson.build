@@ -1494,10 +1494,13 @@ endif
 spice_headers = spice.partial_dependency(compile_args: true, includes: true)
 
 rt = not_found
+have_shm_open = false
 if host_os != 'windows'
   have_shm_open = cc.has_function('shm_open')
   if not have_shm_open
-    rt = cc.find_library('rt', required: true)
+    # Bionic has no shm_open or librt; qemu_shm_alloc() uses memfd there.
+    rt = cc.find_library('rt', required: host_os != 'linux')
+    have_shm_open = rt.found() and cc.has_function('shm_open', dependencies: rt)
   endif
 endif
 
@@ -2390,6 +2393,7 @@ endif
 
 config_host_data = configuration_data()
 
+config_host_data.set('CONFIG_POSIX_SHM', have_shm_open)
 config_host_data.set('CONFIG_HMP', have_hmp)
 config_host_data.set('CONFIG_HAVE_RUST', have_rust)
 config_host_data.set('CONFIG_HAVE_SGI_GPU', have_sgi_gpu)
