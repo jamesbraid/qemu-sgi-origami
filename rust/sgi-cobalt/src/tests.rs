@@ -1793,6 +1793,7 @@ pub fn recorded_fill() -> (String, Vec<u8>) {
     (log, ppm)
 }
 
+mod bench;
 mod clip;
 mod depth;
 mod fragment;

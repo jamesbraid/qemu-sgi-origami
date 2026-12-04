@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Timing of the CPU rasteriser on a scene shaped like a game frame: about a
+//! million textured, depth-tested fragments from small triangles over eight
+//! mipmapped textures. Run it with
+//! `cargo test --release bench_ -- --ignored --nocapture --test-threads 1`.
+
+use std::time::Instant;
+
+use super::texture::tex_words;
+use super::*;
+use crate::draw::surface;
+use crate::draw3d::scan;
+use crate::regs::mode;
+
+const H_VIEWPORT: u32 = 0x0362_a0c0;
+const H_FLAGS: u32 = 0x0021_0020;
+const H_ENV: u32 = 0x91ea_2040;
+const H_PORT_B_ALL: u32 = 0x18c3_307a;
+const H_DEPTH_BUF: u32 = 0x930a_b020;
+const H_DEPTH_TEST: u32 = 0x936a_e020;
+const DEPTH: u64 = 0xc0_0000;
+const DEPTH_ID: u32 = 5;
+const FMT_16: u32 = 1 << 29;
+const WIDTH: i64 = 640;
+const HEIGHT: i64 = 480;
+const TEXTURES: usize = 8;
+const TRIANGLES: usize = 2000;
+/// A node holds at most 511 32-byte units.
+const NODE_UNITS: u32 = 511;
+
+struct Rng(u64);
+
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    /// Uniform in `[lo, hi)`.
+    fn range(&mut self, lo: f32, hi: f32) -> f32 {
+        lo + (hi - lo) * ((self.next() >> 40) as f32 / (1u64 << 24) as f32)
+    }
+}
+
+/// A vertex: x, y, depth, w, s and t.
+type Vert = [f32; 6];
+
+struct Tri {
+    tex: usize,
+    v: [Vert; 3],
+    colour: [[f32; 3]; 3],
+}
+
+/// Eight 128 by 128 textures with a full mip chain, as descriptors 16 up
+/// (four each: three levels of their own, then the tail).
+fn textures(r: &mut Rng, rig: &mut Rig) {
+    let (mut slot, mut pfn) = (100u64, 0x800u64);
+    for n in 0..TEXTURES {
+        for j in 0..4u64 {
+            let id = 16 + 4 * n as u64 + j;
+            let (tiles_per_row, rows) = [(4, 4), (2, 2), (1, 1), (1, 1)][j as usize];
+            rig.set_desc(id, (slot << 21 | tiles_per_row << 14) as u32);
+            for i in 0..tiles_per_row * rows {
+                rig.set_tlb(slot + i, pfn + i);
+            }
+            slot += tiles_per_row * rows;
+            pfn += tiles_per_row * rows;
+        }
+        for k in 0..8i64 {
+            let size = 128 >> k;
+            let (id, row0) = if k < 3 {
+                (16 + 4 * n as u64 + k as u64, 0)
+            } else {
+                (16 + 4 * n as u64 + 3, 32 - 2 * size)
+            };
+            let s = surface(&rig.e.st, id as usize, false).unwrap();
+            for y in 0..size {
+                for x in 0..size {
+                    let (at, _) = s.locate(x as u32 * 4, (y + row0) as u32).unwrap();
+                    let w = (r.next() as u32) | 0x80;
+                    rig.ram.bytes[at as usize..at as usize + 4].copy_from_slice(&w.to_le_bytes());
+                }
+            }
+        }
+    }
+}
+
+fn scene(r: &mut Rng) -> Vec<Tri> {
+    let mut tris: Vec<Tri> = (0..TRIANGLES)
+        .map(|_| {
+            let size = r.range(12.0, 48.0);
+            let (x0, y0) = (
+                r.range(0.0, WIDTH as f32 - size),
+                r.range(0.0, HEIGHT as f32 - size),
+            );
+            let (x0, y0) = (
+                (x0 * 4.0).floor() / 4.0 + 0.25,
+                (y0 * 4.0).floor() / 4.0 + 0.25,
+            );
+            let corners = [
+                (0.0, 0.0),
+                (size, r.range(-4.0, 4.0)),
+                (r.range(-4.0, 4.0), size),
+            ];
+            let (rate_s, rate_t) = (r.range(0.4, 2.5) / 128.0, r.range(0.4, 2.5) / 128.0);
+            let (z0, dz) = (r.range(0.1, 0.9), r.range(-0.05, 0.05));
+            let mut v = [[0.0; 6]; 3];
+            for (i, (dx, dy)) in corners.into_iter().enumerate() {
+                let (x, y) = (
+                    (x0 + dx * 4.0).floor() / 4.0 + 0.25,
+                    (y0 + dy * 4.0).floor() / 4.0 + 0.25,
+                );
+                v[i] = [
+                    x,
+                    y,
+                    z0 + dz * i as f32,
+                    r.range(1.0, 2.0),
+                    (x - x0) * rate_s,
+                    (y - y0) * rate_t,
+                ];
+            }
+            let colour = [0; 3].map(|_| [0; 3].map(|_| r.range(0.5, 1.0)));
+            Tri {
+                tex: (r.next() % TEXTURES as u64) as usize,
+                v,
+                colour,
+            }
+        })
+        .collect();
+    tris.sort_by_key(|t| t.tex);
+    tris
+}
+
+/// Fragments the engine visits for `tris`: the same scan over the same
+/// snapped vertices.
+fn fragments(tris: &[Tri]) -> u64 {
+    let snap = |v: f32| (f64::from(v) * 64.0 + 0.5).floor() as i64;
+    let mut n = 0;
+    for t in tris {
+        let p = t.v.map(|v| (snap(v[0]), snap(v[1])));
+        let area = (p[1].0 - p[0].0) * (p[2].1 - p[0].1) - (p[1].1 - p[0].1) * (p[2].0 - p[0].0);
+        if area == 0 {
+            continue;
+        }
+        let q = if area > 0 {
+            [p[0], p[1], p[2]]
+        } else {
+            [p[0], p[2], p[1]]
+        };
+        scan(q, [0, 0, WIDTH - 1, HEIGHT - 1], |_, _, _| n += 1);
+    }
+    n
+}
+
+struct Config {
+    name: &'static str,
+    min: u32,
+    mag: u32,
+    smooth: bool,
+}
+
+/// One node per run of triangles that share a texture, up to a node's size.
+fn nodes(rig: &mut Rig, tris: &[Tri], cfg: &Config) {
+    let mut at = 0;
+    let mut pos = 0u32;
+    while at < tris.len() {
+        let tex = tris[at].tex;
+        let mut p = vec![H_VIEWPORT];
+        p.extend([1.0, 1.0, 1.0, 0.0, 0.0, 0.0].map(f32::to_bits));
+        p.extend([H_FLAGS, 0x8000_0000]);
+        let mode = mode::TEXTURE
+            | mode::DEPTH_TEST
+            | mode::DEPTH_WRITE
+            | if cfg.smooth { mode::SMOOTH } else { 0 };
+        p.extend(setup(FMT16, mode));
+        p.extend([H_DEPTH_BUF, FMT_16 | DEPTH_ID << 23, H_DEPTH_TEST, 1 << 29]);
+        p.push(H_TEX);
+        let mut w = tex_words(cfg.min, cfg.mag, 0, 7, 7, 0);
+        w[0] = FMT32 | (16 + 4 * tex as u32) << 19;
+        p.extend(w);
+        p.extend([H_ENV, 1 << 25, 0, H_PRIM, 3 << 29]);
+        while at < tris.len()
+            && tris[at].tex == tex
+            && (p.len() + 33) * 4 <= (NODE_UNITS as usize - 1) * 32
+        {
+            let t = &tris[at];
+            for (v, c) in t.v.iter().zip(t.colour) {
+                let [x, y, z, w, s, tt] = *v;
+                p.push(H_PORT_B_ALL);
+                p.extend([c[0], c[1], c[2], 1.0].map(f32::to_bits));
+                p.extend([w, x * w, y * w, z * w, s, tt].map(f32::to_bits));
+            }
+            at += 1;
+        }
+        let units = (p.len() * 4).div_ceil(32) as u32;
+        let next = pos + 512;
+        let link = LINK_OWNED | (units << 3) | (next << 12);
+        let base = POOL as usize + pos as usize * 32;
+        rig.ram.bytes[base..base + 4].copy_from_slice(&link.to_le_bytes());
+        for (i, w) in p.iter().enumerate() {
+            let a = base + 0x20 + i * 4;
+            rig.ram.bytes[a..a + 4].copy_from_slice(&w.to_le_bytes());
+        }
+        pos = next;
+    }
+}
+
+fn digest(rig: &Rig) -> u64 {
+    let fnv = |h: u64, b: &[u8]| {
+        b.chunks(8).fold(h, |h, c| {
+            let mut w = [0u8; 8];
+            w[..c.len()].copy_from_slice(c);
+            (h ^ u64::from_le_bytes(w)).wrapping_mul(0x100_0000_01b3)
+        })
+    };
+    let h = fnv(
+        0xcbf2_9ce4_8422_2325,
+        &rig.ram.bytes[0x40_0000..0x40_0000 + 0x18_0000],
+    );
+    fnv(
+        h,
+        &rig.ram.bytes[DEPTH as usize..DEPTH as usize + 0x18_0000],
+    )
+}
+
+/// Frames timed per configuration; the first is a warm-up.
+const FRAMES: usize = 7;
+
+#[test]
+#[ignore = "timing"]
+fn bench_textured_scene() {
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    let mut rig = Rig::lent(false, Lend::new(1 << 20), Windows::new());
+    rig.set_desc(
+        DEPTH_ID as u64,
+        (80 << 21) | (3 << 14) | (1 << 13) | (2 << 10),
+    );
+    for i in 0..24 {
+        rig.set_tlb(80 + i, (DEPTH >> 12) + i * 16);
+    }
+    textures(&mut rng, &mut rig);
+    let tris = scene(&mut rng);
+    let frags = fragments(&tris);
+    let configs = [
+        Config {
+            name: "nearest, no mip, flat",
+            min: 0,
+            mag: 0,
+            smooth: false,
+        },
+        Config {
+            name: "linear mip nearest, flat",
+            min: 3,
+            mag: 1,
+            smooth: false,
+        },
+        Config {
+            name: "linear mip nearest, smooth",
+            min: 3,
+            mag: 1,
+            smooth: true,
+        },
+        Config {
+            name: "trilinear, flat",
+            min: 5,
+            mag: 1,
+            smooth: false,
+        },
+    ];
+    println!("{TRIANGLES} triangles, {frags} fragments a frame");
+    for cfg in &configs {
+        let mut times = Vec::new();
+        let mut last = 0;
+        for f in 0..FRAMES {
+            rig.ram.bytes[DEPTH as usize..DEPTH as usize + 0x18_0000].fill(0xff);
+            nodes(&mut rig, &tris, cfg);
+            let t = Instant::now();
+            rig.start(0);
+            let d = t.elapsed();
+            if f > 0 {
+                times.push(d.as_secs_f64());
+            }
+            last = digest(&rig);
+        }
+        times.sort_by(f64::total_cmp);
+        let (best, med) = (times[0], times[times.len() / 2]);
+        println!(
+            "{:30} best {:7.1} ms ({:6.1} ns/frag) median {:7.1} ms ({:6.1} ns/frag) digest {last:016x}",
+            cfg.name,
+            best * 1e3,
+            best * 1e9 / frags as f64,
+            med * 1e3,
+            med * 1e9 / frags as f64,
+        );
+    }
+    assert!(rig.ram.log.is_empty(), "{:?}", rig.ram.log);
+}
