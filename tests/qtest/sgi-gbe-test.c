@@ -1200,6 +1200,39 @@ static void test_cmfifo_revision(void)
     }
 }
 
+/*
+ * The X server waits for 48 or more free entries (0 too below revision 2);
+ * crime repo renderer-poll-sites page, df07f9a. Bursts exceed the FIFO depth.
+ */
+static void test_cmfifo_poll_predicate(void)
+{
+    for (unsigned revision = 1; revision <= 2; revision++) {
+        g_autofree char *extra = g_strdup_printf(
+            "-global sgi-o2-gbe.revision=%u", revision);
+        QTestState *q = start(extra);
+
+        g_assert_cmphex(rd(q, 0) & 15, ==, revision);
+        for (unsigned burst = 0; burst < 3; burst++) {
+            bool ready = false;
+
+            for (unsigned n = 0; n < 130; n++) {
+                wr(q, CMAP(n), burst << 24 | n << 8);
+            }
+            for (unsigned i = 0; i < 100 && !ready; i++) {
+                uint32_t free_entries = rd(q, 0x58000) & 0x3f;
+
+                ready = free_entries >= 48 ||
+                        (revision < 2 && free_entries == 0);
+                if (!ready) {
+                    qtest_clock_step(q, 1000000);
+                }
+            }
+            g_assert_true(ready);
+        }
+        qtest_quit(q);
+    }
+}
+
 /* Reset alone restores the revision field; nothing reads CTRLSTAT before. */
 static void test_revision_reset(void)
 {
@@ -4123,6 +4156,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-gbe/formats", test_formats);
     qtest_add_func("/sgi-gbe/shadow-bounds", test_shadow_and_bounds);
     qtest_add_func("/sgi-gbe/cmfifo-revision", test_cmfifo_revision);
+    qtest_add_func("/sgi-gbe/cmfifo-poll-predicate",
+                   test_cmfifo_poll_predicate);
     qtest_add_func("/sgi-gbe/revision-reset", test_revision_reset);
     qtest_add_func("/sgi-gbe/revision-rejected", test_revision_rejected);
     qtest_add_func("/sgi-gbe/revision-migration", test_revision_migration);
