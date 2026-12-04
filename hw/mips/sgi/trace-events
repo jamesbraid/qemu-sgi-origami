@@ -39,3 +39,6 @@ mace_ps2_receive(void *child, unsigned int port, uint8_t data, bool accepted, ui
 mace_ps2_read(unsigned int port, uint64_t value, bool had_full, bool rx_full, uint8_t errors) "port %u value 0x%" PRIx64 " had_full %d rx_full %d errors 0x%02x"
 mace_ps2_stream_dropped(unsigned int count) "mouse command drops %u streamed bytes"
 mace_ps2_outputs(unsigned int port, uint8_t control, bool tx_pending, bool rx_full, bool ready, bool irq, bool poll) "port %u control 0x%02x tx_pending %d rx_full %d ready %d irq %d poll %d"
+
+# crime.c; a drain point reached, and whether drawing was still queued
+sgi_crime_drain(const char *reason, bool pending) "reason %s pending %d"

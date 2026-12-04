@@ -22,6 +22,7 @@
 #include "qemu/units.h"
 #include "system/address-spaces.h"
 #include "system/runstate.h"
+#include "trace.h"
 
 #define CRIME_REGISTER_SIZE 0x2000000
 #define CRIME_FITTED_RAM (64 * MiB)
@@ -63,6 +64,28 @@
                          CRIME_MEM_BANK_CONTROL_STRIDE)
 #define CRIME_BANK_INDEX(offset) \
     (((offset) - A_CRIME_MEM_BANK_CONTROL) / CRIME_MEM_BANK_CONTROL_STRIDE)
+
+static const char *const crime_drain_names[CRIME_DRAIN_REASONS] = {
+    [CRIME_DRAIN_REGISTER_READ] = "register-read",
+    [CRIME_DRAIN_TLB_WRITE] = "tlb-write",
+    [CRIME_DRAIN_BANK_WRITE] = "bank-write",
+    [CRIME_DRAIN_CPU_TAKEOVER] = "cpu-takeover",
+    [CRIME_DRAIN_RESET] = "reset",
+    [CRIME_DRAIN_MIGRATION] = "migration",
+    [CRIME_DRAIN_DEADLINE] = "deadline",
+    [CRIME_DRAIN_SCAN_OUT] = "scan-out",
+};
+
+/* Every drain point goes through here; the trace shows it while empty. */
+static void crime_drain(SGICrimeState *s, CrimeDrainReason reason)
+{
+    bool pending = crime_engine_pending(&s->engine);
+
+    trace_sgi_crime_drain(crime_drain_names[reason], pending);
+    if (pending) {
+        crime_engine_drain(&s->engine, &s->engine_host, reason);
+    }
+}
 
 static MemTxResult crime_transfer_fail(hwaddr offset, const char *reason)
 {
@@ -508,6 +531,7 @@ static MemTxResult crime_read(void *opaque, hwaddr offset, uint64_t *value,
 {
     SGICrimeState *s = opaque;
 
+    crime_drain(s, CRIME_DRAIN_REGISTER_READ);
     if (s->functional_memory_transfer && offset >= CRIME_RE_BASE) {
         CrimeRefusal refusal;
         MemTxResult result = crime_engine_read(&s->engine, &s->engine_host,
@@ -661,7 +685,12 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
 
     if (s->functional_memory_transfer && offset >= CRIME_RE_BASE) {
         CrimeRefusal refusal;
-        MemTxResult result = crime_engine_write(&s->engine, &s->engine_host,
+        MemTxResult result;
+
+        if (crime_engine_tlb_access(offset, size)) {
+            crime_drain(s, CRIME_DRAIN_TLB_WRITE);
+        }
+        result = crime_engine_write(&s->engine, &s->engine_host,
                                                 offset, value, size, &refusal);
 
         return crime_engine_result(result, &refusal);
@@ -673,6 +702,10 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
         return (s->functional_memory_transfer || s->legacy_software) ?
             crime_transfer_fail(offset, "invalid register width or alignment") :
             MEMTX_ERROR;
+    }
+    if (offset == A_CRIME_MEM_CONTROL ||
+        (offset >= A_CRIME_MEM_BANK_CONTROL && offset <= CRIME_BANK_LAST)) {
+        crime_drain(s, CRIME_DRAIN_BANK_WRITE);
     }
     if (offset == A_CRIME_CONTROL &&
         value == R_CRIME_CONTROL_COLD_RESET_MASK) {

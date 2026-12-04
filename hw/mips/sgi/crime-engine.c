@@ -200,9 +200,14 @@ static bool crime_render_texture_start(unsigned offset)
     }
 }
 
+bool crime_engine_tlb_access(hwaddr offset, unsigned size)
+{
+    return crime_renderer_touches(offset, size, CRIME_RENDER_TLB, 0x800);
+}
+
 static bool crime_render_state_access(hwaddr offset, unsigned size)
 {
-    if (crime_renderer_touches(offset, size, CRIME_RENDER_TLB, 0x800)) {
+    if (crime_engine_tlb_access(offset, size)) {
         return true;
     }
     for (unsigned i = 0; i < ARRAY_SIZE(crime_render_registers); i++) {
@@ -670,4 +675,10 @@ void crime_engine_reset(CrimeEngine *s)
     memset(&s->render, 0, sizeof(s->render));
     s->healthy_memory_reported = false;
     s->render_mode_reported = 0;
+}
+
+void crime_engine_drain(CrimeEngine *s, const CrimeEngineHost *host,
+                        CrimeDrainReason reason)
+{
+    /* Nothing to finish: every START has completed by the time it returns. */
 }
