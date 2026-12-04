@@ -18,6 +18,8 @@ doctest = false
 [features]
 # `tools/check-header`: cbindgen compares the C header with src/ffi.rs.
 header-check = ["dep:cbindgen"]
+# Count the 3D fragments by kind, for the frame statistics test (`tests/bench.rs`).
+frag-stats = []
 # The GPU back end for 3D triangles (`gpu`) on sgi-gpu-core: off by default,
 # so the default build has no wgpu.
 gpu = ["dep:sgi-gpu-core", "dep:wgpu", "dep:bytemuck", "dep:parking_lot", "dep:pollster"]

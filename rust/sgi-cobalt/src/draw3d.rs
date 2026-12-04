@@ -18,6 +18,43 @@ use crate::rendering_engine::{
 use crate::surface::Surface;
 use crate::texture::{Coords, Sampler, TexVert};
 
+/// Fragment counts by kind, for `cargo test --features frag-stats`.
+#[cfg(feature = "frag-stats")]
+pub mod stats {
+    use std::cell::Cell;
+
+    /// Fragments met by `Target::pixel` for a triangle, line and point; those with a texture
+    /// coordinate; those the alpha test and those the stencil or depth test dropped.
+    pub const NAMES: [&str; 6] = [
+        "triangle",
+        "line",
+        "point",
+        "textured",
+        "alpha test",
+        "depth or stencil test",
+    ];
+    thread_local! {
+        static COUNT: [Cell<u64>; 6] = const { [const { Cell::new(0) }; 6] };
+        static PRIM: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn prim(kind: usize) {
+        PRIM.with(|p| p.set(kind));
+    }
+
+    pub(super) fn bump(slot: usize) {
+        COUNT.with(|c| c[slot].set(c[slot].get() + 1));
+    }
+
+    pub(super) fn fragment() {
+        bump(PRIM.with(Cell::get));
+    }
+
+    pub fn take() -> [u64; 6] {
+        COUNT.with(|c| std::array::from_fn(|i| c[i].take()))
+    }
+}
+
 /// What a draw skipped or ignored, as a key and message for the engine to log once.
 pub type Notes = Vec<(u32, &'static str)>;
 
@@ -439,6 +476,13 @@ impl<'a> Target<'a> {
         if !flat && !in_window(self.st, x as i32, y as i32) {
             return true;
         }
+        #[cfg(feature = "frag-stats")]
+        {
+            stats::fragment();
+            if self.tex.is_some() && f.tc.is_some() {
+                stats::bump(3);
+            }
+        }
         let texel = match (&self.tex, &f.tc) {
             (Some(t), Some(c)) => match t.sample(mem, c) {
                 Some(ct) => Some(ct),
@@ -447,6 +491,8 @@ impl<'a> Target<'a> {
             _ => None,
         };
         let Some(rgba) = self.shade(f, texel) else {
+            #[cfg(feature = "frag-stats")]
+            stats::bump(4);
             return true;
         };
         if let Some((surf, fmt)) = &self.depth {
@@ -487,6 +533,8 @@ impl<'a> Target<'a> {
                 return false;
             }
             if !passed {
+                #[cfg(feature = "frag-stats")]
+                stats::bump(5);
                 return true;
             }
         }
@@ -643,6 +691,8 @@ pub(crate) fn scan(
 /// Draw a triangle: its three vertices in assembly order, the last the one
 /// that gives a flat colour.
 pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Win; 3]) {
+    #[cfg(feature = "frag-stats")]
+    stats::prim(0);
     let [Some(mut v0), Some(mut v1), Some(mut v2)] = tri.map(|w| unpack(&w)) else {
         return;
     };
@@ -731,6 +781,8 @@ fn line_notes(st: &State, notes: &mut Notes) {
 /// A point: the pixel its vertex rounds to.
 pub fn point<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &Win) {
     line_notes(st, notes);
+    #[cfg(feature = "frag-stats")]
+    stats::prim(2);
     let Some(v) = unpack(w) else { return };
     let Some(target) = Target::new(st, mem, notes, false) else {
         return;
@@ -752,6 +804,8 @@ pub fn point<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &Win) {
 /// interpolated along the longer axis. Flat shading takes the last vertex.
 pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[Win; 2]) {
     line_notes(st, notes);
+    #[cfg(feature = "frag-stats")]
+    stats::prim(1);
     let [Some(a), Some(b)] = w.map(|w| unpack(&w)) else {
         return;
     };
