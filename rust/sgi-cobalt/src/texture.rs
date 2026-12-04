@@ -2,7 +2,7 @@
 //! Texture sampling for 3D primitives. The reference arithmetic is in the
 //! "3D texturing" section of docs/system/i386/sgi/rendering-engine.rst.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 use crate::divide::div_floor;
@@ -122,6 +122,8 @@ pub struct Sampler<'a> {
     border: [u8; 4],
     /// Each level's decoded copy, once asked for.
     levels: RefCell<[Slot; 13]>,
+    /// The answer of `cannot_fault`, once asked for.
+    backed: Cell<Option<bool>>,
 }
 
 #[derive(Default)]
@@ -196,6 +198,7 @@ impl<'a> Sampler<'a> {
             frac: lod::lod_frac_size::get(l).min(8),
             border: classed(st.tex_param[3].to_be_bytes(), class),
             levels: RefCell::default(),
+            backed: Cell::default(),
         })
     }
 
@@ -290,6 +293,22 @@ impl<'a> Sampler<'a> {
             }
         });
         Coords { u: u0, v: v0, lod }
+    }
+
+    /// Whether every level a sample can read has a decoded copy, so no sample can fault: the
+    /// copy is only made of backed texels. Skipping a sample then leaves nothing to see.
+    pub fn cannot_fault<M: Memory>(&self, mem: &mut M) -> bool {
+        if let Some(v) = self.backed.get() {
+            return v;
+        }
+        // Without a level of detail only the lowest level is read.
+        let top = if self.wants_lod() { self.hi } else { self.lo };
+        let v = (self.lo..=top).all(|k| {
+            self.resolve(mem, k);
+            matches!(self.levels.borrow()[k as usize], Slot::Cached(_))
+        });
+        self.backed.set(Some(v));
+        v
     }
 
     /// The descriptor and first row of level `k`.

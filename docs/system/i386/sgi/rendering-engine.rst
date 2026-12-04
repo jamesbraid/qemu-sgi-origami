@@ -898,6 +898,16 @@ texture, the colour sum, fog, the alpha test, the stencil and depth tests and
 the depth write, blend or logic operation, the colour mask, then the store.
 Each stage is on when its pixel-pipe mode word bit is set.
 
+The order shows only in the words a fragment stores and the faults the model
+logs. The CPU path reads a fragment's depth word before sampling the texture
+when the depth test is on, the stencil test is off and every texture level a
+sample can read has a decoded copy, so no texel can fault, and it goes no
+further when the depth test fails. A fragment dropped that way stores the same
+words and logs the same faults as one that runs every stage, and the fragment
+statistics count it as dropped by the depth test even when the alpha test
+would also have rejected it. In which order the engine reads depth, texels
+and the alpha channel is *unknown* (*approximation*, see the table below).
+
 - Colour sum (bit 17). SGI's driver sends a secondary colour before each
   vertex (header ``0x190b1020``, three bytes in bits 31:8, red first) and
   sets this bit with lighting bit 25 clear, which is GL's separate specular
@@ -1103,6 +1113,17 @@ integers only, so that a back end on another processor agrees (*approximation*).
   suggests the engine uses it; the model's behaviour is unchanged. An alpha
   texel leaves the fragment's colour alone.
 
+The CPU path samples from a decoded copy of each level it reads. A copy is
+compared with the guest's bytes at the first use of each engine call (a
+register write, a poll, an aperture access or the walk a start begins) and goes
+stale at once when the engine itself stores to one of its pages, so a draw into
+the texture it samples sees its own earlier pixels. A store by a guest CPU or a
+device while a call runs shows to sampling from the next call
+(*approximation*). A level of more than 1048576 texels is read texel by texel,
+with the same result, and the copies hold at most 192 MB of host memory, raw
+and decoded together, before they start over. They are not part of the
+migration stream.
+
 Reset and migration
 ===================
 
@@ -1271,10 +1292,12 @@ The fragment stages use no floating point. The CPU's blend, fog and colour sum
 are integer formulas (the fog value is the byte the driver sent, interpolated
 like a colour), so the kernel's are the same formulas on 32-bit integers
 (``shaders/frag.wgsl``), and nothing in them depends on how an adapter rounds.
-A fragment the alpha test rejects is dropped before the depth word is read,
-as on the CPU. The secondary colour and fog bytes travel in the per-triangle
-record, and each stage's state in the per-state record, zero where the stage
-is off so a stale register does not make a new state.
+A fragment the alpha test rejects stores neither depth nor colour, and the
+kernel drops it before it reads the depth word. The CPU may read the word
+first, which no stored word or logged fault shows. The secondary colour and
+fog bytes travel in the per-triangle record, and each stage's state in the
+per-state record, zero where the stage is off so a stale register does not make
+a new state.
 
 Every batch reads the guest's copy of each page it needs and compares it with
 the pool's: the pool keeps a 64-bit hash of what each slot holds, and a page
@@ -1320,12 +1343,13 @@ path is the conversion of a vertex's w, s and t to ``q``, ``s`` and ``t``,
 which the back end does in the same Rust code as the reference (``tex.rs``)
 before the kernel sees integers.
 
-A textured triangle samples before anything else tests the pixel, as the CPU
-does, so a texel no page backs drops the pixel and is logged once a batch like
-any draw outside the tiles. The pages of every level the sampler can reach
-(levels ``lowest`` to ``highest``, in the descriptors and from the rows the
-Texturing section gives) are loaded with the batch, and the descriptors are
-sent decoded in the board buffer.
+A textured triangle samples before anything else tests the pixel, so a texel
+no page backs drops the pixel and is logged once a batch like any draw outside
+the tiles. The CPU drops a depth-failed fragment before sampling only where no
+texel it could read can fault, so the two leave the same words and notes. The
+pages of every level the sampler can reach (levels ``lowest`` to ``highest``,
+in the descriptors and from the rows the Texturing section gives) are loaded
+with the batch, and the descriptors are sent decoded in the board buffer.
 
 A flat buffer's row is 2048 bytes apart, and a pixel at or past byte 2048 of
 its row, as a window blit of 640 pixels at 32 bits sends, lands on the memory
@@ -1696,6 +1720,18 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - Pinning tests in ``tests/texture.rs``; a GL test of a receding
        checkerboard, a magnified 2 by 2 texture and mipmap levels in order
        of distance, under SGI's driver
+   * - The order in which the engine reads a fragment's depth word, texels and
+       alpha channel, and whether a fragment that fails the depth test still
+       reads its texels (a texel no page backs under a failing depth test)
+     - *unknown*; the model's choice is an *approximation*
+     - A texture tile no page backs under a draw whose depth test fails
+       everywhere, watched on the bus of a real machine, or the specification
+   * - When the texture cache sees a store by a CPU or a device while the
+       engine is drawing (the model: from the next engine call)
+     - *unknown*; the model's choice is an *approximation*
+     - A store to a texture during a draw, read back under SGI's driver on a
+       real machine, or the specification's statement of when the cache is
+       invalidated
    * - Coordinate limits of the texture position: the sum is held in 128 bits,
        and its worst case is between 2^125 and 1.5 times 2^126, depending on
        the count (an area of 2^47 from vertices 2^23 sixty-fourths of a pixel

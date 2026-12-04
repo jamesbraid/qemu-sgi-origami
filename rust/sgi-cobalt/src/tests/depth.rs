@@ -2,6 +2,7 @@
 //! Depth: the two buffer formats, the test functions and the write.
 
 use super::fragment::dithered;
+use super::texture::{packet, tex_words, tri, REPLACE, WHITE};
 use super::*;
 
 const H_PORT_B_COLOUR: u32 = 0x18c3_3062;
@@ -487,4 +488,95 @@ fn a_fragment_that_passes_the_depth_test_is_dithered_into_a_15_bit_buffer() {
     ));
     // Pixel (5, 2) is matrix position 9, a threshold of 5.
     assert_eq!(r.get(2, 5, 2), dithered(c, 9));
+}
+
+/// A textured triangle whose every fragment the depth test drops, over a texture whose tile
+/// is backed or beyond RAM.
+fn textured_and_dropped(backed: bool) -> Rig {
+    let mut r = rig();
+    if !backed {
+        r.set_tlb(40, 0xf_ffff);
+    }
+    let tex = tex_words(0, 0, 0, 2, 0, 0);
+    let v = tri([0.0, 2.0, 0.0], 0.5, [1.0; 3]);
+    let mut p = packet(FMT32, mode::TEXTURE | TEST, tex, REPLACE, false, WHITE, v);
+    let at = p.iter().position(|&w| w == H_PRIM).unwrap();
+    p.splice(
+        at..at,
+        [H_DEPTH_BUF, FMT_24 | DEPTH_ID << 23, H_DEPTH_TEST, 0],
+    );
+    r.run(&p);
+    r
+}
+
+#[test]
+fn a_texel_that_is_not_backed_faults_for_a_fragment_the_depth_test_drops() {
+    let faults = |r: &Rig| {
+        r.ram
+            .log
+            .iter()
+            .filter(|(k, _)| *k == LogKind::GuestError)
+            .count()
+    };
+    let backed = textured_and_dropped(true);
+    assert_eq!((faults(&backed), backed.get(4, 4, 4)), (0, 0));
+    assert!(faults(&textured_and_dropped(false)) > 0);
+}
+
+#[test]
+fn a_depth_tile_that_is_not_backed_faults_whatever_the_test_says() {
+    for func in [0, 7] {
+        let mut r = rig();
+        r.set_tlb(80, 0xf_ffff);
+        r.run(&draw(TEST, FMT_24, func, [0.5; 3]));
+        assert!(r.ram.log.iter().any(|(k, _)| *k == LogKind::GuestError));
+    }
+}
+
+/// A depth-dropped fragment still faults for a higher mip level (its own descriptor) beyond RAM.
+#[test]
+fn a_higher_mip_level_that_is_not_backed_faults_for_a_dropped_fragment() {
+    let faults = |backed: bool| {
+        let mut r = rig();
+        r.set_desc(13, (41 << 21) | (1 << 14));
+        r.set_tlb(41, if backed { TEXTURE >> 12 } else { 0xf_ffff });
+        // 32 by 32 texels, linear mip nearest, levels 0 and 1; s runs over 2 texels a pixel.
+        let tex = tex_words(3, 0, 0, 5, 1, 0);
+        let v = tri([0.0, 1.0, 0.0], 0.5, [1.0; 3]);
+        let mut p = packet(FMT32, mode::TEXTURE | TEST, tex, REPLACE, false, WHITE, v);
+        let at = p.iter().position(|&w| w == H_PRIM).unwrap();
+        p.splice(
+            at..at,
+            [H_DEPTH_BUF, FMT_24 | DEPTH_ID << 23, H_DEPTH_TEST, 0],
+        );
+        r.run(&p);
+        r.ram
+            .log
+            .iter()
+            .filter(|(k, _)| *k == LogKind::GuestError)
+            .count()
+    };
+    assert_eq!(faults(true), 0);
+    assert!(faults(false) > 0);
+}
+
+/// The stencil byte of a 24-bit depth word takes no part in a depth test with the stencil test off.
+#[test]
+fn the_stencil_byte_is_ignored_by_a_depth_test_without_the_stencil_test() {
+    let frag = (0.25f64 * 1_073_741_823.0) as u32 >> 6;
+    let mut r = rig();
+    put_depth(&mut r, 4, 4, 4, 0xab00_0000 | (frag - 1000));
+    r.run(&draw(TEST | WRITE, FMT_24, 4, [0.25; 3]));
+    assert_eq!(get_depth(&r, 4, 4, 4), 0xab00_0000 | frag);
+}
+
+/// Taking the counts starts a new run: a triangle drawn before does not make a later clear a frame.
+#[cfg(feature = "frag-stats")]
+#[test]
+fn a_fragment_count_taken_leaves_no_frame_pending() {
+    let mut r = rig();
+    r.run(&draw(TEST | WRITE, FMT_24, 7, [0.25; 3]));
+    crate::frag_stats::take();
+    crate::draw3d::stats::depth_clear();
+    assert_eq!(crate::frag_stats::take()[9], 0);
 }

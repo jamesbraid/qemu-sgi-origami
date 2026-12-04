@@ -53,7 +53,7 @@ pub mod stats {
         PRIM.with(|p| p.set(kind));
     }
 
-    pub(crate) fn bump(slot: usize) {
+    pub(super) fn bump(slot: usize) {
         COUNT.with(|c| c[slot].set(c[slot].get() + 1));
     }
 
@@ -76,6 +76,7 @@ pub mod stats {
     }
 
     pub fn take() -> [u64; N] {
+        DRAWN.with(|d| d.set(false));
         COUNT.with(|c| std::array::from_fn(|i| c[i].take()))
     }
 
@@ -342,6 +343,16 @@ impl DepthFormat {
     }
 }
 
+/// What `Target::depth_probe` found out about a fragment.
+pub(crate) enum Probe {
+    /// The depth test drops it and nothing else would show.
+    Dropped,
+    /// It passed the depth test over this depth word, which `pixel` need not read again.
+    Word(u32),
+    /// Not known: `pixel` decides.
+    Unknown,
+}
+
 /// Where the draw writes. A pixel transfer takes the colour stages only.
 pub(crate) struct Target<'a> {
     st: &'a State,
@@ -495,19 +506,72 @@ impl<'a> Target<'a> {
         self.colour.as_ref().is_some_and(|d| d.surf.is_flat())
     }
 
-    /// Test and store one fragment; false if a tile is not backed.
-    pub(crate) fn pixel<M: Memory>(&self, mem: &mut M, x: i64, y: i64, f: &Frag) -> bool {
+    /// The pixel as buffer coordinates, none if the draw cannot reach it: outside the bounds or
+    /// the window parameters.
+    fn place(&self, x: i64, y: i64) -> Option<(u32, u32)> {
         let [sx0, sy0, sx1, sy1] = self.bounds();
         if x < sx0 || x > sx1 || y < sy0 || y > sy1 {
-            return true;
+            return None;
         }
-        let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
+        let (x, y) = (u32::try_from(x).ok()?, u32::try_from(y).ok()?);
+        (self.is_flat() || in_window(self.st, x as i32, y as i32)).then_some((x, y))
+    }
+
+    /// Read the depth word ahead of `pixel`: whether the depth test alone drops the fragment,
+    /// which needs no stencil test and no texture sample that could fault, else `pixel` decides.
+    pub(crate) fn depth_probe<M: Memory>(&self, mem: &mut M, x: i64, y: i64, z: u32) -> Probe {
+        let (true, Some((surf, fmt)), None) = (self.test, &self.depth, &self.stencil) else {
+            return Probe::Unknown;
+        };
+        let Some((x, y)) = self.place(x, y) else {
+            return Probe::Unknown;
+        };
+        if self.tex.as_ref().is_some_and(|t| !t.cannot_fault(mem)) {
+            return Probe::Unknown;
+        }
+        let n = fmt.bytes();
+        let mut b = [0u8; 4];
+        if !read_span(mem, surf, x * n as u32, y, &mut b[..n]) {
+            return Probe::Unknown;
+        }
+        let word = u32::from_le_bytes(b);
+        let func = depth_test::func::get(self.st.depth_test);
+        if compare(func, fmt.fragment(z), fmt.stored(word)) {
+            return Probe::Word(word);
+        }
+        #[cfg(feature = "frag-stats")]
+        {
+            stats::fragment();
+            if let Some(t) = &self.tex {
+                stats::bump(3);
+                stats::shape(t.shape());
+                stats::bump(7);
+            }
+            stats::bump(5);
+            if self.alpha.is_none() {
+                stats::bump(8);
+            }
+        }
+        Probe::Dropped
+    }
+
+    /// Test and store one fragment; false if a tile is not backed.
+    pub(crate) fn pixel<M: Memory>(&self, mem: &mut M, x: i64, y: i64, f: &Frag) -> bool {
+        self.pixel_with(mem, x, y, f, None)
+    }
+
+    /// `pixel`, given the depth word `depth_probe` read at this pixel.
+    fn pixel_with<M: Memory>(
+        &self,
+        mem: &mut M,
+        x: i64,
+        y: i64,
+        f: &Frag,
+        known: Option<u32>,
+    ) -> bool {
+        let Some((x, y)) = self.place(x, y) else {
             return true;
         };
-        let flat = self.is_flat();
-        if !flat && !in_window(self.st, x as i32, y as i32) {
-            return true;
-        }
         #[cfg(feature = "frag-stats")]
         {
             stats::fragment();
@@ -533,11 +597,16 @@ impl<'a> Target<'a> {
         };
         if let Some((surf, fmt)) = &self.depth {
             let n = fmt.bytes();
-            let mut b = [0u8; 4];
-            if !read_span(mem, surf, x * n as u32, y, &mut b[..n]) {
-                return false;
-            }
-            let word = u32::from_le_bytes(b);
+            let word = match known {
+                Some(w) => w,
+                None => {
+                    let mut b = [0u8; 4];
+                    if !read_span(mem, surf, x * n as u32, y, &mut b[..n]) {
+                        return false;
+                    }
+                    u32::from_le_bytes(b)
+                }
+            };
             let frag = fmt.fragment(f.z);
             let func = depth_test::func::get(self.st.depth_test);
             let (mut out, mut passed) = (word, true);
@@ -768,8 +837,14 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
             let mix = |va: i64, vb: i64, vc: i64| {
                 w[0] * i128::from(va) + w[1] * i128::from(vb) + w[2] * i128::from(vc)
             };
+            // Every weight is non-negative here, so the floor is the truncating division.
             let z = div_floor(mix(a.z.into(), b.z.into(), c.z.into()), area) as u32;
             let z = offset_z(z, zoff);
+            let word = match target.depth_probe(mem, x, y, z) {
+                Probe::Dropped => return,
+                Probe::Word(w) => Some(w),
+                Probe::Unknown => None,
+            };
             let mean = |words: [u32; 3], bytes: &[u32]| mean(&words, w, area, bytes);
             // The secondary colour and fog value are only read when their stage is on.
             let (rgba, sec) = if smooth {
@@ -800,7 +875,7 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
                     t.coords(s, cover)
                 }),
             };
-            missed |= !target.pixel(mem, x, y, &f);
+            missed |= !target.pixel_with(mem, x, y, &f, word);
         },
     );
     if missed {
