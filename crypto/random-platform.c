@@ -45,7 +45,10 @@ int qcrypto_random_init(Error **errp)
     }
 #else
 # ifdef CONFIG_GETRANDOM
-    if (getrandom(NULL, 0, 0) == 0) {
+    uint8_t probe;
+
+    /* Bionic marks the buffer nonnull even for a zero-length probe. */
+    if (getrandom(&probe, 0, 0) == 0) {
         /* Use getrandom() */
         fd = -1;
         return 0;
