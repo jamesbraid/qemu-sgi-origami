@@ -55,6 +55,19 @@ typedef enum CrimeNote {
     CRIME_NOTE_STATUS_BANK_WRITE,          /* offset, size, value */
 } CrimeNote;
 
+/* Why queued drawing must finish; CPU_TAKEOVER has no caller yet. */
+typedef enum CrimeDrainReason {
+    CRIME_DRAIN_REGISTER_READ,
+    CRIME_DRAIN_TLB_WRITE,
+    CRIME_DRAIN_BANK_WRITE,
+    CRIME_DRAIN_CPU_TAKEOVER,
+    CRIME_DRAIN_RESET,
+    CRIME_DRAIN_MIGRATION,
+    CRIME_DRAIN_DEADLINE,
+    CRIME_DRAIN_SCAN_OUT,
+    CRIME_DRAIN_REASONS,
+} CrimeDrainReason;
+
 /* RAM as the board decodes it. All four calls take bus addresses. */
 typedef struct CrimeEngineHost {
     void *opaque;
@@ -105,6 +118,22 @@ MemTxResult crime_engine_write(CrimeEngine *s, const CrimeEngineHost *host,
                                hwaddr offset, uint64_t value, unsigned size,
                                CrimeRefusal *refusal);
 void crime_engine_reset(CrimeEngine *s);
+
+/*
+ * True if drawing is queued: a lock-free hint, so a queue must keep it
+ * correct without a lock. Always false while every START completes at once.
+ */
+static inline bool crime_engine_pending(const CrimeEngine *s)
+{
+    return false;
+}
+
+/* Finish all queued drawing, so RAM and status are as the guest would see. */
+void crime_engine_drain(CrimeEngine *s, const CrimeEngineHost *host,
+                        CrimeDrainReason reason);
+
+/* True if the access touches a TLB bank (frame, texture, clip, linear). */
+bool crime_engine_tlb_access(hwaddr offset, unsigned size);
 bool crime_engine_register(unsigned offset, unsigned *size);
 bool crime_engine_line_coverage(const CrimeEngine *s, int x, int y,
                                 uint64_t *bits);
