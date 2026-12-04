@@ -107,6 +107,22 @@ static void crime_deadline_expire(void *opaque)
     crime_drain(opaque, CRIME_DRAIN_DEADLINE);
 }
 
+/* GBE reaches the renderer through the QOM tree: it has no link to CRIME. */
+SGICrimeState *sgi_crime_find(void)
+{
+    Object *crime = object_resolve_path_type("", TYPE_SGI_CRIME, NULL);
+
+    trace_sgi_crime_drain_resolve(crime != NULL);
+    return crime ? SGI_CRIME(crime) : NULL;
+}
+
+void sgi_crime_drain_scan_out(SGICrimeState *crime)
+{
+    if (crime) {
+        crime_drain(crime, CRIME_DRAIN_SCAN_OUT);
+    }
+}
+
 static MemTxResult crime_transfer_fail(hwaddr offset, const char *reason)
 {
     qemu_log_mask(LOG_GUEST_ERROR,

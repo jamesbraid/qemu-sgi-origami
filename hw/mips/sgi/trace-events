@@ -43,3 +43,4 @@ mace_ps2_outputs(unsigned int port, uint8_t control, bool tx_pending, bool rx_fu
 # crime.c; a drain point reached, and whether drawing was still queued
 sgi_crime_drain(const char *reason, bool pending) "reason %s pending %d"
 sgi_crime_drain_arm(int64_t deadline_ns) "deadline virtual_ns %" PRId64
+sgi_crime_drain_resolve(bool found) "found %d"
