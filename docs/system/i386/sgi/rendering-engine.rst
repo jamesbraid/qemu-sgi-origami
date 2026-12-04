@@ -1159,9 +1159,11 @@ sgi-cobalt-engine.x-gpu=on`` the engine runs on a thread of its own, off the
 vCPU and the big lock; ``gpu`` does the same and adds the GPU back end below.
 A write that starts the packet queue (a start in the execution register, or a
 doorbell kick) joins the thread's queue and returns, and the thread walks the
-nodes. The thread reaches memory without the big lock: RAM only, borrowed as
-above with its 2 and 4 byte accesses ordered, so a driver polling a node's
-owner bit sees the node's drawing first. A node or buffer in MMIO or unmapped
+nodes; with ``x-ram-window`` on, the walk stays on the caller and the thread
+only draws (see :ref:`sgi-visws-cobalt-ram-window`). The thread reaches memory
+without the big lock: RAM only, borrowed as above with its 2 and 4 byte
+accesses ordered, so a driver polling a node's owner bit sees the node's
+drawing first. A node or buffer in MMIO or unmapped
 space is a guest error, as inline, but is no longer a bus access. The borrows
 end, and the pages written are marked dirty, when the thread finishes a start
 or a kick, and only then does the shell hear of the interrupt.
@@ -1245,74 +1247,97 @@ processor (*inferred*). Which block decodes the flush view, and whether the
 hardware reads the node at the store or later, are *unknown*; a bus capture of
 the two windows would settle them.
 
-Consume at the doorbell
+Consume now, draw later
 -----------------------
 
-A store of a plain node's link word to the flush view is the doorbell. A node is
-plain when its link word carries neither the interrupt flag nor the sync flag.
-The device takes the node only when the engine is parked at that node's
-position. It then reads the node's command bytes (the header's unit count gives
-their length, at most 16,352 bytes), clears the owner bit in the node's memory
-and runs the node, and whatever its links lead to, before the store completes.
-Every other ring is left to the store: it reaches memory as in the default
-model, the owner bit stays set and the engine reads the node live when its walk
-gets there. That covers a chain rung tail first, which the drivers do, and any
-ring while the engine is stopped.
+A 4-byte store of a node's link word with the owner bit set, through the flush
+view, is the doorbell. The store reaches the node's memory like any other. If
+the engine is parked at that node, it then walks at once instead of at its next
+look; otherwise the node waits for the walk that reaches it. That a store may
+wake a waiting engine is a legal strengthening of a look (*inferred*; the
+contract for the completion points allows it).
 
-The rule keeps one promise: a clear owner bit is always followed by a run. A
-driver reads a clear bit as "the node is free" (*software expectation*: the
-Windows 2000 and NT 4.0 OpenGL and display drivers) and decides from it whether
-an engine it knows only by its interrupts has work left. A node cleared ahead of
-the walk, while the engine could stop or be started elsewhere, breaks that, and
-a model that cleared them stopped a Windows 2000 SP4 boot with the engine
-stopped and the display driver's chain waiting (*observed*; the datasheet stub
-holds the run). The guest-side decision that was skipped is *unknown*; a trace
-of the miniport's stop handler would settle it.
+The walk follows the links from a start word or a wake. At an owned node it
+copies the node's command bytes (the header's unit count gives their length, at
+most 16,352 bytes) into an entry of a queue, clears the owner bit in the node's
+memory, and goes on to the node the link names; it draws nothing. One render
+thread takes the entries in order and draws them, so the draws happen in link
+order whatever order the driver rang the nodes in, which for a chain is tail
+first. The copy is taken before the bit is cleared, with a release fence
+between, so a driver that rewrites a node the moment it reads the bit clear
+cannot change what is drawn (*software expectation*: the Windows 2000 and
+NT 4.0 OpenGL and display drivers reuse a node on the clear bit).
 
-Interrupt-flagged and sync-flagged nodes are never taken. They are the nodes
-that block until earlier rendering is in memory: the engine clears their owner
-bit and raises the stop interrupt, and updates the stop position, only after
-every earlier node in the walk has run, and with the GPU back end after the
-batch that holds them has finished. They run from memory, in the walk's order,
-so nothing before them is left queued when they complete (*software
-expectation*, the completion points of the Windows ICD and miniport). The
-engine on its own thread takes no node, because the CPU cannot see without
-waiting for the thread whether the engine is parked at it. A trace file takes no
-node either, so the trace holds every store.
+The walk is the only thing that clears a bit, and it clears only the node it is
+at, so a clear bit always has an entry behind it: an engine that stops or
+parks has left no node cleared and undrawn, and a stop, a start elsewhere or a
+second start cannot strand one. That the hardware clears the bit when it has
+read the node is *inferred*; that it does so before the drawing ends is
+*unknown*, and a drawing that outlasts the bit, observed on a board, would
+settle it. That the model's render thread runs beside the walk is an
+*approximation*: its limit is that a CPU read of memory a queued draw will
+write sees the old pixels. The buffer windows and the register reads below wait
+for the queue; a guest that reads the same pages another way, and the display's
+scan-out when it is not composed on the GPU, can see a frame before its draw
+ends. The crate's test that a walk leaves the pixels undrawn until the queue is
+drained discriminates it; a bus capture across a doorbell would show the
+hardware's order.
 
-That the hardware clears the bit when it has read the node, not when it has
-drawn it, is *unknown*; a drawing that outlasts the bit, observed on a board,
-would settle it.
+An interrupt-flagged node (finish) and a sync-flagged node wait for the queue to
+empty, with the GPU back end's batch run and written back, before the walk goes
+past them (*software expectation*, the completion points of the Windows ICD
+and miniport). The walk then clears the node's bit; a finish node also
+records the stop position, raises the stop interrupt and ends the walk. A sync
+node does not stop the walk. A context dump waits the same way before the
+engine saves the state the draws so far have set. The pages the draws wrote are
+marked dirty when the queue empties, before anything that waits for it goes on,
+so a migration's last pass sees them.
 
-A GPU failure or timeout is a device fault, as in the section on the GPU back
-end. A node already taken has cleared its bit, so the fault cannot withhold
-that; it withholds every completion that follows (an interrupt-flagged node's
-stop, a sync-flagged node's clear, a register read) and stops the machine
-before any of them returns. The model stops the machine from the engine's
-notify, which runs as soon as the fault is recorded, and every register read
-and window access of a faulted engine reports it first (*approximation*, as
-the section on the device fault).
+The registers the packets also set (scissor, chain and texture registers, the
+register file) belong to the render side. A write of one joins the queue in
+order with the nodes before it, and a read waits for the queue. The pool's
+table and descriptors are held twice: the walk applies a node's table loads to
+its own copy as it copies the node, because it reads the next nodes through
+it, and the render side applies them again in order. The buffer windows wait
+for the queue too; the pool window does not, since it is node memory the walk
+owns. A GPU failure or timeout in the render thread is a device fault, as in
+the section on the GPU back end: it withholds the next completion (a finish
+node's stop, a sync node's clear, a register read, a dump) and stops the machine
+from the engine's notify, which runs as soon as the fault is recorded
+(*approximation*, as the section on the device fault). Nodes the walk consumed
+before the fault have cleared their bits.
 
-Reset discards the queued copies and the left-over positions, as it clears
-every register. The engine saves both in its state, in a ``snaps`` chunk of the
-engine's blob that every stream carries, and raises the state's version to 6.
-A build of an earlier version refuses a stream of this one and the reverse, so
-a stream is not loadable backwards. A save, a migration and a reset first wait
-for the engine's thread to finish what is queued. A taken node runs inside its
-store, so the queue is empty between stores and a stream carries none.
+Memory a node names by address, such as a texture or a host vertex buffer, is
+read when the entry is drawn, not when it is copied; a node's vertex data is in
+its copy. That the drivers never write texture or buffer memory with the CPU
+while a draw that names it is queued is a *software expectation* of the ICD's
+completion points, and the model has no guard for a breach (*inferred*; a
+driver or test that rewrites such a page after the node's bit clears and before
+its draw would show it).
 
-With a trace file the window is not mapped as RAM and the doorbell is not
-taken, so the trace holds every store. The property refuses a machine with more
-than one processor: the ring order of two processors' stores against the
-engine's reads is not ordered by anything in the model (*unknown*; a test that
-rings from two processors against a running walk would settle it).
+With the property on, the engine reaches guest memory as RAM only, whatever
+``x-gpu`` says and with a trace file too: a node or buffer in MMIO or unmapped
+space is a guest error and not a bus access, as under ``x-gpu`` above
+(*approximation*). Whether the hardware reads nodes or buffers from a device's
+registers is *unknown*; a driver that places one there, or a bus capture of an
+engine read of such an address, would settle it.
 
-The test-only string property ``x-ram-window-stats`` reports the nodes taken,
-the rings left to the store because the position was queued (``dup``) or the
-queue was full (``full``), the nodes run from a copy and from memory, the most
-copies held at once, the copies held now, the doorbell stores left to the
-device (``trapped``: interrupt, sync, queued position, full queue), and the
-tile maps.
+Reset discards the queued entries, lets the entry being drawn finish or fail,
+and resets the registers; the queue is empty after it. A save and a migration
+wait for the queue to empty first, so the saved state carries no entries and its
+version is the engine's ordinary one. A trace file turns the property's RAM
+mapping and queue off, so the trace holds every store and the walk draws each
+node itself. The property refuses a machine with more than one processor: the
+order of two processors' stores against the engine's reads is not ordered by
+anything in the model (*unknown*; a test that rings from two processors
+against a running walk would settle it). With ``x-gpu=on`` or ``gpu`` the walk
+stays on the caller and the render thread is the one that runs the CPU
+rasteriser or the GPU back end.
+
+The test-only string property ``x-ram-window-stats`` reports the nodes
+consumed, the entries drawn (nodes and register writes), the times a completion
+waited for the queue (``drains``), the most entries held at once, the doorbell
+stores that reached the device (``trapped``) and the tile maps.
 
 .. _sgi-visws-cobalt-gpu:
 
@@ -1860,18 +1885,22 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - A capture of stippled output, or the specification. The 3D path logs it
        once and draws without it
    * - The time between a driver's doorbell and the engine's read of the node
-       (the model reads at the store with ``x-ram-window``, and at the engine's
-       first look without it), and whether the hardware clears the owner bit at
-       the read or after the drawing
+       (the model copies at the engine's walk, which a store to a waiting
+       node starts at once with ``x-ram-window``), and whether the hardware
+       clears the owner bit at the read or after the drawing
      - *unknown*; the model's choice is an *approximation*
      - A bus capture of the pool window across a doorbell; or a driver that
        rewrites a node after the clear and a drawing that shows which body ran
-   * - Whether every copy is reached with ``x-ram-window`` on: a Windows 2000
-       SP4 boot has stopped with the engine parked, copies held and a sync node
-       owned behind it
-     - *unknown*
-     - The positions of the held copies at the stop, from a trace of the rings,
-       starts and stop positions of the boot's last frames
+   * - Whether the engine reads a node or buffer from MMIO, which
+       ``x-ram-window`` makes a guest error
+     - *unknown*; the model's choice is an *approximation*
+     - A driver that places one in a device's registers, or a bus capture of an
+       engine read of such an address
+   * - Whether the CPU rewrites a texture's or a host buffer's pages while a
+       draw naming them is queued, with ``x-ram-window`` on
+     - *inferred* not (the ICD's completion points)
+     - A guest or test that rewrites such a page between a node's clear and its
+       draw, and the pixels that show which contents were drawn
 
 Tests
 =====
@@ -1934,16 +1963,17 @@ with one error line naming the adapter, that nothing later draws, and that a
 reset and ``cont`` stop it again at the first access. A device lost with no
 batch in flight, and a failure while paused, stop it too. A primitive the GPU
 declines is drawn by the CPU with the machine running. With ``x-ram-window`` on,
-it checks that a chain rung tail first runs in link order, that a second ring
-of a queued position and a ring past the queue's 64 copies reach memory with
-the owner bit set, that a node left in memory behind a copy runs when the chain
-ends and not before a start that runs nothing, that interrupt and sync nodes
-keep their bit until their turn, that reset drops the queue and migration
-carries it and the left-over nodes, that the pool tiles follow the table (set,
+it checks that a chain rung tail first is consumed in link order at the head's
+doorbell and drawn in that order, that a stopped engine consumes nothing, that
+a finish node's bit clears only after the draws before it are in memory, that a
+node reused after its bit cleared draws as each body, that reset leaves the
+queue empty and the engine usable, that the pool tiles follow the table (set,
 cleared, set again, moved, resized), that a trace file leaves the window a bus
-access, and that a GPU fault after taken nodes stops the machine with no
-completion returned. The crate's tests pin the queue's rules without the
-shell.
+access, and that a GPU fault after consumed nodes stops the machine with no
+completion returned. The crate's tests pin the queue's rules without the shell:
+consume before draw, the copy taken before the clear, link order, finish and
+sync, table loads, register order, reset, save and a render side that has
+failed.
 
 The GPU back end is accepted on scenes held in
 ``rust/sgi-cobalt/src/tests/gpu_scenes.rs``. A scene is a guest RAM image with
