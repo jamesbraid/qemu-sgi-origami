@@ -13,6 +13,7 @@
 
 #include "qemu/osdep.h"
 #include "qemu/coroutine_int.h"
+#include "qemu/thread.h"
 
 /*
  * Check that qemu_in_coroutine() works
@@ -501,6 +502,102 @@ static void test_lifecycle(void)
 }
 
 
+/*
+ * Check that a coroutine can yield in one thread and resume in another, as
+ * a coroutine started by a vCPU thread does when the main loop wakes it.
+ */
+
+static Coroutine *migrating_co;
+
+static void coroutine_fn yield_then_set(void *opaque)
+{
+    bool *done = opaque;
+
+    qemu_coroutine_yield();
+    *done = true;
+}
+
+static void *enter_migrating_co(void *opaque)
+{
+    qemu_coroutine_enter(migrating_co);
+    return NULL;
+}
+
+static void test_migrate(void)
+{
+    QemuThread first, second;
+    bool done = false;
+
+    migrating_co = qemu_coroutine_create(yield_then_set, &done);
+    qemu_thread_create(&first, "co-first", enter_migrating_co, NULL,
+                       QEMU_THREAD_JOINABLE);
+    qemu_thread_join(&first);
+    g_assert(!done);
+
+    qemu_thread_create(&second, "co-second", enter_migrating_co, NULL,
+                       QEMU_THREAD_JOINABLE);
+    qemu_thread_join(&second);
+    g_assert(done);
+}
+
+#ifdef __aarch64__
+/*
+ * d8-d15 are callee-saved, so a switch must keep each side's values and
+ * hand back the action the other side passed.  Inline so that the asm
+ * clobbers apply to the calling test function and nothing restores them.
+ */
+#define FP_CLOBBERS "memory", "d8", "d9", "d10", "d11", \
+                    "d12", "d13", "d14", "d15"
+
+static inline __attribute__((always_inline)) void set_fp(const uint64_t *v)
+{
+    asm volatile("ldp d8, d9, [%0]\n ldp d10, d11, [%0, #16]\n"
+                 "ldp d12, d13, [%0, #32]\n ldp d14, d15, [%0, #48]"
+                 : : "r"(v) : FP_CLOBBERS);
+}
+
+static inline __attribute__((always_inline)) void check_fp(const uint64_t *v)
+{
+    uint64_t got[8];
+
+    asm volatile("stp d8, d9, [%0]\n stp d10, d11, [%0, #16]\n"
+                 "stp d12, d13, [%0, #32]\n stp d14, d15, [%0, #48]"
+                 : : "r"(got) : "memory");
+    g_assert(!memcmp(got, v, sizeof(got)));
+}
+
+static const uint64_t fp_caller[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+static const uint64_t fp_caller2[8] = { 11, 12, 13, 14, 15, 16, 17, 18 };
+static const uint64_t fp_co[8] = { 21, 22, 23, 24, 25, 26, 27, 28 };
+
+static void coroutine_fn fp_coroutine(void *opaque)
+{
+    set_fp(fp_co);
+    qemu_coroutine_yield();
+    check_fp(fp_co);
+}
+
+static void test_callee_saved_fp(void)
+{
+    Coroutine *self = qemu_coroutine_self();
+    Coroutine *co = qemu_coroutine_create(fp_coroutine, NULL);
+
+    set_fp(fp_caller);
+    co->caller = self;
+    g_assert_cmpint(qemu_coroutine_switch(self, co, COROUTINE_ENTER), ==,
+                    COROUTINE_YIELD);
+    check_fp(fp_caller);
+
+    set_fp(fp_caller2);
+    co->caller = self;
+    g_assert_cmpint(qemu_coroutine_switch(self, co, COROUTINE_ENTER), ==,
+                    COROUTINE_TERMINATE);
+    check_fp(fp_caller2);
+    qemu_coroutine_delete(co);
+}
+#endif
+
+
 #define RECORD_SIZE 10 /* Leave some room for expansion */
 struct coroutine_position {
     int func;
@@ -702,6 +799,10 @@ int main(int argc, char **argv)
 
     g_test_add_func("/basic/lifecycle", test_lifecycle);
     g_test_add_func("/basic/yield", test_yield);
+    g_test_add_func("/basic/migrate", test_migrate);
+#ifdef __aarch64__
+    g_test_add_func("/basic/callee-saved-fp", test_callee_saved_fp);
+#endif
     g_test_add_func("/basic/nesting", test_nesting);
     g_test_add_func("/basic/self", test_self);
     g_test_add_func("/basic/entered", test_entered);
