@@ -49,6 +49,15 @@ page shows the exact two commands for its default selection. They are
 generated from the catalogue, so the store names and sizes are those the
 machine requires.
 
+Raw stores stop ``savevm``: QEMU refuses with ``Device 'node0-flash' is
+writable but does not support snapshots``, because it can snapshot only
+nodes whose format can. To use ``savevm`` and ``loadvm``, convert each
+store with ``qemu-img convert -f raw -O qcow2`` and bind it with
+``driver=qcow2``. The flash array and NVRAM also travel in the saved
+state. Observed on the Octane under TCG with the stock PROM running:
+``savevm`` and ``loadvm`` with qcow2 stores. A full IRIX guest was not
+tried.
+
 The console is the first ``-serial``. ``-display none -serial stdio
 -monitor none`` puts it on the terminal. The catalogue also lists the
 other serial lines of each machine, in order. A graphics head is a
