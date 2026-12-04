@@ -2,7 +2,8 @@
 //! Timing of the CPU rasteriser on a scene shaped like a game frame: about a
 //! million textured, depth-tested fragments from small triangles over eight
 //! mipmapped textures. Run it with
-//! `cargo test --release bench_ -- --ignored --nocapture --test-threads 1`.
+//! `cargo test --release bench_ -- --ignored --nocapture --test-threads 1`; with BENCH_FAR_FIRST
+//! set each triangle is nearer than the one before.
 
 use std::time::Instant;
 
@@ -130,6 +131,15 @@ fn scene(r: &mut Rng, n: usize) -> Vec<Tri> {
         })
         .collect();
     tris.sort_by_key(|t| t.tex);
+    if std::env::var_os("BENCH_FAR_FIRST").is_some() {
+        // Each triangle nearer than the one before: little is hidden, as when a frame is drawn far to near.
+        let n = tris.len() as f32;
+        for (k, t) in tris.iter_mut().enumerate() {
+            for (i, v) in t.v.iter_mut().enumerate() {
+                v[2] = 0.9 - 0.8 * k as f32 / n - 0.001 * i as f32;
+            }
+        }
+    }
     tris
 }
 
