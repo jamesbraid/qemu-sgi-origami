@@ -311,7 +311,7 @@ fn bench_textured_scene() {
 
 /// Counts of one run, printed with the overdraw over `pixels` screen pixels.
 #[cfg(feature = "frag-stats")]
-fn print_stats(what: &str, counts: [u64; 6], pixels: u64, frames: u64) {
+fn print_stats(what: &str, counts: [u64; crate::frag_stats::N], pixels: u64, frames: u64) {
     let seen: u64 = counts[..3].iter().sum();
     println!("{what}: {frames} frames, {pixels} screen pixels");
     for (name, n) in crate::frag_stats::NAMES.iter().zip(counts) {
@@ -326,6 +326,28 @@ fn print_stats(what: &str, counts: [u64; 6], pixels: u64, frames: u64) {
         (seen - counts[3]) as f64 / frames as f64,
         seen as f64 / frames as f64 / pixels as f64,
     );
+    let pct = |n: u64, of: u64| 100.0 * n as f64 / of.max(1) as f64;
+    println!(
+        "  textured {:.1} % of fragments, dropped by depth or stencil {:.1} % ({:.1} % of the textured), \
+         depth test alone decides {:.1} %",
+        pct(counts[3], seen),
+        pct(counts[5], seen),
+        pct(counts[7], counts[3]),
+        pct(counts[8], seen),
+    );
+    for (s, n) in crate::frag_stats::take_shapes().into_iter().take(12) {
+        println!(
+            "  texture {}x{} min {} mag {} env {}/{} linear {}: {n} fragments ({:.1} %)",
+            1 << s[0],
+            1 << s[1],
+            s[2],
+            s[3],
+            s[4],
+            s[5],
+            s[6],
+            pct(n, counts[3])
+        );
+    }
 }
 
 /// The fragments of the synthetic scene by kind.
@@ -337,6 +359,7 @@ fn frag_stats_scene() {
     rig.ram.bytes[DEPTH as usize..DEPTH as usize + 0x18_0000].fill(0xff);
     nodes(&mut rig, &tris, &configs()[1]);
     crate::frag_stats::take();
+    crate::frag_stats::take_shapes();
     rig.start(0);
     print_stats(
         "scene",
@@ -360,15 +383,19 @@ fn frag_stats_trace() {
     let path = std::env::var("TRACE").expect("TRACE names a trace file");
     let text = std::fs::read_to_string(&path).unwrap();
     crate::frag_stats::take();
+    crate::frag_stats::take_shapes();
     let t = Instant::now();
-    let (_, _, report) = crate::replay::replay(&text).unwrap();
+    let (_, mem, report) = crate::replay::replay(&text).unwrap();
     let secs = t.elapsed().as_secs_f64();
     let counts = crate::frag_stats::take();
-    print_stats(&path, counts, var("PIXELS", 640 * 480), var("FRAMES", 1));
+    // A frame is a depth clear after a triangle, unless FRAMES says otherwise.
+    let frames = var("FRAMES", counts[9].max(1));
+    print_stats(&path, counts, var("PIXELS", 640 * 480), frames);
     let seen: u64 = counts[..3].iter().sum();
     println!(
-        "  {} writes, replay {:.2} s, {:.0} ns a fragment of the whole replay",
+        "  {} writes, memory digest {:016x}, replay {:.2} s, {:.0} ns a fragment of the whole replay",
         report.writes,
+        mem.digest(),
         secs,
         secs * 1e9 / seen.max(1) as f64
     );

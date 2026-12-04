@@ -22,37 +22,68 @@ use crate::texture::{Coords, Sampler, TexSetup, TexVert};
 /// Fragment counts by kind, for `cargo test --features frag-stats`.
 #[cfg(feature = "frag-stats")]
 pub mod stats {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
+    use std::collections::HashMap;
 
-    /// Fragments met by `Target::pixel` for a triangle, line and point; those with a texture
-    /// coordinate; those the alpha test and those the stencil or depth test dropped.
-    pub const NAMES: [&str; 6] = [
+    /// What `take` counts, in order. A frame is a depth clear after a triangle.
+    pub const NAMES: [&str; 10] = [
         "triangle",
         "line",
         "point",
         "textured",
         "alpha test",
         "depth or stencil test",
+        "depth clear",
+        "textured, depth or stencil",
+        "depth test alone decides",
+        "frame",
     ];
+    pub const N: usize = NAMES.len();
+    /// A texture's log2 width and height, minification and magnification filter codes, environment
+    /// function, base format and linear flag.
+    pub type Shape = [u32; 7];
     thread_local! {
-        static COUNT: [Cell<u64>; 6] = const { [const { Cell::new(0) }; 6] };
+        static COUNT: [Cell<u64>; N] = const { [const { Cell::new(0) }; N] };
         static PRIM: Cell<usize> = const { Cell::new(0) };
+        static DRAWN: Cell<bool> = const { Cell::new(false) };
+        static SHAPES: RefCell<HashMap<Shape, u64>> = RefCell::default();
     }
 
     pub(super) fn prim(kind: usize) {
         PRIM.with(|p| p.set(kind));
     }
 
-    pub(super) fn bump(slot: usize) {
+    pub(crate) fn bump(slot: usize) {
         COUNT.with(|c| c[slot].set(c[slot].get() + 1));
     }
 
     pub(super) fn fragment() {
-        bump(PRIM.with(Cell::get));
+        let kind = PRIM.with(Cell::get);
+        DRAWN.with(|d| d.set(d.get() || kind == 0));
+        bump(kind);
     }
 
-    pub fn take() -> [u64; 6] {
+    /// A clear of the depth buffer; the first after a triangle starts a frame.
+    pub(crate) fn depth_clear() {
+        bump(6);
+        if DRAWN.with(|d| d.replace(false)) {
+            bump(9);
+        }
+    }
+
+    pub(super) fn shape(s: Shape) {
+        SHAPES.with(|m| *m.borrow_mut().entry(s).or_default() += 1);
+    }
+
+    pub fn take() -> [u64; N] {
         COUNT.with(|c| std::array::from_fn(|i| c[i].take()))
+    }
+
+    /// The textured fragments by texture shape, most first.
+    pub fn take_shapes() -> Vec<(Shape, u64)> {
+        let mut v: Vec<_> = SHAPES.with(|m| m.take().into_iter().collect());
+        v.sort_by_key(|&(s, n)| (std::cmp::Reverse(n), s));
+        v
     }
 }
 
@@ -480,8 +511,12 @@ impl<'a> Target<'a> {
         #[cfg(feature = "frag-stats")]
         {
             stats::fragment();
-            if self.tex.is_some() && f.tc.is_some() {
+            if let (Some(t), Some(_)) = (&self.tex, &f.tc) {
                 stats::bump(3);
+                stats::shape(t.shape());
+            }
+            if self.alpha.is_none() && self.stencil.is_none() {
+                stats::bump(8);
             }
         }
         let texel = match (&self.tex, &f.tc) {
@@ -535,7 +570,12 @@ impl<'a> Target<'a> {
             }
             if !passed {
                 #[cfg(feature = "frag-stats")]
-                stats::bump(5);
+                {
+                    stats::bump(5);
+                    if self.tex.is_some() && f.tc.is_some() {
+                        stats::bump(7);
+                    }
+                }
                 return true;
             }
         }
