@@ -7,9 +7,10 @@ IP30: Octane and Octane2
 ========================
 
 The ``octane`` and ``octane2`` machines (``hw/mips/sgi/octane.c``) each
-build one :term:`IP30 <IP number>` board with one processor, a serial console and the
-onboard I/O, booting a stock IP30 :term:`PROM` that the user supplies. Each fits
-a default graphics pipe, which ``-vga none`` leaves out and a graphics
+build one :term:`IP30 <IP number>` board with one processor, or two with
+``-smp 2`` (:ref:`sgi-ip30-two-processors`), a serial console and the
+onboard I/O, booting a stock IP30 :term:`PROM` that the user supplies. Each
+fits a default graphics pipe, which ``-vga none`` leaves out and a graphics
 ``-device`` replaces (:ref:`sgi-ip30-graphics`); the boards themselves
 are outside this page. This page is the hardware contract
 the machine models in ``hw/mips/sgi/models/`` cite for these two
@@ -77,7 +78,8 @@ flash aperture, which stays with the flash wiring below.
 Machines
 ========
 
-Each machine builds one IP30 board with one processor. The two names
+Each machine builds one IP30 board with one processor, or two with ``-smp 2``
+(:ref:`sgi-ip30-two-processors`). The two names
 select two fitted populations of the same board family.
 
 .. _sgi-ip30-products:
@@ -208,11 +210,68 @@ the PROM's probe, and the density codes the PROM then writes, are on
 Topology and population
 -----------------------
 
-Each product has one :term:`node` (the IP30 board), one processor and no
-fabric. Dual-processor Octanes exist (Technical Report page 7-1) but are
-not modelled; the
-capacity notes restrict both machines to the single-processor profile.
-This is a scope limit, not a hardware claim.
+Each product has one :term:`node` (the IP30 board), one or two processors
+and no fabric. Dual-processor Octanes exist (Technical Report page 7-1) and
+the catalogue offers both machines with one or two. This is a scope choice,
+not a hardware claim.
+
+.. _sgi-ip30-two-processors:
+
+Two processors
+--------------
+
+This is the contract for an Octane with two processors; the sections above
+describe the one-processor machines. HEART's side is in
+:ref:`sgi-heart-processors`, whose sources (:ref:`sgi-heart-sources`) explain
+"chips", the gap numbers G1 to G13 and G15 and the source tags used below.
+
+- SGI shipped dual-processor Octanes. The Technical Report lists 175 MHz and
+  195 MHz dual configurations (Table 7.1,
+  :src:`octane-technical-report p. 7-1-7-2`), *established*. Their secondary
+  caches and reset mode words are *unknown*.
+- The owner's guide shows a single-processor board with four captive screws
+  and a dual-processor board with six (:src:`007-3435-004 p. 48-53`), and its
+  lightbar diagnostic chart lists "Dual processor - secondary CPU failure"
+  as a cause, cured by replacing the dual processor (Diagnostic Chart #1,
+  :src:`007-3435-004 p. 262`), each *established*. That one module holds both
+  processors follows from the single board and the single replacement part,
+  *inferred*.
+- The IRIX 6.5.30 kernel reads one module record, through HEART's one-wire
+  master, and attaches it to the node, not to a processor
+  (:src:`ip30-kernel-6.5.30 0x20013854`), a *software expectation* (chips
+  ``platforms/ip30/dual-processor.md`` at ``78940c07``, G11).
+- Public hardware inventories of dual machines print the module name and part
+  on the board line under the node, *observed* (chips G11, ``78940c07``).
+  The Octane's ``PM20``, part ``030-0890-003``, appears at revisions G and D
+  with two 195 MHz processors. ``PM20360MHZ``, part ``030-1591-001``,
+  revision B, appears with two 360 MHz processors in a capture that chips
+  does not label Octane2. Chips labels only a capture of two 600 MHz R14000
+  processors, ``PM20600MHZ`` and part ``030-1778-001``, as an Octane2. That
+  a printed line equals the fields of the one-wire record the PROM reads is
+  *inferred*: no capture shows the record's own text.
+- Which socket is processor 0, which clock and cache pairings shipped, the
+  reset mode word each processor receives, and whether a dual module needs a
+  particular board or HEART revision are *unknown*. IRIX copies the second
+  processor's clock from the master's, so it expects equal speeds, a
+  *software expectation* (chips G11, SRC).
+- A processor woken from its first-stage poll reads a launch word at
+  physical ``0x2000`` (:src:`ip30-prom-4.17 0x1fc008a8-0x1fc00914`), and each
+  processor writes its own record at ``0x600 + 128 * n`` (chips G3, SRC),
+  each a *software expectation*; both lie in the 16 KiB alias
+  (:ref:`sgi-ip30-address-map`), itself an *approximation*.
+
+What the model does, each an *approximation*: ``-smp 2`` fits the product's
+processor twice, with the same clock, cache and reset mode word, the
+count-sample window on both, and one module record on HEART's one-wire
+master with the two-processor name and part
+(:ref:`sgi-ip30-board-identity`). Real dual modules may differ in any of
+these. The restart of :ref:`sgi-ip30-cpu-byte-order` puts both processors at
+the same entry, where hardware's behaviour for the second is *unknown*. The
+tests are in ``tests/qtest/octane-smp-test.c``, as ``/octane/smp/multi/NAME``
+and ``/octane/smp/single/NAME`` for ``processor-id`` and ``restart-le``
+among others (:ref:`sgi-heart-processors` lists the rest), and
+``/octane/dual-module-identity`` and ``/octane2/dual-module-identity`` in
+``tests/qtest/octane-test.c``.
 
 .. _sgi-ip30-diagrams:
 
@@ -505,6 +564,25 @@ one-wire bus beside its Ethernet-address part.
      - A
      - same
 
+With ``-smp 2`` the processor record carries the two-processor module and
+the other three records stay as listed. The ``octane`` record reads ``PM20``,
+part ``030-0890-003``, revision D, and the ``octane2`` record
+``PM20360MHZ``, part ``030-1591-001``, revision B.
+
+- ``PM20`` with part ``030-0890-003`` is *observed* in inventories, at
+  revisions G and D (:ref:`sgi-ip30-two-processors`); the model uses the
+  lower, D. That the printed name, part and revision equal the one-wire
+  record is *inferred*.
+- ``PM20360MHZ`` with part ``030-1591-001`` and revision B is *observed* in
+  an inventory, but not in one chips labels Octane2, so that an Octane2
+  carries it is *inferred*.
+- On the model, the stock PROM fails its CPU board NIC diagnostic when a
+  ``PM10`` record accompanies two processors and passes it with the
+  ``PM20`` record, a *software expectation* observed on the model only. It
+  shows what the PROM asks of the record, not what hardware reports.
+  ``/octane/dual-module-identity`` and ``/octane2/dual-module-identity``
+  check the records the machine serves with two processors.
+
 Names, parts and revisions are *observed* in the inventories
 (:ref:`sgi-measured-octane2-hinv` for the Octane2). The
 rest of each record is not:
@@ -567,8 +645,6 @@ this model).
 Missing devices
 ===============
 
-- The second processor of dual-processor Octanes. Both machines are
-  single-processor (:ref:`sgi-ip30-topology`).
 - The expansion Bridge and its four PCI slots. Its widget number is
   *unknown*, so no slot is offered.
 - A visible front lightbar. The IOC3's pins 0 and 1, which OpenBSD
@@ -645,6 +721,15 @@ The model's choices:
   (the Bridge's ``flash-empty-reads-high`` property, set on both
   machines).
 
+The Bridge serves a cached read of the boot flash from the array while the
+part is in command mode, an *approximation*. Cached references (not
+``mips_uncached``, ``mips_cca`` 3 to 5) see the flash array as if every line
+were cache-resident: a cached data load that misses the D-cache would read
+the chip's status on hardware, and a just-programmed line shows its new
+contents here where hardware would show a stale I-cache line. Uncached and
+debug reads return the chip's status or ID. Array-mode reads still restore
+ROMD through the device, as before.
+
 .. _sgi-ip30-octane2-alt-flash:
 
 The first read of the alternate select, at physical ``0x1fe00000``
@@ -705,7 +790,9 @@ These are emulator choices for launchers, not hardware facts.
   IOC3 UART A behind the onboard Bridge (``ip30_machdep.c`` lines 163-182),
   and the OpenBSD capture shows ``com0`` at IOC3 offset ``0x20178`` as
   console. That the stock PROM selects that port with no graphics board
-  fitted was seen only on the model.
+  fitted was seen only on the model. With a graphics pipe fitted the PROM
+  chooses the graphics console, also seen only on the model, so a serial
+  console needs ``-vga none``, or a launcher that fits no pipe and adds it.
 - Serial lines. ``ioc3-a`` is the first ``-serial``, ``ioc3-b`` the second,
   and the transcripts of A and B follow as the third and fourth, which
   the catalogue lists as ``ioc3-a-record`` and ``ioc3-b-record``. Both
