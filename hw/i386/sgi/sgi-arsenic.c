@@ -39,6 +39,8 @@
 #define ARS_MODE_SETTLE_MS 10
 /* The event kind of a flat-panel bus byte nothing describes. */
 #define ARS_PANEL_EV_UNIMP 5
+/* The panel id of the 1600SW, the only one with a sensor port. */
+#define ARS_PANEL_ID_1600SW 5
 
 struct SGIArsenicState {
     SysBusDevice parent_obj;
@@ -69,6 +71,7 @@ struct SGIArsenicState {
     /* The flat panel's status device, present when panel_id is not 0. */
     SGIArsenicPanel panel;
     uint8_t panel_id;
+    bool panel_sensor;
     uint32_t retrace;
     uint32_t frozen_line;
     int64_t epoch_ns;
@@ -594,7 +597,7 @@ static void arsenic_reset_hold(Object *obj, ResetType type)
     SGIArsenicState *s = SGI_ARSENIC(obj);
 
     memset(s->reg, 0, sizeof(s->reg));
-    sgi_arsenic_panel_reset(&s->panel, s->panel_id);
+    sgi_arsenic_panel_reset(&s->panel, s->panel_id, s->panel_sensor);
     s->reg[A_ARS_VT_INTR01 / 4] = ARS_VT_INTR_PARKED;
     s->reg[A_ARS_VT_INTR23 / 4] = ARS_VT_INTR_PARKED;
     s->retrace = 0;
@@ -629,6 +632,11 @@ static void arsenic_realize(DeviceState *dev, Error **errp)
     }
     if (s->panel_id > 7) {
         error_setg(errp, "sgi-arsenic: x-panel-id is a 3-bit id, 0 to 7");
+        return;
+    }
+    if (s->panel_sensor && s->panel_id != ARS_PANEL_ID_1600SW) {
+        error_setg(errp, "sgi-arsenic: x-panel-sensor needs x-panel-id 5, "
+                   "the 1600SW");
         return;
     }
     g_assert(sgi_arsenic_panel_size() == sizeof(SGIArsenicPanel));
@@ -733,6 +741,8 @@ static const Property arsenic_properties[] = {
                      TYPE_MEMORY_REGION, MemoryRegion *),
     /* The flat panel's id, 0 for no panel; 5 is the 1600SW. */
     DEFINE_PROP_UINT8("x-panel-id", SGIArsenicState, panel_id, 0),
+    /* A ColorLock colour sensor clipped to the 1600SW (panel id 5). */
+    DEFINE_PROP_BOOL("x-panel-sensor", SGIArsenicState, panel_sensor, false),
 };
 
 static void arsenic_class_init(ObjectClass *oc, const void *data)

@@ -36,6 +36,14 @@ const DEV_NONE: u32 = 0;
 const DEV_STATUS: u32 = 1;
 const DEV_EDID: u32 = 2;
 const DEV_POT: u32 = 3;
+const DEV_SENSOR: u32 = 4;
+
+/// What the colour sensor sends: four bytes, a fixed non-zero number because
+/// ColorLock divides an application constant by it. Byte order is unknown.
+const SENSOR_READING: [u32; 4] = [0x00, 0x00, 0x01, 0x00];
+/// The only commands the application writes to the sensor.
+const SENSOR_PRESENCE: u32 = 0x00;
+const SENSOR_MEASURE: u32 = 0x0a;
 
 /// The brightness part's slave byte, with no read or write bit.
 const POT_ADDRESS: u32 = 0x50;
@@ -138,6 +146,8 @@ pub struct Panel {
     pub tx: u32,
     /// The EDID store's address pointer.
     pub ptr: u32,
+    /// A colour sensor is clipped on, from the machine's configuration.
+    pub sensor: u32,
     /// The brightness part's instruction byte, its two wipers and their data
     /// registers, which a reset keeps.
     pub cmd: u32,
@@ -148,9 +158,10 @@ pub struct Panel {
 }
 
 impl Panel {
-    pub fn reset(&mut self, id: u32) {
+    pub fn reset(&mut self, id: u32, sensor: bool) {
         *self = Panel {
             id: id & 7,
+            sensor: u32::from(sensor),
             wcr: self.dr,
             dr: self.dr,
             ..Panel::default()
@@ -165,6 +176,7 @@ impl Panel {
         match addr >> 1 {
             0x38 => DEV_STATUS,
             0x50 | 0x51 | 0x53 if self.id == ID_1600SW => DEV_EDID,
+            0x18 if self.id == ID_1600SW && self.sensor != 0 => DEV_SENSOR,
             _ => DEV_NONE,
         }
     }
@@ -328,6 +340,11 @@ impl Panel {
                 true
             }
             DEV_POT => self.pot_receive(byte),
+            // One command byte; what each command does is unknown.
+            DEV_SENSOR if self.nbytes == 0 => {
+                self.cmd = byte;
+                byte == SENSOR_PRESENCE || byte == SENSOR_MEASURE
+            }
             _ => false,
         };
         self.event = (if ok { EV_WRITE } else { EV_UNIMP }) | byte;
@@ -360,7 +377,11 @@ impl Panel {
 
     /// Whether the device has a byte after the one just acknowledged.
     fn has_more(&self) -> bool {
-        self.dev != DEV_POT
+        match self.dev {
+            DEV_POT => false,
+            DEV_SENSOR => (self.nbytes as usize) < SENSOR_READING.len(),
+            _ => true,
+        }
     }
 
     /// The next byte the selected device sends.
@@ -372,6 +393,7 @@ impl Panel {
                 u32::from(EDID_1600SW.get(at).copied().unwrap_or(0))
             }
             DEV_POT => self.wcr[((self.cmd >> 2) & 1) as usize],
+            DEV_SENSOR => SENSOR_READING[(self.nbytes as usize).min(3)],
             _ => self.status(),
         }
     }
@@ -395,8 +417,8 @@ pub extern "C" fn sgi_arsenic_panel_size() -> usize {
 #[no_mangle]
 /// # Safety
 /// `p` must point to a writable `Panel`.
-pub unsafe extern "C" fn sgi_arsenic_panel_reset(p: *mut Panel, id: u32) {
-    unsafe { (*p).reset(id) }
+pub unsafe extern "C" fn sgi_arsenic_panel_reset(p: *mut Panel, id: u32, sensor: bool) {
+    unsafe { (*p).reset(id, sensor) }
 }
 
 #[no_mangle]
@@ -434,8 +456,14 @@ mod tests {
     impl Master {
         fn new(id: u32) -> Self {
             let mut p = Panel::default();
-            p.reset(id);
+            p.reset(id, false);
             Master { p, reg: 0 }
+        }
+
+        fn with_sensor(id: u32) -> Self {
+            let mut m = Master::new(id);
+            m.p.reset(id, true);
+            m
         }
 
         fn lines(&mut self, scl_low: bool, sda_low: bool) {
@@ -543,7 +571,7 @@ mod tests {
         assert!(m.status_write(0x00));
         assert_eq!(m.status_read(), Some(0xa0));
         assert!(m.status_write(POWER));
-        m.p.reset(5);
+        m.p.reset(5, false);
         m.reg = 0;
         assert_eq!(m.status_read(), Some(0xa0));
     }
@@ -627,7 +655,7 @@ mod tests {
         assert!(pot_set(&mut m, 0, 0x11));
         assert!(pot_write(&mut m, 1, 0x33));
         assert_eq!(pot_get(&mut m, 1), Some(0x33));
-        m.p.reset(5);
+        m.p.reset(5, false);
         m.reg = 0;
         assert_eq!(pot_get(&mut m, 1), Some(0x20));
         assert_eq!(pot_get(&mut m, 0), Some(0x11));
@@ -658,6 +686,60 @@ mod tests {
         assert!(!m.write_byte(0x01));
         m.stop();
         assert_eq!(pot_get(&mut m, 0), Some(0x3f));
+    }
+
+    /// ColorLock's exchange: one command byte, a wait, four bytes back.
+    fn sensor_measure(m: &mut Master, cmd: u32) -> Option<Vec<u32>> {
+        m.start();
+        let ok = m.write_byte(0x30) && m.write_byte(cmd);
+        m.stop();
+        if !ok {
+            return None;
+        }
+        m.start();
+        if !m.write_byte(0x31) {
+            m.stop();
+            return None;
+        }
+        let bytes = (0..4).map(|_| m.read_byte(true)).collect();
+        m.stop();
+        Some(bytes)
+    }
+
+    #[test]
+    fn a_clipped_on_sensor_takes_either_command_and_sends_four_bytes() {
+        let mut m = Master::with_sensor(5);
+        for cmd in [0x00, 0x0a] {
+            assert_eq!(sensor_measure(&mut m, cmd), Some(SENSOR_READING.to_vec()));
+        }
+        // The line is free after the last byte was acknowledged.
+        assert_eq!(m.status_read(), Some(0xa0));
+    }
+
+    #[test]
+    fn the_sensor_refuses_other_commands_and_a_second_byte() {
+        let mut m = Master::with_sensor(5);
+        m.start();
+        assert!(m.write_byte(0x30));
+        assert!(!m.write_byte(0x05));
+        assert_eq!(m.p.take_event(), EV_UNIMP | 0x05);
+        m.stop();
+        m.start();
+        assert!(m.write_byte(0x30) && m.write_byte(0x0a));
+        assert!(!m.write_byte(0x0a));
+        m.stop();
+    }
+
+    #[test]
+    fn the_sensor_is_absent_unless_clipped_on_and_only_on_the_1600sw() {
+        for mut m in [Master::new(5), Master::with_sensor(3)] {
+            for addr in [0x30, 0x31] {
+                m.start();
+                assert!(!m.write_byte(addr), "{addr:#x}");
+                m.stop();
+            }
+        }
+        assert!(sensor_measure(&mut Master::with_sensor(5), 0).is_some());
     }
 
     #[test]

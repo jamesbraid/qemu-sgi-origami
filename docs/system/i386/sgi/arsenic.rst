@@ -374,7 +374,8 @@ item says otherwise).
   device on either bus, so every read returns 0 on both lines
   (*approximation*). With a panel selected, the flat-panel bus has the status
   device of :ref:`sgi-visws-arsenic-panel`, and for panel id 5 also its EDID
-  store and brightness device, and the CRT bus still has none.
+  store and brightness device, and with ``x-panel-sensor`` a colour sensor,
+  and the CRT bus still has none.
 
 What may be approximated
 ========================
@@ -935,6 +936,39 @@ id 5 only:
        coarse and a fine control are both only readings of the records.
      - *unknown*
 
+.. _sgi-visws-arsenic-sensor:
+
+The colour sensor
+~~~~~~~~~~~~~~~~~
+
+ColorLock measures through a sensor that clips onto the monitor and plugs into
+a port on its back, and it asks whether one is there with the same exchange
+(presence test ``ColorLock.exe`` ``0x4080e3``, measurement ``0x416470``). The
+exchange is one command byte written to ``0x30``, a wait the application sets,
+then four bytes read from ``0x31``. The measurement retries each half up to
+400 times with 10 millisecond sleeps (``0x416470``), the presence test seven
+times (compares at ``0x408141`` and ``0x4081a1``).
+Command ``0`` is the presence test and ``0x0a`` a measurement; the chip, the
+meaning of a command and the unit of the reading are *unknown*, and a sensor
+that talks over USB instead (the calibration library exports a USB open call)
+is not on this bus at all. Whether an unclipped sensor port answers is
+*unknown* too.
+
+The model has no sensor unless the ``x-panel-sensor`` property of
+``sgi-arsenic`` is on, and the device refuses to realize with it on and any
+panel id but 5. With it on, ``0x30`` takes
+a command byte of ``0`` or ``0x0a`` and refuses any other with a
+not-acknowledge and an unimplemented-access log line, and ``0x31`` sends four
+bytes ``00 00 01 00`` and releases the line once the master has acknowledged
+the last. The reading is the same for both commands and every time, a
+non-zero number chosen because ColorLock divides an application constant by
+it (*approximation*). ColorLock copies the four bytes into a 32-bit value
+last byte first (the loop at ``0x416533`` to ``0x416561``, from the buffer the
+read at ``0x4164f0`` fills), so the first byte is the most significant and
+``00 00 01 00`` reads as ``0x100`` (*software expectation*, application side;
+the sensor's own byte order is *unknown*). Without the property both addresses give a
+not-acknowledge, as before.
+
 Results of runs on the model (not hardware facts, so unrated; ``visws320``,
 PROM 1.1005, console on the display, screendumps). With ``x-panel-id=5`` the
 PROM's console and menus are 1600 by 1024 and the PROM reads the status byte
@@ -1187,6 +1221,10 @@ Each item below is an *approximation* or *unknown*, with what would settle it.
        answers, its write path, and the EDIDs of the other panel ids
      - *unknown*, *approximation* for the 1600SW (the page above)
      - A read of a 1600SW's store, or an EDID quoted from one
+   * - What the colour sensor is, what its commands mean and the unit and byte
+       order of its reading
+     - *unknown*, *approximation* (a fixed non-zero reading)
+     - A ColorLock run on real hardware, or the sensor's data sheet
    * - What the brightness device's two channels dim, its reset contents and
        the instructions the part has beyond the three the library uses
      - *unknown*, *approximation* for the use the library makes
