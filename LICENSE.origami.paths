@@ -1012,6 +1012,7 @@ tests/qtest/sgi-chip-release-test.c
 tests/qtest/sgi-command-port-test.c
 tests/qtest/sgi-crime-legacy-test-groups.txt
 tests/qtest/sgi-crime-render-test-groups.txt
+tests/qtest/sgi-crime-ram-test.c
 tests/qtest/sgi-crime-render-test.c
 tests/qtest/sgi-crime-test.c
 tests/qtest/sgi-debug-tools-test.c

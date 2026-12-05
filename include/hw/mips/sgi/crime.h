@@ -4,6 +4,7 @@
 #define HW_MIPS_SGI_CRIME_H
 
 #include "hw/core/sysbus.h"
+#include "hw/display/sgi/sgi-ram.h"
 #include "hw/mips/sgi/crime-engine.h"
 #include "hw/mips/sgi/regs/crime.h"
 #include "qapi/error.h"
@@ -42,6 +43,7 @@ struct SGICrimeState {
     SysBusDevice parent_obj;
     MemoryRegion registers;
     MemoryRegion *ram;
+    SGIRamProvider *ram_provider;
     MemoryRegion *alias_target;
     MemoryRegion *decoded_carrier;
     MemoryRegion *alias_carrier;

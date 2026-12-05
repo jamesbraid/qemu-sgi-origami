@@ -444,6 +444,14 @@ unit_timeouts = {
 # Replays split by the shim's CRIME_REPLAY_SHARD, so each part fits its timeout.
 replay_shards = {'test-crime-render-replay': 2}
 
+# Run again with a host that serves runs, which compares RAM and results only.
+crime_runs_variants = [
+  'test-crime-engine-differential', 'test-crime-mte-replay',
+  'test-crime-render-replay', 'test-crime-gl-transfer-differential',
+  'test-crime-plan-differential', 'test-crime-tiled-differential',
+  'test-crime-2d-differential',
+]
+
 slow_tests = {
   'test-aio-multithread' : 120,
   'test-bufferiszero': 60,
@@ -519,6 +527,22 @@ foreach test_name, extra: tests
          suite: ['unit'] +
                 (test_name in fork_unit_tests ? ['sgi', 'sgi-unit'] : []) +
                 (slow_tests.has_key(test_name) ? ['slow'] : []))
+    if test_name in crime_runs_variants
+      runs_env = {'G_TEST_SRCDIR': meson.current_source_dir(),
+                  'G_TEST_BUILDDIR': meson.current_build_dir(),
+                  'CRIME_TEST_RUNS': '1'}
+      if shards > 1
+        runs_env += {'CRIME_REPLAY_SHARD': '@0@/@1@'.format(shard, shards)}
+      endif
+      test(shard_name + '-runs', exe,
+           depends: test_deps.get(test_name, []),
+           env: runs_env,
+           args: ['--tap', '-k'],
+           protocol: 'tap',
+           timeout: slow_tests.get(test_name, unit_timeouts.get(test_name, 30)),
+           priority: slow_tests.get(test_name, 30),
+           suite: ['unit', 'sgi', 'sgi-unit'])
+    endif
   endforeach
 endforeach
 

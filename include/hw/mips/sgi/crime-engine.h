@@ -82,6 +82,13 @@ typedef struct CrimeEngineHost {
                   unsigned length);
     void (*note)(void *opaque, CrimeNote note, uint64_t a, uint64_t b,
                  uint64_t c);
+    /*
+     * Optional: read and write for a run within one board RAM section, else
+     * false with nothing done. A write run marks RAM dirty once.
+     */
+    bool (*read_run)(void *opaque, uint64_t bus, void *data, unsigned length);
+    bool (*write_run)(void *opaque, uint64_t bus, const void *data,
+                      unsigned length);
 } CrimeEngineHost;
 
 /*

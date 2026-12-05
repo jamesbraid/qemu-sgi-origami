@@ -77,6 +77,18 @@ pub trait RamPort {
     fn read(&mut self, bus: u64, data: &mut [u8]) -> bool;
     /// Store one contiguous run as a unit.
     fn write(&mut self, bus: u64, data: &[u8]) -> bool;
+    /// Whether the host serves runs; without them every access is as before.
+    fn runs(&self) -> bool {
+        false
+    }
+    /// Read a run in one call, or false with nothing copied if it is not served.
+    fn read_run(&mut self, _bus: u64, _data: &mut [u8]) -> bool {
+        false
+    }
+    /// As `read_run`, for a store marked dirty once.
+    fn write_run(&mut self, _bus: u64, _data: &[u8]) -> bool {
+        false
+    }
 }
 
 pub trait NoteSink {
@@ -441,9 +453,13 @@ pub struct Host {
     pub(crate) read: Option<unsafe extern "C" fn(*mut c_void, u64, *mut c_void, c_uint) -> bool>,
     pub(crate) write: Option<unsafe extern "C" fn(*mut c_void, u64, *const c_void, c_uint) -> bool>,
     pub(crate) note: Option<unsafe extern "C" fn(*mut c_void, c_uint, u64, u64, u64)>,
+    pub(crate) read_run:
+        Option<unsafe extern "C" fn(*mut c_void, u64, *mut c_void, c_uint) -> bool>,
+    pub(crate) write_run:
+        Option<unsafe extern "C" fn(*mut c_void, u64, *const c_void, c_uint) -> bool>,
 }
 
-const _: () = assert!(std::mem::size_of::<Host>() == 40);
+const _: () = assert!(std::mem::size_of::<Host>() == 56);
 
 pub(crate) struct CHost<'a>(pub(crate) &'a Host);
 
@@ -471,6 +487,26 @@ impl RamPort for CHost<'_> {
         // SAFETY: as above; `data` is `len` readable bytes.
         self.0
             .write
+            .is_some_and(|f| unsafe { f(self.0.opaque, bus, data.as_ptr().cast(), len) })
+    }
+
+    fn runs(&self) -> bool {
+        self.0.read_run.is_some() && self.0.write_run.is_some()
+    }
+
+    fn read_run(&mut self, bus: u64, data: &mut [u8]) -> bool {
+        let len = data.len() as c_uint;
+        // SAFETY: as above; `data` is `len` writable bytes.
+        self.0
+            .read_run
+            .is_some_and(|f| unsafe { f(self.0.opaque, bus, data.as_mut_ptr().cast(), len) })
+    }
+
+    fn write_run(&mut self, bus: u64, data: &[u8]) -> bool {
+        let len = data.len() as c_uint;
+        // SAFETY: as above; `data` is `len` readable bytes.
+        self.0
+            .write_run
             .is_some_and(|f| unsafe { f(self.0.opaque, bus, data.as_ptr().cast(), len) })
     }
 }

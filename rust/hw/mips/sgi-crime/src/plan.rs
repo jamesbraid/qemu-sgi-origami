@@ -141,40 +141,159 @@ pub fn sz_unaliased(pixels: &[Pixel], bytes: u32) -> bool {
     true
 }
 
-/// Draw a 2D plan: per pixel read the source (a copy) and the destination,
+/// Most bytes one batched read or write moves.
+const RUN_BYTES: usize = 4096;
+
+#[cfg(test)]
+thread_local! {
+    /// Pixel pairs `run_length` has compared, for the test that it scans once.
+    static SCANNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// `len` zeroed bytes, or `None` if the host is out of memory.
+fn scratch(len: usize) -> Option<Vec<u8>> {
+    let mut v = reserve::<u8>(len)?;
+    v.resize(len, 0);
+    Some(v)
+}
+
+/// How many pixels from the front of `pixels` (at least one) follow one another
+/// by `n` bytes at the destination, and at the source for a copy, within
+/// `RUN_BYTES`. Each pixel is looked at once.
+fn run_length(pixels: &[Pixel], n: usize, copy: bool) -> usize {
+    let limit = (RUN_BYTES / n).min(pixels.len());
+    let next = |address: u64| address.wrapping_add(n as u64);
+    let mut len = 1;
+
+    while len < limit {
+        let (p, q) = (&pixels[len - 1], &pixels[len]);
+
+        #[cfg(test)]
+        SCANNED.with(|c| c.set(c.get() + 1));
+        if q.destination != next(p.destination) || copy && q.source != next(p.source) {
+            break;
+        }
+        len += 1;
+    }
+    len
+}
+
+/// Whether a run's copy source and destination bytes are disjoint in RAM.
+fn disjoint(pixels: &[Pixel], n: usize) -> bool {
+    let (s, d) = (pixels[0].source_id, pixels[0].destination_id);
+    let span = (pixels.len() * n) as u64;
+
+    s.checked_add(span).is_some_and(|end| end <= d)
+        || d.checked_add(span).is_some_and(|end| end <= s)
+}
+
+/// One pixel of a 2D plan: read the source (a copy) and the destination,
 /// apply the raster operation under the byte mask, and store.
+fn execute_one<P: RamPort>(
+    port: &mut P,
+    p: &Pixel,
+    n: usize,
+    (copy, operation, read_destination): (bool, u32, bool),
+) -> Result<(), &'static CStr> {
+    let mut source_data = [0u8; 4];
+    let mut data = [0u8; 4];
+    let mut source = p.color;
+    let mut destination = 0;
+
+    if copy {
+        if !port.read(p.source, &mut source_data[..n]) {
+            return Err(SOURCE_FAILED);
+        }
+        source = load_pixel(&source_data[..n]);
+    }
+    if read_destination {
+        if !port.read(p.destination, &mut data[..n]) {
+            return Err(DESTINATION_FAILED);
+        }
+        destination = load_pixel(&data[..n]);
+    }
+    let result = rop(operation, source, destination);
+
+    store_pixel(&mut data[..n], (destination & !p.mask) | (result & p.mask));
+    if !port.write(p.destination, &data[..n]) {
+        return Err(WRITE_FAILED);
+    }
+    Ok(())
+}
+
+/// Draw a run of adjacent pixels with one read of each side and one store.
+/// False, with nothing stored, if the host does not serve the run.
+fn execute_run<P: RamPort>(
+    port: &mut P,
+    pixels: &[Pixel],
+    n: usize,
+    (copy, operation, read_destination): (bool, u32, bool),
+    scratch: &mut [u8],
+) -> bool {
+    let total = pixels.len() * n;
+    let (source_data, data) = scratch.split_at_mut(scratch.len() / 2);
+
+    if copy && !port.read_run(pixels[0].source, &mut source_data[..total]) {
+        return false;
+    }
+    if read_destination && !port.read_run(pixels[0].destination, &mut data[..total]) {
+        return false;
+    }
+    for (p, at) in pixels.iter().zip((0..total).step_by(n)) {
+        let at = at..at + n;
+        let source = if copy {
+            load_pixel(&source_data[at.clone()])
+        } else {
+            p.color
+        };
+        let destination = if read_destination {
+            load_pixel(&data[at.clone()])
+        } else {
+            0
+        };
+        let result = rop(operation, source, destination);
+
+        store_pixel(&mut data[at], (destination & !p.mask) | (result & p.mask));
+    }
+    port.write_run(pixels[0].destination, &data[..total])
+}
+
+/// Draw a 2D plan in guest order. Adjacent pixels go as a run where the host
+/// serves one, except a copy whose source and destination could meet in it.
 pub fn execute<P: RamPort>(
     port: &mut P,
     pixels: &[Pixel],
     bytes: u32,
-    (copy, operation, read_destination): (bool, u32, bool),
+    flags: (bool, u32, bool),
 ) -> Result<(), &'static CStr> {
     let n = bytes as usize;
+    let need = pixels.len().min(RUN_BYTES / n) * n;
+    let mut buffer = if port.runs() && pixels.len() > 1 {
+        scratch(2 * need)
+    } else {
+        None
+    };
+    let mut rest = pixels;
 
-    for p in pixels {
-        let mut source_data = [0u8; 4];
-        let mut data = [0u8; 4];
-        let mut source = p.color;
-        let mut destination = 0;
+    while !rest.is_empty() {
+        let run = if buffer.is_some() {
+            run_length(rest, n, flags.0)
+        } else {
+            1
+        };
+        let (now, later) = rest.split_at(run);
+        let served = run > 1
+            && (!flags.0 || disjoint(now, n))
+            && buffer
+                .as_mut()
+                .is_some_and(|b| execute_run(port, now, n, flags, b));
 
-        if copy {
-            if !port.read(p.source, &mut source_data[..n]) {
-                return Err(SOURCE_FAILED);
+        if !served {
+            for p in now {
+                execute_one(port, p, n, flags)?;
             }
-            source = load_pixel(&source_data[..n]);
         }
-        if read_destination {
-            if !port.read(p.destination, &mut data[..n]) {
-                return Err(DESTINATION_FAILED);
-            }
-            destination = load_pixel(&data[..n]);
-        }
-        let result = rop(operation, source, destination);
-
-        store_pixel(&mut data[..n], (destination & !p.mask) | (result & p.mask));
-        if !port.write(p.destination, &data[..n]) {
-            return Err(WRITE_FAILED);
-        }
+        rest = later;
     }
     Ok(())
 }
@@ -184,8 +303,72 @@ fn components(color: u32) -> [i64; 4] {
     std::array::from_fn(|k| i64::from((color >> (24 - 8 * k)) & 255) * 31)
 }
 
+/// Stores of `n`-byte pieces at adjacent addresses, held to go out as one run.
+struct Pending {
+    bus: u64,
+    len: usize,
+    piece: usize,
+    /// Empty: store each piece at once, as a host without runs sees them.
+    data: Vec<u8>,
+}
+
+impl Pending {
+    fn new(piece: usize, room: usize, batch: bool) -> Self {
+        Self {
+            bus: 0,
+            len: 0,
+            piece,
+            data: if batch { scratch(room) } else { None }.unwrap_or_default(),
+        }
+    }
+
+    fn push<P: RamPort>(
+        &mut self,
+        port: &mut P,
+        bus: u64,
+        data: &[u8],
+        failed: &'static CStr,
+    ) -> Result<(), &'static CStr> {
+        if self.data.is_empty() {
+            return port.write(bus, data).then_some(()).ok_or(failed);
+        }
+        if self.len != 0
+            && (bus != self.bus.wrapping_add(self.len as u64)
+                || self.len + data.len() > self.data.len())
+        {
+            self.flush(port, failed)?;
+        }
+        if self.len == 0 {
+            self.bus = bus;
+        }
+        self.data[self.len..self.len + data.len()].copy_from_slice(data);
+        self.len += data.len();
+        Ok(())
+    }
+
+    /// Store what is held: as a run if the host serves it, else piece by piece.
+    fn flush<P: RamPort>(
+        &mut self,
+        port: &mut P,
+        failed: &'static CStr,
+    ) -> Result<(), &'static CStr> {
+        let (bus, len) = (self.bus, std::mem::take(&mut self.len));
+
+        if len > self.piece && port.write_run(bus, &self.data[..len]) {
+            return Ok(());
+        }
+        for (i, piece) in self.data[..len].chunks(self.piece).enumerate() {
+            if !port.write(bus.wrapping_add((i * self.piece) as u64), piece) {
+                return Err(failed);
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Draw a triangle, GL or depth plan: read every drawn pixel first, then
 /// store colour and depth per pixel. `packer` blends and packs the colour.
+/// Reads and stores of adjacent pixels go as runs where the host serves them.
 pub fn execute_planned<P: RamPort>(
     port: &mut P,
     pixels: &mut [Pixel],
@@ -194,42 +377,80 @@ pub fn execute_planned<P: RamPort>(
     (operation, sz): (u32, bool),
 ) -> Result<(), &'static CStr> {
     let n = bytes as usize;
+    let room = pixels.len().min(RUN_BYTES / n) * n;
+    let batch = port.runs();
+    let mut run_data = if batch { scratch(room) } else { None }.unwrap_or_default();
+    let mut at = 0;
 
-    for pixel in pixels.iter_mut().filter(|p| p.mask != 0) {
-        let mut data = [0u8; 4];
-
-        if !port.read(pixel.destination, &mut data[..n]) {
-            return Err(TRIANGLE_READ_FAILED);
+    while at < pixels.len() {
+        if pixels[at].mask == 0 {
+            at += 1;
+            continue;
         }
-        let old = load_pixel(&data[..n]);
-        let source = color::pack(
-            packer.0,
-            packer.1,
-            &components(pixel.color),
-            old,
-            (pixel.x, pixel.y),
-        );
-        let result = rop(operation, source, old);
+        let mut run = 1;
 
-        pixel.color = (old & !pixel.mask) | (result & pixel.mask);
-    }
-    for pixel in pixels.iter() {
-        let mut data = [0u8; 4];
+        while run < RUN_BYTES / n
+            && at + run < pixels.len()
+            && pixels[at + run].mask != 0
+            && pixels[at + run].destination
+                == pixels[at + run - 1].destination.wrapping_add(n as u64)
+        {
+            run += 1;
+        }
+        let batched = !run_data.is_empty()
+            && run > 1
+            && port.read_run(pixels[at].destination, &mut run_data[..run * n]);
 
-        if pixel.mask != 0 {
-            store_pixel(&mut data[..n], pixel.color);
-            if !port.write(pixel.destination, &data[..n]) {
-                return Err(COLOR_WRITE_FAILED);
+        for (i, pixel) in pixels[at..at + run].iter_mut().enumerate() {
+            let mut one = [0u8; 4];
+
+            if !batched && !port.read(pixel.destination, &mut one[..n]) {
+                return Err(TRIANGLE_READ_FAILED);
             }
+            let old = load_pixel(if batched {
+                &run_data[i * n..(i + 1) * n]
+            } else {
+                &one[..n]
+            });
+            let source = color::pack(
+                packer.0,
+                packer.1,
+                &components(pixel.color),
+                old,
+                (pixel.x, pixel.y),
+            );
+            let result = rop(operation, source, old);
+
+            pixel.color = (old & !pixel.mask) | (result & pixel.mask);
+        }
+        at += run;
+    }
+    let mut colors = Pending::new(n, room, batch);
+    let mut words = Pending::new(
+        4,
+        if sz {
+            pixels.len().min(RUN_BYTES / 4) * 4
+        } else {
+            0
+        },
+        batch,
+    );
+
+    for pixel in pixels.iter() {
+        if pixel.mask != 0 {
+            let mut data = [0u8; 4];
+
+            store_pixel(&mut data[..n], pixel.color);
+            colors.push(port, pixel.destination, &data[..n], COLOR_WRITE_FAILED)?;
         }
         if sz && pixel.sz_mask != 0 {
-            data = pixel.sz_value.to_be_bytes();
-            if !port.write(pixel.sz_address, &data) {
-                return Err(SZ_WRITE_FAILED);
-            }
+            let data = pixel.sz_value.to_be_bytes();
+
+            words.push(port, pixel.sz_address, &data, SZ_WRITE_FAILED)?;
         }
     }
-    Ok(())
+    colors.flush(port, COLOR_WRITE_FAILED)?;
+    words.flush(port, SZ_WRITE_FAILED)
 }
 
 /// # Safety
@@ -716,6 +937,8 @@ mod tests {
             read: Some(host_read),
             write: Some(host_write),
             note: None,
+            read_run: None,
+            write_run: None,
         };
         let mut pixel = at(8, u32::MAX);
         let (output, words) = through();
@@ -765,5 +988,232 @@ mod tests {
             ));
             assert_eq!(CStr::from_ptr(reason), TRIANGLE_READ_FAILED);
         }
+    }
+
+    /// A board that serves runs, and keeps them; `refuse` turns every run down.
+    struct Runs {
+        board: Board,
+        runs: Vec<(char, u64, usize)>,
+        refuse: bool,
+    }
+
+    impl Runs {
+        fn new(refuse: bool) -> Self {
+            Self {
+                board: Board::new(),
+                runs: Vec::new(),
+                refuse,
+            }
+        }
+    }
+
+    impl RamPort for Runs {
+        fn resolve(&mut self, bus: u64, len: u32) -> Option<u64> {
+            self.board.resolve(bus, len)
+        }
+
+        fn read(&mut self, bus: u64, data: &mut [u8]) -> bool {
+            self.board.read(bus, data)
+        }
+
+        fn write(&mut self, bus: u64, data: &[u8]) -> bool {
+            self.board.write(bus, data)
+        }
+
+        fn runs(&self) -> bool {
+            true
+        }
+
+        fn read_run(&mut self, bus: u64, data: &mut [u8]) -> bool {
+            self.runs.push(('R', bus, data.len()));
+            !self.refuse && self.board.read(bus, data)
+        }
+
+        fn write_run(&mut self, bus: u64, data: &[u8]) -> bool {
+            self.runs.push(('w', bus, data.len()));
+            !self.refuse && self.board.write(bus, data)
+        }
+    }
+
+    fn stores(runs: &Runs) -> Vec<(u64, usize)> {
+        runs.runs
+            .iter()
+            .filter(|r| r.0 == 'w')
+            .map(|r| (r.1, r.2))
+            .collect()
+    }
+
+    /// `count` one-byte pixels from `start`, each a different colour.
+    fn bytes_from(start: u64, count: u64) -> Vec<Pixel> {
+        (0..count)
+            .map(|i| Pixel {
+                color: (i * 3 + 1) as u32 & 0xff,
+                ..at(start + i, 0xff)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_run_of_pixels_stores_as_one_call_and_the_same_bytes() {
+        let pixels = bytes_from(0x100, 5000);
+        let mut plain = Board::new();
+        let mut runs = Runs::new(false);
+
+        execute(&mut plain, &pixels, 1, (false, 3, false)).unwrap();
+        execute(&mut runs, &pixels, 1, (false, 3, false)).unwrap();
+        assert_eq!(runs.board.ram, plain.ram);
+        assert_eq!(
+            stores(&runs),
+            [
+                (0x100, RUN_BYTES),
+                (0x100 + RUN_BYTES as u64, 5000 - RUN_BYTES)
+            ]
+        );
+        assert!(runs.board.writes.len() == 2 && plain.writes.len() == 5000);
+    }
+
+    #[test]
+    fn a_run_may_end_on_the_last_byte_of_ram() {
+        let start = (crate::testing::RAM - 8) as u64;
+        let pixels = bytes_from(start, 8);
+        let mut plain = Board::new();
+        let mut runs = Runs::new(false);
+
+        execute(&mut plain, &pixels, 1, (false, 3, true)).unwrap();
+        execute(&mut runs, &pixels, 1, (false, 3, true)).unwrap();
+        assert_eq!(runs.board.ram, plain.ram);
+        assert_eq!(stores(&runs), [(start, 8)]);
+    }
+
+    #[test]
+    fn a_run_the_host_refuses_goes_pixel_by_pixel() {
+        let pixels = bytes_from(0x100, 40);
+        let mut plain = Board::new();
+        let mut runs = Runs::new(true);
+
+        execute(&mut plain, &pixels, 1, (false, 3, true)).unwrap();
+        execute(&mut runs, &pixels, 1, (false, 3, true)).unwrap();
+        assert_eq!(runs.board.ram, plain.ram);
+        assert_eq!(runs.board.lengths(), plain.lengths());
+    }
+
+    #[test]
+    fn a_copy_that_reads_what_it_stored_earlier_in_the_run_is_not_batched() {
+        // Each byte is copied from the one before: one at a time it smears
+        // the first byte over the rest, as one run it would shift the row.
+        let pixels: Vec<Pixel> = (0..16)
+            .map(|i| Pixel {
+                source: 0x200 + i,
+                source_id: 0x200 + i,
+                ..at(0x201 + i, 0xff)
+            })
+            .collect();
+        let mut plain = Board::new();
+        let mut runs = Runs::new(false);
+
+        execute(&mut plain, &pixels, 1, (true, 3, true)).unwrap();
+        execute(&mut runs, &pixels, 1, (true, 3, true)).unwrap();
+        assert_eq!(runs.board.ram, plain.ram);
+        assert!(stores(&runs).is_empty());
+    }
+
+    #[test]
+    fn a_long_overlapping_copy_is_scanned_once() {
+        // A one-byte shift over a whole run: each pixel is compared once, not
+        // once per pixel left in the run.
+        let pixels: Vec<Pixel> = (0..RUN_BYTES as u64)
+            .map(|i| Pixel {
+                source: 0x200 + i,
+                source_id: 0x200 + i,
+                ..at(0x201 + i, 0xff)
+            })
+            .collect();
+        let mut plain = Board::new();
+        let mut runs = Runs::new(false);
+
+        SCANNED.with(|c| c.set(0));
+        execute(&mut plain, &pixels, 1, (true, 3, true)).unwrap();
+        execute(&mut runs, &pixels, 1, (true, 3, true)).unwrap();
+        assert_eq!(runs.board.ram, plain.ram);
+        assert!(stores(&runs).is_empty());
+        assert!(SCANNED.with(std::cell::Cell::get) <= pixels.len());
+    }
+
+    #[test]
+    fn a_host_out_of_memory_for_run_buffers_goes_pixel_by_pixel() {
+        let pixels = bytes_from(0x100, 40);
+        let mut plain = Board::new();
+        let mut runs = Runs::new(false);
+
+        execute(&mut plain, &pixels, 1, (false, 3, true)).unwrap();
+        FAIL_ALLOCATION.with(|f| f.set(true));
+        let done = execute(&mut runs, &pixels, 1, (false, 3, true));
+        FAIL_ALLOCATION.with(|f| f.set(false));
+        done.unwrap();
+        assert_eq!(runs.board.ram, plain.ram);
+        assert!(runs.runs.is_empty());
+    }
+
+    #[test]
+    fn a_copy_whose_source_has_a_gap_is_not_one_run() {
+        // Destinations are adjacent but the second source is not, so the run
+        // ends there and the pixels after it are read from where they say.
+        let pixels: Vec<Pixel> = [0x300, 0x301, 0x340, 0x341]
+            .iter()
+            .enumerate()
+            .map(|(i, &s)| Pixel {
+                source: s,
+                source_id: s,
+                ..at(0x100 + i as u64, 0xff)
+            })
+            .collect();
+        let mut plain = Board::new();
+        let mut runs = Runs::new(false);
+
+        execute(&mut plain, &pixels, 1, (true, 3, true)).unwrap();
+        execute(&mut runs, &pixels, 1, (true, 3, true)).unwrap();
+        assert_eq!(runs.board.ram, plain.ram);
+        assert_eq!(stores(&runs), [(0x100, 2), (0x102, 2)]);
+    }
+
+    #[test]
+    fn pixels_with_a_gap_are_not_one_run() {
+        let mut pixels = bytes_from(0x100, 8);
+        pixels.extend(bytes_from(0x118, 8));
+        let mut plain = Board::new();
+        let mut runs = Runs::new(false);
+
+        execute(&mut plain, &pixels, 1, (false, 3, true)).unwrap();
+        execute(&mut runs, &pixels, 1, (false, 3, true)).unwrap();
+        assert_eq!(runs.board.ram, plain.ram);
+        assert_eq!(stores(&runs), [(0x100, 8), (0x118, 8)]);
+    }
+
+    #[test]
+    fn a_planned_draw_sends_colour_and_depth_as_runs() {
+        let mut pixels: Vec<Pixel> = (0..64u64)
+            .map(|i| Pixel {
+                color: 0x0102_0304 + i as u32,
+                sz_address: 0x800 + 4 * i,
+                sz_identity: 0x800 + 4 * i,
+                sz_mask: u32::MAX,
+                sz_value: 0x1000_0000 + i as u32,
+                ..at(0x400 + 4 * i, u32::MAX)
+            })
+            .collect();
+        let mut again = pixels.clone();
+        let mut plain = Board::new();
+        let mut runs = Runs::new(false);
+
+        // One pixel draws no colour: the colour run splits, the depth run not.
+        pixels[32].mask = 0;
+        again[32].mask = 0;
+        planned(&mut plain, &mut pixels, true).unwrap();
+        planned(&mut runs, &mut again, true).unwrap();
+        assert_eq!(runs.board.ram, plain.ram);
+        assert_eq!(
+            stores(&runs),
+            [(0x400, 128), (0x400 + 33 * 4, 124), (0x800, 256)]
+        );
     }
 }

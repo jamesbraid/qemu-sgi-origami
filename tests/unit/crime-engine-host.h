@@ -26,6 +26,8 @@ typedef struct CrimeTestNote {
 /*
  * RAM as an unbanked CRIME decodes it: the same bytes at 0, 0x40000000
  * and 0x80000000. Every call is logged; a call number from fail_* on fails.
+ * With CRIME_TEST_RUNS set it also serves runs, unlogged, so a test compares
+ * RAM and results, not calls.
  */
 typedef struct CrimeTestHost {
     CrimeEngineHost ops;
@@ -39,6 +41,7 @@ typedef struct CrimeTestHost {
     GArray *calls;                      /* CrimeTestCall, in call order */
     unsigned resolves, reads, write_calls;
     unsigned fail_resolve, fail_read, fail_write;
+    bool runs;                          /* serve read and write runs */
 } CrimeTestHost;
 
 #define CRIME_TEST_NEVER UINT_MAX
@@ -61,6 +64,8 @@ void crime_test_ram_image_free(CrimeTestRamImage *img);
 void crime_test_host_touch(CrimeTestHost *h, uint64_t offset, uint64_t length);
 /* Whether two hosts' RAM match, reading only pages either may have written. */
 bool crime_test_host_ram_equal(CrimeTestHost *a, CrimeTestHost *b);
+/* Re-decide whether runs are offered, after fail_* or the block change. */
+void crime_test_host_update_runs(CrimeTestHost *h);
 /* Forget logged calls and counters, keep RAM and the block range. */
 void crime_test_host_clear_log(CrimeTestHost *h);
 

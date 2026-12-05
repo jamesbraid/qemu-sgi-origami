@@ -65,6 +65,7 @@ void pair_block(Pair *p, uint64_t start, uint64_t end)
 {
     p->live.host.block_start = p->frozen.host.block_start = start;
     p->live.host.block_end = p->frozen.host.block_end = end;
+    crime_test_host_update_runs(&p->live.host);
 }
 
 /* Fail resolve, read or write from the given call number on, on both sides. */
@@ -73,6 +74,7 @@ void pair_fail(Pair *p, unsigned resolve, unsigned read, unsigned write)
     p->live.host.fail_resolve = p->frozen.host.fail_resolve = resolve;
     p->live.host.fail_read = p->frozen.host.fail_read = read;
     p->live.host.fail_write = p->frozen.host.fail_write = write;
+    crime_test_host_update_runs(&p->live.host);
 }
 
 /*
@@ -112,9 +114,12 @@ static void compare(Pair *p)
     g_assert_cmpuint(a->host.notes->len, ==, b->host.notes->len);
     g_assert(!memcmp(a->host.notes->data, b->host.notes->data,
                      a->host.notes->len * sizeof(CrimeTestNote)));
-    g_assert_cmpuint(aw->len, ==, bw->len);
-    g_assert_cmpuint(a->host.bytes->len, ==, b->host.bytes->len);
-    for (unsigned i = 0; i < aw->len; i++) {
+    /* A host that serves runs makes fewer, longer stores. */
+    if (!a->host.runs) {
+        g_assert_cmpuint(aw->len, ==, bw->len);
+        g_assert_cmpuint(a->host.bytes->len, ==, b->host.bytes->len);
+    }
+    for (unsigned i = 0; !a->host.runs && i < aw->len; i++) {
         CrimeTestWrite *x = &g_array_index(aw, CrimeTestWrite, i);
         CrimeTestWrite *y = &g_array_index(bw, CrimeTestWrite, i);
 
@@ -122,18 +127,18 @@ static void compare(Pair *p)
         g_assert_cmpuint(x->length, ==, y->length);
         g_assert_cmpuint(x->data, ==, y->data);
     }
-    g_assert(!memcmp(a->host.bytes->data, b->host.bytes->data,
-                     a->host.bytes->len));
-    if (!p->ignore_calls) {
+    g_assert(a->host.runs || !memcmp(a->host.bytes->data, b->host.bytes->data,
+                                     a->host.bytes->len));
+    if (!p->ignore_calls && !a->host.runs) {
         compare_calls(a->host.calls, b->host.calls);
     }
     g_assert(!memcmp(&a->e, &b->e, sizeof(a->e)));
-    if (aw->len && !p->ram_at_end_only) {
+    if (bw->len && !p->ram_at_end_only) {
         g_assert(crime_test_host_ram_equal(&a->host, &b->host));
     }
 
     p->ops++;
-    p->writes += aw->len;
+    p->writes += bw->len;
     p->notes += a->host.notes->len;
     if (a->result != MEMTX_OK) {
         if (a->ref.reason) {

@@ -2023,3 +2023,7 @@ Tests
   pages with invalid TLB entries.
 - ``tests/qtest/sgi-crime-drain-test.c``: that each drain point is
   reached, and that the deadline never fires while nothing is queued.
+- ``tests/qtest/sgi-crime-ram-test.c``: that a tiled clear stores each row as
+  one run with the same bytes as a byte at a time, and marks exactly the VGA
+  dirty pages it wrote, for a run ending on a page end, crossing a page and
+  ending on the last byte of RAM. It needs ``sgi-ram-fixture``.
