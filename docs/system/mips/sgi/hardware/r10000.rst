@@ -660,6 +660,10 @@ runs again on:
   processors, DMA and the monitor alike. It compares without the lock a
   processor takes to halt or wake, so many parked processors never hold
   one processor's wake behind the comparison;
+- a halt that something else ended with no interrupt, such as a Hub
+  enable of a halted processor: the poller finds a processor that is
+  parked and running on two passes in a row and ends the park, which
+  ``idle-detect-wakes-stale`` counts;
 - a change to the processor's memory map, a reset, and a machine stop. A
   stop ends every halt, so a snapshot or a migration stream never holds
   one.
@@ -846,11 +850,11 @@ Tests
   treat a halted processor as running, and the node's ``halted-cpus``
   does not report it; a wait with KX clear, as a 32-bit
   kernel runs it, halts on every machine family; two processors halted on
-  one word both wake on a store, and a loop that reads 256 words halts and
-  wakes on the last of them; a wait on flash never does; a debug
-  breakpoint at the loop still stops the machine; with the setting off the
-  processor has no idle counters, and a started machine refuses to switch
-  it on or off.
+  one word both wake on a store, a Hub enable of a halted processor ends
+  its park, and a loop that reads 256 words halts and wakes on the last of
+  them; a wait on flash never does; a debug breakpoint at the loop still
+  stops the machine; with the setting off the processor has no idle
+  counters, and a started machine refuses to switch it on or off.
 - ``tests/qtest/sn0-r10k-test.c``: the R10000 secondary capacity a
   reset mode word selects, secondary block sizes, soft-reset state, coherent
   prefetch hints and Status RE logging.
