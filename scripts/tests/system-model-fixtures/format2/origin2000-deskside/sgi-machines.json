@@ -52,7 +52,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true,
           "requires-product": "io6g"
         },
@@ -454,7 +454,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true,
           "requires-product": "io6g"
         },
@@ -856,7 +856,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true,
           "requires-product": "io6g"
         },
@@ -1258,7 +1258,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true,
           "requires-product": "io6g"
         },
@@ -1660,7 +1660,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true,
           "requires-product": "io6g"
         },
@@ -2061,7 +2061,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true,
           "requires-product": "io6g"
         },
@@ -2455,7 +2455,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true,
           "requires-product": "io6g"
         },
@@ -2849,7 +2849,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true,
           "requires-product": "io6g"
         },
@@ -3243,7 +3243,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true,
           "requires-product": "io6g"
         },
@@ -3636,7 +3636,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true,
           "requires-product": "io6g"
         },
@@ -4022,7 +4022,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true,
           "requires-product": "io6g"
         },
@@ -4408,7 +4408,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true,
           "requires-product": "io6g"
         },
@@ -4793,7 +4793,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true,
           "requires-product": "io6g"
         },
@@ -5171,7 +5171,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true,
           "requires-product": "io6g"
         },

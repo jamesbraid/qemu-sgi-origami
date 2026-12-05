@@ -337,8 +337,15 @@ video-sync loop-through), optical audio connectors, a 68-pin SCSI
 connector and two 3.5 mm jacks for the real-time interrupt input and
 output, *established* (:src:`007-3454-005 pp. 7, 26-27, 55, 61`). The
 BNCs are not interrupt paths. The jacks belong to the base board and the
-BNCs to the MediaIO side. The panel table covers only the IO6G, and no
-connector listing of the standard BaseIO panel is cited.
+BNCs to the MediaIO side. The same table lists analog audio: a left and
+right line input, a left and right line output, a microphone input
+jack and a headphone and speaker output jack, *established* for the
+Onyx2 Deskside IO6G panel (:src:`007-3454-005 Table 2-1, p. 27`). No
+reviewed Origin 2000 guide shows an IO6G panel; the Origin 2000 fit
+rests on the same IO6G board in a BaseIO-G Origin 2000 ``hinv -v``,
+*observed* (:src:`nekonomicon-17194 hinv -v`). The panel table covers
+only the IO6G, and no connector listing of the standard BaseIO panel is
+cited.
 
 The base board of a BaseIO-G is assembly ``030-0734-002`` revision N and
 the MediaIO is ``030-0880-003`` revision G in one published

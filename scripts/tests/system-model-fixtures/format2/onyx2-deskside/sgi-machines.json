@@ -50,7 +50,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true
         },
         "tablet": true,
@@ -440,7 +440,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true
         },
         "tablet": true,
@@ -830,7 +830,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true
         },
         "tablet": true,
@@ -1219,7 +1219,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true
         },
         "tablet": true,
@@ -1601,7 +1601,7 @@
       "devices": {
         "audio": {
           "device": "sgi-rad1-audio",
-          "input": false,
+          "input": true,
           "output": true
         },
         "tablet": true,
