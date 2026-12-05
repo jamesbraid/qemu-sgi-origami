@@ -1717,8 +1717,10 @@ guest's copy of each page it stores to, as it read it, and writes back the runs
 of bytes where the kernels' page differs, so a CPU store to other bytes of the
 page while the batch runs stays, as a device's DMA to part of a page would. A
 store to the very bytes a kernel draws is the engine's, as the later write.
-Every run is its own write however many a page has (up to 2048), so no byte a
-kernel left as the batch read it is written. A failure of the device is a
+Every run is its own copy however many a page has (up to 2048), so no byte a
+kernel left as the batch read it is written; where the host lends its RAM the
+runs of one page are copied through one borrow and the page is marked dirty
+once. A failure of the device is a
 device fault (see Device fault below).
 
 A draw into pixels the guest's tables do not back is logged once a batch

@@ -171,6 +171,35 @@ fn spans_are_borrowed_once_and_indexed_after() {
 }
 
 #[test]
+fn runs_of_one_page_are_written_in_one_borrow_and_only_they_are_reported() {
+    let runs = [(0, 2), (100, 101), (3000, 3004)];
+    for span in [1 << 20, 0x800] {
+        let (mut v, lend, seen) = small(1 << 20, Lend::new(1 << 20));
+        v.fill(7);
+        let h = HostRam::over(&mut v, &lend, &seen);
+        let mut w = Windows::sized(span, 4);
+        assert!(w.write_runs(&h, 0x3000, &[9; 4096], &runs));
+        // Runs that start inside an open span and end past it are written, not cut short.
+        assert!(w.write_runs(&h, 0x3000, &[5; 4096], &[(1900, 1910), (2040, 2060)]));
+        w.close(&h);
+        drop(h);
+        let at = |i: usize| v[0x3000 + i];
+        assert_eq!(
+            [at(0), at(1), at(2), at(99), at(100), at(101)],
+            [9, 9, 7, 7, 9, 7]
+        );
+        assert_eq!([at(2999), at(3000), at(3003), at(3004)], [7, 9, 9, 7]);
+        assert_eq!([at(1899), at(1900), at(1909), at(1910)], [7, 5, 5, 7]);
+        assert_eq!([at(2039), at(2040), at(2059), at(2060)], [7, 5, 5, 7]);
+        let s = seen.lock().unwrap();
+        // One span holds the runs of the long case; the short one is written run by run.
+        assert_eq!(s.bus_ops, 0);
+        assert!(span <= 0x800 || s.spans == 1, "{} spans", s.spans);
+        assert_eq!(s.dirty.iter().collect::<Vec<_>>(), [&3]);
+    }
+}
+
+#[test]
 fn an_access_across_the_end_of_a_span_continues_in_the_next() {
     let (mut v, lend, seen) = small(1 << 16, Lend::new(1000));
     let h = HostRam::over(&mut v, &lend, &seen);
