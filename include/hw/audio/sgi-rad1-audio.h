@@ -814,6 +814,8 @@ struct SGIRad1AudioState {
      */
     bool digital_only;
     uint32_t ust_control;
+    /* 0xa4, 0xb0, 0xb4 on the PCI card: stored, no effect. */
+    uint32_t pci_clock[3];
 
     /* Octane's bounded transfer and synthetic UST policy. */
     bool octane;
