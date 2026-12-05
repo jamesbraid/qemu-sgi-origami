@@ -161,16 +161,16 @@ static void heart_onewire_start(SGIHeartState *s, uint64_t command)
 }
 
 /*
- * Each processor's mask selects what reaches that processor. Processor 0
- * gets all five levels; processors 1 to 3 get level 4, the error level,
- * alone. Software arms error bits in each processor's own mask (Linux
- * ip30-irq.c arms CPU 1's own bus-error bit in mask 1), and IRIX 6.5.30
- * arms the HEART exception, bit 63, in the mask of each processor it
- * starts, so an error reaches every processor that armed it. Levels 0 to
- * 3 of processors 1 to 3 have no contract yet and stay unwired.
+ * Mask n drives processor n's five levels, output 5n+level, as the drivers
+ * that arm each CPU's own mask expect; a bit in two masks reaches both.
  */
-static bool heart_level4(SGIHeartState *s, unsigned int processor)
+static bool heart_level(SGIHeartState *s, unsigned int processor,
+                        unsigned int level)
 {
+    static const uint64_t level_mask[HEART_PROCESSOR_LEVELS] = {
+        HEART_LEVEL0_MASK, HEART_LEVEL1_MASK, HEART_LEVEL2_MASK,
+        HEART_LEVEL3_MASK, HEART_LEVEL4_MASK,
+    };
     uint64_t enabled = s->pending & s->mask[processor];
 
     /*
@@ -183,7 +183,7 @@ static bool heart_level4(SGIHeartState *s, unsigned int processor)
     if (!(s->mode & HEART_INTERRUPT_ENABLE) && !s->exception_from_widget) {
         enabled &= ~HEART_EXCEPTION;
     }
-    return enabled & HEART_LEVEL4_MASK;
+    return enabled & level_mask[level];
 }
 
 static void heart_update_irq(SGIHeartState *s)
@@ -195,13 +195,12 @@ static void heart_update_irq(SGIHeartState *s)
                         !!(enabled & HEART_LEVEL0_MASK),
                         !!(enabled & HEART_LEVEL1_MASK),
                         !!(enabled & HEART_LEVEL2_MASK));
-    qemu_set_irq(s->processor[0], !!(enabled & HEART_LEVEL0_MASK));
-    qemu_set_irq(s->processor[1], !!(enabled & HEART_LEVEL1_MASK));
-    qemu_set_irq(s->processor[2], !!(enabled & HEART_LEVEL2_MASK));
-    qemu_set_irq(s->processor[3], !!(enabled & HEART_LEVEL3_MASK));
     for (unsigned int n = 0; n < HEART_PROCESSORS; n++) {
-        qemu_set_irq(s->processor[HEART_PROCESSOR_LEVELS - 1 + n],
-                     heart_level4(s, n));
+        for (unsigned int level = 0; level < HEART_PROCESSOR_LEVELS;
+             level++) {
+            qemu_set_irq(s->processor[HEART_PROCESSOR_LEVELS * n + level],
+                         heart_level(s, n, level));
+        }
     }
 }
 

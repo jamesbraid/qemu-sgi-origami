@@ -19,13 +19,12 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIHeartState, SGI_HEART)
 /* SysBus MMIO indices, in the order heart_init() registers them. */
 #define HEART_MMIO_SDRAM_BASE 3
 /*
- * The "processor" outputs: lines 0 to 4 are processor 0's interrupt
- * levels 0 to 4 (its IP2 to IP6), lines 5 to 7 the level-4 line (IP6) of
- * processors 1 to 3.
+ * The "processor" outputs: line 5n+l is processor n's interrupt level l
+ * (its IP(l+2)).
  */
 #define HEART_PROCESSOR_LEVELS 5
 #define HEART_PROCESSORS 4
-#define HEART_PROCESSOR_LINES (HEART_PROCESSOR_LEVELS + HEART_PROCESSORS - 1)
+#define HEART_PROCESSOR_LINES (HEART_PROCESSOR_LEVELS * HEART_PROCESSORS)
 
 struct SGIHeartState {
     SysBusDevice parent_obj;
