@@ -2,6 +2,8 @@
 //! The 3D path. Its reference arithmetic is on the "3D drawing" page of
 //! docs/system/i386/sgi/rendering-engine.rst.
 
+use std::cell::Cell;
+
 use crate::divide::div_floor;
 use crate::draw::{corner, dest, fault, origin, write_span, Dest};
 use crate::draw::{read_span, surface};
@@ -378,6 +380,8 @@ pub(crate) struct Target<'a> {
     stencil: Option<[u32; 2]>,
     /// The scissor box, first and last pixel of each axis.
     scissor: [i64; 4],
+    /// A fragment got through every test.
+    passed: Cell<bool>,
 }
 
 impl<'a> Target<'a> {
@@ -470,6 +474,7 @@ impl<'a> Target<'a> {
             dither: st.mode & mode::DITHER != 0 && !xfer,
             stencil,
             scissor: [lo.0 + ox, lo.1 + oy, hi.0 + ox, hi.1 + oy].map(i64::from),
+            passed: Cell::new(false),
         })
     }
 
@@ -648,6 +653,7 @@ impl<'a> Target<'a> {
                 return true;
             }
         }
+        self.passed.set(true);
         let Some(d) = &self.colour else { return true };
         let (bpp, at) = (d.depth.bytes(), x * d.depth.bytes() as u32);
         let mut b = [0u8; 4];
@@ -799,21 +805,21 @@ pub(crate) fn scan(
 }
 
 /// Draw a triangle: its three vertices in assembly order, the last the one
-/// that gives a flat colour.
-pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Win; 3]) {
+/// that gives a flat colour. True if a fragment got through every test.
+pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Win; 3]) -> bool {
     #[cfg(feature = "frag-stats")]
     stats::prim(0);
     let [Some(mut v0), Some(mut v1), Some(mut v2)] = tri.map(|w| unpack(&w)) else {
-        return;
+        return false;
     };
     let area = (v1.x - v0.x) * (v2.y - v0.y) - (v1.y - v0.y) * (v2.x - v0.x);
     if area == 0 {
-        return;
+        return false;
     }
     // On the screen, with y down, a triangle runs counter-clockwise when its area is negative.
     let front = (area < 0) == (prim_mode::front_face::get(st.prim) != 0);
     if prim_mode::cull_face::get(st.prim) & if front { 1 } else { 2 } != 0 {
-        return;
+        return false;
     }
     if !front {
         for (v, w) in [&mut v0, &mut v1, &mut v2].into_iter().zip(tri) {
@@ -823,7 +829,7 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
     let (a, b, c) = if area > 0 { (v0, v1, v2) } else { (v0, v2, v1) };
     let area = i128::from(area.abs());
     let Some(target) = Target::new(st, mem, notes, false) else {
-        return;
+        return false;
     };
     let zoff = polygon_offset(st, [a, b, c].map(|v| [v.x, v.y, i64::from(v.z)]));
     let smooth = st.mode & mode::SMOOTH != 0;
@@ -881,6 +887,7 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
     if missed {
         fault(mem);
     }
+    target.passed.get()
 }
 
 /// The pixel a window coordinate falls in: the nearest centre, half up.
@@ -905,13 +912,13 @@ fn line_notes(st: &State, notes: &mut Notes) {
 }
 
 /// A point: the pixel its vertex rounds to.
-pub fn point<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &Win) {
+pub fn point<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &Win) -> bool {
     line_notes(st, notes);
     #[cfg(feature = "frag-stats")]
     stats::prim(2);
-    let Some(v) = unpack(w) else { return };
+    let Some(v) = unpack(w) else { return false };
     let Some(target) = Target::new(st, mem, notes, false) else {
-        return;
+        return false;
     };
     let f = Frag {
         z: v.z,
@@ -924,19 +931,20 @@ pub fn point<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &Win) {
     if !target.pixel(mem, nearest(v.x), nearest(v.y), &f) {
         fault(mem);
     }
+    target.passed.get()
 }
 
 /// A line one pixel wide, both end pixels included, with colour and depth
 /// interpolated along the longer axis. Flat shading takes the last vertex.
-pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[Win; 2]) {
+pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[Win; 2]) -> bool {
     line_notes(st, notes);
     #[cfg(feature = "frag-stats")]
     stats::prim(1);
     let [Some(a), Some(b)] = w.map(|w| unpack(&w)) else {
-        return;
+        return false;
     };
     let Some(target) = Target::new(st, mem, notes, false) else {
-        return;
+        return false;
     };
     let smooth = st.mode & mode::SMOOTH != 0;
     let (x0, y0, x1, y1) = (nearest(a.x), nearest(a.y), nearest(b.x), nearest(b.y));
@@ -992,6 +1000,7 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, w: &[Win; 2])
     if missed {
         fault(mem);
     }
+    target.passed.get()
 }
 
 fn min(v: &[i64]) -> i64 {

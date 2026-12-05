@@ -7,18 +7,18 @@ use super::*;
 
 const H_PORT_B_COLOUR: u32 = 0x18c3_3062;
 const H_DEPTH_BUF: u32 = 0x930a_b020;
-const H_DEPTH_TEST: u32 = 0x936a_e020;
+pub(super) const H_DEPTH_TEST: u32 = 0x936a_e020;
 const H_VIEWPORT: u32 = 0x0362_a0c0;
 const H_FLAGS: u32 = 0x0021_0020;
 const H_MVP: u32 = 0x0041_1200;
 const TRIANGLES: u32 = 3 << 29;
-const TEST: u32 = 1 << 29;
-const WRITE: u32 = 1 << 30;
+pub(super) const TEST: u32 = 1 << 29;
+pub(super) const WRITE: u32 = 1 << 30;
 const OFFSET: u32 = 1 << 28;
 const DISCARD: u32 = 1 << 27;
 const DEPTH: u64 = 0xc0_0000;
 const DEPTH_ID: u32 = 5;
-const FMT_24: u32 = 6 << 29;
+pub(super) const FMT_24: u32 = 6 << 29;
 const FMT_16: u32 = 1 << 29;
 
 fn fx(v: f32) -> u32 {
@@ -26,7 +26,7 @@ fn fx(v: f32) -> u32 {
 }
 
 /// A rig with a depth buffer shaped like the screen, as descriptor 5.
-fn rig() -> Rig {
+pub(super) fn rig() -> Rig {
     let mut r = Rig::new();
     r.set_desc(5, (80 << 21) | (3 << 14) | (1 << 13) | (2 << 10));
     for i in 0..24 {
@@ -40,7 +40,7 @@ fn depth_addr(bytes: u64, x: u64, y: u64) -> usize {
     (DEPTH + tile * 0x10000 + (y % 128) * 512 + bx % 512) as usize
 }
 
-fn put_depth(r: &mut Rig, bytes: u64, x: u64, y: u64, v: u32) {
+pub(super) fn put_depth(r: &mut Rig, bytes: u64, x: u64, y: u64, v: u32) {
     let a = depth_addr(bytes, x, y);
     r.ram.bytes[a..a + bytes as usize].copy_from_slice(&v.to_le_bytes()[..bytes as usize]);
 }
@@ -54,7 +54,7 @@ fn get_depth(r: &Rig, bytes: u64, x: u64, y: u64) -> u32 {
 
 /// A triangle covering pixel (4, 4) with each vertex at `z`: the state, then
 /// the three vertices.
-fn draw(mode: u32, fmt: u32, func: u32, zs: [f32; 3]) -> Vec<u32> {
+pub(super) fn draw(mode: u32, fmt: u32, func: u32, zs: [f32; 3]) -> Vec<u32> {
     draw_in(FMT32, [1.0; 3], mode, fmt, func, zs)
 }
 
@@ -202,11 +202,11 @@ fn a_fragment_the_alpha_test_rejects_writes_neither_depth_nor_colour() {
     assert_eq!((r.get(4, 4, 4), get_depth(&r, 4, 4, 4)), (0, 0xab00_0000));
 }
 
-const STENCIL: u32 = 1 << 31;
+pub(super) const STENCIL: u32 = 1 << 31;
 
 /// The stencil packet's words: reference, read mask, function, the three
 /// operations (stencil fails, depth fails, both pass) and the write mask.
-fn stencil(r: u32, mask: u32, func: u32, ops: [u32; 3], write: u32) -> [u32; 3] {
+pub(super) fn stencil(r: u32, mask: u32, func: u32, ops: [u32; 3], write: u32) -> [u32; 3] {
     let w = r | mask << 8 | func << 16 | ops[0] << 20 | ops[1] << 24 | ops[2] << 28;
     [0x938a_f040, w, write]
 }

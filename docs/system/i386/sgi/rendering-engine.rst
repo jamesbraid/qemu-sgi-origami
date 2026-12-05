@@ -53,8 +53,9 @@ commit. The 3D path also draws on ``software/windows/opengl-triangle-path.md``
 (commit ``7b06314``), ``opengl-depth-stencil-fog.md`` (``aae42e1``),
 ``opengl-swap-points-formats-faces.md`` (``8a82c9b``),
 ``engine-clip-degenerate-and-line-ends.md`` (``ba21e08``),
-``opengl-pixel-transfers.md`` and ``opengl-texture-levels.md`` (``aae42e1``)
-and ``devices/cobalt-graphics/textures.md`` (``ba21e08``); the link word is
+``opengl-pixel-transfers.md`` and ``opengl-texture-levels.md`` (``aae42e1``),
+``opengl-occlusion-instruments.md`` (``d6fa0ad``) and
+``devices/cobalt-graphics/textures.md`` (``ba21e08``); the link word is
 its ``node_link`` word, the pixel-pipe mode word its ``pixel_pipe_flags`` and
 a buffer descriptor its ``tlb_desc``.
 
@@ -148,7 +149,8 @@ header (*inferred*).
 Starting at a position, the model reads the link word. A node whose owner bit
 is clear is not run. Otherwise it runs the packets, clears the owner bit in
 dword 0, which is what the driver waits for, moves to the next position and
-goes on. It stops after a node whose link word asks for an interrupt, setting
+goes on. A node with the sync flag also gets bit 31 of that dword, in the
+same store. It stops after a node whose link word asks for an interrupt, setting
 cause bit 30. That the engine stops there and the miniport or the OpenGL
 driver restarts it is a *software expectation* (four independent readings of
 the drivers' stop handler, restart, kick and chunk count); which cause each
@@ -193,10 +195,15 @@ stop with nothing queued, and Windows 2000 (Quake II) and NT 4.0 (GL test 1)
 stopped with STOP 0xA in the miniport, so the model ignores a doorbell to a
 stopped engine. The sync flag is not a stop: it orders earlier writes before
 the node's result, which the model gives by finishing each node before the
-next (*approximation*; the drivers send it alone only from the occlusion-query
-routines, which neither wait nor restart the ring, and what hardware does with
-it is *unknown*). The readings are in the cobalt repository, commit
-``a984c3f``.
+next (*approximation*), and the retiring node carries the occlusion verdict
+in bit 31 of its first dword (see Occlusion verdict). The occlusion-query
+routines close their nodes with the flag alone and neither wait nor restart
+the ring. So does the miniport's texture-table node once the display driver's
+escape ``0x59`` has armed it, so the flag alone does not mean an occlusion
+query (*established* for the stores, from the user-texture table section of
+``devices/cobalt-graphics/graphics-engine.md`` in the cobalt repository at
+``3725c04``). What hardware does with the flag on either is *unknown*. The
+readings are in the cobalt repository, commit ``a984c3f``.
 
 The work is done before the register write that starts it returns, so a node
 is complete as soon as it is queued. That satisfies the driver's wait for the
@@ -1031,6 +1038,68 @@ and the alpha channel is *unknown* (*approximation*, see the table below).
      - ``a_logic_operation_combines_the_pixels_and_replaces_a_blend``,
        ``the_colour_mask_keeps_the_buffer_bits_it_clears``
 
+Occlusion verdict
+=================
+
+The only occlusion query the OpenGL driver (5.2.4, NT 4.0 and Windows 2000)
+exposes is the instruments extension with its depth-pass instrument. Start
+sends the depth-test word (``0x936ae020``) with bits 28:27 both set, an
+update while the measurement runs sends bit 27 alone, and Stop sends both
+clear; a clear sends both clear too. Stop and Read close the open node with
+the sync flag alone (no interrupt flag, no wait, no restart), and when the
+ring returns to that node, three closes later in a ring of four, the driver
+reads its first dword once and stores bit 31 as 0 or 1 in the
+application's buffer. A poll with nothing retired sends a padding node to
+keep the ring moving. No counter, register or interrupt is read
+(*established* for the driver, from the cobalt repository's
+``software/windows/opengl-occlusion-instruments.md`` at ``d6fa0ad``).
+
+What the engine does is *inferred* from how the driver uses the bits. The
+model keeps one latch. A depth-test word with bit 28 set clears it. A
+fragment that gets through every test of a triangle, line or point while bit
+27 is set sets it; turning bit 27 off does not clear it, so a measurement
+that spans several nodes, depth-word updates and a Stop keeps what it found.
+When a node whose link word has the sync flag retires, the engine stores
+the node's first dword with the owner bit clear and bit 31 equal to the
+latch in one 32-bit store, after the node's own fragments and every earlier
+node's are in memory. The store has to be one: the driver tests bit 0 and
+then reads the dword once, so a bit 31 written after the owner clear would be
+lost (*software expectation*). Bit 31 is also the top bit of the next
+position in the link word; the engine has the next position by then and the
+driver writes a fresh link word before it reuses the node (*inferred*). Nodes
+without the sync flag get the owner clear alone. The latch is part of the
+engine's saved state; a context dump image does not carry it, and a restore
+that replays a depth word with bit 28 set clears it.
+
+A constant bit 31 of 0 satisfies every caller the drivers have, so the
+latch is a fidelity choice, not a requirement. These parts of it are
+*approximation* or *unknown*:
+
+- Which fragments count. The model counts a fragment of a triangle, line or
+  point that passes the scissor and window clip, the alpha test, the stencil
+  test and the depth test, and counts a fragment when the depth test is off.
+  Pixel transfers do not count. Whether the hardware counts after the alpha
+  or stencil tests, whether early rejection counts, and whether the depth
+  test has to be enabled are *unknown* (*approximation*).
+- Whether a bit 28 write clears the latch at the packet or at the node's end,
+  and whether publishing clears it: the model clears it at the packet and
+  does not clear it on publish, so a second Read with no drawing between
+  returns the same bit (*unknown*).
+- Whether the engine writes bit 31 of nodes without the sync flag, or for
+  link flags beyond sync alone, and whether it stores 0 there when no
+  measurement ran (*unknown*). The model stores it on every node with the
+  sync flag, the texture-table node and the display driver's fence nodes
+  (sync with an interrupt flag) among them, where no reader is known.
+- Whether the saved context carries the latch (*unknown*).
+
+Each is settled by a run of an application that uses the extension against
+a known scene on the real board (one fragment that fails only the alpha,
+stencil or scissor test, a second Read, a context switch mid-measurement),
+or by the specification of the depth-pass instrument, which no document held
+gives. The GPU back end reports no per-fragment result, so a triangle drawn
+while bit 27 is set is drawn by the CPU reference in order with the batch's
+triangles (*approximation*; the words stored are the same either way).
+
 3D texturing
 ============
 
@@ -1175,10 +1244,8 @@ window parameters, as one blob the engine writes and reads. Inline, the engine
 never runs between guest accesses; with ``x-gpu`` the shell waits for the
 engine's thread to finish what is queued before it resets, stops the guest or
 saves, so either way a stream never holds a half-run node. The
-stream is version 3: the shell's own layout, with the engine's state version
-(5) beside the blob. The layouts before the engine moved behind the shared
-engine interface (versions 1 and 2) are refused, as is an engine state of an
-older version.
+stream is version 1: the shell's own layout, with the engine's state version
+(6) beside the blob. An engine state of another version is refused.
 
 Where the engine lives
 ======================
@@ -1755,6 +1822,13 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        would lose them
      - *approximation*
      - The specification; a capture of a real switch of an OpenGL context
+   * - Which fragments set the occlusion latch (after the alpha, stencil and
+       scissor tests, with the depth test off, from transfers), when a depth
+       word clears it, whether publishing or a context switch does, and
+       whether nodes without the sync flag carry bit 31
+     - *approximation*, *unknown*
+     - A real board's verdict for a scene of known fragments, with the
+       extension's Read called twice and a context switch between
    * - Whether work runs between guest accesses, and how long it takes
      - *approximation*
      - A measurement on a real machine
@@ -2002,28 +2076,27 @@ chain with the shared small-level rows, and the level of detail for each
 mipmap filter. Pixel transfers have pinning tests for the byte order of host
 types, the matrix rounding and clamp, 16-bit and 32-bit conversion, depth
 words read and written raw, the three-pass RGB draw, the coverage of a copy by
-two triangles and its source rounding. The qtest ``sgi-cobalt-engine-test``
-drives the device with packets in guest memory and checks the buffer, the
-interrupt line, the timed look of a waiting engine, reset and migration, and
-draws one shaded triangle, one lit translucent triangle and the catalogue's
-textured quad through the doorbell: a 64 by 64 host image uploaded as 64
-textured lines, then a fan sampling it. With ``x-gpu=gpu`` it makes the next
-batch fail three ways and checks that the machine stops in ``internal-error``
-with one error line naming the adapter, that nothing later draws, and that a
-reset and ``cont`` stop it again at the first access. A device lost with no
-batch in flight, and a failure while paused, stop it too. A primitive the GPU
-declines is drawn by the CPU with the machine running. With ``x-ram-window`` on,
-it checks that a chain rung tail first is consumed in link order at the head's
-doorbell and drawn in that order, that a stopped engine consumes nothing, that
-a finish node's bit clears only after the draws before it are in memory, that a
-node reused after its bit cleared draws as each body, that reset leaves the
-queue empty and the engine usable, that the pool tiles follow the table (set,
-cleared, set again, moved, resized), that a trace file leaves the window a bus
-access, and that a GPU fault after consumed nodes stops the machine with no
-completion returned. The crate's tests pin the queue's rules without the shell:
-consume before draw, the copy taken before the clear, link order, finish and
-sync, table loads, register order, reset, save and a render side that has
-failed.
+two triangles and its source rounding. The occlusion verdict has pinning tests
+for the bit's place and the single store, a passing fragment of each primitive,
+fragments the alpha test, the scissor, culling, the stencil test or the depth
+test reject, one drawn with the count off or the depth test off, a pixel
+transfer, the latch across a Stop and an update, a depth word that restarts it,
+and the snapshot; on the GPU back end, a scene whose counted triangle sits
+between two the batch draws, and whose held sync node is followed by a node
+that restarts the measurement, must leave the CPU's words. The qtest
+``sgi-cobalt-engine-test`` drives the device with packets in guest memory and
+checks the buffer, the interrupt line, the timed look of a waiting engine,
+reset and migration, and draws one shaded triangle, one lit translucent
+triangle and the catalogue's textured quad through the doorbell: a 64 by 64
+host image uploaded as 64 textured lines, then a fan sampling it. With
+``x-gpu=gpu`` it makes the next batch fail three ways and checks that the
+machine stops in ``internal-error`` with one error line naming the adapter,
+that nothing later draws, and that a reset and ``cont`` stop it again at the
+first access. With ``x-ram-window`` on, it checks the queue's rules through
+the device: link order, the finish node's bit clearing only after the draws
+before it are in memory, the pool tiles following the table, a trace file
+leaving the window a bus access, and a GPU fault after consumed nodes stopping
+the machine with no completion returned.
 
 The GPU back end is accepted on scenes held in
 ``rust/sgi-cobalt/src/tests/gpu_scenes.rs``. A scene is a guest RAM image with

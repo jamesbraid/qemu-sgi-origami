@@ -1807,6 +1807,7 @@ mod fragment;
 pub(crate) mod gpu_scenes;
 mod light;
 mod lines;
+mod occlusion;
 mod raster;
 mod span;
 mod texcache;
