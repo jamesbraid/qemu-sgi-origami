@@ -22,9 +22,6 @@ from .registry import (
     DEVICES, HOSTID_SOURCES, PLANNED_PRODUCTS, clock_record,
     ip53_runtime_profile,
 )
-
-# Exported before a recorded boot of a guest, so they may list none yet.
-_UNCLAIMED_PRODUCTS = ("prism",)
 from .settings import SETTING_DEFINITIONS, offering_settings
 from .system_model import model_variant
 
@@ -1897,6 +1894,7 @@ def _offerings_for(model: dict, topology: dict,
         raise ValueError(
             "ip53-discovery requires an explicit L1 or IOC4 console policy"
         )
+    # A planned product is not exported, so it may wait for a reproduced guest.
     # A topology may author an empty list of its own: it is built and its
     # firmware boots, but no guest has run on it.
     guests = list(harness["supported_guests"])
@@ -1904,7 +1902,7 @@ def _offerings_for(model: dict, topology: dict,
     if no_guest_run:
         guests = []
     if (not guests and not no_guest_run and
-            machine_name not in PLANNED_PRODUCTS + _UNCLAIMED_PRODUCTS):
+            machine_name not in PLANNED_PRODUCTS):
         raise ValueError(
             f"{machine_name} lists no supported guest; a launcher refuses a "
             "guest an offering does not name")

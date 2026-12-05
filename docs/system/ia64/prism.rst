@@ -9,9 +9,19 @@ The Prism is SGI's Itanium 2 visualization system: Altix compute modules on
 NUMAlink with an XG2N graphics module, whose TIO chip carries a TIOCA bridge
 and the graphics boards. The ``prism`` machine builds a test configuration of
 two modules so that the stock SHub 1 PROM can run to the point where it
-discovers the TIO and attaches the TIOCA. No Prism has been booted on any
-model and no guest runs on it. Only the last observed run below reaches the
-PROM's EFI shell prompt, on this model.
+discovers the TIO and attaches the TIOCA. One guest image has been booted
+on it: the T2/Linux live ISO of October 2026, kernel 7.3.0-epic1-SN2-GPU,
+started by ``tools/origami run linux`` with 4 processors on 2 nodes. It
+reached the ``Madison login:`` prompt, and passed the console assertions of
+``tools/origami test boot-repeat``, in two Origami runs,
+``linux-20261205T105451-c78a07`` and ``linux-20261205T123446-aae6fd``
+(in a model run: 34 and about 33 minutes from launch, host load about 150 to
+320). A third run, ``linux-20261205T100202-6d3516``, also reached the prompt
+but failed those assertions, because one pattern did not allow for the colour
+codes inside the welcome banner; the pattern has been fixed since. The image's root
+account has an empty password that its PAM refuses, so no command ran in
+the guest, and no other image has been run. Of the PROM-only runs below,
+only the last reaches the PROM's EFI shell prompt, on this model.
 
 Facts are rated *established*, *observed*, *software expectation*,
 *inferred*, *approximation* or *unknown*, as on the other SGI pages. Every

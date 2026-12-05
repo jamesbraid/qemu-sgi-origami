@@ -64,7 +64,7 @@ layer:
         default_cpu_model: madison-1600-3m
         netboot_adapter: none
         default_topology: prism-power
-        supported_guests: []
+        supported_guests: [linux]
         install_media: []
     buses:
       - id: cable-1-0-2-0

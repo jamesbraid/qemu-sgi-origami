@@ -785,6 +785,8 @@ class PrismCatalogueTests(unittest.TestCase):
         self.assertEqual([a["bus"] for a in offering["scsi-adapters"]],
                          ["scsi.0", "scsi.1"])
         self.assertEqual(len(offering["networks"]), 1)
+        # Added with the launcher run that boots the T2/Linux ISO.
+        self.assertEqual(offering["supported-guests"], ["linux"])
         self.assertEqual([(l["name"], l["node"])
                           for l in offering["serial-lines"]],
                          [("l1", 0), ("l1-node1", 1)])
