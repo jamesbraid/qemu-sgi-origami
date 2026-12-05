@@ -1107,9 +1107,12 @@ The general vector carries the cause bits:
   bit 3 set; the kernel's mask, ``0xf7c``, has it, and it relies on the
   interrupt arriving every retrace (*software expectation*; the 60 Hz rate
   is an *approximation*, below).
-  That a real pipe raises it at every field is *inferred*: the video-sync
-  counter in the OpenGL manual increments on each vertical retrace, and
-  at the field rate on an interlaced monitor (:src:`007-2392-003 p. 288`).
+  That a real pipe raises it at every field of an interlaced format is
+  *inferred*: the video-sync counter in the OpenGL manual increments on
+  each vertical retrace, and at the field rate on an interlaced monitor
+  (:src:`007-2392-003 p. 288`).
+  On head 0 the model raises it once a frame, not a field, for a
+  field-sequential format (head 0's retrace, below), an *approximation*.
   The kernel reads the retrace tag inside this interrupt, compares it with
   each waiting swap's tag as unsigned numbers and retires every swap at or
   below it, several per interrupt (*software expectation*). The retrace is
@@ -1429,12 +1432,23 @@ Each head's retrace follows the timing a format load gave its channel: word
 and words 21 and 22 the total lines and pixels (*software expectation*: the
 display generator's firmware reads them from the host's
 request, :src:`kona e01766393df0 devices/dg/README.md`, "The LoadFormat
-request"). A format with its own rate, interlaced or field-sequential,
-retraces at that rate once per field, and the display generator's video
-interrupt follows it, *inferred* from the sync counter's documented
-per-field count (:src:`kona e01766393df0 devices/dg/README.md`, "Retrace
-sequence"). Until a load gives a line count, which the built-in combination
-and a reset do not, the retrace is 60 Hz, an *approximation*:
+request"). A format with its own rate retraces at that rate once per field
+when it is interlaced, and once per frame when it is field-sequential, each
+field a full picture (*inferred*): the published swap rate of a combined
+format is the field rate for interlaced NTSC and the frame rate for stereo
+and field-sequential colour (:src:`onyx2-ir2-technical-report-1998
+7.13.3.1`, p. 46), and the video sync counter follows the field rate on an
+interlaced monitor (:src:`007-2392-003 p. 288`). That the display
+generator's video interrupt follows the swap rate is itself *inferred*; its
+real behaviour for a field-sequential format is *unknown*. The model applies
+the frame rate to head 0 only, an *approximation*, when the format's total
+lines are at least its fields times the head's height. A head windowed
+smaller than one field of an interlaced format would pass that test and
+retrace once a frame, a known gap. Inferno 6.2.5 loads such a format on
+channel 0, 2,130 lines in two fields (*software expectation*). Every other head and every other format retraces once per
+field (:src:`kona e01766393df0 devices/dg/README.md`, "Retrace sequence").
+Until a load gives a line count, which the built-in combination and a reset
+do not, the retrace is 60 Hz, an *approximation*:
 ``0x1e6`` names a timing-table index the model does not decode. The timing
 is not saved in a snapshot (the next load sends it again), and a new timing
 restarts the retrace phase at the moment the model sees it, an
