@@ -1270,6 +1270,17 @@ static bool dm2_out_format(DM2State *s, SGIVideoFormat *fmt)
     return sgi_video_format_valid(fmt);
 }
 
+/*
+ * Flame's RGB frame is bottom-up: the two starts are its last two lines
+ * (the same rule on both pipes).
+ */
+static bool dm2_bottom_up(DM2State *s, uint32_t start, uint32_t second,
+                          unsigned height, size_t row)
+{
+    return (s->packing == SGI_PACK_444_8 || s->packing == SGI_PACK_444_10) &&
+           height > 2 && start == (height - 2) * row && second == start + row;
+}
+
 /* A completed output slot: unpack its frame, show it, give it to the sink. */
 static void dm2_out_frame(DM2State *s, unsigned slot)
 {
@@ -1287,11 +1298,9 @@ static void dm2_out_frame(DM2State *s, unsigned slot)
         return;
     }
     row = sgi_video_packed_row_bytes(s->packing, fmt.width);
-    /* Flame's RGB frame is bottom-up: the starts are its last two lines. */
-    bottom_up = (s->packing == SGI_PACK_444_8 ||
-                 s->packing == SGI_PACK_444_10) && fmt.height > 2 &&
-                start == (fmt.height - 2) * row &&
-                (s->gif[GIF_IDX(0x800024)] & START_MASK) == start + row;
+    bottom_up = dm2_bottom_up(s, start,
+                              s->gif[GIF_IDX(0x800024)] & START_MASK,
+                              fmt.height, row);
     if (bottom_up) {
         addr = base;
     }
@@ -1337,17 +1346,20 @@ static const SGIHeadOps dm2_scanout_ops = {
 
 /*
  * A completed input slot receives the source's next frame, packed per the
- * packing property, from its first start address. False when the source has
- * lost its signal; a source that is merely behind repeats a frame.
+ * packing property, from its first start address, or from offset 0 and
+ * flipped for a bottom-up RGB buffer. False when the source has lost its
+ * signal; a source that is merely behind repeats a frame.
  */
 static bool dm2_in_frame(DM2State *s, unsigned slot)
 {
     uint32_t base = slot * SLOT_WINDOW;
-    uint32_t addr = base + (s->gif[GIF_IDX(0x800044)] & START_MASK);
+    uint32_t start = s->gif[GIF_IDX(0x800044)] & START_MASK;
+    uint32_t addr = base + start;
     const SGIVideoFrame *f = sgi_video_source_next(s->in_source);
     g_autofree uint8_t *buf = NULL;
     size_t row;
     unsigned rows;
+    bool bottom_up;
 
     if (!f) {
         SGIVideoFormat fmt;
@@ -1355,11 +1367,18 @@ static bool dm2_in_frame(DM2State *s, unsigned slot)
         return sgi_video_source_signal(s->in_source, &fmt);
     }
     row = sgi_video_packed_row_bytes(s->packing, f->fmt.width);
+    bottom_up = dm2_bottom_up(s, start, s->gif[GIF_IDX(0x80004c)] & START_MASK,
+                              f->fmt.height, row);
+    if (bottom_up) {
+        addr = base;
+    }
     rows = MIN(f->fmt.height,
                dm2_mapped_run(s, addr, base + SLOT_WINDOW) / row);
     buf = g_malloc(row * MAX(rows, 1));
     for (unsigned y = 0; y < rows; y++) {
-        sgi_video_pack_row(s->packing, f, y, buf + y * row);
+        sgi_video_pack_row(s->packing, f,
+                           bottom_up ? f->fmt.height - 1 - y : y,
+                           buf + y * row);
     }
     dm2_move(s, addr, buf, row * rows, true);
     return true;
