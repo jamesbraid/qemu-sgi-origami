@@ -107518,6 +107518,188 @@
     },
     {
       "clock": {
+        "default-rtc": "host",
+        "icount-off": true,
+        "icount-shifts": [],
+        "rtc": [
+          "host"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "l1-uart",
+      "consoles": [
+        {
+          "argument": "-serial chardev:l1",
+          "kind": "console",
+          "launcher-name": "l1",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:l1_node1",
+          "kind": "system-controller",
+          "launcher-name": "l1-node1",
+          "node": 1
+        }
+      ],
+      "cpus-per-node": [
+        2,
+        2
+      ],
+      "default-cpu-model": "madison-1600-3m",
+      "default-topology": "prism-power",
+      "devices": {
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        1,
+        1
+      ],
+      "display-name": "Prism",
+      "firmware": {
+        "argument": "-bios",
+        "asset": "assets/firmware/snprom-10.54/shub1snprom.bin",
+        "kind": "snprom",
+        "per-node-flash": true,
+        "sha256": "51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617",
+        "size": 6291456
+      },
+      "hostid-source": "address",
+      "id": "prism-power.2-2",
+      "init-inputs": [
+        {
+          "kind": "altix350-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [],
+      "launch-recipe": "ia64",
+      "machine-options": "prism,topology=prism-power,nodes=2",
+      "memory-per-node-mib": {
+        "accepted": [
+          2048
+        ],
+        "default": 2048
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "none",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "eth0",
+          "kind": "bcm5701-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "default-provenance": "approximated",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "bcm570x",
+          "required": false
+        }
+      ],
+      "nodes": 2,
+      "processor": {
+        "cache-mib": 3,
+        "clock-hz": 1600000000,
+        "id": "madison-1600-3m",
+        "part": "MADISON"
+      },
+      "product": "prism",
+      "prom-dialogue": "efi-shell",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        },
+        {
+          "bus": "scsi.1",
+          "targets": [],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "l1",
+          "kind": "console",
+          "name": "l1",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "l1_node1",
+          "kind": "system-controller",
+          "name": "l1-node1",
+          "node": 1,
+          "serial": 1
+        }
+      ],
+      "setting-groups": [],
+      "settings": [
+        {
+          "name": "l1-type-code",
+          "required": true,
+          "slots": {
+            "keys": [
+              "1"
+            ],
+            "labels": [
+              "XG2N module L1"
+            ],
+            "scope": "board"
+          },
+          "values": [
+            "94",
+            "98",
+            "108"
+          ]
+        }
+      ],
+      "smp": 4,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 8388608
+        },
+        {
+          "initial": "boot-prom",
+          "name": "node1-flash",
+          "read-only": false,
+          "size": 8388608
+        }
+      ],
+      "supported-guests": [],
+      "target": "ia64",
+      "topology": "prism-power"
+    },
+    {
+      "clock": {
         "default-rtc": "vm",
         "icount-off": true,
         "icount-shifts": [
@@ -457340,6 +457522,161 @@
           "name": "cx0-to-ibrick"
         }
       ],
+      "xio-slots": []
+    },
+    {
+      "cables": [
+        {
+          "ends": [
+            {
+              "index": 0,
+              "kind": "node",
+              "port": 0
+            },
+            {
+              "index": 1,
+              "kind": "node",
+              "port": 0
+            }
+          ],
+          "kind": "cable",
+          "name": "cable-1-0-2-0"
+        }
+      ],
+      "console": 0,
+      "controllers": [],
+      "crossbars": [],
+      "description": "SGI Prism, a base module and an XG2N graphics module",
+      "generation": "ia64",
+      "io-boards": [],
+      "junk-uart": -1,
+      "machine-default": true,
+      "modules": [
+        {
+          "controller-index": -1,
+          "id": "m1-compute-module",
+          "initial-module-number": 1,
+          "nodes": [
+            0
+          ],
+          "serial": ""
+        },
+        {
+          "controller-index": -1,
+          "id": "m2-xg2n-module",
+          "initial-module-number": 2,
+          "nodes": [
+            1
+          ],
+          "serial": ""
+        }
+      ],
+      "name": "prism-power",
+      "node-populations": [
+        {
+          "cables": [
+            0
+          ],
+          "grade": "inferred",
+          "nodes": [
+            0,
+            1
+          ],
+          "routers": [],
+          "supported-cpu-populations": [
+            {
+              "cpus-per-node": [
+                2,
+                2
+              ]
+            }
+          ],
+          "xio-slots": []
+        }
+      ],
+      "nodes": [
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m1-shub",
+          "module-index": 0,
+          "slave-role": false,
+          "slot": 0
+        },
+        {
+          "accepted-memory-mib": [
+            2048
+          ],
+          "asic-kind": "shub",
+          "bank-mib": [
+            2048
+          ],
+          "cpu-slots": [
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 3,
+                "clock-hz": 1600000000,
+                "id": "madison-1600-3m",
+                "kind": "MADISON"
+              },
+              "interface": 0,
+              "slot": 1
+            }
+          ],
+          "flash": {
+            "kind": "operator-prom",
+            "size": 6291456
+          },
+          "id": "m2-shub",
+          "module-index": 1,
+          "slave-role": false,
+          "slot": 0
+        }
+      ],
+      "product": "prism",
+      "routers": [],
+      "xio-attachments": [],
       "xio-slots": []
     },
     {

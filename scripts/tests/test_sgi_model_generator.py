@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "c48f148f14e59cda11fa0af1a229d2058fef44eec4e8cb8b6ced1c0def74a1ce"
+    "7372956a393f9931bc405c78b98e32e4b9c5fa919edf599e18bfbfdd48847653"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -242,9 +242,9 @@ class GeneratorTests(unittest.TestCase):
 
     def test_every_authored_model_layer_has_supported_structure(self):
         layers = sorted((INPUTS / "layers").rglob("*.yaml"))
-        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 291)
-        self.assertEqual(len(discover_model_paths(INPUTS)), 86)
-        self.assertEqual(len(layers), 170)
+        self.assertEqual(len(list(INPUTS.rglob("*.yaml"))), 294)
+        self.assertEqual(len(discover_model_paths(INPUTS)), 87)
+        self.assertEqual(len(layers), 172)
 
         for path in layers:
             with self.subTest(path=path.relative_to(INPUTS)):
@@ -1899,6 +1899,7 @@ class FuelTests(unittest.TestCase):
             "altix350": [],
             "magnum": [],
             "altix3000": ["io9-ethernet-first"],
+            "prism": ["l1-type-code"],
         }
         expected["o2plus"] = expected["o2"]
         for row in catalogue["offerings"]:
@@ -1931,7 +1932,7 @@ class FuelTests(unittest.TestCase):
                 want += ["controller-brick-serial",
                          "controller-board-eeprom"]
             if row["product"] not in ("altix330", "altix350", "altix3000",
-                                      "magnum"):
+                                      "magnum", "prism"):
                 want.append("idle-detect")
             with self.subTest(offering=row["id"]):
                 self.assertEqual(names, want)

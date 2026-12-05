@@ -138,6 +138,7 @@ class ExportTests(unittest.TestCase):
         self.assertEqual(targets.pop("altix350"), "ia64")
         self.assertEqual(targets.pop("altix3000"), "ia64")
         self.assertEqual(targets.pop("magnum"), "mips64el")
+        self.assertEqual(targets.pop("prism"), "ia64")
         self.assertEqual(set(targets.values()), {"mips64"})
 
     def test_diagnostic_guests_follow_the_run_commands(self):

@@ -464,6 +464,11 @@ def offering_settings(offering: dict, topology: dict,
         chosen += prid_entries()
     elif product == "altix3000":
         chosen.append(_entry("io9-ethernet-first", default="off"))
+    elif product == "prism":
+        # Entry 1 of the machine's l1-type-code list is the XG2N's.
+        chosen.append(_entry(
+            "l1-type-code", required=True, values=["94", "98", "108"],
+            slots=_slots("board", ["1"], ["XG2N module L1"])))
     elif product in ("o2", "o2plus"):
         chosen += [_entry("password-clear-input", default="0"),
                    _entry("rom-at29c040a-protection", default="disabled"),

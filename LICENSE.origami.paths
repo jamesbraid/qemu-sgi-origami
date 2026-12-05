@@ -1365,6 +1365,9 @@ hw/mips/sgi/models/layers/products/altix350-ring.yaml
 hw/mips/sgi/models/layers/products/altix350-single-plane.yaml
 hw/mips/sgi/models/layers/products/altix3700bx2.yaml
 hw/mips/sgi/models/layers/products/altix4700-iru.yaml
+hw/mips/sgi/models/layers/products/prism-power.yaml
+hw/mips/sgi/models/layers/modules/prism-xg2n.yaml
+hw/mips/sgi/models/prism-power.yaml
 scripts/sgi_model/model_ia64.py
 scripts/tests/test_sgi_machines_embed.py
 scripts/tests/test_sgi_model_ia64.py

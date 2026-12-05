@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Prism test configuration: an Altix 350 base module and an XG2N graphics module.
+configuration_version: 1
+layers:
+- layers/architectures/ia64.yaml
+- layers/assemblies/ip57.yaml
+- layers/products/prism-power.yaml
+module_instances:
+- model: layers/modules/altix350.yaml
+  prefix: m1-
+  parent: system
+- model: layers/modules/prism-xg2n.yaml
+  prefix: m2-
+  parent: system
