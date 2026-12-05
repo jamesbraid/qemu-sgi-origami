@@ -535,13 +535,16 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
         1i32 << texgen_mode::map_height::get(st.tex_param[1]),
     );
     let bias = [f32::from_bits(st.bias[0]), f32::from_bits(st.bias[1])];
+    // A map of 16 texels or less starts at row 32 - 2 * its longer side, as in 3D.
+    let longer = mw.max(mh);
+    let row0 = if longer > 16 { 0 } else { 32 - 2 * longer };
     let texel = |u: f32, v: f32| {
         if xfer {
             ((u + bias[0]).floor() as i32, (v + bias[1]).floor() as i32)
         } else {
             (
                 ((u * mw as f32).floor() as i32).rem_euclid(mw),
-                ((v * mh as f32).floor() as i32).rem_euclid(mh),
+                ((v * mh as f32).floor() as i32).rem_euclid(mh) + row0,
             )
         }
     };

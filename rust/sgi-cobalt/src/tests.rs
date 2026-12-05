@@ -1042,33 +1042,59 @@ fn stretch_picks_the_nearest_texel() {
     }
 }
 
-#[test]
-fn pattern_fill_aligns_to_the_destination() {
+/// Fill a rectangle with a `w` by `h` brush whose texel (x, y) is
+/// `16 y + x + 1`, stored from row `row0` of texture 12, and check every pixel.
+fn pattern_fill(w: u32, h: u32, row0: u64) {
     let mut r = Rig::new();
-    // An 8 by 8 brush in the texture buffer: texel (x, y) is 16 y + x + 1.
-    for y in 0..8u64 {
-        for x in 0..8u64 {
-            r.ram.bytes[TEXTURE as usize + (y * 128 + x) as usize] = (y * 16 + x + 1) as u8;
+    for y in 0..u64::from(h) {
+        for x in 0..u64::from(w) {
+            r.ram.bytes[TEXTURE as usize + ((row0 + y) * 128 + x) as usize] =
+                (y * 16 + x + 1) as u8;
         }
     }
     let mut p = setup(FMT8, mode::TEXTURE);
-    // Texture 12, an 8 by 8 map, coordinates (2x + 1) / 16.
-    p.extend([H_TEX, FMT8 | (12 << 19), 0x33_0000, 0, 0, H_BIAS, 0, 0]);
+    let (wl, hl) = (w.trailing_zeros(), h.trailing_zeros());
+    p.extend([
+        H_TEX,
+        FMT8 | (12 << 19),
+        hl << 20 | wl << 16,
+        0,
+        0,
+        H_BIAS,
+        0,
+        0,
+    ]);
     p.extend([H_PRIM, 0x8000_0000]);
     let (l, t, rr, b) = (13, 21, 22, 25);
     for (x, y) in [(l, t), (rr, t), (rr, b), (l, b)] {
-        let s = (2 * x + 1) as f32 / 16.0;
-        let tt = (2 * y + 1) as f32 / 16.0;
+        let s = (2 * x + 1) as f32 / (2 * w) as f32;
+        let tt = (2 * y + 1) as f32 / (2 * h) as f32;
         p.extend([H_PORT_TEX, f(x), f(y), s.to_bits(), tt.to_bits()]);
     }
     r.run(&p);
     for y in t..b {
         for x in l..rr {
-            let want = ((y & 7) * 16 + (x & 7) + 1) as u32;
-            assert_eq!(r.get(1, x as u64, y as u64), want, "{x},{y}");
+            let want = ((y % h as i32) * 16 + (x % w as i32) + 1) as u8;
+            assert_eq!(r.get(1, x as u64, y as u64), u32::from(want), "{x},{y}");
         }
     }
     assert_eq!(r.get(1, (l - 1) as u64, t as u64), 0);
+}
+
+#[test]
+fn pattern_fill_aligns_to_the_destination() {
+    // An 8 by 8 brush sits at rows 16 to 23, where the driver copies it.
+    pattern_fill(8, 8, 16);
+}
+
+#[test]
+fn a_map_starts_at_the_row_its_longer_side_names() {
+    pattern_fill(4, 4, 24);
+    pattern_fill(8, 4, 16);
+    pattern_fill(4, 8, 16);
+    pattern_fill(16, 16, 0);
+    pattern_fill(8, 32, 0);
+    pattern_fill(32, 8, 0);
 }
 
 #[test]

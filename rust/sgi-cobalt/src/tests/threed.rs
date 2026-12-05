@@ -267,7 +267,7 @@ fn a_triangle_primitive_is_3d_and_a_texture_keeps_a_current_colour_2d() {
     let mut r = Rig::new();
     for y in 0..8u64 {
         for x in 0..8u64 {
-            r.ram.bytes[TEXTURE as usize + (y * 128 + x) as usize] = (y * 16 + x + 1) as u8;
+            r.ram.bytes[TEXTURE as usize + ((16 + y) * 128 + x) as usize] = (y * 16 + x + 1) as u8;
         }
     }
     let mut p = vec![H_CUR_COLOUR_PACKET, 1, 2, 3, 4];
