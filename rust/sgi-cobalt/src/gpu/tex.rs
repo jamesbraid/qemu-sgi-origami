@@ -12,6 +12,7 @@ use crate::pixel::{texel_to_rgba, Depth};
 use crate::rendering_engine::{
     texenv_mode as env, texgen_format as fmt, texgen_lod as lod, texgen_mode as md,
 };
+use crate::texture::border_colour;
 
 /// `TexCfg` in tri.wgsl's `TexState`: the sampler's state with the codes the
 /// CPU rejects already ruled out.
@@ -36,8 +37,6 @@ pub(super) struct TexCfg {
 
 const RGB: u32 = 0;
 const RGBA: u32 = 1;
-const LUMINANCE: u32 = 2;
-const ALPHA: u32 = 3;
 const DECAL: u32 = 1;
 
 /// The codes `Sampler::new` accepts, or None where the CPU logs and draws
@@ -67,12 +66,7 @@ pub(super) fn config(st: &State) -> Option<TexCfg> {
     }
     let top = i64::from(log2[0].max(log2[1]));
     let hi = i64::from(lod::max_level::get(l)).min(top);
-    let c = st.tex_param[3].to_be_bytes();
-    let border = match base {
-        RGB | LUMINANCE => [c[0], c[1], c[2], 255],
-        ALPHA => [0, 0, 0, c[3]],
-        _ => c,
-    };
+    let border = border_colour(st.tex_param[3], wrap, base);
     Some(TexCfg {
         ty,
         bytes: depth.bytes() as u32,

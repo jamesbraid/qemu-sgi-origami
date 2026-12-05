@@ -4,6 +4,7 @@
 
 use super::fragment::dithered;
 use super::*;
+use crate::texture::border_colour;
 
 const H_FLAGS: u32 = 0x0021_0020;
 const H_VIEWPORT: u32 = 0x0362_a0c0;
@@ -424,4 +425,209 @@ fn a_textured_fragment_is_dithered_into_a_15_bit_buffer() {
         moved += u32::from(got != plain);
     }
     assert!(moved > 0, "no texel crossed a step, the test cannot tell");
+}
+
+/// Wrap codes `ws` and `wt` for the axes of the texture words `tex`.
+fn with_wraps(mut tex: [u32; 4], ws: u32, wt: u32) -> [u32; 4] {
+    tex[1] = tex[1] & !(0xf << 24) | wt << 26 | ws << 24;
+    tex
+}
+
+/// Pixel `(px, py)` of `border_triangle(size)` by the manual page's rules:
+/// each axis wraps by its own code, a texel outside under code 1 is the border.
+fn sampled(
+    texel: &dyn Fn(i64, i64) -> u32,
+    size: i64,
+    border: u32,
+    wrap: [u32; 2],
+    linear: bool,
+    (px, py): (i64, i64),
+) -> u32 {
+    let pos = |p: i64| -131072 + p * 32768;
+    let fetch = |x: i64, y: i64| {
+        let w = |i: i64, code| match code {
+            0 => Some(i.rem_euclid(size)),
+            1 => (0..size).contains(&i).then_some(i),
+            _ => Some(i.clamp(0, size - 1)),
+        };
+        let c = match (w(x, wrap[0]), w(y, wrap[1])) {
+            (Some(x), Some(y)) => texel(x, y),
+            _ => border,
+        };
+        c.to_be_bytes().map(u32::from)
+    };
+    let (u, v) = (pos(px), pos(py));
+    if !linear {
+        return u32::from_be_bytes(fetch(u >> 16, v >> 16).map(|c| c as u8));
+    }
+    let (u, v) = (u - 32768, v - 32768);
+    let (fx, fy) = ((u >> 8 & 255) as u32, (v >> 8 & 255) as u32);
+    let mut sum = [0u32; 4];
+    for (i, w) in [
+        (256 - fx) * (256 - fy),
+        fx * (256 - fy),
+        (256 - fx) * fy,
+        fx * fy,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let c = fetch((u >> 16) + (i as i64 & 1), (v >> 16) + (i as i64 >> 1));
+        for (s, c) in sum.iter_mut().zip(c) {
+            *s += w * c;
+        }
+    }
+    u32::from_be_bytes(sum.map(|s| ((s + 32768) >> 16) as u8))
+}
+
+/// The triangle (0, 0), (16, 0), (0, 16) with s and t from -2 to 6 texels of a
+/// `size` square texture, so every pixel's position is exact.
+fn border_triangle(size: f32) -> [[f32; 5]; 3] {
+    let (a, b) = (-2.0 / size, 6.0 / size);
+    [
+        [0.0, 0.0, a, a, 1.0],
+        [16.0, 0.0, b, a, 1.0],
+        [0.0, 16.0, a, b, 1.0],
+    ]
+}
+
+/// Every pixel clear of the triangle's diagonal edge.
+fn inside() -> impl Iterator<Item = (u64, u64)> {
+    (0..15u64).flat_map(|y| (0..15 - y).map(move |x| (x, y)))
+}
+
+#[test]
+fn each_axis_wraps_by_its_own_code_with_the_border_colour_outside() {
+    let border = 0x1122_3344;
+    let texel = |x: i64, y: i64| tex4(x as u32, y as u32);
+    for (ws, wt) in (0..3).flat_map(|s| (0..3).map(move |t| (s, t))) {
+        for linear in [false, true] {
+            let mut r = rig4();
+            let tex = with_wraps(
+                tex_words(linear as u32, linear as u32, 0, 2, 0, border),
+                ws,
+                wt,
+            );
+            draw(&mut r, tex, REPLACE, false, WHITE, border_triangle(4.0));
+            for (x, y) in inside() {
+                let want = sampled(&texel, 4, border, [ws, wt], linear, (x as i64, y as i64));
+                assert_eq!(
+                    r.get(4, x, y),
+                    want,
+                    "wrap {ws},{wt} linear {linear} ({x}, {y})"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn sixteen_bit_texels_clamp_to_the_border_colour_like_wide_ones() {
+    // Type 3 in 16 bits, nibbles widened in order: 0xabcd is 0xaabbccdd.
+    let texels = [[0x1234u16, 0x5678], [0x9abc, 0xdef0]];
+    let texel = |x: i64, y: i64| {
+        let n = u32::from(texels[y as usize][x as usize]);
+        (0..4).fold(0, |a, i| a | (n >> (12 - 4 * i) & 15) * 17 << (24 - 8 * i))
+    };
+    let border = 0x8040_2010;
+    for (ws, wt, linear) in [
+        (1, 1, false),
+        (1, 1, true),
+        (1, 0, false),
+        (0, 1, true),
+        (1, 2, true),
+    ] {
+        let mut r = Rig::new();
+        for (y, row) in texels.iter().enumerate() {
+            for (x, t) in row.iter().enumerate() {
+                let at = (TEXTURE + (28 + y as u64) * 128 + 2 * x as u64) as usize;
+                r.ram.bytes[at..at + 2].copy_from_slice(&t.to_le_bytes());
+            }
+        }
+        let words = tex_words(linear as u32, linear as u32, 0, 1, 0, border);
+        let tex = with_wraps(
+            [3 << 27 | 1 << 25 | 12 << 19, words[1], words[2], words[3]],
+            ws,
+            wt,
+        );
+        draw(&mut r, tex, REPLACE, false, WHITE, border_triangle(2.0));
+        for (x, y) in inside() {
+            let want = sampled(&texel, 2, border, [ws, wt], linear, (x as i64, y as i64));
+            assert_eq!(
+                r.get(4, x, y),
+                want,
+                "wrap {ws},{wt} linear {linear} ({x}, {y})"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_smaller_level_tests_the_border_against_its_own_size() {
+    // Level 1 is 2 by 2: s outside 0 to 1 is the border, not the memory
+    // beyond level 1's width.
+    let mut r = rig4();
+    for (y, x, c) in [(28, 0, 0x1111_11ff), (28, 1, 0x2222_22ff)] {
+        put32(&mut r, TEXTURE, y, x, c);
+    }
+    let tex = [
+        TEX_TYPE4,
+        2 << 29 | 1 << 26 | 1 << 24 | 2 << 20 | 2 << 16,
+        2 << 28 | 3 << 21,
+        0x5566_7788,
+    ];
+    draw(
+        &mut r,
+        tex,
+        REPLACE,
+        false,
+        WHITE,
+        tri([-4.0, 4.0, -4.0], 0.375, [1.0; 3]),
+    );
+    let got: Vec<u32> = (6..12).map(|x| r.get(4, x, 1)).collect();
+    let b = 0x5566_7788;
+    assert_eq!(got, [b, b, 0x1111_11ff, 0x2222_22ff, b, b]);
+}
+
+#[test]
+fn word_four_counts_only_under_a_clamp_to_the_border() {
+    for (wrap, word) in [
+        ([0, 0], 0),
+        ([2, 2], 0xdead_beef),
+        ([0, 2], 0x1122_3344),
+        ([2, 0], 0xffff_ffff),
+    ] {
+        for class in [0, 1, 2, 3, 4, 5] {
+            assert_eq!(
+                border_colour(word, wrap, class),
+                [0; 4],
+                "{wrap:?} class {class}"
+            );
+        }
+    }
+    for wrap in [[1, 1], [1, 0], [0, 1], [1, 2], [2, 1]] {
+        assert_eq!(
+            border_colour(0x1122_3344, wrap, 1),
+            [0x11, 0x22, 0x33, 0x44]
+        );
+        assert_eq!(
+            border_colour(0x1122_3344, wrap, 0),
+            [0x11, 0x22, 0x33, 0xff]
+        );
+        assert_eq!(border_colour(0x1122_3344, wrap, 3), [0, 0, 0, 0x44]);
+    }
+    // Under repeat and clamp to the edge a draw is the same whatever word 4 holds, and silent.
+    for (ws, wt) in [(0, 0), (2, 2), (0, 2), (2, 0)] {
+        let draws: Vec<Vec<u32>> = [0, 0xdead_beef]
+            .into_iter()
+            .map(|word| {
+                let mut r = rig4();
+                let tex = with_wraps(tex_words(1, 1, 0, 2, 0, word), ws, wt);
+                draw(&mut r, tex, REPLACE, false, WHITE, border_triangle(4.0));
+                assert!(r.ram.log.is_empty(), "{:?}", r.ram.log);
+                inside().map(|(x, y)| r.get(4, x, y)).collect()
+            })
+            .collect();
+        assert_eq!(draws[0], draws[1], "wrap {ws},{wt}");
+    }
 }

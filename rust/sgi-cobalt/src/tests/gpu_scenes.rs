@@ -2057,6 +2057,26 @@ fn sampling() -> Vec<Scene> {
             );
         }
     }
+    // One axis repeats, clamps to the border or to the edge while the other does not.
+    let mut m = pin(
+        "pin texture wrap by axis: each pair of codes, nearest and linear, c632bbd4158",
+        FMT32,
+        mode::TEXTURE,
+    );
+    texture4(&mut m);
+    for (i, (ws, wt)) in [(1, 0), (0, 1), (1, 2), (2, 1), (0, 2), (2, 0)]
+        .into_iter()
+        .enumerate()
+    {
+        for filter in 0..2u32 {
+            let mut tex = words(filter, filter, 0, 0);
+            tex[1] = tex[1] & !(0xf << 24) | wt << 26 | ws << 24;
+            let x = (i % 3) as f32 * 20.0 + 2.0;
+            let y = (i / 3) as f32 * 40.0 + filter as f32 * 20.0 + 2.0;
+            let st = [[-0.5, -0.4], [1.5, -0.4], [-0.5, 1.4]];
+            textured(&mut m, tex, REPLACE, x, y, 16.0, st);
+        }
+    }
     // Environment functions on RGBA texels, with a blend colour.
     let mut b = pin(
         "pin texture environments: modulate, decal, blend, replace, add, c632bbd4158",
@@ -2127,7 +2147,7 @@ fn sampling() -> Vec<Scene> {
             [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
         );
     }
-    vec![a.finish(), b.finish(), c.finish(), d.finish()]
+    vec![a.finish(), m.finish(), b.finish(), c.finish(), d.finish()]
 }
 
 /// A transfer's line from pixel (x0, y) to (x1, y), reading texel row t from s0 to s1.

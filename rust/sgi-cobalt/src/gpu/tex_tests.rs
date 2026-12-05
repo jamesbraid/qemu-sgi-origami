@@ -541,7 +541,7 @@ fn the_pinning_scenes_of_textures_match_and_run_in_the_kernel() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 4);
+    assert_eq!(seen, 5);
 }
 
 #[test]
@@ -585,6 +585,30 @@ fn random_full_scenes_match_the_cpu_with_textures_in_the_kernel() {
     );
 }
 
+#[test]
+fn word_four_is_in_the_texture_state_only_under_a_clamp_to_the_border() {
+    let state = |ws: u32, wt: u32, word: u32| {
+        let mut e = Engine::new();
+        e.st.tex_param = [4 << 27 | 2 << 25 | 12 << 19, wt << 26 | ws << 24, 0, word];
+        e.st.tex_env[0] = 1 << 25;
+        tex::config(&e.st).expect("a texture the kernel takes")
+    };
+    for (ws, wt) in [(0, 0), (2, 2), (0, 2), (2, 0)] {
+        assert_eq!(
+            state(ws, wt, 0),
+            state(ws, wt, 0xdead_beef),
+            "wrap {ws},{wt}"
+        );
+    }
+    for (ws, wt) in [(1, 1), (1, 0), (0, 1), (1, 2), (2, 1)] {
+        assert_eq!(
+            state(ws, wt, 0x1122_3344).border,
+            0x1122_3344,
+            "wrap {ws},{wt}"
+        );
+    }
+}
+
 /// Whether the kernel with `from` replaced by `to` stores other words than the CPU on any of `scenes`.
 pub(super) fn caught(a: &Adapter, scenes: &[&Scene], from: &str, to: &str) -> bool {
     let mut gpu = Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to)))
@@ -612,10 +636,12 @@ fn a_changed_sampler_constant_is_caught() {
     );
     let all: Vec<&Scene> = scenes.iter().collect();
     #[rustfmt::skip]
-    let changes: [(&str, &str, &str); 25] = [
+    let changes: [(&str, &str, &str); 27] = [
         ("repeat wrap", "case 0u: { return i & (size - 1); }", "case 0u: { return i & (size - 2); }"),
         ("edge clamp", "default: { return clamp(i, 0, size - 1); }", "default: { return clamp(i, 0, size - 2); }"),
         ("border colour", "return t.border;", "return t.border & 0xfefefefeu;"),
+        ("wrap of s", "let wx = wrap_i(x, sx, t.wrap_s);", "let wx = wrap_i(x, sx, t.wrap_t);"),
+        ("wrap of t", "let wy = wrap_i(y, sy, t.wrap_t);", "let wy = wrap_i(y, sy, t.wrap_s);"),
         ("linear rounding", "(sum + vec4<u32>(32768u))", "(sum + vec4<u32>(32767u))"),
         ("linear rounding, the other side", "(sum + vec4<u32>(32768u))", "(sum + vec4<u32>(32769u))"),
         ("linear weight", "if ox == 1 { wx = fx; }", "if ox == 1 { wx = 255u - fx; }"),

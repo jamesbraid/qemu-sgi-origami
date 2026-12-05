@@ -145,6 +145,16 @@ pub(crate) fn classed(c: [u8; 4], class: u32) -> [u8; 4] {
     }
 }
 
+/// Word 4 as a border colour, classed as a texel is. The driver sends it only
+/// with a clamp to the border; otherwise it is stack garbage and not read.
+pub(crate) fn border_colour(word: u32, wrap: [u32; 2], class: u32) -> [u8; 4] {
+    if wrap.contains(&1) {
+        classed(word.to_be_bytes(), class)
+    } else {
+        [0; 4]
+    }
+}
+
 /// `(a * b + 127) / 255`, the nearest byte of the product.
 fn mul(a: u8, b: u8) -> u8 {
     ((u32::from(a) * u32::from(b) + 127) / 255) as u8
@@ -196,7 +206,7 @@ impl<'a> Sampler<'a> {
             lo: i64::from(lod::min_level::get(l)).min(hi),
             hi,
             frac: lod::lod_frac_size::get(l).min(8),
-            border: classed(st.tex_param[3].to_be_bytes(), class),
+            border: border_colour(st.tex_param[3], wrap, class),
             levels: RefCell::default(),
             backed: Cell::default(),
         })
