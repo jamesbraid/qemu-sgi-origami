@@ -1000,6 +1000,33 @@ static void test_debug_breakpoint_wins(void)
     qtest_quit(qts);
 }
 
+/*
+ * A Hub enable that finds a halted processor runs it with no interrupt, so
+ * nothing ends the park where an interrupt would: the poller must.
+ */
+static void test_running_park_ends(void)
+{
+    QTestState *qts;
+    SgiWait w;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_IDLE, true, false);
+    wait_parked(qts);
+    qtest_writeq(qts, HUB_LOCAL + PI_CPU_ENABLE_A, 0);
+    qtest_writeq(qts, HUB_LOCAL + PI_CPU_ENABLE_A, 1);
+    sgi_wait_start(&w, "the park of a running processor to end");
+    while (parked(qts)) {
+        sgi_wait_pause(&w, 1000);
+    }
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-stale"), >=, 1);
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-store"), ==, 0);
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-interrupt"), ==, 0);
+    g_assert_cmpuint(get_word(qts, DONE), ==, 0);
+    qtest_quit(qts);
+}
+
 /* Two processors park on one word; a store ends both parks. */
 static void test_shared_word_wakes_both(void)
 {
@@ -1318,6 +1345,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-idle-detect/kx-clear-parks", test_kx_clear_parks);
     qtest_add_func("/sgi-idle-detect/counting-loop-refuses",
                    test_counting_loop_refuses);
+    qtest_add_func("/sgi-idle-detect/running-park-ends",
+                   test_running_park_ends);
     qtest_add_func("/sgi-idle-detect/shared-word-wakes-both",
                    test_shared_word_wakes_both);
     qtest_add_func("/sgi-idle-detect/wide-loop-parks-and-wakes",

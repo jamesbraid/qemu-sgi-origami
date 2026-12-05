@@ -73,6 +73,9 @@ struct MIPSIdle {
     uint64_t gen;
     uint64_t park_pc;
     IdleSet *set;           /* RCU */
+    /* The poller's own: the park it last saw run, and for how many passes. */
+    uint64_t stale_gen;
+    unsigned int stale_seen;
 
     /* Read-only QOM counters. */
     uint64_t arms;
@@ -80,6 +83,7 @@ struct MIPSIdle {
     uint64_t refusals;
     uint64_t wakes_interrupt;
     uint64_t wakes_store;
+    uint64_t wakes_stale;
     uint32_t last_reason;
 };
 
@@ -90,6 +94,7 @@ typedef struct IdleWatch {
     uint64_t lanes;
     MIPSIdle *s;
     uint64_t gen;
+    bool stale;
 } IdleWatch;
 
 static struct {
@@ -541,6 +546,29 @@ static bool idle_any_running(void)
     return false;
 }
 
+/*
+ * A halt ended without an exception entry (a Hub enable, a dropped line)
+ * leaves a running processor parked: two sightings in a row end that park.
+ */
+static void idle_find_stale(GArray *wakes)
+{
+    for (guint i = 0; i < idle.all->len; i++) {
+        MIPSIdle *s = g_ptr_array_index(idle.all, i);
+        uint64_t gen = qatomic_read(&s->gen);
+
+        if (!qatomic_read(&s->parked) || qatomic_read(&CPU(s->cpu)->halted)) {
+            s->stale_seen = 0;
+        } else if (s->stale_gen != gen || !s->stale_seen) {
+            s->stale_gen = gen;
+            s->stale_seen = 1;
+        } else {
+            IdleWatch w = { .s = s, .gen = gen, .stale = true };
+
+            g_array_append_val(wakes, w);
+        }
+    }
+}
+
 static void *idle_poller(void *opaque)
 {
     g_autoptr(GArray) wakes = g_array_new(false, false, sizeof(IdleWatch));
@@ -581,6 +609,7 @@ static void *idle_poller(void *opaque)
                     g_array_append_val(wakes, *w);
                 }
             }
+            idle_find_stale(wakes);
         }
         running = idle_any_running();
 
@@ -593,7 +622,11 @@ static void *idle_poller(void *opaque)
 
                 if (w->s->gen == w->gen &&
                     idle_want_wake_locked(w->s, &w->gen)) {
-                    w->s->wakes_store++;
+                    if (w->stale) {
+                        w->s->wakes_stale++;
+                    } else {
+                        w->s->wakes_store++;
+                    }
                     g_array_index(wakes, IdleWatch, kept++) = *w;
                 }
             }
@@ -746,6 +779,8 @@ bool mips_idle_detect_attach(MIPSCPU *cpu, Error **errp)
                                    &s->wakes_interrupt, OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "idle-detect-wakes-store",
                                    &s->wakes_store, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "idle-detect-wakes-stale",
+                                   &s->wakes_stale, OBJ_PROP_FLAG_READ);
     cpu->idle = s;
     return true;
 }
