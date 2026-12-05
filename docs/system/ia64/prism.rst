@@ -401,6 +401,20 @@ at ``0x290`` and ``0x8`` and writes at ``0x20``, ``0x120`` and ``0x200`` to
 ``Shell>`` shows what the PROM needs from this model, not what a real TIO does
 with those registers.
 
+Timer-tick message under host load
+----------------------------------
+
+A Linux guest (the 7.3.0-epic1-SN2 kernel, booted to a shell with 4 CPUs) can
+print ``Oops: timer tick before it's due`` on its console. It is a stale
+tick, not a model fault (in a model run): a timer interrupt that became pending
+while the previous tick was still in service is delivered after the
+end-of-interrupt, though the handler has already armed a newer ``cr.itm``.
+In a 10-minute run on a heavily loaded host 330 of 408,328 accepted timer
+interrupts were stale and the guest printed the line 27 times. With
+``-icount shift=0,sleep=off`` (60 s of guest time) there were none. The
+guest carries on and keeps its jiffies. Prism needs at least 4 CPUs, so
+``-smp 1`` cannot be used to avoid it.
+
 .. _prism-functional:
 
 Functional test
