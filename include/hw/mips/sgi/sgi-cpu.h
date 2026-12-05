@@ -73,10 +73,14 @@ typedef struct SGIIdleDetect {
  */
 void sgi_machine_class_add_idle_detect(ObjectClass *oc, size_t offset);
 
-/*
- * Whether @cs is halted only because idle detection parked it. The guest
- * sees such a processor as one still running its wait loop.
- */
-bool sgi_cpu_idle_parked(CPUState *cs);
+/* Set once a machine opts in; until then no processor is parked. */
+extern bool sgi_idle_detect_on;
+bool sgi_cpu_idle_parked_slow(CPUState *cs);
+
+/* Whether @cs is halted only because idle detection parked it. */
+static inline bool sgi_cpu_idle_parked(CPUState *cs)
+{
+    return unlikely(sgi_idle_detect_on) && sgi_cpu_idle_parked_slow(cs);
+}
 
 #endif /* HW_MIPS_SGI_SGI_CPU_H */

@@ -206,6 +206,7 @@ static void sgi_idle_detect_done(Notifier *n, void *data)
     if (!d->on) {
         return;
     }
+    sgi_idle_detect_on = true;
     CPU_FOREACH(cs) {
         mips_idle_detect_attach(MIPS_CPU(cs), &error_fatal);
     }
@@ -251,7 +252,9 @@ void sgi_machine_class_add_idle_detect(ObjectClass *oc, size_t offset)
         "guest's timing; refused with -icount. Off by default.");
 }
 
-bool sgi_cpu_idle_parked(CPUState *cs)
+bool sgi_idle_detect_on;
+
+bool sgi_cpu_idle_parked_slow(CPUState *cs)
 {
     return mips_idle_detect_parked(MIPS_CPU(cs));
 }
