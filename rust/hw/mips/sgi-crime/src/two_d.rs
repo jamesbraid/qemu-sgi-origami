@@ -9,7 +9,7 @@ use crate::color::WORDS;
 use crate::color_transfer;
 use crate::gl_transfer::{tile, Tile, Tlbs, PLAN_LIMIT, PLAN_PIXEL_BYTES};
 use crate::mte::{
-    reserve, translate_byte, try_push, Note, NoteSink, Outcome, RamPort, OUT_OF_MEMORY,
+    reserve, translate_byte, try_push, Note, NoteSink, Outcome, PageCache, RamPort, OUT_OF_MEMORY,
 };
 use crate::plan::{self, Pixel};
 use crate::render::{
@@ -700,6 +700,18 @@ fn plan_pixels<P: RamPort>(
 }
 
 fn run<P: RamPort + NoteSink>(
+    port: &mut P,
+    tlbs: &Tlbs,
+    p: &[u64; WORDS],
+    start: Option<usize>,
+) -> Result<(), Refused> {
+    if port.ram().is_some() {
+        return run_planned(&mut PageCache::new(port), tlbs, p, start);
+    }
+    run_planned(port, tlbs, p, start)
+}
+
+fn run_planned<P: RamPort + NoteSink>(
     port: &mut P,
     tlbs: &Tlbs,
     p: &[u64; WORDS],

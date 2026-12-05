@@ -152,6 +152,76 @@ pub trait RamPort {
     fn mark(&mut self, _ram: u64, _len: u64) {}
 }
 
+/// A port that remembers where each 4 KiB page it has resolved sits in RAM for one command, since
+/// only a guest access can change the memory map; for a host that serves RAM in place.
+pub struct PageCache<'a, P> {
+    inner: &'a mut P,
+    /// Direct-mapped by page number: the bus page and its identity.
+    entries: [(u64, u64); 16],
+}
+
+impl<'a, P: RamPort> PageCache<'a, P> {
+    pub fn new(inner: &'a mut P) -> Self {
+        Self {
+            inner,
+            entries: [(u64::MAX, 0); 16],
+        }
+    }
+}
+
+impl<P: RamPort> RamPort for PageCache<'_, P> {
+    fn resolve(&mut self, bus: u64, len: u32) -> Option<u64> {
+        let (page, at) = (bus >> 12, bus & 0xfff);
+
+        if len == 0 || u64::from(len) > 0x1000 - at {
+            return self.inner.resolve(bus, len);
+        }
+        let entry = &mut self.entries[(page & 15) as usize];
+
+        if entry.0 != page {
+            match self.inner.resolve(page << 12, 0x1000) {
+                Some(identity) => *entry = (page, identity),
+                None => return self.inner.resolve(bus, len),
+            }
+        }
+        Some(entry.1 + at)
+    }
+
+    fn read(&mut self, bus: u64, data: &mut [u8]) -> bool {
+        self.inner.read(bus, data)
+    }
+
+    fn write(&mut self, bus: u64, data: &[u8]) -> bool {
+        self.inner.write(bus, data)
+    }
+
+    fn runs(&self) -> bool {
+        self.inner.runs()
+    }
+
+    fn read_run(&mut self, bus: u64, data: &mut [u8]) -> bool {
+        self.inner.read_run(bus, data)
+    }
+
+    fn write_run(&mut self, bus: u64, data: &[u8]) -> bool {
+        self.inner.write_run(bus, data)
+    }
+
+    fn ram(&mut self) -> Option<DirectRam> {
+        self.inner.ram()
+    }
+
+    fn mark(&mut self, ram: u64, len: u64) {
+        self.inner.mark(ram, len);
+    }
+}
+
+impl<P: NoteSink> NoteSink for PageCache<'_, P> {
+    fn note(&mut self, note: Note, args: [u64; 3]) {
+        self.inner.note(note, args);
+    }
+}
+
 pub trait NoteSink {
     fn note(&mut self, note: Note, args: [u64; 3]);
 }
@@ -1107,5 +1177,46 @@ mod tests {
 
         assert_eq!([copy, clip], [stop(OUT_OF_MEMORY); 2]);
         assert!(b.writes.is_empty());
+    }
+    #[test]
+    fn the_page_cache_resolves_as_the_host_does_with_fewer_host_calls() {
+        let (mut b, mut reference) = (Board::new(), Board::new());
+        let mut seed = 0x70a6_eca5_u64;
+        // One cache for every query, so hits, collisions between pages that
+        // share a slot, and entries left by earlier queries are all exercised.
+        let mut cache = PageCache::new(&mut b);
+
+        // Ranges inside a page, across pages and across the end of RAM, in
+        // each window.
+        for n in 0..200_000u64 {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407 + n);
+            let window = [0, 0x4000_0000, 0x8000_0000, 0xc000_0000][(seed >> 60) as usize & 3];
+            let bus = window + ((seed >> 20) % (2 << 20));
+            let len = [1, 2, 4, 64, 4096, 4097, 65536][(seed >> 40) as usize % 7];
+
+            assert_eq!(
+                cache.resolve(bus, len),
+                reference.resolve(bus, len),
+                "{bus:#x} {len}"
+            );
+        }
+        // Pages 16 apart share a slot and differ only above the slot bits.
+        for (bus, want) in [
+            (0x1000, 0x1000),
+            (0x11000, 0x11000),
+            (0x1000, 0x1000),
+            (0x21000, 0x21000),
+        ] {
+            assert_eq!(cache.resolve(bus + 5, 1), Some(want + 5));
+        }
+        // A run of queries in one page shares a single host call.
+        let before = cache.inner.resolves;
+
+        for at in 0..4096 {
+            assert_eq!(cache.resolve(0x4000_5000 + at, 1), Some(0x5000 + at));
+        }
+        assert_eq!(cache.inner.resolves - before, 1);
     }
 }
