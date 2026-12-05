@@ -1983,6 +1983,77 @@ static void test_io6g_rad1_input_without_host_input(void)
     g_assert_cmpint(g_unlink(path), ==, 0);
 }
 
+/* A constant stereo 16-bit 44.1 kHz file: left 1000, right -2000. */
+static void rad1_write_wav_input(const char *path, unsigned int frames)
+{
+    g_autofree uint8_t *wav = g_malloc0(44 + frames * 4);
+    unsigned int i;
+
+    memcpy(wav, "RIFF", 4);
+    stl_le_p(wav + 4, 36 + frames * 4);
+    memcpy(wav + 8, "WAVEfmt ", 8);
+    stl_le_p(wav + 16, 16);
+    stw_le_p(wav + 20, 1);
+    stw_le_p(wav + 22, 2);
+    stl_le_p(wav + 24, RAD1_OUT_FREQ);
+    stl_le_p(wav + 28, RAD1_OUT_FREQ * 4);
+    stw_le_p(wav + 32, 4);
+    stw_le_p(wav + 34, 16);
+    memcpy(wav + 36, "data", 4);
+    stl_le_p(wav + 40, frames * 4);
+    for (i = 0; i < frames; i++) {
+        stw_le_p(wav + 44 + i * 4, 1000);
+        stw_le_p(wav + 46 + i * 4, (uint16_t)-2000);
+    }
+    g_assert_true(g_file_set_contents(path, (char *)wav, 44 + frames * 4,
+                                      NULL));
+}
+
+/*
+ * A wav audiodev feeding the analog input: the ring must hold the file's
+ * samples, left word first.
+ */
+static void test_io6g_rad1_input_from_host(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sn0-baseio-rad1-in-XXXXXX", NULL);
+    g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
+    g_autofree char *out = g_build_filename(dir, "out.wav", NULL);
+    g_autofree char *extra = NULL;
+    QTestState *qts;
+    unsigned int i, heard = 0;
+
+    rad1_write_wav_input(in, 44100);
+    extra = g_strdup_printf("-audiodev wav,id=rad1in,path=%s,input-path=%s,"
+                            "in.frequency=%u,in.channels=2,in.format=s16 "
+                            "-global sgi-rad1-audio.audiodev=rad1in",
+                            out, in, RAD1_OUT_FREQ);
+    qts = start_module_with(",baseio-preset=io6g", extra);
+    rad1_prepare_output(qts, 0, 0);
+    rad1_prepare_input(qts);
+    rad1_write(qts, RAD1_REG_SHIFT_LOAD_CLOCK, RAD1_IN_ENABLE_RUN);
+    qtest_clock_step(qts, 30000000);
+    /* A position read brings the input up to the present. */
+    g_assert_cmphex(rad1_read(qts, RAD1_IN_POS_A), !=, 0);
+    rad1_write(qts, RAD1_REG_SHIFT_LOAD_CLOCK, RAD1_IN_ENABLE_IDLE);
+
+    for (i = 0; i < RAD1_OUT_RING_BYTES; i += RAD1_OUT_FRAME_BYTES) {
+        uint32_t l = rad1_ring_read(qts, RAD1_TEST_IN_RAM + i);
+        uint32_t r = rad1_ring_read(qts, RAD1_TEST_IN_RAM + i + 4);
+
+        if (l == (1000u << 8) && r == (uint32_t)(-2000 << 8)) {
+            heard++;
+        } else {
+            g_assert_cmphex(l | r, ==, 0);
+        }
+    }
+    g_assert_cmpuint(heard, >=, 480);
+
+    qtest_quit(qts);
+    g_assert_cmpint(g_unlink(in), ==, 0);
+    g_assert_cmpint(g_unlink(out), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
 /*
  * Digital channels, types 2 to 5, AES3 and ADAT. Each
  * enable is bit 0 of a register whose bring-up value has it clear; each reads
@@ -3522,6 +3593,8 @@ int main(int argc, char **argv)
                    test_io6g_rad1_type0_input_stream);
     qtest_add_func("sn0/baseio/io6g-rad1-input-migration",
                    test_io6g_rad1_input_migration);
+    qtest_add_func("sn0/baseio/io6g-rad1-input-from-host",
+                   test_io6g_rad1_input_from_host);
     qtest_add_func("sn0/baseio/io6g-rad1-input-without-host-input",
                    test_io6g_rad1_input_without_host_input);
     qtest_add_func("sn0/baseio/io6g-rad1-aes-in-stream",
