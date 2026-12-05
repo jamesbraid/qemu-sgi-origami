@@ -75,6 +75,11 @@ impl<M: GuestRam> Memory for Guest<'_, M> {
         self.windows.merge(self.mem, base, was, now)
     }
 
+    fn and32(&mut self, addr: u64, mask: [u8; 4]) -> bool {
+        // A shell with no in-place path has no guest racing it (the replay and test hosts).
+        self.mem.ram_and32(addr, mask).is_ok() || crate::mem::and_by_copy(self, addr, mask)
+    }
+
     fn log(&mut self, _kind: LogKind, msg: &str) {
         log::info!("{msg}");
     }

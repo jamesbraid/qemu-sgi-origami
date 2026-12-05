@@ -50,6 +50,9 @@ impl Memory for Dyn<'_> {
     fn write(&mut self, addr: u64, data: &[u8]) -> bool {
         self.0.write(addr, data)
     }
+    fn and32(&mut self, addr: u64, mask: [u8; 4]) -> bool {
+        self.0.and32(addr, mask)
+    }
     fn log(&mut self, kind: LogKind, msg: &str) {
         self.0.log(kind, msg)
     }

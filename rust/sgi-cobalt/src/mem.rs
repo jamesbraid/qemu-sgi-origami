@@ -60,7 +60,25 @@ pub trait Memory {
     fn lent_written(&mut self, _addr: u64, _len: usize) {}
     /// End the borrows `lend` made.
     fn unlend(&mut self) {}
+    /// AND the aligned word at `addr` with `mask` (bytes in memory order) in one release
+    /// read-modify-write that no guest store can fall into. This default, for memories no
+    /// guest shares, reads and then writes.
+    fn and32(&mut self, addr: u64, mask: [u8; 4]) -> bool {
+        and_by_copy(self, addr, mask)
+    }
     /// Make the pages written so far visible as dirty; the render thread calls it when the
     /// FIFO empties, before anything waiting on the FIFO is told.
     fn flush(&mut self) {}
+}
+
+/// `Memory::and32` as a read then a write: not atomic against a guest.
+pub(crate) fn and_by_copy<M: Memory + ?Sized>(mem: &mut M, addr: u64, mask: [u8; 4]) -> bool {
+    let mut w = [0u8; 4];
+    if !mem.read(addr, &mut w) {
+        return false;
+    }
+    for (b, m) in w.iter_mut().zip(mask) {
+        *b &= m;
+    }
+    mem.write(addr, &w)
 }

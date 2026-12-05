@@ -4,7 +4,7 @@
 
 use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
 
-use sgi_engine::{HostMem, Swap};
+use sgi_engine::{HostMem, Mapped, Swap};
 
 const PAGE: u64 = 4096;
 /// The longest span asked for at once, and how many a call keeps open.
@@ -54,6 +54,15 @@ impl Span {
     /// The shell's handle for the borrow.
     pub fn token(&self) -> usize {
         self.token
+    }
+
+    /// The borrow as the shared memory trait names it.
+    fn mapped(&self) -> Mapped {
+        Mapped {
+            ptr: self.ptr,
+            len: self.len,
+            token: self.token,
+        }
     }
 
     #[inline]
@@ -190,24 +199,30 @@ unsafe fn store_ordered(src: *const u8, dst: *mut u8, n: usize) {
     }
 }
 
-/// Guest RAM the shell can lend as host memory. The defaults lend nothing and
-/// the engine uses the bus path. A borrow is made and returned inside one call
-/// of the engine, so the guest's memory map cannot change under it: the shell's
-/// borrow holds the memory region and the flat view it was made from.
+/// Guest RAM the shell can lend as host memory. The defaults are the shared
+/// `HostMem::ram_map` path; where it lends nothing the engine uses the bus path.
+/// A borrow is made and returned inside one call of the engine, so the guest's
+/// memory map cannot change under it.
 pub trait GuestRam: HostMem {
     /// Borrow up to `len` bytes of writable RAM at bus address `addr`: at least
     /// one byte, and as many as are contiguous in host memory. None for MMIO,
     /// read-only memory and holes.
-    fn map(&self, _addr: u64, _len: usize) -> Option<Span> {
-        None
+    fn map(&self, addr: u64, len: usize) -> Option<Span> {
+        let m = self.ram_map(addr, len)?;
+        // SAFETY: the host lent `m.len` bytes at `m.ptr` until `ram_unmap`.
+        Some(unsafe { Span::new(m.ptr, m.len.min(len), m.token) })
     }
 
     /// Bytes `off..off + len` of the span were written: mark them dirty for
     /// migration and the display, and drop translated code over them.
-    fn dirty(&self, _span: &Span, _off: usize, _len: usize) {}
+    fn dirty(&self, span: &Span, off: usize, len: usize) {
+        self.ram_dirty(&span.mapped(), off, len)
+    }
 
     /// End a borrow.
-    fn unmap(&self, _span: Span) {}
+    fn unmap(&self, span: Span) {
+        self.ram_unmap(span.mapped())
+    }
 
     /// Whether the engine runs on a thread of its own, so the guest sees its stores
     /// while it runs: spans then keep the order of the words a guest polls.

@@ -390,6 +390,14 @@ impl<M: Memory + ?Sized> Memory for Watch<'_, M> {
         Some(n)
     }
 
+    fn and32(&mut self, addr: u64, mask: [u8; 4]) -> bool {
+        match &mut self.cache {
+            CacheRef::Own(c) => c.written(addr, 4),
+            CacheRef::Shared(c) => lock(c).written(addr, 4),
+        }
+        self.mem.and32(addr, mask)
+    }
+
     fn log(&mut self, kind: LogKind, msg: &str) {
         self.mem.log(kind, msg);
     }

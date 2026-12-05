@@ -53,6 +53,8 @@ struct Ram {
     /// A guest that reuses a node the moment it reads its bit clear: the link word's address
     /// and the body it stores at the next 32 bytes.
     reuse: Option<(u64, Vec<u8>)>,
+    /// The addresses the engine ANDed, oldest first.
+    ands: Vec<u64>,
     /// The bytes as a tile pool's workers borrow them, once the rig draws on a pool.
     tile: Option<Arc<tiles::TestRam>>,
 }
@@ -97,6 +99,11 @@ impl Memory for Ram {
 
     fn unlend(&mut self) {
         self.windows.unpin();
+    }
+
+    fn and32(&mut self, addr: u64, mask: [u8; 4]) -> bool {
+        self.ands.push(addr);
+        crate::mem::and_by_copy(self, addr, mask)
     }
 
     fn log(&mut self, kind: LogKind, msg: &str) {
@@ -151,6 +158,7 @@ impl Rig {
                 windows,
                 seen: Arc::default(),
                 reuse: None,
+                ands: Vec::new(),
                 tile: None,
             },
             next_node: 0,
@@ -1380,6 +1388,18 @@ fn an_interrupt_flag_stops_the_engine_after_that_node() {
     r.start(c);
     assert_eq!(r.e.st.colour, 3);
     assert_eq!((r.e.read(CAUSE), r.e.st.parked), (0, 1));
+}
+
+/// The owner bit goes back by one atomic AND, so a guest store to the word cannot be lost.
+#[test]
+fn a_node_goes_back_to_the_driver_by_an_and() {
+    let mut r = Rig::new();
+    let a = r.node(&[H_COLOUR, 1], 0);
+    let b = r.node(&[H_COLOUR, 2], LINK_SYNC);
+    r.start(a);
+    assert!(!r.owned(a) && !r.owned(b));
+    let link = |pos: u32| POOL as u64 + pos as u64 * 32;
+    assert_eq!(r.ram.ands, [link(a), link(b)]);
 }
 
 #[test]
