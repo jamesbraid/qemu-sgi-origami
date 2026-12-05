@@ -6,7 +6,7 @@ Running the Octane and Octane2
 ==============================
 
 The ``octane`` and ``octane2`` machines build one IP30 board with one
-processor (:doc:`ip30`). They boot a stock IP30 :term:`PROM`, given with
+processor, or two with ``-smp 2`` (:doc:`ip30`). They boot a stock IP30 :term:`PROM`, given with
 ``-bios`` or bound as ``node0-flash``. A guest reaches its kernel through
 the PROM, because the machine refuses ``-kernel``.
 
@@ -37,14 +37,17 @@ Inputs and devices
 Start the PROM
 --------------
 
-With the PROM image ``ip30prom.bin``, the console on the terminal and the
-default graphics head fitted but not displayed::
+With the PROM image ``ip30prom.bin`` and the console on the terminal::
 
     qemu-system-mips64 -M octane2 -m 256M -bios ip30prom.bin \
-        -display none -serial stdio -monitor none
+        -vga none -display none -serial stdio -monitor none
+
+``-vga none`` leaves out the default graphics head. With a head fitted the
+PROM chooses the graphics console, so a serial console needs it.
 
 ``-M octane`` starts the Octane the same way, with its own default
-processor and memory.
+processor and memory. ``-smp 2`` on either machine fits a second processor
+(:ref:`sgi-ip30-two-processors`).
 
 Add a disk and a network
 ------------------------
@@ -56,7 +59,7 @@ to QEMU's user-mode network::
     qemu-system-mips64 -M octane2 -m 256M -bios ip30prom.bin \
         -drive if=none,id=d0,file=disk.img,format=raw \
         -device scsi-hd,bus=scsi.0,scsi-id=1,drive=d0 \
-        -nic user -display none -serial stdio -monitor none
+        -nic user -vga none -display none -serial stdio -monitor none
 
 Choose the graphics head
 ------------------------

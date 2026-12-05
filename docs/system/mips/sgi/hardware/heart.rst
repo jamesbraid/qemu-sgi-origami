@@ -79,6 +79,20 @@ Sources
   of the two made an access near that boundary is *inferred*, and a
   loader stage in between is not ruled out.
 - Reads taken on the reference Octane2 (:ref:`sgi-heart-measurements`).
+- Two processors: the chips reverse-engineering repository's notes
+  ``platforms/ip30/dual-processor.md`` at ``78940c07`` and
+  ``devices/heart/README.md`` at ``91fc2593``, cited as "chips". The first
+  note settles fourteen questions about a second processor, numbered G1 to
+  G13 and G15, and each citation gives the number and the note's source tag:
+  PROM (the stock IP30 PROM), K (the IRIX 6.5.30 IP30 kernel), SRC (the
+  public IRIX 6.5.7 source tree, as the note restates it), LNX (Linux), OBSD
+  (OpenBSD). SRC describes IRIX 6.5.7, while the PROM and kernel read here
+  are 4.17 and 6.5.30, so a fact tagged SRC alone is not confirmed in those
+  images. The notes call a program's access at a binary address
+  established; here that is a *software expectation* (:ref:`sgi-ratings`).
+  This page cites OpenBSD at ``2df91d80c104`` throughout; chips cites
+  ``7011342f6a72``, which differs in ``xheart.c`` and ``ip30_machdep.c``
+  only in timecounter, clock-deferral and processor start-up bookkeeping.
 
 .. _sgi-heart-identity:
 
@@ -136,15 +150,17 @@ The machines map HEART's widget registers at physical ``0x18000000``,
 widget 8's small window, directly from the processor rather than
 through a Crossbow loopback.
 
-The model fits one processor. Processor-interface status at ``0x80``
+With one processor fitted, processor-interface status at ``0x80``
 reads ``0x118`` on revision 4 and ``0x8118`` on revision F: bit 4 marks
-processor 0 active, bits 3:0 give widget 8 (Linux names the low nibble
+processor 0 present, bits 3:0 give widget 8 (Linux names the low nibble
 the widget ID) and bit 8 is the bit Linux names big-endian. Revision F
 also sets bit 15, which no public source names. The processor ID
-register at ``0x50000`` reads zero. The reference Octane2, revision F
+register at ``0x50000`` reads the number of the processor making the
+read, zero with one processor. The reference Octane2, revision F
 with one processor, reads status ``0x8118`` and processor ID zero at
 PROM time (:ref:`sgi-heart-octane2-piu`), *established* for that
-revision, and the ``octane2`` model matches it. Every IP30 runs
+revision, and the ``octane2`` model matches it. A second processor adds
+present bits (:ref:`sgi-heart-processors`). Every IP30 runs
 big-endian, so that revision 4 sets bit 8 is *inferred*; the rest of the
 revision 4 word is *unknown*, and the ``octane`` word is an
 *approximation*. The IRIX 6.5.30 kernel takes the low nibble of status as the
@@ -198,9 +214,10 @@ follow Linux ``heart.h``. Every reset value is the model's choice
      - 64
      - ``0``; ``0x0920000000000000`` on revision F
      - read/write
-     - Stored whole. Only bits 0, 1, 13, 15, 19, 20, 21, 23 and 25 change
-       behaviour (:ref:`sgi-heart-interrupts`, :ref:`sgi-heart-ecc`,
-       :ref:`sgi-heart-reset`).
+     - Stored whole. Only bits 0, 1, 13, 15, 19, 20, 21, 23 and 25 and the
+       disable bits 63:60 of fitted processors change behaviour
+       (:ref:`sgi-heart-interrupts`, :ref:`sgi-heart-ecc`,
+       :ref:`sgi-heart-reset`, :ref:`sgi-heart-processors`).
        Revision F resets the request-limit fields 59:57, 56:54 and
        53:51 to 4, *inferred* (:ref:`sgi-heart-octane2-piu`).
    * - ``0x08``, ``0x10``, ``0x18``
@@ -227,7 +244,8 @@ follow Linux ``heart.h``. Every reset value is the model's choice
      - 64
      - ``0x118``; ``0x8118`` on revision F
      - read-only
-     - Constant (:ref:`sgi-heart-identity`).
+     - Fixed by the machine's processor count, not by mode
+       (:ref:`sgi-heart-identity`, :ref:`sgi-heart-processors`).
    * - ``0x88``, ``0x90``, ``0xa8``
      - Bus error address, bus error miscellaneous, processor-interface
        access error
@@ -259,8 +277,8 @@ follow Linux ``heart.h``. Every reset value is the model's choice
      - 64
      - ``0``
      - read/write
-     - Mask 0 drives processor 0's five levels; masks 1-3 drive level 4
-       of processors 1-3.
+     - Mask *n* drives processor *n*'s five levels
+       (:ref:`sgi-heart-interrupts`).
    * - ``0x10020``
      - Set pending
      - 64
@@ -284,7 +302,7 @@ follow Linux ``heart.h``. Every reset value is the model's choice
      - 64
      - ``0``
      - read-only
-     - Pending AND mask 0.
+     - Pending AND the mask of the processor making the read.
    * - ``0x10040``
      - Cause
      - 64
@@ -310,7 +328,8 @@ follow Linux ``heart.h``. Every reset value is the model's choice
      - 64
      - ``0``
      - read-only
-     -
+     - The number of the processor making the read; a read with no
+       processor counts as processor 0.
 
 The widget register window is HEART's face on Crossbow, at physical
 ``0x18000000``. Offsets follow Linux ``xwidget.h`` and OpenBSD
@@ -850,19 +869,18 @@ reference Octane2's PROM menu mask 0 reads ``0x8c0002000000003d``, with
 device bit 2 set beside the model run's bits, masks 1-3 read zero and
 pending holds the timer bit 50 (:ref:`sgi-heart-octane2-interrupts`).
 
-The model drives five outputs to processor 0's IP2-IP6. Each is high
-while some bit of its level is both pending and set in mask 0. Bit 63
-also needs mode bit 13 (interrupt enable, Linux ``HM_INT_EN``) before it
-reaches IP6. A masked bit stays pending; unmasking it raises the line
-again without a new event. Three more outputs carry level 4 (IP6) of
-processors 1-3, each under the same rule with that processor's mask:
-Linux arms its second processor's own bus-error bit, 60, in mask 1, and
-the IRIX 6.5.30 kernel arms bit 63 in the mask of every processor it
-starts, so an error reaches every processor that armed it. Levels 0-3
-of processors 1-3 drive nothing. These output and retention rules are
-each an *approximation* compatible with the drivers; HEART's assertion
-timing, and which processor takes an error several have armed, are
-*unknown*.
+The model drives five outputs for each of the four processors, output
+``5 * n + level`` for processor *n*, which a machine wires to that
+processor's IP(*level* + 2). Each is high while some bit of its level is
+both pending and set in mask *n*. Bit 63 also needs mode bit 13
+(interrupt enable, Linux ``HM_INT_EN``) before it reaches level 4. A
+masked bit stays pending; unmasking it raises the line again without a
+new event. Linux arms its second processor's own bus-error bit, 60, in
+mask 1, and the IRIX 6.5.30 kernel arms bit 63 in the mask of every
+processor it starts, so an error reaches every processor that armed it.
+These output and retention rules are each an *approximation* compatible
+with the drivers; HEART's assertion timing, and which processor takes an
+error several have armed, are *unknown*.
 
 Devices raise interrupts with a :term:`Crosstalk` write to HEART's widget offset
 ``0x80``, the destination OpenBSD and Linux program into the onboard Bridge,
@@ -876,6 +894,201 @@ there with vector below 64 and nothing above bit 8; it sets or clears that
 one pending bit. Anything else fails and logs ``LOG_UNIMP``. This packet
 side is separate from the processor's view of the widget window, where
 offset ``0x80`` is not a register.
+
+.. _sgi-heart-processors:
+
+Two processors
+==============
+
+This section is the contract for an Octane with two processors, numbered 0
+and 1. The register map above and :ref:`sgi-heart-limits` describe the model
+with one. Masks 2 and 3 exist and no third processor is fitted (Linux
+``ip30-smp.c`` at ``db2ddb871435``), a *software expectation*.
+
+Presence and identity:
+
+- During reset HEART determines how many processors there are, and each
+  processor's request, grant and state signals connect to it directly
+  (:src:`octane-technical-report p. 2-16-2-17`), *established*.
+- Status bits 7:4 are one present bit per processor slot, set for each
+  processor found, a *software expectation* (chips G1, PROM
+  :src:`ip30-prom-4.17 0x1fc00878-0x1fc008a0`, K
+  :src:`ip30-kernel-6.5.30 0x20012528-0x20012550`). A set disable bit leaves
+  them set: the PROM reads them again after setting the bits, to choose which
+  processors to start (:src:`ip30-prom-4.17 0x1fc15f58`), a *software
+  expectation*. That
+  they are fixed at reset is *inferred* from the Technical Report page above.
+- The reference Octane2 (revision F, one processor) reads status ``0x8118``
+  with bit 15 set (:ref:`sgi-heart-octane2-piu`), *established* for that
+  board. What bit 15 means, how it behaves with two processors, whether a
+  processor that stops requesting clears its own bit, and any difference
+  between revisions 4 and F with two processors are *unknown*: no program we
+  have examined tests them.
+- Software tells its processors apart by the processor ID register, and no
+  known software uses a per-processor window or alias, a *software
+  expectation* (chips G10, PROM :src:`ip30-prom-4.17 0x1fc00878`, K
+  :src:`ip30-kernel-6.5.30 0x20011334`, LNX, OBSD). Whether hardware has such
+  a window, and whether a Crosstalk request carries the processor number, are
+  *unknown*. The error latches record it (:ref:`sgi-heart-widget-errors`), a
+  *software expectation* (chips G10, K).
+
+Disable bits:
+
+- Mode bit 60 + *n* disables processor *n* (chips G2, PROM
+  :src:`ip30-prom-4.17 0x1fc15f7c`), a *software expectation*. The power-on
+  value 0 is *inferred*: the second processor's poll runs before anything
+  sets a bit.
+- A set bit holds the processor with its state kept, and clearing it
+  resumes it where it stopped, not at the reset vector, *inferred* from the
+  PROM's sequence. The PROM sets the bit on a processor parked inside a
+  polling loop and later clears it to continue that loop with its stack
+  intact, which a reset would not allow (chips G2, G3, SRC). Chips does not
+  say what the hardware does to a held processor: whether HEART stops
+  grants, request acceptance or the clock is *unknown*.
+- Mode bits 59:57 (request limits) with two processors are *unknown*: no
+  program we have examined writes them (chips G15).
+- Mode bit 22 resets the whole system for software's purposes, a *software
+  expectation*: the PROM sets it to reset the machine, and a second processor
+  that times out waiting for the master sets it to reset the master too
+  (chips G13, SRC; the binary holds only the bit 22 store at
+  :src:`ip30-prom-4.17 0x1fc30b6c`). Which units HEART resets is *unknown*,
+  and so are bit 23 and resetting one processor alone.
+
+How the stock PROM starts the second processor (chips G3 and G4, PROM, SRC;
+each fact below says which), each a *software expectation*:
+
+- Both processors run from the reset vector and the lowest present number is
+  master (:src:`ip30-prom-4.17 0x1fc00878-0x1fc008a0`). That both run at once
+  is *inferred*, because the second one's poll runs while the master works;
+  that they leave reset on the same clock edge is *unknown*.
+- The master sets the other disable bits with
+  ``MODE |= ((STATUS & 0xf0) ^ own) << 56``
+  (:src:`ip30-prom-4.17 0x1fc00918-0x1fc00930`) and clears all four before
+  handing over (:src:`ip30-prom-4.17 0x1fc15ed8-0x1fc15eec`). The main
+  firmware then clears each other processor's bit, wakes it, waits up to one
+  second for its started flag and sets the bit again on a timeout
+  (:src:`ip30-prom-4.17 0x1fc15f7c-0x1fc15f94`,
+  :src:`ip30-prom-4.17 0x1fc160e8`). To wake processor *n* is to store
+  bit 46 + *n* to ``0x10020`` and poll pending until that processor clears
+  it (:src:`ip30-prom-4.17 0x1fc156a4-0x1fc156c4`).
+- After the cache diagnostics the master sets the other disable bits again,
+  then clears each present processor's bit before waking it (chips G2, SRC).
+  The reference Octane2's mode word, bits 63:61 set, is consistent with that
+  step on one processor (:ref:`sgi-heart-octane2-piu`).
+- The other processor polls pending (``0x10030``) for its bit 46 + *n*,
+  unmasked and with no timeout, then reads the doubleword at physical
+  ``0x2000``. If it is nonzero the processor clears the bit through
+  ``0x10028`` and jumps to it (:src:`ip30-prom-4.17 0x1fc008a8-0x1fc00914`).
+- The first wake has no timeout, so a processor that never clears the bit
+  stalls the master.
+- Each processor writes its own 128-byte record at physical
+  ``0x600 + 128 * n`` with the magic last (chips G3, SRC; Linux
+  ``ip30-smp.c`` at ``db2ddb871435`` reads records of ``0x80`` bytes from
+  ``0x600`` and takes one whose magic is ``0xbaddeed2``). A parked processor
+  then polls its record's launch word (chips G3, SRC;
+  :ref:`sgi-ip30-two-processors`).
+- The ``bootmaster`` variable's digit can make processor 1 the master (chips
+  G4, SRC). So can the NVRAM CPU-disable word: magic ``0xb21`` in bits 15:4
+  (the PROM compares the word under mask ``0xfff0`` with ``0xb210``,
+  :src:`ip30-prom-4.17 0x1fc15c04`) and one flag per processor in bits 3:0
+  (chips G4 and ``platforms/ip30/reset-byte-order.md`` at ``345a8be6``).
+
+Interrupts:
+
+- HEART drives five levels to every processor, and level *n* drives
+  Cause IP(*n* + 2): level 4 IP6, 3 IP5, 2 IP4, 1 IP3 and 0 IP2. IP7 is the
+  processor's own Count and Compare (chips G5, LNX ``heart.h`` at
+  ``db2ddb871435``, K), a *software expectation*. Mask *n* filters the
+  shared pending word into processor *n*'s pins, a *software expectation*:
+  IRIX arms bits 42 + *n*, 46 + *n*, 59 + *n* and 63 in each mask (chips G5,
+  K :src:`ip30-kernel-6.5.30 0x2003edd4`); Linux arms 63, 51-58, its own
+  bus-error bit and its interprocessor bits (LNX ``ip30-irq.c`` and
+  ``heart.h``).
+- Levels 2 and 4 reach processor 1, a *software expectation*. Levels 0 and 1
+  reaching it is *inferred*: Linux registers levels 0 to 2 for every
+  processor, and the chips note finds no IRIX or PROM code that arms them in
+  processor 1's mask. Level 3 reaching it is *inferred* from symmetry alone.
+- A bit set in two masks reaches both processors, a *software expectation*
+  for the HEART exception, which both processors arm. No known software arms
+  a device vector in two masks, so that case is *unknown*.
+- Masked pending (``0x10038``) is pending ANDed with the reading processor's
+  own mask, *inferred* (chips G6, K :src:`ip30-kernel-6.5.30 0x2003fe98`,
+  SRC): a dispatcher shared by both processors would miss processor 1's
+  interprocessor interrupt otherwise.
+- Processor *n*'s interprocessor interrupt is pending bit 46 + *n* (and, in
+  Linux, 48 + *n* for its call-function interrupt), set through ``0x10020``
+  and cleared through ``0x10028``, and its debug stop is bit 42 + *n*, a
+  *software expectation* (chips G5, LNX, OBSD, K).
+- Which processor a bit 50 compare match interrupts is *unknown* (chips G7).
+  The Owner's Guide describes a recessed NMI button
+  (:src:`007-3435-004 p. 265`), *established*; which HEART signal it drives
+  is *unknown* (chips G8). The PROM and kernel handlers expect NMI on both
+  processors (chips G8, PROM :src:`ip30-prom-4.17 0x1fc003c0`, K
+  :src:`ip30-kernel-6.5.30 0x20011340`) and the master to dump first (chips
+  G8, SRC), a *software expectation*. CP0 Count and Compare belong to each
+  processor (:ref:`sgi-ip30-processors`).
+- Reads of ``0x60000`` discard their value (chips G9, K
+  :src:`ip30-kernel-6.5.30 0x20025090`, SRC) and writes of ``0x40000`` carry
+  Cause then EPC (chips G9, PROM
+  :src:`ip30-prom-4.17 0x1fc00da0-0x1fc00da8`), each a *software
+  expectation*. What either does inside HEART, and whether either orders
+  processors, is *unknown*.
+- IRIX and Linux use the exclusive-on-write coherency attribute on two
+  processors and nothing sets mode bit 14, a *software expectation* (chips
+  G12, SRC, LNX). Under attribute 3, which is noncoherent, a processor's
+  cached copy of shared data can go stale
+  (:ref:`sgi-r10000-cca`, :src:`r10000-users-manual-2.0 p. 53`), a
+  consequence on the processor side that is *established*. What HEART does
+  about it is *unknown*.
+
+What the model does with two processors, each an *approximation*. The
+cases named below run in ``tests/qtest/octane-smp-test.c`` as
+``/octane/smp/multi/NAME`` and ``/octane/smp/single/NAME``, under
+multi-threaded and under round-robin TCG, and in
+``tests/qtest/sgi-heart-test.c`` as ``/heart/NAME``.
+
+- Processor *n* is virtual CPU *n*. Both start at the reset vector at machine
+  reset and run the user's PROM; nothing else launches the second. A reset,
+  from mode bit 23 or ``system_reset``, resets both processors and HEART
+  (``reset-both``). Mode bit 22, which the PROM and a timed-out second
+  processor set to reset the system, is stored and has no effect.
+- Status bits 7:4 hold one present bit for each processor the machine fits,
+  fixed by the machine and unaffected by any disable bit, an *approximation*.
+  Two processors read ``0x138`` on revision 4 (``status``, ``/heart/processors-status``).
+  No test reads ``0x8138`` on revision F, or status with a disable bit set.
+- Mode bit 60 + *n* holds processor *n* of those fitted. A held processor
+  executes nothing, keeps its state, and runs on where it stopped when the
+  bit clears, not from the reset vector. The hold lasts through a stop and
+  continue of the machine. A system reset clears the mode word, which
+  releases the hold, and the processor then starts at the reset vector as
+  after any reset. Bits for processors the machine does not fit are plain
+  storage; with one processor fitted, bit 60 holds that processor.
+  ``disable-holds``, ``release-while-stopped``, ``vcpu-holds``,
+  ``stop-under-holds``, ``migrate-held`` and ``/heart/processor-disable``
+  check these. No test can tell which signal HEART stops (grants, request
+  acceptance or the clock).
+- HEART drives five outputs for every processor, high while a bit of that
+  level is pending and in that processor's mask; bit 63 still needs mode
+  bit 13. Levels 0, 1 and 3 reach processor 1 on inference alone.
+  ``/heart/processor-levels`` checks the model's wiring, not the
+  hardware's. A bit in two masks raises both processors (``ipi-both-masks``).
+- The processor ID register, masked pending and the requester fields use the
+  processor making the access, and an access with none, from a test or DMA,
+  counts as processor 0 (``processor-id``). Masked pending is pending ANDed
+  with the reader's mask (``masked-pending``, run with a different mask on
+  each processor); no known evidence proves that rule. The requester fields
+  are the memory error's bits 44:43 and the widget error latches' processor
+  numbers, ``0x70`` bits 23:22 and ``0x90`` bits 19:18
+  (``requester-fields``).
+- Processor *n*'s interprocessor interrupt is set through ``0x10020`` as bit
+  46 + *n* and cleared through ``0x10028``; mask *n* alone routes it to
+  processor *n*'s IP4 (``ipi``).
+- HEART's counter is one register both processors read. A compare match
+  raises no interrupt, there is no NMI, and ``0x40000`` and ``0x60000`` have
+  no effect between processors (no test).
+- Memory is coherent between the processors whatever the cache attribute, so
+  attributes 3 and 5 behave alike. Real attribute 3 data may go stale (no
+  test).
 
 .. _sgi-heart-timer:
 
@@ -1476,12 +1689,12 @@ reads.
 Model limits
 ============
 
-- One processor. Status and processor ID follow that profile. Masks 1-3 drive
-  only level-4 outputs, which no machine connects, and inter-processor
-  interrupts have no second target.
-- Mode bits other than 0, 1, 13, 15, 19, 20, 21, 23 and 25 are stored with
-  no effect, including the reset, refresh, cached-PROM and processor
-  disable bits Linux names. A 32-bit mode write is dropped with
+- One or two processors (:ref:`sgi-heart-processors`). Status and the
+  processor ID register follow the count the machine fits. HEART serves one
+  to four, and no machine fits more than two.
+- Mode bits other than 0, 1, 13, 15, 19, 20, 21, 23 and 25 and the disable
+  bits 63:60 are stored with no effect, including the reset, refresh and
+  cached-PROM bits Linux names. A 32-bit mode write is dropped with
   ``LOG_UNIMP``, so it cannot set bit 23.
 - The only error source is a request the Crossbow drops: bus-error
   address and miscellaneous words, the processor-interface access error
@@ -1531,8 +1744,10 @@ from 64 MiB to 2 GiB (``/heart/prom-probe/*``). These check the descriptor
 the probe leaves at base ``0x40``; the revision-4 cases for 64 to 512 MiB
 fail under plain modulo mapping. It also covers widget identity, control,
 request timeout, error and diagnostic registers, interrupt packets, pending
-and mask behaviour on all five levels, the level-4 outputs of processors
-1-3 (``/heart/processor-error-lines``), processor status on both revisions,
+and mask behaviour on all five levels, every processor's five outputs
+(``/heart/processor-levels``, ``/heart/processor-error-lines``), processor
+status on both revisions, status with two processors, the disable outputs
+(``/heart/processor-disable``) and the refusal of zero or five processors,
 the revision F mode and compare reset values
 (``/heart/revision-f-reset-words``), the one-wire master
 with and without a part, slot replacement, Crosstalk routing and DMA through
@@ -1571,3 +1786,15 @@ It also covers requests to empty widgets 13 and 14 reaching HEART's report
 stored diagnostic registers on both machines, one-wire timing with the divider
 written, HEART's level 0-2 outputs, and SCSI DMA from a QLogic controller into
 HEART RAM.
+
+``tests/qtest/octane-smp-test.c`` runs hand-assembled ``-bios`` images on
+two processors, under multi-threaded and under round-robin TCG: each
+processor's ID, an interprocessor interrupt for one processor, masked
+pending per reader, a bit in both masks, the requester fields, a reset of
+both, the hold from mode bits 63:60, status, a little-endian restart and
+migration with both processors spinning, and the refusal of a third
+processor. The hold is also checked when the test clears it while the
+machine is stopped, when a processor writes it, when a processor writes it
+in a loop while the machine is stopped and continued, and across a migration
+with the processor held. No test boots a two-processor PROM on the
+``octane2`` machine.
