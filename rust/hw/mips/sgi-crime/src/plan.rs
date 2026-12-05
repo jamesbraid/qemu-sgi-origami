@@ -7,7 +7,7 @@ use std::ffi::{c_char, c_uint, CStr};
 
 use crate::color::{self, Output, WORDS};
 use crate::gl_transfer::{load_pixel, rop, store_pixel};
-use crate::mte::{reserve, CHost, CrimeOutcome, DirectRam, Host, RamPort};
+use crate::mte::{reserve, try_push, CHost, CrimeOutcome, DirectRam, Host, RamPort};
 
 const SOURCE_FAILED: &CStr = c"validated source failed";
 const DESTINATION_FAILED: &CStr = c"validated destination failed";
@@ -53,6 +53,7 @@ fn lane(p: &Pixel, byte: u64, bytes: u32) -> bool {
 }
 
 /// Indices of `pixels` that pass `keep`, in the order of `key`.
+#[cfg(test)]
 fn sorted(pixels: &[Pixel], keep: fn(&Pixel) -> bool, key: fn(&Pixel) -> u64) -> Option<Vec<u32>> {
     let mut order = reserve::<u32>(pixels.len())?;
 
@@ -62,9 +63,157 @@ fn sorted(pixels: &[Pixel], keep: fn(&Pixel) -> bool, key: fn(&Pixel) -> u64) ->
     Some(order)
 }
 
+/// RAM identities from here up are refused: the bitmaps index by page and add
+/// a pixel's width, and no board has RAM this large.
+const BITMAP_LIMIT: u64 = 1 << 56;
+
+/// A set of RAM bytes, kept as 4 KiB bitmaps for the pages a plan touches.
+struct Bytes {
+    /// Open-addressed page number and index into `bits`; `EMPTY` marks a free slot.
+    table: Vec<(u64, u32)>,
+    bits: Vec<[u64; 64]>,
+    /// The page the last lookup found, to skip the probe along a run.
+    last: Option<(u64, usize)>,
+    /// Slots probed, for the test that a plan costs a step or two per page.
+    #[cfg(test)]
+    probes: usize,
+}
+
+const EMPTY: u32 = u32::MAX;
+
+impl Bytes {
+    fn new() -> Option<Self> {
+        let mut table = reserve(64)?;
+
+        table.resize(64, (0, EMPTY));
+        Some(Self {
+            table,
+            bits: reserve(16)?,
+            last: None,
+            #[cfg(test)]
+            probes: 0,
+        })
+    }
+
+    fn start(&self, page: u64) -> usize {
+        (page.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) as usize & (self.table.len() - 1)
+    }
+
+    /// The index of `page`'s bits, if it has any.
+    fn find(&mut self, page: u64) -> Option<usize> {
+        if let Some((_, i)) = self.last.filter(|&(p, _)| p == page) {
+            return Some(i);
+        }
+        let mut at = self.start(page);
+
+        loop {
+            #[cfg(test)]
+            {
+                self.probes += 1;
+            }
+            let (p, i) = self.table[at];
+
+            if i == EMPTY {
+                return None;
+            }
+            if p == page {
+                self.last = Some((page, i as usize));
+                return Some(i as usize);
+            }
+            at = (at + 1) & (self.table.len() - 1);
+        }
+    }
+
+    /// Give `page`, which has none, empty bits; `None` if out of memory.
+    fn add(&mut self, page: u64) -> Option<usize> {
+        if (self.bits.len() + 1) * 2 > self.table.len() {
+            let mut bigger = reserve(2 * self.table.len())?;
+
+            bigger.resize(2 * self.table.len(), (0, EMPTY));
+            let old = std::mem::replace(&mut self.table, bigger);
+
+            for (p, i) in old.into_iter().filter(|&(_, i)| i != EMPTY) {
+                let mut at = self.start(p);
+
+                while self.table[at].1 != EMPTY {
+                    at = (at + 1) & (self.table.len() - 1);
+                }
+                self.table[at] = (p, i);
+            }
+        }
+        let index = self.bits.len();
+        let mut at = self.start(page);
+
+        try_push(&mut self.bits, [0; 64])?;
+        while self.table[at].1 != EMPTY {
+            at = (at + 1) & (self.table.len() - 1);
+        }
+        self.table[at] = (page, index as u32);
+        self.last = Some((page, index));
+        Some(index)
+    }
+
+    fn contains(&mut self, at: u64) -> bool {
+        self.find(at >> 12)
+            .is_some_and(|i| self.bits[i][((at >> 6) & 63) as usize] & (1 << (at & 63)) != 0)
+    }
+
+    /// Set byte `at`; `None` if out of memory, else whether it was set already.
+    fn insert(&mut self, at: u64) -> Option<bool> {
+        let i = match self.find(at >> 12) {
+            Some(i) => i,
+            None => self.add(at >> 12)?,
+        };
+        let (word, bit) = (((at >> 6) & 63) as usize, 1u64 << (at & 63));
+        let seen = self.bits[i][word] & bit != 0;
+
+        self.bits[i][word] |= bit;
+        Some(seen)
+    }
+}
+
+/// `validate`, without sorting: a drawn byte is a bit in a per-page bitmap, so a
+/// second pixel drawing it is found as it is set. `None` for an alias or when
+/// the host is out of memory.
+fn validate_bitmap(pixels: &[Pixel], bytes: u32, check_overlap: bool) -> Option<bool> {
+    let mut drawn = Bytes::new()?;
+    let mut starts = if check_overlap {
+        Some(Bytes::new()?)
+    } else {
+        None
+    };
+
+    for p in pixels.iter().filter(|p| p.mask != 0) {
+        for b in 0..u64::from(bytes) {
+            if lane(p, b, bytes) && drawn.insert(p.destination_id + b)? {
+                return None;
+            }
+        }
+        if let Some(starts) = starts.as_mut() {
+            starts.insert(p.destination_id)?;
+        }
+    }
+    let overlap = starts.as_mut().is_some_and(|starts| {
+        pixels
+            .iter()
+            .filter(|p| p.mask != 0)
+            .any(|p| starts.contains(p.source_id))
+    });
+    Some(overlap)
+}
+
 /// `None` if two drawn bytes land on the same RAM byte, or the host is out of
 /// memory. Otherwise whether a pixel's source byte is a drawn destination.
 pub fn validate(pixels: &[Pixel], bytes: u32, check_overlap: bool) -> Option<bool> {
+    if pixels.iter().any(|p| p.destination_id >= BITMAP_LIMIT) {
+        return None;
+    }
+    validate_bitmap(pixels, bytes, check_overlap)
+}
+
+/// `validate` by sorting the pixels by address; the reference for the bitmap.
+#[cfg(test)]
+fn validate_sorted(pixels: &[Pixel], bytes: u32, check_overlap: bool) -> Option<bool> {
     let mut overlap = false;
 
     if pixels.is_empty() {
@@ -104,9 +253,48 @@ pub fn validate(pixels: &[Pixel], bytes: u32, check_overlap: bool) -> Option<boo
     Some(overlap)
 }
 
+/// `sz_unaliased` with per-page bitmaps instead of two sorts.
+fn sz_unaliased_bitmap(pixels: &[Pixel], bytes: u32) -> Option<bool> {
+    let (mut any, mut written) = (Bytes::new()?, Bytes::new()?);
+
+    for p in pixels {
+        for b in 0..4 {
+            let at = p.sz_identity + b;
+
+            if p.sz_mask != 0 {
+                if any.insert(at)? {
+                    return Some(false);
+                }
+                written.insert(at)?;
+            } else if written.contains(at) {
+                return Some(false);
+            } else {
+                any.insert(at)?;
+            }
+        }
+    }
+    let overlaps = pixels
+        .iter()
+        .filter(|p| p.mask != 0)
+        .any(|p| (0..u64::from(bytes)).any(|b| any.contains(p.destination_id + b)));
+    Some(!overlaps)
+}
+
 /// False if two SZ words, or an SZ word and a drawn colour byte, share RAM,
 /// or the host is out of memory.
 pub fn sz_unaliased(pixels: &[Pixel], bytes: u32) -> bool {
+    if pixels
+        .iter()
+        .any(|p| p.sz_identity >= BITMAP_LIMIT || p.destination_id >= BITMAP_LIMIT)
+    {
+        return false;
+    }
+    sz_unaliased_bitmap(pixels, bytes).unwrap_or(false)
+}
+
+/// `sz_unaliased` by sorting; the reference for the bitmap.
+#[cfg(test)]
+fn sz_unaliased_sorted(pixels: &[Pixel], bytes: u32) -> bool {
     if pixels.is_empty() {
         return true;
     }
@@ -706,6 +894,110 @@ mod tests {
             sz_identity: address,
             sz_mask: mask,
             ..Pixel::default()
+        }
+    }
+
+    /// A plan of random pixels on a few narrow pages, so aliases are common.
+    fn random_plan(rng: &mut u64, copy: bool) -> (Vec<Pixel>, u32) {
+        let mut next = || {
+            *rng = rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let z = (*rng ^ (*rng >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        let bytes = [1u32, 2, 4][(next() % 3) as usize];
+        let spread = [64u64, 300, 5000, 70000][(next() % 4) as usize];
+        let count = 1 + next() % 40;
+        let pixels = (0..count)
+            .map(|_| {
+                let id = next() % spread;
+                let mask_bits = u32::MAX >> (32 - 8 * bytes);
+                let mut mask = if next() % 4 == 0 { 0 } else { mask_bits };
+
+                if bytes > 1 && next() % 3 == 0 {
+                    mask &= next() as u32 | if next() % 2 == 0 { 0xff00_ff00 } else { 0xff };
+                }
+                Pixel {
+                    destination: id,
+                    destination_id: id,
+                    source_id: if copy && next() % 2 == 0 {
+                        next() % spread
+                    } else {
+                        u64::MAX
+                    },
+                    mask,
+                    sz_address: next() % spread,
+                    sz_identity: next() % spread,
+                    sz_mask: if next() % 3 == 0 { 0 } else { u32::MAX },
+                    ..Pixel::default()
+                }
+            })
+            .collect();
+
+        (pixels, bytes)
+    }
+
+    #[test]
+    fn the_bitmap_check_matches_the_sorted_one() {
+        let mut rng = 0x6269_746d_6170;
+        let (mut refused, mut overlapped, mut allowed) = (0, 0, 0);
+
+        for n in 0..300_000 {
+            let (pixels, bytes) = random_plan(&mut rng, n % 2 == 0);
+            let want = validate_sorted(&pixels, bytes, n % 2 == 0);
+
+            assert_eq!(validate(&pixels, bytes, n % 2 == 0), want, "{pixels:?}");
+            assert_eq!(
+                sz_unaliased(&pixels, bytes),
+                sz_unaliased_sorted(&pixels, bytes),
+                "{pixels:?}"
+            );
+            refused += u32::from(want.is_none());
+            overlapped += u32::from(want == Some(true));
+            allowed += u32::from(want == Some(false));
+        }
+        // The plans must reach every verdict, or the comparison is idle.
+        assert!(refused > 1000 && overlapped > 1000 && allowed > 1000);
+    }
+
+    #[test]
+    fn ids_past_the_bitmap_range_are_refused() {
+        let far = 1u64 << 60;
+        let full = u32::MAX;
+
+        assert_eq!(validate(&[at(far, full)], 4, false), None);
+        assert!(!sz_unaliased(&[word(far, full)], 4));
+        // The last identity the bitmaps take is still checked.
+        let last = BITMAP_LIMIT - 8;
+
+        assert_eq!(
+            validate(&[at(last, full), at(last + 4, full)], 4, false),
+            Some(false)
+        );
+        assert_eq!(
+            validate(&[at(last, full), at(last + 2, full)], 4, false),
+            None
+        );
+    }
+
+    /// Pages arriving in any order cost a probe or two each, not a shift of
+    /// everything already held.
+    #[test]
+    fn a_sparse_plan_in_descending_page_order_costs_a_few_probes_a_page() {
+        let n = 20_000u64;
+
+        for descending in [true, false] {
+            let mut set = Bytes::new().unwrap();
+
+            for k in 0..n {
+                let page = if descending { n - k } else { k };
+
+                assert_eq!(set.insert(page * 4096 + 7), Some(false));
+            }
+            for k in 0..n {
+                assert!(set.contains(k * 4096 + 7) || k == 0 && descending);
+            }
+            assert!(set.probes < 8 * 2 * n as usize, "{}", set.probes);
         }
     }
 
