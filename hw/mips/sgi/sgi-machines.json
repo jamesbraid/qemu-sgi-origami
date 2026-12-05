@@ -14101,7 +14101,7 @@
       "default-cpu-model": "R16000",
       "devices": {
         "tablet": false,
-        "usb": false
+        "usb": true
       },
       "dimms-per-node": [
         8
@@ -14396,7 +14396,7 @@
       "default-cpu-model": "R16000",
       "devices": {
         "tablet": false,
-        "usb": false
+        "usb": true
       },
       "dimms-per-node": [
         8
@@ -114205,6 +114205,30 @@
             },
             {
               "intx-pin": "inta",
+              "kind": "nec-ohci",
+              "pci-device": 2,
+              "pci-function": 0,
+              "pic-input": 1,
+              "revision": 67
+            },
+            {
+              "intx-pin": "intb",
+              "kind": "nec-ohci",
+              "pci-device": 2,
+              "pci-function": 1,
+              "pic-input": 5,
+              "revision": 67
+            },
+            {
+              "intx-pin": "intc",
+              "kind": "nec-ehci",
+              "pci-device": 2,
+              "pci-function": 2,
+              "pic-input": 1,
+              "revision": 4
+            },
+            {
+              "intx-pin": "inta",
               "kind": "isp12160",
               "pci-device": 3,
               "pci-function": 0,
@@ -114477,6 +114501,30 @@
               "pic-input": 0,
               "revision": 83,
               "serial-dma-experimental": true
+            },
+            {
+              "intx-pin": "inta",
+              "kind": "nec-ohci",
+              "pci-device": 2,
+              "pci-function": 0,
+              "pic-input": 1,
+              "revision": 67
+            },
+            {
+              "intx-pin": "intb",
+              "kind": "nec-ohci",
+              "pci-device": 2,
+              "pci-function": 1,
+              "pic-input": 5,
+              "revision": 67
+            },
+            {
+              "intx-pin": "intc",
+              "kind": "nec-ehci",
+              "pci-device": 2,
+              "pci-function": 2,
+              "pic-input": 1,
+              "revision": 4
             },
             {
               "intx-pin": "inta",

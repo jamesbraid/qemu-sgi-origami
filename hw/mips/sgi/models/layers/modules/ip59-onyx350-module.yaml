@@ -5,6 +5,11 @@ sources:
   ip59-node-board: "web:irixnet-thread-2263  module 001c01 of the captured system: Part:030-1989-003;Name:IP59_4CPU;Revision:-C, four 1.0 GHz R16000 revision 3.0 with 16 MB secondary cache"
   onyx350-compatibility-proposal: "qemu:docs/system/mips/sgi/ip53.rst#sgi-ip59-profiles  selected Onyx 350 software profile and unresolved physical behavior"
   onyx350-hinv: "web:graphica-onyx350-hinv  SHA-256 a32ede9c66f71ac2de8d06e87c39f1ed39f788c6d226cf32a87a3376015d6aad: public inventory for module 001c01"
+  onyx350-usb-guide: "007-4632-001 printed page 47  the base module's factory PCI boards include a 4-port USB card"
+  onyx350-usb-inventory: "web:nekonomicon-16722294  published Onyx 350 inventory: PCI 1033:0035 twice and 1033:00e0 once, in one group headed PCI slot 2"
+  nec-usb-manual: "web:nec-upd720101-um-4 printed pages 34, 43, 49  the uPD720101's OHCI function 0 and 1 and EHCI function: interrupt pins INTA, INTB and INTC"
+  usb-pic-device-offset: "linux-ip35:9f613a321ea0 arch/mips/pci/pci-sgipic.c lines 51, 53-100, 383-413  the public Linux device-minus-one input convention for INTA"
+  usb-pic-route-rule: "openbsd-sgi:2df91d80c104636deeef8124252ddd5951b55fbf sys/arch/sgi/xbow/xbridge.c lines 206-208, 1280-1285  pins A and C reach the device's own interrupt source, pins B and D device ^ 4"
 layer:
   kind: module
   id: ip59-onyx350-module
@@ -105,13 +110,15 @@ layer:
         kind: board
         hardware_kind: io9
         parent: ip59-board
-        identity: {part: "030-1771-006", notes: "Onyx 350 module 001c01 capture reports revision A; no PCI device-2 population is inferred."}
+        identity: {part: "030-1771-006", notes: "Onyx 350 module 001c01 capture reports revision A; the 4-port USB card is placed at device 2 (approximation)."}
         provenance: observed-hardware
         sources: [onyx350-compatibility-proposal]
         notes: >-
           Selected IO9 board identity from the Onyx 350 module 001c01 capture.
-          Device 2 remains unspecified. IOC4, storage and Ethernet model
-          selection and routes are explicit experiment inputs below.
+          Device 2 carries the 4-port USB card, a placement the inventory does
+          not give (an approximation).
+          IOC4, storage and Ethernet model selection and routes are
+          explicit experiment inputs below.
       - id: pic
         name: PIC
         kind: pci-host-bridge
@@ -165,6 +172,38 @@ layer:
           PCI revision 0 is the selected existing BCM570x model value when
           configured as BCM5701. It is not an observed Onyx 350 card revision.
           No launcher network-adapter mapping is asserted for this port.
+      - id: usb-ohci0
+        name: NEC OHCI function 0 of the 4-port USB card
+        kind: io-controller
+        hardware_kind: nec-ohci
+        datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/nec-usb-hcd.rst]
+        parent: io9
+        identity: {pci_vendor: "0x1033", pci_device: "0x0035", pci_revision: 0x43}
+        provenance: derived
+        sources: [onyx350-usb-guide, onyx350-usb-inventory, nec-usb-manual]
+        notes: >-
+          The card is read to carry a uPD720101 (unknown: the guide prints no
+          part); the revision is that chip's, an approximation for the card.
+          The IO9's PCI slot 2 is a group heading in the inventory and
+          placing the card at device 2 is an approximation.
+      - id: usb-ohci1
+        name: NEC OHCI function 1 of the 4-port USB card
+        kind: io-controller
+        hardware_kind: nec-ohci
+        datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/nec-usb-hcd.rst]
+        parent: io9
+        identity: {pci_vendor: "0x1033", pci_device: "0x0035", pci_revision: 0x43}
+        provenance: derived
+        sources: [onyx350-usb-guide, onyx350-usb-inventory, nec-usb-manual]
+      - id: usb-ehci
+        name: NEC EHCI function of the 4-port USB card
+        kind: io-controller
+        hardware_kind: nec-ehci
+        datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/nec-usb-hcd.rst]
+        parent: io9
+        identity: {pci_vendor: "0x1033", pci_device: "0x00e0", pci_revision: 0x04}
+        provenance: derived
+        sources: [onyx350-usb-guide, onyx350-usb-inventory, nec-usb-manual]
       - id: ds1744
         name: DS1744-compatible timekeeper
         kind: rtc
@@ -229,6 +268,9 @@ layer:
       - {component: bedrock, bus: numalink, role: master, provenance: vendor-document, sources: [onyx350-compatibility-proposal]}
       - {component: link-connector, bus: numalink, role: endpoint, provenance: vendor-document, sources: [onyx350-compatibility-proposal]}
       - {component: pic, bus: io9-bus, role: bridge-downstream, pci_head: 0, provenance: derived, sources: [onyx350-compatibility-proposal]}
-      - {component: ioc4, bus: io9-bus, role: endpoint, pci_device: 1, pci_function: 0, intx_pin: inta, pic_input: 0, provenance: derived, sources: ["onyx350-compatibility-proposal", "linux-ip35:9f613a321ea0 arch/mips/pci/pci-sgipic.c lines 51, 53-100, 383-413", "openbsd-sgi:2df91d80c104636deeef8124252ddd5951b55fbf sys/arch/sgi/xbow/xbridge.c lines 1220-1290, 1367-1417"], notes: "The INTA-only experiment applies the public Linux device-minus-one input convention. Physical IO9 routing is unmeasured."}
-      - {component: scsi, bus: io9-bus, role: endpoint, pci_device: 3, pci_function: 0, intx_pin: inta, pic_input: 2, provenance: derived, sources: ["onyx350-compatibility-proposal", "linux-ip35:9f613a321ea0 arch/mips/pci/pci-sgipic.c lines 51, 53-100, 383-413", "openbsd-sgi:2df91d80c104636deeef8124252ddd5951b55fbf sys/arch/sgi/xbow/xbridge.c lines 1220-1290, 1367-1417"], notes: "The INTA-only experiment applies the public Linux device-minus-one input convention. Physical IO9 routing is unmeasured."}
-      - {component: ethernet, bus: io9-bus, role: endpoint, pci_device: 4, pci_function: 0, intx_pin: inta, pic_input: 3, provenance: derived, sources: ["onyx350-compatibility-proposal", "linux-ip35:9f613a321ea0 arch/mips/pci/pci-sgipic.c lines 51, 53-100, 383-413", "openbsd-sgi:2df91d80c104636deeef8124252ddd5951b55fbf sys/arch/sgi/xbow/xbridge.c lines 1220-1290, 1367-1417"], notes: "The INTA-only experiment applies the public Linux device-minus-one input convention. Physical IO9 routing is unmeasured."}
+      - {component: ioc4, bus: io9-bus, role: endpoint, pci_device: 1, pci_function: 0, intx_pin: inta, pic_input: 0, provenance: derived, sources: ["onyx350-compatibility-proposal", "linux-ip35:9f613a321ea0 arch/mips/pci/pci-sgipic.c lines 51, 53-100, 383-413", "openbsd-sgi:2df91d80c104636deeef8124252ddd5951b55fbf sys/arch/sgi/xbow/xbridge.c lines 1220-1290, 1367-1417"], notes: "INTA applies the public Linux device-minus-one input convention. Physical IO9 routing is unmeasured."}
+      - {component: scsi, bus: io9-bus, role: endpoint, pci_device: 3, pci_function: 0, intx_pin: inta, pic_input: 2, provenance: derived, sources: ["onyx350-compatibility-proposal", "linux-ip35:9f613a321ea0 arch/mips/pci/pci-sgipic.c lines 51, 53-100, 383-413", "openbsd-sgi:2df91d80c104636deeef8124252ddd5951b55fbf sys/arch/sgi/xbow/xbridge.c lines 1220-1290, 1367-1417"], notes: "INTA applies the public Linux device-minus-one input convention. Physical IO9 routing is unmeasured."}
+      - {component: ethernet, bus: io9-bus, role: endpoint, pci_device: 4, pci_function: 0, intx_pin: inta, pic_input: 3, provenance: derived, sources: ["onyx350-compatibility-proposal", "linux-ip35:9f613a321ea0 arch/mips/pci/pci-sgipic.c lines 51, 53-100, 383-413", "openbsd-sgi:2df91d80c104636deeef8124252ddd5951b55fbf sys/arch/sgi/xbow/xbridge.c lines 1220-1290, 1367-1417"], notes: "INTA applies the public Linux device-minus-one input convention. Physical IO9 routing is unmeasured."}
+      - {component: usb-ohci0, bus: io9-bus, role: endpoint, pci_device: 2, pci_function: 0, intx_pin: inta, pic_input: 1, provenance: derived, sources: [onyx350-usb-inventory, nec-usb-manual, usb-pic-device-offset, usb-pic-route-rule], notes: "INTA of device 2 reaches input 1 by the device-minus-one rule. Board wiring is inferred for INTA and INTC."}
+      - {component: usb-ohci1, bus: io9-bus, role: endpoint, pci_device: 2, pci_function: 1, intx_pin: intb, pic_input: 5, provenance: derived, sources: [onyx350-usb-inventory, nec-usb-manual, usb-pic-device-offset, usb-pic-route-rule], notes: "INTB of device 2 reaches input 5 by the model's rule, an approximation; the wiring of INTB and INTD is unknown."}
+      - {component: usb-ehci, bus: io9-bus, role: endpoint, pci_device: 2, pci_function: 2, intx_pin: intc, pic_input: 1, provenance: derived, sources: [onyx350-usb-inventory, nec-usb-manual, usb-pic-device-offset, usb-pic-route-rule], notes: "INTC shares input 1 with INTA, so the two lines are OR-ed there."}
