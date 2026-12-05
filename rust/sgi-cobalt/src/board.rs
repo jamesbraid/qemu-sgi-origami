@@ -19,7 +19,7 @@ use crate::span::{GuestRam, Windows};
 
 const MAGIC: u32 = 0x5442_4f43;
 /// Version of the saved state; the shell's migration stream carries it.
-pub const STATE_VERSION: u32 = 5;
+pub const STATE_VERSION: u32 = 6;
 
 /// How often a parked engine looks at its node again, in virtual ns.
 pub const POLL_NS: u64 = 100_000;

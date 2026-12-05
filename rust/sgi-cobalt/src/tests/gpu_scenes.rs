@@ -1238,6 +1238,43 @@ fn depth_functions() -> Scene {
     s.finish()
 }
 
+/// The node's link word with the sync flag set.
+fn with_sync(mut scene: Scene) -> Scene {
+    let mut w = [0u8; 4];
+    scene.memory.read(POOL, &mut w);
+    let link = u32::from_le_bytes(w) | 4;
+    scene.memory.write(POOL, &link.to_le_bytes());
+    scene
+}
+
+/// A second owned node at the first one's next position.
+fn then_node(mut scene: Scene, packets: &[u32]) -> Scene {
+    let at = POOL + u64::from(NEXT_POS) * 32;
+    let units = (packets.len() * 4).div_ceil(32) as u32;
+    let link = LINK_OWNED | units << 3 | (NEXT_POS + 128) << 12;
+    scene.memory.write(at, &link.to_le_bytes());
+    let data: Vec<u8> = packets.iter().flat_map(|w| w.to_le_bytes()).collect();
+    scene.memory.write(at + 0x20, &data);
+    scene
+}
+
+fn occlusion() -> Scene {
+    // A counted triangle is the CPU's, since a batch reports no passing fragment; a later node
+    // restarts the measurement while the sync node still waits for the GPU's triangles.
+    let mut s = pin(
+        "pin occlusion verdict on a held sync node among GPU triangles, tests/occlusion.rs",
+        FMT32,
+        mode::DEPTH_TEST | mode::DEPTH_WRITE,
+    );
+    s.depth(FMT_DEPTH24, 7);
+    s.triangle(0, corner(4.0, 4.0, 8.0, 0.5, TINT));
+    s.put(H_DEPTH_TEST, &[7 << 29 | 3 << 27]);
+    s.triangle(0, corner(20.0, 4.0, 8.0, 0.5, TINT));
+    s.put(H_DEPTH_TEST, &[7 << 29]);
+    s.triangle(0, corner(36.0, 4.0, 8.0, 0.5, TINT));
+    then_node(with_sync(s.finish()), &[H_DEPTH_TEST, 7 << 29 | 2 << 27])
+}
+
 fn polygon_offset() -> Vec<Scene> {
     // A red triangle writes depth 0.4; a green one under a polygon offset, sloping from 0.30 to
     // 0.37, then wins (LESS) only where the offset leaves it nearer. Cases are cells of a grid.
@@ -2399,6 +2436,7 @@ pub fn pinning_scenes() -> Vec<Scene> {
     let mut out = vec![top_left(), snapping()];
     out.extend(depth_codes());
     out.push(depth_functions());
+    out.push(occlusion());
     out.extend(polygon_offset());
     out.extend([
         origin_clip(),
@@ -2548,6 +2586,18 @@ mod tests {
                 gpu: 1
             }]
         );
+    }
+
+    #[test]
+    fn the_occlusion_scene_sets_bit_31_of_its_sync_node() {
+        let scene = pinning_scenes()
+            .into_iter()
+            .find(|s| s.meta.contains("occlusion verdict"))
+            .unwrap();
+        let mut out = run_cpu(&scene);
+        let mut w = [0u8; 4];
+        out.read(POOL, &mut w);
+        assert_eq!(u32::from_le_bytes(w) >> 31, 1);
     }
 
     #[test]

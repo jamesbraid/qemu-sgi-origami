@@ -10,7 +10,7 @@ use crate::fifo::{Entry, Fifo};
 use crate::light;
 use crate::mem::{LogKind, Memory};
 use crate::regs::*;
-use crate::rendering_engine::{link_word, prim_mode};
+use crate::rendering_engine::{depth_test, link_word, prim_mode};
 use crate::surface::{self, unit_offset, Desc, Surface};
 use crate::texcache::{TexCache, Watch};
 use crate::xfer;
@@ -137,11 +137,14 @@ pub struct State {
     pub k3: u32,
     /// 1 while the engine waits at a node that is not yet owned.
     pub parked: u32,
+    /// The occlusion latch: 1 once a fragment has passed the tests while the depth word's
+    /// enable bit was on, until a depth word with the init bit clears it.
+    pub occlusion: u32,
 }
 
 /// Words a snapshot takes.
 pub const STATE_WORDS: usize =
-    TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 65 + 56 + 107 + 9 + 22 + 4 + 9 + 1 + 2;
+    TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 65 + 56 + 107 + 9 + 22 + 4 + 9 + 1 + 2 + 1;
 
 impl State {
     fn new() -> State {
@@ -203,7 +206,18 @@ impl State {
             n3: 0,
             k3: 0,
             parked: 0,
+            occlusion: 0,
         }
+    }
+
+    /// Whether the depth word has the occlusion count on.
+    pub(crate) fn counting(&self) -> bool {
+        depth_test::en_occlusion_test::get(self.depth_test) != 0
+    }
+
+    /// A primitive drew; the latch sets if a fragment passed while counting.
+    fn note_passed(&mut self, hit: bool) {
+        self.occlusion |= u32::from(hit && self.counting());
     }
 
     fn scalars(&mut self) -> Vec<&mut u32> {
@@ -238,6 +252,7 @@ impl State {
             &mut self.fog_colour,
             &mut self.cmask,
             &mut self.parked,
+            &mut self.occlusion,
         ];
         v.extend(self.mvp.iter_mut());
         v.extend(self.nmat.iter_mut());
@@ -304,7 +319,7 @@ pub struct Engine {
     pub gpu: Option<Box<crate::gpu::Gpu3d>>,
     /// Nodes run but not yet handed back, while a batch holds their pixels.
     #[cfg(feature = "gpu")]
-    held: Vec<u64>,
+    held: Vec<(u64, Option<bool>)>,
     /// The copy of the pool's translation `share_map` handed out.
     map: Option<Arc<RwLock<PoolMap>>>,
     /// Decoded texture levels, lent to the call that is running.
@@ -456,6 +471,7 @@ impl Engine {
         for w in self.st.scalars() {
             *w = get();
         }
+        self.st.occlusion = u32::from(self.st.occlusion != 0);
         self.publish_map(None);
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu.as_mut() {
@@ -720,26 +736,42 @@ impl Engine {
     }
 
     /// Hand a finished node back to the driver: the engine clears the owner
-    /// bit of the link word in dword 0, which every driver waits on and
-    /// nothing else.
-    fn release<M: Memory>(&self, mem: &mut M, base: u64) {
+    /// bit of the link word in dword 0, which every driver waits on, and for
+    /// a sync node sets bit 31 to `verdict` in the same store.
+    fn release<M: Memory>(&self, mem: &mut M, base: u64, verdict: Option<bool>) {
         // The guest rewrites a node once it reads the bit clear: the copy is done before it.
         std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
         let mut w = [0u8; 4];
         if self.pool_read(mem, base + NODE_LINK_OFFSET, &mut w) && w[0] & 1 != 0 {
-            w[0] &= !1;
-            self.pool_write(mem, base + NODE_LINK_OFFSET, &w);
+            let mut link = le32(&w) & !1;
+            if let Some(hit) = verdict {
+                link = link & !(1 << 31) | u32::from(hit) << 31;
+            }
+            self.pool_write(mem, base + NODE_LINK_OFFSET, &link.to_le_bytes());
         }
     }
 
+    /// Bit 31 of a sync node's first dword when it retires: the occlusion
+    /// latch, taken after the node's own fragments. Other nodes get none.
+    fn sync_verdict(&self, link: u32) -> Option<bool> {
+        if link_word::sync::get(link) == 0 {
+            return None;
+        }
+        // With a FIFO the render side's engine holds the latch; the walk has drained it.
+        Some(match &self.fifo {
+            Some(f) => f.with_render(|r| r.st.occlusion != 0),
+            None => self.st.occlusion != 0,
+        })
+    }
+
     /// Hand a node back now, or once the batch that draws its pixels has run.
-    fn release_or_hold<M: Memory>(&mut self, mem: &mut M, base: u64) {
+    fn release_or_hold<M: Memory>(&mut self, mem: &mut M, base: u64, verdict: Option<bool>) {
         #[cfg(feature = "gpu")]
         if self.gpu.as_ref().is_some_and(|g| g.is_open()) {
-            self.held.push(base);
+            self.held.push((base, verdict));
             return;
         }
-        self.release(mem, base);
+        self.release(mem, base, verdict);
     }
 
     /// Draw a 3D triangle: in a batch when the GPU takes it, else on the CPU.
@@ -751,7 +783,8 @@ impl Engine {
     ) {
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu.as_mut() {
-            if g.triangle(&self.st, mem, t) {
+            // A batch reports no passing fragment, so a counted triangle is the CPU's.
+            if !self.st.counting() && g.triangle(&self.st, mem, t) {
                 draw3d::ignored(&self.st, notes);
                 return;
             }
@@ -761,7 +794,8 @@ impl Engine {
                 return;
             }
         }
-        draw3d::triangle(&self.st, mem, notes, t);
+        let hit = draw3d::triangle(&self.st, mem, notes, t);
+        self.st.note_passed(hit);
     }
 
     /// Walk the nodes from the current position until one is not owned or
@@ -934,7 +968,8 @@ impl Engine {
                     if self.gpu_faulted() {
                         return;
                     }
-                    self.release_or_hold(mem, base);
+                    let verdict = self.sync_verdict(link);
+                    self.release_or_hold(mem, base, verdict);
                 }
                 Some(f) => {
                     self.apply_tables(mem, &words);
@@ -949,12 +984,13 @@ impl Engine {
                     if link & (LINK_INTERRUPT | LINK_SYNC) != 0 && !f.drain(mem) {
                         return;
                     }
-                    self.release(mem, base);
+                    let verdict = self.sync_verdict(link);
+                    self.release(mem, base, verdict);
                 }
             }
             self.st.exec_pos = link_word::next::get(link);
             // Sync only orders earlier writes, which the drain above or the walk's own
-            // execution has finished; it is not a stop.
+            // execution has finished, and carries the occlusion verdict; it is not a stop.
             if link & LINK_INTERRUPT != 0 {
                 self.gpu_settle(mem);
                 self.st.cause |= CAUSE_PACKET;
@@ -1086,7 +1122,12 @@ impl Engine {
             addr::COLOUR_MASK => s.cmask = p.first().copied().unwrap_or(0),
             addr::STENCIL => p1(&mut s.stencil),
             addr::DEPTH_BUF => s.depth_fmt = p.first().copied().unwrap_or(0),
-            addr::DEPTH_TEST => s.depth_test = p.first().copied().unwrap_or(0),
+            addr::DEPTH_TEST => {
+                s.depth_test = p.first().copied().unwrap_or(0);
+                if depth_test::init_occlusion_test::get(s.depth_test) != 0 {
+                    s.occlusion = 0;
+                }
+            }
             addr::POLY_OFFSET => p1(&mut s.poly_offset),
             addr::MODE => s.mode = p.first().copied().unwrap_or(0),
             addr::SCISSOR => p1(&mut s.scissor),
@@ -1325,13 +1366,17 @@ impl Engine {
                     self.draw_triangle(mem, &mut notes, &t);
                 }
             }
-            prim::POINT => draw3d::point(s, mem, &mut notes, &w),
+            prim::POINT => {
+                let hit = draw3d::point(s, mem, &mut notes, &w);
+                s.note_passed(hit);
+            }
             prim::LINE | prim::LINE_STRIP => {
                 if n == 0 {
                     s.v3[0] = w;
                     s.n3 = 1;
                 } else {
-                    draw3d::line(s, mem, &mut notes, &[s.v3[0], w]);
+                    let hit = draw3d::line(s, mem, &mut notes, &[s.v3[0], w]);
+                    s.note_passed(hit);
                     // A strip goes on from here, a list of lines starts afresh.
                     (s.v3[0], s.n3) = (w, u32::from(ty == prim::LINE_STRIP));
                 }
@@ -1502,14 +1547,14 @@ impl Engine {
     /// Run the batch, then hand back the nodes it kept.
     pub(crate) fn gpu_settle<M: Memory>(&mut self, mem: &mut M) {
         if self.gpu_sync(mem) {
-            for base in std::mem::take(&mut self.held) {
-                self.release(mem, base);
+            for (base, verdict) in std::mem::take(&mut self.held) {
+                self.release(mem, base, verdict);
             }
         }
     }
 
     fn gpu_settle_if_held<M: Memory>(&mut self, mem: &mut M, base: u64) {
-        if self.held.contains(&base) {
+        if self.held.iter().any(|h| h.0 == base) {
             self.gpu_settle(mem);
         }
     }

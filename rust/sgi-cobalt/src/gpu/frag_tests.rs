@@ -366,6 +366,10 @@ fn the_pinning_scenes_match_the_cpu_and_the_stages_run_in_the_kernel() {
             assert!(stats.recorded > 0, "{}: {stats:?}", s.meta);
             seen += 1;
         }
+        if s.meta.contains("occlusion verdict") {
+            // The triangle drawn while the depth word counts is the CPU's.
+            assert_eq!(stats.recorded, 2, "{}: {stats:?}", s.meta);
+        }
     }
     assert_eq!(seen, staged.len());
 }
