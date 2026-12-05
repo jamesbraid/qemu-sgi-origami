@@ -512,6 +512,12 @@ no driver decides it for a screen buffer.
    * - Pattern fill
      - The 8 by 8 brush is a texture read with coordinates scaled by the map
        size and wrapped, so pixel ``(x, y)`` takes texel ``(x mod 8, y mod 8)``.
+       A map of 16 texels or less on its longer side is read from row
+       ``32 - 2 * longer side`` of the descriptor's rows, as a 3D texture
+       level is (8 by 8 from row 16, 4 by 4 from row 24, 16 by 16 from row 0);
+       the display driver copies its brush to row 16. A larger map starts at
+       row 0 (*unknown*: no driver sends one; a capture of such a fill would
+       settle it).
      - *inferred*
    * - Colour key
      - A copy writes a pixel only when the source texel passes the colour

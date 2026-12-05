@@ -536,7 +536,8 @@ fn a_triangle_copy_and_a_row_of_a_host_bitmap_blend_as_the_quad_copy_does() {
 #[test]
 fn a_texture_fill_ignores_the_blend_bit() {
     let mut r = rig();
-    r.put(4, 0, 0, SRC32);
+    // A 1 by 1 map is at row 30 of its descriptor.
+    r.put(4, 0, 30, SRC32);
     r.put(4, 10, 5, DST32);
     let mut p = setup(FMT32, mode::TEXTURE | mode::BLEND);
     p.extend([H_TEX, FMT32 | FRONT, 0, 0, 0, H_BIAS, 0, 0]);
