@@ -72,6 +72,10 @@ layer:
         machine properties override them.
         Physical board wiring and factory identity remain unverified.
       emulation:
+        # XBridge rule: INTA and INTC of device d reach input d, INTB and
+        # INTD input d ^ 4 (software expectation); slot wiring is unknown.
+        option_intx_maps:
+          bedrock: [1, 5, 1, 5, 2, 6, 2, 6]
         bedrock_nodes:
           bedrock:
             # Bits 15:12 are established: OpenBSD reads them and classifies

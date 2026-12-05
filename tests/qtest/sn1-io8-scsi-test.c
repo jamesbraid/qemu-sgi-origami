@@ -1196,6 +1196,7 @@ static void test_head_e_option_card_raises_its_pin(const void *data)
 }
 
 typedef struct HeadEIntxCase {
+    const MachineConfig *machine;
     unsigned device;
     unsigned card_pin;      /* PCI_INTERRUPT_PIN: 1 is INTA, 2 is INTB */
     unsigned head_input;
@@ -1206,10 +1207,11 @@ static void test_head_e_option_card_intx(const void *data)
 {
     const HeadEIntxCase *c = data;
     g_autofree char *prom = g_shell_quote(prom_path);
-    QTestState *qts = qtest_initf(MACHINE_ARGS " -bios %s -device "
+    QTestState *qts = qtest_initf("%s -bios %s -device "
                                   "sgi-pci-expansion-ni-card,bus=head-e.0,"
                                   "addr=%u,interrupt-pin=%u",
-                                  prom, c->device, c->card_pin);
+                                  c->machine->args, prom, c->device,
+                                  c->card_pin);
 
     head_e_route_card(qts, c->device, PCI_BAR0, c->head_input);
     qtest_writel(qts, HEAD_E_WINDOW(c->device) + NI_CARD_PIN_REG, 1);
@@ -1218,6 +1220,37 @@ static void test_head_e_option_card_intx(const void *data)
                      0xff, ==, 1U << c->head_input);
     qtest_writel(qts, HEAD_E_WINDOW(c->device) + NI_CARD_PIN_REG, 0);
     g_assert_cmpuint(head_e_pin_status(qts, c->head_input), ==, 0);
+
+    qtest_quit(qts);
+}
+
+/*
+ * INTA of function 0 and INTC of function 1 of device 2 share head E
+ * input 2, so the input holds until both let go.
+ */
+static void test_head_e_shared_input(const void *data)
+{
+    const MachineConfig *machine = data;
+    g_autofree char *prom = g_shell_quote(prom_path);
+    QTestState *qts = qtest_initf("%s -bios %s -device "
+                                  "sgi-pci-expansion-ni-card,bus=head-e.0,"
+                                  "addr=2.0,multifunction=on,interrupt-pin=1 "
+                                  "-device sgi-pci-expansion-ni-card,"
+                                  "bus=head-e.0,addr=2.1,interrupt-pin=3",
+                                  machine->args, prom);
+    uint64_t second = HEAD_E_WINDOW(2) + 0x1000;
+
+    head_e_route_card(qts, 2, PCI_BAR0, 2);
+    qtest_writel(qts, HEAD_E_CFG(2) + 0x100 + PCI_BAR0, ADAPTER_MMIO + 0x1000);
+    qtest_writel(qts, HEAD_E_CFG(2) + 0x100 + PCI_COMMAND, PCI_COMMAND_MEMORY);
+
+    qtest_writel(qts, HEAD_E_WINDOW(2) + NI_CARD_PIN_REG, 1);
+    qtest_writel(qts, second + NI_CARD_PIN_REG, 1);
+    g_assert_cmpuint(head_e_pin_status(qts, 2), ==, 1);
+    qtest_writel(qts, HEAD_E_WINDOW(2) + NI_CARD_PIN_REG, 0);
+    g_assert_cmpuint(head_e_pin_status(qts, 2), ==, 1);
+    qtest_writel(qts, second + NI_CARD_PIN_REG, 0);
+    g_assert_cmpuint(head_e_pin_status(qts, 2), ==, 0);
 
     qtest_quit(qts);
 }
@@ -1622,8 +1655,10 @@ int main(int argc, char **argv)
         { &fuel, UINT64_C(1) << 14, false },
         { &fuel, 0, true },
     };
-    static const HeadEIntxCase head_e_inta = { 2, 1, 2 };
-    static const HeadEIntxCase head_e_intb = { 2, 2, 6 };
+    static const HeadEIntxCase head_e_inta = { &origin300, 2, 1, 2 };
+    static const HeadEIntxCase head_e_intb = { &origin300, 2, 2, 6 };
+    static const HeadEIntxCase fuel_head_e_inta = { &fuel, 2, 1, 2 };
+    static const HeadEIntxCase fuel_head_e_intb = { &fuel, 2, 2, 6 };
     int result;
 
     g_test_init(&argc, &argv, NULL);
@@ -1637,6 +1672,14 @@ int main(int argc, char **argv)
                             test_head_e_option_card_intx);
         qtest_add_data_func("origin300/head-e/device2-intb", &head_e_intb,
                             test_head_e_option_card_intx);
+        qtest_add_data_func("origin300/head-e/shared-input", &origin300,
+                            test_head_e_shared_input);
+        qtest_add_data_func("fuel/head-e/device2-inta", &fuel_head_e_inta,
+                            test_head_e_option_card_intx);
+        qtest_add_data_func("fuel/head-e/device2-intb", &fuel_head_e_intb,
+                            test_head_e_option_card_intx);
+        qtest_add_data_func("fuel/head-e/shared-input", &fuel,
+                            test_head_e_shared_input);
     }
     qtest_add_data_func("origin300/head-e/ioc3-card-device1-intb",
                         GUINT_TO_POINTER(1), test_head_e_ioc3_card_raises_intb);
