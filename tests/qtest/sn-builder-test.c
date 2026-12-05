@@ -5093,13 +5093,13 @@ static void test_ip53_io9_endpoint_interrupt_routes(void)
     ip53_runtime_test_stop(fixture);
 }
 
-/* Onboard audio: the card's INTA reaches PIC input 1 as INTC of device 2. */
+/* Audio card: its INTA reaches PIC input 1 as INTC of device 2. */
 #define TEZRO_AUDIO_PIC   TEZRO_WIDGET(15)
 #define TEZRO_AUDIO_CFG   (TEZRO_AUDIO_PIC + 0x28000)
 #define TEZRO_AUDIO_CCS   (TEZRO_AUDIO_PIC + 0x200000 + 0x1000)
 #define TEZRO_AUDIO_MT    (TEZRO_AUDIO_CCS + 0x80)
 
-static void test_tezro_onboard_audio(void)
+static void test_tezro_audio_card(void)
 {
     IP53RuntimeTestFixture *fixture = tezro_multi_start();
     QTestState *qts = fixture->qts;
@@ -5166,8 +5166,8 @@ static void test_tezro_onboard_audio(void)
     ip53_runtime_test_stop(fixture);
 }
 
-/* Only the two/four-processor tower with an IP53 has the onboard audio. */
-static void test_tezro_other_topologies_have_no_onboard_audio(void)
+/* Only the two/four-processor tower with an IP53 has the audio card. */
+static void test_tezro_other_topologies_have_no_audio_card(void)
 {
     static const struct {
         const char *machine;
@@ -16553,10 +16553,10 @@ int main(int argc, char **argv)
                    test_tezro_second_pic_link_bringup);
     qtest_add_func("sn/builder/tezro-second-pic-identity-and-control",
                    test_tezro_second_pic_identity_and_control);
-    qtest_add_func("sn/builder/tezro-onboard-audio",
-                   test_tezro_onboard_audio);
-    qtest_add_func("sn/builder/tezro-other-topologies-have-no-onboard-audio",
-                   test_tezro_other_topologies_have_no_onboard_audio);
+    qtest_add_func("sn/builder/tezro-audio-card",
+                   test_tezro_audio_card);
+    qtest_add_func("sn/builder/tezro-other-topologies-have-no-audio-card",
+                   test_tezro_other_topologies_have_no_audio_card);
     qtest_add_func("sn/builder/tezro-empty-windows-fail",
                    test_tezro_empty_windows_fail);
     qtest_add_func("sn/builder/tezro-link-reset-isolates-widgets",

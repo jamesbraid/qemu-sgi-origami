@@ -450,7 +450,7 @@ layer:
       - ti-pci2050-manual
       notes: The head lists the bridge at device 2 (observed on one board, a four-processor 16 MB-cache Tezro that is not an IP53; inferred for the IP53). Whether it is on the IO9, the interface board or the daughtercard is unknown.
     - id: ice1724
-      name: ICE1724 onboard audio controller
+      name: ICE1724 audio controller
       kind: subfunction
       hardware_kind: ice1724
       datasheet_contracts:
