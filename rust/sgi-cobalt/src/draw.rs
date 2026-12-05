@@ -331,6 +331,33 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex) -> Ski
     }
 }
 
+/// One horizontal span of the polygon stipple: row `y`, `x0` up to but not
+/// including `x1`, filled as a one-row rectangle.
+pub fn span<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex) -> Skipped {
+    if st.mode & (mode::TEXTURE | mode::PIXEL_XFER) != 0 {
+        return Some((
+            0x7_0101,
+            "sgi-cobalt-engine: a textured span is not modelled",
+        ));
+    }
+    let ((x0, y0), (x1, y1)) = (xy(st, v0), xy(st, v1));
+    if y0 != y1 {
+        return Some((
+            0x7_0100,
+            "sgi-cobalt-engine: a span on two rows is not drawn",
+        ));
+    }
+    // An empty or reversed pair has no area, so the fill draws nothing for it.
+    let r = Rect {
+        x0,
+        y0,
+        x1,
+        y1: y0.saturating_add(1),
+    };
+    fill(st, mem, &r, None);
+    None
+}
+
 pub fn quad<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) -> Skipped {
     if let Some(r) = quad_rect(st, q) {
         if st.mode & mode::TEXTURE == 0 {

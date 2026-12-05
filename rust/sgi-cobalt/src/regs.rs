@@ -134,6 +134,7 @@ pub mod prim {
     pub const TRIANGLES: u32 = 3;
     pub const STRIP: u32 = 4;
     pub const FAN: u32 = 5;
+    pub const SPANS: u32 = 6;
 }
 
 pub const TYPE_GLYPH: u32 = 8;

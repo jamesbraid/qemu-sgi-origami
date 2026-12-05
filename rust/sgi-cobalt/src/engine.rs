@@ -1086,6 +1086,11 @@ impl Engine {
             addr::LINE_PATTERN => s.line_pattern = p.first().copied().unwrap_or(0),
             addr::POLY_STIPPLE => p1(&mut s.poly_stipple),
             addr::PRIM_MODE => {
+                if s.nverts != 0 && prim_mode::prim_type::get(s.prim) == prim::SPANS {
+                    let msg = "sgi-cobalt-engine: a span vertex with no partner is dropped";
+                    self.unimp(mem, 0x7_0102, msg);
+                }
+                let s = &mut self.st;
                 s.prim = p.first().copied().unwrap_or(0);
                 s.nverts = 0;
                 s.have_last = false;
@@ -1255,6 +1260,17 @@ impl Engine {
                 }
                 self.st.last = v;
                 self.st.have_last = true;
+            }
+            prim::SPANS => {
+                let n = self.st.nverts as usize;
+                self.st.verts[n] = v;
+                self.st.nverts += 1;
+                if self.st.nverts == 2 {
+                    self.st.nverts = 0;
+                    let [v0, v1] = [self.st.verts[0], self.st.verts[1]];
+                    let skipped = draw::span(&self.st, mem, &v0, &v1);
+                    self.skipped(mem, skipped);
+                }
             }
             prim::STRIP | prim::FAN => {
                 let n = self.st.nverts as usize;

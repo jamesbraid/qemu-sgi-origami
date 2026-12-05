@@ -22,9 +22,9 @@ model of the engine (:ref:`sgi-visws-arsenic`). This page covers the window
 the kernel driver maps, the queue the engine walks, the buffers it draws
 into, the 2D operations the display driver uses, pixel transfers and the 3D path
 (points, lines and triangles with lighting, textures and the fragment
-stages). Polygon stipple is not modelled; dither is an *approximation*
-(:ref:`sgi-cobalt-dither`). Video in and out are other blocks, on
-:ref:`sgi-visws-video-io`.
+stages). Polygon stipple is modelled for 2D operations only, not for 3D
+primitives; dither is an *approximation* (:ref:`sgi-cobalt-dither`). Video in
+and out are other blocks, on :ref:`sgi-visws-video-io`.
 
 No document describes this block and no public driver drives it, so every
 behaviour here is read from SGI's drivers and none is measured on a
@@ -50,11 +50,14 @@ only on them is *inferred* at best, whatever the driver code establishes. The
 register and field names are those of the cobalt repository's generated
 definitions, copied into ``rust/sgi-cobalt/src/rendering_engine.rs`` at that
 commit. The 3D path also draws on ``software/windows/opengl-triangle-path.md``
-(commit ``7b06314``), ``opengl-depth-stencil-fog.md`` (``aae42e1``),
-``opengl-swap-points-formats-faces.md`` (``8a82c9b``),
-``engine-clip-degenerate-and-line-ends.md`` (``ba21e08``),
-``opengl-pixel-transfers.md`` and ``opengl-texture-levels.md`` (``aae42e1``),
-``opengl-occlusion-instruments.md`` (``d6fa0ad``) and
+(commit ``7b06314``), ``software/windows/opengl-depth-stencil-fog.md``
+(``aae42e1``), ``software/windows/opengl-swap-points-formats-faces.md``
+(``8a82c9b``), ``software/windows/engine-clip-degenerate-and-line-ends.md``
+(``ba21e08``), ``devices/cobalt-graphics/rectangle-spans.md`` (``4f2ff15``;
+its addresses are a *software expectation*),
+``software/windows/opengl-pixel-transfers.md`` and
+``software/windows/opengl-texture-levels.md`` (``aae42e1``),
+``software/windows/opengl-occlusion-instruments.md`` (``d6fa0ad``) and
 ``devices/cobalt-graphics/textures.md`` (``ba21e08``); the link word is
 its ``node_link`` word, the pixel-pipe mode word its ``pixel_pipe_flags`` and
 a buffer descriptor its ``tlb_desc``.
@@ -403,6 +406,29 @@ no driver decides it for a screen buffer.
        0 leftmost; a clear bit takes the background colour when the opaque
        bit is set and leaves the pixel otherwise.
      - *inferred*, *approximation*
+   * - Stipple spans (primitive type 6)
+     - Vertices pair up, and each pair ``(x0, y)``, ``(x1, y)`` is one
+       horizontal span: the pixels of row ``y`` from ``x0`` up to, not
+       including, ``x1``, after the window origin is added. The span is drawn
+       as a one-row rectangle fill: cut by the window clip and at the
+       buffer's origin, a draw past the buffer's tiles a logged fault as for
+       any fill, and through the 8 by 8 stipple of the row above when mode bit
+       14 is set (a span without it is solid). Pixel ``(x, y)`` takes bit
+       ``8 * (y & 7) + (x & 7)``. A set bit gives the colour register's
+       colour; a clear bit the background colour when the opaque bit is set,
+       and no pixel otherwise. The logic operation applies when its bit is
+       set. At 8 bits a colour is its low byte. A pair with ``x1`` at or
+       below ``x0`` draws nothing and is not logged. A pair on two rows, or a
+       span in a texture or pixel transfer mode, is not drawn and is logged
+       once. A vertex with no partner waits, and is dropped with a log line
+       once when the next primitive mode word arrives. The width and the other
+       bits of the mode word are ignored. The display driver sends
+       ``0x18002020``, ``0xc0008000`` and then ``0x18a33060`` vertices
+       (*software expectation*); the coverage, stipple order and right edge
+       are the model's reading of them (see Model limits). The GPU back end
+       draws no 2D operation: a span closes the open batch and runs on the
+       CPU.
+     - *software expectation* for the words, *approximation* for the spans
    * - Screen copy
      - The source is read as a texture of the same format, in texel units
        with a bias of one half; it is read before anything is written, so
@@ -1940,6 +1966,27 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - *unknown*
      - A trace of the miniport's swap copy and of the driver's overlapping
        copy; the specification
+   * - Primitive type 6 (``0xc0008000``), which the display driver sends for
+       the spans of a path filled with an 8 by 8 monochrome brush
+       (``vFillRectSpans`` at ``0x1153e``) and for such polygons with more
+       than 328 points (``bFillSetup`` at ``0x22b32``, the store at
+       ``0x22d71``; *software expectation*, NT 4.0 ``sgcodd.dll``). The model
+       reads each vertex pair as one span, end-exclusive on the right, with
+       the stipple of mode bit 14 anchored to the pixel position after the
+       origin and bit 0 leftmost, as a fill draws it; that no driver reads a
+       type 6 pixel back and no description of the engine is held makes this
+       *inferred* at best. Which pixel the stipple routine's last vertex
+       covers (``vStipTrapezoid`` at ``0x2268e`` ends its spans one pixel
+       further than the solid ``vSolidTrapezoid`` at ``0x221e4``, which draws
+       both ends of a type 1 line; *inferred*), whether the logic operation
+       applies, what a span draws with mode bit 14 clear (the model draws it
+       solid; the driver always sets the bit), what the width bits mean and
+       what a pair on two rows or an odd vertex does are *unknown*
+     - *approximation*, *unknown*
+     - A pixel capture from a real 320 or 540 of a hatch-brush polygon fill
+       and of a convex outline of more than 328 points with a monochrome
+       brush, or a pattern that sends spans of known ends, rows and stipple
+       to the engine; the specification
    * - Rounding of a blended copy (Windows 2000's alpha blend), whether the
        blend of an 8-bit copy means anything, the alpha of a 16-bit source
        texel (a copy reads 0, a triangle copy reads bit 0, which differs only
@@ -2031,20 +2078,23 @@ Tests
 
 The crate's own tests (``rust/sgi-cobalt``) cover the arithmetic: every logic
 operation at three depths, rectangle coverage, clear masks, colour keys,
-pattern alignment, overlapping copies, tile addressing and the queue. They
-also run the shared engine interface's conformance clauses and replay a
-recorded run through the interface and through the bare engine, which must
-store the same words. With ``COBALT_REPLAY_TRACE`` naming a trace of a guest
-run, that test replays it the same way. With the ``gpu`` feature, tests run
+pattern alignment, stipple spans (the phase at every position modulo 8,
+opaque and transparent, logic operation, clips, odd counts), overlapping
+copies, tile addressing and the queue. They also run the shared engine
+interface's conformance clauses and replay a recorded run through the
+interface and through the bare engine, which must store the same words. With
+``COBALT_REPLAY_TRACE`` naming a trace of a guest run, that test replays it
+the same way. With the ``gpu`` feature, tests run
 packet streams over the same guest RAM on the CPU path and the GPU path and
 compare every byte: shaded and flat triangles, both depth formats with every
 comparison, a cube, culled, clipped and unbacked triangles, scissor, window
 clip and origin, 16-bit colour, depth only, the CPU reference in order with
-GPU triangles, a small pool, a full batch, a table entry rewritten between
-triangles, a ring of nodes, the pool kept current by the engine's own stores
-alone, polygon offset, and 200 random streams. Each of five changes to a
-kernel's text (edge rule, depth table, depth shift, colour packing, a rounding
-term) must fail the comparison. The fragment stages are tested in three ways.
+GPU triangles (stipple spans among them), a small pool, a full batch, a table
+entry rewritten between triangles, a ring of nodes, the pool kept current by
+the engine's own stores alone, polygon offset, and 200 random streams. Each of
+five changes to a kernel's text (edge rule, depth table, depth shift, colour
+packing, a rounding term) must fail the comparison. The fragment stages are
+tested in three ways.
 The arithmetic runs on the adapter over whole input ranges against the CPU's:
 the blend scale for every byte and factor, fog for every value, colour and fog
 colour byte (2^24 cases), the colour sum for every pair of bytes, blend for

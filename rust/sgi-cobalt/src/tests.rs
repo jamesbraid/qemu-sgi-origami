@@ -1810,6 +1810,7 @@ mod lines;
 mod occlusion;
 mod raster;
 mod span;
+mod stipple_spans;
 mod texcache;
 mod texture;
 mod threed;

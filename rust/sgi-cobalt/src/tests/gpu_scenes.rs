@@ -244,6 +244,8 @@ const H_PORT_A: u32 = 0x18a3_3060;
 const H_PORT_B: u32 = 0x18c3_3060;
 const H_COLOUR: u32 = 0x18e8_4020;
 const H_MODE: u32 = 0x8000_3020;
+const H_BACKGROUND: u32 = 0x91ca_1020;
+const H_STIPPLE: u32 = 0x04a4_2040;
 const H_FORMAT: u32 = 0x91aa_0020;
 const H_FLAGS: u32 = 0x0021_0020;
 const H_MVP: u32 = 0x0041_1200;
@@ -292,6 +294,7 @@ const LINE_STRIP: u32 = 2 << 29 | 0x8000;
 const TRIANGLES: u32 = 3 << 29;
 const STRIP: u32 = 4 << 29;
 const FAN: u32 = 5 << 29;
+const SPANS: u32 = 6 << 29 | 0x8000;
 const CCW: u32 = 1 << 12;
 const CULL_FRONT: u32 = 1 << 13;
 const CULL_BACK: u32 = 1 << 14;
@@ -1857,6 +1860,35 @@ fn points_lines() -> Scene {
     s.finish()
 }
 
+fn stipple_spans() -> Scene {
+    // Spans are a 2D draw: they close the batch and run on the CPU, between GPU triangles.
+    let mut s = pin(
+        "pin stipple spans between triangles, rendering-engine.rst 2D operations",
+        FMT32,
+        0,
+    );
+    s.colour(0x2040_60ff);
+    s.triangle(0, [v(4.0, 4.0), v(60.0, 4.0), v(4.0, 40.0)]);
+    s.mode(mode::POLY_STIPPLE | mode::OPAQUE_STIPPLE);
+    s.colour(0xff80_20ff);
+    s.put(H_BACKGROUND, &[0x1020_30ff]);
+    s.put(H_STIPPLE, &[0x0f0f_a5a5, 0x3c3c_6996]);
+    s.prim(SPANS);
+    for y in 6..30 {
+        s.vertices(&[v(2.0, y as f32), v(30.0 + y as f32, y as f32)]);
+    }
+    s.mode(mode::POLY_STIPPLE);
+    s.put(H_STIPPLE, &[0x1234_5678, 0x9abc_def0]);
+    s.prim(SPANS);
+    for y in 20..44 {
+        s.vertices(&[v(20.0, y as f32), v(50.0, y as f32)]);
+    }
+    s.mode(0);
+    s.colour(0x80ff_40ff);
+    s.triangle(0, [v(10.0, 10.0), v(50.0, 12.0), v(20.0, 48.0)]);
+    s.finish()
+}
+
 fn rejects() -> Scene {
     // No area, beyond 32768 pixels, or far from the screen: nothing is drawn and the engine goes on.
     let mut s = pin(
@@ -2461,6 +2493,7 @@ pub fn pinning_scenes() -> Vec<Scene> {
         stencil_words(),
         eight_bit(),
         points_lines(),
+        stipple_spans(),
         rejects(),
         beyond_tiles(),
         five_clips(),
@@ -2623,6 +2656,12 @@ mod tests {
                 // A pixel on the shared diagonal is drawn once, not twice (xor).
                 assert_eq!(pixel(&mut out, 9, 8), 0x1122_3344);
                 assert_eq!(pixel(&mut out, 7, 6), 0x1122_3344);
+            }
+            if s.meta.contains("stipple spans") {
+                // Row 6 of the first pattern: bits 2 and 0 of 0x3c are set and clear.
+                assert_eq!(pixel(&mut out, 2, 6), 0xff80_20ff);
+                assert_eq!(pixel(&mut out, 8, 6), 0x1020_30ff);
+                assert!(out.log.is_empty(), "{:?}", out.log);
             }
             if s.meta.contains("1/64 snapping") {
                 // Only the step below the boundary reaches pixel column 5 of the left edge.
