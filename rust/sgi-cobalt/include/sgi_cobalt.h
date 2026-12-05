@@ -102,7 +102,7 @@ IrisEngine *sgi_cobalt_new(const IrisCobaltConfig *cfg,
 int sgi_cobalt_aperture(IrisEngine *h, uint32_t id, uint64_t off,
                         uint8_t *buf, size_t len, int write);
 
-/* The doorbell, the render FIFO's counters and the pool's tiles; see ffi.rs. */
+/* The doorbell, the command processor's counters and the pool's tiles; see ffi.rs. */
 int sgi_cobalt_doorbell(IrisEngine *h, uint64_t off);
 int sgi_cobalt_pool_tiles(IrisEngine *h, uint64_t *gen, uint32_t *bytes,
                           uint64_t *bases, size_t n);

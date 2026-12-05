@@ -502,11 +502,11 @@ fn bench_quake_slice() {
     );
 }
 
-/// `bench_quake_slice` behind the render FIFO on TILES pool threads (default 4): the wall time of
-/// the replay, the render thread's on-CPU time, and the engine's counters.
+/// `bench_quake_slice` through the command processor on TILES pool threads (default 4): the wall
+/// time of the replay, the processor thread's on-CPU time, and the engine's counters.
 #[test]
 #[ignore = "timing"]
-fn bench_quake_slice_fifo() {
+fn bench_quake_slice_pipe() {
     let path = std::env::var("SLICE").expect("SLICE names a slice file");
     let reps: usize = std::env::var("REPS").map_or(3, |v| v.parse().unwrap());
     let tiles: usize = std::env::var("TILES").map_or(4, |v| v.parse().unwrap());
@@ -524,20 +524,13 @@ fn bench_quake_slice_fifo() {
     for _ in 0..reps {
         let mut before = vec![0u64; crate::prof::NAMES.len()];
         crate::prof::snapshot(&mut before);
-        let mut t0 = Instant::now();
-        let (mem, report, [cpu, tile]) = crate::replay::replay_board_fifo(
+        let (mem, report, [cpu, tile], secs) = crate::replay::replay_board_pipe(
             &text,
             crate::replay::SparseHost::mapped(),
             Some(&state),
             tiles,
-            &mut |starts, _| {
-                if starts == 0 {
-                    t0 = Instant::now();
-                }
-            },
         )
         .unwrap();
-        let secs = t0.elapsed().as_secs_f64();
         assert!(report.mismatches.is_empty(), "{:?}", report.mismatches);
         let mut after = vec![0u64; crate::prof::NAMES.len()];
         crate::prof::snapshot(&mut after);
@@ -546,7 +539,7 @@ fn bench_quake_slice_fifo() {
             after[i] - before[i]
         };
         println!(
-            "fifo slice: {frags} fragments, wall {:7.1} ms ({:6.2} ms/frame), render cpu {:7.1} ms ({:6.2} ms/frame), tile cpu {:6.2} ms/frame, digest {:016x}",
+            "pipe slice: {frags} fragments, wall {:7.1} ms ({:6.2} ms/frame), processor cpu {:7.1} ms ({:6.2} ms/frame), tile cpu {:6.2} ms/frame, digest {:016x}",
             secs * 1e3,
             secs * 1e3 / frames,
             cpu as f64 / 1e6,
@@ -701,8 +694,8 @@ fn bench_trace_replay() {
     let path = std::env::var("TRACE").expect("TRACE names a trace file");
     let text = std::fs::read_to_string(&path).unwrap();
     let t = Instant::now();
-    let (e, mem, report) = if std::env::var_os("BENCH_FIFO").is_some() {
-        crate::replay::replay_fifo(&text, workers).unwrap()
+    let (e, mem, report) = if std::env::var_os("BENCH_PIPE").is_some() {
+        crate::replay::replay_pipe(&text, workers).unwrap()
     } else if workers > 0 {
         crate::replay::replay_tiled(&text, workers).unwrap()
     } else {
@@ -714,7 +707,6 @@ fn bench_trace_replay() {
         report.writes,
         report.mismatches.len(),
         mem.digest(),
-        e.fifo()
-            .map_or_else(|| e.tile_stats(), |f| f.with_render(|r| r.tile_stats()))
+        e.tile_stats()
     );
 }

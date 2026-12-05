@@ -451,7 +451,7 @@ static char *cobalt_get_gpu_phases(Object *obj, Error **errp)
                            p[15], p[16], p[17], p[18], p[19]);
 }
 
-/* Test-only counters: the render FIFO, the trapped stores and the tile maps. */
+/* Test-only counters: the draw times, the waits and the aperture accesses. */
 static char *cobalt_get_prof_stats(Object *obj, Error **errp)
 {
     uint64_t v[64];
@@ -465,14 +465,35 @@ static char *cobalt_get_prof_stats(Object *obj, Error **errp)
     return g_string_free(out, false);
 }
 
+/*
+ * Test-only: wait for the command processor to finish what is queued, then
+ * pump, since a register read never waits for it.
+ */
+static char *cobalt_get_settle(Object *obj, Error **errp)
+{
+    SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
+    IrisEngineIdle idle = {};
+    int i = 0;
+
+    do {
+        iris_engine_wait_idle(s->engine, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                              NANOSECONDS_PER_SECOND, &idle);
+    } while (++i < 600 && idle.state != IRIS_ENGINE_IDLE &&
+             idle.state != IRIS_ENGINE_FAULTED);
+    cobalt_pump(s);
+    return g_strdup(idle.state == IRIS_ENGINE_IDLE ? "idle" :
+                    idle.state == IRIS_ENGINE_FAULTED ? "faulted" : "busy");
+}
+
+/* Test-only counters: the processor's, the trapped stores and the tile maps. */
 static char *cobalt_get_window_stats(Object *obj, Error **errp)
 {
     SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
     uint64_t q[4] = {};
 
     sgi_cobalt_fifo_stats(s->engine, q);
-    return g_strdup_printf("consumed=%" PRIu64 " drawn=%" PRIu64
-                           " drains=%" PRIu64 " peak=%" PRIu64
+    return g_strdup_printf("bells=%" PRIu64 " taken=%" PRIu64
+                           " full-waits=%" PRIu64 " parks=%" PRIu64
                            " trapped=%" PRIu64 " tile-maps=%" PRIu64,
                            q[0], q[1], q[2], q[3], s->trapped, s->tile_maps);
 }
@@ -603,6 +624,7 @@ static void cobalt_instance_init(Object *obj)
     object_property_add_str(obj, "x-ram-window-stats", cobalt_get_window_stats,
                             NULL);
     object_property_add_str(obj, "x-prof-stats", cobalt_get_prof_stats, NULL);
+    object_property_add_str(obj, "x-settle", cobalt_get_settle, NULL);
     object_property_add_str(obj, "x-gpu-adapter", cobalt_get_gpu_adapter,
                             NULL);
     object_property_add_str(obj, "x-gpu-display-check",

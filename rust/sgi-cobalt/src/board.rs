@@ -30,7 +30,7 @@ const POLL_DOUBLINGS: u32 = 5;
 pub const POLL_CAP_NS: u64 = POLL_NS << POLL_DOUBLINGS;
 
 /// The gap after `misses` looks in a row found nothing.
-fn poll_gap(misses: u32) -> u64 {
+pub(crate) fn poll_gap(misses: u32) -> u64 {
     POLL_NS << misses.saturating_sub(POLL_FAST_MISSES).min(POLL_DOUBLINGS)
 }
 
@@ -293,7 +293,7 @@ impl<M: GuestRam> BoardEngine for CobaltEngine<M> {
         if bits != 32 || self.fault.get().is_some() {
             return Read::Fault;
         }
-        let v = self.with_guest(|e, g| e.read_synced(g, u64::from(off)));
+        let v = self.eng.read(u64::from(off));
         self.settle_gpu_fault();
         if self.fault.get().is_some() {
             return Read::Fault;
@@ -357,52 +357,14 @@ impl<M: GuestRam> BoardEngine for CobaltEngine<M> {
 
     fn save(&mut self, sink: &mut dyn StateSink) -> Result<(), Refused> {
         self.observe_all()?;
-        let mut meta = Vec::new();
-        for w in [MAGIC, STATE_VERSION, STATE_WORDS as u32] {
-            meta.extend_from_slice(&w.to_le_bytes());
-        }
         let mut words = vec![0u32; STATE_WORDS];
-        self.with_guest(|e, g| e.pull_render(g));
         self.eng.export(&mut words);
-        let state = words.iter().flat_map(|w| w.to_le_bytes()).collect();
-        for (name, bytes) in [("meta", meta), ("state", state)] {
-            sink.put(Chunk {
-                name: name.into(),
-                index: 0,
-                bytes,
-            })
-            .map_err(|f| Refused::Faulted(f.0))?;
-        }
-        Ok(())
+        save_words(&words, sink)
     }
 
     fn load(&mut self, src: &mut dyn StateSource) -> Result<(), Refused> {
         self.observe_all()?;
-        let mut chunks = HashMap::new();
-        while let Some(c) = src.next().map_err(|f| Refused::Mismatch(f.0))? {
-            chunks.insert(c.name, c.bytes);
-        }
-        let mismatch = |s: &str| Refused::Mismatch(s.into());
-        let meta = chunks
-            .get("meta")
-            .ok_or_else(|| mismatch("no meta chunk"))?;
-        let head: Vec<u32> = meta
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-            .collect();
-        if head != [MAGIC, STATE_VERSION, STATE_WORDS as u32] {
-            return Err(mismatch("not a Cobalt engine state of this version"));
-        }
-        let state = chunks
-            .get("state")
-            .ok_or_else(|| mismatch("no state chunk"))?;
-        if state.len() != STATE_WORDS * 4 {
-            return Err(mismatch("the Cobalt engine state is the wrong size"));
-        }
-        let words: Vec<u32> = state
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
-            .collect();
+        let words = load_words(src)?;
         self.eng.import(&words);
         self.irq = self.eng.irq_level();
         // A deadline set before the load belongs to the old timeline.
@@ -443,4 +405,51 @@ impl<M: GuestRam> BoardEngine for CobaltEngine<M> {
             self.outbox.post(Event::DeviceFault(why.to_string()));
         }
     }
+}
+
+/// The saved state: a header chunk and the engine's words.
+pub(crate) fn save_words(words: &[u32], sink: &mut dyn StateSink) -> Result<(), Refused> {
+    let mut meta = Vec::new();
+    for w in [MAGIC, STATE_VERSION, STATE_WORDS as u32] {
+        meta.extend_from_slice(&w.to_le_bytes());
+    }
+    let state = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    for (name, bytes) in [("meta", meta), ("state", state)] {
+        sink.put(Chunk {
+            name: name.into(),
+            index: 0,
+            bytes,
+        })
+        .map_err(|f| Refused::Faulted(f.0))?;
+    }
+    Ok(())
+}
+
+/// The engine's words from a saved state, checked against this version.
+pub(crate) fn load_words(src: &mut dyn StateSource) -> Result<Vec<u32>, Refused> {
+    let mut chunks = HashMap::new();
+    while let Some(c) = src.next().map_err(|f| Refused::Mismatch(f.0))? {
+        chunks.insert(c.name, c.bytes);
+    }
+    let mismatch = |s: &str| Refused::Mismatch(s.into());
+    let meta = chunks
+        .get("meta")
+        .ok_or_else(|| mismatch("no meta chunk"))?;
+    let head: Vec<u32> = meta
+        .chunks_exact(4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .collect();
+    if head != [MAGIC, STATE_VERSION, STATE_WORDS as u32] {
+        return Err(mismatch("not a Cobalt engine state of this version"));
+    }
+    let state = chunks
+        .get("state")
+        .ok_or_else(|| mismatch("no state chunk"))?;
+    if state.len() != STATE_WORDS * 4 {
+        return Err(mismatch("the Cobalt engine state is the wrong size"));
+    }
+    Ok(state
+        .chunks_exact(4)
+        .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+        .collect())
 }

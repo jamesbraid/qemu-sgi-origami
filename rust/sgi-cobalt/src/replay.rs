@@ -29,7 +29,8 @@ use crate::board::CobaltEngine;
 use crate::engine::Engine;
 use crate::mem::{LogKind, Memory};
 use crate::regs::{
-    CAUSE_IDLE, DOORBELL, DOORBELL_KICK, EXEC, EXEC_START, NODE_DATA_OFFSET, NODE_LINK_OFFSET,
+    CAUSE, CAUSE_IDLE, DESC_BASE, DOORBELL, DOORBELL_KICK, EXEC, EXEC_POS_SHIFT, EXEC_START,
+    NODE_DATA_OFFSET, NODE_LINK_OFFSET, TLB_BASE, TLB_ENTRIES,
 };
 use crate::span::{GuestRam, Span};
 use crate::surface::{Desc, Surface};
@@ -326,10 +327,26 @@ fn parse(text: &str) -> Result<Vec<Rec>, String> {
 }
 
 /// Put a node where the engine will look for it.
-fn install(e: &Engine, mem: &mut Sparse, pos: u32, link: u32, words: &[u32]) -> Result<(), String> {
+fn install<M: Memory>(
+    e: &Engine,
+    mem: &mut M,
+    pos: u32,
+    link: u32,
+    words: &[u32],
+) -> Result<(), String> {
     let pool = e
         .pool_surface()
         .ok_or("the packet pool has no descriptor yet")?;
+    install_in(&pool, mem, pos, link, words)
+}
+
+fn install_in<M: Memory>(
+    pool: &Surface<'_>,
+    mem: &mut M,
+    pos: u32,
+    link: u32,
+    words: &[u32],
+) -> Result<(), String> {
     let base = u64::from(pos) * 32;
     let mut put = |off: u64, bytes: &[u8]| -> Result<(), String> {
         let mut done = 0;
@@ -355,7 +372,8 @@ trait Target {
     fn install(&mut self, pos: u32, link: u32, words: &[u32]) -> Result<(), String>;
     /// The position and cause the engine stopped with, and whether it waits there.
     fn stopped(&self) -> (u32, u32, bool);
-    fn engine_mut(&mut self) -> &mut Engine;
+    /// The engine, where it is on this thread.
+    fn engine_mut(&mut self) -> Option<&mut Engine>;
 }
 
 struct Bare(Engine, Sparse);
@@ -377,8 +395,8 @@ impl Target for Bare {
         (self.0.st.exec_pos, self.0.st.cause, self.0.st.parked != 0)
     }
 
-    fn engine_mut(&mut self) -> &mut Engine {
-        &mut self.0
+    fn engine_mut(&mut self) -> Option<&mut Engine> {
+        Some(&mut self.0)
     }
 }
 
@@ -396,7 +414,7 @@ impl Target for Board {
     fn install(&mut self, pos: u32, link: u32, words: &[u32]) -> Result<(), String> {
         install(
             self.0.engine(),
-            &mut self.1 .0.lock().unwrap(),
+            &mut *self.1 .0.lock().unwrap(),
             pos,
             link,
             words,
@@ -408,8 +426,8 @@ impl Target for Board {
         (st.exec_pos, st.cause, st.parked != 0)
     }
 
-    fn engine_mut(&mut self) -> &mut Engine {
-        self.0.engine_mut()
+    fn engine_mut(&mut self) -> Option<&mut Engine> {
+        Some(self.0.engine_mut())
     }
 }
 
@@ -430,7 +448,9 @@ fn drive<T: Target>(
 ) -> Result<Report, String> {
     let mut report = Report::default();
     let mut i = 0;
-    each(0, t.engine_mut());
+    if let Some(e) = t.engine_mut() {
+        each(0, e);
+    }
     while i < recs.len() {
         let start = match recs[i] {
             Rec::Write(off, v) => {
@@ -476,7 +496,9 @@ fn drive<T: Target>(
             }
             i += 1;
         }
-        each(report.starts, t.engine_mut());
+        if let Some(e) = t.engine_mut() {
+            each(report.starts, e);
+        }
     }
     Ok(report)
 }
@@ -503,27 +525,87 @@ pub fn replay_tiled(text: &str, workers: usize) -> Result<(Engine, Sparse, Repor
     Ok((t.0, t.1, report))
 }
 
-/// `replay` with the render FIFO on and its render side drawing on `workers` tile threads
-/// (none: on the thread that drains).
-pub fn replay_fifo(text: &str, workers: usize) -> Result<(Engine, Sparse, Report), String> {
+/// `replay` through the command processor, its pool drawing on `workers` tile threads (none: on
+/// the processor). Each stop is compared once the pipeline has settled.
+pub fn replay_pipe(text: &str, workers: usize) -> Result<(Engine, Sparse, Report), String> {
     let mut e = Engine::new();
-    let fifo = e.enable_fifo();
     if workers > 0 {
-        fifo.with_render(|r| r.enable_tiles(workers));
+        e.enable_tiles(workers);
     }
-    let mut t = Bare(
-        e,
-        Sparse {
-            tile: workers > 0,
-            ..Sparse::default()
-        },
-    );
+    let mem = Arc::new(Mutex::new(Sparse {
+        tile: workers > 0,
+        ..Sparse::default()
+    }));
+    let outbox = Arc::new(sgi_engine::Outbox::new(None));
+    let p = crate::pipeline::Pipeline::new(e, SparseLock(mem.clone()), outbox, None);
+    let mut t = Piped(p, mem.clone());
     let report = drive(&mut t, &parse(text)?, format(text), &mut |_, _| {})?;
-    // What the render side has not drawn yet is in the memory only once it has run dry.
-    if !fifo.drain(&mut t.1) {
-        return Err("the render side faulted".into());
+    let f = &t.0.front;
+    f.settle(std::time::Duration::MAX);
+    if let Some(why) = f.fault() {
+        return Err(why);
     }
-    Ok((t.0, t.1, report))
+    let e = f
+        .call(|e, _| std::mem::take(e))
+        .ok_or("the processor is gone")?;
+    drop(t);
+    let mem = Arc::try_unwrap(mem)
+        .map_err(|_| "the memory is still shared")?
+        .into_inner()
+        .unwrap();
+    Ok((e, mem, report))
+}
+
+/// `Sparse` as the processor's memory.
+struct SparseLock(Arc<Mutex<Sparse>>);
+
+impl crate::pipeline::Host for SparseLock {
+    fn step(
+        &mut self,
+        eng: &mut Engine,
+        f: &mut dyn FnMut(&mut Engine, &mut crate::pipeline::Dyn<'_>),
+    ) {
+        let mut m = self.0.lock().unwrap();
+        f(eng, &mut crate::pipeline::Dyn(&mut *m));
+    }
+}
+
+struct Piped(crate::pipeline::Pipeline, Arc<Mutex<Sparse>>);
+
+impl Target for Piped {
+    fn write(&mut self, off: u64, v: u32) {
+        self.0.front.write(off, v);
+    }
+
+    fn poll(&mut self) {
+        self.0.front.look();
+    }
+
+    /// Once the processor has settled, through the tables as it published them.
+    fn install(&mut self, pos: u32, link: u32, words: &[u32]) -> Result<(), String> {
+        let f = &self.0.front;
+        f.settle(std::time::Duration::MAX);
+        let word = |off: u64| u64::from(f.read(off));
+        let tlb: Box<[u64; TLB_ENTRIES]> = (0..TLB_ENTRIES as u64)
+            .map(|i| word(TLB_BASE + i * 8) | word(TLB_BASE + i * 8 + 4) << 32)
+            .collect::<Vec<_>>()
+            .try_into()
+            .unwrap();
+        let desc =
+            Desc::decode(f.read(DESC_BASE)).ok_or("the packet pool has no descriptor yet")?;
+        let pool = Surface::new(desc, &tlb, true);
+        install_in(&pool, &mut *self.1.lock().unwrap(), pos, link, words)
+    }
+
+    fn stopped(&self) -> (u32, u32, bool) {
+        let f = &self.0.front;
+        f.settle(std::time::Duration::MAX);
+        (f.read(EXEC) >> EXEC_POS_SHIFT, f.read(CAUSE), f.parked())
+    }
+
+    fn engine_mut(&mut self) -> Option<&mut Engine> {
+        None
+    }
 }
 
 /// `replay` with the GPU back end `gpu` drawing what it can.
@@ -536,22 +618,14 @@ pub fn replay_gpu(text: &str, gpu: crate::gpu::Gpu3d) -> Result<(Engine, Sparse,
     Ok((t.0, t.1, report))
 }
 
-/// `replay_board` with the GPU back end `gpu` on the render FIFO, drawn on the caller: batches
-/// close where the guest's do, on a table write or when the FIFO empties at a finish.
+/// `replay_board_pipe` with the GPU back end `gpu` installed: batches close where the guest's do,
+/// on a table write or when the processor runs out of work at a finish.
 #[cfg(feature = "gpu")]
-pub fn replay_board_gpu(
-    text: &str,
-    gpu: crate::gpu::Gpu3d,
-) -> Result<(CobaltEngine<SparseHost>, Sparse, Report), String> {
-    let host = SparseHost::mapped();
-    let mut eng = CobaltEngine::new(host.clone(), None, 0, None);
-    eng.engine_mut().enable_fifo();
-    eng.engine_mut().install_gpu(gpu);
-    let mut t = Board(eng, host);
-    let report = drive(&mut t, &parse(text)?, format(text), &mut |_, _| {})?;
-    t.0.read(crate::regs::SCISSOR_MIN as u32, 32);
-    let mem = t.1 .0.lock().unwrap().clone();
-    Ok((t.0, mem, report))
+pub fn replay_board_gpu(text: &str, gpu: crate::gpu::Gpu3d) -> Result<(Engine, Sparse, Report), String> {
+    let mut e = Engine::new();
+    e.install_gpu(gpu);
+    let (e, mem, report, _, _) = board_pipe(text, e, SparseHost::mapped())?;
+    Ok((e, mem, report))
 }
 
 /// `replay` through the `BoardEngine` path the shell uses, over a host that lends its
@@ -585,61 +659,73 @@ pub fn replay_board_with(
     Ok((t.0, mem, report))
 }
 
-/// `replay_board_with` behind a render FIFO that a thread named `sgi-cobalt-render` serves,
-/// drawing on `tiles` pool threads (none: itself). Also returns the on-CPU nanoseconds of that thread and of the pool's.
-pub fn replay_board_fifo(
+/// `replay_board_with` through the command processor over the board's memory path, drawing on
+/// `tiles` pool threads (none: on the processor). Also returns the wall seconds of the replay and
+/// the on-CPU nanoseconds of the processor's thread and of the pool's.
+pub fn replay_board_pipe(
     text: &str,
     host: SparseHost,
     state: Option<&[u32]>,
     tiles: usize,
-    each: &mut dyn FnMut(usize, &mut Engine),
-) -> Result<(Sparse, Report, [u64; 2]), String> {
-    let mut eng = CobaltEngine::new(host.clone(), None, 0, None);
-    let fifo = eng.engine_mut().enable_fifo();
+) -> Result<(Sparse, Report, [u64; 2], f64), String> {
+    let mut e = Engine::new();
     if tiles > 0 {
-        fifo.with_render(|r| r.enable_tiles(tiles));
+        e.enable_tiles(tiles);
     }
-    fifo.serve();
-    let render = {
-        let (f, h) = (fifo.clone(), host.clone());
-        std::thread::Builder::new()
-            .name("sgi-cobalt-render".into())
-            .spawn(move || {
-                let mut tr = None;
-                while f.wait_work() {
-                    let mut g = crate::board::Guest::new(&h, &mut tr);
-                    while f.run_one(&mut g) {}
-                }
-                let s = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
-                s.split_whitespace()
-                    .next()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(0u64)
-            })
-            .unwrap()
-    };
     if let Some(words) = state {
-        eng.engine_mut().import(words);
+        e.import(words);
     }
-    let mut t = Board(eng, host.clone());
-    let report = drive(&mut t, &parse(text)?, format(text), each);
-    t.0.read(crate::regs::SCISSOR_MIN as u32, 32);
-    fifo.stop();
-    let cpu = render.join().unwrap();
-    // The pool's threads are still alive: their on-CPU time is what the render side handed them.
-    let tile = std::fs::read_dir("/proc/self/task")
+    let (_, mem, report, cpu, secs) = board_pipe(text, e, host)?;
+    Ok((mem, report, cpu, secs))
+}
+
+/// Drive `text` through a processor that owns `e` over `host`; the engine, memory, report, the
+/// on-CPU nanoseconds of the processor's thread and of the pool's, and the wall seconds come back.
+fn board_pipe(
+    text: &str,
+    e: Engine,
+    host: SparseHost,
+) -> Result<(Engine, Sparse, Report, [u64; 2], f64), String> {
+    let recs = parse(text)?;
+    let outbox = Arc::new(sgi_engine::Outbox::new(None));
+    let guest = crate::pipeline::GuestHost {
+        mem: host.clone(),
+        trace: None,
+    };
+    let mut t = Piped(
+        crate::pipeline::Pipeline::new(e, guest, outbox, None),
+        host.0.clone(),
+    );
+    let t0 = std::time::Instant::now();
+    let report = drive(&mut t, &recs, format(text), &mut |_, _| {})?;
+    let f = &t.0.front;
+    f.settle(std::time::Duration::MAX);
+    let secs = t0.elapsed().as_secs_f64();
+    if let Some(why) = f.fault() {
+        return Err(why);
+    }
+    // The pool's threads are alive until the engine drops: their on-CPU time is what was handed them.
+    let cpu = [thread_cpu("sgi-cobalt-eng"), thread_cpu("cobalt-tile")];
+    let e = f
+        .call(|e, _| std::mem::take(e))
+        .ok_or("the processor is gone")?;
+    drop(t);
+    let mem = host.0.lock().unwrap().clone();
+    Ok((e, mem, report, cpu, secs))
+}
+
+/// On-CPU nanoseconds of this process's threads whose name starts with `prefix`.
+fn thread_cpu(prefix: &str) -> u64 {
+    std::fs::read_dir("/proc/self/task")
         .into_iter()
         .flatten()
         .flatten()
         .filter(|t| {
-            std::fs::read_to_string(t.path().join("comm"))
-                .is_ok_and(|c| c.starts_with("cobalt-tile"))
+            std::fs::read_to_string(t.path().join("comm")).is_ok_and(|c| c.starts_with(prefix))
         })
         .filter_map(|t| std::fs::read_to_string(t.path().join("schedstat")).ok())
         .filter_map(|s| s.split_whitespace().next()?.parse::<u64>().ok())
-        .sum();
-    let mem = host.0.lock().unwrap().clone();
-    Ok((mem, report?, [cpu, tile]))
+        .sum()
 }
 
 /// The front buffer as a binary PPM of `width` by `height` pixels at `bytes`
@@ -883,42 +969,25 @@ mod tests {
         );
     }
 
-    /// With the render FIFO, drawn on the caller or on a serving thread, a trace leaves the
-    /// memory the in-walk engine leaves.
+    /// Through the command processor, with no tile workers and with four, a trace stops where
+    /// the inline engine stops and leaves the memory it leaves.
     #[test]
-    fn a_guest_trace_through_the_render_fifo_leaves_the_same_memory() {
+    fn a_guest_trace_through_the_processor_leaves_the_same_memory() {
         let Some(path) = std::env::var_os("COBALT_REPLAY_TRACE") else {
             return;
         };
         let log = std::fs::read_to_string(path).unwrap();
-        let (_, inwalk, base) = replay_board(&log).unwrap();
-        for threaded in [false, true] {
-            let host = SparseHost::mapped();
-            let mut eng = CobaltEngine::new(host.clone(), None, 0, None);
-            let fifo = eng.engine_mut().enable_fifo();
-            let th = threaded.then(|| {
-                fifo.serve();
-                let (f, h) = (fifo.clone(), host.clone());
-                std::thread::spawn(move || {
-                    let mut tr = None;
-                    while f.wait_work() {
-                        let mut g = crate::board::Guest::new(&h, &mut tr);
-                        while f.run_one(&mut g) {}
-                    }
-                })
-            });
-            let mut t = Board(eng, host.clone());
-            let report =
-                drive(&mut t, &parse(&log).unwrap(), format(&log), &mut |_, _| {}).unwrap();
-            t.0.read(crate::regs::SCISSOR_MIN as u32, 32);
-            let digest = host.0.lock().unwrap().digest();
-            fifo.stop();
-            if let Some(th) = th {
-                th.join().unwrap();
-            }
-            assert!(report.mismatches.is_empty(), "threaded={threaded}");
+        let (_, inline, base) = replay(&log).unwrap();
+        for workers in [0, 4] {
+            let (_, mem, report) = replay_pipe(&log, workers).unwrap();
+            assert!(
+                report.mismatches.is_empty(),
+                "workers={workers}: {:?}",
+                &report.mismatches[..report.mismatches.len().min(5)]
+            );
             assert_eq!((report.starts, report.nodes), (base.starts, base.nodes));
-            assert_eq!(digest, inwalk.digest(), "threaded={threaded}");
+            assert_eq!(mem.digest(), inline.digest(), "workers={workers}");
+            eprintln!("workers={workers}: memory digest {:016x}", mem.digest());
         }
     }
 }

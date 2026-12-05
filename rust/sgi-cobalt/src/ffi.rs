@@ -4,14 +4,12 @@
 
 #![allow(unsafe_code)]
 
-use std::collections::VecDeque;
+use std::any::Any;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::fs::File;
-use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{fence, AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock, TryLockError};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{fence, AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::time::Duration;
 
 use sgi_engine::ffi::{
     build, call, host_parts, read_config, CMem, IrisEngine, IrisEngineConfig, IrisEngineHost,
@@ -19,17 +17,19 @@ use sgi_engine::ffi::{
 };
 use sgi_engine::inject::Point;
 use sgi_engine::{
-    BoardEngine, Event, Fault, HostMem, Idle, MemFault, Pump, Read, Refused, StateSink,
+    BoardEngine, Event, Fault, HostMem, Idle, MemFault, Outbox, Pump, Read, Refused, StateSink,
     StateSource, Swap, Write,
 };
 
-use crate::board::{open_trace, CobaltEngine, Guest, STATE_VERSION};
+use crate::board::{
+    load_words, open_trace, poll_gap, save_words, CobaltEngine, Guest, POLL_NS, STATE_VERSION,
+};
 use crate::engine::PoolMap;
-use crate::fifo::Fifo;
 #[cfg(feature = "gpu")]
 use crate::gpu::{Gpu3d, POOL_PAGES};
 use crate::mem::TileRam;
-use crate::regs::{DOORBELL, DOORBELL_KICK, EXEC, EXEC_START, UNIT};
+use crate::pipeline::{Front, GuestHost, Pipeline};
+use crate::regs::{CTX_DUMP, DOORBELL, EXEC, UNIT};
 use crate::span::{GuestRam, Span};
 
 type RamMapFn = unsafe extern "C" fn(
@@ -199,20 +199,8 @@ fn tile_workers(n: u32) -> usize {
 
 type Inner = CobaltEngine<Shell>;
 
-/// No deadline.
-const NONE: u64 = u64::MAX;
-/// Jobs queued before a start write waits for the worker instead of joining them.
-const JOBS_MAX: usize = 4096;
-
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-fn panic_text(p: &(dyn std::any::Any + Send)) -> String {
-    p.downcast_ref::<&str>()
-        .map(|s| s.to_string())
-        .or_else(|| p.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "unknown panic".into())
 }
 
 /// Calls the host's leave hook when the thread ends.
@@ -227,56 +215,6 @@ impl Drop for Leave {
     }
 }
 
-/// The render thread: draw what the walk consumed, in order, until stopped. A fault is told to
-/// the shell, which stops the machine; the guest sees it at its next completion at the latest.
-fn render_loop(
-    fifo: &Fifo,
-    mem: &Shell,
-    hooks: ThreadHooks,
-    notify: Option<&(dyn Fn() + Send + Sync)>,
-) {
-    if let Some(f) = hooks.enter {
-        // SAFETY: as `Leave`.
-        unsafe { f(hooks.user as *mut c_void) }
-    }
-    let _leave = Leave(hooks);
-    while fifo.wait_work() {
-        let done = catch_unwind(AssertUnwindSafe(|| {
-            let mut trace = None;
-            let mut guest = Guest::new(mem, &mut trace);
-            while fifo.run_one(&mut guest) {}
-        }));
-        if let Err(p) = done {
-            fifo.set_fault(&format!("panic in the render thread: {}", panic_text(&*p)));
-        }
-        if fifo.fault().is_some() {
-            if let Some(n) = notify {
-                n();
-            }
-        }
-    }
-}
-
-/// What the worker runs: the writes that start a walk of the packet queue, and the pump's look
-/// at a node a waiting engine is due to see.
-enum Job {
-    Write(u32, u32),
-    Advance(u64),
-}
-
-#[derive(Default)]
-struct Queue {
-    jobs: VecDeque<Job>,
-    busy: bool,
-    stop: bool,
-}
-
-impl Queue {
-    fn pending(&self) -> bool {
-        self.busy || !self.jobs.is_empty()
-    }
-}
-
 #[derive(Clone, Copy)]
 struct ThreadHooks {
     enter: Option<ThreadFn>,
@@ -284,235 +222,152 @@ struct ThreadHooks {
     user: usize,
 }
 
-struct Shared {
-    eng: Mutex<Inner>,
-    queue: Mutex<Queue>,
-    /// A job or a stop is queued.
-    wake: Condvar,
-    /// The queue ran empty.
-    idle: Condvar,
-    /// What the shell reads without waiting for a walk: the line, as of the last job, and a fault.
-    irq: AtomicU64,
-    fault: Mutex<Option<String>>,
-    /// A fault `fail` could not hand the engine while the worker held it.
-    late_fail: Mutex<Option<String>>,
-    /// When the engine next looks at a node it waits at, as its last `advance` said.
-    deadline: AtomicU64,
-    notify: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// Arsenic's plane as the shell last described it (`plane_word` in the Arsenic crate), for head 0.
-    plane: Mutex<Option<Vec<u32>>>,
-}
-
-impl Shared {
-    fn publish(&self, eng: &Inner) {
-        self.irq.store(eng.irq_levels(), Ordering::Release);
-        if let Some(f) = eng.fault() {
-            lock(&self.fault).get_or_insert(f);
+impl ThreadHooks {
+    /// Register the calling thread with the host until the result is dropped.
+    fn enter(self) -> Box<dyn Any> {
+        if let Some(f) = self.enter {
+            // SAFETY: the shell's contract for the hook; `Leave` undoes it.
+            unsafe { f(self.user as *mut c_void) }
         }
-    }
-
-    /// A job, then what the shell is told: the line and the notify come after the walk's
-    /// write-back, so a guest that takes the interrupt reads finished memory.
-    fn run(&self, job: Job) {
-        let mut eng = lock(&self.eng);
-        let done = catch_unwind(AssertUnwindSafe(|| match job {
-            Job::Write(off, val) => {
-                eng.write(off, 32, u64::from(val));
-                self.deadline.store(NONE, Ordering::Release);
-            }
-            Job::Advance(now) => {
-                let p = eng.advance(now);
-                self.deadline
-                    .store(p.next_deadline.unwrap_or(NONE), Ordering::Release);
-            }
-        }));
-        if let Err(p) = done {
-            let why = format!("panic in the engine's thread: {}", panic_text(&*p));
-            lock(&self.fault).get_or_insert_with(|| why.clone());
-            eng.fail(&why);
-        }
-        if let Some(why) = lock(&self.late_fail).take() {
-            eng.fail(&why);
-        }
-        self.publish(&eng);
-    }
-
-    /// Fault the engine from any thread: at once if the worker is not running it, else after
-    /// its job.
-    fn fail(&self, why: &str) {
-        lock(&self.fault).get_or_insert_with(|| why.to_string());
-        match self.eng.try_lock() {
-            Ok(eng) => eng.fail(why),
-            Err(TryLockError::Poisoned(p)) => p.into_inner().fail(why),
-            Err(TryLockError::WouldBlock) => {
-                lock(&self.late_fail).get_or_insert_with(|| why.to_string());
-            }
-        }
-    }
-
-    fn work(&self, hooks: ThreadHooks) {
-        if let Some(f) = hooks.enter {
-            // SAFETY: as above.
-            unsafe { f(hooks.user as *mut c_void) }
-        }
-        let _leave = Leave(hooks);
-        loop {
-            let job = {
-                let mut q = lock(&self.queue);
-                loop {
-                    if q.stop {
-                        return;
-                    }
-                    if let Some(job) = q.jobs.pop_front() {
-                        q.busy = true;
-                        break job;
-                    }
-                    q = self.wake.wait(q).unwrap_or_else(|e| e.into_inner());
-                }
-            };
-            self.run(job);
-            {
-                let mut q = lock(&self.queue);
-                q.busy = false;
-                if q.jobs.is_empty() {
-                    self.idle.notify_all();
-                }
-            }
-            // Notify only once `busy` is clear: a pump that still finds work queued then has
-            // that work's notify to come, so a parked engine's timed look is always armed.
-            if let Some(n) = &self.notify {
-                n();
-            }
-        }
+        Box::new(Leave(self))
     }
 }
 
-/// The Cobalt engine for the shell: inline, or with the walks of the packet queue on a thread of
-/// its own.
-///
-/// The shell calls from one thread at a time, and only the worker runs beside it. A write that
-/// starts a walk, and the pump's look at a node it waits at, join the worker's queue and return.
-/// Every other access waits until the queue is empty, then takes the engine, so it sees the
-/// effect of the writes before it, as it does inline. What the shell reads without waiting (the
-/// line, a fault, the events) is published by the worker after each job; the notify follows.
+/// The pipeline, and the pump's timed look at a parked engine, which runs on the shell's thread.
+struct Pipe {
+    p: Pipeline,
+    poll_due: Option<u64>,
+    misses: u32,
+    ran: u64,
+}
+
+/// The Cobalt engine for the shell. Inline when x-ram-window and x-gpu are off: each write runs
+/// on the caller. Otherwise a command processor thread owns the engine (`pipeline`): writes and
+/// doorbells are queued and return at once, reads return the published status, and only reset,
+/// save, load, a traced aperture access and the GPU's test hooks wait for it.
 pub struct Cobalt {
-    sh: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
-    /// After `quiesce`: work runs on the caller's thread until `resume`.
-    quiesced: bool,
+    inline: Option<Inner>,
+    pipe: Option<Pipe>,
     waiting: Arc<AtomicBool>,
-    /// What the CPU's pool window uses instead of the engine: threaded, untraced.
+    /// After `quiesce`: a write waits until the processor has done it, until `resume`.
+    quiesced: bool,
+    /// What the CPU's windows use instead of the engine: threaded, untraced.
     pool: Option<(Shell, Arc<RwLock<PoolMap>>)>,
     /// The pool's translation, whatever the mode, and the doorbell's nodes.
     map: Arc<RwLock<PoolMap>>,
-    /// The nodes the walk consumed and the thread that draws them, with the render FIFO.
-    fifo: Option<Arc<Fifo>>,
-    render: Option<JoinHandle<()>>,
+    /// Arsenic's plane as the shell last described it (`plane_word` in the Arsenic crate), for head 0.
+    plane: Mutex<Option<Vec<u32>>>,
+    /// Windows the CPU reached where their buffer does not back them, logged once each.
+    unbacked: u64,
 }
 
+/// How long a save or reset waits for the processor before it gives up.
+const FOREVER: Duration = Duration::from_secs(1 << 20);
+
 impl Cobalt {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         mem: Shell,
         trace: Option<File>,
         aperture_values: u32,
         notify: Option<Box<dyn Fn() + Send + Sync>>,
         hooks: Option<ThreadHooks>,
-        render_hooks: Option<ThreadHooks>,
         tiles: usize,
+        #[cfg(feature = "gpu")] gpu: Option<Gpu3d>,
     ) -> Cobalt {
-        let notify: Option<Arc<dyn Fn() + Send + Sync>> = notify.map(Arc::from);
-        let hook = notify
-            .clone()
-            .map(|n| Box::new(move || n()) as Box<dyn Fn() + Send + Sync>);
-        let pool_mem =
-            ((hooks.is_some() || render_hooks.is_some()) && trace.is_none()).then(|| mem.clone());
-        let render_mem = render_hooks.is_some().then(|| mem.clone());
-        let mut eng = CobaltEngine::new(mem, trace, aperture_values, hook);
-        let map = eng.engine_mut().share_map();
-        let fifo = render_hooks.map(|_| eng.engine_mut().enable_fifo());
-        if tiles > 0 {
-            match &fifo {
-                Some(f) => f.with_render(|r| r.enable_tiles(tiles)),
-                None => eng.engine_mut().enable_tiles(tiles),
+        let Some(hooks) = hooks else {
+            let mut eng = CobaltEngine::new(mem, trace, aperture_values, notify);
+            let map = eng.engine_mut().share_map();
+            if tiles > 0 {
+                eng.engine_mut().enable_tiles(tiles);
             }
+            let waiting = eng.events_waiting().expect("the outbox keeps its flag");
+            return Cobalt {
+                inline: Some(eng),
+                pipe: None,
+                waiting,
+                quiesced: false,
+                pool: None,
+                map,
+                plane: Mutex::new(None),
+                unbacked: 0,
+            };
+        };
+        let pool = trace.is_none().then(|| mem.clone());
+        let outbox = Arc::new(Outbox::new(notify));
+        let mut eng = crate::engine::Engine::new();
+        eng.aperture_values = aperture_values;
+        let map = eng.share_map();
+        if tiles > 0 {
+            eng.enable_tiles(tiles);
         }
-        let pool = pool_mem.map(|m| (m, map.clone()));
-        let waiting = eng.events_waiting().expect("the outbox keeps its flag");
-        let sh = Arc::new(Shared {
-            eng: Mutex::new(eng),
-            queue: Mutex::new(Queue::default()),
-            wake: Condvar::new(),
-            idle: Condvar::new(),
-            irq: AtomicU64::new(0),
-            fault: Mutex::new(None),
-            late_fail: Mutex::new(None),
-            deadline: AtomicU64::new(NONE),
-            notify,
-            plane: Mutex::new(None),
-        });
-        let thread = hooks.map(|hooks| {
-            let sh = sh.clone();
-            std::thread::Builder::new()
-                .name("sgi-cobalt-engine".into())
-                .spawn(move || sh.work(hooks))
-                .expect("spawn the engine's thread")
-        });
-        let render = fifo
-            .clone()
-            .zip(render_hooks)
-            .zip(render_mem)
-            .map(|((f, hooks), mem)| {
-                f.serve();
-                let notify = sh.notify.clone();
-                std::thread::Builder::new()
-                    .name("sgi-cobalt-render".into())
-                    .spawn(move || render_loop(&f, &mem, hooks, notify.as_deref()))
-                    .expect("spawn the render thread")
-            });
+        #[cfg(feature = "gpu")]
+        if let Some(g) = gpu {
+            eng.install_gpu(g);
+        }
+        let waiting = outbox.waiting();
+        let p = Pipeline::new(
+            eng,
+            GuestHost { mem, trace },
+            outbox,
+            Some(Box::new(move || hooks.enter())),
+        );
         Cobalt {
-            sh,
-            thread,
-            quiesced: false,
+            inline: None,
+            pipe: Some(Pipe {
+                p,
+                poll_due: None,
+                misses: 0,
+                ran: 0,
+            }),
             waiting,
-            pool,
+            quiesced: false,
+            pool: pool.map(|m| (m, map.clone())),
             map,
-            fifo,
-            render,
+            plane: Mutex::new(None),
+            unbacked: 0,
         }
     }
 
-    /// The doorbell: a store set the owner bit of the node at pool offset `off`; wake the engine
-    /// if it waits there. True when it woke.
+    fn front(&self) -> Option<&Arc<Front>> {
+        self.pipe.as_ref().map(|p| &p.p.front)
+    }
+
+    /// The doorbell: a store set the owner bit of the node at pool offset `off`. Inline, wake the
+    /// engine if it waits there; with the processor, set the doorbell. True when the engine
+    /// waits at a link, so the shell pumps.
     pub fn doorbell(&mut self, off: u64) -> bool {
-        if self.faulted().is_some() || self.quiesced || off % UNIT != 0 || self.thread.is_some() {
+        if self.faulted().is_some() || self.quiesced || off % UNIT != 0 {
             return false;
         }
-        let mut eng = lock(&self.sh.eng);
-        if !eng.doorbell(off) {
-            return false;
+        if let Some(eng) = &mut self.inline {
+            return eng.doorbell(off);
         }
-        self.sh.deadline.store(NONE, Ordering::Release);
-        self.sh.publish(&eng);
-        true
-    }
-
-    /// The render FIFO's counters: nodes consumed, entries drawn, drains, most held.
-    pub fn fifo_stats(&self) -> [u64; 4] {
-        self.fifo.as_ref().map_or([0; 4], |f| {
-            let s = f.stats();
-            [s.consumed, s.drawn, s.drains, s.peak]
+        self.front().is_some_and(|f| {
+            f.doorbell(off);
+            f.parked()
         })
     }
 
-    /// Wait for the render thread to draw what the walk consumed.
-    fn fifo_idle(&self) {
-        if let Some(f) = &self.fifo {
-            f.wait_idle(None);
-        }
+    /// The pipeline's counters: doorbells set and taken, waits on a full ring, and parks.
+    pub fn fifo_stats(&self) -> [u64; 4] {
+        self.front().map_or([0; 4], |f| {
+            let s = &f.stats;
+            [
+                s.bells.load(Ordering::Relaxed),
+                s.bells_taken.load(Ordering::Relaxed),
+                s.full_waits.load(Ordering::Relaxed),
+                s.parks.load(Ordering::Relaxed),
+            ]
+        })
     }
 
     fn faulted(&self) -> Option<String> {
-        lock(&self.sh.fault).clone()
+        match (&self.inline, self.front()) {
+            (Some(e), _) => e.fault(),
+            (None, Some(f)) => f.fault(),
+            _ => None,
+        }
     }
 
     /// Where the pool's tiles are: see `sgi_cobalt_pool_tiles`.
@@ -544,141 +399,102 @@ impl Cobalt {
         self.map.read().unwrap_or_else(|e| e.into_inner()).locate(off)
     }
 
-    /// Wait for the worker to finish what is queued, for at most `budget`; false if it has not.
-    fn drain(&self, budget: Duration) -> bool {
-        let end = Instant::now().checked_add(budget);
-        if let Some(f) = &self.fifo {
-            if !f.wait_idle(Some(budget)) && f.fault().is_none() {
-                return false;
-            }
-        }
-        if self.thread.is_none() {
-            return true;
-        }
-        let mut q = lock(&self.sh.queue);
-        while q.pending() {
-            let wait = match end {
-                Some(end) => match end.checked_duration_since(Instant::now()) {
-                    Some(left) if !left.is_zero() => left,
-                    _ => return false,
-                },
-                None => Duration::from_secs(1 << 20),
-            };
-            q = self
-                .sh
-                .idle
-                .wait_timeout(q, wait)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
-        }
-        true
-    }
-
-    fn sync(&self) {
-        self.drain(Duration::MAX);
-    }
-
-    fn pending(&self) -> bool {
-        lock(&self.sh.queue).pending() || self.fifo.as_ref().is_some_and(|f| f.pending())
-    }
-
-    fn push(&self, job: Job) -> bool {
-        let mut q = lock(&self.sh.queue);
-        if q.jobs.len() >= JOBS_MAX {
-            return false;
-        }
-        q.jobs.push_back(job);
-        self.sh.wake.notify_one();
-        true
-    }
-
+    /// Run `f` on the processor's engine once everything queued is done; inline, on the engine.
     #[cfg(feature = "gpu")]
-    fn set_gpu(&self, g: Gpu3d) {
-        lock(&self.sh.eng).engine_mut().install_gpu(g);
+    fn with_engine<R: Send + 'static>(
+        &mut self,
+        f: impl FnOnce(&mut crate::engine::Engine) -> R + Send + 'static,
+    ) -> Option<R> {
+        if let Some(e) = &mut self.inline {
+            return Some(f(e.engine_mut()));
+        }
+        let fr = self.front()?;
+        fr.settle(FOREVER);
+        fr.call(move |e, _| f(e))
     }
 
     /// What the GPU back end has done so far, or None when there is none.
     pub fn gpu_stats(&mut self) -> Option<IrisCobaltGpuStats> {
-        self.sync();
-        self.fifo_idle();
         #[cfg(feature = "gpu")]
-        return lock(&self.sh.eng).engine_mut().with_gpu(|g| {
-            let s = g.stats;
-            IrisCobaltGpuStats {
-                recorded: s.recorded,
-                cpu: s.cpu,
-                batches: s.batches,
-                loaded: s.loaded,
-                reused: s.reused,
-                written_back: s.written_back,
-            }
-        });
+        return self
+            .with_engine(|e| {
+                e.with_gpu(|g| {
+                    let s = g.stats;
+                    IrisCobaltGpuStats {
+                        recorded: s.recorded,
+                        cpu: s.cpu,
+                        batches: s.batches,
+                        loaded: s.loaded,
+                        reused: s.reused,
+                        written_back: s.written_back,
+                    }
+                })
+            })
+            .flatten();
         #[cfg(not(feature = "gpu"))]
         None
     }
 
     /// Where the back end's time went: see `sgi_cobalt_gpu_phases`.
     pub fn gpu_phases(&mut self) -> Option<[u64; PHASE_WORDS]> {
-        self.sync();
-        self.fifo_idle();
-        let render = self.fifo.as_ref().map_or(0, |f| f.stats().render_ns);
         #[cfg(feature = "gpu")]
-        return lock(&self.sh.eng).engine_mut().with_gpu(|g| {
-            let p = g.phases();
-            let mut v = [
-                render,
-                p.record_ns,
-                p.flush_ns,
-                p.read_ns,
-                p.hash_ns,
-                p.upload_ns,
-                p.submit_ns,
-                p.fence_ns,
-                p.readback_ns,
-                p.diff_ns,
-                p.write_ns,
-                p.bytes_up,
-                p.bytes_down,
-                p.pages,
-                0,
-                0,
-                0,
-                0,
-                0,
-                0,
-            ];
-            v[14..20].copy_from_slice(&p.closes);
-            v
-        });
-        #[cfg(not(feature = "gpu"))]
         {
-            let _ = render;
-            None
+            let front = self.front().cloned();
+            return self
+                .with_engine(move |e| {
+                    e.with_gpu(|g| {
+                        let p = g.phases();
+                        let render = front.map_or(0, |f| f.stats.render_ns.load(Ordering::Relaxed));
+                        let mut v = [
+                            render,
+                            p.record_ns,
+                            p.flush_ns,
+                            p.read_ns,
+                            p.hash_ns,
+                            p.upload_ns,
+                            p.submit_ns,
+                            p.fence_ns,
+                            p.readback_ns,
+                            p.diff_ns,
+                            p.write_ns,
+                            p.bytes_up,
+                            p.bytes_down,
+                            p.pages,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                        ];
+                        v[14..20].copy_from_slice(&p.closes);
+                        v
+                    })
+                })
+                .flatten();
         }
+        #[cfg(not(feature = "gpu"))]
+        None
     }
 
     /// The test hook of `sgi_cobalt_test_gpu_fault`; false without a GPU back end or for another kind.
     fn inject_gpu_fault(&mut self, kind: u32) -> bool {
-        self.sync();
-        self.fifo_idle();
         #[cfg(feature = "gpu")]
         {
             use crate::gpu::Inject;
             if kind == 4 {
-                // Not under the engine's lock: the loss callback faults an idle engine at once.
-                let dev = lock(&self.sh.eng).engine_mut().with_gpu(|g| g.device());
+                // Outside the processor: the loss callback faults an idle engine at once.
+                let dev = self.with_engine(|e| e.with_gpu(|g| g.device())).flatten();
                 return dev.is_some_and(|d| {
                     d.fail("wgpu device lost (Unknown): injected while idle");
                     true
                 });
             }
             let kinds = [Inject::Submit, Inject::Timeout, Inject::Lost];
-            let kind = kinds.get((kind as usize).wrapping_sub(1));
-            if let Some(k) = kind {
-                return lock(&self.sh.eng)
-                    .engine_mut()
-                    .with_gpu(|g| g.inject(*k))
-                    .is_some();
+            if let Some(k) = kinds.get((kind as usize).wrapping_sub(1)).copied() {
+                return self
+                    .with_engine(move |e| e.with_gpu(|g| g.inject(k)).is_some())
+                    .unwrap_or(false);
             }
         }
         let _ = kind;
@@ -687,29 +503,30 @@ impl Cobalt {
 
     /// Frames the GPU has composed for a display, or None when there is no GPU back end.
     pub fn gpu_composed(&mut self) -> Option<u64> {
-        self.sync();
-        self.fifo_idle();
         #[cfg(feature = "gpu")]
-        return lock(&self.sh.eng)
-            .engine_mut()
-            .with_gpu(|g| g.stats.composed);
+        return self
+            .with_engine(|e| e.with_gpu(|g| g.stats.composed))
+            .flatten();
         #[cfg(not(feature = "gpu"))]
         None
     }
 
     /// The plane of head 0 the shell reads from Arsenic's registers; `None` for no plane.
     pub fn set_plane(&mut self, words: Option<&[u32]>) {
-        *lock(&self.sh.plane) = words.map(<[u32]>::to_vec);
+        *lock(&self.plane) = words.map(<[u32]>::to_vec);
     }
 
-    /// The CPU's access to buffer `id` through its window: see `CobaltEngine::aperture`.
+    /// The CPU's access to buffer `id` through its window. The contract puts a CPU access to a
+    /// render target behind a finish or sync node, so it reads memory as it stands, without
+    /// waiting for the processor.
     pub fn aperture(&mut self, id: usize, off: u64, buf: &mut [u8], write: bool) -> bool {
         if self.faulted().is_some() {
             return false;
         }
-        // The CPU reaches the pool beside a walk, as on the bus: the drivers order themselves
-        // by the node's owner bit. A pool access the map does not serve takes the slow path.
-        if let (false, Some((mem, map))) = (self.quiesced, &self.pool) {
+        if let Some(eng) = &mut self.inline {
+            return eng.aperture(id, off, buf, write);
+        }
+        if let Some((mem, map)) = &self.pool {
             // The spans order only aligned 2 and 4 byte accesses; the drivers poll with 1 byte.
             fence(Ordering::Release);
             let hit = {
@@ -717,29 +534,34 @@ impl Cobalt {
                 map.access(id, &mut Guest::new(mem, &mut None), off, buf, write)
             };
             fence(Ordering::Acquire);
-            if hit {
-                return true;
+            if !hit && id < 64 && self.unbacked & 1 << id == 0 {
+                self.unbacked |= 1 << id;
+                log::info!(
+                    "sgi-cobalt-engine: aperture window {id} at {off:#x} is not backed by its buffer"
+                );
             }
+            return hit;
         }
-        self.sync();
-        let mut eng = lock(&self.sh.eng);
-        let r = eng.aperture(id, off, buf, write);
-        self.sh.publish(&eng);
-        r
+        // A traced engine records the access in order with the walk.
+        let mut data = buf.to_vec();
+        let Some(f) = self.front().cloned() else {
+            return false;
+        };
+        f.settle(FOREVER);
+        let got = f.call(move |e, m| (e.aperture(m, id, off, &mut data, write), data));
+        match got {
+            Some((ok, data)) => {
+                buf.copy_from_slice(&data);
+                ok
+            }
+            None => false,
+        }
     }
 }
 
 impl Drop for Cobalt {
     fn drop(&mut self) {
-        if let (Some(f), Some(t)) = (&self.fifo, self.render.take()) {
-            f.stop();
-            let _ = t.join();
-        }
-        if let Some(t) = self.thread.take() {
-            lock(&self.sh.queue).stop = true;
-            self.sh.wake.notify_all();
-            let _ = t.join();
-        }
+        self.pipe = None;
     }
 }
 
@@ -747,20 +569,33 @@ impl BoardEngine for Cobalt {
     type Region = ();
 
     fn write(&mut self, off: u32, bits: u32, val: u64) -> Write {
+        if let Some(e) = &mut self.inline {
+            return e.write(off, bits, val);
+        }
         if bits != 32 || self.faulted().is_some() {
             return Write::Fault;
         }
-        let (o, v) = (u64::from(off), val as u32);
-        let starts =
-            (o == EXEC && v & EXEC_START != 0) || (o == DOORBELL && v & DOORBELL_KICK != 0);
-        if starts && self.thread.is_some() && !self.quiesced && self.push(Job::Write(off, v)) {
-            return Write::Done;
+        let quiesced = self.quiesced;
+        let Some(pipe) = &mut self.pipe else {
+            return Write::Fault;
+        };
+        let o = u64::from(off);
+        if o < EXEC {
+            self.map
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .cpu_wrote(o, val as u32);
         }
-        self.sync();
-        let mut eng = lock(&self.sh.eng);
-        let r = eng.write(off, bits, val);
-        self.sh.publish(&eng);
-        r
+        pipe.p.front.write(o, val as u32);
+        // A start, a doorbell or a dump begins a new wait, at the short gap.
+        if [EXEC, DOORBELL, CTX_DUMP].contains(&o) {
+            pipe.poll_due = None;
+            pipe.misses = 0;
+        }
+        if quiesced {
+            pipe.p.front.settle(FOREVER);
+        }
+        Write::Done
     }
 
     fn push_words(&mut self, _port: u32, _words: &[u32]) -> usize {
@@ -768,11 +603,16 @@ impl BoardEngine for Cobalt {
     }
 
     fn read(&mut self, off: u32, bits: u32) -> Read {
+        if let Some(e) = &mut self.inline {
+            return e.read(off, bits);
+        }
         if bits != 32 || self.faulted().is_some() {
             return Read::Fault;
         }
-        self.sync();
-        lock(&self.sh.eng).read(off, bits)
+        match self.front() {
+            Some(f) => Read::Value(u64::from(f.read(u64::from(off)))),
+            None => Read::Fault,
+        }
     }
 
     fn access_waits(&self, _off: u32, _bits: u32, _write: bool) -> bool {
@@ -784,39 +624,65 @@ impl BoardEngine for Cobalt {
     }
 
     fn advance(&mut self, now_ns: u64) -> Pump {
-        let events = self.waiting.load(Ordering::Acquire);
-        if self.thread.is_some() && !self.quiesced {
-            let pending = self.pending();
-            let due = self.sh.deadline.load(Ordering::Acquire) <= now_ns;
-            if pending || due {
-                // The worker's next notify brings the pump back, and it arms the timer then.
-                if !pending {
-                    self.push(Job::Advance(now_ns));
-                }
-                return Pump {
-                    idle: Idle::Working,
-                    events,
-                    next_deadline: None,
-                    irq_levels: self.irq_levels(),
-                };
-            }
+        if let Some(e) = &mut self.inline {
+            return e.advance(now_ns);
         }
-        let mut eng = lock(&self.sh.eng);
-        let p = eng.advance(now_ns);
-        self.sh
-            .deadline
-            .store(p.next_deadline.unwrap_or(NONE), Ordering::Release);
-        self.sh.publish(&eng);
+        let irq_levels = self.irq_levels();
+        let faulted = self.faulted().is_some();
+        let Some(pipe) = &mut self.pipe else {
+            return Pump {
+                idle: Idle::Faulted,
+                events: false,
+                next_deadline: None,
+                irq_levels: 0,
+            };
+        };
+        let f = &pipe.p.front;
+        f.outbox.rearm();
+        let mut gap = POLL_NS;
+        if pipe.poll_due.is_some_and(|t| now_ns >= t) {
+            // The look before this one ran a node: the gap starts short again.
+            let ran = f.looks_ran();
+            if ran != pipe.ran {
+                pipe.ran = ran;
+                pipe.misses = 0;
+            } else {
+                pipe.misses = pipe.misses.saturating_add(1);
+                gap = poll_gap(pipe.misses);
+            }
+            f.look();
+            pipe.poll_due = None;
+        }
+        if faulted || !f.parked() {
+            pipe.poll_due = None;
+            pipe.misses = 0;
+        } else if pipe.poll_due.is_none() {
+            pipe.poll_due = Some(now_ns + gap);
+        }
         Pump {
-            irq_levels: self.irq_levels(),
-            ..p
+            idle: if faulted {
+                Idle::Faulted
+            } else if f.settled() {
+                Idle::Yes
+            } else {
+                Idle::Working
+            },
+            events: self.waiting.load(Ordering::Acquire),
+            next_deadline: pipe.poll_due,
+            irq_levels,
         }
     }
 
-    fn wait_idle(&mut self, _now_ns: u64, budget_ns: u64) -> Idle {
+    fn wait_idle(&mut self, now_ns: u64, budget_ns: u64) -> Idle {
+        if let Some(e) = &mut self.inline {
+            return e.wait_idle(now_ns, budget_ns);
+        }
         if self.faulted().is_some() {
             Idle::Faulted
-        } else if self.drain(Duration::from_nanos(budget_ns)) {
+        } else if self
+            .front()
+            .is_some_and(|f| f.settle(Duration::from_nanos(budget_ns)))
+        {
             Idle::Yes
         } else {
             Idle::Working
@@ -824,17 +690,19 @@ impl BoardEngine for Cobalt {
     }
 
     fn irq_levels(&self) -> u64 {
-        if self.faulted().is_some() {
-            0
-        } else {
-            self.sh.irq.load(Ordering::Acquire)
+        match (&self.inline, self.front()) {
+            (Some(e), _) => e.irq_levels(),
+            (None, Some(f)) => u64::from(f.irq_level()),
+            _ => 0,
         }
     }
 
     fn drain_events(&mut self, out: &mut Vec<Event>, max: usize) {
-        // A walk in progress has the engine: its notify asks for another pump.
-        if let Ok(mut eng) = self.sh.eng.try_lock() {
-            eng.drain_events(out, max);
+        if let Some(e) = &mut self.inline {
+            return e.drain_events(out, max);
+        }
+        if let Some(f) = self.front() {
+            f.outbox.drain(out, max);
         }
     }
 
@@ -848,7 +716,7 @@ impl BoardEngine for Cobalt {
     }
 
     fn frame_size(&self, head: u32) -> Option<(u32, u32)> {
-        let plane = lock(&self.sh.plane);
+        let plane = lock(&self.plane);
         let p = plane.as_ref().filter(|_| head == 0)?;
         (p.len() > 1).then(|| (p[0], p[1]))
     }
@@ -863,23 +731,26 @@ impl BoardEngine for Cobalt {
     ) -> Result<Option<(u32, u32)>, Fault> {
         #[cfg(feature = "gpu")]
         {
-            let (Some(plane), None, 0) = (lock(&self.sh.plane).clone(), self.faulted(), head)
-            else {
+            let (Some(plane), None, 0) = (lock(&self.plane).clone(), self.faulted(), head) else {
                 return Ok(None);
             };
             let dst = match (
                 dst.downcast_ref::<wgpu::Buffer>(),
                 dst.downcast_ref::<Arc<wgpu::Buffer>>(),
             ) {
-                (Some(b), _) => b,
-                (_, Some(b)) => b,
+                (Some(b), _) => b.clone(),
+                (_, Some(b)) => (**b).clone(),
                 _ => return Err(Fault("the destination is not a wgpu buffer".into())),
             };
-            self.sync();
-            let mut eng = lock(&self.sh.eng);
-            let r = eng.compose(&plane, dst, stride_words);
-            self.sh.publish(&eng);
-            return r.map_err(Fault);
+            if let Some(e) = &mut self.inline {
+                return e.compose(&plane, &dst, stride_words).map_err(Fault);
+            }
+            let Some(f) = self.front().cloned() else {
+                return Ok(None);
+            };
+            f.settle(FOREVER);
+            let r = f.call(move |e, m| e.compose(m, &plane, &dst, stride_words));
+            return r.unwrap_or(Ok(None)).map_err(Fault);
         }
         #[cfg(not(feature = "gpu"))]
         {
@@ -896,14 +767,21 @@ impl BoardEngine for Cobalt {
         if let Some(f) = self.faulted() {
             return Err(Refused::Faulted(f));
         }
-        if self.pending() {
+        if self.front().is_some_and(|f| !f.settled()) {
             return Err(Refused::NotQuiesced);
         }
         Ok(())
     }
 
     fn quiesce(&mut self, budget_ns: u64) -> Result<(), Refused> {
-        if !self.drain(Duration::from_nanos(budget_ns)) {
+        if let Some(e) = &mut self.inline {
+            self.quiesced = true;
+            return e.quiesce(budget_ns);
+        }
+        if self
+            .front()
+            .is_some_and(|f| !f.settle(Duration::from_nanos(budget_ns)))
+        {
             return Err(Refused::Midway("the engine is still drawing".into()));
         }
         self.quiesced = true;
@@ -915,17 +793,30 @@ impl BoardEngine for Cobalt {
     }
 
     fn save(&mut self, sink: &mut dyn StateSink) -> Result<(), Refused> {
+        if let Some(e) = &mut self.inline {
+            return e.save(sink);
+        }
         self.observe_all()?;
-        lock(&self.sh.eng).save(sink)
+        let words = self.pipe.as_ref().and_then(|p| p.p.export());
+        let words =
+            words.ok_or_else(|| Refused::Faulted("the command processor is gone".into()))?;
+        save_words(&words, sink)
     }
 
     fn load(&mut self, src: &mut dyn StateSource) -> Result<(), Refused> {
+        if let Some(e) = &mut self.inline {
+            return e.load(src);
+        }
         self.observe_all()?;
-        let mut eng = lock(&self.sh.eng);
-        let r = eng.load(src);
-        self.sh.deadline.store(NONE, Ordering::Release);
-        self.sh.publish(&eng);
-        r
+        let words = load_words(src)?;
+        if let Some(p) = &mut self.pipe {
+            p.p.import(words);
+            p.poll_due = None;
+            p.misses = 0;
+            p.p.front.settle(FOREVER);
+            p.p.front.outbox.post(Event::Irq);
+        }
+        Ok(())
     }
 
     fn state_version(&self) -> u32 {
@@ -933,14 +824,22 @@ impl BoardEngine for Cobalt {
     }
 
     fn reset(&mut self) -> Result<(), Refused> {
-        self.sync();
-        let mut eng = lock(&self.sh.eng);
-        let r = eng.reset();
-        *lock(&self.sh.fault) = None;
-        *lock(&self.sh.late_fail) = None;
-        self.sh.deadline.store(NONE, Ordering::Release);
-        self.sh.publish(&eng);
-        r
+        if let Some(e) = &mut self.inline {
+            return e.reset();
+        }
+        if let Some(p) = &mut self.pipe {
+            p.p.reset();
+            p.poll_due = None;
+            p.misses = 0;
+            p.ran = p.p.front.looks_ran();
+            // A lost GPU stays lost: only a restart with x-gpu=off brings the engine back.
+            if let Some(why) = p.p.front.call(|e, _| e.gpu_fault()).flatten() {
+                p.p.front.fail(&why);
+            }
+            p.p.front.outbox.clear();
+            p.p.front.outbox.post(Event::Irq);
+        }
+        Ok(())
     }
 
     fn fault(&self) -> Option<String> {
@@ -948,7 +847,11 @@ impl BoardEngine for Cobalt {
     }
 
     fn fail(&self, why: &str) {
-        self.sh.fail(why);
+        match (&self.inline, self.front()) {
+            (Some(e), _) => e.fail(why),
+            (None, Some(f)) => f.fail(why),
+            _ => {}
+        }
     }
 }
 
@@ -1051,13 +954,13 @@ unsafe fn construct(
                 return None;
             }
         };
-        // The render thread has no big lock: with the FIFO, guest memory is the RAM-only path.
-        let fifo = c.render_fifo != 0 && c.trace_path.is_null();
+        // The processor has no big lock: guest memory is the RAM-only path.
+        let piped = threaded || (c.render_fifo != 0 && c.trace_path.is_null());
         let mem = Shell {
             bus: Arc::new(bus),
             user,
             map,
-            threaded: threaded || fifo,
+            threaded: piped,
             hooks: Some(ThreadHooks {
                 enter: c.thread_enter,
                 leave: c.thread_leave,
@@ -1076,35 +979,28 @@ unsafe fn construct(
                 }
             }
         };
-        let thread_hooks = ThreadHooks {
+        let hooks = piped.then_some(ThreadHooks {
             enter: c.thread_enter,
             leave: c.thread_leave,
             user,
-        };
-        // The walk is cheap and runs on the caller; only the drawing has a thread.
-        let hooks = (threaded && !fifo).then_some(thread_hooks);
-        let render_hooks = fifo.then_some(thread_hooks);
-        let tiles = tile_workers(c.render_threads);
+        });
         let engine = Engine::new(
             mem,
             trace,
             c.aperture_values,
             notify,
             hooks,
-            render_hooks,
-            tiles,
+            tile_workers(c.render_threads),
+            #[cfg(feature = "gpu")]
+            gpu,
         );
-        #[cfg(feature = "gpu")]
-        if let Some(g) = gpu {
-            engine.set_gpu(g);
-        }
         // A device lost while the engine is idle faults it, as one lost in a batch does.
         #[cfg(feature = "gpu")]
-        if let Some(loss) = loss {
-            let sh = Arc::downgrade(&engine.sh);
+        if let (Some(loss), Some(f)) = (loss, engine.front()) {
+            let f = Arc::downgrade(f);
             loss.attach(move |why| {
-                if let Some(sh) = sh.upgrade() {
-                    sh.fail(&format!("the GPU was lost: {why}"));
+                if let Some(f) = f.upgrade() {
+                    f.fail(&format!("the GPU was lost: {why}"));
                 }
             });
         }
@@ -1148,8 +1044,8 @@ pub unsafe extern "C" fn sgi_cobalt_aperture(
     }
 }
 
-/// The doorbell: the guest stored the owner bit of the node at pool offset `off`. OK when a
-/// waiting engine at that node walked at once, ERROR when it was not waiting there.
+/// The doorbell: the guest stored the owner bit of the node at pool offset `off`. OK when the
+/// engine waits at a link (inline: it walked at once), ERROR otherwise.
 ///
 /// # Safety
 /// `h` is a live Cobalt handle.
@@ -1166,8 +1062,8 @@ pub unsafe extern "C" fn sgi_cobalt_doorbell(h: *mut IrisEngine, off: u64) -> c_
     }
 }
 
-/// The render FIFO's counters in the order the stats property prints them, four words written to
-/// `out`: nodes consumed, entries drawn, drains, most held at once.
+/// The command processor's counters in the order the stats property prints them, four words
+/// written to `out`: doorbells set, doorbells taken, writes that waited for a full ring, parks.
 ///
 /// # Safety
 /// `h` is a live Cobalt handle and `out` points to four words.
@@ -1359,6 +1255,8 @@ mod tests {
     use super::*;
     use sgi_engine::ffi::*;
     use std::ptr::{null, null_mut};
+    use std::sync::Condvar;
+    use std::time::Instant;
 
     const POOL: u64 = 0x10_0000;
     const SCREEN: u64 = 0x20_0000;
@@ -1587,12 +1485,13 @@ mod tests {
     }
 
     #[test]
-    fn the_walk_consumes_on_the_callers_thread_and_a_render_thread_draws() {
+    fn a_ram_window_engine_runs_on_the_command_processor() {
         let mut ram = Ram(vec![0; RAM]);
-        let h = engine_with(&mut ram, true, |c| c.render_fifo = 1);
+        let h = engine_with(&mut ram, false, |c| c.render_fifo = 1);
         assert!(!h.is_null());
         scene(h, &mut ram);
         put(h, 0x10000, 0x800);
+        settle(h);
         // The last node asks for an interrupt: every draw before it is in memory by now.
         let cause = get(h, CAUSE);
         let mut px = [0u8];
@@ -1606,8 +1505,7 @@ mod tests {
         assert_eq!(cause & 0x4000_0000, 0x4000_0000);
         assert_eq!((r, px[0]), (IRIS_ENGINE_OK, NODES as u8));
         assert!(released);
-        // The finish node's drain and the screen read's; the table writes are entries too.
-        assert_eq!((stats[0], stats[1], stats[2]), (40, 40 + 27, 2));
+        assert_eq!(stats[2], 0, "the register ring never filled");
     }
 
     #[test]
@@ -1638,13 +1536,13 @@ mod tests {
     }
 
     #[test]
-    fn a_framebuffer_window_access_waits_for_the_walk_and_lands_in_the_tile() {
+    fn a_framebuffer_window_access_does_not_wait_for_the_walk_and_lands_in_the_tile() {
         let mut ram = Ram(vec![0; RAM]);
         let h = engine(&mut ram, true);
         scene(h, &mut ram);
         // Byte 3 of row 130 of the screen, the second tile row.
         let at = 130 * 0x2000 + 3;
-        let (early, (w, r, byte)) = access_during_a_walk(&mut ram, h, SHORT, move |h| {
+        let (early, (w, r, byte)) = access_during_a_walk(&mut ram, h, LONG, move |h| {
             let w = window(h, 2, at, &mut [0x5a], true);
             let mut b = [0u8];
             let r = window(h, 2, at, &mut b, false);
@@ -1652,10 +1550,7 @@ mod tests {
         });
         let landed = ram.0[SCREEN as usize + 3 * 0x10000 + 2 * 512 + 3];
         unsafe { iris_engine_free(h) };
-        assert!(
-            !early,
-            "a framebuffer window access did not wait for the walk"
-        );
+        assert!(early, "a framebuffer window access waited for the walk");
         assert_eq!((w, r, byte), (IRIS_ENGINE_OK, IRIS_ENGINE_OK, 0x5a));
         assert_eq!(landed, 0x5a);
     }
@@ -1719,9 +1614,9 @@ mod tests {
             let h = engine(r, i == 1);
             scene(h, r);
             put(h, 0x10000, 0x800);
-            // A read waits for the writes before it, so it needs no settle.
-            seen.push((get(h, 0x10000), get(h, CAUSE)));
+            // A read returns what the processor published: settle first.
             settle(h);
+            seen.push((get(h, 0x10000), get(h, CAUSE)));
             if i == 1 {
                 assert_eq!(unsafe { iris_engine_irq_levels(h) }, 1);
             }
@@ -1744,6 +1639,8 @@ mod tests {
         let mut ram = Ram(vec![0; RAM]);
         let h = engine(&mut ram, true);
         scene(h, &mut ram);
+        // The table writes are queued: a quiesce with no budget would refuse.
+        settle(h);
         assert_eq!(unsafe { iris_engine_quiesce(h, 0) }, IRIS_ENGINE_OK);
         put(h, 0x10000, 0x800);
         let first = POOL as usize;

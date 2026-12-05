@@ -782,6 +782,7 @@ name = "sgi-cobalt"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "crossbeam-utils",
  "log",
  "parking_lot",
  "pollster",

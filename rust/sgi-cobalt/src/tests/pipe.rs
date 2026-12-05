@@ -1,0 +1,532 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! The contract's rules through the command processor: the test thread is the vCPU.
+
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+use super::*;
+use crate::pipeline::{Dyn, Host, Pipeline};
+
+/// The rig's memory on the processor's thread. A closed gate holds the processor at its next step.
+pub(super) struct RamHost {
+    ram: Arc<Mutex<SendRam>>,
+    gate: Arc<(Mutex<bool>, Condvar)>,
+    boom: Arc<std::sync::atomic::AtomicBool>,
+}
+
+pub(super) struct SendRam(Ram);
+
+// SAFETY: the rig's memory is reached only under the mutex, by one thread at a time.
+unsafe impl Send for SendRam {}
+
+impl Host for RamHost {
+    fn step(&mut self, eng: &mut Engine, f: &mut dyn FnMut(&mut Engine, &mut Dyn<'_>)) {
+        let (g, cv) = &*self.gate;
+        drop(cv.wait_while(g.lock().unwrap(), |closed| *closed).unwrap());
+        let mut ram = self.ram.lock().unwrap_or_else(|e| e.into_inner());
+        if self.boom.load(Relaxed) {
+            f(eng, &mut Dyn(&mut Boom(&mut ram.0)));
+        } else {
+            f(eng, &mut Dyn(&mut ram.0));
+        }
+    }
+}
+
+struct Boom<'a>(&'a mut Ram);
+
+impl Memory for Boom<'_> {
+    fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+        self.0.read(addr, buf)
+    }
+    fn write(&mut self, _: u64, _: &[u8]) -> bool {
+        panic!("boom")
+    }
+    fn log(&mut self, kind: LogKind, msg: &str) {
+        self.0.log(kind, msg)
+    }
+}
+
+pub(super) struct PipeRig {
+    pub p: Pipeline,
+    ram: Arc<Mutex<SendRam>>,
+    gate: Arc<(Mutex<bool>, Condvar)>,
+    boom: Arc<std::sync::atomic::AtomicBool>,
+    next_node: u32,
+}
+
+const WAIT: Duration = Duration::from_secs(30);
+
+impl From<Rig> for PipeRig {
+    fn from(r: Rig) -> PipeRig {
+        let ram = Arc::new(Mutex::new(SendRam(r.ram)));
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let boom = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let host = RamHost {
+            ram: ram.clone(),
+            gate: gate.clone(),
+            boom: boom.clone(),
+        };
+        let outbox = Arc::new(sgi_engine::Outbox::new(None));
+        PipeRig {
+            p: Pipeline::new(r.e, host, outbox, None),
+            ram,
+            gate,
+            boom,
+            next_node: r.next_node,
+        }
+    }
+}
+
+impl PipeRig {
+    fn new() -> PipeRig {
+        PipeRig::from(Rig::new())
+    }
+
+    fn bytes<R>(&self, f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
+        f(&mut self.ram.lock().unwrap_or_else(|e| e.into_inner()).0.bytes)
+    }
+
+    pub fn node(&mut self, packets: &[u32], flags: u32) -> u32 {
+        let pos = self.next_node * 128;
+        self.next_node += 1;
+        let units = (packets.len() * 4).div_ceil(32) as u32;
+        let link = LINK_OWNED | flags | (units << 3) | ((pos + 128) << 12);
+        let base = POOL as usize + pos as usize * 32;
+        self.bytes(|b| {
+            for (i, w) in packets.iter().enumerate() {
+                b[base + 0x20 + i * 4..][..4].copy_from_slice(&w.to_le_bytes());
+            }
+            b[base..base + 4].copy_from_slice(&link.to_le_bytes());
+        });
+        pos
+    }
+
+    pub fn word0(&self, pos: u32) -> u32 {
+        let at = POOL as usize + pos as usize * 32;
+        self.bytes(|b| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()))
+    }
+
+    fn owned(&self, pos: u32) -> bool {
+        self.word0(pos) & 1 != 0
+    }
+
+    fn close(&self, pos: u32) {
+        self.bytes(|b| b[POOL as usize + pos as usize * 32] &= !1);
+    }
+
+    /// The guest sets a node's owner bit with the trapped store.
+    fn ring(&self, pos: u32) {
+        self.bytes(|b| b[POOL as usize + pos as usize * 32] |= 1);
+        self.p.front.doorbell(u64::from(pos) * 32);
+    }
+
+    fn write(&self, off: u64, v: u32) {
+        self.p.front.write(off, v);
+    }
+
+    pub fn start(&self, pos: u32) {
+        self.write(EXEC, (pos << 12) | EXEC_START);
+    }
+
+    pub fn settle(&self) {
+        assert!(self.p.front.settle(WAIT), "the processor did not settle");
+    }
+
+    fn reg(&self, off: u64) -> u32 {
+        self.settle();
+        self.p.front.read(off)
+    }
+
+    fn get(&self, x: u64, y: u64) -> u32 {
+        let a = Rig::screen_at(x, y);
+        self.bytes(|b| u32::from(b[a]))
+    }
+
+    fn colour(&self) -> u32 {
+        self.p.front.call(|e, _| e.st.colour).unwrap()
+    }
+
+    fn hold(&self, closed: bool) {
+        *self.gate.0.lock().unwrap() = closed;
+        self.gate.1.notify_all();
+    }
+}
+
+/// Three nodes filling one square, the engine parked at the first, which is not yet rung.
+fn parked_fills(r: &mut PipeRig) -> [u32; 3] {
+    let n = [1, 2, 3].map(|c| r.node(&fill(c, 1, 1), 0));
+    for p in n {
+        r.close(p);
+    }
+    r.start(n[0]);
+    r.settle();
+    n
+}
+
+#[test]
+fn a_node_reused_the_moment_its_bit_reads_clear_is_drawn_as_it_was() {
+    let mut r = PipeRig::new();
+    let n = r.node(&fill(7, 1, 1), 0);
+    let body: Vec<u8> = fill(9, 5, 5).iter().flat_map(|w| w.to_le_bytes()).collect();
+    r.ram.lock().unwrap().0.reuse = Some((POOL + u64::from(n) * 32, body));
+    r.start(n);
+    r.settle();
+    assert_eq!((r.get(1, 1), r.get(5, 5)), (7, 0));
+}
+
+#[test]
+fn a_chain_rung_tail_first_is_drawn_in_link_order() {
+    let mut r = PipeRig::new();
+    let n = parked_fills(&mut r);
+    r.ring(n[2]);
+    r.ring(n[1]);
+    r.settle();
+    assert!(
+        r.owned(n[1]) && r.owned(n[2]),
+        "the engine has not reached them"
+    );
+    r.ring(n[0]);
+    r.settle();
+    assert!(n.iter().all(|&p| !r.owned(p)));
+    assert_eq!(r.get(1, 1), 3, "the tail is drawn last");
+}
+
+#[test]
+fn a_stopped_engine_consumes_nothing() {
+    let mut r = PipeRig::new();
+    let n = parked_fills(&mut r);
+    r.write(DOORBELL, DOORBELL_KICK);
+    r.settle();
+    assert!(!r.p.front.parked());
+    for p in n {
+        r.ring(p);
+        r.settle();
+        assert!(r.owned(p), "a clear bit would read as consumed");
+    }
+    r.start(n[0]);
+    r.settle();
+    assert_eq!(r.get(1, 1), 3);
+}
+
+#[test]
+fn a_finish_node_clears_after_the_draws_before_it_and_raises_the_line() {
+    let mut r = PipeRig::new();
+    let a = r.node(&fill(1, 1, 1), 0);
+    let b = r.node(&fill(2, 5, 5), LINK_INTERRUPT);
+    let c = r.node(&fill(3, 9, 9), 0);
+    r.start(a);
+    assert_eq!(r.reg(CAUSE), CAUSE_PACKET);
+    assert!(r.p.front.irq_level());
+    assert!(!r.owned(b));
+    assert_eq!((r.get(1, 1), r.get(5, 5)), (1, 2), "drawn at the clear");
+    assert!(r.owned(c) && r.get(9, 9) == 0, "the stop leaves the rest");
+    assert_eq!(r.reg(EXEC) >> 12, c);
+}
+
+#[test]
+fn a_sync_node_does_not_stop() {
+    let mut r = PipeRig::new();
+    let a = r.node(&fill(1, 1, 1), 0);
+    let b = r.node(&fill(2, 5, 5), LINK_SYNC);
+    let c = r.node(&fill(3, 9, 9), 0);
+    r.start(a);
+    assert_eq!(r.reg(CAUSE), 0);
+    assert!(!r.owned(b) && !r.owned(c));
+    assert_eq!((r.get(1, 1), r.get(5, 5), r.get(9, 9)), (1, 2, 3));
+}
+
+#[test]
+fn a_fault_publishes_no_completion_after_it() {
+    let mut r = PipeRig::new();
+    let a = r.node(&fill(1, 1, 1), 0);
+    let b = r.node(&fill(2, 5, 5), LINK_INTERRUPT);
+    r.p.front.fail("the render side failed");
+    r.start(a);
+    r.settle();
+    assert!(r.owned(a) && r.owned(b));
+    assert_eq!(r.p.front.read(CAUSE), 0);
+    assert!(!r.p.front.irq_level());
+}
+
+#[test]
+fn a_panic_on_the_processor_faults_and_hands_back_nothing() {
+    let mut r = PipeRig::new();
+    let a = r.node(&fill(1, 1, 1), LINK_INTERRUPT);
+    r.boom.store(true, Relaxed);
+    r.start(a);
+    r.settle();
+    assert!(r.p.front.fault().unwrap().contains("boom"));
+    assert_eq!(r.p.front.read(CAUSE), 0);
+    r.boom.store(false, Relaxed);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let f = r.p.front.clone();
+    std::thread::spawn(move || {
+        let _ = tx.send(f.call(|e, _| e.reset()));
+    });
+    assert!(
+        rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+        "a call after the panic hangs"
+    );
+}
+
+#[test]
+fn a_reset_drops_what_is_queued() {
+    let mut r = PipeRig::new();
+    let n = r.node(&fill(7, 1, 1), 0);
+    r.hold(true);
+    r.start(n);
+    let f = r.p.front.clone();
+    let p = std::thread::scope(|s| {
+        let t = s.spawn(|| r.p.reset());
+        let end = Instant::now() + WAIT;
+        while !f.settled() && !f.call_waiting() && Instant::now() < end {
+            std::thread::yield_now();
+        }
+        r.hold(false);
+        t.join().is_ok()
+    });
+    assert!(p);
+    r.settle();
+    assert!(r.owned(n), "the start queued before the reset ran");
+    assert_eq!(r.get(1, 1), 0);
+}
+
+#[test]
+fn a_save_after_settling_has_every_register_the_draws_set() {
+    let mut r = PipeRig::new();
+    let n = r.node(&fill(7, 1, 1), 0);
+    r.start(n);
+    r.settle();
+    assert_eq!(r.get(1, 1), 7);
+    let words = r.p.export().unwrap();
+    let mut other = Engine::new();
+    other.import(&words);
+    assert_eq!(other.st.colour, 7);
+    assert_eq!(other.st.exec_pos, r.reg(EXEC) >> 12);
+    let r2 = PipeRig::new();
+    r2.p.import(words);
+    assert_eq!(r2.colour(), 7);
+}
+
+#[test]
+fn a_dump_saves_what_the_draws_set_and_raises_its_cause() {
+    let mut r = PipeRig::new();
+    let n = r.node(&[H_COLOUR, 0x1234_5600], 0);
+    r.start(n);
+    r.write(CTX_DUMP, 601);
+    assert_ne!(
+        r.reg(CAUSE) & CAUSE_DUMP_DONE,
+        0,
+        "the driver spins on this bit"
+    );
+    assert_eq!(r.reg(CTX_DUMP), 601);
+    let at = (POOL + 601 * 32) as usize;
+    let saved: Vec<u32> = r.bytes(|b| {
+        b[at..at + 26 * 32]
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .collect()
+    });
+    assert!(saved.contains(&0x1234_5600));
+}
+
+#[test]
+fn registers_the_packets_set_are_read_as_published() {
+    let mut r = PipeRig::new();
+    let n = r.node(&[H_CHAIN, 0x3000, 0x2000], 0);
+    r.start(n);
+    assert_eq!((r.reg(CHAIN_NEXT), r.reg(CHAIN_THIS)), (0x3000, 0x2000));
+    let n = r.node(&[0xc000_0000 | ((0x1000 + 100) << 16) | 1, 0x1111], 0);
+    r.start(n);
+    assert_eq!(r.reg(TLB_BASE + 100 * 8), 0x1111);
+}
+
+#[test]
+fn a_register_write_is_ordered_with_the_nodes_before_it() {
+    let mut r = PipeRig::new();
+    let n = r.node(&fill(7, 1, 1), 0);
+    r.start(n);
+    r.write(SCISSOR_MAX, 0);
+    r.settle();
+    assert_eq!(r.get(1, 1), 7);
+    assert_eq!(r.reg(SCISSOR_MAX), 0);
+}
+
+#[test]
+fn a_register_file_write_reads_back_at_once() {
+    let r = PipeRig::new();
+    r.hold(true);
+    r.write(FILE_BASE + 8, 0xabcd);
+    assert_eq!(r.p.front.read(FILE_BASE + 8), 0xabcd);
+    r.hold(false);
+}
+
+#[test]
+fn a_parked_engine_stays_parked_across_a_save() {
+    let mut r = PipeRig::new();
+    let n = r.node(&fill(7, 1, 1), 0);
+    r.close(n);
+    r.start(n);
+    r.settle();
+    assert!(r.p.front.parked());
+    let words = r.p.export().unwrap();
+    let mut other = Engine::new();
+    other.import(&words);
+    assert_ne!(other.st.parked, 0);
+}
+
+#[test]
+fn an_engine_at_an_unowned_link_waits_and_looks_again_on_a_start_or_kick() {
+    for kick in [false, true] {
+        let mut r = PipeRig::new();
+        let a = r.node(&[H_COLOUR, 1], 0);
+        let b = r.node(&[H_COLOUR, 2], 0);
+        r.close(b);
+        r.start(a);
+        for _ in 0..100 {
+            r.p.front.look();
+        }
+        r.settle();
+        assert!(r.owned(a) == false && r.p.front.parked());
+        assert_eq!((r.reg(EXEC) >> 12, r.reg(CAUSE)), (b, 0));
+        // The guest closes the node with no trapped store.
+        r.bytes(|m| m[POOL as usize + b as usize * 32] |= 1);
+        if kick {
+            r.write(DOORBELL, DOORBELL_KICK);
+        } else {
+            r.start(b);
+        }
+        r.settle();
+        assert!(!r.owned(b));
+        assert_eq!(r.colour(), 2);
+    }
+}
+
+#[test]
+fn the_doorbell_stops_an_engine_at_an_unowned_link_once_with_cause_bit_29() {
+    let mut r = PipeRig::new();
+    let a = r.node(&[H_COLOUR, 1], 0);
+    r.close(a);
+    r.start(a);
+    r.write(DOORBELL, DOORBELL_KICK);
+    assert_eq!(r.reg(CAUSE), CAUSE_IDLE);
+    assert!(!r.p.front.parked() && r.p.front.irq_level());
+    r.write(CAUSE, 0);
+    assert!(!r.p.front.irq_level(), "the clear lowers the line at once");
+    r.write(DOORBELL, DOORBELL_KICK);
+    assert_eq!(r.reg(CAUSE), 0);
+}
+
+/// The vCPU never waits for the processor: writes, doorbells and reads return while it is held.
+#[test]
+fn the_vcpu_side_returns_while_the_processor_is_held() {
+    let mut r = PipeRig::new();
+    let n: Vec<u32> = (0..8).map(|i| r.node(&fill(i + 1, 1, 1), 0)).collect();
+    r.hold(true);
+    let t = Instant::now();
+    for &p in &n {
+        r.start(p);
+        r.p.front.doorbell(u64::from(p) * 32);
+        let _ = r.p.front.read(EXEC);
+        let _ = r.p.front.read(CAUSE);
+    }
+    let took = t.elapsed();
+    assert!(!r.p.front.settled());
+    r.hold(false);
+    r.settle();
+    assert!(took < Duration::from_secs(1), "{took:?}");
+    assert!(n.iter().all(|&p| !r.owned(p)));
+}
+
+/// A whole ring of writes behind a held processor makes the vCPU wait, and only then.
+#[test]
+fn a_full_ring_makes_the_vcpu_wait() {
+    let r = PipeRig::new();
+    r.hold(true);
+    for _ in 0..crate::pipeline::RING - 1 {
+        r.write(SCISSOR_MAX, 5);
+    }
+    assert_eq!(r.p.front.stats.full_waits.load(Relaxed), 0);
+    std::thread::scope(|s| {
+        let w = s.spawn(|| r.write(SCISSOR_MAX, 6));
+        while r.p.front.stats.full_waits.load(Relaxed) == 0 {
+            std::thread::yield_now();
+        }
+        r.hold(false);
+        w.join().unwrap();
+    });
+    assert_eq!(r.reg(SCISSOR_MAX), 6);
+}
+
+/// Doorbells coalesce into one: many rings before the processor looks are one look.
+#[test]
+fn doorbells_coalesce() {
+    let mut r = PipeRig::new();
+    let n = parked_fills(&mut r);
+    r.hold(true);
+    for &p in n.iter().rev() {
+        r.ring(p);
+    }
+    r.hold(false);
+    r.settle();
+    let s = &r.p.front.stats;
+    assert_eq!(s.bells.load(Relaxed), 3);
+    assert_eq!(s.bells_taken.load(Relaxed), 1);
+    assert!(n.iter().all(|&p| !r.owned(p)));
+    assert_eq!(r.get(1, 1), 3);
+}
+
+/// Random rings, kicks, starts and looks over five nodes: whatever the order, a node whose bit
+/// reads clear is drawn once the processor settles, and a node still owned is not.
+#[test]
+fn random_schedules_never_clear_an_undrawn_node() {
+    let mut seed = 0x1234_5678_9abc_def1u64;
+    let mut rnd = move |n: u64| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 33) % n
+    };
+    for round in 0..3000 {
+        let mut r = PipeRig::new();
+        let n: Vec<u32> = (0..5u32)
+            .map(|i| r.node(&fill(i + 1, 1 + 3 * i as i32, 1), 0))
+            .collect();
+        for &p in &n {
+            r.close(p);
+        }
+        let mut rung = [false; 5];
+        r.start(n[0]);
+        for _ in 0..rnd(14) + 2 {
+            match rnd(5) {
+                0 | 1 => {
+                    let i = rnd(5) as usize;
+                    if !rung[i] {
+                        rung[i] = true;
+                        r.ring(n[i]);
+                    }
+                }
+                2 => r.write(DOORBELL, DOORBELL_KICK),
+                3 => r.start(n[rnd(5) as usize]),
+                _ => r.p.front.look(),
+            }
+        }
+        r.settle();
+        for i in 0..5 {
+            let drawn = r.get(1 + 3 * i as u64, 1) == i as u32 + 1;
+            if rung[i] {
+                assert_eq!(
+                    drawn,
+                    !r.owned(n[i]),
+                    "round {round} node {i}: cleared and drawn disagree"
+                );
+            } else {
+                assert!(
+                    !drawn && !r.owned(n[i]),
+                    "round {round} node {i} never rung"
+                );
+            }
+        }
+    }
+}

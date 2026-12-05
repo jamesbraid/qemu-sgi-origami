@@ -6,7 +6,6 @@ use std::sync::{Arc, RwLock};
 
 use crate::draw;
 use crate::draw3d::{self, Attr, WIN};
-use crate::fifo::{Entry, Fifo};
 use crate::light;
 use crate::mem::{LogKind, Memory};
 use crate::prof;
@@ -24,15 +23,14 @@ const MAX_NODES: u32 = 1 << 16;
 /// The pool's descriptor and table, a copy the engine keeps current so the CPU can reach the
 /// pool while a walk holds the engine.
 pub struct PoolMap {
-    desc: u64,
+    desc: [u64; DESC_ENTRIES],
     tlb: Box<[u64; TLB_ENTRIES]>,
     /// Counts changes of the descriptor or table, for a shell that mirrors them.
     pub gen: u64,
 }
 
 impl PoolMap {
-    /// A CPU access through window `id` to the pool: false for any other window, and where
-    /// the pool does not back it.
+    /// A CPU access through window `id`: false where its buffer does not back it.
     pub fn access<M: Memory>(
         &self,
         id: usize,
@@ -41,18 +39,38 @@ impl PoolMap {
         buf: &mut [u8],
         write: bool,
     ) -> bool {
-        id == 0 && window_access(self.desc, &self.tlb, mem, 0, offset, buf, write)
+        self.desc
+            .get(id)
+            .is_some_and(|&d| window_access(d, &self.tlb, mem, id, offset, buf, write))
+    }
+
+    /// The CPU wrote table or descriptor word `off`: the map has it before the processor does,
+    /// so the CPU's next window access goes through it.
+    pub fn cpu_wrote(&mut self, off: u64, v: u32) {
+        let entry = |base: u64, n: usize| {
+            (base..base + n as u64 * ENTRY_STRIDE)
+                .contains(&off)
+                .then(|| ((off - base) / ENTRY_STRIDE) as usize)
+        };
+        if let Some(i) = entry(TLB_BASE, TLB_ENTRIES) {
+            set_half(&mut self.tlb[i], off, v);
+        } else if let Some(i) = entry(DESC_BASE, DESC_ENTRIES) {
+            set_half(&mut self.desc[i], off, v);
+        } else {
+            return;
+        }
+        self.gen += 1;
     }
 
     /// Where byte `offset` of the pool is: its guest address and the bytes left in its tile.
     pub fn locate(&self, offset: u64) -> Option<(u64, u64)> {
-        Surface::new(Desc::decode(self.desc as u32)?, &self.tlb, false).locate_offset(offset)
+        Surface::new(Desc::decode(*self.desc.first()? as u32)?, &self.tlb, false).locate_offset(offset)
     }
 
     /// The pool's tile size and each tile's guest address over `out.len()` tiles of the window
     /// (0 where the table has no entry), or None for a bad descriptor.
     pub fn tiles(&self, out: &mut [u64]) -> Option<u32> {
-        let d = Desc::decode(self.desc as u32)?;
+        let d = Desc::decode(self.desc[0] as u32)?;
         let (first, bytes) = d.tile();
         for (i, o) in out.iter_mut().enumerate() {
             *o = match self.tlb.get(first as usize + i) {
@@ -62,6 +80,13 @@ impl PoolMap {
         }
         Some(bytes)
     }
+}
+
+/// What `publish_map` copies.
+enum Changed {
+    Tlb(usize),
+    Desc(usize),
+    All,
 }
 
 /// Everything the engine keeps; a snapshot is exactly this.
@@ -459,10 +484,8 @@ pub struct Engine {
     map: Option<Arc<RwLock<PoolMap>>>,
     /// Decoded texture levels, lent to the call that is running.
     pub(crate) texcache: TexCache,
-    /// Where the walk hands consumed nodes to a render side; none draws them in the walk.
-    fifo: Option<Arc<Fifo>>,
-    /// The next node drawn is the first since the render side last ran dry.
-    burst: bool,
+    /// Counts changes of the tables and descriptors, for a pipeline that publishes them.
+    tables_gen: u64,
     /// The pool that draws triangles tile by tile, when one is on.
     tiles: Option<TileRender>,
 }
@@ -491,21 +514,14 @@ impl Engine {
             held: Vec::new(),
             map: None,
             texcache: TexCache::default(),
-            fifo: None,
-            burst: true,
+            tables_gen: 0,
             tiles: None,
         }
     }
 
-    /// Consume nodes in the walk and draw them on the render side, after the walk has gone on.
-    pub fn enable_fifo(&mut self) -> Arc<Fifo> {
-        let f = Fifo::new();
-        self.fifo = Some(f.clone());
-        f
-    }
-
-    pub fn fifo(&self) -> Option<&Arc<Fifo>> {
-        self.fifo.as_ref()
+    /// Changes of the tables and descriptors so far.
+    pub fn table_gen(&self) -> u64 {
+        self.tables_gen
     }
 
     /// Whether a store to the owner bit of the node at pool offset `off` wakes a waiting engine.
@@ -516,7 +532,7 @@ impl Engine {
     /// A copy of the pool's translation, kept current from here on.
     pub fn share_map(&mut self) -> Arc<RwLock<PoolMap>> {
         let map = Arc::new(RwLock::new(PoolMap {
-            desc: self.st.desc[0],
+            desc: self.st.desc,
             tlb: Box::new(*self.st.tlb),
             gen: 1,
         }));
@@ -524,28 +540,30 @@ impl Engine {
         map
     }
 
-    /// Copy the pool's descriptor and table entry `tlb` (or all) to the shared map.
-    fn publish_map(&self, tlb: Option<usize>) {
+    /// Copy the table entry or descriptor that changed (or all) to the shared map. Only the one
+    /// entry: the CPU's own write of another may already be in the map.
+    fn publish_map(&mut self, c: Changed) {
+        self.tables_gen += 1;
         let Some(m) = &self.map else { return };
         let mut m = m.write().unwrap_or_else(|e| e.into_inner());
-        m.desc = self.st.desc[0];
         m.gen += 1;
-        match tlb {
-            Some(i) => m.tlb[i] = self.st.tlb[i],
-            None => m.tlb.copy_from_slice(&self.st.tlb[..]),
+        match c {
+            Changed::Tlb(i) => m.tlb[i] = self.st.tlb[i],
+            Changed::Desc(i) => m.desc[i] = self.st.desc[i],
+            Changed::All => {
+                m.desc = self.st.desc;
+                m.tlb.copy_from_slice(&self.st.tlb[..]);
+            }
         }
     }
 
     pub fn reset(&mut self) {
-        if let Some(f) = &self.fifo {
-            f.reset();
-        }
         self.tile_dirty();
         if let Some(t) = self.tiles.as_mut() {
             t.settle();
         }
         self.st = State::new();
-        self.publish_map(None);
+        self.publish_map(Changed::All);
         self.unimp_seen.clear();
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu.as_mut() {
@@ -617,32 +635,11 @@ impl Engine {
             *w = get();
         }
         self.st.occlusion = u32::from(self.st.occlusion != 0);
-        self.publish_map(None);
+        self.publish_map(Changed::All);
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu.as_mut() {
             g.reset();
         }
-        if let Some(f) = &self.fifo {
-            f.reset();
-            let st = self.st.clone();
-            f.with_render(|r| r.st = st);
-        }
-    }
-
-    /// Before a save: draw what is queued and take the registers the draws set from the render
-    /// side, so `export` sees the whole state.
-    pub fn pull_render<M: Memory>(&mut self, mem: &mut M) {
-        let Some(f) = self.fifo.clone() else { return };
-        f.drain(mem);
-        let mut s = f.with_render(|r| r.st.clone());
-        let m = &self.st;
-        (s.exec_pos, s.exec_low, s.cause, s.enable) = (m.exec_pos, m.exec_low, m.cause, m.enable);
-        (s.parked, s.dump) = (m.parked, m.dump);
-        // The walk's tables are the current ones if the drain failed.
-        s.tlb.clone_from(&m.tlb);
-        s.desc = m.desc;
-        self.st = s;
-        self.tile_dirty();
     }
 
     /// A trace line; the aperture run before it is written first.
@@ -740,55 +737,7 @@ impl Engine {
         if mem.tracing() {
             self.trace(mem, &format!("W {off:x} {v:x}"));
         }
-        let Some(f) = self.fifo.clone() else {
-            return self.write_reg(mem, off, v);
-        };
-        match off {
-            // The walk reads its nodes through these; the render side takes the same write in
-            // order with the nodes already consumed.
-            o if (TLB_BASE..EXEC).contains(&o) => {
-                self.write_reg(mem, off, v);
-                f.push(mem, Entry::Reg { off, val: v });
-            }
-            SCISSOR_MIN | SCISSOR_MAX | CHAIN_NEXT | CHAIN_THIS | TEX_ID => {
-                f.push(mem, Entry::Reg { off, val: v });
-            }
-            // The dump saves what the draws so far have set; it lies inside the register file.
-            CTX_DUMP => {
-                prof::bump(prof::C::DrainDump);
-                if f.drain(mem) {
-                    self.st.parked = 0;
-                    self.st.dump = v;
-                    f.with_render(|r| {
-                        r.st.dump = v;
-                        r.save_context(mem);
-                    });
-                    self.st.cause |= CAUSE_DUMP_DONE;
-                }
-            }
-            o if (FILE_BASE..WINDOW_SIZE).contains(&o) => {
-                f.push(mem, Entry::Reg { off, val: v });
-            }
-            _ => self.write_reg(mem, off, v),
-        }
-    }
-
-    /// Whether the render side holds register `off`.
-    fn render_owned(off: u64) -> bool {
-        !((TLB_BASE..EXEC).contains(&off)
-            || [EXEC, DOORBELL, CAUSE, ENABLE, CTX_DUMP].contains(&off))
-    }
-
-    /// A read by the guest; registers the draws set wait for them.
-    pub fn read_synced<M: Memory>(&mut self, mem: &mut M, off: u64) -> u32 {
-        match self.fifo.clone() {
-            Some(f) if Self::render_owned(off) => {
-                prof::bump(prof::C::DrainRead);
-                f.drain(mem);
-                f.with_render(|r| r.read(off))
-            }
-            _ => self.read(off),
-        }
+        self.write_reg(mem, off, v);
     }
 
     pub(crate) fn write_reg<M: Memory>(&mut self, mem: &mut M, off: u64, v: u32) {
@@ -798,15 +747,13 @@ impl Engine {
                 let i = ((o - TLB_BASE) / ENTRY_STRIDE) as usize;
                 self.gpu_table(mem, false, i);
                 set_half(&mut Arc::make_mut(&mut self.st.tlb)[i], o, v);
-                self.publish_map(Some(i));
+                self.publish_map(Changed::Tlb(i));
             }
             o if (DESC_BASE..DESC_BASE + DESC_ENTRIES as u64 * ENTRY_STRIDE).contains(&o) => {
                 let i = ((o - DESC_BASE) / ENTRY_STRIDE) as usize;
                 self.gpu_table(mem, true, i);
                 set_half(&mut self.st.desc[i], o, v);
-                if i == 0 {
-                    self.publish_map(None);
-                }
+                self.publish_map(Changed::Desc(i));
             }
             EXEC => {
                 self.st.exec_pos = v >> EXEC_POS_SHIFT;
@@ -901,14 +848,7 @@ impl Engine {
     /// Bit 31 of a sync node's first dword when it retires: the occlusion
     /// latch, taken after the node's own fragments. Other nodes get none.
     fn sync_verdict(&self, link: u32) -> Option<bool> {
-        if link_word::sync::get(link) == 0 {
-            return None;
-        }
-        // With a FIFO the render side's engine holds the latch; the walk has drained it.
-        Some(match &self.fifo {
-            Some(f) => f.with_render(|r| r.st.occlusion != 0),
-            None => self.st.occlusion != 0,
-        })
+        (link_word::sync::get(link) != 0).then_some(self.st.occlusion != 0)
     }
 
     /// Hand a node back now, or once the batch that draws its pixels has run.
@@ -1052,27 +992,8 @@ impl Engine {
         self.gpu_settle(mem);
     }
 
-    /// Apply the table loads of a node's packets to this engine's own tables, which the walk
-    /// reads the next nodes through; the render side applies them again in its order.
-    fn apply_tables<M: Memory>(&mut self, mem: &mut M, words: &[u32]) {
-        let mut i = 0;
-        while i < words.len() {
-            let h = words[i];
-            i += 1;
-            let len = packet_len(h);
-            let Some(p) = words.get(i..i + len) else {
-                return;
-            };
-            i += len;
-            if h != 0 && h >> 21 >= 0x600 {
-                self.table_load(mem, (h >> 16) & 0x3fff, p);
-            }
-        }
-    }
-
     fn walk_nodes<M: Memory>(&mut self, mem: &mut M, kick: bool) {
         self.st.parked = 0;
-        let fifo = self.fifo.clone();
         for _ in 0..MAX_NODES {
             if self.st.exec_pos == POS_NONE {
                 return;
@@ -1125,38 +1046,23 @@ impl Engine {
                 self.trace(mem, &line);
             }
             self.link_next = link_word::next::get(link);
-            match &fifo {
-                None => {
-                    self.exec_packets(mem, &words);
-                    if self.gpu_faulted() {
-                        return;
-                    }
-                    let verdict = self.sync_verdict(link);
-                    self.release_or_hold(mem, base, verdict);
-                }
-                Some(f) => {
-                    self.apply_tables(mem, &words);
-                    f.push(
-                        mem,
-                        Entry::Node {
-                            link_next: self.link_next,
-                            words,
-                        },
-                    );
-                    // Finish and sync nodes wait for the draws before them to reach memory.
-                    if link & (LINK_INTERRUPT | LINK_SYNC) != 0 {
-                        prof::bump(prof::C::DrainNode);
-                        if !f.drain(mem) {
-                            return;
-                        }
-                    }
-                    let verdict = self.sync_verdict(link);
-                    self.release(mem, base, verdict);
-                }
+            {
+                let _t = prof::timer(prof::C::DrawNodeNs);
+                self.exec_packets(mem, &words);
             }
+            // Finish and sync nodes are markers: they hand back only once every draw before them
+            // has retired, and not at all after a fault.
+            if link & (LINK_INTERRUPT | LINK_SYNC) != 0 {
+                self.tile_settle(mem);
+            }
+            if self.faulted_now() {
+                return;
+            }
+            let verdict = self.sync_verdict(link);
+            self.release_or_hold(mem, base, verdict);
             self.st.exec_pos = link_word::next::get(link);
-            // Sync only orders earlier writes, which the drain above or the walk's own
-            // execution has finished, and carries the occlusion verdict; it is not a stop.
+            // Sync only orders earlier writes, which the settle above has finished, and carries
+            // the occlusion verdict; it is not a stop.
             if link & LINK_INTERRUPT != 0 {
                 self.gpu_settle(mem);
                 self.st.cause |= CAUSE_PACKET;
@@ -1167,35 +1073,6 @@ impl Engine {
             LogKind::GuestError,
             "sgi-cobalt-engine: packet ring never ends",
         );
-    }
-
-    /// Draw a node the walk consumed: the render side's half of `walk_nodes`.
-    pub(crate) fn draw_node<M: Memory>(&mut self, mem: &mut M, link_next: u32, words: &[u32]) {
-        self.draw_node_dyn(mem, link_next, words);
-    }
-
-    /// `draw_node` over a trait object: watching a generic memory, whose calls watch it in turn,
-    /// would instantiate itself without end.
-    fn draw_node_dyn(&mut self, mem: &mut dyn Memory, link_next: u32, words: &[u32]) {
-        self.link_next = link_next;
-        if self.tiles.is_some() {
-            return self.watched(mem, false, |e, w| e.exec_packets(w, words));
-        }
-        let mut cache = std::mem::take(&mut self.texcache);
-        // The guest's bytes are compared once a burst, not once a node.
-        let mut watch = if std::mem::take(&mut self.burst) {
-            Watch::new(mem, &mut cache)
-        } else {
-            Watch::resumed(mem, &mut cache)
-        };
-        self.exec_packets(&mut watch, words);
-        self.texcache = cache;
-    }
-
-    /// The render side has run dry: what the pool drew is complete, and the next node begins a burst.
-    pub(crate) fn end_burst<M: Memory>(&mut self, mem: &mut M) {
-        self.tile_settle(mem);
-        self.burst = true;
     }
 
     /// Run `f` over guest memory watched by the texture cache, which a tile pool shares with its
@@ -1250,6 +1127,11 @@ impl Engine {
                 mem.log(kind, &msg);
             }
         }
+    }
+
+    /// The GPU or a tile worker has failed.
+    fn faulted_now(&self) -> bool {
+        self.gpu_faulted() || self.tiles.as_ref().is_some_and(|t| t.fault().is_some())
     }
 
     /// A register the pixels depend on changed.
@@ -1739,11 +1621,6 @@ impl Engine {
             prof::bump(prof::C::ApRead);
             prof::add(prof::C::ApReadBytes, buf.len() as u64);
         }
-        // A buffer shows what the draws consumed so far; the pool's nodes are the walk's own.
-        if let Some(f) = self.fifo.as_ref().filter(|_| id != 0) {
-            prof::bump(prof::C::DrainAperture);
-            f.drain(mem);
-        }
         let ok = self.aperture_access(mem, id, offset, buf, write);
         self.note_wide_flat(mem);
         if !ok {
@@ -1840,9 +1717,6 @@ impl Engine {
 
     /// The GPU failure that stopped the engine, if any.
     pub fn gpu_fault(&mut self) -> Option<String> {
-        if let Some(f) = &self.fifo {
-            return f.fault();
-        }
         if let Some(why) = self.tiles.as_ref().and_then(TileRender::fault) {
             return Some(why);
         }
@@ -1891,43 +1765,18 @@ impl Engine {
 
     /// The GPU back end, wherever the draws run.
     pub fn with_gpu<R>(&mut self, f: impl FnOnce(&mut crate::gpu::Gpu3d) -> R) -> Option<R> {
-        match &self.fifo {
-            Some(fi) => fi.with_render(|r| r.gpu.as_deref_mut().map(f)),
-            None => self.gpu.as_deref_mut().map(f),
-        }
+        self.gpu.as_deref_mut().map(f)
     }
 
     /// The back end takes the triangles the pool would draw: a triangle it declines is drawn
     /// on the CPU in order with its batch, which a pool running beside it would not keep.
     pub fn install_gpu(&mut self, g: crate::gpu::Gpu3d) {
-        let put = |e: &mut Engine| {
-            e.tiles = None;
-            e.gpu = Some(Box::new(g));
-        };
-        match &self.fifo {
-            Some(fi) => fi.with_render(put),
-            None => put(self),
-        }
+        self.tiles = None;
+        self.gpu = Some(Box::new(g));
     }
 
     /// The plane Arsenic describes, composed on the GPU into `dst`: see `Gpu3d::compose`.
     pub fn compose<M: Memory>(
-        &mut self,
-        mem: &mut M,
-        plane: &[u32],
-        dst: &wgpu::Buffer,
-        stride: u32,
-    ) -> Result<Option<(u32, u32)>, String> {
-        if let Some(f) = self.fifo.clone() {
-            if !f.drain(mem) {
-                return Ok(None);
-            }
-            return f.with_render(|r| r.compose_own(mem, plane, dst, stride));
-        }
-        self.compose_own(mem, plane, dst, stride)
-    }
-
-    fn compose_own<M: Memory>(
         &mut self,
         mem: &mut M,
         plane: &[u32],
@@ -1971,9 +1820,6 @@ impl Engine {
         false
     }
     pub fn gpu_fault(&mut self) -> Option<String> {
-        if let Some(f) = &self.fifo {
-            return f.fault();
-        }
         self.tiles.as_ref()?.fault()
     }
     pub(crate) fn gpu_settle<M: Memory>(&mut self, _mem: &mut M) {}
