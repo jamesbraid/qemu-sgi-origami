@@ -14,14 +14,24 @@ pub(super) const PAGE: usize = 4096;
 /// Page frames the table covers: 4 GB of guest memory.
 pub(super) const PFN_LIMIT: u64 = 1 << 20;
 
-/// 64 bits over the page's words.
+/// 64 bits over the page's words, four independent lanes so the multiplies overlap.
 fn page_hash(page: &[u8]) -> u64 {
-    let mut h = 0x9e37_79b9_7f4a_7c15u64;
-    for c in page.chunks_exact(8) {
-        let w = u64::from_le_bytes(c.try_into().unwrap());
-        h = (h ^ w).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(29);
+    debug_assert_eq!(page.len() % 32, 0);
+    let mut h = [
+        0x9e37_79b9_7f4a_7c15u64,
+        0xc2b2_ae3d_27d4_eb4f,
+        0x1656_67b1_9e37_79f9,
+        0x27d4_eb2f_1656_67c5,
+    ];
+    for c in page.chunks_exact(32) {
+        for (l, w) in h.iter_mut().zip(c.chunks_exact(8)) {
+            let w = u64::from_le_bytes(w.try_into().unwrap());
+            *l = (*l ^ w).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(29);
+        }
     }
-    h
+    h.iter().fold(0, |a, &l| {
+        (a ^ l).wrapping_mul(0xc4ce_b9fe_1a85_ec53).rotate_left(31)
+    })
 }
 
 /// A set of page frames below `PFN_LIMIT`: one stamp for each frame, so `clear` is a counter step
@@ -398,6 +408,22 @@ mod tests {
             true
         }
         fn log(&mut self, _: LogKind, _: &str) {}
+    }
+
+    #[test]
+    fn every_word_of_a_page_is_in_its_hash() {
+        let page: Vec<u8> = (0..PAGE).map(|i| (i * 31 >> 3) as u8).collect();
+        let base = page_hash(&page);
+        for w in 0..PAGE / 8 {
+            let mut p = page.clone();
+            p[w * 8 + 5] ^= 0x10;
+            assert_ne!(page_hash(&p), base, "word {w}");
+        }
+        // Equal words in other places are another page.
+        let mut swapped = page.clone();
+        swapped.copy_within(0..8, 8);
+        swapped.copy_within(24..32, 0);
+        assert_ne!(page_hash(&swapped), base);
     }
 
     #[test]

@@ -1704,13 +1704,16 @@ the pool's: the pool keeps a 64-bit hash of what each slot holds, and a page
 whose guest copy still hashes the same is not uploaded again. Nothing tells
 the pool which pages the CPU, a device or a state load changed, so none can be
 missed, and a store that lands while the batch reads is seen by the next one.
-Reading and hashing a page costs about a microsecond, paid for each page of a
-batch whether or not it changed (*observed*: 1.5 to 1.6 ms for the 1536 pages,
-6 MB, of a 1024 by 768 screen and depth buffer, on the development host). A
-change to a single 64-bit word always changes the hash (each word is mixed in
-by a bijection); two pages that differ in several words could collide with
-probability about 2\ :sup:`-64` (*approximation*), which would leave the old
-pixels in the pool until the next change.
+Hashing a page costs about 0.3 microseconds (measured: the hash alone, of a
+page held in cache, on the development host; the hashing counter of
+``x-gpu-phases`` holds more, so reads higher), paid for each page of a batch
+whether or not it changed, besides the copy of the page out of guest RAM. The
+page's words go into four independent lanes, which are then folded together. A
+change to a single 64-bit word always changes the hash (each word is mixed into
+its lane by a bijection, and the fold is a bijection of each lane); two pages
+that differ in several words could collide with probability about
+2\ :sup:`-64` (*approximation*), which would leave the old pixels in the pool
+until the next change.
 
 Only the bytes the kernels changed go back to the guest. The batch keeps the
 guest's copy of each page it stores to, as it read it, and writes back the runs
