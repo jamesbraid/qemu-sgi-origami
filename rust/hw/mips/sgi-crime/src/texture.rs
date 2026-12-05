@@ -10,6 +10,7 @@ use std::{
     sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed},
 };
 
+use crate::mte::DirectRam;
 use crate::rational::{gcd128, gcd64, Integer, Rational};
 
 pub const MAX_FRAGMENTS: u32 = 4_194_304;
@@ -70,6 +71,8 @@ impl Page {
 }
 
 pub struct Texture {
+    /// RAM read in place, with each page entry's identity once asked for.
+    direct: Option<Direct>,
     tlb: [u64; 28],
     pages: [Page; PAGES],
     page_count: usize,
@@ -91,6 +94,20 @@ pub struct Texture {
     mode: u32,
     read: ReadFn,
     opaque: *mut c_void,
+}
+
+/// How a texture page entry's 64 KiB sit in RAM, once the host was asked.
+#[derive(Clone, Copy)]
+enum Placement {
+    /// One run of RAM, starting at this identity.
+    Whole(u64),
+    /// Not wholly RAM: every texel goes through the callback.
+    Split,
+}
+
+struct Direct {
+    ram: DirectRam,
+    entries: [Option<Placement>; PAGES],
 }
 
 /// What the native linear path made of a sample.
@@ -406,6 +423,7 @@ impl Texture {
             return None;
         }
         Some(Self {
+            direct: None,
             tlb: *tlb,
             pages: [Page::EMPTY; PAGES],
             page_count: 0,
@@ -438,6 +456,48 @@ impl Texture {
         })
     }
 
+    /// Read texture RAM in place from now on.
+    ///
+    /// # Safety
+    /// The read callback must accept a null `data`, to name a range's identity only.
+    pub unsafe fn bind_ram(&mut self, ram: Option<DirectRam>) {
+        self.direct = ram.map(|ram| Direct {
+            ram,
+            entries: [None; PAGES],
+        });
+    }
+
+    /// The RAM and the identity of page entry `entry`'s first byte, if the
+    /// entry's 64 KiB are one run of RAM. The host is asked once per entry.
+    fn place(&mut self, entry: u32, raw: u16) -> Option<(DirectRam, u64)> {
+        let direct = self.direct.as_mut()?;
+        let slot = &mut direct.entries[entry as usize];
+
+        if slot.is_none() {
+            let mut identity = 0u64;
+            let page = u64::from(raw & 0x7fff) << 16;
+            // SAFETY: as for the callback in `read`; a null `data` is allowed.
+            let found = unsafe {
+                (self.read)(
+                    self.opaque,
+                    page,
+                    PAGE_BYTES as c_uint,
+                    &mut identity,
+                    ptr::null_mut(),
+                )
+            };
+            *slot = Some(if found {
+                Placement::Whole(identity)
+            } else {
+                Placement::Split
+            });
+        }
+        match slot {
+            Some(Placement::Whole(base)) => Some((direct.ram, *base)),
+            _ => None,
+        }
+    }
+
     /// Read texture memory through the page snapshot, so a later fragment
     /// sees the bytes an earlier one did.
     fn read(&mut self, entry: u32, offset: u32) -> Option<u32> {
@@ -449,8 +509,14 @@ impl Texture {
             return None;
         }
         let address = (u64::from(raw & 0x7fff) << 16) + u64::from(offset);
-        // SAFETY: the caller of `sgi_crime_texture_new` vouches for the callback.
-        if !unsafe {
+        let in_place = self.place(entry, raw).filter(|&(ram, base)| {
+            ram.read(base + u64::from(offset), &mut data[..self.bytes as usize])
+        });
+
+        if let Some((_, base)) = in_place {
+            identity = base + u64::from(offset);
+        } else if !unsafe {
+            // SAFETY: the caller of `sgi_crime_texture_new` vouches for the callback.
             (self.read)(
                 self.opaque,
                 address,
@@ -1407,7 +1473,9 @@ mod tests {
         ram.reads.set(ram.reads.get() + 1);
         unsafe {
             *identity = address;
-            ptr::copy_nonoverlapping(src.as_ptr(), data, size);
+            if !data.is_null() {
+                ptr::copy_nonoverlapping(src.as_ptr(), data, size);
+            }
         }
         true
     }
@@ -1691,12 +1759,19 @@ mod tests {
             let (p, tlb, point) = random_state(&mut rng);
             let anchor = [rng.signed(100) as i32, rng.signed(100) as i32];
             let ram = Ram::random(&mut rng);
-            let (Some(mut fast), Some(mut exact)) = (
+            let (Some(mut fast), Some(mut exact), Some(mut held)) = (
+                texture_over(&p, &tlb, point, &ram, anchor),
                 texture_over(&p, &tlb, point, &ram, anchor),
                 texture_over(&p, &tlb, point, &ram, anchor),
             ) else {
                 continue;
             };
+            let base = ram.bytes.borrow_mut().as_mut_ptr();
+
+            // SAFETY: the test `read_ram` takes a null `data`, and `ram` outlives `held`.
+            unsafe {
+                held.bind_ram(Some(DirectRam::new(base, 16 * 65536)));
+            }
 
             for _ in 0..64 {
                 let (x, y) = (rng.signed(120) as i32, rng.signed(120) as i32);
@@ -1708,6 +1783,11 @@ mod tests {
                 let got = fast.sample_color(x, y, color);
 
                 assert_eq!(got, want, "state {p:x?} at {x},{y} colour {color:x}");
+                assert_eq!(held.sample_color(x, y, color), want, "in place: {p:x?}");
+                assert_eq!(
+                    (held.taps, held.snapshot_bytes, held.page_count),
+                    (exact.taps, exact.snapshot_bytes, exact.page_count)
+                );
                 assert_eq!(
                     (fast.taps, fast.snapshot_bytes, fast.page_count),
                     (exact.taps, exact.snapshot_bytes, exact.page_count)

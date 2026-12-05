@@ -238,6 +238,25 @@ static bool crime_host_write_run(void *opaque, uint64_t bus, const void *data,
     return true;
 }
 
+static uint8_t *crime_host_ram_base(void *opaque, uint64_t *size)
+{
+    SGICrimeState *s = opaque;
+    SGIRamSpan span;
+
+    if (!s->ram_provider || !sgi_ram_span(s->ram_provider, 0, 1, &span)) {
+        return NULL;
+    }
+    *size = memory_region_size(s->ram);
+    return span.host;
+}
+
+static void crime_host_mark(void *opaque, uint64_t ram, uint64_t length)
+{
+    SGICrimeState *s = opaque;
+
+    sgi_ram_mark_written(s->ram_provider, ram, length);
+}
+
 static void crime_host_note(void *opaque, CrimeNote note, uint64_t a,
                             uint64_t b, uint64_t c)
 {
@@ -1440,6 +1459,8 @@ static void crime_realize(DeviceState *dev, Error **errp)
         .note = crime_host_note,
         .read_run = crime_host_read_run,
         .write_run = crime_host_write_run,
+        .ram_base = crime_host_ram_base,
+        .mark = crime_host_mark,
     };
     if (s->functional_memory_transfer && s->empty_renderer_status) {
         error_setg(errp, "sgi-crime functional-memory-transfer conflicts with "

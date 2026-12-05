@@ -9,7 +9,7 @@ use crate::color::{
     self, bad_blend_function, Output, ARGB1555, BLEND_FUNC, DRAWMODE, ONE, RGB8888, RGBA8888, WORDS,
 };
 use crate::mte::{
-    reserve, translate_byte, Note, NoteSink, Outcome, RamPort, READ_FAILED, WRITE_FAILED,
+    reserve, translate_byte, DirectRam, Note, NoteSink, Outcome, RamPort, READ_FAILED, WRITE_FAILED,
 };
 use crate::render::{
     clip_word, Clip, AA_START, BUFMODE_DST, BUFMODE_SRC, COLORMASK, DRAW_BIT_MASK, DRAW_GL,
@@ -19,6 +19,7 @@ use crate::render::{
 };
 
 pub(crate) const VERTEX_GL: usize = 0x80 / 4;
+const TILE_BYTES: u64 = 0x10000;
 /// START writes of this word pair refuse a command unless it downloads.
 const DST_START: [usize; 2] = [XFER_DST_ADDR, XFER_DST_STRIDE];
 
@@ -212,6 +213,7 @@ pub(crate) fn envelope(first: u64, pitch: u64, (width, height): (u32, u32), byte
 }
 
 /// A tiled buffer byte range seen through the translation words.
+#[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Tile {
     /// Outside the buffer, or RAM that is not the board's.
     Bad,
@@ -243,6 +245,83 @@ pub(crate) fn tile<P: RamPort>(
 
     port.resolve(address, bytes)
         .map_or(Tile::Bad, |identity| Tile::Mapped(address, identity))
+}
+
+/// A tile as the first lookup found it.
+#[derive(Clone, Copy, Default)]
+enum Slot {
+    #[default]
+    Unknown,
+    /// Not wholly one run of RAM: look each pixel up.
+    Split,
+    /// The tile's bus address and RAM identity.
+    Whole(u64, u64),
+}
+
+/// A command's view of tiled memory: each 64 KiB tile is asked of the host
+/// once (the memory map cannot change inside a command), and RAM read in place.
+pub(crate) struct Tiles {
+    slots: Vec<Slot>,
+    ram: DirectRam,
+}
+
+impl Tiles {
+    /// `None` if the host does not offer RAM in place or is out of memory.
+    pub(crate) fn new<P: RamPort>(port: &mut P) -> Option<Self> {
+        let ram = port.ram()?;
+        let mut slots = reserve::<Slot>(3 * 256)?;
+
+        slots.resize(3 * 256, Slot::Unknown);
+        Some(Self { slots, ram })
+    }
+
+    pub(crate) fn ram(&self) -> DirectRam {
+        self.ram
+    }
+
+    /// `tile`, asking the host once for the whole tile.
+    pub(crate) fn tile<P: RamPort>(
+        &mut self,
+        port: &mut P,
+        tlb: &[u64; 192],
+        bank: u32,
+        (byte_x, y): (u64, u32),
+        bytes: u32,
+    ) -> Tile {
+        let index = u64::from(y / 128) * 16 + byte_x / 512;
+
+        if bank >= 3 || byte_x >= 8192 || y >= 2048 || index >= 256 {
+            return Tile::Bad;
+        }
+        let word = tlb[bank as usize * 64 + (index / 4) as usize];
+        let entry = (word >> (48 - 16 * (index % 4))) as u16;
+        if entry & 0x8000 == 0 {
+            return Tile::Invalid;
+        }
+        let bus = u64::from(entry & 0x7fff) << 16;
+        let slot = &mut self.slots[bank as usize * 256 + index as usize];
+
+        if let Slot::Unknown = slot {
+            *slot = port
+                .resolve(bus, TILE_BYTES as u32)
+                .map_or(Slot::Split, |identity| Slot::Whole(bus, identity));
+        }
+        let at = u64::from(y % 128) * 512 + byte_x % 512;
+
+        match *slot {
+            Slot::Whole(base, identity) => Tile::Mapped(base + at, identity + at),
+            _ => tile(port, tlb, bank, (byte_x, y), bytes),
+        }
+    }
+
+    /// The big-endian word at RAM identity `identity`.
+    pub(crate) fn word(&self, identity: u64) -> Option<u32> {
+        let mut data = [0u8; 4];
+
+        self.ram
+            .read(identity, &mut data)
+            .then(|| u32::from_be_bytes(data))
+    }
 }
 
 /// A byte of a tiled buffer: its bus address and RAM identity.
@@ -714,6 +793,64 @@ mod tests {
     use crate::mte::FAIL_ALLOCATION;
     use crate::render::{CLIPMODE, SCRMASK};
     use crate::testing::Board;
+
+    /// Tiles that are cached, wholly RAM, partly RAM or invalid answer every
+    /// pixel as the per-pixel lookup does, and the cache reads the same word.
+    #[test]
+    fn the_tile_cache_answers_as_the_per_pixel_lookup_does() {
+        let mut seed = 0x0074_11e5_u64;
+        let mut next = move || {
+            seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let z = (seed ^ (seed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        let mut board = Board::new();
+        let mut reference = Board::new();
+        let mut tlb = [0u64; 192];
+
+        board.direct = true;
+        for word in &mut tlb {
+            for _ in 0..4 {
+                // Pages 0 to 15 are RAM; 15 and up straddle or miss the end.
+                let valid = if next() % 5 == 0 { 0 } else { 0x8000 };
+
+                *word = *word << 16 | valid | (next() % 18);
+            }
+        }
+        let mut tiles = Tiles::new(&mut board).unwrap();
+        let mut seen = [0u32; 3];
+
+        for _ in 0..50_000 {
+            let bytes = [1u32, 2, 4][(next() % 3) as usize];
+            let bank = (next() % 4) as u32;
+            let at = (
+                u64::from(next() as u32 % 8200) / u64::from(bytes) * u64::from(bytes),
+                (next() % 2100) as u32,
+            );
+            let want = tile(&mut reference, &tlb, bank, at, bytes);
+            let got = tiles.tile(&mut board, &tlb, bank, at, bytes);
+
+            assert_eq!(got, want, "{bank} {at:?} {bytes}");
+            seen[match got {
+                Tile::Mapped(..) => 0,
+                Tile::Invalid => 1,
+                Tile::Bad => 2,
+            }] += 1;
+            if let Tile::Mapped(_, identity) = got {
+                let mut direct = [0u8; 4];
+                let mut stored = [0u8; 4];
+
+                assert!(
+                    reference.read(identity, &mut stored)
+                        && tiles.ram().read(identity, &mut direct)
+                );
+                assert_eq!(direct, stored);
+            }
+        }
+        // Every kind of answer must occur, or the comparison is idle.
+        assert!(seen.iter().all(|&n| n > 1000), "{seen:?}");
+    }
 
     const BYTE_ENABLES: u64 = 0x78;
     const BLEND: u64 = 1 << 10;

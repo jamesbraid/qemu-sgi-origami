@@ -69,6 +69,61 @@ pub enum Note {
     FragmentsSuppressed = 4,
 }
 
+/// RAM the host lets the engine reach in place: the host address of RAM
+/// identity 0 and the bytes of RAM. Valid until the engine call returns.
+#[derive(Clone, Copy)]
+pub struct DirectRam {
+    base: *mut u8,
+    size: u64,
+}
+
+impl DirectRam {
+    /// # Safety
+    /// `size` bytes from `base` stay mapped and writable while the value or a copy is used.
+    pub unsafe fn new(base: *mut u8, size: u64) -> Self {
+        Self { base, size }
+    }
+
+    /// Copy `out.len()` bytes from RAM identity `at`; false, copying nothing,
+    /// if they are not all RAM.
+    pub fn read(&self, at: u64, out: &mut [u8]) -> bool {
+        let inside = at
+            .checked_add(out.len() as u64)
+            .is_some_and(|end| end <= self.size);
+
+        if inside {
+            // SAFETY: inside the RAM the host keeps mapped from `base`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    self.base.add(at as usize),
+                    out.as_mut_ptr(),
+                    out.len(),
+                );
+            }
+        }
+        inside
+    }
+
+    /// As `read`, for a store. The caller marks it written.
+    pub fn write(&self, at: u64, data: &[u8]) -> bool {
+        let inside = at
+            .checked_add(data.len() as u64)
+            .is_some_and(|end| end <= self.size);
+
+        if inside {
+            // SAFETY: as in `read`.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    data.as_ptr(),
+                    self.base.add(at as usize),
+                    data.len(),
+                );
+            }
+        }
+        inside
+    }
+}
+
 /// RAM as the board decodes it. Every address is a bus address.
 pub trait RamPort {
     /// RAM-relative identity of a bus range, equal across aliases; `None` unless it
@@ -89,6 +144,12 @@ pub trait RamPort {
     fn write_run(&mut self, _bus: u64, _data: &[u8]) -> bool {
         false
     }
+    /// RAM to read and write in place by identity, if the host offers it.
+    fn ram(&mut self) -> Option<DirectRam> {
+        None
+    }
+    /// Mark `len` bytes at RAM identity `ram` written, as a store of them would.
+    fn mark(&mut self, _ram: u64, _len: u64) {}
 }
 
 pub trait NoteSink {
@@ -457,9 +518,11 @@ pub struct Host {
         Option<unsafe extern "C" fn(*mut c_void, u64, *mut c_void, c_uint) -> bool>,
     pub(crate) write_run:
         Option<unsafe extern "C" fn(*mut c_void, u64, *const c_void, c_uint) -> bool>,
+    pub(crate) ram_base: Option<unsafe extern "C" fn(*mut c_void, *mut u64) -> *mut u8>,
+    pub(crate) mark: Option<unsafe extern "C" fn(*mut c_void, u64, u64)>,
 }
 
-const _: () = assert!(std::mem::size_of::<Host>() == 56);
+const _: () = assert!(std::mem::size_of::<Host>() == 72);
 
 pub(crate) struct CHost<'a>(pub(crate) &'a Host);
 
@@ -508,6 +571,29 @@ impl RamPort for CHost<'_> {
         self.0
             .write_run
             .is_some_and(|f| unsafe { f(self.0.opaque, bus, data.as_ptr().cast(), len) })
+    }
+
+    fn ram(&mut self) -> Option<DirectRam> {
+        self.direct()
+    }
+
+    fn mark(&mut self, ram: u64, len: u64) {
+        if let Some(f) = self.0.mark {
+            // SAFETY: as above.
+            unsafe { f(self.0.opaque, ram, len) }
+        }
+    }
+}
+
+impl CHost<'_> {
+    fn direct(&self) -> Option<DirectRam> {
+        let mut size = 0;
+        // SAFETY: as above; `size` is writable.
+        let base = unsafe { (self.0.ram_base?)(self.0.opaque, &mut size) };
+
+        // SAFETY: the host's contract for `ram_base`: that much RAM is mapped
+        // from `base` until the engine call returns.
+        (!base.is_null()).then(|| unsafe { DirectRam::new(base, size) })
     }
 }
 
