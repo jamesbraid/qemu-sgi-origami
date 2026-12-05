@@ -116,7 +116,8 @@ static uint8_t *idle_ram(MIPSIdle *s, hwaddr pa)
     RCU_READ_LOCK_GUARD();
     mr = address_space_translate(s->as, pa & ~7ull, &xlat, &len, false,
                                  MEMTXATTRS_UNSPECIFIED);
-    if (len < 8 || !memory_region_is_ram(mr) || mr->rom_device ||
+    /* Flash is a ROM device, never mr->ram, so is_ram alone refuses it. */
+    if (len < 8 || !memory_region_is_ram(mr) ||
         memory_region_is_ram_device(mr) || memory_region_is_rom(mr)) {
         return NULL;
     }
