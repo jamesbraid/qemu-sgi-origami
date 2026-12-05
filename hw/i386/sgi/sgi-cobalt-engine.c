@@ -798,7 +798,8 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         .opaque = s,
     };
     sgi_engine_host_init(&host, &s->host);
-    s->bh = qemu_bh_new(cobalt_main_pump, s);
+    s->bh = qemu_bh_new_guarded(cobalt_main_pump, s,
+                                &DEVICE(s)->mem_reentrancy_guard);
     s->poll_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cobalt_main_pump, s);
     if (s->gpu == COBALT_GPU_GPU) {
         s->engine = sgi_gpu_cobalt_engine_new(&cfg, &host, s->gpu_dev);
@@ -867,6 +868,8 @@ static void cobalt_reset_hold(Object *obj, ResetType type)
     if (!sgi_engine_quiesce(s->engine, COBALT_QUIESCE_NS, &err)) {
         error_report_err(err);
     }
+    /* A pump the processor asked for before the reset reads stale state. */
+    qemu_bh_cancel(s->bh);
     iris_engine_reset(s->engine);
     iris_engine_resume(s->engine);
     s->fault_reported = false;
