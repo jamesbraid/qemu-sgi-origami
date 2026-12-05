@@ -2249,3 +2249,179 @@ fn a_read_after_a_render_failure_is_refused() {
     let read = sgi_engine::BoardEngine::read(&mut b, SCISSOR_MAX as u32, 32);
     assert!(matches!(read, sgi_engine::Read::Fault));
 }
+
+/// The engine as the walk alone draws it, and with the render FIFO on.
+fn both_modes() -> [Rig; 2] {
+    [Rig::new(), fifo_rig().0]
+}
+
+/// A register as the guest reads it: after the draws before it.
+fn reg(r: &mut Rig, off: u64) -> u32 {
+    r.e.read_synced(&mut r.ram, off)
+}
+
+fn settle(r: &mut Rig) {
+    if let Some(f) = r.e.fifo().cloned() {
+        f.drain(&mut r.ram);
+    }
+}
+
+/// The colour the last drawn node set, wherever the draws run.
+fn drawn_colour(r: &Rig) -> u32 {
+    match r.e.fifo() {
+        Some(f) => f.with_render(|x| x.st.colour),
+        None => r.e.st.colour,
+    }
+}
+
+fn close(r: &mut Rig, pos: u32) {
+    r.ram.bytes[POOL as usize + pos as usize * 32] &= !1;
+}
+
+#[test]
+fn an_engine_at_an_unowned_link_waits_without_end_and_touches_nothing() {
+    for mut r in both_modes() {
+        let a = r.node(&[H_COLOUR, 1], 0);
+        let b = r.node(&[H_COLOUR, 2], 0);
+        close(&mut r, b);
+        // Only the node it ran changes: its owner bit is handed back.
+        let mut expect = r.ram.bytes.clone();
+        expect[POOL as usize + a as usize * 32] &= !1;
+        r.start(a);
+        for _ in 0..10_000 {
+            r.e.poll(&mut r.ram);
+        }
+        r.start(b);
+        settle(&mut r);
+        r.ram.finish();
+        assert!(r.ram.bytes == expect, "memory changed at an unowned link");
+        assert_eq!(reg(&mut r, EXEC) >> 12, b);
+        assert_eq!((reg(&mut r, CAUSE), r.e.st.parked), (0, 1));
+        assert_eq!(reg(&mut r, CHAIN_THIS), 0);
+        assert!(r.ram.log.is_empty(), "{:?}", r.ram.log);
+    }
+}
+
+#[test]
+fn a_start_word_or_a_doorbell_looks_at_the_unowned_link_again() {
+    for rung in [false, true] {
+        for mut r in both_modes() {
+            let a = r.node(&[H_COLOUR, 1], 0);
+            let b = r.node(&[H_COLOUR, 2], 0);
+            let c = r.node(&[H_COLOUR, 3], 0);
+            close(&mut r, b);
+            close(&mut r, c);
+            r.start(a);
+            // The guest closes the node with no look in between.
+            r.ram.bytes[POOL as usize + b as usize * 32] |= 1;
+            if rung {
+                r.e.write(&mut r.ram, DOORBELL, DOORBELL_KICK);
+            } else {
+                r.start(b);
+            }
+            settle(&mut r);
+            assert!(!r.owned(b));
+            assert_eq!(drawn_colour(&r), 2);
+        }
+    }
+}
+
+#[test]
+fn the_doorbell_stops_an_engine_at_an_unowned_link_once_with_cause_bit_29() {
+    for mut r in both_modes() {
+        let a = r.node(&[H_COLOUR, 1], 0);
+        close(&mut r, a);
+        r.start(a);
+        r.e.write(&mut r.ram, DOORBELL, DOORBELL_KICK);
+        assert_eq!((reg(&mut r, CAUSE), r.e.st.parked), (CAUSE_IDLE, 0));
+        assert_eq!(reg(&mut r, EXEC) >> 12, a);
+        assert!(r.e.irq_level());
+        // The stop is taken; a second ring finds a stopped engine.
+        r.e.write(&mut r.ram, CAUSE, 0);
+        r.e.write(&mut r.ram, DOORBELL, DOORBELL_KICK);
+        assert_eq!(reg(&mut r, CAUSE), 0);
+    }
+}
+
+#[test]
+fn a_doorbell_runs_every_owned_node_before_the_idle_stop() {
+    for mut r in both_modes() {
+        let a = r.node(&[H_COLOUR, 1], 0);
+        let b = r.node(&[H_COLOUR, 2], 0);
+        let c = r.node(&[H_COLOUR, 3], 0);
+        let d = r.node(&[H_COLOUR, 4], 0);
+        for n in [a, b, c, d] {
+            close(&mut r, n);
+        }
+        // The switch-out's dump bit is still pending when the engine starts.
+        r.e.write(&mut r.ram, CTX_DUMP, 64 * 128);
+        r.start(a);
+        for n in [a, b, c] {
+            r.ram.bytes[POOL as usize + n as usize * 32] |= 1;
+        }
+        r.e.write(&mut r.ram, DOORBELL, DOORBELL_KICK);
+        settle(&mut r);
+        assert_eq!(drawn_colour(&r), 3);
+        let cause = reg(&mut r, CAUSE);
+        assert_eq!((cause, r.e.st.parked), (CAUSE_IDLE | CAUSE_DUMP_DONE, 0));
+        assert_eq!(reg(&mut r, EXEC) >> 12, d);
+    }
+}
+
+#[test]
+fn a_flagged_node_loads_the_chain_registers_clears_its_bit_and_stops_once() {
+    for mut r in both_modes() {
+        let a = r.node(&[H_CHAIN, 0x1000, 0x2000], LINK_INTERRUPT);
+        let b = r.node(&[H_COLOUR, 2], 0);
+        r.start(a);
+        assert_eq!(reg(&mut r, CAUSE), CAUSE_PACKET);
+        assert_eq!(
+            (reg(&mut r, CHAIN_NEXT), reg(&mut r, CHAIN_THIS)),
+            (0x1000, 0x2000)
+        );
+        assert!(!r.owned(a) && r.owned(b));
+        r.e.write(&mut r.ram, CAUSE, 0);
+        // Nothing raises it again: not a look, not a ring.
+        r.e.poll(&mut r.ram);
+        r.e.write(&mut r.ram, DOORBELL, DOORBELL_KICK);
+        settle(&mut r);
+        assert_eq!(
+            (reg(&mut r, CAUSE), r.e.st.parked, r.owned(b)),
+            (0, 0, true)
+        );
+    }
+}
+
+#[test]
+fn a_dump_request_sets_bit_31_in_every_engine_state_and_leaves_the_line_alone() {
+    for state in 0..5 {
+        for mut r in both_modes() {
+            let a = r.node(&[H_COLOUR, 1], if state == 2 { LINK_INTERRUPT } else { 0 });
+            match state {
+                1 | 3 => {
+                    close(&mut r, a);
+                    r.start(a);
+                    if state == 3 {
+                        r.e.write(&mut r.ram, DOORBELL, DOORBELL_KICK);
+                    }
+                }
+                2 => r.start(a),
+                4 => r.e.write(&mut r.ram, EXEC, 0xfffff040),
+                _ => {}
+            }
+            // A stop cause still pending must survive the request.
+            let pending = reg(&mut r, CAUSE);
+            assert_eq!(pending != 0, (2..=3).contains(&state), "state {state}");
+            let line = r.e.irq_level();
+            r.e.write(&mut r.ram, CTX_DUMP, 64 * 128);
+            assert_eq!(
+                reg(&mut r, CAUSE),
+                pending | CAUSE_DUMP_DONE,
+                "state {state}"
+            );
+            assert_eq!(r.e.irq_level(), line, "state {state}");
+            r.e.write(&mut r.ram, CAUSE, 0x7fff_ffff);
+            assert_eq!(reg(&mut r, CAUSE), pending, "state {state}");
+        }
+    }
+}
