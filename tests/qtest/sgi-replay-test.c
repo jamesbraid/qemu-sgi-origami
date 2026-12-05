@@ -1241,6 +1241,15 @@ static void test_odyssey_ordering(void)
     run_family_fixture("odyssey-ordering.replay");
 }
 
+/*
+ * The Octane2 PROM draws its background under a destination select whose
+ * origin slot holds 0xdeadbeef. The gradient must reach the scan-out.
+ */
+static void test_odyssey_prom_gradient(void)
+{
+    run_family_fixture("odyssey-prom-gradient.replay");
+}
+
 static void test_kona_screendump(void)
 {
     static const char header[] = "P6\n1280 1024\n255\n";
@@ -2392,6 +2401,10 @@ int main(int argc, char **argv)
                        test_invalid_odyssey_plane);
         qtest_add_func("sgi-replay/odyssey/aperture-bounds",
                        test_invalid_odyssey_aperture);
+    }
+    if (qtest_has_machine("octane2") && qtest_has_device("sgi-odyssey")) {
+        qtest_add_func("sgi-replay/odyssey/prom-gradient",
+                       test_odyssey_prom_gradient);
     }
     qtest_add_func("sgi-replay/mgras/replay", test_replay);
     qtest_add_func("sgi-replay/mgras/replay-screendump",
