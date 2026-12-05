@@ -49,11 +49,14 @@ class AndroidBuild(unittest.TestCase):
                 patch.object(android, 'capture', side_effect=['', revision, '{}', 'clang', 'ninja']),
                 patch.object(android, 'run') as run,
             ):
-                android.build(Path('/ndk'), work, 'arm64', 2, False, revision)
+                android.build(Path('/ndk'), work, 'arm64', 2, False, revision,
+                              'sgi-origami 11.1.50-1-2-gabcdef0123')
 
             configure, ninja = run.call_args_list[1:]
             self.assertEqual(configure.args[0][0], str(android.SOURCE / 'configure'))
             self.assertEqual(ninja.args[0][0], 'ninja')
+            self.assertIn('--with-pkgversion=sgi-origami 11.1.50-1-2-gabcdef0123',
+                          configure.args[0])
             for step in (configure, ninja):
                 self.assertEqual(step.kwargs['env']['PYTHONHASHSEED'], '0')
                 self.assertEqual(step.kwargs['env']['PATH'], '/tools')

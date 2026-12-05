@@ -183,6 +183,22 @@ def development_label(version, commit):
     return f'{version}-g{commit[:7]}'
 
 
+def package_version(tag, version, commit):
+    """`sgi-origami <label>`, QEMU's --version suffix: the tag for a release,
+    else the last release plus distance and commit."""
+    if tag:
+        return f'sgi-origami {parse_tag(tag, version)}'
+    try:
+        described = output(['git', '-C', SOURCE, 'describe', '--tags',
+                            '--long', '--abbrev=10', '--match',
+                            'sgi-origami-*', commit],
+                           stderr=subprocess.DEVNULL).strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        raise PackageError('cannot describe the commit from an sgi-origami-* '
+                           'tag; fetch the tags and full history') from None
+    return 'sgi-origami ' + described[len('sgi-origami-'):]
+
+
 def archive_name(label, name, arch):
     suffix = PLATFORMS[name, arch][0]
     ext = 'zip' if name == 'windows' else 'tar.gz'
@@ -751,6 +767,8 @@ def package(args):
     commit = git_commit(args.commit)
     label = (parse_tag(args.tag, version) if args.tag
              else development_label(version, commit))
+    # Before the libraries are built, so missing tags fail at once.
+    pkgversion = package_version(args.tag, version, commit)
     work = args.work_dir.resolve()
     work.mkdir(parents=True, exist_ok=True)
     triplet = PLATFORMS[name, arch][1]
@@ -763,7 +781,7 @@ def package(args):
 
     build = work / 'qemu-build'
     env = build_environment(name, prefix, work)
-    build_qemu(name, arch, build, env, f'sgi-origami {label}', args.jobs)
+    build_qemu(name, arch, build, env, pkgversion, args.jobs)
 
     gpu = gpu_linked(build)
     if name in ('macos', 'windows') and not gpu:

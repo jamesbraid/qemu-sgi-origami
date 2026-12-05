@@ -54,7 +54,8 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 1
+          # An untagged build names itself from the last release tag.
+          fetch-depth: 0
       - name: cache vcpkg binaries
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -76,12 +77,19 @@ jobs:
           archive=$(ls build-package/dist/*.tar.gz)
           mkdir unpacked
           tar -xzf "$archive" -C unpacked
-          docker run --rm -v "$PWD/unpacked":/sgi:ro debian:bookworm-slim sh -ec '
+          docker run --rm -e RELEASE_TAG -v "$PWD/unpacked":/sgi:ro debian:bookworm-slim sh -ec '
             apt-get update -qq
             apt-get install -y -qq --no-install-recommends \
                 libx11-6 libasound2 libpulse0 libudev1 libx11-xcb1 libxcb1 \
                 libxkbcommon0 libwayland-client0 libwayland-cursor0 libwayland-egl1 >/dev/null
-            /sgi/bin/qemu-system-mips64 --version
+            /sgi/bin/qemu-system-mips64 --version | tee /tmp/version
+            # A release names its tag; any other build, the last release
+            # plus its distance and commit.
+            if [ -n "$RELEASE_TAG" ]; then
+              grep -Fq "(sgi-origami ${RELEASE_TAG#sgi-origami-})" /tmp/version
+            else
+              grep -Eq "\(sgi-origami [0-9]+(\.[0-9]+)+-[0-9]+-[0-9]+-g[0-9a-f]{10,}\)" /tmp/version
+            fi
             /sgi/bin/qemu-img --version
             /sgi/bin/qemu-system-mips64 -M help | tee /tmp/machines
             grep -qw octane2 /tmp/machines
@@ -114,7 +122,7 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
       - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2
         with:
           msystem: MINGW64
@@ -212,7 +220,7 @@ jobs:
       - run: git config --global core.autocrlf false
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
       - uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e # v2
         with:
           msystem: CLANGARM64
@@ -304,7 +312,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
       - name: install build tools
         run: brew install ninja pkgconf python autoconf autoconf-archive automake libtool
       # QEMU's Rust devices need rustc, cargo and bindgen; bindgen is not on the runner.
@@ -385,7 +393,7 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          fetch-depth: 1
+          fetch-depth: 0
       - name: fetch the NDK
         run: |
           set -eu
@@ -420,6 +428,13 @@ jobs:
             file unpacked/bin/$p | tee /dev/stderr | grep -q 'ARM aarch64'
           done
           ls unpacked/licenses unpacked/lib
+          # The binary cannot run here; its --version text is a string in it.
+          if [ -n "$RELEASE_TAG" ]; then
+            grep -aFo "(sgi-origami ${RELEASE_TAG#sgi-origami-})" unpacked/bin/qemu-system-mips64
+          else
+            grep -aEo "\(sgi-origami [0-9]+(\.[0-9]+)+-[0-9]+-[0-9]+-g[0-9a-f]{10,}\)" \
+                unpacked/bin/qemu-system-mips64
+          fi | tee /dev/stderr | grep -q .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: archive-android-arm64
