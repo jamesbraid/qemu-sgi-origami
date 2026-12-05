@@ -1479,3 +1479,21 @@ fn a_page_above_4_gb_is_declined_not_failed() {
     assert_eq!((g.stats.recorded, g.stats.cpu), (0, 1));
     assert_eq!(g.fault(), None);
 }
+
+/// A back end and a tile pool both draw triangles; the one installed last is the only one.
+#[test]
+fn installing_a_gpu_takes_the_tile_pool_away() {
+    let Some(a) = adapter() else { return };
+    let mut e = Engine::new();
+    e.enable_tiles(2);
+    assert!(e.tiles_on());
+    e.install_gpu(new_gpu(&a, POOL_PAGES));
+    assert!(!e.tiles_on());
+    e.enable_tiles(2);
+    assert!(!e.tiles_on(), "a pool beside the back end");
+    let mut e = Engine::new();
+    let f = e.enable_fifo();
+    f.with_render(|r| r.enable_tiles(2));
+    e.install_gpu(new_gpu(&a, POOL_PAGES));
+    assert!(!f.with_render(|r| r.tiles_on()));
+}

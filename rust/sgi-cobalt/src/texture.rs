@@ -420,6 +420,28 @@ impl<'a> Sampler<'a> {
         1i64 << (i64::from(self.log2[axis]) - k).max(0)
     }
 
+    /// The guest pages the texture's levels are read from, or None where that is not known
+    /// (a flat texture, a table that does not reach the tiles).
+    pub(crate) fn pages(&self) -> Option<Vec<u64>> {
+        let mut out = Vec::new();
+        // Without a level of detail only the lowest level is read.
+        let top = if self.wants_lod() { self.hi } else { self.lo };
+        for k in self.lo..=top {
+            let Some((id, row0)) = self.level_at(k) else {
+                continue;
+            };
+            let surf = surface(self.st, id as usize, self.linear)?;
+            let n = self.depth.bytes() as u32;
+            let fp = surf.footprint(self.size(0, k) as u32 * n, row0 + self.size(1, k) as u32)?;
+            let pages = u64::from(fp.layout[2]) >> 12;
+            for t in fp.tiles {
+                let first = t & 0xff_ffff;
+                out.extend(first..first + pages);
+            }
+        }
+        Some(out)
+    }
+
     /// Have level `k`'s decoded copy current, if the machine keeps one.
     fn resolve<M: Memory>(&self, mem: &mut M, k: i64) {
         let mut slots = self.levels.borrow_mut();

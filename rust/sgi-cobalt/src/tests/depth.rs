@@ -17,7 +17,7 @@ pub(super) const WRITE: u32 = 1 << 30;
 const OFFSET: u32 = 1 << 28;
 const DISCARD: u32 = 1 << 27;
 const DEPTH: u64 = 0xc0_0000;
-const DEPTH_ID: u32 = 5;
+pub(super) const DEPTH_ID: u32 = 5;
 pub(super) const FMT_24: u32 = 6 << 29;
 const FMT_16: u32 = 1 << 29;
 
@@ -59,7 +59,14 @@ pub(super) fn draw(mode: u32, fmt: u32, func: u32, zs: [f32; 3]) -> Vec<u32> {
 }
 
 /// `draw` into a colour buffer of format `colour` with the colour `c`.
-fn draw_in(colour: u32, c: [f32; 3], mode: u32, fmt: u32, func: u32, zs: [f32; 3]) -> Vec<u32> {
+pub(super) fn draw_in(
+    colour: u32,
+    c: [f32; 3],
+    mode: u32,
+    fmt: u32,
+    func: u32,
+    zs: [f32; 3],
+) -> Vec<u32> {
     let mut p = vec![H_FORMAT, colour | FRONT, H_MODE, mode];
     p.extend([H_DEPTH_BUF, fmt | DEPTH_ID << 23, H_DEPTH_TEST, func << 29]);
     p.extend([H_PRIM, TRIANGLES]);

@@ -13,6 +13,7 @@ use crate::regs::*;
 use crate::rendering_engine::{depth_test, link_word, prim_mode};
 use crate::surface::{self, unit_offset, Desc, Surface};
 use crate::texcache::{TexCache, Watch};
+use crate::tiles::{Pushed, TileRender};
 use crate::xfer;
 
 /// Nodes one start or doorbell may walk before the engine gives up on a
@@ -328,6 +329,8 @@ pub struct Engine {
     fifo: Option<Arc<Fifo>>,
     /// The next node drawn is the first since the render side last ran dry.
     burst: bool,
+    /// The pool that draws triangles tile by tile, when one is on.
+    tiles: Option<TileRender>,
 }
 
 impl Default for Engine {
@@ -356,6 +359,7 @@ impl Engine {
             texcache: TexCache::default(),
             fifo: None,
             burst: true,
+            tiles: None,
         }
     }
 
@@ -401,6 +405,10 @@ impl Engine {
     pub fn reset(&mut self) {
         if let Some(f) = &self.fifo {
             f.reset();
+        }
+        self.tile_dirty();
+        if let Some(t) = self.tiles.as_mut() {
+            t.settle();
         }
         self.st = State::new();
         self.publish_map(None);
@@ -500,6 +508,7 @@ impl Engine {
         s.tlb.clone_from(&m.tlb);
         s.desc = m.desc;
         self.st = s;
+        self.tile_dirty();
     }
 
     /// A trace line; the aperture run before it is written first.
@@ -590,9 +599,7 @@ impl Engine {
 
     /// A write from the guest.
     pub fn write<M: Memory>(&mut self, mem: &mut M, off: u64, v: u32) {
-        let mut cache = std::mem::take(&mut self.texcache);
-        self.write_watched(&mut Watch::new(mem, &mut cache), off, v);
-        self.texcache = cache;
+        self.watched(mem, true, |e, w| e.write_watched(w, off, v));
     }
 
     fn write_watched<M: Memory>(&mut self, mem: &mut M, off: u64, v: u32) {
@@ -649,6 +656,7 @@ impl Engine {
     }
 
     pub(crate) fn write_reg<M: Memory>(&mut self, mem: &mut M, off: u64, v: u32) {
+        self.tile_dirty();
         match off {
             o if (TLB_BASE..TLB_BASE + TLB_ENTRIES as u64 * ENTRY_STRIDE).contains(&o) => {
                 let i = ((o - TLB_BASE) / ENTRY_STRIDE) as usize;
@@ -797,6 +805,13 @@ impl Engine {
                 return;
             }
         }
+        if let Some(tiles) = self.tiles.as_mut() {
+            // The pool reports no passing fragment, so a counted triangle is the caller's.
+            if !self.st.counting() && matches!(tiles.push(&self.st, mem, t, notes), Pushed::Done) {
+                return;
+            }
+            self.tile_settle(mem);
+        }
         let hit = draw3d::triangle(&self.st, mem, notes, t);
         self.st.note_passed(hit);
     }
@@ -866,10 +881,7 @@ impl Engine {
     /// A parked engine looks at its node again and runs it once it is owned;
     /// true when it ran. A node it can no longer read stops it.
     pub fn poll<M: Memory>(&mut self, mem: &mut M) -> bool {
-        let mut cache = std::mem::take(&mut self.texcache);
-        let ran = self.poll_watched(&mut Watch::new(mem, &mut cache));
-        self.texcache = cache;
-        ran
+        self.watched(mem, true, |e, w| e.poll_watched(w))
     }
 
     fn poll_watched<M: Memory>(&mut self, mem: &mut M) -> bool {
@@ -1015,6 +1027,9 @@ impl Engine {
     /// would instantiate itself without end.
     fn draw_node_dyn(&mut self, mem: &mut dyn Memory, link_next: u32, words: &[u32]) {
         self.link_next = link_next;
+        if self.tiles.is_some() {
+            return self.watched(mem, false, |e, w| e.exec_packets(w, words));
+        }
         let mut cache = std::mem::take(&mut self.texcache);
         // The guest's bytes are compared once a burst, not once a node.
         let mut watch = if std::mem::take(&mut self.burst) {
@@ -1026,9 +1041,70 @@ impl Engine {
         self.texcache = cache;
     }
 
-    /// The render side has run dry: the next node begins a burst.
-    pub(crate) fn end_burst(&mut self) {
+    /// The render side has run dry: what the pool drew is complete, and the next node begins a burst.
+    pub(crate) fn end_burst<M: Memory>(&mut self, mem: &mut M) {
+        self.tile_settle(mem);
         self.burst = true;
+    }
+
+    /// Run `f` over guest memory watched by the texture cache, which a tile pool shares with its
+    /// workers; `settle` waits for the pool before the call returns.
+    fn watched<M: Memory + ?Sized, R>(
+        &mut self,
+        mem: &mut M,
+        settle: bool,
+        f: impl FnOnce(&mut Engine, &mut Watch<'_, M>) -> R,
+    ) -> R {
+        let Some(t) = self.tiles.as_mut() else {
+            let mut cache = std::mem::take(&mut self.texcache);
+            let r = f(self, &mut Watch::new(mem, &mut cache));
+            self.texcache = cache;
+            return r;
+        };
+        t.begin_pass();
+        let shared = t.shared.clone();
+        let r = f(self, &mut Watch::shared(mem, &shared.tex));
+        if settle {
+            self.tile_settle(mem);
+        }
+        r
+    }
+
+    /// Draw on `workers` threads, tile by tile, whatever the guest's memory lets them reach.
+    pub fn enable_tiles(&mut self, workers: usize) {
+        #[cfg(feature = "gpu")]
+        if self.gpu.is_some() {
+            return;
+        }
+        self.tiles = Some(TileRender::new(workers));
+    }
+
+    /// Whether a tile pool draws this engine's triangles.
+    pub fn tiles_on(&self) -> bool {
+        self.tiles.is_some()
+    }
+
+    /// Triangles queued, drains, drains a clash forced and triangles left to the caller.
+    pub fn tile_stats(&self) -> [u64; 5] {
+        self.tiles.as_ref().map_or([0; 5], |t| {
+            [t.jobs, t.drains, t.clashes, t.serial, t.clash_reads]
+        })
+    }
+
+    /// Wait for the pool, so what it drew is in guest memory and reported.
+    pub(crate) fn tile_settle<M: Memory + ?Sized>(&mut self, mem: &mut M) {
+        if let Some(t) = self.tiles.as_mut() {
+            for (kind, msg) in t.settle() {
+                mem.log(kind, &msg);
+            }
+        }
+    }
+
+    /// A register the pixels depend on changed.
+    fn tile_dirty(&mut self) {
+        if let Some(t) = self.tiles.as_mut() {
+            t.invalidate();
+        }
     }
 
     fn exec_packets<M: Memory>(&mut self, mem: &mut M, w: &[u32]) {
@@ -1095,6 +1171,22 @@ impl Engine {
                 0x5_0000,
                 "sgi-cobalt-engine: a chain packet and its node's link word name different nodes",
             );
+        }
+        // Vertex and lighting packets set what vertices are made of, not what pixels are drawn with.
+        if !matches!(
+            a,
+            addr::PORT_A
+                | addr::PORT_B
+                | addr::CUR_COLOUR
+                | addr::NORMAL
+                | addr::TEX_COORD
+                | addr::SECOND
+                | addr::FOG_VALUE
+        ) && !addr::GEOMETRY.contains(&a)
+            && !addr::LIGHTING.contains(&a)
+            && !matches!(a, addr::LIGHT_VEC | addr::LIGHT_COL | addr::LIGHT_SCALAR)
+        {
+            self.tile_dirty();
         }
         let s = &mut self.st;
         let p1 = |dst: &mut [u32]| {
@@ -1176,6 +1268,7 @@ impl Engine {
             addr::CLIP_ID | addr::FLUSH => {}
             addr::CLEAR | addr::CLEAR_BANK2 => {
                 if self.gpu_sync(mem) {
+                    self.tile_settle(mem);
                     draw::clear(&self.st, mem, p)
                 }
             }
@@ -1241,6 +1334,7 @@ impl Engine {
         if self.st.route == 2 {
             return self.vertex3(mem, &v);
         }
+        self.tile_settle(mem);
         let ty = prim_mode::prim_type::get(self.st.prim);
         // A transfer's lines and triangles may join the open batch.
         if !(self.transfer() && matches!(ty, prim::LINE | prim::TRIANGLES)) && !self.gpu_sync(mem) {
@@ -1405,6 +1499,8 @@ impl Engine {
                 }
             }
             prim::POINT => {
+                self.tile_settle(mem);
+                let s = &mut self.st;
                 let hit = draw3d::point(s, mem, &mut notes, &w);
                 s.note_passed(hit);
             }
@@ -1413,6 +1509,8 @@ impl Engine {
                     s.v3[0] = w;
                     s.n3 = 1;
                 } else {
+                    self.tile_settle(mem);
+                    let s = &mut self.st;
                     let hit = draw3d::line(s, mem, &mut notes, &[s.v3[0], w]);
                     s.note_passed(hit);
                     // A strip goes on from here, a list of lines starts afresh.
@@ -1442,10 +1540,9 @@ impl Engine {
         buf: &mut [u8],
         write: bool,
     ) -> bool {
-        let mut cache = std::mem::take(&mut self.texcache);
-        let ok = self.aperture_watched(&mut Watch::new(mem, &mut cache), id, offset, buf, write);
-        self.texcache = cache;
-        ok
+        self.watched(mem, true, |e, w| {
+            e.aperture_watched(w, id, offset, buf, write)
+        })
     }
 
     fn aperture_watched<M: Memory>(
@@ -1554,6 +1651,9 @@ impl Engine {
         if let Some(f) = &self.fifo {
             return f.fault();
         }
+        if let Some(why) = self.tiles.as_ref().and_then(TileRender::fault) {
+            return Some(why);
+        }
         self.gpu.as_mut()?.fault().map(str::to_string)
     }
 
@@ -1605,10 +1705,16 @@ impl Engine {
         }
     }
 
+    /// The back end takes the triangles the pool would draw: a triangle it declines is drawn
+    /// on the CPU in order with its batch, which a pool running beside it would not keep.
     pub fn install_gpu(&mut self, g: crate::gpu::Gpu3d) {
+        let put = |e: &mut Engine| {
+            e.tiles = None;
+            e.gpu = Some(Box::new(g));
+        };
         match &self.fifo {
-            Some(fi) => fi.with_render(|r| r.gpu = Some(Box::new(g))),
-            None => self.gpu = Some(Box::new(g)),
+            Some(fi) => fi.with_render(put),
+            None => put(self),
         }
     }
 
@@ -1667,7 +1773,10 @@ impl Engine {
         false
     }
     pub fn gpu_fault(&mut self) -> Option<String> {
-        self.fifo.as_ref()?.fault()
+        if let Some(f) = &self.fifo {
+            return f.fault();
+        }
+        self.tiles.as_ref()?.fault()
     }
     pub(crate) fn gpu_settle<M: Memory>(&mut self, _mem: &mut M) {}
     fn gpu_settle_if_held<M: Memory>(&mut self, _mem: &mut M, _base: u64) {}

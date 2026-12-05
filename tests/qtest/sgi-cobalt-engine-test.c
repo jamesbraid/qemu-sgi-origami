@@ -1892,6 +1892,32 @@ static void ram_refuses_two_cpus(void)
     g_strfreev(env);
 }
 
+/* The tile pool is opt in, and its thread count is bounded. */
+static void render_threads_property(void)
+{
+    QTestState *qts = qtest_initf("-machine visws320 -nic none");
+    QDict *rsp = qtest_qmp(qts, "{'execute':'qom-get','arguments':"
+                           "{'path':%s,'property':'x-render-threads'}}",
+                           ENGINE_PATH);
+    g_autofree char *err = NULL;
+    char **env = g_get_environ();
+
+    g_assert_cmpint(qdict_get_int(rsp, "return"), ==, 0);
+    qobject_unref(rsp);
+    qtest_quit(qts);
+
+    g_assert_true(machine_realizes_with(env, "off",
+        "-global sgi-cobalt-engine.x-render-threads=8", &err));
+    g_free(err);
+    g_assert_false(machine_realizes_with(env, "off",
+        "-global sgi-cobalt-engine.x-render-threads=9", &err));
+    g_assert_nonnull(strstr(err, "x-render-threads is at most 8"));
+    g_free(err);
+    g_assert_false(machine_realizes_with(env, "off",
+        "-global sgi-cobalt-engine.x-render-threads=-1", &err));
+    g_strfreev(env);
+}
+
 static void run_with(const void *fn, const char *mode);
 
 static void run_ram(const void *fn)
@@ -2040,6 +2066,8 @@ int main(int argc, char **argv)
                         ram_gpu_fault, run_ram);
     qtest_add_func("/sgi-cobalt-engine/ram-window/refuses-two-cpus",
                    ram_refuses_two_cpus);
+    qtest_add_func("/sgi-cobalt-engine/render-threads",
+                   render_threads_property);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);

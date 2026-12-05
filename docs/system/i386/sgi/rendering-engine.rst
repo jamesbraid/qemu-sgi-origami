@@ -1479,6 +1479,50 @@ processor (*inferred*). Which block decodes the flush view, and whether the
 hardware reads the node at the store or later, are *unknown*; a bus capture of
 the two windows would settle them.
 
+Tile-parallel drawing
+---------------------
+
+``x-render-threads`` is the number of host threads that draw the 3D triangles of
+a node, from ``0`` to ``8``. The default ``0`` draws on the thread that walks or
+renders; a machine with ``x-gpu`` ``on`` or ``gpu`` draws triangles on that back
+end and never on the pool. The engine hands each triangle to the pool with the
+box of pixels it can reach, and a tile of 64 by 64 pixels has one owner, which
+draws the triangles that reach it in the order the packets gave them. Every
+pixel then sees the writes the one-thread engine would give it, in the same
+order, so the pixels and depth words are the same whatever the number of
+threads.
+
+A triangle waits for the pool to drain first when it reads or writes pages that
+a pending triangle writes or reads through another layout (a layout is the
+descriptor's tile table slots and geometry and the bytes of a pixel), or when
+its texture reads pages a pending triangle writes. The caller draws it after a
+drain when its colour and depth buffers share pages through two layouts, when
+its texture reads pages it writes, when its buffer is flat, or when the depth
+word's occlusion count is on (the pool reports no passing fragment, as the GPU
+back end does not); so it does clears, points, lines, pixel transfers and 2D
+operations. The pool is drained
+when the render side runs dry, at the end of each call on an engine without
+one, and before a register read of render-owned state and a save, so a guest
+that sees the engine idle sees the pixels. The pages the threads wrote are
+marked dirty once at the drain, as runs. A thread that panics faults the engine
+like a failed GPU back end. The decoded texture copies are shared by the
+threads under one lock. A page a triangle writes marks any copy read from it
+stale when the triangle is queued, and the first use after a drain compares the
+guest's bytes again, whether the drain had queued jobs or not.
+
+How the real engine orders the pixels it draws in parallel, and when a draw is
+complete to the bus, are *unknown*; a capture of the engine's result for
+overlapping blended triangles, and of the time its owner bit or stop interrupt
+follows the last of them, on a physical Visual Workstation would settle them.
+The model keeps the order of the packets for every pixel, the same as the
+one-thread engine, and completes a call when the pool has drained: each an
+*approximation*. Its limit is a guest that depends on another order of
+overlapping triangles that no depth test separates, or on a draw still
+unfinished when the engine reports idle; the model would draw it differently.
+The crate's tests pin the model's order against the one-thread engine, on random
+frames at 1, 3 and 8 threads and on the whole suite drawn through the pool,
+which says nothing about the hardware's.
+
 Consume now, draw later
 -----------------------
 

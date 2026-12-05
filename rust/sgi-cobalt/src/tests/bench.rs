@@ -48,7 +48,7 @@ impl Rng {
 /// A vertex: x, y, depth, w, s and t.
 type Vert = [f32; 6];
 
-struct Tri {
+pub(super) struct Tri {
     tex: usize,
     v: [Vert; 3],
     colour: [[f32; 3]; 3],
@@ -254,6 +254,23 @@ fn setup_scene(n: usize) -> (Rig, Vec<Tri>) {
     (rig, tris)
 }
 
+/// A rig with the scene's buffers and `n` triangles.
+pub(super) fn scene_rig(n: usize) -> (Rig, Vec<Tri>) {
+    setup_scene(n)
+}
+
+/// Draw one frame of the second configuration.
+pub(super) fn run_frame(rig: &mut Rig, tris: &[Tri]) {
+    run_frame_of(rig, tris, 1);
+}
+
+/// Draw one frame of configuration `cfg`.
+pub(super) fn run_frame_of(rig: &mut Rig, tris: &[Tri], cfg: usize) {
+    rig.ram.bytes[DEPTH as usize..DEPTH as usize + 0x18_0000].fill(0xff);
+    nodes(rig, tris, &configs()[cfg]);
+    rig.start(0);
+}
+
 fn configs() -> [Config; 4] {
     let c = |name, min, mag, smooth| Config {
         name,
@@ -272,8 +289,16 @@ fn configs() -> [Config; 4] {
 /// The digest of each configuration's frame of `n` triangles, with the
 /// decoded texture copies on or off.
 pub(super) fn frame_digests(cached: bool, n: usize) -> Vec<u64> {
+    frame_digests_on(cached, n, 0)
+}
+
+/// `frame_digests` drawn by `workers` tile threads, none for the one-thread engine.
+pub(super) fn frame_digests_on(cached: bool, n: usize, workers: usize) -> Vec<u64> {
     let (mut rig, tris) = setup_scene(n);
     rig.e.texcache.off = !cached;
+    if workers > 0 {
+        rig.draw_on_pool(workers);
+    }
     configs()
         .iter()
         .map(|cfg| {
@@ -290,7 +315,15 @@ pub(super) fn frame_digests(cached: bool, n: usize) -> Vec<u64> {
 fn bench_textured_scene() {
     let (mut rig, tris) = setup_scene(TRIANGLES);
     let frags = fragments(&tris);
-    println!("{TRIANGLES} triangles, {frags} fragments a frame");
+    // BENCH_WORKERS draws on that many tile threads; unset is the one-thread engine.
+    let workers: usize = std::env::var("BENCH_WORKERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    if workers > 0 {
+        rig.draw_on_pool(workers);
+    }
+    println!("{TRIANGLES} triangles, {frags} fragments a frame, {workers} workers");
     for cfg in &configs() {
         let mut times = Vec::new();
         let mut last = 0;
@@ -589,4 +622,31 @@ fn quake_slice_ends_where_the_whole_replay_does() {
     )
     .unwrap();
     assert_eq!(from_slice.digest(), whole.digest());
+}
+
+/// The recorded Quake II stream on `BENCH_WORKERS` tile threads (none: the one-thread engine):
+/// wall time and a memory digest; `TRACE` names the decompressed trace.
+#[test]
+#[ignore = "timing"]
+fn bench_trace_replay() {
+    let workers: usize = std::env::var("BENCH_WORKERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let path = std::env::var("TRACE").expect("TRACE names a trace file");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let t = Instant::now();
+    let (e, mem, report) = if workers > 0 {
+        crate::replay::replay_tiled(&text, workers).unwrap()
+    } else {
+        crate::replay::replay(&text).unwrap()
+    };
+    let secs = t.elapsed().as_secs_f64();
+    println!(
+        "{workers} workers: {secs:.2} s, {} writes, {} mismatches, digest {:016x}, tile jobs {:?}",
+        report.writes,
+        report.mismatches.len(),
+        mem.digest(),
+        e.tile_stats()
+    );
 }

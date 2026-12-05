@@ -85,6 +85,10 @@ impl<M: GuestRam> Memory for Guest<'_, M> {
     fn flush(&mut self) {
         self.windows.close(self.mem);
     }
+
+    fn tile_ram(&mut self) -> Option<std::sync::Arc<dyn crate::mem::TileRam>> {
+        self.mem.tile_ram()
+    }
 }
 
 /// Create the trace file `-global sgi-cobalt-engine.trace` names.
