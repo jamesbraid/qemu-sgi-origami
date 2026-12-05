@@ -252,10 +252,21 @@ values IRIX writes are each a *software expectation*.
      - Clock word
      - R/W
      - Stored. IRIX writes ``0x02000001`` at start. No rate changes.
-   * - ``0xa4``-``0xb4``
-     - Clock selection
+   * - ``0xa4``
+     - Clock fraction
      - R/W
-     - Octane only, stored; unimplemented on MediaIO.
+     - Stored on the Octane and on the PCI card; unimplemented on MediaIO.
+       IRIX writes it when it loads one of the first four clock
+       generators, board 13 included (see :ref:`sgi-rad1-pci-card`).
+   * - ``0xa8``, ``0xac``
+     - Clock master select
+     - R/W
+     - Octane only, stored; unimplemented on MediaIO and on the PCI card.
+   * - ``0xb0``, ``0xb4``
+     - Clock master select
+     - R/W
+     - Stored on the Octane and on the PCI card; unimplemented on MediaIO.
+       IRIX writes both in board mode 13, when a master is given.
    * - ``0xb8``, ``0xbc``
      - Start-up words
      - R/W
@@ -859,6 +870,19 @@ the digital receiver and genlock properties. What differs:
   Tezro gets is *unknown*, so 800 ns is a choice, *approximation*. It
   passes the driver's liveness check, three ticks in 10 microseconds, and
   stays monotonic across the control writes.
+- **Clock words.** In board mode 13 the IRIX 6.5.30 driver writes ``0xa0``
+  and, when it loads one of the first four clock generators, ``0xa4``
+  (generators 4 and 5 exit early), and ``0xb4`` and ``0xb0`` as the master
+  selects of its two generators, only when a master is given; it never writes
+  ``0xac`` or ``0xa8`` there (reverse-engineering repository chips, commit
+  ``87762ced93``), each a *software expectation*. The Octane driver was read
+  instruction by instruction and the Origin driver compared by structure.
+  What these registers do on the card is *unknown*. The model stores
+  ``0xa0``, ``0xa4``, ``0xb0`` and ``0xb4`` and reads them back with no
+  effect on any rate, an *approximation*; a write to the last three emits
+  the ``sgi_rad1_pci_clock_reg`` trace event.
+  ``0xa8`` and ``0xac`` log ``LOG_UNIMP`` and read zero, so a guest that
+  writes them stays visible.
 - **Start-up values.** The board-13 driver stores ``0x05000000`` to
   ``0x4c``, ``0`` to ``0x54``, ``0x20000000`` to ``0x50`` and zero to
   ``0x84`` to ``0x90``, where board 12 stores ``0x03000000``,
@@ -888,8 +912,9 @@ model refuses every attached PCI device, so the card cannot be placed in
 its slot 3.
 
 On reset every stored word, descriptor, position and the UST control word
-return to zero and the UST restarts. The UST control word travels in its
-own migration subsection, sent only for this card.
+return to zero and the UST restarts. The UST control word and the three
+clock words travel in their own migration subsection, sent only for this
+card.
 
 .. _sgi-rad1-measurements:
 
@@ -1038,8 +1063,8 @@ Model limits
   match its type after logging ``LOG_GUEST_ERROR``, clamps a ring longer
   than 1 MiB and refuses a ring that is not a whole number of frames.
 - The PCI card keeps the MediaIO channel policies: 44.1 kHz outputs, a
-  48 kHz ADAT input and AES3 input, no clock-generator registers
-  (``0xa4`` to ``0xb4`` log ``LOG_UNIMP``), and a 16-bit stereo host voice
+  48 kHz ADAT input and AES3 input, stored clock words that set no rate
+  (``0xa8`` and ``0xac`` log ``LOG_UNIMP``), and a 16-bit stereo host voice
   per digital interface (``aes-audiodev``, ``adat-audiodev``). The
   ``audiodev`` property has no use on it. Byte order of sample words,
   dual-address behaviour and burst length at the card are *unknown*; words
@@ -1079,11 +1104,12 @@ properties, the serial word, the UST counter and migration.
 
 ``tests/qtest/sgi-rad1-pci-test.c``, on a Bridge test head, covers the PCI
 card's identity and BAR0, the board-13 and board-12 start-up words, the
-absent analog interface against the MediaIO type's, the UST counter and
-its control word, one-shot and continuous status DMA, a 64-bit status
-address, the bus-master gate, the position encoding of the digital and
-subcode channels, reset and migration. ``tests/qtest/sn1-rad1-pci-test.c``
-places the card on the Fuel and Tezro option buses.
+clock words, the absent analog interface against the MediaIO type's, the
+UST counter and its control word, one-shot and continuous status DMA, a
+64-bit status address, the bus-master gate, the position encoding of the
+digital and subcode channels, reset and migration.
+``tests/qtest/sn1-rad1-pci-test.c`` places the card on the Fuel and
+Tezro option buses.
 
 ``tests/unit/test-sgi-rad1-audio-pcm.c`` pins the ring-word and host
 sample conversions. The functional IRIX diagnostic matrix in
