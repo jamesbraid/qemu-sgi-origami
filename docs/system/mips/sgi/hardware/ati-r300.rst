@@ -149,6 +149,18 @@ status has bits 3 and 1 set (:ref:`prism-graphics-agp`), a *software
 expectation*. Which bits a real R300 or R350 reports is *unknown*, so the
 values are an *approximation*. It is off by default, which is the Onyx4's
 card.
+
+``vga-posted=on`` makes function 0 reset, and be reset, in colour text mode
+3: miscellaneous output ``0x67``, the sequencer, graphics controller and CRTC
+registers of the standard mode, the CRTC unlocked, so the CRTC answers at
+``0x3d4`` and ``0x3d5`` and a character cell written at ``0xb8000`` reads back.
+It stands in for the option ROM, which the model does not run, for firmware
+whose text console needs the card already in that mode (:ref:`prism-graphics`),
+a *software expectation*. Whether a real board is in text mode before its ROM
+runs is *unknown*; the register values are the standard mode's, an
+*approximation*. It is off by default: the card then resets to the VGA core's
+all-zero state, and the option ROM sets the mode.
+
 ``x-gpu=on`` runs the draws on the host GPU, through the process-wide GPU device
 that every GPU-backed graphics device in the machine shares; that device
 picks the adapter (``SGI_GPU=software`` prefers the software one) and

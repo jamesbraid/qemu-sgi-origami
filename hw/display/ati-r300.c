@@ -98,6 +98,7 @@ struct ATIR300State {
     uint32_t vram_mib;
     bool gpu_enabled;
     bool agp;
+    bool vga_posted;
     SgiGpu *gpu;
     SgiGpuRelease release;
 
@@ -575,6 +576,34 @@ static void r300_vm_state(void *opaque, bool running, RunState state)
     r300_pump(s);
 }
 
+/* Colour text mode 3 through the VGA ports, as the option ROM leaves it. */
+static void r300_vga_post(ATIR300State *s)
+{
+    static const uint8_t seq[] = { 0x03, 0x00, 0x03, 0x00, 0x02 };
+    static const uint8_t gc[] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x10, 0x0e,
+                                  0x0f, 0xff };
+    static const uint8_t crtc[] = {
+        0x5f, 0x4f, 0x50, 0x82, 0x55, 0x81, 0xbf, 0x1f, 0x00, 0x4f, 0x0d,
+        0x0e, 0x00, 0x00, 0x00, 0x00, 0x9c, 0x0e, 0x8f, 0x28, 0x1f, 0x96,
+        0xb9, 0xa3, 0xff,
+    };
+    VGACommonState *vs = &s->vga;
+
+    vga_ioport_write(vs, 0x3c2, 0x67);
+    for (unsigned i = 0; i < ARRAY_SIZE(seq); i++) {
+        vga_ioport_write(vs, 0x3c4, i);
+        vga_ioport_write(vs, 0x3c5, seq[i]);
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(gc); i++) {
+        vga_ioport_write(vs, 0x3ce, i);
+        vga_ioport_write(vs, 0x3cf, gc[i]);
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(crtc); i++) {
+        vga_ioport_write(vs, 0x3d4, i);
+        vga_ioport_write(vs, 0x3d5, crtc[i]);
+    }
+}
+
 /* Legacy VGA, decoded only while the command register enables it; no VBE. */
 static void r300_realize_vga(PCIDevice *dev)
 {
@@ -804,6 +833,9 @@ static void r300_reset_hold(Object *obj, ResetType type)
                      PCI_AGP_COMMAND, 0);
     }
     vga_common_reset(&s->vga);
+    if (s->vga_posted) {
+        r300_vga_post(s);
+    }
     s->dac_shadow_valid = false;
     if (!s->engine) {
         return;
@@ -900,6 +932,7 @@ static const Property r300_properties[] = {
     DEFINE_PROP_UINT32("vram-mib", ATIR300State, vram_mib, 0),
     DEFINE_PROP_BOOL("x-gpu", ATIR300State, gpu_enabled, false),
     DEFINE_PROP_BOOL("agp", ATIR300State, agp, false),
+    DEFINE_PROP_BOOL("vga-posted", ATIR300State, vga_posted, false),
 };
 
 static void r300_instance_init(Object *obj)

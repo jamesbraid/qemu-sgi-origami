@@ -846,6 +846,39 @@ static void test_aperture_surface(void)
     qtest_quit(qts);
 }
 
+/* vga-posted: colour text mode at reset, with the CRTC and 0xb8000 live. */
+static void test_vga_posted(void)
+{
+    uint64_t io = SHORT_WINDOW(0);
+    QTestState *qts = start("vga-posted=on", NULL);
+
+    enable(qts);
+    cfg_write(qts, PCI_BASE_ADDRESS_1, ROM_P | 1);
+    cfg_write(qts, PCI_COMMAND, PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER |
+              PCI_COMMAND_IO);
+    qtest_writeq(qts, SHORT_DEVICE(0), 0);
+    /* The cursor location registers answer at 0x3d4/0x3d5 ... */
+    vga_idx(qts, io, 0x3d4, 0x0e, 0x12);
+    vga_out(qts, io, 0x3d4, 0x0e);
+    g_assert_cmphex(qtest_readb(qts, io + 0x3d5), ==, 0x12);
+    /* ... and a character cell written at 0xb8000 reads back. */
+    qtest_writew(qts, PCI_MEMORY(0xb8000), 0x0741);
+    g_assert_cmphex(qtest_readw(qts, PCI_MEMORY(0xb8000)), ==, 0x0741);
+    qtest_quit(qts);
+
+    /* Left alone, the core resets with the colour ports and the map off. */
+    qts = start(NULL, NULL);
+    enable(qts);
+    cfg_write(qts, PCI_BASE_ADDRESS_1, ROM_P | 1);
+    cfg_write(qts, PCI_COMMAND, PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER |
+              PCI_COMMAND_IO);
+    qtest_writeq(qts, SHORT_DEVICE(0), 0);
+    vga_idx(qts, io, 0x3d4, 0x0e, 0x12);
+    vga_out(qts, io, 0x3d4, 0x0e);
+    g_assert_cmphex(qtest_readb(qts, io + 0x3d5), !=, 0x12);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -854,6 +887,7 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/ring-dma-swap", test_ring_dma_swap);
     qtest_add_func("ati-r300/secondary-function", test_secondary);
     qtest_add_func("ati-r300/agp", test_agp);
+    qtest_add_func("ati-r300/vga-posted", test_vga_posted);
     qtest_add_func("ati-r300/rom-init-replay", test_rom_init_replay);
     qtest_add_func("ati-r300/head-timing", test_head_timing);
     qtest_add_func("ati-r300/aperture-surface", test_aperture_surface);
