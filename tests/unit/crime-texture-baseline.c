@@ -1,8 +1,10 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /* Copyright (c) 2026 James Braid */
 /*
- * Baseline: d4755a0fc16 hw/mips/sgi/crime-texture.c, frozen; only names
- * and includes changed.
+ * Baseline: d4755a0fc16 hw/mips/sgi/crime-texture.c, frozen; names and
+ * includes changed, and base_texture_sample skips the footprint as the live
+ * sampler does when one non-mipmap filter is set. The differential does not
+ * check that skip independently.
  */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
@@ -888,9 +890,14 @@ bool base_texture_sample(BaseTexture *t, int x, int y, uint32_t *color)
                          (minimum == 2 || minimum == 4) ? 128 : 0;
 
     if (++t->fragments > CRIME_TEXTURE_MAX_FRAGMENTS ||
-        !base_texture_coordinates(t, x, y, coordinate) ||
-        !base_texture_footprint(t, x, y, coordinate, &squared) ||
-        !base_texture_lod(t, &squared, &lod)) {
+        !base_texture_coordinates(t, x, y, coordinate)) {
+        return false;
+    }
+    /* As the live sampler: no footprint for one non-mipmap filter. */
+    lod = 0;
+    if ((minimum >= 2 || magnification != (minimum == 1)) &&
+        (!base_texture_footprint(t, x, y, coordinate, &squared) ||
+         !base_texture_lod(t, &squared, &lod))) {
         return false;
     }
     if (lod <= transition) {

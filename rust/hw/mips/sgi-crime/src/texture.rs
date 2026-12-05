@@ -879,8 +879,12 @@ impl Texture {
             return None;
         }
         let coordinate = self.coordinates(x, y)?;
-        let squared = self.footprint(x, y, &coordinate)?;
-        let mut lod = self.lod(&squared)?;
+        // One non-mipmap filter for both directions leaves the footprint nothing to pick.
+        let mut lod = 0;
+        if minimum >= 2 || (magnification != 0) != (minimum == 1) {
+            let squared = self.footprint(x, y, &coordinate)?;
+            lod = self.lod(&squared)?;
+        }
         if lod <= transition {
             linear = magnification != 0;
         } else if minimum < 2 {

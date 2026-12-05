@@ -1788,6 +1788,27 @@ Stencil, blend and the other states
   supplies, are unknown. A capture of an antialiased line through each of
   those textures under replace, read back from a real O2, would settle it;
   none exists.
+- The specification defines the level of detail as the log2 of rho, the
+  largest of ``|du/dx|``, ``|dv/dx|``, ``|du/dy|`` and ``|dv/dy|`` (PDF p. 204),
+  *established*. The model finds the four derivatives as finite differences
+  over a one-pixel step to the right and below, and stops the machine if Q is
+  zero at a neighbour: the finite difference is an *approximation*. Unknown:
+  the precision of the level of detail, the mip selection, the MIPMAP_LINEAR
+  weighting, the switch point between magnification and minification
+  (the filtering section is ``TBD``, p. 205), the engine's weight rounding and
+  the chip's treatment of a zero Q (not graded). The 4-bit bilinear weights
+  are *inferred*, and the driver adds no half-texel offset, *established* for
+  the driver. When the minification
+  and magnification filters are the same non-mipmap filter the model skips
+  the level of detail, so a zero Q at a neighbour cannot stop the draw. That
+  selection rule is the model's: *inferred* from OpenGL semantics, not from
+  spec text. A model run of PrBoom wrote a textured sliver with Q of 1.0 at
+  its samples and zero one pixel to the right: S start ``0x00000c0000000800``,
+  T start ``0x000015f9cc400800``, Q start ``0x20000800``, Q x derivative
+  ``0xe0000000``, mode ``0x0124dcd4`` (linear filters), three vertices 6/64 of
+  a pixel wide and 325 rows tall. The model draws it. Those are the words the
+  guest wrote, not a rated source. Discriminating test: draw that sliver on a
+  real O2 and read the framebuffer back, which settles the zero-Q rule.
 - The remaining refusals are values the stock software was not seen to
   write. Each audit found the stores to the register by its offset in the
   OpenGL library builds, the X server module and the kernel's CRIME code, so
