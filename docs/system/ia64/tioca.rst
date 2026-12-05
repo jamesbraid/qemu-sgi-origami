@@ -216,10 +216,12 @@ window at ``0x100_0000`` selects a device by one-hot bits 23:16, a function by
 bits 10:8 and a register by bits 7:0, so the PROM's ``0x101_0000 | function <<
 8 | register`` is device 0 (*software expectation*; the one-hot rule is
 *inferred* from PCI type 0 addressing). The PROM reads the vendor and device
-IDs of function 0 as 2-byte loads and probes with 4-byte accesses: the model
-accepts those two widths, aligned, for reads and writes, and refuses 1 and 8
-bytes (*approximation*). Around each cycle the PROM sets ``ca_int_mask`` bit 0,
-clears ``ca_pcierr_type`` and writes 1 to ``ca_int_status_alias``, then tests
+IDs of function 0 as 2-byte loads, probes with 4-byte accesses, reads the
+header type as a byte and writes the interrupt line as a byte (*software
+expectation*: its instructions at ``0xffb7a8b0`` and ``0xffb7bb50`` do the
+1-byte read of register ``0x0e`` and the 1-byte write of ``0x3c``). The model accepts 1, 2 and 4 bytes,
+aligned, for reads and writes, and refuses 8 bytes (*approximation*).
+Around each cycle the PROM sets ``ca_int_mask`` bit 0, clears ``ca_pcierr_type`` and writes 1 to ``ca_int_status_alias``, then tests
 bit 0 of ``ca_int_status`` for an error (*software expectation*); the model
 stores those writes and never sets that bit. A cycle with bits 15:11 set, or with zero or several
 device-select bits, is refused with a decode error. A function with no card

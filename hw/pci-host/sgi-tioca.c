@@ -228,9 +228,10 @@ static MemTxResult tioca_config_access(SGITIOCAState *s, hwaddr off,
     unsigned reg = off & 0xff;
     PCIDevice *dev;
 
-    if (size != 2 && size != 4) {
+    /* The PROM reads the header type and writes the interrupt line as bytes. */
+    if (size != 1 && size != 2 && size != 4) {
         return tioca_refuse(at, size, write, *value,
-                            "configuration accesses are 2 or 4 bytes",
+                            "configuration accesses are 1, 2 or 4 bytes",
                             MEMTX_ERROR);
     }
     if ((off & 0xf800) || !idsel || (idsel & (idsel - 1))) {
