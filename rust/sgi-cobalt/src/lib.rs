@@ -10,12 +10,16 @@ pub use draw3d::stats as frag_stats;
 mod divide;
 mod draw3d;
 mod engine;
-mod fifo;
+// The register ring the other boards use, mounted until the shared engine crate carries it.
+#[allow(dead_code)]
+#[path = "../../../subprojects/sgi-engines/crates/sgi-odyssey/src/gfifo.rs"]
+mod gfifo;
 pub mod ffi;
 #[cfg(feature = "gpu")]
 pub mod gpu;
 mod light;
 mod mem;
+pub mod pipeline;
 mod pixel;
 pub mod prof;
 mod regs;
@@ -36,7 +40,7 @@ mod tests;
 
 pub use board::{open_trace, CobaltEngine, STATE_VERSION};
 pub use engine::{Engine, STATE_WORDS};
-pub use fifo::{Fifo, FifoStats};
+pub use pipeline::{Front, Host, Pipeline};
 pub use mem::{LogKind, Memory};
 pub use regs::WINDOW_SIZE;
 pub use span::{GuestRam, Span};

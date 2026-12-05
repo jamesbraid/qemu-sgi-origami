@@ -237,27 +237,6 @@ fn a_store_shows_after_a_call_drawn_on_the_pool() {
     assert!(r.e.tile_stats()[0] > 0, "the pool drew nothing");
 }
 
-/// The render side ends a burst the same way: a store between two bursts shows in the second.
-#[test]
-fn a_store_shows_after_a_burst_drawn_on_the_caller() {
-    let rig = |pool: bool| {
-        let mut r = flat_rig(false);
-        let f = r.e.enable_fifo();
-        let st = r.e.st.clone();
-        f.with_render(|x| x.st = st);
-        if pool {
-            r.ram.tile = Some(Arc::new(TestRam::over(&mut r.ram.bytes)));
-            f.with_render(|x| x.enable_tiles(2));
-        }
-        let draw = textured(FMT32 | FLAT_ID << 19);
-        (r, move |r: &mut Rig| {
-            draw(r);
-            assert!(f.drain(&mut r.ram));
-        })
-    };
-    store_shows(rig(true), rig(false));
-}
-
 /// A triangle of colour `c` in column `col` of the screen, whose tiles are 128 pixels wide.
 fn fill(fmt: u32, col: f32, c: f32) -> Vec<u32> {
     let mut t = tri([0.0; 3], 0.0, [1.0; 3]);

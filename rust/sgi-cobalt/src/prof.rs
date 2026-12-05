@@ -20,12 +20,6 @@ counters! {
     NodeUnits = "node-units",
     SyncNodes = "sync-nodes",
     IntrNodes = "intr-nodes",
-    DrainNode = "drain-node",
-    DrainAperture = "drain-aperture",
-    DrainRead = "drain-read",
-    DrainDump = "drain-dump",
-    DrainWaitNs = "drain-wait-ns",
-    DrainWaitMax = "drain-wait-max-ns",
     DrawNodeNs = "render-node-ns",
     TriPushNs = "tri-push-ns",
     Tris = "tris",
@@ -66,10 +60,6 @@ pub(crate) fn bump(c: C) {
 #[inline]
 pub(crate) fn add(c: C, n: u64) {
     COUNT[c as usize].fetch_add(n, Ordering::Relaxed);
-}
-
-pub(crate) fn max(c: C, n: u64) {
-    COUNT[c as usize].fetch_max(n, Ordering::Relaxed);
 }
 
 /// Adds the time since it was made to a counter when it is dropped.

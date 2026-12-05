@@ -4,7 +4,6 @@
 use std::sync::{Arc, Mutex};
 
 use crate::engine::{Engine, STATE_WORDS};
-use crate::fifo::Fifo;
 use crate::mem::{LogKind, Memory};
 use crate::regs::*;
 use crate::span::Windows;
@@ -1634,9 +1633,11 @@ fn the_shared_pool_map_follows_the_table_then_the_descriptor() {
     // Back, the descriptor first.
     r.set_desc(0, 0x5200);
     assert_eq!(through_the_map(&mut r, &map), [1, 2, 3, 4]);
-    // The map serves the pool window only.
-    let mut b = [0u8; 4];
-    assert!(!map.read().unwrap().access(2, &mut r.ram, 0, &mut b, false));
+    // The map serves the buffer windows too, as the engine's own aperture does.
+    r.put(1, 3, 0, 0x5a);
+    let mut b = [0u8; 1];
+    assert!(map.read().unwrap().access(2, &mut r.ram, 3, &mut b, false));
+    assert_eq!(b[0], 0x5a);
 }
 
 #[test]
@@ -1925,6 +1926,7 @@ mod light;
 mod lines;
 mod occlusion;
 mod pooldiff;
+mod pipe;
 mod raster;
 mod span;
 mod stipple_spans;
@@ -1934,15 +1936,6 @@ mod threed;
 mod tiles;
 mod xfer;
 
-/// A rig whose walk hands nodes to a render FIFO that draws only when it is drained.
-fn fifo_rig() -> (Rig, Arc<Fifo>) {
-    let mut r = Rig::new();
-    let f = r.e.enable_fifo();
-    let st = r.e.st.clone();
-    f.with_render(|x| x.st = st);
-    (r, f)
-}
-
 /// A node's packets: a 2 by 2 square of colour `c` at `(x, y)` on the 8-bit screen.
 fn fill(c: u32, x: i32, y: i32) -> Vec<u32> {
     let mut p = setup(FMT8, 0);
@@ -1951,454 +1944,19 @@ fn fill(c: u32, x: i32, y: i32) -> Vec<u32> {
     p
 }
 
-/// The guest sets a node's owner bit; a waiting engine at that node walks, as at a doorbell.
-fn ring(r: &mut Rig, pos: u32) -> bool {
-    let at = POOL as usize + pos as usize * 32;
-    r.ram.bytes[at] |= 1;
-    let woke = r.e.doorbell_hits(u64::from(pos) * 32);
-    if woke {
-        r.e.poll(&mut r.ram);
-    }
-    woke
+/// The engine as the walk alone draws it; `pipe` has the same rules through the processor.
+fn both_modes() -> [Rig; 1] {
+    [Rig::new()]
 }
 
-/// Three nodes of fills of one square with the engine parked at the first, which is not yet rung.
-fn parked_fills(r: &mut Rig) -> [u32; 3] {
-    let n = [1, 2, 3].map(|c| r.node(&fill(c, 1, 1), 0));
-    for p in n {
-        r.ram.bytes[POOL as usize + p as usize * 32] &= !1;
-    }
-    r.start(n[0]);
-    n
-}
-
-#[test]
-fn the_walk_clears_a_node_before_it_is_drawn() {
-    let (mut r, f) = fifo_rig();
-    let n = r.node(&fill(7, 1, 1), 0);
-    r.start(n);
-    assert!(!r.owned(n));
-    assert_eq!(r.get(1, 1, 1), 0, "nothing is drawn by the walk");
-    assert_eq!((f.stats().consumed, f.stats().drawn), (1, 0));
-    assert!(f.drain(&mut r.ram));
-    assert_eq!(r.get(1, 1, 1), 7);
-}
-
-#[test]
-fn a_node_reused_the_moment_its_bit_reads_clear_is_drawn_as_it_was() {
-    let (mut r, f) = fifo_rig();
-    let n = r.node(&fill(7, 1, 1), 0);
-    let body: Vec<u8> = fill(9, 5, 5).iter().flat_map(|w| w.to_le_bytes()).collect();
-    r.ram.reuse = Some((POOL + u64::from(n) * 32, body));
-    r.start(n);
-    f.drain(&mut r.ram);
-    assert_eq!((r.get(1, 1, 1), r.get(1, 5, 5)), (7, 0));
-}
-
-#[test]
-fn a_chain_rung_tail_first_is_drawn_in_link_order() {
-    let (mut r, f) = fifo_rig();
-    let n = parked_fills(&mut r);
-    assert!(!ring(&mut r, n[2]) && !ring(&mut r, n[1]));
-    assert!(
-        r.owned(n[1]) && r.owned(n[2]),
-        "the engine has not reached them"
-    );
-    assert!(ring(&mut r, n[0]));
-    assert!(n.iter().all(|&p| !r.owned(p)));
-    f.drain(&mut r.ram);
-    assert_eq!(r.get(1, 1, 1), 3, "the tail is drawn last");
-    assert_eq!(f.stats().drawn, 3);
-}
-
-#[test]
-fn the_cpu_engine_does_not_time_its_draws() {
-    let (mut r, f) = fifo_rig();
-    let a = r.node(&fill(1, 1, 1), 0);
-    r.start(a);
-    f.drain(&mut r.ram);
-    assert_eq!((f.stats().drawn, f.stats().render_ns), (1, 0));
-}
-
-#[test]
-fn a_stopped_engine_consumes_nothing() {
-    let (mut r, f) = fifo_rig();
-    let n = parked_fills(&mut r);
-    // The idle tick stops the parked engine; only a start word runs it again.
-    r.e.write(&mut r.ram, DOORBELL, DOORBELL_KICK);
-    assert_eq!(r.e.st.parked, 0);
-    for p in n {
-        assert!(!ring(&mut r, p));
-        assert!(r.owned(p), "a clear bit would read as consumed");
-    }
-    assert_eq!(f.stats().consumed, 0);
-    r.start(n[0]);
-    f.drain(&mut r.ram);
-    assert_eq!(r.get(1, 1, 1), 3);
-}
-
-#[test]
-fn a_finish_node_clears_only_after_the_draws_before_it() {
-    let (mut r, f) = fifo_rig();
-    let a = r.node(&fill(1, 1, 1), 0);
-    let b = r.node(&fill(2, 5, 5), LINK_INTERRUPT);
-    let c = r.node(&fill(3, 9, 9), 0);
-    r.start(a);
-    assert_eq!(r.e.read(CAUSE), CAUSE_PACKET);
-    assert!(!r.owned(b));
-    assert_eq!(
-        (r.get(1, 1, 1), r.get(1, 5, 5)),
-        (1, 2),
-        "drawn at the clear"
-    );
-    assert!(
-        r.owned(c) && r.get(1, 9, 9) == 0,
-        "the stop leaves the rest"
-    );
-    assert_eq!((f.stats().drains, f.stats().drawn), (1, 2));
-}
-
-#[test]
-fn a_sync_node_drains_and_does_not_stop() {
-    let (mut r, f) = fifo_rig();
-    let a = r.node(&fill(1, 1, 1), 0);
-    let b = r.node(&fill(2, 5, 5), LINK_SYNC);
-    let c = r.node(&fill(3, 9, 9), 0);
-    r.start(a);
-    assert_eq!(r.e.read(CAUSE), 0);
-    assert!(!r.owned(b) && !r.owned(c));
-    assert_eq!((r.get(1, 1, 1), r.get(1, 5, 5)), (1, 2));
-    assert_eq!(r.get(1, 9, 9), 0, "the node after it is still queued");
-    assert_eq!(
-        (f.stats().consumed, f.stats().drawn, f.stats().drains),
-        (3, 2, 1)
-    );
-}
-
-#[test]
-fn a_failed_render_side_leaves_the_finish_node_owned_and_raises_nothing() {
-    let (mut r, f) = fifo_rig();
-    let a = r.node(&fill(1, 1, 1), 0);
-    let b = r.node(&fill(2, 5, 5), LINK_INTERRUPT);
-    f.set_fault("the render side failed");
-    r.start(a);
-    assert!(r.owned(b));
-    assert_eq!(r.e.read(CAUSE), 0);
-    assert_eq!(r.e.gpu_fault().as_deref(), Some("the render side failed"));
-}
-
-#[test]
-fn a_reset_drops_what_is_queued() {
-    let (mut r, f) = fifo_rig();
-    let n = r.node(&fill(7, 1, 1), 0);
-    r.start(n);
-    r.e.reset();
-    assert!(!f.pending());
-    assert_eq!(f.stats(), Default::default());
-    assert!(f.drain(&mut r.ram));
-    assert_eq!(r.get(1, 1, 1), 0);
-}
-
-#[test]
-fn a_save_draws_the_queue_and_takes_the_render_side_registers() {
-    let (mut r, f) = fifo_rig();
-    let n = r.node(&fill(7, 1, 1), 0);
-    r.start(n);
-    assert_eq!(r.e.st.colour, 0);
-    r.e.pull_render(&mut r.ram);
-    assert_eq!(r.get(1, 1, 1), 7);
-    assert!(!f.pending());
-    let mut words = vec![0u32; STATE_WORDS];
-    r.e.export(&mut words);
-    let mut other = Engine::new();
-    other.import(&words);
-    assert_eq!(other.st.colour, 7);
-    assert_eq!(other.st.exec_pos, r.e.st.exec_pos);
-}
-
-#[test]
-fn a_dump_waits_for_the_draws_and_saves_what_they_set() {
-    let (mut r, f) = fifo_rig();
-    let n = r.node(&[H_COLOUR, 0x1234_5600], 0);
-    r.start(n);
-    r.e.write(&mut r.ram, CTX_DUMP, 601);
-    assert_ne!(
-        r.e.read(CAUSE) & CAUSE_DUMP_DONE,
-        0,
-        "the driver spins on this bit"
-    );
-    assert!(!f.pending());
-    let at = (POOL + 601 * 32) as usize;
-    let saved = r.ram.bytes[at..at + 26 * 32]
-        .chunks_exact(4)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap()));
-    assert!(saved.into_iter().any(|w| w == 0x1234_5600));
-}
-
-#[test]
-fn a_register_the_draws_set_is_read_after_them() {
-    let (mut r, _f) = fifo_rig();
-    let n = r.node(&[H_CHAIN, 0x3000, 0x2000], 0);
-    r.start(n);
-    assert_eq!(r.e.read(CHAIN_NEXT), 0);
-    assert_eq!(r.e.read_synced(&mut r.ram, CHAIN_NEXT), 0x3000);
-    assert_eq!(r.e.read_synced(&mut r.ram, CHAIN_THIS), 0x2000);
-}
-
-#[test]
-fn a_table_load_reaches_the_walk_at_once_and_the_render_side_in_order() {
-    let (mut r, f) = fifo_rig();
-    r.run(&[0xc000_0000 | ((0x1000 + 100) << 16) | 1, 0x1111]);
-    assert_eq!(r.e.read(TLB_BASE + 100 * 8), 0x1111);
-    assert_eq!(f.with_render(|x| x.read(TLB_BASE + 100 * 8)), 0);
-    f.drain(&mut r.ram);
-    assert_eq!(f.with_render(|x| x.read(TLB_BASE + 100 * 8)), 0x1111);
-}
-
-#[test]
-fn a_register_write_is_ordered_with_the_nodes_before_it() {
-    let (mut r, f) = fifo_rig();
-    let n = r.node(&fill(7, 1, 1), 0);
-    r.start(n);
-    // Scissor away everything after the node was consumed: the node still draws.
-    r.e.write(&mut r.ram, SCISSOR_MAX, 0);
-    f.drain(&mut r.ram);
-    assert_eq!(r.get(1, 1, 1), 7);
-    assert_eq!(r.e.read_synced(&mut r.ram, SCISSOR_MAX), 0);
-}
-
-struct Boom<'a>(&'a mut Ram);
-
-impl Memory for Boom<'_> {
-    fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
-        self.0.read(addr, buf)
-    }
-    fn write(&mut self, _: u64, _: &[u8]) -> bool {
-        panic!("boom")
-    }
-    fn log(&mut self, kind: LogKind, msg: &str) {
-        self.0.log(kind, msg)
-    }
-}
-
-#[test]
-fn a_reset_after_a_render_panic_returns() {
-    let (mut r, f) = fifo_rig();
-    let n = r.node(&fill(7, 1, 1), 0);
-    r.start(n);
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        f.run_one(&mut Boom(&mut r.ram));
-    }));
-    f.set_fault("panic");
-    let (tx, rx) = std::sync::mpsc::channel();
-    let f2 = f.clone();
-    std::thread::spawn(move || {
-        f2.reset();
-        let _ = tx.send(());
-    });
-    assert!(
-        rx.recv_timeout(std::time::Duration::from_secs(3)).is_ok(),
-        "reset hangs: busy stays set after the panic"
-    );
-}
-
-#[test]
-fn a_reset_clears_the_render_registers() {
-    let (mut r, f) = fifo_rig();
-    let n = r.node(&fill(7, 1, 1), 0);
-    r.start(n);
-    f.drain(&mut r.ram);
-    assert_eq!(f.with_render(|x| x.st.colour), 7);
-    r.e.reset();
-    assert_eq!(f.with_render(|x| x.st.colour), 0);
-}
-
-#[test]
-fn a_load_hands_the_state_to_the_render_side() {
-    let (mut r, _f) = fifo_rig();
-    let n = r.node(&fill(7, 1, 1), 0);
-    r.start(n);
-    r.e.pull_render(&mut r.ram);
-    let mut words = vec![0u32; STATE_WORDS];
-    r.e.export(&mut words);
-    let (mut r2, f2) = fifo_rig();
-    r2.e.import(&words);
-    assert_eq!(f2.with_render(|x| x.st.colour), 7);
-}
-
-#[test]
-fn a_register_file_write_reaches_the_render_side() {
-    let (mut r, _f) = fifo_rig();
-    r.e.write(&mut r.ram, FILE_BASE + 8, 0xabcd);
-    assert_eq!(r.e.read_synced(&mut r.ram, FILE_BASE + 8), 0xabcd);
-}
-
-#[test]
-fn a_save_keeps_a_parked_engine_parked() {
-    let (mut r, _f) = fifo_rig();
-    let n = r.node(&fill(7, 1, 1), 0);
-    r.ram.bytes[POOL as usize + n as usize * 32] &= !1;
-    r.start(n);
-    assert_ne!(r.e.st.parked, 0);
-    r.e.pull_render(&mut r.ram);
-    assert_ne!(r.e.st.parked, 0);
-}
-
-/// Random rings, kicks, starts and looks over five nodes: whatever the order, a node whose bit
-/// reads clear is drawn once the queue drains, and a node still owned is not.
-#[test]
-fn random_schedules_never_clear_an_undrawn_node() {
-    let mut seed = 0x1234_5678_9abc_def1u64;
-    let mut rnd = move |n: u64| {
-        seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (seed >> 33) % n
-    };
-    for round in 0..3000 {
-        let (mut r, f) = fifo_rig();
-        let n: Vec<u32> = (0..5u32)
-            .map(|i| r.node(&fill(i + 1, 1 + 3 * i as i32, 1), 0))
-            .collect();
-        for &p in &n {
-            r.ram.bytes[POOL as usize + p as usize * 32] &= !1;
-        }
-        let mut rung = [false; 5];
-        r.start(n[0]);
-        for _ in 0..rnd(14) + 2 {
-            match rnd(5) {
-                0 | 1 => {
-                    let i = rnd(5) as usize;
-                    if !rung[i] {
-                        rung[i] = true;
-                        ring(&mut r, n[i]);
-                    }
-                }
-                2 => r.e.write(&mut r.ram, DOORBELL, DOORBELL_KICK),
-                3 => r.start(n[rnd(5) as usize]),
-                _ => {
-                    r.e.poll(&mut r.ram);
-                }
-            }
-        }
-        f.drain(&mut r.ram);
-        for i in 0..5 {
-            let drawn = r.get(1, 1 + 3 * i as u64, 1) == i as u32 + 1;
-            if rung[i] {
-                assert_eq!(
-                    drawn,
-                    !r.owned(n[i]),
-                    "round {round} node {i}: cleared and drawn disagree"
-                );
-            } else {
-                assert!(
-                    !drawn && !r.owned(n[i]),
-                    "round {round} node {i} never rung"
-                );
-            }
-        }
-    }
-}
-
-#[test]
-fn a_full_fifo_makes_the_walk_draw_before_it_queues_more() {
-    let (mut r, f) = fifo_rig();
-    for _ in 0..513 {
-        f.push(
-            &mut r.ram,
-            crate::fifo::Entry::Reg {
-                off: SCISSOR_MAX,
-                val: 5,
-            },
-        );
-    }
-    assert_eq!(f.stats().peak, 512);
-    assert_eq!(f.stats().drawn, 1);
-}
-
-#[test]
-fn a_fault_drops_what_is_queued() {
-    let (mut r, f) = fifo_rig();
-    let n = r.node(&fill(7, 1, 1), 0);
-    r.start(n);
-    f.set_fault("the render side failed");
-    assert!(!f.pending());
-    assert!(!f.drain(&mut r.ram));
-    assert_eq!(r.get(1, 1, 1), 0);
-}
-
-/// A memory that notes whether the FIFO still counted the entry as being drawn when it was
-/// asked to write out what the draws changed.
-struct Flushes<'a> {
-    ram: &'a mut Ram,
-    fifo: Arc<Fifo>,
-    busy: Vec<bool>,
-}
-
-impl Memory for Flushes<'_> {
-    fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
-        self.ram.read(addr, buf)
-    }
-    fn write(&mut self, addr: u64, data: &[u8]) -> bool {
-        self.ram.write(addr, data)
-    }
-    fn log(&mut self, kind: LogKind, msg: &str) {
-        self.ram.log(kind, msg)
-    }
-    fn flush(&mut self) {
-        self.busy.push(self.fifo.pending());
-    }
-}
-
-#[test]
-fn the_draws_are_written_out_when_the_queue_empties_and_before_it_reads_idle() {
-    let (mut r, f) = fifo_rig();
-    for p in [1, 2] {
-        let n = r.node(&fill(p, 1, 1), 0);
-        r.start(n);
-    }
-    let mut m = Flushes {
-        ram: &mut r.ram,
-        fifo: f.clone(),
-        busy: Vec::new(),
-    };
-    assert!(f.run_one(&mut m) && m.busy.is_empty());
-    assert!(f.run_one(&mut m));
-    assert_eq!(m.busy, [true]);
-}
-
-#[test]
-fn a_read_after_a_render_failure_is_refused() {
-    let host = crate::replay::SparseHost::default();
-    let mut b = crate::board::CobaltEngine::new(host, None, 0, None);
-    let f = b.engine_mut().enable_fifo();
-    f.set_fault("the render side failed");
-    let read = sgi_engine::BoardEngine::read(&mut b, SCISSOR_MAX as u32, 32);
-    assert!(matches!(read, sgi_engine::Read::Fault));
-}
-
-/// The engine as the walk alone draws it, and with the render FIFO on.
-fn both_modes() -> [Rig; 2] {
-    [Rig::new(), fifo_rig().0]
-}
-
-/// A register as the guest reads it: after the draws before it.
 fn reg(r: &mut Rig, off: u64) -> u32 {
-    r.e.read_synced(&mut r.ram, off)
+    r.e.read(off)
 }
 
-fn settle(r: &mut Rig) {
-    if let Some(f) = r.e.fifo().cloned() {
-        f.drain(&mut r.ram);
-    }
-}
+fn settle(_: &mut Rig) {}
 
-/// The colour the last drawn node set, wherever the draws run.
 fn drawn_colour(r: &Rig) -> u32 {
-    match r.e.fifo() {
-        Some(f) => f.with_render(|x| x.st.colour),
-        None => r.e.st.colour,
-    }
+    r.e.st.colour
 }
 
 fn close(r: &mut Rig, pos: u32) {

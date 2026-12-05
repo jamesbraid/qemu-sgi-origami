@@ -1177,8 +1177,21 @@ fn a_table_entry_rewritten_mid_stream_closes_the_batch() {
     assert!(p.bytes_down > 0, "{p:?}");
 }
 
+/// The processor's memory: the test's RAM behind a lock.
+struct RamHost(Arc<Mutex<Ram>>);
+
+impl crate::pipeline::Host for RamHost {
+    fn step(
+        &mut self,
+        eng: &mut Engine,
+        f: &mut dyn FnMut(&mut Engine, &mut crate::pipeline::Dyn<'_>),
+    ) {
+        f(eng, &mut crate::pipeline::Dyn(&mut *self.0.lock().unwrap()));
+    }
+}
+
 #[test]
-fn the_render_fifo_times_its_draws_where_there_is_a_gpu_back_end() {
+fn the_processor_times_its_steps_where_there_is_a_gpu_back_end() {
     let Some(a) = adapter() else { return };
     let tri = tri(
         TEST | WRITE | mode::SMOOTH,
@@ -1189,19 +1202,23 @@ fn the_render_fifo_times_its_draws_where_there_is_a_gpu_back_end() {
             Vtx(10.0, 50.0, 0.5, BLUE),
         ],
     );
-    let mut ram = Ram {
+    let ram = Arc::new(Mutex::new(Ram {
         bytes: noisy(1),
         log: Vec::new(),
-    };
+    }));
     let mut e = Engine::new();
-    let f = e.enable_fifo();
     e.install_gpu(new_gpu(&a, POOL_PAGES));
-    place(&mut ram.bytes, &packets(&Setup::default(), &[tri]), false);
-    program(&mut |off, v| e.write(&mut ram, off, v as u32));
-    e.write(&mut ram, EXEC, EXEC_START);
-    f.drain(&mut ram);
-    assert_eq!(e.with_gpu(|g| g.stats.batches), Some(1));
-    assert!(f.stats().render_ns > 0, "{:?}", f.stats());
+    place(&mut ram.lock().unwrap().bytes, &packets(&Setup::default(), &[tri]), false);
+    let outbox = Arc::new(sgi_engine::Outbox::new(None));
+    let p = crate::pipeline::Pipeline::new(e, RamHost(ram), outbox, None);
+    let f = &p.front;
+    program(&mut |off, v| f.write(off, v as u32));
+    f.write(EXEC, EXEC_START);
+    assert!(f.settle(std::time::Duration::from_secs(120)));
+    let batches = f.call(|e, _| e.with_gpu(|g| g.stats.batches)).unwrap();
+    assert_eq!(batches, Some(1));
+    let ns = f.stats.render_ns.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(ns > 0, "{ns}");
 }
 
 #[test]
@@ -1423,7 +1440,7 @@ fn replay_on_cpu(text: &str, expect: Option<&str>) -> Result<(), String> {
 
 /// Replay TRACE (its first STARTS starts) on the GPU back end and print the digest and per-stage
 /// times; EXPECT, PATCH (a kernel edit), CPU (the CPU engine), WARM (boost clocks) and FIFO (the
-/// render FIFO's board path, which settles where the guest does) tune it.
+/// command processor, which settles where the guest does) tune it.
 #[test]
 #[ignore]
 fn replay_on_the_gpu() {
@@ -1445,12 +1462,10 @@ fn replay_on_the_gpu() {
     };
     gpu.keep_warm(std::env::var_os("KEEPWARM").is_some());
     let t = std::time::Instant::now();
-    // FIFO: the board path with the render FIFO, which settles where the guest's does.
+    // FIFO: through the command processor, which settles where the guest's does.
     let (mem, report, g) = if std::env::var_os("FIFO").is_some() {
         let (mut e, mem, report) = crate::replay::replay_board_gpu(&text, gpu).unwrap();
-        let g = e
-            .engine_mut()
-            .with_gpu(|g| (g.stats, g.phases(), g.kernel_timing()));
+        let g = e.with_gpu(|g| (g.stats, g.phases(), g.kernel_timing()));
         (mem, report, g.unwrap())
     } else {
         let (mut e, mem, report) = crate::replay::replay_gpu(&text, gpu).unwrap();
@@ -1726,11 +1741,6 @@ fn installing_a_gpu_takes_the_tile_pool_away() {
     assert!(!e.tiles_on());
     e.enable_tiles(2);
     assert!(!e.tiles_on(), "a pool beside the back end");
-    let mut e = Engine::new();
-    let f = e.enable_fifo();
-    f.with_render(|r| r.enable_tiles(2));
-    e.install_gpu(new_gpu(&a, POOL_PAGES));
-    assert!(!f.with_render(|r| r.tiles_on()));
 }
 
 /// The round trip of a submit that runs a kernel of `ITERS` iterations and copies 64 KB back: the

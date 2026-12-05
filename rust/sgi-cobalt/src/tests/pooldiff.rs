@@ -290,34 +290,21 @@ fn call(g: &mut G, occl: bool) -> Vec<u32> {
     p
 }
 
-/// How a stream is drawn: on the pool or one thread, with the pool's borrows slowed or not, and
-/// from the render FIFO or the walk.
+/// How a stream is drawn: on the pool or one thread, with the pool's borrows slowed or not.
 #[derive(Clone, Copy)]
 struct How {
     pool: Option<usize>,
     slow: bool,
-    fifo: bool,
 }
 
 const ONE: How = How {
     pool: None,
     slow: false,
-    fifo: false,
 };
 
 /// Run the seed's stream; the guest stores to a texture and the screen between calls.
 fn run_stream(seed: u64, occl: bool, how: How) -> Rig {
-    let mut r = rig_for(seed, if how.fifo { None } else { how.pool });
-    let fifo = how.fifo.then(|| {
-        let f = r.e.enable_fifo();
-        let st = r.e.st.clone();
-        f.with_render(|x| x.st = st);
-        if let Some(n) = how.pool {
-            r.ram.tile = Some(Arc::new(tiles::TestRam::over(&mut r.ram.bytes)));
-            f.with_render(|x| x.enable_tiles(n));
-        }
-        f
-    });
+    let mut r = rig_for(seed, how.pool);
     if how.slow {
         if let Some(t) = &r.ram.tile {
             t.delay_ms.store(15, std::sync::atomic::Ordering::Relaxed);
@@ -329,9 +316,6 @@ fn run_stream(seed: u64, occl: bool, how: How) -> Rig {
         let a = r.node(&p, 0);
         r.node(&[0, 0], LINK_SYNC);
         r.start(a);
-        if let Some(f) = &fifo {
-            assert!(f.drain(&mut r.ram));
-        }
         match g.below(10) {
             0 => {
                 for y in 0..4 {
@@ -352,19 +336,9 @@ fn same(seed: u64, occl: bool, hows: &[How]) {
     let mut one = run_stream(seed, occl, ONE);
     let mut words = vec![0; STATE_WORDS];
     one.e.export(&mut words);
-    // The FIFO drains nodes differently from the walk (owner bits, sync words): its own reference.
-    let fifo_one = hows
-        .iter()
-        .any(|h| h.fifo)
-        .then(|| run_stream(seed, occl, How { fifo: true, ..ONE }));
     for &how in hows {
         let n = how.pool;
         let mut p = run_stream(seed, occl, how);
-        let one = if how.fifo {
-            fifo_one.as_ref().unwrap()
-        } else {
-            &one
-        };
         let diff = one
             .ram
             .bytes
@@ -373,10 +347,10 @@ fn same(seed: u64, occl: bool, hows: &[How]) {
             .position(|(a, b)| a != b);
         assert_eq!(
             diff, None,
-            "seed {seed} occlusion {occl} workers {n:?} slow {} fifo {}: bytes differ",
-            how.slow, how.fifo
+            "seed {seed} occlusion {occl} workers {n:?} slow {}: bytes differ",
+            how.slow
         );
-        if !how.fifo {
+        {
             let mut pw = vec![0; STATE_WORDS];
             p.e.export(&mut pw);
             assert_eq!(
@@ -401,7 +375,6 @@ const fn pool(n: usize) -> How {
     How {
         pool: Some(n),
         slow: false,
-        fifo: false,
     }
 }
 
@@ -447,48 +420,11 @@ fn a_slow_pool_is_waited_for_before_every_draw_the_caller_makes() {
     let slow = How {
         pool: Some(3),
         slow: true,
-        fifo: false,
     };
     for seed in 201..=208 {
         same(seed, false, &[slow]);
     }
     same(209, true, &[slow]);
-}
-
-/// From the render FIFO: when it runs dry the pool has finished, so the drain that returns leaves
-/// the pixels in guest memory.
-#[test]
-fn a_drained_fifo_leaves_what_the_slow_pool_drew_in_memory() {
-    if std::env::var_os("COBALT_TEST_TILES").is_some() {
-        return;
-    }
-    for seed in 301..=304 {
-        same(
-            seed,
-            false,
-            &[
-                How {
-                    pool: Some(2),
-                    slow: false,
-                    fifo: true,
-                },
-                How {
-                    pool: Some(3),
-                    slow: true,
-                    fifo: true,
-                },
-            ],
-        );
-    }
-    same(
-        305,
-        true,
-        &[How {
-            pool: Some(2),
-            slow: true,
-            fifo: true,
-        }],
-    );
 }
 
 /// A triangle over (2..8, 2..8), then one draw of each kind the caller makes over the same

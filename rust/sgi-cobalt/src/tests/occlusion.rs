@@ -305,16 +305,14 @@ fn a_snapshot_carries_the_latch() {
 }
 
 #[test]
-fn a_sync_node_behind_a_render_fifo_reports_what_the_drained_draws_counted() {
+fn a_sync_node_through_the_processor_reports_what_the_draws_before_it_counted() {
     for (func, hit) in [(ALWAYS, true), (NEVER, false)] {
-        let mut r = rig();
-        let f = r.e.enable_fifo();
-        let st = r.e.st.clone();
-        f.with_render(|x| x.st = st);
-        let n = run_nodes(
-            &mut r,
-            &[(&triangle(func, INIT | ENABLE), 0), (&PAD, LINK_SYNC)],
-        );
-        assert_eq!(n[1].1, retired(n[1].0, hit), "depth function {func}");
+        let mut p = super::pipe::PipeRig::from(rig());
+        let a = p.node(&triangle(func, INIT | ENABLE), 0);
+        let b = p.node(&PAD, LINK_SYNC);
+        let before = p.word0(b);
+        p.start(a);
+        p.settle();
+        assert_eq!(p.word0(b), retired(before, hit), "depth function {func}");
     }
 }

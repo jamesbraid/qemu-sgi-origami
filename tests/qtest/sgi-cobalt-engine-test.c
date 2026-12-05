@@ -91,24 +91,22 @@ static uint32_t rd(QTestState *qts, uint32_t off)
 }
 
 /*
- * With the engine on its thread, a register read waits for the work before
- * it, so one read is enough to see its memory and interrupt. With the render
- * FIFO only a register the draws set waits for them.
+ * On the command processor a register read returns the last published status
+ * and never waits; the test-only x-settle waits for the processor.
  */
 static void settle(QTestState *qts)
 {
-    if (gpu) {
-        rd(qts, CAUSE);
-    }
-    if (ram_window) {
-        rd(qts, SCISSOR_MIN);
-    }
+    QDict *rsp = qtest_qmp(qts, "{'execute':'qom-get','arguments':"
+                           "{'path':'/machine/engine','property':'x-settle'}}");
+
+    g_assert_cmpstr(qdict_get_str(rsp, "return"), !=, "busy");
+    qobject_unref(rsp);
 }
 
 static void wr(QTestState *qts, uint32_t off, uint32_t val)
 {
     qtest_writel(qts, ENGINE + off, val);
-    if (off == EXEC || off == DOORBELL) {
+    if (off == EXEC || off == DOORBELL || off == CTX_DUMP) {
         settle(qts);
     }
 }
@@ -1266,6 +1264,7 @@ static void gpu_draws_like_the_cpu(void)
     for (QTestState *qts = cpu; qts; qts = qts == cpu ? gpu_qts : NULL) {
         triangle_ring(qts, p);
         start_ring(qts);
+        settle(qts);
         g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_PACKET);
     }
     tile(cpu, want);
@@ -1672,14 +1671,13 @@ static void ram_tail_first(void)
     go(qts, 0);
     bell(qts, 256, 384, p[2], n[2], 0);
     bell(qts, 128, 256, p[1], n[1], 0);
+    settle(qts);
     g_assert_true(owned(qts, 256));
     g_assert_true(owned(qts, 128));
-    g_assert_cmpuint(ram_stat(qts, "consumed"), ==, 0);
     g_assert_cmphex(px(qts, 0, 0), ==, 0);
     bell(qts, 0, 128, p[0], n[0], 0);
-    g_assert_false(owned(qts, 0) || owned(qts, 128) || owned(qts, 256));
-    g_assert_cmpuint(ram_stat(qts, "consumed"), ==, 3);
     settle(qts);
+    g_assert_cmpuint(ram_stat(qts, "taken"), >=, 1);
     /* Link order: the tail's colour is last. */
     g_assert_cmphex(px(qts, 0, 0), ==, 3);
     g_assert_false(owned(qts, 0) || owned(qts, 128) || owned(qts, 256));
@@ -1702,9 +1700,9 @@ static void ram_stopped_engine(void)
     g_assert_cmphex(rd(qts, CAUSE), ==, CAUSE_IDLE);
     for (unsigned k = 0; k < 3; k++) {
         bell(qts, 128 * k, 128 * (k + 1), p[k], n[k], 0);
+        settle(qts);
         g_assert_true(owned(qts, 128 * k));
     }
-    g_assert_cmpuint(ram_stat(qts, "consumed"), ==, 0);
     g_assert_cmphex(px(qts, 0, 0), ==, 0);
     go(qts, 0);
     g_assert_cmphex(px(qts, 0, 0), ==, 3);
@@ -1732,9 +1730,9 @@ static void ram_finish_and_sync(void)
     g_assert_true(owned(qts, 128));
     g_assert_true(owned(qts, 256));
     bell(qts, 0, 128, p[0], n[0], 0);
+    settle(qts);
     /* No register read: the node view alone shows the draws are done. */
     g_assert_false(owned(qts, 128));
-    g_assert_cmpuint(ram_stat(qts, "drains"), >=, 1);
     g_assert_cmphex(px(qts, 0, 0), ==, 1);
     g_assert_cmphex(px(qts, 4, 4), ==, 2);
     settle(qts);
@@ -1745,6 +1743,7 @@ static void ram_finish_and_sync(void)
     go(qts, 256);
     g_assert_cmphex(px(qts, 8, 8), ==, 3);
     bell(qts, 512, 640, p[0], n[0], LINK_SYNC);
+    settle(qts);
     g_assert_true(owned(qts, 512));
     qtest_quit(qts);
 }
@@ -1759,15 +1758,16 @@ static void ram_reuse_after_clear(void)
     buffers(qts);
     go(qts, 0);
     bell(qts, 0, 128, a, na, 0);
+    settle(qts);
     g_assert_false(owned(qts, 0));
     /* The engine waits at the next node: the new body waits for a start. */
     bell(qts, 0, 128, b, nb, 0);
+    settle(qts);
     g_assert_true(owned(qts, 0));
     go(qts, 0);
     g_assert_false(owned(qts, 0));
     g_assert_cmphex(px(qts, 0, 0), ==, 1);
     g_assert_cmphex(px(qts, 8, 8), ==, 2);
-    g_assert_cmpuint(ram_stat(qts, "consumed"), ==, 2);
     qtest_quit(qts);
 }
 
@@ -1781,14 +1781,13 @@ static void ram_reset(void)
     buffers(qts);
     go(qts, 0);
     bell(qts, 0, 128, a, na, 0);
-    g_assert_cmpuint(ram_stat(qts, "consumed"), ==, 1);
     qtest_system_reset(qts);
-    g_assert_cmpuint(ram_stat(qts, "consumed"), ==, 0);
+    g_assert_cmphex(rd(qts, EXEC), ==, 0xfffff000);
     buffers(qts);
     go(qts, 0);
     bell(qts, 0, 128, a, na, 0);
     settle(qts);
-    g_assert_cmpuint(ram_stat(qts, "consumed"), ==, 1);
+    g_assert_false(owned(qts, 0));
     g_assert_cmphex(px(qts, 0, 0), ==, 5);
     qtest_quit(qts);
 }
@@ -1896,7 +1895,6 @@ static void ram_trace(void)
     tile = ram_tile(qts);
     g_assert_cmpstr(tile, ==, "");
     g_assert_cmpuint(ram_stat(qts, "tile-maps"), ==, 0);
-    g_assert_cmpuint(ram_stat(qts, "consumed"), ==, 0);
     qtest_quit(qts);
     unlink(path);
 }

@@ -132,11 +132,6 @@ impl TexCache {
         self.epoch += 1;
     }
 
-    #[cfg(test)]
-    pub(crate) fn epoch(&self) -> u64 {
-        self.epoch
-    }
-
     fn is_tracked(&self, page: u64) -> bool {
         self.tracked
             .get((page / 64) as usize)
@@ -336,14 +331,6 @@ impl<'a, M: Memory + ?Sized> Watch<'a, M> {
         Watch {
             mem,
             cache: CacheRef::Shared(cache),
-        }
-    }
-
-    /// The same call goes on: the cache keeps the epoch it has.
-    pub fn resumed(mem: &'a mut M, cache: &'a mut TexCache) -> Watch<'a, M> {
-        Watch {
-            mem,
-            cache: CacheRef::Own(cache),
         }
     }
 

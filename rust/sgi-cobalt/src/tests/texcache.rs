@@ -121,38 +121,3 @@ fn run_untouched() -> Vec<u32> {
     (0..16).map(|i| tex4(i % 4, i / 4)).collect()
 }
 
-/// A rig whose render side draws what the walk consumed, with the 4 by 4 texture.
-fn fifo_tex_rig() -> (Rig, Arc<Fifo>) {
-    let mut r = rig4();
-    let f = r.e.enable_fifo();
-    let st = r.e.st.clone();
-    f.with_render(|x| x.st = st);
-    (r, f)
-}
-
-/// The render side draws under the decoded copies: an engine fill shows in the next node of a
-/// burst, a guest store shows in the next burst, and a burst compares the guest's bytes once.
-#[test]
-fn the_render_side_compares_the_guests_bytes_once_a_burst() {
-    let (mut r, f) = fifo_tex_rig();
-    let mut plain = rig4();
-    chain(&mut r, true);
-    assert!(f.drain(&mut r.ram));
-    chain(&mut plain, true);
-    assert_eq!(row(&r), row(&plain));
-    assert_eq!(f.with_render(|x| x.texcache.epoch()), 1, "three nodes, one burst");
-    let first = row(&r);
-    for rig in [&mut r, &mut plain] {
-        for y in 0..4 {
-            put32(rig, TEXTURE, 24 + y, 1, 0xdead_beef ^ tex4(1, y as u32));
-        }
-    }
-    r.next_node = 0;
-    plain.next_node = 0;
-    chain(&mut r, false);
-    assert!(f.drain(&mut r.ram));
-    chain(&mut plain, false);
-    assert_eq!(row(&r), row(&plain));
-    assert_ne!(row(&r), first, "the store was not seen");
-    assert_eq!(f.with_render(|x| x.texcache.epoch()), 2);
-}
