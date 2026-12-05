@@ -60,6 +60,11 @@
 #define REG_8C              0x8c
 #define REG_90              0x90
 #define REG_A0              0xa0
+#define REG_A4              0xa4
+#define REG_A8              0xa8
+#define REG_AC              0xac
+#define REG_B0              0xb0
+#define REG_B4              0xb4
 #define REG_B8              0xb8
 #define REG_BC              0xbc
 #define REG_STATUS_LIMIT    0x504
@@ -413,6 +418,66 @@ static void test_digital_only(void)
     g_assert_true(moved);
     analog_run("sgi-rad1-pci", &moved);
     g_assert_false(moved);
+}
+
+/*
+ * IRIX writes 0xa0, 0xa4, 0xb0 and 0xb4 in mode 13 too; their function is
+ * unknown, so they are stored and traced. 0xa8 and 0xac stay unimplemented.
+ */
+static void test_clock_registers(void)
+{
+    static const struct {
+        unsigned off;
+        uint32_t val;
+    } words[] = {
+        { REG_A0, 0x02000001 },
+        { REG_A4, 0x011ffe89 },
+        { REG_B4, 0x00000001 },
+        { REG_B0, 0x00000000 },
+        { REG_A4, 0x0000ffff },
+    };
+    g_autofree char *log = NULL, *text = NULL, *extra = NULL;
+    int fd = g_file_open_tmp("sgi-rad1-clock-XXXXXX", &log, NULL);
+    Rad r;
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    extra = g_strdup_printf("-D %s -d unimp -trace sgi_rad1_pci_*", log);
+    r = rad_boot_with("sgi-rad1-pci", extra);
+
+    for (unsigned i = 0; i < G_N_ELEMENTS(words); i++) {
+        wr(&r, words[i].off, words[i].val);
+        g_assert_cmphex(rd(&r, words[i].off), ==, words[i].val);
+    }
+    /* Each word is its own store. */
+    g_assert_cmphex(rd(&r, REG_A0), ==, 0x02000001);
+    g_assert_cmphex(rd(&r, REG_A4), ==, 0x0000ffff);
+    g_assert_cmphex(rd(&r, REG_B4), ==, 1);
+    g_assert_cmphex(rd(&r, REG_B0), ==, 0);
+
+    /* The generators are not modelled: the stores start nothing. */
+    qtest_clock_step(r.qts, MS(5));
+    for (unsigned off = REG_POS_FIRST; off <= REG_POS_LAST; off += 4) {
+        g_assert_cmphex(rd(&r, off), ==, 0);
+    }
+
+    /* Not written in mode 13: still unimplemented, and observable. */
+    wr(&r, REG_A8, 0x1234);
+    wr(&r, REG_AC, 0x5678);
+    g_assert_cmphex(rd(&r, REG_A8), ==, 0);
+    g_assert_cmphex(rd(&r, REG_AC), ==, 0);
+    rad_quit(&r);
+
+    g_assert(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "BAR0 offset 0xa8 which"));
+    g_assert_nonnull(strstr(text, "BAR0 offset 0xac which"));
+    g_assert_null(strstr(text, "BAR0 offset 0xa0 which"));
+    g_assert_null(strstr(text, "BAR0 offset 0xa4 which"));
+    g_assert_null(strstr(text, "BAR0 offset 0xb0 which"));
+    g_assert_null(strstr(text, "BAR0 offset 0xb4 which"));
+    g_assert_nonnull(strstr(text, "clock word 0xa4 = 0x0000ffff"));
+    g_assert_nonnull(strstr(text, "clock word 0xb4 = 0x00000001"));
+    g_unlink(log);
 }
 
 static void test_no_mux_word(void)
@@ -895,6 +960,8 @@ static void test_reset(void)
     uint8_t zero[SLOT_BYTES] = { 0 }, slot[SLOT_BYTES];
 
     wr(&r, REG_BC, 0x9fffffff);
+    wr(&r, REG_A4, 0x011ffe89);
+    wr(&r, REG_B4, 1);
     wr(&r, REG_UST_CONTROL, 6);
     chan_start(&r, &AES_OUT, data, 4096);
     qtest_memwrite(r.qts, ring, zero, sizeof(zero));
@@ -909,6 +976,8 @@ static void test_reset(void)
     qtest_system_reset(r.qts);
     rad_enable(&r);
     g_assert_cmphex(rd(&r, REG_BC), ==, 0);
+    g_assert_cmphex(rd(&r, REG_A4), ==, 0);
+    g_assert_cmphex(rd(&r, REG_B4), ==, 0);
     g_assert_cmphex(rd(&r, REG_UST_CONTROL), ==, 0);
     g_assert_cmphex(rd(&r, AES_OUT.a_lo), ==, 0);
     g_assert_cmphex(rd(&r, REG_STATUS_CTRL), ==, 0);
@@ -927,8 +996,8 @@ static void test_reset(void)
 }
 
 /*
- * A running channel and the stored words travel; the UST control word, which
- * has a subsection of its own, arrives with them.
+ * A running channel and the stored words travel; the UST control word and
+ * the clock words, which have a subsection of their own, arrive with them.
  */
 static void test_migration(void)
 {
@@ -939,6 +1008,9 @@ static void test_migration(void)
     uint32_t pos;
 
     wr(&from, REG_BC, 0x9fffffff);
+    wr(&from, REG_A4, 0x011ffe89);
+    wr(&from, REG_B0, 1);
+    wr(&from, REG_B4, 0x2a);
     wr(&from, REG_UST_CONTROL, 6);
     chan_start(&from, &AES_OUT, data, 4096);
     qtest_clock_step(from.qts, MS(10));
@@ -959,6 +1031,9 @@ static void test_migration(void)
     to.bar = from.bar;
 
     g_assert_cmphex(rd(&to, REG_BC), ==, 0x9fffffff);
+    g_assert_cmphex(rd(&to, REG_A4), ==, 0x011ffe89);
+    g_assert_cmphex(rd(&to, REG_B0), ==, 1);
+    g_assert_cmphex(rd(&to, REG_B4), ==, 0x2a);
     g_assert_cmphex(rd(&to, REG_UST_CONTROL), ==, 6);
     g_assert_cmphex(qpci_config_readb(to.dev, PCI_REVISION_ID), ==,
                     BOARD13_REVISION);
@@ -1358,6 +1433,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-rad1-pci/startup-board12-values",
                    test_startup_board12_values);
     qtest_add_func("/sgi-rad1-pci/digital-only", test_digital_only);
+    qtest_add_func("/sgi-rad1-pci/clock-registers", test_clock_registers);
     qtest_add_func("/sgi-rad1-pci/no-mux-word", test_no_mux_word);
     qtest_add_func("/sgi-rad1-pci/ust", test_ust);
     qtest_add_func("/sgi-rad1-pci/status-oneshot", test_status_oneshot);
