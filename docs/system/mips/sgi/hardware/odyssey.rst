@@ -1172,16 +1172,28 @@ A texture level sits in the pool at the descriptor address the guest gave.
 
 A surface base arrives as a pixel-mode base word of 29 bits in 16-byte units,
 so bit 28 puts the surface at or past 4 GiB and the word reaches 8 GiB.
-A QEMU recording of a V12 session shows IRIX 6.5.30 software sending such a
-word, ``0xdeadbeef`` in a pixel-mode select for a surface at ``0x1eadbeef0``.
-odsy lists ``0xdeadbeef`` as a marker value
-(:src:`odsy 4125a7efd4ed devices/buzz/words.md`), and the software does not
-rely on what the board does with it. The engine adds the base to a pixel's
-offset with wrapping arithmetic and masks the sum into board memory, so a
-surface past the memory's end aliases into it. Whether a board wraps, ignores
-or faults on such a base is *unknown*, and wrapping is an *approximation*.
-V12 test 10. A pixel-mode origin past the memory the board reports is logged
-once per reset.
+QEMU recordings of a V12 session show both IRIX 6.5.30 software and the stock
+Octane2 PROM sending ``0xdeadbeef`` in a pixel-mode select, for a surface at
+``0x1eadbeef0``. odsy lists ``0xdeadbeef`` as a marker value
+(:src:`odsy 4125a7efd4ed devices/buzz/words.md`), the fill pattern of a slot a
+record does not use. The PROM draws its background gradient under such a
+select, which is a *software expectation* from the shipped firmware. What the
+board does with an origin past its memory is *unknown*.
+
+The model treats a select whose origin, as a byte address
+``(origin & 0x1fffffff) * 16``, is at or past the memory the board reports
+as naming no surface. The previous origin stays, the rest of the select
+applies, and the first such select since a reset is logged as a guest error.
+That is an *approximation*. Its limitation is that a guest that meant a
+surface there draws on the old one, where the board might wrap, fault or
+ignore the drawing. The earlier C model took the same rule, and the PROM's
+recorded stores check it
+(``tests/data/sgi-replay/odyssey-prom-gradient.replay``: the fill must land at
+the origin ``0x2000`` that the PROM selected before). Every other base is
+added to a pixel's offset with wrapping arithmetic and masked into board
+memory, so a surface that starts inside the memory but runs past its end
+aliases into it. Whether a board wraps, ignores or faults there is *unknown*,
+and wrapping is an *approximation*. V12 test 10.
 
 In the model, register ``0x0424`` in the command stream selects which
 colour buffers a write reaches: bits 1:0 buffer 0 and bits 3:2 buffer 1
