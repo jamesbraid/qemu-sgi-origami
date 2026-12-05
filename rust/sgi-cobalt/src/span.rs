@@ -233,6 +233,8 @@ impl Window {
 pub struct Windows {
     open: Vec<Window>,
     last: usize,
+    /// The window used before `last`: a pixel's depth and colour are two buffers read in turn.
+    prev: usize,
     next: usize,
     span: usize,
     slots: usize,
@@ -248,6 +250,7 @@ impl Windows {
         Windows {
             open: Vec::new(),
             last: 0,
+            prev: 0,
             next: 0,
             span,
             slots,
@@ -262,6 +265,14 @@ impl Windows {
             .get(self.last)
             .is_some_and(|w| addr.wrapping_sub(w.base) < w.span.len as u64);
         if hit {
+            return Some(self.last);
+        }
+        let holds_prev = self
+            .open
+            .get(self.prev)
+            .is_some_and(|w| addr.wrapping_sub(w.base) < w.span.len as u64);
+        if holds_prev {
+            std::mem::swap(&mut self.last, &mut self.prev);
             Some(self.last)
         } else {
             self.find_other(mem, addr)
@@ -271,6 +282,7 @@ impl Windows {
     fn find_other<M: GuestRam>(&mut self, mem: &M, addr: u64) -> Option<usize> {
         let holds = |w: &Window| addr.wrapping_sub(w.base) < w.span.len as u64;
         if let Some(i) = self.open.iter().position(holds) {
+            self.prev = self.last;
             self.last = i;
             return Some(i);
         }
@@ -286,6 +298,7 @@ impl Windows {
             std::mem::replace(&mut self.open[i], w).release(mem);
             i
         };
+        self.prev = self.last;
         self.last = i;
         Some(i)
     }
@@ -365,6 +378,7 @@ impl Windows {
             w.release(mem);
         }
         self.last = 0;
+        self.prev = 0;
         self.next = 0;
     }
 }

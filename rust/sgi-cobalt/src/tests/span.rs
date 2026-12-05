@@ -591,3 +591,36 @@ fn random_draws_over_random_surfaces_store_the_same_words_both_ways() {
         same_both_ways(&format!("seed {seed}"), &random_scene(seed));
     }
 }
+
+#[test]
+fn accesses_that_alternate_between_buffers_through_few_spans_see_the_bytes_the_bus_does() {
+    let mut r = 0x2545_f491_4f6c_dd1du64;
+    let mut next = move || {
+        r ^= r << 13;
+        r ^= r >> 7;
+        r ^= r << 17;
+        r
+    };
+    let mut ram = vec![0u8; 0x1_0000];
+    let mut shadow = ram.clone();
+    let (lend, seen) = (Lend::new(64), Arc::default());
+    // Two 64-byte spans open over four regions: every other access misses one of them.
+    let mut windows = Windows::sized(64, 2);
+    for _ in 0..40_000 {
+        let at = [0x0000u64, 0x4000, 0x8000, 0xc000][(next() % 4) as usize] + next() % 0x200;
+        let n = 1 + (next() % 8) as usize;
+        let host = HostRam::over(&mut ram, &lend, &seen);
+        if next() % 2 == 0 {
+            let data: Vec<u8> = (0..n).map(|_| next() as u8).collect();
+            assert!(windows.write(&host, at, &data));
+            shadow[at as usize..at as usize + n].copy_from_slice(&data);
+        } else {
+            let mut got = vec![0; n];
+            assert!(windows.read(&host, at, &mut got));
+            assert_eq!(got, shadow[at as usize..at as usize + n], "{at:x}");
+        }
+    }
+    let host = HostRam::over(&mut ram, &lend, &seen);
+    windows.close(&host);
+    assert_eq!(ram, shadow);
+}
