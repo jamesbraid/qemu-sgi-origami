@@ -883,7 +883,7 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
                 raw: None,
                 tc: target.tex.as_ref().map(|t| {
                     let s = shared.get_or_insert_with(|| t.setup(cover, &[a.tex, b.tex, c.tex]));
-                    t.coords(s, cover)
+                    t.coords(s, cover, x, y)
                 }),
             };
             missed |= !target.pixel_with(mem, x, y, &f, word);
