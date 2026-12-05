@@ -96,11 +96,27 @@ fn log2_q8(x: u128) -> i64 {
     n * 256 + bits
 }
 
-/// The sums of `Sampler::at` that a triangle's pixels share, see `Sampler::setup`.
+/// Slots of the memo of positions: a triangle's rows are rarely wider.
+const MEMO: usize = 64;
+
+/// The position at pixel `(x, y)`.
+#[derive(Clone, Copy)]
+struct Known {
+    x: i64,
+    y: i64,
+    u: i128,
+    v: i128,
+}
+
+/// The sums of `Sampler::at` that a triangle's pixels share, see `Sampler::setup`, and the
+/// positions already worked out: a pixel's neighbours along x and y are other pixels' own points.
 pub struct TexSetup {
     terms: [[i128; 3]; 3],
     dx: [i128; 3],
     dy: [i128; 3],
+    known: [Known; MEMO],
+    /// The sums at the last pixel asked for, with its position.
+    last: (i64, i64, [i128; 3]),
 }
 
 /// The texture of the state's texture words, ready to sample.
@@ -272,37 +288,67 @@ impl<'a> Sampler<'a> {
             terms,
             dx: sum(&c.dx),
             dy: sum(&c.dy),
+            known: [Known {
+                x: 0,
+                y: i64::MIN,
+                u: 0,
+                v: 0,
+            }; MEMO],
+            last: (0, i64::MIN, [0; 3]),
         }
     }
 
-    /// The position at a triangle's pixel, with the level of detail from the
-    /// larger of the four texel steps one pixel along x and y makes.
-    pub fn coords(&self, t: &TexSetup, c: &Cover) -> Coords {
+    /// The position at pixel `(x, y)`, with the level of detail from the larger of the four texel
+    /// steps along x and y. A neighbour's point is kept: it is another fragment's own.
+    pub fn coords(&self, t: &mut TexSetup, c: &Cover, x: i64, y: i64) -> Coords {
         let at = |sums: [i128; 3]| -> (i128, i128) {
             if sums[0] <= 0 {
                 return (0, 0);
             }
             (div_floor(sums[1], sums[0]), div_floor(sums[2], sums[0]))
         };
-        let base: [i128; 3] = std::array::from_fn(|k| (0..3).map(|i| c.w[i] * t.terms[i][k]).sum());
-        let (u0, v0) = at(base);
-        let lod = self.wants_lod().then(|| {
-            let step = |d: &[i128; 3]| {
-                let (u, v) = at(std::array::from_fn(|k| base[k] + d[k]));
-                [(u - u0).abs(), (v - v0).abs()]
-            };
-            let rho = [step(&t.dx), step(&t.dy)]
-                .into_iter()
-                .flatten()
-                .max()
-                .unwrap_or(0);
-            if rho == 0 {
-                -1 << 20
-            } else {
-                log2_q8(rho as u128) - 16 * 256
+        let (lx, ly, ls) = t.last;
+        let base: [i128; 3] = if (lx + 1, ly) == (x, y) {
+            std::array::from_fn(|k| ls[k] + t.dx[k])
+        } else {
+            std::array::from_fn(|k| (0..3).map(|i| c.w[i] * t.terms[i][k]).sum())
+        };
+        t.last = (x, y, base);
+        if !self.wants_lod() {
+            let (u, v) = at(base);
+            return Coords { u, v, lod: None };
+        }
+        let point = |t: &mut TexSetup, x: i64, y: i64, sums: &dyn Fn() -> [i128; 3]| {
+            let slot = &mut t.known[(x & (MEMO as i64 - 1)) as usize];
+            if (slot.x, slot.y) != (x, y) {
+                let (u, v) = at(sums());
+                *slot = Known { x, y, u, v };
             }
-        });
-        Coords { u: u0, v: v0, lod }
+            (slot.u, slot.v)
+        };
+        let (u0, v0) = point(t, x, y, &|| base);
+        let (dx, dy) = (t.dx, t.dy);
+        let (u1, v1) = point(t, x + 1, y, &|| std::array::from_fn(|k| base[k] + dx[k]));
+        let (u2, v2) = point(t, x, y + 1, &|| std::array::from_fn(|k| base[k] + dy[k]));
+        let rho = [
+            (u1 - u0).abs(),
+            (v1 - v0).abs(),
+            (u2 - u0).abs(),
+            (v2 - v0).abs(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        let lod = if rho == 0 {
+            -1 << 20
+        } else {
+            log2_q8(rho as u128) - 16 * 256
+        };
+        Coords {
+            u: u0,
+            v: v0,
+            lod: Some(lod),
+        }
     }
 
     /// Whether every level a sample can read has a decoded copy, so no sample can fault: the
@@ -516,5 +562,150 @@ impl<'a> Sampler<'a> {
             _ => (colour(&|f, t, _| f.saturating_add(t)), mul(cf[3], ct[3])),
         };
         [c[0], c[1], c[2], a]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::draw3d::scan;
+    use crate::engine::Engine;
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+    }
+
+    /// 128 by 128 texels of type 4, with the filter codes `min` and `mag` and all levels.
+    fn texture_words(min: u32, mag: u32) -> [u32; 4] {
+        let mode = min << 29 | mag << 28 | 7 << 20 | 7 << 16;
+        [0x2400_0000 | 12 << 19, mode, 7 << 28 | 3 << 21, 0]
+    }
+
+    /// The position and level of detail `coords` should give, by `at` at the pixel and its two neighbours.
+    fn from_weights(s: &Sampler, c: &Cover, v: &[TexVert; 3]) -> Coords {
+        let step = |d: &[i128; 3]| s.at(&std::array::from_fn::<_, 3, _>(|i| c.w[i] + d[i]), v);
+        let (u, vv) = s.at(&c.w, v);
+        let [(ux, vx), (uy, vy)] = [step(&c.dx), step(&c.dy)];
+        let rho = [
+            (ux - u).abs(),
+            (vx - vv).abs(),
+            (uy - u).abs(),
+            (vy - vv).abs(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap();
+        let lod = Some(if rho == 0 {
+            -1 << 20
+        } else {
+            log2_q8(rho as u128) - 16 * 256
+        });
+        Coords { u, v: vv, lod }
+    }
+
+    fn same(a: &Coords, b: &Coords, at: (i64, i64)) {
+        assert_eq!((a.u, a.v, a.lod), (b.u, b.v, b.lod), "pixel {at:?}");
+    }
+
+    fn random_verts(r: &mut Rng) -> [TexVert; 3] {
+        let f = |lo: f32, hi: f32, r: &mut Rng| {
+            lo + (hi - lo) * r.below(1 << 20) as f32 / (1 << 20) as f32
+        };
+        std::array::from_fn(|_| {
+            let (a, b, w) = (f(-2.0, 6.0, r), f(-2.0, 6.0, r), f(0.5, 8.0, r));
+            TexVert::new(a.to_bits(), b.to_bits(), w.to_bits())
+        })
+    }
+
+    #[test]
+    fn the_first_pixel_asked_for_is_not_taken_for_a_neighbour_of_an_earlier_one() {
+        let mut e = Engine::new();
+        e.st.tex_param = texture_words(3, 1);
+        let s = Sampler::new(&e.st).unwrap();
+        let mut r = Rng(0x0123_4567_89ab_cdef);
+        let mut seen = [false; 2];
+        for _ in 0..40 {
+            // A triangle with its right angle at the origin, so (0, 0) and (1, 0) are covered.
+            let p = [(0, 0), (32 * 64, 0), (0, 32 * 64)];
+            let v = random_verts(&mut r);
+            let mut pixels = Vec::new();
+            scan(p, [0, 0, 63, 63], |x, y, c| {
+                if y == 0 && x < 2 {
+                    pixels.push((x, y, [c.w, c.dx, c.dy]));
+                }
+            });
+            for (x, y, w) in pixels {
+                let c = Cover {
+                    w: w[0],
+                    dx: w[1],
+                    dy: w[2],
+                };
+                // A fresh setup each time: the pixel is the first one this triangle asks about.
+                let mut t = s.setup(&c, &v);
+                let got = s.coords(&mut t, &c, x, y);
+                same(&got, &from_weights(&s, &c, &v), (x, y));
+                seen[x as usize] = true;
+            }
+        }
+        assert_eq!(
+            seen,
+            [true, true],
+            "the triangles cover neither (0, 0) nor (1, 0)"
+        );
+    }
+
+    #[test]
+    fn coords_after_other_pixels_are_the_coords_of_the_pixel_alone() {
+        let mut e = Engine::new();
+        e.st.tex_param = texture_words(3, 1);
+        let s = Sampler::new(&e.st).unwrap();
+        assert!(s.wants_lod());
+        let mut r = Rng(0x9e37_79b9_7f4a_7c15);
+        for _ in 0..300 {
+            let p: [(i64, i64); 3] =
+                std::array::from_fn(|_| (r.below(60 * 64) as i64, r.below(60 * 64) as i64));
+            let area =
+                (p[1].0 - p[0].0) * (p[2].1 - p[0].1) - (p[1].1 - p[0].1) * (p[2].0 - p[0].0);
+            if area == 0 {
+                continue;
+            }
+            let p = if area > 0 { p } else { [p[0], p[2], p[1]] };
+            let v = random_verts(&mut r);
+            let mut pixels = Vec::new();
+            scan(p, [0, 0, 63, 63], |x, y, c| {
+                pixels.push((x, y, [c.w, c.dx, c.dy]));
+            });
+            let cover = |w: &[[i128; 3]; 3]| Cover {
+                w: w[0],
+                dx: w[1],
+                dy: w[2],
+            };
+            let mut shared = s.setup(&cover(&pixels[0].2), &v);
+            // Along each row with some pixels left out, as when the depth test drops them,
+            // then back over all of them in reverse.
+            let order = pixels
+                .iter()
+                .filter(|_| r.below(4) != 0)
+                .chain(pixels.iter().rev());
+            for (x, y, w) in order {
+                let c = cover(w);
+                same(
+                    &s.coords(&mut shared, &c, *x, *y),
+                    &from_weights(&s, &c, &v),
+                    (*x, *y),
+                );
+            }
+        }
     }
 }
