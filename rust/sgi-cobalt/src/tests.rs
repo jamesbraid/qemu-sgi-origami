@@ -1909,6 +1909,7 @@ pub(crate) mod gpu_scenes;
 mod light;
 mod lines;
 mod occlusion;
+mod pooldiff;
 mod raster;
 mod span;
 mod stipple_spans;
