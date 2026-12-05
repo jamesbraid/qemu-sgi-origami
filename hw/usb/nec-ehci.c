@@ -19,7 +19,10 @@ typedef struct NECEHCIClass {
 
 DECLARE_CLASS_CHECKERS(NECEHCIClass, NEC_EHCI, TYPE_NEC_EHCI)
 
-/* The parent's init sized the port registers and N_PORTS for six ports. */
+/*
+ * The parent's init sized the port registers and N_PORTS for six ports. It
+ * allows companions only when not hotpluggable; nec-ohci registers with us.
+ */
 static void nec_ehci_instance_init(Object *obj)
 {
     EHCIState *s = &PCI_EHCI(obj)->ehci;
@@ -27,6 +30,7 @@ static void nec_ehci_instance_init(Object *obj)
     s->portnr = 4;
     s->caps[0x04] = s->portnr;
     memory_region_set_size(&s->mem_ports, 4 * s->portnr);
+    s->companion_enable = true;
 }
 
 static void nec_ehci_realize(PCIDevice *dev, Error **errp)
