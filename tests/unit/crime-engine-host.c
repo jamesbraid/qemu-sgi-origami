@@ -93,6 +93,33 @@ static bool test_write(void *opaque, uint64_t bus, const void *data,
     return true;
 }
 
+static bool test_read_run(void *opaque, uint64_t bus, void *data,
+                          unsigned length)
+{
+    CrimeTestHost *h = opaque;
+    uint64_t id;
+
+    if (!decode(h, bus, length, &id)) {
+        return false;
+    }
+    memcpy(data, h->ram + id, length);
+    return true;
+}
+
+static bool test_write_run(void *opaque, uint64_t bus, const void *data,
+                           unsigned length)
+{
+    CrimeTestHost *h = opaque;
+    uint64_t id;
+
+    if (!decode(h, bus, length, &id)) {
+        return false;
+    }
+    crime_test_host_touch(h, id, length);
+    memcpy(h->ram + id, data, length);
+    return true;
+}
+
 static void test_note(void *opaque, CrimeNote note, uint64_t a, uint64_t b,
                       uint64_t c)
 {
@@ -201,6 +228,7 @@ void crime_test_host_init(CrimeTestHost *h, uint64_t size)
         },
         .ram = ram,
         .size = size,
+        .runs = g_getenv("CRIME_TEST_RUNS"),
         .dirty = bitmap_new(DIV_ROUND_UP(size, 1UL << RAM_PAGE_SHIFT)),
         .writes = g_array_new(false, false, sizeof(CrimeTestWrite)),
         .bytes = g_byte_array_new(),
@@ -208,6 +236,18 @@ void crime_test_host_init(CrimeTestHost *h, uint64_t size)
         .calls = g_array_new(false, false, sizeof(CrimeTestCall)),
     };
     crime_test_host_clear_log(h);
+}
+
+/* Runs only while nothing is armed to fail, so a failure hits the same call. */
+void crime_test_host_update_runs(CrimeTestHost *h)
+{
+    bool on = h->runs && h->fail_resolve == CRIME_TEST_NEVER &&
+              h->fail_read == CRIME_TEST_NEVER &&
+              h->fail_write == CRIME_TEST_NEVER &&
+              h->block_start == h->block_end;
+
+    h->ops.read_run = on ? test_read_run : NULL;
+    h->ops.write_run = on ? test_write_run : NULL;
 }
 
 void crime_test_host_free(CrimeTestHost *h)
@@ -228,4 +268,5 @@ void crime_test_host_clear_log(CrimeTestHost *h)
     g_array_set_size(h->calls, 0);
     h->resolves = h->reads = h->write_calls = 0;
     h->fail_resolve = h->fail_read = h->fail_write = CRIME_TEST_NEVER;
+    crime_test_host_update_runs(h);
 }

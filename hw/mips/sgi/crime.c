@@ -172,6 +172,45 @@ static bool crime_host_write(void *opaque, uint64_t address, const void *data,
            MEMTX_OK;
 }
 
+/*
+ * A run that the provider can serve: wholly one writable RAM section, so its
+ * bytes are contiguous at the RAM identity resolve returns.
+ */
+static bool crime_host_run(SGICrimeState *s, uint64_t bus, unsigned length,
+                           SGIRamSpan *span)
+{
+    uint64_t identity;
+
+    return s->ram_provider && crime_host_resolve(s, bus, length, &identity) &&
+           sgi_ram_span(s->ram_provider, identity, length, span);
+}
+
+static bool crime_host_read_run(void *opaque, uint64_t bus, void *data,
+                                unsigned length)
+{
+    SGIRamSpan span;
+
+    if (!crime_host_run(opaque, bus, length, &span)) {
+        return false;
+    }
+    memcpy(data, span.host, length);
+    return true;
+}
+
+static bool crime_host_write_run(void *opaque, uint64_t bus, const void *data,
+                                 unsigned length)
+{
+    SGICrimeState *s = opaque;
+    SGIRamSpan span;
+
+    if (!crime_host_run(s, bus, length, &span)) {
+        return false;
+    }
+    memcpy(span.host, data, length);
+    sgi_ram_mark_written(s->ram_provider, span.ram, length);
+    return true;
+}
+
 static void crime_host_note(void *opaque, CrimeNote note, uint64_t a,
                             uint64_t b, uint64_t c)
 {
@@ -1368,6 +1407,8 @@ static void crime_realize(DeviceState *dev, Error **errp)
         .read = crime_host_read,
         .write = crime_host_write,
         .note = crime_host_note,
+        .read_run = crime_host_read_run,
+        .write_run = crime_host_write_run,
     };
     if (s->functional_memory_transfer && s->empty_renderer_status) {
         error_setg(errp, "sgi-crime functional-memory-transfer conflicts with "
@@ -1576,6 +1617,8 @@ static void crime_realize(DeviceState *dev, Error **errp)
                                     &s->carrier_no_ecc_ram);
     }
     s->ram_aliases_mapped = true;
+    /* Optional: without it the renderer keeps to single accesses. */
+    s->ram_provider = sgi_ram_provider_new(s->ram);
 }
 
 static void crime_unrealize(DeviceState *dev)
@@ -1583,6 +1626,7 @@ static void crime_unrealize(DeviceState *dev)
     SGICrimeState *s = SGI_CRIME(dev);
 
     timer_del(&s->drain_deadline);
+    g_clear_pointer(&s->ram_provider, sgi_ram_provider_free);
     if (s->carrier_aliases_initialized) {
         if (s->carrier_no_ecc_ram.container) {
             memory_region_del_subregion(s->carrier_no_ecc_ram.container,

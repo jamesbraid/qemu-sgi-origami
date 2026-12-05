@@ -71,7 +71,7 @@ static MemTxResult crime_transfer_commit(CrimeEngine *s, hwaddr offset,
     QEMU_BUILD_BUG_ON(sizeof(CrimeTransferState) != 336);
     QEMU_BUILD_BUG_ON(offsetof(CrimeTransferState, parameter) != 256);
     QEMU_BUILD_BUG_ON(offsetof(CrimeTransferState, clip) != 304);
-    QEMU_BUILD_BUG_ON(sizeof(CrimeEngineHost) != 40);
+    QEMU_BUILD_BUG_ON(sizeof(CrimeEngineHost) != 56);
     QEMU_BUILD_BUG_ON(sizeof(CrimeTriangleOutput) != 20);
     QEMU_BUILD_BUG_ON(sizeof(CrimeRenderPixel) != 72);
     QEMU_BUILD_BUG_ON(offsetof(CrimeRenderPixel, destination_id) != 24);
