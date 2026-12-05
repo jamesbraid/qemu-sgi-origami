@@ -742,6 +742,7 @@ tests/data/sgi-replay/kona-checkpoint.replay
 tests/data/sgi-replay/kona-ordering.replay
 tests/data/sgi-replay/odyssey-checkpoint.replay
 tests/data/sgi-replay/odyssey-ordering.replay
+tests/data/sgi-replay/odyssey-prom-gradient.replay
 tests/docker/dockerfiles/debian-sgi.docker
 tests/functional/mips64/graphics-matrix
 tests/functional/mips64/irix-diag-matrix
