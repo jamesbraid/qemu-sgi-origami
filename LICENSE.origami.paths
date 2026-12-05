@@ -10,6 +10,7 @@ contrib/plugins/sgi-l2-shim.c
 docs/devel/sgi-byte-order.rst
 docs/devel/sgi-manual-pages.rst
 docs/devel/sgi-mesa-renderer.rst
+docs/devel/sgi-octane-smp-design.rst
 docs/devel/testing/sgi.rst
 docs/sphinx/sgidiagram.py
 docs/sphinx/sgiref.py

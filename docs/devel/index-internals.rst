@@ -24,6 +24,7 @@ Details about QEMU's various subsystems including how to add features to them.
    sgi-byte-order
    sgi-manual-pages
    sgi-mesa-renderer
+   sgi-octane-smp-design
    ssi
    tracing
    uefi-vars
