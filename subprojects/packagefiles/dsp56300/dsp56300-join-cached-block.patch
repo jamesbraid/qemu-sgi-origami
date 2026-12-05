@@ -1,0 +1,138 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -468,7 +468,7 @@
+         start_pc: u32,
+     ) -> (unsafe fn(*mut DspState) -> i32, u32) {
+         self.compile_sc = state.sc_mode();
+-        let block = self.compile_block(start_pc, u32::MAX, 0, &state.map);
++        let block = self.compile_block(start_pc, u32::MAX, 0, &state.map, None);
+         (block.func, block.end_pc)
+     }
+
+@@ -501,14 +501,14 @@
+     #[doc(hidden)]
+     pub fn block_cycle_bound(&mut self, state: &DspState, start_pc: u32) -> Option<u32> {
+         self.compile_sc = state.sc_mode();
+-        self.compile_block(start_pc, u32::MAX, 0, &state.map).max_cycles
++        self.compile_block(start_pc, u32::MAX, 0, &state.map, None).max_cycles
+     }
+
+     /// The tail bound `compile_block` records for the block at `start_pc`.
+     #[doc(hidden)]
+     pub fn block_tail_bound(&mut self, state: &DspState, start_pc: u32) -> Option<u32> {
+         self.compile_sc = state.sc_mode();
+-        self.compile_block(start_pc, u32::MAX, 0, &state.map).tail_cycles
++        self.compile_block(start_pc, u32::MAX, 0, &state.map, None).tail_cycles
+     }
+
+     /// Instruction cap for the blocks this engine compiles; the bench
+@@ -1003,7 +1003,7 @@
+         }
+
+         let t0 = std::time::Instant::now();
+-        let block = self.compile_block(start_pc, stop_pc, generation, map);
++        let block = self.compile_block(start_pc, stop_pc, generation, map, self.join_at(start_pc));
+         let dt = t0.elapsed().as_nanos() as u64;
+         self.stats.compiles += 1;
+         self.stats.compile_ns += dt;
+@@ -1032,12 +1032,24 @@
+         block
+     }
+
++    /// The first PC past `start_pc`, within a block's reach, where a cached
++    /// block starts. A block entered part way through code already compiled,
++    /// as an interrupt's return is, ends there rather than copying that code
++    /// and the chain of blocks after it.
++    fn join_at(&self, start_pc: u32) -> Option<u32> {
++        let blocks = &self.cache.blocks;
++        let lo = start_pc as usize + 1;
++        let hi = (lo + 2 * self.max_block_len as usize).min(blocks.len());
++        (lo..hi).find(|&pc| blocks[pc].is_some()).map(|pc| pc as u32)
++    }
++
+     fn compile_block(
+         &mut self,
+         start_pc: u32,
+         stop_pc: u32,
+         generation: u32,
+         map: &MemoryMap,
++        join: Option<u32>,
+     ) -> CompiledBlock {
+         let mut end_pc;
+         let mut ends_open;
+@@ -1047,7 +1059,7 @@
+         let mut tail_cycles;
+         let mut first_callback;
+         let mut later_callback;
+-        let mut split = None;
++        let mut split = join;
+         let t_emit = std::time::Instant::now();
+         loop {
+             self.ctx
+@@ -1078,7 +1090,7 @@
+             let cut = emitter.callback_pcs.iter().copied().find(|&p| p > start_pc);
+             let frontend_config = self.module.as_ref().unwrap().isa().frontend_config();
+             emitter.finalize_and_return(frontend_config);
+-            if split.is_none() && cut.is_some() {
++            if cut.is_some() && cut != split {
+                 self.ctx.clear();
+                 split = cut;
+                 continue;
+@@ -2697,6 +2709,54 @@
+         assert_eq!(jit.cache.blocks[0x10].map(|b| b.end_pc), Some(0x14));
+     }
+
++    #[test]
++    fn test_mid_block_entry_joins_cached_block() {
++        // 96 INC A then `jmp *`: the run from 0 compiles blocks at 0, $20,
++        // $40 and $60. Entered at 5, as an interrupt's return would, it
++        // compiles one block that ends at $20 and runs on in the cached ones.
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[..0x60].fill(0x000008);
++        pram[0x60] = 0x0C0060;
++        let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++        s.run(&mut jit, 120);
++        assert_eq!(s.pc, 0x60);
++        let compiles = jit.stats.compiles;
++        s.pc = 5;
++        s.run(&mut jit, 120);
++        assert_eq!(s.pc, 0x60);
++        assert_eq!(s.registers[reg::A0], 0x60 + 0x5b);
++        assert_eq!(jit.stats.compiles, compiles + 1);
++        assert_eq!(jit.cache.blocks[5].map(|b| b.end_pc), Some(0x20));
++    }
++
++    #[test]
++    fn test_joined_block_still_starts_one_at_a_callback_access() {
++        // Nops with `move x:>$FFFF80,x0` at $14 and `jmp *` at $40. Run from
++        // $20 first, so the join from 5 is $20 with the access before it:
++        // the block from 5 must end at $14, and the read see pc $14.
++        let mut jit = JitEngine::new(PRAM_SIZE);
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        pram[0x14..0x16].copy_from_slice(&[0x44F000, 0xFFFF80]);
++        pram[0x40] = 0x0C0040;
++        let mut ptr: *mut DspState = std::ptr::null_mut();
++        let map = callback_map(&mut xram, &mut yram, &mut pram, &mut ptr);
++        let mut s = DspState::new(map);
++        ptr = &mut s;
++        s.pc = 0x20;
++        s.run(&mut jit, 60);
++        assert_eq!(s.pc, 0x40);
++        s.pc = 5;
++        s.run(&mut jit, 80);
++        assert_eq!(s.pc, 0x40);
++        assert_eq!(jit.cache.blocks[5].map(|b| b.end_pc), Some(0x14));
++        assert_eq!(s.registers[reg::X0], 0x14, "the read saw its own block's pc");
++    }
++
+     #[test]
+     fn test_profiling_enable_and_counters() {
+         let mut jit = JitEngine::new(PRAM_SIZE);
