@@ -1639,8 +1639,12 @@ impl Engine {
     /// Run the open batch: something is about to read or write its pixels.
     /// False once the device has failed: the CPU does not draw in its place.
     fn gpu_sync<M: Memory>(&mut self, mem: &mut M) -> bool {
+        self.gpu_sync_for(mem, crate::gpu::Close::Engine)
+    }
+
+    fn gpu_sync_for<M: Memory>(&mut self, mem: &mut M, why: crate::gpu::Close) -> bool {
         let failed = self.gpu.as_mut().is_some_and(|g| {
-            g.flush(mem);
+            g.flush_for(mem, why);
             g.fault().is_some()
         });
         self.note_wide_flat(mem);
@@ -1649,6 +1653,10 @@ impl Engine {
 
     fn gpu_faulted(&self) -> bool {
         self.gpu.as_ref().is_some_and(|g| g.faulted())
+    }
+
+    pub(crate) fn has_gpu(&self) -> bool {
+        self.gpu.is_some()
     }
 
     /// The GPU failure that stopped the engine, if any.
@@ -1689,7 +1697,7 @@ impl Engine {
 
     /// Run the batch, then hand back the nodes it kept.
     pub(crate) fn gpu_settle<M: Memory>(&mut self, mem: &mut M) {
-        if self.gpu_sync(mem) {
+        if self.gpu_sync_for(mem, crate::gpu::Close::Settle) {
             for (base, verdict) in std::mem::take(&mut self.held) {
                 self.release(mem, base, verdict);
             }
@@ -1757,7 +1765,7 @@ impl Engine {
     /// A table entry or descriptor is rewritten: close a batch that reads it.
     fn gpu_table<M: Memory>(&mut self, mem: &mut M, desc: bool, index: usize) {
         if let Some(g) = self.gpu.as_mut().filter(|g| g.uses(desc, index)) {
-            g.flush(mem);
+            g.flush_for(mem, crate::gpu::Close::Table);
         }
         self.note_wide_flat(mem);
     }
@@ -1775,6 +1783,9 @@ impl Engine {
         true
     }
     fn gpu_faulted(&self) -> bool {
+        false
+    }
+    pub(crate) fn has_gpu(&self) -> bool {
         false
     }
     pub fn gpu_fault(&mut self) -> Option<String> {

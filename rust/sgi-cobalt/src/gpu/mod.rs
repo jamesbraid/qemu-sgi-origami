@@ -10,6 +10,7 @@
 mod batch;
 #[cfg(test)]
 mod frag_tests;
+mod phase;
 mod pool;
 mod raster;
 mod scanout;
@@ -26,6 +27,7 @@ mod xfer_tests;
 
 use std::collections::HashSet;
 use std::sync::Arc;
+use std::time::Instant;
 
 use sgi_gpu_core::{Batch, Gpu, GpuOptions, TileGrid};
 
@@ -34,6 +36,8 @@ use crate::engine::State;
 use crate::mem::{LogKind, Memory};
 use crate::regs::TLB_ENTRIES;
 use batch::{Kernels, BOARD_DESC, BOARD_HEAD};
+use phase::lap;
+pub use phase::{Close, Phases};
 use pool::{Pool, PFN_LIMIT};
 use raster::{prepare, BufCfg, Draw, Prepared, Reads, Rec, Slot, XFER};
 use tex::TexCfg;
@@ -287,11 +291,15 @@ impl Gpu3d {
     }
 
     fn take<M: Memory>(&mut self, st: &State, mem: &mut M, p: Prepared) -> bool {
-        match p {
+        let (t, flushing) = (Instant::now(), self.pool.phases.flush_ns);
+        let r = match p {
             Prepared::Nothing => true,
             Prepared::Cpu => self.cpu(),
             Prepared::Draw(d) => self.record(st, mem, *d),
-        }
+        };
+        let spent = t.elapsed().as_nanos() as u64;
+        self.pool.phases.record_ns += spent.saturating_sub(self.pool.phases.flush_ns - flushing);
+        r
     }
 
     /// The pages every level `cfg` samples is on, for this batch.
@@ -339,17 +347,17 @@ impl Gpu3d {
             return self.cpu();
         }
         if !rset.is_disjoint(&self.written) || !wset.is_disjoint(&self.read) {
-            self.flush(mem);
+            self.flush_for(mem, Close::Hazard);
         }
         if self.colour.is_some() && d.colour.is_some() && self.colour != d.colour
             || self.depth.is_some() && d.depth.is_some() && self.depth != d.depth
         {
-            self.flush(mem);
+            self.flush_for(mem, Close::Buffers);
         }
         let all: HashSet<u64> = wset.union(&rset).copied().collect();
         let fresh = |me: &Gpu3d| all.iter().filter(|p| !me.needed.contains(p)).count();
         if self.needed.len() + fresh(self) > self.pool.capacity() {
-            self.flush(mem);
+            self.flush_for(mem, Close::Full);
         }
         if fresh(self) > self.pool.capacity() {
             return self.cpu();
@@ -375,7 +383,7 @@ impl Gpu3d {
             if recorded.is_some() {
                 break;
             }
-            self.flush(mem);
+            self.flush_for(mem, Close::Full);
         }
         let Some(slot) = recorded else {
             return self.cpu();
@@ -417,7 +425,14 @@ impl Gpu3d {
     /// Run the open batch and write the pages its kernels stored to back to
     /// guest RAM. A failure drops the batch and faults the device.
     pub fn flush<M: Memory>(&mut self, mem: &mut M) {
+        self.flush_for(mem, Close::Engine);
+    }
+
+    /// `flush`, noting why the batch closes.
+    pub fn flush_for<M: Memory>(&mut self, mem: &mut M, why: Close) {
         if self.fault.is_none() && !self.batch.is_empty() {
+            let t = Instant::now();
+            self.pool.phases.closes[why as usize] += 1;
             self.stats.batches += 1;
             if let Err(e) = self.run(mem) {
                 let when = match (self.draws, self.xfers) {
@@ -427,8 +442,14 @@ impl Gpu3d {
                 };
                 self.lose(when, &e);
             }
+            lap(&mut self.pool.phases.flush_ns, t);
         }
         self.reset_batch();
+    }
+
+    /// The time and bytes of each phase so far.
+    pub fn phases(&self) -> Phases {
+        self.pool.phases
     }
 
     /// Fail as `inject` asked, once.
@@ -452,6 +473,7 @@ impl Gpu3d {
         self.stats.loaded += loaded as u64;
         self.stats.reused += reused as u64;
 
+        let t = Instant::now();
         let mut words = vec![0u32; BOARD_HEAD + TLB_ENTRIES];
         for (i, b) in [self.colour, self.depth].into_iter().enumerate() {
             if let Some(b) = b {
@@ -472,6 +494,7 @@ impl Gpu3d {
 
         self.batch
             .flush(&self.kernels.pipelines, &[&self.kernels.group]);
+        lap(&mut self.pool.phases.submit_ns, t);
         let (fault, slots) = self.pool.take_flags()?;
         self.pool.gpu().check()?;
         let pages = self.pool.read_pages(&slots)?;
