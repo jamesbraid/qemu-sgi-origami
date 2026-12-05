@@ -436,8 +436,7 @@ values carrying a ``QEMU`` marker, not taken from a real machine.
 Missing devices
 ===============
 
-- The Onyx 350's four-port USB card, factory disk attachment and serial
-  daughtercard.
+- The Onyx 350's four-port USB card and serial daughtercard.
 - The other PCI functions in the Tezro captures.
 - IOC4's ATA, keyboard and mouse ports beyond what :doc:`hardware/ioc4`
   lists.
@@ -643,8 +642,15 @@ The IP59 topology applies the same value to the IP59 board, *inferred* from
 the IP53 observation. The capture does not show the module booting alone, and it reports PROM 6.211 where the model runs
 6.210. The guide describes the base module's factory disk, four-port USB
 card, IO9 and serial daughtercard (:src:`007-4632-001 p. 47, 50, 53`),
-*established*. The capture does not tie them to this module, and none
-of them is built. The netboot adapter is the BCM5701.
+*established*. The capture does not tie them to this module. The IO9 is
+built, with its ISP12160 at device 3 as above. A published Onyx 350
+inventory shows a disk at ID 1 behind that adapter
+(:src:`graphica-onyx350-hinv`), *observed*, so that adapter is the factory
+disk's attachment, *inferred*. The profile fits no disk of its own: any disk
+given to ``scsi.0`` at targets 1 to 15 is accepted, with boot target 1. The
+guide's two internal disks (:src:`007-4632-001 p. 50`, *established*) are not
+enforced as a limit. The USB card and the serial daughtercard are not built.
+The netboot adapter is the BCM5701.
 
 .. _sgi-ip35-tezro:
 
