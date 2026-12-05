@@ -30,6 +30,9 @@ UNIT_TESTS = ('test-shm-alloc', 'test-scsi-status', 'test-aaudio',
               'test-aio-multithread', 'test-block-iothread')
 # Symbols a stripped program must keep; the build checks they survive.
 KEEP_SYMBOLS = {'qemu-system-mips64': ('coroutine_asm_switch',)}
+# Published with the unstripped emulator for running on a device.
+PUBLISHED_TESTS = ('test-coroutine', 'test-thread-pool', 'test-aio',
+                   'test-aio-multithread', 'test-block-iothread')
 HOST_LIBRARIES = {'libc.so', 'libm.so', 'libdl.so', 'libz.so', 'libaaudio.so',
                   'libc++_shared.so', 'libandroid.so'}
 NDK_REVISION = '28.2.13676358'
@@ -251,6 +254,18 @@ def load_packager():
     return module
 
 
+def copy_licences(sgi, build_dir, work, arch, licences):
+    licences.mkdir()
+    for source, target in sgi.LICENSE_FILES:
+        shutil.copy2(SOURCE / source, licences / target)
+    for source, target in sgi.used_subproject_licences(build_dir):
+        shutil.copy2(source, licences / target)
+    # Not sgi.copy_library_licences, which insists on the desktop libraries.
+    for notice in sorted((work / 'installed' / TRIPLETS[arch] / 'share').glob('*/copyright')):
+        if not notice.parent.name.startswith('vcpkg-'):
+            shutil.copy2(notice, licences / f'{notice.parent.name}.copyright')
+
+
 def pack(build_dir, ndk, work, arch, output_dir, tag):
     """Write the archive of a finished build; return its path."""
     sgi = load_packager()
@@ -281,21 +296,54 @@ def pack_files(sgi, build_dir, ndk, work, arch, output_dir, tag):
     if any('libc++_shared.so' in program['needed'] for program in receipt['programs'].values()):
         (stage / 'lib').mkdir()
         shutil.copy2(llvm / 'sysroot/usr/lib' / COMPILERS[arch] / 'libc++_shared.so', stage / 'lib')
-    licences = stage / 'licenses'
-    licences.mkdir()
-    for source, target in sgi.LICENSE_FILES:
-        shutil.copy2(SOURCE / source, licences / target)
-    for source, target in sgi.used_subproject_licences(build_dir):
-        shutil.copy2(source, licences / target)
-    # Not sgi.copy_library_licences, which insists on the desktop libraries.
-    for notice in sorted((work / 'installed' / TRIPLETS[arch] / 'share').glob('*/copyright')):
-        if not notice.parent.name.startswith('vcpkg-'):
-            shutil.copy2(notice, licences / f'{notice.parent.name}.copyright')
+    copy_licences(sgi, build_dir, work, arch, stage / 'licenses')
     (stage / 'android-build-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
     target = output_dir / f'sgi-origami-{label}-android-{arch}.tar.gz'
     sgi.write_archive('android', stage, target, sgi.source_epoch())
     print(f'{target} ({target.stat().st_size} bytes)')
+    pack_tests(sgi, build_dir, ndk, work, arch, output_dir, label)
     return target
+
+
+def sha256_file(path):
+    with path.open('rb') as binary:
+        return hashlib.file_digest(binary, 'sha256').hexdigest()
+
+
+def pack_tests(sgi, build_dir, ndk, work, arch, output_dir, label):
+    """Write the archive of the unstripped emulator and the device tests."""
+    llvm = ndk / 'toolchains/llvm/prebuilt/linux-x86_64'
+    stage = work / ('stage-tests-' + arch)
+    if stage.exists():
+        shutil.rmtree(stage)
+    stage.mkdir(parents=True)
+    files = {'qemu-system-mips64-unstripped': build_dir / 'qemu-system-mips64',
+             **{name: build_dir / 'tests/unit' / name for name in PUBLISHED_TESTS}}
+    needed = set()
+    for name, source in files.items():
+        check_elf_header(capture([llvm / 'bin/llvm-readelf', '-hW', source]), arch)
+        check_program_headers(capture([llvm / 'bin/llvm-readelf', '-lW', source]))
+        libraries = re.findall(r'Shared library: \[(.*?)\]',
+                               capture([llvm / 'bin/llvm-readelf', '-dW', source]))
+        check_needed(libraries)
+        needed.update(libraries)
+        shutil.copy2(source, stage / name)
+    check_symbols_defined(capture([llvm / 'bin/llvm-nm', '--defined-only',
+                                   stage / 'qemu-system-mips64-unstripped']),
+                          KEEP_SYMBOLS['qemu-system-mips64'])
+    if 'libc++_shared.so' in needed:
+        (stage / 'lib').mkdir()
+        shutil.copy2(llvm / 'sysroot/usr/lib' / COMPILERS[arch] / 'libc++_shared.so', stage / 'lib')
+    copy_licences(sgi, build_dir, work, arch, stage / 'licenses')
+    shutil.copy2(HERE / 'android-tests-README.md', stage / 'README.md')
+    sums = ''
+    for rel, path in sgi.tree_entries(stage):
+        if path:
+            sums += f'{sha256_file(path)}  {rel}\n'
+    (stage / 'SHA256SUMS').write_text(sums, encoding='utf-8')
+    target = output_dir / f'sgi-origami-{label}-android-{arch}-tests.tar.gz'
+    sgi.write_archive('android', stage, target, sgi.source_epoch())
+    print(f'{target} ({target.stat().st_size} bytes)')
 
 
 def main():

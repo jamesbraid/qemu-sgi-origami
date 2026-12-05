@@ -435,6 +435,14 @@ jobs:
             grep -aEo "\(sgi-origami [0-9]+(\.[0-9]+)+-[0-9]+-[0-9]+-g[0-9a-f]{10,}\)" \
                 unpacked/bin/qemu-system-mips64
           fi | tee /dev/stderr | grep -q .
+          # The device tests and the unstripped emulator ship as their own asset.
+          mkdir unpacked-tests
+          tar -xzf build-package/dist/*android-arm64-tests.tar.gz -C unpacked-tests
+          (cd unpacked-tests && sha256sum -c SHA256SUMS)
+          nm=$RUNNER_TEMP/android-ndk-r28c/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm
+          for p in unpacked/bin/qemu-system-mips64 unpacked-tests/qemu-system-mips64-unstripped; do
+            "$nm" --defined-only "$p" | grep ' coroutine_asm_switch$'
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: archive-android-arm64
@@ -463,6 +471,8 @@ jobs:
         run: |
           set -eu
           cd archives
+          # The Android tests and unstripped emulator are an asset of their own.
+          ls -- *-android-arm64-tests.tar.gz
           for f in *; do sha256sum "$f" > "$f.sha256"; done
           sha256sum -- *.tar.gz *.zip > SHA256SUMS
           cd ..
