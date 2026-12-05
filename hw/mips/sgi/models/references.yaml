@@ -672,6 +672,33 @@ web:
     obtain:
       url: http://www.bitsavers.org/components/nec/mips/Vr10000-um-r4_200103.pdf
       sha256: f70616dc1a5b2d92dc1984539263d6081e86e024c883c6a26c48118709fdf05a
+  nec-upd720101-ds-4:
+    title: "uPD720101 USB2.0 Host Controller data sheet, S16265EJ4V0DS, fourth edition, June 2004"
+    publisher: NEC
+    kind: part-datasheet
+    locator: page
+    rights: obtain-only
+    obtain:
+      url: http://bitsavers.informatik.uni-stuttgart.de/components/nec/_dataSheets/uPD720101-ds_200406.pdf
+      sha256: 9a7445c7d7f14f39609401410d44dfa669b21a8fba7e96838a187f3b159e7400
+  nec-upd720101-um-4:
+    title: "uPD720101 USB2.0 Host Controller User's Manual, S16336EJ4V0UM00, fourth edition, September 2004"
+    publisher: NEC
+    kind: part-datasheet
+    locator: page
+    rights: obtain-only
+    obtain:
+      url: http://bitsavers.informatik.uni-stuttgart.de/components/nec/_dataSheets/uPD720101-um_200409.pdf
+      sha256: e905a4342aa303d16e5231f1192147fcc83c542ba149f716cea42f7ac27ee17b
+  nekonomicon-16722294:
+    title: "Nekochan forum archive thread 16722294, two-module Onyx 350 inventory"
+    publisher: "Nekochan forum archive"
+    kind: capture
+    locator: post
+    rights: obtain-only
+    obtain:
+      url: https://nekonomicon.irixnet.org/forum/14/16722294/1.html
+      sha256: 4f30b7d973da1f50db18a1843a91e9737825e68a6e2f61b00ab753121c3f0060
   ds2505-datasheet:
     title: "DS2505 16Kbit Add-Only Memory"
     publisher: "Maxim Integrated"
