@@ -87,6 +87,7 @@ docs/system/mips/sgi/hardware/l1-brick-profiles.rst
 docs/system/mips/sgi/hardware/l1-board.rst
 docs/system/mips/sgi/hardware/l1-power-bay-link.rst
 docs/system/mips/sgi/hardware/lucent-ohci.rst
+docs/system/mips/sgi/hardware/nec-usb-hcd.rst
 docs/system/mips/sgi/hardware/mscsi.rst
 docs/system/mips/sgi/ip27.rst
 docs/system/mips/sgi/hardware/pci-expansion.rst

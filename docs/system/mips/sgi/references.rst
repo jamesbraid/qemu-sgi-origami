@@ -733,6 +733,16 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``national-dp83840a-datasheet``
    *DP83840A 10/100 Mb/s Ethernet Physical Layer (DP83840AVCE), National Semiconductor datasheet*. National Semiconductor. Part datasheet, cited by section. `<https://theretroweb.com/chip/documentation/dp83840avce-67a4e1341449e807271366.pdf>`__ Archived copy: `<https://web.archive.org/web/20260810031326id_/https://theretroweb.com/chip/documentation/dp83840avce-67a4e1341449e807271366.pdf>`__ SHA-256 ``1306520677afdcc5ca93b9a3516683ad19ac080746c832ad32231a4b69655c31``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-nec-upd720101-ds-4:
+
+``nec-upd720101-ds-4``
+   *uPD720101 USB2.0 Host Controller data sheet, S16265EJ4V0DS, fourth edition, June 2004*. NEC. Part datasheet, cited by page. `<http://bitsavers.informatik.uni-stuttgart.de/components/nec/_dataSheets/uPD720101-ds_200406.pdf>`__ SHA-256 ``9a7445c7d7f14f39609401410d44dfa669b21a8fba7e96838a187f3b159e7400``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-nec-upd720101-um-4:
+
+``nec-upd720101-um-4``
+   *uPD720101 USB2.0 Host Controller User's Manual, S16336EJ4V0UM00, fourth edition, September 2004*. NEC. Part datasheet, cited by page. `<http://bitsavers.informatik.uni-stuttgart.de/components/nec/_dataSheets/uPD720101-um_200409.pdf>`__ SHA-256 ``e905a4342aa303d16e5231f1192147fcc83c542ba149f716cea42f7ac27ee17b``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-nec-vr10000-series-um-4:
 
 ``nec-vr10000-series-um-4``
@@ -772,6 +782,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 
 ``nekonomicon-16720581``
    *Nekochan forum archive thread 16720581, five-C-brick Origin 3400 inventory*. Nekochan forum archive. Capture, cited by post. `<https://nekonomicon.irixnet.org/forum/14/16720581/1.html>`__ Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-nekonomicon-16722294:
+
+``nekonomicon-16722294``
+   *Nekochan forum archive thread 16722294, two-module Onyx 350 inventory*. Nekochan forum archive. Capture, cited by post. `<https://nekonomicon.irixnet.org/forum/14/16722294/1.html>`__ SHA-256 ``4f30b7d973da1f50db18a1843a91e9737825e68a6e2f61b00ab753121c3f0060``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-nekonomicon-16723250:
 

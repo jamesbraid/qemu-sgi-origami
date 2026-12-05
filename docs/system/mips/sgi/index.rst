@@ -159,6 +159,7 @@ Storage and buses
    hardware/scsi-hd-inquiry
    hardware/aic7880
    hardware/lucent-ohci
+   hardware/nec-usb-hcd
    hardware/tsb12lv22
 
 Graphics
