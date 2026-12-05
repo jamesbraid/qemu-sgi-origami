@@ -446,6 +446,50 @@ fn execute_run<P: RamPort>(
     port.write_run(pixels[0].destination, &data[..total])
 }
 
+/// `execute` on RAM the host lets us reach by identity: pixels in guest order, each read and
+/// stored in place and marked written as it is made, adjacent stores as one run.
+fn execute_2d_in_place<P: RamPort>(
+    port: &mut P,
+    ram: DirectRam,
+    pixels: &[Pixel],
+    n: usize,
+    (copy, operation, read_destination): (bool, u32, bool),
+) -> Result<(), &'static CStr> {
+    let mut marks = Marks::default();
+
+    for p in pixels {
+        let mut data = [0u8; 4];
+        let mut source = p.color;
+        let mut destination = 0;
+        let failed = if copy && !ram.read(p.source_id, &mut data[..n]) {
+            Some(SOURCE_FAILED)
+        } else {
+            if copy {
+                source = load_pixel(&data[..n]);
+            }
+            if read_destination && !ram.read(p.destination_id, &mut data[..n]) {
+                Some(DESTINATION_FAILED)
+            } else {
+                if read_destination {
+                    destination = load_pixel(&data[..n]);
+                }
+                let result = rop(operation, source, destination);
+
+                store_pixel(&mut data[..n], (destination & !p.mask) | (result & p.mask));
+                (!ram.write(p.destination_id, &data[..n])).then_some(WRITE_FAILED)
+            }
+        };
+
+        if let Some(reason) = failed {
+            marks.flush(port);
+            return Err(reason);
+        }
+        marks.add(port, p.destination_id, n as u64);
+    }
+    marks.flush(port);
+    Ok(())
+}
+
 /// Draw a 2D plan in guest order. Adjacent pixels go as a run where the host
 /// serves one, except a copy whose source and destination could meet in it.
 pub fn execute<P: RamPort>(
@@ -455,6 +499,10 @@ pub fn execute<P: RamPort>(
     flags: (bool, u32, bool),
 ) -> Result<(), &'static CStr> {
     let n = bytes as usize;
+
+    if let Some(ram) = port.ram() {
+        return execute_2d_in_place(port, ram, pixels, n, flags);
+    }
     let need = pixels.len().min(RUN_BYTES / n) * n;
     let mut buffer = if port.runs() && pixels.len() > 1 {
         scratch(2 * need)
@@ -1129,6 +1177,83 @@ mod tests {
             ]
         );
         assert_eq!(ram(&port.board, 0x200, 4), ram(&port.board, 0x300, 4));
+    }
+
+    /// Plans of random pixels, overlapping and past the end of RAM, leave the same RAM and verdict
+    /// drawn in place and by host stores, and the bytes marked written are the bytes stored.
+    #[test]
+    fn a_2d_plan_in_place_matches_host_stores() {
+        let mut rng = 0x2d_2d_2d_u64;
+        let mut next = move || {
+            rng = rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let z = (rng ^ (rng >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        let mut errors = 0;
+        let template = Board::new();
+        let (mut by_store, mut in_place) = (Board::new(), Board::new());
+
+        in_place.direct = true;
+        for _ in 0..20_000 {
+            let n = [1usize, 2, 4][(next() % 3) as usize];
+            let (copy, read_destination) = (next() % 2 == 0, next() % 4 != 0);
+            let operation = (next() % 16) as u32;
+            let end = crate::testing::RAM as u64;
+            let near_end = next() % 20 == 0;
+            let top = 300;
+            let pixels: Vec<Pixel> = (0..1 + next() % 20)
+                .map(|_| {
+                    let step = if next() % 2 == 0 { 4 } else { 1 };
+                    let id = if near_end {
+                        end - 4 + next() % 8
+                    } else {
+                        (next() % (top / step)) * step
+                    };
+                    let source = if near_end && next() % 2 == 0 {
+                        end - 4 + next() % 8
+                    } else {
+                        next() % top
+                    };
+                    Pixel {
+                        destination: id,
+                        destination_id: id,
+                        source,
+                        source_id: source,
+                        mask: (next() as u32) >> (32 - 8 * n),
+                        color: next() as u32,
+                        ..Pixel::default()
+                    }
+                })
+                .collect();
+            for b in [&mut by_store, &mut in_place] {
+                b.ram.copy_from_slice(&template.ram);
+                b.writes.clear();
+                b.marks.clear();
+            }
+            let flags = (copy, operation, read_destination);
+            let want = execute(&mut by_store, &pixels, n as u32, flags);
+            let got = execute(&mut in_place, &pixels, n as u32, flags);
+
+            assert_eq!(got, want, "{pixels:?}");
+            assert!(in_place.ram == by_store.ram, "{pixels:?} {flags:?}");
+            let stored = |b: &Board| -> std::collections::BTreeSet<u64> {
+                b.writes
+                    .iter()
+                    .flat_map(|(at, d)| *at..*at + d.len() as u64)
+                    .collect()
+            };
+            let marked: std::collections::BTreeSet<u64> = in_place
+                .marks
+                .iter()
+                .flat_map(|&(at, len)| at..at + len)
+                .collect();
+
+            assert_eq!(marked, stored(&by_store), "{pixels:?} {flags:?}");
+            errors += u32::from(want.is_err());
+        }
+        // Both verdicts must occur, or the comparison is idle.
+        assert!(errors > 100 && errors < 19_000, "{errors}");
     }
 
     #[test]
