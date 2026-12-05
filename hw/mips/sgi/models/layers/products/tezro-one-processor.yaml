@@ -64,6 +64,10 @@ layer:
                 pairing: inferred
                 limitations:
                   - "widget 12 behind the widget-0 PIC's crossbow is inferred from the two/four-processor board's captured placement, since the guide gives this board a VPro XIO connector but no widget or route"
+        refusals:
+          - family: odyssey
+            product: v10
+            reason: "no capture shows a one-processor Tezro"
   data:
     machine:
       name: Tezro, one-processor board serial compatibility profile

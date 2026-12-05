@@ -57,6 +57,10 @@ layer:
           - family: odyssey
             products:
               - {product: v12, fidelity: implemented, pairing: established, assembly: "030-1611-001"}
+        refusals:
+          - family: odyssey
+            product: v10
+            reason: "no Octane2 V10 inventory has been reviewed for the catalogue"
       - names: [widget-9, widget-10, widget-12]
         description: "Crossbow port {number}, an XIO graphics slot"
         placement: {slot: "{name}"}

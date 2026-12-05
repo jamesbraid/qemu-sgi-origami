@@ -1068,6 +1068,13 @@ Tezro guide gives that board one XIO connector for a VPro board
 V12 fitted to the four-processor Tezro, the stock PROM finds the Odyssey
 board on nasid 0 and passes its diagnostics.
 
+The Tezro and the Onyx 350 offer no V10. The Tezro specification lists
+the V12, and the one Tezro V10 capture is a Fuel board its owner fitted as
+a stopgap. No capture shows a one-processor Tezro, and the Onyx 350 record
+rests on a V12 inventory. No source shows a V6 or V8 on a Tezro or an
+Onyx 350, so they stay uncatalogued and need
+``x-uncatalogued-graphics=on``.
+
 ``onyx350`` also takes an InfiniteReality pipe at ``widget-10``,
 ``-device sgi-kona,slot=widget-10,product=ir4`` (or ``product=ir3``). One pipe
 at most: a V12 and an InfiniteReality pipe are exclusive. The only Onyx 350 InfiniteReality capture

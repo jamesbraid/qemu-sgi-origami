@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "13734c1961fdd2c4e134c2e257acda1c82d2879a977d46ddad0c5d8f120c4fde"
+    "19846666d506267e1331d4aafb58bc474f43bc04ee9a63b76a323d8d2cd8c5fa"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -351,7 +351,7 @@ class GraphicsPipeTests(unittest.TestCase):
     def test_unmodelled_hardware_is_absent(self):
         text = json.dumps([topology.get("graphics")
                            for topology in self.catalogue["topologies"]])
-        for absent in ('"reality"', '"v6"', '"v8"', '"v10"',
+        for absent in ('"reality"', '"v6"', '"v8"',
                        '"rad1"', '"rad4c-km"', "dplex"):
             self.assertNotIn(absent, text)
         # The GVO option board answers its option mask, its 0xc6 channel and

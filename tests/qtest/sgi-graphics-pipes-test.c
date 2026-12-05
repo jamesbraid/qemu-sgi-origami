@@ -93,6 +93,24 @@ static const Launch origin2000_one_node = {
     "origin2000-rack", "origin2000,nodes=1", "-smp 2 -m 64M", NO_BIOS, NULL,
 };
 
+static const Launch onyx350_ip59 = {
+    "onyx350-ip59", "onyx350,topology=onyx350-ip59,"
+    "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9",
+    "-cpu R16000,reset-mode=0x00edb385 -smp 4 -m 8G", SN1_PROM, NULL, true,
+};
+
+static const Launch tezro_ip59 = {
+    "tezro-ip59", "tezro,topology=tezro-ip59,"
+    "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9",
+    "-cpu R16000,reset-mode=0x00edb385 -smp 4 -m 4G", SN1_PROM, NULL, true,
+};
+
+static const Launch tezro_one_processor = {
+    "tezro-one-processor", "tezro,topology=tezro-one-processor,"
+    "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9",
+    "-cpu R16000,reset-mode=0x009bad85 -smp 1 -m 4G", SN1_PROM, NULL, true,
+};
+
 static const Launch *launch_for(const char *topology)
 {
     for (size_t i = 0; i < G_N_ELEMENTS(launches); i++) {
@@ -397,7 +415,7 @@ static void test_catalogue_records(void)
           "every Fuel has its VPro graphics slot at widget 13" },
     };
     static const char *const unbuilt[] = {
-        "v6", "v8", "v10", "ir", "reality", "rad4c-km", "rad1",
+        "v6", "v8", "ir", "reality", "rad4c-km", "rad1",
     };
     const QListEntry *e;
     QDict *slot, *product;
@@ -498,6 +516,49 @@ static void test_catalogue_records(void)
     g_assert_nonnull(product_record(slot, "mgras", "si"));
     g_assert_null(product_record(slot_record("octane2", "widget-9"),
                                  "odyssey", "v12"));
+    g_assert_null(product_record(slot, "odyssey", "v10"));
+    g_assert_cmpstr(refusal_reason(slot, "odyssey", "v10", NULL, NULL), ==,
+                    "no Octane2 V10 inventory has been reviewed for the "
+                    "catalogue");
+
+    /*
+     * Only the Fuel offers the V10, next to its default V12. Every other
+     * VPro slot refuses it with its reason, and no slot offers a V6 or V8.
+     */
+    slot = slot_record("fuel", "widget-13");
+    product = product_record(slot, "odyssey", "v10");
+    g_assert_nonnull(product);
+    g_assert_cmpstr(qdict_get_str(product, "name"), ==, "VPro V10");
+    g_assert_cmpstr(qdict_get_str(product, "fidelity"), ==, "implemented");
+    g_assert_cmpstr(qdict_get_str(product, "pairing"), ==, "established");
+    g_assert_nonnull(product_record(slot, "odyssey", "v12"));
+    g_assert_null(product_record(slot, "odyssey", "v6"));
+    g_assert_null(product_record(slot, "odyssey", "v8"));
+    g_assert_cmpstr(qdict_get_str(qdict_get_qdict(slot, "default"),
+                                  "product"), ==, "v12");
+    for (size_t i = 0; i < 2; i++) {
+        static const char *const tezro[] = { "tezro-ip53", "tezro-ip59" };
+
+        slot = slot_record(tezro[i], "widget-12");
+        g_assert_null(product_record(slot, "odyssey", "v10"));
+        g_assert_cmpstr(refusal_reason(slot, "odyssey", "v10", NULL, NULL),
+                        ==, "the Tezro specification lists the V12; the one "
+                        "Tezro V10 capture is a Fuel board its owner fitted "
+                        "as a stopgap");
+    }
+    slot = slot_record("tezro-one-processor", "widget-12");
+    g_assert_null(product_record(slot, "odyssey", "v10"));
+    g_assert_cmpstr(refusal_reason(slot, "odyssey", "v10", NULL, NULL), ==,
+                    "no capture shows a one-processor Tezro");
+    slot = slot_record("onyx3000", "vbrick-v12");
+    g_assert_null(product_record(slot, "odyssey", "v10"));
+    g_assert_cmpstr(refusal_reason(slot, "odyssey", "v10", NULL, NULL), ==,
+                    "the Onyx 3000 guide describes the V-brick with V12 "
+                    "boards");
+    g_assert_nonnull(refusal_reason(slot_record("onyx350-ip53", "widget-12"),
+                                    "odyssey", "v10", NULL, NULL));
+    g_assert_nonnull(refusal_reason(slot_record("onyx350-ip59", "widget-12"),
+                                    "odyssey", "v10", NULL, NULL));
 
     slot = slot_record("origin2000-rack", "io3");
     g_assert_cmpstr(refusal_reason(slot, "kona", NULL, NULL, NULL), ==,
@@ -722,6 +783,33 @@ static void test_refusals(void)
     assert_refused(launch_for("octane2"),
                    "-device sgi-odyssey,slot=widget-11,product=v8",
                    "does not offer sgi-odyssey product=v8; it offers v12");
+    assert_refused(launch_for("fuel"),
+                   "-device sgi-odyssey,slot=widget-13,product=v8",
+                   "graphics slot widget-13 of topology 'fuel' does not "
+                   "offer sgi-odyssey product=v8; it offers v10 and v12");
+    assert_refused(launch_for("tezro-ip53"),
+                   "-device sgi-odyssey,slot=widget-12,product=v6",
+                   "graphics slot widget-12 of topology 'tezro-ip53' does "
+                   "not offer sgi-odyssey product=v6; it offers v12");
+    assert_refused(launch_for("tezro-ip53"),
+                   "-device sgi-odyssey,slot=widget-12,product=v10",
+                   "does not offer sgi-odyssey product=v10; it offers v12: "
+                   "the Tezro specification lists the V12; the one Tezro V10 "
+                   "capture is a Fuel board its owner fitted as a stopgap");
+    assert_refused(&tezro_ip59,
+                   "-device sgi-odyssey,slot=widget-12,product=v10",
+                   "does not offer sgi-odyssey product=v10; it offers v12: "
+                   "the Tezro specification lists the V12; the one Tezro V10 "
+                   "capture is a Fuel board its owner fitted as a stopgap");
+    assert_refused(&tezro_one_processor,
+                   "-device sgi-odyssey,slot=widget-12,product=v10",
+                   "does not offer sgi-odyssey product=v10; it offers v12: "
+                   "no capture shows a one-processor Tezro");
+    assert_refused(launch_for("octane2"),
+                   "-device sgi-odyssey,slot=widget-11,product=v10",
+                   "does not offer sgi-odyssey product=v10; it offers v12: "
+                   "no Octane2 V10 inventory has been reviewed for the "
+                   "catalogue");
     assert_refused(launch_for("onyx2-rack"),
                    "-device sgi-kona,slot=io3,display=dg5-2-dplex",
                    "does not offer sgi-kona product=ir3 with "
@@ -1384,16 +1472,6 @@ static void test_ip53_kona(void)
  */
 static void test_odyssey_worker_dma(void)
 {
-    static const Launch onyx350_ip59 = {
-        "onyx350-ip59", "onyx350,topology=onyx350-ip59,"
-        "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9",
-        "-cpu R16000,reset-mode=0x00edb385 -smp 4 -m 8G", SN1_PROM, NULL, true,
-    };
-    static const Launch tezro_ip59 = {
-        "tezro-ip59", "tezro,topology=tezro-ip59,"
-        "nvram0=sgi-ds1742-data-io9,nvram0-clock=sgi-ds1742-clock-io9",
-        "-cpu R16000,reset-mode=0x00edb385 -smp 4 -m 4G", SN1_PROM, NULL, true,
-    };
     static const Launch onyx3000 = {
         "onyx3000", "origin3000,topology=onyx3000",
         "-cpu R12000 -smp 8 -m 8192", SN1_PROM,

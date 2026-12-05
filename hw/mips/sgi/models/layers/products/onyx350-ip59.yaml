@@ -45,6 +45,10 @@ layer:
           - family: odyssey
             products:
               - {product: v12, fidelity: implemented, pairing: established, assembly: "030-1909-008"}
+        refusals:
+          - family: odyssey
+            product: v10
+            reason: "the Onyx 350 inventory this record rests on shows a V12"
   data:
     machine:
       name: Onyx 350 IP59 profile

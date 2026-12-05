@@ -39,6 +39,7 @@ layer:
         families:
           - family: odyssey
             products:
+              - {product: v10, fidelity: implemented, pairing: established, assembly: "030-1725"}
               - {product: v12, fidelity: implemented, pairing: established, assembly: "030-1726"}
   data:
     machine:
