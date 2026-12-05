@@ -181,6 +181,32 @@ static void test_secondary(void)
     qtest_quit(qts);
 }
 
+/* The AGP capability the Prism PROM gates on, only where the card asks. */
+static void test_agp(void)
+{
+    QTestState *qts = start("agp=on", NULL);
+    unsigned cap = cfg_read(qts, PCI_CAPABILITY_LIST) & 0xff;
+
+    g_assert_cmphex(cfg_read(qts, PCI_COMMAND) >> 16, &, PCI_STATUS_CAP_LIST);
+    g_assert_cmpuint(cap, !=, 0);
+    g_assert_cmphex(cfg_read(qts, cap) & 0xffff, ==, PCI_CAP_ID_AGP);
+    /* Version 3.0, then 8x (bit 1) and AGP 3.0 mode (bit 3) in the status. */
+    g_assert_cmphex((cfg_read(qts, cap) >> 16) & 0xff, ==, 0x30);
+    g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_STATUS) & 0xa, ==, 0xa);
+    cfg_write(qts, cap + PCI_AGP_COMMAND, 0x7d006322);
+    g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_COMMAND), ==, 0x7d006322);
+    cfg_write(qts, cap + PCI_AGP_STATUS, 0);
+    g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_STATUS) & 0xa, ==, 0xa);
+    /* A reset clears what the guest set in the command register. */
+    qtest_system_reset(qts);
+    g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_COMMAND), ==, 0);
+    g_assert_cmphex(cfg_read(qts, cap + PCI_AGP_STATUS) & 0xa, ==, 0xa);
+    qtest_quit(qts);
+
+    qts = start(NULL, NULL);
+    g_assert_cmpuint(cfg_read(qts, PCI_CAPABILITY_LIST) & 0xff, ==, 0);
+    qtest_quit(qts);
+}
 
 /* The ROM's init and mode 0x107, replayed from the notes (6.5.22 tables). */
 #define ROM_P           0x400u          /* where the IP35 PROM puts BAR 1 */
@@ -827,6 +853,7 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/io-ports", test_io_ports);
     qtest_add_func("ati-r300/ring-dma-swap", test_ring_dma_swap);
     qtest_add_func("ati-r300/secondary-function", test_secondary);
+    qtest_add_func("ati-r300/agp", test_agp);
     qtest_add_func("ati-r300/rom-init-replay", test_rom_init_replay);
     qtest_add_func("ati-r300/head-timing", test_head_timing);
     qtest_add_func("ati-r300/aperture-surface", test_aperture_surface);
