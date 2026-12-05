@@ -47,5 +47,5 @@ layer:
         default_cpu_model: madison-1600-3m
         netboot_adapter: none
         default_topology: altix330
-        supported_guests: []
+        supported_guests: [linux]
         install_media: []

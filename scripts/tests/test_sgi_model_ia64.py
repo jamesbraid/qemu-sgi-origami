@@ -372,8 +372,8 @@ class IA64CatalogueTests(unittest.TestCase):
              offering["machine-options"], offering["nodes"]),
             ("altix330.1", 1, "ia64", "altix330", 1))
         # The SAS controller is the one part behind the PIC that is
-        # modelled: no NIC, and no guest claim (stock media needs an
-        # initrd step the catalogue cannot express).
+        # modelled: no NIC. The guest claim is RHEL 5.11 booted through the
+        # launcher, so install media stay unlisted.
         self.assertEqual(offering["scsi-adapters"], [
             {"type": "sas", "bus": "scsi.0", "targets": [0, 1, 2, 3],
              "boot-target": 1},
@@ -381,7 +381,7 @@ class IA64CatalogueTests(unittest.TestCase):
         self.assertEqual(
             (offering["networks"], offering["supported-guests"],
              offering["install-media"]),
-            ([], [], []))
+            ([], ["linux"], []))
         self.assertEqual(offering["storage"], [{
             "name": "node0-flash", "size": 8388608,
             "read-only": False, "initial": "boot-prom"}])
