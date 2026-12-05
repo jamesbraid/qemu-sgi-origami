@@ -34,6 +34,19 @@ class SettingsPageTests(unittest.TestCase):
             with self.subTest(product=product):
                 self.assertIn(f"``{product}``\n", page)
 
+    def test_an_offering_may_narrow_the_values_of_a_slotted_plain_setting(self):
+        definition = {"name": "l1-type-code", "kind": "integer",
+                      "target": {"kind": "machine", "property": "l1-type-code",
+                                 "form": "plain"}}
+        entry = {"name": "l1-type-code", "required": True,
+                 "values": ["94", "98", "108"],
+                 "slots": {"scope": "board", "keys": ["1"], "labels": ["x"]}}
+        page = settings_doc.render({
+            "setting-definitions": [definition], "references": [],
+            "offerings": [{"product": "demo", "settings": [entry],
+                           "setting-groups": [], "serial-lines": []}]})
+        self.assertIn("     - integer (94, 98, 108)\n     - board: 1\n", page)
+
     def test_definitions_name_real_kinds_and_forms(self):
         catalogue = json.loads(settings_doc.CATALOGUE.read_text())
         names = [d["name"] for d in catalogue["setting-definitions"]]
