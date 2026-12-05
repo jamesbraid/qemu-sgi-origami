@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: product
+  id: prism-power
+  requires: {assembly: ip57}
+  topology:
+    min_nodes: 2
+    max_nodes: 2
+    supported_cpu_populations: [[2, 2]]
+    node_populations:
+    - node_slots: [1, 2]
+      routers: []
+      fabric_links: [cable-1-0-2-0]
+      supported_cpu_populations: [[2, 2]]
+      grade: inferred
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+      notes: A test configuration, not a printed system; which port of which node a Prism's TIO uses is unknown.
+    provenance: derived
+    sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+  population:
+    nodes: 2
+    cpus_per_node: [2, 2]
+    provenance: derived
+    sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+  cpu_selection:
+    default: {clock_mhz: 1600, cache_mib: 3}
+    slots: [cpu0, cpu1]
+  memory_kits_per_node: [selected-2g, selected-2g]
+  data:
+    components:
+      - id: system
+        name: Prism
+        kind: chassis
+        provenance: derived
+        sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+    machine:
+      name: Prism
+      model_role: emulation-target
+      emulation:
+        machine_name: prism
+        display_description: SGI Prism, a base module and an XG2N graphics module
+        lifecycle: implemented
+        profile: serial
+        emulator_constraints: {accepted_bank_sizes_mib: [2048]}
+        firmware_payload:
+          argument: -bios
+          path: firmware/snprom-10.54/shub1snprom.bin
+          size: '0x600000'
+          sha256: 51ccf9ad830b85ee6c88d6d73d2512322a86454e63db51c57454679283a34617
+          read_only: true
+          views:
+          - {name: reset-window, address: '0xffa00000', payload_offset: '0x0', size: '0x600000'}
+          provenance: derived
+          sources: ["qemu:docs/system/ia64/prism.rst#prism"]
+          notes: The unmodified SGI SN PROM image the Altix 350 boots, from snprom 10.54 build 70399 (SAL 5.04); the package statement assigns it to the Prism.
+        initial_module_numbers:
+        - {component: m1-compute-module, number: 1, reason: "Model choice: a distinct number for module 1."}
+        - {component: m2-xg2n-module, number: 2, reason: "Model choice: a distinct number for module 2."}
+      harness:
+        console: l1-uart
+        launch_recipe: ia64
+        prom_dialogue: efi-shell
+        default_cpu_model: madison-1600-3m
+        netboot_adapter: none
+        default_topology: prism-power
+        supported_guests: []
+        install_media: []
+    buses:
+      - id: cable-1-0-2-0
+        name: NUMAlink cable, module 1 port 0 to module 2 port 0
+        kind: fabric
+        master: m1-shub
+        link: {kind: cable}
+        provenance: derived
+        sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+    connections:
+      - {component: m1-shub, bus: cable-1-0-2-0, role: master, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]}
+      - {component: m2-shub, bus: cable-1-0-2-0, role: endpoint, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]}

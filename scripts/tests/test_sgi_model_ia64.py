@@ -659,7 +659,7 @@ class IA64CatalogueTests(unittest.TestCase):
             {"o2", "fuel", "origin200", "origin2000", "origin300",
              "origin3000", "origin350", "onyx4", "onyx350", "tezro", "onyx2",
              "octane", "octane2", "o2plus", "magnum", "altix330", "altix350",
-             "altix3000", "altix4700"})
+             "altix3000", "altix4700", "prism"})
         for name, catalogue in (("shipped", self.catalogue()),
                                 ("planned", planned)):
             self.assertTrue(catalogue["offerings"])
@@ -756,6 +756,66 @@ class IA64CatalogueTests(unittest.TestCase):
         model = self.ring_model()
         model["components"] = [c for c in model["components"]
                                if c["id"] != "m3-ethernet"]
+        with self.assertRaises(CompileError):
+            compile_model(model)
+
+
+class PrismCatalogueTests(unittest.TestCase):
+    def model(self):
+        return load_checked_system_model(MODELS / "prism-power.yaml",
+                                         model_schema=schema(MODELS))
+
+    def offering(self):
+        [offering] = [o for o in shipped_catalogue()["offerings"]
+                      if o["product"] == "prism"]
+        return offering
+
+    def test_the_offering_is_two_modules_of_two_processors(self):
+        offering = self.offering()
+        self.assertEqual(
+            (offering["id"], offering["machine-options"], offering["target"],
+             offering["smp"], offering["nodes"], offering["topology"]),
+            ("prism-power.2-2", "prism,topology=prism-power,nodes=2", "ia64",
+             4, 2, "prism-power"))
+        self.assertEqual(offering["memory-per-node-mib"],
+                         {"default": 2048, "accepted": [2048]})
+        self.assertEqual([s["name"] for s in offering["storage"]],
+                         ["node0-flash", "node1-flash"])
+        # Only the base module has I/O: the IO9's one controller and NIC.
+        self.assertEqual([a["bus"] for a in offering["scsi-adapters"]],
+                         ["scsi.0", "scsi.1"])
+        self.assertEqual(len(offering["networks"]), 1)
+        self.assertEqual([(l["name"], l["node"])
+                          for l in offering["serial-lines"]],
+                         [("l1", 0), ("l1-node1", 1)])
+
+    def test_the_xg2n_l1_letter_is_a_required_slot_of_l1_type_code(self):
+        [entry] = self.offering()["settings"]
+        self.assertEqual(entry["name"], "l1-type-code")
+        self.assertTrue(entry["required"])
+        self.assertNotIn("default", entry)
+        self.assertEqual(entry["values"], ["94", "98", "108"])
+        self.assertEqual(entry["slots"]["keys"], ["1"])
+        self.assertEqual(entry["slots"]["labels"], ["XG2N module L1"])
+        [definition] = [d for d in shipped_catalogue()["setting-definitions"]
+                        if d["name"] == "l1-type-code"]
+        # The MIPS machines' plain integer; the slots make it the list.
+        self.assertEqual(definition["target"], {
+            "kind": "machine", "property": "l1-type-code", "form": "plain"})
+
+    def test_one_cable_joins_the_two_nodes(self):
+        [topology] = [t for t in shipped_catalogue()["topologies"]
+                      if t["name"] == "prism-power"]
+        self.assertEqual(
+            [[(e["index"], e["port"]) for e in c["ends"]]
+             for c in topology["cables"]], [[(0, 0), (1, 0)]])
+        self.assertEqual([m["nodes"] for m in topology["modules"]],
+                         [[0], [1]])
+
+    def test_the_xg2n_must_be_the_fixed_population(self):
+        model = self.model()
+        model["components"] = [c for c in model["components"]
+                               if c["id"] != "m2-cpu1"]
         with self.assertRaises(CompileError):
             compile_model(model)
 

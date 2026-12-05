@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: BSD-3-Clause
+layer_version: 1
+layer:
+  kind: module
+  id: prism-xg2n-module
+  requires: {architecture: ia64, assembly: ip57}
+  data:
+    components:
+    - id: xg2n-module
+      name: Prism XG2N graphics module
+      kind: module
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+    - id: l1
+      name: L1 system controller
+      kind: system-controller
+      hardware_kind: l1
+      system_controller: {kind: l1}
+      parent: xg2n-module
+      datasheet_contracts: [qemu:docs/system/mips/sgi/hardware/sn2-l1.rst#sgi-sn2-l1]
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-l1-type-code"]
+    - id: node-board
+      name: XG2N node board
+      kind: board
+      parent: xg2n-module
+      hardware_kind: xg2n
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+      notes: The board's own name is unknown; the model fits the SHub 1 node of the base module.
+    - id: cpu0
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+    - id: cpu1
+      name: Itanium 2 processor
+      kind: cpu
+      parent: node-board
+      hardware_kind: madison
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+    - id: shub
+      name: SHub 1 node controller
+      kind: node-asic
+      parent: node-board
+      hardware_kind: shub
+      datasheet_contracts: [qemu:docs/system/ia64/shub.rst#sgi-shub]
+      node_asic: {processor_interfaces: 1, cpus_per_interface: 2}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+    - id: tio
+      name: TIO
+      kind: io-controller
+      parent: xg2n-module
+      hardware_kind: tio
+      datasheet_contracts: [qemu:docs/system/ia64/tio.rst#sgi-tio]
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+      notes: On the node's NI1 by an approximation; no cable is modelled as a fabric link, which joins nodes and routers.
+    - id: tioca
+      name: TIOCA
+      kind: io-controller
+      parent: tio
+      hardware_kind: tioca
+      datasheet_contracts: [qemu:docs/system/ia64/tioca.rst#sgi-tioca]
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+      notes: On corelet 2, with no card on its bus.
+    - id: numalink-0
+      name: NUMAlink port 0
+      kind: connector
+      parent: xg2n-module
+      connector:
+        interface: NUMAlink 4
+        location: rear panel
+        occupancy: opaque
+        notes: The SHub's first network interface, NI0. A composition says what is cabled here.
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+    buses:
+    - id: numalink-0-cable
+      name: NUMAlink cable at port 0
+      kind: fabric
+      master: shub
+      link: {kind: cable}
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+      notes: The cable a composition fits here; one fitted to nothing joins no link.
+    - id: sysbus
+      name: Processor system interface
+      kind: sysad
+      master: cpu0
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+    connections:
+    - component: cpu0
+      bus: sysbus
+      role: master
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+    - component: shub
+      bus: sysbus
+      role: endpoint
+      provenance: derived
+      sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]
+    - {component: shub, bus: numalink-0-cable, role: master, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]}
+    - {component: numalink-0, bus: numalink-0-cable, role: endpoint, fabric_port: 0, provenance: derived, sources: ["qemu:docs/system/ia64/prism.rst#prism-machine"]}

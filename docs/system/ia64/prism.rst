@@ -107,9 +107,16 @@ in runs 1 and 4, and that exit did not recur with two in run 5. Why the store
 vanished is not *established*: run 5 changed nothing else, but it is one run.
 The count is an *approximation*.
 
-The machine builds its topology itself and does not read the catalogue, as
-the Altix 4700 does. Its flash stores are not checked against a catalogue
-offering: the flash part refuses a store of another size.
+The machine builds its topology itself and does not read the catalogue. The
+catalogue lists it as the offering ``prism-power.2-2``
+(``-machine prism,topology=prism-power,nodes=2``) so that the launcher and
+``qemu-sgi-machine-init`` can make the two flash stores; the flash part
+refuses a store of another size. The XG2N's L1 letter is the catalogue's
+required slot 1 of ``l1-type-code`` (94, 98 or 108), given as
+``--set l1-type-code.1=108``, which the launcher writes as
+``l1-type-code.0=,l1-type-code.1=108``. The
+base module's node board is the Altix 350's; the XG2N's board name is
+*unknown*, so the model gives it the same SHub 1 node (an *approximation*).
 
 .. _prism-l1-type-code:
 
@@ -172,8 +179,8 @@ Out of scope
 The graphics board (the ATI FireGL card is not on this branch), a second pipe
 on the XG2N (one TIOCA is fitted, the guide's second pipe's wiring being
 *unknown*), the Deskside, the Team topology, the ImageSync and USB cards, and
-the standard IO10 card have no model. No disk path and no guest are claimed.
-The Prism has no catalogue entry, so the launcher cannot start it.
+the standard IO10 card have no model. The only disk path is the base
+module's IO9 ISP12160, as on the Altix 350.
 
 Model runs
 ----------
@@ -433,7 +440,6 @@ other lines named above and the last console line. The acceptance,
 ``Shell>``, was met once, by run 9 by hand; the test does not assert it.
 The test builds the two flash stores with the
 ``qemu-sgi-machine-init`` tool for the Altix 350's two-module ring, whose
-flash layout is the same SHub 1 PROM store, since the machine has no catalogue
-entry. The runs above were made by hand with the same command; the test itself
-ran once through ``tools/qtest`` with the image under an asset directory, and
+flash layout is the same SHub 1 PROM store. The runs above were made by hand
+with the same command; the test itself ran once through ``tools/qtest`` with the image under an asset directory, and
 passed its two assertions.

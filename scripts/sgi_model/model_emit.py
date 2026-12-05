@@ -24,7 +24,7 @@ from .registry import (
 )
 
 # Exported before a recorded boot of a guest, so they may list none yet.
-_UNCLAIMED_PRODUCTS = ()
+_UNCLAIMED_PRODUCTS = ("prism",)
 from .settings import SETTING_DEFINITIONS, offering_settings
 from .system_model import model_variant
 

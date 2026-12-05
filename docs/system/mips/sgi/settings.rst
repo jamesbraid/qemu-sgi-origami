@@ -679,6 +679,23 @@ The ``l2-controller`` setting is offered by the topologies ``onyx3000``, ``origi
      - -M ``idle-detect``
      - ``off`` (approximated)
 
+``prism``
+---------
+
+.. list-table::
+   :header-rows: 1
+
+   * - Setting
+     - Kind
+     - Slots
+     - Applied as
+     - Default
+   * - ``l1-type-code``
+     - integer (94, 98, 108)
+     - board: 1
+     - -M ``l1-type-code``
+     - required
+
 ``tezro``
 ---------
 

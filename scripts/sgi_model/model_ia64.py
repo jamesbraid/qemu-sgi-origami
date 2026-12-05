@@ -9,7 +9,7 @@ from .model_shared import num
 
 _PRODUCTS = {"altix330", "altix350", "altix350-ring", "altix350-single-plane",
              "altix350-dual-plane", "altix3300", "altix3700bx2",
-             "altix4700-iru"}
+             "altix4700-iru", "prism-power"}
 # What each fixed board carries below it, by the board's hardware kind.
 _BOARDS = {
     "ip57": Counter({"ip57": 1, "madison": 2, "shub": 1, "pic": 1, "ioc4": 1,
@@ -18,13 +18,16 @@ _BOARDS = {
                      "mptsas1064": 1, "sii680": 1}),
     "ip41": Counter({"ip41": 1, "madison": 2, "shub": 1}),
     "ip65": Counter({"ip65": 1, "madison": 2, "shub2": 1}),
+    # The XG2N's node board: its own name is unknown, so the model fits the
+    # base module's node: two processors and one SHub.
+    "xg2n": Counter({"xg2n": 1, "madison": 2, "shub": 1}),
     "io9": Counter({"io9": 1, "pic": 1, "ioc4": 1, "isp12160": 1,
                     "bcm5701": 1}),
 }
 # A CR-brick's node card is an IP57 with no riser; only a module that also
 # holds the routers may fit one, so a 350 module missing its riser is refused.
 _CR_NODE_CARD = Counter({"ip57": 1, "madison": 2, "shub": 1})
-_NODE_BOARDS = ("ip57", "ip67", "ip41", "ip65")
+_NODE_BOARDS = ("ip57", "ip67", "ip41", "ip65", "xg2n")
 _ASIC_KINDS = {"shub": "SHUB", "shub2": "SHUB2"}
 _ROUTER_PART = 0x239
 _GRADES = {"established": "ESTABLISHED", "inferred": "INFERRED",
