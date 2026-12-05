@@ -14,6 +14,13 @@
 #define CARD " -device nec-ohci,id=ohci0,addr=4.0,multifunction=on" \
              " -device nec-ohci,id=ohci1,addr=4.1" \
              " -device nec-ehci,id=ehci,addr=4.2"
+/* The companions realize after the EHCI whose bus they name. */
+#define COMPANION_CARD \
+             " -device nec-ehci,id=ehci,addr=4.2" \
+             " -device nec-ohci,id=ohci0,addr=4.0,multifunction=on," \
+             "masterbus=ehci.0,firstport=0" \
+             " -device nec-ohci,id=ohci1,addr=4.1," \
+             "masterbus=ehci.0,firstport=2"
 
 #define NEC_VENDOR_ID  0x1033
 #define NEC_OHCI_ID    0x0035
@@ -45,13 +52,13 @@ typedef struct Card {
     QPCIBar bar[3];
 } Card;
 
-static Card open_card(const char *extra)
+static Card open_card_on(const char *card, const char *extra)
 {
     Card c = { 0 };
 
     g_assert_true(qtest_has_device("nec-ohci"));
     g_assert_true(qtest_has_device("nec-ehci"));
-    c.qts = qtest_initf(MACHINE CARD " %s", extra);
+    c.qts = qtest_initf(MACHINE "%s %s", card, extra);
     c.bus = qpci_init_sgi_bridge(c.qts, NULL);
     for (int f = 0; f < 3; f++) {
         c.dev[f] = qpci_device_find(c.bus, QPCI_DEVFN(SLOT, f));
@@ -60,6 +67,11 @@ static Card open_card(const char *extra)
         c.bar[f] = qpci_iomap(c.dev[f], 0, NULL);
     }
     return c;
+}
+
+static Card open_card(const char *extra)
+{
+    return open_card_on(CARD, extra);
 }
 
 static void close_card(Card *c)
@@ -184,6 +196,16 @@ static void test_reset(void)
     }
 }
 
+/* The EHCI reports the two OHCI functions as companions of two ports each. */
+static void test_companions(void)
+{
+    Card c = open_card_on(COMPANION_CARD, "");
+
+    /* HCSPARAMS: N_CC in bits 15:12, N_PCC in 11:8 (EHCI 1.0, 2.2.3). */
+    g_assert_cmphex((reg_read(&c, 2, EHCI_HCSPARAMS) >> 8) & 0xff, ==, 0x22);
+    close_card(&c);
+}
+
 /* A third OHCI function is not a placement the chip has. */
 static void test_ohci_function_two(void)
 {
@@ -209,6 +231,7 @@ int main(int argc, char **argv)
     qtest_add_func("nec-usb-hcd/identity", test_identity);
     qtest_add_func("nec-usb-hcd/delivery", test_delivery);
     qtest_add_func("nec-usb-hcd/reset", test_reset);
+    qtest_add_func("nec-usb-hcd/companions", test_companions);
     qtest_add_func("nec-usb-hcd/ohci-function-two", test_ohci_function_two);
     return g_test_run();
 }
