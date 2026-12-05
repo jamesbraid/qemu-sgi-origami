@@ -410,3 +410,183 @@ fn frag_stats_trace() {
         secs * 1e9 / seen.max(1) as f64
     );
 }
+
+/// What `q2_slice_make` puts in the lines after a trace's first: the frames' fragments and
+/// count, the start they follow and the engine state after it.
+fn slice_header(text: &str) -> (u64, Vec<u32>, usize) {
+    let mut l = text.lines().skip(1);
+    let n: Vec<u64> = l
+        .next()
+        .and_then(|h| h.strip_prefix("# bench slice "))
+        .expect("a slice header line")
+        .split_whitespace()
+        .map(|w| w.parse().unwrap())
+        .collect();
+    let state = l
+        .next()
+        .and_then(|h| h.strip_prefix("# bench state "))
+        .expect("a slice state line")
+        .split_whitespace()
+        .map(|w| u32::from_str_radix(w, 16).unwrap())
+        .collect();
+    (n[0], state, n[2] as usize)
+}
+
+/// Replay a slice made by `q2_slice_make` (SLICE) REPS times and time all of it: the real game
+/// mix of a few frames, from the engine state the game had before them.
+#[test]
+#[ignore = "timing"]
+fn bench_quake_slice() {
+    let path = std::env::var("SLICE").expect("SLICE names a slice file");
+    let reps: usize = std::env::var("REPS").map_or(5, |v| v.parse().unwrap());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (frags, state, _) = slice_header(&text);
+    let mut best = f64::MAX;
+    let mut digest = 0;
+    for _ in 0..reps {
+        let mut t0 = Instant::now();
+        let mut secs = 0.0;
+        let (_, mem, report) = crate::replay::replay_board_with(
+            &text,
+            crate::replay::SparseHost::mapped(),
+            Some(&state),
+            &mut |starts, _| {
+                if starts == 0 {
+                    t0 = Instant::now();
+                }
+                secs = t0.elapsed().as_secs_f64();
+            },
+        )
+        .unwrap();
+        assert!(report.mismatches.is_empty(), "{:?}", report.mismatches);
+        best = best.min(secs);
+        digest = mem.digest();
+    }
+    println!(
+        "quake slice: {frags} fragments, best {:7.1} ms, {:6.1} ns/frag, digest {digest:016x}",
+        best * 1e3,
+        best * 1e9 / frags as f64
+    );
+}
+
+/// Cut the slice `bench_quake_slice` times out of TRACE into SLICE: FRAMES frames (default 10) from
+/// frame FROM and the engine state before them, or with PREFIX the records before them instead.
+#[cfg(feature = "frag-stats")]
+#[test]
+#[ignore = "statistics"]
+fn q2_slice_make() {
+    use crate::regs::{DOORBELL, DOORBELL_KICK, EXEC, EXEC_START};
+    let var = |k: &str, d: usize| {
+        std::env::var(k)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(d)
+    };
+    let (from, frames) = (var("FROM", 300), var("FRAMES", 10));
+    let text = std::fs::read_to_string(std::env::var("TRACE").unwrap()).unwrap();
+    // (starts, frames, fragments) at each start that began a frame, and the state at `from`.
+    let mut marks: Vec<(usize, u64, u64)> = Vec::new();
+    let mut state = Vec::new();
+    crate::frag_stats::take();
+    crate::replay::replay_board_with(
+        &text,
+        crate::replay::SparseHost::mapped(),
+        None,
+        &mut |starts, e| {
+            let c = crate::frag_stats::peek();
+            if marks.last().is_none_or(|m| m.1 != c[9]) {
+                marks.push((starts, c[9], c[..3].iter().sum()));
+                if c[9] == from as u64 {
+                    state = vec![0; crate::STATE_WORDS];
+                    e.export(&mut state);
+                }
+            }
+        },
+    )
+    .unwrap();
+    for w in marks
+        .windows(2)
+        .filter(|w| w[0].1 >= from as u64)
+        .take(frames + 1)
+    {
+        println!(
+            "frame {} at start {}: {} fragments",
+            w[0].1,
+            w[0].0,
+            w[1].2 - w[0].2
+        );
+    }
+    let at = |f: usize| marks.iter().find(|m| m.1 >= f as u64).unwrap();
+    let (a, b) = (at(from), at(from + frames));
+    let prefix = std::env::var_os("PREFIX").is_some();
+    let mut out = String::new();
+    let mut lines = text.lines();
+    out.push_str(lines.next().unwrap());
+    out.push_str(&format!(
+        "\n# bench slice {} {frames} {}\n# bench state",
+        b.2 - a.2,
+        a.0
+    ));
+    if !prefix {
+        for w in &state {
+            out.push_str(&format!(" {w:x}"));
+        }
+    }
+    out.push('\n');
+    // A start (an engine-starting `W` or a `P`) is followed by its `N` records and one `S`. The
+    // slice ends at the next start after frame `from + frames`; without PREFIX it begins after
+    // the `S` of the start that began frame `from`.
+    let (mut starts, mut skip) = (0, false);
+    for l in lines {
+        let mut it = l.split_whitespace();
+        let begins = match it.next() {
+            Some("W") => {
+                let off = u64::from_str_radix(it.next().unwrap(), 16).unwrap();
+                let v = u32::from_str_radix(it.next().unwrap(), 16).unwrap();
+                (off == EXEC && v & EXEC_START != 0) || (off == DOORBELL && v & DOORBELL_KICK != 0)
+            }
+            Some("P") => true,
+            _ => false,
+        };
+        skip &= !begins;
+        starts += usize::from(begins);
+        if starts > b.0 && matches!(l.as_bytes().first(), Some(b'W' | b'P')) {
+            break;
+        }
+        skip |= begins && starts == a.0;
+        let skipped = skip;
+        skip &= !l.starts_with('S');
+        if prefix || (starts >= a.0 && !skipped) {
+            out.push_str(l);
+            out.push('\n');
+        }
+    }
+    std::fs::write(std::env::var("SLICE").unwrap(), out).unwrap();
+}
+
+/// The slice SLICE, replayed over the memory PREFIX's replay (the same frames with the records
+/// before them) had when the slice begins, ends with the memory the whole replay ends with.
+#[test]
+#[ignore = "timing"]
+fn quake_slice_ends_where_the_whole_replay_does() {
+    use crate::replay::{replay_board_with, SparseHost};
+    let read = |k: &str| std::fs::read_to_string(std::env::var(k).unwrap()).unwrap();
+    let (slice, prefix) = (read("SLICE"), read("PREFIX"));
+    let (_, state, start) = slice_header(&slice);
+    let host = SparseHost::mapped();
+    let mut seed = None;
+    let (_, whole, _) = replay_board_with(&prefix, host.clone(), None, &mut |n, _| {
+        if n == start {
+            seed = Some(host.snapshot());
+        }
+    })
+    .unwrap();
+    let (_, from_slice, _) = replay_board_with(
+        &slice,
+        SparseHost::over(seed.unwrap()),
+        Some(&state),
+        &mut |_, _| {},
+    )
+    .unwrap();
+    assert_eq!(from_slice.digest(), whole.digest());
+}

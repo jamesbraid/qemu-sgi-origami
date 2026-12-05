@@ -99,6 +99,16 @@ impl SparseHost {
     pub fn mapped() -> SparseHost {
         SparseHost(Arc::default(), true)
     }
+
+    /// A mapped host over a copy of `mem`.
+    pub fn over(mem: Sparse) -> SparseHost {
+        SparseHost(Arc::new(Mutex::new(mem)), true)
+    }
+
+    /// A copy of the memory as it is now.
+    pub fn snapshot(&self) -> Sparse {
+        self.0.lock().unwrap().clone()
+    }
 }
 
 impl GuestRam for SparseHost {
@@ -245,6 +255,7 @@ trait Target {
     fn install(&mut self, pos: u32, link: u32, words: &[u32]) -> Result<(), String>;
     /// The position and cause the engine stopped with, and whether it waits there.
     fn stopped(&self) -> (u32, u32, bool);
+    fn engine_mut(&mut self) -> &mut Engine;
 }
 
 struct Bare(Engine, Sparse);
@@ -264,6 +275,10 @@ impl Target for Bare {
 
     fn stopped(&self) -> (u32, u32, bool) {
         (self.0.st.exec_pos, self.0.st.cause, self.0.st.parked != 0)
+    }
+
+    fn engine_mut(&mut self) -> &mut Engine {
+        &mut self.0
     }
 }
 
@@ -292,6 +307,10 @@ impl Target for Board {
         let st = &self.0.engine().st;
         (st.exec_pos, st.cause, st.parked != 0)
     }
+
+    fn engine_mut(&mut self) -> &mut Engine {
+        self.0.engine_mut()
+    }
 }
 
 /// The format number in a trace's first line; a trace without one is format 1.
@@ -303,9 +322,15 @@ fn format(text: &str) -> u32 {
         .unwrap_or(1)
 }
 
-fn drive<T: Target>(t: &mut T, recs: &[Rec], format: u32) -> Result<Report, String> {
+fn drive<T: Target>(
+    t: &mut T,
+    recs: &[Rec],
+    format: u32,
+    each: &mut dyn FnMut(usize, &mut Engine),
+) -> Result<Report, String> {
     let mut report = Report::default();
     let mut i = 0;
+    each(0, t.engine_mut());
     while i < recs.len() {
         let start = match recs[i] {
             Rec::Write(off, v) => {
@@ -351,6 +376,7 @@ fn drive<T: Target>(t: &mut T, recs: &[Rec], format: u32) -> Result<Report, Stri
             }
             i += 1;
         }
+        each(report.starts, t.engine_mut());
     }
     Ok(report)
 }
@@ -358,7 +384,7 @@ fn drive<T: Target>(t: &mut T, recs: &[Rec], format: u32) -> Result<Report, Stri
 /// Run a trace. Returns the engine and memory as the trace left them.
 pub fn replay(text: &str) -> Result<(Engine, Sparse, Report), String> {
     let mut t = Bare(Engine::new(), Sparse::default());
-    let report = drive(&mut t, &parse(text)?, format(text))?;
+    let report = drive(&mut t, &parse(text)?, format(text), &mut |_, _| {})?;
     Ok((t.0, t.1, report))
 }
 
@@ -373,8 +399,22 @@ pub fn replay_board_on(
     text: &str,
     host: SparseHost,
 ) -> Result<(CobaltEngine<SparseHost>, Sparse, Report), String> {
+    replay_board_with(text, host, None, &mut |_, _| {})
+}
+
+/// `replay_board_on` from the engine state `state` (as `Engine::export` gives it) if there is
+/// one, calling `each` with the starts so far and the engine before the first start and after each.
+pub fn replay_board_with(
+    text: &str,
+    host: SparseHost,
+    state: Option<&[u32]>,
+    each: &mut dyn FnMut(usize, &mut Engine),
+) -> Result<(CobaltEngine<SparseHost>, Sparse, Report), String> {
     let mut t = Board(CobaltEngine::new(host.clone(), None, 0, None), host);
-    let report = drive(&mut t, &parse(text)?, format(text))?;
+    if let Some(words) = state {
+        t.0.engine_mut().import(words);
+    }
+    let report = drive(&mut t, &parse(text)?, format(text), each)?;
     let mem = t.1 .0.lock().unwrap().clone();
     Ok((t.0, mem, report))
 }
@@ -645,7 +685,8 @@ mod tests {
                 })
             });
             let mut t = Board(eng, host.clone());
-            let report = drive(&mut t, &parse(&log).unwrap(), format(&log)).unwrap();
+            let report =
+                drive(&mut t, &parse(&log).unwrap(), format(&log), &mut |_, _| {}).unwrap();
             t.0.read(crate::regs::SCISSOR_MIN as u32, 32);
             let digest = host.0.lock().unwrap().digest();
             fifo.stop();

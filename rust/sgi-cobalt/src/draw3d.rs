@@ -77,6 +77,11 @@ pub mod stats {
         SHAPES.with(|m| *m.borrow_mut().entry(s).or_default() += 1);
     }
 
+    /// The counts so far, left running.
+    pub fn peek() -> [u64; N] {
+        COUNT.with(|c| std::array::from_fn(|i| c[i].get()))
+    }
+
     pub fn take() -> [u64; N] {
         DRAWN.with(|d| d.set(false));
         COUNT.with(|c| std::array::from_fn(|i| c[i].take()))
