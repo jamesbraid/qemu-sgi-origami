@@ -36,6 +36,8 @@
 #define LOCK            0x00801200u
 #define COUNTER         0x00801300u
 #define LOOP            0x00802000u
+/* A zero word in the boot flash (the O2's image is zero past its code). */
+#define FLASH_WORD      0x1fc01f00u
 #define XKPHYS(pa)      (UINT64_C(0xa800000000000000) | (pa))
 #define KSEG0(pa)       (0x80000000u | (pa))
 
@@ -78,6 +80,7 @@ typedef enum {
     LOOP_COUNTER,   /* bumps a counter word it never reads otherwise */
     LOOP_STATUS,    /* turns IE off around the wait, as local_irq_save does */
     LOOP_KX_CLEAR,  /* the wait of a 32-bit kernel: KX clear, kseg0, lw */
+    LOOP_FLASH,     /* waits for a word of the boot flash, cached */
 } LoopKind;
 
 static void emit_jr(SN0Image *p, unsigned int rs)
@@ -240,6 +243,15 @@ static void build_loop(SN0Image *p, LoopKind kind)
 {
     unsigned int at;
 
+    if (kind == LOOP_FLASH) {
+        sn0_emit_li64(p, R_T3, XKPHYS(FLASH_WORD));
+        at = p->pos;
+        sn0_emit_i(p, SN0_OPC_LD, R_T3, SN0_R_T1, 0);
+        emit_back(p, SN0_OPC_BEQ, SN0_R_T1, SN0_R_ZERO, at);
+        sn0_emit_i(p, SN0_OPC_SD, SN0_R_S1, SN0_R_T1, 0);
+        sn0_emit_park(p);
+        return;
+    }
     if (kind == LOOP_KX_CLEAR) {
         /* Move to the same page through kseg0, then drop KX. */
         sn0_emit_li(p, SN0_R_T9, KSEG0(LOOP + p->pos + 16));
@@ -402,6 +414,16 @@ static const IdleFamily families[] = {
       NULL },
 };
 
+static const IdleFamily *family(const char *name)
+{
+    for (size_t i = 0; i < ARRAY_SIZE(families); i++) {
+        if (!strcmp(families[i].name, name)) {
+            return &families[i];
+        }
+    }
+    g_assert_not_reached();
+}
+
 static char *temp_file(const void *data, size_t size)
 {
     char *path = NULL;
@@ -414,9 +436,9 @@ static char *temp_file(const void *data, size_t size)
 }
 
 /* @trace, if set, is a trace file for the events @events names. */
-static QTestState *start_family_peer(const IdleFamily *f, bool oneshot,
-                                     PeerKind peer, const char *events,
-                                     const char *trace)
+static QTestState *start_family_kind(const IdleFamily *f, LoopKind kind,
+                                     bool oneshot, PeerKind peer,
+                                     const char *events, const char *trace)
 {
     g_autofree SN0Image *rom = g_new0(SN0Image, 1);
     g_autofree SN0Image *loop = g_new0(SN0Image, 1);
@@ -431,7 +453,7 @@ static QTestState *start_family_peer(const IdleFamily *f, bool oneshot,
     QTestState *qts;
 
     build_rom(rom, peer != PEER_STORE, peer);
-    build_loop(loop, LOOP_IDLE);
+    build_loop(loop, kind);
     memcpy(img, rom->bytes, sizeof(rom->bytes));
     path = temp_file(img, f->rom_size);
     if (f->ip53) {
@@ -460,6 +482,13 @@ static QTestState *start_family_peer(const IdleFamily *f, bool oneshot,
     put_word32(qts, SWINT, 0);
     qtest_qmp_assert_success(qts, "{ 'execute': 'cont' }");
     return qts;
+}
+
+static QTestState *start_family_peer(const IdleFamily *f, bool oneshot,
+                                     PeerKind peer, const char *events,
+                                     const char *trace)
+{
+    return start_family_kind(f, LOOP_IDLE, oneshot, peer, events, trace);
 }
 
 static QTestState *start_family(const IdleFamily *f, bool oneshot)
@@ -976,6 +1005,43 @@ static void test_family_parks_and_wakes(const void *data)
     qtest_quit(qts);
 }
 
+/* A 32-bit kernel's wait (KX clear, kseg0, lw) parks on every family. */
+static void test_family_kx_clear_parks(const void *data)
+{
+    const IdleFamily *f = data;
+    QTestState *qts;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start_family_kind(f, LOOP_KX_CLEAR, false, PEER_STORE, NULL, NULL);
+    wait_counter(qts, "idle-detect-parks", 3);
+    wait_counter(qts, "idle-detect-wakes-interrupt", 2);
+    /* The tick goes on in kseg0, so only the loop's exit is checked. */
+    put_word32(qts, FLAG, 1);
+    wait_done(qts);
+    qtest_quit(qts);
+}
+
+/* A wait on flash answers from the device in either mode: never a park. */
+static void test_flash_wait_refuses(void)
+{
+    g_autofree char *why = NULL;
+    QTestState *qts;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start_family_kind(family("o2"), LOOP_FLASH, false, PEER_STORE, NULL,
+                            NULL);
+    wait_counter(qts, "idle-detect-arms", 3);
+    wait_ticks(qts, 20);
+    why = last_refusal(qts);
+    g_assert_cmpstr(why, ==, "device");
+    g_assert_cmpuint(counter(qts, "idle-detect-parks"), ==, 0);
+    qtest_quit(qts);
+}
+
 /* Every SGI MIPS machine type offers the setting. */
 static void test_every_machine_offers(void)
 {
@@ -1012,16 +1078,6 @@ static const IdleFamily hub_pair = {
     "origin200", "-M origin200,idle-detect=on -m 128M -cpu R10000 -smp 2 "
     "-bios %s", SN0_IMAGE_SIZE, NULL,
 };
-
-static const IdleFamily *family(const char *name)
-{
-    for (size_t i = 0; i < ARRAY_SIZE(families); i++) {
-        if (!strcmp(families[i].name, name)) {
-            return &families[i];
-        }
-    }
-    g_assert_not_reached();
-}
 
 /* CPU 0 parks; CPU 1 then makes the board accesses, which trace @event. */
 static void run_peer(const IdleFamily *f, PeerKind peer, const char *event,
@@ -1152,6 +1208,10 @@ int main(int argc, char **argv)
             "/sgi-idle-detect/%s/parks-and-wakes", families[i].name);
 
         qtest_add_data_func(name, &families[i], test_family_parks_and_wakes);
+        g_free(name);
+        name = g_strdup_printf("/sgi-idle-detect/%s/kx-clear-parks",
+                               families[i].name);
+        qtest_add_data_func(name, &families[i], test_family_kx_clear_parks);
     }
     qtest_add_func("/sgi-idle-detect/every-machine-offers",
                    test_every_machine_offers);
@@ -1173,6 +1233,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-idle-detect/kx-clear-parks", test_kx_clear_parks);
     qtest_add_func("/sgi-idle-detect/counting-loop-refuses",
                    test_counting_loop_refuses);
+    qtest_add_func("/sgi-idle-detect/flash-wait-refuses",
+                   test_flash_wait_refuses);
     qtest_add_func("/sgi-idle-detect/stop-ends-park", test_stop_ends_park);
     qtest_add_func("/sgi-idle-detect/reset-ends-park", test_reset_ends_park);
     qtest_add_func("/sgi-idle-detect/hub-disable-holds",
