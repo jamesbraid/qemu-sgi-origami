@@ -3,8 +3,8 @@
 /*
  * Baseline: d4755a0fc16 hw/mips/sgi/crime-texture.c, frozen; names and
  * includes changed, and base_texture_sample skips the footprint as the live
- * sampler does when one non-mipmap filter is set. The differential does not
- * check that skip independently.
+ * sampler does when one non-mipmap filter is set, and the footprint probes
+ * use a wider Q bound. The differential does not check either independently.
  */
 #include "qemu/osdep.h"
 #include "qemu/bswap.h"
@@ -337,14 +337,16 @@ static Int128 base_texture_product(int64_t a, int64_t b)
 }
 
 static bool base_texture_coordinates(const BaseTexture *t, int x, int y,
-                                       CrimeRational *coordinate)
+                                       CrimeRational *coordinate, bool probe)
 {
     int64_t extracted[3];
 
     for (unsigned i = 0; i < 3; i++) {
         Int128 value = int128_makes64(t->plane[i][0]);
-        int64_t lo = i == 2 ? INT32_MIN : INT64_MIN;
-        int64_t hi = i == 2 ? INT32_MAX : INT64_MAX;
+        int64_t lo = i == 2 ? (probe ? -(INT64_C(1) << 58) : INT32_MIN) :
+                              INT64_MIN;
+        int64_t hi = i == 2 ? (probe ? INT64_C(1) << 58 : INT32_MAX) :
+                              INT64_MAX;
 
         if (!t->point) {
             value = int128_add(value, base_texture_product(
@@ -800,7 +802,7 @@ static bool base_texture_footprint(const BaseTexture *t, int x, int y,
         return true;
     }
     for (unsigned axis = 0; axis < 2; axis++) {
-        if (!base_texture_coordinates(t, x + !axis, y + !!axis, next)) {
+        if (!base_texture_coordinates(t, x + !axis, y + !!axis, next, true)) {
             return false;
         }
         candidate = base_rational(0, 1);
@@ -890,7 +892,7 @@ bool base_texture_sample(BaseTexture *t, int x, int y, uint32_t *color)
                          (minimum == 2 || minimum == 4) ? 128 : 0;
 
     if (++t->fragments > CRIME_TEXTURE_MAX_FRAGMENTS ||
-        !base_texture_coordinates(t, x, y, coordinate)) {
+        !base_texture_coordinates(t, x, y, coordinate, false)) {
         return false;
     }
     /* As the live sampler: no footprint for one non-mipmap filter. */
@@ -957,7 +959,7 @@ int base_texture_test_setup_axis64(
 bool base_texture_test_coordinates(BaseTexture *t, int x, int y,
                                     CrimeRational *coordinate)
 {
-    return base_texture_coordinates(t, x, y, coordinate);
+    return base_texture_coordinates(t, x, y, coordinate, false);
 }
 
 bool base_texture_test_level(BaseTexture *t,

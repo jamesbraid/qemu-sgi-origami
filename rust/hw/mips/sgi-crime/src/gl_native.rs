@@ -2085,6 +2085,34 @@ mod tests {
     }
 
     #[test]
+    fn a_footprint_probe_may_leave_the_q_range_but_a_drawn_pixel_may_not() {
+        let sliver = [(64, 64), (70, 64), (64, 320)];
+        // Mipmapped minimum filter, so the footprint is read. Q starts below
+        // 2^31 and one pixel right it is above; or it climbs with each row.
+        for (dqdx, dqdy, drawn) in [(0x2000_0000, 0, true), (0, 0x2000_0000, false)] {
+            let mut rig = triangle_rig(sliver);
+
+            rig.texture[93 / 4] = 0x800a << 32;
+            rig.set(&[
+                (DRAWMODE, DRAW | 1 << 15),
+                (TEXTURE_MODE, 0x2a_802b | 3 << 7 | 1 << 6),
+                (TEXTURE_FORMAT, 0xaa00_000f_000f),
+                (TEXTURE_S, (1 << 43) + 0x800),
+                (TEXTURE_T, (1 << 43) + 0x800),
+                (TEXTURE_Q, 0x7000_0000),
+                (0x158 / 4, dqdx),
+                (0x15c / 4, dqdy),
+            ]);
+            if drawn {
+                rig.ok();
+                assert!(!rig.stored().is_empty());
+            } else {
+                assert_eq!(rig.run(), StopDump(BAD_TEXTURE_SAMPLE));
+            }
+        }
+    }
+
+    #[test]
     fn texture_state_outside_the_model_is_refused_before_any_call() {
         let mut rig = textured(0x2371_b9d5);
 

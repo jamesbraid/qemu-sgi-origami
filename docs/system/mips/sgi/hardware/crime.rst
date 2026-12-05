@@ -1809,6 +1809,19 @@ Stencil, blend and the other states
   a pixel wide and 325 rows tall. The model draws it. Those are the words the
   guest wrote, not a rated source. Discriminating test: draw that sliver on a
   real O2 and read the framebuffer back, which settles the zero-Q rule.
+- A drawn pixel's Q must fit the 32-bit register, as before. The one-pixel
+  probes the model reads for the footprint may leave the triangle, so they
+  may leave that range: the plane is linear and the probe is the model's own
+  finite difference, an *approximation*, bounded only to keep the combined
+  numerator in 64 bits. A Q of zero at a probe still refuses where the level
+  of detail decides. The specification gives Q as signed 18.12 (PDF p. 168,
+  table 7-3), while the words below step Q by 2^29 raw units a pixel, a wider
+  range than the label allows. What a stepper does past 32 bits is *unknown*,
+  and no drawn pixel needs it. A model run of Quake GL (the SGI build) wrote a
+  textured sliver whose Q, 0.40 of that unit at its bottom vertex, rose by 1.0 per pixel in x and fell by 0.07 per
+  row; one pixel right of a drawn pixel the plane passed 2^31. The register
+  words of that run were read back from the paused model, so they are what that
+  guest wrote and not a rated source.
 - The remaining refusals are values the stock software was not seen to
   write. Each audit found the stores to the register by its offset in the
   OpenGL library builds, the X server module and the kernel's CRIME code, so
