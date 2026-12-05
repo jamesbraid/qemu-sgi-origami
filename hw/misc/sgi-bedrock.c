@@ -198,6 +198,15 @@ static CPUState *bedrock_hold_cpu(SGIBedrockState *s, unsigned int physical)
     return s->hold_cpu[physical];
 }
 
+/* Out of line, so the running case keeps its code and its frame. */
+static bool G_GNUC_NO_INLINE bedrock_halted_running(SGIBedrockState *s,
+                                                    unsigned int physical,
+                                                    CPUState *cs)
+{
+    return ((s->park_mask & (1U << physical)) || sgi_cpu_idle_parked(cs)) &&
+           cpu_can_run(cs);
+}
+
 /*
  * Populated and actually able to run -- see "Running" in the overview
  * above for why this does not also check the PI cpu-enable register. A
@@ -213,8 +222,10 @@ static bool bedrock_hold_slot_running(SGIBedrockState *s,
         return false;
     }
     cs = bedrock_hold_cpu(s, physical);
-    return cs && (!cs->halted || (s->park_mask & (1U << physical)) ||
-                  sgi_cpu_idle_parked(cs)) && cpu_can_run(cs);
+    if (cs && cs->halted) {
+        return bedrock_halted_running(s, physical, cs);
+    }
+    return cs && cpu_can_run(cs);
 }
 
 /* Whether a hold is worth taking at all: this node has someone to wait on. */
