@@ -1845,6 +1845,73 @@ static void test_local_table_write_derives_only_its_destination(void)
     qtest_quit(qts);
 }
 
+/* Rebuilds of the address-space maps in @log: each renders every root once. */
+static unsigned int map_rebuilds(const char *log)
+{
+    g_autoptr(GHashTable) roots = g_hash_table_new_full(g_str_hash,
+                                                        g_str_equal,
+                                                        g_free, NULL);
+    g_auto(GStrv) lines = g_strsplit(log, "\n", -1);
+    unsigned int most = 0;
+
+    for (unsigned int i = 0; lines[i]; i++) {
+        const char *root = strstr(lines[i], "flatview_new");
+        unsigned int count;
+
+        root = root ? strstr(root, "(root ") : NULL;
+        if (!root) {
+            continue;
+        }
+        count = GPOINTER_TO_UINT(g_hash_table_lookup(roots, root)) + 1;
+        g_hash_table_insert(roots, g_strdup(root), GUINT_TO_POINTER(count));
+        most = MAX(most, count);
+    }
+    return most;
+}
+
+/*
+ * One renumbering is one rebuild: claims and routes move in a single commit.
+ * Node 5 reaches node 1, then loses it at 9.
+ */
+static void test_renumbering_rebuilds_the_map_once(void)
+{
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    g_autofree char *log = NULL;
+    g_autofree char *found = NULL;
+    QTestState *qts;
+    const char *move;
+    int fd;
+
+    fd = g_file_open_tmp("sn1-cross-node-renumber-XXXXXX.log", &log, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    qts = qtest_initf(ORIGIN3800_ARGS " -bios %s -d trace:flatview_new,"
+                      "trace:sgi_bedrock_lb_node_number -D %s", quoted, log);
+    for (unsigned int node = 0; node < 8; node++) {
+        bte_cpu_writeq(qts, node * 4, BEDROCK_LOCAL + MD_MEMORY_CONFIG,
+                       MD_BANK0_512MB);
+    }
+    bte_cpu_writeq(qts, 4, ROUTED_PROBE, WORD1);
+    for (unsigned int node = 1; node < 8; node++) {
+        bte_cpu_writeq(qts, node * 4, BEDROCK_LOCAL + LB_REVISION,
+                       (uint64_t)node << REVISION_NODE_SHIFT);
+    }
+    bte_cpu_writeq(qts, 20, BEDROCK_LOCAL + NI_LOCAL_ROUTE(1), 4);
+    cpu_vector_write(qts, 20, 0, ROUTER_LOCAL_TABLE(3, 1), 4);
+    g_assert_cmphex(cpu_read_ok(qts, 20, NODE(1) + ROUTED_PROBE), ==, WORD1);
+
+    bte_cpu_writeq(qts, 4, BEDROCK_LOCAL + LB_REVISION,
+                   UINT64_C(9) << REVISION_NODE_SHIFT);
+    assert_unreachable(qts, 20, NODE(1) + ROUTED_PROBE);
+
+    g_assert_true(g_file_get_contents(log, &found, NULL, NULL));
+    move = strstr(found, "node number 1 -> 9");
+    g_assert_nonnull(move);
+    g_assert_cmpuint(map_rebuilds(move), ==, 1);
+    qtest_quit(qts);
+    g_assert_cmpint(unlink(log), ==, 0);
+}
+
 /* A vector read from processor cpu's own node along route. */
 static uint64_t cpu_vector_read(QTestState *qts, unsigned int cpu,
                                 uint64_t route, uint64_t offset)
@@ -5231,6 +5298,9 @@ int main(int argc, char **argv)
     qtest_add_func("sn1/cross-node/origin3800-high-bandwidth/"
                    "local-table-write-derives-only-its-destination",
                    test_local_table_write_derives_only_its_destination);
+    qtest_add_func("sn1/cross-node/origin3800-high-bandwidth/"
+                   "renumbering-rebuilds-the-map-once",
+                   test_renumbering_rebuilds_the_map_once);
     qtest_add_data_func("sn1/cross-node/routers-reset-unprogrammed/one",
                         &(const RouterResetCase){ ORIGIN3400_ARGS, 1, { 0 } },
                         test_routers_reset_unprogrammed);

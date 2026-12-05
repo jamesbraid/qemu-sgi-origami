@@ -374,11 +374,14 @@ static void sn1_node_number_changed(Notifier *notifier, void *data)
 {
     SN1NodeState *node = container_of(notifier, SN1NodeState, node_notifier);
 
+    /* A commit rebuilds every processor's map: move all of it in one. */
+    memory_region_transaction_begin();
     sn1_node_set_requester_ids(node);
     sn1_node_update_claims(node);
     sn1_memory_mappings_refresh(node->memory_mappings, NULL);
     /* Whether this node is 0 decides its processors' reset memory. */
     sn1_reset_local_unmap(node);
+    memory_region_transaction_commit();
 }
 
 /*
