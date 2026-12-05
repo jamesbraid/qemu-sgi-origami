@@ -495,7 +495,7 @@ fn admit<P: RamPort>(
             read_ram::<P>,
             std::ptr::null_mut(),
         )
-        .ok_or(Refused::Stop(BAD_TEXTURE))?;
+        .ok_or(Refused::Dump(BAD_TEXTURE))?;
         Some(Box::new(texture))
     } else {
         None
@@ -632,7 +632,7 @@ fn plan_pixels<P: RamPort>(
             if let Some(texture) = a.texture.as_mut() {
                 texture.bind(std::ptr::from_mut(port).cast::<c_void>());
                 if !texture.sample(x, y, &mut color) {
-                    return Err(Refused::Stop(BAD_TEXTURE_SAMPLE));
+                    return Err(Refused::Dump(BAD_TEXTURE_SAMPLE));
                 }
             }
             // A triangle's alpha test sees its own, textured colour.
@@ -2077,7 +2077,7 @@ mod tests {
             } else {
                 assert_eq!(
                     rig.run(),
-                    Stop(BAD_TEXTURE_SAMPLE),
+                    StopDump(BAD_TEXTURE_SAMPLE),
                     "{minimum}{magnification}"
                 );
             }
@@ -2089,14 +2089,14 @@ mod tests {
         let mut rig = textured(0x2371_b9d5);
 
         rig.set(&[(TEXTURE_MODE, 0)]);
-        rig.refused_with(Stop(BAD_TEXTURE));
+        rig.refused_with(StopDump(BAD_TEXTURE));
         // The checks before it still come first, and those after it do not.
         rig.set(&[(PRIMITIVE, 2 << 24 | 1 << 20)]);
         rig.refused_with(StopDump(UNSUPPORTED_PRIMITIVE));
         rig = textured(0x2371_b9d5);
 
         rig.set(&[(TEXTURE_MODE, 0)]);
-        assert_eq!(rig.run_from(Some(AA_START[0])), Stop(BAD_TEXTURE));
+        assert_eq!(rig.run_from(Some(AA_START[0])), StopDump(BAD_TEXTURE));
     }
 
     #[test]
@@ -2104,18 +2104,18 @@ mod tests {
         let mut rig = textured(0x2371_b9d5);
 
         rig.board.fail_read_at = Some(0);
-        assert_eq!(rig.run(), Stop(BAD_TEXTURE_SAMPLE));
+        assert_eq!(rig.run(), StopDump(BAD_TEXTURE_SAMPLE));
         assert!(rig.board.writes.is_empty());
 
         // An unmapped texture page fails the same way without a read.
         rig = textured(0x2371_b9d5);
         rig.texture[93 / 4] = 0;
-        assert_eq!(rig.run(), Stop(BAD_TEXTURE_SAMPLE));
+        assert_eq!(rig.run(), StopDump(BAD_TEXTURE_SAMPLE));
         assert_eq!(rig.board.reads, 0);
 
         rig = textured(0x2371_b9d5);
         rig.board.fail_resolve_at = Some(0);
-        assert_eq!(rig.run(), Stop(BAD_TEXTURE_SAMPLE));
+        assert_eq!(rig.run(), StopDump(BAD_TEXTURE_SAMPLE));
     }
 
     #[test]

@@ -102,9 +102,16 @@ static void compare(Pair *p)
     g_assert_cmpint(a->result, ==, b->result);
     g_assert_cmpstr(a->ref.reason, ==, b->ref.reason);
     if (a->ref.reason) {
-        g_assert_cmpint(a->ref.dump, ==, b->ref.dump);
+        /* Only the live engine dumps the state of a texture refusal. */
+        bool live_dump = a->ref.dump && !b->ref.dump &&
+            (!strcmp(a->ref.reason, "invalid texture sample") ||
+             !strcmp(a->ref.reason, "unsupported texture state"));
+
+        if (!live_dump) {
+            g_assert_cmpint(a->ref.dump, ==, b->ref.dump);
+        }
         g_assert_cmphex(a->ref.offset, ==, b->ref.offset);
-        if (a->ref.dump) {
+        if (a->ref.dump && !live_dump) {
             g_assert_cmphex(a->ref.value, ==, b->ref.value);
             g_assert_cmpuint(a->ref.size, ==, b->ref.size);
             g_assert(!memcmp(a->ref.params, b->ref.params,
