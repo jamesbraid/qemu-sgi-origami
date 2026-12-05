@@ -43,6 +43,14 @@ typedef struct IdleInput {
     ram_addr_t offset;
 } IdleInput;
 
+/* One park's words: built off the lock, read by the poller under RCU. */
+typedef struct IdleSet {
+    struct rcu_head rcu;
+    uint64_t gen;
+    unsigned int n;
+    IdleInput in[];
+} IdleSet;
+
 struct MIPSIdle {
     MIPSCPU *cpu;
     IdleDetectEngine *engine;
@@ -56,6 +64,7 @@ struct MIPSIdle {
     bool armed;
     bool hit;
     unsigned int reproves;
+    unsigned int park_n;
     uint64_t anchor;
 
     /* Under idle.lock; parked is also read without it. */
@@ -63,8 +72,7 @@ struct MIPSIdle {
     bool wake_queued;
     uint64_t gen;
     uint64_t park_pc;
-    unsigned int n;
-    IdleInput inputs[IDLE_MAX_INPUTS];
+    IdleSet *set;           /* RCU */
 
     /* Read-only QOM counters. */
     uint64_t arms;
@@ -90,9 +98,10 @@ static struct {
     QemuThread thread;
     GPtrArray *all;
     unsigned int parked;
-    bool dirty;
+    unsigned int epoch;     /* bumped when any park's words change */
     IdleWatch *watch;
     size_t nwatch;
+    size_t nwatch_cap;
 } idle;
 
 static uint64_t idle_lanes(uint8_t mask)
@@ -253,6 +262,18 @@ static void idle_disarm(MIPSIdle *s)
     s->armed = false;
 }
 
+/* The poller stops reading this park's words; the caller holds idle.lock. */
+static void idle_set_drop_locked(MIPSIdle *s)
+{
+    IdleSet *old = s->set;
+
+    if (old) {
+        qatomic_rcu_set(&s->set, NULL);
+        g_free_rcu(old, rcu);
+    }
+    idle.epoch++;
+}
+
 /* End a park; the caller holds idle.lock. */
 static bool idle_unpark_locked(MIPSIdle *s)
 {
@@ -260,10 +281,9 @@ static bool idle_unpark_locked(MIPSIdle *s)
         return false;
     }
     qatomic_set(&s->parked, false);
-    s->gen++;
-    s->n = 0;
+    qatomic_set(&s->gen, s->gen + 1);
+    idle_set_drop_locked(s);
     idle.parked--;
-    idle.dirty = true;
     return true;
 }
 
@@ -319,41 +339,49 @@ static bool idle_park(MIPSIdle *s)
     const IdleDetectInput *in;
     size_t n = idle_detect_park_inputs(s->engine, &in);
     uint32_t map_gen = qatomic_read(&s->map_gen);
+    IdleSet *set;
     bool ok = true;
 
     if (!n || n > IDLE_MAX_INPUTS) {
         return false;
     }
+    set = g_malloc(sizeof(*set) + n * sizeof(set->in[0]));
+    set->n = n;
     for (size_t i = 0; i < n; i++) {
         uint8_t *host = idle_ram(s, in[i].word);
 
         if (!host) {
+            g_free(set);
             return false;
         }
-        s->inputs[i].in = in[i];
-        s->inputs[i].block = qemu_ram_block_from_host(host, false,
-                                                      &s->inputs[i].offset);
+        set->in[i].in = in[i];
+        set->in[i].block = qemu_ram_block_from_host(host, false,
+                                                    &set->in[i].offset);
     }
-    WITH_QEMU_LOCK_GUARD(&idle.lock) {
-        s->n = n;
-        s->gen++;
-        s->park_pc = s->cpu->env.active_tc.PC;
-        s->wake_queued = false;
-        qatomic_set(&s->parked, true);
-        idle.parked++;
-        idle.dirty = true;
-        qemu_cond_signal(&idle.cond);
-    }
-    /* The recheck's loads must not pass the publication (store-load). */
-    smp_mb();
+    /* Our set may be dropped by a wake the moment it is published. */
+    WITH_RCU_READ_LOCK_GUARD() {
+        WITH_QEMU_LOCK_GUARD(&idle.lock) {
+            qatomic_set(&s->gen, s->gen + 1);
+            set->gen = s->gen;
+            s->park_pc = s->cpu->env.active_tc.PC;
+            s->wake_queued = false;
+            qatomic_rcu_set(&s->set, set);
+            qatomic_set(&s->parked, true);
+            idle.parked++;
+            idle.epoch++;
+            qemu_cond_signal(&idle.cond);
+        }
+        /* The recheck's loads must not pass the publication (store-load). */
+        smp_mb();
 
-    for (size_t i = 0; i < n && ok; i++) {
-        const IdleInput *w = &s->inputs[i];
+        for (size_t i = 0; i < n && ok; i++) {
+            const IdleInput *w = &set->in[i];
+            const void *host = ramblock_ptr(w->block, w->offset);
 
-        ok = !idle_detect_input_differs(&w->in,
-                                        idle_load(ramblock_ptr(w->block,
-                                                               w->offset)));
+            ok = !idle_detect_input_differs(&w->in, idle_load(host));
+        }
     }
+    s->park_n = n;
     /* A kick alone (exit_request) is no reason: the halt leaves the loop. */
     if (!ok || qatomic_read(&s->map_gen) != map_gen || cpu_has_work(cs) ||
         !cpu_work_list_empty(cs) || cs->stop ||
@@ -427,7 +455,7 @@ void mips_idle_detect_breakpoint(MIPSCPU *cpu)
     idle_disarm(s);
     if (r == IDLE_DETECT_PARK && idle_park(s)) {
         s->parks++;
-        trace_mips_idle_detect_park(cs->cpu_index, s->anchor, s->n);
+        trace_mips_idle_detect_park(cs->cpu_index, s->anchor, s->park_n);
         cs->halted = 1;
         cs->exception_index = EXCP_HLT;
     } else if (r == IDLE_DETECT_PARK && s->reproves++ < IDLE_REPROVES) {
@@ -473,33 +501,32 @@ static int idle_watch_cmp(const void *a, const void *b)
     return x->host < y->host ? -1 : x->host > y->host;
 }
 
-/* Rebuild the poller's table, sorted so a word shared by parks loads once. */
-static void idle_rebuild_locked(void)
+/* Rebuild the poller's table, sorted so parks sharing a word load it once. */
+static void idle_rebuild(void)
 {
     size_t n = 0;
 
     for (guint i = 0; i < idle.all->len; i++) {
-        n += ((MIPSIdle *)g_ptr_array_index(idle.all, i))->n;
-    }
-    idle.watch = g_renew(IdleWatch, idle.watch, n);
-    idle.nwatch = 0;
-    for (guint i = 0; i < idle.all->len; i++) {
         MIPSIdle *s = g_ptr_array_index(idle.all, i);
+        IdleSet *set = qatomic_rcu_read(&s->set);
 
-        for (unsigned int j = 0; j < s->n; j++) {
-            const IdleInput *w = &s->inputs[j];
-
-            idle.watch[idle.nwatch++] = (IdleWatch) {
-                .host = ramblock_ptr(w->block, w->offset),
-                .img = w->in.img,
-                .lanes = idle_lanes(w->in.mask),
+        for (unsigned int j = 0; set && j < set->n; j++) {
+            if (idle.nwatch_cap <= n) {
+                idle.nwatch_cap = MAX(64, idle.nwatch_cap * 2);
+                idle.watch = g_renew(IdleWatch, idle.watch,
+                                     idle.nwatch_cap);
+            }
+            idle.watch[n++] = (IdleWatch) {
+                .host = ramblock_ptr(set->in[j].block, set->in[j].offset),
+                .img = set->in[j].in.img,
+                .lanes = idle_lanes(set->in[j].in.mask),
                 .s = s,
-                .gen = s->gen,
+                .gen = set->gen,
             };
         }
     }
-    qsort(idle.watch, idle.nwatch, sizeof(*idle.watch), idle_watch_cmp);
-    idle.dirty = false;
+    idle.nwatch = n;
+    qsort(idle.watch, n, sizeof(*idle.watch), idle_watch_cmp);
 }
 
 static bool idle_any_running(void)
@@ -517,22 +544,31 @@ static bool idle_any_running(void)
 static void *idle_poller(void *opaque)
 {
     g_autoptr(GArray) wakes = g_array_new(false, false, sizeof(IdleWatch));
+    unsigned int built = 0;
 
     rcu_register_thread();
     for (;;) {
+        unsigned int epoch;
         bool running;
 
         qemu_mutex_lock(&idle.lock);
         while (!idle.parked) {
             qemu_cond_wait(&idle.cond, &idle.lock);
         }
-        if (idle.dirty) {
-            idle_rebuild_locked();
-        }
+        qemu_mutex_unlock(&idle.lock);
+
         WITH_RCU_READ_LOCK_GUARD() {
             const uint64_t *last = NULL;
             uint64_t now = 0;
 
+            /* In the section: a table at this epoch has no freed block. */
+            WITH_QEMU_LOCK_GUARD(&idle.lock) {
+                epoch = idle.epoch;
+            }
+            if (epoch != built) {
+                idle_rebuild();
+                built = epoch;
+            }
             for (size_t i = 0; i < idle.nwatch; i++) {
                 IdleWatch *w = &idle.watch[i];
 
@@ -540,16 +576,29 @@ static void *idle_poller(void *opaque)
                     last = w->host;
                     now = idle_load(last);
                 }
-                if (((now ^ w->img) & w->lanes) && w->s->gen == w->gen &&
-                    idle_want_wake_locked(w->s, &w->gen)) {
-                    w->s->wakes_store++;
+                if (((now ^ w->img) & w->lanes) &&
+                    qatomic_read(&w->s->gen) == w->gen) {
                     g_array_append_val(wakes, *w);
                 }
             }
         }
         running = idle_any_running();
-        qemu_mutex_unlock(&idle.lock);
 
+        /* The table may be a park behind: each wake checks its own. */
+        WITH_QEMU_LOCK_GUARD(&idle.lock) {
+            guint kept = 0;
+
+            for (guint i = 0; i < wakes->len; i++) {
+                IdleWatch *w = &g_array_index(wakes, IdleWatch, i);
+
+                if (w->s->gen == w->gen &&
+                    idle_want_wake_locked(w->s, &w->gen)) {
+                    w->s->wakes_store++;
+                    g_array_index(wakes, IdleWatch, kept++) = *w;
+                }
+            }
+            g_array_set_size(wakes, kept);
+        }
         if (wakes->len) {
             /* Under the BQL, so the vCPU cannot miss halt_cond's broadcast. */
             bql_lock();
@@ -586,8 +635,7 @@ static void idle_map_commit(MemoryListener *l)
     qatomic_inc(&s->map_gen);
     WITH_QEMU_LOCK_GUARD(&idle.lock) {
         wake = idle_want_wake_locked(s, &gen);
-        s->n = 0;
-        idle.dirty = true;
+        idle_set_drop_locked(s);
     }
     if (wake) {
         async_run_on_cpu(CPU(s->cpu), idle_wake_work,

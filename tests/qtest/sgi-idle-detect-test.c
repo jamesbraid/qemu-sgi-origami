@@ -36,6 +36,9 @@
 #define LOCK            0x00801200u
 #define COUNTER         0x00801300u
 #define LOOP            0x00802000u
+/* The words the wide loop reads, all zero until a store. */
+#define WIDE            0x00810000u
+#define WIDE_WORDS      256
 /* A zero word in the boot flash (the O2's image is zero past its code). */
 #define FLASH_WORD      0x1fc01f00u
 #define XKPHYS(pa)      (UINT64_C(0xa800000000000000) | (pa))
@@ -67,6 +70,7 @@
 
 /* What CPU 1 does once GO is set. */
 typedef enum {
+    PEER_NONE,      /* every CPU runs the loop; none stores */
     PEER_STORE,     /* store FLAG, cached */
     PEER_HUB,       /* post a Hub real-time compare value, then take it back */
     PEER_BEDROCK,   /* write the Bedrock reset-barrier scratch twice */
@@ -80,6 +84,7 @@ typedef enum {
     LOOP_COUNTER,   /* bumps a counter word it never reads otherwise */
     LOOP_STATUS,    /* turns IE off around the wait, as local_irq_save does */
     LOOP_KX_CLEAR,  /* the wait of a 32-bit kernel: KX clear, kseg0, lw */
+    LOOP_WIDE,      /* reads WIDE_WORDS words per pass, straight-line */
     LOOP_FLASH,     /* waits for a word of the boot flash, cached */
 } LoopKind;
 
@@ -193,7 +198,8 @@ static void build_rom(SN0Image *p, bool numbered, PeerKind peer)
     sn0_emit_li64(p, SN0_R_S0, XKPHYS(FLAG));
     sn0_emit_li64(p, SN0_R_S1, XKPHYS(DONE));
     sn0_emit_li(p, R_S3, SN0_KSEG1(FLAG));
-    cpu1 = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_T2, SN0_R_ZERO);
+    cpu1 = peer == PEER_NONE ? 0 :
+           sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_T2, SN0_R_ZERO);
 
     sn0_emit_li(p, SN0_R_T0, SN0_KSEG1(SWINT));
     sn0_emit_i(p, SN0_OPC_LW, SN0_R_T0, SN0_R_T0, 0);
@@ -211,7 +217,9 @@ static void build_rom(SN0Image *p, bool numbered, PeerKind peer)
     emit_jr(p, SN0_R_T9);
 
     /* CPU 1: once GO is set, wait a while, then store FLAG cached. */
-    sn0_patch_branch(p, cpu1, p->pos);
+    if (peer != PEER_NONE) {
+        sn0_patch_branch(p, cpu1, p->pos);
+    }
     sn0_emit_li(p, SN0_R_T0, SN0_KSEG1(GO));
     wait = p->pos;
     sn0_emit_i(p, SN0_OPC_LW, SN0_R_T0, SN0_R_T1, 0);
@@ -252,6 +260,21 @@ static void build_loop(SN0Image *p, LoopKind kind)
         sn0_emit_park(p);
         return;
     }
+    if (kind == LOOP_WIDE) {
+        /* No branch back to a moving state: every pass reads the same words. */
+        sn0_emit_li64(p, R_T3, XKPHYS(WIDE));
+        at = p->pos;
+        sn0_emit_or(p, R_T4, SN0_R_ZERO, SN0_R_ZERO);
+        for (unsigned int i = 0; i < WIDE_WORDS; i++) {
+            sn0_emit_i(p, SN0_OPC_LD, R_T3, SN0_R_T1, i * 8);
+            sn0_emit_or(p, R_T4, R_T4, SN0_R_T1);
+        }
+        emit_back(p, SN0_OPC_BEQ, R_T4, SN0_R_ZERO, at);
+        sn0_emit_i(p, SN0_OPC_SD, SN0_R_S1, R_T4, 0);
+        sn0_emit_park(p);
+        return;
+    }
+
     if (kind == LOOP_KX_CLEAR) {
         /* Move to the same page through kseg0, then drop KX. */
         sn0_emit_li(p, SN0_R_T9, KSEG0(LOOP + p->pos + 16));
@@ -341,15 +364,15 @@ static uint32_t get_word32(QTestState *qts, uint64_t pa)
     return ldl_be_p(b);
 }
 
-static QTestState *start(const char *machine, LoopKind kind,
-                         unsigned int mode, bool swint)
+static QTestState *start_peer(const char *machine, LoopKind kind,
+                              unsigned int mode, bool swint, PeerKind peer)
 {
     g_autofree SN0Image *rom = g_new0(SN0Image, 1);
     g_autofree SN0Image *loop = g_new0(SN0Image, 1);
     g_autofree char *path = NULL;
     QTestState *qts;
 
-    build_rom(rom, true, PEER_STORE);
+    build_rom(rom, true, peer);
     build_loop(loop, kind);
     path = sn0_image_write(rom, "sgi-idle-detect");
     qts = qtest_initf("-M %s " MACHINE_ARGS " -bios %s", machine, path);
@@ -359,6 +382,12 @@ static QTestState *start(const char *machine, LoopKind kind,
     put_word32(qts, SWINT, swint);
     qtest_qmp_assert_success(qts, "{ 'execute': 'cont' }");
     return qts;
+}
+
+static QTestState *start(const char *machine, LoopKind kind,
+                         unsigned int mode, bool swint)
+{
+    return start_peer(machine, kind, mode, swint, PEER_STORE);
 }
 
 /* A family other than the Origin 200's: how to boot the image on one CPU. */
@@ -515,9 +544,10 @@ static char *cpu_path(QTestState *qts, unsigned int cpu)
     return path;
 }
 
-static uint64_t counter(QTestState *qts, const char *name)
+static uint64_t counter_cpu(QTestState *qts, unsigned int cpu,
+                            const char *name)
 {
-    g_autofree char *path = cpu_path(qts, 0);
+    g_autofree char *path = cpu_path(qts, cpu);
     QDict *resp = qtest_qmp(qts, "{ 'execute': 'qom-get', 'arguments': "
                             "{ 'path': %s, 'property': %s } }", path, name);
     uint64_t v;
@@ -528,11 +558,21 @@ static uint64_t counter(QTestState *qts, const char *name)
     return v;
 }
 
-static bool parked(QTestState *qts)
+static uint64_t counter(QTestState *qts, const char *name)
 {
-    g_autofree char *path = cpu_path(qts, 0);
+    return counter_cpu(qts, 0, name);
+}
+
+static bool parked_cpu(QTestState *qts, unsigned int cpu)
+{
+    g_autofree char *path = cpu_path(qts, cpu);
 
     return qtest_qom_get_bool(qts, path, "idle-detect-parked");
+}
+
+static bool parked(QTestState *qts)
+{
+    return parked_cpu(qts, 0);
 }
 
 static char *last_refusal(QTestState *qts)
@@ -960,6 +1000,51 @@ static void test_debug_breakpoint_wins(void)
     qtest_quit(qts);
 }
 
+/* Two processors park on one word; a store ends both parks. */
+static void test_shared_word_wakes_both(void)
+{
+    QTestState *qts;
+    SgiWait w;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start_peer("origin200,idle-detect=on -smp 2", LOOP_IDLE, true, false,
+                     PEER_NONE);
+    sgi_wait_start(&w, "both processors parked");
+    while (!parked_cpu(qts, 0) || !parked_cpu(qts, 1)) {
+        sgi_wait_pause(&w, 1000);
+    }
+    put_word(qts, FLAG, 1);
+    wait_done(qts);
+    for (unsigned int cpu = 0; cpu < 2; cpu++) {
+        sgi_wait_start(&w, "CPU %u unparked", cpu);
+        while (parked_cpu(qts, cpu)) {
+            sgi_wait_pause(&w, 1000);
+        }
+        g_assert_cmpuint(counter_cpu(qts, cpu, "idle-detect-wakes-store"),
+                         >=, 1);
+    }
+    qtest_quit(qts);
+}
+
+/* A park on many words ends when the last of them changes. */
+static void test_wide_loop_parks_and_wakes(void)
+{
+    QTestState *qts;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_WIDE, true, false);
+    wait_parked(qts);
+    put_word(qts, WIDE + (WIDE_WORDS - 1) * 8, 1);
+    wait_done(qts);
+    g_assert_cmpuint(get_word(qts, DONE), !=, 0);
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-store"), >=, 1);
+    qtest_quit(qts);
+}
+
 /* Off by default: no counters exist, and the guest runs as before. */
 static void test_off_adds_nothing(void)
 {
@@ -1233,6 +1318,10 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-idle-detect/kx-clear-parks", test_kx_clear_parks);
     qtest_add_func("/sgi-idle-detect/counting-loop-refuses",
                    test_counting_loop_refuses);
+    qtest_add_func("/sgi-idle-detect/shared-word-wakes-both",
+                   test_shared_word_wakes_both);
+    qtest_add_func("/sgi-idle-detect/wide-loop-parks-and-wakes",
+                   test_wide_loop_parks_and_wakes);
     qtest_add_func("/sgi-idle-detect/flash-wait-refuses",
                    test_flash_wait_refuses);
     qtest_add_func("/sgi-idle-detect/stop-ends-park", test_stop_ends_park);
