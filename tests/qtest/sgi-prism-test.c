@@ -34,6 +34,11 @@
 #define TIO_NODE_ID 0x90060e80ULL
 #define TIO_L1_LINK 0x90038000ULL
 #define TIO_REVISION 2
+/* The TIOCA on corelet 2: its type 0 configuration window and I/O windows. */
+#define TIOCA_BASE (((uint64_t)TIO_NASID << NASID_SHIFT) + (2ULL << 28))
+#define PIPE_CFG(fn, reg) (TIOCA_BASE + 0x1010000 + ((fn) << 8) + (reg))
+#define TIOCA_IO 0x3000000ULL
+#define TIOCA_LEGACY 0x8000000ULL
 #define FLASH_OFFSET 0x7ff800000ULL
 #define FLASH_SIZE (8 * MiB)
 #define FLASH_IMAGE 0x200000
@@ -304,6 +309,68 @@ static void test_tio_on_the_cable(void)
     qtest_quit(qts);
 }
 
+static void start_with_pipe(QTestState **qts)
+{
+    *qts = prism_start('l', "-machine graphics-pipe=on");
+    number_xg2n(*qts);
+    number_tio(*qts);
+}
+
+/* graphics-pipe=on fits the R350 pipe as device 0 of the TIOCA's bus. */
+static void test_graphics_pipe(void)
+{
+    QTestState *qts;
+    unsigned cap;
+
+    if (!qtest_has_device("ati-r300")) {
+        g_test_skip("ati-r300 is not in this build (it needs HAVE_SGI_GPU)");
+        return;
+    }
+    start_with_pipe(&qts);
+    /* Function 0: 1002:4e4b, class 0x030000, multifunction. */
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, 0)), ==, 0x4e4b1002);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, 8)) >> 8, ==, 0x030000);
+    g_assert_cmphex((qtest_readl(qts, PIPE_CFG(0, 0xc)) >> 16) & 0xff, ==,
+                    0x80);
+    /* Function 1: 1002:4e6b, display class, no BAR. */
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(1, 0)), ==, 0x4e6b1002);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(1, 8)) >> 8, ==, 0x038000);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(2, 0)), ==, 0xffffffff);
+    /* The capability the PROM looks for: ID 2, status bits 3 and 1 set. */
+    g_assert_cmphex(qtest_readw(qts, PIPE_CFG(0, 6)) & 0x10, ==, 0x10);
+    cap = qtest_readl(qts, PIPE_CFG(0, 0x34)) & 0xff;
+    g_assert_cmphex(qtest_readw(qts, PIPE_CFG(0, cap)) & 0xff, ==, 2);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, cap + 4)) & 0xa, ==, 0xa);
+    qtest_writel(qts, PIPE_CFG(0, cap + 8), 0x7d006322);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, cap + 8)), ==, 0x7d006322);
+    /* BAR 0 sizes as 128 MiB, prefetchable. */
+    qtest_writel(qts, PIPE_CFG(0, 0x10), 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, 0x10)), ==, 0xf8000008);
+    /* With decode on, colour text mode answers at 0x3d4 and 0xb8000. */
+    qtest_writew(qts, PIPE_CFG(0, 4), 7);
+    qtest_writeb(qts, TIOCA_BASE + TIOCA_IO + 0x3d4, 0x0e);
+    qtest_writeb(qts, TIOCA_BASE + TIOCA_IO + 0x3d5, 0x12);
+    qtest_writeb(qts, TIOCA_BASE + TIOCA_IO + 0x3d4, 0x0e);
+    g_assert_cmphex(qtest_readb(qts, TIOCA_BASE + TIOCA_IO + 0x3d5), ==, 0x12);
+    qtest_writew(qts, TIOCA_BASE + TIOCA_LEGACY + 0xb8000, 0x0741);
+    g_assert_cmphex(qtest_readw(qts, TIOCA_BASE + TIOCA_LEGACY + 0xb8000), ==,
+                    0x0741);
+    assert_running(qts);
+    qtest_quit(qts);
+}
+
+/* Without the flag the bus is empty, as it was. */
+static void test_no_pipe_by_default(void)
+{
+    QTestState *qts = prism_start('l', NULL);
+
+    number_xg2n(qts);
+    number_tio(qts);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, 0)), ==, 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(1, 0)), ==, 0xffffffff);
+    qtest_quit(qts);
+}
+
 /* A request on the TIO's word link reaches the XG2N's L1 and is answered. */
 static void test_tio_l1_link(void)
 {
@@ -494,6 +561,9 @@ int main(int argc, char **argv)
                    test_l1_type_code_bare_qtest);
     qtest_add_func("/sgi-prism/tio/on-the-cable", test_tio_on_the_cable);
     qtest_add_func("/sgi-prism/tio/l1-link", test_tio_l1_link);
+    qtest_add_func("/sgi-prism/graphics/pipe", test_graphics_pipe);
+    qtest_add_func("/sgi-prism/graphics/none-by-default",
+                   test_no_pipe_by_default);
     qtest_add_func("/sgi-prism/flash-stores", test_flash_stores);
     qtest_add_func("/sgi-prism/refusals/l1-type-code",
                    test_l1_type_code_refusals);

@@ -7,15 +7,15 @@ ATI R300 and R350: PCI graphics pipe functions
 ==============================================
 
 Used in :ref:`sgi-ip53` (the ``onyx4-g2`` topology of the Onyx4 host), where
-the card is a graphics pipe, and, opt-in through a devices file, on a PC
-(tested on ``-machine pc``). The ATI R300 (FireGL X1) and R350 (FireGL X2) are
-graphics chips on a PCI card. QEMU models the card as the ``ati-r300`` PCI
+the card is a graphics pipe, on the Prism (:ref:`prism-graphics`), and, opt-in
+through a devices file, on a PC (tested on ``-machine pc``). The ATI R300
+(FireGL X1) and R350 (FireGL X2) are graphics chips on a PCI card. QEMU models the card as the ``ati-r300`` PCI
 function in ``hw/display/ati-r300.c``, a shell around the Rust ``ati-r300``
 engine (``rust/ati-r300``), and its identity-only second function as
 ``ati-r300-secondary``. The devices are plain PCI functions: they build into
 any target that has PCI, given a build with the Rust GPU library
-(``HAVE_SGI_GPU``). The Onyx4 pipes are the one machine that uses them so far;
-what is specific to that platform is in :ref:`sgi-ati-r300-platform`.
+(``HAVE_SGI_GPU``). The Onyx4 pipes and the Prism's are the machines that use
+them; what is specific to the Onyx4 is in :ref:`sgi-ati-r300-platform`.
 
 .. seealso::
 
