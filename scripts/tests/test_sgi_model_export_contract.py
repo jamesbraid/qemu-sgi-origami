@@ -22,6 +22,63 @@ from sgi_model.model_qemu import (
 )
 
 
+# Presets whose builder fits an OHCI, and the PCI function kinds that are one.
+OHCI_PRESETS = {"io7", "io8", "fuel"}
+OHCI_KINDS = {"lucent-ohci", "nec-ohci"}
+# Topologies that say usb but build no OHCI, so the launcher's keyboard has no
+# bus. Fixing one means removing it from this set.
+USB_FLAG_GAPS = {("origin3000", "origin3900-with-ixbrick")}
+
+
+def usb_flag_gaps(catalogue):
+    """(machine, topology) pairs whose offering says usb and whose
+    topology builds no OHCI function."""
+    topologies = {t["name"]: t for t in catalogue["topologies"]}
+    gaps = set()
+    for offering in catalogue["offerings"]:
+        if not offering["devices"]["usb"]:
+            continue
+        boards = [b for b in topologies[offering["topology"]]["io-boards"]
+                  if b["populated"]]
+        if not any(b["preset"] in OHCI_PRESETS
+                   or OHCI_KINDS & {f["kind"] for f in
+                                    b.get("pci-functions") or []}
+                   for b in boards):
+            gaps.add((offering["product"], offering["topology"]))
+    return gaps
+
+
+class UsbFlagTests(unittest.TestCase):
+    @staticmethod
+    def catalogue(usb, preset, kinds):
+        return {
+            "topologies": [{"name": "t", "io-boards": [{
+                "populated": True, "preset": preset,
+                "pci-functions": [{"kind": k} for k in kinds]}]}],
+            "offerings": [{"product": "m", "topology": "t",
+                           "devices": {"usb": usb}}],
+        }
+
+    def test_usb_needs_an_ohci_function_or_a_board_that_has_one(self):
+        for preset, kinds in (("io8", []), ("pic", ["nec-ohci"]),
+                              ("pic", ["lucent-ohci"])):
+            with self.subTest(preset=preset, kinds=kinds):
+                self.assertEqual(
+                    usb_flag_gaps(self.catalogue(True, preset, kinds)), set())
+        # The rule asks for an OHCI function; an EHCI alone does not meet it.
+        self.assertEqual(
+            usb_flag_gaps(self.catalogue(True, "pic", ["nec-ehci", "ioc4"])),
+            {("m", "t")})
+        self.assertEqual(
+            usb_flag_gaps(self.catalogue(False, "pic", ["ioc4"])), set())
+
+    def test_shipped_usb_flags_have_an_ohci_to_use(self):
+        catalogue = json.loads(
+            (ROOT / "hw/mips/sgi/sgi-machines.json").read_text())
+
+        self.assertEqual(usb_flag_gaps(catalogue), USB_FLAG_GAPS)
+
+
 class ExportTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

@@ -189,7 +189,7 @@ DEVICES = {
     "o2plus": {"usb": False, "tablet": False,
                "audio": {"device": "sgi-mace", "output": True, "input": True}},
     "origin350": {"usb": False, "tablet": False},
-    "onyx350": {"usb": False, "tablet": False},
+    "onyx350": {"usb": True, "tablet": False},
     "onyx4": {"usb": False, "tablet": False},
     "tezro": {"usb": False, "tablet": False},
     "altix350": {"usb": False, "tablet": False},

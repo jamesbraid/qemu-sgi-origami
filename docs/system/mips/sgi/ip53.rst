@@ -436,7 +436,7 @@ values carrying a ``QEMU`` marker, not taken from a real machine.
 Missing devices
 ===============
 
-- The Onyx 350's four-port USB card and serial daughtercard.
+- The Onyx 350's serial daughtercard.
 - The other PCI functions in the Tezro captures.
 - IOC4's ATA, keyboard and mouse ports beyond what :doc:`hardware/ioc4`
   lists.
@@ -649,8 +649,11 @@ inventory shows a disk at ID 1 behind that adapter
 disk's attachment, *inferred*. The profile fits no disk of its own: any disk
 given to ``scsi.0`` at targets 1 to 15 is accepted, with boot target 1. The
 guide's two internal disks (:src:`007-4632-001 p. 50`, *established*) are not
-enforced as a limit. The USB card and the serial daughtercard are not built.
-The netboot adapter is the BCM5701.
+enforced as a limit. The serial daughtercard is not built. The USB card
+is built as the three functions of :doc:`hardware/nec-usb-hcd` at IO9
+device 2, a placement the inventory does not give (*approximation*, see that
+page), and the same card sits in the IP59 topology, *inferred* from the IP53
+observation. The netboot adapter is the BCM5701.
 
 .. _sgi-ip35-tezro:
 
@@ -890,8 +893,8 @@ R16000 revision 3.0 with a 16 MiB secondary cache at one third of the
 processor clock, which both captured IP59 inventories print as ``Speed
 333 Mhz  Tap 0x15`` (:src:`irixnet-thread-2263-page-2`;
 :src:`nekonomicon-16719032`), *observed*. Reusing the IP53
-PIC and IO9 wiring is an *approximation*: no source describes them on
-IP59.
+PIC and IO9 wiring, the Onyx 350's USB card included, is an
+*approximation*: no source describes them on IP59.
 
 Each IP53 topology also has an IP59 twin, named with ``-ip59`` in place
 of ``-ip53``, at the same memory. The IP53 stays the default of

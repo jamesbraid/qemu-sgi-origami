@@ -6,9 +6,10 @@
 NEC 1033:0035 and 1033:00e0: USB host controllers
 =================================================
 
-Used in no machine. The factory four-port USB card of the Onyx 350
-(:ref:`sgi-ip35-onyx350`) is read to carry these functions, *inferred*, and
-no catalogue entry places them.
+Used in the Onyx 350 (:ref:`sgi-ip35-onyx350`), both topologies. The
+factory four-port USB card is read to carry these functions, *inferred*, and
+the catalogue places them at device 2 of the IO9 head, see
+:ref:`sgi-nec-usb-hcd-placement`.
 
 .. seealso::
 
@@ -72,21 +73,20 @@ Identity
        two USB controllers of type OHCI. That they are one card is
        *inferred* from the guide's single card.
    * - Revision
-     - QEMU default
-     - *unknown* for the card. The manual gives ``0x43`` for the OHCI
-       functions and ``0x04`` for the EHCI function of the uPD720101
-       :src:`nec-upd720101-um-4 pp. 34, 43, 49`. The model keeps QEMU's
-       value, an *approximation*.
+     - ``0x43`` (``nec-ohci``), ``0x04`` (``nec-ehci``)
+     - the chip's value :src:`nec-upd720101-um-4 pp. 34, 43, 49`,
+       *established* for the chip. The card's silicon revision is unknown,
+       so for the card it is an *approximation*.
    * - Subsystem vendor and device
-     - QEMU default
-     - *unknown* for the card. The manual gives ``0x1033`` with the
-       function's own device id as read-only defaults that a serial EEPROM
-       can replace :src:`nec-upd720101-um-4 pp. 34, 43, 49`. The model
-       leaves the ids QEMU inserts when none is set, an *approximation*.
+     - ``0x1033:0x0035`` (``nec-ohci``), ``0x1033:0x00e0`` (``nec-ehci``)
+     - the chip's value :src:`nec-upd720101-um-4 pp. 34, 43, 49`,
+       *established* for the chip. A serial EEPROM can replace the ids, so
+       for the card they are an *approximation*.
    * - PCI placement
-     - none
-     - *unknown*. The inventory's "PCI slot 2" is a group heading, not a
-       bus and device number.
+     - device 2 of the Onyx 350's IO9 head, functions 0 to 2
+     - an *approximation*. The inventory's "PCI slot 2" is a group heading
+       (*observed*), not a bus and device number, and prints no part or bus.
+       Device 2 is the one free device between the :term:`IOC4` and the ISP12160.
 
 .. _sgi-nec-usb-hcd-ports:
 
@@ -131,9 +131,7 @@ EEPROM byte map has no entry for it, and the data sheet names only the
 INTA0, INTB0 and INTC0 pins :src:`nec-upd720101-ds-4 p. 3`, *established*.
 The model reports these values: ``nec-ohci`` takes INTA at PCI function 0
 and INTB at function 1, and refuses the other function numbers.
-``nec-ehci`` reports INTC at any function. Whether the Onyx 350 card wires
-them to a machine's interrupt inputs is *unknown*; this page makes no
-placement claim.
+``nec-ehci`` reports INTC at any function.
 
 The generic OHCI wrapper sets INTA and the EHCI wrapper INTD, and each binds
 its interrupt line to that pin when it realizes. The types move the line with the byte, so the
@@ -148,19 +146,50 @@ Model limits
   keyboard and mouse emulation, power management and the serial EEPROM) are
   *unknown* for the card and not modelled. The capability list, Min_Gnt and
   Max_Lat are the wrappers'.
-- The model does not route ports between the cores. The two OHCI functions
-  and the EHCI function each own their ports, and no companion link is set.
+- The chip routes the ports alternately to its two OHCI cores. QEMU's
+  companion link takes a contiguous range, so the first OHCI owns EHCI
+  ports 0 and 1 and the second ports 2 and 3, an *approximation*: a guest
+  that hands a particular port to its companion sees the other core.
 - Every register and reset value other than those listed is QEMU's core, not
   a fact about this part.
 - PCI function 0 needs ``multifunction=on`` for the other two functions to
-  be placed beside it, as for any multifunction PCI device in QEMU.
+  be placed beside it, as for any multifunction PCI device in QEMU. The
+  machine builder sets it when a device carries more than one function.
+- Whether the card carries a uPD720101 at all is *unknown*; so is whether
+  its EHCI function has the four ports, and the board's interrupt wiring.
+
+.. _sgi-nec-usb-hcd-placement:
+
+Placement in the Onyx 350
+=========================
+
+The catalogue lists the functions at IO9 device 2 as OHCI function 0, OHCI
+function 1 and EHCI function 2. The machine builder realizes the EHCI first
+and then the two OHCI functions as its companions (``masterbus`` is the
+EHCI's bus, ``usb-bus.0``, and ``firstport`` is 0 and 2). The launcher puts a
+keyboard and mouse on ``usb-bus.0``, which a full-speed device reaches
+through the companion that owns the port.
+
+The interrupts follow :ref:`the PIC's route rule <sgi-pic-interrupts>`: INTA
+of function 0 and INTC of function 2 reach input 1 of head 0, OR-ed, and INTB
+of function 1 reaches input 5. INTA and INTC at input 1 is *inferred* from
+the device-minus-one convention. The model's choice of input 5 for INTB,
+(*d* - 1) XOR 4, is an *approximation*: the wiring of INTB is *unknown* and
+the Linux Origin 350 port differs. The placement at device 2 is an
+*approximation* (see above). On the IP59 topology the same card is
+*inferred* from the IP53 observation.
 
 Tests
 =====
 
+``tests/qtest/sn-builder-test.c`` enumerates the card on the Onyx 350, raises
+INTB and checks input 5, raises INTA and INTC and checks that input 1 stays
+high until both are down and starts low after a reset, and puts a keyboard
+on ``usb-bus.0``.
+
 ``tests/qtest/usb-nec-hcd-test.c`` places the three functions in one slot
 behind a :term:`Bridge` test head. It checks the identities, class codes, interrupt
 pins, port counts, that each function's interrupt arrives on the Bridge
-input its pin selects, and that ``nec-ohci`` refuses PCI function 2. The
-Bridge sends INTA and INTC to one input, so the test cannot tell those two
-apart.
+input its pin selects, that the two OHCI functions register as companions of
+the EHCI, and that ``nec-ohci`` refuses PCI function 2. The Bridge sends INTA
+and INTC to one input, so the test cannot tell those two apart.

@@ -5169,6 +5169,206 @@ static void test_ip53_io9_endpoint_interrupt_routes(void)
     ip53_runtime_test_stop(fixture);
 }
 
+/*
+ * The Onyx 350's 4-port USB card: three functions at device 2 of the IO9
+ * head, INTA and INTC OR-ed onto input 1 and INTB on input 5.
+ */
+#define ONYX350_USB_CFG(function) \
+    (IP53_BCM_RUNTIME_PIC_HEAD0 + 0x22000 + (function) * 0x100)
+#define ONYX350_USB_BAR(function) \
+    (IP53_IO_SPACE + UINT64_C(0x20000000) + 0x03000000 + (function) * 0x100000)
+#define ONYX350_USB_OHCI_CONTROL      0x04
+#define ONYX350_USB_OHCI_STATUS       0x0c
+#define ONYX350_USB_OHCI_ENABLE       0x10
+#define ONYX350_USB_OHCI_PORT1        0x54
+#define ONYX350_USB_EHCI_STATUS       0x24
+#define ONYX350_USB_EHCI_INTERRUPT    0x28
+#define ONYX350_USB_EHCI_PORT0        0x64
+#define ONYX350_USB_EHCI_OWNER        0x2000
+#define ONYX350_USB_EHCI_PCD          0x04
+/* The OHCI operational state, and MIE with the frame and error interrupts. */
+#define ONYX350_USB_OHCI_OPERATIONAL  0x80
+#define ONYX350_USB_OHCI_INTERRUPTS   0x80000014
+
+/* The PIC's PCI memory window already swaps the little-endian registers. */
+static uint32_t onyx350_usb_read(QTestState *qts, unsigned function,
+                                 unsigned offset)
+{
+    return qtest_readl(qts, ONYX350_USB_BAR(function) + offset);
+}
+
+static void onyx350_usb_write(QTestState *qts, unsigned function,
+                              unsigned offset, uint32_t value)
+{
+    qtest_writel(qts, ONYX350_USB_BAR(function) + offset, value);
+}
+
+/* Number the card's functions, map their BARs and route inputs 1 and 5. */
+static void onyx350_usb_setup(QTestState *qts)
+{
+    const uint64_t io_route = (UINT64_C(15) << 8) | 2;
+    const unsigned pins[] = { 1, 5 };
+    const unsigned levels[] = { IP53_RUNTIME_PI_LEVEL_ISP,
+                                IP53_RUNTIME_PI_LEVEL_BCM };
+
+    qtest_writeq(qts, IP53_BCM_RUNTIME_PIC_HEAD0 + 0x20, 0x209);
+    qtest_writeq(qts, IP53_BCM_RUNTIME_PIC_HEAD0 + 0x80, UINT64_C(15) << 20);
+    qtest_writeq(qts, IP53_IO_SPACE + UINT64_C(0x1400000) + 0x160, io_route);
+    for (unsigned f = 0; f < 3; f++) {
+        qtest_writel(qts, ONYX350_USB_CFG(f) + 4, PCI_COMMAND_MEMORY);
+        qtest_writel(qts, ONYX350_USB_CFG(f) + 0x10,
+                     ONYX350_USB_BAR(f) - IP53_IO_SPACE - 0x20000000);
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(pins); i++) {
+        qtest_writeq(qts, IP53_RUNTIME_PIC_DEST(pins[i]),
+                     ((uint64_t)levels[i] << 48) | IP53_PI_INTERRUPT_ADDRESS);
+    }
+    qtest_writeq(qts, IP53_RUNTIME_PIC_MODE, (1U << 1) | (1U << 5));
+    qtest_writeq(qts, IP53_RUNTIME_PIC_ENABLE, (1U << 1) | (1U << 5));
+}
+
+static bool onyx350_usb_pending(QTestState *qts, unsigned level)
+{
+    return qtest_readq(qts, IP53_PI_PENDING) &
+           ip53_runtime_pi_bit(level);
+}
+
+/* OHCI function @function raises its line: operational, then a frame ends. */
+static void onyx350_usb_raise_ohci(QTestState *qts, unsigned function)
+{
+    onyx350_usb_write(qts, function, ONYX350_USB_OHCI_CONTROL,
+                      ONYX350_USB_OHCI_OPERATIONAL);
+    onyx350_usb_write(qts, function, ONYX350_USB_OHCI_ENABLE,
+                      ONYX350_USB_OHCI_INTERRUPTS);
+    qtest_clock_step(qts, 3000000);
+    g_assert_cmphex(onyx350_usb_read(qts, function,
+                                     ONYX350_USB_OHCI_STATUS) & 0x14, !=, 0);
+}
+
+static void onyx350_usb_clear_ohci(QTestState *qts, unsigned function)
+{
+    onyx350_usb_write(qts, function, ONYX350_USB_OHCI_ENABLE, 0x80000000);
+    onyx350_usb_write(qts, function, ONYX350_USB_OHCI_STATUS, 0xffffffff);
+}
+
+/* The EHCI raises INTC: its port goes to the EHCI and a device attaches. */
+static void onyx350_usb_raise_ehci(QTestState *qts)
+{
+    uint32_t port = onyx350_usb_read(qts, 2, ONYX350_USB_EHCI_PORT0);
+
+    onyx350_usb_write(qts, 2, ONYX350_USB_EHCI_PORT0,
+                      port & ~ONYX350_USB_EHCI_OWNER);
+    onyx350_usb_write(qts, 2, ONYX350_USB_EHCI_INTERRUPT,
+                      ONYX350_USB_EHCI_PCD);
+    qtest_qmp_assert_success(qts, "{'execute': 'device_add', 'arguments': "
+        "{'driver': 'usb-kbd', 'bus': 'usb-bus.0', 'id': 'kbd'}}");
+    g_assert_cmphex(onyx350_usb_read(qts, 2, ONYX350_USB_EHCI_STATUS) &
+                    ONYX350_USB_EHCI_PCD, !=, 0);
+}
+
+static void onyx350_usb_clear_ehci(QTestState *qts)
+{
+    onyx350_usb_write(qts, 2, ONYX350_USB_EHCI_STATUS,
+                      ONYX350_USB_EHCI_PCD);
+}
+
+static void test_onyx350_usb_card_functions(void)
+{
+    static const struct {
+        uint32_t id, class_revision, subsystem, pin;
+    } fn[3] = {
+        { 0x00351033, 0x0c031043, 0x00351033, 1 },
+        { 0x00351033, 0x0c031043, 0x00351033, 2 },
+        { 0x00e01033, 0x0c032004, 0x00e01033, 3 },
+    };
+    IP53RuntimeTestFixture *fixture = ip53_onyx350_runtime_test_start(NULL);
+    QTestState *qts = fixture->qts;
+    uint32_t word;
+
+    for (unsigned f = 0; f < 3; f++) {
+        g_assert_true(nasid_test_cpu_readl(qts, 0, ONYX350_USB_CFG(f),
+                                           &word));
+        g_assert_cmphex(word, ==, fn[f].id);
+        g_assert_true(nasid_test_cpu_readl(qts, 0, ONYX350_USB_CFG(f) + 8,
+                                           &word));
+        g_assert_cmphex(word, ==, fn[f].class_revision);
+        g_assert_true(nasid_test_cpu_readl(qts, 0, ONYX350_USB_CFG(f) + 0x2c,
+                                           &word));
+        g_assert_cmphex(word, ==, fn[f].subsystem);
+        g_assert_true(nasid_test_cpu_readl(qts, 0, ONYX350_USB_CFG(f) + 0x3c,
+                                           &word));
+        g_assert_cmphex((word >> 8) & 0xff, ==, fn[f].pin);
+    }
+    ip53_runtime_test_stop(fixture);
+}
+
+static void test_onyx350_usb_intb_reaches_input_5(void)
+{
+    IP53RuntimeTestFixture *fixture = ip53_onyx350_runtime_test_start(NULL);
+    QTestState *qts = fixture->qts;
+
+    onyx350_usb_setup(qts);
+    onyx350_usb_raise_ohci(qts, 1);
+    g_assert_cmphex(qtest_readq(qts, IP53_RUNTIME_PIC_STATUS) & 0x22, ==,
+                    1U << 5);
+    g_assert_true(onyx350_usb_pending(qts, IP53_RUNTIME_PI_LEVEL_BCM));
+    g_assert_false(onyx350_usb_pending(qts, IP53_RUNTIME_PI_LEVEL_ISP));
+    ip53_runtime_test_stop(fixture);
+}
+
+/* INTA and INTC share input 1: it stays high until both lines are down. */
+static void test_onyx350_usb_inta_and_intc_share_input_1(void)
+{
+    IP53RuntimeTestFixture *fixture = ip53_onyx350_runtime_test_start(NULL);
+    QTestState *qts = fixture->qts;
+
+    onyx350_usb_setup(qts);
+    onyx350_usb_raise_ohci(qts, 0);
+    g_assert_cmphex(qtest_readq(qts, IP53_RUNTIME_PIC_STATUS) & 0x22, ==,
+                    1U << 1);
+    onyx350_usb_raise_ehci(qts);
+    g_assert_true(onyx350_usb_pending(qts, IP53_RUNTIME_PI_LEVEL_ISP));
+
+    onyx350_usb_clear_ohci(qts, 0);
+    g_assert_true(onyx350_usb_pending(qts, IP53_RUNTIME_PI_LEVEL_ISP));
+    onyx350_usb_clear_ehci(qts);
+    g_assert_false(onyx350_usb_pending(qts, IP53_RUNTIME_PI_LEVEL_ISP));
+
+    /* A reset with INTC up leaves no stale level behind the gate. */
+    qtest_qmp_assert_success(qts, "{'execute': 'device_del', 'arguments': "
+                             "{'id': 'kbd'}}");
+    onyx350_usb_raise_ehci(qts);
+    g_assert_true(onyx350_usb_pending(qts, IP53_RUNTIME_PI_LEVEL_ISP));
+    qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
+    g_assert_cmphex(qtest_readq(qts, IP53_RUNTIME_PIC_STATUS), ==, 0);
+    onyx350_usb_setup(qts);
+    onyx350_usb_raise_ohci(qts, 0);
+    g_assert_true(onyx350_usb_pending(qts, IP53_RUNTIME_PI_LEVEL_ISP));
+    onyx350_usb_clear_ohci(qts, 0);
+    g_assert_false(onyx350_usb_pending(qts, IP53_RUNTIME_PI_LEVEL_ISP));
+    ip53_runtime_test_stop(fixture);
+}
+
+/*
+ * The launcher puts a keyboard on usb-bus.0. That is the EHCI's bus, and a
+ * full-speed device on it lands on the OHCI companion that owns port 0.
+ */
+static void test_onyx350_usb_keyboard_on_usb_bus_0(void)
+{
+    IP53RuntimeTestFixture *fixture = ip53_onyx350_runtime_test_start(
+        "-device usb-kbd,bus=usb-bus.0,id=kbd");
+    QTestState *qts = fixture->qts;
+    g_autofree char *bus = qom_child_type(qts, "/machine/io9-io9-d2-f2",
+                                          "usb-bus.0");
+
+    g_assert_cmpstr(bus, ==, "usb-bus");
+    onyx350_usb_setup(qts);
+    /* CurrentConnectStatus of the first OHCI's first port. */
+    g_assert_cmphex(onyx350_usb_read(qts, 0, ONYX350_USB_OHCI_PORT1) & 1, ==,
+                    1);
+    ip53_runtime_test_stop(fixture);
+}
+
 /* Audio card: its INTA reaches PIC input 1 as INTC of device 2. */
 #define TEZRO_AUDIO_PIC   TEZRO_WIDGET(15)
 #define TEZRO_AUDIO_CFG   (TEZRO_AUDIO_PIC + 0x28000)
@@ -16703,6 +16903,14 @@ int main(int argc, char **argv)
                    test_ip53_static_bcm5701_nic_none);
     qtest_add_func("sn/builder/ip53-io9-endpoint-interrupt-routes",
                    test_ip53_io9_endpoint_interrupt_routes);
+    qtest_add_func("sn/builder/onyx350-usb-card-functions",
+                   test_onyx350_usb_card_functions);
+    qtest_add_func("sn/builder/onyx350-usb-intb-reaches-input-5",
+                   test_onyx350_usb_intb_reaches_input_5);
+    qtest_add_func("sn/builder/onyx350-usb-inta-and-intc-share-input-1",
+                   test_onyx350_usb_inta_and_intc_share_input_1);
+    qtest_add_func("sn/builder/onyx350-usb-keyboard-on-usb-bus-0",
+                   test_onyx350_usb_keyboard_on_usb_bus_0);
     qtest_add_func("sn/builder/ip53-l1-reported-type",
                    test_ip53_l1_reported_type);
     qtest_add_func("sn/builder/ip53-onyx350-host-widget",

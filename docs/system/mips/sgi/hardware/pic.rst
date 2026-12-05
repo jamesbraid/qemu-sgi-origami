@@ -1121,6 +1121,20 @@ input *n*, a *software expectation*. The physical IO9 wiring is
 device line with the pin the bridge swizzle gives, and takes its input by
 the same rule at the bridge's device (:ref:`sgi-ti-pci2050-placement`).
 
+The IO9's functions take their input from one rule, shared by the catalogue
+generator and the machine builder. For configuration device *d* from 1 to 4,
+INTA and INTC reach input *d* - 1, *inferred* from the Linux IP35 port's
+device-minus-one convention for INTA. The model sends INTB and INTD to
+(*d* - 1) XOR 4, the rule a head with no IO9 below uses. That is an
+*approximation*: the board wiring of INTB and INTD is *unknown*, and the
+Linux Origin 350 port differs for those two pins (see the next paragraph).
+A catalogue input that disagrees with the rule is refused, and so is any pin
+but INTA for the IOC4, ISP12160, BCM5701 and ICE1724: only the NEC USB card
+(:ref:`sgi-nec-usb-hcd-placement`) raises other pins. Lines that reach one
+input, such as INTA and INTC of a card, are OR-ed there, so the input stays
+high until every line is low. This replaces the earlier rule that accepted
+only INTA of each device.
+
 A head with no IO9 (a free head of a Tezro or Origin 350) has no
 catalogue wiring, so the machine wires its pins to the Bedrock itself.
 For configuration device *d* from 1 to 4, INTA and INTC reach input
