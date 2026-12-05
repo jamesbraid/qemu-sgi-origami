@@ -13960,6 +13960,58 @@ static void test_texture_lod(void)
     qtest_quit(s);
 }
 
+/* A one-column sliver, so Q = 1.0 where it draws and zero one pixel right. */
+static void texture_sliver(QTestState *s, unsigned filters, bool slope,
+                           uint32_t out[64], const Shape *c)
+{
+    shape_memory(s, c, NULL);
+    qtest_writel(s, DE + 0x110, (2U << 20) | (2U << 18) | (10U << 14) |
+                 filters << 6 | (2U << 4) | (2U << 2) | 3U);
+    qtest_writel(s, DE + 0x158, slope ? 0xe0000000 : 0);
+    g_assert_cmpint(memtx_writel(s, DE + 0x8d0, TRIANGLE_COLOR), ==, MEMTX_OK);
+    for (unsigned i = 0; i < 64; i++) {
+        out[i] = pixel_read(s, pixel_address(0, i % 8, i / 8, 4), 4);
+    }
+}
+
+static void test_texture_lod_unused(void)
+{
+    /* Minimum filter in bits 3:1, magnification in bit 0; mode bits 9:6. */
+    static const unsigned same[] = { 0x0, 0x3 };
+    static const unsigned different[] = { 0x1, 0x2, 0x4, 0x5, 0x8, 0xb };
+    const int sliver[3][2] = { {64, 64}, {70, 64}, {64, 320} };
+    g_autofree char *dir = g_dir_make_tmp("crime-lod-fail-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "state", NULL);
+    QTestState *s = start_indexed_state();
+
+    for (unsigned n = 0; n < ARRAY_SIZE(same); n++) {
+        Shape c = triangle_prepare(s, 0, 0, 0);
+        uint32_t flat[64], sloped[64];
+
+        triangle_vertices(s, sliver, NULL, true);
+        texture_constant(s);
+        qtest_writel(s, DE + 0x18, TRIANGLE_DRAW | 0x8000);
+        texture_sliver(s, same[n], false, flat, &c);
+        texture_sliver(s, same[n], true, sloped, &c);
+        g_assert_cmphex(flat[9], ==, 0x2371b9d5);
+        g_assert_cmpmem(flat, sizeof(flat), sloped, sizeof(sloped));
+    }
+    for (unsigned n = 0; n < ARRAY_SIZE(different); n++) {
+        Shape c = triangle_prepare(s, 0, 0, 0);
+
+        triangle_vertices(s, sliver, NULL, true);
+        texture_constant(s);
+        qtest_writel(s, DE + 0x110, (2U << 20) | (2U << 18) | (10U << 14) |
+                     different[n] << 6 | (2U << 4) | (2U << 2) | 3U);
+        qtest_writel(s, DE + 0x158, 0xe0000000);
+        qtest_writel(s, DE + 0x18, TRIANGLE_DRAW | 0x8000);
+        pipeline_failure(s, &c, path, DE + 0x8d0, TRIANGLE_COLOR, 4);
+    }
+    qtest_quit(s);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
 static void test_texture_transactions(void)
 {
     g_autofree char *dir = g_dir_make_tmp("crime-texture-fail-XXXXXX", NULL);
@@ -23794,6 +23846,7 @@ int main(int argc, char **argv)
     add_case("sgi/crime/render/texture/perspective", test_texture_perspective);
     add_case("sgi/crime/render/texture/filtering", test_texture_filtering);
     add_case("sgi/crime/render/texture/lod", test_texture_lod);
+    add_case("sgi/crime/render/texture/lod-unused", test_texture_lod_unused);
     add_case("sgi/crime/render/texture/transactions",
              test_texture_transactions);
     add_case("sgi/crime/render/texture/addresses", test_texture_addresses);

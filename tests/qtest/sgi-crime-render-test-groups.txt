@@ -275,6 +275,7 @@ texture-formats /mips64/sgi/crime/render/texture/formats
 texture-perspective /mips64/sgi/crime/render/texture/perspective
 texture-filtering /mips64/sgi/crime/render/texture/filtering
 texture-lod /mips64/sgi/crime/render/texture/lod
+texture-lod-unused /mips64/sgi/crime/render/texture/lod-unused
 texture-transactions /mips64/sgi/crime/render/texture/transactions
 texture-addresses /mips64/sgi/crime/render/texture/addresses
 texture-output-order /mips64/sgi/crime/render/texture/output-order

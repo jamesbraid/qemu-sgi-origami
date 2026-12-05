@@ -2046,6 +2046,45 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_neighbor_q_matters_only_to_a_filter_that_reads_the_footprint() {
+        // A one-column sliver: Q is 1.0 here and zero one pixel to the right.
+        let sliver = [(64, 64), (70, 64), (64, 320)];
+        // (minimum, magnification) pairs, the mode word's bits 9:7 and 6.
+        for (minimum, magnification, drawn) in [
+            (0, 0, true),
+            (1, 1, true),
+            (0, 1, false),
+            (1, 0, false),
+            (2, 0, false),
+            (4, 1, false),
+        ] {
+            let mut rig = triangle_rig(sliver);
+
+            rig.texture[93 / 4] = 0x800a << 32;
+            rig.set(&[
+                (DRAWMODE, DRAW | 1 << 15),
+                (TEXTURE_MODE, 0x2a_802b | minimum << 7 | magnification << 6),
+                (TEXTURE_FORMAT, 0xaa00_000f_000f),
+                (TEXTURE_S, (1 << 43) + 0x800),
+                (TEXTURE_T, (1 << 43) + 0x800),
+                (TEXTURE_Q, 0x2000_0800),
+                (0x158 / 4, 0xe000_0000),
+            ]);
+            if drawn {
+                rig.ok();
+                assert!(!rig.stored().is_empty());
+                assert!(rig.stored().iter().all(|&(x, _)| x == 1));
+            } else {
+                assert_eq!(
+                    rig.run(),
+                    Stop(BAD_TEXTURE_SAMPLE),
+                    "{minimum}{magnification}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn texture_state_outside_the_model_is_refused_before_any_call() {
         let mut rig = textured(0x2371_b9d5);
 
