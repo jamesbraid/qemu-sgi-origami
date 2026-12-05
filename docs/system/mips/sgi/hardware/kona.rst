@@ -751,6 +751,116 @@ both with its own rules, each an *approximation*: how a real pipe renders is
 out of scope of this page and *unknown*, and the evidence the rules follow
 is in the reverse-engineering notes cited under :ref:`sgi-kona-sources`.
 
+.. _sgi-kona-queries:
+
+Queries
+~~~~~~~
+
+A query asks the pipe a question and waits on the return page. The firmware
+maps a query name onto its row, opens a read-back, sends the reply and closes
+the read-back (*software expectation*, :src:`kona-arm1-6.5.30 address 0x0c038058`).
+Whether an unanswered query hangs the client is *unknown*. The engine answers
+every query token it frames. Where it keeps no value for what is asked, it
+replies with an empty reply or with zeros and counts the answer, an
+*approximation* that keeps the client from waiting for ever. The engine
+answers a pixel-map read of any range, up to 512 entries and zeros past the
+table's end, an *approximation*.
+
+The generic state query ``0x4c`` takes one word, the parameter name. The
+firmware maps the name onto a row of a query table at 0x0404ebe4, one
+descriptor per GL query enum, each giving a value count and a kind
+(*software expectation*, :src:`kona-arm1-6.5.30 address 0x0404ebe4`). How
+many names a reply covers and each name's reply length in words are
+*unknown*.
+
+A name with no row, such as ``0xb14``, gets an invalid-enumerant error
+(*software expectation*, :src:`kona-arm1-6.5.30 address 0x0c038058`). Whether
+the current colour, ``0xb00``, has a row is *unknown*. For a name the engine
+keeps state for, it replies from the context in the type the client reads.
+For any other name it replies with zeros, an *approximation* whose length the
+page does not give.
+
+The current-value query ``0x3b`` is answered by the firmware's handler, which
+reads the current attributes back from the engines and writes the code 0xd
+(*software expectation*, :src:`kona-arm1-6.5.30 address 0x0c038460`). The field
+layout of that reply, including its edge flag, is *unknown*. The engine
+writes 1.0 and 0.0 for the edge flag, an *approximation*.
+
+The raster-position query ``0x3d`` is answered by the firmware's raster-state
+handler, which writes the count 0xf, fifteen words (*software expectation*,
+:src:`kona-arm1-6.5.30 address 0x0c0384c4`). The field layout of that reply,
+and whether its valid flag is an integer or a float, is *unknown*. The engine
+writes the integer 1 or 0 for the valid flag, an *approximation*.
+
+The light-attribute query ``0x10b`` has no handler entry in the firmware notes
+that I could locate, so whether the pipe answers it, and what it sends, is
+*unknown*. The engine's selector table gives the token no word count, so the
+engine neither frames it nor posts a reply, an *approximation*. A captured
+context-copy exchange would settle it.
+
+The push-attributes token ``0xc9`` takes one payload word, the attribute mask
+(*software expectation*, :src:`kona-arm1-6.5.30 address 0x0c039c80`). The
+handler copies the attribute groups the mask selects onto a stack of depth 16
+and sends the read-back start and finish around that work. It copies 19
+groups; which mask bits select them is *unknown*, so whether bits ``0x10000``
+and ``0x20000`` do anything is *unknown*. A push onto a full stack calls the
+stack-overflow error setter and does not grow the stack (same address,
+*software expectation*).
+
+The engine completes every push with a count of 0 and no reply words, even for
+a mask whose groups the pipe would read back, and counts those pushes, an
+*approximation*. The engine keeps only the stack's depth, 16 entries, the least
+OpenGL allows, and a pop posts nothing; it neither saves nor restores any
+attribute. Each is an *approximation*.
+
+The restart token ``0x1bc`` takes a payload word whose meaning is *unknown*. If
+the select-feedback flag is set, the firmware reloads the five words saved by
+the start token and rewrites the pixel read-back registers 0x450 to 0x456 from
+them; otherwise it writes nothing (*software expectation*,
+:src:`kona-arm1-6.5.30 address 0x0c022b8c`). The engine frames the word and
+changes nothing, because its select and feedback passes have no output channel
+to reprogram, an *approximation*.
+
+.. _sgi-kona-window-id:
+
+Window-id ownership
+~~~~~~~~~~~~~~~~~~~
+
+The window and clip set-up request ``0x1f3`` carries eleven payload words,
+among them the window id (*software expectation*, :src:`kona-arm1-6.5.30 address 0x0c018168`).
+The handler reads the window id and programs three raster registers.
+Whether another of the words is an obscured flag is *unknown*, and so is how
+the id and the other words are packed into those registers, including the
+test enable, the reference and mask fields and the popup and overlay id ranges.
+
+The compared value, the bit positions it is tested at and the polarity of the
+test all follow from that packing, so they are *unknown* too. The engine tests
+only when that flag word is nonzero, an *approximation*.
+
+The engine sets bit 11 of the compared value for a pixel whose group field is
+all ones, so a popup window and an overlay window of group 31 own the same
+pixels, an *approximation*. How the pipe compares popups is *unknown*. A
+capture of a popup validated through the clip path would settle it.
+
+.. _sgi-kona-setup-rounding:
+
+Set-up rounding
+~~~~~~~~~~~~~~~
+
+The geometry engine places window coordinates on a 12.8 fixed-point grid
+by a single-precision subtract of 49152.0 (*inferred*, the constant staged by
+the viewport routine, :src:`kona-ge-ucode-6.5.30 address 0xf423`). Within 16384 pixels of the origin the result lies where one
+single-precision step is 1/256, so the subtract puts the position on the
+1/256 grid (*inferred*). Whether that subtract rounds a tie to even or
+truncates is *unknown*. The engine rounds each vertex the GL path builds to
+the nearest 1/256, ties to even, an *approximation*. Set-up
+then snaps each vertex to the 1/8-pixel grid, nearest with ties up, on the
+published 8 x 8 sub-pixel accuracy (:src:`onyx2-ir2-technical-report-1998`);
+the tie direction is an *approximation*. The tie rule for pixel centres on
+an edge, and the sample point, are an *approximation* too. A capture of a
+triangle with a vertex half way between two grid steps would settle the
+first.
+
 .. _sgi-kona-reads:
 
 Pixel and texel reads
