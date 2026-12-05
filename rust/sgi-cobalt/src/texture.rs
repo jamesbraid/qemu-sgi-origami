@@ -76,25 +76,44 @@ pub struct Coords {
     lod: Option<i64>,
 }
 
-/// `256 * log2(x)`, rounded down, for `x` above zero.
-fn log2_q8(x: u128) -> i64 {
-    let n = 127 - i64::from(x.leading_zeros());
+/// `256 * log2(x)` for `x` above zero, rounded down to a multiple of `256 >> bits`: the whole part
+/// and the first `bits` of the eight fraction bits, each from one squaring of a 64-bit mantissa.
+const fn log2_q8(x: u128, bits: u32) -> i64 {
+    let n = 127 - x.leading_zeros() as i64;
     let mut m = if n <= 63 {
-        x << (63 - n)
+        (x << (63 - n)) as u64
     } else {
-        x >> (n - 63)
+        (x >> (n - 63)) as u64
     };
-    let mut bits = 0;
-    for _ in 0..8 {
-        m = (m * m) >> 63;
-        bits <<= 1;
-        if m >= 1 << 64 {
-            bits |= 1;
-            m >>= 1;
+    let mut frac = 0;
+    let mut i = 0;
+    while i < bits {
+        let mut sq = (m as u128 * m as u128) >> 63;
+        frac <<= 1;
+        if sq >= 1 << 64 {
+            frac |= 1;
+            sq >>= 1;
+        }
+        m = sq as u64;
+        i += 1;
+    }
+    n * 256 + (frac << (8 - bits))
+}
+
+/// The least `rho` whose level of detail is above 0, that is whose `log2_q8` is above 16 * 256:
+/// the function never falls as `rho` grows.
+const MINIFY: u128 = {
+    let (mut lo, mut hi) = (1u128, 1u128 << 80);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if log2_q8(mid, 8) > 16 * 256 {
+            hi = mid;
+        } else {
+            lo = mid + 1;
         }
     }
-    n * 256 + bits
-}
+    lo
+};
 
 /// Slots of the memo of positions: a triangle's rows are rarely wider.
 const MEMO: usize = 64;
@@ -135,11 +154,20 @@ pub struct Sampler<'a> {
     lo: i64,
     hi: i64,
     frac: u32,
+    /// Fraction bits of the level of detail a sample reads; must follow `pick`'s rounding.
+    lod_bits: u32,
     border: [u8; 4],
     /// Each level's decoded copy, once asked for.
     levels: RefCell<[Slot; 13]>,
     /// The answer of `cannot_fault`, once asked for.
     backed: Cell<Option<bool>>,
+}
+
+/// What a level of detail asks of the levels: one at a filter, or two blended by `w` of 256.
+#[derive(Debug, PartialEq, Eq)]
+enum Pick {
+    One(i64, bool),
+    Blend(i64, u32, bool),
 }
 
 #[derive(Default)]
@@ -222,6 +250,11 @@ impl<'a> Sampler<'a> {
             lo: i64::from(lod::min_level::get(l)).min(hi),
             hi,
             frac: lod::lod_frac_size::get(l).min(8),
+            lod_bits: match min {
+                0 | 1 => 0,
+                2 | 3 => lod::lod_frac_size::get(l).min(8).min(1),
+                _ => lod::lod_frac_size::get(l).min(8),
+            },
             border: border_colour(st.tex_param[3], wrap, class),
             levels: RefCell::default(),
             backed: Cell::default(),
@@ -339,16 +372,17 @@ impl<'a> Sampler<'a> {
         .into_iter()
         .max()
         .unwrap_or(0);
-        let lod = if rho == 0 {
-            -1 << 20
-        } else {
-            log2_q8(rho as u128) - 16 * 256
-        };
         Coords {
             u: u0,
             v: v0,
-            lod: Some(lod),
+            lod: self.lod_of(rho as u128),
         }
+    }
+
+    /// The level of detail of a largest texel step `rho` (Q16) at the precision a sample reads,
+    /// none unless it is above 0: a pixel of more than one texel.
+    fn lod_of(&self, rho: u128) -> Option<i64> {
+        (rho >= MINIFY).then(|| log2_q8(rho, self.lod_bits) - 16 * 256)
     }
 
     /// Whether every level a sample can read has a decoded copy, so no sample can fault: the
@@ -499,20 +533,27 @@ impl<'a> Sampler<'a> {
         Some(out)
     }
 
-    /// The texel colour: the magnification filter at level 0 up to a texel a
-    /// pixel, else the minification filter. None if a tile is not backed.
-    pub fn sample<M: Memory>(&self, mem: &mut M, c: &Coords) -> Option<[u8; 4]> {
-        let Some(lam) = c.lod.filter(|&l| l > 0) else {
-            return self.level(mem, self.lo, c, self.mag);
+    /// Which levels a position of level of detail `lod` reads, and how.
+    fn pick(&self, lod: Option<i64>) -> Pick {
+        let Some(lam) = lod else {
+            return Pick::One(self.lo, self.mag);
         };
         let keep = 8 - self.frac;
         let lam = ((lam >> keep) << keep).clamp(self.lo * 256, self.hi * 256);
         let linear = self.min & 1 != 0;
         match self.min {
-            0 | 1 => self.level(mem, self.lo, c, linear),
-            2 | 3 => self.level(mem, (lam + 128) >> 8, c, linear),
-            _ => {
-                let (k, w) = (lam >> 8, (lam & 255) as u32);
+            0 | 1 => Pick::One(self.lo, linear),
+            2 | 3 => Pick::One((lam + 128) >> 8, linear),
+            _ => Pick::Blend(lam >> 8, (lam & 255) as u32, linear),
+        }
+    }
+
+    /// The texel colour: the magnification filter at level 0 up to a texel a
+    /// pixel, else the minification filter. None if a tile is not backed.
+    pub fn sample<M: Memory>(&self, mem: &mut M, c: &Coords) -> Option<[u8; 4]> {
+        match self.pick(c.lod) {
+            Pick::One(k, linear) => self.level(mem, k, c, linear),
+            Pick::Blend(k, w, linear) => {
                 let a = self.level(mem, k, c, linear)?;
                 if w == 0 {
                     return Some(a);
@@ -592,8 +633,46 @@ mod tests {
         [0x2400_0000 | 12 << 19, mode, 7 << 28 | 3 << 21, 0]
     }
 
-    /// The position and level of detail `coords` should give, by `at` at the pixel and its two neighbours.
-    fn from_weights(s: &Sampler, c: &Cover, v: &[TexVert; 3]) -> Coords {
+    /// The level of detail as the code before it kept only what a sample reads: 256 log2 of `x`
+    /// from eight squarings of a 128-bit mantissa.
+    fn full_log2_q8(x: u128) -> i64 {
+        let n = 127 - i64::from(x.leading_zeros());
+        let mut m = if n <= 63 {
+            x << (63 - n)
+        } else {
+            x >> (n - 63)
+        };
+        let mut bits = 0;
+        for _ in 0..8 {
+            m = (m * m) >> 63;
+            bits <<= 1;
+            if m >= 1 << 64 {
+                bits |= 1;
+                m >>= 1;
+            }
+        }
+        n * 256 + bits
+    }
+
+    /// What a sample read for a largest texel step `rho`, from the full level of detail.
+    fn full_pick(s: &Sampler, rho: u128) -> Pick {
+        let lod = (rho > 0).then(|| full_log2_q8(rho) - 16 * 256);
+        let Some(lam) = lod.filter(|&l| l > 0) else {
+            return Pick::One(s.lo, s.mag);
+        };
+        let keep = 8 - s.frac;
+        let lam = ((lam >> keep) << keep).clamp(s.lo * 256, s.hi * 256);
+        let linear = s.min & 1 != 0;
+        match s.min {
+            0 | 1 => Pick::One(s.lo, linear),
+            2 | 3 => Pick::One((lam + 128) >> 8, linear),
+            _ => Pick::Blend(lam >> 8, (lam & 255) as u32, linear),
+        }
+    }
+
+    /// The position `coords` should give and the largest texel step, by `at` at the pixel and its
+    /// two neighbours.
+    fn from_weights(s: &Sampler, c: &Cover, v: &[TexVert; 3]) -> (i128, i128, u128) {
         let step = |d: &[i128; 3]| s.at(&std::array::from_fn::<_, 3, _>(|i| c.w[i] + d[i]), v);
         let (u, vv) = s.at(&c.w, v);
         let [(ux, vx), (uy, vy)] = [step(&c.dx), step(&c.dy)];
@@ -602,20 +681,16 @@ mod tests {
             (vx - vv).abs(),
             (uy - u).abs(),
             (vy - vv).abs(),
-        ]
-        .into_iter()
-        .max()
-        .unwrap();
-        let lod = Some(if rho == 0 {
-            -1 << 20
-        } else {
-            log2_q8(rho as u128) - 16 * 256
-        });
-        Coords { u, v: vv, lod }
+        ];
+        (u, vv, rho.into_iter().max().unwrap() as u128)
     }
 
-    fn same(a: &Coords, b: &Coords, at: (i64, i64)) {
-        assert_eq!((a.u, a.v, a.lod), (b.u, b.v, b.lod), "pixel {at:?}");
+    fn same(s: &Sampler, a: &Coords, b: (i128, i128, u128), at: (i64, i64)) {
+        assert_eq!(
+            (a.u, a.v, s.pick(a.lod)),
+            (b.0, b.1, full_pick(s, b.2)),
+            "pixel {at:?}"
+        );
     }
 
     fn random_verts(r: &mut Rng) -> [TexVert; 3] {
@@ -654,7 +729,7 @@ mod tests {
                 // A fresh setup each time: the pixel is the first one this triangle asks about.
                 let mut t = s.setup(&c, &v);
                 let got = s.coords(&mut t, &c, x, y);
-                same(&got, &from_weights(&s, &c, &v), (x, y));
+                same(&s, &got, from_weights(&s, &c, &v), (x, y));
                 seen[x as usize] = true;
             }
         }
@@ -700,11 +775,75 @@ mod tests {
                 .chain(pixels.iter().rev());
             for (x, y, w) in order {
                 let c = cover(w);
-                same(
-                    &s.coords(&mut shared, &c, *x, *y),
-                    &from_weights(&s, &c, &v),
-                    (*x, *y),
+                let got = s.coords(&mut shared, &c, *x, *y);
+                same(&s, &got, from_weights(&s, &c, &v), (*x, *y));
+            }
+        }
+    }
+
+    /// A sampler with filter codes `min` and `mag`, levels `lo` to `hi` and `frac` fraction bits.
+    fn sampler(e: &mut Engine, min: u32, mag: u32, lo: u32, hi: u32, frac: u32) -> Sampler<'_> {
+        e.st.tex_param = texture_words(min, mag);
+        e.st.tex_param[2] = hi << 28 | lo << 24 | frac << 21;
+        Sampler::new(&e.st).unwrap()
+    }
+
+    #[test]
+    fn fewer_fraction_bits_are_the_top_bits_of_all_eight() {
+        let mut r = Rng(0x2545_f491_4f6c_dd1d);
+        let mut xs: Vec<u128> = (1..1 << 14).collect();
+        xs.extend(
+            (0..300_000)
+                .map(|_| (u128::from(r.next()) << 64 | u128::from(r.next())) >> r.below(127)),
+        );
+        for x in xs.into_iter().filter(|&x| x > 0) {
+            let full = full_log2_q8(x);
+            for bits in 0..=8 {
+                assert_eq!(
+                    log2_q8(x, bits),
+                    full >> (8 - bits) << (8 - bits),
+                    "{x} {bits}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_level_of_detail_reads_the_levels_the_full_one_does() {
+        // Where the full level of detail steps: the least rho at each eighth bit from 16 to 40
+        // octaves, and the values either side, with the edges of the minifying range.
+        let mut rhos: Vec<u128> = (MINIFY - 3000..MINIFY + 3000).collect();
+        for want in 16 * 256..40 * 256 {
+            let (mut lo, mut hi) = (1u128, 1u128 << 80);
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                if full_log2_q8(mid) >= want {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            rhos.extend([lo - 1, lo, lo + 1]);
+        }
+        let mut r = Rng(0x1234_5678_9abc_def1);
+        rhos.extend(
+            (0..20_000)
+                .map(|_| (u128::from(r.next()) << 64 | u128::from(r.next())) >> r.below(128)),
+        );
+        rhos.push(0);
+        let mut e = Engine::new();
+        for (min, mag, frac) in
+            (0..6).flat_map(|n| (0..2).flat_map(move |g| (0..8).map(move |f| (n, g, f))))
+        {
+            for (lo, hi) in [(0, 7), (2, 5), (3, 3), (0, 0), (7, 7)] {
+                let s = sampler(&mut e, min, mag, lo, hi, frac);
+                for &rho in &rhos {
+                    assert_eq!(
+                        s.pick(s.lod_of(rho)),
+                        full_pick(&s, rho),
+                        "rho {rho} {min} {mag} {frac} {lo} {hi}"
+                    );
+                }
             }
         }
     }
