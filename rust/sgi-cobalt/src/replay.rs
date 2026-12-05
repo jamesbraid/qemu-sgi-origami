@@ -439,6 +439,29 @@ pub fn replay_tiled(text: &str, workers: usize) -> Result<(Engine, Sparse, Repor
     Ok((t.0, t.1, report))
 }
 
+/// `replay` with the render FIFO on and its render side drawing on `workers` tile threads
+/// (none: on the thread that drains).
+pub fn replay_fifo(text: &str, workers: usize) -> Result<(Engine, Sparse, Report), String> {
+    let mut e = Engine::new();
+    let fifo = e.enable_fifo();
+    if workers > 0 {
+        fifo.with_render(|r| r.enable_tiles(workers));
+    }
+    let mut t = Bare(
+        e,
+        Sparse {
+            tile: workers > 0,
+            ..Sparse::default()
+        },
+    );
+    let report = drive(&mut t, &parse(text)?, format(text), &mut |_, _| {})?;
+    // What the render side has not drawn yet is in the memory only once it has run dry.
+    if !fifo.drain(&mut t.1) {
+        return Err("the render side faulted".into());
+    }
+    Ok((t.0, t.1, report))
+}
+
 /// `replay` through the `BoardEngine` path the shell uses, over a host that lends its
 /// RAM; memory is returned as a copy.
 pub fn replay_board(text: &str) -> Result<(CobaltEngine<SparseHost>, Sparse, Report), String> {

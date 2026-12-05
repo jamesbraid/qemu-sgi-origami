@@ -624,8 +624,9 @@ fn quake_slice_ends_where_the_whole_replay_does() {
     assert_eq!(from_slice.digest(), whole.digest());
 }
 
-/// The recorded Quake II stream on `BENCH_WORKERS` tile threads (none: the one-thread engine):
-/// wall time and a memory digest; `TRACE` names the decompressed trace.
+/// The recorded Quake II stream on `BENCH_WORKERS` tile threads (none: the one-thread engine),
+/// behind the command processor with `BENCH_PIPE`: wall time and a memory digest; `TRACE` names the
+/// decompressed trace.
 #[test]
 #[ignore = "timing"]
 fn bench_trace_replay() {
@@ -636,7 +637,9 @@ fn bench_trace_replay() {
     let path = std::env::var("TRACE").expect("TRACE names a trace file");
     let text = std::fs::read_to_string(&path).unwrap();
     let t = Instant::now();
-    let (e, mem, report) = if workers > 0 {
+    let (e, mem, report) = if std::env::var_os("BENCH_FIFO").is_some() {
+        crate::replay::replay_fifo(&text, workers).unwrap()
+    } else if workers > 0 {
         crate::replay::replay_tiled(&text, workers).unwrap()
     } else {
         crate::replay::replay(&text).unwrap()
@@ -647,6 +650,7 @@ fn bench_trace_replay() {
         report.writes,
         report.mismatches.len(),
         mem.digest(),
-        e.tile_stats()
+        e.fifo()
+            .map_or_else(|| e.tile_stats(), |f| f.with_render(|r| r.tile_stats()))
     );
 }
