@@ -25,7 +25,6 @@ mod xfer;
 #[cfg(test)]
 mod xfer_tests;
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -38,7 +37,7 @@ use crate::regs::TLB_ENTRIES;
 use batch::{Kernels, BOARD_DESC, BOARD_HEAD};
 use phase::lap;
 pub use phase::{Close, Phases};
-use pool::{Pool, PFN_LIMIT};
+use pool::{PageSet, Pool, PFN_LIMIT};
 use raster::{prepare, BufCfg, Draw, Prepared, Reads, Rec, Slot, XFER};
 use tex::TexCfg;
 
@@ -91,12 +90,15 @@ pub struct Gpu3d {
     used_tlb: [u64; TLB_ENTRIES / 64],
     used_desc: u64,
     descs: Box<[BufCfg; 64]>,
-    needed: HashSet<u64>,
+    needed: PageSet,
     /// Page frames the open batch stores to and reads as texture or transfer
     /// source: a primitive that reads what another writes, or the reverse,
     /// closes the batch first, as tiles run in parallel.
-    written: HashSet<u64>,
-    read: HashSet<u64>,
+    written: PageSet,
+    read: PageSet,
+    /// The pages of the primitive being recorded, written and read.
+    now_written: PageSet,
+    now_read: PageSet,
     /// The pages the batch's last texture reads, for the next triangle of it.
     tex_reads: Option<(TexCfg, Arc<Reads>)>,
     slot: Option<(Slot, u32)>,
@@ -153,9 +155,11 @@ impl Gpu3d {
             used_tlb: [0; TLB_ENTRIES / 64],
             used_desc: 0,
             descs: Box::new([BufCfg::default(); 64]),
-            needed: HashSet::new(),
-            written: HashSet::new(),
-            read: HashSet::new(),
+            needed: PageSet::new(),
+            written: PageSet::new(),
+            read: PageSet::new(),
+            now_written: PageSet::new(),
+            now_read: PageSet::new(),
             tex_reads: None,
             slot: None,
             draws: false,
@@ -340,13 +344,20 @@ impl Gpu3d {
         if pages.iter().chain(rpages).any(|p| p.2 >= PFN_LIMIT) {
             return self.cpu();
         }
-        let wset: HashSet<u64> = pages.iter().map(|p| p.2).collect();
-        let rset: HashSet<u64> = rpages.iter().map(|p| p.2).collect();
+        self.now_written.clear();
+        self.now_read.clear();
+        for p in &pages {
+            self.now_written.insert(p.2);
+        }
+        for p in rpages {
+            self.now_read.insert(p.2);
+        }
         // Pixels a primitive reads while it stores them are the CPU's, in order.
-        if !rset.is_disjoint(&wset) {
+        if self.now_written.meets(&self.now_read) {
             return self.cpu();
         }
-        if !rset.is_disjoint(&self.written) || !wset.is_disjoint(&self.read) {
+        let hazard = self.written.meets(&self.now_read) || self.read.meets(&self.now_written);
+        if hazard {
             self.flush_for(mem, Close::Hazard);
         }
         if self.colour.is_some() && d.colour.is_some() && self.colour != d.colour
@@ -354,8 +365,14 @@ impl Gpu3d {
         {
             self.flush_for(mem, Close::Buffers);
         }
-        let all: HashSet<u64> = wset.union(&rset).copied().collect();
-        let fresh = |me: &Gpu3d| all.iter().filter(|p| !me.needed.contains(p)).count();
+        // The two sets are disjoint here.
+        let fresh = |me: &Gpu3d| {
+            [&me.now_written, &me.now_read]
+                .iter()
+                .flat_map(|s| s.members())
+                .filter(|&&p| !me.needed.contains(p))
+                .count()
+        };
         if self.needed.len() + fresh(self) > self.pool.capacity() {
             self.flush_for(mem, Close::Full);
         }
@@ -399,8 +416,12 @@ impl Gpu3d {
             self.used_tlb[slot / 64] |= 1 << (slot % 64);
             self.needed.insert(pfn);
         }
-        self.written.extend(wset);
-        self.read.extend(rset);
+        for &p in self.now_written.members() {
+            self.written.insert(p);
+        }
+        for &p in self.now_read.members() {
+            self.read.insert(p);
+        }
         for b in [&d.colour, &d.depth].into_iter().flatten() {
             self.used_desc |= 1u64 << b.id;
         }
@@ -467,9 +488,9 @@ impl Gpu3d {
 
     fn run<M: Memory>(&mut self, mem: &mut M) -> Result<(), String> {
         self.injected()?;
-        let mut needed: Vec<u64> = self.needed.iter().copied().collect();
+        let mut needed = self.needed.members().to_vec();
         needed.sort_unstable();
-        let (loaded, reused) = self.pool.load(mem, &needed, &self.written)?;
+        let (loaded, reused) = self.pool.load(mem, &needed, Some(&self.written))?;
         self.stats.loaded += loaded as u64;
         self.stats.reused += reused as u64;
 
@@ -497,10 +518,10 @@ impl Gpu3d {
         lap(&mut self.pool.phases.submit_ns, t);
         let (fault, slots) = self.pool.take_flags()?;
         self.pool.gpu().check()?;
-        let pages = self.pool.read_pages(&slots)?;
-        self.stats.written_back += pages.len() as u64;
-        for (pfn, bytes) in pages {
-            self.pool.write_back(mem, pfn, &bytes);
+        let (pfns, bytes) = self.pool.read_pages(&slots)?;
+        self.stats.written_back += pfns.len() as u64;
+        for (&pfn, page) in pfns.iter().zip(bytes.chunks_exact(pool::PAGE)) {
+            self.pool.write_back(mem, pfn, page);
         }
         // Bit 1 is the CPU's note of a flat row past 2048 bytes.
         if fault & 2 != 0 {

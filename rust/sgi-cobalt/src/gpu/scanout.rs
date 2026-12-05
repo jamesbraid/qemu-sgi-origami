@@ -3,7 +3,7 @@
 //! Arsenic crate), composed by a kernel from the pool's copy of the frame buffer into a lent
 //! buffer. The arithmetic is `Scanout::compose` there; this side brings its pages into the pool.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 
 use sgi_gpu_core::{Fragment, Scanout, ScanoutPipeline, ScanoutShaders};
 
@@ -188,7 +188,7 @@ impl Gpu3d {
             return Ok(None);
         }
         let needed: Vec<u64> = r.pages.iter().copied().collect();
-        let loaded = self.pool.load(mem, &needed, &HashSet::new());
+        let loaded = self.pool.load(mem, &needed, None);
         let (loaded, reused) = loaded.inspect_err(|e| self.lose("in a scan-out compose", e))?;
         self.stats.loaded += loaded as u64;
         self.stats.reused += reused as u64;

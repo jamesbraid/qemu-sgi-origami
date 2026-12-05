@@ -2,7 +2,6 @@
 //! The page pool: guest pages the kernels draw into, held in a GPU buffer, and the page-frame to
 //! slot table. A pool page caches the guest's copy: reloaded when its hash differs, written back.
 
-use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -23,6 +22,60 @@ fn page_hash(page: &[u8]) -> u64 {
         h = (h ^ w).wrapping_mul(0xff51_afd7_ed55_8ccd).rotate_left(29);
     }
     h
+}
+
+/// A set of page frames below `PFN_LIMIT`: one stamp for each frame, so `clear` is a counter step
+/// and a lookup is an array read, with the members listed in the order they came.
+pub(super) struct PageSet {
+    stamp: Vec<u32>,
+    now: u32,
+    list: Vec<u64>,
+}
+
+impl PageSet {
+    pub fn new() -> PageSet {
+        PageSet {
+            stamp: vec![0; PFN_LIMIT as usize],
+            now: 1,
+            list: Vec::new(),
+        }
+    }
+
+    pub fn contains(&self, pfn: u64) -> bool {
+        self.stamp.get(pfn as usize) == Some(&self.now)
+    }
+
+    /// Add `pfn`; frames past the limit are not held.
+    pub fn insert(&mut self, pfn: u64) {
+        if let Some(s) = self.stamp.get_mut(pfn as usize) {
+            if *s != self.now {
+                *s = self.now;
+                self.list.push(pfn);
+            }
+        }
+    }
+
+    /// Whether any member of `other` is in this set.
+    pub fn meets(&self, other: &PageSet) -> bool {
+        other.list.iter().any(|&p| self.contains(p))
+    }
+
+    pub fn len(&self) -> usize {
+        self.list.len()
+    }
+
+    pub fn members(&self) -> &[u64] {
+        &self.list
+    }
+
+    pub fn clear(&mut self) {
+        self.list.clear();
+        self.now = self.now.wrapping_add(1);
+        if self.now == 0 {
+            self.stamp.fill(0);
+            self.now = 1;
+        }
+    }
 }
 
 /// The runs of bytes (start, end) where `was` and `now`, of one page, differ.
@@ -82,13 +135,17 @@ pub(super) struct Pool {
     /// bytes), then a bit for each slot a kernel stored to.
     pub flags: GpuMemory,
     capacity: usize,
-    slot_of: HashMap<u64, u32>,
+    /// Slot + 1 for each page frame below `PFN_LIMIT`, 0 where the pool does not hold it.
+    slot_of: Vec<u32>,
     pfn_of: Vec<u64>,
     /// A hash of what each slot holds, `None` when unknown. Every batch reads
     /// the guest's copy of each page it needs, and uploads it only if it differs.
     hash: Vec<Option<u64>>,
-    /// The guest's copy of the pages a batch stores to, as the batch read it.
-    before: HashMap<u64, Vec<u8>>,
+    /// The guest's copy of the pages a batch stores to, as the batch read it: back to back in
+    /// `before`, and for each slot the offset + 1 of its copy, 0 for none.
+    before: Vec<u8>,
+    before_at: Vec<u32>,
+    before_slots: Vec<u32>,
     used: Vec<u64>,
     free: Vec<u32>,
     tick: u64,
@@ -109,10 +166,12 @@ impl Pool {
             table: GpuMemory::new(gpu, "cobalt page table", PFN_LIMIT * 4)?,
             flags: GpuMemory::new(gpu, "cobalt flags", 4 + capacity.div_ceil(32) as u64 * 4)?,
             capacity,
-            slot_of: HashMap::new(),
+            slot_of: vec![0; PFN_LIMIT as usize],
             pfn_of: vec![u64::MAX; capacity],
             hash: vec![None; capacity],
-            before: HashMap::new(),
+            before: Vec::new(),
+            before_at: vec![0; capacity],
+            before_slots: Vec::new(),
             used: vec![0; capacity],
             free: (0..capacity as u32).rev().collect(),
             tick: 0,
@@ -127,7 +186,12 @@ impl Pool {
 
     /// Whether the pool holds page frame `pfn`.
     pub fn resident(&self, pfn: u64) -> bool {
-        self.slot_of.contains_key(&pfn)
+        self.slot(pfn).is_some()
+    }
+
+    fn slot(&self, pfn: u64) -> Option<u32> {
+        let s = *self.slot_of.get(pfn as usize)?;
+        s.checked_sub(1)
     }
 
     /// Make the pages of `needed` resident and equal to the guest's; unreadable ones stay out.
@@ -136,15 +200,19 @@ impl Pool {
         &mut self,
         mem: &mut M,
         needed: &[u64],
-        store: &HashSet<u64>,
+        store: Option<&PageSet>,
     ) -> Result<(usize, usize), String> {
         self.tick += 1;
+        for s in self.before_slots.drain(..) {
+            self.before_at[s as usize] = 0;
+        }
         self.before.clear();
         let (mut loaded, mut reused) = (0, 0);
         let mut page = vec![0u8; PAGE];
-        for &pfn in needed {
-            let slot = match self.slot_of.get(&pfn) {
-                Some(&s) => s,
+        for &pfn in needed.iter().filter(|&&p| p < PFN_LIMIT) {
+            let known = self.slot(pfn);
+            let slot = match known {
+                Some(s) => s,
                 None => self
                     .take()
                     .ok_or("the batch needs more pages than the pool holds")?,
@@ -156,13 +224,16 @@ impl Pool {
                 self.release(slot);
                 continue;
             }
-            if self.slot_of.insert(pfn, slot).is_none() {
+            if known.is_none() {
+                self.slot_of[pfn as usize] = slot + 1;
                 self.pfn_of[slot as usize] = pfn;
                 self.entries.push((pfn, slot + 1));
             }
             self.used[slot as usize] = self.tick;
-            if store.contains(&pfn) {
-                self.before.insert(pfn, page.clone());
+            if store.is_some_and(|s| s.contains(pfn)) {
+                self.before_at[slot as usize] = self.before.len() as u32 + 1;
+                self.before_slots.push(slot);
+                self.before.extend_from_slice(&page);
             }
             let h = Some(page_hash(&page));
             let t = lap(&mut self.phases.hash_ns, t);
@@ -192,7 +263,7 @@ impl Pool {
             .filter(|&s| self.used[s] < self.tick)
             .min_by_key(|&s| self.used[s])?;
         let pfn = self.pfn_of[s];
-        self.slot_of.remove(&pfn);
+        self.slot_of[pfn as usize] = 0;
         self.entries.push((pfn, 0));
         self.pfn_of[s] = u64::MAX;
         self.hash[s] = None;
@@ -203,7 +274,7 @@ impl Pool {
     fn release(&mut self, slot: u32) {
         let pfn = self.pfn_of[slot as usize];
         if pfn != u64::MAX {
-            self.slot_of.remove(&pfn);
+            self.slot_of[pfn as usize] = 0;
             self.entries.push((pfn, 0));
             self.pfn_of[slot as usize] = u64::MAX;
         }
@@ -213,11 +284,16 @@ impl Pool {
 
     /// Send the changed table entries, adjacent frames in one write.
     fn upload_table(&mut self) {
-        let mut e = std::mem::take(&mut self.entries);
-        // Later entries for a frame win.
-        let latest: HashMap<u64, u32> = e.drain(..).collect();
-        let mut e: Vec<(u64, u32)> = latest.into_iter().collect();
-        e.sort_unstable();
+        let mut all = std::mem::take(&mut self.entries);
+        // The sort keeps entries of one frame in order, and the last of them wins.
+        all.sort_by_key(|v| v.0);
+        let mut e: Vec<(u64, u32)> = Vec::with_capacity(all.len());
+        for v in all {
+            match e.last_mut() {
+                Some(l) if l.0 == v.0 => *l = v,
+                _ => e.push(v),
+            }
+        }
         let mut i = 0;
         while i < e.len() {
             let mut j = i + 1;
@@ -254,9 +330,9 @@ impl Pool {
         Ok((words[0], slots))
     }
 
-    /// The pages of `slots` (ascending) written back to the guest: the page
-    /// frame and its bytes.
-    pub fn read_pages(&mut self, slots: &[u32]) -> Result<Vec<(u64, Vec<u8>)>, String> {
+    /// The pages of `slots` (ascending), to write back to the guest: their page frames and
+    /// their bytes, a page after another.
+    pub fn read_pages(&mut self, slots: &[u32]) -> Result<(Vec<u64>, Vec<u8>), String> {
         let mut ranges: Vec<(u64, u64)> = Vec::new();
         for &s in slots {
             let at = u64::from(s) * PAGE as u64;
@@ -268,18 +344,22 @@ impl Pool {
         let t = Instant::now();
         let bytes = self.pages.read_ranges(&ranges)?;
         lap(&mut self.phases.readback_ns, t);
-        Ok(slots
-            .iter()
-            .zip(bytes.chunks_exact(PAGE))
-            .map(|(&s, b)| (self.pfn_of[s as usize], b.to_vec()))
-            .collect())
+        Ok((
+            slots.iter().map(|&s| self.pfn_of[s as usize]).collect(),
+            bytes,
+        ))
     }
 
     /// Write page frame `pfn`, as the kernels left it, back to the guest: only
     /// the bytes that differ from what the batch read, so other stores stay.
     pub fn write_back<M: Memory>(&mut self, mem: &mut M, pfn: u64, bytes: &[u8]) {
         let t = Instant::now();
-        let runs = match self.before.get(&pfn) {
+        let was = self
+            .slot(pfn)
+            .map(|s| self.before_at[s as usize] as usize)
+            .filter(|&at| at != 0)
+            .map(|at| &self.before[at - 1..at - 1 + PAGE]);
+        let runs = match was {
             Some(was) => changed_runs(was, bytes),
             None => vec![(0, bytes.len())],
         };
@@ -292,7 +372,7 @@ impl Pool {
 
     /// Page frame `pfn` was written back as `bytes`: the pool's copy is the guest's.
     pub fn wrote(&mut self, pfn: u64, bytes: &[u8]) {
-        if let Some(&s) = self.slot_of.get(&pfn) {
+        if let Some(s) = self.slot(pfn) {
             self.hash[s as usize] = Some(page_hash(bytes));
         }
     }
@@ -320,6 +400,26 @@ mod tests {
             true
         }
         fn log(&mut self, _: LogKind, _: &str) {}
+    }
+
+    #[test]
+    fn a_page_set_forgets_its_members_when_cleared_also_across_the_counter_wrap() {
+        let mut s = PageSet::new();
+        for p in [5, 9, 5, 7] {
+            s.insert(p);
+        }
+        s.insert(PFN_LIMIT);
+        assert_eq!(
+            (s.members(), s.len(), s.contains(9), s.contains(8)),
+            (&[5, 9, 7][..], 3, true, false)
+        );
+        s.clear();
+        assert!(s.members().is_empty() && !s.contains(5));
+        s.insert(7);
+        s.now = u32::MAX;
+        s.clear();
+        // 5 was stamped 1 in the first epoch, which is the new one after the wrap.
+        assert!(!s.contains(7) && !s.contains(5) && s.len() == 0);
     }
 
     #[test]
@@ -429,20 +529,11 @@ mod tests {
         };
         let mut pool = Pool::new(&gpu, 64).unwrap();
         let mut ram = Ram((0..2 * PAGE).map(|i| (i * 7) as u8).collect());
-        assert_eq!(
-            pool.load(&mut ram, &[0, 1], &HashSet::new()).unwrap(),
-            (2, 0)
-        );
-        assert_eq!(
-            pool.load(&mut ram, &[0, 1], &HashSet::new()).unwrap(),
-            (0, 2)
-        );
+        assert_eq!(pool.load(&mut ram, &[0, 1], None).unwrap(), (2, 0));
+        assert_eq!(pool.load(&mut ram, &[0, 1], None).unwrap(), (0, 2));
         // The CPU stores into page 0, and a kernel's write-back of page 1 is what the guest holds.
         ram.0[8] ^= 1;
         pool.wrote(1, &ram.0[PAGE..]);
-        assert_eq!(
-            pool.load(&mut ram, &[0, 1], &HashSet::new()).unwrap(),
-            (1, 1)
-        );
+        assert_eq!(pool.load(&mut ram, &[0, 1], None).unwrap(), (1, 1));
     }
 }
