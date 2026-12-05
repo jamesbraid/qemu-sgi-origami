@@ -61,7 +61,7 @@ pub(crate) fn dest<'a, M: Memory>(st: &'a State, mem: &mut M) -> Option<Dest<'a>
     found
 }
 
-pub(crate) fn read_span<M: Memory>(
+pub(crate) fn read_span<M: Memory + ?Sized>(
     mem: &mut M,
     s: &Surface<'_>,
     mut x: u32,

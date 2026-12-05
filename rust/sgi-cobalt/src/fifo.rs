@@ -171,6 +171,7 @@ impl Fifo {
         }
         if lock(&self.q).entries.is_empty() {
             r.gpu_settle(mem);
+            r.end_burst();
             mem.flush();
         }
         let why = r.gpu_fault();
