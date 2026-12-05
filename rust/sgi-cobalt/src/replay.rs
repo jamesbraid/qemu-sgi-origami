@@ -512,6 +512,16 @@ pub fn replay_fifo(text: &str, workers: usize) -> Result<(Engine, Sparse, Report
     Ok((t.0, t.1, report))
 }
 
+/// `replay` with the GPU back end `gpu` drawing what it can.
+#[cfg(feature = "gpu")]
+pub fn replay_gpu(text: &str, gpu: crate::gpu::Gpu3d) -> Result<(Engine, Sparse, Report), String> {
+    let mut e = Engine::new();
+    e.install_gpu(gpu);
+    let mut t = Bare(e, Sparse::default());
+    let report = drive(&mut t, &parse(text)?, format(text), &mut |_, _| {})?;
+    Ok((t.0, t.1, report))
+}
+
 /// `replay` through the `BoardEngine` path the shell uses, over a host that lends its
 /// RAM; memory is returned as a copy.
 pub fn replay_board(text: &str) -> Result<(CobaltEngine<SparseHost>, Sparse, Report), String> {

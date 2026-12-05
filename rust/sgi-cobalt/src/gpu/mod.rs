@@ -468,6 +468,11 @@ impl Gpu3d {
         self.reset_batch();
     }
 
+    /// The kernels' GPU time per stage, when WGPU_BATCH_TIMING is set.
+    pub fn kernel_timing(&self) -> Option<String> {
+        self.batch.timing.as_ref().map(|t| t.report())
+    }
+
     /// The time and bytes of each phase so far.
     pub fn phases(&self) -> Phases {
         self.pool.phases
