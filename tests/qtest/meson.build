@@ -736,6 +736,8 @@ sgi_qtests = \
    config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_SGI_DIVO') ?
     ['sgi-divo-board-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_SGI_SN0') ?
+    ['sgi-xthd-board-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_SGI_SN0') and
    config_all_devices.has_key('CONFIG_SGI_SN1') ?

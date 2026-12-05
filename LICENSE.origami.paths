@@ -1513,6 +1513,7 @@ tests/qtest/sgi-raster-bands.h
 tests/qtest/sgi-sn1-router-test.c
 tests/qtest/sgi-vice-msp-test.c
 tests/qtest/sgi-vice-test.c
+tests/qtest/sgi-xthd-board-test.c
 tests/qtest/sn0-elsc-nvram-test.c
 tests/qtest/sn0-origin2000-kona-config-test.c
 tests/qtest/sn1-option-bcm570x-test.c
