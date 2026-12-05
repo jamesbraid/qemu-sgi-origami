@@ -185,9 +185,41 @@ memory reach the card through the TIOCA's I/O and legacy windows
 (:ref:`sgi-tioca`).
 
 Linux takes its VGA console bases from the PROM's console table only for an
-entry the EFI variable ``VGACons`` marks primary (*software expectation*), so
-a guest that wants the pipe as its console sets that variable; whether a
-shipped PROM does is *unknown*.
+entry the EFI variable ``VGACons`` marks primary (*software expectation*). The
+run below prints that the PROM selected the pipe by default, with no variable
+set, so no guest needs to set it (in that model run, which shows what the model
+does); whether a shipped PROM does the same with a real pipe is *unknown*.
+
+Model run
+---------
+
+The stock ``shub1snprom.bin`` (snprom 10.54, SAL 5.04), from reset on
+``-machine prism,l1-type-code.0=,l1-type-code.1=108,graphics-pipe=on`` with the
+flash stores and options of :ref:`prism-functional`, reached the EFI shell
+(in one model run). Its console shows, among the usual lines,
+the TIOCA's bus in the topology table, as it does without the pipe::
+
+      0x0015     0x00   DORADO    001:02     05  001c02:slot0:slab1:corelet2:agp
+
+and, only with the pipe, the line::
+
+    Default Kernel VGA console device selected: [0015:00:00.00]
+
+The segment ``0x0015`` is 16 for the XG2N's module plus 5, the value the PROM
+computes for slot letter ``l`` on slab 1 (chips ``platforms/sn2/prism-pipe-enumeration.md``,
+*software expectation*). A trace of the TIOCA's configuration cycles shows the
+PROM place BAR 0 at ``0x08000000``, BAR 1 at ``0x1000`` and BAR 2 at
+``0x100000``, write ``0x7d006322`` to the AGP command register at
+configuration offset ``0x48`` (the capability is at ``0x40``), set command
+``7`` on both functions, write the interrupt line, and size both functions'
+expansion ROM BAR to 0. That is what the model did in one run; it shows
+what the model does, not what a Prism does. The ``0x08000000`` matches the
+2019 boot log's first BAR; that is the 128 MiB BAR 0 the first-fit pool gives
+it, not a second source (*inferred*). The PROM printed no "Found AGP
+capability" line on the console, so the AGP gate's own message is not shown;
+the command write is what shows the gate passed. The run did not boot an
+operating system and the screen was not looked at, so that the shell's text
+reaches the card's text window is not shown.
 
 Model limits
 ------------
