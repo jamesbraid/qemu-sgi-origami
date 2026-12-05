@@ -108,6 +108,11 @@
 #define RAD1_REG_SHIFT_LOAD_DATA  0x8c
 #define RAD1_REG_MODE_GATED_B     0x90
 #define RAD1_REG_BRINGUP_FINAL    0xa0
+#define RAD1_REG_CLOCK_FRAC       0xa4
+#define RAD1_REG_CLOCK_MASTER_3   0xa8
+#define RAD1_REG_CLOCK_MASTER_2   0xac
+#define RAD1_REG_CLOCK_MASTER_1   0xb0
+#define RAD1_REG_CLOCK_MASTER_0   0xb4
 #define RAD1_REG_CONVERGENCE_A    0xb8
 #define RAD1_REG_CONVERGENCE_B    0xbc
 
@@ -3064,6 +3069,123 @@ static void test_io6g_rad1_mux_word(void)
 }
 
 /*
+ * IRIX writes the clock words 0xa4 to 0xb4 on MediaIO too; their effect is
+ * unknown, so the model only stores and traces them and sets no rate.
+ */
+static void test_io6g_rad1_clock_registers(void)
+{
+    static const struct {
+        uint32_t reg;
+        uint32_t val;
+    } words[] = {
+        { RAD1_REG_CLOCK_FRAC, 0x011ffe89 },
+        { RAD1_REG_CLOCK_MASTER_3, 0x00000003 },
+        { RAD1_REG_CLOCK_MASTER_2, 0x00000002 },
+        { RAD1_REG_CLOCK_MASTER_1, 0x00000001 },
+        { RAD1_REG_CLOCK_MASTER_0, 0x00000000 },
+        { RAD1_REG_CLOCK_FRAC, 0x0000ffff },
+    };
+    g_autofree char *log = NULL, *text = NULL, *extra = NULL;
+    int fd = g_file_open_tmp("sn0-baseio-rad1-clock-XXXXXX", &log, NULL);
+    QTestState *qts;
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    extra = g_strdup_printf("-D %s -trace sgi_rad1_audio_clock_reg", log);
+    qts = start_module_with(",baseio-preset=io6g", extra);
+    program_module(qts);
+    program_rad1(qts);
+
+    for (unsigned int i = 0; i < G_N_ELEMENTS(words); i++) {
+        rad1_write(qts, words[i].reg, words[i].val);
+        g_assert_cmphex(rad1_read(qts, words[i].reg), ==, words[i].val);
+    }
+    /* Each word is its own store. */
+    g_assert_cmphex(rad1_read(qts, RAD1_REG_CLOCK_FRAC), ==, 0x0000ffff);
+    g_assert_cmphex(rad1_read(qts, RAD1_REG_CLOCK_MASTER_3), ==, 3);
+    g_assert_cmphex(rad1_read(qts, RAD1_REG_CLOCK_MASTER_2), ==, 2);
+    g_assert_cmphex(rad1_read(qts, RAD1_REG_CLOCK_MASTER_1), ==, 1);
+    g_assert_cmphex(rad1_read(qts, RAD1_REG_CLOCK_MASTER_0), ==, 0);
+
+    /* The generators are not modelled: the stores start nothing. */
+    qtest_clock_step(qts, 5000000);
+    for (uint32_t off = RAD1_REG_SAMPLE_POS_FIRST;
+         off <= RAD1_REG_SAMPLE_POS_LAST; off += 4) {
+        g_assert_cmphex(rad1_read(qts, off), ==, 0);
+    }
+
+    /* The offsets outside the block are still unimplemented. */
+    rad1_write(qts, 0x94, 0x1234);
+    rad1_write(qts, 0xc0, 0x5678);
+    g_assert_cmphex(rad1_read(qts, 0x94), ==, 0);
+    g_assert_cmphex(rad1_read(qts, 0xc0), ==, 0);
+
+    /* Reset clears them. */
+    qtest_system_reset(qts);
+    number_the_nodes(qts);
+    program_module(qts);
+    program_rad1(qts);
+    g_assert_cmphex(rad1_read(qts, RAD1_REG_CLOCK_FRAC), ==, 0);
+    g_assert_cmphex(rad1_read(qts, RAD1_REG_CLOCK_MASTER_3), ==, 0);
+    g_assert_cmphex(rad1_read(qts, RAD1_REG_CLOCK_MASTER_2), ==, 0);
+    g_assert_cmphex(rad1_read(qts, RAD1_REG_CLOCK_MASTER_1), ==, 0);
+    g_assert_cmphex(rad1_read(qts, RAD1_REG_CLOCK_MASTER_0), ==, 0);
+    qtest_quit(qts);
+
+    g_assert(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, "BAR0 offset 0x94 which"));
+    g_assert_nonnull(strstr(text, "BAR0 offset 0xc0 which"));
+    for (unsigned int off = 0xa4; off <= 0xb4; off += 4) {
+        g_autofree char *unimp = g_strdup_printf("BAR0 offset 0x%x which",
+                                                 off);
+
+        g_assert_null(strstr(text, unimp));
+    }
+    g_assert_nonnull(strstr(text, "clock word 0xa4 = 0x0000ffff"));
+    g_assert_nonnull(strstr(text, "clock word 0xa8 = 0x00000003"));
+    g_assert_nonnull(strstr(text, "clock word 0xb0 = 0x00000001"));
+    g_assert_nonnull(strstr(text, "clock word 0xb4 = 0x00000000"));
+    g_assert_nonnull(strstr(text, "clock word 0xac = 0x00000002"));
+    g_unlink(log);
+}
+
+/* The clock words travel with the board. */
+static void test_io6g_rad1_clock_migration(void)
+{
+    g_autofree char *dir = NULL;
+    g_autofree char *uri = NULL;
+    GError *err = NULL;
+    QTestState *from, *to;
+
+    dir = g_dir_make_tmp("sn0-baseio-rad1-clock-migration-XXXXXX", &err);
+    g_assert_no_error(err);
+    uri = g_strdup_printf("unix:%s/migrate.sock", dir);
+
+    from = start_module_with(",baseio-preset=io6g", "");
+    program_module(from);
+    program_rad1(from);
+    rad1_write(from, RAD1_REG_CLOCK_FRAC, 0x011ffe89);
+    rad1_write(from, RAD1_REG_CLOCK_MASTER_3, 3);
+    rad1_write(from, RAD1_REG_CLOCK_MASTER_2, 2);
+    rad1_write(from, RAD1_REG_CLOCK_MASTER_1, 1);
+    rad1_write(from, RAD1_REG_CLOCK_MASTER_0, 0x2a);
+
+    to = qtest_initf("-M origin2000,baseio-preset=io6g -smp 8 -m 256M "
+                     "-d unimp,guest_errors -incoming %s", uri);
+    sgi_migrate_stopped(from, uri);
+
+    g_assert_cmphex(rad1_read(to, RAD1_REG_CLOCK_FRAC), ==, 0x011ffe89);
+    g_assert_cmphex(rad1_read(to, RAD1_REG_CLOCK_MASTER_3), ==, 3);
+    g_assert_cmphex(rad1_read(to, RAD1_REG_CLOCK_MASTER_2), ==, 2);
+    g_assert_cmphex(rad1_read(to, RAD1_REG_CLOCK_MASTER_1), ==, 1);
+    g_assert_cmphex(rad1_read(to, RAD1_REG_CLOCK_MASTER_0), ==, 0x2a);
+
+    qtest_quit(to);
+    qtest_quit(from);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
+
+/*
  * The free-running UST counter at 0x30. The driver's UST offset routine reads
  * it twice a fixed delay apart and warns that the UST is stalled if it moved by
  * fewer than three ticks; the model derives it from the virtual clock, so
@@ -3577,6 +3699,10 @@ int main(int argc, char **argv)
                    test_io6g_rad1_identity);
     qtest_add_func("sn0/baseio/io6g-rad1-registers",
                    test_io6g_rad1_registers);
+    qtest_add_func("sn0/baseio/io6g-rad1-clock-registers",
+                   test_io6g_rad1_clock_registers);
+    qtest_add_func("sn0/baseio/io6g-rad1-clock-migration",
+                   test_io6g_rad1_clock_migration);
     qtest_add_func("sn0/baseio/io6g-rad1-status-dma-registers",
                    test_io6g_rad1_status_dma_registers);
     qtest_add_func("sn0/baseio/io6g-rad1-status-dma-handshake",

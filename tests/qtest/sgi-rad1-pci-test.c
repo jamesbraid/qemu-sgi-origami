@@ -442,7 +442,8 @@ static void test_clock_registers(void)
 
     g_assert_cmpint(fd, >=, 0);
     close(fd);
-    extra = g_strdup_printf("-D %s -d unimp -trace sgi_rad1_pci_*", log);
+    extra = g_strdup_printf("-D %s -d unimp -trace sgi_rad1_audio_clock_reg",
+                            log);
     r = rad_boot_with("sgi-rad1-pci", extra);
 
     for (unsigned i = 0; i < G_N_ELEMENTS(words); i++) {

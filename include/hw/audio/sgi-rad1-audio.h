@@ -181,6 +181,10 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIRad1AudioState, SGI_RAD1_AUDIO)
 #define SGI_RAD1_AUDIO_REG_SHIFT_LOAD_DATA  0x8c /* mode-gated init write */
 #define SGI_RAD1_AUDIO_REG_MODE_GATED_B     0x90 /* all three modes write 2 */
 #define SGI_RAD1_AUDIO_REG_BRINGUP_FINAL    0xa0 /* bring-up 0x2000001 */
+#define SGI_RAD1_AUDIO_REG_CLOCK_FRAC       0xa4
+#define SGI_RAD1_AUDIO_REG_CLOCK_MASTER_3   0xa8
+#define SGI_RAD1_AUDIO_REG_CLOCK_MASTER_2   0xac
+#define SGI_RAD1_AUDIO_REG_CLOCK_MASTER_0   0xb4
 #define SGI_RAD1_AUDIO_REG_CONVERGENCE_A    0xb8
 #define SGI_RAD1_AUDIO_REG_CONVERGENCE_B    0xbc
 
@@ -814,8 +818,8 @@ struct SGIRad1AudioState {
      */
     bool digital_only;
     uint32_t ust_control;
-    /* 0xa4, 0xb0, 0xb4 on the PCI card: stored, no effect. */
-    uint32_t pci_clock[3];
+    /* 0xa4 to 0xb4 on MediaIO and the PCI card: stored, no effect. */
+    uint32_t clock_word[5];
 
     /* Octane's bounded transfer and synthetic UST policy. */
     bool octane;
