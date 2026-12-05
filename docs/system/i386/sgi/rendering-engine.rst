@@ -1046,7 +1046,8 @@ in 28, the T and S wrap modes in 27:26 and 25:24 (repeat 0, clamp to the
 border colour 1, clamp to the edge 2) and the log2 of the level-0 height and
 width in 23:20 and 19:16; the third the highest level in 31:28, the lowest in
 27:24 and the fraction bits of the level of detail in 23:21; the fourth the
-border colour, red in the top byte, which the driver sends only with a clamp.
+border colour, red in the top byte, which the driver sends when either axis is
+a clamp to the border and otherwise leaves as whatever its stack held.
 The words of the catalogue's textured quad, ``0x24600000 0x30660000 0x600000``,
 are a 64 by 64 type 4 level at descriptor 12 with linear filters, and
 ``0x00660000`` for nearest. The environment word has the function in 31:29
@@ -1094,8 +1095,47 @@ integers only, so that a back end on another processor agrees (*approximation*).
 - The nearest filter takes the texel of ``u >> 16``. The linear filter takes
   the four texels around ``u - 0.5`` with 8-bit weights (the fraction's top
   byte) and sums them as ``(sum + 32768) >> 16`` a channel. Repeat takes the
-  coordinate modulo the size, clamp to the edge the nearest texel, and clamp
-  the border colour for each texel outside.
+  coordinate modulo the size and clamp to the edge the nearest texel. Clamp
+  to the border colour is described under Texture borders below.
+- Texture borders. The driver gives the engine the interior of a bordered
+  texture: it takes twice the border from both sizes before it sizes, tiles
+  or allocates a level and before it writes the log2 fields, and no packet
+  or descriptor carries a border width (*software expectation*, cobalt
+  ``opengl-texture-borders`` at ``694204d``). The model therefore adds a
+  border to no address, and a level's size, tiles and log2 fields are the
+  interior's (*inferred* for the engine). The border the driver can ask for
+  is a colour, word 4. The driver builds and sends it when either axis is a
+  clamp to the border (code 1, GL_CLAMP), whatever the other axis's code is;
+  when neither is, the word holds uninitialised stack bytes (*software
+  expectation*). The driver refuses GL_CLAMP_TO_BORDER, so code 1 is the only
+  way to ask for a border (*software expectation*). The sampler returns that
+  colour and never border texels (*inferred*: nothing else reaches the
+  engine). The model:
+
+  - takes the wrap code of each axis alone, S from bits 25:24 and T from bits
+    27:26, so that one axis may repeat while the other clamps to the border
+    or the edge. A texel with either coordinate outside its level under
+    code 1 is the border colour, whatever the other axis's code is
+    (*approximation*: the order the engine tests the axes in is *unknown*,
+    and the model's result does not depend on it);
+  - reads word 4 only when an axis has code 1 and takes it as zero otherwise,
+    so a draw with codes 0 and 2 is the same whatever the word holds
+    (*approximation*: whether the engine reads the word under other codes
+    is *unknown*);
+  - uses one colour for every level, tested against the size of the level
+    sampled (*approximation*);
+  - gives the colour the base format's alpha and colour rules of a texel, so
+    that an RGB texture's border is opaque and an alpha texture's has colour
+    0 (*approximation*; *unknown* whether the engine does);
+  - treats the linear filter's four texels one by one, so that near an edge
+    the border colour blends with the edge texel by the same weights as two
+    texels (*approximation*; what the engine blends at an edge is *unknown*).
+
+  Where the extra texels of a bordered upload land is *unknown*: the driver
+  describes the host image to its store routines with the border included
+  and sizes the level without it, and where the rows are converted for the
+  engine is not known to the model. The model has no border to put them in;
+  the transfer packets place the rows they say.
 - Types 2 to 8 are texels as the pixel transfers read them (see Pixel
   transfers); any other type, a filter code above 5, wrap code 3, a base
   format above 5 or decal on luminance, alpha, intensity or luminance-alpha
@@ -1861,9 +1901,19 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - *approximation*
      - Widen the vertex limit, the clamps or the map size only with that
        sum worked again
-   * - Texture borders, a texture of 565 or colour-index texels, YUV texels,
-       the ``r`` and ``q`` coordinates, what the ADD function does with the
-       environment colour, and a missing middle level
+   * - Texture borders: where the extra texels of a bordered upload land,
+       whether the engine clips them, and which colour a linear filter
+       blends with the edge texel; whether the border colour takes the base
+       format's alpha and colour rules; whether the engine reads word 4
+       under other codes than 1
+     - *unknown*
+     - A bordered upload read back, a clamped linear draw with a border colour
+       across the edge, one with an RGB or alpha texture and one with a repeat
+       texture and word 4 set, from a 320 or 540
+       under SGI's driver; the specification
+   * - A texture of 565 or colour-index texels, YUV texels, the ``r`` and
+       ``q`` coordinates, what the ADD function does with the environment
+       colour, and a missing middle level
      - *unknown*
      - A texture of each, under SGI's driver; the specification
    * - Polygon offset's slope measure, number format, rounding, clamp, sign
