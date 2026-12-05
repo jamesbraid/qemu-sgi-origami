@@ -1271,12 +1271,13 @@ reset of a processor; that a reader exists at all is an *approximation*,
 as on that page.
 
 The machine writes the topology's mode word over the loaded flash's at
-every start, on every board except the IP53 profiles
-(:ref:`sgi-prom-image-ip35-values`), so the processors see an image's own
-bit 15 only on those. The overwrite stands in for the board's node EEPROM
-record, which the stock PROM compares with the flash record after
-diagnostics (*software expectation*) and which the model does not carry,
-an *approximation*. A word programmed into the part at run time is read at
+every start, except from a bound store on an IP53 profile (not the Origin
+3900's Cx-brick boards; :ref:`sgi-prom-image-ip35-values` gives the fields
+and what it skips), so the processors see an image's own bit 15 only from
+such a store. The overwrite stands in for the board's node EEPROM record,
+which the stock PROM compares with the flash record after diagnostics
+(*software expectation*) and which the model does not carry, an
+*approximation*. A word programmed into the part at run time is read at
 the next cold reset on every board.
 
 The two machine properties of
