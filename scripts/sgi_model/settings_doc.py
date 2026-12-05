@@ -104,8 +104,9 @@ def render(catalogue: dict) -> str:
         for item in offering["settings"]:
             definition = definitions[item["name"]]
             kind = definition["kind"]
-            if kind == "enum":
-                kind += " (" + ", ".join(definition["values"]) + ")"
+            if "values" in item or kind == "enum":
+                kind += " (" + ", ".join(
+                    item.get("values", definition.get("values"))) + ")"
             out += [f"   * - ``{item['name']}``", f"     - {kind}",
                     f"     - {_slots(item)}",
                     f"     - {_target(definition)}",

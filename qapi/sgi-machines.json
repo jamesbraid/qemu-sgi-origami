@@ -3252,7 +3252,10 @@
 #
 # @name: the @SGIModelSettingDefinition it is
 #
-# @slots: the keys it takes; absent for a setting with none
+# @slots: the keys it takes; absent for a setting with none.  Given on
+#     a setting whose definition's form is @plain, the keys make it a
+#     @list: ``PROPERTY.KEY=VALUE``, the empty entries below the
+#     highest key given left to QEMU
 #
 # @required: whether a launch must give it when it has no @default
 #
@@ -3266,6 +3269,9 @@
 # @choices: named values accepted in place of a number; a launch gives
 #     a list of names joined by commas, which are or-ed
 #
+# @values: the only values this offering takes, narrowing those the
+#     definition's kind accepts; absent for no narrowing
+#
 # Since: 11.2
 ##
 { 'struct': 'SGIModelOfferingSetting',
@@ -3275,7 +3281,8 @@
             '*group': 'str',
             '*default': 'str',
             '*default-provenance': 'str',
-            '*choices': ['SGIModelSettingChoice'] } }
+            '*choices': ['SGIModelSettingChoice'],
+            '*values': ['str'] } }
 
 ##
 # @SGIModelSettingGroup:
