@@ -326,6 +326,8 @@ pub struct Engine {
     pub(crate) texcache: TexCache,
     /// Where the walk hands consumed nodes to a render side; none draws them in the walk.
     fifo: Option<Arc<Fifo>>,
+    /// The next node drawn is the first since the render side last ran dry.
+    burst: bool,
 }
 
 impl Default for Engine {
@@ -353,6 +355,7 @@ impl Engine {
             map: None,
             texcache: TexCache::default(),
             fifo: None,
+            burst: true,
         }
     }
 
@@ -1005,8 +1008,27 @@ impl Engine {
 
     /// Draw a node the walk consumed: the render side's half of `walk_nodes`.
     pub(crate) fn draw_node<M: Memory>(&mut self, mem: &mut M, link_next: u32, words: &[u32]) {
+        self.draw_node_dyn(mem, link_next, words);
+    }
+
+    /// `draw_node` over a trait object: watching a generic memory, whose calls watch it in turn,
+    /// would instantiate itself without end.
+    fn draw_node_dyn(&mut self, mem: &mut dyn Memory, link_next: u32, words: &[u32]) {
         self.link_next = link_next;
-        self.exec_packets(mem, words);
+        let mut cache = std::mem::take(&mut self.texcache);
+        // The guest's bytes are compared once a burst, not once a node.
+        let mut watch = if std::mem::take(&mut self.burst) {
+            Watch::new(mem, &mut cache)
+        } else {
+            Watch::resumed(mem, &mut cache)
+        };
+        self.exec_packets(&mut watch, words);
+        self.texcache = cache;
+    }
+
+    /// The render side has run dry: the next node begins a burst.
+    pub(crate) fn end_burst(&mut self) {
+        self.burst = true;
     }
 
     fn exec_packets<M: Memory>(&mut self, mem: &mut M, w: &[u32]) {

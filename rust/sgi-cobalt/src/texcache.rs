@@ -105,6 +105,11 @@ impl TexCache {
         self.epoch += 1;
     }
 
+    #[cfg(test)]
+    pub(crate) fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
     fn is_tracked(&self, page: u64) -> bool {
         self.tracked
             .get((page / 64) as usize)
@@ -142,7 +147,11 @@ impl TexCache {
     }
 
     /// The level decoded, or None where a texel is not backed.
-    pub fn level<M: Memory>(&mut self, mem: &mut M, s: &LevelSpec<'_>) -> Option<Arc<Level>> {
+    pub fn level<M: Memory + ?Sized>(
+        &mut self,
+        mem: &mut M,
+        s: &LevelSpec<'_>,
+    ) -> Option<Arc<Level>> {
         if self.off || u64::from(s.w) * u64::from(s.h) > u64::from(self.max_texels) {
             return None;
         }
@@ -235,7 +244,7 @@ impl TexCache {
 }
 
 /// The level's bytes, row by row; false where a row is not backed.
-fn read_rows<M: Memory>(mem: &mut M, s: &LevelSpec<'_>, n: u32, raw: &mut [u8]) -> bool {
+fn read_rows<M: Memory + ?Sized>(mem: &mut M, s: &LevelSpec<'_>, n: u32, raw: &mut [u8]) -> bool {
     let row = (s.w * n) as usize;
     raw.chunks_exact_mut(row)
         .enumerate()
@@ -250,19 +259,24 @@ fn decode(s: &LevelSpec<'_>, n: u32, raw: &[u8]) -> Option<Vec<[u8; 4]>> {
 
 /// Guest memory as the engine sees it during one call, with the stores
 /// reported to the cache and the cache offered to the sampler.
-pub struct Watch<'a, M: Memory> {
+pub struct Watch<'a, M: Memory + ?Sized> {
     mem: &'a mut M,
     cache: &'a mut TexCache,
 }
 
-impl<'a, M: Memory> Watch<'a, M> {
+impl<'a, M: Memory + ?Sized> Watch<'a, M> {
     pub fn new(mem: &'a mut M, cache: &'a mut TexCache) -> Watch<'a, M> {
         cache.begin();
         Watch { mem, cache }
     }
+
+    /// The same call goes on: the cache keeps the epoch it has.
+    pub fn resumed(mem: &'a mut M, cache: &'a mut TexCache) -> Watch<'a, M> {
+        Watch { mem, cache }
+    }
 }
 
-impl<M: Memory> Memory for Watch<'_, M> {
+impl<M: Memory + ?Sized> Memory for Watch<'_, M> {
     #[inline]
     fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
         self.mem.read(addr, buf)
