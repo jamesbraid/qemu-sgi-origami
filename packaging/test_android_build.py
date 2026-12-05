@@ -17,6 +17,22 @@ android = importlib.util.module_from_spec(SPEC)
 LOADER.exec_module(android)
 
 
+def make_build(root):
+    """A build directory laid out as android-build.py leaves it."""
+    build, work, out = root / 'build', root / 'work', root / 'out'
+    (build / 'meson-info').mkdir(parents=True)
+    (build / 'meson-info/intro-projectinfo.json').write_text('{"subprojects": []}')
+    notice = work / 'installed/arm64-android/share/glib/copyright'
+    notice.parent.mkdir(parents=True)
+    notice.write_text('glib')
+    for program in android.PROGRAMS:
+        (build / program).parent.mkdir(parents=True, exist_ok=True)
+        (build / program).write_bytes(b'\x7fELF')
+    receipt = {'programs': {name: {'needed': ['libc.so']} for name in android.PROGRAMS}}
+    (build / 'android-build-receipt.json').write_text(json.dumps(receipt))
+    return build, work, out
+
+
 class AndroidBuild(unittest.TestCase):
     def test_configure_keeps_android_runtime_dynamic(self):
         args = android.configure_args(Path('/ndk'), 'arm64')
@@ -78,19 +94,9 @@ class AndroidBuild(unittest.TestCase):
 
     def test_archive_holds_stripped_programs_and_licences(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            build, work, out = root / 'build', root / 'work', root / 'out'
-            (build / 'meson-info').mkdir(parents=True)
-            (build / 'meson-info/intro-projectinfo.json').write_text('{"subprojects": []}')
-            notice = work / 'installed/arm64-android/share/glib/copyright'
-            notice.parent.mkdir(parents=True)
-            notice.write_text('glib')
-            for program in android.PROGRAMS:
-                (build / program).parent.mkdir(parents=True, exist_ok=True)
-                (build / program).write_bytes(b'\x7fELF')
-            receipt = {'programs': {name: {'needed': ['libc.so']} for name in android.PROGRAMS}}
-            (build / 'android-build-receipt.json').write_text(json.dumps(receipt))
-            with patch.object(android, 'run'):
+            build, work, out = make_build(Path(directory))
+            with (patch.object(android, 'run'),
+                  patch.object(android, 'capture', return_value='0 T coroutine_asm_switch\n')):
                 archive = android.pack(build, Path('/ndk'), work, 'arm64', out,
                                        None)
             self.assertRegex(archive.name, r'^sgi-origami-.*-android-arm64\.tar\.gz$')
@@ -101,6 +107,29 @@ class AndroidBuild(unittest.TestCase):
                          'licenses/qemu.COPYING', 'android-build-receipt.json'):
                 self.assertIn(name, names)
             self.assertNotIn('lib/libc++_shared.so', names)
+
+    def test_stripped_emulator_must_keep_the_coroutine_switch(self):
+        listing = '0000000000001000 T coroutine_asm_switch\n'
+        android.check_symbols_defined(listing, ('coroutine_asm_switch',))
+        for lost in ('', '                 U coroutine_asm_switch\n',
+                     '0000000000001000 T coroutine_asm_switch_other\n'):
+            with self.assertRaises(ValueError, msg=lost):
+                android.check_symbols_defined(lost, ('coroutine_asm_switch',))
+
+    def test_strip_keeps_the_symbol_and_fails_the_build_without_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build, work, out = make_build(Path(directory))
+            listing = '0000000000001000 T coroutine_asm_switch\n'
+            with (patch.object(android, 'run') as run,
+                  patch.object(android, 'capture', return_value=listing)):
+                android.pack(build, Path('/ndk'), work, 'arm64', out, None)
+            strips = {call.args[0][-1].name: call.args[0] for call in run.call_args_list}
+            self.assertIn('--keep-symbol=coroutine_asm_switch', strips['qemu-system-mips64'])
+            self.assertNotIn('--keep-symbol=coroutine_asm_switch', strips['qemu-img'])
+            with (patch.object(android, 'run'),
+                  patch.object(android, 'capture', return_value=''),
+                  self.assertRaises(ValueError)):
+                android.pack(build, Path('/ndk'), work, 'arm64', out, None)
 
     def test_source_revision_must_match(self):
         android.check_revision('a' * 40, 'a' * 40)

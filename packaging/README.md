@@ -161,7 +161,8 @@ docker run --rm -v "$PWD":/src -v /opt/android-ndk-r28c:/ndk:ro \
 
 `--arch x86_64` builds for an Android emulator. The archive is
 `sgi-origami-<version>-android-arm64.tar.gz` with the programs stripped in
-`bin/`, the NDK's `libc++_shared.so` in `lib/`, the licences and
+`bin/` (`qemu-system-mips64` keeps the symbol `coroutine_asm_switch`, and the
+build fails if it is gone), the NDK's `libc++_shared.so` in `lib/`, the licences and
 `android-build-receipt.json`, which records the source, tool and dependency
 versions, the hashes of the programs and their imports. The unit tests
 the release job builds are cross-compiled and run on a device.

@@ -28,6 +28,8 @@ PROGRAMS = ('qemu-system-mips64', 'qemu-img', 'tools/sgi/qemu-sgi-machine-init')
 UNIT_TESTS = ('test-shm-alloc', 'test-scsi-status', 'test-aaudio',
               'test-coroutine', 'test-thread-pool', 'test-aio',
               'test-aio-multithread', 'test-block-iothread')
+# Symbols a stripped program must keep; the build checks they survive.
+KEEP_SYMBOLS = {'qemu-system-mips64': ('coroutine_asm_switch',)}
 HOST_LIBRARIES = {'libc.so', 'libm.so', 'libdl.so', 'libz.so', 'libaaudio.so',
                   'libc++_shared.so', 'libandroid.so'}
 NDK_REVISION = '28.2.13676358'
@@ -80,6 +82,15 @@ def check_program_headers(headers):
     loads = [line for line in headers.splitlines() if line.lstrip().startswith('LOAD ')]
     if not loads or any(int(line.split()[-1], 16) < 0x4000 for line in loads):
         raise ValueError('ELF load segments do not support 16 KiB alignment')
+
+
+def check_symbols_defined(listing, symbols):
+    """Raise unless llvm-nm's `listing` defines every one of `symbols`."""
+    defined = {line.split()[-1] for line in listing.splitlines()
+               if len(line.split()) == 3 and line.split()[1] != 'U'}
+    missing = set(symbols) - defined
+    if missing:
+        raise ValueError('stripped program lost: ' + ', '.join(sorted(missing)))
 
 
 def run(args, *, cwd=None, env=None):
@@ -261,7 +272,10 @@ def pack_files(sgi, build_dir, ndk, work, arch, output_dir, tag):
     for name in PROGRAMS:
         target = stage / 'bin' / Path(name).name
         shutil.copy2(build_dir / name, target)
-        run([llvm / 'bin/llvm-strip', target])
+        keep = KEEP_SYMBOLS.get(target.name, ())
+        run([llvm / 'bin/llvm-strip', *('--keep-symbol=' + name for name in keep), target])
+        if keep:
+            check_symbols_defined(capture([llvm / 'bin/llvm-nm', '--defined-only', target]), keep)
         with target.open('rb') as binary:
             receipt['programs'][name]['stripped_sha256'] = hashlib.file_digest(binary, 'sha256').hexdigest()
     if any('libc++_shared.so' in program['needed'] for program in receipt['programs'].values()):
