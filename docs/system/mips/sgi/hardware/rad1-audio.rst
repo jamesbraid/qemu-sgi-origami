@@ -255,18 +255,18 @@ values IRIX writes are each a *software expectation*.
    * - ``0xa4``
      - Clock fraction
      - R/W
-     - Stored on the Octane and on the PCI card; unimplemented on MediaIO.
-       IRIX writes it when it loads one of the first four clock
-       generators, board 13 included (see :ref:`sgi-rad1-pci-card`).
+     - Stored on every type. IRIX writes it when it loads one of the
+       first four clock generators, in board modes 7 and 13 (see
+       :ref:`sgi-rad1-mediaio-clock` and :ref:`sgi-rad1-pci-card`).
    * - ``0xa8``, ``0xac``
      - Clock master select
      - R/W
-     - Octane only, stored; unimplemented on MediaIO and on the PCI card.
+     - Stored on the Octane and on MediaIO; unimplemented on the PCI card,
+       where IRIX never writes them.
    * - ``0xb0``, ``0xb4``
      - Clock master select
      - R/W
-     - Stored on the Octane and on the PCI card; unimplemented on MediaIO.
-       IRIX writes both in board mode 13, when a master is given.
+     - Stored on every type. IRIX writes them when a master is given.
    * - ``0xb8``, ``0xbc``
      - Start-up words
      - R/W
@@ -282,6 +282,28 @@ values IRIX writes are each a *software expectation*.
        :ref:`sgi-rad1-subcode-windows`.
 
 Any offset not listed is unimplemented in both types.
+
+.. _sgi-rad1-mediaio-clock:
+
+Clock words (MediaIO)
+---------------------
+
+In board mode 7 the IRIX 6.5.30 driver can write ``0xa4``, when it loads
+one of the first four clock generators. When a master is given it can also
+write that generator's master select, at ``0xb4``, ``0xb0``, ``0xac`` or
+``0xa8`` for generator id 0 to 3. Two early exits in the driver's
+clock-generator routine depend on runtime state, hence "can". Board mode
+13 is the only mode whose id lookup returns early and whose two generators
+carry ids 0 and 1 only, so on mode 7 all four selects can be written
+(reverse-engineering repository chips, commit ``87762ced93``), each a
+*software expectation*. The mode 7 reading comes from the IP30 (Octane)
+driver object, read instruction by instruction; the IP27 object that the
+Origin 2000 and Onyx2 run was compared by structure only. No capture shows
+which generator ids a running guest uses. What the registers do on the
+board is *unknown*. The model stores ``0xa4``, ``0xa8``, ``0xac``, ``0xb0``
+and ``0xb4`` and reads them back with no effect on any rate, an
+*approximation*, and emits the ``sgi_rad1_audio_clock_reg`` trace event for
+each write.
 
 .. _sgi-rad1-ust:
 
@@ -818,10 +840,12 @@ MediaIO UST counter restarts from zero and runs; the Octane counter reads
 zero, stopped and disarmed. Host voices stay open.
 
 Migration works only between identical builds. ``sgi-rad1-audio`` and
-``sgi-rad1-octane`` carry separate state. The Octane saves the counter,
-its phase and its enable and arm state, and rebases every engine's time
-reference on load so migration adds no ticks, frames or completions. A
-state whose ring geometry or schedule could misdirect DMA fails to load.
+``sgi-rad1-octane`` carry separate state. The MediaIO and PCI types keep
+the stored clock words in a migration subsection of their own. The Octane
+saves the counter, its phase and its enable and arm state, and rebases
+every engine's time reference on load so migration adds no ticks, frames
+or completions. A state whose ring geometry or schedule could misdirect DMA
+fails to load.
 
 .. _sgi-rad1-pci-card:
 
@@ -880,7 +904,7 @@ the digital receiver and genlock properties. What differs:
   What these registers do on the card is *unknown*. The model stores
   ``0xa0``, ``0xa4``, ``0xb0`` and ``0xb4`` and reads them back with no
   effect on any rate, an *approximation*; a write to the last three emits
-  the ``sgi_rad1_pci_clock_reg`` trace event.
+  the ``sgi_rad1_audio_clock_reg`` trace event.
   ``0xa8`` and ``0xac`` log ``LOG_UNIMP`` and read zero, so a guest that
   writes them stays visible.
 - **Start-up values.** The board-13 driver stores ``0x05000000`` to
@@ -912,9 +936,8 @@ model refuses every attached PCI device, so the card cannot be placed in
 its slot 3.
 
 On reset every stored word, descriptor, position and the UST control word
-return to zero and the UST restarts. The UST control word and the three
-clock words travel in their own migration subsection, sent only for this
-card.
+return to zero and the UST restarts. The UST control word travels in its
+own migration subsection, sent only for this card.
 
 .. _sgi-rad1-measurements:
 
@@ -1098,9 +1121,9 @@ never-programmed entry, DMA failures, refused accesses. It also covers the UST
 counter's enable sequence, word value and wrap, and migration.
 
 ``tests/qtest/sn0-baseio-test.c``, the ``sn0/baseio/io6g-rad1-*`` cases,
-covers the MediaIO slot and identity, register storage, status DMA, every
-data channel and subcode channel, the digital receiver and genlock
-properties, the serial word, the UST counter and migration.
+covers the MediaIO slot and identity, register and clock-word storage,
+status DMA, every data channel and subcode channel, the digital receiver
+and genlock properties, the serial word, the UST counter and migration.
 
 ``tests/qtest/sgi-rad1-pci-test.c``, on a Bridge test head, covers the PCI
 card's identity and BAR0, the board-13 and board-12 start-up words, the
