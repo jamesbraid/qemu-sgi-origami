@@ -294,8 +294,9 @@ pub fn point<M: Memory>(st: &State, mem: &mut M, v: &Vertex) {
     put_pixel(st, mem, x, y, foreground(st, d.depth));
 }
 
-/// A line one pixel wide, both ends included. The line stipple gives each
-/// pixel along it the foreground or, when opaque, the background colour.
+/// A line one pixel wide, both ends included except a horizontal one without
+/// the closed-line bit, which stops short of its end vertex. The line stipple
+/// gives each pixel along it the foreground or, when opaque, the background.
 pub fn line<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex) -> Skipped {
     let d = dest(st, mem)?;
     let ((x0, y0), (x1, y1)) = (xy(st, v0), xy(st, v1));
@@ -305,8 +306,15 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex) -> Ski
     let opaque = st.mode & mode::OPAQUE_STIPPLE != 0;
     let len = ((st.line_repeat >> 8) & 0xff) + 1;
     let phase = st.line_repeat & 0xff;
-    let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
     let (sx, sy) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
+    // The display driver's spans and glyph rows send x0 + width as the end.
+    let open = prim_mode::closed_line::get(st.prim) == 0;
+    let x1 = if open && y0 == y1 && x0 != x1 {
+        x1 - sx
+    } else {
+        x1
+    };
+    let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
     let (mut x, mut y, mut err, mut k) = (x0, y0, dx + dy, 0u32);
     loop {
         let on = !stipple || st.line_pattern >> ((phase + k) % len) & 1 != 0;

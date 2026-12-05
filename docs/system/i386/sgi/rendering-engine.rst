@@ -339,15 +339,33 @@ y = offset >> 11, and the one sampled readback below the first row agrees.
 A flat row wider than 2048 bytes, such as one of 1024 pixels at 32 bits, runs
 into the next row; the engine logs that once as unimplemented.
 
-The drivers draw past a descriptor's tile columns only at a mode change, when
+The drivers draw past a descriptor's tile columns at a mode change, when
 a whole-buffer clear still names the previous mode's descriptor (*software
 expectation*, cobalt commits ``669b9bd`` and ``ba21e08``). The model drops
 what the descriptor does not back and logs ``draw outside the buffer's
 tiles``; clamping, wrapping and ignoring all fit the drivers, so what the
-engine does is *unknown* and the drop is an *approximation*. Bit 18 of a
-format word, span mode, marks the one-row transfers of a flat buffer
-(*inferred*); the model ignores it and keeps the end-exclusive spans of the
-textured line below.
+engine does is *unknown* and the drop is an *approximation*.
+
+The display drivers send the end of a horizontal line as x0 + width, not as
+the last pixel (*inferred*, from the vertices the drivers sent in model runs on
+``visws320`` and ``visws540``).
+That holds for one-row fills, such as a window's top edge from 85 to 555
+beside a border column from 554 to 555, for mask rows drawn with the line
+stipple on, such as a 32-pixel row from 992 to 1024 on a 640 by 480 screen at
+8 bits (two tile columns, 1024 pixels), and for the glyph cache fill, which
+steps each cell to the end vertex of the one before. The model stops a
+horizontal line one pixel short of its end vertex unless bit 27 of the
+primitive mode word, the closed-line bit, is set (*inferred*: a drawn end
+gives a 32-pixel pattern row a 33rd pixel and puts one past the last tile
+column). With the bit set both ends are drawn, which the solid trapezoid
+routine needs because it sends ``right - 1`` under that bit (*inferred*; no
+traced stream sets it). A horizontal line right to left stops short of its end
+vertex the same way, and a line off the horizontal keeps both ends; both are
+an *approximation*, as nothing shows which pixels the engine draws there.
+
+Bit 18 of a format word, span mode, marks the one-row transfers of a flat
+buffer (*inferred*); the model ignores it and keeps the end-exclusive spans of
+the textured line below.
 
 Pixels are 8, 16 or 32 bits from the depth field of a format word (*inferred*).
 At 16 bits red is in bits 15:11, green in 10:6 and blue in 5:1 and at 32 bits
@@ -449,8 +467,13 @@ no driver decides it for a screen buffer.
      - *inferred*
    * - Solid fill, point, line
      - The colour register's colour, through the logic operation when the
-       mode word enables it. A line is one pixel wide with both ends drawn.
-     - *inferred*, lines *approximation*
+       mode word enables it. A line is one pixel wide with both ends drawn,
+       except a horizontal line without the closed-line bit, which stops one
+       pixel short of its end vertex: the drivers send x0 + width.
+     - *inferred*, lines *approximation* (whether bit 27 alone decides the
+       end, and the end of a line off the horizontal, are *unknown*: a pixel
+       capture of a diagonal GDI line and of a large solid polygon would
+       settle them)
    * - Textured line, pixel transfer
      - Draw, read and copy pixels, here as lines and triangles in pixel
        transfer mode: see Pixel transfers below.
@@ -2015,10 +2038,12 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - Whether the engine writes depth with the test bit alone, and what
        bit 30 means beside it: a capture of either pass, or the
        specification
-   * - Points and one-pixel lines: Bresenham with both ends, interpolation
-       along the longer axis, width and ends of wide lines
+   * - Points and one-pixel lines: Bresenham, interpolation along the longer
+       axis, width and ends of wide lines, and the ends of a line off the
+       horizontal
      - *approximation*, *unknown*
-     - A capture of GL lines; how the engine draws a wide line
+     - A capture of GL lines and of GDI diagonal lines; how the engine draws
+       a wide line
    * - Which pixels a fan that is not a rectangle covers
      - *unknown*
      - Pixel captures of GDI polygon fills from a real machine
@@ -2065,8 +2090,9 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        type 6 pixel back and no description of the engine is held makes this
        *inferred* at best. Which pixel the stipple routine's last vertex
        covers (``vStipTrapezoid`` at ``0x2268e`` ends its spans one pixel
-       further than the solid ``vSolidTrapezoid`` at ``0x221e4``, which draws
-       both ends of a type 1 line; *inferred*), whether the logic operation
+       further than the solid ``vSolidTrapezoid`` at ``0x221e4``, which sends
+       ``right - 1`` under the closed-line bit of a type 1 line and so draws
+       both ends; *inferred*), whether the logic operation
        applies, what a span draws with mode bit 14 clear (the model draws it
        solid; the driver always sets the bit), what the width bits mean and
        what a pair on two rows or an odd vertex does are *unknown*

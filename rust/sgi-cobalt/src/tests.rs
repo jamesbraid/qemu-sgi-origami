@@ -1216,7 +1216,7 @@ fn stippled_line() {
         f(10),
         f(1),
         H_PORT,
-        f(17),
+        f(18),
         f(1),
     ]);
     r.run(&p);
@@ -1227,6 +1227,61 @@ fn stippled_line() {
             if (2..6).contains(&k) { 7 } else { 0 },
             "{k}"
         );
+    }
+}
+
+/// Run a line of colour 7 under primitive word `prim` and list the pixels it
+/// sets, within one pixel of its end points.
+fn lit(mode: u32, prim: u32, from: (i32, i32), to: (i32, i32)) -> Vec<(i32, i32)> {
+    let mut r = Rig::new();
+    let mut p = setup(FMT8, mode);
+    p.extend([H_COLOUR, 7, H_LINE_PATTERN, !0, H_LINE_REPEAT, 0x1f00]);
+    p.extend([
+        H_PRIM,
+        prim,
+        H_PORT,
+        f(from.0),
+        f(from.1),
+        H_PORT,
+        f(to.0),
+        f(to.1),
+    ]);
+    r.run(&p);
+    let (xs, ys) = (
+        (from.0.min(to.0) - 1, from.0.max(to.0) + 1),
+        (from.1.min(to.1), from.1.max(to.1)),
+    );
+    (ys.0..=ys.1)
+        .flat_map(|y| (xs.0..=xs.1).map(move |x| (x, y)))
+        .filter(|&(x, y)| r.get(1, x as u64, y as u64) == 7)
+        .collect()
+}
+
+#[test]
+fn a_horizontal_line_does_not_draw_its_end_vertex() {
+    let row = |x0, x1| (x0..x1).map(|x| (x, 3)).collect::<Vec<_>>();
+    for m in [
+        0,
+        mode::LINE_STIPPLE,
+        mode::LINE_STIPPLE | mode::OPAQUE_STIPPLE,
+    ] {
+        assert_eq!(lit(m, 0x2000_8000, (10, 3), (14, 3)), row(10, 14));
+        assert_eq!(lit(m, 0x2000_8000, (14, 3), (10, 3)), row(11, 15));
+        assert_eq!(lit(m, 0x2000_8000, (10, 3), (11, 3)), row(10, 11));
+        assert_eq!(lit(m, 0x2000_8000, (10, 3), (11, 4)), [(10, 3), (11, 4)]);
+        assert_eq!(lit(m, 0x2000_8000, (10, 3), (10, 3)), [(10, 3)]);
+        assert_eq!(
+            lit(m, 0x2000_8000, (10, 3), (10, 5)),
+            [(10, 3), (10, 4), (10, 5)]
+        );
+    }
+}
+
+#[test]
+fn a_closed_line_draws_both_ends() {
+    let row = |x0, x1| (x0..x1).map(|x| (x, 3)).collect::<Vec<_>>();
+    for m in [0, mode::LINE_STIPPLE] {
+        assert_eq!(lit(m, 0x2800_8000, (10, 3), (14, 3)), row(10, 15));
     }
 }
 
