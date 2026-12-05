@@ -134,6 +134,50 @@ impl<'a> Surface<'a> {
         })
     }
 
+    /// Call `f` with the base address and size of each tile that holds bytes `bx0..=bx1` of rows
+    /// `y0..=y1`; false for a flat buffer, whose rows the tiles do not cut by pixel.
+    pub(crate) fn cells(
+        &self,
+        (bx0, bx1): (u32, u32),
+        (y0, y1): (u32, u32),
+        mut f: impl FnMut(u64, u64),
+    ) -> bool {
+        let d = &self.desc;
+        if self.flat {
+            return false;
+        }
+        let rows = d.tile_bytes / d.row_bytes;
+        for ty in y0 / rows..=y1 / rows {
+            for tx in
+                (bx0 / d.row_bytes)..=(bx1 / d.row_bytes).min(d.tiles_per_row.saturating_sub(1))
+            {
+                let slot = u64::from(d.first_slot)
+                    + u64::from(ty) * u64::from(d.tiles_per_row)
+                    + u64::from(tx);
+                if let Some(base) = self.tile_base(slot) {
+                    f(base, u64::from(d.tile_bytes));
+                }
+            }
+        }
+        true
+    }
+
+    /// What tells this layout from another over the same pages.
+    pub(crate) fn layout_key(&self, bpp: usize) -> u64 {
+        let d = &self.desc;
+        [
+            d.first_slot,
+            d.tiles_per_row,
+            d.row_bytes,
+            d.tile_bytes,
+            bpp as u32,
+        ]
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, &v| {
+            (h ^ u64::from(v)).wrapping_mul(0x100_0000_01b3)
+        })
+    }
+
     /// The same for a byte offset into the buffer taken as one flat run.
     pub fn locate_offset(&self, offset: u64) -> Option<(u64, u64)> {
         let tile = u64::from(self.desc.tile_bytes);

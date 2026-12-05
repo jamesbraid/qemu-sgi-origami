@@ -155,6 +155,54 @@ const LIMIT: f64 = 32768.0;
 /// The largest pixel coordinate drawn: buffers address 4k by 4k.
 const EDGE: i64 = 4095;
 
+thread_local! {
+    /// The pixels this thread may draw: a tile pool worker's tile, else all of them.
+    static CLIP: std::cell::Cell<[i64; 4]> = const { std::cell::Cell::new([i64::MIN, i64::MIN, i64::MAX, i64::MAX]) };
+}
+
+/// What a triangle's state leaves unmodelled, as the draw would find and log it.
+pub(crate) fn probe<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes) {
+    let _ = Target::new(st, mem, notes, false);
+}
+
+/// Run `f` with 3D drawing held to `clip` (x0, y0, x1, y1, inclusive).
+pub(crate) fn with_clip<R>(clip: [i64; 4], f: impl FnOnce() -> R) -> R {
+    let old = CLIP.with(|c| c.replace(clip));
+    let r = f();
+    CLIP.with(|c| c.set(old));
+    r
+}
+
+/// The scissor box in buffer pixels, kept to the buffer's reach.
+pub(crate) fn scissor_bounds(st: &State) -> [i64; 4] {
+    let (lo, hi) = (corner(st.scissor[0]), corner(st.scissor[1]));
+    // The driver sends the scissor before the origin, so it moves with it.
+    let (ox, oy) = origin(st);
+    let [sx0, sy0, sx1, sy1] = [lo.0 + ox, lo.1 + oy, hi.0 + ox, hi.1 + oy].map(i64::from);
+    [sx0.max(0), sy0.max(0), sx1.min(EDGE), sy1.min(EDGE)]
+}
+
+/// The pixels a triangle can reach, or None where it draws nothing: its box in the scissor.
+pub(crate) fn triangle_box(st: &State, tri: &[Win; 3]) -> Option<[i64; 4]> {
+    let [Some(a), Some(b), Some(c)] = tri.map(|w| unpack(&w)) else {
+        return None;
+    };
+    let area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    let front = (area < 0) == (prim_mode::front_face::get(st.prim) != 0);
+    if area == 0 || prim_mode::cull_face::get(st.prim) & if front { 1 } else { 2 } != 0 {
+        return None;
+    }
+    let [bx0, by0, bx1, by1] = scissor_bounds(st);
+    let (xs, ys) = ([a.x, b.x, c.x], [a.y, b.y, c.y]);
+    let r = [
+        ceil64(min(&xs)).max(bx0),
+        ceil64(min(&ys)).max(by0),
+        (max(&xs).div_euclid(64)).min(bx1),
+        (max(&ys).div_euclid(64)).min(by1),
+    ];
+    (r[0] <= r[2] && r[1] <= r[3]).then_some(r)
+}
+
 /// State a 3D draw does not model: its enable bit and what to call it in the log.
 const IGNORED: [(u32, &str); 1] = [(1 << m::en_poly_stipple::SHIFT, "polygon stipple")];
 
@@ -312,13 +360,13 @@ fn unpack(w: &Win) -> Option<Vertex> {
 /// The depth buffer's two layouts: 16 bits as a code (see `depth16_encode`),
 /// or 24 bits in the low three bytes of a word whose top byte is stencil.
 #[derive(Clone, Copy)]
-enum DepthFormat {
+pub(crate) enum DepthFormat {
     Code16,
     Fixed24,
 }
 
 impl DepthFormat {
-    fn bytes(self) -> usize {
+    pub(crate) fn bytes(self) -> usize {
         match self {
             DepthFormat::Code16 => 2,
             DepthFormat::Fixed24 => 4,
@@ -387,6 +435,8 @@ pub(crate) struct Target<'a> {
     scissor: [i64; 4],
     /// A fragment got through every test.
     passed: Cell<bool>,
+    /// The pixels this thread draws: a tile's, in a pool worker.
+    clip: [i64; 4],
 }
 
 impl<'a> Target<'a> {
@@ -439,9 +489,6 @@ impl<'a> Target<'a> {
             }
             held
         });
-        let (lo, hi) = (corner(st.scissor[0]), corner(st.scissor[1]));
-        // The driver sends the scissor before the origin, so it moves with it.
-        let (ox, oy) = origin(st);
         let logic = st.mode & mode::LOGIC_OP != 0;
         if st.mode & mode::BLEND != 0 && !logic {
             let (dst, src, eq) = (
@@ -478,7 +525,8 @@ impl<'a> Target<'a> {
             mask,
             dither: st.mode & mode::DITHER != 0 && !xfer,
             stencil,
-            scissor: [lo.0 + ox, lo.1 + oy, hi.0 + ox, hi.1 + oy].map(i64::from),
+            scissor: scissor_bounds(st),
+            clip: CLIP.with(std::cell::Cell::get),
             passed: Cell::new(false),
         })
     }
@@ -509,7 +557,8 @@ impl<'a> Target<'a> {
         if self.xfer && self.is_flat() {
             return [0, 0, i64::MAX, i64::MAX];
         }
-        [sx0.max(0), sy0.max(0), sx1.min(EDGE), sy1.min(EDGE)]
+        let [cx0, cy0, cx1, cy1] = self.clip;
+        [sx0.max(cx0), sy0.max(cy0), sx1.min(cx1), sy1.min(cy1)]
     }
 
     fn is_flat(&self) -> bool {
@@ -729,7 +778,7 @@ fn fog_blend(c: u32, fog: u32, f: u32) -> u32 {
 
 /// The depth buffer the descriptor word names; none if it is no format the
 /// model knows.
-fn depth_buffer(st: &State) -> Option<(Surface<'_>, DepthFormat)> {
+pub(crate) fn depth_buffer(st: &State) -> Option<(Surface<'_>, DepthFormat)> {
     let w = st.depth_fmt;
     let fmt = match w >> 29 {
         1 => DepthFormat::Code16,

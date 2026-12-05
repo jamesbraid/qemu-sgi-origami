@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::draw::read_span;
 use crate::mem::{LogKind, Memory};
@@ -261,18 +261,38 @@ fn decode(s: &LevelSpec<'_>, n: u32, raw: &[u8]) -> Option<Vec<[u8; 4]>> {
 /// reported to the cache and the cache offered to the sampler.
 pub struct Watch<'a, M: Memory + ?Sized> {
     mem: &'a mut M,
-    cache: &'a mut TexCache,
+    cache: CacheRef<'a>,
+}
+
+/// The cache the engine owns, or the one its tile pool's workers share.
+enum CacheRef<'a> {
+    Own(&'a mut TexCache),
+    Shared(&'a Mutex<TexCache>),
 }
 
 impl<'a, M: Memory + ?Sized> Watch<'a, M> {
     pub fn new(mem: &'a mut M, cache: &'a mut TexCache) -> Watch<'a, M> {
         cache.begin();
-        Watch { mem, cache }
+        Watch {
+            mem,
+            cache: CacheRef::Own(cache),
+        }
+    }
+
+    /// A call over the cache the tile pool's workers share.
+    pub fn shared(mem: &'a mut M, cache: &'a Mutex<TexCache>) -> Watch<'a, M> {
+        Watch {
+            mem,
+            cache: CacheRef::Shared(cache),
+        }
     }
 
     /// The same call goes on: the cache keeps the epoch it has.
     pub fn resumed(mem: &'a mut M, cache: &'a mut TexCache) -> Watch<'a, M> {
-        Watch { mem, cache }
+        Watch {
+            mem,
+            cache: CacheRef::Own(cache),
+        }
     }
 }
 
@@ -284,7 +304,10 @@ impl<M: Memory + ?Sized> Memory for Watch<'_, M> {
 
     #[inline]
     fn write(&mut self, addr: u64, data: &[u8]) -> bool {
-        self.cache.written(addr, data.len());
+        match &mut self.cache {
+            CacheRef::Own(c) => c.written(addr, data.len()),
+            CacheRef::Shared(c) => lock(c).written(addr, data.len()),
+        }
         self.mem.write(addr, data)
     }
 
@@ -301,8 +324,19 @@ impl<M: Memory + ?Sized> Memory for Watch<'_, M> {
     }
 
     fn texture_level(&mut self, spec: &LevelSpec<'_>) -> Option<Arc<Level>> {
-        self.cache.level(self.mem, spec)
+        match &mut self.cache {
+            CacheRef::Own(c) => c.level(self.mem, spec),
+            CacheRef::Shared(c) => lock(c).level(self.mem, spec),
+        }
     }
+
+    fn tile_ram(&mut self) -> Option<Arc<dyn crate::mem::TileRam>> {
+        self.mem.tile_ram()
+    }
+}
+
+pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]

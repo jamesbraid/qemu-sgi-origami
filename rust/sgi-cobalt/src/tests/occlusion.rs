@@ -118,6 +118,18 @@ fn only_a_fragment_through_the_stencil_and_depth_tests_counts() {
     }
 }
 
+/// The pool reports no passing fragment, so a counted triangle is the caller's.
+#[test]
+fn a_counted_triangle_is_drawn_on_the_caller_with_the_pool_on() {
+    for (bits, counted) in [(INIT | ENABLE, true), (0, false)] {
+        let mut r = rig();
+        r.draw_on_pool(2);
+        let n = run_nodes(&mut r, &[(&triangle(ALWAYS, bits), 0), (&PAD, LINK_SYNC)]);
+        assert_eq!(n[1].1, retired(n[1].0, counted), "counting {counted}");
+        assert_eq!(r.e.tile_stats()[0] > 0, !counted, "counting {counted}");
+    }
+}
+
 #[test]
 fn a_sync_nodes_store_replaces_a_stale_bit_31_of_the_next_field() {
     let mut r = rig();

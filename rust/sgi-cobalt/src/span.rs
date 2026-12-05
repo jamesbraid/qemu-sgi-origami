@@ -43,6 +43,10 @@ impl Span {
         self.len
     }
 
+    pub(crate) fn as_ptr(&self) -> *mut u8 {
+        self.ptr
+    }
+
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -53,7 +57,7 @@ impl Span {
     }
 
     #[inline]
-    fn read(&self, off: usize, out: &mut [u8]) {
+    pub(crate) fn read(&self, off: usize, out: &mut [u8]) {
         assert!(off <= self.len && out.len() <= self.len - off);
         // SAFETY: in range by the assert; `new`'s contract.
         unsafe {
@@ -67,7 +71,7 @@ impl Span {
     }
 
     #[inline]
-    fn write(&self, off: usize, data: &[u8]) {
+    pub(crate) fn write(&self, off: usize, data: &[u8]) {
         assert!(off <= self.len && data.len() <= self.len - off);
         // SAFETY: as `read`.
         unsafe {
@@ -162,6 +166,23 @@ pub trait GuestRam: HostMem {
     /// while it runs: spans then keep the order of the words a guest polls.
     fn ordered(&self) -> bool {
         false
+    }
+
+    /// A handle the tile pool's threads borrow RAM through, if the shell can serve them.
+    fn tile_ram(&self) -> Option<std::sync::Arc<dyn TileRam>> {
+        None
+    }
+}
+
+/// Guest RAM for the threads of the tile pool, which the host's RCU does not know until
+/// `enter` has run on them. A span stays valid until `unmap`, whichever thread maps it.
+pub trait TileRam: Send + Sync {
+    fn map(&self, addr: u64, len: usize) -> Option<Span>;
+    fn dirty(&self, span: &Span, off: usize, len: usize);
+    fn unmap(&self, span: Span);
+    /// Run on a pool thread before its first access; the value is dropped when the thread ends.
+    fn enter(&self) -> Box<dyn std::any::Any> {
+        Box::new(())
     }
 }
 

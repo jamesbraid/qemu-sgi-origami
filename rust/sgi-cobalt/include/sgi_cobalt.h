@@ -18,6 +18,9 @@
 extern "C" {
 #endif
 
+/* Most threads x-render-threads may name. */
+#define IRIS_COBALT_MAX_RENDER_THREADS 8
+
 /* The Cobalt configuration: the shared part, then the board's. */
 typedef struct IrisCobaltConfig {
     IrisEngineConfig common;
@@ -50,6 +53,8 @@ typedef struct IrisCobaltConfig {
      * reached through ram_read and ram_write only. Ignored with a trace file.
      */
     uint32_t render_fifo;
+    /* Threads that draw triangles tile by tile; 0 draws on one. */
+    uint32_t render_threads;
 } IrisCobaltConfig;
 
 /*

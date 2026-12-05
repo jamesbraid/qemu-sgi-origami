@@ -54,6 +54,8 @@ struct Ram {
     /// A guest that reuses a node the moment it reads its bit clear: the link word's address
     /// and the body it stores at the next 32 bytes.
     reuse: Option<(u64, Vec<u8>)>,
+    /// The bytes as a tile pool's workers borrow them, once the rig draws on a pool.
+    tile: Option<Arc<tiles::TestRam>>,
 }
 
 impl Ram {
@@ -97,6 +99,10 @@ impl Memory for Ram {
             .get_or_insert_with(Vec::new)
             .push(line.to_string());
     }
+
+    fn tile_ram(&mut self) -> Option<Arc<dyn crate::mem::TileRam>> {
+        self.tile.clone().map(|t| t as Arc<dyn crate::mem::TileRam>)
+    }
 }
 
 struct Rig {
@@ -132,6 +138,7 @@ impl Rig {
                 windows,
                 seen: Arc::default(),
                 reuse: None,
+                tile: None,
             },
             next_node: 0,
         };
@@ -146,7 +153,20 @@ impl Rig {
         r.set_desc(12, (40 << 21) | (1 << 14));
         r.set_tlb(40, TEXTURE >> 12);
         r.e.write(&mut r.ram, ENABLE, CAUSE_LINE_MASK);
+        // The same suite again through the pool: COBALT_TEST_TILES=4 cargo test --lib.
+        if let Some(n) = std::env::var("COBALT_TEST_TILES")
+            .ok()
+            .and_then(|n| n.parse().ok())
+        {
+            r.draw_on_pool(n);
+        }
         r
+    }
+
+    /// Draw triangles on `workers` tile threads over the rig's bytes.
+    fn draw_on_pool(&mut self, workers: usize) {
+        self.ram.tile = Some(Arc::new(tiles::TestRam::over(&mut self.ram.bytes)));
+        self.e.enable_tiles(workers);
     }
 
     fn set_desc(&mut self, id: u64, v: u32) {
@@ -1895,6 +1915,7 @@ mod stipple_spans;
 mod texcache;
 mod texture;
 mod threed;
+mod tiles;
 mod xfer;
 
 /// A rig whose walk hands nodes to a render FIFO that draws only when it is drained.

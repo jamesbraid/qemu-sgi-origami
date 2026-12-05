@@ -28,6 +28,7 @@ use crate::engine::PoolMap;
 use crate::fifo::Fifo;
 #[cfg(feature = "gpu")]
 use crate::gpu::{Gpu3d, POOL_PAGES};
+use crate::mem::TileRam;
 use crate::regs::{DOORBELL, DOORBELL_KICK, EXEC, EXEC_START, UNIT};
 use crate::span::{GuestRam, Span};
 
@@ -71,6 +72,8 @@ pub struct IrisCobaltConfig {
     pub thread_leave: Option<unsafe extern "C" fn(user: *mut c_void)>,
     /// Non-zero: the walk consumes nodes and a thread of its own draws them.
     pub render_fifo: u32,
+    /// Threads that draw triangles tile by tile (at most 8); 0 draws on one.
+    pub render_threads: u32,
 }
 
 /// What the GPU back end has done: triangles drawn by a kernel and by the CPU reference instead,
@@ -94,6 +97,8 @@ struct Shell {
     map: Option<(RamMapFn, RamDirtyFn, RamUnmapFn)>,
     /// The engine runs on its own thread.
     threaded: bool,
+    /// Registers a tile pool thread with the host.
+    hooks: Option<ThreadHooks>,
 }
 
 impl HostMem for Shell {
@@ -148,6 +153,43 @@ impl GuestRam for Shell {
     fn ordered(&self) -> bool {
         self.threaded
     }
+
+    fn tile_ram(&self) -> Option<Arc<dyn TileRam>> {
+        self.map?;
+        Some(Arc::new(self.clone()))
+    }
+}
+
+impl TileRam for Shell {
+    fn map(&self, addr: u64, len: usize) -> Option<Span> {
+        GuestRam::map(self, addr, len)
+    }
+
+    fn dirty(&self, span: &Span, off: usize, len: usize) {
+        GuestRam::dirty(self, span, off, len)
+    }
+
+    fn unmap(&self, span: Span) {
+        GuestRam::unmap(self, span)
+    }
+
+    fn enter(&self) -> Box<dyn std::any::Any> {
+        let Some(h) = self.hooks else {
+            return Box::new(());
+        };
+        if let Some(f) = h.enter {
+            // SAFETY: the shell's contract for the hook; `Leave` undoes it.
+            unsafe { f(h.user as *mut c_void) }
+        }
+        Box::new(Leave(h))
+    }
+}
+
+/// Most threads a tile pool gets; the header's `IRIS_COBALT_MAX_RENDER_THREADS`.
+const MAX_RENDER_THREADS: u32 = 8;
+
+fn tile_workers(n: u32) -> usize {
+    n.min(MAX_RENDER_THREADS) as usize
 }
 
 type Inner = CobaltEngine<Shell>;
@@ -371,6 +413,7 @@ impl Cobalt {
         notify: Option<Box<dyn Fn() + Send + Sync>>,
         hooks: Option<ThreadHooks>,
         render_hooks: Option<ThreadHooks>,
+        tiles: usize,
     ) -> Cobalt {
         let notify: Option<Arc<dyn Fn() + Send + Sync>> = notify.map(Arc::from);
         let hook = notify
@@ -382,6 +425,12 @@ impl Cobalt {
         let mut eng = CobaltEngine::new(mem, trace, aperture_values, hook);
         let map = eng.engine_mut().share_map();
         let fifo = render_hooks.map(|_| eng.engine_mut().enable_fifo());
+        if tiles > 0 {
+            match &fifo {
+                Some(f) => f.with_render(|r| r.enable_tiles(tiles)),
+                None => eng.engine_mut().enable_tiles(tiles),
+            }
+        }
         let pool = pool_mem.map(|m| (m, map.clone()));
         let waiting = eng.events_waiting().expect("the outbox keeps its flag");
         let sh = Arc::new(Shared {
@@ -954,6 +1003,11 @@ unsafe fn construct(
             user,
             map,
             threaded: threaded || fifo,
+            hooks: Some(ThreadHooks {
+                enter: c.thread_enter,
+                leave: c.thread_leave,
+                user,
+            }),
         };
         let trace = if c.trace_path.is_null() {
             None
@@ -975,7 +1029,16 @@ unsafe fn construct(
         // The walk is cheap and runs on the caller; only the drawing has a thread.
         let hooks = (threaded && !fifo).then_some(thread_hooks);
         let render_hooks = fifo.then_some(thread_hooks);
-        let engine = Engine::new(mem, trace, c.aperture_values, notify, hooks, render_hooks);
+        let tiles = tile_workers(c.render_threads);
+        let engine = Engine::new(
+            mem,
+            trace,
+            c.aperture_values,
+            notify,
+            hooks,
+            render_hooks,
+            tiles,
+        );
         #[cfg(feature = "gpu")]
         if let Some(g) = gpu {
             engine.set_gpu(g);
@@ -1186,6 +1249,15 @@ mod tests {
     const ENABLE: u32 = 0x10020;
     const NODES: u32 = 40;
 
+    /// The property's value is the pool's thread count, 0 is no pool, and the header agrees on the bound.
+    #[test]
+    fn the_thread_count_is_the_property_and_is_bounded() {
+        assert_eq!([0, 1, 3, 8].map(tile_workers), [0, 1, 3, 8]);
+        assert_eq!(tile_workers(u32::MAX), 8);
+        let header = include_str!("../include/sgi_cobalt.h");
+        assert!(header.contains("#define IRIS_COBALT_MAX_RENDER_THREADS 8\n"));
+    }
+
     /// Guest RAM in a vector: what the C shell's callbacks do over QEMU's.
     struct Ram(Vec<u8>);
 
@@ -1281,6 +1353,7 @@ mod tests {
             thread_enter: None,
             thread_leave: None,
             render_fifo: 0,
+            render_threads: 0,
         };
         tweak(&mut cfg);
         unsafe { sgi_cobalt_new(&cfg, &host) }

@@ -45,13 +45,18 @@ pub(crate) fn surface(st: &State, id: usize, flat: bool) -> Option<Surface<'_>> 
     ))
 }
 
-pub(crate) fn dest<'a, M: Memory>(st: &'a State, mem: &mut M) -> Option<Dest<'a>> {
+/// The draw buffer, without a word to the log where it is not usable.
+pub(crate) fn dest_quiet(st: &State) -> Option<Dest<'_>> {
     let f = st.colour_fmt;
-    let found = Depth::from_field(color_format::buf_depth::get(f)).and_then(|depth| {
+    Depth::from_field(color_format::buf_depth::get(f)).and_then(|depth| {
         let id = color_format::desc_id::get(f) as usize;
         let surf = surface(st, id, color_format::linear::get(f) != 0)?;
         Some(Dest { surf, depth })
-    });
+    })
+}
+
+pub(crate) fn dest<'a, M: Memory>(st: &'a State, mem: &mut M) -> Option<Dest<'a>> {
+    let found = dest_quiet(st);
     if found.is_none() {
         mem.log(
             LogKind::GuestError,

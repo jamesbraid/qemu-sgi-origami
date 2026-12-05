@@ -24,6 +24,8 @@ mod span;
 mod surface;
 mod texcache;
 mod texture;
+use sgi_engine::tile_pool;
+mod tiles;
 mod xfer;
 
 #[cfg(test)]

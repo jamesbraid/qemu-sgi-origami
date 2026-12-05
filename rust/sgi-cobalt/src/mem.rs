@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+pub use crate::span::TileRam;
 pub use crate::texcache::{Level, LevelSpec};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -28,6 +29,11 @@ pub trait Memory {
     /// A decoded copy of a texture level, or None where the machine keeps none
     /// or a texel of the level is not backed.
     fn texture_level(&mut self, _spec: &LevelSpec<'_>) -> Option<Arc<Level>> {
+        None
+    }
+    /// Guest RAM that threads other than this one may borrow, or None where the machine lends
+    /// none: the engine then draws on the thread that runs it.
+    fn tile_ram(&mut self) -> Option<Arc<dyn TileRam>> {
         None
     }
     /// Make the pages written so far visible as dirty; the render thread calls it when the

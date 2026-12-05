@@ -84,6 +84,7 @@ struct SGICobaltEngineState {
 
     /* x-ram-window: RAM aliases of the pool's tiles, and the doorbell. */
     bool ram_window;
+    uint32_t render_threads;
     uint64_t pool_gen;
     uint32_t pool_bytes;
     uint64_t pool_base[COBALT_POOL_TILES];
@@ -645,6 +646,11 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "sgi-cobalt-engine: x-ram-window needs one vCPU");
         return;
     }
+    if (s->render_threads > IRIS_COBALT_MAX_RENDER_THREADS) {
+        error_setg(errp, "sgi-cobalt-engine: x-render-threads is at most %d",
+                   IRIS_COBALT_MAX_RENDER_THREADS);
+        return;
+    }
     if (s->gpu == COBALT_GPU_GPU) {
         if (!g_strcmp0(getenv("SGI_GPU"), "off")) {
             error_setg(errp,
@@ -677,6 +683,7 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         .thread_enter = sgi_engine_host_thread_enter,
         .thread_leave = sgi_engine_host_thread_leave,
         .render_fifo = s->ram_window,
+        .render_threads = s->render_threads,
     };
     /* The threads have no BQL, so their DMA is the RAM-only path. */
     s->host = (SGIEngineHostCtx) {
@@ -866,6 +873,9 @@ static const Property cobalt_properties[] = {
                      TYPE_SGI_ARSENIC, SGIArsenicState *),
     /* How many writes of each CPU window run the trace shows the value of. */
     DEFINE_PROP_BOOL("x-ram-window", SGICobaltEngineState, ram_window, false),
+    /* Threads that draw 3D triangles tile by tile; 0 draws on one thread. */
+    DEFINE_PROP_UINT32("x-render-threads", SGICobaltEngineState,
+                       render_threads, 0),
     DEFINE_PROP_UINT32("trace-aperture-values", SGICobaltEngineState,
                        aperture_values, 0),
     /* A file of every guest write, node and stop, for the replay tool. */

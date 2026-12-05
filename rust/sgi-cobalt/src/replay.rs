@@ -41,6 +41,8 @@ const PAGE: u64 = 4096;
 pub struct Sparse {
     pages: HashMap<u64, Box<[u8; PAGE as usize]>>,
     pub log: Vec<(LogKind, String)>,
+    /// Lend pages to tile workers.
+    tile: bool,
 }
 
 impl Sparse {
@@ -172,6 +174,40 @@ impl Memory for Sparse {
     fn log(&mut self, kind: LogKind, msg: &str) {
         self.log.push((kind, msg.to_string()));
     }
+
+    fn tile_ram(&mut self) -> Option<Arc<dyn crate::mem::TileRam>> {
+        self.tile
+            .then(|| Arc::new(SparseRam(self as *mut Sparse as usize, Mutex::new(()))) as _)
+    }
+}
+
+/// `Sparse` lent a page at a time to tile workers: for replays that time the pool.
+struct SparseRam(usize, Mutex<()>);
+
+impl crate::mem::TileRam for SparseRam {
+    fn map(&self, addr: u64, len: usize) -> Option<Span> {
+        let _g = self.1.lock().unwrap();
+        // SAFETY: the replay keeps its `Sparse` in place for as long as its engine lives, and
+        // pages are only added here, under the lock, to boxes that never move.
+        let m = unsafe { &mut *(self.0 as *mut Sparse) };
+        let page = m
+            .pages
+            .entry(addr / PAGE)
+            .or_insert_with(|| Box::new([0; PAGE as usize]));
+        let off = (addr % PAGE) as usize;
+        // SAFETY: as `SparseHost::map`.
+        Some(unsafe {
+            Span::new(
+                page.as_mut_ptr().add(off),
+                (PAGE as usize - off).min(len),
+                0,
+            )
+        })
+    }
+
+    fn dirty(&self, _: &Span, _: usize, _: usize) {}
+
+    fn unmap(&self, _: Span) {}
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -384,6 +420,21 @@ fn drive<T: Target>(
 /// Run a trace. Returns the engine and memory as the trace left them.
 pub fn replay(text: &str) -> Result<(Engine, Sparse, Report), String> {
     let mut t = Bare(Engine::new(), Sparse::default());
+    let report = drive(&mut t, &parse(text)?, format(text), &mut |_, _| {})?;
+    Ok((t.0, t.1, report))
+}
+
+/// `replay` with the engine drawing on `workers` tile threads.
+pub fn replay_tiled(text: &str, workers: usize) -> Result<(Engine, Sparse, Report), String> {
+    let mut e = Engine::new();
+    e.enable_tiles(workers);
+    let mut t = Bare(
+        e,
+        Sparse {
+            tile: true,
+            ..Sparse::default()
+        },
+    );
     let report = drive(&mut t, &parse(text)?, format(text), &mut |_, _| {})?;
     Ok((t.0, t.1, report))
 }
