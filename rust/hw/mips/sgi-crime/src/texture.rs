@@ -29,6 +29,12 @@ pub type ReadFn = unsafe extern "C" fn(
     data: *mut u8,
 ) -> bool;
 
+#[cfg(test)]
+thread_local! {
+    /// Samples the native linear path completed, for the test that compares it.
+    static NATIVE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 static FAIL_AT: AtomicI64 = AtomicI64::new(-1);
 static ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
 
@@ -85,6 +91,19 @@ pub struct Texture {
     mode: u32,
     read: ReadFn,
     opaque: *mut c_void,
+}
+
+/// What the native linear path made of a sample.
+enum Native {
+    Declined,
+    Refused,
+    Done(u32),
+}
+
+/// What a tap found: the stored texel word, or the border colour.
+enum Texel {
+    Border,
+    Raw(u32),
 }
 
 /// A short-lived return value, so the size of the larger variant is moot.
@@ -251,28 +270,93 @@ pub fn setup_axis64(coordinate: &Rational, size: u32, wrap: u32, linear: bool) -
     }
 }
 
+/// Where `numerator / denominator` falls on a linear axis of `size` texels under `wrap`: the first
+/// texel index and the next one's weight as `high / whole`, in native integers; `None` if they don't fit.
+fn axis_linear(numerator: i64, denominator: u64, size: u32, wrap: u32) -> Option<(i64, u64, u64)> {
+    if denominator == 0
+        || denominator >> 48 != 0
+        || numerator.unsigned_abs() >> 62 != 0
+        || size == 0
+        || size > 1024
+        || wrap > 3
+    {
+        return None;
+    }
+    let (mut n, mut d) = (numerator, denominator as i64);
+
+    if wrap == 1 {
+        let mut r = (numerator.unsigned_abs() % denominator) as i64;
+        if numerator < 0 && r != 0 {
+            r = d - r;
+        }
+        n = r;
+    } else {
+        let two = 2 * i64::from(size);
+        let (low, high) = match wrap {
+            0 => ((0, 1), (1, 1)),
+            2 => ((1, two), (two - 1, two)),
+            _ => ((-1, two), (two + 1, two)),
+        };
+        let at = |bound: (i64, i64)| {
+            i128::from(n) * i128::from(bound.1) - i128::from(bound.0) * i128::from(d)
+        };
+
+        if at(low) < 0 {
+            (n, d) = low;
+        } else if at(high) > 0 {
+            (n, d) = high;
+        }
+    }
+    // The coordinate in texels, less half a texel, over `2 d`.
+    let t = 2 * i64::from(size) * n - d;
+    let whole = 2 * d;
+
+    Some((
+        t.div_euclid(whole),
+        t.rem_euclid(whole) as u64,
+        whole as u64,
+    ))
+}
+
+/// Component `c` of a texel word: its value and the denominator it is a
+/// fraction of.
+fn component(kind: u32, bytes: u32, raw: u32, c: u32) -> (u32, u32) {
+    if kind == 4 {
+        ((raw >> (12 - 4 * c)) & 15, 15)
+    } else if kind >= 5 {
+        (
+            if kind == 6 || c != 3 {
+                (raw >> 8) & 255
+            } else {
+                raw & 255
+            },
+            255,
+        )
+    } else if bytes == 4 {
+        ((raw >> (24 - 8 * c)) & 255, 255)
+    } else if c == 3 {
+        ((raw >> 15) & 1, 1)
+    } else {
+        ((raw >> (10 - 5 * c)) & 31, 31)
+    }
+}
+
 fn components(kind: u32, bytes: u32, raw: u32) -> [Rational; 4] {
     std::array::from_fn(|c| {
-        let c = c as u32;
-        let (value, denominator): (u32, u32) = if kind == 4 {
-            ((raw >> (12 - 4 * c)) & 15, 15)
-        } else if kind >= 5 {
-            (
-                if kind == 6 || c != 3 {
-                    (raw >> 8) & 255
-                } else {
-                    raw & 255
-                },
-                255,
-            )
-        } else if bytes == 4 {
-            ((raw >> (24 - 8 * c)) & 255, 255)
-        } else if c == 3 {
-            ((raw >> 15) & 1, 1)
-        } else {
-            ((raw >> (10 - 5 * c)) & 31, 31)
-        };
+        let (value, denominator) = component(kind, bytes, raw, c as u32);
         Rational::new(i64::from(value), u64::from(denominator))
+    })
+}
+
+/// lcm(1, 15, 31, 255) covers every admitted component and border, so each
+/// is a whole number of 1/`COMPONENT_ONE`.
+const COMPONENT_ONE: u64 = 7905;
+
+/// `components` as numerators over `COMPONENT_ONE`.
+fn units(kind: u32, bytes: u32, raw: u32) -> [u64; 4] {
+    std::array::from_fn(|c| {
+        let (value, denominator) = component(kind, bytes, raw, c as u32);
+        u64::from(value) * (COMPONENT_ONE / u64::from(denominator))
     })
 }
 
@@ -537,9 +621,9 @@ impl Texture {
         Some(output)
     }
 
-    /// The perspective-divided texture coordinates of a pixel, in texels over
-    /// the largest level's size.
-    fn coordinates(&self, x: i32, y: i32, probe: bool) -> Option<[Rational; 2]> {
+    /// The three plane values at a pixel, floored to integers: the two texture
+    /// coordinates' numerators and the perspective divisor.
+    fn plane_values(&self, x: i32, y: i32, probe: bool) -> Option<[i64; 3]> {
         let mut extracted = [0i64; 3];
 
         for (i, out) in extracted.iter_mut().enumerate() {
@@ -571,37 +655,62 @@ impl Texture {
         if extracted[2] == 0 {
             return None;
         }
+        Some(extracted)
+    }
+
+    /// Axis `i` of the coordinate as a numerator and denominator, not yet in
+    /// lowest terms.
+    fn axis_parts(&self, extracted: &[i64; 3], i: usize) -> (i64, u64) {
+        let negative = extracted[2] < 0;
+        let n = if negative {
+            extracted[i].wrapping_neg()
+        } else {
+            extracted[i]
+        };
+        let d = (if negative {
+            extracted[2].wrapping_neg()
+        } else {
+            extracted[2]
+        }) as u64;
+        let scale = 1u64 << (14 - 4 * ((self.flags >> i) & 1));
+        let denominator = d.wrapping_mul(scale);
+        // The plane bounds above keep this combined numerator within int64.
+        (n.wrapping_sub(denominator as i64), denominator)
+    }
+
+    /// The perspective-divided texture coordinates of a pixel, in texels over
+    /// the largest level's size.
+    fn coordinates(&self, x: i32, y: i32, probe: bool) -> Option<[Rational; 2]> {
+        let extracted = self.plane_values(x, y, probe)?;
+
         Some(std::array::from_fn(|i| {
-            let negative = extracted[2] < 0;
-            let n = if negative {
-                extracted[i].wrapping_neg()
-            } else {
-                extracted[i]
-            };
-            let d = (if negative {
-                extracted[2].wrapping_neg()
-            } else {
-                extracted[2]
-            }) as u64;
-            let scale = 1u64 << (14 - 4 * ((self.flags >> i) & 1));
-            let denominator = d.wrapping_mul(scale);
-            // The plane bounds above keep this combined numerator within int64.
-            let numerator = n.wrapping_sub(denominator as i64);
+            let (numerator, denominator) = self.axis_parts(&extracted, i);
             Rational::new(numerator, denominator)
         }))
     }
 
+    /// Component `c` of the border colour, in 255ths.
+    fn border_byte(&self, c: usize) -> u32 {
+        let mut shift = 24 - 8 * c as u32;
+        if self.kind == 6 || (c != 3 && (self.kind == 7 || self.kind == 8)) {
+            shift = 24;
+        }
+        (self.border >> shift) & 255
+    }
+
     fn border(&self) -> [Rational; 4] {
-        std::array::from_fn(|c| {
-            let mut shift = 24 - 8 * c as u32;
-            if self.kind == 6 || (c != 3 && (self.kind == 7 || self.kind == 8)) {
-                shift = 24;
-            }
-            Rational::new(i64::from((self.border >> shift) & 255), 255)
-        })
+        std::array::from_fn(|c| Rational::new(i64::from(self.border_byte(c)), 255))
     }
 
     fn tap(&mut self, level: u32, x: i64, y: i64) -> Option<[Rational; 4]> {
+        Some(match self.tap_raw(level, x, y)? {
+            Texel::Border => self.border(),
+            Texel::Raw(raw) => components(self.kind, self.bytes, raw),
+        })
+    }
+
+    /// The texel at `(x, y)` of `level`, or the border where it lies outside.
+    fn tap_raw(&mut self, level: u32, x: i64, y: i64) -> Option<Texel> {
         const FIRST: [u32; 11] = [93, 93, 93, 93, 92, 93, 92, 88, 80, 64, 0];
         const PACKED: [u32; 11] = [
             0xfc00, 0xf800, 0xf000, 0xe000, 0xc000, 0x8000, 0, 0, 0, 0, 0,
@@ -624,7 +733,7 @@ impl Texture {
             y = (y % i64::from(height) + i64::from(height)) % i64::from(height);
         }
         if x < 0 || x >= i64::from(width) || y < 0 || y >= i64::from(height) {
-            return Some(self.border());
+            return Some(Texel::Border);
         }
         let byte_x = x as u32 * self.bytes;
         let entry = FIRST[d] + (y / 128) as u32 * if d == 10 { 8 } else { 4 } + byte_x / 512;
@@ -644,8 +753,7 @@ impl Texture {
         if entry >= 112 || offset + self.bytes > 65536 {
             return None;
         }
-        let raw = self.read(entry, offset)?;
-        Some(components(self.kind, self.bytes, raw))
+        self.read(entry, offset).map(Texel::Raw)
     }
 
     /// The four taps of a linear filter, weighted and summed in 128-bit
@@ -656,8 +764,6 @@ impl Texture {
         index: [i64; 2],
         weights: &[[Rational; 2]; 2],
     ) -> Option<[Rational; 4]> {
-        // lcm(1, 15, 31, 255) covers every admitted component and border.
-        const COMPONENT_ONE: u64 = 7905;
         let mut denominator = [0u64; 2];
         let mut weight = [[0u64; 2]; 2];
         let mut sum = [0u128; 4];
@@ -869,6 +975,98 @@ impl Texture {
     }
 
     fn sample_color(&mut self, x: i32, y: i32, color: u32) -> Option<u32> {
+        self.fragments += 1;
+        if self.fragments > MAX_FRAGMENTS {
+            return None;
+        }
+        // Linear both ways with no mipmap: level 0, no footprint.
+        if (self.mode >> 7) & 7 == 1 && (self.mode >> 6) & 1 != 0 {
+            match self.sample_linear(x, y, color) {
+                Native::Declined => {}
+                Native::Refused => return None,
+                Native::Done(colour) => return Some(colour),
+            }
+        }
+        self.sample_exact(x, y, color)
+    }
+
+    /// `sample_color` in native integers for a linear filter at level 0; `Declined`, decided before
+    /// any tap, leaves the sample to the exact path.
+    fn sample_linear(&mut self, x: i32, y: i32, color: u32) -> Native {
+        // Decal keeps the general path for independent colour and alpha fractions.
+        if self.function == 1 {
+            return Native::Declined;
+        }
+        let Some(extracted) = self.plane_values(x, y, false) else {
+            return Native::Refused;
+        };
+        let (mut index, mut weight, mut width) = ([0i64; 2], [[0u64; 2]; 2], [0u64; 2]);
+
+        for axis in 0..2 {
+            let (numerator, denominator) = self.axis_parts(&extracted, axis);
+            let log = if axis == 1 { self.v } else { self.u };
+            let wrap = (self.mode >> if axis == 1 { 2 } else { 4 }) & 3;
+            let Some((i, high, whole)) = axis_linear(numerator, denominator, 1 << log, wrap) else {
+                return Native::Declined;
+            };
+
+            (index[axis], weight[axis], width[axis]) = (i, [whole - high, high], whole);
+        }
+        // The taps' weights sum to `common`, so a texel is `sum / common`.
+        let common = u128::from(width[0]) * u128::from(width[1]) * u128::from(COMPONENT_ONE);
+        let mut sum = [0u128; 4];
+
+        for row in 0..2usize {
+            for col in 0..2usize {
+                let w = u128::from(weight[0][col]) * u128::from(weight[1][row]);
+                if w == 0 {
+                    continue;
+                }
+                let Some(tap) = self.tap_raw(0, index[0] + col as i64, index[1] + row as i64)
+                else {
+                    return Native::Refused;
+                };
+                let tap = match tap {
+                    Texel::Border => std::array::from_fn(|c| u64::from(self.border_byte(c)) * 31),
+                    Texel::Raw(raw) => units(self.kind, self.bytes, raw),
+                };
+                for c in 0..4 {
+                    sum[c] += w * u128::from(tap[c]);
+                }
+            }
+        }
+        let mut output = 0u32;
+
+        for (c, &numerator) in sum.iter().enumerate() {
+            let shift = 24 - 8 * c as u32;
+            let f = u128::from((color >> shift) & 255);
+            let present = if c == 3 {
+                self.kind != 1 && self.kind != 7
+            } else {
+                self.kind != 5
+            };
+            let byte = if !present {
+                f as u32
+            } else {
+                let value = if self.function == 3 {
+                    numerator * 255
+                } else if self.function == 0 || (c == 3 && self.kind != 6) {
+                    numerator * f
+                } else {
+                    let e = u128::from((self.environment >> shift) & 255);
+                    (common - numerator) * f + numerator * e
+                };
+                ((value + (common >> 1)) / common) as u32
+            };
+            output |= byte << shift;
+        }
+        #[cfg(test)]
+        NATIVE.with(|n| n.set(n.get() + 1));
+        Native::Done(output)
+    }
+
+    /// `sample_color` as the exact rational arithmetic does it.
+    fn sample_exact(&mut self, x: i32, y: i32, color: u32) -> Option<u32> {
         let minimum = (self.mode >> 7) & 7;
         let magnification = (self.mode >> 6) & 1;
         let (mut level, mut next, mut weight) = (0u32, 0u32, 0u32);
@@ -878,11 +1076,6 @@ impl Texture {
             0
         };
         let linear;
-
-        self.fragments += 1;
-        if self.fragments > MAX_FRAGMENTS {
-            return None;
-        }
         let coordinate = self.coordinates(x, y, false)?;
         // One non-mipmap filter for both directions leaves the footprint nothing to pick.
         let mut lod = 0;
@@ -1162,8 +1355,35 @@ mod tests {
             }
         }
 
+        fn random(rng: &mut Rng) -> Self {
+            Self {
+                bytes: RefCell::new((0..16 * 65536).map(|_| rng.next() as u8).collect()),
+                reads: Cell::new(0),
+            }
+        }
+
         fn set_texel(&self, value: u32) {
             self.bytes.borrow_mut()[TEXEL..][..4].copy_from_slice(&value.to_be_bytes());
+        }
+    }
+
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let z = (self.0 ^ (self.0 >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        }
+
+        fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+
+        /// A value in `-limit..=limit`.
+        fn signed(&mut self, limit: i64) -> i64 {
+            self.below(2 * limit as u64 + 1) as i64 - limit
         }
     }
 
@@ -1355,6 +1575,301 @@ mod tests {
             match setup_axis64(&Rational::new(coordinate, 1), 8, 0, false) {
                 Setup64::Ready { index, .. } => assert_eq!(index, edge),
                 other => panic!("{other:?}"),
+            }
+        }
+    }
+    /// A random texture state, usually one the linear path takes, now and then one outside the
+    /// model or with a plane far out of range.
+    fn random_state(rng: &mut Rng) -> ([u64; 128], [u64; 28], bool) {
+        let kind = [1, 2, 4, 5, 6, 7, 8][rng.below(7) as usize];
+        let depth = if kind <= 2 { 1 + rng.below(2) } else { 1 };
+        let (u, v) = (rng.below(11), rng.below(11));
+        let d = u.max(v);
+        let filters = if rng.below(4) == 0 {
+            (rng.below(6), rng.below(2))
+        } else {
+            (1, 1)
+        };
+        let mut p = [0u64; 128];
+        let mode = kind << 20
+            | depth << 18
+            | (10 - d) << 14
+            | d << 10
+            | filters.0 << 7
+            | filters.1 << 6
+            | rng.below(4) << 4
+            | rng.below(4) << 2
+            | rng.below(4)
+            | rng.below(2) << 24;
+        let flags = rng.below(4);
+        let width = 4 + rng.below(34);
+        let q = (1 + rng.below(1 << width)) as i64;
+        let q = if rng.below(8) == 0 { -q } else { q };
+
+        p[0x110 / 4] = mode;
+        p[0x118 / 4] = (10 - u) << 44
+            | (10 - v) << 40
+            | u << 36
+            | v << 32
+            | ((1 << (u + 4)) - 1) << 16
+            | ((1 << (v + 4)) - 1);
+        p[0x134 / 4] = flags;
+        p[0x160 / 4] = rng.next() & 0xffff_ffff;
+        p[0x168 / 4] = rng.next() & 0xffff_ffff;
+        // A plane is the start and the slopes in x and y, in 1/4096 steps.
+        let wild = rng.below(16) == 0;
+        for (i, words) in [
+            [0x120, 0x138, 0x140],
+            [0x128, 0x148, 0x150],
+            [0x130, 0x158, 0x15c],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let value = if i == 2 {
+                q
+            } else {
+                // The coordinate is the plane over q times the scale, less one.
+                let scale = 1i64 << (14 - 4 * ((flags >> i) & 1));
+                let at = q.saturating_mul(scale);
+
+                at.saturating_mul(rng.signed(3)) / 2 + rng.signed(at.abs().max(2) / 2)
+            };
+            let slope = |r: &mut Rng| {
+                if wild {
+                    r.next() as i64
+                } else {
+                    r.signed(value.abs() / 8 + 1) << 8
+                }
+            };
+            p[words[0] / 4] = ((value << 12) + rng.signed(4095)) as u64;
+            p[words[1] / 4] = slope(rng) as u64;
+            p[words[2] / 4] = slope(rng) as u64;
+        }
+        let mut tlb = [0u64; 28];
+
+        for word in &mut tlb {
+            for entry in 0..4 {
+                let valid = if rng.below(40) == 0 { 0 } else { 0x8000 };
+
+                *word = *word << 16 | valid | rng.below(16);
+                let _ = entry;
+            }
+        }
+        (p, tlb, rng.below(6) == 0)
+    }
+
+    fn texture_over(
+        p: &[u64; 128],
+        tlb: &[u64; 28],
+        point: bool,
+        ram: &Ram,
+        anchor: [i32; 2],
+    ) -> Option<Texture> {
+        Texture::new(
+            p,
+            tlb,
+            anchor,
+            point,
+            read_ram,
+            ptr::from_ref(ram).cast_mut().cast(),
+        )
+    }
+
+    /// The native path and the exact one return the same colour and leave
+    /// the same counters, for every sample of many random states.
+    #[test]
+    fn the_native_linear_path_matches_the_exact_one() {
+        let samples: u64 = std::env::var("SGI_CRIME_SAMPLER_SAMPLES")
+            .ok()
+            .and_then(|n| n.parse().ok())
+            .unwrap_or(200_000);
+        let mut rng = Rng(0x6c69_6e65_6172);
+        let (mut done, mut refused) = (0u64, 0u64);
+
+        while done < samples {
+            let (p, tlb, point) = random_state(&mut rng);
+            let anchor = [rng.signed(100) as i32, rng.signed(100) as i32];
+            let ram = Ram::random(&mut rng);
+            let (Some(mut fast), Some(mut exact)) = (
+                texture_over(&p, &tlb, point, &ram, anchor),
+                texture_over(&p, &tlb, point, &ram, anchor),
+            ) else {
+                continue;
+            };
+
+            for _ in 0..64 {
+                let (x, y) = (rng.signed(120) as i32, rng.signed(120) as i32);
+                let color = rng.next() as u32;
+                let want = {
+                    exact.fragments += 1;
+                    exact.sample_exact(x, y, color)
+                };
+                let got = fast.sample_color(x, y, color);
+
+                assert_eq!(got, want, "state {p:x?} at {x},{y} colour {color:x}");
+                assert_eq!(
+                    (fast.taps, fast.snapshot_bytes, fast.page_count),
+                    (exact.taps, exact.snapshot_bytes, exact.page_count)
+                );
+                refused += u64::from(want.is_none());
+                done += 1;
+            }
+        }
+        // The comparison is idle if almost nothing reached the native path.
+        let native = NATIVE.with(std::cell::Cell::get);
+
+        assert!(
+            native > samples / 4 && refused < samples / 2,
+            "{native} {refused}"
+        );
+    }
+
+    /// One axis in native integers lands where the rational set-up does.
+    #[test]
+    fn linear_axis_set_up_matches_the_rational_one() {
+        let mut rng = Rng(0x6178_6973);
+        let edges = [
+            0i64,
+            1,
+            -1,
+            2,
+            -2,
+            3,
+            7,
+            8,
+            15,
+            16,
+            17,
+            31,
+            255,
+            1023,
+            1024,
+            1025,
+            1 << 20,
+            (1 << 40) + 1,
+        ];
+
+        for _ in 0..400_000 {
+            let size = 1u32 << rng.below(11);
+            let wrap = rng.below(4) as u32;
+            let denominator = match rng.below(4) {
+                0 => 1 + rng.below(1 << 14),
+                1 => (1 + rng.below(1 << 20)) << (10 + 4 * rng.below(2)),
+                2 => 1 + rng.below(u64::from(2 * size)),
+                _ => 1 + rng.below(1 << 45),
+            };
+            let numerator = match rng.below(5) {
+                0 => edges[rng.below(edges.len() as u64) as usize],
+                1 => rng.signed(1 << 50),
+                2 => {
+                    (rng.below(2 * u64::from(size) + 3) as i64 - 1) * denominator as i64
+                        / i64::from(2 * size)
+                        + rng.signed(2)
+                }
+                3 => rng.signed(denominator as i64 * 4),
+                _ => (denominator as i64 * rng.signed(4)) + rng.signed(1),
+            };
+            axis_matches(numerator, denominator, size, wrap);
+        }
+    }
+
+    /// The native axis set-up agrees with the rational one, or declines only
+    /// outside the range it is proven for.
+    fn axis_matches(numerator: i64, denominator: u64, size: u32, wrap: u32) {
+        let exact = setup_axis64(&Rational::new(numerator, denominator), size, wrap, true);
+        let fast = axis_linear(numerator, denominator, size, wrap);
+        let case = format!("{numerator}/{denominator} size {size} wrap {wrap}");
+
+        match (exact, fast) {
+            (Setup64::Ready { index, weights }, Some((i, high, whole))) => {
+                let w = &weights[1];
+
+                assert_eq!(index, i, "{case}");
+                assert_eq!(
+                    u128::from(w.numerator.low64()) * u128::from(whole),
+                    u128::from(high) * u128::from(w.denominator.low64()),
+                    "{case}"
+                );
+                assert!(high < whole, "{case}");
+            }
+            (_, None) => assert!(
+                denominator >> 48 != 0 || numerator.unsigned_abs() >> 62 != 0,
+                "declined {case}"
+            ),
+            (other, fast) => panic!("{other:?} against {fast:?}: {case}"),
+        }
+    }
+
+    /// The last denominator and numerator inside the proven range are taken
+    /// and the first outside is declined, in every wrap mode.
+    #[test]
+    fn the_native_axis_declines_exactly_at_its_bounds() {
+        for wrap in 0..4 {
+            for (numerator, denominator, taken) in [
+                (1, (1 << 48) - 1, true),
+                (1, 1 << 48, false),
+                ((1 << 62) - 1, 1 << 20, true),
+                (1 << 62, 1 << 20, false),
+                (-((1 << 62) - 1), 1 << 20, true),
+                (i64::MIN, 1 << 20, false),
+            ] {
+                assert_eq!(
+                    axis_linear(numerator, denominator, 8, wrap).is_some(),
+                    taken,
+                    "{numerator}/{denominator} wrap {wrap}"
+                );
+                axis_matches(numerator, denominator, 8, wrap);
+            }
+        }
+    }
+
+    /// Components as counts of 1/7905 are the components as fractions.
+    #[test]
+    fn texel_units_are_the_component_fractions() {
+        let mut rng = Rng(7);
+
+        for _ in 0..20_000 {
+            let kind = [1, 2, 4, 5, 6, 7, 8][rng.below(7) as usize];
+            let bytes = if kind <= 2 { 2 << rng.below(2) } else { 2 };
+            let raw = rng.next() as u32;
+            let (units, exact) = (units(kind, bytes, raw), components(kind, bytes, raw));
+
+            for c in 0..4 {
+                assert_eq!(Rational::new(units[c] as i64, COMPONENT_ONE), exact[c]);
+            }
+        }
+    }
+    #[test]
+    fn half_a_step_rounds_the_same_way_on_both_paths() {
+        for alpha in [true, false] {
+            let (kind, depth) = if alpha { (5u64, 1u64) } else { (1, 2) };
+            let (mut p, tlb) = constant_state();
+            let ram = Ram::new();
+            let at = 0xa * 65536 + 0xf800;
+
+            p[0x110 / 4] =
+                kind << 20 | depth << 18 | 9 << 14 | 1 << 10 | 1 << 7 | 1 << 6 | 2 << 4 | 2 << 2;
+            p[0x118 / 4] = 9 << 44 | 9 << 40 | 1 << 36 | 1 << 32 | 0x1f << 16 | 0x1f;
+            p[0x120 / 4] = (3 << 42) + 0x800;
+            p[0x128 / 4] = (5 << 41) + 0x800;
+            {
+                let mut bytes = ram.bytes.borrow_mut();
+                bytes[at..at + 8].fill(0);
+                if alpha {
+                    bytes[at + 3] = 1;
+                } else {
+                    bytes[at + 4] = 1;
+                }
+            }
+            let mut exact = texture(&p, &tlb, false, &ram).unwrap();
+            let mut fast = texture(&p, &tlb, false, &ram).unwrap();
+
+            for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1), (2, 2), (3, 3)] {
+                exact.fragments += 1;
+                let want = exact.sample_exact(x, y, 0x42719bff);
+
+                assert_eq!(fast.sample_color(x, y, 0x42719bff), want, "{alpha} {x} {y}");
             }
         }
     }
