@@ -91,12 +91,16 @@ the second (*approximation*). Offsets are from the base.
    * - ``0x10000``
      - ``exec_ctl``, the start. A write sets the position in bits 31:12; with
        bit 11 set the engine also starts at it. A read returns the position in
-       bits 31:12. The idle count in the low bits is kept and ignored.
+       bits 31:12. The idle count in the low bits is kept and ignored; the
+       miniport always writes 2 there (*software expectation*) and what the
+       engine counts with it is *unknown*.
      - *inferred*
    * - ``0x10008``
      - ``doorbell``. A write with bit 10 set makes a waiting engine look again
        at its node, and stop with cause bit 29 when that node is still not
-       owned. A stopped engine ignores it (see Queue).
+       owned. When the node is owned the engine runs it and the owned nodes
+       after it before that stop (*approximation*). A stopped engine ignores it
+       (see Queue).
      - *inferred*
    * - ``0x10018``
      - ``int_cause``, the interrupt cause. A zero written to a bit clears it
@@ -207,6 +211,56 @@ query (*established* for the stores, from the user-texture table section of
 ``devices/cobalt-graphics/graphics-engine.md`` in the cobalt repository at
 ``3725c04``). What hardware does with the flag on either is *unknown*. The
 readings are in the cobalt repository, commit ``a984c3f``.
+
+The miniport starts the engine at an unowned link on purpose (*software
+expectation*, cobalt ``software/windows/miniport-restart-and-idle.md`` at ``3725c04``, the
+5.2.4 miniport for Windows 2000 and NT 4.0). After each stop its deferred
+routine picks the next node and writes the start word: a queued drop first,
+else the next node of a round-robin ring whose next packet is owned, else, on
+a second pass, a node whose owner bit it does not test while that node's idle
+count is under the threshold (``IdleOnOpenGL`` 20, ``IdleOnGDI`` 18, 0 while
+an OpenGL context is active, ``IdleOnD3D`` 20). A stop that retired no node,
+which the miniport reads as the retired-node position in ``0x185c8`` bits
+31:12 being 0, adds 1 to the node's idle count and a stop that retired one
+clears it. Each pick re-arms a 10 millisecond periodic timer whose handler
+restarts the engine if the last pick found nothing, and otherwise writes the
+doorbell. The start word's low byte is the constant 2 and no shipped file
+reads it back. The PROM images do not map the engine's window (*established*
+as a byte scan; a firmware path that reaches the engine through an address
+built at run time was not excluded).
+
+What the model holds at an unowned link, with the rating of each statement:
+
+- The engine does not advance, does not write memory and keeps ``0x10000`` at
+  that node's position (*inferred*: the miniport tests the owner bit and
+  guards its doorbell writes on it). It waits without end and raises no error
+  (*approximation*: the miniport needs no limit, and whether the engine has
+  one is *unknown*, see Model limits).
+- It looks again at a start word with bit 11 and at a doorbell write with bit
+  10, as well as at its own periodic look (*inferred*: the miniport needs a
+  look at these two writes and no more).
+- A doorbell on an engine waiting at an unowned link stops it and raises cause
+  bit 29 (``0x20000000``) once (*inferred*). The miniport's handler also
+  accepts ``0x40000000`` there and differs only in decrementing the chunk
+  count (*software expectation*).
+- A doorbell on an engine whose waiting node has since become owned runs that
+  node and every owned node after it, and stops at the first unowned link with
+  cause bit 29 (*approximation*). The record's reading is a stop at the next
+  node boundary, after one node (*inferred*). A miniport cannot tell the two
+  apart. A read of ``0x10000`` after a doorbell with two owned nodes waiting
+  would settle it.
+- A node flagged for an interrupt loads the chain registers, clears its owner
+  bit, stops and raises cause bit 30 once (*inferred*). Only a chain packet or
+  a guest write changes ``0x185c8``, so it stays 0 after the miniport's write
+  of 0 until a chain packet runs (*software expectation*: the idle count
+  depends on it).
+- A write to ``0x18800`` sets bit 31 of ``0x10018`` whatever the engine is
+  doing, and leaves the other cause bits as they were. Bit 31 is not an
+  interrupt source (*software expectation*: the miniport reads it as "saved
+  and stopped" and masks the line with ``0x60000000``).
+
+The unit tests hold each of these with the walk drawing as it goes and with
+the render FIFO drained inline; none runs them on the render thread.
 
 The work is done before the register write that starts it returns, so a node
 is complete as soon as it is queued. That satisfies the driver's wait for the
@@ -695,11 +749,14 @@ Polygon offset
 Register ``0x499``, header ``0x932ac040``, holds two floats. Word 1 is the
 ``glPolygonOffset`` factor as given. Word 2 is the units already multiplied by
 the depth buffer's smallest step, 2^-16 for 16 bits and 2^-24 for 24 bits, in
-window z from 0 to 1 (*software expectation*, SGI's OpenGL driver for
-Windows NT 4.0 and Windows 2000, cobalt ``draw-and-buffers.md`` and
-``packet-set.md`` at ``f2244916``). A default context sends both as 0
-(*inferred*). The model stores both words as sent, saves them with the context
-and keeps them in a snapshot.
+window z from 0 to 1 (*software expectation*, SGI's OpenGL driver for Windows
+NT 4.0 and Windows 2000, cobalt ``draw-and-buffers`` and ``packet-set``
+at ``f2244916``). The driver rounds the product of the units and that step
+once, to a single, and sends it only for a context with a hardware depth
+buffer; ``glPolygonOffsetEXT`` sends its bias as word 2 as given (*software
+expectation*, cobalt ``opengl-dither-4444-polygon-offset`` at ``3725c04``).
+A default context sends both as 0 (*inferred*). The model stores both words as
+sent, saves them with the context and keeps them in a snapshot.
 
 The engine sees only mode word bit 28 and these two words (*inferred*). The
 conditions under which the driver sets bit 28 are the driver's, not the
@@ -754,10 +811,13 @@ Dither
 ------
 
 Mode word bit 25 is ``GL_DITHER`` and nothing else, and SGI's OpenGL driver
-sends it for every colour format it lists (*software expectation*, read from
-the shipped driver: cobalt ``draw-and-buffers.md`` at ``3a73e123``). No packet
-the driver sends carries a pattern, seed or matrix (*software expectation*).
-The generated register set grades the field itself *inferred*. SGI's Cobalt
+sends it for every colour format it lists, with ``GL_DITHER`` on from the
+context's first make-current validation (no creation-time path was found)
+(*software expectation*, read from the shipped driver: cobalt
+``draw-and-buffers`` at ``3a73e123`` and
+``opengl-dither-4444-polygon-offset`` at ``3725c04``). No packet the driver
+sends carries a pattern, seed or matrix (*software expectation*). The
+generated register set grades the field itself *inferred*. SGI's Cobalt
 graphics datasheet (page 2) lists "Dithering for 4-, 5-bit RGB components" and
 the product guide (page 12) "Dithering for 4- and 5-bit RGB components"
 (*established* as the documents' words). From these the engine dithers the
@@ -768,14 +828,22 @@ the product guide (page 12) "Dithering for 4- and 5-bit RGB components"
 The model dithers a 3D triangle, line or point drawn into a 16-bit colour
 buffer when bit 25 is set (*approximation*), and nothing else. At 32 bits, in
 an 8-bit index buffer, in a pixel transfer and with bit 25 clear the colour is
-stored undithered. A 3D draw into a 16-bit buffer always stores the 5:5:5
-layout, so no 4-bit component is dithered: the model has no 4:4:4:4 colour
-buffer for 3D draws. A buffer's colour type 3 is 4:4:4:4 (*inferred*) and a
-pixel transfer stores 4-bit channels into it, but a 3D draw ignores the colour
-type and stores 5:5:5 (*approximation*); whether the engine stores 4:4:4:4
-from a 3D draw into a type 3 buffer is *unknown*. A dithered 3D draw into a
-buffer of colour type 3 is logged once as "dither into a 4:4:4:4 colour
-buffer" and drawn as 5:5:5.
+stored undithered. A host image uploaded to a texture level is drawn with mode
+word ``0xc0000``, bit 25 clear, so it is never dithered whatever the context's
+state (*software expectation*). A draw of pixels into a colour buffer keeps
+the context's bit 25 (*software expectation*) and the model does not dither it
+(*approximation*: what the engine does is *unknown*). A 3D draw into a 16-bit
+buffer always stores the 5:5:5 layout, so no 4-bit component is dithered: the
+model has no 4:4:4:4 colour buffer for 3D draws. A window has none either: the
+display driver's plain format list offers only 8-bit index, 5:5:5 and 8:8:8:8
+by desktop depth, so colour type 3 reaches a 3D draw only through a
+single-buffered pbuffer of the extended list, which no shipped program creates
+(*software expectation*; that its first draw selects type 3 is *inferred*). A
+buffer's colour type 3 is 4:4:4:4 (*inferred*) and a pixel transfer stores
+4-bit channels into it, but a 3D draw ignores the colour type and stores 5:5:5
+(*approximation*); whether the engine stores 4:4:4:4 from a 3D draw into a
+type 3 buffer is *unknown*. A dithered 3D draw into a buffer of colour type 3
+is logged once as "dither into a 4:4:4:4 colour buffer" and drawn as 5:5:5.
 
 The colour is worked on as the 8-bit channels the pipe holds, after the blend
 and before the logic operation and the colour write mask. A logic operation
@@ -1860,12 +1928,17 @@ Each item is an *approximation* or *unknown*, with what would settle it.
    * - Whether work runs between guest accesses, and how long it takes
      - *approximation*
      - A measurement on a real machine
-   * - How often a waiting engine looks at its node, what the idle count in
-       ``exec_ctl`` does, whether a doorbell at an unowned node stops
-       with cause bit 29, and whether a stopped engine ignores a doorbell
+   * - How often a waiting engine looks at its node, whether it has a limit,
+       what the 2 in the start word's low byte counts and what bit 6 of the
+       idle word ``0xfffff040`` is, which cause bit a doorbell stop raises,
+       whether an engine stops with an interrupt at an unowned link without a
+       doorbell, whether a doorbell stops it after one node or at the first
+       unowned link, and whether a stopped engine ignores a doorbell
      - *approximation*, *unknown*
-     - The specification, or the miniport's timer and suspend paths read
-       for what they wait for after the doorbell
+     - The specification; or a read-only trace of ``0x10000`` and
+       ``0x10018`` while a context waits at an unowned link, and after a
+       doorbell with two owned nodes waiting. The miniport reads nothing back
+       that would settle them
    * - The gap between a waiting engine's looks. The first 33 are 100
        microseconds apart, then the gap doubles five times to 3.2
        milliseconds and stays there until a start, a doorbell or a context
@@ -2057,9 +2130,11 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - A published gradient read-back in a 15-bit buffer from a real 320 or
        540
    * - Dither of a 4:4:4:4 (12-bit) colour buffer: whether a 3D draw stores
-       4:4:4:4 into a buffer of colour type 3 (the model stores 5:5:5)
+       4:4:4:4 into a buffer of colour type 3 (the model stores 5:5:5). Only
+       an extended-list pbuffer reaches it, and no shipped program makes one
      - *unknown*
-     - A 3D draw into a type 3 buffer under SGI's driver, read back
+     - A program that creates a 12-bit pbuffer and draws into it under SGI's
+       driver, read back
    * - Polygon stipple of 3D primitives
      - *approximation*
      - A capture of stippled output, or the specification. The 3D path logs it
