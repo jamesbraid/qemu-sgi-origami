@@ -6,9 +6,10 @@
 /// the line low.
 const SCL: u32 = 2;
 const SDA: u32 = 1;
-const ADDRESS: u32 = 0x70;
 const POWER: u32 = 0x04;
 const ID_SHIFT: u32 = 5;
+/// The panel id of the 1600SW, the only one whose other devices are modelled.
+const ID_1600SW: u32 = 5;
 
 /// What a write to the register did on the bus, for a trace: the kind in
 /// bits 11:8 and the byte in bits 7:0.
@@ -16,6 +17,8 @@ pub const EV_ACK: u32 = 0x100;
 pub const EV_NACK: u32 = 0x200;
 pub const EV_WRITE: u32 = 0x300;
 pub const EV_SEND: u32 = 0x400;
+/// A byte or instruction no record describes, refused with a not-acknowledge.
+pub const EV_UNIMP: u32 = 0x500;
 
 /// What the next byte on the bus is.
 const IDLE: u32 = 0;
@@ -27,6 +30,78 @@ const SEND: u32 = 5;
 const SEND_ACK: u32 = 6;
 /// An address that is not ours: silent until the next start or stop.
 const IGNORE: u32 = 7;
+
+/// What the address byte selected.
+const DEV_NONE: u32 = 0;
+const DEV_STATUS: u32 = 1;
+const DEV_EDID: u32 = 2;
+
+/// The EDID store is a 256-byte part: block 0 below and a zero second block.
+const EDID_SIZE: u32 = 256;
+
+/// A synthesized EDID 1.3 block for the 1600SW. No dump of the panel's own
+/// store is public, so every field is an approximation; see the manual page.
+const fn edid_1600sw() -> [u8; 128] {
+    let mut e = [0u8; 128];
+    let head = [0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x00];
+    let mut i = 0;
+    while i < 8 {
+        e[i] = head[i];
+        i += 1;
+    }
+    // Manufacturer "SGI", product 0x1600, no serial, week and year unset.
+    e[8] = 0x4c;
+    e[9] = 0xe9;
+    e[11] = 0x16;
+    // EDID 1.3, digital input, 37 by 24 cm, gamma 2.2, preferred timing.
+    e[18] = 1;
+    e[19] = 3;
+    e[20] = 0x80;
+    e[21] = 37;
+    e[22] = 24;
+    e[23] = 0x78;
+    e[24] = 0x02;
+    // Eight unused standard timings.
+    i = 38;
+    while i < 54 {
+        e[i] = 1;
+        i += 1;
+    }
+    // Detailed timing: 106,913 kHz, 1600 by 1024 in 1670 by 1080, 370 by
+    // 237 mm. Sync offsets and widths are not in any record and stay 0.
+    e[54] = 0xc3;
+    e[55] = 0x29;
+    e[56] = 0x40;
+    e[57] = 70;
+    e[58] = 0x60;
+    e[59] = 0x00;
+    e[60] = 56;
+    e[61] = 0x40;
+    e[66] = 0x72;
+    e[67] = 0xed;
+    e[68] = 0x10;
+    e[71] = 0x18;
+    // Monitor name, then two unused descriptors.
+    e[75] = 0xfc;
+    let name = *b"1600SW\n      ";
+    i = 0;
+    while i < 13 {
+        e[77 + i] = name[i];
+        i += 1;
+    }
+    e[93] = 0x10;
+    e[111] = 0x10;
+    let mut sum = 0u32;
+    i = 0;
+    while i < 127 {
+        sum += e[i] as u32;
+        i += 1;
+    }
+    e[127] = ((256 - (sum & 0xff)) & 0xff) as u8;
+    e
+}
+
+const EDID_1600SW: [u8; 128] = edid_1600sw();
 
 /// The state. The C shell mirrors this layout for migration.
 #[repr(C)]
@@ -47,6 +122,13 @@ pub struct Panel {
     /// The address byte had its read bit set, and the master acknowledged.
     pub read: u32,
     pub more: u32,
+    /// The device the address byte selected, and the bytes moved since.
+    pub dev: u32,
+    pub nbytes: u32,
+    /// The byte being sent.
+    pub tx: u32,
+    /// The EDID store's address pointer.
+    pub ptr: u32,
     /// The last event not yet taken; not migrated.
     pub event: u32,
 }
@@ -57,6 +139,15 @@ impl Panel {
             id: id & 7,
             ..Panel::default()
         };
+    }
+
+    /// The device a whole address byte reaches, or `DEV_NONE`.
+    fn select(&self, addr: u32) -> u32 {
+        match addr >> 1 {
+            0x38 => DEV_STATUS,
+            0x50 | 0x51 | 0x53 if self.id == ID_1600SW => DEV_EDID,
+            _ => DEV_NONE,
+        }
     }
 
     fn status(&self) -> u32 {
@@ -138,8 +229,10 @@ impl Panel {
     fn falling(&mut self) {
         match self.phase {
             ADDR if self.bits == 8 => {
-                if (self.shift >> 1) == (ADDRESS >> 1) {
+                self.dev = self.select(self.shift);
+                if self.dev != DEV_NONE {
                     self.read = self.shift & 1;
+                    self.nbytes = 0;
                     self.dev_low = 1;
                     self.phase = ADDR_ACK;
                     self.event = EV_ACK | self.shift;
@@ -160,10 +253,13 @@ impl Panel {
                 }
             }
             RECEIVE if self.bits == 8 => {
-                self.power = u32::from(self.shift & POWER != 0);
-                self.event = EV_WRITE | self.shift;
-                self.dev_low = 1;
-                self.phase = RECEIVE_ACK;
+                if self.receive(self.shift) {
+                    self.nbytes += 1;
+                    self.dev_low = 1;
+                    self.phase = RECEIVE_ACK;
+                } else {
+                    self.phase = IGNORE;
+                }
             }
             RECEIVE_ACK => {
                 self.dev_low = 0;
@@ -175,6 +271,7 @@ impl Panel {
                 self.bits += 1;
                 if self.bits == 8 {
                     self.dev_low = 0;
+                    self.nbytes += 1;
                     self.phase = SEND_ACK;
                 } else {
                     self.drive_bit();
@@ -193,12 +290,43 @@ impl Panel {
         }
     }
 
-    /// Put bit `7 - bits` of the status byte on the data line.
+    /// A byte the master wrote to the selected device: whether it is taken.
+    fn receive(&mut self, byte: u32) -> bool {
+        let ok = match self.dev {
+            DEV_STATUS => {
+                self.power = u32::from(byte & POWER != 0);
+                true
+            }
+            // The first byte is the offset; the write path is not modelled.
+            DEV_EDID if self.nbytes == 0 => {
+                self.ptr = byte;
+                true
+            }
+            _ => false,
+        };
+        self.event = (if ok { EV_WRITE } else { EV_UNIMP }) | byte;
+        ok
+    }
+
+    /// The next byte the selected device sends.
+    fn next_byte(&mut self) -> u32 {
+        match self.dev {
+            DEV_EDID => {
+                let at = self.ptr as usize;
+                self.ptr = (self.ptr + 1) % EDID_SIZE;
+                u32::from(EDID_1600SW.get(at).copied().unwrap_or(0))
+            }
+            _ => self.status(),
+        }
+    }
+
+    /// Put bit `7 - bits` of the byte being sent on the data line.
     fn drive_bit(&mut self) {
         if self.bits == 0 {
-            self.event = EV_SEND | self.status();
+            self.tx = self.next_byte();
+            self.event = EV_SEND | self.tx;
         }
-        self.dev_low = u32::from((self.status() >> (7 - self.bits)) & 1 == 0);
+        self.dev_low = u32::from((self.tx >> (7 - self.bits)) & 1 == 0);
     }
 }
 
@@ -367,13 +495,100 @@ mod tests {
     #[test]
     fn other_addresses_get_no_acknowledge_and_nothing_after_is_taken() {
         let mut m = Master::new(5);
-        for addr in [0x50, 0x72, 0xa0, 0xa2, 0xa6] {
+        for addr in [0x50, 0x72, 0xa4, 0x30] {
             m.start();
             assert!(!m.write_byte(addr), "{addr:#x}");
             m.write_byte(POWER);
             m.stop();
         }
         assert_eq!(m.status_read(), Some(0xa0));
+    }
+
+    /// The offset write and the repeated-start read both programs use.
+    fn edid_read(m: &mut Master, addr: u32, offset: u32, count: usize) -> Option<Vec<u8>> {
+        m.start();
+        if !m.write_byte(addr) || !m.write_byte(offset) {
+            m.stop();
+            return None;
+        }
+        m.start();
+        assert!(m.write_byte(addr | 1));
+        let bytes = (0..count)
+            .map(|i| m.read_byte(i + 1 < count) as u8)
+            .collect();
+        m.stop();
+        Some(bytes)
+    }
+
+    #[test]
+    fn the_1600sw_answers_an_edid_read_at_all_three_addresses() {
+        let mut m = Master::new(5);
+        for addr in [0xa2, 0xa6, 0xa0] {
+            let edid = edid_read(&mut m, addr, 0, 128).unwrap();
+            assert_eq!(edid, EDID_1600SW, "{addr:#x}");
+        }
+    }
+
+    #[test]
+    fn the_edid_is_a_valid_1_3_block_with_the_1600sw_geometry() {
+        let e = EDID_1600SW;
+        assert_eq!(e[..8], [0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0]);
+        assert_eq!(e.iter().map(|&b| u32::from(b)).sum::<u32>() & 0xff, 0);
+        assert_eq!(e[18..20], [1, 3]);
+        assert_eq!(e[8..10], [0x4c, 0xe9]);
+        assert_eq!(e[21..23], [37, 24]);
+        let h = u32::from(e[56]) | (u32::from(e[58] >> 4) << 8);
+        let v = u32::from(e[59]) | (u32::from(e[61] >> 4) << 8);
+        assert_eq!((h, v), (1600, 1024));
+        assert_eq!(e[126], 0);
+    }
+
+    #[test]
+    fn the_second_block_reads_zero_and_the_whole_store_sums_to_zero() {
+        let mut m = Master::new(5);
+        let all = edid_read(&mut m, 0xa2, 0, 256).unwrap();
+        assert_eq!(all[..128], EDID_1600SW);
+        assert!(all[128..].iter().all(|&b| b == 0));
+        assert_eq!(all.iter().map(|&b| u32::from(b)).sum::<u32>() & 0xff, 0);
+        // ColorLock's read of the second half.
+        assert_eq!(edid_read(&mut m, 0xa2, 0x80, 128).unwrap(), vec![0; 128]);
+    }
+
+    #[test]
+    fn the_offset_byte_sets_where_the_read_starts() {
+        let mut m = Master::new(5);
+        assert_eq!(edid_read(&mut m, 0xa2, 0x12, 2).unwrap(), [1, 3]);
+        assert_eq!(edid_read(&mut m, 0xa2, 0x15, 2).unwrap(), [37, 24]);
+    }
+
+    #[test]
+    fn a_read_past_the_end_of_the_store_wraps_to_its_start() {
+        let mut m = Master::new(5);
+        let got = edid_read(&mut m, 0xa2, 0xf0, 32).unwrap();
+        assert_eq!(got[..16], [0; 16]);
+        assert_eq!(got[16..], EDID_1600SW[..16]);
+    }
+
+    #[test]
+    fn other_panels_have_no_edid_store() {
+        for id in [1, 3, 4, 6, 7] {
+            let mut m = Master::new(id);
+            for addr in [0xa2, 0xa6, 0xa0] {
+                assert!(edid_read(&mut m, addr, 0, 1).is_none(), "{id} {addr:#x}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_data_byte_after_the_offset_is_refused_and_leaves_the_store_alone() {
+        let mut m = Master::new(5);
+        m.start();
+        assert!(m.write_byte(0xa2));
+        assert!(m.write_byte(0x12));
+        assert!(!m.write_byte(0x55));
+        assert_eq!(m.p.take_event(), EV_UNIMP | 0x55);
+        m.stop();
+        assert_eq!(edid_read(&mut m, 0xa2, 0x12, 2).unwrap(), [1, 3]);
     }
 
     #[test]

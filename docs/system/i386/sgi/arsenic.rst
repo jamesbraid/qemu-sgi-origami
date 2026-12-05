@@ -373,7 +373,8 @@ item says otherwise).
   (*software expectation*, floor, unreviewed). Without a panel the model has no
   device on either bus, so every read returns 0 on both lines
   (*approximation*). With a panel selected, the flat-panel bus has the status
-  device of :ref:`sgi-visws-arsenic-panel` and the CRT bus still has none.
+  device of :ref:`sgi-visws-arsenic-panel`, and for panel id 5 also its EDID
+  store, and the CRT bus still has none.
 
 What may be approximated
 ========================
@@ -761,9 +762,15 @@ data and stop), so their transfers are one protocol.
        addresses ``0xa2``, ``0xa6`` and ``0xa0``: it writes offset 0, then in
        a second transfer reads 256, 256 and 128 bytes, and accepts a block whose version byte
        is 1 or 2 and whose checksum is zero. A device that does not answer is
-       retried and ignored. The panel's EDID bytes are not held.
-     - NT miniport ``0x1d0ea``, ``0x1d182`` and ``0x1d20e``
-     - *software expectation* (transfers), *unknown* (the bytes)
+       retried and ignored. ColorLock reads the second 128 bytes of the store
+       (offset ``0x80``) the same way. The miniport takes only the physical
+       size from it (bytes ``0x15`` and ``0x16`` in centimetres) and the
+       information request returns the version, gamma and power-management
+       bits too.
+     - NT miniport ``0x1d0ea``, ``0x1d182`` and ``0x1d20e``; ColorLock
+       ``0x407df9``
+     - *software expectation* (transfers), *unknown* (the bytes and which of
+       the three addresses answers on a panel)
    * - The Windows XP build 2223 boot video driver reads only the drive windows
        at ``0x10028`` and ``0x1002c`` to choose one of two mode records. It
        never reads ``0x010`` and has no I2C routine, so it does not depend on the
@@ -779,19 +786,91 @@ data and stop), so their transfers are one protocol.
        ``sgiFP_RxSensor``, ``sgiFP_TxSensor``; NT miniport ``0x1348a``
      - *software expectation* (address and form), *unknown* (meaning)
 
-The model implements the status device alone, and only when the ``x-panel-id``
+The model implements the status device, and only when the ``x-panel-id``
 property of ``sgi-arsenic`` is set to a panel id from 1 to 7 (the default, 0,
 is no panel and keeps the behaviour above). It answers the two addresses
 ``0x70`` and ``0x71``, returns the id in bits 7:5 and bit 2 as last written, and
-returns 0 in the other bits. A write changes bit 2 only. Reset clears bit 2. The
+returns 0 in the other bits. A write changes bit 2 only. Reset clears bit 2.
+With panel id 5, the 1600SW, it also holds an EDID store (below). The
 bus is wired-AND with no clock stretching, takes no time and reads back the
 master's own drive, so a read of ``0x010`` returns bit 1 for the clock held low
 and bit 0 for the data held low by either side (*approximation*). Any other
-address, the EDID addresses and device ``0x50`` do not answer, so a master gets
-a not-acknowledge (*approximation*). The CRT bus keeps no device. A panel id the
-programs treat differently (the PROM ignores 1, 2, 6 and 7) is passed through as
-given. Panel ids 3 and 4 have a PROM record and no known product, and the NT
-miniport lists only the 1600 by 1024 record for them too.
+address, and the EDID addresses on a panel id other than 5, do not answer, so a
+master gets a not-acknowledge (*approximation*). The CRT bus keeps no device.
+A panel id the programs treat differently (the PROM ignores 1, 2, 6 and 7) is
+passed through as given. Panel ids 3 and 4 have a PROM record and no known
+product, and the NT miniport lists only the 1600 by 1024 record for them too.
+
+The EDID store
+~~~~~~~~~~~~~~
+
+No dump of any SGI flat panel's EDID is public (the community EDID archive at
+its January 2026 state and a web EDID gallery hold no entry from this vendor),
+so the model's block is synthesized from what the programs and the records
+fix, and every other byte is an *approximation*. What settles it: a read of a
+1600SW's store, or an EDID quoted from one.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 50 20
+
+   * - Field
+     - Model
+     - Rating
+   * - Store size and addresses
+     - 256 bytes, read at ``0xa2``, ``0xa6`` and ``0xa0`` alike, one store
+       (the miniport stops at the first address that answers). A write whose
+       first byte is the offset sets the read pointer, which advances by one
+       per byte read and wraps at 256. A read with no offset write continues
+       from the pointer.
+       The panel library's EDID writer clears status bit 0 before its data
+       bytes (above), which is what gates the store in the programs. The model
+       ignores that bit: every data byte after the offset is refused with a
+       not-acknowledge and logged as unimplemented, so the store never changes.
+     - *approximation*; the write path is *inferred* from the programs and
+       *unknown* in effect
+   * - Block 0 (128 bytes)
+     - Header, EDID 1.3 (bytes ``0x12`` and ``0x13``), extension count 0 and
+       a checksum that makes the 128 bytes sum to zero, which is what both
+       programs test.
+     - *software expectation* (version and checksum), *approximation*
+       (everything below)
+   * - Block 1 (bytes ``0x80`` to ``0xff``)
+     - All zero, so the 256 bytes also sum to zero. Whether the real second
+       half is an extension, a copy or blank is *unknown*; ColorLock reads it
+       and requires only a correct checksum.
+     - *approximation*
+   * - Manufacturer and product
+     - ``0x4ce9`` (SGI, the word the O2 kernel's EDID helper accepts: member
+       ``crime_i2c.o`` of IRIX 6.3 patch SG0003443, helper at ``0x830``),
+       product ``0x1600``, no serial, week and year 0. The product value comes
+       from an unverified forum quote of an adapter's EDID, not from the
+       panel.
+     - *software expectation* (manufacturer), *unknown* (the rest)
+   * - Physical size
+     - 37 by 24 cm in bytes ``0x15`` and ``0x16`` (the miniport's only use of
+       the block), 370 by 237 mm in the detailed timing, from the 0.231 mm pitch
+       the O2 X server's table implies. The same forum quote gives 16 by 10 cm,
+       which the model does not follow: an adapter with its own
+       microcontroller is that quote's source, so it is no evidence for the
+       panel's store.
+     - *inferred*
+   * - Detailed timing 1
+     - 106,913 kHz, 1600 by 1024 active in 1670 by 1080 total, the PROM's
+       1600SW record; sync offsets and widths 0 and the sync flags digital
+       separate, because no record gives them.
+     - *software expectation* (active and total), *unknown* (sync)
+   * - Other fields
+     - Digital input, gamma 2.2, feature byte with only the preferred-timing
+       bit, no chromaticity or established timings, unused standard timings,
+       the monitor name ``1600SW`` and two unused descriptors.
+     - *unknown*
+
+Only panel id 5 has a store. Ids 3 and 4 name panels with no product or record,
+and ids 1, 2, 6 and 7 name none, so their EDID addresses stay silent
+(*approximation*). The records name no difference between the 320 and the 540
+on this bus: both boards carry the same flat-panel option connector, and the
+SD1100 connector is the 540's alone.
 
 Results of runs on the model (not hardware facts, so unrated; ``visws320``,
 PROM 1.1005, console on the display, screendumps). With ``x-panel-id=5`` the
@@ -802,9 +881,9 @@ NT 4.0 SP4 with Cobalt graphics 5.2.4 reaches its logon and desktop at
 1600 by 1024, shows an ``Invalid Display Settings`` dialog for the 640 by 480
 mode it had saved, and lists only 1600 by 1024 at 60 Hz in 256 colours, 32768
 colours and true colour, with no 1280 by 1024 mode, as its mode filter says. It
-reads the status byte four more times and tries each of the three EDID addresses
-39 times, with no answer. Windows 2000 reaches a 1600 by 1024 true-colour desktop
-with the same kind of bus traffic; there is no run of it without a panel, and it
+reads the status byte four more times and tries each of the three EDID
+addresses 39 times, with no answer (before the EDID store was modelled).
+Windows 2000 reaches a 1600 by 1024 true-colour desktop with the same kind of bus traffic; there is no run of it without a panel, and it
 finds the panel from the drive windows, so this does not show the id mattered to
 it. Without a panel the 12 modes from 640 by 480 to 1280 by 1024 are offered
 (an earlier run on the model, not repeated here).
@@ -1041,8 +1120,12 @@ Each item below is an *approximation* or *unknown*, with what would settle it.
        and 1 mean, and the effect of bit 2
      - *unknown*, *approximation*
      - A flat-panel 320 or 540, or the specification
-   * - The panel's EDID, DDC on the CRT bus, the brightness device at ``0x50``,
-       and the panel ids other than 3, 4 and 5
+   * - The bytes of the 1600SW's EDID store, which of its three addresses
+       answers, its write path, and the EDIDs of the other panel ids
+     - *unknown*, *approximation* for the 1600SW (the page above)
+     - A read of a 1600SW's store, or an EDID quoted from one
+   * - DDC on the CRT bus, the brightness device at ``0x50``, and the panel
+       ids other than 3, 4 and 5
      - *unknown*, not modelled
      - A flat-panel 320 or 540, or the specification
    * - Cursor, capture block and the 10-bit gamma map

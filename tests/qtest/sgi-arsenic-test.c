@@ -769,10 +769,14 @@ static void panel_power_bit(void)
     qtest_quit(qts);
 }
 
-/* The EDID addresses and the device at 0x50 do not answer. */
+/*
+ * Devices no record puts on the bus do not answer; a panel without a product
+ * has no EDID store.
+ */
 static void panel_other_addresses(void)
 {
-    static const uint8_t addrs[] = { 0x50, 0xa0, 0xa2, 0xa6 };
+    static const uint8_t addrs[] = { 0x72, 0xa4, 0xa8 };
+    static const uint8_t edid_addrs[] = { 0xa0, 0xa2, 0xa6 };
     QTestState *qts = start_with("-global sgi-arsenic.x-panel-id=5");
 
     for (unsigned i = 0; i < ARRAY_SIZE(addrs); i++) {
@@ -781,9 +785,163 @@ static void panel_other_addresses(void)
         i2c_stop(qts);
     }
     qtest_quit(qts);
+
+    qts = start_with("-global sgi-arsenic.x-panel-id=3");
+    for (unsigned i = 0; i < ARRAY_SIZE(edid_addrs); i++) {
+        i2c_start(qts);
+        g_assert_false(i2c_write_byte(qts, edid_addrs[i]));
+        i2c_stop(qts);
+    }
+    qtest_quit(qts);
 }
 
-/* Bit 2 survives a migration. */
+/*
+ * The miniport's EDID read: the offset, then a repeated start and the read
+ * address. False where the device does not acknowledge.
+ */
+static bool edid_read(QTestState *qts, uint8_t addr, uint8_t off,
+                      uint8_t *buf, size_t len)
+{
+    bool ok;
+
+    i2c_start(qts);
+    ok = i2c_write_byte(qts, addr) && i2c_write_byte(qts, off);
+    if (ok) {
+        i2c_start(qts);
+        ok = i2c_write_byte(qts, addr | 1);
+    }
+    for (size_t i = 0; ok && i < len; i++) {
+        buf[i] = i2c_read_byte(qts, i + 1 < len);
+    }
+    i2c_stop(qts);
+    return ok;
+}
+
+static unsigned byte_sum(const uint8_t *buf, size_t len)
+{
+    unsigned sum = 0;
+
+    for (size_t i = 0; i < len; i++) {
+        sum += buf[i];
+    }
+    return sum & 0xff;
+}
+
+/* What both programs test, and the geometry the 1600SW has. */
+static void panel_edid(void)
+{
+    static const uint8_t addrs[] = { 0xa2, 0xa6, 0xa0 };
+    static const uint8_t header[] = {
+        0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0
+    };
+    QTestState *qts = start_with("-global sgi-arsenic.x-panel-id=5");
+    uint8_t e[256], again[128];
+
+    for (unsigned i = 0; i < ARRAY_SIZE(addrs); i++) {
+        g_assert_true(edid_read(qts, addrs[i], 0, e, 256));
+        g_assert_cmpmem(e, 8, header, 8);
+        g_assert_cmpuint(byte_sum(e, 128), ==, 0);
+        g_assert_cmpuint(byte_sum(e, 256), ==, 0);
+        g_assert_cmpuint(e[0x12], ==, 1);
+        g_assert_cmpuint(e[0x13], ==, 3);
+        g_assert_cmpuint(e[8], ==, 0x4c);
+        g_assert_cmpuint(e[9], ==, 0xe9);
+        g_assert_cmpuint(e[0x15], ==, 37);
+        g_assert_cmpuint(e[0x16], ==, 24);
+        g_assert_cmpuint(e[56] | ((e[58] >> 4) << 8), ==, 1600);
+        g_assert_cmpuint(e[59] | ((e[61] >> 4) << 8), ==, 1024);
+    }
+    /* The offset byte moves the read, as ColorLock's read of block 1 needs. */
+    g_assert_true(edid_read(qts, 0xa2, 0x80, again, 128));
+    g_assert_cmpmem(again, 128, e + 128, 128);
+    g_assert_true(edid_read(qts, 0xa2, 0x12, again, 2));
+    g_assert_cmpuint(again[0], ==, 1);
+    g_assert_cmpuint(again[1], ==, 3);
+    qtest_quit(qts);
+}
+
+/* The write path is not modelled: the data byte is refused and logged. */
+static void panel_edid_write_refused(void)
+{
+    QTestState *qts = start_with("-global sgi-arsenic.x-panel-id=5");
+    uint8_t b;
+
+    i2c_start(qts);
+    g_assert_true(i2c_write_byte(qts, 0xa2));
+    g_assert_true(i2c_write_byte(qts, 0x12));
+    g_assert_false(i2c_write_byte(qts, 0x55));
+    i2c_stop(qts);
+    g_assert_true(log_has("flat-panel bus byte 0x55 refused"));
+    g_assert_true(edid_read(qts, 0xa2, 0x12, &b, 1));
+    g_assert_cmpuint(b, ==, 1);
+    qtest_quit(qts);
+}
+
+#define PANEL_MACHINE "-machine visws320 -nic none " \
+                      "-global sgi-arsenic.x-panel-id=5"
+
+/* Moves a running guest to a new instance; the caller quits both. */
+static QTestState *panel_move(QTestState *from, const char *dir)
+{
+    g_autofree char *uri = g_strdup_printf("unix:%s/migration.sock", dir);
+    QTestState *to = qtest_initf("%s -incoming defer", PANEL_MACHINE);
+
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    return to;
+}
+
+static unsigned i2c_bits_in(QTestState *qts, unsigned n)
+{
+    unsigned v = 0;
+
+    while (n--) {
+        v = (v << 1) | i2c_bit_in(qts);
+    }
+    return v;
+}
+
+/* A transfer cut in two by a migration carries on at the destination. */
+static void panel_migrate_mid_transfer(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-arsenic-xfer-XXXXXX", NULL);
+    QTestState *from = qtest_initf("%s", PANEL_MACHINE);
+    QTestState *to;
+    unsigned hi, lo;
+
+    /* After the offset byte, a second data byte is still refused. */
+    i2c_start(from);
+    g_assert_true(i2c_write_byte(from, 0xa2));
+    g_assert_true(i2c_write_byte(from, 0x12));
+    to = panel_move(from, dir);
+    g_assert_false(i2c_write_byte(to, 0x55));
+    i2c_stop(to);
+    qtest_quit(from);
+    qtest_quit(to);
+
+    /* Halfway through the second byte of a read, then on to the third. */
+    from = qtest_initf("%s", PANEL_MACHINE);
+    i2c_start(from);
+    g_assert_true(i2c_write_byte(from, 0xa2));
+    g_assert_true(i2c_write_byte(from, 0x12));
+    i2c_start(from);
+    g_assert_true(i2c_write_byte(from, 0xa3));
+    g_assert_cmphex(i2c_read_byte(from, true), ==, 0x01);
+    hi = i2c_bits_in(from, 4);
+    to = panel_move(from, dir);
+    lo = i2c_bits_in(to, 4);
+    g_assert_cmphex((hi << 4) | lo, ==, 0x03);
+    i2c_bit_out(to, false);
+    g_assert_cmphex(i2c_read_byte(to, false), ==, 0x80);
+    i2c_stop(to);
+    qtest_quit(from);
+    qtest_quit(to);
+    g_rmdir(dir);
+}
+
+/* Bit 2 and the EDID pointer survive a migration. */
 static void panel_migrate(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sgi-arsenic-panel-XXXXXX", NULL);
@@ -793,12 +951,21 @@ static void panel_migrate(void)
     QTestState *from = qtest_initf("%s", machine);
     QTestState *to = qtest_initf("%s -incoming defer", machine);
 
+    uint8_t e[2], now;
+
     g_assert_true(panel_set(from, PANEL_POWER));
+    /* The EDID pointer is left at 0x14 for a read that names no offset. */
+    g_assert_true(edid_read(from, 0xa2, 0x12, e, 2));
     qtest_qmp_assert_success(to,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
     sgi_migrate_stopped(from, uri);
     sgi_wait_migration(to, "completed");
     g_assert_cmphex(panel_status(to), ==, 0xa4);
+    i2c_start(to);
+    g_assert_true(i2c_write_byte(to, 0xa3));
+    now = i2c_read_byte(to, false);
+    i2c_stop(to);
+    g_assert_cmphex(now, ==, 0x80);
     qtest_quit(from);
     qtest_quit(to);
     g_rmdir(dir);
@@ -850,7 +1017,12 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-arsenic/panel-power-bit", panel_power_bit);
     qtest_add_func("/sgi-arsenic/panel-other-addresses",
                    panel_other_addresses);
+    qtest_add_func("/sgi-arsenic/panel-edid", panel_edid);
+    qtest_add_func("/sgi-arsenic/panel-edid-write-refused",
+                   panel_edid_write_refused);
     qtest_add_func("/sgi-arsenic/panel-migrate", panel_migrate);
+    qtest_add_func("/sgi-arsenic/panel-migrate-mid-transfer",
+                   panel_migrate_mid_transfer);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);

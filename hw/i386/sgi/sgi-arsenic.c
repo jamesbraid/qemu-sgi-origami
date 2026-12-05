@@ -37,6 +37,8 @@
 #define ARS_RETRACE_LINE_BITS 0xf
 #define ARS_VT_INTR_PARKED 0xffffff
 #define ARS_MODE_SETTLE_MS 10
+/* The event kind of a flat-panel bus byte nothing describes. */
+#define ARS_PANEL_EV_UNIMP 5
 
 struct SGIArsenicState {
     SysBusDevice parent_obj;
@@ -302,6 +304,11 @@ static void arsenic_write(void *opaque, hwaddr addr, uint64_t val,
         ev = sgi_arsenic_panel_take_event(&s->panel);
         if (ev) {
             trace_sgi_arsenic_panel(ev >> 8, ev & 0xff);
+            if ((ev >> 8) == ARS_PANEL_EV_UNIMP) {
+                qemu_log_mask(LOG_UNIMP,
+                              "sgi-arsenic: flat-panel bus byte 0x%02x "
+                              "refused: no record describes it\n", ev & 0xff);
+            }
         }
     }
     switch (addr) {
@@ -684,6 +691,20 @@ static const VMStateDescription arsenic_panel_vmstate = {
     }
 };
 
+static const VMStateDescription arsenic_i2cfp_vmstate = {
+    .name = TYPE_SGI_ARSENIC "/i2cfp",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .needed = arsenic_panel_needed,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32(panel.dev, SGIArsenicState),
+        VMSTATE_UINT32(panel.nbytes, SGIArsenicState),
+        VMSTATE_UINT32(panel.tx, SGIArsenicState),
+        VMSTATE_UINT32(panel.ptr, SGIArsenicState),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
 static const VMStateDescription arsenic_vmstate = {
     .name = TYPE_SGI_ARSENIC,
     .version_id = 1,
@@ -699,6 +720,7 @@ static const VMStateDescription arsenic_vmstate = {
     },
     .subsections = (const VMStateDescription * const []) {
         &arsenic_panel_vmstate,
+        &arsenic_i2cfp_vmstate,
         NULL
     }
 };
