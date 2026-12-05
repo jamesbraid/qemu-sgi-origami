@@ -2012,6 +2012,15 @@ fn a_chain_rung_tail_first_is_drawn_in_link_order() {
 }
 
 #[test]
+fn the_cpu_engine_does_not_time_its_draws() {
+    let (mut r, f) = fifo_rig();
+    let a = r.node(&fill(1, 1, 1), 0);
+    r.start(a);
+    f.drain(&mut r.ram);
+    assert_eq!((f.stats().drawn, f.stats().render_ns), (1, 0));
+}
+
+#[test]
 fn a_stopped_engine_consumes_nothing() {
     let (mut r, f) = fifo_rig();
     let n = parked_fills(&mut r);

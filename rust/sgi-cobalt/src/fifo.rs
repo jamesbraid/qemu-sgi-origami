@@ -28,6 +28,8 @@ pub struct FifoStats {
     pub drawn: u64,
     pub drains: u64,
     pub peak: u64,
+    /// Nanoseconds the render side spent drawing entries and running batches; 0 without a GPU back end.
+    pub render_ns: u64,
 }
 
 #[derive(Default)]
@@ -165,6 +167,7 @@ impl Fifo {
         };
         let busy = Busy(self);
         let mut r = lock(&self.render);
+        let t = r.has_gpu().then(Instant::now);
         match e {
             Entry::Node { link_next, words } => r.draw_node(mem, link_next, &words),
             Entry::Reg { off, val } => r.write_reg(mem, off, val),
@@ -176,6 +179,9 @@ impl Fifo {
         }
         let why = r.gpu_fault();
         drop(r);
+        if let Some(t) = t {
+            lock(&self.q).stats.render_ns += t.elapsed().as_nanos() as u64;
+        }
         if let Some(why) = why {
             self.set_fault(&why);
         }

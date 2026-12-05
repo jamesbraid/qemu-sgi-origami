@@ -1130,6 +1130,18 @@ static GpuStats gpu_stats(QTestState *qts)
     return st;
 }
 
+/* One counter of x-gpu-phases by name. */
+static uint64_t gpu_phase(QTestState *qts, const char *name)
+{
+    g_autofree char *text = qom_str(qts, "x-gpu-phases");
+    g_autofree char *all = g_strdup_printf(" %s", text);
+    g_autofree char *key = g_strdup_printf(" %s=", name);
+    const char *at = strstr(all, key);
+
+    g_assert_nonnull(at);
+    return g_ascii_strtoull(at + strlen(key), NULL, 10);
+}
+
 /*
  * Start a machine with x-gpu=mode in the environment env, and say whether it
  * realized. What it printed goes to *err.
@@ -1264,6 +1276,16 @@ static void gpu_draws_like_the_cpu(void)
     g_assert_cmpuint(st.recorded, ==, TRIS);
     g_assert_cmpuint(st.cpu, ==, 0);
     g_assert_cmpuint(st.written_back, >, 0);
+    /* The phase counters agree with the stats: pages, bytes, closed batches. */
+    g_assert_cmpuint(gpu_phase(gpu_qts, "pages"), ==, st.loaded + st.reused);
+    g_assert_cmpuint(gpu_phase(gpu_qts, "bytes_up"), ==, st.loaded * 4096);
+    g_assert_cmpuint(gpu_phase(gpu_qts, "bytes_down"), >, 0);
+    g_assert_cmpuint(gpu_phase(gpu_qts, "close_hazard") +
+                     gpu_phase(gpu_qts, "close_buffers") +
+                     gpu_phase(gpu_qts, "close_full") +
+                     gpu_phase(gpu_qts, "close_engine") +
+                     gpu_phase(gpu_qts, "close_settle") +
+                     gpu_phase(gpu_qts, "close_table"), ==, st.batches);
     adapter = qom_str(gpu_qts, "x-gpu-adapter");
     g_assert_cmpstr(adapter, !=, "");
     g_test_message("adapter: %s", adapter);

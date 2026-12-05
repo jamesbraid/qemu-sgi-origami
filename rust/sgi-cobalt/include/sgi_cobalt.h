@@ -112,6 +112,17 @@ int sgi_cobalt_fifo_stats(IrisEngine *h, uint64_t *out);
 int sgi_cobalt_gpu_stats(IrisEngine *h, IrisCobaltGpuStats *out);
 
 /*
+ * Where the GPU back end's time went, 20 words: nanoseconds the render side
+ * spent in all, recording, running batches, then reading pages from guest RAM,
+ * hashing, uploading, submitting, waiting for the GPU, reading pages back,
+ * diffing and writing them to guest RAM; bytes uploaded and written back;
+ * pages asked for; batches closed by a hazard, a buffer change, a full batch,
+ * the engine, an empty FIFO and a table rewrite. ERROR where there is no GPU
+ * back end.
+ */
+int sgi_cobalt_gpu_phases(IrisEngine *h, uint64_t *out);
+
+/*
  * Tell the engine the plane Arsenic's registers describe now (n words, plane
  * in the Arsenic crate), or, with NULL, that there is none: head 0's
  * compose_into draws it. ERROR on a short plane.

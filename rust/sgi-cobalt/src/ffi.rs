@@ -76,6 +76,9 @@ pub struct IrisCobaltConfig {
     pub render_threads: u32,
 }
 
+/// Words `sgi_cobalt_gpu_phases` fills.
+pub const PHASE_WORDS: usize = 20;
+
 /// What the GPU back end has done: triangles drawn by a kernel and by the CPU reference instead,
 /// batches run, pool pages uploaded, stale ones found unchanged, and pages written back.
 #[repr(C)]
@@ -610,6 +613,46 @@ impl Cobalt {
         });
         #[cfg(not(feature = "gpu"))]
         None
+    }
+
+    /// Where the back end's time went: see `sgi_cobalt_gpu_phases`.
+    pub fn gpu_phases(&mut self) -> Option<[u64; PHASE_WORDS]> {
+        self.sync();
+        self.fifo_idle();
+        let render = self.fifo.as_ref().map_or(0, |f| f.stats().render_ns);
+        #[cfg(feature = "gpu")]
+        return lock(&self.sh.eng).engine_mut().with_gpu(|g| {
+            let p = g.phases();
+            let mut v = [
+                render,
+                p.record_ns,
+                p.flush_ns,
+                p.read_ns,
+                p.hash_ns,
+                p.upload_ns,
+                p.submit_ns,
+                p.fence_ns,
+                p.readback_ns,
+                p.diff_ns,
+                p.write_ns,
+                p.bytes_up,
+                p.bytes_down,
+                p.pages,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ];
+            v[14..20].copy_from_slice(&p.closes);
+            v
+        });
+        #[cfg(not(feature = "gpu"))]
+        {
+            let _ = render;
+            None
+        }
     }
 
     /// The test hook of `sgi_cobalt_test_gpu_fault`; false without a GPU back end or for another kind.
@@ -1200,6 +1243,26 @@ pub unsafe extern "C" fn sgi_cobalt_gpu_stats(
             match (e.gpu_stats(), out.is_null()) {
                 (Some(s), false) => {
                     *out = s;
+                    IRIS_ENGINE_OK
+                }
+                _ => IRIS_ENGINE_ERROR,
+            }
+        })
+    }
+}
+
+/// Where the GPU back end's time went, in `PHASE_WORDS` words, in the order `sgi_cobalt.h` lists.
+/// ERROR where the engine has no GPU back end.
+///
+/// # Safety
+/// `h` is a live Cobalt handle and `out` points to `PHASE_WORDS` words.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_cobalt_gpu_phases(h: *mut IrisEngine, out: *mut u64) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Pixel, IRIS_ENGINE_FAULT, |e| {
+            match e.gpu_phases() {
+                Some(v) if !out.is_null() => {
+                    std::ptr::copy_nonoverlapping(v.as_ptr(), out, v.len());
                     IRIS_ENGINE_OK
                 }
                 _ => IRIS_ENGINE_ERROR,

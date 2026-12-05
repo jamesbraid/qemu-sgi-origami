@@ -4,9 +4,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use sgi_gpu_core::{Gpu, GpuMemory};
 
+use super::phase::{lap, Phases};
 use crate::mem::Memory;
 
 pub(super) const PAGE: usize = 4096;
@@ -40,11 +42,12 @@ fn changed_runs(was: &[u8], now: &[u8]) -> Vec<(usize, usize)> {
     runs
 }
 
-/// Write the runs where `now` differs from `was` to `base`, and nothing between them.
-fn write_runs<M: Memory>(mem: &mut M, base: u64, was: &[u8], now: &[u8]) {
-    for (from, to) in changed_runs(was, now) {
+/// Write the `runs` of `now` to `base`, and nothing between them; the bytes written.
+fn write_runs<M: Memory>(mem: &mut M, base: u64, now: &[u8], runs: &[(usize, usize)]) -> u64 {
+    for &(from, to) in runs {
         mem.write(base + from as u64, &now[from..to]);
     }
+    runs.iter().map(|r| (r.1 - r.0) as u64).sum()
 }
 
 /// The first index from `at` where the bytes of `a` and `b` agree (`same`) or differ, else the length.
@@ -91,6 +94,7 @@ pub(super) struct Pool {
     tick: u64,
     /// Table entries changed since the last upload: (page frame, value).
     entries: Vec<(u64, u32)>,
+    pub phases: Phases,
 }
 
 impl Pool {
@@ -113,6 +117,7 @@ impl Pool {
             free: (0..capacity as u32).rev().collect(),
             tick: 0,
             entries: Vec::new(),
+            phases: Phases::default(),
         })
     }
 
@@ -144,7 +149,10 @@ impl Pool {
                     .take()
                     .ok_or("the batch needs more pages than the pool holds")?,
             };
-            if !mem.read(pfn << 12, &mut page) {
+            let t = Instant::now();
+            let ok = mem.read(pfn << 12, &mut page);
+            let t = lap(&mut self.phases.read_ns, t);
+            if !ok {
                 self.release(slot);
                 continue;
             }
@@ -157,15 +165,21 @@ impl Pool {
                 self.before.insert(pfn, page.clone());
             }
             let h = Some(page_hash(&page));
+            let t = lap(&mut self.phases.hash_ns, t);
+            self.phases.pages += 1;
             if self.hash[slot as usize] == h {
                 reused += 1;
                 continue;
             }
             self.hash[slot as usize] = h;
             self.pages.write((slot as usize * PAGE) as u64, &page);
+            self.phases.bytes_up += PAGE as u64;
+            lap(&mut self.phases.upload_ns, t);
             loaded += 1;
         }
+        let t = Instant::now();
         self.upload_table();
+        lap(&mut self.phases.upload_ns, t);
         Ok((loaded, reused))
     }
 
@@ -219,7 +233,9 @@ impl Pool {
     /// The fault flag and the pool slots kernels stored to, after the batch
     /// has run; the flags are cleared for the next one.
     pub fn take_flags(&mut self) -> Result<(u32, Vec<u32>), String> {
+        let t = Instant::now();
         let bytes = self.flags.read_all()?;
+        lap(&mut self.phases.fence_ns, t);
         let words: Vec<u32> = bytes
             .chunks_exact(4)
             .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
@@ -240,7 +256,7 @@ impl Pool {
 
     /// The pages of `slots` (ascending) written back to the guest: the page
     /// frame and its bytes.
-    pub fn read_pages(&self, slots: &[u32]) -> Result<Vec<(u64, Vec<u8>)>, String> {
+    pub fn read_pages(&mut self, slots: &[u32]) -> Result<Vec<(u64, Vec<u8>)>, String> {
         let mut ranges: Vec<(u64, u64)> = Vec::new();
         for &s in slots {
             let at = u64::from(s) * PAGE as u64;
@@ -249,7 +265,9 @@ impl Pool {
                 _ => ranges.push((at, PAGE as u64)),
             }
         }
+        let t = Instant::now();
         let bytes = self.pages.read_ranges(&ranges)?;
+        lap(&mut self.phases.readback_ns, t);
         Ok(slots
             .iter()
             .zip(bytes.chunks_exact(PAGE))
@@ -260,14 +278,16 @@ impl Pool {
     /// Write page frame `pfn`, as the kernels left it, back to the guest: only
     /// the bytes that differ from what the batch read, so other stores stay.
     pub fn write_back<M: Memory>(&mut self, mem: &mut M, pfn: u64, bytes: &[u8]) {
-        let base = pfn << 12;
-        match self.before.get(&pfn) {
-            Some(was) => write_runs(mem, base, was, bytes),
-            None => {
-                mem.write(base, bytes);
-            }
-        }
+        let t = Instant::now();
+        let runs = match self.before.get(&pfn) {
+            Some(was) => changed_runs(was, bytes),
+            None => vec![(0, bytes.len())],
+        };
+        let t = lap(&mut self.phases.diff_ns, t);
+        self.phases.bytes_down += write_runs(mem, pfn << 12, bytes, &runs);
+        let t = lap(&mut self.phases.write_ns, t);
         self.wrote(pfn, bytes);
+        lap(&mut self.phases.hash_ns, t);
     }
 
     /// Page frame `pfn` was written back as `bytes`: the pool's copy is the guest's.
@@ -385,7 +405,7 @@ mod tests {
         }
         // The guest stores to an unchanged byte between two runs after the batch read.
         ram.0[202] = 5;
-        write_runs(&mut ram, 0, &was, &now);
+        write_runs(&mut ram, 0, &now, &changed_runs(&was, &now));
         assert_eq!(ram.0[202], 5);
         assert!((0..40).all(|i| ram.0[200 + 4 * i] == 9));
     }

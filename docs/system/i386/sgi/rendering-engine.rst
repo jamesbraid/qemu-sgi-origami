@@ -1651,6 +1651,7 @@ written back to guest RAM:
   is posted;
 - before anything else draws into or reads the buffers: a point, line, 2D
   operation, clear, or a triangle or transfer the kernels do not support;
+- when a primitive draws into other colour or depth buffers than the batch's;
 - when a table entry or descriptor the batch reads is rewritten, when it
   holds 4096 primitives or 256 distinct states, or when its pages would not
   fit the pool;
@@ -1888,6 +1889,20 @@ reset. Only a new QEMU process recovers.
 The qtest reads the back end's counters and adapter through the test-only
 string properties ``x-gpu-stats`` and ``x-gpu-adapter``, and makes the next
 batch fail, or the device be lost at once, through ``x-test-gpu-fault``.
+``x-gpu-phases`` reports where the back end's time went: the nanoseconds the
+render FIFO's thread spent in all (zero where the draws run on the walk's
+thread); the nanoseconds spent recording primitives, running batches and in
+each batch phase (reading each page from guest RAM, hashing it, uploading
+changed pages, submitting, waiting for the device, reading the stored-to pages
+back, finding their changed bytes and writing them to guest RAM); the bytes
+uploaded and written back; the pages asked for; and the batches closed for
+each reason of the list under GPU back end (a hazard, a change of buffers, a
+full batch, a draw or read the CPU makes of the batch's pixels, a rewritten
+table entry or descriptor, the end of a walk or an empty FIFO). The hashing
+counter also holds the copy kept of each page the batch stores to and the hash
+of a page after its write-back. Without a GPU back end the property is empty.
+The clock is the host's monotonic one, read about twice a phase, so the
+counters are for finding a limit, not for a guest-visible time.
 
 Trace and replay
 ================

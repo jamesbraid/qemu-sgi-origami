@@ -426,6 +426,30 @@ static char *cobalt_get_gpu_stats(Object *obj, Error **errp)
                            st.reused, st.written_back, composed);
 }
 
+/* Where the GPU back end's time went; see sgi_cobalt_gpu_phases. */
+static char *cobalt_get_gpu_phases(Object *obj, Error **errp)
+{
+    SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
+    uint64_t p[20] = {};
+
+    if (!s->engine || sgi_cobalt_gpu_phases(s->engine, p) != IRIS_ENGINE_OK) {
+        return g_strdup("");
+    }
+    return g_strdup_printf("render_ns=%" PRIu64 " record_ns=%" PRIu64
+                           " flush_ns=%" PRIu64 " read_ns=%" PRIu64
+                           " hash_ns=%" PRIu64 " upload_ns=%" PRIu64
+                           " submit_ns=%" PRIu64 " fence_ns=%" PRIu64
+                           " readback_ns=%" PRIu64 " diff_ns=%" PRIu64
+                           " write_ns=%" PRIu64 " bytes_up=%" PRIu64
+                           " bytes_down=%" PRIu64 " pages=%" PRIu64
+                           " close_hazard=%" PRIu64 " close_buffers=%" PRIu64
+                           " close_full=%" PRIu64 " close_engine=%" PRIu64
+                           " close_settle=%" PRIu64 " close_table=%" PRIu64,
+                           p[0], p[1], p[2], p[3], p[4], p[5], p[6], p[7],
+                           p[8], p[9], p[10], p[11], p[12], p[13], p[14],
+                           p[15], p[16], p[17], p[18], p[19]);
+}
+
 /* Test-only counters: the render FIFO, the trapped stores and the tile maps. */
 static char *cobalt_get_window_stats(Object *obj, Error **errp)
 {
@@ -561,6 +585,7 @@ static void cobalt_instance_init(Object *obj)
                                  SGI_COBALT_ENGINE_APERTURE_SIZE);
     sysbus_init_irq(sbd, &s->irq);
     object_property_add_str(obj, "x-gpu-stats", cobalt_get_gpu_stats, NULL);
+    object_property_add_str(obj, "x-gpu-phases", cobalt_get_gpu_phases, NULL);
     object_property_add_str(obj, "x-ram-window-stats", cobalt_get_window_stats,
                             NULL);
     object_property_add_str(obj, "x-gpu-adapter", cobalt_get_gpu_adapter,

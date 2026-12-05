@@ -1166,8 +1166,42 @@ fn a_table_entry_rewritten_mid_stream_closes_the_batch() {
             .into_iter()
             .skip(1),
     );
-    let s = same_on("rewritten", noisy(6), &nodes, new_gpu(&a, POOL_PAGES), 3);
+    let (s, g) = same_keep("rewritten", noisy(6), &nodes, new_gpu(&a, POOL_PAGES), 3);
     assert!(s.batches >= 2, "{s:?}");
+    // Each batch is counted under the reason that closed it, each page it asked for once, and the bytes moved.
+    let p = g.phases();
+    assert_eq!(p.closes.iter().sum::<u64>(), s.batches, "{p:?}");
+    assert!(p.closes[Close::Table as usize] >= 1, "{p:?}");
+    assert_eq!(p.pages, s.loaded + s.reused);
+    assert_eq!(p.bytes_up, s.loaded * 4096, "{p:?}");
+    assert!(p.bytes_down > 0, "{p:?}");
+}
+
+#[test]
+fn the_render_fifo_times_its_draws_where_there_is_a_gpu_back_end() {
+    let Some(a) = adapter() else { return };
+    let tri = tri(
+        TEST | WRITE | mode::SMOOTH,
+        7,
+        [
+            Vtx(10.0, 10.0, 0.5, RED),
+            Vtx(50.0, 10.0, 0.5, GREEN),
+            Vtx(10.0, 50.0, 0.5, BLUE),
+        ],
+    );
+    let mut ram = Ram {
+        bytes: noisy(1),
+        log: Vec::new(),
+    };
+    let mut e = Engine::new();
+    let f = e.enable_fifo();
+    e.install_gpu(new_gpu(&a, POOL_PAGES));
+    place(&mut ram.bytes, &packets(&Setup::default(), &[tri]), false);
+    program(&mut |off, v| e.write(&mut ram, off, v as u32));
+    e.write(&mut ram, EXEC, EXEC_START);
+    f.drain(&mut ram);
+    assert_eq!(e.with_gpu(|g| g.stats.batches), Some(1));
+    assert!(f.stats().render_ns > 0, "{:?}", f.stats());
 }
 
 #[test]
