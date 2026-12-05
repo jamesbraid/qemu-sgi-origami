@@ -1970,9 +1970,9 @@ def _bedrock_io_configuration(model: dict, board: dict) -> dict:
     return configured
 
 
-_ORIGIN300_OPTION_SLOT_PRODUCTS = frozenset({
+_OPTION_SLOT_PRODUCTS = frozenset({
     "origin300", "origin300-two-chassis", "origin300-pci-expansion",
-    "origin300-numalink-pci-expansion"})
+    "origin300-numalink-pci-expansion", "fuel"})
 
 _BEDROCK_BOARD_KINDS = {"ip45", "ip34", "ip53", "ip53-cx"}
 
@@ -3947,9 +3947,9 @@ def compile_model(model: dict) -> dict:
     if not isinstance(option_maps, dict):
         raise CompileError("compute option INTx maps must be a node map")
     if (option_maps and model["composition"]["product"] not in
-            _ORIGIN300_OPTION_SLOT_PRODUCTS):
+            _OPTION_SLOT_PRODUCTS):
         raise CompileError("compute option INTx map requires selection of "
-                           "an Origin 300 product")
+                           "an Origin 300 or Fuel product")
     known_nodes = {entry["component"]["id"] for entry in graph["nodes"]}
     if set(option_maps) - known_nodes:
         raise CompileError("compute option INTx map has no node owner")
