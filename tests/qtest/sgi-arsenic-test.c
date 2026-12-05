@@ -941,7 +941,122 @@ static void panel_migrate_mid_transfer(void)
     g_rmdir(dir);
 }
 
-/* Bit 2 and the EDID pointer survive a migration. */
+/* The brightness part as the panel library drives it. */
+#define POT_ADDR 0x50
+
+static bool pot_write(QTestState *qts, unsigned channel, uint8_t level)
+{
+    bool ok;
+
+    i2c_start(qts);
+    ok = i2c_write_byte(qts, POT_ADDR) &&
+         i2c_write_byte(qts, (channel | 0x28) << 2) &&
+         i2c_write_byte(qts, level);
+    i2c_stop(qts);
+    return ok;
+}
+
+static bool pot_store(QTestState *qts, unsigned channel)
+{
+    bool ok;
+
+    i2c_start(qts);
+    ok = i2c_write_byte(qts, POT_ADDR) &&
+         i2c_write_byte(qts, ((channel | 0xf8) << 2) & 0xff);
+    i2c_stop(qts);
+    return ok;
+}
+
+/* A read with no repeated start, the byte acknowledged; -1 if refused. */
+static int pot_get(QTestState *qts, unsigned channel)
+{
+    int v = -1;
+
+    i2c_start(qts);
+    if (i2c_write_byte(qts, POT_ADDR) &&
+        i2c_write_byte(qts, (channel | 0x24) << 2)) {
+        v = i2c_read_byte(qts, true);
+    }
+    i2c_stop(qts);
+    return v;
+}
+
+/* Two wipers, kept apart; a reset reloads what was stored, not what was set. */
+static void panel_brightness(void)
+{
+    QTestState *qts = start_with("-global sgi-arsenic.x-panel-id=5");
+
+    g_assert_cmpint(pot_get(qts, 1), ==, 0);
+    g_assert_true(pot_write(qts, 1, 0x2a));
+    g_assert_true(pot_store(qts, 1));
+    g_assert_true(pot_write(qts, 0, 0x15));
+    g_assert_cmpint(pot_get(qts, 1), ==, 0x2a);
+    g_assert_cmpint(pot_get(qts, 0), ==, 0x15);
+    g_assert_cmphex(panel_status(qts), ==, 0xa0);
+    qtest_outb(qts, 0xcf9, 0x06);
+    qtest_qmp_eventwait(qts, "RESET");
+    g_assert_cmpint(pot_get(qts, 1), ==, 0x2a);
+    g_assert_cmpint(pot_get(qts, 0), ==, 0);
+    qtest_quit(qts);
+}
+
+/* Only 0x50, only on the 1600SW, and only what the library sends. */
+static void panel_brightness_refusals(void)
+{
+    QTestState *qts = start_with("-global sgi-arsenic.x-panel-id=5");
+
+    i2c_start(qts);
+    g_assert_false(i2c_write_byte(qts, 0x51));
+    i2c_stop(qts);
+    /* The O2 kernel's data-register read, a level above 0x3f. */
+    i2c_start(qts);
+    g_assert_true(i2c_write_byte(qts, POT_ADDR));
+    g_assert_false(i2c_write_byte(qts, 0xb0));
+    i2c_stop(qts);
+    g_assert_true(log_has("flat-panel bus byte 0xb0 refused"));
+    i2c_start(qts);
+    g_assert_true(i2c_write_byte(qts, POT_ADDR));
+    g_assert_true(i2c_write_byte(qts, 0xa0));
+    g_assert_false(i2c_write_byte(qts, 0x40));
+    i2c_stop(qts);
+    g_assert_true(log_has("flat-panel bus byte 0x40 refused"));
+    g_assert_cmpint(pot_get(qts, 0), ==, 0);
+    qtest_quit(qts);
+
+    qts = start_with("-global sgi-arsenic.x-panel-id=3");
+    i2c_start(qts);
+    g_assert_false(i2c_write_byte(qts, POT_ADDR));
+    i2c_stop(qts);
+    qtest_quit(qts);
+}
+
+/*
+ * A read instruction cut off before its acknowledge still sends the wiper of
+ * the channel it named.
+ */
+static void panel_migrate_pot_read(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-arsenic-pot-XXXXXX", NULL);
+    QTestState *from = qtest_initf("%s", PANEL_MACHINE);
+    QTestState *to;
+
+    g_assert_true(pot_write(from, 1, 0x2a));
+    g_assert_true(pot_write(from, 0, 0x15));
+    i2c_start(from);
+    g_assert_true(i2c_write_byte(from, POT_ADDR));
+    for (int i = 7; i >= 0; i--) {
+        i2c_bit_out(from, (((1 | 0x24) << 2) >> i) & 1);
+    }
+    to = panel_move(from, dir);
+    g_assert_false(i2c_bit_in(to));
+    g_assert_cmphex(i2c_read_byte(to, true), ==, 0x2a);
+    i2c_stop(to);
+    qtest_quit(from);
+    qtest_quit(to);
+    g_rmdir(dir);
+}
+
+/* Bit 2, the EDID pointer and the wipers survive a migration. */
 static void panel_migrate(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sgi-arsenic-panel-XXXXXX", NULL);
@@ -956,6 +1071,10 @@ static void panel_migrate(void)
     g_assert_true(panel_set(from, PANEL_POWER));
     /* The EDID pointer is left at 0x14 for a read that names no offset. */
     g_assert_true(edid_read(from, 0xa2, 0x12, e, 2));
+    g_assert_true(pot_write(from, 1, 0x2a));
+    g_assert_true(pot_write(from, 0, 0x15));
+    g_assert_true(pot_store(from, 0));
+    g_assert_true(pot_write(from, 0, 0x16));
     qtest_qmp_assert_success(to,
         "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
     sgi_migrate_stopped(from, uri);
@@ -966,6 +1085,11 @@ static void panel_migrate(void)
     now = i2c_read_byte(to, false);
     i2c_stop(to);
     g_assert_cmphex(now, ==, 0x80);
+    g_assert_cmpint(pot_get(to, 1), ==, 0x2a);
+    g_assert_cmpint(pot_get(to, 0), ==, 0x16);
+    qtest_outb(to, 0xcf9, 0x06);
+    qtest_qmp_eventwait(to, "RESET");
+    g_assert_cmpint(pot_get(to, 0), ==, 0x15);
     qtest_quit(from);
     qtest_quit(to);
     g_rmdir(dir);
@@ -1020,7 +1144,12 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-arsenic/panel-edid", panel_edid);
     qtest_add_func("/sgi-arsenic/panel-edid-write-refused",
                    panel_edid_write_refused);
+    qtest_add_func("/sgi-arsenic/panel-brightness", panel_brightness);
+    qtest_add_func("/sgi-arsenic/panel-brightness-refusals",
+                   panel_brightness_refusals);
     qtest_add_func("/sgi-arsenic/panel-migrate", panel_migrate);
+    qtest_add_func("/sgi-arsenic/panel-migrate-pot-read",
+                   panel_migrate_pot_read);
     qtest_add_func("/sgi-arsenic/panel-migrate-mid-transfer",
                    panel_migrate_mid_transfer);
     ret = g_test_run();

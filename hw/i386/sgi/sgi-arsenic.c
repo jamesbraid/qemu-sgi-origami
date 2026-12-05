@@ -701,6 +701,9 @@ static const VMStateDescription arsenic_i2cfp_vmstate = {
         VMSTATE_UINT32(panel.nbytes, SGIArsenicState),
         VMSTATE_UINT32(panel.tx, SGIArsenicState),
         VMSTATE_UINT32(panel.ptr, SGIArsenicState),
+        VMSTATE_UINT32(panel.cmd, SGIArsenicState),
+        VMSTATE_UINT32_ARRAY(panel.wcr, SGIArsenicState, 2),
+        VMSTATE_UINT32_ARRAY(panel.dr, SGIArsenicState, 2),
         VMSTATE_END_OF_LIST()
     }
 };
