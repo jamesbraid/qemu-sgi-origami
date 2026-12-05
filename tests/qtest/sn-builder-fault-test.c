@@ -979,7 +979,7 @@ static SGIModelPciFunction ip53_test_ioc4 = {
     .has_intx_pin = true,
     .intx_pin = SGI_MODEL_PCI_INTX_PIN_INTA,
     .has_pic_input = true,
-    .pic_input = 3,
+    .pic_input = 0,
     .has_clock_hz = true,
     .clock_hz = 33333333,
     .has_serial_dma_experimental = true,
@@ -995,7 +995,7 @@ static SGIModelPciFunction ip53_test_isp12160 = {
     .has_intx_pin = true,
     .intx_pin = SGI_MODEL_PCI_INTX_PIN_INTA,
     .has_pic_input = true,
-    .pic_input = 4,
+    .pic_input = 1,
 };
 static SGIModelPciFunction ip53_test_bcm5701 = {
     .kind = SGI_MODEL_PCI_FUNCTION_KIND_BCM5701,
@@ -1007,7 +1007,7 @@ static SGIModelPciFunction ip53_test_bcm5701 = {
     .has_intx_pin = true,
     .intx_pin = SGI_MODEL_PCI_INTX_PIN_INTA,
     .has_pic_input = true,
-    .pic_input = 5,
+    .pic_input = 2,
 };
 static SGIModelPciFunctionList ip53_test_function_list[] = {
     { .value = &ip53_test_ioc4, .next = &ip53_test_function_list[1] },
@@ -1043,6 +1043,38 @@ static SGIModelPciFunctionList ip53_test_behind_list[] = {
     { .value = &ip53_test_bridge, .next = &ip53_test_behind_list[1] },
     { .value = &ip53_test_audio, .next = &ip53_test_behind_list[2] },
     { .value = &ip53_test_audio },
+};
+/*
+ * The USB card at device 4: INTA and INTC share input 3, INTB takes 7. The
+ * OHCI companions are listed before the EHCI they register with.
+ */
+#define IP53_TEST_USB_FUNCTION(name, nec_kind, rev, function_, pin, input) \
+    static SGIModelPciFunction name = {                              \
+        .kind = (nec_kind),                                          \
+        .revision = (rev),                                           \
+        .has_pci_device = true,                                      \
+        .pci_device = 4,                                             \
+        .has_pci_function = true,                                    \
+        .pci_function = (function_),                                 \
+        .has_intx_pin = true,                                        \
+        .intx_pin = (pin),                                           \
+        .has_pic_input = true,                                       \
+        .pic_input = (input),                                        \
+    }
+IP53_TEST_USB_FUNCTION(ip53_test_ohci0, SGI_MODEL_PCI_FUNCTION_KIND_NEC_OHCI,
+                       0x43, 0, SGI_MODEL_PCI_INTX_PIN_INTA, 3);
+IP53_TEST_USB_FUNCTION(ip53_test_ohci1, SGI_MODEL_PCI_FUNCTION_KIND_NEC_OHCI,
+                       0x43, 1, SGI_MODEL_PCI_INTX_PIN_INTB, 7);
+IP53_TEST_USB_FUNCTION(ip53_test_ehci, SGI_MODEL_PCI_FUNCTION_KIND_NEC_EHCI,
+                       0x04, 2, SGI_MODEL_PCI_INTX_PIN_INTC, 3);
+IP53_TEST_USB_FUNCTION(ip53_test_ehci_again,
+                       SGI_MODEL_PCI_FUNCTION_KIND_NEC_EHCI,
+                       0x04, 3, SGI_MODEL_PCI_INTX_PIN_INTC, 3);
+static SGIModelPciFunctionList ip53_test_usb_list[] = {
+    { .value = &ip53_test_ohci0, .next = &ip53_test_usb_list[1] },
+    { .value = &ip53_test_ohci1, .next = &ip53_test_usb_list[2] },
+    { .value = &ip53_test_ehci },
+    { .value = &ip53_test_ehci_again },
 };
 static SGIModelPciHostBridge ip53_test_pic = {
     .id = (char *)"fixture-pic",
@@ -2561,14 +2593,15 @@ static void bedrock_test_set_construction_fault(Object *obj,
             bedrock_test_nodes[i].bank_mib =
                 bedrock_unfingerprinted_bank_lists[i];
         }
-    } else if (!strcmp(value, "ip53-pic-io9-ioc4-input0")) {
+    } else if (!strcmp(value, "ip53-ioc4-intb")) {
+        /* The input follows the route rule; the IOC4 only raises INTA. */
         bedrock_test_install_ip53_descriptor(true);
-        ip53_test_ioc4.pci_device = 1;
-        ip53_test_io9.pci_head = 0;
-        ip53_test_ioc4.pic_input = 0;
+        ip53_test_ioc4.intx_pin = SGI_MODEL_PCI_INTX_PIN_INTB;
+        ip53_test_ioc4.pic_input = 4;
     } else if (!strcmp(value, "ip53-pic-io9-d4-h0")) {
         bedrock_test_install_ip53_descriptor(true);
         ip53_test_ioc4.pci_device = 4;
+        ip53_test_ioc4.pic_input = 3;
         ip53_test_io9.pci_head = 0;
     } else if (!strcmp(value, "ip53-pic-io9-d1-h1")) {
         bedrock_test_install_ip53_descriptor(true);
@@ -2577,6 +2610,7 @@ static void bedrock_test_set_construction_fault(Object *obj,
     } else if (!strcmp(value, "ip53-pic-io9-d4-h1")) {
         bedrock_test_install_ip53_descriptor(true);
         ip53_test_ioc4.pci_device = 4;
+        ip53_test_ioc4.pic_input = 3;
         ip53_test_io9.pci_head = 1;
     } else if (!strcmp(value, "ip53-slot0")) {
         bedrock_test_install_ip53_descriptor(true);
@@ -2588,8 +2622,32 @@ static void bedrock_test_set_construction_fault(Object *obj,
         bedrock_test_install_ip53_descriptor(true);
         ip53_test_ioc4.pci_device = 31;
     } else if (!strcmp(value, "ip53-intxb")) {
+        /* INTB at device 1 reaches input 4, not the INTA input 0. */
         bedrock_test_install_ip53_descriptor(true);
         ip53_test_ioc4.intx_pin = SGI_MODEL_PCI_INTX_PIN_INTB;
+    } else if (g_str_has_prefix(value, "ip53-usb-")) {
+        SGIModelPciFunctionList *tail = &ip53_test_function_list[2];
+
+        bedrock_test_install_ip53_descriptor(true);
+        tail->next = &ip53_test_usb_list[0];
+        ip53_test_usb_list[2].next = NULL;
+        if (!strcmp(value, "ip53-usb-wrong-input")) {
+            ip53_test_ehci.pic_input = 7;
+        } else if (!strcmp(value, "ip53-usb-no-master")) {
+            ip53_test_usb_list[1].next = NULL;
+        } else if (!strcmp(value, "ip53-usb-wrong-pin")) {
+            ip53_test_ohci1.intx_pin = SGI_MODEL_PCI_INTX_PIN_INTA;
+            ip53_test_ohci1.pic_input = 3;
+        } else if (!strcmp(value, "ip53-usb-duplicate-route")) {
+            ip53_test_usb_list[2].next = &ip53_test_usb_list[3];
+        } else if (!strcmp(value, "ip53-usb-duplicate-position")) {
+            ip53_test_usb_list[2].next = &ip53_test_usb_list[3];
+            ip53_test_ehci_again.pci_function = 2;
+        } else if (strcmp(value, "ip53-usb-wired")) {
+            error_setg(errp, "unknown sn-builder-bedrock-test construction "
+                       "fault '%s'", value);
+            return;
+        }
     } else if (g_str_has_prefix(value, "ip53-behind-")) {
         SGIModelPciFunctionList *tail = &ip53_test_function_list[2];
 
@@ -2609,7 +2667,7 @@ static void bedrock_test_set_construction_fault(Object *obj,
             ip53_test_audio.pci_device = 16;
             ip53_test_audio.head_pin = SGI_MODEL_PCI_INTX_PIN_INTA;
         } else if (!strcmp(value, "ip53-behind-head-intb")) {
-            /* INTA at secondary device 1 is INTB at the head: no PIC rule. */
+            /* INTA at secondary device 1 is INTB at the head: input 7. */
             ip53_test_audio.pci_device = 1;
             ip53_test_audio.head_pin = SGI_MODEL_PCI_INTX_PIN_INTB;
         } else if (!strcmp(value, "ip53-behind-wrong-input")) {

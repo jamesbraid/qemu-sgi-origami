@@ -2144,12 +2144,15 @@ static void ip53_bcm_assert_static_device(QTestState *qts)
     g_assert_cmpuint(bcm5701_count, ==, 1);
 }
 
+/* No function of the fixture's IO9 reaches input 7. */
+#define IP53_TEST_FREE_INPUT 7
+
 static void ip53_set_interrupt(QTestState *qts, unsigned head, bool asserted)
 {
     g_autofree char *path = g_strdup_printf(
         "/machine/pic-fixture-pic/head-%u", head);
 
-    qtest_set_irq_in(qts, path, NULL, 0, asserted);
+    qtest_set_irq_in(qts, path, NULL, IP53_TEST_FREE_INPUT, asserted);
 }
 
 static void ip53_route_interrupt_to_input(QTestState *qts,
@@ -2171,7 +2174,7 @@ static void ip53_route_interrupt_to_input(QTestState *qts,
 
 static void ip53_route_interrupt(QTestState *qts, unsigned head)
 {
-    ip53_route_interrupt_to_input(qts, head, 0);
+    ip53_route_interrupt_to_input(qts, head, IP53_TEST_FREE_INPUT);
 }
 
 static void test_ip53_two_pic_hosts_keep_widget_state_and_reset(void)
@@ -2306,6 +2309,8 @@ static void test_ip53_builds_linked_pic_and_io9(const void *data)
     const char *fault = data;
     unsigned int head = strstr(fault, "-h1") ? 1 : 0;
     unsigned int device = strstr(fault, "-d4-") ? 4 : 1;
+    /* INTA of device d reaches input d - 1. */
+    unsigned int input = device - 1;
     g_autoptr(GError) error = NULL;
     g_autofree uint8_t *image = g_malloc0(0x100000);
     g_autofree char *path = NULL;
@@ -2463,10 +2468,10 @@ static void test_ip53_builds_linked_pic_and_io9(const void *data)
     g_assert_cmpint(read(serial_fds[0], &tx_byte, 1), ==, 1);
     g_assert_cmphex(tx_byte, ==, 0x52);
     g_assert_true(nasid_test_cpu_readq(qts, 0, pic_head + 0x100, &value));
-    g_assert_cmphex(value & (1U << 3), !=, 0);
-    qtest_writeq(qts, pic_head + 0x110, 1U << 3);
+    g_assert_cmphex(value & (1U << input), !=, 0);
+    qtest_writeq(qts, pic_head + 0x110, 1U << input);
     g_assert_true(nasid_test_cpu_readq(qts, 0, pic_head + 0x100, &value));
-    g_assert_cmphex(value & (1U << 3), !=, 0);
+    g_assert_cmphex(value & (1U << input), !=, 0);
     ip53_route_interrupt(qts, head);
     /* Match the public PIC helper's direct-map target widget. */
     qtest_writeq(qts, pic_head + 0x80, (UINT64_C(15) << 20) | 1);
@@ -2481,22 +2486,22 @@ static void test_ip53_builds_linked_pic_and_io9(const void *data)
     qtest_writeb(qts, ioc4_memory + 0x380 + 1, 0);
     qtest_writel(qts, ioc4_memory + 0x08, bswap32(0x40));
     g_assert_true(nasid_test_cpu_readq(qts, 0, pic_head + 0x100, &value));
-    g_assert_cmphex(value & (1U << 3), !=, 0);
-    qtest_writeq(qts, pic_head + 0x110, 1U << 3);
+    g_assert_cmphex(value & (1U << input), !=, 0);
+    qtest_writeq(qts, pic_head + 0x110, 1U << input);
     g_assert_true(nasid_test_cpu_readq(qts, 0, pic_head + 0x100, &value));
-    g_assert_cmphex(value & (1U << 3), ==, 0);
+    g_assert_cmphex(value & (1U << input), ==, 0);
     qtest_writeb(qts, ioc4_memory + 0x380 + 3, 3);
     qtest_writeb(qts, ioc4_memory + 0x380 + 2, 1);
     qtest_writeb(qts, ioc4_memory + 0x380 + 4, 3);
-    ip53_route_interrupt_to_input(qts, head, 3);
+    ip53_route_interrupt_to_input(qts, head, input);
     qtest_writeb(qts, ioc4_memory + 0x380 + 1, 2);
     g_assert_true(nasid_test_cpu_readq(qts, 0, pic_head + 0x100, &value));
-    g_assert_cmphex(value & (1U << 3), !=, 0);
+    g_assert_cmphex(value & (1U << input), !=, 0);
     g_assert_cmphex(qtest_readq(qts, IP53_PI_PENDING) &
                     IP53_PI_PENDING_BIT, ==, IP53_PI_PENDING_BIT);
     qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
     g_assert_true(nasid_test_cpu_readq(qts, 0, pic_head + 0x100, &value));
-    g_assert_cmphex(value & (1U << 3), ==, 0);
+    g_assert_cmphex(value & (1U << input), ==, 0);
     g_assert_cmphex(qtest_readq(qts, IP53_PI_PENDING) &
                     IP53_PI_PENDING_BIT, ==, 0);
     qtest_quit(qts);
@@ -2532,6 +2537,77 @@ static void test_ip53_builds_linked_pic_and_io9(const void *data)
     g_assert_cmphex(qtest_readb(qts, ioc4_memory + 0x87ff9), ==, 0x92);
     qtest_quit(qts);
     g_unlink(path);
+    g_unlink(data_path);
+    g_unlink(clock_path);
+}
+
+/*
+ * The USB card with its OHCIs listed before the EHCI: built EHCI first,
+ * multifunction set, INTA and INTC OR-ed on input 3 and no other gate.
+ */
+static void test_ip53_usb_card_is_built(void)
+{
+    g_autofree char *prom = create_sized_temp_file(
+        "sn-builder-ip53-usb-prom-XXXXXX", 0x100000);
+    g_autofree char *data_path = create_sized_temp_file(
+        "sn-builder-ip53-usb-data-XXXXXX", 0x800);
+    g_autofree char *clock_path = create_sized_temp_file(
+        "sn-builder-ip53-usb-clock-XXXXXX", 16);
+    const uint64_t config = IP53_PIC_HEAD0 + UINT64_C(0x20000);
+    static const struct {
+        const char *name, *type;
+        uint32_t id;
+    } functions[] = {
+        { "io9-fixture-io9-d4-f0", "nec-ohci", 0x00351033 },
+        { "io9-fixture-io9-d4-f1", "nec-ohci", 0x00351033 },
+        { "io9-fixture-io9-d4-f2", "nec-ehci", 0x00e01033 },
+    };
+    QTestState *qts;
+    uint32_t word;
+
+    qts = qtest_initf("-M sn-builder-bedrock-test,"
+                      "construction-fault=ip53-usb-wired -m 64M -smp 1 "
+                      "-cpu R14000 -bios %s "
+                      "-drive if=none,id=sgi-ds1742-data-fixture-io9,"
+                      "file=%s,format=raw "
+                      "-drive if=none,id=sgi-ds1742-clock-fixture-io9,"
+                      "file=%s,format=raw -nodefaults -display none -S",
+                      prom, data_path, clock_path);
+    for (unsigned int f = 0; f < ARRAY_SIZE(functions); f++) {
+        g_autofree char *type = qom_child_type(qts, "/machine",
+                                               functions[f].name);
+
+        g_assert_cmpstr(type, ==, functions[f].type);
+        g_assert_true(nasid_test_cpu_readl(qts, 0,
+                                           config + 4 * 0x1000 + f * 0x100,
+                                           &word));
+        g_assert_cmphex(word, ==, functions[f].id);
+    }
+    /* Header type: function 0 of the card is multifunction, the IOC4 not. */
+    g_assert_true(nasid_test_cpu_readl(qts, 0, config + 4 * 0x1000 + 0x0c,
+                                       &word));
+    g_assert_cmphex((word >> 16) & 0x80, ==, 0x80);
+    g_assert_true(nasid_test_cpu_readl(qts, 0, config + 1 * 0x1000 + 0x0c,
+                                       &word));
+    g_assert_cmphex((word >> 16) & 0x80, ==, 0);
+
+    /* The EHCI is the first USB bus; the OHCIs name it and take ports. */
+    for (unsigned int f = 0; f < 2; f++) {
+        g_autofree char *path = g_strdup_printf("/machine/%s",
+                                                functions[f].name);
+        g_autofree char *master = qom_get_str(qts, path, "masterbus");
+
+        g_assert_cmpstr(master, ==, "usb-bus.0");
+        g_assert_cmpuint(qom_get_uint(qts, path, "firstport"), ==, 2 * f);
+    }
+
+    g_autofree char *gate = qom_child_type(qts, "/machine",
+                                           "io9-fixture-io9-or3");
+    g_assert_cmpstr(gate, ==, "or-irq");
+    g_assert_null(qom_child_type(qts, "/machine", "io9-fixture-io9-or0"));
+    g_assert_null(qom_child_type(qts, "/machine", "io9-fixture-io9-or7"));
+    qtest_quit(qts);
+    g_unlink(prom);
     g_unlink(data_path);
     g_unlink(clock_path);
 }
@@ -2620,7 +2696,7 @@ static void test_ip53_fingerprint_migration(const void *opaque)
         g_assert_true(nasid_test_cpu_readq(from, 0, io_registers + 0x160,
                                            &value));
         g_assert_cmphex(value, ==, itte);
-        ip53_route_interrupt_to_input(from, 0, 3);
+        ip53_route_interrupt_to_input(from, 0, 0);
         qtest_writel(from, ioc4_config + 4,
                      PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
         qtest_writel(from, ioc4_config + 0x10, 0x01000000);
@@ -6358,6 +6434,37 @@ static void test_ip53_missing_profile_refused_in_qtest(void)
     g_unlink(clock_path);
 }
 
+/* The check each IO9 fixture trips; any other is a position or route fault. */
+static const char *ip53_refusal(const char *fault)
+{
+    static const struct {
+        const char *fault, *message;
+    } refusals[] = {
+        { "ip53-usb-wrong-input", "has a PCI function whose interrupt input "
+          "disagrees with the route rule" },
+        { "ip53-behind-wrong-input", "has a PCI function whose interrupt "
+          "input disagrees with the route rule" },
+        { "ip53-usb-no-master", "has an nec-ohci with no nec-ehci at its "
+          "device" },
+        { "ip53-usb-wrong-pin", "has a PCI function on a pin its part does "
+          "not raise" },
+        { "ip53-intxb", "has a PCI function on a pin its part does not "
+          "raise" },
+        { "ip53-ioc4-intb", "has a PCI function on a pin its part does not "
+          "raise" },
+        { "ip53-usb-duplicate-route", "has a duplicate interrupt route" },
+        { "ip53-behind-duplicate", "has a duplicate interrupt route" },
+        { "ip53-usb-duplicate-position", "has a duplicate PCI position" },
+    };
+
+    for (size_t i = 0; i < ARRAY_SIZE(refusals); i++) {
+        if (!strcmp(fault, refusals[i].fault)) {
+            return refusals[i].message;
+        }
+    }
+    return "has incomplete PCI position or route";
+}
+
 static void test_ip53_invalid_position_refused_in_qtest(const void *data)
 {
     const char *fault = data;
@@ -6373,6 +6480,7 @@ static void test_ip53_invalid_position_refused_in_qtest(const void *data)
     g_autofree char *clock_drive = g_strdup_printf(
         "if=none,id=sgi-ds1742-clock-fixture-io9,file=%s,format=raw",
         clock_path);
+    g_autofree char *message = NULL;
     const char *args[] = {
         qtest_qemu_binary(NULL), "-M", machine, "-m", "64M", "-smp", "1",
         "-cpu", "R14000", "-nodefaults", "-drive", NULL, "-drive", NULL,
@@ -6382,11 +6490,9 @@ static void test_ip53_invalid_position_refused_in_qtest(const void *data)
 
     args[11] = data_drive;
     args[13] = clock_drive;
-    assert_qemu_rejects(args, strstr(fault, "duplicate") ?
-                        "IO9 board 'fixture-io9' has a duplicate PCI "
-                        "position or interrupt route" :
-                        "IO9 board 'fixture-io9' has incomplete PCI "
-                        "position or route");
+    message = g_strdup_printf("IO9 board 'fixture-io9' %s",
+                              ip53_refusal(fault));
+    assert_qemu_rejects(args, message);
     g_unlink(data_path);
     g_unlink(clock_path);
 }
@@ -16478,9 +16584,8 @@ int main(int argc, char **argv)
                         test_ip53_fingerprint_migration);
     qtest_add_data_func("sn/builder/ip53-identical-fingerprint-migration",
                         "ip53-pic-io9", test_ip53_fingerprint_migration);
-    qtest_add_data_func("sn/builder/ip53-fingerprint-ioc4-route-mismatch",
-                        "ip53-pic-io9-ioc4-input0",
-                        test_ip53_fingerprint_migration);
+    qtest_add_data_func("sn/builder/ip53-fingerprint-usb-card-mismatch",
+                        "ip53-usb-wired", test_ip53_fingerprint_migration);
     qtest_add_data_func("sn/builder/ip53-fingerprint-clock-mismatch",
                         "ip53-alt-clock", test_ip53_fingerprint_migration);
     qtest_add_data_func("sn/builder/ip53-fingerprint-cpu-reset-mismatch",
@@ -16633,8 +16738,29 @@ int main(int argc, char **argv)
     qtest_add_data_func("sn/builder/ip53-slot-thirty-one-refused-in-qtest",
                         "ip53-slot31",
                         test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func("sn/builder/ip53-intb-refused-in-qtest",
+    qtest_add_func("sn/builder/ip53-usb-card-is-built",
+                   test_ip53_usb_card_is_built);
+    qtest_add_data_func("sn/builder/ip53-usb-wrong-input-refused-in-qtest",
+                        "ip53-usb-wrong-input",
+                        test_ip53_invalid_position_refused_in_qtest);
+    qtest_add_data_func("sn/builder/ip53-usb-no-master-refused-in-qtest",
+                        "ip53-usb-no-master",
+                        test_ip53_invalid_position_refused_in_qtest);
+    qtest_add_data_func("sn/builder/ip53-usb-wrong-pin-refused-in-qtest",
+                        "ip53-usb-wrong-pin",
+                        test_ip53_invalid_position_refused_in_qtest);
+    qtest_add_data_func("sn/builder/ip53-usb-duplicate-route-refused-in-qtest",
+                        "ip53-usb-duplicate-route",
+                        test_ip53_invalid_position_refused_in_qtest);
+    qtest_add_data_func(
+        "sn/builder/ip53-usb-duplicate-position-refused-in-qtest",
+        "ip53-usb-duplicate-position",
+        test_ip53_invalid_position_refused_in_qtest);
+    qtest_add_data_func("sn/builder/ip53-intb-wrong-input-refused-in-qtest",
                         "ip53-intxb",
+                        test_ip53_invalid_position_refused_in_qtest);
+    qtest_add_data_func("sn/builder/ip53-ioc4-intb-refused-in-qtest",
+                        "ip53-ioc4-intb",
                         test_ip53_invalid_position_refused_in_qtest);
     qtest_add_data_func("sn/builder/ip53-behind-wrong-pin-refused-in-qtest",
                         "ip53-behind-wrong-pin",
@@ -16652,7 +16778,7 @@ int main(int argc, char **argv)
         "ip53-behind-slot-16",
         test_ip53_invalid_position_refused_in_qtest);
     qtest_add_data_func(
-        "sn/builder/ip53-behind-head-intb-refused-in-qtest",
+        "sn/builder/ip53-behind-head-intb-wrong-input-refused-in-qtest",
         "ip53-behind-head-intb",
         test_ip53_invalid_position_refused_in_qtest);
     qtest_add_data_func(

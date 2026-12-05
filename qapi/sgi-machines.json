@@ -398,12 +398,14 @@
 # @bcm5701: Broadcom BCM5701 Ethernet controller
 # @ti-pci2050: TI PCI2050 PCI-to-PCI bridge
 # @ice1724: IC Ensemble ICE1724 audio controller
+# @nec-ohci: NEC uPD720101 OHCI function, a companion of @nec-ehci
+# @nec-ehci: NEC uPD720101 EHCI function
 #
 # Since: 11.2
 ##
 { 'enum': 'SGIModelPciFunctionKind',
   'data': ['isp12160', 'ioc3', 'lucent-ohci', 'ioc4', 'bcm5701',
-           'ti-pci2050', 'ice1724'] }
+           'ti-pci2050', 'ice1724', 'nec-ohci', 'nec-ehci'] }
 
 ##
 # @SGIModelPciIntxPin:
@@ -440,7 +442,9 @@
 #     PCI-to-PCI bridge swizzle of @intx-pin by @pci-device, computed
 #     by the catalogue generator; present exactly when @behind is
 # @pic-input: input on the selected PIC head, authored for a function
-#     of the head and computed with @head-pin for one behind a bridge
+#     of the head and computed with @head-pin for one behind a bridge.
+#     It must equal the head's route rule for the device and pin, and
+#     two routes of different pins may share an input
 # @clock-hz: explicit IOC4 input clock, absent for other PCI functions
 # @serial-dma-experimental: opt-in IOC4 serial DMA test behavior
 #

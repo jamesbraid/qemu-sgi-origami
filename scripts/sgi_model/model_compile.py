@@ -2397,6 +2397,8 @@ _IO9_PCI_KINDS = {
     "bcm5701": {"revision": 0x00},
     "ti-pci2050": {"revision": 0x01, "bridge": True},
     "ice1724": {"revision": 0x01},
+    "nec-ohci": {"revision": 0x43},
+    "nec-ehci": {"revision": 0x04},
 }
 _IO9_INTX_PINS = ("inta", "intb", "intc", "intd")
 
@@ -2407,13 +2409,21 @@ def _swizzled_pin(pin: str, device: int) -> str:
     return _IO9_INTX_PINS[(_IO9_INTX_PINS.index(pin) + device) % 4]
 
 
+def _io9_fixed_pin(kind: str, function: int) -> str | None:
+    """The pin a part raises: INTA for the IO9's own parts, INT(n + 1) for
+    OHCI function n of the uPD720101 and INTC for its EHCI."""
+    if kind == "nec-ohci":
+        return _IO9_INTX_PINS[function] if function <= 1 else None
+    return "intc" if kind == "nec-ehci" else "inta"
+
+
 def _io9_pic_input(device: int, pin: str) -> int:
-    """The PIC input of INTA or INTC at @device: device - 1. No source
-    gives INTB or INTD, so those are refused."""
-    if pin not in ("inta", "intc"):
-        raise CompileError(
-            f"no PIC input rule for {pin.upper()} at device {device}")
-    return device - 1
+    """The PIC input of @pin at @device (1 to 4): device - 1, plus 4 mod 8
+    for INTB and INTD, an approximation for those two (pic.rst)."""
+    if pin not in _IO9_INTX_PINS:
+        raise CompileError(f"no PIC input rule for {pin.upper()}")
+    slot = device - 1
+    return slot if pin in ("inta", "intc") else (slot + 4) & 7
 
 
 def _ioc3_has_ethernet(components: dict[str, dict], ioc3_id: str) -> bool:
@@ -3004,6 +3014,9 @@ def _enclosure_pic_functions(model: dict, components: dict[str, dict],
         if "behind" in entry or _IO9_PCI_KINDS[entry["kind"]].get("bridge"):
             raise CompileError(
                 f"PIC board '{board['id']}' takes no PCI bridge")
+        if entry["kind"] in ("nec-ohci", "nec-ehci"):
+            raise CompileError(
+                f"PIC board '{board['id']}' takes no NEC USB function")
     found.sort(key=lambda item: (item[0], item[1]))
     for field in ("pci_device", "pic_input"):
         values = [entry[field] for _d, _f, entry in found]
@@ -3062,6 +3075,17 @@ def _io9_function(model: dict, component: dict,
         raise CompileError(
             f"IO9 PCI component '{component['id']}' has "
             "missing or unsupported INTx pin")
+    if not bridge:
+        fixed = _io9_fixed_pin(kind, function)
+        if pin != fixed:
+            raise CompileError(
+                f"IO9 PCI component '{component['id']}' is a {kind} at "
+                f"function {function}, which raises "
+                f"{fixed.upper() if fixed else 'no pin'}, not {pin.upper()}")
+        if behind is not None and kind.startswith("nec-"):
+            raise CompileError(
+                f"IO9 PCI component '{component['id']}' is a {kind}, "
+                "which sits on the head, not behind a bridge")
     pic_input = connection.get("pic_input")
     if (not bridge and behind is None
             and (type(pic_input) is not int
@@ -3304,17 +3328,30 @@ def _compile_pic_io_records(model: dict, graph: dict,
                     "bridge on that head")
             entry["head_pin"] = _swizzled_pin(entry["intx_pin"],
                                               entry["pci_device"])
+            if entry["head_pin"] not in ("inta", "intc"):
+                raise CompileError(
+                    f"IO9 board '{board['id']}': no PIC input rule for "
+                    f"{entry['head_pin'].upper()} behind device "
+                    f"{entry['behind']}")
             try:
                 entry["pic_input"] = _io9_pic_input(entry["behind"],
                                                     entry["head_pin"])
             except CompileError as error:
                 raise CompileError(
                     f"IO9 board '{board['id']}': {error}") from None
+        for device, _function, entry, _connection in functions:
+            if entry["kind"] == "nec-ohci" and not any(
+                    other["kind"] == "nec-ehci" and "behind" not in other
+                    and other["pci_device"] == device
+                    for _d, _f, other, _c in functions):
+                raise CompileError(
+                    f"IO9 board '{board['id']}': the nec-ohci at device "
+                    f"{device} has no nec-ehci there to be its companion")
         functions.sort(key=lambda item: (
             item[2].get("behind", item[0]), "behind" in item[2],
             item[0], item[1]))
         seen_devfns = set()
-        seen_pic_inputs = set()
+        seen_routes = set()
         for device, function, entry, _connection in functions:
             devfn = (entry.get("behind"), device, function)
             if devfn in seen_devfns:
@@ -3324,11 +3361,24 @@ def _compile_pic_io_records(model: dict, graph: dict,
             seen_devfns.add(devfn)
             if "pic_input" not in entry:
                 continue
-            if entry["pic_input"] in seen_pic_inputs:
+            # A route is a head device and pin; distinct routes may share
+            # an input when the rule sends them there, a wired-OR.
+            head_device, pin = ((entry["behind"], entry["head_pin"])
+                                if "behind" in entry
+                                else (device, entry["intx_pin"]))
+            expected = _io9_pic_input(head_device, pin)
+            if entry["pic_input"] != expected:
+                raise CompileError(
+                    f"IO9 board '{board['id']}': PIC input "
+                    f"{entry['pic_input']} for {pin.upper()} at device "
+                    f"{head_device} disagrees with the rule's input "
+                    f"{expected}")
+            if (head_device, pin) in seen_routes:
                 raise CompileError(
                     f"IO9 board '{board['id']}': multiple PCI functions "
-                    f"route to PIC input {entry['pic_input']}")
-            seen_pic_inputs.add(entry["pic_input"])
+                    f"route {pin.upper()} of device {head_device} to PIC "
+                    f"input {entry['pic_input']}")
+            seen_routes.add((head_device, pin))
         pci_functions = [
             entry for _device, _function, entry, _connection in functions
         ]
