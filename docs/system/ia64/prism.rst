@@ -84,6 +84,10 @@ Link 1 reports no processor and no memory. A multi-link L1 starts outside
 console mode (the L1 model's rule for several links), so the XG2N's
 console prints nothing until it is entered; a PROM-only run does not enter it.
 
+``graphics-pipe=on`` fits one graphics pipe, the two functions of an ATI R350
+card, on the TIOCA's PCI bus. It is off by default, and without it the bus has
+no device. What the pipe presents is on :ref:`prism-graphics`.
+
 The machine refuses:
 
 - a missing ``l1-type-code`` entry for the XG2N (module 1), any value but 108,
@@ -186,11 +190,11 @@ the attach is not shown.
 Out of scope
 ------------
 
-The graphics board (the ATI FireGL card is not on this branch), a second pipe
-on the XG2N (one TIOCA is fitted, the guide's second pipe's wiring being
-*unknown*), the Deskside, the Team topology, the ImageSync and USB cards, and
-the standard IO10 card have no model. The only disk path is the base
-module's IO9 ISP12160, as on the Altix 350.
+A second pipe on the XG2N (one TIOCA is fitted, the guide's second pipe's
+wiring being *unknown*), the TIOCA's GART and aperture, the Deskside, the Team
+topology, the ImageSync and USB cards, and the standard IO10 card have no
+model. The only disk path is the base module's IO9 ISP12160, as on the Altix
+350.
 
 Model runs
 ----------
