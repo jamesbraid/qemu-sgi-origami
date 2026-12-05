@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Drawing triangles on the tile pool gives the one-thread engine's pixels.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use super::bench::frame_digests_on;
@@ -18,6 +18,9 @@ pub(super) struct TestRam {
     len: usize,
     pub(super) dirty: Mutex<Vec<(usize, usize)>>,
     panic_on_map: AtomicBool,
+    /// Milliseconds a borrow takes: a worker's first access then comes late, so a draw the caller
+    /// makes without waiting for the pool lands before the pool's.
+    pub(super) delay_ms: AtomicU64,
 }
 
 impl TestRam {
@@ -27,6 +30,7 @@ impl TestRam {
             len: bytes.len(),
             dirty: Mutex::new(Vec::new()),
             panic_on_map: AtomicBool::new(false),
+            delay_ms: AtomicU64::new(0),
         }
     }
 }
@@ -37,6 +41,10 @@ impl TileRam for TestRam {
             !self.panic_on_map.load(Ordering::Relaxed),
             "the lender failed"
         );
+        let ms = self.delay_ms.load(Ordering::Relaxed);
+        if ms > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
         let at = usize::try_from(addr).ok().filter(|&a| a < self.len)?;
         // SAFETY: inside the rig's bytes, which outlive the pool.
         Some(unsafe { Span::new((self.ptr + at) as *mut u8, len.min(self.len - at), 0) })
