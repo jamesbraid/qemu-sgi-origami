@@ -17,8 +17,8 @@ use sgi_engine::ffi::{
 };
 use sgi_engine::inject::Point;
 use sgi_engine::{
-    BoardEngine, Event, Fault, HostMem, Idle, MemFault, Outbox, Pump, Read, Refused, StateSink,
-    StateSource, Swap, Write,
+    BoardEngine, Event, Fault, HostMem, Idle, Mapped, MemFault, Outbox, Pump, Read, Refused,
+    StateSink, StateSource, Swap, Write,
 };
 
 use crate::board::{
@@ -119,42 +119,32 @@ impl HostMem for Shell {
     fn bus_write(&self, addr: u64, data: &[u8], swap: Swap) -> Result<(), MemFault> {
         self.bus.bus_write(addr, data, swap)
     }
-}
-
-impl GuestRam for Shell {
-    fn map(&self, addr: u64, len: usize) -> Option<Span> {
+    fn ram_map(&self, addr: u64, len: usize) -> Option<Mapped> {
         let (map, _, _) = self.map?;
         let (mut got, mut token) = (len, std::ptr::null_mut());
         // SAFETY: the callback's contract; the out parameters are valid.
         let ptr = unsafe { map(self.user as *mut c_void, addr, &mut got, &mut token) };
-        if ptr.is_null() {
-            return None;
-        }
-        // SAFETY: the host lent `got` bytes at `ptr` until `unmap`.
-        Some(unsafe { Span::new(ptr, got.min(len), token as usize) })
+        (!ptr.is_null()).then_some(Mapped {
+            ptr,
+            len: got.min(len),
+            token: token as usize,
+        })
     }
-
-    fn dirty(&self, span: &Span, off: usize, len: usize) {
+    fn ram_dirty(&self, m: &Mapped, off: usize, len: usize) {
         if let Some((_, dirty, _)) = self.map {
-            // SAFETY: `span` is a live borrow of this host.
-            unsafe {
-                dirty(
-                    self.user as *mut c_void,
-                    span.token() as *mut c_void,
-                    off,
-                    len,
-                )
-            }
+            // SAFETY: `m` is a live borrow of this host.
+            unsafe { dirty(self.user as *mut c_void, m.token as *mut c_void, off, len) }
         }
     }
-
-    fn unmap(&self, span: Span) {
+    fn ram_unmap(&self, m: Mapped) {
         if let Some((_, _, unmap)) = self.map {
-            // SAFETY: as `dirty`; the span is consumed.
-            unsafe { unmap(self.user as *mut c_void, span.token() as *mut c_void) }
+            // SAFETY: as `ram_dirty`; the borrow is consumed.
+            unsafe { unmap(self.user as *mut c_void, m.token as *mut c_void) }
         }
     }
+}
 
+impl GuestRam for Shell {
     fn ordered(&self) -> bool {
         self.threaded
     }

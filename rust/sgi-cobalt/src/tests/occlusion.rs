@@ -254,6 +254,8 @@ struct Spy<'a> {
     ram: &'a mut Ram,
     at: u64,
     stores: Vec<Vec<u8>>,
+    /// The word after each AND on it.
+    ands: Vec<Vec<u8>>,
 }
 
 impl Memory for Spy<'_> {
@@ -268,24 +270,37 @@ impl Memory for Spy<'_> {
         self.ram.write(addr, data)
     }
 
+    fn and32(&mut self, addr: u64, mask: [u8; 4]) -> bool {
+        let ok = self.ram.and32(addr, mask);
+        if addr == self.at {
+            self.ands
+                .push(self.ram.bytes[addr as usize..addr as usize + 4].to_vec());
+        }
+        ok
+    }
+
     fn log(&mut self, kind: LogKind, msg: &str) {
         self.ram.log(kind, msg);
     }
 }
 
+/// Bit 31 is in place before the AND that clears the owner bit, which is the last change to the word.
 #[test]
-fn the_owner_clear_and_bit_31_are_one_32_bit_store() {
+fn the_owner_clear_comes_after_bit_31() {
     let mut r = rig();
     let a = r.node(&triangle(ALWAYS, INIT | ENABLE), LINK_SYNC);
     let mut spy = Spy {
         ram: &mut r.ram,
         at: POOL + u64::from(a) * 32,
         stores: Vec::new(),
+        ands: Vec::new(),
     };
     r.e.write(&mut spy, EXEC, (a << 12) | EXEC_START);
-    assert_eq!(spy.stores.len(), 1);
-    let word = u32::from_le_bytes(spy.stores[0][..].try_into().unwrap());
-    assert_eq!((word & 1, word >> 31), (0, 1));
+    let word = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
+    assert_eq!(spy.ands.len(), 1);
+    assert!(spy.stores.iter().all(|s| word(s) & 1 == 1));
+    let done = word(&spy.ands[0]);
+    assert_eq!((done & 1, done >> 31), (0, 1));
 }
 
 #[test]

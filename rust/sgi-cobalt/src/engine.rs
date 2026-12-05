@@ -837,12 +837,29 @@ impl Engine {
         std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
         let mut w = [0u8; 4];
         if self.pool_read(mem, base + NODE_LINK_OFFSET, &mut w) && w[0] & 1 != 0 {
-            let mut link = le32(&w) & !1;
-            if let Some(hit) = verdict {
-                link = link & !(1 << 31) | u32::from(hit) << 31;
+            let link = le32(&w);
+            // A hit sets bit 31 while the engine still owns the node; the AND then hands it back.
+            if verdict == Some(true) && link >> 31 == 0 {
+                self.pool_write(
+                    mem,
+                    base + NODE_LINK_OFFSET,
+                    &(link | 1 << 31).to_le_bytes(),
+                );
             }
-            self.pool_write(mem, base + NODE_LINK_OFFSET, &link.to_le_bytes());
+            let keep = if verdict == Some(false) {
+                !(1 << 31 | 1)
+            } else {
+                !1u32
+            };
+            self.pool_and(mem, base + NODE_LINK_OFFSET, keep.to_le_bytes());
         }
+    }
+
+    fn pool_and<M: Memory>(&self, mem: &mut M, off: u64, mask: [u8; 4]) -> bool {
+        let Some((addr, run)) = self.pool_surface().and_then(|pool| pool.locate_offset(off)) else {
+            return false;
+        };
+        run >= 4 && mem.and32(addr, mask)
     }
 
     /// Bit 31 of a sync node's first dword when it retires: the occlusion
