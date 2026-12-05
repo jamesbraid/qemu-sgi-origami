@@ -1712,9 +1712,8 @@ static void test_high_interrupt_levels(void)
 }
 
 /*
- * Processors 1 to 3 each have their own level-4 line, driven by their own
- * mask alone; their lower levels are not wired. Bit 63 needs mode bit 13
- * on every processor, as on processor 0.
+ * Each processor's level-4 line is driven by its own mask alone. Bit 63
+ * needs mode bit 13 on every processor, as on processor 0.
  */
 static void test_processor_error_lines(void)
 {
@@ -1727,21 +1726,17 @@ static void test_processor_error_lines(void)
     qtest_irq_intercept_out_named(s, HEART_PATH, "processor");
     qtest_writeq(s, HEART_REGS + 0x10020, error | exception | lower);
     for (unsigned cpu = 1; cpu < 4; cpu++) {
-        qtest_writeq(s, HEART_REGS + 0x10000 + cpu * 8, lower);
-        for (unsigned line = 0; line < 8; line++) {
-            g_assert_false(qtest_get_irq(s, line));
-        }
         qtest_writeq(s, HEART_REGS + 0x10000 + cpu * 8, error);
-        for (unsigned line = 0; line < 8; line++) {
-            g_assert_cmpint(qtest_get_irq(s, line), ==, line == 4 + cpu);
+        for (unsigned line = 0; line < 20; line++) {
+            g_assert_cmpint(qtest_get_irq(s, line), ==, line == 5 * cpu + 4);
         }
         qtest_writeq(s, HEART_REGS + 0x10000 + cpu * 8, exception);
-        g_assert_false(qtest_get_irq(s, 4 + cpu));
+        g_assert_false(qtest_get_irq(s, 5 * cpu + 4));
         qtest_writeq(s, HEART_REGS, 1ULL << 13);
-        g_assert_true(qtest_get_irq(s, 4 + cpu));
+        g_assert_true(qtest_get_irq(s, 5 * cpu + 4));
         g_assert_false(qtest_get_irq(s, 4));
         qtest_writeq(s, HEART_REGS, 0);
-        g_assert_false(qtest_get_irq(s, 4 + cpu));
+        g_assert_false(qtest_get_irq(s, 5 * cpu + 4));
         qtest_writeq(s, HEART_REGS + 0x10000 + cpu * 8, 0);
     }
 
@@ -1749,17 +1744,47 @@ static void test_processor_error_lines(void)
     for (unsigned cpu = 0; cpu < 4; cpu++) {
         qtest_writeq(s, HEART_REGS + 0x10000 + cpu * 8, error);
     }
-    for (unsigned line = 4; line < 8; line++) {
-        g_assert_true(qtest_get_irq(s, line));
+    for (unsigned cpu = 0; cpu < 4; cpu++) {
+        g_assert_true(qtest_get_irq(s, 5 * cpu + 4));
     }
     qtest_writeq(s, HEART_REGS + 0x10028, error);
-    for (unsigned line = 4; line < 8; line++) {
-        g_assert_false(qtest_get_irq(s, line));
+    for (unsigned cpu = 0; cpu < 4; cpu++) {
+        g_assert_false(qtest_get_irq(s, 5 * cpu + 4));
     }
     qtest_writeq(s, HEART_REGS + 0x10020, error);
     qtest_system_reset(s);
-    for (unsigned line = 0; line < 8; line++) {
+    for (unsigned line = 0; line < 20; line++) {
         g_assert_false(qtest_get_irq(s, line));
+    }
+    qtest_quit(s);
+}
+
+/*
+ * Each processor has five lines, 5 * processor + level, driven by its own mask
+ * alone: an approximation compatible with the drivers.
+ */
+static void test_processor_levels(void)
+{
+    QTestState *s = heart_start(128, "");
+    const unsigned bits[5] = { 3, 16, 42, 50, 51 };
+
+    qtest_irq_intercept_out_named(s, HEART_PATH, "processor");
+    for (unsigned cpu = 0; cpu < 4; cpu++) {
+        for (unsigned level = 0; level < 5; level++) {
+            uint64_t bit = 1ULL << bits[level];
+
+            qtest_writeq(s, HEART_REGS + 0x10020, bit);
+            qtest_writeq(s, HEART_REGS + 0x10000 + cpu * 8, bit);
+            for (unsigned line = 0; line < 20; line++) {
+                g_assert_cmpint(qtest_get_irq(s, line), ==,
+                                line == 5 * cpu + level);
+            }
+            qtest_writeq(s, HEART_REGS + 0x10000 + cpu * 8, 0);
+            qtest_writeq(s, HEART_REGS + 0x10028, bit);
+            for (unsigned line = 0; line < 20; line++) {
+                g_assert_false(qtest_get_irq(s, line));
+            }
+        }
     }
     qtest_quit(s);
 }
@@ -2606,12 +2631,12 @@ static void test_drop_packet_clear(void)
         qtest_writeq(s, HEART_MASK(cpu), HEART_EXCEPTION);
         qtest_writeq(s, HEART_XTALK_REGS, 0);
         qtest_writeq(s, HEART_CPU_WIDGET(14) + 0x130400, 0);
-        g_assert_true(qtest_get_irq(s, 4 + cpu));
+        g_assert_true(qtest_get_irq(s, 5 * cpu + 4));
         qtest_writeq(s, HEART_XTALK_PACKET + 0x80, 63);
         g_assert_cmphex(qtest_readq(s, HEART_PENDING), ==, 0);
-        g_assert_false(qtest_get_irq(s, 4 + cpu));
+        g_assert_false(qtest_get_irq(s, 5 * cpu + 4));
         qtest_writeq(s, HEART_XTALK_REGS + 0x10020, HEART_EXCEPTION);
-        g_assert_false(qtest_get_irq(s, 4 + cpu));
+        g_assert_false(qtest_get_irq(s, 5 * cpu + 4));
         qtest_quit(s);
     }
 }
@@ -2737,16 +2762,16 @@ static void test_drop_mode_per_processor(void)
         qtest_writeq(s, HEART_MASK(cpu), HEART_EXCEPTION);
         qtest_writeq(s, HEART_XTALK_REGS, 0);
         qtest_writeq(s, HEART_XTALK_REGS + 0x10020, HEART_EXCEPTION);
-        g_assert_false(qtest_get_irq(s, 4 + cpu));
+        g_assert_false(qtest_get_irq(s, 5 * cpu + 4));
         qtest_writeq(s, HEART_XTALK_REGS, HEART_MODE_INT_EN);
-        g_assert_true(qtest_get_irq(s, 4 + cpu));
+        g_assert_true(qtest_get_irq(s, 5 * cpu + 4));
         g_assert_false(qtest_get_irq(s, 4));
         qtest_writeq(s, HEART_XTALK_REGS, 0);
-        g_assert_false(qtest_get_irq(s, 4 + cpu));
+        g_assert_false(qtest_get_irq(s, 5 * cpu + 4));
         /* A widget error's bit 63 reaches the processor with the bit clear. */
         qtest_writeq(s, HEART_XTALK_REGS + 0x10028, HEART_EXCEPTION);
         qtest_writeq(s, HEART_CPU_WIDGET(14) + 0x130400, 0);
-        g_assert_true(qtest_get_irq(s, 4 + cpu));
+        g_assert_true(qtest_get_irq(s, 5 * cpu + 4));
         qtest_quit(s);
     }
 }
@@ -2761,8 +2786,8 @@ static void test_drop_processor_routing(void)
         qtest_writeq(s, HEART_MASK(0), 0);
         qtest_writeq(s, HEART_MASK(cpu), HEART_EXCEPTION);
         qtest_writeq(s, HEART_CPU_WIDGET(14) + 0x130400, 0);
-        for (unsigned line = 0; line < 8; line++) {
-            g_assert_cmpint(qtest_get_irq(s, line), ==, line == 4 + cpu);
+        for (unsigned line = 0; line < 20; line++) {
+            g_assert_cmpint(qtest_get_irq(s, line), ==, line == 5 * cpu + 4);
         }
         qtest_quit(s);
     }
@@ -2892,6 +2917,7 @@ int main(int argc, char **argv)
     g_test_add_func("/heart/interrupts", test_interrupts);
     g_test_add_func("/heart/high-interrupt-levels",
                     test_high_interrupt_levels);
+    qtest_add_func("/heart/processor-levels", test_processor_levels);
     qtest_add_func("/heart/processor-error-lines",
                    test_processor_error_lines);
     g_test_add_func("/heart/processor-error-words",
