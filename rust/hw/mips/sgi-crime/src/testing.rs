@@ -3,7 +3,7 @@
 //! A board for the unit tests: 1 MiB of RAM seen through three bus windows,
 //! as an unbanked board decodes it, with failures injected on request.
 
-use crate::mte::{Note, NoteSink, RamPort};
+use crate::mte::{DirectRam, Note, NoteSink, RamPort};
 
 pub const RAM: usize = 1 << 20;
 pub const WINDOWS: [u64; 3] = [0, 0x4000_0000, 0x8000_0000];
@@ -18,6 +18,9 @@ pub struct Board {
     pub fail_read_at: Option<usize>,
     pub fail_write_at: Option<usize>,
     pub fail_resolve_at: Option<usize>,
+    /// Offer RAM in place; stores made that way are listed in `marks`.
+    pub direct: bool,
+    pub marks: Vec<(u64, u64)>,
 }
 
 impl Board {
@@ -31,6 +34,8 @@ impl Board {
             fail_read_at: None,
             fail_write_at: None,
             fail_resolve_at: None,
+            direct: false,
+            marks: Vec::new(),
         }
     }
 
@@ -77,6 +82,16 @@ impl RamPort for Board {
         self.ram[at..at + data.len()].copy_from_slice(data);
         self.writes.push((bus, data.to_vec()));
         true
+    }
+
+    fn ram(&mut self) -> Option<DirectRam> {
+        // SAFETY: `ram` is not resized or dropped while a command runs.
+        self.direct
+            .then(|| unsafe { DirectRam::new(self.ram.as_mut_ptr(), RAM as u64) })
+    }
+
+    fn mark(&mut self, ram: u64, len: u64) {
+        self.marks.push((ram, len));
     }
 }
 

@@ -7,7 +7,7 @@ use std::ffi::{c_char, c_uint, CStr};
 
 use crate::color::{self, Output, WORDS};
 use crate::gl_transfer::{load_pixel, rop, store_pixel};
-use crate::mte::{reserve, CHost, CrimeOutcome, Host, RamPort};
+use crate::mte::{reserve, CHost, CrimeOutcome, DirectRam, Host, RamPort};
 
 const SOURCE_FAILED: &CStr = c"validated source failed";
 const DESTINATION_FAILED: &CStr = c"validated destination failed";
@@ -366,6 +366,89 @@ impl Pending {
     }
 }
 
+/// Stored bytes at adjacent RAM identities, marked written as one run.
+#[derive(Default)]
+struct Marks {
+    at: u64,
+    len: u64,
+}
+
+impl Marks {
+    fn add<P: RamPort>(&mut self, port: &mut P, at: u64, len: u64) {
+        if self.len != 0 && at != self.at + self.len {
+            self.flush(port);
+        }
+        if self.len == 0 {
+            self.at = at;
+        }
+        self.len += len;
+    }
+
+    fn flush<P: RamPort>(&mut self, port: &mut P) {
+        if self.len != 0 {
+            port.mark(self.at, std::mem::take(&mut self.len));
+        }
+    }
+}
+
+/// `execute_planned` on RAM the host lets us reach by identity: no host call
+/// per pixel, and each run of adjacent stores is marked written once.
+fn execute_in_place<P: RamPort>(
+    port: &mut P,
+    ram: DirectRam,
+    pixels: &mut [Pixel],
+    bytes: u32,
+    packer: (&Output, &[u64; WORDS]),
+    (operation, sz): (u32, bool),
+) -> Result<(), &'static CStr> {
+    let n = bytes as usize;
+
+    for pixel in pixels.iter_mut().filter(|p| p.mask != 0) {
+        let mut one = [0u8; 4];
+
+        if !ram.read(pixel.destination_id, &mut one[..n]) {
+            return Err(TRIANGLE_READ_FAILED);
+        }
+        let old = load_pixel(&one[..n]);
+        let source = color::pack(
+            packer.0,
+            packer.1,
+            &components(pixel.color),
+            old,
+            (pixel.x, pixel.y),
+        );
+        let result = rop(operation, source, old);
+
+        pixel.color = (old & !pixel.mask) | (result & pixel.mask);
+    }
+    let (mut colors, mut words) = (Marks::default(), Marks::default());
+
+    for pixel in pixels.iter() {
+        if pixel.mask != 0 {
+            let mut data = [0u8; 4];
+
+            store_pixel(&mut data[..n], pixel.color);
+            if !ram.write(pixel.destination_id, &data[..n]) {
+                colors.flush(port);
+                words.flush(port);
+                return Err(COLOR_WRITE_FAILED);
+            }
+            colors.add(port, pixel.destination_id, n as u64);
+        }
+        if sz && pixel.sz_mask != 0 {
+            if !ram.write(pixel.sz_identity, &pixel.sz_value.to_be_bytes()) {
+                colors.flush(port);
+                words.flush(port);
+                return Err(SZ_WRITE_FAILED);
+            }
+            words.add(port, pixel.sz_identity, 4);
+        }
+    }
+    colors.flush(port);
+    words.flush(port);
+    Ok(())
+}
+
 /// Draw a triangle, GL or depth plan: read every drawn pixel first, then
 /// store colour and depth per pixel. `packer` blends and packs the colour.
 /// Reads and stores of adjacent pixels go as runs where the host serves them.
@@ -376,6 +459,9 @@ pub fn execute_planned<P: RamPort>(
     packer: (&Output, &[u64; WORDS]),
     (operation, sz): (u32, bool),
 ) -> Result<(), &'static CStr> {
+    if let Some(ram) = port.ram() {
+        return execute_in_place(port, ram, pixels, bytes, packer, (operation, sz));
+    }
     let n = bytes as usize;
     let room = pixels.len().min(RUN_BYTES / n) * n;
     let batch = port.runs();
@@ -939,6 +1025,8 @@ mod tests {
             note: None,
             read_run: None,
             write_run: None,
+            ram_base: None,
+            mark: None,
         };
         let mut pixel = at(8, u32::MAX);
         let (output, words) = through();

@@ -120,6 +120,19 @@ static bool test_write_run(void *opaque, uint64_t bus, const void *data,
     return true;
 }
 
+static uint8_t *test_ram_base(void *opaque, uint64_t *size)
+{
+    CrimeTestHost *h = opaque;
+
+    *size = h->size;
+    return h->ram;
+}
+
+static void test_mark(void *opaque, uint64_t ram, uint64_t length)
+{
+    crime_test_host_touch(opaque, ram, length);
+}
+
 static void test_note(void *opaque, CrimeNote note, uint64_t a, uint64_t b,
                       uint64_t c)
 {
@@ -248,6 +261,8 @@ void crime_test_host_update_runs(CrimeTestHost *h)
 
     h->ops.read_run = on ? test_read_run : NULL;
     h->ops.write_run = on ? test_write_run : NULL;
+    h->ops.ram_base = on ? test_ram_base : NULL;
+    h->ops.mark = on ? test_mark : NULL;
 }
 
 void crime_test_host_free(CrimeTestHost *h)

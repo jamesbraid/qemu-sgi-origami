@@ -8,7 +8,7 @@ use std::ffi::{c_uint, c_void, CStr};
 use crate::color::{bad_blend_function, Output, BLEND_FUNC, DRAWMODE, WORDS};
 use crate::gl_depth::{Depth, NEED_DX, NEED_DY, NEED_START};
 use crate::gl_line::{Fragment, Line};
-use crate::gl_transfer::{gl_field, output, tile, Tile, Tlbs, DRAW_BLEND, VERTEX_GL};
+use crate::gl_transfer::{gl_field, output, tile, Tile, Tiles, Tlbs, DRAW_BLEND, VERTEX_GL};
 use crate::mte::{reserve, try_push, Note, NoteSink, Outcome, RamPort, OUT_OF_MEMORY};
 use crate::plan::{self, Pixel};
 use crate::render::{
@@ -317,16 +317,18 @@ unsafe extern "C" fn read_ram<P: RamPort>(
     data: *mut u8,
 ) -> bool {
     // SAFETY: the sampler's contract, as above.
-    let (port, buffer) = unsafe {
-        (
-            &mut *opaque.cast::<P>(),
-            std::slice::from_raw_parts_mut(data, size as usize),
-        )
+    let port = unsafe { &mut *opaque.cast::<P>() };
+    let buffer = if data.is_null() {
+        &mut []
+    } else {
+        // SAFETY: as above.
+        unsafe { std::slice::from_raw_parts_mut(data, size as usize) }
     };
     let Some(found) = port.resolve(address, size) else {
         return false;
     };
-    if !port.read(address, buffer) {
+    // A null `data` asks for the range's identity only.
+    if !data.is_null() && !port.read(address, buffer) {
         return false;
     }
     // SAFETY: as above.
@@ -601,6 +603,8 @@ fn plan_pixels<P: RamPort>(
         reserve::<Pixel>(a.shape.capacity as usize).ok_or(Refused::Stop(PLAN_ALLOCATION))?;
     let (mut suppressed, mut stipple) = (0, a.stipple);
     let fg = p[FG_COLOR] as u32;
+    let mut tiles = Tiles::new(port);
+    let mut bound = false;
 
     for i in 0..a.shape.samples {
         let foreground = stipple.is_none_or(|s| p[STIPPLE_PATTERN] & (1 << (31 - s.bit)) != 0);
@@ -631,6 +635,13 @@ fn plan_pixels<P: RamPort>(
             }
             if let Some(texture) = a.texture.as_mut() {
                 texture.bind(std::ptr::from_mut(port).cast::<c_void>());
+                if let Some(tiles) = tiles.as_ref().filter(|_| !bound) {
+                    // SAFETY: `read_ram` takes a null `data`.
+                    unsafe {
+                        texture.bind_ram(Some(tiles.ram()));
+                    }
+                    bound = true;
+                }
                 if !texture.sample(x, y, &mut color) {
                     return Err(Refused::Dump(BAD_TEXTURE_SAMPLE));
                 }
@@ -670,20 +681,23 @@ fn plan_pixels<P: RamPort>(
         // A fragment that fails the depth or stencil test draws no colour but
         // may still update the depth bank.
         if active {
-            match a.depth.sample(port, tlbs, (x, y), sample_depth, &mut pixel) {
+            match a
+                .depth
+                .sample(port, &mut tiles, tlbs, (x, y), sample_depth, &mut pixel)
+            {
                 None => return Err(Refused::Stop(BAD_SZ_MAPPING)),
                 Some(false) => mask = 0,
                 Some(true) => {}
             }
         }
         if mask != 0 {
-            match tile(
-                port,
-                tlbs.render,
-                a.output.bank,
-                (u64::from(x as u32) * u64::from(bytes), y as u32),
-                bytes,
-            ) {
+            let at = (u64::from(x as u32) * u64::from(bytes), y as u32);
+            let mapped = match &mut tiles {
+                Some(tiles) => tiles.tile(port, tlbs.render, a.output.bank, at, bytes),
+                None => tile(port, tlbs.render, a.output.bank, at, bytes),
+            };
+
+            match mapped {
                 Tile::Mapped(bus, identity) => {
                     (pixel.destination, pixel.destination_id) = (bus, identity)
                 }
@@ -2043,6 +2057,56 @@ mod tests {
             (ALPHATEST, 7 << 8),
         ]);
         assert_eq!(rig.run(), StopDump(UNSUPPORTED_PRIMITIVE));
+    }
+
+    /// The bytes a list of (start, length) ranges covers.
+    fn covered(ranges: impl Iterator<Item = (u64, usize)>) -> std::collections::BTreeSet<u64> {
+        ranges.flat_map(|(at, len)| at..at + len as u64).collect()
+    }
+
+    /// Drawing through RAM in place leaves the bytes a host store would, and
+    /// marks written exactly the bytes a store would have.
+    #[test]
+    fn drawing_in_place_stores_and_marks_what_a_host_store_would() {
+        let blend = 1 << 10;
+
+        for (buffer, draw) in [(0x228, blend), (0x226, blend), (0x227, blend | 4 | 2)] {
+            let mut by_store = textured(0x2371_b9d5);
+
+            by_store.render[128] = (0x8000 | Z_FRAME as u64) << 48;
+            by_store.set(&[
+                (DRAWMODE, DRAW | 1 << 15 | 1 << 11 | draw),
+                (BUFMODE_DST, buffer),
+                (ALPHATEST, 7 << 8),
+                (CONTROL, 7 << 25),
+                (PLANE_START, 10 * 4096),
+            ]);
+            let mut in_place = Rig {
+                board: Board::new(),
+                render: by_store.render,
+                linear: by_store.linear,
+                texture: by_store.texture,
+                p: by_store.p,
+            };
+
+            in_place.board.ram.copy_from_slice(&by_store.board.ram);
+            in_place.board.direct = true;
+            by_store.ok();
+            in_place.ok();
+            assert!(by_store.board.ram == in_place.board.ram, "{buffer:#x}");
+            assert!(!in_place.board.marks.is_empty());
+            assert_eq!(
+                covered(by_store.board.writes.iter().map(|(at, d)| (*at, d.len()))),
+                covered(
+                    in_place
+                        .board
+                        .marks
+                        .iter()
+                        .map(|&(at, len)| (at, len as usize))
+                ),
+                "{buffer:#x}"
+            );
+        }
     }
 
     #[test]

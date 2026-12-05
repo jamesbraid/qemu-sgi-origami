@@ -26,8 +26,8 @@ typedef struct CrimeTestNote {
 /*
  * RAM as an unbanked CRIME decodes it: the same bytes at 0, 0x40000000
  * and 0x80000000. Every call is logged; a call number from fail_* on fails.
- * With CRIME_TEST_RUNS set it also serves runs, unlogged, so a test compares
- * RAM and results, not calls.
+ * With CRIME_TEST_RUNS set it also serves runs and RAM in place, unlogged, so
+ * a test compares RAM and results, not calls.
  */
 typedef struct CrimeTestHost {
     CrimeEngineHost ops;

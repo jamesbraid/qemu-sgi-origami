@@ -89,6 +89,13 @@ typedef struct CrimeEngineHost {
     bool (*read_run)(void *opaque, uint64_t bus, void *data, unsigned length);
     bool (*write_run)(void *opaque, uint64_t bus, const void *data,
                       unsigned length);
+    /*
+     * Optional, with mark: RAM identity 0 and *size bytes of it, or NULL
+     * if not served.
+     */
+    uint8_t *(*ram_base)(void *opaque, uint64_t *size);
+    /* After a write in place: mark [ram, ram + length) as a store would. */
+    void (*mark)(void *opaque, uint64_t ram, uint64_t length);
 } CrimeEngineHost;
 
 /*

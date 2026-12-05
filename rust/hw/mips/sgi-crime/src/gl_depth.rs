@@ -4,7 +4,7 @@
 //! words, sample depth, and the compare and update of the stored word.
 
 use crate::color::{DRAWMODE, WORDS};
-use crate::gl_transfer::{tile, Tile, Tlbs};
+use crate::gl_transfer::{tile, Tile, Tiles, Tlbs};
 use crate::mte::RamPort;
 use crate::plan::Pixel;
 
@@ -229,23 +229,32 @@ impl Depth {
     pub(crate) fn sample<P: RamPort>(
         &self,
         port: &mut P,
+        tiles: &mut Option<Tiles>,
         tlbs: &Tlbs,
         (x, y): (i32, i32),
         depth: u32,
         pixel: &mut Pixel,
     ) -> Option<bool> {
-        let Tile::Mapped(bus, identity) =
-            tile(port, tlbs.render, 2, (u64::from(x as u32) * 4, y as u32), 4)
-        else {
+        let at = (u64::from(x as u32) * 4, y as u32);
+        let mapped = match tiles {
+            Some(tiles) => tiles.tile(port, tlbs.render, 2, at, 4),
+            None => tile(port, tlbs.render, 2, at, 4),
+        };
+        let Tile::Mapped(bus, identity) = mapped else {
             return None;
         };
         let mut data = [0u8; 4];
 
         (pixel.sz_address, pixel.sz_identity) = (bus, identity);
-        if !port.read(bus, &mut data) {
-            return None;
-        }
-        let old = u32::from_be_bytes(data);
+        let old = match tiles {
+            Some(tiles) => tiles.word(identity)?,
+            None => {
+                if !port.read(bus, &mut data) {
+                    return None;
+                }
+                u32::from_be_bytes(data)
+            }
+        };
         let (stencil, stored) = (old >> 24, old & 0xff_ffff);
         let reference = self.mode >> 24;
 
