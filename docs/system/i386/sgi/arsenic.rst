@@ -726,12 +726,24 @@ data and stop), so their transfers are one protocol.
      - *software expectation*
    * - For id 5 the PROM writes the status byte back with bit 2 set (ids 3 and 4
        pick their record and write nothing); the NT miniport sets bit 2 for the video power state "on" and clears it
-       for standby, suspend and off. Bit 2 set therefore means the panel is on
-       (the cobalt page's name for it, power-save, has the opposite sense).
+       for standby, suspend and off. Set therefore means normal operation and
+       clear means power save, which is also how the cobalt page names it. What
+       the panel does when the bit is clear is *unknown*.
      - PROM ``0x1140a05``; NT miniport ``0x1ca7e`` and ``0x1d0a8``
-     - *inferred*
-   * - Bits 4:3 and 1:0 of the byte: every program writes back what it read, and
-       none reads them.
+     - *software expectation* (the sense), *inferred* (the meaning)
+   * - Bit 0: the panel library's EDID writer reads the byte, clears the bit
+       and writes it back before the first EDID byte, then sets it again after
+       the last, so the store is writable only while the bit is clear. No
+       program reads the bit otherwise.
+     - panel library ``sgiFP_SetEDID`` ``0x600018c8`` (the clear is the
+       ``and al, 0xfe`` at ``0x6000195b``)
+     - *software expectation* (use), *inferred* (meaning)
+   * - Bit 3: ColorLock clears it for a whole calibration run and writes the
+       saved byte back afterwards. What it gates is *unknown*.
+     - ``ColorLock.exe`` ``0x407c0c`` to ``0x407cb7``, restore ``0x407de5``
+     - *software expectation* (use), *unknown* (meaning)
+   * - Bits 4 and 1: every program writes back what it read, and none reads
+       them.
      - same
      - *unknown*
    * - With a panel the NT miniport lists only the mode records that carry the
@@ -1025,8 +1037,8 @@ Each item below is an *approximation* or *unknown*, with what would settle it.
      - *unknown*
      - A capture of a real machine's stop
    * - Which bits of the panel status byte a panel latches, its reset value and
-       whether it keeps bit 2 across a reset; bits 4:3 and 1:0; the effect of
-       bit 2
+       whether it keeps bit 2 across a reset; what bits 0 and 3 gate, what bits 4
+       and 1 mean, and the effect of bit 2
      - *unknown*, *approximation*
      - A flat-panel 320 or 540, or the specification
    * - The panel's EDID, DDC on the CRT bus, the brightness device at ``0x50``,
