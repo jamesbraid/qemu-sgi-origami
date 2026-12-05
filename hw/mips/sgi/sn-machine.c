@@ -51,6 +51,7 @@
 #include "hw/mips/sgi/xio-board.h"
 #include "hw/misc/sgi-xio-link.h"
 #include "hw/core/split-irq.h"
+#include "hw/core/or-irq.h"
 #include "hw/misc/sgi-elsc.h"
 #include "hw/misc/sgi-bic-board-interface.h"
 #include "hw/misc/sgi-bedrock-flash.h"
@@ -4901,10 +4902,11 @@ static bool sgi_machine_instantiate_enclosure_pic(
     SGIMachineState *s, const SGIModelTopology *t,
     const SGIModelIoBoard *record, unsigned int board_index,
     const SGIModelXioAttachment *attachment, Error **errp);
+typedef struct SGIIO9Wiring SGIIO9Wiring;
 static bool sgi_machine_build_io9_function(
     SGIMachineState *s, const SGIModelTopology *t, const SGIModelIoBoard *board,
     const SGIModelPciFunction *function, SGIPICState *pic,
-    unsigned int node_index, MemoryRegion *rtc_clock, bool wire_intx,
+    unsigned int node_index, MemoryRegion *rtc_clock, SGIIO9Wiring *wiring,
     Error **errp);
 
 static bool sgi_machine_instantiate_io_board(
@@ -5198,7 +5200,7 @@ static bool sgi_machine_instantiate_enclosure_pic(
              entry; entry = entry->next) {
             if (!sgi_machine_build_io9_function(
                     s, t, record, entry->value, SGI_PIC(pic),
-                    attachment->node_index, rtc_clock, false, errp)) {
+                    attachment->node_index, rtc_clock, NULL, errp)) {
                 return false;
             }
         }
@@ -5760,6 +5762,8 @@ static const SGIIO9PciKind sgi_io9_pci_kinds[] = {
     { SGI_MODEL_PCI_FUNCTION_KIND_BCM5701, "bcm570x", 0x00, false },
     { SGI_MODEL_PCI_FUNCTION_KIND_TI_PCI2050, "ti-pci2050", 0x01, true },
     { SGI_MODEL_PCI_FUNCTION_KIND_ICE1724, "sgi-dm8", 0x01, false },
+    { SGI_MODEL_PCI_FUNCTION_KIND_NEC_OHCI, "nec-ohci", 0x43, false },
+    { SGI_MODEL_PCI_FUNCTION_KIND_NEC_EHCI, "nec-ehci", 0x04, false },
 };
 
 static const SGIIO9PciKind *sgi_io9_pci_kind(SGIModelPciFunctionKind kind)
@@ -5789,6 +5793,76 @@ static const SGIModelPciFunction *sgi_io9_bridge_of(
         }
     }
     return NULL;
+}
+
+/*
+ * The head input INTx @pin of @device reaches, as the generator computes it:
+ * device - 1, plus 4 for INTB and INTD, an approximation for those (pic.rst).
+ */
+static unsigned sgi_io9_pic_input(unsigned device, unsigned pin)
+{
+    unsigned slot = device - 1;
+
+    QEMU_BUILD_BUG_ON(SGI_MODEL_PCI_INTX_PIN_INTA != 0 ||
+                      SGI_MODEL_PCI_INTX_PIN_INTB != 1);
+    return pin & 1 ? (slot + 4) & 7 : slot;
+}
+
+/* How many functions of @board sit at @function's device on the same bus. */
+static unsigned sgi_io9_functions_at(const SGIModelIoBoard *board,
+                                     const SGIModelPciFunction *function)
+{
+    const SGIModelPciFunctionList *entry;
+    unsigned count = 0;
+
+    for (entry = board->pci_functions; entry; entry = entry->next) {
+        const SGIModelPciFunction *other = entry->value;
+
+        count += other->has_behind == function->has_behind &&
+                 other->behind == function->behind &&
+                 other->pci_device == function->pci_device;
+    }
+    return count;
+}
+
+/* The nec-ehci at @ohci's device, the controller the OHCI is a companion of. */
+static const SGIModelPciFunction *sgi_io9_ehci_of(
+    const SGIModelIoBoard *board, const SGIModelPciFunction *ohci)
+{
+    const SGIModelPciFunctionList *entry;
+
+    for (entry = board->pci_functions; entry; entry = entry->next) {
+        const SGIModelPciFunction *other = entry->value;
+
+        if (other->kind == SGI_MODEL_PCI_FUNCTION_KIND_NEC_EHCI &&
+            !other->has_behind && other->pci_device == ohci->pci_device) {
+            return other;
+        }
+    }
+    return NULL;
+}
+
+/* The pin a part raises: INTA, OHCI function n INT(n + 1), EHCI INTC. */
+static bool sgi_io9_pin_ok(const SGIModelPciFunction *function)
+{
+    switch (function->kind) {
+    case SGI_MODEL_PCI_FUNCTION_KIND_NEC_OHCI:
+        return function->pci_function <= 1 && !function->has_behind &&
+               (unsigned)function->intx_pin == function->pci_function;
+    case SGI_MODEL_PCI_FUNCTION_KIND_NEC_EHCI:
+        return !function->has_behind &&
+               function->intx_pin == SGI_MODEL_PCI_INTX_PIN_INTC;
+    default:
+        return function->intx_pin == SGI_MODEL_PCI_INTX_PIN_INTA;
+    }
+}
+
+/* The head input a function's route reaches, behind a bridge or not. */
+static unsigned sgi_io9_route_input(const SGIModelPciFunction *function)
+{
+    return function->has_behind ?
+        sgi_io9_pic_input(function->behind, function->head_pin) :
+        sgi_io9_pic_input(function->pci_device, function->intx_pin);
 }
 
 /* The pin a bridged function shows its head: the swizzle, as the generator. */
@@ -5888,13 +5962,55 @@ static bool sgi_machine_pic_head_has_io9(const SGIModelTopology *t,
 }
 
 /*
+ * Routes to each input of an IO9's head; a shared input gets an OR gate, so a
+ * machine without sharing builds as before.
+ */
+struct SGIIO9Wiring {
+    unsigned routes[8];
+    unsigned next[8];
+    DeviceState *gate[8];
+};
+
+static bool sgi_io9_wire_intx(SGIMachineState *s, const SGIModelIoBoard *board,
+                              DeviceState *head, SGIIO9Wiring *wiring,
+                              const SGIModelPciFunction *function,
+                              Error **errp)
+{
+    unsigned input = function->pic_input;
+    qemu_irq sink;
+
+    if (wiring->routes[input] > 1) {
+        if (!wiring->gate[input]) {
+            g_autofree char *name = g_strdup_printf("io9-%s-or%u", board->id,
+                                                    input);
+            DeviceState *gate = qdev_new(TYPE_OR_IRQ);
+
+            qdev_prop_set_uint16(gate, "num-lines", wiring->routes[input]);
+            object_property_add_child(OBJECT(s), name, OBJECT(gate));
+            if (!qdev_realize_and_unref(gate, NULL, errp)) {
+                return false;
+            }
+            qdev_connect_gpio_out(gate, 0, qdev_get_gpio_in(head, input));
+            wiring->gate[input] = gate;
+        }
+        sink = qdev_get_gpio_in(wiring->gate[input], wiring->next[input]++);
+    } else {
+        sink = qdev_get_gpio_in(head, input);
+    }
+    qdev_connect_gpio_out_named(head, "pci-intx", sgi_io9_irq_line(function),
+                                sink);
+    return true;
+}
+
+/*
  * One PCI function of an IO9-style board on @pic's head @board->pci_head, at
  * the record's device and interrupt input; @node_index is the PIC's node.
+ * A NULL @wiring leaves the INTx line to the caller.
  */
 static bool sgi_machine_build_io9_function(
     SGIMachineState *s, const SGIModelTopology *t, const SGIModelIoBoard *board,
     const SGIModelPciFunction *function, SGIPICState *pic,
-    unsigned int node_index, MemoryRegion *rtc_clock, bool wire_intx,
+    unsigned int node_index, MemoryRegion *rtc_clock, SGIIO9Wiring *wiring,
     Error **errp)
 {
     DeviceState *head = sgi_pic_head_device(pic, board->pci_head);
@@ -5902,6 +6018,7 @@ static bool sgi_machine_build_io9_function(
     PCIDevice *pci;
     const SGIIO9PciKind *kind = sgi_io9_pci_kind(function->kind);
     g_autofree char *child_name = NULL;
+    const char *masterbus = NULL;
 
     if (!kind) {
         error_setg(errp, "IO9 board '%s' has an unsupported PCI function",
@@ -5927,9 +6044,31 @@ static bool sgi_machine_build_io9_function(
                                      function->pci_device,
                                      function->pci_function);
     }
+    if (function->kind == SGI_MODEL_PCI_FUNCTION_KIND_NEC_OHCI) {
+        /* The EHCI is built first, so its bus is the OHCI's master. */
+        const SGIModelPciFunction *master = sgi_io9_ehci_of(board, function);
+        PCIDevice *ehci = master ? pci_find_device(bus, 0,
+            PCI_DEVFN(master->pci_device, master->pci_function)) : NULL;
+
+        if (!ehci || QLIST_EMPTY(&DEVICE(ehci)->child_bus)) {
+            error_setg(errp, "IO9 board '%s' has no realized nec-ehci at "
+                       "device %u", board->id, function->pci_device);
+            return false;
+        }
+        masterbus = QLIST_FIRST(&DEVICE(ehci)->child_bus)->name;
+    }
     pci = PCI_DEVICE(qdev_new(kind->type));
     object_property_add_child(OBJECT(s), child_name, OBJECT(pci));
     pci->devfn = PCI_DEVFN(function->pci_device, function->pci_function);
+    /* QEMU refuses function 1 to 7 beside a function 0 that is not set. */
+    if (sgi_io9_functions_at(board, function) > 1) {
+        qdev_prop_set_bit(DEVICE(pci), "multifunction", true);
+    }
+    if (masterbus) {
+        qdev_prop_set_string(DEVICE(pci), "masterbus", masterbus);
+        qdev_prop_set_uint32(DEVICE(pci), "firstport",
+                             2 * function->pci_function);
+    }
     if (function->kind == SGI_MODEL_PCI_FUNCTION_KIND_IOC4) {
         unsigned int port;
 
@@ -5960,11 +6099,9 @@ static bool sgi_machine_build_io9_function(
     if (function->kind == SGI_MODEL_PCI_FUNCTION_KIND_ICE1724) {
         qdev_prop_set_string(DEVICE(pci), "variant", "ac97");
     }
-    if (wire_intx && !kind->bridge) {
-        qdev_connect_gpio_out_named(head, "pci-intx",
-                                    sgi_io9_irq_line(function),
-                                    qdev_get_gpio_in(head,
-                                                     function->pic_input));
+    if (wiring && !kind->bridge &&
+        !sgi_io9_wire_intx(s, board, head, wiring, function, errp)) {
+        return false;
     }
     return pci_realize_and_unref(pci, bus, errp);
 }
@@ -6034,6 +6171,8 @@ static bool sgi_machine_build_pic_io9(SGIMachineState *s,
         const SGIModelPciFunctionList *function_entry;
         DeviceState *rtc = NULL;
         MemoryRegion *rtc_clock = NULL;
+        SGIIO9Wiring wiring = { };
+        unsigned int pass;
 
         if (!board->populated ||
             board->preset != SGI_MODEL_IO_BOARD_PRESET_IO9) {
@@ -6077,15 +6216,32 @@ static bool sgi_machine_build_pic_io9(SGIMachineState *s,
         }
         for (function_entry = board->pci_functions; function_entry;
              function_entry = function_entry->next) {
-            unsigned int host_attachment =
-                hosts[board->pci_host_index]->xio_attachment_index;
-            unsigned int node_index = attachments[host_attachment]->node_index;
+            const SGIIO9PciKind *kind =
+                sgi_io9_pci_kind(function_entry->value->kind);
 
-            if (!sgi_machine_build_io9_function(
-                    s, t, board, function_entry->value,
-                    SGI_PIC(s->pic_hosts[board->pci_host_index]),
-                    node_index, rtc_clock, true, errp)) {
-                return false;
+            if (kind && !kind->bridge) {
+                wiring.routes[function_entry->value->pic_input]++;
+            }
+        }
+        /* OHCI companions go last: they register with the EHCI's bus. */
+        for (pass = 0; pass < 2; pass++) {
+            for (function_entry = board->pci_functions; function_entry;
+                 function_entry = function_entry->next) {
+                unsigned int host_attachment =
+                    hosts[board->pci_host_index]->xio_attachment_index;
+                unsigned int node_index =
+                    attachments[host_attachment]->node_index;
+
+                if ((function_entry->value->kind ==
+                     SGI_MODEL_PCI_FUNCTION_KIND_NEC_OHCI) != (pass == 1)) {
+                    continue;
+                }
+                if (!sgi_machine_build_io9_function(
+                        s, t, board, function_entry->value,
+                        SGI_PIC(s->pic_hosts[board->pci_host_index]),
+                        node_index, rtc_clock, &wiring, errp)) {
+                    return false;
+                }
             }
         }
     }
@@ -9550,20 +9706,39 @@ static bool sgi_machine_preflight_io_descriptors(
                          function->has_intx_pin || function->has_pic_input ||
                          function->has_behind || function->has_head_pin :
                          !function->has_intx_pin || !function->has_pic_input ||
-                         function->intx_pin != SGI_MODEL_PCI_INTX_PIN_INTA ||
-                         function->pic_input >= 8 ||
                          function->has_behind != function->has_head_pin) ||
                         (function->has_behind ?
                          function->pci_device > 15 ||
                          !sgi_io9_bridge_of(board, function) ||
                          function->head_pin != sgi_io9_head_pin(function) ||
                          (function->head_pin != SGI_MODEL_PCI_INTX_PIN_INTA &&
-                          function->head_pin != SGI_MODEL_PCI_INTX_PIN_INTC) ||
-                         function->pic_input != function->behind - 1 :
+                          function->head_pin != SGI_MODEL_PCI_INTX_PIN_INTC) :
                          function->pci_device < 1 ||
                          function->pci_device > 4)) {
                         error_setg(errp, "topology '%s' IO9 board '%s' has "
                                    "incomplete PCI position or route",
+                                   t->name, board->id);
+                        return false;
+                    }
+                    if (!kind->bridge && !sgi_io9_pin_ok(function)) {
+                        error_setg(errp, "topology '%s' IO9 board '%s' has a "
+                                   "PCI function on a pin its part does not "
+                                   "raise", t->name, board->id);
+                        return false;
+                    }
+                    if (function->kind ==
+                            SGI_MODEL_PCI_FUNCTION_KIND_NEC_OHCI &&
+                        !sgi_io9_ehci_of(board, function)) {
+                        error_setg(errp, "topology '%s' IO9 board '%s' has "
+                                   "an nec-ohci with no nec-ehci at its "
+                                   "device", t->name, board->id);
+                        return false;
+                    }
+                    if (!kind->bridge &&
+                        function->pic_input != sgi_io9_route_input(function)) {
+                        error_setg(errp, "topology '%s' IO9 board '%s' has a "
+                                   "PCI function whose interrupt input "
+                                   "disagrees with the route rule",
                                    t->name, board->id);
                         return false;
                     }
@@ -9610,11 +9785,16 @@ static bool sgi_machine_preflight_io_descriptors(
                     if (duplicate ||
                         (!function->has_behind &&
                          owned_devfns[(host_index * 2 + board->pci_head) *
-                                      256 + devfn]) ||
-                        (!kind->bridge && owned_routes[route_index])) {
+                                      256 + devfn])) {
                         error_setg(errp, "topology '%s' IO9 board '%s' has "
-                                   "a duplicate PCI position or interrupt "
-                                   "route", t->name, board->id);
+                                   "a duplicate PCI position", t->name,
+                                   board->id);
+                        return false;
+                    }
+                    if (!kind->bridge && owned_routes[route_index]) {
+                        error_setg(errp, "topology '%s' IO9 board '%s' has "
+                                   "a duplicate interrupt route", t->name,
+                                   board->id);
                         return false;
                     }
                     if (!function->has_behind) {

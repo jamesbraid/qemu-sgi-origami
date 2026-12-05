@@ -32,7 +32,8 @@ MACHINES = ROOT / "hw/mips/sgi/models"
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from sgi_model.model_compile import (
-    CompileError, _mode_bits, _processor, compile_model, index_graph,
+    CompileError, _enclosure_pic_functions, _io9_pic_input, _mode_bits,
+    _processor, compile_model, index_graph,
 )
 from sgi_model.model_emit import _io_board as _emit_io_board
 from sgi_model.model_emit import _ip53_console_records
@@ -1360,10 +1361,155 @@ class PicIo9DescriptorTests(unittest.TestCase):
         model = self.io9_with_isp12160()
         route = next(item for item in model["connections"]
                      if item["component"] == "fixture-isp12160")
-        route["pic_input"] = 3
+        # INTA of device 4 is the BCM5701's route.
+        route.update({"pci_device": 4, "pci_function": 1, "pic_input": 3})
 
-        with self.assertRaisesRegex(CompileError, "multiple PCI functions route"):
+        with self.assertRaisesRegex(
+                CompileError, "multiple PCI functions route INTA of device 4"):
             compile_model(model)
+
+    def test_io9_pic_input_rule_covers_every_pin(self):
+        for device in range(1, 5):
+            for pin, offset in (("inta", 0), ("intb", 4),
+                                ("intc", 0), ("intd", 4)):
+                with self.subTest(device=device, pin=pin):
+                    self.assertEqual(_io9_pic_input(device, pin),
+                                     (device - 1 + offset) & 7)
+
+    def io9_with_usb_card(self):
+        """Device 2 as the USB card has it: OHCI 0 on INTA and the EHCI on
+        INTC share input 1, OHCI 1 on INTB takes input 5."""
+        model = self.io9_with_ioc4_and_bcm5701()
+        for name, kind, revision, function, pin, pic_input in (
+                ("ohci0", "nec-ohci", 0x43, 0, "inta", 1),
+                ("ohci1", "nec-ohci", 0x43, 1, "intb", 5),
+                ("ehci", "nec-ehci", 0x04, 2, "intc", 1)):
+            model["components"].append({
+                "id": f"fixture-{name}", "name": f"Synthetic {kind}",
+                "kind": "subfunction", "hardware_kind": kind,
+                "parent": "fixture-io9", "provenance": "derived",
+                "identity": {"pci_revision": revision}})
+            model["connections"].append({
+                "component": f"fixture-{name}",
+                "bus": "fixture-pic-pci0", "role": "endpoint",
+                "pci_device": 2, "pci_function": function,
+                "intx_pin": pin, "pic_input": pic_input,
+                "provenance": "derived"})
+        return model
+
+    def usb_route(self, model, name):
+        return next(item for item in model["connections"]
+                    if item["component"] == f"fixture-{name}")
+
+    def test_io9_distinct_routes_may_share_an_input(self):
+        entry = compile_model(self.io9_with_usb_card())
+        board = next(item for item in entry["io_boards"]
+                     if item["id"] == "fixture-io9")
+        device_two = {(item["pci_function"], item["intx_pin"]):
+                      item["pic_input"] for item in board["pci"]
+                      if item["pci_device"] == 2}
+
+        self.assertEqual(device_two, {(0, "inta"): 1, (1, "intb"): 5,
+                                      (2, "intc"): 1})
+
+    def test_io9_refuses_an_authored_input_off_the_rule(self):
+        for name, pin, wrong in (("ohci0", "inta", 5), ("ehci", "intc", 5),
+                                 ("ohci1", "intb", 1)):
+            with self.subTest(pin=pin):
+                model = self.io9_with_usb_card()
+                self.usb_route(model, name)["pic_input"] = wrong
+
+                with self.assertRaisesRegex(
+                        CompileError, f"PIC input {wrong} for {pin.upper()} "
+                        "at device 2 disagrees with the rule's input"):
+                    compile_model(model)
+
+    def test_io9_refuses_two_functions_on_one_device_and_pin(self):
+        model = self.io9_with_usb_card()
+        model["components"].append(
+            {"id": "fixture-isp12160-b", "name": "Synthetic ISP12160",
+             "kind": "storage-hba", "hardware_kind": "isp12160",
+             "parent": "fixture-io9", "provenance": "derived",
+             "identity": {"pci_revision": 0x06}})
+        model["connections"].append(
+            {"component": "fixture-isp12160-b", "bus": "fixture-pic-pci0",
+             "role": "endpoint", "pci_device": 2, "pci_function": 3,
+             "intx_pin": "inta", "pic_input": 1, "provenance": "derived"})
+
+        with self.assertRaisesRegex(
+                CompileError, "multiple PCI functions route INTA of device 2"):
+            compile_model(model)
+
+    def test_io9_refuses_a_pin_the_part_does_not_raise(self):
+        # INTA for the IO9's own parts; the chip fixes the NEC pins.
+        for name, pin, message in (
+                ("ioc4", "intb", "ioc4 at function 2, which raises INTA"),
+                ("bcm5701", "intd", "bcm5701 at function 0, which raises "
+                 "INTA"),
+                ("ohci0", "intb", "nec-ohci at function 0, which raises "
+                 "INTA"),
+                ("ohci1", "inta", "nec-ohci at function 1, which raises "
+                 "INTB"),
+                ("ehci", "inta", "nec-ehci at function 2, which raises "
+                 "INTC")):
+            with self.subTest(name=name, pin=pin):
+                model = self.io9_with_usb_card()
+                self.usb_route(model, name)["intx_pin"] = pin
+
+                with self.assertRaisesRegex(CompileError, message):
+                    compile_model(model)
+
+    def test_io9_refuses_a_third_ohci_function(self):
+        model = self.io9_with_usb_card()
+        self.usb_route(model, "ohci1")["pci_function"] = 3
+
+        with self.assertRaisesRegex(
+                CompileError, "nec-ohci at function 3, which raises no pin"):
+            compile_model(model)
+
+    def test_io9_refuses_an_ohci_without_an_ehci_at_its_device(self):
+        model = self.io9_with_usb_card()
+        model["connections"] = [
+            item for item in model["connections"]
+            if item["component"] != "fixture-ehci"]
+        model["components"] = [
+            item for item in model["components"]
+            if item["id"] != "fixture-ehci"]
+
+        with self.assertRaisesRegex(
+                CompileError, "nec-ohci at device 2 has no nec-ehci there"):
+            compile_model(model)
+
+        # An EHCI at another device is not its companion's controller.
+        model = self.io9_with_usb_card()
+        self.usb_route(model, "ehci").update({"pci_device": 3,
+                                              "pic_input": 2})
+        with self.assertRaisesRegex(
+                CompileError, "nec-ohci at device 2 has no nec-ehci there"):
+            compile_model(model)
+
+    def test_pic_board_refuses_the_nec_usb_functions(self):
+        board = {"id": "fixture-pic-board", "kind": "board"}
+        for kind, revision, function, pin in (
+                ("nec-ohci", 0x43, 0, "inta"), ("nec-ehci", 0x04, 2, "intc")):
+            with self.subTest(kind=kind):
+                components = {
+                    "fixture-pic-board": board,
+                    "fixture-usb": {
+                        "id": "fixture-usb", "kind": "subfunction",
+                        "hardware_kind": kind, "parent": "fixture-pic-board",
+                        "identity": {"pci_revision": revision}}}
+                model = {
+                    "buses": [{"id": "pci", "kind": "pci"}],
+                    "connections": [{
+                        "component": "fixture-usb", "bus": "pci",
+                        "role": "endpoint", "pci_device": 2,
+                        "pci_function": function, "intx_pin": pin,
+                        "pic_input": 1}]}
+
+                with self.assertRaisesRegex(CompileError,
+                                            "takes no NEC USB function"):
+                    _enclosure_pic_functions(model, components, board)
 
     def io9_with_audio_behind_bridge(self):
         model = self.io9_with_isp12160()
@@ -1409,26 +1555,26 @@ class PicIo9DescriptorTests(unittest.TestCase):
         model = self.io9_with_audio_behind_bridge()
         audio = next(item for item in model["connections"]
                      if item["component"] == "fixture-audio")
-        audio.update({"pci_device": 3, "intx_pin": "intb"})
+        audio.update({"pci_device": 4})
 
         function = self.audio_functions(model)["ice1724"]
-        # INTB of device 3 is INTA at the head: input 3 - 1.
+        # INTA of device 4 is INTA at the head: input 3 - 1.
         self.assertEqual(function["head_pin"], "inta")
         self.assertEqual(function["pic_input"], 2)
-        # INTA of device 3 is INTD at the head, which no source maps.
-        audio["intx_pin"] = "inta"
-        with self.assertRaisesRegex(CompileError, "no PIC input rule for INTD"):
-            compile_model(model)
 
     def test_io9_behind_refuses_a_head_pin_without_a_pic_rule(self):
-        model = self.io9_with_audio_behind_bridge()
-        audio = next(item for item in model["connections"]
-                     if item["component"] == "fixture-audio")
-        # INTA of secondary device 1 is INTB at the head.
-        audio.update({"pci_device": 1, "intx_pin": "inta"})
+        # INTA of secondary device 3 is INTD at the head, of device 1 INTB.
+        for device, head_pin in ((3, "INTD"), (1, "INTB")):
+            with self.subTest(head_pin=head_pin):
+                model = self.io9_with_audio_behind_bridge()
+                audio = next(item for item in model["connections"]
+                             if item["component"] == "fixture-audio")
+                audio["pci_device"] = device
 
-        with self.assertRaisesRegex(CompileError, "no PIC input rule for INTB"):
-            compile_model(model)
+                with self.assertRaisesRegex(
+                        CompileError, f"no PIC input rule for {head_pin} "
+                        "behind device 3"):
+                    compile_model(model)
 
     def test_io9_behind_takes_secondary_devices_0_to_15(self):
         for device, accepted in ((14, True), (16, False)):
@@ -1900,7 +2046,7 @@ class PicIo9DescriptorTests(unittest.TestCase):
              "provenance": "derived"},
             {"component": "fixture-ioc4-second", "bus": "fixture-pic-pci1",
              "role": "endpoint", "pci_device": 1, "pci_function": 0,
-             "intx_pin": "inta", "pic_input": 1,
+             "intx_pin": "inta", "pic_input": 0,
              "provenance": "derived"},
         ])
         model["links"][0]["target"] = "fixture-ioc4-second"
@@ -1952,11 +2098,11 @@ class PicIo9DescriptorTests(unittest.TestCase):
         model["connections"].extend([
             {"component": "fixture-bcm5701", "bus": "fixture-pic-pci0",
              "role": "endpoint", "pci_device": 4,
-             "intx_pin": "intd", "pic_input": 7,
+             "intx_pin": "inta", "pic_input": 3,
              "provenance": "derived"},
             {"component": "fixture-ioc4", "bus": "fixture-pic-pci0",
              "role": "endpoint", "pci_device": 1, "pci_function": 2,
-             "intx_pin": "inta", "pic_input": 3,
+             "intx_pin": "inta", "pic_input": 0,
              "provenance": "derived"},
         ])
 
@@ -1969,11 +2115,11 @@ class PicIo9DescriptorTests(unittest.TestCase):
         self.assertEqual(board["pci"], [
             {"kind": "ioc4", "revision": 0x53,
              "pci_device": 1, "pci_function": 2,
-             "intx_pin": "inta", "pic_input": 3,
+             "intx_pin": "inta", "pic_input": 0,
              "clock_hz": 33333333},
             {"kind": "bcm5701", "revision": 0,
              "pci_device": 4, "pci_function": 0,
-             "intx_pin": "intd", "pic_input": 7},
+             "intx_pin": "inta", "pic_input": 3},
         ])
         exported = json.loads(render_catalogue_json([model]))[
             "topologies"][0]
@@ -1982,11 +2128,11 @@ class PicIo9DescriptorTests(unittest.TestCase):
         self.assertEqual(output_board["pci-functions"], [
             {"kind": "ioc4", "revision": 0x53,
              "pci-device": 1, "pci-function": 2,
-             "intx-pin": "inta", "pic-input": 3,
+             "intx-pin": "inta", "pic-input": 0,
              "clock-hz": 33333333},
             {"kind": "bcm5701", "revision": 0,
              "pci-device": 4, "pci-function": 0,
-             "intx-pin": "intd", "pic-input": 7},
+             "intx-pin": "inta", "pic-input": 3},
         ])
 
     def test_io9_rejects_device_zero_duplicate_devfn_and_bad_routes(self):
@@ -2067,7 +2213,7 @@ class PicIo9DescriptorTests(unittest.TestCase):
         with self.assertRaisesRegex(CompileError, "unsupported ioc4 revision"):
             compile_model(model)
 
-    def test_io9_rejects_clock_values_and_shared_pic_inputs(self):
+    def test_io9_rejects_clock_values_and_an_input_off_the_rule(self):
         for clock_hz in (0, 1, 4294967296):
             with self.subTest(clock_hz=clock_hz):
                 model = self.io9_with_ioc4_and_bcm5701()
@@ -2079,8 +2225,8 @@ class PicIo9DescriptorTests(unittest.TestCase):
 
         model = self.io9_with_ioc4_and_bcm5701()
         next(item for item in model["connections"]
-             if item["component"] == "fixture-bcm5701")["pic_input"] = 3
-        with self.assertRaisesRegex(CompileError, "multiple PCI functions"):
+             if item["component"] == "fixture-bcm5701")["pic_input"] = 2
+        with self.assertRaisesRegex(CompileError, "disagrees with the rule"):
             compile_model(model)
 
     def io9_with_ioc4_and_bcm5701(self):
@@ -2107,11 +2253,11 @@ class PicIo9DescriptorTests(unittest.TestCase):
         model["connections"].extend([
             {"component": "fixture-ioc4", "bus": "fixture-pic-pci0",
              "role": "endpoint", "pci_device": 1, "pci_function": 2,
-             "intx_pin": "inta", "pic_input": 3,
+             "intx_pin": "inta", "pic_input": 0,
              "provenance": "derived"},
             {"component": "fixture-bcm5701", "bus": "fixture-pic-pci0",
              "role": "endpoint", "pci_device": 4,
-             "intx_pin": "intd", "pic_input": 7,
+             "intx_pin": "inta", "pic_input": 3,
              "provenance": "derived"},
         ])
         return model
@@ -2127,7 +2273,7 @@ class PicIo9DescriptorTests(unittest.TestCase):
         model["connections"].append({
             "component": "fixture-isp12160", "bus": "fixture-pic-pci0",
             "role": "endpoint", "pci_device": 2, "pci_function": 1,
-            "intx_pin": "intb", "pic_input": 1,
+            "intx_pin": "inta", "pic_input": 1,
             "provenance": "derived",
         })
         return model
@@ -2333,7 +2479,7 @@ class PicIo9DescriptorTests(unittest.TestCase):
              "provenance": "derived"},
             {"component": "fixture-ioc4", "bus": "fixture-pic-pci1",
              "role": "endpoint", "pci_device": 2, "pci_function": 0,
-             "intx_pin": "intb", "pic_input": 1,
+             "intx_pin": "inta", "pic_input": 1,
              "provenance": "derived"},
         ])
         with self.assertRaisesRegex(
@@ -2355,7 +2501,7 @@ class PicIo9DescriptorTests(unittest.TestCase):
         model["connections"].append({
             "component": "fixture-ioc4-second", "bus": "fixture-pic-pci0",
             "role": "endpoint", "pci_device": 2, "pci_function": 0,
-            "intx_pin": "intb", "pic_input": 1,
+            "intx_pin": "inta", "pic_input": 1,
             "provenance": "derived"})
         with self.assertRaisesRegex(CompileError, "multiple IO9 board records"):
             compile_model(model)
