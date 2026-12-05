@@ -193,6 +193,11 @@ SGI manuals, service documents and papers, cited by document number.
 ``007-3968-002``
    *SGI HD I/O Option Board Owner's Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/3000/007-3968-002/pdf/007-3968-002.pdf>`__ SHA-256 ``c5d608ad64b38be7595c918662b40b908c225b4a0c2eb8aebab9db8b4ad8e0f6``. Published; may be quoted.
 
+.. _sgi-ref-007-3968-003:
+
+``007-3968-003``
+   *HD I/O Board Owner's Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/3000/007-3968-003/pdf/007-3968-003.pdf>`__ SHA-256 ``6197d9750b01298c53d22383c9d7fafb1252992fed490ca0bc6a508bc3e9069a``. Published; may be quoted.
+
 .. _sgi-ref-007-4207-002:
 
 ``007-4207-002``

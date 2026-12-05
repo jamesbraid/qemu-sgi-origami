@@ -175,6 +175,7 @@ Graphics
    hardware/1600sw-flat-panel-adapter
    hardware/vice
    hardware/xt-digvid
+   hardware/xt-hdio
    hardware/galileo
    hardware/divo
    hardware/psitech-rad1

@@ -438,6 +438,15 @@ documents:
     obtain:
       url: https://techpubs.jurassic.nl/library/manuals/3000/007-3968-002/pdf/007-3968-002.pdf
       sha256: c5d608ad64b38be7595c918662b40b908c225b4a0c2eb8aebab9db8b4ad8e0f6
+  007-3968-003:
+    title: "HD I/O Board Owner's Guide"
+    publisher: Silicon Graphics
+    kind: manual
+    locator: page
+    rights: published
+    obtain:
+      url: https://techpubs.jurassic.nl/library/manuals/3000/007-3968-003/pdf/007-3968-003.pdf
+      sha256: 6197d9750b01298c53d22383c9d7fafb1252992fed490ca0bc6a508bc3e9069a
   007-4317-001:
     title: "SGI DMediaPro DM2/DM3 Board Owner's Guide"
     publisher: Silicon Graphics
