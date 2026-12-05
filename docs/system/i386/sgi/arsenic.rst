@@ -374,7 +374,7 @@ item says otherwise).
   device on either bus, so every read returns 0 on both lines
   (*approximation*). With a panel selected, the flat-panel bus has the status
   device of :ref:`sgi-visws-arsenic-panel`, and for panel id 5 also its EDID
-  store, and the CRT bus still has none.
+  store and brightness device, and the CRT bus still has none.
 
 What may be approximated
 ========================
@@ -777,14 +777,18 @@ data and stop), so their transfers are one protocol.
        flat-panel status device.
      - chips ``88df3b2a``, ``software/visws/hal-builds/xp-2223.md``
      - *software expectation*, for build 2223 only, not shipped XP
-   * - A second device at ``0x50`` takes a one-byte value in a sub-address of
-       the form ``(channel or 0x24) << 2``, with levels 0 to 63. The panel
-       library reaches it for brightness, the gamma ramp and a sensor, through
-       a raw-transfer request of the display driver. What it controls is not
-       held.
-     - panel library exports ``sgiFP_SetBrightness``, ``sgiFP_GetBrightness``,
-       ``sgiFP_RxSensor``, ``sgiFP_TxSensor``; NT miniport ``0x1348a``
-     - *software expectation* (address and form), *unknown* (meaning)
+   * - A second device at ``0x50`` takes instruction bytes of the form
+       ``(channel or 0x24) << 2`` (read), ``(channel or 0x28) << 2`` (write,
+       then a data byte) and ``(channel or 0xf8) << 2`` (a one-byte
+       transfer), with levels 0 to 63. The panel library reaches it for
+       brightness through a raw-transfer request of the display driver, and
+       reads the byte back without a repeated start. The model is
+       :ref:`below <sgi-visws-arsenic-brightness>`.
+     - panel library ``sgiFP_SetBrightness``, ``sgiFP_GetBrightness``
+       (``getPot`` ``0x600011f4``, ``setPot`` ``0x60001288``); NT miniport
+       ``0x1348a``
+     - *software expectation* (address and form), *unknown* (what the
+       channels dim)
 
 The model implements the status device, and only when the ``x-panel-id``
 property of ``sgi-arsenic`` is set to a panel id from 1 to 7 (the default, 0,
@@ -871,6 +875,65 @@ and ids 1, 2, 6 and 7 name none, so their EDID addresses stay silent
 (*approximation*). The records name no difference between the 320 and the 540
 on this bus: both boards carry the same flat-panel option connector, and the
 SD1100 connector is the 540's alone.
+
+.. _sgi-visws-arsenic-brightness:
+
+The brightness device
+~~~~~~~~~~~~~~~~~~~~~
+
+The command bytes match a Xicor X9221-family dual 64-position potentiometer
+(data sheet FN8163): a slave byte ``0101`` plus four address bits, with no
+read/write bit, and an instruction byte ``I3 I2 I1 I0 0 P0 R1 R0``. That the
+part is an X9221 or a pin-compatible one is *inferred*, from the match alone;
+no board marking is held. The model follows the programs' use of it with panel
+id 5 only:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 50 20
+
+   * - Fact
+     - Model
+     - Rating
+   * - Address
+     - Answers the byte ``0x50`` alone, for a read or a write. ``0x51`` is
+       another address on this part and does not answer.
+     - *software expectation*
+   * - Read a channel
+     - Instruction ``0x94`` (channel 1) or ``0x90`` (channel 0), then the
+       master clocks one byte back with no repeated start. The device sends
+       the wiper and releases the line once the master has acknowledged
+       it, so a stop can follow.
+     - *software expectation*; the single byte is *approximation*
+   * - Write a channel
+     - Instruction ``0xa4`` or ``0xa0`` and one data byte, 0 to ``0x3f``,
+       which becomes the wiper. A larger byte is refused with a
+       not-acknowledge and logged as unimplemented, because the programs
+       never send one and nothing says what the part does.
+     - *software expectation* (use), *unknown* (above ``0x3f``)
+   * - Store a channel
+     - Instruction ``0xe4`` or ``0xe0``, a transfer of the wiper to the
+       channel's data register, taken when the instruction byte is
+       acknowledged (the part takes it at the stop; no program tells the
+       two apart).
+     - *inferred* (meaning), *approximation* (timing)
+   * - Reset
+     - The wiper loads from the data register, which survives a reset but
+       not a restart of QEMU, and is 0 to begin with, so the library's
+       brightness (``0x3f`` minus the wiper) starts at 63. The real
+       register's contents, and whether it survives a power cycle, are
+       *unknown*.
+     - *approximation*
+   * - Any other instruction, such as the O2 kernel's ``0xb0`` and ``0xc0``
+       data-register read and write (member ``crime_i2c.o`` of IRIX 6.3 patch
+       SG0003443, the backlight routine near ``0x2bf8``, read in part), or a
+       second data byte
+     - Not acknowledged and logged as unimplemented.
+     - not modelled
+   * - What the two channels dim
+     - Nothing: the model does not change the picture. Two lamp banks and a
+       coarse and a fine control are both only readings of the records.
+     - *unknown*
 
 Results of runs on the model (not hardware facts, so unrated; ``visws320``,
 PROM 1.1005, console on the display, screendumps). With ``x-panel-id=5`` the
@@ -1124,8 +1187,11 @@ Each item below is an *approximation* or *unknown*, with what would settle it.
        answers, its write path, and the EDIDs of the other panel ids
      - *unknown*, *approximation* for the 1600SW (the page above)
      - A read of a 1600SW's store, or an EDID quoted from one
-   * - DDC on the CRT bus, the brightness device at ``0x50``, and the panel
-       ids other than 3, 4 and 5
+   * - What the brightness device's two channels dim, its reset contents and
+       the instructions the part has beyond the three the library uses
+     - *unknown*, *approximation* for the use the library makes
+     - A 1600SW, or the part's board marking
+   * - DDC on the CRT bus, and the panel ids other than 3, 4 and 5
      - *unknown*, not modelled
      - A flat-panel 320 or 540, or the specification
    * - Cursor, capture block and the 10-bit gamma map

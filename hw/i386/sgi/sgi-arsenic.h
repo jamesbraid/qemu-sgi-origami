@@ -74,7 +74,8 @@ typedef struct SGIArsenicPanel {
     uint32_t id, power;
     uint32_t scl_low, sda_low, dev_low;
     uint32_t phase, bits, shift, read, more;
-    uint32_t dev, nbytes, tx, ptr;
+    uint32_t dev, nbytes, tx, ptr, cmd;
+    uint32_t wcr[2], dr[2];
     uint32_t event;
 } SGIArsenicPanel;
 

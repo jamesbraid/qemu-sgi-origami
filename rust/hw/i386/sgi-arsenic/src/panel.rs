@@ -35,6 +35,15 @@ const IGNORE: u32 = 7;
 const DEV_NONE: u32 = 0;
 const DEV_STATUS: u32 = 1;
 const DEV_EDID: u32 = 2;
+const DEV_POT: u32 = 3;
+
+/// The brightness part's slave byte, with no read or write bit.
+const POT_ADDRESS: u32 = 0x50;
+/// Instruction bits 7:4: read the wiper, write it, copy it to the data register.
+const OP_READ_WCR: u32 = 0x9;
+const OP_WRITE_WCR: u32 = 0xa;
+const OP_XFR_WCR: u32 = 0xe;
+const POT_MAX: u32 = 0x3f;
 
 /// The EDID store is a 256-byte part: block 0 below and a zero second block.
 const EDID_SIZE: u32 = 256;
@@ -129,6 +138,11 @@ pub struct Panel {
     pub tx: u32,
     /// The EDID store's address pointer.
     pub ptr: u32,
+    /// The brightness part's instruction byte, its two wipers and their data
+    /// registers, which a reset keeps.
+    pub cmd: u32,
+    pub wcr: [u32; 2],
+    pub dr: [u32; 2],
     /// The last event not yet taken; not migrated.
     pub event: u32,
 }
@@ -137,12 +151,17 @@ impl Panel {
     pub fn reset(&mut self, id: u32) {
         *self = Panel {
             id: id & 7,
+            wcr: self.dr,
+            dr: self.dr,
             ..Panel::default()
         };
     }
 
     /// The device a whole address byte reaches, or `DEV_NONE`.
     fn select(&self, addr: u32) -> u32 {
+        if addr == POT_ADDRESS && self.id == ID_1600SW {
+            return DEV_POT;
+        }
         match addr >> 1 {
             0x38 => DEV_STATUS,
             0x50 | 0x51 | 0x53 if self.id == ID_1600SW => DEV_EDID,
@@ -233,6 +252,7 @@ impl Panel {
                 if self.dev != DEV_NONE {
                     self.read = self.shift & 1;
                     self.nbytes = 0;
+                    self.cmd = 0;
                     self.dev_low = 1;
                     self.phase = ADDR_ACK;
                     self.event = EV_ACK | self.shift;
@@ -265,7 +285,12 @@ impl Panel {
                 self.dev_low = 0;
                 self.bits = 0;
                 self.shift = 0;
-                self.phase = RECEIVE;
+                if self.read != 0 {
+                    self.phase = SEND;
+                    self.drive_bit();
+                } else {
+                    self.phase = RECEIVE;
+                }
             }
             SEND => {
                 self.bits += 1;
@@ -278,7 +303,7 @@ impl Panel {
                 }
             }
             SEND_ACK => {
-                if self.more != 0 {
+                if self.more != 0 && self.has_more() {
                     self.bits = 0;
                     self.phase = SEND;
                     self.drive_bit();
@@ -302,10 +327,40 @@ impl Panel {
                 self.ptr = byte;
                 true
             }
+            DEV_POT => self.pot_receive(byte),
             _ => false,
         };
         self.event = (if ok { EV_WRITE } else { EV_UNIMP }) | byte;
         ok
+    }
+
+    /// The brightness part: an instruction, then for a write one data byte.
+    fn pot_receive(&mut self, byte: u32) -> bool {
+        let pot = ((byte >> 2) & 1) as usize;
+        if self.nbytes == 0 {
+            // Bit 3 and the register select (bits 1:0) are 0 in every use.
+            if byte & 0x0b != 0 {
+                return false;
+            }
+            match byte >> 4 {
+                OP_READ_WCR => self.read = 1,
+                OP_WRITE_WCR => {}
+                OP_XFR_WCR => self.dr[pot] = self.wcr[pot],
+                _ => return false,
+            }
+            self.cmd = byte;
+            return true;
+        }
+        if self.nbytes == 1 && self.cmd >> 4 == OP_WRITE_WCR && byte <= POT_MAX {
+            self.wcr[((self.cmd >> 2) & 1) as usize] = byte;
+            return true;
+        }
+        false
+    }
+
+    /// Whether the device has a byte after the one just acknowledged.
+    fn has_more(&self) -> bool {
+        self.dev != DEV_POT
     }
 
     /// The next byte the selected device sends.
@@ -316,6 +371,7 @@ impl Panel {
                 self.ptr = (self.ptr + 1) % EDID_SIZE;
                 u32::from(EDID_1600SW.get(at).copied().unwrap_or(0))
             }
+            DEV_POT => self.wcr[((self.cmd >> 2) & 1) as usize],
             _ => self.status(),
         }
     }
@@ -495,7 +551,7 @@ mod tests {
     #[test]
     fn other_addresses_get_no_acknowledge_and_nothing_after_is_taken() {
         let mut m = Master::new(5);
-        for addr in [0x50, 0x72, 0xa4, 0x30] {
+        for addr in [0x51, 0x72, 0xa4, 0x30] {
             m.start();
             assert!(!m.write_byte(addr), "{addr:#x}");
             m.write_byte(POWER);
@@ -518,6 +574,104 @@ mod tests {
             .collect();
         m.stop();
         Some(bytes)
+    }
+
+    /// The library's write of a wiper.
+    fn pot_write(m: &mut Master, channel: u32, level: u32) -> bool {
+        m.start();
+        let ok = m.write_byte(0x50) && m.write_byte((channel | 0x28) << 2) && m.write_byte(level);
+        m.stop();
+        ok
+    }
+
+    /// The library's second, one-byte write that stores it.
+    fn pot_store(m: &mut Master, channel: u32) -> bool {
+        m.start();
+        let ok = m.write_byte(0x50) && m.write_byte(((channel | 0xf8) << 2) & 0xff);
+        m.stop();
+        ok
+    }
+
+    fn pot_set(m: &mut Master, channel: u32, level: u32) -> bool {
+        pot_write(m, channel, level) && pot_store(m, channel)
+    }
+
+    /// The library's read: no repeated start, the byte acknowledged.
+    fn pot_get(m: &mut Master, channel: u32) -> Option<u32> {
+        m.start();
+        if !(m.write_byte(0x50) && m.write_byte((channel | 0x24) << 2)) {
+            m.stop();
+            return None;
+        }
+        let v = m.read_byte(true);
+        m.stop();
+        Some(v)
+    }
+
+    #[test]
+    fn the_two_wipers_are_written_and_read_back_separately() {
+        let mut m = Master::new(5);
+        assert!(pot_set(&mut m, 1, 0x2a));
+        assert!(pot_set(&mut m, 0, 0x15));
+        assert_eq!(pot_get(&mut m, 1), Some(0x2a));
+        assert_eq!(pot_get(&mut m, 0), Some(0x15));
+        // The line is free for the next transfer after the acknowledged byte.
+        assert_eq!(m.status_read(), Some(0xa0));
+    }
+
+    #[test]
+    fn a_reset_loads_the_wipers_from_what_was_stored() {
+        let mut m = Master::new(5);
+        assert_eq!(pot_get(&mut m, 1), Some(0));
+        assert!(pot_set(&mut m, 1, 0x20));
+        assert!(pot_set(&mut m, 0, 0x11));
+        assert!(pot_write(&mut m, 1, 0x33));
+        assert_eq!(pot_get(&mut m, 1), Some(0x33));
+        m.p.reset(5);
+        m.reg = 0;
+        assert_eq!(pot_get(&mut m, 1), Some(0x20));
+        assert_eq!(pot_get(&mut m, 0), Some(0x11));
+    }
+
+    #[test]
+    fn what_the_part_has_beyond_the_librarys_use_is_refused_and_logged() {
+        let mut m = Master::new(5);
+        // The O2 kernel's data-register read and write, a register select
+        // and a bit 3 instruction; then a level above 0x3f and extra bytes.
+        for ins in [0xb0, 0xc0, 0x91, 0x98, 0x00] {
+            m.start();
+            assert!(m.write_byte(0x50));
+            assert!(!m.write_byte(ins), "{ins:#x}");
+            assert_eq!(m.p.take_event(), EV_UNIMP | ins);
+            m.stop();
+        }
+        m.start();
+        assert!(m.write_byte(0x50) && m.write_byte(0xa0));
+        assert!(!m.write_byte(0x40));
+        m.stop();
+        m.start();
+        assert!(m.write_byte(0x50) && m.write_byte(0xa0) && m.write_byte(0x3f));
+        assert!(!m.write_byte(0x01));
+        m.stop();
+        m.start();
+        assert!(m.write_byte(0x50) && m.write_byte(0xe0));
+        assert!(!m.write_byte(0x01));
+        m.stop();
+        assert_eq!(pot_get(&mut m, 0), Some(0x3f));
+    }
+
+    #[test]
+    fn only_the_1600sw_has_the_part_and_only_at_0x50() {
+        let mut m = Master::new(5);
+        m.start();
+        assert!(!m.write_byte(0x51));
+        m.stop();
+        for id in [1, 3, 4, 6, 7] {
+            let mut m = Master::new(id);
+            m.start();
+            assert!(!m.write_byte(0x50), "{id}");
+            m.stop();
+        }
     }
 
     #[test]
