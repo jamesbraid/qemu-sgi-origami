@@ -1484,8 +1484,10 @@ Tile-parallel drawing
 
 ``x-render-threads`` is the number of host threads that draw the 3D triangles of
 a node, from ``0`` to ``8``. The default ``0`` draws on the thread that walks or
-renders; a machine with ``x-gpu`` ``on`` or ``gpu`` draws triangles on that back
-end and never on the pool. The engine hands each triangle to the pool with the
+renders. ``x-gpu=on`` only moves the engine to a thread of its own, so the pool
+works there as it does under ``off``. ``x-gpu=gpu`` draws triangles on the GPU
+back end and never on the pool, and ``x-render-threads`` has no effect there.
+The engine hands each triangle to the pool with the
 box of pixels it can reach, and a tile of 64 by 64 pixels has one owner, which
 draws the triangles that reach it in the order the packets gave them. Every
 pixel then sees the writes the one-thread engine would give it, in the same
