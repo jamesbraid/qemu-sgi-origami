@@ -2151,6 +2151,9 @@ that came back to its start with no register changed, as the interpreter
 does for a core waiting on its peripherals.
 ``dsp56300-loop-end-behind.patch`` stops a DO loop's end from splitting
 code that the loop calls past that end into one-instruction blocks.
+``dsp56300-join-cached-block.patch`` ends a block entered part way through
+compiled code, as at an interrupt's return, where the next compiled block
+starts, rather than compiling that code and the blocks after it again.
 ``dsp56300-callback-exit.patch`` ends a compiled block after any
 instruction whose memory callback raised an interrupt, not only after
 MOVEP, and after an inline REP or the last pass of an inline DO loop
