@@ -685,6 +685,9 @@ sgi_qtests = \
   (config_all_devices.has_key('CONFIG_SGI_TEST_FIXTURES') and
    config_all_devices.has_key('CONFIG_MEMORY_TRANSACTION_TEST') ?
     ['sgi-heart-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_SGI_DISPLAY') and
+   config_all_devices.has_key('CONFIG_MEMORY_TRANSACTION_TEST') ?
+    ['sgi-ram-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') ?
     ['sgi-heart-cpu-test', 'r10000-identity-test', 'ics1890-test',
      'octane-timer-test', 'octane-restart-le-test'] : []) + \

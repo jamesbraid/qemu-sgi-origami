@@ -40,9 +40,12 @@ system_ss.add(when: 'CONFIG_SGI_DISPLAY',
                              'sgi/render-resource.c',
                              'sgi/render-shadow.c',
                              'sgi/scanout.c', 'sgi/scanout-test-tap.c',
+                             'sgi/sgi-ram.c',
                              'sgi/video-file.c',
                              'sgi/video-port.c', 'sgi/video-source.c',
                              'sgi/video-timing.c', 'sgi/x-gc.c'))
+system_ss.add(when: ['CONFIG_SGI_DISPLAY', 'CONFIG_MEMORY_TRANSACTION_TEST'],
+              if_true: files('../../tests/qtest/sgi-ram-fixture.c'))
 subdir('sgi')
 # The board engines' shared host interface, which is Rust.
 system_ss.add(when: ['CONFIG_SGI_DISPLAY', sgi_gpu_dep],
