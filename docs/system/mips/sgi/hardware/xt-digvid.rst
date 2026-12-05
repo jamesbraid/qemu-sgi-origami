@@ -1646,9 +1646,8 @@ shows wrongly; ``x-packing=444_8`` reads them as RGB. For that run the
 RGB to 4:2:2 conversion is the model's choice for its console and sink, not
 the board's converter.
 
-A Flame run's 720 by 486 ``444_8`` output (*observed* in the model, not on
-hardware; the Flame release and the program's request were not traced, so
-no source entry backs it) programs the first start address as the last-but-one line, 484 rows
+A model run of Flame (*software expectation*, :src:`flame-9.5.1`) showed a
+720 by 486 ``444_8`` output that programs the first start address as the last-but-one line, 484 rows
 of 2,160 bytes in, the second as the last line, one row on, a 243-line field
 and a 540-word line size, with the buffer mapped from offset 0. That reads as a
 bottom-up frame, as SGI images are. When the first start is the frame's
@@ -1659,6 +1658,60 @@ Which field is first in time, and whether the board reads each field upward
 by two lines or the frame as a flip, are *unknown*; the flip is an
 *approximation* that gives an upright picture.
 
+A model run of a Flame 9.5.1 Output Clip of a 20-frame 720 by 486 clip with
+``x-packing=444_8`` programmed the same two starts, ``0xff3c0`` and
+``0xffc30``, and reached the sink. Ten of the sink's distinct pictures carry
+the clip's frame code, in runs of 3, 6 and 1 consecutive codes, and each
+equals its source frame exactly under the RGB to 4:2:2 conversion above.
+Flame then ended the output with "too many frames dropped". The other 153
+distinct sink pictures carry no frame code and match no source frame; what
+they are is *unknown*. The comparison uses the model's own conversion, so it shows that the model's
+output and input paths agree with each other, and nothing about the board.
+Flame's input path programs the same two starts (*software expectation*,
+:src:`flame-9.5.1`, seen in a model run), so its capture buffer is bottom-up
+too. The model stores an input frame from such a buffer from offset 0 with
+its first line last, as it reads one on output.
+
+The module loads a different unpacker (output) and packer (input) FPGA image
+for each packing (*software expectation*, :src:`dm2-library-1.1.3`, seen in
+model runs of ``dv_memtovid`` and ``dv_vidtomem``, and
+:src:`dm2-video-io-flame-9.5.1` for Flame's own load), and the model's
+FPGA load discards the bytes (:ref:`sgi-xt-digvid-fpga-names`). That the
+board's behaviour follows the image is *inferred*, not shown. A model
+identifying the packing from the image the guest sends would be an
+*approximation*; none does. The table is a model-side measurement: a running
+FNV-1a digest over the 32-bit words written to the data port, taken with
+instrumentation that is not in the tree, so a reader cannot reproduce a digest
+from it. A digest identifies one configuration image and nothing else. It told
+four unpacker and four packer images apart in model runs. The table pairs each
+digest with a packing by the order of the runs, because no trace line names the
+packing. Only ``444_8`` was asked for again, and it gave the same pair each
+time, including the pair Flame's first open loads:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Packing the program asked for
+     - Unpacker digest
+     - Packer digest
+   * - ``444_8`` (RGB, 8-bit, the library's default)
+     - ``37b25d91a0b10355``
+     - ``150f6d1c622df70e``
+   * - 4:2:2 8-bit (``DM_PACKING_8``)
+     - ``4bd2edcc88b5e16d``
+     - ``e0da83bafcdddf0c``
+   * - 4:2:2 packed 10-bit (``DM_PACKING_10``)
+     - ``d674cd67fe7cd0a7``
+     - ``9504f0ab5776ab87``
+   * - ``444_10`` (``DM_PACKING_10_10_10_2``)
+     - ``ff6a48d1132535f1``
+     - ``5c0ca8ba974c252e``
+
+The 10-in-16 packings and the component-reversed ones were not asked for, so
+their images are *unknown*, and the digest of an unknown image would leave the
+property as it is. A Flame run sets ``x-packing=444_8`` or ``444_10`` at
+launch.
+
 The model's choices, each an *approximation*: the frame starts at the first
 start address and is that many lines of packed rows, one after another, in
 the order the guest stored them, so an interlaced frame is woven; the second
@@ -1668,7 +1721,8 @@ first in time is *unknown* (:ref:`sgi-xt-digvid-pipes`); rows past the end of
 the mapped run are black. The default packing is ``8``, the 4:2:2 8-bit
 packing the guide calls the most commonly used and the one the runs above
 need; the packing SGI's programs and Flame choose by default is the RGB one
-just described, which a guest must select with ``x-packing=444_8``.
+just described, which a guest must select with ``x-packing=444_8``. A
+bottom-up RGB input buffer is written the same way round (see above).
 
 Flame 9.5.1 sets one whole configuration, closing the open paths, waiting
 and opening them again with a new raster, packing or orientation (*software
@@ -2603,6 +2657,14 @@ The virtual endpoint's behaviour, an *approximation* throughout:
 - A loopback cable gives an input slot a signal from an output jack
   (:ref:`sgi-xt-digvid-loopback`).
 
+A model run of Flame 9.5.1's Input Clip with a 720 by 486 525 file as the
+only input stopped at Process with "input signal is not present or has wrong
+timing" in every attempt but one, whether ``x-vbob-present`` and
+``x-vbob-input-timings`` named the HD slot 0 and the SD slot 2 at launch or
+were changed later with ``qom-set``. What makes the library accept the signal
+is *unknown*. A trace of the module's check, or the library's code for it,
+would settle it.
+
 The real VBOB's reply layouts beyond the bytes the library reads, its lock
 time and its notification rules are *unknown*. The VBOB's own firmware (not
 shipped) would settle them; the flashing protocol is not supported.
@@ -2827,7 +2889,9 @@ an *approximation*; the last column says what would settle it.
        many rows as the mapped run holds (``444_8`` and ``444_10`` converted to
        4:2:2), and
        shown and written to the sink; an input slot's buffer takes a linked
-       source's next frame in the same packing, else keeps its content
+       source's next frame in the same packing (a bottom-up ``444_8`` or ``444_10``
+       buffer, starts on its last two lines, from offset 0 with the first line
+       last), else keeps its content
      - ``x-packing``: no register shows the packing (``444_8`` and
        ``444_10`` converted with BT.601, an approximation; the ``444_10`` word
        layout and its sampling pair); the driver's

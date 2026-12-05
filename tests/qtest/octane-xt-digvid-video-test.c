@@ -1478,6 +1478,79 @@ static void test_source_rgb_444_10(void)
     source_rgb("444_10", 10, SD_W, SD_H);
 }
 
+/*
+ * Flame's RGB capture buffer is bottom-up like its playout: the starts are the
+ * buffer's last two lines, and the frame lands from offset 0 with its first
+ * line last. Each picture row has its own grey, so a flip or a frame cut short
+ * at the start line shows.
+ */
+static void source_rgb_bottom_up(const char *packing, unsigned depth)
+{
+    const unsigned w = SD_W, h = SD_H, bpp = depth == 8 ? 3 : 4;
+    const unsigned pages = (w * h * bpp + 0x3fff) >> 14;
+    const unsigned scale = depth == 8 ? 1 : 4;
+    const size_t row = w * bpp;
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "in.y4m", NULL);
+    g_autofree char *dm2 = g_strdup_printf(",x-packing=%s", packing);
+    g_autofree uint8_t *got = NULL;
+    Frame *f = frame_new(w, h, 8, 0);
+    GString *file = y4m_header(f);
+
+    for (unsigned i = 0; i < w * h; i++) {
+        f->y[i] = 20 + i / w % 200;
+    }
+    for (unsigned i = 0; i < w * h / 2; i++) {
+        f->cb[i] = f->cr[i] = 128;
+    }
+    y4m_frame(file, f);
+    g_assert_true(g_file_set_contents(path, file->str, file->len, NULL));
+    start_source(path, "", dm2, "");
+    wait_queued(1);
+    for (unsigned i = 0; i < pages; i++) {
+        wr(MAP(0x1000000 / 0x4000 + i),
+           MAP_VALID_ENTRY(IN_HOST + i * 0x4000ULL));
+    }
+    wr(RING_RESET_IN, 0);
+    ring_idx[1] = 0;
+    wr(START_IN, (h - 2) * row);
+    wr(GIF(0x4c), (h - 1) * row);
+    capture(false);
+    got = guest_read(IN_HOST, row * h);
+    for (unsigned r = 0; r < h; r++) {
+        int want = channel(255.0 / 219 * (20 + (h - 1 - r) % 200 - 16));
+
+        for (unsigned x = 0; x < w; x++) {
+            for (int k = 0; k < 3; k++) {
+                int v = depth == 8 ? got[r * row + 3 * x + k] :
+                        (ldl_be_p(got + r * row + 4 * x) >> (22 - 10 * k)) &
+                        0x3ff;
+
+                g_assert_cmpint(abs(v - want * (int)scale), <=, 2 * scale);
+            }
+            if (depth == 10) {
+                g_assert_cmpuint(ldl_be_p(got + r * row + 4 * x) & 3, ==,
+                                 0);
+            }
+        }
+    }
+    qtest_quit(qts);
+    g_string_free(file, true);
+    frame_free(f);
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+static void test_source_rgb_bottom_up(void)
+{
+    source_rgb_bottom_up("444_8", 8);
+}
+
+static void test_source_rgb_10_bottom_up(void)
+{
+    source_rgb_bottom_up("444_10", 10);
+}
+
 /* A 1080i source: the RGB word of a 1920 by 1080 frame, 8.3 MB, in the slot. */
 static void test_source_rgb_444_10_1080(void)
 {
@@ -2132,6 +2205,10 @@ int main(int argc, char **argv)
                    test_source_rgb_444_8);
     qtest_add_func("/octane2/xt-digvid-video/source-rgb-444-10",
                    test_source_rgb_444_10);
+    qtest_add_func("/octane2/xt-digvid-video/source-rgb-bottom-up",
+                   test_source_rgb_bottom_up);
+    qtest_add_func("/octane2/xt-digvid-video/source-rgb-10-bottom-up",
+                   test_source_rgb_10_bottom_up);
     qtest_add_func("/octane2/xt-digvid-video/source-rgb-444-10-1080",
                    test_source_rgb_444_10_1080);
     qtest_add_func("/octane2/xt-digvid-video/source-to-sink-lockstep",
