@@ -54,6 +54,9 @@
 #define NASID_SHIFT 38
 #define PEER_NASID 2
 #define PIO_WRITE_STATUS 0x120070200ULL
+#define SLICE_REC 0x110030000ULL
+#define LOCK_STATUS 0x1101d0208ULL
+#define LOCK2_STATUS 0x1101d0188ULL
 #define CAM_WORDS 0x120060100ULL
 #define LB_HOLE 0x110050608ULL
 #define LB_ERROR_SUMMARY 0x110050580ULL
@@ -884,6 +887,40 @@ static void test_rtc_line_needs_the_unimp_log(void)
     if (g_file_get_contents(quiet, &contents, NULL, NULL)) {
         g_assert_null(strstr(contents, "SH_RTC read"));
     }
+}
+
+/* Registers a guest polls in a loop log their approximation once per SHub. */
+static void test_hot_register_lines_log_once(void)
+{
+    QTestState *qts = start_with("-machine x-shub1-test,peer=on");
+
+    for (unsigned i = 0; i < 100; i++) {
+        g_assert_cmphex(qtest_readq(qts, LOCAL + PIO_WRITE_STATUS) & 7, ==, 0);
+        qtest_readq(qts, LOCAL + SLICE_REC);
+        qtest_readq(qts, LOCAL + LOCK_STATUS);
+        qtest_readq(qts, LOCAL + LOCK2_STATUS);
+    }
+    g_assert_cmpuint(unimp_count_of("PIO write status is always idle"), ==, 1);
+    g_assert_cmpuint(unimp_count_of("the slice record is an approximation"),
+                     ==, 1);
+    g_assert_cmpuint(unimp_count_of("a lock read takes the lock"), ==, 1);
+
+    /* The other SHub has its own flags. */
+    for (unsigned i = 0; i < 100; i++) {
+        qtest_readq(qts, PEER_WINDOW(PEER_NASID) + PIO_WRITE_STATUS);
+    }
+    g_assert_cmpuint(unimp_count_of("PIO write status is always idle"), ==, 2);
+
+    /* A reset clears the flags, so each line is logged once more. */
+    qtest_system_reset(qts);
+    qtest_readq(qts, LOCAL + PIO_WRITE_STATUS);
+    qtest_readq(qts, LOCAL + SLICE_REC);
+    qtest_readq(qts, LOCAL + LOCK_STATUS);
+    g_assert_cmpuint(unimp_count_of("PIO write status is always idle"), ==, 3);
+    g_assert_cmpuint(unimp_count_of("the slice record is an approximation"),
+                     ==, 2);
+    g_assert_cmpuint(unimp_count_of("a lock read takes the lock"), ==, 2);
+    qtest_quit(qts);
 }
 
 /* Send a vector request out of NI port @port; true when a reply came. */
@@ -1823,6 +1860,8 @@ int main(int argc, char **argv)
                    test_ii_int_latches_event_bits);
     qtest_add_func("/sgi-shub/lock-word-plain-storage",
                    test_lock_word_is_plain_storage);
+    qtest_add_func("/sgi-shub/hot-register-lines-log-once",
+                   test_hot_register_lines_log_once);
     qtest_add_func("/sgi-shub/rtc-line-needs-unimp",
                    test_rtc_line_needs_the_unimp_log);
     qtest_add_func("/sgi-shub/network/link-status", test_ni_link_status);

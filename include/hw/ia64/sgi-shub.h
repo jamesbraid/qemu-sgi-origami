@@ -133,6 +133,10 @@ struct SGIShubState {
     unsigned origin_slice;
     /* Counters behind the PROM timing log lines. */
     uint32_t rtc_reads;
+    /* Polled registers log their approximation once, not on every read. */
+    bool pio_status_logged;
+    bool slice_rec_logged;
+    bool lock_read_logged;
     bool fw_prev_set;
     bool fw_retry;
     /* NASID to reachable SHub, rebuilt when the generation moves on. */

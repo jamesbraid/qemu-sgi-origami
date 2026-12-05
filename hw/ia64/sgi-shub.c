@@ -1016,8 +1016,11 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
         return MEMTX_OK;
     case K_PIO_WRITE_STATUS:
         /* PIO writes complete synchronously, so the count is always idle. */
-        qemu_log_mask(LOG_UNIMP,
-                      "sgi-shub: PIO write status is always idle\n");
+        if (!s->pio_status_logged) {
+            s->pio_status_logged = true;
+            qemu_log_mask(LOG_UNIMP,
+                          "sgi-shub: PIO write status is always idle\n");
+        }
         *data = SHUB_PIO_WRITE_STATUS_IDLE |
                 s->slot[SHUB_SLOT_PIO_ERR + n].value;
         return MEMTX_OK;
@@ -1030,8 +1033,11 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
         return MEMTX_OK;
     case K_SLICE_REC:
         /* Any value satisfies the PROM; it only becomes a progress code. */
-        qemu_log_mask(LOG_UNIMP,
-                      "sgi-shub: the slice record is an approximation\n");
+        if (!s->slice_rec_logged) {
+            s->slice_rec_logged = true;
+            qemu_log_mask(LOG_UNIMP,
+                          "sgi-shub: the slice record is an approximation\n");
+        }
         *data = 0;
         return MEMTX_OK;
     case K_PI_CREDITS:
@@ -1072,8 +1078,11 @@ static MemTxResult shub_read(void *opaque, hwaddr offset, uint64_t *data,
     case K_LOCK_STATUS:
     case K_LOCK2_STATUS: {
         /* A read takes the lock: it returns the bit and sets it (inferred). */
-        qemu_log_mask(LOG_UNIMP,
-                      "sgi-shub: a lock read takes the lock (approximation)\n");
+        if (!s->lock_read_logged) {
+            s->lock_read_logged = true;
+            qemu_log_mask(LOG_UNIMP, "sgi-shub: a lock read takes the lock "
+                          "(approximation)\n");
+        }
         uint64_t *lock = &s->slot[SHUB_SLOT_LOCK +
                                   (spec->kind == K_LOCK2_STATUS)].value;
 
@@ -1513,6 +1522,9 @@ static void shub_reset_hold(Object *obj, ResetType type)
     s->rtc_base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     s->rtc_base_count = 0;
     s->uart_line = false;
+    s->pio_status_logged = false;
+    s->slice_rec_logged = false;
+    s->lock_read_logged = false;
     memset(s->slot, 0, sizeof(s->slot));
     shub_blind_reset(s);
     /* The board's node identity word, if it gave one. */
