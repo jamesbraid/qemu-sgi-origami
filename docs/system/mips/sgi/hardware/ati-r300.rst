@@ -138,6 +138,17 @@ Properties
 ==========
 
 ``product`` is ``x1`` or ``x2``. ``vram-mib`` sets the frame buffer size.
+
+``agp=on`` gives function 0 an AGP capability (ID 2) at the head of its
+capability list: version 3.0, with status ``0x7d00022b`` (4x and 8x, AGP 3.0
+mode, 64-bit and sideband addressing, 126 requests) and a command register
+that stores the rate, enable, sideband, 64-bit, calibration, request-size and
+queue-depth fields. The capability does nothing: no bridge consults it and no
+AGP transfer is modelled. The Prism's PROM enables its AGP path only when the
+status has bits 3 and 1 set (:ref:`prism-graphics-agp`), a *software
+expectation*. Which bits a real R300 or R350 reports is *unknown*, so the
+values are an *approximation*. It is off by default, which is the Onyx4's
+card.
 ``x-gpu=on`` runs the draws on the host GPU, through the process-wide GPU device
 that every GPU-backed graphics device in the machine shares; that device
 picks the adapter (``SGI_GPU=software`` prefers the software one) and

@@ -61,6 +61,12 @@ DECLARE_INSTANCE_CHECKER(ATIR300State, ATI_R300, TYPE_ATI_R300)
 
 #define R300_SURFACES 8
 
+/* The AGP capability: version 3.0, 8x and 4x, 64-bit, SBA, 126 requests. */
+#define R300_AGP_CAP_SIZE       0x0c
+#define R300_AGP_VERSION_3_0    0x30
+#define R300_AGP_STATUS         0x7d00022b
+#define R300_AGP_COMMAND_WMASK  0xff00ff37
+
 /* A trapped part of BAR 0 and the offset it starts at. */
 typedef struct R300Trap {
     ATIR300State *owner;
@@ -91,6 +97,7 @@ struct ATIR300State {
     char *product;
     uint32_t vram_mib;
     bool gpu_enabled;
+    bool agp;
     SgiGpu *gpu;
     SgiGpuRelease release;
 
@@ -664,6 +671,18 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     pci_set_word(&dev->config[PCI_DEVICE_ID], s->device_id);
     pci_config_set_class(dev->config, PCI_CLASS_DISPLAY_VGA);
     dev->config[PCI_INTERRUPT_PIN] = 1;
+    if (s->agp) {
+        int cap = pci_add_capability(dev, PCI_CAP_ID_AGP, 0,
+                                     R300_AGP_CAP_SIZE, errp);
+
+        if (cap < 0) {
+            return;
+        }
+        dev->config[cap + PCI_AGP_VERSION] = R300_AGP_VERSION_3_0;
+        pci_set_long(dev->config + cap + PCI_AGP_STATUS, R300_AGP_STATUS);
+        pci_set_long(dev->wmask + cap + PCI_AGP_COMMAND,
+                     R300_AGP_COMMAND_WMASK);
+    }
 
     memory_region_init_ram(&s->vram, OBJECT(dev), "ati-r300.vram", bytes,
                            &local_err);
@@ -777,6 +796,13 @@ static void r300_reset_hold(Object *obj, ResetType type)
     Error *err = NULL;
 
     s->io_index = 0;
+    if (s->agp) {
+        PCIDevice *dev = PCI_DEVICE(obj);
+
+        /* The guest-written AGP command goes back to its reset value. */
+        pci_set_long(dev->config + pci_find_capability(dev, PCI_CAP_ID_AGP) +
+                     PCI_AGP_COMMAND, 0);
+    }
     vga_common_reset(&s->vga);
     s->dac_shadow_valid = false;
     if (!s->engine) {
@@ -873,6 +899,7 @@ static const Property r300_properties[] = {
     DEFINE_PROP_STRING("product", ATIR300State, product),
     DEFINE_PROP_UINT32("vram-mib", ATIR300State, vram_mib, 0),
     DEFINE_PROP_BOOL("x-gpu", ATIR300State, gpu_enabled, false),
+    DEFINE_PROP_BOOL("agp", ATIR300State, agp, false),
 };
 
 static void r300_instance_init(Object *obj)
