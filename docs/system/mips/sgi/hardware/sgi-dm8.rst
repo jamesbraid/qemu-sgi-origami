@@ -38,7 +38,7 @@ Placement
    GPIO pins, a configuration EEPROM, PCI subsystem ID ``1412:3630``.
 ``ac97``
    The same controller on its AC'97 link, for boards that carry an AC'97
-   codec, as the Tezro's onboard audio is inferred to. No EEPROM, no
+   codec, as the Tezro's audio card is inferred to. No EEPROM, no
    converter pins, the datasheet's default subsystem pair ``1412:1724``.
    The codec part and the board's own subsystem ID are *unknown*; see the
    approximations below.
@@ -51,7 +51,7 @@ master bit is set. It takes the settings of the bridge's own
 head device, since a requester behind a conventional PCI bridge reaches the
 head as the bridge (QEMU's rule; that the PIC does the same is *inferred*).
 Its ``INTA#`` reaches the head through the bridge's interrupt swizzle.
-The ``tezro-ip53`` topology has it this way as the tower's onboard audio
+The ``tezro-ip53`` topology has it this way as the tower's audio card
 (:ref:`sgi-ti-pci2050-placement`), with no audio backend of its own: the
 machine builder takes no ``-device``, so host samples use QEMU's default
 audio backend.
