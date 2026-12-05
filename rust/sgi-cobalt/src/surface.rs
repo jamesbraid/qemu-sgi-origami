@@ -15,6 +15,9 @@ pub struct Desc {
     tiles_per_row: u32,
     row_bytes: u32,
     tile_bytes: u32,
+    /// Log2 of `row_bytes` and of the rows in a tile: both are powers of two.
+    row_shift: u32,
+    rows_shift: u32,
     /// The buffer is a run of tiles with no tiling inside it.
     flat: bool,
 }
@@ -30,15 +33,15 @@ impl Desc {
         if pages_log4 > 4 {
             return None;
         }
+        let row_shift = if b::tile_width::get(word) != 0 { 9 } else { 7 };
+        let tile_bytes = u32::try_from(PAGE << (2 * pages_log4)).ok()?;
         Some(Desc {
             first_slot: b::offset::get(word),
             tiles_per_row: b::tiles_per_row::get(word),
-            row_bytes: if b::tile_width::get(word) != 0 {
-                512
-            } else {
-                128
-            },
-            tile_bytes: u32::try_from(PAGE << (2 * pages_log4)).ok()?,
+            row_bytes: 1 << row_shift,
+            tile_bytes,
+            row_shift,
+            rows_shift: tile_bytes.trailing_zeros() - row_shift,
             flat: b::page_type::get(word) != 0,
         })
     }
@@ -101,17 +104,16 @@ impl<'a> Surface<'a> {
             let offset = u64::from(y) * FLAT_PITCH + u64::from(x);
             return self.locate_offset(offset);
         }
-        let tx = x / d.row_bytes;
+        let tx = x >> d.row_shift;
         if tx >= d.tiles_per_row {
             return None;
         }
-        let rows_per_tile = d.tile_bytes / d.row_bytes;
         let slot = u64::from(d.first_slot)
-            + u64::from(y / rows_per_tile) * u64::from(d.tiles_per_row)
+            + u64::from(y >> d.rows_shift) * u64::from(d.tiles_per_row)
             + u64::from(tx);
-        let in_row = x % d.row_bytes;
+        let in_row = x & (d.row_bytes - 1);
         let base = self.tile_base(slot)?;
-        let at = u64::from(y % rows_per_tile) * u64::from(d.row_bytes) + u64::from(in_row);
+        let at = u64::from(y & ((1 << d.rows_shift) - 1)) << d.row_shift | u64::from(in_row);
         Some((base + at, u64::from(d.row_bytes - in_row)))
     }
 
@@ -135,8 +137,10 @@ impl<'a> Surface<'a> {
     /// The same for a byte offset into the buffer taken as one flat run.
     pub fn locate_offset(&self, offset: u64) -> Option<(u64, u64)> {
         let tile = u64::from(self.desc.tile_bytes);
-        let base = self.tile_base(u64::from(self.desc.first_slot) + offset / tile)?;
-        Some((base + offset % tile, tile - offset % tile))
+        let shift = tile.trailing_zeros();
+        let base = self.tile_base(u64::from(self.desc.first_slot) + (offset >> shift))?;
+        let within = offset & (tile - 1);
+        Some((base + within, tile - within))
     }
 }
 
@@ -196,5 +200,54 @@ mod tests {
     #[test]
     fn bad_page_size() {
         assert!(Desc::decode(5 << 10).is_none());
+    }
+
+    /// The address of byte `x` of row `y` by division, as `locate` was written first.
+    fn divided(s: &Surface, x: u32, y: u32) -> Option<(u64, u64)> {
+        let d = &s.desc;
+        let tx = x / d.row_bytes;
+        if tx >= d.tiles_per_row {
+            return None;
+        }
+        let rows_per_tile = d.tile_bytes / d.row_bytes;
+        let slot = u64::from(d.first_slot)
+            + u64::from(y / rows_per_tile) * u64::from(d.tiles_per_row)
+            + u64::from(tx);
+        let in_row = x % d.row_bytes;
+        let base = s.tile_base(slot)?;
+        let at = u64::from(y % rows_per_tile) * u64::from(d.row_bytes) + u64::from(in_row);
+        Some((base + at, u64::from(d.row_bytes - in_row)))
+    }
+
+    #[test]
+    fn shifting_locates_what_dividing_does_for_every_tile_shape() {
+        let mut n = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            n ^= n << 13;
+            n ^= n >> 7;
+            n ^= n << 17;
+            n
+        };
+        let tlb: Box<[u64; TLB_ENTRIES]> = Box::new(std::array::from_fn(|i| 0x1000 + i as u64 * 7));
+        for pages_log4 in 0..=4u64 {
+            for wide in 0..=1u64 {
+                for _ in 0..50 {
+                    let word =
+                        (next() % 1024) << 21 | (next() % 64) << 14 | wide << 13 | pages_log4 << 10;
+                    let desc = Desc::decode(word as u32).unwrap();
+                    let s = Surface::new(desc, &tlb, false);
+                    for _ in 0..500 {
+                        let (x, y) = ((next() % 40_000) as u32, (next() % 9000) as u32);
+                        assert_eq!(s.locate(x, y), divided(&s, x, y), "{word:x} {x} {y}");
+                        let offset = next() % (1 << 28);
+                        let tile = u64::from(desc.tile_bytes);
+                        let want = s
+                            .tile_base(u64::from(desc.first_slot) + offset / tile)
+                            .map(|b| (b + offset % tile, tile - offset % tile));
+                        assert_eq!(s.locate_offset(offset), want);
+                    }
+                }
+            }
+        }
     }
 }
