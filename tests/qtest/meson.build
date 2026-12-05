@@ -70,6 +70,7 @@ slow_qtests = {
   'display-shm-machine-test': 170,
   'octane-pci-boards-test': 130,
   'octane-restart-le-test': 120,
+  'octane-smp-test': 120,
   'r10000-identity-test': 160,
   'sgi-display-shm-test': 150,
   'sgi-machine-init-test': 130,
@@ -693,7 +694,8 @@ sgi_qtests = \
     ['sgi-ram-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') ?
     ['sgi-heart-cpu-test', 'r10000-identity-test', 'ics1890-test',
-     'octane-timer-test', 'octane-restart-le-test'] : []) + \
+     'octane-timer-test', 'octane-restart-le-test',
+     'octane-smp-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_OCTANE') and
    config_all_devices.has_key('CONFIG_MEMORY_TRANSACTION_TEST') ?
     ['octane-test', 'octane-pci-boards-test',

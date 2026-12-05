@@ -3601,6 +3601,254 @@
         }
       ],
       "cpus-per-node": [
+        2
+      ],
+      "default-cpu-model": "R10000",
+      "default-topology": "octane",
+      "devices": {
+        "audio": {
+          "device": "sgi-rad1-octane",
+          "input": true,
+          "output": true
+        },
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        2
+      ],
+      "display-name": "Octane serial profile",
+      "hostid-source": "address",
+      "id": "octane.2",
+      "init-inputs": [
+        {
+          "kind": "ip30-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [
+        "disk-image",
+        "netboot"
+      ],
+      "machine-options": "octane,topology=octane,nodes=1",
+      "memory-per-node-mib": {
+        "accepted": [
+          64,
+          128,
+          192,
+          256,
+          320,
+          384,
+          448,
+          512,
+          576,
+          640,
+          704,
+          768,
+          832,
+          896,
+          960,
+          1024,
+          1088,
+          1152,
+          1216,
+          1280,
+          1344,
+          1408,
+          1536,
+          1600,
+          1664,
+          1792,
+          2048
+        ],
+        "default": 128
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "ioc3-ethernet",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "ef0",
+          "kind": "ioc3-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "sgi-ioc3-eth",
+          "required": false
+        }
+      ],
+      "nodes": 1,
+      "processor": {
+        "cache-mib": 1,
+        "clock-hz": 195000000,
+        "id": "cpu0",
+        "part": "R10000"
+      },
+      "product": "octane",
+      "prom-dialogue": "none",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "targets": [
+            1,
+            2,
+            3
+          ],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.1",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "ioc3_a",
+          "kind": "console",
+          "name": "ioc3-a",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "ioc3_b",
+          "kind": "second-port",
+          "name": "ioc3-b",
+          "node": 0,
+          "serial": 1
+        },
+        {
+          "chardev": "ioc3_a_record",
+          "kind": "record",
+          "name": "ioc3-a-record",
+          "node": 0,
+          "serial": 2
+        },
+        {
+          "chardev": "ioc3_b_record",
+          "kind": "record",
+          "name": "ioc3-b-record",
+          "node": 0,
+          "serial": 3
+        }
+      ],
+      "setting-groups": [],
+      "settings": [
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "flash-select",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "flash-strap",
+          "required": false
+        },
+        {
+          "default": "0x927",
+          "default-provenance": "inferred",
+          "name": "prid",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
+        }
+      ],
+      "smp": 2,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 1048576
+        },
+        {
+          "initial": "zero",
+          "name": "nvram0",
+          "read-only": false,
+          "size": 512
+        },
+        {
+          "initial": "zero",
+          "name": "nvram0-clock",
+          "read-only": false,
+          "size": 24
+        }
+      ],
+      "supported-guests": [
+        "irix"
+      ],
+      "target": "mips64",
+      "topology": "octane"
+    },
+    {
+      "clock": {
+        "default-rtc": "host",
+        "icount-off": true,
+        "icount-shifts": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "rtc": [
+          "host",
+          "vm"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "ioc3-serial-a",
+      "consoles": [
+        {
+          "argument": "-serial chardev:ioc3_a",
+          "kind": "console",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:ioc3_b",
+          "kind": "second-port",
+          "node": 0
+        }
+      ],
+      "cpus-per-node": [
         1
       ],
       "default-cpu-model": "R12000",
@@ -3844,6 +4092,312 @@
         }
       ],
       "smp": 1,
+      "storage": [
+        {
+          "initial": "boot-prom",
+          "name": "node0-flash",
+          "read-only": false,
+          "size": 1048576
+        },
+        {
+          "initial": "zero",
+          "name": "nvram0",
+          "read-only": false,
+          "size": 512
+        },
+        {
+          "initial": "zero",
+          "name": "nvram0-clock",
+          "read-only": false,
+          "size": 24
+        }
+      ],
+      "supported-guests": [
+        "irix"
+      ],
+      "target": "mips64",
+      "topology": "octane2"
+    },
+    {
+      "clock": {
+        "default-rtc": "host",
+        "icount-off": true,
+        "icount-shifts": [
+          0,
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ],
+        "rtc": [
+          "host",
+          "vm"
+        ],
+        "vm-needs-icount": false
+      },
+      "console": "ioc3-serial-a",
+      "consoles": [
+        {
+          "argument": "-serial chardev:ioc3_a",
+          "kind": "console",
+          "node": 0
+        },
+        {
+          "argument": "-serial chardev:ioc3_b",
+          "kind": "second-port",
+          "node": 0
+        }
+      ],
+      "cpus-per-node": [
+        2
+      ],
+      "default-cpu-model": "R12000",
+      "default-topology": "octane2",
+      "devices": {
+        "audio": {
+          "device": "sgi-rad1-octane",
+          "input": true,
+          "output": true
+        },
+        "tablet": false,
+        "usb": false
+      },
+      "dimms-per-node": [
+        2
+      ],
+      "display-name": "Octane2 serial profile",
+      "hostid-source": "address",
+      "id": "octane2.2",
+      "init-inputs": [
+        {
+          "kind": "ip30-prom",
+          "name": "boot-prom",
+          "required": true
+        }
+      ],
+      "install-media": [
+        "disk-image",
+        "netboot"
+      ],
+      "machine-options": "octane2,topology=octane2,nodes=1",
+      "memory-per-node-mib": {
+        "accepted": [
+          64,
+          128,
+          192,
+          256,
+          320,
+          384,
+          448,
+          512,
+          576,
+          640,
+          704,
+          768,
+          832,
+          896,
+          960,
+          1024,
+          1088,
+          1152,
+          1216,
+          1280,
+          1344,
+          1408,
+          1472,
+          1536,
+          1600,
+          1664,
+          1728,
+          1792,
+          1856,
+          1920,
+          2048,
+          2112,
+          2176,
+          2240,
+          2304,
+          2368,
+          2432,
+          2496,
+          2560,
+          2624,
+          2688,
+          2752,
+          2816,
+          2880,
+          2944,
+          3072,
+          3136,
+          3200,
+          3264,
+          3328,
+          3392,
+          3456,
+          3584,
+          3648,
+          3712,
+          3840,
+          4096,
+          4160,
+          4224,
+          4288,
+          4352,
+          4416,
+          4480,
+          4608,
+          4672,
+          4736,
+          4864,
+          5120,
+          5184,
+          5248,
+          5376,
+          5632,
+          6144,
+          6208,
+          6272,
+          6400,
+          6656,
+          7168,
+          8192
+        ],
+        "default": 256
+      },
+      "needs-debug-leds-off": false,
+      "netboot-adapter": "ioc3-ethernet",
+      "networks": [
+        {
+          "argument": "-netdev ...,id=net0",
+          "default": true,
+          "index": 0,
+          "interface": "ef0",
+          "kind": "ioc3-ethernet",
+          "mac": {
+            "default-address": "08:00:69:e1:00:00",
+            "derived": true,
+            "machine-property": "mac",
+            "offset": 0
+          },
+          "nic-mac-option": "macaddr",
+          "nic-model": "sgi-ioc3-eth",
+          "required": false
+        }
+      ],
+      "nodes": 1,
+      "processor": {
+        "cache-mib": 2,
+        "clock-hz": 360000000,
+        "id": "cpu0",
+        "part": "R12000"
+      },
+      "product": "octane2",
+      "prom-dialogue": "none",
+      "resources": [],
+      "scsi-adapters": [
+        {
+          "boot-target": 1,
+          "bus": "scsi.0",
+          "targets": [
+            1,
+            2,
+            3
+          ],
+          "type": "scsi"
+        },
+        {
+          "boot-target": 1,
+          "bus": "scsi.1",
+          "targets": [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15
+          ],
+          "type": "scsi"
+        }
+      ],
+      "serial-lines": [
+        {
+          "chardev": "ioc3_a",
+          "kind": "console",
+          "name": "ioc3-a",
+          "node": 0,
+          "serial": 0
+        },
+        {
+          "chardev": "ioc3_b",
+          "kind": "second-port",
+          "name": "ioc3-b",
+          "node": 0,
+          "serial": 1
+        },
+        {
+          "chardev": "ioc3_a_record",
+          "kind": "record",
+          "name": "ioc3-a-record",
+          "node": 0,
+          "serial": 2
+        },
+        {
+          "chardev": "ioc3_b_record",
+          "kind": "record",
+          "name": "ioc3-b-record",
+          "node": 0,
+          "serial": 3
+        }
+      ],
+      "setting-groups": [],
+      "settings": [
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "flash-select",
+          "required": false
+        },
+        {
+          "default": "on",
+          "default-provenance": "approximated",
+          "name": "flash-strap",
+          "required": false
+        },
+        {
+          "default": "0xe35",
+          "default-provenance": "inferred",
+          "name": "prid",
+          "required": false
+        },
+        {
+          "default": "0x900",
+          "default-provenance": "inferred",
+          "name": "fpu-id",
+          "required": false
+        },
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "idle-detect",
+          "required": false
+        }
+      ],
+      "smp": 2,
       "storage": [
         {
           "initial": "boot-prom",
@@ -107651,6 +108205,11 @@
               "cpus-per-node": [
                 1
               ]
+            },
+            {
+              "cpus-per-node": [
+                2
+              ]
             }
           ],
           "xio-slots": []
@@ -107712,6 +108271,17 @@
               },
               "interface": 0,
               "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 1,
+                "clock-hz": 195000000,
+                "id": "cpu0",
+                "kind": "R10000",
+                "prid": 2343
+              },
+              "interface": 0,
+              "slot": 1
             }
           ],
           "flash": {
@@ -107728,7 +108298,10 @@
                 "part": "030-0888-004",
                 "revision": "B",
                 "role": "processor",
-                "serial": 89358092031232
+                "serial": 89358092031232,
+                "two-processor-name": "PM20",
+                "two-processor-part": "030-0890-003",
+                "two-processor-revision": "D"
               },
               {
                 "barcode": "EMUN00",
@@ -108443,6 +109016,11 @@
               "cpus-per-node": [
                 1
               ]
+            },
+            {
+              "cpus-per-node": [
+                2
+              ]
             }
           ],
           "xio-slots": []
@@ -108560,6 +109138,19 @@
               },
               "interface": 0,
               "slot": 0
+            },
+            {
+              "assembly": {
+                "cache-mib": 2,
+                "clock-hz": 360000000,
+                "fpu-prid": 2304,
+                "id": "cpu0",
+                "kind": "R12000",
+                "mode-bits": 1746563,
+                "prid": 3637
+              },
+              "interface": 0,
+              "slot": 1
             }
           ],
           "flash": {
@@ -108576,7 +109167,10 @@
                 "part": "030-1590-002",
                 "revision": "B",
                 "role": "processor",
-                "serial": 89358092031232
+                "serial": 89358092031232,
+                "two-processor-name": "PM20360MHZ",
+                "two-processor-part": "030-1591-001",
+                "two-processor-revision": "B"
               },
               {
                 "barcode": "EMUN00",

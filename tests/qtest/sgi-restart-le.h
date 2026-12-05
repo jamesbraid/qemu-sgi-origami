@@ -171,7 +171,7 @@ static void check_order(QTestState *qts, bool be, unsigned int cpus)
     uint8_t raw[4], want[4];
 
     if (cpus) {
-        wait_mailbox(qts, base + W_COUNT, cpus, false);
+        wait_mailbox(qts, base + W_COUNT, cpus, be);
     }
     wait_mailbox(qts, base + W_MARKER, be ? BE_DONE : LE_DONE, be);
     g_assert_cmphex(mailbox(qts, base + W_CONFIG0, be) & CONFIG0_BE, ==,

@@ -52,6 +52,9 @@ struct SGIHeartState {
     uint64_t capacity[HEART_BANKS];
     /* x-bank-base-wrap: not hardware, see docs hardware/heart.rst. */
     bool bank_base_wrap;
+    /* The vCPUs HEART serves, and so its present bits and ID answers. */
+    uint32_t cpu_base;
+    uint32_t processors;
     uint8_t widget_revision;
     uint64_t widget_id_64;
     uint32_t widget_control;

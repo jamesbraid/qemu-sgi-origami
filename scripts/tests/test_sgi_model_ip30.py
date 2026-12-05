@@ -169,6 +169,32 @@ class IP30CatalogueTests(unittest.TestCase):
                 with self.assertRaisesRegex(CompileError, message):
                     compile_model(model)
 
+    def test_only_the_processor_record_names_a_two_processor_module(self):
+        model = resolved("octane")
+        records = [c["board_record"] for c in model["components"]
+                   if "board_record" in c]
+        records[-1]["two_processor_name"] = "PM20"
+        records[-1]["two_processor_part"] = "030-0890-003"
+        with self.assertRaisesRegex(CompileError, "two-processor module"):
+            compile_model(model)
+
+    def test_a_two_processor_module_needs_name_and_part(self):
+        model = resolved("octane")
+        record = next(c["board_record"] for c in model["components"]
+                      if c.get("board_record", {}).get("role") == "processor")
+        record["two_processor_part"] = "030-0890-003"
+        del record["two_processor_name"]
+        with self.assertRaisesRegex(CompileError, "a name, a part and a rev"):
+            compile_model(model)
+
+    def test_a_two_processor_module_needs_a_revision(self):
+        model = resolved("octane")
+        record = next(c["board_record"] for c in model["components"]
+                      if c.get("board_record", {}).get("role") == "processor")
+        del record["two_processor_revision"]
+        with self.assertRaisesRegex(CompileError, "a name, a part and a rev"):
+            compile_model(model)
+
     @staticmethod
     def r12000_variant(model):
         entry = next(p for p in model["processors"] if p["part"] == "r12000")
@@ -211,10 +237,39 @@ class IP30CatalogueTests(unittest.TestCase):
                 with self.assertRaisesRegex(CompileError, message):
                     compile_model(model)
 
-    def test_cpu_population_stays_single_processor(self):
+    def test_one_and_two_processor_populations(self):
+        catalogue = json.loads(render_qemu_inputs(MODELS)[
+            "hw/mips/sgi/sgi-machines.json"])
+        for name in ("octane", "octane2"):
+            with self.subTest(product=name):
+                node = compile_model(resolved(name))["nodes"][0]
+                self.assertEqual([slot["assembly"] is not None
+                                  for slot in node["cpu_slots"]],
+                                 [True, True])
+                self.assertEqual(
+                    sorted(o["smp"] for o in catalogue["offerings"]
+                           if o["product"] == name), [1, 2])
+
+    def test_two_processor_module_revision_is_catalogued(self):
+        catalogue = json.loads(render_qemu_inputs(MODELS)[
+            "hw/mips/sgi/sgi-machines.json"])
+        for name, revision in (("octane", "D"), ("octane2", "B")):
+            with self.subTest(product=name):
+                topology = next(t for t in catalogue["topologies"]
+                                if t["name"] == name)
+                record = next(
+                    r for r in topology["nodes"][0]["heart"]["board-records"]
+                    if r["role"] == "processor")
+                self.assertEqual(record["two-processor-revision"], revision)
+
+    def test_cpu_population_is_one_or_two_processors(self):
         model = resolved("octane")
         model["composition"]["population"]["cpus_per_node"] = [2]
-        with self.assertRaisesRegex(CompileError, "single-processor population"):
+        with self.assertRaisesRegex(CompileError, "one- and two-processor"):
+            compile_model(model)
+        model = resolved("octane")
+        model["composition"]["topology"]["supported_cpu_populations"] = [[3]]
+        with self.assertRaisesRegex(CompileError, "one- and two-processor"):
             compile_model(model)
 
     def test_bank_rules_follow_the_owners_guides(self):

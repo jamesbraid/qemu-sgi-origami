@@ -11,6 +11,7 @@ layer:
     max_nodes: 1
     supported_cpu_populations:
     - - 1
+    - - 2
     provenance: derived
     sources:
     - qemu:docs/system/mips/sgi/ip30.rst#sgi-ip30-topology
