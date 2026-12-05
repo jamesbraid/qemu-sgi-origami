@@ -78,6 +78,7 @@ config PRISM
     select SGI_PIC
     select SGI_NET_CABLE
     select SGI_L1
+    imply ATI_R300
 
 # The PCI bus-master fixture, built into the emulator for test builds only.
 config ALTIX350_TEST_FIXTURES
