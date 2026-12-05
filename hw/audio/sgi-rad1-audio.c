@@ -1303,24 +1303,20 @@ static void sgi_rad1_audio_analog_enable(SGIRad1AudioState *s, unsigned int ch,
 }
 
 /*
- * The PCI card's clock words 0xa4, 0xb0 and 0xb4. IRIX writes them in board
- * mode 13; their function there is unknown, so they are plain storage.
+ * Clock words 0xa4 to 0xb4: IRIX writes them, but what they do is unknown, so
+ * they are plain storage. The PCI card never gets 0xa8 and 0xac.
  */
-static int sgi_rad1_pci_clock_index(SGIRad1AudioState *s, hwaddr addr)
+static int sgi_rad1_clock_index(SGIRad1AudioState *s, hwaddr addr)
 {
-    if (!s->digital_only) {
+    if (addr < SGI_RAD1_AUDIO_REG_CLOCK_FRAC ||
+        addr > SGI_RAD1_AUDIO_REG_CLOCK_MASTER_0) {
         return -1;
     }
-    switch (addr) {
-    case 0xa4:
-        return 0;
-    case 0xb0:
-        return 1;
-    case 0xb4:
-        return 2;
-    default:
+    if (s->digital_only && (addr == SGI_RAD1_AUDIO_REG_CLOCK_MASTER_3 ||
+                            addr == SGI_RAD1_AUDIO_REG_CLOCK_MASTER_2)) {
         return -1;
     }
+    return (addr - SGI_RAD1_AUDIO_REG_CLOCK_FRAC) / 4;
 }
 
 /*
@@ -1362,9 +1358,9 @@ static uint64_t sgi_rad1_audio_bar0_read(void *opaque, hwaddr addr,
         return s->ust_control;
     }
 
-    clock = sgi_rad1_pci_clock_index(s, addr);
+    clock = sgi_rad1_clock_index(s, addr);
     if (clock >= 0) {
-        return s->pci_clock[clock];
+        return s->clock_word[clock];
     }
 
     switch (addr) {
@@ -1446,10 +1442,10 @@ static void sgi_rad1_audio_bar0_write(void *opaque, hwaddr addr, uint64_t val,
         return;
     }
 
-    clock = sgi_rad1_pci_clock_index(s, addr);
+    clock = sgi_rad1_clock_index(s, addr);
     if (clock >= 0) {
-        s->pci_clock[clock] = val;
-        trace_sgi_rad1_pci_clock_reg(addr, val);
+        s->clock_word[clock] = val;
+        trace_sgi_rad1_audio_clock_reg(addr, val);
         return;
     }
 
@@ -2403,7 +2399,7 @@ static void sgi_rad1_audio_reset_hold(Object *obj, ResetType type)
     s->convergence_a = 0;
     s->convergence_b = 0;
     s->ust_control = 0;
-    memset(s->pci_clock, 0, sizeof(s->pci_clock));
+    memset(s->clock_word, 0, sizeof(s->clock_word));
     memset(s->dma_bank, 0, sizeof(s->dma_bank));
     memset(s->subcode, 0, sizeof(s->subcode));
 
@@ -2624,7 +2620,16 @@ static const VMStateDescription vmstate_sgi_rad1_pci = {
     .needed = sgi_rad1_pci_needed,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT32(ust_control, SGIRad1AudioState),
-        VMSTATE_UINT32_ARRAY(pci_clock, SGIRad1AudioState, 3),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static const VMStateDescription vmstate_sgi_rad1_clock_words = {
+    .name = "sgi-rad1-audio/clock-words",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT32_ARRAY(clock_word, SGIRad1AudioState, 5),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -2679,6 +2684,7 @@ static const VMStateDescription vmstate_sgi_rad1_audio = {
     },
     .subsections = (const VMStateDescription * const []) {
         &vmstate_sgi_rad1_pci,
+        &vmstate_sgi_rad1_clock_words,
         NULL
     }
 };
