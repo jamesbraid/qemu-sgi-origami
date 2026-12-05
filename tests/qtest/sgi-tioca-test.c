@@ -670,10 +670,13 @@ static void test_config_cycles(void)
     g_assert_cmphex(qtest_readw(qts, CONFIG + 0x04) & 7, ==, 7);
     qtest_writew(qts, CONFIG + 0x104, 7);
     g_assert_cmphex(qtest_readw(qts, CONFIG + 0x104), ==, 0xffff);
-    /* Byte and doubleword accesses, misalignment and bad selects fail. */
-    g_assert_cmpuint(probe_read(qts, CONFIG, 1, NULL), ==, MEMTX_ERROR);
+    /* A byte read and write work, as of the header type and interrupt line. */
+    g_assert_cmphex(qtest_readb(qts, CONFIG + 0x0e), ==, 0);
+    qtest_writeb(qts, CONFIG + 0x3c, 0x3e);
+    g_assert_cmphex(qtest_readb(qts, CONFIG + 0x3c), ==, 0x3e);
+    /* 8 bytes, misalignment and bad selects fail. */
     g_assert_cmpuint(probe_read(qts, CONFIG, 8, NULL), ==, MEMTX_ERROR);
-    g_assert_cmpuint(probe_write(qts, CONFIG + 0x04, 1, 7), ==, MEMTX_ERROR);
+    g_assert_cmpuint(probe_write(qts, CONFIG + 0x04, 8, 7), ==, MEMTX_ERROR);
     g_assert_cmpuint(probe_read(qts, CONFIG + 2, 4, NULL), ==, MEMTX_ERROR);
     g_assert_cmpuint(probe_read(qts, CONFIG + 0x800, 2, NULL), ==,
                      MEMTX_DECODE_ERROR);
@@ -684,8 +687,7 @@ static void test_config_cycles(void)
     /* Type 1 cycles are not modelled. */
     g_assert_cmpuint(probe_read(qts, BASE + 0x2010000, 2, &data), ==,
                      MEMTX_DECODE_ERROR);
-    g_assert_cmpuint(log_count("configuration accesses are 2 or 4 bytes"), ==,
-                     3);
+    g_assert_cmpuint(log_count("accesses are 1, 2 or 4 bytes"), ==, 2);
     qtest_quit(qts);
 }
 
