@@ -34,9 +34,8 @@ Sources
   "PCI slot 2", and two USB controllers of type OHCI.
 - NEC *uPD720101 USB2.0 Host Controller* data sheet, :src:`nec-upd720101-ds-4`,
   and user's manual, :src:`nec-upd720101-um-4`, fourth edition of each. The
-  fifth edition was not read. A second reader checked the manual's identity,
-  revision, subsystem and interrupt pin tables independently, so those facts
-  are not single-reader.
+  pin values below come from the manual's configuration tables; the fifth
+  edition was not read.
 - The ``pci.ids`` names "OHCI USB Controller" for ``1033:0035`` and
   "uPD72010x USB 2.0 Controller" for ``1033:00e0``.
 
@@ -65,25 +64,25 @@ Identity
    * - Class
      - serial bus, USB, OHCI interface ``0x10`` and EHCI interface ``0x20``
      - *established* for the uPD720101
-       :src:`nec-upd720101-um-4 pp. 34, 43, 49`. *inferred* for the card:
-       the OpenHCI and EHCI specifications define these interface codes, and
-       the Linux ``ohci-pci`` and ``ehci-pci`` drivers match on them.
+       :src:`nec-upd720101-um-4 pp. 34, 43, 49`. *software expectation*
+       for the card: OpenHCI and EHCI drivers match on these class codes.
    * - Functions
      - two OHCI functions, one EHCI function
      - *observed*: the inventory lists three NEC functions together, and
        two USB controllers of type OHCI. That they are one card is
        *inferred* from the guide's single card.
    * - Revision
-     - ``0x43`` (``nec-ohci``), ``0x04`` (``nec-ehci``)
-     - the chip's value :src:`nec-upd720101-um-4 pp. 34, 43, 49`,
-       *established* for the chip. The card's silicon revision is unknown,
-       so for the card it is an *approximation*.
+     - QEMU default
+     - *unknown* for the card. The manual gives ``0x43`` for the OHCI
+       functions and ``0x04`` for the EHCI function of the uPD720101
+       :src:`nec-upd720101-um-4 pp. 34, 43, 49`. The model keeps QEMU's
+       value, an *approximation*.
    * - Subsystem vendor and device
-     - ``0x1033:0x0035`` (``nec-ohci``), ``0x1033:0x00e0`` (``nec-ehci``)
-     - the chip's value :src:`nec-upd720101-um-4 pp. 34, 43, 49`,
-       *established* for the chip. The card's EEPROM may override the
-       subsystem ids :src:`nec-upd720101-um-4 pp. 124-125 (Table 8-1)`, so
-       for the card they are an *approximation*.
+     - QEMU default
+     - *unknown* for the card. The manual gives ``0x1033`` with the
+       function's own device id as read-only defaults that a serial EEPROM
+       can replace :src:`nec-upd720101-um-4 pp. 34, 43, 49`. The model
+       leaves the ids QEMU inserts when none is set, an *approximation*.
    * - PCI placement
      - none
      - *unknown*. The inventory's "PCI slot 2" is a group heading, not a
@@ -128,19 +127,17 @@ Configuration byte ``0x3d`` is read-only on the uPD720101. The manual gives
 ``0x01`` (INTA) for the first OHCI function, ``0x02`` (INTB) for the second
 and ``0x03`` (INTC) for the EHCI function, with no INTD
 :src:`nec-upd720101-um-4 pp. 34, 43, 49`, *established*. The manual's
-EEPROM byte map has no entry for it :src:`nec-upd720101-um-4 pp. 124-125
-(Table 8-1)`, and the data sheet names only the
+EEPROM byte map has no entry for it, and the data sheet names only the
 INTA0, INTB0 and INTC0 pins :src:`nec-upd720101-ds-4 p. 3`, *established*.
-The model reports these values, an *approximation* for the card:
-``nec-ohci`` takes INTA at PCI function 0
+The model reports these values: ``nec-ohci`` takes INTA at PCI function 0
 and INTB at function 1, and refuses the other function numbers.
 ``nec-ehci`` reports INTC at any function. Whether the Onyx 350 card wires
 them to a machine's interrupt inputs is *unknown*; this page makes no
 placement claim.
 
 The generic OHCI wrapper sets INTA and the EHCI wrapper INTD, and each binds
-its interrupt line to that pin when it realizes. The types move the line with
-the byte, so the interrupt arrives on the pin the guest reads.
+its interrupt line to that pin when it realizes. The types move the line with the byte, so the
+interrupt arrives on the pin the guest reads.
 
 .. _sgi-nec-usb-hcd-limits:
 
@@ -163,9 +160,7 @@ Tests
 
 ``tests/qtest/usb-nec-hcd-test.c`` places the three functions in one slot
 behind a :term:`Bridge` test head. It checks the identities, class codes, interrupt
-pins, revisions, subsystem ids, port counts, that each function's interrupt arrives on the Bridge
-input its pin selects, that the pin and delivery survive a system reset,
-that the EHCI port registers stop after the fourth port, and that
-``nec-ohci`` refuses PCI function 2. The
+pins, port counts, that each function's interrupt arrives on the Bridge
+input its pin selects, and that ``nec-ohci`` refuses PCI function 2. The
 Bridge sends INTA and INTC to one input, so the test cannot tell those two
 apart.

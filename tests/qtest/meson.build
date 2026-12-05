@@ -506,6 +506,9 @@ sgi_board_qtests = \
 # device guard; drop the lot if the head's two devices are not configured.
 sgi_bridge_card_qtests = \
   (config_all_devices.has_key('CONFIG_TSB12LV22') ? ['tsb12lv22-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_USB_OHCI_PCI') and
+   config_all_devices.has_key('CONFIG_USB_EHCI_PCI') ?
+    ['usb-nec-hcd-test'] : []) + \
   (config_all_devices.has_key('CONFIG_TIGON') ? ['tigon-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_RAD1_AUDIO') ?
     ['sgi-rad1-pci-test'] : []) + \
