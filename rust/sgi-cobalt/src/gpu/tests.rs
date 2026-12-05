@@ -1308,6 +1308,188 @@ fn frame_time() {
     }
 }
 
+/// One workgroup of dependent integer work, about 0.1 ms at boost clocks.
+const SPIN: &str = "
+@group(0) @binding(0) var<storage, read_write> o: array<u32>;
+@compute @workgroup_size(32)
+fn main(@builtin(local_invocation_index) i: u32) {
+    var x = i + 1u;
+    for (var k = 0u; k < 40000u; k++) { x = x * 1664525u + 1013904223u; }
+    o[i] = x;
+}";
+
+/// Keep the card busy until `stop` is set, so its clocks stay up: a batch's GPU time at idle clocks
+/// is several times its time at boost, and the replay leaves the card idle most of the time.
+fn keep_warm(stop: Arc<std::sync::atomic::AtomicBool>) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || {
+        let opts = GpuOptions {
+            software: std::env::var_os("COBALT_HARDWARE_GPU").is_none(),
+            ..Default::default()
+        };
+        let gpu = Gpu::new(&opts, Box::new(|_| {})).unwrap();
+        let module = gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("warm"),
+                source: wgpu::ShaderSource::Wgsl(SPIN.into()),
+            });
+        let pipeline = gpu
+            .device
+            .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some("warm"),
+                layout: None,
+                module: &module,
+                entry_point: Some("main"),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+        let buf = gpu.buffer("warm", 128, wgpu::BufferUsages::STORAGE);
+        let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: None,
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: buf.as_entire_binding(),
+            }],
+        });
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let mut enc = gpu.encoder("warm");
+            {
+                let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &group, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+            }
+            let sub = gpu.submit(enc);
+            gpu.wait(Some(sub)).unwrap();
+        }
+    })
+}
+
+/// The trace cut after its STARTS'th `S` record (all of it when unset).
+fn trace_head(text: &str, starts: Option<&str>) -> Result<String, String> {
+    let Some(v) = starts else {
+        return Ok(text.to_string());
+    };
+    let n: usize = v
+        .parse()
+        .map_err(|_| format!("STARTS={v} is not a count"))?;
+    let at = text
+        .match_indices("\nS ")
+        .nth(n.wrapping_sub(1))
+        .ok_or(format!("STARTS={n} is not within the trace's S records"))?;
+    let end = text[at.0 + 1..]
+        .find('\n')
+        .map_or(text.len(), |i| at.0 + 2 + i);
+    Ok(text[..end].to_string())
+}
+
+/// A PATCH file's kernel edit: the text to replace, a `@@@@` line, its replacement.
+fn parse_patch(text: &str) -> Result<(String, String), String> {
+    let (from, to) = text
+        .split_once("\n@@@@\n")
+        .ok_or("no @@@@ line in the patch")?;
+    Ok((from.to_string(), to.trim_end().to_string()))
+}
+
+fn kernel_patch(file: Option<&str>) -> Result<Option<(String, String)>, String> {
+    let Some(f) = file else { return Ok(None) };
+    let text = std::fs::read_to_string(f).map_err(|e| format!("PATCH={f}: {e}"))?;
+    parse_patch(&text)
+        .map(Some)
+        .map_err(|e| format!("PATCH={f}: {e}"))
+}
+
+/// Replay on the CPU engine and require the digest EXPECT names, if any.
+fn replay_on_cpu(text: &str, expect: Option<&str>) -> Result<(), String> {
+    let (_, mem, report) = crate::replay::replay(text)?;
+    let digest = format!("{:016x}", mem.digest());
+    eprintln!(
+        "{} starts on the CPU engine, memory digest {digest}",
+        report.starts
+    );
+    match expect {
+        Some(want) if want != digest => Err(format!("digest {digest}, EXPECT wants {want}")),
+        _ => Ok(()),
+    }
+}
+
+/// Replay TRACE (its first STARTS starts) on the GPU back end and print the digest and per-stage
+/// times; EXPECT, PATCH (a kernel edit), CPU (the CPU engine) and WARM (boost clocks) tune it.
+#[test]
+#[ignore]
+fn replay_on_the_gpu() {
+    let Some(a) = adapter() else { return };
+    let path = std::env::var("TRACE").expect("TRACE names a trace file");
+    let text = std::fs::read_to_string(path).unwrap();
+    let text = trace_head(&text, std::env::var("STARTS").ok().as_deref()).unwrap();
+    let expect = std::env::var("EXPECT").ok();
+    if std::env::var_os("CPU").is_some() {
+        replay_on_cpu(&text, expect.as_deref()).unwrap();
+        return;
+    }
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let warm = std::env::var_os("WARM").map(|_| keep_warm(Arc::clone(&stop)));
+    let t = std::time::Instant::now();
+    let patch = kernel_patch(std::env::var("PATCH").ok().as_deref()).unwrap();
+    let gpu = match &patch {
+        Some((from, to)) => Gpu3d::with_kernel(&a, POOL_PAGES, Some((from, to))).unwrap(),
+        None => new_gpu(&a, POOL_PAGES),
+    };
+    let (mut e, mem, report) = crate::replay::replay_gpu(&text, gpu).unwrap();
+    let secs = t.elapsed().as_secs_f64();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(w) = warm {
+        w.join().unwrap();
+    }
+    eprintln!(
+        "{} starts, {} nodes, {} mismatches, memory digest {:016x}, {:.1} s on {}",
+        report.starts,
+        report.nodes,
+        report.mismatches.len(),
+        mem.digest(),
+        secs,
+        a.caps
+    );
+    let g = e.gpu.as_mut().unwrap();
+    eprintln!("{:?}", g.stats);
+    let p = g.phases();
+    eprintln!("{p:?}");
+    if let Some(t) = g.kernel_timing() {
+        eprintln!("{t}");
+    }
+    if let Some(want) = expect {
+        assert_eq!(format!("{:016x}", mem.digest()), want);
+    }
+}
+
+#[test]
+fn a_bad_or_out_of_range_starts_is_refused() {
+    let trace = "W 10 1\nS 0 0\nW 10 2\nS 0 0\nW 10 3\nS 0 0\n";
+    assert_eq!(trace_head(trace, None).unwrap(), trace);
+    assert!(trace_head(trace, Some("2"))
+        .unwrap()
+        .ends_with("W 10 2\nS 0 0\n"));
+    for bad in ["x", "", "0", "4", "-1"] {
+        assert!(trace_head(trace, Some(bad)).is_err(), "STARTS={bad}");
+    }
+}
+
+#[test]
+fn a_patch_that_cannot_apply_is_refused() {
+    assert!(parse_patch("a\n@@@@\nb\n").is_ok());
+    assert!(parse_patch("a\nb\n").is_err());
+    assert!(kernel_patch(Some("/nonexistent/patch")).is_err());
+    assert_eq!(kernel_patch(None).unwrap(), None);
+}
+
+#[test]
+fn a_cpu_replay_checks_expect() {
+    let right = format!("{:016x}", crate::replay::replay("").unwrap().1.digest());
+    assert!(replay_on_cpu("", Some(&right)).is_ok());
+    assert!(replay_on_cpu("", Some("0123456789abcdef")).is_err());
+}
+
 /// A device of a test's own: the shared one is every test's, and a lost one stays lost.
 pub(super) fn own_device() -> Arc<Gpu> {
     let opts = GpuOptions {
