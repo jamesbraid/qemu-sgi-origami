@@ -16,9 +16,8 @@ present. A ``-drive if=ide,media=cdrom`` is the PROM's DVD; a SLES 9
 installer kernel read it by PIO (in one model run, :ref:`altix330-linux`). The
 catalogue lists the SAS controller as a disk adapter and the SiI680's primary
 channel as an ``ide`` adapter
-(:ref:`altix330-disks`) and makes no guest claim. A Linux guest has logged in
-on it from a hand-rebuilt boot image, not installed from media
-(:ref:`altix330-linux`).
+(:ref:`altix330-disks`) and lists ``linux`` as its guest: an installed RHEL 5.11
+disk boots through the launcher (:ref:`altix330-linux`).
 
 Behaviour that no source describes is an *approximation* or *inferred*. The
 table near the end of the page lists the parts that are left out and why.
@@ -168,12 +167,14 @@ Disks and the guest
 -------------------
 
 The offering ``altix330.1`` lists two disk adapters: the SAS controller's bus
-``scsi.0``, with boot target 1, and the SiI680's channel ``ide.0``. It makes
-no guest claim: its supported guests and install media are empty. Like the
-Altix 350's, it names no disk: the user binds one with ``--disk``, and the
-PROM's EFI shell boots it through the disk's own loader. The Altix 350's offering claims ``linux``. Here no guest was
-installed from media and booted (:ref:`altix330-linux`), so a guest claim would
-mislead: there is no guest claim until installed media boots.
+``scsi.0``, with boot target 1, and the SiI680's channel ``ide.0``. It lists
+``linux`` as its supported guest and no install media. Like the Altix 350's,
+it names no disk: the user binds one with ``--disk``, and the PROM's EFI shell
+boots it through the disk's own loader. The claim is one distribution: RHEL
+5.11 for Itanium, installed once from its DVD by a hand-typed launch and then
+booted to a login prompt three times through ``run linux``
+(:ref:`altix330-linux`). Other kernels and the install through the launcher are
+not claimed.
 
 .. list-table::
    :header-rows: 1
@@ -202,7 +203,9 @@ mislead: there is no guest claim until installed media boots.
        listed no drive with the address 0 and listed ``sda`` with
        ``wwn=0x5000c50012345678``. A driver dropping a phy whose attached
        address is 0 is a *software expectation* (mainline ``mptsas``); a
-       real 330 disk's address is *unknown*. This is no guest claim.
+       real 330 disk's address is *unknown*. The launcher derives the default from
+       the disk file's path, and the installed disk booted with it
+       (in a model run, :ref:`altix330-linux`).
    * - Disk vendor ``ATA``
      - *observed*: the 2005 console prints an ``ATA`` vendor for the disk,
        a SATA drive behind the controller. The model's disk answers INQUIRY
@@ -210,9 +213,9 @@ mislead: there is no guest claim until installed media boots.
        ``--disk FILE,vendor=ATA``. No default is listed: the console gives
        neither the product string nor the revision (*unknown*).
    * - Linux on the model
-     - *observed*: a login in 6 of 6 runs with a hand-rebuilt boot image, not
-       installed from media. The runs show the SAS path works and nothing
-       more: :ref:`altix330-linux` has the runs and their limits.
+     - in a model run: a login in 3 of 3 runs of an installed RHEL 5.11 disk
+       through the launcher, and in 6 of 6 earlier runs with a hand-rebuilt
+       SLES boot image. :ref:`altix330-linux` has the runs and their limits.
    * - "Not configured at 133 MHz"
      - in a model run: the PROM's own diagnostic of the controller prints it. The
        model's configuration space has no capability list and so no PCI-X
@@ -261,12 +264,27 @@ login. :ref:`sgi-mptsas1064-run` has the details.
 Linux
 -----
 
-Linux login observed in 6 of 6 runs on the 330 with a hand-rebuilt boot image,
+An installed RHEL 5.11 disk (kernel 2.6.18-398.el5) booted to ``login:`` in 3
+of 3 runs through ``run linux`` on QEMU ``9c82a31dd65``, with the stock PROM,
+one processor and 2 GiB (in a model run; run ids ``linux-20261205T082607-c15c19``,
+``linux-20261205T084642-75a7e3`` and ``linux-20261205T090212-731ef0``). The
+launcher typed ``fs0:``, ``cd EFI\redhat`` and ``elilo.efi linux
+console=ttyS0,38400n8 console=ttySG0,38400n8``. The first two runs used one disk
+path and the launcher's default ``wwn`` ``0x3cb779aed2d9c553`` although their
+emu-ids differed, and ``mptsas`` attached that SAS address as ``sda`` (21475
+MB). The third passed ``wwn=0x5000c50012345678`` and also reached the login. The
+runs took about 11 to 12 minutes at a host load of 200 to 400. They do not
+cover a copy of the disk under another path (it gets another address), a
+second disk, target 1 or the install through the launcher, and the console
+showed ``timer tick before it's due`` lines of unknown cause (83, 1 and 8 in
+the three runs). The disk was installed once by a hand-typed launch (725
+packages, 3 h 15 min, seen at ``b952e780581``).
+
+Linux login in 6 of 6 earlier model runs on the 330 with a hand-rebuilt boot image,
 not installed from media (the first with an in-guest initrd rebuild, five with
 the initrd copied into the boot partition of the same disk), one processor,
 ELILO default entry ``sn2``. The six runs show that the SAS path works and
-nothing more. They predate the SiI680 and were not rerun with it. There is no
-guest claim until installed media boots. Each
+nothing more. They predate the SiI680 and were not rerun with it. Each
 run booted the stock PROM to ``Shell>``, typed ``fs0:``, ``cd efi\SuSE`` and
 ``elilo.efi`` and nothing at ELILO's prompt, so its default entry ``sn2``
 started after the 5 s timeout. The kernel line was ``root=/dev/sda3
@@ -383,9 +401,9 @@ Model limits
   if=ide,media=cdrom,index=0``), refusing any other ``if=ide`` drive. The
   SAS controller takes ``-drive if=scsi`` disks, and the offering lists
   its bus (:ref:`altix330-disks`), so the launcher can place one. The offering
-  lists the adapter as its boot adapter and makes no guest claim: no offering
-  here names a disk, and the launcher gives the machine none. The draft the
-  runs used also listed Linux with a user-bound disk.
+  lists the adapter as its boot adapter: no offering here names a disk, and
+  the launcher gives the machine none. The draft the runs used also listed
+  Linux with a user-bound disk.
 - No L2, and the L1's answers are the 350's (*approximation*).
 - One module only, and no NUMAlink peer.
 - The catalogue lists one offering, ``altix330.1`` (one processor, the only

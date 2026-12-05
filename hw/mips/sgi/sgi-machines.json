@@ -111,7 +111,9 @@
           "size": 8388608
         }
       ],
-      "supported-guests": [],
+      "supported-guests": [
+        "linux"
+      ],
       "target": "ia64",
       "topology": "altix330"
     },
