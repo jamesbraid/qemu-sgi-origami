@@ -1168,8 +1168,10 @@ integers only, so that a back end on another processor agrees (*approximation*).
   ``rho`` the largest of the four texel steps of the position one pixel along
   x and along y, in Q16. It is worked out only when the filters differ with the
   footprint. A level of detail of 0 or less, or no step, magnifies. Otherwise
-  it keeps the fraction bits of the third word, is clamped to the lowest and
-  highest level, and picks the minification filter's level: the nearest
+  it keeps the fraction bits of the third word (*inferred*: the field's meaning
+  rests on its name, and the nearest-level filters' rounding is *unknown*, see
+  the model limits), is clamped to the lowest and highest level, and picks the
+  minification filter's level: the nearest
   integer for the one-level filters, and for the two-level ones the level
   below and the one above, blended by the fraction in eighths of 256, rounded
   half up. Magnification and the filters without mipmaps use the lowest
@@ -1875,6 +1877,13 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        callback, measured at the PROM's idle loop), 312 a second at the cap
      - *approximation*
      - A measurement of a real engine's look, or the specification
+   * - The level of detail's fraction bits (word 3, bits 23:21) as a count of
+       bits kept, and how the one-level minification filters round the kept
+       level (the model rounds to the nearest, which reads only the first
+       fraction bit)
+     - *inferred*, *unknown*
+     - Under each one-level filter, a gradient of texel steps sampled with the
+       field at 0 and at 7, from a real engine, or the specification
    * - Pixel order inside a tile and the byte order of 16 and 32-bit pixels
      - *approximation*
      - A frame buffer capture from a real machine
