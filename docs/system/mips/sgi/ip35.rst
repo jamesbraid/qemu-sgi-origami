@@ -1431,7 +1431,10 @@ Graphics
 ``-vga none`` and ``-nodefaults`` leave the slot empty. A Fuel IRIX inventory and an OpenBSD capture both
 place the VPro at widget 13 (:src:`tingo-fuel-irix-console`,
 :src:`miod-openbsd-sgi-story`), *observed*. The captured Fuel carried a
-V10, so fitting a V12 there is a choice.
+V10, so fitting a V12 there is a choice. The Fuel guide lists a V10 and a
+V12 as its VPro options (:src:`007-4480-001 p. 42`), *established*, so
+``product=v10`` is offered too. The guide lists no V6 or V8, and those
+need ``x-uncatalogued-graphics=on``.
 
 The other IP35 topologies have no graphics slot, and the IP53 products'
 optional V12 is on :ref:`sgi-ip53-graphics`. :ref:`sgi-sn-graphics-pipes`

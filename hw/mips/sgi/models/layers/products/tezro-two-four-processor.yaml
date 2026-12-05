@@ -82,6 +82,10 @@ layer:
           - family: odyssey
             products:
               - {product: v12, fidelity: implemented, pairing: established, assembly: "030-1884-002"}
+        refusals:
+          - family: odyssey
+            product: v10
+            reason: "the Tezro specification lists the V12; the one Tezro V10 capture is a Fuel board its owner fitted as a stopgap"
   data:
     machine:
       name: Tezro, two/four-processor board serial compatibility profile

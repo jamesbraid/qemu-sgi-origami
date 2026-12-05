@@ -79,6 +79,10 @@ layer:
           - family: odyssey
             products:
               - {product: v12, fidelity: implemented, pairing: established, assembly: "030-1726"}
+        refusals:
+          - family: odyssey
+            product: v10
+            reason: "the Onyx 3000 guide describes the V-brick with V12 boards"
   composition_rules:
     counts:
       - {bricks: [c-brick], min: 2}

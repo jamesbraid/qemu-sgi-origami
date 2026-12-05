@@ -78,9 +78,8 @@ static char *create_prom(void)
 
 /*
  * Start a Fuel with @extra on its command line and its default pipe, or
- * with a VPro of @profile in widget 13. The catalogue offers the V12
- * alone; the other profiles are the board's register contract, so they
- * skip it.
+ * with a VPro of @profile in widget 13. The catalogue offers the V10 and
+ * V12; the V6 and V8 are the board's register contract, so they skip it.
  */
 static QTestState *fuel_start_profile(const char *extra, const char *profile)
 {
@@ -88,7 +87,8 @@ static QTestState *fuel_start_profile(const char *extra, const char *profile)
     g_autofree char *device = profile ?
         g_strdup_printf("-device sgi-odyssey,slot=widget-13,product=%s",
                         profile) : g_strdup("");
-    bool offered = !profile || g_str_equal(profile, "v12");
+    bool offered = !profile || g_str_equal(profile, "v10") ||
+                   g_str_equal(profile, "v12");
 
     return qtest_initf("-M fuel%s "
                        "-cpu R14000 -smp 1 -m 512M -bios %s -S %s %s",

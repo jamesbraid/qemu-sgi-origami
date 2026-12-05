@@ -193,8 +193,10 @@ and the ``revision``, ``memory-size``, ``memory-banks``, ``cas-latency``
 and ``backend-version`` properties set each field alone. Realize refuses
 a revision wider than four bits, a size other than 32, 64 or 128 MB, a
 bank count other than 2 or 4 and a latency other than 2 or 3. The
-machines' graphics catalogue offers only ``product=v12``; the other
-products need ``x-uncatalogued-graphics=on`` on the machine
+machines' graphics catalogue offers ``product=v12`` where a V12 is
+shown, and ``product=v10`` on the Fuel (:ref:`sgi-odyssey-placement`). The
+V6 and V8, and a V10 on any other machine, need
+``x-uncatalogued-graphics=on`` on the machine
 (:ref:`sgi-sn-graphics-pipes`).
 
 ``-global sgi-odyssey.x-gpu=on`` turns on host GPU drawing
@@ -235,8 +237,11 @@ registers, memory and display.
      - :term:`XBridge` widget 13
      - V12
      - Widget 13 *observed* in a Fuel inventory
-       (:src:`tingo-fuel-irix-console`). The published board is a V10;
-       the V12 default is a model choice.
+       (:src:`tingo-fuel-irix-console`). The Fuel guide lists a V10 and a
+       V12 as its VPro options and no V6 or V8
+       (:src:`007-4480-001 p. 42`, *established*), so the catalogue
+       offers both. The published board is a V10; the V12 default is a
+       model choice.
    * - ``onyx350`` and ``tezro``, on either node board and, on
        ``tezro``, either interface board
      - :term:`PIC` widget 12
@@ -244,7 +249,9 @@ registers, memory and display.
      - Optional, ``slot=widget-12``. The IP53 page takes widget 12
        from published Tezro and Onyx 350 inventories (:ref:`sgi-ip53`);
        none is in the source registry, so here it is a model choice
-       (*approximation*).
+       (*approximation*). The catalogue refuses a V10 on the Tezro: its
+       specification lists the V12, and the one Tezro V10 capture is a
+       Fuel board its owner fitted as a stopgap.
 
 On the Octane2 the processor reaches the board through the short
 window at physical ``0x1b000000`` and the long window at

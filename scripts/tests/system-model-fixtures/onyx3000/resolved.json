@@ -2039,6 +2039,13 @@
               "name": "slot",
               "value": "vbrick-v12"
             }
+          ],
+          "refusals": [
+            {
+              "family": "odyssey",
+              "product": "v10",
+              "reason": "the Onyx 3000 guide describes the V-brick with V12 boards"
+            }
           ]
         }
       ]

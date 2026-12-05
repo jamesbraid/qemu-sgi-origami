@@ -106206,6 +106206,15 @@
                 "name": "VPro",
                 "products": [
                   {
+                    "assembly": "030-1725",
+                    "description": "second generation, 32 MB board memory",
+                    "fidelity": "implemented",
+                    "name": "VPro V10",
+                    "pairing": "established",
+                    "product": "v10",
+                    "settings": []
+                  },
+                  {
                     "assembly": "030-1726",
                     "description": "second generation, 128 MB board memory",
                     "fidelity": "implemented",
@@ -108064,6 +108073,13 @@
               {
                 "name": "slot",
                 "value": "widget-11"
+              }
+            ],
+            "refusals": [
+              {
+                "family": "odyssey",
+                "product": "v10",
+                "reason": "no Octane2 V10 inventory has been reviewed for the catalogue"
               }
             ]
           },
@@ -111821,6 +111837,13 @@
                 "name": "slot",
                 "value": "vbrick-v12"
               }
+            ],
+            "refusals": [
+              {
+                "family": "odyssey",
+                "product": "v10",
+                "reason": "the Onyx 3000 guide describes the V-brick with V12 boards"
+              }
             ]
           }
         ]
@@ -114151,6 +114174,13 @@
                 "name": "slot",
                 "value": "widget-12"
               }
+            ],
+            "refusals": [
+              {
+                "family": "odyssey",
+                "product": "v10",
+                "reason": "the Onyx 350 inventory this record rests on shows a V12"
+              }
             ]
           }
         ]
@@ -114418,6 +114448,13 @@
               {
                 "name": "slot",
                 "value": "widget-12"
+              }
+            ],
+            "refusals": [
+              {
+                "family": "odyssey",
+                "product": "v10",
+                "reason": "the Onyx 350 inventory this record rests on shows a V12"
               }
             ]
           }
@@ -448253,6 +448290,13 @@
                 "name": "slot",
                 "value": "widget-12"
               }
+            ],
+            "refusals": [
+              {
+                "family": "odyssey",
+                "product": "v10",
+                "reason": "no capture shows a one-processor Tezro"
+              }
             ]
           }
         ]
@@ -448487,6 +448531,13 @@
               {
                 "name": "slot",
                 "value": "widget-12"
+              }
+            ],
+            "refusals": [
+              {
+                "family": "odyssey",
+                "product": "v10",
+                "reason": "the Tezro specification lists the V12; the one Tezro V10 capture is a Fuel board its owner fitted as a stopgap"
               }
             ]
           }
@@ -448864,6 +448915,13 @@
               {
                 "name": "slot",
                 "value": "widget-12"
+              }
+            ],
+            "refusals": [
+              {
+                "family": "odyssey",
+                "product": "v10",
+                "reason": "the Tezro specification lists the V12; the one Tezro V10 capture is a Fuel board its owner fitted as a stopgap"
               }
             ]
           }

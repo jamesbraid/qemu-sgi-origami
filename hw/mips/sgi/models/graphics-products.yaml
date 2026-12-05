@@ -7,8 +7,8 @@
 # it never restates a name or description.
 #
 # Only what QEMU builds is listed. Products and values the models do not
-# present (VPro V6, V8 and V10, Reality, InfiniteReality4, the GVO as a
-# product) belong in the datasheets, not here.
+# present (VPro V6 and V8, Reality, InfiniteReality4, the GVO as a product)
+# belong in the datasheets, not here.
 graphics_products_version: 1
 families:
   # IMPACT (MGRAS): OCTANE Technical Report Table 4.1; E-series counts
@@ -41,6 +41,8 @@ families:
     gpu-property: x-gpu
     name: VPro
     products:
+      - {product: v10, name: VPro V10,
+         description: "second generation, 32 MB board memory"}
       - {product: v12, name: VPro V12,
          description: "second generation, 128 MB board memory"}
     settings: []
