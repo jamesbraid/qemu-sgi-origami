@@ -735,12 +735,44 @@ and product, ``-smp 2``, an installed Windows 2000 RTM and the NT 4.0
 colour-icon disk) all started both processors without a reset.
 ``KeNumberProcessors`` read 2 in the 12 Windows 2000 boots, whose QMP
 screendumps show the desktop, and QMP screendumps of the 12 NT 4.0 boots show
-the logon prompt (*observed*). None lost the PROM's second processor, which
-6 boots a case cannot tell from the earlier 2 in 200.
+the logon prompt. None lost the PROM's second processor.
 
-Limits: a device interrupt inside the second processor's 2 to 3 ms start-up
-still ends its turn (the *inferred* cause of the two lost PROM processors),
-and two processors that spin on each other with no interrupt between them
+Any kick of the one thread ends the running processor's turn: the round-robin
+timer, a device interrupt, or the force-quiescent kick that the RCU thread
+sends the running processor. When one lands inside the second processor's
+start-up, the boot processor gets the thread and runs its whole fixed wait
+before the second processor runs again, and its INIT then parks the second
+processor before it has counted itself or stored its identifier. In a turn
+trace of the model with no INIT hold, the RCU thread's kick ended the second
+processor's turn 100 and 170 us in, and the boot processor then ran 115 and
+118 ms with no turn in between. Processors that run in parallel
+do not lose this way, because the stub block the PROM copies to ``0x50000``
+is ``0x210`` bytes and its wait is ``0x180000`` loops on a 320 and
+``0xe00000`` on a 540 (*inferred* from those sizes; the PROM's copied block
+itself was not read).
+
+So the overlay also holds an INIT back. When the write would reach a processor
+that a start-up IPI has started and that has not halted, the write is undone
+before it reaches the APIC and the boot processor's turn ends. The write runs
+again once the other processors have had their turn, and goes through when they
+have halted or after 4 such turns
+(*approximation*: host scheduling only; the guest sees its store complete
+later, as with a slow bus). A processor that never halts, running kernel code,
+delays an INIT sent to it by up to 4 turns, and then the INIT goes anyway and
+is logged as unimplemented. An INIT with a physical destination counts as sent
+to that processor alone; any other INIT, a shorthand or a logical destination,
+counts as sent to every processor but the sender. Single-thread TCG only: with
+``-accel tcg,thread=multi`` the processors do run in parallel and the write is
+never held. The ``smp-wake-cut`` qtest ends the stub's turn with a PAUSE,
+``smp-wake-stuck`` has a stub that never halts, ``smp-wake-destination`` sends
+the INIT to a processor that has not started, to one that has and to a logical
+destination, and ``smp-wake-second-init`` sends a second INIT after one that
+was held for the full 4 turns. What this does not cover is the HAL's bounded
+wait: a kick inside the second processor's start-up while the HAL polls for it
+is not held back (*unknown*; a Windows boot with the turn trace under host load
+would settle it).
+
+Two processors that spin on each other with no interrupt between them
 switch once a second. ``-accel tcg,thread=multi`` brings the PROM failure
 back. The Configuration
 row still reports "CPU count changed", "CPU core frequency changed" and

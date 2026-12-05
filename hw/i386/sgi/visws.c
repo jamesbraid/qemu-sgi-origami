@@ -15,6 +15,7 @@
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "hw/audio/pcspk.h"
+#include "accel/tcg/cpu-loop.h"
 #include "hw/i386/apic_internal.h"
 #include "hw/i386/pc.h"
 #include "hw/i386/x86.h"
@@ -64,6 +65,9 @@ OBJECT_DECLARE_TYPE(VisWSState, VisWSClass, VISWS_MACHINE)
 #define ETHERNET_DEVFN PCI_DEVFN(3, 0)
 #define BOARD_REVISION 0x11
 #define APIC_ICR_LOW 0x300
+#define APIC_ICR_HIGH 0x310
+/* Turns an INIT waits for a started processor to halt before it goes anyway. */
+#define INIT_YIELDS 4
 
 #define ENTRY_IDE_SECONDARY 2
 #define ENTRY_IDE_PRIMARY 4
@@ -85,6 +89,8 @@ struct VisWSState {
     MemoryRegion flash_lower;
     MemoryRegion flash_extended;
     MemoryRegion icr;
+    MemoryRegion *apic_io;
+    unsigned init_yields;
     MemoryRegion apic_page;
     MemoryRegion apic_leaf;
     MemoryRegion io_lower;
@@ -121,19 +127,61 @@ static void unassigned_write(void *opaque, hwaddr addr, uint64_t val,
 /*
  * On one TCG thread a start-up IPI does not end the sender's turn, so the
  * woken processor waits for a kick while the sender's bounded wait runs out.
+ * An INIT is held back the same way while a started processor is not done.
  */
 static uint64_t icr_read(void *opaque, hwaddr addr, unsigned size)
 {
+    VisWSState *s = opaque;
     uint64_t val = 0;
 
-    memory_region_dispatch_read(opaque, APIC_ICR_LOW + addr, &val,
+    memory_region_dispatch_read(s->apic_io, APIC_ICR_LOW + addr, &val,
                                 size_memop(size), MEMTXATTRS_UNSPECIFIED);
     return val;
 }
 
+/* Is a processor this INIT reaches still inside the start-up it was sent? */
+static bool init_hits_startup(VisWSState *s, uint32_t icr_low)
+{
+    uint64_t high = 0;
+    bool broadcast = extract32(icr_low, 18, 2) != 0 ||
+                     extract32(icr_low, 11, 1);
+    CPUState *cs;
+
+    memory_region_dispatch_read(s->apic_io, APIC_ICR_HIGH, &high, MO_32,
+                                MEMTXATTRS_UNSPECIFIED);
+    CPU_FOREACH(cs) {
+        APICCommonState *a = APIC_COMMON(X86_CPU(cs)->apic_state);
+
+        if (cs == current_cpu || cpu_test_interrupt(cs, CPU_INTERRUPT_INIT) ||
+            (!broadcast && a->id != extract32(high, 24, 8))) {
+            continue;
+        }
+        if (!a->wait_for_sipi && !cs->halted) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void icr_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
 {
-    memory_region_dispatch_write(opaque, APIC_ICR_LOW + addr, val,
+    VisWSState *s = opaque;
+
+    if (current_cpu && size == 4 && !addr &&
+        extract32(val, 8, 3) == APIC_DM_INIT) {
+        if (tcg_enabled() && !qemu_tcg_mttcg_enabled() &&
+            init_hits_startup(s, val)) {
+            if (s->init_yields < INIT_YIELDS) {
+                s->init_yields++;
+                cpu_exit(current_cpu);
+                cpu_loop_exit_restore(current_cpu, current_cpu->mem_io_pc);
+            }
+            qemu_log_mask(LOG_UNIMP, "visws: INIT sent to a processor still "
+                          "in its start-up after %u turns\n", INIT_YIELDS);
+        }
+        s->init_yields = 0;
+    }
+    memory_region_dispatch_write(s->apic_io, APIC_ICR_LOW + addr, val,
                                  size_memop(size), MEMTXATTRS_UNSPECIFIED);
     if (current_cpu && size == 4 && !addr &&
         extract32(val, 8, 3) == APIC_DM_SIPI) {
@@ -415,7 +463,8 @@ static void visws_init(MachineState *machine)
     if (X86_CPU(first_cpu)->apic_state) {
         MemoryRegion *apic_io = &X86_CPU(first_cpu)->apic_state->io_memory;
 
-        memory_region_init_io(&s->icr, OBJECT(machine), &icr_ops, apic_io,
+        s->apic_io = apic_io;
+        memory_region_init_io(&s->icr, OBJECT(machine), &icr_ops, s,
                               "visws.apic-icr", 0x10);
         if (s->io_trace) {
             memory_region_init(&s->apic_page, OBJECT(machine),

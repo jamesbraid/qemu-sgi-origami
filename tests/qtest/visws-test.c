@@ -89,6 +89,15 @@ static bool log_has(const char *text)
     return false;
 }
 
+/* For a machine that has quit: the log is complete, so no waiting. */
+static bool log_final_has(const char *text)
+{
+    g_autofree char *contents = NULL;
+
+    return g_file_get_contents(log_path, &contents, NULL, NULL) &&
+           strstr(contents, text);
+}
+
 static uint32_t cfg(unsigned bus, unsigned dev, unsigned fn, unsigned reg)
 {
     return 0x80000000 | bus << 16 | dev << 11 | fn << 8 | reg;
@@ -846,25 +855,71 @@ static const uint8_t wake_stub[] = {
 #define WAKE_STUB_AT 0x71000
 #define WAKE_DONE 0x600d
 #define WAKE_SPIN_AT 0x94
+/*
+ * The stub's "mov es, ax", which it does not need, as a PAUSE that ends the
+ * processor's turn, or as a loop that never halts and counts its PAUSEs in
+ * the dword at STUCK_TURNS + 4 * APIC id.
+ */
+#define WAKE_STUB_PAUSE_AT 0x1e
+#define STUCK_TURNS 0x700
+static const uint8_t pause_once[] = { 0xf3, 0x90 };
+static const uint8_t pause_forever[] = {
+    0xa1, 0x20, 0x00, 0xe0, 0xfe, 0xc1, 0xe8, 0x18, 0xff, 0x04, 0x85, 0x00,
+    0x07, 0x00, 0x00, 0xf3, 0x90, 0xeb, 0xed,
+};
+/* Where the boot code loads the ICR's high and low words for each IPI. */
+#define WAKE_SIPI_AT 0x7f
+#define WAKE_INIT_AT(i) (0xa3 + 0x14 * (i))
+#define WAKE_ICR_HIGH 6
+#define WAKE_ICR_LOW 16
+/*
+ * A held INIT lets each started processor run once before it is retried. A
+ * kick can end a turn before the PAUSE, so the tests allow one lost turn.
+ */
+#define INIT_HOLDS 4
+#define INIT_HELD_LOG "INIT sent to a processor still in its start-up"
+
+/* Physical APIC ids the IPIs go to; 0 is every processor but the sender. */
+typedef struct {
+    const uint8_t *stub;
+    size_t stub_len;
+    uint8_t sipi_to;
+    uint8_t init_to[2];
+    bool init_logical;
+} WakeOpts;
 #define ENTRY(i) (0x1e02 + 20 * (i))
 
-/* Returns the boot processor's ECX: what was left of the spin for 0xaa. */
-static uint32_t smp_wake_boot(const Product *p, unsigned cpus, uint32_t spin,
-                              const char *accel)
+/* Starts the wake-up image and returns once the boot processor is done. */
+static QTestState *wake_start(const Product *p, unsigned cpus, uint32_t spin,
+                              const char *accel, const WakeOpts *o)
 {
     g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
     g_autofree char *path = g_strdup_printf("%s/wake.bin", tmp_dir);
     g_autofree char *args = g_strdup_printf(NO_NIC "-smp %u -accel %s "
                                             "-bios %s", cpus, accel, path);
     QTestState *qts;
-    uint32_t sig[2];
-    g_autofree char *regs = NULL;
-    const char *ecx;
 
     memset(image, 0xff, FLASH_SIZE);
     memcpy(image + WAKE_BOOT_AT, wake_boot, sizeof(wake_boot));
     stl_le_p(image + WAKE_BOOT_AT + WAKE_SPIN_AT, spin);
     memcpy(image + WAKE_STUB_AT, wake_stub, sizeof(wake_stub));
+    if (o && o->stub) {
+        memcpy(image + WAKE_STUB_AT + WAKE_STUB_PAUSE_AT, o->stub,
+               o->stub_len);
+    }
+    if (o && o->sipi_to) {
+        stl_le_p(image + WAKE_BOOT_AT + WAKE_SIPI_AT + WAKE_ICR_HIGH,
+                 o->sipi_to << 24);
+        stl_le_p(image + WAKE_BOOT_AT + WAKE_SIPI_AT + WAKE_ICR_LOW, 0x4650);
+    }
+    for (unsigned i = 0; o && i < 2; i++) {
+        if (o->init_to[i]) {
+            stl_le_p(image + WAKE_BOOT_AT + WAKE_INIT_AT(i) + WAKE_ICR_HIGH,
+                     o->init_to[i] << 24);
+            stl_le_p(image + WAKE_BOOT_AT + WAKE_INIT_AT(i) + WAKE_ICR_LOW,
+                     o->init_logical ? 0xcd00 : 0xc500);
+        }
+    }
     /* The reset vector jumps to the boot code. */
     memcpy(image + FLASH_SIZE - 16, (uint8_t[]){ 0xe9, 0x0d, 0xc0 }, 3);
     g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
@@ -873,6 +928,27 @@ static uint32_t smp_wake_boot(const Product *p, unsigned cpus, uint32_t spin,
         g_usleep(20000);
     }
     g_assert_cmphex(qtest_readl(qts, 0x600), ==, WAKE_DONE);
+    return qts;
+}
+
+static void wake_quit(QTestState *qts)
+{
+    g_autofree char *path = g_strdup_printf("%s/wake.bin", tmp_dir);
+
+    qtest_quit(qts);
+    unlink(path);
+}
+
+/* Returns the boot processor's ECX: what was left of the spin for 0xaa. */
+static uint32_t smp_wake_boot(const Product *p, unsigned cpus, uint32_t spin,
+                              const char *accel, const uint8_t *stub,
+                              size_t stub_len)
+{
+    WakeOpts o = { .stub = stub, .stub_len = stub_len };
+    QTestState *qts = wake_start(p, cpus, spin, accel, &o);
+    uint32_t sig[2];
+    g_autofree char *regs = NULL;
+    const char *ecx;
 
     /* The PROM counts these entries and compares the processors' words. */
     g_assert_cmpuint(qtest_readw(qts, 0x1e00), ==, cpus);
@@ -888,8 +964,8 @@ static uint32_t smp_wake_boot(const Product *p, unsigned cpus, uint32_t spin,
     regs = qtest_hmp(qts, "info registers");
     ecx = strstr(regs, "ECX=");
     g_assert_nonnull(ecx);
-    qtest_quit(qts);
-    unlink(path);
+    wake_quit(qts);
+    g_assert_false(log_final_has(INIT_HELD_LOG));
     return g_ascii_strtoull(ecx + 4, NULL, 16);
 }
 
@@ -900,8 +976,8 @@ static void smp_wake(const void *data)
         g_test_skip("no TCG");
         return;
     }
-    smp_wake_boot(data, 1, 0x01000000, "tcg");
-    smp_wake_boot(data, 2, 0x01000000, "tcg");
+    smp_wake_boot(data, 1, 0x01000000, "tcg", NULL, 0);
+    smp_wake_boot(data, 2, 0x01000000, "tcg", NULL, 0);
 }
 
 /*
@@ -914,7 +990,90 @@ static void smp_wake_prompt(const void *data)
         g_test_skip("no TCG");
         return;
     }
-    g_assert_cmphex(smp_wake_boot(data, 2, 0x100000, "tcg"), !=, 0);
+    g_assert_cmphex(smp_wake_boot(data, 2, 0x100000, "tcg", NULL, 0), !=, 0);
+}
+
+/*
+ * A turn ended inside the second processor's start-up (here by PAUSE) does not
+ * let the boot processor's INIT park it: the INIT waits until it has halted.
+ */
+static void smp_wake_cut(const void *data)
+{
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("no TCG");
+        return;
+    }
+    smp_wake_boot(data, 2, 0x100000, "tcg", pause_once, sizeof(pause_once));
+}
+
+/*
+ * A processor that never halts holds the INIT back for INIT_HOLDS turns and
+ * not for good: each hold lets it run once more before the INIT goes.
+ */
+static void smp_wake_stuck(const void *data)
+{
+    WakeOpts o = { .stub = pause_forever, .stub_len = sizeof(pause_forever) };
+    QTestState *qts;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("no TCG");
+        return;
+    }
+    qts = wake_start(data, 2, 0x100000, "tcg", &o);
+    g_assert_cmpuint(qtest_readw(qts, 0x1e00), ==, 1);
+    g_assert_true(log_has(INIT_HELD_LOG));
+    g_assert_cmpuint(qtest_readl(qts, STUCK_TURNS + 4), >=, INIT_HOLDS);
+    wake_quit(qts);
+}
+
+/*
+ * An INIT is held for a started processor only if it reaches it: one to APIC
+ * id 2 leaves the stuck processor 1 alone, one to id 1 or to a logical
+ * destination waits.
+ */
+static void smp_wake_destination(const void *data)
+{
+    static const struct {
+        uint8_t to;
+        bool logical, held;
+    } cases[] = {
+        { 2, false, false }, { 1, false, true }, { 2, true, true },
+    };
+    const Product *p = data;
+
+    if (!qtest_has_accel("tcg") || p->max_cpus < 3) {
+        g_test_skip("no TCG or fewer than 3 processors");
+        return;
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        WakeOpts o = { .stub = pause_forever, .stub_len = sizeof(pause_forever),
+                       .sipi_to = 1, .init_logical = cases[i].logical,
+                       .init_to = { cases[i].to, cases[i].to } };
+        QTestState *qts = wake_start(p, 3, 0x100000, "tcg", &o);
+
+        wake_quit(qts);
+        g_assert_cmpint(log_final_has(INIT_HELD_LOG), ==, cases[i].held);
+    }
+}
+
+/*
+ * The hold count starts again for each INIT: a second INIT, to a second stuck
+ * processor, is held for as many turns as the first one was.
+ */
+static void smp_wake_second_init(const void *data)
+{
+    const Product *p = data;
+    WakeOpts o = { .stub = pause_forever, .stub_len = sizeof(pause_forever),
+                   .init_to = { 1, 2 } };
+    QTestState *qts;
+
+    if (!qtest_has_accel("tcg") || p->max_cpus < 3) {
+        g_test_skip("no TCG or fewer than 3 processors");
+        return;
+    }
+    qts = wake_start(p, 3, 0x100000, "tcg", &o);
+    g_assert_cmpuint(qtest_readl(qts, STUCK_TURNS + 8), >=, 2 * INIT_HOLDS);
+    wake_quit(qts);
 }
 
 /* KVM ignores a start-up IPI until an INIT, which the PROM never sends. */
@@ -924,7 +1083,7 @@ static void smp_wake_kvm(const void *data)
         g_test_skip("no KVM");
         return;
     }
-    smp_wake_boot(data, 2, 0x01000000, "kvm");
+    smp_wake_boot(data, 2, 0x01000000, "kvm", NULL, 0);
 }
 
 /* A processor model with no local APIC leaves the ICR address unclaimed. */
@@ -1356,6 +1515,10 @@ int main(int argc, char **argv)
         { "flash-erase-sectors", flash_erase_sectors },
         { "flash-drive", flash_drive_persists },
         { "smp-wake", smp_wake }, { "smp-wake-prompt", smp_wake_prompt },
+        { "smp-wake-cut", smp_wake_cut },
+        { "smp-wake-stuck", smp_wake_stuck },
+        { "smp-wake-destination", smp_wake_destination },
+        { "smp-wake-second-init", smp_wake_second_init },
         { "smp-wake-kvm", smp_wake_kvm },
         { "smp-one-thread", smp_one_thread }, { "no-apic-icr", no_apic_icr },
         { "pic-in-user-space", pic_in_user_space },
