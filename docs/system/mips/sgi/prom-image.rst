@@ -703,6 +703,11 @@ state:
   address naming another node's number reaches that node. On IP35 the
   classification also counts an address naming the node's own programmed
   number as local.
+- Before a processor arms, or if it never does, the node-zero form of
+  the RAM-copy range follows its node's claims: its own memory while its
+  node is numbered 0, and the node the claims route number 0 to once it
+  is renumbered. The model numbers every IP35 node 0 at reset; the
+  hardware's reset value is *unknown*.
 - The phase ends when bit 1 is clear and the program counter has left
   both ranges. A poll on each processor every 10 ms of guest time applies
   that test, so release lags the hand-off by up to one period.
