@@ -428,6 +428,30 @@ static uint64_t impact_composed_rows(QTestState *qts)
     return n;
 }
 
+/* A sample shows the display bus as of its start, however late it reads. */
+static void test_sgi_impact_sample_bus_at_start(void)
+{
+    QTestState *qts = start_impact("");
+    Viewer *v = open_sgi();
+    VFrame f;
+    uint64_t seen;
+
+    g_assert_true(v->head[0].present);
+    impact_colour(qts, 0x11223300);
+    v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
+    g_usleep(200000);
+    impact_colour(qts, 0x44556600);
+    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x112233);
+    seen = f.serial;
+    v_release(v, &f);
+    v_request(v, 0, DSHM_REQ_FRAME, seen, 0, DSHM_REQ_SAMPLE_NOW);
+    g_assert_true(v_frame(v, &f, V_WAIT_MS));
+    g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x445566);
+    v_close(v);
+    qtest_quit(qts);
+}
+
 /*
  * A screendump takes the compose a sample waits on and shows the same
  * picture. Rows a processor marks before the sample's completion, which
@@ -1689,6 +1713,8 @@ int main(int argc, char **argv)
                    test_sgi_impact_cursor_position);
     qtest_add_func("display-shm-machine/sgi-impact-sample-leaves-main-loop",
                    test_sgi_impact_sample_leaves_main_loop);
+    qtest_add_func("display-shm-machine/sgi-impact-sample-bus-at-start",
+                   test_sgi_impact_sample_bus_at_start);
     qtest_add_func("display-shm-machine/sgi-impact-waiter-takes-compose",
                    test_sgi_impact_waiter_takes_compose);
     qtest_add_func("display-shm-machine/sgi-impact-resize-with-compose-out",
