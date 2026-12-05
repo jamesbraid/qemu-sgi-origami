@@ -326,7 +326,7 @@ Components and connections
        revision G inventory, and another Fuel reports an Opti
        ``1045:c861`` there
    * - Fuel head E
-     - empty
+     - empty; PCI INTx follows :ref:`the Fuel head E interrupt map <sgi-ip35-fuel-head-e-interrupts>`
      - the Intel 82550 an OpenBSD capture shows at device 2 on head E is
        an add-in card, not a board part
        (:src:`miod-openbsd-sgi-story lines 5548-5552`), *observed*
@@ -959,6 +959,34 @@ raise device 2 INTA and INTB, each checking the one input of the map.
 ``origin300/head-e/ioc3-card-device2-intb`` raise an IOC3's SuperIO line
 with a keystroke and check input 5 and 6. They check the model against the
 map, not the map against a board.
+
+.. _sgi-ip35-fuel-head-e-interrupts:
+
+The Fuel's head E carries the same map as the Origin 300's option slots for
+devices 1 and 2: INTA and INTC of device d reach head E input d, and INTB
+and INTD reach input d ^ 4, so devices 1 and 2 use inputs 1, 5 and 2, 6.
+Where INTA and INTC share an input, the input stays set until both lines
+fall. This is the rule of OpenBSD ``xbridge.c`` (commit 7011342f6a72, lines
+1280-1283) and of Linux ``pci-xtalk-bridge.c`` (commit bf4afc53b77a, lines
+703-704), a *software expectation*. Linux's other rule, input d - 1, is the
+branch of ``pci-sgipic.c`` that serves a :term:`PIC` bus; that the Fuel takes
+the XBridge branch is *inferred* from the function names. An OpenBSD boot on a
+Fuel prints ``fxp0 at pci0 dev 2 ... irq 2`` for the Intel 82550 on the
+head E bus (:src:`miod-openbsd-sgi-story line 5674`). OpenBSD derives that
+number from the same pin-to-input rule, so the print is not independent
+evidence of the wiring; the card working is *observed*. The guide says head E
+has two physical slots (:src:`007-4480-001 p. 38`), of which only device 2 is
+observed. The other slot's device number is *unknown*, which is why only
+devices 1 and 2 are mapped, by analogy with the Origin 300 riser. How the
+board wires each slot's INTx to the XBridge is also *unknown*. A card at any
+other device number has no map, so its interrupts reach no input and are
+logged. An ``sgi-ioc3`` card in a head E slot sends its SuperIO line out on
+INTB, input 5 or 6, an *approximation* as on the Origin 300. The chips note at commit e6d0131f
+(Fuel PCI interrupts) holds the evidence.
+``tests/qtest/sn1-io8-scsi-test.c`` raises INTA and INTB of a card at
+device 2 on a Fuel (``fuel/head-e/device2-inta``, ``fuel/head-e/device2-intb``)
+and INTA and INTC of two functions on one input
+(``fuel/head-e/shared-input``).
 
 Past the head F inputs the XBridge sends the interrupt write the guest
 programmed, and the crossbar routes it to the Bedrock host port, widget

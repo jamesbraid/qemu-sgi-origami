@@ -269,11 +269,11 @@ accepted silently.
 The OpenBSD boot print for an Intel 82550 at device 2 of an IP35 head
 (``irq 2``, followed by working network traffic; miod, "OpenBSD on SGI",
 part 5) is a *software expectation* that the device 2 interrupt route works
-on that machine. The wiring of ``INTA#`` from each slot of the Fuel's heads
-is *unknown*. No route is modelled: the Fuel model leaves that
-:term:`XBridge` input unconnected, so ``INTA#`` raised by the card reaches the
-XBridge as a line with no board connection and is logged. The qtests observe
-the line through the PCI status register.
+on that machine. The model carries ``INTA#`` of the card at head E device 2
+to :term:`XBridge` input 2 by the driver rule in
+:ref:`the Fuel head E interrupt map <sgi-ip35-fuel-head-e-interrupts>`.
+The board wiring from each slot to the XBridge is *unknown*. The qtests
+observe the line through the PCI status register.
 
 Tests
 =====
