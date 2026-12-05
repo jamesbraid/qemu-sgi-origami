@@ -25,6 +25,7 @@
 #include "trace.h"
 
 #define CRIME_REGISTER_SIZE 0x2000000
+#define CRIME_RESOLVE_PAGE 4096
 #define CRIME_FITTED_RAM (64 * MiB)
 #define CRIME_OPTIONAL_RAM (128 * MiB)
 #define CRIME_BANK_SIZE (128 * MiB)
@@ -85,6 +86,7 @@ static void crime_drain(SGICrimeState *s, CrimeDrainReason reason)
 
     trace_sgi_crime_drain(crime_drain_names[reason], pending);
     if (pending) {
+        s->resolve_valid = false;
         crime_engine_drain(&s->engine, &s->engine_host, reason);
         timer_del(&s->drain_deadline);
     }
@@ -133,10 +135,9 @@ static MemTxResult crime_transfer_fail(hwaddr offset, const char *reason)
 }
 
 /* Resolve the existing decoder's FlatView without invoking its error MMIO. */
-static bool crime_host_resolve(void *opaque, uint64_t physical,
-                               unsigned length, uint64_t *identity)
+static bool crime_find_ram(SGICrimeState *s, uint64_t physical,
+                           unsigned length, uint64_t *identity)
 {
-    SGICrimeState *s = opaque;
     uint64_t available;
     MemoryRegionSection section;
     bool valid;
@@ -154,6 +155,32 @@ static bool crime_host_resolve(void *opaque, uint64_t physical,
     }
     memory_region_unref(section.mr);
     return valid;
+}
+
+/*
+ * A page that resolved whole answers every range inside it, until the next
+ * engine entry: only a guest access can change the memory map.
+ */
+static bool crime_host_resolve(void *opaque, uint64_t physical,
+                               unsigned length, uint64_t *identity)
+{
+    SGICrimeState *s = opaque;
+    uint64_t page = physical & ~(CRIME_RESOLVE_PAGE - 1);
+    uint64_t at = physical - page;
+
+    if (!length || length > CRIME_RESOLVE_PAGE - at) {
+        return crime_find_ram(s, physical, length, identity);
+    }
+    if (!s->resolve_valid || s->resolve_bus != page) {
+        if (!crime_find_ram(s, page, CRIME_RESOLVE_PAGE,
+                            &s->resolve_identity)) {
+            return crime_find_ram(s, physical, length, identity);
+        }
+        s->resolve_bus = page;
+        s->resolve_valid = true;
+    }
+    *identity = s->resolve_identity + at;
+    return true;
 }
 
 static bool crime_host_read(void *opaque, uint64_t address, void *data,
@@ -609,8 +636,11 @@ static MemTxResult crime_read(void *opaque, hwaddr offset, uint64_t *value,
     crime_drain(s, CRIME_DRAIN_REGISTER_READ);
     if (s->functional_memory_transfer && offset >= CRIME_RE_BASE) {
         CrimeRefusal refusal;
-        MemTxResult result = crime_engine_read(&s->engine, &s->engine_host,
-                                               offset, value, size, &refusal);
+        MemTxResult result;
+
+        s->resolve_valid = false;
+        result = crime_engine_read(&s->engine, &s->engine_host,
+                                   offset, value, size, &refusal);
 
         return crime_engine_result(result, &refusal);
     }
@@ -765,6 +795,7 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
         if (crime_engine_tlb_access(offset, size)) {
             crime_drain(s, CRIME_DRAIN_TLB_WRITE);
         }
+        s->resolve_valid = false;
         result = crime_engine_write(&s->engine, &s->engine_host,
                                     offset, value, size, &refusal);
         if (crime_engine_pending(&s->engine)) {

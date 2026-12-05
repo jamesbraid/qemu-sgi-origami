@@ -126,6 +126,17 @@ static void test_narrow_rows_mark_their_own_page(void)
     qtest_quit(s);
 }
 
+static void test_pixels_of_two_pages_at_one_offset_are_not_aliases(void)
+{
+    QTestState *s = start();
+
+    /* Rows 7 and 15 put a pixel in pages 0x30 and 0x31 at one offset. */
+    clear_rows(s, 0x30000, 7, 22, 7, 15);
+    g_assert_cmpstr(dirty(s, 0x2f, 4), ==, "0110");
+    check_bytes(s, 0x30000, 7, 22, 7, 15);
+    qtest_quit(s);
+}
+
 static void test_a_run_may_end_at_the_end_of_ram(void)
 {
     QTestState *s = start();
@@ -135,6 +146,38 @@ static void test_a_run_may_end_at_the_end_of_ram(void)
     clear_rows(s, tile, 0, 511, 126, 127);
     g_assert_cmpstr(dirty(s, RAM_SIZE / PAGE - 2, 2), ==, "01");
     check_bytes(s, tile, 0, 511, 126, 127);
+    qtest_quit(s);
+}
+
+static void expect(QTestState *s, const char *want, const char *line)
+{
+    g_autofree char *got = probe(s, line);
+
+    g_assert_cmpstr(got, ==, want);
+}
+
+/* Swapping two banks between commands moves where a bus page lands. */
+static void test_a_bank_remap_between_commands_is_seen(void)
+{
+    QTestState *s = qtest_init("-M none -cpu R10000 -S "
+        "-object memory-backend-ram,id=fit,size=256M "
+        "-device sgi-crime,id=crime,ram=/objects/fit/fit[0],"
+        "crime-profile=legacy-software,functional-memory-transfer=on,"
+        "eight-128m-banks=on "
+        "-device sgi-ram-fixture,id=f,ram=/objects/fit/fit[0]");
+    g_autofree char *other = g_strdup_printf("read %u 8",
+                                             (128U << 20) + 0x30000);
+
+    qtest_sysbus_mmio_map(s, "/machine/peripheral/crime", 0, BASE);
+    qtest_writeq(s, BASE + 0x208, 0x100);
+    qtest_writeq(s, BASE + 0x210, 0x104);
+    start_clear(s, 0x30000, 0, 7, 0, 0, 0xb7);
+    expect(s, "1 b7b7b7b7b7b7b7b7", "read 196608 8");
+    qtest_writeq(s, BASE + 0x208, 0x104);
+    qtest_writeq(s, BASE + 0x210, 0x100);
+    start_clear(s, 0x30000, 0, 7, 0, 0, 0x5a);
+    expect(s, "1 5a5a5a5a5a5a5a5a", other);
+    expect(s, "1 b7b7b7b7b7b7b7b7", "read 196608 8");
     qtest_quit(s);
 }
 
@@ -162,8 +205,12 @@ int main(int argc, char **argv)
                    test_full_rows_crossing_a_page);
     qtest_add_func("/sgi/crime/ram/narrow",
                    test_narrow_rows_mark_their_own_page);
+    qtest_add_func("/sgi/crime/ram/pages-one-offset",
+                   test_pixels_of_two_pages_at_one_offset_are_not_aliases);
     qtest_add_func("/sgi/crime/ram/ram-end",
                    test_a_run_may_end_at_the_end_of_ram);
+    qtest_add_func("/sgi/crime/ram/bank-remap",
+                   test_a_bank_remap_between_commands_is_seen);
     if (g_test_perf()) {
         qtest_add_func("/sgi/crime/ram/clear-cost", test_tiled_clear_cost);
     }

@@ -2026,4 +2026,6 @@ Tests
 - ``tests/qtest/sgi-crime-ram-test.c``: that a tiled clear stores each row as
   one run with the same bytes as a byte at a time, and marks exactly the VGA
   dirty pages it wrote, for a run ending on a page end, crossing a page and
-  ending on the last byte of RAM. It needs ``sgi-ram-fixture``.
+  ending on the last byte of RAM; and that swapping two banks between two
+  clears moves the second one, and pixels of two pages at one offset are not
+  taken for aliases. It needs ``sgi-ram-fixture``.
