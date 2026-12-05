@@ -383,6 +383,36 @@ impl Windows {
             .is_ok()
     }
 
+    /// Write `runs` (start, end) of `data` at `base + start`: when one span holds them all, each
+    /// is a copy and the pages are marked once, else each goes through `write`.
+    pub fn write_runs<M: GuestRam>(
+        &mut self,
+        mem: &M,
+        base: u64,
+        data: &[u8],
+        runs: &[(usize, usize)],
+    ) -> bool {
+        let (Some(first), Some(last)) = (runs.first(), runs.last()) else {
+            return true;
+        };
+        let (lo, n) = (base + first.0 as u64, last.1 - first.0);
+        if let Some(i) = self.find(mem, lo) {
+            let w = &mut self.open[i];
+            let at = (lo - w.base) as usize;
+            if n <= w.span.len - at {
+                for &(from, to) in runs {
+                    w.span
+                        .write((base + from as u64 - w.base) as usize, &data[from..to]);
+                }
+                w.mark(at, n);
+                return true;
+            }
+        }
+        runs.iter().fold(true, |ok, &(from, to)| {
+            self.write(mem, base + from as u64, &data[from..to]) & ok
+        })
+    }
+
     /// Read from the spans as far as they reach: the bytes done.
     fn read_lent<M: GuestRam>(&mut self, mem: &M, addr: u64, buf: &mut [u8]) -> usize {
         let mut done = 0;

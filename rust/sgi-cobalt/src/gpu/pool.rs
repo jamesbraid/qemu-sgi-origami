@@ -97,9 +97,7 @@ fn changed_runs(was: &[u8], now: &[u8]) -> Vec<(usize, usize)> {
 
 /// Write the `runs` of `now` to `base`, and nothing between them; the bytes written.
 fn write_runs<M: Memory>(mem: &mut M, base: u64, now: &[u8], runs: &[(usize, usize)]) -> u64 {
-    for &(from, to) in runs {
-        mem.write(base + from as u64, &now[from..to]);
-    }
+    mem.write_runs(base, now, runs);
     runs.iter().map(|r| (r.1 - r.0) as u64).sum()
 }
 

@@ -19,6 +19,15 @@ pub trait Memory {
     fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool;
     /// Write `data` at physical address `addr`; false on a fault.
     fn write(&mut self, addr: u64, data: &[u8]) -> bool;
+    /// Write the `runs` (start, end) of `data` at `base + start`, each as `write` does; false if
+    /// any faults. A machine that lends host memory writes the runs of one page in one borrow.
+    fn write_runs(&mut self, base: u64, data: &[u8], runs: &[(usize, usize)]) -> bool {
+        let mut ok = true;
+        for &(from, to) in runs {
+            ok &= self.write(base + from as u64, &data[from..to]);
+        }
+        ok
+    }
     fn log(&mut self, kind: LogKind, msg: &str);
     /// Whether the machine wants a trace: one line for each guest write to
     /// the window, each node walked and each stop.

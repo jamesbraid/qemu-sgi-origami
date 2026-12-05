@@ -67,6 +67,10 @@ impl<M: GuestRam> Memory for Guest<'_, M> {
         self.windows.write(self.mem, addr, data)
     }
 
+    fn write_runs(&mut self, base: u64, data: &[u8], runs: &[(usize, usize)]) -> bool {
+        self.windows.write_runs(self.mem, base, data, runs)
+    }
+
     fn log(&mut self, _kind: LogKind, msg: &str) {
         log::info!("{msg}");
     }
