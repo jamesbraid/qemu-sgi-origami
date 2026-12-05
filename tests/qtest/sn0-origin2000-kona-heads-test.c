@@ -27,6 +27,38 @@ static void test_channels_are_heads(void)
     qtest_quit(s);
 }
 
+/* Head 0 retraces per frame for a field-sequential format, per field if not. */
+static void test_head_0_retrace_rate(void)
+{
+    static const struct {
+        uint32_t lines;     /* total lines, in two fields */
+        const char *pin;
+        unsigned raised;    /* in 200 ms at 30 frames a second */
+    } cases[] = {
+        { 2130, "sgi-vsync", 6 }, { 2130, "sgi-vsync-1", 12 },
+        { 525, "sgi-vsync", 12 },
+    };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        QTestState *s = qtest_init(PIPE_ARGS("dg5-2", ""));
+        uint32_t format[383] = { 0, 1 };
+
+        format[19] = 30 << 16;
+        format[20] = 2;
+        format[21] = cases[i].lines;
+        format[22] = 1344;
+        format[23] = 1024;
+        format[24] = 1280;
+        video_send(s, REQ_LOAD_FORMAT, format, ARRAY_SIZE(format));
+        format[0] = 1;
+        video_send(s, REQ_LOAD_FORMAT, format, ARRAY_SIZE(format));
+        qtest_irq_intercept_out_named(s, KONA_QOM_PATH, cases[i].pin);
+        qtest_clock_step(s, 200 * 1000 * 1000);
+        g_assert_cmpuint(qtest_get_irq_raise_count(s, 0), ==, cases[i].raised);
+        qtest_quit(s);
+    }
+}
+
 /*
  * One head for each channel (2 on a DG5-2, 8 on a DG5-8), made at realize; a
  * stopped one is blank.
@@ -57,6 +89,8 @@ int main(int argc, char **argv)
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("sn0/origin2000/kona-heads/channels-are-heads",
                    test_channels_are_heads);
+    qtest_add_func("sn0/origin2000/kona-heads/head-0-retrace-rate",
+                   test_head_0_retrace_rate);
     qtest_add_func("sn0/origin2000/kona-heads/head-follows-channel",
                    test_head_follows_channel);
     return g_test_run();

@@ -238,7 +238,11 @@ static SGIScanoutMode kona_mode(SGIKonaHead *head, uint32_t w, uint32_t h)
     if (head->timed) {
         mode.frame_clocks = head->timing.frame_clocks;
         mode.clock_hz = head->timing.clock_hz;
-        mode.fields = head->timing.fields;
+        /* Head 0 retraces once a frame when a field is a whole picture. */
+        mode.fields = (head->index == 0 &&
+                       head->timing.lines >=
+                       (uint64_t)head->timing.fields * h) ?
+                      1 : head->timing.fields;
         mode.lines = head->timing.lines;
     }
     return mode;
