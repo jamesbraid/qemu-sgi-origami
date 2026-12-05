@@ -103,6 +103,10 @@ struct SGICrimeState {
     bool bank_state_received;
     CrimeEngine engine;
     CrimeEngineHost engine_host;
+    /* The last RAM page the engine resolved, valid within one engine entry. */
+    uint64_t resolve_bus;
+    uint64_t resolve_identity;
+    bool resolve_valid;
     QEMUTimer drain_deadline;
     CrimeRenderState incoming_render;
     CrimeMigrationState incoming;
