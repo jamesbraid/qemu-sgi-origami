@@ -25,9 +25,9 @@
  * modeled. Those registers and the output subcode windows accept and shadow
  * writes with no signal path.
  * The Octane variant supports its UST counter, bounded status DMA,
- * internal-clock analog input and output, the AES3 and ADAT outputs, and the
- * AES3-input subcode channel with no AES3 source connected. Other channels
- * and general board controls remain unsupported.
+ * internal-clock analog input and output, the AES3 and ADAT inputs and
+ * outputs, and the AES3-input subcode channel, with no digital source
+ * connected. Other channels and general board controls remain unsupported.
  * The PCI Digital Audio Board (board 13) runs the MediaIO engines for the
  * digital channels only: its analog interface does not exist.
  */
@@ -1657,6 +1657,8 @@ typedef enum SGIRad1OctaneRing {
     SGI_RAD1_OCTANE_RING_STATUS,
     SGI_RAD1_OCTANE_RING_INPUT,
     SGI_RAD1_OCTANE_RING_OUTPUT,
+    SGI_RAD1_OCTANE_RING_AES_IN,
+    SGI_RAD1_OCTANE_RING_ADAT_IN,
     SGI_RAD1_OCTANE_RING_AES_SUB,
     SGI_RAD1_OCTANE_RING_AES_OUT,
     SGI_RAD1_OCTANE_RING_ADAT_OUT,
@@ -1678,6 +1680,22 @@ static const hwaddr sgi_rad1_octane_ring_regs[][6] = {
         SGI_RAD1_AUDIO_REG_OUT_A_ADDR_LO, SGI_RAD1_AUDIO_REG_OUT_A_ADDR_HI,
         SGI_RAD1_AUDIO_REG_OUT_A_CTRL, SGI_RAD1_AUDIO_REG_OUT_B_ADDR_LO,
         SGI_RAD1_AUDIO_REG_OUT_B_ADDR_HI, SGI_RAD1_AUDIO_REG_OUT_B_CTRL,
+    },
+    [SGI_RAD1_OCTANE_RING_AES_IN] = {
+        SGI_RAD1_AUDIO_REG_AES_IN_A_ADDR_LO,
+        SGI_RAD1_AUDIO_REG_AES_IN_A_ADDR_HI,
+        SGI_RAD1_AUDIO_REG_AES_IN_A_CTRL,
+        SGI_RAD1_AUDIO_REG_AES_IN_B_ADDR_LO,
+        SGI_RAD1_AUDIO_REG_AES_IN_B_ADDR_HI,
+        SGI_RAD1_AUDIO_REG_AES_IN_B_CTRL,
+    },
+    [SGI_RAD1_OCTANE_RING_ADAT_IN] = {
+        SGI_RAD1_AUDIO_REG_ADAT_IN_A_ADDR_LO,
+        SGI_RAD1_AUDIO_REG_ADAT_IN_A_ADDR_HI,
+        SGI_RAD1_AUDIO_REG_ADAT_IN_A_CTRL,
+        SGI_RAD1_AUDIO_REG_ADAT_IN_B_ADDR_LO,
+        SGI_RAD1_AUDIO_REG_ADAT_IN_B_ADDR_HI,
+        SGI_RAD1_AUDIO_REG_ADAT_IN_B_CTRL,
     },
     [SGI_RAD1_OCTANE_RING_AES_SUB] = {
         SGI_RAD1_AUDIO_REG_AES_SUB_A_ADDR_LO,
@@ -1726,6 +1744,10 @@ static bool sgi_rad1_octane_ring_running(SGIRad1AudioState *s,
         return s->chan[SGI_RAD1_AUDIO_CH_IN].running;
     case SGI_RAD1_OCTANE_RING_OUTPUT:
         return s->chan[SGI_RAD1_AUDIO_CH_OUT].running;
+    case SGI_RAD1_OCTANE_RING_AES_IN:
+        return s->chan[SGI_RAD1_AUDIO_CH_AES_IN].running;
+    case SGI_RAD1_OCTANE_RING_ADAT_IN:
+        return s->chan[SGI_RAD1_AUDIO_CH_ADAT_IN].running;
     case SGI_RAD1_OCTANE_RING_AES_SUB:
         return s->chan[SGI_RAD1_AUDIO_CH_AES_SUB].running;
     case SGI_RAD1_OCTANE_RING_AES_OUT:
@@ -1760,15 +1782,15 @@ static bool sgi_rad1_octane_ring_valid(SGIRad1AudioState *s,
 
 /*
  * Startup readback is storage only; unsupported interfaces stay disabled.
- * The digital outputs' set-A low words, 0x4e8 and 0x4f0, are descriptor
- * words of running channels instead.
+ * The digital channels' set-A low words, 0x4c0, 0x4c8, 0x4e8 and 0x4f0, are
+ * descriptor words of running channels instead.
  */
 static int sgi_rad1_octane_startup_index(hwaddr addr)
 {
     static const uint16_t offsets[SGI_RAD1_OCTANE_STARTUP_WORDS] = {
         0x44, 0x48, 0x4c, 0x50, 0x54, 0x70, 0x74, 0x78, 0x7c, 0x80,
         0x88, 0x8c, 0x90, 0xa0, 0xa4, 0xa8, 0xac, 0xb0, 0xb4, 0xb8,
-        0xbc, 0x4c0, 0x4c8, 0x4d8,
+        0xbc, 0x4d8,
     };
 
     for (unsigned i = 0; i < ARRAY_SIZE(offsets); i++) {
@@ -2118,10 +2140,7 @@ static MemTxResult sgi_rad1_octane_write(void *opaque, hwaddr addr,
 
         switch (addr) {
         case 0x44:
-            unsupported = 5;
-            break;
-        case 0x48:
-            unsupported = 1;
+            unsupported = 4;
             break;
         }
         if (value & unsupported) {
@@ -2137,16 +2156,32 @@ static MemTxResult sgi_rad1_octane_write(void *opaque, hwaddr addr,
                 goto unsupported;
             }
             sgi_rad1_audio_enable_write(c, value);
-        } else if (addr == SGI_RAD1_AUDIO_REG_PREDISPATCH_B) {
-            /* AES3 input control: bit 2 runs the input subcode channel. */
-            SGIRad1AudioChannel *c = &s->chan[SGI_RAD1_AUDIO_CH_AES_SUB];
+        } else if (addr == SGI_RAD1_AUDIO_REG_PREDISPATCH_A) {
+            /* ADAT input control: bit 0 runs the input; bit 2 is refused. */
+            SGIRad1AudioChannel *c = &s->chan[SGI_RAD1_AUDIO_CH_ADAT_IN];
 
-            if ((value & SGI_RAD1_AUDIO_SUBCODE_ENABLE_BIT) && !c->running &&
-                !sgi_rad1_octane_ring_valid(s, SGI_RAD1_OCTANE_RING_AES_SUB,
-                                            0xfffff030)) {
+            if ((value & SGI_RAD1_AUDIO_ENABLE_BIT) && !c->running &&
+                !sgi_rad1_octane_ring_valid(s, SGI_RAD1_OCTANE_RING_ADAT_IN,
+                                            SGI_RAD1_OCTANE_ADAT_IN_CTRL)) {
                 goto unsupported;
             }
             sgi_rad1_audio_enable_write(c, value);
+        } else if (addr == SGI_RAD1_AUDIO_REG_PREDISPATCH_B) {
+            /* AES3 input control: bit 0 runs the input, bit 2 its subcode. */
+            SGIRad1AudioChannel *in = &s->chan[SGI_RAD1_AUDIO_CH_AES_IN];
+            SGIRad1AudioChannel *sub = &s->chan[SGI_RAD1_AUDIO_CH_AES_SUB];
+
+            if (((value & SGI_RAD1_AUDIO_ENABLE_BIT) && !in->running &&
+                 !sgi_rad1_octane_ring_valid(s, SGI_RAD1_OCTANE_RING_AES_IN,
+                                             SGI_RAD1_OCTANE_AES_IN_CTRL)) ||
+                ((value & SGI_RAD1_AUDIO_SUBCODE_ENABLE_BIT) &&
+                 !sub->running &&
+                 !sgi_rad1_octane_ring_valid(s, SGI_RAD1_OCTANE_RING_AES_SUB,
+                                             0xfffff030))) {
+                goto unsupported;
+            }
+            sgi_rad1_audio_enable_write(in, value);
+            sgi_rad1_audio_enable_write(sub, value);
         } else if (addr == SGI_RAD1_AUDIO_REG_PREDISPATCH_C ||
                    addr == SGI_RAD1_AUDIO_REG_PREDISPATCH_D) {
             /*
@@ -2697,8 +2732,8 @@ static const VMStateDescription vmstate_sgi_rad1_octane_cg = {
 
 static const VMStateDescription vmstate_sgi_rad1_octane = {
     .name = "sgi-rad1-octane",
-    .version_id = 7,
-    .minimum_version_id = 7,
+    .version_id = 8,
+    .minimum_version_id = 8,
     .pre_save = sgi_rad1_octane_pre_save,
     .post_load = sgi_rad1_octane_post_load,
     .fields = (const VMStateField[]) {
@@ -2744,6 +2779,12 @@ static void sgi_rad1_octane_realize(PCIDevice *dev, Error **errp)
     if (s->aes_input_rate || s->adat_input ||
         (s->genlock && strcmp(s->genlock, "none"))) {
         error_setg(errp, "sgi-rad1-octane: digital input and genlock "
+                   "unsupported");
+        return;
+    }
+    /* The digital channels have no host voice; a backend would open one. */
+    if (s->aes_be || s->adat_be) {
+        error_setg(errp, "sgi-rad1-octane: aes-audiodev and adat-audiodev "
                    "unsupported");
         return;
     }
@@ -2813,8 +2854,8 @@ static void sgi_rad1_octane_class_init(ObjectClass *klass, const void *data)
     PCIDeviceClass *pc = PCI_DEVICE_CLASS(klass);
     ResettableClass *rc = RESETTABLE_CLASS(klass);
 
-    dc->desc = "SGI Octane RAD status, analog, digital output and AES3 "
-               "subcode model";
+    dc->desc = "SGI Octane RAD status, analog, digital and AES3 subcode "
+               "model";
     dc->vmsd = &vmstate_sgi_rad1_octane;
     pc->revision = 0xc0;
     pc->class_id = PCI_CLASS_NOT_DEFINED;

@@ -70,7 +70,8 @@ Sources
   and the IRIX 6.5.30 Origin audio driver (SHA-256
   ``7928b382eecc2c62039c3a09aa7e420b531c0a7d5dc50567f9e3aa43666bc6f5``),
   read as shipped binaries. Every register below comes from them, except
-  the Octane digital outputs' set B, which comes from the next source.
+  the Octane digital outputs' set B, which comes from the next source,
+  and the Octane digital inputs' set B, which has none.
 - The IRIX 6.5.13f IP30 kernel, which links the Octane audio driver in
   (SHA-256
   ``417db52e4ec94249dff6fd023cc35f8324753ba6b8d9fdc34cfc385bfc820e56``),
@@ -78,6 +79,12 @@ Sources
   Flame 7.6: the descriptor words it left in BAR0 and the audio mixer's
   zero-fill loop at image addresses ``0xa800000020334dcc`` to
   ``0xa800000020334e9c``.
+- The IRIX 6.5.23f kernel for the Octane2 (SHA-256
+  ``20886b9814cbe39e93b0bc7db4203f07f0dcbc94fcff68efbac11f0906c25b03``),
+  read as a shipped binary and observed in guest runs that recorded from the
+  digital inputs: the control words ``0xfffff010`` (AES3 input) and
+  ``0xffffc020`` (ADAT input), each with address high word ``0x81000000``,
+  and the panic described under the digital channels.
 - A comp.sys.sgi.hardware post: the Octane has coaxial AES3 and ADAT
   optical input and output :src:`usenet-396673aa lines 1-2`.
 
@@ -384,13 +391,13 @@ high and control, *software expectation*:
      - ``0x40c``, ``0x410``, ``0x414``
    * - AES3 input (2)
      - ``0x4c8``, ``0x50c``, ``0x4cc``
-     - not used by the model
+     - not used by the model; entry 2 on the Octane, *inferred*
    * - AES3 output (3)
      - ``0x4f0``, ``0x520``, ``0x4f4``
      - ``0x424``, ``0x428``, ``0x42c`` (Octane)
    * - ADAT input (4)
      - ``0x4c0``, ``0x508``, ``0x4c4``
-     - not used by the model
+     - not used by the model; entry 4 on the Octane, *inferred*
    * - ADAT output (5)
      - ``0x4e8``, ``0x51c``, ``0x4ec``
      - ``0x43c``, ``0x440``, ``0x444`` (Octane)
@@ -439,10 +446,11 @@ logged, and an analog output linked there loads and plays the digital
 ring without any write. A real Octane would settle it: rewrite a
 self-linked analog entry mid-stream and read ``0x4f8`` and ``0x4fc``;
 separately link entry 1 to entry 3 while the AES3 output plays. Above the
-descriptor RAM, the low-address words ``0x4c0``, ``0x4c8`` and
-``0x4d8``, which the Octane driver writes at start with the engines
-off, are stored with no effect; the digital outputs' set A words are
-descriptor words like the analog ones.
+descriptor RAM, the low-address word ``0x4d8``, which the Octane driver
+writes at start with the engines off, is stored with no effect; the other
+channels' set A words, the digital inputs' ``0x4c0`` and ``0x4c8`` and
+outputs' ``0x4e8`` and ``0x4f0`` among them, are descriptor words like the
+analog ones, so they are refused while their channel runs.
 
 When an Octane output pass ends without end of descriptor, the model
 loads the entry that control bits 6:3 name into the working registers
@@ -683,24 +691,46 @@ sync work. A stall longer than the lead still underruns the host.
 
 On the Octane only the analog input (``0x4c`` bit 0, both sets the same
 nonzero address, control ``0xfffff000``), the analog output (``0x58`` =
-``0x20000001``, control ``0xfffff008``), the AES3-input subcode channel
-(``0x48`` bit 2, control ``0xfffff030``) and the AES3 output (``0x54``
-bit 0, control ``0xfffff018``) run, each on a 4 KiB ring, and the ADAT
-output (``0x50`` bit 0, control ``0xffffc028``) runs on a 16 KiB ring,
-each geometry the one IRIX programs. An enable without valid sets is
-refused and changes nothing. Writing bit 0 of ``0x44`` or ``0x48``, or
-bit 2 of ``0x44``, is refused. ``0x58`` accepts only ``0x20000000`` and
-``0x20000001``. The Octane opens no host voice for the AES3 and ADAT
-outputs, so their samples are read from the ring and dropped, an
-*approximation*.
+``0x20000001``, control ``0xfffff008``), the AES3 input (``0x48`` bit 0,
+control ``0xfffff010``), the AES3-input subcode channel (``0x48`` bit 2,
+control ``0xfffff030``) and the AES3 output (``0x54`` bit 0, control
+``0xfffff018``) run, each on a 4 KiB ring, and the ADAT input (``0x44``
+bit 0, control ``0xffffc020``) and ADAT output (``0x50`` bit 0, control
+``0xffffc028``) run on 16 KiB rings, each geometry the one IRIX programs.
+An enable without valid sets is refused and changes nothing. Writing bit 2
+of ``0x44``, the ADAT-input subcode channel, is refused. ``0x58`` accepts
+only ``0x20000000`` and ``0x20000001``. The Octane opens no host voice for
+the AES3 and ADAT outputs, so their samples are read from the ring and
+dropped, and none for the AES3 and ADAT inputs, which run at 48 kHz and
+record silence, each an *approximation*. The type refuses ``aes-audiodev``
+and ``adat-audiodev`` at realize, so no property can give them a voice.
+The inputs' set B words sit at entries 2 and 4 (``0x418``-``0x420`` and
+``0x430``-``0x438``) and the model requires each to repeat its set A, as
+the outputs' set B does. That placement and that rule are *inferred*: no
+source gives them, and they rest on recordings reported to run once the
+model enforces them. The inputs' control words and ring sizes, 4 KiB with tag 2
+and 16 KiB with tag 4, are a *software expectation* from the 6.5.23f
+guest runs.
 
-The digital outputs must run once enabled. IRIX 6.5.13f's audio mixer
+The digital channels must run once enabled. IRIX 6.5.13f's audio mixer
 takes each output's status-slot pointer as the hardware's place in the
 ring, *software expectation*. When the model refused these enables, the
 pointer stayed zero, the mixer's index landed far outside its 16 KiB
 ADAT buffer, and its zero-fill loop rewrote that buffer without end, so
 a guest opening the outputs (Discreet Flame 7.6 with ``Audiodevice
-sgi``) stopped responding.
+sgi``) stopped responding. The input side panicked IRIX 6.5.23f (the
+kernel image listed under :ref:`sgi-rad1-sources`) when the model refused
+an input's ring and enable (for the AES3 input ``0x4cc``, ``0x50c`` and
+``0x48``, which the Bridge reported as PCI aborts). The kernel's next copy
+from the input ring took ``tlbmiss: invalid kptbl entry``: a copy called
+from ``0xa8000000203f82a4`` faulted in the memcpy at EPC
+``0xa80000002000ba20``, storing at ``0xc00000000039c000``, the end of the
+client's mapped buffer. Recording from the AES3 or the ADAT input
+(``sfrecord -device AESIn`` or ``ADATIn``) on an idle host did this.
+Discreet Flame 9.5.1 with ``Audiodevice sgi`` took the same panic with the
+same three Bridge errors before it. That the copy's source offset comes
+from the status-slot pointer, which stayed zero, is *inferred* from the
+output case.
 
 .. _sgi-rad1-receivers:
 
@@ -994,8 +1024,14 @@ Model limits
   source ties either register to the channel.
 - Gain, clock-generator rates, PLL lock, external clocks, analog input
   selection, the serial word and the MediaIO mute bits have no effect.
-- The Octane runs no AES3 or ADAT audio channel, no ADAT-input subcode
-  channel and no video reference. Their enable bits are refused. The
+- The Octane's AES3 and ADAT inputs always run at 48 kHz and record
+  silence, whatever is connected, so IRIX's pointer and positions advance
+  as if a source were locked; that is the model's choice, not an
+  observation. What hardware does with no signal, or with a source at
+  another rate, is *unknown*, and the Octane type has no equivalent of
+  MediaIO's ``aes-input-rate``.
+- The Octane runs no ADAT-input subcode channel and no video reference.
+  Their enable bits are refused. The
   Octane driver also writes ``0x40000000`` and ``0x40000001`` to ``0x58``
   at boot; the model refuses both.
 - MediaIO ignores set B, starts a channel whose control tag does not
@@ -1030,8 +1066,8 @@ Bridge configuration window on both machines, the read-only PCI Status
 enables, the subcode windows under all four Bridge width and swap settings,
 one-shot and continuous status DMA through direct, translated and 64-bit Bridge
 addresses, the analog output and input clocks, the digital outputs at the
-analog output's rate under a mixer-style refill, the AES3-input subcode channel,
-ring overrun, sample conversion, the relay and DAC mutes over a played span,
+analog output's rate under a mixer-style refill, the AES3 and ADAT inputs, the
+AES3-input subcode channel, ring overrun, sample conversion, the relay and DAC mutes over a played span,
 descriptor links to entries 1 and 7 past the first lap and to a
 never-programmed entry, DMA failures, refused accesses. It also covers the UST
 counter's enable sequence, word value and wrap, and migration.

@@ -280,10 +280,16 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIRad1AudioState, SGI_RAD1_AUDIO)
 #define SGI_RAD1_AUDIO_REG_ADAT_OUT_A_ADDR_HI   0x51c
 #define SGI_RAD1_AUDIO_REG_ADAT_OUT_A_CTRL      0x4ec
 /*
- * The digital outputs' set B sits in Octane descriptor RAM at the entry their
- * tag names, entry 3 and entry 5; IRIX 6.5.13f programs both before setting
- * the enable bit. The MediaIO model does not read them.
+ * The digital inputs' and outputs' set B sits in Octane descriptor RAM at the
+ * entry their tag names, entries 2 to 5; IRIX programs both sets before
+ * setting the enable bit. The MediaIO model does not read them.
  */
+#define SGI_RAD1_AUDIO_REG_AES_IN_B_ADDR_LO     0x418
+#define SGI_RAD1_AUDIO_REG_AES_IN_B_ADDR_HI     0x41c
+#define SGI_RAD1_AUDIO_REG_AES_IN_B_CTRL        0x420
+#define SGI_RAD1_AUDIO_REG_ADAT_IN_B_ADDR_LO    0x430
+#define SGI_RAD1_AUDIO_REG_ADAT_IN_B_ADDR_HI    0x434
+#define SGI_RAD1_AUDIO_REG_ADAT_IN_B_CTRL       0x438
 #define SGI_RAD1_AUDIO_REG_AES_OUT_B_ADDR_LO    0x424
 #define SGI_RAD1_AUDIO_REG_AES_OUT_B_ADDR_HI    0x428
 #define SGI_RAD1_AUDIO_REG_AES_OUT_B_CTRL       0x42c
@@ -291,15 +297,17 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIRad1AudioState, SGI_RAD1_AUDIO)
 #define SGI_RAD1_AUDIO_REG_ADAT_OUT_B_ADDR_HI   0x440
 #define SGI_RAD1_AUDIO_REG_ADAT_OUT_B_CTRL      0x444
 /*
- * The Octane digital outputs' ring geometry, the only one the Octane model
+ * The Octane digital channels' ring geometry, the only one the Octane model
  * accepts: a 4 KiB AES3 ring of 512 two-word frames and a 16 KiB ADAT ring
  * of 512 eight-word frames, each tagged with its channel type.
  */
+#define SGI_RAD1_OCTANE_AES_IN_CTRL             0xfffff010u
+#define SGI_RAD1_OCTANE_ADAT_IN_CTRL            0xffffc020u
 #define SGI_RAD1_OCTANE_AES_OUT_CTRL            0xfffff018u
 #define SGI_RAD1_OCTANE_ADAT_OUT_CTRL           0xffffc028u
 
 /* The Octane BAR0 words held in octane_startup, listed in the model. */
-#define SGI_RAD1_OCTANE_STARTUP_WORDS           24
+#define SGI_RAD1_OCTANE_STARTUP_WORDS           22
 
 /*
  * The input subcode DMA channels, types 6 and 7, from the per-type table:

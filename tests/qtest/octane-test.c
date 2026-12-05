@@ -3048,9 +3048,8 @@ static const struct {
     { 0x80, 0xffe20000 }, { 0x88, 3 }, { 0x8c, 2 }, { 0x90, 2 },
     { 0xa0, 0x02000001 }, { 0xa4, 0x12345678 }, { 0xa8, 1 },
     { 0xac, 2 }, { 0xb0, 3 }, { 0xb4, 4 }, { 0xb8, 0x9fffffff },
-    { 0xbc, 0x9fffffff }, { 0x4c0, 0xa000c000 }, { 0x4c8, 0xa000c800 },
-    { 0x4d0, 0xa000d000 }, { 0x4d8, 0xa000d800 }, { 0x4e0, 0xa000e000 },
-    { 0x4e8, 0xa000e800 }, { 0x4f0, 0xa000f000 },
+    { 0xbc, 0x9fffffff }, { 0x4d0, 0xa000d000 }, { 0x4d8, 0xa000d800 },
+    { 0x4e0, 0xa000e000 }, { 0x4e8, 0xa000e800 }, { 0x4f0, 0xa000f000 },
 };
 
 static bool octane_rad_subcode_word(unsigned offset)
@@ -3538,6 +3537,177 @@ static void test_rad_input_clock(void)
     g_assert_null(strstr(log, "at 0x4d4"));
     g_assert_null(strstr(log, "at 0x400"));
     g_assert_cmpint(g_unlink(log_path), ==, 0);
+}
+
+static void G_GNUC_PRINTF(3, 4)
+octane_rad_log_check(const char *log, bool present, const char *format, ...)
+{
+    g_autofree char *needle = NULL;
+    va_list ap;
+
+    va_start(ap, format);
+    needle = g_strdup_vprintf(format, ap);
+    va_end(ap);
+    g_assert_true(!!strstr(log, needle) == present);
+}
+
+static void octane_rad_digital_in_program(QTestState *qts, bool adat,
+                                          uint64_t base, uint32_t ctrl)
+{
+    qtest_writel(qts, RAD_BAR0 + (adat ? 0x4c0 : 0x4c8), base);
+    qtest_writel(qts, RAD_BAR0 + (adat ? 0x508 : 0x50c), base >> 32);
+    qtest_writel(qts, RAD_BAR0 + (adat ? 0x4c4 : 0x4cc), ctrl);
+    qtest_writel(qts, RAD_BAR0 + (adat ? 0x430 : 0x418), base);
+    qtest_writel(qts, RAD_BAR0 + (adat ? 0x434 : 0x41c), base >> 32);
+    qtest_writel(qts, RAD_BAR0 + (adat ? 0x438 : 0x420), ctrl);
+}
+
+/*
+ * IRIX opens a digital input when a client records from it, and turns the
+ * input's status-slot pointer (+0x08 AES3, +0x00 ADAT) into the ring's write
+ * index. A refused enable leaves that pointer at zero, which gives an index
+ * far outside the ring, and the kernel's next copy runs off the end of the
+ * client's buffer and panics the guest. Once enabled with the driver's ring
+ * the input must run on its 48 kHz default with no source, filling the ring
+ * with silence and publishing a pointer inside it.
+ */
+static void test_rad_digital_input(gconstpointer data)
+{
+    const bool adat = GPOINTER_TO_INT(data);
+    const unsigned enable = adat ? 0x44 : 0x48;
+    const unsigned idle = adat ? 0xa0000008 : 0x10;
+    const unsigned lo = adat ? 0x4c0 : 0x4c8;
+    const unsigned ctrl_reg = adat ? 0x4c4 : 0x4cc;
+    const unsigned hi_reg = adat ? 0x508 : 0x50c;
+    const unsigned set_b_lo = adat ? 0x430 : 0x418;
+    const unsigned set_b_ctrl = adat ? 0x438 : 0x420;
+    const unsigned pos_a = adat ? 0x04 : 0x0c;
+    const unsigned pos_b = adat ? 0x08 : 0x10;
+    const unsigned slot_ptr = adat ? 0x00 : 0x08;
+    const uint32_t ctrl = adat ? 0xffffc020 : 0xfffff010;
+    const uint32_t wrong = adat ? 0xfffff010 : 0xfffff000;
+    const unsigned ring_len = adat ? 0x4000 : 0x1000;
+    const unsigned frame = adat ? 32 : 8;
+    g_autofree char *log_path = NULL;
+    g_autofree char *log = NULL;
+    g_autofree char *quoted = NULL;
+    g_autofree char *extra = NULL;
+    g_autofree uint8_t *memory = g_malloc(ring_len);
+    QTestState *qts;
+    const uint64_t buffer = RAM + 0x8000;
+    const uint64_t ring = RAM + 0xa000;
+    const uint32_t base = 0xa000a000;
+    int fd = g_file_open_tmp("octane-rad-digital-in-XXXXXX", &log_path, NULL);
+    uint32_t count;
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    quoted = g_shell_quote(log_path);
+    extra = g_strdup_printf("-d unimp,guest_errors -D %s", quoted);
+    qts = octane_start_args(extra);
+    qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
+    octane_rad_map(qts);
+    qtest_writel(qts, CFG(3) + 4, 6);
+    qtest_writel(qts, BRIDGE_REG(0x080), 8u << 20);
+    qtest_writel(qts, RAD_BAR0 + 0x40, 0x0e);
+    qtest_writel(qts, RAD_BAR0 + 0x40, 0x0a);
+    qtest_memset(qts, ring, 0xa5, ring_len);
+
+    /* IRIX's start-up word leaves the input stopped. */
+    qtest_writel(qts, RAD_BAR0 + enable, idle);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + enable), ==, idle);
+
+    /* The other digital input's tag in the control word names no ring. */
+    octane_rad_digital_in_program(qts, adat, base, wrong);
+    qtest_writel(qts, RAD_BAR0 + enable, idle | 1);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + enable), ==, idle);
+    /* Set B must repeat set A. */
+    octane_rad_digital_in_program(qts, adat, base, ctrl);
+    qtest_writel(qts, RAD_BAR0 + set_b_lo, base + 0x1000);
+    qtest_writel(qts, RAD_BAR0 + enable, idle | 1);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + enable), ==, idle);
+
+    /* The ring IRIX programs: 4 KiB tag 2 or 16 KiB tag 4. */
+    octane_rad_digital_in_program(qts, adat, base, ctrl);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + lo), ==, base);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + hi_reg), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + ctrl_reg), ==, ctrl);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + set_b_ctrl), ==, ctrl);
+    qtest_writel(qts, RAD_BAR0 + enable, idle | 1);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + enable), ==, idle | 1);
+    qtest_clock_step(qts, 20833);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + pos_a) >> 18, ==, 0);
+    qtest_clock_step(qts, 1);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + pos_a) >> 18, ==, 1);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + pos_b) >> 18, ==, 1);
+
+    /* With no source a frame is silence; the ring past it is not. */
+    qtest_memread(qts, ring, memory, ring_len);
+    for (unsigned i = 0; i < ring_len; i++) {
+        g_assert_cmphex(memory[i], ==, i < frame ? 0 : 0xa5);
+    }
+
+    /* A running ring cannot be reprogrammed. */
+    qtest_writel(qts, RAD_BAR0 + lo, 0xa000b000);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + lo), ==, base);
+
+    /* 25 ms at 48 kHz: 1200 frames, past two laps of the 512-frame ring. */
+    qtest_clock_step(qts, 24979166);
+    count = 1200;
+    g_assert_cmpuint(qtest_readl(qts, RAD_BAR0 + pos_a) >> 18, ==, count);
+    g_assert_cmpuint(qtest_readl(qts, RAD_BAR0 + pos_b) >> 18, ==, count);
+    qtest_memread(qts, ring, memory, ring_len);
+    for (unsigned i = 0; i < ring_len; i++) {
+        g_assert_cmphex(memory[i], ==, 0);
+    }
+    octane_rad_status_program(qts, 0xa0008000, 0xfffffffc);
+    qtest_writel(qts, RAD_BAR0 + 0x5c, 0x40001);
+    g_assert_cmphex(qtest_readl(qts, buffer + slot_ptr), ==,
+                    base + count * frame % ring_len);
+    g_assert_cmphex(qtest_readl(qts, buffer + 0x7c), ==, 0x80080000);
+
+    /* Disable holds the count; the register keeps its other bits. */
+    qtest_writel(qts, RAD_BAR0 + enable, idle);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + enable), ==, idle);
+    qtest_clock_step(qts, 1000000);
+    g_assert_cmpuint(qtest_readl(qts, RAD_BAR0 + pos_a) >> 18, ==, count);
+    g_assert_cmphex(qtest_readl(qts, BRIDGE_REG(0x100)) & RAD_PIN, ==, 0);
+    for (unsigned i = 0; i < 3; i++) {
+        g_assert_false(qtest_get_irq(qts, i));
+    }
+
+    qtest_system_reset(qts);
+    octane_rad_map(qts);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + pos_a), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + enable), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + lo), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + set_b_ctrl), ==, 0);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    octane_rad_log_check(log, true, "unsupported 4-byte BAR0 write at 0x%x "
+                         "value 0x%x", enable, idle | 1);
+    octane_rad_log_check(log, true, "unsupported 4-byte BAR0 write at 0x%x "
+                         "value 0xa000b000", lo);
+    octane_rad_log_check(log, false, "at 0x%x", hi_reg);
+    octane_rad_log_check(log, false, "at 0x%x", ctrl_reg);
+    octane_rad_log_check(log, false, "at 0x%x", set_b_ctrl);
+    g_assert_null(strstr(log, "DMA at"));
+    g_assert_cmpint(g_unlink(log_path), ==, 0);
+}
+
+/* The digital channels have no host voice, so a bound audiodev is refused. */
+static void test_rad_digital_audiodev_refused(void)
+{
+    const char *properties[] = { "aes-audiodev", "adat-audiodev" };
+
+    for (unsigned i = 0; i < ARRAY_SIZE(properties); i++) {
+        g_autofree char *extra = g_strdup_printf(
+            "-bios %s -audiodev none,id=radnone "
+            "-global sgi-rad1-octane.%s=radnone", flash_path, properties[i]);
+
+        octane_storage_rejected("octane", extra,
+                                "aes-audiodev and adat-audiodev unsupported");
+    }
 }
 
 static void octane_rad_digital_out_program(QTestState *qts, bool adat,
@@ -4219,7 +4389,7 @@ static void test_rad_aes_subcode(void)
     octane_rad_aes_subcode_program(qts, 0xa000a000, 0xfffff030);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x4e4), ==, 0xfffff030);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x450), ==, 0xfffff030);
-    /* The AES3 audio input itself stays unsupported. */
+    /* Running the AES3 input too needs its own ring, which is not set up. */
     qtest_writel(qts, RAD_BAR0 + 0x48, 0x15);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x48), ==, 0);
     qtest_writel(qts, RAD_BAR0 + 0x48, 0x14);
@@ -4407,9 +4577,7 @@ static void test_rad_startup_unsupported(void)
     const uint64_t buffer = RAM + 0x8000;
     const unsigned enables[] = { 0x44, 0x48, 0x4c, 0x50, 0x54 };
     const unsigned holes[] = { 0x1078, 0x107c, 0x10f8, 0x10fc, 0x1220 };
-    const unsigned descriptors[] = {
-        0x4c4, 0x4cc, 0x4dc, 0x508, 0x50c, 0x514,
-    };
+    const unsigned descriptors[] = { 0x4dc, 0x514 };
     uint8_t memory[0x100];
 
     g_assert_cmpint(fd, >=, 0);
@@ -7345,6 +7513,12 @@ int main(int argc, char **argv)
     qtest_add_func("/octane/rad-status-routes", test_rad_status_routes);
     qtest_add_func("/octane/rad-output-clock", test_rad_output_clock);
     qtest_add_func("/octane/rad-input-clock", test_rad_input_clock);
+    qtest_add_data_func("/octane/rad-digital-input/aes3", GINT_TO_POINTER(0),
+                        test_rad_digital_input);
+    qtest_add_data_func("/octane/rad-digital-input/adat", GINT_TO_POINTER(1),
+                        test_rad_digital_input);
+    qtest_add_func("/octane/rad-digital-audiodev-refused",
+                   test_rad_digital_audiodev_refused);
     qtest_add_func("/octane/rad-digital-outputs", test_rad_digital_outputs);
     qtest_add_data_func("/octane/rad-digital-entry-link/aes3",
                         GINT_TO_POINTER(3), test_rad_digital_entry_link);
