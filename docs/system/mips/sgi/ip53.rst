@@ -789,7 +789,11 @@ The ``tezro-ip53`` topology adds the tower's onboard audio: a TI PCI2050
 at device 2 and, behind it, the ICE1724 as the DM8's ``ac97`` variant.
 Its INTA reaches the head through the bridge swizzle as INTC of device 2,
 and so PIC input 1. :ref:`sgi-ti-pci2050-placement` rates each part of
-that placement. The other Tezro topologies do not have it.
+that placement. The controller appears only in inventories of four-processor
+IP53 boards, *observed*. The bridge also appears in one PROM boot of a
+deskside Tezro, *observed* in that one capture; no ICE1724 is recorded
+from it. The one-processor, two-processor and rack boards are *unknown* for
+both parts. The model builds them on ``tezro-ip53`` only.
 
 .. _sgi-ip53-pic:
 
