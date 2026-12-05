@@ -381,6 +381,14 @@ static void sn1_node_number_changed(Notifier *notifier, void *data)
     sn1_memory_mappings_refresh(node->memory_mappings, NULL);
     /* Whether this node is 0 decides its processors' reset memory. */
     sn1_reset_local_unmap(node);
+    /* The raw number, as the claim map reads it: 0x80 is not node 0. */
+    for (unsigned int i = 0; i < node->nr_cpus; i++) {
+        if (node->promdata[i].present) {
+            sn_promdata_set_number_zero(
+                &node->promdata[i],
+                sgi_bedrock_node_number(node->endpoint.bedrock) == 0);
+        }
+    }
     memory_region_transaction_commit();
 }
 
@@ -2581,6 +2589,11 @@ static bool sn1_node_create_cpus(SN1NodeState *node, MachineState *machine,
              * The window runs before any node number is assigned, so a
              * processor names its memory with node field zero then.
              */
+            /*
+             * No Bedrock yet: a processor node is configured as number 0,
+             * and the number notifier re-derives this at the first reset.
+             */
+            node->promdata[i].number_zero = true;
             sn_promdata_init(&node->promdata[i], OBJECT(node), cpu,
                              &node->promdata_poll, node->promdata_fast,
                              sn1_node_address(node, SN1_RAM_ADDRESS),

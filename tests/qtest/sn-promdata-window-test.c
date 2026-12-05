@@ -5,7 +5,7 @@
  *
  * Covers placement, priority and memory-space wiring for the flash-execution
  * filter every generation installs, and for the copy_local routing overlay
- * at each generation's PROM RAM-copy address.
+ * at each generation's PROM RAM-copy address and its state from reset.
  *
  * qtest never executes guest code, so the private phase itself cannot be
  * armed here. The same limitation sn0-migration-test.c's own promdata case
@@ -45,6 +45,7 @@ typedef struct PromdataWindowCase {
     const char *filter_region;
     const char *copy_region;
     uint64_t copy_size;
+    bool copy_on_from_reset;
 } PromdataWindowCase;
 
 static const PromdataWindowCase promdata_window_cases[] = {
@@ -63,6 +64,7 @@ static const PromdataWindowCase promdata_window_cases[] = {
         .filter_region = "sn1.node0.cpu0.promdata-filter",
         .copy_region = "sn1.node0.cpu0.prom-copy-local",
         .copy_size = SN1_PROM_COPY_SIZE,
+        .copy_on_from_reset = true,
     },
 };
 
@@ -112,11 +114,25 @@ static void test_filter_window(const void *data)
 }
 
 /*
- * copy_local is a disabled-by-default alias (sn-promdata.c only enables it
- * once a CPU is latched into the private phase), so the flat view "-f" uses
- * above never shows it; "-D" walks the raw tree and marks a disabled region
- * instead of hiding it.
+ * Origin 200's copy_local is off until a CPU latches; Origin 300's is on from
+ * reset. "-D" marks a disabled region instead of hiding it.
  */
+static void assert_copy_local(const PromdataWindowCase *c, const char *mtree)
+{
+    g_autofree char *mapping = g_strdup_printf(
+        "%016" PRIx64 "-%016" PRIx64
+        " (prio 2, container): alias %s @system "
+        "%016" PRIx64 "-%016" PRIx64,
+        PROM_COPY_PADDR, PROM_COPY_PADDR + c->copy_size - 1,
+        c->copy_region, PROM_COPY_PADDR,
+        PROM_COPY_PADDR + c->copy_size - 1);
+    const char *found = strstr(mtree, mapping);
+
+    g_assert_nonnull(found);
+    g_assert_cmpint(g_str_has_prefix(found + strlen(mapping), " [disabled]"),
+                    ==, !c->copy_on_from_reset);
+}
+
 static void test_copy_local_window(const void *data)
 {
     const PromdataWindowCase *c = data;
@@ -124,15 +140,7 @@ static void test_copy_local_window(const void *data)
     QTestState *qts = start_case(c, prom_path);
     g_autofree char *mtree = qtest_hmp(qts, "info mtree -D");
 
-    g_autofree char *mapping = g_strdup_printf(
-        "%016" PRIx64 "-%016" PRIx64
-        " (prio 2, container): alias %s @system "
-        "%016" PRIx64 "-%016" PRIx64 " [disabled]",
-        PROM_COPY_PADDR, PROM_COPY_PADDR + c->copy_size - 1,
-        c->copy_region, PROM_COPY_PADDR,
-        PROM_COPY_PADDR + c->copy_size - 1);
-
-    g_assert_nonnull(strstr(mtree, mapping));
+    assert_copy_local(c, mtree);
 
     qtest_quit(qts);
     unlink(prom_path);
@@ -144,7 +152,7 @@ static void test_copy_local_window(const void *data)
  * sn_promdata_apply_load() in its own post_load, which is what re-derives
  * copy_local's enabled state after a migration (the "migration handling
  * 19898fab4f had" the shared helper must keep). Confirm the region
- * (present, disabled, same address and priority) survives the round trip
+ * (present, in its reset state, same address and priority) survives the trip
  * rather than being dropped or left mis-wired.
  */
 static void test_copy_local_window_survives_migration(const void *data)
@@ -157,7 +165,6 @@ static void test_copy_local_window_survives_migration(const void *data)
     GError *err = NULL;
     QTestState *from, *to;
     g_autofree char *mtree = NULL;
-    g_autofree char *mapping = NULL;
 
     tmpfs = g_dir_make_tmp("sn-promdata-window-migration-XXXXXX", &err);
     g_assert_no_error(err);
@@ -178,14 +185,7 @@ static void test_copy_local_window_survives_migration(const void *data)
     sgi_migrate_stopped(from, uri);
 
     mtree = qtest_hmp(to, "info mtree -D");
-    mapping = g_strdup_printf(
-        "%016" PRIx64 "-%016" PRIx64
-        " (prio 2, container): alias %s @system "
-        "%016" PRIx64 "-%016" PRIx64 " [disabled]",
-        PROM_COPY_PADDR, PROM_COPY_PADDR + c->copy_size - 1,
-        c->copy_region, PROM_COPY_PADDR,
-        PROM_COPY_PADDR + c->copy_size - 1);
-    g_assert_nonnull(strstr(mtree, mapping));
+    assert_copy_local(c, mtree);
 
     qtest_quit(to);
     qtest_quit(from);

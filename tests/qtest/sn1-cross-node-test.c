@@ -2156,6 +2156,94 @@ static void test_prom_copy_range_leaves_at_handoff(void)
 }
 
 
+/*
+ * Before a processor arms the phase, the RAM-copy range follows its node's
+ * claims: its own memory while numbered 0, node 0's once renumbered.
+ */
+static void test_prom_copy_follows_the_claims_until_armed(void)
+{
+    QTestState *qts = machine_start();
+
+    qtest_writeq(qts, PROM_RAM_COPY, WORD0);
+    set_node_number(qts, 1, 1);
+    qtest_writeq(qts, NODE(1) + PROM_RAM_COPY, WORD1);
+    set_node_number(qts, 1, 0);
+    g_assert_cmphex(cpu_read_ok(qts, 2, PROM_RAM_COPY), ==, WORD1);
+    set_node_number(qts, 1, 1);
+    g_assert_cmphex(cpu_read_ok(qts, 2, PROM_RAM_COPY), ==, WORD0);
+    set_node_number(qts, 1, 0);
+    g_assert_cmphex(cpu_read_ok(qts, 2, PROM_RAM_COPY), ==, WORD1);
+    qtest_quit(qts);
+}
+
+
+/* Whether processor @cpu of node @node maps its RAM-copy overlay now. */
+static bool prom_copy_on(QTestState *qts, unsigned int node, unsigned int cpu)
+{
+    g_autofree char *mtree = qtest_hmp(qts, "info mtree -D");
+    g_autofree char *name = g_strdup_printf(
+        "alias sn1.node%u.cpu%u.prom-copy-local @system", node, cpu);
+    const char *at = strstr(mtree, name);
+    const char *eol;
+
+    g_assert_nonnull(at);
+    eol = strchr(at, '\n');
+    return !(eol && g_strstr_len(at, eol - at, "[disabled]"));
+}
+
+/*
+ * A migration load re-derives each overlay from the loaded node numbers:
+ * node 1 numbered 1 has it off, and numbered 0 again it is on.
+ */
+static void test_migration_derives_the_overlay_from_the_number(void)
+{
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    g_autoptr(GError) err = NULL;
+    g_autofree gchar *tmpfs = g_dir_make_tmp("sn1-cross-node-mig-XXXXXX",
+                                             &err);
+    g_autofree gchar *uri = NULL;
+    QTestState *from, *to;
+
+    g_assert_no_error(err);
+    uri = g_strdup_printf("unix:%s/migrate.sock", tmpfs);
+    from = machine_start();
+    set_node_number(from, 1, 1);
+    to = qtest_initf(MACHINE_ARGS " -bios %s -incoming %s", quoted, uri);
+    sgi_migrate_stopped(from, uri);
+    g_assert_true(prom_copy_on(to, 0, 0));
+    g_assert_false(prom_copy_on(to, 1, 0));
+    set_node_number(to, 1, 0);
+    g_assert_true(prom_copy_on(to, 1, 0));
+    qtest_quit(to);
+    qtest_quit(from);
+}
+
+/*
+ * A node whose raw number is 0x80 (low seven bits zero) is not node 0 to
+ * the claim map, so the copy range reaches nothing there, as without overlay.
+ */
+static void test_raw_number_0x80_is_not_node_zero(void)
+{
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    QTestState *qts = qtest_initf(ORIGIN3400_ARGS " -bios %s", quoted);
+    uint64_t value = 0;
+    uint64_t rev;
+
+    qtest_writeq(qts, BEDROCK_LOCAL + MD_MEMORY_CONFIG, MD_BANK0_512MB);
+    qtest_writeq(qts, PROM_RAM_COPY, WORD0);
+    qtest_writeq(qts, ROUTED_PROBE, WORD1);
+    g_assert_cmphex(cpu_read_ok(qts, 0, PROM_RAM_COPY), ==, WORD0);
+    rev = qtest_readq(qts, BEDROCK_LOCAL + LB_REVISION);
+    qtest_writeq(qts, BEDROCK_LOCAL + LB_REVISION,
+                 (rev & ~REVISION_NODE_MASK) |
+                 (UINT64_C(0x80) << REVISION_NODE_SHIFT));
+    g_assert_false(cpu_readq(qts, 0, ROUTED_PROBE, &value));
+    g_assert_false(cpu_readq(qts, 0, PROM_RAM_COPY, &value));
+    g_assert_false(prom_copy_on(qts, 0, 0));
+    qtest_quit(qts);
+}
+
+
 #define COPY_PROBE_MARKER UINT64_C(0x6c6c6c6c)
 #define COPY_OTHER_MARKER UINT64_C(0x7d7d7d7d)
 #define COPY_PROBE_READBACK (HANDOFF_FLAGS + 0x20)
@@ -4952,6 +5040,136 @@ static void test_power_return_rearms_the_cache_as_ram_window(void)
     check_cycle_rearms_the_cache_as_ram_window(1, car_power_cycle);
 }
 
+/* A machine started with the image under TCG, tracing map rebuilds to @log. */
+static QTestState *car_traced_start(const char *prom, char **log)
+{
+    g_autofree char *quoted = g_shell_quote(prom);
+    int fd = g_file_open_tmp("sn1-cross-node-car-XXXXXX.log", log, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    return qtest_initf("%s -bios %s -accel tcg,thread=multi -no-shutdown -S "
+                       "-d trace:flatview_new,trace:sn_promdata_phase -D %s",
+                       MACHINE_ARGS, quoted, *log);
+}
+
+/* At node number 0 the RAM-copy overlay is on, so the latch maps nothing. */
+static void test_latch_keeps_the_memory_map(void)
+{
+    g_autofree char *prom = create_cache_as_ram_prom();
+    g_autofree char *log = NULL;
+    g_autofree char *found = NULL;
+    const char *a, *b;
+    QTestState *qts;
+    SgiWait w;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    qts = car_traced_start(prom, &log);
+    /* Scratch 2 set: the second pass, which stays in the phase. */
+    bte_cpu_writeq(qts, 0, BEDROCK_LOCAL + LB_SCRATCH2, 1);
+    bte_cpu_writeq(qts, 2, BEDROCK_LOCAL + LB_SCRATCH2, 1);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    sgi_wait_start(&w, "both processors to store in the phase");
+    while (node_count(qts, 0) != CAR_STORED ||
+           node_count(qts, 2) != CAR_STORED) {
+        g_assert_true(sgi_wait_continue(&w, 10000));
+    }
+    qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+
+    g_assert_true(g_file_get_contents(log, &found, NULL, NULL));
+    a = strstr(found, "sn_promdata_phase cpu 0 latch ");
+    b = strstr(found, "sn_promdata_phase cpu 2 latch ");
+    g_assert_nonnull(a);
+    g_assert_nonnull(b);
+    g_assert_cmpuint(map_rebuilds(MIN(a, b)), ==, 0);
+    qtest_quit(qts);
+    g_assert_cmpint(unlink(log), ==, 0);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
+/* A load keeps a latched processor's overlay on, whatever its node number. */
+static void test_latched_migration_keeps_the_overlay(void)
+{
+    g_autofree char *prom = create_cache_as_ram_prom();
+    g_autofree char *quoted = g_shell_quote(prom);
+    g_autofree char *log = NULL;
+    g_autoptr(GError) err = NULL;
+    g_autofree gchar *tmpfs = g_dir_make_tmp("sn1-cross-node-mig-XXXXXX",
+                                             &err);
+    g_autofree gchar *uri = NULL;
+    QTestState *from, *to;
+    SgiWait w;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    g_assert_no_error(err);
+    uri = g_strdup_printf("unix:%s/migrate.sock", tmpfs);
+    from = car_traced_start(prom, &log);
+    bte_cpu_writeq(from, 0, BEDROCK_LOCAL + LB_SCRATCH2, 1);
+    bte_cpu_writeq(from, 2, BEDROCK_LOCAL + LB_SCRATCH2, 1);
+    qtest_qmp_assert_success(from, "{'execute':'cont'}");
+    sgi_wait_start(&w, "both processors to store in the phase");
+    while (node_count(from, 0) != CAR_STORED ||
+           node_count(from, 2) != CAR_STORED) {
+        g_assert_true(sgi_wait_continue(&w, 10000));
+    }
+    qtest_qmp_assert_success(from, "{'execute':'stop'}");
+    set_node_number(from, 1, 1);
+    to = qtest_initf("%s -bios %s -accel tcg,thread=multi -S -incoming %s",
+                     MACHINE_ARGS, quoted, uri);
+    sgi_migrate_stopped(from, uri);
+    g_assert_true(prom_copy_on(to, 0, 0));
+    g_assert_true(prom_copy_on(to, 1, 0));
+    g_assert_false(prom_copy_on(to, 1, 1));
+    qtest_quit(to);
+    qtest_quit(from);
+    g_assert_cmpint(unlink(log), ==, 0);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
+/* Re-arming processors that left the phase fits in the reset's one rebuild. */
+static void test_reset_rearms_in_one_rebuild(void)
+{
+    g_autofree char *prom = create_cache_as_ram_prom();
+    g_autofree char *log = NULL;
+    g_autofree char *before = NULL;
+    g_autofree char *after = NULL;
+    QTestState *qts;
+    gsize from;
+    SgiWait w;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    qts = car_traced_start(prom, &log);
+    for (unsigned int cpu = 0; cpu < 4; cpu += 2) {
+        bte_cpu_writeq(qts, cpu, BEDROCK_LOCAL + MD_MEMORY_CONFIG,
+                       MD_INSTALLED_PAIR0);
+        bte_cpu_writeq(qts, cpu, CAR_SPIN, UINT64_C(0x1000ffff00000000));
+    }
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    sgi_wait_start(&w, "both processors to leave the phase");
+    while (!car_left_traced(log, 0) || !car_left_traced(log, 2)) {
+        g_assert_true(sgi_wait_continue(&w, 10000));
+    }
+    qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+
+    g_assert_true(g_file_get_contents(log, &before, &from, NULL));
+    qtest_qmp_assert_success(qts, "{'execute':'system_reset'}");
+    qtest_qmp_eventwait(qts, "RESET");
+    g_assert_true(g_file_get_contents(log, &after, NULL, NULL));
+    g_assert_cmpuint(map_rebuilds(after + from), ==, 1);
+    qtest_quit(qts);
+    g_assert_cmpint(unlink(log), ==, 0);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
 /*
  * A node board with no processor (the Origin 3900 memory node, node 3 here)
  * has nothing to stop, so a restart or a supply return of it must finish
@@ -5229,6 +5447,17 @@ int main(int argc, char **argv)
     qtest_add_func("sn1/cross-node/power-return-rearms-the-cache-as-ram-"
                    "window",
                    test_power_return_rearms_the_cache_as_ram_window);
+    qtest_add_func("sn1/cross-node/latch-keeps-the-memory-map",
+                   test_latch_keeps_the_memory_map);
+    qtest_add_func("sn1/cross-node/migration-derives-the-overlay-from-the-"
+                   "number",
+                   test_migration_derives_the_overlay_from_the_number);
+    qtest_add_func("sn1/cross-node/latched-migration-keeps-the-overlay",
+                   test_latched_migration_keeps_the_overlay);
+    qtest_add_func("sn1/cross-node/raw-number-0x80-is-not-node-zero",
+                   test_raw_number_0x80_is_not_node_zero);
+    qtest_add_func("sn1/cross-node/reset-rearms-in-one-rebuild",
+                   test_reset_rearms_in_one_rebuild);
     qtest_add_func("sn1/cross-node/brick-power-ends-the-machine-last",
                    test_brick_power_ends_the_machine_last);
     qtest_add_func("sn1/cross-node/broadcast-power-down-ends-the-machine",
@@ -5341,6 +5570,8 @@ int main(int argc, char **argv)
                    test_l1_uart_local_form_is_the_readers);
     qtest_add_func("sn1/cross-node/prom-copy-range-leaves-at-handoff",
                    test_prom_copy_range_leaves_at_handoff);
+    qtest_add_func("sn1/cross-node/prom-copy-follows-the-claims-until-armed",
+                   test_prom_copy_follows_the_claims_until_armed);
     qtest_add_data_func("sn1/cross-node/prom-copy-placement-number",
                        GUINT_TO_POINTER(1), test_prom_copy_live_node);
     qtest_add_data_func("sn1/cross-node/prom-copy-live-number",

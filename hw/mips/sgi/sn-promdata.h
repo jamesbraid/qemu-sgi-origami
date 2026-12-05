@@ -73,7 +73,8 @@ typedef struct SNPromDataPoll {
  * this reader's local memory rather than whatever a NASID claim map would
  * otherwise route it to (a claim map can stop naming this reader's NASID once
  * renumbering moves on, which is not a promise the PROM's self-copy depends
- * on). Installed only when copy_size is nonzero.
+ * on). Installed only when copy_size is nonzero. While number_zero says the
+ * claim map already gives this mapping, it is on before the latch too.
  *
  * data is the private block itself, always allocated but mapped above the
  * filter. fast_allowed is set only where the owning node's realize
@@ -102,6 +103,8 @@ struct SNPromDataState {
     MemoryRegion filter_uncached;
     MemoryRegion copy_local;
     bool present;           /* the filter was installed (real PROM boot) */
+    bool number_zero;       /* SN1: node numbered 0, claims reach own memory */
+    bool copy_latched;      /* copy_local on from the latch until the leave */
     bool fast_allowed;      /* data may serve cached accesses as RAM */
     bool leaving_private;   /* the overlay has been (or is being) disabled */
     bool phase_private;     /* cache-as-RAM phase latched for this CPU */
@@ -180,6 +183,12 @@ void sn_promdata_init(SNPromDataState *s, Object *owner, MIPSCPU *cpu,
  * that destination had no timer and left the block mapped.
  */
 void sn_promdata_apply_load(SNPromDataState *s);
+
+/*
+ * Tells the window whether its node is numbered 0, where node field 0 already
+ * reaches the reader's own memory, so copy_local may be on before the latch.
+ */
+void sn_promdata_set_number_zero(SNPromDataState *s, bool zero);
 
 /* Whether the processor is executing the PROM, from the flash or its copy. */
 bool sn_promdata_pc_in_prom(SNPromDataState *s);

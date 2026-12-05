@@ -227,6 +227,21 @@ void sn_promdata_poll_free(SNPromDataPoll *poll)
     }
 }
 
+/* On for the phase, and before it while it maps what the claims do. */
+static void sn_promdata_copy_update(SNPromDataState *s)
+{
+    if (s->copy_size != 0) {
+        memory_region_set_enabled(&s->copy_local, s->copy_latched ||
+                                  (s->number_zero && !s->leaving_private));
+    }
+}
+
+void sn_promdata_set_number_zero(SNPromDataState *s, bool zero)
+{
+    s->number_zero = zero;
+    sn_promdata_copy_update(s);
+}
+
 /*
  * Map private RAM above the filter after phase recognition. Cached loads and
  * stores resolve to host pointers without dispatch or the big lock. The
@@ -331,9 +346,8 @@ static bool sn_promdata_is_private(SNPromDataState *s, MemTxAttrs attrs)
         sn_promdata_pc_in_prom(s)) {
         BQL_LOCK_GUARD();
         sn_promdata_latch(s);
-        if (s->copy_size != 0) {
-            memory_region_set_enabled(&s->copy_local, true);
-        }
+        s->copy_latched = true;
+        sn_promdata_copy_update(s);
     }
 
     return s->phase_private;
@@ -368,9 +382,8 @@ static void sn_promdata_leave_private(CPUState *cs, run_on_cpu_data data)
     /* A reset since scheduling re-armed the overlay; leave it in place. */
     if (s->leaving_private) {
         memory_region_set_enabled(&s->filter, false);
-        if (s->copy_size != 0) {
-            memory_region_set_enabled(&s->copy_local, false);
-        }
+        s->copy_latched = false;
+        sn_promdata_copy_update(s);
         sn_promdata_unmap(s, "leave-mapped");
         sn_promdata_trace_phase(s, "leave");
     }
@@ -461,14 +474,13 @@ void sn_promdata_reset(void *opaque)
     /* A reboot re-enters the cache-only phase; restore the overlay. */
     s->leaving_private = false;
     s->phase_private = false;
+    s->copy_latched = false;
     s->fast = false;
     s->straggler_polls = 0;
     s->private_reads = 0;
     s->private_writes = 0;
     memory_region_set_enabled(&s->filter, true);
-    if (s->copy_size != 0) {
-        memory_region_set_enabled(&s->copy_local, false);
-    }
+    sn_promdata_copy_update(s);
     memory_region_set_enabled(&s->data, false);
     timer_del(s->poll->timer);
 }
@@ -476,13 +488,13 @@ void sn_promdata_reset(void *opaque)
 void sn_promdata_apply_load(SNPromDataState *s)
 {
     if (s->present) {
+        /* One commit: each one rebuilds every processor's map. */
+        memory_region_transaction_begin();
         memory_region_set_enabled(&s->filter, !s->leaving_private);
-        if (s->copy_size != 0) {
-            memory_region_set_enabled(&s->copy_local,
-                                      s->phase_private &&
-                                      !s->leaving_private);
-        }
+        s->copy_latched = s->phase_private && !s->leaving_private;
+        sn_promdata_copy_update(s);
         memory_region_set_enabled(&s->data, s->fast);
+        memory_region_transaction_commit();
         /* Resume watching a slot still mapped or still in the phase. */
         if (s->fast || (s->phase_private && !s->leaving_private)) {
             sn_promdata_poll_cb(s->poll);
@@ -555,10 +567,10 @@ void sn_promdata_init(SNPromDataState *s, Object *owner, MIPSCPU *cpu,
 
     /*
      * Keep the RAM-copy range reader-local until this CPU leaves the private
-     * phase (see the struct comment in sn-promdata.h). Disabled at init:
-     * sn_promdata_is_private() enables it only once the phase is actually
-     * latched, so a plain forwarding access before that point still reaches
-     * whatever the claim map above node RAM would give it.
+     * phase (see the struct comment in sn-promdata.h). Unless number_zero,
+     * sn_promdata_is_private() enables it only once the phase is latched, so
+     * an access before that still reaches whatever the claim map above node
+     * RAM would give it.
      */
     if (copy_size != 0) {
         g_autofree char *copy_name =
@@ -567,7 +579,7 @@ void sn_promdata_init(SNPromDataState *s, Object *owner, MIPSCPU *cpu,
         memory_region_init_alias(&s->copy_local, owner, copy_name,
                                  get_system_memory(),
                                  node_base + copy_offset, copy_size);
-        memory_region_set_enabled(&s->copy_local, false);
+        memory_region_set_enabled(&s->copy_local, s->number_zero);
         memory_region_add_subregion_overlap(
             cpu_sysmem, window_carrier_base + copy_offset,
             &s->copy_local, 2);
