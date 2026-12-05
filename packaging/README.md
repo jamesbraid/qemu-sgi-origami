@@ -24,7 +24,11 @@ licenses/
 ```
 
 It carries no firmware. `qemu-system-mips64 --version` ends with
-`(sgi-origami <version>)`.
+`(sgi-origami <version>)` on every platform, Android included. A build
+without `--tag` reports the last release plus its distance from it and its
+commit, as `git describe --tags --long --abbrev=10 --match 'sgi-origami-*'`
+gives them: `(sgi-origami 11.1.90-6-12-gabcdef1234)`. The build needs the
+release tags and history, so a shallow checkout stops with an error.
 
 Release tags are `sgi-origami-<QEMU VERSION>-<n>`, where `<QEMU VERSION>` is
 the tree's `VERSION` file and `<n>` counts releases on that line. The script

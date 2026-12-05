@@ -147,7 +147,7 @@ def check_ndk(ndk):
         raise ValueError(f'expected Android NDK r28c ({NDK_REVISION})')
 
 
-def build(ndk, work, arch, jobs, allow_dirty, revision):
+def build(ndk, work, arch, jobs, allow_dirty, revision, pkgversion):
     check_work_dir(work)
     check_ndk(ndk)
     status = capture(['git', '-C', SOURCE, 'status', '--porcelain', '--untracked-files=normal'])
@@ -188,7 +188,7 @@ def build(ndk, work, arch, jobs, allow_dirty, revision):
     env.pop('PKG_CONFIG_SYSROOT_DIR', None)
     build_dir = work / ('qemu-' + arch)
     build_dir.mkdir(exist_ok=True)
-    args = configure_args(ndk, arch)
+    args = [*configure_args(ndk, arch), f'--with-pkgversion={pkgversion}']
     run(args, cwd=build_dir, env=env)
     run(['ninja', '-C', build_dir, '-j', str(jobs), *PROGRAMS,
          *('tests/unit/' + name for name in UNIT_TESTS),
@@ -297,13 +297,16 @@ def main():
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error('--jobs must be positive')
+    sgi = load_packager()
     try:
+        pkgversion = sgi.package_version(args.tag, sgi.source_version(),
+                                         sgi.git_commit(None))
         build_dir = build(args.ndk.resolve(), args.work_dir.resolve(), args.arch, args.jobs,
-                          args.allow_dirty, args.revision)
+                          args.allow_dirty, args.revision, pkgversion)
         if args.output_dir:
             pack(build_dir, args.ndk.resolve(), args.work_dir.resolve(), args.arch,
                  args.output_dir.resolve(), args.tag)
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.CalledProcessError, sgi.PackageError) as error:
         print(f'android-build: {error}', file=sys.stderr)
         return 1
     return 0

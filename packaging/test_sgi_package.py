@@ -5,6 +5,7 @@
 import importlib.machinery
 import importlib.util
 import json
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -52,6 +53,49 @@ class Naming(unittest.TestCase):
     def test_development_label(self):
         self.assertEqual(pkg.development_label('11.1.50', 'abcdef0123'),
                          '11.1.50-gabcdef0')
+
+
+class PackageVersion(unittest.TestCase):
+    def test_release_is_named_by_its_tag(self):
+        self.assertEqual(pkg.package_version('sgi-origami-11.1.50-1',
+                                             '11.1.50', 'unused'),
+                         'sgi-origami 11.1.50-1')
+
+    def test_untagged_build_is_the_last_release_plus_distance_and_commit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def git(*args):
+                return subprocess.check_output(
+                    ['git', '-C', directory, '-c', 'user.name=t',
+                     '-c', 'user.email=t@example.com', *args], text=True)
+            git('init', '-q')
+            git('commit', '-q', '--allow-empty', '-m', 'one')
+            git('tag', '-a', '-m', 'release', 'sgi-origami-11.1.50-1')
+            git('tag', '-a', '-m', 'other', 'v9.0.0')
+            for n in ('two', 'three'):
+                git('commit', '-q', '--allow-empty', '-m', n)
+            commit = git('rev-parse', 'HEAD').strip()
+            with mock.patch.object(pkg, 'SOURCE', Path(directory)):
+                version = pkg.package_version(None, '11.1.50', commit)
+                self.assertEqual(
+                    version, f'sgi-origami 11.1.50-1-2-g{commit[:10]}')
+                git('tag', '-d', 'sgi-origami-11.1.50-1')
+                with self.assertRaises(pkg.PackageError):
+                    pkg.package_version(None, '11.1.50', commit)
+
+
+class MissingTags(unittest.TestCase):
+    def test_package_stops_before_installing_libraries(self):
+        args = mock.Mock(platform=None, tag=None, commit='0' * 40)
+        with (mock.patch.object(pkg, 'host_platform', return_value='linux'),
+              mock.patch.object(pkg, 'host_architecture', return_value='x86_64'),
+              mock.patch.object(pkg, 'package_version',
+                                side_effect=pkg.PackageError('no tags')),
+              mock.patch.object(pkg, 'ensure_vcpkg') as vcpkg,
+              mock.patch.object(pkg, 'install_libraries') as libraries):
+            with self.assertRaises(pkg.PackageError):
+                pkg.package(args)
+        vcpkg.assert_not_called()
+        libraries.assert_not_called()
 
 
 class Flags(unittest.TestCase):
