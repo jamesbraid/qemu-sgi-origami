@@ -167,6 +167,14 @@ build fails if it is gone), the NDK's `libc++_shared.so` in `lib/`, the licences
 versions, the hashes of the programs and their imports. The unit tests
 the release job builds are cross-compiled and run on a device.
 
+A second asset, `sgi-origami-<version>-android-arm64-tests.tar.gz`, carries
+the unstripped emulator as `qemu-system-mips64-unstripped`, the tests
+`test-coroutine`, `test-thread-pool`, `test-aio`, `test-aio-multithread` and
+`test-block-iothread`, any shared library they import, the licences and its own
+`SHA256SUMS`, from the same build; its `README.md` (from
+`android-tests-README.md`) says how to run them on a device. The release's
+`SHA256SUMS` covers it like the archives.
+
 The archive lands in `build-package/dist`. The script stops when an
 executable needs a shared library that is neither in `bin/` nor one the host
 provides. On Windows it copies the MinGW runtime DLLs the executables need

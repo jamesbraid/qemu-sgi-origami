@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 import importlib.machinery
 import importlib.util
+import hashlib
 import json
 import os
 import tarfile
@@ -17,6 +18,17 @@ android = importlib.util.module_from_spec(SPEC)
 LOADER.exec_module(android)
 
 
+def fake_llvm(args, **kwargs):
+    """What llvm-readelf and llvm-nm print for a good Android arm64 program."""
+    return {
+        ('llvm-readelf', '-hW'): 'Class: ELF64\nType: DYN (Shared object file)\nMachine: AArch64\n',
+        ('llvm-readelf', '-lW'): ('[Requesting program interpreter: /system/bin/linker64]\n'
+                                  '  LOAD 0x000000 0x000000 0x000000 0x100 0x100 R 0x4000\n'),
+        ('llvm-readelf', '-dW'): ' 0x1 (NEEDED) Shared library: [libc.so]\n',
+        ('llvm-nm', '--defined-only'): '0000000000001000 T coroutine_asm_switch\n',
+    }[Path(args[0]).name, args[1]]
+
+
 def make_build(root):
     """A build directory laid out as android-build.py leaves it."""
     build, work, out = root / 'build', root / 'work', root / 'out'
@@ -30,6 +42,9 @@ def make_build(root):
         (build / program).write_bytes(b'\x7fELF')
     receipt = {'programs': {name: {'needed': ['libc.so']} for name in android.PROGRAMS}}
     (build / 'android-build-receipt.json').write_text(json.dumps(receipt))
+    (build / 'tests/unit').mkdir(parents=True)
+    for test in android.PUBLISHED_TESTS:
+        (build / 'tests/unit' / test).write_bytes(b'\x7fELF' + test.encode())
     return build, work, out
 
 
@@ -96,7 +111,7 @@ class AndroidBuild(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             build, work, out = make_build(Path(directory))
             with (patch.object(android, 'run'),
-                  patch.object(android, 'capture', return_value='0 T coroutine_asm_switch\n')):
+                  patch.object(android, 'capture', side_effect=fake_llvm)):
                 archive = android.pack(build, Path('/ndk'), work, 'arm64', out,
                                        None)
             self.assertRegex(archive.name, r'^sgi-origami-.*-android-arm64\.tar\.gz$')
@@ -107,6 +122,46 @@ class AndroidBuild(unittest.TestCase):
                          'licenses/qemu.COPYING', 'android-build-receipt.json'):
                 self.assertIn(name, names)
             self.assertNotIn('lib/libc++_shared.so', names)
+
+    def test_tests_archive_holds_the_unstripped_emulator_tests_and_checksums(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            build, work, out = make_build(root)
+            ndk = root / 'ndk'
+            libcxx = ndk / 'toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android'
+            libcxx.mkdir(parents=True)
+            (libcxx / 'libc++_shared.so').write_bytes(b'\x7fELFlib')
+            def with_libcxx(args, **kwargs):
+                text = fake_llvm(args)
+                return text + ' 0x1 (NEEDED) Shared library: [libc++_shared.so]\n' if args[1] == '-dW' else text
+            with (patch.object(android, 'run'),
+                  patch.object(android, 'capture', side_effect=with_libcxx)):
+                archive = android.pack(build, ndk, work, 'arm64', out, None)
+            tests = archive.with_name(archive.name.replace('.tar.gz', '-tests.tar.gz'))
+            with tarfile.open(tests) as tar:
+                names = tar.getnames()
+                files = [m.name for m in tar.getmembers() if m.isfile() and m.name != 'SHA256SUMS']
+                sums = tar.extractfile('SHA256SUMS').read().decode()
+                emulator = tar.extractfile('qemu-system-mips64-unstripped').read()
+            self.assertEqual(emulator, (build / 'qemu-system-mips64').read_bytes())
+            for name in ('SHA256SUMS', 'README.md', 'lib/libc++_shared.so',
+                         'licenses/glib.copyright', 'licenses/qemu.COPYING',
+                         'qemu-system-mips64-unstripped', *android.PUBLISHED_TESTS):
+                self.assertIn(name, names)
+            self.assertEqual(sorted(line.split('  ')[1] for line in sums.splitlines()), sorted(files))
+            self.assertIn(hashlib.sha256(emulator).hexdigest() + '  qemu-system-mips64-unstripped', sums)
+
+    def test_tests_archive_refuses_a_test_without_16k_alignment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            build, work, out = make_build(root)
+            def short(args, **kwargs):
+                return fake_llvm(args).replace('0x4000', '0x1000')
+            with (patch.object(android, 'run'),
+                  patch.object(android, 'capture', side_effect=short),
+                  self.assertRaises(ValueError)):
+                android.pack_tests(android.load_packager(), build, Path('/ndk'), work,
+                                   'arm64', out, 'x')
 
     def test_stripped_emulator_must_keep_the_coroutine_switch(self):
         listing = '0000000000001000 T coroutine_asm_switch\n'
@@ -119,15 +174,15 @@ class AndroidBuild(unittest.TestCase):
     def test_strip_keeps_the_symbol_and_fails_the_build_without_it(self):
         with tempfile.TemporaryDirectory() as directory:
             build, work, out = make_build(Path(directory))
-            listing = '0000000000001000 T coroutine_asm_switch\n'
             with (patch.object(android, 'run') as run,
-                  patch.object(android, 'capture', return_value=listing)):
+                  patch.object(android, 'capture', side_effect=fake_llvm)):
                 android.pack(build, Path('/ndk'), work, 'arm64', out, None)
             strips = {call.args[0][-1].name: call.args[0] for call in run.call_args_list}
             self.assertIn('--keep-symbol=coroutine_asm_switch', strips['qemu-system-mips64'])
             self.assertNotIn('--keep-symbol=coroutine_asm_switch', strips['qemu-img'])
+            lost = lambda args, **kwargs: '' if args[0].name == 'llvm-nm' else fake_llvm(args)
             with (patch.object(android, 'run'),
-                  patch.object(android, 'capture', return_value=''),
+                  patch.object(android, 'capture', side_effect=lost),
                   self.assertRaises(ValueError)):
                 android.pack(build, Path('/ndk'), work, 'arm64', out, None)
 
