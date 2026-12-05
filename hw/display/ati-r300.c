@@ -40,6 +40,7 @@ DECLARE_INSTANCE_CHECKER(ATIR300State, ATI_R300, TYPE_ATI_R300)
 #define ATI_DEVICE_R300         0x4e47  /* FireGL X1 */
 #define ATI_DEVICE_R350         0x4e4b  /* FireGL X2 */
 #define ATI_DEVICE_SECONDARY    0x4e67  /* FireGL X1 (Secondary) */
+#define ATI_DEVICE_R350_SECONDARY 0x4e6b /* FireGL X2 (Secondary) */
 
 #define R300_REG_SIZE           0x10000     /* BAR 2: the register window */
 #define R300_IO_SIZE            0x100       /* BAR 1 */
@@ -962,9 +963,34 @@ static void r300_class_init(ObjectClass *klass, const void *data)
 
 /* Function 1: identity only. */
 
+typedef struct ATIR300SecondaryState {
+    PCIDevice parent_obj;
+    char *product;
+} ATIR300SecondaryState;
+
+DECLARE_INSTANCE_CHECKER(ATIR300SecondaryState, ATI_R300_SECONDARY,
+                         TYPE_ATI_R300_SECONDARY)
+
 static void r300_secondary_realize(PCIDevice *dev, Error **errp)
 {
+    ATIR300SecondaryState *s = ATI_R300_SECONDARY(dev);
+
+    if (!g_strcmp0(s->product, "x2")) {
+        pci_set_word(dev->config + PCI_DEVICE_ID, ATI_DEVICE_R350_SECONDARY);
+    } else if (g_strcmp0(s->product, "x1")) {
+        error_setg(errp, "ati-r300-secondary: product must be x1 or x2");
+        return;
+    }
     dev->config[PCI_INTERRUPT_PIN] = 1;
+}
+
+static const Property r300_secondary_properties[] = {
+    DEFINE_PROP_STRING("product", ATIR300SecondaryState, product),
+};
+
+static void r300_secondary_instance_init(Object *obj)
+{
+    ATI_R300_SECONDARY(obj)->product = g_strdup("x1");
 }
 
 static void r300_secondary_class_init(ObjectClass *klass, const void *data)
@@ -976,8 +1002,9 @@ static void r300_secondary_class_init(ObjectClass *klass, const void *data)
     k->device_id = ATI_DEVICE_SECONDARY;
     k->class_id = PCI_CLASS_DISPLAY_OTHER;
     k->realize = r300_secondary_realize;
-    dc->desc = "ATI R300 (FireGL X1) secondary function, identity only";
+    dc->desc = "ATI R300 or R350 secondary function, identity only";
     set_bit(DEVICE_CATEGORY_DISPLAY, dc->categories);
+    device_class_set_props(dc, r300_secondary_properties);
 }
 
 static const TypeInfo r300_types[] = {
@@ -995,7 +1022,8 @@ static const TypeInfo r300_types[] = {
     {
         .name = TYPE_ATI_R300_SECONDARY,
         .parent = TYPE_PCI_DEVICE,
-        .instance_size = sizeof(PCIDevice),
+        .instance_size = sizeof(ATIR300SecondaryState),
+        .instance_init = r300_secondary_instance_init,
         .class_init = r300_secondary_class_init,
         .interfaces = (const InterfaceInfo[]) {
             { INTERFACE_CONVENTIONAL_PCI_DEVICE },

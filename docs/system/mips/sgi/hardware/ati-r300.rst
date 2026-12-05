@@ -132,6 +132,10 @@ an inventory line that gives them would settle them.
 presents it, *observed*; that IRIX leaves it unbound is *inferred* from the
 absence of ``4e67`` from the driver's public ID table. It does nothing.
 
+``ati-r300-secondary`` takes the same ``product`` and, for ``x2``, presents
+``1002:4e6b``. Every listed pair of the family differs by ``0x20``, which makes
+the R350's secondary ``4e6b`` (*inferred*; no source gives it).
+
 .. _sgi-ati-r300-properties:
 
 Properties

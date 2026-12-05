@@ -179,6 +179,19 @@ static void test_secondary(void)
     g_assert_cmphex((qtest_readl(qts, CFG(1) + 0x100 + PCI_INTERRUPT_LINE) >> 8)
                     & 0xff, ==, 1);
     qtest_quit(qts);
+
+    /* An R350's secondary is 4e6b: every listed pair differs by 0x20. */
+    qts = qtest_initf("-M none -cpu R10000 -S "
+        "-device sgi-xio-test-target,id=fabric,size=65536 "
+        "-device sgi-pic,id=pic,test-fixture=on,"
+        "target-0=/machine/peripheral/fabric/fabric.ram[0] "
+        "-device ati-r300,bus=pic-head-0.0,addr=1.0,multifunction=on,"
+        "product=x2 "
+        "-device ati-r300-secondary,bus=pic-head-0.0,addr=1.1,product=x2");
+    qtest_sysbus_mmio_map(qts, "/machine/peripheral/pic", 0, BASE);
+    g_assert_cmphex(qtest_readl(qts, CFG(1) + 0x100 + PCI_VENDOR_ID), ==,
+                    0x4e6b1002);
+    qtest_quit(qts);
 }
 
 /* The AGP capability the Prism PROM gates on, only where the card asks. */
