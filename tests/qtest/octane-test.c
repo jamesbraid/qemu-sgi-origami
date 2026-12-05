@@ -841,6 +841,22 @@ static void test_board_identities(gconstpointer data)
     qtest_quit(qts);
 }
 
+/* With -smp 2 the processor record is the catalogue's two-processor module. */
+static void test_dual_module_identity(gconstpointer data)
+{
+    bool octane2 = GPOINTER_TO_INT(data);
+    OctaneBoardIdentity module = octane_board_identities[octane2][0];
+    QTestState *qts = octane2 ? octane2_start_args("-smp 2") :
+        octane_start_args("-smp 2");
+
+    module.name = octane2 ? "PM20360MHZ" : "PM20";
+    module.part = octane2 ? "030-1591-001" : "030-0890-003";
+    module.revision = octane2 ? "B" : "D";
+    octane_identity_map(qts);
+    octane_identity_read(qts, &module);
+    qtest_quit(qts);
+}
+
 static void test_board_identity_migration(gconstpointer data)
 {
     bool octane2 = GPOINTER_TO_INT(data);
@@ -6028,15 +6044,17 @@ static void test_catalogue_machine_options(void)
         if (!octane2 && !g_str_equal(product, "octane")) {
             continue;
         }
-        machine = qtest_initf(MEMTX_TEST_DEVICE "-M %s -m %s -cpu %s "
-                              "-bios %s -S",
+        machine = qtest_initf(MEMTX_TEST_DEVICE "-M %s -smp %" PRId64
+                              " -m %s -cpu %s -bios %s -S",
                               qdict_get_str(offering, "machine-options"),
+                              qdict_get_int(offering, "smp"),
                               octane2 ? "256M" : "128M",
                               octane2 ? OCTANE2_CPU : "R10000", quoted);
         qtest_quit(machine);
         started++;
     }
-    g_assert_cmpuint(started, ==, 2);
+    /* One offering per product and supported processor count. */
+    g_assert_cmpuint(started, ==, 4);
     qobject_unref(response);
     qtest_quit(qts);
 }
@@ -7360,6 +7378,10 @@ int main(int argc, char **argv)
                         test_board_identities);
     qtest_add_data_func("/octane2/board-identities", GINT_TO_POINTER(1),
                         test_board_identities);
+    qtest_add_data_func("/octane/dual-module-identity", GINT_TO_POINTER(0),
+                        test_dual_module_identity);
+    qtest_add_data_func("/octane2/dual-module-identity", GINT_TO_POINTER(1),
+                        test_dual_module_identity);
     qtest_add_data_func("/octane/board-identity-migration", GINT_TO_POINTER(0),
                         test_board_identity_migration);
     qtest_add_data_func("/octane2/board-identity-migration", GINT_TO_POINTER(1),

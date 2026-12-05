@@ -1821,6 +1821,41 @@ static void test_processor_error_words(void)
     unlink(log);
 }
 
+/* The status word shows one present bit per processor HEART serves. */
+static void test_processors_status(void)
+{
+    QTestState *s = heart_start(128, "-global sgi-heart.processors=2");
+
+    g_assert_cmphex(qtest_readq(s, HEART_STATUS), ==, 0x138);
+    qtest_quit(s);
+}
+
+/* HEART serves one to four processors; a realize refusal ends the process. */
+static void processors_refused(unsigned count)
+{
+    g_autofree char *want = g_strdup_printf(
+        "*HEART serves 1 to 4 processors, not %u*", count);
+
+    if (!g_test_subprocess()) {
+        g_test_trap_subprocess(NULL, 0, 0);
+        g_test_trap_assert_failed();
+        g_test_trap_assert_stderr(want);
+        return;
+    }
+    qtest_quit(heart_start(128, count ? "-global sgi-heart.processors=5" :
+                                "-global sgi-heart.processors=0"));
+}
+
+static void test_processors_zero(void)
+{
+    processors_refused(0);
+}
+
+static void test_processors_five(void)
+{
+    processors_refused(5);
+}
+
 static void test_processor_status(void)
 {
     QTestState *s = heart_start(128, "");
@@ -2923,6 +2958,9 @@ int main(int argc, char **argv)
     g_test_add_func("/heart/processor-error-words",
                     test_processor_error_words);
     g_test_add_func("/heart/processor-status", test_processor_status);
+    g_test_add_func("/heart/processors-status", test_processors_status);
+    g_test_add_func("/heart/processors-zero", test_processors_zero);
+    g_test_add_func("/heart/processors-five", test_processors_five);
     g_test_add_func("/heart/revision-f-reset-words",
                     test_revision_f_reset_words);
     g_test_add_func("/heart/reset", test_reset);

@@ -147,6 +147,9 @@ layer:
         part: 030-1590-002
         revision: B
         name: PM10360MHZ
+        two_processor_name: PM20360MHZ
+        two_processor_part: 030-1591-001
+        two_processor_revision: B
         serial: '0x51454d555500'
     - id: record-1
       name: record-1

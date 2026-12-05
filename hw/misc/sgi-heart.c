@@ -77,15 +77,11 @@
 #define HEART_REVISION_F 6
 
 /*
- * Processor status: widget number 8, processor 0 active and the big-endian
- * bit, under the Linux heart.h names. The reference Octane2's revision F
- * reads 0x8118 at PROM time. It also sets bit 15, which no public source
- * names, so only revision F sets it here. The big-endian bit is set on every
- * revision: every IP30 runs big-endian, but revision 4 is unmeasured, so
- * that it reads the bit there is inferred.
+ * Processor status: a present bit per fitted CPU, big-endian, and bit 15 on
+ * revision F only. The manual page holds the evidence.
  */
 #define HEART_STATUS_WIDGET 8
-#define HEART_STATUS_PROC0_ACTIVE (1ULL << 4)
+#define HEART_STATUS_PROC_PRESENT_SHIFT 4
 #define HEART_STATUS_BIG_ENDIAN (1ULL << 8)
 #define HEART_STATUS_REV_F_BIT15 (1ULL << 15)
 
@@ -184,6 +180,19 @@ static bool heart_level(SGIHeartState *s, unsigned int processor,
         enabled &= ~HEART_EXCEPTION;
     }
     return enabled & level_mask[level];
+}
+
+/*
+ * The processor making the access; none (debugger, DMA, qtest) counts as 0.
+ * current_cpu is thread-local, so this holds under MTTCG.
+ */
+static unsigned int heart_requester(SGIHeartState *s)
+{
+    if (current_cpu && current_cpu->cpu_index >= s->cpu_base &&
+        current_cpu->cpu_index < s->cpu_base + s->processors) {
+        return current_cpu->cpu_index - s->cpu_base;
+    }
+    return 0;
 }
 
 static void heart_update_irq(SGIHeartState *s)
@@ -794,11 +803,9 @@ static MemTxResult heart_ecc_access(SGIHeartState *s, hwaddr offset,
                 *value ^= poisoned == 2 ? 3 : 1;
             } else if (s->mode & (poisoned == 2 ? HEART_ECC_DOUBLE_REPORT :
                                   HEART_ECC_REPORT)) {
-                unsigned requester = current_cpu ? current_cpu->cpu_index : 0;
-
                 s->ecc_address = (address & ((1ULL << 34) - 1)) |
                     ((poisoned == 2 ? 0x30ULL : 0x13ULL) << 34) |
-                    ((uint64_t)(requester & 3) << 43);
+                    ((uint64_t)heart_requester(s) << 43);
                 s->ecc_data = *value ^ (poisoned == 2 ? 3 : 1);
                 s->cause |= poisoned == 2 ? 2 : 1;
                 s->pending |= HEART_EXCEPTION;
@@ -1070,8 +1077,8 @@ static void heart_map_all(SGIHeartState *s)
 
 static uint64_t heart_status(SGIHeartState *s)
 {
-    uint64_t status = HEART_STATUS_WIDGET | HEART_STATUS_PROC0_ACTIVE |
-                      HEART_STATUS_BIG_ENDIAN;
+    uint64_t status = HEART_STATUS_WIDGET | HEART_STATUS_BIG_ENDIAN |
+        (((1ULL << s->processors) - 1) << HEART_STATUS_PROC_PRESENT_SHIFT);
 
     if (s->widget_revision == HEART_REVISION_F) {
         status |= HEART_STATUS_REV_F_BIT15;
@@ -1140,10 +1147,10 @@ static uint64_t heart_read(void *opaque, hwaddr offset, unsigned size)
             }
             break;
         case 0x10030: return s->pending;
-        case 0x10038: return s->pending & s->mask[0];
+        case 0x10038: return s->pending & s->mask[heart_requester(s)];
         case 0x20000: return heart_counter(s);
         case 0x30000: return s->compare;
-        case 0x50000: return 0;
+        case 0x50000: return heart_requester(s);
         default:
             break;
         }
@@ -1421,6 +1428,12 @@ static void heart_realize(DeviceState *dev, Error **errp)
 {
     SGIHeartState *s = SGI_HEART(dev);
 
+    if (s->processors < 1 || s->processors > HEART_PROCESSORS) {
+        error_setg(errp, "HEART serves 1 to %d processors, not %u",
+                   HEART_PROCESSORS, s->processors);
+        return;
+    }
+
     for (unsigned bank = 0; bank < HEART_BANKS; bank++) {
         uint64_t capacity = s->capacity[bank];
         g_autofree char *bank_name = g_strdup_printf("heart.bank%u", bank);
@@ -1474,6 +1487,9 @@ static const Property heart_properties[] = {
     DEFINE_PROP_UINT64("bank1-size", SGIHeartState, capacity[1], 0),
     DEFINE_PROP_UINT64("bank2-size", SGIHeartState, capacity[2], 0),
     DEFINE_PROP_UINT64("bank3-size", SGIHeartState, capacity[3], 0),
+    /* The vCPUs HEART serves: cpu_index cpu-base up for processors CPUs. */
+    DEFINE_PROP_UINT32("cpu-base", SGIHeartState, cpu_base, 0),
+    DEFINE_PROP_UINT32("processors", SGIHeartState, processors, 1),
     DEFINE_PROP_BOOL("x-bank-base-wrap", SGIHeartState, bank_base_wrap, false),
     DEFINE_PROP_UINT8("widget-revision", SGIHeartState, widget_revision, 0),
     DEFINE_PROP_UINT64("widget-id-64", SGIHeartState, widget_id_64, 0),
@@ -1593,7 +1609,7 @@ static void heart_xtalk_request_dropped(Object *port, unsigned int index,
     SGIHeartState *s = SGI_HEART(port);
     unsigned int widget = extract64(addr, SGI_XIO_PACKET_ADDRESS_BITS, 4);
     uint64_t offset = extract64(addr, 0, SGI_XIO_PACKET_ADDRESS_BITS);
-    uint64_t processor = (current_cpu ? current_cpu->cpu_index : 0) & 3;
+    uint64_t processor = heart_requester(s);
     uint64_t type = write ? HEART_WIDGET_ERROR_WRITE_TIMEOUT :
                             HEART_WIDGET_ERROR_READ_TIMEOUT;
 

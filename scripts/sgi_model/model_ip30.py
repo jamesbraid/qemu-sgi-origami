@@ -89,8 +89,14 @@ def compile_heart_node(model, components, entry):
             and _is_within(components, c, board)]
     population = model["composition"]["population"]
     supported = model["composition"]["topology"]["supported_cpu_populations"]
-    if len(cpus) != 1 or population["cpus_per_node"] != [1] or supported != [[1]]:
-        raise CompileError("IP30 supports only the selected single-processor population")
+    # One catalogued part; -smp fits one or two of it, as the Origin 200's
+    # Hub does, so the module authors no second processor record.
+    slots = model["composition"]["limits"]["cpus_per_node"]
+    if (len(cpus) != 1 or population["cpus_per_node"] != [1] or
+            any(len(row) != 1 or not 1 <= row[0] <= slots
+                for row in supported)):
+        raise CompileError("IP30 supports only one- and two-processor populations")
+    max_population = max(row[0] for row in supported)
     cpu = cpus[0]
     identity = cpu.get("identity", {})
     part = _required(cpu, "hardware_kind", cpu["id"])
@@ -133,6 +139,14 @@ def compile_heart_node(model, components, entry):
         role = record["role"]
         if role in records or role not in BOARD_ROLES:
             raise CompileError(f"invalid or repeated IP30 board record '{role}'")
+        two = [key for key in ("two_processor_name", "two_processor_part",
+                               "two_processor_revision") if key in record]
+        if two and role != "processor":
+            raise CompileError(
+                f"IP30 board record '{role}' cannot name a two-processor module")
+        if two and len(two) != 3:
+            raise CompileError("IP30 two-processor module needs a name, a "
+                               "part and a revision")
         record["serial"] = num(record["serial"])
         _validate_integer(record["serial"], 48, "IP30 virtual board ROM serial")
         if (not synthetic_serial.onewire_serial_marked(record["serial"]) or
@@ -172,7 +186,9 @@ def compile_heart_node(model, components, entry):
         "id": heart["id"], "module_index": entry["module_index"],
         "slot": entry["slot"], "hub_slot_bits": None, "asic_kind": "HEART",
         "heart": heart_identity,
-        "cpu_slots": [{"interface": 0, "slot": 0, "assembly": processor}],
+        "cpu_slots": [{"interface": 0, "slot": slot,
+                       "assembly": processor if slot < max_population else None}
+                      for slot in range(slots)],
         "bank_mib": banks,
         "accepted_memory_mib": _accepted_totals(sizes, descending),
         "accepted_bank_mib": sorted(sizes),

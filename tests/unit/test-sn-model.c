@@ -215,11 +215,12 @@ static void check_rc4030_node_shape(const SGIModelNode *node)
     g_assert_cmpuint(node->accepted_memory_mib->next->value, ==, 128);
 }
 
-/* The selected IP30 profiles have one CPU; this is not a HEART CPU limit. */
+/* An IP30 node fits one or two processors, one HEART CPU slot each. */
 static void check_heart_node_shape(const SGIModelNode *node)
 {
+    const SGIModelCpuSlotList *cpu;
     const uint64List *bank, *size;
-    uint64_t total = 0, previous = 0;
+    uint64_t total = 0, previous = 0, n = 0;
     bool empty = false, found = false;
 
     g_assert_nonnull(node->heart);
@@ -227,10 +228,13 @@ static void check_heart_node_shape(const SGIModelNode *node)
     g_assert_false(node->has_hub_slot_bits);
     g_assert_cmpuint(node->heart->widget_id_64 >> 28, ==,
                      node->heart->widget_revision);
-    g_assert_cmpuint(QAPI_LIST_LENGTH(node->cpu_slots), ==, 1);
-    g_assert_cmpuint(node->cpu_slots->value->interface, ==, 0);
-    g_assert_cmpuint(node->cpu_slots->value->slot, ==, 0);
-    g_assert_nonnull(node->cpu_slots->value->assembly);
+    g_assert_cmpuint(QAPI_LIST_LENGTH(node->cpu_slots), >=, 1);
+    g_assert_cmpuint(QAPI_LIST_LENGTH(node->cpu_slots), <=, 2);
+    for (cpu = node->cpu_slots; cpu; cpu = cpu->next, n++) {
+        g_assert_cmpuint(cpu->value->interface, ==, 0);
+        g_assert_cmpuint(cpu->value->slot, ==, n);
+        g_assert_nonnull(cpu->value->assembly);
+    }
     g_assert_cmpuint(QAPI_LIST_LENGTH(node->bank_mib), ==, 4);
     g_assert_nonnull(node->accepted_bank_mib);
     g_assert_true(node->has_banks_descending);

@@ -221,8 +221,13 @@ static bool octane_attach_record(OctaneMachineState *s, Object *owner,
     if (!data) {
         return false;
     }
+    /* The PROM's board check wants the module name to match the CPU count. */
+    bool two = data->two_processor_name && MACHINE(s)->smp.cpus > 1;
+
     record = (SGIBoardRecord) {
-        data->barcode, data->part, data->revision, data->name,
+        data->barcode, two ? data->two_processor_part : data->part,
+        two ? data->two_processor_revision : data->revision,
+        two ? data->two_processor_name : data->name,
     };
     return sgi_board_record_attach(owner, child, bus, &record, data->serial,
                                    role, errp);
@@ -627,7 +632,8 @@ static bool octane_realize(MachineState *machine, bool octane2, Error **errp)
     MemoryRegion *heart_local = g_new0(MemoryRegion, 1);
     MemoryRegion *long_view = g_new0(MemoryRegion, 1);
     MemoryRegion *mid_view = g_new0(MemoryRegion, 1);
-    MIPSCPU *cpu;
+    MIPSCPU *cpus[HEART_PROCESSORS] = { };
+    unsigned int fitted = 0;
     Clock *cpuclk;
     const SGIModelProcessor *processor;
     const SGIModelBoardRecord *system_board;
@@ -650,8 +656,13 @@ static bool octane_realize(MachineState *machine, bool octane2, Error **errp)
     s->node = s->model->nodes->value;
     processor = s->node->cpu_slots->value->assembly;
 
-    if (machine->smp.cpus != 1) {
-        error_setg(errp, "%s supports one CPU", product);
+    for (const SGIModelCpuSlotList *slot = s->node->cpu_slots; slot;
+         slot = slot->next) {
+        fitted += slot->value->assembly != NULL;
+    }
+    if (machine->smp.cpus > fitted) {
+        error_setg(errp, "%s supports %u CPU%s, not %u", product, fitted,
+                   fitted == 1 ? "" : "s", machine->smp.cpus);
         return false;
     }
     if (!octane_fit_memory(s, product, machine->ram_size, errp)) {
@@ -715,7 +726,7 @@ static bool octane_realize(MachineState *machine, bool octane2, Error **errp)
 
     cpuclk = clock_new(OBJECT(machine), "cpu-refclk");
     clock_set_hz(cpuclk, processor->clock_hz);
-    {
+    for (unsigned int n = 0; n < machine->smp.cpus; n++) {
         DeviceState *dev = qdev_new(machine->cpu_type);
 
         qdev_connect_clock_in(dev, "clk-in", cpuclk);
@@ -740,10 +751,10 @@ static bool octane_realize(MachineState *machine, bool octane2, Error **errp)
             !qdev_realize(dev, NULL, errp)) {
             return false;
         }
-        cpu = MIPS_CPU(dev);
+        cpus[n] = MIPS_CPU(dev);
+        cpu_mips_irq_init_cpu(cpus[n]);
+        cpu_mips_clock_init(cpus[n]);
     }
-    cpu_mips_irq_init_cpu(cpu);
-    cpu_mips_clock_init(cpu);
 
     s->physical = physical;
     memory_region_init(physical, OBJECT(machine), "octane.physical",
@@ -759,6 +770,8 @@ static bool octane_realize(MachineState *machine, bool octane2, Error **errp)
 
         qdev_prop_set_uint64(heart, name, s->bank_size[bank]);
     }
+    qdev_prop_set_uint32(heart, "cpu-base", 0);
+    qdev_prop_set_uint32(heart, "processors", machine->smp.cpus);
     qdev_prop_set_bit(heart, "x-bank-base-wrap", s->heart_bank_wrap);
     qdev_prop_set_uint8(heart, "widget-revision",
                          s->node->heart->widget_revision);
@@ -795,12 +808,14 @@ static bool octane_realize(MachineState *machine, bool octane2, Error **errp)
     memory_region_add_subregion(
         physical, OCTANE_HEART_REGS,
         sysbus_mmio_get_region(SYS_BUS_DEVICE(heart), 0));
-    /* HEART levels 0 through 4 reach CPU IP2 through IP6. */
-    qdev_connect_gpio_out_named(heart, "processor", 0, cpu->env.irq[2]);
-    qdev_connect_gpio_out_named(heart, "processor", 1, cpu->env.irq[3]);
-    qdev_connect_gpio_out_named(heart, "processor", 2, cpu->env.irq[4]);
-    qdev_connect_gpio_out_named(heart, "processor", 3, cpu->env.irq[5]);
-    qdev_connect_gpio_out_named(heart, "processor", 4, cpu->env.irq[6]);
+    /* HEART levels 0 through 4 of processor n reach CPU n's IP2 through IP6. */
+    for (unsigned int n = 0; n < machine->smp.cpus; n++) {
+        for (unsigned int level = 0; level < HEART_PROCESSOR_LEVELS; level++) {
+            qdev_connect_gpio_out_named(heart, "processor",
+                                        HEART_PROCESSOR_LEVELS * n + level,
+                                        cpus[n]->env.irq[level + 2]);
+        }
+    }
 
     memory_region_init(proxy, OBJECT(machine), "octane.bridge-fabric",
                        SGI_XBOW_WIDGETS * SGI_XBOW_PACKET_SIZE);

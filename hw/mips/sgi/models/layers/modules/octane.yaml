@@ -139,6 +139,9 @@ layer:
         part: 030-0888-004
         revision: B
         name: PM10
+        two_processor_name: PM20
+        two_processor_part: 030-0890-003
+        two_processor_revision: D
         serial: '0x51454d555500'
     - id: record-1
       name: record-1

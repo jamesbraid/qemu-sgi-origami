@@ -233,13 +233,23 @@
 #
 # @name: board record name
 #
+# @two-processor-name: the name when two processors are fitted
+#
+# @two-processor-part: the part number when two processors are fitted
+#
+# @two-processor-revision: the board revision when two processors are
+#     fitted
+#
 # @serial: virtual one-wire ROM serial
 #
 # Since: 11.2
 ##
 { 'struct': 'SGIModelBoardRecord',
   'data': { 'role': 'str', 'barcode': 'str', 'part': 'str',
-            'revision': 'str', 'name': 'str', 'serial': 'uint64' } }
+            'revision': 'str', 'name': 'str',
+            '*two-processor-name': 'str',
+            '*two-processor-part': 'str',
+            '*two-processor-revision': 'str', 'serial': 'uint64' } }
 
 ##
 # @SGIModelHeartIdentity:
