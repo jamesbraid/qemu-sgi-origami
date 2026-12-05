@@ -42,6 +42,7 @@ host still see only system memory.
    ia64/nl3-router
    ia64/nl4-router
    ia64/prism
+   ia64/prism-graphics
    ia64/tio
    ia64/tioca
 
