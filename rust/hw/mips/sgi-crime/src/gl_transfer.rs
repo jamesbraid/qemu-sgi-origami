@@ -3,7 +3,7 @@
 //! CRIME GL RGBA pixel transfers: upload, download and tiled copies, planned
 //! and validated first, then drawn inline; a refusal leaves RAM alone.
 
-use std::ffi::CStr;
+use std::ffi::{c_void, CStr};
 
 use crate::color::{
     self, bad_blend_function, Output, ARGB1555, BLEND_FUNC, DRAWMODE, ONE, RGB8888, RGBA8888, WORDS,
@@ -17,6 +17,7 @@ use crate::render::{
     WINOFFSET_DST, WINOFFSET_SRC, XFER_DST_ADDR, XFER_DST_STRIDE, XFER_SRC_ADDR, XFER_SRC_XSTEP,
     XFER_SRC_YSTEP,
 };
+use crate::texture::Texture;
 
 pub(crate) const VERTEX_GL: usize = 0x80 / 4;
 const TILE_BYTES: u64 = 0x10000;
@@ -321,6 +322,66 @@ impl Tiles {
         self.ram
             .read(identity, &mut data)
             .then(|| u32::from_be_bytes(data))
+    }
+}
+
+/// How a command finds the pixels and depth words of tiled memory.
+pub(crate) trait Mapper {
+    fn tile(&mut self, tlb: &[u64; 192], bank: u32, at: (u64, u32), bytes: u32) -> Tile;
+    /// The big-endian depth word at `bus`, RAM identity `identity`.
+    fn word(&mut self, bus: u64, identity: u64) -> Option<u32>;
+    /// Point a texture sampler at this view's RAM.
+    fn bind(&mut self, texture: &mut Texture);
+}
+
+/// A command's tiles through its port, RAM in place where the host offers it.
+pub(crate) struct Through<'a, P> {
+    pub(crate) port: &'a mut P,
+    pub(crate) tiles: Option<Tiles>,
+    bound: bool,
+}
+
+impl<'a, P: RamPort> Through<'a, P> {
+    pub(crate) fn new(port: &'a mut P) -> Self {
+        let tiles = Tiles::new(port);
+
+        Self {
+            port,
+            tiles,
+            bound: false,
+        }
+    }
+}
+
+impl<P: RamPort> Mapper for Through<'_, P> {
+    fn tile(&mut self, tlb: &[u64; 192], bank: u32, at: (u64, u32), bytes: u32) -> Tile {
+        match &mut self.tiles {
+            Some(tiles) => tiles.tile(self.port, tlb, bank, at, bytes),
+            None => tile(self.port, tlb, bank, at, bytes),
+        }
+    }
+
+    fn word(&mut self, bus: u64, identity: u64) -> Option<u32> {
+        let mut data = [0u8; 4];
+
+        match &self.tiles {
+            Some(tiles) => tiles.word(identity),
+            None => self
+                .port
+                .read(bus, &mut data)
+                .then(|| u32::from_be_bytes(data)),
+        }
+    }
+
+    fn bind(&mut self, texture: &mut Texture) {
+        texture.bind(std::ptr::from_mut(self.port).cast::<c_void>());
+        if let Some(tiles) = self.tiles.as_ref().filter(|_| !self.bound) {
+            // SAFETY: `read_ram` takes a null `data`.
+            unsafe {
+                texture.bind_ram(Some(tiles.ram()));
+            }
+            self.bound = true;
+        }
     }
 }
 
