@@ -1218,7 +1218,8 @@ impl Engine {
             // Finish and sync nodes are markers: they hand back only once every draw before them
             // has retired, and not at all after a fault.
             let marker = link & (LINK_INTERRUPT | LINK_SYNC) != 0;
-            let later = marker && self.deferring();
+            // Nodes hand back in stream order: the drivers reuse a node once a later one is clear.
+            let later = self.deferring() && (marker || !self.markers.is_empty());
             if marker && !later {
                 self.tile_settle(mem);
             }
