@@ -13,8 +13,7 @@ use crate::regs::*;
 use crate::rendering_engine::{depth_test, link_word, prim_mode};
 use crate::surface::{self, unit_offset, Desc, Surface};
 use crate::texcache::{TexCache, Watch};
-use crate::tiles::{Pushed, TileRender};
-use crate::xfer;
+use crate::tiles::{execute, Kind, Pushed, TileRender};
 
 /// Nodes one start or doorbell may walk before the engine gives up on a
 /// ring that never reaches an unowned node.
@@ -902,18 +901,40 @@ impl Engine {
                 return;
             }
         }
-        prof::bump(prof::C::Tris);
-        let _t = prof::timer(prof::C::TriPushNs);
+        self.cpu_draw(mem, notes, Kind::Tri(*t));
+    }
+
+    /// Draw `kind` on the CPU: queued on the pool when its pixels are the tiles' to order, else
+    /// by the walk itself once the pool has retired every job before it (a barrier).
+    fn cpu_draw<M: Memory>(&mut self, mem: &mut M, notes: &mut draw3d::Notes, kind: Kind) {
+        let (count, ns) = match &kind {
+            Kind::Tri(_) => (Some(prof::C::Tris), Some(prof::C::TriPushNs)),
+            Kind::Clear { .. } => (Some(prof::C::Clears), Some(prof::C::ClearNs)),
+            Kind::XferTri(_) => (Some(prof::C::XferTris), Some(prof::C::XferNs)),
+            Kind::XferLine(..) => (Some(prof::C::XferLines), Some(prof::C::XferNs)),
+            Kind::Quad(_) => (Some(prof::C::Quads2d), Some(prof::C::QuadNs)),
+            Kind::Point3(_) => (Some(prof::C::Points), None),
+            Kind::Line3(_) => (Some(prof::C::Lines), None),
+            _ => (None, None),
+        };
+        count.map(prof::bump);
+        let _t = ns.map(prof::timer);
+        let tri = matches!(kind, Kind::Tri(_));
         if let Some(tiles) = self.tiles.as_mut() {
-            if matches!(tiles.push(&self.st, mem, t, notes), Pushed::Done) {
-                prof::bump(prof::C::TrisTiled);
+            if matches!(tiles.submit(&self.st, mem, &kind, notes), Pushed::Done) {
+                if tri {
+                    prof::bump(prof::C::TrisTiled);
+                }
                 return;
             }
-            prof::bump(prof::C::TrisSerial);
+            if tri {
+                prof::bump(prof::C::TrisSerial);
+            }
             self.tile_settle(mem);
         }
-        let hit = draw3d::triangle(&self.st, mem, notes, t);
-        self.st.note_passed(hit);
+        let out = execute(&self.st, mem, &kind, notes);
+        self.st.note_passed(out.hit);
+        self.skipped(mem, out.skipped);
     }
 
     /// Walk the nodes from the current position until one is not owned or
@@ -1150,7 +1171,9 @@ impl Engine {
     /// What the pool's state table and budget did.
     #[cfg(test)]
     pub(crate) fn tile_counts(&self) -> crate::tiles::TileCounts {
-        self.tiles.as_ref().map_or_else(Default::default, |t| t.counts)
+        self.tiles
+            .as_ref()
+            .map_or_else(Default::default, |t| t.counts)
     }
 
     /// Wait for the pool, so what it drew is in guest memory and reported.
@@ -1161,8 +1184,14 @@ impl Engine {
         }
         if let Some(t) = self.tiles.as_mut() {
             let _t = prof::timer(prof::C::SettleNs);
-            for (kind, msg) in t.settle() {
+            let told = t.settle();
+            for (kind, msg) in told.logs {
                 mem.log(kind, &msg);
+            }
+            for (key, msg) in told.skips {
+                if self.unimp_seen.insert(key) {
+                    mem.log(LogKind::Unimp, msg);
+                }
             }
             // A counted job's fragment passed, as the pool saw it at retirement.
             self.st.occlusion |= u32::from(t.take_hit());
@@ -1328,7 +1357,11 @@ impl Engine {
             addr::DEPTH_BUF => s.depth_fmt = p.first().copied().unwrap_or(0),
             addr::DEPTH_TEST => {
                 // Counted jobs before this word fold into the latch before it may clear it.
-                if self.tiles.as_ref().is_some_and(TileRender::counting_pending) {
+                if self
+                    .tiles
+                    .as_ref()
+                    .is_some_and(TileRender::counting_pending)
+                {
                     self.tile_settle(mem);
                 }
                 let s = &mut self.st;
@@ -1357,11 +1390,8 @@ impl Engine {
             addr::ORIGIN => s.origin = p.first().copied().unwrap_or(0),
             addr::CLIP_ID | addr::FLUSH => {}
             addr::CLEAR | addr::CLEAR_BANK2 => {
-                prof::bump(prof::C::Clears);
-                let _t = prof::timer(prof::C::ClearNs);
-                if self.gpu_sync(mem) {
-                    self.tile_settle(mem);
-                    draw::clear(&self.st, mem, p)
+                if let (true, Ok(p)) = (self.gpu_sync(mem), <[u32; 5]>::try_from(p)) {
+                    self.cpu_draw(mem, &mut draw3d::Notes::new(), Kind::Clear { p, bpp: 0 });
                 }
             }
             _ => {
@@ -1426,7 +1456,6 @@ impl Engine {
         if self.st.route == 2 {
             return self.vertex3(mem, &v);
         }
-        self.tile_settle(mem);
         let ty = prim_mode::prim_type::get(self.st.prim);
         // A transfer's lines and triangles may join the open batch.
         if !(self.transfer() && matches!(ty, prim::LINE | prim::TRIANGLES)) && !self.gpu_sync(mem) {
@@ -1435,7 +1464,7 @@ impl Engine {
         let (s, t) = v.st.unwrap_or((0, 0));
         let v = [v.x, v.y, s, t];
         match ty {
-            prim::POINT => draw::point(&self.st, mem, &v),
+            prim::POINT => self.cpu_draw(mem, &mut draw3d::Notes::new(), Kind::Point2(v)),
             prim::LINE => {
                 let n = self.st.nverts as usize;
                 self.st.verts[n] = v;
@@ -1457,9 +1486,7 @@ impl Engine {
                         return;
                     }
                     let mut notes = draw3d::Notes::new();
-                    prof::bump(prof::C::XferTris);
-                    let _t = prof::timer(prof::C::XferNs);
-                    xfer::triangle(&self.st, mem, &mut notes, &[v0, v1, v2]);
+                    self.cpu_draw(mem, &mut notes, Kind::XferTri([v0, v1, v2]));
                     self.xfer_notes(mem, notes);
                 }
             }
@@ -1478,8 +1505,7 @@ impl Engine {
                 if self.st.nverts == 2 {
                     self.st.nverts = 0;
                     let [v0, v1] = [self.st.verts[0], self.st.verts[1]];
-                    let skipped = draw::span(&self.st, mem, &v0, &v1);
-                    self.skipped(mem, skipped);
+                    self.cpu_draw(mem, &mut draw3d::Notes::new(), Kind::Span(v0, v1));
                 }
             }
             prim::STRIP | prim::FAN => {
@@ -1489,10 +1515,7 @@ impl Engine {
                 if self.st.nverts == 4 {
                     self.st.nverts = 0;
                     let q = self.st.verts;
-                    prof::bump(prof::C::Quads2d);
-                    let _t = prof::timer(prof::C::QuadNs);
-                    let skipped = draw::quad(&self.st, mem, &q);
-                    self.skipped(mem, skipped);
+                    self.cpu_draw(mem, &mut draw3d::Notes::new(), Kind::Quad(q));
                     // Each further pair of a strip closes the next quad.
                     if ty == prim::STRIP {
                         self.st.verts[..2].copy_from_slice(&q[2..]);
@@ -1518,13 +1541,10 @@ impl Engine {
                 return;
             }
             let mut notes = draw3d::Notes::new();
-            prof::bump(prof::C::XferLines);
-            let _t = prof::timer(prof::C::XferNs);
-            xfer::line(&self.st, mem, &mut notes, a, b);
+            self.cpu_draw(mem, &mut notes, Kind::XferLine(*a, *b));
             return self.xfer_notes(mem, notes);
         }
-        let skipped = draw::line(&self.st, mem, a, b);
-        self.skipped(mem, skipped);
+        self.cpu_draw(mem, &mut draw3d::Notes::new(), Kind::Line2(*a, *b));
     }
 
     fn xfer_notes<M: Memory>(&mut self, mem: &mut M, notes: draw3d::Notes) {
@@ -1597,24 +1617,19 @@ impl Engine {
                 }
             }
             prim::POINT => {
-                prof::bump(prof::C::Points);
-                self.tile_settle(mem);
-                let s = &mut self.st;
-                let hit = draw3d::point(s, mem, &mut notes, &w);
-                s.note_passed(hit);
+                draw3d::line_notes(&self.st, &mut notes);
+                self.cpu_draw(mem, &mut notes, Kind::Point3(w));
             }
             prim::LINE | prim::LINE_STRIP => {
                 if n == 0 {
                     s.v3[0] = w;
                     s.n3 = 1;
                 } else {
-                    prof::bump(prof::C::Lines);
-                    self.tile_settle(mem);
-                    let s = &mut self.st;
-                    let hit = draw3d::line(s, mem, &mut notes, &[s.v3[0], w]);
-                    s.note_passed(hit);
+                    let pair = [s.v3[0], w];
                     // A strip goes on from here, a list of lines starts afresh.
                     (s.v3[0], s.n3) = (w, u32::from(ty == prim::LINE_STRIP));
+                    draw3d::line_notes(&self.st, &mut notes);
+                    self.cpu_draw(mem, &mut notes, Kind::Line3(pair));
                 }
             }
             _ => {

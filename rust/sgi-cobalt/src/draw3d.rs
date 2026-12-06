@@ -175,6 +175,11 @@ pub(crate) fn with_clip<R>(clip: [i64; 4], f: impl FnOnce() -> R) -> R {
     r
 }
 
+/// The pixels this thread may draw, as `with_clip` set them.
+pub(crate) fn tile_clip() -> [i64; 4] {
+    CLIP.with(std::cell::Cell::get)
+}
+
 /// The scissor box in buffer pixels, kept to the buffer's reach.
 pub(crate) fn scissor_bounds(st: &State) -> [i64; 4] {
     let (lo, hi) = (corner(st.scissor[0]), corner(st.scissor[1]));
@@ -203,6 +208,29 @@ pub(crate) fn triangle_box(st: &State, tri: &[Win; 3]) -> Option<[i64; 4]> {
         (max(&ys).div_euclid(64)).min(by1),
     ];
     (r[0] <= r[2] && r[1] <= r[3]).then_some(r)
+}
+
+/// `r` cut to the scissor, or None where nothing is left.
+fn in_scissor(st: &State, r: [i64; 4]) -> Option<[i64; 4]> {
+    let [bx0, by0, bx1, by1] = scissor_bounds(st);
+    let r = [r[0].max(bx0), r[1].max(by0), r[2].min(bx1), r[3].min(by1)];
+    (r[0] <= r[2] && r[1] <= r[3]).then_some(r)
+}
+
+/// The pixel a point draws, or None where it draws nothing.
+pub(crate) fn point_box(st: &State, w: &Win) -> Option<[i64; 4]> {
+    let v = unpack(w)?;
+    let (x, y) = (nearest(v.x), nearest(v.y));
+    in_scissor(st, [x, y, x, y])
+}
+
+/// The pixels a line can reach: the box of its end pixels, or None where it draws nothing.
+pub(crate) fn line_box(st: &State, w: &[Win; 2]) -> Option<[i64; 4]> {
+    let [Some(a), Some(b)] = w.map(|w| unpack(&w)) else {
+        return None;
+    };
+    let (x, y) = ([nearest(a.x), nearest(b.x)], [nearest(a.y), nearest(b.y)]);
+    in_scissor(st, [min(&x), min(&y), max(&x), max(&y)])
 }
 
 /// State a 3D draw does not model: its enable bit and what to call it in the log.
@@ -1017,7 +1045,7 @@ fn nearest(v: i64) -> i64 {
 }
 
 /// Note the line and point state that is not modelled.
-fn line_notes(st: &State, notes: &mut Notes) {
+pub(crate) fn line_notes(st: &State, notes: &mut Notes) {
     if prim_mode::line_width::get(st.prim) != 1 {
         notes.push((0x8_0200, "line width"));
     }
