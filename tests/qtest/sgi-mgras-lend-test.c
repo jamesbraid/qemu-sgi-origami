@@ -12,6 +12,7 @@
 #include "prereq.h"
 #include "gpu-prereq.h"
 #include "qobject/qdict.h"
+#include "qobject/qlist.h"
 #include "qobject/qjson.h"
 #define V_D3D12
 #include "display-shm-viewer.h"
@@ -299,6 +300,73 @@ static void test_lent_frame(void)
     v_release(v, &f);
     v_close(v);
     finish(sock);
+}
+
+/* The catalogue's gpu-property for sgi-mgras; fails if it names none. */
+static char *mgras_gpu_property(void)
+{
+    QTestState *qts = qtest_init("-M none");
+    g_autoptr(QDict) reply = qtest_qmp(qts,
+        "{'execute': 'query-sgi-machines'}");
+    QDict *catalogue = qdict_get_qdict(reply, "return");
+    const QListEntry *t, *s, *f;
+    char *name = NULL;
+
+    QLIST_FOREACH_ENTRY(qdict_get_qlist(catalogue, "topologies"), t) {
+        QDict *graphics = qdict_get_qdict(
+            qobject_to(QDict, qlist_entry_obj(t)), "graphics");
+
+        if (!graphics) {
+            continue;
+        }
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(graphics, "slots"), s) {
+            QDict *slot = qobject_to(QDict, qlist_entry_obj(s));
+
+            QLIST_FOREACH_ENTRY(qdict_get_qlist(slot, "families"), f) {
+                QDict *family = qobject_to(QDict, qlist_entry_obj(f));
+
+                if (!g_str_equal(qdict_get_str(family, "device"),
+                                 "sgi-mgras")) {
+                    continue;
+                }
+                g_assert_true(qdict_haskey(family, "gpu-property"));
+                if (!name) {
+                    name = g_strdup(qdict_get_str(family, "gpu-property"));
+                }
+                g_assert_cmpstr(qdict_get_str(family, "gpu-property"), ==,
+                                name);
+            }
+        }
+    }
+    g_assert_nonnull(name);
+    qtest_quit(qts);
+    return name;
+}
+
+/* The gpu-property the catalogue names for sgi-mgras realizes on an SI. */
+static void test_global_gpu_realizes_on_si(void)
+{
+    g_autofree char *property = mgras_gpu_property();
+    g_autofree char *args = NULL;
+    QTestState *s;
+    g_autoptr(QDict) gpu = NULL;
+    g_autoptr(QDict) product = NULL;
+
+    if (!need_gpu()) {
+        return;
+    }
+    args = g_strdup_printf("-M origin2000 -device sgi-mgras,slot=io3,"
+                           "product=si -global sgi-mgras.%s=on -S", property);
+    s = qtest_init(args);
+    gpu = qtest_qmp(s, "{'execute': 'qom-get', 'arguments': "
+                    "{'path': %s, 'property': %s}}", MGRAS_QOM_PATH,
+                    property);
+    g_assert_true(qdict_get_bool(gpu, "return"));
+    product = qtest_qmp(s, "{'execute': 'qom-get', 'arguments': "
+                        "{'path': %s, 'property': 'product'}}",
+                        MGRAS_QOM_PATH);
+    g_assert_cmpstr(qdict_get_str(product, "return"), ==, "si");
+    qtest_quit(s);
 }
 
 /* A viewer on shared memory under x-gpu is given the read-back frame. */
@@ -796,6 +864,8 @@ int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
     qtest_add_func("sgi-mgras-lend/lent-frame", test_lent_frame);
+    qtest_add_func("sgi-mgras-lend/global-gpu-realizes-on-si",
+                   test_global_gpu_realizes_on_si);
     qtest_add_func("sgi-mgras-lend/shared-memory-viewer",
                    test_shared_memory_viewer);
     qtest_add_func("sgi-mgras-lend/lent-frames-follow-draws",

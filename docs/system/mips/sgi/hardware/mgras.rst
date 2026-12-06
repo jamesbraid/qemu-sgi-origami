@@ -1483,6 +1483,10 @@ realize, as does an adapter that does not open. Without it every board draws on
 the CPU, on the engine's worker thread or, under ``x-engine-inline``, inside
 the access that queues the work.
 
+``-global sgi-mgras.x-gpu=on`` turns it on for every fitted board. The
+catalogue names it as the family's ``gpu-property`` but lists no setting for
+it, since it is rated *model capability, not hardware*.
+
 The engine is built on the host device that exports the shared-memory
 display's GPU images, so a viewer that imports them (:ref:`display-shm`) is
 lent the picture: the engine composes straight into an image made at the
