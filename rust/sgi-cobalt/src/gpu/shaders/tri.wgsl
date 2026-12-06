@@ -126,6 +126,8 @@ fn locate_cfg(b: BufCfg, flat: bool, xb: u32, py: u32) -> u32 {
     if b.row_bytes == 0u {
         return NONE;
     }
+    // Rows are 128 or 512 bytes and tiles a power of two: shifts and masks, not divides.
+    let tile_shift = firstTrailingBit(b.tile_bytes);
     var slot: u32;
     var at: u32;
     if flat {
@@ -137,20 +139,21 @@ fn locate_cfg(b: BufCfg, flat: bool, xb: u32, py: u32) -> u32 {
         if offset < o {
             return NONE;
         }
-        slot = b.first_slot + offset / b.tile_bytes;
-        at = offset % b.tile_bytes;
+        slot = b.first_slot + (offset >> tile_shift);
+        at = offset & (b.tile_bytes - 1u);
     } else {
-        let tx = xb / b.row_bytes;
+        let row_shift = firstTrailingBit(b.row_bytes);
+        let tx = xb >> row_shift;
         if tx >= b.tiles_per_row {
             return NONE;
         }
-        let rows_per_tile = b.tile_bytes / b.row_bytes;
-        let tr = py / rows_per_tile;
+        let rows_shift = tile_shift - row_shift;
+        let tr = py >> rows_shift;
         if tr >= 2048u {
             return NONE;
         }
         slot = b.first_slot + tr * b.tiles_per_row + tx;
-        at = (py % rows_per_tile) * b.row_bytes + xb % b.row_bytes;
+        at = ((py & ((1u << rows_shift) - 1u)) << row_shift) + (xb & (b.row_bytes - 1u));
     }
     if slot >= 2048u {
         return NONE;
