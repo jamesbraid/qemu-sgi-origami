@@ -90,6 +90,11 @@ impl DirectRam {
         Self { base, size }
     }
 
+    /// The bytes of RAM.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
     /// Copy `out.len()` bytes from RAM identity `at`; false, copying nothing,
     /// if they are not all RAM.
     pub fn read(&self, at: u64, out: &mut [u8]) -> bool {
