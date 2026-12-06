@@ -2,6 +2,7 @@
 //! Buffer descriptors and the translation table: where a pixel lives.
 
 use std::cell::Cell;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::regs::{TLB_ENTRIES, UNIT};
 use crate::rendering_engine::tlb_desc as b;
@@ -67,16 +68,35 @@ pub fn take_wide_flat() -> bool {
     WIDE_FLAT.with(Cell::take)
 }
 
+/// The translation table as a surface reads it: one entry at a time.
+pub trait TileTable {
+    fn entry(&self, slot: usize) -> Option<u64>;
+}
+
+impl TileTable for [u64; TLB_ENTRIES] {
+    fn entry(&self, slot: usize) -> Option<u64> {
+        self.get(slot).copied()
+    }
+}
+
+/// The table the CPU's window accesses read while the engine and the guest write it: each entry
+/// is one word, so a read sees an entry as one writer left it.
+impl TileTable for [AtomicU64; TLB_ENTRIES] {
+    fn entry(&self, slot: usize) -> Option<u64> {
+        self.get(slot).map(|e| e.load(Ordering::Relaxed))
+    }
+}
+
 /// A descriptor with the table it names tiles in. `flat` addresses the
 /// buffer as rows `FLAT_PITCH` bytes apart, one after the other through its tiles.
-pub struct Surface<'a> {
+pub struct Surface<'a, T: TileTable + ?Sized = [u64; TLB_ENTRIES]> {
     desc: Desc,
-    tlb: &'a [u64; TLB_ENTRIES],
+    tlb: &'a T,
     flat: bool,
 }
 
-impl<'a> Surface<'a> {
-    pub fn new(desc: Desc, tlb: &'a [u64; TLB_ENTRIES], flat: bool) -> Surface<'a> {
+impl<'a, T: TileTable + ?Sized> Surface<'a, T> {
+    pub fn new(desc: Desc, tlb: &'a T, flat: bool) -> Surface<'a, T> {
         Surface {
             desc,
             tlb,
@@ -89,7 +109,7 @@ impl<'a> Surface<'a> {
     }
 
     fn tile_base(&self, slot: u64) -> Option<u64> {
-        let entry = self.tlb.get(usize::try_from(slot).ok()?)?;
+        let entry = self.tlb.entry(usize::try_from(slot).ok()?)?;
         Some((entry & 0xff_ffff) << 12)
     }
 
@@ -121,23 +141,6 @@ impl<'a> Surface<'a> {
         let base = self.tile_base(slot)?;
         let at = u64::from(y & ((1 << d.rows_shift) - 1)) << d.row_shift | u64::from(in_row);
         Some((base + at, u64::from(d.row_bytes - in_row)))
-    }
-
-    /// The layout words and tile table entries that place the first `rows` rows of `width`
-    /// bytes; none for a flat buffer or a table that does not reach the tiles.
-    pub fn footprint(&self, width: u32, rows: u32) -> Option<Footprint<'_>> {
-        let d = &self.desc;
-        let cols = width.div_ceil(d.row_bytes);
-        if self.flat || cols == 0 || rows == 0 || cols > d.tiles_per_row {
-            return None;
-        }
-        let tile_rows = rows.div_ceil(d.tile_bytes / d.row_bytes);
-        let first = d.first_slot as usize;
-        let last = first + ((tile_rows - 1) * d.tiles_per_row + cols) as usize;
-        Some(Footprint {
-            layout: [d.tiles_per_row, d.row_bytes, d.tile_bytes],
-            tiles: self.tlb.get(first..last)?,
-        })
     }
 
     /// Call `f` with the base address and size of each tile that holds bytes `bx0..=bx1` of rows
@@ -194,6 +197,25 @@ impl<'a> Surface<'a> {
     }
 }
 
+impl<'a> Surface<'a> {
+    /// The layout words and tile table entries that place the first `rows` rows of `width`
+    /// bytes; none for a flat buffer or a table that does not reach the tiles.
+    pub fn footprint(&self, width: u32, rows: u32) -> Option<Footprint<'_>> {
+        let d = &self.desc;
+        let cols = width.div_ceil(d.row_bytes);
+        if self.flat || cols == 0 || rows == 0 || cols > d.tiles_per_row {
+            return None;
+        }
+        let tile_rows = rows.div_ceil(d.tile_bytes / d.row_bytes);
+        let first = d.first_slot as usize;
+        let last = first + ((tile_rows - 1) * d.tiles_per_row + cols) as usize;
+        Some(Footprint {
+            layout: [d.tiles_per_row, d.row_bytes, d.tile_bytes],
+            tiles: self.tlb.get(first..last)?,
+        })
+    }
+}
+
 /// The words that fix where a run of rows lives: see `Surface::footprint`.
 pub struct Footprint<'a> {
     /// Tiles in a row, bytes in a tile row, bytes in a tile.
@@ -226,7 +248,7 @@ mod tests {
     #[test]
     fn tiled_address() {
         let tlb = tlb_with(&[(4, 0x100), (5, 0x200), (6, 0x300), (7, 0x400)]);
-        let s = Surface::new(screen(), &tlb, false);
+        let s = Surface::new(screen(), &*tlb, false);
         assert_eq!(s.locate(0, 0), Some((0x100_000, 512)));
         // Second tile column, third row.
         assert_eq!(s.locate(512 + 7, 2), Some((0x200_000 + 2 * 512 + 7, 505)));
@@ -241,7 +263,7 @@ mod tests {
         let tlb = tlb_with(&[(0, 0x10), (1, 0x80)]);
         // 4 KB tiles, rows 2 KB apart: two rows a page.
         let d = Desc::decode((32 << 14) | (1 << 9)).unwrap();
-        let s = Surface::new(d, &tlb, false);
+        let s = Surface::new(d, &*tlb, false);
         assert_eq!(s.locate(5, 0), Some((0x10_005, 4091)));
         assert_eq!(s.locate(5, 1), Some((0x10_805, 2043)));
         assert_eq!(s.locate(5, 2), Some((0x80_005, 4091)));
@@ -285,7 +307,7 @@ mod tests {
                     let word =
                         (next() % 1024) << 21 | (next() % 64) << 14 | wide << 13 | pages_log4 << 10;
                     let desc = Desc::decode(word as u32).unwrap();
-                    let s = Surface::new(desc, &tlb, false);
+                    let s = Surface::new(desc, &*tlb, false);
                     for _ in 0..500 {
                         let (x, y) = ((next() % 40_000) as u32, (next() % 9000) as u32);
                         assert_eq!(s.locate(x, y), divided(&s, x, y), "{word:x} {x} {y}");

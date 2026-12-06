@@ -579,7 +579,7 @@ mod tests {
         m.0[4096 + 512..4096 + 516].copy_from_slice(&[9, 8, 7, 6]);
         let t = tlb(3, 1);
         let desc = Desc::decode(3 << 21 | 1 << 14).unwrap();
-        let surf = Surface::new(desc, &t, false);
+        let surf = Surface::new(desc, &*t, false);
         let spec = |ty, class, row0| LevelSpec {
             surf: &surf,
             row0,
@@ -603,7 +603,7 @@ mod tests {
         let (mut c, mut m) = (TexCache::default(), Flat(vec![0x11; 8 * 4096]));
         let t = tlb(3, 1);
         let desc = Desc::decode(3 << 21 | 1 << 14 | 1 << 10).unwrap();
-        let surf = Surface::new(desc, &t, false);
+        let surf = Surface::new(desc, &*t, false);
         let spec = LevelSpec {
             surf: &surf,
             row0: 0,

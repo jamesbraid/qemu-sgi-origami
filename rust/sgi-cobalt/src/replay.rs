@@ -595,7 +595,7 @@ impl Target for Piped {
             .unwrap();
         let desc =
             Desc::decode(f.read(DESC_BASE)).ok_or("the packet pool has no descriptor yet")?;
-        let pool = Surface::new(desc, &tlb, true);
+        let pool = Surface::new(desc, &*tlb, true);
         install_in(&pool, &mut *self.1.lock().unwrap(), pos, link, words)
     }
 
@@ -740,7 +740,7 @@ pub fn front_buffer_ppm(
     bytes: u32,
 ) -> Option<Vec<u8>> {
     let desc = Desc::decode(e.st.desc[crate::regs::FRONT_BUFFER_ID] as u32)?;
-    let surf = Surface::new(desc, &e.st.tlb, false);
+    let surf = Surface::new(desc, &*e.st.tlb, false);
     let mut out = format!("P6\n{width} {height}\n255\n").into_bytes();
     for y in 0..height {
         for x in 0..width {

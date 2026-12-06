@@ -2,7 +2,8 @@
 //! The window registers, the packet queue and the packet decoder.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use crate::draw;
 use crate::draw3d::{self, Attr, WIN};
@@ -11,7 +12,7 @@ use crate::mem::{LogKind, Memory};
 use crate::prof;
 use crate::regs::*;
 use crate::rendering_engine::{depth_test, link_word, prim_mode};
-use crate::surface::{self, unit_offset, Desc, Surface};
+use crate::surface::{self, unit_offset, Desc, Surface, TileTable};
 use crate::texcache::{TexCache, Watch};
 use crate::tiles::{execute, Kind, Pushed, TileRender};
 
@@ -59,12 +60,13 @@ struct Marker {
 const MAX_NODES: u32 = 1 << 16;
 
 /// The pool's descriptor and table, a copy the engine keeps current so the CPU can reach the
-/// pool while a walk holds the engine.
+/// pool while a walk holds the engine. Each entry is one atomic word: the CPU reads it, writes
+/// halves of it and the processor publishes whole ones, all without a lock.
 pub struct PoolMap {
-    desc: [u64; DESC_ENTRIES],
-    tlb: Box<[u64; TLB_ENTRIES]>,
+    desc: [AtomicU64; DESC_ENTRIES],
+    tlb: Box<[AtomicU64; TLB_ENTRIES]>,
     /// Counts changes of the descriptor or table, for a shell that mirrors them.
-    pub gen: u64,
+    gen: AtomicU64,
 }
 
 impl PoolMap {
@@ -77,42 +79,74 @@ impl PoolMap {
         buf: &mut [u8],
         write: bool,
     ) -> bool {
-        self.desc
-            .get(id)
-            .is_some_and(|&d| window_access(d, &self.tlb, mem, id, offset, buf, write))
+        self.desc.get(id).is_some_and(|d| {
+            window_access(
+                d.load(Ordering::Relaxed),
+                &*self.tlb,
+                mem,
+                id,
+                offset,
+                buf,
+                write,
+            )
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn tlb_word(&self, i: usize) -> u64 {
+        self.tlb[i].load(Ordering::Relaxed)
+    }
+
+    /// Changes so far to the descriptor or table; read before the entries it counts.
+    pub fn gen(&self) -> u64 {
+        self.gen.load(Ordering::Acquire)
     }
 
     /// The CPU wrote table or descriptor word `off`: the map has it before the processor does,
     /// so the CPU's next window access goes through it.
-    pub fn cpu_wrote(&mut self, off: u64, v: u32) {
+    pub fn cpu_wrote(&self, off: u64, v: u32) {
         let entry = |base: u64, n: usize| {
             (base..base + n as u64 * ENTRY_STRIDE)
                 .contains(&off)
                 .then(|| ((off - base) / ENTRY_STRIDE) as usize)
         };
-        if let Some(i) = entry(TLB_BASE, TLB_ENTRIES) {
-            set_half(&mut self.tlb[i], off, v);
+        let word = if let Some(i) = entry(TLB_BASE, TLB_ENTRIES) {
+            &self.tlb[i]
         } else if let Some(i) = entry(DESC_BASE, DESC_ENTRIES) {
-            set_half(&mut self.desc[i], off, v);
+            &self.desc[i]
         } else {
             return;
+        };
+        let mut e = word.load(Ordering::Relaxed);
+        loop {
+            let mut n = e;
+            set_half(&mut n, off, v);
+            match word.compare_exchange_weak(e, n, Ordering::Relaxed, Ordering::Relaxed) {
+                Ok(_) => break,
+                Err(now) => e = now,
+            }
         }
-        self.gen += 1;
+        self.gen.fetch_add(1, Ordering::Release);
     }
 
     /// Where byte `offset` of the pool is: its guest address and the bytes left in its tile.
     pub fn locate(&self, offset: u64) -> Option<(u64, u64)> {
-        Surface::new(Desc::decode(*self.desc.first()? as u32)?, &self.tlb, false).locate_offset(offset)
+        let d = Desc::decode(self.desc[0].load(Ordering::Relaxed) as u32)?;
+        Surface::new(d, &*self.tlb, false).locate_offset(offset)
     }
 
     /// The pool's tile size and each tile's guest address over `out.len()` tiles of the window
     /// (0 where the table has no entry), or None for a bad descriptor.
     pub fn tiles(&self, out: &mut [u64]) -> Option<u32> {
-        let d = Desc::decode(self.desc[0] as u32)?;
+        let d = Desc::decode(self.desc[0].load(Ordering::Relaxed) as u32)?;
         let (first, bytes) = d.tile();
         for (i, o) in out.iter_mut().enumerate() {
-            *o = match self.tlb.get(first as usize + i) {
-                Some(&e) if e & 0xff_ffff != 0 => (e & 0xff_ffff) << 12,
+            *o = match self
+                .tlb
+                .get(first as usize + i)
+                .map(|e| e.load(Ordering::Relaxed))
+            {
+                Some(e) if e & 0xff_ffff != 0 => (e & 0xff_ffff) << 12,
                 _ => 0,
             };
         }
@@ -518,7 +552,7 @@ pub struct Engine {
     #[cfg(feature = "gpu")]
     held: Vec<(u64, Option<bool>)>,
     /// The copy of the pool's translation `share_map` handed out.
-    map: Option<Arc<RwLock<PoolMap>>>,
+    map: Option<Arc<PoolMap>>,
     /// Decoded texture levels, lent to the call that is running.
     pub(crate) texcache: TexCache,
     /// Counts changes of the tables and descriptors, for a pipeline that publishes them.
@@ -532,7 +566,6 @@ pub struct Engine {
     pipelined: bool,
     markers: VecDeque<Marker>,
     /// Writes taken of the shared map's lock.
-    map_locks: u64,
     /// The status as of the last completion, which is what a guest reads.
     shown: [u32; S_WORDS],
     /// The pool's tail when `retire` last looked.
@@ -557,7 +590,6 @@ impl Engine {
             pipelined: false,
             markers: VecDeque::new(),
             seen_tail: 0,
-            map_locks: 0,
             st,
             unimp_seen: HashSet::new(),
             link_next: 0,
@@ -587,12 +619,12 @@ impl Engine {
     }
 
     /// A copy of the pool's translation, kept current from here on.
-    pub fn share_map(&mut self) -> Arc<RwLock<PoolMap>> {
-        let map = Arc::new(RwLock::new(PoolMap {
-            desc: self.st.desc,
-            tlb: Box::new(*self.st.tlb),
-            gen: 1,
-        }));
+    pub fn share_map(&mut self) -> Arc<PoolMap> {
+        let map = Arc::new(PoolMap {
+            desc: self.st.desc.map(AtomicU64::new),
+            tlb: Box::new(std::array::from_fn(|i| AtomicU64::new(self.st.tlb[i]))),
+            gen: AtomicU64::new(1),
+        });
         self.map = Some(map.clone());
         map
     }
@@ -602,17 +634,19 @@ impl Engine {
     fn publish_map(&mut self, c: Changed) {
         self.tables_gen += 1;
         let Some(m) = &self.map else { return };
-        self.map_locks += 1;
-        let mut m = m.write().unwrap_or_else(|e| e.into_inner());
-        m.gen += 1;
         match c {
-            Changed::Tlb(i) => m.tlb[i] = self.st.tlb[i],
-            Changed::Desc(i) => m.desc[i] = self.st.desc[i],
+            Changed::Tlb(i) => m.tlb[i].store(self.st.tlb[i], Ordering::Relaxed),
+            Changed::Desc(i) => m.desc[i].store(self.st.desc[i], Ordering::Relaxed),
             Changed::All => {
-                m.desc = self.st.desc;
-                m.tlb.copy_from_slice(&self.st.tlb[..]);
+                for (w, v) in m.desc.iter().zip(&self.st.desc) {
+                    w.store(*v, Ordering::Relaxed);
+                }
+                for (w, v) in m.tlb.iter().zip(self.st.tlb.iter()) {
+                    w.store(*v, Ordering::Relaxed);
+                }
             }
         }
+        m.gen.fetch_add(1, Ordering::Release);
     }
 
     pub fn reset(&mut self) {
@@ -1253,9 +1287,9 @@ impl Engine {
         self.tiles.is_some()
     }
 
-    /// Lock acquisitions on the data path so far: the tile pool's, and the shared map's.
+    /// Lock acquisitions on the data path so far: the tile pool's.
     pub fn data_locks(&self) -> u64 {
-        self.tiles.as_ref().map_or(0, TileRender::locks) + self.map_locks
+        self.tiles.as_ref().map_or(0, TileRender::locks)
     }
 
     /// Triangles queued, drains, drains a clash forced and triangles left to the caller.
@@ -1948,16 +1982,16 @@ impl Engine {
         write: bool,
     ) -> bool {
         match self.st.desc.get(id) {
-            Some(&d) => window_access(d, &self.st.tlb, mem, id, offset, buf, write),
+            Some(&d) => window_access(d, &*self.st.tlb, mem, id, offset, buf, write),
             None => false,
         }
     }
 }
 
 /// A CPU access through window `id`, whose descriptor is `desc`, in the table `tlb`.
-fn window_access<M: Memory>(
+fn window_access<M: Memory, T: TileTable + ?Sized>(
     desc: u64,
-    tlb: &[u64; TLB_ENTRIES],
+    tlb: &T,
     mem: &mut M,
     id: usize,
     offset: u64,

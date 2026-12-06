@@ -8,7 +8,7 @@ use std::any::Any;
 use std::ffi::{c_char, c_int, c_void, CStr};
 use std::fs::File;
 use std::sync::atomic::{fence, AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use sgi_engine::ffi::{
@@ -242,9 +242,9 @@ pub struct Cobalt {
     /// After `quiesce`: a write waits until the processor has done it, until `resume`.
     quiesced: bool,
     /// What the CPU's windows use instead of the engine: threaded, untraced.
-    pool: Option<(Shell, Arc<RwLock<PoolMap>>)>,
+    pool: Option<(Shell, Arc<PoolMap>)>,
     /// The pool's translation, whatever the mode, and the doorbell's nodes.
-    map: Arc<RwLock<PoolMap>>,
+    map: Arc<PoolMap>,
     /// Arsenic's plane as the shell last described it (`plane_word` in the Arsenic crate), for head 0.
     plane: Mutex<Option<Vec<u32>>>,
     /// Windows the CPU reached where their buffer does not back them, logged once each.
@@ -358,11 +358,12 @@ impl Cobalt {
 
     /// Where the pool's tiles are: see `sgi_cobalt_pool_tiles`.
     pub fn pool_tiles(&self, gen: &mut u64, bytes: &mut u32, bases: &mut [u64]) -> c_int {
-        let map = self.map.read().unwrap_or_else(|e| e.into_inner());
-        if map.gen == *gen {
+        let map = &self.map;
+        let now = map.gen();
+        if now == *gen {
             return 0;
         }
-        *gen = map.gen;
+        *gen = now;
         match map.tiles(bases) {
             Some(b) => {
                 *bytes = b;
@@ -382,7 +383,7 @@ impl Cobalt {
         if self.quiesced || self.faulted().is_some() {
             return None;
         }
-        self.map.read().unwrap_or_else(|e| e.into_inner()).locate(off)
+        self.map.locate(off)
     }
 
     /// Run `f` on the processor's engine once everything queued is done; inline, on the engine.
@@ -515,10 +516,7 @@ impl Cobalt {
         if let Some((mem, map)) = &self.pool {
             // The spans order only aligned 2 and 4 byte accesses; the drivers poll with 1 byte.
             fence(Ordering::Release);
-            let hit = {
-                let map = map.read().unwrap_or_else(|e| e.into_inner());
-                map.access(id, &mut Guest::new(mem, &mut None), off, buf, write)
-            };
+            let hit = map.access(id, &mut Guest::new(mem, &mut None), off, buf, write);
             fence(Ordering::Acquire);
             if !hit && id < 64 && self.unbacked & 1 << id == 0 {
                 self.unbacked |= 1 << id;
@@ -567,10 +565,7 @@ impl BoardEngine for Cobalt {
         };
         let o = u64::from(off);
         if o < EXEC {
-            self.map
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .cpu_wrote(o, val as u32);
+            self.map.cpu_wrote(o, val as u32);
         }
         pipe.p.front.write(o, val as u32);
         // A start, a doorbell or a dump begins a new wait, at the short gap.
