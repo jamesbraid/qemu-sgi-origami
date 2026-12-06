@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: BSD-3-Clause
+# Standalone workspace, like rust/sgi-gpu-win-check: loom is a developer check, not a build input.
+# Run: RUSTFLAGS="--cfg loom" cargo test --release --lib -- models:: gfifo::loom_tests
+[workspace]
+
+[package]
+name = "sgi-pipeline-loom"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.94"
+description = "loom models of the Cobalt command pipeline's synchronisation"
+license = "BSD-3-Clause"
+publish = false
+
+[lib]
+doctest = false
+
+[dependencies]
+crossbeam-utils = "0.8"
+
+[target.'cfg(loom)'.dependencies]
+loom = "0.7"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)', 'cfg(feature, values("developer"))'] }
