@@ -567,6 +567,25 @@ impl<'a> Target<'a> {
         self.colour.as_ref().is_some_and(|d| d.surf.is_flat())
     }
 
+    /// The colour buffer, where a stored word reaches it as it is: no colour test, blend, logic
+    /// operation or write mask changes it.
+    pub(crate) fn plain_dest(&self) -> Option<&Dest<'a>> {
+        let plain = self.alpha.is_none()
+            && self.blend.is_none()
+            && self.logic.is_none()
+            && self.mask.is_none();
+        self.colour.as_ref().filter(|_| plain)
+    }
+
+    /// Whether `place` lets every pixel `x0..=x1` of row `y` through.
+    pub(crate) fn row_open(&self, x0: i64, x1: i64, y: i64) -> bool {
+        let [sx0, sy0, sx1, sy1] = self.bounds();
+        if x0 < sx0.max(0) || x1 > sx1.min(i32::MAX.into()) || y < sy0.max(0) || y > sy1 {
+            return false;
+        }
+        self.is_flat() || (x0..=x1).all(|x| in_window(self.st, x as i32, y as i32))
+    }
+
     /// The pixel as buffer coordinates, none if the draw cannot reach it: outside the bounds or
     /// the window parameters.
     fn place(&self, x: i64, y: i64) -> Option<(u32, u32)> {
