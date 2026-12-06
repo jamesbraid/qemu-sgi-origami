@@ -80,9 +80,13 @@ fn fresh(page: u64) -> Box<[u8; PAGE as usize]> {
 pub struct Sparse {
     pages: HashMap<u64, Box<[u8; PAGE as usize]>>,
     pub log: Vec<(LogKind, String)>,
-    /// Lend pages to tile workers.
+    /// Lend RAM to tile workers: it is one run of `FLAT_BYTES`, lent in grains like the board's.
     tile: bool,
+    flat: Vec<u8>,
 }
+
+/// The RAM of a tile-lending `Sparse`; it reads zero until written, as the pages do.
+const FLAT_BYTES: usize = 1 << 30;
 
 impl Sparse {
     /// The pages that hold a non-zero byte, in address order, with a hash of each.
@@ -90,12 +94,19 @@ impl Sparse {
         let mut out: Vec<(u64, u64)> = self
             .pages
             .iter()
-            .filter(|(n, p)| !noise(**n * PAGE) && p.iter().any(|b| *b != 0))
+            .map(|(n, p)| (*n, &p[..]))
+            .chain(
+                self.flat
+                    .chunks_exact(PAGE as usize)
+                    .zip(0..)
+                    .map(|(p, n)| (n, p)),
+            )
+            .filter(|(n, p)| !noise(*n * PAGE) && p.iter().any(|b| *b != 0))
             .map(|(n, p)| {
                 let h = p.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
                     (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
                 });
-                (*n, h)
+                (n, h)
             })
             .collect();
         out.sort_unstable();
@@ -200,8 +211,31 @@ impl HostMem for SparseHost {
     }
 }
 
+impl Sparse {
+    /// The tile-lending RAM, made when first touched.
+    fn flat(&mut self) -> &mut [u8] {
+        if self.flat.is_empty() {
+            self.flat = vec![0; FLAT_BYTES];
+            for (n, p) in self.flat.chunks_exact_mut(PAGE as usize).enumerate() {
+                if noise(n as u64 * PAGE) {
+                    p.copy_from_slice(&fresh(n as u64)[..]);
+                }
+            }
+        }
+        &mut self.flat
+    }
+}
+
 impl Memory for Sparse {
     fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+        if self.tile {
+            let a = addr as usize;
+            match self.flat.get(a..a + buf.len()) {
+                Some(s) => buf.copy_from_slice(s),
+                None => buf.fill(0),
+            }
+            return true;
+        }
         let mut done = 0;
         while done < buf.len() {
             let a = addr + done as u64;
@@ -224,6 +258,13 @@ impl Memory for Sparse {
     }
 
     fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+        if self.tile {
+            let a = addr as usize;
+            return self.flat().get_mut(a..a + data.len()).is_some_and(|s| {
+                s.copy_from_slice(data);
+                true
+            });
+        }
         let mut done = 0;
         while done < data.len() {
             let a = addr + done as u64;
@@ -246,28 +287,19 @@ impl Memory for Sparse {
     }
 }
 
-/// `Sparse` lent a page at a time to tile workers: for replays that time the pool.
+/// `Sparse` lent as one run of RAM to tile workers: for replays that time the pool.
 struct SparseRam(usize, Mutex<()>);
 
 impl crate::mem::TileRam for SparseRam {
     fn map(&self, addr: u64, len: usize) -> Option<Span> {
         let _g = self.1.lock().unwrap();
         // SAFETY: the replay keeps its `Sparse` in place for as long as its engine lives, and
-        // pages are only added here, under the lock, to boxes that never move.
+        // the run is made here, under the lock, and never moves.
         let m = unsafe { &mut *(self.0 as *mut Sparse) };
-        let page = m
-            .pages
-            .entry(addr / PAGE)
-            .or_insert_with(|| fresh(addr / PAGE));
-        let off = (addr % PAGE) as usize;
-        // SAFETY: as `SparseHost::map`.
-        Some(unsafe {
-            Span::new(
-                page.as_mut_ptr().add(off),
-                (PAGE as usize - off).min(len),
-                0,
-            )
-        })
+        let flat = m.flat();
+        let off = usize::try_from(addr).ok().filter(|&o| o < flat.len())?;
+        // SAFETY: the run is allocated once and never moves.
+        Some(unsafe { Span::new(flat.as_mut_ptr().add(off), (flat.len() - off).min(len), 0) })
     }
 
     fn dirty(&self, _: &Span, _: usize, _: usize) {}
@@ -981,7 +1013,12 @@ mod tests {
         let log = std::fs::read_to_string(path).unwrap();
         let (_, inline, base) = replay(&log).unwrap();
         for workers in [0, 4] {
-            let (_, mem, report) = replay_pipe(&log, workers).unwrap();
+            let (e, mem, report) = replay_pipe(&log, workers).unwrap();
+            assert_eq!(
+                e.data_locks(),
+                0,
+                "workers={workers}: locks on the data path"
+            );
             assert!(
                 report.mismatches.is_empty(),
                 "workers={workers}: {:?}",
