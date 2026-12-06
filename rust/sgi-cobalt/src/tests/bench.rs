@@ -709,11 +709,12 @@ fn bench_trace_replay() {
     };
     let secs = t.elapsed().as_secs_f64();
     println!(
-        "{workers} workers: {secs:.2} s, {} writes, {} mismatches, digest {:016x}, tile jobs {:?}",
+        "{workers} workers: {secs:.2} s, {} writes, {} mismatches, digest {:016x}, tile jobs {:?}, data locks {}",
         report.writes,
         report.mismatches.len(),
         mem.digest(),
-        e.tile_stats()
+        e.tile_stats(),
+        e.data_locks()
     );
     for m in report.mismatches.iter().take(5) {
         println!("mismatch: {m}");
