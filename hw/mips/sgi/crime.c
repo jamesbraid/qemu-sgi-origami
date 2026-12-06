@@ -1442,7 +1442,15 @@ static void crime_realize(DeviceState *dev, Error **errp)
 {
     SGICrimeState *s = SGI_CRIME(dev);
     uint64_t ram_size;
+    const char *variable;
+    uint64_t low, high;
 
+    if (!sgi_crime_wide_check(&variable, &low, &high)) {
+        error_setg(errp, "sgi-crime: %s is \"%s\", not a whole number from "
+                   "%" PRIu64 " to %" PRIu64, variable, getenv(variable),
+                   low, high);
+        return;
+    }
     s->profile_id = s->legacy_software ? 1 : 0;
     s->configuration = s->empty_renderer_status | (s->prom_id_word << 1) |
                        (s->eight_128m_banks << 2) |

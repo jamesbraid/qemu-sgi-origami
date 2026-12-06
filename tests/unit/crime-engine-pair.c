@@ -99,8 +99,9 @@ static void compare(Pair *p)
     Side *a = &p->live, *b = &p->frozen;
     GArray *aw = a->host.writes, *bw = b->host.writes;
 
-    g_assert_cmpint(a->result, ==, b->result);
+    /* First, so a refusal only one side makes is named when they differ. */
     g_assert_cmpstr(a->ref.reason, ==, b->ref.reason);
+    g_assert_cmpint(a->result, ==, b->result);
     if (a->ref.reason) {
         /* Only the live engine dumps the state of a texture refusal. */
         bool live_dump = a->ref.dump && !b->ref.dump &&

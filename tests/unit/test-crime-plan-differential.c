@@ -479,9 +479,30 @@ static void test_refusals_reached(void)
     }
 }
 
+static void test_wide_settings_checked(void)
+{
+    const char *name = NULL;
+    uint64_t low = 0, high = 0;
+    g_autofree char *saved = g_strdup(g_getenv("SGI_CRIME_WORKERS"));
+
+    g_setenv("SGI_CRIME_WORKERS", "65", true);
+    g_assert_false(sgi_crime_wide_check(&name, &low, &high));
+    g_assert_cmpstr(name, ==, "SGI_CRIME_WORKERS");
+    g_assert_cmpuint(low, ==, 1);
+    g_assert_cmpuint(high, ==, 64);
+    if (saved) {
+        g_setenv("SGI_CRIME_WORKERS", saved, true);
+    } else {
+        g_unsetenv("SGI_CRIME_WORKERS");
+    }
+    g_assert_true(sgi_crime_wide_check(&name, &low, &high));
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/crime-engine/plan/wide-settings-checked",
+                    test_wide_settings_checked);
     g_test_add_func("/crime-engine/plan/shapes-valid", test_shapes_valid);
     g_test_add_func("/crime-engine/plan/shapes-perturbed",
                     test_shapes_perturbed);
