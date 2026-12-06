@@ -155,7 +155,7 @@ pub const STATE_WORDS: usize =
     TLB_ENTRIES * 2 + DESC_ENTRIES * 2 + 1024 + 65 + 56 + 107 + 9 + 22 + 4 + 9 + 1 + 2 + 1;
 
 impl State {
-    fn new() -> State {
+    pub(crate) fn new() -> State {
         State {
             tlb: Arc::new([0; TLB_ENTRIES]),
             desc: [0; DESC_ENTRIES],
@@ -216,6 +216,133 @@ impl State {
             parked: 0,
             occlusion: 0,
         }
+    }
+
+    /// Whether a triangle draws the same under `self` and `o`: every register but the walk's
+    /// position and what vertex assembly keeps, which drawing does not read.
+    pub(crate) fn draws_alike(&self, o: &State) -> bool {
+        let State {
+            tlb,
+            desc,
+            file,
+            exec_pos: _,
+            exec_low: _,
+            cause: _,
+            enable: _,
+            scissor,
+            chain_next: _,
+            chain_this: _,
+            tex_id,
+            dump: _,
+            xform,
+            prim,
+            colour,
+            background,
+            mode,
+            colour_fmt,
+            mvp,
+            nmat: _,
+            viewport,
+            cur_colour: _,
+            colour_float: _,
+            lt: _,
+            lamp: _,
+            cur_normal: _,
+            cur_second: _,
+            cur_fog: _,
+            fog_colour,
+            blend,
+            cmask,
+            stencil,
+            depth_fmt,
+            depth_test,
+            poly_offset,
+            tex_param,
+            tex_env,
+            key,
+            logic,
+            bias,
+            cmat,
+            cur_tex: _,
+            poly_stipple,
+            line_pattern,
+            line_repeat,
+            origin,
+            clip,
+            verts: _,
+            nverts: _,
+            last: _,
+            have_last: _,
+            route: _,
+            v3: _,
+            n3: _,
+            k3: _,
+            parked: _,
+            occlusion: _,
+        } = self;
+        (Arc::ptr_eq(tlb, &o.tlb) || tlb == &o.tlb)
+            && (Arc::ptr_eq(file, &o.file) || file == &o.file)
+            && (
+                *desc,
+                *scissor,
+                *tex_id,
+                *xform,
+                *prim,
+                *colour,
+                *background,
+                *mode,
+                *colour_fmt,
+            ) == (
+                o.desc,
+                o.scissor,
+                o.tex_id,
+                o.xform,
+                o.prim,
+                o.colour,
+                o.background,
+                o.mode,
+                o.colour_fmt,
+            )
+            && (
+                *mvp,
+                *viewport,
+                *fog_colour,
+                *blend,
+                *cmask,
+                *stencil,
+                *depth_fmt,
+                *depth_test,
+            ) == (
+                o.mvp,
+                o.viewport,
+                o.fog_colour,
+                o.blend,
+                o.cmask,
+                o.stencil,
+                o.depth_fmt,
+                o.depth_test,
+            )
+            && (
+                *poly_offset,
+                *tex_param,
+                *tex_env,
+                *key,
+                *logic,
+                *bias,
+                *cmat,
+                *poly_stipple,
+            ) == (
+                o.poly_offset,
+                o.tex_param,
+                o.tex_env,
+                o.key,
+                o.logic,
+                o.bias,
+                o.cmat,
+                o.poly_stipple,
+            )
+            && (*line_pattern, *line_repeat, *origin, *clip)
+                == (o.line_pattern, o.line_repeat, o.origin, o.clip)
     }
 
     /// Whether the depth word has the occlusion count on.
@@ -1133,6 +1260,15 @@ impl Engine {
         }
     }
 
+    /// A packet may have changed a register the pixels depend on; the pool compares at the next
+    /// triangle, since a game mostly sends the values it sent before.
+    fn tile_maybe_dirty(&mut self) {
+        prof::bump(prof::C::StateDirty);
+        if let Some(t) = self.tiles.as_mut() {
+            t.maybe_changed();
+        }
+    }
+
     fn exec_packets<M: Memory>(&mut self, mem: &mut M, w: &[u32]) {
         let mut i = 0;
         while i < w.len() {
@@ -1213,7 +1349,7 @@ impl Engine {
             && !addr::LIGHTING.contains(&a)
             && !matches!(a, addr::LIGHT_VEC | addr::LIGHT_COL | addr::LIGHT_SCALAR)
         {
-            self.tile_dirty();
+            self.tile_maybe_dirty();
         }
         let s = &mut self.st;
         let p1 = |dst: &mut [u32]| {

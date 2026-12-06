@@ -320,6 +320,8 @@ pub(crate) struct TileRender {
     pool: Arc<TilePool<Job, Run>>,
     pub(crate) shared: Arc<Shared>,
     snap: Option<Arc<State>>,
+    /// A packet may have changed the registers since the snapshot was taken.
+    maybe_changed: bool,
     /// The pages the snapshot's texture reads: None before it is asked, Some(None) where unknown.
     tex_pages: Option<Option<Arc<[u64]>>>,
     /// Pages pending jobs write, with the layout that writes them, and pages they read.
@@ -396,6 +398,7 @@ impl TileRender {
             pool,
             shared,
             snap: None,
+            maybe_changed: false,
             tex_pages: None,
             writes: HashMap::default(),
             reads: HashSet::default(),
@@ -416,8 +419,14 @@ impl TileRender {
         }
     }
 
+    /// A register the pixels depend on may have changed: the next triangle compares.
+    pub(crate) fn maybe_changed(&mut self) {
+        self.maybe_changed = self.snap.is_some();
+    }
+
     /// A register the pixels depend on changed.
     pub(crate) fn invalidate(&mut self) {
+        self.maybe_changed = false;
         self.snap = None;
         self.memo_ok = false;
         self.tex_pages = None;
@@ -487,6 +496,11 @@ impl TileRender {
         let Some(b) = draw3d::triangle_box(st, tri) else {
             return Pushed::Done;
         };
+        if std::mem::take(&mut self.maybe_changed)
+            && self.snap.as_ref().is_some_and(|s| !s.draws_alike(st))
+        {
+            self.invalidate();
+        }
         let snap = match &self.snap {
             Some(s) => s.clone(),
             None => {

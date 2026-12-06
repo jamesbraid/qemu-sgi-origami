@@ -341,6 +341,21 @@ fn a_repeated_footprint_queues_until_the_layout_changes() {
     assert_eq!((s[0], s[2]), (3, 1), "{s:?}");
 }
 
+/// Registers vertex assembly keeps do not change how a triangle draws; the others, and a table
+/// entry, do.
+#[test]
+fn a_snapshot_stands_in_for_a_state_that_draws_alike() {
+    let a = crate::engine::State::new();
+    let mut b = a.clone();
+    (b.verts[1][2], b.n3, b.cur_colour[0], b.exec_pos) = (7, 2, 9, 5);
+    assert!(a.draws_alike(&b));
+    b.mode ^= 1;
+    assert!(!a.draws_alike(&b));
+    let mut c = a.clone();
+    std::sync::Arc::make_mut(&mut c.tlb)[3] = 1;
+    assert!(!a.draws_alike(&c));
+}
+
 /// A flat buffer is not cut into tiles: the caller draws it.
 #[test]
 fn a_flat_destination_is_left_to_the_caller() {
