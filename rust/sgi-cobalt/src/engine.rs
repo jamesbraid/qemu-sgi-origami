@@ -1739,8 +1739,13 @@ impl Engine {
             addr::ORIGIN => s.origin = p.first().copied().unwrap_or(0),
             addr::CLIP_ID | addr::FLUSH => {}
             addr::CLEAR | addr::CLEAR_BANK2 => {
-                if let (true, Ok(p)) = (self.gpu_sync(mem), <[u32; 5]>::try_from(p)) {
-                    self.cpu_draw(mem, &mut draw3d::Notes::new(), Kind::Clear { p, bpp: 0 });
+                if let Ok(p) = <[u32; 5]>::try_from(p) {
+                    if self.gpu_clear(mem, &p) {
+                        return;
+                    }
+                    if self.gpu_sync(mem) {
+                        self.cpu_draw(mem, &mut draw3d::Notes::new(), Kind::Clear { p, bpp: 0 });
+                    }
                 }
             }
             _ => {
@@ -2147,6 +2152,11 @@ impl Engine {
         !self.gpu_sync(mem)
     }
 
+    /// Record a clear for the GPU; false where the CPU draws it.
+    fn gpu_clear<M: Memory>(&mut self, mem: &mut M, p: &[u32; 5]) -> bool {
+        self.gpu.as_mut().is_some_and(|g| g.clear(&self.st, mem, p))
+    }
+
     fn gpu_xfer_line<M: Memory>(&mut self, mem: &mut M, a: &[u32; 4], b: &[u32; 4]) -> bool {
         if self
             .gpu
@@ -2330,6 +2340,9 @@ impl Engine {
         false
     }
     fn gpu_xfer_line<M: Memory>(&mut self, _mem: &mut M, _a: &[u32; 4], _b: &[u32; 4]) -> bool {
+        false
+    }
+    fn gpu_clear<M: Memory>(&mut self, _mem: &mut M, _p: &[u32; 5]) -> bool {
         false
     }
     fn gpu_sync<M: Memory>(&mut self, _mem: &mut M) -> bool {

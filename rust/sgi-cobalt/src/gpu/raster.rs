@@ -28,7 +28,7 @@ const W: usize = 10;
 const _: () = assert!(WIN == 11);
 
 /// Largest pixel coordinate drawn, as the CPU reference's `EDGE`.
-const EDGE: i64 = 4095;
+pub(super) const EDGE: i64 = 4095;
 /// Doubled areas from here up need 128-bit products in the kernel.
 pub(super) const AREA_LIMIT: i64 = 1 << 34;
 
@@ -51,6 +51,8 @@ pub(super) const STENCIL: u32 = 1024;
 pub(super) const TEX: u32 = 2048;
 pub(super) const XFER: u32 = 4096;
 pub(super) const DITHER: u32 = 8192;
+/// A 2D operation of `twod.rs`.
+pub(super) const TWOD: u32 = 16384;
 
 /// A vertex's 1/w in Q28 and texture coordinates in Q16, `TexV` in tri.wgsl.
 #[repr(C)]
@@ -250,6 +252,10 @@ pub(super) enum Prepared {
     Nothing,
     /// The CPU reference draws it.
     Cpu(Why),
+    /// Nothing is drawn, and the guest error the CPU reference logs for it is.
+    Log(&'static str),
+    /// The kernels do not draw it by design: a device fault names it.
+    Unsupported(&'static str),
     Draw(Box<Draw>),
 }
 

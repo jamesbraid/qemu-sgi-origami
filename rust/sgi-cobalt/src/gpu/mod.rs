@@ -21,6 +21,9 @@ mod tests;
 mod tex;
 #[cfg(test)]
 mod tex_tests;
+mod twod;
+#[cfg(test)]
+mod twod_tests;
 mod warm;
 mod xfer;
 #[cfg(test)]
@@ -396,6 +399,23 @@ impl Gpu3d {
         self.take(st, mem, p)
     }
 
+    /// The draw is one the kernels leave out by design: it stops the engine, and the CPU does not draw it.
+    fn unsupported(&mut self, what: &str) {
+        let adapter = &self.adapter;
+        self.fault.get_or_insert_with(|| {
+            format!("the GPU ({adapter}) does not draw {what}; restart with x-gpu=off")
+        });
+    }
+
+    /// A clear: false when the CPU reference has to draw it.
+    pub fn clear<M: Memory>(&mut self, st: &State, mem: &mut M, p: &[u32; 5]) -> bool {
+        if self.broken("while recording a clear") {
+            return false;
+        }
+        let p = twod::clear(st, p);
+        self.take(st, mem, p)
+    }
+
     /// Whether the device has failed, noting a failure it reports on its own as the first.
     fn broken(&mut self, when: &str) -> bool {
         if self.fault.is_none() {
@@ -417,6 +437,14 @@ impl Gpu3d {
         let r = match p {
             Prepared::Nothing => true,
             Prepared::Cpu(why) => self.cpu(why),
+            Prepared::Log(msg) => {
+                mem.log(LogKind::GuestError, msg);
+                true
+            }
+            Prepared::Unsupported(what) => {
+                self.unsupported(what);
+                true
+            }
             Prepared::Draw(d) => self.record(st, mem, *d),
         };
         let spent = t.elapsed().as_nanos() as u64;

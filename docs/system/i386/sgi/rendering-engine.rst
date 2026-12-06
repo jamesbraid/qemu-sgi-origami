@@ -1796,7 +1796,7 @@ GPU back end
 ============
 
 The crate's ``gpu`` feature (off by default, so a build without it has no wgpu)
-adds a back end that draws 3D triangles and pixel transfers with compute
+adds a back end that draws 3D triangles, pixel transfers and clears with compute
 kernels on ``sgi-gpu-core`` and stores the same words as the CPU reference
 above (*approximation*, as the reference itself is). Every scene and random
 case gave the same words on the two adapters tested, llvmpipe and an RTX 4090;
@@ -1831,7 +1831,7 @@ compared and written once. The reasons are:
   first), and before an interrupt cause is posted; the compose for scan-out
   closes it the same way;
 - before anything else draws into or reads the buffers: a point, line, 2D
-  operation, clear, or a triangle or transfer the kernels do not support;
+  operation, or a triangle or transfer the kernels do not support;
 - when a primitive draws into other colour or depth buffers than the batch's;
 - when a table entry or descriptor that a buffer or a pixel transfer of the
   batch reads is rewritten, when it holds 4096 primitives or 256 distinct
@@ -1857,6 +1857,24 @@ on llvmpipe.
 Dither and polygon stipple do not send a triangle to the CPU. The kernels
 dither as the CPU reference does, and draw without polygon stipple, as the CPU
 reference does, with the engine adding the CPU's note once (*approximation*).
+
+Clears run on the GPU. A clear is drawn as words: its buffer is read with
+4-byte pixels, a 32-byte column is eight words, and a word takes the bytes of
+the value that the column's byte mask names (the mask bit of byte *b* is
+``b % 32``, the value repeats every 4 bytes) and keeps the others, so a full
+mask stores without reading. A clear's rows and columns are recorded as one
+primitive and ordered with the triangles of the batch by tile, like any other.
+The kernels store what the CPU reference stores for every pinned scene and for
+150 random clears over noise, on the three tiled buffers (*observed*,
+llvmpipe). A clear whose descriptor the engine cannot decode, or whose
+columns or rows reach past the 4096 by 4096 grid the batch bins (a word
+column of 4095, 16 KB of a row), is not a CPU draw: the first logs the guest
+error and draws nothing, as the reference does, and the second is a device
+fault naming the clear (see Device fault). A clear that reaches memory its
+descriptor and tables do not back stores every word that is backed and logs one
+guest error for the batch, where the reference stops at the first row it
+cannot reach (*approximation*: the stores of the rows after it differ;
+``a_clear_past_the_tiles_stores_what_is_backed`` pins the difference).
 
 Primitives the kernels do not support run on the CPU against guest RAM, in
 order: a point or line of a 3D draw, an 8-bit or flat (linear) colour buffer of
