@@ -4,6 +4,7 @@
 //! will not lend, is drawn a pixel at a time by `Ctx::pixel`, which gives the same bytes.
 
 use super::*;
+use crate::pixel::blend;
 use crate::texture::Lanes;
 
 /// The state this path draws: 32-bit colour and 24-bit depth in tiled buffers, no stencil, alpha
@@ -14,9 +15,47 @@ struct Plan<'t, 'a> {
     func: u32,
     test: bool,
     write: bool,
-    blend: Option<(u32, u32)>,
+    blend: Mix,
     /// The one valid window's pixels (first and last of each axis), if the parameters name one.
     window: Option<[i64; 4]>,
+}
+
+/// How a fragment meets the pixel under it: the two blends a game draws with (the source colour
+/// times the buffer's, and alpha over) are done as they are on the manual page, in channels.
+#[derive(Clone, Copy)]
+enum Mix {
+    Replace,
+    Modulate,
+    Over,
+    Other(u32, u32),
+}
+
+impl Mix {
+    fn new(blend: Option<(u32, u32)>) -> Mix {
+        match blend {
+            None => Mix::Replace,
+            Some((word, _)) if word >> 20 == 0x200 => Mix::Modulate,
+            Some((word, _)) if word >> 20 == 0x540 => Mix::Over,
+            Some((word, k)) => Mix::Other(word, k),
+        }
+    }
+
+    #[inline]
+    fn apply(self, src: u32, dst: u32) -> u32 {
+        let (s, d) = (
+            src.to_be_bytes().map(u32::from),
+            dst.to_be_bytes().map(u32::from),
+        );
+        let near = |c: u32, f: u32| (c * f + 127) / 255;
+        match self {
+            Mix::Replace => src,
+            Mix::Modulate => u32::from_be_bytes(std::array::from_fn(|i| near(d[i], s[i]) as u8)),
+            Mix::Over => u32::from_be_bytes(std::array::from_fn(|i| {
+                (near(s[i], s[3]) + near(d[i], 255 - s[3])).min(255) as u8
+            })),
+            Mix::Other(word, k) => blend(word, k, src, dst),
+        }
+    }
 }
 
 fn plan<'t, 'a>(t: &'t Target<'a>, smooth: bool) -> Option<Plan<'t, 'a>> {
@@ -54,7 +93,7 @@ fn plan<'t, 'a>(t: &'t Target<'a>, smooth: bool) -> Option<Plan<'t, 'a>> {
             func: depth_test::func::get(t.st.depth_test),
             test: t.test,
             write: t.write,
-            blend: t.blend,
+            blend: Mix::new(t.blend),
             window,
         },
     )
@@ -341,14 +380,49 @@ fn pixels(
             }
         }
         let pcw = unsafe { c.colour.add(i * 4) }.cast::<u32>();
-        let mut pixel = rgba;
-        if let Some((word, k)) = plan.blend {
-            let dst = u32::from_le(unsafe { pcw.read_unaligned() });
-            pixel = blend_colour(word, k, rgba, dst, Depth::B32);
-        }
+        let pixel = match plan.blend {
+            Mix::Replace => rgba,
+            mix => mix.apply(rgba, u32::from_le(unsafe { pcw.read_unaligned() })),
+        };
         // SAFETY: as the read.
         unsafe { pcw.write_unaligned(pixel.to_le()) };
         cw = span(cw, i);
     }
     (dw, cw)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_two_common_blends_give_what_the_general_blend_does() {
+        let mut n = 0x2545_f491_4f6c_dd1du64;
+        let mut next = move || {
+            n ^= n << 13;
+            n ^= n >> 7;
+            n ^= n << 17;
+            n as u32
+        };
+        for word in [0x2000_0000, 0x5400_0000] {
+            let mix = Mix::new(Some((word, 0)));
+            assert!(!matches!(mix, Mix::Other(..)));
+            for i in 0..300_000 {
+                // Alpha and colours at their ends as well as anywhere between.
+                let edge = |v: u32| {
+                    if i % 5 == 0 {
+                        [0, 255, 254, 1][v as usize % 4] * 0x0101_0101
+                    } else {
+                        v
+                    }
+                };
+                let (s, d) = (edge(next()), edge(next()));
+                assert_eq!(
+                    mix.apply(s, d),
+                    blend(word, 0, s, d),
+                    "{word:x} {s:08x} {d:08x}"
+                );
+            }
+        }
+    }
 }
