@@ -323,6 +323,31 @@ impl Tiles {
             .read(identity, &mut data)
             .then(|| u32::from_be_bytes(data))
     }
+
+    /// The tiles asked of the host so far, to answer without a port.
+    pub(crate) fn frozen(&self) -> Frozen<'_> {
+        Frozen {
+            slots: &self.slots,
+            ram: self.ram,
+        }
+    }
+
+    /// Ask the host now for every tile of `bank` that pixels `x0..=x1` by
+    /// `y0..=y1` fall in, so a frozen view answers them all.
+    pub(crate) fn resolve_box<P: RamPort>(
+        &mut self,
+        port: &mut P,
+        tlb: &[u64; 192],
+        bank: u32,
+        bytes: u32,
+        ((x0, y0), (x1, y1)): ((u32, u32), (u32, u32)),
+    ) {
+        for ty in y0 / 128..=y1 / 128 {
+            for tx in (x0 * bytes / 512)..=(x1 * bytes / 512) {
+                self.tile(port, tlb, bank, (u64::from(tx) * 512, ty * 128), bytes);
+            }
+        }
+    }
 }
 
 /// How a command finds the pixels and depth words of tiled memory.
@@ -383,6 +408,45 @@ impl<P: RamPort> Mapper for Through<'_, P> {
             self.bound = true;
         }
     }
+}
+
+/// Tiles resolved before a wide command, so workers need no port. A tile it
+/// does not hold whole answers `Bad`: the command then runs on one thread.
+#[derive(Clone, Copy)]
+pub(crate) struct Frozen<'a> {
+    slots: &'a [Slot],
+    ram: DirectRam,
+}
+
+impl Mapper for Frozen<'_> {
+    fn tile(&mut self, tlb: &[u64; 192], bank: u32, (byte_x, y): (u64, u32), _bytes: u32) -> Tile {
+        let index = u64::from(y / 128) * 16 + byte_x / 512;
+
+        if bank >= 3 || byte_x >= 8192 || y >= 2048 || index >= 256 {
+            return Tile::Bad;
+        }
+        let word = tlb[bank as usize * 64 + (index / 4) as usize];
+        let entry = (word >> (48 - 16 * (index % 4))) as u16;
+        if entry & 0x8000 == 0 {
+            return Tile::Invalid;
+        }
+        let at = u64::from(y % 128) * 512 + byte_x % 512;
+
+        match self.slots[bank as usize * 256 + index as usize] {
+            Slot::Whole(base, identity) => Tile::Mapped(base + at, identity + at),
+            _ => Tile::Bad,
+        }
+    }
+
+    fn word(&mut self, _bus: u64, identity: u64) -> Option<u32> {
+        let mut data = [0u8; 4];
+
+        self.ram
+            .read(identity, &mut data)
+            .then(|| u32::from_be_bytes(data))
+    }
+
+    fn bind(&mut self, _texture: &mut Texture) {}
 }
 
 /// A byte of a tiled buffer: its bus address and RAM identity.

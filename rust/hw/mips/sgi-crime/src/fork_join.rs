@@ -35,6 +35,28 @@ impl Wide {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    static WIDE_RUNS: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) };
+}
+
+/// Note that a command's plan (0) or execute (1) ran wide, for the test that it did.
+pub(crate) fn ran_wide(stage: usize) {
+    #[cfg(test)]
+    WIDE_RUNS.with(|n| {
+        let mut runs = n.get();
+        runs[stage] += 1;
+        n.set(runs);
+    });
+    #[cfg(not(test))]
+    let _ = stage;
+}
+
+#[cfg(test)]
+pub(crate) fn wide_runs() -> [usize; 2] {
+    WIDE_RUNS.with(std::cell::Cell::get)
+}
+
 static WORKERS: AtomicUsize = AtomicUsize::new(0);
 /// The smallest wide command plus one; zero until set.
 static MIN: AtomicUsize = AtomicUsize::new(0);
