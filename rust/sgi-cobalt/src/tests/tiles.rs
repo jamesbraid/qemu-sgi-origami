@@ -331,6 +331,16 @@ fn a_colour_depth_change_over_written_pages_waits() {
     assert_eq!(s[2], 1, "{s:?}");
 }
 
+/// Triangles over the pages the last one was queued over need no check, but a changed layout still waits.
+#[test]
+fn a_repeated_footprint_queues_until_the_layout_changes() {
+    let (a, b) = (fill(FMT32, 0.0, 0.5), fill(FMT32, 0.0, 0.25));
+    let s = both_ways(|_| (), &[a.clone(), b.clone(), a.clone()]);
+    assert_eq!((s[0], s[2]), (3, 0), "{s:?}");
+    let s = both_ways(|_| (), &[a, b, fill(FMT16, 0.0, 0.25)]);
+    assert_eq!((s[0], s[2]), (3, 1), "{s:?}");
+}
+
 /// A flat buffer is not cut into tiles: the caller draws it.
 #[test]
 fn a_flat_destination_is_left_to_the_caller() {

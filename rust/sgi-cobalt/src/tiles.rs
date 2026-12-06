@@ -333,6 +333,10 @@ pub(crate) struct TileRender {
     /// Counts the pages added to `writes`.
     write_ver: u64,
     scratch: Vec<(u64, u64)>,
+    /// The pages the last job queued under the snapshot still held, if `memo_ok`: a job over the
+    /// same pages meets the same pending jobs, so it needs no check.
+    memo: Vec<(u64, u64)>,
+    memo_ok: bool,
     /// The next job begins a pass: the guest's bytes may have changed since the last.
     fresh: bool,
     pushed: bool,
@@ -400,6 +404,8 @@ impl TileRender {
             tex_clean: u64::MAX,
             write_ver: 0,
             scratch: Vec::new(),
+            memo: Vec::new(),
+            memo_ok: false,
             fresh: true,
             pushed: false,
             jobs: 0,
@@ -413,6 +419,7 @@ impl TileRender {
     /// A register the pixels depend on changed.
     pub(crate) fn invalidate(&mut self) {
         self.snap = None;
+        self.memo_ok = false;
         self.tex_pages = None;
         self.reads_added = false;
         self.tex_clean = u64::MAX;
@@ -441,6 +448,7 @@ impl TileRender {
         }
         // A triangle drawn on the caller read textures too: the next pass compares them again.
         self.fresh = true;
+        self.memo_ok = false;
         self.writes.clear();
         self.reads.clear();
         self.reads_any = false;
@@ -524,6 +532,9 @@ impl TileRender {
             return Pushed::Serial;
         }
         let tex = self.texture_pages(&snap);
+        if self.memo_ok && self.scratch == self.memo {
+            return self.queue(snap, tri, b);
+        }
         // Reads and writes of one job over the same pages cannot be ordered by tile.
         if let Some(Some(pages)) = &tex {
             if self.scratch.iter().any(|(p, _)| pages.contains(p)) {
@@ -558,6 +569,12 @@ impl TileRender {
                 None => {}
             }
         }
+        self.memo.clone_from(&self.scratch);
+        self.memo_ok = true;
+        self.queue(snap, tri, b)
+    }
+
+    fn queue(&mut self, snap: Arc<State>, tri: &[Win; 3], b: [i64; 4]) -> Pushed {
         self.pool.push(
             Job {
                 st: Some(snap),
