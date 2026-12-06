@@ -650,20 +650,16 @@ impl<'a> Sampler<'a> {
 /// A sampler's decoded levels held for a run of pixels, which every level a sample reads has.
 pub(crate) struct Lanes<'s, 'a> {
     s: &'s Sampler<'a>,
-    tex: [&'s [[u8; 4]]; 13],
+    slots: std::cell::Ref<'s, [Slot; 13]>,
 }
 
 impl Sampler<'_> {
     /// Run `f` with the decoded levels in hand; the caller has made them current (`refresh`).
     pub(crate) fn with_lanes<R>(&self, f: impl FnOnce(&Lanes<'_, '_>) -> R) -> R {
-        let slots = self.levels.borrow();
-        let mut tex: [&[[u8; 4]]; 13] = [&[]; 13];
-        for (t, s) in tex.iter_mut().zip(slots.iter()) {
-            if let Slot::Cached(l) = s {
-                *t = l.texels();
-            }
-        }
-        f(&Lanes { s: self, tex })
+        f(&Lanes {
+            s: self,
+            slots: self.levels.borrow(),
+        })
     }
 }
 
@@ -751,19 +747,51 @@ impl Lanes<'_, '_> {
             (256 - fx) * fy,
             fx * fy,
         ];
-        let t = [
-            self.fetch(k, x, y),
-            self.fetch(k, x + 1, y),
-            self.fetch(k, x, y + 1),
-            self.fetch(k, x + 1, y + 1),
-        ];
-        let mut sum = [0u32; 4];
+        let t = if s.wrap == [0, 0] {
+            // Repeat on both axes: a texel is the coordinate masked to the level's size.
+            let (w, h) = (s.size(0, k), s.size(1, k));
+            let (x0, x1, y0, y1) = (
+                x & (w - 1),
+                (x + 1) & (w - 1),
+                y & (h - 1),
+                (y + 1) & (h - 1),
+            );
+            let tex = self.texels(k);
+            [
+                tex[(y0 * w + x0) as usize],
+                tex[(y0 * w + x1) as usize],
+                tex[(y1 * w + x0) as usize],
+                tex[(y1 * w + x1) as usize],
+            ]
+        } else {
+            [
+                self.fetch(k, x, y),
+                self.fetch(k, x + 1, y),
+                self.fetch(k, x, y + 1),
+                self.fetch(k, x + 1, y + 1),
+            ]
+        };
+        // Two channels to a 64-bit word, 32 bits each, so a weighted sum of four texels is
+        // eight multiplies; no lane can carry into the next (65536 * 255 < 2^32).
+        let (mut rb, mut ga) = (0u64, 0u64);
         for (t, w) in t.iter().zip(wt) {
-            for (s, &c) in sum.iter_mut().zip(t) {
-                *s += w * u32::from(c);
-            }
+            let v = u64::from(u32::from_le_bytes(*t));
+            let w = u64::from(w);
+            rb += w * ((v & 0xff) | (v >> 16 & 0xff) << 32);
+            ga += w * ((v >> 8 & 0xff) | (v >> 24) << 32);
         }
-        sum.map(|s| ((s + 32768) >> 16) as u8)
+        let ch = |sum: u64, hi: bool| {
+            (((sum >> (32 * u32::from(hi))) as u32).wrapping_add(32768) >> 16) as u8
+        };
+        [ch(rb, false), ch(ga, false), ch(rb, true), ch(ga, true)]
+    }
+
+    #[inline(always)]
+    fn texels(&self, k: i64) -> &[[u8; 4]] {
+        match &self.slots[k as usize] {
+            Slot::Cached(l) => l.texels(),
+            _ => &[],
+        }
     }
 
     /// `Sampler::fetch` over the held copy.
@@ -777,7 +805,7 @@ impl Lanes<'_, '_> {
         };
         let (w, h) = (s.size(0, k), s.size(1, k));
         match (wrap(x, w, s.wrap[0]), wrap(y, h, s.wrap[1])) {
-            (Some(x), Some(y)) => self.tex[k as usize][(y * w + x) as usize],
+            (Some(x), Some(y)) => self.texels(k)[(y * w + x) as usize],
             _ => s.border,
         }
     }
