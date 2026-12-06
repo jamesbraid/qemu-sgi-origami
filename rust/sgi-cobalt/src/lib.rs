@@ -17,6 +17,7 @@ pub mod gpu;
 mod light;
 mod mem;
 mod pixel;
+pub mod prof;
 mod regs;
 mod rendering_engine;
 pub mod replay;

@@ -180,9 +180,11 @@ impl TexCache {
                 return Some(e.level.clone());
             }
         }
+        let _t = crate::prof::timer(crate::prof::C::TexNs);
         let mut raw = vec![0u8; (s.w * s.h * n) as usize];
         let known = self.entries.get_mut(&id).filter(|e| same(e));
         if let Some(e) = known {
+            crate::prof::bump(crate::prof::C::TexRecheck);
             // Same pages: read them again, and keep the decode if they hold the same bytes.
             if !read_rows(mem, s, n, &mut raw) {
                 return None;
@@ -195,6 +197,7 @@ impl TexCache {
         } else if !read_rows(mem, s, n, &mut raw) {
             return None;
         }
+        crate::prof::bump(crate::prof::C::TexMiss);
         let texels = decode(s, n, &raw)?;
         let size = raw.len() + texels.len() * 4;
         if size > BUDGET {

@@ -9,6 +9,7 @@ use crate::draw3d::{self, Attr, WIN};
 use crate::fifo::{Entry, Fifo};
 use crate::light;
 use crate::mem::{LogKind, Memory};
+use crate::prof;
 use crate::regs::*;
 use crate::rendering_engine::{depth_test, link_word, prim_mode};
 use crate::surface::{self, unit_offset, Desc, Surface};
@@ -626,6 +627,7 @@ impl Engine {
             }
             // The dump saves what the draws so far have set; it lies inside the register file.
             CTX_DUMP => {
+                prof::bump(prof::C::DrainDump);
                 if f.drain(mem) {
                     self.st.parked = 0;
                     self.st.dump = v;
@@ -653,6 +655,7 @@ impl Engine {
     pub fn read_synced<M: Memory>(&mut self, mem: &mut M, off: u64) -> u32 {
         match self.fifo.clone() {
             Some(f) if Self::render_owned(off) => {
+                prof::bump(prof::C::DrainRead);
                 f.drain(mem);
                 f.with_render(|r| r.read(off))
             }
@@ -810,11 +813,15 @@ impl Engine {
                 return;
             }
         }
+        prof::bump(prof::C::Tris);
+        let _t = prof::timer(prof::C::TriPushNs);
         if let Some(tiles) = self.tiles.as_mut() {
             // The pool reports no passing fragment, so a counted triangle is the caller's.
             if !self.st.counting() && matches!(tiles.push(&self.st, mem, t, notes), Pushed::Done) {
+                prof::bump(prof::C::TrisTiled);
                 return;
             }
+            prof::bump(prof::C::TrisSerial);
             self.tile_settle(mem);
         }
         let hit = draw3d::triangle(&self.st, mem, notes, t);
@@ -974,6 +981,14 @@ impl Engine {
                 return;
             }
             let words: Vec<u32> = data.chunks_exact(4).map(le32).collect();
+            prof::bump(prof::C::Nodes);
+            prof::add(prof::C::NodeUnits, units as u64);
+            if link & LINK_SYNC != 0 {
+                prof::bump(prof::C::SyncNodes);
+            }
+            if link & LINK_INTERRUPT != 0 {
+                prof::bump(prof::C::IntrNodes);
+            }
             if mem.tracing() {
                 let mut line = format!("N {:x} {link:x}", self.st.exec_pos);
                 for word in &words {
@@ -1001,8 +1016,11 @@ impl Engine {
                         },
                     );
                     // Finish and sync nodes wait for the draws before them to reach memory.
-                    if link & (LINK_INTERRUPT | LINK_SYNC) != 0 && !f.drain(mem) {
-                        return;
+                    if link & (LINK_INTERRUPT | LINK_SYNC) != 0 {
+                        prof::bump(prof::C::DrainNode);
+                        if !f.drain(mem) {
+                            return;
+                        }
                     }
                     let verdict = self.sync_verdict(link);
                     self.release(mem, base, verdict);
@@ -1099,6 +1117,7 @@ impl Engine {
     /// Wait for the pool, so what it drew is in guest memory and reported.
     pub(crate) fn tile_settle<M: Memory + ?Sized>(&mut self, mem: &mut M) {
         if let Some(t) = self.tiles.as_mut() {
+            let _t = prof::timer(prof::C::SettleNs);
             for (kind, msg) in t.settle() {
                 mem.log(kind, &msg);
             }
@@ -1107,6 +1126,7 @@ impl Engine {
 
     /// A register the pixels depend on changed.
     fn tile_dirty(&mut self) {
+        prof::bump(prof::C::StateDirty);
         if let Some(t) = self.tiles.as_mut() {
             t.invalidate();
         }
@@ -1133,6 +1153,7 @@ impl Engine {
             let p = &w[i..i + len];
             i += len;
             if a >= 0x600 {
+                prof::bump(prof::C::TableLoads);
                 self.table_load(mem, (h >> 16) & 0x3fff, p);
             } else {
                 self.packet(mem, a, inst, p);
@@ -1272,6 +1293,8 @@ impl Engine {
             addr::ORIGIN => s.origin = p.first().copied().unwrap_or(0),
             addr::CLIP_ID | addr::FLUSH => {}
             addr::CLEAR | addr::CLEAR_BANK2 => {
+                prof::bump(prof::C::Clears);
+                let _t = prof::timer(prof::C::ClearNs);
                 if self.gpu_sync(mem) {
                     self.tile_settle(mem);
                     draw::clear(&self.st, mem, p)
@@ -1370,6 +1393,8 @@ impl Engine {
                         return;
                     }
                     let mut notes = draw3d::Notes::new();
+                    prof::bump(prof::C::XferTris);
+                    let _t = prof::timer(prof::C::XferNs);
                     xfer::triangle(&self.st, mem, &mut notes, &[v0, v1, v2]);
                     self.xfer_notes(mem, notes);
                 }
@@ -1400,6 +1425,8 @@ impl Engine {
                 if self.st.nverts == 4 {
                     self.st.nverts = 0;
                     let q = self.st.verts;
+                    prof::bump(prof::C::Quads2d);
+                    let _t = prof::timer(prof::C::QuadNs);
                     let skipped = draw::quad(&self.st, mem, &q);
                     self.skipped(mem, skipped);
                     // Each further pair of a strip closes the next quad.
@@ -1427,6 +1454,8 @@ impl Engine {
                 return;
             }
             let mut notes = draw3d::Notes::new();
+            prof::bump(prof::C::XferLines);
+            let _t = prof::timer(prof::C::XferNs);
             xfer::line(&self.st, mem, &mut notes, a, b);
             return self.xfer_notes(mem, notes);
         }
@@ -1504,6 +1533,7 @@ impl Engine {
                 }
             }
             prim::POINT => {
+                prof::bump(prof::C::Points);
                 self.tile_settle(mem);
                 let s = &mut self.st;
                 let hit = draw3d::point(s, mem, &mut notes, &w);
@@ -1514,6 +1544,7 @@ impl Engine {
                     s.v3[0] = w;
                     s.n3 = 1;
                 } else {
+                    prof::bump(prof::C::Lines);
                     self.tile_settle(mem);
                     let s = &mut self.st;
                     let hit = draw3d::line(s, mem, &mut notes, &[s.v3[0], w]);
@@ -1561,8 +1592,19 @@ impl Engine {
         if mem.tracing() {
             self.trace_aperture(mem, id, offset, buf, write);
         }
+        let _t = prof::timer(prof::C::ApNs);
+        if id == 0 {
+            prof::bump(prof::C::ApPoolOps);
+        } else if write {
+            prof::bump(prof::C::ApWrite);
+            prof::add(prof::C::ApWriteBytes, buf.len() as u64);
+        } else {
+            prof::bump(prof::C::ApRead);
+            prof::add(prof::C::ApReadBytes, buf.len() as u64);
+        }
         // A buffer shows what the draws consumed so far; the pool's nodes are the walk's own.
         if let Some(f) = self.fifo.as_ref().filter(|_| id != 0) {
+            prof::bump(prof::C::DrainAperture);
             f.drain(mem);
         }
         let ok = self.aperture_access(mem, id, offset, buf, write);

@@ -452,6 +452,19 @@ static char *cobalt_get_gpu_phases(Object *obj, Error **errp)
 }
 
 /* Test-only counters: the render FIFO, the trapped stores and the tile maps. */
+static char *cobalt_get_prof_stats(Object *obj, Error **errp)
+{
+    uint64_t v[64];
+    size_t n = sgi_cobalt_prof_stats(v, ARRAY_SIZE(v));
+    GString *out = g_string_new("");
+
+    for (size_t i = 0; i < n && i < ARRAY_SIZE(v); i++) {
+        g_string_append_printf(out, "%s%s=%" PRIu64, i ? " " : "",
+                               sgi_cobalt_prof_name(i), v[i]);
+    }
+    return g_string_free(out, false);
+}
+
 static char *cobalt_get_window_stats(Object *obj, Error **errp)
 {
     SGICobaltEngineState *s = SGI_COBALT_ENGINE(obj);
@@ -589,6 +602,7 @@ static void cobalt_instance_init(Object *obj)
     object_property_add_str(obj, "x-gpu-phases", cobalt_get_gpu_phases, NULL);
     object_property_add_str(obj, "x-ram-window-stats", cobalt_get_window_stats,
                             NULL);
+    object_property_add_str(obj, "x-prof-stats", cobalt_get_prof_stats, NULL);
     object_property_add_str(obj, "x-gpu-adapter", cobalt_get_gpu_adapter,
                             NULL);
     object_property_add_str(obj, "x-gpu-display-check",
