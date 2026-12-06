@@ -1612,8 +1612,10 @@ anti-aliased lines, and it draws 2D points, lines, rectangles, copies and
 transfers. It draws a 5:5:5 pixel with dither. It refuses these and
 stops the machine:
 
-- fog except a factor of one, and any fog on an anti-aliased line, a 2D
-  command or a pixel transfer;
+- fog on a point, line or rectangle except a factor of one, fog on a
+  triangle with coverage or the anti-aliased bit, any fog on an
+  anti-aliased line, a 2D command or a pixel transfer, and fog on a
+  colour-index draw;
 - stencil operation codes 6 to 15 and a stencil comparison with bit 15 set;
 - depth or stencil on a 2D command;
 - ``ClipMode`` bit 11 unless it is a plane bit over an empty screen mask 0,
@@ -1755,28 +1757,69 @@ section order.
 Fog
 ^^^
 
-``DrawMode`` bit 14 enables fog, and the fog colour and the start and two
-slopes of the factor are registers at ``+0x170``, ``+0x178``, ``+0x180``
-and ``+0x188`` (:src:`sgi-crime-1.5-spec PDF p. 169, 205-206`),
+``DrawMode`` bit 14 enables fog. The fog colour is the register at ``+0x170``
+(:src:`sgi-crime-1.5-spec PDF p. 168`) and the start and two slopes of the
+factor are at ``+0x178``, ``+0x180`` and ``+0x188`` (PDF p. 169),
 *established*. The stage mixes red, green and blue with the fog colour as
 ``f * (C - fog) + fog`` and leaves alpha alone, after texturing and before
-antialiasing, the alpha test and blending, with the factor ``f`` an 8-bit
-value stepped from the start and slopes, *established*. The register map
-words those registers as 9.12 fixed point and the section's table as 1.20;
-the IRIX driver writes 9.12 (*software expectation*). The IRIX 6.5.30
-OpenGL library sets bit 14 for GL_FOG on every RGB visual and writes a
+coverage, the alpha test and blending (PDF p. 205-208, *established*). The
+register map words the start and slopes as 9.12 fixed point and the section's
+table as 1.20; the IRIX driver writes 9.12 (*software expectation*). The IRIX
+6.5.30 OpenGL library sets bit 14 for GL_FOG on every RGB visual and writes a
 start of ``0xff000`` with both slopes zero for a fogged line it pre-colours
-itself (*software expectation*). A factor of 255 stands for one, so that
-line is unchanged, *inferred*: the specification's rule for that step
-breaks off mid-sentence. The rounding of the product is *unknown*.
+itself (*software expectation*); that start is a factor of 255, which the
+rule below makes one, so the line is unchanged.
 
-The model admits bit 14 on a GL point, line, rectangle or triangle only
-when the start is ``0xff000`` and both slopes are zero, and draws the
-command as if the bit were clear, an *approximation*. A factor of exactly
-one cannot differ from no fog, but if the chip's 255 means 255 over 256
-instead, some colours would change in the low bit.
-Any other start or slope, an anti-aliased line, a 2D command and a pixel
-transfer with the bit set stop the machine. The fog colour is not read.
+The model draws fog on a GL triangle in each buffer it draws (32-bit RGB and
+RGBA, and the 16-bit forms), with the stage in the position above:
+
+- The factor is ``Fs + m * dfdx + n * dfdy`` in window steps from the
+  triangle's anchor, screen-linear and not divided by w, so the engine does
+  no perspective correction of fog (PDF p. 198-200, 205-206, *established*).
+  The start belongs to the same sample as the colour start. The
+  specification does not say which sample that is, so the model's choice,
+  the colour's anchor, is *inferred* from "iterated like colour".
+- Per fragment the 12 fraction bits are dropped, the integer is clamped to
+  0 to 255 and a result above 128 is incremented, giving a 1.8 factor from 0
+  to 256 (PDF p. 206, *established*). A negative value gives 0 whether the
+  fraction is floored or truncated. A factor of 256 returns the fragment and
+  0 the fog colour exactly (PDF p. 205, equation 11, *established*).
+- The fog colour is red in 31:24, green 23:16 and blue 15:8, and bits 7:0
+  play no part. The specification gives no field layout (the ``Fog.color``
+  row, PDF p. 168); the IRIX 6.5.30 driver writes this one (*software
+  expectation*).
+- The sum of start and slopes wraps at 21 bits as the colour steppers do,
+  *approximation*: how the chip's stepper behaves out of range is *unknown*,
+  and the driver's values, 0 to 255 at the vertices, never reach it.
+- The product ``f * (Cr - Fc)`` is floored: the channel is
+  ``(Fc * 256 + f * (Cr - Fc)) >> 8``. The chip's rounding of that product is
+  *unknown* and every plausible rounding is within one unit of this one, so
+  the model's is an *approximation*. The limitation is that a channel may
+  differ from the chip's by one for a factor strictly between 0 and 256. A
+  capture of a fogged triangle read back from a real O2 would settle it, with
+  flat colour ``0xffffff80``, ``DrawMode`` ``0x00404078`` (bit 14 set, blend,
+  dither and alpha test off), ``BufMode`` ``0x228``, ``Fog.color`` 0, ``Fs``
+  ``0x00080000`` and both slopes 0. That is a factor of 128, and a channel
+  reads 127 floored or 128 rounded to nearest. A second capture with ``Fs``
+  ``0x00081000``, a factor of 129 that the increment makes 130, checks the
+  increment too.
+- Alpha is not changed by fog, so the alpha test and blend see the
+  fragment's own alpha (PDF p. 205-208, *established*).
+- The stage runs after the texture and before blend, the alpha test and
+  depth. Coverage is not a triangle state here.
+
+Fog on a point, line or rectangle is limited to a factor of one:
+the model draws the command as if the bit were clear when the start is
+``0xff000`` and both slopes are zero, an *approximation*, which a triangle
+gets as the factor of 256 above, exactly. Any other value on those
+primitives, on a span or bitmap, on a pixel transfer, a 2D command, on a
+colour-index fragment, and on a triangle with coverage (bit 13) or the
+anti-aliased bit, stops the machine. What the chip does there is *unknown*:
+the specification names no primitive that withholds fog, but nothing shows
+the stage's inputs for them, and the IRIX library pre-blends untextured
+triangles and lines itself and clears the bit. The reverse-engineering
+record is :src:`crime devices/re/pixel-arithmetic.md`, at commit
+``102ffd2b9ea2``.
 
 Stencil, blend and the other states
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^

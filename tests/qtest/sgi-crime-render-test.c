@@ -8922,8 +8922,8 @@ static void test_triangle_admission(void)
     for (unsigned bit = 0; bit < 32; bit++) {
         Shape c = triangle_prepare(s, 0, 0, 0);
 
-        /* Bit 11, the alpha test, is a triangle state in an RGBA buffer. */
-        if ((1U << bit) & 0x5b1fffU) {
+        /* Bits 11 and 14, alpha test and fog, are triangle states. */
+        if ((1U << bit) & 0x5b5fffU) {
             continue;
         }
         triangle_vertices(s, triangle_integer, NULL, true);
@@ -9782,8 +9782,8 @@ static void test_evidence_parameters_across_mte(void)
 }
 
 /*
- * Retained fog and texture words remain writable. Active triangle fog is
- * unsupported. Line AA control is inactive for triangles, and a line-only
+ * Retained fog and texture words remain writable. Triangle fog with coverage
+ * is unsupported. Line AA control is inactive for triangles, and a line-only
  * START must not turn a triangle into a line.
  */
 static void test_evidence_unsupported_stages(void)
@@ -9811,7 +9811,7 @@ static void test_evidence_unsupported_stages(void)
     }
     qtest_writel(s, DE + 0x1b0, 3);
     qtest_writel(s, DE + 0x1b8, UINT32_MAX);
-    qtest_writel(s, DE + 0x18, TRIANGLE_DRAW | (1U << 14));
+    qtest_writel(s, DE + 0x18, TRIANGLE_DRAW | (1U << 14) | (1U << 13));
     g_assert_cmpint(memtx_writel(s, DE + 0x8d0, TRIANGLE_COLOR), !=, MEMTX_OK);
     triangle_pixels(s, &c, triangle_empty, 0, 3, UINT32_MAX);
     g_assert_cmpint(memtx_writeq(s, DE + 0x990, 0x12345678abcd0100ULL),
@@ -11605,8 +11605,8 @@ static void test_pipeline_inactive_line_control(gconstpointer selection)
 
 static void test_pipeline_line_control_refusals(void)
 {
-    /* The alpha test, bit 11, is a triangle state in an RGBA buffer. */
-    const unsigned unsupported[] = { 0x2000, 0x4000, 0x8000 };
+    /* The alpha test and fog, bits 11 and 14, are triangle states. */
+    const unsigned unsupported[] = { 0x2000, 0x8000 };
     g_autofree char *dir =
         g_dir_make_tmp("crime-line-control-fail-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
@@ -14479,6 +14479,76 @@ static void alpha_flat_draw(QTestState *s, unsigned mode, uint32_t color,
     }
     g_assert_cmpint(memtx_writel(s, DE + 0x8d0, color), ==, MEMTX_OK);
     shape_memory(s, &c, expected);
+}
+
+/* The fog stage on one pixel: the 9.12 factor, as the driver steps it. */
+static uint32_t fog_reference(uint32_t color, uint32_t fog, int32_t value)
+{
+    int32_t f = value >> 12;
+    uint32_t out = color & 255;
+
+    f = f < 0 ? 0 : f > 255 ? 255 : f;
+    f += f > 128;
+    for (unsigned shift = 24; shift >= 8; shift -= 8) {
+        int32_t fc = (fog >> shift) & 255, c = (color >> shift) & 255;
+
+        out |= (uint32_t)((fc * 256 + f * (c - fc)) >> 8) << shift;
+    }
+    return out;
+}
+
+static void test_triangle_fog(void)
+{
+    static const struct {
+        uint32_t fog;
+        int32_t start, dx, dy;
+    } cases[] = {
+        { 0xa0c0e0ff, 0, 0, 0 },
+        { 0xa0c0e0ff, 128 << 12, 0, 0 },
+        { 0xa0c0e0ff, 129 << 12, 0, 0 },
+        { 0x10203040, 255 << 12, 1, 0 },
+        { 0xffffff00, 100 << 12, -3 * 4096, 20 * 4096 },
+        { 0x00ff8000, -5 * 4096, 4 * 4096, 4096 },
+        { 0x00ff8000, 255 << 12, 0, -64 * 4096 },
+    };
+    static const unsigned extras[] = { 0, 0x800, 0x400 };
+    QTestState *s = start_indexed_state();
+
+    for (unsigned n = 0; n < ARRAY_SIZE(cases); n++) {
+        for (unsigned e = 0; e < ARRAY_SIZE(extras); e++) {
+            Shape c = triangle_prepare(s, 0, 0, 0);
+            unsigned draw = TRIANGLE_DRAW | 0x4000 | extras[e];
+            uint32_t color = 0x42719b80, expected[64];
+
+            c.old = 0x5a3c9696;
+            shape_memory(s, &c, NULL);
+            triangle_vertices(s, triangle_integer, NULL, true);
+            qtest_writel(s, DE + 0x18, draw);
+            qtest_writel(s, DE + 0x198, 0x280);
+            qtest_writel(s, DE + 0x1a8, 0x45);
+            qtest_writel(s, DE + 0x170, cases[n].fog);
+            qtest_writel(s, DE + 0x178, cases[n].start);
+            qtest_writel(s, DE + 0x180, cases[n].dx);
+            qtest_writel(s, DE + 0x188, cases[n].dy);
+            for (unsigned y = 0; y < 8; y++) {
+                for (unsigned x = 0; x < 8; x++) {
+                    int32_t value = cases[n].start +
+                        cases[n].dx * ((int)x - 1) +
+                        cases[n].dy * ((int)y - 1);
+
+                    expected[8 * y + x] = c.old;
+                    if (triangle_ten[y] & (1U << x)) {
+                        expected[8 * y + x] = pipeline_reference(0x228,
+                            fog_reference(color, cases[n].fog, value),
+                            c.old, 0, 0x45, draw, 3, UINT32_MAX, x, y);
+                    }
+                }
+            }
+            g_assert_cmpint(memtx_writel(s, DE + 0x8d0, color), ==, MEMTX_OK);
+            shape_memory(s, &c, expected);
+        }
+    }
+    qtest_quit(s);
 }
 
 static void test_texture_alpha_split(void)
@@ -23658,6 +23728,7 @@ int main(int argc, char **argv)
              test_triangle_pipeline);
     add_case("sgi/crime/render/triangles/alpha-states",
              test_alpha_triangle_states);
+    add_case("sgi/crime/render/triangles/fog", test_triangle_fog);
     add_case("sgi/crime/render/triangles/admission",
              test_triangle_admission);
     add_case("sgi/crime/render/triangles/transactions",

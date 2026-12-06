@@ -241,6 +241,16 @@ static bool flat_alpha_triangle(const uint64_t *r)
            !(draw & (0x8000 | 5));
 }
 
+/* Fog on a triangle with a factor other than one, no anti-aliased bit. */
+static bool fog_triangle(const uint64_t *r)
+{
+    uint32_t draw = r[0x18 / 4];
+    bool identity = r[0x178 / 4] == 0xff000 && !r[0x180 / 4] && !r[0x188 / 4];
+
+    return (r[0x60 / 4] >> 24) == 2 && (draw & 0x4000) && !(draw & 0x1000) &&
+           !identity;
+}
+
 /*
  * A command the live engine draws and the frozen one refuses, in a state the
  * live rules admit: computed from the state words, not the reason alone.
@@ -260,7 +270,8 @@ static bool live_admits_old_refusal(Pair *p, const CrimeEngine *before,
     if (!strcmp(why, "unsupported primitive state") ||
         !strcmp(why, "unsupported alpha primitive")) {
         return ((r[0x60 / 4] >> 24) == 2 && (draw & 0x800) && rgba &&
-                (draw & (0x8000 | 5))) || flat_alpha_triangle(r);
+                (draw & (0x8000 | 5))) || flat_alpha_triangle(r) ||
+               fog_triangle(r);
     }
     if (!strcmp(why, "invalid texture sample")) {
         return (draw & 0x8000) && texture_beyond_old_rules(r);

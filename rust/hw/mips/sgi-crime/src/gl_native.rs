@@ -49,7 +49,9 @@ const DRAW_FOG: u32 = 1 << 14;
 /// Fog start, and the two slopes, as the fog stage reads them.
 const FOG_START: usize = 0x178 / 4;
 const FOG_SLOPES: [usize; 2] = [0x180 / 4, 0x188 / 4];
-/// The start value for a fog factor of one, the only fog the model admits.
+/// The fog colour, red in 31:24, green 23:16, blue 15:8.
+const FOG_COLOR: usize = 0x170 / 4;
+/// The start value for a fog factor of one, which every primitive may carry.
 const FOG_IDENTITY: u64 = 0xff000;
 /// The clip mode bits a native command may set.
 const CLIP_BITS: u32 = 0x7ff;
@@ -391,25 +393,56 @@ impl Shape {
     }
 }
 
+/// A 21-bit stepper: start plus x and y slopes times the distance from the
+/// anchor. Only the low 21 bits of the sum survive the wrap, so the words need
+/// no sign extension.
+fn step(p: &[u64; WORDS], (start, dx, dy): (usize, usize, usize), (m, n): (i32, i32)) -> i64 {
+    let word = |w: usize| i64::from(p[w] as u32);
+    let value = word(start) + word(dx) * i64::from(m) + word(dy) * i64::from(n);
+
+    (value << 43) >> 43
+}
+
 /// The colour of sample `(x, y)` of a smooth triangle: four 21-bit accumulators
 /// (start plus x and y slopes), floored to eight bits and clamped.
 fn shade(p: &[u64; WORDS], (ax, ay): (i32, i32), (x, y): (i32, i32)) -> u32 {
     const START: usize = 0xe0 / 4;
     const DX: [usize; 4] = [0xf0 / 4, 0xf4 / 4, 0x100 / 4, 0x104 / 4];
     const DY: [usize; 4] = [0xf8 / 4, 0xfc / 4, 0x108 / 4, 0x10c / 4];
-    // Only the low 21 bits of the sum survive the wrap, so the words need no
-    // sign extension.
-    let word = |w: usize| i64::from(p[w] as u32);
     let mut color = 0;
 
     for k in 0..4 {
-        let value =
-            word(START + k) + word(DX[k]) * i64::from(x - ax) + word(DY[k]) * i64::from(y - ay);
-        let wrapped = (value << 43) >> 43;
+        let value = step(p, (START + k, DX[k], DY[k]), (x - ax, y - ay));
 
-        color |= (wrapped.div_euclid(4096).clamp(0, 255) as u32) << (24 - 8 * k);
+        color |= (value.div_euclid(4096).clamp(0, 255) as u32) << (24 - 8 * k);
     }
     color
+}
+
+/// The fog factor, 0 to 256 over 256, at distance `at` from the anchor: the
+/// stepper's fraction dropped, clamped to 0..255, and one added above 128.
+fn fog_factor(p: &[u64; WORDS], at: (i32, i32)) -> i64 {
+    let f = step(p, (FOG_START, FOG_SLOPES[0], FOG_SLOPES[1]), at)
+        .div_euclid(4096)
+        .clamp(0, 255);
+
+    f + i64::from(f > 128)
+}
+
+/// `color` mixed towards `fog` by `f` over 256, red, green and blue only:
+/// `Fc + f * (Cr - Fc)` with the product floored.
+fn fog_mix(color: u32, fog: u32, f: i64) -> u32 {
+    let mut out = color & 255;
+
+    for shift in [24, 16, 8] {
+        let (c, fc) = (
+            i64::from(color >> shift & 255),
+            i64::from(fog >> shift & 255),
+        );
+
+        out |= ((((fc << 8) + f * (c - fc)) >> 8) as u32) << shift;
+    }
+    out
 }
 
 /// Reads one texel for the sampler: `opaque` is the owner's port, bound for
@@ -522,6 +555,8 @@ struct Admitted {
     depth: Depth,
     alpha: bool,
     alpha_pass: bool,
+    /// The fog colour, when the triangle's fog is not the identity.
+    fog: Option<u32>,
     texture: Option<Box<Texture>>,
 }
 
@@ -566,7 +601,9 @@ fn admit<P: RamPort>(
     let (allowed, shape) = match opcode {
         OP_RECT => (DRAW_RECT, rectangle(p, span)),
         OP_TRIANGLE => (
-            DRAW_TRIANGLE | if rgba || active { DRAW_ALPHA_TEST } else { 0 },
+            DRAW_TRIANGLE
+                | if rgba || active { DRAW_ALPHA_TEST } else { 0 }
+                | if draw & DRAW_AA == 0 { DRAW_FOG } else { 0 },
             triangle(p),
         ),
         OP_LINE => (
@@ -680,6 +717,7 @@ fn admit<P: RamPort>(
         depth,
         alpha,
         alpha_pass: !alpha || alpha_pass(p[FG_COLOR] as u32, p[ALPHATEST] as u32),
+        fog: (draw & DRAW_FOG != 0).then_some(p[FOG_COLOR] as u32),
         texture,
     })
 }
@@ -737,6 +775,12 @@ fn plan_fragment<M: Mapper>(
             if !texture.sample(x, y, &mut color) {
                 return Err(Refused::Dump(BAD_TEXTURE_SAMPLE));
             }
+        }
+        // Fog follows the texture and leaves alpha alone, so the test sees its own.
+        if let Some(fog) = a.fog {
+            let (ax, ay) = a.shape.anchor;
+
+            color = fog_mix(color, fog, fog_factor(p, (x - ax, y - ay)));
         }
         // A triangle's alpha test sees its own, textured colour.
         alpha_ok = !a.alpha || alpha_pass(color, p[ALPHATEST] as u32);
@@ -2714,7 +2758,7 @@ mod tests {
             (&[(VERTEX_GL, 0x0090_0000)], StopDump(UNSUPPORTED_PRIMITIVE)),
             (&[(BUFMODE_DST, 0x20)], StopDump(UNSUPPORTED_PRIMITIVE)),
             (
-                &[(DRAWMODE, DRAW | 1 << 14)],
+                &[(DRAWMODE, DRAW | 1 << 14 | 1 << 13)],
                 StopDump(UNSUPPORTED_PRIMITIVE),
             ),
             (
@@ -2742,6 +2786,228 @@ mod tests {
         assert_eq!(rig.calls(), (0, 0, 0));
     }
 
+    /// A flat triangle of `color` fogged with `fog`, its factor stepping from
+    /// `start` by `dx` a column and `dy` a row from the anchor (1, 1).
+    fn fogged(color: u32, fog: u32, (start, dx, dy): (u64, u64, u64)) -> Rig {
+        let mut rig = triangle_rig(SMALL);
+
+        rig.set(&[
+            (DRAWMODE, DRAW | u64::from(DRAW_FOG)),
+            (FG_COLOR, u64::from(color)),
+            (FOG_COLOR, u64::from(fog)),
+            (FOG_START, start),
+            (FOG_SLOPES[0], dx),
+            (FOG_SLOPES[1], dy),
+        ]);
+        rig
+    }
+
+    fn at_factor(words: (u64, u64, u64), at: (i32, i32)) -> i64 {
+        let mut p = [0u64; WORDS];
+
+        (p[FOG_START], p[FOG_SLOPES[0]], p[FOG_SLOPES[1]]) = words;
+        fog_factor(&p, at)
+    }
+
+    #[test]
+    fn the_fog_factor_drops_the_fraction_clamps_and_adds_one_above_128() {
+        let f = |value: u64| at_factor((value, 0, 0), (0, 0));
+
+        assert_eq!([f(0), f(0xfff), f(1 << 12), f(127 << 12)], [0, 0, 1, 127]);
+        assert_eq!([f(128 << 12), f(0x80_fff), f(129 << 12)], [128, 128, 130]);
+        assert_eq!([f(254 << 12), f(255 << 12), f(0x0f_ffff)], [255, 256, 256]);
+        // Negative values, in two's complement, give zero.
+        assert_eq!([f(0x1f_ffff), f(0x1f_b000), f(0x10_0000)], [0, 0, 0]);
+        // Slopes step from the anchor, forward and back, in both axes.
+        let slopes = |dx: u64, dy: u64, at| at_factor((128 << 12, dx, dy), at);
+
+        assert_eq!(slopes(1 << 12, 0, (2, 7)), 131);
+        assert_eq!(slopes(0x1f_f000, 0, (2, 7)), 126);
+        assert_eq!(slopes(0, 0x1f_f000, (7, 2)), 126);
+        assert_eq!(slopes(0, 4 << 12, (0, 2)), 137);
+        // The sum wraps at 21 bits like the colour steppers do.
+        assert_eq!(slopes(0x08_0000, 0, (2, 0)), 0);
+    }
+
+    #[test]
+    fn fog_mixes_red_green_and_blue_towards_the_fog_colour_and_floors() {
+        let mix = |c: u32, fog: u32, f| fog_mix(c, fog, f);
+
+        // 0 gives the fog colour and 256 the fragment, whatever the colours.
+        assert_eq!(mix(0x1122_3344, 0xaabb_cc99, 0), 0xaabb_cc44);
+        assert_eq!(mix(0x1122_3344, 0xaabb_cc99, 256), 0x1122_3344);
+        // Half-way floors: 127.5 gives 127, 191.25 gives 191, 63.75 gives 63.
+        assert_eq!(mix(0x00_00_00_80, 0xff_ff_ff_00, 128), 0x7f_7f_7f_80);
+        assert_eq!(mix(0xff_ff_ff_80, 0x00_00_00_00, 128), 0x7f_7f_7f_80);
+        assert_eq!(mix(0x00_00_00_00, 0xff_ff_ff_00, 64), 0xbf_bf_bf_00);
+        // Each channel uses its own fog byte.
+        assert_eq!(mix(0x00_00_00_ff, 0x10_20_30_00, 0), 0x10_20_30_ff);
+    }
+
+    #[test]
+    fn a_fogged_flat_triangle_mixes_each_pixel_by_its_own_factor() {
+        // Start 100, minus 3 a column, plus 20 a row: factors cross 128 and 0.
+        let words = (100 << 12, 0x1f_d000, 20 << 12);
+        let mut rig = fogged(0xff80_20ff, 0x1030_c0aa, words);
+
+        rig.ok();
+        for (x, y) in rig.stored() {
+            let value = 100 - 3 * (x as i64 - 1) + 20 * (y as i64 - 1);
+            let f = value.clamp(0, 255);
+            let f = if f > 128 { f + 1 } else { f };
+            let mix = |c: i64, fc: i64| (fc + (f * (c - fc)).div_euclid(256)) as u32;
+            let expected =
+                mix(0xff, 0x10) << 24 | mix(0x80, 0x30) << 16 | mix(0x20, 0xc0) << 8 | 0xff;
+
+            assert_eq!(rig.pixel(x, y), expected, "{x},{y} f {f}");
+        }
+        assert_eq!(rig.stored().len(), 10);
+    }
+
+    #[test]
+    fn fog_leaves_alpha_alone_for_the_alpha_test_and_the_pixel() {
+        // The fog colour's low byte is set and the colour's alpha is 0x80.
+        for (func, drawn) in [(2, 10), (4, 0)] {
+            let mut rig = fogged(0x1234_5680, 0xffff_ffff, (0, 0, 0));
+
+            rig.set(&[
+                (DRAWMODE, DRAW | u64::from(DRAW_FOG) | 1 << 11),
+                (ALPHATEST, func << 8 | 0x80),
+            ]);
+            rig.ok();
+            assert_eq!(rig.stored().len(), drawn);
+            if drawn != 0 {
+                assert_eq!(rig.pixel(2, 2), 0xffff_ff80);
+            }
+        }
+    }
+
+    #[test]
+    fn fog_follows_the_texture_and_comes_before_blend_and_depth() {
+        let blend = 1 << 10;
+        // A textured fogged scene, and the flat scene of the colour it must become.
+        let scene = |rig: &mut Rig, bits: u64| {
+            rig.render[128] = (0x8000 | Z_FRAME as u64) << 48;
+            rig.set(&[
+                (DRAWMODE, rig.p[DRAWMODE] | blend | bits),
+                (BLEND_FUNC, 0x45),
+                (CONTROL, 7 << 25),
+                (PLANE_START, 10 * 4096),
+                (BUFMODE_DST, 0x227),
+            ]);
+            rig.ok();
+        };
+
+        for bits in [0, 4 | 2] {
+            let mut texture = textured(0x2371_b9d5);
+            let mut flat = triangle_rig(SMALL);
+
+            texture.set(&[
+                (DRAWMODE, DRAW | 1 << 15 | u64::from(DRAW_FOG)),
+                (FOG_COLOR, 0xc0a0_8000),
+                (FOG_START, 0),
+            ]);
+            // Fog 0 shows only the fog colour, with the texel's alpha 0xd5.
+            flat.set(&[(DRAWMODE, DRAW), (FG_COLOR, 0xc0a0_80d5)]);
+            scene(&mut texture, bits);
+            scene(&mut flat, bits);
+            // Apart from the texel itself, the memory is the same.
+            texture.board.ram[0xa_fc00..0xa_fc04]
+                .copy_from_slice(&flat.board.ram[0xa_fc00..0xa_fc04]);
+            assert!(texture.board.ram == flat.board.ram, "{bits}");
+            assert!(!texture.stored().is_empty());
+        }
+    }
+
+    #[test]
+    fn fog_draws_in_every_buffer_the_renderer_draws() {
+        for buffer in [0x228, 0x218, 0x226, 0x227, 0x124] {
+            let mut fog = fogged(0x1234_5680, 0x6040_2000, (0, 0, 0));
+            let mut flat = triangle_rig(SMALL);
+
+            // Factor 0 is the fog colour, whatever the pixel format does to it.
+            flat.set(&[(DRAWMODE, DRAW), (FG_COLOR, 0x6040_2080)]);
+            for rig in [&mut fog, &mut flat] {
+                rig.set(&[(BUFMODE_DST, buffer)]);
+                rig.ok();
+            }
+            assert!(fog.board.ram == flat.board.ram, "{buffer:#x}");
+            assert!(fog.board.ram != triangle_rig(SMALL).board.ram);
+        }
+    }
+
+    #[test]
+    fn fog_with_a_factor_of_256_is_the_texture_exactly() {
+        let mut fogged = textured(0x2371_b9d5);
+        let plain = {
+            let mut rig = textured(0x2371_b9d5);
+
+            rig.ok();
+            rig
+        };
+
+        // The identity start, nudged by a slope so the admission strip is out.
+        fogged.set(&[
+            (DRAWMODE, DRAW | 1 << 15 | u64::from(DRAW_FOG)),
+            (FOG_COLOR, 0xffff_ffff),
+            (FOG_START, FOG_IDENTITY),
+            (FOG_SLOPES[0], 1),
+        ]);
+        fogged.ok();
+        assert!(fogged.board.ram == plain.board.ram);
+    }
+
+    #[test]
+    fn fog_is_still_refused_off_triangles_and_with_coverage_or_an_index_buffer() {
+        let fog = [(FOG_START, 0x80_000), (FOG_COLOR, 0xffff_ffff)];
+        let bit = u64::from(DRAW_FOG);
+        let cases: [(&[(usize, u64)], Outcome); 5] = [
+            // Coverage and the anti-aliased bit compose with fog in ways nothing shows.
+            (
+                &[(DRAWMODE, DRAW | bit | 1 << 13)],
+                StopDump(UNSUPPORTED_PRIMITIVE),
+            ),
+            (
+                &[(DRAWMODE, DRAW | bit | 1 << 12)],
+                StopDump(UNSUPPORTED_PRIMITIVE),
+            ),
+            // A colour-index buffer.
+            (&[(BUFMODE_DST, 0x104)], StopDump(UNSUPPORTED_PRIMITIVE)),
+            // Fog and the alpha test with an unsupported function.
+            (
+                &[(DRAWMODE, DRAW | bit | 1 << 11), (ALPHATEST, 9 << 8)],
+                Stop(BAD_ALPHA_FUNCTION),
+            ),
+            // Fog with a non-RGBA alpha test.
+            (
+                &[
+                    (DRAWMODE, DRAW | bit | 1 << 11),
+                    (BUFMODE_DST, 0x124),
+                    (ALPHATEST, 7 << 8),
+                ],
+                StopDump(UNSUPPORTED_PRIMITIVE),
+            ),
+        ];
+
+        for (words, expected) in cases {
+            let mut rig = triangle_rig(SMALL);
+
+            rig.set(&[(DRAWMODE, DRAW | bit)]);
+            rig.set(&fog);
+            rig.set(words);
+            rig.refused_with(expected);
+        }
+        // A line, a point and a rectangle keep refusing any other fog.
+        let mut line = Rig::new();
+
+        line.set(&[(PRIMITIVE, 1 << 24)]);
+        for mut rig in [line, Rig::point(64, 64), Rig::new()] {
+            rig.set(&[(DRAWMODE, DRAW | bit)]);
+            rig.set(&fog);
+            rig.refused_with(StopDump(UNSUPPORTED_PRIMITIVE));
+        }
+    }
+
     fn next(rng: &mut u64) -> u64 {
         *rng = rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let z = (*rng ^ (*rng >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -2750,7 +3016,7 @@ mod tests {
     }
 
     /// A random triangle on a 2 by 2 tile screen over random RAM, its shading, texture, alpha
-    /// test, depth test, logic op and tile mapping chosen by chance.
+    /// test, fog, depth test, logic op and tile mapping chosen by chance.
     fn random_scene(seed: u64) -> Rig {
         let rng = &mut { seed };
         let mut rig = textured(0x2371_b9d5);
@@ -2806,6 +3072,19 @@ mod tests {
             rig.set(&[
                 (ALPHATEST, ((next(rng) % 8) << 8) | (next(rng) % 256)),
                 (FG_COLOR, next(rng) & 0xffff_ffff),
+            ]);
+        }
+        // Fog from a random start with slopes of up to 4 a pixel either way.
+        if next(rng) % 3 == 0 {
+            let mut slope = || (next(rng) % (1 << 15)).wrapping_sub(1 << 14) & 0xffff_ffff;
+            let (dx, dy) = (slope(), slope());
+
+            rig.p[DRAWMODE] |= u64::from(DRAW_FOG);
+            rig.set(&[
+                (FOG_COLOR, next(rng) & 0xffff_ffff),
+                (FOG_START, next(rng) & 0x1f_ffff),
+                (FOG_SLOPES[0], dx),
+                (FOG_SLOPES[1], dy),
             ]);
         }
         rig
