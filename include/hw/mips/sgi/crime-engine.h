@@ -149,6 +149,11 @@ void crime_engine_drain(CrimeEngine *s, const CrimeEngineHost *host,
 /* True if the access touches a TLB bank (frame, texture, clip, linear). */
 bool crime_engine_tlb_access(hwaddr offset, unsigned size);
 bool crime_engine_register(unsigned offset, unsigned *size);
+/*
+ * Rust (fork_join.rs): false if a render worker variable in the environment
+ * is out of range; *name, *low and *high then say which and what it may be.
+ */
+bool sgi_crime_wide_check(const char **name, uint64_t *low, uint64_t *high);
 bool crime_engine_line_coverage(const CrimeEngine *s, int x, int y,
                                 uint64_t *bits);
 

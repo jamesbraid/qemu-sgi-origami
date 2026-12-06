@@ -4,6 +4,7 @@
 
 pub mod color;
 pub mod color_transfer;
+pub mod fork_join;
 pub mod gbe;
 pub mod gl_aa_line;
 pub mod gl_depth;
