@@ -673,10 +673,10 @@ fn a_finish_marker_completes_when_the_jobs_before_it_retire() {
     assert_eq!(r.p.front.read(EXEC) >> 12, c);
 }
 
-/// A sync node does not stop the walk; a plain node after it is handed back ahead of it, and the sync
-/// node waits for the jobs before it.
+/// A sync node does not stop the walk and waits for the jobs before it. Nodes hand back in stream
+/// order: a plain node before it does not wait, one after it waits for it.
 #[test]
-fn a_sync_marker_waits_for_the_jobs_before_it_and_a_plain_node_does_not_wait_for_it() {
+fn a_sync_marker_waits_for_the_jobs_before_it_and_a_plain_node_after_it_waits_for_it() {
     let (mut r, tile) = pooled(2);
     let a = r.node(&fill(1, 1, 1), 0);
     let s = r.node(&fill(2, 5, 5), LINK_SYNC);
@@ -684,8 +684,9 @@ fn a_sync_marker_waits_for_the_jobs_before_it_and_a_plain_node_does_not_wait_for
     tile.gate.store(true, Relaxed);
     r.start(a);
     walked_to(&r, p + 128);
+    assert!(!r.owned(a), "a plain node waited with no marker ahead of it");
     assert!(r.owned(s), "a sync node handed back with its draws pending");
-    assert!(!r.owned(p), "a plain node waited for a marker");
+    assert!(r.owned(p), "a plain node handed back ahead of the sync node before it");
     assert_eq!(r.get(1, 1), 0);
     tile.gate.store(false, Relaxed);
     r.settle();
