@@ -391,7 +391,7 @@ impl Front {
     /// Publish after a step: the tables and status first, then the cause bits the step set, so a
     /// guest that takes the interrupt reads the new status. The step's completions were stored
     /// before this.
-    fn publish(&self, e: &Engine, before: u32, last: &mut Published) -> bool {
+    fn publish(&self, e: &mut Engine, last: &mut Published) -> bool {
         if e.table_gen() != last.tables {
             last.tables = e.table_gen();
             let t = (TLB_BASE / 4) as usize;
@@ -411,7 +411,7 @@ impl Front {
             last.status = st;
             self.status.publish(&st);
         }
-        let set = e.st.cause & !before;
+        let set = e.take_raised();
         if set != 0 {
             self.cause.fetch_or(set, AcqRel);
             self.sync_level();
@@ -489,7 +489,6 @@ impl Front {
         let mut moved = false;
         while !self.exit.load(Acquire) {
             let target = self.pushed.load(Acquire);
-            let before = eng.st.cause;
             let mut did = false;
             let t = eng.has_gpu().then(Instant::now);
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -511,7 +510,7 @@ impl Front {
                 self.fail(&why);
             }
             if !self.faulted.load(Acquire) {
-                moved |= self.publish(&eng, before, &mut last);
+                moved |= self.publish(&mut eng, &mut last);
             }
             if did {
                 continue;

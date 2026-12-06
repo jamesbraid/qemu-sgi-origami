@@ -570,6 +570,8 @@ pub struct Engine {
     shown: [u32; S_WORDS],
     /// The pool's tail when `retire` last looked.
     seen_tail: u64,
+    /// Cause bits raised since the pipeline last published, whatever a queued clear did to them.
+    raised: u32,
 }
 
 impl Default for Engine {
@@ -590,6 +592,7 @@ impl Engine {
             pipelined: false,
             markers: VecDeque::new(),
             seen_tail: 0,
+            raised: 0,
             st,
             unimp_seen: HashSet::new(),
             link_next: 0,
@@ -657,6 +660,7 @@ impl Engine {
             self.seen_tail = t.head();
         }
         self.st = State::new();
+        self.raised = 0;
         self.shown = status_of(&self.st);
         self.publish_map(Changed::All);
         self.unimp_seen.clear();
@@ -881,7 +885,7 @@ impl Engine {
                     self.queue_dump(mem);
                 } else {
                     self.save_context(mem);
-                    self.st.cause |= CAUSE_DUMP_DONE;
+                    self.raise(CAUSE_DUMP_DONE);
                 }
             }
             o if (FILE_BASE..WINDOW_SIZE).contains(&o) => {
@@ -1170,7 +1174,7 @@ impl Engine {
                     if self.deferring() {
                         self.queue_marker(None, None, CAUSE_IDLE);
                     } else {
-                        self.st.cause |= CAUSE_IDLE;
+                        self.raise(CAUSE_IDLE);
                     }
                 } else {
                     self.st.parked = 1;
@@ -1237,7 +1241,7 @@ impl Engine {
             if link & LINK_INTERRUPT != 0 {
                 self.gpu_settle(mem);
                 if !later {
-                    self.st.cause |= CAUSE_PACKET;
+                    self.raise(CAUSE_PACKET);
                 }
                 return;
             }
@@ -1342,6 +1346,17 @@ impl Engine {
     /// A command processor runs this engine.
     pub fn set_pipelined(&mut self) {
         self.pipelined = true;
+    }
+
+    fn raise(&mut self, bits: u32) {
+        self.st.cause |= bits;
+        self.raised |= bits;
+    }
+
+    /// The bits raised since the last call that are still set: a clear queued before a raise in
+    /// the same step must not hide the raise from the guest.
+    pub(crate) fn take_raised(&mut self) -> u32 {
+        std::mem::take(&mut self.raised) & self.st.cause
     }
 
     /// The registers a guest reads back, as of the last completion.
@@ -1469,7 +1484,7 @@ impl Engine {
             if let Some((addr, bytes)) = m.dump {
                 mem.write(addr, &bytes);
             }
-            self.st.cause |= m.cause;
+            self.raise(m.cause);
             self.shown = m.status;
             did = true;
         }
