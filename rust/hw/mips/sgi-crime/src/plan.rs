@@ -916,6 +916,8 @@ fn execute_in_place<P: RamPort>(
 ) -> Result<(), &'static CStr> {
     let n = bytes as usize;
 
+    let blend = color::Packer::new(packer.0, packer.1);
+
     for pixel in pixels.iter_mut().filter(|p| p.mask != 0) {
         let mut one = [0u8; 4];
 
@@ -923,13 +925,7 @@ fn execute_in_place<P: RamPort>(
             return Err(TRIANGLE_READ_FAILED);
         }
         let old = load_pixel(&one[..n]);
-        let source = color::pack(
-            packer.0,
-            packer.1,
-            &components(pixel.color),
-            old,
-            (pixel.x, pixel.y),
-        );
+        let source = blend.pack(&components(pixel.color), old, (pixel.x, pixel.y));
         let result = rop(operation, source, old);
 
         pixel.color = (old & !pixel.mask) | (result & pixel.mask);
@@ -1143,6 +1139,8 @@ fn execute_in_place_part(
 ) -> Result<(), &'static CStr> {
     let n = bytes as usize;
 
+    let blend = color::Packer::new(packer.0, packer.1);
+
     for pixel in pixels.iter_mut().filter(|p| p.mask != 0) {
         let mut one = [0u8; 4];
 
@@ -1150,13 +1148,7 @@ fn execute_in_place_part(
             return Err(TRIANGLE_READ_FAILED);
         }
         let old = load_pixel(&one[..n]);
-        let source = color::pack(
-            packer.0,
-            packer.1,
-            &components(pixel.color),
-            old,
-            (pixel.x, pixel.y),
-        );
+        let source = blend.pack(&components(pixel.color), old, (pixel.x, pixel.y));
         let result = rop(operation, source, old);
 
         pixel.color = (old & !pixel.mask) | (result & pixel.mask);
