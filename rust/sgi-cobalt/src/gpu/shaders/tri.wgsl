@@ -11,6 +11,7 @@
 #include "frag.wgsl"
 #include "tex.wgsl"
 #include "xfer.wgsl"
+#include "twod.wgsl"
 
 // A vertex's 1/w in Q28 and texture coordinates in Q16; a transfer takes
 // only the coordinates.
@@ -111,6 +112,7 @@ const STENCIL: u32 = 1024u;
 const TEX: u32 = 2048u;
 const XFER: u32 = 4096u;
 const DITHER: u32 = 8192u;
+const TWOD: u32 = 16384u;
 const NONE: u32 = 0xffffffffu;
 
 var<private> colour_at: u32;
@@ -379,6 +381,10 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
     let r = recs[p];
     let s = slots[r.slot];
     if px < s.bounds.x || py < s.bounds.y || px > s.bounds.z || py > s.bounds.w {
+        return;
+    }
+    if (s.flags & TWOD) != 0u {
+        twod_pixel(r, s, px, py);
         return;
     }
     // A transfer reads its source before the window clip, as the CPU does.

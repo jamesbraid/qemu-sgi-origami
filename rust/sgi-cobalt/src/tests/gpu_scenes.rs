@@ -2464,6 +2464,87 @@ fn wide_transfers() -> Vec<Scene> {
 }
 
 /// The hand-built scenes, one for each behaviour a GPU port is likely to get wrong.
+const H_CLEAR: u32 = 0x99ce_00a0;
+
+/// A clear of buffer `id`: columns of 32 bytes and rows, both ends included.
+fn clear(s: &mut S, id: u64, mask: u32, value: u32, cols: (u32, u32), rows: (u32, u32)) {
+    let corner = |c: u32, y: u32| y << 16 | c;
+    s.put(
+        H_CLEAR,
+        &[id as u32, mask, value, corner(cols.0, rows.0), corner(cols.1, rows.1)],
+    );
+}
+
+fn clears() -> Scene {
+    // Byte masks cut a 32-byte column, a clear crosses the 512-byte tile column at byte 512, a
+    // triangle drawn between two clears is overdrawn in order, and one whose descriptor backs
+    // nothing logs and draws nothing.
+    let mut g = Rng::new(0xc1ea5);
+    let mut s = pin(
+        "pin clear: byte masks, tile columns, order with a triangle, depth buffer, rendering-engine.rst 2D operations",
+        FMT32,
+        0,
+    );
+    fill_tile(&mut s, &mut g, SCREEN, Fill::Noise);
+    fill_tile(&mut s, &mut g, DEPTH, Fill::Noise);
+    clear(&mut s, SCREEN_ID, u32::MAX, 0x1122_3344, (1, 2), (3, 20));
+    clear(&mut s, SCREEN_ID, 0x00ff_ff00, 0x5566_7788, (4, 5), (3, 20));
+    clear(&mut s, SCREEN_ID, 0x0f0f_f0f0, 0x99aa_bbcc, (7, 8), (3, 20));
+    clear(&mut s, SCREEN_ID, 0, 0xffff_ffff, (10, 11), (3, 20));
+    clear(&mut s, SCREEN_ID, 0xdead_beef, 0x0102_0304, (14, 20), (30, 40));
+    clear(&mut s, DEPTH_ID, 0xffff_0000, 0x0a0b_0c0d, (0, 3), (0, 9));
+    clear(&mut s, DEPTH_ID, u32::MAX, 0x3fff_ffff, (5, 6), (0, 9));
+    s.colour(0x2040_60ff);
+    s.triangle(0, [v(30.0, 60.0), v(90.0, 60.0), v(30.0, 100.0)]);
+    clear(&mut s, SCREEN_ID, 0x00ff_00ff, 0xcafe_f00d, (6, 14), (70, 90));
+    clear(&mut s, SCREEN_ID, u32::MAX, 1, (9, 3), (0, 5));
+    clear(&mut s, SCREEN_ID, u32::MAX, 1, (3, 9), (5, 0));
+    clear(&mut s, 60, u32::MAX, 0x1234_5678, (0, 3), (0, 3));
+    s.finish()
+}
+
+/// A clear whose last three columns of 32 bytes the screen's three 512-byte tile columns do not back.
+#[cfg(feature = "gpu")]
+pub fn clear_past_the_tiles() -> Scene {
+    let mut s = pin("clear past the last tile column", FMT32, 0);
+    clear(&mut s, SCREEN_ID, u32::MAX, 0x0102_0304, (45, 50), (0, 3));
+    s.finish()
+}
+
+/// Clears of the three tiled buffers at random, over noise, with a triangle now and then.
+#[cfg(feature = "gpu")]
+pub fn random_clear_scene(seed: u64) -> Scene {
+    let mut g = Rng::new(seed ^ 0x2d_c1ea5);
+    let mut s = S::new("");
+    s.colour_format(FMT32);
+    s.mode(0);
+    for base in [SCREEN, DEPTH, WSCREEN] {
+        fill_tile(&mut s, &mut g, base, Fill::Noise);
+    }
+    let n = g.int(1, 12);
+    for _ in 0..n {
+        let (id, cols) = g.pick(&[(SCREEN_ID, 47), (DEPTH_ID, 47), (WSCREEN_ID, 127)]);
+        let mask = match g.below(5) {
+            0 => u32::MAX,
+            1 => 0,
+            2 => 0x0f0f_0f0f,
+            _ => g.u32(),
+        };
+        let c0 = g.below(cols);
+        let c1 = (c0 + g.below(12)).min(cols);
+        let y0 = g.below(200);
+        clear(&mut s, id, mask, g.u32(), (c0, c1), (y0, y0 + g.below(40)));
+        if g.chance(25) {
+            s.colour(g.u32());
+            let (x, y) = (g.float(0.0, 300.0), g.float(0.0, 200.0));
+            s.triangle(0, [v(x, y), v(x + 60.0, y), v(x, y + 50.0)]);
+        }
+    }
+    let mut scene = s.finish();
+    scene.meta = format!("random clears, seed {seed}");
+    scene
+}
+
 pub fn pinning_scenes() -> Vec<Scene> {
     let mut out = vec![top_left(), snapping()];
     out.extend(depth_codes());
@@ -2503,6 +2584,7 @@ pub fn pinning_scenes() -> Vec<Scene> {
     out.extend(sampling());
     out.extend(transfers());
     out.extend(wide_transfers());
+    out.push(clears());
     out
 }
 

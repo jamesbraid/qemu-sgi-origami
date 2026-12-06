@@ -12,6 +12,7 @@ pub(super) const FRAG: Fragment = Fragment::new("frag.wgsl", include_str!("shade
 pub(super) const BIG: Fragment = Fragment::new("big.wgsl", include_str!("shaders/big.wgsl"));
 const TEX: Fragment = Fragment::new("tex.wgsl", include_str!("shaders/tex.wgsl"));
 const XFER: Fragment = Fragment::new("xfer.wgsl", include_str!("shaders/xfer.wgsl"));
+const TWOD: Fragment = Fragment::new("twod.wgsl", include_str!("shaders/twod.wgsl"));
 
 /// The board buffer: the colour and depth buffers' `BufCfg` (nine words
 /// each), then those of the descriptors, then the translation table. The guest has 64
@@ -58,7 +59,7 @@ impl Kernels {
                     entry(3, false),
                 ],
             });
-        let mut frags = [TRI, FRAG, BIG, TEX, XFER];
+        let mut frags = [TRI, FRAG, BIG, TEX, XFER, TWOD];
         if let Some((from, to)) = patch {
             let Some(f) = frags.iter_mut().find(|f| f.text.contains(from)) else {
                 return Err(format!("the kernel has no {from:?} to patch"));
@@ -66,14 +67,14 @@ impl Kernels {
             let text = Box::leak(f.text.replacen(from, to, 1).into_boxed_str());
             *f = Fragment::new(f.name, text);
         }
-        let [tri, frag, big, tex, xfer] = frags;
+        let [tri, frag, big, tex, xfer, twod] = frags;
         let pipelines = BatchPipelines::new(
             gpu,
             &ArchShaders {
                 label: "cobalt tri",
                 raster: &[tri],
                 bin_accept: None,
-                library: &[library::I64, library::WIDE, frag, big, tex, xfer],
+                library: &[library::I64, library::WIDE, frag, big, tex, xfer, twod],
                 defines: &[],
                 layouts: &[&layout],
             },
