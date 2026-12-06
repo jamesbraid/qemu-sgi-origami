@@ -177,8 +177,9 @@ impl Gpu3d {
         &self.adapter
     }
 
+    /// A batch is open, or the GPU holds one whose pixels are not yet in guest RAM.
     pub fn is_open(&self) -> bool {
-        self.fault.is_none() && !self.batch.is_empty()
+        self.fault.is_none() && (!self.batch.is_empty() || self.pool.pending())
     }
 
     /// The GPU failure that stopped the engine, if one has: a device lost since the last look
@@ -204,7 +205,8 @@ impl Gpu3d {
 
     /// Whether the open batch reads table entry (or, with `desc`, descriptor) `index`.
     pub fn uses(&self, desc: bool, index: usize) -> bool {
-        self.is_open()
+        self.fault.is_none()
+            && !self.batch.is_empty()
             && if desc {
                 self.used_desc >> (index & 63) & 1 != 0
             } else {
@@ -217,6 +219,7 @@ impl Gpu3d {
     /// Forget the open batch: a reset, or state loaded.
     pub fn reset(&mut self) {
         self.reset_batch();
+        self.pool.forget_dirty();
         if self.fault.is_none() {
             self.batch = Batch::new(
                 self.pool.gpu(),
@@ -449,23 +452,48 @@ impl Gpu3d {
         self.flush_for(mem, Close::Engine);
     }
 
-    /// `flush`, noting why the batch closes.
+    /// `flush`, noting why the batch closes. Only a close by the engine or a settle waits for the
+    /// GPU and writes the pages back; the others leave the batch running while the next records.
     pub fn flush_for<M: Memory>(&mut self, mem: &mut M, why: Close) {
-        if self.fault.is_none() && !self.batch.is_empty() {
+        if self.fault.is_none() {
             let t = Instant::now();
-            self.pool.phases.closes[why as usize] += 1;
-            self.stats.batches += 1;
-            if let Err(e) = self.run(mem) {
-                let when = match (self.draws, self.xfers) {
-                    (true, true) => "in a 3D draw and pixel transfer batch",
-                    (false, true) => "in a pixel transfer batch",
-                    _ => "in a 3D draw batch",
-                };
-                self.lose(when, &e);
+            if !self.batch.is_empty() {
+                self.pool.phases.closes[why as usize] += 1;
+                self.stats.batches += 1;
+                if let Err(e) = self.run(mem) {
+                    let when = match (self.draws, self.xfers) {
+                        (true, true) => "in a 3D draw and pixel transfer batch",
+                        (false, true) => "in a pixel transfer batch",
+                        _ => "in a 3D draw batch",
+                    };
+                    self.lose(when, &e);
+                }
             }
+            if self.fault.is_none() && matches!(why, Close::Engine | Close::Settle) {
+                if let Err(e) = self.pool.retire(mem) {
+                    self.lose("writing a batch back", &e);
+                }
+            }
+            self.note_results(mem);
             lap(&mut self.pool.phases.flush_ns, t);
         }
         self.reset_batch();
+    }
+
+    /// What batches written back since the last call reported.
+    fn note_results<M: Memory>(&mut self, mem: &mut M) {
+        let (fault, written) = self.pool.drain_results();
+        self.stats.written_back += written;
+        // Bit 1 is the CPU's note of a flat row past 2048 bytes.
+        if fault & 2 != 0 {
+            crate::surface::note_wide_flat();
+        }
+        if fault & 1 != 0 {
+            mem.log(
+                LogKind::GuestError,
+                "sgi-cobalt-engine: draw outside the buffer's tiles",
+            );
+        }
     }
 
     /// The kernels' GPU time per stage, when WGPU_BATCH_TIMING is set.
@@ -518,26 +546,13 @@ impl Gpu3d {
                 .collect::<Vec<u8>>(),
         );
 
-        self.batch
+        let sub = self
+            .batch
             .flush(&self.kernels.pipelines, &[&self.kernels.group]);
         lap(&mut self.pool.phases.submit_ns, t);
-        let (fault, slots) = self.pool.take_flags()?;
-        self.pool.gpu().check()?;
-        let (pfns, bytes) = self.pool.read_pages(&slots)?;
-        self.stats.written_back += pfns.len() as u64;
-        for (&pfn, page) in pfns.iter().zip(bytes.chunks_exact(pool::PAGE)) {
-            self.pool.write_back(mem, pfn, page);
+        match sub {
+            Some(sub) => self.pool.launch(sub),
+            None => Ok(()),
         }
-        // Bit 1 is the CPU's note of a flat row past 2048 bytes.
-        if fault & 2 != 0 {
-            crate::surface::note_wide_flat();
-        }
-        if fault & 1 != 0 {
-            mem.log(
-                LogKind::GuestError,
-                "sgi-cobalt-engine: draw outside the buffer's tiles",
-            );
-        }
-        Ok(())
     }
 }
