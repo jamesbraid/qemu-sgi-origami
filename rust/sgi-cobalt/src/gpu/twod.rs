@@ -4,12 +4,14 @@
 //! which words of `Rec` it uses.
 
 use super::raster::{BufCfg, Draw, Prepared, Rec, Slot, EDGE, TWOD};
+use super::Why;
 use crate::draw::{
-    corner, dest_quiet, foreground, logic_op, surface, xy, SPAN_TEXTURED, SPAN_TWO_ROWS,
+    corner, dest_quiet, foreground, logic_op, quad_rect_box, surface, xy, SPAN_TEXTURED,
+    SPAN_TWO_ROWS,
 };
 use crate::engine::State;
 use crate::pixel::colour_to_pixel;
-use crate::regs::mode;
+use crate::regs::{mode, prim};
 use crate::rendering_engine::{color_format, fb_addr, prim_mode};
 
 /// A clear: the pixel is a 4-byte word. `rgba[0]` is the value, `rgba[1]` the byte mask of a
@@ -29,6 +31,8 @@ const STIPPLE: u32 = 2;
 const OPAQUE: u32 = 4;
 const MULTI: u32 = 8;
 
+/// Two pixels of a flat buffer's wide row are one word of a later row: no lane owns it.
+const WIDE_FLAT: &str = "a 2D draw into a flat buffer past byte 2048 of its row";
 const NO_BUFFER: &str = "sgi-cobalt-engine: draw buffer descriptor is not usable";
 
 /// What every 2D record shares: no scissor, drawn in `TWOD` mode. A flat buffer has no window clip.
@@ -77,6 +81,9 @@ fn fill(st: &State, r: [i32; 4], point: bool) -> Prepared {
     }
     if i64::from(x1) > EDGE + 1 || i64::from(y1) > EDGE + 1 {
         return Prepared::Unsupported("a fill reaching past the 4096 by 4096 grid");
+    }
+    if flat && i64::from(x1) * i64::from(cfg.bpp) > 2048 {
+        return Prepared::Unsupported(WIDE_FLAT);
     }
     let op = logic_op(st);
     let stipple = !point && st.mode & mode::POLY_STIPPLE != 0;
@@ -128,6 +135,22 @@ pub(super) fn span(st: &State, a: &[u32; 4], b: &[u32; 4]) -> Prepared {
     fill(st, [x0, y0, x1, y0.saturating_add(1)], false)
 }
 
+/// A quad: a rectangle fill. The fan fill and the textured rectangle are the reference's still.
+pub(super) fn quad(st: &State, q: &[[u32; 4]; 4]) -> Prepared {
+    let Some(r) = quad_rect_box(st, q) else {
+        let fan = prim_mode::prim_type::get(st.prim) == prim::FAN;
+        return Prepared::Cpu(if fan && st.mode & mode::TEXTURE == 0 {
+            Why::TwodFan
+        } else {
+            Why::TwodShape
+        });
+    };
+    if st.mode & mode::TEXTURE != 0 {
+        return Prepared::Cpu(Why::TwodTextured);
+    }
+    fill(st, r, false)
+}
+
 fn skip(s: (u32, &'static str)) -> Prepared {
     Prepared::Unimp(s)
 }
@@ -160,6 +183,9 @@ pub(super) fn line(st: &State, a: &[u32; 4], b: &[u32; 4]) -> Prepared {
     }
     if i64::from(bbox[2]) > EDGE || i64::from(bbox[3]) > EDGE {
         return Prepared::Unsupported("a line reaching past the 4096 by 4096 grid");
+    }
+    if flat && (i64::from(bbox[2]) + 1) * i64::from(cfg.bpp) > 2048 {
+        return Prepared::Unsupported(WIDE_FLAT);
     }
     let stipple = st.mode & mode::LINE_STIPPLE != 0;
     let flags = logic_op(st).map_or(0, |o| OP | o << 8)

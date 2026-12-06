@@ -2579,7 +2579,7 @@ pub fn random_2d_scene(seed: u64) -> Scene {
     }
     let any = |g: &mut Rng| v(g.float(-12.0, 140.0).round(), g.float(-12.0, 130.0).round());
     for _ in 0..g.int(1, 6) {
-        match g.weighted(&[10, 40, 15, 20, 15]) {
+        match g.weighted(&[10, 40, 15, 20, 15, 25]) {
             0 => {
                 s.prim(POINT);
                 for _ in 0..g.int(1, 6) {
@@ -2608,6 +2608,13 @@ pub fn random_2d_scene(seed: u64) -> Scene {
                     let x = g.float(-10.0, 120.0).round();
                     s.vertices(&[v(x, y), v(x + g.float(-5.0, 60.0).round(), y)]);
                 }
+            }
+            5 => {
+                // A rectangle: the corners of a quad, in a strip's order.
+                let (x0, y0) = (g.float(-10.0, 100.0).round(), g.float(-10.0, 100.0).round());
+                let (x1, y1) = (x0 + g.float(1.0, 60.0).round(), y0 + g.float(1.0, 50.0).round());
+                s.prim(STRIP);
+                s.vertices(&[v(x0, y0), v(x1, y0), v(x0, y1), v(x1, y1)]);
             }
             _ => {
                 // Horizontal and vertical lines, which the open end and the major axis treat on their own.

@@ -1885,7 +1885,7 @@ impl Engine {
                 if self.st.nverts == 4 {
                     self.st.nverts = 0;
                     let q = self.st.verts;
-                    self.cpu_draw(mem, &mut draw3d::Notes::new(), Kind::Quad(q));
+                    self.draw_2d(mem, Kind::Quad(q));
                     // Each further pair of a strip closes the next quad.
                     if ty == prim::STRIP {
                         self.st.verts[..2].copy_from_slice(&q[2..]);

@@ -80,10 +80,13 @@ pub enum Why {
     ReadsWrites,
     PoolCapacity,
     BatchFull,
+    TwodFan,
+    TwodTextured,
+    TwodShape,
 }
 
 /// The names of `Why`, in order.
-pub const WHY: [&str; 23] = [
+pub const WHY: [&str; 26] = [
     "texture state the kernel cannot sample",
     "texture pages the table does not back",
     "textured draw with no colour or depth buffer",
@@ -107,6 +110,9 @@ pub const WHY: [&str; 23] = [
     "primitive reads pixels it writes",
     "batch needs more pages than the pool holds",
     "batch refused the primitive twice",
+    "fan fill",
+    "textured rectangle",
+    "quad that is not a rectangle",
 ];
 
 /// What the back end has done, for tests and for the shell's statistics.
@@ -117,7 +123,7 @@ pub struct Stats {
     /// Of those, the textured triangles and the pixel transfers.
     pub textured: u64,
     pub transfers: u64,
-    /// Triangles the CPU reference drew because the kernels do not.
+    /// Primitives the CPU reference drew because the kernels do not.
     pub cpu: u64,
     /// The reasons of `cpu`, by `Why`.
     pub why: [u64; WHY.len()],
@@ -420,6 +426,7 @@ impl Gpu3d {
             Kind::Point2(v) => twod::point(st, v),
             Kind::Line2(a, b) => twod::line(st, a, b),
             Kind::Span(a, b) => twod::span(st, a, b),
+            Kind::Quad(q) => twod::quad(st, q),
             _ => return false,
         };
         self.take(st, mem, p)
