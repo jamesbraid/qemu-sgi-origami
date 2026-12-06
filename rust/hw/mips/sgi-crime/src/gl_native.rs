@@ -354,6 +354,10 @@ fn triangle_plane(p: &[u64; WORDS], shape: &Shape, depth: &mut Depth) -> Result<
     for (x, y) in (0..shape.samples).filter_map(covered) {
         required |=
             NEED_START | if x != ax { NEED_DX } else { 0 } | if y != ay { NEED_DY } else { 0 };
+        // Only the union is used, and nothing more can be added to it.
+        if required == NEED_START | NEED_DX | NEED_DY {
+            break;
+        }
     }
     // An affine plane is never refused; one past the limit goes wide.
     depth.plane(p, required, true);
