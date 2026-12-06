@@ -537,7 +537,11 @@ impl TileRender {
         }
         // Reads and writes of one job over the same pages cannot be ordered by tile.
         if let Some(Some(pages)) = &tex {
-            if self.scratch.iter().any(|(p, _)| pages.contains(p)) {
+            if self
+                .scratch
+                .iter()
+                .any(|(p, _)| pages.binary_search(p).is_ok())
+            {
                 self.serial += 1;
                 return Pushed::Serial;
             }
@@ -623,7 +627,11 @@ impl TileRender {
             .tex_pages
             .get_or_insert_with(|| match Sampler::new(st) {
                 Err(_) => Some(Arc::from(Vec::new())),
-                Ok(s) => s.pages().map(Arc::from),
+                Ok(s) => s.pages().map(|mut v| {
+                    v.sort_unstable();
+                    v.dedup();
+                    Arc::from(v)
+                }),
             });
         Some(cached.clone())
     }
