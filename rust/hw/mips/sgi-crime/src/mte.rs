@@ -128,6 +128,23 @@ impl DirectRam {
         })
     }
 
+    /// `write` of a length known at compile time. The caller marks it written.
+    #[inline]
+    pub fn write_array<const N: usize>(&self, at: u64, data: [u8; N]) -> bool {
+        let inside = at.checked_add(N as u64).is_some_and(|end| end <= self.size);
+
+        if inside {
+            // SAFETY: inside the RAM the host keeps mapped from `base`.
+            unsafe {
+                self.base
+                    .add(at as usize)
+                    .cast::<[u8; N]>()
+                    .write_unaligned(data);
+            }
+        }
+        inside
+    }
+
     /// As `read`, for a store. The caller marks it written.
     pub fn write(&self, at: u64, data: &[u8]) -> bool {
         let inside = at
@@ -357,6 +374,27 @@ pub(crate) fn translate_byte<P: RamPort>(
         port,
         (u64::from(entry & 0xf_ffff) << 12) | u64::from(address & 0xfff),
         1,
+    )
+}
+
+/// `translate` of `length` bytes at `address`, which must be mapped and stay
+/// inside one page.
+pub(crate) fn translate_run<P: RamPort>(
+    port: &mut P,
+    tlb: &[u64; LINEAR_TLB_WORDS],
+    bank: u32,
+    address: u32,
+    length: u32,
+) -> Option<Span> {
+    let entry = page_entry(tlb, bank, u64::from(address));
+
+    if entry & ENTRY_VALID == 0 || entry & !ENTRY_MASK != 0 {
+        return None;
+    }
+    resolve(
+        port,
+        (u64::from(entry & 0xf_ffff) << 12) | u64::from(address & 0xfff),
+        length,
     )
 }
 

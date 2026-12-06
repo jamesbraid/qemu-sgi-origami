@@ -9,9 +9,10 @@ use crate::color::WORDS;
 use crate::color_transfer;
 use crate::gl_transfer::{tile, Tile, Tlbs, PLAN_LIMIT, PLAN_PIXEL_BYTES};
 use crate::mte::{
-    reserve, translate_byte, try_push, Note, NoteSink, Outcome, PageCache, RamPort, OUT_OF_MEMORY,
+    reserve, translate_byte, translate_run, try_push, Note, NoteSink, Outcome, PageCache, RamPort,
+    OUT_OF_MEMORY,
 };
-use crate::plan::{self, Pixel};
+use crate::plan::{self, Pixel, UploadRun};
 use crate::render::{
     alpha_pass, clip_word, Clip, Kind, Mode, Refused, AA_START, ALPHATEST, BG_COLOR, BUFMODE_DST,
     BUFMODE_SRC, CLIPMODE, COLORMASK, DRAW_ALPHA_TEST, DRAW_BIT_MASK, DRAW_LOGIC_OP, DRAW_SCISSOR,
@@ -699,6 +700,137 @@ fn plan_pixels<P: RamPort>(
     Ok((pixels, suppressed))
 }
 
+/// Whether sorted-by-start ranges `a` and `b` share a byte.
+fn ranges_meet(a: &[(u64, u64)], b: &[(u64, u64)]) -> bool {
+    let mut next = 0;
+
+    a.iter().any(|&(start, end)| {
+        while next < b.len() && b[next].1 <= start {
+            next += 1;
+        }
+        next < b.len() && b[next].0 < end
+    })
+}
+
+/// The ranges `runs` cover as `(start, end)` identities, sorted by start.
+fn sorted_ranges(
+    runs: &[UploadRun],
+    bytes: impl Fn(&UploadRun) -> (u64, u64),
+) -> Option<Vec<(u64, u64)>> {
+    let mut ranges = reserve(runs.len())?;
+
+    for run in runs {
+        try_push(&mut ranges, bytes(run))?;
+    }
+    ranges.sort_unstable();
+    Some(ranges)
+}
+
+/// An indexed upload drawn in place without a plan, a run of pixels at a time (one source page,
+/// one tile row); `None`, with nothing done, leaves it to the planner where that cannot be shown.
+fn upload_in_place<P: RamPort>(
+    port: &mut P,
+    tlbs: &Tlbs,
+    a: &Admitted,
+) -> Option<Result<(), Refused>> {
+    let (g, d, s) = (&a.geometry, &a.destination, a.source.as_ref()?);
+    let ram = port.ram()?;
+    // Every pixel is drawn: all of its lanes are on, nothing clips it.
+    let lanes = (0..4).all(|k| a.draw & (1 << (6 - ((k * d.stride + d.offset) & 3))) != 0);
+
+    if a.transfer != Some(Transfer::Upload)
+        || a.screen_count != 0
+        || a.draw & DRAW_SCISSOR != 0
+        || a.plane == 0
+        || !a.alpha_pass
+        || !lanes
+        || g.width == 0
+    {
+        return None;
+    }
+    let (first, pitch) = a.linear;
+    let (stride, tile_bytes) = (u64::from(d.stride), 512);
+    let mut runs = reserve::<UploadRun>(g.samples as usize / g.width as usize)?;
+
+    for row in 0..g.samples / g.width {
+        let y = (g.y0 + g.dy * row as i32) as u32;
+        let mut col = 0;
+
+        while col < g.width {
+            let x = (g.x0 + g.dx * col as i32) as u64;
+            let byte_x = x * stride + u64::from(d.offset);
+            let index = u64::from(y / 128) * 16 + byte_x / tile_bytes;
+
+            if d.bank >= 3 || byte_x >= 8192 || y >= 2048 || index >= 256 {
+                return None;
+            }
+            let word = tlbs.render[d.bank as usize * 64 + (index / 4) as usize];
+            let entry = (word >> (48 - 16 * (index % 4))) as u16;
+            let (chunk_start, linear) = (
+                byte_x / tile_bytes * tile_bytes,
+                first + u64::from(row) * pitch + u64::from(col),
+            );
+            // Pixels left in this tile row and in this source page, and in the row.
+            let in_tile = if g.dx > 0 {
+                (chunk_start + tile_bytes - byte_x).div_ceil(stride)
+            } else {
+                (byte_x - chunk_start) / stride + 1
+            };
+            let count = in_tile
+                .min(4096 - (linear & 0xfff))
+                .min(u64::from(g.width - col)) as u32;
+            let bytes = u64::from(count - 1) * stride + 1;
+            let first_bus = (u64::from(entry & 0x7fff) << 16)
+                + u64::from(y % 128) * tile_bytes
+                + byte_x % tile_bytes;
+            let low_bus = if g.dx > 0 {
+                first_bus
+            } else {
+                first_bus - (bytes - 1)
+            };
+
+            if entry & 0x8000 == 0 {
+                return None;
+            }
+            let low = port.resolve(low_bus, bytes as u32)?;
+            let source = translate_run(port, tlbs.linear, s.bank - 4, linear as u32, count)?;
+
+            try_push(
+                &mut runs,
+                UploadRun {
+                    source: source.offset,
+                    destination: if g.dx > 0 { low } else { low + bytes - 1 },
+                    step: i64::from(g.dx) * stride as i64,
+                    count,
+                },
+            )?;
+            col += count;
+        }
+    }
+    let low = |r: &UploadRun| {
+        let at = if r.step > 0 {
+            r.destination
+        } else {
+            r.destination - (u64::from(r.count) - 1) * r.step.unsigned_abs()
+        };
+        (
+            at,
+            at + (u64::from(r.count) - 1) * r.step.unsigned_abs() + 1,
+        )
+    };
+    let (written, read) = (
+        sorted_ranges(&runs, low)?,
+        sorted_ranges(&runs, |r| (r.source, r.source + u64::from(r.count)))?,
+    );
+
+    if written.windows(2).any(|w| w[1].0 < w[0].1) || ranges_meet(&read, &written) {
+        return None;
+    }
+    #[cfg(test)]
+    UPLOADS.with(|n| n.set(n.get() + 1));
+    Some(plan::execute_runs(port, ram, &runs, (a.operation, a.plane)).map_err(Refused::Stop))
+}
+
 fn run<P: RamPort + NoteSink>(
     port: &mut P,
     tlbs: &Tlbs,
@@ -709,6 +841,14 @@ fn run<P: RamPort + NoteSink>(
         return run_planned(&mut PageCache::new(port), tlbs, p, start);
     }
     run_planned(port, tlbs, p, start)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test to have every upload planned, as the reference.
+    static NO_UPLOAD_PATH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Uploads `upload_in_place` drew.
+    static UPLOADS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 fn run_planned<P: RamPort + NoteSink>(
@@ -723,6 +863,16 @@ fn run_planned<P: RamPort + NoteSink>(
             return color_transfer::run(port, tlbs, p, start, &g).map_err(Refused::Stop);
         }
     };
+    #[cfg(test)]
+    if !NO_UPLOAD_PATH.with(std::cell::Cell::get) {
+        if let Some(done) = upload_in_place(port, tlbs, &a) {
+            return done;
+        }
+    }
+    #[cfg(not(test))]
+    if let Some(done) = upload_in_place(port, tlbs, &a) {
+        return done;
+    }
     let (pixels, suppressed) = plan_pixels(port, tlbs, &a, p)?;
     let bytes = a.destination.bytes;
     let transfer = a.transfer.is_some();
@@ -911,6 +1061,151 @@ mod tests {
                 self.board.writes.len(),
             )
         }
+    }
+
+    /// The registers and translation words of an indexed upload.
+    struct UploadRegs {
+        p: [u64; WORDS],
+        render: [u64; 192],
+        linear: [u64; 32],
+        /// Bytes of RAM the host offers in place, if fewer than it resolves.
+        limit: Option<u64>,
+    }
+
+    /// A random upload: modes, lanes, mask, operation, directions, pitch, and tile and page maps
+    /// that now and then alias, overlap, are invalid or leave RAM.
+    fn random_upload(next: &mut dyn FnMut() -> u64) -> UploadRegs {
+        let mut u = UploadRegs {
+            p: [0; WORDS],
+            render: [0; 192],
+            linear: [0; 32],
+            limit: (next() % 6 == 0).then(|| 0x2_0000 + next() % 0xe_0000),
+        };
+        let lanes = if next() % 4 == 0 { next() & 0x78 } else { 0x78 };
+        let from = (next() % 600, next() % 300);
+        let (wide, high) = (
+            1 + next() % [3, 64, 200][(next() % 3) as usize],
+            1 + next() % 40,
+        );
+        let right = next() % 2 == 0;
+        let up = next() % 2 == 0;
+        // The corners run from the first sample to the last, in the edge bits' directions.
+        let to = (
+            if right {
+                from.0 + wide - 1
+            } else {
+                from.0.saturating_sub(wide - 1)
+            },
+            if up {
+                from.1 + high - 1
+            } else {
+                from.1.saturating_sub(high - 1)
+            },
+        );
+        let mut draw = XFER | lanes | if next() % 2 == 0 { 1 << 7 } else { 0 };
+
+        if next() % 2 == 0 {
+            draw |= 1 << 9;
+            u.p[LOGICOP] = next() % 16;
+        }
+        u.p[DRAWMODE] = draw;
+        u.p[BUFMODE_DST] = [0x000, 0x100, 0x200][(next() % 3) as usize];
+        u.p[BUFMODE_SRC] = if next() % 4 == 0 { 5 << 10 } else { 4 << 10 };
+        u.p[COLORMASK] = if next() % 3 == 0 { next() & 0xff } else { 0xff };
+        u.p[PRIMITIVE] = 3 << 24 | u64::from(!right) << 16 | u64::from(up) << 17;
+        u.p[VERTEX_X] = xy(from.0, from.1);
+        u.p[VERTEX_X + 1] = xy(to.0, to.1);
+        u.p[XFER_SRC_XSTEP] = 1;
+        u.p[XFER_SRC_YSTEP] = 1 + next() % 600;
+        u.p[XFER_SRC_ADDR] = next() % 0x6000;
+        for index in 0..48usize {
+            let frame = if next() % 12 == 0 {
+                next() % 16
+            } else {
+                (index as u64 * 5) % 8
+            };
+
+            if next() % 12 != 0 {
+                u.render[index / 4] |= (0x8000 | frame) << (48 - 16 * (index % 4));
+            }
+        }
+        for page in 0..32usize {
+            // Mostly above the tiles in RAM, now and then anywhere, and now and then out of it.
+            let frame = match next() % 12 {
+                0 => next() % 256,
+                1 => 256 + next() % 4,
+                _ => 128 + next() % 128,
+            };
+            let entry = if next() % 20 == 0 {
+                0
+            } else {
+                0x8000_0000 | frame
+            };
+
+            u.linear[page / 2] |= entry << if page % 2 == 0 { 32 } else { 0 };
+        }
+        u
+    }
+
+    /// What a command left: its outcome, the RAM, the marks in order, the notes.
+    type Left = (Outcome, Vec<u8>, Vec<(u64, u64)>, Vec<(Note, [u64; 3])>);
+
+    fn left(u: &UploadRegs, board: &mut Board, template: &[u8], planned: bool) -> Left {
+        let tlbs = Tlbs {
+            render: &u.render,
+            linear: &u.linear,
+            texture: &[0; 28],
+        };
+
+        board.ram.copy_from_slice(template);
+        board.direct_limit = u.limit;
+        board.writes.clear();
+        board.marks.clear();
+        board.notes.clear();
+        NO_UPLOAD_PATH.with(|f| f.set(planned));
+        let outcome = commit(board, &tlbs, &u.p, None);
+        NO_UPLOAD_PATH.with(|f| f.set(false));
+        (
+            outcome,
+            board.ram.clone(),
+            board.marks.clone(),
+            board.notes.clone(),
+        )
+    }
+
+    /// An upload drawn without a plan leaves the RAM, the marks, the notes and
+    /// the verdict the planner does, over random uploads and mappings.
+    #[test]
+    fn an_upload_without_a_plan_matches_the_planned_one() {
+        let mut state = 0x7570_6c6f_6164_u64;
+        let mut next = move || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let z = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        let template = Board::new().ram;
+        let mut board = Board::new();
+        let (mut drawn, mut stopped, mut declined) = (0, 0, 0);
+
+        board.direct = true;
+        for _ in 0..6_000 {
+            let u = random_upload(&mut next);
+            let before = UPLOADS.with(std::cell::Cell::get);
+            let want = left(&u, &mut board, &template, true);
+            let got = left(&u, &mut board, &template, false);
+            let fast = UPLOADS.with(std::cell::Cell::get) - before;
+
+            assert!(got == want, "{:x?} {:x?} {:x?}", got.0, want.0, u.p);
+            drawn += fast;
+            stopped += u32::from(want.0 != Outcome::Ok);
+            declined += u32::from(fast == 0 && want.0 == Outcome::Ok);
+        }
+        // Every way a command can end must occur, or the comparison is idle.
+        assert!(
+            drawn > 1_000 && stopped > 300 && declined > 300,
+            "{drawn} {stopped} {declined}"
+        );
     }
 
     #[test]
