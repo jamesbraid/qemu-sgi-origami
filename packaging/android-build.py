@@ -87,6 +87,38 @@ def check_program_headers(headers):
         raise ValueError('ELF load segments do not support 16 KiB alignment')
 
 
+def host_search_paths(dynamic):
+    """The RPATH/RUNPATH entries in llvm-readelf -d output that leave the program's own directory."""
+    entries = (entry for found in re.findall(r'\((?:RPATH|RUNPATH)\).*?\[(.*?)\]', dynamic)
+               for entry in found.split(':'))
+    return [entry for entry in entries
+            if entry and entry != '$ORIGIN' and not entry.startswith('$ORIGIN/')]
+
+
+def check_search_paths(dynamic, name):
+    """Raise if the program would search a directory of the machine that built it."""
+    host = host_search_paths(dynamic)
+    if host:
+        raise ValueError(f'{name} has a build-host library search path: ' + ':'.join(host))
+
+
+# Meson's own ELF editor, the one `meson install` runs, from the build's venv.
+DROP_SEARCH_PATHS = (
+    'import sys; from mesonbuild.scripts.depfixer import fix_elf; '
+    "fix_elf(sys.argv[1], {p.encode() for p in sys.argv[2:]}, b'', False)")
+
+
+def drop_host_search_paths(python, readelf, paths):
+    """Edit the build host's directories out of each program's RUNPATH.
+
+    rustc links the emulator and Meson gives it rustc's library directory.
+    """
+    for path in paths:
+        host = host_search_paths(capture([readelf, '-dW', path]))
+        if host:
+            run([python, '-c', DROP_SEARCH_PATHS, path, *host])
+
+
 def check_symbols_defined(listing, symbols):
     """Raise unless llvm-nm's `listing` defines every one of `symbols`."""
     defined = {line.split()[-1] for line in listing.splitlines()
@@ -209,6 +241,10 @@ def build(ndk, work, arch, jobs, allow_dirty, revision, pkgversion):
          'tests/qtest/display-shm-test', 'tests/qtest/sgi-rad1-pci-test',
          'tests/qtest/libaaudio-inject.so',
          'subprojects/libslirp-v4.8.0/androiddnstest'], env=env)
+    python = build_dir / 'pyvenv/bin/python'
+    drop_host_search_paths(python, tools / 'llvm-readelf',
+                           [*(build_dir / name for name in PROGRAMS),
+                            *(build_dir / 'tests/unit' / name for name in UNIT_TESTS)])
     dependencies = []
     status_file = work / 'installed/vcpkg/status'
     for paragraph in status_file.read_text(encoding='utf-8').split('\n\n'):
@@ -217,7 +253,6 @@ def build(ndk, work, arch, jobs, allow_dirty, revision, pkgversion):
             dependencies.append({key: fields[key] for key in
                                  ('Package', 'Version', 'Port-Version', 'Architecture', 'Abi')
                                  if key in fields})
-    python = build_dir / 'pyvenv/bin/python'
     python_info = capture([python, '-c',
         'import importlib.metadata as m,json,sys; '
         'print(json.dumps({"python":sys.version, **{n:m.version(n) for n in '
@@ -237,6 +272,7 @@ def build(ndk, work, arch, jobs, allow_dirty, revision, pkgversion):
         headers = capture([tools / 'llvm-readelf', '-lW', path])
         needed = re.findall(r'Shared library: \[(.*?)\]', dynamic)
         check_needed(needed)
+        check_search_paths(dynamic, name)
         check_elf_header(elf_header, arch)
         check_program_headers(headers)
         with path.open('rb') as binary:
@@ -289,6 +325,7 @@ def pack_files(sgi, build_dir, ndk, work, arch, output_dir, tag):
         shutil.copy2(build_dir / name, target)
         keep = KEEP_SYMBOLS.get(target.name, ())
         run([llvm / 'bin/llvm-strip', *('--keep-symbol=' + name for name in keep), target])
+        check_search_paths(capture([llvm / 'bin/llvm-readelf', '-dW', target]), name)
         if keep:
             check_symbols_defined(capture([llvm / 'bin/llvm-nm', '--defined-only', target]), keep)
         with target.open('rb') as binary:
@@ -323,9 +360,10 @@ def pack_tests(sgi, build_dir, ndk, work, arch, output_dir, label):
     for name, source in files.items():
         check_elf_header(capture([llvm / 'bin/llvm-readelf', '-hW', source]), arch)
         check_program_headers(capture([llvm / 'bin/llvm-readelf', '-lW', source]))
-        libraries = re.findall(r'Shared library: \[(.*?)\]',
-                               capture([llvm / 'bin/llvm-readelf', '-dW', source]))
+        dynamic = capture([llvm / 'bin/llvm-readelf', '-dW', source])
+        libraries = re.findall(r'Shared library: \[(.*?)\]', dynamic)
         check_needed(libraries)
+        check_search_paths(dynamic, name)
         needed.update(libraries)
         shutil.copy2(source, stage / name)
     check_symbols_defined(capture([llvm / 'bin/llvm-nm', '--defined-only',

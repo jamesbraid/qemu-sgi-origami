@@ -29,6 +29,19 @@ def fake_llvm(args, **kwargs):
     }[Path(args[0]).name, args[1]]
 
 
+RUSTLIB = '/opt/rustup/toolchains/1.100.0-x86_64-unknown-linux-gnu/lib/rustlib/aarch64-linux-android/lib'
+
+
+def with_runpath(program, runpath, tag='RUNPATH'):
+    """What llvm-readelf -dW says for `program` when it has a search path."""
+    def capture(args, **kwargs):
+        text = fake_llvm(args)
+        if args[1] == '-dW' and Path(args[-1]).name == program:
+            text += f' 0x1d ({tag}) Library {tag.lower()}: [{runpath}]\n'
+        return text
+    return capture
+
+
 def make_build(root):
     """A build directory laid out as android-build.py leaves it."""
     build, work, out = root / 'build', root / 'work', root / 'out'
@@ -77,12 +90,15 @@ class AndroidBuild(unittest.TestCase):
                 patch.object(android, 'ensure_vcpkg', return_value=work / 'vcpkg'),
                 patch.object(android, 'prepare_wheels'),
                 patch.object(android, 'PROGRAMS', ()),
+                patch.object(android, 'drop_host_search_paths') as drop,
                 patch.object(android, 'capture', side_effect=['', revision, '{}', 'clang', 'ninja']),
                 patch.object(android, 'run') as run,
             ):
                 android.build(Path('/ndk'), work, 'arm64', 2, False, revision,
                               'sgi-origami 11.1.50-1-2-gabcdef0123')
 
+            drop.assert_called_once()
+            self.assertEqual(drop.call_args.args[0], work / 'qemu-arm64/pyvenv/bin/python')
             configure, ninja = run.call_args_list[1:]
             self.assertEqual(configure.args[0][0], str(android.SOURCE / 'configure'))
             self.assertEqual(ninja.args[0][0], 'ninja')
@@ -93,6 +109,28 @@ class AndroidBuild(unittest.TestCase):
                 self.assertEqual(step.kwargs['env']['PATH'], '/tools')
             receipt = json.loads((work / 'qemu-arm64/android-build-receipt.json').read_text())
             self.assertEqual(receipt['python_hash_seed'], '0')
+
+    def test_build_fails_when_a_linked_program_still_has_a_host_search_path(self):
+        revision = 'a' * 40
+        elf = fake_llvm([Path('llvm-readelf'), '-hW'])
+        dynamic = ' 0x1d (RUNPATH) Library runpath: [' + RUSTLIB + ']\n'
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            status = work / 'installed/vcpkg/status'
+            status.parent.mkdir(parents=True)
+            status.touch()
+            with (
+                patch.object(android, 'check_ndk'),
+                patch.object(android, 'ensure_vcpkg', return_value=work / 'vcpkg'),
+                patch.object(android, 'prepare_wheels'),
+                patch.object(android, 'PROGRAMS', ('qemu-img',)),
+                patch.object(android, 'drop_host_search_paths'),
+                patch.object(android, 'capture',
+                             side_effect=['', revision, '{}', 'clang', 'ninja', elf, dynamic, '']),
+                patch.object(android, 'run'),
+                self.assertRaisesRegex(ValueError, 'build-host library search path'),
+            ):
+                android.build(Path('/ndk'), work, 'arm64', 2, False, revision, 'sgi-origami x')
 
     def test_x86_uses_its_android_compiler(self):
         args = android.configure_args(Path('/ndk'), 'x86_64')
@@ -162,6 +200,47 @@ class AndroidBuild(unittest.TestCase):
                   self.assertRaises(ValueError)):
                 android.pack_tests(android.load_packager(), build, Path('/ndk'), work,
                                    'arm64', out, 'x')
+
+    def test_search_paths_may_only_stay_inside_the_program_directory(self):
+        def dynamic(path, tag='RUNPATH'):
+            return f' 0x1d ({tag}) Library {tag.lower()}: [{path}]\n'
+        for fine in ('', dynamic('$ORIGIN'), dynamic('$ORIGIN/'), dynamic('$ORIGIN/../lib')):
+            android.check_search_paths(fine, 'qemu-img')
+        for host in (dynamic('$ORIGIN/:' + RUSTLIB), dynamic(RUSTLIB), dynamic('lib'),
+                     dynamic('/data/lib', 'RPATH')):
+            with self.assertRaises(ValueError, msg=host):
+                android.check_search_paths(host, 'qemu-img')
+        self.assertEqual(android.host_search_paths(
+            ' 0x1d (RUNPATH) Library runpath: [$ORIGIN/:' + RUSTLIB + ']\n'), [RUSTLIB])
+
+    def test_build_edits_host_paths_out_of_only_the_programs_that_have_them(self):
+        runpath = ' 0x1d (RUNPATH) Library runpath: [$ORIGIN/:' + RUSTLIB + ']\n'
+        listings = {'qemu-system-mips64': runpath, 'qemu-img': ' 0x1d (RUNPATH) Library runpath: [$ORIGIN/]\n'}
+        with (patch.object(android, 'capture', side_effect=lambda args: listings.get(Path(args[-1]).name, '')),
+              patch.object(android, 'run') as run):
+            android.drop_host_search_paths(Path('/py'), Path('/readelf'),
+                                           [Path('/b/qemu-system-mips64'), Path('/b/qemu-img'),
+                                            Path('/b/tests/unit/test-aio')])
+        self.assertEqual(len(run.call_args_list), 1)
+        args = run.call_args.args[0]
+        self.assertEqual([args[0], *args[3:]], [Path('/py'), Path('/b/qemu-system-mips64'), RUSTLIB])
+
+    def test_no_archive_ships_a_program_with_a_build_host_search_path(self):
+        for program in ('qemu-system-mips64', 'qemu-img'):
+            with tempfile.TemporaryDirectory() as directory:
+                build, work, out = make_build(Path(directory))
+                with (patch.object(android, 'run'),
+                      patch.object(android, 'capture', side_effect=with_runpath(program, RUSTLIB)),
+                      self.assertRaises(ValueError)):
+                    android.pack(build, Path('/ndk'), work, 'arm64', out, None)
+        # The tests archive takes the unstripped emulator and each test as built.
+        for program in ('qemu-system-mips64', *android.PUBLISHED_TESTS):
+            with tempfile.TemporaryDirectory() as directory:
+                build, work, out = make_build(Path(directory))
+                with (patch.object(android, 'capture', side_effect=with_runpath(program, RUSTLIB, 'RPATH')),
+                      self.assertRaises(ValueError)):
+                    android.pack_tests(android.load_packager(), build, Path('/ndk'), work,
+                                       'arm64', out, 'x')
 
     def test_stripped_emulator_must_keep_the_coroutine_switch(self):
         listing = '0000000000001000 T coroutine_asm_switch\n'
