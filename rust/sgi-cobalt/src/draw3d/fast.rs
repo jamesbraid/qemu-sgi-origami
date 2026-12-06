@@ -348,7 +348,11 @@ fn chunk(
         area2: 2 * rows.area,
     };
     let Some(tex) = &ctx.target.tex else {
-        return pixels(&c, None);
+        return if c.shade.is_some() {
+            pixels::<true, false>(&c, None)
+        } else {
+            pixels::<false, false>(&c, None)
+        };
     };
     let (a, b, v) = (ctx.a, ctx.b, ctx.c);
     let cover = Cover {
@@ -360,7 +364,10 @@ fn chunk(
         .shared
         .get_or_insert_with(|| tex.setup(&cover, &[a.tex, b.tex, v.tex]));
     let sums = setup.sums(&w0);
-    tex.with_lanes(|lanes| pixels(&c, Some((lanes, setup, sums))))
+    tex.with_lanes(|lanes| match c.shade.is_some() {
+        true => pixels::<true, true>(&c, Some((lanes, setup, sums))),
+        false => pixels::<false, true>(&c, Some((lanes, setup, sums))),
+    })
 }
 
 /// One step of a quotient and remainder pair: `(q, r)` plus the step `(dq, dr)`, `r` below `d`.
@@ -375,50 +382,52 @@ fn carry((q, r): (i64, i64), (dq, dr): (i64, i64), d: i64) -> (i64, i64) {
 type Written = (Option<(usize, usize)>, Option<(usize, usize)>);
 
 /// The pixels of a chunk; `tex` is the sampler's levels, the triangle's texture setup and the
-/// texture sums at the first pixel.
-fn pixels(
+/// texture sums at the first pixel. `SMOOTH` and `TEX` say which of `c.shade` and `tex` are there.
+fn pixels<const SMOOTH: bool, const TEX: bool>(
     c: &Chunk<'_, '_>,
-    mut tex: Option<(&Lanes<'_, '_>, &mut TexSetup, [i128; 3])>,
+    tex: Option<(&Lanes<'_, '_>, &mut TexSetup, [i128; 3])>,
 ) -> Written {
     let (plan, rows) = (c.plan, c.rows);
     let (mut zq, mut zr) = c.z;
-    let mut shading = c.shade;
+    let mut shading = c.shade.unwrap_or_default();
+    let dc = rows.dc.unwrap_or_default();
     let c_area2 = c.area2;
     let (dzq, dzr) = rows.dz;
-    let step = tex.as_ref().map_or([0; 3], |t| t.1.step());
-    let (mut dw, mut cw): (Option<(usize, usize)>, Option<(usize, usize)>) = (None, None);
-    let span = |r: Option<(usize, usize)>, i: usize| Some((r.map_or(i, |r| r.0), i));
+    let mut none = None;
+    let (lanes, setup, mut sums) = match tex {
+        Some((l, s, sums)) if TEX => (Some(l), Some(s), sums),
+        _ => (None, none.take(), [0; 3]),
+    };
+    let mut setup = setup;
+    let step = setup.as_ref().map_or([0; 3], |s| s.step());
+    let (mut dw, mut cw) = ((usize::MAX, 0), (usize::MAX, 0));
     for i in 0..c.n {
         let z = offset_z(zq as u32, c.zoff);
-        let flat = match &mut shading {
-            Some(ch) => {
-                let word = ch.iter().fold(0, |w, c| w << 8 | c.0 as u32);
-                for (c, d) in ch.iter_mut().zip(rows.dc.iter().flatten()) {
-                    *c = carry(*c, *d, c_area2);
-                }
-                word
+        let flat = if SMOOTH {
+            let word = shading.iter().fold(0, |w, c| w << 8 | c.0 as u32);
+            for (c, d) in shading.iter_mut().zip(&dc) {
+                *c = carry(*c, *d, c_area2);
             }
-            None => c.flat,
+            word
+        } else {
+            c.flat
         };
         (zq, zr) = carry((zq, zr), (dzq, dzr), rows.area);
         // SAFETY: `lend` gave `n` pixels of each row, and `i < n`.
         let pdw = unsafe { c.depth.add(i * 4) }.cast::<u32>();
         let word = u32::from_le(unsafe { pdw.read_unaligned() });
         let frag = z >> 6;
-        let sums = tex.as_mut().map(|t| {
-            let at = t.2;
-            for (s, d) in t.2.iter_mut().zip(step) {
+        let at = sums;
+        if TEX {
+            for (s, d) in sums.iter_mut().zip(step) {
                 *s += d;
             }
-            at
-        });
+        }
         if plan.test && !compare(plan.func, frag, word & 0xff_ffff) {
             continue;
         }
-        let rgba = match (&mut tex, sums) {
-            (Some((lanes, setup, _)), Some(sums)) => {
-                lanes.shade(setup, c.x + i as i64, c.y, &sums, flat)
-            }
+        let rgba = match (lanes, &mut setup) {
+            (Some(lanes), Some(setup)) if TEX => lanes.shade(setup, c.x + i as i64, c.y, &at, flat),
             _ => flat,
         };
         if plan.write {
@@ -426,7 +435,7 @@ fn pixels(
             if out != word {
                 // SAFETY: as the read.
                 unsafe { pdw.write_unaligned(out.to_le()) };
-                dw = span(dw, i);
+                dw = (dw.0.min(i), i);
             }
         }
         let pcw = unsafe { c.colour.add(i * 4) }.cast::<u32>();
@@ -436,9 +445,10 @@ fn pixels(
         };
         // SAFETY: as the read.
         unsafe { pcw.write_unaligned(pixel.to_le()) };
-        cw = span(cw, i);
+        cw = (cw.0.min(i), i);
     }
-    (dw, cw)
+    let some = |r: (usize, usize)| (r.0 != usize::MAX).then_some(r);
+    (some(dw), some(cw))
 }
 
 #[cfg(test)]
