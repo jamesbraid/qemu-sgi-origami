@@ -158,13 +158,15 @@ static void compare(Pair *p)
 }
 
 /* Clear the logs after a comparison but keep failure injection running. */
-static void finish_op(Pair *p)
+static void finish_op(Pair *p, bool compared)
 {
     CrimeTestHost *h = &p->live.host;
     unsigned fr = h->fail_resolve, fd = h->fail_read, fw = h->fail_write;
     unsigned rs = h->resolves, rd = h->reads, wc = h->write_calls;
 
-    compare(p);
+    if (compared) {
+        compare(p);
+    }
     crime_test_host_clear_log(&p->live.host);
     crime_test_host_clear_log(&p->frozen.host);
     pair_fail(p, fr, fd, fw);
@@ -192,6 +194,71 @@ static bool live_only_refusal(Pair *p, const CrimeEngine *before)
     return true;
 }
 
+/* A footprint the filters never read, or Q that can pass 32 bits on screen. */
+static bool texture_beyond_old_rules(const uint64_t *r)
+{
+    unsigned min = (r[0x110 / 4] >> 7) & 7, mag = (r[0x110 / 4] >> 6) & 1;
+    int64_t reach = 4096 * (llabs((int32_t)r[0x158 / 4]) +
+                            llabs((int32_t)r[0x15c / 4]));
+
+    return (min < 2 && mag == (min == 1)) ||
+           llabs((int32_t)r[0x130 / 4]) + reach > INT32_MAX;
+}
+
+/* The frozen engine, depth control bits 31:28 clear, draws the live pixels. */
+static bool depth_nibble_means_clear(Pair *p, const CrimeEngine *before,
+                                     hwaddr offset, uint64_t value,
+                                     unsigned size)
+{
+    CrimeTestHost *h = &p->live.host;
+    unsigned fr = h->fail_resolve, fd = h->fail_read, fw = h->fail_write;
+    CrimeRefusal ref = {};
+    bool same;
+
+    if ((before->render.parameter[0x1c0 / 4] >> 28) != 0xf) {
+        return true;    /* this write set the bits: nothing to re-run */
+    }
+    p->frozen.e = *before;
+    p->frozen.e.render.parameter[0x1c0 / 4] &= ~(0xfULL << 28);
+    pair_fail(p, CRIME_TEST_NEVER, CRIME_TEST_NEVER, CRIME_TEST_NEVER);
+    p->frozen.result = frozen_crime_engine_write(&p->frozen.e,
+                                                 &p->frozen.host.ops, offset,
+                                                 value, size, &ref);
+    same = p->frozen.result == MEMTX_OK &&
+           crime_test_host_ram_equal(&p->live.host, &p->frozen.host);
+    pair_fail(p, fr, fd, fw);
+    return same;
+}
+
+/*
+ * A command the live engine draws and the frozen one refuses, in a state the
+ * live rules admit: computed from the state words, not the reason alone.
+ */
+static bool live_admits_old_refusal(Pair *p, const CrimeEngine *before,
+                                    hwaddr offset, uint64_t value,
+                                    unsigned size)
+{
+    const char *why = p->frozen.ref.reason;
+    const uint64_t *r = p->live.e.render.parameter;
+    uint32_t draw = r[0x18 / 4], dst = r[0x8 / 4];
+    bool rgba = (dst & 0x3ff) == 0x228 || (dst & 0x3fe) == 0x226;
+
+    if (p->live.result != MEMTX_OK || p->frozen.result == MEMTX_OK || !why) {
+        return false;
+    }
+    if (!strcmp(why, "unsupported primitive state") ||
+        !strcmp(why, "unsupported alpha primitive")) {
+        return (r[0x60 / 4] >> 24) == 2 && (draw & 0x800) && rgba &&
+               (draw & (0x8000 | 5));
+    }
+    if (!strcmp(why, "invalid texture sample")) {
+        return (draw & 0x8000) && texture_beyond_old_rules(r);
+    }
+    return !strcmp(why, "unsupported depth/stencil state: controls") &&
+           (r[0x1c0 / 4] >> 28) == 0xf && (draw & 4) &&
+           depth_nibble_means_clear(p, before, offset, value, size);
+}
+
 void pair_write(Pair *p, hwaddr offset, uint64_t value, unsigned size)
 {
     CrimeEngine before = p->live.e;
@@ -206,7 +273,19 @@ void pair_write(Pair *p, hwaddr offset, uint64_t value, unsigned size)
     p->frozen.result = frozen_crime_engine_write(&p->frozen.e,
                                                  &p->frozen.host.ops, offset,
                                                  value, size, &p->frozen.ref);
-    finish_op(p);
+    if (live_admits_old_refusal(p, &before, offset, value, size)) {
+        /* Nothing was compared; the reference takes the live state. */
+        CrimeTestRamImage *image = crime_test_host_save_ram(&p->live.host);
+
+        p->frozen.e = p->live.e;
+        crime_test_host_load_ram(&p->frozen.host, image);
+        crime_test_ram_image_free(image);
+        p->live_admitted++;
+        g_hash_table_add(p->reasons, (gpointer)p->frozen.ref.reason);
+        finish_op(p, false);
+        return;
+    }
+    finish_op(p, true);
 }
 
 uint64_t pair_read(Pair *p, hwaddr offset, unsigned size)
@@ -221,7 +300,7 @@ uint64_t pair_read(Pair *p, hwaddr offset, unsigned size)
                                                 &p->frozen.host.ops, offset,
                                                 &fv, size, &p->frozen.ref);
     g_assert_cmphex(lv, ==, fv);
-    finish_op(p);
+    finish_op(p, true);
     return lv;
 }
 
@@ -232,7 +311,7 @@ void pair_reset(Pair *p)
     p->live.result = p->frozen.result = MEMTX_OK;
     crime_engine_reset(&p->live.e);
     frozen_crime_engine_reset(&p->frozen.e);
-    finish_op(p);
+    finish_op(p, true);
 }
 
 void pair_end(Pair *p)
