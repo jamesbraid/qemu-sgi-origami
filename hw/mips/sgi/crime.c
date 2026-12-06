@@ -20,6 +20,7 @@
 #include "qemu/module.h"
 #include "qemu/timer.h"
 #include "qemu/units.h"
+#include "exec/target_page.h"
 #include "system/address-spaces.h"
 #include "system/runstate.h"
 #include "trace.h"
@@ -79,6 +80,32 @@ static const char *const crime_drain_names[CRIME_DRAIN_REASONS] = {
     [CRIME_DRAIN_SCAN_OUT] = "scan-out",
 };
 
+/* Report the pending marks dirty; every engine entry ends with this. */
+static void crime_flush_marks(SGICrimeState *s)
+{
+    if (s->mark_end) {
+        sgi_ram_mark_written(s->ram_provider, s->mark_start,
+                             s->mark_end - s->mark_start);
+        s->mark_end = 0;
+    }
+}
+
+/* One dirty report per run of stores in a page, sent after the last store. */
+static void crime_mark(SGICrimeState *s, uint64_t ram, uint64_t length)
+{
+    if (!length) {
+        return;
+    }
+    if (s->mark_end && ram >= s->mark_start &&
+        ram >> TARGET_PAGE_BITS == (s->mark_end - 1) >> TARGET_PAGE_BITS) {
+        s->mark_end = MAX(s->mark_end, ram + length);
+        return;
+    }
+    crime_flush_marks(s);
+    s->mark_start = ram;
+    s->mark_end = ram + length;
+}
+
 /* Every drain point goes through here; the trace shows it while empty. */
 static void crime_drain(SGICrimeState *s, CrimeDrainReason reason)
 {
@@ -88,6 +115,7 @@ static void crime_drain(SGICrimeState *s, CrimeDrainReason reason)
     if (pending) {
         s->resolve_valid = false;
         crime_engine_drain(&s->engine, &s->engine_host, reason);
+        crime_flush_marks(s);
         timer_del(&s->drain_deadline);
     }
 }
@@ -234,7 +262,7 @@ static bool crime_host_write_run(void *opaque, uint64_t bus, const void *data,
         return false;
     }
     memcpy(span.host, data, length);
-    sgi_ram_mark_written(s->ram_provider, span.ram, length);
+    crime_mark(s, span.ram, length);
     return true;
 }
 
@@ -252,9 +280,7 @@ static uint8_t *crime_host_ram_base(void *opaque, uint64_t *size)
 
 static void crime_host_mark(void *opaque, uint64_t ram, uint64_t length)
 {
-    SGICrimeState *s = opaque;
-
-    sgi_ram_mark_written(s->ram_provider, ram, length);
+    crime_mark(opaque, ram, length);
 }
 
 static void crime_host_note(void *opaque, CrimeNote note, uint64_t a,
@@ -817,6 +843,7 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
         s->resolve_valid = false;
         result = crime_engine_write(&s->engine, &s->engine_host,
                                     offset, value, size, &refusal);
+        crime_flush_marks(s);
         if (crime_engine_pending(&s->engine)) {
             crime_deadline_arm(s);
         }

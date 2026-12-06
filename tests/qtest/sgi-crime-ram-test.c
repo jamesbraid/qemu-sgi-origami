@@ -49,11 +49,12 @@ static char *dirty(QTestState *s, unsigned first, unsigned count)
     return probe(s, line);
 }
 
-/* Start a clear of columns x0..x1, rows y0..y1 of the tile at bus `tile`. */
-static void start_clear(QTestState *s, uint32_t tile, unsigned x0,
-                        unsigned x1, unsigned y0, unsigned y1, uint8_t fill)
+/* Start a clear of columns x0..x1, rows y0..y1 of the tiles `tlb` maps. */
+static void start_clear_tlb(QTestState *s, uint64_t tlb, unsigned x0,
+                            unsigned x1, unsigned y0, unsigned y1,
+                            uint8_t fill)
 {
-    qtest_writeq(s, TLB, 0x8000000000000000ULL | (uint64_t)(tile >> 16) << 48);
+    qtest_writeq(s, TLB, tlb);
     qtest_writel(s, TRANSFER, 0);
     qtest_writel(s, TRANSFER + 8, UINT32_MAX);
     qtest_writel(s, TRANSFER + 0x18, fill * 0x01010101U);
@@ -61,6 +62,14 @@ static void start_clear(QTestState *s, uint32_t tile, unsigned x0,
     qtest_writel(s, TRANSFER + 0x48, 1);
     qtest_writel(s, TRANSFER + 0x30, x0 << 16 | y0);
     qtest_writel(s, TRANSFER + 0x838, x1 << 16 | y1);
+}
+
+/* Start a clear of columns x0..x1, rows y0..y1 of the tile at bus `tile`. */
+static void start_clear(QTestState *s, uint32_t tile, unsigned x0,
+                        unsigned x1, unsigned y0, unsigned y1, uint8_t fill)
+{
+    start_clear_tlb(s, 0x8000000000000000ULL | (uint64_t)(tile >> 16) << 48,
+                    x0, x1, y0, y1, fill);
 }
 
 /* Seed the tile with SEED, then clear a rectangle of it to FILL. */
@@ -135,6 +144,21 @@ static void test_pixels_of_two_pages_at_one_offset_are_not_aliases(void)
     clear_rows(s, 0x30000, 7, 22, 7, 15);
     g_assert_cmpstr(dirty(s, 0x2f, 4), ==, "0110");
     check_bytes(s, 0x30000, 7, 22, 7, 15);
+    qtest_quit(s);
+}
+
+static void test_pages_between_two_far_tiles_stay_clean(void)
+{
+    QTestState *s = start();
+    uint64_t tlb = (0x8000ULL | 3) << 48 | (0x8000ULL | 0x10) << 32;
+
+    g_free(probe(s, "log on"));
+    g_free(probe(s, "clean"));
+    /* Row 7 ends tile 3 at page 0x30 and starts tile 0x10 at page 0x100. */
+    start_clear_tlb(s, tlb, 500, 523, 7, 7, FILL);
+    g_assert_cmpstr(dirty(s, 0x30, 1), ==, "1");
+    g_assert_cmpstr(dirty(s, 0x50, 1), ==, "0");
+    g_assert_cmpstr(dirty(s, 0x100, 1), ==, "1");
     qtest_quit(s);
 }
 
@@ -263,8 +287,13 @@ static void test_stream_cost(void)
     s = qtest_init("-M none -cpu R10000 -S -d guest_errors,unimp "
         "-object memory-backend-ram,id=fit,size=64M "
         "-device sgi-crime,id=crime,ram=/objects/fit/fit[0],"
-        "crime-profile=legacy-software,functional-memory-transfer=on");
+        "crime-profile=legacy-software,functional-memory-transfer=on "
+        "-device sgi-ram-fixture,id=f,ram=/objects/fit/fit[0]");
     qtest_sysbus_mmio_map(s, "/machine/peripheral/crime", 0, BASE);
+    if (g_getenv("CRIME_DIRTY_LOG")) {
+        /* A guest display watches RAM, which makes each store cost more. */
+        g_free(probe(s, "log on"));
+    }
     wall_start = g_get_monotonic_time();
     cpu_start = process_cpu_ms(s);
     for (char **l = lines; *l && (!began || drawn < frames); l++) {
@@ -345,6 +374,8 @@ int main(int argc, char **argv)
                    test_narrow_rows_mark_their_own_page);
     qtest_add_func("/sgi/crime/ram/pages-one-offset",
                    test_pixels_of_two_pages_at_one_offset_are_not_aliases);
+    qtest_add_func("/sgi/crime/ram/far-tiles",
+                   test_pages_between_two_far_tiles_stay_clean);
     qtest_add_func("/sgi/crime/ram/ram-end",
                    test_a_run_may_end_at_the_end_of_ram);
     qtest_add_func("/sgi/crime/ram/bank-remap",
