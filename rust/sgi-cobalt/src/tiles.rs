@@ -22,6 +22,8 @@ const GRAIN: usize = 4 << 20;
 const PAGE: u64 = 4096;
 /// Triangles the pool holds before the producer waits.
 const SLOTS: usize = 4096;
+/// Page lists of queued jobs `push` remembers.
+const SEEN: usize = 16;
 /// Pixels a tile is on a side.
 const TILE: u32 = 64;
 
@@ -335,10 +337,10 @@ pub(crate) struct TileRender {
     /// Counts the pages added to `writes`.
     write_ver: u64,
     scratch: Vec<(u64, u64)>,
-    /// The pages the last job queued under the snapshot still held, if `memo_ok`: a job over the
-    /// same pages meets the same pending jobs, so it needs no check.
-    memo: Vec<(u64, u64)>,
-    memo_ok: bool,
+    /// The page lists of recent jobs queued under the snapshot still held: a job over the same
+    /// pages meets the same pending jobs, so it needs no check.
+    seen: Vec<Vec<(u64, u64)>>,
+    seen_at: usize,
     /// The next job begins a pass: the guest's bytes may have changed since the last.
     fresh: bool,
     pushed: bool,
@@ -407,8 +409,8 @@ impl TileRender {
             tex_clean: u64::MAX,
             write_ver: 0,
             scratch: Vec::new(),
-            memo: Vec::new(),
-            memo_ok: false,
+            seen: Vec::new(),
+            seen_at: 0,
             fresh: true,
             pushed: false,
             jobs: 0,
@@ -428,7 +430,7 @@ impl TileRender {
     pub(crate) fn invalidate(&mut self) {
         self.maybe_changed = false;
         self.snap = None;
-        self.memo_ok = false;
+        self.seen.clear();
         self.tex_pages = None;
         self.reads_added = false;
         self.tex_clean = u64::MAX;
@@ -457,7 +459,7 @@ impl TileRender {
         }
         // A triangle drawn on the caller read textures too: the next pass compares them again.
         self.fresh = true;
-        self.memo_ok = false;
+        self.seen.clear();
         self.writes.clear();
         self.reads.clear();
         self.reads_any = false;
@@ -546,7 +548,7 @@ impl TileRender {
             return Pushed::Serial;
         }
         let tex = self.texture_pages(&snap);
-        if self.memo_ok && self.scratch == self.memo {
+        if self.seen.contains(&self.scratch) {
             return self.queue(snap, tri, b);
         }
         // Reads and writes of one job over the same pages cannot be ordered by tile.
@@ -587,8 +589,12 @@ impl TileRender {
                 None => {}
             }
         }
-        self.memo.clone_from(&self.scratch);
-        self.memo_ok = true;
+        if self.seen.len() < SEEN {
+            self.seen.push(self.scratch.clone());
+        } else {
+            self.seen[self.seen_at % SEEN].clone_from(&self.scratch);
+            self.seen_at += 1;
+        }
         self.queue(snap, tri, b)
     }
 
