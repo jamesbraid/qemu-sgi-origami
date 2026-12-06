@@ -77,6 +77,12 @@ pub struct DirectRam {
     size: u64,
 }
 
+// SAFETY: a wide command lends the pointer to workers that touch disjoint
+// bytes, and joins them before the engine call returns.
+unsafe impl Send for DirectRam {}
+// SAFETY: as above.
+unsafe impl Sync for DirectRam {}
+
 impl DirectRam {
     /// # Safety
     /// `size` bytes from `base` stay mapped and writable while the value or a copy is used.

@@ -30,6 +30,18 @@ pub type ReadFn = unsafe extern "C" fn(
     data: *mut u8,
 ) -> bool;
 
+/// The callback of a forked sampler: it names no RAM, so a read that needs
+/// the host fails the sample and the command runs on one thread.
+unsafe extern "C" fn refuse_read(
+    _opaque: *mut c_void,
+    _address: u64,
+    _size: c_uint,
+    _identity: *mut u64,
+    _data: *mut u8,
+) -> bool {
+    false
+}
+
 #[cfg(test)]
 thread_local! {
     /// Samples the native linear path completed, for the test that compares it.
@@ -94,6 +106,9 @@ pub struct Texture {
     mode: u32,
     read: ReadFn,
     opaque: *mut c_void,
+    /// Keep each page's bytes as first read. A fork does not: RAM stands
+    /// still for a command, and `snapshot_bytes` then bounds the bytes read.
+    snapshot: bool,
 }
 
 /// How a texture page entry's 64 KiB sit in RAM, once the host was asked.
@@ -453,6 +468,7 @@ impl Texture {
             mode,
             read,
             opaque,
+            snapshot: true,
         })
     }
 
@@ -465,6 +481,64 @@ impl Texture {
             ram,
             entries: [None; PAGES],
         });
+    }
+
+    /// Ask the host where every valid page entry sits; false unless RAM is
+    /// bound and each entry is one run of it, which a wide command needs.
+    pub(crate) fn place_all(&mut self) -> bool {
+        (0..PAGES as u32).all(|entry| {
+            let raw = (self.tlb[(entry / 4) as usize] >> (48 - 16 * (entry % 4))) as u16;
+
+            raw & 0x8000 == 0 || self.place(entry, raw).is_some()
+        })
+    }
+
+    /// A sampler for one worker: the same state and placements, an empty
+    /// snapshot and no read callback, so only placed pages can be read.
+    pub(crate) fn fork(&self) -> Self {
+        Self {
+            direct: self.direct.as_ref().map(|d| Direct {
+                ram: d.ram,
+                entries: d.entries,
+            }),
+            tlb: self.tlb,
+            pages: [Page::EMPTY; PAGES],
+            page_count: 0,
+            snapshot_bytes: 0,
+            taps: 0,
+            fragments: 0,
+            bytes: self.bytes,
+            kind: self.kind,
+            function: self.function,
+            environment: self.environment,
+            border: self.border,
+            plane: self.plane,
+            anchor: self.anchor,
+            u: self.u,
+            v: self.v,
+            largest: self.largest,
+            flags: self.flags,
+            point: self.point,
+            mode: self.mode,
+            read: refuse_read,
+            opaque: ptr::null_mut(),
+            snapshot: false,
+        }
+    }
+
+    /// Whether workers that sampled these forks between them stayed inside
+    /// every cap that one sampler over all their fragments would have met.
+    pub(crate) fn within_caps(forks: &[&Self]) -> bool {
+        let taps: u64 = forks.iter().map(|t| u64::from(t.taps)).sum();
+        let bytes: u64 = forks.iter().map(|t| u64::from(t.snapshot_bytes)).sum();
+        let mut pages: Vec<u64> = forks
+            .iter()
+            .flat_map(|t| t.pages[..t.page_count].iter().map(|p| p.identity))
+            .collect();
+
+        pages.sort_unstable();
+        pages.dedup();
+        taps <= u64::from(MAX_TAPS) && bytes <= u64::from(MAX_SNAPSHOT) && pages.len() <= PAGES
     }
 
     /// The RAM and the identity of page entry `entry`'s first byte, if the
@@ -543,11 +617,24 @@ impl Texture {
                 let page = &mut self.pages[self.page_count];
                 self.page_count += 1;
                 page.identity = identity >> 16;
-                page.data = zeroed(PAGE_BYTES);
-                page.present = zeroed(PAGE_BYTES / 8);
+                if self.snapshot {
+                    page.data = zeroed(PAGE_BYTES);
+                    page.present = zeroed(PAGE_BYTES / 8);
+                }
                 self.page_count - 1
             }
         };
+        if !self.snapshot {
+            self.snapshot_bytes += self.bytes;
+            if self.snapshot_bytes > MAX_SNAPSHOT {
+                return None;
+            }
+            return Some(if self.bytes == 4 {
+                u32::from_be_bytes(data)
+            } else {
+                u32::from(u16::from_be_bytes([data[0], data[1]]))
+            });
+        }
         let page = &mut self.pages[index];
         // A page whose allocation failed stays unusable.
         let (Some(store), Some(present)) = (page.data.as_mut(), page.present.as_mut()) else {
@@ -1602,6 +1689,54 @@ mod tests {
         ] {
             t.plane[2] = [start, slope, 0];
             assert_eq!(t.plane_values(1, 0).is_some(), drawn, "{start} {slope}");
+        }
+    }
+
+    #[test]
+    fn forks_are_inside_the_caps_only_if_one_sampler_over_all_of_them_would_be() {
+        let (p, tlb) = constant_state();
+        let ram = Ram::new();
+        let t = texture(&p, &tlb, true, &ram).unwrap();
+        let (mut a, mut b) = (t.fork(), t.fork());
+
+        a.taps = MAX_TAPS / 2;
+        b.taps = MAX_TAPS / 2;
+        assert!(Texture::within_caps(&[&a, &b]));
+        b.taps += 1;
+        assert!(!Texture::within_caps(&[&a, &b]));
+        b.taps = 0;
+        a.snapshot_bytes = MAX_SNAPSHOT / 2 + 1;
+        b.snapshot_bytes = MAX_SNAPSHOT / 2;
+        assert!(!Texture::within_caps(&[&a, &b]));
+        // Each fork alone holds all 112 pages, and both name the same ones.
+        for (i, fork) in [&mut a, &mut b].into_iter().enumerate() {
+            fork.snapshot_bytes = 0;
+            fork.page_count = PAGES;
+            for (n, page) in fork.pages.iter_mut().enumerate() {
+                page.identity = (n + i * (PAGES - 1)) as u64;
+            }
+        }
+        assert!(!Texture::within_caps(&[&a, &b]));
+        b.page_count = 0;
+        assert!(Texture::within_caps(&[&a, &b]));
+    }
+
+    #[test]
+    fn the_page_cap_over_all_forks_is_112_distinct_pages() {
+        let (p, tlb) = constant_state();
+        let ram = Ram::new();
+        let t = texture(&p, &tlb, true, &ram).unwrap();
+        let (mut a, mut b) = (t.fork(), t.fork());
+
+        a.page_count = PAGES;
+        for (n, page) in a.pages.iter_mut().enumerate() {
+            page.identity = n as u64;
+        }
+        b.page_count = 1;
+        // Page 111 is one of the 112 already named; page 112 is the 113th.
+        for (identity, inside) in [(111, true), (112, false)] {
+            b.pages[0].identity = identity;
+            assert_eq!(Texture::within_caps(&[&a, &b]), inside, "page {identity}");
         }
     }
 

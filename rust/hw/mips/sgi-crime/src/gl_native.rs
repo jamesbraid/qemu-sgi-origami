@@ -4,8 +4,10 @@
 //! planned pixel by pixel and checked for aliases before anything reaches RAM.
 
 use std::ffi::{c_uint, c_void, CStr};
+use std::sync::Mutex;
 
 use crate::color::{bad_blend_function, Output, BLEND_FUNC, DRAWMODE, WORDS};
+use crate::fork_join::{self, Wide};
 use crate::gl_depth::{Depth, NEED_DX, NEED_DY, NEED_START};
 use crate::gl_line::{Fragment, Line};
 use crate::gl_transfer::{gl_field, output, Mapper, Through, Tile, Tlbs, DRAW_BLEND, VERTEX_GL};
@@ -706,6 +708,132 @@ fn plan_fragment<M: Mapper>(
     })
 }
 
+/// The command, lent to workers while its own sampler, the one part with raw
+/// pointers, is out of it.
+struct Shared<'a>(&'a Admitted);
+
+// SAFETY: workers only read it, and `plan_wide` empties `texture` first.
+unsafe impl Sync for Shared<'_> {}
+
+impl Shared<'_> {
+    /// A method, so a closure captures the wrapper and not the field in it.
+    fn get(&self) -> &Admitted {
+        self.0
+    }
+}
+
+/// A forked sampler on its way to a worker.
+struct Forked(Texture);
+
+// SAFETY: the sampler's raw pointers are null or point at RAM that workers
+// read while the command holds it, and the fork is used by one thread.
+unsafe impl Send for Forked {}
+
+/// `plan_pixels` over `workers` threads, a range of rows each, joined in row
+/// order; returns the suppressed count. `None`, `pixels` untouched, for the
+/// one-thread plan to run: whatever it cannot prove exact lands there.
+fn plan_wide<P: RamPort>(
+    m: &mut Through<P>,
+    tlbs: &Tlbs,
+    a: &mut Admitted,
+    p: &[u64; WORDS],
+    (workers, pixels): (usize, &mut Vec<Pixel>),
+) -> Option<u32> {
+    let shape = &a.shape;
+    let (width, rows) = (shape.width, shape.samples.checked_div(shape.width)?);
+
+    if !matches!(shape.opcode, OP_TRIANGLE | OP_RECT) || !shape.fragments.is_empty() || rows == 0 {
+        return None;
+    }
+    let far = |x0: i32, d: i32, n: u32| (x0 + d * (n as i32 - 1)).clamp(0, FB_LIMIT - 1) as u32;
+    let near = |x0: i32| x0.clamp(0, FB_LIMIT - 1) as u32;
+    let (xs, ys) = (
+        (near(shape.x0), far(shape.x0, shape.dx, width)),
+        (near(shape.y0), far(shape.y0, shape.dy, rows)),
+    );
+    let corners = (
+        (xs.0.min(xs.1), ys.0.min(ys.1)),
+        (xs.0.max(xs.1), ys.0.max(ys.1)),
+    );
+    let tiles = m.tiles.as_mut()?;
+
+    tiles.resolve_box(m.port, tlbs.render, a.output.bank, a.output.bytes, corners);
+    if a.depth.active() {
+        tiles.resolve_box(m.port, tlbs.render, 2, 4, corners);
+    }
+    if let Some(texture) = a.texture.as_deref_mut() {
+        m.bind(texture);
+        if !texture.place_all() {
+            return None;
+        }
+    }
+    let textured = a.texture.is_some();
+    let forks = Mutex::new(
+        (0..workers)
+            .filter_map(|_| a.texture.as_deref().map(|t| Forked(t.fork())))
+            .collect::<Vec<_>>(),
+    );
+    let step = rows.div_ceil(workers as u32 * 4);
+    let jobs: Vec<(u32, u32)> = (0..rows)
+        .step_by(step as usize)
+        .map(|row| (row * width, (row + step).min(rows) * width))
+        .collect();
+    let frozen = m.tiles.as_ref()?.frozen();
+    let held = a.texture.take();
+    let shared = Shared(&*a);
+    let ran = fork_join::run(
+        workers,
+        jobs,
+        || forks.lock().ok().and_then(|mut f| f.pop()),
+        |lane: &mut Option<Forked>, (first, end)| -> Result<(Vec<Pixel>, u32), Refused> {
+            let mut view = frozen;
+            let mut out = Vec::new();
+            let mut suppressed = 0;
+            let mut texture = lane.as_mut().map(|f| &mut f.0);
+
+            if textured && texture.is_none() {
+                return Err(Refused::Stop(fork_join::WORKER_FAILED));
+            }
+            for i in first..end {
+                let planned = plan_fragment(
+                    &mut view,
+                    tlbs,
+                    (shared.get(), texture.as_deref_mut()),
+                    p,
+                    i,
+                )?;
+
+                suppressed += u32::from(planned.suppressed);
+                if let Some(pixel) = planned.pixel {
+                    try_push(&mut out, pixel).ok_or(Refused::Stop(OUT_OF_MEMORY))?;
+                }
+            }
+            Ok((out, suppressed))
+        },
+    );
+
+    a.texture = held;
+    let (results, lanes) = ran.ok()?;
+    let used: Vec<&Texture> = lanes
+        .iter()
+        .filter_map(|l| l.as_ref().map(|f| &f.0))
+        .collect();
+
+    if textured && !Texture::within_caps(&used) {
+        return None;
+    }
+    let parts = results.into_iter().collect::<Result<Vec<_>, _>>().ok()?;
+
+    pixels
+        .try_reserve(parts.iter().map(|(v, _)| v.len()).sum())
+        .ok()?;
+    for (part, _) in &parts {
+        pixels.extend_from_slice(part);
+    }
+    fork_join::ran_wide(0);
+    Some(parts.iter().map(|(_, n)| n).sum())
+}
+
 /// Every pixel the command draws, in order, and how many fragments fell on
 /// an unmapped tile. Translates through the host as the C planner does.
 fn plan_pixels<P: RamPort>(
@@ -713,12 +841,18 @@ fn plan_pixels<P: RamPort>(
     tlbs: &Tlbs,
     a: &mut Admitted,
     p: &[u64; WORDS],
+    wide: Wide,
 ) -> Result<(Vec<Pixel>, u32), Refused> {
     let mut pixels =
         reserve::<Pixel>(a.shape.capacity as usize).ok_or(Refused::Stop(PLAN_ALLOCATION))?;
     let (mut suppressed, mut stipple) = (0, a.stipple);
     let mut m = Through::new(port);
 
+    if wide.applies(a.shape.samples as usize) && a.stipple.is_none() {
+        if let Some(count) = plan_wide(&mut m, tlbs, a, p, (wide.workers, &mut pixels)) {
+            return Ok((pixels, count));
+        }
+    }
     let mut texture = a.texture.take();
 
     for i in 0..a.shape.samples {
@@ -746,9 +880,11 @@ fn run<P: RamPort + NoteSink>(
     tlbs: &Tlbs,
     p: &[u64; WORDS],
     start: Option<usize>,
+    wide: Result<Wide, &'static CStr>,
 ) -> Result<(), Refused> {
     let mut a = admit::<P>(p, tlbs.texture, start)?;
-    let (mut pixels, suppressed) = plan_pixels(port, tlbs, &mut a, p)?;
+    let wide = wide.map_err(Refused::Stop)?;
+    let (mut pixels, suppressed) = plan_pixels(port, tlbs, &mut a, p, wide)?;
 
     let active = a.depth.active();
 
@@ -785,7 +921,18 @@ pub fn commit<P: RamPort + NoteSink>(
     p: &[u64; WORDS],
     start: Option<usize>,
 ) -> Outcome {
-    run(port, tlbs, p, start).map_or_else(Outcome::from, |()| Outcome::Ok)
+    run(port, tlbs, p, start, fork_join::wide()).map_or_else(Outcome::from, |()| Outcome::Ok)
+}
+
+/// `commit` over `wide` threads for the commands large enough to share.
+pub fn commit_wide<P: RamPort + NoteSink>(
+    port: &mut P,
+    tlbs: &Tlbs,
+    p: &[u64; WORDS],
+    start: Option<usize>,
+    wide: Wide,
+) -> Outcome {
+    run(port, tlbs, p, start, Ok(wide)).map_or_else(Outcome::from, |()| Outcome::Ok)
 }
 
 #[cfg(test)]
@@ -2299,5 +2446,103 @@ mod tests {
         rig.ok();
         assert_eq!(rig.board.notes, [(Note::FragmentsSuppressed, [2, 10, 0])]);
         assert_eq!(rig.calls(), (0, 0, 0));
+    }
+
+    fn next(rng: &mut u64) -> u64 {
+        *rng = rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let z = (*rng ^ (*rng >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    /// A random triangle on a 2 by 2 tile screen over random RAM, its shading, texture, depth
+    /// test, logic op and tile mapping chosen by chance.
+    fn random_scene(seed: u64) -> Rig {
+        let rng = &mut { seed };
+        let mut rig = textured(0x2371_b9d5);
+        let draw = (DRAW & !0x78 | (1 + next(rng) % 15) << 3)
+            | if next(rng) % 2 == 0 { 1 << 16 } else { 0 }
+            | if next(rng) % 2 == 0 { 1 << 15 } else { 0 }
+            | if next(rng) % 2 == 0 { 4 | 2 } else { 0 }
+            | if next(rng) % 4 == 0 { 1 << 9 } else { 0 };
+
+        rig.board.direct = true;
+        for byte in rig.board.ram.iter_mut() {
+            *byte = next(rng) as u8;
+        }
+        rig.board.ram[0xa_fc00..0xa_fc04].copy_from_slice(&0x2371_b9d5u32.to_be_bytes());
+        rig.render = [0; 192];
+        for (bank, pages) in [(0, [2u64, 4, 5, 6]), (2, [3, 7, 8, 9])] {
+            for (n, index) in [0usize, 1, 16, 17].into_iter().enumerate() {
+                let page = match next(rng) % 16 {
+                    0 => continue,
+                    1 => pages[0],
+                    _ => pages[n],
+                };
+
+                rig.render[bank * 64 + index / 4] |= (0x8000 | page) << (48 - 16 * (index % 4));
+            }
+        }
+        rig.render[93 / 4] = 0x800a << 32;
+        let edges = (next(rng) % 4) << 16;
+        let mut vertices = vec![];
+
+        for i in 0..6 {
+            vertices.push((VERTEX_GL + i, next(rng) % (300 * 64)));
+        }
+        rig.set(&vertices);
+        rig.set(&[
+            (PRIMITIVE, 2 << 24 | edges),
+            (DRAWMODE, draw),
+            (CONTROL, (next(rng) % 8) << 25),
+            (PLANE_START, next(rng) % (1 << 28)),
+            (PLANE_DX, (next(rng) % (1 << 22)).wrapping_sub(1 << 21)),
+            (PLANE_DY, (next(rng) % (1 << 22)).wrapping_sub(1 << 21)),
+            (LOGICOP, next(rng) % 16),
+        ]);
+        for word in [0xe0 / 4, 0xf0 / 4, 0xf4 / 4, 0x100 / 4, 0x104 / 4] {
+            rig.set(&[(word, next(rng) & 0xffff_ffff)]);
+        }
+        for word in [0xf8 / 4, 0xfc / 4, 0x108 / 4, 0x10c / 4] {
+            rig.set(&[(word, next(rng) & 0xffff_ffff)]);
+        }
+        rig
+    }
+
+    /// Everything a command can change or say.
+    type Seen = (Outcome, Vec<u8>, Vec<(u64, u64)>, Vec<(Note, [u64; 3])>);
+
+    fn seen(seed: u64, wide: Wide) -> Seen {
+        let mut rig = random_scene(seed);
+        let tlbs = Tlbs {
+            render: &rig.render,
+            linear: &rig.linear,
+            texture: &rig.texture,
+        };
+        let outcome = commit_wide(&mut rig.board, &tlbs, &rig.p, None, wide);
+
+        (outcome, rig.board.ram, rig.board.marks, rig.board.notes)
+    }
+
+    #[test]
+    fn a_triangle_gives_the_same_ram_marks_and_outcome_on_any_number_of_threads() {
+        let mut drawn = 0;
+
+        for seed in 0..400 {
+            let one = seen(seed, Wide::ONE);
+
+            drawn += usize::from(one.0 == Outcome::Ok);
+            for workers in [1, 2, 3, 8] {
+                assert!(
+                    one == seen(seed, Wide { workers, min: 0 }),
+                    "scene {seed} on {workers} threads"
+                );
+            }
+        }
+        // Most scenes draw, and the wide plan is what ran.
+        assert!(drawn > 100, "{drawn}");
+        let planned = fork_join::wide_runs()[0];
+
+        assert!(planned > 100, "{planned}");
     }
 }
