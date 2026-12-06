@@ -58,8 +58,8 @@ impl Mix {
     }
 }
 
-fn plan<'t, 'a>(t: &'t Target<'a>, smooth: bool) -> Option<Plan<'t, 'a>> {
-    if cfg!(feature = "frag-stats") || smooth {
+fn plan<'t, 'a>(t: &'t Target<'a>) -> Option<Plan<'t, 'a>> {
+    if cfg!(feature = "frag-stats") {
         return None;
     }
     #[cfg(test)]
@@ -128,6 +128,9 @@ struct Rows {
     area: i64,
     /// A depth step along x, as quotient and remainder of the area.
     dz: (i64, i64),
+    /// With smooth shading, each colour channel's step along x as quotient and remainder of
+    /// twice the area.
+    dc: Option<[(i64, i64); 4]>,
 }
 
 impl Rows {
@@ -141,7 +144,7 @@ impl Rows {
 /// Draw the triangle's rows; false if this state is not one this path draws, with nothing drawn.
 pub(super) fn draw<M: Memory>(ctx: &mut Ctx<'_, '_>, mem: &mut M) -> bool {
     let t = ctx.target;
-    let Some(plan) = plan(t, ctx.smooth) else {
+    let Some(plan) = plan(t) else {
         return false;
     };
     let Ok(area) = i64::try_from(ctx.area) else {
@@ -162,12 +165,25 @@ pub(super) fn draw<M: Memory>(ctx: &mut Ctx<'_, '_>, mem: &mut M) -> bool {
         .map(|(w, z)| w * i128::from(z))
         .sum();
     let dq = div_floor(dnum, ctx.area);
+    let channel = |v: &Vertex, i: usize| i128::from(v.rgba >> (24 - 8 * i) & 0xff);
+    let dc = ctx.smooth.then(|| {
+        std::array::from_fn(|i| {
+            let dnum: i128 = dx
+                .iter()
+                .zip([&a, &b, &c])
+                .map(|(w, v)| 2 * w * channel(v, i))
+                .sum();
+            let dq = div_floor(dnum, 2 * ctx.area);
+            (dq as i64, (dnum - dq * 2 * ctx.area) as i64)
+        })
+    });
     let rows = Rows {
         step: edges.map(|(_, _, dy, _)| dy * 64),
         dx,
         dy,
         area,
         dz: (dq as i64, (dnum - dq * ctx.area) as i64),
+        dc,
     };
     let [mut bx0, mut by0, mut bx1, mut by1] = t.bounds();
     if let Some([wx0, wy0, wx1, wy1]) = plan.window {
@@ -280,6 +296,10 @@ struct Chunk<'p, 'a> {
     flat: u32,
     /// The depth at the first pixel as quotient and remainder of the area.
     z: (i64, i64),
+    /// The colour channels at the first pixel, likewise of twice the area, with smooth shading.
+    shade: Option<[(i64, i64); 4]>,
+    /// Twice the area.
+    area2: i64,
 }
 
 /// Draw `n` pixels from offset `k` through the rows `(depth, colour)` that start at pixel `x`:
@@ -300,6 +320,19 @@ fn chunk(
     let znum =
         w0[0] * i128::from(ctx.a.z) + w0[1] * i128::from(ctx.b.z) + w0[2] * i128::from(ctx.c.z);
     let zq = div_floor(znum, ctx.area);
+    let shade = rows.dc.map(|_| {
+        let vs = [&ctx.a, &ctx.b, &ctx.c];
+        std::array::from_fn(|i| {
+            let sum: i128 = w0
+                .iter()
+                .zip(vs)
+                .map(|(w, v)| w * i128::from(v.rgba >> (24 - 8 * i) & 0xff))
+                .sum();
+            let num = 2 * sum + ctx.area;
+            let q = div_floor(num, 2 * ctx.area);
+            (q as i64, (num - q * 2 * ctx.area) as i64)
+        })
+    });
     let c = Chunk {
         plan,
         rows,
@@ -311,6 +344,8 @@ fn chunk(
         zoff: ctx.zoff,
         flat: ctx.flat,
         z: (zq as i64, (znum - zq * ctx.area) as i64),
+        shade,
+        area2: 2 * rows.area,
     };
     let Some(tex) = &ctx.target.tex else {
         return pixels(&c, None);
@@ -328,6 +363,14 @@ fn chunk(
     tex.with_lanes(|lanes| pixels(&c, Some((lanes, setup, sums))))
 }
 
+/// One step of a quotient and remainder pair: `(q, r)` plus the step `(dq, dr)`, `r` below `d`.
+#[inline(always)]
+fn carry((q, r): (i64, i64), (dq, dr): (i64, i64), d: i64) -> (i64, i64) {
+    let r = r + dr;
+    let over = i64::from(r >= d);
+    (q + dq + over, r - over * d)
+}
+
 /// The first and last pixel of a row stored to.
 type Written = (Option<(usize, usize)>, Option<(usize, usize)>);
 
@@ -339,18 +382,25 @@ fn pixels(
 ) -> Written {
     let (plan, rows) = (c.plan, c.rows);
     let (mut zq, mut zr) = c.z;
+    let mut shading = c.shade;
+    let c_area2 = c.area2;
     let (dzq, dzr) = rows.dz;
     let step = tex.as_ref().map_or([0; 3], |t| t.1.step());
     let (mut dw, mut cw): (Option<(usize, usize)>, Option<(usize, usize)>) = (None, None);
     let span = |r: Option<(usize, usize)>, i: usize| Some((r.map_or(i, |r| r.0), i));
     for i in 0..c.n {
         let z = offset_z(zq as u32, c.zoff);
-        zr += dzr;
-        zq += dzq;
-        if zr >= rows.area {
-            zr -= rows.area;
-            zq += 1;
-        }
+        let flat = match &mut shading {
+            Some(ch) => {
+                let word = ch.iter().fold(0, |w, c| w << 8 | c.0 as u32);
+                for (c, d) in ch.iter_mut().zip(rows.dc.iter().flatten()) {
+                    *c = carry(*c, *d, c_area2);
+                }
+                word
+            }
+            None => c.flat,
+        };
+        (zq, zr) = carry((zq, zr), (dzq, dzr), rows.area);
         // SAFETY: `lend` gave `n` pixels of each row, and `i < n`.
         let pdw = unsafe { c.depth.add(i * 4) }.cast::<u32>();
         let word = u32::from_le(unsafe { pdw.read_unaligned() });
@@ -367,9 +417,9 @@ fn pixels(
         }
         let rgba = match (&mut tex, sums) {
             (Some((lanes, setup, _)), Some(sums)) => {
-                lanes.shade(setup, c.x + i as i64, c.y, &sums, c.flat)
+                lanes.shade(setup, c.x + i as i64, c.y, &sums, flat)
             }
-            _ => c.flat,
+            _ => flat,
         };
         if plan.write {
             let out = word & 0xff00_0000 | frag;
