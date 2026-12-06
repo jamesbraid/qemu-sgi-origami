@@ -223,6 +223,21 @@ static void stream_map(QTestState *s, unsigned bank, unsigned first,
  * -m perf: replay the CRIME_STREAM file (sgi-crime-stream.py), print a digest.
  * CRIME_FRAMES caps the frames drawn; 0 does the setup alone.
  */
+/* CPU milliseconds the QEMU process and all its threads have used so far. */
+static double process_cpu_ms(QTestState *s)
+{
+    g_autofree char *path = g_strdup_printf("/proc/%d/stat", qtest_pid(s));
+    g_autofree char *text = NULL;
+    unsigned long user, system;
+
+    g_assert(g_file_get_contents(path, &text, NULL, NULL));
+    /* The command name may hold spaces; the numbers follow the last ')'. */
+    g_assert_cmpint(sscanf(strrchr(text, ')') + 1,
+                           " %*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u "
+                           "%lu %lu", &user, &system), ==, 2);
+    return (user + system) * 1000.0 / sysconf(_SC_CLK_TCK);
+}
+
 static void test_stream_cost(void)
 {
     const char *path = g_getenv("CRIME_STREAM");
@@ -234,6 +249,8 @@ static void test_stream_cost(void)
     g_auto(GStrv) lines = NULL;
     g_autoptr(QDict) state = NULL;
     uint64_t hash = 0xcbf29ce484222325ULL, seed = 0x9e3779b97f4a7c15ULL;
+    int64_t wall_start = 0;
+    double cpu_start = 0;
     QTestState *s;
 
     if (!path || !g_file_get_contents(path, &text, NULL, NULL)) {
@@ -248,12 +265,16 @@ static void test_stream_cost(void)
         "-device sgi-crime,id=crime,ram=/objects/fit/fit[0],"
         "crime-profile=legacy-software,functional-memory-transfer=on");
     qtest_sysbus_mmio_map(s, "/machine/peripheral/crime", 0, BASE);
+    wall_start = g_get_monotonic_time();
+    cpu_start = process_cpu_ms(s);
     for (char **l = lines; *l && (!began || drawn < frames); l++) {
         unsigned size, bank, first, count, byte;
         uint64_t offset, value, len;
 
         if (!strcmp(*l, "begin")) {
             began = true;
+            wall_start = g_get_monotonic_time();
+            cpu_start = process_cpu_ms(s);
         } else if (!strcmp(*l, "frame")) {
             drawn++;
         } else if (sscanf(*l, "map %u %x %u", &bank, &first, &count) == 3) {
@@ -287,6 +308,10 @@ static void test_stream_cost(void)
             }
         }
     }
+    /* With no "begin" line the window is the whole stream. */
+    g_test_message("crime-stream-time wall_ms %.0f cpu_ms %.0f frames %u",
+                   (g_get_monotonic_time() - wall_start) / 1000.0,
+                   process_cpu_ms(s) - cpu_start, drawn);
     state = qtest_qmp_assert_success_ref(s, "{'execute':'query-status'}");
     g_assert_cmpstr(qdict_get_str(state, "status"), ==, "prelaunch");
     for (char **l = lines; *l; l++) {
