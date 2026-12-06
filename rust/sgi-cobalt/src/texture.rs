@@ -474,6 +474,21 @@ impl<'a> Sampler<'a> {
         Some(out)
     }
 
+    /// The decoded copies of the levels a sample can reach, taken now; a level the machine keeps
+    /// no copy of is left out, and a job reads the guest's bytes for it.
+    pub(crate) fn hold<M: Memory>(&self, mem: &mut M) -> Vec<Arc<Level>> {
+        let top = if self.wants_lod() { self.hi } else { self.lo };
+        (self.lo..=top)
+            .filter_map(|k| {
+                self.resolve(mem, k);
+                match &self.levels.borrow()[k as usize] {
+                    Slot::Cached(l) => Some(l.clone()),
+                    _ => None,
+                }
+            })
+            .collect()
+    }
+
     /// Have level `k`'s decoded copy current, if the machine keeps one.
     fn resolve<M: Memory>(&self, mem: &mut M, k: i64) {
         let mut slots = self.levels.borrow_mut();

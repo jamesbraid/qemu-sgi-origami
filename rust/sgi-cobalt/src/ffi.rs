@@ -268,9 +268,7 @@ impl Cobalt {
         let Some(hooks) = hooks else {
             let mut eng = CobaltEngine::new(mem, trace, aperture_values, notify);
             let map = eng.engine_mut().share_map();
-            if tiles > 0 {
-                eng.engine_mut().enable_tiles(tiles);
-            }
+            eng.engine_mut().enable_tiles(tiles);
             let waiting = eng.events_waiting().expect("the outbox keeps its flag");
             return Cobalt {
                 inline: Some(eng),
@@ -288,9 +286,7 @@ impl Cobalt {
         let mut eng = crate::engine::Engine::new();
         eng.aperture_values = aperture_values;
         let map = eng.share_map();
-        if tiles > 0 {
-            eng.enable_tiles(tiles);
-        }
+        eng.enable_tiles(tiles);
         #[cfg(feature = "gpu")]
         if let Some(g) = gpu {
             eng.install_gpu(g);

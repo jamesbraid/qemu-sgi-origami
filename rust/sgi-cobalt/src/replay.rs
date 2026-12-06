@@ -525,15 +525,13 @@ pub fn replay_tiled(text: &str, workers: usize) -> Result<(Engine, Sparse, Repor
     Ok((t.0, t.1, report))
 }
 
-/// `replay` through the command processor, its pool drawing on `workers` tile threads (none: on
-/// the processor). Each stop is compared once the pipeline has settled.
+/// `replay` through the command processor, its pool drawing on `workers` tile threads (none: the processor runs the
+/// tiles). Each stop is compared once the pipeline has settled.
 pub fn replay_pipe(text: &str, workers: usize) -> Result<(Engine, Sparse, Report), String> {
     let mut e = Engine::new();
-    if workers > 0 {
-        e.enable_tiles(workers);
-    }
+    e.enable_tiles(workers);
     let mem = Arc::new(Mutex::new(Sparse {
-        tile: workers > 0,
+        tile: true,
         ..Sparse::default()
     }));
     let outbox = Arc::new(sgi_engine::Outbox::new(None));

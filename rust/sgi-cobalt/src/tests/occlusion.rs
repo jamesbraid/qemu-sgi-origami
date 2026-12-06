@@ -118,15 +118,40 @@ fn only_a_fragment_through_the_stencil_and_depth_tests_counts() {
     }
 }
 
-/// The pool reports no passing fragment, so a counted triangle is the caller's.
+/// A counted triangle is queued like any other: each tile records a passing fragment and the latch
+/// takes it when the pool is settled, so a sync node after it reads the verdict.
 #[test]
-fn a_counted_triangle_is_drawn_on_the_caller_with_the_pool_on() {
-    for (bits, counted) in [(INIT | ENABLE, true), (0, false)] {
+fn a_counted_triangle_on_the_pool_gives_its_verdict_at_retirement() {
+    for workers in [0, 2] {
+        for (bits, counted) in [(INIT | ENABLE, true), (0, false)] {
+            let mut r = rig();
+            r.draw_on_pool(workers);
+            let n = run_nodes(&mut r, &[(&triangle(ALWAYS, bits), 0), (&PAD, LINK_SYNC)]);
+            assert_eq!(n[1].1, retired(n[1].0, counted), "{workers} workers, counting {counted}");
+            assert!(r.e.tile_stats()[0] > 0, "{workers} workers: the pool drew nothing");
+        }
+    }
+}
+
+/// A word that restarts the count comes after the counted jobs before it: they fold into the latch
+/// first, so the restart clears them, and a job queued after it counts afresh.
+#[test]
+fn a_restart_of_the_count_follows_the_counted_jobs_before_it() {
+    for workers in [0, 2] {
         let mut r = rig();
-        r.draw_on_pool(2);
-        let n = run_nodes(&mut r, &[(&triangle(ALWAYS, bits), 0), (&PAD, LINK_SYNC)]);
-        assert_eq!(n[1].1, retired(n[1].0, counted), "counting {counted}");
-        assert_eq!(r.e.tile_stats()[0] > 0, !counted, "counting {counted}");
+        r.draw_on_pool(workers);
+        let n = run_nodes(
+            &mut r,
+            &[
+                (&triangle(ALWAYS, INIT | ENABLE), 0),
+                (&triangle(NEVER, INIT | ENABLE), 0),
+                (&PAD, LINK_SYNC),
+                (&triangle(ALWAYS, ENABLE), 0),
+                (&PAD, LINK_SYNC),
+            ],
+        );
+        assert_eq!(n[2].1, retired(n[2].0, false), "{workers} workers: after the restart");
+        assert_eq!(n[4].1, retired(n[4].0, true), "{workers} workers: a job after it counts");
     }
 }
 
