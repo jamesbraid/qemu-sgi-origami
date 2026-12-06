@@ -1918,3 +1918,50 @@ fn sync_floor() {
         us[n * 9 / 10]
     );
 }
+
+/// A recorded trace through the GPU back end, named by `TRACE`: the memory digest and what the CPU
+/// reference still drew, by primitive and by reason.
+#[test]
+#[ignore = "replays a recorded trace"]
+fn a_recorded_trace_on_the_gpu_back_end() {
+    let path = std::env::var("TRACE").expect("TRACE names a trace file");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let gpu = Gpu3d::new(&own_device(), POOL_PAGES).unwrap();
+    let t = std::time::Instant::now();
+    let (mut e, mem, report) = crate::replay::replay_gpu(&text, gpu).unwrap();
+    let s = e.with_gpu(|g| g.stats).unwrap();
+    println!(
+        "{:.1} s, {} writes, {} mismatches, digest {:016x}, adapter {}",
+        t.elapsed().as_secs_f64(),
+        report.writes,
+        report.mismatches.len(),
+        mem.digest(),
+        e.with_gpu(|g| g.adapter().to_string()).unwrap()
+    );
+    println!("{s:?}");
+    for (n, name) in s.by_class.iter().zip(crate::tiles::CLASSES) {
+        println!("cpu {name}: {n}");
+    }
+    for (n, name) in s.why.iter().zip(WHY) {
+        println!("why {name}: {n}");
+    }
+    for m in report.mismatches.iter().take(5) {
+        println!("mismatch: {m}");
+    }
+}
+
+#[test]
+fn what_the_cpu_reference_draws_is_counted_by_primitive_and_reason() {
+    let Some(a) = adapter() else { return };
+    let scenes = crate::tests::gpu_scenes::pinning_scenes();
+    let run = |key: &str| {
+        let s = scenes.iter().find(|s| s.meta.contains(key));
+        let (_, stats, _) = frag_tests::run_gpu(s.expect(key), new_gpu(&a, POOL_PAGES));
+        stats
+    };
+    let s = run("8-bit buffer");
+    assert_eq!((s.cpu, s.why[Why::Colour8 as usize]), (1, 1));
+    assert_eq!(s.by_class[1], 1);
+    let s = run("points and one-pixel lines");
+    assert_eq!((s.by_class[2], s.by_class[3]), (5, 8));
+}

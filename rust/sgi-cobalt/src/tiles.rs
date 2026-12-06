@@ -74,6 +74,46 @@ pub(crate) enum Kind {
     XferLine(Vertex, Vertex),
 }
 
+/// The names `Kind::class` counts the CPU reference's draws under in GPU mode.
+#[cfg(feature = "gpu")]
+pub(crate) const CLASSES: [&str; 15] = [
+    "none",
+    "triangle",
+    "3D point",
+    "3D line",
+    "2D point",
+    "2D line",
+    "polygon stipple span",
+    "rectangle fill",
+    "fan fill",
+    "textured rectangle",
+    "glyph rectangle",
+    "other quad",
+    "clear",
+    "transfer triangle",
+    "transfer line",
+];
+
+#[cfg(feature = "gpu")]
+impl Kind {
+    /// The index in `CLASSES` of what this primitive is under `st`.
+    pub(crate) fn class(&self, st: &State) -> usize {
+        match self {
+            Kind::None => 0,
+            Kind::Tri(_) => 1,
+            Kind::Point3(_) => 2,
+            Kind::Line3(_) => 3,
+            Kind::Point2(_) => 4,
+            Kind::Line2(..) => 5,
+            Kind::Span(..) => 6,
+            Kind::Quad(q) => draw::quad_class(st, q),
+            Kind::Clear { .. } => 12,
+            Kind::XferTri(_) => 13,
+            Kind::XferLine(..) => 14,
+        }
+    }
+}
+
 /// What drawing a primitive found: whether a fragment passed, and what it left undrawn.
 pub(crate) struct Outcome {
     pub(crate) hit: bool,

@@ -405,6 +405,18 @@ pub fn span<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex) -> Ski
     None
 }
 
+/// The index in `tiles::CLASSES` of the quad: a fill, a fan, a texture read or a glyph.
+#[cfg(feature = "gpu")]
+pub(crate) fn quad_class(st: &State, q: &[Vertex; 4]) -> usize {
+    match (quad_rect(st, q), st.mode & mode::TEXTURE != 0) {
+        (Some(_), false) => 7,
+        (Some(_), true) if texgen_format::tex_type::get(st.tex_param[0]) == TYPE_GLYPH => 10,
+        (Some(_), true) => 9,
+        (None, false) if prim_mode::prim_type::get(st.prim) == prim::FAN => 8,
+        _ => 11,
+    }
+}
+
 pub fn quad<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) -> Skipped {
     if let Some(r) = quad_rect(st, q) {
         if st.mode & mode::TEXTURE == 0 {
