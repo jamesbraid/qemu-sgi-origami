@@ -1782,4 +1782,38 @@ mod tests {
             .count();
         assert!(bad > 0, "writing the owner word first changed nothing");
     }
+
+    /// Nanoseconds per CPU window access, idle and with the walk held: `cargo test --release
+    /// --lib bench_window_access -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "timing"]
+    fn bench_window_access() {
+        const N: u32 = 2_000_000;
+        let run = |h: *mut IrisEngine, id: u32, write: bool| {
+            let mut b = [0u8; 4];
+            let t = Instant::now();
+            for i in 0..N {
+                let at = match id {
+                    2 => u64::from(i % 1024) * 0x2000 + u64::from(i * 4 % 1536),
+                    _ => 0x4_0000 + u64::from(i * 4 % 0x1000),
+                };
+                assert_eq!(window(h, id, at, &mut b, write), IRIS_ENGINE_OK);
+            }
+            t.elapsed().as_nanos() as f64 / f64::from(N)
+        };
+        let mut ram = Ram(vec![0; RAM]);
+        let h = engine(&mut ram, true);
+        scene(h, &mut ram);
+        for (id, write) in [(2, true), (2, false), (0, true), (0, false)] {
+            println!(
+                "window {id} write {write}: idle {:.1} ns",
+                run(h, id, write)
+            );
+        }
+        let (_, walking) = access_during_a_walk(&mut ram, h, LONG, move |h| {
+            [(2, true), (2, false), (0, true), (0, false)].map(|(id, w)| run(h, id, w))
+        });
+        println!("walking: screen write/read, pool write/read ns {walking:.1?}");
+        unsafe { iris_engine_free(h) };
+    }
 }
