@@ -207,7 +207,8 @@ def clock_record(machine_name: str) -> dict:
     Octane keeps the battery clock on the host's time unless asked. Every
     other machine's counted time runs on the virtual clock. The Altix 350
     runs without counting only, so it lists no shift, and so does the
-    Magnum, which also boots on either clock."""
+    Magnum, which also boots on either clock. The O2 without counting also
+    turns on timer-cpu-time, which its identity chip needs on a loaded host."""
     if machine_name == "altix350":
         return {"icount-shifts": [], "icount-off": True,
                 "default-rtc": "host", "rtc": ["host"],
@@ -218,8 +219,9 @@ def clock_record(machine_name: str) -> dict:
                 "vm-needs-icount": False}
     if machine_name in ("o2", "o2plus"):
         return {"default-icount-shift": 3, "icount-shifts": [3],
-                "icount-off": True, "default-rtc": "vm",
-                "rtc": ["host", "vm"], "vm-needs-icount": False}
+                "icount-off": True, "icount-off-setting": "timer-cpu-time",
+                "default-rtc": "vm", "rtc": ["host", "vm"],
+                "vm-needs-icount": False}
     return {"icount-shifts": list(_ICOUNT_SHIFTS), "icount-off": True,
             "default-rtc": ("host" if machine_name in ("octane", "octane2")
                             else "vm"),

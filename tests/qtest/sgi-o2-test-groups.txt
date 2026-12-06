@@ -9,6 +9,9 @@
 
 board /mips64/o2/empty-renderer-status
 board /mips64/o2/reset-registers
+board /mips64/o2/timer-cpu-time
+board /mips64/o2/timer-cpu-time-real-clock
+board /mips64/o2/timer-cpu-time-needs-icount-off
 board /mips64/o2/interrupt-chain
 board /mips64/o2/banked-interrupt-chain
 board /mips64/o2/rom-aliases

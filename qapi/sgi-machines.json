@@ -2740,6 +2740,9 @@
 #
 # @icount-off: whether a launch may run without counting
 #
+# @icount-off-setting: a boolean setting that a launch without
+#     counting turns on unless it gives the setting; absent for none
+#
 # @default-rtc: the time source a launch with counting on takes when
 #     none is asked
 #
@@ -2754,6 +2757,7 @@
   'data': { '*default-icount-shift': 'uint32',
             'icount-shifts': ['uint32'],
             'icount-off': 'bool',
+            '*icount-off-setting': 'str',
             'default-rtc': 'SGIModelTimeSource',
             'rtc': ['SGIModelTimeSource'],
             'vm-needs-icount': 'bool' } }

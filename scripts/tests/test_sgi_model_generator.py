@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "396fd4e61ede921d5537bb8751a10a1611827fae0fa7597ebb62a2d16d9b970f"
+    "47e08660bfe0d102f883dae3bbf7eb9401d67aaf37433a939a94fed846095e5a"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -857,6 +857,13 @@ class StorageTests(unittest.TestCase):
                 if row["product"] in ("o2", "o2plus"):
                     self.assertEqual(row["clock"]["icount-shifts"], [3])
                     self.assertEqual(row["clock"]["default-icount-shift"], 3)
+                    # Without counting the O2 turns its CPU-time clock on.
+                    self.assertEqual(row["clock"]["icount-off-setting"],
+                                     "timer-cpu-time")
+                    self.assertIn("timer-cpu-time", [
+                        item["name"] for item in row["settings"]])
+                else:
+                    self.assertNotIn("icount-off-setting", row["clock"])
 
     def test_octane_second_serial_port_is_a_backed_line(self):
         """Both Octane products fit IOC3 serial port B and the machine
@@ -1894,6 +1901,7 @@ class FuelTests(unittest.TestCase):
                 # The R12000's word and check stay big-endian.
                 if row["processor"]["part"] != "R12000":
                     want.append("big-endian")
+                want.append("timer-cpu-time")
             if row["product"] == "origin3000" and (
                     row["topology"] in routerless or
                     row["topology"] in L2_DEFAULT_ON or
@@ -1958,12 +1966,13 @@ class FuelTests(unittest.TestCase):
                          "rom-at29c040a-upper-lock"]
                 self.assertEqual(
                     [item["name"] for item in row["settings"]
-                     if "default" in item], board + ["idle-detect"])
+                     if "default" in item],
+                    board + ["timer-cpu-time", "idle-detect"])
                 # The boot matrix and recent runs use password-clear-input=0.
                 self.assertEqual(
                     [item["default"] for item in row["settings"]
                      if "default" in item],
-                    ["0", "disabled", "unlocked", "unlocked", "off"])
+                    ["0", "disabled", "unlocked", "unlocked", "off", "off"])
         for row in catalogue["offerings"]:
             for gone in ("overrides", "hardware-inputs", "identity-inputs",
                          "synthesized-firmware-toggle", "disk-bus", "board"):

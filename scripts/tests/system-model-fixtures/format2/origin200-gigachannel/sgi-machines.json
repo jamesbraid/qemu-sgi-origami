@@ -2430,6 +2430,18 @@
     },
     {
       "allow-empty": false,
+      "description": "Not hardware: count the CRIME timer and time the MACE identity line in the vCPU thread's CPU time, so a host stall does not stretch the guest's delay loops or corrupt the identity line's pulses. Needs -icount off; refused with -icount.",
+      "identity": false,
+      "kind": "boolean",
+      "name": "timer-cpu-time",
+      "target": {
+        "form": "plain",
+        "kind": "machine",
+        "property": "timer-cpu-time"
+      }
+    },
+    {
+      "allow-empty": false,
       "description": "Not hardware: let a processor that keeps reading one unchanged register in PROM code sleep its host thread, so a large machine does not spin a host core per waiting processor.",
       "identity": false,
       "kind": "boolean",

@@ -148,6 +148,13 @@ SETTING_DEFINITIONS: list[dict] = [
                 "memory or an interrupt and wake it when either changes, so "
                 "an idle guest does not spin a host core per processor. "
                 "Only the guest's timing changes; refused with -icount."),
+    _definition("timer-cpu-time", "boolean", "machine", "timer-cpu-time",
+                "plain",
+                "Not hardware: count the CRIME timer and time the MACE "
+                "identity line in the vCPU thread's CPU time, so a host "
+                "stall does not stretch the guest's delay loops or corrupt "
+                "the identity line's pulses. Needs -icount off; refused "
+                "with -icount."),
     _definition("poll-sleep", "boolean", "machine", "poll-sleep", "plain",
                 "Not hardware: let a processor that keeps reading one "
                 "unchanged register in PROM code sleep its host thread, so "
@@ -230,6 +237,9 @@ DEFAULT_BASIS = {
     "origin300-l1cmd-compat": (
         "The machine property's own default, off; the commands it "
         "enables are an approximation (hardware/l1.rst)."),
+    "timer-cpu-time": (
+        "The machine property's own default, off. An approximation: guest "
+        "time advances only while the vCPU thread runs (hardware/crime.rst)."),
     "poll-sleep": (
         "The machine's own default: on from 128 processors, off below. "
         "An approximation, since a waiting processor sees a "
@@ -273,7 +283,7 @@ def default_provenance(product: str, name: str, value: str) -> str:
         return "inferred"
     if name in ("flash-select", "flash-strap", "debug-switches",
                 "origin300-l1cmd-compat", "l1-controller", "l2-controller",
-                "gpu", "idle-detect", "poll-sleep"):
+                "gpu", "idle-detect", "poll-sleep", "timer-cpu-time"):
         return "approximated"
     # The state every working O2+ IRIX boot has used; the fitted one is unknown.
     if name in ("password-clear-input", "rom-at29c040a-protection",
@@ -450,6 +460,7 @@ def offering_settings(offering: dict, topology: dict,
             # Optional; the CPU property's own default, on, is the shipped
             # machine. The R12000's word and its check stay big-endian.
             chosen.append(_entry("big-endian"))
+        chosen.append(_entry("timer-cpu-time", default="off"))
     if topology["junk_uart"] != -1:
         # Off unless a launch fits it, so there is no default to mark.
         chosen.append(_entry("junk-uart"))

@@ -12,6 +12,7 @@
  * Migration refusals are listed in ip32.rst.
  */
 #include "qemu/osdep.h"
+#include "exec/icount.h"
 #include <glib/gstdio.h>
 #include "qemu/cutils.h"
 #include "qemu/bswap.h"
@@ -33,6 +34,7 @@
 #include "hw/mips/sgi/o2-rom.h"
 #include "hw/mips/sgi/sgi-board-cdrom.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
+#include "hw/mips/sgi/sgi-clock.h"
 #include "hw/mips/sgi/sgi-cpu.h"
 #include "hw/mips/sgi/sgi-machines.h"
 #include "hw/mips/sgi/sgi-graphics.h"
@@ -155,6 +157,7 @@ typedef struct O2MachineState {
     bool mace_misc_word_pio;
     bool mace_eth_low_dma_compat;
     bool prom_id_word;
+    bool timer_cpu_time;
     bool phy_ics1890;
     uint8_t phy_address;
     bool private_armed;
@@ -736,6 +739,23 @@ static void o2_set_prom_id_word(Object *obj, bool value, Error **errp)
         return;
     }
     s->prom_id_word = value;
+}
+
+static bool o2_get_timer_cpu_time(Object *obj, Error **errp)
+{
+    return ((O2MachineState *)obj)->timer_cpu_time;
+}
+
+static void o2_set_timer_cpu_time(Object *obj, bool value, Error **errp)
+{
+    O2MachineState *s = (O2MachineState *)obj;
+
+    if (phase_check(PHASE_MACHINE_INITIALIZED)) {
+        error_setg(errp, "timer-cpu-time cannot change once the "
+                         "machine is built");
+        return;
+    }
+    s->timer_cpu_time = value;
 }
 
 enum {
@@ -1821,6 +1841,15 @@ static void o2_init(MachineState *machine)
     bool renderer_status;
     bool cpu_big_endian;
 
+    if (s->timer_cpu_time && icount_enabled()) {
+        error_report("timer-cpu-time needs -icount off");
+        exit(1);
+    }
+    if (s->timer_cpu_time && !sgi_clock_cpu_time_available()) {
+        error_report("timer-cpu-time needs a host that reads another "
+                     "thread's CPU time");
+        exit(1);
+    }
     if (s->product) {
         o2_apply_product_defaults(s);
     }
@@ -2278,6 +2307,9 @@ static void o2_init(MachineState *machine)
                       s->empty_renderer_status);
     qdev_prop_set_bit(crime, "prom-id-word", s->prom_id_word);
     qdev_prop_set_bit(crime, "cpu-big-endian", cpu_big_endian);
+    if (s->timer_cpu_time) {
+        qdev_prop_set_string(crime, "x-timer-clock", "cpu-time");
+    }
     object_property_set_link(OBJECT(crime), "ram", OBJECT(machine->ram),
                              &error_fatal);
     if (!sysbus_realize_and_unref(SYS_BUS_DEVICE(crime), &err)) {
@@ -2368,6 +2400,9 @@ static void o2_init(MachineState *machine)
     }
     object_property_add_child(OBJECT(machine), "mace", OBJECT(mace));
     qdev_prop_set_bit(mace, "aic-pci-diagnostic", s->aic_pci_diagnostic);
+    if (s->timer_cpu_time) {
+        qdev_prop_set_string(mace, "x-timer-clock", "cpu-time");
+    }
     qdev_prop_set_bit(mace, "option-slot", s->product);
     qdev_prop_set_bit(mace, "pci-native-word-swap",
                      !s->aic_pci_diagnostic &&
@@ -2746,6 +2781,13 @@ static void o2_class_init(ObjectClass *oc, const void *data)
     object_class_property_add(oc, "rom-pad-byte", "uint16", NULL,
                               o2_get_rom_pad_byte, o2_set_rom_pad_byte,
                               NULL, NULL);
+    object_class_property_add_bool(oc, "timer-cpu-time",
+                                   o2_get_timer_cpu_time,
+                                   o2_set_timer_cpu_time);
+    object_class_property_set_description(oc, "timer-cpu-time",
+        "Not hardware: count the CRIME timer and time the identity line in "
+        "the vCPU thread's CPU time, so a host stall does not stretch the "
+        "guest's delay loops. Needs -icount off.");
     mc->desc = t->description;
     sgi_machine_class_add_idle_detect(oc,
         offsetof(O2MachineState, idle_detect));
