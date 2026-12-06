@@ -1293,6 +1293,7 @@ hw/mips/sgi/crime-engine-rust.h
 hw/mips/sgi/crime-texture.h
 tests/qtest/sgi-crime-line-vectors.h
 tests/qtest/sgi-crime-line-vectors.py
+tests/qtest/sgi-crime-stream.py
 tests/qtest/sgi-crime-texture-addresses.h
 tests/unit/test-crime-texture.c
 tests/unit/test-sgi-gbe-scan.c

@@ -2,6 +2,7 @@
 /* Copyright (c) 2026 James Braid */
 /* A tiled CRIME clear stores whole rows: same bytes, exactly the dirty pages */
 #include "qemu/osdep.h"
+#include "qemu/bswap.h"
 #include "libqtest.h"
 #include "qobject/qdict.h"
 
@@ -196,6 +197,118 @@ static void test_tiled_clear_cost(void)
     qtest_quit(s);
 }
 
+static uint64_t stream_fnv(uint64_t hash, const uint8_t *data, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        hash = (hash ^ data[i]) * 0x100000001b3ULL;
+    }
+    return hash;
+}
+
+/* Tiled bank `bank`: `count` tiles from the 64 KiB page `first`. */
+static void stream_map(QTestState *s, unsigned bank, unsigned first,
+                       unsigned count)
+{
+    for (unsigned i = 0; i < count; i += 4) {
+        uint64_t word = 0;
+
+        for (unsigned k = 0; k < 4; k++) {
+            word = word << 16 | (0x8000 | (first + i + k));
+        }
+        qtest_writeq(s, TLB + bank * 0x200 + (i / 4) * 8, word);
+    }
+}
+
+/*
+ * -m perf: replay the CRIME_STREAM file (sgi-crime-stream.py), print a digest.
+ * CRIME_FRAMES caps the frames drawn; 0 does the setup alone.
+ */
+static void test_stream_cost(void)
+{
+    const char *path = g_getenv("CRIME_STREAM");
+    const char *limit = g_getenv("CRIME_FRAMES");
+    unsigned frames = limit ? atoi(limit) : UINT_MAX, drawn = 0;
+    bool has_begin, began;
+    g_autofree char *text = NULL;
+    g_autofree uint8_t *page = g_malloc(PAGE);
+    g_auto(GStrv) lines = NULL;
+    g_autoptr(QDict) state = NULL;
+    uint64_t hash = 0xcbf29ce484222325ULL, seed = 0x9e3779b97f4a7c15ULL;
+    QTestState *s;
+
+    if (!path || !g_file_get_contents(path, &text, NULL, NULL)) {
+        g_test_skip("CRIME_STREAM names no stream");
+        return;
+    }
+    lines = g_strsplit(text, "\n", -1);
+    has_begin = strstr(text, "\nbegin\n");
+    began = !has_begin;
+    s = qtest_init("-M none -cpu R10000 -S -d guest_errors,unimp "
+        "-object memory-backend-ram,id=fit,size=64M "
+        "-device sgi-crime,id=crime,ram=/objects/fit/fit[0],"
+        "crime-profile=legacy-software,functional-memory-transfer=on");
+    qtest_sysbus_mmio_map(s, "/machine/peripheral/crime", 0, BASE);
+    for (char **l = lines; *l && (!began || drawn < frames); l++) {
+        unsigned size, bank, first, count, byte;
+        uint64_t offset, value, len;
+
+        if (!strcmp(*l, "begin")) {
+            began = true;
+        } else if (!strcmp(*l, "frame")) {
+            drawn++;
+        } else if (sscanf(*l, "map %u %x %u", &bank, &first, &count) == 3) {
+            stream_map(s, bank, first, count);
+        } else if (sscanf(*l, "fill %" SCNx64 " %" SCNx64, &offset, &len)
+                   == 2) {
+            for (uint64_t at = 0; at < len; at += PAGE) {
+                for (unsigned i = 0; i < PAGE; i += 2) {
+                    uint32_t r;
+
+                    seed = seed * 6364136223846793005ULL +
+                           1442695040888963407ULL;
+                    r = seed >> 33;
+                    stw_be_p(page + i,
+                             (r & 0x7fff) | ((r >> 16 & 7) ? 0x8000 : 0));
+                }
+                qtest_memwrite(s, offset + at, page, PAGE);
+            }
+        } else if (sscanf(*l, "memset %" SCNx64 " %" SCNx64 " %u", &offset,
+                          &len, &byte) == 3) {
+            qtest_memset(s, offset, byte, len);
+        } else if (!strncmp(*l, "digest ", 7)) {
+            continue;
+        } else if (sscanf(*l, "%u %" SCNx64 " %" SCNx64, &size, &offset,
+                          &value) == 3 && (began || offset < 0x2800 ||
+                                           offset >= 0x3000)) {
+            if (size == 8) {
+                qtest_writeq(s, RENDERER + offset, value);
+            } else {
+                qtest_writel(s, RENDERER + offset, value);
+            }
+        }
+    }
+    state = qtest_qmp_assert_success_ref(s, "{'execute':'query-status'}");
+    g_assert_cmpstr(qdict_get_str(state, "status"), ==, "prelaunch");
+    for (char **l = lines; *l; l++) {
+        g_autofree uint8_t *bytes = NULL;
+        uint64_t offset, len;
+
+        if (sscanf(*l, "digest %" SCNx64 " %" SCNx64, &offset, &len) == 2) {
+            bytes = g_malloc(len);
+            qtest_memread(s, offset, bytes, len);
+            hash = stream_fnv(hash, bytes, len);
+        }
+    }
+    g_test_message("crime-stream-digest %016" PRIx64 " frames %u", hash,
+                   drawn);
+    if (g_getenv("CRIME_STREAM_DIGEST")) {
+        g_assert_cmphex(hash, ==,
+                        g_ascii_strtoull(g_getenv("CRIME_STREAM_DIGEST"),
+                                         NULL, 16));
+    }
+    qtest_quit(s);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -213,6 +326,7 @@ int main(int argc, char **argv)
                    test_a_bank_remap_between_commands_is_seen);
     if (g_test_perf()) {
         qtest_add_func("/sgi/crime/ram/clear-cost", test_tiled_clear_cost);
+        qtest_add_func("/sgi/crime/ram/stream-cost", test_stream_cost);
     }
     return g_test_run();
 }
