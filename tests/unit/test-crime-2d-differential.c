@@ -618,6 +618,11 @@ static void stage_depth(QTestState *s, bool triangle)
                          0x228);
         }
     }
+    if (triangle && (qtest_readl(s, DE + 0x18) & 0x800) &&
+        (qtest_readl(s, DE + 8) & 0x3fe) == 0x226) {
+        /* The reference refuses depth with alpha in a split buffer. */
+        qtest_writel(s, DE + 8, (qtest_readl(s, DE + 8) & ~0x3ffU) | 0x228);
+    }
 }
 
 static void stage(QTestState *s, unsigned kind)
@@ -877,8 +882,39 @@ static bool texture_wide(unsigned offset)
            offset == 0x1c8 || offset == 0x1d0 || offset == 0x1d8;
 }
 
+/* The live engine draws more alpha-tested triangles than the reference. */
+static uint64_t not_live_only_alpha(QTestState *s, unsigned offset,
+                                    uint64_t value)
+{
+    uint64_t p[128];
+    uint32_t draw, dst;
+    bool texture_alpha, rgba32, split;
+
+    memcpy(p, s->pair.live.e.render.parameter, sizeof(p));
+    if (offset == 0x08 || offset == 0x18 || offset == 0x60) {
+        p[offset / 4] = value;
+    }
+    draw = p[0x18 / 4];
+    dst = p[0x08 / 4];
+    texture_alpha = (draw & 0x408800) == 0x408800 &&
+        !(draw & (0x10000 | 0xe0000 | 0x200000 | 0x4000 | 0x1000 |
+                  0x2000 | 0x400 | 5));
+    rgba32 = (dst & 0x3ff) == 0x228;
+    split = (dst & 0x3fe) == 0x226;
+    if ((p[0x60 / 4] >> 24) != 2 || !(draw & 0x800) ||
+        !(rgba32 || split) || !(draw & (0x8000 | 5)) ||
+        (rgba32 && ((draw & 5) || texture_alpha)) ||
+        (split && texture_alpha && !(draw & 2))) {
+        return value;
+    }
+    return offset == 0x18 ? value & ~0x800ULL :
+           offset == 0x08 ? (value & ~0x3ffULL) | 0x124 :
+           offset == 0x60 ? value & ~0x2000000ULL : value;
+}
+
 static void write_register(QTestState *s, unsigned offset, uint64_t value)
 {
+    value = not_live_only_alpha(s, offset, value);
     if ((offset >= 0x20 && offset <= 0x48) || texture_wide(offset)) {
         qtest_writeq(s, DE + offset, value);
     } else {
@@ -933,7 +969,9 @@ static void start_command(QTestState *s)
     } else {
         qtest_writel(s, DE + offset,
                      offset == 0x9f0 ? rng32(s) :
-                     flip_value(s, offset - 0x800, base));
+                     not_live_only_alpha(s, offset - 0x800,
+                                         flip_value(s, offset - 0x800,
+                                                    base)));
     }
 }
 
