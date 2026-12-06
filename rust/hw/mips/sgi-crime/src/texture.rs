@@ -591,6 +591,28 @@ impl Texture {
         }
     }
 
+    /// `read_held` for an entry already placed and counted, which needs neither the translation
+    /// word nor the host: the read the taps after a page's first are.
+    fn read_counted(&self, entry: u32, offset: u32) -> Held {
+        let Some(direct) = self.direct.as_ref() else {
+            return Held::Declined;
+        };
+        let Some(Placement::Counted(base)) = direct.entries[entry as usize] else {
+            return Held::Declined;
+        };
+        let at = base + u64::from(offset);
+        let texel = if self.bytes == 4 {
+            direct.ram.read_array::<4>(at).map(u32::from_be_bytes)
+        } else {
+            direct
+                .ram
+                .read_array::<2>(at)
+                .map(|b| u32::from(u16::from_be_bytes(b)))
+        };
+
+        texel.map_or(Held::Declined, Held::Texel)
+    }
+
     /// A read in place with no snapshot, for an entry that is one aligned run of RAM, counting
     /// its page once against the page cap. `Declined` leaves the read to the snapshot path.
     fn read_held(&mut self, entry: u32, raw: u16, offset: u32) -> Held {
@@ -650,6 +672,17 @@ impl Texture {
     /// Read texture memory through the page snapshot, so a later fragment
     /// sees the bytes an earlier one did.
     fn read(&mut self, entry: u32, offset: u32) -> Option<u32> {
+        // Once a snapshot's byte count is not zero, a limit may be near: keep it
+        // exact. A fork keeps no snapshot and counts its taps, which it does here too.
+        let held = !self.snapshot || self.snapshot_bytes == 0;
+
+        if held {
+            match self.read_counted(entry, offset) {
+                Held::Texel(texel) => return Some(texel),
+                Held::Refused => return None,
+                Held::Declined => {}
+            }
+        }
         let raw = (self.tlb[(entry / 4) as usize] >> (48 - 16 * (entry % 4))) as u16;
         let mut data = [0u8; 4];
         let mut identity = 0u64;
@@ -657,9 +690,7 @@ impl Texture {
         if raw & 0x8000 == 0 {
             return None;
         }
-        // Once a snapshot's byte count is not zero, a limit may be near: keep it
-        // exact. A fork keeps no snapshot and counts its taps, which it does here too.
-        if !self.snapshot || self.snapshot_bytes == 0 {
+        if held {
             match self.read_held(entry, raw, offset) {
                 Held::Texel(texel) => return Some(texel),
                 Held::Refused => return None,
