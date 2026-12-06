@@ -220,7 +220,8 @@ fn element(g: &mut Rng) -> (Vec<u32>, bool, u32) {
 /// ones), and the messages that were logged.
 type Left = (Vec<u8>, Vec<u8>, Vec<u8>, Vec<String>, Vec<u32>, [u64; 5]);
 
-fn scene(seed: u64, nodes: usize, workers: Option<usize>) -> Left {
+/// The scene's rig with its nodes queued, the first node and the position after the last.
+fn build(seed: u64, nodes: usize, workers: Option<usize>) -> (Rig, u32, u32, Vec<u32>) {
     let mut g = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     let mut r = rig4();
     if let Some(w) = workers {
@@ -247,17 +248,31 @@ fn scene(seed: u64, nodes: usize, workers: Option<usize>) -> Left {
     for _ in 0..nodes {
         let (p, counted, kind) = element(&mut g);
         kinds.push(kind);
-        r.node(
-            &p,
-            if counted || g.next(5) == 0 {
-                LINK_SYNC
-            } else {
-                0
-            },
-        );
+        let mut flags = if counted || g.next(5) == 0 {
+            LINK_SYNC
+        } else {
+            0
+        };
+        // A finish node stops the walk, which the run starts again.
+        if g.next(8) == 0 {
+            flags |= LINK_INTERRUPT;
+        }
+        r.node(&p, flags);
     }
     r.node(&[0, 0], LINK_SYNC);
+    let end = r.next_node * 128;
+    (r, first, end, kinds)
+}
+
+fn scene(seed: u64, nodes: usize, workers: Option<usize>) -> Left {
+    let (mut r, first, end, kinds) = build(seed, nodes, workers);
     r.start(first);
+    for _ in 0..=nodes {
+        if r.e.st.exec_pos == end {
+            break;
+        }
+        r.start(r.e.st.exec_pos);
+    }
     let mut log: Vec<String> = r
         .ram
         .log
@@ -274,6 +289,51 @@ fn scene(seed: u64, nodes: usize, workers: Option<usize>) -> Left {
         kinds,
         r.e.tile_stats(),
     )
+}
+
+/// The same scene through the command processor, whose finish and sync nodes complete as the pool
+/// retires its jobs.
+fn scene_piped(seed: u64, nodes: usize, workers: usize) -> Left {
+    let (r, first, end, kinds) = build(seed, nodes, Some(workers));
+    let p = super::pipe::PipeRig::from(r);
+    p.start(first);
+    p.settle();
+    for _ in 0..=nodes {
+        let at = p.p.front.read(EXEC) >> 12;
+        if at == end {
+            break;
+        }
+        p.start(at);
+        p.settle();
+    }
+    let mut log = p.logs();
+    log.sort();
+    let at = |a: u64, n: usize| p.bytes(|b| b[a as usize..a as usize + n].to_vec());
+    let stats = p.p.front.call(|e, _| e.tile_stats()).unwrap();
+    (
+        at(SCREEN, SCREEN_BYTES),
+        at(TEXTURE, TEXTURE_BYTES),
+        at(POOL, (nodes + 2) * 4096),
+        log,
+        kinds,
+        stats,
+    )
+}
+
+/// Every kind of draw at 8, 16 and 32 bits, with sync and finish nodes among them, leaves the
+/// one-thread engine's bytes, nodes and log through the processor at 0, 1, 2, 4 and 8 workers.
+#[test]
+fn the_pipeline_leaves_the_bytes_the_one_thread_engine_leaves() {
+    for seed in 1..=12u64 {
+        let want = scene(seed, 30, None);
+        for workers in [0, 1, 2, 4, 8] {
+            let got = scene_piped(seed, 30, workers);
+            assert!(got.0 == want.0, "seed {seed}, {workers} workers: the screen differs");
+            assert!(got.1 == want.1, "seed {seed}, {workers} workers: the texture pages differ");
+            assert!(got.2 == want.2, "seed {seed}, {workers} workers: a node or verdict differs");
+            assert_eq!(got.3, want.3, "seed {seed}, {workers} workers: the log differs");
+        }
+    }
 }
 
 /// Every kind of draw at 8, 16 and 32 bits leaves the one-thread engine's bytes and log at every

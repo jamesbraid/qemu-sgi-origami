@@ -324,23 +324,30 @@ impl Memory for Spy<'_> {
     }
 }
 
-/// Bit 31 is in place before the AND that clears the owner bit, which is the last change to the word.
+/// A hit stores bit 31 and the owner clear as one word, so no state of the word has one without the
+/// other; a miss is one AND.
 #[test]
-fn the_owner_clear_comes_after_bit_31() {
-    let mut r = rig();
-    let a = r.node(&triangle(ALWAYS, INIT | ENABLE), LINK_SYNC);
-    let mut spy = Spy {
-        ram: &mut r.ram,
-        at: POOL + u64::from(a) * 32,
-        stores: Vec::new(),
-        ands: Vec::new(),
-    };
-    r.e.write(&mut spy, EXEC, (a << 12) | EXEC_START);
+fn the_owner_clear_and_bit_31_are_one_store() {
     let word = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
-    assert_eq!(spy.ands.len(), 1);
-    assert!(spy.stores.iter().all(|s| word(s) & 1 == 1));
-    let done = word(&spy.ands[0]);
-    assert_eq!((done & 1, done >> 31), (0, 1));
+    for (func, hit) in [(ALWAYS, true), (NEVER, false)] {
+        let mut r = rig();
+        let a = r.node(&triangle(func, INIT | ENABLE), LINK_SYNC);
+        let mut spy = Spy {
+            ram: &mut r.ram,
+            at: POOL + u64::from(a) * 32,
+            stores: Vec::new(),
+            ands: Vec::new(),
+        };
+        r.e.write(&mut spy, EXEC, (a << 12) | EXEC_START);
+        let (writes, last) = match hit {
+            true => (&spy.stores, &spy.stores),
+            false => (&spy.ands, &spy.ands),
+        };
+        let other = if hit { &spy.ands } else { &spy.stores };
+        assert_eq!((writes.len(), other.len()), (1, 0), "hit {hit}");
+        let done = word(&last[0]);
+        assert_eq!((done & 1, done >> 31), (0, u32::from(hit)), "hit {hit}");
+    }
 }
 
 #[test]
@@ -370,4 +377,70 @@ fn a_sync_node_through_the_processor_reports_what_the_draws_before_it_counted() 
         p.settle();
         assert_eq!(p.word0(b), retired(before, hit), "depth function {func}");
     }
+}
+
+/// A sync node reports the passes of the jobs before it and none after it, though every job has
+/// retired by the time it completes.
+#[test]
+fn a_sync_verdict_counts_only_the_jobs_before_the_marker() {
+    let mut rg = rig();
+    rg.draw_on_pool(2);
+    let tile = rg.ram.tile.clone().unwrap();
+    let mut p = super::pipe::PipeRig::from(rg);
+    let a = p.node(&triangle(NEVER, INIT | ENABLE), 0);
+    let s = p.node(&PAD, LINK_SYNC);
+    // With the depth test off a fragment counts, under the depth word already set, so no depth
+    // word makes the marker complete early.
+    let mut after = triangle_in(0, NEVER, 0);
+    let at = after.iter().position(|&w| w == H_DEPTH_TEST).unwrap();
+    after.drain(at..at + 2);
+    let z = p.node(&after, 0);
+    let before = p.word0(s);
+    tile.gate.store(true, std::sync::atomic::Ordering::Relaxed);
+    p.start(a);
+    for _ in 0..30_000 {
+        if p.p.front.call(|e, _| e.st.exec_pos) == Some(z + 128) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    // Both jobs retire while the processor is held, so one look at the tail passes the marker
+    // and the job after it together.
+    p.hold(true);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    tile.gate.store(false, std::sync::atomic::Ordering::Relaxed);
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    p.hold(false);
+    p.settle();
+    assert_eq!(p.word0(s), retired(before, false));
+}
+
+/// A depth word that clears the latch waits for the sync node before it, which then reports the
+/// latch as it was, though the draw that set it retired and was taken long before.
+#[test]
+fn a_clearing_depth_word_leaves_the_verdict_of_the_sync_node_before_it() {
+    let mut rg = rig();
+    rg.draw_on_pool(2);
+    let tile = rg.ram.tile.clone().unwrap();
+    let mut p = super::pipe::PipeRig::from(rg);
+    let a = p.node(&triangle(ALWAYS, INIT | ENABLE), LINK_SYNC | LINK_INTERRUPT);
+    let f = p.node(&fill(1, 1, 1), 0);
+    let s = p.node(&PAD, LINK_SYNC);
+    let z = p.node(&triangle(NEVER, INIT | ENABLE), 0);
+    // The latch is set and taken at the first node's completion; then a draw that does not count
+    // holds the pool while the walk reaches the depth word.
+    p.start(a);
+    p.settle();
+    let before = p.word0(s);
+    tile.gate.store(true, std::sync::atomic::Ordering::Relaxed);
+    // The depth word makes the walk wait for the pool, which opens later.
+    let open = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        tile.gate.store(false, std::sync::atomic::Ordering::Relaxed);
+    });
+    p.start(f);
+    p.settle();
+    open.join().unwrap();
+    assert_eq!(p.word0(s), retired(before, true));
+    assert!(!p.owned(z), "walked on to the depth word");
 }

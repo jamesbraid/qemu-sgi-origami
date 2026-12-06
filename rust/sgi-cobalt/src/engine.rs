@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The window registers, the packet queue and the packet decoder.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, RwLock};
 
 use crate::draw;
@@ -14,6 +14,45 @@ use crate::rendering_engine::{depth_test, link_word, prim_mode};
 use crate::surface::{self, unit_offset, Desc, Surface};
 use crate::texcache::{TexCache, Watch};
 use crate::tiles::{execute, Kind, Pushed, TileRender};
+
+/// Words of the status the guest reads while the engine runs, in this order.
+pub(crate) const S_EXEC: usize = 0;
+pub(crate) const S_SCISSOR: usize = 1;
+pub(crate) const S_CHAIN: usize = 3;
+pub(crate) const S_TEX: usize = 5;
+pub(crate) const S_PARKED: usize = 7;
+pub(crate) const S_WORDS: usize = 8;
+
+/// The registers a guest reads back after a stop, as `s` holds them.
+pub(crate) fn status_of(s: &State) -> [u32; S_WORDS] {
+    [
+        s.exec_pos << EXEC_POS_SHIFT,
+        s.scissor[0],
+        s.scissor[1],
+        s.chain_next,
+        s.chain_this,
+        s.tex_id,
+        s.dump,
+        s.parked,
+    ]
+}
+
+/// A completion the walk reached. It happens when the pool has retired every job queued before
+/// it, and not before.
+struct Marker {
+    /// Jobs queued before it.
+    at: u64,
+    /// The pool offset of its node, for a ring that comes round to the node.
+    base: Option<u64>,
+    /// The guest address of the node's link word, and whether the node is a sync node.
+    release: Option<(u64, bool)>,
+    /// A context dump: where it goes and its bytes, as the registers stood when it was asked.
+    dump: Option<(u64, Vec<u8>)>,
+    /// The cause bits it sets.
+    cause: u32,
+    /// The registers as the walk left them, published with it.
+    status: [u32; S_WORDS],
+}
 
 /// Nodes one start or doorbell may walk before the engine gives up on a
 /// ring that never reaches an unowned node.
@@ -489,6 +528,13 @@ pub struct Engine {
     /// A test holds the queued jobs back from the settle that ends a call.
     #[cfg(test)]
     pub(crate) hold_settle: bool,
+    /// A command processor runs the engine: completions wait in `markers` for the pool.
+    pipelined: bool,
+    markers: VecDeque<Marker>,
+    /// The status as of the last completion, which is what a guest reads.
+    shown: [u32; S_WORDS],
+    /// The pool's tail when `retire` last looked.
+    seen_tail: u64,
 }
 
 impl Default for Engine {
@@ -503,8 +549,13 @@ fn le32(b: &[u8]) -> u32 {
 
 impl Engine {
     pub fn new() -> Engine {
+        let st = State::new();
         Engine {
-            st: State::new(),
+            shown: status_of(&st),
+            pipelined: false,
+            markers: VecDeque::new(),
+            seen_tail: 0,
+            st,
             unimp_seen: HashSet::new(),
             link_next: 0,
             aperture_run: None,
@@ -562,10 +613,13 @@ impl Engine {
 
     pub fn reset(&mut self) {
         self.tile_dirty();
+        self.markers.clear();
         if let Some(t) = self.tiles.as_mut() {
             t.settle();
+            self.seen_tail = t.head();
         }
         self.st = State::new();
+        self.shown = status_of(&self.st);
         self.publish_map(Changed::All);
         self.unimp_seen.clear();
         #[cfg(feature = "gpu")]
@@ -638,6 +692,7 @@ impl Engine {
             *w = get();
         }
         self.st.occlusion = u32::from(self.st.occlusion != 0);
+        self.shown = status_of(&self.st);
         self.publish_map(Changed::All);
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu.as_mut() {
@@ -784,8 +839,12 @@ impl Engine {
                 // The driver reads the dump's bit 31 as "saved and stopped".
                 self.st.parked = 0;
                 self.st.dump = v;
-                self.save_context(mem);
-                self.st.cause |= CAUSE_DUMP_DONE;
+                if self.deferring() {
+                    self.queue_dump(mem);
+                } else {
+                    self.save_context(mem);
+                    self.st.cause |= CAUSE_DUMP_DONE;
+                }
             }
             o if (FILE_BASE..WINDOW_SIZE).contains(&o) => {
                 Arc::make_mut(&mut self.st.file)[((o - FILE_BASE) / 4) as usize] = v;
@@ -836,33 +895,39 @@ impl Engine {
     /// bit of the link word in dword 0, which every driver waits on, and for
     /// a sync node sets bit 31 to `verdict` in the same store.
     fn release<M: Memory>(&self, mem: &mut M, base: u64, verdict: Option<bool>) {
-        // The guest rewrites a node once it reads the bit clear: the copy is done before it.
-        std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
-        let mut w = [0u8; 4];
-        if self.pool_read(mem, base + NODE_LINK_OFFSET, &mut w) && w[0] & 1 != 0 {
-            let link = le32(&w);
-            // A hit sets bit 31 while the engine still owns the node; the AND then hands it back.
-            if verdict == Some(true) && link >> 31 == 0 {
-                self.pool_write(
-                    mem,
-                    base + NODE_LINK_OFFSET,
-                    &(link | 1 << 31).to_le_bytes(),
-                );
-            }
-            let keep = if verdict == Some(false) {
-                !(1 << 31 | 1)
-            } else {
-                !1u32
-            };
-            self.pool_and(mem, base + NODE_LINK_OFFSET, keep.to_le_bytes());
+        if let Some(addr) = self.link_addr(base) {
+            self.release_at(mem, addr, verdict);
         }
     }
 
-    fn pool_and<M: Memory>(&self, mem: &mut M, off: u64, mask: [u8; 4]) -> bool {
-        let Some((addr, run)) = self.pool_surface().and_then(|pool| pool.locate_offset(off)) else {
-            return false;
-        };
-        run >= 4 && mem.and32(addr, mask)
+    /// Where the link word of the node at pool offset `base` is in guest memory.
+    fn link_addr(&self, base: u64) -> Option<u64> {
+        let (addr, run) = self
+            .pool_surface()?
+            .locate_offset(base + NODE_LINK_OFFSET)?;
+        (run >= 4).then_some(addr)
+    }
+
+    /// Clear the owner bit of the link word at `addr` and set bit 31 to a sync verdict, in one
+    /// 32-bit store: a bit 31 stored after the clear would be lost, and the guest rewrites a node
+    /// once it reads the bit clear, so the copy of the node is done before it.
+    fn release_at<M: Memory + ?Sized>(&self, mem: &mut M, addr: u64, verdict: Option<bool>) {
+        let mut w = [0u8; 4];
+        if !mem.read(addr, &mut w) || w[0] & 1 == 0 {
+            return;
+        }
+        let link = le32(&w);
+        match verdict {
+            Some(true) => {
+                mem.write(addr, &((link | 1 << 31) & !1).to_le_bytes());
+            }
+            Some(false) => {
+                mem.and32(addr, (!(1u32 << 31 | 1)).to_le_bytes());
+            }
+            None => {
+                mem.and32(addr, (!1u32).to_le_bytes());
+            }
+        }
     }
 
     /// Bit 31 of a sync node's first dword when it retires: the occlusion
@@ -955,6 +1020,17 @@ impl Engine {
     /// The window origin is not saved: the restore node sets it, and an
     /// older one in the image would override that.
     pub(crate) fn save_context<M: Memory>(&self, mem: &mut M) {
+        let bytes = self.context_image();
+        if !self.pool_write(mem, unit_offset(self.st.dump), &bytes) {
+            mem.log(
+                LogKind::GuestError,
+                "sgi-cobalt-engine: context save outside the packet pool",
+            );
+        }
+    }
+
+    /// The bytes of the saved-state node, from the registers as they stand.
+    fn context_image(&self) -> Vec<u8> {
         let s = &self.st;
         let mut image = vec![0u32; SAVED_STATE_DWORDS];
         let mut at = 0;
@@ -990,13 +1066,7 @@ impl Engine {
         // The bias sits where the driver edits it.
         let bias = [header::BIAS, s.bias[0], s.bias[1]];
         image[BIAS_DWORD..BIAS_DWORD + 3].copy_from_slice(&bias);
-        let bytes: Vec<u8> = image.iter().flat_map(|w| w.to_le_bytes()).collect();
-        if !self.pool_write(mem, unit_offset(s.dump), &bytes) {
-            mem.log(
-                LogKind::GuestError,
-                "sgi-cobalt-engine: context save outside the packet pool",
-            );
-        }
+        image.iter().flat_map(|w| w.to_le_bytes()).collect()
     }
 
     /// A parked engine looks at its node again and runs it once it is owned;
@@ -1042,6 +1112,10 @@ impl Engine {
             let base = unit_offset(self.st.exec_pos);
             // A ring that comes round to a node still held reads it as handed back.
             self.gpu_settle_if_held(mem, base);
+            self.wait_marker(mem, base);
+            if self.faulted_now() {
+                return;
+            }
             let mut w = [0u8; 4];
             if !self.pool_read(mem, base + NODE_LINK_OFFSET, &mut w) {
                 mem.log(
@@ -1055,7 +1129,11 @@ impl Engine {
                 // The drivers close a node after the engine may reach it;
                 // only a doorbell asks for the idle stop.
                 if kick {
-                    self.st.cause |= CAUSE_IDLE;
+                    if self.deferring() {
+                        self.queue_marker(None, None, CAUSE_IDLE);
+                    } else {
+                        self.st.cause |= CAUSE_IDLE;
+                    }
                 } else {
                     self.st.parked = 1;
                 }
@@ -1093,20 +1171,32 @@ impl Engine {
             }
             // Finish and sync nodes are markers: they hand back only once every draw before them
             // has retired, and not at all after a fault.
-            if link & (LINK_INTERRUPT | LINK_SYNC) != 0 {
+            let marker = link & (LINK_INTERRUPT | LINK_SYNC) != 0;
+            let later = marker && self.deferring();
+            if marker && !later {
                 self.tile_settle(mem);
             }
             if self.faulted_now() {
                 return;
             }
-            let verdict = self.sync_verdict(link);
-            self.release_or_hold(mem, base, verdict);
             self.st.exec_pos = link_word::next::get(link);
+            if later {
+                let release = self
+                    .link_addr(base)
+                    .map(|a| (a, link_word::sync::get(link) != 0));
+                let stop = link & LINK_INTERRUPT != 0;
+                self.queue_marker(Some(base), release, if stop { CAUSE_PACKET } else { 0 });
+            } else {
+                let verdict = self.sync_verdict(link);
+                self.release_or_hold(mem, base, verdict);
+            }
             // Sync only orders earlier writes, which the settle above has finished, and carries
             // the occlusion verdict; it is not a stop.
             if link & LINK_INTERRUPT != 0 {
                 self.gpu_settle(mem);
-                self.st.cause |= CAUSE_PACKET;
+                if !later {
+                    self.st.cause |= CAUSE_PACKET;
+                }
                 return;
             }
         }
@@ -1133,7 +1223,7 @@ impl Engine {
         t.begin_pass();
         let shared = t.shared.clone();
         let r = f(self, &mut Watch::shared(mem, &shared.tex));
-        if settle {
+        if settle && !self.deferring() {
             self.tile_settle(mem);
         }
         r
@@ -1185,17 +1275,155 @@ impl Engine {
         if let Some(t) = self.tiles.as_mut() {
             let _t = prof::timer(prof::C::SettleNs);
             let told = t.settle();
-            for (kind, msg) in told.logs {
-                mem.log(kind, &msg);
-            }
-            for (key, msg) in told.skips {
-                if self.unimp_seen.insert(key) {
-                    mem.log(LogKind::Unimp, msg);
-                }
-            }
+            self.tell(mem, told);
+        }
+        self.complete_ready(mem);
+        if let Some(t) = self.tiles.as_mut() {
             // A counted job's fragment passed, as the pool saw it at retirement.
             self.st.occlusion |= u32::from(t.take_hit());
         }
+    }
+
+    /// The engine is run by a command processor and draws on the pool: finish and sync nodes,
+    /// the idle stop and the context dump wait for the pool in `markers`.
+    fn deferring(&self) -> bool {
+        self.pipelined && self.tiles.is_some()
+    }
+
+    /// A command processor runs this engine.
+    pub fn set_pipelined(&mut self) {
+        self.pipelined = true;
+    }
+
+    /// The registers a guest reads back, as of the last completion.
+    pub(crate) fn published(&self) -> [u32; S_WORDS] {
+        if self.deferring() {
+            self.shown
+        } else {
+            status_of(&self.st)
+        }
+    }
+
+    /// Jobs or completions are waiting for the pool.
+    pub fn pending(&self) -> bool {
+        self.deferring() && (!self.markers.is_empty() || self.tiles.as_ref().is_some_and(|t| t.in_flight()))
+    }
+
+    /// Run a tile if one is ready, or give the workers the processor.
+    pub fn help(&self) {
+        if let Some(t) = &self.tiles {
+            t.help_idle();
+        }
+    }
+
+    /// Queue a completion behind the jobs queued so far, with the registers as they stand.
+    fn queue_marker(&mut self, base: Option<u64>, release: Option<(u64, bool)>, cause: u32) {
+        let at = self.tiles.as_ref().map_or(0, TileRender::head);
+        let status = status_of(&self.st);
+        self.markers.push_back(Marker {
+            at,
+            base,
+            release,
+            dump: None,
+            cause,
+            status,
+        });
+    }
+
+    /// A context dump: the bytes are those of the registers now, and land with the completion.
+    fn queue_dump<M: Memory>(&mut self, mem: &mut M) {
+        let bytes = self.context_image();
+        let at = self
+            .pool_surface()
+            .and_then(|p| p.locate_offset(unit_offset(self.st.dump)))
+            .filter(|&(_, run)| run as usize >= bytes.len())
+            .map(|(addr, _)| addr);
+        if at.is_none() {
+            mem.log(
+                LogKind::GuestError,
+                "sgi-cobalt-engine: context save outside the packet pool",
+            );
+        }
+        self.queue_marker(None, None, CAUSE_DUMP_DONE);
+        if let Some(m) = self.markers.back_mut() {
+            m.dump = at.map(|a| (a, bytes));
+        }
+    }
+
+    /// Wait, running tiles, until the hand-back of the node at `base` has completed: a ring that
+    /// comes round to it would read the owner bit as a new node.
+    fn wait_marker<M: Memory>(&mut self, mem: &mut M, base: u64) {
+        while self.markers.iter().any(|m| m.base == Some(base)) && !self.faulted_now() {
+            if !self.retire(mem, false) {
+                self.help();
+            }
+        }
+    }
+
+    /// Retire the jobs the workers have finished and complete the markers the tail has reached,
+    /// in order, never waiting; true if anything moved. With `rest`, once nothing is in flight
+    /// the status is the walk's own.
+    pub(crate) fn retire<M: Memory + ?Sized>(&mut self, mem: &mut M, rest: bool) -> bool {
+        let Some(t) = self.tiles.as_mut() else {
+            return false;
+        };
+        let tail = t.poll();
+        let mut did = std::mem::replace(&mut self.seen_tail, tail) != tail;
+        if let Some(told) = t.told() {
+            did |= !told.logs.is_empty() || !told.skips.is_empty();
+            self.tell(mem, told);
+        }
+        did |= self.complete_ready(mem);
+        if let Some(t) = self.tiles.as_mut() {
+            if rest && self.markers.is_empty() && !t.in_flight() {
+                self.st.occlusion |= u32::from(t.take_hit());
+                self.shown = status_of(&self.st);
+            }
+        }
+        did
+    }
+
+    /// Log what the workers told.
+    fn tell<M: Memory + ?Sized>(&mut self, mem: &mut M, told: crate::tiles::Told) {
+        for (kind, msg) in told.logs {
+            mem.log(kind, &msg);
+        }
+        for (key, msg) in told.skips {
+            if self.unimp_seen.insert(key) {
+                mem.log(LogKind::Unimp, msg);
+            }
+        }
+    }
+
+    /// Complete the markers the pool has retired up to, in order. After a fault none is: they are
+    /// dropped and their nodes stay owned.
+    fn complete_ready<M: Memory + ?Sized>(&mut self, mem: &mut M) -> bool {
+        let tail = self.tiles.as_ref().map_or(0, |t| t.tail());
+        let mut did = false;
+        while self.markers.front().is_some_and(|m| m.at <= tail) {
+            if self.faulted_now() {
+                self.markers.clear();
+                return true;
+            }
+            let Some(m) = self.markers.pop_front() else {
+                break;
+            };
+            if let Some(t) = self.tiles.as_mut() {
+                t.report_dirty();
+                self.st.occlusion |= u32::from(t.hits_before(m.at));
+            }
+            if let Some((addr, sync)) = m.release {
+                let verdict = sync.then_some(self.st.occlusion != 0);
+                self.release_at(mem, addr, verdict);
+            }
+            if let Some((addr, bytes)) = m.dump {
+                mem.write(addr, &bytes);
+            }
+            self.st.cause |= m.cause;
+            self.shown = m.status;
+            did = true;
+        }
+        did
     }
 
     /// The GPU or a tile worker has failed.
@@ -1356,11 +1584,14 @@ impl Engine {
             addr::STENCIL => p1(&mut s.stencil),
             addr::DEPTH_BUF => s.depth_fmt = p.first().copied().unwrap_or(0),
             addr::DEPTH_TEST => {
-                // Counted jobs before this word fold into the latch before it may clear it.
-                if self
-                    .tiles
-                    .as_ref()
-                    .is_some_and(TileRender::counting_pending)
+                // Counted jobs before this word fold into the latch, and sync nodes before it
+                // take its value, before it may clear it.
+                let sync_waits = self.markers.iter().any(|m| m.release.is_some_and(|r| r.1));
+                if sync_waits
+                    || self
+                        .tiles
+                        .as_ref()
+                        .is_some_and(TileRender::counting_pending)
                 {
                     self.tile_settle(mem);
                 }

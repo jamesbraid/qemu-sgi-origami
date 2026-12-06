@@ -21,6 +21,8 @@ pub(super) struct TestRam {
     /// Milliseconds a borrow takes: a worker's first access then comes late, so a draw the caller
     /// makes without waiting for the pool lands before the pool's.
     pub(super) delay_ms: AtomicU64,
+    /// While set, a worker's first use of a span waits: no job retires.
+    pub(super) gate: AtomicBool,
 }
 
 impl TestRam {
@@ -31,6 +33,7 @@ impl TestRam {
             dirty: Mutex::new(Vec::new()),
             panic_on_map: AtomicBool::new(false),
             delay_ms: AtomicU64::new(0),
+            gate: AtomicBool::new(false),
         }
     }
 }
@@ -44,6 +47,9 @@ impl TileRam for TestRam {
         let ms = self.delay_ms.load(Ordering::Relaxed);
         if ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(ms));
+        }
+        while self.gate.load(Ordering::Relaxed) {
+            std::thread::yield_now();
         }
         let at = usize::try_from(addr).ok().filter(|&a| a < self.len)?;
         // SAFETY: inside the rig's bytes, which outlive the pool.

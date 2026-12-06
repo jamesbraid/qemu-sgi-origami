@@ -709,4 +709,7 @@ fn bench_trace_replay() {
         mem.digest(),
         e.tile_stats()
     );
+    for m in report.mismatches.iter().take(5) {
+        println!("mismatch: {m}");
+    }
 }

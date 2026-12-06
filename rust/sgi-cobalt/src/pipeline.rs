@@ -14,7 +14,7 @@ use crossbeam_utils::CachePadded;
 use sgi_engine::{Event, Outbox};
 
 use crate::board::Guest;
-use crate::engine::Engine;
+use crate::engine::{Engine, S_CHAIN, S_EXEC, S_PARKED, S_SCISSOR, S_TEX, S_WORDS};
 use crate::gfifo::GFifo;
 use crate::mem::{LogKind, Memory};
 use crate::park::{Bell, Parker};
@@ -28,13 +28,6 @@ const LOOK: u32 = 0xffff_0010;
 /// How long the processor spins for work before it parks.
 const SPINS: u32 = 2000;
 
-/// Words of the published status, in this order.
-const S_EXEC: usize = 0;
-const S_SCISSOR: usize = 1;
-const S_CHAIN: usize = 3;
-const S_TEX: usize = 5;
-const S_PARKED: usize = 7;
-const S_WORDS: usize = 8;
 
 /// Memory for one processor step: what the shell lends, or a test's bytes.
 pub trait Host: Send + 'static {
@@ -254,8 +247,12 @@ impl Front {
 
     /// Fault the engine: no completion is published after this.
     pub fn fail(&self, why: &str) {
-        if !self.faulted.swap(true, AcqRel) {
-            *self.why.lock().unwrap_or_else(|e| e.into_inner()) = Some(why.to_string());
+        let mut first = self.why.lock().unwrap_or_else(|e| e.into_inner());
+        if first.is_none() {
+            // The text before the flag: a reader that sees the flag asks for the text.
+            *first = Some(why.to_string());
+            drop(first);
+            self.faulted.store(true, Release);
             self.outbox.post(Event::DeviceFault(why.to_string()));
         }
     }
@@ -384,20 +381,6 @@ struct Published {
     tables: u64,
 }
 
-fn status_of(e: &Engine) -> [u32; S_WORDS] {
-    let s = &e.st;
-    [
-        s.exec_pos << EXEC_POS_SHIFT,
-        s.scissor[0],
-        s.scissor[1],
-        s.chain_next,
-        s.chain_this,
-        s.tex_id,
-        s.dump,
-        s.parked,
-    ]
-}
-
 impl Front {
     /// Publish after a step: the tables and status first, then the cause bits the step set, so a
     /// guest that takes the interrupt reads the new status. The step's completions were stored
@@ -416,7 +399,7 @@ impl Front {
                 self.words[d + i * 2 + 1].store((*v >> 32) as u32, Relaxed);
             }
         }
-        let st = status_of(e);
+        let st = e.published();
         let moved = st != last.status;
         if moved {
             last.status = st;
@@ -487,6 +470,8 @@ impl Front {
                 self.ran.fetch_add(1, Release);
             }
         }
+        // Completions the pool has reached; the workers do not say when.
+        did |= e.retire(m, true);
         did
     }
 
@@ -525,6 +510,14 @@ impl Front {
             if did {
                 continue;
             }
+            if eng.pending() && !self.faulted.load(Acquire) {
+                // A completion waits for the pool: poll, do not park.
+                if std::mem::take(&mut moved) {
+                    self.outbox.wake_now();
+                }
+                eng.help();
+                continue;
+            }
             self.done.store(target, Release);
             // A changed status needs a pump even if the last notify is unanswered: that pump may
             // have read the status before it changed.
@@ -548,7 +541,7 @@ impl Pipeline {
     /// Start the processor on `eng` over `host`. `enter` and `leave` register the thread with the
     /// host, for QEMU's RCU.
     pub fn new<H: Host>(
-        eng: Engine,
+        mut eng: Engine,
         host: H,
         outbox: Arc<Outbox>,
         enter: Option<Box<dyn FnOnce() -> Box<dyn std::any::Any> + Send>>,
@@ -556,6 +549,7 @@ impl Pipeline {
         let front = Arc::new(Front::new(outbox));
         front.enable.store(eng.st.enable, Relaxed);
         front.cause.store(eng.st.cause, Relaxed);
+        eng.set_pipelined();
         for (i, v) in eng.st.file.iter().enumerate() {
             front.words[TABLE_WORDS + i].store(*v, Relaxed);
         }
