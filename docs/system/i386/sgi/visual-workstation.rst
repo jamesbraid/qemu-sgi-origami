@@ -957,9 +957,9 @@ TCG as before.
   or a quieter host starts again.
 
 - The engine's four buffer windows are memory-mapped I/O. Every CPU store
-  to them is a VM exit: a Quake II timed demo took 58 million of them, and ran
-  at 3.6 frames a second against 6.5 under TCG (*observed*). The machine asks
-  KVM to queue those stores (*approximation*). The queue is flushed, in
+  to them is a VM exit: a Quake II timed demo took 58 million of them
+  on the model. The machine asks KVM to queue those stores
+  (*approximation*). The queue is flushed, in
   order, before any access to the register file or the pool-flush window,
   before a read of a window, before the engine's poll timer runs, before
   Arsenic samples the buffers (refresh, screen dump, GPU lend), and when the
@@ -969,9 +969,14 @@ TCG as before.
   CPU or by another device, can run ahead of it: a guest that stores through
   a window and then reads the pool as RAM, with no such access between, can
   read the old bytes for as long as it makes none (a probe read 0 for at least
-  300 ms in 5 of 6 runs, *observed*). No guest was seen to do that: SGI's
+  300 ms in 5 of 6 runs). No guest was seen to do that: SGI's
   OpenGL driver draws through the windows, and the five GL tests draw the TCG
   frames.
+- Cobalt's timer acknowledge is a write that the machine also asks KVM to
+  queue (*approximation*). The model applies it ahead of the next access to
+  the processor block, ahead of the timer's next expiry and before the memory
+  map changes, so a period owed at the write is replayed then. A read of the
+  status register applies it first. The rule is on :ref:`sgi-visws-cobalt`.
 
 Board identification
 ====================
