@@ -8,7 +8,7 @@ use std::ffi::{c_uint, c_void, CStr};
 use crate::color::{bad_blend_function, Output, BLEND_FUNC, DRAWMODE, WORDS};
 use crate::gl_depth::{Depth, NEED_DX, NEED_DY, NEED_START};
 use crate::gl_line::{Fragment, Line};
-use crate::gl_transfer::{gl_field, output, tile, Tile, Tiles, Tlbs, DRAW_BLEND, VERTEX_GL};
+use crate::gl_transfer::{gl_field, output, Mapper, Through, Tile, Tlbs, DRAW_BLEND, VERTEX_GL};
 use crate::mte::{reserve, try_push, Note, NoteSink, Outcome, RamPort, OUT_OF_MEMORY};
 use crate::plan::{self, Pixel};
 use crate::render::{
@@ -590,6 +590,122 @@ impl Admitted {
     }
 }
 
+/// What one sample of a plan came to.
+struct Planned {
+    /// The pixel to draw, if the sample draws anything.
+    pixel: Option<Pixel>,
+    /// The sample fell on an unmapped tile.
+    suppressed: bool,
+}
+
+const SKIPPED: Planned = Planned {
+    pixel: None,
+    suppressed: false,
+};
+
+/// Plan sample `i` of the command: its pixel, if it draws one. Reads RAM
+/// only through `m` and `texture`; stipple is the caller's.
+fn plan_fragment<M: Mapper>(
+    m: &mut M,
+    tlbs: &Tlbs,
+    (a, texture): (&Admitted, Option<&mut Texture>),
+    p: &[u64; WORDS],
+    i: u32,
+) -> Result<Planned, Refused> {
+    let bytes = a.output.bytes;
+    let fg = p[FG_COLOR] as u32;
+    let fragment = a.shape.fragments.get(i as usize).copied();
+    let (x, y) = fragment.map_or_else(|| a.shape.sample(i), |f| (f.x, f.y));
+    let mut mask = a.plane;
+    let mut color = fragment.map_or(fg, |f| f.color);
+    let mut alpha_ok = a.alpha_pass;
+
+    if fragment.is_some() {
+        alpha_ok = !a.alpha || alpha_pass(color, p[ALPHATEST] as u32);
+    }
+
+    if a.shape.opcode == OP_TRIANGLE {
+        if !a.shape.covers(x, y) {
+            return Ok(SKIPPED);
+        }
+        if a.draw & DRAW_SHADE != 0 {
+            color = shade(p, a.shape.anchor, (x, y));
+        }
+        if let Some(texture) = texture {
+            m.bind(texture);
+            if !texture.sample(x, y, &mut color) {
+                return Err(Refused::Dump(BAD_TEXTURE_SAMPLE));
+            }
+        }
+        // A triangle's alpha test sees its own, textured colour.
+        alpha_ok = !a.alpha || alpha_pass(color, p[ALPHATEST] as u32);
+    }
+    let mut sample_depth = fragment.map_or(0, |f| f.depth);
+
+    if a.depth.active() && fragment.is_none() {
+        let anchor = (a.shape.opcode == OP_TRIANGLE).then_some(a.shape.anchor);
+
+        sample_depth = a.depth.at(anchor, (x, y)).ok_or(Refused::Stop(BAD_DEPTH))?;
+    }
+
+    if !(0..FB_LIMIT).contains(&x)
+        || !(0..FB_LIMIT).contains(&y)
+        || (a.draw & DRAW_SCISSOR != 0 && !a.scissor.contains(x - a.origin.0, y - a.origin.1))
+        || !a.screen_pass(x, y)
+    {
+        return Ok(SKIPPED);
+    }
+    for b in 0..bytes {
+        let lane = (x as u32 * bytes + b) & 3;
+
+        if a.draw & (1 << (6 - lane)) == 0 {
+            mask &= !(0xff << (8 * (bytes - 1 - b)));
+        }
+    }
+    let active = a.depth.active();
+
+    if (mask == 0 && !active) || !alpha_ok {
+        return Ok(SKIPPED);
+    }
+    let mut pixel = Pixel::default();
+    let mut suppressed = false;
+
+    // A fragment that fails the depth or stencil test draws no colour but
+    // may still update the depth bank.
+    if active {
+        match a.depth.sample(m, tlbs, (x, y), sample_depth, &mut pixel) {
+            None => return Err(Refused::Stop(BAD_SZ_MAPPING)),
+            Some(false) => mask = 0,
+            Some(true) => {}
+        }
+    }
+    if mask != 0 {
+        let at = (u64::from(x as u32) * u64::from(bytes), y as u32);
+
+        match m.tile(tlbs.render, a.output.bank, at, bytes) {
+            Tile::Mapped(bus, identity) => {
+                (pixel.destination, pixel.destination_id) = (bus, identity)
+            }
+            Tile::Invalid => {
+                suppressed = true;
+                if !active {
+                    return Ok(Planned {
+                        pixel: None,
+                        suppressed,
+                    });
+                }
+                mask = 0;
+            }
+            Tile::Bad => return Err(Refused::Stop(BAD_MAPPING)),
+        }
+    }
+    (pixel.mask, pixel.color, pixel.x, pixel.y) = (mask, color, x as u32, y as u32);
+    Ok(Planned {
+        pixel: Some(pixel),
+        suppressed,
+    })
+}
+
 /// Every pixel the command draws, in order, and how many fragments fell on
 /// an unmapped tile. Translates through the host as the C planner does.
 fn plan_pixels<P: RamPort>(
@@ -598,13 +714,12 @@ fn plan_pixels<P: RamPort>(
     a: &mut Admitted,
     p: &[u64; WORDS],
 ) -> Result<(Vec<Pixel>, u32), Refused> {
-    let bytes = a.output.bytes;
     let mut pixels =
         reserve::<Pixel>(a.shape.capacity as usize).ok_or(Refused::Stop(PLAN_ALLOCATION))?;
     let (mut suppressed, mut stipple) = (0, a.stipple);
-    let fg = p[FG_COLOR] as u32;
-    let mut tiles = Tiles::new(port);
-    let mut bound = false;
+    let mut m = Through::new(port);
+
+    let mut texture = a.texture.take();
 
     for i in 0..a.shape.samples {
         let foreground = stipple.is_none_or(|s| p[STIPPLE_PATTERN] & (1 << (31 - s.bit)) != 0);
@@ -616,103 +731,12 @@ fn plan_pixels<P: RamPort>(
         if !foreground {
             continue;
         }
-        let fragment = a.shape.fragments.get(i as usize).copied();
-        let (x, y) = fragment.map_or_else(|| a.shape.sample(i), |f| (f.x, f.y));
-        let mut mask = a.plane;
-        let mut color = fragment.map_or(fg, |f| f.color);
-        let mut alpha_ok = a.alpha_pass;
+        let planned = plan_fragment(&mut m, tlbs, (a, texture.as_deref_mut()), p, i)?;
 
-        if fragment.is_some() {
-            alpha_ok = !a.alpha || alpha_pass(color, p[ALPHATEST] as u32);
+        suppressed += u32::from(planned.suppressed);
+        if let Some(pixel) = planned.pixel {
+            try_push(&mut pixels, pixel).ok_or(Refused::Stop(OUT_OF_MEMORY))?;
         }
-
-        if a.shape.opcode == OP_TRIANGLE {
-            if !a.shape.covers(x, y) {
-                continue;
-            }
-            if a.draw & DRAW_SHADE != 0 {
-                color = shade(p, a.shape.anchor, (x, y));
-            }
-            if let Some(texture) = a.texture.as_mut() {
-                texture.bind(std::ptr::from_mut(port).cast::<c_void>());
-                if let Some(tiles) = tiles.as_ref().filter(|_| !bound) {
-                    // SAFETY: `read_ram` takes a null `data`.
-                    unsafe {
-                        texture.bind_ram(Some(tiles.ram()));
-                    }
-                    bound = true;
-                }
-                if !texture.sample(x, y, &mut color) {
-                    return Err(Refused::Dump(BAD_TEXTURE_SAMPLE));
-                }
-            }
-            // A triangle's alpha test sees its own, textured colour.
-            alpha_ok = !a.alpha || alpha_pass(color, p[ALPHATEST] as u32);
-        }
-        let mut sample_depth = fragment.map_or(0, |f| f.depth);
-
-        if a.depth.active() && fragment.is_none() {
-            let anchor = (a.shape.opcode == OP_TRIANGLE).then_some(a.shape.anchor);
-
-            sample_depth = a.depth.at(anchor, (x, y)).ok_or(Refused::Stop(BAD_DEPTH))?;
-        }
-
-        if !(0..FB_LIMIT).contains(&x)
-            || !(0..FB_LIMIT).contains(&y)
-            || (a.draw & DRAW_SCISSOR != 0 && !a.scissor.contains(x - a.origin.0, y - a.origin.1))
-            || !a.screen_pass(x, y)
-        {
-            continue;
-        }
-        for b in 0..bytes {
-            let lane = (x as u32 * bytes + b) & 3;
-
-            if a.draw & (1 << (6 - lane)) == 0 {
-                mask &= !(0xff << (8 * (bytes - 1 - b)));
-            }
-        }
-        let active = a.depth.active();
-
-        if (mask == 0 && !active) || !alpha_ok {
-            continue;
-        }
-        let mut pixel = Pixel::default();
-
-        // A fragment that fails the depth or stencil test draws no colour but
-        // may still update the depth bank.
-        if active {
-            match a
-                .depth
-                .sample(port, &mut tiles, tlbs, (x, y), sample_depth, &mut pixel)
-            {
-                None => return Err(Refused::Stop(BAD_SZ_MAPPING)),
-                Some(false) => mask = 0,
-                Some(true) => {}
-            }
-        }
-        if mask != 0 {
-            let at = (u64::from(x as u32) * u64::from(bytes), y as u32);
-            let mapped = match &mut tiles {
-                Some(tiles) => tiles.tile(port, tlbs.render, a.output.bank, at, bytes),
-                None => tile(port, tlbs.render, a.output.bank, at, bytes),
-            };
-
-            match mapped {
-                Tile::Mapped(bus, identity) => {
-                    (pixel.destination, pixel.destination_id) = (bus, identity)
-                }
-                Tile::Invalid => {
-                    suppressed += 1;
-                    if !active {
-                        continue;
-                    }
-                    mask = 0;
-                }
-                Tile::Bad => return Err(Refused::Stop(BAD_MAPPING)),
-            }
-        }
-        (pixel.mask, pixel.color, pixel.x, pixel.y) = (mask, color, x as u32, y as u32);
-        try_push(&mut pixels, pixel).ok_or(Refused::Stop(OUT_OF_MEMORY))?;
     }
     Ok((pixels, suppressed))
 }

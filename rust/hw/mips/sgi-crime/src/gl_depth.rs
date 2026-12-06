@@ -4,8 +4,7 @@
 //! words, sample depth, and the compare and update of the stored word.
 
 use crate::color::{DRAWMODE, WORDS};
-use crate::gl_transfer::{tile, Tile, Tiles, Tlbs};
-use crate::mte::RamPort;
+use crate::gl_transfer::{Mapper, Tile, Tlbs};
 use crate::plan::Pixel;
 
 const CONTROL: usize = 0x1c0 / 4;
@@ -227,35 +226,27 @@ impl Depth {
 
     /// Decide from the stored word at `(x, y)` whether the colour is drawn and record
     /// the update in `pixel`; `None` if the depth bank cannot be mapped or read.
-    pub(crate) fn sample<P: RamPort>(
+    pub(crate) fn sample<M: Mapper>(
         &self,
-        port: &mut P,
-        tiles: &mut Option<Tiles>,
+        m: &mut M,
         tlbs: &Tlbs,
         (x, y): (i32, i32),
         depth: u32,
         pixel: &mut Pixel,
     ) -> Option<bool> {
         let at = (u64::from(x as u32) * 4, y as u32);
-        let mapped = match tiles {
-            Some(tiles) => tiles.tile(port, tlbs.render, 2, at, 4),
-            None => tile(port, tlbs.render, 2, at, 4),
-        };
-        let Tile::Mapped(bus, identity) = mapped else {
+        let Tile::Mapped(bus, identity) = m.tile(tlbs.render, 2, at, 4) else {
             return None;
         };
-        let mut data = [0u8; 4];
 
         (pixel.sz_address, pixel.sz_identity) = (bus, identity);
-        let old = match tiles {
-            Some(tiles) => tiles.word(identity)?,
-            None => {
-                if !port.read(bus, &mut data) {
-                    return None;
-                }
-                u32::from_be_bytes(data)
-            }
-        };
+        let old = m.word(bus, identity)?;
+
+        Some(self.judge(old, depth, pixel))
+    }
+
+    /// The depth and stencil test of the stored word `old`; records the update in `pixel`.
+    fn judge(&self, old: u32, depth: u32, pixel: &mut Pixel) -> bool {
         let (stencil, stored) = (old >> 24, old & 0xff_ffff);
         let reference = self.mode >> 24;
 
@@ -276,7 +267,7 @@ impl Depth {
                 pixel.sz_mask = u32::MAX;
                 pixel.sz_value = reference << 24 | if passed { depth } else { effective };
             }
-            return Some(passed && drawn);
+            return passed && drawn;
         }
         let stencil_passed = !self.stencil
             || compare(
@@ -305,7 +296,7 @@ impl Depth {
         }
         pixel.sz_mask = mask;
         pixel.sz_value = (old & !mask) | (((next << 24) | depth) & mask);
-        Some(drawn)
+        drawn
     }
 }
 
