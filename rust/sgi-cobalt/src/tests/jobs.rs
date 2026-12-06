@@ -293,7 +293,11 @@ fn a_pass_of_jobs_through_the_processor_takes_no_lock() {
         let (locks, jobs, log) = p
             .p
             .front
-            .call(|e, _| (e.data_locks(), e.tile_stats()[0], e.tile_stats()[3]))
+            .call(|e, m| {
+                // A barrier settles the pool too: with nothing told it takes no lock either.
+                e.tile_settle(m);
+                (e.data_locks(), e.tile_stats()[0], e.tile_stats()[3])
+            })
             .unwrap();
         assert!(jobs >= 60 && log == 0, "{workers} workers: {jobs} jobs");
         assert_eq!(locks, 0, "{workers} workers");
