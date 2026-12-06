@@ -1860,6 +1860,7 @@ dependencies = [
  "parking_lot",
  "sgi-engine",
  "sgi-gl-math",
+ "sgi-gpu-core",
 ]
 
 [[package]]
