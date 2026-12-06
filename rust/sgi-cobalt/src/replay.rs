@@ -187,26 +187,36 @@ impl HostMem for SparseHost {
 
 impl Memory for Sparse {
     fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
-        for (i, b) in buf.iter_mut().enumerate() {
-            let a = addr + i as u64;
-            let n = a / PAGE;
-            *b = match self.pages.get(&n) {
-                Some(p) => p[(a % PAGE) as usize],
-                None if noise(a) => noise_word(a / 8).to_le_bytes()[(a % 8) as usize],
-                None => 0,
-            };
+        let mut done = 0;
+        while done < buf.len() {
+            let a = addr + done as u64;
+            let (n, off) = (a / PAGE, (a % PAGE) as usize);
+            let len = (buf.len() - done).min(PAGE as usize - off);
+            let out = &mut buf[done..done + len];
+            match self.pages.get(&n) {
+                Some(p) => out.copy_from_slice(&p[off..off + len]),
+                None if noise(a) => {
+                    for (i, b) in out.iter_mut().enumerate() {
+                        let a = a + i as u64;
+                        *b = noise_word(a / 8).to_le_bytes()[(a % 8) as usize];
+                    }
+                }
+                None => out.fill(0),
+            }
+            done += len;
         }
         true
     }
 
     fn write(&mut self, addr: u64, data: &[u8]) -> bool {
-        for (i, b) in data.iter().enumerate() {
-            let a = addr + i as u64;
-            let page = self
-                .pages
-                .entry(a / PAGE)
-                .or_insert_with(|| fresh(a / PAGE));
-            page[(a % PAGE) as usize] = *b;
+        let mut done = 0;
+        while done < data.len() {
+            let a = addr + done as u64;
+            let (n, off) = (a / PAGE, (a % PAGE) as usize);
+            let len = (data.len() - done).min(PAGE as usize - off);
+            let page = self.pages.entry(n).or_insert_with(|| fresh(n));
+            page[off..off + len].copy_from_slice(&data[done..done + len]);
+            done += len;
         }
         true
     }
