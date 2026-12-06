@@ -14,7 +14,8 @@ use migration::{self, prelude::*};
 use qom::prelude::*;
 use system::{
     bindings::{
-        address_space_destroy, address_space_init, address_space_stl_le, AddressSpace,
+        address_space_destroy, address_space_init, address_space_stl_le,
+        memory_region_add_coalescing, qemu_flush_coalesced_mmio_buffer, AddressSpace,
         MemoryRegion as CMemoryRegion,
     },
     prelude::*,
@@ -370,6 +371,9 @@ impl CobaltState {
 
     /// The count reloads on reaching zero and sets the pending bit.
     fn timer_expire(&self) {
+        // A queued acknowledge came before this expiry.
+        // SAFETY: under the BQL, like every timer callback.
+        unsafe { qemu_flush_coalesced_mmio_buffer() };
         let span = i64::from(self.period.get()) * TICK_NS;
         let load_ns = self.load_ns.get();
 
@@ -649,6 +653,9 @@ impl CobaltState {
     fn post_init(&self) {
         self.init_mmio(&self.ic_mr);
         self.init_mmio(&self.cpu_mr);
+        // The tick's acknowledge is write-only, so KVM queues it for the next exit.
+        // SAFETY: `cpu_mr` is initialised and lives as long as the chip.
+        unsafe { memory_region_add_coalescing(self.cpu_mr.as_mut_ptr(), cpu_stat::OFFSET, 4) };
         self.init_mmio(&self.mc_mr);
         self.init_gpio_in(LINES as u32, CobaltState::set_line);
     }
