@@ -14012,46 +14012,43 @@ static void test_texture_lod_unused(void)
     g_rmdir(dir);
 }
 
-/* Q fits the register where the sliver draws and not one pixel right. */
-static void test_texture_probe_range(void)
+/* Q is stepped past its 32-bit register: the pixels are the same. */
+static void test_texture_wide_q(void)
 {
     const int sliver[3][2] = { {64, 64}, {70, 64}, {64, 320} };
-    g_autofree char *dir = g_dir_make_tmp("crime-probe-fail-XXXXXX", NULL);
+    g_autofree char *dir = g_dir_make_tmp("crime-wide-q-fail-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
     QTestState *s = start_indexed_state();
-    uint32_t flat[64], wide[64];
+    uint32_t out[3][64];
 
-    for (unsigned n = 0; n < 2; n++) {
-        uint32_t *out = n ? wide : flat;
-
+    for (unsigned n = 0; n < 3; n++) {
         triangle_prepare(s, 0, 0, 0);
-
         triangle_vertices(s, sliver, NULL, true);
         texture_constant(s);
         /* Mipmapped minimum filter 3, so the footprint is read. */
         qtest_writel(s, DE + 0x110, (2U << 20) | (2U << 18) | (10U << 14) |
                      (3U << 7) | (1U << 6) | (2U << 4) | (2U << 2) | 3U);
         qtest_writel(s, DE + 0x130, 0x70000000);
-        qtest_writel(s, DE + 0x158, n ? 0x20000000 : 0);
+        /* Past 2^31 one pixel right (n = 1) or in every row (n = 2). */
+        qtest_writel(s, DE + 0x158, n == 1 ? 0x20000000 : 0);
+        qtest_writel(s, DE + 0x15c, n == 2 ? 0x20000000 : 0);
         qtest_writel(s, DE + 0x18, TRIANGLE_DRAW | 0x8000);
         g_assert_cmpint(memtx_writel(s, DE + 0x8d0, TRIANGLE_COLOR), ==,
                         MEMTX_OK);
         for (unsigned i = 0; i < 64; i++) {
-            out[i] = pixel_read(s, pixel_address(0, i % 8, i / 8, 4), 4);
+            out[n][i] = pixel_read(s, pixel_address(0, i % 8, i / 8, 4), 4);
         }
-        g_assert_cmphex(out[9], ==, 0x2371b9d5);
+        g_assert_cmphex(out[n][9], ==, 0x2371b9d5);
     }
-    g_assert_cmpmem(flat, sizeof(flat), wide, sizeof(wide));
+    g_assert_cmpmem(out[0], sizeof(out[0]), out[1], sizeof(out[1]));
+    g_assert_cmpmem(out[0], sizeof(out[0]), out[2], sizeof(out[2]));
     {
-        /* A drawn pixel whose own Q leaves the register range still refuses. */
+        /* A Q of zero at a drawn pixel still refuses. */
         Shape c = triangle_prepare(s, 0, 0, 0);
 
         triangle_vertices(s, sliver, NULL, true);
         texture_constant(s);
-        qtest_writel(s, DE + 0x110, (2U << 20) | (2U << 18) | (10U << 14) |
-                     (3U << 7) | (1U << 6) | (2U << 4) | (2U << 2) | 3U);
-        qtest_writel(s, DE + 0x130, 0x70000000);
-        qtest_writel(s, DE + 0x15c, 0x20000000);
+        qtest_writel(s, DE + 0x130, 0x800);
         qtest_writel(s, DE + 0x18, TRIANGLE_DRAW | 0x8000);
         pipeline_failure(s, &c, path, DE + 0x8d0, TRIANGLE_COLOR, 4);
     }
@@ -15660,6 +15657,10 @@ static Shape texture_start_prepare(QTestState *s)
 
 static uint64_t texture_start_invalid(const TexturePlaneStart *r)
 {
+    if (r->offset == 0x158 || r->offset == 0x15c) {
+        /* Takes Q (0x20000800) to zero one pixel on. */
+        return 0xdffff800;
+    }
     return r->width == 8 ? INT64_MAX : r->offset == 0x130 ? 0 : INT32_MAX;
 }
 
@@ -23895,8 +23896,7 @@ int main(int argc, char **argv)
     add_case("sgi/crime/render/texture/filtering", test_texture_filtering);
     add_case("sgi/crime/render/texture/lod", test_texture_lod);
     add_case("sgi/crime/render/texture/lod-unused", test_texture_lod_unused);
-    add_case("sgi/crime/render/texture/probe-range",
-             test_texture_probe_range);
+    add_case("sgi/crime/render/texture/wide-q", test_texture_wide_q);
     add_case("sgi/crime/render/texture/transactions",
              test_texture_transactions);
     add_case("sgi/crime/render/texture/addresses", test_texture_addresses);

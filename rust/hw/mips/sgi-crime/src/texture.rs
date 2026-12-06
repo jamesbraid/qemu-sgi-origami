@@ -689,17 +689,15 @@ impl Texture {
 
     /// The three plane values at a pixel, floored to integers: the two texture
     /// coordinates' numerators and the perspective divisor.
-    fn plane_values(&self, x: i32, y: i32, probe: bool) -> Option<[i64; 3]> {
+    fn plane_values(&self, x: i32, y: i32) -> Option<[i64; 3]> {
         let mut extracted = [0i64; 3];
 
         for (i, out) in extracted.iter_mut().enumerate() {
             let mut value = i128::from(self.plane[i][0]);
-            let (lo, hi) = if i == 2 && probe {
-                // A footprint probe may leave the triangle; the bound only
-                // keeps the combined numerator below within 64 bits.
+            // Q is stepped exactly past its 32-bit register; 2^58 keeps the
+            // denominator below 2^60, so the combined numerator fits 64 bits.
+            let (lo, hi) = if i == 2 {
                 (-(1i64 << 58), 1i64 << 58)
-            } else if i == 2 {
-                (i64::from(i32::MIN), i64::from(i32::MAX))
             } else {
                 (i64::MIN, i64::MAX)
             };
@@ -746,8 +744,8 @@ impl Texture {
 
     /// The perspective-divided texture coordinates of a pixel, in texels over
     /// the largest level's size.
-    fn coordinates(&self, x: i32, y: i32, probe: bool) -> Option<[Rational; 2]> {
-        let extracted = self.plane_values(x, y, probe)?;
+    fn coordinates(&self, x: i32, y: i32) -> Option<[Rational; 2]> {
+        let extracted = self.plane_values(x, y)?;
 
         Some(std::array::from_fn(|i| {
             let (numerator, denominator) = self.axis_parts(&extracted, i);
@@ -963,8 +961,7 @@ impl Texture {
             return Some(one());
         }
         for axis in 0..2 {
-            let next =
-                self.coordinates(x + i32::from(axis == 0), y + i32::from(axis == 1), true)?;
+            let next = self.coordinates(x + i32::from(axis == 0), y + i32::from(axis == 1))?;
             let mut candidate = zero();
             for component in 0..2 {
                 let size = Rational::new(1i64 << if component == 1 { self.v } else { self.u }, 1);
@@ -1063,7 +1060,7 @@ impl Texture {
         if self.function == 1 {
             return Native::Declined;
         }
-        let Some(extracted) = self.plane_values(x, y, false) else {
+        let Some(extracted) = self.plane_values(x, y) else {
             return Native::Refused;
         };
         let (mut index, mut weight, mut width) = ([0i64; 2], [[0u64; 2]; 2], [0u64; 2]);
@@ -1142,7 +1139,7 @@ impl Texture {
             0
         };
         let linear;
-        let coordinate = self.coordinates(x, y, false)?;
+        let coordinate = self.coordinates(x, y)?;
         // One non-mipmap filter for both directions leaves the footprint nothing to pick.
         let mut lod = 0;
         if minimum >= 2 || (magnification != 0) != (minimum == 1) {
@@ -1322,7 +1319,7 @@ pub mod test_ffi {
         y: c_int,
         coordinate: *mut Rational,
     ) -> bool {
-        match unsafe { &*texture }.coordinates(x, y, false) {
+        match unsafe { &*texture }.coordinates(x, y) {
             Some(c) => {
                 unsafe {
                     *coordinate = c[0];
@@ -1584,6 +1581,27 @@ mod tests {
             let mut color = 0x1234_5678;
             assert!(!t.sample(0, 0, &mut color));
             assert_eq!(color, 0x1234_5678);
+        }
+    }
+
+    /// A register cannot reach the Q guard, so the plane is set directly.
+    #[test]
+    fn q_is_drawn_up_to_two_to_the_58_and_refused_just_past_it() {
+        let (p, tlb) = constant_state();
+        let ram = Ram::new();
+        let mut t = texture(&p, &tlb, false, &ram).unwrap();
+        let limit = 1i64 << 58;
+
+        for (start, slope, drawn) in [
+            (limit, 0, true),
+            (-limit, 0, true),
+            (limit + 1, 0, false),
+            (-limit - 1, 0, false),
+            (limit - 5, 5, true),
+            (limit - 5, 6, false),
+        ] {
+            t.plane[2] = [start, slope, 0];
+            assert_eq!(t.plane_values(1, 0).is_some(), drawn, "{start} {slope}");
         }
     }
 
