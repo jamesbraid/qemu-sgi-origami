@@ -3,6 +3,7 @@
 //! its pages and is compared with the guest's bytes at its first use in each engine call.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -73,12 +74,32 @@ struct Entry {
     pages: Vec<(u64, u64)>,
 }
 
+/// Hashes a page number, which is already spread out.
+#[derive(Default)]
+struct PageHash(u64);
+
+impl Hasher for PageHash {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|&b| self.write_u64(u64::from(b)));
+    }
+
+    fn write_u64(&mut self, i: u64) {
+        self.0 = (self.0 ^ i).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    }
+}
+
 pub struct TexCache {
     epoch: u64,
     entries: HashMap<u64, Entry>,
     bytes: usize,
     /// One bit for each page some entry reads.
     tracked: Vec<u64>,
+    /// The entries that read each page, so a store finds them without a walk of all of them.
+    readers: HashMap<u64, Vec<u64>, BuildHasherDefault<PageHash>>,
     pub(crate) off: bool,
     pub(crate) max_texels: u32,
 }
@@ -90,6 +111,7 @@ impl Default for TexCache {
             entries: HashMap::new(),
             bytes: 0,
             tracked: Vec::new(),
+            readers: HashMap::default(),
             off: false,
             max_texels: MAX_TEXELS,
         }
@@ -134,10 +156,12 @@ impl TexCache {
     }
 
     fn mark_stale(&mut self, p0: u64, p1: u64) {
-        for e in self.entries.values_mut() {
-            if e.pages.iter().any(|&(a, b)| a <= p1 && p0 < b) {
-                e.level.stale.store(true, Ordering::Relaxed);
-                e.epoch = 0;
+        for p in p0..=p1 {
+            for id in self.readers.get(&p).into_iter().flatten() {
+                if let Some(e) = self.entries.get_mut(id) {
+                    e.level.stale.store(true, Ordering::Relaxed);
+                    e.epoch = 0;
+                }
             }
         }
     }
@@ -147,8 +171,23 @@ impl TexCache {
             e.level.stale.store(true, Ordering::Relaxed);
         }
         self.entries.clear();
+        self.readers.clear();
         self.tracked.clear();
         self.bytes = 0;
+    }
+
+    /// Entry `id` no longer reads `pages`.
+    fn forget(&mut self, id: u64, pages: &[(u64, u64)]) {
+        for &(a, b) in pages {
+            for p in a..b {
+                if let Some(ids) = self.readers.get_mut(&p) {
+                    ids.retain(|&i| i != id);
+                    if ids.is_empty() {
+                        self.readers.remove(&p);
+                    }
+                }
+            }
+        }
     }
 
     /// The level decoded, or None where a texel is not backed.
@@ -209,6 +248,7 @@ impl TexCache {
         if let Some(old) = self.entries.remove(&id) {
             old.level.stale.store(true, Ordering::Relaxed);
             self.bytes -= old.raw.len() + old.level.texels.len() * 4;
+            self.forget(id, &old.pages);
         }
         let tile_pages = u64::from(fp.layout[2]) >> PAGE_SHIFT;
         let pages: Vec<(u64, u64)> = fp
@@ -226,6 +266,10 @@ impl TexCache {
             }
             for p in a..b {
                 self.tracked[(p / 64) as usize] |= 1 << (p % 64);
+                let ids = self.readers.entry(p).or_default();
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
             }
         }
         let level = Arc::new(Level {
@@ -491,6 +535,19 @@ mod tests {
         let old = level_h(&mut c, &mut m, &t, 40).unwrap();
         c.written(2 * 4096 + 100, 4);
         assert!(old.is_stale());
+    }
+
+    #[test]
+    fn a_level_decoded_again_is_listed_once_for_each_page() {
+        let (mut c, mut m) = (TexCache::default(), pages());
+        let t = tlb(3, 1);
+        c.begin();
+        level(&mut c, &mut m, &t).unwrap();
+        m.write(4096, &[9; 4]);
+        c.written(4096, 4);
+        level(&mut c, &mut m, &t).unwrap();
+        assert_eq!(c.readers.values().map(Vec::len).collect::<Vec<_>>(), [1]);
+        assert_eq!(c.readers.len(), 1);
     }
 
     #[test]
