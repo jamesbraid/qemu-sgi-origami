@@ -176,7 +176,9 @@ thread_local! {
 pub(crate) struct TileMem<'a> {
     sh: &'a Shared,
     ram: &'a Ram,
-    cur: Option<Cur>,
+    /// The two spans last used, the latest first: a row touches the colour and the depth buffer
+    /// in turn.
+    cur: [Option<Cur>; 2],
     marked: u64,
 }
 
@@ -196,17 +198,22 @@ impl<'a> TileMem<'a> {
         TileMem {
             sh,
             ram,
-            cur: None,
+            cur: [None; 2],
             marked: u64::MAX,
         }
     }
 
     fn at(&mut self, addr: u64) -> Option<Cur> {
-        if let Some(c) = self.cur.filter(|c| addr >= c.base && addr < c.end) {
+        let hit = |c: &Cur| addr >= c.base && addr < c.end;
+        if let Some(c) = self.cur[0].filter(hit) {
+            return Some(c);
+        }
+        if let Some(c) = self.cur[1].filter(hit) {
+            self.cur.swap(0, 1);
             return Some(c);
         }
         let c = self.ram.find(addr).or_else(|| self.ram.map(addr))?;
-        self.cur = Some(c);
+        self.cur = [Some(c), self.cur[0]];
         Some(c)
     }
 
