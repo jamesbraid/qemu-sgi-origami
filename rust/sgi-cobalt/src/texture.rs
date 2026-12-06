@@ -609,42 +609,29 @@ impl<'a> Sampler<'a> {
     }
 
     /// The fragment colour `cf` after the environment function with texel `ct`.
+    #[inline]
     pub fn environment(&self, cf: [u8; 4], ct: [u8; 4]) -> [u8; 4] {
         let cc = self.st.tex_env[1].to_be_bytes();
         let class = self.class;
-        // An alpha texture leaves the colour alone whatever the function.
-        let colour = |f: &dyn Fn(u8, u8, u8) -> u8| {
-            [0, 1, 2].map(|i| {
-                if class == ALPHA {
-                    cf[i]
-                } else {
-                    f(cf[i], ct[i], cc[i])
-                }
-            })
+        let colour = |i: usize| match self.func {
+            // An alpha texture leaves the colour alone whatever the function.
+            _ if class == ALPHA => cf[i],
+            MODULATE => mul(cf[i], ct[i]),
+            DECAL if class == RGB => ct[i],
+            DECAL => mix(cf[i], ct[i], ct[3]),
+            BLEND => mix(cf[i], cc[i], ct[i]),
+            REPLACE => ct[i],
+            _ => cf[i].saturating_add(ct[i]),
         };
-        let (c, a) = match self.func {
-            MODULATE => (colour(&|f, t, _| mul(f, t)), mul(cf[3], ct[3])),
-            DECAL if class == RGB => (colour(&|_, t, _| t), cf[3]),
-            DECAL => (colour(&|f, t, _| mix(f, t, ct[3])), cf[3]),
-            BLEND => {
-                let alpha = if class == INTENSITY {
-                    mix(cf[3], cc[3], ct[3])
-                } else {
-                    mul(cf[3], ct[3])
-                };
-                (colour(&|f, t, c| mix(f, c, t)), alpha)
-            }
-            REPLACE => (
-                colour(&|_, t, _| t),
-                if class == RGB || class == LUMINANCE {
-                    cf[3]
-                } else {
-                    ct[3]
-                },
-            ),
-            _ => (colour(&|f, t, _| f.saturating_add(t)), mul(cf[3], ct[3])),
+        let alpha = match self.func {
+            MODULATE => mul(cf[3], ct[3]),
+            DECAL => cf[3],
+            BLEND if class == INTENSITY => mix(cf[3], cc[3], ct[3]),
+            REPLACE if class == RGB || class == LUMINANCE => cf[3],
+            REPLACE => ct[3],
+            _ => mul(cf[3], ct[3]),
         };
-        [c[0], c[1], c[2], a]
+        [colour(0), colour(1), colour(2), alpha]
     }
 }
 
