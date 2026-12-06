@@ -278,9 +278,9 @@ static void test_widths(void)
     g_assert_cmphex(qtest_readq(q, GR2 + SHRAM + 0x30), ==,
                     UINT64_C(0xdeadbeef01234567));
     /* An offset no region decodes reads zero. */
-    wr(q, 0x3f0000, 0x12345678);
-    g_assert_cmphex(rd(q, 0x3f0000), ==, 0);
-    g_assert_cmphex(rd(q, 0x3f8000), ==, 0);
+    wr(q, 0x3c0000, 0x12345678);
+    g_assert_cmphex(rd(q, 0x3c0000), ==, 0);
+    g_assert_cmphex(rd(q, 0x3f8004), ==, 0);
     qtest_quit(q);
 }
 
