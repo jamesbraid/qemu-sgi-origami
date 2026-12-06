@@ -931,6 +931,76 @@ impl Texture {
         })
     }
 
+    /// Texel column `x` of level 0 under the wrap rule: the page entry column and the offset it
+    /// adds, or `None` for the border. Sizes are powers of two, so a repeat is a mask.
+    fn column(&self, x: i64) -> Option<(u32, u32)> {
+        let width = 1i64 << self.u;
+        let x = if (self.mode >> 4) & 3 == 1 {
+            x & (width - 1)
+        } else if x < 0 || x >= width {
+            return None;
+        } else {
+            x
+        };
+        let byte_x = x as u32 * self.bytes;
+        let local = byte_x & 511;
+        let offset = if self.mode & (1 << 24) != 0 {
+            ((local & 0x180) << 6) + ((local & 0x78) << 2) + (local & 7)
+        } else {
+            local
+        };
+
+        Some((byte_x >> 9, offset))
+    }
+
+    /// Texel row `y` of level 0: the page entry row and the offset it adds.
+    fn row(&self, y: i64) -> Option<(u32, u32)> {
+        const FIRST: [u32; 11] = [93, 93, 93, 93, 92, 93, 92, 88, 80, 64, 0];
+        let height = 1i64 << self.v;
+        let y = if (self.mode >> 2) & 3 == 1 {
+            y & (height - 1)
+        } else if y < 0 || y >= height {
+            return None;
+        } else {
+            y
+        };
+        let d = self.largest as usize;
+        let local = (y & 127) as u32;
+        let offset = if self.mode & (1 << 24) != 0 {
+            ((local & 0x4c) << 9) + ((local & 0x30) << 5) + ((local & 3) << 3)
+        } else {
+            local * 512
+        };
+
+        Some((
+            FIRST[d] + (y >> 7) as u32 * if d == 10 { 8 } else { 4 },
+            offset,
+        ))
+    }
+
+    /// `tap_raw` at level 0 for a column and a row `column` and `row` found;
+    /// a linear sample finds each once for its two columns and two rows.
+    fn tap_level0(&mut self, column: Option<(u32, u32)>, row: Option<(u32, u32)>) -> Option<Texel> {
+        const PACKED: [u32; 11] = [
+            0xfc00, 0xf800, 0xf000, 0xe000, 0xc000, 0x8000, 0, 0, 0, 0, 0,
+        ];
+
+        self.taps += 1;
+        if self.taps > MAX_TAPS {
+            return None;
+        }
+        let (Some((column, x_offset)), Some((row, y_offset))) = (column, row) else {
+            return Some(Texel::Border);
+        };
+        let entry = row + column;
+        let offset = y_offset + x_offset + PACKED[self.largest as usize];
+
+        if entry >= 112 || offset + self.bytes > 65536 {
+            return None;
+        }
+        self.read(entry, offset).map(Texel::Raw)
+    }
+
     /// The texel at `(x, y)` of `level`, or the border where it lies outside.
     fn tap_raw(&mut self, level: u32, x: i64, y: i64) -> Option<Texel> {
         const FIRST: [u32; 11] = [93, 93, 93, 93, 92, 93, 92, 88, 80, 64, 0];
@@ -1237,14 +1307,16 @@ impl Texture {
         let common = u128::from(width[0]) * u128::from(width[1]) * u128::from(COMPONENT_ONE);
         let mut sum = [0u128; 4];
 
+        let columns = [self.column(index[0]), self.column(index[0] + 1)];
+        let rows = [self.row(index[1]), self.row(index[1] + 1)];
+
         for row in 0..2usize {
             for col in 0..2usize {
                 let w = u128::from(weight[0][col]) * u128::from(weight[1][row]);
                 if w == 0 {
                     continue;
                 }
-                let Some(tap) = self.tap_raw(0, index[0] + col as i64, index[1] + row as i64)
-                else {
+                let Some(tap) = self.tap_level0(columns[col], rows[row]) else {
                     return Native::Refused;
                 };
                 let tap = match tap {
@@ -2161,6 +2233,58 @@ mod tests {
         assert!(
             native > samples / 4 && refused < samples / 2,
             "{native} {refused}"
+        );
+    }
+
+    /// A tap found a column and a row at a time is the tap found by position,
+    /// for every wrap mode, texel size and layout, far outside the texture too.
+    #[test]
+    fn a_tap_by_column_and_row_matches_the_tap_by_position() {
+        let mut rng = Rng(0x7461_7073);
+        let (mut raw, mut border, mut refused) = (0u32, 0u32, 0u32);
+        let seen = |t: Option<Texel>| match t {
+            None => None,
+            Some(Texel::Border) => Some(None),
+            Some(Texel::Raw(v)) => Some(Some(v)),
+        };
+
+        for _ in 0..3_000 {
+            let (p, tlb, point) = random_state(&mut rng);
+            let ram = Ram::random(&mut rng);
+            let (Some(mut by_position), Some(mut by_axes)) = (
+                texture_over(&p, &tlb, point, &ram, [0, 0]),
+                texture_over(&p, &tlb, point, &ram, [0, 0]),
+            ) else {
+                continue;
+            };
+
+            for _ in 0..40 {
+                let reach = [4, 40, 3000][rng.below(3) as usize];
+                let (x, y) = (rng.signed(reach), rng.signed(reach));
+                let want = seen(by_position.tap_raw(0, x, y));
+                let (column, row) = (by_axes.column(x), by_axes.row(y));
+                let got = seen(by_axes.tap_level0(column, row));
+
+                assert_eq!(got, want, "state {p:x?} at {x},{y}");
+                assert_eq!(
+                    (by_axes.taps, by_axes.page_count, by_axes.snapshot_bytes),
+                    (
+                        by_position.taps,
+                        by_position.page_count,
+                        by_position.snapshot_bytes
+                    )
+                );
+                match want {
+                    Some(Some(_)) => raw += 1,
+                    Some(None) => border += 1,
+                    None => refused += 1,
+                }
+            }
+        }
+        // Texels, borders and refusals must all occur, or the comparison is idle.
+        assert!(
+            raw > 5_000 && border > 5_000 && refused > 200,
+            "{raw} {border} {refused}"
         );
     }
 
