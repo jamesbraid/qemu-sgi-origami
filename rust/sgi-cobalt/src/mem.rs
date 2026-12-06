@@ -28,6 +28,12 @@ pub trait Memory {
         }
         ok
     }
+    /// Store the bytes of `now` that differ from `was` at `base` and leave the rest as the guest
+    /// holds it, in one pass: the bytes stored, or None where the machine cannot, and the caller
+    /// finds the runs.
+    fn write_diff(&mut self, _base: u64, _was: &[u8], _now: &[u8]) -> Option<u64> {
+        None
+    }
     fn log(&mut self, kind: LogKind, msg: &str);
     /// Whether the machine wants a trace: one line for each guest write to
     /// the window, each node walked and each stop.

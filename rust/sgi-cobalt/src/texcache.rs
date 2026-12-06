@@ -299,6 +299,13 @@ impl<'a, M: Memory + ?Sized> Watch<'a, M> {
             cache: CacheRef::Own(cache),
         }
     }
+
+    fn written(&mut self, addr: u64, len: usize) {
+        match &mut self.cache {
+            CacheRef::Own(c) => c.written(addr, len),
+            CacheRef::Shared(c) => lock(c).written(addr, len),
+        }
+    }
 }
 
 impl<M: Memory + ?Sized> Memory for Watch<'_, M> {
@@ -332,6 +339,21 @@ impl<M: Memory + ?Sized> Memory for Watch<'_, M> {
 
     fn unlend(&mut self) {
         self.mem.unlend();
+    }
+
+    fn write_runs(&mut self, base: u64, data: &[u8], runs: &[(usize, usize)]) -> bool {
+        if let (Some(first), Some(last)) = (runs.first(), runs.last()) {
+            self.written(base + first.0 as u64, last.1 - first.0);
+        }
+        self.mem.write_runs(base, data, runs)
+    }
+
+    fn write_diff(&mut self, base: u64, was: &[u8], now: &[u8]) -> Option<u64> {
+        let n = self.mem.write_diff(base, was, now)?;
+        if n > 0 {
+            self.written(base, now.len());
+        }
+        Some(n)
     }
 
     fn log(&mut self, kind: LogKind, msg: &str) {

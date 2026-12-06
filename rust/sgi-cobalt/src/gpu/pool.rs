@@ -518,6 +518,13 @@ impl Pool {
     /// the bytes that differ from `was`, what the batch read, so other stores stay.
     fn write_back<M: Memory>(&mut self, mem: &mut M, pfn: u64, bytes: &[u8], was: &[u8]) {
         let t = Instant::now();
+        if let Some(n) = mem.write_diff(pfn << 12, was, bytes) {
+            self.phases.bytes_down += n;
+            let t = lap(&mut self.phases.write_ns, t);
+            self.wrote(pfn, bytes);
+            lap(&mut self.phases.hash_ns, t);
+            return;
+        }
         let runs = changed_runs(was, bytes);
         let t = lap(&mut self.phases.diff_ns, t);
         self.phases.bytes_down += write_runs(mem, pfn << 12, bytes, &runs);
