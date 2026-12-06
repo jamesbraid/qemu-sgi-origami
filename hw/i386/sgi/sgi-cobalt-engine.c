@@ -298,13 +298,50 @@ static const MemoryRegionOps cobalt_regs_ops = {
     .impl = { .min_access_size = 4, .max_access_size = 4 },
 };
 
+/*
+ * The pool's bytes are guest RAM the tile table names: serve them with a plain
+ * address-space access, not a borrow of the engine's. False sends the access
+ * the long way (a trace, an engine that is stopped, a tile the table lacks).
+ */
+static bool cobalt_pool_access(SGICobaltAperture *w, hwaddr addr,
+                               uint8_t *buf, unsigned size, bool write)
+{
+    SGICobaltEngineState *s = w->owner;
+
+    if (w->id || s->trace_path) {
+        return false;
+    }
+    for (unsigned done = 0; done < size;) {
+        uint64_t gpa, run;
+        unsigned n;
+        MemTxResult r;
+
+        if (sgi_cobalt_pool_locate(s->engine, addr + done, &gpa, &run) !=
+            IRIS_ENGINE_OK) {
+            return false;
+        }
+        n = MIN(size - done, run);
+        r = write ? address_space_write(&s->dma_as, gpa, MEMTXATTRS_UNSPECIFIED,
+                                        buf + done, n)
+                  : address_space_read(&s->dma_as, gpa, MEMTXATTRS_UNSPECIFIED,
+                                       buf + done, n);
+        if (r != MEMTX_OK) {
+            return false;
+        }
+        done += n;
+    }
+    return true;
+}
+
 /* The buffer with the window's descriptor id, as the CPU sees it. */
 static uint64_t cobalt_window_read(void *opaque, hwaddr addr, unsigned size)
 {
     SGICobaltAperture *w = opaque;
     uint8_t buf[8] = {};
 
-    sgi_cobalt_aperture(w->owner->engine, w->id, addr, buf, size, 0);
+    if (!cobalt_pool_access(w, addr, buf, size, false)) {
+        sgi_cobalt_aperture(w->owner->engine, w->id, addr, buf, size, 0);
+    }
     return ldn_le_p(buf, size);
 }
 
@@ -315,7 +352,9 @@ static void cobalt_window_write(void *opaque, hwaddr addr, uint64_t val,
     uint8_t buf[8];
 
     stn_le_p(buf, size, val);
-    sgi_cobalt_aperture(w->owner->engine, w->id, addr, buf, size, 1);
+    if (!cobalt_pool_access(w, addr, buf, size, true)) {
+        sgi_cobalt_aperture(w->owner->engine, w->id, addr, buf, size, 1);
+    }
 }
 
 static const MemoryRegionOps cobalt_window_ops = {

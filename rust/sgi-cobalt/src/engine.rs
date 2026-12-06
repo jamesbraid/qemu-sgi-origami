@@ -43,6 +43,11 @@ impl PoolMap {
         id == 0 && window_access(self.desc, &self.tlb, mem, 0, offset, buf, write)
     }
 
+    /// Where byte `offset` of the pool is: its guest address and the bytes left in its tile.
+    pub fn locate(&self, offset: u64) -> Option<(u64, u64)> {
+        Surface::new(Desc::decode(self.desc as u32)?, &self.tlb, false).locate_offset(offset)
+    }
+
     /// The pool's tile size and each tile's guest address over `out.len()` tiles of the window
     /// (0 where the table has no entry), or None for a bad descriptor.
     pub fn tiles(&self, out: &mut [u64]) -> Option<u32> {
