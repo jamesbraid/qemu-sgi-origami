@@ -58,7 +58,16 @@ fn scene(seed: u64) -> impl Fn(&mut Rig) {
         }
         for _ in 0..4 {
             let textured = g.below(4) != 0;
-            let (test, write) = (g.below(5) != 0, g.below(5) != 0);
+            // One scene in four has no depth buffer in use, half of those with the depth test and
+            // write on, and one in three a colour test.
+            let none = g.below(4) == 0;
+            let broken = none && g.below(2) == 0;
+            let (test, write) = if broken {
+                (true, true)
+            } else {
+                (!none && g.below(5) != 0, !none && g.below(5) != 0)
+            };
+            let alpha = g.below(3) == 0;
             let mut m = 0;
             for (on, bit) in [
                 (textured, mode::TEXTURE),
@@ -66,6 +75,7 @@ fn scene(seed: u64) -> impl Fn(&mut Rig) {
                 (write, mode::DEPTH_WRITE),
                 (g.below(4) == 0, mode::SMOOTH),
                 (g.below(3) == 0, mode::BLEND),
+                (alpha, mode::COLOUR_TEST),
             ] {
                 if on {
                     m |= bit;
@@ -75,7 +85,8 @@ fn scene(seed: u64) -> impl Fn(&mut Rig) {
             p.extend([1.0, 1.0, 1.0, 0.0, 0.0, 0.0].map(f32::to_bits));
             p.extend([H_FLAGS, 0x8000_0000]);
             p.extend(setup(FMT32, m));
-            p.extend([H_DEPTH_BUF, FMT_24 | (DEPTH_ID << 23), H_DEPTH_TEST]);
+            let buffer = if broken { 0 } else { FMT_24 | (DEPTH_ID << 23) };
+            p.extend([H_DEPTH_BUF, buffer, H_DEPTH_TEST]);
             p.push((g.below(8) as u32) << 29);
             if g.below(3) == 0 {
                 let (x0, y0) = (g.below(200) as u32, g.below(100) as u32);
@@ -104,6 +115,11 @@ fn scene(seed: u64) -> impl Fn(&mut Rig) {
                 g.next() as u32,
             ]);
             p.extend([H_BLEND, BLENDS[g.below(6) as usize], g.next() as u32]);
+            p.extend([
+                H_KEY,
+                (1 + g.below(15) as u32) << 28 | (g.below(8) as u32) << 25,
+                g.next() as u32,
+            ]);
             p.extend([super::H_PRIM, 3 << 29]);
             // A third of the triangles are right-angled on whole pixels, so pixel centres fall on
             // edges and the top-left rule decides them.

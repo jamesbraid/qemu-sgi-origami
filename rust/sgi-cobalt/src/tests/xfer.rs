@@ -689,3 +689,21 @@ fn a_row_copy_leaves_the_bytes_the_pixel_loop_does() {
     }
     assert!(copied > 100, "{copied} lines copied a run at a time");
 }
+
+/// COBALT_REPLAY_TRACE names a guest run's trace; with COBALT_REPLAY_NOISE=0-ffffffffff the
+/// texels it copies and samples are noise, so a wrong row shows in the memory.
+#[test]
+fn a_guest_trace_draws_by_rows_as_it_does_by_pixels() {
+    let Some(path) = std::env::var_os("COBALT_REPLAY_TRACE") else {
+        return;
+    };
+    let log = std::fs::read_to_string(path).unwrap();
+    let run = |rows: bool| {
+        crate::xfer::PIXELWISE.with(|p| p.set(!rows));
+        crate::draw3d::set_rows(rows);
+        crate::replay::replay_board(&log).unwrap().1
+    };
+    let (slow, fast) = (run(false), run(true));
+    crate::xfer::PIXELWISE.with(|p| p.set(false));
+    assert_eq!(slow.differing_words(&fast), 0);
+}

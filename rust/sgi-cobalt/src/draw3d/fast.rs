@@ -7,11 +7,14 @@ use super::*;
 use crate::pixel::blend;
 use crate::texture::Lanes;
 
-/// The state this path draws: 32-bit colour and 24-bit depth in tiled buffers, no stencil, alpha
-/// test, fog, secondary colour, logic operation or colour mask, and at most one valid window.
+/// The state this path draws: 32-bit colour in a tiled buffer, with 24-bit depth in a tiled one or
+/// no depth buffer, no stencil, fog, secondary colour, logic operation or colour mask, and at most
+/// one valid window.
 struct Plan<'t, 'a> {
     colour: &'t Surface<'a>,
-    depth: &'t Surface<'a>,
+    depth: Option<&'t Surface<'a>>,
+    /// The colour test: function, mask and masked reference.
+    alpha: Option<(u32, u32, u32)>,
     func: u32,
     test: bool,
     write: bool,
@@ -67,12 +70,13 @@ fn plan<'t, 'a>(t: &'t Target<'a>) -> Option<Plan<'t, 'a>> {
         return None;
     }
     let colour = t.colour.as_ref()?;
-    let (depth, DepthFormat::Fixed24) = t.depth.as_ref().map(|(s, f)| (s, *f))? else {
-        return None;
+    let depth = match t.depth.as_ref() {
+        Some((s, DepthFormat::Fixed24)) if !s.is_flat() => Some(s),
+        None => None,
+        _ => return None,
     };
     let plain = !t.xfer
         && t.stencil.is_none()
-        && t.alpha.is_none()
         && t.fog.is_none()
         && !t.colour_sum
         && t.mask.is_none()
@@ -86,17 +90,16 @@ fn plan<'t, 'a>(t: &'t Target<'a>) -> Option<Plan<'t, 'a>> {
         let (lo, hi) = (corner(t.st.clip[1 + 2 * j]), corner(t.st.clip[2 + 2 * j]));
         [lo.0, lo.1, hi.0, hi.1].map(i64::from)
     });
-    (plain && colour.depth == Depth::B32 && !colour.surf.is_flat() && !depth.is_flat()).then_some(
-        Plan {
-            colour: &colour.surf,
-            depth,
-            func: depth_test::func::get(t.st.depth_test),
-            test: t.test,
-            write: t.write,
-            blend: Mix::new(t.blend),
-            window,
-        },
-    )
+    (plain && colour.depth == Depth::B32 && !colour.surf.is_flat()).then_some(Plan {
+        colour: &colour.surf,
+        depth,
+        alpha: t.alpha,
+        func: depth_test::func::get(t.st.depth_test),
+        test: t.test && depth.is_some(),
+        write: t.write && depth.is_some(),
+        blend: Mix::new(t.blend),
+        window,
+    })
 }
 
 /// The offsets `k` along a row, from the one where an edge function is `e` and falls by `s` a
@@ -223,12 +226,18 @@ fn run<M: Memory>(
 ) -> i64 {
     let x = x0 + k;
     let (xb, yb) = (x as u32 * 4, y as u32);
-    let (Some((ca, crun)), Some((da, drun))) =
-        (plan.colour.locate(xb, yb), plan.depth.locate(xb, yb))
-    else {
+    let Some((ca, crun)) = plan.colour.locate(xb, yb) else {
         return slow(ctx, mem, rows, y, x0, e, k, 1);
     };
-    let n = (hi - k + 1).min((crun / 4) as i64).min((drun / 4) as i64);
+    let mut n = (hi - k + 1).min((crun / 4) as i64);
+    let mut depth_at = None;
+    if let Some(d) = plan.depth {
+        let Some((da, drun)) = d.locate(xb, yb) else {
+            return slow(ctx, mem, rows, y, x0, e, k, 1);
+        };
+        n = n.min((drun / 4) as i64);
+        depth_at = Some(da);
+    }
     let t = ctx.target;
     if let Some(tex) = &t.tex {
         if !tex.current() && !tex.refresh(mem) {
@@ -236,8 +245,9 @@ fn run<M: Memory>(
         }
     }
     let bytes = n as usize * 4;
-    let (pd, pc) = (mem.lend(da, bytes, plan.write), mem.lend(ca, bytes, true));
-    let (Some(pd), Some(pc)) = (pd, pc) else {
+    let pd = depth_at.map(|da| mem.lend(da, bytes, plan.write));
+    let pc = mem.lend(ca, bytes, true);
+    let (Some(pd), Some(pc)) = (pd.unwrap_or(Some(std::ptr::null_mut())), pc) else {
         mem.unlend();
         return slow(ctx, mem, rows, y, x0, e, k, n);
     };
@@ -248,7 +258,7 @@ fn run<M: Memory>(
     #[cfg(test)]
     CHUNKS.with(|c| c.set(c.get() + 1));
     let (dw, cw) = chunk(ctx, plan, rows, (pd, pc), x, y, e, k, n);
-    if let Some((lo, hi)) = dw {
+    if let (Some((lo, hi)), Some(da)) = (dw, depth_at) {
         mem.lent_written(da + lo as u64 * 4, (hi - lo + 1) * 4);
     }
     if let Some((lo, hi)) = cw {
@@ -401,6 +411,7 @@ fn pixels<const SMOOTH: bool, const TEX: bool>(
     let mut setup = setup;
     let step = setup.as_ref().map_or([0; 3], |s| s.step());
     let (mut dw, mut cw) = ((usize::MAX, 0), (usize::MAX, 0));
+    let has_depth = plan.depth.is_some();
     for i in 0..c.n {
         let z = offset_z(zq as u32, c.zoff);
         let flat = if SMOOTH {
@@ -413,9 +424,13 @@ fn pixels<const SMOOTH: bool, const TEX: bool>(
             c.flat
         };
         (zq, zr) = carry((zq, zr), (dzq, dzr), rows.area);
-        // SAFETY: `lend` gave `n` pixels of each row, and `i < n`.
-        let pdw = unsafe { c.depth.add(i * 4) }.cast::<u32>();
-        let word = u32::from_le(unsafe { pdw.read_unaligned() });
+        // SAFETY: `lend` gave `n` pixels of each row it lent, and `i < n`.
+        let (pdw, word) = if has_depth {
+            let pdw = unsafe { c.depth.add(i * 4) }.cast::<u32>();
+            (pdw, u32::from_le(unsafe { pdw.read_unaligned() }))
+        } else {
+            (std::ptr::null_mut(), 0)
+        };
         let frag = z >> 6;
         let at = sums;
         if TEX {
@@ -430,6 +445,11 @@ fn pixels<const SMOOTH: bool, const TEX: bool>(
             (Some(lanes), Some(setup)) if TEX => lanes.shade(setup, c.x + i as i64, c.y, &at, flat),
             _ => flat,
         };
+        if let Some((func, mask, reference)) = plan.alpha {
+            if !compare(func, rgba & mask, reference) {
+                continue;
+            }
+        }
         if plan.write {
             let out = word & 0xff00_0000 | frag;
             if out != word {
