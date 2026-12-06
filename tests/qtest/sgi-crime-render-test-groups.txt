@@ -134,6 +134,7 @@ triangles-coverage /mips64/sgi/crime/render/triangles/coverage
 triangles-neighbors /mips64/sgi/crime/render/triangles/neighbors
 triangles-pipeline /mips64/sgi/crime/render/triangles/pipeline
 triangles-admission /mips64/sgi/crime/render/triangles/admission
+triangles-alpha-states /mips64/sgi/crime/render/triangles/alpha-states
 triangles-transactions /mips64/sgi/crime/render/triangles/transactions
 triangles-tiles /mips64/sgi/crime/render/triangles/tiles
 triangles-migration /mips64/sgi/crime/render/triangles/migration

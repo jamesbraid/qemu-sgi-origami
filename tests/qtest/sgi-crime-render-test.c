@@ -14124,13 +14124,28 @@ static void texture_half_lsb(QTestState *s, bool alpha)
 
 static void test_texture_output_order(void)
 {
+    static const unsigned outputs[] = { 0x228, 0x226, 0x227 };
     QTestState *s = start_indexed_state();
-    for (unsigned zero = 0; zero < 2; zero++) {
-        Shape c = pipeline_prepare(s, 0x228, 0);
+    for (unsigned n = 0; n < 18; n++) {
+        unsigned zero = n & 1, variant = (n >> 1) % 3;
+        unsigned mode = outputs[n / 6];
+        Shape c = pipeline_prepare(s, mode, 0);
         SZCase v = sz_case();
-        uint32_t expected[16];
+        uint32_t expected[16], sz;
+        bool drawn;
         v.draw = TRIANGLE_DRAW | 0x8000 | 0x800 | 0x400 | 7;
         v.stencil = 0x62ff7002;
+        if (variant == 1) {
+            /* Depth test (less or equal) and write, as a GL game draws. */
+            v.draw = TRIANGLE_DRAW | 0x8000 | 0x800 | 0x400 | 6;
+            v.control = 3U << 25;
+            v.old = 0x53000013;
+        } else if (variant == 2) {
+            /* No depth or stencil at all: the SZ word stays as it was. */
+            v.draw = TRIANGLE_DRAW | 0x8000 | 0x800 | 0x400 | 0x100;
+        }
+        sz = sz_reference(&v, v.old, sz_reference_depth(v.start), &drawn);
+        g_assert_true(drawn);
         map_region(s, 2, 4, 0, 0, 3, 3);
         sz_program(s, &v);
         texture_half_lsb(s, true);
@@ -14144,7 +14159,7 @@ static void test_texture_output_order(void)
             for (unsigned x = 0; x < 4; x++) {
                 pixel_write(s, pixel_address(2, x, y, 4), 4, v.old);
                 expected[4 * y + x] = zero ? c.old : pipeline_reference(
-                    0x228, 0x42719b01, c.old, 0, 0x45, v.draw,
+                    mode, 0x42719b01, c.old, 0, 0x45, v.draw,
                     6, UINT32_MAX, x, y);
             }
         }
@@ -14153,7 +14168,7 @@ static void test_texture_output_order(void)
         for (unsigned y = 0; y < 4; y++) {
             for (unsigned x = 0; x < 4; x++) {
                 g_assert_cmphex(pixel_read(s, pixel_address(2, x, y, 4), 4),
-                                ==, zero ? v.old : 0x62000012);
+                                ==, zero ? v.old : sz);
             }
         }
     }
@@ -14224,15 +14239,14 @@ static void test_texture_alpha_composition(void)
         { 0x224, TRIANGLE_DRAW | 0x8000 | 0x800, 0x4a9, false },
         { 0x228, TRIANGLE_DRAW | 0x8000 | 0x800, 0xfffff8a9, false },
         { 0x228, TRIANGLE_DRAW | 0x800, 0x4a9, false },
-        { 0x228, TRIANGLE_DRAW | 0x8000 | 0x800 | 0x400, 0x4a9, false },
         { 0x227, TRIANGLE_DRAW | 0x8000 | 0x800, 0xfffff8a9, false },
-        { 0x227, TRIANGLE_DRAW | 0x8000 | 0x800 | 0x400, 0x4a9, false },
-        { 0x227, TRIANGLE_DRAW | 0x8000 | 0x800 | 4, 0x4a9, false },
-        { 0x227, TRIANGLE_DRAW | 0x8000 | 0x800 | 2, 0x4a9, false },
+        { 0x227, TRIANGLE_DRAW | 0x800, 0x4a9, false },
         { 0x226, TRIANGLE_DRAW | 0x8000 | 0x800, 0xfffff8a9, false },
-        { 0x226, TRIANGLE_DRAW | 0x8000 | 0x800 | 0x400, 0x4a9, false },
-        { 0x226, TRIANGLE_DRAW | 0x8000 | 0x800 | 4, 0x4a9, false },
-        { 0x226, TRIANGLE_DRAW | 0x8000 | 0x800 | 2, 0x4a9, false },
+        { 0x226, TRIANGLE_DRAW | 0x800, 0x4a9, false },
+        /* Coverage is outside a triangle's draw bits, whatever else is on. */
+        { 0x228, TRIANGLE_DRAW | 0x8000 | 0x800 | 0x2000, 0x4a9, false },
+        { 0x227, TRIANGLE_DRAW | 0x8000 | 0x800 | 0x400 | 6 | 0x2000,
+          0x4a9, false },
         { 0x228, TRIANGLE_DRAW | 0x8000 | 0x800, 0xfffff4a9, true },
         { 0x226, TRIANGLE_DRAW | 0x8000 | 0x800, 0xfffff4a9, true },
     };
@@ -14244,6 +14258,9 @@ static void test_texture_alpha_composition(void)
         QTestState *failed = start_indexed_state();
         Shape c = triangle_prepare(failed, 0, 0, 0);
 
+        if (invalid[n].draw & 4) {
+            map_region(failed, 2, 4, 0, 0, 3, 3);
+        }
         triangle_vertices(failed, triangle_integer, NULL, true);
         texture_constant(failed);
         qtest_writel(failed, DE + 8, invalid[n].mode);
@@ -14298,7 +14315,7 @@ static void texture_alpha_split_draw(QTestState *s, unsigned mode,
     shape_memory(s, &c, expected);
     g_assert_cmphex(qtest_readl(s, DE + 0x198), ==, alpha_test);
     g_assert_cmphex(qtest_readl(s, DE + 0x1a8), ==, 0x45);
-    for (unsigned y = 0; y < 8; y++) {
+    for (unsigned y = 0; y < 8 && mode != 0x228; y++) {
         for (unsigned x = 0; x < 8; x++) {
             uint32_t pixel = pixel_read(s, pixel_address(0, x, y, 4), 4);
 
@@ -14424,6 +14441,66 @@ static void test_texture_alpha_split(void)
         pipeline_failure(s, &c, path, DE + 0x8d0, TRIANGLE_COLOR, 4);
         g_unlink(path);
         g_rmdir(dir);
+    }
+    qtest_quit(s);
+}
+
+/*
+ * Alpha-tested triangles the model admits in an RGBA buffer, with or without
+ * texture, depth or stencil, each drawn and alpha-failed against pixels.
+ */
+static void test_alpha_triangle_states(void)
+{
+    static const unsigned split[] = { 0x226, 0x227 };
+    static const unsigned extras[] = { 0x10000, 0x20000, 2 };
+    QTestState *s = start_indexed_state();
+
+    for (unsigned n = 0; n < 8; n++) {
+        unsigned mode = split[n & 1], stencil = (n >> 1) & 1, pass = n >> 2;
+        Shape c = pipeline_prepare(s, mode, 0);
+        SZCase v = sz_case();
+        uint32_t expected[16], sz;
+        bool drawn;
+
+        v.draw = TRIANGLE_DRAW | 0x800 | (stencil ? 7 : 6);
+        v.stencil = 0x62ff7002;
+        if (!stencil) {
+            v.control = 3U << 25;
+            v.old = 0x53000013;
+        }
+        sz = sz_reference(&v, v.old, sz_reference_depth(v.start), &drawn);
+        g_assert_true(drawn);
+        map_region(s, 2, 4, 0, 0, 3, 3);
+        sz_program(s, &v);
+        /* The START colour has alpha 0x80: GREATER than 0x40 or than 0xc0. */
+        qtest_writel(s, DE + 0x198, 4U << 8 | (pass ? 0x40 : 0xc0));
+        for (unsigned y = 0; y < 4; y++) {
+            for (unsigned x = 0; x < 4; x++) {
+                pixel_write(s, pixel_address(2, x, y, 4), 4, v.old);
+                expected[4 * y + x] = pass ? pipeline_reference(
+                    mode, 0x42719b80, c.old, 0, 0x45, v.draw,
+                    6, UINT32_MAX, x, y) : c.old;
+            }
+        }
+        g_assert_cmpint(memtx_writel(s, DE + 0x8d0, 0x42719b80), ==, MEMTX_OK);
+        shape_memory(s, &c, expected);
+        for (unsigned y = 0; y < 4; y++) {
+            for (unsigned x = 0; x < 4; x++) {
+                g_assert_cmphex(pixel_read(s, pixel_address(2, x, y, 4), 4),
+                                ==, pass ? sz : v.old);
+            }
+        }
+    }
+    for (unsigned m = 0; m < 3; m++) {
+        for (unsigned e = 0; e < ARRAY_SIZE(extras); e++) {
+            unsigned mode = m ? split[m - 1] : 0x228;
+            unsigned draw = TRIANGLE_DRAW | 0x8000 | 0x800 | extras[e];
+
+            texture_alpha_split_draw(s, mode, 0x13579b20, 0x97531b80, 0x440,
+                                     draw, true, false);
+            texture_alpha_split_draw(s, mode, 0x13579bf0, 0x2468ac20, 0x440,
+                                     draw, false, false);
+        }
     }
     qtest_quit(s);
 }
@@ -23413,6 +23490,8 @@ int main(int argc, char **argv)
              test_triangle_neighbors);
     add_case("sgi/crime/render/triangles/pipeline",
              test_triangle_pipeline);
+    add_case("sgi/crime/render/triangles/alpha-states",
+             test_alpha_triangle_states);
     add_case("sgi/crime/render/triangles/admission",
              test_triangle_admission);
     add_case("sgi/crime/render/triangles/transactions",

@@ -1607,6 +1607,59 @@ stops the machine:
   colour indexes listed above and the linear banks of a transfer, such as
   3:3:2 RGB.
 
+Alpha test on a triangle
+^^^^^^^^^^^^^^^^^^^^^^^^
+
+The texture, alpha test, blend and depth test are separate ``DrawMode``
+enables. The alpha test and blend apply to RGB(A) pixels, which pixType RGBA
+is (:src:`sgi-crime-1.5-spec PDF p. 172, 174, 207`). The depth test reads
+its own buffer (PDF p. 212), and the buffer mode only says where the colour
+is stored. The A1_RGB5 pixel of a 16-bit buffer is an RGB(A) pixel (PDF
+p. 188) and pixel buffers are separate allocations (PDF p. 159). The order
+the spec gives is blend, then dither, then logic operation, *established*.
+
+The engine admits three buffer modes here. ``0x228`` is a 32-bit RGBA word.
+``0x226`` and ``0x227`` decode as 16-bit RGBA pixels in a 32-bit word with the
+double-pixel bit set and the select bit 0 or 1, so two buffers share each
+word. The reverse-engineering notes name only ``0x227``, the double-buffered
+A1_RGB5 buffer, and ``0x228``, RGBA8, and have no ``0x226``: that mode is
+the same format with select 0, *inferred* from the engine's own decode of
+the select bit. The three take the same stages, *inferred*: independent
+enable bits do not establish that every combination is legal, and the spec
+makes no claim for a double-pixel buffer. The model draws an alpha-tested
+triangle into any of them when a texture or depth or stencil is on, with
+any other draw bit a triangle may carry, including blend.
+
+Two register states recovered from a model run of PrBoom 2.2.2 are a
+textured, alpha-tested, blended triangle into ``0x227``, with and without
+depth test and write (DrawMode ``0x00508d7e`` and ``0x00408d78``). They are
+what that guest wrote, not a statement about the OpenGL library, and carry no
+rating beyond that.
+
+The spec does not say whether the chip restricts a combination of stages in
+a double-pixel buffer, so any such limit is *unknown*. The result in the
+16-bit word uses the model's blend and dither arithmetic, *approximation*:
+the engine's dither matrix, rounding and alpha dither, and the width and
+rounding of the blend product, are *unknown*, and the 4x4 table and rounding
+the model uses are *established* for IRIX's software path only. A failed
+alpha test writes no colour, *established* (the 1997 paper, section 4.3); that
+it leaves depth and stencil untouched is *software expectation* only, and its
+order against the depth and stencil tests is *unknown*. The spec gives no
+per-function texture alpha equations (*established* absence, PDF p. 205);
+replace takes the texel alpha and decal keeps the fragment alpha (*software
+expectation*), and decal on texel kinds 5 to 8 is *unknown*. Coverage
+(``DrawMode`` bit 13) is never set by shipped code, so coverage with an
+alpha test is unexercised and *unknown*; the model refuses it, and the order
+coverage after fog and before the alpha test is *inferred*.
+
+Discriminating test: a real O2 capture of a blended, dithered, alpha-tested
+triangle into ``0x227`` with DrawMode ``0x00508d7e`` and the other words of
+the render qtest ``triangles/alpha-states`` scene, read back against the
+model's pixels. A flat alpha-tested triangle with neither depth nor texture,
+and one into the single-pixel 16-bit RGBA buffer (``0x124``) or any other
+format, is refused though the spec's rule would cover it: nothing was seen to
+draw them.
+
 Dither
 ^^^^^^
 

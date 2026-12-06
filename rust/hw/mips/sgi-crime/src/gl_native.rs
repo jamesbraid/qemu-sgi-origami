@@ -76,12 +76,6 @@ const TEXTURE_START: [usize; 9] = [
 ];
 const BAD_TEXTURE: &CStr = c"unsupported texture state";
 const BAD_TEXTURE_SAMPLE: &CStr = c"invalid texture sample";
-/// Draw bits that keep a texture-alpha triangle from the alpha rule: shade,
-/// stipple, pixel transfer, the unused bits, blend and depth or stencil.
-const DRAW_NOT_TEXTURE_ALPHA: u32 =
-    0x10000 | 0xe0000 | 0x20_0000 | 0x4000 | 0x1000 | 0x2000 | 0x400 | 5;
-/// Texture, alpha test and GL: what makes a texture-alpha triangle.
-const DRAW_TEXTURE_ALPHA: u32 = 0x40_8800;
 // A triangle's samples are the framebuffer at most, which the sampler admits.
 const _: () = assert!(FB_LIMIT as u32 * FB_LIMIT as u32 <= crate::texture::MAX_FRAGMENTS);
 
@@ -456,14 +450,9 @@ fn admit<P: RamPort>(
     let active = draw & DRAW_DEPTH_STENCIL != 0;
     let span = opcode == OP_RECT && draw & DRAW_SPAN != 0;
     let destination = p[BUFMODE_DST];
-    // A triangle may alpha-test only when textured with an RGBA buffer, plain
-    // or split; any other alpha-tested triangle fails the draw mask below.
-    let alpha_texture = opcode == OP_TRIANGLE
-        && draw & DRAW_TEXTURE_ALPHA == DRAW_TEXTURE_ALPHA
-        && draw & DRAW_NOT_TEXTURE_ALPHA == 0;
-    let split_form = destination & 0x3fe == 0x226;
-    let alpha_allowed =
-        alpha_texture && (destination & 0x3ff == 0x228 || (split_form && draw & 2 == 0));
+    // The alpha test applies to RGBA pixels: a plain 32-bit buffer or a split one.
+    let rgba = destination & 0x3ff == 0x228 || destination & 0x3fe == 0x226;
+    let alpha_allowed = rgba && draw & DRAW_TEXTURE != 0;
     let (allowed, shape) = match opcode {
         OP_RECT => (DRAW_RECT, rectangle(p, span)),
         OP_TRIANGLE => (
@@ -491,13 +480,7 @@ fn admit<P: RamPort>(
     let (Some(output), Some(shape)) = (output(destination as u32), shape) else {
         return Err(Refused::Dump(UNSUPPORTED_PRIMITIVE));
     };
-    // With depth on the mask admits the alpha bit, so a split-form request
-    // that is not a texture-alpha triangle needs its own refusal.
-    let split_refused = opcode == OP_TRIANGLE
-        && draw & DRAW_TEXTURE_ALPHA == DRAW_TEXTURE_ALPHA
-        && split_form
-        && !(alpha_texture && draw & 2 == 0);
-    if split_refused || draw & !allowed != 0 {
+    if draw & !allowed != 0 {
         return Err(Refused::Dump(UNSUPPORTED_PRIMITIVE));
     }
     let texture = if opcode == OP_TRIANGLE && draw & DRAW_TEXTURE != 0 {
@@ -539,10 +522,7 @@ fn admit<P: RamPort>(
     if draw & DRAW_BLEND != 0 && bad_blend_function(p[BLEND_FUNC]) {
         return Err(Refused::Stop(BAD_BLEND));
     }
-    if alpha
-        && opcode == OP_TRIANGLE
-        && !(destination & 0x3ff == 0x228 || (alpha_texture && split_form && draw & 2 == 0))
-    {
+    if alpha && opcode == OP_TRIANGLE && !rgba {
         return Err(Refused::Stop(BAD_ALPHA_PRIMITIVE));
     }
     // A line's stipple runs in its walk; the planner steps a span's.
@@ -2016,19 +1996,53 @@ mod tests {
     }
 
     #[test]
-    fn the_split_alpha_form_needs_no_depth_write_bit() {
+    fn an_alpha_triangle_draws_in_an_rgba_buffer_with_blend_and_depth() {
+        let blend = 1 << 10;
+        // The scene with the alpha bit set to `func`, or clear for `None`.
+        let scene = |buffer, draw, func: Option<u64>| {
+            let mut rig = textured(0x2371_b9d5);
+
+            rig.render[128] = (0x8000 | Z_FRAME as u64) << 48;
+            rig.set(&[
+                (
+                    DRAWMODE,
+                    DRAW | 1 << 15 | draw | u64::from(func.is_some()) << 11,
+                ),
+                (BUFMODE_DST, buffer),
+                (ALPHATEST, func.unwrap_or(0) << 8),
+                (CONTROL, 7 << 25),
+                (PLANE_START, 10 * 4096),
+            ]);
+            rig.ok();
+            rig
+        };
+
+        for (buffer, draw, drawn) in [
+            (0x228, blend, 10),
+            (0x226, blend, 10),
+            (0x227, blend | 4 | 2, 20),
+        ] {
+            let always = scene(buffer, draw, Some(7));
+            let bare = scene(buffer, draw, None);
+
+            // Ten colour words, and ten depth words when depth is on.
+            assert_eq!(always.stored().len(), drawn, "{buffer:#x}");
+            // ALWAYS adds nothing to the pixels and NEVER draws none.
+            assert!(always.board.ram == bare.board.ram, "{buffer:#x}");
+            assert!(
+                scene(buffer, draw, Some(0)).stored().is_empty(),
+                "{buffer:#x}"
+            );
+        }
+        // A buffer without the alpha test's RGBA pixels still refuses it.
         let mut rig = textured(0x2371_b9d5);
 
         rig.set(&[
-            (DRAWMODE, DRAW | 1 << 15 | 1 << 11 | 2),
-            (BUFMODE_DST, 0x226),
+            (DRAWMODE, DRAW | 1 << 15 | 1 << 11),
+            (BUFMODE_DST, 0x124),
             (ALPHATEST, 7 << 8),
         ]);
         assert_eq!(rig.run(), StopDump(UNSUPPORTED_PRIMITIVE));
-        assert_eq!(rig.calls(), (0, 0, 0));
-        rig.set(&[(DRAWMODE, DRAW | 1 << 15 | 1 << 11)]);
-        rig.ok();
-        assert_eq!(rig.stored().len(), 10);
     }
 
     #[test]
