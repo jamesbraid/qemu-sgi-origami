@@ -96,8 +96,8 @@ fn the_point_line_and_span_kernels_match_the_cpu() {
         gpu = g;
         assert_eq!(stats.cpu, 0, "{}: {stats:?}", s.meta);
         assert_eq!(
-            &stats.by_class[4..7],
-            &[0, 0, 0],
+            &stats.by_class[4..8],
+            &[0, 0, 0, 0],
             "{}: the CPU drew {stats:?}",
             s.meta
         );

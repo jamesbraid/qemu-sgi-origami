@@ -1796,8 +1796,8 @@ GPU back end
 ============
 
 The crate's ``gpu`` feature (off by default, so a build without it has no wgpu)
-adds a back end that draws 3D triangles, pixel transfers, clears, 2D points, lines and
-spans with compute kernels on ``sgi-gpu-core`` and stores the same words as the CPU reference
+adds a back end that draws 3D triangles, pixel transfers, clears, 2D points, lines, spans
+and rectangle fills with compute kernels on ``sgi-gpu-core`` and stores the same words as the CPU reference
 above (*approximation*, as the reference itself is). Every scene and random
 case gave the same words on the two adapters tested, llvmpipe and an RTX 4090;
 the arithmetic is integer only, so other adapters are expected to
@@ -1831,7 +1831,7 @@ compared and written once. The reasons are:
   first), and before an interrupt cause is posted; the compose for scan-out
   closes it the same way;
 - before anything else draws into or reads the buffers: a 3D point or line, a
-  2D operation other than a point, line or span, or a triangle or transfer the
+  2D operation other than a point, line, span or rectangle fill, or a triangle or transfer the
   kernels do not support;
 - when a primitive draws into other colour or depth buffers than the batch's;
 - when a table entry or descriptor that a buffer or a pixel transfer of the
@@ -1877,7 +1877,8 @@ guest error for the batch, where the reference stops at the first row it
 cannot reach (*approximation*: the stores of the rows after it differ;
 ``a_clear_past_the_tiles_stores_what_is_backed`` pins the difference).
 
-2D points, lines and spans run on the GPU. The set-up that decides what is
+2D points, lines, spans and rectangle fills (a quad whose vertices are the corners of a
+rectangle, without the texture mode) run on the GPU. The set-up that decides what is
 drawn (the pixel a vertex rounds to, the origin, the open end of a horizontal
 line, the foreground and background as pixels of the buffer, the window
 clip) is the CPU's; the kernel takes each pixel of the primitive's box and
@@ -1894,8 +1895,9 @@ logic operation if one is on, and stored at the buffer's own width, so 8, 16
 and 32-bit buffers and flat buffers draw. A span of two rows, or a textured
 one, draws nothing and the engine notes it once, as the reference does; a
 draw buffer the engine cannot decode logs the reference's guest error. A
-line longer than 32768 pixels, or any of these reaching past the 4096 by 4096
-grid the batch bins, is a device fault naming it (see Device fault), not a CPU
+line longer than 32768 pixels, any of these reaching past the 4096 by 4096
+grid the batch bins, and a draw into a flat buffer past byte 2048 of a row
+(where two pixels are one word of a later row, which no lane owns), is a device fault naming it (see Device fault), not a CPU
 draw. Pixels no table backs store nothing and log once for the batch, where
 the reference stops at the first row it cannot reach (*approximation*, as for
 a clear). The kernels store what the reference stores for 300 random scenes

@@ -151,6 +151,12 @@ fn quad_rect(st: &State, q: &[Vertex; 4]) -> Option<Rect> {
     (corners && r.x1 > r.x0 && r.y1 > r.y0).then_some(r)
 }
 
+/// The rectangle a quad's four vertices are the corners of: first pixel, then one past the last.
+#[cfg(feature = "gpu")]
+pub(crate) fn quad_rect_box(st: &State, q: &[Vertex; 4]) -> Option<[i32; 4]> {
+    quad_rect(st, q).map(|r| [r.x0, r.y0, r.x1, r.y1])
+}
+
 /// The part of `r` in front of the origin of the buffer's coordinates.
 fn clipped(r: &Rect) -> Option<Rect> {
     let c = Rect {
