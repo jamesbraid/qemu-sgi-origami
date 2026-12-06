@@ -1941,6 +1941,7 @@ mod clip;
 mod depth;
 mod fast;
 mod fragment;
+mod jobs;
 pub(crate) mod gpu_scenes;
 mod light;
 mod lines;

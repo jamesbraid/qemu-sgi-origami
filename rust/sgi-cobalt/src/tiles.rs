@@ -2,10 +2,10 @@
 //! Tile-parallel drawing of 3D triangles: the producer pushes each triangle with its box and a
 //! tile's owner draws them in push order. Jobs the tiles do not order wait for a drain first.
 
-use std::cell::RefCell;
+use std::cell::{RefCell, UnsafeCell};
 use std::collections::{HashMap, HashSet};
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use crate::draw::dest_quiet;
@@ -20,10 +20,14 @@ use crate::tile_pool::{Rect, Tile, TilePool};
 /// Bytes of RAM one borrow asks for.
 const GRAIN: usize = 4 << 20;
 const PAGE: u64 = 4096;
-/// Triangles the pool holds before the producer waits.
+/// Jobs the pool holds before the producer waits: one fewer than the ring has slots.
 const SLOTS: usize = 4096;
 /// Page lists of queued jobs `push` remembers.
 const SEEN: usize = 16;
+/// Entries in the state table.
+pub(crate) const STATES: usize = 64;
+/// Pixels of box area in flight before the producer waits; it goes on at half.
+const BUDGET: u64 = 1 << 23;
 /// Pixels a tile is on a side.
 const TILE: u32 = 64;
 
@@ -46,12 +50,28 @@ impl Hasher for Fx {
 
 type Build = BuildHasherDefault<Fx>;
 
-/// One triangle, with the registers it is drawn under.
-#[derive(Default)]
+/// One triangle: plain data, naming the state-table entry it is drawn under.
+#[derive(Clone, Copy, Default)]
 pub(crate) struct Job {
-    st: Option<Arc<State>>,
+    state: u16,
+    /// A fragment that passes is to be reported: the depth word's occlusion count is on.
+    counted: bool,
     tri: [Win; 3],
 }
+
+/// An entry of the state table: the registers a job is drawn under, and the decoded texture
+/// levels they sample, as they were when the entry was made.
+struct Entry {
+    st: State,
+    levels: Vec<Arc<Level>>,
+}
+
+struct Cell(UnsafeCell<Entry>);
+
+// SAFETY: the producer writes an entry only while no queued job names it, which it knows when
+// the pool has retired every job that did (the pool's Acquire on the slot's count); a worker
+// reads an entry only while a job that names it is queued or running.
+unsafe impl Sync for Cell {}
 
 /// A borrow of RAM and the pages the workers wrote in it.
 struct Lent {
@@ -161,6 +181,9 @@ fn cur(w: &Lent) -> Cur {
 
 pub(crate) struct Shared {
     ram: OnceLock<Ram>,
+    states: Box<[Cell]>,
+    /// For each entry, whether a counted job under it saw a fragment pass since it was last taken.
+    hits: Box<[AtomicBool]>,
     pub(crate) tex: Mutex<TexCache>,
     logs: Mutex<Vec<(LogKind, String)>>,
     fault: Mutex<Option<String>>,
@@ -328,9 +351,27 @@ type Run = Box<dyn Fn(&Job, Tile) + Send + Sync>;
 pub(crate) struct TileRender {
     pool: Arc<TilePool<Job, Run>>,
     pub(crate) shared: Arc<Shared>,
-    snap: Option<Arc<State>>,
-    /// A packet may have changed the registers since the snapshot was taken.
+    /// A packet may have changed the registers since the entry was made.
     maybe_changed: bool,
+    /// The entry the registers as they are now were copied to, since the last change.
+    cur: Option<u16>,
+    /// The entry last made, which the next copy can reuse when the registers are alike; it
+    /// counts as one reference.
+    held: Option<u16>,
+    /// Jobs queued that name each entry, and each slot's entry and box area, by slot.
+    refs: Vec<u32>,
+    slot_state: Vec<u16>,
+    costs: Vec<u64>,
+    /// Slots written and slots retired, and the box area in flight.
+    head: u64,
+    tail: u64,
+    inflight: u64,
+    budget: u64,
+    throttled: bool,
+    /// A counted job's fragment passed, as retirement saw it, and whether a counted job is queued.
+    hit: bool,
+    counted: bool,
+    pub(crate) counts: TileCounts,
     /// The pages the snapshot's texture reads: None before it is asked, Some(None) where unknown.
     tex_pages: Option<Option<Arc<[u64]>>>,
     /// Pages pending jobs write, with the layout that writes them, and pages they read.
@@ -360,6 +401,18 @@ pub(crate) struct TileRender {
     pub(crate) clash_reads: u64,
 }
 
+/// What the state table and the budget did, for the tests.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct TileCounts {
+    /// Entries made, and copies of the registers that an equal entry made unnecessary.
+    pub(crate) made: u64,
+    pub(crate) reused: u64,
+    /// Times the producer waited for a free entry, a slot or the budget.
+    pub(crate) waits: u64,
+    /// The most box area in flight at once.
+    pub(crate) peak: u64,
+}
+
 /// What `push` did with a triangle.
 pub(crate) enum Pushed {
     /// Queued, or drawn nowhere.
@@ -372,6 +425,15 @@ impl TileRender {
     pub(crate) fn new(workers: usize) -> TileRender {
         let shared = Arc::new(Shared {
             ram: OnceLock::new(),
+            states: (0..STATES)
+                .map(|_| {
+                    Cell(UnsafeCell::new(Entry {
+                        st: State::new(),
+                        levels: Vec::new(),
+                    }))
+                })
+                .collect(),
+            hits: (0..STATES).map(|_| AtomicBool::new(false)).collect(),
             tex: Mutex::new(TexCache::default()),
             logs: Mutex::new(Vec::new()),
             fault: Mutex::new(None),
@@ -382,9 +444,11 @@ impl TileRender {
             if NO_DRAW.load(Ordering::Relaxed) {
                 return;
             }
-            let (Some(ram), Some(st)) = (sh.ram.get(), job.st.as_deref()) else {
+            let Some(ram) = sh.ram.get() else {
                 return;
             };
+            // SAFETY: the entry the job names is not rewritten until the job retires.
+            let st = unsafe { &(*sh.states[job.state as usize].0.get()).st };
             let (x, y) = (i64::from(tile.x), i64::from(tile.y));
             let clip = [
                 x,
@@ -394,11 +458,18 @@ impl TileRender {
             ];
             let mut mem = TileMem::new(&sh, ram);
             let mut notes = Notes::new();
-            draw3d::with_clip(clip, || {
+            let hit = draw3d::with_clip(clip, || {
                 draw3d::triangle(st, &mut mem, &mut notes, &job.tri)
             });
+            if job.counted && hit {
+                sh.hits[job.state as usize].store(true, Ordering::Relaxed);
+            }
         });
-        let pool = TilePool::new(POOL_NAME, SLOTS, TILE, workers, run);
+        let pool = if workers == 0 {
+            TilePool::inline(POOL_NAME, SLOTS, TILE, run)
+        } else {
+            TilePool::new(POOL_NAME, SLOTS, TILE, workers, run)
+        };
         let sh = shared.clone();
         pool.on_panic(Box::new(move |why| {
             lock(&sh.fault).get_or_insert(format!("panic in a tile worker: {why}"));
@@ -406,8 +477,20 @@ impl TileRender {
         TileRender {
             pool,
             shared,
-            snap: None,
             maybe_changed: false,
+            cur: None,
+            held: None,
+            refs: vec![0; STATES],
+            slot_state: vec![0; SLOTS],
+            costs: vec![0; SLOTS],
+            head: 0,
+            tail: 0,
+            inflight: 0,
+            budget: BUDGET,
+            throttled: false,
+            hit: false,
+            counted: false,
+            counts: TileCounts::default(),
             tex_pages: None,
             writes: HashMap::default(),
             reads: HashSet::default(),
@@ -430,13 +513,13 @@ impl TileRender {
 
     /// A register the pixels depend on may have changed: the next triangle compares.
     pub(crate) fn maybe_changed(&mut self) {
-        self.maybe_changed = self.snap.is_some();
+        self.maybe_changed = self.cur.is_some();
     }
 
     /// A register the pixels depend on changed.
     pub(crate) fn invalidate(&mut self) {
         self.maybe_changed = false;
-        self.snap = None;
+        self.cur = None;
         self.seen.clear();
         self.tex_pages = None;
         self.reads_added = false;
@@ -454,7 +537,9 @@ impl TileRender {
         }
     }
 
-    /// Wait for every job and give the spans back, reporting the pages written once.
+    /// Wait for every job and give the spans back, reporting the pages written once. The guest
+    /// may rewrite what the held entry's levels were decoded from before the next job, so the
+    /// next job takes a new entry.
     fn drain_now(&mut self) {
         if std::mem::take(&mut self.pushed) {
             self.drains += 1;
@@ -464,6 +549,8 @@ impl TileRender {
                 r.close();
             }
         }
+        self.retire();
+        self.counted = false;
         // A triangle drawn on the caller read textures too: the next pass compares them again.
         self.fresh = true;
         self.seen.clear();
@@ -472,6 +559,133 @@ impl TileRender {
         self.reads_any = false;
         self.reads_added = false;
         self.tex_clean = u64::MAX;
+        self.cur = None;
+        if let Some(h) = self.held.take() {
+            self.refs[h as usize] -= 1;
+        }
+    }
+
+    /// Let go of the slots the pool has retired, in order: their box area, their entry, and the
+    /// fragment a counted job saw pass.
+    fn retire(&mut self) {
+        let done = self.pool.retire();
+        while self.tail < done {
+            let i = (self.tail & (SLOTS as u64 - 1)) as usize;
+            let e = self.slot_state[i] as usize;
+            self.inflight -= self.costs[i];
+            self.hit |= self.shared.hits[e].swap(false, Ordering::Relaxed);
+            self.refs[e] -= 1;
+            self.tail += 1;
+        }
+    }
+
+    /// Run a tile on this thread if one is ready, else give the workers the processor.
+    fn help(&self) {
+        if !self.pool.run_ready() {
+            std::thread::yield_now();
+        }
+    }
+
+    /// Whether a counted job is queued, so that the latch is not final yet.
+    pub(crate) fn counting_pending(&self) -> bool {
+        self.counted
+    }
+
+    /// Whether a counted job's fragment passed since this was last asked, once the pool has
+    /// retired the jobs.
+    pub(crate) fn take_hit(&mut self) -> bool {
+        self.retire();
+        std::mem::take(&mut self.hit)
+    }
+
+    /// The registers of entry `i`, which the producer holds a reference to.
+    fn entry(&self, i: u16) -> &State {
+        // SAFETY: an entry is not rewritten while it has a reference.
+        unsafe { &(*self.shared.states[i as usize].0.get()).st }
+    }
+
+    /// The entry holding the registers as they are now: the last one made if the registers are
+    /// alike in everything a draw reads, else a new one, made when one is free.
+    fn snapshot<M: Memory>(&mut self, st: &State, mem: &mut M, notes: &mut Notes) -> u16 {
+        if let Some(c) = self.cur {
+            return c;
+        }
+        if let Some(h) = self.held {
+            // SAFETY: the held entry is not rewritten while it has a reference.
+            if unsafe { &(*self.shared.states[h as usize].0.get()).st }.draws_alike(st) {
+                self.counts.reused += 1;
+                self.cur = Some(h);
+                return h;
+            }
+            self.refs[h as usize] -= 1;
+            self.held = None;
+        }
+        let i = loop {
+            self.retire();
+            match self.refs.iter().position(|&r| r == 0) {
+                Some(i) => break i,
+                None => {
+                    self.counts.waits += 1;
+                    self.help();
+                }
+            }
+        };
+        // SAFETY: no queued job names the entry, so no worker reads it.
+        let e = unsafe { &mut *self.shared.states[i].0.get() };
+        e.st.clone_from(st);
+        // Decoded before the node is handed back, so what the jobs sample is what the guest left.
+        e.levels = match Sampler::new(&e.st) {
+            Ok(s) if st.mode & crate::regs::mode::TEXTURE != 0 => s.hold(mem),
+            _ => Vec::new(),
+        };
+        // What the state leaves unmodelled is told once for the entry, not by each tile.
+        draw3d::probe(&e.st, mem, notes);
+        self.counts.made += 1;
+        crate::prof::bump(crate::prof::C::SnapBuilds);
+        self.refs[i] = 1;
+        self.held = Some(i as u16);
+        self.cur = Some(i as u16);
+        i as u16
+    }
+
+    /// Queue `job` under `bbox`, waiting, and running tiles, while the ring is full or the box area
+    /// in flight is over the budget.
+    fn queue(&mut self, job: Job, bbox: [i64; 4]) {
+        let area = |b: [i64; 4]| ((b[2] - b[0] + 1).max(0) * (b[3] - b[1] + 1).max(0)) as u64;
+        self.retire();
+        while self.head - self.tail >= SLOTS as u64 - 1 || (self.inflight > 0 && self.over_budget())
+        {
+            self.counts.waits += 1;
+            self.help();
+            self.retire();
+        }
+        let i = (self.head & (SLOTS as u64 - 1)) as usize;
+        let cost = area(bbox);
+        self.refs[job.state as usize] += 1;
+        self.slot_state[i] = job.state;
+        self.costs[i] = cost;
+        self.inflight += cost;
+        self.counts.peak = self.counts.peak.max(self.inflight);
+        self.head += 1;
+        self.pool.push(
+            job,
+            Rect {
+                x0: bbox[0] as i32,
+                y0: bbox[1] as i32,
+                x1: bbox[2] as i32,
+                y1: bbox[3] as i32,
+            },
+        );
+    }
+
+    /// Over the budget; once over, stay waiting until half of it is free.
+    fn over_budget(&mut self) -> bool {
+        if self.inflight > self.budget {
+            self.throttled = true;
+        } else if self.inflight <= self.budget / 2 {
+            self.throttled = false;
+        }
+        self.throttled
     }
 
     /// `drain_now`, and what the workers logged.
@@ -505,22 +719,13 @@ impl TileRender {
         let Some(b) = draw3d::triangle_box(st, tri) else {
             return Pushed::Done;
         };
-        if std::mem::take(&mut self.maybe_changed)
-            && self.snap.as_ref().is_some_and(|s| !s.draws_alike(st))
-        {
-            self.invalidate();
-        }
-        let snap = match &self.snap {
-            Some(s) => s.clone(),
-            None => {
-                let s = Arc::new(st.clone());
-                crate::prof::bump(crate::prof::C::SnapBuilds);
-                self.snap = Some(s.clone());
-                // What the state leaves unmodelled is told once for the snapshot, not by each tile.
-                draw3d::probe(&s, mem, notes);
-                s
+        if std::mem::take(&mut self.maybe_changed) {
+            match self.cur {
+                Some(c) if self.entry(c).draws_alike(st) => self.counts.reused += 1,
+                Some(_) => self.invalidate(),
+                None => {}
             }
-        };
+        }
         // Where the job writes, by page and by the layout that does.
         self.scratch.clear();
         let mut flat = false;
@@ -535,18 +740,18 @@ impl TileRender {
             );
             flat |= !ok;
         };
-        if snap.mode & crate::regs::mode::COLOUR_DISCARD == 0 {
-            if let Some(d) = dest_quiet(&snap) {
+        if st.mode & crate::regs::mode::COLOUR_DISCARD == 0 {
+            if let Some(d) = dest_quiet(st) {
                 cover(&d.surf, d.depth.bytes());
             }
         }
-        let depth_on = snap.mode
+        let depth_on = st.mode
             & (crate::regs::mode::DEPTH_TEST
                 | crate::regs::mode::DEPTH_WRITE
                 | crate::regs::mode::STENCIL_TEST)
             != 0;
         if depth_on {
-            if let Some((surf, fmt)) = depth_buffer(&snap) {
+            if let Some((surf, fmt)) = depth_buffer(st) {
                 cover(&surf, fmt.bytes());
             }
         }
@@ -554,9 +759,9 @@ impl TileRender {
             self.serial += 1;
             return Pushed::Serial;
         }
-        let tex = self.texture_pages(&snap);
+        let tex = self.texture_pages(st);
         if self.seen.contains(&self.scratch) {
-            return self.queue(snap, tri, b);
+            return self.enqueue(st, mem, notes, tri, b);
         }
         // Reads and writes of one job over the same pages cannot be ordered by tile.
         if let Some(Some(pages)) = &tex {
@@ -602,23 +807,30 @@ impl TileRender {
             self.seen[self.seen_at % SEEN].clone_from(&self.scratch);
             self.seen_at += 1;
         }
-        self.queue(snap, tri, b)
+        self.enqueue(st, mem, notes, tri, b)
     }
 
-    fn queue(&mut self, snap: Arc<State>, tri: &[Win; 3], b: [i64; 4]) -> Pushed {
-        self.pool.push(
+    /// The job for `tri` under the registers as they are, queued.
+    fn enqueue<M: Memory>(
+        &mut self,
+        st: &State,
+        mem: &mut M,
+        notes: &mut Notes,
+        tri: &[Win; 3],
+        b: [i64; 4],
+    ) -> Pushed {
+        // After the pass has begun, so the levels the entry holds are those of this pass.
+        let id = self.snapshot(st, mem, notes);
+        self.queue(
             Job {
-                st: Some(snap),
+                state: id,
+                counted: st.counting(),
                 tri: *tri,
             },
-            Rect {
-                x0: b[0] as i32,
-                y0: b[1] as i32,
-                x1: b[2] as i32,
-                y1: b[3] as i32,
-            },
+            b,
         );
         self.pushed = true;
+        self.counted |= st.counting();
         self.jobs += 1;
         Pushed::Done
     }
@@ -675,6 +887,10 @@ impl Drop for TileRender {
 
 #[cfg(test)]
 impl TileRender {
+    pub(crate) fn set_budget(&mut self, pixels: u64) {
+        self.budget = pixels;
+    }
+
     /// Pretend jobs are pending over these pages.
     pub(crate) fn pend(&mut self, writes: &[(u64, u64)], reads: &[u64], any: bool) {
         for &(p, k) in writes {

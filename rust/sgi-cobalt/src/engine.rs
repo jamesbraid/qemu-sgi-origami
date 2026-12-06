@@ -249,7 +249,7 @@ impl State {
         let State {
             tlb,
             desc,
-            file,
+            file: _,
             exec_pos: _,
             exec_low: _,
             cause: _,
@@ -306,7 +306,6 @@ impl State {
             occlusion: _,
         } = self;
         (Arc::ptr_eq(tlb, &o.tlb) || tlb == &o.tlb)
-            && (Arc::ptr_eq(file, &o.file) || file == &o.file)
             && (
                 *desc,
                 *scissor,
@@ -488,6 +487,9 @@ pub struct Engine {
     tables_gen: u64,
     /// The pool that draws triangles tile by tile, when one is on.
     tiles: Option<TileRender>,
+    /// A test holds the queued jobs back from the settle that ends a call.
+    #[cfg(test)]
+    pub(crate) hold_settle: bool,
 }
 
 impl Default for Engine {
@@ -516,6 +518,8 @@ impl Engine {
             texcache: TexCache::default(),
             tables_gen: 0,
             tiles: None,
+            #[cfg(test)]
+            hold_settle: false,
         }
     }
 
@@ -901,8 +905,7 @@ impl Engine {
         prof::bump(prof::C::Tris);
         let _t = prof::timer(prof::C::TriPushNs);
         if let Some(tiles) = self.tiles.as_mut() {
-            // The pool reports no passing fragment, so a counted triangle is the caller's.
-            if !self.st.counting() && matches!(tiles.push(&self.st, mem, t, notes), Pushed::Done) {
+            if matches!(tiles.push(&self.st, mem, t, notes), Pushed::Done) {
                 prof::bump(prof::C::TrisTiled);
                 return;
             }
@@ -1136,13 +1139,33 @@ impl Engine {
         })
     }
 
+    /// Hold the pool to `pixels` of box area in flight.
+    #[cfg(test)]
+    pub(crate) fn tile_budget(&mut self, pixels: u64) {
+        if let Some(t) = self.tiles.as_mut() {
+            t.set_budget(pixels);
+        }
+    }
+
+    /// What the pool's state table and budget did.
+    #[cfg(test)]
+    pub(crate) fn tile_counts(&self) -> crate::tiles::TileCounts {
+        self.tiles.as_ref().map_or_else(Default::default, |t| t.counts)
+    }
+
     /// Wait for the pool, so what it drew is in guest memory and reported.
     pub(crate) fn tile_settle<M: Memory + ?Sized>(&mut self, mem: &mut M) {
+        #[cfg(test)]
+        if self.hold_settle {
+            return;
+        }
         if let Some(t) = self.tiles.as_mut() {
             let _t = prof::timer(prof::C::SettleNs);
             for (kind, msg) in t.settle() {
                 mem.log(kind, &msg);
             }
+            // A counted job's fragment passed, as the pool saw it at retirement.
+            self.st.occlusion |= u32::from(t.take_hit());
         }
     }
 
@@ -1304,6 +1327,11 @@ impl Engine {
             addr::STENCIL => p1(&mut s.stencil),
             addr::DEPTH_BUF => s.depth_fmt = p.first().copied().unwrap_or(0),
             addr::DEPTH_TEST => {
+                // Counted jobs before this word fold into the latch before it may clear it.
+                if self.tiles.as_ref().is_some_and(TileRender::counting_pending) {
+                    self.tile_settle(mem);
+                }
+                let s = &mut self.st;
                 s.depth_test = p.first().copied().unwrap_or(0);
                 if depth_test::init_occlusion_test::get(s.depth_test) != 0 {
                     s.occlusion = 0;

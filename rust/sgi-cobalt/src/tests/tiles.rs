@@ -167,11 +167,11 @@ fn flat_dest(r: &mut Rig) {
 }
 
 /// The two triangles' bytes: the screen, the flat buffer and the depth buffer.
-fn pixels(r: &Rig) -> [&[u8]; 3] {
+pub(super) fn pixels(r: &Rig) -> [&[u8]; 3] {
     [SCREEN, FLAT, 0xc0_0000].map(|a| &r.ram.bytes[a as usize..][..0x18_0000])
 }
 
-fn on_pool(mut r: Rig, pool: bool) -> Rig {
+pub(super) fn on_pool(mut r: Rig, pool: bool) -> Rig {
     if pool {
         r.draw_on_pool(2);
     }
@@ -250,7 +250,7 @@ fn a_window_access_does_not_drain_the_pool() {
 }
 
 /// A triangle of colour `c` in column `col` of the screen, whose tiles are 128 pixels wide.
-fn fill(fmt: u32, col: f32, c: f32) -> Vec<u32> {
+pub(super) fn fill(fmt: u32, col: f32, c: f32) -> Vec<u32> {
     let mut t = tri([0.0; 3], 0.0, [1.0; 3]);
     t.iter_mut().for_each(|v| v[0] += 128.0 * col);
     packet(
@@ -265,7 +265,7 @@ fn fill(fmt: u32, col: f32, c: f32) -> Vec<u32> {
 }
 
 /// A triangle in column `col` textured from the 4 by 4 texture.
-fn sample(fmt: u32, col: f32) -> Vec<u32> {
+pub(super) fn sample(fmt: u32, col: f32) -> Vec<u32> {
     let mut t = tri([0.0, 2.0, 0.0], 0.5, [1.0; 3]);
     t.iter_mut().for_each(|v| v[0] += 128.0 * col);
     let tex = tex_words(0, 0, 0, 2, 0, 0);
