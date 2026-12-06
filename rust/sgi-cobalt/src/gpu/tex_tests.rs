@@ -231,6 +231,13 @@ fn division_product_and_log_are_exact_over_the_whole_domain() {
             cases.push((d * k + e, d, e, k as i64, 1 << g.below(127)));
         }
     }
+    // Every bit length of the numerator against every one of the divisor.
+    for nb in 1..127 {
+        for db in 1..127 {
+            let d = (g.wide(db) | 1 << (db - 1)) as i128;
+            cases.push((signed(&mut g, nb), d, 0, 0, 1));
+        }
+    }
     for x in 1..4096u128 {
         cases.push((-(x as i128), 1 + (x as i128 % 7), 0, 0, x));
     }
@@ -278,6 +285,77 @@ fn division_product_and_log_are_exact_over_the_whole_domain() {
         bad.len(),
         cases.len(),
         bad.first().map(|&i| cases[i])
+    );
+}
+
+const DIV128: &str = "
+#include \"big.wgsl\"
+@group(0) @binding(0) var<storage, read_write> out: array<u32>;
+@group(0) @binding(1) var<storage, read> inp: array<u32>;
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let i = id.x;
+    if i >= arrayLength(&inp) / 8u { return; }
+    let b = i * 8u;
+    let n = vec4<u32>(inp[b], inp[b + 1u], inp[b + 2u], inp[b + 3u]);
+    let d = vec4<u32>(inp[b + 4u], inp[b + 5u], inp[b + 6u], inp[b + 7u]);
+    let dv = divisor(d);
+    // The estimate as made, none, one that overshoots at once, and one that undershoots.
+    var qs = array<vec4<u32>, 4>(
+        udiv128(n, dv),
+        udiv128(n, Divisor(d, dv.len, 0.0)),
+        udiv128(n, Divisor(d, dv.len, 1.0e30)),
+        udiv128(n, Divisor(d, dv.len, dv.inv * 0.25)),
+    );
+    for (var k = 0u; k < 4u; k++) {
+        let o = i * 16u + k * 4u;
+        out[o] = qs[k].x; out[o + 1u] = qs[k].y; out[o + 2u] = qs[k].z; out[o + 3u] = qs[k].w;
+    }
+}";
+
+#[test]
+fn the_128_bit_division_is_exact_whatever_its_float_estimate() {
+    let Some(a) = adapter() else { return };
+    let mut g = Rng(0x5eed);
+    let mut cases: Vec<(u128, u128)> = Vec::new();
+    // Every bit length of the numerator against every one of the divisor.
+    for nb in 0..=128u32 {
+        for db in 1..=128u32 {
+            let d = g.wide(db) | 1 << (db - 1);
+            cases.push((g.wide(nb) | u128::from(nb > 0) << nb.saturating_sub(1), d));
+        }
+    }
+    // A multiple of the divisor and one either side of it, at every quotient length.
+    for db in 1..=127u32 {
+        for qb in 1..=(128 - db) {
+            let d = g.wide(db) | 1 << (db - 1);
+            let q = g.wide(qb) | 1 << (qb - 1);
+            let n = d * q;
+            cases.push((n, d));
+            cases.push((n - 1, d));
+            cases.push((n + (d - 1), d));
+        }
+    }
+    let mut input = Vec::new();
+    for &(n, d) in &cases {
+        for v in [n, d] {
+            input.extend(words128(v as i128));
+        }
+    }
+    let got = run_kernel(&a, DIV128, &input, cases.len(), 16);
+    let bad: Vec<(usize, usize)> = cases
+        .iter()
+        .enumerate()
+        .flat_map(|(i, &(n, d))| (0..4).map(move |k| (i, k, n / d)))
+        .filter(|&(i, k, want)| from128(&got[i * 16 + k * 4..i * 16 + k * 4 + 4]) as u128 != want)
+        .map(|(i, k, _)| (i, k))
+        .collect();
+    assert!(
+        bad.is_empty(),
+        "{} of {} differ, first {:?}",
+        bad.len(),
+        cases.len() * 4,
+        bad.first().map(|&(i, k)| (cases[i], k))
     );
 }
 
@@ -660,7 +738,7 @@ fn a_changed_sampler_constant_is_caught() {
         ("alpha texture keeps the colour", "if t.base != 3u {", "if t.base != 9u {"),
         ("5-bit widening", "fn w5(v: u32) -> u32 {\n    return (v << 3u) | (v >> 2u);", "fn w5(v: u32) -> u32 {\n    return (v << 3u) | (v >> 3u);"),
         ("4-bit widening", "((w >> 8u) & 15u) * 17u", "((w >> 8u) & 15u) * 16u"),
-        ("floor of a negative quotient", "sub128(d, one)", "d"),
+        ("floor of a negative quotient", "sub128(dv.d, one)", "dv.d"),
         ("step along x", "i64_from_i32(-(r.y2 - r.y1) * 64)", "i64_from_i32(-(r.y2 - r.y1) * 63)"),
         ("shared level row", "row0 = 32u - 2u * (1u << u32(top - k));", "row0 = 30u - 2u * (1u << u32(top - k));"),
         ("perspective sum", "let den = add128(add128(p0, p1), p2);", "let den = add128(add128(p0, p1), p1);"),

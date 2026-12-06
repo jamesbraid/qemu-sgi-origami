@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // 128-bit integers on four 32-bit words (x lowest), two's complement where
 // signed: the texture sampler's perspective division and level of detail,
-// as src/texture.rs works them in i128. Nothing here is floating point.
+// as src/texture.rs works them in i128. A float estimate only picks how many
+// division rounds run; the integer remainder alone decides every result.
 
 #include "wide.wgsl"
 
@@ -59,27 +60,28 @@ fn bitlen128(a: vec4<u32>) -> u32 {
 
 // a << n, n below 128.
 fn shl128(a: vec4<u32>, n: u32) -> vec4<u32> {
-    var src = array<u32, 4>(a.x, a.y, a.z, a.w);
-    var out = array<u32, 4>(0u, 0u, 0u, 0u);
-    let q = n / 32u;
-    let r = n % 32u;
-    for (var i = q; i < 4u; i++) {
-        var v = src[i - q] << r;
-        if r != 0u && i > q {
-            v |= src[i - q - 1u] >> (32u - r);
-        }
-        out[i] = v;
+    var w = a;
+    if (n & 64u) != 0u {
+        w = vec4<u32>(0u, 0u, w.x, w.y);
     }
-    return vec4<u32>(out[0], out[1], out[2], out[3]);
+    if (n & 32u) != 0u {
+        w = vec4<u32>(0u, w.x, w.y, w.z);
+    }
+    let r = n & 31u;
+    if r == 0u {
+        return w;
+    }
+    let c = 32u - r;
+    return vec4<u32>(w.x << r, (w.y << r) | (w.x >> c), (w.z << r) | (w.y >> c), (w.w << r) | (w.z >> c));
 }
 
 fn shr128_1(a: vec4<u32>) -> vec4<u32> {
     return vec4<u32>((a.x >> 1u) | (a.y << 31u), (a.y >> 1u) | (a.z << 31u), (a.z >> 1u) | (a.w << 31u), a.w >> 1u);
 }
 
-// floor(n / d) for unsigned n and nonzero d, by shift and subtract from the
-// top bit of the quotient: as many steps as the quotient has bits.
-fn udiv128(n: vec4<u32>, d: vec4<u32>) -> vec4<u32> {
+// floor(n / d) for unsigned n and nonzero d by shift and subtract, a step a
+// quotient bit: the slow path of `udiv128`.
+fn udiv128_slow(n: vec4<u32>, d: vec4<u32>) -> vec4<u32> {
     let ln = bitlen128(n);
     let ld = bitlen128(d);
     var q = vec4<u32>(0u);
@@ -100,15 +102,88 @@ fn udiv128(n: vec4<u32>, d: vec4<u32>) -> vec4<u32> {
     return q;
 }
 
-// floor(n / d) for signed n and positive d, as Rust's `div_euclid` on i128.
-fn floor_div128(n: vec4<u32>, d: vec4<u32>) -> vec4<u32> {
+// The top 24 bits of a, whose bit length `len` is above 0, with bit 23 set.
+fn top24(a: vec4<u32>, len: u32) -> u32 {
+    if len <= 24u {
+        return a.x << (24u - len);
+    }
+    return shr128(a, len - 24u, false).lo;
+}
+
+// a * k, wrapping at 128 bits.
+fn mul128_u32(a: vec4<u32>, k: u32) -> vec4<u32> {
+    let m0 = mul32x32(a.x, k);
+    let m1 = mul32x32(a.y, k);
+    let m2 = mul32x32(a.z, k);
+    var s = adc32(m0.hi, m1.lo, 0u);
+    let w1 = s.x;
+    s = adc32(m1.hi, m2.lo, s.y);
+    let w2 = s.x;
+    return vec4<u32>(m0.lo, w1, w2, m2.hi + a.w * k + s.y);
+}
+
+// A divisor with its bit length and the float 1 / (top 24 bits + 1), what `udiv128`
+// reads of it each time.
+struct Divisor {
+    d: vec4<u32>,
+    len: u32,
+    inv: f32,
+}
+
+fn divisor(d: vec4<u32>) -> Divisor {
+    let len = bitlen128(d);
+    return Divisor(d, len, 1.0 / (f32(top24(d, len)) + 1.0));
+}
+
+// floor(n / dv.d) for unsigned n and nonzero d. Each round subtracts a 20-bit digit of a float
+// estimate of the quotient kept below it, so the remainder decides the answer, not the float.
+fn udiv128(n: vec4<u32>, dv: Divisor) -> vec4<u32> {
+    var r = n;
+    var q = vec4<u32>(0u);
+    for (var i = 0u; i < 4u; i++) {
+        if lt128(r, dv.d) {
+            return q;
+        }
+        let lr = bitlen128(r);
+        let gap = lr - dv.len;
+        let ratio = f32(top24(r, lr)) * dv.inv * 0.999996;
+        var t: u32;
+        var e = 0u;
+        if gap >= 19u {
+            t = u32(min(ratio * 524288.0, 1048575.0));
+            e = gap - 19u;
+        } else {
+            t = max(u32(min(ratio * f32(1u << gap), 1048575.0)), 1u);
+        }
+        if dv.len + bitlen32(t) + e > 128u {
+            break;
+        }
+        let p = shl128(mul128_u32(dv.d, t), e);
+        if lt128(r, p) {
+            break;
+        }
+        r = sub128(r, p);
+        q = add128(q, shl128(vec4<u32>(t, 0u, 0u, 0u), e));
+    }
+    if lt128(r, dv.d) {
+        return q;
+    }
+    return add128(q, udiv128_slow(r, dv.d));
+}
+
+// floor(n / dv.d) for signed n and positive d, as Rust's `div_euclid` on i128.
+fn floor_div128_by(n: vec4<u32>, dv: Divisor) -> vec4<u32> {
     if !neg_i128(n) {
-        return udiv128(n, d);
+        return udiv128(n, dv);
     }
     // floor(-m / d) = -ceil(m / d) = -((m + d - 1) / d)
     let m = neg128(n);
     let one = vec4<u32>(1u, 0u, 0u, 0u);
-    return neg128(udiv128(add128(m, sub128(d, one)), d));
+    return neg128(udiv128(add128(m, sub128(dv.d, one)), dv));
+}
+
+fn floor_div128(n: vec4<u32>, d: vec4<u32>) -> vec4<u32> {
+    return floor_div128_by(n, divisor(d));
 }
 
 // a * s for a signed 128-bit `a` of at most 72 bits and a signed 64-bit `s`:
@@ -171,5 +246,6 @@ fn persp_pos(w: array<I64, 3>, q: array<I64, 3>, s: array<I64, 3>, t: array<I64,
     }
     let nu = add128(add128(mul128x64_s(p0, s[0]), mul128x64_s(p1, s[1])), mul128x64_s(p2, s[2]));
     let nv = add128(add128(mul128x64_s(p0, t[0]), mul128x64_s(p1, t[1])), mul128x64_s(p2, t[2]));
-    return Pos(floor_div128(nu, den), floor_div128(nv, den));
+    let dv = divisor(den);
+    return Pos(floor_div128_by(nu, dv), floor_div128_by(nv, dv));
 }

@@ -1731,22 +1731,31 @@ rather than once a triangle. Two buffers that share pages, or a draw whose
 pixels two triangles of a batch reach through different table entries of one
 page, are not modelled.
 
-Texture sampling and pixel transfers use no floating point either, and no
-division the adapter rounds. The CPU reference already works them in 128-bit
+Texture sampling and pixel transfers divide integers exactly, so no result
+depends on how an adapter rounds a float. The CPU reference works them in 128-bit
 integers: the perspective position of a pixel is the floor of
 ``sum(w * q * s) / sum(w * q)`` over the vertices, with exact edge weights
 ``w``, 1/w in Q28 ``q`` and coordinates in Q16, and the level of detail is
 ``256 * log2`` of the largest of four such positions' differences, by repeated
 squaring of the top 64 bits. The kernels (``shaders/big.wgsl``) do the same
-sums and the same floor division on 128 bits held as four words, by shift and
-subtract, including the weights of the steps along x and y that the level of
-detail uses. There is no reciprocal to prove equal to a correctly rounded
-division: both sides divide integers exactly, and the cargo tests compare the
-kernel's division, product, logarithm and perspective position with i128 on
-random inputs of every bit length and on the edge cases. The only float in the
-path is the conversion of a vertex's w, s and t to ``q``, ``s`` and ``t``,
-which the back end does in the same Rust code as the reference (``tex.rs``)
-before the kernel sees integers.
+sums and the same floor division on 128 bits held as four words, including the
+weights of the steps along x and y that the level of detail uses. The division
+subtracts rounds of a 20-bit digit taken from a float estimate of the quotient
+kept below it, then finishes by shift and subtract on what is left. The float
+picks how many rounds run and the integer remainder alone decides the result;
+the pixel-transfer kernel (``shaders/xfer.wgsl``) calls the same division, so
+transfers use it too. That the estimate cannot change a result is a property of
+our own kernel (*observed*: an independent run of about eight million divisions
+against i128, each with a dozen estimates from nothing to far too large, on
+llvmpipe and an RTX 4090). There is no reciprocal to prove equal to a correctly
+rounded division: both sides divide integers exactly. The cargo tests compare
+the kernel's division, product, logarithm and perspective position with i128 on
+random inputs of every bit length and on the edge cases, and the division with
+an estimate of nothing, one that overshoots and one that undershoots (run on
+llvmpipe and an RTX 4090). The floats in the path are the
+conversion of a vertex's w, s and t to ``q``, ``s`` and ``t``, which the back
+end does in the same Rust code as the reference (``tex.rs``) before the kernel
+sees integers, and the quotient estimates, which cannot change a result.
 
 A textured triangle samples before anything else tests the pixel, so a texel
 no page backs drops the pixel and is logged once a batch like any draw outside
