@@ -71,6 +71,10 @@ impl<M: GuestRam> Memory for Guest<'_, M> {
         self.windows.write_runs(self.mem, base, data, runs)
     }
 
+    fn write_diff(&mut self, base: u64, was: &[u8], now: &[u8]) -> Option<u64> {
+        self.windows.merge(self.mem, base, was, now)
+    }
+
     fn log(&mut self, _kind: LogKind, msg: &str) {
         log::info!("{msg}");
     }

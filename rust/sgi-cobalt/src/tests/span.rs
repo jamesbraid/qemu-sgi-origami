@@ -661,3 +661,82 @@ fn accesses_that_alternate_between_buffers_through_few_spans_see_the_bytes_the_b
     windows.close(&host);
     assert_eq!(ram, shadow);
 }
+
+#[test]
+fn a_page_merge_stores_only_the_changed_bytes_and_keeps_the_guests_other_stores() {
+    let (mut v, lend, seen) = small(1 << 20, Lend::new(1 << 20));
+    assert_eq!(v.as_ptr() as usize % 8, 0);
+    v.fill(7);
+    let was = vec![7u8; 4096];
+    let mut now = was.clone();
+    // Pixels of three bytes with an unchanged fourth, a whole word and a lone byte.
+    for px in 0..40 {
+        now[200 + 4 * px..203 + 4 * px].fill(9);
+    }
+    now[1000..1008].fill(3);
+    now[4095] = 1;
+    // The guest stores to an unchanged byte between the runs after the batch read.
+    v[0x3000 + 203] = 5;
+    let h = HostRam::over(&mut v, &lend, &seen);
+    let mut w = Windows::new();
+    assert_eq!(w.merge(&h, 0x3000, &was, &now), Some(120 + 8 + 1));
+    // A page nothing changed in stores nothing and is not reported.
+    assert_eq!(w.merge(&h, 0x5000, &was, &was), Some(0));
+    // Not words, or past the end of what is lent: the caller writes the runs.
+    assert_eq!(w.merge(&h, 0x3000, &was[..12], &now[..12]), None);
+    assert_eq!(w.merge(&h, (1 << 20) - 2048, &was, &now), None);
+    w.close(&h);
+    drop(h);
+    let at = |i: usize| v[0x3000 + i];
+    assert_eq!(
+        [at(199), at(200), at(202), at(203), at(204)],
+        [7, 9, 9, 5, 9]
+    );
+    assert_eq!([at(358), at(359)], [9, 7]);
+    assert_eq!([at(999), at(1000), at(1007), at(1008)], [7, 3, 3, 7]);
+    assert_eq!([at(4094), at(4095)], [7, 1]);
+    assert_eq!(seen.lock().unwrap().dirty.iter().collect::<Vec<_>>(), [&3]);
+}
+
+#[test]
+fn a_page_merge_agrees_with_writing_the_runs() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    for _ in 0..200 {
+        let was: Vec<u8> = (0..4096).map(|_| next() as u8).collect();
+        let mut now = was.clone();
+        for _ in 0..next() % 300 {
+            let at = next() as usize % 4096;
+            now[at] = next() as u8;
+        }
+        let guest: Vec<u8> = (0..4096).map(|_| next() as u8).collect();
+        let mut by_runs = guest.clone();
+        let mut by_merge = guest;
+        let (lend, seen) = (Lend::new(1 << 16), Arc::<Mutex<Seen>>::default());
+        let mut changed = 0;
+        for (v, merge) in [(&mut by_runs, false), (&mut by_merge, true)] {
+            let h = HostRam::over(v, &lend, &seen);
+            let mut w = Windows::new();
+            if merge {
+                changed = w.merge(&h, 0, &was, &now).unwrap();
+            } else {
+                let runs: Vec<(usize, usize)> = (0..4096)
+                    .filter(|&i| was[i] != now[i])
+                    .map(|i| (i, i + 1))
+                    .collect();
+                assert!(w.write_runs(&h, 0, &now, &runs));
+            }
+            w.close(&h);
+        }
+        assert_eq!(by_runs, by_merge);
+        assert_eq!(
+            changed,
+            (0..4096).filter(|&i| was[i] != now[i]).count() as u64
+        );
+    }
+}

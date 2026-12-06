@@ -2,7 +2,7 @@
 //! Spans of guest RAM the engine borrows from the shell for the length of one
 //! call, so a texel or a pixel is a copy from host memory, not a bus access.
 
-use std::sync::atomic::{AtomicU16, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU32, AtomicU64, Ordering};
 
 use sgi_engine::{HostMem, Swap};
 
@@ -82,6 +82,53 @@ impl Span {
                 copy(data.as_ptr(), dst, data.len())
             }
         }
+    }
+}
+
+impl Span {
+    /// Store the bytes of `now` that differ from `was` at `off`, one word at a time, and leave the
+    /// others as the guest holds them now. The bytes stored; None where the words are not aligned.
+    fn merge(&self, off: usize, was: &[u8], now: &[u8]) -> Option<u64> {
+        let n = now.len();
+        if was.len() != n || n % 8 != 0 || off > self.len || n > self.len - off {
+            return None;
+        }
+        // SAFETY: in range by the check; `new`'s contract.
+        let base = unsafe { self.ptr.add(off) };
+        if base as usize % 8 != 0 {
+            return None;
+        }
+        let word = |s: &[u8], i: usize| u64::from_ne_bytes(s[i..i + 8].try_into().unwrap());
+        let mut stored = 0;
+        for i in (0..n).step_by(8) {
+            let (w, v) = (word(was, i), word(now, i));
+            let x = w ^ v;
+            if x == 0 {
+                continue;
+            }
+            // 0xff in each byte that differs.
+            let hi =
+                (((x & 0x7f7f_7f7f_7f7f_7f7f) + 0x7f7f_7f7f_7f7f_7f7f) | x) & 0x8080_8080_8080_8080;
+            let m = (hi >> 7) * 0xff;
+            stored += u64::from(m.count_ones() / 8);
+            // SAFETY: in range and aligned; atomic, so a store of the guest's to another byte of
+            // the word, on its own thread, is not lost.
+            let cell = unsafe { &*base.add(i).cast::<AtomicU64>() };
+            if m == !0 {
+                cell.store(v, Ordering::Release);
+                continue;
+            }
+            let mut cur = cell.load(Ordering::Relaxed);
+            while let Err(c) = cell.compare_exchange_weak(
+                cur,
+                (cur & !m) | (v & m),
+                Ordering::Release,
+                Ordering::Relaxed,
+            ) {
+                cur = c;
+            }
+        }
+        Some(stored)
     }
 }
 
@@ -411,6 +458,25 @@ impl Windows {
         runs.iter().fold(true, |ok, &(from, to)| {
             self.write(mem, base + from as u64, &data[from..to]) & ok
         })
+    }
+
+    /// Store the bytes of `now` that differ from `was` at `base`, if one span holds them all and
+    /// takes them as words: the bytes stored, and the pages marked only when some were.
+    pub fn merge<M: GuestRam>(
+        &mut self,
+        mem: &M,
+        base: u64,
+        was: &[u8],
+        now: &[u8],
+    ) -> Option<u64> {
+        let i = self.find(mem, base)?;
+        let w = &mut self.open[i];
+        let at = base.checked_sub(w.base)? as usize;
+        let n = w.span.merge(at, was, now)?;
+        if n > 0 {
+            w.mark(at, now.len());
+        }
+        Some(n)
     }
 
     /// Read from the spans as far as they reach: the bytes done.
