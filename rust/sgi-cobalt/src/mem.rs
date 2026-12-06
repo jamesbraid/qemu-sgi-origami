@@ -66,6 +66,10 @@ pub trait Memory {
     fn and32(&mut self, addr: u64, mask: [u8; 4]) -> bool {
         and_by_copy(self, addr, mask)
     }
+    /// A queued draw will store to `len` bytes at `addr`: decoded copies read from them are stale.
+    fn note_written(&mut self, _addr: u64, _len: usize) {}
+    /// The first use of a pass: the guest's bytes may have changed since the last.
+    fn begin_pass(&mut self) {}
     /// Make the pages written so far visible as dirty; the render thread calls it when the
     /// FIFO empties, before anything waiting on the FIFO is told.
     fn flush(&mut self) {}

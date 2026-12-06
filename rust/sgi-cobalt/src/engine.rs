@@ -531,6 +531,8 @@ pub struct Engine {
     /// A command processor runs the engine: completions wait in `markers` for the pool.
     pipelined: bool,
     markers: VecDeque<Marker>,
+    /// Writes taken of the shared map's lock.
+    map_locks: u64,
     /// The status as of the last completion, which is what a guest reads.
     shown: [u32; S_WORDS],
     /// The pool's tail when `retire` last looked.
@@ -555,6 +557,7 @@ impl Engine {
             pipelined: false,
             markers: VecDeque::new(),
             seen_tail: 0,
+            map_locks: 0,
             st,
             unimp_seen: HashSet::new(),
             link_next: 0,
@@ -599,6 +602,7 @@ impl Engine {
     fn publish_map(&mut self, c: Changed) {
         self.tables_gen += 1;
         let Some(m) = &self.map else { return };
+        self.map_locks += 1;
         let mut m = m.write().unwrap_or_else(|e| e.into_inner());
         m.gen += 1;
         match c {
@@ -1139,6 +1143,10 @@ impl Engine {
                 }
                 return;
             }
+            // The guest may have stored since the last node: what it reads is compared again.
+            if let Some(t) = self.tiles.as_mut() {
+                t.pass_ends();
+            }
             let units = link_word::size::get(link) as usize;
             let mut data = vec![0u8; units * UNIT as usize];
             if !self.pool_read(mem, base + NODE_DATA_OFFSET, &mut data) {
@@ -1214,15 +1222,17 @@ impl Engine {
         settle: bool,
         f: impl FnOnce(&mut Engine, &mut Watch<'_, M>) -> R,
     ) -> R {
-        let Some(t) = self.tiles.as_mut() else {
-            let mut cache = std::mem::take(&mut self.texcache);
-            let r = f(self, &mut Watch::new(mem, &mut cache));
-            self.texcache = cache;
-            return r;
+        let mut cache = std::mem::take(&mut self.texcache);
+        let r = if let Some(t) = self.tiles.as_mut() {
+            // The guest's bytes are compared at the first use in a pass.
+            if t.take_fresh() {
+                cache.begin();
+            }
+            f(self, &mut Watch::continued(mem, &mut cache))
+        } else {
+            f(self, &mut Watch::new(mem, &mut cache))
         };
-        t.begin_pass();
-        let shared = t.shared.clone();
-        let r = f(self, &mut Watch::shared(mem, &shared.tex));
+        self.texcache = cache;
         if settle && !self.deferring() {
             self.tile_settle(mem);
         }
@@ -1241,6 +1251,11 @@ impl Engine {
     /// Whether a tile pool draws this engine's triangles.
     pub fn tiles_on(&self) -> bool {
         self.tiles.is_some()
+    }
+
+    /// Lock acquisitions on the data path so far: the tile pool's, and the shared map's.
+    pub fn data_locks(&self) -> u64 {
+        self.tiles.as_ref().map_or(0, TileRender::locks) + self.map_locks
     }
 
     /// Triangles queued, drains, drains a clash forced and triangles left to the caller.
@@ -1410,6 +1425,7 @@ impl Engine {
             };
             if let Some(t) = self.tiles.as_mut() {
                 t.report_dirty();
+                t.pass_ends();
                 self.st.occlusion |= u32::from(t.hits_before(m.at));
             }
             if let Some((addr, sync)) = m.release {

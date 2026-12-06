@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use crate::draw::read_span;
 use crate::mem::{LogKind, Memory};
@@ -34,6 +34,8 @@ pub struct LevelSpec<'a> {
 /// A decoded level: colour bytes as the sampler uses them, row by row.
 pub struct Level {
     pub w: u32,
+    /// What it was decoded for, as `key_of` gives it for the same spec.
+    pub(crate) id: u64,
     texels: Vec<[u8; 4]>,
     /// The engine stored to a page the level was read from.
     stale: AtomicBool,
@@ -116,6 +118,24 @@ impl Default for TexCache {
             max_texels: MAX_TEXELS,
         }
     }
+}
+
+/// The key a level of `s` is cached under, or None where the cache keeps none.
+pub(crate) fn key_of(s: &LevelSpec<'_>) -> Option<u64> {
+    let n = s.depth.bytes() as u32;
+    let fp = s.surf.footprint(s.w * n, s.row0 + s.h)?;
+    let shape = [
+        fp.layout[0],
+        fp.layout[1],
+        fp.layout[2],
+        s.row0,
+        s.w,
+        s.h,
+        s.ty,
+        n,
+        s.class,
+    ];
+    Some(hash(&shape, fp.tiles))
 }
 
 fn hash(shape: &[u32], tiles: &[u64]) -> u64 {
@@ -269,6 +289,7 @@ impl TexCache {
         }
         let level = Arc::new(Level {
             w: s.w,
+            id,
             texels,
             stale: AtomicBool::new(false),
         });
@@ -308,37 +329,18 @@ fn decode(s: &LevelSpec<'_>, n: u32, raw: &[u8]) -> Option<Vec<[u8; 4]>> {
 /// reported to the cache and the cache offered to the sampler.
 pub struct Watch<'a, M: Memory + ?Sized> {
     mem: &'a mut M,
-    cache: CacheRef<'a>,
-}
-
-/// The cache the engine owns, or the one its tile pool's workers share.
-enum CacheRef<'a> {
-    Own(&'a mut TexCache),
-    Shared(&'a Mutex<TexCache>),
+    cache: &'a mut TexCache,
 }
 
 impl<'a, M: Memory + ?Sized> Watch<'a, M> {
     pub fn new(mem: &'a mut M, cache: &'a mut TexCache) -> Watch<'a, M> {
         cache.begin();
-        Watch {
-            mem,
-            cache: CacheRef::Own(cache),
-        }
+        Watch { mem, cache }
     }
 
-    /// A call over the cache the tile pool's workers share.
-    pub fn shared(mem: &'a mut M, cache: &'a Mutex<TexCache>) -> Watch<'a, M> {
-        Watch {
-            mem,
-            cache: CacheRef::Shared(cache),
-        }
-    }
-
-    fn written(&mut self, addr: u64, len: usize) {
-        match &mut self.cache {
-            CacheRef::Own(c) => c.written(addr, len),
-            CacheRef::Shared(c) => lock(c).written(addr, len),
-        }
+    /// A call that goes on in the pass the cache is in: the tile pool says when one begins.
+    pub fn continued(mem: &'a mut M, cache: &'a mut TexCache) -> Watch<'a, M> {
+        Watch { mem, cache }
     }
 }
 
@@ -350,19 +352,13 @@ impl<M: Memory + ?Sized> Memory for Watch<'_, M> {
 
     #[inline]
     fn write(&mut self, addr: u64, data: &[u8]) -> bool {
-        match &mut self.cache {
-            CacheRef::Own(c) => c.written(addr, data.len()),
-            CacheRef::Shared(c) => lock(c).written(addr, data.len()),
-        }
+        self.cache.written(addr, data.len());
         self.mem.write(addr, data)
     }
 
     fn lend(&mut self, addr: u64, len: usize, write: bool) -> Option<*mut u8> {
         if write {
-            match &mut self.cache {
-                CacheRef::Own(c) => c.written(addr, len),
-                CacheRef::Shared(c) => lock(c).written(addr, len),
-            }
+            self.cache.written(addr, len);
         }
         self.mem.lend(addr, len, write)
     }
@@ -377,7 +373,7 @@ impl<M: Memory + ?Sized> Memory for Watch<'_, M> {
 
     fn write_runs(&mut self, base: u64, data: &[u8], runs: &[(usize, usize)]) -> bool {
         if let (Some(first), Some(last)) = (runs.first(), runs.last()) {
-            self.written(base + first.0 as u64, last.1 - first.0);
+            self.cache.written(base + first.0 as u64, last.1 - first.0);
         }
         self.mem.write_runs(base, data, runs)
     }
@@ -385,16 +381,13 @@ impl<M: Memory + ?Sized> Memory for Watch<'_, M> {
     fn write_diff(&mut self, base: u64, was: &[u8], now: &[u8]) -> Option<u64> {
         let n = self.mem.write_diff(base, was, now)?;
         if n > 0 {
-            self.written(base, now.len());
+            self.cache.written(base, now.len());
         }
         Some(n)
     }
 
     fn and32(&mut self, addr: u64, mask: [u8; 4]) -> bool {
-        match &mut self.cache {
-            CacheRef::Own(c) => c.written(addr, 4),
-            CacheRef::Shared(c) => lock(c).written(addr, 4),
-        }
+        self.cache.written(addr, 4);
         self.mem.and32(addr, mask)
     }
 
@@ -411,19 +404,20 @@ impl<M: Memory + ?Sized> Memory for Watch<'_, M> {
     }
 
     fn texture_level(&mut self, spec: &LevelSpec<'_>) -> Option<Arc<Level>> {
-        match &mut self.cache {
-            CacheRef::Own(c) => c.level(self.mem, spec),
-            CacheRef::Shared(c) => lock(c).level(self.mem, spec),
-        }
+        self.cache.level(self.mem, spec)
+    }
+
+    fn note_written(&mut self, addr: u64, len: usize) {
+        self.cache.written(addr, len);
+    }
+
+    fn begin_pass(&mut self) {
+        self.cache.begin();
     }
 
     fn tile_ram(&mut self) -> Option<Arc<dyn crate::mem::TileRam>> {
         self.mem.tile_ram()
     }
-}
-
-pub(crate) fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 #[cfg(test)]

@@ -5,15 +5,15 @@
 use std::cell::{RefCell, UnsafeCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock};
 
 use crate::draw::{self, dest_quiet};
 use crate::draw3d::{self, depth_buffer, Notes, Win};
 use crate::engine::State;
 use crate::mem::{Level, LevelSpec, LogKind, Memory, TileRam};
 use crate::span::Span;
-use crate::texcache::{lock, TexCache};
+use crate::texcache::key_of;
 use crate::texture::Sampler;
 use crate::tile_pool::{Rect, Tile, TilePool};
 
@@ -275,29 +275,61 @@ struct Cur {
     bits: *const AtomicU64,
 }
 
+/// Grains of `GRAIN` bytes the lock-free map covers.
+const GRAINS: usize = 1 << 10;
+
+/// The spans lent so far. A span the host lends from a grain boundary is found without a lock; a
+/// shorter one (the end of RAM, or a host that lends a page at a time) is in `odd`, behind a lock
+/// the data path takes only while one exists. `close` takes them all back when the pool is idle.
 struct Ram {
     host: Arc<dyn TileRam>,
-    wins: RwLock<Vec<Lent>>,
+    grid: Box<[AtomicPtr<Lent>]>,
+    odd: RwLock<Vec<Lent>>,
+    odd_count: AtomicUsize,
+    /// Reads of `odd`, for the lock count.
+    odd_locks: AtomicU64,
+}
+
+fn holds(w: &Lent, addr: u64) -> bool {
+    addr >= w.base && addr - w.base < w.span.len() as u64
 }
 
 impl Ram {
+    fn new(host: Arc<dyn TileRam>) -> Ram {
+        Ram {
+            host,
+            grid: (0..GRAINS)
+                .map(|_| AtomicPtr::new(std::ptr::null_mut()))
+                .collect(),
+            odd: RwLock::new(Vec::new()),
+            odd_count: AtomicUsize::new(0),
+            odd_locks: AtomicU64::new(0),
+        }
+    }
+
     fn find(&self, addr: u64) -> Option<Cur> {
-        let wins = self.wins.read().unwrap_or_else(|e| e.into_inner());
-        let i = wins.partition_point(|w| w.base <= addr);
-        wins[..i]
-            .last()
-            .filter(|w| addr - w.base < w.span.len() as u64)
-            .map(cur)
+        let g = (addr / GRAIN as u64) as usize;
+        // SAFETY: a published span lives until `close`, which runs only when no job does.
+        let hit = self
+            .grid
+            .get(g)
+            .and_then(|s| unsafe { s.load(Ordering::Acquire).as_ref() })
+            .filter(|w| holds(w, addr));
+        if let Some(w) = hit {
+            return Some(cur(w));
+        }
+        if self.odd_count.load(Ordering::Acquire) == 0 {
+            return None;
+        }
+        self.odd_locks.fetch_add(1, Ordering::Relaxed);
+        let odd = self.odd.read().unwrap_or_else(|e| e.into_inner());
+        let i = odd.partition_point(|w| w.base <= addr);
+        odd[..i].last().filter(|w| holds(w, addr)).map(cur)
     }
 
     fn map(&self, addr: u64) -> Option<Cur> {
-        let mut wins = self.wins.write().unwrap_or_else(|e| e.into_inner());
-        let i = wins.partition_point(|w| w.base <= addr);
-        if let Some(w) = wins[..i]
-            .last()
-            .filter(|w| addr - w.base < w.span.len() as u64)
-        {
-            return Some(cur(w));
+        if let Some(c) = self.find(addr) {
+            return Some(c);
         }
         // From a grain boundary, so spans a worker asks for after another's do not overlap them;
         // from the page, or the address itself, where the host lends less.
@@ -313,9 +345,41 @@ impl Ram {
             })?;
         let pages = ((base + span.len() as u64 - 1) / PAGE - base / PAGE + 1) as usize;
         let bits = (0..pages.div_ceil(64)).map(|_| AtomicU64::new(0)).collect();
-        let at = wins.partition_point(|w| w.base <= base);
-        wins.insert(at, Lent { base, span, bits });
-        Some(cur(&wins[at]))
+        let lent = Lent { base, span, bits };
+        let whole = base % GRAIN as u64 == 0 && lent.span.len() == GRAIN;
+        let slot = whole
+            .then(|| self.grid.get((base / GRAIN as u64) as usize))
+            .flatten();
+        let Some(slot) = slot else {
+            let mut odd = self.odd.write().unwrap_or_else(|e| e.into_inner());
+            if let Some(w) = odd.iter().find(|w| holds(w, addr)) {
+                let c = cur(w);
+                self.host.unmap(lent.span);
+                return Some(c);
+            }
+            let at = odd.partition_point(|w| w.base <= base);
+            odd.insert(at, lent);
+            self.odd_count.fetch_add(1, Ordering::Release);
+            return Some(cur(&odd[at]));
+        };
+        let lent = Box::into_raw(Box::new(lent));
+        match slot.compare_exchange(
+            std::ptr::null_mut(),
+            lent,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            // SAFETY: published, and kept until `close`.
+            Ok(_) => Some(cur(unsafe { &*lent })),
+            Err(other) => {
+                // Another worker published this grain first.
+                // SAFETY: ours alone, never published.
+                let w = unsafe { Box::from_raw(lent) };
+                self.host.unmap(w.span);
+                // SAFETY: as `find`.
+                Some(cur(unsafe { &*other }))
+            }
+        }
     }
 
     /// Report a span's written pages as runs; `clear` takes the marks, else they stay set.
@@ -352,17 +416,35 @@ impl Ram {
     /// Report the pages written so far and keep the marks: a job still running may store to a
     /// reported page, which the report at close covers.
     fn report(&self) {
-        let wins = self.wins.read().unwrap_or_else(|e| e.into_inner());
-        wins.iter().for_each(|w| self.report_win(w, false));
+        for s in self.grid.iter() {
+            // SAFETY: as in `find`.
+            if let Some(w) = unsafe { s.load(Ordering::Acquire).as_ref() } {
+                self.report_win(w, false);
+            }
+        }
+        if self.odd_count.load(Ordering::Acquire) != 0 {
+            let odd = self.odd.read().unwrap_or_else(|e| e.into_inner());
+            odd.iter().for_each(|w| self.report_win(w, false));
+        }
     }
 
-    /// Report the written pages once, as runs, and give the spans back.
+    /// Report the written pages once, as runs, and give the spans back. No job runs.
     fn close(&self) {
-        let mut wins = self.wins.write().unwrap_or_else(|e| e.into_inner());
-        for w in wins.drain(..) {
+        for s in self.grid.iter() {
+            let p = s.swap(std::ptr::null_mut(), Ordering::AcqRel);
+            if !p.is_null() {
+                // SAFETY: published by `map` and taken out of its slot just now.
+                let w = unsafe { Box::from_raw(p) };
+                self.report_win(&w, true);
+                self.host.unmap(w.span);
+            }
+        }
+        let mut odd = self.odd.write().unwrap_or_else(|e| e.into_inner());
+        for w in odd.drain(..) {
             self.report_win(&w, true);
             self.host.unmap(w.span);
         }
+        self.odd_count.store(0, Ordering::Release);
     }
 }
 
@@ -380,7 +462,8 @@ pub(crate) struct Shared {
     states: Box<[Cell]>,
     /// For each slot, whether its counted job saw a fragment pass, until retirement takes it.
     hits: Box<[AtomicBool]>,
-    pub(crate) tex: Mutex<TexCache>,
+    /// Lock acquisitions by the producer and the workers, for the lock count.
+    locks: AtomicU64,
     /// What workers logged, once for each job and text, as the draw on one thread would.
     logs: Mutex<Vec<(u64, LogKind, String)>>,
     /// What draws left undrawn, once for each key, for the engine to log.
@@ -390,6 +473,14 @@ pub(crate) struct Shared {
     fault: Mutex<Option<String>>,
     /// Set after `fault` is: retirement reads this, not the lock.
     faulted: AtomicBool,
+}
+
+impl Shared {
+    /// Take `m`, counting it: the pool's only locks are for what a job tells and for a fault.
+    fn lock<'a, T>(&self, m: &'a Mutex<T>) -> MutexGuard<'a, T> {
+        self.locks.fetch_add(1, Ordering::Relaxed);
+        m.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 /// What the workers told while the pool ran.
@@ -409,6 +500,8 @@ pub(crate) struct TileMem<'a> {
     sh: &'a Shared,
     ram: &'a Ram,
     job: u64,
+    /// The decoded levels the job's state holds: the only ones it samples.
+    levels: &'a [Arc<Level>],
     /// The two spans last used, the latest first: a row touches the colour and the depth buffer
     /// in turn.
     cur: [Option<Cur>; 2],
@@ -416,7 +509,7 @@ pub(crate) struct TileMem<'a> {
 }
 
 impl<'a> TileMem<'a> {
-    fn new(sh: &'a Shared, ram: &'a Ram, job: u64) -> TileMem<'a> {
+    fn new(sh: &'a Shared, ram: &'a Ram, job: u64, levels: &'a [Arc<Level>]) -> TileMem<'a> {
         if std::thread::current()
             .name()
             .is_some_and(|n| n.starts_with(POOL_NAME))
@@ -432,6 +525,7 @@ impl<'a> TileMem<'a> {
             sh,
             ram,
             job,
+            levels,
             cur: [None; 2],
             marked: u64::MAX,
         }
@@ -523,7 +617,7 @@ impl Memory for TileMem<'_> {
     }
 
     fn log(&mut self, kind: LogKind, msg: &str) {
-        let mut logs = lock(&self.sh.logs);
+        let mut logs = self.sh.lock(&self.sh.logs);
         if logs.len() < MAX_LOGS && !logs.iter().any(|(s, _, m)| *s == self.job && m == msg) {
             logs.push((self.job, kind, msg.to_string()));
             self.sh.told.store(true, Ordering::Release);
@@ -531,9 +625,9 @@ impl Memory for TileMem<'_> {
     }
 
     fn texture_level(&mut self, spec: &LevelSpec<'_>) -> Option<Arc<Level>> {
-        let sh = self.sh;
-        let r = lock(&sh.tex).level(self, spec);
-        r
+        // A level the state did not hold is read from the guest's bytes, as the cache would say.
+        let id = key_of(spec)?;
+        self.levels.iter().find(|l| l.id == id).cloned()
     }
 }
 
@@ -651,7 +745,7 @@ impl TileRender {
                 })
                 .collect(),
             hits: (0..SLOTS).map(|_| AtomicBool::new(false)).collect(),
-            tex: Mutex::new(TexCache::default()),
+            locks: AtomicU64::new(0),
             logs: Mutex::new(Vec::new()),
             skips: Mutex::new(Vec::new()),
             told: AtomicBool::new(false),
@@ -668,7 +762,8 @@ impl TileRender {
                 return;
             };
             // SAFETY: the entry the job names is not rewritten until the job retires.
-            let st = unsafe { &(*sh.states[job.state as usize].0.get()).st };
+            let entry = unsafe { &*sh.states[job.state as usize].0.get() };
+            let st = &entry.st;
             let (x, y) = (i64::from(tile.x), i64::from(tile.y));
             let clip = [
                 x,
@@ -676,14 +771,14 @@ impl TileRender {
                 x + i64::from(tile.size) - 1,
                 y + i64::from(tile.size) - 1,
             ];
-            let mut mem = TileMem::new(&sh, ram, job.seq);
+            let mut mem = TileMem::new(&sh, ram, job.seq, &entry.levels);
             let mut notes = Notes::new();
             let out = draw3d::with_clip(clip, || execute(st, &mut mem, &job.kind, &mut notes));
             if job.counted && out.hit {
                 sh.hits[job.seq as usize & (SLOTS - 1)].store(true, Ordering::Relaxed);
             }
             if let Some((key, msg)) = out.skipped {
-                let mut skips = lock(&sh.skips);
+                let mut skips = sh.lock(&sh.skips);
                 if !skips.iter().any(|s| s.0 == key) {
                     skips.push((key, msg));
                     sh.told.store(true, Ordering::Release);
@@ -697,7 +792,8 @@ impl TileRender {
         };
         let sh = shared.clone();
         pool.on_panic(Box::new(move |why| {
-            lock(&sh.fault).get_or_insert(format!("panic in a tile worker: {why}"));
+            sh.lock(&sh.fault)
+                .get_or_insert(format!("panic in a tile worker: {why}"));
             sh.faulted.store(true, Ordering::Release);
         }));
         TileRender {
@@ -758,14 +854,29 @@ impl TileRender {
         if !self.shared.faulted.load(Ordering::Acquire) {
             return None;
         }
-        lock(&self.shared.fault).clone()
+        self.shared.lock(&self.shared.fault).clone()
     }
 
-    /// The guest's bytes are compared at the first use in a pass.
-    pub(crate) fn begin_pass(&mut self) {
-        if std::mem::take(&mut self.fresh) {
-            lock(&self.shared.tex).begin();
+    /// A completion lets the guest write what jobs read: the next job decodes its textures again
+    /// and takes a new entry, though jobs are still queued.
+    pub(crate) fn pass_ends(&mut self) {
+        self.fresh = true;
+        self.reads_added = false;
+        self.tex_clean = u64::MAX;
+        self.tex_pages = None;
+        self.cur = None;
+        // An entry with no decoded levels holds nothing the guest's stores can change.
+        // SAFETY: the held entry is not rewritten while it has a reference.
+        let plain = |h: u16| unsafe { &*self.shared.states[h as usize].0.get() }.levels.is_empty();
+        if let Some(h) = self.held.filter(|&h| !plain(h)) {
+            self.held = None;
+            self.refs[h as usize] -= 1;
         }
+    }
+
+    /// Whether a pass begins: the first use after the pool went idle.
+    pub(crate) fn take_fresh(&mut self) -> bool {
+        std::mem::take(&mut self.fresh)
     }
 
     /// Wait for every job and give the spans back, reporting the pages written once. The guest
@@ -862,6 +973,12 @@ impl TileRender {
         hit
     }
 
+    /// Locks taken since the pool began.
+    pub(crate) fn locks(&self) -> u64 {
+        self.shared.locks.load(Ordering::Relaxed)
+            + self.shared.ram.get().map_or(0, |r| r.odd_locks.load(Ordering::Relaxed))
+    }
+
     /// Jobs retired so far.
     pub(crate) fn tail(&self) -> u64 {
         self.tail
@@ -900,7 +1017,7 @@ impl TileRender {
         if !self.shared.told.swap(false, Ordering::Acquire) {
             return None;
         }
-        let mut logs = lock(&self.shared.logs);
+        let mut logs = self.shared.lock(&self.shared.logs);
         let (done, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut *logs)
             .into_iter()
             .partition(|(seq, ..)| *seq < self.tail);
@@ -911,17 +1028,17 @@ impl TileRender {
         drop(logs);
         Some(Told {
             logs: done.into_iter().map(|(_, k, m)| (k, m)).collect(),
-            skips: std::mem::take(&mut *lock(&self.shared.skips)),
+            skips: std::mem::take(&mut *self.shared.lock(&self.shared.skips)),
         })
     }
 
     fn take_told(&self) -> Told {
         Told {
-            logs: std::mem::take(&mut *lock(&self.shared.logs))
+            logs: std::mem::take(&mut *self.shared.lock(&self.shared.logs))
                 .into_iter()
                 .map(|(_, kind, msg)| (kind, msg))
                 .collect(),
-            skips: std::mem::take(&mut *lock(&self.shared.skips)),
+            skips: std::mem::take(&mut *self.shared.lock(&self.shared.skips)),
         }
     }
 
@@ -1032,10 +1149,7 @@ impl TileRender {
         if self.shared.ram.get().is_none() {
             match mem.tile_ram() {
                 Some(host) => {
-                    let _ = self.shared.ram.set(Ram {
-                        host,
-                        wins: RwLock::new(Vec::new()),
-                    });
+                    let _ = self.shared.ram.set(Ram::new(host));
                 }
                 None => return Pushed::Serial,
             }
@@ -1125,13 +1239,15 @@ impl TileRender {
             self.clashes += u64::from(self.pushed);
             self.drain_now();
         }
-        self.begin_pass();
+        if std::mem::take(&mut self.fresh) {
+            mem.begin_pass();
+        }
         let mut alias = false;
         for &(p, key) in &self.scratch {
             match self.writes.insert(p, key) {
                 None => {
                     self.write_ver += 1;
-                    lock(&self.shared.tex).written(p * PAGE, PAGE as usize);
+                    mem.note_written(p * PAGE, PAGE as usize);
                 }
                 // Past `clash`, a page held under another layout is this job's own.
                 Some(old) => alias |= old != key,
