@@ -486,6 +486,12 @@ fn fill<M: Memory>(st: &State, mem: &mut M, r: &Rect, cover: Option<&dyn Fn(i32,
     }
 }
 
+/// `x.floor() as i32` without the libm call: the same for every float, as `as` saturates.
+pub(crate) fn floor_i32(x: f32) -> i32 {
+    let t = x as i32;
+    t.saturating_sub(i32::from(t as f32 > x))
+}
+
 /// Where the source texel of destination pixel `i` along an axis lies. The
 /// vertices give the coordinate at both edges of the rectangle.
 fn axis(first: f32, last: f32, n: i32) -> impl Fn(i32) -> f32 {
@@ -553,33 +559,48 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
     let row0 = if longer > 16 { 0 } else { 32 - 2 * longer };
     let texel = |u: f32, v: f32| {
         if xfer {
-            ((u + bias[0]).floor() as i32, (v + bias[1]).floor() as i32)
+            (floor_i32(u + bias[0]), floor_i32(v + bias[1]))
         } else {
             (
-                ((u * mw as f32).floor() as i32).rem_euclid(mw),
-                ((v * mh as f32).floor() as i32).rem_euclid(mh) + row0,
+                floor_i32(u * mw as f32).rem_euclid(mw),
+                floor_i32(v * mh as f32).rem_euclid(mh) + row0,
             )
         }
     };
+    let op = logic_op(st);
+    let keyed = st.mode & mode::COLOUR_TEST != 0;
+    // A logic operation replaces a blend, as in 3D.
+    let blended = xfer && !glyph && op.is_none() && st.mode & mode::BLEND != 0;
+    // Rows read as runs of the source go to the destination as they are, if nothing combines them.
+    let mut plain = !keyed && op.is_none() && !blended && !glyph;
+    let mut raw: Vec<u8> = Vec::new();
+    let mut coords: Vec<(i32, i32)> = Vec::with_capacity(r.width());
     // Read every source texel before any is overwritten: a copy within the
     // screen behaves as if it went through a temporary.
     let sb = sdepth.bytes();
     let mut texels: Vec<Option<u32>> = Vec::with_capacity(r.width() * (r.y1 - r.y0) as usize);
     let mut cell = vec![0u8; r.width() * sb];
     for y in r.y0..r.y1 {
-        let coords: Vec<(i32, i32)> = (r.x0..r.x1)
-            .map(|x| texel(fx(x - r.x0), fy(y - r.y0)))
-            .collect();
+        coords.clear();
+        coords.extend((r.x0..r.x1).map(|x| texel(fx(x - r.x0), fy(y - r.y0))));
         let (tx0, ty0) = coords[0];
         // An unscaled row is one run of the source.
         let run = coords.windows(2).all(|p| p[1] == (p[0].0 + 1, p[0].1));
         if let (true, Ok(tx0), Ok(ty0)) = (run, u32::try_from(tx0), u32::try_from(ty0)) {
             if read_span(mem, &source, tx0 * sb as u32, ty0, &mut cell) {
-                texels.extend(cell.chunks_exact(sb).map(|c| Some(sdepth.load(c))));
+                if plain {
+                    raw.extend_from_slice(&cell);
+                } else {
+                    texels.extend(cell.chunks_exact(sb).map(|c| Some(sdepth.load(c))));
+                }
                 continue;
             }
         }
-        for (tx, ty) in coords {
+        if std::mem::take(&mut plain) {
+            texels.extend(raw.chunks_exact(sb).map(|c| Some(sdepth.load(c))));
+            raw.clear();
+        }
+        for &(tx, ty) in &coords {
             texels.push(match (u32::try_from(tx), u32::try_from(ty)) {
                 (Ok(tx), Ok(ty))
                     if read_span(mem, &source, tx * sb as u32, ty, &mut cell[..sb]) =>
@@ -590,13 +611,25 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
             });
         }
     }
-    let op = logic_op(st);
-    let keyed = st.mode & mode::COLOUR_TEST != 0;
-    // A logic operation replaces a blend, as in 3D.
-    let blended = xfer && !glyph && op.is_none() && st.mode & mode::BLEND != 0;
     let fg = foreground(st, d.depth);
     let bpp = d.depth.bytes();
     for c in visible(st, r, d.surf.is_flat()) {
+        if plain {
+            for y in c.y0..c.y1 {
+                let from = ((y - r.y0) as usize * r.width() + (c.x0 - r.x0) as usize) * bpp;
+                let at = c.x0 as u32 * bpp as u32;
+                if !write_span(
+                    mem,
+                    &d.surf,
+                    at,
+                    y as u32,
+                    &raw[from..from + c.width() * bpp],
+                ) {
+                    return fault(mem);
+                }
+            }
+            continue;
+        }
         let mut row = vec![0u8; c.width() * bpp];
         for y in c.y0..c.y1 {
             let at = c.x0 as u32 * bpp as u32;

@@ -707,3 +707,32 @@ fn a_guest_trace_draws_by_rows_as_it_does_by_pixels() {
     crate::xfer::PIXELWISE.with(|p| p.set(false));
     assert_eq!(slow.differing_words(&fast), 0);
 }
+
+/// The floor the 2D copy uses matches `f32::floor` where the cast saturates and for NaN.
+#[test]
+fn the_copys_floor_matches_floor() {
+    let cases = [
+        0.0,
+        -0.0,
+        0.5,
+        -0.5,
+        1.0,
+        -1.0,
+        -1.5,
+        2.9999998,
+        1e9,
+        -1e9,
+        2.147_483_6e9,
+        -2.147_483_6e9,
+        3e9,
+        -3e9,
+        f32::MAX,
+        f32::MIN,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+    ];
+    for x in cases {
+        assert_eq!(crate::draw::floor_i32(x), x.floor() as i32, "{x}");
+    }
+}
