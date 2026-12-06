@@ -22,7 +22,7 @@ cp -R "$root/subprojects/packagefiles/sgi-engines/." "$dest/"
 # Keeps every locked version; cargo adds and drops only what the manifests changed.
 (cd "$dest" && cargo metadata --format-version 1 >/dev/null)
 cp "$dest/Cargo.lock" "$root/subprojects/packagefiles/sgi-engines/Cargo.lock"
-for crate in sgi-gpu ati-r300 sgi-gpu-win-check; do
+for crate in sgi-gpu ati-r300 ati-r300/gpu-parity sgi-gpu-win-check; do
     (cd "$root/rust/$crate" && cargo metadata --format-version 1 >/dev/null)
 done
 sed -i "s#^revision = .*#revision = $rev#" "$root/subprojects/sgi-engines.wrap"
