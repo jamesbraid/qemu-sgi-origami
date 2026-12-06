@@ -1612,7 +1612,7 @@ impl Engine {
         buf: &mut [u8],
         write: bool,
     ) -> bool {
-        self.watched(mem, true, |e, w| {
+        self.watched(mem, false, |e, w| {
             e.aperture_watched(w, id, offset, buf, write)
         })
     }
