@@ -1026,12 +1026,29 @@ impl Engine {
         self.cpu_draw(mem, notes, Kind::Tri(*t));
     }
 
+    /// Draw a 2D primitive: on the GPU when its kernels take it, else on the CPU.
+    fn draw_2d<M: Memory>(&mut self, mem: &mut M, kind: Kind) {
+        #[cfg(feature = "gpu")]
+        if let Some(g) = self.gpu.as_mut() {
+            if g.twod(&self.st, mem, &kind) {
+                let skipped = g.skipped();
+                self.skipped(mem, skipped);
+                return;
+            }
+        }
+        self.cpu_draw(mem, &mut draw3d::Notes::new(), kind);
+    }
+
     /// Draw `kind` on the CPU: queued on the pool when its pixels are the tiles' to order, else
     /// by the walk itself once the pool has retired every job before it (a barrier).
     fn cpu_draw<M: Memory>(&mut self, mem: &mut M, notes: &mut draw3d::Notes, kind: Kind) {
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu.as_mut() {
             g.stats.by_class[kind.class(&self.st)] += 1;
+            // The batch's pixels are what the reference reads and writes.
+            if !self.gpu_sync(mem) {
+                return;
+            }
         }
         let (count, ns) = match &kind {
             Kind::Tri(_) => (Some(prof::C::Tris), Some(prof::C::TriPushNs)),
@@ -1811,14 +1828,13 @@ impl Engine {
             return self.vertex3(mem, &v);
         }
         let ty = prim_mode::prim_type::get(self.st.prim);
-        // A transfer's lines and triangles may join the open batch.
-        if !(self.transfer() && matches!(ty, prim::LINE | prim::TRIANGLES)) && !self.gpu_sync(mem) {
+        if self.gpu_faulted() {
             return;
         }
         let (s, t) = v.st.unwrap_or((0, 0));
         let v = [v.x, v.y, s, t];
         match ty {
-            prim::POINT => self.cpu_draw(mem, &mut draw3d::Notes::new(), Kind::Point2(v)),
+            prim::POINT => self.draw_2d(mem, Kind::Point2(v)),
             prim::LINE => {
                 let n = self.st.nverts as usize;
                 self.st.verts[n] = v;
@@ -1859,7 +1875,7 @@ impl Engine {
                 if self.st.nverts == 2 {
                     self.st.nverts = 0;
                     let [v0, v1] = [self.st.verts[0], self.st.verts[1]];
-                    self.cpu_draw(mem, &mut draw3d::Notes::new(), Kind::Span(v0, v1));
+                    self.draw_2d(mem, Kind::Span(v0, v1));
                 }
             }
             prim::STRIP | prim::FAN => {
@@ -1898,7 +1914,7 @@ impl Engine {
             self.cpu_draw(mem, &mut notes, Kind::XferLine(*a, *b));
             return self.xfer_notes(mem, notes);
         }
-        self.cpu_draw(mem, &mut draw3d::Notes::new(), Kind::Line2(*a, *b));
+        self.draw_2d(mem, Kind::Line2(*a, *b));
     }
 
     fn xfer_notes<M: Memory>(&mut self, mem: &mut M, notes: draw3d::Notes) {

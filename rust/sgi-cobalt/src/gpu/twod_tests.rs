@@ -2,12 +2,13 @@
 //! The 2D kernels against the CPU reference, scene by scene: every byte of RAM and every log
 //! line equal, and no primitive left to the CPU. They skip without an adapter, as `tests` do.
 
+use super::frag_tests::run_gpu;
 use super::frag_tests::{caught, same_scene};
 use super::tests::{adapter, new_gpu};
 use super::*;
-use super::frag_tests::run_gpu;
 use crate::tests::gpu_scenes::{
-    clear_past_the_tiles, compare, pinning_scenes, random_clear_scene, run_cpu, Scene, SCREEN,
+    clear_past_the_grid, clear_past_the_tiles, compare, pinning_scenes, random_2d_scene,
+    random_clear_scene, run_cpu, skipped_spans, Scene, SCREEN,
 };
 
 #[test]
@@ -65,12 +66,91 @@ fn a_clear_past_the_tiles_stores_what_is_backed() {
     let mut got = got;
     // Columns 45 to 47 (bytes 1440 to 1535) are backed: the tile column holds 512 bytes of the row.
     for row in 0..4 {
-        assert_eq!(word(&mut got, row, 0), 0, "row {row} starts before the clear");
+        assert_eq!(
+            word(&mut got, row, 0),
+            0,
+            "row {row} starts before the clear"
+        );
     }
     let drawn = crate::tests::gpu_scenes::drawn_words(&scene.memory, &got);
     assert_eq!(drawn, 4 * 3 * 8, "every backed word of every row");
     let log = &got.log;
-    assert_eq!(log.iter().filter(|l| l.1.contains("outside the buffer's tiles")).count(), 1);
+    assert_eq!(
+        log.iter()
+            .filter(|l| l.1.contains("outside the buffer's tiles"))
+            .count(),
+        1
+    );
     // The CPU reference stops at the first row it cannot reach whole.
     assert!(!compare(&run_cpu(&scene), &got).is_empty());
+}
+
+#[test]
+fn the_point_line_and_span_kernels_match_the_cpu() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = new_gpu(&a, POOL_PAGES);
+    let mut drawn = 0;
+    for seed in 0..300 {
+        let s = random_2d_scene(seed);
+        let (stats, g) = same_scene(&s, gpu);
+        gpu = g;
+        assert_eq!(stats.cpu, 0, "{}: {stats:?}", s.meta);
+        assert_eq!(
+            &stats.by_class[4..7],
+            &[0, 0, 0],
+            "{}: the CPU drew {stats:?}",
+            s.meta
+        );
+        drawn += stats.recorded;
+    }
+    assert!(drawn > 300, "only {drawn} primitives reached a kernel");
+}
+
+#[test]
+fn a_changed_2d_kernel_is_caught() {
+    let Some(a) = adapter() else { return };
+    let pool: Vec<Scene> = (0..80).map(random_2d_scene).collect();
+    let scenes: Vec<&Scene> = pool.iter().collect();
+    #[rustfmt::skip]
+    let changes: [(&str, &str, &str); 8] = [
+        ("major-axis line rounding", "m = (2u * dy * k + dx) / (2u * dx);", "m = (2u * dy * k + dx - 1u) / (2u * dx);"),
+        ("minor-axis line rounding", "let m = (2u * dx * k + dy) / (2u * dy);", "let m = (2u * dx * k + dy + 1u) / (2u * dy);"),
+        ("line stipple phase", "((r.z1 >> ((r.sec1 + k) % r.sec0)) & 1u)", "((r.z1 >> (k % r.sec0)) & 1u)"),
+        ("polygon stipple row and column", "8u * (u32(py) & 7u) + (u32(px) & 7u)", "8u * (u32(px) & 7u) + (u32(py) & 7u)"),
+        ("opaque fill background", "            src = r.c1;\n        }\n    }\n    var times", "            src = r.c0;\n        }\n    }\n    var times"),
+        ("logic operation operands", "rop(r.z0 >> 8u, src, load_pixel(at, bpp))", "rop(r.z0 >> 8u, load_pixel(at, bpp), src)"),
+        ("a fill's pass for each window rectangle", "times = n;", "times = 1u;"),
+        ("window rectangle count", "            n++;", "            n = 1u;"),
+    ];
+    for (what, from, to) in changes {
+        assert!(
+            caught(&a, &scenes, from, to),
+            "a change to the {what} ({from:?}) went unnoticed"
+        );
+    }
+}
+
+#[test]
+fn what_the_reference_skips_and_notes_the_gpu_skips_and_notes() {
+    let Some(a) = adapter() else { return };
+    let (stats, _) = same_scene(&skipped_spans(), new_gpu(&a, POOL_PAGES));
+    assert_eq!(stats.cpu + stats.by_class[6], 0, "{stats:?}");
+}
+
+#[test]
+fn a_draw_past_the_grid_is_a_device_fault_and_not_a_cpu_draw() {
+    let Some(a) = adapter() else { return };
+    let scene = clear_past_the_grid();
+    let (got, _, mut gpu) = run_gpu(&scene, new_gpu(&a, POOL_PAGES));
+    assert!(
+        gpu.fault().is_some_and(
+            |f| f.contains("does not draw a clear reaching past the 4096 by 4096 grid")
+        ),
+        "{:?}",
+        gpu.fault()
+    );
+    assert_eq!(
+        crate::tests::gpu_scenes::drawn_words(&scene.memory, &got),
+        0
+    );
 }

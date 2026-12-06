@@ -1796,8 +1796,8 @@ GPU back end
 ============
 
 The crate's ``gpu`` feature (off by default, so a build without it has no wgpu)
-adds a back end that draws 3D triangles, pixel transfers and clears with compute
-kernels on ``sgi-gpu-core`` and stores the same words as the CPU reference
+adds a back end that draws 3D triangles, pixel transfers, clears, 2D points, lines and
+spans with compute kernels on ``sgi-gpu-core`` and stores the same words as the CPU reference
 above (*approximation*, as the reference itself is). Every scene and random
 case gave the same words on the two adapters tested, llvmpipe and an RTX 4090;
 the arithmetic is integer only, so other adapters are expected to
@@ -1830,8 +1830,9 @@ compared and written once. The reasons are:
   until then, and a ring that comes round to a held node closes the batch
   first), and before an interrupt cause is posted; the compose for scan-out
   closes it the same way;
-- before anything else draws into or reads the buffers: a point, line, 2D
-  operation, or a triangle or transfer the kernels do not support;
+- before anything else draws into or reads the buffers: a 3D point or line, a
+  2D operation other than a point, line or span, or a triangle or transfer the
+  kernels do not support;
 - when a primitive draws into other colour or depth buffers than the batch's;
 - when a table entry or descriptor that a buffer or a pixel transfer of the
   batch reads is rewritten, when it holds 4096 primitives or 256 distinct
@@ -1875,6 +1876,31 @@ descriptor and tables do not back stores every word that is backed and logs one
 guest error for the batch, where the reference stops at the first row it
 cannot reach (*approximation*: the stores of the rows after it differ;
 ``a_clear_past_the_tiles_stores_what_is_backed`` pins the difference).
+
+2D points, lines and spans run on the GPU. The set-up that decides what is
+drawn (the pixel a vertex rounds to, the origin, the open end of a horizontal
+line, the foreground and background as pixels of the buffer, the window
+clip) is the CPU's; the kernel takes each pixel of the primitive's box and
+decides whether it is on it. A line's pixel is the one the integer error
+walk of the reference reaches: along the longer axis, step *k* is *k* pixels
+from the start, and the other axis has moved by *k* times the shorter delta
+over the longer, rounded half up. That is exact on 32 bits for the lines the
+kernel takes, and the line stipple index is *k*. A fill's pixel is drawn once
+for each valid window rectangle that holds it, as the reference fills each
+rectangle's part in turn, so a logic operation that undoes itself does so;
+a point or line pixel is drawn once if any rectangle holds it, and a flat
+buffer has no window clip. A pixel is combined with the pixel there by the
+logic operation if one is on, and stored at the buffer's own width, so 8, 16
+and 32-bit buffers and flat buffers draw. A span of two rows, or a textured
+one, draws nothing and the engine notes it once, as the reference does; a
+draw buffer the engine cannot decode logs the reference's guest error. A
+line longer than 32768 pixels, or any of these reaching past the 4096 by 4096
+grid the batch bins, is a device fault naming it (see Device fault), not a CPU
+draw. Pixels no table backs store nothing and log once for the batch, where
+the reference stops at the first row it cannot reach (*approximation*, as for
+a clear). The kernels store what the reference stores for 300 random scenes
+of points, lines, strips and spans in 8, 16 and 32-bit buffers under random
+stipples, logic operations, window clips and origins (*observed*, llvmpipe).
 
 Primitives the kernels do not support run on the CPU against guest RAM, in
 order: a point or line of a 3D draw, an 8-bit or flat (linear) colour buffer of
