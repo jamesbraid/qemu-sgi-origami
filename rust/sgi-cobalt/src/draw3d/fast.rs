@@ -231,7 +231,7 @@ fn run<M: Memory>(
     let n = (hi - k + 1).min((crun / 4) as i64).min((drun / 4) as i64);
     let t = ctx.target;
     if let Some(tex) = &t.tex {
-        if !tex.refresh(mem) {
+        if !tex.current() && !tex.refresh(mem) {
             return slow(ctx, mem, rows, y, x0, e, k, n);
         }
     }
