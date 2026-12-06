@@ -156,10 +156,12 @@ and a read of any other offset answers zero and a write is dropped
 (*approximation*, and the hardware's answer is *unknown*: the developer header
 lays out padding between the named regions, no shipped program reads it or
 anything above the highest register page they use, and the only accesses into unnamed space are the
-geometry-engine probe's, which do not fault (*software expectation*), so
-whether a present board's decode answers the gaps or lets the GIO bus time out
-is not shown; the Entry's probe reads of this window must also find a board,
-:ref:`sgi-ip20-gio`).
+geometry-engine probe's, which do not fault (*software expectation*), and the Entry board's
+probes, so whether a present board's decode answers the gaps or lets the GIO bus time out
+is not shown). The offsets an Entry board's probe touches are answered as the
+last row of the table says, and the first one after a reset is logged once; any
+other unnamed offset is counted and logged as undecoded, once at each power of
+two.
 
 .. list-table::
    :header-rows: 1
@@ -218,6 +220,23 @@ is not shown; the Entry's probe reads of this window must also find a board,
      - RE3 registers and its data port, written by the HQ2's command
        interpreter and by nothing in the kernel.
      - *inferred* (NetBSD's map; the kernel does not touch them)
+   * - ``0x3e0000``, ``0x3e8000``, ``0x3f0000`` and ``0x3f8000``, each plus
+       ``0``, ``0xc``, ``0x14`` and ``0x800``
+     - The offsets an Entry board's probe touches in each head's window
+       (:ref:`sgi-lg1-probe`). Software looks for an Entry board here even
+       with an Express fitted: the 4.0.5D PROM probes ``0x3f0000`` and
+       ``0x3f8000``, and the IRIX 6.2 kernel reads ``0x3e0000`` through a
+       helper that reports a failed access, and takes a board as present when
+       the word is ``0x61`` (the IRIX 6.2 kernel's function at
+       ``0x88012e64``). Nothing answers: a read gives zero, which fails both
+       probes, and a store is dropped. The first such access after a reset
+       logs one line naming the offset and whether it was a read or a store;
+       later ones are not logged, and none is counted as undecoded.
+     - *software expectation* for the probes (shipped-binary analysis and a
+       PROM-only run), *inferred* for the offsets no run showed (the
+       ``0x3e8000`` head, and ``0xc`` and ``0x800`` on the others; the
+       reports are rate limited), *approximation* for the answer, which the
+       hardware's decode leaves *unknown*
 
 The board ports, the VC1, the DACs and the XMAP5 chips are described by the
 engine's own tests; this page rates the host-visible facts the shell's tests
@@ -653,19 +672,21 @@ The stock 4.0.5D PROM probes for this board first, reading ``0x1f06a07c``
 :term:`Command Monitor` on the Express screen, and the keyboard and the mouse
 work. ``hinv`` prints
 ``GR2-Elan`` for the ``elan`` and ``xz`` products, ``GR2-XS24 with
-Z-buffer`` for ``xs24`` and ``GR2-XS with Z-buffer`` for ``xs`` (*observed*,
-model, PROM 4.0.5D). It cannot tell an XZ from an Elan: its engine probe stores
-the five-word pattern of :ref:`sgi-gr2-probe` in geometry-engine slot 1 only
-and records 4 engines if all five words read back, else 1, and slot 1 answers
-on an XZ as well as on an Elan (*software expectation*, :src:`ip20-prom-4.0.5`
-addresses ``0xbfc0eb90`` to ``0xbfc0ec9c``). The naming function starts at
-``0xbfc0f764``, with its plane, engine and Z tests at ``0xbfc0f838`` to
-``0xbfc0f8d8``: 24 planes and 4 engines is ``-Elan``, 24 planes and 1 engine
-``-XS24``, fewer planes and 4 engines ``-XSM``, fewer planes and 1 engine
-``-XS``, and ``" with Z-buffer"`` follows when the Z flag is set and the count is
-not 4; the image holds no XZ string (*software expectation*). The Entry's probe
-stores land in the Express window at offsets the engine does not decode, and
-are logged as undecoded writes.
+Z-buffer`` for ``xs24`` and ``GR2-XS with Z-buffer`` for ``xs`` (what the model
+prints with PROM 4.0.5D; the names come from the PROM's naming function at
+``0xbfc0f764``, described below, a *software expectation*). It cannot tell an
+XZ from an Elan: its engine probe stores the five-word pattern of
+:ref:`sgi-gr2-probe` in geometry-engine slot 1 only and records 4 engines if
+all five words read back, else 1, and slot 1 answers on an XZ as well as on an
+Elan (*software expectation*, :src:`ip20-prom-4.0.5` addresses ``0xbfc0eb90``
+to ``0xbfc0ec9c``). The naming function starts at ``0xbfc0f764``, with its
+plane, engine and Z tests at ``0xbfc0f838`` to ``0xbfc0f8d8``: 24 planes and 4
+engines is ``-Elan``, 24 planes and 1 engine ``-XS24``, fewer planes and 4
+engines ``-XSM``, fewer planes and 1 engine ``-XS``, and ``" with Z-buffer"``
+follows when the Z flag is set and the count is not 4; the image holds no XZ
+string (*software expectation*). The PROM then probes the two Entry heads in the
+Express window too, which the model answers as no board
+(:ref:`sgi-gr2-registers`).
 
 PROM 4.0.5G Rev B runs its graphics diagnostic, draws its menu and
 Command Monitor on the Express screen and names the board in ``hinv``
