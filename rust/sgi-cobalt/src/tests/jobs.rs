@@ -213,3 +213,56 @@ fn a_queued_job_samples_the_texture_it_was_queued_with() {
         "a store made before the job is queued must show"
     );
 }
+
+/// Guest memory that notes the pixels at each owner clear.
+struct AtRelease<'a> {
+    ram: &'a mut Ram,
+    seen: Vec<[u8; 2]>,
+}
+
+impl Memory for AtRelease<'_> {
+    fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+        self.ram.read(addr, buf)
+    }
+    fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+        self.ram.write(addr, data)
+    }
+    fn and32(&mut self, addr: u64, mask: [u8; 4]) -> bool {
+        let at = |x, y| self.ram.bytes[Rig::screen_at(x, y)];
+        self.seen.push([at(1, 1), at(5, 5)]);
+        self.ram.and32(addr, mask)
+    }
+    fn log(&mut self, kind: LogKind, msg: &str) {
+        self.ram.log(kind, msg)
+    }
+    fn tile_ram(&mut self) -> Option<Arc<dyn crate::mem::TileRam>> {
+        self.ram.tile_ram()
+    }
+}
+
+/// A plain node is handed back once the engine has copied it, with its draw still queued; a
+/// finish node only once every job before it has been drawn.
+#[test]
+fn a_finish_node_clears_after_the_jobs_before_it_and_a_plain_one_does_not_wait() {
+    for workers in [0, 2] {
+        let mut r = rig4();
+        r.draw_on_pool(workers);
+        let a = r.node(&fill(1, 1, 1), 0);
+        r.node(&fill(2, 5, 5), LINK_INTERRUPT);
+        let mut spy = AtRelease {
+            ram: &mut r.ram,
+            seen: Vec::new(),
+        };
+        r.e.write(&mut spy, EXEC, a << 12 | EXEC_START);
+        assert_eq!(spy.seen.len(), 2, "{workers} workers");
+        assert_eq!(
+            spy.seen[1],
+            [1, 2],
+            "{workers} workers: the finish node's clear"
+        );
+        if workers == 0 {
+            // With no thread nothing runs before the walk drains: the plain node's clear is early.
+            assert_eq!(spy.seen[0], [0, 0], "the plain node waited for its draw");
+        }
+    }
+}
