@@ -1427,6 +1427,23 @@ long walk costs host CPU time and does not idle; the lock is not yielded
 between reads. With a trace file the pool accesses wait for the thread, so the
 trace keeps the order of the guest's accesses.
 
+The shell serves a CPU access to the pool window itself. It asks the engine
+where the pool byte lives, then reads or writes that guest memory through the
+machine's DMA address space, as a device's DMA would; a store marks its page
+dirty and drops translated code over it. An access the pool's table does not
+back, any access with a trace file, and any while the engine is quiesced for a
+save, a load or a reset, or has faulted, goes to the engine and is answered as
+the section on buffers says. Under TCG a CPU store to the pool window is
+posted: it completes in place and does not end the translation block, because
+it changes no memory map, reads no CPU state and raises no interrupt. Loads
+are not posted, so a driver's poll of an owner bit still ends its block. The
+flush view, whose store can start a walk, and the front, overlay and overlay
+back windows are not posted, and with instruction counting every access ends
+its block. The CPU
+therefore sees its own stores to the pool at once and in program order, as for
+RAM (*approximation*: the model treats the window as a view of the pool's
+memory, as above, and whether the hardware posts such a store is *unknown*).
+
 Every other access to the engine waits for the thread to finish what is queued
 and runs on the caller's thread, so a register read or a framebuffer window
 access sees the effect of every write before it. A guest that reads a status
@@ -1458,8 +1475,9 @@ Pool window as RAM
 ==================
 
 By default every CPU access to the pool window is a bus access that the device
-serves, so a driver's stores to a node, its polls of the node's owner bit and
-its doorbell each cost a VM exit under KVM. ``-global
+serves (from guest memory directly, as above), so a driver's stores to a node,
+its polls of the node's owner bit and its doorbell each cost a VM exit under
+KVM. ``-global
 sgi-cobalt-engine.x-ram-window=on`` (default off) maps the window's tiles as RAM
 that aliases the guest memory the pool's translation names. The map follows
 every change of the pool's descriptor and table, and a tile the table does not
@@ -1467,8 +1485,8 @@ back stays a bus access. The node view is then plain memory: the CPU's stores
 and polls reach the node without the device (*approximation*: the order of a
 store against the engine's read is the host's, as above). The flush view at
 ``0xc0000000`` stays a device region, because the driver rings through it. The
-property does not apply to the four buffer windows, whose accesses stay as
-described above.
+property does not apply to the front, overlay and overlay back windows, whose
+accesses stay as described above.
 
 That the drivers write a node's body through the node view, poll its owner bit
 there, and set the owner bit with a 4-byte store of the link word through the
@@ -2258,6 +2276,11 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - *unknown*; the model's choice is an *approximation*
      - A driver that places one in a device's registers, or a bus capture of an
        engine read of such an address
+   * - Whether the CPU's stores to the pool window are posted on the hardware,
+       and whether a store reaches the pool before the next load of it
+     - *unknown*; the model's choice is an *approximation*
+     - A bus capture of the pool window under a driver that stores a node and
+       polls its owner bit
    * - Whether the CPU rewrites a texture's or a host buffer's pages while a
        draw naming them is queued, with ``x-ram-window`` on
      - *inferred* not (the ICD's completion points)
