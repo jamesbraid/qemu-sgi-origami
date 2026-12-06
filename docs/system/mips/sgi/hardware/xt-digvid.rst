@@ -1599,7 +1599,7 @@ Three facts the model does have:
   nor the image size tells the model which one the guest chose. The model
   takes it from ``x-packing=444_8``, an *approximation* (the loaded image is
   *unknown* to it). The shipped playback program asks for this packing by
-  default (*observed*, below); which packing Flame asks for is under
+  default (*software expectation*, below); which packing Flame asks for is under
   ``444_10``.
 - The 10-bit RGB packing, ``444_10``. The owner's guide lists
   ``DM_PACKING_10_10_10_2`` with 4:2:2:4 and 4:4:4:4 sampling and none with
@@ -1629,8 +1629,9 @@ Three facts the model does have:
 - The placement of a frame in a slot is *unknown*: the line order, the
   second start address's role and the interleave are in the FPGA images.
 
-One guest run bears on it (*observed*, Octane2 on IRIX 6.5.23m with the 1.1.3
-package, :src:`dm2-library-1.1.3` as the program that picks the format).
+One model run bears on it (*software expectation*, Octane2 on IRIX 6.5.23m with
+the 1.1.3 package, :src:`dm2-library-1.1.3` as the program that picks the
+format).
 The shipped playback program ``dv_memtovid`` asks for RGB, 4:4:4, 8-bit
 memory by default, and the library sizes its buffer at 720 by 487 by 3
 bytes, 1,051,920. Given ``ML_SAMPLING_422`` with a CbYCr colour space
