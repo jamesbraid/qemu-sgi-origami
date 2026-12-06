@@ -65,6 +65,12 @@ impl Memory for Dyn<'_> {
     fn tile_ram(&mut self) -> Option<Arc<dyn crate::mem::TileRam>> {
         self.0.tile_ram()
     }
+    fn note_written(&mut self, addr: u64, len: usize) {
+        self.0.note_written(addr, len)
+    }
+    fn begin_pass(&mut self) {
+        self.0.begin_pass()
+    }
     fn flush(&mut self) {
         self.0.flush()
     }

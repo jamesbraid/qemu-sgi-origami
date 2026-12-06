@@ -23,6 +23,8 @@ pub(super) struct TestRam {
     pub(super) delay_ms: AtomicU64,
     /// While set, a worker's first use of a span waits: no job retires.
     pub(super) gate: AtomicBool,
+    /// The most bytes one `map` lends.
+    pub(super) cap: std::sync::atomic::AtomicUsize,
 }
 
 impl TestRam {
@@ -34,6 +36,7 @@ impl TestRam {
             panic_on_map: AtomicBool::new(false),
             delay_ms: AtomicU64::new(0),
             gate: AtomicBool::new(false),
+            cap: std::sync::atomic::AtomicUsize::new(usize::MAX),
         }
     }
 }
@@ -53,7 +56,7 @@ impl TileRam for TestRam {
         }
         let at = usize::try_from(addr).ok().filter(|&a| a < self.len)?;
         // SAFETY: inside the rig's bytes, which outlive the pool.
-        Some(unsafe { Span::new((self.ptr + at) as *mut u8, len.min(self.len - at), 0) })
+        Some(unsafe { Span::new((self.ptr + at) as *mut u8, len.min(self.len - at).min(self.cap.load(Ordering::Relaxed)), 0) })
     }
 
     fn dirty(&self, _: &Span, off: usize, len: usize) {
@@ -71,6 +74,20 @@ fn a_game_frame_on_the_pool_matches_the_one_thread_engine() {
     for workers in [0, 1, 2, 4, 8] {
         assert_eq!(
             frame_digests_on(true, 300, workers),
+            want,
+            "{workers} workers"
+        );
+    }
+}
+
+/// A host that lends a page at a time gives the one-thread engine's pixels too: every span is
+/// found again by the page it covers.
+#[test]
+fn a_host_that_lends_a_page_at_a_time_draws_the_same_frame() {
+    let want = frame_digests_on(true, 300, 0);
+    for workers in [1, 3] {
+        assert_eq!(
+            super::bench::frame_digests_lent(true, 300, workers, 4096),
             want,
             "{workers} workers"
         );

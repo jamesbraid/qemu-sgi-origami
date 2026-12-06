@@ -294,10 +294,16 @@ pub(super) fn frame_digests(cached: bool, n: usize) -> Vec<u64> {
 
 /// `frame_digests` drawn by `workers` tile threads, none for the one-thread engine.
 pub(super) fn frame_digests_on(cached: bool, n: usize, workers: usize) -> Vec<u64> {
+    frame_digests_lent(cached, n, workers, usize::MAX)
+}
+
+/// `frame_digests_on` with a host that lends at most `cap` bytes at a time.
+pub(super) fn frame_digests_lent(cached: bool, n: usize, workers: usize, cap: usize) -> Vec<u64> {
     let (mut rig, tris) = setup_scene(n);
     rig.e.texcache.off = !cached;
     if workers > 0 {
         rig.draw_on_pool(workers);
+        rig.ram.tile.as_ref().unwrap().cap.store(cap, std::sync::atomic::Ordering::Relaxed);
     }
     configs()
         .iter()

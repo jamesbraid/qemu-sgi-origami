@@ -266,3 +266,37 @@ fn a_finish_node_clears_after_the_jobs_before_it_and_a_plain_one_does_not_wait()
         }
     }
 }
+
+/// Textured, blended, depth-free draws and fills through the processor take no lock on the data
+/// path, at any number of workers, whatever the pool and the texture cache do.
+#[test]
+fn a_pass_of_jobs_through_the_processor_takes_no_lock() {
+    for workers in [0, 2, 4] {
+        let mut r = rig4();
+        r.draw_on_pool(workers);
+        let first = r.next_node * 128;
+        for i in 0..60usize {
+            let (x, y) = ((i % 10) as f32 * 20.0, (i / 10) as f32 * 20.0);
+            let mut t = tri([0.0; 3], 0.0, [1.0; 3]);
+            t.iter_mut().for_each(|v| {
+                v[0] += x;
+                v[1] += y;
+            });
+            let tex = tex_words(0, 0, 0, 2, 0, 0);
+            let c = [i as f32 / 60.0, 0.5, 0.5, 1.0];
+            r.node(&packet(FMT32, mode::TEXTURE, tex, REPLACE, false, c, t), 0);
+        }
+        r.node(&[0, 0], LINK_SYNC | LINK_INTERRUPT);
+        let p = super::pipe::PipeRig::from(r);
+        p.start(first);
+        p.settle();
+        let (locks, jobs, log) = p
+            .p
+            .front
+            .call(|e, _| (e.data_locks(), e.tile_stats()[0], e.tile_stats()[3]))
+            .unwrap();
+        assert!(jobs >= 60 && log == 0, "{workers} workers: {jobs} jobs");
+        assert_eq!(locks, 0, "{workers} workers");
+        assert!(p.logs().is_empty(), "{:?}", p.logs());
+    }
+}
