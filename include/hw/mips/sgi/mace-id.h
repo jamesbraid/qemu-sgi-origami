@@ -38,10 +38,12 @@ enum {
 /* Rust writes return the flash IRQ level, or one of the negative results. */
 
 void *sgi_mace_id_new(void *bus, bool part, bool misc_word_pio,
-                      bool password_clear_input);
+                      bool tolerant, bool password_clear_input);
 void sgi_mace_id_free(void *core);
 void sgi_mace_id_set_input(void *core, bool level);
 bool sgi_mace_id_reset(void *core);
+/* The line level the guest drives: true once it has released the line. */
+bool sgi_mace_id_released(void *core);
 int sgi_mace_id_read(void *core, int64_t now, uint64_t offset, uint32_t size,
                      uint64_t *value);
 int sgi_mace_id_write(void *core, int64_t now, uint64_t offset, uint32_t size,
