@@ -699,6 +699,14 @@ below is the model's own reference arithmetic, written at the top of
 ``rust/sgi-cobalt/src/draw3d.rs``; no document or measurement gives the
 hardware's, so each item is an *approximation* unless it says otherwise.
 
+Implementation note: where the state allows it, the CPU rasteriser draws a
+triangle a row at a time through borrowed buffer rows, and a 2D copy or pixel
+transfer line a run at a time, instead of a pixel at a time. The stored words,
+the engine state, the log and the dirty pages are those of the pixel-at-a-time
+reference: ``src/tests/fast.rs`` and ``src/tests/xfer.rs`` draw random scenes
+both ways and compare every byte, and the replay digests of the recorded
+streams are the same.
+
 What the readings fix (*software expectation*, from the cobalt pages above):
 
 - Draw flags ``00`` send window coordinates, ``10`` clip coordinates for the
@@ -1794,10 +1802,11 @@ kept below it, then finishes by shift and subtract on what is left. The float
 picks how many rounds run and the integer remainder alone decides the result;
 the pixel-transfer kernel (``shaders/xfer.wgsl``) calls the same division, so
 transfers use it too. That the estimate cannot change a result is a property of
-our own kernel (*observed*: an independent run of about eight million divisions
-against i128, each with a dozen estimates from nothing to far too large, on
-llvmpipe and an RTX 4090). There is no reciprocal to prove equal to a correctly
-rounded division: both sides divide integers exactly. The cargo tests compare
+our own kernel, tested and not proved: a differential test outside the crate
+ran about eight million divisions against i128, each with four to twelve
+estimates from nothing to far too large, on llvmpipe and an RTX 4090. There is
+no reciprocal to prove equal to a correctly rounded division: both sides
+divide integers exactly. The cargo tests compare
 the kernel's division, product, logarithm and perspective position with i128 on
 random inputs of every bit length and on the edge cases, and the division with
 an estimate of nothing, one that overshoots and one that undershoots (run on
@@ -2114,6 +2123,14 @@ Each item is an *approximation* or *unknown*, with what would settle it.
    * - Whether work runs between guest accesses, and how long it takes
      - *approximation*
      - A measurement on a real machine
+   * - How fast the model draws against the hardware. A Quake II timed demo
+       on the model ran below 30 frames a second in every configuration measured
+       (``x-gpu`` ``off`` with up to four render threads under TCG and under
+       KVM, and ``gpu`` under TCG, all with ``x-ram-window`` on); what rate
+       the hardware reaches is *unknown*
+     - *unknown*
+     - A frame rate of the same demo from a real 320 or 540 under SGI's
+       driver
    * - How often a waiting engine looks at its node, whether it has a limit,
        what the 2 in the start word's low byte counts and what bit 6 of the
        idle word ``0xfffff040`` is, which cause bit a doorbell stop raises,
@@ -2359,71 +2376,45 @@ Each item is an *approximation* or *unknown*, with what would settle it.
 Tests
 =====
 
-The crate's own tests (``rust/sgi-cobalt``) cover the arithmetic: every logic
-operation at three depths, rectangle coverage, clear masks, colour keys,
-pattern alignment, stipple spans (the phase at every position modulo 8,
-opaque and transparent, logic operation, clips, odd counts), overlapping
-copies, tile addressing and the queue. They also run the shared engine
-interface's conformance clauses and replay a recorded run through the
-interface and through the bare engine, which must store the same words. With
-``COBALT_REPLAY_TRACE`` naming a trace of a guest run, that test replays it
-the same way. With the ``gpu`` feature, tests run
-packet streams over the same guest RAM on the CPU path and the GPU path and
-compare every byte: shaded and flat triangles, both depth formats with every
-comparison, a cube, culled, clipped and unbacked triangles, scissor, window
-clip and origin, 16-bit colour, depth only, the CPU reference in order with
-GPU triangles (stipple spans among them), a small pool, a full batch, a table
-entry rewritten between triangles, a texture rebound between triangles that
-stays in one batch, a ring of nodes, the pool kept current by
-the engine's own stores alone, polygon offset, and 200 random streams. Each of
-five changes to a kernel's text (edge rule, depth table, depth shift, colour
-packing, a rounding term) must fail the comparison. The fragment stages are
-tested in three ways.
-The arithmetic runs on the adapter over whole input ranges against the CPU's:
-the blend scale for every byte and factor, fog for every value, colour and fog
-colour byte (2^24 cases), the colour sum for every pair of bytes, blend for
-every source and destination byte under forty factor and equation words and
-for every code to 15 on random colours, every logic operation, every stencil
-operation under eight write masks, and the 16-bit pixel layouts. Every pinning
-scene and 200 ``random_scene_full`` scenes are drawn through the engine both
-ways and must leave the same words and notes, the pinning scene of each stage
-drawing on the kernel. And one change to a constant or an operand in each
-stage's kernel text (colour sum, fog and its interpolation, alpha test
-reference and mask, blend rounding and factors, the 16-bit blend, logic
-operation, colour mask, stencil operation, write mask, read mask and function,
-the offset's add and its two clamps) must make a scene differ. A batch that
-fails (a refused submission, a timed-out wait) and a device lost before a
-command each stop the engine with the CPU drawing nothing, its nodes still
-owned, and the fault kept across a reset, while a primitive the kernels
-decline, and a compose into a destination too small, are no fault. They need
-an adapter and skip without one (``COBALT_REQUIRE_GPU=1`` makes that a
-failure). The 3D path has pinning tests for coverage and the edge rule,
-snapping, shading, the viewport and matrix paths, depth in both formats and
-every comparison function, culling, rejects, the scissor and window clip,
-points and lines, and for lighting (the lit cube face of SGI's driver,
-two-sided and separate specular), fog, the colour sum, the alpha test, blend,
-logic operation, colour mask and stencil, each pinned by exact pixel values
-from an independent restatement of the arithmetic. Texturing has pinning tests
-for the wrap modes and filters, every environment function on every base
-format, packed and host-order texels, perspective correction, the descriptor
-chain with the shared small-level rows, and the level of detail for each
-mipmap filter. Pixel transfers have pinning tests for the byte order of host
-types, the matrix rounding and clamp, 16-bit and 32-bit conversion, depth
-words read and written raw, the three-pass RGB draw, the coverage of a copy by
-two triangles and its source rounding. The occlusion verdict has pinning tests
-for the bit's place and the single store, a passing fragment of each primitive,
-fragments the alpha test, the scissor, culling, the stencil test or the depth
-test reject, one drawn with the count off or the depth test off, a pixel
-transfer, the latch across a Stop and an update, a depth word that restarts it,
-and the snapshot; on the GPU back end, a scene whose counted triangle sits
-between two the batch draws, and whose held sync node is followed by a node
-that restarts the measurement, must leave the CPU's words. The qtest
-``sgi-cobalt-engine-test`` drives the device with packets in guest memory and
-checks the buffer, the interrupt line, the timed look of a waiting engine,
-reset and migration, and draws one shaded triangle, one lit translucent
-triangle and the catalogue's textured quad through the doorbell: a 64 by 64
-host image uploaded as 64 textured lines, then a fan sampling it. With
-``x-gpu=gpu`` it makes the next batch fail three ways and checks that the
+The crate's own tests pin the CPU engine file by file. ``src/tests.rs`` covers
+2D fills, clips, host images and the packet queue. ``src/tests/`` covers
+triangles (``raster.rs``), polygon-stipple spans (``stipple_spans.rs``), the
+3D packets, depth, culling and clipping, points and lines (``threed.rs``,
+``depth.rs``, ``clip.rs``, ``lines.rs``), lighting, fog, the colour sum, the
+alpha test (``light.rs``, ``fragment.rs``), texturing (``texture.rs``,
+``texcache.rs``), pixel transfers (``xfer.rs``), the occlusion verdict
+(``occlusion.rs``) and the tile pool (``tiles.rs``). Where a file says so,
+its expected words come from an independent restatement of the arithmetic.
+``fast.rs``, ``span.rs`` and ``pooldiff.rs`` run random scenes through the
+faster paths and the reference and compare every byte. The crate also runs the shared engine interface's conformance clauses and replays a
+recorded run through the interface and through the bare engine, which must
+store the same words. With ``COBALT_REPLAY_TRACE`` naming a trace of a guest
+run, that test replays it the same way. A trace holds no texture contents, so
+every texel a replay samples reads as zero; ``COBALT_REPLAY_NOISE=LO-HI,...``
+(hex byte addresses) makes memory nobody wrote in those ranges read as fixed
+pseudo-random bytes and leaves the ranges out of the digest, so the texels take
+part in the comparison. The ignored test ``replay_on_the_gpu`` replays a
+recorded trace on the GPU back end behind the render queue, prints its counters
+and phase times, and with its ``EXPECT`` variable set requires the digest the
+CPU engine leaves.
+
+With the ``gpu`` feature, ``src/gpu/tests.rs``, ``frag_tests.rs``,
+``tex_tests.rs``, ``xfer_tests.rs`` and ``scanout_tests.rs`` run packet streams
+over the same guest RAM on the CPU path and the GPU path and compare every
+byte, and compare the kernels' arithmetic with the CPU's over whole input
+ranges. A change to a kernel's text must fail the comparison. They also cover
+the fault: a batch that fails (a refused submission, a timed-out wait) and a
+device lost before a command each stop the engine with the CPU drawing
+nothing, its nodes still owned, and the fault kept across a reset, while a
+primitive the kernels decline, and a compose into a destination too small, are
+no fault. They need an adapter and skip without one (``COBALT_REQUIRE_GPU=1``
+makes that a failure).
+
+The qtest ``sgi-cobalt-engine-test`` drives the device with packets in guest
+memory and checks the buffer, the interrupt line, the timed look of a waiting
+engine, reset and migration, and draws one shaded triangle, one lit
+translucent triangle and the catalogue's textured quad through the doorbell.
+With ``x-gpu=gpu`` it makes the next batch fail three ways and checks that the
 machine stops in ``internal-error`` with one error line naming the adapter,
 that nothing later draws, and that a reset and ``cont`` stop it again at the
 first access. With ``x-ram-window`` on, it checks the queue's rules through
