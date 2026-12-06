@@ -241,6 +241,22 @@ fn a_finish_node_clears_after_the_draws_before_it_and_raises_the_line() {
     assert_eq!(r.reg(EXEC) >> 12, c);
 }
 
+/// The guest clears a bit and starts the next finish before the processor looks: both are one step.
+#[test]
+fn a_completion_in_the_step_that_applies_a_clear_still_raises_its_bit() {
+    let mut r = PipeRig::new();
+    let a = r.node(&fill(1, 1, 1), LINK_INTERRUPT);
+    let b = r.node(&fill(2, 5, 5), LINK_INTERRUPT);
+    r.start(a);
+    assert_eq!(r.reg(CAUSE), CAUSE_PACKET);
+    r.hold(true);
+    r.write(CAUSE, !CAUSE_PACKET);
+    r.start(b);
+    r.hold(false);
+    assert_eq!(r.reg(CAUSE), CAUSE_PACKET);
+    assert!(r.p.front.irq_level());
+}
+
 #[test]
 fn a_sync_node_does_not_stop() {
     let mut r = PipeRig::new();
