@@ -21,6 +21,12 @@ const DIAG_ONE_MAX_NS: i64 = 24_000;
 const SLOT_NS: i64 = 60_000;
 const WRITE_ZERO_NS: i64 = 60_000;
 const SLOT_MAX_NS: i64 = 120_000;
+// The CPU-time clock counts translating cold code inside a pulse, so the
+// slot windows widen and a read slot's zero is held past the guest's late sample.
+const TOLERANT_PRESENCE_END_NS: i64 = 240_000;
+const TOLERANT_ONE_MAX_NS: i64 = 60_000;
+const TOLERANT_SLOT_MAX_NS: i64 = 480_000;
+const TOLERANT_SAMPLE_NS: i64 = 30_000;
 const MMIO_DECODE_ERROR: i32 = -1;
 const WRITE_NOOP: i32 = -2;
 
@@ -56,6 +62,7 @@ struct Core {
     bus: *mut c_void,
     part: bool,
     misc_word_pio: bool,
+    tolerant: bool,
     password_clear_input: bool,
     flash_write_enabled: bool,
     released: bool,
@@ -76,6 +83,14 @@ struct Core {
 }
 
 impl Core {
+    fn presence_end_ns(&self) -> i64 {
+        if self.tolerant {
+            TOLERANT_PRESENCE_END_NS
+        } else {
+            PRESENCE_END_NS
+        }
+    }
+
     fn clear_windows(&mut self) {
         self.presence_start_ns = 0;
         self.presence_end_ns = 0;
@@ -182,7 +197,7 @@ impl Core {
                 }
                 self.session = true;
                 self.presence_start_ns = now + PRESENCE_DELAY_NS;
-                self.presence_end_ns = now + PRESENCE_END_NS;
+                self.presence_end_ns = now + self.presence_end_ns();
                 trace::trace_mace_id_presence_schedule(
                     now,
                     self.presence_start_ns,
@@ -211,7 +226,7 @@ impl Core {
             if low_ns < RESET_MAX_NS && self.reset_ready {
                 self.session = true;
                 self.presence_start_ns = now + PRESENCE_DELAY_NS;
-                self.presence_end_ns = now + PRESENCE_END_NS;
+                self.presence_end_ns = now + self.presence_end_ns();
                 trace::trace_mace_id_presence_schedule(
                     now,
                     self.presence_start_ns,
@@ -223,14 +238,22 @@ impl Core {
         if !self.session || now < self.presence_end_ns {
             return;
         }
-        if (WRITE_ZERO_NS..SLOT_MAX_NS).contains(&low_ns) {
+        let (one_max, slot_max) = if self.tolerant {
+            (TOLERANT_ONE_MAX_NS, TOLERANT_SLOT_MAX_NS)
+        } else {
+            (DIAG_ONE_MAX_NS, SLOT_MAX_NS)
+        };
+        if (WRITE_ZERO_NS..slot_max).contains(&low_ns) {
             unsafe {
                 onewire_touch_bit(self.bus, false);
             }
-        } else if (1_000..DIAG_ONE_MAX_NS).contains(&low_ns) {
+        } else if (1_000..one_max).contains(&low_ns) {
             self.slot_pull = !unsafe { onewire_touch_bit(self.bus, true) };
             self.sample_start_ns = now;
             self.sample_end_ns = self.low_start_ns + SLOT_NS;
+            if self.tolerant {
+                self.sample_end_ns = self.sample_end_ns.max(now + TOLERANT_SAMPLE_NS);
+            }
         } else {
             log_mask_ln!(Log::Unimp, "sgi-mace-id: unsupported low pulse {low_ns} ns");
         }
@@ -244,12 +267,14 @@ pub unsafe extern "C" fn sgi_mace_id_new(
     bus: *mut c_void,
     part: bool,
     misc_word_pio: bool,
+    tolerant: bool,
     password_clear_input: bool,
 ) -> *mut c_void {
     Box::into_raw(Box::new(Core {
         bus,
         part,
         misc_word_pio,
+        tolerant,
         password_clear_input,
         flash_write_enabled: false,
         released: false,
@@ -297,6 +322,13 @@ pub unsafe extern "C" fn sgi_mace_id_reset(core: *mut c_void) -> bool {
     let state = unsafe { &mut *core.cast::<Core>() };
     state.reset();
     state.flash_write_enabled
+}
+
+#[no_mangle]
+/// # Safety
+/// `core` must be live and exclusively accessed while QEMU holds the BQL.
+pub unsafe extern "C" fn sgi_mace_id_released(core: *const c_void) -> bool {
+    unsafe { (*core.cast::<Core>()).released }
 }
 
 #[no_mangle]

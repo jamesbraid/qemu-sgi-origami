@@ -283,6 +283,12 @@ Model limits
 - Only single-byte writes are accepted, as on the MACE interface.
 - A program cycle always takes 10 ms and a load gap always expires at
   150 µs. The part's timing varies with temperature and voltage.
+- The 150 µs load gap runs on the virtual clock, so a host stall under
+  ``--icount off`` can stretch or cut it short, an *approximation* with the
+  same exposure as the MACE identity line. Giving it the vCPU CPU-time clock
+  needs a clock property on the ROM device, lazy expiry through
+  ``at29_advance``, and its own stall hold. It is not done: whether a guest
+  hits it is *unknown*.
 - The ROM image's size, offset and padding are test selections. They do not
   describe the contents of a real O2's flash or its layout.
 - Which flash part the boards carry is unknown beyond the vendor and

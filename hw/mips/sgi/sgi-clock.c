@@ -38,10 +38,18 @@ bool sgi_clock_parse(const char *name, SGIClockSource *source, Error **errp)
     return true;
 }
 
-/* The vCPU CPU time of the last sample, and the count since the first. */
+/* Last raw vCPU CPU time sampled, the compressed count, the hold's end. */
 static int64_t last_raw_ns = -1;
 static int64_t total_ns;
+static int64_t hold_until_ns;
 static int64_t test_cpu_ns = -1;
+
+void sgi_clock_hold_stalls(void)
+{
+    if (last_raw_ns >= 0) {
+        hold_until_ns = last_raw_ns + SGI_CLOCK_HOLD_NS;
+    }
+}
 
 void sgi_clock_set_test_cpu_ns(int64_t ns)
 {
@@ -86,6 +94,10 @@ static int64_t sgi_clock_cpu_time_ns(void)
     delta_ns = last_raw_ns >= 0 ? raw_ns - last_raw_ns : 0;
     if (delta_ns < 0) {
         delta_ns = 0;
+    }
+    /* During a pulse a long run between samples is host work. */
+    if (raw_ns < hold_until_ns && delta_ns > SGI_CLOCK_GAP_NS) {
+        delta_ns = SGI_CLOCK_GAP_NS;
     }
     total_ns += delta_ns;
     last_raw_ns = raw_ns;

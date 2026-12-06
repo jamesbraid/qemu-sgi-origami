@@ -9,6 +9,7 @@
 #include "hw/core/resettable.h"
 #include "hw/core/irq.h"
 #include "hw/mips/sgi/mace-id.h"
+#include "hw/mips/sgi/sgi-clock.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
@@ -30,6 +31,8 @@ struct SGIMACEIDState {
     bool password_clear_input;
     bool no_responder;
     bool misc_word_pio;
+    char *clock_name;
+    SGIClockSource clock;
     void *rust_state;
 };
 
@@ -54,7 +57,7 @@ static MemTxResult mace_id_read(void *opaque, hwaddr offset, uint64_t *value,
 {
     SGIMACEIDState *s = opaque;
     int result = sgi_mace_id_read(s->rust_state,
-                                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                                  sgi_clock_get_ns(s->clock),
                                   offset, size, value);
     return result ? MEMTX_DECODE_ERROR : MEMTX_OK;
 }
@@ -63,9 +66,16 @@ static MemTxResult mace_id_write(void *opaque, hwaddr offset, uint64_t value,
                                  unsigned size, MemTxAttrs attrs)
 {
     SGIMACEIDState *s = opaque;
+    bool released = sgi_mace_id_released(s->rust_state);
     int result = sgi_mace_id_write(s->rust_state,
-                                   qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                                   sgi_clock_get_ns(s->clock),
                                    offset, size, value);
+
+    /* Only a line edge starts a pulse; LED and flash-enable writes do not. */
+    if (s->clock == SGI_CLOCK_CPU_TIME &&
+        released != sgi_mace_id_released(s->rust_state)) {
+        sgi_clock_hold_stalls();
+    }
     if (result == SGI_MACE_ID_WRITE_NOOP) {
         return MEMTX_OK;
     }
@@ -188,11 +198,15 @@ static bool mace_id_create_responder(SGIMACEIDState *s, Error **errp)
 static void mace_id_realize(DeviceState *dev, Error **errp)
 {
     SGIMACEIDState *s = SGI_MACE_ID(dev);
+    if (!sgi_clock_parse(s->clock_name, &s->clock, errp)) {
+        return;
+    }
     if (!mace_id_create_responder(s, errp)) {
         return;
     }
     s->rust_state = sgi_mace_id_new(s->bus, s->part != NULL,
                                     s->misc_word_pio,
+                                    s->clock == SGI_CLOCK_CPU_TIME,
                                     s->password_clear_input);
 }
 
@@ -226,7 +240,7 @@ static int mace_id_pre_save(void *opaque)
 {
     SGIMACEIDState *s = opaque;
 
-    sgi_mace_id_export(s->rust_state, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+    sgi_mace_id_export(s->rust_state, sgi_clock_get_ns(s->clock),
                        &s->mig);
     return 0;
 }
@@ -235,7 +249,7 @@ static int mace_id_post_load(void *opaque, int version_id)
 {
     SGIMACEIDState *s = opaque;
     int level = sgi_mace_id_import(s->rust_state,
-                                   qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+                                   sgi_clock_get_ns(s->clock),
                                    &s->mig);
 
     if (level < 0) {
@@ -283,6 +297,7 @@ static const Property mace_id_properties[] = {
     DEFINE_PROP_STRING("eprom-file", SGIMACEIDState, eprom_file),
     DEFINE_PROP_STRING("eprom-hex", SGIMACEIDState, eprom_hex),
     DEFINE_PROP_STRING("status", SGIMACEIDState, status_hex),
+    DEFINE_PROP_STRING("x-timer-clock", SGIMACEIDState, clock_name),
 };
 
 static void mace_id_class_init(ObjectClass *oc, const void *data)

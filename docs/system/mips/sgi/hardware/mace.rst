@@ -1234,6 +1234,27 @@ the model widens it. The model holds the line low from release to the end of a
 low of at least 480 µs, of any length, also starts a session. This is a model
 choice. The option makes the machine refuse migration and snapshots.
 
+.. _sgi-mace-identity-clock:
+
+With ``x-timer-clock=cpu-time`` (the O2 machine setting ``timer-cpu-time=on``)
+the line is timed in the CPU time of the first vCPU thread, the clock the CRIME
+timer follows. The windows widen: a one is a low of 1 µs to under 60 µs, a
+zero a low of 60 µs to under 480 µs, presence lasts until 240 µs and a read
+zero is held for at least 30 µs after release, each an *approximation*. For
+2 ms of vCPU CPU time after each change of the line (a write that sets or
+clears the release bit; LED and flash-enable writes do not count), a run of
+more than 20 µs between two clock samples counts as 20 µs, an *approximation*.
+The model needs this because the thread's CPU time includes host work that is
+not the guest's, which the stock windows cannot absorb. A guest that waits
+over 20 µs inside a pulse without reading the clock, for example a delay timed
+on CP0 Count, sees the pulse shortened, so a true zero of 60 µs or more can
+read as a one. A slot-timing capture of the DS2502 line on a real O2 would
+settle the widths the PROM and the kernel drive and whether they time them on
+the CRIME timer. The qtests ``cpu-time-ignores-stalls`` (a ROM read with 3 ms
+stalls in every wait, which fails on the virtual clock), ``cpu-time-slot-tolerance``,
+``cpu-time-window-edges`` (59.999 and 60 µs, 479.999 and 480 µs), ``cpu-time-gap-edges``,
+``cpu-time-hold-expires`` and ``cpu-time-led-write-keeps-hold`` discriminate it.
+
 With ``misc-word-pio=on`` (and the identity diagnostic on) the miscellaneous
 control register also answers 32-bit accesses: the word at ``0x310008`` is
 the high half, always zero, and the word at ``0x31000c`` is the register.

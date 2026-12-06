@@ -1074,7 +1074,8 @@ following virtual time. Nothing in the model waits on the timer while the CPU
 idles, and how often a guest does is *unknown*. A capture of the timer against
 CP0 Count over an idle period on a real O2 would settle whether the two drift
 apart. The host must be able to read another thread's CPU time (Linux and the
-BSDs, not Windows or macOS); elsewhere the value is refused. The qtest
+BSDs, not Windows or macOS); elsewhere the value is refused. The MACE identity line shares the
+clock, see :ref:`the identity line's clock <sgi-mace-identity-clock>`. The qtest
 ``timer-cpu-time-clock`` covers it: the test fixture sets the CPU time, a
 one-second virtual-clock step leaves the count alone and a millisecond of CPU
 time adds 66,666 ticks.

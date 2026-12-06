@@ -17,7 +17,12 @@ bool sgi_clock_parse(const char *name, SGIClockSource *source, Error **errp);
 bool sgi_clock_cpu_time_available(void);
 /* The first vCPU thread's CPU time, read from any thread with the BQL held. */
 int64_t sgi_clock_get_ns(SGIClockSource source);
+/* For SGI_CLOCK_HOLD_NS of vCPU time, a longer run counts as the gap. */
+void sgi_clock_hold_stalls(void);
 /* Test fixtures only: set the vCPU CPU time, or -1 for the real clock. */
 void sgi_clock_set_test_cpu_ns(int64_t ns);
+
+#define SGI_CLOCK_GAP_NS 20000
+#define SGI_CLOCK_HOLD_NS 2000000
 
 #endif
