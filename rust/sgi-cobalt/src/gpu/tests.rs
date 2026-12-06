@@ -1308,7 +1308,14 @@ fn frame_time() {
     }
 }
 
-/// One workgroup of dependent integer work, about 0.1 ms at boost clocks.
+/// Microseconds the replay sleeps before each sync point (`PACE_US`), so the card idles between
+/// them as it does in the guest, which is slower than the replay.
+pub(super) fn pace() -> Option<u64> {
+    static PACE: OnceLock<Option<u64>> = OnceLock::new();
+    *PACE.get_or_init(|| std::env::var("PACE_US").ok().and_then(|v| v.parse().ok()))
+}
+
+/// One workgroup of dependent integer work, about 22 ns an iteration at boost clocks.
 const SPIN: &str = "
 @group(0) @binding(0) var<storage, read_write> o: array<u32>;
 @compute @workgroup_size(32)
@@ -1432,10 +1439,11 @@ fn replay_on_the_gpu() {
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let warm = std::env::var_os("WARM").map(|_| keep_warm(Arc::clone(&stop)));
     let patch = kernel_patch(std::env::var("PATCH").ok().as_deref()).unwrap();
-    let gpu = match &patch {
+    let mut gpu = match &patch {
         Some((from, to)) => Gpu3d::with_kernel(&a, POOL_PAGES, Some((from, to))).unwrap(),
         None => new_gpu(&a, POOL_PAGES),
     };
+    gpu.keep_warm(std::env::var_os("KEEPWARM").is_some());
     let t = std::time::Instant::now();
     // FIFO: the board path with the render FIFO, which settles where the guest's does.
     let (mem, report, g) = if std::env::var_os("FIFO").is_some() {
@@ -1723,4 +1731,91 @@ fn installing_a_gpu_takes_the_tile_pool_away() {
     f.with_render(|r| r.enable_tiles(2));
     e.install_gpu(new_gpu(&a, POOL_PAGES));
     assert!(!f.with_render(|r| r.tiles_on()));
+}
+
+/// The round trip of a submit that runs a kernel of `ITERS` iterations and copies 64 KB back: the
+/// floor a sync point pays, with `PACE_US` of idle between trips and `KEEPWARM`/`WARM` as the replay.
+#[test]
+#[ignore]
+fn sync_floor() {
+    let Some(a) = adapter() else { return };
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let warm = std::env::var_os("WARM").map(|_| keep_warm(Arc::clone(&stop)));
+    let mut g3 = new_gpu(&a, 64);
+    g3.keep_warm(std::env::var_os("KEEPWARM").is_some());
+    let pace = pace().unwrap_or(0);
+    let iters: u32 = std::env::var("ITERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let src = SPIN.replace("40000u", &format!("{iters}u"));
+    let module = a.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("floor"),
+        source: wgpu::ShaderSource::Wgsl(src.into()),
+    });
+    let pipeline = a
+        .device
+        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("floor"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+    let buf = a.buffer(
+        "floor",
+        1 << 16,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+    );
+    let group = a.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buf.as_entire_binding(),
+        }],
+    });
+    let staging = a.buffer(
+        "floor stage",
+        1 << 16,
+        wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+    );
+    let mut us = Vec::new();
+    for i in 0..400 {
+        std::thread::sleep(std::time::Duration::from_micros(pace));
+        g3.touch_warm();
+        let t = std::time::Instant::now();
+        let mut enc = a.encoder("floor");
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        enc.copy_buffer_to_buffer(&buf, 0, &staging, 0, 1 << 16);
+        let sub = a.submit(enc);
+        let (tx, rx) = std::sync::mpsc::channel();
+        staging.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        a.wait(Some(sub)).unwrap();
+        rx.recv().unwrap().unwrap();
+        staging.unmap();
+        if i >= 40 {
+            us.push(t.elapsed().as_secs_f64() * 1e6);
+        }
+    }
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    if let Some(w) = warm {
+        w.join().unwrap();
+    }
+    us.sort_by(|a, b| a.total_cmp(b));
+    let n = us.len();
+    eprintln!(
+        "floor iters {iters} pace {pace} us: p10 {:.0} p50 {:.0} p90 {:.0} us",
+        us[n / 10],
+        us[n / 2],
+        us[n * 9 / 10]
+    );
 }

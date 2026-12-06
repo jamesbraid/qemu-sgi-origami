@@ -21,6 +21,7 @@ mod tests;
 mod tex;
 #[cfg(test)]
 mod tex_tests;
+mod warm;
 mod xfer;
 #[cfg(test)]
 mod xfer_tests;
@@ -40,6 +41,7 @@ pub use phase::{Close, Phases};
 use pool::{PageSet, Pool, PFN_LIMIT};
 use raster::{prepare, BufCfg, Draw, Prepared, Reads, Rec, Slot, XFER};
 use tex::TexCfg;
+use warm::KeepWarm;
 
 /// Slots a batch can hold: distinct draw states between two closes.
 const MAX_SLOTS: u32 = 256;
@@ -131,6 +133,7 @@ pub struct Gpu3d {
     /// A failure to provoke in the next batch (`inject`).
     inject: Option<Inject>,
     scanout: Option<scanout::Kernel>,
+    warm: Option<KeepWarm>,
     /// A piece of the scan-out kernel's text to replace, for the test that a changed one is caught.
     scan_patch: Option<(String, String)>,
     pub stats: Stats,
@@ -193,10 +196,23 @@ impl Gpu3d {
             fault: None,
             inject: None,
             scanout: None,
+            warm: None,
             scan_patch: None,
             stats: Stats::default(),
             adapter: gpu.caps.adapter.clone(),
         })
+    }
+
+    /// Keep the card at boost clocks while batches run (`x-gpu-keepwarm`).
+    pub fn keep_warm(&mut self, on: bool) {
+        self.warm = on.then(|| KeepWarm::new(self.pool.gpu()));
+    }
+
+    #[cfg(test)]
+    fn touch_warm(&self) {
+        if let Some(w) = &self.warm {
+            w.touch();
+        }
     }
 
     pub fn adapter(&self) -> &str {
@@ -250,6 +266,9 @@ impl Gpu3d {
 
     /// Forget the open batch: a reset, or state loaded.
     pub fn reset(&mut self) {
+        if let Some(w) = &self.warm {
+            w.rest();
+        }
         self.reset_batch();
         self.pool.forget_dirty();
         if self.fault.is_none() {
@@ -617,6 +636,12 @@ impl Gpu3d {
     /// `flush`, noting why the batch closes. Only a close by the engine or a settle waits for the
     /// GPU and writes the pages back; the others leave the batch running while the next records.
     pub fn flush_for<M: Memory>(&mut self, mem: &mut M, why: Close) {
+        #[cfg(test)]
+        if let Some(us) =
+            tests::pace().filter(|_| matches!(why, Close::Engine | Close::Settle) && self.is_open())
+        {
+            std::thread::sleep(std::time::Duration::from_micros(us));
+        }
         if self.fault.is_none() {
             let t = Instant::now();
             if !self.batch.is_empty() {
@@ -683,6 +708,9 @@ impl Gpu3d {
 
     fn run<M: Memory>(&mut self, mem: &mut M) -> Result<(), String> {
         self.injected()?;
+        if let Some(w) = &self.warm {
+            w.touch();
+        }
         let mut needed = self.needed.members().to_vec();
         needed.sort_unstable();
         let (loaded, reused) = self.pool.load(mem, &needed, Some(&self.written))?;

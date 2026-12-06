@@ -74,6 +74,8 @@ pub struct IrisCobaltConfig {
     pub render_fifo: u32,
     /// Threads that draw triangles tile by tile (at most 8); 0 draws on one.
     pub render_threads: u32,
+    /// Non-zero: the GPU back end keeps the card at boost clocks while batches run.
+    pub keep_warm: u32,
 }
 
 /// Words `sgi_cobalt_gpu_phases` fills.
@@ -1004,12 +1006,13 @@ fn gpu_unit(c: &IrisCobaltConfig, device: Device) -> Result<Option<Gpu3d>, Strin
     if !c.common.threaded() {
         return Err("the GPU back end needs mode 1".into());
     }
-    match (device, request) {
+    let mut unit = match (device, request) {
         (Device::Shared(gpu, _), _) => Gpu3d::new(&gpu, POOL_PAGES),
         (Device::Open, Some((backend, software))) => Gpu3d::open(&backend, software),
         (Device::Open, None) => unreachable!(),
-    }
-    .map(Some)
+    }?;
+    unit.keep_warm(c.keep_warm != 0);
+    Ok(Some(unit))
 }
 
 #[cfg(not(feature = "gpu"))]
@@ -1451,6 +1454,7 @@ mod tests {
             thread_leave: None,
             render_fifo: 0,
             render_threads: 0,
+            keep_warm: 0,
         };
         tweak(&mut cfg);
         unsafe { sgi_cobalt_new(&cfg, &host) }
