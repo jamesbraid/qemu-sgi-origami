@@ -1182,6 +1182,24 @@ pub unsafe extern "C" fn sgi_cobalt_fifo_stats(h: *mut IrisEngine, out: *mut u64
     }
 }
 
+/// The process-wide counters of `prof`: the first `n` words go to `out`; the count of counters is
+/// returned. Counter `i` is named by `sgi_cobalt_prof_name(i)`, a static string, NULL past the last.
+///
+/// # Safety
+/// `out` points to `n` words.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_cobalt_prof_stats(out: *mut u64, n: usize) -> usize {
+    let mut all = [0u64; 64];
+    let k = crate::prof::snapshot(&mut all);
+    unsafe { std::ptr::copy_nonoverlapping(all.as_ptr(), out, k.min(n)) };
+    k
+}
+
+#[no_mangle]
+pub extern "C" fn sgi_cobalt_prof_name(i: usize) -> *const std::os::raw::c_char {
+    crate::prof::cname(i)
+}
+
 /// The pool's translation if it changed since `*gen`: 1 and the tile size and the guest address
 /// of each of `n` tiles of the window (0 for none), or 0 for no change.
 ///

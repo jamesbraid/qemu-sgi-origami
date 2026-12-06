@@ -166,6 +166,7 @@ impl Fifo {
             e
         };
         let busy = Busy(self);
+        let _t = crate::prof::timer(crate::prof::C::DrawNodeNs);
         let mut r = lock(&self.render);
         let t = r.has_gpu().then(Instant::now);
         match e {
@@ -192,11 +193,15 @@ impl Fifo {
     /// Wait until everything queued is drawn; false if the render side has failed.
     pub fn drain<M: Memory>(&self, mem: &mut M) -> bool {
         lock(&self.q).stats.drains += 1;
+        let t = Instant::now();
         if self.threaded.load(Ordering::Acquire) {
             self.wait_idle(None);
         } else {
             while self.run_one(mem) {}
         }
+        let ns = t.elapsed().as_nanos() as u64;
+        crate::prof::add(crate::prof::C::DrainWaitNs, ns);
+        crate::prof::max(crate::prof::C::DrainWaitMax, ns);
         self.fault().is_none()
     }
 

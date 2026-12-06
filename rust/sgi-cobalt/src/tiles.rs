@@ -424,6 +424,7 @@ impl TileRender {
     fn drain_now(&mut self) {
         if std::mem::take(&mut self.pushed) {
             self.drains += 1;
+            crate::prof::bump(crate::prof::C::Settles);
             self.pool.drain();
             if let Some(r) = self.shared.ram.get() {
                 r.close();
@@ -473,6 +474,7 @@ impl TileRender {
             Some(s) => s.clone(),
             None => {
                 let s = Arc::new(st.clone());
+                crate::prof::bump(crate::prof::C::SnapBuilds);
                 self.snap = Some(s.clone());
                 // What the state leaves unmodelled is told once for the snapshot, not by each tile.
                 draw3d::probe(&s, mem, notes);

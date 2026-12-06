@@ -111,6 +111,14 @@ int sgi_cobalt_pool_locate(IrisEngine *h, uint64_t off, uint64_t *addr,
 int sgi_cobalt_fifo_stats(IrisEngine *h, uint64_t *out);
 
 /*
+ * The process-wide draw, drain and aperture counters: the first n words go
+ * to out, the number of counters is returned; sgi_cobalt_prof_name gives each
+ * its name, NULL past the last.
+ */
+size_t sgi_cobalt_prof_stats(uint64_t *out, size_t n);
+const char *sgi_cobalt_prof_name(size_t i);
+
+/*
  * The GPU back end's counters, after the engine's thread has finished what is
  * queued. ERROR where the engine has no GPU back end.
  */
