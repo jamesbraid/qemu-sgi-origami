@@ -7,6 +7,8 @@ extern const unsigned char rom_sup_probe[];
 extern const unsigned char rom_sup_probe_end[];
 extern const unsigned char rom_user_probe[];
 extern const unsigned char rom_user_probe_end[];
+extern const unsigned char rom_flush_probe[];
+extern const unsigned char rom_flush_probe_end[];
 extern const unsigned char rom_kload_probe[];
 extern const unsigned char rom_kload_probe_end[];
 extern const unsigned char rom_probe_movn[];

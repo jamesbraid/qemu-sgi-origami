@@ -1860,11 +1860,11 @@ static void r4k_flush_tlb_range(CPUState *cs, target_ulong addr,
     if (pagesize <= 4 * TARGET_PAGE_SIZE) {
         for (target_ulong offset = 0; offset < pagesize;
              offset += TARGET_PAGE_SIZE) {
-            tlb_flush_page(cs, addr + offset);
+            tlb_flush_page_by_mmuidx(cs, addr + offset, MIPS_MMU_IDXMAP);
         }
     } else {
-        tlb_flush_range_by_mmuidx(cs, addr, pagesize,
-                                  (1U << NB_MMU_MODES) - 1, TARGET_LONG_BITS);
+        tlb_flush_range_by_mmuidx(cs, addr, pagesize, MIPS_MMU_IDXMAP,
+                                  TARGET_LONG_BITS);
     }
 }
 
