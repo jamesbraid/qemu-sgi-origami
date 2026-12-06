@@ -128,6 +128,37 @@ impl DirectRam {
         })
     }
 
+    /// The big-endian pixel of `n` bytes (1, 2 or 4) at RAM identity `at`, with
+    /// no library copy for the sizes a pixel has; `None` if it is not all RAM.
+    #[inline]
+    pub fn read_pixel(&self, at: u64, n: usize) -> Option<u32> {
+        match n {
+            4 => self.read_array::<4>(at).map(u32::from_be_bytes),
+            2 => self
+                .read_array::<2>(at)
+                .map(|b| u32::from(u16::from_be_bytes(b))),
+            1 => self.read_array::<1>(at).map(|b| u32::from(b[0])),
+            _ => {
+                let mut data = [0u8; 4];
+
+                self.read(at, &mut data[..n])
+                    .then(|| u32::from_be_bytes(data) >> (32 - 8 * n))
+            }
+        }
+    }
+
+    /// The low `n` bytes of `value`, big-endian, to RAM identity `at`; false,
+    /// storing nothing, if they are not all RAM. The caller marks it written.
+    #[inline]
+    pub fn write_pixel(&self, at: u64, n: usize, value: u32) -> bool {
+        match n {
+            4 => self.write_array(at, value.to_be_bytes()),
+            2 => self.write_array(at, (value as u16).to_be_bytes()),
+            1 => self.write_array(at, [value as u8]),
+            _ => self.write(at, &value.to_be_bytes()[4 - n..]),
+        }
+    }
+
     /// `write` of a length known at compile time. The caller marks it written.
     #[inline]
     pub fn write_array<const N: usize>(&self, at: u64, data: [u8; N]) -> bool {
@@ -796,6 +827,44 @@ mod tests {
     const A: u32 = BUF_LIN_A << 2;
     const B: u32 = BUF_LIN_B << 2;
     const COPY_A_TO_B: u32 = MODE_COPY | BUF_LIN_A << 5 | B;
+
+    /// A pixel read or stored in place is the bytes the library copy moves, at
+    /// every size and at the end of RAM, and out of RAM it fails and stores nothing.
+    #[test]
+    fn a_pixel_in_place_is_what_a_copy_of_its_bytes_is() {
+        let mut ram: Vec<u8> = (0..64u8)
+            .map(|i| i.wrapping_mul(37).wrapping_add(11))
+            .collect();
+        // SAFETY: `ram` outlives `direct` and is not resized.
+        let direct = unsafe { DirectRam::new(ram.as_mut_ptr(), 64) };
+
+        for n in [1usize, 2, 4] {
+            for at in [0u64, 1, 13, 60, 61, 62, 63, 64, 1 << 40] {
+                let mut data = [0u8; 4];
+                let want = direct
+                    .read(at, &mut data[..n])
+                    .then(|| data[..n].iter().fold(0u32, |v, &b| v << 8 | u32::from(b)));
+
+                assert_eq!(direct.read_pixel(at, n), want, "read {n} at {at}");
+            }
+            for at in [0u64, 7, 60, 61, 62, 63, 64, 1 << 40] {
+                let (before, mut copy) = (ram.clone(), ram.clone());
+                let value = 0xa1b2_c3d4u32;
+                let bytes = value.to_be_bytes();
+                let inside = at + n as u64 <= 64;
+
+                if inside {
+                    copy[at as usize..at as usize + n].copy_from_slice(&bytes[4 - n..]);
+                }
+                assert_eq!(
+                    direct.write_pixel(at, n, value),
+                    inside,
+                    "write {n} at {at}"
+                );
+                assert_eq!(ram, if inside { copy } else { before }, "write {n} at {at}");
+            }
+        }
+    }
 
     fn rig() -> (Board, TransferState) {
         let words = TransferState {
