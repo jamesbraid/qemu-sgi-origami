@@ -239,15 +239,24 @@ pub fn clear<M: Memory>(st: &State, mem: &mut M, p: &[u32]) {
     }
     let columns = (c1 - c0 + 1) as usize;
     let pattern = value.to_le_bytes();
+    // Per byte of a 32-byte column: what the mask leaves, and what it sets.
+    let keep: [u8; 32] = std::array::from_fn(|i| if mask >> i & 1 != 0 { 0 } else { 0xff });
+    let put: [u8; 32] = std::array::from_fn(|i| {
+        if mask >> i & 1 != 0 {
+            pattern[i % 4]
+        } else {
+            0
+        }
+    });
     let mut row = vec![0u8; columns * 32];
     for y in y0..=y1 {
         if mask != u32::MAX && !read_span(mem, &surf, c0 * 32, y, &mut row) {
             fault(mem);
             return;
         }
-        for (i, b) in row.iter_mut().enumerate() {
-            if mask >> (i % 32) & 1 != 0 {
-                *b = pattern[i % 4];
+        for col in row.chunks_exact_mut(32) {
+            for (i, b) in col.iter_mut().enumerate() {
+                *b = *b & keep[i] | put[i];
             }
         }
         if !write_span(mem, &surf, c0 * 32, y, &row) {
