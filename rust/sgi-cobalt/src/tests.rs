@@ -1631,9 +1631,9 @@ fn state_survives_export_and_import() {
 }
 
 /// What the shared pool map (the CPU's pool window beside a walk) reads at pool offset 0.
-fn through_the_map(r: &mut Rig, map: &std::sync::RwLock<crate::engine::PoolMap>) -> [u8; 4] {
+fn through_the_map(r: &mut Rig, map: &crate::engine::PoolMap) -> [u8; 4] {
     let mut b = [0u8; 4];
-    assert!(map.read().unwrap().access(0, &mut r.ram, 0, &mut b, false));
+    assert!(map.access(0, &mut r.ram, 0, &mut b, false));
     b
 }
 
@@ -1656,8 +1656,41 @@ fn the_shared_pool_map_follows_the_table_then_the_descriptor() {
     // The map serves the buffer windows too, as the engine's own aperture does.
     r.put(1, 3, 0, 0x5a);
     let mut b = [0u8; 1];
-    assert!(map.read().unwrap().access(2, &mut r.ram, 3, &mut b, false));
+    assert!(map.access(2, &mut r.ram, 3, &mut b, false));
     assert_eq!(b[0], 0x5a);
+}
+
+/// The CPU's half of a table entry and the engine's other half, written at the same moment by two
+/// threads: once both are done the entry holds both.
+#[test]
+fn two_halves_of_a_table_entry_written_at_once_are_both_kept() {
+    use std::sync::atomic::{AtomicU32, Ordering::*};
+    let mut e = Engine::new();
+    let map = e.share_map();
+    let at = TLB_BASE + 5 * ENTRY_STRIDE;
+    let (go, wrote, looked) = (AtomicU32::new(0), AtomicU32::new(0), AtomicU32::new(0));
+    let meet = |n: &AtomicU32, want: u32| {
+        n.fetch_add(1, AcqRel);
+        while n.load(Acquire) < want {
+            std::hint::spin_loop();
+        }
+    };
+    std::thread::scope(|s| {
+        for half in [0, 4] {
+            let (map, go, wrote, looked, meet) = (&map, &go, &wrote, &looked, &meet);
+            s.spawn(move || {
+                for k in 1..=20_000u32 {
+                    meet(go, 2 * k);
+                    map.cpu_wrote(at + half, k);
+                    meet(wrote, 2 * k);
+                    let want = u64::from(k) << 32 | u64::from(k);
+                    assert_eq!(map.tlb_word(5), want, "round {k}");
+                    // Nobody writes the next round until both have looked.
+                    meet(looked, 2 * k);
+                }
+            });
+        }
+    });
 }
 
 #[test]
