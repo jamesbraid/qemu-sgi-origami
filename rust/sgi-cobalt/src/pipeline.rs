@@ -6,7 +6,7 @@
 
 use std::fs::File;
 use std::sync::atomic::{fence, AtomicBool, AtomicU32, AtomicU64, Ordering::*};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ use crate::board::Guest;
 use crate::engine::Engine;
 use crate::gfifo::GFifo;
 use crate::mem::{LogKind, Memory};
+use crate::park::{Bell, Parker};
 use crate::regs::*;
 use crate::span::GuestRam;
 
@@ -139,8 +140,7 @@ pub struct Stats {
 /// What the vCPU and the processor share.
 pub struct Front {
     regs: Box<GFifo<RING>>,
-    /// The latest doorbell's pool offset plus one; 0 when none waits.
-    bell: CachePadded<AtomicU64>,
+    bell: Bell,
     /// Writes and doorbells the vCPU has submitted, and the count the processor has finished.
     pushed: CachePadded<AtomicU64>,
     done: CachePadded<AtomicU64>,
@@ -157,9 +157,7 @@ pub struct Front {
     faulted: AtomicBool,
     why: Mutex<Option<String>>,
     exit: AtomicBool,
-    sleeping: AtomicBool,
-    park: Mutex<()>,
-    wake: Condvar,
+    parker: Parker,
     call: Mutex<Option<Call>>,
     calling: AtomicBool,
     pub outbox: Arc<Outbox>,
@@ -198,9 +196,7 @@ impl Front {
             faulted: AtomicBool::new(false),
             why: Mutex::new(None),
             exit: AtomicBool::new(false),
-            sleeping: AtomicBool::new(false),
-            park: Mutex::new(()),
-            wake: Condvar::new(),
+            parker: Parker::default(),
             call: Mutex::new(None),
             calling: AtomicBool::new(false),
             outbox,
@@ -209,15 +205,12 @@ impl Front {
     }
 
     fn wake(&self) {
-        if self.sleeping.load(SeqCst) {
-            let _g = self.park.lock().unwrap_or_else(|e| e.into_inner());
-            self.wake.notify_one();
-        }
+        self.parker.wake();
     }
 
     fn work_waits(&self) -> bool {
         !self.regs.is_empty()
-            || self.bell.load(SeqCst) != 0
+            || self.bell.pending()
             || self.calling.load(SeqCst)
             || self.exit.load(SeqCst)
     }
@@ -230,14 +223,9 @@ impl Front {
             }
             std::hint::spin_loop();
         }
-        let mut g = self.park.lock().unwrap_or_else(|e| e.into_inner());
-        self.sleeping.store(true, SeqCst);
-        if !self.work_waits() {
+        if self.parker.park() {
             self.stats.parks.fetch_add(1, Relaxed);
-            g = self.wake.wait(g).unwrap_or_else(|e| e.into_inner());
         }
-        self.sleeping.store(false, SeqCst);
-        drop(g);
     }
 
     fn submit(&self, off: u32, val: u32) {
@@ -323,7 +311,7 @@ impl Front {
     /// The trapped store set the owner bit of the node at pool offset `off`. Only the latest
     /// position is kept: the processor looks at its own position in the chain whatever it is.
     pub fn doorbell(&self, off: u64) {
-        self.bell.store(off + 1, Release);
+        self.bell.ring(off);
         self.stats.bells.fetch_add(1, Relaxed);
         self.pushed.fetch_add(1, Release);
         self.wake();
@@ -464,14 +452,14 @@ impl Front {
             self.regs.consume();
         }
         self.regs.flush_head();
-        self.bell.swap(0, AcqRel);
+        self.bell.take();
     }
 
     /// One pass over the queued work; whether there was any.
     fn step(&self, e: &mut Engine, m: &mut Dyn<'_>) -> bool {
         let mut did = self.take_call(e, m);
         if self.faulted.load(Acquire) {
-            if !self.regs.is_empty() || self.bell.load(Acquire) != 0 {
+            if !self.regs.is_empty() || self.bell.pending() {
                 self.discard();
                 did = true;
             }
@@ -491,7 +479,7 @@ impl Front {
                 break;
             }
         }
-        if self.bell.swap(0, Acquire) != 0 {
+        if self.bell.take().is_some() {
             did = true;
             self.stats.bells_taken.fetch_add(1, Relaxed);
             // A doorbell wakes a parked engine at its own node; it does not force a walk.
@@ -638,10 +626,7 @@ impl Pipeline {
 impl Drop for Pipeline {
     fn drop(&mut self) {
         self.front.exit.store(true, SeqCst);
-        {
-            let _g = self.front.park.lock().unwrap_or_else(|e| e.into_inner());
-            self.front.wake.notify_all();
-        }
+        self.front.parker.wake();
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }

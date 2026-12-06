@@ -38,10 +38,11 @@ pollster = { version = "0.4", optional = true }
 [dev-dependencies]
 sgi-engine = { path = "../../subprojects/sgi-engines/crates/sgi-engine", features = ["conformance", "fault-injection"] }
 
-# The register ring is mounted from sgi-odyssey, which names these.
-[lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)', 'cfg(feature, values("developer"))'] }
-
 [[example]]
 name = "cbindgen_header"
 required-features = ["header-check"]
+
+# The register ring is mounted from sgi-odyssey, and `park.rs` builds against
+# loom under `--cfg loom` in rust/sgi-pipeline-loom: both name these.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(loom)', 'cfg(feature, values("developer"))'] }
