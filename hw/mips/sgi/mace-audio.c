@@ -98,6 +98,7 @@ static const uint16_t codec_mask[32] = {
 };
 
 static void audio_schedule(MACEAudio *s);
+static void audio_skip(MACEAudio *s, int64_t now);
 static void codec_domains(MACEAudio *s);
 static void codec_write(MACEAudio *s, unsigned reg, uint16_t value);
 static void codec_clocks_update(MACEAudio *s, int64_t now);
@@ -344,6 +345,7 @@ static void audio_stamp(MACEAudio *s, unsigned channel)
     if (!(c->control & AUDIO_RESET)) {
         c->msc++;
         c->ust = s->get_ust(s->opaque, s->next_serial);
+        s->stamp_ns[channel] = s->next_serial;
     }
 }
 
@@ -1298,9 +1300,8 @@ static int64_t audio_next(MACEAudio *s)
     return next;
 }
 
-void mace_audio_sync(MACEAudio *s)
+static void audio_replay(MACEAudio *s, int64_t now)
 {
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     int64_t event;
 
     while ((event = audio_next(s)) != NEVER && event <= now) {
@@ -1376,6 +1377,14 @@ void mace_audio_sync(MACEAudio *s)
         }
         audio_update_irq(s);
     }
+}
+
+void mace_audio_sync(MACEAudio *s)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    audio_skip(s, now);
+    audio_replay(s, now);
     audio_schedule(s);
 }
 
@@ -1401,6 +1410,144 @@ static bool audio_observable(MACEAudio *s)
         }
     }
     return false;
+}
+
+#define AUDIO_TIMES 21
+#define AUDIO_LAP_MAX_NS 50000000LL
+
+static void audio_times(MACEAudio *s, int64_t *time[AUDIO_TIMES])
+{
+    unsigned n = 0;
+
+    time[n++] = &s->next_serial;
+    for (unsigned i = 0; i < 4; i++) {
+        time[n++] = &s->clock[i].time;
+        time[n++] = &s->clock[i].next;
+        time[n++] = &s->clock[i].phase_next;
+        time[n++] = &s->converter[i].sample_time;
+        time[n++] = &s->converter[i].output_time;
+    }
+}
+
+static uint64_t audio_gcd(uint64_t a, uint64_t b)
+{
+    while (b) {
+        uint64_t t = a % b;
+
+        a = b;
+        b = t;
+    }
+    return a;
+}
+
+/* Time for slots and clock edges to repeat, times four for the FIFO indexes. */
+static int64_t audio_lap(MACEAudio *s)
+{
+    int64_t lap = 1536 * 1000000000LL / s->sclk;
+
+    if (1536 * 1000000000LL % s->sclk) {
+        return 0;
+    }
+    for (unsigned i = 0; i < 4; i++) {
+        uint64_t step = s->clock[i].rate * 3;
+        int64_t edges;
+
+        if (!step) {
+            continue;
+        }
+        edges = CYCLE / audio_gcd(CYCLE, step);
+        edges /= audio_gcd(lap, edges);
+        if (edges > AUDIO_LAP_MAX_NS / 4 / lap) {
+            return 0;
+        }
+        lap *= edges;
+    }
+    return lap <= AUDIO_LAP_MAX_NS / 4 ? lap * 4 : 0;
+}
+
+/* Run a lap; if it ends as it began, shifted by the lap, so does the next. */
+static bool audio_lap_repeats(MACEAudio *s, int64_t begin, int64_t lap,
+                              int64_t limit)
+{
+    MACEAudio *old = g_memdup2(s, sizeof(*s));
+    MACEAudio *norm;
+    int64_t *was[AUDIO_TIMES], *is[AUDIO_TIMES], *rest[AUDIO_TIMES];
+    int64_t laps;
+    bool same = true;
+
+    audio_replay(s, begin + lap - 1);
+    norm = g_memdup2(s, sizeof(*s));
+    audio_times(old, was);
+    audio_times(s, is);
+    audio_times(norm, rest);
+    for (unsigned i = 0; i < AUDIO_TIMES; i++) {
+        if (*is[i] == *was[i]) {
+            continue;
+        }
+        if (*was[i] == NEVER || *is[i] != *was[i] + lap) {
+            same = false;
+            break;
+        }
+        *rest[i] = *was[i];
+    }
+    norm->frames = old->frames;
+    for (unsigned i = 0; i < 4; i++) {
+        norm->converter[i].converted = old->converter[i].converted;
+    }
+    for (unsigned i = 0; i < 3; i++) {
+        norm->channel[i].msc = old->channel[i].msc;
+        norm->channel[i].ust = old->channel[i].ust;
+        norm->stamp_ns[i] = old->stamp_ns[i];
+    }
+    same = same && !memcmp(norm, old, sizeof(*s));
+    laps = (limit + 1 - begin - lap) / lap;
+    if (same) {
+        s->skipped += laps;
+        for (unsigned i = 0; i < AUDIO_TIMES; i++) {
+            if (*is[i] != *was[i]) {
+                *is[i] += laps * lap;
+            }
+        }
+        s->frames += laps * (s->frames - old->frames);
+        for (unsigned i = 0; i < 4; i++) {
+            s->converter[i].converted += laps * (s->converter[i].converted -
+                                                 old->converter[i].converted);
+        }
+        for (unsigned i = 0; i < 3; i++) {
+            s->channel[i].msc += laps * (s->channel[i].msc -
+                                         old->channel[i].msc);
+            if (s->stamp_ns[i] != old->stamp_ns[i]) {
+                s->stamp_ns[i] += laps * lap;
+                s->channel[i].ust = s->get_ust(s->opaque, s->stamp_ns[i]);
+            }
+        }
+    }
+    g_free(old);
+    g_free(norm);
+    return same;
+}
+
+/* Idle events replay exactly: a lap that ends as it began repeats until now. */
+static void audio_skip(MACEAudio *s, int64_t now)
+{
+    for (unsigned tries = 0; tries < 3 && !s->tick_all &&
+         s->next_serial != NEVER && !audio_observable(s) &&
+         !qemu_loglevel_mask(LOG_GUEST_ERROR | LOG_UNIMP); tries++) {
+        int64_t limit = MIN(now, MIN(s->init_deadline, s->power_deadline) - 1);
+        int64_t begin = audio_next(s);
+        int64_t lap = audio_lap(s);
+
+        for (unsigned i = 0; i < 4; i++) {
+            lap = s->clock[i].phase_next != NEVER ? 0 : lap;
+        }
+        for (unsigned side = 0; side < 2; side++) {
+            lap = s->host_input[side] != s->host_previous[side] ? 0 : lap;
+        }
+        if (!lap || limit - begin + 1 < 2 * lap ||
+            audio_lap_repeats(s, begin, lap, limit)) {
+            return;
+        }
+    }
 }
 
 /* Unobserved events replay at the next access or a slow tick, never later. */
