@@ -1431,7 +1431,6 @@ fn replay_on_the_gpu() {
     }
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let warm = std::env::var_os("WARM").map(|_| keep_warm(Arc::clone(&stop)));
-    let t = std::time::Instant::now();
     let patch = kernel_patch(std::env::var("PATCH").ok().as_deref()).unwrap();
     let gpu = match &patch {
         Some((from, to)) => Gpu3d::with_kernel(&a, POOL_PAGES, Some((from, to))).unwrap(),

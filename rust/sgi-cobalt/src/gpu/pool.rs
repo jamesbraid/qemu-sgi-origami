@@ -2,8 +2,11 @@
 //! The page pool: guest pages the kernels draw into, held in a GPU buffer, and the page-frame to
 //! slot table. A pool page caches the guest's copy: reloaded when its hash differs, written back.
 
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::channel;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use sgi_gpu_core::{Gpu, GpuMemory};
 
@@ -11,6 +14,8 @@ use super::phase::{lap, Phases};
 use crate::mem::Memory;
 
 pub(super) const PAGE: usize = 4096;
+/// Batches the GPU may hold before the next waits for the oldest.
+pub(super) const MAX_FLIGHTS: usize = 4;
 /// Page frames the table covers: 4 GB of guest memory.
 pub(super) const PFN_LIMIT: u64 = 1 << 20;
 
@@ -149,11 +154,25 @@ pub(super) struct Pool {
     /// A hash of what each slot holds, `None` when unknown. Every batch reads
     /// the guest's copy of each page it needs, and uploads it only if it differs.
     hash: Vec<Option<u64>>,
-    /// The guest's copy of the pages a batch stores to, as the batch read it: back to back in
-    /// `before`, and for each slot the offset + 1 of its copy, 0 for none.
+    /// Slots kernels may have stored to since the last write-back, kept in the pool, a slot's
+    /// index + 1 in `dirty` (0 clean), and the guest's copy of `dirty[i]` as first read at `i * PAGE`.
+    dirty: Vec<u32>,
+    dirty_at: Vec<u32>,
     before: Vec<u8>,
-    before_at: Vec<u32>,
-    before_slots: Vec<u32>,
+    /// The batch being loaded: its stored-to pages not yet dirty, and the guest's copies.
+    fresh: Vec<u32>,
+    fresh_before: Vec<u8>,
+    /// Batches submitted, how many the GPU has finished, and the submissions not yet known done.
+    submitted: u64,
+    finished: Arc<AtomicU64>,
+    subs: VecDeque<(u64, wgpu::SubmissionIndex)>,
+    /// A batch has run since the flags were last read.
+    unread: bool,
+    staging: Option<wgpu::Buffer>,
+    flags_len: u64,
+    /// Flag word and pages written back, until `drain_results`.
+    faults: u32,
+    written: u64,
     used: Vec<u64>,
     free: Vec<u32>,
     tick: u64,
@@ -168,18 +187,29 @@ impl Pool {
         if capacity < 64 {
             return Err("the device's storage binding is too small for a page pool".into());
         }
+        let flags_len = 4 + capacity.div_ceil(32) as u64 * 4;
         Ok(Pool {
             gpu: Arc::clone(gpu),
             pages: GpuMemory::new(gpu, "cobalt pool", (capacity * PAGE) as u64)?,
             table: GpuMemory::new(gpu, "cobalt page table", PFN_LIMIT * 4)?,
-            flags: GpuMemory::new(gpu, "cobalt flags", 4 + capacity.div_ceil(32) as u64 * 4)?,
+            flags: GpuMemory::new(gpu, "cobalt flags", flags_len)?,
             capacity,
             slot_of: vec![0; PFN_LIMIT as usize],
             pfn_of: vec![u64::MAX; capacity],
             hash: vec![None; capacity],
+            dirty: Vec::new(),
+            dirty_at: vec![0; capacity],
             before: Vec::new(),
-            before_at: vec![0; capacity],
-            before_slots: Vec::new(),
+            fresh: Vec::new(),
+            fresh_before: Vec::new(),
+            submitted: 0,
+            finished: Arc::new(AtomicU64::new(0)),
+            subs: VecDeque::new(),
+            unread: false,
+            staging: None,
+            flags_len,
+            faults: 0,
+            written: 0,
             used: vec![0; capacity],
             free: (0..capacity as u32).rev().collect(),
             tick: 0,
@@ -203,7 +233,9 @@ impl Pool {
     }
 
     /// Make the pages of `needed` resident and equal to the guest's; unreadable ones stay out.
-    /// Keeps the pages of `store` as read for `write_back`. Returns (uploaded, unchanged).
+    /// Keeps the pages of `store` as read for the write-back. Returns (uploaded, unchanged).
+    /// A page a batch stored to is newer here than in the guest; one the guest changed since is
+    /// the guest's, so the dirty pages are written back first.
     pub fn load<M: Memory>(
         &mut self,
         mem: &mut M,
@@ -211,19 +243,36 @@ impl Pool {
         store: Option<&PageSet>,
     ) -> Result<(usize, usize), String> {
         self.tick += 1;
-        for s in self.before_slots.drain(..) {
-            self.before_at[s as usize] = 0;
+        loop {
+            if let Some(r) = self.try_load(mem, needed, store)? {
+                return Ok(r);
+            }
+            self.retire(mem)?;
         }
-        self.before.clear();
-        let (mut loaded, mut reused) = (0, 0);
+    }
+
+    /// `load`, or None if a dirty page blocks it until the dirty pages are written back.
+    fn try_load<M: Memory>(
+        &mut self,
+        mem: &mut M,
+        needed: &[u64],
+        store: Option<&PageSet>,
+    ) -> Result<Option<(usize, usize)>, String> {
+        self.fresh.clear();
+        self.fresh_before.clear();
+        let (mut loaded, mut reused, mut pages) = (0, 0, 0);
         let mut page = vec![0u8; PAGE];
         for &pfn in needed.iter().filter(|&&p| p < PFN_LIMIT) {
             let known = self.slot(pfn);
             let slot = match known {
                 Some(s) => s,
-                None => self
-                    .take()
-                    .ok_or("the batch needs more pages than the pool holds")?,
+                None => match self.take() {
+                    Some(s) => s,
+                    None if !self.pending() => {
+                        return Err("the batch needs more pages than the pool holds".into())
+                    }
+                    None => return Ok(None),
+                },
             };
             let t = Instant::now();
             let ok = mem.read(pfn << 12, &mut page);
@@ -232,20 +281,23 @@ impl Pool {
                 self.release(slot);
                 continue;
             }
+            let h = Some(page_hash(&page));
+            if known.is_some() && self.dirty_at[slot as usize] != 0 && self.hash[slot as usize] != h
+            {
+                return Ok(None);
+            }
             if known.is_none() {
                 self.slot_of[pfn as usize] = slot + 1;
                 self.pfn_of[slot as usize] = pfn;
                 self.entries.push((pfn, slot + 1));
             }
             self.used[slot as usize] = self.tick;
-            if store.is_some_and(|s| s.contains(pfn)) {
-                self.before_at[slot as usize] = self.before.len() as u32 + 1;
-                self.before_slots.push(slot);
-                self.before.extend_from_slice(&page);
+            if self.dirty_at[slot as usize] == 0 && store.is_some_and(|s| s.contains(pfn)) {
+                self.fresh.push(slot);
+                self.fresh_before.extend_from_slice(&page);
             }
-            let h = Some(page_hash(&page));
             let t = lap(&mut self.phases.hash_ns, t);
-            self.phases.pages += 1;
+            pages += 1;
             if self.hash[slot as usize] == h {
                 reused += 1;
                 continue;
@@ -256,10 +308,11 @@ impl Pool {
             lap(&mut self.phases.upload_ns, t);
             loaded += 1;
         }
+        self.phases.pages += pages;
         let t = Instant::now();
         self.upload_table();
         lap(&mut self.phases.upload_ns, t);
-        Ok((loaded, reused))
+        Ok(Some((loaded, reused)))
     }
 
     /// A free slot, or the least recently used one a batch in flight does not hold.
@@ -268,7 +321,7 @@ impl Pool {
             return Some(s);
         }
         let s = (0..self.capacity)
-            .filter(|&s| self.used[s] < self.tick)
+            .filter(|&s| self.used[s] < self.tick && self.dirty_at[s] == 0)
             .min_by_key(|&s| self.used[s])?;
         let pfn = self.pfn_of[s];
         self.slot_of[pfn as usize] = 0;
@@ -314,63 +367,158 @@ impl Pool {
         }
     }
 
-    /// The fault flag and the pool slots kernels stored to, after the batch
-    /// has run; the flags are cleared for the next one.
-    pub fn take_flags(&mut self) -> Result<(u32, Vec<u32>), String> {
-        let t = Instant::now();
-        let bytes = self.flags.read_all()?;
-        lap(&mut self.phases.fence_ns, t);
-        let words: Vec<u32> = bytes
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
-            .collect();
-        let mut slots = Vec::new();
-        for (w, &bits) in words[1..].iter().enumerate() {
-            let mut b = bits;
-            while b != 0 {
-                slots.push((w * 32) as u32 + b.trailing_zeros());
-                b &= b - 1;
+    /// The batch just submitted may store to the pages loaded for it. Beyond `MAX_FLIGHTS`
+    /// batches in flight the next waits for the oldest.
+    pub fn launch(&mut self, sub: wgpu::SubmissionIndex) -> Result<(), String> {
+        for (i, &s) in self.fresh.iter().enumerate() {
+            self.dirty_at[s as usize] = self.dirty.len() as u32 + 1;
+            self.dirty.push(s);
+            self.before
+                .extend_from_slice(&self.fresh_before[i * PAGE..][..PAGE]);
+        }
+        self.fresh.clear();
+        self.unread = true;
+        self.submitted += 1;
+        let (n, done) = (self.submitted, Arc::clone(&self.finished));
+        self.gpu.on_done(move || {
+            done.fetch_max(n, Ordering::AcqRel);
+        });
+        self.subs.push_back((n, sub));
+        loop {
+            let done = self.finished.load(Ordering::Acquire);
+            while self.subs.front().is_some_and(|f| f.0 <= done) {
+                self.subs.pop_front();
             }
+            if self.subs.len() <= MAX_FLIGHTS {
+                return Ok(());
+            }
+            let t = Instant::now();
+            self.phases.fences += 1;
+            self.gpu.wait(Some(self.subs[0].1.clone()))?;
+            lap(&mut self.phases.fence_ns, t);
+            self.subs.pop_front();
         }
-        if words.iter().any(|&w| w != 0) {
-            self.flags.clear(0, bytes.len() as u64);
-        }
-        Ok((words[0], slots))
     }
 
-    /// The pages of `slots` (ascending), to write back to the guest: their page frames and
-    /// their bytes, a page after another.
-    pub fn read_pages(&mut self, slots: &[u32]) -> Result<(Vec<u64>, Vec<u8>), String> {
-        let mut ranges: Vec<(u64, u64)> = Vec::new();
-        for &s in slots {
-            let at = u64::from(s) * PAGE as u64;
-            match ranges.last_mut() {
-                Some(r) if r.0 + r.1 == at => r.1 += PAGE as u64,
-                _ => ranges.push((at, PAGE as u64)),
-            }
+    /// Whether batches have stored to pages the guest does not hold yet, or run unread.
+    pub fn pending(&self) -> bool {
+        self.unread || !self.dirty.is_empty()
+    }
+
+    /// Wait for the batches, copy the pages they may have stored to and the flags back, and write
+    /// back the pages the flags say they stored to.
+    pub fn retire<M: Memory>(&mut self, mem: &mut M) -> Result<(), String> {
+        if !self.pending() {
+            return Ok(());
         }
         let t = Instant::now();
-        let bytes = self.pages.read_ranges(&ranges)?;
-        lap(&mut self.phases.readback_ns, t);
-        Ok((
-            slots.iter().map(|&s| self.pfn_of[s as usize]).collect(),
-            bytes,
-        ))
+        let mut order = self.dirty.clone();
+        order.sort_unstable();
+        let need = self.flags_len + (order.len() * PAGE) as u64;
+        let staging = match self.staging.take().filter(|b| b.size() >= need) {
+            Some(b) => b,
+            None => self.gpu.buffer(
+                "cobalt readback",
+                need.next_power_of_two().max(1 << 20),
+                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            ),
+        };
+        let mut enc = self.gpu.encoder("cobalt readback");
+        enc.copy_buffer_to_buffer(&self.flags.buffer, 0, &staging, 0, self.flags_len);
+        let mut i = 0;
+        while i < order.len() {
+            let mut j = i + 1;
+            while j < order.len() && order[j] == order[j - 1] + 1 {
+                j += 1;
+            }
+            let from = u64::from(order[i]) * PAGE as u64;
+            let (at, len) = (self.flags_len + (i * PAGE) as u64, ((j - i) * PAGE) as u64);
+            enc.copy_buffer_to_buffer(&self.pages.buffer, from, &staging, at, len);
+            i = j;
+        }
+        enc.clear_buffer(&self.flags.buffer, 0, None);
+        let sub = self.gpu.submit(enc);
+        let (tx, done) = channel();
+        staging
+            .slice(..need)
+            .map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+        self.phases.read_back += need;
+        let t = lap(&mut self.phases.readback_ns, t);
+        self.phases.fences += 1;
+        self.gpu.wait(Some(sub))?;
+        let mapped = done.recv_timeout(Duration::from_secs(30));
+        lap(&mut self.phases.fence_ns, t);
+        mapped
+            .map_err(|e| format!("readback callback: {e}"))?
+            .map_err(|e| format!("map readback: {e}"))?;
+        self.gpu.check()?;
+        let before = std::mem::take(&mut self.before);
+        {
+            let view = staging
+                .slice(..need)
+                .get_mapped_range()
+                .map_err(|e| format!("readback range: {e}"))?;
+            let flags: Vec<u32> = view[..self.flags_len as usize]
+                .chunks_exact(4)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect();
+            self.faults |= flags[0];
+            for (i, &slot) in order.iter().enumerate() {
+                if flags[1 + slot as usize / 32] >> (slot % 32) & 1 == 0 {
+                    continue;
+                }
+                let page = &view[self.flags_len as usize + i * PAGE..][..PAGE];
+                let was = &before[(self.dirty_at[slot as usize] as usize - 1) * PAGE..][..PAGE];
+                self.write_back(mem, self.pfn_of[slot as usize], page, was);
+                self.written += 1;
+            }
+        }
+        staging.unmap();
+        self.staging = Some(staging);
+        self.clean(before);
+        Ok(())
+    }
+
+    /// No page is dirty and no batch is unread; `before` is the emptied copy buffer, kept.
+    fn clean(&mut self, mut before: Vec<u8>) {
+        for &s in &self.dirty {
+            self.dirty_at[s as usize] = 0;
+        }
+        self.dirty.clear();
+        before.clear();
+        self.before = before;
+        self.subs.clear();
+        self.unread = false;
+    }
+
+    /// Drop the batches run and their pages without writing them back: the guest holds what is
+    /// newer than the pool's copy of their pages, which are forgotten.
+    pub fn forget_dirty(&mut self) {
+        for &s in &self.dirty {
+            self.hash[s as usize] = None;
+        }
+        if self.unread && self.gpu.check().is_ok() {
+            self.flags.clear(0, self.flags_len);
+        }
+        let before = std::mem::take(&mut self.before);
+        self.clean(before);
+    }
+
+    /// The flag word and pages written back since the last call.
+    pub fn drain_results(&mut self) -> (u32, u64) {
+        (
+            std::mem::take(&mut self.faults),
+            std::mem::take(&mut self.written),
+        )
     }
 
     /// Write page frame `pfn`, as the kernels left it, back to the guest: only
-    /// the bytes that differ from what the batch read, so other stores stay.
-    pub fn write_back<M: Memory>(&mut self, mem: &mut M, pfn: u64, bytes: &[u8]) {
+    /// the bytes that differ from `was`, what the batch read, so other stores stay.
+    fn write_back<M: Memory>(&mut self, mem: &mut M, pfn: u64, bytes: &[u8], was: &[u8]) {
         let t = Instant::now();
-        let was = self
-            .slot(pfn)
-            .map(|s| self.before_at[s as usize] as usize)
-            .filter(|&at| at != 0)
-            .map(|at| &self.before[at - 1..at - 1 + PAGE]);
-        let runs = match was {
-            Some(was) => changed_runs(was, bytes),
-            None => vec![(0, bytes.len())],
-        };
+        let runs = changed_runs(was, bytes);
         let t = lap(&mut self.phases.diff_ns, t);
         self.phases.bytes_down += write_runs(mem, pfn << 12, bytes, &runs);
         let t = lap(&mut self.phases.write_ns, t);

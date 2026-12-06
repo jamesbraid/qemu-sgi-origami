@@ -37,16 +37,19 @@ pub struct Phases {
     pub upload_ns: u64,
     /// Table entries, board words and the submission.
     pub submit_ns: u64,
-    /// Waiting for the GPU and reading the flags.
+    /// Waiting for the GPU.
     pub fence_ns: u64,
-    /// Reading the stored-to pages back from the GPU.
+    /// Queueing the copies of the stored-to pages back from the GPU.
     pub readback_ns: u64,
     /// Finding the changed bytes of each, writing them to guest RAM, and hashing the result.
     pub diff_ns: u64,
     pub write_ns: u64,
-    /// Bytes uploaded to the pool, and bytes written to guest RAM.
+    /// Bytes uploaded to the pool, bytes copied back from it, and bytes written to guest RAM.
     pub bytes_up: u64,
+    pub read_back: u64,
     pub bytes_down: u64,
+    /// Waits for the GPU that blocked.
+    pub fences: u64,
     /// Pages the batches asked for.
     pub pages: u64,
     pub closes: [u64; CLOSES],
