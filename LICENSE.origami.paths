@@ -855,6 +855,7 @@ tests/functional/mips64/roms/timer.c
 tests/functional/mips64/roms/timerstall.c
 tests/functional/mips64/roms/tlb.c
 tests/functional/mips64/roms/tlbconflict.c
+tests/functional/mips64/roms/tlbflush.c
 tests/functional/mips64/roms/tlbmaint.c
 tests/functional/mips64/roms/tlbshadow.c
 tests/functional/mips64/roms/tlbspan.c

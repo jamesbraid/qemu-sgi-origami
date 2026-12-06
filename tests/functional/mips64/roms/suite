@@ -58,6 +58,7 @@ tlbuncached      R10000
 r10000_remap     R10000
 tlbspan          R4000 R10000 R14000 R16000-4m R16000-8m R16000-16m
 tlbconflict      R10000 R14000 R16000-4m R16000-8m R16000-16m
+tlbflush         R4000 R10000 R14000 R16000-4m R16000-8m R16000-16m
 framemask        R10000 R14000 R16000-4m R16000-8m R16000-16m
 watch            R10000 R14000 R16000-4m R16000-8m R16000-16m
 perfcount        R10000

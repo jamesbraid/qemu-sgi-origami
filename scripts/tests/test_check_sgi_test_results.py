@@ -244,7 +244,7 @@ class CheckSgiTestResults(unittest.TestCase):
             for size in ('4m', '8m', '16m'):
                 self.assertIn(f'SGIRoms.test_{rom}_R16000_{size}_{config}',
                               identities)
-        self.assertEqual(len(identities), 185)
+        self.assertEqual(len(identities), 191)
         self.assertEqual(len(identities), len(set(identities)))
 
     def test_rejects_invalid_and_duplicate_rom_rows(self):
@@ -308,7 +308,7 @@ class CheckSgiTestResults(unittest.TestCase):
                 '--list-rom-identities', str(suite),
                 '--require-rom-target', 'build'])
         self.assertEqual(status, 0)
-        self.assertEqual(len(output.getvalue().splitlines()), 185)
+        self.assertEqual(len(output.getvalue().splitlines()), 191)
         with mock.patch.object(checker.subprocess, 'check_output',
                                return_value='[]'), \
                 redirect_stdout(StringIO()), redirect_stderr(StringIO()):
