@@ -3595,6 +3595,7 @@
             {
               "device": "sgi-mgras",
               "family": "mgras",
+              "gpu-property": "x-gpu",
               "name": "IMPACT",
               "products": [
                 {
@@ -3705,6 +3706,7 @@
             {
               "device": "sgi-mgras",
               "family": "mgras",
+              "gpu-property": "x-gpu",
               "name": "IMPACT",
               "products": [
                 {
@@ -3815,6 +3817,7 @@
             {
               "device": "sgi-mgras",
               "family": "mgras",
+              "gpu-property": "x-gpu",
               "name": "IMPACT",
               "products": [
                 {
@@ -3925,6 +3928,7 @@
             {
               "device": "sgi-mgras",
               "family": "mgras",
+              "gpu-property": "x-gpu",
               "name": "IMPACT",
               "products": [
                 {
@@ -4035,6 +4039,7 @@
             {
               "device": "sgi-mgras",
               "family": "mgras",
+              "gpu-property": "x-gpu",
               "name": "IMPACT",
               "products": [
                 {
@@ -4145,6 +4150,7 @@
             {
               "device": "sgi-mgras",
               "family": "mgras",
+              "gpu-property": "x-gpu",
               "name": "IMPACT",
               "products": [
                 {
@@ -4255,6 +4261,7 @@
             {
               "device": "sgi-mgras",
               "family": "mgras",
+              "gpu-property": "x-gpu",
               "name": "IMPACT",
               "products": [
                 {
@@ -4365,6 +4372,7 @@
             {
               "device": "sgi-mgras",
               "family": "mgras",
+              "gpu-property": "x-gpu",
               "name": "IMPACT",
               "products": [
                 {
@@ -4475,6 +4483,7 @@
             {
               "device": "sgi-mgras",
               "family": "mgras",
+              "gpu-property": "x-gpu",
               "name": "IMPACT",
               "products": [
                 {
@@ -4585,6 +4594,7 @@
             {
               "device": "sgi-mgras",
               "family": "mgras",
+              "gpu-property": "x-gpu",
               "name": "IMPACT",
               "products": [
                 {
@@ -4695,6 +4705,7 @@
             {
               "device": "sgi-mgras",
               "family": "mgras",
+              "gpu-property": "x-gpu",
               "name": "IMPACT",
               "products": [
                 {

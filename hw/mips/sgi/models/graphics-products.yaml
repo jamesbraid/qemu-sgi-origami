@@ -15,6 +15,7 @@ families:
   # inferred from the first-generation pattern.
   - family: mgras
     device: sgi-mgras
+    gpu-property: x-gpu
     name: IMPACT
     products:
       - {product: si, name: Solid IMPACT (SI),
