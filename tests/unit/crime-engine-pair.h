@@ -30,6 +30,7 @@ typedef struct Pair {
      */
     const char *live_only_reason;
     unsigned live_only;
+    unsigned live_admitted;         /* live draws, reference refuses */
 } Pair;
 
 uint64_t pair_rng(Pair *p);
