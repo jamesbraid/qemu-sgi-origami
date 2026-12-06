@@ -36,6 +36,44 @@ use crate::surface::{Desc, Surface};
 
 const PAGE: u64 = 4096;
 
+/// COBALT_REPLAY_NOISE=LO-HI,... (hex byte addresses): memory nobody wrote in those ranges
+/// reads as fixed pseudo-random bytes, so texels take part in a digest.
+fn noise(addr: u64) -> bool {
+    static RANGES: std::sync::OnceLock<Vec<(u64, u64)>> = std::sync::OnceLock::new();
+    RANGES
+        .get_or_init(|| {
+            let var = std::env::var("COBALT_REPLAY_NOISE").unwrap_or_default();
+            var.split(',')
+                .filter_map(|r| r.split_once('-'))
+                .filter_map(|(a, b)| {
+                    Some((
+                        u64::from_str_radix(a, 16).ok()?,
+                        u64::from_str_radix(b, 16).ok()?,
+                    ))
+                })
+                .collect()
+        })
+        .iter()
+        .any(|&(lo, hi)| (lo..hi).contains(&addr))
+}
+
+fn noise_word(word: u64) -> u64 {
+    let mut z = word.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+
+fn fresh(page: u64) -> Box<[u8; PAGE as usize]> {
+    let mut p = Box::new([0u8; PAGE as usize]);
+    if noise(page * PAGE) {
+        for (i, c) in p.chunks_exact_mut(8).enumerate() {
+            c.copy_from_slice(&noise_word(page << 9 | i as u64).to_le_bytes());
+        }
+    }
+    p
+}
+
 /// Memory that reads zero until written.
 #[derive(Clone, Default)]
 pub struct Sparse {
@@ -51,7 +89,7 @@ impl Sparse {
         let mut out: Vec<(u64, u64)> = self
             .pages
             .iter()
-            .filter(|(_, p)| p.iter().any(|b| *b != 0))
+            .filter(|(n, p)| !noise(**n * PAGE) && p.iter().any(|b| *b != 0))
             .map(|(n, p)| {
                 let h = p.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
                     (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
@@ -122,7 +160,7 @@ impl GuestRam for SparseHost {
         let page = m
             .pages
             .entry(addr / PAGE)
-            .or_insert_with(|| Box::new([0; PAGE as usize]));
+            .or_insert_with(|| fresh(addr / PAGE));
         let off = (addr % PAGE) as usize;
         // SAFETY: the page is boxed and lives as long as the host.
         Some(unsafe {
@@ -151,10 +189,12 @@ impl Memory for Sparse {
     fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
         for (i, b) in buf.iter_mut().enumerate() {
             let a = addr + i as u64;
-            *b = self
-                .pages
-                .get(&(a / PAGE))
-                .map_or(0, |p| p[(a % PAGE) as usize]);
+            let n = a / PAGE;
+            *b = match self.pages.get(&n) {
+                Some(p) => p[(a % PAGE) as usize],
+                None if noise(a) => noise_word(a / 8).to_le_bytes()[(a % 8) as usize],
+                None => 0,
+            };
         }
         true
     }
@@ -165,7 +205,7 @@ impl Memory for Sparse {
             let page = self
                 .pages
                 .entry(a / PAGE)
-                .or_insert_with(|| Box::new([0; PAGE as usize]));
+                .or_insert_with(|| fresh(a / PAGE));
             page[(a % PAGE) as usize] = *b;
         }
         true
@@ -193,7 +233,7 @@ impl crate::mem::TileRam for SparseRam {
         let page = m
             .pages
             .entry(addr / PAGE)
-            .or_insert_with(|| Box::new([0; PAGE as usize]));
+            .or_insert_with(|| fresh(addr / PAGE));
         let off = (addr % PAGE) as usize;
         // SAFETY: as `SparseHost::map`.
         Some(unsafe {
