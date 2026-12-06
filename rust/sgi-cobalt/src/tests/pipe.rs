@@ -765,3 +765,37 @@ fn a_reset_with_jobs_in_flight_completes_nothing() {
     assert!(!r.p.front.irq_level());
     assert_eq!(r.p.front.read(EXEC) >> 12, crate::regs::POS_NONE);
 }
+
+#[test]
+fn the_processors_memory_lends_what_the_shells_lends() {
+    let mut r = Rig::new();
+    let mut d = Dyn(&mut r.ram);
+    assert!(d.lend(POOL, 64, true).is_some(), "the borrow was dropped");
+    d.unlend();
+}
+
+#[test]
+fn the_processors_memory_forwards_the_stores_of_runs() {
+    struct Runs(bool);
+    impl Memory for Runs {
+        fn read(&mut self, _: u64, _: &mut [u8]) -> bool {
+            true
+        }
+        fn write(&mut self, _: u64, _: &[u8]) -> bool {
+            true
+        }
+        fn write_runs(&mut self, _: u64, _: &[u8], _: &[(usize, usize)]) -> bool {
+            self.0 = true;
+            true
+        }
+        fn write_diff(&mut self, _: u64, _: &[u8], _: &[u8]) -> Option<u64> {
+            Some(7)
+        }
+        fn log(&mut self, _: LogKind, _: &str) {}
+    }
+    let mut m = Runs(false);
+    let mut d = Dyn(&mut m);
+    assert!(d.write_runs(0, &[0; 8], &[(0, 8)]));
+    assert_eq!(d.write_diff(0, &[0; 8], &[1; 8]), Some(7));
+    assert!(m.0, "write_runs fell back to write");
+}

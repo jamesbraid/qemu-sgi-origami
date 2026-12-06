@@ -44,8 +44,23 @@ impl Memory for Dyn<'_> {
     fn write(&mut self, addr: u64, data: &[u8]) -> bool {
         self.0.write(addr, data)
     }
+    fn write_runs(&mut self, base: u64, data: &[u8], runs: &[(usize, usize)]) -> bool {
+        self.0.write_runs(base, data, runs)
+    }
+    fn write_diff(&mut self, base: u64, was: &[u8], now: &[u8]) -> Option<u64> {
+        self.0.write_diff(base, was, now)
+    }
     fn and32(&mut self, addr: u64, mask: [u8; 4]) -> bool {
         self.0.and32(addr, mask)
+    }
+    fn lend(&mut self, addr: u64, len: usize, write: bool) -> Option<*mut u8> {
+        self.0.lend(addr, len, write)
+    }
+    fn lent_written(&mut self, addr: u64, len: usize) {
+        self.0.lent_written(addr, len)
+    }
+    fn unlend(&mut self) {
+        self.0.unlend()
     }
     fn log(&mut self, kind: LogKind, msg: &str) {
         self.0.log(kind, msg)
