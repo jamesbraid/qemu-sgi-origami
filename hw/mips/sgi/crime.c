@@ -11,6 +11,7 @@
  */
 #include "qemu/osdep.h"
 #include "hw/mips/sgi/crime.h"
+#include "hw/mips/sgi/sgi-clock.h"
 #include "hw/core/irq.h"
 #include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
@@ -512,7 +513,7 @@ static uint32_t crime_timer_value(SGICrimeState *s)
 {
     uint32_t count, fraction;
 
-    crime_timer_snapshot(s, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL),
+    crime_timer_snapshot(s, sgi_clock_get_ns(s->timer_clock),
                          &count, &fraction);
     return count;
 }
@@ -1004,7 +1005,7 @@ static MemTxResult crime_write(void *opaque, hwaddr offset, uint64_t value,
         if (s->legacy_software || !(value >> 32)) {
             s->timer_base = value;
             s->timer_fraction = 0;
-            s->timer_epoch_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+            s->timer_epoch_ns = sgi_clock_get_ns(s->timer_clock);
             return MEMTX_OK;
         }
         break;
@@ -1041,7 +1042,7 @@ static void crime_reset_enter(Object *obj, ResetType type)
     s->software = 0;
     s->timer_base = 0;
     s->timer_fraction = 0;
-    s->timer_epoch_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    s->timer_epoch_ns = sgi_clock_get_ns(s->timer_clock);
     s->memory_error_status = 0;
     s->memory_error_address = 0;
     s->control_check = 0;
@@ -1069,7 +1070,7 @@ static void crime_reset_hold(Object *obj, ResetType type)
 static bool crime_pre_save(void *opaque, Error **errp)
 {
     SGICrimeState *s = opaque;
-    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    int64_t now = sgi_clock_get_ns(s->timer_clock);
     uint32_t count, fraction;
 
     /* The stream has no field for queued drawing, so none may remain. */
@@ -1136,7 +1137,7 @@ static int crime_post_load(void *opaque, int version_id)
     s->engine.render = s->incoming_render;
     s->engine.healthy_memory_reported = false;
     s->engine.render_mode_reported = 0;
-    s->timer_epoch_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+    s->timer_epoch_ns = sgi_clock_get_ns(s->timer_clock);
     crime_update_bank_mapping(s);
     crime_update_irq(s);
     return 0;
@@ -1476,6 +1477,9 @@ static void crime_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "sgi-crime: %s is \"%s\", not a whole number from "
                    "%" PRIu64 " to %" PRIu64, variable, getenv(variable),
                    low, high);
+        return;
+    }
+    if (!sgi_clock_parse(s->timer_clock_name, &s->timer_clock, errp)) {
         return;
     }
     s->profile_id = s->legacy_software ? 1 : 0;
@@ -1897,6 +1901,7 @@ static const Property crime_properties[] = {
                      false),
     DEFINE_PROP_BOOL("prom-id-word", SGICrimeState, prom_id_word, false),
     DEFINE_PROP_BOOL("cpu-big-endian", SGICrimeState, cpu_big_endian, true),
+    DEFINE_PROP_STRING("x-timer-clock", SGICrimeState, timer_clock_name),
 };
 
 static void crime_class_init(ObjectClass *klass, const void *data)

@@ -3024,6 +3024,17 @@ config_host_data.set('CONFIG_PTHREAD_CONDATTR_SETCLOCK', cc.links(osdep_prefix +
     pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
     return 0;
   }''', dependencies: threads))
+config_host_data.set('CONFIG_PTHREAD_GETCPUCLOCKID', host_os != 'windows' and cc.links(osdep_prefix + '''
+  #include <pthread.h>
+  #include <time.h>
+
+  int main(void)
+  {
+    clockid_t id;
+    struct timespec ts;
+    return pthread_getcpuclockid(pthread_self(), &id) ||
+           clock_gettime(id, &ts);
+  }''', dependencies: threads))
 config_host_data.set('CONFIG_PTHREAD_AFFINITY_NP', cc.links(osdep_prefix + '''
   #include <pthread.h>
 

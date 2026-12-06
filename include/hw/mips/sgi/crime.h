@@ -7,6 +7,7 @@
 #include "hw/display/sgi/sgi-ram.h"
 #include "hw/mips/sgi/crime-engine.h"
 #include "hw/mips/sgi/regs/crime.h"
+#include "hw/mips/sgi/sgi-clock.h"
 #include "qapi/error.h"
 #include "qemu/timer.h"
 
@@ -75,6 +76,8 @@ struct SGICrimeState {
     uint32_t timer_base;
     uint32_t timer_fraction;
     int64_t timer_epoch_ns;
+    char *timer_clock_name;
+    SGIClockSource timer_clock;
     uint32_t memory_error_status;
     uint32_t memory_error_address;
     uint8_t control_check;

@@ -470,6 +470,85 @@ static void test_timer_counter(void)
     qtest_quit(s);
 }
 
+static void crime_set_cpu_ns(QTestState *s, int64_t ns)
+{
+    qtest_qmp_assert_success(s,
+        "{'execute':'qom-set','arguments':{"
+        "'path':'/machine/peripheral/cpuclk','property':'cpu-time-ns',"
+        "'value':%" PRId64 "}}", ns);
+}
+
+static void test_timer_cpu_time_clock(void)
+{
+    QTestState *s = qtest_initf(MEMTX_TEST_DEVICE "-M none -cpu R10000 "
+        "-S -device sgi-clock-test-fixture,id=cpuclk "
+        "-device sgi-crime,id=crime,interface-revision=1,"
+        "x-timer-clock=cpu-time");
+
+    qtest_sysbus_mmio_map(s, CRIME_PATH, 0, CRIME_BASE);
+    crime_set_cpu_ns(s, 5000000);
+    qtest_writeq(s, CRIME_TIMER, 0);
+    /* A host stall is virtual time with no CPU time, so it does not count. */
+    qtest_clock_step(s, 1000000000);
+    g_assert_cmphex(qtest_readq(s, CRIME_TIMER), ==, 0);
+    crime_set_cpu_ns(s, 6000000);
+    g_assert_cmphex(qtest_readq(s, CRIME_TIMER), ==, 66666);
+    crime_set_cpu_ns(s, 5000000 + 1000000000);
+    g_assert_cmphex(qtest_readq(s, CRIME_TIMER), ==, 66666666);
+    qtest_quit(s);
+}
+
+static QTestState *crime_start_cpu_time(const char *extra)
+{
+    QTestState *s = qtest_initf(MEMTX_TEST_DEVICE "-M none -cpu R10000 "
+        "-S -device sgi-clock-test-fixture,id=cpuclk "
+        "-device sgi-crime,id=crime,interface-revision=1,"
+        "x-timer-clock=cpu-time %s", extra);
+
+    qtest_sysbus_mmio_map(s, CRIME_PATH, 0, CRIME_BASE);
+    return s;
+}
+
+static void test_timer_cpu_time_migration(void)
+{
+    g_autofree char *directory = g_dir_make_tmp("crime-clock-XXXXXX", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s/migration.sock",
+                                           directory);
+    QTestState *from = crime_start_cpu_time("");
+    QTestState *to = crime_start_cpu_time("-incoming defer");
+
+    crime_set_cpu_ns(from, 5000000);
+    qtest_writeq(from, CRIME_TIMER, 0x100);
+    crime_set_cpu_ns(from, 6000000);
+    g_assert_cmphex(qtest_readq(from, CRIME_TIMER), ==, 0x100 + 66666);
+    /* The destination's CPU time and sampled clock differ; no jump on load. */
+    crime_set_cpu_ns(to, 900000000);
+    qtest_readq(to, CRIME_TIMER);
+    crime_set_cpu_ns(to, 905000000);
+    qtest_readq(to, CRIME_TIMER);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    g_assert_cmphex(qtest_readq(to, CRIME_TIMER), ==, 0x100 + 66666);
+    crime_set_cpu_ns(to, 906000000);
+    g_assert_cmphex(qtest_readq(to, CRIME_TIMER), ==, 0x100 + 133333);
+    qtest_quit(from);
+    qtest_quit(to);
+    g_rmdir(directory);
+}
+
+static void test_timer_clock_rejected(void)
+{
+    QTestState *s = qtest_init("-M none -cpu R10000 -S");
+    QDict *response = qtest_qmp(s, "{'execute':'device_add','arguments':{"
+        "'driver':'sgi-crime','id':'crime','x-timer-clock':'wall'}}");
+
+    g_assert_true(qdict_haskey(response, "error"));
+    qobject_unref(response);
+    qtest_quit(s);
+}
+
 static void test_timer_invalid_access(void)
 {
     QTestState *s = crime_start("");
@@ -1522,6 +1601,12 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/crime/prom-id-word",
                    test_prom_id_word);
     qtest_add_func("/sgi/crime/timer-counter", test_timer_counter);
+    qtest_add_func("/sgi/crime/timer-cpu-time-clock",
+                   test_timer_cpu_time_clock);
+    qtest_add_func("/sgi/crime/timer-cpu-time-migration",
+                   test_timer_cpu_time_migration);
+    qtest_add_func("/sgi/crime/timer-clock-rejected",
+                   test_timer_clock_rejected);
     qtest_add_func("/sgi/crime/timer-invalid-access",
                    test_timer_invalid_access);
     qtest_add_func("/sgi/crime/timer-no-irq", test_timer_no_irq);

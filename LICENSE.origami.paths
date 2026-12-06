@@ -343,6 +343,7 @@ hw/mips/sgi/regs/crime.h
 hw/mips/sgi/regs/mte.h
 hw/mips/sgi/regs/re.h
 hw/mips/sgi/scsi-hd-inquiry.c
+hw/mips/sgi/sgi-clock.c
 hw/mips/sgi/sgi-cpu.c
 hw/mips/sgi/sgi-graphics.c
 hw/mips/sgi/sgi-machines-qmp-stub.c
@@ -480,6 +481,7 @@ include/hw/mips/sgi/prom-image.h
 include/hw/mips/sgi/sgi-board-cdrom.h
 include/hw/mips/sgi/sgi-board-identity.h
 include/hw/mips/sgi/sgi-board-mac.h
+include/hw/mips/sgi/sgi-clock.h
 include/hw/mips/sgi/sgi-cpu.h
 include/hw/mips/sgi/sgi-graphics.h
 include/hw/mips/sgi/sgi-machines.h
@@ -1486,6 +1488,7 @@ tests/functional/mips64/test_irix_eg.py
 tests/functional/mips64/test_irix_io9_tg_perf.py
 tests/functional/mips64/test_prom_diagnostics.py
 tests/functional/mips64/test_prom_diagnostics_verdict.py
+tests/qtest/fixtures/sgi-clock-test.c
 tests/qtest/fixtures/sgi-mace-audio.c
 tests/qtest/fixtures/sgi-mace-i2c.c
 tests/qtest/fixtures/sgi-mace-video.c
