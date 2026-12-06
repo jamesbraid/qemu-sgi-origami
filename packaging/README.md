@@ -167,6 +167,11 @@ build fails if it is gone), the NDK's `libc++_shared.so` in `lib/`, the licences
 versions, the hashes of the programs and their imports. The unit tests
 the release job builds are cross-compiled and run on a device.
 
+rustc links the emulator and gives it its own library directory, on the
+build machine, as a RUNPATH entry. `android-build.py` edits every entry
+outside `$ORIGIN` out of the programs and tests with Meson's ELF editor,
+then fails the build if a shipped file still has one.
+
 A second asset, `sgi-origami-<version>-android-arm64-tests.tar.gz`, carries
 the unstripped emulator as `qemu-system-mips64-unstripped`, the tests
 `test-coroutine`, `test-thread-pool`, `test-aio`, `test-aio-multithread` and
