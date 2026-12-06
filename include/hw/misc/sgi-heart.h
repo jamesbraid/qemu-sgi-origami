@@ -35,6 +35,9 @@ struct SGIHeartState {
     MemoryRegion packet_ram;
     MemoryRegion *cpu_memory;
     qemu_irq processor[HEART_PROCESSOR_LINES];
+    /* Output n is high while mode bit 60+n holds processor n. */
+    qemu_irq processor_disable[HEART_PROCESSORS];
+    uint8_t disabled;
     MemoryRegion backing[HEART_BANKS];
     /*
      * Writes through the ECC overlay land here, so translated code from

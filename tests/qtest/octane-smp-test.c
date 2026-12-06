@@ -33,6 +33,7 @@
 #define MB_CAUSE        0x70
 #define MB_GO           0x80
 #define MB_MEMERR       0x90
+#define MB_ENTRIES      0xa0
 
 #define OPC_DADDIU      25
 #define STATUS_IE       1
@@ -45,6 +46,8 @@
 #define ECC_ENABLE      ((1ULL << 15) | 1)
 #define ECC_GENERATE    (1ULL << 19)
 #define CAUSE_IP_SHIFT  8
+#define HOLD(n)         (1ULL << (60 + (n)))
+#define COUNTS          5000
 
 typedef enum {
     CASE_ID,
@@ -52,6 +55,9 @@ typedef enum {
     CASE_PENDING,
     CASE_ARMED,
     CASE_BOOTS,
+    CASE_COUNTER,
+    CASE_VCPU_HOLD,
+    CASE_HAMMER,
     CASE_ERRORS,
 } Case;
 
@@ -140,6 +146,51 @@ static void build_image(SN0Image *p, Case which)
         sn0_emit_i(p, OPC_DADDIU, SN0_R_T0, SN0_R_T0, 1);
         sn0_emit_i(p, SN0_OPC_SD, SN0_R_T2, SN0_R_T0, 0);
         break;
+    case CASE_COUNTER:
+        /* Count entries once, then count in the CPU's own slot forever. */
+        emit_slot(p, MB_ENTRIES);
+        sn0_emit_i(p, SN0_OPC_LD, SN0_R_T2, SN0_R_T0, 0);
+        sn0_emit_i(p, OPC_DADDIU, SN0_R_T0, SN0_R_T0, 1);
+        sn0_emit_i(p, SN0_OPC_SD, SN0_R_T2, SN0_R_T0, 0);
+        emit_slot(p, MB_COUNT);
+        cpu1 = p->pos;
+        sn0_emit_i(p, SN0_OPC_LD, SN0_R_T2, SN0_R_T0, 0);
+        sn0_emit_i(p, OPC_DADDIU, SN0_R_T0, SN0_R_T0, 1);
+        sn0_emit_i(p, SN0_OPC_SD, SN0_R_T2, SN0_R_T0, 0);
+        at = sn0_emit_branch(p, SN0_OPC_BEQ, 0, 0);
+        sn0_patch_branch(p, at, cpu1);
+        return;
+    case CASE_VCPU_HOLD:
+    case CASE_HAMMER:
+        /* CPU 0 holds and releases the counting CPU 1, once or in a loop. */
+        cpu1 = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_S1, SN0_R_ZERO);
+        sn0_emit_li64(p, SN0_R_T1, UNCACHED(HEART_REGS));
+        sn0_emit_li64(p, SN0_R_T8, HOLD(1));
+        if (which == CASE_HAMMER) {
+            at = p->pos;
+            sn0_emit_i(p, SN0_OPC_SD, SN0_R_T1, SN0_R_T8, 0);
+            sn0_emit_i(p, SN0_OPC_SD, SN0_R_T1, SN0_R_ZERO, 0);
+            sn0_patch_branch(p, sn0_emit_branch(p, SN0_OPC_BEQ, 0, 0), at);
+        } else {
+            emit_wait_word(p, MB_COUNT + 8 + 4);
+            sn0_emit_i(p, SN0_OPC_SD, SN0_R_T1, SN0_R_T8, 0);
+            sn0_emit_li(p, SN0_R_T0, 1);
+            sn0_emit_i(p, SN0_OPC_SW, SN0_R_K0, SN0_R_T0, MB_ARMED);
+            emit_wait_word(p, MB_GO);
+            sn0_emit_i(p, SN0_OPC_SD, SN0_R_T1, SN0_R_ZERO, 0);
+            sn0_emit_li(p, SN0_R_T0, 1);
+            sn0_emit_i(p, SN0_OPC_SW, SN0_R_K0, SN0_R_T0, MB_DONE0);
+            sn0_emit_park(p);
+        }
+        sn0_patch_branch(p, cpu1, p->pos);
+        emit_slot(p, MB_COUNT);
+        cpu1 = p->pos;
+        sn0_emit_i(p, SN0_OPC_LD, SN0_R_T2, SN0_R_T0, 0);
+        sn0_emit_i(p, OPC_DADDIU, SN0_R_T0, SN0_R_T0, 1);
+        sn0_emit_i(p, SN0_OPC_SD, SN0_R_T2, SN0_R_T0, 0);
+        at = sn0_emit_branch(p, SN0_OPC_BEQ, 0, 0);
+        sn0_patch_branch(p, at, cpu1);
+        return;
     case CASE_ERRORS:
         /* Each CPU reads an ECC-poisoned word; CPU 1 then takes a bus error. */
         sn0_emit_li64(p, SN0_R_T9, UNCACHED(HEART_REGS));
@@ -381,6 +432,159 @@ static void test_reset_both(gconstpointer data)
     qtest_quit(s);
 }
 
+static uint64_t counter(QTestState *s, unsigned n)
+{
+    return qtest_readq(s, MAILBOX + MB_COUNT + 8 * n);
+}
+
+static void wait_counter(QTestState *s, unsigned n, uint64_t above)
+{
+    SgiWait w;
+
+    sgi_wait_start(&w, "CPU %u counting past %" PRIu64, n, above);
+    while (counter(s, n) <= above && sgi_wait_continue(&w, 1000)) {
+        /* poll */
+    }
+    g_assert_cmpuint(counter(s, n), >, above);
+}
+
+static void set_mode(QTestState *s, uint64_t bits, bool on)
+{
+    uint64_t mode = qtest_readq(s, HEART_REGS);
+
+    qtest_writeq(s, HEART_REGS, on ? mode | bits : mode & ~bits);
+}
+
+#define STILL_US        300000
+
+/* A hold lands on the CPU's own thread: wait until its counter is flat. */
+static uint64_t wait_held(QTestState *s, unsigned n)
+{
+    uint64_t held;
+    SgiWait w;
+
+    sgi_wait_start(&w, "CPU %u stopping", n);
+    do {
+        held = counter(s, n);
+        g_usleep(50000);
+    } while (counter(s, n) != held && sgi_wait_continue(&w, 0));
+    return held;
+}
+
+/*
+ * Mode bit 60+n freezes CPU n, which resumes where it stopped; bits of absent
+ * CPUs do nothing and a system reset releases the hold.
+ */
+static void test_disable_holds(gconstpointer data)
+{
+    QTestState *s = start(CASE_COUNTER, GPOINTER_TO_UINT(data), "");
+    uint64_t held;
+
+    run(s);
+    wait_counter(s, 1, 0);
+    set_mode(s, HOLD(2) | HOLD(3), true);
+    wait_counter(s, 1, counter(s, 1) + COUNTS);
+    set_mode(s, HOLD(1), true);
+    held = wait_held(s, 1);
+    wait_counter(s, 0, counter(s, 0) + COUNTS);
+    g_assert_cmpuint(counter(s, 1), ==, held);
+
+    qtest_qmp_assert_success(s, "{'execute':'stop'}");
+    run(s);
+    wait_counter(s, 0, counter(s, 0) + COUNTS);
+    g_assert_cmpuint(counter(s, 1), ==, held);
+
+    set_mode(s, HOLD(1), false);
+    wait_counter(s, 1, held + COUNTS);
+    g_assert_cmpuint(qtest_readq(s, MAILBOX + MB_ENTRIES + 8), ==, 1);
+
+    set_mode(s, HOLD(1), true);
+    held = wait_held(s, 1);
+    qtest_qmp_assert_success(s, "{'execute':'system_reset'}");
+    wait_counter(s, 1, held);
+    g_assert_cmpuint(qtest_readq(s, MAILBOX + MB_ENTRIES + 8), ==, 2);
+    g_assert_cmphex(qtest_readq(s, HEART_REGS) >> 60, ==, 0);
+    qtest_quit(s);
+}
+
+/* A hold released while the machine is stopped must not start the CPU. */
+static void test_release_while_stopped(gconstpointer data)
+{
+    QTestState *s = start(CASE_COUNTER, GPOINTER_TO_UINT(data), "");
+    uint64_t held;
+
+    run(s);
+    wait_counter(s, 1, 0);
+    set_mode(s, HOLD(1), true);
+    wait_counter(s, 0, counter(s, 0) + COUNTS);
+    qtest_qmp_assert_success(s, "{'execute':'stop'}");
+    held = counter(s, 1);
+    set_mode(s, HOLD(1), false);
+    g_usleep(STILL_US);
+    g_assert_cmpuint(counter(s, 1), ==, held);
+    run(s);
+    wait_counter(s, 1, held + COUNTS);
+    qtest_quit(s);
+}
+
+/* A processor writes the hold and the release of another itself. */
+static void test_vcpu_holds(gconstpointer data)
+{
+    QTestState *s = start(CASE_VCPU_HOLD, GPOINTER_TO_UINT(data), "");
+    uint64_t held;
+
+    run(s);
+    wait_word(s, MAILBOX + MB_ARMED, "CPU 0 holds CPU 1");
+    g_assert_cmphex(qtest_readq(s, HEART_REGS) >> 60, ==, 2);
+    held = wait_held(s, 1);
+    g_usleep(STILL_US);
+    g_assert_cmpuint(counter(s, 1), ==, held);
+    qtest_writel(s, MAILBOX + MB_GO, 1);
+    wait_word(s, MAILBOX + MB_DONE0, "CPU 0 releases CPU 1");
+    g_assert_cmphex(qtest_readq(s, HEART_REGS) >> 60, ==, 0);
+    wait_counter(s, 1, held + COUNTS);
+    qtest_quit(s);
+}
+
+/* Stop and continue while a CPU holds and releases another in a loop. */
+static void test_stop_under_holds(gconstpointer data)
+{
+    QTestState *s = start(CASE_HAMMER, GPOINTER_TO_UINT(data), "");
+
+    run(s);
+    for (unsigned i = 0; i < 20; i++) {
+        qtest_qmp_assert_success(s, "{'execute':'stop'}");
+        run(s);
+    }
+    wait_counter(s, 1, counter(s, 1) + COUNTS);
+    qtest_quit(s);
+}
+
+/*
+ * One store releases a held CPU and requests a cold reset: the release must
+ * not undo the pause the reset starts, and the CPU re-enters the reset vector.
+ */
+static void test_release_with_reset(gconstpointer data)
+{
+    QTestState *s = start(CASE_COUNTER, GPOINTER_TO_UINT(data), "");
+    uint64_t held;
+    SgiWait w;
+
+    run(s);
+    wait_counter(s, 1, 0);
+    set_mode(s, HOLD(1), true);
+    held = wait_held(s, 1);
+    qtest_writeq(s, HEART_REGS, 1ULL << 23);
+    sgi_wait_start(&w, "CPU 1 back at the reset vector");
+    while (qtest_readq(s, MAILBOX + MB_ENTRIES + 8) < 2 &&
+           sgi_wait_continue(&w, 1000)) {
+        /* poll */
+    }
+    g_assert_cmpuint(qtest_readq(s, MAILBOX + MB_ENTRIES + 8), ==, 2);
+    wait_counter(s, 1, held);
+    qtest_quit(s);
+}
+
 /* The status word carries one present bit per fitted CPU. */
 static void test_status(gconstpointer data)
 {
@@ -479,6 +683,38 @@ static void test_migrate(gconstpointer data)
     rmdir(dir);
 }
 
+/* A held CPU migrates held, and runs on once released on the destination. */
+static void test_migrate_held(gconstpointer data)
+{
+    unsigned thread = GPOINTER_TO_UINT(data);
+    g_autofree char *dir = g_dir_make_tmp("octane-smp-XXXXXX", NULL);
+    g_autofree char *socket = g_build_filename(dir, "migrate.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    QTestState *from = start(CASE_COUNTER, thread, "");
+    QTestState *to = start(CASE_COUNTER, thread, "-incoming defer");
+    uint64_t held;
+
+    run(from);
+    wait_counter(from, 1, 0);
+    set_mode(from, HOLD(1), true);
+    wait_counter(from, 0, counter(from, 0) + COUNTS);
+    qtest_qmp_assert_success(from, "{'execute':'stop'}");
+    held = counter(from, 1);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming', 'arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_migrate_resume(to);
+    g_assert_cmphex(qtest_readq(to, HEART_REGS) >> 60, ==, 2);
+    wait_counter(to, 0, counter(to, 0) + COUNTS);
+    g_assert_cmpuint(counter(to, 1), ==, held);
+    set_mode(to, HOLD(1), false);
+    wait_counter(to, 1, held + COUNTS);
+    qtest_quit(to);
+    qtest_quit(from);
+    unlink(socket);
+    rmdir(dir);
+}
+
 /* A third processor is more than the board fits. */
 static void test_refusals(void)
 {
@@ -508,9 +744,15 @@ int main(int argc, char **argv)
         { "ipi-both-masks", test_ipi_both_masks },
         { "requester-fields", test_requester_fields },
         { "reset-both", test_reset_both },
+        { "disable-holds", test_disable_holds },
+        { "release-while-stopped", test_release_while_stopped },
+        { "vcpu-holds", test_vcpu_holds },
+        { "stop-under-holds", test_stop_under_holds },
+        { "release-with-reset", test_release_with_reset },
         { "status", test_status },
         { "restart-le", test_restart_le },
         { "migrate", test_migrate },
+        { "migrate-held", test_migrate_held },
     };
 
     g_test_init(&argc, &argv, NULL);

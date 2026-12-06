@@ -37,6 +37,9 @@
 #include "hw/scsi/qlogic-isp.h"
 #include "system/address-spaces.h"
 #include "system/system.h"
+#include "system/cpus.h"
+#include "system/runstate.h"
+#include "qemu/main-loop.h"
 #include "system/block-backend.h"
 #include "system/blockdev.h"
 #include "hw/block/flash.h"
@@ -127,6 +130,11 @@ typedef struct OctaneMachineState {
     GHashTable *storage;
     bool flash_select;
     bool flash_strap;
+    /* The fitted processors, and which of them mode bits 63:60 hold. */
+    CPUState *cpu[HEART_PROCESSORS];
+    uint8_t held;
+    /* True while a system reset runs, with every vCPU paused. */
+    bool resetting;
     /* mac=, or NULL for the derived default. */
     char *mac;
     /* emu-id=, serial= and hostid=, and what they come to. */
@@ -386,7 +394,9 @@ static void octane_reset(MachineState *machine, ResetType type)
     uint32_t base = 0;
     CPUState *cpu;
 
+    s->resetting = true;
     qemu_devices_reset(type);
+    s->resetting = false;
     /* Synthetic machine setup; the PROM may replace these descriptors. */
     for (unsigned bank = 0; bank < HEART_BANKS; bank++) {
         uint64_t capacity = s->bank_size[bank];
@@ -613,6 +623,62 @@ static void octane_map_mid_window(MemoryRegion *mr, Object *owner,
                                 ((uint64_t)widget << 31), mr);
 }
 
+/* On the held CPU's own thread, so the pause lands between instructions. */
+static void octane_sync_cpu(CPUState *cs, run_on_cpu_data data)
+{
+    OctaneMachineState *s = data.host_ptr;
+
+    if (qatomic_read(&s->held) & (1u << cs->cpu_index)) {
+        cpu_pause(cs);
+    }
+}
+
+/*
+ * Main thread only, so a release never undoes a reset's pause; a reset
+ * resumes everything itself.
+ */
+static void octane_release_cpus(void *opaque)
+{
+    OctaneMachineState *s = opaque;
+
+    if (s->resetting || !runstate_is_running()) {
+        return;
+    }
+    for (unsigned int n = 0; n < HEART_PROCESSORS; n++) {
+        CPUState *cs = s->cpu[n];
+
+        if (cs && cs->stopped && !(qatomic_read(&s->held) & (1u << n))) {
+            cpu_resume(cs);
+        }
+    }
+}
+
+static void octane_cpu_disable(void *opaque, int n, int level)
+{
+    OctaneMachineState *s = opaque;
+
+    qatomic_set(&s->held, level ? s->held | (1u << n) : s->held & ~(1u << n));
+    if (level) {
+        async_run_on_cpu(s->cpu[n], octane_sync_cpu, RUN_ON_CPU_HOST_PTR(s));
+    } else {
+        aio_bh_schedule_oneshot(qemu_get_aio_context(), octane_release_cpus,
+                                s);
+    }
+}
+
+/* Resuming the machine resumes every vCPU, so held ones stop again. */
+static void octane_vm_state_changed(void *opaque, bool running, RunState state)
+{
+    OctaneMachineState *s = opaque;
+
+    for (unsigned int n = 0; running && n < HEART_PROCESSORS; n++) {
+        if (s->held & (1u << n)) {
+            async_run_on_cpu(s->cpu[n], octane_sync_cpu,
+                             RUN_ON_CPU_HOST_PTR(s));
+        }
+    }
+}
+
 /* Build the machine; every refusal is returned through @errp. */
 static bool octane_realize(MachineState *machine, bool octane2, Error **errp)
 {
@@ -752,6 +818,7 @@ static bool octane_realize(MachineState *machine, bool octane2, Error **errp)
             return false;
         }
         cpus[n] = MIPS_CPU(dev);
+        s->cpu[n] = CPU(cpus[n]);
         cpu_mips_irq_init_cpu(cpus[n]);
         cpu_mips_clock_init(cpus[n]);
     }
@@ -815,6 +882,17 @@ static bool octane_realize(MachineState *machine, bool octane2, Error **errp)
                                         HEART_PROCESSOR_LEVELS * n + level,
                                         cpus[n]->env.irq[level + 2]);
         }
+    }
+
+    {
+        qemu_irq *hold = qemu_allocate_irqs(octane_cpu_disable, s,
+                                            machine->smp.cpus);
+
+        for (unsigned int n = 0; n < machine->smp.cpus; n++) {
+            qdev_connect_gpio_out_named(heart, "processor-disable", n,
+                                        hold[n]);
+        }
+        qemu_add_vm_change_state_handler(octane_vm_state_changed, s);
     }
 
     memory_region_init(proxy, OBJECT(machine), "octane.bridge-fabric",

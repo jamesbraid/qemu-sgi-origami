@@ -195,6 +195,19 @@ static unsigned int heart_requester(SGIHeartState *s)
     return 0;
 }
 
+/* Mode bits 63:60 hold processors 0 to 3; bits of absent ones are storage. */
+static void heart_update_disable(SGIHeartState *s)
+{
+    uint8_t wanted = extract64(s->mode, 60, 4) & ((1u << s->processors) - 1);
+
+    for (unsigned int n = 0; n < s->processors; n++) {
+        if ((wanted ^ s->disabled) & (1u << n)) {
+            qemu_set_irq(s->processor_disable[n], (wanted >> n) & 1);
+        }
+    }
+    s->disabled = wanted;
+}
+
 static void heart_update_irq(SGIHeartState *s)
 {
     uint64_t enabled = s->pending & s->mask[0];
@@ -1214,6 +1227,7 @@ static MemTxResult heart_write(void *opaque, hwaddr offset, uint64_t value,
             s->mode = value;
             heart_ecc_map(s);
             heart_update_irq(s);
+            heart_update_disable(s);
             if (value & HEART_COLD_RESET) {
                 qemu_system_reset_request(SHUTDOWN_CAUSE_GUEST_RESET);
             }
@@ -1331,6 +1345,7 @@ static void heart_reset_hold(Object *obj, ResetType type)
 
     heart_map_all(s);
     heart_update_irq(s);
+    heart_update_disable(s);
 }
 
 static int heart_pre_save(void *opaque)
@@ -1380,6 +1395,8 @@ static int heart_post_load(void *opaque, int version_id)
     }
     heart_map_all(s);
     heart_update_irq(s);
+    s->disabled = 0;
+    heart_update_disable(s);
     return 0;
 }
 
@@ -1529,6 +1546,8 @@ static void heart_init(Object *obj)
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->sdram_base);
     qdev_init_gpio_out_named(DEVICE(obj), s->processor, "processor",
                              HEART_PROCESSOR_LINES);
+    qdev_init_gpio_out_named(DEVICE(obj), s->processor_disable,
+                             "processor-disable", HEART_PROCESSORS);
     s->onewire_bus = onewire_create_bus(DEVICE(obj), "onewire");
     s->onewire_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL,
                                    heart_onewire_complete, s);
