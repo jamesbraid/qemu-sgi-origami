@@ -919,12 +919,9 @@ fn execute_in_place<P: RamPort>(
     let blend = color::Packer::new(packer.0, packer.1);
 
     for pixel in pixels.iter_mut().filter(|p| p.mask != 0) {
-        let mut one = [0u8; 4];
-
-        if !ram.read(pixel.destination_id, &mut one[..n]) {
+        let Some(old) = ram.read_pixel(pixel.destination_id, n) else {
             return Err(TRIANGLE_READ_FAILED);
-        }
-        let old = load_pixel(&one[..n]);
+        };
         let source = blend.pack(&components(pixel.color), old, (pixel.x, pixel.y));
         let result = rop(operation, source, old);
 
@@ -934,10 +931,7 @@ fn execute_in_place<P: RamPort>(
 
     for pixel in pixels.iter() {
         if pixel.mask != 0 {
-            let mut data = [0u8; 4];
-
-            store_pixel(&mut data[..n], pixel.color);
-            if !ram.write(pixel.destination_id, &data[..n]) {
+            if !ram.write_pixel(pixel.destination_id, n, pixel.color) {
                 colors.flush(port);
                 words.flush(port);
                 return Err(COLOR_WRITE_FAILED);
@@ -945,7 +939,7 @@ fn execute_in_place<P: RamPort>(
             colors.add(port, pixel.destination_id, n as u64);
         }
         if sz && pixel.sz_mask != 0 {
-            if !ram.write(pixel.sz_identity, &pixel.sz_value.to_be_bytes()) {
+            if !ram.write_pixel(pixel.sz_identity, 4, pixel.sz_value) {
                 colors.flush(port);
                 words.flush(port);
                 return Err(SZ_WRITE_FAILED);
@@ -1142,28 +1136,19 @@ fn execute_in_place_part(
     let blend = color::Packer::new(packer.0, packer.1);
 
     for pixel in pixels.iter_mut().filter(|p| p.mask != 0) {
-        let mut one = [0u8; 4];
-
-        if !ram.read(pixel.destination_id, &mut one[..n]) {
+        let Some(old) = ram.read_pixel(pixel.destination_id, n) else {
             return Err(TRIANGLE_READ_FAILED);
-        }
-        let old = load_pixel(&one[..n]);
+        };
         let source = blend.pack(&components(pixel.color), old, (pixel.x, pixel.y));
         let result = rop(operation, source, old);
 
         pixel.color = (old & !pixel.mask) | (result & pixel.mask);
     }
     for pixel in pixels.iter() {
-        if pixel.mask != 0 {
-            let mut data = [0u8; 4];
-
-            store_pixel(&mut data[..n], pixel.color);
-            if !ram.write(pixel.destination_id, &data[..n]) {
-                return Err(COLOR_WRITE_FAILED);
-            }
+        if pixel.mask != 0 && !ram.write_pixel(pixel.destination_id, n, pixel.color) {
+            return Err(COLOR_WRITE_FAILED);
         }
-        if sz && pixel.sz_mask != 0 && !ram.write(pixel.sz_identity, &pixel.sz_value.to_be_bytes())
-        {
+        if sz && pixel.sz_mask != 0 && !ram.write_pixel(pixel.sz_identity, 4, pixel.sz_value) {
             return Err(SZ_WRITE_FAILED);
         }
     }
