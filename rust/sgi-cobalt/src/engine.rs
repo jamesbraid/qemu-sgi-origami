@@ -53,6 +53,8 @@ struct Marker {
     cause: u32,
     /// The registers as the walk left them, published with it.
     status: [u32; S_WORDS],
+    /// When the guest stored its node's owner bit and when the walk copied it, for the profile.
+    stamp: (u64, u64),
 }
 
 /// Nodes one start or doorbell may walk before the engine gives up on a
@@ -572,6 +574,8 @@ pub struct Engine {
     seen_tail: u64,
     /// Cause bits raised since the pipeline last published, whatever a queued clear did to them.
     raised: u32,
+    /// The profile's stamps of the marker node being walked.
+    stamp: (u64, u64),
 }
 
 impl Default for Engine {
@@ -593,6 +597,7 @@ impl Engine {
             markers: VecDeque::new(),
             seen_tail: 0,
             raised: 0,
+            stamp: (0, 0),
             st,
             unimp_seen: HashSet::new(),
             link_next: 0,
@@ -1195,6 +1200,9 @@ impl Engine {
                 return;
             }
             let words: Vec<u32> = data.chunks_exact(4).map(le32).collect();
+            if link & (LINK_INTERRUPT | LINK_SYNC) != 0 {
+                self.stamp = prof::marker_copied(base, link & LINK_INTERRUPT != 0);
+            }
             prof::bump(prof::C::Nodes);
             prof::add(prof::C::NodeUnits, units as u64);
             if link & LINK_SYNC != 0 {
@@ -1392,7 +1400,9 @@ impl Engine {
             dump: None,
             cause,
             status,
+            stamp: self.stamp,
         });
+        self.stamp = (0, 0);
     }
 
     /// A context dump: the bytes are those of the registers now, and land with the completion.
@@ -1478,6 +1488,7 @@ impl Engine {
                 t.pass_ends();
                 self.st.occlusion |= u32::from(t.hits_before(m.at));
             }
+            prof::marker_retired(m.stamp, m.cause & CAUSE_PACKET != 0);
             if let Some((addr, sync)) = m.release {
                 let verdict = sync.then_some(self.st.occlusion != 0);
                 self.release_at(mem, addr, verdict);

@@ -1066,7 +1066,7 @@ pub unsafe extern "C" fn sgi_cobalt_fifo_stats(h: *mut IrisEngine, out: *mut u64
 /// `out` points to `n` words.
 #[no_mangle]
 pub unsafe extern "C" fn sgi_cobalt_prof_stats(out: *mut u64, n: usize) -> usize {
-    let mut all = [0u64; 64];
+    let mut all = [0u64; 512];
     let k = crate::prof::snapshot(&mut all);
     unsafe { std::ptr::copy_nonoverlapping(all.as_ptr(), out, k.min(n)) };
     k

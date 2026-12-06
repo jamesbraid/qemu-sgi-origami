@@ -18,6 +18,7 @@ use crate::engine::{Engine, S_CHAIN, S_EXEC, S_PARKED, S_SCISSOR, S_TEX, S_WORDS
 use crate::gfifo::GFifo;
 use crate::mem::{LogKind, Memory};
 use crate::park::{Bell, Parker};
+use crate::prof;
 use crate::regs::*;
 use crate::span::GuestRam;
 
@@ -219,6 +220,7 @@ impl Front {
     }
 
     fn wake(&self) {
+        prof::woke();
         self.parker.wake();
     }
 
@@ -231,14 +233,19 @@ impl Front {
 
     /// The processor has nothing to do: spin briefly, then sleep until the vCPU submits.
     fn idle(&self) {
+        prof::idled();
         for _ in 0..SPINS {
             if self.work_waits() {
+                prof::resumed(prof::H::SpinWake);
                 return;
             }
             std::hint::spin_loop();
         }
         if self.parker.park() {
             self.stats.parks.fetch_add(1, Relaxed);
+            prof::resumed(prof::H::ParkWake);
+        } else {
+            prof::resumed(prof::H::SpinWake);
         }
     }
 
@@ -258,12 +265,19 @@ impl Front {
         let level = !self.faulted.load(Acquire)
             && self.cause.load(Acquire) & self.enable.load(Acquire) & CAUSE_LINE_MASK != 0;
         if self.level.swap(level, AcqRel) != level {
+            if level {
+                prof::irq_rose();
+            }
             self.outbox.post(Event::Irq);
         }
     }
 
     pub fn irq_level(&self) -> bool {
-        self.level.load(Acquire) && !self.faulted.load(Acquire)
+        let up = self.level.load(Acquire) && !self.faulted.load(Acquire);
+        if up {
+            prof::irq_pumped();
+        }
+        up
     }
 
     /// Fault the engine: no completion is published after this.
@@ -300,6 +314,9 @@ impl Front {
                 if let Some(i) = word_index(o) {
                     self.words[i].store(val, Relaxed);
                 }
+                if o == EXEC && val & EXEC_START != 0 {
+                    prof::guest_started();
+                }
             }
         }
         // The processor takes cause and enable too, so its trace and saved state stay in order.
@@ -308,6 +325,7 @@ impl Front {
 
     /// A guest register read: the last published value; it never waits.
     pub fn read(&self, off: u64) -> u32 {
+        prof::guest_read();
         match off {
             CAUSE => self.cause.load(Acquire),
             ENABLE => self.enable.load(Acquire),
@@ -329,6 +347,7 @@ impl Front {
     /// The trapped store set the owner bit of the node at pool offset `off`. Only the latest
     /// position is kept: the processor looks at its own position in the chain whatever it is.
     pub fn doorbell(&self, off: u64) {
+        prof::ring_note(off);
         self.bell.ring(off);
         self.stats.bells.fetch_add(1, Relaxed);
         self.pushed.fetch_add(1, Release);
@@ -532,6 +551,7 @@ impl Front {
             }
             if eng.pending() && !self.faulted.load(Acquire) {
                 // A completion waits for the pool: poll, do not park.
+                prof::bump(prof::C::PendIters);
                 if std::mem::take(&mut moved) {
                     self.outbox.wake_now();
                 }
