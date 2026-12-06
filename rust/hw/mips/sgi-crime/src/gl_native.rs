@@ -1642,6 +1642,31 @@ mod tests {
     }
 
     #[test]
+    fn depth_control_bits_31_28_all_set_change_nothing_and_other_values_refuse() {
+        let run = |control: u64| {
+            let mut rig = deep(0x0700_0014);
+
+            rig.set(&[
+                (DRAWMODE, DRAW | 4 | 2),
+                (CONTROL, control),
+                (PLANE_START, 10 * 4096),
+            ]);
+            let outcome = rig.run();
+
+            let stored = rig.stored();
+
+            (outcome, rig.board.ram, stored)
+        };
+        let plain = run(3 << 25);
+
+        assert_eq!(plain.0, Outcome::Ok);
+        assert!(run(0xf000_0000 | 3 << 25) == plain);
+        for top in [1, 7, 8, 0xe] {
+            assert_eq!(run(top << 28 | 3 << 25).0, StopDump(UNSUPPORTED_CONTROLS));
+        }
+    }
+
+    #[test]
     fn an_unmapped_or_shared_depth_tile_refuses_the_command() {
         let mut rig = deep(0);
 

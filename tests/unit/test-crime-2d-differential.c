@@ -593,7 +593,7 @@ static void stage_depth(QTestState *s, bool triangle)
                   (chance(s, 50) ? 0 : 2) << 4 | 2;
     }
     if (chance(s, 3)) {
-        control |= 0xf0000000U;
+        control |= 0xe0000000U;
     }
     if (chance(s, 3)) {
         stencil |= 0x8000;
@@ -914,6 +914,10 @@ static uint64_t not_live_only_alpha(QTestState *s, unsigned offset,
 
 static void write_register(QTestState *s, unsigned offset, uint64_t value)
 {
+    if (offset == 0x1c0 && ((uint32_t)value >> 28) == 0xf) {
+        /* The live engine takes depth bits 31:28 all set; the reference not. */
+        value &= ~(1ULL << 28);
+    }
     value = not_live_only_alpha(s, offset, value);
     if ((offset >= 0x20 && offset <= 0x48) || texture_wide(offset)) {
         qtest_writeq(s, DE + offset, value);
@@ -967,11 +971,14 @@ static void start_command(QTestState *s)
     } else if (chance(s, 50)) {
         qtest_writel(s, DE + offset, base);
     } else {
-        qtest_writel(s, DE + offset,
-                     offset == 0x9f0 ? rng32(s) :
-                     not_live_only_alpha(s, offset - 0x800,
-                                         flip_value(s, offset - 0x800,
-                                                    base)));
+        uint64_t value = offset == 0x9f0 ? rng32(s) :
+            not_live_only_alpha(s, offset - 0x800,
+                                flip_value(s, offset - 0x800, base));
+
+        if (offset == 0x9c0 && ((uint32_t)value >> 28) == 0xf) {
+            value &= ~(1ULL << 28);
+        }
+        qtest_writel(s, DE + offset, value);
     }
 }
 

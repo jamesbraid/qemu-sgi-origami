@@ -220,6 +220,7 @@ pipeline-anchor-floors /mips64/sgi/crime/render/pipeline/anchor-floors
 pipeline-anchor-invariants /mips64/sgi/crime/render/pipeline/anchor-invariants
 sz-depth /mips64/sgi/crime/render/sz/depth-fixture
 sz-comparisons /mips64/sgi/crime/render/sz/comparisons
+sz-control-top-bits /mips64/sgi/crime/render/sz/control-top-bits
 sz-stencil /mips64/sgi/crime/render/sz/stencil
 sz-all-references /mips64/sgi/crime/render/sz/all-references
 sz-window /mips64/sgi/crime/render/sz/window
