@@ -32,6 +32,7 @@ struct MACEAudioTest {
     uint32_t status;
     uint32_t mask;
     bool ttl_wired;
+    bool lazy;
 };
 
 static bool fixture_ttl_wired(void *opaque)
@@ -57,7 +58,10 @@ static uint64_t fixture_read(void *opaque, hwaddr offset, unsigned size)
     MACEAudioTest *s = opaque;
     MACEAudio *a = &s->audio;
 
-    mace_audio_sync(a);
+    /* The timestamp read catches up by itself. */
+    if (offset < 0x400 || offset >= 0x418) {
+        mace_audio_sync(a);
+    }
     if (offset >= 0x500 && offset < 0x600) {
         MACEAudioClock *c = &a->clock[(offset - 0x500) / 0x40];
 
@@ -163,6 +167,12 @@ static uint64_t fixture_read(void *opaque, hwaddr offset, unsigned size)
         return a->host_time;
     case 0x380:
         return timer_pending(a->timer);
+    case 0x3a8:
+        return a->skipped;
+    case 0x3b0:
+        return a->init_deadline;
+    case 0x3b8:
+        return a->power_deadline;
     case 0x390:
         return timer_expire_time_ns(a->timer) -
                qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
@@ -287,6 +297,7 @@ static void fixture_realize(DeviceState *dev, Error **errp)
                              s->ram, 0, size);
     memory_region_add_subregion(&s->dma, 0x40000000, &s->native);
     memory_region_add_subregion(&s->dma, 0x80000000, &s->no_ecc);
+    s->audio.tick_all = !s->lazy;
     if (!mace_audio_realize(&s->audio, errp)) {
         return;
     }
@@ -332,6 +343,7 @@ static const Property fixture_properties[] = {
     DEFINE_AUDIO_PROPERTIES(MACEAudioTest, audio.backend),
     DEFINE_PROP_UINT64("mapped-bytes", MACEAudioTest, mapped_bytes, 0),
     DEFINE_PROP_UINT8("ring-offsets", MACEAudioTest, ring_offsets, 0),
+    DEFINE_PROP_BOOL("x-codec-lazy", MACEAudioTest, lazy, true),
     DEFINE_PROP_LINK("ram", MACEAudioTest, ram, TYPE_MEMORY_REGION,
                      MemoryRegion *),
 };
