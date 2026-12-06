@@ -3,7 +3,7 @@
 //! tile's owner draws them in push order. Jobs the tiles do not order wait for a drain first.
 
 use std::cell::{RefCell, UnsafeCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -318,33 +318,49 @@ impl Ram {
         Some(cur(&wins[at]))
     }
 
+    /// Report a span's written pages as runs; `clear` takes the marks, else they stay set.
+    fn report_win(&self, w: &Lent, clear: bool) {
+        let first = w.base / PAGE;
+        let end = w.base + w.span.len() as u64;
+        let mut run: Option<(u64, u64)> = None;
+        let report = |(a, b): (u64, u64)| {
+            let lo = ((first + a) * PAGE).max(w.base) - w.base;
+            let hi = ((first + b) * PAGE).min(end) - w.base;
+            self.host.dirty(&w.span, lo as usize, (hi - lo) as usize);
+        };
+        for (i, word) in w.bits.iter().enumerate() {
+            let mut bits = if clear {
+                word.swap(0, Ordering::Acquire)
+            } else {
+                word.load(Ordering::Acquire)
+            };
+            while bits != 0 {
+                let p = i as u64 * 64 + u64::from(bits.trailing_zeros());
+                bits &= bits - 1;
+                run = match run {
+                    Some((s, e)) if e == p => Some((s, p + 1)),
+                    other => {
+                        other.map(report);
+                        Some((p, p + 1))
+                    }
+                };
+            }
+        }
+        run.map(report);
+    }
+
+    /// Report the pages written so far and keep the marks: a job still running may store to a
+    /// reported page, which the report at close covers.
+    fn report(&self) {
+        let wins = self.wins.read().unwrap_or_else(|e| e.into_inner());
+        wins.iter().for_each(|w| self.report_win(w, false));
+    }
+
     /// Report the written pages once, as runs, and give the spans back.
     fn close(&self) {
         let mut wins = self.wins.write().unwrap_or_else(|e| e.into_inner());
         for w in wins.drain(..) {
-            let first = w.base / PAGE;
-            let end = w.base + w.span.len() as u64;
-            let mut run: Option<(u64, u64)> = None;
-            let report = |(a, b): (u64, u64)| {
-                let lo = ((first + a) * PAGE).max(w.base) - w.base;
-                let hi = ((first + b) * PAGE).min(end) - w.base;
-                self.host.dirty(&w.span, lo as usize, (hi - lo) as usize);
-            };
-            for (i, word) in w.bits.iter().enumerate() {
-                let mut bits = word.load(Ordering::Relaxed);
-                while bits != 0 {
-                    let p = i as u64 * 64 + u64::from(bits.trailing_zeros());
-                    bits &= bits - 1;
-                    run = match run {
-                        Some((s, e)) if e == p => Some((s, p + 1)),
-                        other => {
-                            other.map(report);
-                            Some((p, p + 1))
-                        }
-                    };
-                }
-            }
-            run.map(report);
+            self.report_win(&w, true);
             self.host.unmap(w.span);
         }
     }
@@ -362,14 +378,18 @@ fn cur(w: &Lent) -> Cur {
 pub(crate) struct Shared {
     ram: OnceLock<Ram>,
     states: Box<[Cell]>,
-    /// For each entry, whether a counted job under it saw a fragment pass since it was last taken.
+    /// For each slot, whether its counted job saw a fragment pass, until retirement takes it.
     hits: Box<[AtomicBool]>,
     pub(crate) tex: Mutex<TexCache>,
     /// What workers logged, once for each job and text, as the draw on one thread would.
     logs: Mutex<Vec<(u64, LogKind, String)>>,
     /// What draws left undrawn, once for each key, for the engine to log.
     skips: Mutex<Vec<(u32, &'static str)>>,
+    /// Set when `logs` or `skips` gained an entry, so retirement looks only then.
+    told: AtomicBool,
     fault: Mutex<Option<String>>,
+    /// Set after `fault` is: retirement reads this, not the lock.
+    faulted: AtomicBool,
 }
 
 /// What the workers told while the pool ran.
@@ -506,6 +526,7 @@ impl Memory for TileMem<'_> {
         let mut logs = lock(&self.sh.logs);
         if logs.len() < MAX_LOGS && !logs.iter().any(|(s, _, m)| *s == self.job && m == msg) {
             logs.push((self.job, kind, msg.to_string()));
+            self.sh.told.store(true, Ordering::Release);
         }
     }
 
@@ -541,6 +562,8 @@ type Run = Box<dyn Fn(&Job, Tile) + Send + Sync>;
 /// What the engine's producer side keeps of the pool.
 pub(crate) struct TileRender {
     pool: Arc<TilePool<Job, Run>>,
+    /// Worker threads the pool has; with none the walk's thread runs the tiles.
+    threads: usize,
     pub(crate) shared: Arc<Shared>,
     /// A packet may have changed the registers since the entry was made.
     maybe_changed: bool,
@@ -561,8 +584,9 @@ pub(crate) struct TileRender {
     inflight: u64,
     budget: u64,
     throttled: bool,
-    /// A counted job's fragment passed, as retirement saw it, and whether a counted job is queued.
-    hit: bool,
+    /// The slots whose counted job saw a fragment pass, in order, until a marker or a settle takes
+    /// them; and whether a counted job is queued.
+    hit_seqs: VecDeque<u64>,
     counted: bool,
     pub(crate) counts: TileCounts,
     /// The pages the snapshot's texture reads: None before it is asked, Some(None) where unknown.
@@ -626,11 +650,13 @@ impl TileRender {
                     }))
                 })
                 .collect(),
-            hits: (0..STATES).map(|_| AtomicBool::new(false)).collect(),
+            hits: (0..SLOTS).map(|_| AtomicBool::new(false)).collect(),
             tex: Mutex::new(TexCache::default()),
             logs: Mutex::new(Vec::new()),
             skips: Mutex::new(Vec::new()),
+            told: AtomicBool::new(false),
             fault: Mutex::new(None),
+            faulted: AtomicBool::new(false),
         });
         let sh = shared.clone();
         let run: Run = Box::new(move |job, tile| {
@@ -654,12 +680,13 @@ impl TileRender {
             let mut notes = Notes::new();
             let out = draw3d::with_clip(clip, || execute(st, &mut mem, &job.kind, &mut notes));
             if job.counted && out.hit {
-                sh.hits[job.state as usize].store(true, Ordering::Relaxed);
+                sh.hits[job.seq as usize & (SLOTS - 1)].store(true, Ordering::Relaxed);
             }
             if let Some((key, msg)) = out.skipped {
                 let mut skips = lock(&sh.skips);
                 if !skips.iter().any(|s| s.0 == key) {
                     skips.push((key, msg));
+                    sh.told.store(true, Ordering::Release);
                 }
             }
         });
@@ -671,9 +698,11 @@ impl TileRender {
         let sh = shared.clone();
         pool.on_panic(Box::new(move |why| {
             lock(&sh.fault).get_or_insert(format!("panic in a tile worker: {why}"));
+            sh.faulted.store(true, Ordering::Release);
         }));
         TileRender {
             pool,
+            threads: workers,
             shared,
             maybe_changed: false,
             cur: None,
@@ -687,7 +716,7 @@ impl TileRender {
             inflight: 0,
             budget: BUDGET,
             throttled: false,
-            hit: false,
+            hit_seqs: VecDeque::new(),
             counted: false,
             counts: TileCounts::default(),
             tex_pages: None,
@@ -726,6 +755,9 @@ impl TileRender {
     }
 
     pub(crate) fn fault(&self) -> Option<String> {
+        if !self.shared.faulted.load(Ordering::Acquire) {
+            return None;
+        }
         lock(&self.shared.fault).clone()
     }
 
@@ -740,10 +772,18 @@ impl TileRender {
     /// may rewrite what the held entry's levels were decoded from before the next job, so the
     /// next job takes a new entry.
     fn drain_now(&mut self) {
-        if std::mem::take(&mut self.pushed) {
+        if self.pushed {
             self.drains += 1;
             crate::prof::bump(crate::prof::C::Settles);
             self.pool.drain();
+        }
+        self.go_idle();
+    }
+
+    /// Every job has retired: give the spans back, reporting the pages written, and forget what
+    /// the jobs were pending over.
+    fn go_idle(&mut self) {
+        if std::mem::take(&mut self.pushed) {
             if let Some(r) = self.shared.ram.get() {
                 r.close();
             }
@@ -772,29 +812,117 @@ impl TileRender {
             let i = (self.tail & (SLOTS as u64 - 1)) as usize;
             let e = self.slot_state[i] as usize;
             self.inflight -= self.costs[i];
-            self.hit |= self.shared.hits[e].swap(false, Ordering::Relaxed);
+            if self.shared.hits[i].swap(false, Ordering::Relaxed) {
+                self.hit_seqs.push_back(self.tail);
+            }
             self.refs[e] -= 1;
             self.tail += 1;
         }
     }
 
     /// Run a tile on this thread if one is ready, else give the workers the processor.
-    fn help(&self) {
+    pub(crate) fn help(&self) {
         if !self.pool.run_ready() {
             std::thread::yield_now();
         }
     }
 
-    /// Whether a counted job is queued or a retired one's fragment is not yet in the latch.
+    /// Wait a moment for the pool: run a tile only where no worker thread would, else leave the
+    /// processor to them.
+    pub(crate) fn help_idle(&self) {
+        if self.threads == 0 {
+            self.help();
+        } else {
+            std::thread::yield_now();
+        }
+    }
+
+    /// Whether a counted job is queued or a pass it saw is not yet taken, so that the latch is
+    /// not final yet.
     pub(crate) fn counting_pending(&self) -> bool {
-        self.counted || self.hit
+        (self.counted && self.head != self.tail) || !self.hit_seqs.is_empty()
     }
 
     /// Whether a counted job's fragment passed since this was last asked, once the pool has
     /// retired the jobs.
     pub(crate) fn take_hit(&mut self) -> bool {
         self.retire();
-        std::mem::take(&mut self.hit)
+        let hit = !self.hit_seqs.is_empty();
+        self.hit_seqs.clear();
+        hit
+    }
+
+    /// Whether a counted job before slot `at` saw a fragment pass; takes those passes.
+    pub(crate) fn hits_before(&mut self, at: u64) -> bool {
+        let mut hit = false;
+        while self.hit_seqs.front().is_some_and(|&s| s < at) {
+            self.hit_seqs.pop_front();
+            hit = true;
+        }
+        hit
+    }
+
+    /// Jobs retired so far.
+    pub(crate) fn tail(&self) -> u64 {
+        self.tail
+    }
+
+    /// Jobs queued so far: what a marker queued now waits for.
+    pub(crate) fn head(&self) -> u64 {
+        self.head
+    }
+
+    /// Retire what the workers have finished, without waiting; the number retired so far. When
+    /// every job has, the spans go back.
+    pub(crate) fn poll(&mut self) -> u64 {
+        self.retire();
+        if self.head == self.tail && self.pushed {
+            self.go_idle();
+        }
+        self.tail
+    }
+
+    /// Whether jobs are queued that have not retired.
+    pub(crate) fn in_flight(&self) -> bool {
+        self.head != self.tail
+    }
+
+    /// Report the pages the retired jobs wrote as dirty, before a completion says they are done.
+    pub(crate) fn report_dirty(&self) {
+        if let Some(r) = self.shared.ram.get() {
+            r.report();
+        }
+    }
+
+    /// What the workers told since this was last asked, if anything. A job's logs wait for its
+    /// retirement, so a job that tiles run in turn tells each text once.
+    pub(crate) fn told(&self) -> Option<Told> {
+        if !self.shared.told.swap(false, Ordering::Acquire) {
+            return None;
+        }
+        let mut logs = lock(&self.shared.logs);
+        let (done, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut *logs)
+            .into_iter()
+            .partition(|(seq, ..)| *seq < self.tail);
+        if !wait.is_empty() {
+            *logs = wait;
+            self.shared.told.store(true, Ordering::Release);
+        }
+        drop(logs);
+        Some(Told {
+            logs: done.into_iter().map(|(_, k, m)| (k, m)).collect(),
+            skips: std::mem::take(&mut *lock(&self.shared.skips)),
+        })
+    }
+
+    fn take_told(&self) -> Told {
+        Told {
+            logs: std::mem::take(&mut *lock(&self.shared.logs))
+                .into_iter()
+                .map(|(_, kind, msg)| (kind, msg))
+                .collect(),
+            skips: std::mem::take(&mut *lock(&self.shared.skips)),
+        }
     }
 
     /// The registers of entry `i`, which the producer holds a reference to.
@@ -889,13 +1017,8 @@ impl TileRender {
     /// `drain_now`, and what the workers told.
     pub(crate) fn settle(&mut self) -> Told {
         self.drain_now();
-        Told {
-            logs: std::mem::take(&mut *lock(&self.shared.logs))
-                .into_iter()
-                .map(|(_, kind, msg)| (kind, msg))
-                .collect(),
-            skips: std::mem::take(&mut *lock(&self.shared.skips)),
-        }
+        self.shared.told.store(false, Ordering::Relaxed);
+        self.take_told()
     }
 
     /// Queue `kind` under `st`, or say the caller must draw it, once the pool has settled.

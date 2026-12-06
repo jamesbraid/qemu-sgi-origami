@@ -572,6 +572,10 @@ struct Piped(crate::pipeline::Pipeline, Arc<Mutex<Sparse>>);
 
 impl Target for Piped {
     fn write(&mut self, off: u64, v: u32) {
+        // The guest clears a cause bit after it has seen it, and a completion sets its bit late.
+        if off == CAUSE {
+            self.0.front.settle(std::time::Duration::MAX);
+        }
         self.0.front.write(off, v);
     }
 

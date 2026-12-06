@@ -53,12 +53,23 @@ pub(super) struct PipeRig {
     gate: Arc<(Mutex<bool>, Condvar)>,
     boom: Arc<std::sync::atomic::AtomicBool>,
     next_node: u32,
+    /// Opened when the rig drops, so a failed assertion does not leave the pool held.
+    tile: Option<Arc<super::tiles::TestRam>>,
+}
+
+impl Drop for PipeRig {
+    fn drop(&mut self) {
+        if let Some(t) = &self.tile {
+            t.gate.store(false, Relaxed);
+        }
+    }
 }
 
 const WAIT: Duration = Duration::from_secs(30);
 
 impl From<Rig> for PipeRig {
     fn from(r: Rig) -> PipeRig {
+        let tile = r.ram.tile.clone();
         let ram = Arc::new(Mutex::new(SendRam(r.ram)));
         let gate = Arc::new((Mutex::new(false), Condvar::new()));
         let boom = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -69,6 +80,7 @@ impl From<Rig> for PipeRig {
         };
         let outbox = Arc::new(sgi_engine::Outbox::new(None));
         PipeRig {
+            tile,
             p: Pipeline::new(r.e, host, outbox, None),
             ram,
             gate,
@@ -83,8 +95,13 @@ impl PipeRig {
         PipeRig::from(Rig::new())
     }
 
-    fn bytes<R>(&self, f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
+    pub(super) fn bytes<R>(&self, f: impl FnOnce(&mut Vec<u8>) -> R) -> R {
         f(&mut self.ram.lock().unwrap_or_else(|e| e.into_inner()).0.bytes)
+    }
+
+    pub(super) fn logs(&self) -> Vec<String> {
+        let ram = self.ram.lock().unwrap_or_else(|e| e.into_inner());
+        ram.0.log.iter().map(|(k, m)| format!("{k:?} {m}")).collect()
     }
 
     pub fn node(&mut self, packets: &[u32], flags: u32) -> u32 {
@@ -107,7 +124,7 @@ impl PipeRig {
         self.bytes(|b| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()))
     }
 
-    fn owned(&self, pos: u32) -> bool {
+    pub(super) fn owned(&self, pos: u32) -> bool {
         self.word0(pos) & 1 != 0
     }
 
@@ -147,7 +164,7 @@ impl PipeRig {
         self.p.front.call(|e, _| e.st.colour).unwrap()
     }
 
-    fn hold(&self, closed: bool) {
+    pub(super) fn hold(&self, closed: bool) {
         *self.gate.0.lock().unwrap() = closed;
         self.gate.1.notify_all();
     }
@@ -262,9 +279,11 @@ fn a_failing_tile_worker_withholds_the_next_completion() {
         tile.panic_on_map.store(true, Relaxed);
         r.start(a);
         r.settle();
+        let why = r.p.front.fault();
         assert!(
-            r.p.front.fault().unwrap().contains("tile worker"),
-            "{workers} workers"
+            why.as_deref().is_some_and(|w| w.contains("tile worker")),
+            "{workers} workers: fault {why:?}, owned {}",
+            r.owned(b)
         );
         assert!(
             r.owned(b),
@@ -527,6 +546,17 @@ fn doorbells_coalesce() {
 /// reads clear is drawn once the processor settles, and a node still owned is not.
 #[test]
 fn random_schedules_never_clear_an_undrawn_node() {
+    random_schedules(None);
+}
+
+/// The same with the pool, and a sync and a finish node among the five: a node is cleared once
+/// its draw is queued behind the draws before it and its completion has come.
+#[test]
+fn random_schedules_with_markers_clear_a_node_exactly_when_it_is_consumed() {
+    random_schedules(Some(&[0, 2]));
+}
+
+fn random_schedules(pools: Option<&[usize]>) {
     let mut seed = 0x1234_5678_9abc_def1u64;
     let mut rnd = move |n: u64| {
         seed = seed
@@ -535,9 +565,16 @@ fn random_schedules_never_clear_an_undrawn_node() {
         (seed >> 33) % n
     };
     for round in 0..3000 {
-        let mut r = PipeRig::new();
+        let mut r = match pools {
+            Some(w) => pooled(w[round % w.len()]).0,
+            None => PipeRig::new(),
+        };
+        let flags = [0, 0, LINK_SYNC, 0, LINK_INTERRUPT];
         let n: Vec<u32> = (0..5u32)
-            .map(|i| r.node(&fill(i + 1, 1 + 3 * i as i32, 1), 0))
+            .map(|i| {
+                let f = if pools.is_some() { flags[i as usize] } else { 0 };
+                r.node(&fill(i + 1, 1 + 3 * i as i32, 1), f)
+            })
             .collect();
         for &p in &n {
             r.close(p);
@@ -575,4 +612,140 @@ fn random_schedules_never_clear_an_undrawn_node() {
             }
         }
     }
+}
+
+/// A rig whose jobs run on `workers` pool threads, and the lender whose gate holds them.
+fn pooled(workers: usize) -> (PipeRig, Arc<super::tiles::TestRam>) {
+    let mut rig = Rig::new();
+    rig.draw_on_pool(workers);
+    let tile = rig.ram.tile.clone().unwrap();
+    (PipeRig::from(rig), tile)
+}
+
+/// Wait until the walk has reached position `pos`, which `call` sees though the pool is held.
+fn walked_to(r: &PipeRig, pos: u32) {
+    for _ in 0..30_000 {
+        if r.p.front.call(|e, _| e.st.exec_pos) == Some(pos) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    panic!("the walk did not reach {pos}");
+}
+
+/// A finish node is handed back, with its status and cause, when the jobs before it retire; the
+/// walk goes past it at once and the processor answers while it waits.
+#[test]
+fn a_finish_marker_completes_when_the_jobs_before_it_retire() {
+    let (mut r, tile) = pooled(2);
+    let a = r.node(&fill(1, 1, 1), 0);
+    let b = r.node(&fill(2, 5, 5), LINK_INTERRUPT);
+    let c = r.node(&fill(3, 9, 9), 0);
+    tile.gate.store(true, Relaxed);
+    r.start(a);
+    walked_to(&r, c);
+    assert!(r.owned(b), "handed back before the draws before it retired");
+    assert_eq!(r.p.front.read(CAUSE), 0);
+    assert_ne!(r.p.front.read(EXEC) >> 12, c, "status published ahead of it");
+    assert!(!r.p.front.settle(Duration::from_millis(50)), "settled with jobs held");
+    tile.gate.store(false, Relaxed);
+    r.settle();
+    assert_eq!(r.p.front.read(CAUSE), CAUSE_PACKET);
+    assert!(r.p.front.irq_level());
+    assert!(!r.owned(b) && r.owned(c));
+    assert_eq!((r.get(1, 1), r.get(5, 5), r.get(9, 9)), (1, 2, 0));
+    assert_eq!(r.p.front.read(EXEC) >> 12, c);
+}
+
+/// A sync node does not stop the walk; a plain node after it is handed back ahead of it, and the sync
+/// node waits for the jobs before it.
+#[test]
+fn a_sync_marker_waits_for_the_jobs_before_it_and_a_plain_node_does_not_wait_for_it() {
+    let (mut r, tile) = pooled(2);
+    let a = r.node(&fill(1, 1, 1), 0);
+    let s = r.node(&fill(2, 5, 5), LINK_SYNC);
+    let p = r.node(&fill(3, 9, 9), 0);
+    tile.gate.store(true, Relaxed);
+    r.start(a);
+    walked_to(&r, p + 128);
+    assert!(r.owned(s), "a sync node handed back with its draws pending");
+    assert!(!r.owned(p), "a plain node waited for a marker");
+    assert_eq!(r.get(1, 1), 0);
+    tile.gate.store(false, Relaxed);
+    r.settle();
+    assert!(!r.owned(s));
+    assert_eq!((r.get(1, 1), r.get(5, 5), r.get(9, 9)), (1, 2, 3));
+}
+
+/// The idle stop of a kick and a context dump are markers too.
+#[test]
+fn the_idle_stop_and_the_context_dump_wait_for_the_jobs_before_them() {
+    let (mut r, tile) = pooled(2);
+    let a = r.node(&fill(0xab, 1, 1), 0);
+    let b = r.node(&fill(2, 5, 5), 0);
+    r.close(b);
+    tile.gate.store(true, Relaxed);
+    r.start(a);
+    walked_to(&r, b);
+    r.write(DOORBELL, DOORBELL_KICK);
+    r.write(CTX_DUMP, 601);
+    // Applied in order: the walk has seen both once a later call is answered.
+    let _ = r.p.front.call(|e, _| e.st.dump);
+    assert_eq!(r.p.front.read(CAUSE), 0, "a cause bit ahead of the jobs");
+    let at = (POOL + 601 * 32) as usize;
+    assert_eq!(r.bytes(|m| m[at..at + 16].iter().all(|&x| x == 0)), true);
+    tile.gate.store(false, Relaxed);
+    r.settle();
+    assert_eq!(r.p.front.read(CAUSE), CAUSE_IDLE | CAUSE_DUMP_DONE);
+    assert!(r.bytes(|m| m[at..at + 26 * 32]
+        .chunks_exact(4)
+        .any(|w| w == 0xabu32.to_le_bytes())));
+}
+
+/// A ring that comes round to a node whose hand-back waits does not run it again.
+#[test]
+fn a_ring_that_comes_round_to_a_waiting_node_runs_it_once() {
+    let (mut r, tile) = pooled(2);
+    let a = r.node(&fill(1, 1, 1), LINK_SYNC);
+    // The node links to itself.
+    r.bytes(|m| {
+        let at = POOL as usize + a as usize * 32;
+        let link = u32::from_le_bytes(m[at..at + 4].try_into().unwrap());
+        m[at..at + 4].copy_from_slice(&((link & 0xfff) | (a << 12)).to_le_bytes());
+    });
+    tile.gate.store(true, Relaxed);
+    let f = r.p.front.clone();
+    let open = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        tile.gate.store(false, Relaxed);
+        drop(f);
+    });
+    r.start(a);
+    r.settle();
+    open.join().unwrap();
+    let jobs = r.p.front.call(|e, _| e.tile_stats()[0]).unwrap();
+    assert_eq!(jobs, 1, "the node ran {jobs} times");
+    assert!(!r.owned(a) && r.p.front.parked());
+}
+
+/// A reset with jobs in flight lets them finish but completes nothing.
+#[test]
+fn a_reset_with_jobs_in_flight_completes_nothing() {
+    let (mut r, tile) = pooled(2);
+    let a = r.node(&fill(1, 1, 1), 0);
+    let b = r.node(&fill(2, 5, 5), LINK_INTERRUPT);
+    tile.gate.store(true, Relaxed);
+    r.start(a);
+    walked_to(&r, b + 128);
+    let open = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(100));
+        tile.gate.store(false, Relaxed);
+    });
+    r.p.reset();
+    open.join().unwrap();
+    r.settle();
+    assert!(r.owned(b), "a completion after the reset");
+    assert_eq!(r.p.front.read(CAUSE), 0);
+    assert!(!r.p.front.irq_level());
+    assert_eq!(r.p.front.read(EXEC) >> 12, crate::regs::POS_NONE);
 }
