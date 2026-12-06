@@ -21,6 +21,14 @@
 #define HANDLER         0x400
 #define IPI_BIT(n)      (1ULL << (46 + (n)))
 
+#define FLASH_PHYS      0x1fc00000ULL
+#define FLASH_KSEG0     (0xffffffff80000000ULL | FLASH_PHYS)
+#define FLASH_KSEG1     (0xffffffffa0000000ULL | FLASH_PHYS)
+#define BRIDGE_CONTROL  0x1f000024ULL
+#define FLASH_LOOP      0x900
+#define FLASH_PROGRAM   0xa00
+#define FLASH_STATUS    0x0080
+
 /* 64-bit mailbox slots, one per processor where a case says so. */
 #define MB_ID           0x00
 #define MB_ARMED        0x10
@@ -36,6 +44,10 @@
 #define MB_ENTRIES      0xa0
 
 #define OPC_DADDIU      25
+#define OPC_XORI        14
+#define OPC_SH          41
+#define CP0_CONFIG      16
+#define R_T3            11
 #define STATUS_IE       1
 #define STATUS_IM_IP4   0x1000
 #define STATUS_IM_LOW   0x7c00
@@ -59,6 +71,8 @@ typedef enum {
     CASE_VCPU_HOLD,
     CASE_HAMMER,
     CASE_ERRORS,
+    CASE_FLASH,
+    CASE_FLASH_PEER,
 } Case;
 
 static const char *const threading[] = { "multi", "single" };
@@ -191,6 +205,48 @@ static void build_image(SN0Image *p, Case which)
         at = sn0_emit_branch(p, SN0_OPC_BEQ, 0, 0);
         sn0_patch_branch(p, at, cpu1);
         return;
+    case CASE_FLASH:
+    case CASE_FLASH_PEER:
+        /*
+         * Run cached from the flash (K0 = 3); CPU 0 then sets status mode. A
+         * register jump, not a branch, makes each pass fetch again.
+         */
+        sn0_emit_mfc0(p, SN0_R_T0, CP0_CONFIG);
+        sn0_emit_i(p, SN0_OPC_ORI, SN0_R_T0, SN0_R_T0, 7);
+        sn0_emit_i(p, OPC_XORI, SN0_R_T0, SN0_R_T0, 4);
+        sn0_emit_mtc0(p, SN0_R_T0, CP0_CONFIG);
+        sn0_emit_li64(p, R_T3, FLASH_KSEG0 + FLASH_LOOP);
+        sn0_emit_li64(p, SN0_R_T9, FLASH_KSEG0 + FLASH_PROGRAM);
+        sn0_emit(p, (SN0_R_T9 << 21) | 0x08); /* jr t9 */
+        sn0_emit_nop(p);
+
+        p->pos = FLASH_LOOP;
+        emit_slot(p, MB_COUNT);
+        sn0_emit_i(p, SN0_OPC_LD, SN0_R_T2, SN0_R_T0, 0);
+        sn0_emit_i(p, OPC_DADDIU, SN0_R_T0, SN0_R_T0, 1);
+        sn0_emit_i(p, SN0_OPC_SD, SN0_R_T2, SN0_R_T0, 0);
+        sn0_emit(p, (R_T3 << 21) | 0x08); /* jr t3 */
+        sn0_emit_nop(p);
+
+        p->pos = FLASH_PROGRAM;
+        at = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_S1, SN0_R_ZERO);
+        sn0_patch_branch(p, at, FLASH_LOOP);
+        if (which == CASE_FLASH_PEER) {
+            emit_wait_word(p, MB_COUNT + 8 + 4);
+        }
+        sn0_emit_li64(p, SN0_R_T1, UNCACHED(BRIDGE_CONTROL));
+        sn0_emit_i(p, SN0_OPC_LW, SN0_R_T1, SN0_R_T0, 0);
+        sn0_emit_li(p, SN0_R_T8, 0x80000000);
+        sn0_emit_or(p, SN0_R_T0, SN0_R_T0, SN0_R_T8);
+        sn0_emit_i(p, SN0_OPC_SW, SN0_R_T1, SN0_R_T0, 0);
+        sn0_emit_li64(p, SN0_R_T1, FLASH_KSEG1);
+        sn0_emit_li(p, SN0_R_T0, 0x70);
+        sn0_emit_i(p, OPC_SH, SN0_R_T1, SN0_R_T0, 0);
+        sn0_emit_li(p, SN0_R_T0, 1);
+        sn0_emit_i(p, SN0_OPC_SW, SN0_R_K0, SN0_R_T0, MB_DONE0);
+        at = sn0_emit_branch(p, SN0_OPC_BEQ, 0, 0);
+        sn0_patch_branch(p, at, FLASH_LOOP);
+        return;
     case CASE_ERRORS:
         /* Each CPU reads an ECC-poisoned word; CPU 1 then takes a bus error. */
         sn0_emit_li64(p, SN0_R_T9, UNCACHED(HEART_REGS));
@@ -264,7 +320,8 @@ static void build_image(SN0Image *p, Case which)
     sn0_emit_park(p);
 }
 
-static QTestState *start(Case which, unsigned thread, const char *extra)
+static QTestState *start_cpus(Case which, unsigned thread, unsigned cpus,
+                              const char *extra)
 {
     g_autofree SN0Image *image = g_new0(SN0Image, 1);
     g_autofree char *path = NULL;
@@ -272,11 +329,16 @@ static QTestState *start(Case which, unsigned thread, const char *extra)
 
     build_image(image, which);
     path = sn0_image_write(image, "octane-smp");
-    s = qtest_initf("-M octane -m 128M -smp 2 -cpu R10000 -accel "
+    s = qtest_initf("-M octane -m 128M -smp %u -cpu R10000 -accel "
                     "tcg,thread=%s -S -bios %s %s",
-                    threading[thread], path, extra);
+                    cpus, threading[thread], path, extra);
     unlink(path);
     return s;
+}
+
+static QTestState *start(Case which, unsigned thread, const char *extra)
+{
+    return start_cpus(which, thread, 2, extra);
 }
 
 static uint32_t wait_word(QTestState *s, uint64_t addr, const char *what)
@@ -594,6 +656,35 @@ static void test_status(gconstpointer data)
     qtest_quit(s);
 }
 
+/*
+ * Cached code and data keep running from the flash while the chip is in
+ * status mode, as the processor's caches would; a bus read sees the status.
+ */
+static void check_cached_flash(Case which, unsigned thread, unsigned cpus)
+{
+    QTestState *s = start_cpus(which, thread, cpus, "");
+
+    run(s);
+    wait_word(s, MAILBOX + MB_DONE0, "CPU 0 issues the status command");
+    g_assert_cmphex(qtest_readw(s, FLASH_PHYS), ==, FLASH_STATUS);
+    for (unsigned n = cpus; n-- > 0;) {
+        wait_counter(s, n, counter(s, n) + COUNTS);
+    }
+    g_assert_cmphex(qtest_readw(s, FLASH_PHYS), ==, FLASH_STATUS);
+    qtest_quit(s);
+}
+
+static void test_cached_flash(gconstpointer data)
+{
+    check_cached_flash(CASE_FLASH, GPOINTER_TO_UINT(data), 1);
+}
+
+/* CPU 0 programs the flash while CPU 1 loops in it. */
+static void test_cached_flash_peer(gconstpointer data)
+{
+    check_cached_flash(CASE_FLASH_PEER, GPOINTER_TO_UINT(data), 2);
+}
+
 #define MAILBOX_PHYS    0xc00u
 #define MAILBOX_KSEG_HI 0xa000
 #define BE_ENTRY        0x400
@@ -750,6 +841,8 @@ int main(int argc, char **argv)
         { "stop-under-holds", test_stop_under_holds },
         { "release-with-reset", test_release_with_reset },
         { "status", test_status },
+        { "cached-flash", test_cached_flash },
+        { "cached-flash-peer", test_cached_flash_peer },
         { "restart-le", test_restart_le },
         { "migrate", test_migrate },
         { "migrate-held", test_migrate_held },

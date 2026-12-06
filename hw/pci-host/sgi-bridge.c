@@ -1509,8 +1509,18 @@ static MemTxResult sgi_bridge_flash_read(void *opaque, hwaddr addr,
             upper_select != last_upper_select) {
             if (s->flash_cfi01 &&
                 part == pflash_cfi01_get_memory(s->flash_cfi01)) {
+                bool cached = !attrs.mips_uncached && attrs.mips_cca >= 3 &&
+                              attrs.mips_cca <= 5 &&
+                              !memory_region_is_romd(part);
+
+                /* The chip still sees the read: array reads restore ROMD. */
                 r = pflash_cfi01_read(s->flash_cfi01, word_offset, &word,
                                      2, attrs);
+                if (cached && r == MEMTX_OK) {
+                    /* As if every line were in the cache. */
+                    word = lduw_be_p(memory_region_get_ram_ptr(part) +
+                                     word_offset);
+                }
             } else {
                 r = memory_region_dispatch_read(part, word_offset, &word,
                                                 MO_BEUW, attrs);
@@ -1614,6 +1624,11 @@ static const MemoryRegionOps sgi_bridge_cfi_ops = {
 void sgi_bridge_connect_cfi_flash(SGIBridgeState *s, PFlashCFI01 *flash)
 {
     g_assert(!DEVICE(s)->realized);
+    /* The cached read above takes the array as big-endian halfwords. */
+    g_assert(object_property_get_bool(OBJECT(flash), "big-endian",
+                                      &error_abort));
+    g_assert_cmpuint(object_property_get_uint(OBJECT(flash), "width",
+                                              &error_abort), ==, 2);
     s->flash_cfi01 = flash;
     pflash_cfi01_set_bus_ops(flash, &sgi_bridge_cfi_ops, s);
 }
