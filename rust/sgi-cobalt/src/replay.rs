@@ -171,6 +171,20 @@ impl GuestRam for SparseHost {
             )
         })
     }
+
+    fn tile_ram(&self) -> Option<Arc<dyn crate::mem::TileRam>> {
+        self.1.then(|| Arc::new(self.clone()) as _)
+    }
+}
+
+impl crate::mem::TileRam for SparseHost {
+    fn map(&self, addr: u64, len: usize) -> Option<Span> {
+        GuestRam::map(self, addr, len)
+    }
+
+    fn dirty(&self, _: &Span, _: usize, _: usize) {}
+
+    fn unmap(&self, _: Span) {}
 }
 
 impl HostMem for SparseHost {
@@ -569,6 +583,63 @@ pub fn replay_board_with(
     let report = drive(&mut t, &parse(text)?, format(text), each)?;
     let mem = t.1 .0.lock().unwrap().clone();
     Ok((t.0, mem, report))
+}
+
+/// `replay_board_with` behind a render FIFO that a thread named `sgi-cobalt-render` serves,
+/// drawing on `tiles` pool threads (none: itself). Also returns the on-CPU nanoseconds of that thread and of the pool's.
+pub fn replay_board_fifo(
+    text: &str,
+    host: SparseHost,
+    state: Option<&[u32]>,
+    tiles: usize,
+    each: &mut dyn FnMut(usize, &mut Engine),
+) -> Result<(Sparse, Report, [u64; 2]), String> {
+    let mut eng = CobaltEngine::new(host.clone(), None, 0, None);
+    let fifo = eng.engine_mut().enable_fifo();
+    if tiles > 0 {
+        fifo.with_render(|r| r.enable_tiles(tiles));
+    }
+    fifo.serve();
+    let render = {
+        let (f, h) = (fifo.clone(), host.clone());
+        std::thread::Builder::new()
+            .name("sgi-cobalt-render".into())
+            .spawn(move || {
+                let mut tr = None;
+                while f.wait_work() {
+                    let mut g = crate::board::Guest::new(&h, &mut tr);
+                    while f.run_one(&mut g) {}
+                }
+                let s = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
+                s.split_whitespace()
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0u64)
+            })
+            .unwrap()
+    };
+    if let Some(words) = state {
+        eng.engine_mut().import(words);
+    }
+    let mut t = Board(eng, host.clone());
+    let report = drive(&mut t, &parse(text)?, format(text), each);
+    t.0.read(crate::regs::SCISSOR_MIN as u32, 32);
+    fifo.stop();
+    let cpu = render.join().unwrap();
+    // The pool's threads are still alive: their on-CPU time is what the render side handed them.
+    let tile = std::fs::read_dir("/proc/self/task")
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|t| {
+            std::fs::read_to_string(t.path().join("comm"))
+                .is_ok_and(|c| c.starts_with("cobalt-tile"))
+        })
+        .filter_map(|t| std::fs::read_to_string(t.path().join("schedstat")).ok())
+        .filter_map(|s| s.split_whitespace().next()?.parse::<u64>().ok())
+        .sum();
+    let mem = host.0.lock().unwrap().clone();
+    Ok((mem, report?, [cpu, tile]))
 }
 
 /// The front buffer as a binary PPM of `width` by `height` pixels at `bytes`
