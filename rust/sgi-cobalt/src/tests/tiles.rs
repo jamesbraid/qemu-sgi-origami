@@ -62,7 +62,7 @@ impl TileRam for TestRam {
 #[test]
 fn a_game_frame_on_the_pool_matches_the_one_thread_engine() {
     let want = frame_digests_on(true, 300, 0);
-    for workers in [1, 3, 8] {
+    for workers in [0, 1, 2, 4, 8] {
         assert_eq!(
             frame_digests_on(true, 300, workers),
             want,

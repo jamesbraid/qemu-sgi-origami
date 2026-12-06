@@ -127,8 +127,15 @@ fn a_counted_triangle_on_the_pool_gives_its_verdict_at_retirement() {
             let mut r = rig();
             r.draw_on_pool(workers);
             let n = run_nodes(&mut r, &[(&triangle(ALWAYS, bits), 0), (&PAD, LINK_SYNC)]);
-            assert_eq!(n[1].1, retired(n[1].0, counted), "{workers} workers, counting {counted}");
-            assert!(r.e.tile_stats()[0] > 0, "{workers} workers: the pool drew nothing");
+            assert_eq!(
+                n[1].1,
+                retired(n[1].0, counted),
+                "{workers} workers, counting {counted}"
+            );
+            assert!(
+                r.e.tile_stats()[0] > 0,
+                "{workers} workers: the pool drew nothing"
+            );
         }
     }
 }
@@ -150,8 +157,16 @@ fn a_restart_of_the_count_follows_the_counted_jobs_before_it() {
                 (&PAD, LINK_SYNC),
             ],
         );
-        assert_eq!(n[2].1, retired(n[2].0, false), "{workers} workers: after the restart");
-        assert_eq!(n[4].1, retired(n[4].0, true), "{workers} workers: a job after it counts");
+        assert_eq!(
+            n[2].1,
+            retired(n[2].0, false),
+            "{workers} workers: after the restart"
+        );
+        assert_eq!(
+            n[4].1,
+            retired(n[4].0, true),
+            "{workers} workers: a job after it counts"
+        );
     }
 }
 

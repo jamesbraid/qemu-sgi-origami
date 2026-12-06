@@ -183,8 +183,19 @@ pub(crate) fn corner(w: u32) -> (i32, i32) {
 /// rectangle (five from bit 27, maximum corner inclusive), or `r` if none is.
 /// A flat host buffer is never cut: the drivers send its vertices in buffer
 /// coordinates and mean the whole transfer.
+/// The pixels this thread draws, as a rectangle: everything unless a tile worker set a clip.
+fn tile() -> Rect {
+    let [x0, y0, x1, y1] = crate::draw3d::tile_clip().map(|v| v.clamp(-(1 << 30), 1 << 30) as i32);
+    Rect {
+        x0,
+        y0,
+        x1: x1 + 1,
+        y1: y1 + 1,
+    }
+}
+
 fn visible<'a>(st: &'a State, r: &Rect, flat: bool) -> impl Iterator<Item = Rect> + 'a {
-    let r = clipped(r);
+    let r = clipped(r).and_then(|r| intersect(&r, &tile()));
     let any = !flat && st.clip[0] >> 27 != 0;
     (0..if any { 5 } else { 1 }).filter_map(move |j| {
         let r = r?;
@@ -219,7 +230,8 @@ fn foreground(st: &State, depth: Depth) -> u32 {
 
 /// The rectangle clear: 32-byte columns, a byte mask for each column and the
 /// value repeated through it. Corners are `y << 16 | column`, inclusive.
-pub fn clear<M: Memory>(st: &State, mem: &mut M, p: &[u32]) {
+/// `bpp` is the bytes of a pixel of the buffer, which a tile worker's clip is in pixels of.
+pub fn clear<M: Memory>(st: &State, mem: &mut M, p: &[u32], bpp: usize) {
     let [desc, mask, value, min, max] = match p {
         [a, b, c, d, e] => [*a, *b, *c, *d, *e],
         _ => return,
@@ -232,9 +244,18 @@ pub fn clear<M: Memory>(st: &State, mem: &mut M, p: &[u32]) {
     if desc & 0x3f == crate::rendering_engine::sz_format::desc_id::get(st.depth_fmt) {
         crate::draw3d::stats::depth_clear();
     }
-    let (c0, c1) = (fb_addr::x::get(min), fb_addr::x::get(max));
-    let (y0, y1) = (fb_addr::y::get(min), fb_addr::y::get(max));
-    if c1 < c0 || y1 < y0 {
+    let (mut c0, mut c1) = (fb_addr::x::get(min), fb_addr::x::get(max));
+    let (mut y0, mut y1) = (fb_addr::y::get(min), fb_addr::y::get(max));
+    // A tile worker's share: its rows, and the 32-byte columns inside its pixels.
+    let t = tile();
+    y0 = y0.max(t.y0.max(0) as u32);
+    y1 = y1.min((t.y1 - 1).max(0) as u32);
+    if bpp > 0 {
+        let col = |px: i32| (px.max(0) as usize * bpp).div_ceil(32) as u32;
+        c0 = c0.max(col(t.x0));
+        c1 = c1.min(col(t.x1).saturating_sub(1));
+    }
+    if c1 < c0 || y1 < y0 || t.y1 <= 0 || t.x1 <= 0 {
         return;
     }
     let columns = (c1 - c0 + 1) as usize;
@@ -276,6 +297,10 @@ fn combine(op: Option<u32>, depth: Depth, src: u32, dst: u32) -> u32 {
 }
 
 fn put_pixel<M: Memory>(st: &State, mem: &mut M, x: i32, y: i32, src: u32) {
+    let t = tile();
+    if x < t.x0 || x >= t.x1 || y < t.y0 || y >= t.y1 {
+        return;
+    }
     let Some(d) = dest(st, mem) else { return };
     let one = Rect {
         x0: x,
@@ -424,6 +449,41 @@ fn in_triangle(v0: (i32, i32), v1: (i32, i32), v2: (i32, i32), x: i32, y: i32) -
 }
 
 /// A fan of four vertices that is not a rectangle, as two triangles.
+/// The pixels a quad's fill can reach, as inclusive corners, or None where the walk draws it
+/// itself: a textured quad, which reads other memory, or a shape that is not filled.
+pub(crate) fn quad_box(st: &State, q: &[Vertex; 4]) -> Option<[i64; 4]> {
+    if st.mode & mode::TEXTURE != 0 {
+        return None;
+    }
+    let p: Vec<(i32, i32)> = q.iter().map(|v| xy(st, v)).collect();
+    let r = match quad_rect(st, q) {
+        Some(r) => r,
+        None if prim_mode::prim_type::get(st.prim) == prim::FAN => Rect {
+            x0: p.iter().map(|c| c.0).min()?,
+            y0: p.iter().map(|c| c.1).min()?,
+            x1: p.iter().map(|c| c.0).max()?,
+            y1: p.iter().map(|c| c.1).max()?,
+        },
+        None => return None,
+    };
+    Some([r.x0, r.y0, r.x1 - 1, r.y1 - 1].map(i64::from))
+}
+
+/// The pixels a span fills, as inclusive corners, or None where the walk draws it itself.
+pub(crate) fn span_box(st: &State, v0: &Vertex, v1: &Vertex) -> Option<[i64; 4]> {
+    let ((x0, y0), (x1, y1)) = (xy(st, v0), xy(st, v1));
+    if st.mode & (mode::TEXTURE | mode::PIXEL_XFER) != 0 || y0 != y1 {
+        return None;
+    }
+    Some([x0, y0, x1 - 1, y0].map(i64::from))
+}
+
+/// The pixels a line can reach, as inclusive corners.
+pub(crate) fn line_box(st: &State, v0: &Vertex, v1: &Vertex) -> [i64; 4] {
+    let ((x0, y0), (x1, y1)) = (xy(st, v0), xy(st, v1));
+    [x0.min(x1), y0.min(y1), x0.max(x1), y0.max(y1)].map(i64::from)
+}
+
 fn fill_fan<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) -> Skipped {
     let p: Vec<(i32, i32)> = q.iter().map(|v| xy(st, v)).collect();
     let flat = |a: (i32, i32), b: (i32, i32), c: (i32, i32)| {

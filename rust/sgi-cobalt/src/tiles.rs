@@ -8,7 +8,7 @@ use std::hash::{BuildHasherDefault, Hasher};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
-use crate::draw::dest_quiet;
+use crate::draw::{self, dest_quiet};
 use crate::draw3d::{self, depth_buffer, Notes, Win};
 use crate::engine::State;
 use crate::mem::{Level, LevelSpec, LogKind, Memory, TileRam};
@@ -50,13 +50,193 @@ impl Hasher for Fx {
 
 type Build = BuildHasherDefault<Fx>;
 
-/// One triangle: plain data, naming the state-table entry it is drawn under.
+type Vertex = [u32; 4];
+
+/// A primitive to draw: plain data, with no reference to what it is drawn under.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum Kind {
+    #[default]
+    None,
+    Tri([Win; 3]),
+    Point3(Win),
+    Line3([Win; 2]),
+    Point2(Vertex),
+    Line2(Vertex, Vertex),
+    Span(Vertex, Vertex),
+    /// A fill, a screen copy, a stretch, a pattern or a glyph: the registers say which.
+    Quad([Vertex; 4]),
+    /// A clear of the buffer whose pixels are `bpp` bytes; 0 where the walk draws it itself.
+    Clear {
+        p: [u32; 5],
+        bpp: u8,
+    },
+    XferTri([Vertex; 3]),
+    XferLine(Vertex, Vertex),
+}
+
+/// What drawing a primitive found: whether a fragment passed, and what it left undrawn.
+pub(crate) struct Outcome {
+    pub(crate) hit: bool,
+    pub(crate) skipped: draw::Skipped,
+}
+
+/// Draw `kind` under `st`, held to the clip `with_clip` set. A tile worker and the walk both run
+/// this, so what a tile draws is what the walk would.
+pub(crate) fn execute<M: Memory>(
+    st: &State,
+    mem: &mut M,
+    kind: &Kind,
+    notes: &mut Notes,
+) -> Outcome {
+    let mut out = Outcome {
+        hit: false,
+        skipped: None,
+    };
+    match kind {
+        Kind::None => {}
+        Kind::Tri(t) => out.hit = draw3d::triangle(st, mem, notes, t),
+        Kind::Point3(w) => out.hit = draw3d::point(st, mem, notes, w),
+        Kind::Line3(w) => out.hit = draw3d::line(st, mem, notes, w),
+        Kind::Point2(v) => draw::point(st, mem, v),
+        Kind::Line2(a, b) => out.skipped = draw::line(st, mem, a, b),
+        Kind::Span(a, b) => out.skipped = draw::span(st, mem, a, b),
+        Kind::Quad(q) => out.skipped = draw::quad(st, mem, q),
+        Kind::Clear { p, bpp } => draw::clear(st, mem, p, usize::from(*bpp)),
+        Kind::XferTri(t) => crate::xfer::triangle(st, mem, notes, t),
+        Kind::XferLine(a, b) => crate::xfer::line(st, mem, notes, a, b),
+    }
+    out
+}
+
+/// A job: a primitive and the state-table entry it is drawn under.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Job {
     state: u16,
     /// A fragment that passes is to be reported: the depth word's occlusion count is on.
     counted: bool,
-    tri: [Win; 3],
+    /// The job's place in the stream, which tells its logs from another job's.
+    seq: u64,
+    kind: Kind,
+}
+
+/// The buffers a job writes and what it reads, by how the tiles can order it.
+enum Footprint {
+    /// Draws nothing.
+    Nothing,
+    /// The tiles cannot order it: the walk draws it once the pool has retired every job before it.
+    Barrier,
+    Tiled {
+        /// The pixels it can write, inclusive corners in the tile grid's plane.
+        bbox: [i64; 4],
+        colour: bool,
+        depth: bool,
+        textured: bool,
+        /// A clear: the descriptor and the bytes of a pixel.
+        clear: Option<(usize, usize)>,
+        /// A 2D draw gives up at the first row a buffer does not hold, where a 3D one skips the
+        /// pixel: a tile's share would then draw what the whole does not.
+        whole: bool,
+    },
+}
+
+/// The largest pixel a tile owns: buffers address 4k by 4k.
+const EDGE: i64 = 4095;
+/// Logs the workers keep before they stop: a pass that faults every job tells the first of them.
+const MAX_LOGS: usize = 4096;
+
+/// A 2D draw's pixels, cut below at 0 as the draw is; past the edge the walk draws it, so that the
+/// fault for a pixel no buffer holds is the one it logs.
+fn tiled_2d(b: [i64; 4]) -> Footprint {
+    let b = [b[0].max(0), b[1].max(0), b[2], b[3]];
+    if b[2] > EDGE || b[3] > EDGE {
+        return Footprint::Barrier;
+    }
+    if b[0] > b[2] || b[1] > b[3] {
+        return Footprint::Nothing;
+    }
+    Footprint::Tiled {
+        bbox: b,
+        colour: true,
+        depth: false,
+        textured: false,
+        clear: None,
+        whole: true,
+    }
+}
+
+fn tiled_or_walk(b: [i64; 4]) -> Footprint {
+    match tiled_2d(b) {
+        Footprint::Nothing => Footprint::Barrier,
+        other => other,
+    }
+}
+
+fn tiled_3d(st: &State, bbox: Option<[i64; 4]>) -> Footprint {
+    let Some(bbox) = bbox else {
+        return Footprint::Nothing;
+    };
+    use crate::regs::mode;
+    Footprint::Tiled {
+        bbox,
+        colour: st.mode & mode::COLOUR_DISCARD == 0,
+        depth: st.mode & (mode::DEPTH_TEST | mode::DEPTH_WRITE | mode::STENCIL_TEST) != 0,
+        textured: st.mode & mode::TEXTURE != 0,
+        clear: None,
+        whole: false,
+    }
+}
+
+/// The bytes of a pixel of descriptor `id` where it is the colour or the depth buffer.
+fn buffer_bytes(st: &State, id: usize) -> Option<usize> {
+    use crate::rendering_engine::{color_format, sz_format};
+    let colour = (color_format::desc_id::get(st.colour_fmt) as usize == id)
+        .then(|| dest_quiet(st).map(|d| d.depth.bytes()))
+        .flatten();
+    let depth = (sz_format::desc_id::get(st.depth_fmt) as usize == id)
+        .then(|| depth_buffer(st).map(|(_, f)| f.bytes()))
+        .flatten();
+    // Both name it: which layout a clear means is not told.
+    colour.xor(depth)
+}
+
+fn footprint(st: &State, kind: &Kind) -> Footprint {
+    match kind {
+        Kind::None => Footprint::Nothing,
+        Kind::Tri(t) => tiled_3d(st, draw3d::triangle_box(st, t)),
+        Kind::Point3(w) => tiled_3d(st, draw3d::point_box(st, w)),
+        Kind::Line3(w) => tiled_3d(st, draw3d::line_box(st, w)),
+        Kind::Point2(v) => {
+            let (x, y) = draw::xy(st, v);
+            tiled_2d([x, y, x, y].map(i64::from))
+        }
+        Kind::Line2(a, b) => tiled_2d(draw::line_box(st, a, b)),
+        // An empty box is left to the walk too: the draw may have something to say.
+        Kind::Span(a, b) => draw::span_box(st, a, b).map_or(Footprint::Barrier, tiled_or_walk),
+        Kind::Quad(q) => draw::quad_box(st, q).map_or(Footprint::Barrier, tiled_or_walk),
+        Kind::Clear { p, .. } => {
+            use crate::rendering_engine::fb_addr;
+            let [desc, _, _, min, max] = *p;
+            let id = (desc & 0x3f) as usize;
+            let Some(bpp) = buffer_bytes(st, id) else {
+                return Footprint::Barrier;
+            };
+            let (c0, c1) = (fb_addr::x::get(min) as i64, fb_addr::x::get(max) as i64);
+            let (y0, y1) = (fb_addr::y::get(min) as i64, fb_addr::y::get(max) as i64);
+            let b = [c0 * 32 / bpp as i64, y0, (c1 + 1) * 32 / bpp as i64 - 1, y1];
+            match tiled_2d(b) {
+                Footprint::Tiled { bbox, .. } => Footprint::Tiled {
+                    bbox,
+                    colour: false,
+                    depth: false,
+                    textured: false,
+                    clear: Some((id, bpp)),
+                    whole: true,
+                },
+                other => other,
+            }
+        }
+        Kind::XferTri(_) | Kind::XferLine(..) => Footprint::Barrier,
+    }
 }
 
 /// An entry of the state table: the registers a job is drawn under, and the decoded texture
@@ -185,8 +365,17 @@ pub(crate) struct Shared {
     /// For each entry, whether a counted job under it saw a fragment pass since it was last taken.
     hits: Box<[AtomicBool]>,
     pub(crate) tex: Mutex<TexCache>,
-    logs: Mutex<Vec<(LogKind, String)>>,
+    /// What workers logged, once for each job and text, as the draw on one thread would.
+    logs: Mutex<Vec<(u64, LogKind, String)>>,
+    /// What draws left undrawn, once for each key, for the engine to log.
+    skips: Mutex<Vec<(u32, &'static str)>>,
     fault: Mutex<Option<String>>,
+}
+
+/// What the workers told while the pool ran.
+pub(crate) struct Told {
+    pub(crate) logs: Vec<(LogKind, String)>,
+    pub(crate) skips: Vec<(u32, &'static str)>,
 }
 
 thread_local! {
@@ -199,6 +388,7 @@ thread_local! {
 pub(crate) struct TileMem<'a> {
     sh: &'a Shared,
     ram: &'a Ram,
+    job: u64,
     /// The two spans last used, the latest first: a row touches the colour and the depth buffer
     /// in turn.
     cur: [Option<Cur>; 2],
@@ -206,7 +396,7 @@ pub(crate) struct TileMem<'a> {
 }
 
 impl<'a> TileMem<'a> {
-    fn new(sh: &'a Shared, ram: &'a Ram) -> TileMem<'a> {
+    fn new(sh: &'a Shared, ram: &'a Ram, job: u64) -> TileMem<'a> {
         if std::thread::current()
             .name()
             .is_some_and(|n| n.starts_with(POOL_NAME))
@@ -221,6 +411,7 @@ impl<'a> TileMem<'a> {
         TileMem {
             sh,
             ram,
+            job,
             cur: [None; 2],
             marked: u64::MAX,
         }
@@ -313,8 +504,8 @@ impl Memory for TileMem<'_> {
 
     fn log(&mut self, kind: LogKind, msg: &str) {
         let mut logs = lock(&self.sh.logs);
-        if !logs.iter().any(|(_, m)| m == msg) {
-            logs.push((kind, msg.to_string()));
+        if logs.len() < MAX_LOGS && !logs.iter().any(|(s, _, m)| *s == self.job && m == msg) {
+            logs.push((self.job, kind, msg.to_string()));
         }
     }
 
@@ -355,6 +546,8 @@ pub(crate) struct TileRender {
     maybe_changed: bool,
     /// The entry the registers as they are now were copied to, since the last change.
     cur: Option<u16>,
+    /// The entry whose unmodelled state a 3D job has told of.
+    probed: Option<u16>,
     /// The entry last made, which the next copy can reuse when the registers are alike; it
     /// counts as one reference.
     held: Option<u16>,
@@ -385,9 +578,9 @@ pub(crate) struct TileRender {
     /// Counts the pages added to `writes`.
     write_ver: u64,
     scratch: Vec<(u64, u64)>,
-    /// The page lists of recent jobs queued under the snapshot still held: a job over the same
-    /// pages meets the same pending jobs, so it needs no check.
-    seen: Vec<Vec<(u64, u64)>>,
+    /// The page lists of recent jobs queued under the entry still held, and whether each read a
+    /// texture: a job over the same pages meets the same pending jobs, so it needs no check.
+    seen: Vec<(bool, Vec<(u64, u64)>)>,
     seen_at: usize,
     /// The next job begins a pass: the guest's bytes may have changed since the last.
     fresh: bool,
@@ -436,6 +629,7 @@ impl TileRender {
             hits: (0..STATES).map(|_| AtomicBool::new(false)).collect(),
             tex: Mutex::new(TexCache::default()),
             logs: Mutex::new(Vec::new()),
+            skips: Mutex::new(Vec::new()),
             fault: Mutex::new(None),
         });
         let sh = shared.clone();
@@ -456,13 +650,17 @@ impl TileRender {
                 x + i64::from(tile.size) - 1,
                 y + i64::from(tile.size) - 1,
             ];
-            let mut mem = TileMem::new(&sh, ram);
+            let mut mem = TileMem::new(&sh, ram, job.seq);
             let mut notes = Notes::new();
-            let hit = draw3d::with_clip(clip, || {
-                draw3d::triangle(st, &mut mem, &mut notes, &job.tri)
-            });
-            if job.counted && hit {
+            let out = draw3d::with_clip(clip, || execute(st, &mut mem, &job.kind, &mut notes));
+            if job.counted && out.hit {
                 sh.hits[job.state as usize].store(true, Ordering::Relaxed);
+            }
+            if let Some((key, msg)) = out.skipped {
+                let mut skips = lock(&sh.skips);
+                if !skips.iter().any(|s| s.0 == key) {
+                    skips.push((key, msg));
+                }
             }
         });
         let pool = if workers == 0 {
@@ -479,6 +677,7 @@ impl TileRender {
             shared,
             maybe_changed: false,
             cur: None,
+            probed: None,
             held: None,
             refs: vec![0; STATES],
             slot_state: vec![0; SLOTS],
@@ -586,9 +785,9 @@ impl TileRender {
         }
     }
 
-    /// Whether a counted job is queued, so that the latch is not final yet.
+    /// Whether a counted job is queued or a retired one's fragment is not yet in the latch.
     pub(crate) fn counting_pending(&self) -> bool {
-        self.counted
+        self.counted || self.hit
     }
 
     /// Whether a counted job's fragment passed since this was last asked, once the pool has
@@ -606,7 +805,7 @@ impl TileRender {
 
     /// The entry holding the registers as they are now: the last one made if the registers are
     /// alike in everything a draw reads, else a new one, made when one is free.
-    fn snapshot<M: Memory>(&mut self, st: &State, mem: &mut M, notes: &mut Notes) -> u16 {
+    fn snapshot<M: Memory>(&mut self, st: &State, mem: &mut M) -> u16 {
         if let Some(c) = self.cur {
             return c;
         }
@@ -638,8 +837,7 @@ impl TileRender {
             Ok(s) if st.mode & crate::regs::mode::TEXTURE != 0 => s.hold(mem),
             _ => Vec::new(),
         };
-        // What the state leaves unmodelled is told once for the entry, not by each tile.
-        draw3d::probe(&e.st, mem, notes);
+        self.probed = None;
         self.counts.made += 1;
         crate::prof::bump(crate::prof::C::SnapBuilds);
         self.refs[i] = 1;
@@ -688,18 +886,24 @@ impl TileRender {
         self.throttled
     }
 
-    /// `drain_now`, and what the workers logged.
-    pub(crate) fn settle(&mut self) -> Vec<(LogKind, String)> {
+    /// `drain_now`, and what the workers told.
+    pub(crate) fn settle(&mut self) -> Told {
         self.drain_now();
-        std::mem::take(&mut *lock(&self.shared.logs))
+        Told {
+            logs: std::mem::take(&mut *lock(&self.shared.logs))
+                .into_iter()
+                .map(|(_, kind, msg)| (kind, msg))
+                .collect(),
+            skips: std::mem::take(&mut *lock(&self.shared.skips)),
+        }
     }
 
-    /// Queue `tri` under `st`, or say the caller must draw it.
-    pub(crate) fn push<M: Memory>(
+    /// Queue `kind` under `st`, or say the caller must draw it, once the pool has settled.
+    pub(crate) fn submit<M: Memory>(
         &mut self,
         st: &State,
         mem: &mut M,
-        tri: &[Win; 3],
+        kind: &Kind,
         notes: &mut Notes,
     ) -> Pushed {
         if self.shared.ram.get().is_none() {
@@ -716,8 +920,20 @@ impl TileRender {
         if self.fault().is_some() {
             return Pushed::Done;
         }
-        let Some(b) = draw3d::triangle_box(st, tri) else {
-            return Pushed::Done;
+        let (b, fp) = match footprint(st, kind) {
+            Footprint::Nothing => return Pushed::Done,
+            Footprint::Barrier => {
+                self.serial += 1;
+                return Pushed::Serial;
+            }
+            Footprint::Tiled {
+                bbox,
+                colour,
+                depth,
+                textured,
+                clear,
+                whole,
+            } => (bbox, (colour, depth, textured, clear, whole)),
         };
         if std::mem::take(&mut self.maybe_changed) {
             match self.cur {
@@ -726,6 +942,7 @@ impl TileRender {
                 None => {}
             }
         }
+        let (colour, depth_on, textured, clear, whole) = fp;
         // Where the job writes, by page and by the layout that does.
         self.scratch.clear();
         let mut flat = false;
@@ -739,29 +956,36 @@ impl TileRender {
                 |base, len| scratch.extend((base / PAGE..(base + len) / PAGE).map(|p| (p, key))),
             );
             flat |= !ok;
+            // The last pixel's tile is the farthest in the table, so every pixel has one if it does.
+            let reach = ((bx1 + 1) * bpp as u32 - 1, by1);
+            flat |= whole && ok && surf.locate(reach.0, reach.1).is_none();
         };
-        if st.mode & crate::regs::mode::COLOUR_DISCARD == 0 {
+        if colour {
             if let Some(d) = dest_quiet(st) {
                 cover(&d.surf, d.depth.bytes());
             }
         }
-        let depth_on = st.mode
-            & (crate::regs::mode::DEPTH_TEST
-                | crate::regs::mode::DEPTH_WRITE
-                | crate::regs::mode::STENCIL_TEST)
-            != 0;
         if depth_on {
             if let Some((surf, fmt)) = depth_buffer(st) {
                 cover(&surf, fmt.bytes());
+            }
+        }
+        if let Some((id, bpp)) = clear {
+            if let Some(surf) = draw::surface(st, id, false) {
+                cover(&surf, bpp);
             }
         }
         if flat {
             self.serial += 1;
             return Pushed::Serial;
         }
-        let tex = self.texture_pages(st);
-        if self.seen.contains(&self.scratch) {
-            return self.enqueue(st, mem, notes, tri, b);
+        let tex = if textured {
+            self.texture_pages(st)
+        } else {
+            None
+        };
+        if self.seen.iter().any(|(t, p)| (*t || !textured) && *p == self.scratch) {
+            return self.enqueue(st, mem, kind, notes, b, clear);
         }
         // Reads and writes of one job over the same pages cannot be ordered by tile.
         if let Some(Some(pages)) = &tex {
@@ -802,35 +1026,50 @@ impl TileRender {
             }
         }
         if self.seen.len() < SEEN {
-            self.seen.push(self.scratch.clone());
+            self.seen.push((textured, self.scratch.clone()));
         } else {
-            self.seen[self.seen_at % SEEN].clone_from(&self.scratch);
+            let at = self.seen_at % SEEN;
+            self.seen[at].0 = textured;
+            self.seen[at].1.clone_from(&self.scratch);
             self.seen_at += 1;
         }
-        self.enqueue(st, mem, notes, tri, b)
+        self.enqueue(st, mem, kind, notes, b, clear)
     }
 
-    /// The job for `tri` under the registers as they are, queued.
+    /// The job for `kind` under the registers as they are, queued.
     fn enqueue<M: Memory>(
         &mut self,
         st: &State,
         mem: &mut M,
+        kind: &Kind,
         notes: &mut Notes,
-        tri: &[Win; 3],
         b: [i64; 4],
+        clear: Option<(usize, usize)>,
     ) -> Pushed {
         // After the pass has begun, so the levels the entry holds are those of this pass.
-        let id = self.snapshot(st, mem, notes);
+        let id = self.snapshot(st, mem);
+        let three_d = matches!(kind, Kind::Tri(_) | Kind::Point3(_) | Kind::Line3(_));
+        // What the state leaves unmodelled is told once for the entry, not by each tile.
+        if three_d && std::mem::replace(&mut self.probed, Some(id)) != Some(id) {
+            let e = &self.shared.states[usize::from(id)];
+            // SAFETY: the producer holds the entry, and nothing writes it while it is named.
+            draw3d::probe(unsafe { &(*e.0.get()).st }, mem, notes);
+        }
+        let mut kind = *kind;
+        if let (Kind::Clear { bpp: b, .. }, Some((_, bpp))) = (&mut kind, clear) {
+            *b = bpp as u8;
+        }
         self.queue(
             Job {
                 state: id,
-                counted: st.counting(),
-                tri: *tri,
+                counted: three_d && st.counting(),
+                seq: self.head,
+                kind,
             },
             b,
         );
         self.pushed = true;
-        self.counted |= st.counting();
+        self.counted |= three_d && st.counting();
         self.jobs += 1;
         Pushed::Done
     }
