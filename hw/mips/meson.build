@@ -13,9 +13,11 @@ mips_ss.add(when: 'CONFIG_JAZZ', if_true: files('jazz.c'))
 mips_ss.add(when: 'CONFIG_SGI_O2_ROM', if_true: files('sgi/o2-rom.c'))
 mips_ss.add(when: 'CONFIG_SGI_OCTANE', if_true: files('sgi/octane.c'))
 mips_ss.add(when: 'CONFIG_SGI_CRIME',
-            if_true: files('sgi/crime.c', 'sgi/crime-engine.c'))
+            if_true: files('sgi/crime.c', 'sgi/crime-engine.c',
+                           'sgi/sgi-clock.c'))
 mips_ss.add(when: ['CONFIG_SGI_CRIME', 'CONFIG_SGI_TEST_FIXTURES'],
-            if_true: files('sgi/crime-test.c'))
+            if_true: files('sgi/crime-test.c',
+                           '../../tests/qtest/fixtures/sgi-clock-test.c'))
 mips_ss.add(when: 'CONFIG_SGI_MACE',
             if_true: files('sgi/mace.c', 'sgi/mace-serial-dma.c', 'sgi/mace-audio.c',
                            'sgi/mace-video.c', 'sgi/mace-i2c.c',
