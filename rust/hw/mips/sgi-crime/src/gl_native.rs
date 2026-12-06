@@ -37,7 +37,7 @@ const DRAW_DEPTH_STENCIL: u32 = 5;
 /// The draw bits a point and a rectangle may carry.
 const DRAW_POINT: u32 = 0x51_1fff;
 const DRAW_RECT: u32 = 0x55_1fff;
-/// The draw bits a triangle may carry; alpha test needs depth or texture.
+/// The draw bits a triangle may carry; alpha test needs an RGBA buffer.
 const DRAW_TRIANGLE: u32 = 0x5b_97ff;
 /// The draw bits a line may carry; an anti-aliased one has its own set, with
 /// no depth, stencil or stipple.
@@ -563,16 +563,10 @@ fn admit<P: RamPort>(
     let destination = p[BUFMODE_DST];
     // The alpha test applies to RGBA pixels: a plain 32-bit buffer or a split one.
     let rgba = destination & 0x3ff == 0x228 || destination & 0x3fe == 0x226;
-    let alpha_allowed = rgba && draw & DRAW_TEXTURE != 0;
     let (allowed, shape) = match opcode {
         OP_RECT => (DRAW_RECT, rectangle(p, span)),
         OP_TRIANGLE => (
-            DRAW_TRIANGLE
-                | if alpha_allowed || active {
-                    DRAW_ALPHA_TEST
-                } else {
-                    0
-                },
+            DRAW_TRIANGLE | if rgba || active { DRAW_ALPHA_TEST } else { 0 },
             triangle(p),
         ),
         OP_LINE => (
@@ -1879,14 +1873,115 @@ mod tests {
         assert_eq!(rig.pixel(2, 2), RECT_PIXELS);
     }
 
+    /// The alpha test word: function in 11:8, reference in 7:0, and stale
+    /// stack bits above, which the driver leaves in 31:12.
+    fn alpha_word(func: u64, reference: u64) -> u64 {
+        0xdead_f000 | func << 8 | reference
+    }
+
     #[test]
-    fn an_alpha_tested_triangle_is_a_state_refusal() {
+    fn a_flat_alpha_triangle_tests_the_foreground_alpha_byte() {
+        for func in 0..8u64 {
+            for reference in [0, 0x80, 0xff] {
+                for alpha in [0, 0x7f, 0x80, 0x81, 0xff] {
+                    let (a, r) = (alpha as u8, reference as u8);
+                    let pass = [false, a < r, a == r, a <= r, a > r, a != r, a >= r, true];
+                    let mut rig = triangle_rig(SMALL);
+
+                    rig.set(&[
+                        (DRAWMODE, DRAW | 1 << 11),
+                        (FG_COLOR, 0x1234_5600 | alpha),
+                        (ALPHATEST, alpha_word(func, reference)),
+                    ]);
+                    rig.ok();
+                    assert_eq!(
+                        rig.stored().len(),
+                        if pass[func as usize] { 10 } else { 0 },
+                        "func {func} ref {reference:#x} alpha {alpha:#x}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_flat_alpha_triangle_draws_the_same_pixels_in_every_rgba_buffer() {
+        for buffer in [0x228, 0x226, 0x227] {
+            let draw = |bits: u64, func: u64| {
+                let mut rig = triangle_rig(SMALL);
+
+                rig.set(&[
+                    (DRAWMODE, DRAW | bits),
+                    (BUFMODE_DST, buffer),
+                    (ALPHATEST, func << 8),
+                ]);
+                rig.ok();
+                rig.board.ram
+            };
+
+            // ALWAYS adds nothing to the pixels; NEVER stores nothing.
+            assert!(draw(1 << 11, 7) == draw(0, 0), "{buffer:#x}");
+            assert!(
+                draw(1 << 11, 0) == triangle_rig(SMALL).board.ram,
+                "{buffer:#x}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_smooth_alpha_triangle_tests_the_alpha_stepper() {
         let mut rig = triangle_rig(SMALL);
 
-        rig.set(&[(DRAWMODE, DRAW | 1 << 11), (ALPHATEST, 1 << 8)]);
-        assert_eq!(rig.run(), StopDump(UNSUPPORTED_PRIMITIVE));
-        rig.set(&[(ALPHATEST, 8 << 8)]);
-        assert_eq!(rig.run(), Stop(BAD_ALPHA_FUNCTION));
+        // Alpha steps by one a column from the anchor (1, 1); GEQUAL 2 keeps
+        // columns 3 and up.
+        shaded(&mut rig.p, 3, (0, 4096, 0));
+        rig.set(&[
+            (DRAWMODE, DRAW | 1 << 11 | u64::from(DRAW_SHADE)),
+            (ALPHATEST, alpha_word(6, 2)),
+        ]);
+        rig.ok();
+        for (x, y) in rig.stored() {
+            assert!(x >= 3, "{x},{y}");
+            assert_eq!(rig.pixel(x, y) & 255, (x - 1) as u32);
+        }
+        assert_eq!(rig.stored().len(), 3);
+
+        // The stepper clamps at 255 before the test: EQUAL 255 passes there.
+        let mut clamped = triangle_rig(SMALL);
+
+        shaded(&mut clamped.p, 3, (0x0f_ffff, 0, 0));
+        clamped.set(&[
+            (DRAWMODE, DRAW | 1 << 11 | u64::from(DRAW_SHADE)),
+            (ALPHATEST, alpha_word(2, 255)),
+        ]);
+        clamped.ok();
+        assert_eq!(clamped.stored().len(), 10);
+    }
+
+    #[test]
+    fn an_alpha_triangle_outside_an_rgba_buffer_or_with_a_bad_test_is_refused() {
+        let alpha = [(DRAWMODE, DRAW | 1 << 11), (ALPHATEST, 7 << 8)];
+        let cases: [(&[(usize, u64)], Outcome); 5] = [
+            // The non-split 16-bit buffer and RGB with a padding byte.
+            (&[(BUFMODE_DST, 0x124)], StopDump(UNSUPPORTED_PRIMITIVE)),
+            (&[(BUFMODE_DST, 0x218)], StopDump(UNSUPPORTED_PRIMITIVE)),
+            // Functions above 7 have no entry in the specification's table.
+            (&[(ALPHATEST, 8 << 8)], Stop(BAD_ALPHA_FUNCTION)),
+            (&[(ALPHATEST, 0xdead_ff00)], Stop(BAD_ALPHA_FUNCTION)),
+            // Coverage with the alpha test is not a triangle state.
+            (
+                &[(DRAWMODE, DRAW | 1 << 11 | 1 << 13)],
+                StopDump(UNSUPPORTED_PRIMITIVE),
+            ),
+        ];
+
+        for (words, expected) in cases {
+            let mut rig = triangle_rig(SMALL);
+
+            rig.set(&alpha);
+            rig.set(words);
+            rig.refused_with(expected);
+        }
     }
 
     const CONTROL: usize = 0x1c0 / 4;
@@ -2654,8 +2749,8 @@ mod tests {
         z ^ (z >> 31)
     }
 
-    /// A random triangle on a 2 by 2 tile screen over random RAM, its shading, texture, depth
-    /// test, logic op and tile mapping chosen by chance.
+    /// A random triangle on a 2 by 2 tile screen over random RAM, its shading, texture, alpha
+    /// test, depth test, logic op and tile mapping chosen by chance.
     fn random_scene(seed: u64) -> Rig {
         let rng = &mut { seed };
         let mut rig = textured(0x2371_b9d5);
@@ -2704,6 +2799,14 @@ mod tests {
         }
         for word in [0xf8 / 4, 0xfc / 4, 0x108 / 4, 0x10c / 4] {
             rig.set(&[(word, next(rng) & 0xffff_ffff)]);
+        }
+        // Flat, smooth or textured alpha, appended last so older scenes keep their draws.
+        if next(rng) % 3 == 0 {
+            rig.p[DRAWMODE] |= 1 << 11;
+            rig.set(&[
+                (ALPHATEST, ((next(rng) % 8) << 8) | (next(rng) % 256)),
+                (FG_COLOR, next(rng) & 0xffff_ffff),
+            ]);
         }
         rig
     }

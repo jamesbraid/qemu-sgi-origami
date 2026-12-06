@@ -902,7 +902,7 @@ static uint64_t not_live_only_alpha(QTestState *s, unsigned offset,
     rgba32 = (dst & 0x3ff) == 0x228;
     split = (dst & 0x3fe) == 0x226;
     if ((p[0x60 / 4] >> 24) != 2 || !(draw & 0x800) ||
-        !(rgba32 || split) || !(draw & (0x8000 | 5)) ||
+        !(rgba32 || split) ||
         (rgba32 && ((draw & 5) || texture_alpha)) ||
         (split && texture_alpha && !(draw & 2))) {
         return value;
@@ -1363,6 +1363,33 @@ static void test_gl_triangles(void)
                 qtest_writel(s, DE + 0x9f0, 0);
             }
         }
+    }
+    qtest_quit(s);
+}
+
+/* The live engine draws a flat alpha-tested triangle the frozen one refuses. */
+static void test_gl_flat_alpha_triangle(void)
+{
+    static const unsigned modes[] = { 0x228, 0x226, 0x227 };
+    QTestState *s;
+
+    start_state(&s, 9971);
+    for (unsigned n = 0; n < ARRAY_SIZE(modes); n++) {
+        unsigned admitted = s->pair.live_admitted;
+
+        stage(s, R_GL_TRI);
+        qtest_writel(s, DE, 0);
+        qtest_writel(s, DE + 8, modes[n]);
+        /* Alpha test on, no texture, depth or stencil. */
+        qtest_writel(s, DE + 0x18, 0x400000 | 0x78 | 0x800);
+        qtest_writel(s, DE + 0x198, 7 << 8 | 0x40);
+        qtest_writel(s, DE + 0x58, 0);
+        qtest_writel(s, DE + 0x60, 0x02000000);
+        qtest_writeq(s, DE + 0x80, (uint64_t)(10 * 64) << 32 | 10 * 64);
+        qtest_writeq(s, DE + 0x88, (uint64_t)(30 * 64) << 32 | 10 * 64);
+        qtest_writeq(s, DE + 0x90, (uint64_t)(10 * 64) << 32 | 30 * 64);
+        qtest_writel(s, DE + 0x9f0, 0);
+        g_assert_cmpuint(s->pair.live_admitted, ==, admitted + 1);
     }
     qtest_quit(s);
 }
@@ -1959,6 +1986,8 @@ int main(int argc, char **argv)
     g_test_add_func("/crime-engine/gl/operations", test_gl_operations);
     g_test_add_func("/crime-engine/gl/pipeline", test_gl_pipeline);
     g_test_add_func("/crime-engine/gl/triangles", test_gl_triangles);
+    g_test_add_func("/crime-engine/gl/flat-alpha-triangle",
+                    test_gl_flat_alpha_triangle);
     g_test_add_func("/crime-engine/gl/textures", test_gl_textures);
     g_test_add_func("/crime-engine/gl/lines", test_gl_lines);
     g_test_add_func("/crime-engine/gl/aa-lines", test_gl_aa_lines);

@@ -1647,8 +1647,39 @@ the same format with select 0, *inferred* from the engine's own decode of
 the select bit. The three take the same stages, *inferred*: independent
 enable bits do not establish that every combination is legal, and the spec
 makes no claim for a double-pixel buffer. The model draws an alpha-tested
-triangle into any of them when a texture or depth or stencil is on, with
-any other draw bit a triangle may carry, including blend.
+triangle into any of them, with or without a texture, depth or stencil,
+and with any other draw bit a triangle may carry, including blend.
+
+The test compares the fragment's alpha with a reference. ``AlphaTest``
+holds the reference in bits 7:0 and the function in bits 11:8: NEVER 0,
+LESS 1, EQUAL 2, LEQUAL 3, GREATER 4, NOTEQUAL 5, GEQUAL 6 and ALWAYS 7
+(PDF p. 180, 207, table 7-19, *established*). Bits 31:12 are reserved
+(*established*) and the model ignores them: the IRIX 6.5.30 driver writes
+stale stack contents there (*software expectation*). Functions 8 to 15 have
+no entry in the table, so what they do is *unknown*, and the model refuses
+them. A failed comparison discards the fragment (PDF p. 207, *established*)
+and an alpha-failed fragment writes no colour (the Graphics Hardware 1997
+O2 paper, section 4.3, *established*). The model also writes no depth word
+and runs no stencil operation for it. The paper is silent on the depth and
+stencil buffers for an alpha failure, so that is a *software expectation*:
+OpenGL requires it and the driver never works around its absence.
+
+The alpha tested is the one after texture application, fog and coverage
+(PDF p. 205-208, *established*): fog leaves alpha alone, so only a texture
+changes it. For a flat triangle it is the low byte of the colour word. For a
+smooth one it is the alpha stepper, in 9.12 form with the fraction dropped and
+the integer clamped to 0 to 255 (PDF p. 200-201, *established*). A textured
+triangle combines the texel's alpha with the vertex alpha, and the
+specification gives no equation per texture function and none for alpha, so
+those are *unknown*; the model reuses its texture rules. The IRIX 6.5.30
+library sets bit 11 for GL_ALPHA_TEST with no depth, stencil, texture or
+blend condition (*software expectation*). That the test comes before blend
+is *inferred*: the specification names both after coverage and does not
+order them, and a failed test discards the fragment. The specification names
+no primitive that withholds the test; applying it to triangles is
+*inferred* from the shared stages. The reverse-engineering record of these
+statements is :src:`crime devices/re/pixel-arithmetic.md`, at commit
+``102ffd2b9ea2``.
 
 Two register states recovered from a model run of PrBoom 2.2.2 are a
 textured, alpha-tested, blended triangle into ``0x227``, with and without
@@ -1661,24 +1692,21 @@ a double-pixel buffer, so any such limit is *unknown*. The result in the
 16-bit word uses the model's blend and dither arithmetic, *approximation*:
 the engine's dither matrix, rounding and alpha dither, and the width and
 rounding of the blend product, are *unknown*, and the 4x4 table and rounding
-the model uses are *established* for IRIX's software path only. A failed
-alpha test writes no colour, *established* (the 1997 paper, section 4.3); that
-it leaves depth and stencil untouched is *software expectation* only, and its
-order against the depth and stencil tests is *unknown*. The spec gives no
+the model uses are *established* for IRIX's software path only. The order of
+the alpha test against the depth and stencil tests is *unknown*. The spec gives no
 per-function texture alpha equations (*established* absence, PDF p. 205);
 replace takes the texel alpha and decal keeps the fragment alpha (*software
 expectation*), and decal on texel kinds 5 to 8 is *unknown*. Coverage
 (``DrawMode`` bit 13) is never set by shipped code, so coverage with an
-alpha test is unexercised and *unknown*; the model refuses it, and the order
-coverage after fog and before the alpha test is *inferred*.
+alpha test is unexercised and *unknown*; the model refuses it.
 
 Discriminating test: a real O2 capture of a blended, dithered, alpha-tested
 triangle into ``0x227`` with DrawMode ``0x00508d7e`` and the other words of
 the render qtest ``triangles/alpha-states`` scene, read back against the
-model's pixels. A flat alpha-tested triangle with neither depth nor texture,
-and one into the single-pixel 16-bit RGBA buffer (``0x124``) or any other
-format, is refused though the spec's rule would cover it: nothing was seen to
-draw them.
+model's pixels. An alpha-tested triangle into the single-pixel 16-bit RGBA
+buffer (``0x124``) or any other format is refused though the spec's rule would
+cover it: nothing was seen to draw them. So is the alpha test with coverage
+(``DrawMode`` bit 13).
 
 Dither
 ^^^^^^
