@@ -959,6 +959,25 @@ static void sgi_rad1_audio_out_drain(SGIRad1AudioChannel *c)
     }
 }
 
+/* Trace queued frames the model throws away instead of playing. */
+static void sgi_rad1_audio_out_discard(SGIRad1AudioChannel *c, size_t bytes,
+                                       const char *reason)
+{
+    if (bytes) {
+        trace_sgi_rad1_audio_discard(sgi_rad1_audio_chan_index(c),
+                                     bytes / (SGI_RAD1_AUDIO_HOST_CHANNELS * 2),
+                                     reason);
+    }
+}
+
+/* Empty the queue, tracing the frames that were still waiting. */
+static void sgi_rad1_audio_out_flush(SGIRad1AudioChannel *c,
+                                     const char *reason)
+{
+    sgi_rad1_audio_out_discard(c, c->out_q_len, reason);
+    c->out_q_len = 0;
+}
+
 /* Queue PCM bytes (silence for a null buffer) behind what is waiting. */
 static void sgi_rad1_audio_out_feed(SGIRad1AudioChannel *c, const void *pcm,
                                     size_t len)
@@ -991,7 +1010,7 @@ static void sgi_rad1_audio_out_lead(SGIRad1AudioChannel *c)
                                sgi_rad1_audio_chan_freq(c),
                                NANOSECONDS_PER_SECOND);
 
-    c->out_q_len = 0;
+    sgi_rad1_audio_out_flush(c, "restart");
     if (!be || !c->out_voice || !frames) {
         return;
     }
@@ -2409,7 +2428,7 @@ static void sgi_rad1_audio_reset_hold(Object *obj, ResetType type)
 
         sgi_rad1_audio_chan_stop(c, "reset");
         /* A stopped channel's queued tail does not play into the next boot. */
-        c->out_q_len = 0;
+        sgi_rad1_audio_out_flush(c, "reset");
         sgi_rad1_audio_set_voice(c, false);
         c->base = 0;
         c->len = 0;
@@ -2575,7 +2594,7 @@ static int sgi_rad1_audio_post_load(void *opaque, int version_id)
         if (!sgi_rad1_audio_chan_valid(&s->chan[i])) {
             return -EINVAL;
         }
-        s->chan[i].out_q_len = 0;
+        sgi_rad1_audio_out_flush(&s->chan[i], "migration");
     }
     if (s->status_ring_slots > SGI_RAD1_AUDIO_SLOT_MAX ||
         (s->status_ring_slots &&

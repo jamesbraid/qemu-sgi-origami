@@ -714,7 +714,12 @@ voice refuses waits in a queue of about 170 ms and goes out on its next
 callback, so a timer that fires late loses no sound unless the queue itself
 fills, when the newest frames are dropped. A rate change plays the queued
 tail at the new rate. A migration drops it, as the queue is host audio and
-not guest state. The ``output-lead-ns`` property (default 40 ms, 0 to
+not guest state. A reset drops it too, and so does starting an output
+channel again before the tail has played. Frames lost to a full queue emit
+the ``sgi_rad1_audio_dropped`` trace event; the other three drops emit
+``sgi_rad1_audio_discard`` with the channel, the number of frames lost and
+the reason (``restart``, ``reset`` or ``migration``). Neither is emitted when
+no frames are lost. The ``output-lead-ns`` property (default 40 ms, 0 to
 disable) queues that much silence when an output channel starts, bounded by
 the voice's buffer (a 1024-frame voice holds about 23 ms at 44.1 kHz), so
 the host has sound to play while a late timer catches up. The sound then
