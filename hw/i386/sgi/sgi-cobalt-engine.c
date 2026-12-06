@@ -537,6 +537,8 @@ static void cobalt_instance_init(Object *obj)
     sysbus_init_mmio(sbd, &s->regs);
     cobalt_window_init(s, &s->pool, 0, 0,
                        "sgi-cobalt-engine.pool", &cobalt_window_ops);
+    /* A pool store only writes guest RAM: no map change, no CPU state. */
+    memory_region_enable_posted_writes(&s->pool);
     cobalt_window_init(s, &s->front, 1, 2,
                        "sgi-cobalt-engine.front", &cobalt_window_ops);
     cobalt_window_init(s, &s->overlay, 2, 5,
