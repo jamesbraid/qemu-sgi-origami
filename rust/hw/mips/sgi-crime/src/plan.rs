@@ -1497,7 +1497,7 @@ mod tests {
             for _ in 0..1 + next() % 5 {
                 let (at, sz) = (next() % spread, next() % spread);
                 let written = next() % 2 == 0;
-                let full = (1u32 << (8 * bytes)).wrapping_sub(1);
+                let full = u32::MAX >> (32 - 8 * bytes);
 
                 for k in 0..next() % 70 {
                     let mask = match next() % 8 {
@@ -1566,7 +1566,7 @@ mod tests {
             };
             let bytes = [1u32, 2, 4][(next() % 3) as usize];
             let spread = [200u64, 1000, 9000][(next() % 3) as usize];
-            let full = (1u32 << (8 * bytes)).wrapping_sub(1);
+            let full = u32::MAX >> (32 - 8 * bytes);
             let sz = next() % 2 == 0;
             let mut pixels = Vec::new();
 
@@ -1663,7 +1663,7 @@ mod tests {
         let (o, p) = through();
         let pixels: Vec<Pixel> = (0..300u64)
             .map(|i| Pixel {
-                color: 0x1122_3344 + i as u32 * 0x0101_0101,
+                color: 0x1122_3344u32.wrapping_add((i as u32).wrapping_mul(0x0101_0101)),
                 ..at(4 * i + if i % 7 == 0 { 4096 } else { 0 }, u32::MAX)
             })
             .collect();
