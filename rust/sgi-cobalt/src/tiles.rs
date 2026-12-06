@@ -1134,7 +1134,13 @@ impl TileRender {
     /// `drain_now`, and what the workers told.
     pub(crate) fn settle(&mut self) -> Told {
         self.drain_now();
-        self.shared.told.store(false, Ordering::Relaxed);
+        // A worker sets the flag after what it told, so a clear flag means nothing to lock for.
+        if !self.shared.told.swap(false, Ordering::Acquire) {
+            return Told {
+                logs: Vec::new(),
+                skips: Vec::new(),
+            };
+        }
         self.take_told()
     }
 
