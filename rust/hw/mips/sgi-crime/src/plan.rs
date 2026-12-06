@@ -67,6 +67,31 @@ fn sorted(pixels: &[Pixel], keep: fn(&Pixel) -> bool, key: fn(&Pixel) -> u64) ->
 /// a pixel's width, and no board has RAM this large.
 const BITMAP_LIMIT: u64 = 1 << 56;
 
+/// Consecutive pixels' byte ranges, joined while each starts where the last ended.
+#[derive(Default)]
+struct Run {
+    at: u64,
+    len: u64,
+}
+
+impl Run {
+    /// Add `at..at + len`; the run that this closed, if it did not join.
+    fn push(&mut self, at: u64, len: u64) -> Option<(u64, u64)> {
+        if self.len != 0 && at == self.at + self.len {
+            self.len += len;
+            return None;
+        }
+        let done = (self.len != 0).then_some((self.at, self.len));
+
+        (self.at, self.len) = (at, len);
+        done
+    }
+
+    fn take(&mut self) -> Option<(u64, u64)> {
+        (self.len != 0).then(|| (self.at, std::mem::take(&mut self.len)))
+    }
+}
+
 /// A set of RAM bytes, kept as 4 KiB bitmaps for the pages a plan touches.
 struct Bytes {
     /// Open-addressed page number and index into `bits`; `EMPTY` marks a free slot.
@@ -153,6 +178,86 @@ impl Bytes {
         Some(index)
     }
 
+    /// Set the bytes `at + i` for each set bit `i` of `bits`; `None` if out of
+    /// memory, else whether any was set already. One lookup per 64-byte word.
+    fn insert_bits(&mut self, at: u64, bits: u8) -> Option<bool> {
+        let (mut at, mut bits, mut seen) = (at, u64::from(bits), false);
+
+        loop {
+            let room = 64 - (at & 63);
+            let part = if room >= 8 {
+                bits
+            } else {
+                bits & ((1 << room) - 1)
+            };
+
+            if part != 0 {
+                let i = match self.find(at >> 12) {
+                    Some(i) => i,
+                    None => self.add(at >> 12)?,
+                };
+                let (word, mask) = (((at >> 6) & 63) as usize, part << (at & 63));
+
+                seen |= self.bits[i][word] & mask != 0;
+                self.bits[i][word] |= mask;
+            }
+            if room >= 8 {
+                return Some(seen);
+            }
+            (at, bits) = (at + room, bits >> room);
+            if bits == 0 {
+                return Some(seen);
+            }
+        }
+    }
+
+    /// Set the bytes `at..at + len`; `None` if out of memory, else whether any
+    /// was set already.
+    fn insert_range(&mut self, at: u64, len: u64) -> Option<bool> {
+        let (mut at, mut left, mut seen) = (at, len, false);
+
+        while left != 0 {
+            let i = match self.find(at >> 12) {
+                Some(i) => i,
+                None => self.add(at >> 12)?,
+            };
+            let word = ((at >> 6) & 63) as usize;
+            let k = left.min(64 - (at & 63));
+            let mask = if k == 64 {
+                !0
+            } else {
+                ((1u64 << k) - 1) << (at & 63)
+            };
+
+            seen |= self.bits[i][word] & mask != 0;
+            self.bits[i][word] |= mask;
+            (at, left) = (at + k, left - k);
+        }
+        Some(seen)
+    }
+
+    /// Whether any byte of `at..at + len` is in the set.
+    fn contains_range(&mut self, at: u64, len: u64) -> bool {
+        let (mut at, mut left) = (at, len);
+
+        while left != 0 {
+            let k = left.min(64 - (at & 63));
+            let mask = if k == 64 {
+                !0
+            } else {
+                ((1u64 << k) - 1) << (at & 63)
+            };
+
+            if let Some(i) = self.find(at >> 12) {
+                if self.bits[i][((at >> 6) & 63) as usize] & mask != 0 {
+                    return true;
+                }
+            }
+            (at, left) = (at + k, left - k);
+        }
+        false
+    }
+
     fn contains(&mut self, at: u64) -> bool {
         self.find(at >> 12)
             .is_some_and(|i| self.bits[i][((at >> 6) & 63) as usize] & (1 << (at & 63)) != 0)
@@ -183,14 +288,30 @@ fn validate_bitmap(pixels: &[Pixel], bytes: u32, check_overlap: bool) -> Option<
         None
     };
 
+    let (full, mut run) = ((1u8 << bytes) - 1, Run::default());
+
     for p in pixels.iter().filter(|p| p.mask != 0) {
-        for b in 0..u64::from(bytes) {
-            if lane(p, b, bytes) && drawn.insert(p.destination_id + b)? {
-                return None;
+        let lanes =
+            (0..u64::from(bytes)).fold(0u8, |bits, b| bits | u8::from(lane(p, b, bytes)) << b);
+        let seen = if lanes == full {
+            match run.push(p.destination_id, u64::from(bytes)) {
+                Some((at, len)) => drawn.insert_range(at, len)?,
+                None => false,
             }
+        } else {
+            drawn.insert_bits(p.destination_id, lanes)?
+        };
+
+        if seen {
+            return None;
         }
         if let Some(starts) = starts.as_mut() {
             starts.insert(p.destination_id)?;
+        }
+    }
+    if let Some((at, len)) = run.take() {
+        if drawn.insert_range(at, len)? {
+            return None;
         }
     }
     let overlap = starts.as_mut().is_some_and(|starts| {
@@ -256,28 +377,64 @@ fn validate_sorted(pixels: &[Pixel], bytes: u32, check_overlap: bool) -> Option<
 /// `sz_unaliased` with per-page bitmaps instead of two sorts.
 fn sz_unaliased_bitmap(pixels: &[Pixel], bytes: u32) -> Option<bool> {
     let (mut any, mut written) = (Bytes::new()?, Bytes::new()?);
+    // The run being joined, and whether its words are written ones.
+    let (mut run, mut writes) = (Run::default(), false);
+    let mut check = |done: Option<(u64, u64)>, written_run: bool| -> Option<bool> {
+        done.map_or(Some(true), |at| {
+            sz_run(&mut any, &mut written, at, written_run)
+        })
+    };
 
-    for p in pixels {
-        for b in 0..4 {
-            let at = p.sz_identity + b;
-
-            if p.sz_mask != 0 {
-                if any.insert(at)? {
-                    return Some(false);
-                }
-                written.insert(at)?;
-            } else if written.contains(at) {
+    for p in pixels.iter() {
+        if (p.sz_mask != 0) != writes {
+            if !check(run.take(), writes)? {
                 return Some(false);
-            } else {
-                any.insert(at)?;
+            }
+            writes = p.sz_mask != 0;
+        }
+        if !check(run.push(p.sz_identity, 4), writes)? {
+            return Some(false);
+        }
+    }
+    if !check(run.take(), writes)? {
+        return Some(false);
+    }
+    let mut drawn = Run::default();
+
+    for p in pixels.iter().filter(|p| p.mask != 0) {
+        if let Some((at, len)) = drawn.push(p.destination_id, u64::from(bytes)) {
+            if any.contains_range(at, len) {
+                return Some(false);
             }
         }
     }
-    let overlaps = pixels
-        .iter()
-        .filter(|p| p.mask != 0)
-        .any(|p| (0..u64::from(bytes)).any(|b| any.contains(p.destination_id + b)));
-    Some(!overlaps)
+    Some(
+        !drawn
+            .take()
+            .is_some_and(|(at, len)| any.contains_range(at, len)),
+    )
+}
+
+/// Add a run of SZ words, written or only read: `Some(false)` if it meets
+/// a word that it or the other may not share.
+fn sz_run(
+    any: &mut Bytes,
+    written: &mut Bytes,
+    (at, len): (u64, u64),
+    writes: bool,
+) -> Option<bool> {
+    if writes {
+        if any.insert_range(at, len)? {
+            return Some(false);
+        }
+        written.insert_range(at, len)?;
+    } else {
+        if written.contains_range(at, len) {
+            return Some(false);
+        }
+        any.insert_range(at, len)?;
+    }
+    Some(true)
 }
 
 /// False if two SZ words, or an SZ word and a drawn colour byte, share RAM,
@@ -983,6 +1140,86 @@ mod tests {
             .collect();
 
         (pixels, bytes)
+    }
+
+    #[test]
+    fn bitmaps_agree_with_the_sorted_check_on_plans_of_adjacent_rows() {
+        let mut rng = 11u64;
+        let (mut aliased, mut clear) = (0, 0);
+
+        for round in 0..4000 {
+            let mut next = || {
+                rng = rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let z = (rng ^ (rng >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                z ^ (z >> 31)
+            };
+            let bytes = [1u32, 2, 4][(next() % 3) as usize];
+            let spread = [200u64, 1000, 9000][(next() % 3) as usize];
+            let mut pixels = Vec::new();
+
+            for _ in 0..1 + next() % 5 {
+                let (at, sz) = (next() % spread, next() % spread);
+                let written = next() % 2 == 0;
+                let full = (1u32 << (8 * bytes)).wrapping_sub(1);
+
+                for k in 0..next() % 70 {
+                    let mask = match next() % 8 {
+                        0 => 0,
+                        1 if bytes > 1 => full & 0xff00_ff00,
+                        _ => full,
+                    };
+                    pixels.push(Pixel {
+                        destination_id: at + k * u64::from(bytes),
+                        mask,
+                        sz_identity: sz + k * 4,
+                        sz_mask: if written && next() % 9 != 0 {
+                            u32::MAX
+                        } else {
+                            0
+                        },
+                        ..Pixel::default()
+                    });
+                }
+            }
+            let want = validate_sorted(&pixels, bytes, false);
+
+            assert_eq!(validate(&pixels, bytes, false), want, "round {round}");
+            assert_eq!(
+                sz_unaliased(&pixels, bytes),
+                sz_unaliased_sorted(&pixels, bytes),
+                "round {round}"
+            );
+            if want.is_some() {
+                clear += 1;
+            } else {
+                aliased += 1;
+            }
+        }
+        assert!(clear > 200 && aliased > 200, "{clear} {aliased}");
+    }
+
+    #[test]
+    fn a_run_of_bits_sets_and_finds_the_same_bytes_as_one_byte_at_a_time() {
+        // Runs that sit in a word, end a word, cross one and cross a page.
+        for at in [0u64, 5, 59, 60, 61, 63, 64, 4093, 4095, 4096, 9000] {
+            for bits in [0x1u8, 0xf, 0x5, 0xa5, 0xff, 0x80] {
+                let (mut runs, mut single) = (Bytes::new().unwrap(), Bytes::new().unwrap());
+
+                assert_eq!(runs.insert_bits(at, bits), Some(false));
+                for i in (0..8).filter(|i| bits & (1 << i) != 0) {
+                    assert_eq!(single.insert(at + i), Some(false));
+                }
+                for probe in at.saturating_sub(3)..at + 12 {
+                    assert_eq!(
+                        runs.contains(probe),
+                        single.contains(probe),
+                        "{at} {bits:#x}"
+                    );
+                }
+                assert_eq!(runs.insert_bits(at, bits), Some(true));
+            }
+        }
     }
 
     #[test]
