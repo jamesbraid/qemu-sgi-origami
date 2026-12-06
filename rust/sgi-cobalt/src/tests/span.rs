@@ -32,7 +32,7 @@ impl Lend {
 #[derive(Default)]
 pub(super) struct Seen {
     /// Guest pages stored to, by either path.
-    dirty: BTreeSet<u64>,
+    pub(super) dirty: BTreeSet<u64>,
     /// Stores that reached the MMIO range.
     mmio: Vec<(u64, Vec<u8>)>,
     bus_ops: usize,
@@ -256,21 +256,21 @@ fn the_bus_serves_what_is_not_lent_and_nothing_stays_borrowed_across_it() {
 type Scene<'a> = &'a dyn Fn(&mut Rig);
 
 /// One run of a scene on a rig with the given way of reaching RAM.
-fn run(scene: &dyn Fn(&mut Rig), lend: Lend, windows: Windows) -> Rig {
+pub(super) fn run(scene: &dyn Fn(&mut Rig), lend: Lend, windows: Windows) -> Rig {
     let mut r = Rig::lent(false, lend, windows);
     scene(&mut r);
     r.ram.finish();
     r
 }
 
-fn words(r: &mut Rig) -> Vec<u32> {
+pub(super) fn words(r: &mut Rig) -> Vec<u32> {
     let mut w = vec![0; STATE_WORDS];
     r.e.export(&mut w);
     w
 }
 
 /// The first byte where two memories differ.
-fn first_difference(a: &[u8], b: &[u8]) -> Option<usize> {
+pub(super) fn first_difference(a: &[u8], b: &[u8]) -> Option<usize> {
     a.iter().zip(b).position(|(x, y)| x != y)
 }
 
@@ -489,21 +489,25 @@ fn same_with_mmio(name: &str, scene: &dyn Fn(&mut Rig), mmio: Range<u64>) {
     }
 }
 
-struct Rng(u64);
+pub(super) struct Rng(u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(super) fn new(seed: u64) -> Rng {
+        Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1)
+    }
+
+    pub(super) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0
     }
 
-    fn below(&mut self, n: u64) -> u64 {
+    pub(super) fn below(&mut self, n: u64) -> u64 {
         self.next() % n
     }
 
-    fn unit(&mut self) -> f32 {
+    pub(super) fn unit(&mut self) -> f32 {
         (self.next() >> 40) as f32 / (1 << 24) as f32
     }
 }
