@@ -647,7 +647,8 @@ impl Gpu3d {
             if !self.batch.is_empty() {
                 self.pool.phases.closes[why as usize] += 1;
                 self.stats.batches += 1;
-                if let Err(e) = self.run(mem) {
+                let wait = matches!(why, Close::Engine | Close::Settle);
+                if let Err(e) = self.run(mem, wait) {
                     let when = match (self.draws, self.xfers) {
                         (true, true) => "in a 3D draw and pixel transfer batch",
                         (false, true) => "in a pixel transfer batch",
@@ -706,7 +707,8 @@ impl Gpu3d {
         }
     }
 
-    fn run<M: Memory>(&mut self, mem: &mut M) -> Result<(), String> {
+    /// `wait`: the caller waits for the GPU next, so the copies back go in this submission.
+    fn run<M: Memory>(&mut self, mem: &mut M, wait: bool) -> Result<(), String> {
         self.injected()?;
         if let Some(w) = &self.warm {
             w.touch();
@@ -736,13 +738,19 @@ impl Gpu3d {
                 .collect::<Vec<u8>>(),
         );
 
+        if wait {
+            self.pool.arm();
+        }
         let sub = self
             .batch
             .flush(&self.kernels.pipelines, &[&self.kernels.group]);
         lap(&mut self.pool.phases.submit_ns, t);
         match sub {
             Some(sub) => self.pool.launch(sub),
-            None => Ok(()),
+            None => {
+                self.pool.send_armed();
+                Ok(())
+            }
         }
     }
 }
