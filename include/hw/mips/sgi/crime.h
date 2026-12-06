@@ -107,6 +107,9 @@ struct SGICrimeState {
     uint64_t resolve_bus;
     uint64_t resolve_identity;
     bool resolve_valid;
+    /* RAM stored to but not yet reported dirty; empty when mark_end is 0. */
+    uint64_t mark_start;
+    uint64_t mark_end;
     QEMUTimer drain_deadline;
     CrimeRenderState incoming_render;
     CrimeMigrationState incoming;
