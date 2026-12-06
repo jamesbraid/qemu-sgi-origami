@@ -115,6 +115,19 @@ impl DirectRam {
         inside
     }
 
+    /// `read` of a length known at compile time, which needs no library copy.
+    #[inline]
+    pub fn read_array<const N: usize>(&self, at: u64) -> Option<[u8; N]> {
+        at.checked_add(N as u64).filter(|&end| end <= self.size)?;
+        // SAFETY: inside the RAM the host keeps mapped from `base`.
+        Some(unsafe {
+            self.base
+                .add(at as usize)
+                .cast::<[u8; N]>()
+                .read_unaligned()
+        })
+    }
+
     /// As `read`, for a store. The caller marks it written.
     pub fn write(&self, at: u64, data: &[u8]) -> bool {
         let inside = at

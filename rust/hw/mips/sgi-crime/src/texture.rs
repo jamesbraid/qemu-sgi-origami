@@ -72,6 +72,8 @@ struct Page {
     identity: u64,
     data: Option<Vec<u8>>,
     present: Option<Vec<u8>>,
+    /// Counted against the page cap by a read in place, with no snapshot yet.
+    bare: bool,
 }
 
 impl Page {
@@ -79,6 +81,7 @@ impl Page {
         identity: 0,
         data: None,
         present: None,
+        bare: false,
     };
 }
 
@@ -116,6 +119,10 @@ pub struct Texture {
 enum Placement {
     /// One run of RAM, starting at this identity.
     Whole(u64),
+    /// `Whole` at a 64 KiB aligned identity, so the entry is one snapshot page.
+    Aligned(u64),
+    /// `Aligned`, and that page is counted against the page cap.
+    Counted(u64),
     /// Not wholly RAM: every texel goes through the callback.
     Split,
 }
@@ -130,6 +137,14 @@ enum Native {
     Declined,
     Refused,
     Done(u32),
+}
+
+/// How a read in place without a snapshot went.
+enum Held {
+    Texel(u32),
+    Refused,
+    /// Not eligible: the snapshot path reads it.
+    Declined,
 }
 
 /// What a tap found: the stored texel word, or the border colour.
@@ -472,7 +487,7 @@ impl Texture {
         })
     }
 
-    /// Read texture RAM in place from now on.
+    /// Read texture RAM in place from now on; it must not change while the texture samples.
     ///
     /// # Safety
     /// The read callback must accept a null `data`, to name a range's identity only.
@@ -560,16 +575,76 @@ impl Texture {
                     ptr::null_mut(),
                 )
             };
-            *slot = Some(if found {
+            *slot = Some(if found && identity & (PAGE_BYTES as u64 - 1) == 0 {
+                Placement::Aligned(identity)
+            } else if found {
                 Placement::Whole(identity)
             } else {
                 Placement::Split
             });
         }
         match slot {
-            Some(Placement::Whole(base)) => Some((direct.ram, *base)),
+            Some(Placement::Whole(base) | Placement::Aligned(base) | Placement::Counted(base)) => {
+                Some((direct.ram, *base))
+            }
             _ => None,
         }
+    }
+
+    /// A read in place with no snapshot, for an entry that is one aligned run of RAM, counting
+    /// its page once against the page cap. `Declined` leaves the read to the snapshot path.
+    fn read_held(&mut self, entry: u32, raw: u16, offset: u32) -> Held {
+        let Some((ram, base)) = self.place(entry, raw) else {
+            return Held::Declined;
+        };
+        let counted = match self.direct.as_ref().map(|d| d.entries[entry as usize]) {
+            Some(Some(Placement::Counted(_))) => true,
+            Some(Some(Placement::Aligned(_))) => false,
+            _ => return Held::Declined,
+        };
+        let at = base + u64::from(offset);
+        let texel = if self.bytes == 4 {
+            ram.read_array::<4>(at).map(u32::from_be_bytes)
+        } else {
+            ram.read_array::<2>(at)
+                .map(|b| u32::from(u16::from_be_bytes(b)))
+        };
+        let Some(texel) = texel else {
+            return Held::Declined;
+        };
+
+        if !counted {
+            if self.page_index(base >> 16, true).is_none() {
+                return Held::Refused;
+            }
+            if let Some(direct) = self.direct.as_mut() {
+                direct.entries[entry as usize] = Some(Placement::Counted(base));
+            }
+        }
+        Held::Texel(texel)
+    }
+
+    /// The snapshot page for identity page `id`, added if new; `None` at the
+    /// page cap. A `bare` page has no snapshot storage until a snapshot read.
+    fn page_index(&mut self, id: u64, bare: bool) -> Option<usize> {
+        if let Some(index) = self.pages[..self.page_count]
+            .iter()
+            .position(|page| page.identity == id)
+        {
+            return Some(index);
+        }
+        if self.page_count == PAGES {
+            return None;
+        }
+        let page = &mut self.pages[self.page_count];
+        self.page_count += 1;
+        page.identity = id;
+        page.bare = bare;
+        if !bare && self.snapshot {
+            page.data = zeroed(PAGE_BYTES);
+            page.present = zeroed(PAGE_BYTES / 8);
+        }
+        Some(self.page_count - 1)
     }
 
     /// Read texture memory through the page snapshot, so a later fragment
@@ -581,6 +656,15 @@ impl Texture {
 
         if raw & 0x8000 == 0 {
             return None;
+        }
+        // Once a snapshot's byte count is not zero, a limit may be near: keep it
+        // exact. A fork keeps no snapshot and counts its taps, which it does here too.
+        if !self.snapshot || self.snapshot_bytes == 0 {
+            match self.read_held(entry, raw, offset) {
+                Held::Texel(texel) => return Some(texel),
+                Held::Refused => return None,
+                Held::Declined => {}
+            }
         }
         let address = (u64::from(raw & 0x7fff) << 16) + u64::from(offset);
         let in_place = self.place(entry, raw).filter(|&(ram, base)| {
@@ -605,25 +689,7 @@ impl Texture {
         if local + self.bytes as usize > PAGE_BYTES {
             return None;
         }
-        let found = self.pages[..self.page_count]
-            .iter()
-            .position(|page| page.identity == identity >> 16);
-        let index = match found {
-            Some(index) => index,
-            None => {
-                if self.page_count == PAGES {
-                    return None;
-                }
-                let page = &mut self.pages[self.page_count];
-                self.page_count += 1;
-                page.identity = identity >> 16;
-                if self.snapshot {
-                    page.data = zeroed(PAGE_BYTES);
-                    page.present = zeroed(PAGE_BYTES / 8);
-                }
-                self.page_count - 1
-            }
-        };
+        let index = self.page_index(identity >> 16, false)?;
         if !self.snapshot {
             self.snapshot_bytes += self.bytes;
             if self.snapshot_bytes > MAX_SNAPSHOT {
@@ -636,6 +702,11 @@ impl Texture {
             });
         }
         let page = &mut self.pages[index];
+        if page.bare {
+            page.bare = false;
+            page.data = zeroed(PAGE_BYTES);
+            page.present = zeroed(PAGE_BYTES / 8);
+        }
         // A page whose allocation failed stays unusable.
         let (Some(store), Some(present)) = (page.data.as_mut(), page.present.as_mut()) else {
             return None;
@@ -1692,6 +1763,119 @@ mod tests {
         }
     }
 
+    fn held_over(ram: &Ram, p: &[u64; 128], tlb: &[u64; 28]) -> Texture {
+        let mut t = texture(p, tlb, true, ram).unwrap();
+
+        // SAFETY: `read_ram` takes a null `data`, and `ram` outlives the texture.
+        unsafe {
+            t.bind_ram(Some(DirectRam::new(
+                ram.bytes.borrow_mut().as_mut_ptr(),
+                16 * 65536,
+            )));
+        }
+        t
+    }
+
+    #[test]
+    fn a_read_in_place_counts_its_page_against_the_cap_once() {
+        let (p, tlb) = constant_state();
+        let ram = Ram::new();
+        let mut t = held_over(&ram, &p, &tlb);
+
+        for i in 0..PAGES {
+            t.pages[i].identity = 1000 + i as u64;
+        }
+        t.page_count = PAGES;
+        let mut color = 0;
+        assert!(!t.sample(0, 0, &mut color), "a 113th page is refused");
+        // The page is already among the 112: a read adds nothing and passes.
+        t.pages[40].identity = 0xa;
+        assert!(t.sample(0, 0, &mut color));
+        assert!(t.sample(1, 1, &mut color));
+        assert_eq!((t.page_count, t.snapshot_bytes), (PAGES, 0));
+        // One page short of the cap takes the new page.
+        let mut short = held_over(&ram, &p, &tlb);
+        short.page_count = PAGES - 1;
+        assert!(short.sample(0, 0, &mut color));
+        assert_eq!(short.page_count, PAGES);
+    }
+
+    #[test]
+    fn a_read_in_place_keeps_the_snapshot_once_a_limit_may_be_near() {
+        let (p, tlb) = constant_state();
+        let ram = Ram::new();
+        let mut t = held_over(&ram, &p, &tlb);
+        let mut color = 0;
+
+        t.snapshot_bytes = MAX_SNAPSHOT;
+        assert!(!t.sample(0, 0, &mut color));
+        assert_eq!(t.page_count, 1);
+    }
+
+    #[test]
+    fn a_snapshot_read_of_a_page_counted_in_place_sees_its_bytes() {
+        let (p, tlb) = constant_state();
+        let ram = Ram::new();
+        ram.set_texel(0x0102_0304);
+        let mut t = held_over(&ram, &p, &tlb);
+        let mut color = 0;
+
+        assert!(t.sample(0, 0, &mut color));
+        let first = color;
+        // A snapshot read now takes the page the read in place counted.
+        t.snapshot_bytes = 1;
+        ram.set_texel(0xeeee_eeee);
+        assert!(t.sample(0, 0, &mut color));
+        assert_eq!((color, t.page_count), (0xeeee_eeee, 1));
+        assert_ne!(first, color);
+    }
+
+    /// Identity is the address plus 0x8000: an entry's 64 KiB straddle two pages.
+    unsafe extern "C" fn read_shifted(
+        opaque: *mut c_void,
+        address: u64,
+        size: c_uint,
+        identity: *mut u64,
+        data: *mut u8,
+    ) -> bool {
+        unsafe {
+            if !read_ram(opaque, address, size, identity, data) {
+                return false;
+            }
+            *identity += 0x8000;
+        }
+        true
+    }
+
+    #[test]
+    fn an_unaligned_entry_in_place_goes_through_the_snapshot() {
+        let (p, tlb) = constant_state();
+        let ram = Ram::new();
+        let mut t = Texture::new(
+            &p,
+            &tlb,
+            [0, 0],
+            true,
+            read_shifted,
+            ptr::from_ref(&ram).cast_mut().cast(),
+        )
+        .unwrap();
+        let base = ram.bytes.borrow_mut().as_mut_ptr();
+
+        // SAFETY: `read_shifted` takes a null `data`; identities below 0x8000 are never read.
+        unsafe {
+            t.bind_ram(Some(DirectRam::new(
+                base.wrapping_sub(0x8000),
+                16 * 65536 + 0x8000,
+            )));
+        }
+        let mut color = 0;
+        assert!(t.sample(0, 0, &mut color));
+        // The texel sits at offset 0xfc00: past the first identity page.
+        assert_eq!(t.pages[0].identity, (TEXEL as u64 + 0x8000) >> 16);
+        assert_eq!((t.page_count, t.snapshot_bytes), (1, 4));
+    }
+
     #[test]
     fn forks_are_inside_the_caps_only_if_one_sampler_over_all_of_them_would_be() {
         let (p, tlb) = constant_state();
@@ -1738,6 +1922,27 @@ mod tests {
             b.pages[0].identity = identity;
             assert_eq!(Texture::within_caps(&[&a, &b]), inside, "page {identity}");
         }
+    }
+
+    #[test]
+    fn a_fork_reading_in_place_counts_its_page_and_no_tap_bytes() {
+        let (p, tlb) = constant_state();
+        let ram = Ram::new();
+        let mut whole = held_over(&ram, &p, &tlb);
+        let mut color = 0;
+
+        assert!(whole.place_all());
+        let mut fork = whole.fork();
+
+        for _ in 0..3 {
+            assert!(fork.sample(0, 0, &mut color));
+        }
+        // The bytes read in place are bounded by the counted pages, not by taps.
+        assert_eq!((fork.snapshot_bytes, fork.page_count), (0, 1));
+        for _ in 0..(MAX_SNAPSHOT / 4 + 10) {
+            assert!(fork.sample(0, 0, &mut color));
+        }
+        assert_eq!((fork.snapshot_bytes, fork.page_count), (0, 1));
     }
 
     #[test]
@@ -1937,9 +2142,10 @@ mod tests {
 
                 assert_eq!(got, want, "state {p:x?} at {x},{y} colour {color:x}");
                 assert_eq!(held.sample_color(x, y, color), want, "in place: {p:x?}");
+                // A read in place takes no snapshot, so it counts no bytes.
                 assert_eq!(
                     (held.taps, held.snapshot_bytes, held.page_count),
-                    (exact.taps, exact.snapshot_bytes, exact.page_count)
+                    (exact.taps, 0, exact.page_count)
                 );
                 assert_eq!(
                     (fast.taps, fast.snapshot_bytes, fast.page_count),
