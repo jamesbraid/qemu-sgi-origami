@@ -14,9 +14,15 @@ const TEX: Fragment = Fragment::new("tex.wgsl", include_str!("shaders/tex.wgsl")
 const XFER: Fragment = Fragment::new("xfer.wgsl", include_str!("shaders/xfer.wgsl"));
 
 /// The board buffer: the colour and depth buffers' `BufCfg` (nine words
-/// each), then those of the 64 descriptors, then the translation table.
+/// each), then those of the descriptors, then the translation table. The guest has 64
+/// descriptors; the rest hold the copies of one a batch's textures rebind.
+pub(super) const GUEST_DESCS: usize = 64;
+pub(super) const DESCS: usize = 256;
 pub(super) const BOARD_DESC: usize = 18;
-pub(super) const BOARD_HEAD: usize = BOARD_DESC + 64 * 9;
+pub(super) const BOARD_HEAD: usize = BOARD_DESC + DESCS * 9;
+/// The translation table's entries, then the copies a rebound texture's pages are read through.
+pub(super) const EXT_TLB: usize = 1024;
+pub(super) const BOARD_TLB: usize = TLB_ENTRIES + EXT_TLB;
 
 pub(super) struct Kernels {
     pub pipelines: BatchPipelines,
@@ -75,7 +81,7 @@ impl Kernels {
         let board = GpuMemory::new(
             gpu_arc(pool),
             "cobalt board",
-            ((BOARD_HEAD + TLB_ENTRIES) * 4) as u64,
+            ((BOARD_HEAD + BOARD_TLB) * 4) as u64,
         )?;
         let group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("cobalt board"),

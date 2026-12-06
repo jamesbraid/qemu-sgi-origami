@@ -17,7 +17,8 @@ pub enum Close {
     Engine,
     /// The FIFO ran empty, or a walk ended.
     Settle,
-    /// A table entry or descriptor the batch reads was rewritten with another value.
+    /// A table entry or descriptor a batch's buffers or transfers read was rewritten, or a
+    /// primitive needs one a batch holds with another value and has no room for a copy.
     Table,
 }
 

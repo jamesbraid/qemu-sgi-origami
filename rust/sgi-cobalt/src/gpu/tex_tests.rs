@@ -606,6 +606,79 @@ fn same_texture_scene(s: &Scene, gpu: Gpu3d) -> (Stats, Gpu3d) {
 
 const TEXTURE_PINS: [&str; 3] = ["pin texture", "pin perspective", "pin mipmap"];
 
+/// A scene of textured triangles with the texture's table entry and descriptor rewritten between
+/// them, as a guest binds one texture after another, in one node.
+fn rebinding_scene() -> Scene {
+    let mut g = Rng(0x7eb1d);
+    let mut mem = Memory::default();
+    let noise: Vec<u8> = (0..TEX_DESCS as usize * 0x10000)
+        .map(|_| g.u32() as u8)
+        .collect();
+    mem.write(TEXTURE, &noise);
+    let mut p = vec![
+        H_FORMAT,
+        FMT32 | (SCREEN_ID as u32) << 19,
+        H_PRIM,
+        TRIANGLES,
+    ];
+    p.extend([
+        H_TEX,
+        4 << 27 | 2 << 25 | TEX_ID << 19,
+        5 << 20 | 5 << 16,
+        0,
+        0,
+    ]);
+    p.extend([H_ENV, 0, 0, H_MODE, mode::TEXTURE | mode::SMOOTH]);
+    for k in 0..4u32 {
+        if k > 0 {
+            // The same slot to the next texture's page, and the same descriptor to its next slot.
+            let slot = TLB_BASE / 8 + 100;
+            p.extend([
+                0xc000_0000 | (slot as u32) << 16 | 1,
+                ((TEXTURE >> 12) + 16 * u64::from(k)) as u32,
+            ]);
+        }
+        let x = 8.0 + 12.0 * k as f32;
+        for (dx, dy) in [(0.0, 0.0), (40.0, 0.0), (0.0, 40.0)] {
+            p.push(H_PORT_B | 2 | 8);
+            p.extend(
+                [
+                    1.0,
+                    0.5,
+                    0.25,
+                    1.0,
+                    x + dx,
+                    8.0 + dy,
+                    0.0,
+                    dx / 40.0,
+                    dy / 40.0,
+                ]
+                .map(|v: f32| fl(v)),
+            );
+        }
+    }
+    let units = (p.len() * 4).div_ceil(32) as u32;
+    mem.write(POOL, &(LINK_OWNED | units << 3 | 512 << 12).to_le_bytes());
+    mem.write(
+        POOL + 0x20,
+        &p.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>(),
+    );
+    Scene {
+        memory: mem,
+        packets: p,
+        meta: "rebinding".into(),
+    }
+}
+
+#[test]
+fn a_texture_rebound_between_triangles_stays_in_one_batch() {
+    let Some(a) = adapter() else { return };
+    let (stats, gpu) = same_texture_scene(&rebinding_scene(), new_gpu(&a, POOL_PAGES));
+    assert_eq!(stats.textured, 4, "{stats:?}");
+    assert_eq!(stats.batches, 1, "{stats:?}");
+    assert_eq!(gpu.phases().closes[Close::Table as usize], 0);
+}
+
 #[test]
 fn the_pinning_scenes_of_textures_match_and_run_in_the_kernel() {
     let Some(a) = adapter() else { return };

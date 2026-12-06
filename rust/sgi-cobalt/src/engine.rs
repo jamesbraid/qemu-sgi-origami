@@ -1764,8 +1764,11 @@ impl Engine {
 
     /// A table entry or descriptor is rewritten: close a batch that reads it.
     fn gpu_table<M: Memory>(&mut self, mem: &mut M, desc: bool, index: usize) {
-        if let Some(g) = self.gpu.as_mut().filter(|g| g.uses(desc, index)) {
-            g.flush_for(mem, crate::gpu::Close::Table);
+        if let Some(g) = self.gpu.as_mut() {
+            g.table_written();
+            if g.uses(desc, index) {
+                g.flush_for(mem, crate::gpu::Close::Table);
+            }
         }
         self.note_wide_flat(mem);
     }

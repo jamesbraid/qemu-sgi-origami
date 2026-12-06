@@ -34,7 +34,7 @@ use crate::draw3d::Win;
 use crate::engine::State;
 use crate::mem::{LogKind, Memory};
 use crate::regs::TLB_ENTRIES;
-use batch::{Kernels, BOARD_DESC, BOARD_HEAD};
+use batch::{Kernels, BOARD_DESC, BOARD_HEAD, BOARD_TLB, DESCS, GUEST_DESCS};
 use phase::lap;
 pub use phase::{Close, Phases};
 use pool::{PageSet, Pool, PFN_LIMIT};
@@ -78,6 +78,17 @@ pub enum Inject {
     Lost,
 }
 
+/// A texture bound while the batch holds other values for its descriptors or table entries: the
+/// guest's descriptors from `first` as `cfgs`, and its table entries from slot `lo` as `vals`,
+/// copied to descriptor `at_desc` on and to the spare table entries, shifted to read the copies.
+struct ExtTex {
+    first: u32,
+    cfgs: Vec<BufCfg>,
+    lo: u32,
+    vals: Vec<u32>,
+    at_desc: u32,
+}
+
 pub struct Gpu3d {
     pool: Pool,
     kernels: Kernels,
@@ -86,10 +97,20 @@ pub struct Gpu3d {
     colour: Option<BufCfg>,
     depth: Option<BufCfg>,
     /// Table entries and descriptors the open batch reads.
-    tlb: Box<[u32; TLB_ENTRIES]>,
+    tlb: Box<[u32; BOARD_TLB]>,
     used_tlb: [u64; TLB_ENTRIES / 64],
+    /// Entries only textures read, which a rebind may rewrite: the batch reads the copy it made.
+    soft_tlb: [u64; TLB_ENTRIES / 64],
+    /// Descriptors the open batch's buffers and transfers read, which close it when rewritten.
     used_desc: u64,
-    descs: Box<[BufCfg; 64]>,
+    descs: Box<[BufCfg; DESCS]>,
+    /// Descriptors `descs` holds a value for in the open batch, and the copies of a rebound
+    /// texture's descriptors and table entries made past the guest's: each, and the next free
+    /// descriptor and table entry.
+    descs_set: u64,
+    ext: Vec<ExtTex>,
+    ext_desc: usize,
+    ext_tlb: usize,
     needed: PageSet,
     /// Page frames the open batch stores to and reads as texture or transfer
     /// source: a primitive that reads what another writes, or the reverse,
@@ -151,10 +172,15 @@ impl Gpu3d {
             batch,
             colour: None,
             depth: None,
-            tlb: Box::new([0; TLB_ENTRIES]),
+            tlb: Box::new([0; BOARD_TLB]),
             used_tlb: [0; TLB_ENTRIES / 64],
+            soft_tlb: [0; TLB_ENTRIES / 64],
             used_desc: 0,
-            descs: Box::new([BufCfg::default(); 64]),
+            descs: Box::new([BufCfg::default(); DESCS]),
+            descs_set: 0,
+            ext: Vec::new(),
+            ext_desc: GUEST_DESCS,
+            ext_tlb: TLB_ENTRIES,
             needed: PageSet::new(),
             written: PageSet::new(),
             read: PageSet::new(),
@@ -216,6 +242,12 @@ impl Gpu3d {
             }
     }
 
+    /// A table entry or descriptor is about to be rewritten: the pages and descriptors the last
+    /// texture was found to read may no longer hold.
+    pub fn table_written(&mut self) {
+        self.tex_reads = None;
+    }
+
     /// Forget the open batch: a reset, or state loaded.
     pub fn reset(&mut self) {
         self.reset_batch();
@@ -235,8 +267,13 @@ impl Gpu3d {
         self.depth = None;
         self.tlb.fill(0);
         self.used_tlb = [0; TLB_ENTRIES / 64];
+        self.soft_tlb = [0; TLB_ENTRIES / 64];
         self.used_desc = 0;
         self.descs.fill(BufCfg::default());
+        self.descs_set = 0;
+        self.ext.clear();
+        self.ext_desc = GUEST_DESCS;
+        self.ext_tlb = TLB_ENTRIES;
         self.needed.clear();
         self.written.clear();
         self.read.clear();
@@ -384,16 +421,19 @@ impl Gpu3d {
         }
         let [x0, y0, x1, y1] = d.bbox;
         let mut recorded = None;
+        let mut state = d.slot;
+        let mut direct = true;
         for _ in 0..2 {
+            (state, direct) = self.bind(mem, d.slot, d.tex.as_ref(), reads.as_deref(), &pages);
             let mut rec = d.rec;
             recorded = match self.slot {
-                Some((s, i)) if s == d.slot => {
+                Some((s, i)) if s == state => {
                     rec.slot = i;
                     self.batch.prim(rec, x0, y0, x1, y1).map(|p| p.map(|_| i))
                 }
                 _ => self
                     .batch
-                    .prim_with_slot(d.slot, x0, y0, x1, y1, |i| {
+                    .prim_with_slot(state, x0, y0, x1, y1, |i| {
                         rec.slot = i;
                         rec
                     })
@@ -411,12 +451,24 @@ impl Gpu3d {
         if slot.is_none() {
             return true;
         }
-        self.slot = slot.map(|i| (d.slot, i));
+        self.slot = slot.map(|i| (state, i));
         self.colour = self.colour.or(d.colour);
         self.depth = self.depth.or(d.depth);
-        for &(slot, entry, pfn) in pages.iter().chain(rpages) {
+        for &(slot, entry, pfn) in &pages {
             self.tlb[slot] = entry as u32;
             self.used_tlb[slot / 64] |= 1 << (slot % 64);
+            self.needed.insert(pfn);
+        }
+        for &(slot, entry, pfn) in rpages {
+            if direct {
+                self.tlb[slot] = entry as u32;
+                let set = if d.tex.is_some() {
+                    &mut self.soft_tlb
+                } else {
+                    &mut self.used_tlb
+                };
+                set[slot / 64] |= 1 << (slot % 64);
+            }
             self.needed.insert(pfn);
         }
         for &p in self.now_written.members() {
@@ -428,10 +480,6 @@ impl Gpu3d {
         for b in [&d.colour, &d.depth].into_iter().flatten() {
             self.used_desc |= 1u64 << b.id;
         }
-        for (id, cfg) in reads.iter().flat_map(|r| r.descs.iter()) {
-            self.used_desc |= 1u64 << id;
-            self.descs[*id] = *cfg;
-        }
         self.stats.recorded += 1;
         self.stats.textured += u64::from(d.tex.is_some());
         let xfer = d.slot.flags & XFER != 0;
@@ -439,6 +487,120 @@ impl Gpu3d {
         self.xfers |= xfer;
         self.draws |= !xfer;
         true
+    }
+
+    /// The state `state` is recorded under, and whether its table entries are the batch's own.
+    /// What the batch holds for a descriptor or table entry `reads` names must not change under
+    /// the primitives already in it: a transfer or buffer that would change it closes the batch;
+    /// a texture is read through copies of its descriptors and entries instead.
+    fn bind<M: Memory>(
+        &mut self,
+        mem: &mut M,
+        state: Slot,
+        tex: Option<&TexCfg>,
+        reads: Option<&Reads>,
+        fixed: &[(usize, u64, u64)],
+    ) -> (Slot, bool) {
+        let soft = |me: &Gpu3d, slot: usize, entry: u64| {
+            (me.soft_tlb[slot / 64] | me.used_tlb[slot / 64]) >> (slot % 64) & 1 != 0
+                && me.tlb[slot] != entry as u32
+        };
+        let clash = |me: &Gpu3d, r: &Reads| {
+            r.descs
+                .iter()
+                .any(|(id, cfg)| me.descs_set >> id & 1 != 0 && me.descs[*id] != *cfg)
+                || r.pages
+                    .iter()
+                    .any(|&(slot, entry, _)| soft(me, slot, entry))
+        };
+        if fixed
+            .iter()
+            .any(|&(slot, entry, _)| soft(self, slot, entry))
+        {
+            self.flush_for(mem, Close::Table);
+        }
+        let Some(r) = reads else { return (state, true) };
+        let Some(t) = tex else {
+            if clash(self, r) {
+                self.flush_for(mem, Close::Table);
+            }
+            for (id, cfg) in &r.descs {
+                self.used_desc |= 1u64 << id;
+                self.descs_set |= 1u64 << id;
+                self.descs[*id] = *cfg;
+            }
+            return (state, true);
+        };
+        loop {
+            if !clash(self, r) {
+                for (id, cfg) in &r.descs {
+                    self.descs_set |= 1u64 << id;
+                    self.descs[*id] = *cfg;
+                }
+                return (state, true);
+            }
+            let Some(at) = self.copy_texture(t, r) else {
+                self.flush_for(mem, Close::Table);
+                continue;
+            };
+            let mut slot = state;
+            slot.tex.id = at;
+            return (slot, false);
+        }
+    }
+
+    /// The first descriptor of the copy of `r`'s descriptors and table entries the kernels read
+    /// the texture `t` through, made or found; None where there is no room for one.
+    fn copy_texture(&mut self, t: &TexCfg, r: &Reads) -> Option<u32> {
+        let first = r.descs.iter().map(|d| d.0).min()?;
+        let span = r.descs.iter().map(|d| d.0).max()? + 1 - first;
+        let first_slot = r.descs.iter().map(|d| d.1.first_slot as usize).min()?;
+        let (lo, hi) = r.pages.iter().fold((first_slot, first_slot), |a, p| {
+            (a.0.min(p.0), a.1.max(p.0))
+        });
+        let slots = hi + 1 - lo;
+        let mut cfgs = vec![BufCfg::default(); span];
+        for (id, cfg) in &r.descs {
+            cfgs[id - first] = *cfg;
+        }
+        let mut vals = vec![0u32; slots];
+        for &(slot, entry, _) in &r.pages {
+            vals[slot - lo] = entry as u32;
+        }
+        let found = self.ext.iter().find(|e| {
+            e.first == first as u32 && e.lo == lo as u32 && e.cfgs == cfgs && e.vals == vals
+        });
+        let at_desc = match found {
+            Some(e) => e.at_desc,
+            None => {
+                if self.ext_desc + span > DESCS || self.ext_tlb + slots > BOARD_TLB {
+                    return None;
+                }
+                let (at_desc, at_tlb) = (self.ext_desc, self.ext_tlb);
+                for (i, c) in cfgs.iter().enumerate() {
+                    let mut c = *c;
+                    c.first_slot = c
+                        .first_slot
+                        .wrapping_sub(lo as u32)
+                        .wrapping_add(at_tlb as u32);
+                    c.fmt = (at_tlb + slots) as u32;
+                    self.descs[at_desc + i] = c;
+                }
+                self.tlb[at_tlb..at_tlb + slots].copy_from_slice(&vals);
+                self.ext_desc += span;
+                self.ext_tlb += slots;
+                self.ext.push(ExtTex {
+                    first: first as u32,
+                    cfgs,
+                    lo: lo as u32,
+                    vals,
+                    at_desc: at_desc as u32,
+                });
+                at_desc as u32
+            }
+        };
+        // The kernel adds the level to the texture's first descriptor.
+        Some(at_desc - (first as u32 - t.id))
     }
 
     fn cpu(&mut self) -> bool {
@@ -528,7 +690,7 @@ impl Gpu3d {
         self.stats.reused += reused as u64;
 
         let t = Instant::now();
-        let mut words = vec![0u32; BOARD_HEAD + TLB_ENTRIES];
+        let mut words = vec![0u32; BOARD_HEAD + BOARD_TLB];
         for (i, b) in [self.colour, self.depth].into_iter().enumerate() {
             if let Some(b) = b {
                 words[i * 9..i * 9 + 9].copy_from_slice(&b.words());
