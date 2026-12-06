@@ -174,6 +174,7 @@ struct SGIMACEState {
     bool cpu_big_endian;
     bool identity_diagnostic;
     bool misc_word_pio;
+    char *timer_clock;
     bool password_clear_input;
     bool eth_low_dma_compat;
     bool pci_native_word_swap;
@@ -1689,6 +1690,9 @@ static void mace_realize(DeviceState *dev, Error **errp)
         }
     }
     qdev_prop_set_bit(identity, "misc-word-pio", s->misc_word_pio);
+    if (s->timer_clock) {
+        qdev_prop_set_string(identity, "x-timer-clock", s->timer_clock);
+    }
     qdev_prop_set_bit(identity, "password-clear-input",
                       s->password_clear_input);
     if (!sysbus_realize_and_unref(SYS_BUS_DEVICE(identity), errp)) {
@@ -1795,6 +1799,7 @@ static const Property mace_properties[] = {
     DEFINE_PROP_BOOL("identity-diagnostic", SGIMACEState,
                      identity_diagnostic, false),
     DEFINE_PROP_BOOL("misc-word-pio", SGIMACEState, misc_word_pio, false),
+    DEFINE_PROP_STRING("x-timer-clock", SGIMACEState, timer_clock),
     DEFINE_PROP_BOOL("mace-eth-low-dma-compat", SGIMACEState,
                      eth_low_dma_compat, false),
     DEFINE_PROP_STRING("identity-test-serial", SGIMACEState,

@@ -135,6 +135,11 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - none
      - -global ``mips64-cpu.big-endian``
      - none
+   * - ``timer-cpu-time``
+     - boolean
+     - none
+     - -M ``timer-cpu-time``
+     - ``off`` (approximated)
    * - ``idle-detect``
      - boolean
      - none
@@ -177,6 +182,11 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
      - none
      - -M ``identity-eprom-file``
      - none
+   * - ``timer-cpu-time``
+     - boolean
+     - none
+     - -M ``timer-cpu-time``
+     - ``off`` (approximated)
    * - ``idle-detect``
      - boolean
      - none
@@ -761,3 +771,6 @@ tool never shows a value with nothing behind it.
    * - ``rom-at29c040a-upper-lock``
      - approximated
      - The state every working O2 boot has used, so an approximation; the board's lock states are unknown (hardware/at29c040a.rst). Approximated, approved by the owner 2026-11-29.
+   * - ``timer-cpu-time``
+     - approximated
+     - The machine property's own default, off. An approximation: guest time advances only while the vCPU thread runs (hardware/crime.rst).

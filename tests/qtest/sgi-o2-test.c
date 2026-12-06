@@ -6,6 +6,7 @@
 #include "qemu/bitops.h"
 #include "qemu/units.h"
 #include "libqtest.h"
+#include "qobject/qdict.h"
 #include "memtx.h"
 #include "qobject/qobject.h"
 #include "qobject/qjson.h"
@@ -2641,6 +2642,75 @@ static void assert_o2_banked_rejected(const char *machine, const char *ram,
     }
     args[n] = NULL;
     assert_qtest_launch_rejected(args, message);
+}
+
+static char *o2_timer_clock(QTestState *qts, const char *path)
+{
+    QDict *response = qtest_qmp(qts,
+        "{'execute':'qom-get','arguments':{'path':%s,"
+        "'property':'x-timer-clock'}}", path);
+    char *value = g_strdup(qdict_get_try_str(response, "return"));
+
+    qobject_unref(response);
+    return value;
+}
+
+static void test_timer_cpu_time(void)
+{
+    QTestState *qts = qtest_initf(MEMTX_TEST_DEVICE
+        "-M o2,register-test-profile=on,timer-cpu-time=on "
+        "-cpu R10000 -m 64M -nodefaults -accel tcg,thread=single -S");
+    g_autofree char *crime = o2_timer_clock(qts, "/machine/crime");
+    g_autofree char *identity = o2_timer_clock(qts,
+                                                  "/machine/mace/identity");
+
+    g_assert_cmpstr(crime, ==, "cpu-time");
+    g_assert_cmpstr(identity, ==, "cpu-time");
+    qtest_quit(qts);
+
+    qts = o2_start();
+    g_free(crime);
+    g_free(identity);
+    crime = o2_timer_clock(qts, "/machine/crime");
+    identity = o2_timer_clock(qts, "/machine/mace/identity");
+    g_assert_cmpstr(crime, ==, "");
+    g_assert_cmpstr(identity, ==, "");
+    qtest_quit(qts);
+}
+
+static void test_timer_cpu_time_real_clock(void)
+{
+    QTestState *qts = qtest_initf(MEMTX_TEST_DEVICE
+        "-M o2,register-test-profile=on,timer-cpu-time=on "
+        "-cpu R10000 -m 64M -nodefaults -accel tcg,thread=single -S");
+    uint64_t first = qtest_readq(qts, CRIME + 0x38);
+    int64_t start = g_get_monotonic_time();
+    uint64_t second, third;
+
+    /* A paused vCPU adds no CPU time; a running one at most wall time. */
+    g_usleep(100000);
+    second = qtest_readq(qts, CRIME + 0x38);
+    g_assert_cmpuint(second - first, <, 66666);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    g_usleep(300000);
+    qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+    third = qtest_readq(qts, CRIME + 0x38);
+    g_assert_cmpuint(third, >, second + 66666);
+    g_assert_cmpuint(third - first, <=,
+                     (g_get_monotonic_time() - start) * 67);
+    qtest_quit(qts);
+}
+
+static void test_timer_cpu_time_needs_icount_off(void)
+{
+    const char *args[] = {
+        qtest_qemu_binary(NULL), "-M", "o2,timer-cpu-time=on", "-m", "64M",
+        "-display", "none", "-nodefaults", "-S", "-qmp", "stdio",
+        "-accel", "tcg,thread=single", "-icount", "shift=3,align=off,sleep=off",
+        NULL
+    };
+
+    assert_qtest_launch_rejected(args, "timer-cpu-time needs -icount off");
 }
 
 static void test_banked_configuration(void)
@@ -10368,6 +10438,10 @@ int main(int argc, char **argv)
     add_case("o2/mace-ram-link", test_mace_ram_link);
     add_case("o2/ram-128m-aliases", test_ram_128m_aliases);
     add_case("o2/reset-registers", test_reset_registers);
+    add_case("o2/timer-cpu-time", test_timer_cpu_time);
+    add_case("o2/timer-cpu-time-real-clock", test_timer_cpu_time_real_clock);
+    add_case("o2/timer-cpu-time-needs-icount-off",
+             test_timer_cpu_time_needs_icount_off);
     add_case("o2/interrupt-chain", test_interrupt_chain);
     add_case("o2/banked-interrupt-chain",
                    test_banked_interrupt_chain);

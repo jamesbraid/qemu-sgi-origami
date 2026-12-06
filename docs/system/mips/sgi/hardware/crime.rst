@@ -1064,21 +1064,24 @@ write with bits 63:32 set. The legacy profile accepts one and keeps the
 low word, and answers a 4-byte read at ``0x03c``.
 
 The counter keeps counting while the CPU idles, *inferred* from its free-running
-66.7 MHz clock. With ``x-timer-clock=cpu-time`` the model counts at the same
-rate in the CPU time of the first vCPU thread instead of virtual time, read
-from any thread. A host stall then stretches neither the count nor the guest's
-delay loops that read it. This is an *approximation*. The count stands still
-while the thread sleeps, so it falls behind wall time whenever the guest idles
-or the host deschedules the thread, and CP0 Count and the MACE timers keep
-following virtual time. Nothing in the model waits on the timer while the CPU
-idles, and how often a guest does is *unknown*. A capture of the timer against
-CP0 Count over an idle period on a real O2 would settle whether the two drift
-apart. The host must be able to read another thread's CPU time (Linux and the
-BSDs, not Windows or macOS); elsewhere the value is refused. The MACE identity line shares the
-clock, see :ref:`the identity line's clock <sgi-mace-identity-clock>`. The qtest
-``timer-cpu-time-clock`` covers it: the test fixture sets the CPU time, a
-one-second virtual-clock step leaves the count alone and a millisecond of CPU
-time adds 66,666 ticks.
+66.7 MHz clock. With ``x-timer-clock=cpu-time``, which the O2 machine setting
+``timer-cpu-time=on`` selects and ``--icount off`` launches turn on, the model
+counts at the same rate in the CPU time of the first vCPU thread instead of
+virtual time, read from any thread. A host stall then stretches neither the
+count nor the guest's delay loops that read it. This is an *approximation*.
+The count stands still while the thread sleeps, so it falls behind wall time
+whenever the guest idles or the host deschedules the thread, and CP0 Count and
+the MACE timers keep following virtual time. Nothing in the model waits on the
+timer while the CPU idles, and how often a guest does is *unknown*. A capture
+of the timer against CP0 Count over an idle period on a real O2 would settle
+whether the two drift apart. The host must be able to read another thread's CPU
+time (Linux and the BSDs, not Windows or macOS); elsewhere the setting is
+refused. The MACE identity line shares the clock, see
+:ref:`the identity line's clock <sgi-mace-identity-clock>`. The O2 machine
+setting is refused with ``-icount``. The qtests ``timer-cpu-time-clock`` (the
+test fixture sets the CPU time: a one-second virtual-clock step leaves the
+count alone and a millisecond of CPU time adds 66,666 ticks) and the O2
+board's ``timer-cpu-time-real-clock`` (the real thread clock) cover it.
 
 The watchdog register has a 20-bit value and a timeout flag in bit 20,
 counts once per 64 timer ticks, and in CRIME 1.5 resets the machine at
