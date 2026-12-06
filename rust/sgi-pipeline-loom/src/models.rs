@@ -5,13 +5,17 @@
 use crate::gfifo::GFifo;
 use crate::park::{Bell, Parker};
 use loom::cell::UnsafeCell;
-use loom::sync::atomic::{AtomicU64, Ordering::*};
+use loom::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::*};
 use loom::sync::Arc;
 use loom::thread;
 
 fn check(f: impl Fn() + Sync + Send + 'static) {
+    check_with(3, f);
+}
+
+fn check_with(bound: usize, f: impl Fn() + Sync + Send + 'static) {
     let mut b = loom::model::Builder::new();
-    b.preemption_bound = Some(3);
+    b.preemption_bound = Some(bound);
     b.max_branches = 100_000;
     b.check(f);
 }
@@ -187,4 +191,255 @@ fn loom_lets_a_swap_miss_the_newest_store() {
             .insert((first, last));
     });
     assert!(SEEN.lock().unwrap().as_ref().unwrap().contains(&(3, 0)));
+}
+
+/// What a worker, the processor and the guest share when a node completes: the pixels two tiles
+/// drew, their damage mark, the slot's count, the tail and the node's owner word.
+struct Chain {
+    pix: [UnsafeCell<u32>; 2],
+    dirty: AtomicU64,
+    refs: AtomicU32,
+    tail: AtomicU64,
+    owner: AtomicU32,
+}
+
+// SAFETY: `pix` is written by one worker before its `refs` count down and read after the owner
+// clear; loom checks that order.
+unsafe impl Sync for Chain {}
+unsafe impl Send for Chain {}
+
+/// A worker's tile (`TileMem::write`, `TilePool::run_tile`), the processor's retire
+/// (`TilePool::retire`) and its completion (`Engine::release_at`), and a guest that reads the owner
+/// word: a guest that sees the owner clear sees every pixel and the node's bit 31. `verdict` is the
+/// sync node's whole-word store; otherwise the owner bit goes with an atomic AND.
+fn chain_model(verdict: bool, seen: &'static std::sync::atomic::AtomicBool) {
+    check_with(2, move || {
+        let c = Arc::new(Chain {
+            pix: [UnsafeCell::new(0), UnsafeCell::new(0)],
+            dirty: AtomicU64::new(0),
+            refs: AtomicU32::new(2),
+            tail: AtomicU64::new(0),
+            owner: AtomicU32::new(1),
+        });
+        let workers: Vec<_> = (0..2)
+            .map(|i| {
+                let c = c.clone();
+                thread::spawn(move || {
+                    c.pix[i].with_mut(|p| unsafe { *p = 1 });
+                    c.dirty.fetch_or(1 << i, Relaxed);
+                    c.refs.fetch_sub(1, Release);
+                })
+            })
+            .collect();
+        let guest = {
+            let c = c.clone();
+            thread::spawn(move || {
+                for _ in 0..3 {
+                    let w = c.owner.load(Acquire);
+                    if w & 1 == 0 {
+                        let px = c.pix.each_ref().map(|p| p.with(|p| unsafe { *p }));
+                        assert_eq!(px, [1, 1], "the guest saw the owner clear before a pixel");
+                        assert_eq!(w >> 31, u32::from(verdict), "and bit 31");
+                        seen.store(true, std::sync::atomic::Ordering::Relaxed);
+                        return;
+                    }
+                    thread::yield_now();
+                }
+            })
+        };
+        while c.refs.load(Acquire) != 0 {
+            thread::yield_now();
+        }
+        assert_eq!(
+            c.dirty.swap(0, Acquire),
+            3,
+            "the processor reports both marks"
+        );
+        c.tail.store(1, Release);
+        if verdict {
+            c.owner.store(1 << 31, Release);
+        } else {
+            c.owner.fetch_and(!1, Release);
+        }
+        for w in workers {
+            w.join().unwrap();
+        }
+        guest.join().unwrap();
+    });
+    assert!(
+        seen.load(std::sync::atomic::Ordering::Relaxed),
+        "no schedule showed the guest the owner clear: the model checks nothing"
+    );
+}
+
+#[test]
+fn a_guest_that_sees_the_owner_clear_sees_every_pixel() {
+    static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    chain_model(false, &SEEN);
+}
+
+#[test]
+fn a_guest_that_sees_a_sync_verdict_store_sees_every_pixel() {
+    static SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    chain_model(true, &SEEN);
+}
+
+/// One tile's queue and the slot ring it draws from, as `TilePool` has them: the producer writes a
+/// slot, queues it on the tile and the worker that owns the tile runs it, then counts the slot down.
+struct Pool {
+    ring: [UnsafeCell<u32>; 2],
+    refs: [AtomicU32; 2],
+    staged: AtomicU64,
+    tail: AtomicU64,
+    queue: [UnsafeCell<u32>; 4],
+    head: AtomicU64,
+    qtail: AtomicU64,
+    scheduled: AtomicBool,
+    /// The tile on the ready queue: stands for the lock-free `ArrayQueue`, with room for one tile.
+    ready: AtomicBool,
+    /// The tile's pixels: the jobs' payloads in the order they ran.
+    tile: UnsafeCell<u32>,
+    exit: AtomicBool,
+}
+
+// SAFETY: as `TilePool`'s own: a slot is written before its index is queued and read after, until
+// every tile has counted it down; the tile's one owner at a time touches `tile`.
+unsafe impl Sync for Pool {}
+unsafe impl Send for Pool {}
+
+impl Pool {
+    fn new() -> Arc<Pool> {
+        Arc::new(Pool {
+            ring: [UnsafeCell::new(0), UnsafeCell::new(0)],
+            refs: [AtomicU32::new(0), AtomicU32::new(0)],
+            staged: AtomicU64::new(0),
+            tail: AtomicU64::new(0),
+            queue: std::array::from_fn(|_| UnsafeCell::new(0)),
+            head: AtomicU64::new(0),
+            qtail: AtomicU64::new(0),
+            scheduled: AtomicBool::new(false),
+            ready: AtomicBool::new(false),
+            tile: UnsafeCell::new(0),
+            exit: AtomicBool::new(false),
+        })
+    }
+
+    /// `TilePool::retire`.
+    fn retire(&self) -> u64 {
+        let mut t = self.tail.load(Relaxed);
+        let staged = self.staged.load(Relaxed);
+        while t < staged && self.refs[(t & 1) as usize].load(Acquire) == 0 {
+            t += 1;
+        }
+        self.tail.store(t, Release);
+        t
+    }
+
+    /// `TilePool::wait`: the producer retires, and runs a ready tile when `helper`.
+    fn wait(&self, helper: bool, busy: impl Fn(&Self) -> bool) {
+        loop {
+            self.retire();
+            if !busy(self) {
+                return;
+            }
+            if helper && self.take_ready() {
+                self.run_tile();
+            } else {
+                thread::yield_now();
+            }
+        }
+    }
+
+    fn take_ready(&self) -> bool {
+        self.ready.load(Acquire) && self.ready.swap(false, Acquire)
+    }
+
+    /// `TilePool::push` for a job of one tile.
+    fn push(&self, job: u32, helper: bool) {
+        let staged = self.staged.load(Relaxed);
+        if staged - self.tail.load(Relaxed) >= 2 {
+            self.wait(helper, |p| staged - p.tail.load(Relaxed) >= 2);
+        }
+        self.ring[(staged & 1) as usize].with_mut(|s| unsafe { *s = job });
+        let idx = (staged & 1) as usize;
+        self.refs[idx].store(1, Relaxed);
+        self.staged.store(staged + 1, Release);
+        let head = self.head.load(Relaxed);
+        self.queue[(head & 3) as usize].with_mut(|q| unsafe { *q = idx as u32 });
+        self.head.store(head + 1, SeqCst);
+        if !self.scheduled.swap(true, SeqCst) {
+            assert!(
+                !self.ready.swap(true, Release),
+                "a tile on the ready queue once"
+            );
+        }
+    }
+
+    /// `TilePool::run_tile`.
+    fn run_tile(&self) {
+        loop {
+            let head = self.head.load(Acquire);
+            let mut c = self.qtail.load(Relaxed);
+            while c < head {
+                let idx = self.queue[(c & 3) as usize].with(|q| unsafe { *q }) as usize;
+                let job = self.ring[idx].with(|s| unsafe { *s });
+                self.tile.with_mut(|a| unsafe { *a = *a * 100 + job });
+                self.refs[idx].fetch_sub(1, Release);
+                c += 1;
+                self.qtail.store(c, Release);
+            }
+            // loom does not order SeqCst ops against each other, so a swap stands for the SeqCst
+            // store: the handshake is store-buffering, which only SeqCst on all four ops forbids.
+            self.scheduled.swap(false, SeqCst);
+            if self.head.load(SeqCst) == c || self.scheduled.swap(true, SeqCst) {
+                return;
+            }
+        }
+    }
+}
+
+/// Three jobs through two slots: the third rewrites the first's slot once it has retired, and a job
+/// queued as the worker finishes its queue is never left unscheduled.
+fn pool_model(helper: bool, workers: usize) {
+    check_with(2, move || {
+        let p = Pool::new();
+        let ws: Vec<_> = (0..workers)
+            .map(|_| {
+                let p = p.clone();
+                thread::spawn(move || loop {
+                    if p.take_ready() {
+                        p.run_tile();
+                    } else if p.exit.load(Acquire) {
+                        return;
+                    } else {
+                        thread::yield_now();
+                    }
+                })
+            })
+            .collect();
+        for j in 10..13 {
+            p.push(j, helper);
+        }
+        let target = p.staged.load(Relaxed);
+        p.wait(helper, |p| p.tail.load(Acquire) != target);
+        p.exit.store(true, Release);
+        for w in ws {
+            w.join().unwrap();
+        }
+        assert_eq!(
+            p.tile.with(|a| unsafe { *a }),
+            101_112,
+            "every job ran, in order"
+        );
+    });
+}
+
+#[test]
+fn a_slot_is_not_rewritten_before_its_tile_has_run_it() {
+    pool_model(false, 1);
+}
+
+#[test]
+fn a_producer_that_helps_runs_a_tile_one_owner_at_a_time() {
+    pool_model(true, 1);
 }
