@@ -45,6 +45,11 @@ impl Level {
     }
 
     #[inline]
+    pub(crate) fn texels(&self) -> &[[u8; 4]] {
+        &self.texels
+    }
+
+    #[inline]
     pub fn is_stale(&self) -> bool {
         self.stale.load(Ordering::Relaxed)
     }
