@@ -443,3 +443,45 @@ fn a_slot_is_not_rewritten_before_its_tile_has_run_it() {
 fn a_producer_that_helps_runs_a_tile_one_owner_at_a_time() {
     pool_model(true, 1);
 }
+
+/// The end of a processor pass (`Pipeline::run`: `done.store`, then `Outbox::wake`) against the
+/// shell's pump (`Outbox::rearm`, then `Front::settled`). The notify was unanswered when the pump
+/// ran. If the pump finds work pending, the processor's wake must have found the flag clear and
+/// notified again: else the pump waits for a notify nobody sends.
+fn pump_model(rearm: fn(&AtomicBool)) {
+    check(move || {
+        let done = Arc::new(AtomicU64::new(0));
+        let notified = Arc::new(AtomicBool::new(true));
+        let processor = {
+            let (done, notified) = (done.clone(), notified.clone());
+            thread::spawn(move || {
+                done.store(1, Release);
+                !notified.swap(true, AcqRel)
+            })
+        };
+        rearm(&notified);
+        let working = done.load(Acquire) != 1;
+        let notified_again = processor.join().unwrap();
+        assert!(
+            !working || notified_again,
+            "the pump waits for a notify that was not sent"
+        );
+    });
+}
+
+/// `Outbox::rearm` as the pump needs it: a swap, so that it and the processor's swap are ordered
+/// on the one flag and the pump's read of `done` sees the processor's store or the processor
+/// sees the flag clear.
+#[test]
+fn a_pump_that_finds_work_pending_has_a_notify_to_come() {
+    pump_model(|n| {
+        n.swap(false, AcqRel);
+    });
+}
+
+/// `Outbox::rearm` as a release store was store-buffering: the model finds the lost notify.
+#[test]
+#[should_panic(expected = "waits for a notify that was not sent")]
+fn a_rearm_by_store_loses_a_notify() {
+    pump_model(|n| n.store(false, Release));
+}
