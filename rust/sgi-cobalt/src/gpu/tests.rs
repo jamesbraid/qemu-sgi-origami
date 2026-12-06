@@ -1415,7 +1415,8 @@ fn replay_on_cpu(text: &str, expect: Option<&str>) -> Result<(), String> {
 }
 
 /// Replay TRACE (its first STARTS starts) on the GPU back end and print the digest and per-stage
-/// times; EXPECT, PATCH (a kernel edit), CPU (the CPU engine) and WARM (boost clocks) tune it.
+/// times; EXPECT, PATCH (a kernel edit), CPU (the CPU engine), WARM (boost clocks) and FIFO (the
+/// render FIFO's board path, which settles where the guest does) tune it.
 #[test]
 #[ignore]
 fn replay_on_the_gpu() {
@@ -1436,8 +1437,21 @@ fn replay_on_the_gpu() {
         Some((from, to)) => Gpu3d::with_kernel(&a, POOL_PAGES, Some((from, to))).unwrap(),
         None => new_gpu(&a, POOL_PAGES),
     };
-    let (mut e, mem, report) = crate::replay::replay_gpu(&text, gpu).unwrap();
+    let t = std::time::Instant::now();
+    // FIFO: the board path with the render FIFO, which settles where the guest's does.
+    let (mem, report, g) = if std::env::var_os("FIFO").is_some() {
+        let (mut e, mem, report) = crate::replay::replay_board_gpu(&text, gpu).unwrap();
+        let g = e
+            .engine_mut()
+            .with_gpu(|g| (g.stats, g.phases(), g.kernel_timing()));
+        (mem, report, g.unwrap())
+    } else {
+        let (mut e, mem, report) = crate::replay::replay_gpu(&text, gpu).unwrap();
+        let g = e.gpu.as_mut().unwrap();
+        (mem, report, (g.stats, g.phases(), g.kernel_timing()))
+    };
     let secs = t.elapsed().as_secs_f64();
+    let digest = mem.digest();
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     if let Some(w) = warm {
         w.join().unwrap();
@@ -1447,19 +1461,17 @@ fn replay_on_the_gpu() {
         report.starts,
         report.nodes,
         report.mismatches.len(),
-        mem.digest(),
+        digest,
         secs,
         a.caps
     );
-    let g = e.gpu.as_mut().unwrap();
-    eprintln!("{:?}", g.stats);
-    let p = g.phases();
-    eprintln!("{p:?}");
-    if let Some(t) = g.kernel_timing() {
+    eprintln!("{:?}", g.0);
+    eprintln!("{:?}", g.1);
+    if let Some(t) = g.2 {
         eprintln!("{t}");
     }
     if let Some(want) = expect {
-        assert_eq!(format!("{:016x}", mem.digest()), want);
+        assert_eq!(format!("{digest:016x}"), want);
     }
 }
 

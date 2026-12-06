@@ -522,6 +522,24 @@ pub fn replay_gpu(text: &str, gpu: crate::gpu::Gpu3d) -> Result<(Engine, Sparse,
     Ok((t.0, t.1, report))
 }
 
+/// `replay_board` with the GPU back end `gpu` on the render FIFO, drawn on the caller: batches
+/// close where the guest's do, on a table write or when the FIFO empties at a finish.
+#[cfg(feature = "gpu")]
+pub fn replay_board_gpu(
+    text: &str,
+    gpu: crate::gpu::Gpu3d,
+) -> Result<(CobaltEngine<SparseHost>, Sparse, Report), String> {
+    let host = SparseHost::mapped();
+    let mut eng = CobaltEngine::new(host.clone(), None, 0, None);
+    eng.engine_mut().enable_fifo();
+    eng.engine_mut().install_gpu(gpu);
+    let mut t = Board(eng, host);
+    let report = drive(&mut t, &parse(text)?, format(text), &mut |_, _| {})?;
+    t.0.read(crate::regs::SCISSOR_MIN as u32, 32);
+    let mem = t.1 .0.lock().unwrap().clone();
+    Ok((t.0, mem, report))
+}
+
 /// `replay` through the `BoardEngine` path the shell uses, over a host that lends its
 /// RAM; memory is returned as a copy.
 pub fn replay_board(text: &str) -> Result<(CobaltEngine<SparseHost>, Sparse, Report), String> {
