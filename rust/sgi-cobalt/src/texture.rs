@@ -663,6 +663,53 @@ impl Sampler<'_> {
     }
 }
 
+/// The four texels weighted by the 8-bit fractions `fx` and `fy` as `Lanes::level` does, found
+/// one axis at a time so each product fits 16 bits.
+#[inline]
+fn bilinear(t: [[u8; 4]; 4], fx: u32, fy: u32) -> [u8; 4] {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: SSE2 is part of the x86-64 baseline.
+    unsafe {
+        use std::arch::x86_64::*;
+        let px = |a: [u8; 4], b: [u8; 4]| {
+            let (a, b) = (u32::from_ne_bytes(a) as i32, u32::from_ne_bytes(b) as i32);
+            let pair = _mm_unpacklo_epi32(_mm_cvtsi32_si128(a), _mm_cvtsi32_si128(b));
+            _mm_unpacklo_epi8(pair, _mm_setzero_si128())
+        };
+        let (fx, fy) = (fx as i16, fy as i16);
+        let wx = _mm_set_epi16(fx, fx, fx, fx, 256 - fx, 256 - fx, 256 - fx, 256 - fx);
+        let row = |a: __m128i| {
+            let m = _mm_mullo_epi16(a, wx);
+            _mm_add_epi16(m, _mm_srli_si128(m, 8))
+        };
+        let (top, bottom) = (row(px(t[0], t[1])), row(px(t[2], t[3])));
+        let product = |v: __m128i, w: i16| {
+            let w = _mm_set1_epi16(w);
+            _mm_unpacklo_epi16(_mm_mullo_epi16(v, w), _mm_mulhi_epu16(v, w))
+        };
+        let sum = _mm_add_epi32(product(top, 256 - fy), product(bottom, fy));
+        let out = _mm_srli_epi32(_mm_add_epi32(sum, _mm_set1_epi32(32768)), 16);
+        let bytes = _mm_packus_epi16(_mm_packs_epi32(out, out), out);
+        _mm_cvtsi128_si32(bytes).to_ne_bytes()
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let wt = [
+            (256 - fx) * (256 - fy),
+            fx * (256 - fy),
+            (256 - fx) * fy,
+            fx * fy,
+        ];
+        let mut sum = [0u32; 4];
+        for (t, w) in t.iter().zip(wt) {
+            for (s, &c) in sum.iter_mut().zip(t) {
+                *s += w * u32::from(c);
+            }
+        }
+        sum.map(|s| ((s + 32768) >> 16) as u8)
+    }
+}
+
 /// The position of the texture sums `sums`, as `Sampler::at` gives it.
 #[inline]
 fn position(sums: &[i128; 3]) -> (i128, i128) {
@@ -741,12 +788,6 @@ impl Lanes<'_, '_> {
         let (u, v) = (u - 32768, v - 32768);
         let (x, y) = (u >> 16, v >> 16);
         let (fx, fy) = ((u >> 8 & 255) as u32, (v >> 8 & 255) as u32);
-        let wt = [
-            (256 - fx) * (256 - fy),
-            fx * (256 - fy),
-            (256 - fx) * fy,
-            fx * fy,
-        ];
         let t = if s.wrap == [0, 0] {
             // Repeat on both axes: a texel is the coordinate masked to the level's size.
             let (w, h) = (s.size(0, k), s.size(1, k));
@@ -771,19 +812,7 @@ impl Lanes<'_, '_> {
                 self.fetch(k, x + 1, y + 1),
             ]
         };
-        // Two channels to a 64-bit word, 32 bits each, so a weighted sum of four texels is
-        // eight multiplies; no lane can carry into the next (65536 * 255 < 2^32).
-        let (mut rb, mut ga) = (0u64, 0u64);
-        for (t, w) in t.iter().zip(wt) {
-            let v = u64::from(u32::from_le_bytes(*t));
-            let w = u64::from(w);
-            rb += w * ((v & 0xff) | (v >> 16 & 0xff) << 32);
-            ga += w * ((v >> 8 & 0xff) | (v >> 24) << 32);
-        }
-        let ch = |sum: u64, hi: bool| {
-            (((sum >> (32 * u32::from(hi))) as u32).wrapping_add(32768) >> 16) as u8
-        };
-        [ch(rb, false), ch(ga, false), ch(rb, true), ch(ga, true)]
+        bilinear(t, fx, fy)
     }
 
     #[inline(always)]
@@ -906,6 +935,36 @@ mod tests {
             let (a, b, w) = (f(-2.0, 6.0, r), f(-2.0, 6.0, r), f(0.5, 8.0, r));
             TexVert::new(a.to_bits(), b.to_bits(), w.to_bits())
         })
+    }
+
+    #[test]
+    fn a_bilinear_sum_is_the_weighted_sum_of_the_four_texels() {
+        let mut r = Rng(0x2545_f491_4f6c_dd1d);
+        for i in 0..400_000 {
+            let mut t = [[0u8; 4]; 4];
+            for c in t.iter_mut().flatten() {
+                *c = match (i % 7, r.next() % 4) {
+                    (0, 0) => 0,
+                    (0, 1) => 255,
+                    _ => r.next() as u8,
+                };
+            }
+            let (fx, fy) = match i % 5 {
+                0 => ((r.next() % 2) as u32 * 255, (r.next() % 2) as u32 * 255),
+                _ => (r.below(256) as u32, r.below(256) as u32),
+            };
+            let wt = [
+                (256 - fx) * (256 - fy),
+                fx * (256 - fy),
+                (256 - fx) * fy,
+                fx * fy,
+            ];
+            let want: [u8; 4] = std::array::from_fn(|ch| {
+                let sum: u32 = t.iter().zip(wt).map(|(t, w)| w * u32::from(t[ch])).sum();
+                ((sum + 32768) >> 16) as u8
+            });
+            assert_eq!(bilinear(t, fx, fy), want, "{t:?} {fx} {fy}");
+        }
     }
 
     #[test]
