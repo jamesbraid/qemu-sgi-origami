@@ -138,6 +138,18 @@ pub struct TexSetup {
     last: (i64, i64, [i128; 3]),
 }
 
+impl TexSetup {
+    /// `at`'s sums at the weights `w`.
+    pub(crate) fn sums(&self, w: &[i128; 3]) -> [i128; 3] {
+        std::array::from_fn(|k| (0..3).map(|i| w[i] * self.terms[i][k]).sum())
+    }
+
+    /// How the sums change a pixel along x.
+    pub(crate) fn step(&self) -> [i128; 3] {
+        self.dx
+    }
+}
+
 /// The texture of the state's texture words, ready to sample.
 pub struct Sampler<'a> {
     st: &'a State,
@@ -632,6 +644,142 @@ impl<'a> Sampler<'a> {
             _ => mul(cf[3], ct[3]),
         };
         [colour(0), colour(1), colour(2), alpha]
+    }
+}
+
+/// A sampler's decoded levels held for a run of pixels, which every level a sample reads has.
+pub(crate) struct Lanes<'s, 'a> {
+    s: &'s Sampler<'a>,
+    tex: [&'s [[u8; 4]]; 13],
+}
+
+impl Sampler<'_> {
+    /// Run `f` with the decoded levels in hand; the caller has made them current (`refresh`).
+    pub(crate) fn with_lanes<R>(&self, f: impl FnOnce(&Lanes<'_, '_>) -> R) -> R {
+        let slots = self.levels.borrow();
+        let mut tex: [&[[u8; 4]]; 13] = [&[]; 13];
+        for (t, s) in tex.iter_mut().zip(slots.iter()) {
+            if let Slot::Cached(l) = s {
+                *t = l.texels();
+            }
+        }
+        f(&Lanes { s: self, tex })
+    }
+}
+
+/// The position of the texture sums `sums`, as `Sampler::at` gives it.
+#[inline]
+fn position(sums: &[i128; 3]) -> (i128, i128) {
+    if sums[0] <= 0 {
+        return (0, 0);
+    }
+    (div_floor(sums[1], sums[0]), div_floor(sums[2], sums[0]))
+}
+
+impl Lanes<'_, '_> {
+    /// The fragment colour `cf` after the texture at the pixel whose sums are `base`: what
+    /// `coords`, `sample` and `environment` give one after another.
+    #[inline]
+    pub(crate) fn shade(&self, t: &mut TexSetup, x: i64, y: i64, base: &[i128; 3], cf: u32) -> u32 {
+        let s = self.s;
+        let (u0, v0, lod) = if s.wants_lod() {
+            let point = |t: &mut TexSetup, x: i64, y: i64, sums: [i128; 3]| {
+                let slot = &mut t.known[(x & (MEMO as i64 - 1)) as usize];
+                if (slot.x, slot.y) != (x, y) {
+                    let (u, v) = position(&sums);
+                    *slot = Known { x, y, u, v };
+                }
+                (slot.u, slot.v)
+            };
+            let (u0, v0) = point(t, x, y, *base);
+            let (dx, dy) = (t.dx, t.dy);
+            let (u1, v1) = point(t, x + 1, y, std::array::from_fn(|k| base[k] + dx[k]));
+            let (u2, v2) = point(t, x, y + 1, std::array::from_fn(|k| base[k] + dy[k]));
+            let rho = [
+                (u1 - u0).abs(),
+                (v1 - v0).abs(),
+                (u2 - u0).abs(),
+                (v2 - v0).abs(),
+            ]
+            .into_iter()
+            .max()
+            .unwrap_or(0);
+            (u0, v0, s.lod_of(rho as u128))
+        } else {
+            let (u, v) = position(base);
+            (u, v, None)
+        };
+        // Inside the triangle the weights are not negative, so the position is a mean of the
+        // vertices' coordinates, at most 2^42.
+        let texel = self.sample(u0 as i64, v0 as i64, lod);
+        let c = s.environment(cf.to_be_bytes(), texel);
+        u32::from_be_bytes(c)
+    }
+
+    #[inline]
+    fn sample(&self, u: i64, v: i64, lod: Option<i64>) -> [u8; 4] {
+        match self.s.pick(lod) {
+            Pick::One(k, linear) => self.level(k, u, v, linear),
+            Pick::Blend(k, w, linear) => {
+                let a = self.level(k, u, v, linear);
+                if w == 0 {
+                    return a;
+                }
+                let b = self.level((k + 1).min(self.s.hi), u, v, linear);
+                std::array::from_fn(|i| {
+                    ((u32::from(a[i]) * (256 - w) + u32::from(b[i]) * w + 128) >> 8) as u8
+                })
+            }
+        }
+    }
+
+    /// `Sampler::level` over the held copy.
+    #[inline]
+    fn level(&self, k: i64, u: i64, v: i64, linear: bool) -> [u8; 4] {
+        let s = self.s;
+        let [su, sv] = [k.min(i64::from(s.log2[0])), k.min(i64::from(s.log2[1]))];
+        let (u, v) = (u >> su, v >> sv);
+        if !linear {
+            return self.fetch(k, u >> 16, v >> 16);
+        }
+        let (u, v) = (u - 32768, v - 32768);
+        let (x, y) = (u >> 16, v >> 16);
+        let (fx, fy) = ((u >> 8 & 255) as u32, (v >> 8 & 255) as u32);
+        let wt = [
+            (256 - fx) * (256 - fy),
+            fx * (256 - fy),
+            (256 - fx) * fy,
+            fx * fy,
+        ];
+        let t = [
+            self.fetch(k, x, y),
+            self.fetch(k, x + 1, y),
+            self.fetch(k, x, y + 1),
+            self.fetch(k, x + 1, y + 1),
+        ];
+        let mut sum = [0u32; 4];
+        for (t, w) in t.iter().zip(wt) {
+            for (s, &c) in sum.iter_mut().zip(t) {
+                *s += w * u32::from(c);
+            }
+        }
+        sum.map(|s| ((s + 32768) >> 16) as u8)
+    }
+
+    /// `Sampler::fetch` over the held copy.
+    #[inline(always)]
+    fn fetch(&self, k: i64, x: i64, y: i64) -> [u8; 4] {
+        let s = self.s;
+        let wrap = |i: i64, size: i64, code: u32| match code {
+            0 => Some(i & (size - 1)),
+            1 => (0..size).contains(&i).then_some(i),
+            _ => Some(i.clamp(0, size - 1)),
+        };
+        let (w, h) = (s.size(0, k), s.size(1, k));
+        match (wrap(x, w, s.wrap[0]), wrap(y, h, s.wrap[1])) {
+            (Some(x), Some(y)) => self.tex[k as usize][(y * w + x) as usize],
+            _ => s.border,
+        }
     }
 }
 

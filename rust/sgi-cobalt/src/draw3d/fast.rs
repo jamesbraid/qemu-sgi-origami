@@ -4,6 +4,7 @@
 //! will not lend, is drawn a pixel at a time by `Ctx::pixel`, which gives the same bytes.
 
 use super::*;
+use crate::texture::Lanes;
 
 /// The state this path draws: 32-bit colour and 24-bit depth in tiled buffers, no stencil, alpha
 /// test, fog, secondary colour, logic operation or colour mask, and at most one valid window.
@@ -191,11 +192,12 @@ fn run<M: Memory>(
     }
     #[cfg(test)]
     CHUNKS.with(|c| c.set(c.get() + 1));
-    let (dw, cw) = chunk(ctx, mem, plan, rows, (pd, pc), x, y, e, k, n);
+    let (dw, cw) = chunk(ctx, plan, rows, (pd, pc), x, y, e, k, n);
     if let Some((lo, hi)) = dw {
         mem.lent_written(da + lo as u64 * 4, (hi - lo + 1) * 4);
     }
     if let Some((lo, hi)) = cw {
+        t.passed.set(true);
         mem.lent_written(ca + lo as u64 * 4, (hi - lo + 1) * 4);
     }
     mem.unlend();
@@ -225,32 +227,85 @@ fn slow<M: Memory>(
     n
 }
 
+/// What `pixels` draws a chunk from.
+struct Chunk<'p, 'a> {
+    plan: &'p Plan<'p, 'a>,
+    rows: &'p Rows,
+    /// The rows of depth and colour, from pixel `x` of row `y`.
+    depth: *mut u8,
+    colour: *mut u8,
+    x: i64,
+    y: i64,
+    n: usize,
+    zoff: i32,
+    flat: u32,
+    /// The depth at the first pixel as quotient and remainder of the area.
+    z: (i64, i64),
+}
+
 /// Draw `n` pixels from offset `k` through the rows `(depth, colour)` that start at pixel `x`:
 /// the first and last pixel stored to in each.
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
-fn chunk<M: Memory>(
+#[allow(clippy::too_many_arguments)]
+fn chunk(
     ctx: &mut Ctx<'_, '_>,
-    mem: &mut M,
     plan: &Plan<'_, '_>,
     rows: &Rows,
-    (pd, pc): (*mut u8, *mut u8),
+    (depth, colour): (*mut u8, *mut u8),
     x: i64,
     y: i64,
     e: [i64; 3],
     k: i64,
     n: i64,
-) -> (Option<(usize, usize)>, Option<(usize, usize)>) {
-    let t = ctx.target;
+) -> Written {
     let w0 = rows.weights(e, k);
     let znum =
         w0[0] * i128::from(ctx.a.z) + w0[1] * i128::from(ctx.b.z) + w0[2] * i128::from(ctx.c.z);
-    let zq0 = div_floor(znum, ctx.area);
-    let (mut zq, mut zr) = (zq0 as i64, (znum - zq0 * ctx.area) as i64);
+    let zq = div_floor(znum, ctx.area);
+    let c = Chunk {
+        plan,
+        rows,
+        depth,
+        colour,
+        x,
+        y,
+        n: n as usize,
+        zoff: ctx.zoff,
+        flat: ctx.flat,
+        z: (zq as i64, (znum - zq * ctx.area) as i64),
+    };
+    let Some(tex) = &ctx.target.tex else {
+        return pixels(&c, None);
+    };
+    let (a, b, v) = (ctx.a, ctx.b, ctx.c);
+    let cover = Cover {
+        w: w0,
+        dx: rows.dx,
+        dy: rows.dy,
+    };
+    let setup = ctx
+        .shared
+        .get_or_insert_with(|| tex.setup(&cover, &[a.tex, b.tex, v.tex]));
+    let sums = setup.sums(&w0);
+    tex.with_lanes(|lanes| pixels(&c, Some((lanes, setup, sums))))
+}
+
+/// The first and last pixel of a row stored to.
+type Written = (Option<(usize, usize)>, Option<(usize, usize)>);
+
+/// The pixels of a chunk; `tex` is the sampler's levels, the triangle's texture setup and the
+/// texture sums at the first pixel.
+fn pixels(
+    c: &Chunk<'_, '_>,
+    mut tex: Option<(&Lanes<'_, '_>, &mut TexSetup, [i128; 3])>,
+) -> Written {
+    let (plan, rows) = (c.plan, c.rows);
+    let (mut zq, mut zr) = c.z;
     let (dzq, dzr) = rows.dz;
+    let step = tex.as_ref().map_or([0; 3], |t| t.1.step());
     let (mut dw, mut cw): (Option<(usize, usize)>, Option<(usize, usize)>) = (None, None);
     let span = |r: Option<(usize, usize)>, i: usize| Some((r.map_or(i, |r| r.0), i));
-    for i in 0..n as usize {
-        let z = offset_z(zq as u32, ctx.zoff);
+    for i in 0..c.n {
+        let z = offset_z(zq as u32, c.zoff);
         zr += dzr;
         zq += dzq;
         if zr >= rows.area {
@@ -258,43 +313,24 @@ fn chunk<M: Memory>(
             zq += 1;
         }
         // SAFETY: `lend` gave `n` pixels of each row, and `i < n`.
-        let pdw = unsafe { pd.add(i * 4) }.cast::<u32>();
+        let pdw = unsafe { c.depth.add(i * 4) }.cast::<u32>();
         let word = u32::from_le(unsafe { pdw.read_unaligned() });
         let frag = z >> 6;
+        let sums = tex.as_mut().map(|t| {
+            let at = t.2;
+            for (s, d) in t.2.iter_mut().zip(step) {
+                *s += d;
+            }
+            at
+        });
         if plan.test && !compare(plan.func, frag, word & 0xff_ffff) {
             continue;
         }
-        let f = Frag {
-            z,
-            rgba: ctx.flat,
-            sec: 0,
-            fog: 0,
-            raw: None,
-            tc: None,
-        };
-        let texel = match &t.tex {
-            Some(tex) => {
-                let cover = Cover {
-                    w: rows.weights(e, k + i as i64),
-                    dx: rows.dx,
-                    dy: rows.dy,
-                };
-                let (a, b, c) = (ctx.a, ctx.b, ctx.c);
-                let s = ctx
-                    .shared
-                    .get_or_insert_with(|| tex.setup(&cover, &[a.tex, b.tex, c.tex]));
-                match tex.sample(mem, &tex.coords(s, &cover, x + i as i64, y)) {
-                    Some(c) => Some(c),
-                    None => {
-                        ctx.missed = true;
-                        continue;
-                    }
-                }
+        let rgba = match (&mut tex, sums) {
+            (Some((lanes, setup, _)), Some(sums)) => {
+                lanes.shade(setup, c.x + i as i64, c.y, &sums, c.flat)
             }
-            None => None,
-        };
-        let Some(rgba) = t.shade(&f, texel) else {
-            continue;
+            _ => c.flat,
         };
         if plan.write {
             let out = word & 0xff00_0000 | frag;
@@ -304,8 +340,7 @@ fn chunk<M: Memory>(
                 dw = span(dw, i);
             }
         }
-        t.passed.set(true);
-        let pcw = unsafe { pc.add(i * 4) }.cast::<u32>();
+        let pcw = unsafe { c.colour.add(i * 4) }.cast::<u32>();
         let mut pixel = rgba;
         if let Some((word, k)) = plan.blend {
             let dst = u32::from_le(unsafe { pcw.read_unaligned() });
