@@ -14,7 +14,7 @@ pub const MAX_WORKERS: usize = 64;
 
 /// Fewest samples (triangle and rectangle) or pixels (execute) a command
 /// needs before it goes wide.
-pub const DEFAULT_MIN: usize = 4096;
+pub const DEFAULT_MIN: usize = 1024;
 
 pub(crate) const BAD_SETTING: &CStr = c"SGI_CRIME_WORKERS or SGI_CRIME_WIDE_MIN is out of range";
 pub(crate) const WORKER_FAILED: &CStr = c"render worker failed";
