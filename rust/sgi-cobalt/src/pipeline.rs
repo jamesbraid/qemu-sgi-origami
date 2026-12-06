@@ -378,10 +378,13 @@ impl Front {
         f: impl FnOnce(&mut Engine, &mut Dyn<'_>) -> R + Send + 'static,
     ) -> Option<R> {
         let (tx, rx) = mpsc::sync_channel(1);
-        *self.call.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(move |e, m| {
-            let _ = tx.send(f(e, m));
-        }));
-        self.calling.store(true, SeqCst);
+        {
+            let mut slot = self.call.lock().unwrap_or_else(|e| e.into_inner());
+            *slot = Some(Box::new(move |e, m| {
+                let _ = tx.send(f(e, m));
+            }));
+            self.calling.store(true, SeqCst);
+        }
         self.wake();
         rx.recv().ok()
     }
@@ -447,7 +450,11 @@ impl Front {
         if let Some(f) = f {
             f(eng, m);
         }
-        self.calling.store(false, Release);
+        // The caller goes on the moment `f` answers, so its next call may already be in the slot.
+        let slot = self.call.lock().unwrap_or_else(|e| e.into_inner());
+        if slot.is_none() {
+            self.calling.store(false, Release);
+        }
         true
     }
 

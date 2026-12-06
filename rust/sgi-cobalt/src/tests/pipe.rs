@@ -292,6 +292,26 @@ fn a_reset_drops_what_is_queued() {
     assert_eq!(r.get(1, 1), 0);
 }
 
+/// A caller that makes its next call the moment one answers is never left waiting for it.
+#[test]
+fn back_to_back_calls_are_all_answered() {
+    let r = PipeRig::new();
+    let f = r.p.front.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let n = (0..50_000)
+            .filter(|_| f.call(|e, _| e.st.colour).is_some())
+            .count();
+        let _ = tx.send(n);
+    });
+    assert_eq!(
+        rx.recv_timeout(WAIT),
+        Ok(50_000),
+        "a call was never answered"
+    );
+    drop(r);
+}
+
 #[test]
 fn a_save_after_settling_has_every_register_the_draws_set() {
     let mut r = PipeRig::new();
