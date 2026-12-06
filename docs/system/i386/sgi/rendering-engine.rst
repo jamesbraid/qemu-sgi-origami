@@ -1900,6 +1900,18 @@ option or second build directory is needed; the crate's own default build still
 has no wgpu. ``cargo test --features gpu`` in ``rust/sgi-cobalt`` runs the
 back end's tests and skips without an adapter unless ``COBALT_REQUIRE_GPU=1``.
 
+``-global sgi-cobalt-engine.x-gpu-keepwarm=on`` (``on`` or ``off``, default
+``off``) holds the card at its boost clocks. A thread keeps one small kernel,
+about 0.1 ms long, in flight on the back end's own queue while batches run, so
+that a batch submitted after a pause does not wait for the card to leave its
+idle clocks. The thread sleeps when no batch has run for a second and on a
+reset or a state load, and wakes on the next batch. The kernel writes only a
+scratch buffer of its own, so it changes no word of guest RAM and no pixel. It
+costs a host thread that polls and some GPU time, and it can make a batch's
+submission slower on a loaded host. The property is ignored without the GPU
+back end, that is with ``x-gpu`` ``off`` or ``on``. A crate test checks that
+the thread starts, sleeps and wakes; the qtest does not run it.
+
 Device fault
 ------------
 
@@ -1968,11 +1980,25 @@ back, finding their changed bytes and writing them to guest RAM); the bytes
 uploaded and written back; the pages asked for; and the batches closed for
 each reason of the list under GPU back end (a hazard, a change of buffers, a
 full batch, a draw or read the CPU makes of the batch's pixels, a rewritten
-table entry or descriptor, the end of a walk or an empty FIFO). The hashing
-counter also holds the copy kept of each page the batch stores to and the hash
-of a page after its write-back. Without a GPU back end the property is empty.
-The clock is the host's monotonic one, read about twice a phase, so the
-counters are for finding a limit, not for a guest-visible time.
+table entry or descriptor that a buffer or transfer reads, or one a texture
+reads with no spare copy left, the end of a walk or an empty FIFO). The
+hashing counter also holds the copy kept of each page the batches store to and
+the hash of a page after its write-back. Without a GPU back end the property
+is empty. The clock is the host's monotonic one, read about twice a phase, so
+the counters are for finding a limit, not for a guest-visible time. The qtest
+checks the pages, bytes uploaded and closes against ``x-gpu-stats``.
+
+``x-prof-stats`` is a second test-only string property, of ``name=value``
+words, for the counters of what the engine is asked to do and where the
+caller waits: nodes by kind, waits for the render queue by cause (a finish or
+sync node, a register read, a context dump, a CPU access to a window) with the
+time spent waiting, the triangles, lines, points, 2D quads, clears and pixel
+transfers drawn with the time each took, state packets, table loads, tile-pool
+settles and their wait, tile snapshots, texture decodes and the CPU's window
+accesses with their bytes. The counters belong to the process, not to one
+engine, and count once a node or a draw, never a fragment. They read as
+host time and event counts for finding a limit, and are no guest-visible
+value. No qtest reads them.
 
 Trace and replay
 ================
