@@ -268,6 +268,17 @@ impl Memory for TileMem<'_> {
         true
     }
 
+    fn lend(&mut self, addr: u64, len: usize, _write: bool) -> Option<*mut u8> {
+        let c = self.at(addr)?;
+        (len as u64 <= c.end - addr).then(|| c.ptr.wrapping_add((addr - c.base) as usize))
+    }
+
+    fn lent_written(&mut self, addr: u64, len: usize) {
+        if let Some(c) = self.at(addr) {
+            self.mark(&c, addr, len as u64);
+        }
+    }
+
     fn log(&mut self, kind: LogKind, msg: &str) {
         let mut logs = lock(&self.sh.logs);
         if !logs.iter().any(|(_, m)| m == msg) {

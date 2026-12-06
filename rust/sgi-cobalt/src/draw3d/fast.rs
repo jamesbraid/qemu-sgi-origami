@@ -1,0 +1,319 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! A triangle drawn a row at a time through borrowed rows of the colour and depth buffers, for
+//! the state a game draws nearly all its fragments in. Any other state, and any row the machine
+//! will not lend, is drawn a pixel at a time by `Ctx::pixel`, which gives the same bytes.
+
+use super::*;
+
+/// The state this path draws: 32-bit colour and 24-bit depth in tiled buffers, no stencil, alpha
+/// test, fog, secondary colour, logic operation or colour mask, and at most one valid window.
+struct Plan<'t, 'a> {
+    colour: &'t Surface<'a>,
+    depth: &'t Surface<'a>,
+    func: u32,
+    test: bool,
+    write: bool,
+    blend: Option<(u32, u32)>,
+    /// The one valid window's pixels (first and last of each axis), if the parameters name one.
+    window: Option<[i64; 4]>,
+}
+
+fn plan<'t, 'a>(t: &'t Target<'a>, smooth: bool) -> Option<Plan<'t, 'a>> {
+    if cfg!(feature = "frag-stats") || smooth {
+        return None;
+    }
+    #[cfg(test)]
+    if OFF.with(std::cell::Cell::get) {
+        return None;
+    }
+    let colour = t.colour.as_ref()?;
+    let (depth, DepthFormat::Fixed24) = t.depth.as_ref().map(|(s, f)| (s, *f))? else {
+        return None;
+    };
+    let plain = !t.xfer
+        && t.stencil.is_none()
+        && t.alpha.is_none()
+        && t.fog.is_none()
+        && !t.colour_sum
+        && t.mask.is_none()
+        && t.logic.is_none();
+    let valid = t.st.clip[0] >> 27;
+    if valid.count_ones() > 1 {
+        return None;
+    }
+    let window = (valid != 0).then(|| {
+        let j = valid.trailing_zeros() as usize;
+        let (lo, hi) = (corner(t.st.clip[1 + 2 * j]), corner(t.st.clip[2 + 2 * j]));
+        [lo.0, lo.1, hi.0, hi.1].map(i64::from)
+    });
+    (plain && colour.depth == Depth::B32 && !colour.surf.is_flat() && !depth.is_flat()).then_some(
+        Plan {
+            colour: &colour.surf,
+            depth,
+            func: depth_test::func::get(t.st.depth_test),
+            test: t.test,
+            write: t.write,
+            blend: t.blend,
+            window,
+        },
+    )
+}
+
+/// The offsets `k` along a row, from the one where an edge function is `e` and falls by `s` a
+/// pixel, that stay inside the edge: it counts when positive, or zero on a top or left edge.
+fn keep(e: i64, s: i64, top_left: bool) -> (i64, i64) {
+    let t = e - i64::from(!top_left);
+    match s.cmp(&0) {
+        std::cmp::Ordering::Equal if t >= 0 => (0, i64::MAX),
+        std::cmp::Ordering::Equal => (1, 0),
+        std::cmp::Ordering::Greater => (0, t.div_euclid(s)),
+        std::cmp::Ordering::Less => (t.div_euclid(s), i64::MAX),
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Row pieces drawn through borrowed rows on this thread.
+    pub(super) static CHUNKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    /// Set by a test that draws every triangle the pixel-at-a-time way.
+    pub(super) static OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// What a triangle's rows share.
+struct Rows {
+    /// How much each edge function falls a pixel along x.
+    step: [i64; 3],
+    dx: [i128; 3],
+    dy: [i128; 3],
+    area: i64,
+    /// A depth step along x, as quotient and remainder of the area.
+    dz: (i64, i64),
+}
+
+impl Rows {
+    /// The weights of the vertices at offset `k` along a row whose edge functions are `e`.
+    fn weights(&self, e: [i64; 3], k: i64) -> [i128; 3] {
+        let at = |i: usize| i128::from(e[i] - k * self.step[i]);
+        [at(1), at(2), at(0)]
+    }
+}
+
+/// Draw the triangle's rows; false if this state is not one this path draws, with nothing drawn.
+pub(super) fn draw<M: Memory>(ctx: &mut Ctx<'_, '_>, mem: &mut M) -> bool {
+    let t = ctx.target;
+    let Some(plan) = plan(t, ctx.smooth) else {
+        return false;
+    };
+    let Ok(area) = i64::try_from(ctx.area) else {
+        return false;
+    };
+    let (a, b, c) = (ctx.a, ctx.b, ctx.c);
+    let pts = [(a.x, a.y), (b.x, b.y), (c.x, c.y)];
+    let edges = [(pts[0], pts[1]), (pts[1], pts[2]), (pts[2], pts[0])].map(|(p, q)| {
+        let (dx, dy) = (q.0 - p.0, q.1 - p.1);
+        (p, dx, dy, dy < 0 || (dy == 0 && dx > 0))
+    });
+    let perm = |v: [i128; 3]| [v[1], v[2], v[0]];
+    let dx = perm(edges.map(|(_, _, dy, _)| -i128::from(dy) * 64));
+    let dy = perm(edges.map(|(_, dx, _, _)| i128::from(dx) * 64));
+    let dnum: i128 = dx
+        .iter()
+        .zip([a.z, b.z, c.z])
+        .map(|(w, z)| w * i128::from(z))
+        .sum();
+    let dq = div_floor(dnum, ctx.area);
+    let rows = Rows {
+        step: edges.map(|(_, _, dy, _)| dy * 64),
+        dx,
+        dy,
+        area,
+        dz: (dq as i64, (dnum - dq * ctx.area) as i64),
+    };
+    let [mut bx0, mut by0, mut bx1, mut by1] = t.bounds();
+    if let Some([wx0, wy0, wx1, wy1]) = plan.window {
+        (bx0, by0, bx1, by1) = (bx0.max(wx0), by0.max(wy0), bx1.min(wx1), by1.min(wy1));
+    }
+    let xs = pts.map(|p| p.0);
+    let ys = pts.map(|p| p.1);
+    let (x0, x1) = (ceil64(min(&xs)).max(bx0), max(&xs).div_euclid(64).min(bx1));
+    let (y0, y1) = (ceil64(min(&ys)).max(by0), max(&ys).div_euclid(64).min(by1));
+    for y in y0..=y1 {
+        let e = edges.map(|(p, dx, dy, _)| dx * (y * 64 - p.1) - dy * (x0 * 64 - p.0));
+        let (mut lo, mut hi) = (0, x1 - x0);
+        for (&e, &(_, _, dy, tl)) in e.iter().zip(&edges) {
+            let (l, h) = keep(e, dy * 64, tl);
+            (lo, hi) = (lo.max(l), hi.min(h));
+        }
+        let mut k = lo;
+        while k <= hi {
+            k += run(ctx, mem, &plan, &rows, y, x0, e, k, hi);
+        }
+    }
+    true
+}
+
+/// Draw the pixels from offset `k` to the end of what one tile row of each buffer holds; how many.
+#[allow(clippy::too_many_arguments)]
+fn run<M: Memory>(
+    ctx: &mut Ctx<'_, '_>,
+    mem: &mut M,
+    plan: &Plan<'_, '_>,
+    rows: &Rows,
+    y: i64,
+    x0: i64,
+    e: [i64; 3],
+    k: i64,
+    hi: i64,
+) -> i64 {
+    let x = x0 + k;
+    let (xb, yb) = (x as u32 * 4, y as u32);
+    let (Some((ca, crun)), Some((da, drun))) =
+        (plan.colour.locate(xb, yb), plan.depth.locate(xb, yb))
+    else {
+        return slow(ctx, mem, rows, y, x0, e, k, 1);
+    };
+    let n = (hi - k + 1).min((crun / 4) as i64).min((drun / 4) as i64);
+    let t = ctx.target;
+    if let Some(tex) = &t.tex {
+        if !tex.refresh(mem) {
+            return slow(ctx, mem, rows, y, x0, e, k, n);
+        }
+    }
+    let bytes = n as usize * 4;
+    let (pd, pc) = (mem.lend(da, bytes, plan.write), mem.lend(ca, bytes, true));
+    let (Some(pd), Some(pc)) = (pd, pc) else {
+        mem.unlend();
+        return slow(ctx, mem, rows, y, x0, e, k, n);
+    };
+    if t.tex.as_ref().is_some_and(|t| !t.current()) {
+        mem.unlend();
+        return slow(ctx, mem, rows, y, x0, e, k, n);
+    }
+    #[cfg(test)]
+    CHUNKS.with(|c| c.set(c.get() + 1));
+    let (dw, cw) = chunk(ctx, mem, plan, rows, (pd, pc), x, y, e, k, n);
+    if let Some((lo, hi)) = dw {
+        mem.lent_written(da + lo as u64 * 4, (hi - lo + 1) * 4);
+    }
+    if let Some((lo, hi)) = cw {
+        mem.lent_written(ca + lo as u64 * 4, (hi - lo + 1) * 4);
+    }
+    mem.unlend();
+    n
+}
+
+/// `n` pixels from offset `k`, a pixel at a time.
+#[allow(clippy::too_many_arguments)]
+fn slow<M: Memory>(
+    ctx: &mut Ctx<'_, '_>,
+    mem: &mut M,
+    rows: &Rows,
+    y: i64,
+    x0: i64,
+    e: [i64; 3],
+    k: i64,
+    n: i64,
+) -> i64 {
+    for k in k..k + n {
+        let cover = Cover {
+            w: rows.weights(e, k),
+            dx: rows.dx,
+            dy: rows.dy,
+        };
+        ctx.pixel(mem, x0 + k, y, &cover);
+    }
+    n
+}
+
+/// Draw `n` pixels from offset `k` through the rows `(depth, colour)` that start at pixel `x`:
+/// the first and last pixel stored to in each.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn chunk<M: Memory>(
+    ctx: &mut Ctx<'_, '_>,
+    mem: &mut M,
+    plan: &Plan<'_, '_>,
+    rows: &Rows,
+    (pd, pc): (*mut u8, *mut u8),
+    x: i64,
+    y: i64,
+    e: [i64; 3],
+    k: i64,
+    n: i64,
+) -> (Option<(usize, usize)>, Option<(usize, usize)>) {
+    let t = ctx.target;
+    let w0 = rows.weights(e, k);
+    let znum =
+        w0[0] * i128::from(ctx.a.z) + w0[1] * i128::from(ctx.b.z) + w0[2] * i128::from(ctx.c.z);
+    let zq0 = div_floor(znum, ctx.area);
+    let (mut zq, mut zr) = (zq0 as i64, (znum - zq0 * ctx.area) as i64);
+    let (dzq, dzr) = rows.dz;
+    let (mut dw, mut cw): (Option<(usize, usize)>, Option<(usize, usize)>) = (None, None);
+    let span = |r: Option<(usize, usize)>, i: usize| Some((r.map_or(i, |r| r.0), i));
+    for i in 0..n as usize {
+        let z = offset_z(zq as u32, ctx.zoff);
+        zr += dzr;
+        zq += dzq;
+        if zr >= rows.area {
+            zr -= rows.area;
+            zq += 1;
+        }
+        // SAFETY: `lend` gave `n` pixels of each row, and `i < n`.
+        let pdw = unsafe { pd.add(i * 4) }.cast::<u32>();
+        let word = u32::from_le(unsafe { pdw.read_unaligned() });
+        let frag = z >> 6;
+        if plan.test && !compare(plan.func, frag, word & 0xff_ffff) {
+            continue;
+        }
+        let f = Frag {
+            z,
+            rgba: ctx.flat,
+            sec: 0,
+            fog: 0,
+            raw: None,
+            tc: None,
+        };
+        let texel = match &t.tex {
+            Some(tex) => {
+                let cover = Cover {
+                    w: rows.weights(e, k + i as i64),
+                    dx: rows.dx,
+                    dy: rows.dy,
+                };
+                let (a, b, c) = (ctx.a, ctx.b, ctx.c);
+                let s = ctx
+                    .shared
+                    .get_or_insert_with(|| tex.setup(&cover, &[a.tex, b.tex, c.tex]));
+                match tex.sample(mem, &tex.coords(s, &cover, x + i as i64, y)) {
+                    Some(c) => Some(c),
+                    None => {
+                        ctx.missed = true;
+                        continue;
+                    }
+                }
+            }
+            None => None,
+        };
+        let Some(rgba) = t.shade(&f, texel) else {
+            continue;
+        };
+        if plan.write {
+            let out = word & 0xff00_0000 | frag;
+            if out != word {
+                // SAFETY: as the read.
+                unsafe { pdw.write_unaligned(out.to_le()) };
+                dw = span(dw, i);
+            }
+        }
+        t.passed.set(true);
+        let pcw = unsafe { pc.add(i * 4) }.cast::<u32>();
+        let mut pixel = rgba;
+        if let Some((word, k)) = plan.blend {
+            let dst = u32::from_le(unsafe { pcw.read_unaligned() });
+            pixel = blend_colour(word, k, rgba, dst, Depth::B32);
+        }
+        // SAFETY: as the read.
+        unsafe { pcw.write_unaligned(pixel.to_le()) };
+        cw = span(cw, i);
+    }
+    (dw, cw)
+}

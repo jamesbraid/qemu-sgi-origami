@@ -36,6 +36,15 @@ pub trait Memory {
     fn tile_ram(&mut self) -> Option<Arc<dyn TileRam>> {
         None
     }
+    /// Borrow `len` bytes at `addr` as host memory for a run of pixels (stored to if `write`), or
+    /// None where the machine cannot: the caller then goes a pixel at a time. Valid until `unlend`.
+    fn lend(&mut self, _addr: u64, _len: usize, _write: bool) -> Option<*mut u8> {
+        None
+    }
+    /// Bytes `len` at `addr`, inside a borrow, were stored to.
+    fn lent_written(&mut self, _addr: u64, _len: usize) {}
+    /// End the borrows `lend` made.
+    fn unlend(&mut self) {}
     /// Make the pages written so far visible as dirty; the render thread calls it when the
     /// FIFO empties, before anything waiting on the FIFO is told.
     fn flush(&mut self) {}

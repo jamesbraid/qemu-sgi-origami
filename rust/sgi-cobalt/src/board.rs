@@ -86,6 +86,18 @@ impl<M: GuestRam> Memory for Guest<'_, M> {
         self.windows.close(self.mem);
     }
 
+    fn lend(&mut self, addr: u64, len: usize, _write: bool) -> Option<*mut u8> {
+        self.windows.pin(self.mem, addr, len)
+    }
+
+    fn lent_written(&mut self, addr: u64, len: usize) {
+        self.windows.pinned_written(self.mem, addr, len);
+    }
+
+    fn unlend(&mut self) {
+        self.windows.unpin();
+    }
+
     fn tile_ram(&mut self) -> Option<std::sync::Arc<dyn crate::mem::TileRam>> {
         self.mem.tile_ram()
     }

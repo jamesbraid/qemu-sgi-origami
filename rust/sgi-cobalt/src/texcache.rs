@@ -311,6 +311,24 @@ impl<M: Memory + ?Sized> Memory for Watch<'_, M> {
         self.mem.write(addr, data)
     }
 
+    fn lend(&mut self, addr: u64, len: usize, write: bool) -> Option<*mut u8> {
+        if write {
+            match &mut self.cache {
+                CacheRef::Own(c) => c.written(addr, len),
+                CacheRef::Shared(c) => lock(c).written(addr, len),
+            }
+        }
+        self.mem.lend(addr, len, write)
+    }
+
+    fn lent_written(&mut self, addr: u64, len: usize) {
+        self.mem.lent_written(addr, len);
+    }
+
+    fn unlend(&mut self) {
+        self.mem.unlend();
+    }
+
     fn log(&mut self, kind: LogKind, msg: &str) {
         self.mem.log(kind, msg);
     }

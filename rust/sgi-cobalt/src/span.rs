@@ -259,6 +259,8 @@ pub struct Windows {
     next: usize,
     span: usize,
     slots: usize,
+    /// One bit for each open window `lend` has out: they are not given back.
+    pinned: u64,
 }
 
 impl Windows {
@@ -275,7 +277,37 @@ impl Windows {
             next: 0,
             span,
             slots,
+            pinned: 0,
         }
+    }
+
+    /// Host memory for `len` bytes at `addr` if one window holds them all, which stays open
+    /// until `unpin`.
+    pub fn pin<M: GuestRam>(&mut self, mem: &M, addr: u64, len: usize) -> Option<*mut u8> {
+        // At most three are out at once; a pool of fewer slots has none to spare.
+        if self.slots < 4 || self.pinned.count_ones() >= 3 {
+            return None;
+        }
+        let i = self.find(mem, addr)?;
+        let w = &self.open[i];
+        let off = (addr - w.base) as usize;
+        if len > w.span.len - off {
+            return None;
+        }
+        self.pinned |= 1 << i;
+        Some(w.span.as_ptr().wrapping_add(off))
+    }
+
+    /// Bytes `len` at `addr`, in a pinned window, were stored to.
+    pub fn pinned_written<M: GuestRam>(&mut self, mem: &M, addr: u64, len: usize) {
+        if let Some(i) = self.find(mem, addr) {
+            let w = &mut self.open[i];
+            w.mark((addr - w.base) as usize, len);
+        }
+    }
+
+    pub fn unpin(&mut self) {
+        self.pinned = 0;
     }
 
     /// The window that holds `addr`, borrowing one if none does.
@@ -314,7 +346,10 @@ impl Windows {
             self.open.push(w);
             self.open.len() - 1
         } else {
-            let i = self.next;
+            let mut i = self.next;
+            while self.pinned >> i & 1 != 0 {
+                i = (i + 1) % self.slots;
+            }
             self.next = (i + 1) % self.slots;
             std::mem::replace(&mut self.open[i], w).release(mem);
             i
@@ -401,6 +436,7 @@ impl Windows {
         self.last = 0;
         self.prev = 0;
         self.next = 0;
+        self.pinned = 0;
     }
 }
 

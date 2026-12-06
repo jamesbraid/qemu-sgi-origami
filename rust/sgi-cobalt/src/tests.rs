@@ -86,6 +86,20 @@ impl Memory for Ram {
         ok
     }
 
+    fn lend(&mut self, addr: u64, len: usize, _write: bool) -> Option<*mut u8> {
+        let host = self.host();
+        self.windows.pin(&host, addr, len)
+    }
+
+    fn lent_written(&mut self, addr: u64, len: usize) {
+        let host = self.host();
+        self.windows.pinned_written(&host, addr, len);
+    }
+
+    fn unlend(&mut self) {
+        self.windows.unpin();
+    }
+
     fn log(&mut self, kind: LogKind, msg: &str) {
         self.log.push((kind, msg.to_string()));
     }
@@ -1904,6 +1918,7 @@ pub fn recorded_fill() -> (String, Vec<u8>) {
 mod bench;
 mod clip;
 mod depth;
+mod fast;
 mod fragment;
 pub(crate) mod gpu_scenes;
 mod light;

@@ -401,6 +401,26 @@ impl<'a> Sampler<'a> {
         v
     }
 
+    /// Have every level a sample reads decoded and current; false where one is not, and the
+    /// caller samples through `sample`.
+    pub(crate) fn refresh<M: Memory>(&self, mem: &mut M) -> bool {
+        let top = if self.wants_lod() { self.hi } else { self.lo };
+        (self.lo..=top).all(|k| {
+            self.resolve(mem, k);
+            self.current_level(k)
+        })
+    }
+
+    fn current_level(&self, k: i64) -> bool {
+        matches!(&self.levels.borrow()[k as usize], Slot::Cached(l) if !l.is_stale())
+    }
+
+    /// Whether every level a sample reads is still current: a store to its pages marks it stale.
+    pub(crate) fn current(&self) -> bool {
+        let top = if self.wants_lod() { self.hi } else { self.lo };
+        (self.lo..=top).all(|k| self.current_level(k))
+    }
+
     /// The descriptor and first row of level `k`.
     fn level_at(&self, k: i64) -> Option<(u32, u32)> {
         let top = i64::from(self.log2[0].max(self.log2[1]));

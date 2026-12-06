@@ -21,6 +21,8 @@ use crate::rendering_engine::{
 use crate::surface::Surface;
 use crate::texture::{Coords, Sampler, TexSetup, TexVert};
 
+mod fast;
+
 /// Fragment counts by kind, for `cargo test --features frag-stats`.
 #[cfg(feature = "frag-stats")]
 pub mod stats {
@@ -887,61 +889,107 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, tri: &[Wi
     };
     let zoff = polygon_offset(st, [a, b, c].map(|v| [v.x, v.y, i64::from(v.z)]));
     let smooth = st.mode & mode::SMOOTH != 0;
-    let mut missed = false;
-    let mut shared: Option<TexSetup> = None;
-    scan(
-        [(a.x, a.y), (b.x, b.y), (c.x, c.y)],
-        target.bounds(),
-        |x, y, cover| {
-            let w = &cover.w;
-            let mix = |va: i64, vb: i64, vc: i64| {
-                w[0] * i128::from(va) + w[1] * i128::from(vb) + w[2] * i128::from(vc)
-            };
-            // Every weight is non-negative here, so the floor is the truncating division.
-            let z = div_floor(mix(a.z.into(), b.z.into(), c.z.into()), area) as u32;
-            let z = offset_z(z, zoff);
-            let word = match target.depth_probe(mem, x, y, z) {
-                Probe::Dropped => return,
-                Probe::Word(w) => Some(w),
-                Probe::Unknown => None,
-            };
-            let mean = |words: [u32; 3], bytes: &[u32]| mean(&words, w, area, bytes);
-            // The secondary colour and fog value are only read when their stage is on.
-            let (rgba, sec) = if smooth {
-                (
-                    mean([a.rgba, b.rgba, c.rgba], &RGBA),
-                    if target.colour_sum {
-                        mean([a.sec, b.sec, c.sec], &RGBA[..3])
-                    } else {
-                        0
-                    },
-                )
-            } else {
-                (v2.rgba, v2.sec)
-            };
-            let fog = if target.fog.is_some() {
-                mean([a.fog, b.fog, c.fog], &[0])
-            } else {
-                0
-            };
-            let f = Frag {
-                z,
-                rgba,
-                sec,
-                fog,
-                raw: None,
-                tc: target.tex.as_ref().map(|t| {
-                    let s = shared.get_or_insert_with(|| t.setup(cover, &[a.tex, b.tex, c.tex]));
-                    t.coords(s, cover, x, y)
-                }),
-            };
-            missed |= !target.pixel_with(mem, x, y, &f, word);
-        },
-    );
-    if missed {
+    let mut ctx = Ctx {
+        target: &target,
+        a,
+        b,
+        c,
+        flat: v2.rgba,
+        flat_sec: v2.sec,
+        area,
+        zoff,
+        smooth,
+        shared: None,
+        missed: false,
+    };
+    if !fast::draw(&mut ctx, mem) {
+        let (bounds, edges) = (target.bounds(), [(a.x, a.y), (b.x, b.y), (c.x, c.y)]);
+        scan(edges, bounds, |x, y, cover| ctx.pixel(mem, x, y, cover));
+    }
+    if ctx.missed {
         fault(mem);
     }
     target.passed.get()
+}
+
+/// Row pieces this thread has drawn through borrowed rows.
+#[cfg(test)]
+pub(crate) fn fast_chunks() -> u64 {
+    fast::CHUNKS.with(std::cell::Cell::get)
+}
+
+/// Draw every triangle on this thread a pixel at a time, or not.
+#[cfg(test)]
+pub(crate) fn set_rows(on: bool) {
+    fast::OFF.with(|o| o.set(!on));
+}
+
+/// What `triangle` draws each pixel from.
+struct Ctx<'t, 'a> {
+    target: &'t Target<'a>,
+    a: Vertex,
+    b: Vertex,
+    c: Vertex,
+    /// The flat colour and secondary colour, the last vertex's.
+    flat: u32,
+    flat_sec: u32,
+    area: i128,
+    zoff: i32,
+    smooth: bool,
+    shared: Option<TexSetup>,
+    missed: bool,
+}
+
+impl Ctx<'_, '_> {
+    /// Draw the pixel `(x, y)` that the weights `cover` put inside the triangle.
+    fn pixel<M: Memory>(&mut self, mem: &mut M, x: i64, y: i64, cover: &Cover) {
+        let (target, area) = (self.target, self.area);
+        let (a, b, c) = (self.a, self.b, self.c);
+        let w = &cover.w;
+        let mix = |va: i64, vb: i64, vc: i64| {
+            w[0] * i128::from(va) + w[1] * i128::from(vb) + w[2] * i128::from(vc)
+        };
+        // Every weight is non-negative here, so the floor is the truncating division.
+        let z = div_floor(mix(a.z.into(), b.z.into(), c.z.into()), area) as u32;
+        let z = offset_z(z, self.zoff);
+        let word = match target.depth_probe(mem, x, y, z) {
+            Probe::Dropped => return,
+            Probe::Word(w) => Some(w),
+            Probe::Unknown => None,
+        };
+        let mean = |words: [u32; 3], bytes: &[u32]| mean(&words, w, area, bytes);
+        // The secondary colour and fog value are only read when their stage is on.
+        let (rgba, sec) = if self.smooth {
+            (
+                mean([a.rgba, b.rgba, c.rgba], &RGBA),
+                if target.colour_sum {
+                    mean([a.sec, b.sec, c.sec], &RGBA[..3])
+                } else {
+                    0
+                },
+            )
+        } else {
+            (self.flat, self.flat_sec)
+        };
+        let fog = if target.fog.is_some() {
+            mean([a.fog, b.fog, c.fog], &[0])
+        } else {
+            0
+        };
+        let shared = &mut self.shared;
+        let f = Frag {
+            z,
+            rgba,
+            sec,
+            fog,
+            raw: None,
+            tc: target.tex.as_ref().map(|t| {
+                let s = shared.get_or_insert_with(|| t.setup(cover, &[a.tex, b.tex, c.tex]));
+                t.coords(s, cover, x, y)
+            }),
+        };
+        self.missed |= !target.pixel_with(mem, x, y, &f, word);
+    }
 }
 
 /// The pixel a window coordinate falls in: the nearest centre, half up.
