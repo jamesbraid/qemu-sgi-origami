@@ -530,6 +530,15 @@ impl Cobalt {
         }
     }
 
+    /// Where pool byte `off` is in guest memory, for a shell that serves the CPU's access itself:
+    /// see `sgi_cobalt_pool_locate`.
+    pub fn pool_locate(&self, off: u64) -> Option<(u64, u64)> {
+        if self.quiesced || self.faulted().is_some() {
+            return None;
+        }
+        self.map.read().unwrap_or_else(|e| e.into_inner()).locate(off)
+    }
+
     /// Wait for the worker to finish what is queued, for at most `budget`; false if it has not.
     fn drain(&self, budget: Duration) -> bool {
         let end = Instant::now().checked_add(budget);
@@ -1147,6 +1156,31 @@ pub unsafe extern "C" fn sgi_cobalt_pool_tiles(
                 &mut *bytes,
                 std::slice::from_raw_parts_mut(bases, n),
             )
+        })
+    }
+}
+
+/// Where byte `off` of the packet pool is: OK and the guest address and the bytes left in its
+/// tile, ERROR where the pool's table does not back it or the engine is stopped or quiesced. The
+/// shell then reads or writes guest memory itself.
+///
+/// # Safety
+/// `h` is live; `addr` and `run` point to words.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_cobalt_pool_locate(
+    h: *mut IrisEngine,
+    off: u64,
+    addr: *mut u64,
+    run: *mut u64,
+) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Pixel, IRIS_ENGINE_FAULT, |e| match e.pool_locate(off) {
+            Some((a, r)) => {
+                *addr = a;
+                *run = r;
+                IRIS_ENGINE_OK
+            }
+            None => IRIS_ENGINE_ERROR,
         })
     }
 }

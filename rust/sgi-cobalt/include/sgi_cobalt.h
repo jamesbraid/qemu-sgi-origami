@@ -101,6 +101,8 @@ int sgi_cobalt_aperture(IrisEngine *h, uint32_t id, uint64_t off,
 int sgi_cobalt_doorbell(IrisEngine *h, uint64_t off);
 int sgi_cobalt_pool_tiles(IrisEngine *h, uint64_t *gen, uint32_t *bytes,
                           uint64_t *bases, size_t n);
+int sgi_cobalt_pool_locate(IrisEngine *h, uint64_t off, uint64_t *addr,
+                           uint64_t *run);
 int sgi_cobalt_fifo_stats(IrisEngine *h, uint64_t *out);
 
 /*
