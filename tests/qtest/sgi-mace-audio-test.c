@@ -962,21 +962,27 @@ static void write_wav_input(const char *path, unsigned frames, bool ramp)
                                       NULL));
 }
 
-/* Capture one frame at offset 0 with the given left and right ADC selects. */
-static void capture_frame(AudioFixture *t, unsigned left, unsigned right,
-                          int32_t *l, int32_t *r)
+/* Capture one frame at offset 0 with the given ADC select and gain word. */
+static void capture_reg2(AudioFixture *t, uint16_t reg2, int32_t *l,
+                         int32_t *r)
 {
     uint8_t data[8];
 
     memory_pair(t, 0, 0, 0);
     qtest_writeq(t->qts, AUDIO + 0x20, 0x400);
-    codec_set(t, 2, (left << 13) | (right << 5));
+    codec_set(t, 2, reg2);
     step(t, 5000000);
     qtest_writeq(t->qts, AUDIO + 0x20, 0x200);
     step(t, 1000000);
     g_assert_cmpint(pread(t->fd, data, sizeof(data), 0), ==, sizeof(data));
     *l = (int16_t)(ldl_be_p(data) >> 8);
     *r = (int16_t)(ldl_be_p(data + 4) >> 8);
+}
+
+static void capture_frame(AudioFixture *t, unsigned left, unsigned right,
+                          int32_t *l, int32_t *r)
+{
+    capture_reg2(t, (left << 13) | (right << 5), l, r);
 }
 
 /* The host input reaches the analog input the guest's ADC select picks. */
@@ -1283,6 +1289,100 @@ static void dac_graph_and_gains(void)
     g_assert_cmphex(raw(&t, 25), ==, 0x50);
     codec_set(&t, 27, 3);
     g_assert_cmphex(raw(&t, 27), ==, 0);
+    fixture_stop(&t);
+}
+
+/* Every DAC attenuation code, both sides, against the gain formula. */
+static void dac_gain_codes(void)
+{
+    AudioFixture t = fixture_start("");
+
+    codec_power(&t);
+    for (unsigned i = 0; i < 127 * 4; i++) {
+        memory_pair(&t, 0x1000 + i * 8, 0x001000ff, 0xfff000ff);
+        memory_pair(&t, 0x2000 + i * 8, 0x001800ff, 0xfff400ff);
+    }
+    codec_set(&t, 26, 0x555);
+    codec_set(&t, 8, 0x8803);
+    codec_set(&t, 27, 0x1393);
+    codec_set(&t, 3, 0x0808);
+    qtest_writeq(t.qts, AUDIO + 0x40, 0);
+    qtest_writeq(t.qts, AUDIO + 0x50, 0xfe0);
+    qtest_writeq(t.qts, AUDIO + 0x40, 0x200);
+    qtest_writeq(t.qts, AUDIO + 0x60, 0);
+    qtest_writeq(t.qts, AUDIO + 0x70, 0xfe0);
+    qtest_writeq(t.qts, AUDIO + 0x60, 0x200);
+    step(&t, 1000000);
+    for (unsigned code = 0; code < 63; code++) {
+        double left = 6144 + 4096 * pow(10.0, (12.0 - 1.5 * code) / 20.0);
+        double right = -3072 - 4096 * pow(10.0, (12.0 - 1.5 * (62 - code)) /
+                                          20.0);
+
+        codec_set(&t, 9, (code << 8) | (62 - code));
+        g_assert_cmpint(node(&t, 0x100), ==, (int32_t)MIN(left, 32767.0));
+        g_assert_cmpint(node(&t, 0x108), ==, (int32_t)MAX(right, -32768.0));
+    }
+    fixture_stop(&t);
+}
+
+/* Every ADC gain nibble on line and microphone, against the gain formula. */
+static void adc_gain_codes(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
+    g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
+    g_autofree char *out = g_build_filename(dir, "out.wav", NULL);
+    g_autofree char *args = NULL;
+    AudioFixture t;
+    int32_t l, r;
+
+    write_wav_input(in, 4800, false);
+    args = g_strdup_printf("-audiodev wav,id=host,path=%s,input-path=%s,"
+                           "input-loop=on "
+                           "-global sgi-mace-audio-test.audiodev=host",
+                           out, in);
+    t = fixture_start(args);
+    codec_power(&t);
+    codec_set(&t, 26, 0x55);
+    codec_set(&t, 27, 0x93);
+    for (unsigned mic = 0; mic < 2; mic++) {
+        for (unsigned code = 0; code < 32; code++) {
+            double db = 1.5 * (code & 15) + (mic && (code & 16) ? 20 : 0);
+            double gain = pow(10.0, db / 20.0);
+            unsigned low = (mic << 13) | (mic << 5);
+
+            capture_reg2(&t, low | (code << 8) | (code ^ 15), &l, &r);
+            g_assert_cmpint(ABS(l - (int32_t)round(MIN(1000 * gain,
+                                                       32767.0))), <=, 1);
+            gain = pow(10.0, (1.5 * ((code ^ 15) & 15) +
+                       (mic && ((code ^ 15) & 16) ? 20 : 0)) / 20.0);
+            g_assert_cmpint(ABS(r - (int32_t)round(MAX(-2000 * gain,
+                                                       -32768.0))), <=, 1);
+        }
+    }
+    fixture_stop(&t);
+    g_assert_cmpint(unlink(in), ==, 0);
+    unlink(out);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
+static void codec_perf(void)
+{
+    const char *seconds = getenv("MACE_AUDIO_PERF_SECONDS");
+    AudioFixture t = fixture_start("");
+
+    codec_power(&t);
+    for (unsigned i = 0; i < 127 * 4; i++) {
+        memory_pair(&t, 0x1000 + i * 8, 0x001000ff, 0xfff000ff);
+        memory_pair(&t, 0x2000 + i * 8, 0x001800ff, 0xfff400ff);
+    }
+    codec_set(&t, 26, 0x555);
+    codec_set(&t, 8, 0x8803);
+    codec_set(&t, 27, 0x1393);
+    codec_set(&t, 3, 0x0808);
+    codec_set(&t, 9, 0x0808);
+    for (unsigned i = 0; seconds && i < 10 * atoi(seconds); i++) {
+        step(&t, 100000000);
+    }
     fixture_stop(&t);
 }
 
@@ -2380,6 +2480,11 @@ int main(int argc, char **argv)
     qtest_add_func("/mace-audio/host-input-underrun-and-reprime",
                     host_input_underrun_and_reprime);
     qtest_add_func("/mace-audio/dac-graph-gains", dac_graph_and_gains);
+    qtest_add_func("/mace-audio/dac-gain-codes", dac_gain_codes);
+    qtest_add_func("/mace-audio/adc-gain-codes", adc_gain_codes);
+    if (g_test_perf()) {
+        qtest_add_func("/mace-audio/codec-perf", codec_perf);
+    }
     qtest_add_func("/mace-audio/digital-mix-constraints",
                     digital_mix_constraints);
     qtest_add_func("/mace-audio/dma-faults-wrap", dma_faults_and_wrap);

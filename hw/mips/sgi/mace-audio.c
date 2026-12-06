@@ -485,6 +485,22 @@ static void audio_capture(MACEAudio *s, uint16_t left, uint16_t right)
     audio_capture_drain(s);
 }
 
+/* Gains take few values and pow() ran on every codec event; fill once. */
+static double gain_attenuation[2][64];
+static double gain_adc[32];
+
+static void *gain_tables_fill(void *unused)
+{
+    for (unsigned code = 0; code < 64; code++) {
+        gain_attenuation[0][code] = pow(10.0, (0.0 - 1.5 * code) / 20.0);
+        gain_attenuation[1][code] = pow(10.0, (12.0 - 1.5 * code) / 20.0);
+    }
+    for (unsigned i = 0; i < 32; i++) {
+        gain_adc[i] = pow(10.0, (1.5 * (i & 15) + (i & 16 ? 20 : 0)) / 20.0);
+    }
+    return NULL;
+}
+
 static double codec_gain(uint16_t reg, unsigned side, unsigned bits,
                           double initial, bool mix)
 {
@@ -494,7 +510,8 @@ static double codec_gain(uint16_t reg, unsigned side, unsigned bits,
     if ((value & 128) || (mix && code == 63)) {
         return 0;
     }
-    return pow(10.0, (initial - 1.5 * code) / 20.0);
+    g_assert(initial == 0 || initial == 12);
+    return gain_attenuation[initial == 12][code];
 }
 
 static double converter_interpolate(MACEAudioConverter *c, unsigned side,
@@ -654,8 +671,7 @@ static void codec_convert(MACEAudio *s, unsigned index, int64_t now)
                 value = s->line[analog - 6][side];
                 break;
             }
-            value *= pow(10.0, (1.5 * (byte & 15) +
-                         (analog == 1 && (byte & 16) ? 20 : 0)) / 20.0);
+            value *= gain_adc[(byte & 15) | (analog == 1 ? byte & 16 : 0)];
         }
         codec_peak(s, side, value);
         sample[side] = audio_clip(value);
@@ -1751,6 +1767,9 @@ void mace_audio_init(MACEAudio *s, AddressSpace *as, uint32_t *ring_base,
                      uint32_t (*get_ust)(void *, int64_t),
                      void (*update_irq)(void *, uint32_t), void *opaque)
 {
+    static GOnce gains = G_ONCE_INIT;
+
+    g_once(&gains, gain_tables_fill, NULL);
     s->as = as;
     s->ring_base = ring_base;
     s->get_ust = get_ust;
