@@ -2511,6 +2511,118 @@ pub fn clear_past_the_tiles() -> Scene {
     s.finish()
 }
 
+#[cfg(feature = "gpu")]
+const H_LINE_REPEAT: u32 = 0x0464_0020;
+#[cfg(feature = "gpu")]
+const H_LINE_PATTERN: u32 = 0x0484_1020;
+
+/// A clear with 600 columns of 32 bytes: its words run past the 4096 the batch bins.
+#[cfg(feature = "gpu")]
+pub fn clear_past_the_grid() -> Scene {
+    let mut s = pin("clear past the grid", FMT32, 0);
+    clear(&mut s, SCREEN_ID, u32::MAX, 1, (0, 600), (0, 3));
+    s.finish()
+}
+
+/// Spans the reference does not draw and notes: two rows, and under the texture mode.
+#[cfg(feature = "gpu")]
+pub fn skipped_spans() -> Scene {
+    let mut s = pin("spans the reference notes and skips", FMT32, 0);
+    s.prim(SPANS);
+    s.vertices(&[v(2.0, 3.0), v(20.0, 5.0), v(2.0, 9.0), v(30.0, 9.0)]);
+    s.mode(mode::TEXTURE);
+    s.vertices(&[v(2.0, 12.0), v(9.0, 12.0)]);
+    s.finish()
+}
+
+/// Points, lines, line strips and spans (2D primitives: vertices with no colour or depth) over noise,
+/// in an 8, 16 or 32-bit screen, under a random stipple, logic operation, window clip and origin.
+#[cfg(feature = "gpu")]
+pub fn random_2d_scene(seed: u64) -> Scene {
+    let mut g = Rng::new(seed ^ 0x2d_2d2d);
+    let mut s = S::new("");
+    let fmt = g.pick(&[FMT8, FMT16, FMT32]);
+    s.colour_format(fmt);
+    let fill = g.pick(&[Fill::Zero, Fill::Noise, Fill::Word(0xffff_ffff)]);
+    fill_tile(&mut s, &mut g, SCREEN, fill);
+    let mut m = 0;
+    for bit in [
+        mode::LINE_STIPPLE,
+        mode::POLY_STIPPLE,
+        mode::OPAQUE_STIPPLE,
+        mode::LOGIC_OP,
+    ] {
+        if g.chance(40) {
+            m |= bit;
+        }
+    }
+    s.mode(m);
+    s.put(H_LOGIC, &[g.below(16) << 28]);
+    s.colour(g.u32());
+    s.put(H_BACKGROUND, &[g.u32()]);
+    s.put(H_STIPPLE, &[g.u32(), g.u32()]);
+    s.put(H_LINE_PATTERN, &[g.u32()]);
+    // A repeat of at most 32 keeps the reference's shift of the pattern in range.
+    s.put(H_LINE_REPEAT, &[g.below(32) << 8 | g.below(32)]);
+    if g.chance(40) {
+        let mut clip = [0u32; 11];
+        clip[0] = g.below(32) << 27;
+        for j in 0..5 {
+            let (x0, y0) = (g.below(100), g.below(100));
+            clip[1 + 2 * j] = y0 << 16 | x0;
+            clip[2 + 2 * j] = (y0 + g.below(80)) << 16 | (x0 + g.below(80));
+        }
+        s.put(H_CLIP, &clip);
+    }
+    if g.chance(30) {
+        s.put(H_ORIGIN, &[(g.below(40) << 16 | g.below(40)).wrapping_sub(20 << 16 | 20)]);
+    }
+    let any = |g: &mut Rng| v(g.float(-12.0, 140.0).round(), g.float(-12.0, 130.0).round());
+    for _ in 0..g.int(1, 6) {
+        match g.weighted(&[10, 40, 15, 20, 15]) {
+            0 => {
+                s.prim(POINT);
+                for _ in 0..g.int(1, 6) {
+                    let p = any(&mut g);
+                    s.vertex(&p);
+                }
+            }
+            1 => {
+                s.prim(g.pick(&[LINES, LINES & !0x8000]));
+                for _ in 0..2 * g.int(1, 8) {
+                    let p = any(&mut g);
+                    s.vertex(&p);
+                }
+            }
+            2 => {
+                s.prim(g.pick(&[LINE_STRIP, LINE_STRIP & !0x8000]));
+                for _ in 0..g.int(2, 6) {
+                    let p = any(&mut g);
+                    s.vertex(&p);
+                }
+            }
+            3 => {
+                s.prim(SPANS);
+                for _ in 0..g.int(1, 10) {
+                    let y = g.float(-4.0, 130.0).round();
+                    let x = g.float(-10.0, 120.0).round();
+                    s.vertices(&[v(x, y), v(x + g.float(-5.0, 60.0).round(), y)]);
+                }
+            }
+            _ => {
+                // Horizontal and vertical lines, which the open end and the major axis treat on their own.
+                s.prim(g.pick(&[LINES, LINES & !0x8000]));
+                let (x, y) = (g.float(0.0, 100.0).round(), g.float(0.0, 100.0).round());
+                let d = g.float(-30.0, 30.0).round();
+                s.vertices(&[v(x, y), v(x + d, y), v(x, y), v(x, y + d)]);
+            }
+        }
+    }
+    let mut scene = s.finish();
+    scene.meta = format!("random 2D primitives, seed {seed}");
+    scene
+}
+
 /// Clears of the three tiled buffers at random, over noise, with a triangle now and then.
 #[cfg(feature = "gpu")]
 pub fn random_clear_scene(seed: u64) -> Scene {

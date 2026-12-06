@@ -38,6 +38,7 @@ use crate::draw3d::Win;
 use crate::engine::State;
 use crate::mem::{LogKind, Memory};
 use crate::regs::TLB_ENTRIES;
+use crate::tiles::Kind;
 use batch::{Kernels, BOARD_DESC, BOARD_HEAD, BOARD_TLB, DESCS, GUEST_DESCS};
 use phase::lap;
 pub use phase::{Close, Phases};
@@ -198,6 +199,8 @@ pub struct Gpu3d {
     warm: Option<KeepWarm>,
     /// A piece of the scan-out kernel's text to replace, for the test that a changed one is caught.
     scan_patch: Option<(String, String)>,
+    /// What the last 2D draw skipped, for the engine to note once.
+    skipped: Option<(u32, &'static str)>,
     pub stats: Stats,
     pub(crate) adapter: String,
 }
@@ -260,6 +263,7 @@ impl Gpu3d {
             scanout: None,
             warm: None,
             scan_patch: None,
+            skipped: None,
             stats: Stats::default(),
             adapter: gpu.caps.adapter.clone(),
         })
@@ -407,6 +411,25 @@ impl Gpu3d {
         });
     }
 
+    /// A 2D primitive: false when the CPU reference has to draw it. What it skipped is `skipped`.
+    pub(crate) fn twod<M: Memory>(&mut self, st: &State, mem: &mut M, kind: &Kind) -> bool {
+        if self.broken("while recording a 2D draw") {
+            return false;
+        }
+        let p = match kind {
+            Kind::Point2(v) => twod::point(st, v),
+            Kind::Line2(a, b) => twod::line(st, a, b),
+            Kind::Span(a, b) => twod::span(st, a, b),
+            _ => return false,
+        };
+        self.take(st, mem, p)
+    }
+
+    /// What the last 2D draw skipped, once.
+    pub(crate) fn skipped(&mut self) -> Option<(u32, &'static str)> {
+        self.skipped.take()
+    }
+
     /// A clear: false when the CPU reference has to draw it.
     pub fn clear<M: Memory>(&mut self, st: &State, mem: &mut M, p: &[u32; 5]) -> bool {
         if self.broken("while recording a clear") {
@@ -439,6 +462,10 @@ impl Gpu3d {
             Prepared::Cpu(why) => self.cpu(why),
             Prepared::Log(msg) => {
                 mem.log(LogKind::GuestError, msg);
+                true
+            }
+            Prepared::Unimp(note) => {
+                self.skipped = Some(note);
                 true
             }
             Prepared::Unsupported(what) => {

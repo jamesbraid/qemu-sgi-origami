@@ -254,6 +254,8 @@ pub(super) enum Prepared {
     Cpu(Why),
     /// Nothing is drawn, and the guest error the CPU reference logs for it is.
     Log(&'static str),
+    /// Nothing is drawn, and the engine notes once what the CPU reference notes for it.
+    Unimp((u32, &'static str)),
     /// The kernels do not draw it by design: a device fault names it.
     Unsupported(&'static str),
     Draw(Box<Draw>),

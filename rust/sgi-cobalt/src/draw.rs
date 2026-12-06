@@ -220,7 +220,7 @@ fn visible<'a>(st: &'a State, r: &Rect, flat: bool) -> impl Iterator<Item = Rect
 
 /// The colour register as a pixel of the draw buffer. Text at 8 bpp sends
 /// the index in bits 15:8 under colour type 6; everything else sends it in 7:0.
-fn foreground(st: &State, depth: Depth) -> u32 {
+pub(crate) fn foreground(st: &State, depth: Depth) -> u32 {
     if depth == Depth::B8 && color_format::color_type::get(st.colour_fmt) == COLOUR_TYPE_LUMINANCE8
     {
         return (st.colour >> 8) & 0xff;
@@ -287,7 +287,7 @@ pub fn clear<M: Memory>(st: &State, mem: &mut M, p: &[u32], bpp: usize) {
     }
 }
 
-fn logic_op(st: &State) -> Option<u32> {
+pub(crate) fn logic_op(st: &State) -> Option<u32> {
     (st.mode & mode::LOGIC_OP != 0).then_some(logic_op::op::get(st.logic))
 }
 
@@ -378,21 +378,24 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex) -> Ski
     }
 }
 
+pub(crate) const SPAN_TEXTURED: (u32, &str) = (
+    0x7_0101,
+    "sgi-cobalt-engine: a textured span is not modelled",
+);
+pub(crate) const SPAN_TWO_ROWS: (u32, &str) = (
+    0x7_0100,
+    "sgi-cobalt-engine: a span on two rows is not drawn",
+);
+
 /// One horizontal span of the polygon stipple: row `y`, `x0` up to but not
 /// including `x1`, filled as a one-row rectangle.
 pub fn span<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex) -> Skipped {
     if st.mode & (mode::TEXTURE | mode::PIXEL_XFER) != 0 {
-        return Some((
-            0x7_0101,
-            "sgi-cobalt-engine: a textured span is not modelled",
-        ));
+        return Some(SPAN_TEXTURED);
     }
     let ((x0, y0), (x1, y1)) = (xy(st, v0), xy(st, v1));
     if y0 != y1 {
-        return Some((
-            0x7_0100,
-            "sgi-cobalt-engine: a span on two rows is not drawn",
-        ));
+        return Some(SPAN_TWO_ROWS);
     }
     // An empty or reversed pair has no area, so the fill draws nothing for it.
     let r = Rect {
