@@ -26,8 +26,22 @@ use crate::span::GuestRam;
 pub const RING: usize = 1 << 12;
 /// Not a register: the pump's timed look at the node a waiting engine is parked on.
 const LOOK: u32 = 0xffff_0010;
-/// How long the processor spins for work before it parks.
+/// How long the processor spins for work before it sleeps: at least `SPIN_MIN_NS`, and up to
+/// `SPIN_MAX_NS` while the gaps between its work stay that short.
+const SPIN_MIN_NS: u64 = 50_000;
+const SPIN_MAX_NS: u64 = 1_000_000;
+/// Polls of `settle` before it yields.
 const SPINS: u32 = 2000;
+
+/// The spin budget after an idle spell of `idle` ns. A guest's turn between two stops is under a
+/// millisecond; sleeping through it costs a futex wake that took 12 us to 3 ms under host load.
+fn next_spin(budget: u64, idle: u64) -> u64 {
+    if idle > SPIN_MAX_NS {
+        SPIN_MIN_NS
+    } else {
+        budget.max(idle + idle / 2).min(SPIN_MAX_NS)
+    }
+}
 
 
 /// Memory for one processor step: what the shell lends, or a test's bytes.
@@ -173,6 +187,7 @@ pub struct Front {
     why: Mutex<Option<String>>,
     exit: AtomicBool,
     parker: Parker,
+    spin_ns: AtomicU64,
     call: Mutex<Option<Call>>,
     calling: AtomicBool,
     pub outbox: Arc<Outbox>,
@@ -212,6 +227,7 @@ impl Front {
             why: Mutex::new(None),
             exit: AtomicBool::new(false),
             parker: Parker::default(),
+            spin_ns: AtomicU64::new(SPIN_MIN_NS),
             call: Mutex::new(None),
             calling: AtomicBool::new(false),
             outbox,
@@ -231,22 +247,29 @@ impl Front {
             || self.exit.load(SeqCst)
     }
 
-    /// The processor has nothing to do: spin briefly, then sleep until the vCPU submits.
+    /// The processor has nothing to do: spin, then sleep until the vCPU submits.
     fn idle(&self) {
         prof::idled();
-        for _ in 0..SPINS {
+        let start = Instant::now();
+        let budget = Duration::from_nanos(self.spin_ns.load(Relaxed));
+        let mut i = 0u32;
+        let h = loop {
             if self.work_waits() {
-                prof::resumed(prof::H::SpinWake);
-                return;
+                break prof::H::SpinWake;
             }
             std::hint::spin_loop();
-        }
-        if self.parker.park() {
-            self.stats.parks.fetch_add(1, Relaxed);
-            prof::resumed(prof::H::ParkWake);
-        } else {
-            prof::resumed(prof::H::SpinWake);
-        }
+            i += 1;
+            if i % 32 == 0 && start.elapsed() > budget {
+                if self.parker.park() {
+                    self.stats.parks.fetch_add(1, Relaxed);
+                    break prof::H::ParkWake;
+                }
+                break prof::H::SpinWake;
+            }
+        };
+        prof::resumed(h);
+        let idle = start.elapsed().as_nanos() as u64;
+        self.spin_ns.store(next_spin(self.spin_ns.load(Relaxed), idle), Relaxed);
     }
 
     fn submit(&self, off: u32, val: u32) {
@@ -664,5 +687,19 @@ impl Drop for Pipeline {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A gap the spin did not cover raises the budget to cover it; a long idle drops it back.
+    #[test]
+    fn the_spin_budget_follows_the_gaps_between_work() {
+        assert_eq!(next_spin(SPIN_MIN_NS, 400_000), 600_000);
+        assert_eq!(next_spin(600_000, 100_000), 600_000);
+        assert_eq!(next_spin(600_000, 900_000), SPIN_MAX_NS);
+        assert_eq!(next_spin(SPIN_MAX_NS, 5_000_000), SPIN_MIN_NS);
     }
 }
