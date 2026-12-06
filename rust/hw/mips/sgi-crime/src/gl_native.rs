@@ -12,7 +12,7 @@ use crate::gl_depth::{Depth, NEED_DX, NEED_DY, NEED_START};
 use crate::gl_line::{Fragment, Line};
 use crate::gl_transfer::{gl_field, output, Mapper, Through, Tile, Tlbs, DRAW_BLEND, VERTEX_GL};
 use crate::mte::{reserve, try_push, Note, NoteSink, Outcome, RamPort, OUT_OF_MEMORY};
-use crate::plan::{self, Pixel};
+use crate::plan::{self, Pixel, Proof};
 use crate::render::{
     alpha_pass, Clip, Refused, AA_START, ALPHATEST, BUFMODE_DST, CLIPMODE, COLORMASK,
     DRAW_ALPHA_TEST, DRAW_BIT_MASK, DRAW_GL, DRAW_LOGIC_OP, DRAW_SCISSOR, FG_COLOR, LOGICOP,
@@ -354,7 +354,7 @@ fn triangle_plane(p: &[u64; WORDS], shape: &Shape, depth: &mut Depth) -> Result<
     for (x, y) in (0..shape.samples).filter_map(covered) {
         required |=
             NEED_START | if x != ax { NEED_DX } else { 0 } | if y != ay { NEED_DY } else { 0 };
-        // Only the union is used, and nothing more can be added to it.
+        // Nothing more can be needed, and only the union is used.
         if required == NEED_START | NEED_DX | NEED_DY {
             break;
         }
@@ -733,16 +733,30 @@ struct Forked(Texture);
 // read while the command holds it, and the fork is used by one thread.
 unsafe impl Send for Forked {}
 
-/// `plan_pixels` over `workers` threads, a range of rows each, joined in row
-/// order; returns the suppressed count. `None`, `pixels` untouched, for the
-/// one-thread plan to run: whatever it cannot prove exact lands there.
+/// A plan: one list in sample order, or the lists of row ranges in order,
+/// proved on their workers not to alias and to be storable in parallel.
+enum Plan {
+    One(Vec<Pixel>),
+    Ranges(Vec<Vec<Pixel>>),
+}
+
+/// One worker's rows: its pixels, the fragments it found unmapped, and what
+/// the pixels prove about themselves.
+struct Part {
+    pixels: Vec<Pixel>,
+    suppressed: u32,
+    proof: Option<Proof>,
+}
+
+/// `plan_pixels` over `workers` threads, a range of rows each, each proving its own pixels alias
+/// nothing; the proofs are joined here. `None` leaves it to the one-thread plan.
 fn plan_wide<P: RamPort>(
     m: &mut Through<P>,
     tlbs: &Tlbs,
     a: &mut Admitted,
     p: &[u64; WORDS],
     (workers, pixels): (usize, &mut Vec<Pixel>),
-) -> Option<u32> {
+) -> Option<(Plan, u32)> {
     let shape = &a.shape;
     let (width, rows) = (shape.width, shape.samples.checked_div(shape.width)?);
 
@@ -783,13 +797,14 @@ fn plan_wide<P: RamPort>(
         .map(|row| (row * width, (row + step).min(rows) * width))
         .collect();
     let frozen = m.tiles.as_ref()?.frozen();
+    let (bytes, sz) = (a.output.bytes, a.depth.active());
     let held = a.texture.take();
     let shared = Shared(&*a);
     let ran = fork_join::run(
         workers,
         jobs,
         || forks.lock().ok().and_then(|mut f| f.pop()),
-        |lane: &mut Option<Forked>, (first, end)| -> Result<(Vec<Pixel>, u32), Refused> {
+        |lane: &mut Option<Forked>, (first, end)| -> Result<Part, Refused> {
             let mut view = frozen;
             let mut out = Vec::new();
             let mut suppressed = 0;
@@ -812,7 +827,13 @@ fn plan_wide<P: RamPort>(
                     try_push(&mut out, pixel).ok_or(Refused::Stop(OUT_OF_MEMORY))?;
                 }
             }
-            Ok((out, suppressed))
+            let proof = Proof::new(&out, bytes, sz, view.ram_size());
+
+            Ok(Part {
+                pixels: out,
+                suppressed,
+                proof,
+            })
         },
     );
 
@@ -827,15 +848,28 @@ fn plan_wide<P: RamPort>(
         return None;
     }
     let parts = results.into_iter().collect::<Result<Vec<_>, _>>().ok()?;
+    let suppressed = parts.iter().map(|part| part.suppressed).sum();
+    let mut joined = Proof::none();
 
-    pixels
-        .try_reserve(parts.iter().map(|(v, _)| v.len()).sum())
-        .ok()?;
-    for (part, _) in &parts {
-        pixels.extend_from_slice(part);
+    for part in &parts {
+        joined = joined.and_then(|mut sofar| {
+            let next = part.proof.as_ref()?;
+
+            (sofar.join(next, sz) == Some(true)).then_some(sofar)
+        });
     }
     fork_join::ran_wide(0);
-    Some(parts.iter().map(|(_, n)| n).sum())
+    let storable = joined.is_some_and(|proof| proof.storable());
+    let lists: Vec<Vec<Pixel>> = parts.into_iter().map(|part| part.pixels).collect();
+
+    if storable {
+        return Some((Plan::Ranges(lists), suppressed));
+    }
+    pixels.try_reserve(lists.iter().map(Vec::len).sum()).ok()?;
+    for list in &lists {
+        pixels.extend_from_slice(list);
+    }
+    Some((Plan::One(std::mem::take(pixels)), suppressed))
 }
 
 /// Every pixel the command draws, in order, and how many fragments fell on
@@ -846,15 +880,15 @@ fn plan_pixels<P: RamPort>(
     a: &mut Admitted,
     p: &[u64; WORDS],
     wide: Wide,
-) -> Result<(Vec<Pixel>, u32), Refused> {
+) -> Result<(Plan, u32), Refused> {
     let mut pixels =
         reserve::<Pixel>(a.shape.capacity as usize).ok_or(Refused::Stop(PLAN_ALLOCATION))?;
     let (mut suppressed, mut stipple) = (0, a.stipple);
     let mut m = Through::new(port);
 
     if wide.applies(a.shape.samples as usize) && a.stipple.is_none() {
-        if let Some(count) = plan_wide(&mut m, tlbs, a, p, (wide.workers, &mut pixels)) {
-            return Ok((pixels, count));
+        if let Some(plan) = plan_wide(&mut m, tlbs, a, p, (wide.workers, &mut pixels)) {
+            return Ok(plan);
         }
     }
     let mut texture = a.texture.take();
@@ -876,7 +910,7 @@ fn plan_pixels<P: RamPort>(
             try_push(&mut pixels, pixel).ok_or(Refused::Stop(OUT_OF_MEMORY))?;
         }
     }
-    Ok((pixels, suppressed))
+    Ok((Plan::One(pixels), suppressed))
 }
 
 fn run<P: RamPort + NoteSink>(
@@ -888,23 +922,27 @@ fn run<P: RamPort + NoteSink>(
 ) -> Result<(), Refused> {
     let mut a = admit::<P>(p, tlbs.texture, start)?;
     let wide = wide.map_err(Refused::Stop)?;
-    let (mut pixels, suppressed) = plan_pixels(port, tlbs, &mut a, p, wide)?;
-
+    let (plan, suppressed) = plan_pixels(port, tlbs, &mut a, p, wide)?;
     let active = a.depth.active();
+    let (bytes, packer) = (a.output.bytes, (&a.output, p));
 
-    plan::validate(&pixels, a.output.bytes, false).ok_or(Refused::Stop(BAD_PLAN))?;
-    if active && !plan::sz_unaliased(&pixels, a.output.bytes) {
-        return Err(Refused::Stop(BAD_SZ_PLAN));
-    }
-    plan::execute_planned_wide(
-        port,
-        &mut pixels,
-        a.output.bytes,
-        (&a.output, p),
-        (a.operation, active),
-        wide,
-    )
-    .map_err(Refused::Stop)?;
+    let done = match plan {
+        Plan::One(mut pixels) => {
+            plan::validate(&pixels, bytes, false).ok_or(Refused::Stop(BAD_PLAN))?;
+            if active && !plan::sz_unaliased(&pixels, bytes) {
+                return Err(Refused::Stop(BAD_SZ_PLAN));
+            }
+            plan::execute_planned(port, &mut pixels, bytes, packer, (a.operation, active))
+        }
+        Plan::Ranges(mut parts) => {
+            let ram = port.ram().ok_or(Refused::Stop(fork_join::WORKER_FAILED))?;
+            let flags = (a.operation, active, wide.workers);
+
+            plan::execute_parts(port, ram, &mut parts, bytes, packer, flags)
+        }
+    };
+
+    done.map_err(Refused::Stop)?;
     if suppressed != 0 {
         let kind = match a.shape.opcode {
             OP_POINT => 0,
@@ -945,7 +983,7 @@ mod tests {
     use super::*;
     use crate::mte::FAIL_ALLOCATION;
     use crate::render::{CLIPMODE, SCISSOR, SCRMASK};
-    use crate::testing::Board;
+    use crate::testing::{merged_marks, Board};
     use Outcome::{Stop, StopDump};
 
     const FRAME: usize = 2;
@@ -2526,7 +2564,12 @@ mod tests {
         };
         let outcome = commit_wide(&mut rig.board, &tlbs, &rig.p, None, wide);
 
-        (outcome, rig.board.ram, rig.board.marks, rig.board.notes)
+        (
+            outcome,
+            rig.board.ram,
+            merged_marks(&rig.board.marks),
+            rig.board.notes,
+        )
     }
 
     #[test]

@@ -6,9 +6,9 @@
 use std::ffi::{c_char, c_uint, CStr};
 
 use crate::color::{self, Output, WORDS};
-use crate::fork_join::{self, Wide};
+use crate::fork_join;
 use crate::gl_transfer::{load_pixel, rop, store_pixel};
-use crate::mte::{reserve, try_push, CHost, CrimeOutcome, DirectRam, Host, RamPort};
+use crate::mte::{reserve, try_push, CHost, CrimeOutcome, DirectRam, Host, RamPort, OUT_OF_MEMORY};
 
 const SOURCE_FAILED: &CStr = c"validated source failed";
 const DESTINATION_FAILED: &CStr = c"validated destination failed";
@@ -150,6 +150,54 @@ impl Bytes {
         }
     }
 
+    /// `find` without the cache, for sets that are only read.
+    fn lookup(&self, page: u64) -> Option<usize> {
+        let mut at = self.start(page);
+
+        loop {
+            let (p, i) = self.table[at];
+
+            if i == EMPTY {
+                return None;
+            }
+            if p == page {
+                return Some(i as usize);
+            }
+            at = (at + 1) & (self.table.len() - 1);
+        }
+    }
+
+    /// The pages of `self` with bits, and where.
+    fn pages(&self) -> impl Iterator<Item = (u64, usize)> + '_ {
+        self.table
+            .iter()
+            .filter(|&&(_, i)| i != EMPTY)
+            .map(|&(p, i)| (p, i as usize))
+    }
+
+    /// Whether the two sets share a byte.
+    fn intersects(&self, other: &Self) -> bool {
+        other.pages().any(|(page, i)| {
+            self.lookup(page)
+                .is_some_and(|j| (0..64).any(|w| self.bits[j][w] & other.bits[i][w] != 0))
+        })
+    }
+
+    /// Add every byte of `other`; `None` if out of memory.
+    fn absorb(&mut self, other: &Self) -> Option<()> {
+        for (page, i) in other.pages() {
+            let j = match self.find(page) {
+                Some(j) => j,
+                None => self.add(page)?,
+            };
+
+            for w in 0..64 {
+                self.bits[j][w] |= other.bits[i][w];
+            }
+        }
+        Some(())
+    }
+
     /// Give `page`, which has none, empty bits; `None` if out of memory.
     fn add(&mut self, page: u64) -> Option<usize> {
         if (self.bits.len() + 1) * 2 > self.table.len() {
@@ -278,17 +326,14 @@ impl Bytes {
     }
 }
 
-/// `validate`, without sorting: a drawn byte is a bit in a per-page bitmap, so a
-/// second pixel drawing it is found as it is set. `None` for an alias or when
-/// the host is out of memory.
-fn validate_bitmap(pixels: &[Pixel], bytes: u32, check_overlap: bool) -> Option<bool> {
-    let mut drawn = Bytes::new()?;
-    let mut starts = if check_overlap {
-        Some(Bytes::new()?)
-    } else {
-        None
-    };
-
+/// Set the bytes the pixels draw in `drawn` (and where each starts, in
+/// `starts`); `None` if two draw one byte or the host is out of memory.
+fn draw_bytes(
+    pixels: &[Pixel],
+    bytes: u32,
+    drawn: &mut Bytes,
+    mut starts: Option<&mut Bytes>,
+) -> Option<()> {
     let (full, mut run) = ((1u8 << bytes) - 1, Run::default());
 
     for p in pixels.iter().filter(|p| p.mask != 0) {
@@ -306,7 +351,7 @@ fn validate_bitmap(pixels: &[Pixel], bytes: u32, check_overlap: bool) -> Option<
         if seen {
             return None;
         }
-        if let Some(starts) = starts.as_mut() {
+        if let Some(starts) = starts.as_deref_mut() {
             starts.insert(p.destination_id)?;
         }
     }
@@ -315,6 +360,20 @@ fn validate_bitmap(pixels: &[Pixel], bytes: u32, check_overlap: bool) -> Option<
             return None;
         }
     }
+    Some(())
+}
+
+/// `validate` without sorting: a drawn byte is a bit in a per-page bitmap, so a second pixel
+/// drawing it is found as it is set. `None` for an alias or when the host is out of memory.
+fn validate_bitmap(pixels: &[Pixel], bytes: u32, check_overlap: bool) -> Option<bool> {
+    let mut drawn = Bytes::new()?;
+    let mut starts = if check_overlap {
+        Some(Bytes::new()?)
+    } else {
+        None
+    };
+
+    draw_bytes(pixels, bytes, &mut drawn, starts.as_mut())?;
     let overlap = starts.as_mut().is_some_and(|starts| {
         pixels
             .iter()
@@ -375,29 +434,38 @@ fn validate_sorted(pixels: &[Pixel], bytes: u32, check_overlap: bool) -> Option<
     Some(overlap)
 }
 
-/// `sz_unaliased` with per-page bitmaps instead of two sorts.
-fn sz_unaliased_bitmap(pixels: &[Pixel], bytes: u32) -> Option<bool> {
-    let (mut any, mut written) = (Bytes::new()?, Bytes::new()?);
+/// Set the SZ words of `pixels` in `any` and, for the written ones, `written`;
+/// `Some(false)` if a written word meets another, `None` out of memory.
+fn sz_words(pixels: &[Pixel], any: &mut Bytes, written: &mut Bytes) -> Option<bool> {
     // The run being joined, and whether its words are written ones.
     let (mut run, mut writes) = (Run::default(), false);
-    let mut check = |done: Option<(u64, u64)>, written_run: bool| -> Option<bool> {
-        done.map_or(Some(true), |at| {
-            sz_run(&mut any, &mut written, at, written_run)
-        })
-    };
 
     for p in pixels.iter() {
         if (p.sz_mask != 0) != writes {
-            if !check(run.take(), writes)? {
-                return Some(false);
+            if let Some(at) = run.take() {
+                if !sz_run(any, written, at, writes)? {
+                    return Some(false);
+                }
             }
             writes = p.sz_mask != 0;
         }
-        if !check(run.push(p.sz_identity, 4), writes)? {
-            return Some(false);
+        if let Some(at) = run.push(p.sz_identity, 4) {
+            if !sz_run(any, written, at, writes)? {
+                return Some(false);
+            }
         }
     }
-    if !check(run.take(), writes)? {
+    match run.take() {
+        Some(at) => sz_run(any, written, at, writes),
+        None => Some(true),
+    }
+}
+
+/// `sz_unaliased` with per-page bitmaps instead of two sorts.
+fn sz_unaliased_bitmap(pixels: &[Pixel], bytes: u32) -> Option<bool> {
+    let (mut any, mut written) = (Bytes::new()?, Bytes::new()?);
+
+    if !sz_words(pixels, &mut any, &mut written)? {
         return Some(false);
     }
     let mut drawn = Run::default();
@@ -843,66 +911,175 @@ fn execute_in_place<P: RamPort>(
     Ok(())
 }
 
-/// `execute_in_place` over `workers` threads, the marks made here after. `None`,
-/// nothing stored, unless no two pixels share a stored byte and every store is in range.
-fn execute_wide<P: RamPort>(
-    port: &mut P,
-    ram: DirectRam,
-    pixels: &mut [Pixel],
-    bytes: u32,
-    (packer, (operation, sz)): ((&Output, &[u64; WORDS]), (u32, bool)),
-    workers: usize,
-) -> Option<Result<(), &'static CStr>> {
-    let n = u64::from(bytes);
-    let (mut stored, mut run) = (Bytes::new()?, Run::default());
-    let mut room = |closed: Option<(u64, u64)>| -> Option<bool> {
-        let Some((at, len)) = closed else {
-            return Some(true);
-        };
+/// What a row range of a plan proves about its pixels: the bytes they draw and store, their SZ
+/// words, and whether a worker may store them. Joined in order, the ranges prove the whole plan.
+pub struct Proof {
+    drawn: Bytes,
+    stored: Bytes,
+    any: Bytes,
+    written: Bytes,
+    storable: bool,
+}
 
-        Some(at + len <= ram.size() && !stored.insert_range(at, len)?)
-    };
+impl Proof {
+    /// The proof of no pixels.
+    pub fn none() -> Option<Self> {
+        Some(Self {
+            drawn: Bytes::new()?,
+            stored: Bytes::new()?,
+            any: Bytes::new()?,
+            written: Bytes::new()?,
+            storable: true,
+        })
+    }
 
-    for pixel in pixels.iter() {
-        if pixel.mask != 0
-            && (pixel.destination_id >= BITMAP_LIMIT || !room(run.push(pixel.destination_id, n))?)
+    /// The proof of `pixels`, whose stores must lie inside `ram` bytes; `None` if they alias, an
+    /// identity is past the bitmaps or the host is out of memory.
+    pub fn new(pixels: &[Pixel], bytes: u32, sz: bool, ram: u64) -> Option<Self> {
+        if pixels
+            .iter()
+            .any(|p| p.destination_id >= BITMAP_LIMIT || (sz && p.sz_identity >= BITMAP_LIMIT))
         {
             return None;
         }
-        if sz && pixel.sz_mask != 0 && pixel.sz_identity.checked_add(4)? > ram.size() {
+        let mut proof = Self::none()?;
+        let (n, mut run) = (u64::from(bytes), Run::default());
+
+        draw_bytes(pixels, bytes, &mut proof.drawn, None)?;
+        if sz && !sz_words(pixels, &mut proof.any, &mut proof.written)? {
             return None;
         }
+        for p in pixels {
+            if p.mask != 0 {
+                if let Some(done) = run.push(p.destination_id, n) {
+                    proof.store(done, sz, ram)?;
+                }
+            }
+            if sz && p.sz_mask != 0 && p.sz_identity + 4 > ram {
+                proof.storable = false;
+            }
+        }
+        if let Some(done) = run.take() {
+            proof.store(done, sz, ram)?;
+        }
+        Some(proof)
     }
-    if !room(run.take())? {
-        return None;
+
+    /// Add a run of stored colour bytes.
+    fn store(&mut self, (at, len): (u64, u64), sz: bool, ram: u64) -> Option<()> {
+        if sz && self.any.contains_range(at, len) {
+            return None;
+        }
+        self.storable &= at + len <= ram;
+        if self.stored.insert_range(at, len)? {
+            self.storable = false;
+        }
+        Some(())
     }
-    let chunk = pixels.len().div_ceil(workers * 4).max(1);
-    let jobs: Vec<&mut [Pixel]> = pixels.chunks_mut(chunk).collect();
+
+    /// Add the proof of the range after those joined so far: `Some(false)` if
+    /// its pixels alias an earlier range's, `None` if out of memory.
+    pub fn join(&mut self, next: &Self, sz: bool) -> Option<bool> {
+        if self.drawn.intersects(&next.drawn)
+            || (sz
+                && (self.written.intersects(&next.any)
+                    || self.any.intersects(&next.written)
+                    || self.stored.intersects(&next.any)
+                    || next.stored.intersects(&self.any)))
+        {
+            return Some(false);
+        }
+        self.storable = self.storable && next.storable && !self.stored.intersects(&next.stored);
+        self.drawn.absorb(&next.drawn)?;
+        self.stored.absorb(&next.stored)?;
+        if sz {
+            self.any.absorb(&next.any)?;
+            self.written.absorb(&next.written)?;
+        }
+        Some(true)
+    }
+
+    /// Whether workers may store the joined ranges' pixels at once.
+    pub fn storable(&self) -> bool {
+        self.storable
+    }
+}
+
+/// `execute_in_place` over `workers` threads, a range of the plan each, whose
+/// stores are proved disjoint and in range; marks are made here, range by range.
+pub fn execute_parts<P: RamPort>(
+    port: &mut P,
+    ram: DirectRam,
+    parts: &mut [Vec<Pixel>],
+    bytes: u32,
+    packer: (&Output, &[u64; WORDS]),
+    (operation, sz, workers): (u32, bool, usize),
+) -> Result<(), &'static CStr> {
+    let n = u64::from(bytes);
+    let jobs: Vec<&mut Vec<Pixel>> = parts.iter_mut().collect();
     let (done, _) = fork_join::run(
         workers,
         jobs,
         || (),
-        |(), part| execute_in_place_part(ram, part, bytes, packer, (operation, sz)),
-    )
-    .ok()?;
+        |(), part| {
+            // Runs first: a part that cannot list them stores nothing.
+            let Some((colors, words)) = mark_runs(part, n, sz) else {
+                return (Vec::new(), Vec::new(), Err(OUT_OF_MEMORY));
+            };
+            let done = execute_in_place_part(ram, part, bytes, packer, (operation, sz));
 
-    if let Some(failed) = done.into_iter().find_map(Result::err) {
-        return Some(Err(failed));
-    }
-    let (mut colors, mut words) = (Marks::default(), Marks::default());
+            (colors, words, done)
+        },
+    )?;
+    let (mut colors, mut words) = (Run::default(), Run::default());
+    let mut failed = None;
 
-    for pixel in pixels.iter() {
-        if pixel.mask != 0 {
-            colors.add(port, pixel.destination_id, n);
+    for (cs, ws, result) in done {
+        for (run, list) in [(&mut colors, cs), (&mut words, ws)] {
+            for (at, len) in list {
+                if let Some((at, len)) = run.push(at, len) {
+                    port.mark(at, len);
+                }
+            }
         }
-        if sz && pixel.sz_mask != 0 {
-            words.add(port, pixel.sz_identity, 4);
+        failed = failed.or_else(|| result.err());
+    }
+    for run in [&mut colors, &mut words] {
+        if let Some((at, len)) = run.take() {
+            port.mark(at, len);
         }
     }
-    colors.flush(port);
-    words.flush(port);
     fork_join::ran_wide(1);
-    Some(Ok(()))
+    failed.map_or(Ok(()), Err)
+}
+
+/// Byte ranges as (first, length).
+type Runs = Vec<(u64, u64)>;
+
+/// The byte runs the colour and SZ stores of `pixels` make, in order; `None`
+/// if out of memory.
+fn mark_runs(pixels: &[Pixel], n: u64, sz: bool) -> Option<(Runs, Runs)> {
+    let (mut colors, mut words) = (Vec::new(), Vec::new());
+    let (mut c, mut w) = (Run::default(), Run::default());
+
+    for p in pixels {
+        if p.mask != 0 {
+            if let Some(done) = c.push(p.destination_id, n) {
+                try_push(&mut colors, done)?;
+            }
+        }
+        if sz && p.sz_mask != 0 {
+            if let Some(done) = w.push(p.sz_identity, 4) {
+                try_push(&mut words, done)?;
+            }
+        }
+    }
+    for (run, list) in [(&mut c, &mut colors), (&mut w, &mut words)] {
+        if let Some(done) = run.take() {
+            try_push(list, done)?;
+        }
+    }
+    Some((colors, words))
 }
 
 /// Read, blend and store `pixels`, which no other worker's pixels touch.
@@ -958,29 +1135,9 @@ pub fn execute_planned<P: RamPort>(
     pixels: &mut [Pixel],
     bytes: u32,
     packer: (&Output, &[u64; WORDS]),
-    flags: (u32, bool),
-) -> Result<(), &'static CStr> {
-    execute_planned_wide(port, pixels, bytes, packer, flags, Wide::ONE)
-}
-
-/// `execute_planned`, over `wide.workers` threads when the plan is large
-/// enough and RAM is in place.
-pub fn execute_planned_wide<P: RamPort>(
-    port: &mut P,
-    pixels: &mut [Pixel],
-    bytes: u32,
-    packer: (&Output, &[u64; WORDS]),
     (operation, sz): (u32, bool),
-    wide: Wide,
 ) -> Result<(), &'static CStr> {
     if let Some(ram) = port.ram() {
-        if wide.applies(pixels.len()) {
-            let args = (packer, (operation, sz));
-
-            if let Some(done) = execute_wide(port, ram, pixels, bytes, args, wide.workers) {
-                return done;
-            }
-        }
         return execute_in_place(port, ram, pixels, bytes, packer, (operation, sz));
     }
     let n = bytes as usize;
@@ -1146,7 +1303,7 @@ mod tests {
     use super::*;
     use crate::color::{DRAWMODE, RGBA8888};
     use crate::mte::{Note, NoteSink, FAIL_ALLOCATION};
-    use crate::testing::Board;
+    use crate::testing::{merged_marks, Board};
     use std::ffi::c_void;
 
     /// A board that also keeps the order of its host calls.
@@ -1327,31 +1484,201 @@ mod tests {
         assert!(clear > 200 && aliased > 200, "{clear} {aliased}");
     }
 
+    /// `pixels` cut at `cuts` into ranges, each proved alone and joined in order: whether that
+    /// proves the plan, and whether it may be stored at once.
+    fn proved_in_ranges(pixels: &[Pixel], bytes: u32, sz: bool, cuts: &[usize]) -> Option<bool> {
+        let mut joined = Proof::none()?;
+        let mut from = 0;
+
+        for &to in cuts.iter().chain([&pixels.len()]) {
+            let range = Proof::new(&pixels[from..to], bytes, sz, 1 << 40)?;
+
+            if joined.join(&range, sz) != Some(true) {
+                return None;
+            }
+            from = to;
+        }
+        Some(joined.storable())
+    }
+
     #[test]
-    fn a_wide_execute_of_pixels_sharing_a_word_stores_as_one_thread_does() {
+    fn ranges_proved_apart_prove_what_the_whole_plan_proves() {
+        let mut rng = 5u64;
+        let (mut proved, mut refused, mut shared) = (0, 0, 0);
+
+        for round in 0..3000 {
+            let mut next = || {
+                rng = rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+                let z = (rng ^ (rng >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                z ^ (z >> 31)
+            };
+            let bytes = [1u32, 2, 4][(next() % 3) as usize];
+            let spread = [200u64, 1000, 9000][(next() % 3) as usize];
+            let full = (1u32 << (8 * bytes)).wrapping_sub(1);
+            let sz = next() % 2 == 0;
+            let mut pixels = Vec::new();
+
+            for _ in 0..1 + next() % 5 {
+                // Rows often start on a few shared words, in even or odd lanes.
+                let aligned = next() % 2 == 0;
+                let at = if aligned {
+                    (next() % 3) * 16 * u64::from(bytes)
+                } else {
+                    next() % spread
+                };
+                let zat = next() % spread;
+                let lanes = match next() % 3 {
+                    0 if bytes > 1 => full & 0xff00_ff00,
+                    1 if bytes > 1 => full & 0x00ff_00ff,
+                    _ => full,
+                };
+                let written = next() % 2 == 0;
+
+                for k in 0..next() % 70 {
+                    let mask = if next() % 8 == 0 { 0 } else { lanes };
+
+                    pixels.push(Pixel {
+                        destination_id: at + k * u64::from(bytes),
+                        mask,
+                        sz_identity: zat + k * 4,
+                        sz_mask: if written && next() % 9 != 0 {
+                            u32::MAX
+                        } else {
+                            0
+                        },
+                        ..Pixel::default()
+                    });
+                }
+            }
+            let mut cuts: Vec<usize> = (0..next() % 4)
+                .map(|_| (next() as usize) % (pixels.len() + 1))
+                .collect();
+
+            cuts.sort_unstable();
+            let whole = validate_sorted(&pixels, bytes, false).is_some()
+                && (!sz || sz_unaliased_sorted(&pixels, bytes));
+            let ranges = proved_in_ranges(&pixels, bytes, sz, &cuts);
+
+            assert_eq!(ranges.is_some(), whole, "round {round} cuts {cuts:?}");
+            if let Some(storable) = ranges {
+                // Stored as whole pixels: no two share a byte of their span.
+                let mut spans: Vec<u64> = pixels
+                    .iter()
+                    .filter(|p| p.mask != 0)
+                    .map(|p| p.destination_id)
+                    .collect();
+
+                spans.sort_unstable();
+                let apart = spans.windows(2).all(|w| w[0] + u64::from(bytes) <= w[1]);
+
+                assert_eq!(storable, apart, "round {round}");
+                proved += 1;
+                shared += usize::from(!storable);
+            } else {
+                refused += 1;
+            }
+        }
+        assert!(
+            proved > 200 && refused > 200 && shared > 5,
+            "{proved} {refused} {shared}"
+        );
+    }
+
+    #[test]
+    fn pixels_of_two_ranges_sharing_a_word_are_not_storable_at_once() {
+        let a: Vec<Pixel> = (0..8).map(|i| at(4 * i, 0xff00_0000)).collect();
+        let b: Vec<Pixel> = (0..8).map(|i| at(4 * i, 0x00ff_0000)).collect();
+        let mut joined = Proof::none().unwrap();
+
+        for range in [&a, &b] {
+            let proof = Proof::new(range, 4, false, 1 << 20).unwrap();
+
+            assert_eq!(joined.join(&proof, false), Some(true));
+        }
+        assert!(!joined.storable());
+    }
+
+    #[test]
+    fn stores_outside_ram_are_not_storable_at_once() {
+        let pixels: Vec<Pixel> = (0..8).map(|i| at(4 * i, u32::MAX)).collect();
+
+        assert!(Proof::new(&pixels, 4, false, 32).unwrap().storable());
+        assert!(!Proof::new(&pixels, 4, false, 31).unwrap().storable());
+    }
+
+    #[test]
+    fn parts_store_what_one_list_stores_and_mark_the_same_bytes() {
         let (o, p) = through();
-        // Pairs on one word, each drawing a different lane: the second store
-        // overwrites the first's lane with the old bytes, as in plan order.
-        let pixels: Vec<Pixel> = [0xff00_0000u32, 0x00ff_0000]
-            .into_iter()
-            .flat_map(|mask| {
-                (0..64u64).map(move |i| Pixel {
-                    color: 0x1122_3344 + i as u32 * 0x0101_0101,
-                    ..at(4 * i, mask)
-                })
+        let pixels: Vec<Pixel> = (0..300u64)
+            .map(|i| Pixel {
+                color: 0x1122_3344 + i as u32 * 0x0101_0101,
+                ..at(4 * i + if i % 7 == 0 { 4096 } else { 0 }, u32::MAX)
             })
             .collect();
-        let run = |wide: Wide| {
+        let one = |parts: usize| {
             let mut board = Board::new();
-            let mut plan = pixels.clone();
+            let ram = board_ram(&mut board);
+            let mut lists: Vec<Vec<Pixel>> = pixels
+                .chunks(pixels.len().div_ceil(parts))
+                .map(<[Pixel]>::to_vec)
+                .collect();
 
-            board.direct = true;
-            let done = execute_planned_wide(&mut board, &mut plan, 4, (&o, &p), (3, false), wide);
-
-            (done, board.ram, board.marks)
+            execute_parts(&mut board, ram, &mut lists, 4, (&o, &p), (3, false, 3)).unwrap();
+            (board.ram, merged_marks(&board.marks))
         };
 
-        assert_eq!(run(Wide { workers: 8, min: 0 }), run(Wide::ONE));
+        assert!(one(1) == one(5));
+    }
+
+    /// With depth the parts make the marks the one-thread loop makes, in
+    /// another order: equal as a set, not only once merged.
+    #[test]
+    fn parts_with_depth_make_the_marks_of_one_list_as_a_set() {
+        let (o, p) = through();
+        let pixels: Vec<Pixel> = (0..300u64)
+            .map(|i| {
+                let z = 0x8_0000 + 4 * i + if i % 5 == 0 { 0x2000 } else { 0 };
+
+                Pixel {
+                    sz_address: z,
+                    sz_identity: z,
+                    sz_value: i as u32,
+                    sz_mask: u32::MAX,
+                    color: i as u32,
+                    ..at(4 * i + if i % 7 == 0 { 4096 } else { 0 }, u32::MAX)
+                }
+            })
+            .collect();
+        let sorted = |mut marks: Vec<(u64, u64)>| {
+            marks.sort_unstable();
+            marks
+        };
+        let mut single = Board::new();
+        let mut list = pixels.clone();
+
+        single.direct = true;
+        execute_planned(&mut single, &mut list, 4, (&o, &p), (3, true)).unwrap();
+        let (want, ram) = (sorted(single.marks), single.ram);
+
+        for parts in [2, 5, 7] {
+            let mut board = Board::new();
+            let direct = board_ram(&mut board);
+            let mut lists: Vec<Vec<Pixel>> = pixels
+                .chunks(pixels.len().div_ceil(parts))
+                .map(<[Pixel]>::to_vec)
+                .collect();
+
+            execute_parts(&mut board, direct, &mut lists, 4, (&o, &p), (3, true, 3)).unwrap();
+            assert!(board.ram == ram, "{parts} parts");
+            assert_eq!(sorted(board.marks), want, "{parts} parts");
+        }
+    }
+
+    /// RAM in place for `board`.
+    fn board_ram(board: &mut Board) -> DirectRam {
+        board.direct = true;
+        board.ram().unwrap()
     }
 
     #[test]

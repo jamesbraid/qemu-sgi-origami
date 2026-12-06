@@ -100,3 +100,18 @@ impl NoteSink for Board {
         self.notes.push((note, args));
     }
 }
+
+/// Marked byte ranges as sorted runs, whatever calls made them.
+pub fn merged_marks(marks: &[(u64, u64)]) -> Vec<(u64, u64)> {
+    let mut sorted = marks.to_vec();
+    let mut out: Vec<(u64, u64)> = Vec::new();
+
+    sorted.sort_unstable();
+    for (at, len) in sorted {
+        match out.last_mut() {
+            Some(last) if at <= last.0 + last.1 => last.1 = (at + len - last.0).max(last.1),
+            _ => out.push((at, len)),
+        }
+    }
+    out
+}

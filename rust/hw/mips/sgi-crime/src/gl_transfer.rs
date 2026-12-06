@@ -418,6 +418,13 @@ pub(crate) struct Frozen<'a> {
     ram: DirectRam,
 }
 
+impl Frozen<'_> {
+    /// The bytes of RAM the view reads and stores in place.
+    pub(crate) fn ram_size(&self) -> u64 {
+        self.ram.size()
+    }
+}
+
 impl Mapper for Frozen<'_> {
     fn tile(&mut self, tlb: &[u64; 192], bank: u32, (byte_x, y): (u64, u32), _bytes: u32) -> Tile {
         let index = u64::from(y / 128) * 16 + byte_x / 512;
