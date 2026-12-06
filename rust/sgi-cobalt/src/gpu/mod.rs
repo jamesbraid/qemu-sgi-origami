@@ -50,6 +50,61 @@ pub const POOL_PAGES: usize = 16384;
 /// The buffers are up to 4096 pixels square.
 const TARGET: u32 = 4096;
 
+/// Why a primitive the kernels could not take went to the CPU reference, counted in `Stats::why`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    TexState,
+    TexReads,
+    TexNoOutput,
+    XferMode,
+    BlendCode,
+    Colour8,
+    ColourFlat,
+    ColourDesc,
+    DepthFormat,
+    Stencil16,
+    DepthFlat,
+    DepthDesc,
+    AreaLimit,
+    XferState,
+    XferDest,
+    XferSource,
+    XferMatrix,
+    XferEdge,
+    XferSize,
+    PfnLimit,
+    ReadsWrites,
+    PoolCapacity,
+    BatchFull,
+}
+
+/// The names of `Why`, in order.
+pub const WHY: [&str; 23] = [
+    "texture state the kernel cannot sample",
+    "texture pages the table does not back",
+    "textured draw with no colour or depth buffer",
+    "pixel transfer mode bit on a 3D primitive",
+    "blend code outside the tables",
+    "8 bpp colour buffer",
+    "flat colour buffer",
+    "colour descriptor not usable",
+    "depth format not 16 or 24 bits",
+    "stencil test on a 16-bit depth buffer",
+    "flat depth buffer",
+    "depth descriptor not usable",
+    "triangle area at or over 2^34",
+    "transfer with depth, stencil or fog on",
+    "transfer destination not usable",
+    "transfer source not usable",
+    "transfer with a colour matrix",
+    "transfer reaching past the 4096 grid",
+    "transfer line, side or area too large",
+    "page frame past the pool's limit",
+    "primitive reads pixels it writes",
+    "batch needs more pages than the pool holds",
+    "batch refused the primitive twice",
+];
+
 /// What the back end has done, for tests and for the shell's statistics.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Stats {
@@ -60,6 +115,10 @@ pub struct Stats {
     pub transfers: u64,
     /// Triangles the CPU reference drew because the kernels do not.
     pub cpu: u64,
+    /// The reasons of `cpu`, by `Why`.
+    pub why: [u64; WHY.len()],
+    /// Everything the CPU reference drew in GPU mode, by `Kind::class`.
+    pub by_class: [u64; crate::tiles::CLASSES.len()],
     pub batches: u64,
     pub loaded: u64,
     /// Stale pool pages found unchanged, so not uploaded again.
@@ -357,7 +416,7 @@ impl Gpu3d {
         let (t, flushing) = (Instant::now(), self.pool.phases.flush_ns);
         let r = match p {
             Prepared::Nothing => true,
-            Prepared::Cpu => self.cpu(),
+            Prepared::Cpu(why) => self.cpu(why),
             Prepared::Draw(d) => self.record(st, mem, *d),
         };
         let spent = t.elapsed().as_nanos() as u64;
@@ -381,7 +440,7 @@ impl Gpu3d {
         let reads = match (&d.tex, d.reads) {
             (Some(cfg), _) => match self.texture_reads(st, cfg) {
                 Some(r) => Some(r),
-                None => return self.cpu(),
+                None => return self.cpu(Why::TexReads),
             },
             (None, Some(r)) => Some(Arc::new(r)),
             (None, None) => None,
@@ -401,7 +460,7 @@ impl Gpu3d {
         }
         let rpages: &[(usize, u64, u64)] = reads.as_ref().map_or(&[], |r| &r.pages);
         if pages.iter().chain(rpages).any(|p| p.2 >= PFN_LIMIT) {
-            return self.cpu();
+            return self.cpu(Why::PfnLimit);
         }
         self.now_written.clear();
         self.now_read.clear();
@@ -413,7 +472,7 @@ impl Gpu3d {
         }
         // Pixels a primitive reads while it stores them are the CPU's, in order.
         if self.now_written.meets(&self.now_read) {
-            return self.cpu();
+            return self.cpu(Why::ReadsWrites);
         }
         let hazard = self.written.meets(&self.now_read) || self.read.meets(&self.now_written);
         if hazard {
@@ -436,7 +495,7 @@ impl Gpu3d {
             self.flush_for(mem, Close::Full);
         }
         if fresh(self) > self.pool.capacity() {
-            return self.cpu();
+            return self.cpu(Why::PoolCapacity);
         }
         let [x0, y0, x1, y1] = d.bbox;
         let mut recorded = None;
@@ -465,7 +524,7 @@ impl Gpu3d {
             self.flush_for(mem, Close::Full);
         }
         let Some(slot) = recorded else {
-            return self.cpu();
+            return self.cpu(Why::BatchFull);
         };
         if slot.is_none() {
             return true;
@@ -622,8 +681,9 @@ impl Gpu3d {
         Some(at_desc - (first as u32 - t.id))
     }
 
-    fn cpu(&mut self) -> bool {
+    fn cpu(&mut self, why: Why) -> bool {
         self.stats.cpu += 1;
+        self.stats.why[why as usize] += 1;
         false
     }
 

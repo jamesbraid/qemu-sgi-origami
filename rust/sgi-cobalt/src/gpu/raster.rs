@@ -6,6 +6,7 @@ use bytemuck::{Pod, Zeroable};
 
 use super::tex::{self, TexCfg};
 use super::xfer::XferCfg;
+use super::Why;
 use crate::draw::{corner, origin, surface};
 use crate::draw3d::{polygon_offset, Win, WIN};
 use crate::engine::State;
@@ -248,7 +249,7 @@ pub(super) enum Prepared {
     /// Nothing to draw: culled, degenerate, off the buffer or no output.
     Nothing,
     /// The CPU reference draws it.
-    Cpu,
+    Cpu(Why),
     Draw(Box<Draw>),
 }
 
@@ -268,30 +269,31 @@ fn ceil64(v: i64) -> i64 {
 
 /// The buffers the state draws into, or None where the CPU reference notes
 /// or logs something, or reaches memory the kernel does not.
-fn buffers(st: &State) -> Option<(Option<BufCfg>, Option<BufCfg>)> {
+fn buffers(st: &State) -> Result<(Option<BufCfg>, Option<BufCfg>), Why> {
     if st.mode & CPU_ONLY != 0 {
-        return None;
+        return Err(Why::XferMode);
     }
     // The CPU logs a blend code it has no table for.
     if st.mode & mode::BLEND != 0 && st.mode & mode::LOGIC_OP == 0 {
         let w = st.blend[0];
         if w >> 28 > 11 || w >> 24 & 15 > 12 || w >> 20 & 15 > 4 {
-            return None;
+            return Err(Why::BlendCode);
         }
     }
     let f = st.colour_fmt;
     let colour = if st.mode & mode::COLOUR_DISCARD != 0 {
         None
     } else {
-        let bpp = match Depth::from_field(color_format::buf_depth::get(f))? {
-            Depth::B16 => 2,
-            Depth::B32 => 4,
-            Depth::B8 => return None,
+        let bpp = match Depth::from_field(color_format::buf_depth::get(f)) {
+            Some(Depth::B16) => 2,
+            Some(Depth::B32) => 4,
+            Some(Depth::B8) => return Err(Why::Colour8),
+            None => return Err(Why::ColourDesc),
         };
         let id = color_format::desc_id::get(f) as usize;
-        let s = surface(st, id, color_format::linear::get(f) != 0)?;
+        let s = surface(st, id, color_format::linear::get(f) != 0).ok_or(Why::ColourDesc)?;
         if s.is_flat() {
-            return None;
+            return Err(Why::ColourFlat);
         }
         Some(BufCfg::new(id, st.desc[id] as u32, bpp, 0))
     };
@@ -300,21 +302,21 @@ fn buffers(st: &State) -> Option<(Option<BufCfg>, Option<BufCfg>)> {
         let (fmt, bpp) = match w >> 29 {
             1 => (1, 2),
             6 => (2, 4),
-            _ => return None,
+            _ => return Err(Why::DepthFormat),
         };
         // Only the 24-bit word has a stencil byte; the CPU logs the test on a 16-bit one.
         if fmt == 1 && st.mode & mode::STENCIL_TEST != 0 {
-            return None;
+            return Err(Why::Stencil16);
         }
         let id = sz_format::desc_id::get(w) as usize;
-        if surface(st, id, false)?.is_flat() {
-            return None;
+        if surface(st, id, false).ok_or(Why::DepthDesc)?.is_flat() {
+            return Err(Why::DepthFlat);
         }
         Some(BufCfg::new(id, st.desc[id] as u32, bpp, fmt))
     } else {
         None
     };
-    Some((colour, depth))
+    Ok((colour, depth))
 }
 
 /// Replays `draw3d::triangle` up to its raster loop, then reports what the
@@ -325,7 +327,7 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
     let tex = if st.mode & mode::TEXTURE != 0 {
         match tex::config(st) {
             Some(c) => Some(c),
-            None => return Prepared::Cpu,
+            None => return Prepared::Cpu(Why::TexState),
         }
     } else {
         None
@@ -365,16 +367,17 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
     let (flat, flat_sec) = (v2.rgba, v2.sec);
     let (a, b, c) = if area > 0 { (v0, v1, v2) } else { (v0, v2, v1) };
     let area = area.abs();
-    let Some((colour, depth)) = buffers(st) else {
-        return Prepared::Cpu;
+    let (colour, depth) = match buffers(st) {
+        Ok(b) => b,
+        Err(why) => return Prepared::Cpu(why),
     };
     if area >= AREA_LIMIT {
-        return Prepared::Cpu;
+        return Prepared::Cpu(Why::AreaLimit);
     }
     if colour.is_none() && depth.is_none() {
         // The CPU still samples, and logs a texel nothing backs.
         return if textured {
-            Prepared::Cpu
+            Prepared::Cpu(Why::TexNoOutput)
         } else {
             Prepared::Nothing
         };

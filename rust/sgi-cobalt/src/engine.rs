@@ -1029,6 +1029,10 @@ impl Engine {
     /// Draw `kind` on the CPU: queued on the pool when its pixels are the tiles' to order, else
     /// by the walk itself once the pool has retired every job before it (a barrier).
     fn cpu_draw<M: Memory>(&mut self, mem: &mut M, notes: &mut draw3d::Notes, kind: Kind) {
+        #[cfg(feature = "gpu")]
+        if let Some(g) = self.gpu.as_mut() {
+            g.stats.by_class[kind.class(&self.st)] += 1;
+        }
         let (count, ns) = match &kind {
             Kind::Tri(_) => (Some(prof::C::Tris), Some(prof::C::TriPushNs)),
             Kind::Clear { .. } => (Some(prof::C::Clears), Some(prof::C::ClearNs)),

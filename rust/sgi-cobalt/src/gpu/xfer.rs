@@ -8,6 +8,7 @@ use bytemuck::{Pod, Zeroable};
 use super::raster::{
     BufCfg, Draw, Prepared, Reads, Rec, Slot, TexV, ALPHA, AREA_LIMIT, BLEND, LOGIC, MASK, XFER,
 };
+use super::Why;
 use crate::draw::{corner, origin, surface, xy};
 use crate::draw3d::snap;
 use crate::engine::State;
@@ -62,7 +63,7 @@ struct Setup {
 }
 
 enum Skip {
-    Cpu,
+    Cpu(Why),
     Nothing,
 }
 
@@ -71,7 +72,7 @@ enum Skip {
 fn setup(st: &State) -> Result<Setup, Skip> {
     let on = |bit: u32| st.mode & bit != 0;
     if on(mode::DEPTH_TEST | mode::STENCIL_TEST | mode::FOG) {
-        return Err(Skip::Cpu);
+        return Err(Skip::Cpu(Why::XferState));
     }
     let logic = on(mode::LOGIC_OP);
     if on(mode::BLEND) && !logic {
@@ -81,28 +82,30 @@ fn setup(st: &State) -> Result<Setup, Skip> {
             st.blend[0] >> 20 & 15,
         );
         if dst > 11 || src > 12 || eq > 4 {
-            return Err(Skip::Cpu);
+            return Err(Skip::Cpu(Why::BlendCode));
         }
     }
     if on(mode::COLOUR_DISCARD) {
         return Err(Skip::Nothing);
     }
     let f = st.colour_fmt;
-    let ddepth = Depth::from_field(color_format::buf_depth::get(f)).ok_or(Skip::Cpu)?;
+    let ddepth =
+        Depth::from_field(color_format::buf_depth::get(f)).ok_or(Skip::Cpu(Why::XferDest))?;
     let dst_id = color_format::desc_id::get(f) as usize;
-    let dsurf = surface(st, dst_id, color_format::linear::get(f) != 0).ok_or(Skip::Cpu)?;
+    let dsurf =
+        surface(st, dst_id, color_format::linear::get(f) != 0).ok_or(Skip::Cpu(Why::XferDest))?;
     let flat = dsurf.is_flat();
     let dst = BufCfg {
         bpp: ddepth.bytes() as u32,
         flat: u32::from(flat),
-        ..BufCfg::of_desc(dst_id, st.desc[dst_id] as u32).ok_or(Skip::Cpu)?
+        ..BufCfg::of_desc(dst_id, st.desc[dst_id] as u32).ok_or(Skip::Cpu(Why::XferDest))?
     };
     let sf = st.tex_param[0];
     let sty = texgen_format::tex_type::get(sf);
     let dty = color_format::color_type::get(f);
     let matrix = on(mode::COLOUR_MATRIX);
     if matrix && (st.cmat[20], st.cmat[21]) != (0, u32::MAX) {
-        return Err(Skip::Cpu);
+        return Err(Skip::Cpu(Why::XferMatrix));
     }
     let sdepth = Depth::from_field(texgen_format::buf_depth::get(sf));
     let raw = !matrix
@@ -110,12 +113,15 @@ fn setup(st: &State) -> Result<Setup, Skip> {
         && (DEPTH.contains(&sty)
             || (LAYOUT.contains(&sty) && (sty == dty || !COLOUR.contains(&dty))));
     let converts = texel_to_rgba(sty, 0).is_some() && COLOUR.contains(&dty);
-    let sdepth = sdepth.filter(|_| raw || converts).ok_or(Skip::Cpu)?;
+    let sdepth = sdepth
+        .filter(|_| raw || converts)
+        .ok_or(Skip::Cpu(Why::XferSource))?;
     let src_id = texgen_format::desc_id::get(sf) as usize;
-    let ssurf = surface(st, src_id, texgen_format::linear::get(sf) != 0).ok_or(Skip::Cpu)?;
+    let ssurf = surface(st, src_id, texgen_format::linear::get(sf) != 0)
+        .ok_or(Skip::Cpu(Why::XferSource))?;
     let src = BufCfg {
         flat: u32::from(ssurf.is_flat()),
-        ..BufCfg::of_desc(src_id, st.desc[src_id] as u32).ok_or(Skip::Cpu)?
+        ..BufCfg::of_desc(src_id, st.desc[src_id] as u32).ok_or(Skip::Cpu(Why::XferSource))?
     };
 
     let flags = XFER
@@ -239,7 +245,7 @@ fn grid(su: &Setup, reach: [i64; 4]) -> Result<[i32; 4], Skip> {
         return Err(Skip::Nothing);
     }
     if x1 > EDGE || y1 > EDGE {
-        return Err(Skip::Cpu);
+        return Err(Skip::Cpu(Why::XferEdge));
     }
     if !su.flat {
         return Ok([x0, y0, x1, y1].map(|v| v as i32));
@@ -247,7 +253,7 @@ fn grid(su: &Setup, reach: [i64; 4]) -> Result<[i32; 4], Skip> {
     let band = 2048 / i64::from(su.dst.bpp);
     let (b0, b1) = (x0 / band, x1 / band);
     if y1 + b1 > EDGE {
-        return Err(Skip::Cpu);
+        return Err(Skip::Cpu(Why::XferEdge));
     }
     let (c0, c1) = if b0 == b1 {
         (x0 % band, x1 % band)
@@ -260,7 +266,7 @@ fn grid(su: &Setup, reach: [i64; 4]) -> Result<[i32; 4], Skip> {
 fn finish(st: &State, su: Setup, rec: Rec, reach: [i64; 4], q: [(i64, i64); 2]) -> Prepared {
     let bbox = match grid(&su, reach) {
         Ok(b) => b,
-        Err(Skip::Cpu) => return Prepared::Cpu,
+        Err(Skip::Cpu(why)) => return Prepared::Cpu(why),
         Err(Skip::Nothing) => return Prepared::Nothing,
     };
     let reads = reads(st, &su, q);
@@ -301,13 +307,13 @@ fn note_wide_source(su: &Setup, a: &Vertex, b: &Vertex, n: i32) {
 pub(super) fn line(st: &State, a: &Vertex, b: &Vertex) -> Prepared {
     let su = match setup(st) {
         Ok(s) => s,
-        Err(Skip::Cpu) => return Prepared::Cpu,
+        Err(Skip::Cpu(why)) => return Prepared::Cpu(why),
         Err(Skip::Nothing) => return Prepared::Nothing,
     };
     let ((x0, y0), (x1, y1)) = (xy(st, a), xy(st, b));
     let n = x1.abs_diff(x0).max(y1.abs_diff(y0));
     if n > MAX_LINE {
-        return Prepared::Cpu;
+        return Prepared::Cpu(Why::XferSize);
     }
     if n == 0 {
         return Prepared::Nothing;
@@ -353,7 +359,7 @@ fn ceil64(v: i64) -> i64 {
 pub(super) fn triangle(st: &State, t: &[Vertex; 3]) -> Prepared {
     let su = match setup(st) {
         Ok(s) => s,
-        Err(Skip::Cpu) => return Prepared::Cpu,
+        Err(Skip::Cpu(why)) => return Prepared::Cpu(why),
         Err(Skip::Nothing) => return Prepared::Nothing,
     };
     let (ox, oy) = origin(st);
@@ -374,10 +380,10 @@ pub(super) fn triangle(st: &State, t: &[Vertex; 3]) -> Prepared {
     }
     let span = |a: i64, b: i64, c: i64| a.max(b).max(c) - a.min(b).min(c);
     if span(p0.0, p1.0, p2.0) > MAX_SIDE || span(p0.1, p1.1, p2.1) > MAX_SIDE {
-        return Prepared::Cpu;
+        return Prepared::Cpu(Why::XferSize);
     }
     if area.abs() >= AREA_LIMIT {
-        return Prepared::Cpu;
+        return Prepared::Cpu(Why::XferSize);
     }
     let (a, b, c) = if area > 0 { (0, 1, 2) } else { (0, 2, 1) };
     let pts = [p0, p1, p2];
