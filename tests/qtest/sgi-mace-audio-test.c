@@ -2445,6 +2445,499 @@ static void mace_connection(void)
     qtest_quit(qts);
 }
 
+typedef struct Pick {
+    unsigned reg;
+    uint16_t value[8];
+} Pick;
+
+/* Codec values that reach idle, busy and rejected configurations. */
+static const Pick picks[] = {
+    { 28, { 0x4400, 0x0400, 0x4c00, 0x5c00, 0x7c00, 0xc400, 0x0c00, 0x4400 } },
+    { 27, { 0, 0x93, 0x100, 0x183, 0x1393, 0x300, 0x80, 0x1000 } },
+    { 26, { 0, 0x55, 0x155, 0x555, 0x115, 0x80, 0x40, 0x20 } },
+    { 25, { 0, 0xa0, 0x4000, 0x8000, 0x1, 0, 0xa0, 0 } },
+    { 15, { 0, 0x105, 0x205, 0x305, 0x1, 0x5, 0x100, 0 } },
+    { 16, { 0, 0x800, 0x8000, 0xff, 0x1ff, 0, 0x400, 0x2ff } },
+    { 17, { 48000, 44100, 24000, 8000, 0, 32000, 11025, 48000 } },
+    { 19, { 0, 0x800, 0x8000, 0xff, 0, 0x400, 0xff, 0 } },
+    { 20, { 44100, 48000, 22050, 8000, 0, 16000, 11025, 48000 } },
+    { 8, { 0x8803, 0x8868, 0, 0x8000, 0x0808, 0x8888, 0x80, 0x8863 } },
+    { 3, { 0x0808, 0, 0x8080, 0x1f1f, 0x0808, 0, 0x8888, 0x0a0a } },
+    { 9, { 0x0808, 0, 0x8080, 0x3f3f, 0x0808, 0x2020, 0x8888, 0x0a0a } },
+    { 10, { 0x0808, 0, 0x8080, 0x3f3f, 0x0808, 0x2020, 0x8888, 0x0a0a } },
+    { 13, { 0, 0x8080, 0x0808, 0x3f3f, 0x8888, 0, 0x2020, 0x0808 } },
+    { 2, { 0, 0x0101, 0x2020, 0x4141, 0x6060, 0xa0a0, 0xc0c0, 0xe0e0 } },
+    { 4, { 0x8888, 0, 0x0808, 0x1f1f, 0x8888, 0x0a0a, 0x8080, 0 } },
+    { 18, { 0, 0x1ff, 0x10, 0x100, 0x5, 0xff, 0x101, 0x80 } },
+    { 21, { 0, 0x1ff, 0x10, 0x100, 0x5, 0xff, 0x101, 0x80 } },
+    { 1, { 0, 0xf, 0x300, 0x30f, 0, 0, 0, 0 } },
+};
+
+static const uint64_t gaps[] = {
+    1, 17, 20833, 62500, 124999, 125000, 125001, 1000000, 7000000, 33000000,
+    100000000, 150000000, 474000000,
+};
+
+static const uint64_t channel_words[] = {
+    0, 1, 0x80, 0x100, 0x200, 0x280, 0x2a0, 0x2e0, 0x400,
+};
+
+static unsigned snapshot(AudioFixture *t, uint64_t *out)
+{
+    unsigned n = 0;
+
+    for (unsigned off = 0; off < 0x80; off += 8) {
+        out[n++] = qtest_readq(t->qts, AUDIO + off);
+    }
+    for (unsigned off = 0x100; off < 0x1a0; off += 8) {
+        out[n++] = observe(t, off);
+    }
+    for (unsigned off = 0x200; off < 0x300; off += 8) {
+        out[n++] = observe(t, off);
+    }
+    for (unsigned off = 0x300; off < 0x3a0; off += 8) {
+        out[n++] = observe(t, off);
+    }
+    for (unsigned off = 0x400; off < 0x418; off += 8) {
+        out[n++] = observe(t, off);
+    }
+    for (unsigned clock = 0; clock < 4; clock++) {
+        for (unsigned off = 0; off < 40; off += 8) {
+            out[n++] = observe(t, 0x500 + clock * 0x40 + off);
+        }
+    }
+    for (unsigned conv = 0; conv < 4; conv++) {
+        out[n++] = observe(t, 0x600 + conv * 0x20);
+        out[n++] = observe(t, 0x608 + conv * 0x20);
+    }
+    out[n++] = qtest_get_irq(t->qts, 0);
+    return n;
+}
+
+static void same_state(AudioFixture *lazy, AudioFixture *ticked, unsigned seed,
+                       unsigned step_no, const char *what)
+{
+    uint64_t a[256], b[256];
+    unsigned n = snapshot(lazy, a);
+
+    g_assert_cmpuint(n, ==, snapshot(ticked, b));
+    for (unsigned i = 0; i < n; i++) {
+        if (a[i] != b[i]) {
+            g_test_message("seed %u step %u after %s: item %u lazy %" PRIx64
+                           " ticked %" PRIx64, seed, step_no, what, i, a[i],
+                           b[i]);
+        }
+        g_assert_cmphex(a[i], ==, b[i]);
+    }
+}
+
+static void both_write(AudioFixture *x, AudioFixture *y, uint64_t addr,
+                       uint64_t value)
+{
+    qtest_writeq(x->qts, addr, value);
+    qtest_writeq(y->qts, addr, value);
+}
+
+/* Lands on the end of a skipped span, where a stale or missing update shows. */
+static uint64_t boundary_gap(AudioFixture *t, GRand *rnd)
+{
+    static const uint64_t past[] = { 0, 1, 20833, 499999 };
+    uint64_t now = observe(t, 0x180);
+    uint64_t begin = observe(t, 0x178);
+    uint64_t span = 500000 * g_rand_int_range(rnd, 2, 7) - 1 +
+                    past[g_rand_int_range(rnd, 0, ARRAY_SIZE(past))];
+
+    for (unsigned clock = 0; clock < 4; clock++) {
+        begin = MIN(begin, observe(t, 0x500 + clock * 0x40));
+    }
+    return begin < now + span && begin + span > now ? begin + span - now : 1;
+}
+
+static void lazy_ops(AudioFixture *lazy, AudioFixture *ticked, GRand *rnd,
+                     unsigned seed, unsigned steps)
+{
+    for (unsigned n = 1; n <= steps; n++) {
+        const char *what = "step";
+        unsigned op = g_rand_int_range(rnd, 0, 20);
+        unsigned ch = g_rand_int_range(rnd, 0, 3);
+        uint64_t base = AUDIO + 0x20 + ch * 0x20;
+
+        if (op < 5) {
+            uint64_t gap = gaps[g_rand_int_range(rnd, 0, ARRAY_SIZE(gaps))];
+
+            step(lazy, gap);
+            step(ticked, gap);
+        } else if (op == 5) {
+            uint64_t gap = g_rand_int_range(rnd, 1000, 120000000);
+
+            step(lazy, gap);
+            step(ticked, gap);
+        } else if (op == 6) {
+            uint64_t gap = boundary_gap(lazy, rnd);
+
+            what = "boundary step";
+            step(lazy, gap);
+            step(ticked, gap);
+        } else if (op < 11) {
+            const Pick *p = &picks[g_rand_int_range(rnd, 0,
+                                                    ARRAY_SIZE(picks))];
+            uint16_t value = g_rand_int_range(rnd, 0, 8) == 7 ?
+                             g_rand_int(rnd) : p->value[g_rand_int_range(rnd,
+                                                                         0, 8)];
+            uint64_t dir = g_rand_boolean(rnd) ? 0 : 0x10000;
+
+            what = "codec command";
+            both_write(lazy, ticked, AUDIO + 8,
+                       ((uint64_t)p->reg << 17) | (dir ? dir : value));
+        } else if (op == 11) {
+            uint64_t word = channel_words[g_rand_int_range(rnd, 0,
+                                          ARRAY_SIZE(channel_words))];
+
+            what = "channel";
+            both_write(lazy, ticked, base + 8 * g_rand_int_range(rnd, 0, 3),
+                       g_rand_boolean(rnd) ? word : word << 4);
+        } else if (op == 12) {
+            what = "playback ring";
+            both_write(lazy, ticked, base, 0);
+            both_write(lazy, ticked, base + 0x10, 0xfe0);
+            both_write(lazy, ticked, base, ch ? 0x280 : 0x200);
+        } else if (op == 13) {
+            what = "channel off";
+            both_write(lazy, ticked, base, 0);
+        } else if (op == 14) {
+            what = "mask";
+            both_write(lazy, ticked, AUDIO + 0x10,
+                       g_rand_boolean(rnd) ? 0 : 1);
+        } else if (op == 15) {
+            what = "input";
+            both_write(lazy, ticked, FIXTURE + 8 * g_rand_int_range(rnd, 0,
+                       16), (int32_t)g_rand_int_range(rnd, -3000, 3000));
+        } else if (op == 16) {
+            what = "pin";
+            both_write(lazy, ticked, FIXTURE + 0x138 +
+                       8 * g_rand_int_range(rnd, 0, 2), g_rand_int(rnd) & 1);
+        } else if (op == 17) {
+            what = "timestamp";
+            both_write(lazy, ticked, FIXTURE + 0x400 +
+                       8 * g_rand_int_range(rnd, 0, 3), g_rand_int(rnd));
+        } else if (op == 18) {
+            what = "codec reset pulse";
+            both_write(lazy, ticked, AUDIO, 1);
+            step(lazy, 200);
+            step(ticked, 200);
+            both_write(lazy, ticked, AUDIO, 0);
+        } else {
+            what = "ttl wired";
+            both_write(lazy, ticked, FIXTURE + 0x388, g_rand_boolean(rnd));
+        }
+        same_state(lazy, ticked, seed, n, what);
+        if (op >= 7 && g_rand_boolean(rnd)) {
+            /* Leave the new configuration idle long enough to skip over. */
+            uint64_t gap = g_rand_int_range(rnd, 1000, 60000000);
+
+            step(lazy, gap);
+            step(ticked, gap);
+            same_state(lazy, ticked, seed, n, "settling");
+        }
+    }
+}
+
+static gsize find_audio_section(const char *stream, gsize len)
+{
+    const char name[] = "sgi-mace-audio-test";
+
+    for (gsize i = 0; i + sizeof(name) <= len; i++) {
+        if (!memcmp(stream + i, name, sizeof(name) - 1)) {
+            return i;
+        }
+    }
+    g_assert_not_reached();
+}
+
+/* The saved stream is the migrated state: it must not tell them apart. */
+static void same_stream(AudioFixture *lazy, AudioFixture *ticked)
+{
+    g_autofree char *uri_a = g_strdup_printf("file:%s/stream", lazy->dir);
+    g_autofree char *uri_b = g_strdup_printf("file:%s/stream", ticked->dir);
+    g_autofree gchar *stream_a = NULL;
+    g_autofree gchar *stream_b = NULL;
+    gsize len_a, len_b;
+
+    sgi_migrate_stopped(lazy->qts, uri_a);
+    sgi_migrate_stopped(ticked->qts, uri_b);
+    g_assert_true(g_file_get_contents(uri_a + 5, &stream_a, &len_a, NULL));
+    g_assert_true(g_file_get_contents(uri_b + 5, &stream_b, &len_b, NULL));
+    /* Compare from the audio device's section: earlier ones differ by run. */
+    gsize at_a = find_audio_section(stream_a, len_a);
+    gsize at_b = find_audio_section(stream_b, len_b);
+
+    g_assert_cmpuint(len_a - at_a, ==, len_b - at_b);
+    g_assert_cmpmem(stream_a + at_a, len_a - at_a, stream_b + at_b,
+                    len_b - at_b);
+    unlink(uri_a + 5);
+    unlink(uri_b + 5);
+}
+
+static void lazy_run(unsigned seed, unsigned steps)
+{
+    AudioFixture lazy = fixture_start("");
+    AudioFixture ticked = fixture_start("-global sgi-mace-audio-test."
+                                         "x-codec-lazy=off");
+    GRand *rnd = g_rand_new_with_seed(seed);
+
+    for (unsigned i = 0; i < 2; i++) {
+        AudioFixture *t = i ? &ticked : &lazy;
+
+        codec_power(t);
+        codec_set(t, 26, 0x555);
+        codec_set(t, 8, 0x8803);
+        codec_set(t, 27, 0x1393);
+        codec_set(t, 3, 0x0808);
+        codec_set(t, 9, 0x0808);
+    }
+    same_state(&lazy, &ticked, seed, 0, "setup");
+    lazy_ops(&lazy, &ticked, rnd, seed, steps);
+    /* Idle again, so no timer catches up; saving must, the reference reads. */
+    both_write(&lazy, &ticked, AUDIO + 0x10, 0);
+    both_write(&lazy, &ticked, FIXTURE + 0x388, 0);
+    for (unsigned ch = 0; ch < 3; ch++) {
+        both_write(&lazy, &ticked, AUDIO + 0x20 + ch * 0x20, 0);
+    }
+    step(&lazy, 7300000);
+    step(&ticked, 7300000);
+    observe(&ticked, 0x150);
+    same_stream(&lazy, &ticked);
+    g_rand_free(rnd);
+    fixture_stop(&lazy);
+    fixture_stop(&ticked);
+}
+
+/* Settling states a probe lap must refuse: gain ramps, power and start-up. */
+static void lazy_transients(void)
+{
+    static const struct {
+        unsigned reg;
+        uint16_t value;
+        uint64_t gap;
+    } script[] = {
+        { 8, 0x8868, 2000000 }, { 9, 0x2020, 20000000 },
+        { 10, 0x1010, 3000000 }, { 27, 0, 3000000 }, { 27, 0x1393, 3000000 },
+        { 27, 0x1393, 20000000 }, { 28, 0xc400, 20000000 },
+        { 28, 0x4400, 30000000 }, { 28, 0x4400, 600000000 },
+        { 28, 0x4400, 300000000 }, { 27, 0x1393, 5000000 },
+        { 26, 0x115, 40000000 },
+        { 26, 0x555, 40000000 }, { 15, 0x105, 40000000 },
+    };
+    AudioFixture lazy = fixture_start("");
+    AudioFixture ticked = fixture_start("-global sgi-mace-audio-test."
+                                         "x-codec-lazy=off");
+
+    for (unsigned i = 0; i < 2; i++) {
+        AudioFixture *t = i ? &ticked : &lazy;
+
+        codec_power(t);
+        codec_set(t, 26, 0x555);
+        codec_set(t, 8, 0x8803);
+        codec_set(t, 27, 0x1393);
+        codec_set(t, 3, 0x0808);
+        codec_set(t, 9, 0x0808);
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(script); i++) {
+        both_write(&lazy, &ticked, AUDIO + 8,
+                   ((uint64_t)script[i].reg << 17) | script[i].value);
+        step(&lazy, script[i].gap);
+        step(&ticked, script[i].gap);
+        same_state(&lazy, &ticked, 0, i, "script");
+    }
+    /* Stamps run on every channel out of reset, then power drops mid-skip. */
+    for (unsigned ch = 0; ch < 3; ch++) {
+        both_write(&lazy, &ticked, AUDIO + 0x20 + ch * 0x20, 0);
+    }
+    step(&lazy, 600000000);
+    step(&ticked, 600000000);
+    for (int level = 1; level >= 0; level--) {
+        both_write(&lazy, &ticked, FIXTURE + 0x140, level);
+        step(&lazy, 20000000);
+        step(&ticked, 20000000);
+        same_state(&lazy, &ticked, 0, 50 + level, "power pin");
+    }
+    both_write(&lazy, &ticked, AUDIO, 1);
+    step(&lazy, 200);
+    step(&ticked, 200);
+    both_write(&lazy, &ticked, AUDIO, 0);
+    for (unsigned i = 0; i < 4; i++) {
+        step(&lazy, 1000000 + i * 40000000);
+        step(&ticked, 1000000 + i * 40000000);
+        same_state(&lazy, &ticked, 0, 100 + i, "reset");
+    }
+    same_stream(&lazy, &ticked);
+    fixture_stop(&lazy);
+    fixture_stop(&ticked);
+}
+
+/* Host input left in a stream, loaded where no backend renews it. */
+static void lazy_after_load(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
+    g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
+    g_autofree char *out = g_build_filename(dir, "out.wav", NULL);
+    g_autofree char *args = g_strdup_printf(
+        "-audiodev wav,id=host,path=%s,input-path=%s "
+        "-global sgi-mace-audio-test.audiodev=host", out, in);
+    AudioFixture from, lazy, ticked;
+    g_autofree char *uri = NULL;
+    GRand *rnd = g_rand_new_with_seed(77);
+
+    write_wav_input(in, 40000, true);
+    from = fixture_start(args);
+    lazy = fixture_start("-incoming defer");
+    ticked = fixture_start("-incoming defer -global sgi-mace-audio-test."
+                            "x-codec-lazy=off");
+    uri = g_strdup_printf("file:%s/stream", from.dir);
+    codec_power(&from);
+    codec_set(&from, 26, 0x555);
+    codec_set(&from, 27, 0x93);
+    step(&from, 5000000);
+    g_assert_cmpint(node(&from, 0x138), !=, 0);
+    sgi_migrate_stopped(from.qts, uri);
+    for (unsigned i = 0; i < 2; i++) {
+        AudioFixture *t = i ? &ticked : &lazy;
+
+        qtest_clock_set(t->qts, observe(&from, 0x180));
+        qtest_qmp_assert_success(t->qts, "{'execute':'migrate-incoming',"
+                                 "'arguments':{'uri':%s}}", uri);
+        sgi_wait_migration(t->qts, "completed");
+    }
+    same_state(&lazy, &ticked, 77, 0, "load");
+    lazy_ops(&lazy, &ticked, rnd, 77, 40);
+    g_rand_free(rnd);
+    fixture_stop(&lazy);
+    fixture_stop(&ticked);
+    unlink(uri + 5);
+    fixture_stop(&from);
+    g_assert_cmpint(unlink(in), ==, 0);
+    unlink(out);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
+static void lazy_setup(AudioFixture *lazy, AudioFixture *ticked)
+{
+    for (unsigned i = 0; i < 2; i++) {
+        AudioFixture *t = i ? ticked : lazy;
+
+        codec_power(t);
+        codec_set(t, 26, 0x555);
+        codec_set(t, 8, 0x8803);
+        codec_set(t, 27, 0x1393);
+        codec_set(t, 3, 0x0808);
+        codec_set(t, 9, 0x0808);
+    }
+}
+
+/* An idle codec skips laps, and per-event replay never does. */
+static void lazy_skips_idle_laps(void)
+{
+    AudioFixture lazy = fixture_start("");
+    AudioFixture ticked = fixture_start("-global sgi-mace-audio-test."
+                                         "x-codec-lazy=off");
+
+    lazy_setup(&lazy, &ticked);
+    step(&lazy, 300000000);
+    step(&ticked, 300000000);
+    same_state(&lazy, &ticked, 0, 0, "idle");
+    g_assert_cmpuint(observe(&lazy, 0x3a8), >, 0);
+    g_assert_cmpuint(observe(&ticked, 0x3a8), ==, 0);
+    fixture_stop(&lazy);
+    fixture_stop(&ticked);
+}
+
+/* A span ending before, at or after a power deadline matches replay. */
+static void lazy_crosses_deadlines(void)
+{
+    static const int64_t past[] = { -1, 0, 1, 700000 };
+
+    for (unsigned n = 0; n < ARRAY_SIZE(past); n++) {
+        AudioFixture lazy = fixture_start("");
+        AudioFixture ticked = fixture_start("-global sgi-mace-audio-test."
+                                             "x-codec-lazy=off");
+
+        lazy_setup(&lazy, &ticked);
+        for (unsigned up = 0; up < 2; up++) {
+            int64_t wait;
+
+            codec_set(&lazy, 28, up ? 0x4400 : 0xc400);
+            codec_set(&ticked, 28, up ? 0x4400 : 0xc400);
+            wait = observe(&lazy, 0x3b8) - observe(&lazy, 0x180);
+            g_assert_cmpint(observe(&lazy, 0x3b8), !=, INT64_MAX);
+            step(&lazy, wait + past[n]);
+            step(&ticked, wait + past[n]);
+            same_state(&lazy, &ticked, n, up, "deadline");
+            step(&lazy, 50000000);
+            step(&ticked, 50000000);
+            same_state(&lazy, &ticked, n, up, "after deadline");
+        }
+        same_stream(&lazy, &ticked);
+        fixture_stop(&lazy);
+        fixture_stop(&ticked);
+    }
+}
+
+/* A host stream is unseen by the state: constant input must stop skipping. */
+static void lazy_host_stream(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("mace-audio-wav-XXXXXX", NULL);
+    g_autofree char *in = g_build_filename(dir, "in.wav", NULL);
+    g_autofree char *out_a = g_build_filename(dir, "lazy.wav", NULL);
+    g_autofree char *out_b = g_build_filename(dir, "ticked.wav", NULL);
+    g_autofree char *args_a = g_strdup_printf(
+        "-audiodev wav,id=host,path=%s,input-path=%s,input-loop=on "
+        "-global sgi-mace-audio-test.audiodev=host", out_a, in);
+    g_autofree char *args_b = g_strdup_printf(
+        "-audiodev wav,id=host,path=%s,input-path=%s,input-loop=on "
+        "-global sgi-mace-audio-test.audiodev=host "
+        "-global sgi-mace-audio-test.x-codec-lazy=off", out_b, in);
+    static const uint64_t gaps[] = { 5000000, 60000000, 200000000, 1000000000 };
+    AudioFixture lazy, ticked;
+    g_autofree gchar *wav_a = NULL;
+    g_autofree gchar *wav_b = NULL;
+    gsize len_a, len_b;
+
+    write_wav_input(in, 4800, false);
+    lazy = fixture_start(args_a);
+    ticked = fixture_start(args_b);
+    codec_power(&lazy);
+    codec_power(&ticked);
+    for (unsigned i = 0; i < 2; i++) {
+        codec_set(i ? &ticked : &lazy, 26, 0x555);
+        codec_set(i ? &ticked : &lazy, 27, 0x93);
+    }
+    for (unsigned i = 0; i < ARRAY_SIZE(gaps); i++) {
+        step(&lazy, gaps[i]);
+        step(&ticked, gaps[i]);
+        same_state(&lazy, &ticked, 0, i, "host stream");
+    }
+    g_assert_cmpint(node(&lazy, 0x138), ==, 1000);
+    g_assert_cmpuint(observe(&lazy, 0x3a8), ==, 0);
+    fixture_stop(&lazy);
+    fixture_stop(&ticked);
+    g_assert_true(g_file_get_contents(out_a, &wav_a, &len_a, NULL));
+    g_assert_true(g_file_get_contents(out_b, &wav_b, &len_b, NULL));
+    g_assert_cmpmem(wav_a, len_a, wav_b, len_b);
+    unlink(in);
+    unlink(out_a);
+    unlink(out_b);
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
+static void lazy_matches_ticked(void)
+{
+    const char *steps = getenv("MACE_AUDIO_DIFF_STEPS");
+
+    for (unsigned seed = 1; seed <= 8; seed++) {
+        lazy_run(seed, steps ? atoi(steps) : 150);
+    }
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -2455,6 +2948,13 @@ int main(int argc, char **argv)
     qtest_add_func("/mace-audio/controller-registers", controller_registers);
     qtest_add_func("/mace-audio/idle-events-deferred", idle_events_deferred);
     qtest_add_func("/mace-audio/idle-matches-timed", idle_matches_timed);
+    qtest_add_func("/mace-audio/lazy-matches-ticked", lazy_matches_ticked);
+    qtest_add_func("/mace-audio/lazy-transients", lazy_transients);
+    qtest_add_func("/mace-audio/lazy-skips-idle-laps", lazy_skips_idle_laps);
+    qtest_add_func("/mace-audio/lazy-crosses-deadlines",
+                   lazy_crosses_deadlines);
+    qtest_add_func("/mace-audio/lazy-host-stream", lazy_host_stream);
+    qtest_add_func("/mace-audio/lazy-after-load", lazy_after_load);
     qtest_add_func("/mace-audio/codec-registers", codec_registers);
     qtest_add_func("/mace-audio/power-timing", power_timing);
     qtest_add_func("/mace-audio/response-pipeline", response_pipeline);
