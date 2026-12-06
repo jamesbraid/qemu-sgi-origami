@@ -85,8 +85,8 @@ struct BufCfg {
 struct Board {
     colour: BufCfg,
     depth: BufCfg,
-    descs: array<BufCfg, 64>,
-    tlb: array<u32, 2048>,
+    descs: array<BufCfg, 256>,
+    tlb: array<u32, 3072>,
 }
 
 @group(1) @binding(0) var<storage, read> recs: array<Rec>;
@@ -155,7 +155,12 @@ fn locate_cfg(b: BufCfg, flat: bool, xb: u32, py: u32) -> u32 {
         slot = b.first_slot + tr * b.tiles_per_row + tx;
         at = ((py & ((1u << rows_shift) - 1u)) << row_shift) + (xb & (b.row_bytes - 1u));
     }
-    if slot >= 2048u {
+    // A copy of a rebound texture's descriptor sits past the guest's table, ending at `fmt`.
+    var limit = 2048u;
+    if b.first_slot >= 2048u {
+        limit = b.fmt;
+    }
+    if slot >= limit {
         return NONE;
     }
     let pfn = (board.tlb[slot] & 0xffffffu) + (at >> 12u);

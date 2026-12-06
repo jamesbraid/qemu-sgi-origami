@@ -443,7 +443,7 @@ fn a_changed_fragment_stage_is_caught() {
             if bpp == 2u {
                 pixel = pixel16(pixel);"),
         ("fifth window clip rectangle", &["pin five window clip"], "for (var j = 0u; j < 5u; j++) {", "for (var j = 0u; j < 4u; j++) {"),
-        ("last translation-table entry", &["pin last translation-table"], "if slot >= 2048u {", "if slot >= 2047u {"),
+        ("last translation-table entry", &["pin last translation-table"], "if slot >= limit {", "if slot >= limit - 1u {"),
     ];
     for (stage, keys, from, to) in changes {
         let scenes: Vec<&Scene> = pool

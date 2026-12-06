@@ -82,7 +82,7 @@ fn texel(t: TexState, k: i32, x: i32, y: i32) -> u32 {
         id += u32(big);
         row0 = 32u - 2u * (1u << u32(top - k));
     }
-    if id > 63u {
+    if id > 255u {
         tex_fault = true;
         return 0u;
     }
