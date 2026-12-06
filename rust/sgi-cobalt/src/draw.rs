@@ -566,14 +566,19 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
     // A map of 16 texels or less starts at row 32 - 2 * its longer side, as in 3D.
     let longer = mw.max(mh);
     let row0 = if longer > 16 { 0 } else { 32 - 2 * longer };
-    let texel = |u: f32, v: f32| {
+    // A texel's column depends on x alone and its row on y alone.
+    let col = |u: f32| {
         if xfer {
-            (floor_i32(u + bias[0]), floor_i32(v + bias[1]))
+            floor_i32(u + bias[0])
         } else {
-            (
-                floor_i32(u * mw as f32).rem_euclid(mw),
-                floor_i32(v * mh as f32).rem_euclid(mh) + row0,
-            )
+            floor_i32(u * mw as f32).rem_euclid(mw)
+        }
+    };
+    let line = |v: f32| {
+        if xfer {
+            floor_i32(v + bias[1])
+        } else {
+            floor_i32(v * mh as f32).rem_euclid(mh) + row0
         }
     };
     let op = logic_op(st);
@@ -583,19 +588,17 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
     // Rows read as runs of the source go to the destination as they are, if nothing combines them.
     let mut plain = !keyed && op.is_none() && !blended && !glyph;
     let mut raw: Vec<u8> = Vec::new();
-    let mut coords: Vec<(i32, i32)> = Vec::with_capacity(r.width());
+    let cols: Vec<i32> = (r.x0..r.x1).map(|x| col(fx(x - r.x0))).collect();
+    // An unscaled row is one run of the source.
+    let run = cols.windows(2).all(|p| p[1] == p[0] + 1);
     // Read every source texel before any is overwritten: a copy within the
     // screen behaves as if it went through a temporary.
     let sb = sdepth.bytes();
     let mut texels: Vec<Option<u32>> = Vec::with_capacity(r.width() * (r.y1 - r.y0) as usize);
     let mut cell = vec![0u8; r.width() * sb];
     for y in r.y0..r.y1 {
-        coords.clear();
-        coords.extend((r.x0..r.x1).map(|x| texel(fx(x - r.x0), fy(y - r.y0))));
-        let (tx0, ty0) = coords[0];
-        // An unscaled row is one run of the source.
-        let run = coords.windows(2).all(|p| p[1] == (p[0].0 + 1, p[0].1));
-        if let (true, Ok(tx0), Ok(ty0)) = (run, u32::try_from(tx0), u32::try_from(ty0)) {
+        let ty = line(fy(y - r.y0));
+        if let (true, Ok(tx0), Ok(ty0)) = (run, u32::try_from(cols[0]), u32::try_from(ty)) {
             if read_span(mem, &source, tx0 * sb as u32, ty0, &mut cell) {
                 if plain {
                     raw.extend_from_slice(&cell);
@@ -609,7 +612,7 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
             texels.extend(raw.chunks_exact(sb).map(|c| Some(sdepth.load(c))));
             raw.clear();
         }
-        for &(tx, ty) in &coords {
+        for &tx in &cols {
             texels.push(match (u32::try_from(tx), u32::try_from(ty)) {
                 (Ok(tx), Ok(ty))
                     if read_span(mem, &source, tx * sb as u32, ty, &mut cell[..sb]) =>
