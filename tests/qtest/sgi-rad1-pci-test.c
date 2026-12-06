@@ -1199,6 +1199,45 @@ static void queue_totals(const char *log, uint64_t *accepted,
 }
 
 /*
+ * Frames the model lost in a log: those the queue-overrun event reports when
+ * @reason is NULL, else those the discard event reports for @reason.
+ */
+static uint64_t discard_total(const char *log, const char *reason)
+{
+    g_autofree char *text = NULL;
+    g_auto(GStrv) lines = NULL;
+    uint64_t total = 0;
+
+    g_assert(g_file_get_contents(log, &text, NULL, NULL));
+    lines = g_strsplit(text, "\n", -1);
+    for (unsigned i = 0; lines[i]; i++) {
+        unsigned ch;
+        unsigned long long n;
+        char why[32];
+        const char *at = strstr(lines[i], reason ? "sgi_rad1_audio_discard "
+                                                 : "sgi_rad1_audio_dropped ");
+        bool hit;
+
+        if (!at) {
+            continue;
+        }
+        if (reason) {
+            hit = sscanf(at, "sgi_rad1_audio_discard ch %u discarded %llu "
+                         "frames: %31s", &ch, &n, why) == 3 &&
+                  !strcmp(why, reason);
+        } else {
+            hit = sscanf(at, "sgi_rad1_audio_dropped ch %u queue full, %llu "
+                         "frames dropped", &ch, &n) == 2;
+        }
+        if (hit) {
+            g_assert_cmpuint(n, >, 0);
+            total += n;
+        }
+    }
+    return total;
+}
+
+/*
  * Stopping a channel with output still queued keeps its voice open until the
  * queue has drained: every frame pushed, and the lead, reaches the voice.
  * With the voice closed at the stop the tail stays queued for good.
@@ -1255,6 +1294,55 @@ static void test_audio_out_reset_drops_queue(void)
     queue_totals(log, &accepted, &queued, &pushed, &lead);
     g_assert_cmpuint(pushed, >=, 4800 - 480);
     g_assert_cmpuint(accepted, <, pushed + lead);
+    /* Every frame that never reached the voice is a reset discard. */
+    g_assert_cmpuint(discard_total(log, "reset"), ==,
+                     pushed + lead - accepted);
+    g_assert_cmpuint(discard_total(log, "restart"), ==, 0);
+    g_assert_cmpuint(discard_total(log, NULL), ==, 0);
+    g_unlink(log);
+}
+
+/*
+ * Starting a channel again while its tail is still queued, and a late engine
+ * tick that moves more than the queue holds, each trace the frames lost. The
+ * first start finds an empty queue and traces nothing.
+ */
+static void test_audio_out_discard_trace(void)
+{
+    g_autofree char *log = NULL, *extra = NULL;
+    uint64_t accepted, queued, pushed, lead, restart, full;
+    uint64_t ring;
+    int fd = g_file_open_tmp("sgi-rad1-trace-XXXXXX", &log, NULL);
+    Rad r;
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    extra = g_strdup_printf("-audiodev none,id=a -D %s "
+                            "-trace sgi_rad1_audio_*", log);
+    r = rad_boot_with("sgi-rad1-audio,audiodev=a,status-batch-ns=500000000",
+                      extra);
+    ring = guest_alloc(&alloc, 4096);
+    chan_start(&r, &ANALOG_OUT, ring, 4096);
+    /* A 500 ms engine tick moves 22050 frames at once, past the queue. */
+    qtest_clock_step(r.qts, MS(500));
+    chan_stop(&r, &ANALOG_OUT);
+    chan_start(&r, &ANALOG_OUT, ring, 4096);
+    qtest_clock_step(r.qts, MS(10));
+    rad_quit(&r);
+
+    queue_totals(log, &accepted, &queued, &pushed, &lead);
+    restart = discard_total(log, "restart");
+    full = discard_total(log, NULL);
+    g_assert_cmpuint(full, >, 0);
+    g_assert_cmpuint(restart, >, 0);
+    g_assert_cmpuint(discard_total(log, "reset"), ==, 0);
+    g_assert_cmpuint(discard_total(log, "migration"), ==, 0);
+    /*
+     * The second start's lead is queued too, so the sum covers both leads.
+     * What the voice took, still holds or lost is everything fed to it.
+     */
+    g_assert_cmpuint(accepted + queued + full + restart, ==,
+                     pushed + 2 * lead);
     g_unlink(log);
 }
 
@@ -1462,6 +1550,8 @@ int main(int argc, char **argv)
                    test_audio_out_stop_drains);
     qtest_add_func("/sgi-rad1-pci/audio-out-reset-drops-queue",
                    test_audio_out_reset_drops_queue);
+    qtest_add_func("/sgi-rad1-pci/audio-out-discard-trace",
+                   test_audio_out_discard_trace);
 #ifdef CONFIG_AUDIO_AAUDIO
     qtest_add_func("/sgi-rad1-pci/aaudio-output-and-mute",
                    test_aaudio_output_and_mute);

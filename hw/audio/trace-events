@@ -75,6 +75,7 @@ sgi_rad1_audio_out(unsigned int ch, uint64_t pushed, uint64_t frames, uint64_t n
 sgi_rad1_audio_lead(unsigned int ch, uint64_t frames) "ch %u silence lead %"PRIu64" frames"
 sgi_rad1_audio_accepted(unsigned int ch, uint64_t frames, uint64_t queued) "ch %u voice took %"PRIu64" frames, %"PRIu64" still queued"
 sgi_rad1_audio_dropped(unsigned int ch, uint64_t frames) "ch %u queue full, %"PRIu64" frames dropped"
+sgi_rad1_audio_discard(unsigned int ch, uint64_t frames, const char *reason) "ch %u discarded %"PRIu64" frames: %s"
 sgi_rad1_audio_wrap(unsigned int ch, uint64_t base) "ch %u ring 0x%"PRIx64
 sgi_rad1_audio_position(unsigned int ch, uint32_t frames, uint32_t pos_a, uint32_t pos_b) "ch %u +%u frames, A=0x%08x B=0x%08x"
 sgi_rad1_audio_field_events(uint64_t fields, uint32_t bits) "field %"PRIu64" slot bits 0x%x"
