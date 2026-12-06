@@ -1809,19 +1809,33 @@ Stencil, blend and the other states
   a pixel wide and 325 rows tall. The model draws it. Those are the words the
   guest wrote, not a rated source. Discriminating test: draw that sliver on a
   real O2 and read the framebuffer back, which settles the zero-Q rule.
-- A drawn pixel's Q must fit the 32-bit register, as before. The one-pixel
-  probes the model reads for the footprint may leave the triangle, so they
-  may leave that range: the plane is linear and the probe is the model's own
-  finite difference, an *approximation*, bounded only to keep the combined
-  numerator in 64 bits. A Q of zero at a probe still refuses where the level
-  of detail decides. The specification gives Q as signed 18.12 (PDF p. 168,
-  table 7-3), while the words below step Q by 2^29 raw units a pixel, a wider
-  range than the label allows. What a stepper does past 32 bits is *unknown*,
-  and no drawn pixel needs it. A model run of Quake GL (the SGI build) wrote a
-  textured sliver whose Q, 0.40 of that unit at its bottom vertex, rose by 1.0 per pixel in x and fell by 0.07 per
-  row; one pixel right of a drawn pixel the plane passed 2^31. The register
-  words of that run were read back from the paused model, so they are what that
-  guest wrote and not a rated source.
+- Q is stepped exactly, past its 32-bit register: the model keeps the plane
+  value in 64 bits and refuses only a value outside plus or minus 2^58 (a
+  crate test draws at the bound and refuses just past it), which keeps the
+  denominator below 2^60 so the combined numerator fits 64 bits (a 32-bit
+  register and an anchor within the 2048-pixel framebuffer cannot reach it),
+  and a Q of zero at the pixel or at a footprint neighbour
+  where the level of detail decides. This is an *approximation*. The
+  register table labels Q, the 1/w stepper, signed 18.12 (PDF p. 168, table
+  7-3), and the crime notes cite the same 18.12 for 1/w to the filter's
+  coordinate pages (PDF p. 203-204); the s/w and t/w steppers are 36.12. The
+  IRIX driver scales 1/w by 2^29, truncated, and adds 2048 to the starts only,
+  *established* for the driver; that 1.0 after the divide is 2^14 is
+  *inferred*. The words below step Q by 2^29 raw units a pixel and pass 2^31
+  within two pixels, beyond that label's range, so the label does not bound
+  the stepper. Overflow and clamp are not graded: the width and the overflow
+  rule of the chip's Q stepper are *unknown*. The model assumes no saturation
+  and no wraparound, so a pixel the chip would saturate or wrap is drawn
+  differently. A model run of Quake GL
+  (the SGI build) wrote a textured, depth-tested triangle into ``0x227``
+  with Q start ``0x0cf06e30``, Q x derivative ``0x20000000``, Q y derivative
+  ``0xfdae65f8`` (S start ``0x00003117a2800800``, T start ``0x0000047243480800``,
+  S derivatives ``0xffffa68a20800000`` and ``0x0000032f43d80000``, T derivatives
+  ``0x0000310ae0000000`` and ``0xfffffe687a900000``, format
+  ``0x0000446603ff03ff``, mode ``0x011519d7``) whose Q passes 2^31 at pixels it
+  draws. Those are the words the guest wrote, not a rated source. Discriminating
+  test: a real O2 capture of a draw with exactly those words, read back, which
+  writes a stepper with high bits set.
 - The remaining refusals are values the stock software was not seen to
   write. Each audit found the stores to the register by its offset in the
   OpenGL library builds, the X server module and the kernel's CRIME code, so

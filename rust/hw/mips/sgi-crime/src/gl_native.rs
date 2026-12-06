@@ -2149,11 +2149,15 @@ mod tests {
     }
 
     #[test]
-    fn a_footprint_probe_may_leave_the_q_range_but_a_drawn_pixel_may_not() {
+    fn q_is_stepped_past_its_register_and_a_zero_q_still_refuses() {
         let sliver = [(64, 64), (70, 64), (64, 320)];
         // Mipmapped minimum filter, so the footprint is read. Q starts below
-        // 2^31 and one pixel right it is above; or it climbs with each row.
-        for (dqdx, dqdy, drawn) in [(0x2000_0000, 0, true), (0, 0x2000_0000, false)] {
+        // 2^31 and passes it one pixel right, or one row down; or it is zero.
+        for (q, dqdx, dqdy, drawn) in [
+            (0x7000_0000, 0x2000_0000, 0, true),
+            (0x7000_0000, 0, 0x2000_0000, true),
+            (0x800, 0, 0, false),
+        ] {
             let mut rig = triangle_rig(sliver);
 
             rig.texture[93 / 4] = 0x800a << 32;
@@ -2163,7 +2167,7 @@ mod tests {
                 (TEXTURE_FORMAT, 0xaa00_000f_000f),
                 (TEXTURE_S, (1 << 43) + 0x800),
                 (TEXTURE_T, (1 << 43) + 0x800),
-                (TEXTURE_Q, 0x7000_0000),
+                (TEXTURE_Q, q),
                 (0x158 / 4, dqdx),
                 (0x15c / 4, dqdy),
             ]);
