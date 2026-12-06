@@ -716,6 +716,57 @@ fn execute_2d_in_place<P: RamPort>(
     Ok(())
 }
 
+/// One-byte stores of an indexed upload along a row of one tile: byte `i` comes
+/// from RAM identity `source + i` and goes to `destination + i * step`.
+#[derive(Clone, Copy)]
+pub(crate) struct UploadRun {
+    pub source: u64,
+    pub destination: u64,
+    pub step: i64,
+    pub count: u32,
+}
+
+/// Draw `runs` in order, each pixel read, combined under `mask` and stored in place, and marked
+/// as `execute` marks it. Every identity must be inside `ram`; a failure marks what had landed.
+pub(crate) fn execute_runs<P: RamPort>(
+    port: &mut P,
+    ram: DirectRam,
+    runs: &[UploadRun],
+    (operation, mask): (u32, u32),
+) -> Result<(), &'static CStr> {
+    let mut marks = Marks::default();
+
+    for run in runs {
+        let (mut source, mut destination) = (run.source, run.destination);
+
+        for _ in 0..run.count {
+            let failed = match (
+                ram.read_array::<1>(source),
+                ram.read_array::<1>(destination),
+            ) {
+                (None, _) => Some(SOURCE_FAILED),
+                (_, None) => Some(DESTINATION_FAILED),
+                (Some([from]), Some([to])) => {
+                    let (from, to) = (u32::from(from), u32::from(to));
+                    let result = rop(operation, from, to);
+                    let value = ((to & !mask) | (result & mask)) as u8;
+
+                    (!ram.write_array(destination, [value])).then_some(WRITE_FAILED)
+                }
+            };
+            if let Some(reason) = failed {
+                marks.flush(port);
+                return Err(reason);
+            }
+            marks.add(port, destination, 1);
+            source += 1;
+            destination = destination.wrapping_add_signed(run.step);
+        }
+    }
+    marks.flush(port);
+    Ok(())
+}
+
 /// Draw a 2D plan in guest order. Adjacent pixels go as a run where the host
 /// serves one, except a copy whose source and destination could meet in it.
 pub fn execute<P: RamPort>(

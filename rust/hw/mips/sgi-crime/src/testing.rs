@@ -21,6 +21,8 @@ pub struct Board {
     /// Offer RAM in place; stores made that way are listed in `marks`.
     pub direct: bool,
     pub marks: Vec<(u64, u64)>,
+    /// The bytes of RAM offered in place, if fewer than there are.
+    pub direct_limit: Option<u64>,
 }
 
 impl Board {
@@ -36,6 +38,7 @@ impl Board {
             fail_resolve_at: None,
             direct: false,
             marks: Vec::new(),
+            direct_limit: None,
         }
     }
 
@@ -86,8 +89,12 @@ impl RamPort for Board {
 
     fn ram(&mut self) -> Option<DirectRam> {
         // SAFETY: `ram` is not resized or dropped while a command runs.
-        self.direct
-            .then(|| unsafe { DirectRam::new(self.ram.as_mut_ptr(), RAM as u64) })
+        self.direct.then(|| unsafe {
+            DirectRam::new(
+                self.ram.as_mut_ptr(),
+                self.direct_limit.unwrap_or(RAM as u64),
+            )
+        })
     }
 
     fn mark(&mut self, ram: u64, len: u64) {
