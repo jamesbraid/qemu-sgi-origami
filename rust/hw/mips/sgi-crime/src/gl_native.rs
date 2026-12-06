@@ -285,6 +285,112 @@ impl Shape {
     }
 }
 
+/// The sample indices of a command in drawing order: all of a rectangle's,
+/// and of a triangle only the covered ones, found a row at a time.
+enum Walk<'a> {
+    All(std::ops::Range<u32>),
+    Spans {
+        shape: &'a Shape,
+        row: u32,
+        rows: u32,
+        next: u32,
+        end: u32,
+    },
+}
+
+impl Iterator for Walk<'_> {
+    type Item = u32;
+
+    fn next(&mut self) -> Option<u32> {
+        match self {
+            Walk::All(range) => range.next(),
+            Walk::Spans {
+                shape,
+                row,
+                rows,
+                next,
+                end,
+            } => {
+                while *next >= *end {
+                    if *row >= *rows {
+                        return None;
+                    }
+                    let start = *row * shape.width;
+                    let (low, high) = shape.span(*row).unwrap_or((1, 0));
+
+                    (*next, *end) = (start + low, start + high + 1);
+                    *row += 1;
+                }
+                *next += 1;
+                Some(*next - 1)
+            }
+        }
+    }
+}
+
+impl Shape {
+    /// Indices of the samples to draw, in order.
+    fn walk(&self) -> Walk<'_> {
+        if self.width == 0 {
+            return Walk::All(0..self.samples);
+        }
+        self.walk_rows(0..self.samples / self.width)
+    }
+
+    /// `walk` over the samples of rows `rows` only, as one worker's share.
+    fn walk_rows(&self, rows: std::ops::Range<u32>) -> Walk<'_> {
+        if self.opcode == OP_TRIANGLE && self.width != 0 {
+            Walk::Spans {
+                shape: self,
+                row: rows.start,
+                rows: rows.end,
+                next: 0,
+                end: 0,
+            }
+        } else {
+            Walk::All(rows.start * self.width..rows.end * self.width)
+        }
+    }
+
+    /// The first and last column of row `row` that `covers` accepts, if any:
+    /// each edge's test is linear in x, so it is a half line of columns.
+    fn span(&self, row: u32) -> Option<(u32, u32)> {
+        let y = i64::from(self.y0) + i64::from(self.dy) * i64::from(row);
+        let last = i64::from(self.x0) + i64::from(self.dx) * (i64::from(self.width) - 1);
+        let (mut low, mut high) = (i64::from(self.x0).min(last), i64::from(self.x0).max(last));
+
+        for i in 0..3 {
+            let (a, b) = (self.vertex[i], self.vertex[(i + 1) % 3]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            // The edge value is `constant + slope * x`, and passes from `want`.
+            let slope = -64 * dy;
+            let constant = dx * (64 * y - a[1]) + dy * a[0];
+            let want = i64::from(!(dy < 0 || (dy == 0 && dx > 0))) - constant;
+
+            if slope == 0 {
+                if want > 0 {
+                    return None;
+                }
+            } else if slope > 0 {
+                low = low.max(-(-want).div_euclid(slope));
+            } else {
+                high = high.min((-want).div_euclid(-slope));
+            }
+        }
+        if low > high {
+            return None;
+        }
+        let x0 = i64::from(self.x0);
+        let (first, end) = if self.dx > 0 {
+            (low - x0, high - x0)
+        } else {
+            (x0 - high, x0 - low)
+        };
+
+        Some((first as u32, end as u32))
+    }
+}
+
 /// The colour of sample `(x, y)` of a smooth triangle: four 21-bit accumulators
 /// (start plus x and y slopes), floored to eight bits and clamped.
 fn shade(p: &[u64; WORDS], (ax, ay): (i32, i32), (x, y): (i32, i32)) -> u32 {
@@ -345,13 +451,9 @@ unsafe extern "C" fn read_ram<P: RamPort>(
 fn triangle_plane(p: &[u64; WORDS], shape: &Shape, depth: &mut Depth) -> Result<(), Refused> {
     let (ax, ay) = shape.anchor;
     let mut required = 0;
-    let covered = |i: u32| {
-        let (x, y) = shape.sample(i);
+    let covered = |i: u32| shape.sample(i);
 
-        shape.covers(x, y).then_some((x, y))
-    };
-
-    for (x, y) in (0..shape.samples).filter_map(covered) {
+    for (x, y) in shape.walk().map(covered) {
         required |=
             NEED_START | if x != ax { NEED_DX } else { 0 } | if y != ay { NEED_DY } else { 0 };
         // Nothing more can be needed, and only the union is used.
@@ -362,8 +464,9 @@ fn triangle_plane(p: &[u64; WORDS], shape: &Shape, depth: &mut Depth) -> Result<
     // An affine plane is never refused; one past the limit goes wide.
     depth.plane(p, required, true);
     if depth.extended
-        && (0..shape.samples)
-            .filter_map(covered)
+        && shape
+            .walk()
+            .map(covered)
             .any(|at| depth.at(Some(shape.anchor), at).is_none())
     {
         return Err(Refused::Dump(BAD_TRIANGLE_RANGE));
@@ -609,8 +712,8 @@ const SKIPPED: Planned = Planned {
     suppressed: false,
 };
 
-/// Plan sample `i` of the command: its pixel, if it draws one. Reads RAM
-/// only through `m` and `texture`; stipple is the caller's.
+/// Plan sample `i` of the command: its pixel, if it draws one. Reads RAM only through `m` and
+/// `texture`; stipple is the caller's. A triangle's sample must be one its walk visits.
 fn plan_fragment<M: Mapper>(
     m: &mut M,
     tlbs: &Tlbs,
@@ -631,9 +734,7 @@ fn plan_fragment<M: Mapper>(
     }
 
     if a.shape.opcode == OP_TRIANGLE {
-        if !a.shape.covers(x, y) {
-            return Ok(SKIPPED);
-        }
+        debug_assert!(a.shape.covers(x, y));
         if a.draw & DRAW_SHADE != 0 {
             color = shade(p, a.shape.anchor, (x, y));
         }
@@ -813,7 +914,7 @@ fn plan_wide<P: RamPort>(
             if textured && texture.is_none() {
                 return Err(Refused::Stop(fork_join::WORKER_FAILED));
             }
-            for i in first..end {
+            for i in shared.get().shape.walk_rows(first / width..end / width) {
                 let planned = plan_fragment(
                     &mut view,
                     tlbs,
@@ -893,7 +994,7 @@ fn plan_pixels<P: RamPort>(
     }
     let mut texture = a.texture.take();
 
-    for i in 0..a.shape.samples {
+    for i in a.shape.walk() {
         let foreground = stipple.is_none_or(|s| p[STIPPLE_PATTERN] & (1 << (31 - s.bit)) != 0);
 
         if let Some(s) = stipple.as_mut() {
@@ -1636,6 +1737,61 @@ mod tests {
         rig.ok();
         assert_eq!(rig.stored()[0], (1, 4));
         assert_eq!(rig.stored().last(), Some(&(1, 1)));
+    }
+
+    /// The row-by-row walk visits the samples the per-sample edge test accepts,
+    /// in the same order, for random triangles in all four traversal directions.
+    #[test]
+    fn the_span_walk_visits_the_covered_samples_in_order() {
+        let mut state = 0x7370_616e_7765_u64;
+        let mut next = move || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let z = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        let (mut drawn, mut empty, mut samples) = (0u32, 0u32, 0u64);
+
+        for n in 0..200_000 {
+            let reach = match n {
+                0 | 40_000 | 80_000 | 120_000 | 160_000 => 8_000,
+                _ if n % 500 == 0 => 300,
+                _ => 24,
+            };
+            let mut p = [0u64; WORDS];
+
+            p[PRIMITIVE] = 2 << 24 | (next() % 4) << 16;
+            for word in 0..6 {
+                let pixel = next() % reach;
+                // Corners on sample centres and half way, where ties are decided.
+                p[VERTEX_GL + word] = pixel * 64
+                    + match next() % 4 {
+                        0 => 0,
+                        1 => 32,
+                        _ => next() % 64,
+                    };
+            }
+            let spread = if reach == 8_000 { 4001 } else { 61 };
+            let origin =
+                |draw: &mut dyn FnMut() -> u64| (draw() % spread) as i64 - spread as i64 / 2;
+            let (ox, oy) = (origin(&mut next), origin(&mut next));
+            p[WINOFFSET_DST] = u64::from(ox as u16) << 16 | u64::from(oy as u16);
+
+            let Some(shape) = triangle(&p) else { continue };
+            let want: Vec<u32> = (0..shape.samples)
+                .filter(|&i| {
+                    let (x, y) = shape.sample(i);
+                    shape.covers(x, y)
+                })
+                .collect();
+
+            assert_eq!(shape.walk().collect::<Vec<u32>>(), want, "{p:x?}");
+            drawn += u32::from(!want.is_empty());
+            empty += u32::from(want.is_empty());
+            samples += want.len() as u64;
+        }
+        // Both outcomes and plenty of samples, or the comparison is idle.
+        assert!(drawn > 50_000 && empty > 5_000 && samples > 1_000_000);
     }
 
     #[test]
