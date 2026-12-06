@@ -67,10 +67,11 @@ impl PoolMap {
 /// Everything the engine keeps; a snapshot is exactly this.
 #[derive(Clone, PartialEq, Eq)]
 pub struct State {
-    pub tlb: Box<[u64; TLB_ENTRIES]>,
+    /// Shared with the snapshots the tile pool draws from, and copied on a write.
+    pub tlb: Arc<[u64; TLB_ENTRIES]>,
     pub desc: [u64; DESC_ENTRIES],
     /// Registers of the window at 0x18000 that nothing else models.
-    pub file: [u32; 1024],
+    pub file: Arc<[u32; 1024]>,
     pub exec_pos: u32,
     pub exec_low: u32,
     pub cause: u32,
@@ -156,9 +157,9 @@ pub const STATE_WORDS: usize =
 impl State {
     fn new() -> State {
         State {
-            tlb: Box::new([0; TLB_ENTRIES]),
+            tlb: Arc::new([0; TLB_ENTRIES]),
             desc: [0; DESC_ENTRIES],
-            file: [0; 1024],
+            file: Arc::new([0; 1024]),
             exec_pos: POS_NONE,
             exec_low: 0,
             cause: 0,
@@ -389,7 +390,7 @@ impl Engine {
     pub fn share_map(&mut self) -> Arc<RwLock<PoolMap>> {
         let map = Arc::new(RwLock::new(PoolMap {
             desc: self.st.desc[0],
-            tlb: self.st.tlb.clone(),
+            tlb: Box::new(*self.st.tlb),
             gen: 1,
         }));
         self.map = Some(map.clone());
@@ -404,7 +405,7 @@ impl Engine {
         m.gen += 1;
         match tlb {
             Some(i) => m.tlb[i] = self.st.tlb[i],
-            None => m.tlb.clone_from(&self.st.tlb),
+            None => m.tlb.copy_from_slice(&self.st.tlb[..]),
         }
     }
 
@@ -444,7 +445,7 @@ impl Engine {
             put(*e as u32);
             put((*e >> 32) as u32);
         }
-        for w in &self.st.file {
+        for w in self.st.file.iter() {
             put(*w);
         }
         for v in &self.st.verts {
@@ -465,7 +466,7 @@ impl Engine {
         assert_eq!(words.len(), STATE_WORDS);
         let mut it = words.iter();
         let mut get = || *it.next().unwrap();
-        for e in self.st.tlb.iter_mut() {
+        for e in Arc::make_mut(&mut self.st.tlb).iter_mut() {
             *e = u64::from(get());
             *e |= u64::from(get()) << 32;
         }
@@ -473,7 +474,7 @@ impl Engine {
             *e = u64::from(get());
             *e |= u64::from(get()) << 32;
         }
-        for w in &mut self.st.file {
+        for w in Arc::make_mut(&mut self.st.file).iter_mut() {
             *w = get();
         }
         for v in &mut self.st.verts {
@@ -669,7 +670,7 @@ impl Engine {
             o if (TLB_BASE..TLB_BASE + TLB_ENTRIES as u64 * ENTRY_STRIDE).contains(&o) => {
                 let i = ((o - TLB_BASE) / ENTRY_STRIDE) as usize;
                 self.gpu_table(mem, false, i);
-                set_half(&mut self.st.tlb[i], o, v);
+                set_half(&mut Arc::make_mut(&mut self.st.tlb)[i], o, v);
                 self.publish_map(Some(i));
             }
             o if (DESC_BASE..DESC_BASE + DESC_ENTRIES as u64 * ENTRY_STRIDE).contains(&o) => {
@@ -710,7 +711,7 @@ impl Engine {
                 self.st.cause |= CAUSE_DUMP_DONE;
             }
             o if (FILE_BASE..WINDOW_SIZE).contains(&o) => {
-                self.st.file[((o - FILE_BASE) / 4) as usize] = v;
+                Arc::make_mut(&mut self.st.file)[((o - FILE_BASE) / 4) as usize] = v;
             }
             o => {
                 let msg = format!("sgi-cobalt-engine: write of {v:#x} at {o:#x} is not modelled");
