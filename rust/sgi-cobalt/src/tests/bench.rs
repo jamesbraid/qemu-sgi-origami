@@ -502,6 +502,70 @@ fn bench_quake_slice() {
     );
 }
 
+/// `bench_quake_slice` behind the render FIFO on TILES pool threads (default 4): the wall time of
+/// the replay, the render thread's on-CPU time, and the engine's counters.
+#[test]
+#[ignore = "timing"]
+fn bench_quake_slice_fifo() {
+    let path = std::env::var("SLICE").expect("SLICE names a slice file");
+    let reps: usize = std::env::var("REPS").map_or(3, |v| v.parse().unwrap());
+    let tiles: usize = std::env::var("TILES").map_or(4, |v| v.parse().unwrap());
+    let text = std::fs::read_to_string(&path).unwrap();
+    let (frags, state, _) = slice_header(&text);
+    if std::env::var_os("NODRAW").is_some() {
+        crate::tiles::NO_DRAW.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+    let frames = text
+        .lines()
+        .nth(1)
+        .and_then(|l| l.split_whitespace().nth(4))
+        .and_then(|v| v.parse::<f64>().ok())
+        .unwrap_or(10.0);
+    for _ in 0..reps {
+        let mut before = vec![0u64; crate::prof::NAMES.len()];
+        crate::prof::snapshot(&mut before);
+        let mut t0 = Instant::now();
+        let (mem, report, [cpu, tile]) = crate::replay::replay_board_fifo(
+            &text,
+            crate::replay::SparseHost::mapped(),
+            Some(&state),
+            tiles,
+            &mut |starts, _| {
+                if starts == 0 {
+                    t0 = Instant::now();
+                }
+            },
+        )
+        .unwrap();
+        let secs = t0.elapsed().as_secs_f64();
+        assert!(report.mismatches.is_empty(), "{:?}", report.mismatches);
+        let mut after = vec![0u64; crate::prof::NAMES.len()];
+        crate::prof::snapshot(&mut after);
+        let d = |n: &str| {
+            let i = crate::prof::NAMES.iter().position(|x| *x == n).unwrap();
+            after[i] - before[i]
+        };
+        println!(
+            "fifo slice: {frags} fragments, wall {:7.1} ms ({:6.2} ms/frame), render cpu {:7.1} ms ({:6.2} ms/frame), tile cpu {:6.2} ms/frame, digest {:016x}",
+            secs * 1e3,
+            secs * 1e3 / frames,
+            cpu as f64 / 1e6,
+            cpu as f64 / 1e6 / frames,
+            tile as f64 / 1e6 / frames,
+            mem.digest()
+        );
+        println!(
+            "  push {:5.2} us/tri, tris {} tiled {} serial {} push-ns {} node-ns {} settle-ns {} settles {} snapshots {} tex-decodes {} state-packets {} nodes {}",
+            d("tri-push-ns") as f64 / 1e3 / d("tris") as f64, d("tris"), d("tris-tiled"), d("tris-serial"), d("tri-push-ns"), d("render-node-ns"),
+            d("tile-settle-ns"), d("tile-settles"), d("snapshots"), d("tex-decodes"), d("state-packets"), d("nodes")
+        );
+        println!(
+            "  clears {} clear-ns {} quads-2d {} quad-ns {} xfer-ns {} xfer-tris {} lines {} points {}",
+            d("clears"), d("clear-ns"), d("quads-2d"), d("quad-ns"), d("xfer-ns"), d("xfer-tris"), d("lines"), d("points")
+        );
+    }
+}
+
 /// Cut the slice `bench_quake_slice` times out of TRACE into SLICE: FRAMES frames (default 10) from
 /// frame FROM and the engine state before them, or with PREFIX the records before them instead.
 #[cfg(feature = "frag-stats")]

@@ -308,6 +308,11 @@ unsafe fn copy(src: *const u8, dst: *mut u8, n: usize) {
 
 const POOL_NAME: &str = "cobalt-tile";
 
+/// Timing tests set it so tile jobs return at once, leaving the producer's own cost.
+#[cfg(test)]
+pub(crate) static NO_DRAW: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 type Run = Box<dyn Fn(&Job, Tile) + Send + Sync>;
 
 /// What the engine's producer side keeps of the pool.
@@ -358,6 +363,10 @@ impl TileRender {
         });
         let sh = shared.clone();
         let run: Run = Box::new(move |job, tile| {
+            #[cfg(test)]
+            if NO_DRAW.load(Ordering::Relaxed) {
+                return;
+            }
             let (Some(ram), Some(st)) = (sh.ram.get(), job.st.as_deref()) else {
                 return;
             };
