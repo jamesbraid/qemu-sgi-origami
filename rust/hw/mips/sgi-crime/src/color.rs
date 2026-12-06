@@ -72,27 +72,31 @@ fn blend_factor(
     }
 }
 
-/// Blend `src` (components scaled by `ONE`) over the destination pixel `old`
-/// and pack the result in `o`'s format, shifted into place.
-pub fn pack(o: &Output, p: &[u64; WORDS], src: &[i64; 4], old: u32, (x, y): (u32, u32)) -> u32 {
-    let draw = p[DRAWMODE] as u32;
-    let func = p[BLEND_FUNC] as u32;
-    let operation = (func >> 8) & 15;
+/// The blend, dither and packing of `pack` with the command's state passed in, so a caller that
+/// knows it can fix it and the constants fold to straight-line code.
+#[inline(always)]
+fn pack_with(
+    (o, format): (&Output, u32),
+    (draw, constant): (u32, &[i64; 4]),
+    (source_factor, destination_factor, operation): (u32, u32, u32),
+    src: &[i64; 4],
+    old: u32,
+    (x, y): (u32, u32),
+) -> u32 {
     let selected = old >> o.shift;
     let mut dst = [0i64; 4];
-    let mut constant = [0i64; 4];
     let mut packed = 0u32;
 
-    for k in 0..4 {
+    for (k, slot) in dst.iter_mut().enumerate() {
         let shift = 24 - 8 * k;
-        constant[k] = i64::from(((p[BLEND_COLOR] as u32) >> shift) & 255) * 31;
-        dst[k] = if o.format == ARGB1555 {
+
+        *slot = if format == ARGB1555 {
             if k == 3 {
                 i64::from((selected >> 15) & 1) * ONE
             } else {
                 i64::from((selected >> (10 - 5 * k)) & 31) * 255
             }
-        } else if o.format == RGB8888 && k == 3 {
+        } else if format == RGB8888 && k == 3 {
             ONE
         } else {
             i64::from((selected >> shift) & 255) * 31
@@ -102,9 +106,9 @@ pub fn pack(o: &Output, p: &[u64; WORDS], src: &[i64; 4], old: u32, (x, y): (u32
         let mut n = src[k] * ONE;
 
         if draw & DRAW_BLEND != 0 {
-            let table = (src, &dst, &constant);
-            let a = src[k] * blend_factor((func >> 4) & 15, k, table, true);
-            let b = dst[k] * blend_factor(func & 15, k, table, false);
+            let table = (src, &dst, constant);
+            let a = src[k] * blend_factor(source_factor, k, table, true);
+            let b = dst[k] * blend_factor(destination_factor, k, table, false);
 
             n = match operation {
                 0 => a + b,
@@ -117,7 +121,7 @@ pub fn pack(o: &Output, p: &[u64; WORDS], src: &[i64; 4], old: u32, (x, y): (u32
             }
             .clamp(0, DENOMINATOR);
         }
-        if o.format == ARGB1555 && k < 3 {
+        if format == ARGB1555 && k < 3 {
             let scaled = 31 * n;
             let mut q = scaled / DENOMINATOR;
 
@@ -128,7 +132,7 @@ pub fn pack(o: &Output, p: &[u64; WORDS], src: &[i64; 4], old: u32, (x, y): (u32
                 q += 1;
             }
             packed |= (q.min(31) << (10 - 5 * k)) as u32;
-        } else if o.format == ARGB1555 {
+        } else if format == ARGB1555 {
             packed |= ((2 * n / DENOMINATOR).min(1) << 15) as u32;
         } else {
             let q = (255 * n + DENOMINATOR / 2) / DENOMINATOR;
@@ -136,6 +140,97 @@ pub fn pack(o: &Output, p: &[u64; WORDS], src: &[i64; 4], old: u32, (x, y): (u32
         }
     }
     packed << o.shift
+}
+
+/// The blend constant colour of `p`, in the units the blender uses.
+fn blend_constant(p: &[u64; WORDS]) -> [i64; 4] {
+    std::array::from_fn(|k| i64::from(((p[BLEND_COLOR] as u32) >> (24 - 8 * k)) & 255) * 31)
+}
+
+/// Blend `src` (components scaled by `ONE`) over the destination pixel `old`
+/// and pack the result in `o`'s format, shifted into place.
+pub fn pack(o: &Output, p: &[u64; WORDS], src: &[i64; 4], old: u32, at: (u32, u32)) -> u32 {
+    let func = p[BLEND_FUNC] as u32;
+    let selectors = ((func >> 4) & 15, func & 15, (func >> 8) & 15);
+
+    pack_with(
+        (o, o.format),
+        (p[DRAWMODE] as u32, &blend_constant(p)),
+        selectors,
+        src,
+        old,
+        at,
+    )
+}
+
+/// One command's packer: the state `pack` reads from the parameter words, read once, and for the
+/// common 32-bit blends the packing with the blend fixed, chosen once. `pack` is its reference.
+pub struct Packer {
+    output: Output,
+    draw: u32,
+    constant: [i64; 4],
+    selectors: (u32, u32, u32),
+    kernel: fn(&Packer, &[i64; 4], u32, (u32, u32)) -> u32,
+}
+
+impl Packer {
+    pub fn new(o: &Output, p: &[u64; WORDS]) -> Self {
+        let func = p[BLEND_FUNC] as u32;
+        let draw = p[DRAWMODE] as u32;
+        let selectors = ((func >> 4) & 15, func & 15, (func >> 8) & 15);
+        let wide = o.format == RGBA8888;
+        let kernel: fn(&Packer, &[i64; 4], u32, (u32, u32)) -> u32 =
+            match (wide, draw & DRAW_BLEND != 0, selectors) {
+                (true, false, _) => |s, src, old, at| s.fixed::<false, 0, 0, 0>(src, old, at),
+                // Source alpha over one minus source alpha, and the same with the
+                // destination colour as the source factor: the common blends.
+                (true, true, (4, 5, 0)) => |s, src, old, at| s.fixed::<true, 4, 5, 0>(src, old, at),
+                (true, true, (2, 5, 0)) => |s, src, old, at| s.fixed::<true, 2, 5, 0>(src, old, at),
+                _ => |s, src, old, at| s.general(src, old, at),
+            };
+
+        Self {
+            output: *o,
+            draw,
+            constant: blend_constant(p),
+            selectors,
+            kernel,
+        }
+    }
+
+    pub fn pack(&self, src: &[i64; 4], old: u32, at: (u32, u32)) -> u32 {
+        (self.kernel)(self, src, old, at)
+    }
+
+    fn general(&self, src: &[i64; 4], old: u32, at: (u32, u32)) -> u32 {
+        pack_with(
+            (&self.output, self.output.format),
+            (self.draw, &self.constant),
+            self.selectors,
+            src,
+            old,
+            at,
+        )
+    }
+
+    #[inline(always)]
+    fn fixed<const BLEND: bool, const S: u32, const D: u32, const OP: u32>(
+        &self,
+        src: &[i64; 4],
+        old: u32,
+        at: (u32, u32),
+    ) -> u32 {
+        let draw = if BLEND { DRAW_BLEND } else { 0 };
+
+        pack_with(
+            (&self.output, RGBA8888),
+            (draw, &self.constant),
+            (S, D, OP),
+            src,
+            old,
+            at,
+        )
+    }
 }
 
 #[cfg(test)]
@@ -168,6 +263,52 @@ mod tests {
         p[BLEND_COLOR] = u64::from(color);
         p[BLEND_FUNC] = u64::from(func);
         p
+    }
+
+    /// A command's packer, with its blend fixed where it can be, packs as `pack`
+    /// does, for every format, blend function and operation, dither on and off.
+    #[test]
+    fn a_packer_matches_the_reference_pack() {
+        let mut state = 0x7061_636b_u64;
+        let mut next = move || {
+            state = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            let z = (state ^ (state >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            let z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^ (z >> 31)
+        };
+        let mut fixed = 0u32;
+
+        for round in 0..200_000 {
+            let o = Output {
+                format: [ARGB1555, RGBA8888, RGB8888][(next() % 3) as usize],
+                shift: [0, 0, 16][(next() % 3) as usize],
+                ..RGBA
+            };
+            let draw = ((next() % 2) as u32) << 10 | ((next() % 2) as u32) << 8;
+            // Half the rounds name the common blends, the rest any valid function.
+            let func = match next() % 4 {
+                0 => 0x45,
+                1 => 0x25,
+                _ => {
+                    ((next() % 5) as u32) << 8 | ((next() % 13) as u32) << 4 | (next() % 12) as u32
+                }
+            };
+            let p = words(draw, next() as u32, func);
+            let packer = Packer::new(&o, &p);
+            let src = std::array::from_fn(|_| (next() % 256) as i64 * 31);
+            let (old, at) = (next() as u32, ((next() % 8) as u32, (next() % 8) as u32));
+
+            assert_eq!(
+                packer.pack(&src, old, at),
+                pack(&o, &p, &src, old, at),
+                "round {round}: {o:?} {draw:x} {func:x}"
+            );
+            fixed += u32::from(
+                o.format == RGBA8888
+                    && (draw & DRAW_BLEND == 0 || func & 0xfff == 0x45 || func & 0xfff == 0x25),
+            );
+        }
+        assert!(fixed > 20_000, "{fixed}");
     }
 
     #[test]
