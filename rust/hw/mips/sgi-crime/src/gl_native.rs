@@ -892,12 +892,13 @@ fn run<P: RamPort + NoteSink>(
     if active && !plan::sz_unaliased(&pixels, a.output.bytes) {
         return Err(Refused::Stop(BAD_SZ_PLAN));
     }
-    plan::execute_planned(
+    plan::execute_planned_wide(
         port,
         &mut pixels,
         a.output.bytes,
         (&a.output, p),
         (a.operation, active),
+        wide,
     )
     .map_err(Refused::Stop)?;
     if suppressed != 0 {
@@ -2539,10 +2540,10 @@ mod tests {
                 );
             }
         }
-        // Most scenes draw, and the wide plan is what ran.
+        // Most scenes draw, and the wide plan and execute are what ran.
         assert!(drawn > 100, "{drawn}");
-        let planned = fork_join::wide_runs()[0];
+        let [planned, executed] = fork_join::wide_runs();
 
-        assert!(planned > 100, "{planned}");
+        assert!(planned > 100 && executed > 100, "{planned} {executed}");
     }
 }

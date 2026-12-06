@@ -6,6 +6,7 @@
 use std::ffi::{c_char, c_uint, CStr};
 
 use crate::color::{self, Output, WORDS};
+use crate::fork_join::{self, Wide};
 use crate::gl_transfer::{load_pixel, rop, store_pixel};
 use crate::mte::{reserve, try_push, CHost, CrimeOutcome, DirectRam, Host, RamPort};
 
@@ -842,6 +843,113 @@ fn execute_in_place<P: RamPort>(
     Ok(())
 }
 
+/// `execute_in_place` over `workers` threads, the marks made here after. `None`,
+/// nothing stored, unless no two pixels share a stored byte and every store is in range.
+fn execute_wide<P: RamPort>(
+    port: &mut P,
+    ram: DirectRam,
+    pixels: &mut [Pixel],
+    bytes: u32,
+    (packer, (operation, sz)): ((&Output, &[u64; WORDS]), (u32, bool)),
+    workers: usize,
+) -> Option<Result<(), &'static CStr>> {
+    let n = u64::from(bytes);
+    let (mut stored, mut run) = (Bytes::new()?, Run::default());
+    let mut room = |closed: Option<(u64, u64)>| -> Option<bool> {
+        let Some((at, len)) = closed else {
+            return Some(true);
+        };
+
+        Some(at + len <= ram.size() && !stored.insert_range(at, len)?)
+    };
+
+    for pixel in pixels.iter() {
+        if pixel.mask != 0
+            && (pixel.destination_id >= BITMAP_LIMIT || !room(run.push(pixel.destination_id, n))?)
+        {
+            return None;
+        }
+        if sz && pixel.sz_mask != 0 && pixel.sz_identity.checked_add(4)? > ram.size() {
+            return None;
+        }
+    }
+    if !room(run.take())? {
+        return None;
+    }
+    let chunk = pixels.len().div_ceil(workers * 4).max(1);
+    let jobs: Vec<&mut [Pixel]> = pixels.chunks_mut(chunk).collect();
+    let (done, _) = fork_join::run(
+        workers,
+        jobs,
+        || (),
+        |(), part| execute_in_place_part(ram, part, bytes, packer, (operation, sz)),
+    )
+    .ok()?;
+
+    if let Some(failed) = done.into_iter().find_map(Result::err) {
+        return Some(Err(failed));
+    }
+    let (mut colors, mut words) = (Marks::default(), Marks::default());
+
+    for pixel in pixels.iter() {
+        if pixel.mask != 0 {
+            colors.add(port, pixel.destination_id, n);
+        }
+        if sz && pixel.sz_mask != 0 {
+            words.add(port, pixel.sz_identity, 4);
+        }
+    }
+    colors.flush(port);
+    words.flush(port);
+    fork_join::ran_wide(1);
+    Some(Ok(()))
+}
+
+/// Read, blend and store `pixels`, which no other worker's pixels touch.
+fn execute_in_place_part(
+    ram: DirectRam,
+    pixels: &mut [Pixel],
+    bytes: u32,
+    packer: (&Output, &[u64; WORDS]),
+    (operation, sz): (u32, bool),
+) -> Result<(), &'static CStr> {
+    let n = bytes as usize;
+
+    for pixel in pixels.iter_mut().filter(|p| p.mask != 0) {
+        let mut one = [0u8; 4];
+
+        if !ram.read(pixel.destination_id, &mut one[..n]) {
+            return Err(TRIANGLE_READ_FAILED);
+        }
+        let old = load_pixel(&one[..n]);
+        let source = color::pack(
+            packer.0,
+            packer.1,
+            &components(pixel.color),
+            old,
+            (pixel.x, pixel.y),
+        );
+        let result = rop(operation, source, old);
+
+        pixel.color = (old & !pixel.mask) | (result & pixel.mask);
+    }
+    for pixel in pixels.iter() {
+        if pixel.mask != 0 {
+            let mut data = [0u8; 4];
+
+            store_pixel(&mut data[..n], pixel.color);
+            if !ram.write(pixel.destination_id, &data[..n]) {
+                return Err(COLOR_WRITE_FAILED);
+            }
+        }
+        if sz && pixel.sz_mask != 0 && !ram.write(pixel.sz_identity, &pixel.sz_value.to_be_bytes())
+        {
+            return Err(SZ_WRITE_FAILED);
+        }
+    }
+    Ok(())
+}
+
 /// Draw a triangle, GL or depth plan: read every drawn pixel first, then
 /// store colour and depth per pixel. `packer` blends and packs the colour.
 /// Reads and stores of adjacent pixels go as runs where the host serves them.
@@ -850,9 +958,29 @@ pub fn execute_planned<P: RamPort>(
     pixels: &mut [Pixel],
     bytes: u32,
     packer: (&Output, &[u64; WORDS]),
+    flags: (u32, bool),
+) -> Result<(), &'static CStr> {
+    execute_planned_wide(port, pixels, bytes, packer, flags, Wide::ONE)
+}
+
+/// `execute_planned`, over `wide.workers` threads when the plan is large
+/// enough and RAM is in place.
+pub fn execute_planned_wide<P: RamPort>(
+    port: &mut P,
+    pixels: &mut [Pixel],
+    bytes: u32,
+    packer: (&Output, &[u64; WORDS]),
     (operation, sz): (u32, bool),
+    wide: Wide,
 ) -> Result<(), &'static CStr> {
     if let Some(ram) = port.ram() {
+        if wide.applies(pixels.len()) {
+            let args = (packer, (operation, sz));
+
+            if let Some(done) = execute_wide(port, ram, pixels, bytes, args, wide.workers) {
+                return done;
+            }
+        }
         return execute_in_place(port, ram, pixels, bytes, packer, (operation, sz));
     }
     let n = bytes as usize;
@@ -1197,6 +1325,33 @@ mod tests {
             }
         }
         assert!(clear > 200 && aliased > 200, "{clear} {aliased}");
+    }
+
+    #[test]
+    fn a_wide_execute_of_pixels_sharing_a_word_stores_as_one_thread_does() {
+        let (o, p) = through();
+        // Pairs on one word, each drawing a different lane: the second store
+        // overwrites the first's lane with the old bytes, as in plan order.
+        let pixels: Vec<Pixel> = [0xff00_0000u32, 0x00ff_0000]
+            .into_iter()
+            .flat_map(|mask| {
+                (0..64u64).map(move |i| Pixel {
+                    color: 0x1122_3344 + i as u32 * 0x0101_0101,
+                    ..at(4 * i, mask)
+                })
+            })
+            .collect();
+        let run = |wide: Wide| {
+            let mut board = Board::new();
+            let mut plan = pixels.clone();
+
+            board.direct = true;
+            let done = execute_planned_wide(&mut board, &mut plan, 4, (&o, &p), (3, false), wide);
+
+            (done, board.ram, board.marks)
+        };
+
+        assert_eq!(run(Wide { workers: 8, min: 0 }), run(Wide::ONE));
     }
 
     #[test]
