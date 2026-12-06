@@ -237,6 +237,18 @@ fn a_store_shows_after_a_call_drawn_on_the_pool() {
     assert!(r.e.tile_stats()[0] > 0, "the pool drew nothing");
 }
 
+/// A CPU access through a buffer window does not wait for the pool: the contract puts it behind a
+/// finish or sync node, which has settled the pool already.
+#[test]
+fn a_window_access_does_not_drain_the_pool() {
+    let mut r = on_pool(rig4(), true);
+    let pos = r.node(&fill(FMT32, 0.0, 0.5), 0);
+    r.e.write_reg(&mut r.ram, EXEC, (pos << 12) | EXEC_START);
+    assert_eq!(r.e.tile_stats()[0], 1, "the pool was given no triangle");
+    r.e.aperture(&mut r.ram, 2, 0, &mut [0; 4], false);
+    assert_eq!(r.e.tile_stats()[1], 0, "the window access drained the pool");
+}
+
 /// A triangle of colour `c` in column `col` of the screen, whose tiles are 128 pixels wide.
 fn fill(fmt: u32, col: f32, c: f32) -> Vec<u32> {
     let mut t = tri([0.0; 3], 0.0, [1.0; 3]);
