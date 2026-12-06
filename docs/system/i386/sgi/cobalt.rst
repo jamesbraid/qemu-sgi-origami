@@ -290,6 +290,15 @@ The model, each an *approximation*:
 - clears the pending bit on a write of 0 to bit 1, and also when the
   controller delivers the timer's vector to a processor, so that kernels
   that never write the register do not take an endless stream of ticks;
+- under KVM, lets the kernel queue a write to the status register at
+  ``0x20``, and applies it ahead of the next access to any register of the
+  processor block, ahead of the timer's next expiry and before the memory map
+  changes. Under TCG a write applies at once. A period owed at the write is
+  therefore replayed when the queue is applied, not at the write. A read of
+  the status register applies a queued write first, so no read sees the bit
+  before the write, and the HAL's read after each acknowledgement (table
+  above) finds it applied. Only that register is queued. Whether the
+  hardware applies a write at once is *unknown*;
 - holds the line low while the timer mask bit is set;
 - holds only bit 1 in the status register, never sets bit 0 because the
   source of the cache operation interrupt is *unknown*, and treats a write of
@@ -794,6 +803,12 @@ it.
        the specification, or a capture from a real machine whose guest
        delays its interrupt. How a real 2.6 boot treats the bit setting
        again: a boot reading the status register in the tick handler
+   * - When a write to the status register at ``0x20`` takes effect under KVM:
+       at the next access to the processor block or the timer's next expiry
+     - *approximation*
+     - A guest that acknowledges a tick while a period is owed and makes no
+       access to the block before its next tick. No test or guest run isolates
+       it
    * - What the PROM's set of bit 0 of ``0x18`` does on the newest board
      - *unknown*
      - The specification, or a capture
