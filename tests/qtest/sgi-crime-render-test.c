@@ -8922,7 +8922,8 @@ static void test_triangle_admission(void)
     for (unsigned bit = 0; bit < 32; bit++) {
         Shape c = triangle_prepare(s, 0, 0, 0);
 
-        if ((1U << bit) & 0x5b17ffU) {
+        /* Bit 11, the alpha test, is a triangle state in an RGBA buffer. */
+        if ((1U << bit) & 0x5b1fffU) {
             continue;
         }
         triangle_vertices(s, triangle_integer, NULL, true);
@@ -11604,7 +11605,8 @@ static void test_pipeline_inactive_line_control(gconstpointer selection)
 
 static void test_pipeline_line_control_refusals(void)
 {
-    const unsigned unsupported[] = { 0x2000, 0x800, 0x4000, 0x8000 };
+    /* The alpha test, bit 11, is a triangle state in an RGBA buffer. */
+    const unsigned unsupported[] = { 0x2000, 0x4000, 0x8000 };
     g_autofree char *dir =
         g_dir_make_tmp("crime-line-control-fail-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
@@ -14353,11 +14355,16 @@ static void test_texture_alpha_composition(void)
     } invalid[] = {
         { 0x224, TRIANGLE_DRAW | 0x8000 | 0x800, 0x4a9, false },
         { 0x228, TRIANGLE_DRAW | 0x8000 | 0x800, 0xfffff8a9, false },
-        { 0x228, TRIANGLE_DRAW | 0x800, 0x4a9, false },
+        /* A flat triangle still refuses an alpha function above 7. */
+        { 0x228, TRIANGLE_DRAW | 0x800, 0x8a9, false },
         { 0x227, TRIANGLE_DRAW | 0x8000 | 0x800, 0xfffff8a9, false },
-        { 0x227, TRIANGLE_DRAW | 0x800, 0x4a9, false },
+        { 0x227, TRIANGLE_DRAW | 0x800, 0xfffff8a9, false },
         { 0x226, TRIANGLE_DRAW | 0x8000 | 0x800, 0xfffff8a9, false },
-        { 0x226, TRIANGLE_DRAW | 0x800, 0x4a9, false },
+        /* Other buffers than the RGBA ones refuse the alpha test. */
+        { 0x124, TRIANGLE_DRAW | 0x800, 0x4a9, false },
+        { 0x218, TRIANGLE_DRAW | 0x800, 0x4a9, false },
+        /* Coverage with the alpha test, flat. */
+        { 0x228, TRIANGLE_DRAW | 0x800 | 0x2000, 0x4a9, false },
         /* Coverage is outside a triangle's draw bits, whatever else is on. */
         { 0x228, TRIANGLE_DRAW | 0x8000 | 0x800 | 0x2000, 0x4a9, false },
         { 0x227, TRIANGLE_DRAW | 0x8000 | 0x800 | 0x400 | 6 | 0x2000,
@@ -14445,6 +14452,33 @@ static void texture_alpha_split_draw(QTestState *s, unsigned mode,
             }
         }
     }
+}
+
+/* A flat triangle of `color`, alpha tested, drawn or alpha-failed whole. */
+static void alpha_flat_draw(QTestState *s, unsigned mode, uint32_t color,
+                            uint32_t alpha_test, unsigned draw, bool pass)
+{
+    Shape c = triangle_prepare(s, 0, 0, 0);
+    uint32_t expected[64];
+
+    c.old = 0x5a3c9696;
+    shape_memory(s, &c, NULL);
+    triangle_vertices(s, triangle_integer, NULL, true);
+    qtest_writel(s, DE + 8, mode);
+    qtest_writel(s, DE + 0x18, draw);
+    qtest_writel(s, DE + 0x198, alpha_test);
+    qtest_writel(s, DE + 0x1a8, 0x45);
+    for (unsigned y = 0; y < 8; y++) {
+        for (unsigned x = 0; x < 8; x++) {
+            bool inside = pass && (triangle_ten[y] & (1U << x));
+
+            expected[8 * y + x] = inside ? pipeline_reference(
+                mode, color, c.old, 0, 0x45, draw, 3, UINT32_MAX, x, y) :
+                c.old;
+        }
+    }
+    g_assert_cmpint(memtx_writel(s, DE + 0x8d0, color), ==, MEMTX_OK);
+    shape_memory(s, &c, expected);
 }
 
 static void test_texture_alpha_split(void)
@@ -14615,6 +14649,19 @@ static void test_alpha_triangle_states(void)
                                      draw, true, false);
             texture_alpha_split_draw(s, mode, 0x13579bf0, 0x2468ac20, 0x440,
                                      draw, false, false);
+        }
+    }
+    /* No texture, depth or stencil: the colour's alpha byte (0x80) decides. */
+    for (unsigned m = 0; m < 3; m++) {
+        for (unsigned blend = 0; blend < 2; blend++) {
+            unsigned mode = m ? split[m - 1] : 0x228;
+            unsigned draw = TRIANGLE_DRAW | 0x800 | blend * 0x400;
+
+            alpha_flat_draw(s, mode, 0x42719b80, 0x440, draw, true);
+            alpha_flat_draw(s, mode, 0x42719b80, 0xfffff4c0, draw, false);
+            alpha_flat_draw(s, mode, 0x42719b80, 0x280, draw, true);
+            alpha_flat_draw(s, mode, 0x42719b80, 0x700, draw, true);
+            alpha_flat_draw(s, mode, 0x42719b80, 0x000, draw, false);
         }
     }
     qtest_quit(s);
