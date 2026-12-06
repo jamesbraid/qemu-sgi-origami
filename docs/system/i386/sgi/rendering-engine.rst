@@ -1660,23 +1660,44 @@ The kernels do the rest per pixel in integers: the top-left rule on exact
 order of the fragment stages above, the colour sum, fog, the alpha test, the
 triangle's offset added to z, the stencil and depth tests in both depth
 formats, blend or logic operation, the colour mask and the colour store at 16
-or 32 bits. A batch closes, runs, and has the pages its kernels stored to
-written back to guest RAM:
+or 32 bits. A batch closes for one of the reasons below, and a close submits
+it to the GPU. Only a close that the engine makes because something needs the
+pixels (the first two reasons) waits for the GPU. It copies back every page the
+batches in flight may have stored to, in one submission, and writes the pages
+the kernels did store to into guest RAM; until then the pixels are in the pool
+and guest RAM holds the old ones. Any other close leaves the batch running
+while the next one records. Up to four batches are in flight, and a fifth
+waits for the oldest. A page that several batches stored to is copied back,
+compared and written once. The reasons are:
 
-- at the end of every node walk, before the engine hands back the nodes whose
-  pixels the batch drew (a node is held until then, and a ring that comes
-  round to a held node closes the batch first), and before an interrupt cause
-  is posted;
+- at the end of every node walk, or when the render queue runs empty, before
+  the engine hands back the nodes whose pixels the batch drew (a node is held
+  until then, and a ring that comes round to a held node closes the batch
+  first), and before an interrupt cause is posted; the compose for scan-out
+  closes it the same way;
 - before anything else draws into or reads the buffers: a point, line, 2D
   operation, clear, or a triangle or transfer the kernels do not support;
 - when a primitive draws into other colour or depth buffers than the batch's;
-- when a table entry or descriptor the batch reads is rewritten, when it
-  holds 4096 primitives or 256 distinct states, or when its pages would not
-  fit the pool;
+- when a table entry or descriptor that a buffer or a pixel transfer of the
+  batch reads is rewritten, when it holds 4096 primitives or 256 distinct
+  states, or when its pages would not fit the pool;
 - when a primitive reads pages (a texture level, a transfer's source) that
   the batch has stored to, or stores to pages the batch has read, because
   the tiles of a batch run in parallel and only a tile's own primitives are
   ordered.
+
+A texture is the exception to the table rule. A driver binds the next texture
+by rewriting a descriptor and the table entries of the texture window, and
+such a rewrite does not close a batch that only a texture read. When the next
+textured primitive finds a descriptor or table entry that the batch holds with
+another value, the kernels read the texture through a copy of its descriptors
+and table entries, which the batch keeps in spare ones past the guest's, and
+the same texture seen again finds its copy. A buffer or pixel transfer that
+would change what such an entry holds, or a batch with no spare room, closes
+it as the table rule says. The words stored are those the CPU reference
+stores for the same rebinding: the crate's texture tests draw a scene that
+rebinds one texture after another on both and compare every word and log line,
+on llvmpipe.
 
 Dither and polygon stipple do not send a triangle to the CPU. The kernels
 dither as the CPU reference does, and draw without polygon stipple, as the CPU
@@ -1733,16 +1754,26 @@ that differ in several words could collide with probability about
 2\ :sup:`-64` (*approximation*), which would leave the old pixels in the pool
 until the next change.
 
-Only the bytes the kernels changed go back to the guest. The batch keeps the
-guest's copy of each page it stores to, as it read it, and writes back the runs
-of bytes where the kernels' page differs, so a CPU store to other bytes of the
-page while the batch runs stays, as a device's DMA to part of a page would. A
-store to the very bytes a kernel draws is the engine's, as the later write.
-Every run is its own copy however many a page has (up to 2048), so no byte a
-kernel left as the batch read it is written; where the host lends its RAM the
-runs of one page are copied through one borrow and the page is marked dirty
-once. A failure of the device is a
-device fault (see Device fault below).
+Only the bytes the kernels changed go back to the guest. The pool keeps the
+guest's copy of each page the batches store to, as the first of them read it,
+and merges the kernels' page into guest RAM, so no byte a kernel left as it was
+read is written and a CPU store to other bytes of the page while the batches run
+stays, as a device's DMA to part of a page would. A store to the very bytes a
+kernel draws is the engine's, as the later write (*approximation*: the order of
+a CPU store against a draw to the same word is *unknown* for the hardware). Where
+the host lends its RAM the merge is one pass over the page's 8-byte words: a
+word whose bytes all changed is stored whole, any other by an atomic
+compare-and-swap of its changed bytes, so a guest store to the word's other
+bytes at the same moment is not lost, and the page is marked dirty once.
+Elsewhere (a bus path, an unaligned span) the runs of changed bytes are found
+and each is its own copy, up to 2048 a page. The crate's span tests pin both:
+the merge stores only the changed bytes and keeps a guest store between two
+changed ones, and agrees with writing the runs. A page that the guest changed
+after a batch read it, and that a later batch needs, is not loaded over the
+pixels: the pages of the batches in flight are written back first, and the
+later batch then reads the guest's page. A reset or a state load drops the
+batches in flight without writing their pages back. A failure of the device is
+a device fault (see Device fault below).
 
 A draw into pixels the guest's tables do not back is logged once a batch
 rather than once a triangle. Two buffers that share pages, or a draw whose
@@ -1833,7 +1864,7 @@ of the frame buffer or tile list, the cursor, and the four colour tables as the
 gamma and colour maps make them. The engine reads the frame buffer from the
 pool, or the tile list from guest RAM and each tile it names, brings the pages
 that changed since the last frame into the pool (read and compared as a batch's
-are, after closing the open batch), and a kernel draws
+are, after closing the open batch and writing its pixels back), and a kernel draws
 each pixel: its bytes, the table lookup for the format, then the cursor, which
 bypasses the tables. Arsenic's arithmetic is not copied: the engine crate's
 tests compile the Arsenic crate's own ``Scanout::compose`` and compare, on the
@@ -1876,8 +1907,15 @@ A GPU failure or timeout during any command is a device fault: an adapter
 that is lost, refuses a submission or a map, fails a readback, reports a
 validation error, or does not answer a wait in time. It covers every kind of
 batch (3D draws, pixel transfers, a scan-out compose) and a device lost between
-commands. The engine stops: the batch being run is lost, its nodes are not
-handed back, nothing after it runs on the GPU, and the CPU does not redraw it.
+commands. The engine stops: the batches not yet written back are lost, their
+nodes are not handed back, nothing after them runs on the GPU, and the CPU does
+not redraw them. A batch is not waited for when it is submitted, so a failure
+shows at the next call that waits or at the next check of the device, not at
+the batch; it is found before any page is written back and before any node is
+handed back or any interrupt cause posted, so no completion is published after
+a failure (the qtest makes the next batch fail, or the device be lost, and
+checks that the machine stops with one error line and that the finish node
+behind the failure never completes).
 QEMU reports one error line, naming the adapter, the kind of batch and the
 adapter's message, and stops the machine in the ``internal-error`` run state
 (``query-status`` shows it). The real board has no engine that loses a batch,
@@ -2221,6 +2259,11 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - A store to a texture during a draw, read back under SGI's driver on a
        real machine, or the specification's statement of when the cache is
        invalidated
+   * - When the pixels of a GPU batch reach guest RAM: at the next close that
+       waits, so a read of those pages as plain RAM in between (a screen dump,
+       or scan-out that is not composed on the GPU) sees the older pixels
+     - *approximation*
+     - A capture of the hardware's frame buffer while a draw is in progress
    * - Coordinate limits of the texture position: the sum is held in 128 bits,
        and its worst case is between 2^125 and 1.5 times 2^126, depending on
        the count (an area of 2^47 from vertices 2^23 sixty-fourths of a pixel
@@ -2304,7 +2347,8 @@ compare every byte: shaded and flat triangles, both depth formats with every
 comparison, a cube, culled, clipped and unbacked triangles, scissor, window
 clip and origin, 16-bit colour, depth only, the CPU reference in order with
 GPU triangles (stipple spans among them), a small pool, a full batch, a table
-entry rewritten between triangles, a ring of nodes, the pool kept current by
+entry rewritten between triangles, a texture rebound between triangles that
+stays in one batch, a ring of nodes, the pool kept current by
 the engine's own stores alone, polygon offset, and 200 random streams. Each of
 five changes to a kernel's text (edge rule, depth table, depth shift, colour
 packing, a rounding term) must fail the comparison. The fragment stages are
