@@ -17,7 +17,7 @@ pub(super) struct TestRam {
     ptr: usize,
     len: usize,
     pub(super) dirty: Mutex<Vec<(usize, usize)>>,
-    panic_on_map: AtomicBool,
+    pub(super) panic_on_map: AtomicBool,
     /// Milliseconds a borrow takes: a worker's first access then comes late, so a draw the caller
     /// makes without waiting for the pool lands before the pool's.
     pub(super) delay_ms: AtomicU64,

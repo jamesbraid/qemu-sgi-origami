@@ -249,6 +249,32 @@ fn a_fault_publishes_no_completion_after_it() {
     assert!(!r.p.front.irq_level());
 }
 
+/// A tile worker that fails withholds the completion of every node after the draw it failed on.
+#[test]
+fn a_failing_tile_worker_withholds_the_next_completion() {
+    for workers in [0, 2] {
+        let mut rig = Rig::new();
+        rig.draw_on_pool(workers);
+        let tile = rig.ram.tile.clone().unwrap();
+        let mut r = PipeRig::from(rig);
+        let a = r.node(&fill(1, 1, 1), 0);
+        let b = r.node(&fill(2, 5, 5), LINK_INTERRUPT);
+        tile.panic_on_map.store(true, Relaxed);
+        r.start(a);
+        r.settle();
+        assert!(
+            r.p.front.fault().unwrap().contains("tile worker"),
+            "{workers} workers"
+        );
+        assert!(
+            r.owned(b),
+            "{workers} workers: the finish node was handed back"
+        );
+        assert_eq!(r.p.front.read(CAUSE), 0, "{workers} workers");
+        assert!(!r.p.front.irq_level(), "{workers} workers");
+    }
+}
+
 #[test]
 fn a_panic_on_the_processor_faults_and_hands_back_nothing() {
     let mut r = PipeRig::new();
