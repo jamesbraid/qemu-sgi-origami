@@ -11973,6 +11973,24 @@ static void sz_run(QTestState *s, const SZCase *v)
     }
 }
 
+/* Depth control bits 31:28 all set, as Quake GL wrote them, change nothing. */
+static void test_sz_control_top_bits(void)
+{
+    QTestState *s = start_indexed_state();
+
+    for (unsigned function = 0; function < 8; function++) {
+        for (unsigned value = 16; value <= 18; value++) {
+            SZCase v = sz_case();
+
+            v.draw = TRIANGLE_DRAW | 4 | 2;
+            v.control = function << 25 | 0xf0000000;
+            v.start = value * 4096;
+            sz_run(s, &v);
+        }
+    }
+    qtest_quit(s);
+}
+
 static void test_sz_comparisons(void)
 {
     QTestState *s = start_indexed_state();
@@ -12324,7 +12342,7 @@ static void test_sz_empty_geometry(gconstpointer selection)
             v.stencil = 0x62ff7002;
         } else if (mode == 2) {
             v.draw = TRIANGLE_DRAW | 1;
-            v.control = 0xf0000000;
+            v.control = 0xe0000000;
         }
         sz_program(s, &v);
         tile(s, 0, 0, 0x7fff);
@@ -12380,7 +12398,7 @@ static void test_sz_empty_controls(void)
         {0x08, 4, 0x220},
         {0x10, 4, 1},
         {0x48, 8, UINT64_C(0x0002000100000000)},
-        {0x1c0, 4, 0xf0000000},
+        {0x1c0, 4, 0xe0000000},
         {0x1e0, 4, 0x62ff7006},
         {0x1e8, 4, 0x100},
         {0x1c0, 4, 0x01000000},
@@ -13048,7 +13066,7 @@ static void test_sz_rect_controls(void)
 
         sz_initialize(s, &c, v.old);
         v.draw = 0x400001;
-        v.control = 0xf0000000;
+        v.control = 0xe0000000;
         v.start = INT64_MIN;
         v.dx = INT64_MAX;
         v.dy = -1;
@@ -13351,7 +13369,7 @@ static void test_sz_migration(void)
         v.draw = TRIANGLE_DRAW | 0x201 | (depth ? 6 : 0);
         v.stencil = 0x62ff7003;
         if (!depth) {
-            v.control = 0xf0000000;
+            v.control = 0xe0000000;
             v.start = INT64_MIN;
             v.dx = INT64_MAX;
             v.dy = -1;
@@ -21545,7 +21563,7 @@ static void test_sz_dependencies_starts(void)
         gl_line_vertices(s, a, b, 0, 0, 0);
         sz_atomic_failure(s, &c, path, DE + 0x8d0, 0xaabbccdd, 4);
         gl_line_vertices(s, empty, empty, 0, 0, 0);
-        qtest_writel(s, DE + 0x1c0, 0xf0000000);
+        qtest_writel(s, DE + 0x1c0, 0xe0000000);
         sz_atomic_failure(s, &c, path, DE + 0x9d8, INT64_MAX, 8);
         qtest_writel(s, DE + 0x1c0, v.control);
         qtest_writel(s, DE + 0x80, 0x7fc00000);
@@ -23719,6 +23737,7 @@ int main(int argc, char **argv)
              test_pipeline_anchor_invariants);
     add_case("sgi/crime/render/sz/depth-fixture", test_sz_depth_fixture);
     add_case("sgi/crime/render/sz/comparisons", test_sz_comparisons);
+    add_case("sgi/crime/render/sz/control-top-bits", test_sz_control_top_bits);
     add_case("sgi/crime/render/sz/stencil", test_sz_stencil);
     add_case("sgi/crime/render/sz/all-references", test_sz_all_references);
     add_case("sgi/crime/render/sz/window", test_sz_window);

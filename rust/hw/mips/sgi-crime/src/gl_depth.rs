@@ -87,7 +87,8 @@ impl Depth {
         if opcode > 3 || draw & 0x20_0000 != 0 || draw & 0x40_0000 == 0 {
             return None;
         }
-        if d.depth && d.control & 0xf000_0000 != 0 {
+        // Bits 31:28 are zero or all set, the two words seen; others refuse.
+        if d.depth && !matches!(d.control >> 28, 0 | 0xf) {
             return None;
         }
         if d.stencil

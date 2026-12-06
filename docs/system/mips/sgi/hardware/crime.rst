@@ -1849,9 +1849,21 @@ Stencil, blend and the other states
   - A stencil operation above 5 or a comparison with bit 15 set: the
     library's only builders send 0 to 5 and bits 14:12 from the low three
     bits of the function, and clears use comparison 5 or 7 with replace.
-  - Bits 31:28 of the depth control word: the library's builder sets the
-    function in bits 27:25, clears bit 24 and puts the clear value in bits
-    23:0.
+  - Bits 31:28 of the depth control word other than all clear or all set:
+    the library's builder sets the function in bits 27:25, clears bit 24 and
+    puts the clear value in bits 23:0. Depth.func is at offset ``0x21c0`` of
+    the renderer; IRIX's header calls bits 31:28 reserved and no shipped
+    builder sets them, *established* for the driver. A model run of Quake GL
+    wrote the word ``0xf6ffffff`` where earlier draws wrote ``0x06ffffff``.
+    The engine ignores the top nibble only for the one pattern seen, all set,
+    and still refuses every other value: that all set means clear has no
+    support beyond the guest's word, an *approximation*, with the limitation
+    that whether the chip ignores those bits is *unknown* (the text layer of PDF
+    p. 182 shows empty Depth and Stencil tables, so the page is not a rated
+    source for the field).
+    Discriminating test: a real O2 capture of a depth-tested triangle drawn
+    with Depth.func ``0xf6ffffff``, read back against the same draw with
+    ``0x06ffffff``. The word is what the guest wrote, not a rated source.
   - A logic operation above 15: the library sends 0 to 15 through a table
     bounded at 16. The X server module has 47 stores to it, 28 traced to
     the constant 3 or the graphics context's function byte, which the core
