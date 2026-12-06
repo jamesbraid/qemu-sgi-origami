@@ -1846,6 +1846,30 @@ static void processors_refused(unsigned count)
                                 "-global sgi-heart.processors=0"));
 }
 
+/* Mode bit 60+n drives output n for a fitted processor; others are storage. */
+static void test_processor_disable(void)
+{
+    QTestState *s = heart_start(128, "-global sgi-heart.processors=2");
+    const uint64_t one = 1ULL << 61, zero = 1ULL << 60;
+
+    qtest_irq_intercept_out_named(s, HEART_PATH, "processor-disable");
+    qtest_writeq(s, HEART_REGS, one);
+    g_assert_false(qtest_get_irq(s, 0));
+    g_assert_true(qtest_get_irq(s, 1));
+    qtest_writeq(s, HEART_REGS, one | zero | (3ULL << 62));
+    g_assert_true(qtest_get_irq(s, 0));
+    g_assert_true(qtest_get_irq(s, 1));
+    g_assert_false(qtest_get_irq(s, 2));
+    g_assert_false(qtest_get_irq(s, 3));
+    g_assert_cmphex(qtest_readq(s, HEART_REGS) >> 60, ==, 0xf);
+    qtest_qmp_assert_success(s, "{'execute':'system_reset'}");
+    for (unsigned line = 0; line < 4; line++) {
+        g_assert_false(qtest_get_irq(s, line));
+    }
+    g_assert_cmphex(qtest_readq(s, HEART_REGS), ==, 0);
+    qtest_quit(s);
+}
+
 static void test_processors_zero(void)
 {
     processors_refused(0);
@@ -2959,6 +2983,7 @@ int main(int argc, char **argv)
                     test_processor_error_words);
     g_test_add_func("/heart/processor-status", test_processor_status);
     g_test_add_func("/heart/processors-status", test_processors_status);
+    g_test_add_func("/heart/processor-disable", test_processor_disable);
     g_test_add_func("/heart/processors-zero", test_processors_zero);
     g_test_add_func("/heart/processors-five", test_processors_five);
     g_test_add_func("/heart/revision-f-reset-words",
