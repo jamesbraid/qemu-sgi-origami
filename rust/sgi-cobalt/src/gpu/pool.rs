@@ -169,6 +169,8 @@ pub(super) struct Pool {
     /// A batch has run since the flags were last read.
     unread: bool,
     staging: Option<wgpu::Buffer>,
+    /// The copies that bring the stored-to pages back, sent in the batch's own submission.
+    armed: Option<Armed>,
     flags_len: u64,
     /// Flag word and pages written back, until `drain_results`.
     faults: u32,
@@ -179,6 +181,14 @@ pub(super) struct Pool {
     /// Table entries changed since the last upload: (page frame, value).
     entries: Vec<(u64, u32)>,
     pub phases: Phases,
+}
+
+/// Copies of the flags and the stored-to pages, queued behind a batch (`Pool::arm`).
+struct Armed {
+    staging: wgpu::Buffer,
+    need: u64,
+    order: Vec<u32>,
+    sub: Option<wgpu::SubmissionIndex>,
 }
 
 impl Pool {
@@ -207,6 +217,7 @@ impl Pool {
             subs: VecDeque::new(),
             unread: false,
             staging: None,
+            armed: None,
             flags_len,
             faults: 0,
             written: 0,
@@ -383,6 +394,9 @@ impl Pool {
         self.gpu.on_done(move || {
             done.fetch_max(n, Ordering::AcqRel);
         });
+        if let Some(a) = &mut self.armed {
+            a.sub = Some(sub.clone());
+        }
         self.subs.push_back((n, sub));
         loop {
             let done = self.finished.load(Ordering::Acquire);
@@ -405,15 +419,9 @@ impl Pool {
         self.unread || !self.dirty.is_empty()
     }
 
-    /// Wait for the batches, copy the pages they may have stored to and the flags back, and write
-    /// back the pages the flags say they stored to.
-    pub fn retire<M: Memory>(&mut self, mem: &mut M) -> Result<(), String> {
-        if !self.pending() {
-            return Ok(());
-        }
-        let t = Instant::now();
-        let mut order = self.dirty.clone();
-        order.sort_unstable();
+    /// The copies of the flags and of every page the batches may have stored to, as one command
+    /// buffer, and where they land.
+    fn copies(&mut self, order: &[u32]) -> (wgpu::CommandBuffer, wgpu::Buffer, u64) {
         let need = self.flags_len + (order.len() * PAGE) as u64;
         let staging = match self.staging.take().filter(|b| b.size() >= need) {
             Some(b) => b,
@@ -437,7 +445,55 @@ impl Pool {
             i = j;
         }
         enc.clear_buffer(&self.flags.buffer, 0, None);
-        let sub = self.gpu.submit(enc);
+        (enc.finish(), staging, need)
+    }
+
+    /// The batch about to be submitted is the last before a wait: queue the copies of its pages
+    /// and the earlier ones' behind it, so one submission and one wait bring them back.
+    pub fn arm(&mut self) {
+        let mut order = self.dirty.clone();
+        order.extend_from_slice(&self.fresh);
+        order.sort_unstable();
+        let (work, staging, need) = self.copies(&order);
+        self.gpu.trail(work);
+        self.armed = Some(Armed {
+            staging,
+            need,
+            order,
+            sub: None,
+        });
+    }
+
+    /// A batch that sent nothing leaves the copies queued: send them alone.
+    pub fn send_armed(&mut self) {
+        if let Some(a) = self.armed.as_mut().filter(|a| a.sub.is_none()) {
+            a.sub = Some(self.gpu.submit(self.gpu.encoder("cobalt readback")));
+        }
+    }
+
+    /// Wait for the batches, copy the pages they may have stored to and the flags back, and write
+    /// back the pages the flags say they stored to.
+    pub fn retire<M: Memory>(&mut self, mem: &mut M) -> Result<(), String> {
+        if !self.pending() {
+            return Ok(());
+        }
+        let t = Instant::now();
+        let (staging, need, order, sub) = match self.armed.take() {
+            Some(Armed {
+                staging,
+                need,
+                order,
+                sub: Some(sub),
+            }) => (staging, need, order, sub),
+            _ => {
+                let mut order = self.dirty.clone();
+                order.sort_unstable();
+                let (work, staging, need) = self.copies(&order);
+                self.gpu.trail(work);
+                let sub = self.gpu.submit(self.gpu.encoder("cobalt readback"));
+                (staging, need, order, sub)
+            }
+        };
         let (tx, done) = channel();
         staging
             .slice(..need)
@@ -490,6 +546,7 @@ impl Pool {
         before.clear();
         self.before = before;
         self.subs.clear();
+        self.armed = None;
         self.unread = false;
     }
 
