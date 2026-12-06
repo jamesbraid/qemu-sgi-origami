@@ -19,6 +19,7 @@ pub mod ffi;
 pub mod gpu;
 mod light;
 mod mem;
+mod park;
 pub mod pipeline;
 mod pixel;
 pub mod prof;
