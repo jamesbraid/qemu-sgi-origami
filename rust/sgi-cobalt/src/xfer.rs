@@ -13,6 +13,13 @@ use crate::surface::Surface;
 
 type Vertex = [u32; 4];
 
+#[cfg(test)]
+thread_local! {
+    /// Test switches: draw every line a pixel at a time, and count the lines copied a run at a time.
+    pub(crate) static PIXELWISE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    pub(crate) static COPIED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 /// Longest line drawn, so wild coordinates cannot stall the host.
 const MAX_LINE: u32 = 8192;
 /// Widest or tallest triangle drawn: the 4k screen is the largest source, and
@@ -122,6 +129,96 @@ impl<'a> Xfer<'a> {
         })
     }
 
+    /// The pixel word a source word makes without a matrix: `frag`'s `raw`, none where the type
+    /// has no conversion.
+    fn texel(&self, word: u32) -> Option<u32> {
+        if self.raw {
+            return Some(word);
+        }
+        rgba_to_texel(self.dty, texel_to_rgba(self.sty, word)?)
+    }
+
+    /// `n` pixels along row `y` from `x0` take the texels along row `ty` from `tx0`, each
+    /// converted as `put` would, a run at a time. False, with nothing a later `put` would not
+    /// redo, where the line is not that or a run is not backed or the two overlap.
+    fn copy_row<M: Memory>(
+        &self,
+        mem: &mut M,
+        (x0, y): (i64, i64),
+        (tx0, ty): (i64, i64),
+        n: i32,
+    ) -> bool {
+        const MAX_RUNS: usize = 32;
+        const CHUNK: usize = 1024;
+        let sb = self.sdepth.bytes();
+        let Some(d) = self.target.plain_dest().filter(|_| self.matrix.is_none()) else {
+            return false;
+        };
+        let db = d.depth.bytes();
+        let (Ok(tx), Ok(ty), Ok(dx), Ok(dy)) = (
+            u32::try_from(tx0),
+            u32::try_from(ty),
+            u32::try_from(x0),
+            u32::try_from(y),
+        ) else {
+            return false;
+        };
+        let count = n as u32;
+        if !self.target.row_open(x0, x0 + i64::from(n) - 1, y)
+            || !self
+                .src
+                .in_row(tx.saturating_add(count).saturating_mul(sb as u32) - 1)
+            || !d
+                .surf
+                .in_row(dx.saturating_add(count).saturating_mul(db as u32) - 1)
+        {
+            return false;
+        }
+        // Runs of pixels: where each begins in the source and the destination, and how many.
+        let mut runs = [(0u64, 0u64, 0usize); MAX_RUNS];
+        let (mut k, mut done) = (0, 0u32);
+        while done < count {
+            let (Some((src, srun)), Some((dst, drun))) = (
+                self.src.locate((tx + done) * sb as u32, ty),
+                d.surf.locate((dx + done) * db as u32, dy),
+            ) else {
+                return false;
+            };
+            let px = ((count - done) as usize)
+                .min(srun as usize / sb)
+                .min(drun as usize / db)
+                .min(CHUNK);
+            if px == 0 || k == MAX_RUNS {
+                return false;
+            }
+            runs[k] = (src, dst, px);
+            k += 1;
+            done += px as u32;
+        }
+        let runs = &runs[..k];
+        // The line reads each texel just before it stores a pixel, so overlap is not a copy.
+        let overlap = |a: u64, an: usize, b: u64, bn: usize| a < b + bn as u64 && b < a + an as u64;
+        if runs
+            .iter()
+            .any(|&(s, _, p)| runs.iter().any(|&(_, d, q)| overlap(s, p * sb, d, q * db)))
+        {
+            return false;
+        }
+        let (mut from, mut to) = ([0u8; CHUNK * 4], [0u8; CHUNK * 4]);
+        runs.iter().all(|&(src, dst, px)| {
+            if !mem.read(src, &mut from[..px * sb]) {
+                return false;
+            }
+            for (f, t) in from.chunks_exact(sb).zip(to.chunks_exact_mut(db)).take(px) {
+                let Some(pixel) = self.texel(self.sdepth.load(f)) else {
+                    return false;
+                };
+                d.depth.store(pixel, t);
+            }
+            mem.write(dst, &to[..px * db])
+        })
+    }
+
     /// Store the texel at `(tx, ty)` at pixel `(x, y)`; a texel the source
     /// does not hold is skipped. False if the destination is not backed.
     fn put<M: Memory>(&self, mem: &mut M, (x, y): (i64, i64), (tx, ty): (i64, i64)) -> bool {
@@ -161,6 +258,32 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, v0: &Vertex, 
         let (n, k) = (i64::from(n), i64::from(k));
         ((q16(a) * (n - k) + q16(b) * k).div_euclid(n) + q16(bias)) >> 16
     };
+    // Across a row, one texel a pixel, on one texel row: what a texture upload sends.
+    let step = i64::from(n) * 65536;
+    #[cfg(test)]
+    let rows = !PIXELWISE.with(std::cell::Cell::get);
+    #[cfg(not(test))]
+    let rows = true;
+    if rows
+        && y0 == y1
+        && x1 - x0 == n
+        && n > 0
+        && q16(v1[2]) - q16(v0[2]) == step
+        && q16(v1[3]) == q16(v0[3])
+        && x.copy_row(
+            mem,
+            (i64::from(x0), i64::from(y0)),
+            (
+                at(v0[2], v1[2], st.bias[0], 0),
+                at(v0[3], v1[3], st.bias[1], 0),
+            ),
+            n,
+        )
+    {
+        #[cfg(test)]
+        COPIED.with(|c| c.set(c.get() + 1));
+        return;
+    }
     let mut missed = false;
     for k in 0..n {
         let at_pixel = (

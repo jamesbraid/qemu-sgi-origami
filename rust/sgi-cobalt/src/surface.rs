@@ -93,6 +93,12 @@ impl<'a> Surface<'a> {
         Some((entry & 0xff_ffff) << 12)
     }
 
+    /// Whether byte `x` of a row is within the row's own length: a flat buffer's rows are laid
+    /// out at a fixed pitch, and `locate` says so once for a byte past it.
+    pub fn in_row(&self, x: u32) -> bool {
+        !self.flat || u64::from(x) < FLAT_PITCH
+    }
+
     /// The physical address of byte `x` of row `y`, and how many bytes from
     /// there lie in the same tile row.
     pub fn locate(&self, x: u32, y: u32) -> Option<(u64, u64)> {

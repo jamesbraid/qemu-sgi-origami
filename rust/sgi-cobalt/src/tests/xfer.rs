@@ -625,3 +625,67 @@ fn a_pixel_transfer_into_a_16_bit_screen_is_not_dithered() {
         assert_eq!(got, [want; 4]);
     }
 }
+
+/// Lines of random shape into the screen and into the host buffer itself, as the pixel loop
+/// draws them and as the row copy does: the same bytes, the same log, and some lines copied.
+#[test]
+fn a_row_copy_leaves_the_bytes_the_pixel_loop_does() {
+    let mut seed = 0x1234_5678_9abc_def1u64;
+    let mut rnd = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n) as i32
+    };
+    let mut copied = 0;
+    for round in 0..150 {
+        let into_host = round % 3 == 2;
+        let mut lines = vec![];
+        for _ in 0..6 {
+            let n = [1, 2, 5, 16, 33, 64, 128][rnd(7) as usize];
+            let (x0, y, t) = (rnd(if into_host { 560 } else { 400 }), rnd(4), rnd(4));
+            let s0 = if into_host {
+                x0 + rnd(5) - 2
+            } else {
+                rnd(420) - 10
+            };
+            let (s1, t) = match rnd(5) {
+                0 => (rnd(500), t),
+                _ => (s0 + n, t),
+            };
+            lines.push([x0, x0 + n, y, s0, s1, t]);
+        }
+        // Source and destination types, raw where they agree and converted where they do not.
+        let (sty, sdepth) =
+            [(2, 1), (3, 1), (4, 2), (5, 2), (6, 0), (7, 1), (8, 0)][rnd(7) as usize];
+        let (dst, mut bytes) = if into_host {
+            (host_dest(4, 2), vec![])
+        } else {
+            ([FMT32, FMT16, FMT32][rnd(3) as usize] | FRONT, vec![])
+        };
+        for off in [HOST, super::SCREEN] {
+            let len = if off == HOST { 8192 } else { 0x18_0000 };
+            bytes.extend((0..len).map(|_| rnd(256) as u8));
+        }
+        let mut out: Vec<(Vec<u8>, Vec<_>)> = vec![];
+        for pixelwise in [true, false] {
+            let mut r = rig();
+            r.ram.bytes[HOST as usize..][..8192].copy_from_slice(&bytes[..8192]);
+            r.ram.bytes[super::SCREEN as usize..][..0x18_0000].copy_from_slice(&bytes[8192..]);
+            crate::xfer::PIXELWISE.with(|p| p.set(pixelwise));
+            let before = crate::xfer::COPIED.with(std::cell::Cell::get);
+            r.run(&xfer(dst, host_tex(sty, sdepth), 0, &[], &lines));
+            if !pixelwise {
+                copied += crate::xfer::COPIED.with(std::cell::Cell::get) - before;
+            }
+            out.push((r.ram.bytes.clone(), r.ram.log.clone()));
+        }
+        crate::xfer::PIXELWISE.with(|p| p.set(false));
+        assert!(
+            out[0].0 == out[1].0,
+            "round {round} {lines:?}: bytes differ"
+        );
+        assert_eq!(out[0].1, out[1].1, "round {round} {lines:?}");
+    }
+    assert!(copied > 100, "{copied} lines copied a run at a time");
+}
