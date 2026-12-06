@@ -454,7 +454,7 @@ static char *cobalt_get_gpu_phases(Object *obj, Error **errp)
 /* Test-only counters: the draw times, the waits and the aperture accesses. */
 static char *cobalt_get_prof_stats(Object *obj, Error **errp)
 {
-    uint64_t v[64];
+    uint64_t v[512];
     size_t n = sgi_cobalt_prof_stats(v, ARRAY_SIZE(v));
     GString *out = g_string_new("");
 
