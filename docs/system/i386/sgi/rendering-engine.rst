@@ -1920,6 +1920,10 @@ or more (about 4 million pixels), whose weights need 128-bit products, and:
 - a transfer into a flat buffer that reaches past pixel 4095 (or a row below
   it, once the rows it runs into are counted), a line over 8192 pixels, a
   triangle over 4096 pixels;
+- a 2D textured rectangle (a screen copy, stretch, pattern fill or glyph) and
+  a fan fill, until their kernels exist. A first texture copy kernel was
+  written and not merged: it differed from the reference on a glyph, on a
+  flat source and on an 8-bit tiled source, causes not found (*unknown*);
 - a primitive that reads pages it also stores to: a texture that is the
   buffer drawn into, or a copy whose source and destination share a page.
   The CPU's order within such a primitive is the pixel order, which parallel
