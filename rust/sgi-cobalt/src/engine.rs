@@ -55,6 +55,8 @@ struct Marker {
     status: [u32; S_WORDS],
     /// When the guest stored its node's owner bit and when the walk copied it, for the profile.
     stamp: (u64, u64),
+    /// When the walk finished queueing it, for the profile.
+    walked: u64,
 }
 
 /// Nodes one start or doorbell may walk before the engine gives up on a
@@ -1401,6 +1403,7 @@ impl Engine {
             cause,
             status,
             stamp: self.stamp,
+            walked: prof::now_ns(),
         });
         self.stamp = (0, 0);
     }
@@ -1489,6 +1492,9 @@ impl Engine {
                 self.st.occlusion |= u32::from(t.hits_before(m.at));
             }
             prof::marker_retired(m.stamp, m.cause & CAUSE_PACKET != 0);
+            if m.cause != 0 {
+                prof::stop_retired(m.walked);
+            }
             if let Some((addr, sync)) = m.release {
                 let verdict = sync.then_some(self.st.occlusion != 0);
                 self.release_at(mem, addr, verdict);

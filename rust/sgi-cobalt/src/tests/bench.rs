@@ -528,7 +528,8 @@ fn bench_quake_slice_pipe() {
         .and_then(|v| v.parse::<f64>().ok())
         .unwrap_or(10.0);
     for _ in 0..reps {
-        let mut before = vec![0u64; crate::prof::NAMES.len()];
+        let all = crate::prof::NAMES.len() + crate::prof::HNAMES.len() * (crate::prof::BUCKETS + 1);
+        let mut before = vec![0u64; all];
         crate::prof::snapshot(&mut before);
         let (mem, report, [cpu, tile], secs) = crate::replay::replay_board_pipe(
             &text,
@@ -538,7 +539,7 @@ fn bench_quake_slice_pipe() {
         )
         .unwrap();
         assert!(report.mismatches.is_empty(), "{:?}", report.mismatches);
-        let mut after = vec![0u64; crate::prof::NAMES.len()];
+        let mut after = vec![0u64; all];
         crate::prof::snapshot(&mut after);
         let d = |n: &str| {
             let i = crate::prof::NAMES.iter().position(|x| *x == n).unwrap();
@@ -562,6 +563,23 @@ fn bench_quake_slice_pipe() {
             "  clears {} clear-ns {} quads-2d {} quad-ns {} xfer-ns {} xfer-tris {} lines {} points {}",
             d("clears"), d("clear-ns"), d("quads-2d"), d("quad-ns"), d("xfer-ns"), d("xfer-tris"), d("lines"), d("points")
         );
+        let mut all_c = String::from("  counters:");
+        for (i, n) in crate::prof::NAMES.iter().enumerate() {
+            if after[i] != before[i] {
+                all_c += &format!(" {n}={}", after[i] - before[i]);
+            }
+        }
+        println!("{all_c}");
+        // Stage histograms: ms a frame (sum of the stage over the run / frames) and the mean us.
+        let mut line = String::from("  stages ms/frame (mean us, n):");
+        for h in ["m-engine-turn", "m-drain", "m-start-copy", "m-copy-pop"] {
+            let base = crate::prof::NAMES.len()
+                + crate::prof::HNAMES.iter().position(|x| *x == h).unwrap() * (crate::prof::BUCKETS + 1);
+            let n: u64 = (0..crate::prof::BUCKETS).map(|b| after[base + b] - before[base + b]).sum();
+            let sum = after[base + crate::prof::BUCKETS] - before[base + crate::prof::BUCKETS];
+            line += &format!(" {h} {:.2} ({:.0}, {n})", sum as f64 / 1e6 / frames, sum as f64 / 1e3 / n.max(1) as f64);
+        }
+        println!("{line}");
     }
 }
 

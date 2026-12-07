@@ -50,6 +50,9 @@ counters! {
     TexNs = "tex-level-ns",
     PendIters = "pend-iters",
     Markers = "markers",
+    ProcWorkNs = "proc-work-ns",
+    ProcPendNs = "proc-pend-ns",
+    ProcIdleNs = "proc-idle-ns",
 }
 
 static COUNT: [AtomicU64; NAMES.len()] = [const { AtomicU64::new(0) }; NAMES.len()];
@@ -111,10 +114,12 @@ pub(crate) enum H {
     GuestTurn,
     /// A start write to the copy of the next stop node.
     StartCopy,
+    /// The walk's end at a stop (interrupt or idle) to the pool having retired every job before it.
+    Drain,
 }
-const HNAMES: &[&str] = &[
+pub(crate) const HNAMES: &[&str] = &[
     "m-ring-copy", "m-copy-pop", "m-pop-irq", "m-irq-pump", "m-pump-read", "m-ring-irq", "m-ring-read",
-    "m-park-wake", "m-spin-wake", "m-engine-turn", "m-guest-turn", "m-start-copy",
+    "m-park-wake", "m-spin-wake", "m-engine-turn", "m-guest-turn", "m-start-copy", "m-drain",
 ];
 pub(crate) const BUCKETS: usize = 20;
 static HIST: [[AtomicU64; BUCKETS + 1]; HNAMES.len()] =
@@ -185,6 +190,11 @@ pub(crate) fn marker_retired((ring, copy): (u64, u64), stop: bool) {
         MARK_RING.store(ring, Ordering::Relaxed);
         MARK_POP.store(t, Ordering::Relaxed);
     }
+}
+
+/// The pool retired a stop marker's jobs.
+pub(crate) fn stop_retired(walked: u64) {
+    hist(H::Drain, now_ns().saturating_sub(walked));
 }
 
 /// The interrupt line rose: the stop interrupt's time from retirement and from the owner store.

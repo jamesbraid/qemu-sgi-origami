@@ -544,6 +544,12 @@ impl Front {
             tables: u64::MAX,
         };
         let mut moved = false;
+        let mut mark = Instant::now();
+        let mut lap = |c: prof::C| {
+            let n = Instant::now();
+            prof::add(c, n.duration_since(mark).as_nanos() as u64);
+            mark = n;
+        };
         while !self.exit.load(Acquire) {
             let target = self.pushed.load(Acquire);
             let mut did = false;
@@ -570,6 +576,7 @@ impl Front {
                 moved |= self.publish(&mut eng, &mut last);
             }
             if did {
+                lap(prof::C::ProcWorkNs);
                 continue;
             }
             if eng.pending() && !self.faulted.load(Acquire) {
@@ -579,6 +586,7 @@ impl Front {
                     self.outbox.wake_now();
                 }
                 eng.help();
+                lap(prof::C::ProcPendNs);
                 continue;
             }
             self.done.store(target, Release);
@@ -589,7 +597,9 @@ impl Front {
             } else {
                 self.outbox.wake();
             }
+            lap(prof::C::ProcWorkNs);
             self.idle();
+            lap(prof::C::ProcIdleNs);
         }
     }
 }
