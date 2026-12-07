@@ -531,9 +531,14 @@ fn bench_quake_slice_pipe() {
         let all = crate::prof::NAMES.len() + crate::prof::HNAMES.len() * (crate::prof::BUCKETS + 1);
         let mut before = vec![0u64; all];
         crate::prof::snapshot(&mut before);
+        let host = if std::env::var_os("FLAT").is_some() {
+            crate::replay::SparseHost::flat()
+        } else {
+            crate::replay::SparseHost::mapped()
+        };
         let (mem, report, [cpu, tile], secs) = crate::replay::replay_board_pipe(
             &text,
-            crate::replay::SparseHost::mapped(),
+            host,
             Some(&state),
             tiles,
         )
