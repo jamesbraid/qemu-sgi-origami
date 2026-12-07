@@ -611,6 +611,10 @@ impl Memory for TileMem<'_> {
         true
     }
 
+    fn levels_fixed(&self) -> bool {
+        true
+    }
+
     fn lend(&mut self, addr: u64, len: usize, _write: bool) -> Option<*mut u8> {
         let c = self.at(addr)?;
         (len as u64 <= c.end - addr).then(|| c.ptr.wrapping_add((addr - c.base) as usize))

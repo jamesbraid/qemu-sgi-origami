@@ -182,6 +182,9 @@ pub struct Sampler<'a> {
     levels: RefCell<[Slot; 13]>,
     /// The answer of `cannot_fault`, once asked for.
     backed: Cell<Option<bool>>,
+    /// The levels were current once and the machine says they stay right: `current` is not asked
+    /// again.
+    pinned: Cell<bool>,
 }
 
 /// What a level of detail asks of the levels: one at a filter, or two blended by `w` of 256.
@@ -279,6 +282,7 @@ impl<'a> Sampler<'a> {
             border: border_colour(st.tex_param[3], wrap, class),
             levels: RefCell::default(),
             backed: Cell::default(),
+            pinned: Cell::default(),
         })
     }
 
@@ -441,12 +445,20 @@ impl<'a> Sampler<'a> {
         })
     }
 
+    /// Stop asking whether the levels are current, after a `refresh`.
+    pub(crate) fn pin(&self) {
+        self.pinned.set(true);
+    }
+
     fn current_level(&self, k: i64) -> bool {
         matches!(&self.levels.borrow()[k as usize], Slot::Cached(l) if !l.is_stale())
     }
 
     /// Whether every level a sample reads is still current: a store to its pages marks it stale.
     pub(crate) fn current(&self) -> bool {
+        if self.pinned.get() {
+            return true;
+        }
         let top = if self.wants_lod() { self.hi } else { self.lo };
         (self.lo..=top).all(|k| self.current_level(k))
     }
