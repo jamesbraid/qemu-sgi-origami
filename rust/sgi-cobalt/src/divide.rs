@@ -21,6 +21,10 @@ fn div_wide(n: u128, d: u64) -> u128 {
     if hi == 0 {
         return u128::from(lo / d);
     }
+    // `hi` is usually below `d`: then one 128-by-64 divide gives the quotient.
+    if hi < d {
+        return u128::from(div_128_by_64(hi, lo, d));
+    }
     let (q_hi, r) = (hi / d, hi % d);
     u128::from(q_hi) << 64 | u128::from(div_128_by_64(r, lo, d))
 }
