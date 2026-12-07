@@ -10,7 +10,7 @@ use crate::draw::{read_span, surface};
 use crate::draw3d::Cover;
 use crate::engine::State;
 use crate::mem::{Level, LevelSpec, Memory};
-use crate::pixel::{texel_to_rgba, Depth};
+use crate::pixel::{modulate, texel_to_rgba, Depth};
 use crate::rendering_engine::{
     texenv_mode as env, texgen_format as fmt, texgen_lod as lod, texgen_mode as md,
 };
@@ -770,8 +770,10 @@ impl Lanes<'_, '_> {
         // Inside the triangle the weights are not negative, so the position is a mean of the
         // vertices' coordinates, at most 2^42.
         let texel = self.sample(u0 as i64, v0 as i64, lod);
-        let c = s.environment(cf.to_be_bytes(), texel);
-        u32::from_be_bytes(c)
+        if s.func == MODULATE && s.class != ALPHA {
+            return modulate(cf, u32::from_be_bytes(texel));
+        }
+        u32::from_be_bytes(s.environment(cf.to_be_bytes(), texel))
     }
 
     #[inline]
