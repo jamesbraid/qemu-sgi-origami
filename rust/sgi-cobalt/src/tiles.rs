@@ -662,7 +662,8 @@ type Run = Box<dyn Fn(&Job, Tile) + Send + Sync>;
 /// What the engine's producer side keeps of the pool.
 pub(crate) struct TileRender {
     pool: Arc<TilePool<Job, Run>>,
-    /// Worker threads the pool has; with none the walk's thread runs the tiles.
+    /// Worker threads the pool has; with none the processor runs every tile.
+    #[cfg(test)]
     threads: usize,
     pub(crate) shared: Arc<Shared>,
     /// A packet may have changed the registers since the entry was made.
@@ -716,6 +717,9 @@ pub(crate) struct TileRender {
     pub(crate) serial: u64,
     /// Of the clashes, those a texture read caused.
     pub(crate) clash_reads: u64,
+    /// Tests that hold the pool at a gate keep the processor from running its tiles.
+    #[cfg(test)]
+    pub(crate) no_help: bool,
 }
 
 /// What the state table and the budget did, for the tests.
@@ -804,6 +808,7 @@ impl TileRender {
         }));
         TileRender {
             pool,
+            #[cfg(test)]
             threads: workers,
             shared,
             maybe_changed: false,
@@ -838,6 +843,8 @@ impl TileRender {
             clashes: 0,
             serial: 0,
             clash_reads: 0,
+            #[cfg(test)]
+            no_help: false,
         }
     }
 
@@ -939,17 +946,12 @@ impl TileRender {
 
     /// Run a tile on this thread if one is ready, else give the workers the processor.
     pub(crate) fn help(&self) {
-        if !self.pool.run_ready() {
+        #[cfg(test)]
+        if self.no_help && self.threads > 0 {
             std::thread::yield_now();
+            return;
         }
-    }
-
-    /// Wait a moment for the pool: run a tile only where no worker thread would, else leave the
-    /// processor to them.
-    pub(crate) fn help_idle(&self) {
-        if self.threads == 0 {
-            self.help();
-        } else {
+        if !self.pool.run_ready() {
             std::thread::yield_now();
         }
     }

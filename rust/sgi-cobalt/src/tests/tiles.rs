@@ -23,6 +23,8 @@ pub(super) struct TestRam {
     pub(super) delay_ms: AtomicU64,
     /// While set, a worker's first use of a span waits: no job retires.
     pub(super) gate: AtomicBool,
+    /// While set, a pool worker's first use of a span waits; other threads' do not.
+    pub(super) pool_gate: AtomicBool,
     /// The most bytes one `map` lends.
     pub(super) cap: std::sync::atomic::AtomicUsize,
 }
@@ -36,6 +38,7 @@ impl TestRam {
             panic_on_map: AtomicBool::new(false),
             delay_ms: AtomicU64::new(0),
             gate: AtomicBool::new(false),
+            pool_gate: AtomicBool::new(false),
             cap: std::sync::atomic::AtomicUsize::new(usize::MAX),
         }
     }
@@ -51,7 +54,12 @@ impl TileRam for TestRam {
         if ms > 0 {
             std::thread::sleep(std::time::Duration::from_millis(ms));
         }
-        while self.gate.load(Ordering::Relaxed) {
+        while self.gate.load(Ordering::Relaxed)
+            || (self.pool_gate.load(Ordering::Relaxed)
+                && std::thread::current()
+                    .name()
+                    .is_some_and(|n| n.starts_with("cobalt-tile")))
+        {
             std::thread::yield_now();
         }
         let at = usize::try_from(addr).ok().filter(|&a| a < self.len)?;
