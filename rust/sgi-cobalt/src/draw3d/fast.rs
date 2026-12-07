@@ -233,8 +233,13 @@ fn run<M: Memory>(
     }
     let t = ctx.target;
     if let Some(tex) = &t.tex {
-        if !tex.current() && !tex.refresh(mem) {
-            return slow(ctx, mem, rows, y, x0, e, k, n);
+        if !tex.current() {
+            if !tex.refresh(mem) {
+                return slow(ctx, mem, rows, y, x0, e, k, n);
+            }
+            if mem.levels_fixed() {
+                tex.pin();
+            }
         }
     }
     let bytes = n as usize * 4;

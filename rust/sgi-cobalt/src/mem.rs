@@ -51,6 +51,11 @@ pub trait Memory {
     fn tile_ram(&mut self) -> Option<Arc<dyn TileRam>> {
         None
     }
+    /// Whether a draw's decoded texture copies stay right for it whatever is stored later: the
+    /// pool holds a store back until the draws that sample it are done.
+    fn levels_fixed(&self) -> bool {
+        false
+    }
     /// Borrow `len` bytes at `addr` as host memory for a run of pixels (stored to if `write`), or
     /// None where the machine cannot: the caller then goes a pixel at a time. Valid until `unlend`.
     fn lend(&mut self, _addr: u64, _len: usize, _write: bool) -> Option<*mut u8> {
