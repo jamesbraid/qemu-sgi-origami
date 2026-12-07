@@ -123,8 +123,8 @@ const MEMO: usize = 64;
 struct Known {
     x: i64,
     y: i64,
-    u: i128,
-    v: i128,
+    u: i64,
+    v: i64,
 }
 
 /// The sums of `Sampler::at` that a triangle's pixels share, see `Sampler::setup`, and the
@@ -136,6 +136,9 @@ pub struct TexSetup {
     known: [Known; MEMO],
     /// The sums at the last pixel asked for, with its position.
     last: (i64, i64, [i128; 3]),
+    /// A position did not fit 64 bits (a neighbour just outside a sliver of a triangle): the
+    /// positions are worked out whole from then on, and none is kept.
+    big: bool,
 }
 
 impl TexSetup {
@@ -148,6 +151,12 @@ impl TexSetup {
     pub(crate) fn step(&self) -> [i128; 3] {
         self.dx
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Set by a test so that every triangle's positions are worked out whole.
+    pub(crate) static FORCE_BIG: Cell<bool> = const { Cell::new(false) };
 }
 
 /// The texture of the state's texture words, ready to sample.
@@ -340,6 +349,10 @@ impl<'a> Sampler<'a> {
                 v: 0,
             }; MEMO],
             last: (0, i64::MIN, [0; 3]),
+            #[cfg(test)]
+            big: FORCE_BIG.with(Cell::get),
+            #[cfg(not(test))]
+            big: false,
         }
     }
 
@@ -365,11 +378,16 @@ impl<'a> Sampler<'a> {
         }
         let point = |t: &mut TexSetup, x: i64, y: i64, sums: &dyn Fn() -> [i128; 3]| {
             let slot = &mut t.known[(x & (MEMO as i64 - 1)) as usize];
-            if (slot.x, slot.y) != (x, y) {
-                let (u, v) = at(sums());
-                *slot = Known { x, y, u, v };
+            if !t.big && (slot.x, slot.y) == (x, y) {
+                return (i128::from(slot.u), i128::from(slot.v));
             }
-            (slot.u, slot.v)
+            let (u, v) = at(sums());
+            match (i64::try_from(u), i64::try_from(v)) {
+                (Ok(a), Ok(b)) if !t.big => *slot = Known { x, y, u: a, v: b },
+                (Ok(_), Ok(_)) => {}
+                _ => t.big = true,
+            }
+            (u, v)
         };
         let (u0, v0) = point(t, x, y, &|| base);
         let (dx, dy) = (t.dx, t.dy);
@@ -741,39 +759,80 @@ impl Lanes<'_, '_> {
     pub(crate) fn shade(&self, t: &mut TexSetup, x: i64, y: i64, base: &[i128; 3], cf: u32) -> u32 {
         let s = self.s;
         let (u0, v0, lod) = if s.wants_lod() {
-            let point = |t: &mut TexSetup, x: i64, y: i64, sums: [i128; 3]| {
-                let slot = &mut t.known[(x & (MEMO as i64 - 1)) as usize];
-                if (slot.x, slot.y) != (x, y) {
-                    let (u, v) = position(&sums);
-                    *slot = Known { x, y, u, v };
-                }
-                (slot.u, slot.v)
+            let Some((u0, v0, rho)) = self.step_sizes(t, x, y, base) else {
+                return self.shade_whole(t, base, cf);
             };
-            let (u0, v0) = point(t, x, y, *base);
-            let (dx, dy) = (t.dx, t.dy);
-            let (u1, v1) = point(t, x + 1, y, std::array::from_fn(|k| base[k] + dx[k]));
-            let (u2, v2) = point(t, x, y + 1, std::array::from_fn(|k| base[k] + dy[k]));
-            let rho = [
-                (u1 - u0).abs(),
-                (v1 - v0).abs(),
-                (u2 - u0).abs(),
-                (v2 - v0).abs(),
-            ]
-            .into_iter()
-            .max()
-            .unwrap_or(0);
-            (u0, v0, s.lod_of(rho as u128))
+            (u0, v0, s.lod_of(u128::from(rho)))
         } else {
             let (u, v) = position(base);
-            (u, v, None)
+            (u as i64, v as i64, None)
         };
         // Inside the triangle the weights are not negative, so the position is a mean of the
         // vertices' coordinates, at most 2^42.
-        let texel = self.sample(u0 as i64, v0 as i64, lod);
+        let texel = self.sample(u0, v0, lod);
         if s.func == MODULATE && s.class != ALPHA {
             return modulate(cf, u32::from_be_bytes(texel));
         }
         u32::from_be_bytes(s.environment(cf.to_be_bytes(), texel))
+    }
+
+    /// The position at the pixel and the largest texel step to its neighbours, from the points
+    /// kept; none if a position does not fit 64 bits, which `shade_whole` then works out.
+    #[inline(always)]
+    fn step_sizes(
+        &self,
+        t: &mut TexSetup,
+        x: i64,
+        y: i64,
+        base: &[i128; 3],
+    ) -> Option<(i64, i64, u64)> {
+        if t.big {
+            return None;
+        }
+        let point = |t: &mut TexSetup, x: i64, y: i64, sums: &dyn Fn(&TexSetup) -> [i128; 3]| {
+            let i = (x & (MEMO as i64 - 1)) as usize;
+            let slot = &t.known[i];
+            if (slot.x, slot.y) == (x, y) {
+                return Some((slot.u, slot.v));
+            }
+            let (u, v) = position(&sums(t));
+            let (Ok(u), Ok(v)) = (i64::try_from(u), i64::try_from(v)) else {
+                t.big = true;
+                return None;
+            };
+            t.known[i] = Known { x, y, u, v };
+            Some((u, v))
+        };
+        let (u0, v0) = point(t, x, y, &|_| *base)?;
+        let (u1, v1) = point(t, x + 1, y, &|t| std::array::from_fn(|k| base[k] + t.dx[k]))?;
+        let (u2, v2) = point(t, x, y + 1, &|t| std::array::from_fn(|k| base[k] + t.dy[k]))?;
+        let step = |a: i64, b: i64| a.checked_sub(b).map(i64::unsigned_abs);
+        let rho = step(u1, u0)?
+            .max(step(v1, v0)?)
+            .max(step(u2, u0)?)
+            .max(step(v2, v0)?);
+        Some((u0, v0, rho))
+    }
+
+    /// `shade` with every position whole, for a triangle whose positions do not fit 64 bits.
+    #[cold]
+    fn shade_whole(&self, t: &TexSetup, base: &[i128; 3], cf: u32) -> u32 {
+        let s = self.s;
+        let (u0, v0) = position(base);
+        let (u1, v1) = position(&std::array::from_fn(|k| base[k] + t.dx[k]));
+        let (u2, v2) = position(&std::array::from_fn(|k| base[k] + t.dy[k]));
+        let rho = [
+            (u1 - u0).abs(),
+            (v1 - v0).abs(),
+            (u2 - u0).abs(),
+            (v2 - v0).abs(),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        let texel = self.sample(u0 as i64, v0 as i64, s.lod_of(rho as u128));
+        let c = s.environment(cf.to_be_bytes(), texel);
+        u32::from_be_bytes(c)
     }
 
     #[inline]

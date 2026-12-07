@@ -203,3 +203,12 @@ fn a_row_at_a_time_draws_the_words_a_pixel_at_a_time_does() {
         "the rows were not used"
     );
 }
+
+#[test]
+fn a_row_at_a_time_draws_the_same_when_every_position_is_worked_out_whole() {
+    crate::texture::FORCE_BIG.with(|f| f.set(true));
+    for seed in 1..=40 {
+        same(&format!("seed {seed}"), &scene(seed));
+    }
+    crate::texture::FORCE_BIG.with(|f| f.set(false));
+}
