@@ -35,6 +35,7 @@
 #define DONE            0x00801100u
 #define LOCK            0x00801200u
 #define COUNTER         0x00801300u
+#define GATE            0x00801400u /* LOOP_RELEASE: 0 busy, 1 waits, 2 ends */
 #define LOOP            0x00802000u
 /* The words the wide loop reads, all zero until a store. */
 #define WIDE            0x00810000u
@@ -86,6 +87,8 @@ typedef enum {
     LOOP_KX_CLEAR,  /* the wait of a 32-bit kernel: KX clear, kseg0, lw */
     LOOP_WIDE,      /* reads WIDE_WORDS words per pass, straight-line */
     LOOP_FLASH,     /* waits for a word of the boot flash, cached */
+    LOOP_BUSY,      /* a long pass with IE off, then IE on and a Count read */
+    LOOP_RELEASE,   /* LOOP_BUSY until GATE is set, then a plain wait */
 } LoopKind;
 
 static void emit_jr(SN0Image *p, unsigned int rs)
@@ -313,6 +316,48 @@ static void build_loop(SN0Image *p, LoopKind kind)
             sn0_emit_i(p, SN0_OPC_LD, SN0_R_S0, SN0_R_T1, 0);
         }
         emit_back(p, SN0_OPC_BEQ, SN0_R_T1, SN0_R_ZERO, at);
+    } else if (kind == LOOP_BUSY) {
+        /* Ticks wait for IE; the pass from there refuses at the Count read. */
+        at = p->pos;
+        sn0_emit_mfc0(p, R_T4, SN0_CP0_STATUS);
+        sn0_emit_i(p, SN0_OPC_ADDIU, 0, SN0_R_T1, 0xfffe);
+        sn0_emit(p, mips_and(SN0_R_T2, R_T4, SN0_R_T1));
+        sn0_emit_mtc0(p, SN0_R_T2, SN0_CP0_STATUS);
+        sn0_emit_i(p, SN0_OPC_LUI, 0, SN0_R_T2, 0x0040);
+        sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_T2, SN0_R_T2, 0xffff);
+        emit_back(p, SN0_OPC_BNE, SN0_R_T2, SN0_R_ZERO, p->pos - 4);
+        sn0_emit_mtc0(p, R_T4, SN0_CP0_STATUS);
+        sn0_emit_mfc0(p, SN0_R_T1, CP0_COUNT);
+        emit_back(p, SN0_OPC_BEQ, SN0_R_ZERO, SN0_R_ZERO, at);
+    } else if (kind == LOOP_RELEASE) {
+        /*
+         * Ticks land on the GATE read after the IE-off count. GATE 0: a long
+         * count that refuses at Count; 1: a short one that repeats; more: ends.
+         */
+        unsigned int busy, run, loop, done;
+
+        sn0_emit_li64(p, R_T3, XKPHYS(GATE));
+        busy = p->pos;
+        sn0_emit_i(p, SN0_OPC_ORI, 0, SN0_R_T2, 0x80);
+        sn0_emit_i(p, SN0_OPC_LD, R_T3, SN0_R_T1, 0);
+        run = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_T1, SN0_R_ZERO);
+        sn0_emit_i(p, SN0_OPC_LUI, 0, SN0_R_T2, 0x0010);
+        sn0_patch_branch(p, run, p->pos);
+        sn0_emit_mfc0(p, R_T4, SN0_CP0_STATUS);
+        sn0_emit_i(p, SN0_OPC_ADDIU, 0, SN0_R_T0, 0xfffe);
+        sn0_emit(p, mips_and(SN0_R_T0, R_T4, SN0_R_T0));
+        sn0_emit_mtc0(p, SN0_R_T0, SN0_CP0_STATUS);
+        loop = p->pos;
+        sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_T2, SN0_R_T2, 0xffff);
+        emit_back(p, SN0_OPC_BNE, SN0_R_T2, SN0_R_ZERO, loop);
+        sn0_emit_mtc0(p, R_T4, SN0_CP0_STATUS);
+        sn0_emit_i(p, SN0_OPC_LD, R_T3, SN0_R_T1, 0);
+        sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_T1, SN0_R_T2, 0xffff);
+        emit_back(p, SN0_OPC_BEQ, SN0_R_T2, SN0_R_ZERO, busy);
+        done = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_T1, SN0_R_ZERO);
+        sn0_emit_mfc0(p, SN0_R_T1, CP0_COUNT);
+        emit_back(p, SN0_OPC_BEQ, SN0_R_ZERO, SN0_R_ZERO, busy);
+        sn0_patch_branch(p, done, p->pos);
     } else if (kind == LOOP_STATUS) {
         at = p->pos;
         sn0_emit_mfc0(p, R_T4, SN0_CP0_STATUS);
@@ -878,6 +923,95 @@ static void test_uncached_refuses(void)
     qtest_quit(qts);
 }
 
+/* An anchor that keeps refusing is armed for ever fewer of its ticks. */
+static void test_refusing_anchor_held(void)
+{
+    QTestState *qts;
+    uint64_t arms;
+    uint32_t ticks;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on", LOOP_BUSY, false, false);
+    wait_ticks(qts, 60);
+    arms = counter(qts, "idle-detect-arms");
+    ticks = get_word32(qts, TICKS);
+    g_assert_cmpuint(arms, >=, 2);
+    g_assert_cmpuint(arms * 4, <=, ticks);
+    g_assert_cmpuint(counter(qts, "idle-detect-parks"), ==, 0);
+    qtest_quit(qts);
+}
+
+/* Start a LOOP_RELEASE whose anchor has refused in at least n arms. */
+static QTestState *start_refusing(unsigned int n)
+{
+    QTestState *qts = start("origin200,idle-detect=on", LOOP_RELEASE, false,
+                            false);
+
+    wait_counter(qts, "idle-detect-arms", n);
+    return qts;
+}
+
+/* An anchor that was held and then waits for real parks within the cap. */
+static void test_held_anchor_parks_when_idle(void)
+{
+    QTestState *qts;
+    uint32_t from;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start_refusing(10);
+    /* The tenth arm ends at the next tick, which sets the hold's full skip. */
+    from = get_word32(qts, TICKS) + 2;
+    wait_ticks(qts, from);
+    put_word(qts, GATE, 1);
+    wait_counter(qts, "idle-detect-parks", 1);
+    g_assert_cmpuint(get_word32(qts, TICKS) - from, <=, 48);
+    qtest_quit(qts);
+}
+
+/* A park forgets the anchor's refusals: the next four arms are not held. */
+static void test_park_clears_hold(void)
+{
+    QTestState *qts;
+    uint64_t arms;
+    uint32_t ticks;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start_refusing(6);
+    put_word(qts, GATE, 1);
+    wait_parked(qts);
+    arms = counter(qts, "idle-detect-arms");
+    ticks = get_word32(qts, TICKS);
+    put_word(qts, GATE, 0);
+    wait_ticks(qts, ticks + 8);
+    g_assert_cmpuint(counter(qts, "idle-detect-arms") - arms, >=, 4);
+    qtest_quit(qts);
+}
+
+/* A reset forgets them too. */
+static void test_reset_clears_holds(void)
+{
+    QTestState *qts;
+    uint64_t arms;
+    uint32_t ticks;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start_refusing(6);
+    qtest_qmp_assert_success(qts, "{ 'execute': 'system_reset' }");
+    arms = counter(qts, "idle-detect-arms");
+    ticks = get_word32(qts, TICKS);
+    wait_ticks(qts, ticks + 8);
+    g_assert_cmpuint(counter(qts, "idle-detect-arms") - arms, >=, 4);
+    qtest_quit(qts);
+}
+
 static void test_counting_loop_refuses(void)
 {
     g_autofree char *why = NULL;
@@ -1343,6 +1477,14 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-idle-detect/status-toggle-parks",
                    test_status_toggle_parks);
     qtest_add_func("/sgi-idle-detect/kx-clear-parks", test_kx_clear_parks);
+    qtest_add_func("/sgi-idle-detect/refusing-anchor-held",
+                   test_refusing_anchor_held);
+    qtest_add_func("/sgi-idle-detect/held-anchor-parks-when-idle",
+                   test_held_anchor_parks_when_idle);
+    qtest_add_func("/sgi-idle-detect/park-clears-hold",
+                   test_park_clears_hold);
+    qtest_add_func("/sgi-idle-detect/reset-clears-holds",
+                   test_reset_clears_holds);
     qtest_add_func("/sgi-idle-detect/counting-loop-refuses",
                    test_counting_loop_refuses);
     qtest_add_func("/sgi-idle-detect/running-park-ends",
