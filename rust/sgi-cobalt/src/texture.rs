@@ -755,7 +755,7 @@ fn position(sums: &[i128; 3]) -> (i128, i128) {
 impl Lanes<'_, '_> {
     /// The fragment colour `cf` after the texture at the pixel whose sums are `base`: what
     /// `coords`, `sample` and `environment` give one after another.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn shade(&self, t: &mut TexSetup, x: i64, y: i64, base: &[i128; 3], cf: u32) -> u32 {
         let s = self.s;
         let (u0, v0, lod) = if s.wants_lod() {
@@ -860,7 +860,7 @@ impl Lanes<'_, '_> {
     }
 
     /// `Sampler::level` over the held copy.
-    #[inline]
+    #[inline(always)]
     fn level(&self, k: i64, u: i64, v: i64, linear: bool) -> [u8; 4] {
         let s = self.s;
         let [su, sv] = [k.min(i64::from(s.log2[0])), k.min(i64::from(s.log2[1]))];
