@@ -502,11 +502,14 @@ pub(crate) struct TileMem<'a> {
     job: u64,
     /// The decoded levels the job's state holds: the only ones it samples.
     levels: &'a [Arc<Level>],
-    /// The two spans last used, the latest first: a row touches the colour and the depth buffer
-    /// in turn.
-    cur: [Option<Cur>; 2],
+    /// The spans last used, the latest first: a row touches the colour and the depth buffer in
+    /// turn, and their pages lie in different grains.
+    cur: [Option<Cur>; WAYS],
     marked: u64,
 }
+
+/// Spans a job keeps before it asks the pool's map again.
+const WAYS: usize = 4;
 
 impl<'a> TileMem<'a> {
     fn new(sh: &'a Shared, ram: &'a Ram, job: u64, levels: &'a [Arc<Level>]) -> TileMem<'a> {
@@ -526,7 +529,7 @@ impl<'a> TileMem<'a> {
             ram,
             job,
             levels,
-            cur: [None; 2],
+            cur: [None; WAYS],
             marked: u64::MAX,
         }
     }
@@ -536,12 +539,15 @@ impl<'a> TileMem<'a> {
         if let Some(c) = self.cur[0].filter(hit) {
             return Some(c);
         }
-        if let Some(c) = self.cur[1].filter(hit) {
-            self.cur.swap(0, 1);
-            return Some(c);
+        for i in 1..WAYS {
+            if let Some(c) = self.cur[i].filter(hit) {
+                self.cur.swap(0, i);
+                return Some(c);
+            }
         }
         let c = self.ram.find(addr).or_else(|| self.ram.map(addr))?;
-        self.cur = [Some(c), self.cur[0]];
+        self.cur.rotate_right(1);
+        self.cur[0] = Some(c);
         Some(c)
     }
 
