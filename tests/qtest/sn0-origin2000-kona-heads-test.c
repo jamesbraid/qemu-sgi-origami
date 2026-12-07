@@ -53,6 +53,8 @@ static void test_head_0_retrace_rate(void)
         video_send(s, REQ_LOAD_FORMAT, format, ARRAY_SIZE(format));
         format[0] = 1;
         video_send(s, REQ_LOAD_FORMAT, format, ARRAY_SIZE(format));
+        /* The worker applies the loads after they return; settle it first. */
+        kona_fence_at(s, KONA_QOM_PATH);
         qtest_irq_intercept_out_named(s, KONA_QOM_PATH, cases[i].pin);
         qtest_clock_step(s, 200 * 1000 * 1000);
         g_assert_cmpuint(qtest_get_irq_raise_count(s, 0), ==, cases[i].raised);
