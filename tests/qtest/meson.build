@@ -81,6 +81,7 @@ slow_qtests = {
   'sgi-crime-legacy-test-ecc-controls': 120,
   'sgi-crime-legacy-test-renderer': 250,
   'sgi-crime-legacy-test-state-profile': 120,
+  'sgi-crime-mte-test-base': 190,
   'sgi-crime-render-test-indexed': 240,
   # The whole binary, run by name: 519 to 661 s at load average 125 to 300,
   # 2026-11-24, against the 60 s default; three times that, rounded up.
