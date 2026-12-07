@@ -4,7 +4,7 @@
 //! will not lend, is drawn a pixel at a time by `Ctx::pixel`, which gives the same bytes.
 
 use super::*;
-use crate::pixel::blend;
+use crate::pixel::{blend, modulate, over};
 use crate::texture::Lanes;
 
 /// The state this path draws: 32-bit colour in a tiled buffer, with 24-bit depth in a tiled one or
@@ -45,17 +45,10 @@ impl Mix {
 
     #[inline]
     fn apply(self, src: u32, dst: u32) -> u32 {
-        let (s, d) = (
-            src.to_be_bytes().map(u32::from),
-            dst.to_be_bytes().map(u32::from),
-        );
-        let near = |c: u32, f: u32| (c * f + 127) / 255;
         match self {
             Mix::Replace => src,
-            Mix::Modulate => u32::from_be_bytes(std::array::from_fn(|i| near(d[i], s[i]) as u8)),
-            Mix::Over => u32::from_be_bytes(std::array::from_fn(|i| {
-                (near(s[i], s[3]) + near(d[i], 255 - s[3])).min(255) as u8
-            })),
+            Mix::Modulate => modulate(src, dst),
+            Mix::Over => over(src, dst),
             Mix::Other(word, k) => blend(word, k, src, dst),
         }
     }

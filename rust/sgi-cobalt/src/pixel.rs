@@ -257,6 +257,69 @@ pub fn rgba_to_texel(ty: u32, [r, g, b, a]: [u8; 4]) -> Option<u32> {
     })
 }
 
+/// Each byte of `a` times the same byte of `b`, as the nearest byte: `(a * b + 127) / 255`.
+#[inline]
+pub fn modulate(a: u32, b: u32) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: SSE2 is part of the x86-64 baseline.
+    unsafe {
+        use std::arch::x86_64::*;
+        let z = _mm_setzero_si128();
+        let wide = |v: u32| _mm_unpacklo_epi8(_mm_cvtsi32_si128(v as i32), z);
+        let p = near(wide(a), wide(b));
+        _mm_cvtsi128_si32(_mm_packus_epi16(p, p)) as u32
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let (a, b) = (a.to_le_bytes(), b.to_le_bytes());
+        u32::from_le_bytes(std::array::from_fn(|i| {
+            ((u32::from(a[i]) * u32::from(b[i]) + 127) / 255) as u8
+        }))
+    }
+}
+
+/// `src` over `dst` by `src`'s alpha, its low byte: `near(src, a) + near(dst, 255 - a)`, to at
+/// most 255, in each byte.
+#[inline]
+pub fn over(src: u32, dst: u32) -> u32 {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: SSE2 is part of the x86-64 baseline.
+    unsafe {
+        use std::arch::x86_64::*;
+        let z = _mm_setzero_si128();
+        let wide = |v: u32| _mm_unpacklo_epi8(_mm_cvtsi32_si128(v as i32), z);
+        let a = _mm_set1_epi16((src & 0xff) as i16);
+        let rest = _mm_sub_epi16(_mm_set1_epi16(255), a);
+        let p = _mm_add_epi16(near(wide(src), a), near(wide(dst), rest));
+        _mm_cvtsi128_si32(_mm_packus_epi16(p, p)) as u32
+    }
+    #[cfg(not(target_arch = "x86_64"))]
+    {
+        let (s, d) = (src.to_le_bytes(), dst.to_le_bytes());
+        let near = |c: u8, f: u32| (u32::from(c) * f + 127) / 255;
+        let a = u32::from(s[0]);
+        u32::from_le_bytes(std::array::from_fn(|i| {
+            (near(s[i], a) + near(d[i], 255 - a)).min(255) as u8
+        }))
+    }
+}
+
+/// `(a * b + 127) / 255` in each 16-bit lane of two lanes below 256.
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+fn near(
+    a: std::arch::x86_64::__m128i,
+    b: std::arch::x86_64::__m128i,
+) -> std::arch::x86_64::__m128i {
+    use std::arch::x86_64::*;
+    // SAFETY: SSE2 is part of the x86-64 baseline.
+    unsafe {
+        // x / 255 is (x + 1 + x / 256) / 256 for the sums below 65535 a product can make.
+        let x = _mm_add_epi16(_mm_mullo_epi16(a, b), _mm_set1_epi16(127));
+        _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(x, _mm_set1_epi16(1)), _mm_srli_epi16(x, 8)), 8)
+    }
+}
+
 /// The comparison functions, numbered as the GL enumerants after never.
 pub fn compare(func: u32, a: u32, b: u32) -> bool {
     match func & 7 {
@@ -434,6 +497,27 @@ mod tests {
                 want,
                 "equation {eq}"
             );
+        }
+    }
+
+    #[test]
+    fn the_byte_products_are_the_nearest_byte_of_the_product() {
+        let near = |c: u32, f: u32| (c * f + 127) / 255;
+        for a in 0..256u32 {
+            for b in 0..256u32 {
+                // The other bytes carry other pairs, so a lane that leaks into another shows.
+                let (x, y) = (a * 0x0100_0101 ^ 0x5a00_a500, b * 0x0001_0101 ^ 0x00c3_3c00);
+                let (xs, ys) = (x.to_le_bytes(), y.to_le_bytes());
+                let want = u32::from_le_bytes(std::array::from_fn(|i| {
+                    near(u32::from(xs[i]), u32::from(ys[i])) as u8
+                }));
+                assert_eq!(modulate(x, y), want, "{x:08x} {y:08x}");
+                let al = u32::from(xs[0]);
+                let over_want = u32::from_le_bytes(std::array::from_fn(|i| {
+                    (near(u32::from(xs[i]), al) + near(u32::from(ys[i]), 255 - al)).min(255) as u8
+                }));
+                assert_eq!(over(x, y), over_want, "{x:08x} {y:08x}");
+            }
         }
     }
 
