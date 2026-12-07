@@ -718,6 +718,16 @@ impl Gpu3d {
         self.pool.retired()
     }
 
+    /// Stores are neither written back nor queued for a readback, or a readback waits.
+    pub fn unwritten(&self) -> bool {
+        self.fault.is_none() && (!self.batch.is_empty() || self.pool.pending())
+    }
+
+    /// Stores no readback holds yet.
+    pub fn unqueued(&self) -> bool {
+        self.pool.unqueued()
+    }
+
     /// A batch is recording.
     pub fn recording(&self) -> bool {
         self.fault.is_none() && !self.batch.is_empty()
