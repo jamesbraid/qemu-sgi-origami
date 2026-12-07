@@ -613,6 +613,17 @@ impl Pool {
         Ok(n)
     }
 
+    /// Block until the GPU has finished the oldest ticket, without writing it back.
+    pub fn wait_oldest(&mut self) -> Result<(), String> {
+        if let Some(t) = self.tickets.front() {
+            let (t0, sub) = (Instant::now(), t.sub.clone());
+            self.phases.fences += 1;
+            self.gpu.wait(Some(sub))?;
+            lap(&mut self.phases.fence_ns, t0);
+        }
+        Ok(())
+    }
+
     /// Wait for the batches, queue the copies of the pages they may have stored to if none are,
     /// and write back the pages the flags say they stored to: every ticket, oldest first.
     pub fn retire<M: Memory>(&mut self, mem: &mut M) -> Result<(), String> {
