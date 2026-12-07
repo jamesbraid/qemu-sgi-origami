@@ -57,6 +57,8 @@ struct Marker {
     stamp: (u64, u64),
     /// When the walk finished queueing it, for the profile.
     walked: u64,
+    /// The occlusion latch as the walk left it: with no tile pool the CPU updates it in walk order.
+    latch: Option<bool>,
 }
 
 /// Nodes one start or doorbell may walk before the engine gives up on a
@@ -555,6 +557,9 @@ pub struct Engine {
     /// Nodes run but not yet handed back, while a batch holds their pixels.
     #[cfg(feature = "gpu")]
     held: Vec<(u64, Option<bool>)>,
+    /// A held node's batch holds pixel transfers, which the guest may read once it has the node back.
+    #[cfg(feature = "gpu")]
+    held_xfer: bool,
     /// The copy of the pool's translation `share_map` handed out.
     map: Option<Arc<PoolMap>>,
     /// Decoded texture levels, lent to the call that is running.
@@ -609,6 +614,8 @@ impl Engine {
             gpu: None,
             #[cfg(feature = "gpu")]
             held: Vec::new(),
+            #[cfg(feature = "gpu")]
+            held_xfer: false,
             map: None,
             texcache: TexCache::default(),
             tables_gen: 0,
@@ -675,6 +682,7 @@ impl Engine {
         if let Some(g) = self.gpu.as_mut() {
             g.reset();
             self.held.clear();
+            self.held_xfer = false;
         }
     }
 
@@ -988,7 +996,7 @@ impl Engine {
     /// Hand a node back now, or once the batch that draws its pixels has run.
     fn release_or_hold<M: Memory>(&mut self, mem: &mut M, base: u64, verdict: Option<bool>) {
         #[cfg(feature = "gpu")]
-        if self.gpu.as_ref().is_some_and(|g| g.is_open()) {
+        if self.gpu_holds() {
             self.held.push((base, verdict));
             return;
         }
@@ -1351,7 +1359,7 @@ impl Engine {
     /// The engine is run by a command processor and draws on the pool: finish and sync nodes,
     /// the idle stop and the context dump wait for the pool in `markers`.
     fn deferring(&self) -> bool {
-        self.pipelined && self.tiles.is_some()
+        self.pipelined && (self.tiles.is_some() || self.has_gpu())
     }
 
     /// A command processor runs this engine.
@@ -1381,7 +1389,10 @@ impl Engine {
 
     /// Jobs or completions are waiting for the pool.
     pub fn pending(&self) -> bool {
-        self.deferring() && (!self.markers.is_empty() || self.tiles.as_ref().is_some_and(|t| t.in_flight()))
+        self.deferring()
+            && (!self.markers.is_empty()
+                || self.tiles.as_ref().is_some_and(|t| t.in_flight())
+                || self.gpu_busy())
     }
 
     /// A test that holds the pool at a gate: the processor leaves the tiles to the workers.
@@ -1401,8 +1412,9 @@ impl Engine {
 
     /// Queue a completion behind the jobs queued so far, with the registers as they stand.
     fn queue_marker(&mut self, base: Option<u64>, release: Option<(u64, bool)>, cause: u32) {
-        let at = self.tiles.as_ref().map_or(0, TileRender::head);
+        let at = self.tiles.as_ref().map_or_else(|| self.gpu_mark(), TileRender::head);
         let status = status_of(&self.st);
+        let latch = self.tiles.is_none().then_some(self.st.occlusion != 0);
         self.markers.push_back(Marker {
             at,
             base,
@@ -1412,6 +1424,7 @@ impl Engine {
             status,
             stamp: self.stamp,
             walked: prof::now_ns(),
+            latch,
         });
         self.stamp = (0, 0);
     }
@@ -1434,11 +1447,15 @@ impl Engine {
         if let Some(m) = self.markers.back_mut() {
             m.dump = at.map(|a| (a, bytes));
         }
+        self.gpu_settle(mem);
     }
 
     /// Wait, running tiles, until the hand-back of the node at `base` has completed: a ring that
     /// comes round to it would read the owner bit as a new node.
     fn wait_marker<M: Memory>(&mut self, mem: &mut M, base: u64) {
+        if self.markers.iter().any(|m| m.base == Some(base)) {
+            self.gpu_settle(mem);
+        }
         while self.markers.iter().any(|m| m.base == Some(base)) && !self.faulted_now() {
             if !self.retire(mem, false) {
                 self.help();
@@ -1451,7 +1468,12 @@ impl Engine {
     /// the status is the walk's own.
     pub(crate) fn retire<M: Memory + ?Sized>(&mut self, mem: &mut M, rest: bool) -> bool {
         let Some(t) = self.tiles.as_mut() else {
-            return false;
+            let mut did = self.gpu_poll(mem);
+            did |= self.complete_ready(mem);
+            if rest && self.markers.is_empty() && !self.gpu_busy() {
+                self.shown = status_of(&self.st);
+            }
+            return did;
         };
         let tail = t.poll();
         let mut did = std::mem::replace(&mut self.seen_tail, tail) != tail;
@@ -1484,7 +1506,7 @@ impl Engine {
     /// Complete the markers the pool has retired up to, in order. After a fault none is: they are
     /// dropped and their nodes stay owned.
     fn complete_ready<M: Memory + ?Sized>(&mut self, mem: &mut M) -> bool {
-        let tail = self.tiles.as_ref().map_or(0, |t| t.tail());
+        let tail = self.tiles.as_ref().map_or_else(|| self.gpu_retired(), |t| t.tail());
         let mut did = false;
         while self.markers.front().is_some_and(|m| m.at <= tail) {
             if self.faulted_now() {
@@ -1504,7 +1526,7 @@ impl Engine {
                 prof::stop_retired(m.walked);
             }
             if let Some((addr, sync)) = m.release {
-                let verdict = sync.then_some(self.st.occlusion != 0);
+                let verdict = sync.then(|| m.latch.unwrap_or(self.st.occlusion != 0));
                 self.release_at(mem, addr, verdict);
             }
             if let Some((addr, bytes)) = m.dump {
@@ -2113,6 +2135,7 @@ impl Engine {
             .as_mut()
             .is_some_and(|g| g.xfer_triangle(&self.st, mem, t))
         {
+            self.held_xfer = true;
             return true;
         }
         // A failed device takes the primitive: the CPU does not draw in its place.
@@ -2125,17 +2148,64 @@ impl Engine {
             .as_mut()
             .is_some_and(|g| g.xfer_line(&self.st, mem, a, b))
         {
+            self.held_xfer = true;
             return true;
         }
         !self.gpu_sync(mem)
     }
 
-    /// Run the batch, then hand back the nodes it kept.
+    /// The batch is closed and the nodes it kept are handed back, or queued behind it as markers.
+    /// Under a command processor nothing waits: a marker completes when its readback has landed.
     pub(crate) fn gpu_settle<M: Memory>(&mut self, mem: &mut M) {
-        if self.gpu_sync_for(mem, crate::gpu::Close::Settle) {
+        if !self.deferring() {
+            self.gpu_drain(mem);
+            return;
+        }
+        if self.gpu.is_none() {
+            return;
+        }
+        // Transfers store pixels the guest may read once it has the node back: those nodes are
+        // markers, behind the readback the batch gets.
+        if std::mem::take(&mut self.held_xfer) {
+            let at = self.gpu_mark();
+            let status = status_of(&self.st);
+            for (base, verdict) in std::mem::take(&mut self.held).into_iter().rev() {
+                let release = self.link_addr(base).map(|a| (a, false));
+                self.markers.push_front(Marker {
+                    at,
+                    base: Some(base),
+                    release,
+                    dump: None,
+                    cause: 0,
+                    status,
+                    stamp: (0, 0),
+                    walked: 0,
+                    latch: verdict,
+                });
+            }
+        }
+        let made = self.gpu_made();
+        let armed = self.markers.iter().any(|m| m.at > made);
+        if let Some(g) = self.gpu.as_mut() {
+            g.close(mem, armed);
+        }
+        self.note_wide_flat(mem);
+        if !self.gpu_faulted() {
             for (base, verdict) in std::mem::take(&mut self.held) {
                 self.release(mem, base, verdict);
             }
+        }
+    }
+
+    /// Close the batch and wait until everything it and the earlier ones stored is in guest RAM,
+    /// then hand back what was kept.
+    pub(crate) fn gpu_drain<M: Memory>(&mut self, mem: &mut M) {
+        if self.gpu_sync_for(mem, crate::gpu::Close::Settle) {
+            self.held_xfer = false;
+            for (base, verdict) in std::mem::take(&mut self.held) {
+                self.release(mem, base, verdict);
+            }
+            self.complete_ready(mem);
         }
     }
 
@@ -2143,6 +2213,64 @@ impl Engine {
         if self.held.iter().any(|h| h.0 == base) {
             self.gpu_settle(mem);
         }
+    }
+
+    /// Whether a node run now must wait to be handed back: the batch that draws it is not sent.
+    fn gpu_holds(&self) -> bool {
+        self.gpu.as_ref().is_some_and(|g| {
+            if self.deferring() {
+                g.recording()
+            } else {
+                g.is_open()
+            }
+        })
+    }
+
+    /// The readback a marker queued now waits for.
+    fn gpu_mark(&self) -> u64 {
+        self.gpu.as_ref().map_or(0, |g| g.mark())
+    }
+
+    fn gpu_retired(&self) -> u64 {
+        self.gpu.as_ref().map_or(0, |g| g.retired())
+    }
+
+    fn gpu_made(&self) -> u64 {
+        self.gpu.as_ref().map_or(0, |g| g.made())
+    }
+
+    /// Readbacks are queued that are not yet written back.
+    fn gpu_busy(&self) -> bool {
+        self.gpu.as_ref().is_some_and(|g| g.made() != g.retired())
+    }
+
+    /// Stores of the GPU back end are not in guest RAM yet: a batch records, or a readback is
+    /// not queued or not written back.
+    pub(crate) fn gpu_unwritten(&self) -> bool {
+        self.gpu.as_ref().is_some_and(|g| g.unwritten())
+    }
+
+    /// Queue the readback of the stores no marker asked for, so a caller that waits for the engine
+    /// finds them in guest RAM. True if it queued one.
+    pub(crate) fn drain_gpu<M: Memory>(&mut self, mem: &mut M) -> bool {
+        let queue = self.deferring()
+            && self.markers.is_empty()
+            && self.gpu.as_ref().is_some_and(|g| g.recording() || g.unqueued());
+        if queue {
+            if let Some(g) = self.gpu.as_mut() {
+                g.close(mem, true);
+            }
+            self.note_wide_flat(mem);
+            for (base, verdict) in std::mem::take(&mut self.held) {
+                self.release(mem, base, verdict);
+            }
+        }
+        queue
+    }
+
+    /// Write back the readbacks the GPU has finished; whether any were.
+    fn gpu_poll<M: Memory + ?Sized>(&mut self, mem: &mut M) -> bool {
+        self.gpu.as_mut().is_some_and(|g| g.poll(mem) > 0)
     }
 
     /// The GPU back end, wherever the draws run.
@@ -2165,7 +2293,7 @@ impl Engine {
         dst: &wgpu::Buffer,
         stride: u32,
     ) -> Result<Option<(u32, u32)>, String> {
-        self.gpu_settle(mem);
+        self.gpu_drain(mem);
         match self.gpu.as_mut() {
             Some(g) => g.compose(mem, plane, dst, stride),
             None => Ok(None),
@@ -2206,6 +2334,24 @@ impl Engine {
     }
     pub(crate) fn gpu_settle<M: Memory>(&mut self, _mem: &mut M) {}
     fn gpu_settle_if_held<M: Memory>(&mut self, _mem: &mut M, _base: u64) {}
+    fn gpu_mark(&self) -> u64 {
+        0
+    }
+    fn gpu_retired(&self) -> u64 {
+        0
+    }
+    fn gpu_busy(&self) -> bool {
+        false
+    }
+    fn gpu_poll<M: Memory + ?Sized>(&mut self, _mem: &mut M) -> bool {
+        false
+    }
+    pub(crate) fn gpu_unwritten(&self) -> bool {
+        false
+    }
+    pub(crate) fn drain_gpu<M: Memory>(&mut self, _mem: &mut M) -> bool {
+        false
+    }
     fn gpu_table<M: Memory>(&mut self, _mem: &mut M, _desc: bool, _index: usize) {}
 }
 

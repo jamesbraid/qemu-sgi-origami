@@ -1221,6 +1221,95 @@ fn the_processor_times_its_steps_where_there_is_a_gpu_back_end() {
     assert!(ns > 0, "{ns}");
 }
 
+/// The stop a finish node raises comes after the pixels of everything before it are in guest RAM,
+/// and every node is handed back.
+#[test]
+fn a_finish_node_through_the_processor_raises_its_stop_after_the_pixels_land() {
+    let Some(a) = adapter() else { return };
+    let t = |x: f32| {
+        tri(
+            TEST | WRITE | mode::SMOOTH,
+            7,
+            [
+                Vtx(x, 10.0, 0.5, RED),
+                Vtx(x + 40.0, 10.0, 0.5, GREEN),
+                Vtx(x, 50.0, 0.5, BLUE),
+            ],
+        )
+    };
+    let mut nodes = packets(&Setup::default(), &[t(10.0), t(70.0)]);
+    nodes.push(packets(&Setup::default(), &[t(130.0)])[1].clone());
+    let (cpu, _) = run(noisy(2), &nodes, None);
+    let mut bytes = noisy(2);
+    place(&mut bytes, &nodes, false);
+    let last = POOL as usize + (nodes.len() - 1) * 128 * 32;
+    let link = u32::from_le_bytes(bytes[last..last + 4].try_into().unwrap()) | LINK_INTERRUPT;
+    bytes[last..last + 4].copy_from_slice(&link.to_le_bytes());
+    let ram = Arc::new(Mutex::new(Ram {
+        bytes,
+        log: Vec::new(),
+    }));
+    let mut e = Engine::new();
+    e.install_gpu(new_gpu(&a, POOL_PAGES));
+    let outbox = Arc::new(sgi_engine::Outbox::new(None));
+    let p = crate::pipeline::Pipeline::new(e, RamHost(ram.clone()), outbox, None);
+    let f = &p.front;
+    program(&mut |off, v| f.write(off, v as u32));
+    f.write(EXEC, EXEC_START);
+    let t0 = std::time::Instant::now();
+    while f.read(CAUSE) & CAUSE_PACKET == 0 {
+        assert!(t0.elapsed().as_secs() < 120, "no stop");
+        std::thread::yield_now();
+    }
+    let got = ram.lock().unwrap();
+    for base in [SCREEN, DEPTH] {
+        let (from, to) = (base as usize, (base + 24 * 0x10000) as usize);
+        assert!(got.bytes[from..to] == cpu.bytes[from..to], "pixels at {base:#x}");
+    }
+    for i in 0..nodes.len() {
+        assert_eq!(got.bytes[POOL as usize + i * 128 * 32] & 1, 0, "node {i} still owned");
+    }
+}
+
+/// Plain nodes are handed back before their pixels land, so a caller that waits for the
+/// processor to settle must find the pixels in guest RAM all the same.
+#[test]
+fn settling_the_processor_lands_the_pixels_of_plain_nodes() {
+    let Some(a) = adapter() else { return };
+    let t = |x: f32| {
+        tri(
+            TEST | WRITE | mode::SMOOTH,
+            7,
+            [
+                Vtx(x, 10.0, 0.5, RED),
+                Vtx(x + 40.0, 10.0, 0.5, GREEN),
+                Vtx(x, 50.0, 0.5, BLUE),
+            ],
+        )
+    };
+    let nodes = packets(&Setup::default(), &[t(10.0), t(70.0)]);
+    let (cpu, _) = run(noisy(2), &nodes, None);
+    let mut bytes = noisy(2);
+    place(&mut bytes, &nodes, false);
+    let ram = Arc::new(Mutex::new(Ram {
+        bytes,
+        log: Vec::new(),
+    }));
+    let mut e = Engine::new();
+    e.install_gpu(new_gpu(&a, POOL_PAGES));
+    let outbox = Arc::new(sgi_engine::Outbox::new(None));
+    let p = crate::pipeline::Pipeline::new(e, RamHost(ram.clone()), outbox, None);
+    let f = &p.front;
+    program(&mut |off, v| f.write(off, v as u32));
+    f.write(EXEC, EXEC_START);
+    assert!(f.settle(std::time::Duration::from_secs(120)));
+    let got = ram.lock().unwrap();
+    for base in [SCREEN, DEPTH] {
+        let (from, to) = (base as usize, (base + 24 * 0x10000) as usize);
+        assert!(got.bytes[from..to] == cpu.bytes[from..to], "pixels at {base:#x}");
+    }
+}
+
 #[test]
 fn a_ring_back_to_a_held_node_does_not_run_it_twice() {
     let Some(a) = adapter() else { return };

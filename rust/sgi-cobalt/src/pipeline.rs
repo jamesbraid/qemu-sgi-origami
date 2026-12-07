@@ -184,6 +184,9 @@ pub struct Front {
     /// Polls that found the node owned and ran it.
     ran: AtomicU64,
     faulted: AtomicBool,
+    /// A caller waits for the engine to settle: the GPU back end's stores must be in guest RAM
+    /// too, which a plain node's hand-back does not promise.
+    drain: AtomicBool,
     why: Mutex<Option<String>>,
     exit: AtomicBool,
     parker: Parker,
@@ -224,6 +227,7 @@ impl Front {
                 .collect(),
             ran: AtomicU64::new(0),
             faulted: AtomicBool::new(false),
+            drain: AtomicBool::new(false),
             why: Mutex::new(None),
             exit: AtomicBool::new(false),
             parker: Parker::default(),
@@ -244,6 +248,7 @@ impl Front {
         !self.regs.is_empty()
             || self.bell.pending()
             || self.calling.load(SeqCst)
+            || self.drain.load(SeqCst)
             || self.exit.load(SeqCst)
     }
 
@@ -401,6 +406,8 @@ impl Front {
     pub fn settle(&self, budget: Duration) -> bool {
         let end = Instant::now().checked_add(budget);
         let mut spins = 0u32;
+        self.drain.store(true, SeqCst);
+        self.wake();
         while !self.settled() {
             if self.faulted.load(Acquire) && self.regs.is_empty() {
                 return true;
@@ -505,6 +512,7 @@ impl Front {
     fn step(&self, e: &mut Engine, m: &mut Dyn<'_>) -> bool {
         let mut did = self.take_call(e, m);
         if self.faulted.load(Acquire) {
+            self.drain.store(false, Release);
             if !self.regs.is_empty() || self.bell.pending() {
                 self.discard();
                 did = true;
@@ -535,6 +543,12 @@ impl Front {
         }
         // Completions the pool has reached; the workers do not say when.
         did |= e.retire(m, true);
+        if self.drain.load(Acquire) {
+            did |= e.drain_gpu(m);
+            if !e.gpu_unwritten() {
+                self.drain.store(false, Release);
+            }
+        }
         did
     }
 
