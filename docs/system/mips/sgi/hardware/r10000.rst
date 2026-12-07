@@ -642,6 +642,16 @@ in a branch delay slot. The model refuses Debug mode, single-stepping, a
 gdb breakpoint on the loop's page, an armed Watch register or watchpoint,
 little-endian mode, ``-icount`` and record/replay.
 
+A PC whose breakpoint has ended without a halt four times in a row, by a
+refused proof or an exception that came first, gets none for its next 1,
+2, 4 and up to 32 interrupts that the engine nominated for a proof there,
+doubling with each further breakpoint that ends without a halt. A halt at
+the PC clears its count. Each processor remembers 256 PCs in a table
+indexed by a hash of the PC and compared whole, so a collision only erases
+a count and never holds another PC. A reset clears the table and a
+snapshot load keeps it, which is harmless. This changes only when a proof
+is tried, never what a proof accepts.
+
 A proven processor halts at that PC with its registers unchanged, and
 runs again on:
 
@@ -799,7 +809,9 @@ Model limits
   the store that ends its wait, and misses a byte that changes and changes
   back within one period, staying halted until its next wake. Between the
   breakpoint and the next exception, the loop's page runs one instruction
-  per block on that processor. Each is an *approximation*.
+  per block on that processor. A loop that starts waiting at a PC the
+  model is skipping keeps running until up to 32 interrupts there have
+  passed. Each is an *approximation*.
 
 .. _sgi-r10000-tests:
 
@@ -844,17 +856,20 @@ Tests
   loop that takes and releases a lock word halts and a store to the lock
   wakes it; a loop that toggles IE halts; a loop that bumps a counter
   halts with one processor and not with two; an uncached load and a
-  counting loop never halt; a stop, a reset and a
-  Hub disable each end or hold the halt as the guest would see; a change to
-  the processor's memory map ends the halt; the Hub's and Bedrock's holds
-  treat a halted processor as running, and the node's ``halted-cpus``
-  does not report it; a wait with KX clear, as a 32-bit
-  kernel runs it, halts on every machine family; two processors halted on
-  one word both wake on a store, a Hub enable of a halted processor ends
-  its park, and a loop that reads 256 words halts and wakes on the last of
-  them; a wait on flash never does; a debug breakpoint at the loop still
-  stops the machine; with the setting off the processor has no idle
-  counters, and a started machine refuses to switch it on or off.
+  counting loop never halt; a loop whose interrupted PC keeps refusing
+  gets a breakpoint for at most a quarter of 60 interrupts, halts within
+  48 interrupts of starting to wait, and a halt or a reset clears the
+  count; a stop, a reset and a Hub disable each end or hold the halt as
+  the guest would see; a change to the processor's memory map ends the
+  halt; the Hub's and Bedrock's holds treat a halted processor as running,
+  and the node's ``halted-cpus`` does not report it; a wait with KX clear,
+  as a 32-bit kernel runs it, halts on every machine family; two
+  processors halted on one word both wake on a store, a Hub enable of a
+  halted processor ends its park, and a loop that reads 256 words halts
+  and wakes on the last of them; a wait on flash never does; a debug
+  breakpoint at the loop still stops the machine; with the setting off the
+  processor has no idle counters, and a started machine refuses to switch
+  it on or off.
 - ``tests/qtest/sn0-r10k-test.c``: the R10000 secondary capacity a
   reset mode word selects, secondary block sizes, soft-reset state, coherent
   prefetch hints and Status RE logging.

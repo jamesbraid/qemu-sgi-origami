@@ -34,8 +34,22 @@
 #define IDLE_REPROVES        8
 /* The crate's bound on the words one proof touches. */
 #define IDLE_MAX_INPUTS      1024
+/* Anchors remembered per processor; a collision only forgets a streak. */
+#define IDLE_HOLDS_BITS      8
+/* An anchor is held from this many arms in a row that end without a park, */
+#define IDLE_HOLD_AFTER      4
+/* and each hold skips twice the nominations of the last, up to this many. */
+#define IDLE_HOLD_MAX        32
 
 typedef struct MIPSIdle MIPSIdle;
+
+/* An anchor whose arms end without a park: the streak, hold and skips left. */
+typedef struct IdleHold {
+    uint64_t pc;
+    uint8_t fails;
+    uint8_t hold;
+    uint8_t skip;
+} IdleHold;
 
 typedef struct IdleInput {
     IdleDetectInput in;
@@ -66,6 +80,7 @@ struct MIPSIdle {
     unsigned int reproves;
     unsigned int park_n;
     uint64_t anchor;
+    IdleHold holds[1 << IDLE_HOLDS_BITS];
 
     /* Under idle.lock; parked is also read without it. */
     bool parked;
@@ -279,6 +294,30 @@ static void idle_set_drop_locked(MIPSIdle *s)
     idle.epoch++;
 }
 
+/* Hash the whole PC: anchors in different functions share low bits. */
+static IdleHold *idle_hold(MIPSIdle *s, uint64_t pc)
+{
+    return &s->holds[((pc >> 2) * 0x9e3779b97f4a7c15ull) >>
+                     (64 - IDLE_HOLDS_BITS)];
+}
+
+/* An arm ended with no park: past the streak, skip 1, 2, 4 ... nominations. */
+static void idle_fruitless(MIPSIdle *s)
+{
+    IdleHold *h = idle_hold(s, s->anchor);
+
+    if (h->pc != s->anchor) {
+        *h = (IdleHold) { .pc = s->anchor };
+    }
+    if (h->fails < IDLE_HOLD_AFTER) {
+        h->fails++;
+    }
+    if (h->fails == IDLE_HOLD_AFTER) {
+        h->hold = h->hold ? MIN(h->hold * 2, IDLE_HOLD_MAX) : 1;
+        h->skip = h->hold;
+    }
+}
+
 /* End a park; the caller holds idle.lock. */
 static bool idle_unpark_locked(MIPSIdle *s)
 {
@@ -403,6 +442,7 @@ void mips_idle_detect_exception(MIPSCPU *cpu, uint64_t pc)
     CPUState *cs = CPU(cpu);
     CPUMIPSState *env = &cpu->env;
     IdleDetectSnapshot snap;
+    IdleHold *h;
     uint64_t vector;
 
     if (qatomic_read(&s->parked) && idle_unpark(s)) {
@@ -410,6 +450,7 @@ void mips_idle_detect_exception(MIPSCPU *cpu, uint64_t pc)
     }
     if (s->armed) {
         idle_disarm(s);
+        idle_fruitless(s);
         if (!s->hit) {
             idle_detect_breakpoint_not_hit(s->engine);
         }
@@ -423,6 +464,11 @@ void mips_idle_detect_exception(MIPSCPU *cpu, uint64_t pc)
              env->exception_base + 0x200 : env->CP0_EBase & ~0xfffull;
     if (snap.delay_slot || !((pc ^ vector) & TARGET_PAGE_MASK) ||
         !idle_detect_nominate(s->engine, &s->policy, &snap)) {
+        return;
+    }
+    h = idle_hold(s, pc);
+    if (h->pc == pc && h->skip) {
+        h->skip--;
         return;
     }
     idle_arm(s, pc);
@@ -459,6 +505,7 @@ void mips_idle_detect_breakpoint(MIPSCPU *cpu)
     /* Removing the breakpoint frees the entry the caller is walking. */
     idle_disarm(s);
     if (r == IDLE_DETECT_PARK && idle_park(s)) {
+        *idle_hold(s, s->anchor) = (IdleHold) {};
         s->parks++;
         trace_mips_idle_detect_park(cs->cpu_index, s->anchor, s->park_n);
         cs->halted = 1;
@@ -468,6 +515,7 @@ void mips_idle_detect_breakpoint(MIPSCPU *cpu)
         idle_arm(s, s->anchor);
         cs->exception_index = EXCP_NONE;
     } else {
+        idle_fruitless(s);
         s->refusals++;
         if (r == IDLE_DETECT_STOP) {
             s->last_reason = reason;
@@ -491,6 +539,7 @@ void mips_idle_detect_reset(MIPSCPU *cpu)
     if (s->armed) {
         idle_disarm(s);
     }
+    memset(s->holds, 0, sizeof(s->holds));
     idle_detect_reset(s->engine);
 }
 
