@@ -101,7 +101,7 @@ impl Sparse {
                     .zip(0..)
                     .map(|(p, n)| (n, p)),
             )
-            .filter(|(n, p)| !noise(*n * PAGE) && p.iter().any(|b| *b != 0))
+            .filter(|(n, p)| !noise(*n * PAGE) && p.iter().fold(0, |a, b| a | b) != 0)
             .map(|(n, p)| {
                 let h = p.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
                     (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3)
@@ -152,6 +152,15 @@ impl SparseHost {
         SparseHost(Arc::default(), true)
     }
 
+    /// A mapped host that lends its RAM as one run, in the grains a guest's is lent in.
+    pub fn flat() -> SparseHost {
+        let mem = Sparse {
+            tile: true,
+            ..Sparse::default()
+        };
+        SparseHost(Arc::new(Mutex::new(mem)), true)
+    }
+
     /// A mapped host over a copy of `mem`.
     pub fn over(mem: Sparse) -> SparseHost {
         SparseHost(Arc::new(Mutex::new(mem)), true)
@@ -169,6 +178,14 @@ impl GuestRam for SparseHost {
             return None;
         }
         let mut m = self.0.lock().unwrap();
+        if m.tile {
+            let flat = m.flat();
+            let off = usize::try_from(addr).ok().filter(|&o| o < flat.len())?;
+            // SAFETY: the run is allocated once and never moves.
+            return Some(unsafe {
+                Span::new(flat.as_mut_ptr().add(off), (flat.len() - off).min(len), 0)
+            });
+        }
         let page = m
             .pages
             .entry(addr / PAGE)
