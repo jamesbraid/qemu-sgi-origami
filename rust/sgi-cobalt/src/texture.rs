@@ -770,8 +770,15 @@ impl Lanes<'_, '_> {
         // Inside the triangle the weights are not negative, so the position is a mean of the
         // vertices' coordinates, at most 2^42.
         let texel = self.sample(u0, v0, lod);
-        if s.func == MODULATE && s.class != ALPHA {
-            return modulate(cf, u32::from_be_bytes(texel));
+        let ct = u32::from_be_bytes(texel);
+        match (s.func, s.class) {
+            (MODULATE, ALPHA) => {}
+            (MODULATE, _) => return modulate(cf, ct),
+            // The texel, with the fragment's alpha unless the texture has its own.
+            (REPLACE, RGB | LUMINANCE) => return ct & !0xff | cf & 0xff,
+            (REPLACE, ALPHA) => return cf & !0xff | ct & 0xff,
+            (REPLACE, _) => return ct,
+            _ => {}
         }
         u32::from_be_bytes(s.environment(cf.to_be_bytes(), texel))
     }
