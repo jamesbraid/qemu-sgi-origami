@@ -1459,6 +1459,7 @@ impl Engine {
         while self.markers.iter().any(|m| m.base == Some(base)) && !self.faulted_now() {
             if !self.retire(mem, false) {
                 self.help();
+                self.gpu_wait();
             }
         }
     }
@@ -2268,6 +2269,13 @@ impl Engine {
         queue
     }
 
+    /// Block until the GPU has finished the oldest readback.
+    fn gpu_wait(&mut self) {
+        if let Some(g) = self.gpu.as_mut() {
+            g.wait_oldest();
+        }
+    }
+
     /// Write back the readbacks the GPU has finished; whether any were.
     fn gpu_poll<M: Memory + ?Sized>(&mut self, mem: &mut M) -> bool {
         self.gpu.as_mut().is_some_and(|g| g.poll(mem) > 0)
@@ -2352,6 +2360,7 @@ impl Engine {
     pub(crate) fn drain_gpu<M: Memory>(&mut self, _mem: &mut M) -> bool {
         false
     }
+    fn gpu_wait(&mut self) {}
     fn gpu_table<M: Memory>(&mut self, _mem: &mut M, _desc: bool, _index: usize) {}
 }
 

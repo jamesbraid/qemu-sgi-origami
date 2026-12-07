@@ -699,6 +699,15 @@ impl Gpu3d {
         n
     }
 
+    /// Block until the GPU has finished the oldest readback, for a walk that can do nothing else.
+    pub fn wait_oldest(&mut self) {
+        if self.fault.is_none() {
+            if let Err(e) = self.pool.wait_oldest() {
+                self.lose("waiting for a readback", &e);
+            }
+        }
+    }
+
     /// The readback a marker queued now waits for: the last queued when nothing is stored to
     /// since, else the one the next armed close makes. It is written back once `retired` reaches it.
     pub fn mark(&self) -> u64 {
