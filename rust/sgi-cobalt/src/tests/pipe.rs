@@ -634,6 +634,7 @@ fn random_schedules(pools: Option<&[usize]>) {
 fn pooled(workers: usize) -> (PipeRig, Arc<super::tiles::TestRam>) {
     let mut rig = Rig::new();
     rig.draw_on_pool(workers);
+    rig.e.no_help();
     let tile = rig.ram.tile.clone().unwrap();
     (PipeRig::from(rig), tile)
 }
@@ -671,6 +672,36 @@ fn a_finish_marker_completes_when_the_jobs_before_it_retire() {
     assert!(!r.owned(b) && r.owned(c));
     assert_eq!((r.get(1, 1), r.get(5, 5), r.get(9, 9)), (1, 2, 0));
     assert_eq!(r.p.front.read(EXEC) >> 12, c);
+}
+
+/// Both pool workers are held, each on the tile it took first: the processor runs the tile nobody
+/// has taken while it waits, so a third tile is drawn.
+#[test]
+fn the_processor_runs_a_ready_tile_while_the_workers_are_held() {
+    let mut rig = Rig::new();
+    rig.draw_on_pool(2);
+    let tile = rig.ram.tile.clone().unwrap();
+    tile.pool_gate.store(true, Relaxed);
+    let mut r = PipeRig::from(rig);
+    let a = r.node(&fill(1, 1, 1), 0);
+    let b = r.node(&fill(2, 70, 1), 0);
+    r.node(&fill(3, 140, 1), 0);
+    let end = r.node(&fill(4, 210, 1), 0);
+    r.close(end);
+    r.start(a);
+    let mut drawn = false;
+    for _ in 0..20_000 {
+        drawn = r.get(140, 1) == 3;
+        if drawn {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    tile.pool_gate.store(false, Relaxed);
+    assert!(drawn, "the third tile waited for the held workers");
+    r.settle();
+    assert_eq!((r.get(1, 1), r.get(70, 1)), (1, 2));
+    assert!(!r.owned(b));
 }
 
 /// A sync node does not stop the walk and waits for the jobs before it. Nodes hand back in stream

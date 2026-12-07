@@ -1384,10 +1384,18 @@ impl Engine {
         self.deferring() && (!self.markers.is_empty() || self.tiles.as_ref().is_some_and(|t| t.in_flight()))
     }
 
+    /// A test that holds the pool at a gate: the processor leaves the tiles to the workers.
+    #[cfg(test)]
+    pub(crate) fn no_help(&mut self) {
+        if let Some(t) = self.tiles.as_mut() {
+            t.no_help = true;
+        }
+    }
+
     /// Run a tile if one is ready, or give the workers the processor.
     pub fn help(&self) {
         if let Some(t) = &self.tiles {
-            t.help_idle();
+            t.help();
         }
     }
 

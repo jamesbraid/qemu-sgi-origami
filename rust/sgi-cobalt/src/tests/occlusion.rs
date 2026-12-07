@@ -385,6 +385,7 @@ fn a_sync_node_through_the_processor_reports_what_the_draws_before_it_counted() 
 fn a_sync_verdict_counts_only_the_jobs_before_the_marker() {
     let mut rg = rig();
     rg.draw_on_pool(2);
+    rg.e.no_help();
     let tile = rg.ram.tile.clone().unwrap();
     let mut p = super::pipe::PipeRig::from(rg);
     let a = p.node(&triangle(NEVER, INIT | ENABLE), 0);
@@ -421,6 +422,7 @@ fn a_sync_verdict_counts_only_the_jobs_before_the_marker() {
 fn a_clearing_depth_word_leaves_the_verdict_of_the_sync_node_before_it() {
     let mut rg = rig();
     rg.draw_on_pool(2);
+    rg.e.no_help();
     let tile = rg.ram.tile.clone().unwrap();
     let mut p = super::pipe::PipeRig::from(rg);
     let a = p.node(&triangle(ALWAYS, INIT | ENABLE), LINK_SYNC | LINK_INTERRUPT);
