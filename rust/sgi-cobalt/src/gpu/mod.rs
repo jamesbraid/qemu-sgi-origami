@@ -636,6 +636,17 @@ impl Gpu3d {
     /// `flush`, noting why the batch closes. Only a close by the engine or a settle waits for the
     /// GPU and writes the pages back; the others leave the batch running while the next records.
     pub fn flush_for<M: Memory>(&mut self, mem: &mut M, why: Close) {
+        let wait = matches!(why, Close::Engine | Close::Settle);
+        self.close_batch(mem, why, wait, wait);
+    }
+
+    /// Submit the open batch without waiting. `armed` queues the readback of every page stored to
+    /// so far behind it, for a marker to wait on; `poll` writes it back.
+    pub fn close<M: Memory>(&mut self, mem: &mut M, armed: bool) {
+        self.close_batch(mem, Close::Settle, armed, false);
+    }
+
+    fn close_batch<M: Memory>(&mut self, mem: &mut M, why: Close, armed: bool, drain: bool) {
         #[cfg(test)]
         if let Some(us) =
             tests::pace().filter(|_| matches!(why, Close::Engine | Close::Settle) && self.is_open())
@@ -647,8 +658,7 @@ impl Gpu3d {
             if !self.batch.is_empty() {
                 self.pool.phases.closes[why as usize] += 1;
                 self.stats.batches += 1;
-                let wait = matches!(why, Close::Engine | Close::Settle);
-                if let Err(e) = self.run(mem, wait) {
+                if let Err(e) = self.run(mem, armed) {
                     let when = match (self.draws, self.xfers) {
                         (true, true) => "in a 3D draw and pixel transfer batch",
                         (false, true) => "in a pixel transfer batch",
@@ -656,8 +666,12 @@ impl Gpu3d {
                     };
                     self.lose(when, &e);
                 }
+            } else if armed {
+                if let Err(e) = self.pool.queue_readback() {
+                    self.lose("queueing a readback", &e);
+                }
             }
-            if self.fault.is_none() && matches!(why, Close::Engine | Close::Settle) {
+            if self.fault.is_none() && drain {
                 if let Err(e) = self.pool.retire(mem) {
                     self.lose("writing a batch back", &e);
                 }
@@ -668,8 +682,49 @@ impl Gpu3d {
         self.reset_batch();
     }
 
+    /// Write back the readbacks the GPU has finished, oldest first, without waiting: how many.
+    pub fn poll<M: Memory + ?Sized>(&mut self, mem: &mut M) -> usize {
+        if self.fault.is_some() {
+            return 0;
+        }
+        let n = match self.pool.poll(mem) {
+            Ok(n) => n,
+            Err(e) => {
+                self.lose("writing a batch back", &e);
+                0
+            }
+        };
+        self.note_results(mem);
+        self.broken("retiring a batch");
+        n
+    }
+
+    /// The readback a marker queued now waits for: the last queued when nothing is stored to
+    /// since, else the one the next armed close makes. It is written back once `retired` reaches it.
+    pub fn mark(&self) -> u64 {
+        if !self.batch.is_empty() || self.pool.unqueued() {
+            self.pool.next_ticket()
+        } else {
+            self.pool.made()
+        }
+    }
+
+    /// Readbacks queued, and written back.
+    pub fn made(&self) -> u64 {
+        self.pool.made()
+    }
+
+    pub fn retired(&self) -> u64 {
+        self.pool.retired()
+    }
+
+    /// A batch is recording.
+    pub fn recording(&self) -> bool {
+        self.fault.is_none() && !self.batch.is_empty()
+    }
+
     /// What batches written back since the last call reported.
-    fn note_results<M: Memory>(&mut self, mem: &mut M) {
+    fn note_results<M: Memory + ?Sized>(&mut self, mem: &mut M) {
         let (fault, written) = self.pool.drain_results();
         self.stats.written_back += written;
         // Bit 1 is the CPU's note of a flat row past 2048 bytes.
@@ -707,8 +762,8 @@ impl Gpu3d {
         }
     }
 
-    /// `wait`: the caller waits for the GPU next, so the copies back go in this submission.
-    fn run<M: Memory>(&mut self, mem: &mut M, wait: bool) -> Result<(), String> {
+    /// `armed`: a marker follows, so the copies back go in this submission.
+    fn run<M: Memory>(&mut self, mem: &mut M, armed: bool) -> Result<(), String> {
         self.injected()?;
         if let Some(w) = &self.warm {
             w.touch();
@@ -738,7 +793,7 @@ impl Gpu3d {
                 .collect::<Vec<u8>>(),
         );
 
-        if wait {
+        if armed {
             self.pool.arm();
         }
         let sub = self
@@ -747,10 +802,7 @@ impl Gpu3d {
         lap(&mut self.pool.phases.submit_ns, t);
         match sub {
             Some(sub) => self.pool.launch(sub),
-            None => {
-                self.pool.send_armed();
-                Ok(())
-            }
+            None => self.pool.send_armed(),
         }
     }
 }

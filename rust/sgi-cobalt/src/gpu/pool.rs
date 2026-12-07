@@ -4,7 +4,7 @@
 
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -111,7 +111,7 @@ fn changed_runs(was: &[u8], now: &[u8]) -> Vec<(usize, usize)> {
 }
 
 /// Write the `runs` of `now` to `base`, and nothing between them; the bytes written.
-fn write_runs<M: Memory>(mem: &mut M, base: u64, now: &[u8], runs: &[(usize, usize)]) -> u64 {
+fn write_runs<M: Memory + ?Sized>(mem: &mut M, base: u64, now: &[u8], runs: &[(usize, usize)]) -> u64 {
     mem.write_runs(base, now, runs);
     runs.iter().map(|r| (r.1 - r.0) as u64).sum()
 }
@@ -166,11 +166,19 @@ pub(super) struct Pool {
     submitted: u64,
     finished: Arc<AtomicU64>,
     subs: VecDeque<(u64, wgpu::SubmissionIndex)>,
-    /// A batch has run since the flags were last read.
+    /// A batch has run since the copies of the flags were last queued.
     unread: bool,
-    staging: Option<wgpu::Buffer>,
+    /// Staging buffers no readback holds.
+    staging: Vec<wgpu::Buffer>,
     /// The copies that bring the stored-to pages back, sent in the batch's own submission.
     armed: Option<Armed>,
+    /// Readbacks queued and not yet written back, oldest first, the id of the last made and of
+    /// the last written back, how many of them hold each slot, and the newest that does (id, index).
+    tickets: VecDeque<Ticket>,
+    made: u64,
+    retired: u64,
+    held: Vec<u32>,
+    last: Vec<(u64, u32)>,
     flags_len: u64,
     /// Flag word and pages written back, until `drain_results`.
     faults: u32,
@@ -183,12 +191,26 @@ pub(super) struct Pool {
     pub phases: Phases,
 }
 
-/// Copies of the flags and the stored-to pages, queued behind a batch (`Pool::arm`).
+/// Copies of the flags and the stored-to pages, queued behind a batch (`Pool::arm`): the slots
+/// copied in order, and the guest's copy of each page as the batches first read it.
 struct Armed {
     staging: wgpu::Buffer,
     need: u64,
     order: Vec<u32>,
-    sub: Option<wgpu::SubmissionIndex>,
+    before: Vec<u8>,
+}
+
+/// An armed readback once submitted. Its pages are written back in order with the others'. A page
+/// a later ticket copies too is the later one's `before`: what the guest holds once this one is back.
+struct Ticket {
+    id: u64,
+    staging: wgpu::Buffer,
+    need: u64,
+    order: Vec<u32>,
+    before: Vec<u8>,
+    next: Vec<Option<(u64, u32)>>,
+    mapped: Receiver<Result<(), wgpu::BufferAsyncError>>,
+    sub: wgpu::SubmissionIndex,
 }
 
 impl Pool {
@@ -216,8 +238,13 @@ impl Pool {
             finished: Arc::new(AtomicU64::new(0)),
             subs: VecDeque::new(),
             unread: false,
-            staging: None,
+            staging: Vec::new(),
             armed: None,
+            tickets: VecDeque::new(),
+            made: 0,
+            retired: 0,
+            held: vec![0; capacity],
+            last: vec![(0, 0); capacity],
             flags_len,
             faults: 0,
             written: 0,
@@ -293,8 +320,7 @@ impl Pool {
                 continue;
             }
             let h = Some(page_hash(&page));
-            if known.is_some() && self.dirty_at[slot as usize] != 0 && self.hash[slot as usize] != h
-            {
+            if known.is_some() && self.unwritten(slot) && self.hash[slot as usize] != h {
                 return Ok(None);
             }
             if known.is_none() {
@@ -326,13 +352,18 @@ impl Pool {
         Ok(Some((loaded, reused)))
     }
 
+    /// Whether the pool's copy of `slot` is newer than the guest's: stored to and not yet written back.
+    fn unwritten(&self, slot: u32) -> bool {
+        self.dirty_at[slot as usize] != 0 || self.held[slot as usize] != 0
+    }
+
     /// A free slot, or the least recently used one a batch in flight does not hold.
     fn take(&mut self) -> Option<u32> {
         if let Some(s) = self.free.pop() {
             return Some(s);
         }
         let s = (0..self.capacity)
-            .filter(|&s| self.used[s] < self.tick && self.dirty_at[s] == 0)
+            .filter(|&s| self.used[s] < self.tick && !self.unwritten(s as u32))
             .min_by_key(|&s| self.used[s])?;
         let pfn = self.pfn_of[s];
         self.slot_of[pfn as usize] = 0;
@@ -379,25 +410,31 @@ impl Pool {
     }
 
     /// The batch just submitted may store to the pages loaded for it. Beyond `MAX_FLIGHTS`
-    /// batches in flight the next waits for the oldest.
+    /// batches in flight the next waits for the oldest. With the copies armed, the readback is
+    /// submitted with it and becomes a ticket that takes over every page stored to so far.
     pub fn launch(&mut self, sub: wgpu::SubmissionIndex) -> Result<(), String> {
-        for (i, &s) in self.fresh.iter().enumerate() {
-            self.dirty_at[s as usize] = self.dirty.len() as u32 + 1;
-            self.dirty.push(s);
-            self.before
-                .extend_from_slice(&self.fresh_before[i * PAGE..][..PAGE]);
-        }
-        self.fresh.clear();
-        self.unread = true;
         self.submitted += 1;
         let (n, done) = (self.submitted, Arc::clone(&self.finished));
         self.gpu.on_done(move || {
             done.fetch_max(n, Ordering::AcqRel);
         });
-        if let Some(a) = &mut self.armed {
-            a.sub = Some(sub.clone());
+        self.subs.push_back((n, sub.clone()));
+        match self.armed.take() {
+            Some(a) => {
+                self.make_ticket(a, sub);
+                self.unread = false;
+            }
+            None => {
+                for (i, &s) in self.fresh.iter().enumerate() {
+                    self.dirty_at[s as usize] = self.dirty.len() as u32 + 1;
+                    self.dirty.push(s);
+                    self.before
+                        .extend_from_slice(&self.fresh_before[i * PAGE..][..PAGE]);
+                }
+                self.unread = true;
+            }
         }
-        self.subs.push_back((n, sub));
+        self.fresh.clear();
         loop {
             let done = self.finished.load(Ordering::Acquire);
             while self.subs.front().is_some_and(|f| f.0 <= done) {
@@ -416,15 +453,33 @@ impl Pool {
 
     /// Whether batches have stored to pages the guest does not hold yet, or run unread.
     pub fn pending(&self) -> bool {
-        self.unread || !self.dirty.is_empty()
+        self.unread || !self.dirty.is_empty() || !self.tickets.is_empty()
+    }
+
+    /// Whether stores are neither written back nor queued for a readback.
+    pub fn unqueued(&self) -> bool {
+        self.unread || !self.dirty.is_empty() || self.armed.is_some()
+    }
+
+    /// The id the next ticket will have, and the id of the last written back.
+    pub fn next_ticket(&self) -> u64 {
+        self.made + 1
+    }
+
+    pub fn made(&self) -> u64 {
+        self.made
+    }
+
+    pub fn retired(&self) -> u64 {
+        self.retired
     }
 
     /// The copies of the flags and of every page the batches may have stored to, as one command
     /// buffer, and where they land.
     fn copies(&mut self, order: &[u32]) -> (wgpu::CommandBuffer, wgpu::Buffer, u64) {
         let need = self.flags_len + (order.len() * PAGE) as u64;
-        let staging = match self.staging.take().filter(|b| b.size() >= need) {
-            Some(b) => b,
+        let staging = match self.staging.iter().position(|b| b.size() >= need) {
+            Some(i) => self.staging.swap_remove(i),
             None => self.gpu.buffer(
                 "cobalt readback",
                 need.next_power_of_two().max(1 << 20),
@@ -448,72 +503,154 @@ impl Pool {
         (enc.finish(), staging, need)
     }
 
-    /// The batch about to be submitted is the last before a wait: queue the copies of its pages
+    /// The batch about to be submitted is the last before a marker: queue the copies of its pages
     /// and the earlier ones' behind it, so one submission and one wait bring them back.
     pub fn arm(&mut self) {
-        let mut order = self.dirty.clone();
-        order.extend_from_slice(&self.fresh);
-        order.sort_unstable();
+        let mut at: Vec<(u32, bool, usize)> = Vec::with_capacity(self.dirty.len() + self.fresh.len());
+        at.extend(self.dirty.iter().enumerate().map(|(i, &s)| (s, false, i)));
+        at.extend(self.fresh.iter().enumerate().map(|(i, &s)| (s, true, i)));
+        at.sort_unstable();
+        let order: Vec<u32> = at.iter().map(|a| a.0).collect();
+        let mut before = Vec::with_capacity(order.len() * PAGE);
+        for &(_, fresh, i) in &at {
+            let src = if fresh { &self.fresh_before } else { &self.before };
+            before.extend_from_slice(&src[i * PAGE..][..PAGE]);
+        }
+        let t = Instant::now();
         let (work, staging, need) = self.copies(&order);
+        lap(&mut self.phases.readback_ns, t);
         self.gpu.trail(work);
         self.armed = Some(Armed {
             staging,
             need,
             order,
-            sub: None,
+            before,
         });
     }
 
     /// A batch that sent nothing leaves the copies queued: send them alone.
-    pub fn send_armed(&mut self) {
-        if let Some(a) = self.armed.as_mut().filter(|a| a.sub.is_none()) {
-            a.sub = Some(self.gpu.submit(self.gpu.encoder("cobalt readback")));
+    pub fn send_armed(&mut self) -> Result<(), String> {
+        if self.armed.is_some() {
+            let sub = self.gpu.submit(self.gpu.encoder("cobalt readback"));
+            self.launch(sub)?;
         }
+        Ok(())
     }
 
-    /// Wait for the batches, copy the pages they may have stored to and the flags back, and write
-    /// back the pages the flags say they stored to.
+    /// Queue the readback of the stores no ticket holds yet.
+    pub fn queue_readback(&mut self) -> Result<(), String> {
+        if self.armed.is_none() && self.unqueued() {
+            self.arm();
+        }
+        self.send_armed()
+    }
+
+    /// The copies went in a submission: the pages stored to so far are the ticket's, and the
+    /// pool starts a new set. A page an older ticket holds too is diffed against that one's copy.
+    fn make_ticket(&mut self, a: Armed, sub: wgpu::SubmissionIndex) {
+        self.made += 1;
+        let id = self.made;
+        let (tx, mapped) = channel();
+        a.staging
+            .slice(..a.need)
+            .map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
+        self.phases.read_back += a.need;
+        let next = vec![None; a.order.len()];
+        for (i, &s) in a.order.iter().enumerate() {
+            let s = s as usize;
+            if self.held[s] != 0 {
+                let (old, at) = self.last[s];
+                if let Some(t) = self.ticket_mut(old) {
+                    t.next[at as usize] = Some((id, i as u32));
+                }
+            }
+            self.held[s] += 1;
+            self.last[s] = (id, i as u32);
+        }
+        for &s in &self.dirty {
+            self.dirty_at[s as usize] = 0;
+        }
+        self.dirty.clear();
+        self.before.clear();
+        self.tickets.push_back(Ticket {
+            id,
+            staging: a.staging,
+            need: a.need,
+            order: a.order,
+            before: a.before,
+            next,
+            mapped,
+            sub,
+        });
+    }
+
+    fn ticket_mut(&mut self, id: u64) -> Option<&mut Ticket> {
+        let first = self.tickets.front()?.id;
+        self.tickets.get_mut(id.checked_sub(first)? as usize)
+    }
+
+    /// Write back the tickets the GPU has finished, oldest first, never waiting. Returns how many.
+    pub fn poll<M: Memory + ?Sized>(&mut self, mem: &mut M) -> Result<usize, String> {
+        if self.tickets.is_empty() {
+            return Ok(0);
+        }
+        self.gpu.poll();
+        let mut n = 0;
+        while let Some(t) = self.tickets.front() {
+            let r = match t.mapped.try_recv() {
+                Ok(r) => r,
+                Err(TryRecvError::Empty) => break,
+                Err(e) => return Err(format!("readback callback: {e}")),
+            };
+            self.write_ticket(mem, r)?;
+            n += 1;
+        }
+        if n != 0 && self.tickets.is_empty() && !self.unread && self.dirty.is_empty() {
+            self.subs.clear();
+        }
+        Ok(n)
+    }
+
+    /// Wait for the batches, queue the copies of the pages they may have stored to if none are,
+    /// and write back the pages the flags say they stored to: every ticket, oldest first.
     pub fn retire<M: Memory>(&mut self, mem: &mut M) -> Result<(), String> {
         if !self.pending() {
             return Ok(());
         }
-        let t = Instant::now();
-        let (staging, need, order, sub) = match self.armed.take() {
-            Some(Armed {
-                staging,
-                need,
-                order,
-                sub: Some(sub),
-            }) => (staging, need, order, sub),
-            _ => {
-                let mut order = self.dirty.clone();
-                order.sort_unstable();
-                let (work, staging, need) = self.copies(&order);
-                self.gpu.trail(work);
-                let sub = self.gpu.submit(self.gpu.encoder("cobalt readback"));
-                (staging, need, order, sub)
-            }
-        };
-        let (tx, done) = channel();
-        staging
-            .slice(..need)
-            .map_async(wgpu::MapMode::Read, move |r| {
-                let _ = tx.send(r);
-            });
-        self.phases.read_back += need;
-        let t = lap(&mut self.phases.readback_ns, t);
-        self.phases.fences += 1;
-        self.gpu.wait(Some(sub))?;
-        let mapped = done.recv_timeout(Duration::from_secs(30));
-        lap(&mut self.phases.fence_ns, t);
-        mapped
-            .map_err(|e| format!("readback callback: {e}"))?
-            .map_err(|e| format!("map readback: {e}"))?;
+        // A load that stopped half way leaves pages that no batch stores to yet.
+        self.fresh.clear();
+        self.queue_readback()?;
+        while let Some(t) = self.tickets.front() {
+            let t0 = Instant::now();
+            let sub = t.sub.clone();
+            self.phases.fences += 1;
+            self.gpu.wait(Some(sub))?;
+            let r = match self.tickets[0].mapped.recv_timeout(Duration::from_secs(30)) {
+                Ok(r) => r,
+                Err(e) => return Err(format!("readback callback: {e}")),
+            };
+            lap(&mut self.phases.fence_ns, t0);
+            self.write_ticket(mem, r)?;
+        }
+        self.subs.clear();
+        Ok(())
+    }
+
+    /// Write back the oldest ticket, whose copies have landed (`mapped`).
+    fn write_ticket<M: Memory + ?Sized>(
+        &mut self,
+        mem: &mut M,
+        mapped: Result<(), wgpu::BufferAsyncError>,
+    ) -> Result<(), String> {
+        let t = self.tickets.pop_front().expect("a ticket to write back");
+        mapped.map_err(|e| format!("map readback: {e}"))?;
         self.gpu.check()?;
-        let before = std::mem::take(&mut self.before);
         {
-            let view = staging
-                .slice(..need)
+            let view = t
+                .staging
+                .slice(..t.need)
                 .get_mapped_range()
                 .map_err(|e| format!("readback range: {e}"))?;
             let flags: Vec<u32> = view[..self.flags_len as usize]
@@ -521,33 +658,34 @@ impl Pool {
                 .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                 .collect();
             self.faults |= flags[0];
-            for (i, &slot) in order.iter().enumerate() {
-                if flags[1 + slot as usize / 32] >> (slot % 32) & 1 == 0 {
-                    continue;
-                }
+            for (i, &slot) in t.order.iter().enumerate() {
+                let slot = slot as usize;
                 let page = &view[self.flags_len as usize + i * PAGE..][..PAGE];
-                let was = &before[(self.dirty_at[slot as usize] as usize - 1) * PAGE..][..PAGE];
-                self.write_back(mem, self.pfn_of[slot as usize], page, was);
-                self.written += 1;
+                if flags[1 + slot / 32] >> (slot % 32) & 1 != 0 {
+                    let was = &t.before[i * PAGE..][..PAGE];
+                    self.write_back(mem, self.pfn_of[slot], page, was);
+                    self.written += 1;
+                }
+                // What the guest now holds is what the next batch to store here diffs against.
+                match t.next[i] {
+                    Some((id, at)) => {
+                        if let Some(n) = self.ticket_mut(id) {
+                            n.before[at as usize * PAGE..][..PAGE].copy_from_slice(page);
+                        }
+                    }
+                    None if self.dirty_at[slot] != 0 => {
+                        let at = (self.dirty_at[slot] as usize - 1) * PAGE;
+                        self.before[at..at + PAGE].copy_from_slice(page);
+                    }
+                    None => {}
+                }
+                self.held[slot] -= 1;
             }
         }
-        staging.unmap();
-        self.staging = Some(staging);
-        self.clean(before);
+        t.staging.unmap();
+        self.staging.push(t.staging);
+        self.retired = t.id;
         Ok(())
-    }
-
-    /// No page is dirty and no batch is unread; `before` is the emptied copy buffer, kept.
-    fn clean(&mut self, mut before: Vec<u8>) {
-        for &s in &self.dirty {
-            self.dirty_at[s as usize] = 0;
-        }
-        self.dirty.clear();
-        before.clear();
-        self.before = before;
-        self.subs.clear();
-        self.armed = None;
-        self.unread = false;
     }
 
     /// Drop the batches run and their pages without writing them back: the guest holds what is
@@ -559,8 +697,23 @@ impl Pool {
         if self.unread && self.gpu.check().is_ok() {
             self.flags.clear(0, self.flags_len);
         }
-        let before = std::mem::take(&mut self.before);
-        self.clean(before);
+        for t in std::mem::take(&mut self.tickets) {
+            for &s in &t.order {
+                self.hash[s as usize] = None;
+                self.held[s as usize] = 0;
+            }
+            t.staging.unmap();
+        }
+        self.retired = self.made;
+        for &s in &self.dirty {
+            self.dirty_at[s as usize] = 0;
+        }
+        self.dirty.clear();
+        self.before.clear();
+        self.fresh.clear();
+        self.subs.clear();
+        self.armed = None;
+        self.unread = false;
     }
 
     /// The flag word and pages written back since the last call.
@@ -573,7 +726,7 @@ impl Pool {
 
     /// Write page frame `pfn`, as the kernels left it, back to the guest: only
     /// the bytes that differ from `was`, what the batch read, so other stores stay.
-    fn write_back<M: Memory>(&mut self, mem: &mut M, pfn: u64, bytes: &[u8], was: &[u8]) {
+    fn write_back<M: Memory + ?Sized>(&mut self, mem: &mut M, pfn: u64, bytes: &[u8], was: &[u8]) {
         let t = Instant::now();
         if let Some(n) = mem.write_diff(pfn << 12, was, bytes) {
             self.phases.bytes_down += n;
@@ -746,23 +899,27 @@ mod tests {
         assert!((0..40).all(|i| ram.0[200 + 4 * i] == 9));
     }
 
-    #[test]
-    fn a_page_that_still_matches_what_the_pool_holds_is_not_uploaded() {
+    fn software() -> Option<Arc<Gpu>> {
         let opts = GpuOptions {
             software: true,
             ..Default::default()
         };
-        let gpu = match Gpu::new(&opts, Box::new(|_| {})) {
-            Ok(g) => g,
+        match Gpu::new(&opts, Box::new(|_| {})) {
+            Ok(g) => Some(g),
             Err(e) => {
                 assert!(
                     std::env::var("COBALT_REQUIRE_GPU").as_deref() != Ok("1"),
                     "no software adapter: {e}"
                 );
                 eprintln!("skipped: no software adapter ({e})");
-                return;
+                None
             }
-        };
+        }
+    }
+
+    #[test]
+    fn a_page_that_still_matches_what_the_pool_holds_is_not_uploaded() {
+        let Some(gpu) = software() else { return };
         let mut pool = Pool::new(&gpu, 64).unwrap();
         let mut ram = Ram((0..2 * PAGE).map(|i| (i * 7) as u8).collect());
         assert_eq!(pool.load(&mut ram, &[0, 1], None).unwrap(), (2, 0));
@@ -771,5 +928,67 @@ mod tests {
         ram.0[8] ^= 1;
         pool.wrote(1, &ram.0[PAGE..]);
         assert_eq!(pool.load(&mut ram, &[0, 1], None).unwrap(), (1, 1));
+    }
+
+    /// A kernel's store of `word` at the word-aligned `at` of the pool's copy of `pfn`, and its flag.
+    fn store(pool: &mut Pool, pfn: u64, at: usize, word: [u8; 4]) {
+        let slot = pool.slot(pfn).unwrap() as usize;
+        pool.pages.write((slot * PAGE + at) as u64, &word);
+        let flag = 4 + (slot / 32 * 4) as u64;
+        pool.flags.write(flag, &(1u32 << (slot % 32)).to_le_bytes());
+    }
+
+    #[test]
+    fn a_store_that_undoes_an_earlier_readbacks_survives_both_being_in_flight() {
+        let Some(gpu) = software() else { return };
+        let mut pool = Pool::new(&gpu, 64).unwrap();
+        let mut ram = Ram((0..2 * PAGE).map(|i| (i * 7) as u8).collect());
+        let was: [u8; 4] = ram.0[8..12].try_into().unwrap();
+        let other = [was[0] ^ 0xff, was[1], was[2], was[3]];
+        let mut one = PageSet::new();
+        one.insert(0);
+        // Two batches store to page 0 before either readback is written back: the first changes
+        // byte 8, the second puts it back. Each has its own ticket.
+        for word in [other, was] {
+            pool.load(&mut ram, &[0], Some(&one)).unwrap();
+            store(&mut pool, 0, 8, word);
+            pool.arm();
+            pool.send_armed().unwrap();
+        }
+        assert_eq!((pool.made(), pool.retired()), (2, 0));
+        // The guest stores to another byte of the page meanwhile.
+        ram.0[100] = 0xee;
+        pool.retire(&mut ram).unwrap();
+        assert_eq!((pool.made(), pool.retired(), pool.pending()), (2, 2, false));
+        assert_eq!(ram.0[8..12], was);
+        assert_eq!(ram.0[100], 0xee);
+    }
+
+    #[test]
+    fn a_store_after_a_readback_is_written_back_diffs_against_what_it_wrote() {
+        let Some(gpu) = software() else { return };
+        let mut pool = Pool::new(&gpu, 64).unwrap();
+        let mut ram = Ram((0..2 * PAGE).map(|i| (i * 7) as u8).collect());
+        let was: [u8; 4] = ram.0[8..12].try_into().unwrap();
+        let other = [was[0] ^ 0xff, was[1], was[2], was[3]];
+        let mut one = PageSet::new();
+        one.insert(0);
+        pool.load(&mut ram, &[0], Some(&one)).unwrap();
+        store(&mut pool, 0, 8, other);
+        pool.arm();
+        pool.send_armed().unwrap();
+        // The next batch loads and stores to the page before the first is written back, and is
+        // not armed: it stays dirty until the first has been written back.
+        pool.load(&mut ram, &[0], Some(&one)).unwrap();
+        store(&mut pool, 0, 8, was);
+        pool.launch(pool.gpu().submit(pool.gpu().encoder("test"))).unwrap();
+        let t = Instant::now();
+        while pool.retired() == 0 {
+            assert!(t.elapsed() < Duration::from_secs(60), "the readback never landed");
+            pool.poll(&mut ram).unwrap();
+        }
+        assert_eq!(ram.0[8..12], other);
+        pool.retire(&mut ram).unwrap();
+        assert_eq!(ram.0[8..12], was);
     }
 }
