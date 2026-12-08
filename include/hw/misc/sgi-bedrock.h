@@ -40,6 +40,7 @@ typedef enum SGIBedrockHoldKind {
     SGI_BEDROCK_HOLD_PRESENCE = 2,  /* a publisher awaits the other's */
     SGI_BEDROCK_HOLD_PARTNER = 3,   /* a partner awaits its publisher */
     SGI_BEDROCK_HOLD_LIVENESS = 4,  /* a poster awaits its partner's post */
+    SGI_BEDROCK_HOLD_COUNTER = 5,   /* a counter zeroer awaits its partner's */
 } SGIBedrockHoldKind;
 
 /*
@@ -242,6 +243,8 @@ struct SGIBedrockState {
     bool hold_scratch1_joined[SGI_BEDROCK_PROCESSORS];
     bool presence_posted[SGI_BEDROCK_PROCESSORS];
     bool presence_released[SGI_BEDROCK_PROCESSORS / SGI_BEDROCK_PI_PROCESSORS];
+    /* Each processor's first write of its interface's counter since reset. */
+    bool hold_counter_seen[SGI_BEDROCK_PROCESSORS];
 
     /*
      * Every park halts the parked processor rather than block a host
@@ -263,6 +266,10 @@ struct SGIBedrockState {
      * park_deadline then only backstops a park that never ends.
      */
     int64_t park_cpu_base[SGI_BEDROCK_PROCESSORS][SGI_BEDROCK_PROCESSORS];
+    /* park_cpu_base at park start, which caps counter-read restarts. */
+    int64_t park_cpu_start[SGI_BEDROCK_PROCESSORS][SGI_BEDROCK_PROCESSORS];
+    /* Read the real-time counter since the last bound check; not migrated. */
+    bool park_counter_read[SGI_BEDROCK_PROCESSORS];
     uint8_t park_mask;
 
     /* Poll-sleep: host time, not migrated; poll[slot] is that vCPU's alone. */
@@ -396,6 +403,9 @@ void sgi_bedrock_rt_compare_written(SGIBedrockState *s,
                                     unsigned int interface,
                                     unsigned int slot);
 void sgi_bedrock_rt_counter_read(SGIBedrockState *s);
+/* After a real-time counter write of @interface has landed; parks only. */
+void sgi_bedrock_rt_counter_written(SGIBedrockState *s,
+                                    unsigned int interface);
 /* True when no counter read by the current processor can start a park. */
 bool sgi_bedrock_rt_counter_read_is_passive(SGIBedrockState *s);
 

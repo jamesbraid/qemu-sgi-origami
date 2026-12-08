@@ -1189,6 +1189,9 @@ static void pi_write_locked(void *opaque, hwaddr offset, uint64_t value,
         s->rt_base_ns = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         seqlock_write_end(&s->rt_seq);
         pi_rearm_timers(s);
+        if (s->bedrock) {
+            sgi_bedrock_rt_counter_written(s->bedrock, s->interface);
+        }
         return;
     default:
         qemu_log_mask(LOG_UNIMP,
