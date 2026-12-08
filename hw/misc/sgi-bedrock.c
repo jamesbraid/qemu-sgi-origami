@@ -56,8 +56,10 @@ bool sgi_bedrock_hub_registers_permitted(SGIBedrockState *s)
  * virtual time follows the host, so a host thread that is not scheduled
  * would let a park run out on processors that had not run at all: the bound
  * there is that much host CPU time used by the processors the park waits
- * for, and only a long backstop (SGI_BEDROCK_HOLD_BACKSTOP_MS of virtual
- * time) covers a park that none of them can end. The four, in boot order:
+ * for, less up to SGI_BEDROCK_HOLD_DELAY_MS they spent reading the real-time
+ * counter (the PROM's 3 s delay before the liveness post is waiting), and
+ * only a long backstop (SGI_BEDROCK_HOLD_BACKSTOP_MS of virtual
+ * time) covers a park that none of them can end. The five, in boot order:
  *
  * - The reset barrier (SGI_BEDROCK_HOLD_SCRATCH1). Every processor clears
  *   LB scratch 1 on its reset path (0x1fc007ec in 6.210), and the master
@@ -66,6 +68,9 @@ bool sgi_bedrock_hub_registers_permitted(SGIBedrockState *s)
  *   processor's second or later write is withheld, and the writer parked,
  *   until every other running processor has made its first write; the
  *   withheld value lands when the park ends, before the writer runs again.
+ *
+ * - The counter zero (SGI_BEDROCK_HOLD_COUNTER): the first of a pair to zero
+ *   their counter (0x1fc6b648) waits for the other, so no delay rewinds.
  *
  * - The pair liveness handshake (SGI_BEDROCK_HOLD_LIVENESS), described
  *   with the presence publication below: the first of a pair to post its
@@ -77,7 +82,7 @@ bool sgi_bedrock_hub_registers_permitted(SGIBedrockState *s)
  * A park halts the processor rather than blocking its host thread, so it
  * works the same under multi-threaded TCG, round robin and -icount: see
  * bedrock_park_start(). The later rendezvous in the copy phase has no park:
- * with these four, the stock PROM reaches its copy with the processors in
+ * with these, the stock PROM reaches its copy with the processors in
  * step, and a boot campaign with no park there saw no copy-phase stall.
  *
  * "Running" means populated (processor-mask) and schedulable (not halted by
@@ -96,6 +101,8 @@ bool sgi_bedrock_hub_registers_permitted(SGIBedrockState *s)
 #define SGI_BEDROCK_HOLD_MS 2000 /* mirrors sgi-hub.c's SGI_HUB_RT_HOLD_MS */
 /* Multi-threaded TCG only: how long a park may run with no bound met. */
 #define SGI_BEDROCK_HOLD_BACKSTOP_MS 120000LL
+/* Multi-threaded TCG only: CPU time counter reads may add to a bound. */
+#define SGI_BEDROCK_HOLD_DELAY_MS 3000LL /* the PROM's delay before its post */
 /* Multi-threaded TCG only: how often a park's bound is checked. */
 #define SGI_BEDROCK_HOLD_POLL_MS 50
 
@@ -168,7 +175,8 @@ bool sgi_bedrock_hub_registers_permitted(SGIBedrockState *s)
  * (see sgi_bedrock_hold_reset()), so a guest past the PROM that wrote LB
  * scratch 1 twice and then its own compare register would be parked up to
  * the bound. No such guest is known; the PROM is the only writer of LB
- * scratch 1 seen so far.
+ * scratch 1 seen so far. A processor's first counter write after either
+ * waits likewise for its running partner's, or ~5 s of that one's CPU time.
  */
 
 /* The physical slot (0..3: A, B, C, D) the executing processor is, or -1. */
@@ -344,6 +352,10 @@ static bool bedrock_hold_ready(SGIBedrockState *s, unsigned int slot,
         /* A poster, parked until its partner (the other slot) posts too. */
         return s->presence_posted[slot ^ 1] ||
                !bedrock_hold_slot_running(s, slot ^ 1);
+    case SGI_BEDROCK_HOLD_COUNTER:
+        /* A zeroer, parked until its partner has zeroed the counter too. */
+        return s->hold_counter_seen[slot ^ 1] ||
+               !bedrock_hold_slot_running(s, slot ^ 1);
     case SGI_BEDROCK_HOLD_SCRATCH1:
     default:
         return bedrock_hold_scratch1_ready(s);
@@ -379,6 +391,7 @@ static unsigned int bedrock_hold_awaited(SGIBedrockState *s, unsigned int slot,
         }
         break;
     case SGI_BEDROCK_HOLD_LIVENESS:
+    case SGI_BEDROCK_HOLD_COUNTER:
         if (bedrock_hold_slot_running(s, slot ^ 1)) {
             mask |= 1U << (slot ^ 1);
         }
@@ -499,6 +512,8 @@ static const char *bedrock_hold_kind_name(SGIBedrockHoldKind kind)
         return "partner";
     case SGI_BEDROCK_HOLD_LIVENESS:
         return "liveness";
+    case SGI_BEDROCK_HOLD_COUNTER:
+        return "counter";
     case SGI_BEDROCK_HOLD_SCRATCH1:
     default:
         return "scratch1";
@@ -547,6 +562,9 @@ static void bedrock_park_arm(SGIBedrockState *s)
     }
     if (earliest == INT64_MAX) {
         timer_del(s->park_timer);
+        for (unsigned int p = 0; p < SGI_BEDROCK_PROCESSORS; p++) {
+            qatomic_set(&s->park_counter_read[p], false);
+        }
     } else if (qemu_tcg_mttcg_enabled()) {
         timer_mod(s->park_timer,
                   MIN(earliest, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
@@ -598,6 +616,7 @@ static void bedrock_park_start(SGIBedrockState *s, unsigned int slot,
         s->park_deadline[slot] = now + SGI_BEDROCK_HOLD_BACKSTOP_MS * SCALE_MS;
         for (unsigned int p = 0; p < SGI_BEDROCK_PROCESSORS; p++) {
             s->park_cpu_base[slot][p] = bedrock_hold_cpu_ns(s, p);
+            s->park_cpu_start[slot][p] = s->park_cpu_base[slot][p];
         }
     } else {
         s->park_deadline[slot] = now + SGI_BEDROCK_HOLD_MS * SCALE_MS;
@@ -641,12 +660,13 @@ static void bedrock_park_recheck(SGIBedrockState *s)
 /*
  * Whether a multi-threaded TCG park has met its bound: every processor it
  * waits for has used SGI_BEDROCK_HOLD_MS of host CPU time since the park
- * began and has still not arrived. Under any other scheduler the deadline
- * is the bound. With nothing to wait on, or no readable CPU time, virtual
- * time stands in, as it does there. The CPU time comes from
- * pthread_getcpuclockid(), so only a Linux host gets the starvation fix;
- * elsewhere, and if that call fails, multi-threaded TCG keeps the 2 s
- * virtual-time bound and says so once.
+ * began, or since it last read the real-time counter within the first
+ * SGI_BEDROCK_HOLD_DELAY_MS of CPU time of the park, and has not arrived.
+ * Under any other scheduler the deadline is the bound. With nothing to wait
+ * on, or no readable CPU time, virtual time stands in, as it does there. The
+ * CPU time comes from pthread_getcpuclockid(), so only a Linux host gets the
+ * starvation fix; elsewhere, and if that call fails, multi-threaded TCG
+ * keeps the 2 s virtual-time bound and says so once.
  */
 static bool bedrock_park_bound_met(SGIBedrockState *s, unsigned int slot)
 {
@@ -697,6 +717,21 @@ static void bedrock_park_expire(void *opaque)
     int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
     bool expired = false;
 
+    for (unsigned int p = 0; p < SGI_BEDROCK_PROCESSORS; p++) {
+        int64_t cpu_ns;
+
+        if (!qatomic_xchg(&s->park_counter_read[p], false)) {
+            continue;
+        }
+        /* Spinning on the counter is waiting out a delay, up to its length. */
+        cpu_ns = bedrock_hold_cpu_ns(s, p);
+        for (unsigned int slot = 0; slot < SGI_BEDROCK_PROCESSORS; slot++) {
+            if (cpu_ns - s->park_cpu_start[slot][p] <
+                SGI_BEDROCK_HOLD_DELAY_MS * SCALE_MS) {
+                s->park_cpu_base[slot][p] = cpu_ns;
+            }
+        }
+    }
     for (unsigned int slot = 0; slot < SGI_BEDROCK_PROCESSORS; slot++) {
         const char *outcome = "timed out";
 
@@ -870,6 +905,26 @@ void sgi_bedrock_rt_compare_written(SGIBedrockState *s,
     bedrock_park_start(s, (unsigned int)cslot, SGI_BEDROCK_HOLD_LIVENESS);
 }
 
+void sgi_bedrock_rt_counter_written(SGIBedrockState *s,
+                                    unsigned int interface)
+{
+    int cslot = bedrock_hold_current_slot(s);
+
+    /* Only a processor's first write of its own interface's counter. */
+    if (cslot < 0 ||
+        (unsigned int)cslot / SGI_BEDROCK_PI_PROCESSORS != interface ||
+        s->hold_counter_seen[cslot]) {
+        return;
+    }
+    s->hold_counter_seen[cslot] = true;
+    bedrock_park_recheck(s);
+    if (bedrock_park_slot(s) != cslot ||
+        bedrock_hold_ready(s, (unsigned int)cslot, SGI_BEDROCK_HOLD_COUNTER)) {
+        return;
+    }
+    bedrock_park_start(s, (unsigned int)cslot, SGI_BEDROCK_HOLD_COUNTER);
+}
+
 static int bedrock_rt_collect(Object *obj, void *opaque)
 {
     GPtrArray *nodes = opaque;
@@ -972,6 +1027,8 @@ void sgi_bedrock_hold_reset(SGIBedrockState *s)
         s->hold_scratch1_seen[slot] = false;
         s->hold_scratch1_withheld_valid[slot] = false;
         s->hold_scratch1_joined[slot] = false;
+        s->hold_counter_seen[slot] = false;
+        qatomic_set(&s->park_counter_read[slot], false);
         qatomic_set(&s->presence_posted[slot], false);
         /*
          * A parked processor is halted by this device alone; wake it, or a
@@ -1525,21 +1582,24 @@ static MemTxResult bedrock_pi_io_read(void *opaque, hwaddr addr,
     SGIBedrockState *s = path->bedrock;
     uint8_t bytes[8] = { 0 };
     MemTxResult result;
-    bool previous;
+    bool previous, counter;
 
     previous = sgi_pi_gfx_mark_store(false);
-    if (s->poll_sleep) {
-        sgi_poll_sleep_take_counter();
-    }
+    sgi_poll_sleep_take_counter();
     result = sgi_pio_forward_read(&s->pi_forward[path->slot],
                                   s->io_space_base + addr, attrs,
                                   bytes + 8 - size, size);
     sgi_pi_gfx_unmark_store(previous);
     *data = ldq_be_p(bytes);
+    counter = sgi_poll_sleep_take_counter();
+    /* A processor's own read only; one store per check, not per read. */
+    if (counter && current_cpu && qatomic_read(&s->park_mask) &&
+        !qatomic_read(&s->park_counter_read[path->slot])) {
+        qatomic_set(&s->park_counter_read[path->slot], true);
+    }
     /* Only a processor's own read, and never with the BQL held. */
     if (s->poll_sleep && result == MEMTX_OK && current_cpu && !bql_locked()) {
         SGIPollSleep *ps = &s->poll[path->slot];
-        bool counter = sgi_poll_sleep_take_counter();
         int64_t now = qemu_clock_get_ns(QEMU_CLOCK_REALTIME);
         int64_t ns;
 
@@ -1979,7 +2039,8 @@ static int bedrock_post_load(void *opaque, int version_id)
  * fields after it in sgi-bedrock.h: bounded, and never itself a value the guest
  * reads. That state -- hold_cpu, hold_scratch1_seen, hold_scratch1_seq,
  * presence_seen, presence_abandoned, hold_scratch1_released,
- * hold_scratch1_joined, presence_posted, presence_released, park_kind,
+ * hold_scratch1_joined, presence_posted, presence_released,
+ * hold_counter_seen, park_kind,
  * park_start and park_deadline -- stays out of this description on
  * purpose, the way sgi-hub.c's vmstate_sgi_hub omits its own pi_rt_hold
  * family; post_load puts it through the same reset path a local reset

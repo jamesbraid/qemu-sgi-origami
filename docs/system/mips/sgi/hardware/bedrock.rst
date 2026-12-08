@@ -2363,14 +2363,24 @@ Boot rendezvous approximations
 ==============================
 
 The stock IP35 PROM brings up a node's processors assuming they left
-reset on the same clock edge and have run continuously since. Four of
-its early handshakes order one processor's stores before another's
+reset on the same clock edge and have run continuously since. Five of
+its early steps order one processor's stores before another's
 reads by nothing more than both running at hardware speed, a *software
 expectation*. Under QEMU's multi-threaded TCG a processor's host thread
-can fall seconds behind its peers. At each of the four points the model
+can fall seconds behind its peers. At each of the five points the model
 halts the processor that arrived early until the ones it must follow
-catch up, or until 2 s of virtual time pass. A halt changes when a
-processor next runs, never a value it reads. These are
+catch up. Under round-robin TCG or ``-icount`` a halt also ends after
+2 s of virtual time, and that is the only bound. Under multi-threaded
+TCG it ends once every processor it waits for has used 2 s of host CPU
+time without arriving, not counting up to 3 s spent reading the
+real-time counter: a processor in the PROM's 3 s delay before its
+liveness post is waiting, not late, but one that keeps reading the
+counter past that is late, so a halt lasts at most about 5 s of its CPU
+time. There, 120 s of virtual time ends it regardless.
+Where per-thread CPU time cannot be read, multi-threaded TCG keeps the
+2 s virtual-time bound. A halt changes only when a processor next
+runs: a time value such as the counter reads later, and nothing the
+processor stores or reads otherwise differs. These are
 each an *approximation* with no hardware counterpart; they apply under
 multi-threaded TCG, round-robin TCG and ``-icount`` alike.
 
@@ -2380,6 +2390,20 @@ multi-threaded TCG, round-robin TCG and ``-icount`` alike.
   processor has made its first. An access to scratch 1 from outside the
   node, such as the peer's vector engine, first lands every held write
   in order.
+- Counter zero. Each processor's reset path zeroes its interface's
+  real-time counter, which the interface's two processors share
+  (:src:`ip35-prom-6.210 0x1fc6b648`, in the routine at
+  :src:`ip35-prom-6.210 0x1fc6b600` called from
+  :src:`ip35-prom-6.210 0x1fc00a2c`), and later times a 3 s delay
+  before its liveness post on that counter
+  (:src:`ip35-prom-6.210 0x1fc029a4`), a *software expectation*. On the
+  model a partner that zeroes the counter later rewinds a delay already
+  running by however far the counter had got. The first processor of an
+  interface to zero the counter is held until its partner has zeroed it
+  too. That on hardware both zero it before either starts the delay,
+  because they leave reset together, is a *software expectation*: the
+  PROM relies on it, and no manual or capture read for this model says
+  so.
 - Pair liveness. Each processor of a pair writes a status value to its
   own real-time compare register and polls its partner's. The first of
   a pair to write is held until its partner writes.

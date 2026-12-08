@@ -1428,6 +1428,203 @@ static void test_status_takes_are_exclusive(void)
     g_assert_cmpint(unlink(prom), ==, 0);
 }
 
+/*
+ * A partner spinning through the PROM's 3 s counter delay before its post is
+ * late, not dead: the liveness park must hold the poster until it posts.
+ */
+#define LIVENESS_DELAY_TICKS 3750000u /* 3 s at 1.25 MHz */
+#define LIVENESS_POST_A 0xa1
+#define LIVENESS_POST_B 0xb1
+#define LIVENESS_POLLS 1000
+#define LIVENESS_MARK 0x5d
+#define PI_RT_COMPARE_B UINT64_C(0x110)
+
+/* A posts and polls B; B joins, then delays 3 s and posts, or never stops. */
+static char *liveness_prom(bool partner_posts)
+{
+    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    Program p = { .image = image };
+    unsigned int not_a, not_b, poll, got, release, delay;
+
+    emit_prologue(&p);
+    emit_li(&p, R_T3, BEDROCK_LB + LB_SCRATCH);
+    emit(&p, mips_daddu(R_T5, R_T0, R_T3));
+    /* Every processor's first scratch 1 write: the reset-barrier clear. */
+    emit(&p, mips_sd(R_ZERO, R_T5, LB_SCRATCH1));
+    emit(&p, mips_ld(R_T4, R_T0, PI_CPU_NUMBER));
+    emit_li(&p, R_T6, SCRATCH1_RELEASE);
+    not_a = emit_branch_fwd(&p, OPC_BNE, R_T4, R_ZERO);
+
+    /* A: release, join, post, then poll B's register as the PROM does. */
+    emit(&p, mips_sd(R_T6, R_T5, LB_SCRATCH1));
+    emit(&p, mips_sd(R_T6, R_T5, LB_SCRATCH1));
+    emit(&p, mips_ori(R_T3, R_ZERO, LIVENESS_POST_A));
+    emit(&p, mips_sd(R_T3, R_T0, PI_RT_COMPARE_A));
+    emit_li(&p, R_S2, LIVENESS_POLLS);
+    emit(&p, mips_ori(R_S0, R_ZERO, 0));
+    emit(&p, mips_ori(R_T3, R_ZERO, LIVENESS_POST_B));
+    poll = p.pc;
+    emit(&p, mips_ld(R_T6, R_T0, PI_RT_COMPARE_B));
+    emit(&p, mips_daddiu(R_S0, R_S0, 1));
+    got = emit_branch_fwd(&p, OPC_BEQ, R_T6, R_T3);
+    emit_branch(&p, OPC_BNE, R_S0, R_S2, poll);
+    patch_branch(&p, got);
+    emit(&p, mips_lui(R_T2, 0xa800));
+    emit(&p, mips_dsll32(R_T2, R_T2));
+    emit(&p, mips_lui(R_T3, MAILBOX_PHYS >> 16));
+    emit(&p, mips_daddu(R_T2, R_T2, R_T3));
+    emit(&p, mips_sd(R_T6, R_T2, MAILBOX_WORD));
+    emit_finish(&p, LIVENESS_MARK);
+
+    /* B: join after the release, wait 3 s on the counter, then post. */
+    patch_branch(&p, not_a);
+    emit(&p, mips_ori(R_T3, R_ZERO, 1));
+    not_b = emit_branch_fwd(&p, OPC_BNE, R_T4, R_T3);
+    release = p.pc;
+    emit(&p, mips_ld(R_T3, R_T5, LB_SCRATCH1));
+    emit_branch(&p, OPC_BNE, R_T3, R_T6, release);
+    emit(&p, mips_sd(R_T6, R_T5, LB_SCRATCH1));
+    emit(&p, mips_lui(R_T3, PI_RT_COUNTER_BLOCK >> 16));
+    emit(&p, mips_daddu(R_T1, R_T0, R_T3));
+    if (!partner_posts) {
+        delay = p.pc;
+        emit(&p, mips_ld(R_T6, R_T1, 0x100));
+        emit_branch(&p, OPC_BEQ, R_ZERO, R_ZERO, delay);
+    }
+    emit(&p, mips_ld(R_S0, R_T1, 0x100));
+    emit_li(&p, R_T7, LIVENESS_DELAY_TICKS);
+    delay = p.pc;
+    emit(&p, mips_ld(R_T6, R_T1, 0x100));
+    emit(&p, mips_rtype(R_T6, R_S0, R_T6, 0, 0x2f));         /* dsubu */
+    emit(&p, mips_rtype(R_T6, R_T7, R_T6, 0, 0x2b));         /* sltu */
+    emit_branch(&p, OPC_BNE, R_T6, R_ZERO, delay);
+    emit(&p, mips_ori(R_T3, R_ZERO, LIVENESS_POST_B));
+    emit(&p, mips_sd(R_T3, R_T0, PI_RT_COMPARE_B));
+
+    /* B after its post, and C and D after their clears, stay put. */
+    patch_branch(&p, not_b);
+    emit_branch(&p, OPC_BEQ, R_ZERO, R_ZERO, p.pc);
+    return write_prom(image);
+}
+
+static void test_liveness_park_outlasts_counter_delay(void)
+{
+    g_autofree char *prom = NULL;
+    QTestState *s;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    prom = liveness_prom(true);
+    s = start(prom, 4);
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    wait_mark(s, BEDROCK_LOCAL + PI_RT_COMPARE_A, LIVENESS_MARK);
+    g_assert_cmphex(qtest_readq(s, MAILBOX_PHYS + MAILBOX_WORD), ==,
+                    LIVENESS_POST_B);
+    qtest_quit(s);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
+/* B zeroes the shared counter late: A's delay must not run across it. */
+#define REWIND_DELAY_TICKS 4000000u
+#define REWIND_PARTNER_TICKS 1000000u
+#define REWIND_MARK 0x5e
+
+static void test_counter_zero_rendezvous(void)
+{
+    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    g_autofree char *prom = NULL;
+    Program p = { .image = image };
+    unsigned int not_a, not_b, after, loop, ahead, wait;
+    QTestState *s;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    emit_prologue(&p);
+    emit(&p, mips_lui(R_T3, PI_RT_COUNTER_BLOCK >> 16));
+    emit(&p, mips_daddu(R_T1, R_T0, R_T3));
+    emit(&p, mips_ld(R_T4, R_T0, PI_CPU_NUMBER));
+    not_a = emit_branch_fwd(&p, OPC_BNE, R_T4, R_ZERO);
+
+    /* A: zero the counter, then time a delay and note any step backwards. */
+    emit(&p, mips_sd(R_ZERO, R_T1, 0x100));
+    after = emit_branch_fwd(&p, OPC_BEQ, R_ZERO, R_ZERO);
+    patch_branch(&p, after);
+    emit(&p, mips_ld(R_S0, R_T1, 0x100));
+    emit(&p, mips_ori(R_S1, R_S0, 0));
+    emit(&p, mips_ori(R_S3, R_ZERO, 0));
+    emit_li(&p, R_T7, REWIND_DELAY_TICKS);
+    loop = p.pc;
+    emit(&p, mips_ld(R_T6, R_T1, 0x100));
+    emit(&p, mips_rtype(R_T6, R_S1, R_T5, 0, 0x2b));         /* sltu t5 */
+    ahead = emit_branch_fwd(&p, OPC_BEQ, R_T5, R_ZERO);
+    emit(&p, mips_ori(R_S3, R_ZERO, 1));
+    patch_branch(&p, ahead);
+    emit(&p, mips_ori(R_S1, R_T6, 0));
+    emit(&p, mips_rtype(R_T6, R_S0, R_T6, 0, 0x2f));         /* dsubu */
+    emit(&p, mips_rtype(R_T6, R_T7, R_T6, 0, 0x2b));         /* sltu */
+    emit_branch(&p, OPC_BNE, R_T6, R_ZERO, loop);
+    emit(&p, mips_lui(R_T2, 0xa800));
+    emit(&p, mips_dsll32(R_T2, R_T2));
+    emit(&p, mips_lui(R_T3, MAILBOX_PHYS >> 16));
+    emit(&p, mips_daddu(R_T2, R_T2, R_T3));
+    emit(&p, mips_sd(R_S3, R_T2, MAILBOX_WORD));
+    emit_finish(&p, REWIND_MARK);
+
+    /* B: zero the counter only once it has run a second. */
+    patch_branch(&p, not_a);
+    emit(&p, mips_ori(R_T3, R_ZERO, 1));
+    not_b = emit_branch_fwd(&p, OPC_BNE, R_T4, R_T3);
+    emit_li(&p, R_T7, REWIND_PARTNER_TICKS);
+    wait = p.pc;
+    emit(&p, mips_ld(R_T6, R_T1, 0x100));
+    emit(&p, mips_rtype(R_T6, R_T7, R_T6, 0, 0x2b));         /* sltu */
+    emit_branch(&p, OPC_BNE, R_T6, R_ZERO, wait);
+    emit(&p, mips_sd(R_ZERO, R_T1, 0x100));
+
+    /* B after its write, and C and D, stay put. */
+    patch_branch(&p, not_b);
+    emit_branch(&p, OPC_BEQ, R_ZERO, R_ZERO, p.pc);
+    prom = write_prom(image);
+
+    s = start(prom, 4);
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    wait_mark(s, BEDROCK_LOCAL + PI_RT_COMPARE_A, REWIND_MARK);
+    g_assert_cmpuint(qtest_readq(s, MAILBOX_PHYS + MAILBOX_WORD), ==, 0);
+    qtest_quit(s);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
+/* A partner spinning on the counter for good: the park ends at the cap. */
+#define LIVENESS_CAP_WAIT_US (60 * G_USEC_PER_SEC)
+
+static void test_liveness_park_counter_spin_ends_at_cap(void)
+{
+    g_autofree char *prom = NULL;
+    int64_t until;
+    QTestState *s;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    prom = liveness_prom(false);
+    s = start(prom, 4);
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    until = g_get_monotonic_time() + LIVENESS_CAP_WAIT_US;
+    while (qtest_readq(s, BEDROCK_LOCAL + PI_RT_COMPARE_A) != LIVENESS_MARK &&
+           g_get_monotonic_time() < until) {
+        g_usleep(POLL_INTERVAL_US);
+    }
+    g_assert_cmphex(qtest_readq(s, BEDROCK_LOCAL + PI_RT_COMPARE_A), ==,
+                    LIVENESS_MARK);
+    qtest_quit(s);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -1532,5 +1729,11 @@ int main(int argc, char **argv)
                    test_poll_sleep_property);
     qtest_add_func("sn1/pi-polled-read/poll-sleep/counter-wait",
                    test_poll_sleep_counter_wait);
+    qtest_add_func("sn1/pi-polled-read/liveness-park-outlasts-counter-delay",
+                   test_liveness_park_outlasts_counter_delay);
+    qtest_add_func("sn1/pi-polled-read/counter-zero-rendezvous",
+                   test_counter_zero_rendezvous);
+    qtest_add_func("sn1/pi-polled-read/liveness-park-counter-spin-ends-at-cap",
+                   test_liveness_park_counter_spin_ends_at_cap);
     return g_test_run();
 }
