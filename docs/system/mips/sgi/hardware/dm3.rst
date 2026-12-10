@@ -76,8 +76,9 @@ Sources
   :src:`irixnet-thread-3009`.
 
 An address after a driver or kernel citation is an offset into the object's
-text section. An address after a PROM citation is the address the PROM runs
-at. The page names no function or symbol of the shipped software, only the
+text section. An address after a media module citation is a virtual address in
+the linked library. An address after a PROM citation is the address the PROM
+runs at. The page names no function or symbol of the shipped software, only the
 addresses.
 
 .. _sgi-dm3-identity:
@@ -335,13 +336,37 @@ page, *inferred* from the identical constants of the driver builds.
 The register names are this page's own labels. The shipped registers have no
 published names, and an ``rNNNN`` in a name is the register number the software
 uses (the offset minus ``0x800000`` minus 4). Every access listed is one the
-IP35 driver, the media module or the diagnostic makes. The page cites the
-driver by build, :src:`dm2-driver-ip35-1.1.3`, and does not give an image
-address for each register. The IP30 and IP27 builds were compared with the IP35
-build by their constants rather than read side by side
-(:ref:`sgi-dm3-vs-dm2`). Where a note says the library writes a value, the
+IP35 driver, the media module or the diagnostic makes. The IP30 and IP27 builds
+were compared with the IP35 build by their constants rather than read side by
+side (:ref:`sgi-dm3-vs-dm2`). Where a note says the library writes a value, the
 library is :src:`dm2-library-1.1.3`, and where it names a read-back mask the
 diagnostic is :src:`dm2-diagnostic-1.1.3`.
+
+**Image addresses.** The last sentence of a register's note gives the address
+of the access that the note describes, for 76 of the 95 registers: 27 in the
+IP35 driver (:src:`dm2-driver-ip35-1.1.3`), 48 in the media module
+(:src:`dm2-library-1.1.3`) and one, ``vif_scratch``, in a debug build of the
+module (:src:`dm2-library-debug-1.1.3`), which is the only place its accesses
+were found. A driver address is the load or store that makes the access. A
+module address is the call or store that performs the access, not the routine
+around it, and a read is marked. Most module accesses go through the module's
+exported word write and word read routines, at ``0x40d9e0`` and ``0x40dbe0``.
+Each ORs ``0x800004`` into the register number it is given and issues a device
+control request, number ``0x68647602`` for a write and ``0x68647601`` for a
+read, so the address given is that of the call. The 12 packer and unpacker
+registers are instead direct requests of the same kind in the module's
+programmed-I/O send routine, and the address given is the request, whose offset
+argument the instructions just before it build. ``gif_prog_control`` is stored
+through the mapped window, not by a request. All of these are a *software
+expectation*, or *inferred* where the register's own rating says so. The other
+19 registers have no address: ``widget_id``, ``xg_nic``, the two CLINK message
+blocks (``clink_tx_message`` and ``clink_rx_message``), ``hdoc_test_regs``,
+the eight diagnostic registers of the two colour converters
+(:ref:`sgi-dm3-regs-xcc-diag`) and six select registers
+(``unpack_version_select``, ``unpack_data_select``,
+``unpack_test_pattern_select``, ``hdoc_timecode_select``,
+``hdoc_fifo_write_select`` and ``clink_sync_select``). The six select
+registers appear only in the diagnostic's tables.
 
 .. _sgi-dm3-regs-xg:
 
@@ -375,6 +400,7 @@ The first 256 bytes hold the standard :term:`Crosstalk` widget words and the XG'
      - *software expectation*
      - Read once at attach. Bit 5 set makes the driver warn that the slot
        is the 400 MB/s kind. What the bit encodes is unknown.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0xaf0`.
    * - ``0x24``
      - ``widget_control``
      - rw
@@ -388,6 +414,7 @@ The first 256 bytes hold the standard :term:`Crosstalk` widget words and the XG'
        also to name the target of the board's own DMA requests;
        nothing states it. Bits 14 and 9 are constants of unknown
        role.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x23d8`.
    * - ``0x34``
      - ``int_dest_hi``
      - w
@@ -397,6 +424,7 @@ The first 256 bytes hold the standard :term:`Crosstalk` widget words and the XG'
        widget. The driver asserts that all three interrupt objects
        share one address and target, so one destination serves
        them.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x56a4`.
    * - ``0x3c``
      - ``int_dest_lo``
      - w
@@ -404,6 +432,7 @@ The first 256 bytes hold the standard :term:`Crosstalk` widget words and the XG'
      - *software expectation*
      - Lower interrupt destination: the low 32 bits of the interrupt
        address.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x5680`.
    * - ``0x2c``
      - ``xg_req_timeout``
      - w
@@ -412,6 +441,7 @@ The first 256 bytes hold the standard :term:`Crosstalk` widget words and the XG'
      - Only ever written, with 0, just before the error interrupt is
        enabled. The role is inferred from the same slot of the
        common widget block.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x5454`.
    * - ``0x5c``
      - ``xg_int_vectors``
      - w
@@ -420,6 +450,7 @@ The first 256 bytes hold the standard :term:`Crosstalk` widget words and the XG'
      - The three vectors, one per interrupt, and two constant bits (8 and
        17) inferred to be per-source enables. Which constant
        belongs to which source is unknown. Nothing reads it.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x575c`.
    * - ``0x64``
      - ``xg_config``
      - r
@@ -429,6 +460,7 @@ The first 256 bytes hold the standard :term:`Crosstalk` widget words and the XG'
        board. Bits 5:3 are a map-RAM size code, printed as the
        code times 32 kilobytes, and bits 7:6 a map-RAM type code;
        the size table is unknown.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x998`.
    * - ``0x6c``
      - ``xg_error_cause``
      - rw
@@ -438,6 +470,7 @@ The first 256 bytes hold the standard :term:`Crosstalk` widget words and the XG'
        and writes the same value back; that this clears the bits
        is inferred. Attach reads it, complains if non-zero, and
        writes it back, so it has to read 0 after reset.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x3dcb4`.
    * - ``0x74``
      - ``xg_water_mark``
      - rw
@@ -447,6 +480,7 @@ The first 256 bytes hold the standard :term:`Crosstalk` widget words and the XG'
        and clears bits 31:28. The diagnostic treats bits 27:0 as
        plain storage. What the marks control is inferred. Not the
        pipe word at ``0x800074``.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x5788`.
    * - ``0x94``
      - ``xg_mapram_err_addr``
      - r
@@ -454,6 +488,7 @@ The first 256 bytes hold the standard :term:`Crosstalk` widget words and the XG'
      - *software expectation*
      - Address of the map-RAM entry that raised a parity or invalid-entry
        error, printed as five hex digits. Read-only is inferred.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x3e260`.
    * - ``0x9c``
      - ``xg_nic``
      - rw
@@ -716,6 +751,7 @@ One word at ``0x120000`` carries the programming handshake of all eight FPGAs.
        bit 9 strobe. The pair for each FPGA is in the order GIF,
        packer, unpacker, input converter, output converter, VIF,
        HDOC, CLINK.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x587c`.
 
 Fields of the registers above that have a bit layout:
 
@@ -815,6 +851,7 @@ The GIF register file starts at ``0x800000``. The first block holds the core wor
      - unknown
      - *software expectation*
      - Stored 0 when the GIF is initialised again. The bits are unknown.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x6f90`.
    * - ``0x80000c``
      - ``gif_prog_control``
      - rw
@@ -823,6 +860,8 @@ The GIF register file starts at ``0x800000``. The first block holds the core wor
      - Per-FPGA programming control for the seven FPGAs behind the GIF: a
        one-hot select in bits 6:0 and a strobe level in bit 7. The
        names are inferred from the values.
+       Image addresses, in the media module's routine that starts programming
+       the other FPGAs: :src:`dm2-library-1.1.3 0x416e8c, 0x416ebc, 0x416ecc`.
    * - ``0x800014`` to ``0x80003c``, step ``0x28``
      - ``pipe_dma_control``
      - rw
@@ -835,6 +874,13 @@ The GIF register file starts at ``0x800000``. The first block holds the core wor
        roles inferred. The valid bits are inferred to be write-
        one-to-set latches. Software stores ``0xea040`` as the
        initial shadow of pipe 0 and ``0xa040`` of pipe 1.
+       Software stores the shadow with the abort bit ORed in, except that the
+       de-initialisation routine stores a bare ``0x10`` and then 0 (see
+       :ref:`sgi-dm3-dma`).
+       Image addresses of the abort stores: the bare ``0x10`` of the
+       de-initialisation routine is :src:`dm2-driver-ip35-1.1.3 0x2388`, and
+       the ``shadow | 0x10`` stores are :src:`dm2-driver-ip35-1.1.3 0x14b54`
+       and :src:`dm2-driver-ip35-1.1.3 0x21de4`.
    * - ``0x80001c`` to ``0x800044``, step ``0x28``
      - ``pipe_start_addr1``
      - rw
@@ -843,6 +889,7 @@ The GIF register file starts at ``0x800000``. The first block holds the core wor
      - 2 registers. Raster start address 1 of the pipe, an offset inside
        the active slot window. The driver refuses a value of 16
        MiB or more.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x79f8`.
    * - ``0x800024`` to ``0x80004c``, step ``0x28``
      - ``pipe_start_addr2``
      - rw
@@ -851,6 +898,7 @@ The GIF register file starts at ``0x800000``. The first block holds the core wor
      - 2 registers. Raster start address 2, with the same limit. That it
        addresses the second field of an interlaced frame is
        inferred.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x7a10`.
    * - ``0x80002c`` to ``0x800054``, step ``0x28``
      - ``pipe_vid_control``
      - rw
@@ -859,6 +907,7 @@ The GIF register file starts at ``0x800000``. The first block holds the core wor
      - 2 registers. Two counts of the raster geometry in bits 11:0 and
        23:12 and two flags in bits 24 and 25. What the counts and
        flags mean in the video path is unknown.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x79c0`.
    * - ``0x800034`` to ``0x80005c``, step ``0x28``
      - ``pipe_vid_control2``
      - rw
@@ -866,6 +915,7 @@ The GIF register file starts at ``0x800000``. The first block holds the core wor
      - *software expectation*
      - 2 registers. Low 12 bits of a raster argument. The meaning is
        unknown.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x79e0`.
    * - ``0x800064``
      - ``pipe1_ring_ptr_reset``
      - w
@@ -874,12 +924,14 @@ The GIF register file starts at ``0x800000``. The first block holds the core wor
      - Stored 0 when the pipe's status ring is set up and when a control-
        link send times out. That it restarts the board's ring
        write index is inferred. Never read.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x609c`.
    * - ``0x80006c``
      - ``pipe1_reset_word``
      - w
      - unknown
      - *software expectation*
      - Stored 0 at the start of a stream. The meaning is unknown.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x16ba0`.
    * - ``0x800074``
      - ``pipe0_ring_ptr_reset``
      - w
@@ -887,12 +939,14 @@ The GIF register file starts at ``0x800000``. The first block holds the core wor
      - *inferred*
      - As the pipe 1 word at ``0x800064``. Not the widget-block register
        at ``0x74``.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x609c`.
    * - ``0x80007c``
      - ``pipe0_reset_word``
      - w
      - unknown
      - *software expectation*
      - Stored 0 at the start of a stream. The meaning is unknown.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x16ba0`.
    * - ``0x800084``
      - ``gif_ident``
      - r
@@ -902,6 +956,7 @@ The GIF register file starts at ``0x800000``. The first block holds the core wor
        31:8 must read the text "GIF" (``0x474946``) or that
        initialisation fails; bits 7:0 are the GIF version. The
        version a DM3 returns is unknown.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x5b40`.
    * - ``0x80008c``
      - ``ust_msc_counter``
      - rw
@@ -910,6 +965,7 @@ The GIF register file starts at ``0x800000``. The first block holds the core wor
      - Stored 0 at every transfer start, just before the driver samples
        the host clock. That it is the board's timestamp counter is
        inferred from the pattern.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x9f58`.
 
 Fields of the registers above that have a bit layout:
 
@@ -1014,18 +1070,24 @@ The packer block is at ``0x800800`` and the unpacker block at ``0x801000``. The 
      - *software expectation*
      - Initialised by the library once per pipe to a constant. The role
        is unknown.
+       Image address, in the media module's PIO send routine:
+       :src:`dm2-library-1.1.3 0x408adc`.
    * - ``0x80080c``
      - ``pack_r0808``
      - rw
      - unknown
      - *software expectation*
      - Initialised to a constant. The role is unknown.
+       Image address, in the media module's PIO send routine:
+       :src:`dm2-library-1.1.3 0x408b24`.
    * - ``0x800814``
      - ``pack_r0810``
      - rw
      - unknown
      - *software expectation*
      - Initialised to a constant. The role is unknown.
+       Image address, in the media module's PIO send routine:
+       :src:`dm2-library-1.1.3 0x4089d4`.
    * - ``0x800824``
      - ``pack_select``
      - rw
@@ -1033,36 +1095,48 @@ The packer block is at ``0x800800`` and the unpacker block at ``0x801000``. The 
      - *software expectation*
      - The library stores 1 at initialisation. The diagnostic can store
        bits 2 and 0 only. The role is unknown.
+       Image address, in the media module's PIO send routine:
+       :src:`dm2-library-1.1.3 0x408a50`.
    * - ``0x800844``
      - ``pack_r0840``
      - rw
      - unknown
      - *software expectation*
      - Initialised to ``0x1000`` for pipe 1. The role is unknown.
+       Image address, in the media module's PIO send routine:
+       :src:`dm2-library-1.1.3 0x408844`.
    * - ``0x80084c``
      - ``pack_r0848``
      - rw
      - unknown
      - *software expectation*
      - Initialised to a constant. The role is unknown.
+       Image address, in the media module's PIO send routine:
+       :src:`dm2-library-1.1.3 0x4088d8`.
    * - ``0x800854``
      - ``pack_r0850``
      - rw
      - unknown
      - *software expectation*
      - Initialised to a constant. The role is unknown.
+       Image address, in the media module's PIO send routine:
+       :src:`dm2-library-1.1.3 0x408958`.
    * - ``0x801004``
      - ``unpack_r1000``
      - rw
      - unknown
      - *software expectation*
      - Initialised to a constant. The role is unknown.
+       Image address, in the media module's PIO send routine:
+       :src:`dm2-library-1.1.3 0x40891c`.
    * - ``0x80100c``
      - ``unpack_r1008``
      - rw
      - unknown
      - *software expectation*
      - Initialised to a constant. The role is unknown.
+       Image address, in the media module's PIO send routine:
+       :src:`dm2-library-1.1.3 0x408a14`.
    * - ``0x801014``
      - ``unpack_version_select``
      - rw
@@ -1078,6 +1152,8 @@ The packer block is at ``0x800800`` and the unpacker block at ``0x801000``. The 
      - The library stores ``0x0fffe0f9`` with a flag in bit 28. The
        diagnostic can store bits 11:2 and 0 only. The role is
        unknown.
+       Image address, in the media module's PIO send routine:
+       :src:`dm2-library-1.1.3 0x408a9c`.
    * - ``0x801024`` to ``0x80102c``, step ``0x8``
      - ``unpack_data_select``
      - rw
@@ -1098,12 +1174,16 @@ The packer block is at ``0x800800`` and the unpacker block at ``0x801000``. The 
      - unknown
      - *software expectation*
      - Initialised to ``0x1200`` for pipe 0. The role is unknown.
+       Image address, in the media module's PIO send routine:
+       :src:`dm2-library-1.1.3 0x408890`.
    * - ``0x80104c``
      - ``unpack_r1048``
      - rw
      - unknown
      - *software expectation*
      - Initialised to a constant. The role is unknown.
+       Image address, in the media module's PIO send routine:
+       :src:`dm2-library-1.1.3 0x408994`.
 
 Fields of the registers above that have a bit layout:
 
@@ -1163,6 +1243,8 @@ The video input formatter block is at ``0x801800``.
        7. A debug build of the library pulses bit 7 high then low
        at the start of an input transfer, which is inferred to
        clear the sticky flag in ``0x801814``.
+       Image address, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40a698`.
    * - ``0x80180c``
      - ``vif_enable``
      - rw
@@ -1171,6 +1253,7 @@ The video input formatter block is at ``0x801800``.
      - The kernel stores the input pipe's second shadow word here; abort
        clears bit 0. That bit 0 enables video, and that this is
        the input pipe's enable, are inferred.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x21fa8`.
    * - ``0x801814``
      - ``vif_scratch``
      - rw
@@ -1181,6 +1264,8 @@ The video input formatter block is at ``0x801800``.
        transfer and, with bit 5 set, pulses bit 7 of the VIF
        control word. That bit 5 is a sticky input error flag is
        inferred.
+       Image addresses, in the transfer routine of the media module's debug
+       build: :src:`dm2-library-debug-1.1.3 0x410ecc (read), 0x411878 (read)`.
    * - ``0x80182c``
      - ``vif_dmux``
      - rw
@@ -1189,6 +1274,8 @@ The video input formatter block is at ``0x801800``.
      - Bits 2:0 select (0 on the path read), bits 4:3 a mode of 2 or 3 by
        format class, bit 5 set when a path field is 10, bit 7 set
        except in one special case. The meaning is unknown.
+       Image address, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40a784`.
    * - ``0x801884``
      - ``vif_f0_actvid``
      - rw
@@ -1196,18 +1283,24 @@ The video input formatter block is at ``0x801800``.
      - *software expectation*
      - Two 11-bit line numbers computed from the format row and the path
        offsets, for field 0. What each line is, is unknown.
+       Image address, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40a8e8`.
    * - ``0x80188c``
      - ``vif_f1_actvid``
      - rw
      - unknown
      - *software expectation*
      - Same layout, for field 1.
+       Image address, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40aaf4`.
    * - ``0x801894``
      - ``vif_lines_per_frame``
      - rw
      - unknown
      - *software expectation*
      - Total lines of the format minus 1 (1124 for the 1125-line rows).
+       Image address, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40ad98`.
 
 Fields of the registers above that have a bit layout:
 
@@ -1320,6 +1413,9 @@ The output controller block is at ``0x802000``. The library derives most words f
        last, except on a board whose assembly number has middle
        group 1653 and last group 3 or more, where it is cleared. A
        DM3 gets it set. The field meanings are unknown.
+       Image addresses, in the media module, in the HDOC timing routine:
+       :src:`dm2-library-1.1.3 0x408c00 (read), 0x408c4c, 0x409254`; in the
+       path commit routine: :src:`dm2-library-1.1.3 0x40ac24, 0x40b078`.
    * - ``0x80200c``
      - ``hdoc_enable``
      - rw
@@ -1327,6 +1423,7 @@ The output controller block is at ``0x802000``. The library derives most words f
      - *software expectation*
      - The kernel stores the output pipe's second shadow word here; abort
        clears bit 0. That bit 0 enables video is inferred.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x22454`.
    * - ``0x802014``
      - ``hdoc_format``
      - rw
@@ -1334,6 +1431,8 @@ The output controller block is at ``0x802000``. The library derives most words f
      - *software expectation*
      - Samples per line minus 1 in bits 11:0 and lines per frame minus 1
        in bits 22:12 (2200 and 1125 for 1080i at 59.94 Hz).
+       Image address, in the media module's HDOC timing routine:
+       :src:`dm2-library-1.1.3 0x408cb8`.
    * - ``0x80201c``
      - ``hdoc_converter_read_a``
      - rw
@@ -1341,6 +1440,8 @@ The output controller block is at ``0x802000``. The library derives most words f
      - *software expectation*
      - Active width plus 41 in bits 11:0 and constant bits 17, 15 and 12.
        The meaning is unknown.
+       Image address, in the media module's HDOC timing routine:
+       :src:`dm2-library-1.1.3 0x408d84`.
    * - ``0x802024``
      - ``hdoc_blanking``
      - rw
@@ -1348,6 +1449,8 @@ The output controller block is at ``0x802000``. The library derives most words f
      - *software expectation*
      - Two 12-bit fields: active width plus 4 (standard definition) or 8,
        and 2 or 4 by the same flag. The meaning is unknown.
+       Image address, in the media module's HDOC timing routine:
+       :src:`dm2-library-1.1.3 0x408ea0`.
    * - ``0x80202c`` to ``0x80204c``, step ``0x8``
      - ``hdoc_line_regs``
      - rw
@@ -1357,6 +1460,9 @@ The output controller block is at ``0x802000``. The library derives most words f
        computed from the format row and the path. The fifth is
        forced to 0 when the first two operands are equal. The
        meaning is unknown.
+       Image addresses, in the media module's HDOC timing routine:
+       :src:`dm2-library-1.1.3 0x408f30, 0x408fdc, 0x409074, 0x409114,
+       0x4091c0`.
    * - ``0x802054``
      - ``hdoc_converter_read_b``
      - rw
@@ -1365,6 +1471,8 @@ The output controller block is at ``0x802000``. The library derives most words f
      - Two 12-bit fields: normally active width plus 41 and 41, and
        samples per line minus 41 for both when the path fills the
        raster. The meaning is unknown.
+       Image address, in the media module's HDOC timing routine:
+       :src:`dm2-library-1.1.3 0x408e28`.
    * - ``0x80205c``
      - ``hdoc_timecode_select``
      - rw
@@ -1380,6 +1488,9 @@ The output controller block is at ``0x802000``. The library derives most words f
      - Read at initialisation and passed to the kernel as the resync
        value; the resync routine writes the pair back. Sample in
        bits 11:0, line in bits 22:12.
+       Image addresses, in the media module, in the init routine:
+       :src:`dm2-library-1.1.3 0x408174 (read)`; in the HDOC resync routine:
+       :src:`dm2-library-1.1.3 0x4094e4`.
    * - ``0x80206c``
      - ``hdoc_resync_wndw``
      - rw
@@ -1388,6 +1499,8 @@ The output controller block is at ``0x802000``. The library derives most words f
      - The resync position advanced by 7 samples with carry into the line
        and wrap at the line total. That it is a window is inferred
        from its name.
+       Image address, in the media module's HDOC resync routine:
+       :src:`dm2-library-1.1.3 0x409588`.
    * - ``0x802074``
      - ``hdoc_data_read``
      - rw
@@ -1395,6 +1508,8 @@ The output controller block is at ``0x802000``. The library derives most words f
      - *software expectation*
      - Active width plus 1 or 2 in bits 11:0 and ``0x1000`` or ``0x2000``
        in bits 13:12, by the standard-definition flag.
+       Image address, in the media module's HDOC timing routine:
+       :src:`dm2-library-1.1.3 0x408d28`.
    * - ``0x80207c`` to ``0x802084``, step ``0x8``
      - ``hdoc_fifo_write_select``
      - rw
@@ -1545,6 +1660,8 @@ The input converter block is at ``0x802800`` and the output converter block at `
      - Per component the library writes 8, then 2, 4 or 1 for component
        0, 1 or 2, then 8192 data words, then 0. The meaning of the
        control values is unknown.
+       Image addresses, in the media module's colour table download routine:
+       :src:`dm2-library-1.1.3 0x407158, 0x4071c4, 0x4072cc`.
    * - ``0x80280c``
      - ``ixcc_prog_lut_data``
      - rw
@@ -1552,6 +1669,12 @@ The input converter block is at ``0x802800`` and the output converter block at `
      - *software expectation*
      - Each of the 8192 entries is one 32-bit store with no index.
        Whether the entry index advances by itself is unknown.
+       The table download routine ORs ``0x80000`` into the register number, so
+       its stores land at the data-port alias ``0x88280c`` and not at the
+       listed offset. That the alias is the same register as the listed offset
+       is *unknown* (:ref:`sgi-dm3-window`). Image addresses, in the media
+       module's colour table download routine: :src:`dm2-library-1.1.3
+       0x407238, 0x407270`.
    * - ``0x802814`` to ``0x80282c``, step ``0x8``
      - ``ixcc_prog_offset``
      - rw
@@ -1559,6 +1682,8 @@ The input converter block is at ``0x802800`` and the output converter block at `
      - *software expectation*
      - 4 registers. Red, green, blue and alpha offsets from words 10 to
        13 of the format row, whole 32 bits.
+       Image addresses, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40af80, 0x40b024, 0x40b108, 0x40b278`.
    * - ``0x802834``
      - ``ixcc_prog_misc``
      - rw
@@ -1566,6 +1691,8 @@ The input converter block is at ``0x802800`` and the output converter block at `
      - *software expectation*
      - Bit 0 set when the conversion mode is 0; bit 8 is the mode's bit
        0. The meaning is unknown.
+       Image address, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40b308`.
    * - ``0x80283c`` to ``0x802844``, step ``0x8``
      - ``ixcc_prog_alpha``
      - rw
@@ -1574,6 +1701,8 @@ The input converter block is at ``0x802800`` and the output converter block at `
      - 2 registers. Two words: 4 for standard definition, else the path
        mode; and 0 when a table index matches a path field, else 3
        or the path mode. The meaning is unknown.
+       Image addresses, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40b38c, 0x40b42c`.
    * - ``0x80284c``
      - ``ixcc_prog_coeflo``
      - rw
@@ -1581,12 +1710,16 @@ The input converter block is at ``0x802800`` and the output converter block at `
      - *software expectation*
      - Coefficient low 16 bits, written before the high bit and the
        index.
+       Image addresses, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40b4e4, 0x40b5a4`.
    * - ``0x802854``
      - ``ixcc_prog_coefhi``
      - rw
      - unknown
      - *software expectation*
      - Coefficient bit 16.
+       Image addresses, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40b4cc, 0x40b588`.
    * - ``0x80285c``
      - ``ixcc_prog_coefind``
      - rw
@@ -1594,18 +1727,28 @@ The input converter block is at ``0x802800`` and the output converter block at `
      - *software expectation*
      - Five-bit coefficient index, written last. That the write latches
        the coefficient is inferred from the order.
+       Image addresses, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40b534, 0x40b690`.
    * - ``0x803004``
      - ``oxcc_prog_lut_control``
      - rw
      - unknown
      - *software expectation*
      - Same sequence as the input converter.
+       Image addresses, in the media module's colour table download routine:
+       :src:`dm2-library-1.1.3 0x407158, 0x4071c4, 0x4072cc`.
    * - ``0x80300c``
      - ``oxcc_prog_lut_data``
      - rw
      - unknown
      - *software expectation*
      - Same behaviour as the input converter.
+       The table download routine ORs ``0x80000`` into the register number, so
+       its stores land at the data-port alias ``0x88300c`` and not at the
+       listed offset. That the alias is the same register as the listed offset
+       is *unknown* (:ref:`sgi-dm3-window`). Image addresses, in the media
+       module's colour table download routine: :src:`dm2-library-1.1.3
+       0x407238, 0x407270`.
    * - ``0x803014`` to ``0x803034``, step ``0x10``
      - ``oxcc_prog_offset_lo``
      - rw
@@ -1614,24 +1757,32 @@ The input converter block is at ``0x802800`` and the output converter block at `
      - 3 registers. Red, green and blue offsets, low 16 bits, from words
        10 to 12 of the format row; each is followed by a register
        holding bit 16.
+       Image addresses, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40b210, 0x40b348, 0x40b468`.
    * - ``0x80301c`` to ``0x80303c``, step ``0x10``
      - ``oxcc_prog_offset_bit16``
      - rw
      - unknown
      - *software expectation*
      - 3 registers. Bit 16 of each offset.
+       Image addresses, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40b2bc, 0x40b3d0, 0x40b5ec`.
    * - ``0x803044``
      - ``oxcc_prog_around``
      - rw
      - unknown
      - *software expectation*
      - Word 13 of the format row.
+       Image address, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40b714`.
    * - ``0x80304c``
      - ``oxcc_prog_pack8``
      - rw
      - unknown
      - *software expectation*
      - 1 when the component size is 8 bits.
+       Image address, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40b7e0`.
    * - ``0x803054``
      - ``oxcc_prog_dec``
      - rw
@@ -1639,24 +1790,32 @@ The input converter block is at ``0x802800`` and the output converter block at `
      - *software expectation*
      - 0, or 3, or the pipe mode, by path. The offset is read; the
        formula is unknown.
+       Image address, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40b87c`.
    * - ``0x80305c``
      - ``oxcc_prog_coeflo``
      - rw
      - unknown
      - *software expectation*
      - Coefficient low 16 bits.
+       Image addresses, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40bb0c, 0x40bbcc`.
    * - ``0x803064``
      - ``oxcc_prog_coefhi``
      - rw
      - unknown
      - *software expectation*
      - Coefficient bit 16.
+       Image addresses, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40baf4, 0x40bbb0`.
    * - ``0x80306c``
      - ``oxcc_prog_coefind``
      - rw
      - unknown
      - *software expectation*
      - Five-bit coefficient index, written last.
+       Image addresses, in the media module's path commit routine:
+       :src:`dm2-library-1.1.3 0x40bb5c, 0x40bcd4`.
 
 Fields of the registers above that have a bit layout:
 
@@ -1845,6 +2004,8 @@ The control-link block is at ``0x803800``.
      - *software expectation*
      - Pattern-generator divider, low. Written only when the library runs
        without a breakout box. The role is inferred.
+       Image address, in the media module's init routine:
+       :src:`dm2-library-1.1.3 0x407fe8`.
    * - ``0x80386c``
      - ``clink_pgen_hi``
      - rw
@@ -1852,6 +2013,8 @@ The control-link block is at ``0x803800``.
      - *software expectation*
      - Pattern-generator divider, high. Same condition. The role is
        inferred.
+       Image address, in the media module's init routine:
+       :src:`dm2-library-1.1.3 0x4081b4`.
    * - ``0x803874``
      - ``clink_sync_select``
      - rw
@@ -1874,6 +2037,9 @@ The control-link block is at ``0x803800``.
      - *software expectation*
      - The library writes 1 then 0 at initialisation and when an input
        path opens while the output pipe is idle.
+       Image addresses, in the media module, in the init routine:
+       :src:`dm2-library-1.1.3 0x407f1c, 0x407f60`; in the path open routine:
+       :src:`dm2-library-1.1.3 0x409bec, 0x409c00`.
    * - ``0x8038ec``
      - ``clink_tx_doorbell``
      - w
@@ -1882,6 +2048,7 @@ The control-link block is at ``0x803800``.
      - Stored 1 after the transmit message is filled; the board then
        answers with a transmit-done flag in a status ring, within
        about 250 host ticks.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0xbc90`.
    * - ``0x8038f4``
      - ``clink_rx_release``
      - w
@@ -1889,6 +2056,7 @@ The control-link block is at ``0x803800``.
      - *software expectation*
      - Stored 1 after a received frame is copied. The event routine also
        stores a value here in two places that were not traced.
+       Image address: :src:`dm2-driver-ip35-1.1.3 0x11680`.
 
 Fields of the registers above that have a bit layout:
 
@@ -2051,16 +2219,28 @@ fields of a frame arms two slots with two stores. Up to five buffers are
 outstanding per pipe. All of this is a *software expectation*
 (:src:`dm2-driver-ip35-1.1.3`).
 
-The abort store, ``shadow | 0x10`` to the control word, is in the IP35 build
-at ``0x14b50`` and ``0x14b54``, in the IP30 build at ``0x14bcc`` and
-``0x14bd0`` and in the IP27 build at ``0x150b8`` and ``0x150bc``, each one
-``ori`` of ``0x10`` followed by one ``sw`` inside the build's abort routine
-(:src:`dm2-driver-ip35-1.1.3`, :src:`dm2-driver-ip30-1.1.3`,
-:src:`dm2-driver-ip27-1.1.3`, *software expectation*). It is the same on the
+The abort store is a read-modify-write: the driver loads the shadow, ORs in
+``0x10`` and stores the result, so the word written is ``shadow | 0x10``, not
+a bare ``0x10``. The IP35 build does it in two places. In the abort routine the
+load of the shadow is at ``0x14b48``, the ``ori`` at ``0x14b50`` and the ``sw``
+at ``0x14b54``. The same three instructions, a load at ``0x21dd4``,
+the ``ori`` at ``0x21de0`` and the ``sw`` at ``0x21de4``, are also in the DMA
+path itself, on a path that was not traced. The IP30 build has the ``ori`` at
+``0x14bcc`` and the IP27 build at ``0x150b8``, each in that build's abort
+routine (:src:`dm2-driver-ip35-1.1.3 0x14b48, 0x14b50, 0x14b54`,
+:src:`dm2-driver-ip30-1.1.3 0x14bcc`, :src:`dm2-driver-ip27-1.1.3 0x150b8`,
+*software expectation*). It is the same on the
 Octane2 and the IP35 hosts and is therefore not a difference between the DM2
 and the DM3. The driver then expects an aborted flag for each armed, incomplete
 slot in arming order instead of a done flag, *inferred*. Whether the board
 posts one entry per armed or per started slot is *unknown*.
+
+The only bare ``0x10`` store is in the IP35 build's de-initialisation routine
+(:src:`dm2-driver-ip35-1.1.3 0x2388`, *software expectation*). For each pipe it
+stores ``0x10`` to the control word, then 0 to the same word at ``0x23a4``.
+The pipe 0 word is at window offset ``0x800014`` and the pipe 1 word at
+``0x80003c``, chosen by a conditional move on the pipe number. What the board
+does with the bit in this store is *unknown*, as for the other abort stores.
 
 **Ring layout.** Each pipe has one ring in host memory of 16 entries of
 ``0x80`` bytes, 2048 bytes, at the board address above. The driver writes no
