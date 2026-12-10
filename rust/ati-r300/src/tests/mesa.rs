@@ -47,3 +47,12 @@ fn a_texture_through_a_vec2_varying_samples_the_texels_the_guest_read_back() {
         assert_eq!(at(&px, x, y), want, "({x},{y})");
     }
 }
+
+#[test]
+fn a_fragment_program_takes_its_alpha_constants_from_the_colour_side_sources() {
+    // gles-tests.c "fs-const": the guest read alpha 128 where 255 is right.
+    let (px, notes, drawn) = replay(FS_CONST);
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(drawn, 2);
+    assert!(px.iter().all(|&p| p == 0xff80_4080), "{:x}", px[0]);
+}

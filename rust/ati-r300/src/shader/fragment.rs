@@ -13,6 +13,8 @@
 //! - the alpha half's `DP` result and the colour half's `SOP` result are the
 //!   other half's result before its output modifier and clamp;
 //! - a dot product sums its products left to right, each product truncated;
+//! - alpha selects 0 to 8 (the sources' x, y, z) read the colour half's addresses (R3xx guide pp.
+//!   59 to 60), as Mesa packs alpha constants; the guest's `fs-const` result agrees;
 //! - TEXKILL kills when any of the four components is negative;
 //! - a reserved opcode, modifier or select is a decode error, not a no-op.
 
@@ -430,10 +432,12 @@ fn rgb_src(sel: u8, p: [[u32; 4]; 3], sp: [u32; 4]) -> [u32; 3] {
     }
 }
 
-fn alpha_src(sel: u8, p: [[u32; 4]; 3], sp: [u32; 4]) -> u32 {
+/// Selects 0 to 8 are the colour sources' x, y and z (`rp`, fetched with the colour addresses),
+/// 9 to 11 the alpha sources' w (`ap`).
+fn alpha_src(sel: u8, rp: [[u32; 4]; 3], ap: [[u32; 4]; 3], sp: [u32; 4]) -> u32 {
     match sel {
-        0..=8 => p[(sel / 3) as usize][(sel % 3) as usize],
-        9..=11 => p[(sel - 9) as usize][3],
+        0..=8 => rp[(sel / 3) as usize][(sel % 3) as usize],
+        9..=11 => ap[(sel - 9) as usize][3],
         12..=15 => sp[(sel - 12) as usize],
         16 => 0,
         17 => F.one(),
@@ -560,7 +564,7 @@ impl AluInst {
                 modify(rg.modi[i], v[2]),
             ]
         });
-        let aa = [0, 1, 2].map(|i| modify(al.modi[i], alpha_src(al.sel[i], ap, srcp)));
+        let aa = [0, 1, 2].map(|i| modify(al.modi[i], alpha_src(al.sel[i], rp, ap, srcp)));
         let dp = rgb_dot(rg.op, ra[0], ra[1], ra[2], aa[0], aa[1]);
         let araw = alpha_raw(al.op, aa[0], aa[1], aa[2], dp);
         let rraw = rgb_raw(rg.op, ra[0], ra[1], ra[2], dp, araw);
@@ -867,19 +871,23 @@ mod tests {
 
     #[test]
     fn alpha_arithmetic_ops() {
-        // Alpha operands a, b, c are src0.r, src1.r, src2.r; the result lands in r5.a.
+        // Alpha operands a, b, c are src0.r, src1.r, src2.r, read through the colour addresses
+        // (r0, r1, r2); the alpha addresses (r6 to r8, junk here) are for the alpha selects 9 to 11.
         let go = |op: u32, cv: f32| {
             let init = [
                 (0, v4(1.5, 0.0, 0.0, 0.0)),
                 (1, v4(-2.0, 0.0, 0.0, 0.0)),
                 (2, v4(cv, 0.0, 0.0, 0.0)),
+                (6, v4(9.0, 9.0, 9.0, 9.0)),
+                (7, v4(9.0, 9.0, 9.0, 9.0)),
+                (8, v4(9.0, 9.0, 9.0, 9.0)),
             ];
             let word = 0 | 3 << 7 | 6 << 14 | op << 23;
             let mad = Rgb::new(0, [20, 20, 20]);
             run1(
-                addr(0, 0, 0, 0, 0),
+                addr(0, 1, 2, 0, 0),
                 mad,
-                addr(0, 1, 2, 5, 0) | 1 << 23,
+                addr(6, 7, 8, 5, 0) | 1 << 23,
                 word,
                 &init,
                 &[],
@@ -896,6 +904,53 @@ mod tests {
         assert_eq!(go(6, 0.0), c(1.5));
         assert_eq!(go(6, -1.0), c(-2.0));
         assert_eq!(go(7, 0.0), c(0.5));
+    }
+
+    #[test]
+    fn alpha_selects_0_to_8_read_the_colour_side_sources() {
+        // Mesa 26.2.4 "fs-const", v * vec4(.5, 1, .5, 1) + vec4(.25, 0, 0, 0), as the guest sent it:
+        // alpha operands v.a (select 9, alpha address r0) and the constants' y (selects 4 and 7).
+        let mut r = FragmentRegs::default();
+        r.alu_rgb_addr[0] = 0x1c02_1880;
+        r.alu_alpha_addr[0] = 0x0100_0000;
+        r.alu_rgb_inst[0] = 0x0002_0200;
+        r.alu_alpha_inst[0] = 0x0001_c209;
+        let mut st = FragmentState::default();
+        st.regs[0] = v4(0.5, 0.25, 1.0, 1.0);
+        let mut k = [[0; 4]; CONSTS];
+        k[1] = v4(0.25, 0.0, 0.0, 0.0);
+        k[2] = v4(0.5, 1.0, 0.5, 0.0);
+        FragmentProgram::decode(&r)
+            .unwrap()
+            .run(&mut st, &k, &mut NoTextures);
+        assert_eq!(st.out[0], v4(0.5, 0.25, 0.5, 1.0));
+    }
+
+    #[test]
+    fn each_alpha_select_names_its_register_file_side() {
+        // The colour sources sit in r0 to r2, the alpha sources in r3 to r5; a MAD by 1.0 plus 0.0
+        // passes the selected operand through to r6.a.
+        let init = [
+            (0, v4(1.0, 2.0, 3.0, 4.0)),
+            (1, v4(5.0, 6.0, 7.0, 8.0)),
+            (2, v4(9.0, 10.0, 11.0, 12.0)),
+            (3, v4(21.0, 22.0, 23.0, 24.0)),
+            (4, v4(25.0, 26.0, 27.0, 28.0)),
+            (5, v4(29.0, 30.0, 31.0, 32.0)),
+        ];
+        let want = [1, 2, 3, 5, 6, 7, 9, 10, 11, 24, 28, 32];
+        for (sel, w) in want.into_iter().enumerate() {
+            let word = sel as u32 | 17 << 7 | 16 << 14;
+            let st = run1(
+                addr(0, 1, 2, 0, 0),
+                Rgb::new(0, [20, 20, 20]),
+                addr(3, 4, 5, 6, 0) | 1 << 23,
+                word,
+                &init,
+                &[],
+            );
+            assert_eq!(st.regs[6][3], c(w as f32), "select {sel}");
+        }
     }
 
     #[test]

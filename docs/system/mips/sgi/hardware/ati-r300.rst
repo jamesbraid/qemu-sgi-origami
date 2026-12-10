@@ -823,6 +823,18 @@ A stream shaped like Mesa's, for a clear and a triangle on a 64 by 64
   says. What the chip does with 6 or 7 on a read component is *unknown*, and so
   is the value a dropped lane reads through them (the model gives 1.0; no
   result depends on it).
+- A fragment instruction's alpha half names its operands with selects 0 to 8
+  (the three sources' ``x``, ``y`` and ``z``) and 9 to 11 (their ``w``). Mesa
+  packs an alpha constant as a ``y`` of a colour source, so the guest's
+  ``v * vec4(.5, 1, .5, 1) + vec4(.25, 0, 0, 0)`` reads its alpha operands from
+  selects 4 and 7. Read through the alpha half's own addresses they give alpha
+  128, which is what the guest saw; read through the colour half's addresses
+  they give 255. The model takes selects 0 to 8 through the colour half's
+  addresses, as AMD's R3xx guide has it (pp. 59 to 60, *established* as a
+  statement of the guide; the guest's result and Mesa's names, ``SRC0C_X``,
+  agree). Only one engine unit test named such a select with different colour
+  and alpha addresses, and it changed; whether an IRIX driver stream does is
+  *unknown*.
 - Linux accepts twelve type 3 opcodes: ``NOP``, ``LOAD_VBPNTR``,
   ``INDX_BUFFER``, the three draws and their second forms, and the three
   clears. It refuses ``SET_SCISSORS``, ``WAIT_FOR_IDLE`` and the four opcodes
