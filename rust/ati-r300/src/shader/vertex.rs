@@ -24,7 +24,8 @@
 //!   source operands 0, 1 and 2; the two of a dual-math instruction are its
 //!   operand's swizzled x and y, with the second repeated as the third;
 //! - a read outside a register file is zero, a write outside is dropped;
-//! - writing A0 stores the floor (or rounded floor) clamped to -256..255.
+//! - writing A0 stores the floor (or rounded floor) clamped to -256..255;
+//! - selects 6 and 7 are reserved, except on components no kept result lane reads (Mesa writes 7).
 
 use super::float::{Format, FP32};
 
@@ -224,11 +225,6 @@ fn decode_src(w: u32, index: usize) -> Result<Src, DecodeError> {
         _ => return err("loop-index addressing is not modelled", index, w),
     };
     let swz = [(w >> 13) & 7, (w >> 16) & 7, (w >> 19) & 7, (w >> 22) & 7];
-    for s in swz {
-        if s > 5 {
-            return err("reserved swizzle select", index, s);
-        }
-    }
     Ok(Src {
         file: match w & 3 {
             0 => File::Temp,
@@ -247,6 +243,29 @@ fn decode_src(w: u32, index: usize) -> Result<Src, DecodeError> {
             (w >> 28) & 1 != 0,
         ],
     })
+}
+
+/// Selects 6 and 7 are reserved. Mesa writes 7 for components the destination mask drops, so only a
+/// component the instruction reads into a kept result lane must name 0 to 5.
+fn check_selects(s: &Src, live: [bool; 4], index: usize) -> Result<(), DecodeError> {
+    match (0..4).find(|&i| live[i] && s.swz[i] > 5) {
+        Some(i) => err("reserved swizzle select", index, s.swz[i] as u32),
+        None => Ok(()),
+    }
+}
+
+/// The source components a result can depend on: lane by lane for the arithmetic that works that
+/// way, the whole operand for the rest (dot, distance, clamped multiply), w for the math engine.
+fn live_lanes(kind: &Kind, dst: &Dst) -> [bool; 4] {
+    let per_lane = |op: &VecOp| !matches!(op, VecOp::Dot | VecOp::Dst | VecOp::MulClamp);
+    match kind {
+        Kind::Vector(op) if per_lane(op) => {
+            let m = dst.mask | (dst.file == DstFile::OutReplX) as u8;
+            [0, 1, 2, 3].map(|i| m >> i & 1 != 0)
+        }
+        Kind::Math(_) => [false, false, false, true],
+        _ => [true; 4],
+    }
 }
 
 fn decode_inst(words: [u32; 4], index: usize) -> Result<Inst, DecodeError> {
@@ -292,6 +311,7 @@ fn decode_inst(words: [u32; 4], index: usize) -> Result<Inst, DecodeError> {
         let vop = decode_vec_op(code, index)?;
         let keep = 3 | 1 << 3 | 1 << 4 | 0xff << 5 | 0x3f << 13 | 3 << 25 | 3 << 29 | 1 << 31;
         let mut src = decode_src(m & keep, index)?;
+        check_selects(&src, [true; 4], index)?;
         // Only the x and y swizzles exist; the others repeat.
         src.swz = [src.swz[0], src.swz[1], 4, 4];
         src.neg = [src.neg[0], src.neg[1], false, false];
@@ -324,6 +344,10 @@ fn decode_inst(words: [u32; 4], index: usize) -> Result<Inst, DecodeError> {
     if dual {
         // The operand slot is the math engine's; give the vector engine a harmless one.
         src[2] = src[1];
+    }
+    let live = live_lanes(&kind, &dst);
+    for s in &src {
+        check_selects(s, live, index)?;
     }
     Ok(Inst {
         kind,
@@ -932,6 +956,72 @@ mod tests {
             "output offset past the output file"
         );
         assert!(VertexProgram::decode(&vec![[0; 4]; 257]).is_err());
+    }
+
+    #[test]
+    fn mesas_unused_select_is_legal_only_on_a_component_the_mask_drops() {
+        // Mesa 26.2.4 on the Prism: a vec2 varying (mask xy, z and w select 7) and gl_PointSize
+        // (mask x, y to w select 7); the instruction is an add with a zero second operand.
+        let zero = 0x0124_8000;
+        let vec2 = [0x0030_2203, 0x01f9_0021, zero | 0x21, zero | 0x21];
+        let size = [0x0010_2203, 0x01ff_0002, zero | 2, zero | 2];
+        let mut st = VertexState::default();
+        st.input[1] = v4(0.25, 0.5, 0.75, 1.0);
+        run(&[vec2], &mut st, &consts());
+        assert_eq!(
+            st.out[1],
+            v4(0.25, 0.5, 0.0, 0.0),
+            "z and w are not written"
+        );
+        let mut k = consts();
+        k[0] = v4(6.0, 7.0, 8.0, 9.0);
+        run(&[size], &mut st, &k);
+        assert_eq!(st.out[1][0], c(6.0));
+        // The same operands into a mask that keeps a select 7 component are still reserved.
+        for w in [
+            [vec2[0] | 4 << 20, vec2[1], zero, zero],
+            [size[0] | 2 << 20, size[1], zero, zero],
+        ] {
+            assert_eq!(
+                VertexProgram::decode(&[w]).unwrap_err().what,
+                "reserved swizzle select"
+            );
+        }
+    }
+
+    #[test]
+    fn selects_6_and_7_stay_reserved_where_the_instruction_reads_every_component() {
+        let reserved = |w: [u32; 4]| VertexProgram::decode(&[w]).unwrap_err().what;
+        let seven = src(2, 0, [0, 7, 7, 7], 0);
+        let (a, z) = (src(2, 0, XYZW, 0), src(2, 0, [4; 4], 0));
+        // A dot product reads all four lanes whatever the mask says.
+        assert_eq!(
+            reserved([dst(1, false, 0, 0, 1), seven, a, z]),
+            "reserved swizzle select"
+        );
+        // So does a clamped multiply, and the math engine reads w of every operand.
+        assert_eq!(
+            reserved([dst(12, false, 0, 0, 1), seven, a, a]),
+            "reserved swizzle select"
+        );
+        let w7 = src(2, 0, [0, 1, 2, 7], 0);
+        assert_eq!(
+            reserved([dst(7, true, 0, 0, 1), w7, z, z]),
+            "reserved swizzle select"
+        );
+        assert!(VertexProgram::decode(&[[
+            dst(7, true, 0, 0, 1),
+            src(2, 0, [7, 7, 7, 3], 0),
+            z,
+            z
+        ]])
+        .is_ok());
+        // The replicate-x output keeps x whatever the mask is.
+        let x7 = src(2, 0, [7, 1, 2, 3], 0);
+        assert_eq!(
+            reserved([dst(3, false, 3, 0, 2), x7, z, z]),
+            "reserved swizzle select"
+        );
     }
 
     #[test]

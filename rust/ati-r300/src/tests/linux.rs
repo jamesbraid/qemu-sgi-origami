@@ -13,7 +13,7 @@ use crate::regs::*;
 /// `MC_FB_LOCATION` for a window at 0xd000_0000; the buffer sits 64 KB into it.
 const FB_LOCATION: u32 = 0xdfff_d000;
 const BUFFER_MC: u32 = 0xd001_0000;
-const BUFFER: u32 = 0x1_0000;
+pub(super) const BUFFER: u32 = 0x1_0000;
 const SIDE: u32 = 64;
 const SENTINEL: u32 = 0xdead_beef;
 const CLEAR_COLOUR: u32 = 0x33_6699;
@@ -33,14 +33,19 @@ pub(super) fn packets(ib: &[u32]) -> Vec<&[u32]> {
     v
 }
 
-/// What the kernel's checker does to a buffer: add the buffer's address to `RB3D_COLOROFFSET0`,
-/// which the client sends as 0 with a relocation after it.
+/// A texture a client's relocation can point at: the 16 KB after the buffer.
+pub(super) const TEXTURE: u32 = BUFFER + 0x4000;
+
+/// What the kernel's checker does to a buffer: add the address of what a relocation names to
+/// the offset the client sends as 0 before it (`RB3D_COLOROFFSET0` and `TX_OFFSET_0`).
 fn relocated(ib: &[u32]) -> Vec<u32> {
     let mut out = ib.to_vec();
     let mut at = 0;
     for p in packets(ib) {
         if p[0] == t0(0x4e28, 1) {
             out[at + 1] += BUFFER_MC;
+        } else if p[0] == t0(0x4540, 1) {
+            out[at + 1] += BUFFER_MC - BUFFER + TEXTURE;
         }
         at += p.len();
     }
@@ -74,7 +79,7 @@ pub(super) fn fence(p: &mut Pm4, seq: u32) {
 }
 
 /// A card with a monitor, as Linux finds the Prism's, after the kernel's start-up.
-fn linux_card() -> Bench {
+pub(super) fn linux_card() -> Bench {
     let mut b = Bench::new(Box::new(Cpu));
     b.eng.attach_monitor(ON_VGA);
     b.wr(0x148, FB_LOCATION);
@@ -88,7 +93,7 @@ fn linux_card() -> Bench {
 }
 
 /// One CS: the buffer through `CP_IB_BASE`, then the kernel's fence, which the stream must reach.
-fn submit_cs(b: &mut Bench, ib: &[u32], seq: u32) {
+pub(super) fn submit_cs(b: &mut Bench, ib: &[u32], seq: u32) {
     let ib = relocated(ib);
     b.ram.put(IB1, &ib);
     let mut p = Pm4::default();
@@ -98,14 +103,14 @@ fn submit_cs(b: &mut Bench, ib: &[u32], seq: u32) {
     assert_eq!(b.rd(SCRATCH_REG0), seq, "the stream reaches its fence");
 }
 
-fn pixels(b: &Bench) -> Vec<u32> {
+pub(super) fn pixels(b: &Bench) -> Vec<u32> {
     let bytes = b.board.bytes();
     (0..SIDE * SIDE)
         .map(|i| u32::from_le_bytes(bytes[(BUFFER + 4 * i) as usize..][..4].try_into().unwrap()))
         .collect()
 }
 
-fn at(px: &[u32], x: u32, y: u32) -> u32 {
+pub(super) fn at(px: &[u32], x: u32, y: u32) -> u32 {
     px[(y * SIDE + x) as usize] & 0xff_ffff
 }
 
