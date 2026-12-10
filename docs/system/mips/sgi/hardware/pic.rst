@@ -239,12 +239,15 @@ processor view's 32-bit word view also reaches the slot.
      - 64, +4
      - ``0x0f00320f``
      - read/write
-     - Write mask ``0x0fc0f20f``. Bits 3:0 are the head's widget number.
-       The runtime and enclosure profiles keep bits 27:24, 23:22, 15:12, 9
-       and 3:0 and the fixture profile bits 3:0 only. Under
-       ``pic-rev3-shub-compat`` bits 23:22 are not kept, and bit 21 is kept
-       instead: it selects 16 KiB translation pages, which the Linux kernel's
-       attach sets (*software expectation*); the mask is then ``0x0f20f20f``.
+     - Write mask ``0x0fe0f20f``. Bits 3:0 are the head's widget number.
+       The runtime profiles keep bits 27:24, 23:22, 21, 15:12, 9 and 3:0, the
+       enclosure profile the same without bit 21, and the fixture profile
+       bits 3:0 only. Bit 21 selects 16 KiB translation pages. The Linux SN2
+       attach sets it when the kernel page is 16 KiB or larger
+       (``pcibr_provider.c``), and the stock Onyx 350 PROM sets it before it
+       maps its USB buffers (both *software expectation*; the PROM's write was
+       seen in a model run). Under ``pic-rev3-shub-compat`` bits 23:22 are not
+       kept; the mask is then ``0x0f20f20f``.
    * - ``0x028``
      - Request timeout
      - 64, +4
@@ -451,9 +454,10 @@ because the model has no large I/O window, which the public driver also
 does not use on PIC (``pcibr_dvr.c``), a *software expectation*. Other
 stored bits, in the credit and endianness fields Linux ``xwidget.h`` names
 for the common widget, have no modelled effect. Bits outside the mask,
-``0x0fc0f20f`` (``0x0f20f20f`` under ``pic-rev3-shub-compat``), are logged
-(``LOG_UNIMP``) and dropped. The reset value and
-mask are chosen from the stock PROM's bridge checks, an *approximation*.
+``0x0fe0f20f`` (``0x0fc0f20f`` under the enclosure profile, ``0x0f20f20f``
+under ``pic-rev3-shub-compat``), are logged (``LOG_UNIMP``) and dropped.
+The reset value and mask are chosen from the stock PROM's bridge checks, an
+*approximation*.
 
 .. _sgi-pic-device:
 
@@ -963,12 +967,11 @@ page-mapped window, a *software expectation* from the public Linux SN2 PCI
 provider (``pcibr_dma.c``, ``pcibr_provider.h``, ``pic.h``;
 ``PCI32_MAPPED_BASE``). The 1024 translation entries at ``0x10000`` translate
 it one page per entry. The page is 4 KiB, or 16 KiB when widget control bit 21
-is set (``PCIBR_CTRL_PAGE_SIZE``), which only the SHub profile keeps, so the
-other runtime profiles map 4 KiB pages. The entry index is the window offset
-divided by the page. An entry holds the valid flag in bit 0, the target widget
-in bits 11:8 and the target address in bits 47:12 (a 16 KiB page ignores bits
-13:12). Bits 4:1 (coherence, message interrupt, prefetch, BAR) are stored and
-ignored.
+is set (``PCIBR_CTRL_PAGE_SIZE``), which every runtime profile keeps. The
+entry index is the window offset divided by the page. An entry holds the
+valid flag in bit 0, the target widget in bits 11:8 and the target address in
+bits 47:12 (a 16 KiB page ignores bits 13:12). Bits 4:1 (coherence, message
+interrupt, prefetch, BAR) are stored and ignored.
 
 The XBridge specification gives an entry its own swap bit, bit 5
 (:ref:`sgi-xbridge-ate`); the public Linux header defines bits 0 to 4 only, so
