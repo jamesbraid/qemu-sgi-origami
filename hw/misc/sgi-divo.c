@@ -99,6 +99,11 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIDivoLincState, SGI_DIVO_LINC)
 #define PKT_READ_REPLY          0x04000000
 #define READ_UNALIGNED          14
 #define READ_ADDR_BITS          26
+/* "Pipe and direction": the strap bytes, as the bits 25:0 a read takes. */
+#define STRAP_DIRECTION         (0x5000004 & MAKE_64BIT_MASK(0, READ_ADDR_BITS))
+#define STRAP_DIRECTION_INPUT   BIT(0)
+#define STRAP_PACKING           (0x7e08000 & MAKE_64BIT_MASK(0, READ_ADDR_BITS))
+#define STRAP_PACKING_INPUT     BIT(7)
 #define PKT_CONSUMER            0x01000000
 #define PKT_BLOCK_DONE          0x08000000
 #define PKT_VIDEO_PACKER_DONE   0x20000000
@@ -529,6 +534,34 @@ static void divo_block_exec(SGIDivoLincState *s, uint64_t word, size_t len)
 }
 
 /*
+ * 0 but for the input pipe's straps; a wider read of one is logged, as the
+ * page gives no byte lane for it.
+ */
+static uint32_t divo_board_read(SGIDivoLincState *s, uint32_t addr,
+                                unsigned size)
+{
+    static const struct {
+        uint32_t addr;
+        uint32_t input;
+    } straps[] = {
+        { STRAP_DIRECTION, STRAP_DIRECTION_INPUT },
+        { STRAP_PACKING, STRAP_PACKING_INPUT },
+    };
+
+    for (int i = 0; i < ARRAY_SIZE(straps); i++) {
+        if (size == 1 && addr == straps[i].addr) {
+            return s->pipe ? 0 : straps[i].input;
+        }
+        if (addr <= straps[i].addr && straps[i].addr < addr + size) {
+            qemu_log_mask(LOG_UNIMP, "sgi-divo: a read of %u bytes at 0x%x "
+                          "covers a strap byte, which reads 0 to it\n",
+                          size, addr);
+        }
+    }
+    return 0;
+}
+
+/*
  * "Firmware stand-in": a register read. Code 14 leaves the value unwritten in
  * the firmware; the model sends 0.
  */
@@ -544,7 +577,7 @@ static void divo_read(SGIDivoLincState *s, unsigned op, uint64_t word)
     if (addr & (size - 1)) {
         divo_post(s, PKT_READ_REPLY, 0, READ_UNALIGNED);
     } else {
-        divo_post(s, PKT_READ_REPLY, 0, 0);
+        divo_post(s, PKT_READ_REPLY, divo_board_read(s, addr, size), 0);
     }
 }
 

@@ -372,6 +372,46 @@ static void test_standin_unaligned(void *obj, void *data,
     }
 }
 
+/* Pipe 0's straps read set: bit 0 of 0x05000004, bit 7 of 0x07e08000. */
+static void check_straps(void *obj, QGuestAllocator *alloc, bool input)
+{
+    static const struct {
+        unsigned op;
+        uint32_t addr;
+        uint32_t input;
+    } reads[] = {
+        { OP_READ_BYTE, 0x5000004, 0x01 },
+        { OP_READ_BYTE, 0x7e08000, 0x80 },
+        { OP_READ_BYTE, 0x3e08000, 0x80 },
+        { OP_READ_BYTE, 0x7e08004, 0 },
+        { OP_READ_BYTE, 0x5000005, 0 },
+        { OP_READ_HALF, 0x5000004, 0 },
+        { OP_READ_WORD, 0x7e08000, 0 },
+    };
+    Divo t;
+    uint32_t want;
+
+    divo_open(&t, obj, alloc);
+    ring_setup(&t);
+    for (unsigned i = 0; i < ARRAY_SIZE(reads); i++) {
+        mb_send(&t, 1 + i, op_word(reads[i].op, reads[i].addr));
+        g_assert_cmphex(entry_word(&t, 2 + 2 * i, 0), ==, PKT_READ_REPLY);
+        want = input ? reads[i].input : 0;
+        g_assert_cmphex(entry_word(&t, 2 + 2 * i, 1), ==, want);
+        g_assert_cmpuint(entry_word(&t, 2 + 2 * i, 2), ==, 0);
+    }
+}
+
+static void test_straps_input(void *obj, void *data, QGuestAllocator *alloc)
+{
+    check_straps(obj, alloc, true);
+}
+
+static void test_straps_output(void *obj, void *data, QGuestAllocator *alloc)
+{
+    check_straps(obj, alloc, false);
+}
+
 /* Approximation: block sends and loads read their DMA and complete. */
 static void test_standin_blocks(void *obj, void *data, QGuestAllocator *alloc)
 {
@@ -636,6 +676,24 @@ static void test_half_read_logged(void *obj, void *data,
     text = log_read(path);
     g_assert_nonnull(strstr(text, "halfword read at 0x3e08004"));
     g_assert_cmphex(entry_word(&t, 4, 0), ==, PKT_READ_REPLY);
+    unlink(path);
+}
+
+/* A wider read that covers a strap byte is logged: its byte lane is unknown. */
+static void test_strap_wide_logged(void *obj, void *data,
+                                   QGuestAllocator *alloc)
+{
+    Divo t;
+    g_autofree char *path = NULL, *text = NULL;
+
+    divo_open(&t, obj, alloc);
+    path = log_start(&t, "wide.log");
+    ring_setup(&t);
+    mb_send(&t, 1, op_word(OP_READ_WORD, 0x7e08000));
+    text = log_read(path);
+    g_assert_nonnull(strstr(text, "a read of 4 bytes at 0x3e08000 covers a "
+                                  "strap byte"));
+    g_assert_cmphex(entry_word(&t, 2, 1), ==, 0);
     unlink(path);
 }
 
@@ -1275,6 +1333,8 @@ static void divo_register_nodes(void)
                  NULL);
     qos_add_test("half-read-logged", "sgi-divo-linc", test_half_read_logged,
                  NULL);
+    qos_add_test("strap-wide-logged", "sgi-divo-linc",
+                 test_strap_wide_logged, NULL);
     qos_add_test("ring-reannounce", "sgi-divo-linc", test_ring_reannounce,
                  NULL);
     qos_add_test("no-ring", "sgi-divo-linc", test_no_ring, NULL);
@@ -1308,6 +1368,8 @@ static void divo_register_nodes(void)
                  NULL);
     qos_add_test("reset-type-input", "sgi-divo-linc-in", test_reset_type_input,
                  NULL);
+    qos_add_test("straps-output", "sgi-divo-linc", test_straps_output, NULL);
+    qos_add_test("straps-input", "sgi-divo-linc-in", test_straps_input, NULL);
 }
 
 libqos_init(divo_register_nodes);

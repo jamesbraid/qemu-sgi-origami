@@ -2086,14 +2086,18 @@ and the firmware's or library's is a *software expectation*:
   ``out-sink1`` and a capture buffer on pipe 0 is played to ``out-sink`` as
   if it were playout. The library puts a capture on pipe 0 and a playout on
   pipe 1.
-- Start-up reads. The model answers every read with 0 on both pipes. The
-  library takes the packing variant and the source node's pipe from bit 7
-  of ``0x07e08000``, which it needs as 1 on pipe 0 and 0 on pipe 1. With
-  both 0, it picks the unpacking variant of the microcode for a capture and
-  puts the source node on pipe 1 (*inferred*). Bit 0 of ``0x05000004`` is
-  read by the firmware, not the library, and would be 1 on pipe 0 and 0 on
-  pipe 1; it matters only to a model that runs the firmware's role
-  (*inferred*).
+- Source reads. A byte read of ``0x05000004`` gives 1 on pipe 0 and 0 on
+  pipe 1, and one of ``0x07e08000`` gives ``0x80`` on pipe 0 and 0 on pipe
+  1, which is what the library and the firmware need to take the capture
+  path on pipe 0 (*inferred*; `Pipe and direction`_). The model takes bits
+  25:0 of the word as the address, as the firmware does, so ``0x07e08000``
+  and ``0x03e08000`` are one byte. Every other board
+  address reads 0, as the model has no source: bit 3 of ``0x07e08004`` and
+  bits 7 and 6 of ``0x07e08054`` therefore report a 525-line input with a
+  usable signal on both pipes, and no standard change is ever sensed. A
+  halfword or word read that covers a strap byte reads 0 and is logged with
+  ``LOG_UNIMP``, since the byte lane of the strap in a wider load is not
+  known; the library does not make one.
 - Count step. The model's playout frame counter goes up by 1 for each
   frame. The firmware's count goes up by 2 for a frame and 1 for a field
   in the same code for both directions, with a parity fix-up that keeps the
@@ -2144,7 +2148,8 @@ the host to its wait.
      - Stand-in action
    * - ``0x10``, ``0x11``, ``0x12``
      - Post a packet of type ``0x04000000``, as the firmware does: word 1
-       is the value (always 0, see the limitation below) and word 2 the
+       is the value (0, but for the two strap bytes the input pipe reads,
+       see `Pipe and direction`_ and the limitation below) and word 2 the
        return code, 14 for a halfword read at an odd address or a word read
        at an address with either low bit set, else 0. Word 1 is 0 for code
        14, where the firmware leaves it unwritten. A halfword read, which no
@@ -2162,14 +2167,15 @@ the host to its wait.
    * - ``0x21``, ``0x24``, ``0x26``
      - The video DMA (see `Video out`_), which is not a stand-in action.
 
-Limitation. The reply value is 0 for every address, not what the board holds,
-and a board write sent through the mailbox is dropped, so nothing a guest
-wrote that way reads back. Which reply types the host's read path accepts, how
-the byte count of a packer block is carried, and which packer a given opcode
-loads are not established (*unknown*); the model's choices only have to avoid
-the slot fault the host raises for a slot of 4 or more, so the slot is always
-0 to 3. No event packet is ever sent. The frame-time completions of a
-video-out buffer are not replies; they are in `Video out`_.
+Limitation. The reply value is 0 for every address but the two strap bytes,
+not what the board holds, and a board write sent through the mailbox is
+dropped, so nothing a guest wrote that way reads back. Which reply types the
+host's read path accepts, how the byte count of a packer block is carried, and
+which packer a given opcode loads are not established (*unknown*); the model's
+choices only have to avoid the slot fault the host raises for a slot of 4 or
+more, so the slot is always 0 to 3. No event packet is ever sent. The
+frame-time completions of a video-out buffer are not replies; they are in
+`Video out`_.
 
 The host's own text says a read blocks until type ``0x10000`` or ``0x20000``
 arrives (*software expectation*). The firmware sends ``0x04000000`` instead
@@ -2197,7 +2203,8 @@ Model limits
 - A video-out transfer plays 16, 24 and 32-bit frames (see `Video out`_)
   of the width in control word 0, at the model's frame rates, and no event, retrace or sync packet
   is sent: a guest that asks for one waits.
-- Mailbox board writes are dropped and mailbox board reads return 0.
+- Mailbox board writes are dropped and mailbox board reads return 0, but
+  for the two strap bytes of pipe 0.
 - Whether the host's read path accepts the ``0x04000000`` type the
   stand-in answers reads with is *unknown*; a guest that waits for the
   skip packet types would wait for ever (see `Firmware stand-in`_).
