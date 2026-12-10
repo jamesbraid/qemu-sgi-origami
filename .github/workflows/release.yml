@@ -313,8 +313,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
+      # The runner's Python is enough. Homebrew's python@3.15 builds from source
+      # on Intel and collides with the runner's own copy.
       - name: install build tools
-        run: brew install ninja pkgconf python autoconf autoconf-archive automake libtool
+        run: brew install ninja pkgconf autoconf autoconf-archive automake libtool
       # QEMU's Rust devices need rustc, cargo and bindgen; bindgen is not on the runner.
       - name: install the Rust toolchain and bindgen
         run: |
