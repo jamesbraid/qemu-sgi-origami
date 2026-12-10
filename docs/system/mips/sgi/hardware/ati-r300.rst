@@ -835,6 +835,12 @@ A stream shaped like Mesa's, for a clear and a triangle on a 64 by 64
   agree). Only one engine unit test named such a select with different colour
   and alpha addresses, and it changed; whether an IRIX driver stream does is
   *unknown*.
+- Mesa's ``discard`` is a ``TEXKILL`` on a temporary that three ALU instructions
+  fill. Replayed through the model, the guest's buffer shows ``v.r - 0.5`` in
+  the alpha lane of that temporary and ``x``, ``y`` and ``z`` never negative.
+  The model kills when any of the four components is negative (an
+  *approximation*) and draws exactly the pixels GLSL says; a rule that looked
+  at ``x``, ``y`` and ``z`` alone would kill nothing.
 - Linux accepts twelve type 3 opcodes: ``NOP``, ``LOAD_VBPNTR``,
   ``INDX_BUFFER``, the three draws and their second forms, and the three
   clears. It refuses ``SET_SCISSORS``, ``WAIT_FOR_IDLE`` and the four opcodes

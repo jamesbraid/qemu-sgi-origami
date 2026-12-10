@@ -56,3 +56,20 @@ fn a_fragment_program_takes_its_alpha_constants_from_the_colour_side_sources() {
     assert_eq!(drawn, 2);
     assert!(px.iter().all(|&p| p == 0xff80_4080), "{:x}", px[0]);
 }
+
+#[test]
+fn a_discard_kills_the_pixels_below_the_threshold_and_keeps_the_rest_opaque() {
+    // gles-tests.c "discard": r runs 0 to 1 over the triangle (column + row under 63), kept from 0.5
+    // (31). The guest's check pixel (56, 8) lies outside it, so its "kept" failure was no missing draw.
+    let (px, notes, drawn) = replay(DISCARD);
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(drawn, 2);
+    for (i, &p) in px.iter().enumerate() {
+        let (col, row) = (i % 64, i / 64);
+        match col + row {
+            0..=30 | 64.. => assert_eq!(p, CLEAR, "({col},{row})"),
+            32..=62 => assert_eq!(p, 0xff00_ffff, "({col},{row})"),
+            _ => {}
+        }
+    }
+}
