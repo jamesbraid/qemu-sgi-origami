@@ -71,8 +71,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIDivoLincState, SGI_DIVO_LINC)
 #define OP_RING_CONSUMED        0x0b
 #define OP_BUFFER_BASE          0x0c
 #define OP_CLOCK_OFFSET         0x0d
-#define OP_READ_WORD            0x10
-#define OP_READ_HALF            0x12
+#define OP_READ_BYTE            0x10
+#define OP_READ_WORD            0x12
 #define OP_BLOCK_SEND           0x20
 #define OP_DMA_BUFFER0          0x21
 #define OP_LOAD_FIRST           0x23
@@ -92,8 +92,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIDivoLincState, SGI_DIVO_LINC)
 #define RING_ENTRIES            64
 #define RING_ENTRY_SIZE         0x80
 #define RING_VALID              0x7c
-#define PKT_SYNC_WORD           0x10000
-#define PKT_SYNC_HALF           0x20000
+#define PKT_SYNC_BYTE           0x10000
+#define PKT_SYNC_WORD           0x20000
 #define PKT_CONSUMER            0x01000000
 #define PKT_BLOCK_DONE          0x08000000
 #define PKT_VIDEO_PACKER_DONE   0x20000000
@@ -558,11 +558,11 @@ static void divo_command(SGIDivoLincState *s, unsigned slot, uint64_t word)
     case OP_RING_CONSUMED:
         divo_ring_consumed(s, word);
         break;
+    case OP_READ_BYTE:
+        divo_post(s, PKT_SYNC_BYTE, 0, 0);
+        break;
     case OP_READ_WORD:
         divo_post(s, PKT_SYNC_WORD, 0, 0);
-        break;
-    case OP_READ_HALF:
-        divo_post(s, PKT_SYNC_HALF, 0, 0);
         break;
     case OP_BLOCK_SEND:
         divo_block_exec(s, word, extract64(word, 51, 7) * 8);
