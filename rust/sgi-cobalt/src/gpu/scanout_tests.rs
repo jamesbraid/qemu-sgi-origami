@@ -87,8 +87,10 @@ impl Plane {
         reg[word(frm_size_pixel::OFFSET)] = frm_size_pixel::fb_height_pix::set(0, self.h);
         reg[word(frm_control::OFFSET)] = self.base | if self.linear { 3 } else { 1 };
         reg[word(mode_regs::OFFSET)] = 3 | self.kind << 2;
-        reg[word(vt_xymax::OFFSET)] = (800 << 12) | 1312;
-        reg[word(vt_hpixen::OFFSET)] = (1300 << 12) | ((1300 + self.w - 2) % 1312);
+        // The totals leave room for the window, and the horizontal ON is near the end of them.
+        let (ht, vt) = (1312.max(self.w + 32), 800.max(self.h + 40));
+        reg[word(vt_xymax::OFFSET)] = (vt << 12) | ht;
+        reg[word(vt_hpixen::OFFSET)] = ((ht - 12) << 12) | ((ht - 12 + self.w - 2) % ht);
         reg[word(vt_vpixen::OFFSET)] = (30 << 12) | (30 + self.h);
         reg[word(dotclock::OFFSET)] = 0;
     }
@@ -358,7 +360,7 @@ fn random_planes_compose_as_the_cpu_does() {
 }
 
 #[test]
-fn a_plane_the_cpu_has_to_draw_is_not_composed() {
+fn a_line_or_tile_list_that_is_not_ram_is_zero_as_it_is_to_the_cpu() {
     let Some(a) = adapter() else { return };
     let mut gpu = new_gpu(&a, POOL_PAGES);
     let mut g = Rng(0x5c04);
@@ -369,20 +371,43 @@ fn a_plane_the_cpu_has_to_draw_is_not_composed() {
     let mut m = ram();
     fill_linear(&mut g, &mut m, &reg, &p);
     assert!(both(&mut gpu, &reg, &mut m, 0).is_some());
-    // A row that is not RAM is zero to the CPU, and logged: the GPU leaves it.
-    m.limit = 0x30_0000 + 50 * 2560;
-    let plane = arsenic::plane(&reg).unwrap();
-    let dst = buffer(gpu.pool.gpu(), 640 * 100);
-    assert_eq!(gpu.compose(&mut m, &plane, &dst, 640), Ok(None));
-    // So is a tile list that is not RAM.
+    // A line that is not RAM is zero to the CPU, and logged once with the line's address, as it is
+    // to the GPU, which reads a page at a time, so RAM ends at one.
+    m.limit = 0x31_f000;
+    let mut gpu = new_gpu(&a, POOL_PAGES);
+    assert!(both(&mut gpu, &reg, &mut m, 0).is_some());
+    assert!(both(&mut gpu, &reg, &mut m, 0).is_some());
+    let noted = |m: &Ram| -> Vec<String> {
+        m.mem.log.iter().filter(|(_, l)| l.contains("is not RAM")).map(|(_, l)| l.clone()).collect()
+    };
+    assert_eq!(noted(&m), ["sgi-arsenic: scan-out of 0x31ea00 is not RAM"]);
+    // A plane that runs past 4 GB, which no page frame of the pool names, as the CPU finds no RAM there.
+    let mut high = block();
+    Plane { base: 0xffff_f000, ..p }.program(&mut high);
+    identity(&mut high);
+    let (mut gpu, mut ramh) = (new_gpu(&a, POOL_PAGES), ram());
+    assert!(both(&mut gpu, &high, &mut ramh, 0).is_some());
+    assert_eq!(noted(&ramh), ["sgi-arsenic: scan-out of 0xfffff000 is not RAM"]);
+    // A tile list that is not RAM leaves its tile rows zero, and a tile that is not RAM only its own columns.
     let mut tiled = block();
     Plane { linear: false, base: 0x10_0000, ..p }.program(&mut tiled);
     identity(&mut tiled);
-    let plane = arsenic::plane(&tiled).unwrap();
-    let mut gone = ram();
+    let (mut gpu, mut gone) = (new_gpu(&a, POOL_PAGES), ram());
     gone.limit = 0x10_0000;
-    assert_eq!(gpu.compose(&mut gone, &plane, &dst, 640), Ok(None));
+    assert!(both(&mut gpu, &tiled, &mut gone, 0).is_some());
+    assert_eq!(noted(&gone), ["sgi-arsenic: scan-out of 0x100000 is not RAM"]);
+    let columns = arsenic::plane(&tiled).unwrap()[arsenic::plane_word::COLUMNS];
+    let (mut gpu, mut some) = (new_gpu(&a, POOL_PAGES), ram());
+    fill_tiled(&mut g, &mut some, 0x10_0000, columns, 1, 0x40);
+    some.limit = 0x40 << 16;
+    let mut first = [0u8; 2];
+    some.mem.read(0x10_0000, &mut first);
+    assert!(both(&mut gpu, &tiled, &mut some, 0).is_some());
+    let tile = u64::from(u16::from_le_bytes(first)) << 16;
+    assert_eq!(noted(&some), [format!("sgi-arsenic: scan-out of {tile:#x} is not RAM")]);
     // No plane, a plane of another size than the words, and a destination too small.
+    let plane = arsenic::plane(&reg).unwrap();
+    let dst = buffer(gpu.pool.gpu(), 640 * 100);
     assert_eq!(gpu.compose(&mut m, &plane[..10], &dst, 640), Ok(None));
     let mut off = block();
     p.program(&mut off);
@@ -391,11 +416,172 @@ fn a_plane_the_cpu_has_to_draw_is_not_composed() {
     let small = buffer(gpu.pool.gpu(), 100);
     let mut whole = ram();
     fill_linear(&mut g, &mut whole, &reg, &p);
-    assert!(gpu
-        .compose(&mut whole, &arsenic::plane(&reg).unwrap(), &small, 640)
-        .is_err());
-    // A refusal is the caller's mistake, not a device failure.
+    assert!(gpu.compose(&mut whole, &plane, &small, 640).is_err());
+    // A destination too small is the caller's mistake, not a device failure.
     assert_eq!(gpu.fault(), None);
+}
+
+/// A plane's tables, the same for every block of it: random but for the cursor, which is off.
+fn tables(reg: &mut [u32], seed: u64) {
+    random_tables(&mut Rng(seed), reg, 1, false);
+}
+
+/// The largest block the registers describe: the window's totals are 12 bits.
+const BLOCK: u32 = 2048;
+
+/// The CPU's picture of a plane over 4096 pixels, which its crate will not draw: blocks it can,
+/// stitched. Linear blocks are repacked at their own pitch, tiled ones cut between tile rows.
+fn cpu_blocks(m: &Ram, p: &Plane, seed: u64, w: u32, h: u32) -> Vec<u32> {
+    let (pitch, mut out) = (w as usize * 4, vec![0u32; (w * h) as usize]);
+    let block_rows = |m: &Ram, x0: u32, y0: u32, bw: u32, bh: u32| {
+        let mut reg = block();
+        let mut mem = Ram { mem: m.mem.clone(), limit: m.limit };
+        let mut at = Plane { w: bw, h: bh, rounded: true, ..*p };
+        if p.linear {
+            // The block's rows, packed at the block's own pitch.
+            at.base = 0x800_0000;
+            let mut rows = Vec::new();
+            for y in 0..bh as u64 {
+                let from = u64::from(p.base) + (u64::from(y0) + y) * pitch as u64 + u64::from(x0) * 4;
+                let mut row = vec![0u8; bw as usize * 4];
+                mem.read(from, &mut row);
+                rows.extend(row);
+            }
+            mem.mem.write(u64::from(at.base), &rows);
+        } else {
+            // A block of whole tile rows: its part of the list, at an address the register can hold.
+            let columns = u64::from((w * 4).div_ceil(512));
+            let mut list = vec![0u8; (u64::from(bh.div_ceil(128)) * columns * 2) as usize];
+            mem.read(u64::from(p.base) + u64::from(y0 / 128) * columns * 2, &mut list);
+            at.base = 0x900_0000;
+            mem.mem.write(u64::from(at.base), &list);
+        }
+        at.program(&mut reg);
+        tables(&mut reg, seed);
+        let mut sc = arsenic::Scanout::default();
+        let mut dst = vec![0u32; (bw * bh) as usize];
+        sc.compose(&reg, &mut |a, b| mem.read(a, b), &mut dst).expect("the CPU draws the block");
+        (x0, y0, bw, bh, dst)
+    };
+    let mut blocks = Vec::new();
+    for y0 in (0..h).step_by(BLOCK as usize) {
+        for x0 in (0..w).step_by(BLOCK as usize) {
+            blocks.push(block_rows(m, x0, y0, (w - x0).min(BLOCK), (h - y0).min(BLOCK)));
+        }
+    }
+    for (x0, y0, bw, bh, px) in blocks {
+        for y in 0..bh {
+            for x in 0..bw {
+                out[((y0 + y) * w + x0 + x) as usize] = px[(y * bw + x) as usize];
+            }
+        }
+    }
+    out
+}
+
+/// The plane words of `p` programmed as `w` by `h`: the geometry the Arsenic crate would not take.
+fn big_plane(p: &Plane, seed: u64, w: u32, h: u32) -> Vec<u32> {
+    let mut reg = block();
+    Plane { w: 640, h: 8, rounded: true, ..*p }.program(&mut reg);
+    tables(&mut reg, seed);
+    let mut words = arsenic::plane(&reg).expect("a plane");
+    let w_ = arsenic::plane_word::WIDTH;
+    words[w_] = w;
+    words[arsenic::plane_word::HEIGHT] = h;
+    words[arsenic::plane_word::PITCH] = w * 4;
+    words[arsenic::plane_word::COLUMNS] = (w * 4).div_ceil(512);
+    words
+}
+
+#[test]
+fn a_plane_over_4096_pixels_composes_in_strips_as_the_cpu_does() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = new_gpu(&a, POOL_PAGES);
+    let mut g = Rng(0x5c07);
+    // Wide, tall, and both; linear, and tiled (whose list the tall ones read a tile row at a time).
+    for (w, h, linear) in [(4100, 6, true), (24, 4200, true), (4104, 4101, true), (130, 4200, false), (640, 4097, false)] {
+        let seed = 0x77 + u64::from(w);
+        let p = Plane { depth: 2, kind: 5, w, h, linear, base: 0x40_0000, rounded: true };
+        let mut m = ram();
+        m.limit = 0x1000_0000;
+        let words = big_plane(&p, seed, w, h);
+        if linear {
+            m.mem.write(u64::from(p.base), &noise(&mut g, w as usize * 4 * h as usize));
+        } else {
+            let columns = words[arsenic::plane_word::COLUMNS];
+            fill_tiled(&mut g, &mut m, u64::from(p.base), columns, h.div_ceil(128), 0x80);
+        }
+        let want = cpu_blocks(&m, &p, seed, w, h);
+        let dst = buffer(gpu.pool.gpu(), (w * h) as usize);
+        let before = gpu.stats.strips;
+        assert_eq!(gpu.compose(&mut m, &words, &dst, w), Ok(Some((w, h))), "{w} x {h}");
+        let mut bytes = vec![0u8; (w * h) as usize * 4];
+        gpu.pool.gpu().read(&dst, &[(0, bytes.len() as u64)], &mut bytes).expect("read back");
+        let got: Vec<u32> = bytes.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let bad = got.iter().zip(&want).filter(|(g, w)| g != w).count();
+        assert_eq!(bad, 0, "{w} x {h}: {bad} of {} words differ", want.len());
+        // Over 4096 lines is more than one pass.
+        assert!(gpu.stats.strips - before >= u64::from(h).div_ceil(4096), "{w} x {h}");
+    }
+}
+
+/// The planes `random_plane` makes with a pool too small for most of them.
+#[test]
+fn a_plane_with_more_pages_than_the_pool_composes_in_strips_as_the_cpu_does() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = new_gpu(&a, 64);
+    let mut g = Rng(0x5c08);
+    let mut multi = 0;
+    for (depth, kind) in FORMATS {
+        for linear in [true, false] {
+            let (w, h) = (640 >> depth.min(1), 600);
+            let mut m = ram();
+            let mut reg = block();
+            let p = Plane { depth, kind, w, h, linear, base: 0x40_0000, rounded: false };
+            p.program(&mut reg);
+            random_tables(&mut g, &mut reg, 2, false);
+            random_cursor(&mut g, &mut reg, w, h);
+            let plane = arsenic::plane(&reg).expect("a plane");
+            if linear {
+                fill_linear(&mut g, &mut m, &reg, &p);
+            } else {
+                fill_tiled(&mut g, &mut m, u64::from(p.base), plane[arsenic::plane_word::COLUMNS], h.div_ceil(128), 0x80);
+            }
+            let before = gpu.stats.strips;
+            assert!(both(&mut gpu, &reg, &mut m, 0).is_some());
+            multi += usize::from(gpu.stats.strips - before > 1);
+        }
+    }
+    assert_eq!(multi, 8, "every one of the planes needed more than the pool's 64 pages");
+    // Strips that start at an offset a binding allows: widths whose lines are not a power of two apart.
+    for seed in 0..30 {
+        let (reg, mut m, meta) = random_plane(seed);
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| both(&mut gpu, &reg, &mut m, seed as u32 % 5)));
+        if let Err(e) = r {
+            panic!("{meta}: {}", e.downcast_ref::<String>().cloned().unwrap_or_default());
+        }
+    }
+}
+
+#[test]
+fn a_strip_that_alone_exceeds_the_pool_faults_the_device_naming_it() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = new_gpu(&a, 64);
+    let mut g = Rng(0x5c09);
+    // A line of 70000 pixels is 69 pages, and the pool holds 64.
+    let (w, h) = (70000, 4);
+    let p = Plane { depth: 2, kind: 5, w, h, linear: true, base: 0x30_0000, rounded: true };
+    let plane = big_plane(&p, 3, w, h);
+    let mut m = ram();
+    m.mem.write(0x30_0000, &noise(&mut g, w as usize * 4 * h as usize));
+    let dst = buffer(gpu.pool.gpu(), (w * h) as usize);
+    assert_eq!(gpu.compose(&mut m, &plane, &dst, w), Ok(None));
+    let why = gpu.fault().expect("a strip the pool cannot hold stops the device");
+    assert!(why.contains("a scan-out strip of "), "{why}");
+    assert!(why.contains(" pages, more than the pool's 64; restart with x-gpu=off"), "{why}");
+    // The stopped device composes nothing more, on the GPU or the CPU.
+    assert_eq!(gpu.compose(&mut m, &plane, &dst, w), Ok(None));
+    assert_eq!(gpu.stats.composed, 0);
 }
 
 #[test]
@@ -458,28 +644,44 @@ fn the_pool_keeps_the_frame_and_follows_the_guest() {
 fn a_changed_scanout_kernel_is_caught() {
     let Some(a) = adapter() else { return };
     #[rustfmt::skip]
-    let changes: [(&str, &str, &str); 9] = [
+    let changes: [(&str, &str, &str); 11] = [
         ("5551 green", "expand5((p >> 6u) & 31u)", "expand5((p >> 7u) & 31u)"),
         ("1555 blue", "table(3u, expand5(p & 31u))", "table(3u, expand5(p & 15u))"),
         ("5 bit widening", "return (v << 3u) | (v >> 2u);", "return (v << 3u) | (v >> 3u);"),
         ("8888 blue", "table(3u, p >> 8u)", "table(3u, p >> 9u)"),
-        ("tile row", "(y / 128u) * slot[P_COLUMNS]", "(y / 127u) * slot[P_COLUMNS]"),
+        ("tile row", "(y / 128u - slot[P_TILE_ROW])", "(y / 127u - slot[P_TILE_ROW])"),
         ("tile line", "(y % 128u) * 512u", "(y % 128u) * 511u"),
         ("linear pitch", "slot[P_BASE] + y * slot[P_PITCH] + xb", "slot[P_BASE] + y * slot[P_PITCH] + xb + 1u"),
         ("glyph pixel", "30u - (u32(gx) % 16u) * 2u", "30u - (u32(gx) % 15u) * 2u"),
         ("crosshair", "if i32(x) == cx || i32(y) == cy {", "if i32(x) == cx && i32(y) == cy {"),
+        ("strip start", "let y = ly + slot[P_Y0];", "let y = ly;"),
+        ("lines that read zero", "(ly % 32u)) & 1u) == 0u", "(ly % 31u)) & 1u) == 0u"),
     ];
-    let scenes: Vec<_> = (0..40).map(random_plane).collect();
+    // Planes in one pass and in many, and one with a line that is not RAM.
+    let mut scenes: Vec<_> = (0..40).map(|s| (POOL_PAGES, random_plane(s))).collect();
+    scenes.extend((0..40).map(|s| (64, random_plane(s))));
+    let (mut reg, mut m, _) = random_plane(1);
+    let p = Plane { depth: 2, kind: 5, w: 640, h: 100, linear: true, base: 0x30_0000, rounded: false };
+    p.program(&mut reg);
+    fill_linear(&mut Rng(9), &mut m, &reg, &p);
+    m.limit = 0x31_f000;
+    scenes.push((POOL_PAGES, (reg, m, String::new())));
     for (what, from, to) in changes {
-        let mut gpu = new_gpu(&a, POOL_PAGES);
-        gpu.scan_patch = Some((from.into(), to.into()));
-        let caught = scenes.iter().any(|(reg, m, _)| {
-            let mut m = Ram { mem: m.mem.clone(), limit: m.limit };
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                both(&mut gpu, reg, &mut m, 0)
-            }))
-            .is_err()
-        });
+        let mut caught = false;
+        for pages in [POOL_PAGES, 64] {
+            let mut gpu = new_gpu(&a, pages);
+            gpu.scan_patch = Some((from.into(), to.into()));
+            caught |= scenes.iter().filter(|(n, _)| *n == pages).any(|(_, (reg, m, _))| {
+                let mut m = Ram { mem: m.mem.clone(), limit: m.limit };
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    both(&mut gpu, reg, &mut m, 0)
+                }));
+                // A patch text the kernel no longer has fails the device, which is no catch.
+                r.is_err_and(|e| {
+                    e.downcast_ref::<String>().is_some_and(|m| m.contains("words differ"))
+                })
+            });
+        }
         assert!(caught, "a change to the {what} ({from:?}) went unnoticed");
     }
 }

@@ -2129,14 +2129,48 @@ The compose is checked into a frame that is not lent, on any adapter. The lend
 itself, a dma-buf frame to a viewer, needs an adapter that exports memory and
 has not been run (*unknown*).
 
-The CPU draws the plane instead, and the model says nothing of it, where the
-GPU cannot give the CPU's picture. This is a limit of ``x-gpu=gpu``: the scan-out is the
-display back end's, not the engine's, and it is neither a fault nor logged: a line or a tile that is not RAM (the CPU
-shows zeros and logs it once), a page frame at 4 GB or above, a plane with more
-pages than the pool, or a plane over 4096 pixels. Such a
-plane stays on the CPU until the guest writes an Arsenic register. A row of a
-frame buffer that straddles two RAM regions is a bus failure to the CPU and
-black; the pool reads each page, so the GPU shows it (not exercised, *unknown*).
+A plane whose pages do not all fit the pool is drawn in strips of lines: the
+engine loads the pages a strip reads, a kernel pass draws the strip into its
+place in the destination, and the next strip's pages take the pool's slots. A
+strip is at most 4096 lines, and a multiple of the lines that put the next
+strip at an offset the adapter can bind. A tiled plane's strip reads its tile
+rows' lists from guest RAM. The device stops, naming it, only where the least
+strip that can start there alone needs more pages than the pool holds
+(``a scan-out strip of 4 lines that reads 274 pages, more than the pool's
+64``); see Device fault. The least strip is the lines that put the next at an
+aligned offset, up to 64 for an odd width, so a pool of 64 pages stops on a
+plane 4095 pixels wide. The pool of 16384 pages a machine has stops on none
+the display back end can describe: 64 lines of a plane 4096 pixels wide at 32
+bits are 256 pages. A plane taller than 4096 lines is more than one strip,
+and one wider than 4096 pixels is one pass, which the kernel draws as it does
+any width the adapter dispatches. The display back end draws no plane over 4096
+pixels in either direction in any mode (it shows the "Mode not set" screen,
+:ref:`sgi-visws-arsenic-scan-out`), so the engine's tests reach those sizes and
+a guest does not.
+
+A line the plane reads that is not RAM is zero, and so is a page frame at 4 GB
+or above, which the CPU finds no RAM at on this machine: one message of the
+reference's, ``scan-out of 0x... is not RAM``, is logged for the first, with the
+address of the CPU's first failed read: a linear line's start, a tile list's
+address, or the 512-byte piece of a tile. As the CPU does, a linear line is zero if any of it is not RAM, a tiled line is zero
+if its tile row's list is not, and a tile that is not RAM is zero in the line
+that is otherwise drawn. The pool holds whole pages, so RAM that ends inside a
+page is not RAM to the GPU where the CPU would read the bytes before the end,
+and a row of a frame buffer that straddles two RAM regions is a bus failure to
+the CPU and black where the pool reads each page and the GPU shows it. Neither
+is tested, and neither can happen on a Visual Workstation, whose RAM is a
+multiple of 128 MiB (*unknown*).
+
+The engine's tests equal the CPU's compose word for word on planes of 4100 by 6,
+24 by 4200, 4104 by 4101 (linear) and 130 by 4200 and 640 by 4097 (tiled),
+composed by blocks the Arsenic crate draws and stitched; on every format and
+both layouts at 600 lines with a pool of 64 pages, the least the engine takes;
+and on random planes with that pool. A kernel change that a plane in one pass
+would not show (the strip's first line, the lines that read as zero) is caught by
+them.
+
+The CPU draws the plane instead, and the model says nothing of it, only where
+the engine returns no frame: the words are no plane, or the device has failed.
 
 Choosing the back end
 ---------------------

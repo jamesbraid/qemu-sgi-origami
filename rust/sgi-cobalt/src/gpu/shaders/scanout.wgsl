@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 // Arsenic's scan-out on the page pool: `Scanout::compose` and `cursor_row` in the Arsenic crate,
-// one lane a pixel. The slot is the plane's words, then a page frame for each tile of a tiled plane.
+// one lane a pixel. The slot is the plane's words, then the strip: first line, its tile row, a bit
+// a line the CPU shows as zeros, and the tile page frames of the strip's tile rows.
 
 @group(1) @binding(0) var<storage, read> slot: array<u32>;
 @group(2) @binding(0) var<storage, read> pool_words: array<u32>;
@@ -21,8 +22,13 @@ const P_CURSOR_Y: u32 = 11u;
 const P_CURSOR_COLOURS: u32 = 12u;
 const P_TABLES: u32 = 16u;
 const P_GLYPH: u32 = 1040u;
-// The tile page frames follow the plane's words.
-const P_TILES: u32 = 1104u;
+// The strip: its first line of the plane, and the tile row of that line.
+const P_Y0: u32 = 1104u;
+const P_TILE_ROW: u32 = 1105u;
+// One bit a line of the strip, set where the line reads as zeros, in 128 words.
+const P_GONE: u32 = 1106u;
+// The tile page frames follow.
+const P_TILES: u32 = 1234u;
 
 // The byte at guest physical address `a`, 0 where the pool lacks the page.
 fn guest_byte(a: u32) -> u32 {
@@ -39,7 +45,7 @@ fn guest_address(xb: u32, y: u32) -> u32 {
     if slot[P_LINEAR] != 0u {
         return slot[P_BASE] + y * slot[P_PITCH] + xb;
     }
-    let tile = slot[P_TILES + (y / 128u) * slot[P_COLUMNS] + xb / 512u];
+    let tile = slot[P_TILES + (y / 128u - slot[P_TILE_ROW]) * slot[P_COLUMNS] + xb / 512u];
     return tile * 4096u + (y % 128u) * 512u + xb % 512u;
 }
 
@@ -77,12 +83,16 @@ fn cursor_pixel(x: u32, y: u32, under: u32) -> u32 {
     return slot[P_CURSOR_COLOURS + index - 1u];
 }
 
-fn scanout_pixel(x: u32, y: u32) -> u32 {
+// The pass draws the strip, so `ly` counts from its first line.
+fn scanout_pixel(x: u32, ly: u32) -> u32 {
+    let y = ly + slot[P_Y0];
     let bytes = slot[P_BYTES];
-    let a = guest_address(x * bytes, y);
     var p = 0u;
-    for (var i = 0u; i < bytes; i++) {
-        p |= guest_byte(a + i) << (8u * i);
+    if ((slot[P_GONE + ly / 32u] >> (ly % 32u)) & 1u) == 0u {
+        let a = guest_address(x * bytes, y);
+        for (var i = 0u; i < bytes; i++) {
+            p |= guest_byte(a + i) << (8u * i);
+        }
     }
     var rgb: u32;
     switch slot[P_FORMAT] {

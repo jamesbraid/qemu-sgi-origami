@@ -117,8 +117,10 @@ pub struct Stats {
     /// Stale pool pages found unchanged, so not uploaded again.
     pub reused: u64,
     pub written_back: u64,
-    /// Frames composed for a display.
+    /// Frames composed for a display, and the passes that took (more than one a frame where the
+    /// plane's pages did not all fit the pool).
     pub composed: u64,
+    pub strips: u64,
 }
 
 /// A GPU failure to provoke in the next batch, for the tests of the fault path.

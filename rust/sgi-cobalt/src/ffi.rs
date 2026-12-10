@@ -691,7 +691,7 @@ impl BoardEngine for Cobalt {
         Some(self.waiting.clone())
     }
 
-    /// Arsenic's picture; `scanout` and `lend_frame` stay with the CPU's compose in Arsenic.
+    /// Arsenic's picture, composed on the GPU by `compose_into`.
     fn heads(&self) -> u32 {
         1
     }
@@ -703,7 +703,7 @@ impl BoardEngine for Cobalt {
     }
 
     /// The plane the shell last set, composed into `dst` on the GPU; `None` where
-    /// there is no GPU back end or plane, or the CPU's scan-out has to draw it.
+    /// there is no GPU back end or plane, or the device has failed.
     fn compose_into(
         &mut self,
         head: u32,
