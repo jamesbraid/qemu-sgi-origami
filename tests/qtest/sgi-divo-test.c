@@ -1039,11 +1039,38 @@ static void test_video_out_rhythm(void *obj, void *data, QGuestAllocator *alloc)
         b++;
     }
     g_assert_cmphex(entry_word(&t, b, 1), ==, 1);
-    g_assert_cmpuint(entry_word(&t, b, 5), ==, 1);
+    g_assert_cmpuint(entry_word(&t, b, 5), ==, 2);
     /* Nothing follows once both are done. */
     qtest_clock_step(t.qts, 3 * NTSC_FRAME_NS);
     g_assert_cmpuint(count_packets(&t, PKT_DMA_DONE), ==, 2);
     sink_wait(&t, before + 2);
+}
+
+/* The count goes up by 1 for a field, where a frame takes 2. */
+static void test_video_out_field_count(void *obj, void *data,
+                                       QGuestAllocator *alloc)
+{
+    Divo t;
+    uint64_t d0, d1;
+    int a, b;
+
+    divo_open(&t, obj, alloc);
+    video_setup_bpp(&t, 720, 243, 16, 4);
+    d0 = make_buffer(&t, 22, 0x21);
+    d1 = make_buffer(&t, 22, 0x31);
+    mb_send(&t, 4, ctl_word(CTL_DMA, 1));
+    mb_send(&t, 5, buffer_word(OP_DMA_BUFFER0, 22, d0));
+    mb_send(&t, 6, buffer_word(OP_DMA_BUFFER1, 22, d1));
+    mb_send(&t, 7, ctl_word(CTL_DMA, 0));
+    qtest_clock_step(t.qts, 2 * NTSC_FRAME_NS);
+    g_assert_cmpuint(count_packets(&t, PKT_DMA_DONE), ==, 2);
+    a = find_packet(&t, PKT_DMA_DONE);
+    b = a + 1;
+    while (!entry_valid(&t, b) || entry_word(&t, b, 0) != PKT_DMA_DONE) {
+        b++;
+    }
+    g_assert_cmpuint(entry_word(&t, a, 5), ==, 0);
+    g_assert_cmpuint(entry_word(&t, b, 5), ==, 1);
 }
 
 /* A 625-line format completes at 25 frames a second. */
@@ -1359,6 +1386,8 @@ static void divo_register_nodes(void)
                  NULL);
     qos_add_test("video-out-queue-first", "sgi-divo-linc",
                  test_video_out_queue_first, NULL);
+    qos_add_test("video-out-field-count", "sgi-divo-linc",
+                 test_video_out_field_count, NULL);
     qos_add_test("video-out-pal", "sgi-divo-linc", test_video_out_pal, NULL);
     qos_add_test("video-out-other-buffer", "sgi-divo-linc",
                  test_video_out_other_buffer, NULL);
