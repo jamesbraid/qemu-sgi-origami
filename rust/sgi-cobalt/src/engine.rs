@@ -1003,7 +1003,7 @@ impl Engine {
         self.release(mem, base, verdict);
     }
 
-    /// Draw a 3D triangle: in a batch when the GPU takes it, else on the CPU.
+    /// Draw a 3D triangle: in a batch on the GPU, or on the CPU without one.
     fn draw_triangle<M: Memory>(
         &mut self,
         mem: &mut M,
@@ -1012,29 +1012,26 @@ impl Engine {
     ) {
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu.as_mut() {
-            // A batch reports no passing fragment, so a counted triangle is the CPU's.
-            if !self.st.counting() && g.triangle(&self.st, mem, t) {
-                draw3d::ignored(&self.st, notes);
-                return;
+            // A batch reports no passing fragment, so it cannot count one.
+            if self.st.counting() {
+                g.unsupported("a 3D triangle under an occlusion count");
+            } else {
+                g.triangle(&self.st, mem, t);
             }
-            // The CPU reference reads and writes the pixels the batch draws.
-            g.flush(mem);
-            if g.faulted() {
-                return;
-            }
+            draw3d::ignored(&self.st, notes);
+            return;
         }
         self.cpu_draw(mem, notes, Kind::Tri(*t));
     }
 
-    /// Draw a 2D primitive: on the GPU when its kernels take it, else on the CPU.
+    /// Draw a 2D primitive: on the GPU, or on the CPU without one.
     fn draw_2d<M: Memory>(&mut self, mem: &mut M, kind: Kind) {
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu.as_mut() {
-            if g.twod(&self.st, mem, &kind) {
-                let skipped = g.skipped();
-                self.skipped(mem, skipped);
-                return;
-            }
+            g.twod(&self.st, mem, &kind);
+            let skipped = g.skipped();
+            self.skipped(mem, skipped);
+            return;
         }
         self.cpu_draw(mem, &mut draw3d::Notes::new(), kind);
     }
@@ -1042,13 +1039,11 @@ impl Engine {
     /// Draw `kind` on the CPU: queued on the pool when its pixels are the tiles' to order, else
     /// by the walk itself once the pool has retired every job before it (a barrier).
     fn cpu_draw<M: Memory>(&mut self, mem: &mut M, notes: &mut draw3d::Notes, kind: Kind) {
+        // GPU mode draws nothing here: a primitive with no kernel stops the device.
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu.as_mut() {
-            g.stats.by_class[kind.class(&self.st)] += 1;
-            // The batch's pixels are what the reference reads and writes.
-            if !self.gpu_sync(mem) {
-                return;
-            }
+            g.routed(crate::tiles::CLASSES[kind.class(&self.st)]);
+            return;
         }
         let (count, ns) = match &kind {
             Kind::Tri(_) => (Some(prof::C::Tris), Some(prof::C::TriPushNs)),
@@ -1760,9 +1755,7 @@ impl Engine {
                     if self.gpu_clear(mem, &p) {
                         return;
                     }
-                    if self.gpu_sync(mem) {
-                        self.cpu_draw(mem, &mut draw3d::Notes::new(), Kind::Clear { p, bpp: 0 });
-                    }
+                    self.cpu_draw(mem, &mut draw3d::Notes::new(), Kind::Clear { p, bpp: 0 });
                 }
             }
             _ => {
@@ -2153,36 +2146,32 @@ impl Engine {
         self.gpu.as_mut()?.fault().map(str::to_string)
     }
 
-    /// Record a transfer's primitive for the GPU; otherwise close the open
-    /// batch, which the CPU's draw reads and writes the pixels of.
+    /// Record a transfer's primitive for the GPU: false where there is none.
     fn gpu_xfer_triangle<M: Memory>(&mut self, mem: &mut M, t: &[[u32; 4]; 3]) -> bool {
-        if self
-            .gpu
-            .as_mut()
-            .is_some_and(|g| g.xfer_triangle(&self.st, mem, t))
-        {
-            self.held_xfer = true;
-            return true;
-        }
-        // A failed device takes the primitive: the CPU does not draw in its place.
-        !self.gpu_sync(mem)
+        let Some(g) = self.gpu.as_mut() else {
+            return false;
+        };
+        g.xfer_triangle(&self.st, mem, t);
+        self.held_xfer = true;
+        true
     }
 
-    /// Record a clear for the GPU; false where the CPU draws it.
+    /// Record a clear for the GPU; false where there is none.
     fn gpu_clear<M: Memory>(&mut self, mem: &mut M, p: &[u32; 5]) -> bool {
-        self.gpu.as_mut().is_some_and(|g| g.clear(&self.st, mem, p))
+        let Some(g) = self.gpu.as_mut() else {
+            return false;
+        };
+        g.clear(&self.st, mem, p);
+        true
     }
 
     fn gpu_xfer_line<M: Memory>(&mut self, mem: &mut M, a: &[u32; 4], b: &[u32; 4]) -> bool {
-        if self
-            .gpu
-            .as_mut()
-            .is_some_and(|g| g.xfer_line(&self.st, mem, a, b))
-        {
-            self.held_xfer = true;
-            return true;
-        }
-        !self.gpu_sync(mem)
+        let Some(g) = self.gpu.as_mut() else {
+            return false;
+        };
+        g.xfer_line(&self.st, mem, a, b);
+        self.held_xfer = true;
+        true
     }
 
     /// The batch is closed and the nodes it kept are handed back, or queued behind it as markers.

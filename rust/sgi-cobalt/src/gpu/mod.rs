@@ -54,7 +54,7 @@ pub const POOL_PAGES: usize = 16384;
 /// The buffers are up to 4096 pixels square.
 const TARGET: u32 = 4096;
 
-/// Why a primitive the kernels could not take went to the CPU reference, counted in `Stats::why`.
+/// Why the kernels refused a primitive, which stops the device: counted in `Stats::why`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Why {
     TexState,
@@ -99,7 +99,7 @@ pub const WHY: [&str; 26] = [
     "stencil test on a 16-bit depth buffer",
     "flat depth buffer",
     "depth descriptor not usable",
-    "triangle area at or over 2^34",
+    "triangle with a vertex 2^21 pixels out or a doubled area of 2^54",
     "transfer with depth, stencil or fog on",
     "transfer destination not usable",
     "transfer source not usable",
@@ -111,7 +111,7 @@ pub const WHY: [&str; 26] = [
     "batch needs more pages than the pool holds",
     "batch refused the primitive twice",
     "fan fill",
-    "textured rectangle",
+    "textured rectangle whose texels do not step by a whole number along each axis",
     "quad that is not a rectangle",
 ];
 
@@ -123,12 +123,11 @@ pub struct Stats {
     /// Of those, the textured triangles and the pixel transfers.
     pub textured: u64,
     pub transfers: u64,
-    /// Primitives the CPU reference drew because the kernels do not.
-    pub cpu: u64,
-    /// The reasons of `cpu`, by `Why`.
+    /// Draws the engine handed the CPU reference in GPU mode. It stays 0: a draw with no kernel
+    /// stops the device (`why` says which).
+    pub cpu_routed: u64,
+    /// The draws the kernels refused, by `Why`.
     pub why: [u64; WHY.len()],
-    /// Everything the CPU reference drew in GPU mode, by `Kind::class`.
-    pub by_class: [u64; crate::tiles::CLASSES.len()],
     pub batches: u64,
     pub loaded: u64,
     /// Stale pool pages found unchanged, so not uploaded again.
@@ -207,6 +206,9 @@ pub struct Gpu3d {
     scan_patch: Option<(String, String)>,
     /// What the last 2D draw skipped, for the engine to note once.
     skipped: Option<(u32, &'static str)>,
+    /// The fault is a draw the kernels refuse, not a failed device.
+    #[cfg(test)]
+    refusing: bool,
     pub stats: Stats,
     pub(crate) adapter: String,
 }
@@ -270,6 +272,8 @@ impl Gpu3d {
             warm: None,
             scan_patch: None,
             skipped: None,
+            #[cfg(test)]
+            refusing: false,
             stats: Stats::default(),
             adapter: gpu.caps.adapter.clone(),
         })
@@ -301,6 +305,26 @@ impl Gpu3d {
     pub fn fault(&mut self) -> Option<&str> {
         self.broken("between commands");
         self.fault.as_deref()
+    }
+
+    /// Whether the device stopped on a draw the kernels refuse.
+    #[cfg(test)]
+    pub(crate) fn refusing(&self) -> bool {
+        self.refusing && self.fault.is_some()
+    }
+
+    /// Forget a refusal: the batch before it runs and the back end starts clean. For a test that
+    /// draws the refused draws on the CPU reference itself.
+    #[cfg(test)]
+    pub(crate) fn take_refusal<M: Memory>(&mut self, mem: &mut M) -> bool {
+        if !self.refusing() {
+            return false;
+        }
+        self.refusing = false;
+        self.fault = None;
+        self.flush(mem);
+        self.reset();
+        true
     }
 
     pub fn faulted(&self) -> bool {
@@ -374,24 +398,22 @@ impl Gpu3d {
         self.xfers = false;
     }
 
-    /// Record `tri` for a kernel. False when the CPU reference has to draw
-    /// it: the caller closes the batch first (`flush`), and draws nothing if
-    /// that finds the device failed.
-    pub fn triangle<M: Memory>(&mut self, st: &State, mem: &mut M, tri: &[Win; 3]) -> bool {
+    /// Record `tri` for a kernel, or stop the device naming what the kernels do not draw.
+    pub fn triangle<M: Memory>(&mut self, st: &State, mem: &mut M, tri: &[Win; 3]) {
         if self.broken("while recording a 3D draw") {
-            return false;
+            return;
         }
         let p = prepare(st, tri);
-        self.take(st, mem, p)
+        self.take(st, mem, p);
     }
 
     /// The same for a triangle of a pixel transfer (two make a rectangle copy).
-    pub fn xfer_triangle<M: Memory>(&mut self, st: &State, mem: &mut M, t: &[[u32; 4]; 3]) -> bool {
+    pub fn xfer_triangle<M: Memory>(&mut self, st: &State, mem: &mut M, t: &[[u32; 4]; 3]) {
         if self.broken("while recording a pixel transfer") {
-            return false;
+            return;
         }
         let p = xfer::triangle(st, t);
-        self.take(st, mem, p)
+        self.take(st, mem, p);
     }
 
     /// The same for a line of a pixel transfer (a row of texels).
@@ -401,35 +423,39 @@ impl Gpu3d {
         mem: &mut M,
         a: &[u32; 4],
         b: &[u32; 4],
-    ) -> bool {
+    ) {
         if self.broken("while recording a pixel transfer") {
-            return false;
+            return;
         }
         let p = xfer::line(st, a, b);
-        self.take(st, mem, p)
+        self.take(st, mem, p);
     }
 
     /// The draw is one the kernels leave out by design: it stops the engine, and the CPU does not draw it.
-    fn unsupported(&mut self, what: &str) {
+    pub(crate) fn unsupported(&mut self, what: &str) {
+        #[cfg(test)]
+        if self.fault.is_none() {
+            self.refusing = true;
+        }
         let adapter = &self.adapter;
         self.fault.get_or_insert_with(|| {
             format!("the GPU ({adapter}) does not draw {what}; restart with x-gpu=off")
         });
     }
 
-    /// A 2D primitive: false when the CPU reference has to draw it. What it skipped is `skipped`.
-    pub(crate) fn twod<M: Memory>(&mut self, st: &State, mem: &mut M, kind: &Kind) -> bool {
+    /// A 2D primitive. What it skipped is `skipped`.
+    pub(crate) fn twod<M: Memory>(&mut self, st: &State, mem: &mut M, kind: &Kind) {
         if self.broken("while recording a 2D draw") {
-            return false;
+            return;
         }
         let p = match kind {
             Kind::Point2(v) => twod::point(st, v),
             Kind::Line2(a, b) => twod::line(st, a, b),
             Kind::Span(a, b) => twod::span(st, a, b),
             Kind::Quad(q) => twod::quad(st, q),
-            _ => return false,
+            _ => return self.unsupported("a 2D primitive of an unknown kind"),
         };
-        self.take(st, mem, p)
+        self.take(st, mem, p);
     }
 
     /// What the last 2D draw skipped, once.
@@ -437,13 +463,19 @@ impl Gpu3d {
         self.skipped.take()
     }
 
-    /// A clear: false when the CPU reference has to draw it.
-    pub fn clear<M: Memory>(&mut self, st: &State, mem: &mut M, p: &[u32; 5]) -> bool {
+    /// A clear.
+    pub fn clear<M: Memory>(&mut self, st: &State, mem: &mut M, p: &[u32; 5]) {
         if self.broken("while recording a clear") {
-            return false;
+            return;
         }
         let p = twod::clear(st, p);
-        self.take(st, mem, p)
+        self.take(st, mem, p);
+    }
+
+    /// The engine handed the CPU reference a draw in GPU mode: a model bug, and the device stops.
+    pub(crate) fn routed(&mut self, what: &str) {
+        self.stats.cpu_routed += 1;
+        self.unsupported(&format!("{what} (the engine tried to draw it on the CPU)"));
     }
 
     /// Whether the device has failed, noting a failure it reports on its own as the first.
@@ -462,28 +494,18 @@ impl Gpu3d {
             .get_or_insert_with(|| format!("the GPU ({adapter}) failed {when}: {why}"));
     }
 
-    fn take<M: Memory>(&mut self, st: &State, mem: &mut M, p: Prepared) -> bool {
+    fn take<M: Memory>(&mut self, st: &State, mem: &mut M, p: Prepared) {
         let (t, flushing) = (Instant::now(), self.pool.phases.flush_ns);
-        let r = match p {
-            Prepared::Nothing => true,
-            Prepared::Cpu(why) => self.cpu(why),
-            Prepared::Log(msg) => {
-                mem.log(LogKind::GuestError, msg);
-                true
-            }
-            Prepared::Unimp(note) => {
-                self.skipped = Some(note);
-                true
-            }
-            Prepared::Unsupported(what) => {
-                self.unsupported(what);
-                true
-            }
+        match p {
+            Prepared::Nothing => {}
+            Prepared::Refuse(why) => self.refuse(why),
+            Prepared::Log(msg) => mem.log(LogKind::GuestError, msg),
+            Prepared::Unimp(note) => self.skipped = Some(note),
+            Prepared::Unsupported(what) => self.unsupported(what),
             Prepared::Draw(d) => self.record(st, mem, *d),
-        };
+        }
         let spent = t.elapsed().as_nanos() as u64;
         self.pool.phases.record_ns += spent.saturating_sub(self.pool.phases.flush_ns - flushing);
-        r
     }
 
     /// The pages every level `cfg` samples is on, for this batch.
@@ -498,11 +520,11 @@ impl Gpu3d {
         Some(r)
     }
 
-    fn record<M: Memory>(&mut self, st: &State, mem: &mut M, d: Draw) -> bool {
+    fn record<M: Memory>(&mut self, st: &State, mem: &mut M, d: Draw) {
         let reads = match (&d.tex, d.reads) {
             (Some(cfg), _) => match self.texture_reads(st, cfg) {
                 Some(r) => Some(r),
-                None => return self.cpu(Why::TexReads),
+                None => return self.refuse(Why::TexReads),
             },
             (None, Some(r)) => Some(Arc::new(r)),
             (None, None) => None,
@@ -522,7 +544,7 @@ impl Gpu3d {
         }
         let rpages: &[(usize, u64, u64)] = reads.as_ref().map_or(&[], |r| &r.pages);
         if pages.iter().chain(rpages).any(|p| p.2 >= PFN_LIMIT) {
-            return self.cpu(Why::PfnLimit);
+            return self.refuse(Why::PfnLimit);
         }
         self.now_written.clear();
         self.now_read.clear();
@@ -532,9 +554,10 @@ impl Gpu3d {
         for p in rpages {
             self.now_read.insert(p.2);
         }
-        // Pixels a primitive reads while it stores them are the CPU's, in order.
-        if self.now_written.meets(&self.now_read) {
-            return self.cpu(Why::ReadsWrites);
+        // Pixels a primitive reads while it stores them have no order across tiles.
+        let apart = reads.as_ref().is_some_and(|r| r.apart);
+        if self.now_written.meets(&self.now_read) && !apart {
+            return self.refuse(Why::ReadsWrites);
         }
         let hazard = self.written.meets(&self.now_read) || self.read.meets(&self.now_written);
         if hazard {
@@ -557,7 +580,7 @@ impl Gpu3d {
             self.flush_for(mem, Close::Full);
         }
         if fresh(self) > self.pool.capacity() {
-            return self.cpu(Why::PoolCapacity);
+            return self.refuse(Why::PoolCapacity);
         }
         let [x0, y0, x1, y1] = d.bbox;
         let mut recorded = None;
@@ -586,10 +609,10 @@ impl Gpu3d {
             self.flush_for(mem, Close::Full);
         }
         let Some(slot) = recorded else {
-            return self.cpu(Why::BatchFull);
+            return self.refuse(Why::BatchFull);
         };
         if slot.is_none() {
-            return true;
+            return;
         }
         self.slot = slot.map(|i| (state, i));
         self.colour = self.colour.or(d.colour);
@@ -626,7 +649,6 @@ impl Gpu3d {
         self.stats.transfers += u64::from(xfer);
         self.xfers |= xfer;
         self.draws |= !xfer;
-        true
     }
 
     /// The state `state` is recorded under, and whether its table entries are the batch's own.
@@ -743,10 +765,10 @@ impl Gpu3d {
         Some(at_desc - (first as u32 - t.id))
     }
 
-    fn cpu(&mut self, why: Why) -> bool {
-        self.stats.cpu += 1;
+    /// The kernels do not take the draw for `why`: the device stops, naming it.
+    fn refuse(&mut self, why: Why) {
         self.stats.why[why as usize] += 1;
-        false
+        self.unsupported(WHY[why as usize]);
     }
 
     /// Run the open batch and write the pages its kernels stored to back to

@@ -297,7 +297,10 @@ pub(super) fn run_gpu(scene: &Scene, gpu: Gpu3d) -> (Memory, Stats, Gpu3d) {
     e.write(&mut mem, off, v);
     let stats = e.gpu.as_ref().map_or(Stats::default(), |g| g.stats);
     let mut gpu = *e.gpu.take().expect("the back end comes back");
-    gpu.reset();
+    // A refusal is still there for the caller, who settles the batch before it.
+    if !gpu.refusing() {
+        gpu.reset();
+    }
     gpu.stats = Stats::default();
     (mem, stats, gpu)
 }
@@ -317,10 +320,19 @@ pub(super) fn notes(m: &Memory) -> (Vec<String>, bool) {
     (once, m.log.iter().any(|(_, s)| tiles(s)))
 }
 
-/// Both ways, every word and every note equal; returns what the GPU drew.
+/// Whether the kernels refused something in the run `stats` counts: the device stopped there.
+pub(super) fn refused(stats: &Stats) -> bool {
+    stats.why.iter().sum::<u64>() > 0
+}
+
+/// Both ways, every word and every note equal; returns what the GPU drew. A scene the kernels
+/// refuse stops the device, so it is not compared: `refused(&stats)` says so, and `why` which.
 pub(super) fn same_scene(scene: &Scene, gpu: Gpu3d) -> (Stats, Gpu3d) {
     let cpu = run_cpu(scene);
-    let (got, stats, gpu) = run_gpu(scene, gpu);
+    let (mut got, stats, mut gpu) = run_gpu(scene, gpu);
+    if gpu.take_refusal(&mut got) {
+        return (stats, gpu);
+    }
     let d = compare(&cpu, &got);
     assert!(d.is_empty(), "{}: {}", scene.meta, report(&d, 8));
     assert_eq!(notes(&cpu), notes(&got), "{}: logs differ", scene.meta);
@@ -332,8 +344,8 @@ pub(super) fn caught(a: &Adapter, scenes: &[&Scene], from: &str, to: &str) -> bo
     scenes.iter().any(|s| {
         let g =
             Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to))).unwrap_or_else(|e| panic!("{e}"));
-        let (got, _, _) = run_gpu(s, g);
-        !compare(&run_cpu(s), &got).is_empty()
+        let (mut got, _, mut g) = run_gpu(s, g);
+        !g.take_refusal(&mut got) && !compare(&run_cpu(s), &got).is_empty()
     })
 }
 
@@ -346,7 +358,8 @@ fn the_pinning_scenes_match_the_cpu_and_the_stages_run_in_the_kernel() {
         "pin fog",
         "pin colour sum",
         "pin alpha test",
-        "pin blend",
+        "pin blend factors",
+        "pin triangles of doubled area",
         "pin logic",
         "pin 32-bit colour mask",
         "pin 16-bit colour mask",
@@ -359,19 +372,26 @@ fn the_pinning_scenes_match_the_cpu_and_the_stages_run_in_the_kernel() {
         "pin polygon offset, 16-bit",
     ];
     let mut seen = 0;
+    let mut stopped = Vec::new();
     for s in pinning_scenes() {
         let (stats, g) = same_scene(&s, gpu);
         gpu = g;
+        if refused(&stats) {
+            stopped.push(s.meta.clone());
+        }
         if staged.iter().any(|k| s.meta.starts_with(k)) {
             assert!(stats.recorded > 0, "{}: {stats:?}", s.meta);
             seen += 1;
         }
-        if s.meta.contains("occlusion verdict") {
-            // The triangle drawn while the depth word counts is the CPU's.
-            assert_eq!(stats.recorded, 2, "{}: {stats:?}", s.meta);
-        }
     }
     assert_eq!(seen, staged.len());
+    // What the kernels refuse, which stops the device.
+    let expect = [
+        "pin blend codes beyond the tables, b35ccda6627",
+        "pin 3D draw into an 8-bit buffer: nothing drawn, logged, rendering-engine.rst 3D drawing",
+        "pin pixel copy: overlapping rectangle and a scaled copy, 6f8751802db",
+    ];
+    assert_eq!(stopped, expect);
 }
 
 #[test]
@@ -388,10 +408,14 @@ fn random_full_scenes_match_the_cpu() {
         "sum 1",
     ];
     let mut drawn = [0u64; 7];
+    let mut why = [0u64; WHY.len()];
     for seed in 0..200 {
         let s = random_scene_full(seed);
         let (stats, g) = same_scene(&s, gpu);
         gpu = g;
+        for (n, k) in why.iter_mut().zip(stats.why) {
+            *n += k;
+        }
         for (n, f) in drawn.iter_mut().zip(features) {
             if s.meta.contains(f) {
                 *n += stats.recorded;
@@ -401,9 +425,11 @@ fn random_full_scenes_match_the_cpu() {
     for (n, f) in drawn.iter().zip(features) {
         assert!(
             *n > 30,
-            "only {n} triangles of scenes with {f} reached a kernel"
+            "only {n} triangles of scenes with {f} reached a kernel: refused {why:?}"
         );
     }
+    let refused: u64 = why.iter().sum();
+    assert!(refused < 100, "{refused} of 200 scenes were refused: {why:?}");
 }
 
 #[test]

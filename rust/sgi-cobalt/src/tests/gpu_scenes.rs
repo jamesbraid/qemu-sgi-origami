@@ -1278,6 +1278,63 @@ fn occlusion() -> Scene {
     then_node(with_sync(s.finish()), &[H_DEPTH_TEST, 7 << 29 | 2 << 27])
 }
 
+fn big_triangles() -> Scene {
+    // Doubled areas from 2^34 (1/64 pixel)^2 up: the weights times a 30-bit depth pass 64 bits.
+    // The scissor keeps the drawing to the first tile, which is all the buffers back.
+    let mut s = pin(
+        "pin triangles of doubled area 2^34 and over, rendering-engine.rst GPU back end",
+        FMT32,
+        mode::DEPTH_TEST | mode::DEPTH_WRITE | mode::SMOOTH,
+    );
+    s.put(H_SCISSOR, &[0, 100 << 16 | 100]);
+    s.write_words(DEPTH, &vec![0xffff_ffff; 16384]);
+    s.depth(FMT_DEPTH24, 1);
+    let mut g = Rng::new(0xb16_7a1);
+    for i in 0..12 {
+        let span = [2200.0, 3000.0, 6000.0, 9000.0][i % 4];
+        let (a, b, c, d) = (
+            span * g.float(0.6, 1.0),
+            span * g.float(0.6, 1.0),
+            span * g.float(0.6, 1.0),
+            span * g.float(0.6, 1.0),
+        );
+        let mut p = |x: f32, y: f32| V {
+            z: Some(g.float(0.0, 1.0)),
+            ..vc(x, y, [g.float(0.0, 1.0), g.float(0.0, 1.0), g.float(0.0, 1.0), 1.0])
+        };
+        let vs = [p(-a, -b), p(c, -d), p(-b, a)];
+        // Either winding.
+        s.triangle(0, if i % 3 == 2 { [vs[0], vs[2], vs[1]] } else { vs });
+    }
+    s.finish()
+}
+
+fn apart_copy() -> Scene {
+    // A copy within the screen between pixels that share pages: the source columns are not the
+    // destination's, so no pixel is read that the copy stores.
+    let mut s = pin(
+        "pin screen copy between pixels of the same pages, rendering-engine.rst GPU back end",
+        FMT32,
+        mode::TEXTURE | mode::PIXEL_XFER,
+    );
+    let mut g = Rng::new(0xa9a27);
+    fill_tile(&mut s, &mut g, SCREEN, Fill::Noise);
+    s.put(H_BIAS, &[fl(0.5), fl(0.5)]);
+    s.put(H_TEX, &[FMT32 | (SCREEN_ID as u32) << 19, 0, 0, 0]);
+    let c = |x: f32, y: f32, u: f32, w: f32| V { st: Some([u, w]), ..v(x, y) };
+    for (sx, dx, y) in [(0.0, 60.0, 0.0), (64.0, 4.0, 8.0), (10.0, 80.0, 16.0)] {
+        let (w, h) = (40.0, 6.0);
+        s.prim(STRIP);
+        s.vertices(&[
+            c(dx, y, sx, y),
+            c(dx + w, y, sx + w, y),
+            c(dx, y + h, sx, y + h),
+            c(dx + w, y + h, sx + w, y + h),
+        ]);
+    }
+    s.finish()
+}
+
 fn polygon_offset() -> Vec<Scene> {
     // A red triangle writes depth 0.4; a green one under a polygon offset, sloping from 0.30 to
     // 0.37, then wins (LESS) only where the offset leaves it nearer. Cases are cells of a grid.
@@ -1687,8 +1744,19 @@ fn blend_codes() -> Scene {
     for eq in 0..5u32 {
         cell(&mut s, 5 << 28 | 4 << 24 | eq << 20);
     }
-    // Codes beyond the tables are logged once and read as one and add.
-    cell(&mut s, 15 << 28 | 15 << 24 | 7 << 20);
+    s.finish()
+}
+
+fn blend_codes_beyond() -> Scene {
+    // Codes beyond the tables are logged once and read as one and add by the CPU reference; the
+    // kernels refuse them.
+    let mut s = pin(
+        "pin blend codes beyond the tables, b35ccda6627",
+        FMT32,
+        mode::BLEND,
+    );
+    s.put(H_BLEND, &[15 << 28 | 15 << 24 | 7 << 20, 0x1020_3040]);
+    s.triangle(0, corner(2.0, 2.0, 12.0, 0.0, [0.8, 0.4, 0.2, 0.5]));
     s.finish()
 }
 
@@ -2579,7 +2647,7 @@ pub fn random_2d_scene(seed: u64) -> Scene {
     }
     let any = |g: &mut Rng| v(g.float(-12.0, 140.0).round(), g.float(-12.0, 130.0).round());
     for _ in 0..g.int(1, 6) {
-        match g.weighted(&[10, 40, 15, 20, 15, 25]) {
+        match g.weighted(&[10, 40, 15, 20, 15, 25, 15]) {
             0 => {
                 s.prim(POINT);
                 for _ in 0..g.int(1, 6) {
@@ -2616,6 +2684,13 @@ pub fn random_2d_scene(seed: u64) -> Scene {
                 s.prim(STRIP);
                 s.vertices(&[v(x0, y0), v(x1, y0), v(x0, y1), v(x1, y1)]);
             }
+            6 => {
+                // A fan of four vertices: two triangles unless they are a rectangle's corners.
+                s.prim(FAN);
+                let p = |g: &mut Rng| v(g.float(-8.0, 120.0).round(), g.float(-8.0, 110.0).round());
+                let q = [p(&mut g), p(&mut g), p(&mut g), p(&mut g)];
+                s.vertices(&q);
+            }
             _ => {
                 // Horizontal and vertical lines, which the open end and the major axis treat on their own.
                 s.prim(g.pick(&[LINES, LINES & !0x8000]));
@@ -2627,6 +2702,86 @@ pub fn random_2d_scene(seed: u64) -> Scene {
     }
     let mut scene = s.finish();
     scene.meta = format!("random 2D primitives, seed {seed}");
+    scene
+}
+
+/// Textured rectangles (screen copy, pattern fill and glyph) in an 8, 16 or 32-bit screen, from a
+/// tiled or flat source, under a colour key, a blend or logic operation, window clips and origin.
+/// Every texel step is a whole number, which the kernel takes.
+#[cfg(feature = "gpu")]
+pub fn random_rect_scene(seed: u64) -> Scene {
+    let mut g = Rng::new(seed ^ 0x2ec7_0b);
+    let mut s = S::new("");
+    let (fmt, field) = g.pick(&[(FMT8, 0u32), (FMT16, 1), (FMT32, 2)]);
+    s.colour_format(fmt);
+    fill_tile(&mut s, &mut g, SCREEN, Fill::Noise);
+    fill_tile(&mut s, &mut g, WSCREEN, Fill::Noise);
+    fill_tile(&mut s, &mut g, DEPTH, Fill::Noise);
+    let host: Vec<u8> = (0..8192).map(|_| g.u32() as u8).collect();
+    s.write(HOST, &host);
+    let pattern = g.chance(25);
+    let glyph = g.chance(25);
+    let (blended, logic) = (g.chance(30), g.chance(30));
+    let mut m = mode::TEXTURE;
+    for (on, bit) in [
+        (!pattern, mode::PIXEL_XFER),
+        (g.chance(40), mode::COLOUR_TEST),
+        (blended, mode::BLEND),
+        (logic, mode::LOGIC_OP),
+    ] {
+        if on {
+            m |= bit;
+        }
+    }
+    s.mode(m);
+    s.colour(g.u32());
+    s.put(H_KEY, &[g.pick(&[8u32, 7, 1, 15]) << 28 | g.below(8) << 25, g.u32()]);
+    s.put(H_BLEND, &[g.below(12) << 28 | g.below(13) << 24 | g.below(5) << 20, g.u32()]);
+    s.put(H_LOGIC, &[g.below(16) << 28]);
+    s.put(H_BIAS, &[fl(0.5), fl(g.pick(&[0.5, 0.25]))]);
+    if g.chance(40) {
+        let mut clip = [0u32; 11];
+        clip[0] = g.below(32) << 27;
+        for j in 0..5 {
+            let (x0, y0) = (g.below(100), g.below(100));
+            clip[1 + 2 * j] = y0 << 16 | x0;
+            clip[2 + 2 * j] = (y0 + g.below(80)) << 16 | (x0 + g.below(80));
+        }
+        s.put(H_CLIP, &clip);
+    }
+    if g.chance(30) {
+        s.put(H_ORIGIN, &[(g.below(40) << 16 | g.below(40)).wrapping_sub(20 << 16 | 20)]);
+    }
+    let (id, flat) = g.pick(&[(WSCREEN_ID, false), (DEPTH_ID, false), (HOST_ID, true)]);
+    let sfield = if glyph { g.below(3) } else { field };
+    let ty = if glyph { 8 } else { g.pick(&[0u32, 2, 4]) };
+    let (mw, mh) = (g.int(2, 6) as u32, g.int(2, 6) as u32);
+    let maps = if pattern { mh << 20 | mw << 16 } else { 0 };
+    s.put(
+        H_TEX,
+        &[u32::from(flat) << 31 | ty << 27 | sfield << 25 | (id as u32) << 19, maps, 0, 0],
+    );
+    for _ in 0..g.int(1, 4) {
+        let (x0, y0) = (g.float(-6.0, 100.0).round(), g.float(-6.0, 100.0).round());
+        let (w, h) = (g.int(1, 60) as f32, g.int(1, 50) as f32);
+        let (x1, y1) = (x0 + w, y0 + h);
+        let ((s0, s1), (t0, t1)) = if pattern {
+            let (km, kn) = (f32::from(1u16 << mw), f32::from(1u16 << mh));
+            let (u, v) = (g.int(0, 3 * (1 << mw)) as f32 / km, g.int(0, 3 * (1 << mh)) as f32 / kn);
+            ((u, u + w / km), (v, v + h / kn))
+        } else {
+            // Whole-texel steps, from a corner of the source that may be off its left or top.
+            let (cs, rs) = (g.pick(&[1.0f32, 1.0, 1.0, 2.0, 0.0, -1.0]), g.pick(&[1.0f32, 1.0, 2.0, 0.0, -1.0]));
+            let sx = g.int(if flat { 0 } else { -3 }, if flat { 120 } else { 60 }) as f32;
+            let sy = g.int(if flat { 0 } else { -3 }, if flat { 2 } else { 60 }) as f32;
+            ((sx, sx + cs * w), (sy, sy + rs * h))
+        };
+        let c = |x: f32, y: f32, s: f32, t: f32| V { st: Some([s, t]), ..v(x, y) };
+        s.prim(STRIP);
+        s.vertices(&[c(x0, y0, s0, t0), c(x1, y0, s1, t0), c(x0, y1, s0, t1), c(x1, y1, s1, t1)]);
+    }
+    let mut scene = s.finish();
+    scene.meta = format!("random textured rectangles, seed {seed}");
     scene
 }
 
@@ -2670,6 +2825,8 @@ pub fn pinning_scenes() -> Vec<Scene> {
     out.push(depth_functions());
     out.push(occlusion());
     out.extend(polygon_offset());
+    out.push(big_triangles());
+    out.push(apart_copy());
     out.extend([
         origin_clip(),
         scissor_origin(),
@@ -2685,6 +2842,7 @@ pub fn pinning_scenes() -> Vec<Scene> {
         colour_sum(),
         alpha_test(),
         blend_codes(),
+        blend_codes_beyond(),
         logic_ops(),
     ]);
     out.extend(colour_mask());

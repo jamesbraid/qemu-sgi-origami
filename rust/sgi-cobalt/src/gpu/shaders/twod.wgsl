@@ -11,6 +11,7 @@ const F_OP: u32 = 1u;
 const F_STIPPLE: u32 = 2u;
 const F_OPAQUE: u32 = 4u;
 const F_MULTI: u32 = 8u;
+const F_FAN: u32 = 16u;
 
 // A clear: the word at (px, py) takes the value's bytes the 32-byte column's mask names.
 // The mask has the bit of byte b % 32 and the value repeats every 4 bytes, so a word
@@ -79,9 +80,54 @@ fn visible_count(s: Slot, px: i32, py: i32) -> u32 {
     return n;
 }
 
+// Whether the centre of pixel (x, y) is inside the triangle a b c, as `draw.rs` in_triangle: on
+// twice the coordinates, a centre on a left or top edge counts and one on a right or bottom edge
+// does not. The products wrap on 32 bits, as the reference's do.
+fn cross2(p: vec2<i32>, q: vec2<i32>, c: vec2<i32>) -> i32 {
+    return (q.x - p.x) * (c.y - p.y) - (q.y - p.y) * (c.x - p.x);
+}
+
+fn in_triangle(v0: vec2<i32>, v1: vec2<i32>, v2: vec2<i32>, x: i32, y: i32) -> bool {
+    let a = v0 * 2;
+    var b = v1 * 2;
+    var c = v2 * 2;
+    let n = cross2(a, b, c);
+    if n == 0 {
+        return false;
+    }
+    if n < 0 {
+        let t = b;
+        b = c;
+        c = t;
+    }
+    let centre = vec2<i32>(2 * x + 1, 2 * y + 1);
+    let tail = array<vec2<i32>, 3>(a, b, c);
+    let head = array<vec2<i32>, 3>(b, c, a);
+    for (var k = 0u; k < 3u; k++) {
+        let d = head[k] - tail[k];
+        let e = cross2(tail[k], head[k], centre);
+        if e < 0 || (e == 0 && !(d.y < 0 || (d.y == 0 && d.x > 0))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The fan's four vertices are in the record's texture words.
+fn in_fan(r: Rec, px: i32, py: i32) -> bool {
+    let p0 = vec2<i32>(i32(r.tex0.q_lo), i32(r.tex0.q_hi));
+    let p1 = vec2<i32>(r.tex0.s, r.tex0.t);
+    let p2 = vec2<i32>(i32(r.tex1.q_lo), i32(r.tex1.q_hi));
+    let p3 = vec2<i32>(r.tex1.s, r.tex1.t);
+    return in_triangle(p0, p1, p2, px, py) || in_triangle(p0, p2, p3, px, py);
+}
+
 // A fill draws a pixel once for each window rectangle that holds it, a point once if any does.
 fn fill_pixel(r: Rec, s: Slot, px: i32, py: i32) {
     if px < r.x0 || px > r.x1 || py < r.y0 || py > r.y1 {
+        return;
+    }
+    if (r.z0 & F_FAN) != 0u && !in_fan(r, px, py) {
         return;
     }
     let n = visible_count(s, px, py);
@@ -170,4 +216,68 @@ fn twod_pixel(r: Rec, s: Slot, px: i32, py: i32) {
     } else if r.kind == KIND_LINE {
         line_pixel(r, s, px, py);
     }
+}
+
+// A textured rectangle's texel column or row for the lane's pixel `i` along the axis: `base + i *
+// step`, or for a pattern fill that wrapped into `m` texels from row `off`. The host has checked
+// the reference's own values are these for every pixel of the rectangle.
+fn rect_axis(base: i32, step: i32, m: u32, off: u32, i: i32) -> i32 {
+    if m == 0u {
+        return base + i * step;
+    }
+    return i32((u32(base + i * step) % m) + off);
+}
+
+// A textured rectangle's pixel, as `draw.rs` `textured`: the source texel is read once for each
+// window rectangle that holds the pixel, tested by the colour key, and stored as itself, as the
+// blend over the pixel, or (a glyph) as the foreground, then combined by the logic operation.
+fn rect_pixel(r: Rec, s: Slot, px: i32, py: i32) {
+    if px < r.x0 || px > r.x1 || py < r.y0 || py > r.y1 {
+        return;
+    }
+    let n = visible_count(s, px, py);
+    if n == 0u {
+        return;
+    }
+    let tx = rect_axis(r.tex0.s, r.tex1.s, r.tex1.q_lo, 0u, px - r.x2);
+    let ty = rect_axis(r.tex0.t, r.tex1.t, r.tex1.q_hi, r.tex0.q_lo, py - r.y2);
+    // A texel left of or above the source, or one no page backs, is skipped.
+    if tx < 0 || ty < 0 {
+        return;
+    }
+    let x = s.xf;
+    let at = locate_cfg(board.descs[x.sid], x.sflat != 0u, u32(tx) * x.sbytes, u32(ty));
+    if at == NONE {
+        return;
+    }
+    let word = load_pixel(at, x.sbytes);
+    let seen_word = test_word(word, x.sbytes);
+    if (s.flags & ALPHA) != 0u && !compare(s.alpha_func, seen_word & s.alpha_mask, s.alpha_ref) {
+        return;
+    }
+    if colour_at == NONE {
+        atomicOr(&flags[0], 1u);
+        return;
+    }
+    let bpp = board.colour.bpp;
+    for (var k = 0u; k < n; k++) {
+        let dst = load_pixel(colour_at, bpp);
+        var out = word;
+        if r.z0 == 1u {
+            out = r.c0;
+        } else if (s.flags & BLEND) != 0u {
+            var seen = dst;
+            if bpp == 2u {
+                seen = widen16(dst);
+            }
+            out = to_pixel(blend(s.blend, s.blend_k, seen_word, seen), bpp);
+        }
+        if (s.flags & LOGIC) != 0u {
+            out = rop(s.logic, out, dst);
+        }
+        store_pixel(colour_at, bpp, out & pixel_mask(bpp));
+    }
+    // A flat buffer's rows are not an 8 by 8 tile of one page.
+    let slot = colour_at >> 12u;
+    atomicOr(&flags[1u + slot / 32u], 1u << (slot % 32u));
 }

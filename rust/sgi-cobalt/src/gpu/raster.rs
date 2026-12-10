@@ -29,8 +29,12 @@ const _: () = assert!(WIN == 11);
 
 /// Largest pixel coordinate drawn, as the CPU reference's `EDGE`.
 pub(super) const EDGE: i64 = 4095;
-/// Doubled areas from here up need 128-bit products in the kernel.
+/// A transfer's doubled areas from here up are refused.
 pub(super) const AREA_LIMIT: i64 = 1 << 34;
+/// A 3D triangle's: its depth is interpolated on 128 bits from 2^34, and the 64-bit weights and
+/// the colour's division stop at 2^54 or at a vertex 2^21 pixels out.
+const TRIANGLE_LIMIT: i64 = 1 << 54;
+const REACH_LIMIT: i64 = 1 << 27;
 
 /// State bits a triangle must not have for the kernel to draw it. Polygon
 /// stipple is a no-op in the CPU reference, which only notes it, so the
@@ -139,6 +143,73 @@ pub(super) struct BufCfg {
 pub(super) struct Reads {
     pub pages: Vec<(usize, u64, u64)>,
     pub descs: Vec<(usize, BufCfg)>,
+    /// The bytes it reads are none that it stores, though they share pages with them.
+    pub apart: bool,
+}
+
+/// A box of bytes: first and last byte column, first and last row.
+pub(super) type Bytes = [i64; 4];
+
+/// The physical byte runs of a box of bytes (columns `x`, rows `y`) of the buffer `b`, as
+/// (first, one past the last); a part no table entry backs holds none. None for a box too tall to
+/// walk or off the buffer's start.
+fn runs(b: &BufCfg, tlb: &[u64; TLB_ENTRIES], bx: Bytes) -> Option<Vec<(u64, u64)>> {
+    let [x0, y0, x1, y1] = bx;
+    if x0 < 0 || y0 < 0 || y1 - y0 >= 4096 || b.row_bytes == 0 {
+        return None;
+    }
+    let (tile, row) = (i64::from(b.tile_bytes), i64::from(b.row_bytes));
+    let mut out = Vec::new();
+    for y in y0..=y1 {
+        let mut x = x0;
+        while x <= x1 {
+            let (slot, at, room) = if b.flat != 0 {
+                let off = y * 2048 + x;
+                (
+                    i64::from(b.first_slot) + off / tile,
+                    off % tile,
+                    (x1 - x + 1).min(tile - off % tile),
+                )
+            } else {
+                let (tx, per) = (x / row, tile / row);
+                // A column past the descriptor's last tile is memory it does not back.
+                let slot = if tx < i64::from(b.tiles_per_row) {
+                    i64::from(b.first_slot) + y / per * i64::from(b.tiles_per_row) + tx
+                } else {
+                    -1
+                };
+                (slot, y % per * row + x % row, (x1 - x + 1).min(row - x % row))
+            };
+            if let Some(e) = usize::try_from(slot).ok().and_then(|s| tlb.get(s)) {
+                let phys = (e & 0xff_ffff) as i64 * 4096 + at;
+                out.push((phys as u64, (phys + room) as u64));
+            }
+            x += room;
+        }
+    }
+    out.sort_unstable();
+    Some(out)
+}
+
+/// Whether the byte boxes `a` of `dst` and `b` of `src` share no byte of memory, though they may
+/// share pages.
+pub(super) fn bytes_apart(
+    tlb: &[u64; TLB_ENTRIES],
+    dst: &BufCfg,
+    a: Bytes,
+    src: &BufCfg,
+    b: Bytes,
+) -> bool {
+    let (Some(p), Some(q)) = (runs(dst, tlb, a), runs(src, tlb, b)) else {
+        return false;
+    };
+    let mut j = 0;
+    p.iter().all(|&(lo, hi)| {
+        while j < q.len() && q[j].1 <= lo {
+            j += 1;
+        }
+        q.get(j).is_none_or(|&(qlo, _)| qlo >= hi)
+    })
 }
 
 impl BufCfg {
@@ -250,8 +321,8 @@ pub(super) struct Draw {
 pub(super) enum Prepared {
     /// Nothing to draw: culled, degenerate, off the buffer or no output.
     Nothing,
-    /// The CPU reference draws it.
-    Cpu(Why),
+    /// The kernels do not draw it: the device stops, naming the reason.
+    Refuse(Why),
     /// Nothing is drawn, and the guest error the CPU reference logs for it is.
     Log(&'static str),
     /// Nothing is drawn, and the engine notes once what the CPU reference notes for it.
@@ -329,13 +400,13 @@ fn buffers(st: &State) -> Result<(Option<BufCfg>, Option<BufCfg>), Why> {
 
 /// Replays `draw3d::triangle` up to its raster loop, then reports what the
 /// kernel needs. Every early return there is `Nothing` here, and every
-/// state it would log about is `Cpu`.
+/// state it would log about is `Refuse`.
 pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
     // The CPU logs a texture state it cannot sample and draws untextured.
     let tex = if st.mode & mode::TEXTURE != 0 {
         match tex::config(st) {
             Some(c) => Some(c),
-            None => return Prepared::Cpu(Why::TexState),
+            None => return Prepared::Refuse(Why::TexState),
         }
     } else {
         None
@@ -377,15 +448,15 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
     let area = area.abs();
     let (colour, depth) = match buffers(st) {
         Ok(b) => b,
-        Err(why) => return Prepared::Cpu(why),
+        Err(why) => return Prepared::Refuse(why),
     };
-    if area >= AREA_LIMIT {
-        return Prepared::Cpu(Why::AreaLimit);
+    if area >= TRIANGLE_LIMIT || [&a, &b, &c].iter().any(|v| v.x.abs().max(v.y.abs()) >= REACH_LIMIT) {
+        return Prepared::Refuse(Why::AreaLimit);
     }
     if colour.is_none() && depth.is_none() {
         // The CPU still samples, and logs a texel nothing backs.
         return if textured {
-            Prepared::Cpu(Why::TexNoOutput)
+            Prepared::Refuse(Why::TexNoOutput)
         } else {
             Prepared::Nothing
         };

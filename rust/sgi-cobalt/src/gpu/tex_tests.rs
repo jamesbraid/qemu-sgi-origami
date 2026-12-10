@@ -7,14 +7,14 @@
 use sgi_gpu_core::{library, Fragment, Source};
 
 use super::batch::BIG;
-use super::frag_tests::{notes, run_gpu};
+use super::frag_tests::{notes, same_scene};
 use super::tests::{adapter, new_gpu, Adapter};
 use super::*;
 use crate::engine::Engine;
 use crate::mem::Memory as _;
 use crate::regs::{mode, DESC_BASE, LINK_OWNED, TLB_BASE};
 use crate::tests::gpu_scenes::{
-    compare, pinning_scenes, random_scene_full, report, run_cpu, setup_writes, start_write, Memory,
+    compare, pinning_scenes, random_scene_full, report, setup_writes, start_write, Memory,
     Scene, POOL, SCREEN_ID, TEXTURE,
 };
 
@@ -588,7 +588,10 @@ fn run(scene: &Scene, gpu: Option<Gpu3d>) -> (Memory, Stats, Option<Gpu3d>) {
     let stats = e.gpu.as_ref().map_or(Stats::default(), |g| g.stats);
     let gpu = e.gpu.take().map(|g| {
         let mut g = *g;
-        g.reset();
+        // A refusal is still there for the caller, who settles the batch before it.
+        if !g.refusing() {
+            g.reset();
+        }
         g.stats = Stats::default();
         g
     });
@@ -597,11 +600,16 @@ fn run(scene: &Scene, gpu: Option<Gpu3d>) -> (Memory, Stats, Option<Gpu3d>) {
 
 fn same_texture_scene(s: &Scene, gpu: Gpu3d) -> (Stats, Gpu3d) {
     let (cpu, _, _) = run(s, None);
-    let (got, stats, gpu) = run(s, Some(gpu));
+    let (mut got, stats, gpu) = run(s, Some(gpu));
+    let mut gpu = gpu.expect("the back end comes back");
+    // A scene the kernels refuse stopped the device: not compared, `stats.why` says which.
+    if gpu.take_refusal(&mut got) {
+        return (stats, gpu);
+    }
     let d = compare(&cpu, &got);
     assert!(d.is_empty(), "{}: {}", s.meta, report(&d, 8));
     assert_eq!(notes(&cpu), notes(&got), "{}: logs differ", s.meta);
-    (stats, gpu.expect("the back end comes back"))
+    (stats, gpu)
 }
 
 const TEXTURE_PINS: [&str; 3] = ["pin texture", "pin perspective", "pin mipmap"];
@@ -722,12 +730,8 @@ fn random_full_scenes_match_the_cpu_with_textures_in_the_kernel() {
     let mut drawn = 0;
     for seed in 0..200 {
         let s = random_scene_full(seed);
-        let cpu = run_cpu(&s);
-        let (got, stats, g) = run_gpu(&s, gpu);
+        let (stats, g) = same_scene(&s, gpu);
         gpu = g;
-        let d = compare(&cpu, &got);
-        assert!(d.is_empty(), "{}: {}", s.meta, report(&d, 8));
-        assert_eq!(notes(&cpu), notes(&got), "{}: logs differ", s.meta);
         drawn += stats.textured;
     }
     assert!(
@@ -825,35 +829,43 @@ fn a_changed_sampler_constant_is_caught() {
 }
 
 #[test]
-fn a_small_pool_sends_the_textures_that_do_not_fit_to_the_cpu() {
+fn a_small_pool_stops_the_device_on_a_texture_that_does_not_fit() {
     let Some(a) = adapter() else { return };
     // 96 pages hold a texture's few levels but not nine tiles of them.
-    let mut gpu = new_gpu(&a, 96);
-    let (mut drawn, mut cpu) = (0, 0);
+    let (mut drawn, mut stopped) = (0, 0);
     for seed in 200..240 {
         let s = texture_scene(seed);
-        let (stats, g) = same_texture_scene(&s, gpu);
-        gpu = g;
-        drawn += stats.textured;
-        cpu += stats.cpu;
+        let (_, stats, g) = run(&s, Some(new_gpu(&a, 96)));
+        assert_eq!(stats.cpu_routed, 0, "{}: {stats:?}", s.meta);
+        match g.expect("the back end comes back").fault() {
+            Some(why) => {
+                assert!(why.contains("does not draw"), "{why}");
+                stopped += 1;
+            }
+            None => {
+                drawn += stats.textured;
+                let (cpu, _, _) = run(&s, None);
+                let (got, _, _) = run(&s, Some(new_gpu(&a, 96)));
+                assert!(compare(&cpu, &got).is_empty(), "{}", s.meta);
+            }
+        }
     }
-    assert!(drawn > 0 && cpu > 0, "drawn {drawn}, on the CPU {cpu}");
+    assert!(drawn > 0 && stopped > 0, "drawn {drawn}, stopped {stopped}");
 }
 
 #[test]
-fn a_triangle_that_samples_the_buffer_it_draws_into_stays_on_the_cpu() {
+fn a_triangle_that_samples_the_buffer_it_draws_into_stops_the_device() {
     let Some(a) = adapter() else { return };
-    let mut gpu = new_gpu(&a, POOL_PAGES);
-    let mut cpu = 0;
+    let mut stopped = 0;
     for seed in 0..12 {
         let mut s = texture_scene(seed);
         // The colour buffer is the texture's own descriptor.
         s.packets[1] = s.packets[1] & !(0x3f << 19) | TEX_ID << 19;
         let bytes: Vec<u8> = s.packets.iter().flat_map(|w| w.to_le_bytes()).collect();
         s.memory.write(POOL + 0x20, &bytes);
-        let (stats, g) = same_texture_scene(&s, gpu);
-        gpu = g;
-        cpu += stats.cpu;
+        let (_, stats, g) = run(&s, Some(new_gpu(&a, POOL_PAGES)));
+        assert_eq!(stats.cpu_routed, 0, "{}: {stats:?}", s.meta);
+        stopped += u64::from(g.expect("the back end comes back").fault().is_some());
     }
-    assert!(cpu > 10, "{cpu} triangles on the CPU");
+    assert!(stopped > 8, "{stopped} scenes stopped the device");
 }

@@ -63,9 +63,10 @@ typedef struct IrisCobaltConfig {
 } IrisCobaltConfig;
 
 /*
- * What the GPU back end has done: triangles drawn by a kernel and by the CPU
- * reference instead, batches run, pool pages uploaded, stale ones found
- * unchanged, and pages written back to guest RAM.
+ * What the GPU back end has done: primitives drawn by a kernel and draws
+ * handed to the CPU reference (cpu, always 0: a draw with no kernel stops the
+ * device), batches run, pool pages uploaded, stale ones found unchanged, and
+ * pages written back to guest RAM.
  */
 typedef struct IrisCobaltGpuStats {
     uint64_t recorded;

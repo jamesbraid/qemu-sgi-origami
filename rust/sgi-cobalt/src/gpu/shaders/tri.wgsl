@@ -389,7 +389,11 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
     }
     // A transfer reads its source before the window clip, as the CPU does.
     if (s.flags & XFER) != 0u {
-        xfer_pixel(r, s, px, py);
+        if r.kind == 2u {
+            rect_pixel(r, s, px, py);
+        } else {
+            xfer_pixel(r, s, px, py);
+        }
         return;
     }
     if clipped(s, px, py) {
@@ -409,10 +413,20 @@ fn arch_prim(p: u32, px: i32, py: i32, lane: u32) {
     }
     let area = I64(r.area_lo, r.area_hi);
     let w = array<I64, 3>(e1, e2, e0);
-    var n = i64_mul(w[0], I64(r.z0, 0u));
-    n = i64_add(n, i64_mul(w[1], I64(r.z1, 0u)));
-    n = i64_add(n, i64_mul(w[2], I64(r.z2, 0u)));
-    let z = u32(clamp(i32(div_bits(n, area, 30u)) + r.zoff, 0, 0x3fffffff));
+    var zq: u32;
+    if r.area_hi < 4u {
+        var n = i64_mul(w[0], I64(r.z0, 0u));
+        n = i64_add(n, i64_mul(w[1], I64(r.z1, 0u)));
+        n = i64_add(n, i64_mul(w[2], I64(r.z2, 0u)));
+        zq = div_bits(n, area, 30u);
+    } else {
+        // From a doubled area of 2^34 the weights times a 30-bit depth pass 64 bits.
+        var n = mul64x64_s(w[0], I64(r.z0, 0u));
+        n = add128(n, mul64x64_s(w[1], I64(r.z1, 0u)));
+        n = add128(n, mul64x64_s(w[2], I64(r.z2, 0u)));
+        zq = floor_div128(n, vec4<u32>(area.lo, area.hi, 0u, 0u)).x;
+    }
+    let z = u32(clamp(i32(zq) + r.zoff, 0, 0x3fffffff));
 
     // A texel no page backs drops the pixel before any test, as the CPU's sample does.
     var texel = 0u;

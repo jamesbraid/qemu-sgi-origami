@@ -609,33 +609,19 @@ fn edges(st: &State, r: &Rect, q: &[Vertex; 4]) -> Option<([f32; 2], [f32; 2])> 
     ))
 }
 
-/// Everything that reads a texture: screen copy and stretch (texel
-/// coordinates), pattern fill (wrapped map coordinates) and glyph blit.
-fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
-    let Some(d) = dest(st, mem) else { return };
-    let f = st.tex_param[0];
-    let kind = texgen_format::tex_type::get(f);
-    let glyph = kind == TYPE_GLYPH;
-    let Some(sdepth) = Depth::from_field(texgen_format::buf_depth::get(f)) else {
-        return;
-    };
-    if (sdepth != d.depth && !glyph) || !matches!(kind, 0 | 2 | 4 | TYPE_GLYPH) {
-        mem.log(
-            LogKind::Unimp,
-            "sgi-cobalt-engine: texture format is not modelled",
-        );
-        return;
-    }
-    let Some(source) = surface(
-        st,
-        texgen_format::desc_id::get(f) as usize,
-        texgen_format::linear::get(f) != 0,
-    ) else {
-        return fault(mem);
-    };
-    let Some((s_edge, t_edge)) = edges(st, r, q) else {
-        return;
-    };
+/// Where each column and row of a textured rectangle reads its texel, and the wrap of a pattern fill.
+pub(crate) struct Axes {
+    pub cols: Vec<i32>,
+    pub rows: Vec<i32>,
+    /// A pattern fill wraps the map: its width, its height and the row its map starts at.
+    #[cfg(feature = "gpu")]
+    pub wrap: Option<[i32; 3]>,
+}
+
+/// The texel column of every column of `r` and the texel row of every row: screen copy and
+/// stretch (texel coordinates), pattern fill (wrapped map coordinates) and glyph blit.
+fn axes(st: &State, r: &Rect, q: &[Vertex; 4]) -> Option<Axes> {
+    let (s_edge, t_edge) = edges(st, r, q)?;
     let (w, h) = (r.x1 - r.x0, r.y1 - r.y0);
     let (fx, fy) = (axis(s_edge[0], s_edge[1], w), axis(t_edge[0], t_edge[1], h));
     let xfer = st.mode & mode::PIXEL_XFER != 0;
@@ -662,6 +648,48 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
             floor_i32(v * mh as f32).rem_euclid(mh) + row0
         }
     };
+    Some(Axes {
+        cols: (r.x0..r.x1).map(|x| col(fx(x - r.x0))).collect(),
+        rows: (r.y0..r.y1).map(|y| line(fy(y - r.y0))).collect(),
+        #[cfg(feature = "gpu")]
+        wrap: (!xfer).then_some([mw, mh, row0]),
+    })
+}
+
+/// The axes of the textured rectangle the quad `q` is, if it is one.
+#[cfg(feature = "gpu")]
+pub(crate) fn rect_axes(st: &State, q: &[Vertex; 4]) -> Option<Axes> {
+    axes(st, &quad_rect(st, q)?, q)
+}
+
+/// Everything that reads a texture: screen copy and stretch (texel
+/// coordinates), pattern fill (wrapped map coordinates) and glyph blit.
+fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
+    let Some(d) = dest(st, mem) else { return };
+    let f = st.tex_param[0];
+    let kind = texgen_format::tex_type::get(f);
+    let glyph = kind == TYPE_GLYPH;
+    let Some(sdepth) = Depth::from_field(texgen_format::buf_depth::get(f)) else {
+        return;
+    };
+    if (sdepth != d.depth && !glyph) || !matches!(kind, 0 | 2 | 4 | TYPE_GLYPH) {
+        mem.log(
+            LogKind::Unimp,
+            "sgi-cobalt-engine: texture format is not modelled",
+        );
+        return;
+    }
+    let Some(source) = surface(
+        st,
+        texgen_format::desc_id::get(f) as usize,
+        texgen_format::linear::get(f) != 0,
+    ) else {
+        return fault(mem);
+    };
+    let Some(axes) = axes(st, r, q) else {
+        return;
+    };
+    let xfer = st.mode & mode::PIXEL_XFER != 0;
     let op = logic_op(st);
     let keyed = st.mode & mode::COLOUR_TEST != 0;
     // A logic operation replaces a blend, as in 3D.
@@ -669,7 +697,7 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
     // Rows read as runs of the source go to the destination as they are, if nothing combines them.
     let mut plain = !keyed && op.is_none() && !blended && !glyph;
     let mut raw: Vec<u8> = Vec::new();
-    let cols: Vec<i32> = (r.x0..r.x1).map(|x| col(fx(x - r.x0))).collect();
+    let (cols, rows) = (axes.cols, axes.rows);
     // An unscaled row is one run of the source.
     let run = cols.windows(2).all(|p| p[1] == p[0] + 1);
     // Read every source texel before any is overwritten: a copy within the
@@ -678,7 +706,7 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
     let mut texels: Vec<Option<u32>> = Vec::with_capacity(r.width() * (r.y1 - r.y0) as usize);
     let mut cell = vec![0u8; r.width() * sb];
     for y in r.y0..r.y1 {
-        let ty = line(fy(y - r.y0));
+        let ty = rows[(y - r.y0) as usize];
         if let (true, Ok(tx0), Ok(ty0)) = (run, u32::try_from(cols[0]), u32::try_from(ty)) {
             if read_span(mem, &source, tx0 * sb as u32, ty0, &mut cell) {
                 if plain {

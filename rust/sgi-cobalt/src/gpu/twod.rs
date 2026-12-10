@@ -3,16 +3,21 @@
 //! in `draw.rs`, then one record each. `Rec.kind` names the operation and each kind says
 //! which words of `Rec` it uses.
 
-use super::raster::{BufCfg, Draw, Prepared, Rec, Slot, EDGE, TWOD};
+use super::raster::{
+    BufCfg, Draw, Prepared, Reads, Rec, Slot, TexV, ALPHA, BLEND, EDGE, LOGIC, TWOD, XFER,
+};
+use super::xfer::XferCfg;
 use super::Why;
 use crate::draw::{
-    corner, dest_quiet, foreground, logic_op, quad_rect_box, surface, xy, SPAN_TEXTURED,
-    SPAN_TWO_ROWS,
+    corner, dest_quiet, foreground, logic_op, quad_rect_box, rect_axes, surface, xy,
+    SPAN_TEXTURED, SPAN_TWO_ROWS,
 };
 use crate::engine::State;
-use crate::pixel::colour_to_pixel;
-use crate::regs::{mode, prim};
-use crate::rendering_engine::{color_format, fb_addr, prim_mode};
+use crate::pixel::{colour_to_pixel, test_mask, Depth};
+use crate::regs::{mode, prim, TYPE_GLYPH};
+use crate::rendering_engine::{
+    color_format, color_test_mode, fb_addr, logic_op as logic_reg, prim_mode, texgen_format,
+};
 
 /// A clear: the pixel is a 4-byte word. `rgba[0]` is the value, `rgba[1]` the byte mask of a
 /// 32-byte column, `xy[0..4]` the first and last word column and row.
@@ -30,8 +35,18 @@ const OP: u32 = 1;
 const STIPPLE: u32 = 2;
 const OPAQUE: u32 = 4;
 const MULTI: u32 = 8;
+/// A fill of the pixels two triangles of the four points in `tex` hold.
+const FAN: u32 = 16;
+
+/// A textured rectangle (`Rec.kind` in the transfer's slots): `xy` are the first and last pixel
+/// drawn and the rectangle's first pixel; `tex[0]` has the first texel column (`s`) and row
+/// (`t`) and the row a pattern's map starts at (`q[0]`); `tex[1]` the steps (`s`, `t`) and the
+/// moduli of a pattern fill (`q`, 0 for none); `z[0]` is 1 for a glyph, whose pixel is `rgba[0]`.
+pub(super) const RECT: u32 = 2;
 
 /// Two pixels of a flat buffer's wide row are one word of a later row: no lane owns it.
+/// The widest or tallest textured rectangle: its texel per column is a table on the host.
+const MAX_RECT: i32 = 1 << 14;
 const WIDE_FLAT: &str = "a 2D draw into a flat buffer past byte 2048 of its row";
 const NO_BUFFER: &str = "sgi-cobalt-engine: draw buffer descriptor is not usable";
 
@@ -70,7 +85,7 @@ fn target(st: &State) -> Result<(BufCfg, bool, crate::pixel::Depth), Prepared> {
 
 /// The record of a rectangle `r` (first pixel, then one past the last) the fill covers, under the
 /// stipple and logic operation of the state; `point` draws one pixel without the stipple.
-fn fill(st: &State, r: [i32; 4], point: bool) -> Prepared {
+fn fill(st: &State, r: [i32; 4], point: bool, fan: Option<[(i32, i32); 4]>) -> Prepared {
     let (cfg, flat, depth) = match target(st) {
         Ok(t) => t,
         Err(p) => return p,
@@ -94,8 +109,10 @@ fn fill(st: &State, r: [i32; 4], point: bool) -> Prepared {
         } else {
             0
         }
-        | if point { 0 } else { MULTI };
+        | if point { 0 } else { MULTI }
+        | if fan.is_some() { FAN } else { 0 };
     let bbox = [x0, y0, x1 - 1, y1 - 1];
+    let p = fan.unwrap_or_default();
     let rec = Rec {
         xy: [bbox[0], bbox[1], bbox[2], bbox[3], 0, 0],
         rgba: [
@@ -105,6 +122,19 @@ fn fill(st: &State, r: [i32; 4], point: bool) -> Prepared {
         ],
         z: [flags, st.poly_stipple[0], st.poly_stipple[1]],
         kind: FILL,
+        tex: [
+            TexV {
+                q: [p[0].0 as u32, p[0].1 as u32],
+                s: p[1].0,
+                t: p[1].1,
+            },
+            TexV {
+                q: [p[2].0 as u32, p[2].1 as u32],
+                s: p[3].0,
+                t: p[3].1,
+            },
+            TexV::default(),
+        ],
         ..Rec::default()
     };
     Prepared::Draw(Box::new(Draw {
@@ -120,7 +150,7 @@ fn fill(st: &State, r: [i32; 4], point: bool) -> Prepared {
 
 pub(super) fn point(st: &State, v: &[u32; 4]) -> Prepared {
     let (x, y) = xy(st, v);
-    fill(st, [x, y, x.saturating_add(1), y.saturating_add(1)], true)
+    fill(st, [x, y, x.saturating_add(1), y.saturating_add(1)], true, None)
 }
 
 /// A span is a one-row fill, or a skipped draw the engine notes once.
@@ -132,23 +162,218 @@ pub(super) fn span(st: &State, a: &[u32; 4], b: &[u32; 4]) -> Prepared {
     if y0 != y1 {
         return skip(SPAN_TWO_ROWS);
     }
-    fill(st, [x0, y0, x1, y0.saturating_add(1)], false)
+    fill(st, [x0, y0, x1, y0.saturating_add(1)], false, None)
 }
 
-/// A quad: a rectangle fill. The fan fill and the textured rectangle are the reference's still.
+/// A quad: a rectangle fill, a textured rectangle, or a fan fill of two triangles.
 pub(super) fn quad(st: &State, q: &[[u32; 4]; 4]) -> Prepared {
+    let textured = st.mode & mode::TEXTURE != 0;
     let Some(r) = quad_rect_box(st, q) else {
-        let fan = prim_mode::prim_type::get(st.prim) == prim::FAN;
-        return Prepared::Cpu(if fan && st.mode & mode::TEXTURE == 0 {
-            Why::TwodFan
-        } else {
-            Why::TwodShape
-        });
+        if textured || prim_mode::prim_type::get(st.prim) != prim::FAN {
+            return Prepared::Refuse(Why::TwodShape);
+        }
+        return fan(st, q);
     };
-    if st.mode & mode::TEXTURE != 0 {
-        return Prepared::Cpu(Why::TwodTextured);
+    if textured {
+        return textured_rect(st, q, r);
     }
-    fill(st, r, false)
+    fill(st, r, false, None)
+}
+
+/// A fan of four vertices that is not a rectangle, as two triangles: the reference's own test of
+/// a pixel's centre, over the vertices' box without its last row and column.
+fn fan(st: &State, q: &[[u32; 4]; 4]) -> Prepared {
+    let p = q.map(|v| xy(st, &v));
+    let flat = |a: (i32, i32), b: (i32, i32), c: (i32, i32)| {
+        let d = |u: (i32, i32), v: (i32, i32)| (i64::from(u.0 - v.0), i64::from(u.1 - v.1));
+        let (u, v) = (d(b, a), d(c, a));
+        u.0 * v.1 == u.1 * v.0
+    };
+    if flat(p[0], p[1], p[2]) && flat(p[0], p[2], p[3]) {
+        return skip((0x7_0002, "sgi-cobalt-engine: a fan with no area is not drawn"));
+    }
+    let min = |f: fn(&(i32, i32)) -> i32| p.iter().map(f).min().unwrap_or(0);
+    let max = |f: fn(&(i32, i32)) -> i32| p.iter().map(f).max().unwrap_or(0);
+    let r = [min(|c| c.0), min(|c| c.1), max(|c| c.0), max(|c| c.1)];
+    fill(st, r, false, Some(p))
+}
+
+/// `v[i] == base + i * step` for the whole axis; for a pattern fill (`wrap` is the modulus and the
+/// first row of the map) `(base + i * step) % modulus + first`. The base and step, or None.
+fn progression(v: &[i32], wrap: Option<(i32, i32)>) -> Option<[i32; 2]> {
+    let first = *v.first()?;
+    let start = wrap.map_or(0, |w| w.1);
+    let base = first - start;
+    let step = match (v.get(1), wrap) {
+        (None, _) => 0,
+        (Some(&x), None) => x - first,
+        (Some(&x), Some((m, _))) => (x - start - base).rem_euclid(m),
+    };
+    let at = |i: usize| {
+        let n = i64::from(base) + i as i64 * i64::from(step);
+        wrap.map_or(n, |(m, o)| n.rem_euclid(i64::from(m)) + i64::from(o))
+    };
+    v.iter()
+        .enumerate()
+        .all(|(i, &x)| i64::from(x) == at(i))
+        .then_some([base, step])
+}
+
+/// A textured rectangle `r` (first pixel, then one past the last): a screen copy, a pattern fill or
+/// a glyph. The CPU's choice of texel for each column and row is checked to be a step along the
+/// axis (or a wrapped one), which the kernel then walks; a stretch that is not is refused.
+fn textured_rect(st: &State, q: &[[u32; 4]; 4], r: [i32; 4]) -> Prepared {
+    let (cfg, flat, depth) = match target(st) {
+        Ok(t) => t,
+        Err(p) => return p,
+    };
+    let f = st.tex_param[0];
+    let kind = texgen_format::tex_type::get(f);
+    let glyph = kind == TYPE_GLYPH;
+    let Some(sdepth) = Depth::from_field(texgen_format::buf_depth::get(f)) else {
+        return Prepared::Nothing;
+    };
+    if (sdepth != depth && !glyph) || !matches!(kind, 0 | 2 | 4 | TYPE_GLYPH) {
+        return skip((0x7_0003, "sgi-cobalt-engine: texture format is not modelled"));
+    }
+    let src_id = texgen_format::desc_id::get(f) as usize;
+    let sflat = texgen_format::linear::get(f) != 0;
+    let src = surface(st, src_id, sflat)
+        .and_then(|_| BufCfg::of_desc(src_id, st.desc[src_id] as u32))
+        .map(|b| BufCfg {
+            flat: u32::from(sflat),
+            ..b
+        });
+    let Some(src) = src else {
+        return Prepared::Log("sgi-cobalt-engine: draw outside the buffer's tiles");
+    };
+    if r[2] - r[0] > MAX_RECT || r[3] - r[1] > MAX_RECT {
+        return Prepared::Unsupported("a textured rectangle over 16384 pixels across");
+    }
+    let Some(ax) = rect_axes(st, q) else {
+        return Prepared::Nothing;
+    };
+    let (mw, mh, row0) = ax.wrap.map_or((0, 0, 0), |w| (w[0], w[1], w[2]));
+    let wrap = |m: i32, o: i32| ax.wrap.map(|_| (m, o));
+    let (Some(c), Some(l)) = (
+        progression(&ax.cols, wrap(mw, 0)),
+        progression(&ax.rows, wrap(mh, row0)),
+    ) else {
+        return Prepared::Refuse(Why::TwodTextured);
+    };
+    let op = logic_op(st);
+    let on = |bit: u32| st.mode & bit != 0;
+    let blended = on(mode::PIXEL_XFER) && !glyph && op.is_none() && on(mode::BLEND);
+    if blended {
+        let (dst, sf, eq) = (st.blend[0] >> 28, st.blend[0] >> 24 & 15, st.blend[0] >> 20 & 15);
+        if dst > 11 || sf > 12 || eq > 4 {
+            return Prepared::Refuse(Why::BlendCode);
+        }
+    }
+    let [x0, y0, x1, y1] = [r[0].max(0), r[1].max(0), r[2], r[3]];
+    if x1 <= x0 || y1 <= y0 {
+        return Prepared::Nothing;
+    }
+    if i64::from(x1) > EDGE + 1 || i64::from(y1) > EDGE + 1 {
+        return Prepared::Unsupported("a textured rectangle reaching past the 4096 by 4096 grid");
+    }
+    if flat && i64::from(x1) * i64::from(cfg.bpp) > 2048 {
+        return Prepared::Unsupported(WIDE_FLAT);
+    }
+    // Where the source is read: the texels left of or above it are skipped.
+    let sbytes = sdepth.bytes() as i64;
+    let span = |v: &[i32]| {
+        let hi = v.iter().copied().max().unwrap_or(-1);
+        let lo = v.iter().copied().filter(|&t| t >= 0).min().unwrap_or(0);
+        (hi >= 0).then_some((lo as u32, hi as u32))
+    };
+    let (Some(cs), Some(rs)) = (span(&ax.cols), span(&ax.rows)) else {
+        return Prepared::Nothing;
+    };
+    if sflat && (i64::from(cs.1) + 1) * sbytes > 2048 {
+        return Prepared::Unsupported("a textured rectangle reading past byte 2048 of a flat source row");
+    }
+    let dbytes = i64::from(cfg.bpp);
+    let mut reads = Reads {
+        pages: Vec::new(),
+        descs: vec![(src_id, src)],
+        apart: super::raster::bytes_apart(
+            &st.tlb,
+            &cfg,
+            [i64::from(x0) * dbytes, i64::from(y0), i64::from(x1) * dbytes - 1, i64::from(y1) - 1],
+            &src,
+            [
+                i64::from(cs.0) * sbytes,
+                i64::from(rs.0),
+                (i64::from(cs.1) + 1) * sbytes - 1,
+                i64::from(rs.1),
+            ],
+        ),
+    };
+    src.pages(
+        &st.tlb,
+        (cs.0 * sbytes as u32, cs.1 * sbytes as u32 + sbytes as u32 - 1),
+        (rs.0, rs.1),
+        |slot, entry, pfn| reads.pages.push((slot, entry, pfn)),
+    );
+    let flags = XFER
+        | if on(mode::COLOUR_TEST) { ALPHA } else { 0 }
+        | if blended { BLEND } else { 0 }
+        | if op.is_some() { LOGIC } else { 0 };
+    let key = st.key[0];
+    let reach = test_mask(color_test_mode::en_comp::get(key));
+    let base = slot(st, flat);
+    let slot = Slot {
+        flags,
+        alpha: if flags & ALPHA != 0 {
+            [color_test_mode::func::get(key), reach, st.key[1] & reach]
+        } else {
+            [0; 3]
+        },
+        blend: if blended { st.blend } else { [0; 2] },
+        logic: if op.is_some() {
+            logic_reg::op::get(st.logic)
+        } else {
+            0
+        },
+        xf: XferCfg {
+            sid: src_id as u32,
+            sflat: src.flat,
+            sbytes: sbytes as u32,
+            ..XferCfg::default()
+        },
+        ..base
+    };
+    let bbox = [x0, y0, x1 - 1, y1 - 1];
+    let rec = Rec {
+        xy: [bbox[0], bbox[1], bbox[2], bbox[3], r[0], r[1]],
+        rgba: [foreground(st, depth), 0, 0],
+        z: [u32::from(glyph), 0, 0],
+        kind: RECT,
+        tex: [
+            TexV {
+                q: [row0 as u32, 0],
+                s: c[0],
+                t: l[0],
+            },
+            TexV {
+                q: [mw as u32, mh as u32],
+                s: c[1],
+                t: l[1],
+            },
+            TexV::default(),
+        ],
+        ..Rec::default()
+    };
+    Prepared::Draw(Box::new(Draw {
+        rec,
+        slot,
+        colour: Some(cfg),
+        depth: None,
+        bbox,
+        tex: None,
+        reads: Some(reads),
+    }))
 }
 
 fn skip(s: (u32, &'static str)) -> Prepared {
