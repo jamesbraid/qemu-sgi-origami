@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """The fixed O2 product carries no Scalable Node wiring."""
 import copy
+import functools
 import json
 import pathlib
 import sys
@@ -15,6 +16,12 @@ DATA = pathlib.Path(__file__).resolve().parents[2] / "tests/data/sgi-o2-presets"
 MODELS = pathlib.Path(__file__).resolve().parents[2] / "hw/mips/sgi/models"
 # Equal banks: 32 MiB banks below one 128 MiB bank, then 128 MiB banks.
 ACCEPTED = [32, 64, 96] + [128 * n for n in range(1, 9)]
+
+
+@functools.cache
+def _catalogue():
+    return json.loads(render_qemu_inputs(MODELS)[
+        "hw/mips/sgi/sgi-machines.json"])
 
 class IP32CatalogueTests(unittest.TestCase):
     def model(self):
@@ -36,8 +43,7 @@ class IP32CatalogueTests(unittest.TestCase):
             self.assertEqual(topology[field], [])
 
     def test_each_product_offers_its_processors(self):
-        catalogue = json.loads(render_qemu_inputs(MODELS)[
-            "hw/mips/sgi/sgi-machines.json"])
+        catalogue = _catalogue()
         r12000 = ["r12000-270mhz-1mb", "r12000-300mhz-1mb",
                   "r12000-400mhz-2mb"]
         for product, processors in (
@@ -56,8 +62,7 @@ class IP32CatalogueTests(unittest.TestCase):
                              processors)
 
     def test_r5000_module_carries_no_strap_settings(self):
-        catalogue = json.loads(render_qemu_inputs(MODELS)[
-            "hw/mips/sgi/sgi-machines.json"])
+        catalogue = _catalogue()
         offering = next(o for o in catalogue["offerings"]
                         if o["processor"]["id"] == "r5000-200mhz-1mb")
         self.assertEqual(offering["id"], "o2.1.r5000-200mhz-1mb")
@@ -82,8 +87,7 @@ class IP32CatalogueTests(unittest.TestCase):
         self.assertEqual(default["machine-options"], "o2")
 
     def test_offering_ids_keep_each_default_bare(self):
-        catalogue = json.loads(render_qemu_inputs(MODELS)[
-            "hw/mips/sgi/sgi-machines.json"])
+        catalogue = _catalogue()
         ids = {o["id"]: o["machine-options"] for o in catalogue["offerings"]
                if o["product"] in ("o2", "o2plus")}
         self.assertEqual(ids, {
@@ -101,8 +105,7 @@ class IP32CatalogueTests(unittest.TestCase):
         })
 
     def test_r12000_offerings_need_no_input(self):
-        catalogue = json.loads(render_qemu_inputs(MODELS)[
-            "hw/mips/sgi/sgi-machines.json"])
+        catalogue = _catalogue()
         for offering in catalogue["offerings"]:
             if (offering["product"] not in ("o2", "o2plus") or
                     offering["processor"]["part"] != "R12000"):
@@ -115,8 +118,7 @@ class IP32CatalogueTests(unittest.TestCase):
                 self.assertEqual(required, set())
 
     def test_v3_fields_of_the_old_offerings_are_unchanged(self):
-        catalogue = json.loads(render_qemu_inputs(MODELS)[
-            "hw/mips/sgi/sgi-machines.json"])
+        catalogue = _catalogue()
         now = {o["id"]: o for o in catalogue["offerings"]}
         baseline = json.loads((DATA / "v3-baseline-offerings.json").read_text())
         self.assertEqual(catalogue["version"], baseline["version"])
@@ -145,8 +147,7 @@ class IP32CatalogueTests(unittest.TestCase):
                         self.assertEqual(now[new_id][field], value)
 
     def test_no_pre_existing_offering_id_vanishes(self):
-        catalogue = json.loads(render_qemu_inputs(MODELS)[
-            "hw/mips/sgi/sgi-machines.json"])
+        catalogue = _catalogue()
         pinned = json.loads((DATA / "v3-offering-ids.json").read_text())
         now = {o["id"] for o in catalogue["offerings"]}
         gone = {i for i in pinned["ids"] if i not in now} - set(
@@ -155,8 +156,7 @@ class IP32CatalogueTests(unittest.TestCase):
         self.assertLessEqual(set(pinned["superseded"].values()), now)
 
     def test_new_fields_are_optional_and_describe_the_presets(self):
-        catalogue = json.loads(render_qemu_inputs(MODELS)[
-            "hw/mips/sgi/sgi-machines.json"])
+        catalogue = _catalogue()
         added = {"product-name", "base-system", "default-parts",
                  "changeable-parts"}
         # Only a preset, an O2 or O2+ default offering, carries them.
@@ -197,8 +197,7 @@ class IP32CatalogueTests(unittest.TestCase):
         self.assertEqual(o2["product-name"], "O2")
 
     def test_every_offering_of_a_preset_is_named_by_one(self):
-        catalogue = json.loads(render_qemu_inputs(MODELS)[
-            "hw/mips/sgi/sgi-machines.json"])
+        catalogue = _catalogue()
         named = {v["offering"] for o in catalogue["offerings"]
                  for p in o.get("changeable-parts", [])
                  if p["slot"] == "cpu" for v in p["values"]
@@ -229,8 +228,7 @@ class IP32CatalogueTests(unittest.TestCase):
         model_emit._link_presets(offerings)
 
     def test_r12000_straps_are_in_the_module_words(self):
-        catalogue = json.loads(render_qemu_inputs(MODELS)[
-            "hw/mips/sgi/sgi-machines.json"])
+        catalogue = _catalogue()
         for offering in catalogue["offerings"]:
             names = [e["name"] for e in offering["settings"]]
             self.assertNotIn("dsd", names)
@@ -246,8 +244,7 @@ class IP32CatalogueTests(unittest.TestCase):
                                  400: 0x011a8e03})
 
     def test_big_endian_setting_targets_the_cpu(self):
-        catalogue = json.loads(render_qemu_inputs(MODELS)[
-            "hw/mips/sgi/sgi-machines.json"])
+        catalogue = _catalogue()
         definition = next(d for d in catalogue["setting-definitions"]
                           if d["name"] == "big-endian")
         self.assertEqual(definition["kind"], "boolean")
@@ -279,7 +276,7 @@ class IP32CatalogueTests(unittest.TestCase):
                 compile_model(model)
 
     def test_offering(self):
-        catalogue = json.loads(render_qemu_inputs(MODELS)["hw/mips/sgi/sgi-machines.json"])
+        catalogue = _catalogue()
         topology = next(t for t in catalogue["topologies"] if t["product"] == "o2")
         self.assertNotIn("module-index", topology["nodes"][0])
         self.assertNotIn("slot", topology["nodes"][0])
@@ -319,8 +316,7 @@ class IP32CatalogueTests(unittest.TestCase):
         self.assertEqual(cpu["mode_bits"], 0x011a8e03)
         # The board fits the module's part; the launcher passes nothing.
         self.assertNotIn("required_properties", cpu)
-        catalogue = json.loads(render_qemu_inputs(MODELS)[
-            "hw/mips/sgi/sgi-machines.json"])
+        catalogue = _catalogue()
         offering = next(o for o in catalogue["offerings"]
                         if o["topology"] == "o2plus")
         self.assertEqual(offering["product"], "o2plus")
