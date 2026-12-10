@@ -1043,15 +1043,15 @@ static void test_password_clear_input(void)
 
 /*
  * The cpu-time clock follows a number the test sets instead of the thread's
- * run time. A host stall is a virtual-clock step with no CPU time, and the
- * guest's delay loops sample the clock about every 15 us, which is how long
- * a pulse stays honest while a stall is compressed.
+ * run time. A host stall is a virtual-clock step with no CPU time. The
+ * helpers sample every 8 us, under the gap cap; the PROM samples about every
+ * 0.6 us, and a slow host stretches a step to 10 to 40 us.
  */
 #define ID_STALL_NS 3000000
 #define ID_CRIME_BASE 0x14000000ULL
 #define ID_CRIME_TIMER (ID_CRIME_BASE + 0x38)
 #define ID_RED_LED (1ULL << 4)
-#define ID_GAP_NS 20000
+#define ID_GAP_NS 10000
 #define ID_HOLD_NS 2000000
 
 static int64_t id_cpu_ns;
@@ -1059,6 +1059,8 @@ static int64_t id_cpu_ns;
 static int64_t cid_one_ns = 13000;
 static int64_t cid_zero_ns = 94000;
 static int64_t cid_read_ns = 13000;
+/* When set, a read slot's low is these CPU-time steps, each a clock sample. */
+static const int64_t *cid_low_steps;
 
 static void cid_set_cpu_ns(QTestState *qts, int64_t ns)
 {
@@ -1080,6 +1082,7 @@ static QTestState *id_start_cpu_time(const char *image, bool cpu_time)
     cid_one_ns = 13000;
     cid_zero_ns = 94000;
     cid_read_ns = 13000;
+    cid_low_steps = NULL;
     qtest_sysbus_mmio_map(qts, "/machine/peripheral/identity", 0,
                           MACE_ID_REG);
     if (cpu_time) {
@@ -1091,7 +1094,7 @@ static QTestState *id_start_cpu_time(const char *image, bool cpu_time)
 static void cid_wait(QTestState *qts, bool cpu_time, int64_t ns)
 {
     while (ns > 0) {
-        int64_t chunk = MIN(ns, 15000);
+        int64_t chunk = MIN(ns, 8000);
 
         if (cpu_time) {
             cid_set_cpu_ns(qts, id_cpu_ns + chunk);
@@ -1118,7 +1121,14 @@ static bool cid_read_slot(QTestState *qts, bool cpu_time, int64_t low_ns,
     bool level;
 
     qtest_writeq(qts, MACE_ID_REG, 0);
-    cid_wait(qts, cpu_time, low_ns);
+    if (cid_low_steps) {
+        for (const int64_t *step = cid_low_steps; *step; step++) {
+            cid_set_cpu_ns(qts, id_cpu_ns + *step);
+            id_level(qts);
+        }
+    } else {
+        cid_wait(qts, cpu_time, low_ns);
+    }
     qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
     cid_wait(qts, cpu_time, sample_ns);
     level = id_level(qts);
@@ -1163,6 +1173,21 @@ static void test_cpu_time_clock_ignores_stalls(void)
     /* The same stalls break the read on the virtual clock. */
     qts = id_start_cpu_time(image, false);
     g_assert_false(cid_read_rom(qts, false));
+    id_stop(qts, image);
+}
+
+/*
+ * A failed boot's read slot: two 14 us runs, then runs of 40 and 45 us.
+ * Caps of 16 us and up count 60 us or more and misread it as a zero.
+ */
+static void test_cpu_time_clock_slow_slot(void)
+{
+    static const int64_t slow_low[] = { 14000, 14000, 40000, 45000, 0 };
+    g_autofree char *image = id_image_file();
+    QTestState *qts = id_start_cpu_time(image, true);
+
+    cid_low_steps = slow_low;
+    g_assert_true(cid_read_rom(qts, true));
     id_stop(qts, image);
 }
 
@@ -1249,21 +1274,32 @@ static uint64_t cid_timer_after(QTestState *qts, int64_t ns)
     return qtest_readq(qts, ID_CRIME_TIMER);
 }
 
+/* Steps CPU time by @ns and checks the timer counted at most the gap. */
+static void cid_gap_step(QTestState *qts, int64_t *total_ns, int64_t ns)
+{
+    *total_ns += MIN(ns, ID_GAP_NS);
+    g_assert_cmpuint(cid_timer_after(qts, ns), ==, id_ticks(*total_ns));
+}
+
 static void test_cpu_time_clock_gap_edges(void)
 {
     g_autofree char *image = id_image_file();
     QTestState *qts = id_start_shared_clock(image);
+    int64_t total_ns = 0;
 
     qtest_writeq(qts, MACE_ID_REG, MACE_ID_RELEASE);
-    /* Inside the hold a run counts up to 20 us and no more. */
-    g_assert_cmpuint(cid_timer_after(qts, ID_GAP_NS - 1000), ==,
-                     id_ticks(ID_GAP_NS - 1000));
-    g_assert_cmpuint(cid_timer_after(qts, ID_GAP_NS), ==,
-                     id_ticks(2 * ID_GAP_NS - 1000));
-    g_assert_cmpuint(cid_timer_after(qts, ID_GAP_NS + 1000), ==,
-                     id_ticks(3 * ID_GAP_NS - 1000));
-    g_assert_cmpuint(cid_timer_after(qts, 50 * ID_GAP_NS), ==,
-                     id_ticks(4 * ID_GAP_NS - 1000));
+    /*
+     * Inside the hold a run counts up to the gap. The 6 and 4 ns steps put
+     * the totals on CRIME tick edges, so a cap off by 1 ns shows.
+     */
+    cid_gap_step(qts, &total_ns, 6);
+    cid_gap_step(qts, &total_ns, ID_GAP_NS);
+    g_assert_cmpuint(id_ticks(total_ns - 1), !=, id_ticks(total_ns));
+    cid_gap_step(qts, &total_ns, 4);
+    cid_gap_step(qts, &total_ns, ID_GAP_NS + 1000);
+    g_assert_cmpuint(id_ticks(total_ns + 1), !=, id_ticks(total_ns));
+    cid_gap_step(qts, &total_ns, ID_GAP_NS - 1000);
+    cid_gap_step(qts, &total_ns, 50 * ID_GAP_NS);
     id_stop(qts, image);
 }
 
@@ -1350,6 +1386,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/mace-id/hex-image", test_hex_image);
     qtest_add_func("/sgi/mace-id/cpu-time-ignores-stalls",
                    test_cpu_time_clock_ignores_stalls);
+    qtest_add_func("/sgi/mace-id/cpu-time-slow-slot",
+                   test_cpu_time_clock_slow_slot);
     qtest_add_func("/sgi/mace-id/cpu-time-slot-tolerance",
                    test_cpu_time_clock_slot_tolerance);
     qtest_add_func("/sgi/mace-id/cpu-time-window-edges",
