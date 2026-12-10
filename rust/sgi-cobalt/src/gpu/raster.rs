@@ -31,15 +31,6 @@ const _: () = assert!(WIN == 11);
 pub(super) const EDGE: i64 = 4095;
 /// A transfer's doubled areas from here up are refused.
 pub(super) const AREA_LIMIT: i64 = 1 << 34;
-/// A 3D triangle's: its depth is interpolated on 128 bits from 2^34, and the 64-bit weights and
-/// the colour's division stop at 2^54 or at a vertex 2^21 pixels out.
-const TRIANGLE_LIMIT: i64 = 1 << 54;
-const REACH_LIMIT: i64 = 1 << 27;
-
-/// State bits a triangle must not have for the kernel to draw it. Polygon
-/// stipple is a no-op in the CPU reference, which only notes it, so the
-/// kernel draws it and the engine adds the note.
-const CPU_ONLY: u32 = mode::PIXEL_XFER;
 
 pub(super) const SMOOTH: u32 = 1;
 pub(super) const TEST: u32 = 2;
@@ -152,9 +143,8 @@ pub(super) struct Reads {
 /// A box of bytes: first and last byte column, first and last row.
 pub(super) type Bytes = [i64; 4];
 
-/// The physical byte runs of a box of bytes (columns `x`, rows `y`) of the buffer `b`, as
-/// (first, one past the last); a part no table entry backs holds none. None for a box too tall to
-/// walk or off the buffer's start.
+/// The physical byte runs (first, one past the last) of a box of bytes of `b`; a part no table
+/// entry backs holds none. None for a box too tall to walk or off the start.
 fn runs(b: &BufCfg, tlb: &[u64; TLB_ENTRIES], bx: Bytes) -> Option<Vec<(u64, u64)>> {
     let [x0, y0, x1, y1] = bx;
     if x0 < 0 || y0 < 0 || y1 - y0 >= 4096 || b.row_bytes == 0 {
@@ -180,7 +170,11 @@ fn runs(b: &BufCfg, tlb: &[u64; TLB_ENTRIES], bx: Bytes) -> Option<Vec<(u64, u64
                 } else {
                     -1
                 };
-                (slot, y % per * row + x % row, (x1 - x + 1).min(row - x % row))
+                (
+                    slot,
+                    y % per * row + x % row,
+                    (x1 - x + 1).min(row - x % row),
+                )
             };
             if let Some(e) = usize::try_from(slot).ok().and_then(|s| tlb.get(s)) {
                 let phys = (e & 0xff_ffff) as i64 * 4096 + at;
@@ -381,14 +375,9 @@ struct Buffers {
     notes: Notes,
 }
 
-/// The buffers the state draws into, as `Target::new` finds them: the notes it makes and draws
-/// on from (a blend code outside the tables, a depth or stencil test it cannot hold), or the
-/// outcome where it draws nothing (a buffer it cannot decode, an 8-bit one) or the kernels do
-/// not reach (a flat buffer).
+/// The buffers the state draws into, as `Target::new` finds them, with the notes it makes and
+/// draws on from; or the outcome where it draws nothing, or the kernels do not reach.
 fn buffers(st: &State) -> Result<Buffers, Prepared> {
-    if st.mode & CPU_ONLY != 0 {
-        return Err(Prepared::Refuse(Why::XferMode));
-    }
     let mut notes = Notes::new();
     if st.mode & mode::BLEND != 0 && st.mode & mode::LOGIC_OP == 0 {
         let w = st.blend[0];
@@ -456,9 +445,8 @@ fn buffers(st: &State) -> Result<Buffers, Prepared> {
     })
 }
 
-/// Replays `draw3d::triangle` up to its raster loop, then reports what the
-/// kernel needs. Every early return there is `Nothing` here, and every
-/// state it would log about is `Refuse`.
+/// Replays `draw3d::triangle` up to its raster loop, then reports what the kernel needs: every
+/// early return there is `Nothing` here.
 pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
     // The CPU notes a texture state it cannot sample and draws untextured.
     let mut tex_note = Notes::new();
@@ -521,9 +509,6 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
         Err(p) => return p.noted(tex_note),
     };
     notes.extend(tex_note);
-    if area >= TRIANGLE_LIMIT || [&a, &b, &c].iter().any(|v| v.x.abs().max(v.y.abs()) >= REACH_LIMIT) {
-        return Prepared::Refuse(Why::AreaLimit);
-    }
     if colour.is_none() && depth.is_none() {
         // The CPU still samples, and logs a texel nothing backs.
         return if textured {

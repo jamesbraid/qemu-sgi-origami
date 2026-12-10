@@ -473,13 +473,8 @@ pub(super) fn triangle(st: &State, t: &[Vertex; 3]) -> Prepared {
     finish(st, su, rec, reach, [(sx.0, sy.0), (sx.1, sy.1)])
 }
 
-/// A copy within one buffer whose texel is `off` from its pixel and whose source overlaps its
-/// destination. The CPU reads each texel just before it stores a pixel, in row order, so a source
-/// below (or, on one row, right of) its pixel is never one already stored: the copy is the same
-/// as one that reads every texel first. Parallel tiles cannot do that in one batch, so it is
-/// drawn in bands as tall (or wide) as the offset, each in a batch of its own after the one
-/// before. A source above or left of its pixel reads what the walk has stored, which the tiles
-/// do not keep: None, and the draw is refused.
+/// A copy onto itself, a constant `off` from pixel to texel, in bands a batch each; None where the
+/// source is above or left of its pixel, which reads what the walk stored.
 fn strips(st: &State, su: &Setup, rec: &Rec, reach: [i64; 4], off: (i64, i64)) -> Option<Prepared> {
     let same = su.src.id == su.dst.id && su.src.flat == 0 && su.dst.flat == 0;
     let [gx0, gy0, gx1, gy1] = grid(su, reach).ok()?.map(i64::from);

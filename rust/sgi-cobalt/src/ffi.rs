@@ -81,9 +81,8 @@ pub struct IrisCobaltConfig {
 /// Words `sgi_cobalt_gpu_phases` fills.
 pub const PHASE_WORDS: usize = 20;
 
-/// What the GPU back end has done: primitives drawn by a kernel and draws handed to the CPU
-/// reference (`cpu`, always 0: a draw with no kernel stops the device), batches run, pool pages
-/// uploaded, stale ones found unchanged, and pages written back.
+/// What the GPU back end has done: primitives recorded, draws routed to the CPU (`cpu`, always 0),
+/// batches and pool pages.
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct IrisCobaltGpuStats {

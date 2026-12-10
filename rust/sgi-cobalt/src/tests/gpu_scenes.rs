@@ -45,6 +45,8 @@ pub struct Scene {
     pub packets: Vec<u32>,
     /// The seed or name, and what the scene sets up.
     pub meta: String,
+    /// Register writes after the standard set-up, before the node starts.
+    pub regs: Vec<(u64, u32)>,
 }
 
 impl Scene {
@@ -60,6 +62,7 @@ impl Scene {
         let data: Vec<u8> = packets.iter().flat_map(|w| w.to_le_bytes()).collect();
         memory.write(POOL + 0x20, &data);
         Scene {
+            regs: Vec::new(),
             memory,
             packets,
             meta,
@@ -101,7 +104,7 @@ pub fn start_write() -> (u64, u32) {
 pub fn run_cpu(scene: &Scene) -> Memory {
     let mut mem = scene.memory.clone();
     let mut e = Engine::new();
-    for (off, v) in setup_writes() {
+    for (off, v) in setup_writes().into_iter().chain(scene.regs.clone()) {
         e.write(&mut mem, off, v);
     }
     let (off, v) = start_write();
@@ -1007,8 +1010,8 @@ fn generate(seed: u64, full: bool) -> Scene {
     let batches = g.int(2, 8);
     let mut words_left = MAX_WORDS - s.p.len() - 200;
     for _ in 0..batches {
-        let ty =
-            [TRIANGLES, STRIP, FAN, LINES, LINE_STRIP, POINT][g.weighted(&[60, 12, 8, 7, 7, 6])];
+        // No 3D points or lines: no kernel draws them, and a scene with one stops the device.
+        let ty = [TRIANGLES, STRIP, FAN, LINES, LINE_STRIP, POINT][g.weighted(&[60, 12, 8, 0, 0, 0])];
         let mut word = ty;
         if ty == TRIANGLES || ty == STRIP || ty == FAN {
             word |= g.pick(&[0, CCW])
@@ -1348,7 +1351,8 @@ fn overlapping_rect_copies() -> Scene {
     s.put(H_BIAS, &[fl(0.5), fl(0.5)]);
     s.put(H_TEX, &[FMT32 | (SCREEN_ID as u32) << 19, 0, 0, 0]);
     let c = |x: f32, y: f32, u: f32, w: f32| V { st: Some([u, w]), ..v(x, y) };
-    for (i, (ox, oy)) in [(3.0, 2.0), (-3.0, -2.0), (3.0, 0.0), (-3.0, 0.0), (0.0, 4.0), (0.0, -4.0), (5.0, -7.0)]
+    let offsets = [(3.0, 2.0), (-3.0, -2.0), (3.0, 0.0), (-3.0, 0.0), (0.0, 4.0), (0.0, -4.0), (5.0, -7.0)];
+    for (i, (ox, oy)) in offsets
         .into_iter()
         .enumerate()
     {
@@ -2734,9 +2738,8 @@ pub fn random_2d_scene(seed: u64) -> Scene {
     scene
 }
 
-/// Textured rectangles (screen copy, pattern fill and glyph) in an 8, 16 or 32-bit screen, from a
-/// tiled or flat source, under a colour key, a blend or logic operation, window clips and origin.
-/// Every texel step is a whole number, which the kernel takes.
+/// Textured rectangles (copy, pattern fill, glyph) in 8, 16 and 32 bits from a tiled or flat source,
+/// under a key, blend or logic operation, window clips and origin, with whole-number texel steps.
 #[cfg(feature = "gpu")]
 pub fn random_rect_scene(seed: u64) -> Scene {
     let mut g = Rng::new(seed ^ 0x2ec7_0b);
@@ -2800,7 +2803,8 @@ pub fn random_rect_scene(seed: u64) -> Scene {
             ((u, u + w / km), (v, v + h / kn))
         } else {
             // Whole-texel steps, from a corner of the source that may be off its left or top.
-            let (cs, rs) = (g.pick(&[1.0f32, 1.0, 1.0, 2.0, 0.0, -1.0]), g.pick(&[1.0f32, 1.0, 2.0, 0.0, -1.0]));
+            let cs = g.pick(&[1.0f32, 1.0, 1.0, 2.0, 0.0, -1.0]);
+            let rs = g.pick(&[1.0f32, 1.0, 2.0, 0.0, -1.0]);
             let sx = g.int(if flat { 0 } else { -3 }, if flat { 120 } else { 60 }) as f32;
             let sy = g.int(if flat { 0 } else { -3 }, if flat { 2 } else { 60 }) as f32;
             ((sx, sx + cs * w), (sy, sy + rs * h))
@@ -2812,6 +2816,205 @@ pub fn random_rect_scene(seed: u64) -> Scene {
     let mut scene = s.finish();
     scene.meta = format!("random textured rectangles, seed {seed}");
     scene
+}
+
+/// A textured rectangle copied onto itself where an axis is one pixel or the offset is none.
+#[cfg(feature = "gpu")]
+pub fn edge_copy_scene(seed: u64) -> Scene {
+    #[rustfmt::skip]
+    let cases: [(f32, f32, f32, f32, &str); 8] = [
+        (0.0, 0.0, 20.0, 10.0, "zero offset"),
+        (4.0, 0.0, 20.0, 1.0, "one row, source right"),
+        (0.0, 3.0, 1.0, 20.0, "one column, source below"),
+        (-4.0, 0.0, 20.0, 1.0, "one row, source left"),
+        (3.0, 2.0, 1.0, 1.0, "one pixel"),
+        (0.0, 0.0, 1.0, 1.0, "one pixel, zero offset"),
+        (2.0, 3.0, 20.0, 10.0, "down and right"),
+        (-2.0, -3.0, 20.0, 10.0, "up and left"),
+    ];
+    let (ox, oy, w, h, what) = cases[seed as usize % cases.len()];
+    let mut g = Rng::new(seed);
+    let mut s = S::new("");
+    s.colour_format(FMT32);
+    fill_tile(&mut s, &mut g, SCREEN, Fill::Noise);
+    s.mode(mode::TEXTURE | mode::PIXEL_XFER);
+    s.put(H_BIAS, &[fl(0.5), fl(0.5)]);
+    s.put(H_TEX, &[FMT32 | (SCREEN_ID as u32) << 19, 0, 0, 0]);
+    let c = |x: f32, y: f32| V { st: Some([x + ox, y + oy]), ..v(x, y) };
+    s.prim(STRIP);
+    s.vertices(&[c(20.0, 20.0), c(20.0 + w, 20.0), c(20.0, 20.0 + h), c(20.0 + w, 20.0 + h)]);
+    let mut scene = s.finish();
+    scene.meta = format!("copy onto itself: {what}");
+    scene
+}
+
+/// Quads of no width or no height, filled and textured: the reference notes one and draws nothing.
+#[cfg(feature = "gpu")]
+pub fn degenerate_quad_scene(seed: u64) -> Scene {
+    let mut g = Rng::new(seed);
+    let mut s = S::new("");
+    s.colour_format(FMT32);
+    fill_tile(&mut s, &mut g, SCREEN, Fill::Noise);
+    s.colour(0x1234_5678);
+    let (what, textured) = [
+        ("zero-width fill", false),
+        ("zero-height fill", false),
+        ("zero-size fill", false),
+        ("zero-width textured", true),
+    ][seed as usize % 4];
+    if textured {
+        s.mode(mode::TEXTURE | mode::PIXEL_XFER);
+        s.put(H_BIAS, &[fl(0.5), fl(0.5)]);
+        s.put(H_TEX, &[FMT32 | (SCREEN_ID as u32) << 19, 0, 0, 0]);
+    } else {
+        s.mode(0);
+    }
+    let (w, h) = match seed % 4 {
+        0 | 3 => (0.0, 10.0),
+        1 => (10.0, 0.0),
+        _ => (0.0, 0.0),
+    };
+    let c = |x: f32, y: f32| V { st: Some([x + 50.0, y]), ..v(x, y) };
+    s.prim(STRIP);
+    s.vertices(&[c(20.0, 20.0), c(20.0 + w, 20.0), c(20.0, 20.0 + h), c(20.0 + w, 20.0 + h)]);
+    let mut scene = s.finish();
+    scene.meta = format!("degenerate quad: {what}");
+    scene
+}
+
+/// A textured rectangle whose left edge saturates to the smallest pixel coordinate (`seed` 0), or
+/// is 2e9 out (`seed` 1): a width the guard sees in 64 bits.
+#[cfg(feature = "gpu")]
+pub fn huge_rect_scene(seed: u64) -> Scene {
+    let mut g = Rng::new(seed);
+    let mut s = S::new("");
+    s.colour_format(FMT32);
+    fill_tile(&mut s, &mut g, SCREEN, Fill::Noise);
+    s.mode(mode::TEXTURE | mode::PIXEL_XFER);
+    s.put(H_BIAS, &[fl(0.5), fl(0.5)]);
+    s.put(H_TEX, &[FMT32 | (WSCREEN_ID as u32) << 19, 0, 0, 0]);
+    let x0 = if seed == 0 { -3.0e9f32 } else { -2.0e9f32 };
+    let c = |x: f32, y: f32| V { st: Some([x.max(0.0), y]), ..v(x, y) };
+    s.prim(STRIP);
+    s.vertices(&[c(x0, 5.0), c(100.0, 5.0), c(x0, 15.0), c(100.0, 15.0)]);
+    let mut scene = s.finish();
+    scene.meta = format!("textured rectangle {x0} pixels out");
+    scene
+}
+
+/// A fill and a line reaching past the last tile column (384 pixels): the batch stores the backed pixels.
+#[cfg(feature = "gpu")]
+pub fn two_d_past_the_tiles() -> Scene {
+    let mut s = pin("2D fill and line past the last tile column", FMT32, 0);
+    s.colour(0xaabb_ccdd);
+    s.prim(STRIP);
+    s.vertices(&[v(380.0, 0.0), v(390.0, 0.0), v(380.0, 4.0), v(390.0, 4.0)]);
+    s.prim(LINES);
+    s.vertices(&[v(380.0, 10.0), v(390.0, 10.0)]);
+    s.finish()
+}
+
+/// Random triangles under a depth test into a depth buffer whose descriptor has the flat page type.
+#[cfg(feature = "gpu")]
+pub fn flat_depth_scene(seed: u64) -> Scene {
+    let mut g = Rng::new(seed ^ 0xf1a7);
+    let mut s = S::new("");
+    s.colour_format(g.pick(&[FMT16, FMT32]));
+    fill_tile(&mut s, &mut g, SCREEN, Fill::Noise);
+    fill_tile(&mut s, &mut g, DEPTH, Fill::Noise);
+    let mut m = mode::DEPTH_TEST | mode::SMOOTH;
+    if g.chance(80) {
+        m |= mode::DEPTH_WRITE;
+    }
+    s.mode(m);
+    s.depth(g.pick(&[FMT_DEPTH16, FMT_DEPTH24]), g.below(8));
+    for _ in 0..g.int(1, 4) {
+        let mut vert = || {
+            let c = [g.float(0.0, 1.0), g.float(0.0, 1.0), g.float(0.0, 1.0), 1.0];
+            let (x, y) = (g.float(0.0, 200.0).round(), g.float(0.0, 3.0).round());
+            V { z: Some(g.float(0.0, 1.0)), ..vc(x, y, c) }
+        };
+        let t = [vert(), vert(), vert()];
+        s.triangle(0, t);
+    }
+    let mut scene = s.finish();
+    // The depth descriptor's page type (bit 9) says flat: rows of 2048 bytes, not tiles.
+    let flat = 80 << 21 | 3 << 14 | 1 << 13 | 2 << 10 | 1 << 9;
+    scene.regs = vec![(DESC_BASE + DEPTH_ID * 8, flat)];
+    scene.meta = format!("flat depth buffer {seed}");
+    scene
+}
+
+/// Draws no kernel takes, each with the reason it is refused for and the pool it runs on.
+#[cfg(feature = "gpu")]
+pub fn refusal_scenes() -> Vec<(crate::gpu::Why, Scene, usize)> {
+    use crate::gpu::Why;
+    let red = [1.0, 0.0, 0.0, 1.0];
+    let pool = crate::gpu::POOL_PAGES;
+    let mut out = Vec::new();
+    let mut p3 = |ty: u32, why: Why, n: usize| {
+        let mut s = pin("3D point or line", FMT32, mode::SMOOTH);
+        s.prim(ty);
+        s.vertices(&vec![V { z: Some(0.5), ..vc(10.0, 10.0, red) }; n]);
+        out.push((why, s.finish(), pool));
+    };
+    p3(POINT, Why::Point3d, 1);
+    p3(LINES, Why::Line3d, 2);
+    let tri = |s: &mut S| s.triangle(0, corner(10.0, 10.0, 40.0, 0.5, red));
+    let mut s = pin("3D triangle into a flat colour buffer", FMT32, mode::SMOOTH);
+    s.put(H_FORMAT, &[FMT32 | 1 << 31 | (HOST_ID as u32) << 19]);
+    tri(&mut s);
+    out.push((Why::ColourFlat, s.finish(), pool));
+    out.push((Why::DepthFlat, flat_depth_scene(0), pool));
+    let mut s = pin("3D triangle over 64 pages", FMT32, mode::SMOOTH);
+    s.triangle(0, corner(0.0, 0.0, 300.0, 0.5, red));
+    out.push((Why::PoolCapacity, s.finish(), 64));
+    // Rectangles and transfers over noise from the second screen.
+    let rect = |m: u32, extra: &[(u32, [u32; 2])], steps: (f32, f32), meta: &str| {
+        let mut s = pin(meta, FMT32, m);
+        let mut g = Rng::new(7);
+        fill_tile(&mut s, &mut g, WSCREEN, Fill::Noise);
+        fill_tile(&mut s, &mut g, SCREEN, Fill::Noise);
+        s.put(H_BIAS, &[fl(0.5), fl(0.5)]);
+        for (h, w) in extra {
+            s.put(*h, w);
+        }
+        s.put(H_TEX, &[FMT32 | (WSCREEN_ID as u32) << 19, 0, 0, 0]);
+        let c = |x: f32, y: f32| V {
+            st: Some([(x - 20.0) * steps.0, (y - 20.0) * steps.1]),
+            ..v(x, y)
+        };
+        s.prim(STRIP);
+        s.vertices(&[c(20.0, 20.0), c(60.0, 20.0), c(20.0, 40.0), c(60.0, 40.0)]);
+        s
+    };
+    let xfer = mode::TEXTURE | mode::PIXEL_XFER;
+    let stretch = rect(xfer, &[], (2.5, 1.0), "stretched rectangle");
+    out.push((Why::TwodTextured, stretch.finish(), pool));
+    let beyond = [(H_BLEND, [15 << 28 | 15 << 24 | 7 << 20, 0])];
+    let blend = rect(xfer | mode::BLEND, &beyond, (1.0, 1.0), "blend code beyond the tables");
+    out.push((Why::BlendCode, blend.finish(), pool));
+    let mut s = pin("transfer triangle of doubled area over 2^34", FMT32, xfer);
+    s.put(H_BIAS, &[fl(0.5), fl(0.5)]);
+    s.put(H_TEX, &[FMT32 | (WSCREEN_ID as u32) << 19, 0, 0, 0]);
+    let c = |x: f32, y: f32| V { st: Some([x, y]), ..v(x, y) };
+    s.prim(TRIANGLES);
+    s.vertices(&[c(0.0, 0.0), c(3000.0, 0.0), c(0.0, 3000.0)]);
+    out.push((Why::XferSize, s.finish(), pool));
+    // A copy onto itself with a step of two: its source overlaps its pixels and is no whole copy.
+    let mut s = pin("stretched copy onto itself", FMT32, xfer);
+    let mut g = Rng::new(9);
+    fill_tile(&mut s, &mut g, SCREEN, Fill::Noise);
+    s.put(H_BIAS, &[fl(0.5), fl(0.5)]);
+    s.put(H_TEX, &[FMT32 | (SCREEN_ID as u32) << 19, 0, 0, 0]);
+    let c = |x: f32, y: f32| V {
+        st: Some([23.0 + (x - 20.0) * 2.0, 22.0 + (y - 20.0)]),
+        ..v(x, y)
+    };
+    s.prim(STRIP);
+    s.vertices(&[c(20.0, 20.0), c(40.0, 20.0), c(20.0, 30.0), c(40.0, 30.0)]);
+    out.push((Why::ReadsWrites, s.finish(), pool));
+    out
 }
 
 /// Clears of the three tiled buffers at random, over noise, with a triangle now and then.
@@ -2908,6 +3111,7 @@ mod tests {
     fn run_timed(scene: &Scene) -> Memory {
         let (tx, rx) = mpsc::channel();
         let copy = Scene {
+            regs: scene.regs.clone(),
             memory: scene.memory.clone(),
             packets: scene.packets.clone(),
             meta: scene.meta.clone(),

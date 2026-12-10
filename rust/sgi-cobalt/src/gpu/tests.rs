@@ -738,29 +738,24 @@ fn depth_without_colour_and_colour_without_depth() {
 }
 
 #[test]
-fn what_the_kernel_lacks_stops_the_device_naming_it() {
+fn a_texture_state_the_sampler_cannot_use_draws_untextured_as_the_cpu_does() {
     let Some(a) = adapter() else { return };
     let va = [
         Vtx(10.0, 10.0, 0.5, RED),
         Vtx(110.0, 10.0, 0.5, RED),
         Vtx(10.0, 110.0, 0.5, RED),
     ];
-    // A triangle with a texture none is bound to, after one the kernel draws.
+    // A texture none is bound to, between two triangles the kernel draws: the CPU notes it and
+    // draws the triangle untextured, so the kernels do too.
     let tris = [
         tri(TEST | WRITE | mode::SMOOTH, 1, va),
         tri(TEST | WRITE | mode::TEXTURE, 1, va),
         tri(TEST | WRITE | mode::SMOOTH, 1, va),
     ];
     let nodes = packets(&Setup::default(), &tris);
-    let (_, s, g) = run_keep(noisy(5), &nodes, Some(new_gpu(&a, POOL_PAGES)), false);
-    let mut g = g.expect("the back end comes back");
-    assert_eq!((s.recorded, s.cpu_routed), (1, 0), "{s:?}");
-    assert_eq!(s.why[Why::TexState as usize], 1, "{s:?}");
-    let why = g.fault().expect("the refused draw stops the device");
-    assert!(
-        why.contains(WHY[Why::TexState as usize]) && why.contains("x-gpu=off"),
-        "{why}"
-    );
+    let (s, mut g) = same_keep("untextured", noisy(5), &nodes, new_gpu(&a, POOL_PAGES), 3);
+    assert_eq!((s.recorded, s.cpu_routed), (3, 0), "{s:?}");
+    assert_eq!(g.fault(), None);
 }
 
 #[test]
@@ -822,11 +817,7 @@ fn a_changed_kernel_is_caught() {
     let streams: Vec<_> = setups.iter().map(|s| packets(s, &tris)).collect();
     let cpu: Vec<_> = streams.iter().map(|n| run(noisy(2), n, None).0).collect();
     for (n, c) in streams.iter().zip(&cpu) {
-        let (ok, _) = run(
-            noisy(2),
-            n,
-            Some(Gpu3d::new(&gpu, POOL_PAGES).unwrap()),
-        );
+        let (ok, _) = run(noisy(2), n, Some(Gpu3d::new(&gpu, POOL_PAGES).unwrap()));
         diff("unpatched", c, &ok);
     }
     // One change each to the top-left rule, the 16-bit depth table, the 24-bit
@@ -1116,6 +1107,24 @@ fn a_small_pool_evicts_and_a_full_batch_closes() {
         .collect();
     let s = same(&a, "many", noisy(5), &Setup::default(), &tris, 4000);
     assert!(s.batches >= 3, "{s:?}");
+    // A pool of 64 pages: a scene that fits closes full batches and evicts; a triangle that
+    // alone needs more pages stops the device, by that name.
+    let (mut drawn, mut stopped) = (0, 0);
+    for seed in 0..12 {
+        let (setup, tris) = random_tris(seed);
+        let nodes = packets(&setup, &tris);
+        let (cpu, _) = run(noisy(seed), &nodes, None);
+        let (got, s, g) = run_keep(noisy(seed), &nodes, Some(Gpu3d::new(&a, 64).unwrap()), false);
+        if s.refusals > 0 {
+            assert_eq!(s.why[Why::PoolCapacity as usize], 1, "seed {seed}: {s:?}");
+            assert!(g.expect("the back end comes back").fault().is_some());
+            stopped += 1;
+        } else {
+            diff(&format!("pool of 64, seed {seed}"), &cpu, &got);
+            drawn += 1;
+        }
+    }
+    assert!(drawn >= 1 && stopped >= 1, "{drawn} drawn, {stopped} stopped");
 }
 
 #[test]
@@ -1189,7 +1198,11 @@ fn the_processor_times_its_steps_where_there_is_a_gpu_back_end() {
     }));
     let mut e = Engine::new();
     e.install_gpu(new_gpu(&a, POOL_PAGES));
-    place(&mut ram.lock().unwrap().bytes, &packets(&Setup::default(), &[tri]), false);
+    place(
+        &mut ram.lock().unwrap().bytes,
+        &packets(&Setup::default(), &[tri]),
+        false,
+    );
     let outbox = Arc::new(sgi_engine::Outbox::new(None));
     let p = crate::pipeline::Pipeline::new(e, RamHost(ram), outbox, None);
     let f = &p.front;
@@ -1245,10 +1258,17 @@ fn a_finish_node_through_the_processor_raises_its_stop_after_the_pixels_land() {
     let got = ram.lock().unwrap();
     for base in [SCREEN, DEPTH] {
         let (from, to) = (base as usize, (base + 24 * 0x10000) as usize);
-        assert!(got.bytes[from..to] == cpu.bytes[from..to], "pixels at {base:#x}");
+        assert!(
+            got.bytes[from..to] == cpu.bytes[from..to],
+            "pixels at {base:#x}"
+        );
     }
     for i in 0..nodes.len() {
-        assert_eq!(got.bytes[POOL as usize + i * 128 * 32] & 1, 0, "node {i} still owned");
+        assert_eq!(
+            got.bytes[POOL as usize + i * 128 * 32] & 1,
+            0,
+            "node {i} still owned"
+        );
     }
 }
 
@@ -1287,7 +1307,10 @@ fn settling_the_processor_lands_the_pixels_of_plain_nodes() {
     let got = ram.lock().unwrap();
     for base in [SCREEN, DEPTH] {
         let (from, to) = (base as usize, (base + 24 * 0x10000) as usize);
-        assert!(got.bytes[from..to] == cpu.bytes[from..to], "pixels at {base:#x}");
+        assert!(
+            got.bytes[from..to] == cpu.bytes[from..to],
+            "pixels at {base:#x}"
+        );
     }
 }
 
@@ -1788,7 +1811,9 @@ fn a_page_above_4_gb_stops_the_device_naming_it() {
     let g = e.gpu.as_mut().unwrap();
     assert_eq!((g.stats.recorded, g.stats.cpu_routed), (0, 0));
     assert_eq!(g.stats.why[Why::PfnLimit as usize], 1);
-    let why = g.fault().expect("the draw the pool cannot hold stops the device");
+    let why = g
+        .fault()
+        .expect("the draw the pool cannot hold stops the device");
     assert!(why.contains(WHY[Why::PfnLimit as usize]), "{why}");
 }
 
@@ -1913,7 +1938,11 @@ fn a_recorded_trace_on_the_gpu_back_end() {
     );
     println!("{s:?}");
     println!("cpu_routed: {}", s.cpu_routed);
-    println!("fault: {:?}", e.with_gpu(|g| g.fault().map(str::to_string)).flatten());
+    let fault = e.with_gpu(|g| g.fault().map(str::to_string)).flatten();
+    println!("fault: {fault:?}");
+    // GPU mode draws nothing on the CPU: no draw routed there, none refused.
+    assert_eq!((s.cpu_routed, &fault), (0, &None), "{s:?}");
+    assert!(report.mismatches.is_empty());
     for (n, name) in s.why.iter().zip(WHY) {
         println!("why {name}: {n}");
     }
@@ -1923,7 +1952,7 @@ fn a_recorded_trace_on_the_gpu_back_end() {
 }
 
 #[test]
-fn what_the_kernels_refuse_is_counted_by_reason_and_named() {
+fn a_draw_with_no_kernel_stops_the_device_naming_it() {
     let Some(a) = adapter() else { return };
     let scenes = crate::tests::gpu_scenes::pinning_scenes();
     let run = |key: &str| {
@@ -1931,10 +1960,7 @@ fn what_the_kernels_refuse_is_counted_by_reason_and_named() {
         let (_, stats, mut gpu) = frag_tests::run_gpu(s.expect(key), new_gpu(&a, POOL_PAGES));
         (stats, gpu.fault().map(str::to_string))
     };
-    let (s, fault) = run("pin pixel copy: overlapping");
-    assert_eq!((s.cpu_routed, s.why[Why::ReadsWrites as usize]), (0, 1));
-    assert!(fault.is_some_and(|f| f.contains(WHY[Why::ReadsWrites as usize])));
     let (s, fault) = run("points and one-pixel lines");
-    assert_eq!(s.cpu_routed, 1);
-    assert!(fault.is_some_and(|f| f.contains("3D point")));
+    assert_eq!((s.cpu_routed, s.why[Why::Point3d as usize]), (0, 1));
+    assert!(fault.is_some_and(|f| f.contains("does not draw 3D point")));
 }

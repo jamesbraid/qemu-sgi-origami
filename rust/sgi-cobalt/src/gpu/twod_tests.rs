@@ -8,7 +8,8 @@ use super::tests::{adapter, new_gpu};
 use super::*;
 use crate::tests::gpu_scenes::{
     clear_past_the_grid, clear_past_the_tiles, compare, pinning_scenes, random_2d_scene,
-    random_clear_scene, random_rect_scene, run_cpu, skipped_spans, Scene, SCREEN,
+    degenerate_quad_scene, edge_copy_scene, flat_depth_scene, huge_rect_scene, random_clear_scene,
+    random_rect_scene, run_cpu, skipped_spans, two_d_past_the_tiles, Scene, SCREEN,
 };
 
 #[test]
@@ -86,6 +87,73 @@ fn a_clear_past_the_tiles_stores_what_is_backed() {
 }
 
 #[test]
+fn a_flat_depth_buffer_is_a_named_fault_for_every_random_scene() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = new_gpu(&a, POOL_PAGES);
+    for seed in 0..40 {
+        let s = flat_depth_scene(seed);
+        let (_, stats, mut g) = run_gpu(&s, gpu);
+        let why = g.fault().unwrap_or_default().to_string();
+        assert!(why.contains("does not draw flat depth buffer"), "{}: {why}", s.meta);
+        assert_eq!(stats.why[Why::DepthFlat as usize], 1, "{}: {stats:?}", s.meta);
+        g.take_refusal(&mut crate::tests::gpu_scenes::Memory::default());
+        gpu = g;
+    }
+}
+
+#[test]
+fn a_fill_and_a_line_past_the_tiles_store_what_is_backed() {
+    let Some(a) = adapter() else { return };
+    let scene = two_d_past_the_tiles();
+    let (got, stats, _) = run_gpu(&scene, new_gpu(&a, POOL_PAGES));
+    // Pixels 380 to 383 are backed: four rows of the fill and the line's four.
+    let drawn = crate::tests::gpu_scenes::drawn_words(&scene.memory, &got);
+    assert_eq!((drawn, stats.recorded), (4 * 4 + 4, 2), "{stats:?}");
+    let tiles = |m: &crate::tests::gpu_scenes::Memory| {
+        m.log.iter().filter(|l| l.1.contains("outside the buffer's tiles")).count()
+    };
+    // One log for the batch; the reference stops at the first row it cannot reach whole.
+    assert_eq!(tiles(&got), 1);
+    assert!(!compare(&run_cpu(&scene), &got).is_empty());
+}
+
+#[test]
+fn a_copy_onto_itself_of_one_row_one_column_or_no_offset_is_drawn() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = new_gpu(&a, POOL_PAGES);
+    for seed in 0..8 {
+        let s = edge_copy_scene(seed);
+        let (stats, g) = same_scene(&s, gpu);
+        gpu = g;
+        assert_eq!((stats.refusals, stats.recorded > 0), (0, true), "{}: {stats:?}", s.meta);
+    }
+}
+
+#[test]
+fn a_quad_that_is_not_a_rectangle_is_noted_and_draws_nothing() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = new_gpu(&a, POOL_PAGES);
+    for seed in 0..4 {
+        let s = degenerate_quad_scene(seed);
+        let (stats, g) = same_scene(&s, gpu);
+        gpu = g;
+        assert_eq!((stats.refusals, stats.recorded), (0, 0), "{}: {stats:?}", s.meta);
+    }
+}
+
+#[test]
+fn a_rectangle_wider_than_the_guard_sees_in_64_bits_is_a_named_fault() {
+    let Some(a) = adapter() else { return };
+    for seed in 0..2 {
+        let s = huge_rect_scene(seed);
+        let (_, stats, mut g) = run_gpu(&s, new_gpu(&a, POOL_PAGES));
+        let why = g.fault().unwrap_or_default().to_string();
+        assert!(why.contains("a textured rectangle over 16384 pixels across"), "{}: {why}", s.meta);
+        assert_eq!(stats.refusals, 1);
+    }
+}
+
+#[test]
 fn the_point_line_and_span_kernels_match_the_cpu() {
     let Some(a) = adapter() else { return };
     let mut gpu = new_gpu(&a, POOL_PAGES);
@@ -110,7 +178,11 @@ fn the_textured_rectangle_kernel_matches_the_cpu() {
         let (stats, g) = same_scene(&s, gpu);
         gpu = g;
         assert_eq!(stats.cpu_routed, 0, "{}: {stats:?}", s.meta);
-        assert!(!super::frag_tests::refused(&stats), "{}: refused {stats:?}", s.meta);
+        assert!(
+            !super::frag_tests::refused(&stats),
+            "{}: refused {stats:?}",
+            s.meta
+        );
         drawn += stats.recorded;
     }
     assert!(drawn > 300, "only {drawn} rectangles reached a kernel");
