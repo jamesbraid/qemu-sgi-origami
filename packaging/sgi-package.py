@@ -27,9 +27,9 @@ vcpkg-commit. Each platform builds natively:
 
     linux    inside the image built from debian-bookworm.docker, which
              has rustc, cargo and bindgen for QEMU's Rust devices
-    macos    on an Arm or Intel Mac with Xcode's tools, Homebrew's ninja,
-             pkgconf and python, and rustc, cargo and bindgen for QEMU's
-             Rust devices
+    macos    on an Arm or Intel Mac with Xcode's tools, a Python 3,
+             Homebrew's ninja and pkgconf, and rustc, cargo and bindgen
+             for QEMU's Rust devices
     windows  in an MSYS2 MINGW64 shell with the mingw-w64-x86_64 toolchain,
              pkgconf, ninja, python, git, rust, rust-bindgen and clang
              installed; the GPU back end needs rustc 1.94 or newer. QEMU cannot

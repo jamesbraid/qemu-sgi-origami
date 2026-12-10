@@ -108,8 +108,8 @@ docker run --rm -v "$PWD":/src -w /src sgi-package \
 ```
 
 macOS, on an Arm or Intel Mac (the archive matches the host) with the Xcode
-command line tools, a Rust toolchain from rustup and
-`brew install ninja pkgconf python autoconf autoconf-archive automake libtool`.
+command line tools, a Python 3, a Rust toolchain from rustup and
+`brew install ninja pkgconf autoconf autoconf-archive automake libtool`.
 The build enables QEMU's Rust devices and the GPU back end (rustc 1.94 or
 newer), which need `bindgen` on `PATH`; the build stops if the GPU back end
 was not built:
