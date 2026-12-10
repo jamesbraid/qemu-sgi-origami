@@ -2237,9 +2237,14 @@ BAR size and that dword ``0x14`` is not a BAR, the window storage and the
 special words (the identification word, bit 6 of the control word, the
 status register), the interrupt with write-1-to-clear, the mailbox with the
 consumer index in the status block, the flash command sequences, the
-stand-in's replies and completions into the ring, and the video-out stream:
+stand-in's replies and completions into the ring (each read width with its
+alignment code, and the two strap bytes on each pipe), the capture type a
+pipe resets to, and the video-out stream:
 a frame in the sink byte for byte (even pages by a 64-bit address, odd ones
 by a 32-bit one), the completions a frame time apart in order with the clock
-and frame counter, the 625-line rate, a buffer that is not a frame, the
-abort and the stop. The board test also checks that each output's sink
-reaches its LINC.
+and frame counter with its step for a frame and for a field, the 625-line
+rate, a buffer that is not a frame, the
+abort and the stop. The input pipe's tests run the same device with
+``pipe=0``, the others with ``pipe=1``. The board test also checks that each
+output's sink reaches its LINC, the pipe number each LINC gets and that a
+pipe other than 0 or 1 is refused.
