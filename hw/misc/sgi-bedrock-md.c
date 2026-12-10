@@ -471,18 +471,17 @@ static void md_update_memory_aliases(SGIBedrockMDState *s)
         uint64_t bank_base;
         uint64_t bank_size;
 
-        memory_region_set_enabled(&s->memory_alias[software_bank], false);
-        memory_region_set_enabled(&s->router_alias[software_bank], false);
-        s->bank_alias_size[software_bank] = 0;
+        /* Disable only a bank that goes: a rewrite must not render the map. */
         if (!md_memory_bank_enabled(s, locational_bank) ||
             size_code == 0 || size_code > 5 ||
-            !md_installed_bank(s, locational_bank, &bank_base, &bank_size)) {
+            !md_installed_bank(s, locational_bank, &bank_base, &bank_size) ||
+            bank_base >= raw_size) {
+            memory_region_set_enabled(&s->memory_alias[software_bank], false);
+            memory_region_set_enabled(&s->router_alias[software_bank], false);
+            s->bank_alias_size[software_bank] = 0;
             continue;
         }
         bank_size = MIN(bank_size, md_memory_bank_size(size_code));
-        if (bank_base >= raw_size) {
-            continue;
-        }
         bank_size = MIN(bank_size, raw_size - bank_base);
         memory_region_set_alias_offset(&s->memory_alias[software_bank],
                                        bank_base);
