@@ -1587,8 +1587,8 @@ static void gpu_fault_stops_the_machine(void)
     }
 }
 
-/* A primitive the GPU declines goes to the CPU: routing is not a failure. */
-static void gpu_declined_is_not_a_fault(void)
+/* A primitive the GPU has no kernel for stops the machine, naming it. */
+static void gpu_declined_stops_the_machine(void)
 {
     g_autofree char *errs = g_strdup_printf("%s/stderr-%u", tmp_dir, serial++);
     g_autofree char *redirect = g_strdup_printf("2>%s", errs);
@@ -1600,20 +1600,24 @@ static void gpu_declined_is_not_a_fault(void)
     if (!need_gpu()) {
         return;
     }
-    n = shaded_triangle(p, 4, 4);
-    /* Texturing on, no texture bound: the CPU draws it untextured. */
-    p[12] |= 1 << 18;
+    /* The occlusion count on: a batch has no verdict, so no kernel takes it. */
+    p[0] = 0x936ae020;
+    p[1] = 1 << 27;
+    n = 2 + shaded_triangle(p + 2, 4, 4);
     qts = start_mode("gpu", redirect);
     buffers(qts);
     node(qts, 0, p, n, 0);
     go(qts, 0);
+    wait_status(qts, "internal-error");
     st = gpu_stats(qts);
-    g_assert_cmpuint(st.cpu, ==, 1);
+    g_assert_cmpuint(st.cpu, ==, 0);
     g_assert_cmpuint(st.recorded, ==, 0);
-    g_assert_cmphex(pixel32(qts, 4, 4), !=, 0);
-    g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, ==, 0);
-    wait_status(qts, "running");
-    g_assert_cmpuint(count_of(errs, "stopping the machine"), ==, 0);
+    g_assert_cmphex(pixel32(qts, 4, 4), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, POOL) & LINK_OWNED, !=, 0);
+    g_assert_cmpuint(count_of(errs, "stopping the machine"), ==, 1);
+    g_assert_cmpuint(count_of(errs, "does not draw a 3D triangle under an "
+                                    "occlusion count"), ==, 1);
+    g_assert_cmpuint(count_of(errs, "restart with x-gpu=off"), ==, 1);
     qtest_quit(qts);
 }
 
@@ -2070,8 +2074,8 @@ int main(int argc, char **argv)
                         gpu_fault_stops_the_machine, run_gpu_back);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/loss-without-a-batch",
                         gpu_loss_without_a_batch, run_gpu_back);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/declined-is-not-a-fault",
-                        gpu_declined_is_not_a_fault, run_gpu_back);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/declined-stops-machine",
+                        gpu_declined_stops_the_machine, run_gpu_back);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/migration",
                         gpu_migration, run_gpu_back);
     add_ram("tail-first", ram_tail_first);
