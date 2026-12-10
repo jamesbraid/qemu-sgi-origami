@@ -77,6 +77,7 @@ struct SGITIOCAState {
     MemoryRegion *dma_mr;
     uint64_t reg[TIOCA_REG_WORDS];
     bool intx[2];
+    bool err_irq;
     bool array_logged;
 
     MemoryRegion window;
@@ -107,6 +108,39 @@ static MemTxResult tioca_refuse(hwaddr off, unsigned size, bool write,
                   " size %u value 0x%" PRIx64 ": %s\n",
                   write ? "write" : "read", off, size, value, why);
     return result;
+}
+
+/* A vector goes to its coretalk address as an 8-byte store, vector on top. */
+static bool tioca_store_vector(SGITIOCAState *s, uint64_t dest)
+{
+    uint64_t where = dest & CA_INT_DEST_ADDR;
+    uint8_t bytes[8];
+
+    stq_le_p(bytes, dest & MAKE_64BIT_MASK(CA_INT_DEST_VECT_SHFT, 8));
+    return address_space_write(&s->dma_mr_as, where, MEMTXATTRS_UNSPECIFIED,
+                               bytes, sizeof(bytes)) == MEMTX_OK;
+}
+
+/*
+ * The error line is level: any unmasked bit of ca_int_status. A rising edge
+ * stores the vector once; clearing the status drops the line (*inferred*).
+ */
+static void tioca_update_error_irq(SGITIOCAState *s)
+{
+    bool level = REG(s, CA_INT_STATUS) & ~REG(s, CA_INT_MASK);
+    uint64_t dest = REG(s, CA_ERR_INT_DEST_ADDR);
+    uint64_t where = dest & CA_INT_DEST_ADDR;
+
+    if (level && !s->err_irq) {
+        if (!where) {
+            qemu_log_mask(LOG_GUEST_ERROR, "sgi-tioca: error interrupt with "
+                          "no destination in ca_err_int_dest_addr\n");
+        } else if (!tioca_store_vector(s, dest)) {
+            qemu_log_mask(LOG_GUEST_ERROR, "sgi-tioca: error interrupt store "
+                          "to 0x%" PRIx64 " failed\n", where);
+        }
+    }
+    s->err_irq = level;
 }
 
 static MemTxResult tioca_reg_read(void *opaque, hwaddr off, uint64_t *data,
@@ -157,9 +191,14 @@ static MemTxResult tioca_reg_write(void *opaque, hwaddr off, uint64_t value,
     switch (off) {
     case CA_INT_STATUS_ALIAS:
         REG(s, CA_INT_STATUS) &= ~value;
+        tioca_update_error_irq(s);
         break;
     case CA_MULT_ERROR_ALIAS:
         REG(s, CA_MULT_ERROR) &= ~value;
+        break;
+    case CA_INT_MASK:
+        REG(s, off) = value;
+        tioca_update_error_irq(s);
         break;
     case CA_CONTROL1:
         if (value & CA_SWAP_BITS) {
@@ -352,18 +391,18 @@ static const MemoryRegionOps tioca_undecoded_ops = {
     .impl = { .min_access_size = 1, .max_access_size = 8, .unaligned = true },
 };
 
-/* The error interrupt is latched and logged, never delivered. */
 static void tioca_gart_error(SGITIOCAState *s, hwaddr addr)
 {
+    bool latched = REG(s, CA_INT_STATUS) & CA_GART_FETCH_ERR;
+
     REG(s, CA_INT_STATUS) |= CA_GART_FETCH_ERR;
-    qemu_log_mask(LOG_GUEST_ERROR, "sgi-tioca: GART fetch error for DMA 0x%"
-                  HWADDR_PRIx ": entry invalid or unreadable, latched in "
-                  "ca_int_status\n", addr);
-    if (!(REG(s, CA_INT_MASK) & CA_GART_FETCH_ERR)) {
-        qemu_log_mask(LOG_UNIMP, "sgi-tioca: error interrupt vector 0x%02"
-                      PRIx64 " not delivered (approximation)\n",
-                      REG(s, CA_ERR_INT_DEST_ADDR) >> CA_INT_DEST_VECT_SHFT);
+    /* One line per latch: a draw into a bad entry fails once per pixel. */
+    if (!latched) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-tioca: GART fetch error for DMA "
+                      "0x%" HWADDR_PRIx ": entry invalid or unreadable, "
+                      "latched in ca_int_status\n", addr);
     }
+    tioca_update_error_irq(s);
 }
 
 static IOMMUTLBEntry tioca_translate(IOMMUMemoryRegion *iommu, hwaddr addr,
@@ -469,17 +508,9 @@ static void tioca_set_irq(void *opaque, int pin, int level)
     uint64_t dest = REG(s, pin ? CA_INTB_DEST_ADDR : CA_INTA_DEST_ADDR);
     uint64_t where = dest & CA_INT_DEST_ADDR;
     bool was = s->intx[pin];
-    uint8_t bytes[8];
-    MemTxResult res;
 
     s->intx[pin] = level;
-    if (!level || was) {
-        return;
-    }
-    stq_le_p(bytes, dest & MAKE_64BIT_MASK(CA_INT_DEST_VECT_SHFT, 8));
-    res = address_space_write(&s->dma_mr_as, where, MEMTXATTRS_UNSPECIFIED,
-                              bytes, sizeof(bytes));
-    if (res != MEMTX_OK) {
+    if (level && !was && !tioca_store_vector(s, dest)) {
         qemu_log_mask(LOG_GUEST_ERROR, "sgi-tioca: INT%c store to 0x%" PRIx64
                       " failed\n", 'A' + pin, where);
     }
@@ -496,6 +527,7 @@ static void tioca_reset_hold(Object *obj, ResetType type)
 
     memset(s->reg, 0, sizeof(s->reg));
     s->intx[0] = s->intx[1] = false;
+    s->err_irq = false;
 }
 
 PCIBus *sgi_tioca_pci_bus(SGITIOCAState *s)
@@ -571,11 +603,12 @@ static void tioca_unrealize(DeviceState *dev)
 
 static const VMStateDescription vmstate_tioca = {
     .name = "sgi-tioca",
-    .version_id = 1,
+    .version_id = 2,
     .minimum_version_id = 1,
     .fields = (const VMStateField[]) {
         VMSTATE_UINT64_ARRAY(reg, SGITIOCAState, TIOCA_REG_WORDS),
         VMSTATE_BOOL_ARRAY(intx, SGITIOCAState, 2),
+        VMSTATE_BOOL_V(err_irq, SGITIOCAState, 2),
         VMSTATE_BOOL(array_logged, SGITIOCAState),
         VMSTATE_END_OF_LIST()
     }

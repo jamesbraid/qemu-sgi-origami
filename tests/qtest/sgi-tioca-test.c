@@ -491,6 +491,47 @@ static void gart_entry(QTestState *qts, unsigned index, uint64_t page)
     ram_wq(qts, TABLE + 8ULL * index, GART_VALID | page >> 12);
 }
 
+/*
+ * What sgi-agp reads back: its read-modify-writes keep what the PROM left and
+ * the status words it never reads stay readable.
+ */
+static void test_linux_agp_register_reads(void)
+{
+    static const uint64_t never_read[] = {
+        CA_STATUS1, CA_STATUS2, CA_INT_STATUS, CA_FIRST_ERROR, CA_GART_ERR,
+    };
+    QTestState *qts = start(NULL, NULL);
+    uint64_t v;
+
+    wr(qts, CA_CONTROL1, 0x180);            /* the PROM's calibration field */
+    wr(qts, CA_CONTROL2, 0x1ffULL << 40 | 3ULL << 32 | 3ULL << 34);
+    wr(qts, CA_INT_MASK, 0xffffffffffdfc01eULL);
+    g_assert_cmphex(rmw(qts, CA_CONTROL1, 0, 1ULL << 42), ==,
+                    rd(qts, CA_CONTROL1));
+    g_assert_cmphex(rd(qts, CA_CONTROL1), ==, 1ULL << 42 | 0x180);
+    g_assert_cmphex(rmw(qts, CA_INT_MASK, FETCH_ERR, 0), ==,
+                    0xffffffffffdfc00eULL);
+    g_assert_cmphex(rd(qts, CA_INT_MASK), ==, 0xffffffffffdfc00eULL);
+    /* control2: fields 33:32 and 35:34 hold what each step wrote. */
+    rmw(qts, CA_CONTROL2, 3ULL << 32, 0);
+    v = rmw(qts, CA_CONTROL2, 0, 2ULL << 32);
+    rmw(qts, CA_CONTROL2, 3ULL << 34, 0);
+    g_assert_cmphex(rd(qts, CA_CONTROL2) >> 32 & 0xf, ==, 2);
+    g_assert_cmphex(v >> 40, ==, 0x1ff);
+    /* The revision A flush: clear, set bit 36, set again, read back once. */
+    rmw(qts, CA_CONTROL2, 3ULL << 32, 0);
+    rmw(qts, CA_CONTROL2, 0, 1ULL << 36);
+    rmw(qts, CA_CONTROL2, 0, 2ULL << 32);
+    g_assert_cmphex(rd(qts, CA_CONTROL2) >> 32 & 0xf, ==, 2);
+    wr(qts, CA_AGP_DMA_ADDR_EXTN, 0x2ULL << 20);
+    g_assert_cmphex(rd(qts, CA_AGP_DMA_ADDR_EXTN), ==, 0x2ULL << 20);
+    for (unsigned i = 0; i < G_N_ELEMENTS(never_read); i++) {
+        g_assert_cmpuint(probe_read(qts, BASE + never_read[i], 8, NULL), ==,
+                         MEMTX_OK);
+    }
+    qtest_quit(qts);
+}
+
 static void test_gart_16k_pages(void)
 {
     QTestState *qts = start(CARD, NULL);
@@ -574,7 +615,6 @@ static void test_gart_size_field(void)
 static void test_gart_invalid_entry_latches(void)
 {
     QTestState *qts = start(CARD, NULL);
-    uint64_t vector_store;
 
     place_card(qts);
     gart_setup(qts, AP_16K);
@@ -587,26 +627,77 @@ static void test_gart_invalid_entry_latches(void)
     expect_zero(qts, PAGES, 0x10);
     g_assert_cmphex(rd(qts, CA_INT_STATUS), ==, FETCH_ERR);
     g_assert_cmpuint(log_count("GART fetch error"), ==, 1);
-    /* The GART error is unmasked: it would interrupt with vector 0x35. */
-    g_assert_cmpuint(log_count("error interrupt vector 0x35 not delivered"),
-                     ==, 1);
-    vector_store = ram_q(qts, 0x300000) | ram_q(qts, 0x300008);
-    g_assert_cmphex(vector_store, ==, 0);
+    /* The GART error is unmasked: vector 0x35 goes to its destination. */
+    g_assert_cmphex(ram_q(qts, 0x300000), ==, 0x35ULL << 56);
+    g_assert_cmphex(ram_q(qts, 0x300008), ==, 0);
+    /* A failure while latched is not logged again. */
+    g_assert_cmpuint(dma_fill(qts, AP_BASE + 7 * 0x4000, 4, 0x12), !=,
+                     MEMTX_OK);
+    g_assert_cmpuint(log_count("GART fetch error"), ==, 1);
     /* An alias write clears the latch; the next failure latches again. */
+    ram_wq(qts, 0x300000, 0);
     wr(qts, CA_INT_STATUS_ALIAS, FETCH_ERR);
     g_assert_cmphex(rd(qts, CA_INT_STATUS), ==, 0);
     g_assert_cmpuint(dma_fill(qts, AP_BASE + 7 * 0x4000, 4, 0x12), !=,
                      MEMTX_OK);
     g_assert_cmphex(rd(qts, CA_INT_STATUS), ==, FETCH_ERR);
-    /* Masked, it latches without the interrupt line in the log. */
+    g_assert_cmphex(ram_q(qts, 0x300000), ==, 0x35ULL << 56);
+    /* Masked, it latches and stores nothing. */
+    ram_wq(qts, 0x300000, 0);
     wr(qts, CA_INT_STATUS_ALIAS, FETCH_ERR);
     rmw(qts, CA_INT_MASK, 0, FETCH_ERR);
     g_assert_cmpuint(dma_fill(qts, AP_BASE + 7 * 0x4000, 4, 0x12), !=,
                      MEMTX_OK);
     g_assert_cmphex(rd(qts, CA_INT_STATUS), ==, FETCH_ERR);
-    g_assert_cmpuint(log_count("error interrupt vector 0x35 not delivered"),
-                     ==, 2);
     g_assert_cmphex(ram_q(qts, 0x300000), ==, 0);
+    qtest_quit(qts);
+}
+
+/*
+ * The line is level: a held error stores once, unmasking a latched error
+ * raises it, and clearing the status drops it.
+ */
+static void test_error_interrupt_is_a_level(void)
+{
+    const uint64_t vector = 0x35ULL << 56;
+    QTestState *qts = start(CARD, NULL);
+
+    place_card(qts);
+    gart_setup(qts, AP_16K);
+    wr(qts, CA_ERR_INT_DEST, vector | 0x300000);
+    ram_wq(qts, TABLE + 8 * 7, 0);
+    rmw(qts, CA_INT_MASK, 0, FETCH_ERR);
+    g_assert_cmpuint(dma_fill(qts, AP_BASE + 7 * 0x4000, 4, 1), !=, MEMTX_OK);
+    g_assert_cmphex(ram_q(qts, 0x300000), ==, 0);
+    /* Unmasking a latched error is a rising edge. */
+    rmw(qts, CA_INT_MASK, FETCH_ERR, 0);
+    g_assert_cmphex(ram_q(qts, 0x300000), ==, vector);
+    /* A second failure with the line still high stores nothing. */
+    ram_wq(qts, 0x300000, 0);
+    g_assert_cmpuint(dma_fill(qts, AP_BASE + 7 * 0x4000, 4, 1), !=, MEMTX_OK);
+    g_assert_cmphex(ram_q(qts, 0x300000), ==, 0);
+    /* Clearing the status drops the line; a masked-then-clear is no edge. */
+    wr(qts, CA_INT_STATUS_ALIAS, FETCH_ERR);
+    rmw(qts, CA_INT_MASK, 0, FETCH_ERR);
+    rmw(qts, CA_INT_MASK, FETCH_ERR, 0);
+    g_assert_cmphex(ram_q(qts, 0x300000), ==, 0);
+    g_assert_cmpuint(dma_fill(qts, AP_BASE + 7 * 0x4000, 4, 1), !=, MEMTX_OK);
+    g_assert_cmphex(ram_q(qts, 0x300000), ==, vector);
+    qtest_quit(qts);
+}
+
+/* No destination programmed yet: the error latches, nothing is stored. */
+static void test_error_interrupt_needs_a_destination(void)
+{
+    QTestState *qts = start(CARD, NULL);
+
+    place_card(qts);
+    gart_setup(qts, AP_16K);
+    ram_wq(qts, TABLE + 8 * 7, 0);
+    g_assert_cmpuint(dma_fill(qts, AP_BASE + 7 * 0x4000, 4, 1), !=, MEMTX_OK);
+    g_assert_cmphex(rd(qts, CA_INT_STATUS), ==, FETCH_ERR);
+    g_assert_cmpuint(log_count("no destination"), ==, 1);
+    g_assert_cmphex(ram_q(qts, 0), ==, 0);
     qtest_quit(qts);
 }
 
@@ -900,6 +991,48 @@ static void test_migration(void)
     g_assert_cmpint(rmdir(dir), ==, 0);
 }
 
+/* A held error line crosses a save and a load: the target stays quiet. */
+static void test_migration_keeps_the_error_line(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-tioca-migration-XXXXXX", NULL);
+    g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    const uint64_t vector = 0x35ULL << 56;
+    QTestState *from = start(CARD, "-S");
+    QTestState *to;
+
+    place_card(from);
+    gart_setup(from, AP_16K);
+    wr(from, CA_ERR_INT_DEST, vector | 0x300000);
+    ram_wq(from, TABLE + 8 * 7, 0);
+    g_assert_cmpuint(dma_fill(from, AP_BASE + 7 * 0x4000, 4, 1), !=, MEMTX_OK);
+    g_assert_cmphex(ram_q(from, 0x300000), ==, vector);
+    ram_wq(from, 0x300000, 0);
+
+    to = start(CARD, "-S -incoming defer");
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration_status(to, "completed", 30);
+
+    g_assert_cmphex(rd(to, CA_INT_STATUS), ==, FETCH_ERR);
+    /* The line was high: a mask store and another failure stay quiet. */
+    rmw(to, CA_INT_MASK, 0, 1ULL << 5);
+    g_assert_cmpuint(dma_fill(to, AP_BASE + 7 * 0x4000, 4, 1), !=, MEMTX_OK);
+    g_assert_cmphex(ram_q(to, 0x300000), ==, 0);
+    /* Clearing the status drops it, so the next failure is a new edge. */
+    wr(to, CA_INT_STATUS_ALIAS, FETCH_ERR);
+    g_assert_cmpuint(dma_fill(to, AP_BASE + 7 * 0x4000, 4, 1), !=, MEMTX_OK);
+    g_assert_cmphex(ram_q(to, 0x300000), ==, vector);
+
+    qtest_quit(to);
+    qtest_quit(from);
+    if (unlink(socket) < 0) {
+        g_assert_cmpint(errno, ==, ENOENT);
+    }
+    g_assert_cmpint(rmdir(dir), ==, 0);
+}
+
 int main(int argc, char **argv)
 {
     int ret;
@@ -928,11 +1061,17 @@ int main(int argc, char **argv)
                    test_internal_arrays);
     qtest_add_func("/sgi-tioca/gart/prom-then-linux-nine-stores",
                    test_prom_then_linux_nine_stores);
+    qtest_add_func("/sgi-tioca/gart/linux-agp-register-reads",
+                   test_linux_agp_register_reads);
     qtest_add_func("/sgi-tioca/gart/16k-pages", test_gart_16k_pages);
     qtest_add_func("/sgi-tioca/gart/4k-pages", test_gart_4k_pages);
     qtest_add_func("/sgi-tioca/gart/size-field", test_gart_size_field);
     qtest_add_func("/sgi-tioca/gart/invalid-entry-latches",
                    test_gart_invalid_entry_latches);
+    qtest_add_func("/sgi-tioca/interrupts/error-is-a-level",
+                   test_error_interrupt_is_a_level);
+    qtest_add_func("/sgi-tioca/interrupts/error-needs-a-destination",
+                   test_error_interrupt_needs_a_destination);
     qtest_add_func("/sgi-tioca/dma/direct-forms", test_direct_forms);
     qtest_add_func("/sgi-tioca/pci/config-cycles", test_config_cycles);
     qtest_add_func("/sgi-tioca/pci/pio-windows", test_pio_windows);
@@ -941,6 +1080,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-tioca/interrupts/held-pin-stores-once",
                    test_held_pin_stores_once);
     qtest_add_func("/sgi-tioca/migration", test_migration);
+    qtest_add_func("/sgi-tioca/migration/error-line",
+                   test_migration_keeps_the_error_line);
 
     ret = g_test_run();
     g_rmdir(tmp_dir);
