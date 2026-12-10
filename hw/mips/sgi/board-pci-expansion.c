@@ -534,6 +534,7 @@ static bool divo_board_build_widget(SGIXioBoardState *board, Error **errp)
                                             0), "sgi-divo-linc");
 
         object_property_add_child(OBJECT(board), name, OBJECT(linc));
+        object_property_set_uint(OBJECT(linc), "pipe", pipe, &error_abort);
         if (s->divo_out_sink[pipe]) {
             object_property_set_link(OBJECT(linc), "out-sink",
                                      s->divo_out_sink[pipe], &error_abort);

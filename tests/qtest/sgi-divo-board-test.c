@@ -62,7 +62,24 @@ static void test_default(void)
                      0);
     g_assert_cmpuint(qom_u32(qts, "/machine/module0/divo/linc1", "addr"), ==,
                      2 << 3);
+    g_assert_cmpuint(qom_u32(qts, "/machine/module0/divo/linc0", "pipe"), ==,
+                     0);
+    g_assert_cmpuint(qom_u32(qts, "/machine/module0/divo/linc1", "pipe"), ==,
+                     1);
     qtest_quit(qts);
+}
+
+/* A pipe number other than 0 or 1 is refused when the function is realized. */
+static void test_pipe_range(void)
+{
+    const char *const args[] = {
+        qtest_qemu_binary(NULL), "-M", "onyx2", "-display", "none",
+        "-accel", "qtest", "-qmp", "stdio",
+        "-device", "sgi-divo,slot=io2,id=divo",
+        "-device", "sgi-divo-linc,bus=divo.0,addr=1,pipe=2", NULL,
+    };
+
+    assert_launch_rejected(args, "pipe must be 0 or 1");
 }
 
 /* The 030-1046-002 board has its second LINC in slot 1. */
@@ -154,6 +171,7 @@ int main(int argc, char **argv)
 
     qtest_add_func("sgi-divo-board/default", test_default);
     qtest_add_func("sgi-divo-board/1046", test_1046);
+    qtest_add_func("sgi-divo-board/pipe-range", test_pipe_range);
     qtest_add_func("sgi-divo-board/out-sinks", test_out_sinks);
     qtest_add_func("sgi-divo-board/migrate", test_migrate);
     qtest_add_func("sgi-divo-board/unknown-product", test_unknown_product);
