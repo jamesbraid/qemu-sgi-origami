@@ -1185,6 +1185,11 @@ port. Its two outer PICs are boards on the crossbar's ports 0xc and 0xd,
 because the builder takes no XIO cable between two PICs
 (:ref:`sgi-sn-family-ixpx`).
 
+The ``origin3200-xbrick`` topology leaves the X-brick's four slots, widgets 8,
+9, 12 and 13, empty. ``-device sgi-dm3,slot=widget-N``, with N one of those
+four, fits a DM3 video board in one, and the chip's host node decodes that
+widget once the board takes it (:doc:`hardware/dm3`).
+
 A G-brick pipe record at such a port is a slot, named by the record's
 label, that ``-device sgi-kona,slot=<label>`` claims after machine init,
 as the Onyx2's pipe slot is. The pipe joins the chip's port, sits in its
