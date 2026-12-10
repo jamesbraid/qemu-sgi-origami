@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! The stream Linux's radeon driver and a Mesa-style client send an R350: the kernel's ring start
+//! and fence around three command buffers (a clear, a red triangle, a Gouraud triangle).
+
+use super::linux_ib::CLEAR;
+use super::Rig;
+use crate::acceptance::*;
+use crate::backend::Cpu;
+use crate::monitor::ON_VGA;
+use crate::regs::*;
+
+/// `MC_FB_LOCATION` for a window at 0xd000_0000; the buffer sits 64 KB into it.
+const FB_LOCATION: u32 = 0xdfff_d000;
+const BUFFER_MC: u32 = 0xd001_0000;
+const BUFFER: u32 = 0x1_0000;
+const SIDE: u32 = 64;
+const SENTINEL: u32 = 0xdead_beef;
+const CLEAR_COLOUR: u32 = 0x33_6699;
+
+/// The packets of a command buffer: type 0 and 3 carry their count, type 2 is one dword.
+fn packets(ib: &[u32]) -> Vec<&[u32]> {
+    let (mut v, mut i) = (Vec::new(), 0);
+    while i < ib.len() {
+        let n = match ib[i] >> 30 {
+            0 | 3 => 2 + (ib[i] >> 16 & 0x3fff) as usize,
+            2 => 1,
+            t => panic!("packet type {t}"),
+        };
+        v.push(&ib[i..i + n]);
+        i += n;
+    }
+    v
+}
+
+/// What the kernel's checker does to a buffer: add the buffer's address to `RB3D_COLOROFFSET0`,
+/// which the client sends as 0 with a relocation after it.
+fn relocated(ib: &[u32]) -> Vec<u32> {
+    let mut out = ib.to_vec();
+    let mut at = 0;
+    for p in packets(ib) {
+        if p[0] == t0(0x4e28, 1) {
+            out[at + 1] += BUFFER_MC;
+        }
+        at += p.len();
+    }
+    out
+}
+
+/// `r300_ring_start`; the values the model ignores are written as 0.
+fn ring_start(p: &mut Pm4) {
+    p.reg(0x1724, &[0]); // ISYNC_CNTL
+    p.reg(0x4018, &[0x17]); // GB_TILE_CONFIG: tiling, 16-pixel tiles, R300 pipes
+    p.reg(0x1720, &[0x3_0000]); // WAIT_UNTIL
+    p.reg(0x170c, &[1 << 31]); // DST_PIPE_CONFIG: auto-configure
+    p.reg(0x401c, &[0]).reg(0x4008, &[0]); // GB_SELECT, GB_ENABLE
+    p.reg(0x4e4c, &[0xa]).reg(0x4f18, &[3]);
+    p.reg(0x1720, &[0x3_0000]);
+    p.reg(0x4020, &[0]); // GB_AA_CONFIG
+    p.reg(0x4e4c, &[0xa]).reg(0x4f18, &[3]);
+    p.reg(0x4010, &[0x6666_6666]).reg(0x4014, &[0x0666_6666]);
+    p.reg(0x4274, &[0]); // GA_ENHANCE
+    p.reg(0x4288, &[0]).reg(0x428c, &[0]); // GA_POLY_MODE, GA_ROUND_MODE
+}
+
+/// `r300_fence_ring_emit`: idle the pipe, flush, wait, then the sequence number and the interrupt.
+fn fence(p: &mut Pm4, seq: u32) {
+    p.reg(0x43e0, &[0]).reg(0x43e4, &[0]);
+    p.reg(0x4e4c, &[2]).reg(0x4f18, &[1]);
+    p.reg(0x1720, &[0x3_0200]);
+    p.reg(0x130, &[1 << 27]).reg(0x130, &[0]); // HOST_PATH_CNTL
+    p.reg(SCRATCH_REG0, &[seq]);
+    p.reg(GEN_INT_STATUS, &[1 << 26]);
+}
+
+/// A card with a monitor, as Linux finds the Prism's, after the kernel's start-up.
+fn linux_card() -> Bench {
+    let mut b = Bench::new(Box::new(Cpu));
+    b.eng.attach_monitor(ON_VGA);
+    b.wr(0x148, FB_LOCATION);
+    let mut p = Pm4::default();
+    ring_start(&mut p);
+    b.submit(&p.0);
+    for i in 0..SIDE * SIDE {
+        b.poke(BUFFER + 4 * i, &SENTINEL.to_le_bytes());
+    }
+    b
+}
+
+/// One CS: the buffer through `CP_IB_BASE`, then the kernel's fence, which the stream must reach.
+fn submit_cs(b: &mut Bench, ib: &[u32], seq: u32) {
+    let ib = relocated(ib);
+    b.ram.put(IB1, &ib);
+    let mut p = Pm4::default();
+    p.reg(CP_IB_BASE, &[IB1, ib.len() as u32]);
+    fence(&mut p, seq);
+    b.submit(&p.0);
+    assert_eq!(b.rd(SCRATCH_REG0), seq, "the stream reaches its fence");
+}
+
+fn pixels(b: &Bench) -> Vec<u32> {
+    let bytes = b.board.bytes();
+    (0..SIDE * SIDE)
+        .map(|i| u32::from_le_bytes(bytes[(BUFFER + 4 * i) as usize..][..4].try_into().unwrap()))
+        .collect()
+}
+
+fn at(px: &[u32], x: u32, y: u32) -> u32 {
+    px[(y * SIDE + x) as usize] & 0xff_ffff
+}
+
+#[test]
+fn the_clear_fills_the_buffer_with_the_clear_colour() {
+    let mut b = linux_card();
+    submit_cs(&mut b, CLEAR, 1);
+    let px = pixels(&b);
+    for (x, y) in [(0, 0), (63, 63), (32, 32)] {
+        assert_eq!(at(&px, x, y), CLEAR_COLOUR, "({x},{y})");
+    }
+    assert!(!px.contains(&SENTINEL), "every pixel was written");
+    assert_eq!(b.notes(), Vec::<String>::new());
+}
+
+#[test]
+fn a_tiled_colour_buffer_is_refused_with_a_note_and_nothing_is_drawn() {
+    let mut b = linux_card();
+    let mut ib = CLEAR.to_vec();
+    let at = ib.iter().position(|&w| w == 0x00c0_0040).unwrap();
+    ib[at] |= 1 << 16; // RB3D_COLORPITCH0: macro tile
+    submit_cs(&mut b, &ib, 1);
+    assert!(pixels(&b).iter().all(|&p| p == SENTINEL));
+    let notes = b.notes();
+    assert!(notes.iter().any(|n| n.contains("tiled")), "{notes:?}");
+}
+
+#[test]
+fn the_kernel_writes_exist_on_a_card_with_a_monitor_and_an_r350_never_gets_the_newer_ones() {
+    let mut b = linux_card();
+    submit_cs(&mut b, CLEAR, 1);
+    assert_eq!(
+        b.notes(),
+        Vec::<String>::new(),
+        "no undefined register in the kernel's own writes"
+    );
+    // The checker takes GB_Z_PEQ_CONFIG from the RV350 and 0x4be8 on an RV530, and GB_PIPE_SELECT
+    // is the R420's pipe count: none of them is an R350 register.
+    let st = b.eng.cp().state();
+    assert!([0x4028, 0x4be8, 0x402c].iter().all(|&o| !st.defined(o)));
+}
+
+#[test]
+fn mesas_vertex_layout_register_is_stored_with_a_monitor_and_undefined_without_one() {
+    // VAP_VSM_VTX_ASSM: every Mesa draw writes it; the IRIX driver does too, and its card is unchanged.
+    let mut r = Rig::with_monitor(ON_VGA);
+    r.wr(0x2184, 5);
+    assert_eq!((r.rd(0x2184), r.notes().len()), (5, 0));
+    let mut r = Rig::new();
+    r.wr(0x2184, 5);
+    assert_eq!((r.rd(0x2184), r.notes().len()), (0, 1));
+}

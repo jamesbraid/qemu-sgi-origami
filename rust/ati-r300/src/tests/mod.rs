@@ -7,6 +7,8 @@ mod conformance;
 mod draw;
 mod engine;
 mod faults;
+mod linux;
+mod linux_ib;
 mod monitor;
 mod order;
 mod registers;
