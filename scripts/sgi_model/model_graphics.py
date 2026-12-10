@@ -15,7 +15,6 @@ checks every graphics -device against it and the launcher reads it.
 
 from __future__ import annotations
 
-import copy
 import pathlib
 import re
 from typing import Any
@@ -24,6 +23,7 @@ import yaml
 
 from . import synthetic_serial
 from .exceptions import ResolutionError
+from .model_io import copy_data, load_yaml
 
 GRAPHICS_PRODUCTS_FILE = "graphics-products.yaml"
 
@@ -81,7 +81,7 @@ def load_graphics_products(model_root: pathlib.Path) -> dict[str, dict]:
     """Every family in @model_root's graphics-products.yaml, by family."""
     path = model_root / GRAPHICS_PRODUCTS_FILE
     try:
-        document = yaml.safe_load(path.read_text())
+        document = load_yaml(path.read_text())
     except (OSError, yaml.YAMLError) as error:
         raise ResolutionError(f"cannot read {path}: {error}") from error
     if (not isinstance(document, dict) or
@@ -222,7 +222,7 @@ def _offered_settings(raw: Any, family: dict, label: str) -> list[dict]:
         result.append({
             "name": name,
             "description": setting["description"],
-            "values": [copy.deepcopy(setting["values"][value])
+            "values": [copy_data(setting["values"][value])
                        for value in values],
             "default": default,
             "changeable": False,
@@ -242,7 +242,7 @@ def _offered_product(raw: Any, family: dict, label: str) -> dict:
     fidelity = raw.get("fidelity")
     if fidelity not in _FIDELITY:
         raise ResolutionError(f"{label} needs a fidelity")
-    result: dict[str, Any] = copy.deepcopy(family["products"][product])
+    result: dict[str, Any] = copy_data(family["products"][product])
     result["fidelity"] = fidelity
     limitations = raw.get("limitations")
     if limitations is not None:

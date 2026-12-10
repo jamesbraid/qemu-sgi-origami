@@ -2089,5 +2089,41 @@ class Origin3000BrickValidationTests(unittest.TestCase):
             model, "invalid io_boards policy for 'ibrick-xbridge-bridge-f'")
 
 
+class ModelIOCacheTests(unittest.TestCase):
+    def test_load_yaml_returns_isolated_copies(self):
+        from sgi_model.model_io import load_yaml
+
+        text = "a:\n  - 1\n  - 2\n"
+        first = load_yaml(text)
+        first["a"].append(3)
+        self.assertEqual(load_yaml(text), {"a": [1, 2]})
+
+    def test_check_schema_cached_uses_disk_cache_and_catches_mutations(self):
+        import os
+        import tempfile
+        from unittest import mock
+        from sgi_model import model_io
+
+        schema = {
+            "type": "object",
+            "required": ["x"],
+            "properties": {"x": {"type": "integer"}},
+            "additionalProperties": False,
+        }
+        with tempfile.TemporaryDirectory() as cache_dir, \
+                mock.patch.dict(os.environ, {"SGI_MODEL_CACHE_DIR": cache_dir}):
+            model_io._SCHEMA_RESULTS.clear()
+            self.assertEqual(model_io.check_schema_cached({"x": 1}, schema), [])
+            self.assertEqual(len(list(pathlib.Path(cache_dir).glob("*.json"))), 1)
+            model_io._SCHEMA_RESULTS.clear()
+            with mock.patch.object(
+                model_io, "_run_schema_check",
+                side_effect=AssertionError("expected disk cache hit"),
+            ):
+                self.assertEqual(model_io.check_schema_cached({"x": 1}, schema), [])
+            problems = model_io.check_schema_cached({"x": "bad"}, schema)
+            self.assertTrue(any("schema: x:" in p for p in problems))
+
+
 if __name__ == "__main__":
     unittest.main()

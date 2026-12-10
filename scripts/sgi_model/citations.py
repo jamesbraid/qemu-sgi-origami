@@ -29,8 +29,11 @@ import re
 import sys
 from dataclasses import dataclass, field
 
-import jsonschema
-import yaml
+if __package__:
+    from .model_io import load_yaml, schema_validator
+else:
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
+    from sgi_model.model_io import load_yaml, schema_validator
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 MODELS = ROOT / "hw/mips/sgi/models"
@@ -135,9 +138,9 @@ class Report:
 
 def load_registry(models: pathlib.Path = MODELS) -> dict:
     """Read the registry and check it against its schema."""
-    registry = yaml.safe_load((models / REGISTRY).read_text())
+    registry = load_yaml((models / REGISTRY).read_text())
     schema = json.loads((models / REGISTRY_SCHEMA).read_text())
-    errors = sorted(jsonschema.Draft202012Validator(schema).iter_errors(registry),
+    errors = sorted(schema_validator(schema).iter_errors(registry),
                     key=lambda error: list(error.path))
     if errors:
         raise ValueError("; ".join(
@@ -296,7 +299,7 @@ def check_file(path: pathlib.Path, models: pathlib.Path, registry: dict,
     for number, comment in yaml_comments(source):
         if internal_pointers(comment) or COMMENT_POINTER.search(comment):
             report.add("internal-note", relative, f"comment line {number}", comment)
-    document = yaml.safe_load(source)
+    document = load_yaml(source)
     if not isinstance(document, dict):
         return
     table = document.pop("sources", None)

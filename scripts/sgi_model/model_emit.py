@@ -2123,7 +2123,8 @@ def _link_presets(offerings: list[dict]) -> None:
 
 def render_catalogue_json(models: list[dict], *,
                           product_models: dict[str, dict],
-                          references: list[dict] | None = None) -> str:
+                          references: list[dict] | None = None,
+                          compiled: list[dict] | None = None) -> str:
     """The compiled catalogue: `topologies` and `offerings`, one
     schema-versioned JSON document with no provenance in it. `models` is
     every emulation-target configuration's
@@ -2132,8 +2133,9 @@ def render_catalogue_json(models: list[dict], *,
     """
     topologies = []
     offerings = []
-    for model in models:
-        topology = compile_model(model)
+    for index, model in enumerate(models):
+        topology = (compiled[index] if compiled is not None
+                    else compile_model(model))
         _validate_export_profiles(model, topology)
         machine_name = model["machine"]["emulation"]["machine_name"]
         # The -M machine describes itself from its product's own base

@@ -13,11 +13,11 @@ it needs. Model provenance is carried separately from these structural checks.
 
 from __future__ import annotations
 
-import copy
 import re
 from typing import Any
 
 from .exceptions import ResolutionError
+from .model_io import copy_data
 from .registry import TEZRO_RUNTIME_PRODUCTS, ip53_runtime_profile
 
 
@@ -315,10 +315,10 @@ def validate_population(product: dict[str, Any], assembly: dict[str, Any]) -> di
             "main_memory_dimm_positions_per_node",
             "directory_memory_slots_per_node"):
         if field in capacity:
-            limits[field] = copy.deepcopy(capacity[field])
+            limits[field] = copy_data(capacity[field])
     for field in ("provenance", "sources", "evidence_gap"):
         if field in capacity:
-            limits[field] = copy.deepcopy(capacity[field])
+            limits[field] = copy_data(capacity[field])
 
     bank_limit = capacity.get("memory_banks_per_node")
     bank_layouts = population.get("memory_bank_mib_per_node")
@@ -422,7 +422,7 @@ def validate_population(product: dict[str, Any], assembly: dict[str, Any]) -> di
                     f"memory banks {banks}"
                 )
         limits["memory_banks_per_node"] = bank_limit
-        limits["supported_bank_sizes_mib"] = copy.deepcopy(supported)
+        limits["supported_bank_sizes_mib"] = copy_data(supported)
         if pair:
             limits["banks_per_dimm_pair"] = pair
 
@@ -1936,7 +1936,7 @@ def component_exclusions(
                         f"{owner} excludes component '{component.get('id')}' matching "
                         f"{label}, but the resolved inventory contains it"
                     )
-            exclusions.append(copy.deepcopy(exclusion))
+            exclusions.append(copy_data(exclusion))
     return exclusions
 
 

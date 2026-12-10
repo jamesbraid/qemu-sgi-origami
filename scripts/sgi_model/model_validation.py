@@ -17,9 +17,9 @@ import json
 import pathlib
 
 import jsonschema
-import yaml
 
 from .exceptions import ResolutionError
+from .model_io import check_schema_cached, load_yaml
 from .system_model import (
     contains_observed_hardware, load_system_model, load_system_models,
 )
@@ -58,12 +58,7 @@ def _module_instance_entries(model: dict, prefix: str) -> list[dict]:
 
 def check_schema(model: dict, schema: dict) -> list[str]:
     """Validate the model's shape against the JSON schema."""
-    problems: list[str] = []
-    validator = jsonschema.Draft202012Validator(schema)
-    for error in sorted(validator.iter_errors(model), key=lambda e: list(e.path)):
-        where = "/".join(str(p) for p in error.path) or "(document root)"
-        problems.append(f"schema: {where}: {error.message}")
-    return problems
+    return check_schema_cached(model, schema)
 
 
 def check_ids_and_references(
@@ -623,7 +618,7 @@ def discover_model_paths(model_root: pathlib.Path) -> list[pathlib.Path]:
     """Find every top-level composition in the model-input directory."""
     paths = []
     for path in sorted(model_root.glob("*.yaml")):
-        document = yaml.safe_load(path.read_text())
+        document = load_yaml(path.read_text())
         if isinstance(document, dict) and "configuration_version" in document:
             paths.append(path)
     return paths

@@ -673,6 +673,7 @@ scripts/sgi_model/model_compile.py
 scripts/sgi_model/model_composition.py
 scripts/sgi_model/model_emit.py
 scripts/sgi_model/model_graphics.py
+scripts/sgi_model/model_io.py
 scripts/sgi_model/model_ip30.py
 scripts/sgi_model/model_qemu.py
 scripts/sgi_model/model_shared.py

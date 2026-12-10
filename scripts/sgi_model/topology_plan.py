@@ -11,9 +11,8 @@ import json
 import pathlib
 import re
 
-import yaml
-
 from . import cx3900_plan
+from .model_io import load_yaml
 
 MARK = re.compile(r"^(?P<indent> *)# @generated (?P<name>[a-z0-9-]+)$")
 END = re.compile(r"^ *# @end$")
@@ -336,7 +335,7 @@ def expand(text: str, plan: Plan, path) -> tuple[str, set]:
 
 
 def load_plan(path: pathlib.Path) -> Plan:
-    plan = Plan(yaml.safe_load(path.read_text()))
+    plan = Plan(load_yaml(path.read_text()))
     plan.check(path.name)
     return plan
 
