@@ -493,6 +493,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``crossbow-asic-spec-12.0``
    *Crossbow (XBow) ASIC Specification, Revision 12.0*. Silicon Graphics. Asic spec, cited by page. `<https://www.mrynet.com/FTP/Hardware/sgi/SGI_Crossbow_ASIC_Specification-Revision_12.0-19961018.pdf>`__ SHA-256 ``899b7dcf35733a069b1336056e47548dab6502381b6f1ec31c02c0adea50ec94``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-discreet-audio-hardware-guide-flame-7-0:
+
+``discreet-audio-hardware-guide-flame-7.0``
+   *Discreet Audio Hardware Configuration Guide, file discreet\_audio\_hardware\_guide.pdf in the documentation directory of the Discreet Flame 7.0 for IRIX 6.5.7 CD (659,503 bytes)*. Discreet. Manual, cited by page. `<https://mega.nz/folder/PA5F2BRY>`__ SHA-256 ``cf61e5eed5a0c941206cfe51e91b961404766c9a787fd07a570c95214f8dfafc``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-dmesgd-2432:
 
 ``dmesgd-2432``
@@ -752,6 +757,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 
 ``national-dp83840a-datasheet``
    *DP83840A 10/100 Mb/s Ethernet Physical Layer (DP83840AVCE), National Semiconductor datasheet*. National Semiconductor. Part datasheet, cited by section. `<https://theretroweb.com/chip/documentation/dp83840avce-67a4e1341449e807271366.pdf>`__ Archived copy: `<https://web.archive.org/web/20260810031326id_/https://theretroweb.com/chip/documentation/dp83840avce-67a4e1341449e807271366.pdf>`__ SHA-256 ``1306520677afdcc5ca93b9a3516683ad19ac080746c832ad32231a4b69655c31``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-ncr-53c90a-53c90b-datasheet-1991:
+
+``ncr-53c90a-53c90b-datasheet-1991``
+   *NCR 53C90A, 53C90B Advanced SCSI Controller data sheet, 1991*. NCR. Part datasheet, cited by page. `<https://bitsavers.trailing-edge.com/components/ncr_symbios/scsi/53C90/53C90A-53C90B_Advanced_SCSI_Controller_1991.pdf>`__ SHA-256 ``c9a029a81a8158a1203578dd5c89356c16975cda44da506c64f3707bdcb3fd6f``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-nec-upd720101-ds-4:
 
@@ -1686,7 +1696,7 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 .. _sgi-ref-sonic-dsp-programs-5-0:
 
 ``sonic-dsp-programs-5.0``
-   *Sonic HDSP DSP program resource file*. Sonic Solutions. Firmware, cited by address. For Monitor, effects and codec programs for the four DSP56301 processors of the Sonic HDSP card. Version 5.0. Found on the Discreet Sonic Solutions library set installed with Smoke 5.0, a Macintosh resource fork; addresses are DSP memory addresses within the named image. The facts cited from it were read from the Macintosh product's copy of the resource file (sha256 fb20b7c78239c2ff9f1901830b7f701f4b50694e16a09ba12fa2363c81174866), which was not compared with this one. Hashed as the container image. SHA-256 ``2d3a7cf12493e29e8ba896fd0b6c6d8e038cdb07515ae7a30680f8467fd4d552``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+   *Sonic HDSP DSP program resource file*. Sonic Solutions. Firmware, cited by address. For Monitor, effects and codec programs for the four DSP56301 processors of the Sonic HDSP card. Version 5.0. Found on the Discreet Sonic Solutions library set installed with Smoke 5.0, and the same bytes in the Flame 9.2.5 IRIX media copy, 2,507,474 bytes; a Macintosh resource fork; addresses are DSP memory addresses within the named image. The facts cited from it were read from the Macintosh product's copy of the resource file (sha256 fb20b7c78239c2ff9f1901830b7f701f4b50694e16a09ba12fa2363c81174866), which was not compared with this one. Hashed as the container image. SHA-256 ``2d3a7cf12493e29e8ba896fd0b6c6d8e038cdb07515ae7a30680f8467fd4d552``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-sonic-hdsp-driver-9-2-5:
 
@@ -1712,3 +1722,18 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 
 ``sonic-iop-flash-1.1``
    *Sonic HDSP I/O processor flash image, IxWorks 1.1*. Sonic Solutions. Firmware, cited by address. For Flash image of the i960 I/O processor on the Sonic HDSP card. Version 1.1. Banner ``IxWorks 1.1``. Found on the SonicStudio HD installers for Macintosh (versions 1.7.1, 1.8.2 and 1.9 were examined; which one yielded this copy is not recorded); the image is 512 KiB and addresses are offsets into it, mapped at 0xfef80000. Hashed as the container image. SHA-256 ``af8fd7211c45673536c072679427f51bdafd3c3893b9aaea0491721ff2e94c44``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-sonic-usp-driver-ip27-9-2-5:
+
+``sonic-usp-driver-ip27-9.2.5``
+   *Sonic USP kernel driver object for IP27*. Sonic Solutions. Firmware, cited by address. For Discreet Audio 2 and 3 (Sonic USP) PCI driver for IRIX 6.5 on IP27. Version 9.2.5. Banner ``USP Driver (2.4)``. Found on the Discreet Sonic Solutions driver subsystem installed with Flame 9.2.5 for IRIX 6.5, IP27 build, 74,224 bytes; the checked analysis found its text and read-only sections to match the IP30 build's, so offsets in one apply to the other. Hashed as the container image. SHA-256 ``5d4deb563ec55293bc7d2893c02b382750ded1eb8e5fd7a7d08e430ee964ab5c``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-sonic-usp-driver-ip30-9-2-5:
+
+``sonic-usp-driver-ip30-9.2.5``
+   *Sonic USP kernel driver object for IP30*. Sonic Solutions. Firmware, cited by address. For Discreet Audio 2 and 3 (Sonic USP) PCI driver for IRIX 6.5 on IP30. Version 9.2.5. Banner ``USP Driver (2.4)``. Found on the Discreet Sonic Solutions driver subsystem installed with Flame 9.2.5 for IRIX 6.5, IP30 build, 73,800 bytes; addresses are offsets into the object's text section unless a citation says read-only or data section. Hashed as the container image. SHA-256 ``812539d665ed7a1a7de51f16ebd20a07eef38297a9a886afec8f0f8755b1ea16``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-sonic-usp-library-9-2-5:
+
+``sonic-usp-library-9.2.5``
+   *Sonic USP user-space audio library*. Sonic Solutions. Firmware, cited by address. For Discreet Flame 9.2.5 audio library for the Sonic USP, IRIX 6.5 n32 build. Version 9.2.5. Found on the Discreet Sonic Solutions library set installed with Flame 9.2.5, 8,872,560 bytes; addresses are virtual addresses in the big-endian shared object, whose text starts at 0x5c04ce0, except where a citation gives a file offset into the Macintosh resource fork of DSP programs embedded at file offset 0x530248. Hashed as the container image. SHA-256 ``3ef44971c76e2eea56366eaea65e6eba2bfcf7249d443a4b6781532a433550a6``. Public, without a redistribution grant: cited and linked, never copied into this tree.

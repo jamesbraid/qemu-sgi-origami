@@ -2417,6 +2417,24 @@ web:
     obtain:
       url: https://archive.org/download/bitsavers_motorola566001UsersManual_21817285/1990_DSP56000_DSP56001_Users_Manual.pdf
       sha256: 036102ba475711350483c544d4f6cee05cfb711ee0c13683a50e859b218ae36a
+  ncr-53c90a-53c90b-datasheet-1991:
+    title: "NCR 53C90A, 53C90B Advanced SCSI Controller data sheet, 1991"
+    publisher: "NCR"
+    kind: part-datasheet
+    locator: page
+    rights: obtain-only
+    obtain:
+      url: https://bitsavers.trailing-edge.com/components/ncr_symbios/scsi/53C90/53C90A-53C90B_Advanced_SCSI_Controller_1991.pdf
+      sha256: c9a029a81a8158a1203578dd5c89356c16975cda44da506c64f3707bdcb3fd6f
+  discreet-audio-hardware-guide-flame-7.0:
+    title: "Discreet Audio Hardware Configuration Guide, file discreet_audio_hardware_guide.pdf in the documentation directory of the Discreet Flame 7.0 for IRIX 6.5.7 CD (659,503 bytes)"
+    publisher: "Discreet"
+    kind: manual
+    locator: page
+    rights: obtain-only
+    obtain:
+      url: https://mega.nz/folder/PA5F2BRY
+      sha256: cf61e5eed5a0c941206cfe51e91b961404766c9a787fd07a570c95214f8dfafc
   pci-ids-20261001:
     title: "PCI ID Repository snapshot of 2026-10-01"
     publisher: "The PCI ID Repository"
@@ -2958,9 +2976,47 @@ firmware:
     locator: address
     rights: obtain-only
     obtain:
-      distribution: "the Discreet Sonic Solutions library set installed with Smoke 5.0, a Macintosh resource fork; addresses are DSP memory addresses within the named image. The facts cited from it were read from the Macintosh product's copy of the resource file (sha256 fb20b7c78239c2ff9f1901830b7f701f4b50694e16a09ba12fa2363c81174866), which was not compared with this one"
+      distribution: "the Discreet Sonic Solutions library set installed with Smoke 5.0, and the same bytes in the Flame 9.2.5 IRIX media copy, 2,507,474 bytes; a Macintosh resource fork; addresses are DSP memory addresses within the named image. The facts cited from it were read from the Macintosh product's copy of the resource file (sha256 fb20b7c78239c2ff9f1901830b7f701f4b50694e16a09ba12fa2363c81174866), which was not compared with this one"
       image: container
       sha256: 2d3a7cf12493e29e8ba896fd0b6c6d8e038cdb07515ae7a30680f8467fd4d552
+  sonic-usp-driver-ip30-9.2.5:
+    title: "Sonic USP kernel driver object for IP30"
+    publisher: Sonic Solutions
+    kind: firmware
+    product: "Discreet Audio 2 and 3 (Sonic USP) PCI driver for IRIX 6.5 on IP30"
+    version: "9.2.5"
+    banner: "USP Driver (2.4)"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "the Discreet Sonic Solutions driver subsystem installed with Flame 9.2.5 for IRIX 6.5, IP30 build, 73,800 bytes; addresses are offsets into the object's text section unless a citation says read-only or data section"
+      image: container
+      sha256: 812539d665ed7a1a7de51f16ebd20a07eef38297a9a886afec8f0f8755b1ea16
+  sonic-usp-driver-ip27-9.2.5:
+    title: "Sonic USP kernel driver object for IP27"
+    publisher: Sonic Solutions
+    kind: firmware
+    product: "Discreet Audio 2 and 3 (Sonic USP) PCI driver for IRIX 6.5 on IP27"
+    version: "9.2.5"
+    banner: "USP Driver (2.4)"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "the Discreet Sonic Solutions driver subsystem installed with Flame 9.2.5 for IRIX 6.5, IP27 build, 74,224 bytes; the checked analysis found its text and read-only sections to match the IP30 build's, so offsets in one apply to the other"
+      image: container
+      sha256: 5d4deb563ec55293bc7d2893c02b382750ded1eb8e5fd7a7d08e430ee964ab5c
+  sonic-usp-library-9.2.5:
+    title: "Sonic USP user-space audio library"
+    publisher: Sonic Solutions
+    kind: firmware
+    product: "Discreet Flame 9.2.5 audio library for the Sonic USP, IRIX 6.5 n32 build"
+    version: "9.2.5"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "the Discreet Sonic Solutions library set installed with Flame 9.2.5, 8,872,560 bytes; addresses are virtual addresses in the big-endian shared object, whose text starts at 0x5c04ce0, except where a citation gives a file offset into the Macintosh resource fork of DSP programs embedded at file offset 0x530248"
+      image: container
+      sha256: 3ef44971c76e2eea56366eaea65e6eba2bfcf7249d443a4b6781532a433550a6
   kona-arm1-6.5.30:
     title: "InfiniteReality pipe controller firmware of IRIX 6.5.30m"
     publisher: Silicon Graphics
