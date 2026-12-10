@@ -1346,6 +1346,49 @@ static void test_audio_out_discard_trace(void)
     g_unlink(log);
 }
 
+/*
+ * The output queue is not migrated, so a load that lands on a machine already
+ * holding queued output throws that output away. The destination is given its
+ * queue before the stream arrives; the source never ran a channel.
+ */
+static void test_audio_out_migration_discard(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("rad1-audio-migrate-XXXXXX", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s/migrate.sock", dir);
+    g_autofree char *log = NULL, *extra = NULL;
+    uint64_t accepted, queued, pushed, lead;
+    QTestState *from;
+    int fd = g_file_open_tmp("sgi-rad1-trace-XXXXXX", &log, NULL);
+    Rad to;
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    from = qtest_initf("-M none " QPCI_SGI_BRIDGE_HEAD
+                       "-audiodev none,id=a "
+                       "-device sgi-rad1-audio,audiodev=a,id=rad,addr=2");
+    extra = g_strdup_printf("-audiodev none,id=a -D %s "
+                            "-trace sgi_rad1_audio_* -incoming defer", log);
+    to = rad_boot_with("sgi-rad1-audio,audiodev=a", extra);
+    /* The queued frame is the silence lead: 1025 queued, 1024 taken. */
+    chan_start(&to, &ANALOG_OUT, guest_alloc(&alloc, 4096), 4096);
+
+    qtest_qmp_assert_success(to.qts, "{ 'execute': 'migrate-incoming', "
+                             "'arguments': { 'uri': %s } }", uri);
+    qtest_qmp_assert_success(from, "{ 'execute': 'stop' }");
+    sgi_migrate_stopped(from, uri);
+    sgi_migrate_resume(to.qts);
+    qtest_quit(from);
+    rad_quit(&to);
+
+    queue_totals(log, &accepted, &queued, &pushed, &lead);
+    g_assert_cmpuint(queued, >, 0);
+    g_assert_cmpuint(discard_total(log, "migration"), ==, queued);
+    g_assert_cmpuint(discard_total(log, "restart"), ==, 0);
+    g_assert_cmpuint(discard_total(log, "reset"), ==, 0);
+    g_unlink(log);
+    g_rmdir(dir);
+}
+
 #ifdef CONFIG_AUDIO_AAUDIO
 static void test_aaudio_output_and_mute(void)
 {
@@ -1552,6 +1595,8 @@ int main(int argc, char **argv)
                    test_audio_out_reset_drops_queue);
     qtest_add_func("/sgi-rad1-pci/audio-out-discard-trace",
                    test_audio_out_discard_trace);
+    qtest_add_func("/sgi-rad1-pci/audio-out-migration-discard",
+                   test_audio_out_migration_discard);
 #ifdef CONFIG_AUDIO_AAUDIO
     qtest_add_func("/sgi-rad1-pci/aaudio-output-and-mute",
                    test_aaudio_output_and_mute);
