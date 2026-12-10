@@ -146,3 +146,8 @@ families:
         values:
           - {value: "on", description: "fitted",
              evidence: "2019 Prism boot log, two functions"}
+      - name: monitor
+        description: "what the card's VGA connector has attached"
+        values:
+          - {value: vga, description: "a CRT on the VGA connector",
+             evidence: "the model's choice; whether a Prism has one is unknown (prism-graphics.rst)"}

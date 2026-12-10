@@ -457575,6 +457575,10 @@
                 {
                   "name": "secondary-function",
                   "value": "on"
+                },
+                {
+                  "name": "monitor",
+                  "value": "vga"
                 }
               ]
             },
@@ -457595,6 +457599,7 @@
                       "the secondary function's ID 4e6b and class 0x038000 are inferred from the family's pairs; no source gives them",
                       "whether the board carries an option ROM is unknown, and vga-posted stands in for the one the model does not run",
                       "the AGP status the card reports is the PROM's software expectation, not a read",
+                      "the CRT on the VGA connector is the model's choice: whether a Prism has a monitor attached is unknown",
                       "the TIOCA's reset values and GART fetch behaviour are unknown (prism-graphics.rst)"
                     ],
                     "name": "FireGL X2",
@@ -457650,6 +457655,19 @@
                             "description": "fitted",
                             "evidence": "2019 Prism boot log, two functions",
                             "value": "on"
+                          }
+                        ]
+                      },
+                      {
+                        "changeable": false,
+                        "default": "vga",
+                        "description": "what the card's VGA connector has attached",
+                        "name": "monitor",
+                        "values": [
+                          {
+                            "description": "a CRT on the VGA connector",
+                            "evidence": "the model's choice; whether a Prism has one is unknown (prism-graphics.rst)",
+                            "value": "vga"
                           }
                         ]
                       }

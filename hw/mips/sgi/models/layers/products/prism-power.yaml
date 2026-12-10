@@ -48,12 +48,14 @@ layer:
                   agp: {values: ["on"]}
                   vga-posted: {values: ["on"]}
                   secondary-function: {values: ["on"]}
+                  monitor: {values: ["vga"]}
                 limitations:
                   - "the board's memory is unknown: BAR 0 is the 128 MiB the 2019 boot log shows, and the model's frame buffer is all of it"
                   - "the other BAR sizes are unknown, and so is whether function 1 has one"
                   - "the secondary function's ID 4e6b and class 0x038000 are inferred from the family's pairs; no source gives them"
                   - "whether the board carries an option ROM is unknown, and vga-posted stands in for the one the model does not run"
                   - "the AGP status the card reports is the PROM's software expectation, not a read"
+                  - "the CRT on the VGA connector is the model's choice: whether a Prism has a monitor attached is unknown"
                   - "the TIOCA's reset values and GART fetch behaviour are unknown (prism-graphics.rst)"
         refusals:
           - family: voyager
