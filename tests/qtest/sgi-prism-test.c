@@ -639,6 +639,115 @@ static void test_agp_dma_through_the_gart(void)
     qtest_quit(qts);
 }
 
+/* A translation entry as the PROM stores it: valid, corelet, target GiB. */
+#define TIO_ITTE(i) (GLOBAL(TIO_NASID) + 0xb0008800ULL + 8 * (i))
+#define ITTE_VALUE(corelet, gib) (0x10000ULL | (corelet) << 12 | (gib))
+/* CPU physical address of big window @w at @off, on the TIO. */
+#define BIG(w, off) (((uint64_t)TIO_NASID << NASID_SHIFT) + \
+                     ((uint64_t)(w) << 30) + (off))
+#define R_MC_LOCATION 0x148
+
+static unsigned refusals(void)
+{
+    g_autofree char *contents = NULL;
+    unsigned n = 0;
+
+    if (g_file_get_contents(log_path, &contents, NULL, NULL)) {
+        for (const char *p = contents; (p = strstr(p, "sgi-tio: unsupported"));
+             p++) {
+            n++;
+        }
+    }
+    return n;
+}
+
+/* The five windows radeon's guest was given, reached as the PROM maps them. */
+static void test_big_windows_reach_the_pipe(void)
+{
+    QTestState *qts;
+    uint64_t v;
+
+    if (!qtest_has_device("ati-r300")) {
+        g_test_skip("ati-r300 is not in this build (it needs HAVE_SGI_GPU)");
+        return;
+    }
+    /* The root windows the guest's firmware reported for NASID 1, corelet 2. */
+    g_assert_cmphex(BIG(7, 0x100000), ==, 0x41c0100000ULL);
+    g_assert_cmphex(BIG(6, 0), ==, 0x4180000000ULL);
+    g_assert_cmphex(BIG(5, 0), ==, 0x4140000000ULL);
+    g_assert_cmphex(TIOCA_BASE + TIOCA_IO, ==, 0x4023000000ULL);
+    g_assert_cmphex(TIOCA_BASE + TIOCA_LEGACY, ==, 0x4028000000ULL);
+
+    start_with_pipe(&qts);
+    /* BAR 0 and BAR 2 where the PROM puts them, memory decode on. */
+    qtest_writel(qts, PIPE_CFG(0, 0x10), 0x08000000);
+    qtest_writel(qts, PIPE_CFG(0, 0x18), PIPE_BAR2);
+    qtest_writew(qts, PIPE_CFG(0, 4), 7);
+
+    /* No entry yet: window 7 is refused, and says so. */
+    qtest_readb(qts, BIG(7, PIPE_BAR2 + 0x3c2));
+    g_assert_cmpuint(refusals(), ==, 1);
+
+    /* The PROM's three entries for this card, stored and read back. */
+    qtest_writeq(qts, TIO_ITTE(6), ITTE_VALUE(2, 1));
+    qtest_writeq(qts, TIO_ITTE(5), ITTE_VALUE(2, 2));
+    qtest_writeq(qts, TIO_ITTE(4), ITTE_VALUE(2, 3));
+    g_assert_cmphex(qtest_readq(qts, TIO_ITTE(6)), ==, 0x12001);
+    g_assert_cmphex(qtest_readq(qts, TIO_ITTE(5)), ==, 0x12002);
+    g_assert_cmphex(qtest_readq(qts, TIO_ITTE(4)), ==, 0x12003);
+
+    /* BAR 2 through window 7: radeon's first byte read, then dwords. */
+    g_assert_cmphex(qtest_readb(qts, BIG(7, PIPE_BAR2 + 0x3c2)), ==, 0);
+    v = qtest_readl(qts, BIG(7, PIPE_BAR2 + 0xf8));
+    g_assert_cmphex(v, ==, 128 * MiB);
+    g_assert_cmphex(v, ==, pipe_rd(qts, 0xf8));
+    qtest_writel(qts, BIG(7, PIPE_BAR2 + R_MC_LOCATION), 0x7ff00148);
+    g_assert_cmphex(qtest_readl(qts, BIG(7, PIPE_BAR2 + R_MC_LOCATION)), ==,
+                    0x7ff00148);
+    g_assert_cmphex(pipe_rd(qts, R_MC_LOCATION), ==, 0x7ff00148);
+    g_assert_cmpuint(refusals(), ==, 1);
+
+    /* BAR 0 through window 7: the uncached 8-byte stores of fbdev. */
+    qtest_writeq(qts, BIG(7, 0x08000000 + 0x1000), 0x0123456789abcdefULL);
+    g_assert_cmphex(qtest_readq(qts, BIG(7, 0x08000000 + 0x1000)), ==,
+                    0x0123456789abcdefULL);
+    g_assert_cmphex(qtest_readl(qts, BIG(7, 0x08000000 + 0x1004)), ==,
+                    0x01234567);
+    g_assert_cmphex(qtest_readb(qts, BIG(7, 0x08000000 + 0x1001)), ==, 0xcd);
+
+    /* Windows 6 and 5 reach bus 0x40000000 and 0x80000000 (entries 5 and 4). */
+    qtest_writel(qts, PIPE_CFG(0, 0x10), 0x40000000);
+    qtest_writeq(qts, BIG(6, 0x2000), 0x1111222233334444ULL);
+    g_assert_cmphex(qtest_readq(qts, BIG(6, 0x2000)), ==,
+                    0x1111222233334444ULL);
+    qtest_writel(qts, PIPE_CFG(0, 0x10), 0x80000000);
+    qtest_writeq(qts, BIG(5, 0x2000), 0x5555666677778888ULL);
+    g_assert_cmphex(qtest_readq(qts, BIG(5, 0x2000)), ==,
+                    0x5555666677778888ULL);
+    g_assert_cmpuint(refusals(), ==, 1);
+
+    /* Legacy memory and I/O, with no entry: the card's BAR 2 and VGA ports. */
+    g_assert_cmphex(qtest_readl(qts, TIOCA_BASE + TIOCA_LEGACY + PIPE_BAR2 +
+                                0xf8), ==, 128 * MiB);
+    qtest_writeb(qts, TIOCA_BASE + TIOCA_IO + 0x3d4, 0x0e);
+    qtest_writeb(qts, TIOCA_BASE + TIOCA_IO + 0x3d5, 0x12);
+    qtest_writeb(qts, TIOCA_BASE + TIOCA_IO + 0x3d4, 0x0e);
+    g_assert_cmphex(qtest_readb(qts, TIOCA_BASE + TIOCA_IO + 0x3d5), ==, 0x12);
+
+    /* An invalid entry is refused as before; the neighbours stay valid. */
+    qtest_writeq(qts, TIO_ITTE(6), 0);
+    qtest_readb(qts, BIG(7, PIPE_BAR2 + 0x3c2));
+    g_assert_cmpuint(refusals(), ==, 2);
+    g_assert_cmphex(qtest_readq(qts, BIG(5, 0x2000)), ==,
+                    0x5555666677778888ULL);
+    /* Entry 7 serves the high window, which stays refused. */
+    qtest_writeq(qts, TIO_ITTE(7), ITTE_VALUE(2, 1));
+    qtest_readb(qts, BIG(8, PIPE_BAR2 + 0x3c2));
+    g_assert_cmpuint(refusals(), ==, 3);
+    assert_running(qts);
+    qtest_quit(qts);
+}
+
 /* Headless, the bus is empty and reads all ones. */
 static void test_headless_has_no_pipe(void)
 {
@@ -844,6 +953,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-prism/graphics/pipe", test_graphics_pipe);
     qtest_add_func("/sgi-prism/graphics/agp-dma-through-the-gart",
                    test_agp_dma_through_the_gart);
+    qtest_add_func("/sgi-prism/graphics/big-windows",
+                   test_big_windows_reach_the_pipe);
     qtest_add_func("/sgi-prism/graphics/default-and-headless",
                    test_pipe_by_default_not_headless);
     qtest_add_func("/sgi-prism/graphics/device-and-refusals",

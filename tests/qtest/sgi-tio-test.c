@@ -507,10 +507,13 @@ static void test_corelets(void)
     QTestState *qts = start(",with-tioca=1", CARD);
     uint64_t card = widget(2ULL << 28), v = 1;
     unsigned seen = 0, refused = 0;
-    /* Window w, 1 to 7, reads at w GiB; the BAR is 1 GiB up in the corelet. */
+    /*
+     * Window w, 1 to 7, reads at w GiB and takes entry w - 1; the BAR is 1 GiB
+     * up in the corelet.
+     */
     static const struct { unsigned w; uint64_t entry; } bad[] = {
         { 1, 0 }, { 3, 2 << 12 | 1 }, { 5, 2 << 12 | 1 },
-        { 6, ENTRY(2, 4) }, { 7, ENTRY(2, 1) },
+        { 6, ENTRY(2, 4) }, { 7, 2 << 12 | 1 },
     };
     static const struct { uint64_t off; unsigned size; } unlinked[] = {
         { 0, 8 }, { 0, 4 }, { 8, 8 },
@@ -554,22 +557,55 @@ static void test_corelets(void)
     g_assert_cmpuint(read_at(qts, card, 4, &v), ==, MEMTX_OK);
     g_assert_cmphex(v, ==, 0xffffffff);
 
+    /* Entry w - 1 serves window w, for every w from 1 to 7. */
+    for (unsigned w = 1; w < 8; w++) {
+        qtest_writeq(qts, global(1, ITTE + 8 * (w - 1)), ENTRY(2, 1));
+        g_assert_cmpuint(read_at(qts, widget((uint64_t)w << 30 | PCI_BAR1), 8,
+                                 &v), ==, MEMTX_OK);
+        g_assert_cmphex(v, ==, CARD_BAR1);
+        /* Not the next window, which has its own entry. */
+        if (w < 7) {
+            g_assert_cmpuint(read_at(qts, widget((uint64_t)(w + 1) << 30 |
+                                                 PCI_BAR1), 8, NULL), ==,
+                             MEMTX_DECODE_ERROR);
+            g_assert_cmpuint(refusals(), ==, ++refused);
+        }
+        qtest_writeq(qts, global(1, ITTE + 8 * (w - 1)), 0);
+    }
+    /* Widths and writes reach the card as they are, through window 7. */
     qtest_writeq(qts, global(1, ITTE + 8 * 6), ENTRY(2, 1));
-    g_assert_cmpuint(read_at(qts, widget(6ULL << 30 | PCI_BAR1), 8, &v), ==,
+    for (unsigned size = 1; size <= 8; size *= 2) {
+        unsigned skip = size == 8 ? 0 : 1;
+
+        v = 1;
+        g_assert_cmpuint(read_at(qts, widget(7ULL << 30 | (PCI_BAR1 + skip)),
+                                 size, &v), ==, MEMTX_OK);
+        g_assert_cmphex(v, ==,
+                        (CARD_BAR1 >> (8 * skip)) & (~0ULL >> (64 - 8 * size)));
+    }
+    /* The entry's corelet field picks the corelet: 3 holds nothing. */
+    qtest_writeq(qts, global(1, ITTE + 8 * 6), ENTRY(3, 1));
+    v = 1;
+    g_assert_cmpuint(read_at(qts, widget(7ULL << 30 | PCI_BAR1), 8, &v), ==,
                      MEMTX_OK);
-    g_assert_cmphex(v, ==, CARD_BAR1);
-    /* No or invalid entry, past 4 GiB, entry 7. */
+    g_assert_cmphex(v, ==, 0);
+    g_assert_cmpuint(log_count("no corelet linked: ID word read as 0"), ==,
+                     ++seen);
+    /* An invalid entry, and a target past the corelet's 4 GiB. */
     refused = refusals();
     for (unsigned i = 0; i < ARRAY_SIZE(bad); i++) {
-        qtest_writeq(qts, global(1, ITTE + 8 * bad[i].w), bad[i].entry);
+        qtest_writeq(qts, global(1, ITTE + 8 * (bad[i].w - 1)), bad[i].entry);
         g_assert_cmpuint(read_at(qts, widget((uint64_t)bad[i].w << 30 |
                                              PCI_BAR1), 8, NULL), ==,
                          MEMTX_DECODE_ERROR);
         g_assert_cmpuint(refusals(), ==, ++refused);
     }
-    /* Linux sends 8 GiB and up to entry 0; the model has no such entry. */
+    /* Entry 7 serves the high window, 8 GiB up, whose meaning is unknown. */
+    qtest_writeq(qts, global(1, ITTE + 8 * 7), ENTRY(2, 1));
     qtest_writeq(qts, global(1, ITTE), ENTRY(2, 1));
-    qtest_writeq(qts, global(1, ITTE + 16), ENTRY(2, 1));
+    g_assert_cmpuint(read_at(qts, widget(8ULL << 30 | PCI_BAR1), 8, NULL), ==,
+                     MEMTX_DECODE_ERROR);
+    g_assert_cmpuint(refusals(), ==, ++refused);
     g_assert_cmpuint(read_at(qts, widget(10ULL << 30 | PCI_BAR1), 8, NULL), ==,
                      MEMTX_DECODE_ERROR);
     g_assert_cmpuint(refusals(), ==, ++refused);
@@ -655,7 +691,7 @@ static void test_slot_trigger(void)
     /* A card's INTA stores its vector at slot 5's trigger, via the TIOCA. */
     place_card(qts);
     qtest_writeq(qts, global(1, SLOT_TARGET + SLOT(5)), TARGET(0, 0x100));
-    qtest_writeq(qts, global(1, ITTE + 8), ENTRY(2, 1));
+    qtest_writeq(qts, global(1, ITTE), ENTRY(2, 1));
     qtest_writeq(qts, widget(2ULL << 28) + CA_INTA_DEST,
                  0x45ULL << 56 | (TRIGGER(5) - CORETALK));
     qtest_writel(qts, widget(1ULL << 30 | (PCI_BAR0 + REG_INTERRUPT)), 1);
