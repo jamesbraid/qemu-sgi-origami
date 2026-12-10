@@ -3980,6 +3980,20 @@ if have_sgi_gpu
                'COBALT_REQUIRE_GPU': lavapipe.returncode() == 0 ? '1' : '0'},
          suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
          timeout: 3600)
+    # The command processor's loom models only build under --cfg loom, so the
+    # loop above never compiles them. Their own target directory keeps that
+    # flag from rebuilding the other crates' tests.
+    test('rust-sgi-pipeline-loom-tests', sh,
+         args: ['-c', 'exec "$0" "$@"',
+                sgi_gpu_cargo.full_path(),
+                'test', '--release', '--locked', '--lib',
+                '--manifest-path',
+                meson.project_source_root() / 'rust/sgi-pipeline-loom/Cargo.toml',
+                '--target-dir', meson.current_build_dir() / 'cargo-sgi-loom',
+                '--', 'models::', 'gfifo::loom_tests'],
+         env: {'RUSTFLAGS': '--cfg=loom'},
+         suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
+         timeout: 3600)
   endif
 endif
 stub_ss = ss.source_set()
