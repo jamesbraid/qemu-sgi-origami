@@ -6,11 +6,12 @@
 DM3: DMediaPro XIO video board
 ==================================
 
-Used in no machine: the catalogue fits no DM3 board and the model has no
-device for it. The guides name the Onyx 350 and the Tezro as the board's hosts
-(:src:`007-4647-001 xiii`, *established*), the machines of :ref:`sgi-ip53`,
-and an earlier guide names the Onyx 3000 and the Origin 3000
-(:src:`007-4317-001 xiii`, *established*), whose platform is :ref:`sgi-ip35`.
+Used in :ref:`sgi-ip53`: the ``tezro`` and ``onyx350`` machines take the
+board with ``-device sgi-dm3`` (:ref:`sgi-dm3-model`), and no catalogue entry
+or default fits it. The guides name the Onyx 350 and the Tezro as the board's
+hosts (:src:`007-4647-001 xiii`, *established*). An earlier guide names the
+Onyx 3000 and the Origin 3000 (:src:`007-4317-001 xiii`, *established*),
+whose platform is :ref:`sgi-ip35`; the model does not place the board there.
 
 .. seealso::
 
@@ -2479,10 +2480,113 @@ register that selects a pixel format. The format is chosen by the FPGA images
 the host loads, and the only registers that follow it are the output converter's
 8-bit flag and the converter coefficients, *software expectation*.
 
+.. _sgi-dm3-model:
+
+The model
+=========
+
+``-device sgi-dm3,slot=widget-13`` fits the board in the second XIO
+connector of a Tezro, and ``-device sgi-dm3,slot=widget-12`` in the XIO
+connector of an Onyx 350 module (:ref:`sgi-dm3-placement`), on the crossbar of
+the PIC that owns widget 0. The ``tezro-ip53`` and ``tezro-ip59`` topologies
+take it at widget 13, beside the optional V12 at widget 12, and the
+``onyx350-ip53`` and ``onyx350-ip59`` topologies at widget 12, where it
+excludes a V12. The IP59 topologies reuse the IP53 widgets, an
+*approximation*: no capture shows a DM3 with an IP59 node board. The machine
+refuses any other widget, and the one-processor Tezro, the Tezro rack, the
+Origin 350, the Origin 3000 and every other machine, because no source places
+the board there.
+
+The model is ``hw/misc/sgi-xt-digvid.c``, whose ``sgi-dm3`` type is the DM2's
+(:doc:`xt-digvid`) with one change: the identity text names a DM3 board
+assembly. Every register, the map RAM, the FPGA programming handshake, the GIF
+register file, the status ring and the interrupts are the DM2's, so a model
+choice of that page holds here unless the table below says otherwise. That the
+DM3 has the DM2's registers is *inferred* from the driver builds' identical
+constants (:ref:`sgi-dm3-vs-dm2`). The two boards' register-contract tests are
+``tests/qtest/octane-xt-digvid-test.c`` for the shared file and
+``tests/qtest/sgi-dm3-test.c`` for the DM3's recognition, identity, placement
+and interrupt path.
+
+.. _sgi-dm3-choices:
+
+Model choices
+-------------
+
+Every value below is the model's choice where no source gives one. Each is
+an *approximation*; the last column says what would settle it.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 28 42 30
+
+   * - Choice
+     - Model value
+     - What would settle it
+   * - Reset value of every register
+     - zero, except the identification word, the configuration word and the
+       one-wire register
+     - a power-on capture of the register file
+   * - Widget identification word ``0x04``
+     - revision 0, part ``0xc102``, manufacturer 682
+     - a capture of ``0x04``
+   * - Configuration word ``0x64``
+     - ``0x09``: subsystem 1, size code 1, map RAM type 0
+     - a capture of ``0x64`` and the size-code table
+   * - Widget status ``0x0c`` bit 5
+     - clear, so the driver does not warn of a 400 MB/s slot
+     - a capture of ``0x0c``
+   * - Board assembly
+     - ``030-1927-003`` revision B on a Tezro and ``030-1927-004`` revision A
+       on an Onyx 350, the assemblies the inventories list for each. An
+       explicit ``board-part`` replaces the part, and any part other than
+       ``030-1927-004`` gets revision B
+     - the assembly of each board in more inventories, and what the 1927
+       and 1928 assemblies are
+   * - Identity port ``0x9c``
+     - the :term:`Bridge`'s one-wire master layout, a DS2505 part whose record
+       names ``XT-DIGVID`` and a marked synthetic serial and barcode
+     - the accessor's bit layout and a captured read of the text
+   * - Map RAM
+     - 32768 entries, reset zero, valid when bit 29 is set and bit 28
+       clear, stores read back as written, size and type not tied to
+       ``0x64``
+     - a forced map RAM error and a read of an entry
+   * - Interrupt and DMA target widget
+     - the widget in bits 19:16 of ``0x34``, for the three interrupts and
+       the board's DMA requests alike
+     - the widget a DM3's DMA requests target (:ref:`sgi-dm3-mapram`)
+   * - Breakout box behind the control link
+     - the DM2's virtual VBOB endpoint
+     - the DM3 box's control messages and firmware
+   * - Unimplemented offsets
+     - read zero, write ignored, logged as unimplemented
+     - a capture of a stray access
+   * - Halfword, byte and 64-bit accesses
+     - refused: a processor access of another width than 32 bits faults
+       (the DM2's model does the same, :doc:`xt-digvid`)
+     - a capture of a stray access
+
 .. _sgi-dm3-limits:
 
 Model limits
 ============
 
-The model has no DM3. No catalogue machine fits the board and no guest sees
-one.
+The model does not place the board on the one-processor Tezro, the Tezro
+rack, the Origin 350, the Onyx 3000 or the Origin 3000, where no source gives
+a slot or widget (:ref:`sgi-dm3-placement`), and it does not exclude a board
+in the Tezro's PCI bus 4 slot 2, which shares a chassis opening with the
+DM3's slot. Its video path, the FPGA images
+and the LVDS links are the DM2's (:ref:`sgi-xt-digvid-model`): a frame
+moves only between the model's host-side sources and sinks.
+
+Tests
+=====
+
+``tests/qtest/sgi-dm3-test.c`` checks, on the Tezro and the Onyx 350, the
+widget part and manufacturer, the subsystem field, the cause word, the control
+word the PROM writes, the map RAM stores, the identity text the driver
+requires with each machine's default assembly, the link state across a reset and the error interrupt's arrival in
+the Bedrock; the V12 beside the board on the Tezro; each refusal above; and
+that the Octane2, the Onyx2, the Origin 300 and the Origin 3000 refuse the
+board, and that no property lets a user claim it.

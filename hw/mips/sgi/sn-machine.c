@@ -69,6 +69,7 @@
 #include "hw/misc/sgi-sn1-router.h"
 #include "hw/misc/sgi-sn0-module-management.h"
 #include "hw/misc/sgi-xbow.h"
+#include "hw/misc/sgi-xt-digvid.h"
 #include "hw/pci-host/sgi-bridge.h"
 #include "hw/pci-host/sgi-pic.h"
 #include "hw/pci-host/sgi-xbridge.h"
@@ -394,6 +395,10 @@ struct SGIMachineState {
     SGIXioLink pic_pipe_link;
     Object *pic_pipe;
     unsigned int pic_pipe_widget;
+    /* The same for a DM3 video board. */
+    SGIXioLink pic_video_link;
+    Object *pic_video;
+    unsigned int pic_video_widget;
     uint8_t elsc_dip_switches;
     uint32_t module_start_delay_ms;
 
@@ -11696,6 +11701,19 @@ static void sgi_machine_wire_node_power(SGIMachineState *s)
     }
 }
 
+/* Mark a PIC widget's link alive and route the node's window to it. */
+static void sgi_machine_bring_up_pic_widget(SGIMachineState *s,
+                                            unsigned int widget)
+{
+    SGIPICState *pic = SGI_PIC(s->pic_hosts[s->ip53_widget_zero_host]);
+    MemoryRegion *route;
+
+    sgi_xbow_mark_widget_alive(sgi_pic_pxbow(pic), widget, true, &error_fatal);
+    route = sgi_pic_routed_widget(pic, widget, &error_fatal);
+    sn1_node_set_ip53_pic_widget(SN1_NODE(s->bedrock_nodes[0]), widget, route,
+                                 &error_fatal);
+}
+
 /*
  * Brings up every empty XIO slot a `-device` board claimed. The board's
  * own realize, which runs once machine init has returned and every
@@ -11755,14 +11773,10 @@ static void sgi_machine_done(Notifier *notifier, void *data)
         }
     }
     if (s->pic_pipe && sgi_xio_link_complete(&s->pic_pipe_link)) {
-        SGIPICState *pic = SGI_PIC(s->pic_hosts[s->ip53_widget_zero_host]);
-        MemoryRegion *route;
-
-        sgi_xbow_mark_widget_alive(sgi_pic_pxbow(pic), s->pic_pipe_widget,
-                                   true, &error_fatal);
-        route = sgi_pic_routed_widget(pic, s->pic_pipe_widget, &error_fatal);
-        sn1_node_set_ip53_pic_widget(SN1_NODE(s->bedrock_nodes[0]),
-                                     s->pic_pipe_widget, route, &error_fatal);
+        sgi_machine_bring_up_pic_widget(s, s->pic_pipe_widget);
+    }
+    if (s->pic_video && sgi_xio_link_complete(&s->pic_video_link)) {
+        sgi_machine_bring_up_pic_widget(s, s->pic_video_widget);
     }
     if (s->bedrock_nodes) {
         g_autofree SN1NodeState **nodes = g_new(SN1NodeState *, s->num_nodes);
@@ -11967,6 +11981,10 @@ static SGIXioLink *sgi_machine_claim_pic_pipe(SGIMachineState *s,
         error_setg(errp, "graphics slot %s already holds a pipe", name);
         return NULL;
     }
+    if (s->pic_video && s->pic_video_widget == widget) {
+        error_setg(errp, "graphics slot %s already holds the DM3", name);
+        return NULL;
+    }
     sgi_xio_link_init(&s->pic_pipe_link, OBJECT(s), link_name,
                       OBJECT(pxbow), widget, board, 0);
     sgi_machine_link_board_pi(s, board, 0);
@@ -11989,6 +12007,83 @@ static SGIXioLink *sgi_machine_claim_pic_pipe(SGIMachineState *s,
     return &s->pic_pipe_link;
 }
 
+/*
+ * A DM3 claiming PIC widget @name: 13 on a Tezro, 12 on an Onyx 350. No
+ * source places it on another topology (dm3.rst, "Placement"), so they refuse.
+ */
+static SGIXioLink *sgi_machine_claim_pic_video(SGIMachineState *s,
+                                               Object *board,
+                                               const char *name,
+                                               SGIXioSlotPlace *place,
+                                               Error **errp)
+{
+    /* Keyed by topology name; the catalogue does not describe option boards. */
+    static const struct {
+        const char *topology;
+        unsigned int widget;
+        const char *part;
+    } dm3_slots[] = {
+        { "tezro-ip53", 13, SGI_DM3_TEZRO_PART },
+        { "tezro-ip59", 13, SGI_DM3_TEZRO_PART },
+        { "onyx350-ip53", 12, SGI_DM3_ONYX350_PART },
+        { "onyx350-ip59", 12, SGI_DM3_ONYX350_PART },
+    };
+    const char *topology = sgi_machine_topology(MACHINE(s))->name;
+    g_autofree char *link_name = g_strdup_printf("%s-link", name);
+    g_autofree char *part = NULL;
+    unsigned int widget;
+    SGIXbowState *pxbow;
+    size_t i;
+
+    for (i = 0; i < ARRAY_SIZE(dm3_slots); i++) {
+        if (g_str_equal(topology, dm3_slots[i].topology)) {
+            break;
+        }
+    }
+    if (i == ARRAY_SIZE(dm3_slots)) {
+        error_setg(errp, "no source places the DM3 on topology '%s'",
+                   topology);
+        return NULL;
+    }
+    if (qemu_strtoui(name + strlen("widget-"), NULL, 10, &widget) ||
+        widget != dm3_slots[i].widget) {
+        error_setg(errp, "the DM3 of topology '%s' is at widget-%u, not %s",
+                   topology, dm3_slots[i].widget, name);
+        return NULL;
+    }
+    if (s->pic_video) {
+        error_setg(errp, "slot %s already holds a DM3", name);
+        return NULL;
+    }
+    if (s->pic_pipe && s->pic_pipe_widget == widget) {
+        error_setg(errp, "slot %s already holds a pipe", name);
+        return NULL;
+    }
+    pxbow = sgi_pic_pxbow(SGI_PIC(s->pic_hosts[s->ip53_widget_zero_host]));
+    if (!pxbow) {
+        error_setg(errp, "slot %s has no PIC PXBOW", name);
+        return NULL;
+    }
+    /* An explicit board-part wins over the machine's assembly. */
+    part = object_property_get_str(board, "board-part", &error_abort);
+    if (!*part) {
+        object_property_set_str(board, "board-part", dm3_slots[i].part,
+                                &error_abort);
+    }
+    sgi_dm3_claim(board);
+    sgi_xio_link_init(&s->pic_video_link, OBJECT(s), link_name,
+                      OBJECT(pxbow), widget, board, 0);
+    s->pic_video = board;
+    s->pic_video_widget = widget;
+    place->module = 0;
+    place->widget = widget;
+    place->position = 0;
+    place->name = g_strdup(name);
+    place->label = g_strdup(name);
+    place->own_identity = true;
+    return &s->pic_video_link;
+}
+
 static SGIXioLink *sgi_machine_claim_xio_slot(Object *obj, Object *board,
                                               const char *name,
                                               SGIXioSlotPlace *place,
@@ -12007,6 +12102,9 @@ static SGIXioLink *sgi_machine_claim_xio_slot(Object *obj, Object *board,
                                              errp);
     }
     if (s->ip53_widget_zero_host_valid && g_str_has_prefix(name, "widget-")) {
+        if (object_dynamic_cast(board, TYPE_SGI_DM3)) {
+            return sgi_machine_claim_pic_video(s, board, name, place, errp);
+        }
         return sgi_machine_claim_pic_pipe(s, board, name, place, errp);
     }
 
