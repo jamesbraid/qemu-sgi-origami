@@ -578,6 +578,44 @@ static void test_memory_installed_population(void)
 }
 
 /*
+ * A configuration write that leaves every installed bank where it was renders
+ * no map: each render redraws every processor's whole-machine view.
+ */
+static void test_memory_config_rewrite_keeps_the_map(void)
+{
+    uint64_t config = memory_bank_config(2, 3) | memory_bank_config(3, 3);
+    g_autofree char *log = log_file_new();
+    g_autofree char *extra = g_strdup_printf(
+        "-d trace:flatview_new,trace:sgi_bedrock_md_perf0_write -D %s", log);
+    g_autofree char *contents = NULL;
+    g_autofree char *dropped = NULL;
+    QTestState *s = start_with_installed_memory(extra);
+    const char *same, *moved;
+
+    qtest_writeq(s, MD(0x8), config);
+    qtest_writeq(s, MD(0x10010), 1);
+    qtest_writeq(s, MD(0x8), config);
+    /* Bank 0 is not installed, so sizing it maps nothing. */
+    qtest_writeq(s, MD(0x8), config | memory_bank_config(0, 3));
+    qtest_writeq(s, MD(0x10010), 2);
+    qtest_writeq(s, MD(0x8), memory_bank_config(2, 3));
+    assert_bank_view_type(s, 2 * MEMORY_BANK_SIZE, "ram");
+    dropped = flat_view_region_type_at(s, "sgi-bedrock-md-memory-banks",
+                                       3 * MEMORY_BANK_SIZE);
+    g_assert_cmpstr(dropped, !=, "ram");
+    qtest_quit(s);
+
+    contents = log_file_take(log);
+    same = strstr(contents, "perf counter 0 <- 0x1");
+    moved = strstr(contents, "perf counter 0 <- 0x2");
+    g_assert_nonnull(same);
+    g_assert_nonnull(moved);
+    g_assert_null(g_strstr_len(same, moved - same, "flatview_new"));
+    /* Disabling bank 3 still renders. */
+    g_assert_nonnull(strstr(moved, "flatview_new"));
+}
+
+/*
  * Origin 300 exposes installed banks in fixed 1 GiB windows. This rejects a
  * raw-RAM mapping at zero and a mapping truncated to the 512 MiB backing.
  */
@@ -3330,6 +3368,8 @@ int main(int argc, char **argv)
     qtest_add_func("sn1/bedrock-md/memory-banks", test_memory_banks);
     qtest_add_func("sn1/bedrock-md/memory-installed-population",
                    test_memory_installed_population);
+    qtest_add_func("sn1/bedrock-md/memory-config-rewrite-keeps-the-map",
+                   test_memory_config_rewrite_keeps_the_map);
     qtest_add_func("sn1/bedrock-md/origin300-memory-aperture",
                    test_origin300_memory_aperture);
     qtest_add_func("sn1/bedrock-md/backdoors-installed-population",
