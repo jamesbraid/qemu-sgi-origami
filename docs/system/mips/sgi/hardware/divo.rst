@@ -50,9 +50,10 @@ are. The model never runs, and ships, no board firmware.
 The video path (the status block, the DMA buffers and the packets that
 complete them, the control words and the frame time) comes from a second
 read of the 2.4 driver and library, made for this model. Each fact below
-names where it was seen: the driver archive ``/usr/cpu/sysgen/IP27boot/divo.a``
-(offsets in its interrupt, DMA and ioctl modules) and the video daemon's
-plug-in ``/usr/lib32/dmedia/video/DIVO.so`` (addresses in its linked image).
+names where it was seen: the IP27 driver archive
+(:src:`divo-driver-ip27-2.4`, offsets in its interrupt, DMA and ioctl
+modules) and the video daemon's plug-in (:src:`divo-plugin-2.4`, addresses
+in its linked image).
 Which packing a transfer uses is the exception: no read settled it, and
 the model takes it from the row length, marked *approximation* where it
 is used. The packings' own layouts come from the guide's appendix C.
@@ -74,6 +75,10 @@ sends a stream's buffers at ``0x7dad80`` and the transfer end at
   software, for the part numbers, the ``hinv`` lines and the flash timing.
 - Published ``hinv -mv`` listings of boards with parts 030-1046-002,
   030-1305-001, 030-1305-003 and 030-1387-001.
+
+The video-in facts come from a third read, of the board's own firmware
+image and the driver and plug-in of the same package; `Video in`_ says how
+each is cited.
 
 Identity
 ========
@@ -281,8 +286,12 @@ board's consumer index from the status block before each store
    * - ``0x0d``
      - The host-to-board clock offset. Accepted.
      - *software expectation*
-   * - ``0x10``, ``0x12``
-     - Read a word or halfword at a board address. The model replies (see
+   * - ``0x10``, ``0x11``, ``0x12``
+     - Read a byte, a halfword or a word at a board address (bits 25:0).
+       The firmware does the load of that width and refuses an unaligned
+       halfword or word with code 14 (see `Video in`_). The library sends
+       ``0x10`` and ``0x12``, and no caller of ``0x11`` was seen. The
+       model replies to ``0x10`` and ``0x12`` and drops ``0x11`` (see
        `Firmware stand-in`_).
      - *software expectation*
    * - ``0x20``
@@ -462,8 +471,9 @@ Bridge's DMA window delivers each dword of them reversed, so the model puts
 each dword back (*inferred*; a guest run with a known picture showed it).
 
 What the host tells the board about a frame is four control words, read
-from the plug-in's memory-node control routine (``DIVO.so`` ``0x7d8100``,
-the size routine at ``0x7d63a0``): word 0 is the width in pixels, word 1 the
+from the plug-in's memory-node control routine (:src:`divo-plugin-2.4`, at
+``0x7d8100`` in the older numbering that `Video in`_ explains, the size
+routine at ``0x7d63a0``): word 0 is the width in pixels, word 1 the
 lines in a field (243 or 288), word 2 the dwords in a row of memory and
 word 6 the capture type. Word 2 is the packing's dwords for each smallest
 group of pixels times the width over the pixels in a group, which is
@@ -474,8 +484,8 @@ The capture type is 1 for a frame of both fields, whose word 1 is half the
 buffer's lines, and other values for one field of word 1's lines. The model
 plays a frame of both fields only for type 1 and one field otherwise, and
 a reset sets type 1 (*approximation* for the other values: 4 is the value
-the host writes when it is asked for 0 and for 4, and what it means is
-not established).
+the host writes when it is asked for 0 and for 4, and the firmware takes
+it as one field, see `Video in`_).
 
 The host chooses the packing among the 51 of the plug-in's table, at
 ``0x7e4af8``, each named as the packings of the owner's guide, appendix C
@@ -521,9 +531,13 @@ sends the abort only after an error). A third buffer, which the host
 does not send, is dropped.
 
 Where the frames go. A DIVO board has one ``out-sink`` link for each pipe on
-the board and on each LINC: ``-device sgi-video-file-sink,id=rec,path=...``
-and ``-device sgi-divo,slot=io2,id=divo,out-sink=rec`` for LINC 0 (pipe 0) and
-``out-sink1=`` for LINC 1 (pipe 1). The sink is the one the DM2 uses
+the board and on each LINC: ``out-sink`` for LINC 0 (pipe 0) and
+``out-sink1`` for LINC 1 (pipe 1). The shipped video library plays out on
+pipe 1 (`Video in`_), so a guest's playout is recorded with
+``-device sgi-video-file-sink,id=rec,path=...`` and
+``-device sgi-divo,slot=io2,id=divo,out-sink1=rec``; ``out-sink`` takes
+frames only from a host that plays out on pipe 0, which the library does
+not. The sink is the one the DM2 uses
 (:ref:`sgi-video-io`): a Y4M file, the raster and ``F30000:1001`` in the
 header, one ``FRAME`` for each buffer played. Without a sink the stream still
 completes and the frames are dropped. A guest run played a known picture and
@@ -531,8 +545,8 @@ a 20-frame clip, one frame to a transfer, and the file held the pictures.
 
 Inferno 6.2.5's output thread sends its buffers to the second transfer
 manager, which plays on pipe 1, so its output reaches ``out-sink1``, not
-``out-sink`` (*inferred* from which sink received the frames, not from a
-pipe index the host sends).
+``out-sink`` (*inferred* from which sink received the frames; the library's
+choice of pipe 1 for a playout agrees).
 
 Video in
 ========
@@ -628,46 +642,373 @@ What the guide states about the input:
      - *established*
      - Guide, chapter 2, table 2-3 and reporting (pages 40 and 42).
 
-What the guide, as checked, leaves open, each *unknown*. These are
-questions about the board's side; the guide answers the host's side in the
-table above:
+The guide gives only the host's side of a capture. The board's side comes
+from a read of the 2.4 board firmware image (:src:`divo-firmware-2.4`), the
+IP27 driver archive (:src:`divo-driver-ip27-2.4`) and the video plug-in
+(:src:`divo-plugin-2.4`), below. By the rating guide, what the
+firmware's code does is a *software expectation*: it shows what the board's
+processor runs and what the host relies on, not what the chips are, and
+nothing here was seen on a board. Firmware addresses are virtual addresses
+in its one load segment, plug-in addresses are in its n32 image linked at
+``0x5ffc0000``, and driver offsets are in the module that holds the
+routine. The plug-in addresses given elsewhere on this page are these
+minus ``0x5f810000``: the colour set-up is at ``0x7dbdc0`` there and
+``0x5ffebdc0`` here. It is the same code at a different base (*inferred*).
+No second plug-in is held, so a relink with the same layout is not
+excluded.
 
-- Which mailbox words carry a capture buffer, and whether they share the
-  control words and the start and stop word of `Video out`_.
-- Which of the two pipes a capture runs on. The guide gives the direction
-  of a path and says each pipe has an in and an out side, not how the
-  host's choice of source node maps to a pipe or a mailbox.
-- The layout of the packet that completes a capture buffer: its type,
-  where the slot, clock and frame counter sit, and whether the time code or
-  an error flag travels in it or only in the buffer information. The guide
-  says the time code and a transfer error reach the application, not how.
-- How the board tells the host of a lost sync or a dropped field. The guide
-  defines the two events; the board's report that raises them is not given.
-- Which values the board reads for the capture type, how a field's lines
-  are placed in the buffer for each of its three types, and the line count
-  of a captured field the board sends (the guide gives 243 and 288 active
-  lines in a field and 486 and 576 lines in the timing's raster).
-- What a read of the input's registers returns.
+Pipe and direction
+------------------
 
-A read of the shipped host driver's and video library's capture path, as
-`Sources`_ describes for the video-out facts, would give what the host
-sends and expects. Only a capture of a real board would show what the
-board does, and none is held.
+Direction belongs to the pipe, not to a mailbox word: the host never says
+which way a buffer goes. Pipe 0 (LINC 0) is the input pipe and pipe 1
+(LINC 1) the output pipe (*software expectation*). Four places agree:
+
+- The firmware reads bit 0 of window offset ``0x05000004`` once at start
+  (:src:`divo-firmware-2.4 0x8000b754, 0x8000b760`): set makes the pipe an
+  input pipe, clear an output pipe. Its own assertions fix the direction
+  value at 0 for input and 1 for output (:src:`divo-firmware-2.4
+  0x80002478, 0x80007608, 0x8000aab4`). One firmware image serves both
+  pipes, so this strap is what tells them apart (*inferred*). What the
+  strap is in hardware is *unknown*.
+- The driver gives the first function the role value 1 and the second the
+  role value 2, and keeps a flag word per pipe whose bit 0 marks an input
+  pipe (:src:`divo-driver-ip27-2.4 0x788 to 0x798` in its initialisation
+  module). Its error report says "input" when the bit is set, and its DMA
+  set-up and completion code take their input branches from it.
+- The library's path set-up gives the memory node of a capture path, one
+  with a video source node, pipe 0, and that of a playout path, one with a
+  video drain node, pipe 1 (:src:`divo-plugin-2.4 0x5ffe3094, 0x5ffe4230,
+  0x5ffea04c to 0x5ffea164`). It sends the driver 0 or 1 as the
+  pipe to match.
+- At start the library reads bit 7 of window offset ``0x07e08000`` on each
+  pipe and uses it to choose between two variants of the packing
+  microcode it loads (:src:`divo-plugin-2.4 0x5ffe0444 to 0x5ffe0494,
+  0x5ffe5e70`). It also uses that bit to place the source node: with
+  the bit set on pipe 0 the source node takes pipe 0, with it clear pipe 1,
+  and the drain node the reverse (:src:`divo-plugin-2.4 0x5ffe30d4,
+  0x5ffe3258, 0x5ffe424c to 0x5ffe42a4`). That the set variant packs video to
+  memory and the clear one unpacks it is *inferred* from the pairs of
+  variants the package holds. What the bit is in hardware is *unknown*.
+
+The library's start-up makes three opcode-``0x10`` reads, which are byte
+reads, on each pipe: ``0x07e08000``, of which bit 7 is the only bit it
+acts on, ``0x05000004`` and ``0x07e08004``.
+It writes bits 2 to 4 of ``0x05000004`` back as a byte, keeping bit 0,
+which is the firmware's strap and not something the library tests. Bit 3
+of ``0x07e08004`` is tested later, at source set-up. Nothing compares an
+answer with a constant: an all-zero and an all-ones answer both let the
+library finish (*software expectation*).
+
+Starting a capture
+------------------
+
+The host starts a capture with the words it uses for playout, in this order
+(*software expectation*):
+
+- Stream set-up, batched in block sends. Control word 3 is the video
+  standard (0 for 525-line, 1 for 625-line), 0 the width, 1 the lines in a
+  field, 2 the dwords in a row of memory, 4 the compression and 6 the
+  capture type. The library also sends source controls at indexes
+  ``0x05``, ``0x07``, ``0x0c``, ``0x10``, ``0x14``, ``0x16`` and ``0x19``,
+  whose input settings are *unknown*, and writes the colour matrix as word
+  writes to board addresses ``0x07e00050`` and ``0x07e00054``. The
+  firmware keeps only controls 0, 1, 2, 4, 6 and ``0x13`` as the words that
+  move a transfer (:src:`divo-firmware-2.4 0x80006108`).
+- Packer microcode, by the block loads ``0x23``, ``0x25`` and ``0x27``,
+  once for each change of packing.
+- The start word, control ``0x13`` with bit 0 set, before the first buffer.
+  The driver sets bit 1 as well when an argument of its DMA call is
+  non-zero. The firmware reads only bit 0, and what bit 1 means is
+  *unknown*.
+- One word for each buffer: ``0x21`` for slot 0 and ``0x24`` for slot 1,
+  alternating, with the page count in bits 57:49 and the descriptor's
+  address as for playout (`Video out`_). The driver takes the buffer empty
+  from the media pool, and the board writes the frame into its pages. It
+  waits for a free block when the pool is empty.
+- The stop word, control ``0x13`` with bit 0 clear, when the requested
+  number of buffers has been sent (a count of 0 means run until stopped).
+  The abort word ``0x26`` follows a DMA error.
+
+An input descriptor has a four-dword header, ``{0, the descriptor's own
+address high, its address low, checksum}``, and then a doubleword for each
+16 KiB page from offset ``0x50``, as for playout. The playout header
+differs (`Video out`_). The layout is a *software expectation*; the
+checksum is not described here.
+
+The capture type, control word 6, is 1 for an interleaved frame and 4 for
+one field (*software expectation*):
+
+- The firmware's control store keeps any 16-bit value written there
+  (:src:`divo-firmware-2.4 0x80006674`). Its sizing treats every value
+  other than 1 as a field (:src:`divo-firmware-2.4 0x8000d73c to
+  0x8000d784`), and its transfer start for an input pipe panics on a
+  value other than 1 or 4 (:src:`divo-firmware-2.4 0x8000cb2c to
+  0x8000cdd4`).
+- The reset value is 4 on the input pipe and 1 on the output pipe
+  (:src:`divo-firmware-2.4 0x8000b84c, 0x8000b850, 0x8000b858 to
+  0x8000b85c`). The model resets it to 1 on both (`Video out`_).
+- The library accepts 0, 1 and 4, sends 4 for its own 0 (:src:`divo-plugin-2.4
+  0x5ffe86a8, 0x5ffe8c7c`), and rejects 2 and 3 and every other value
+  with return code 2.
+
+The size rule, for uncompressed video: the firmware panics if the page
+count in the buffer word differs from the count it works out from its own
+controls (:src:`divo-firmware-2.4 0x8000c3b8, 0x8000c408`). The transfer
+size is the lines in a field times the dwords in a row times 4 bytes,
+doubled for a frame (:src:`divo-firmware-2.4 0x8000d700`), and the count is
+that size in 16 KiB pages. The driver's count is the buffer's byte count
+over 16384, rounded up, for a buffer of at most ``0x32a000`` bytes
+(*software expectation*). How the firmware rounds its own count for this
+check is *unknown*. Compression word 0 as the uncompressed case is *inferred* from word value
+1 selecting a separate check for Rice-coded video on an output pipe
+(:src:`divo-firmware-2.4 0x8000c424 to 0x8000c4a8`).
+
+The completion packet
+---------------------
+
+Each captured buffer completes with a ring entry of type ``0x8000``,
+128 bytes of 32 words (:src:`divo-firmware-2.4 0x80006cbc to
+0x80006f5c`). All of it is *software expectation* unless a row says
+otherwise.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 14 56 30
+
+   * - Word
+     - Content
+     - Rating
+   * - 0
+     - Type, ``0x8000``.
+     - *software expectation*
+   * - 1
+     - Slot, 0 or 1: the slot of the buffer word that started the
+       transfer.
+     - *software expectation*
+   * - 2, 3
+     - Board clock, high word first, latched at the field interrupt from
+       window offsets ``0x05000600`` and ``0x05000604``. The unit is
+       *unknown*: the library's conversion suggests nanoseconds after the
+       host's clock offset, which was not traced.
+     - *software expectation* for the source
+   * - 4, 5
+     - Field count, high word first: it goes up by 2 for a frame transfer
+       and by 1 for a field transfer, and its low bit is kept equal to the
+       firmware's field-bit word on input and opposite to it on output.
+     - *software expectation*
+   * - 6
+     - Transfer size in bytes, computed from the controls as in the size
+       rule, not the size of the host's buffer.
+     - *software expectation*
+   * - 7
+     - VITC flag of the first field: 1 if a VITC line passed its CRC (the
+       first line is tried, then the second) and bit 2 of window offset
+       ``0x05000400`` is clear. What that bit is in hardware is
+       *unknown*.
+     - *software expectation* for the test
+   * - 8
+     - VITC flag of the second field: 0 on capture.
+     - *software expectation*
+   * - 9 to 15
+     - First VITC block, 28 bytes: hour, minute, second, frame, time-code
+       type, even-field flag, user type, drop-frame flag, colour-lock flag
+       and four user bytes.
+     - *software expectation* for the fields, *inferred* for their byte
+       offsets
+   * - 16 to 22
+     - Second VITC block: in the layout, never filled on capture.
+     - *software expectation*
+   * - 23, 24
+     - SDTI flag (1 when the SDTI mode word is non-zero) and the SDTI
+       status word.
+     - *software expectation*
+   * - 25 to 29
+     - Unused.
+     - *software expectation*
+   * - 30
+     - Sequence number: the count of entries the board has sent. The host
+       sets the word to ``0xffffffff`` when it initialises the ring, and the
+       board's copy overwrites it.
+     - *software expectation*
+   * - 31
+     - Valid, 1. The board's host-interface copy writes words 30 and 31
+       after the rest, over whatever the sender put there
+       (:src:`divo-firmware-2.4 0x80006dfc to 0x80006e30`).
+     - *software expectation*
+
+The driver reads word 6 as the captured byte count. When the block is more
+than one page longer, it splits the block and returns the tail to the
+pool. It copies words 9 to 15 if word 7 is non-zero, words 16 to 22 if
+word 8 is, and word 24 if word 23 is, into the metadata that goes to the
+application with the buffer, and it takes the clock and count from words 2
+to 5 (*software expectation*). A capture that fails sends type
+``0x80000000`` with words 1 to 6 as above and words 7 and 8 zero
+(:src:`divo-firmware-2.4 0x8000edc0`).
+
+Status and drops
+----------------
+
+Input status arrives only as packets in the same ring, with the type in word
+0, and no status register is polled. Each type below is a *software
+expectation* from the firmware's code.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 18 82
+
+   * - Type
+     - Meaning and words
+   * - ``0x20``
+     - Sync lost on a link. Word 1 is the link, 1 for A and 2 for B
+       (:src:`divo-firmware-2.4 0x800088e8`).
+   * - ``0x01``
+     - Sync gained on a link, word 1 as above
+       (:src:`divo-firmware-2.4 0x8000897c`).
+   * - ``0x02``
+     - Input timing changed. Word 1 is the new timing, 0 for 525-line and
+       1 for 625-line (:src:`divo-firmware-2.4 0x800092ac to 0x80009560`).
+   * - ``0x10000``
+     - A field was dropped: sent once for each field time while the stream
+       runs with no buffer queued. Words 1 to 4 are the board clock and
+       the stream count, high word first.
+   * - ``0x100``, ``0x200``
+     - Field interrupt for the first or second field, word 0 only
+       (:src:`divo-firmware-2.4 0x800089f0, 0x80008d68 to 0x80008d98`).
+   * - ``0x80000000``
+     - Capture failed, as above.
+   * - ``0x80``
+     - Firmware error report (:src:`divo-firmware-2.4 0x80005a34`). Word 1
+       is the code, among them 18 and 20 for the link A and link B input
+       overflows, 19 and 21 for the output underflows, 53 for a firmware
+       panic and 55 for a bad timing.
+
+The exact entry into and exit from the drop state are *inferred*: the
+firmware's state routine was read in navigation only.
+
+The board senses the input standard itself. The firmware reads window
+offset ``0x07e08054``, takes bit 6 set as "no usable input" and bit 7 as
+the standard (1 for 625-line), and on a difference from its current timing
+reprograms the receiver and sends the ``0x02`` packet
+(:src:`divo-firmware-2.4 0x80008e98`). The bits' meanings are *inferred*
+from that use. The host reads bit 3 of window offset ``0x07e08004`` once, at
+path creation, as 625-line (:src:`divo-plugin-2.4 0x5ffe3110 to
+0x5ffe3138`), and only sets timing after that (*software expectation*).
+
+The firmware answers a register read with type ``0x04000000``: word 1 is
+the value and word 2 the return code (:src:`divo-firmware-2.4 0x80003ca8 to
+0x80003cb4`). The three read opcodes share one handler (:src:`divo-firmware-2.4
+0x8002e114, 0x80003ba0`): ``0x10`` is a byte load, ``0x11`` a halfword load
+and ``0x12`` a word load, all from board address bits 25:0
+(:src:`divo-firmware-2.4 0x80003be0, 0x80003c44, 0x80003ca0`). A halfword
+read with address bit 0 set and a word read with either low bit set return
+code 14 (:src:`divo-firmware-2.4 0x80003c1c, 0x80003c78`), and word 1 is
+then not written (:src:`divo-firmware-2.4 0x80003c30, 0x80003c8c`). As far as
+the firmware's code shows, it sends types ``0x10000`` and ``0x20000`` only as
+the field skip or repeat packet, and every send goes through one routine
+(:src:`divo-firmware-2.4 0x8000f2d8`); a type built at run time from other
+values was not traced (*software expectation*). Which reply type the host's
+read path accepts is *unknown*: the driver stores a ``0x04000000`` packet
+beside its consumer-index shadow and wakes the waiter, and a ``0x10000`` or
+``0x20000`` packet also wakes one.
+
+Field and pixel order
+---------------------
+
+With capture type 4 the firmware programs one DMA for each field into
+consecutive pages. With type 1 it programs each field with a row stride and
+skip equal to the row length, so a field's rows land on alternate rows of the buffer
+(*software expectation* for the programming, *inferred* for the
+interleave). Which field takes the even rows depends on the field
+dominance, the timing and the parity of the field count; the mapping to
+the guide's first and second field is *unknown*. The byte and component
+order within a row comes from the packing microcode the host loads, which
+neither the firmware nor the driver decodes. The guide's appendix C figures
+are assumed to hold for capture too, and may not, to the extent that the
+capture variant of the microcode differs (*unknown*).
+
+Still unknown
+-------------
+
+Each of these is *unknown*, with what would settle it:
+
+- Which field takes the even rows of an interleaved capture: a trace of the
+  firmware's frame-capture set-up for one field count and one dominance
+  together with the library's dominance names, or one capture of a still
+  frame with a known first field.
+- The pixel and component order of a capture: one capture of a known test
+  pattern in one packing.
+- What bit 1 of control ``0x13`` and the 88 bytes the driver copies from
+  its DMA call's argument do, and the exact drop-state transitions: a full
+  read of the library's transfer begin path and of the firmware's state
+  and trigger code.
+- What the strap and status bits are in hardware: bit 0 of ``0x05000004``,
+  bit 7 of ``0x07e08000``, bit 3 of ``0x07e08004``, bits 7 and 6 of
+  ``0x07e08054`` and bit 2 of ``0x05000400``. What would settle it is an
+  8-bit read of each on each pipe, with no input and with 525-line and
+  625-line input. The firmware reads each as a plain byte load, which
+  suggests no side effect but does not show one.
+- Which reply type the host's read path accepts, ``0x04000000`` or the
+  skip packet types: a full read of the driver's synchronous-read wait and
+  of the wake-up for each packet type.
+- The unit of the board clock in words 2 and 3: the library's conversion
+  suggests nanoseconds, and the driver's and library's conversions of it
+  were not traced.
+- Whether the driver takes the clock-and-count block that the firmware's
+  count thread sends on an output pipe as the playout completion.
+
+Where the model differs
+-----------------------
 
 The model keeps no direction for a stream. It treats every buffer word as
 a memory-to-video one: with an output sink set, a valid format and a buffer
 of the right size it reads the buffer from host memory and plays it to the
-sink, and it completes the buffer either way (*approximation*). A guest that sends a capture buffer
-on a pipe with an output sink therefore gets that pipe's memory in the
-sink, not a captured frame. No qtest pins this: ``sgi-divo-test.c`` covers
-playout only, and a test that asserted a capture buffer is played would
-fix the defect in place.
+sink, and it completes the buffer either way (*approximation*). A guest
+that sends a capture buffer on a pipe with an output sink therefore gets
+that pipe's memory in the sink, not a captured frame. No qtest pins this:
+``sgi-divo-test.c`` covers playout only, and a test that asserted a capture
+buffer is played would fix the defect in place. Four more differences a
+capture model must settle. In each, the model's value is an *approximation*
+and the firmware's or library's is a *software expectation*:
+
+- Reply type. The model answers opcode ``0x10`` with type ``0x10000`` and
+  ``0x12`` with ``0x20000``, drops ``0x11`` with ``LOG_UNIMP``, and always
+  reports status 0. The firmware answers all three reads with
+  ``0x04000000``, a value of the load's width, and code 14 for an
+  unaligned halfword or word read. It sends the other two types only for a
+  skipped or repeated field, so a capturing guest would read a model reply
+  as a dropped field (*inferred*).
+- Pipe numbering. The model plays whatever either pipe receives to that
+  pipe's sink and has no pipe number of its own, so a library playout
+  reaches ``out-sink1`` and a capture buffer on pipe 0 is played to
+  ``out-sink`` as if it were playout. The library puts a capture on pipe 0
+  and a playout on pipe 1.
+- Start-up reads. The model answers every read with 0 on both pipes. The
+  library takes the packing variant and the source node's pipe from bit 7
+  of ``0x07e08000``, which it needs as 1 on pipe 0 and 0 on pipe 1. With
+  both 0, it picks the unpacking variant of the microcode for a capture and
+  puts the source node on pipe 1 (*inferred*). Bit 0 of ``0x05000004`` is
+  read by the firmware, not the library, and would be 1 on pipe 0 and 0 on
+  pipe 1; it matters only to a model that runs the firmware's role
+  (*inferred*).
+- Count step. The model's playout frame counter goes up by 1 for each
+  frame. The firmware's count goes up by 2 for a frame and 1 for a field
+  in the same code for both directions, with a parity fix-up that keeps the
+  low bit opposite the field-bit word on output (:src:`divo-firmware-2.4
+  0x80008c58 to 0x80008c80, 0x80008ccc`). On output the firmware builds no
+  ``0x8000`` packet: the count reaches the host in a clock-and-count block
+  that a separate thread sends by DMA (:src:`divo-firmware-2.4 0x80007010`),
+  with 1 added to the low word when a record word is non-zero on an output
+  pipe (:src:`divo-firmware-2.4 0x80007124 to 0x80007130`). Whether the
+  driver takes that block as the playout completion is *unknown*, so the
+  model's ``0x8000`` packet for a playout buffer is an *approximation*
+  too.
 
 Firmware stand-in
 =================
 
 This stand-in is an *approximation*. Without it the video daemon's first
-read of a board register sends an opcode ``0x10`` word and waits for the
+read of a board register sends an opcode ``0x10`` read and waits for the
 reply packet for ever. The stand-in is the model's whole replacement for the
 board's firmware: it executes nothing and keeps no board memory. Every packet
 it sends, replies and consumer-index packets alike, goes out 100 microseconds
@@ -684,6 +1025,9 @@ the host to its wait.
    * - ``0x10``
      - Post a packet of type ``0x10000``: word 1 is the value (always 0),
        word 2 the status (0).
+   * - ``0x11``
+     - Not handled: logged with ``LOG_UNIMP``, and only its consumer-index
+       packet is sent.
    * - ``0x12``
      - Post a packet of type ``0x20000``, same words.
    * - ``0x20``
@@ -701,17 +1045,17 @@ the host to its wait.
 
 Limitation. The reply value is 0 for every address, not what the board
 holds, and a board write sent through the mailbox is dropped, so nothing a
-guest wrote that way reads back. Which of the two reply types goes with which opcode, how the byte count
-of a packer block is carried, and which packer a given opcode loads are not
+guest wrote that way reads back. Which reply types the host's read path
+accepts, how the byte count of a packer block is carried, and which packer a given opcode loads are not
 established (*unknown*); the model's choices only have to avoid the slot
 fault the host raises for a slot of 4 or more, so the slot is always 0 to 3.
 No event packet is ever sent. The frame-time completions of a video-out
 buffer are not replies; they are in `Video out`_.
 
-Each reply the stand-in sends is a packet type the shipped host
-code accepts, and the host's own text says a read blocks until type
-``0x10000`` or ``0x20000`` arrives (*software expectation*). Whether the
-chosen values are what the firmware sends is not known.
+The host's own text says a read blocks until type ``0x10000`` or
+``0x20000`` arrives (*software expectation*), which is why the stand-in
+sends them. The firmware sends ``0x04000000`` instead (see `Video in`_),
+and whether the host's read path accepts that is *unknown*.
 
 Discriminating test. ``tests/qtest/sgi-divo-test.c`` sends each opcode and
 checks the packet that lands in the ring: the type, the words, that the
@@ -723,7 +1067,8 @@ Model limits
 ============
 
 - The DIVO-DVC board and its codec cards, the VIP, the FPGAs, the video
-  engine and video in are not modelled. The packers' microcode and the
+  engine and video in are not modelled; `Video in`_ lists where the model
+  differs from the firmware for a capture. The packers' microcode and the
   frame format words the host sends are accepted and not run.
 - A video-out transfer plays 16, 24 and 32-bit frames (see `Video out`_)
   of the width in control word 0, at the model's frame rates, and no event, retrace or sync packet
