@@ -140,6 +140,12 @@ typedef struct DSP56300Ops {
      * owns.
      */
     void (*peripheral_reset)(void *opaque);
+    /*
+     * Optional: the core began servicing the interrupt at this vector
+     * offset. A device whose request clears on acknowledge (the DSP56001's
+     * host command) learns it here.
+     */
+    void (*irq_taken)(void *opaque, uint32_t vector);
 } DSP56300Ops;
 
 typedef enum DSP56300RunState {
