@@ -386,11 +386,7 @@ fn the_pinning_scenes_match_the_cpu_and_the_stages_run_in_the_kernel() {
     }
     assert_eq!(seen, staged.len());
     // What the kernels refuse, which stops the device.
-    let expect = [
-        "pin blend codes beyond the tables, b35ccda6627",
-        "pin 3D draw into an 8-bit buffer: nothing drawn, logged, rendering-engine.rst 3D drawing",
-        "pin pixel copy: overlapping rectangle and a scaled copy, 6f8751802db",
-    ];
+    let expect = ["pin pixel copy: overlapping rectangle and a scaled copy, 6f8751802db"];
     assert_eq!(stopped, expect);
 }
 

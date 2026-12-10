@@ -1018,6 +1018,7 @@ impl Engine {
             } else {
                 g.triangle(&self.st, mem, t);
             }
+            notes.extend(g.take_notes());
             draw3d::ignored(&self.st, notes);
             return;
         }
@@ -2152,7 +2153,9 @@ impl Engine {
             return false;
         };
         g.xfer_triangle(&self.st, mem, t);
+        let notes = g.take_notes();
         self.held_xfer = true;
+        self.xfer_notes(mem, notes);
         true
     }
 
@@ -2170,7 +2173,9 @@ impl Engine {
             return false;
         };
         g.xfer_line(&self.st, mem, a, b);
+        let notes = g.take_notes();
         self.held_xfer = true;
+        self.xfer_notes(mem, notes);
         true
     }
 

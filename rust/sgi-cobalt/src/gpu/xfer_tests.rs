@@ -572,22 +572,23 @@ fn a_constant_alpha_blend_of_a_copy_matches_the_cpu() {
     }
 }
 
-/// A primitive that reads pixels it stores is the CPU's, whichever way the
-/// copy moves.
+/// A copy onto itself with its source below its pixel (or right of it on one row) is drawn in
+/// bands, as the CPU's order reads each texel before it stores it. One with the source above or
+/// left of its pixel reads what the walk has stored: the kernels refuse it.
 #[test]
-fn an_overlapping_copy_in_every_direction_is_the_cpus() {
+fn an_overlapping_copy_is_drawn_in_bands_or_refused() {
     let Some(a) = adapter() else { return };
     let mut gpu = new_gpu(&a, POOL_PAGES);
-    for (dx, dy) in [(3, 2), (3, -2), (-3, -2), (-3, 2), (3, 0), (0, 2)] {
+    for (dx, dy) in [(3, 2), (3, -2), (-3, -2), (-3, 2), (3, 0), (0, 2), (-3, 0), (0, -2), (1, 9)] {
         let s = overlapping_copy(dx, dy);
         let (stats, g) = same(&s, gpu);
         gpu = g;
-        assert_eq!(
-            (stats.transfers, stats.cpu_routed),
-            (0, 2),
-            "{}: {stats:?}",
-            s.meta
-        );
+        let drawn = dy > 0 || (dy == 0 && dx > 0);
+        if drawn {
+            assert!(stats.transfers >= 2 && stats.cpu_routed == 0, "{}: {stats:?}", s.meta);
+        } else {
+            assert_eq!((stats.transfers, stats.cpu_routed), (0, 2), "{}: {stats:?}", s.meta);
+        }
     }
 }
 

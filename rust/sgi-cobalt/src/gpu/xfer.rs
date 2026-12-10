@@ -6,7 +6,8 @@
 use bytemuck::{Pod, Zeroable};
 
 use super::raster::{
-    BufCfg, Draw, Prepared, Reads, Rec, Slot, TexV, ALPHA, AREA_LIMIT, BLEND, LOGIC, MASK, XFER,
+    BufCfg, Draw, Notes, Prepared, Reads, Rec, Slot, TexV, ALPHA, AREA_LIMIT, BLEND, LOGIC, MASK,
+    NO_BUFFER, XFER,
 };
 use super::Why;
 use crate::draw::{corner, origin, surface, xy};
@@ -52,6 +53,7 @@ fn q16(bits: u32) -> i64 {
 }
 
 /// What the state asks of every primitive of a transfer.
+#[derive(Clone)]
 struct Setup {
     slot: Slot,
     dst: BufCfg,
@@ -60,19 +62,24 @@ struct Setup {
     src: BufCfg,
     sbytes: u32,
     bias: [i64; 2],
+    /// What the CPU reference notes of the state, which the draw carries.
+    notes: Notes,
 }
 
 enum Skip {
     Refuse(Why),
     Nothing,
+    /// The CPU reference draws nothing, as this says (with its notes).
+    Drop(Prepared),
 }
 
-/// The state's side of `Xfer::new`: `Refuse` wherever it notes or logs
-/// something, `Nothing` where it quietly draws nothing.
+/// The state's side of `Xfer::new` and `Target::new`: the notes the CPU reference makes of it,
+/// and `Drop` where it draws nothing, as it does.
 fn setup(st: &State) -> Result<Setup, Skip> {
     let on = |bit: u32| st.mode & bit != 0;
+    let mut notes = Notes::new();
     if on(mode::DEPTH_TEST | mode::STENCIL_TEST | mode::FOG) {
-        return Err(Skip::Refuse(Why::XferState));
+        notes.push((0x8_0500, "depth, stencil and fog tests"));
     }
     let logic = on(mode::LOGIC_OP);
     if on(mode::BLEND) && !logic {
@@ -82,30 +89,35 @@ fn setup(st: &State) -> Result<Setup, Skip> {
             st.blend[0] >> 20 & 15,
         );
         if dst > 11 || src > 12 || eq > 4 {
-            return Err(Skip::Refuse(Why::BlendCode));
+            notes.push((0x8_0400, "blend factor or equation outside the known codes"));
         }
     }
+    let drop = |notes: Notes, p: Prepared| Skip::Drop(p.noted(notes));
     if on(mode::COLOUR_DISCARD) {
-        return Err(Skip::Nothing);
+        return Err(drop(notes, Prepared::Nothing));
     }
     let f = st.colour_fmt;
-    let ddepth =
-        Depth::from_field(color_format::buf_depth::get(f)).ok_or(Skip::Refuse(Why::XferDest))?;
     let dst_id = color_format::desc_id::get(f) as usize;
-    let dsurf =
-        surface(st, dst_id, color_format::linear::get(f) != 0).ok_or(Skip::Refuse(Why::XferDest))?;
+    let found = Depth::from_field(color_format::buf_depth::get(f))
+        .and_then(|d| Some((d, surface(st, dst_id, color_format::linear::get(f) != 0)?)));
+    let Some((ddepth, dsurf)) = found else {
+        return Err(drop(notes, Prepared::Log(NO_BUFFER)));
+    };
     let flat = dsurf.is_flat();
+    let Some(desc) = BufCfg::of_desc(dst_id, st.desc[dst_id] as u32) else {
+        return Err(Skip::Refuse(Why::XferDest));
+    };
     let dst = BufCfg {
         bpp: ddepth.bytes() as u32,
         flat: u32::from(flat),
-        ..BufCfg::of_desc(dst_id, st.desc[dst_id] as u32).ok_or(Skip::Refuse(Why::XferDest))?
+        ..desc
     };
     let sf = st.tex_param[0];
     let sty = texgen_format::tex_type::get(sf);
     let dty = color_format::color_type::get(f);
     let matrix = on(mode::COLOUR_MATRIX);
     if matrix && (st.cmat[20], st.cmat[21]) != (0, u32::MAX) {
-        return Err(Skip::Refuse(Why::XferMatrix));
+        notes.push((0x7_0010, "colour matrix clamp bounds"));
     }
     let sdepth = Depth::from_field(texgen_format::buf_depth::get(sf));
     let raw = !matrix
@@ -113,15 +125,19 @@ fn setup(st: &State) -> Result<Setup, Skip> {
         && (DEPTH.contains(&sty)
             || (LAYOUT.contains(&sty) && (sty == dty || !COLOUR.contains(&dty))));
     let converts = texel_to_rgba(sty, 0).is_some() && COLOUR.contains(&dty);
-    let sdepth = sdepth
-        .filter(|_| raw || converts)
-        .ok_or(Skip::Refuse(Why::XferSource))?;
+    let Some(sdepth) = sdepth.filter(|_| raw || converts) else {
+        notes.push((0x7_0000, "texture format"));
+        return Err(drop(notes, Prepared::Nothing));
+    };
     let src_id = texgen_format::desc_id::get(sf) as usize;
-    let ssurf = surface(st, src_id, texgen_format::linear::get(sf) != 0)
-        .ok_or(Skip::Refuse(Why::XferSource))?;
+    let ssurf = surface(st, src_id, texgen_format::linear::get(sf) != 0);
+    let Some((ssurf, sdesc)) = ssurf.zip(BufCfg::of_desc(src_id, st.desc[src_id] as u32)) else {
+        let miss = Prepared::Log("sgi-cobalt-engine: draw outside the buffer's tiles");
+        return Err(drop(notes, miss));
+    };
     let src = BufCfg {
         flat: u32::from(ssurf.is_flat()),
-        ..BufCfg::of_desc(src_id, st.desc[src_id] as u32).ok_or(Skip::Refuse(Why::XferSource))?
+        ..sdesc
     };
 
     let flags = XFER
@@ -203,6 +219,7 @@ fn setup(st: &State) -> Result<Setup, Skip> {
         src,
         sbytes: cfg.sbytes,
         bias: [i64::from(cfg.bias[0]), i64::from(cfg.bias[1])],
+        notes,
     })
 }
 
@@ -217,6 +234,7 @@ fn reads(st: &State, su: &Setup, q: [(i64, i64); 2], bbox: [i32; 4]) -> Reads {
         pages: Vec::new(),
         descs: vec![(su.src.id as usize, su.src)],
         apart: false,
+        reach: [lo[0], lo[1], hi[0], hi[1]],
     };
     if hi[0] >= 0 && hi[1] >= 0 {
         // A texel left of or above the source is skipped, so only the rest can be read.
@@ -281,7 +299,8 @@ fn finish(st: &State, su: Setup, rec: Rec, reach: [i64; 4], q: [(i64, i64); 2]) 
     let bbox = match grid(&su, reach) {
         Ok(b) => b,
         Err(Skip::Refuse(why)) => return Prepared::Refuse(why),
-        Err(Skip::Nothing) => return Prepared::Nothing,
+        Err(Skip::Nothing) => return Prepared::Nothing.noted(su.notes),
+        Err(Skip::Drop(p)) => return p,
     };
     let reads = reads(st, &su, q, bbox);
     Prepared::Draw(Box::new(Draw {
@@ -293,6 +312,7 @@ fn finish(st: &State, su: Setup, rec: Rec, reach: [i64; 4], q: [(i64, i64); 2]) 
         tex: None,
         reads: Some(reads),
     }))
+    .noted(su.notes)
 }
 
 /// The CPU notes a line whose texel is at or past byte 2048 of a flat source
@@ -319,18 +339,20 @@ fn note_wide_source(su: &Setup, a: &Vertex, b: &Vertex, n: i32) {
 
 /// A line of the transfer: a row of texels, the end pixel left out.
 pub(super) fn line(st: &State, a: &Vertex, b: &Vertex) -> Prepared {
-    let su = match setup(st) {
+    let mut su = match setup(st) {
         Ok(s) => s,
         Err(Skip::Refuse(why)) => return Prepared::Refuse(why),
         Err(Skip::Nothing) => return Prepared::Nothing,
+        Err(Skip::Drop(p)) => return p,
     };
     let ((x0, y0), (x1, y1)) = (xy(st, a), xy(st, b));
     let n = x1.abs_diff(x0).max(y1.abs_diff(y0));
     if n > MAX_LINE {
-        return Prepared::Refuse(Why::XferSize);
+        su.notes.push((0x7_0001, "line over 8192 pixels"));
+        return Prepared::Nothing.noted(su.notes);
     }
     if n == 0 {
-        return Prepared::Nothing;
+        return Prepared::Nothing.noted(su.notes);
     }
     note_wide_source(&su, a, b, n as i32);
     let (qa, qb) = ([q16(a[2]), q16(a[3])], [q16(b[2]), q16(b[3])]);
@@ -371,10 +393,11 @@ fn ceil64(v: i64) -> i64 {
 
 /// A triangle, two of which copy a rectangle.
 pub(super) fn triangle(st: &State, t: &[Vertex; 3]) -> Prepared {
-    let su = match setup(st) {
+    let mut su = match setup(st) {
         Ok(s) => s,
         Err(Skip::Refuse(why)) => return Prepared::Refuse(why),
         Err(Skip::Nothing) => return Prepared::Nothing,
+        Err(Skip::Drop(p)) => return p,
     };
     let (ox, oy) = origin(st);
     let pts = t.map(|v| {
@@ -384,17 +407,18 @@ pub(super) fn triangle(st: &State, t: &[Vertex; 3]) -> Prepared {
         ))
     });
     let [Some(p0), Some(p1), Some(p2)] = pts else {
-        return Prepared::Nothing;
+        return Prepared::Nothing.noted(su.notes);
     };
     let wide = |p: (i32, i32)| (i64::from(p.0), i64::from(p.1));
     let (p0, p1, p2) = (wide(p0), wide(p1), wide(p2));
     let area = (p1.0 - p0.0) * (p2.1 - p0.1) - (p1.1 - p0.1) * (p2.0 - p0.0);
     if area == 0 {
-        return Prepared::Nothing;
+        return Prepared::Nothing.noted(su.notes);
     }
     let span = |a: i64, b: i64, c: i64| a.max(b).max(c) - a.min(b).min(c);
     if span(p0.0, p1.0, p2.0) > MAX_SIDE || span(p0.1, p1.1, p2.1) > MAX_SIDE {
-        return Prepared::Refuse(Why::XferSize);
+        su.notes.push((0x7_0002, "triangle over 4096 pixels"));
+        return Prepared::Nothing.noted(su.notes);
     }
     if area.abs() >= AREA_LIMIT {
         return Prepared::Refuse(Why::XferSize);
@@ -436,5 +460,72 @@ pub(super) fn triangle(st: &State, t: &[Vertex; 3]) -> Prepared {
         )
     };
     let (sx, sy) = (range(0), range(1));
+    // The offset from a pixel to its texel, where every vertex has the same.
+    let off = |axis: usize| {
+        let d = |i: usize| q[i][axis] - [pts[i].0, pts[i].1][axis] * 1024;
+        (d(0) == d(1) && d(1) == d(2)).then(|| (d(0) + su.bias[axis]) >> 16)
+    };
+    if let (Some(ox), Some(oy)) = (off(0), off(1)) {
+        if let Some(p) = strips(st, &su, &rec, reach, (ox, oy)) {
+            return p;
+        }
+    }
     finish(st, su, rec, reach, [(sx.0, sy.0), (sx.1, sy.1)])
+}
+
+/// A copy within one buffer whose texel is `off` from its pixel and whose source overlaps its
+/// destination. The CPU reads each texel just before it stores a pixel, in row order, so a source
+/// below (or, on one row, right of) its pixel is never one already stored: the copy is the same
+/// as one that reads every texel first. Parallel tiles cannot do that in one batch, so it is
+/// drawn in bands as tall (or wide) as the offset, each in a batch of its own after the one
+/// before. A source above or left of its pixel reads what the walk has stored, which the tiles
+/// do not keep: None, and the draw is refused.
+fn strips(st: &State, su: &Setup, rec: &Rec, reach: [i64; 4], off: (i64, i64)) -> Option<Prepared> {
+    let same = su.src.id == su.dst.id && su.src.flat == 0 && su.dst.flat == 0;
+    let [gx0, gy0, gx1, gy1] = grid(su, reach).ok()?.map(i64::from);
+    let (ox, oy) = off;
+    let bytes = |x0: i64, y0: i64, x1: i64, y1: i64, n: i64| [x0 * n, y0, (x1 + 1) * n - 1, y1];
+    let (d, n) = (i64::from(su.dst.bpp), i64::from(su.sbytes));
+    let whole = super::raster::bytes_apart(
+        &st.tlb,
+        &su.dst,
+        bytes(gx0, gy0, gx1, gy1, d),
+        &su.src,
+        bytes(gx0 + ox, gy0 + oy, gx1 + ox, gy1 + oy, n),
+    );
+    if !same || whole {
+        return None;
+    }
+    // Rows when the source is below the pixel, columns on one row when it is right of it.
+    let (rows, step) = match (oy, ox) {
+        (oy, _) if oy > 0 => (true, oy),
+        (0, ox) if ox > 0 && d == n => (false, ox),
+        _ => return None,
+    };
+    let last = if rows { gy1 } else { gx1 };
+    let mut band = Vec::new();
+    let mut at = if rows { gy0 } else { gx0 };
+    while at <= last {
+        let end = (at + step - 1).min(last);
+        let b = if rows {
+            [gx0, at, gx1, end]
+        } else {
+            [at, gy0, end, gy1]
+        };
+        let mut one = su.clone();
+        one.bounds = [
+            one.bounds[0].max(b[0]),
+            one.bounds[1].max(b[1]),
+            one.bounds[2].min(b[2]),
+            one.bounds[3].min(b[3]),
+        ];
+        one.slot.bounds = one.bounds.map(|v| v as i32);
+        if !band.is_empty() {
+            one.notes.clear();
+        }
+        let q = |x: i64, y: i64| ((x + ox) * 65536 - su.bias[0], (y + oy) * 65536 - su.bias[1]);
+        band.push(finish(st, one, *rec, b, [q(b[0], b[1]), q(b[2], b[3])]));
+        at = end + 1;
+    }
+    Some(Prepared::Many(band))
 }
