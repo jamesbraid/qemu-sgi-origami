@@ -41,8 +41,8 @@
 #define OP_RING_BASE        0x09
 #define OP_BUFFER_BASE      0x0c
 #define OP_RING_CONSUMED    0x0b
-#define OP_READ_WORD        0x10
-#define OP_READ_HALF        0x12
+#define OP_READ_BYTE        0x10
+#define OP_READ_WORD        0x12
 #define OP_BLOCK_SEND       0x20
 #define OP_DMA_BUFFER0      0x21
 #define OP_LOAD_FIRST       0x23
@@ -258,7 +258,7 @@ static void test_interrupt(void *obj, void *data, QGuestAllocator *alloc)
     ring_setup(&t);
     ack(&t);
     g_assert(!pin(&t));
-    mb_send(&t, 1, op_word(OP_READ_WORD, 0x100));
+    mb_send(&t, 1, op_word(OP_READ_BYTE, 0x100));
     g_assert(pin(&t));
     g_assert_cmphex(rd(&t, STATUS) & (3u << 20), ==, 1u << 20);
     /* A write of a zero bit changes nothing. */
@@ -267,7 +267,7 @@ static void test_interrupt(void *obj, void *data, QGuestAllocator *alloc)
     ack(&t);
     g_assert(!pin(&t));
     g_assert_cmphex(rd(&t, STATUS) & (3u << 20), ==, 0);
-    mb_send(&t, 2, op_word(OP_READ_WORD, 0x104));
+    mb_send(&t, 2, op_word(OP_READ_BYTE, 0x104));
     g_assert(pin(&t));
     /* Bits 21 and 20 clear together; the panic bit never sets. */
     wr(&t, STATUS, 3u << 20);
@@ -319,7 +319,7 @@ static void test_consumer(void *obj, void *data, QGuestAllocator *alloc)
     g_assert_cmphex(mem_word(&t, status + STATUS_CONSUMER), ==, 8);
 }
 
-/* Approximation: the word reads and halfword reads get their reply types. */
+/* Approximation: the byte reads and word reads get their reply types. */
 static void test_standin_replies(void *obj, void *data, QGuestAllocator *alloc)
 {
     Divo t;
@@ -327,14 +327,14 @@ static void test_standin_replies(void *obj, void *data, QGuestAllocator *alloc)
     divo_open(&t, obj, alloc);
     ring_setup(&t);
     /* Entry 0 is the consumer packet for the announcement itself. */
-    mb_send(&t, 1, op_word(OP_READ_WORD, 0x7e08000));
+    mb_send(&t, 1, op_word(OP_READ_BYTE, 0x7e08000));
     g_assert_cmphex(entry_word(&t, 1, 0), ==, 0x01000000);
     g_assert(entry_valid(&t, 2));
     g_assert_cmphex(entry_word(&t, 2, 0), ==, 0x10000);
     g_assert_cmphex(entry_word(&t, 2, 1), ==, 0);
     g_assert_cmphex(entry_word(&t, 2, 2), ==, 0);
     g_assert(!entry_valid(&t, 3));
-    mb_send(&t, 2, op_word(OP_READ_HALF, 0x5000004));
+    mb_send(&t, 2, op_word(OP_READ_WORD, 0x5000004));
     g_assert(entry_valid(&t, 4));
     g_assert_cmphex(entry_word(&t, 4, 0), ==, 0x20000);
 }
@@ -389,7 +389,7 @@ static void test_ring_position(void *obj, void *data, QGuestAllocator *alloc)
     /* The report is not itself acknowledged. */
     g_assert(!entry_valid(&t, 1));
     qtest_writel(t.qts, HUB_ALIAS(t.ring) + 11 * ENTRY + VALID, 1);
-    mb_send(&t, 2, op_word(OP_READ_WORD, 0));
+    mb_send(&t, 2, op_word(OP_READ_BYTE, 0));
     g_assert(entry_valid(&t, 10));
     g_assert_cmphex(entry_word(&t, 10, 0), ==, 0x01000000);
     /* A valid entry is not overwritten; the reply waits for the host. */
@@ -402,7 +402,7 @@ static void test_ring_position(void *obj, void *data, QGuestAllocator *alloc)
 
     /* The ring wraps after 64 entries; entry 0 still holds an old packet. */
     mb_send(&t, 5, op_word(OP_RING_CONSUMED, 62));
-    mb_send(&t, 6, op_word(OP_READ_WORD, 0));
+    mb_send(&t, 6, op_word(OP_READ_BYTE, 0));
     g_assert_cmphex(entry_word(&t, 63, 0), ==, 0x01000000);
     g_assert_cmphex(entry_word(&t, 63, 1), ==, 6);
     g_assert_cmphex(entry_word(&t, 0, 1), ==, 0);
@@ -416,10 +416,10 @@ static void test_ring_late_report(void *obj, void *data,
 
     divo_open(&t, obj, alloc);
     ring_setup(&t);
-    mb_send(&t, 1, op_word(OP_READ_WORD, 0));
+    mb_send(&t, 1, op_word(OP_READ_BYTE, 0));
     /* The host consumed entry 0 while entries 1 and 2 were already posted. */
     mb_send(&t, 2, op_word(OP_RING_CONSUMED, 0));
-    mb_send(&t, 3, op_word(OP_READ_WORD, 0));
+    mb_send(&t, 3, op_word(OP_READ_BYTE, 0));
     g_assert_cmphex(entry_word(&t, 3, 0), ==, 0x01000000);
     g_assert_cmphex(entry_word(&t, 3, 1), ==, 3);
     g_assert_cmphex(entry_word(&t, 4, 0), ==, 0x10000);
@@ -437,7 +437,7 @@ static void test_ring_full(void *obj, void *data, QGuestAllocator *alloc)
     ring_setup(&t);
     /* The announcement and 33 replies of two packets each are 67 packets. */
     for (unsigned i = 1; i <= 33; i++) {
-        mb_send(&t, i % 32, op_word(OP_READ_WORD, 0));
+        mb_send(&t, i % 32, op_word(OP_READ_BYTE, 0));
     }
     for (unsigned i = 0; i < RING_ENTRIES; i++) {
         g_assert(entry_valid(&t, i));
@@ -461,7 +461,7 @@ static void test_ring_full(void *obj, void *data, QGuestAllocator *alloc)
 static void fill_ring(Divo *t)
 {
     for (unsigned i = 1; i <= 33; i++) {
-        mb_send(t, i % 32, op_word(OP_READ_WORD, 0));
+        mb_send(t, i % 32, op_word(OP_READ_BYTE, 0));
     }
 }
 
@@ -477,7 +477,7 @@ static void test_ring_held_limit(void *obj, void *data, QGuestAllocator *alloc)
     divo_open(&t, obj, alloc);
     ring_setup(&t);
     for (unsigned i = 1; i <= 97; i++) {
-        mb_send(&t, i % 32, op_word(OP_READ_WORD, 0));
+        mb_send(&t, i % 32, op_word(OP_READ_BYTE, 0));
     }
     for (unsigned round = 0; round < 6; round++) {
         unsigned n = 0;
@@ -535,7 +535,7 @@ static void flood(Divo *t, unsigned words)
 {
     for (unsigned i = 0; i < words; i++) {
         wr(t, MAILBOX + (i % 32) * 0x10000,
-           op_word(OP_READ_WORD, 0) >> 32);
+           op_word(OP_READ_BYTE, 0) >> 32);
         wr(t, MAILBOX + (i % 32) * 0x10000 + 4, 0);
     }
 }
@@ -593,13 +593,13 @@ static void test_ring_reannounce(void *obj, void *data, QGuestAllocator *alloc)
     divo_open(&t, obj, alloc);
     ring_setup(&t);
     for (unsigned i = 1; i <= 10; i++) {
-        mb_send(&t, i, op_word(OP_READ_WORD, 0));
+        mb_send(&t, i, op_word(OP_READ_BYTE, 0));
     }
     g_assert(entry_valid(&t, 20));
     ring_setup(&t);
     /* The announcement's own consumer packet is the new ring's entry 0. */
     g_assert_cmphex(entry_word(&t, 0, 0), ==, 0x01000000);
-    mb_send(&t, 11, op_word(OP_READ_WORD, 0));
+    mb_send(&t, 11, op_word(OP_READ_BYTE, 0));
     g_assert_cmphex(entry_word(&t, 1, 0), ==, 0x01000000);
     g_assert_cmphex(entry_word(&t, 2, 0), ==, 0x10000);
     g_assert(!entry_valid(&t, 3));
@@ -611,7 +611,7 @@ static void test_no_ring(void *obj, void *data, QGuestAllocator *alloc)
     Divo t;
 
     divo_open(&t, obj, alloc);
-    mb_send(&t, 1, op_word(OP_READ_WORD, 0));
+    mb_send(&t, 1, op_word(OP_READ_BYTE, 0));
     g_assert(!pin(&t));
 }
 
