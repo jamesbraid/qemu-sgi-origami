@@ -501,7 +501,8 @@ static void divo_frame_tick(void *opaque)
         w[5] = s->msc;
         divo_postn(s, w);
     }
-    s->msc++;
+    /* The firmware's count goes up by 2 for a frame and by 1 for a field. */
+    s->msc += s->control[CTL_INDEX_FRAME_MODE] == CAPTURE_FRAME ? 2 : 1;
     timer_mod(s->frame_timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
               divo_frame_ns(s));
 }

@@ -526,7 +526,8 @@ words with padding and the DV forms, are not modelled.
 The frame rhythm is the model's: with the stream started, a frame time
 passes (1001/30000 s for 243 lines, 1/25 s otherwise, *approximation*), the
 first queued buffer, if there is one, is played and completed, and the frame
-counter, which starts at 0 with the stream, goes up by one. The page for a
+counter, which starts at 0 with the stream, goes up by 2 for a frame and by
+1 for a field, as the firmware's count does. The page for a
 buffer is read when its frame time comes, not when the host queued it. A buffer queued before the start word waits and plays from it. A frame
 whose width or line count is not valid is completed and not played, with
 ``LOG_UNIMP``. A
@@ -2098,18 +2099,18 @@ and the firmware's or library's is a *software expectation*:
   halfword or word read that covers a strap byte reads 0 and is logged with
   ``LOG_UNIMP``, since the byte lane of the strap in a wider load is not
   known; the library does not make one.
-- Count step. The model's playout frame counter goes up by 1 for each
-  frame. The firmware's count goes up by 2 for a frame and 1 for a field
-  in the same code for both directions, with a parity fix-up that keeps the
-  low bit opposite the field-bit word on output (:src:`divo-firmware-2.4
-  0x80008c58 to 0x80008c80, 0x80008ccc`). On output the firmware builds no
-  ``0x8000`` packet: the count reaches the host in a clock-and-count block
-  that a separate thread sends by DMA (:src:`divo-firmware-2.4 0x80007010`),
-  with 1 added to the low word when a record word is non-zero on an output
-  pipe (:src:`divo-firmware-2.4 0x80007124 to 0x80007130`). Whether the
-  driver takes that block as the playout completion is *unknown*, so the
-  model's ``0x8000`` packet for a playout buffer is an *approximation*
-  too.
+- Count. The model's count goes up by 2 for a frame and 1 for a field, as
+  the firmware's does in the same code for both directions
+  (:src:`divo-firmware-2.4 0x80008c58 to 0x80008c80, 0x80008ccc`). It leaves
+  out the firmware's parity fix-up, which keeps the low bit opposite the
+  field-bit word on output, and a field still takes a frame time. On output
+  the firmware builds no ``0x8000`` packet: the count reaches the host in a
+  clock-and-count block that a separate thread sends by DMA
+  (:src:`divo-firmware-2.4 0x80007010`), with 1 added to the low word when a
+  record word is non-zero on an output pipe (:src:`divo-firmware-2.4
+  0x80007124 to 0x80007130`). Whether the driver takes that block as the
+  playout completion is *unknown*, so the model's ``0x8000`` packet for a
+  playout buffer is an *approximation* too.
 - Packing of a capture. The model plays three packings and takes the packing
   of a playout buffer from its row length (`Video out`_). A capture writes
   pixels, and the row length does not name the packing: five packings share the
