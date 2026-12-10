@@ -29,8 +29,10 @@ static int long_cb(void *opaque)
     if (qatomic_cmpxchg(&data->n, 0, 1) == 0) {
         g_usleep(2000000);
         qatomic_or(&data->n, 2);
+        return 0;
     }
-    return 0;
+    /* The test claimed it first; the pool cannot cancel a started request. */
+    return -ECANCELED;
 }
 
 static void done_cb(void *opaque, int ret)
