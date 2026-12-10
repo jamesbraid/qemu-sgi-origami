@@ -37,7 +37,9 @@ repository, ``devices/pic1`` (the page and the register file
 ``platforms/ip12``. The graphics DMA (:ref:`sgi-pic1-gdma`) follows a later
 reading, at commit ``1d577dac`` of the chips repository (``devices/pic1`` and
 ``platforms/ip12``) and commit ``d7a6775`` of the newport repository
-(``platforms/lg1``, the section on the R3000 Indigo). The notes read the
+(``platforms/lg1``, the section on the R3000 Indigo). The start state follows
+the notes' page on reset values, ``devices/pic1/reset-values.md`` at chips
+commit ``427ee50cccad``. The notes read the
 board's published schematic, the public NetBSD ``sgimips`` driver, and the
 software the board ran: the IRIX 5.3 kernel, its field diagnostic and the
 :term:`PROM`. The model takes the register offsets and field positions from the
@@ -80,14 +82,11 @@ life, then one more saying that it will log no more (*approximation*).
 Register map
 ============
 
-Offsets are from the base. Reset values are *unknown* for every register:
-no software reads a writable PIC1 register and uses the value before writing
-it (*software expectation*, the notes at chips commits ``e4fab64`` and
-``a7bee8d``), so no reset value can be rated from the code. On the PROM's
-normal path the first store to the chip is the ``parity_clear`` at
-``0xbfc00250`` (:src:`ip12-prom-4.0.1c`), and the error path also touches
-``cpuctrl``. The model's choice is given where it has one and is an
-*approximation*.
+Offsets are from the base. No reset value is established or inferred for any
+register (*software expectation*: no PROM or kernel path reads a writable PIC1
+register and uses the value before writing it, :ref:`sgi-pic1-start`), so every
+reset value is *unknown*. The model's choice is given where it has one and is
+an *approximation*.
 
 .. list-table::
    :header-rows: 1
@@ -395,9 +394,64 @@ it to every Entry board (:ref:`sgi-lg1-reset`) and to an Express board.
 Reset
 =====
 
-A reset clears every register to the values in :ref:`sgi-pic1-registers`
-and places the banks from the zero descriptors. The interrupt and graphics
-reset lines follow the registers.
+A reset returns every register to the model's start state
+(:ref:`sgi-pic1-start`) and places the banks from the zero descriptors. The
+interrupt and graphics reset lines follow the registers.
+
+.. _sgi-pic1-start:
+
+Start state and what software expects
+=====================================
+
+No reset value is established or inferred for any PIC1 register, and nothing
+depends on one before its first write (*software expectation*, the notes'
+scan of the three R3000-board PROMs, the IRIX 5.3 kernel and the field
+diagnostic for the first access to each register, chips
+``devices/pic1/reset-values.md``). A read taken after firmware initialisation
+is not a reset value. The model starts every register at zero, apart from the
+chip revision that ``sysid`` reports (*approximation*).
+
+The limitation of that start is that a guest which read an unwritten register
+would see zero where the hardware's value is *unknown*. The evidence is the
+scan above: the stock PROMs write or clear ``cpuctrl``, ``memcfg0``,
+``memcfg1``, ``parity_error``, ``parity_addr_cpu``, ``parity_addr_dma``,
+``dabr``, ``gio_burst`` and ``gio_delay`` before any read that uses them
+(*software expectation*), so a guest running the PROM never sees their start
+values. The kernel stores ``gio_slot0`` and ``gio_slot1`` and never reads them,
+and nothing held touches ``refresh_timer``, the ``tw_`` registers or the
+``gdma_`` descriptor registers (*software expectation*); only the field
+diagnostic reads ``gio_slot1``. ``mode`` and ``sysid`` are board straps, not
+reset values (*inferred*: which pins feed them is *unknown*). What no held
+software can tell apart from another start is therefore every register but the
+three expectations below; the tests in :ref:`sgi-pic1-tests` pin those three,
+and the model requirement after them, and do not pin a start value as a fact.
+
+The PROMs expect three things of a register file they have not written
+(*software expectation*, :src:`ip12-prom-4.0.1c` at the addresses given, and
+the notes' reading of the other PROM images):
+
+- A word store of ``0xf`` to ``dabr`` at ``0x1faa0000`` followed by a byte load
+  of the register's own address reads 0. The 4.0.1 Rev C PROM makes that check
+  before any ``cpuctrl`` store (``0xbfc00214``) and otherwise stores ``0x200``
+  to ``cpuctrl`` and loops (``0xbfc0023c``, ``0xbfc00244``). The model's byte
+  lanes are those of a big-endian word, so the first byte is the high one. The
+  reason for the check is *inferred*.
+- A load of ``cpuctrl`` before any store to it completes with no bus error,
+  and its value is discarded: ``0xbfc00258`` after the first ``parity_clear``,
+  and ``0xbfc00234`` first of all on the path that follows a non-zero byte.
+- ``sysid`` bits 8:6, the chip revision, are not zero: the PROM turns refresh
+  on when they are (:ref:`sgi-pic1-identity-bits`).
+
+The model also has to survive the other access order, which is a requirement
+on the model and not an expectation of software: the image of part
+070-8086-002, which the notes file as the Personal IRIS 4D/35's and which may
+or may not have served the R3000 Indigo (*unknown*), makes no ``dabr`` check.
+It starts with a ``parity_clear`` store, a flush load and a ``0x0c00`` store to
+``cpuctrl``, and its first ``dabr`` access is a store of a descriptor address.
+
+``dabr`` is at ``0x1faa0000``, offset ``0xa0000`` of a register file that ends
+below ``0xb0000`` (*software expectation*: the PROM, the kernel and the
+diagnostic use ``0xbfaa0000``).
 
 .. _sgi-pic1-migration:
 
@@ -451,10 +505,15 @@ Tests
 =====
 
 ``tests/qtest/sgi-pic1-test.c`` runs the machine with its processor stopped
-and checks the reset values, ``cpuctrl`` and the read-only registers, the byte
+and checks what the PROM needs of a register file it has not written
+(:ref:`sgi-pic1-start`), ``cpuctrl`` and the read-only registers, the byte
 lanes, the GIO registers, the split of the RAM into banks, the placement and
 wrapping of banks as the PROM programs them, the interrupt and the graphics
 reset line, the log of what is not modelled, and migration.
+``tests/qtest/sgi-indigo-r3000-test.c`` runs a small program in place of the
+PROM that makes the first accesses of each of the three orders of
+:ref:`sgi-pic1-start`, on the processor, and checks the byte of ``dabr``, that
+no exception or interrupt follows, and the chip revision.
 ``tests/qtest/sgi-pic1-dma-test.c`` runs the graphics DMA against the test
 board ``sgi-mc-gdma-test``: a chain both ways, strides in both directions, the
 whole-page count, each refusal, the bounds at their last size taken, a stride

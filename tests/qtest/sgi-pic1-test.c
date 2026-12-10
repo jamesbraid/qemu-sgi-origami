@@ -103,22 +103,20 @@ static void mem_wr(Pic1 *p, uint64_t addr, uint32_t v)
     qtest_writel(p->qts, addr, v);
 }
 
-static void test_reset_values(void)
+/* What the PROM needs of a register file it has not written (no reset). */
+static void test_software_expectations(void)
 {
     Pic1 *p = start(32, "");
     uint32_t sysid = rd(p, SYSID);
 
-    g_assert_cmphex(rd(p, CPUCTRL), ==, 0);
-    g_assert_cmphex(rd(p, MODE), ==, 0);
-    g_assert_cmphex(rd(p, MEMCFG0), ==, 0);
-    g_assert_cmphex(rd(p, MEMCFG1), ==, 0);
-    g_assert_cmphex(rd(p, GIO_SLOT0), ==, 0);
-    g_assert_cmphex(rd(p, GIO_BURST), ==, 0);
-    g_assert_cmphex(rd(p, DABR), ==, 0);
-    /* FPPRES reads clear with the R3010 fitted; the revision is non-zero. */
     g_assert_cmphex(sysid & SYSID_FP_PIN, ==, 0);
-    g_assert_cmphex(sysid >> SYSID_REV_SHIFT & 7, ==, 2);
+    g_assert_cmphex(sysid >> SYSID_REV_SHIFT & 7, !=, 0);
     g_assert_cmphex(sysid & SYSID_GDMA_DONE, ==, 0);
+    /* A load of cpuctrl before any store completes; the PROM discards it. */
+    rd(p, CPUCTRL);
+    /* dabr sits at 0x1faa0000, in the register file. */
+    qtest_writel(p->qts, 0x1faa0000, 0x1000);
+    g_assert_cmphex(rd(p, DABR), ==, 0x1000);
     quit(p);
 }
 
@@ -234,7 +232,7 @@ static void test_bank_split(void)
     }
 }
 
-/* Descriptors of zero claim 4 MiB at physical zero, and nothing above it. */
+/* The zero start the model chooses (approximation): 4 MiB at physical zero. */
 static void test_zero_descriptors_at_reset(void)
 {
     Pic1 *p = start(32, "");
@@ -376,7 +374,7 @@ static void test_unmodelled_is_logged(void)
     g_assert_nonnull(strstr(log, "read at 0x40 refused: Unmapped"));
 }
 
-/* A reset clears the registers, the bank map, INT5 and the graphics line. */
+/* A reset returns to the model's zero start (approximation), INT5 and all. */
 static void test_reset(void)
 {
     Pic1 *p = start(48, "");
@@ -442,7 +440,8 @@ static void test_migration(void)
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
-    qtest_add_func("/sgi-pic1/reset-values", test_reset_values);
+    qtest_add_func("/sgi-pic1/software-expectations",
+                   test_software_expectations);
     qtest_add_func("/sgi-pic1/cpuctrl", test_cpuctrl);
     qtest_add_func("/sgi-pic1/read-only", test_read_only_registers);
     qtest_add_func("/sgi-pic1/byte-lanes", test_byte_lanes);
