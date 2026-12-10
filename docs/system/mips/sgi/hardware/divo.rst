@@ -294,8 +294,8 @@ board's consumer index from the status block before each store
        The firmware does the load of that width and refuses an unaligned
        halfword or word with code 14 (see `Video in`_). The library sends
        ``0x10`` and ``0x12``, and no caller of ``0x11`` was seen. The
-       model replies to ``0x10`` and ``0x12`` and drops ``0x11`` (see
-       `Firmware stand-in`_).
+       model replies to all three and logs a halfword read with
+       ``LOG_UNIMP`` (see `Firmware stand-in`_).
      - *software expectation*
    * - ``0x20``
      - Block send: a count of command words (at most 127) and a scratch
@@ -2074,17 +2074,10 @@ that pipe's memory in the sink, not a captured frame. No qtest pins this:
 the playout tests run on pipe 1, and the pipe 0 reset-type test sends a
 buffer only to see which capture type the pipe resets to, through the model's
 playout, so it would change with a capture model. A test that asserted a
-capture buffer is played would fix the defect in place. Seven more differences
+capture buffer is played would fix the defect in place. Six more differences
 a capture model must settle. In each, the model's value is an *approximation*
 and the firmware's or library's is a *software expectation*:
 
-- Reply type. The model answers opcode ``0x10`` with type ``0x10000`` and
-  ``0x12`` with ``0x20000``, drops ``0x11`` with ``LOG_UNIMP``, and always
-  reports status 0. The firmware answers all three reads with
-  ``0x04000000``, a value of the load's width, and code 14 for an
-  unaligned halfword or word read. It sends the other two types only for a
-  skipped or repeated field, so a capturing guest would read a model reply
-  as a dropped field (*inferred*).
 - Pipe direction. Each LINC has a pipe number, the ``pipe`` property, 0 or
   1 (another value is refused at realize): the board gives LINC 0 pipe 0 and
   LINC 1 pipe 1, and a standalone function defaults to 0. The model plays
@@ -2149,14 +2142,13 @@ the host to its wait.
 
    * - Word
      - Stand-in action
-   * - ``0x10``
-     - Post a packet of type ``0x10000``: word 1 is the value (always 0),
-       word 2 the status (0).
-   * - ``0x11``
-     - Not handled: logged with ``LOG_UNIMP``, and only its consumer-index
-       packet is sent.
-   * - ``0x12``
-     - Post a packet of type ``0x20000``, same words.
+   * - ``0x10``, ``0x11``, ``0x12``
+     - Post a packet of type ``0x04000000``, as the firmware does: word 1
+       is the value (always 0, see the limitation below) and word 2 the
+       return code, 14 for a halfword read at an odd address or a word read
+       at an address with either low bit set, else 0. Word 1 is 0 for code
+       14, where the firmware leaves it unwritten. A halfword read, which no
+       caller was seen to send, is also logged with ``LOG_UNIMP``.
    * - ``0x20``
      - Read the count of command words (8 bytes each) from the DMA address
        through the PCI DMA path, run each as a command word of its own (the
@@ -2170,19 +2162,24 @@ the host to its wait.
    * - ``0x21``, ``0x24``, ``0x26``
      - The video DMA (see `Video out`_), which is not a stand-in action.
 
-Limitation. The reply value is 0 for every address, not what the board
-holds, and a board write sent through the mailbox is dropped, so nothing a
-guest wrote that way reads back. Which reply types the host's read path
-accepts, how the byte count of a packer block is carried, and which packer a given opcode loads are not
-established (*unknown*); the model's choices only have to avoid the slot
-fault the host raises for a slot of 4 or more, so the slot is always 0 to 3.
-No event packet is ever sent. The frame-time completions of a video-out
-buffer are not replies; they are in `Video out`_.
+Limitation. The reply value is 0 for every address, not what the board holds,
+and a board write sent through the mailbox is dropped, so nothing a guest
+wrote that way reads back. Which reply types the host's read path accepts, how
+the byte count of a packer block is carried, and which packer a given opcode
+loads are not established (*unknown*); the model's choices only have to avoid
+the slot fault the host raises for a slot of 4 or more, so the slot is always
+0 to 3. No event packet is ever sent. The frame-time completions of a
+video-out buffer are not replies; they are in `Video out`_.
 
-The host's own text says a read blocks until type ``0x10000`` or
-``0x20000`` arrives (*software expectation*), which is why the stand-in
-sends them. The firmware sends ``0x04000000`` instead (see `Video in`_),
-and whether the host's read path accepts that is *unknown*.
+The host's own text says a read blocks until type ``0x10000`` or ``0x20000``
+arrives (*software expectation*). The firmware sends ``0x04000000`` instead
+(see `Video in`_), and the stand-in does the same. Whether the host's read
+path accepts that type is *unknown*: the driver's wait was not read in full,
+and a guest that waits for the skip packet types would wait for ever. The
+shipped host works with a real board, which answers reads with ``0x04000000``
+as far as the firmware's code shows, so the driver is *inferred* to accept it.
+A reply of a skip packet type would read as a dropped field to a
+capturing guest (*inferred*).
 
 Discriminating test. ``tests/qtest/sgi-divo-test.c`` sends each opcode and
 checks the packet that lands in the ring: the type, the words, that the
@@ -2201,6 +2198,9 @@ Model limits
   of the width in control word 0, at the model's frame rates, and no event, retrace or sync packet
   is sent: a guest that asks for one waits.
 - Mailbox board writes are dropped and mailbox board reads return 0.
+- Whether the host's read path accepts the ``0x04000000`` type the
+  stand-in answers reads with is *unknown*; a guest that waits for the
+  skip packet types would wait for ever (see `Firmware stand-in`_).
 - The flash starts erased on every run and completes every program and
   erase at once.
 - The two LINC functions are separate devices; the board has no state of
