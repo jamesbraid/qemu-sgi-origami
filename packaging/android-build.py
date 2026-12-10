@@ -290,12 +290,30 @@ def load_packager():
     return module
 
 
+def copy_libcxx(llvm, arch, stage):
+    """Copy libc++_shared.so and its licence; the NDK has no LICENSE.TXT, its NOTICE has the texts."""
+    notice = llvm / 'NOTICE'
+    text = notice.read_text(encoding='utf-8', errors='replace') if notice.is_file() else ''
+    if 'The libc++ library is dual licensed' not in text:
+        raise ValueError(f'{notice} is missing or does not carry the libc++ licence')
+    (stage / 'lib').mkdir(exist_ok=True)
+    (stage / 'licenses').mkdir(exist_ok=True)
+    shutil.copy2(llvm / 'sysroot/usr/lib' / COMPILERS[arch] / 'libc++_shared.so', stage / 'lib')
+    shutil.copy2(notice, stage / 'licenses/libc++.NOTICE')
+
+
+def rust_sysroot():
+    return Path(capture(['rustc', '--print', 'sysroot']).strip())
+
+
 def copy_licences(sgi, build_dir, work, arch, licences):
-    licences.mkdir()
+    licences.mkdir(exist_ok=True)
     for source, target in sgi.LICENSE_FILES:
         shutil.copy2(SOURCE / source, licences / target)
     for source, target in sgi.used_subproject_licences(build_dir):
         shutil.copy2(source, licences / target)
+    sgi.copy_gpu_notices(build_dir, licences)
+    sgi.copy_rust_licences(rust_sysroot(), licences, 'rust')
     # Not sgi.copy_library_licences, which insists on the desktop libraries.
     for notice in sorted((work / 'installed' / TRIPLETS[arch] / 'share').glob('*/copyright')):
         if not notice.parent.name.startswith('vcpkg-'):
@@ -330,10 +348,9 @@ def pack_files(sgi, build_dir, ndk, work, arch, output_dir, tag):
             check_symbols_defined(capture([llvm / 'bin/llvm-nm', '--defined-only', target]), keep)
         with target.open('rb') as binary:
             receipt['programs'][name]['stripped_sha256'] = hashlib.file_digest(binary, 'sha256').hexdigest()
-    if any('libc++_shared.so' in program['needed'] for program in receipt['programs'].values()):
-        (stage / 'lib').mkdir()
-        shutil.copy2(llvm / 'sysroot/usr/lib' / COMPILERS[arch] / 'libc++_shared.so', stage / 'lib')
     copy_licences(sgi, build_dir, work, arch, stage / 'licenses')
+    if any('libc++_shared.so' in program['needed'] for program in receipt['programs'].values()):
+        copy_libcxx(llvm, arch, stage)
     (stage / 'android-build-receipt.json').write_text(json.dumps(receipt, indent=2) + '\n', encoding='utf-8')
     target = output_dir / f'sgi-origami-{label}-android-{arch}.tar.gz'
     sgi.write_archive('android', stage, target, sgi.source_epoch())
@@ -369,10 +386,9 @@ def pack_tests(sgi, build_dir, ndk, work, arch, output_dir, label):
     check_symbols_defined(capture([llvm / 'bin/llvm-nm', '--defined-only',
                                    stage / 'qemu-system-mips64-unstripped']),
                           KEEP_SYMBOLS['qemu-system-mips64'])
-    if 'libc++_shared.so' in needed:
-        (stage / 'lib').mkdir()
-        shutil.copy2(llvm / 'sysroot/usr/lib' / COMPILERS[arch] / 'libc++_shared.so', stage / 'lib')
     copy_licences(sgi, build_dir, work, arch, stage / 'licenses')
+    if 'libc++_shared.so' in needed:
+        copy_libcxx(llvm, arch, stage)
     shutil.copy2(HERE / 'android-tests-README.md', stage / 'README.md')
     sums = ''
     for rel, path in sgi.tree_entries(stage):
