@@ -435,6 +435,7 @@ hw/misc/sgi-sonic-hdsp-iop.c
 hw/misc/sgi-sonic-hdsp-jit.c
 hw/misc/sgi-sonic-hdsp-jit.h
 hw/misc/sgi-sonic-hdsp.c
+hw/misc/sgi-sonic-usp.c
 hw/misc/sgi-xbow.c
 hw/misc/sgi-xbridge-xbow.c
 hw/misc/sgi-xt-digvid.c
@@ -1135,6 +1136,7 @@ tests/qtest/sgi-shub2-test.c
 tests/qtest/sgi-sn2-node-test.c
 tests/qtest/sgi-sonic-hdsp-image.h
 tests/qtest/sgi-sonic-hdsp-test.c
+tests/qtest/sgi-sonic-usp-test.c
 tests/qtest/sgi-synthetic-serial-test.c
 tests/qtest/sgi-test.h
 tests/qtest/sgi-tio-test.c
