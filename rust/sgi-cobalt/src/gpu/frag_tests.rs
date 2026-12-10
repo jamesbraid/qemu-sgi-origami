@@ -290,7 +290,7 @@ pub(super) fn run_gpu(scene: &Scene, gpu: Gpu3d) -> (Memory, Stats, Gpu3d) {
     let mut mem = scene.memory.clone();
     let mut e = Engine::new();
     e.gpu = Some(Box::new(gpu));
-    for (off, v) in setup_writes() {
+    for (off, v) in setup_writes().into_iter().chain(scene.regs.clone()) {
         e.write(&mut mem, off, v);
     }
     let (off, v) = start_write();
@@ -322,7 +322,7 @@ pub(super) fn notes(m: &Memory) -> (Vec<String>, bool) {
 
 /// Whether the kernels refused something in the run `stats` counts: the device stopped there.
 pub(super) fn refused(stats: &Stats) -> bool {
-    stats.why.iter().sum::<u64>() > 0
+    stats.refusals > 0
 }
 
 /// Both ways, every word and every note equal; returns what the GPU drew. A scene the kernels
@@ -330,6 +330,11 @@ pub(super) fn refused(stats: &Stats) -> bool {
 pub(super) fn same_scene(scene: &Scene, gpu: Gpu3d) -> (Stats, Gpu3d) {
     let cpu = run_cpu(scene);
     let (mut got, stats, mut gpu) = run_gpu(scene, gpu);
+    assert_eq!(
+        stats.cpu_routed, 0,
+        "{}: the engine drew on the CPU: {stats:?}",
+        scene.meta
+    );
     if gpu.take_refusal(&mut got) {
         return (stats, gpu);
     }
@@ -387,7 +392,11 @@ fn the_pinning_scenes_match_the_cpu_and_the_stages_run_in_the_kernel() {
     }
     assert_eq!(seen, staged.len());
     // What the kernels refuse, which stops the device.
-    let expect = ["pin pixel copy: overlapping rectangle and a scaled copy, 6f8751802db"];
+    let expect = [
+        "pin occlusion verdict on a held sync node among GPU triangles, tests/occlusion.rs",
+        "pin points and one-pixel lines: rounding and end pixels, a87463bf22a",
+        "pin pixel copy: overlapping rectangle and a scaled copy, 6f8751802db",
+    ];
     assert_eq!(stopped, expect);
 }
 
@@ -406,10 +415,12 @@ fn random_full_scenes_match_the_cpu() {
     ];
     let mut drawn = [0u64; 7];
     let mut why = [0u64; WHY.len()];
+    let mut refused = 0;
     for seed in 0..200 {
         let s = random_scene_full(seed);
         let (stats, g) = same_scene(&s, gpu);
         gpu = g;
+        refused += stats.refusals;
         for (n, k) in why.iter_mut().zip(stats.why) {
             *n += k;
         }
@@ -425,8 +436,8 @@ fn random_full_scenes_match_the_cpu() {
             "only {n} triangles of scenes with {f} reached a kernel: refused {why:?}"
         );
     }
-    let refused: u64 = why.iter().sum();
-    assert!(refused < 100, "{refused} of 200 scenes were refused: {why:?}");
+    // A refused scene is not compared, so none of these may be.
+    assert_eq!(refused, 0, "scenes were refused: {why:?}");
 }
 
 #[test]
@@ -437,7 +448,7 @@ fn a_changed_fragment_stage_is_caught() {
     // One change to a constant or an operand in each stage, and the words a scene's
     // description must contain to be one that pins it.
     #[rustfmt::skip]
-    let changes: [(&str, &[&str], &str, &str); 25] = [
+    let changes: [(&str, &[&str], &str, &str); 26] = [
         ("colour sum", &["pin colour sum"], "((a >> 8u) & 0xffu) + ((b >> 8u) & 0xffu), 255u)", "((a >> 8u) & 0xffu) + ((b >> 8u) & 0xffu), 254u)"),
         ("flat colour sum", &["sum 1", "full seed"], "var sec = r.flat_sec;", "var sec = r.sec0;"),
         ("fog", &["pin fog"], "(255u - f) * ((fog >> sh) & 0xffu) + 127u", "(255u - f) * ((fog >> sh) & 0xffu) + 128u"),
@@ -455,6 +466,7 @@ fn a_changed_fragment_stage_is_caught() {
         ("stencil depth-fail operation", &["pin stencil"], "out = stencil_update(out, (s.stencil_a >> 24u) & 15u", "out = stencil_update(out, (s.stencil_a >> 20u) & 15u"),
         ("stencil read mask", &["pin stencil"], "(out >> 24u) & smask", "(out >> 24u)"),
         ("stencil test function", &["pin stencil"], "compare((s.stencil_a >> 16u) & 15u", "compare((s.stencil_a >> 17u) & 15u"),
+        ("wide depth weights", &["pin triangles of doubled area"], "n = add128(n, mul64x64_s(w[1], I64(r.z1, 0u)));", "n = add128(n, mul64x64_s(w[1], I64(r.z0, 0u)));"),
         ("polygon offset", &["pin polygon offset"], "+ r.zoff, 0, 0x3fffffff", "+ 0, 0, 0x3fffffff"),
         ("polygon offset upper clamp", &["pin polygon offset, 24"], "+ r.zoff, 0, 0x3fffffff", "+ r.zoff, 0, 0x3fffff00"),
         ("polygon offset lower clamp", &["pin polygon offset"], "+ r.zoff, 0, 0x3fffffff", "+ r.zoff, -64, 0x3fffffff"),

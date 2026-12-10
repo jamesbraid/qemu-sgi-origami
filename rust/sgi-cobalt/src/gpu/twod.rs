@@ -9,8 +9,8 @@ use super::raster::{
 use super::xfer::XferCfg;
 use super::Why;
 use crate::draw::{
-    corner, dest_quiet, foreground, logic_op, quad_rect_box, rect_axes, surface, xy,
-    SPAN_TEXTURED, SPAN_TWO_ROWS,
+    corner, dest_quiet, foreground, logic_op, quad_rect_box, rect_axes, surface, xy, SPAN_TEXTURED,
+    SPAN_TWO_ROWS,
 };
 use crate::engine::State;
 use crate::pixel::{colour_to_pixel, test_mask, Depth};
@@ -38,15 +38,13 @@ const MULTI: u32 = 8;
 /// A fill of the pixels two triangles of the four points in `tex` hold.
 const FAN: u32 = 16;
 
-/// A textured rectangle (`Rec.kind` in the transfer's slots): `xy` are the first and last pixel
-/// drawn and the rectangle's first pixel; `tex[0]` has the first texel column (`s`) and row
-/// (`t`) and the row a pattern's map starts at (`q[0]`); `tex[1]` the steps (`s`, `t`) and the
-/// moduli of a pattern fill (`q`, 0 for none); `z[0]` is 1 for a glyph, whose pixel is `rgba[0]`.
+/// A textured rectangle: `xy` the pixels drawn and the first one; `tex[0]` the first texel
+/// column and row, `tex[1]` their steps and wraps; `z[0]` 1 for a glyph, `rgba[0]` its pixel.
 pub(super) const RECT: u32 = 2;
 
 /// Two pixels of a flat buffer's wide row are one word of a later row: no lane owns it.
 /// The widest or tallest textured rectangle: its texel per column is a table on the host.
-const MAX_RECT: i32 = 1 << 14;
+const MAX_RECT: i64 = 1 << 14;
 const WIDE_FLAT: &str = "a 2D draw into a flat buffer past byte 2048 of its row";
 const NO_BUFFER: &str = "sgi-cobalt-engine: draw buffer descriptor is not usable";
 
@@ -150,7 +148,12 @@ fn fill(st: &State, r: [i32; 4], point: bool, fan: Option<[(i32, i32); 4]>) -> P
 
 pub(super) fn point(st: &State, v: &[u32; 4]) -> Prepared {
     let (x, y) = xy(st, v);
-    fill(st, [x, y, x.saturating_add(1), y.saturating_add(1)], true, None)
+    fill(
+        st,
+        [x, y, x.saturating_add(1), y.saturating_add(1)],
+        true,
+        None,
+    )
 }
 
 /// A span is a one-row fill, or a skipped draw the engine notes once.
@@ -170,7 +173,7 @@ pub(super) fn quad(st: &State, q: &[[u32; 4]; 4]) -> Prepared {
     let textured = st.mode & mode::TEXTURE != 0;
     let Some(r) = quad_rect_box(st, q) else {
         if textured || prim_mode::prim_type::get(st.prim) != prim::FAN {
-            return Prepared::Refuse(Why::TwodShape);
+            return skip((0x7_0004, "sgi-cobalt-engine: a quad that is not a rectangle"));
         }
         return fan(st, q);
     };
@@ -185,12 +188,17 @@ pub(super) fn quad(st: &State, q: &[[u32; 4]; 4]) -> Prepared {
 fn fan(st: &State, q: &[[u32; 4]; 4]) -> Prepared {
     let p = q.map(|v| xy(st, &v));
     let flat = |a: (i32, i32), b: (i32, i32), c: (i32, i32)| {
-        let d = |u: (i32, i32), v: (i32, i32)| (i64::from(u.0 - v.0), i64::from(u.1 - v.1));
+        let d = |u: (i32, i32), v: (i32, i32)| {
+            (i64::from(u.0) - i64::from(v.0), i64::from(u.1) - i64::from(v.1))
+        };
         let (u, v) = (d(b, a), d(c, a));
         u.0 * v.1 == u.1 * v.0
     };
     if flat(p[0], p[1], p[2]) && flat(p[0], p[2], p[3]) {
-        return skip((0x7_0002, "sgi-cobalt-engine: a fan with no area is not drawn"));
+        return skip((
+            0x7_0002,
+            "sgi-cobalt-engine: a fan with no area is not drawn",
+        ));
     }
     let min = |f: fn(&(i32, i32)) -> i32| p.iter().map(f).min().unwrap_or(0);
     let max = |f: fn(&(i32, i32)) -> i32| p.iter().map(f).max().unwrap_or(0);
@@ -205,7 +213,8 @@ fn progression(v: &[i32], wrap: Option<(i32, i32)>) -> Option<[i32; 2]> {
     let start = wrap.map_or(0, |w| w.1);
     let base = first - start;
     let step = match (v.get(1), wrap) {
-        (None, _) => 0,
+        (None, None) => 1,
+        (None, Some(_)) => 0,
         (Some(&x), None) => x - first,
         (Some(&x), Some((m, _))) => (x - start - base).rem_euclid(m),
     };
@@ -219,9 +228,8 @@ fn progression(v: &[i32], wrap: Option<(i32, i32)>) -> Option<[i32; 2]> {
         .then_some([base, step])
 }
 
-/// A textured rectangle `r` (first pixel, then one past the last): a screen copy, a pattern fill or
-/// a glyph. The CPU's choice of texel for each column and row is checked to be a step along the
-/// axis (or a wrapped one), which the kernel then walks; a stretch that is not is refused.
+/// A textured rectangle `r` (first pixel, then one past the last), if the CPU's texel for each
+/// column and row is a step along the axis; a stretch is refused.
 fn textured_rect(st: &State, q: &[[u32; 4]; 4], r: [i32; 4]) -> Prepared {
     let (cfg, flat, depth) = match target(st) {
         Ok(t) => t,
@@ -234,7 +242,10 @@ fn textured_rect(st: &State, q: &[[u32; 4]; 4], r: [i32; 4]) -> Prepared {
         return Prepared::Nothing;
     };
     if (sdepth != depth && !glyph) || !matches!(kind, 0 | 2 | 4 | TYPE_GLYPH) {
-        return skip((0x7_0003, "sgi-cobalt-engine: texture format is not modelled"));
+        return skip((
+            0x7_0003,
+            "sgi-cobalt-engine: texture format is not modelled",
+        ));
     }
     let src_id = texgen_format::desc_id::get(f) as usize;
     let sflat = texgen_format::linear::get(f) != 0;
@@ -247,7 +258,8 @@ fn textured_rect(st: &State, q: &[[u32; 4]; 4], r: [i32; 4]) -> Prepared {
     let Some(src) = src else {
         return Prepared::Log("sgi-cobalt-engine: draw outside the buffer's tiles");
     };
-    if r[2] - r[0] > MAX_RECT || r[3] - r[1] > MAX_RECT {
+    let (w, h) = (i64::from(r[2]) - i64::from(r[0]), i64::from(r[3]) - i64::from(r[1]));
+    if w > MAX_RECT || h > MAX_RECT {
         return Prepared::Unsupported("a textured rectangle over 16384 pixels across");
     }
     let Some(ax) = rect_axes(st, q) else {
@@ -265,7 +277,11 @@ fn textured_rect(st: &State, q: &[[u32; 4]; 4], r: [i32; 4]) -> Prepared {
     let on = |bit: u32| st.mode & bit != 0;
     let blended = on(mode::PIXEL_XFER) && !glyph && op.is_none() && on(mode::BLEND);
     if blended {
-        let (dst, sf, eq) = (st.blend[0] >> 28, st.blend[0] >> 24 & 15, st.blend[0] >> 20 & 15);
+        let (dst, sf, eq) = (
+            st.blend[0] >> 28,
+            st.blend[0] >> 24 & 15,
+            st.blend[0] >> 20 & 15,
+        );
         if dst > 11 || sf > 12 || eq > 4 {
             return Prepared::Refuse(Why::BlendCode);
         }
@@ -313,7 +329,7 @@ fn textured_rect(st: &State, q: &[[u32; 4]; 4], r: [i32; 4]) -> Prepared {
     // The draw of the destination pixels `b` (first and last column and row, inclusive).
     let piece = |b: [i32; 4]| -> Prepared {
         let from = |v: &[i32], lo: i32, hi: i32| {
-            let v = &v[(lo - 0) as usize..=hi as usize];
+            let v = &v[lo as usize..=hi as usize];
             let top = v.iter().copied().max().unwrap_or(-1);
             let low = v.iter().copied().filter(|&t| t >= 0).min().unwrap_or(0);
             (top >= 0).then_some((low as u32, top as u32))
@@ -333,11 +349,21 @@ fn textured_rect(st: &State, q: &[[u32; 4]; 4], r: [i32; 4]) -> Prepared {
         let mut reads = Reads {
             pages: Vec::new(),
             descs: vec![(src_id, src)],
-            reach: [i64::from(cs.0), i64::from(rs.0), i64::from(cs.1), i64::from(rs.1)],
+            reach: [
+                i64::from(cs.0),
+                i64::from(rs.0),
+                i64::from(cs.1),
+                i64::from(rs.1),
+            ],
             apart: super::raster::bytes_apart(
                 &st.tlb,
                 &cfg,
-                [i64::from(b[0]) * dbytes, i64::from(b[1]), (i64::from(b[2]) + 1) * dbytes - 1, i64::from(b[3])],
+                [
+                    i64::from(b[0]) * dbytes,
+                    i64::from(b[1]),
+                    (i64::from(b[2]) + 1) * dbytes - 1,
+                    i64::from(b[3]),
+                ],
                 &src,
                 [
                     i64::from(cs.0) * sbytes,
@@ -349,7 +375,10 @@ fn textured_rect(st: &State, q: &[[u32; 4]; 4], r: [i32; 4]) -> Prepared {
         };
         src.pages(
             &st.tlb,
-            (cs.0 * sbytes as u32, cs.1 * sbytes as u32 + sbytes as u32 - 1),
+            (
+                cs.0 * sbytes as u32,
+                cs.1 * sbytes as u32 + sbytes as u32 - 1,
+            ),
             (rs.0, rs.1),
             |slot, entry, pfn| reads.pages.push((slot, entry, pfn)),
         );
@@ -385,28 +414,45 @@ fn textured_rect(st: &State, q: &[[u32; 4]; 4], r: [i32; 4]) -> Prepared {
     };
     let whole = [x0, y0, x1 - 1, y1 - 1];
     let first = piece(whole);
-    let overlaps = matches!(&first, Prepared::Draw(d) if d.reads.as_ref().is_some_and(|r| !r.apart));
-    // A copy onto itself reads every texel before it stores any (a copy through a temporary), so
-    // with a whole-number step of one it is drawn in bands as tall (or, on one row, wide) as the
-    // offset, each in a batch after the one before, from the side the source is on.
-    let (ox, oy) = (c[0] - r[0], l[0] - r[1]);
+    let overlaps =
+        matches!(&first, Prepared::Draw(d) if d.reads.as_ref().is_some_and(|r| !r.apart));
+    // A copy onto itself is read before it is stored: bands as wide as the offset.
+    let (ox, oy) = (i64::from(c[0]) - i64::from(r[0]), i64::from(l[0]) - i64::from(r[1]));
     let same = src.id == cfg.id && src.flat == 0 && cfg.flat == 0;
     if !overlaps || !same || ax.wrap.is_some() || c[1] != 1 || l[1] != 1 {
         return first;
+    }
+    // No offset: each pixel reads and stores its own bytes, in one lane.
+    if (ox, oy) == (0, 0) && dbytes == sbytes {
+        return match first {
+            Prepared::Draw(mut d) => {
+                d.reads.iter_mut().for_each(|r| r.apart = true);
+                Prepared::Draw(d)
+            }
+            p => p,
+        };
     }
     let (rows, step) = match (oy, ox) {
         (0, ox) if ox != 0 && dbytes == sbytes => (false, ox),
         (oy, _) if oy != 0 => (true, oy),
         _ => return first,
     };
-    let (lo, hi) = if rows { (y0, y1 - 1) } else { (x0, x1 - 1) };
+    let [lo, hi] = if rows { [y0, y1 - 1] } else { [x0, x1 - 1] }.map(i64::from);
     let width = step.abs();
     let mut all = Vec::new();
     let mut at = if step > 0 { lo } else { hi };
     while (lo..=hi).contains(&at) {
-        let end = if step > 0 { (at + width - 1).min(hi) } else { (at - width + 1).max(lo) };
-        let (a, z) = (at.min(end), at.max(end));
-        all.push(piece(if rows { [x0, a, x1 - 1, z] } else { [a, y0, z, y1 - 1] }));
+        let end = if step > 0 {
+            (at + width - 1).min(hi)
+        } else {
+            (at - width + 1).max(lo)
+        };
+        let (a, z) = (at.min(end) as i32, at.max(end) as i32);
+        all.push(piece(if rows {
+            [x0, a, x1 - 1, z]
+        } else {
+            [a, y0, z, y1 - 1]
+        }));
         at = if step > 0 { end + 1 } else { end - 1 };
     }
     Prepared::Many(all)

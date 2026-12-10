@@ -80,9 +80,8 @@ fn visible_count(s: Slot, px: i32, py: i32) -> u32 {
     return n;
 }
 
-// Whether the centre of pixel (x, y) is inside the triangle a b c, as `draw.rs` in_triangle: on
-// twice the coordinates, a centre on a left or top edge counts and one on a right or bottom edge
-// does not. The products wrap on 32 bits, as the reference's do.
+// Whether the centre of pixel (x, y) is in the triangle a b c, as `draw.rs` in_triangle, on 32
+// bits that wrap as the reference's do.
 fn cross2(p: vec2<i32>, q: vec2<i32>, c: vec2<i32>) -> i32 {
     return (q.x - p.x) * (c.y - p.y) - (q.y - p.y) * (c.x - p.x);
 }
@@ -218,9 +217,8 @@ fn twod_pixel(r: Rec, s: Slot, px: i32, py: i32) {
     }
 }
 
-// A textured rectangle's texel column or row for the lane's pixel `i` along the axis: `base + i *
-// step`, or for a pattern fill that wrapped into `m` texels from row `off`. The host has checked
-// the reference's own values are these for every pixel of the rectangle.
+// The texel column or row of pixel `i` along an axis: `base + i * step`, wrapped into `m` texels
+// from `off` for a pattern. The host checked the reference's values are these.
 fn rect_axis(base: i32, step: i32, m: u32, off: u32, i: i32) -> i32 {
     if m == 0u {
         return base + i * step;
@@ -228,9 +226,8 @@ fn rect_axis(base: i32, step: i32, m: u32, off: u32, i: i32) -> i32 {
     return i32((u32(base + i * step) % m) + off);
 }
 
-// A textured rectangle's pixel, as `draw.rs` `textured`: the source texel is read once for each
-// window rectangle that holds the pixel, tested by the colour key, and stored as itself, as the
-// blend over the pixel, or (a glyph) as the foreground, then combined by the logic operation.
+// A textured rectangle's pixel, as `draw.rs` `textured`: once for each window rectangle that holds
+// it, the key, then the texel, its blend or (a glyph) the foreground, by the logic operation.
 fn rect_pixel(r: Rec, s: Slot, px: i32, py: i32) {
     if px < r.x0 || px > r.x1 || py < r.y0 || py > r.y1 {
         return;

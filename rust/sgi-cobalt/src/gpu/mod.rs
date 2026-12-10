@@ -15,6 +15,8 @@ mod pool;
 mod raster;
 mod scanout;
 #[cfg(test)]
+mod refusal_tests;
+#[cfg(test)]
 mod scanout_tests;
 #[cfg(test)]
 mod tests;
@@ -60,59 +62,39 @@ pub enum Why {
     TexState,
     TexReads,
     TexNoOutput,
-    XferMode,
     BlendCode,
-    Colour8,
     ColourFlat,
-    ColourDesc,
-    DepthFormat,
-    Stencil16,
     DepthFlat,
-    DepthDesc,
-    AreaLimit,
-    XferState,
     XferDest,
-    XferSource,
-    XferMatrix,
     XferEdge,
     XferSize,
     PfnLimit,
     ReadsWrites,
     PoolCapacity,
     BatchFull,
-    TwodFan,
     TwodTextured,
-    TwodShape,
+    Point3d,
+    Line3d,
 }
 
 /// The names of `Why`, in order.
-pub const WHY: [&str; 26] = [
+pub const WHY: [&str; 16] = [
     "texture state the kernel cannot sample",
     "texture pages the table does not back",
     "textured draw with no colour or depth buffer",
-    "pixel transfer mode bit on a 3D primitive",
     "blend code outside the tables",
-    "8 bpp colour buffer",
     "flat colour buffer",
-    "colour descriptor not usable",
-    "depth format not 16 or 24 bits",
-    "stencil test on a 16-bit depth buffer",
     "flat depth buffer",
-    "depth descriptor not usable",
-    "triangle with a vertex 2^21 pixels out or a doubled area of 2^54",
-    "transfer with depth, stencil or fog on",
     "transfer destination not usable",
-    "transfer source not usable",
-    "transfer with a colour matrix",
     "transfer reaching past the 4096 grid",
     "transfer line, side or area too large",
     "page frame past the pool's limit",
     "primitive reads pixels it writes",
     "batch needs more pages than the pool holds",
     "batch refused the primitive twice",
-    "fan fill",
     "textured rectangle whose texels do not step by a whole number along each axis",
-    "quad that is not a rectangle",
+    "3D point",
+    "3D line",
 ];
 
 /// What the back end has done, for tests and for the shell's statistics.
@@ -126,6 +108,8 @@ pub struct Stats {
     /// Draws the engine handed the CPU reference in GPU mode. It stays 0: a draw with no kernel
     /// stops the device (`why` says which).
     pub cpu_routed: u64,
+    /// Draws refused, which stop the device: those with a `why` and the ones refused by name.
+    pub refusals: u64,
     /// The draws the kernels refused, by `Why`.
     pub why: [u64; WHY.len()],
     pub batches: u64,
@@ -420,13 +404,7 @@ impl Gpu3d {
     }
 
     /// The same for a line of a pixel transfer (a row of texels).
-    pub fn xfer_line<M: Memory>(
-        &mut self,
-        st: &State,
-        mem: &mut M,
-        a: &[u32; 4],
-        b: &[u32; 4],
-    ) {
+    pub fn xfer_line<M: Memory>(&mut self, st: &State, mem: &mut M, a: &[u32; 4], b: &[u32; 4]) {
         if self.broken("while recording a pixel transfer") {
             return;
         }
@@ -436,9 +414,12 @@ impl Gpu3d {
 
     /// The draw is one the kernels leave out by design: it stops the engine, and the CPU does not draw it.
     pub(crate) fn unsupported(&mut self, what: &str) {
-        #[cfg(test)]
         if self.fault.is_none() {
-            self.refusing = true;
+            #[cfg(test)]
+            {
+                self.refusing = true;
+            }
+            self.stats.refusals += 1;
         }
         let adapter = &self.adapter;
         self.fault.get_or_insert_with(|| {
@@ -798,6 +779,10 @@ impl Gpu3d {
     }
 
     /// The kernels do not take the draw for `why`: the device stops, naming it.
+    pub(crate) fn refuse_why(&mut self, why: Why) {
+        self.refuse(why);
+    }
+
     fn refuse(&mut self, why: Why) {
         self.stats.why[why as usize] += 1;
         self.unsupported(WHY[why as usize]);

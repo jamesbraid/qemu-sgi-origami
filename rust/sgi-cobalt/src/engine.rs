@@ -1043,7 +1043,11 @@ impl Engine {
         // GPU mode draws nothing here: a primitive with no kernel stops the device.
         #[cfg(feature = "gpu")]
         if let Some(g) = self.gpu.as_mut() {
-            g.routed(crate::tiles::CLASSES[kind.class(&self.st)]);
+            match kind {
+                Kind::Point3(_) => g.refuse_why(crate::gpu::Why::Point3d),
+                Kind::Line3(_) => g.refuse_why(crate::gpu::Why::Line3d),
+                _ => g.routed(crate::tiles::CLASSES[kind.class(&self.st)]),
+            }
             return;
         }
         let (count, ns) = match &kind {

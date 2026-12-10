@@ -74,9 +74,8 @@ fn vert(x: f32, y: f32, s: f32, t: f32) -> [u32; 4] {
     [fl(x), fl(y), fl(s), fl(t)]
 }
 
-/// Run `s`: its state through the engine, then each primitive on the GPU
-/// when `gpu` takes it, else (a refusal, which the test forgets) on the CPU after the open
-/// batch closes. `Stats::cpu_routed` counts the refusals here.
+/// Run `s`: each primitive on the GPU when it takes it, else (a refusal, forgotten) on the CPU
+/// after the open batch closes.
 fn run(s: &XScene, mut gpu: Option<Gpu3d>) -> (Memory, Vec<String>, Stats, Option<Gpu3d>) {
     let mut mem = s.memory.clone();
     let mut e = Engine::new();
@@ -101,10 +100,20 @@ fn run(s: &XScene, mut gpu: Option<Gpu3d>) -> (Memory, Vec<String>, Stats, Optio
         let taken = match (&mut gpu, p) {
             (Some(g), P::Line(a, b)) => {
                 g.xfer_line(&e.st, &mut mem, a, b);
+                seen.extend(
+                    g.take_notes()
+                        .into_iter()
+                        .map(|(k, what)| format!("{k:#x} {what}")),
+                );
                 !g.take_refusal(&mut mem)
             }
             (Some(g), P::Tri(t)) => {
                 g.xfer_triangle(&e.st, &mut mem, t);
+                seen.extend(
+                    g.take_notes()
+                        .into_iter()
+                        .map(|(k, what)| format!("{k:#x} {what}")),
+                );
                 !g.take_refusal(&mut mem)
             }
             _ => false,
@@ -136,7 +145,7 @@ fn run(s: &XScene, mut gpu: Option<Gpu3d>) -> (Memory, Vec<String>, Stats, Optio
             seen.insert("a flat row ran wide".into());
         }
         stats = g.stats;
-        stats.cpu_routed = refused;
+        stats.refusals = refused;
         g.reset();
         g.stats = Stats::default();
     }
@@ -381,7 +390,20 @@ fn wide_scene(seed: u64) -> XScene {
         meta += ", scissor";
     }
     if g.chance(10) {
-        state.extend([H_CLIP, 1 << 27, 2 << 16 | 100, 50 << 16 | 600, 0, 0, 0, 0, 0, 0, 0, 0]);
+        state.extend([
+            H_CLIP,
+            1 << 27,
+            2 << 16 | 100,
+            50 << 16 | 600,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]);
         meta += ", clip";
     }
     let mut prims = Vec::new();
@@ -394,7 +416,10 @@ fn wide_scene(seed: u64) -> XScene {
             let (x1, dy) = (x + width, if g.chance(15) { g.int(-3, 3) } else { 0 });
             let (a, b) = (at(x, y), at(x1, y + dy));
             let (s0, s1) = (at(sx, sy), at(sx + width, sy));
-            prims.push(P::Line(vert(a.0, a.1, s0.0, s0.1), vert(b.0, b.1, s1.0, s1.1)));
+            prims.push(P::Line(
+                vert(a.0, a.1, s0.0, s0.1),
+                vert(b.0, b.1, s1.0, s1.1),
+            ));
         } else {
             let h = g.int(1, 12);
             let c = |dx: i32, dy: i32| {
@@ -405,7 +430,12 @@ fn wide_scene(seed: u64) -> XScene {
             prims.push(P::Tri([c(0, 0), c(width, h), c(0, h)]));
         }
     }
-    XScene { memory: mem, state, prims, meta }
+    XScene {
+        memory: mem,
+        state,
+        prims,
+        meta,
+    }
 }
 
 /// Copies in a chain: each reads what the one before wrote, or writes what
@@ -474,8 +504,15 @@ fn matrix_scene(diagonal: f32, bias: f32, meta: &str) -> XScene {
         H_CMAT,
     ];
     for r in 0..4 {
-        s.state
-            .extend((0..5).map(|c| fl(if r == c && r < 4 { diagonal } else if c == 4 { bias } else { 0.0 })));
+        s.state.extend((0..5).map(|c| {
+            fl(if r == c && r < 4 {
+                diagonal
+            } else if c == 4 {
+                bias
+            } else {
+                0.0
+            })
+        }));
     }
     s.state.extend([
         0,
@@ -572,22 +609,40 @@ fn a_constant_alpha_blend_of_a_copy_matches_the_cpu() {
     }
 }
 
-/// A copy onto itself with its source below its pixel (or right of it on one row) is drawn in
-/// bands, as the CPU's order reads each texel before it stores it. One with the source above or
-/// left of its pixel reads what the walk has stored: the kernels refuse it.
+/// A copy onto itself with its source below or (on a row) right of its pixel is drawn in bands;
+/// above or left of it, the kernels refuse it.
 #[test]
 fn an_overlapping_copy_is_drawn_in_bands_or_refused() {
     let Some(a) = adapter() else { return };
     let mut gpu = new_gpu(&a, POOL_PAGES);
-    for (dx, dy) in [(3, 2), (3, -2), (-3, -2), (-3, 2), (3, 0), (0, 2), (-3, 0), (0, -2), (1, 9)] {
+    for (dx, dy) in [
+        (3, 2),
+        (3, -2),
+        (-3, -2),
+        (-3, 2),
+        (3, 0),
+        (0, 2),
+        (-3, 0),
+        (0, -2),
+        (1, 9),
+    ] {
         let s = overlapping_copy(dx, dy);
         let (stats, g) = same(&s, gpu);
         gpu = g;
         let drawn = dy > 0 || (dy == 0 && dx > 0);
         if drawn {
-            assert!(stats.transfers >= 2 && stats.cpu_routed == 0, "{}: {stats:?}", s.meta);
+            assert!(
+                stats.transfers >= 2 && stats.refusals == 0,
+                "{}: {stats:?}",
+                s.meta
+            );
         } else {
-            assert_eq!((stats.transfers, stats.cpu_routed), (0, 2), "{}: {stats:?}", s.meta);
+            assert_eq!(
+                (stats.transfers, stats.refusals),
+                (0, 2),
+                "{}: {stats:?}",
+                s.meta
+            );
         }
     }
 }
@@ -643,7 +698,7 @@ fn a_chain_of_copies_closes_the_batch_between_them() {
 }
 
 #[test]
-fn a_transfer_the_cpu_would_note_stays_on_the_cpu() {
+fn a_transfer_the_cpu_notes_is_noted_the_same_and_drawn_or_not_as_it_is() {
     let Some(a) = adapter() else { return };
     let mut gpu = new_gpu(&a, POOL_PAGES);
     let screen = word(false, 4, 2, SCREEN_ID as u32);
@@ -700,11 +755,14 @@ fn a_transfer_the_cpu_would_note_stays_on_the_cpu() {
             vec![line(0.0, 9000.0, 0.0, 9000.0)],
         ),
     ];
-    for s in &scenes {
+    // The CPU notes the clamp bounds and the depth test and draws; it notes the long line and draws
+    // nothing. The notes and every word equal the CPU's.
+    for (s, drawn) in scenes.iter().zip([1, 1, 0]) {
         let (stats, g) = same(s, gpu);
         gpu = g;
-        assert!(
-            stats.cpu_routed > 0 && stats.transfers == 0,
+        assert_eq!(
+            (stats.transfers, stats.refusals),
+            (drawn, 0),
             "{}: {stats:?}",
             s.meta
         );
@@ -722,7 +780,7 @@ fn wide_flat_rows_draw_on_the_gpu_with_the_cpus_note() {
     {
         let (stats, g) = same_scene(&s, gpu);
         gpu = g;
-        if stats.transfers == 0 || stats.cpu_routed > 0 {
+        if stats.transfers == 0 || stats.refusals > 0 {
             slow.push(format!("{}: {stats:?}", s.meta));
         }
         let note = notes(&run_cpu(&s))
@@ -732,7 +790,11 @@ fn wide_flat_rows_draw_on_the_gpu_with_the_cpus_note() {
         assert_eq!(note, !s.meta.contains("no note"), "{}", s.meta);
         seen += 1;
     }
-    assert!(slow.is_empty(), "these ran on the CPU:\n{}", slow.join("\n"));
+    assert!(
+        slow.is_empty(),
+        "these ran on the CPU:\n{}",
+        slow.join("\n")
+    );
     assert_eq!(seen, 7);
 }
 
@@ -746,17 +808,20 @@ fn random_wide_transfers_match_the_cpu() {
         let (stats, g) = same(&s, gpu);
         gpu = g;
         total += stats.transfers;
-        cpu += stats.cpu_routed;
+        cpu += stats.refusals;
         noted += u64::from(run(&s, None).1.iter().any(|n| n.contains("ran wide")));
     }
-    assert!(total > 300 && cpu * 4 < total, "{total} on a kernel, {cpu} on the CPU");
+    assert!(
+        total > 300 && cpu * 4 < total,
+        "{total} on a kernel, {cpu} on the CPU"
+    );
     assert!(noted > 100, "only {noted} scenes ran a flat row wide");
 }
 
 /// Whether `from` replaced by `to` in the kernel makes a wide pinning scene store other words or note differently.
 fn wide_caught(a: &Adapter, from: &str, to: &str) -> bool {
-    let mut gpu = Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to)))
-        .unwrap_or_else(|e| panic!("{e}"));
+    let mut gpu =
+        Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to))).unwrap_or_else(|e| panic!("{e}"));
     for s in pinning_scenes()
         .into_iter()
         .filter(|s| s.meta.starts_with("pin wide flat"))
@@ -781,15 +846,18 @@ fn a_changed_wide_row_rule_is_caught() {
         ("destination note", "if xfer_wide {\n        atomicOr(&flags[0], 2u);", "if xfer_wide {\n        atomicOr(&flags[0], 0u);"),
     ];
     for (what, from, to) in changes {
-        assert!(wide_caught(&a, from, to), "a change to the wide {what} ({from:?}) went unnoticed");
+        assert!(
+            wide_caught(&a, from, to),
+            "a change to the wide {what} ({from:?}) went unnoticed"
+        );
     }
 }
 
 /// Whether the kernel with `from` replaced by `to` stores other words than
 /// the CPU on any of `scenes`.
 fn caught(a: &Adapter, scenes: &[&XScene], from: &str, to: &str) -> bool {
-    let mut gpu = Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to)))
-        .unwrap_or_else(|e| panic!("{e}"));
+    let mut gpu =
+        Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to))).unwrap_or_else(|e| panic!("{e}"));
     for s in scenes {
         let (cpu, _, _, _) = run(s, None);
         let (got, _, _, g) = run(s, Some(gpu));

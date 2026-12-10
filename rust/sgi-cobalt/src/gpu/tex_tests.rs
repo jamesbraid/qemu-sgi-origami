@@ -14,8 +14,8 @@ use crate::engine::Engine;
 use crate::mem::Memory as _;
 use crate::regs::{mode, DESC_BASE, LINK_OWNED, TLB_BASE};
 use crate::tests::gpu_scenes::{
-    compare, pinning_scenes, random_scene_full, report, setup_writes, start_write, Memory,
-    Scene, POOL, SCREEN_ID, TEXTURE,
+    compare, pinning_scenes, random_scene_full, report, setup_writes, start_write, Memory, Scene,
+    POOL, SCREEN_ID, TEXTURE,
 };
 
 /// A seeded generator (splitmix64), so a scene is the same on every host.
@@ -569,6 +569,7 @@ fn texture_scene(seed: u64) -> Scene {
         &p.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>(),
     );
     Scene {
+        regs: Vec::new(),
         memory: mem,
         packets: p,
         meta,
@@ -672,6 +673,7 @@ fn rebinding_scene() -> Scene {
         &p.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<u8>>(),
     );
     Scene {
+        regs: Vec::new(),
         memory: mem,
         packets: p,
         meta: "rebinding".into(),
@@ -766,8 +768,8 @@ fn word_four_is_in_the_texture_state_only_under_a_clamp_to_the_border() {
 
 /// Whether the kernel with `from` replaced by `to` stores other words than the CPU on any of `scenes`.
 pub(super) fn caught(a: &Adapter, scenes: &[&Scene], from: &str, to: &str) -> bool {
-    let mut gpu = Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to)))
-        .unwrap_or_else(|e| panic!("{e}"));
+    let mut gpu =
+        Gpu3d::with_kernel(a, POOL_PAGES, Some((from, to))).unwrap_or_else(|e| panic!("{e}"));
     for s in scenes {
         let (cpu, _, _) = run(s, None);
         let (got, _, g) = run(s, Some(gpu));
@@ -829,43 +831,40 @@ fn a_changed_sampler_constant_is_caught() {
 }
 
 #[test]
-fn a_small_pool_stops_the_device_on_a_texture_that_does_not_fit() {
+fn a_small_pool_draws_every_texture_by_closing_batches() {
     let Some(a) = adapter() else { return };
     // 96 pages hold a texture's few levels but not nine tiles of them.
-    let (mut drawn, mut stopped) = (0, 0);
+    let mut drawn = 0;
     for seed in 200..240 {
         let s = texture_scene(seed);
-        let (_, stats, g) = run(&s, Some(new_gpu(&a, 96)));
-        assert_eq!(stats.cpu_routed, 0, "{}: {stats:?}", s.meta);
-        match g.expect("the back end comes back").fault() {
-            Some(why) => {
-                assert!(why.contains("does not draw"), "{why}");
-                stopped += 1;
-            }
-            None => {
-                drawn += stats.textured;
-                let (cpu, _, _) = run(&s, None);
-                let (got, _, _) = run(&s, Some(new_gpu(&a, 96)));
-                assert!(compare(&cpu, &got).is_empty(), "{}", s.meta);
-            }
-        }
+        let (stats, g) = same_texture_scene(&s, new_gpu(&a, 96));
+        assert_eq!((stats.refusals, stats.cpu_routed), (0, 0), "{}: {stats:?}", s.meta);
+        drawn += stats.textured;
+        drop(g);
     }
-    assert!(drawn > 0 && stopped > 0, "drawn {drawn}, stopped {stopped}");
+    assert!(drawn > 0, "drawn {drawn}");
 }
 
 #[test]
 fn a_triangle_that_samples_the_buffer_it_draws_into_stops_the_device() {
     let Some(a) = adapter() else { return };
-    let mut stopped = 0;
+    let (mut stopped, mut drawn) = (0, 0);
     for seed in 0..12 {
         let mut s = texture_scene(seed);
         // The colour buffer is the texture's own descriptor.
         s.packets[1] = s.packets[1] & !(0x3f << 19) | TEX_ID << 19;
         let bytes: Vec<u8> = s.packets.iter().flat_map(|w| w.to_le_bytes()).collect();
         s.memory.write(POOL + 0x20, &bytes);
-        let (_, stats, g) = run(&s, Some(new_gpu(&a, POOL_PAGES)));
+        let (stats, mut g) = same_texture_scene(&s, new_gpu(&a, POOL_PAGES));
         assert_eq!(stats.cpu_routed, 0, "{}: {stats:?}", s.meta);
-        stopped += u64::from(g.expect("the back end comes back").fault().is_some());
+        // A scene that reads what it draws is refused by name; one that does not equals the CPU's.
+        if stats.refusals > 0 {
+            assert_eq!(stats.why[Why::ReadsWrites as usize], 1, "{}: {stats:?}", s.meta);
+            stopped += 1;
+        } else {
+            assert!(g.fault().is_none());
+            drawn += 1;
+        }
     }
-    assert!(stopped > 8, "{stopped} scenes stopped the device");
+    assert!(stopped >= 1 && stopped + drawn == 12, "{stopped} stopped, {drawn} drawn");
 }
