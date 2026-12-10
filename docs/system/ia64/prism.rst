@@ -451,7 +451,10 @@ records, without asserting them, the "Found N objects" line, whether
 ``Shell>`` is reached, "ignoring board type" and "Ignoring probe of rev 1 CA
 bus" (no run has reached the attach, so their absence proves nothing yet), the
 other lines named above and the last console line. The acceptance,
-``Shell>``, was met once, by run 9 by hand; the test does not assert it.
+``Shell>``, was met once, by run 9 by hand; this test does not assert it. A
+second test in the file, ``test_shell_on_card_text_window``, adds
+``graphics-pipe=on`` and asserts ``Shell>`` both on the console and in the
+card's text buffer (:ref:`prism-graphics`).
 The test builds the two flash stores with the
 ``qemu-sgi-machine-init`` tool for the Altix 350's two-module ring, whose
 flash layout is the same SHub 1 PROM store. The runs above were made by hand

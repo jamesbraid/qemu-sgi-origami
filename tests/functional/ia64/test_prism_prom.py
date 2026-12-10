@@ -7,8 +7,9 @@
 
 The image is QEMU_TEST_SGI_ASSET_DIR/firmware/snprom-10.54/shub1snprom.bin, or
 the file PRISM_PROM names; the test skips, naming the path, when neither exists.
-It asserts the SAL banner and the start of discovery; the runs it follows are
-in docs/system/ia64/prism.rst.
+It asserts the SAL banner and the start of discovery, and, with the graphics
+pipe fitted, that the EFI shell's prompt is in the card's text buffer; the runs
+it follows are in docs/system/ia64/prism.rst.
 """
 
 import os
@@ -31,6 +32,10 @@ UNSUPPORTED = re.compile(r'sgi-\S+: unsupported .*')
 PROM_REL = os.path.join('firmware', 'snprom-10.54', 'shub1snprom.bin')
 FOUND_SECONDS = 400
 WATCH_SECONDS = 60
+# The PROM numbers the XG2N's TIO 1; the TIOCA is on its corelet 2, and the
+# VGA text window is 0xb8000 into the TIOCA's legacy window at +0x8000000.
+TEXT_WINDOW = (1 << 38) + (2 << 28) + 0x8000000 + 0xb8000
+TEXT_ROWS, TEXT_COLUMNS = 25, 80
 
 
 class PrismProm(QemuSystemTest):
@@ -71,13 +76,13 @@ class PrismProm(QemuSystemTest):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return [os.path.join(state, f'node{i}-flash.raw') for i in range(2)]
 
-    def test_prom_discovery(self):
+    def launch(self, options=''):
         self.set_machine('prism')
         flash = self.make_flash_stores(self.resolve_prom())
         console = self.log_file('console.txt')
         log = self.log_file('qemu.log')
         self.vm.set_machine('prism,l1-type-code.0=,l1-type-code.1=108,'
-                            'node0-flash=f0,node1-flash=f1')
+                            f'node0-flash=f0,node1-flash=f1{options}')
         for i, path in enumerate(flash):
             self.vm.add_args(
                 '-blockdev', f'driver=file,filename={path},node-name=f{i}')
@@ -87,6 +92,10 @@ class PrismProm(QemuSystemTest):
                          '-serial', 'null',
                          '-d', 'unimp,guest_errors', '-D', log)
         self.vm.launch()
+        return console, log
+
+    def test_prom_discovery(self):
+        console, log = self.launch()
         deadline = time.monotonic() + FOUND_SECONDS
         text = ''
         while time.monotonic() < deadline:
@@ -110,6 +119,36 @@ class PrismProm(QemuSystemTest):
                       text.strip().splitlines()[-1] if text.strip() else None)
         self.log.info('first unsupported access: %s',
                       unsupported[0] if unsupported else None)
+
+    def card_text(self):
+        # The 80x25 characters of the card's colour text buffer, one row each.
+        dump = self.scratch_file('screen.bin')
+        self.vm.cmd('memsave', {'val': TEXT_WINDOW, 'cpu-index': 0,
+                                'size': 2 * TEXT_ROWS * TEXT_COLUMNS,
+                                'filename': dump})
+        with open(dump, 'rb') as f:
+            cells = f.read()[0::2]
+        text = ''.join(chr(c) if 32 <= c < 127 else ' ' for c in cells)
+        return [text[r * TEXT_COLUMNS:(r + 1) * TEXT_COLUMNS].rstrip()
+                for r in range(TEXT_ROWS)]
+
+    def test_shell_on_card_text_window(self):
+        console, log = self.launch(',graphics-pipe=on')
+        deadline = time.monotonic() + FOUND_SECONDS
+        text = ''
+        while time.monotonic() < deadline and 'Shell>' not in text:
+            text = self.read(console) if os.path.exists(console) else ''
+            time.sleep(2)
+        self.report_stop(text, log)
+        self.assertIn('Shell>', text)
+        # The console prints to both outputs; give the card a moment.
+        end = time.monotonic() + 30
+        rows = self.card_text()
+        while 'Shell>' not in rows and time.monotonic() < end:
+            time.sleep(1)
+            rows = self.card_text()
+        self.log.info('card text window:\n%s', '\n'.join(rows))
+        self.assertIn('Shell>', rows)
 
 
 if __name__ == '__main__':
