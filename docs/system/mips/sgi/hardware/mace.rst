@@ -1243,17 +1243,38 @@ zero a low of 60 µs to under 480 µs, presence lasts until 240 µs and a read
 zero is held for at least 30 µs after release, each an *approximation*. For
 2 ms of vCPU CPU time after each change of the line (a write that sets or
 clears the release bit; LED and flash-enable writes do not count), a run of
-more than 20 µs between two clock samples counts as 20 µs, an *approximation*.
+more than 10 µs between two clock samples counts as 10 µs, an *approximation*.
 The model needs this because the thread's CPU time includes host work that is
-not the guest's, which the stock windows cannot absorb. A guest that waits
-over 20 µs inside a pulse without reading the clock, for example a delay timed
-on CP0 Count, sees the pulse shortened, so a true zero of 60 µs or more can
-read as a one. A slot-timing capture of the DS2502 line on a real O2 would
-settle the widths the PROM and the kernel drive and whether they time them on
-the CRIME timer. The qtests ``cpu-time-ignores-stalls`` (a ROM read with 3 ms
-stalls in every wait, which fails on the virtual clock), ``cpu-time-slot-tolerance``,
-``cpu-time-window-edges`` (59.999 and 60 µs, 479.999 and 480 µs), ``cpu-time-gap-edges``,
-``cpu-time-hold-expires`` and ``cpu-time-led-write-keeps-hold`` discriminate it.
+not the guest's, which the stock windows cannot absorb. In the model's run of
+the stock PROM 4.18 (:src:`ip32-prom-4.18 0x81005000`), the code that drives
+the line reads the CRIME timer about 25 times inside a low of about 14 µs and
+reads no CP0 Count between its edges, *software expectation*. It drives a one
+or a read slot as a low of about 10 to 20 µs and a zero as one of about 95 to
+100 µs, *software expectation*. It waits on the same clock, so a pulse reads
+its width plus up to three capped runs (before the first sample, after the
+last, and before the release write): with the cap at 10 µs a one stays under
+the 60 µs window and a zero is at least its width, an *approximation*.
+
+The cap holds only for a guest that waits on the clock the model counts. A
+guest that does not gate on that clock but samples the line every 10 to 20 µs
+has at most 10 µs counted per sample. A true 94 µs zero then reads as a one
+once the step is 15.7 µs or more, a reset of 480 to 500 µs falls under the
+480 µs window and draws no presence once the step is over about 10.4 µs, and
+a guest that takes no sample for 60 µs has the whole pulse counted as 10 µs,
+each an *approximation*. Of the guests, only the stock PROM 4.18 is traced;
+the model's run of IRIX 6.5.30 to a shell made no slot on the line, *software
+expectation*, and how Linux, OpenBSD, other PROM versions or the kernel time
+the line is *unknown*.
+A slot-timing capture of the DS2502 line on a real O2, with a guest trace of
+how the kernel times the line, would settle the widths and whether the cap
+holds. The qtests ``cpu-time-ignores-stalls`` (a ROM read with 3 ms stalls in
+every wait, which fails on the virtual clock), ``cpu-time-slow-slot`` (a read
+slot of two 14 µs runs, then 40 and 45 µs runs, which must read as a one and
+fails at a cap of 16 µs or more), ``cpu-time-slot-tolerance``,
+``cpu-time-window-edges`` (59.999 and 60 µs, 479.999 and 480 µs),
+``cpu-time-gap-edges`` (a run of 10 µs counts in full and a longer one counts
+10 µs, to the CRIME tick), ``cpu-time-hold-expires`` and
+``cpu-time-led-write-keeps-hold`` discriminate it.
 
 With ``misc-word-pio=on`` (and the identity diagnostic on) the miscellaneous
 control register also answers 32-bit accesses: the word at ``0x310008`` is

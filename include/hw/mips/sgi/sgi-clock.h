@@ -22,7 +22,7 @@ void sgi_clock_hold_stalls(void);
 /* Test fixtures only: set the vCPU CPU time, or -1 for the real clock. */
 void sgi_clock_set_test_cpu_ns(int64_t ns);
 
-#define SGI_CLOCK_GAP_NS 20000
+#define SGI_CLOCK_GAP_NS 10000
 #define SGI_CLOCK_HOLD_NS 2000000
 
 #endif
