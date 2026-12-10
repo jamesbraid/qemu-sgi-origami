@@ -1448,6 +1448,31 @@ Firmware images
 
 Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256.
 
+.. _sgi-ref-divo-driver-ip27-2-4:
+
+``divo-driver-ip27-2.4``
+   *DIVO kernel driver archive for IP27*. Silicon Graphics. Firmware, cited by address. For DIVO and DIVO-DVC XIO video boards, IP27 kernel driver archive. Version 2.4. Found on DIVO and DIVO-DVC 2.4 software for IRIX 6.5 (package divodvc-2.4-6.5.11m), installed with the IP27 boot objects; addresses are offsets in the archive member that holds the routine. Hashed as the container image. SHA-256 ``48c7a19328a3fc359ea5d21ce0f9d0910d25eca4b88ec5a65a0911bac85a3af3``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-divo-driver-ip30-2-4:
+
+``divo-driver-ip30-2.4``
+   *DIVO kernel driver archive for IP30*. Silicon Graphics. Firmware, cited by address. For DIVO and DIVO-DVC XIO video boards, IP30 kernel driver archive. Version 2.4. Found on DIVO and DIVO-DVC 2.4 software for IRIX 6.5 (package divodvc-2.4-6.5.11m), installed with the IP30 boot objects; identified by hash only, not read. Hashed as the container image. SHA-256 ``6fe23373375c2f2bba18a9219e1b6cc53335917d15d89bac743d381d67a9075b``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-divo-driver-ip35-2-4:
+
+``divo-driver-ip35-2.4``
+   *DIVO kernel driver archive for IP35*. Silicon Graphics. Firmware, cited by address. For DIVO and DIVO-DVC XIO video boards, IP35 kernel driver archive. Version 2.4. Found on DIVO and DIVO-DVC 2.4 software for IRIX 6.5 (package divodvc-2.4-6.5.11m), installed with the IP35 boot objects; identified by hash only, not read. Hashed as the container image. SHA-256 ``fbc92cff786d2282d4c3d1cce22f3a99e4119c616595388f5fd670e5c7864a26``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-divo-firmware-2-4:
+
+``divo-firmware-2.4``
+   *DIVO board firmware*. Silicon Graphics. Firmware, cited by address. For DIVO and DIVO-DVC XIO video boards, board processor image. Version 2.4. Found on DIVO and DIVO-DVC 2.4 software for IRIX 6.5 (package divodvc-2.4-6.5.11m), installed as the boards' firmware image; addresses are virtual addresses in its single load segment. Hashed as the container image. SHA-256 ``b05f9901a95f6670df7799eb13def736a4347dc7c029f7befe93ac6baf78c577``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-divo-plugin-2-4:
+
+``divo-plugin-2.4``
+   *DIVO video library plug-in*. Silicon Graphics. Firmware, cited by address. For DIVO and DIVO-DVC software, user-space video library plug-in (n32). Version 2.4. Found on DIVO and DIVO-DVC 2.4 software for IRIX 6.5 (package divodvc-2.4-6.5.11m), installed in the video library's plug-in directory; addresses are virtual addresses in the linked image, which is linked at 0x5ffc0000. Hashed as the container image. SHA-256 ``0d5065184e9fd6f89ce197729255592adbce4e5899e00472b88bf0a9b6c6eb02``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-dlwacom-3-03:
 
 ``dlwacom-3.03``

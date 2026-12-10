@@ -2561,6 +2561,66 @@ firmware:
       distribution: "the Flame 7.6 OCT2 media's video board product, installed in the dmSDK module directory; addresses are virtual addresses in the linked library"
       image: container
       sha256: 5c8422f3937ae98f19da52408ec2ef85a5da815948bec02d0a1c5efe296c0480
+  divo-firmware-2.4:
+    title: "DIVO board firmware"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "DIVO and DIVO-DVC XIO video boards, board processor image"
+    version: "2.4"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "DIVO and DIVO-DVC 2.4 software for IRIX 6.5 (package divodvc-2.4-6.5.11m), installed as the boards' firmware image; addresses are virtual addresses in its single load segment"
+      image: container
+      sha256: b05f9901a95f6670df7799eb13def736a4347dc7c029f7befe93ac6baf78c577
+  divo-driver-ip27-2.4:
+    title: "DIVO kernel driver archive for IP27"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "DIVO and DIVO-DVC XIO video boards, IP27 kernel driver archive"
+    version: "2.4"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "DIVO and DIVO-DVC 2.4 software for IRIX 6.5 (package divodvc-2.4-6.5.11m), installed with the IP27 boot objects; addresses are offsets in the archive member that holds the routine"
+      image: container
+      sha256: 48c7a19328a3fc359ea5d21ce0f9d0910d25eca4b88ec5a65a0911bac85a3af3
+  divo-driver-ip30-2.4:
+    title: "DIVO kernel driver archive for IP30"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "DIVO and DIVO-DVC XIO video boards, IP30 kernel driver archive"
+    version: "2.4"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "DIVO and DIVO-DVC 2.4 software for IRIX 6.5 (package divodvc-2.4-6.5.11m), installed with the IP30 boot objects; identified by hash only, not read"
+      image: container
+      sha256: 6fe23373375c2f2bba18a9219e1b6cc53335917d15d89bac743d381d67a9075b
+  divo-driver-ip35-2.4:
+    title: "DIVO kernel driver archive for IP35"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "DIVO and DIVO-DVC XIO video boards, IP35 kernel driver archive"
+    version: "2.4"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "DIVO and DIVO-DVC 2.4 software for IRIX 6.5 (package divodvc-2.4-6.5.11m), installed with the IP35 boot objects; identified by hash only, not read"
+      image: container
+      sha256: fbc92cff786d2282d4c3d1cce22f3a99e4119c616595388f5fd670e5c7864a26
+  divo-plugin-2.4:
+    title: "DIVO video library plug-in"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "DIVO and DIVO-DVC software, user-space video library plug-in (n32)"
+    version: "2.4"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "DIVO and DIVO-DVC 2.4 software for IRIX 6.5 (package divodvc-2.4-6.5.11m), installed in the video library's plug-in directory; addresses are virtual addresses in the linked image, which is linked at 0x5ffc0000"
+      image: container
+      sha256: 0d5065184e9fd6f89ce197729255592adbce4e5899e00472b88bf0a9b6c6eb02
   flame-9.5.1:
     title: "Discreet Flame 9.5.1 program"
     publisher: Autodesk
