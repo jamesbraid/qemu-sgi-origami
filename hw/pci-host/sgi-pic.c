@@ -277,11 +277,17 @@ static bool pic_uses_shub_profile(const SGIPICState *s)
 
 #define PIC_FORCE_DELAY_NS 1000
 
-/* Bit 21 (16 KiB translation pages) exists only under the SHub profile. */
+/*
+ * Bit 21 (16 KiB translation pages) is kept where the mapped window exists:
+ * the stock Onyx 350 PROM sets it before mapping its USB buffers.
+ */
 static uint64_t pic_widget_control_mask(const SGIPICState *s)
 {
-    return pic_uses_shub_profile(s) ? UINT64_C(0x0f20f20f) :
-                                      UINT64_C(0x0fc0f20f);
+    if (pic_uses_shub_profile(s)) {
+        return UINT64_C(0x0f20f20f);
+    }
+    return pic_uses_runtime_profile(s) ? UINT64_C(0x0fe0f20f) :
+                                         UINT64_C(0x0fc0f20f);
 }
 
 /*

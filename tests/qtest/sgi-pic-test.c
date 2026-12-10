@@ -3971,6 +3971,29 @@ static void test_runtime_mapped_dma_uses_translation_entries(void)
     g_assert_cmpint(rmdir(dir), ==, 0);
 }
 
+/*
+ * Control bit 21 makes entry 1 cover 0x4000 to 0x7fff; 4 KiB pages would
+ * leave 0x5010 in the invalid entry 5, as the Onyx 350 PROM's USB DMA did.
+ */
+static void test_runtime_mapped_dma_16k_pages(void)
+{
+    QTestState *qts = pic_runtime_start(true, NULL);
+    uint8_t got[8];
+
+    qtest_writel(qts, HEAD(0) + 0x21010, 0x01000000);
+    qtest_writel(qts, HEAD(0) + 0x21004,
+                 PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
+    qtest_writeq(qts, HEAD(0) + 0x80, 0);
+    qtest_writeq(qts, HEAD(0) + 0x20, 0x0f20320f);
+    qtest_writeq(qts, HEAD(0) + 0x10008, 0x4001);
+
+    pic_mapped_write(qts, 0x40005010, 0x31, got, 0x5010);
+    for (unsigned i = 0; i < 8; i++) {
+        g_assert_cmpuint(got[i], ==, 0x31 + (i ^ 3));
+    }
+    qtest_quit(qts);
+}
+
 static void test_runtime_dir_map_unsupported_fields(void)
 {
     GError *error = NULL;
@@ -4303,14 +4326,14 @@ static void test_shub_force_disabled_is_force_always_only(void)
     qtest_quit(qts);
 }
 
-/* Control bit 21 (16 KiB pages) is kept only under the SHub profile. */
-static void test_widget_control_bit_21_is_shub_only(void)
+/* Control bit 21 (16 KiB pages) is kept by the MIPS runtime profile too. */
+static void test_widget_control_bit_21_is_kept(void)
 {
     QTestState *mips = pic_runtime_cpu_start(false, NULL);
     QTestState *shub = qtest_init(SHUB_ARGS);
 
     qtest_writeq(mips, CPU_HEAD(0) + 0x20, 0x0f20f20f);
-    g_assert_cmphex(qtest_readq(mips, CPU_HEAD(0) + 0x20), ==, 0x0f00f20f);
+    g_assert_cmphex(qtest_readq(mips, CPU_HEAD(0) + 0x20), ==, 0x0f20f20f);
     qtest_quit(mips);
     qtest_qmp_assert_success(shub, "{'execute': 'cont'}");
     pic_shub_map(shub);
@@ -6709,6 +6732,8 @@ int main(int argc, char **argv)
                    test_runtime_dir_map_unsupported_fields);
     qtest_add_func("/sgi-pic/runtime-mapped-dma",
                    test_runtime_mapped_dma_uses_translation_entries);
+    qtest_add_func("/sgi-pic/runtime-mapped-dma-16k-pages",
+                   test_runtime_mapped_dma_16k_pages);
     qtest_add_func("/sgi-pic/type1-configuration", test_type1_configuration);
     qtest_add_func("/sgi-pic/unsupported-registers",
                    test_unsupported_registers);
@@ -6737,8 +6762,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-pic/remaining-pin-edges",
                    test_remaining_pin_edges);
     qtest_add_func("/sgi-pic/force-registers", test_force_registers);
-    qtest_add_func("/sgi-pic/shub/widget-control-bit-21",
-                   test_widget_control_bit_21_is_shub_only);
+    qtest_add_func("/sgi-pic/widget-control-bit-21",
+                   test_widget_control_bit_21_is_kept);
     qtest_add_func("/sgi-pic/shub/force-disabled-is-force-always-only",
                    test_shub_force_disabled_is_force_always_only);
     qtest_add_func("/sgi-pic/shub/force-delay-sends-both-forces",
