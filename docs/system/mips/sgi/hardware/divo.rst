@@ -34,7 +34,7 @@ the mailbox, the flash, the packet ring, the status block and the interrupt,
 and a firmware *stand-in* that answers the mailbox without running any board
 code (see `Firmware stand-in`_). It plays video out: a memory-to-video
 transfer completes at the frame rate and its frames go to a file sink (see
-`Video out`_). Video in is not modelled.
+`Video out`_). Video in is not modelled (see `Video in`_).
 
 Facts are rated as described in :ref:`sgi-ratings`.
 
@@ -53,8 +53,9 @@ read of the 2.4 driver and library, made for this model. Each fact below
 names where it was seen: the driver archive ``/usr/cpu/sysgen/IP27boot/divo.a``
 (offsets in its interrupt, DMA and ioctl modules) and the video daemon's
 plug-in ``/usr/lib32/dmedia/video/DIVO.so`` (addresses in its linked image).
-The frame's pixel layout is the exception: no read settled it, and it is
-marked *approximation* where it is used.
+Which packing a transfer uses is the exception: no read settled it, and
+the model takes it from the row length, marked *approximation* where it
+is used. The packings' own layouts come from the guide's appendix C.
 
 Where each fact was seen, as an offset in the driver archive's module or an
 address in the linked plug-in. Interrupt module: the handler that reads the
@@ -533,7 +534,134 @@ manager, which plays on pipe 1, so its output reaches ``out-sink1``, not
 ``out-sink`` (*inferred* from which sink received the frames, not from a
 pipe index the host sends).
 
-Video in is not modelled: a capture transfer completes nothing.
+Video in
+========
+
+The board takes a 10-bit CCIR 601-2 serial digital input to memory. The
+owner's guide (007-3524-004, the revision checked here, copyright 2000;
+the page numbers below are its own) describes it only as the video library presents it. It
+gives no register, mailbox word or packet of the board, so what a capture
+sends to the board and what comes back is not settled by it. Video in is
+not modelled: the model has no source and no capture direction.
+
+What the guide states about the input:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 60 14 26
+
+   * - Fact
+     - Rating
+     - Source
+   * - Two connectors, IN LINK A and IN LINK B, take 10-bit CCIR 601-2
+       serial video, as SMPTE 259M component video with SMPTE 272M embedded
+       audio and SMPTE 266M DVITC. Both inputs are autophased.
+     - *established*
+     - Guide, chapter 1, table 1-1 (page 7).
+   * - In 4:4:4:4 mode link A carries Y and the Cr and Cb of the
+       even-numbered samples and link B carries alpha and the Cr and Cb of
+       the odd-numbered ones. In 4:2:2:4 mode link A carries Y, Cr and Cb
+       and link B alpha only.
+     - *established*
+     - Guide, chapter 1 (page 9).
+   * - A board has two independent pipes, each with its own R4650
+       processor and SDRAM. The features list names encoding through the
+       in pipe and decoding through the out pipe, and each pipe has its own
+       input and output trigger pairs.
+     - *established*
+     - Guide, chapter 1 (pages 3 and 5).
+   * - The video library offers one source node on the board, and a
+       capture path joins it to a memory drain node. A path's nodes, not
+       the board, give a transfer its direction.
+     - *established* for the node, *inferred* for the direction
+     - Guide, chapter 2 (pages 19 and 20).
+   * - Buffers are digital media buffers, not the older ring buffers.
+     - *established*
+     - Guide, chapter 1 (page 18).
+   * - The video source's timing is read-only and is 525-line CCIR 601
+       (13.50 MHz, 720 by 486) or 625-line CCIR 601 (13.50 MHz, 720 by
+       576). Its format is 4:2:2:4 or dual-link 4:4:4:4.
+     - *established*
+     - Guide, chapter 2, tables 2-1 and 2-2 (pages 23 and 26).
+   * - The memory drain takes a capture type (fields, interleaved frames
+       or non-interleaved frames), a colour space (full-range RGB,
+       CCIR 601, RP 175 or full-range YUV), a packing from appendix C, a
+       size and offset inside the raster, and a compression of none or Rice
+       (with its precision and sampling). The DIVO-DVC adds DV and DVCPRO,
+       and the guide's text on compression names DVCam as well.
+     - *established*
+     - Guide, chapter 2, tables 2-1 and 2-2 (pages 23 to 26).
+   * - The memory interface supports all four colour spaces and the video
+       interface only RP 175 and CCIR 601-2, with a transcoder between.
+     - *established*
+     - Guide, chapter 1 (page 10).
+   * - Appendix C draws the byte order of each packing in memory. Figure
+       C-6 (``VL_PACKING_R242_8``, 16 bits, the most common 4:2:2
+       packing), C-11 (``VL_PACKING_444_8``, 24 bits) and C-14
+       (``VL_PACKING_4444_8``, 32 bits) are the three the model plays.
+     - *established*
+     - Guide, appendix C (pages 87, 90 and 92).
+   * - Field 1 or 2 is told by the F bit (bit 9) of the XYZ word of the
+       EAV and SAV sequences, 0 for field 1 (the odd field) and 1 for field
+       2. A field dominance control says which field boundary starts a
+       frame. A 525-line field has 243 active lines and a 625-line field
+       has 288.
+     - *established*
+     - Guide, chapter 2 (pages 32 and 33).
+   * - Vertical interval time code is always extracted from each captured
+       field and handed to the application as buffer information with the
+       buffer, with a flag for validity. A control selects closed-caption
+       extraction.
+     - *established*
+     - Guide, chapter 2 (pages 24 and 39).
+   * - A video source can take its signal from the board's own output pipe
+       (a loopback control), and a transfer can wait for a trigger (a GPI
+       line, a time code or a media stream count).
+     - *established*
+     - Guide, chapter 2, table 2-2 (pages 24 and 26).
+   * - The eleven events are sync lost, stream started, stream stopped,
+       sequence lost (a field or frame dropped), control changed, transfer
+       complete, transfer failed (the DMA is aborted), the even and the odd
+       vertical retrace, a device event and transfer error (a field may be
+       invalid, including an EDH error). Transfer complete and sequence
+       lost report the media stream count.
+     - *established*
+     - Guide, chapter 2, table 2-3 and reporting (pages 40 and 42).
+
+What the guide, as checked, leaves open, each *unknown*. These are
+questions about the board's side; the guide answers the host's side in the
+table above:
+
+- Which mailbox words carry a capture buffer, and whether they share the
+  control words and the start and stop word of `Video out`_.
+- Which of the two pipes a capture runs on. The guide gives the direction
+  of a path and says each pipe has an in and an out side, not how the
+  host's choice of source node maps to a pipe or a mailbox.
+- The layout of the packet that completes a capture buffer: its type,
+  where the slot, clock and frame counter sit, and whether the time code or
+  an error flag travels in it or only in the buffer information. The guide
+  says the time code and a transfer error reach the application, not how.
+- How the board tells the host of a lost sync or a dropped field. The guide
+  defines the two events; the board's report that raises them is not given.
+- Which values the board reads for the capture type, how a field's lines
+  are placed in the buffer for each of its three types, and the line count
+  of a captured field the board sends (the guide gives 243 and 288 active
+  lines in a field and 486 and 576 lines in the timing's raster).
+- What a read of the input's registers returns.
+
+A read of the shipped host driver's and video library's capture path, as
+`Sources`_ describes for the video-out facts, would give what the host
+sends and expects. Only a capture of a real board would show what the
+board does, and none is held.
+
+The model keeps no direction for a stream. It treats every buffer word as
+a memory-to-video one: with an output sink set, a valid format and a buffer
+of the right size it reads the buffer from host memory and plays it to the
+sink, and it completes the buffer either way (*approximation*). A guest that sends a capture buffer
+on a pipe with an output sink therefore gets that pipe's memory in the
+sink, not a captured frame. No qtest pins this: ``sgi-divo-test.c`` covers
+playout only, and a test that asserted a capture buffer is played would
+fix the defect in place.
 
 Firmware stand-in
 =================
