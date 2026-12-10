@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: BSD-3-Clause
 """Compile the Altix products without Scalable Node topology: SHub 1 modules,
 their rings and routed layouts, the Altix 3300 brick and the Altix 4700 IRU."""
+import copy
 from collections import Counter
 
 from . import synthetic_serial
@@ -313,4 +314,6 @@ def compile_ia64(model: dict) -> dict:
                                 if c["kind"] == "storage-hba"]
     result["nic_nodes"] = [host(i) for i, c in components.items()
                            if c.get("hardware_kind") == "bcm5701"]
+    if model["machine"].get("graphics"):
+        result["graphics"] = copy.deepcopy(model["machine"]["graphics"])
     return result

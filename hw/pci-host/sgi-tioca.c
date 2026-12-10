@@ -582,9 +582,10 @@ static void tioca_realize(DeviceState *dev, Error **errp)
     memory_region_add_subregion(&s->window, TIOCA_MEM_BASE, &s->mem_alias);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->window);
 
-    phb->bus = pci_register_root_bus(dev, NULL, tioca_set_irq, tioca_map_irq,
-                                     s, &s->pci_mem, &s->pci_io, 0, 2,
-                                     TYPE_PCI_BUS);
+    /* Named so a -device bus= and the catalogue's graphics slot reach it. */
+    phb->bus = pci_register_root_bus(dev, "tioca-pci", tioca_set_irq,
+                                     tioca_map_irq, s, &s->pci_mem,
+                                     &s->pci_io, 0, 2, TYPE_PCI_BUS);
     memory_region_init_iommu(&s->iommu, sizeof(s->iommu),
                              TYPE_SGI_TIOCA_IOMMU, OBJECT(s),
                              "sgi-tioca.dma", UINT64_MAX);

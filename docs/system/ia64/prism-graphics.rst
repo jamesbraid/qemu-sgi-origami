@@ -9,13 +9,16 @@ The ``prism`` machine can fit one graphics pipe, an ATI R350 (FireGL X2) card
 of two PCI functions, on the PCI bus of its TIOCA (:ref:`sgi-tioca`), so that
 the stock PROM and Linux enumerate it. The pipe is the ``ati-r300`` device
 and its identity-only second function, ``ati-r300-secondary``
-(:ref:`sgi-ati-r300`), fitted with ``-machine prism,graphics-pipe=on``. The
-machine and its flags are on :ref:`prism`. The bridge's GART and AGP aperture
-are modelled (:ref:`sgi-tioca`), so the card's command processor fetches its
-ring and indirect buffers through them as Linux's ``radeon`` driver arranges,
-and the card draws as far as ``ati-r300`` already does. No guest has loaded
-``radeon`` on the model: the AGP path below is checked by register-level tests
-only.
+(:ref:`sgi-ati-r300`). The pipe is the catalogue's one graphics slot,
+``xg2n-pipe``, at ``bus=tioca-pci,addr=0``, in the way the Onyx 4's G2 pipes
+are slots (:ref:`sgi-sn-graphics-pipes`): the machine fits it unless ``-vga
+none`` is given, and a ``-device ati-r300,bus=tioca-pci,addr=0,product=x2``
+takes its place, filled in with the slot's facts (below). The machine and its
+flags are on :ref:`prism`. The bridge's GART and AGP aperture are modelled
+(:ref:`sgi-tioca`), so the card's command processor fetches its ring and
+indirect buffers through them as Linux's ``radeon`` driver arranges, and the
+card draws as far as ``ati-r300`` already does. No guest has loaded ``radeon``
+on the model: the AGP path below is checked by register-level tests only.
 
 Facts are rated *established*, *observed*, *software expectation*,
 *inferred*, *approximation* or *unknown*, as on the other SGI pages. No Prism
@@ -104,7 +107,51 @@ The model gives function 1 no BAR although the 2019 log shows a second 128 MiB
 BAR: the log's second function may be the secondary's own frame-buffer
 window, and that is *unknown*. The model's frame buffer is the 128 MiB of
 the log, not the 256 MiB the card's default is (:ref:`sgi-ati-r300-identity`),
-an *approximation*.
+an *approximation*; the next section says why.
+
+.. _prism-graphics-slot:
+
+The slot's facts
+----------------
+
+The catalogue's slot ``xg2n-pipe`` offers the ``voyager`` product ``x2`` (the
+FireGL X2) with four facts that the Onyx 4's G2 slots leave to the card's own
+defaults. QEMU fills each in for a pipe that leaves it unset and refuses another
+value, so the default pipe and a ``-device`` are the same card, and none is a
+launch input:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Fact
+     - Value
+     - Why
+   * - ``vram-mib``
+     - 128
+     - BAR 0 is 128 MiB in the 2019 boot log, for both functions; see below
+   * - ``agp``
+     - on
+     - the PROM reads and gates on the AGP capability
+       (:ref:`prism-graphics-agp`), a *software expectation*
+   * - ``vga-posted``
+     - on
+     - the PROM's text console needs the card in colour text mode
+       (below), a *software expectation*
+   * - ``secondary-function``
+     - on
+     - the 2019 boot log shows two functions (*inferred*, above)
+
+Which frame buffer size is right is *unknown*. The Onyx 4 user's guide gives
+256 MB a pipe on the FireGL X2 (:src:`007-4634-002`; *established* for that
+board, which is why the product's description says 256 MB), and the 2019 log
+shows a 128 MiB prefetchable BAR 0 on a Prism (*observed*, for the BAR only).
+The BAR may be a 128 MiB aperture of a 256 MB board: ``ati-r300`` ties BAR 0 to
+the memory it models, so it cannot show both. The slot therefore models what the
+PROM sees, 128 MiB, and the Onyx 4's pipes keep the card's 256 MiB. The slot's
+product is rated ``approximated`` and its limitations list this, the other BAR
+sizes, the secondary function's ID ``4e6b`` and class ``0x038000`` (*inferred*),
+whether the board carries an option ROM, the AGP status the card reports and the
+TIOCA's reset values and GART fetch behaviour (:ref:`sgi-tioca`).
 
 The PROM never tests vendor or device ID: it prints them and stores function
 0's in its configuration record (*software expectation*). It sizes each BAR
@@ -312,14 +359,15 @@ Model run
 ---------
 
 The stock ``shub1snprom.bin`` (snprom 10.54, SAL 5.04), from reset on
-``-machine prism,l1-type-code.0=,l1-type-code.1=108,graphics-pipe=on`` with the
-flash stores and options of :ref:`prism-functional`, reached the EFI shell
+``-machine prism,l1-type-code.0=,l1-type-code.1=108``, with the pipe it fits by
+default, with the flash stores and options of :ref:`prism-functional`, reached
+the EFI shell
 (in one model run). Its console shows, among the usual lines,
-the TIOCA's bus in the topology table, as it does without the pipe::
+the TIOCA's bus in the topology table, as it does with ``-vga none``::
 
       0x0015     0x00   DORADO    001:02     05  001c02:slot0:slab1:corelet2:agp
 
-and, only with the pipe, the line::
+and, only with the pipe fitted, the line::
 
     Default Kernel VGA console device selected: [0015:00:00.00]
 
@@ -399,7 +447,10 @@ Tests
 TIOCA's configuration window: IDs, classes, header type, the capability list,
 the AGP status the PROM gates on and a write of the PROM's command value, the
 BAR 0 size, and the legacy text memory and CRTC ports. It also checks that a
-machine without ``graphics-pipe=on`` reads all ones from both functions. A
+machine started with ``-vga none`` reads all ones from both functions, that the pipe
+is at the named bus and ``addr=0`` by default, and that a ``-device`` on that bus
+takes the slot's facts and a wrong address, a product the slot refuses or a value
+it does not offer is refused. A
 third test programs the bridge as Linux's ``sgi-agp`` does, places a ring, an
 indirect buffer and a GART table in node memory (a ring page on the second
 node, which a table entry reaches by its NASID) and has the pipe's command

@@ -100,6 +100,7 @@ struct ATIR300State {
     bool gpu_enabled;
     bool agp;
     bool vga_posted;
+    bool secondary_function;
     SgiGpu *gpu;
     SgiGpuRelease release;
 
@@ -654,6 +655,33 @@ static void r300_gpu_release(void *opaque)
     }
 }
 
+static void r300_exit(PCIDevice *dev);
+
+/* secondary-function=on: function 1 of this card, which must be function 0. */
+static bool r300_add_secondary(PCIDevice *dev, const char *product,
+                               Error **errp)
+{
+    PCIDevice *secondary;
+    bool ok;
+
+    if (PCI_FUNC(dev->devfn)) {
+        error_setg(errp, "ati-r300: secondary-function needs function 0");
+        return false;
+    }
+    dev->cap_present |= QEMU_PCI_CAP_MULTIFUNCTION;
+    dev->config[PCI_HEADER_TYPE] |= PCI_HEADER_TYPE_MULTI_FUNCTION;
+    secondary = pci_new(dev->devfn + 1, TYPE_ATI_R300_SECONDARY);
+    /* Part of this card: it is no more hot-plugged than the card is. */
+    DEVICE(secondary)->hotplugged = DEVICE(dev)->hotplugged;
+    qdev_prop_set_string(DEVICE(secondary), "product", product);
+    ok = qdev_realize(DEVICE(secondary), BUS(pci_get_bus(dev)), errp);
+    if (!ok) {
+        object_unparent(OBJECT(secondary));
+    }
+    object_unref(OBJECT(secondary));
+    return ok;
+}
+
 static void r300_realize(PCIDevice *dev, Error **errp)
 {
     ATIR300State *s = ATI_R300(dev);
@@ -799,6 +827,10 @@ static void r300_realize(PCIDevice *dev, Error **errp)
         sgi_gpu_add_release(&s->release, r300_gpu_release, s);
     }
     r300_pump(s);
+    /* A failed realize does not call exit, so undo what is set up above. */
+    if (s->secondary_function && !r300_add_secondary(dev, s->product, errp)) {
+        r300_exit(dev);
+    }
 }
 
 static void r300_exit(PCIDevice *dev)
@@ -934,6 +966,8 @@ static const Property r300_properties[] = {
     DEFINE_PROP_BOOL("x-gpu", ATIR300State, gpu_enabled, false),
     DEFINE_PROP_BOOL("agp", ATIR300State, agp, false),
     DEFINE_PROP_BOOL("vga-posted", ATIR300State, vga_posted, false),
+    DEFINE_PROP_BOOL("secondary-function", ATIR300State, secondary_function,
+                     false),
 };
 
 static void r300_instance_init(Object *obj)

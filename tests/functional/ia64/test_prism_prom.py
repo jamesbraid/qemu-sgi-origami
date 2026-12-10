@@ -8,8 +8,9 @@
 The image is QEMU_TEST_SGI_ASSET_DIR/firmware/snprom-10.54/shub1snprom.bin, or
 the file PRISM_PROM names; the test skips, naming the path, when neither exists.
 It asserts the SAL banner and the start of discovery, and, with the graphics
-pipe fitted, that the EFI shell's prompt is in the card's text buffer; the runs
-it follows are in docs/system/ia64/prism.rst.
+pipe (fitted with a -device, since the harness passes -vga none), that the
+PROM selects it as the kernel's VGA console and the EFI shell's prompt is in
+the card's text buffer; the runs it follows are in docs/system/ia64/prism.rst.
 """
 
 import os
@@ -28,6 +29,8 @@ REFUSALS = ('ignoring board type', 'Ignoring probe of rev 1 CA bus')
 NOTES = ('No TIO lboard', 'Unable to find host')
 DISCOVERY = 'Discovering NUMAlink connectivity'
 UNSUPPORTED = re.compile(r'sgi-\S+: unsupported .*')
+# What the PROM prints when it finds the pipe on the TIOCA's bus.
+VGA_CONSOLE = 'Default Kernel VGA console device selected: [0015:00:00.00]'
 
 PROM_REL = os.path.join('firmware', 'snprom-10.54', 'shub1snprom.bin')
 FOUND_SECONDS = 400
@@ -76,13 +79,17 @@ class PrismProm(QemuSystemTest):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return [os.path.join(state, f'node{i}-flash.raw') for i in range(2)]
 
-    def launch(self, options=''):
+    def launch(self, headless=False):
         self.set_machine('prism')
         flash = self.make_flash_stores(self.resolve_prom())
         console = self.log_file('console.txt')
         log = self.log_file('qemu.log')
         self.vm.set_machine('prism,l1-type-code.0=,l1-type-code.1=108,'
-                            f'node0-flash=f0,node1-flash=f1{options}')
+                            'node0-flash=f0,node1-flash=f1')
+        if not headless:
+            # The harness passes -vga none, which skips the default pipe.
+            self.vm.add_args('-device',
+                             'ati-r300,bus=tioca-pci,addr=0,product=x2')
         for i, path in enumerate(flash):
             self.vm.add_args(
                 '-blockdev', f'driver=file,filename={path},node-name=f{i}')
@@ -95,7 +102,7 @@ class PrismProm(QemuSystemTest):
         return console, log
 
     def test_prom_discovery(self):
-        console, log = self.launch()
+        console, log = self.launch(headless=True)
         deadline = time.monotonic() + FOUND_SECONDS
         text = ''
         while time.monotonic() < deadline:
@@ -133,7 +140,7 @@ class PrismProm(QemuSystemTest):
                 for r in range(TEXT_ROWS)]
 
     def test_shell_on_card_text_window(self):
-        console, log = self.launch(',graphics-pipe=on')
+        console, log = self.launch()
         deadline = time.monotonic() + FOUND_SECONDS
         text = ''
         while time.monotonic() < deadline and 'Shell>' not in text:
@@ -141,6 +148,7 @@ class PrismProm(QemuSystemTest):
             time.sleep(2)
         self.report_stop(text, log)
         self.assertIn('Shell>', text)
+        self.assertIn(VGA_CONSOLE, text)
         # The console prints to both outputs; give the card a moment.
         end = time.monotonic() + 30
         rows = self.card_text()

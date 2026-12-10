@@ -336,9 +336,13 @@ ships with graphics fits its catalogue default unless a graphics
 the default, whichever slot it names, so an Octane with
 ``-device sgi-mgras,slot=widget-9`` leaves ``widget-11`` empty. A
 ``-device`` that leaves a setting unset takes the slot's default for it.
-Each machine's slots and defaults are on :ref:`sgi-ip27-graphics`,
-:ref:`sgi-ip35-graphics`, :ref:`sgi-ip53-graphics` and
-:ref:`sgi-ip30-graphics`.
+A flag setting (``agp``) is unset when off, as a number is when zero, so a
+``-device`` that gives ``off`` takes the slot's value. Each machine's slots and
+defaults are on :ref:`sgi-ip27-graphics`, :ref:`sgi-ip35-graphics`,
+:ref:`sgi-ip53-graphics` and :ref:`sgi-ip30-graphics`. A slot on a PCI bus
+(the Prism's, :ref:`prism-graphics-slot`) has its default realized on the bus its
+``bus`` placement names, once every ``-device`` exists, as the other defaults
+are; the Prism's machine is the only one with such a default.
 
 A ``-global`` for a property the catalogue sets on the default pipe
 (``product``, a placement property or a setting the default lists) is

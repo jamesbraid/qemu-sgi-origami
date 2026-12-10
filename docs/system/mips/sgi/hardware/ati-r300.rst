@@ -122,7 +122,7 @@ The model presents:
      - *approximation*
 
 ``vram-mib`` overrides the frame buffer size with a power of two from 16 to
-1024. The roles of the BARs are *inferred* from the public driver's use of the
+1024; the Prism's slot gives its X2 128 MiB (:ref:`prism-graphics-slot`). The roles of the BARs are *inferred* from the public driver's use of the
 chip family and the register window's size from the engine's register file.
 The revision, the subsystem identity and the X1's memory size are *unknown*;
 an inventory line that gives them would settle them.
@@ -164,6 +164,12 @@ a *software expectation*. Whether a real board is in text mode before its ROM
 runs is *unknown*; the register values are the standard mode's, an
 *approximation*. It is off by default: the card then resets to the VGA core's
 all-zero state, and the option ROM sets the mode.
+
+``secondary-function=on`` makes function 0 create its ``ati-r300-secondary`` at
+function 1 of the same slot, with its ``product``, and show the multifunction bit,
+which a ``-device`` pair would otherwise give. It is off by default: the Onyx4's
+pipes name their secondary, when they have one, as a ``-device``. The Prism's
+catalogue slot sets it (:ref:`prism-graphics-slot`).
 
 ``x-gpu=on`` runs the draws on the host GPU, through the process-wide GPU device
 that every GPU-backed graphics device in the machine shares; that device

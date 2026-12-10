@@ -123,4 +123,26 @@ families:
          description: "R300, PCI 1002:4e47"}
       - {product: x2, name: FireGL X2,
          description: "R350, PCI 1002:4e4b, 256 MB frame buffer"}
-    settings: []
+    # What one slot's pipe is, where the Onyx4's G2 leaves them to the
+    # device's own defaults (docs/system/ia64/prism-graphics.rst).
+    settings:
+      - name: vram-mib
+        description: "frame buffer and BAR 0 size, in MiB"
+        values:
+          - {value: "128", description: "128 MiB",
+             evidence: "2019 Prism boot log, 128 MiB prefetchable BAR 0"}
+      - name: agp
+        description: "AGP 3.0 capability on function 0"
+        values:
+          - {value: "on", description: "fitted",
+             evidence: "the Prism PROM requires it; prism-graphics.rst"}
+      - name: vga-posted
+        description: "card already in colour text mode at reset"
+        values:
+          - {value: "on", description: "posted",
+             evidence: "the Prism PROM's text console needs it; prism-graphics.rst"}
+      - name: secondary-function
+        description: "the card's second PCI function"
+        values:
+          - {value: "on", description: "fitted",
+             evidence: "2019 Prism boot log, two functions"}

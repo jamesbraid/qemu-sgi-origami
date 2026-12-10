@@ -457550,6 +457550,135 @@
       "crossbars": [],
       "description": "SGI Prism, a base module and an XG2N graphics module",
       "generation": "ia64",
+      "graphics": {
+        "headless": true,
+        "max-pipes": 1,
+        "slots": [
+          {
+            "changeable": false,
+            "default": {
+              "family": "voyager",
+              "product": "x2",
+              "settings": [
+                {
+                  "name": "vram-mib",
+                  "value": "128"
+                },
+                {
+                  "name": "agp",
+                  "value": "on"
+                },
+                {
+                  "name": "vga-posted",
+                  "value": "on"
+                },
+                {
+                  "name": "secondary-function",
+                  "value": "on"
+                }
+              ]
+            },
+            "description": "the XG2N's pipe, PCI device 0 on the bus of its TIOCA",
+            "families": [
+              {
+                "device": "ati-r300",
+                "family": "voyager",
+                "gpu-property": "x-gpu",
+                "name": "ATI R300",
+                "products": [
+                  {
+                    "description": "R350, PCI 1002:4e4b, 256 MB frame buffer",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "the board's memory is unknown: BAR 0 is the 128 MiB the 2019 boot log shows, and the model's frame buffer is all of it",
+                      "the other BAR sizes are unknown, and so is whether function 1 has one",
+                      "the secondary function's ID 4e6b and class 0x038000 are inferred from the family's pairs; no source gives them",
+                      "whether the board carries an option ROM is unknown, and vga-posted stands in for the one the model does not run",
+                      "the AGP status the card reports is the PROM's software expectation, not a read",
+                      "the TIOCA's reset values and GART fetch behaviour are unknown (prism-graphics.rst)"
+                    ],
+                    "name": "FireGL X2",
+                    "pairing": "inferred",
+                    "product": "x2",
+                    "settings": [
+                      {
+                        "changeable": false,
+                        "default": "128",
+                        "description": "frame buffer and BAR 0 size, in MiB",
+                        "name": "vram-mib",
+                        "values": [
+                          {
+                            "description": "128 MiB",
+                            "evidence": "2019 Prism boot log, 128 MiB prefetchable BAR 0",
+                            "value": "128"
+                          }
+                        ]
+                      },
+                      {
+                        "changeable": false,
+                        "default": "on",
+                        "description": "AGP 3.0 capability on function 0",
+                        "name": "agp",
+                        "values": [
+                          {
+                            "description": "fitted",
+                            "evidence": "the Prism PROM requires it; prism-graphics.rst",
+                            "value": "on"
+                          }
+                        ]
+                      },
+                      {
+                        "changeable": false,
+                        "default": "on",
+                        "description": "card already in colour text mode at reset",
+                        "name": "vga-posted",
+                        "values": [
+                          {
+                            "description": "posted",
+                            "evidence": "the Prism PROM's text console needs it; prism-graphics.rst",
+                            "value": "on"
+                          }
+                        ]
+                      },
+                      {
+                        "changeable": false,
+                        "default": "on",
+                        "description": "the card's second PCI function",
+                        "name": "secondary-function",
+                        "values": [
+                          {
+                            "description": "fitted",
+                            "evidence": "2019 Prism boot log, two functions",
+                            "value": "on"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "name": "xg2n-pipe",
+            "placement": [
+              {
+                "name": "bus",
+                "value": "tioca-pci"
+              },
+              {
+                "name": "addr",
+                "value": "0"
+              }
+            ],
+            "refusals": [
+              {
+                "family": "voyager",
+                "product": "x1",
+                "reason": "no source shows an R300 X1 on an XG2N; the PROM and the boot log show an R350"
+              }
+            ]
+          }
+        ]
+      },
       "io-boards": [],
       "junk-uart": -1,
       "machine-default": true,
