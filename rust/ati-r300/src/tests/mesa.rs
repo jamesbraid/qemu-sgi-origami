@@ -3,6 +3,8 @@
 
 use super::linux::*;
 use super::mesa_ib::*;
+use crate::acceptance::t0;
+use crate::engine::DrawStats;
 use crate::packet::op;
 
 /// Where a client's vertex and index buffers sit in host memory.
@@ -128,4 +130,39 @@ fn a_triangle_fan_from_buffer_objects_draws_with_one_end_for_two_arrays() {
     ] {
         assert_eq!(px[y * 64 + x], want, "({x},{y})");
     }
+}
+
+/// The KMS demo's 1024 by 768 colour buffer on a 4 MB board, pre-filled with the sentinel, after `ib`.
+fn kms(ib: &[u32]) -> (Vec<u32>, Vec<String>, DrawStats) {
+    let mut b = linux_card_with(4 << 20);
+    for i in 0..1024 * 768 / 2 {
+        b.cpu
+            .store(BUFFER as usize / 8 + i, u64::from(SENTINEL) * 0x1_0000_0001);
+    }
+    submit_cs(&mut b, ib, 1);
+    let words = b.board.bytes()[BUFFER as usize..][..4 * 1024 * 768]
+        .chunks(4)
+        .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+        .collect();
+    let stats = b.eng.stats();
+    (words, b.notes(), stats)
+}
+
+#[test]
+fn a_1024_by_768_point_clear_writes_every_pixel_including_the_first_rows() {
+    // The guest's screendump kept 4096 stale pixels in rows 0 to 3 after this clear. Through the
+    // Linux card, with the depth test off, the clear leaves none.
+    let mut ib = CLEAR_1024.to_vec();
+    let zb_cntl = ib.iter().position(|&w| w == t0(0x4f00, 3)).unwrap();
+    ib[zb_cntl + 1] = 0;
+    let (px, notes, stats) = kms(&ib);
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!((stats.draws, stats.refused), (2, 0));
+    assert_eq!(
+        stats.fragments,
+        1024 * 768 + 73_728,
+        "the clear and the triangle"
+    );
+    assert_eq!(px.iter().filter(|&&p| p == SENTINEL).count(), 0);
+    assert_eq!(px[..4 * 1024].iter().filter(|&&p| p == 0).count(), 4 * 1024);
 }
