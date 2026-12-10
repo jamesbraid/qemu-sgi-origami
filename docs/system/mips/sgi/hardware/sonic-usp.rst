@@ -57,7 +57,9 @@ Sources
 No board, board photograph or captured PCI configuration space was
 available, and no measurement of one exists. Nothing on this page is a
 hardware measurement. The software writes each register before it reads
-it, so the reset value of every register is *unknown*.
+it, so the reset value of every register is *unknown*, with one exception:
+the library tests the four host-port registers of each DSP after a reset
+pulse (:ref:`sgi-sonic-usp-bringup`).
 
 .. _sgi-sonic-usp-board:
 
@@ -171,13 +173,18 @@ matters.
      - *software expectation*
      - :src:`sonic-usp-library-9.2.5 0x5e2dd30`,
        :src:`sonic-usp-library-9.2.5 0x5e2de30`.
-   * - The library reads the register back after most writes. The nearest
-       write routine is at ``0x5e2de30``; whether the read is inside it
-       was not checked. That the read flushes a posted write is
-       *inferred* from that habit. The SCSI glue status read is in the
-       control block table below.
+   * - The common window write routine returns without reading anything
+       back, and the flush helper beside it returns at once. The library's
+       DSP host-port setters read the register back at once when a
+       global PCI flag is nonzero, and whether the USP path sets that
+       flag was not traced. Every SCSI controller register write is
+       followed by a read of the SCSI glue status register. That the
+       reads flush a posted write is *inferred* from that habit.
      - *software expectation*
-     - :src:`sonic-usp-library-9.2.5 0x5e2de30`
+     - :src:`sonic-usp-library-9.2.5 0x5e2de30`,
+       :src:`sonic-usp-library-9.2.5 0x5e2e510`,
+       :src:`sonic-usp-library-9.2.5 0x5dfe9c0-0x5dfebb0`,
+       :src:`sonic-usp-library-9.2.5 0x5d4b090-0x5d4b9d0`
    * - What bits 23:0 of a read return, and whether the board or the host
        bridge swaps bytes on the way, since the library sees the word
        after any bridge swap.
@@ -204,11 +211,11 @@ matters.
      - :src:`sonic-usp-library-9.2.5 0x5d4b090-0x5d4b9d0`.
    * - An EPROM window starts at ``0xe0000``, one byte per 32-bit word:
        the library takes byte n from bits 31:24 of the word at
-       ``0xe0000 + 4 * n``. The EPROM's contents were not read, and
-       whether the board decodes a ROM there is not established.
+       ``0xe0000 + 4 * n``. Nothing calls that routine
+       (:ref:`sgi-sonic-usp-bringup`). Whether the board decodes a ROM
+       there is not established.
      - *software expectation*
-     - :src:`sonic-usp-library-9.2.5`; the routine's address was not
-       recorded.
+     - :src:`sonic-usp-library-9.2.5 0x5de3da0`
    * - What lies at ``0x00000``, ``0x20000``, ``0x40000``, ``0x60000``
        and ``0xc0000``. The library records each region and no named
        routine uses any of them.
@@ -244,10 +251,14 @@ base held in the board record. Every register is a byte in bits 31:24.
    * - ``+0x08``
      - Interrupt status, read only. Bit 4 means a SCSI controller
        interrupt is pending: the library tests it to learn whether a
-       board interrupt came from the controller.
+       board interrupt came from the controller. The register read is the
+       control block word at ``+0x08``, not the ISR of a DSP host port,
+       which sits at ``0xa0008 + 0x20 * n``.
      - *software expectation*
      - :src:`sonic-usp-library-9.2.5 0x5de5ba0`,
-       :src:`sonic-usp-library-9.2.5 0x5de5bf4`
+       :src:`sonic-usp-library-9.2.5 0x5de5bf4`,
+       :src:`sonic-usp-library-9.2.5 0x5dfe5b0`,
+       :src:`sonic-usp-library-9.2.5 0x5dfe5c8-0x5dfe5d4`
    * - ``+0x08``
      - The other bits of interrupt status. No routine names them.
      - *unknown*
@@ -262,10 +273,14 @@ base held in the board record. Every register is a byte in bits 31:24.
        recorded.
    * - ``+0x48``
      - Audio clock selection. The library keeps a shadow byte and writes
-       it whole. Bits 1:0 hold the source number; selecting any source
-       also sets bits 6 and 2; the drive setting uses bits 2 or 3; board
-       test sets bit 7; the library's reset path leaves it at 2. What each
-       source number selects was not read.
+       it whole. The library takes source numbers 0 to 3 and ORs the
+       shadow byte with ``0x44``, ``0x45``, ``0x02`` and ``0x47``
+       respectively, so bits 1:0 hold the source number and sources 0, 1
+       and 3 also set bits 6 and 2 while source 2 sets neither. For sources
+       0, 1 and 3 it also clears bits 5:4 of the serial port control
+       register of the board's third DSP. The drive setting uses bits 2 or
+       3; board test sets bit 7; the library's reset path leaves the byte
+       at 2. What each source number selects was not read.
      - *inferred*
      - :src:`sonic-usp-library-9.2.5 0x5da8990`,
        :src:`sonic-usp-library-9.2.5 0x5da88e0`
@@ -303,9 +318,12 @@ base held in the board record. Every register is a byte in bits 31:24.
        :src:`sonic-usp-library-9.2.5 0x5e2e0e0`
    * - ``+0x54``
      - Bit 3 is set while the library talks to the analog/digital I/O
-       adapter in command mode, and bit 1 around transfers between
-       on-board static RAM and dynamic RAM. The names are the use the
-       library makes of the bits; the hardware effect is not known.
+       adapter in command mode. Bit 1 is set before a SCSI data transfer
+       that goes straight to dynamic RAM and cleared before one that goes
+       through static RAM, before padding transfers and before the final
+       step of a read. The SCSI data path does not touch bit 3. The names
+       are the use the library makes of the bits; the hardware effect is
+       not known.
      - *inferred*
      - :src:`sonic-usp-library-9.2.5 0x5da8bf0`
    * - ``+0x7c``
@@ -393,14 +411,15 @@ and the DSP cannot change
        of this board's generation, and not the older generation's, writes
        ``0x050001`` to ``X:0xfffd`` and ``0x001111`` to ``X:0xfffe`` at
        start-up, and the DSP56001 manual lists no register at
-       ``X:0xfffd``. The evidence is weak, and no DSP56002 manual is
-       held.
+       ``X:0xfffd``. The clocks above, 64, 66 and 80 MHz, also exceed the
+       20.5 and 27 MHz versions of the DSP56001 that the manual's
+       benchmark tables (B-1 and B-2) cover
+       (:src:`motorola-dsp56000-dsp56001-users-manual-1990
+       printed pp. 8-2 and 8-3`).
+       The evidence is weak, and no DSP56002 manual is held.
      - *inferred*
      - The monitor image's words at ``P:0x4e`` to ``P:0x52``, in the
        resource fork at :src:`sonic-usp-library-9.2.5 0x530248`.
-   * - The DSPs' clock rate and whether the four share a clock.
-     - *unknown*
-     - The chip marking and a clock measurement on a board.
    * - Each DSP's interrupt request is bit 2 of ``X:0xffe5``. The library
        finds which DSP interrupted by reading that bit through the host
        port, and clears it with a DSP-side bit clear. ``X:0xffe5`` is the
@@ -413,6 +432,68 @@ and the DSP cannot change
      - *inferred*
      - The row above.
 
+.. _sgi-sonic-usp-host-reset:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Fact
+     - Rating
+     - Source
+   * - After a reset pulse the library requires the four host-port
+       registers of each DSP to read, byte by byte: ICR ``0x00``, CVR
+       ``0x12``, ISR ``0x06`` and IVR ``0x0f``. It tests them in that
+       order and the first mismatch fails the test. A failed test is
+       repeated once after 10 ms.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5df2da0`,
+       :src:`sonic-usp-library-9.2.5 0x5df2e20`,
+       :src:`sonic-usp-library-9.2.5 0x5df2e50`
+   * - The same four values are the DSP56001 host registers' reset state:
+       no initialise, host mode and request bits clear in ICR, vector
+       ``0x12`` in CVR, TRDY and TXDE set with RXDF clear in ISR, and
+       ``0x0f`` in IVR.
+     - *established* for the chip
+     - :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 10-26`
+   * - The first-stage monitor leaves those four bytes as they are, apart
+       from ICR, which the library holds at ``0x10`` until it clears it
+       after the load. The host cannot tell the monitor from a plain
+       reset by them. The difference is behavioural: a word written to
+       the transmit bytes is consumed (TXDE and TRDY come back), a host
+       command written to CVR is accepted (bit 7 clears), and a command
+       that queues data sets RXDF.
+     - *inferred*
+     - The monitor image, :src:`sonic-usp-library-9.2.5 0x530248`.
+   * - The library keeps each board's clock as a halfword in the board
+       record: 66 for a board found through the PCI path, which is the
+       USP, 64 for a model 4 record built without that path, 80 when the
+       serial EEPROM carries the 80 MHz flag, and 33, 27 or 20 for the
+       older SSP-3. The PCI path hands the board builder the window base
+       ``0xf0100000``, a nonzero base, and that selects 66.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5df7b5c`,
+       :src:`sonic-usp-library-9.2.5 0x5df7e0c`,
+       :src:`sonic-usp-library-9.2.5 0x5df7e1c`,
+       :src:`sonic-usp-library-9.2.5 0x5df7e14`,
+       :src:`sonic-usp-library-9.2.5 0x5df7f3c`,
+       :src:`sonic-usp-library-9.2.5 0x5df7b10`,
+       :src:`sonic-usp-library-9.2.5 0x5df7b20`,
+       :src:`sonic-usp-library-9.2.5 0x5e21f70`,
+       :src:`sonic-usp-library-9.2.5 0x5dfa2e8`,
+       :src:`sonic-usp-library-9.2.5 0x5dfa2ec`,
+       :src:`sonic-usp-library-9.2.5 0x5dc3170`
+   * - The library divides the halfword by the serial port baud rate in
+       the form of the DSP56001 serial port's asynchronous rate formula,
+       so the value is the DSP clock in MHz.
+     - *inferred*
+     - :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 11-31`;
+       :src:`sonic-usp-library-9.2.5 0x5dc3170`
+   * - That the halfword is the oscillator frequency, and whether the four
+       DSPs share one clock source or derive theirs through a PLL.
+     - *unknown*
+     - A schematic or the chip marking.
+
 Loading a DSP
 -------------
 
@@ -423,17 +504,27 @@ Loading a DSP
    * - Fact
      - Rating
      - Source
-   * - The library resets the board first: reset control 1 then 0, then a
-       10 ms pause.
+   * - The library resets every board at the start of each image load:
+       reset control 1 then 0, then a 10 ms pause, followed by the
+       host-port test above.
      - *software expectation*
      - :src:`sonic-usp-library-9.2.5 0x5df2f40`
-   * - Before the load it writes ICR with ``0x10`` (HF1) on the library's
-       board generations numbered 4 and above, and ``0`` on older ones.
-       That the USP is generation 4 or above is *inferred*, because the
-       library picks its DSP images by generation number. Why HF1 is set
-       was not read.
+   * - Before the load it writes ICR with ``0x10`` (HF1) when the board
+       record's model byte is 4 or more, and ``0`` below that. The model
+       byte is 3 for the older SSP-3 and 4 for the USP. So the USP gets
+       ``0x10``. The monitor never reads the host status register and the
+       DSP cannot change ICR, so only the part's bootstrap ROM could read
+       it, and why the library sets HF1 is not known.
      - *software expectation*
-     - :src:`sonic-usp-library-9.2.5 0x5dff738-0x5dff75c`
+     - :src:`sonic-usp-library-9.2.5 0x5dff72c`,
+       :src:`sonic-usp-library-9.2.5 0x5dff738-0x5dff75c`,
+       :src:`sonic-usp-library-9.2.5 0x5dff788`,
+       :src:`sonic-usp-library-9.2.5 0x5dff7e8`,
+       :src:`sonic-usp-library-9.2.5 0x5dff848`,
+       :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 10-20`
+   * - Why HF1 is set before the load.
+     - *unknown*
+     - The part's bootstrap ROM listing, or a DSP56002 manual.
    * - First stage. The library sends the monitor image's program-memory
        segments, in the image's order and skipping other memory spaces,
        one 24-bit word at a time. For each word it reads ISR of each of
@@ -445,11 +536,27 @@ Loading a DSP
      - :src:`sonic-usp-library-9.2.5 0x5dff4d0`,
        :src:`sonic-usp-library-9.2.5 0x5dff534`,
        :src:`sonic-usp-library-9.2.5 0x5dff894-0x5dffac4`
+   * - A DSP that is marked dead is skipped when the words are sent. A
+       word is refused with a library error when a live DSP's ISR is not
+       ``0x06`` before it, and that DSP, and the board, are marked dead.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5dff528`,
+       :src:`sonic-usp-library-9.2.5 0x5dff5d8-0x5dff5fc`
    * - After the image the library sends zero words until 512 have gone.
      - *software expectation*
      - :src:`sonic-usp-library-9.2.5 0x5dff9bc`,
        :src:`sonic-usp-library-9.2.5 0x5dffa94`,
        :src:`sonic-usp-library-9.2.5 0x5dffae0`
+   * - After the 512th word the library waits one tick and then writes ICR
+       with 0 on each live DSP, so the host-port flags return to the reset
+       pattern. It does not read ISR at that point. Whether the loaded
+       program answers is tested by the diagnostic phases below.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5dffa00-0x5dffa04`,
+       :src:`sonic-usp-library-9.2.5 0x5dffb5c`,
+       :src:`sonic-usp-library-9.2.5 0x5dffb9c`,
+       :src:`sonic-usp-library-9.2.5 0x5dffbe4`,
+       :src:`sonic-usp-library-9.2.5 0x5dffc24`
    * - The first stage is the DSP56001's host bootstrap. After reset the
        chip loads exactly 512 words into program memory from address 0,
        three bytes each with the low byte written last, and starts at
@@ -483,6 +590,44 @@ Loading a DSP
      - The monitor image, :src:`sonic-usp-library-9.2.5 0x530248`. The
        call chain from the first stage to the program load was not traced
        in full.
+   * - The library writes every word of every segment of a program (program,
+       X and Y memory alike) through the memory-move command, one word per
+       command. The program's own vector table and code therefore
+       overwrite the monitor while it runs. It then starts the program
+       with the dispatch command's index 0 (the monitor's software reset),
+       sleeps 20 ms and reads nothing back at that point.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5e002a0`,
+       :src:`sonic-usp-library-9.2.5 0x5dffd00`,
+       :src:`sonic-usp-library-9.2.5 0x5e009b0`,
+       :src:`sonic-usp-library-9.2.5 0x5e007f0`,
+       :src:`sonic-usp-library-9.2.5 0x5e00420-0x5e00464`,
+       :src:`sonic-usp-library-9.2.5 0x5dc7c40`
+   * - The first proof of life of a started program is a successful read
+       of one of its own variables through the memory-move command. No
+       fixed value at a fixed address marks a program as started. A
+       program is also driven through a request word it polls: the library
+       writes a routine's address to it and waits up to 100 ticks for the
+       program to clear it.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5e02ca0`,
+       :src:`sonic-usp-library-9.2.5 0x5e03030`,
+       :src:`sonic-usp-library-9.2.5 0x5dfb540`
+   * - The monitor's start-up, ``P:0x40`` to ``P:0x85``: mask interrupts,
+       enable the host interface (bit 0 of ``X:0xffe0``), clear the stack
+       pointer, test the operating-mode bits (the value 2 selects the
+       older board's settings), write the bus control register
+       (``0x1111`` on this board model together with a write of ``0x050001``
+       to ``X:0xfffd``, an address the DSP56001 does not define, and ``1``
+       on the older one), set the interrupt priority register to
+       ``0x400``, set up port C with pin 2 an output, set two 16-word queues at
+       ``0x3fc0`` in X and Y memory, write the host control register with
+       5 (host receive and host command interrupts on, transmit
+       interrupt off), unmask interrupts and idle. Vectors the monitor
+       does not use return at once, and a stack error restarts the
+       start-up.
+     - *software expectation*
+     - The monitor image, :src:`sonic-usp-library-9.2.5 0x530248`.
    * - The monitor's memory-move command is host command ``0x13``, vector
        ``P:0x26``, requested by writing ``0x93`` to CVR. The host first
        queues a word count, then an address word, then for a write that
@@ -491,29 +636,55 @@ Loading a DSP
        bit 20 set means write. For a read the DSP queues the words (twice
        as many for a long read) for the host to read from the receive
        bytes. The host writes CVR last and waits for CVR bit 7 to clear.
+       The address word's low 16 bits are the address. The write flags
+       are ``0x100000`` for X, ``0x500000`` for Y, ``0x900000`` for P and
+       ``0x300000`` for a long pair, and the read flags ``0``,
+       ``0x400000``, ``0x800000`` and ``0x200000``. The monitor moves 1 to
+       16 words. Its queues have no overflow check, so the library sends
+       at most 8 words to a DSP and reads at most 12 from it per command.
      - *software expectation*
-     - The monitor image, and the library's DSP-memory write routine
-       (:src:`sonic-usp-library-9.2.5 0x5dc52c0`). Both were read, not
-       run.
+     - The monitor image, and the library's DSP-memory routines
+       (:src:`sonic-usp-library-9.2.5 0x5dc52c0`,
+       :src:`sonic-usp-library-9.2.5 0x5dc5300-0x5dc5324`,
+       :src:`sonic-usp-library-9.2.5 0x5dc4fa0`,
+       :src:`sonic-usp-library-9.2.5 0x5dc4ff0-0x5dc5024`).
+       Both were read, not run.
    * - The monitor's other host command is ``0x12``, vector ``P:0x24``,
-       the DSP56001's default host-command vector. The CVR value that
-       requests it is ``0x92``, which is derived and not read: the library
-       writes ``0x93`` for ``0x13`` (HC set, vector in bits 4:0), and the
-       manual makes the vector address twice the vector number
-       (:src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 10-22`).
-       The next word the host queues indexes a table of 32 handlers at
-       ``P:0xeb``. They include a software reset (the DSP reset
-       instruction, then a jump to ``P:0``), clearing the DSP's own
-       interrupt request (bit 2 of ``X:0xffe5``), setting and clearing
-       bits in a memory word, a fill and an interleave. The monitor also
-       serves the host interface's receive and transmit interrupts,
-       vectors ``P:0x20`` and ``P:0x22``, through a queue in X memory.
+       the DSP56001's default host-command vector, requested by writing
+       ``0x92`` to CVR. The host queues an index, then any arguments, waits
+       for TRDY, writes CVR and waits for CVR bit 7 to clear. The monitor
+       takes the index from the next word the host queues and jumps through
+       a table of 32 entries at ``P:0xeb`` with no range check. Index 0 is
+       a software reset (the DSP reset instruction, then a jump to
+       ``P:0``). Index 6 clears the DSP's own interrupt request (bit 2 of
+       ``X:0xffe5``). Index 27 reads, ANDs and ORs a memory word under a
+       mask given in the arguments, and index 28 fills a range with a
+       value. Every other entry returns without doing anything. The
+       DSP programs that replace the monitor carry their own table of 35
+       entries, and the library accepts an index below 35 and at most 64
+       argument words. The monitor also serves the host interface's
+       receive and transmit interrupts, vectors ``P:0x20`` and ``P:0x22``,
+       through the two queues.
      - *software expectation*
-     - The monitor image, :src:`sonic-usp-library-9.2.5 0x530248`.
-   * - Whether the library issues host command ``0x12``. It was not
-       traced.
+     - The monitor image, :src:`sonic-usp-library-9.2.5 0x530248`, and the
+       library's dispatch routine
+       (:src:`sonic-usp-library-9.2.5 0x5dc41e0`,
+       :src:`sonic-usp-library-9.2.5 0x5dc434c`).
+   * - The other host commands the library sends are ``0x94`` to ``0x99``,
+       ``0x9a``, ``0x9b`` and ``0x9d``. The monitor's handlers for them
+       only return. They belong to the DSP programs that replace the
+       monitor, and a command in ``0x9a`` or ``0x9b`` is a fast
+       single-word write to X or Y that the library uses only when a
+       program is running.
+     - *software expectation*
+     - The monitor image, :src:`sonic-usp-library-9.2.5 0x530248`; the
+       senders were not all traced.
+   * - What each DSP program's handler for ``0x94`` to ``0x9d`` does. The
+       third diagnostic program's handlers for ``0x94`` to ``0x97`` are
+       described under :ref:`the diagnostic phases
+       <sgi-sonic-usp-bringup>`; the final programs' were not read.
      - *unknown*
-     - The library's writes to CVR, traced from the DSP-memory routines.
+     - Reading the handlers of those programs.
    * - The kernel driver's own use of the same command reads two 24-bit
        values: it waits for TXDE and writes ``0x000001``, waits for TXDE
        and writes ``0x200002``, waits for TRDY and writes ``0x93`` to
@@ -608,6 +779,13 @@ for that part).
    * - Fact
      - Rating
      - Source
+   * - Registers ``0xa``, ``0xd`` and ``0xf`` are never accessed.
+       Configuration 2 is only written, and only on the path that has
+       configuration 3. Configuration 3 is written with 1 and then, on
+       that path, with 3, and read once, in the probe. The third count
+       byte is used only on that path.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5d4b090-0x5d4b9d0`
    * - The part is not a plain 53C90A or 53C90B. The library uses a third
        transfer-count byte and a configuration 3 register, and the data
        sheet has a 16-bit counter and no configuration 3 in its register
@@ -616,14 +794,28 @@ for that part).
      - :src:`ncr-53c90a-53c90b-datasheet-1991 printed p. 11`;
        :src:`sonic-usp-library-9.2.5 0x5d43010`,
        :src:`sonic-usp-library-9.2.5 0x5d471e0`
-   * - Which controller is fitted. A 53C94 or similar part has the extra
-       registers, and no data sheet for one is held.
+   * - The register use fits a later member of the 53C9x family, a 53C94
+       or 53C96-class part. The library writes configuration 3 with 3 and
+       a clock conversion factor of 0. In the later family's register
+       layout, configuration 3 with 3 is the fast-clock and fast-SCSI
+       bits, and conversion factor 0 stands for a 35 to 40 MHz clock.
+       That layout is an inference from public driver register layouts
+       that no held document defines. The older
+       path's factor 5 is the plain 53C90 range. Its use of configuration
+       2 bit 6 to enable the third count byte fits the same layout. No
+       code reads a revision or family field, and the library calls its
+       controller a "53C90".
+     - *inferred*
+     - :src:`ncr-53c90a-53c90b-datasheet-1991 printed p. 21`;
+       :src:`sonic-usp-library-9.2.5 0x5d40ea4-0x5d40f00`
+   * - Which controller is fitted. The probe decides at run
+       time, so the software tolerates both families.
      - *unknown*
-     - The chip marking, or that part's data sheet checked against the
-       library's register use.
+     - The chip marking, or a read of configuration 3 after writing 1.
    * - The library probes configuration 3 by writing 1 and reading it
-       back, and takes a second initialisation path when the read is
-       nonzero.
+       back, and takes the second initialisation path when the read is
+       nonzero, with no mask and no comparison with 1. Both paths are
+       accepted, so a controller with or without configuration 3 passes.
      - *software expectation*
      - :src:`sonic-usp-library-9.2.5 0x5d40e74-0x5d40ea0`
    * - Initialisation writes command 0, waits 100 microseconds, writes
@@ -663,11 +855,32 @@ for that part).
      - *software expectation*
      - :src:`sonic-usp-library-9.2.5 0x5d40930`;
        :src:`ncr-53c90a-53c90b-datasheet-1991 printed pp. 20, 24`
-   * - The controller's interrupt appears as bit 4 of the interrupt
-       status register.
+   * - The controller's interrupt appears as bit 4 of the board's
+       interrupt status register at ``0x80008``. The library's interrupt
+       handler asks for that bit first and, when it is set, runs the
+       controller handler and returns. Otherwise it reads bit 2 of
+       ``X:0xffe5`` of each DSP through the host port. The controller
+       handler reads status, sequence step and then interrupt status,
+       which releases the chip's interrupt, and with configuration 3
+       present reads status again.
      - *software expectation*
      - :src:`sonic-usp-library-9.2.5 0x5de5ba0`,
-       :src:`sonic-usp-library-9.2.5 0x5de5cb0`
+       :src:`sonic-usp-library-9.2.5 0x5de5cb0`,
+       :src:`sonic-usp-library-9.2.5 0x5de5d38`,
+       :src:`sonic-usp-library-9.2.5 0x5d4ae80`,
+       :src:`sonic-usp-library-9.2.5 0x5d4ae94-0x5d4af04`
+   * - The host's view of a controller interrupt does not pass through a
+       DSP. One with no data transfer armed (selection, disconnect,
+       reselection, bus reset) happens with the DSP's interrupt request
+       input masked and the host still sees bit 4.
+     - *inferred*
+     - The code paths above; strongly, but no board was run.
+   * - Whether the controller's interrupt pin goes to a DSP interrupt
+       input, to status bit 4, or to both. Both fits everything read.
+       A pin to the DSP only, with glue copying it to bit 4, is not
+       excluded.
+     - *unknown*
+     - A schematic, or a selection interrupt with the DSP input masked.
    * - The controller's interrupt reaches the host through the board's
        one interrupt line.
      - *inferred*
@@ -683,31 +896,417 @@ Moving data
    * - Fact
      - Rating
      - Source
-   * - The host touches the controller's FIFO only for selection,
-       messages and short command data. A data phase starts with a
-       three-byte transfer count, a DMA-style command and a status check,
-       and then runs without the host.
+   * - Short transfers use the FIFO directly: a write puts up to 14 bytes
+       less the current fill into the FIFO and starts command ``0x10``,
+       and a read drains as many bytes as FIFO flags say.
      - *software expectation*
-     - :src:`sonic-usp-library-9.2.5 0x5d43010`,
-       :src:`sonic-usp-library-9.2.5 0x5d471e0`
-   * - The DSPs move the data between the controller, a block of on-board
-       static RAM and the dynamic RAM, with no host DMA. The DSP side is
-       read from routine names and messages in the DSP programs, not from
-       their code.
-     - *inferred*
+     - :src:`sonic-usp-library-9.2.5 0x5d471e0`,
+       :src:`sonic-usp-library-9.2.5 0x5d42d90`
+   * - Long transfers on the USP programme the controller from the host
+       and then let a DSP feed it. The library sends command ``0x01``,
+       the count bytes (the third byte first on the path with
+       configuration 3, then the middle and low bytes) and command
+       ``0x90``. On the controller's interrupt it reads the residual count;
+       a nonzero residual, or bit ``0x10`` of the saved status clear,
+       repeats the programming with the remainder, and zero with the bit
+       set completes the transfer. A transfer is at most ``0x10000`` bytes
+       with two count bytes and ``0x1000000`` with three. That bit
+       ``0x10`` is the terminal count is *inferred*.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5d45390`,
+       :src:`sonic-usp-library-9.2.5 0x5d45454-0x5d45514`,
+       :src:`sonic-usp-library-9.2.5 0x5d47330`,
+       :src:`sonic-usp-library-9.2.5 0x5d47e34`,
+       :src:`sonic-usp-library-9.2.5 0x5d46cd4`,
+       :src:`sonic-usp-library-9.2.5 0x5d42e60`
+   * - The data path to memory is driven by software. No routine in the
+       library or in the DSP programs programs a bus-master engine. In the
+       final programs, only the first DSP's carries the SCSI, static RAM
+       and dynamic RAM routines: it reaches the controller's data port at
+       ``X:0xc000`` (a byte per move), a 4096-word static RAM at
+       ``Y:0xc000`` to ``Y:0xcfff``, and dynamic RAM through a row
+       address written to ``Y:0xd000 + row`` and column accesses at
+       ``X:0xe000 + column`` and ``Y:0xe000 + column``, 16 words per slice.
+       The slices are driven by a DSP interrupt that the host arms. The
+       DRAM payload is inferred not to pass through DSP registers.
+     - *software expectation*
      - The DSP program images in the library's embedded resource fork,
-       :src:`sonic-usp-library-9.2.5 0x530248`.
+       :src:`sonic-usp-library-9.2.5 0x530248`, and the host set-up at
+       :src:`sonic-usp-library-9.2.5 0x5d440d0`,
+       :src:`sonic-usp-library-9.2.5 0x5d43ab0`,
+       :src:`sonic-usp-library-9.2.5 0x5d44330`.
+   * - That ``X:0xc000`` is the controller's FIFO, that the static RAM
+       answers in both X and Y, that ``0xc000`` to ``0xcfff`` is one
+       decode region, and what the bus control register values around a
+       transfer change.
+     - *inferred*
+     - The same images; the controller registers are reached only from
+       the host.
+   * - A page size of 512 to 2048 words from the board's DRAM type word,
+       which fits 256 Kbit to 16 Mbit parts.
+     - *inferred*
+     - :src:`sonic-usp-library-9.2.5 0x5deac00`
    * - Which DMA request and acknowledge lines connect the controller to
        the DSP bus, and the sizes of the static and dynamic RAM.
      - *unknown*
-     - A schematic, or the DSP programs' SCSI routines decoded against a
-       data sheet of the fitted part.
+     - A schematic, or a bus trace.
    * - The driver maps only the window and performs no DMA, and the
        library maps only the window, so the software shows no use of PCI
        bus mastering. Whether the board can master the bus is not
        settled.
      - *unknown*
      - A bus trace of a running board, or a schematic.
+
+Register self-test
+------------------
+
+The diagnostic sequence tests the controller through the window before it
+uses it. The test needs no disk and no bus activity, only a FIFO that
+holds at least 15 bytes and a flags register that counts its fill in the
+low five bits. Each row is *software expectation* from the library's test
+routine (:src:`sonic-usp-library-9.2.5 0x5d5d310`), whose accessors are at
+:src:`sonic-usp-library-9.2.5 0x5d4b090-0x5d4b9d0`.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Fact
+     - Rating
+     - Source
+   * - The test first writes command ``0x45`` (the data sheet's disable
+       selection and reselection), waits 10 ms, reads the interrupt
+       status, sets configuration 1 bit 6 and writes command 1 (flush
+       FIFO). Nothing is checked.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5d5d340-0x5d5d3b0`
+   * - It reads status, then the sequence step, and only prints them if
+       they are nonzero. It reads status again, and that second read must
+       be zero. A nonzero second read fails the test, with a different
+       result when status bit 7 is set. A failure without bit 7 is
+       tolerated: the library notes it, resets the SCSI bus later and goes
+       on. A failure with bit 7 set (the bus reset line asserted) ends the
+       bring-up.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5d5d3dc`,
+       :src:`sonic-usp-library-9.2.5 0x5d5d428-0x5d5d430`,
+       :src:`sonic-usp-library-9.2.5 0x5d5d45c-0x5d5d488`,
+       :src:`sonic-usp-library-9.2.5 0x5df9ed0-0x5df9f50`,
+       :src:`sonic-usp-library-9.2.5 0x5df9d8c-0x5df9e08`
+   * - It then runs up to 20 rounds. Each round after the first writes
+       command 1 first, then reads the FIFO flags, whose low five bits
+       must be zero. A nonzero value is an error. The rounds stop early
+       when the error count passes 160. An error ends the bring-up.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5d5d4bc`,
+       :src:`sonic-usp-library-9.2.5 0x5d5d4b0`,
+       :src:`sonic-usp-library-9.2.5 0x5d5d4c4-0x5d5d500`
+   * - The first FIFO loop writes 15 bytes, ``0xf0`` and then each value
+       15 lower down to ``0x1e``, and reads the FIFO flags after every
+       write. The low five bits must equal the number of bytes written so
+       far, 1 up to 15. A wrong count is an error; the loop goes on.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5d5d524-0x5d5d594`,
+       :src:`sonic-usp-library-9.2.5 0x5d5d53c`,
+       :src:`sonic-usp-library-9.2.5 0x5d5d564`,
+       :src:`sonic-usp-library-9.2.5 0x5d5d574`
+   * - The second FIFO loop reads 15 bytes. Each must equal the byte
+       written in the same position, ``0xf0`` first, so the FIFO is first
+       in and first out. After each read the low five bits of the flags
+       must equal the bytes left, 14 down to 0. A wrong byte or count is
+       an error. Any error ends the bring-up.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5d5d598-0x5d5d608`,
+       :src:`sonic-usp-library-9.2.5 0x5d5d5d4`,
+       :src:`sonic-usp-library-9.2.5 0x5d5d5e4`,
+       :src:`sonic-usp-library-9.2.5 0x5d5d5b0`,
+       :src:`sonic-usp-library-9.2.5 0x5d5d5c0`
+   * - That bits 7:5 of the flags register are not checked, and that the
+       FIFO is 16 bytes deep, are not shown by the test: it writes 15
+       bytes, which fits a 16-byte FIFO.
+     - *inferred*
+     - The test routine above; a controller data sheet that defines the
+       flags register.
+   * - Whether the board's controller powers up with status zero and the
+       FIFO empty, so the first checks pass without a reset command.
+     - *unknown*
+     - A read of the controller on a board before any software. The test
+       follows its own initialisation, so a model needs both.
+
+.. _sgi-sonic-usp-bringup:
+
+Bring-up
+========
+
+The software that drives the board decides whether it is present, alive
+and working in a fixed order. A model that passes it has to answer only
+what is below. The library finds the board without a register read and
+needs neither the serial EEPROM nor the EPROM. It then tests each DSP's
+host port after a reset pulse, bootstraps a program into the four DSPs,
+runs three diagnostic programs and the SCSI register self-test, and loads
+the final programs. Every row is a *software expectation* unless marked:
+no board was observed.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Fact
+     - Rating
+     - Source
+   * - A board is found from the driver's device node and a nonzero
+       mapping of the window. No register is read. A node that fails to
+       open is retried through the system's driver loader, then a generic
+       expansion node; if none opens there is no board and the library
+       stops. A failed mapping is reported and ignored.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5e2d7a4`,
+       :src:`sonic-usp-library-9.2.5 0x5e2d9b4-0x5e2da4c`,
+       :src:`sonic-usp-library-9.2.5 0x5e21f54`,
+       :src:`sonic-usp-library-9.2.5 0x5df8e34`,
+       :src:`sonic-usp-library-9.2.5 0x5dfb10c`
+   * - The board type the builder is given sets the board record's model
+       byte: 3 for the older SSP-3 and 4 for this board.
+       The byte decides the host-port bootstrap's ICR value, the
+       diagnostics' expected operating-mode word and which DSP images
+       the library picks. That the byte is a model number is *inferred*
+       from its use.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5df7fa0-0x5df8208`,
+       :src:`sonic-usp-library-9.2.5 0x5df815c-0x5df8164`
+   * - When the library builds the board object it writes reset control
+       7, SCSI glue 0, miscellaneous control 0 and clock mux 2, waits two
+       ticks and writes reset control 0. It reads nothing.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5df79a0`,
+       :src:`sonic-usp-library-9.2.5 0x5df7b8c`
+   * - The serial EEPROM is never required. A failed read, or a serial
+       number outside 1010 to 99999, prints a warning and gives the board
+       an assumed serial number and revision. The library goes on. A
+       model may leave the EEPROM word at zero.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5df9250`,
+       :src:`sonic-usp-library-9.2.5 0x5de0d50`,
+       :src:`sonic-usp-library-9.2.5 0x5df93b8-0x5df93c8`
+   * - The EPROM window is never read. The board record stores its
+       address, and the only routine that would read it has no caller:
+       it has no entry in either global offset table, no direct call and
+       no address in any data table. The kernel driver reaches only
+       the miscellaneous control register, a DSP block and the interrupt
+       word. So no signature, identification byte or checksum is tested.
+       That the window is a leftover of the older boards' design is
+       *inferred*. A different library release could differ.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5df7e8c`,
+       :src:`sonic-usp-library-9.2.5 0x5df7ea4`,
+       :src:`sonic-usp-library-9.2.5 0x5de3da0`
+   * - Before any DSP is touched the library sets configuration 1 bit 6
+       of the SCSI controller, reads its interrupt status, and reads it
+       again after 10 ms. It checks neither value.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5d408c0`,
+       :src:`sonic-usp-library-9.2.5 0x5d40860`,
+       :src:`sonic-usp-library-9.2.5 0x5df97ec`
+   * - The library resets the board before every DSP image load, which
+       includes the start of each diagnostic phase, then tests each DSP's
+       host-port reset state
+       (:ref:`the registers and values <sgi-sonic-usp-host-reset>`). A
+       DSP that fails twice is not an error at that step. The library
+       clears a per-DSP flag halfword and a board-wide flag word, and
+       returns success. Every
+       later step skips a DSP whose halfword is zero, and nothing prints
+       that the board as a whole is dead. The visible effect is a board
+       whose programs never start. That the halfword means "alive" and
+       the word "usable" is *inferred* from the stores and tests.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5df2f40`,
+       :src:`sonic-usp-library-9.2.5 0x5df3004`,
+       :src:`sonic-usp-library-9.2.5 0x5df3008`,
+       :src:`sonic-usp-library-9.2.5 0x5dff528`,
+       :src:`sonic-usp-library-9.2.5 0x5df7bdc`
+   * - The DSP's halfword is 2 for the USP and 1 for the older board when
+       the record is created, and the first diagnostic phase stores the
+       same two values again once the board's static RAM passes. That the
+       value is a RAM size class, 2 for 32 K words and 1 for 8 K, is
+       *inferred*.
+     - *inferred*
+     - :src:`sonic-usp-library-9.2.5 0x5df7da8`,
+       :src:`sonic-usp-library-9.2.5 0x5df7d44`
+   * - After the diagnostics the library loads the final program set,
+       starts it, and requires each program to answer a read of one of
+       its own variables, then probes the SCSI bus.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5dfa380`,
+       :src:`sonic-usp-library-9.2.5 0x5e02ca0`,
+       :src:`sonic-usp-library-9.2.5 0x5d5f8c0`
+   * - Whether any shipped release of the Discreet programs skips a
+       diagnostic phase. The library sets only the skip flags for the
+       fourth phase and, for the older board, the second, and no other
+       writer was found.
+     - *unknown*
+     - A run of each release, or its configuration.
+
+Diagnostic phases
+-----------------
+
+The library runs five phases in order and stops at the first that
+fails. Phases 1 to 3 each reset the board, test the host ports and
+bootstrap a program into all four DSPs of every board: a 482-word
+program for phase 1, 501 words for phase 2 and 495 for phase 3, each
+padded with zeros to 512 words. The SCSI register self-test runs after
+phase 3 (:ref:`its rows <sgi-sonic-usp-scsi>`). Phase 4 is skipped. Phase
+5 loads a monitor, which is the first-stage program of the host-port
+description above, and checks nothing of its own. A phase that finds an
+error reports it and the library returns the code of the last one.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Fact
+     - Rating
+     - Source
+   * - By default every phase except the fourth runs, in the order 1, 2,
+       3, SCSI self-test, 4, 5. The library sets the skip flag of the
+       fourth phase unconditionally and of the second phase only for the
+       older board. The result of the first failing phase ends the
+       bring-up. A SCSI failure without status bit 7 is the exception
+       described with the self-test.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5df9cd0`,
+       :src:`sonic-usp-library-9.2.5 0x5df97a0-0x5df97b4`,
+       :src:`sonic-usp-library-9.2.5 0x5df9e10-0x5df9e38`,
+       :src:`sonic-usp-library-9.2.5 0x5df9e54-0x5df9e78`,
+       :src:`sonic-usp-library-9.2.5 0x5df9e90-0x5df9eb8`,
+       :src:`sonic-usp-library-9.2.5 0x5df9ed0-0x5df9f50`,
+       :src:`sonic-usp-library-9.2.5 0x5df9d4c-0x5df9d74`
+   * - The library waits on the host port by polling with a 10
+       microsecond sleep, up to a limit in ticks: 30 ticks for the
+       command-pending, receive-full and transmit-empty waits and 3000
+       for the transmit-ready wait of the diagnostics. A tick is 1/60 s
+       if the library's tick count is the Macintosh-style one, which is
+       *inferred*. The monitor-command routines have the same code shape
+       with the same instruction for their limit, so the same limit
+       applies by inference.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5dbff00`,
+       :src:`sonic-usp-library-9.2.5 0x5dc0800`,
+       :src:`sonic-usp-library-9.2.5 0x5dc09d0`,
+       :src:`sonic-usp-library-9.2.5 0x5dc0ac0`,
+       :src:`sonic-usp-library-9.2.5 0x5df7b74`
+   * - Phase 1 is a handshake driven by the DSP. The program raises HF2,
+       ISR bit 3, with a word in the three receive bytes. The host polls
+       ISR up to 1,000,000 times for bit 3 or bit 4 and does not look at
+       RXDF. It reads the word high byte first, writes ICR ``0x08`` and
+       polls up to 9,999 times for HF2 to fall, then writes ICR 0. The
+       DSP program drops HF2 when it sees the host's HF0. HF3 in place of
+       HF2 means an error report: the host acknowledges the same way and
+       reads further words to describe the error.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5db19a0`,
+       :src:`sonic-usp-library-9.2.5 0x5db1c20`
+   * - The words phase 1 expects from each DSP in turn, every one
+       acknowledged as above: first an empty handshake whose word is not
+       looked at; ``0x00a5a5a5``; ``0x005a5a5a``; the operating-mode word
+       of the DSP, 0 for this board and 2 for the older board when a
+       second option word in its record is zero; eight words, each any
+       non-negative value; two alias counts, both 0; the word 2; and a
+       last non-negative word. The library then stores 2 in the DSP's
+       halfword. The DSP never raises HF3 on a passing run. A missing
+       handshake, a wrong fixed word or a nonzero count fails the phase,
+       and the library goes on to the next DSP.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5db1db0`,
+       :src:`sonic-usp-library-9.2.5 0x5db1e34`,
+       :src:`sonic-usp-library-9.2.5 0x5db1e58-0x5db1e74`,
+       :src:`sonic-usp-library-9.2.5 0x5db1f64-0x5db1f7c`,
+       :src:`sonic-usp-library-9.2.5 0x5db1fec-0x5db2020`,
+       :src:`sonic-usp-library-9.2.5 0x5db2074-0x5db22e8`,
+       :src:`sonic-usp-library-9.2.5 0x5db2358`,
+       :src:`sonic-usp-library-9.2.5 0x5db24d0`,
+       :src:`sonic-usp-library-9.2.5 0x5db2538`,
+       :src:`sonic-usp-library-9.2.5 0x5db2708`
+   * - The words come from the program's tests: four patterns over 256
+       words of X and Y memory at address 0, and over 4096 words at
+       ``0x3000``, then the counts of aliases in ``0x3000`` to
+       ``0x3fff``, then a random-pattern test of 32768 words of external
+       memory. Word 2 means the program found 32 K words. A model that
+       runs the real programs has to supply that memory; one that scripts
+       the DSP only has to send the words. The values of the eight words
+       were not decoded to the exact numbers, and the library accepts
+       any.
+     - *inferred*
+     - The first diagnostic program as the library embeds it,
+       :src:`sonic-usp-library-9.2.5 0x530248`. The program was decoded,
+       not run.
+   * - The operating-mode word is the DSP's operating-mode bits. Mode 2 is
+       the manual's normal expanded mode, and the older board's program
+       writes its bus control register differently from the USP's. Which
+       processor reports mode 0 on this board is not known.
+     - *inferred*
+     - :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 6-13`
+   * - Phase 2 uses no flags. Its program is a monitor with the host
+       receive and command interrupts enabled and the DSP's own request
+       word at ``Y:0x0014``, which the program polls: the library writes a
+       routine's address to it and the program calls the routine and
+       clears it. The library writes ``0x1111`` to the bus control
+       register at ``X:0xfffe`` of all four DSPs, then for each of four
+       writer DSPs fills 2048 words with an ascending pattern at
+       ``Y:0xf000``, waits up to 100 reads of the request word for it to
+       return to zero, and for each of the four DSPs runs the compare
+       routine the same way. The patterns are ``0x89abcd``, ``0x765432``,
+       ``0xdcba98`` and ``0x234567``. A word the compare finds wrong is
+       reported through ``Y:0x001b``, which must read zero. A timeout, or
+       any reported word, fails the phase. The test only passes if all
+       four DSPs see one memory at ``Y:0xf000``.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5db4ea0`,
+       :src:`sonic-usp-library-9.2.5 0x5db47b0`,
+       :src:`sonic-usp-library-9.2.5 0x5db49f4-0x5db4a24`,
+       :src:`sonic-usp-library-9.2.5 0x5db4a78`,
+       :src:`sonic-usp-library-9.2.5 0x5db4aa0-0x5db4b14`,
+       :src:`sonic-usp-library-9.2.5 0x5db4b1c`,
+       :src:`sonic-usp-library-9.2.5 0x5db4b44-0x5db4b70`,
+       :src:`sonic-usp-library-9.2.5 0x5db4bec`,
+       :src:`sonic-usp-library-9.2.5 0x5db4c64-0x5db4dd4`,
+       :src:`sonic-usp-library-9.2.5 0x5db4e6c`
+   * - Phase 3 exercises the dynamic RAM through DSP 0 only, one byte lane of
+       the 24-bit word at a time. The host sets a lane mask at ``X:0x23``,
+       then sends five words: ``0xd000`` plus the first row, the row
+       count, ``0xe000`` plus the first column, the column count and a
+       data word, and writes CVR ``0x94`` to fill, ``0x95`` to check,
+       ``0x96`` to fill with a sequence derived from the data word and
+       ``0x97`` to check that sequence. A passing check replies with one
+       word, 0. A failing check replies with ``0xd000`` plus the row,
+       ``0xe000`` plus the column and the word found, and the sequence
+       check adds the word expected. The library waits for CVR bit 7 and
+       RXDF as above, and then for up to 1200 more ticks.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5db5b50`,
+       :src:`sonic-usp-library-9.2.5 0x5db4f30`,
+       :src:`sonic-usp-library-9.2.5 0x5db5040`,
+       :src:`sonic-usp-library-9.2.5 0x5db5150`,
+       :src:`sonic-usp-library-9.2.5 0x5db53f0`
+   * - The memory the third program tests is two windows on DSP 0's bus:
+       a write at ``X:0xd000`` plus a row address, and accesses at
+       ``Y:0xe000`` plus a column address, with a write to the address
+       held at ``Y:0x0021`` ending a row. That is a reading of the
+       program's code and no more.
+     - *inferred*
+     - The third diagnostic program,
+       :src:`sonic-usp-library-9.2.5 0x530248`.
+   * - The monitor loaded by phase 5 is the first-stage monitor
+       described above. Its result is the result of the load.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5df9d4c-0x5df9d74`
+   * - Whether the shared memory of phase 2 is as large as 2048 words,
+       and whether the same memory shows in X and in Y.
+     - *unknown*
+     - The board's schematic, or a hardware read.
+   * - What each phase-1 word the library accepts without a value is on
+       the real program, and the exact DSP timing.
+     - *unknown*
+     - A trace on a board. No library code uses the values.
 
 .. _sgi-sonic-usp-model:
 
@@ -787,9 +1386,10 @@ choice the model makes where the page above leaves a fact *unknown* is an
        other control block offset, the DSP host ports, the SCSI controller
        registers, the EPROM window and the regions the page leaves
        unknown read zero, keep no write and are logged as unimplemented.
-       A DSP's status register reads zero, so the library's check that a
-       DSP is ready (status ``0x06``) fails and the board reports its DSP
-       dead, rather than looking ready.
+       A DSP's host registers read zero, so the library's host-port test
+       after a reset pulse fails at CVR (``0x12`` expected, ICR's zero
+       passes) and the board reports its DSPs dead, rather than looking
+       ready.
      - *approximation*
      - The DSP and SCSI models, and a capture of the window.
 
@@ -843,16 +1443,24 @@ with it, each with what would settle it.
      - *unknown*
      - Reads of the registers on a board. A program's use shows only the
        bits it touches, and a read may have a side effect.
-   * - Which processor the board carries, its clock and whether the first
-       stage is the host bootstrap or an EPROM load.
+   * - Which processor the board carries, whether its clock is the value
+       the library holds in MHz, and whether an EPROM load can stand in
+       for the host bootstrap.
      - *unknown*
      - The chip marking, a DSP56002 manual, and a schematic or a power-on
        probe for the bootstrap choice.
-   * - Which SCSI controller is fitted, its clock, and how the DSPs reach
-       its FIFO.
+   * - Which SCSI controller is fitted, its clock, and how the DSP bus
+       reaches its FIFO. A 53C94 or 53C96-class part is inferred.
      - *unknown*
-     - The chip marking or data sheet, and the DSP programs' SCSI
-       routines decoded against it.
+     - The chip marking or data sheet, and a schematic.
+   * - What a model has to answer for the software to pass bring-up: the
+       host-port reset state, the bootstrap's ISR before each word, the
+       monitor's memory-move and dispatch commands, the three diagnostic
+       programs' handshakes and replies, the SCSI register self-test, and
+       the final programs' variable reads. Of these the page lists what
+       the software requires, not a measurement of any of them.
+     - *software expectation*
+     - Running the software against the model, then a board.
    * - How the AudioStore disk the Discreet programs name is laid out and
        formatted and, if the board has its own SCSI controller, how a
        disk shared with a separate host adapter on one cable is addressed
