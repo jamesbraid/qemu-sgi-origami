@@ -181,8 +181,10 @@ impl State {
             }
             _ => {}
         }
-        self.regs[(off / 4) as usize] = val;
-        self.shadowed[(off / 4) as usize] = false;
+        for at in std::iter::once(off).chain(regs::vport_twin(off)) {
+            self.regs[(at / 4) as usize] = val;
+            self.shadowed[(at / 4) as usize] = false;
+        }
         self.gen += 1;
         true
     }

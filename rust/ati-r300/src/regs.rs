@@ -207,6 +207,19 @@ pub fn is_fog_extra(off: u32) -> bool {
     (0x4bc0..=0x4bd8).contains(&off)
 }
 
+/// The viewport's six registers as Linux and Mesa write them (`SE_VPORT_*`) and as the draw reads
+/// them (`VAP_VPORT_*`): AMD's R3xx guide names one register file at both offsets.
+pub fn vport_twin(off: u32) -> Option<u32> {
+    const AT: u32 = 0x1d98;
+    const TWIN: u32 = 0x2098;
+    const LEN: u32 = 24;
+    match off {
+        o if (AT..AT + LEN).contains(&o) => Some(o - AT + TWIN),
+        o if (TWIN..TWIN + LEN).contains(&o) => Some(o - TWIN + AT),
+        _ => None,
+    }
+}
+
 /// Number of scratch registers the CP mirrors to host memory.
 pub const SCRATCH_COUNT: u32 = 8;
 
