@@ -110,7 +110,8 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIDivoLincState, SGI_DIVO_LINC)
 #define PKT_AUDIO_PACKER_DONE   0x40000000
 #define BLOCK_UNIT              128
 #define PENDING_MAX             128
-#define PKT_WORDS               7
+/* A packet fills the entry's words 0 to 29; the board writes 30 and 31. */
+#define PKT_WORDS               ((RING_VALID - 4) / 4)
 /* A real board answers after its firmware runs, never inside the store. */
 #define REPLY_DELAY_NS          100000
 /* How often a board with a full ring looks for the host to have made room. */
@@ -958,8 +959,8 @@ static void divo_exit(PCIDevice *dev)
 
 static const VMStateDescription vmstate_sgi_divo_linc = {
     .name = TYPE_SGI_DIVO_LINC,
-    .version_id = 2,
-    .minimum_version_id = 2,
+    .version_id = 3,
+    .minimum_version_id = 3,
     .fields = (const VMStateField[]) {
         VMSTATE_PCI_DEVICE(parent_obj, SGIDivoLincState),
         VMSTATE_UINT32_ARRAY(ctl_reg, SGIDivoLincState, CTL_SIZE / 4),
