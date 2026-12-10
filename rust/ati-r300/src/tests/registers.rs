@@ -246,3 +246,45 @@ fn the_configuration_registers_report_the_board_memory_and_the_linux_registers_s
     );
     assert_eq!(r.rd(0x68), 0);
 }
+
+/// What Linux radeon's R300 probe reads before it writes (`r100_restore_sanity`,
+/// `radeon_card_posted`, `r300_mc_init`, `radeon_agp_init`); *software expectation*.
+#[test]
+fn the_registers_radeons_probe_reads_first_answer_as_it_needs() {
+    fn rd(cp: &mut Cp<Mem>, off: u32, bits: u32) -> u32 {
+        match cp.read(off, bits) {
+            sgi_engine::Read::Value(v) => v as u32,
+            other => panic!("read {off:#x}: {other:?}"),
+        }
+    }
+    let mut cp = Cp::new(Mem::new());
+    cp.set_memory(128 << 20);
+    // Written back only when non-zero, so they must reset to zero.
+    let sanity = [CP_CSQ_CNTL, CP_RB_CNTL, SCRATCH_UMSK].map(|off| rd(&mut cp, off, 32));
+    assert_eq!(sanity, [0, 0, 0]);
+    // Posted with no BIOS: the card has memory, though no CRTC runs.
+    assert_ne!(rd(&mut cp, CONFIG_MEMSIZE, 32), 0);
+    assert_eq!(
+        (rd(&mut cp, 0x50, 32) | rd(&mut cp, 0x3f8, 32)) & 1 << 25,
+        0
+    );
+    // The channel count field and the idle poll of the memory controller.
+    assert_eq!(rd(&mut cp, 0x140, 32) & 3, 0);
+    assert_ne!(rd(&mut cp, MC_STATUS, 32) & 1 << 4, 0);
+    // The GUI-idle wait: 64 free FIFO entries, then GUI_ACTIVE clear.
+    let status = rd(&mut cp, RBBM_STATUS, 32);
+    assert!(status & 0x7f >= 64 && status >> 31 == 0);
+    // The locations it programs read back what was written.
+    for off in [0x148, 0x14c, 0x170] {
+        assert_eq!(cp.write(off, 32, 0x7ff0_0000 | off as u64), Write::Done);
+        assert_eq!(rd(&mut cp, off, 32), 0x7ff0_0000 | off);
+    }
+    // The AGP status mirror at 0xf5c and the second AGP base are not modelled: they read zero
+    // and take a store, so neither stops the probe.
+    assert_eq!(rd(&mut cp, 0xf5c, 32), 0);
+    assert_eq!(cp.write(0x15c, 32, 0), Write::Done);
+    // The VGA misc byte: a read answers 0, the store is refused, and neither is a device fault.
+    assert_eq!(rd(&mut cp, 0x3c2, 8), 0);
+    assert_eq!(cp.write(0x3c2, 8, 0), Write::Fault);
+    assert!(cp.fault().is_none());
+}
