@@ -200,6 +200,73 @@ fn state_outside_the_modelled_subset_is_refused_with_its_name_and_draws_nothing(
     }
 }
 
+/// A triangle with a different colour at each corner, through `scene` with `over` written after it:
+/// the board bytes and notes.
+fn shaded(scene: &Scene, over: &[(u32, u32)]) -> (Vec<u8>, Vec<String>) {
+    let mut b = bench();
+    b.ram.put(VERTS, &floats(&LOWER_LEFT));
+    b.ram
+        .put(VERTS + 0x1_0000, &floats(&[RED, GREEN, BLUE].concat()));
+    let mut p = scene.program();
+    for &(r, v) in over {
+        p.reg(r, &[v]);
+    }
+    p.0.extend(load_two_arrays(VERTS, VERTS + 0x1_0000));
+    p.0.extend(draw_list(4, 3));
+    b.submit_ib(&p.0);
+    (b.board.bytes(), b.notes())
+}
+
+#[test]
+fn a_stream_program_with_one_end_fills_the_arrays_in_order_by_their_size() {
+    // Two arrays of 3 and 4 dwords. The IRIX shape ends each array; Mesa's ends the program once,
+    // on its last element, and the arrays hold the elements their size covers.
+    let (want, notes) = shaded(&Scene::new(), &[]);
+    assert!(
+        want.iter().any(|&x| x != 0) && notes.is_empty(),
+        "{notes:?}"
+    );
+    let mut mesa = Scene::new();
+    mesa.stream = vec![(2, 0, false, false), (3, 1, true, false)];
+    assert_eq!(shaded(&mesa, &[]), (want.clone(), notes.clone()));
+    // A LAST_VEC left in a later register by an earlier, longer program changes nothing.
+    mesa.stream
+        .extend([(3, 2, false, false), (3, 3, true, false)]);
+    assert_eq!(shaded(&mesa, &[]).0, want);
+    // Skipped dwords count towards the size: a float2 and one skipped dword fill the 3-dword array.
+    let skip = (0x2150, 0x2103_0011);
+    assert_eq!(shaded(&Scene::new(), &[skip]).0, want);
+}
+
+#[test]
+fn a_stream_program_whose_ends_and_sizes_do_not_fit_its_arrays_is_refused() {
+    let ends = "fewer ends than arrays";
+    let cases = [
+        // No end at all.
+        vec![(2, 0, false, false), (3, 1, false, false)],
+        // One end, but the first element (4 dwords) does not fit the 3-dword array.
+        vec![(3, 0, false, false), (3, 1, true, false)],
+        // One end, but three elements for two arrays.
+        vec![
+            (2, 0, false, false),
+            (3, 1, false, false),
+            (3, 2, true, false),
+        ],
+        // One end, and the elements fill one array of three and half of the next.
+        vec![(2, 0, false, false), (1, 1, true, false)],
+    ];
+    for stream in cases {
+        let mut scene = Scene::new();
+        scene.stream = stream.clone();
+        let (bytes, notes) = shaded(&scene, &[]);
+        assert!(bytes.iter().all(|&x| x == 0), "{stream:?}");
+        assert!(
+            notes.iter().any(|n| n.contains(ends)),
+            "{stream:?}: {notes:?}"
+        );
+    }
+}
+
 #[test]
 fn a_primitive_the_pipeline_does_not_draw_is_refused_and_a_clip_drop_is_reported() {
     // The wFlags triangle (7, its stream layout is not settled), the unused codes and point sprites.
