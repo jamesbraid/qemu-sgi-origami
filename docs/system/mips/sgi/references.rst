@@ -1513,6 +1513,11 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 ``dm2-library-1.1.3``
    *DMediaPro DM2 OpenML module*. Silicon Graphics. Firmware, cited by address. For DMediaPro DM2 and DM3 software, user-space media module. Version 1.1.3. Found on DMediaPro DM2 and DM3 Software 1.1.3 CD set, installed in the OpenML module directory; addresses are virtual addresses in the linked library. Hashed as the container image. SHA-256 ``aacf8d4a64dcd34b523c4b2b7bc66153104b710171d42f7e65a588bcb95bc2ca``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-dm2-library-debug-1-1-3:
+
+``dm2-library-debug-1.1.3``
+   *DMediaPro DM2 OpenML module, debug build*. Silicon Graphics. Firmware, cited by address. For DMediaPro DM2 and DM3 software, user-space media module built with debug information. Version 1.1.3. Found on DMediaPro DM2 and DM3 Software 1.1.3 CD set, the set's debug build of the OpenML module; addresses are virtual addresses in the linked library. Hashed as the container image. SHA-256 ``a6bcd5d2da2531c9191c5bec8e4c76bea8816d42f109ba4841b46fe6524fbc24``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-dm2-library-flame-7-6:
 
 ``dm2-library-flame-7.6``

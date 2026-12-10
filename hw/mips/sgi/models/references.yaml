@@ -2543,6 +2543,18 @@ firmware:
       distribution: "DMediaPro DM2 and DM3 Software 1.1.3 CD set, installed in the OpenML module directory; addresses are virtual addresses in the linked library"
       image: container
       sha256: aacf8d4a64dcd34b523c4b2b7bc66153104b710171d42f7e65a588bcb95bc2ca
+  dm2-library-debug-1.1.3:
+    title: "DMediaPro DM2 OpenML module, debug build"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "DMediaPro DM2 and DM3 software, user-space media module built with debug information"
+    version: "1.1.3"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "DMediaPro DM2 and DM3 Software 1.1.3 CD set, the set's debug build of the OpenML module; addresses are virtual addresses in the linked library"
+      image: container
+      sha256: a6bcd5d2da2531c9191c5bec8e4c76bea8816d42f109ba4841b46fe6524fbc24
   dm2-diagnostic-1.1.3:
     title: "DMediaPro DM2 diagnostic program"
     publisher: Silicon Graphics

@@ -1352,7 +1352,7 @@ driver keeps a shadow of every bit it keeps and rewrites the whole word,
    * - 4
      - Abort. The abort path writes the shadow with bit 4 ORed in and the
        valid bits 3:0 and bit 16 clear.
-     - *software expectation*, :src:`dm2-driver-ip30-1.1.3 0x14bb0`. What
+     - *software expectation*, :src:`dm2-driver-ip30-1.1.3 0x14bcc`. What
        the board does with it is under "Abort" below.
    * - 16
      - Interrupt enable. Written with the valid bit at the start of a
@@ -1426,10 +1426,12 @@ The driver streams buffers through the four slots in turn,
    with one valid bit, to arm both (:ref:`sgi-xt-digvid-pipes`),
    *software expectation*.
 5. At the end it clears the enable bit, stops interrupts, and, on the
-   pipe, stores the abort bit when it leaves with an error and the board
-   reported none. The IP30 build has the same store in its abort routine,
-   :src:`dm2-driver-ip30-1.1.3 0x14bcc`, *software expectation*, as the
-   IP27 and IP35 builds do. Which of the IP30 build's paths reach it is
+   pipe, stores the shadow with the abort bit ORed in when it leaves with an
+   error and the board reported none: a load, an ``ori`` of ``0x10`` and a
+   store, not a bare ``0x10``. The IP30 build has the same store in its
+   abort routine, :src:`dm2-driver-ip30-1.1.3 0x14bcc`, *software
+   expectation*, as the IP27 and IP35 builds do. Which of the IP30 build's
+   paths reach it is
    *unknown*.
 
 The driver never reads a board register to learn that a slot finished: it
