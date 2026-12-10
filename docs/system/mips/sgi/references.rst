@@ -733,6 +733,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 ``montrym-infinitereality-1997``
    *InfiniteReality: A Real-Time Graphics System (Montrym, Baum, Dignam, Migdal, SIGGRAPH 97)*. ACM SIGGRAPH. Paper, cited by section. `<https://people.csail.mit.edu/ericchan/bib/pdf/p293-montrym.pdf>`__ SHA-256 ``877a4c9e19ff82107b496c10a91339c41635e05d0e2dfa4a9d849e2e2d8647bb``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-motorola-dsp56000-dsp56001-users-manual-1990:
+
+``motorola-dsp56000-dsp56001-users-manual-1990``
+   *DSP56000/DSP56001 Digital Signal Processor User's Manual, 1990*. Motorola. Manual, cited by page. `<https://archive.org/download/bitsavers_motorola566001UsersManual_21817285/1990_DSP56000_DSP56001_Users_Manual.pdf>`__ SHA-256 ``036102ba475711350483c544d4f6cee05cfb711ee0c13683a50e859b218ae36a``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-national-dp83840a-datasheet:
 
 ``national-dp83840a-datasheet``
@@ -967,6 +972,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 
 ``origin-technical-report``
    *Origin200 and Origin2000 Technical Report*. Silicon Graphics. Paper, cited by section. `<http://www.sgidepot.co.uk/origin/origin_techrep.tar.gz>`__ SHA-256 ``93fad3353ec58e2dd286dd46c17cdf83024b93a40643df20160b6eacb79c566b``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-pci-ids-20261001:
+
+``pci-ids-20261001``
+   *PCI ID Repository snapshot of 2026-10-01*. The PCI ID Repository. Web post, cited by line. `<https://pci-ids.ucw.cz/v2.2/pci.ids>`__ SHA-256 ``4f020f031d1f2d011b2a656a191519a056cb9744229551aed2cf7f90dfc2e18a``. Public web page; may be quoted.
 
 .. _sgi-ref-pci-local-bus-2-2:
 
