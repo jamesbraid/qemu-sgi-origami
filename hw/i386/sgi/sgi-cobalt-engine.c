@@ -432,9 +432,11 @@ static char *cobalt_get_gpu_stats(Object *obj, Error **errp)
     return g_strdup_printf("recorded=%" PRIu64 " cpu=%" PRIu64
                            " batches=%" PRIu64 " loaded=%" PRIu64
                            " reused=%" PRIu64 " written-back=%" PRIu64
-                           " composed=%" PRIu64,
+                           " composed=%" PRIu64 " cpu-scanout-reads=%" PRIu64,
                            st.recorded, st.cpu, st.batches, st.loaded,
-                           st.reused, st.written_back, composed);
+                           st.reused, st.written_back, composed,
+                           s->display ? sgi_arsenic_cpu_reads(s->display) :
+                                        0);
 }
 
 /* Where the GPU back end's time went; see sgi_cobalt_gpu_phases. */
@@ -525,7 +527,7 @@ static void cobalt_check_done(void *opaque, bool ok)
 /*
  * For the qtest: Arsenic's plane composed on the GPU into a frame that is not
  * lent, and how many of its words differ from the CPU's frame of the same
- * plane; "none" where the GPU does not compose it.
+ * plane (a reference, not counted); "none" where the GPU does not compose it.
  */
 static char *cobalt_get_display_check(Object *obj, Error **errp)
 {
@@ -704,6 +706,21 @@ static bool cobalt_display_compose(void *opaque, const uint32_t *plane,
                                        done_opaque);
 }
 
+static bool cobalt_display_readback(void *opaque, const uint32_t *plane,
+                                    uint32_t *out, size_t cap,
+                                    void (*done)(void *done_opaque, bool ok),
+                                    void *done_opaque)
+{
+    SGICobaltEngineState *s = opaque;
+    uint32_t w, h;
+
+    return s->engine && s->lend &&
+           sgi_cobalt_set_plane(s->engine, plane, SGI_ARSENIC_PLANE_WORDS) ==
+               IRIS_ENGINE_OK &&
+           sgi_gpu_engine_lend_readback(s->lend, out, cap, &w, &h, done,
+                                        done_opaque);
+}
+
 static void cobalt_display_quiesce(void *opaque)
 {
     SGICobaltEngineState *s = opaque;
@@ -716,6 +733,7 @@ static void cobalt_display_quiesce(void *opaque)
 static const SGIArsenicGpu cobalt_display_ops = {
     .usable = cobalt_display_usable,
     .compose = cobalt_display_compose,
+    .readback = cobalt_display_readback,
     .quiesce = cobalt_display_quiesce,
 };
 
@@ -742,6 +760,8 @@ static void cobalt_gpu_release(void *opaque)
         qemu_bh_cancel(s->bh);
     }
 }
+
+static void cobalt_unrealize(DeviceState *dev);
 
 static void cobalt_realize(DeviceState *dev, Error **errp)
 {
@@ -836,12 +856,16 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
     if (s->gpu_dev) {
         sgi_gpu_add_release(&s->release, cobalt_gpu_release, s);
         if (s->display) {
-            /* Without a lend the display stays on the CPU's compose. */
             s->lend = sgi_gpu_cobalt_lend_new(s->engine, s->gpu_dev);
-            if (s->lend) {
-                sgi_arsenic_set_gpu(s->display, s->gpu_dev,
-                                    &cobalt_display_ops, s);
+            if (!s->lend) {
+                /* No CPU compose stands in for the GPU's. */
+                cobalt_unrealize(dev);
+                error_setg(errp, "x-gpu=gpu: the display's GPU compose could "
+                           "not be set up (see the message above)");
+                return;
             }
+            sgi_arsenic_set_gpu(s->display, s->gpu_dev, &cobalt_display_ops,
+                                s);
         }
     }
 }

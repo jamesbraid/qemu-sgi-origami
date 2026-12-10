@@ -96,9 +96,8 @@ uint32_t sgi_arsenic_panel_take_event(SGIArsenicPanel *p);
 bool sgi_arsenic_plane(const uint32_t *reg, uint32_t *out);
 
 /*
- * A GPU that composes the plane in place of the CPU, for viewers that import
- * GPU images; the CPU's compose stays the reference and what every other
- * viewer, the console and a screendump read.
+ * A GPU that composes the plane: into a viewer's own frame, or read back for
+ * the console and shared memory. With one set the CPU never draws the plane.
  */
 typedef struct SGIArsenicGpu {
     /* Whether a compose can be queued now. */
@@ -106,14 +105,25 @@ typedef struct SGIArsenicGpu {
     /*
      * Queue a compose of the plane (SGI_ARSENIC_PLANE_WORDS words) into frame
      * and call done(done_opaque, ok) from any thread once the GPU has
-     * finished it. False: not queued, the CPU draws this plane. Main loop.
+     * finished it. False: not queued, because the frame is another size or
+     * the device has failed, which stops the machine. Main loop.
      */
     bool (*compose)(void *opaque, const uint32_t *plane, SgiGpuFrame *frame,
                     void (*done)(void *done_opaque, bool ok),
                     void *done_opaque);
+    /*
+     * Compose the plane into out (cap words) and call done from any thread
+     * once it is written. False: not queued. Main loop.
+     */
+    bool (*readback)(void *opaque, const uint32_t *plane, uint32_t *out,
+                     size_t cap, void (*done)(void *done_opaque, bool ok),
+                     void *done_opaque);
     /* No compose is running or will call done after this returns. */
     void (*quiesce)(void *opaque);
 } SGIArsenicGpu;
+
+/* Guest RAM reads of CPU composes of the display since the GPU was set: 0. */
+uint64_t sgi_arsenic_cpu_reads(SGIArsenicState *s);
 
 /*
  * For the qtest: the plane the registers describe now, and the CPU's frame of

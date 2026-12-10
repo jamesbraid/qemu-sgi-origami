@@ -17,6 +17,9 @@
 #include "hw/core/qdev-properties.h"
 #include "migration/vmstate.h"
 #include "qemu/rcu.h"
+#include "qemu/error-report.h"
+#include "qemu/thread.h"
+#include "system/runstate.h"
 #include "system/memory.h"
 #include "ui/console.h"
 #include "ui/surface.h"
@@ -57,12 +60,20 @@ struct SGIArsenicState {
     uint32_t frame_w, frame_h;
     uint32_t shown;
     bool bad_fetch;
-    /* A GPU that composes the plane for viewers that import GPU images. */
+    /* A GPU that composes the plane, and the frame it is read back into. */
     SgiGpuLend *lend;
     const SGIArsenicGpu *gpu_ops;
     void *gpu_opaque;
-    /* The GPU refused the plane: the CPU draws it until a register changes. */
-    bool gpu_refused;
+    /* Set with the GPU and kept when it goes: the CPU never draws the plane. */
+    bool gpu_mode;
+    uint32_t *gpu_frame;
+    /* Guest RAM reads of a CPU compose in gpu mode: stays 0. */
+    uint64_t cpu_reads;
+    /* The qtest's CPU reference frame, made afresh, and its uncounted reads. */
+    uint32_t *ref_frame;
+    bool reference;
+    /* The GPU failed: said once. */
+    bool gpu_failed;
     qemu_irq irq;
     QEMUTimer *frame_timer;
     /* Takes the plane the registers describe, a moment after the last write. */
@@ -266,7 +277,6 @@ static void arsenic_write(void *opaque, hwaddr addr, uint64_t val,
         return;
     }
     s->reg[addr / 4] = val;
-    s->gpu_refused = false;
     switch (addr) {
     case A_ARS_OVR_CONTROL:
         arsenic_follow(s, A_ARS_OVR_INHWCTRL,
@@ -368,6 +378,8 @@ static bool arsenic_read_ram(void *opaque, uint64_t addr, uint8_t *buf,
     MemoryRegion *mr;
     bool ok;
 
+    /* Every CPU compose reads here, so one in gpu mode shows in the count. */
+    s->cpu_reads += s->gpu_mode && !s->reference;
     /* Only RAM is scanned: an address nothing claims shows as black. */
     RCU_READ_LOCK_GUARD();
     mr = address_space_translate(&s->dma_as, addr, &off, &l, false,
@@ -423,7 +435,8 @@ static bool arsenic_sync_mode(SGIArsenicState *s)
             /* A mode set writes the totals as 0 first: a size, not a format. */
             sgi_scanout_set_mode(&s->scanout, &(SGIScanoutMode) { });
             g_free(s->frame);
-            s->frame = NULL;
+            g_free(s->gpu_frame);
+            s->frame = s->gpu_frame = NULL;
             s->frame_w = s->frame_h = 0;
             arsenic_blank(s, code == SGI_ARSENIC_MODE_OFF ? "Display off" :
                           code == SGI_ARSENIC_MODE_BAD_SIZE ? "Mode not set" :
@@ -435,7 +448,9 @@ static bool arsenic_sync_mode(SGIArsenicState *s)
     if ((s->shown & 0xff) != SGI_ARSENIC_MODE_OK || !s->frame ||
         s->frame_w != mode.width || s->frame_h != mode.height) {
         g_free(s->frame);
+        g_free(s->gpu_frame);
         s->frame = g_new0(uint32_t, (size_t)mode.width * mode.height);
+        s->gpu_frame = NULL;
         s->frame_w = mode.width;
         s->frame_h = mode.height;
         sgi_arsenic_scanout_invalidate(s->sc);
@@ -461,6 +476,83 @@ static void arsenic_cpu_compose(SGIArsenicState *s)
     }
 }
 
+typedef struct ArsReadback {
+    QemuEvent ran;
+    bool ok;
+} ArsReadback;
+
+/* The glue's thread: the frame is read. */
+static void arsenic_readback_done(void *opaque, bool ok)
+{
+    ArsReadback *r = opaque;
+
+    r->ok = ok;
+    qemu_event_set(&r->ran);
+}
+
+static void arsenic_gpu_failed(SGIArsenicState *s)
+{
+    if (!s->gpu_failed) {
+        s->gpu_failed = true;
+        error_report("sgi-arsenic: the GPU did not compose the plane; "
+                     "stopping the machine (restart with x-gpu=off)");
+    }
+    qemu_system_vmstop_request_prepare();
+    qemu_system_vmstop_request(RUN_STATE_INTERNAL_ERROR);
+}
+
+/*
+ * The plane composed on the GPU and read back, for the console, a screendump
+ * and shared-memory viewers. A compose the GPU cannot do stops the machine.
+ */
+static void arsenic_gpu_compose(SGIArsenicState *s)
+{
+    uint32_t plane[SGI_ARSENIC_PLANE_WORDS];
+    size_t words = (size_t)s->frame_w * s->frame_h;
+    ArsReadback r = { };
+    bool queued;
+
+    if (!s->gpu_ops) {
+        /* The GPU is gone and the machine with it: the picture stands. */
+        return;
+    }
+    if (!s->gpu_frame) {
+        s->gpu_frame = g_new0(uint32_t, words);
+    }
+    queued = sgi_arsenic_plane(s->reg, plane);
+    qemu_event_init(&r.ran, false);
+    queued = queued && s->gpu_ops->readback(s->gpu_opaque, plane,
+                                            s->gpu_frame, words,
+                                            arsenic_readback_done, &r);
+    if (queued) {
+        qemu_event_wait(&r.ran);
+    }
+    qemu_event_destroy(&r.ran);
+    if (!queued || !r.ok) {
+        arsenic_gpu_failed(s);
+        return;
+    }
+    for (uint32_t y = 0; y < s->frame_h; y++) {
+        uint32_t *row = &s->frame[(size_t)y * s->frame_w];
+        const uint32_t *got = &s->gpu_frame[(size_t)y * s->frame_w];
+
+        if (memcmp(row, got, s->frame_w * 4)) {
+            memcpy(row, got, s->frame_w * 4);
+            sgi_scanout_invalidate(&s->scanout, y, 1);
+        }
+    }
+}
+
+/* Whatever composes the plane for a viewer that needs host memory. */
+static void arsenic_compose(SGIArsenicState *s)
+{
+    if (s->gpu_mode) {
+        arsenic_gpu_compose(s);
+    } else {
+        arsenic_cpu_compose(s);
+    }
+}
+
 static void arsenic_mode_tick(void *opaque)
 {
     arsenic_sync_mode(opaque);
@@ -472,7 +564,7 @@ static void arsenic_pre_update(void *opaque)
 
     qemu_flush_coalesced_mmio_buffer();
     if (arsenic_sync_mode(s)) {
-        arsenic_cpu_compose(s);
+        arsenic_compose(s);
     }
 }
 
@@ -501,7 +593,7 @@ static bool arsenic_lend_usable(void *opaque)
 {
     SGIArsenicState *s = opaque;
 
-    return s->gpu_ops && !s->gpu_refused &&
+    return s->gpu_ops &&
            (s->shown & 0xff) == SGI_ARSENIC_MODE_OK &&
            s->gpu_ops->usable(s->gpu_opaque);
 }
@@ -513,14 +605,9 @@ static bool arsenic_lend_compose(void *opaque, SgiGpuFrame *frame,
     SGIArsenicState *s = opaque;
     uint32_t plane[SGI_ARSENIC_PLANE_WORDS];
 
-    if (!sgi_arsenic_plane(s->reg, plane) ||
-        !s->gpu_ops->compose(s->gpu_opaque, plane, frame, done,
-                             done_opaque)) {
-        /* The CPU's scan-out has to draw it: see the model's GPU limits. */
-        s->gpu_refused = true;
-        return false;
-    }
-    return true;
+    /* A compose that fails stops the machine in the engine: no CPU draw. */
+    return sgi_arsenic_plane(s->reg, plane) &&
+           s->gpu_ops->compose(s->gpu_opaque, plane, frame, done, done_opaque);
 }
 
 static void arsenic_lend_quiesce(void *opaque)
@@ -541,7 +628,7 @@ static void arsenic_lend_pre_sample(void *opaque, bool cpu, bool gpu)
         return;
     }
     if (cpu) {
-        arsenic_cpu_compose(s);
+        arsenic_compose(s);
     }
     if (gpu) {
         sgi_scanout_invalidate_all(&s->scanout);
@@ -558,15 +645,31 @@ static const SgiGpuLendBoard arsenic_lend_board = {
 bool sgi_arsenic_cpu_plane(SGIArsenicState *s, uint32_t *plane,
                            const uint32_t **frame, uint32_t *w, uint32_t *h)
 {
+    SGIArsenicRows rows;
+    void *sc;
+
     qemu_flush_coalesced_mmio_buffer();
     if (!arsenic_sync_mode(s) || !sgi_arsenic_plane(s->reg, plane)) {
         return false;
     }
-    arsenic_cpu_compose(s);
-    *frame = s->frame;
+    /* A scanout of its own: the display's state is not the reference's. */
+    g_free(s->ref_frame);
+    s->ref_frame = g_new0(uint32_t, (size_t)s->frame_w * s->frame_h);
+    sc = sgi_arsenic_scanout_new();
+    s->reference = true;
+    sgi_arsenic_scanout_compose(sc, s->reg, arsenic_read_ram, s, s->ref_frame,
+                                (size_t)s->frame_w * s->frame_h, &rows);
+    s->reference = false;
+    sgi_arsenic_scanout_free(sc);
+    *frame = s->ref_frame;
     *w = s->frame_w;
     *h = s->frame_h;
     return true;
+}
+
+uint64_t sgi_arsenic_cpu_reads(SGIArsenicState *s)
+{
+    return s->cpu_reads;
 }
 
 void sgi_arsenic_set_gpu(SGIArsenicState *s, SgiGpu *gpu,
@@ -575,6 +678,7 @@ void sgi_arsenic_set_gpu(SGIArsenicState *s, SgiGpu *gpu,
     g_assert(!s->lend);
     s->gpu_ops = ops;
     s->gpu_opaque = opaque;
+    s->gpu_mode = true;
     s->lend = sgi_gpu_lend_new(&s->scanout, gpu, "sgi-arsenic",
                                &arsenic_lend_board, s);
 }
@@ -605,7 +709,6 @@ static void arsenic_reset_hold(Object *obj, ResetType type)
     arsenic_retrace_update(s);
     arsenic_frame_restart(s);
     sgi_arsenic_scanout_invalidate(s->sc);
-    s->gpu_refused = false;
 }
 
 static void arsenic_init(Object *obj)
@@ -659,6 +762,8 @@ static void arsenic_unrealize(DeviceState *dev)
     sgi_scanout_cleanup(&s->scanout);
     sgi_arsenic_scanout_free(s->sc);
     g_free(s->frame);
+    g_free(s->gpu_frame);
+    g_free(s->ref_frame);
     address_space_destroy(&s->dma_as);
 }
 
@@ -667,7 +772,6 @@ static int arsenic_post_load(void *opaque, int version_id)
     SGIArsenicState *s = opaque;
 
     sgi_arsenic_scanout_invalidate(s->sc);
-    s->gpu_refused = false;
     arsenic_retrace_update(s);
     return 0;
 }
