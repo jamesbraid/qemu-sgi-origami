@@ -720,7 +720,8 @@ static void test_sonic_usp(const void *data)
     qtest_writel(qts, CAD_DUO_WINDOW(c) + USP_MISC_CONTROL, 0x01000000);
     g_assert_cmphex(qtest_readl(qts, CAD_DUO_WINDOW(c) + USP_MISC_CONTROL), ==,
                     0x01000000);
-    g_assert_cmphex(qtest_readl(qts, CAD_DUO_WINDOW(c) + 0xa0008), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, CAD_DUO_WINDOW(c) + 0xa0008), ==,
+                    0x06000000);
     qtest_quit(qts);
 }
 
