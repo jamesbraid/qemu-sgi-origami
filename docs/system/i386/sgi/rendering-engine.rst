@@ -259,8 +259,8 @@ What the model holds at an unowned link, with the rating of each statement:
   interrupt source (*software expectation*: the miniport reads it as "saved
   and stopped" and masks the line with ``0x60000000``).
 
-The unit tests hold each of these with the walk drawing as it goes and with
-the render FIFO drained inline; none runs them on the render thread.
+The unit tests hold each of these with the walk drawing as it goes, without
+the command processor.
 
 The work is done before the register write that starts it returns, so a node
 is complete as soon as it is queued. That satisfies the driver's wait for the
@@ -403,9 +403,22 @@ such as one past its last tile column, reads 0 and ignores writes, and the log
 says so once for each window (*approximation*). Which block decodes the
 windows is *unknown*: the miniport touches no memory-controller register.
 
-Under KVM the CPU's stores to the four buffer windows are queued and flushed
-before the engine or Arsenic looks at the buffers (*approximation*; the
-limits are in :ref:`sgi-visws-board`'s section on KVM).
+A CPU access to a buffer window (ids 2, 5 and 6) stays a bus access that the
+device serves, and never waits for the engine or the tile pool. It reads or
+writes guest memory through the pool's translation as the CPU last saw it, and
+the inline engine does not settle the pool after it. The window is not mapped
+as RAM because a line is 8 KiB while its memory is one row of a tile, 128 to
+2,048 bytes, so a 1280 by 1024 buffer would need about 10,000 aliases and KVM
+maps no region smaller than a page (*approximation*; the arithmetic is
+*inferred* from the layout above). The contract puts a CPU access to a render
+target behind a finish or sync node: the display driver's synchronise hook
+sends a sync node and spins on its owner bit before it touches a surface
+(*established* for the hook, *inferred* that GDI calls it before every CPU
+access; cobalt ``software/windows/icd-completion-points.md`` at ``9865e70``).
+The access therefore sees every draw that node waited for. A read of memory an
+unfinished draw will write sees the pixels as they stand (*approximation*; what
+the hardware returns is *unknown*). A trace file makes the access wait for the
+walk so the run is recorded in order with it.
 
 2D operations
 =============
@@ -1395,18 +1408,14 @@ memory for the length of the call and the pages written are marked dirty when
 it ends; anything else is a bus access.
 
 ``x-gpu`` is ``off`` (the default), ``on`` or ``gpu``. With ``-global
-sgi-cobalt-engine.x-gpu=on`` the engine runs on a thread of its own, off the
-vCPU and the big lock; ``gpu`` does the same and adds the GPU back end below.
-A write that starts the packet queue (a start in the execution register, or a
-doorbell kick) joins the thread's queue and returns, and the thread walks the
-nodes; with ``x-ram-window`` on, the walk stays on the caller and the thread
-only draws (see :ref:`sgi-visws-cobalt-ram-window`). The thread reaches memory
+sgi-cobalt-engine.x-gpu=on``, or with ``x-ram-window`` on, the engine runs on a
+command processor thread of its own, off the vCPU and the big lock (see
+:ref:`sgi-visws-cobalt-processor`); ``gpu`` does the same and adds the GPU back
+end below. The thread reaches memory
 without the big lock: RAM only, borrowed as above with its 2 and 4 byte
 accesses ordered, so a driver polling a node's owner bit sees the node's
 drawing first. A node or buffer in MMIO or unmapped
-space is a guest error, as inline, but is no longer a bus access. The borrows
-end, and the pages written are marked dirty, when the thread finishes a start
-or a kick, and only then does the shell hear of the interrupt.
+space is a guest error, as inline, but is no longer a bus access.
 
 The CPU's accesses to the packet pool through its two windows do not wait
 for the thread: the shell reaches the pool as RAM, beside a walk, through a
@@ -1452,17 +1461,20 @@ therefore sees its own stores to the pool at once and in program order, as for
 RAM (*approximation*: the model treats the window as a view of the pool's
 memory, as above, and whether the hardware posts such a store is *unknown*).
 
-Every other access to the engine waits for the thread to finish what is queued
-and runs on the caller's thread, so a register read or a framebuffer window
-access sees the effect of every write before it. A guest that reads a status
-register while the engine draws therefore waits for it, with the big lock
-held: a batch that takes seconds (llvmpipe) stops every vCPU and the main loop
-for that long (*approximation*; not measured on real guests). The timed look
-of a waiting engine runs on the thread too. The shell waits the same way when
-the guest stops, on reset, and before the engine's state is saved or loaded.
-The screen dump does not wait: Arsenic reads guest RAM while the thread may
-still draw, so a dump taken during a frame may show part of it
-(*approximation*).
+The CPU's accesses to the four buffer windows do not wait for the thread
+either: they reach the buffer's memory as it stands through the same copy of
+the descriptors and table, which the shell updates on the CPU's own table and
+descriptor writes before the processor applies them, so a window access after
+a table write goes through the new entry. That needs no wait because the
+contract puts every CPU access to a render target behind a finish or sync node
+(*software expectation*, the completion points of the 5.2.4 ICD and miniport);
+a guest that reads a buffer while a draw it has not waited for runs sees the
+memory as it stands (*approximation*). With a trace file a window access waits
+for the thread, so the trace keeps the order of the guest's accesses. The
+shell waits for the thread when the guest stops, on reset, before the engine's
+state is saved or loaded, and for the GPU back end's test hooks. The screen
+dump does not wait: Arsenic reads guest RAM while the thread may still draw, so
+a dump taken during a frame may show part of it (*approximation*).
 
 The thread never asks QEMU which RAM the CPU wrote. A GPU back end that holds
 copies of RAM pages reads the guest's copy of every page a batch needs and
@@ -1508,35 +1520,64 @@ the two windows would settle them.
 Tile-parallel drawing
 ---------------------
 
-``x-render-threads`` is the number of host threads that draw the 3D triangles of
-a node, from ``0`` to ``8``. The default ``0`` draws on the thread that walks or
-renders. ``x-gpu=on`` only moves the engine to a thread of its own, so the pool
-works there as it does under ``off``. ``x-gpu=gpu`` draws triangles on the GPU
-back end and never on the pool, and ``x-render-threads`` has no effect there.
-The engine hands each triangle to the pool with the
-box of pixels it can reach, and a tile of 64 by 64 pixels has one owner, which
-draws the triangles that reach it in the order the packets gave them. Every
-pixel then sees the writes the one-thread engine would give it, in the same
-order, so the pixels and depth words are the same whatever the number of
-threads.
+``x-render-threads`` is the number of host threads that draw a node's
+primitives, from ``0`` to ``8``. ``x-gpu=on`` only moves the engine to a thread
+of its own, so the pool works there as it does under ``off``; ``x-gpu=gpu`` draws
+on the GPU back end and never on the pool. Otherwise every primitive the CPU
+rasteriser draws is a job of the pool: 3D triangles, points and lines, 2D
+points, lines, spans and the solid and stippled fills, and clears. With ``0``
+the pool has no thread: the thread that walks runs the tiles itself whenever it
+waits for the pool or settles it, through the code the threaded setting runs, so
+the settings differ only in who runs a tile. Without the RAM window the pool
+cannot reach guest memory, and the thread that walks draws each primitive
+itself, one at a time, which is the reference the others are held to.
 
-A triangle waits for the pool to drain first when it reads or writes pages that
-a pending triangle writes or reads through another layout (a layout is the
+A job is plain data: the primitive's vertices, the box of pixels it can write,
+and the number of an entry of the pool's state table. An entry is a copy of the
+engine's registers, made once for a run of primitives drawn under the same
+registers, and a new copy that equals the last (in every register a draw reads)
+is not made. The entry also holds the decoded copies of the levels the state
+samples, taken when the entry is made, so a guest store to a texture after the
+job is queued does not change what it draws. An entry is not rewritten while a
+queued job names it. The pool holds at most 4,095 jobs and 8 million pixels of
+box area at once, and the thread that walks waits, running tiles, when either
+is full.
+
+A tile of 64 by 64 pixels has one owner, which draws the jobs that reach it in
+the order the packets gave them, each held to the tile. Every pixel then sees
+the writes the one-thread engine would give it, in the same order, so the
+pixels and depth words are the same whatever the number of threads.
+
+A job waits for the pool to drain first when it reads or writes pages that a
+pending job writes or reads through another layout (a layout is the
 descriptor's tile table slots and geometry and the bytes of a pixel), or when
-its texture reads pages a pending triangle writes. The caller draws it after a
-drain when its colour and depth buffers share pages through two layouts, when
-its texture reads pages it writes, when its buffer is flat, or when the depth
-word's occlusion count is on (the pool reports no passing fragment, as the GPU
-back end does not); so it does clears, points, lines, pixel transfers and 2D
-operations. The pool is drained
-when the render side runs dry, at the end of each call on an engine without
-one, and before a register read of render-owned state and a save, so a guest
-that sees the engine idle sees the pixels. The pages the threads wrote are
-marked dirty once at the drain, as runs. A thread that panics faults the engine
-like a failed GPU back end. The decoded texture copies are shared by the
-threads under one lock. A page a triangle writes marks any copy read from it
-stale when the triangle is queued, and the first use after a drain compares the
-guest's bytes again, whether the drain had queued jobs or not.
+its texture reads pages a pending job writes. A barrier job is not queued: the
+thread that walks drains the pool, so every job before it has retired, and then
+draws it whole. The barriers are the primitives that read memory that is not
+the pixel they write (screen copies, stretches, glyphs and pixel transfers),
+a clear of a buffer the state does not name as its colour or depth buffer, a 2D
+draw or clear that reaches past the buffer's tiles (it gives up at the first row
+the buffer does not hold, which a tile's share would not), any draw whose buffer
+is flat, a 3D draw whose colour and depth buffers share pages through two
+layouts, and one whose texture reads pages it writes. A
+barrier stalls the walk and the pool and never the vCPU. A counted primitive
+(the depth word's occlusion count is on) is queued like any other: each tile
+records whether a fragment passed, and the latch takes the passes of the jobs
+before a marker when the marker completes (the next depth word that touches the
+count drains first, so the latch is never cleared under a pass not yet taken).
+Under the command processor the pool is not drained at a finish or sync node or
+at the end of a call: those complete when retirement reaches them, as the next
+section says. The walk drains the pool only for a barrier, for a clash of pages,
+for a depth word that touches the count while a counted job is queued, for a
+ring that comes round to a node whose hand-back is still waiting, and at reset
+and before a save. The inline engine, which the crate's tests use as the
+reference, drains at a finish or sync node, at the end of each register write or
+look and before a save. The pages the threads wrote are reported dirty at each
+completion and again as runs when the pool is idle, which is when the spans are
+given back, so every page is reported at least once after its last store. A thread that
+panics faults the engine like a failed GPU back end. A page a job writes marks
+any decoded texture copy read from it stale when the job is queued, and the
+first use in each call compares the guest's bytes again.
 
 How the real engine orders the pixels it draws in parallel, and when a draw is
 complete to the bus, are *unknown*; a capture of the engine's result for
@@ -1551,73 +1592,177 @@ The crate's tests pin the model's order against the one-thread engine, on random
 frames at 1, 3 and 8 threads and on the whole suite drawn through the pool,
 which says nothing about the hardware's.
 
-Consume now, draw later
------------------------
+.. _sgi-visws-cobalt-processor:
 
-A 4-byte store of a node's link word with the owner bit set, through the flush
-view, is the doorbell. The store reaches the node's memory like any other. If
-the engine is parked at that node, it then walks at once instead of at its next
-look; otherwise the node waits for the walk that reaches it. That a store may
-wake a waiting engine is a legal strengthening of a look (*inferred*; the
-contract for the completion points allows it).
+Command processor
+-----------------
 
-The walk follows the links from a start word or a wake. At an owned node it
-copies the node's command bytes (the header's unit count gives their length, at
-most 16,352 bytes) into an entry of a queue, clears the owner bit in the node's
-memory, and goes on to the node the link names; it draws nothing. One render
-thread takes the entries in order and draws them, so the draws happen in link
+With ``x-ram-window`` or ``x-gpu`` on, one command processor thread owns the
+engine: the schedule, the registers, the walk and the tile pool. The vCPU side
+only queues and reads. The rules are written on the primitives of the other
+boards' engines: the register-write ring of ``rust/sgi-odyssey`` (``GFifo``,
+mounted into the crate), the shared tile pool and the shell's RAM borrows.
+
+The vCPU side. A register write goes into the ring as an (offset, value)
+pair and the write returns; a write of the cause register clears its bits
+at once and a write of the enable register takes effect at once, both also
+queued so the processor's copy and the trace stay in order. A 4-byte store of
+a node's link word with the owner bit set, through the flush view, reaches the
+node's memory like any other store and then sets the doorbell: one word
+holding the latest store's position, which the processor takes and clears. A
+doorbell wakes a parked engine, which looks again at its own node; it does not
+force a walk and it can never fill, so the store never waits. The ring holds
+4,095 writes; only when that many are queued does a write wait for the
+processor (back-pressure). That a store may wake a waiting engine is a legal
+strengthening of a look (*inferred*; the contract for the completion points
+allows it).
+
+A register read never waits. Cause and enable read the values above. The
+execution, scissor, chain, texture and context-dump registers read the status
+published at the last retirement, a set of words written under a sequence
+counter so a reader never sees half of one update. The walk does not publish:
+the words are those a marker carried when it completed, or the walk's own once
+every job and marker has retired. The tables and the register file
+read the last value the CPU wrote or a table-load packet set; a CPU access
+through a window finds its tile in that table with no lock, each entry one
+atomic word that the CPU writes by half and the processor publishes whole. That the
+miniport reads ``0x10000``, ``0x185c0``, ``0x185c8`` and ``0x185d0`` only after
+the stop interrupt, which the processor raises after it publishes, is a
+*software expectation* of the 5.2.4 miniport; a read before it can see an
+older value (*approximation*; a driver that polls one of them while the engine
+runs would show it, and a bus capture of such a read would settle what the
+hardware returns).
+
+The processor. It applies the queued writes in order: a start word walks, a
+kick of a parked engine looks again, a kick of a stopped engine does nothing, a
+context dump saves the registers as they stand when it is applied, and writes
+them and sets bit 31 of the cause register once every earlier draw has retired. The pump's timed look at a parked engine (the miniport's
+restart tick is a start-word write and arrives the same way) is a queued entry
+too, so it runs in order with the writes. The walk follows the links in link
 order whatever order the driver rang the nodes in, which for a chain is tail
-first. The copy is taken before the bit is cleared, with a release fence
-between, so a driver that rewrites a node the moment it reads the bit clear
-cannot change what is drawn (*software expectation*: the Windows 2000 and
-NT 4.0 OpenGL and display drivers reuse a node on the clear bit).
+first. At an owned node it copies the node's command bytes (the header's unit
+count gives their length, at most 16,352 bytes), decodes them, hands each
+triangle to the pool, and clears the owner bit with one 4-byte release store
+of the link word right after the decode, so a driver that rewrites a node the
+moment it reads the bit clear cannot change what is drawn (*software
+expectation*: the Windows 2000 and NT 4.0 OpenGL and display drivers reuse a
+node on the clear bit). The walk is the only thing that clears a bit, and it
+clears only the node it is at, so a clear bit always has its draws queued or
+done: an engine that stops or parks has left no node cleared and undrawn. At an
+unowned link the engine parks without advancing and looks again on a start
+word, a kick, a doorbell or the timed look (*approximation*: what the hardware
+does there is *unknown*; see the queue section).
 
-The walk is the only thing that clears a bit, and it clears only the node it is
-at, so a clear bit always has an entry behind it: an engine that stops or
-parks has left no node cleared and undrawn, and a stop, a start elsewhere or a
-second start cannot strand one. That the hardware clears the bit when it has
-read the node is *inferred*; that it does so before the drawing ends is
-*unknown*, and a drawing that outlasts the bit, observed on a board, would
-settle it. That the model's render thread runs beside the walk is an
-*approximation*: its limit is that a CPU read of memory a queued draw will
-write sees the old pixels. The buffer windows and the register reads below wait
-for the queue; a guest that reads the same pages another way, and the display's
-scan-out when it is not composed on the GPU, can see a frame before its draw
-ends. The crate's test that a walk leaves the pixels undrawn until the queue is
-drained discriminates it; a bus capture across a doorbell would show the
-hardware's order.
+Finish and sync nodes are markers in the job stream. When the walk reaches
+one it queues the marker behind the jobs already queued, with the engine's
+registers as they then stand and the guest address of the node's link word, and
+goes on: a finish node ends the walk, a sync node does not. The processor does
+not wait for the pool. It polls the jobs' counts, which the tile threads
+decrement and never notify, retires jobs in order behind a tail, and completes
+a marker when the tail reaches it, never earlier (*software expectation*, the
+completion points of the Windows ICD and miniport). The completion clears the
+owner bit, for a sync node with the occlusion verdict in bit 31 in the same
+store; a finish node also sets the cause bit. The verdict is the latch with the
+passes of every job before the marker, and none after it. A completion reports
+the pages the threads wrote before it; then the processor publishes the status
+the marker carried and sets the cause bits after, and the interrupt line follows
+the cause and enable words through the shared outbox and the shell's bottom
+half, so a guest that takes the interrupt reads the new status and memory. The
+shell's pump re-arms the notify with an exchange on its flag before it asks
+whether the processor has settled, and the processor's wake is an exchange on
+the same flag, so a pump that finds work pending always has a notify still to
+come; a plain store there lost it on a model of the two (a ``loom`` model in
+``rust/sgi-pipeline-loom``, no hardware fact). The
+idle stop of a kick at an unowned link and the context dump are markers too. The
+processor does not park while a marker or a job is in flight. A node that
+carries no marker is handed back as soon as it is decoded when no marker is
+waiting, and behind the waiting markers when one is, so the guest sees nodes
+clear in stream order. The drivers take a later node's clear to mean that the
+earlier ones are done and rewrite them, so a clear that jumped a waiting marker
+would let the marker's later clear land on a rewritten node. When the walk
+comes round to a node whose hand-back is waiting it waits for that completion,
+since the owner bit would read as a new node. The ordering chain is: a tile thread's stores,
+then its release decrement of the job's count; the processor's acquire load
+that reads zero, then its release store of the owner word; the guest's load of
+the owner word. That the hardware clears the bit when it has read the node is
+*inferred*; that it does so before the drawing ends is *unknown*. The model
+lets the processor run ahead of the drawing between markers (*approximation*):
+a CPU read of memory a queued draw will write sees the old pixels until the
+next marker, which the contract never does.
 
-An interrupt-flagged node (finish) and a sync-flagged node wait for the queue to
-empty, with the GPU back end's batch run and written back, before the walk goes
-past them (*software expectation*, the completion points of the Windows ICD
-and miniport). The walk then clears the node's bit; a finish node also
-records the stop position, raises the stop interrupt and ends the walk. A sync
-node does not stop the walk. A context dump waits the same way before the
-engine saves the state the draws so far have set. The pages the draws wrote are
-marked dirty when the queue empties, before anything that waits for it goes on,
-so a migration's last pass sees them.
+With the GPU back end the readback plays the pool's part. Finish and sync
+nodes, the idle stop and the context dump are markers behind the readback
+ticket of the batch that holds their pixels. At the end of a walk the
+processor closes the batch without waiting for it: the copies of the
+stored-to pages are queued behind the batch as a ticket, and a later poll
+writes the ticket back once the GPU has finished it, oldest first, and then
+completes the markers it covers. A page that two tickets store to is written
+back against what the older ticket wrote, so a byte the newer batch restores
+stays restored. A plain node is handed back when its batch is submitted, since
+the batch has copied every page it reads by then and a plain node promises no
+pixels. A batch that holds a pixel transfer is the exception: its nodes are
+markers, because the guest may read the transfer's destination once it has
+them. A sync node's occlusion verdict is taken when the node is walked. A CPU
+draw, a scan-out compose and a settle of the processor still wait for the GPU
+and write every dirty page back, since the pixels of plain nodes stay in the
+pool until a marker or one of those asks for them. When the ring comes round
+to a node whose marker waits for its readback, the processor blocks on the
+oldest ticket's submission instead of polling the device.
 
-The registers the packets also set (scissor, chain and texture registers, the
-register file) belong to the render side. A write of one joins the queue in
-order with the nodes before it, and a read waits for the queue. The pool's
-table and descriptors are held twice: the walk applies a node's table loads to
-its own copy as it copies the node, because it reads the next nodes through
-it, and the render side applies them again in order. The buffer windows wait
-for the queue too; the pool window does not, since it is node memory the walk
-owns. A GPU failure or timeout in the render thread is a device fault, as in
-the section on the GPU back end: it withholds the next completion (a finish
-node's stop, a sync node's clear, a register read, a dump) and stops the machine
-from the engine's notify, which runs as soon as the fault is recorded
-(*approximation*, as the section on the device fault). Nodes the walk consumed
-before the fault have cleared their bits.
+When the processor has nothing to walk it goes idle until the guest restarts
+the engine, spinning for as long as the last idle spell took (50 us to 1 ms)
+before it sleeps, and for 50 us after an idle spell over 1 ms, so a guest that
+stops using the engine does not keep a core busy. A guest's turn between two
+stops is a few hundred microseconds, so the spin spares most wakes. While the
+processor waits for the pool to retire the jobs before a stop or a hand-back,
+it runs a ready tile itself and yields only when none is ready; a tile a held
+worker owns stays that worker's. The two rules change only how long the host
+waits, not what the guest sees.
+
+Concurrency checks. The orderings above are the host's, not the hardware's, and
+the page keeps what was checked apart from what is argued. Checked, with
+``loom`` models in ``rust/sgi-pipeline-loom`` that copy the operations and
+orderings of the code and of the shared primitives (they mount the register
+ring, the doorbell and the idle sleep themselves): the register ring and the
+full ring, the coalescing doorbell, the processor's sleep and wake, the
+retirement chain (a tile thread's stores and damage mark, its release count,
+the processor's acquire of the count, the tail, the owner clear by an atomic
+AND or the sync node's whole-word store, and a guest that reads the owner word:
+every pixel is visible when the owner bit reads clear), a two-slot ring reused
+by a third job, a producer that runs tiles while it waits, and the pump's
+notify against the processor's wake. Argued, not checked: the tile queue's
+hand-off between a producer and the worker that owns a tile, which is a
+store-then-load pattern that ``loom`` cannot order (it treats sequentially
+consistent operations as acquire-release), so its model clears the flag with an
+exchange and the sequentially consistent form is argued from the C11 model;
+the models are copies, so a change to the real code that the copy does not
+follow goes unseen. Not run: a weakly ordered host (AArch64 hardware or an
+emulator of one), a litmus tool, ThreadSanitizer and Miri (the stable
+toolchain has neither). The litmus files are kept with the evidence. The one
+reordering an x86 host allows is a store after a later load, which is why the
+pump's re-arm is an exchange. Locks on the data path: the pool's counted locks
+(its log, skip and fault mutexes and its table lock) were taken zero times over
+the Quake II trace (1,579,241 jobs) and the two Windows NT 4.0 traces, at no
+tile thread and at four. The count does not cover everything. The park's wake
+takes a mutex when it finds the processor asleep, as a register write does, and
+so does the tile pool's wake of a sleeping worker. The outbox (interrupts and
+events), the call slot, the fault text and the scanout plane's word list also
+remain. None is taken while a pixel is drawn or a job retired.
+
+Faults. A panic on the processor or in a tile thread, or a GPU failure, sets
+one fault flag and posts a device fault; the shell stops the machine for it
+whenever the engine is threaded (``x-ram-window`` or ``x-gpu``); the
+processor publishes no completion after it and drops what is queued
+(*approximation*, as the section on the device fault). Nodes handed back before
+the fault have their draws done.
 
 Memory a node names by address, such as a texture or a host vertex buffer, is
-read when the entry is drawn, not when it is copied; a node's vertex data is in
-its copy. That the drivers never write texture or buffer memory with the CPU
-while a draw that names it is queued is a *software expectation* of the ICD's
-completion points, and the model has no guard for a breach (*inferred*; a
-driver or test that rewrites such a page after the node's bit clears and before
-its draw would show it).
+read when the triangle is drawn, not when the node is copied; a node's vertex
+data is in its copy. That the drivers never write texture or buffer memory with
+the CPU while a draw that names it is unfinished is a *software expectation* of
+the ICD's completion points, and the model has no guard for a breach
+(*inferred*; a driver or test that rewrites such a page after the node's bit
+clears and before its draw would show it).
 
 With the property on, the engine reaches guest memory as RAM only, whatever
 ``x-gpu`` says and with a trace file too: a node or buffer in MMIO or unmapped
@@ -1626,22 +1771,24 @@ space is a guest error and not a bus access, as under ``x-gpu`` above
 registers is *unknown*; a driver that places one there, or a bus capture of an
 engine read of such an address, would settle it.
 
-Reset discards the queued entries, lets the entry being drawn finish or fail,
-and resets the registers; the queue is empty after it. A save and a migration
-wait for the queue to empty first, so the saved state carries no entries and its
-version is the engine's ordinary one. A trace file turns the property's RAM
-mapping and queue off, so the trace holds every store and the walk draws each
-node itself. The property refuses a machine with more than one processor: the
-order of two processors' stores against the engine's reads is not ordered by
-anything in the model (*unknown*; a test that rings from two processors
-against a running walk would settle it). With ``x-gpu=on`` or ``gpu`` the walk
-stays on the caller and the render thread is the one that runs the CPU
-rasteriser or the GPU back end.
+Reset discards the queued writes, the doorbell and the markers, lets the pool
+finish what it holds without completing anything, and resets the registers. A save and a migration wait until the
+processor has done everything queued, so the saved state carries no queue and
+its version is the engine's ordinary one. A trace file with ``x-ram-window``
+alone runs the engine inline, so the trace holds every store; with ``x-gpu``
+the processor writes the trace. ``x-ram-window`` refuses a machine with more
+than one processor: two processors' stores against the engine's reads are not
+ordered by anything in the model (*unknown*; a test that rings from two
+processors against a running walk would settle it).
 
-The test-only string property ``x-ram-window-stats`` reports the nodes
-consumed, the entries drawn (nodes and register writes), the times a completion
-waited for the queue (``drains``), the most entries held at once, the doorbell
-stores that reached the device (``trapped``) and the tile maps.
+The test-only string property ``x-ram-window-stats`` reports, in its four
+engine fields, the doorbells set, the doorbells the processor took (fewer when
+they coalesced), the writes that waited for a full ring, and the times the
+processor parked; then the doorbell stores that reached the device
+(``trapped``) and the tile maps. The test-only string property ``x-settle``
+waits until the processor has done everything queued and reads ``idle``,
+``faulted`` or ``busy``; the qtests use it because a register read does not
+wait.
 
 .. _sgi-visws-cobalt-gpu:
 
@@ -1981,33 +2128,37 @@ The qtest reads the back end's counters and adapter through the test-only
 string properties ``x-gpu-stats`` and ``x-gpu-adapter``, and makes the next
 batch fail, or the device be lost at once, through ``x-test-gpu-fault``.
 ``x-gpu-phases`` reports where the back end's time went: the nanoseconds the
-render FIFO's thread spent in all (zero where the draws run on the walk's
-thread); the nanoseconds spent recording primitives, running batches and in
-each batch phase (reading each page from guest RAM, hashing it, uploading
-changed pages, submitting, waiting for the device, reading the stored-to pages
-back, finding their changed bytes and writing them to guest RAM); the bytes
-uploaded and written back; the pages asked for; and the batches closed for
-each reason of the list under GPU back end (a hazard, a change of buffers, a
-full batch, a draw or read the CPU makes of the batch's pixels, a rewritten
-table entry or descriptor that a buffer or transfer reads, or one a texture
-reads with no spare copy left, the end of a walk or an empty FIFO). The
-hashing counter also holds the copy kept of each page the batches store to and
-the hash of a page after its write-back. Without a GPU back end the property
-is empty. The clock is the host's monotonic one, read about twice a phase, so
-the counters are for finding a limit, not for a guest-visible time. The qtest
-checks the pages, bytes uploaded and closes against ``x-gpu-stats``.
+command processor spent in the steps that ran with the GPU back end (zero
+where the draws run on the walk's thread); the nanoseconds spent recording
+primitives, running batches and in each batch phase (reading each page from
+guest RAM, hashing it, uploading changed pages, submitting, waiting for the
+device, reading the stored-to pages back, finding their changed bytes and
+writing them to guest RAM); the bytes uploaded and written back; the pages
+asked for; and the batches closed for each reason of the list under GPU back
+end (a hazard, a change of buffers, a full batch, a draw or read the CPU makes
+of the batch's pixels, a rewritten table entry or descriptor that a buffer or
+transfer reads, or one a texture reads with no spare copy left, the end of a
+walk or the processor running out of work). The hashing counter also holds the
+copy kept of each page the batches store to and the hash of a page after its
+write-back. Without a GPU back end the property is empty. The clock is the
+host's monotonic one, read about twice a phase, so the counters are for
+finding a limit, not for a guest-visible time. The qtest checks the pages,
+bytes uploaded and closes against ``x-gpu-stats``.
 
 ``x-prof-stats`` is a second test-only string property, of ``name=value``
-words, for the counters of what the engine is asked to do and where the
-caller waits: nodes by kind, waits for the render queue by cause (a finish or
-sync node, a register read, a context dump, a CPU access to a window) with the
-time spent waiting, the triangles, lines, points, 2D quads, clears and pixel
-transfers drawn with the time each took, state packets, table loads, tile-pool
-settles and their wait, tile snapshots, texture decodes and the CPU's window
-accesses with their bytes. The counters belong to the process, not to one
-engine, and count once a node or a draw, never a fragment. They read as
-host time and event counts for finding a limit, and are no guest-visible
-value. No qtest reads them.
+words, for the counters of what the engine is asked to do and where it waits:
+nodes by kind, the markers completed, the time the command processor spent
+working, waiting for the pool and idle, the triangles, lines, points, 2D
+quads, clears and pixel transfers drawn with the time each took, state
+packets, table loads, tile-pool settles and their wait, tile snapshots,
+texture decodes and the CPU's window accesses with their bytes. Histograms
+whose names start ``m-`` time a marker's round trip stage by stage (the owner
+store to the processor's copy, the pool's retirement, the interrupt line, the
+shell's pump and the guest's first register read), the engine's turn and the
+guest's turn between two stops, and the processor's wakes. The counters belong
+to the process, not to one engine, and count once a node or a draw, never a
+fragment. They read as host time and event counts for finding a limit, and are
+no guest-visible value. No qtest reads them.
 
 Trace and replay
 ================
@@ -2357,6 +2508,12 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - *unknown*; the model's choice is an *approximation*
      - A bus capture of the pool window across a doorbell; or a driver that
        rewrites a node after the clear and a drawing that shows which body ran
+   * - Whether the retirement chain's orderings hold on a weakly ordered host
+       (the processor, the tile threads and the guest on AArch64, under KVM or
+       TCG): the models are checked under ``loom`` only
+     - *unknown*
+     - The litmus files of the evidence run under ``litmus7`` on an AArch64
+       host, and a guest soak on one
    * - Whether the engine reads a node or buffer from MMIO, which
        ``x-ram-window`` makes a guest error
      - *unknown*; the model's choice is an *approximation*
