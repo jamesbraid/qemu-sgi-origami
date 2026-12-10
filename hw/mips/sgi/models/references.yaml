@@ -2839,7 +2839,7 @@ firmware:
     locator: address
     rights: obtain-only
     obtain:
-      distribution: "IRIX 6.5.30 installation media, the IP35 kernel's relocatable object; addresses are offsets into the object's text section"
+      distribution: "IRIX 6.5.30 installation media, the IP35 kernel's relocatable object; addresses are offsets into the object's text section unless a section is named"
       image: container
       sha256: 2e847fdcadfdb958f84acf54ac91325980a0bfcce282f89b6df70da1043b47c4
   ip30-scsi-driver-6.5.30:
