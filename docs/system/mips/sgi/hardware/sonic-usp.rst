@@ -1308,6 +1308,316 @@ error reports it and the library returns the code of the last one.
      - *unknown*
      - A trace on a board. No library code uses the values.
 
+Diagnostic step by step
+-----------------------
+
+The steps below are what a test of the host port can assert. A register
+value is the byte in bits 31:24 of its window word. The DSP column is what
+the library requires, not how a DSP produces it.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Fact
+     - Rating
+     - Source
+   * - In phase 1 the host never writes CVR, which stays at ``0x12``, and
+       never reads IVR. ICR is ``0x00`` except for the ``0x08`` pulse
+       inside each handshake. The host does not test RXDF: the word must
+       already be in the three receive bytes when HF2 or HF3 reads high.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5db19a0`,
+       :src:`sonic-usp-library-9.2.5 0x5db19e8-0x5db1a00`
+   * - The ISR poll for HF2 or HF3 has no sleep and gives up after
+       1,000,000 reads, which fails the phase. The poll for the flag to
+       fall after the ``0x08`` pulse gives up after 9,999 reads, and
+       ICR has been returned to 0 by then. The DSP program raises its flag,
+       waits for HF0 to read high, lowers the flag, then waits for HF0 to
+       read low, so the host's ICR write of 0 is what lets it go on.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5db19ac`,
+       :src:`sonic-usp-library-9.2.5 0x5db19b8`,
+       :src:`sonic-usp-library-9.2.5 0x5db19c0`,
+       :src:`sonic-usp-library-9.2.5 0x5db19d8`,
+       :src:`sonic-usp-library-9.2.5 0x5db1b14`,
+       :src:`sonic-usp-library-9.2.5 0x5db1b3c-0x5db1b5c`,
+       :src:`sonic-usp-library-9.2.5 0x5db1b64-0x5db1b6c`,
+       :src:`sonic-usp-library-9.2.5 0x5db1a24`,
+       :src:`sonic-usp-library-9.2.5 0x5db1a60-0x5db1a7c`,
+       :src:`sonic-usp-library-9.2.5 0x5db1a84-0x5db1a8c`
+   * - On the HF3 path the library returns the word negated when it is 1
+       or more. A negative result starts an error report of further
+       handshakes. More than 32 reported memory errors end phase 1 for
+       the board. A passing run needs none of this.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5db1a2c-0x5db1a38`,
+       :src:`sonic-usp-library-9.2.5 0x5db2074-0x5db22e8`
+   * - The first diagnostic program's start-up sets its status register to
+       mask interrupts, enables the host interface, clears the stack
+       pointer, sets port C control to 3, 4 and 0, and never enables the
+       host interrupts. Its reset vector jumps to ``P:0x40``. Its host
+       command at ``P:0x24`` resets the DSP and jumps to ``P:0``, and at
+       ``P:0x26`` and on a stack error it restarts at ``P:0x40``. Its
+       other vectors return. The handshake and its words are produced by
+       the routine at ``P:0x1d3``.
+     - *software expectation*
+     - The first diagnostic program in the library's embedded resource
+       fork, :src:`sonic-usp-library-9.2.5 0x530248`.
+   * - Phase 2 sends no flags. Every access is a monitor memory move, sent
+       as three bytes per word after ISR bit 1 reads 1. A write of
+       ``X:0xfffe`` to each of the four DSPs sends ``0x000001``,
+       ``0x10fffe`` and ``0x001111``, waits for ISR bit 2, writes CVR
+       ``0x93`` and waits for CVR bit 7 to clear. The limit is 30 ticks
+       for each wait, which for the transmit-ready wait is *inferred*
+       from the code shape of the monitor-command routines.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5db49f4-0x5db4a24`
+   * - For each writer DSP w from 0 to 3 the library writes ``X:0x1a`` to
+       the pattern (``0x89abcd``, ``0x765432``, ``0xdcba98``,
+       ``0x234567``), ``X:0x18`` to ``0xf000`` and ``X:0x19`` to 2048 on
+       all four DSPs, each as ``0x000001``, the address word and the data.
+       It writes ``Y:0x14`` on DSP w to ``0x000095``, the fill routine's
+       address, and polls ``Y:0x14`` on DSP w, at most 100 reads, until it
+       returns 0. Each poll read first requires RXDF to read 0, and sends
+       ``0x000001`` and ``0x400014``. The DSP fills 2048 words from
+       ``Y:0xf000`` with the pattern, increasing by one per word, then
+       writes 0 to ``Y:0x14``.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5db4a78`,
+       :src:`sonic-usp-library-9.2.5 0x5db4a64`,
+       :src:`sonic-usp-library-9.2.5 0x5db4aa0-0x5db4b14`,
+       :src:`sonic-usp-library-9.2.5 0x5db4b1c`,
+       :src:`sonic-usp-library-9.2.5 0x5db4b44-0x5db4b70`,
+       :src:`sonic-usp-library-9.2.5 0x5db4bc4`,
+       :src:`sonic-usp-library-9.2.5 0x5db4be0`
+   * - For each reader DSP r and each block address ``0xf000`` then
+       ``0xf800``, the library writes ``X:0x18`` to the block address (that
+       write goes to DSP 3 only), writes ``Y:0x14`` on DSP r to
+       ``0x0000a0``, the compare routine's address, and polls ``Y:0x14``
+       up to 100 reads for 0. While it polls it also reads ``Y:0x1b``,
+       the address of a wrong word, which must read 0. A nonzero value is
+       reported and the library writes 0 back. After 10 reports it writes
+       ``0xffffff`` to ``Y:0x1c``. The compare routine reads 2048 words
+       from ``Y:`` the block address and checks them against the pattern
+       plus the word index.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5db4b94`,
+       :src:`sonic-usp-library-9.2.5 0x5db4abc`,
+       :src:`sonic-usp-library-9.2.5 0x5db4bec`,
+       :src:`sonic-usp-library-9.2.5 0x5db4c64-0x5db4dd4`
+   * - A routine that does not return to 0 within 100 reads fails phase 2
+       at once. Wrong words the compare reports are counted and fail the
+       phase after every board has run.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5db4c1c`,
+       :src:`sonic-usp-library-9.2.5 0x5db4de4`,
+       :src:`sonic-usp-library-9.2.5 0x5db4e6c`,
+       :src:`sonic-usp-library-9.2.5 0x5db4e90`
+   * - Phase 3's host sequence for each byte of the 24-bit word, in the
+       order low, middle, high: write the byte's mask to ``X:0x23``; for
+       the data words ``0xadadad`` (twice), ``0xdadada``, ``0xffffff`` and
+       ``0x000000`` fill one cell at row 0 and column 0 and check it,
+       which must reply 0; size the memory, then run a long pass that
+       fills and checks two rows with ``0xa5a5a5`` and ``0x5a5a5a``, each
+       reply 0. The fill and check commands are the five-word commands
+       above, and each cell is compared under the mask.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5db5c60-0x5db6370`,
+       :src:`sonic-usp-library-9.2.5 0x5db61cc-0x5db62e0`
+   * - After the three bytes the library writes ``X:0x23`` to
+       ``0xffffff``, then runs walking ones and walking zeros on rows 0 to
+       3 (24 patterns each, over N columns) and the random fill and check
+       on every row 0 to N-1 with the seed ``0xabcdef`` plus the row. All
+       replies must be 0. N comes from the middle byte's size, as
+       described under the memory.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5db6894-0x5db69fc`,
+       :src:`sonic-usp-library-9.2.5 0x5db6a04-0x5db6b78`,
+       :src:`sonic-usp-library-9.2.5 0x5db6b80-0x5db6cb4`
+
+Memory the DSPs see
+-------------------
+
+Which memories belong to one DSP and which are shared, as the library and
+the DSP programs require them. DSP addresses are written P:, X: and Y:.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Fact
+     - Rating
+     - Source
+   * - External program memory (``P:0x4000`` up) belongs to one DSP
+       each. The four final programs put different code at the same
+       addresses (180 words at ``P:0xb800`` in the first, 28 in the
+       second, 140 at ``P:0x9c00`` in the third, 13 in the fourth) and the
+       library loads each through its own DSP's host port. Shared program
+       memory would let each load overwrite another DSP's code. The
+       physical arrangement is *inferred*.
+     - *software expectation*
+     - The final programs in the embedded resource fork,
+       :src:`sonic-usp-library-9.2.5 0x530248`; the second-stage loader,
+       :src:`sonic-usp-library-9.2.5 0x5e002a0`
+   * - External X and Y data memory the programs use, and the static RAM
+       the first diagnostic phase tests, belong to one DSP each. The
+       phase tests and records the memory size for each DSP in turn and
+       nothing makes one DSP read another's. Whether X and Y are one RAM
+       or two is *unknown*.
+     - *inferred*
+     - :src:`sonic-usp-library-9.2.5 0x5db1db0`
+   * - Memory at ``0xf000`` to ``0xf7ff``, 2048 words, is seen by all four
+       DSPs. Phase 2 has each DSP in turn write it and every DSP read it
+       back and compare. The final programs use it as a four-processor
+       buffer: the third sets a pointer to ``0xf000`` and writes through
+       it, the fourth reads it back, and the first carries a 128-word data
+       segment there. The writer uses Y and the reader X for the same
+       locations, so the memory answers in both spaces.
+     - *software expectation* for the requirement; the physical memory
+       and the both-spaces reading are *inferred*
+     - :src:`sonic-usp-library-9.2.5 0x5db47b0`,
+       :src:`sonic-usp-library-9.2.5 0x5db4a78`
+   * - DSP 3 in phase 2 also reads ``Y:0xf800`` to ``0xffff`` against the
+       values written only at ``0xf000`` to ``0xf7ff``. The phase's host
+       code writes the block address to DSP 3 only, so the test passes
+       only if ``0xf800`` to ``0xffff`` read back as ``0xf000`` to
+       ``0xf7ff``. That fits a 2048-word memory that repeats at +0x800 for
+       DSP 3's address lines, or one decoded for the whole of ``0xf000``
+       to ``0xffff``. Whether the other DSPs alias there is *unknown*,
+       because they never read it.
+     - *inferred*
+     - :src:`sonic-usp-library-9.2.5 0x5db4b94`,
+       :src:`sonic-usp-library-9.2.5 0x5db4abc`,
+       :src:`sonic-usp-library-9.2.5 0x5db4e10`
+   * - A static RAM window at ``0xc000`` to ``0xcfff`` (4096 words) and the
+       SCSI controller's data port at ``X:0xc000`` are used by the first
+       DSP's final program only. The other final programs have no operand
+       at ``0xc000``, ``0xd000`` or ``0xe000``. The third diagnostic
+       program, which phase 3 loads into all four DSPs, loads ``0xc000``
+       and ``0xd000`` at start-up and reaches the dynamic RAM through its
+       host commands ``0x26`` to ``0x2e``, and a program of the older
+       generation writes ``Y:0xc000`` and ``Y:0xd000``. So all four DSPs
+       need a path to the dynamic RAM, which is *inferred*. That the
+       static RAM window is reached from DSPs other than the first rests
+       on the older generation's program alone, since the third
+       diagnostic program selects ``0xc000`` only in the older board's
+       mode.
+     - *software expectation* for what the programs address
+     - The third diagnostic program, :src:`sonic-usp-library-9.2.5 0x530248`
+   * - Dynamic RAM, a row word at ``X:0xd000`` plus the row and column
+       accesses at ``0xe000`` plus the column, is driven only through DSP
+       0 by the library. The diagnostic program on the other three DSPs has
+       the same dynamic RAM code and runs its refresh routine four times at
+       start-up, so each of the four executes dynamic RAM cycles in that
+       phase. That all four have a path to it, or that the idle DSPs'
+       cycles reach nothing, is *inferred*. The board wiring is *unknown*.
+     - *inferred*
+     - :src:`sonic-usp-library-9.2.5 0x5db5b50`
+
+DRAM organisation as the diagnostic probes it
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The phase tests one byte of the 24-bit word at a time, so one byte is read
+as one SIMM (*inferred*). It records a size per byte in what it calls
+kilobytes. The table gives the row and column counts that the sizes mean
+if the numbers are K words. That unit is *inferred*. The probe is
+:src:`sonic-usp-library-9.2.5 0x5db5b50`.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Probe
+     - Size recorded
+     - Meaning (*inferred*)
+   * - Row 512 is written and row 0 then reads back as the pattern
+     - 256
+     - Rows repeat modulo 512, so 512 rows by 512 columns
+   * - Row 1024, when 512 did not alias
+     - 1024
+     - 1024 rows
+   * - Row 2048, when 1024 did not alias
+     - 4096
+     - 2048 rows
+   * - No alias by row 4096
+     - 16384
+     - 4096 rows
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 14 46
+
+   * - Fact
+     - Rating
+     - Source
+   * - The size counter starts at 256 and is shifted left by 2 after each
+       row that did not alias, giving 256, 1024 and 4096, while the row
+       counter doubles from 512 to 2048. An alias at 512, 1024 or 2048
+       stores 256, 1024 or 4096. When the counter passes 4096 with no
+       alias the byte gets 16384. On the older board model, when the
+       record's second option word is set, 1024 is stored in place of
+       16384. A mismatch reply whose found word does not equal the
+       pattern, or a negative reply of any other kind, marks the byte as
+       not working.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5db651c`,
+       :src:`sonic-usp-library-9.2.5 0x5db6620`,
+       :src:`sonic-usp-library-9.2.5 0x5db6624`,
+       :src:`sonic-usp-library-9.2.5 0x5db6628`,
+       :src:`sonic-usp-library-9.2.5 0x5db6830`,
+       :src:`sonic-usp-library-9.2.5 0x5db6590`,
+       :src:`sonic-usp-library-9.2.5 0x5db6598`,
+       :src:`sonic-usp-library-9.2.5 0x5db66a4`,
+       :src:`sonic-usp-library-9.2.5 0x5db6818`,
+       :src:`sonic-usp-library-9.2.5 0x5db6834-0x5db6890`,
+       :src:`sonic-usp-library-9.2.5 0x5db65d4`
+   * - The three byte sizes must each be above 0 and all equal. The phase
+       fails when the sizes are unequal. It also fails when a byte size
+       is 0 or less, which is a byte marked not working or never sized.
+       It fails the same way after the walking and random tests if the
+       middle byte's size has been set to -1. The accepted size goes to
+       two halfwords of the board record, with 1024 in the second instead
+       of 4096 when a library flag is set.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5db646c-0x5db6490`,
+       :src:`sonic-usp-library-9.2.5 0x5db6648`,
+       :src:`sonic-usp-library-9.2.5 0x5db6664`,
+       :src:`sonic-usp-library-9.2.5 0x5db6668`,
+       :src:`sonic-usp-library-9.2.5 0x5db67e0`,
+       :src:`sonic-usp-library-9.2.5 0x5db67e4`,
+       :src:`sonic-usp-library-9.2.5 0x5db6800`,
+       :src:`sonic-usp-library-9.2.5 0x5db6804`,
+       :src:`sonic-usp-library-9.2.5 0x5db6cb8-0x5db6cbc`,
+       :src:`sonic-usp-library-9.2.5 0x5db6d7c`,
+       :src:`sonic-usp-library-9.2.5 0x5db6d98`,
+       :src:`sonic-usp-library-9.2.5 0x5db6d9c`,
+       :src:`sonic-usp-library-9.2.5 0x5db649c`,
+       :src:`sonic-usp-library-9.2.5 0x5db64a4`,
+       :src:`sonic-usp-library-9.2.5 0x5db66a8-0x5db66c0`
+   * - The row count N of the walking and random tests comes from the
+       middle byte's size: 16384 gives 4096, 4096 gives 2048, 1024 gives
+       1024, 256 gives 512, and any other value keeps the last row count
+       of the sizing loop.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5db66dc-0x5db6750`,
+       :src:`sonic-usp-library-9.2.5 0x5db66e4`,
+       :src:`sonic-usp-library-9.2.5 0x5db5c2c`,
+       :src:`sonic-usp-library-9.2.5 0x5db5c34`,
+       :src:`sonic-usp-library-9.2.5 0x5db5c3c`
+   * - The columns are assumed equal to the rows: the long pass writes
+       twice the row count in columns, capped at 4096. The DSP56001's
+       external address space limits what a DSP can reach, so whether a
+       byte of 4096 rows by 4096 columns, 16 MB, is fully addressable is
+       *unknown*.
+     - *inferred*
+     - :src:`sonic-usp-library-9.2.5 0x5db61cc-0x5db62e0`
+   * - The DRAM size of a real board. The library accepts 256, 1024,
+       4096 or 16384 for each byte, all equal.
+     - *unknown*
+     - A hardware inventory of the board, or a record of the sizes the
+       library reports in a run.
+
 .. _sgi-sonic-usp-model:
 
 The model
