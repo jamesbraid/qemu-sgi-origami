@@ -16,6 +16,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 INPUTS = ROOT / "hw/mips/sgi/models"
 sys.path.insert(0, str(ROOT / "scripts"))
 from sgi_model import model_qemu
+from sgi_model.model_io import copy_data
 from sgi_model.model_qemu import (
     generate_qemu_inputs, install_qemu_inputs,
     render_qemu_inputs,
@@ -86,7 +87,7 @@ class ExportTests(unittest.TestCase):
             model_qemu.discover_model_paths(INPUTS), model_root=INPUTS)
         patcher = mock.patch.object(
             model_qemu, "load_checked_system_models",
-            side_effect=lambda _paths, **_kwargs: copy.deepcopy(cls.checked_models))
+            side_effect=lambda _paths, **_kwargs: copy_data(cls.checked_models))
         patcher.start()
         cls.addClassCleanup(patcher.stop)
 

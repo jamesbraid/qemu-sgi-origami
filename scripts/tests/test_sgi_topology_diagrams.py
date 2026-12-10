@@ -14,6 +14,7 @@ accessibility, size and determinism. They need no build.
 """
 
 import copy
+import functools
 import hashlib
 import json
 import os
@@ -46,6 +47,11 @@ CAT = load()
 # What a bus of each catalogue type is called in a diagram; the rest are scsi.
 LABELS = {"ide": "ide", "sas": "sas"}
 TOPOLOGIES = {t["name"]: t for t in CAT["topologies"]}
+
+
+@functools.cache
+def _svg(name):
+    return td.svg(CAT, name)
 
 
 def expected(cat, name):
@@ -247,7 +253,7 @@ def drawn_edges(root):
 def problems(drawn_cat, want_cat, name):
     """How the picture of ``name`` drawn from ``drawn_cat`` differs from
     what ``want_cat`` says: parts, links and widgets."""
-    root = parse(td.svg(drawn_cat, name))
+    root = parse(_svg(name) if drawn_cat is CAT else td.svg(drawn_cat, name))
     want, want_widgets = expected(want_cat, name)
     got, got_widgets = drawn(root)
     out = []
@@ -276,7 +282,7 @@ class DiagramMatchesCatalogue(unittest.TestCase):
             with self.subTest(topology=name):
                 self.assertEqual(problems(CAT, CAT, name), [])
                 # Whatever else is drawn is a link or the device box.
-                got, _ = drawn(parse(td.svg(CAT, name)))
+                got, _ = drawn(parse(_svg(name)))
                 self.assertLessEqual(
                     set(got), {"node", "io-peer", "router", "crossbar", "pic",
                                "board", "slot", "controller", "cable",
@@ -286,7 +292,7 @@ class DiagramMatchesCatalogue(unittest.TestCase):
     def widgets_of(self, name, *ends):
         """The widget numbers of the drawn links between the named ends."""
         return sorted(
-            int(e[3]) for e in drawn_edges(parse(td.svg(CAT, name)))
+            int(e[3]) for e in drawn_edges(parse(_svg(name)))
             if e[0] == "widget" and e[1:3] == tuple(sorted(ends)))
 
     def test_octane_widgets_are_the_ones_the_page_states(self):
@@ -305,7 +311,7 @@ class DiagramMatchesCatalogue(unittest.TestCase):
         # at 9, node board 1 at A, io2 at B, io6 at C, io5 at D, io3 at E,
         # the BaseIO-G in io1 at F.
         n = "onyx2-deskside"
-        got = drawn_edges(parse(td.svg(CAT, n)))
+        got = drawn_edges(parse(_svg(n)))
         want = {("node-board-2-hub", "crossbow-0"): 9,
                 ("node-board-1-hub", "crossbow-0"): 10,
                 ("baseio", "crossbow-0"): 15,
@@ -320,7 +326,7 @@ class DiagramMatchesCatalogue(unittest.TestCase):
         # widget A, N3 at Crossbow 0 widget A and N4 at Crossbow 1 widget
         # 9; on Crossbow 0, widget 8 is io1.
         for n in ("onyx2-rack", "origin2000-rack"):
-            got = drawn_edges(parse(td.svg(CAT, n)))
+            got = drawn_edges(parse(_svg(n)))
             for ends, widget in {("node-board-1-hub", "crossbow-0"): 9,
                                  ("node-board-2-hub", "crossbow-1"): 10,
                                  ("node-board-3-hub", "crossbow-0"): 10,
@@ -334,7 +340,7 @@ class DiagramMatchesCatalogue(unittest.TestCase):
         # its XBridge (heads E and F), not a labelled link from the node:
         # the node reaches the crossbar by its XIO cable alone.
         for n in ("origin3400", "onyx3400-ir", "origin3200", "origin3800"):
-            got = drawn_edges(parse(td.svg(CAT, n)))
+            got = drawn_edges(parse(_svg(n)))
             xb = "ibrick-xbridge-crossbar"
             self.assertIn(("widget", xb, xb, "14"), got, n)
             self.assertIn(("widget", *sorted((xb, "ibrick-xbridge-bridge-f")),
@@ -344,7 +350,7 @@ class DiagramMatchesCatalogue(unittest.TestCase):
             self.assertIn(("xio-cable", *sorted(("c0-bedrock", xb)),
                            "c0-to-ibrick"), got, n)
         # The N-bricks of onyx3400-ir show both heads without a board.
-        got = drawn_edges(parse(td.svg(CAT, "onyx3400-ir")))
+        got = drawn_edges(parse(_svg("onyx3400-ir")))
         for k in range(3):
             xb = f"nbrick-xbridge{k}-crossbar"
             for w in ("14", "15"):
@@ -361,7 +367,7 @@ class DiagramMatchesCatalogue(unittest.TestCase):
     def test_names_are_text_not_paths(self):
         for name in TOPOLOGIES:
             with self.subTest(topology=name):
-                root = parse(td.svg(CAT, name))
+                root = parse(_svg(name))
                 shown = texts(root)
                 want, _ = expected(CAT, name)
                 for kind, names in want.items():
@@ -381,7 +387,7 @@ class DiagramMatchesCatalogue(unittest.TestCase):
     def test_pci_functions_and_devices_come_from_the_catalogue(self):
         for name, t in TOPOLOGIES.items():
             with self.subTest(topology=name):
-                root = parse(td.svg(CAT, name))
+                root = parse(_svg(name))
                 boxes = {g.get("data-id"): [x.text for x in g.iter(SVG + "text")]
                          for g in root.iter(SVG + "g")
                          if g.get("data-kind") == "board"}
@@ -398,12 +404,12 @@ class DiagramMatchesCatalogue(unittest.TestCase):
                 self.assertEqual({d for box in devices for d in box}, want)
 
     def test_octane_and_o2_show_what_the_catalogue_offers(self):
-        octane = texts(parse(td.svg(CAT, "octane")))
+        octane = texts(parse(_svg("octane")))
         for part in ("heart", "crossbow", "ip30-board", "widget 8",
                      "widget 15", "widget-11", "sgi-ioc3-eth network",
                      "sgi-rad1-octane audio"):
             self.assertTrue(any(part in t for t in octane), part)
-        o2 = texts(parse(td.svg(CAT, "o2")))
+        o2 = texts(parse(_svg("o2")))
         self.assertTrue(any("crime" in t for t in o2))
         # GBE and VICE are not in the catalogue, so they are not drawn.
         self.assertFalse(any(re.search(r"\b(gbe|vice)\b", t.lower())
@@ -458,7 +464,7 @@ class DiagramFollowsCatalogue(unittest.TestCase):
                 def drop(t):
                     t["xio-slots"] = [s for s in t["xio-slots"]
                                       if s["label"] != label]
-                before = td.svg(CAT, name)
+                before = _svg(name)
                 after = self.render_without(name, drop)
                 self.assertNotEqual(before, after)
                 self.assertIn(f'data-id="{label}"', before)
@@ -468,7 +474,7 @@ class DiagramFollowsCatalogue(unittest.TestCase):
         def drop(t):
             t["board-slots"] = [s for s in t["board-slots"]
                                 if s["name"] != "widget-12"]
-        before = td.svg(CAT, "octane")
+        before = _svg("octane")
         after = self.render_without("octane", drop)
         self.assertIn("widget-12", before)
         self.assertNotIn("widget-12", after)
@@ -489,7 +495,7 @@ class DiagramFollowsCatalogue(unittest.TestCase):
         )
         for name, mutate, gone in cases:
             with self.subTest(topology=name):
-                before = td.svg(CAT, name)
+                before = _svg(name)
                 after = self.render_without(name, mutate)
                 self.assertIn(gone, before)
                 self.assertNotIn(gone, after)
@@ -538,7 +544,7 @@ class DiagramQuality(unittest.TestCase):
     def test_each_diagram_is_small_and_well_formed(self):
         for name in TOPOLOGIES:
             with self.subTest(topology=name):
-                markup = td.svg(CAT, name)
+                markup = _svg(name)
                 drawn = max(len(TOPOLOGIES[name]["modules"]),
                             len(TOPOLOGIES[name]["nodes"]) +
                             len(TOPOLOGIES[name]["routers"]))
@@ -549,7 +555,7 @@ class DiagramQuality(unittest.TestCase):
     def test_each_diagram_is_accessible_and_self_contained(self):
         for name in TOPOLOGIES:
             with self.subTest(topology=name):
-                root = parse(td.svg(CAT, name))
+                root = parse(_svg(name))
                 self.assertEqual(root.get("role"), "img")
                 title, desc = (root.find(SVG + "title"),
                                root.find(SVG + "desc"))
@@ -601,7 +607,7 @@ class DiagramQuality(unittest.TestCase):
                 text=True).stdout.strip())
         self.assertEqual(len(digests), 1)
         here = hashlib.sha256("\n".join(
-            td.svg(CAT, n) for n in TOPOLOGIES).encode()).hexdigest()
+            _svg(n) for n in TOPOLOGIES).encode()).hexdigest()
         self.assertEqual(digests, {here})
 
 

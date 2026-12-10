@@ -5,6 +5,7 @@
 The cable tables are the draft's, not read from the plans.
 """
 
+import functools
 import json
 import pathlib
 import sys
@@ -52,9 +53,14 @@ LINKS_256 = (
      for port, where in ports.items()})
 
 
-def _topology(name):
-    catalogue = json.loads(render_qemu_inputs(INPUTS)[
+@functools.cache
+def _catalogue():
+    return json.loads(render_qemu_inputs(INPUTS)[
         "hw/mips/sgi/sgi-machines.json"])
+
+
+def _topology(name):
+    catalogue = _catalogue()
     [topology] = [t for t in catalogue["topologies"] if t["name"] == name]
     [offering] = [o for o in catalogue["offerings"] if o["topology"] == name]
     return topology, offering

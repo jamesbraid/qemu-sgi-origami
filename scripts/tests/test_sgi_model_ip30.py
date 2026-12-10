@@ -2,6 +2,7 @@
 """IP30 catalogue records and the catalogued R12000 profile."""
 
 import copy
+import functools
 import json
 import pathlib
 import sys
@@ -21,6 +22,12 @@ def resolved(name):
                                      model_schema=schema(MODELS))
 
 
+@functools.cache
+def _catalogue():
+    return json.loads(render_qemu_inputs(MODELS)[
+        "hw/mips/sgi/sgi-machines.json"])
+
+
 class IP30CatalogueTests(unittest.TestCase):
     def test_octane_has_heart_and_existing_population(self):
         topology = compile_model(resolved("octane"))
@@ -32,8 +39,7 @@ class IP30CatalogueTests(unittest.TestCase):
         self.assertEqual(node["cpu_slots"][0]["assembly"]["prid"], 0x927)
 
     def test_octane2_carries_its_r12000_profile(self):
-        catalogue = json.loads(render_qemu_inputs(MODELS)[
-            "hw/mips/sgi/sgi-machines.json"])
+        catalogue = _catalogue()
         topology = next(t for t in catalogue["topologies"] if t["name"] == "octane2")
         cpu = topology["nodes"][0]["cpu-slots"][0]["assembly"]
         self.assertEqual(cpu["prid"], 0x0e35)
@@ -83,8 +89,7 @@ class IP30CatalogueTests(unittest.TestCase):
         (three SCA bays) and 1 to 15 on the second (the external
         connector). A disk elsewhere is invisible at boot, so the
         catalogue lists only those IDs, first adapter first."""
-        catalogue = json.loads(render_qemu_inputs(MODELS)[
-            "hw/mips/sgi/sgi-machines.json"])
+        catalogue = _catalogue()
         for product in ("octane", "octane2"):
             offering = next(o for o in catalogue["offerings"]
                             if o["product"] == product)
@@ -238,8 +243,7 @@ class IP30CatalogueTests(unittest.TestCase):
                     compile_model(model)
 
     def test_one_and_two_processor_populations(self):
-        catalogue = json.loads(render_qemu_inputs(MODELS)[
-            "hw/mips/sgi/sgi-machines.json"])
+        catalogue = _catalogue()
         for name in ("octane", "octane2"):
             with self.subTest(product=name):
                 node = compile_model(resolved(name))["nodes"][0]
@@ -251,8 +255,7 @@ class IP30CatalogueTests(unittest.TestCase):
                            if o["product"] == name), [1, 2])
 
     def test_two_processor_module_revision_is_catalogued(self):
-        catalogue = json.loads(render_qemu_inputs(MODELS)[
-            "hw/mips/sgi/sgi-machines.json"])
+        catalogue = _catalogue()
         for name, revision in (("octane", "D"), ("octane2", "B")):
             with self.subTest(product=name):
                 topology = next(t for t in catalogue["topologies"]

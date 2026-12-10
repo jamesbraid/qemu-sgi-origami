@@ -126,6 +126,7 @@ MODEL_SUITES = [
 
 # The other script tests that need neither a build nor network access.
 SCRIPT_SUITES = MODEL_SUITES + [
+    'scripts/tests/test_sgi_topology_diagrams.py',
     'scripts/tests/test_sgi_model_ip30.py',
     'scripts/tests/test_sgi_machines_embed.py',
     'scripts/tests/test_sgi_model_ia64.py',
@@ -148,7 +149,6 @@ SCRIPT_SUITES = MODEL_SUITES + [
     'scripts/tests/test_sgi_register_tables.py',
     'scripts/tests/test_sgi_docs_citations.py',
     'scripts/tests/test_sgi_running_pages.py',
-    'scripts/tests/test_sgi_topology_diagrams.py',
     'scripts/test_sanitizer_workflow.py',
 ]
 
@@ -235,7 +235,7 @@ def output(cmd, **kwargs):
                                    **kwargs)
 
 
-def run_concurrently(commands, workers, logdir):
+def run_concurrently(commands, workers, logdir, *, env=None):
     """Run (label, command) pairs, at most workers at a time.
 
     Each command's output goes to a file in logdir and is printed once it
@@ -252,7 +252,8 @@ def run_concurrently(commands, workers, logdir):
         began = time.monotonic()
         with open(console, 'w', encoding='utf-8') as out:
             code = subprocess.run([str(a) for a in cmd], stdout=out,
-                                  stderr=subprocess.STDOUT).returncode
+                                  stderr=subprocess.STDOUT,
+                                  env=env).returncode
         print(f'finish {label}: exit {code} after '
               f'{time.monotonic() - began:.0f} s', flush=True)
         text = console.read_text(encoding='utf-8', errors='replace')
@@ -667,7 +668,10 @@ def run_scripts(commands):
     """Run (label, command) pairs SCRIPT_PROCESSES at a time, none skipped
     when one fails, and exit with the labels that failed."""
     with tempfile.TemporaryDirectory() as logdir:
-        codes = run_concurrently(commands, SCRIPT_PROCESSES, logdir)
+        cache_dir = Path(logdir) / 'model-cache'
+        cache_dir.mkdir()
+        env = {**os.environ, 'SGI_MODEL_CACHE_DIR': str(cache_dir)}
+        codes = run_concurrently(commands, SCRIPT_PROCESSES, logdir, env=env)
     failed = [label for label, code in codes.items() if code]
     if failed:
         sys.exit('failed: ' + ', '.join(failed))

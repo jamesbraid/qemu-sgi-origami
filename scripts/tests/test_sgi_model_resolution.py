@@ -2,6 +2,7 @@
 
 """Tests for public system-model resolution and compilation."""
 
+import functools
 import pathlib
 import sys
 import unittest
@@ -17,10 +18,15 @@ from sgi_model.registry import (
 )
 
 
+@functools.cache
+def _checked():
+    return load_checked_system_models(
+        discover_model_paths(INPUTS), model_root=INPUTS)
+
+
 class ResolutionTests(unittest.TestCase):
     def test_every_implemented_input_resolves_and_compiles(self):
-        checked = load_checked_system_models(
-            discover_model_paths(INPUTS), model_root=INPUTS)
+        checked = _checked()
         compiled = {
             compile_model(model)["name"]: model
             for path, model in checked
@@ -38,8 +44,7 @@ class ResolutionTests(unittest.TestCase):
             self.assertTrue(model["components"])
 
     def test_chimera_reference_offerings_resolve_but_do_not_export(self):
-        checked = load_checked_system_models(
-            discover_model_paths(INPUTS), model_root=INPUTS)
+        checked = _checked()
         references = {
             path.stem: model for path, model in checked
             if path.stem in REFERENCE_TOPOLOGIES
