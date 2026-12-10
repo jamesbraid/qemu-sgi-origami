@@ -180,6 +180,7 @@ Graphics
    hardware/xt-digvid
    hardware/dm3
    hardware/xt-hdio
+   hardware/vbob-hd-options
    hardware/galileo
    hardware/divo
    hardware/psitech-rad1

@@ -86,6 +86,12 @@ Identity
        for the board in the guide's sample listing.
      - *established*
      - :src:`007-3968-003 95`, :src:`007-3968-003 96`
+   * - ``hinv`` takes the line from inventory class 12 (video), type 13. The
+       XT-DIGVID line of :doc:`xt-digvid` is class 12, type 14. The line
+       prints the record's controller, unit and version words.
+     - *software expectation*
+     - :src:`irix-hinv-6.5.30 address 0x1000d0a8`, with the type table at
+       ``0x1000cd48`` and the XT-HDIO entry's code at ``0x10004c88``
    * - The controller number is 2 on every system.
      - *unknown*
      - The listing is a sample. A listing from a second system would settle it.

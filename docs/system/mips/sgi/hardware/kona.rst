@@ -211,15 +211,15 @@ twenty (*observed*). The revision letters of the RM and TM follow the
 capture's first boards, which differ between its serials, an
 *approximation*. The capture reads Extra-Large, which the budget in
 :ref:`sgi-kona-depth` allows for IR4. The capture's DG5-2 carried a TVO
-option board,
-which is not modelled. Two names are refused: ``ir``, since IRIX names no
-Onyx2 pipe InfiniteReality, and ``reality``, since no capture gives its
-boards. An ``ir4`` is placed only where a capture puts one, the
-Onyx 350, although the InfiniteReality4 addendum (007-4525-001, printed
-pages 1-4, *established*) covers the Onyx2 deskside and rack, the Onyx 3000
-and the Onyx 300 too. With no ``product`` the shell takes ``ir2``, or ``ir2e`` when the
-geometry board is the GE16-4, so a pipe is never unconfigured; the machine
-catalogue sets the product itself.
+option board, which is not modelled (:doc:`vbob-hd-options`). Two names are
+refused: ``ir``, since IRIX names no Onyx2 pipe InfiniteReality, and
+``reality``, since no capture gives its boards. An ``ir4`` is placed only
+where a capture puts one, the Onyx 350, although the InfiniteReality4
+addendum (007-4525-001, printed pages 1-4, *established*) covers the Onyx2
+deskside and rack, the Onyx 3000 and the Onyx 300 too. With no ``product``
+the shell takes ``ir2``, or ``ir2e`` when the geometry board is the GE16-4,
+so a pipe is never unconfigured; the machine catalogue sets the product
+itself.
 
 .. list-table::
    :header-rows: 1
@@ -1504,7 +1504,8 @@ time, :src:`kona 9d9f07de12ee devices/dg/gvo-option.md`).
 The board configuration answer, the per-channel configuration reply and the
 other display requests are answered for the GVO channel as for a display
 channel. The option's other id (``0xe6``), the other option boards (TVO,
-HDGVO, DVP, DPLEX, Sirius) and the HD GVO are not modelled.
+HDGVO, DVP, DPLEX, Sirius) and the HD GVO are not modelled. The TVO and HD GVO
+control channel is on :doc:`vbob-hd-options`.
 
 The gamma load ``0x12f`` fills three components of 4,096 entries;
 channels select a linear ramp or the loaded table. The cursor is 64x64 at
