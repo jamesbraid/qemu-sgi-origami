@@ -2,7 +2,7 @@
 //! The stream Linux's radeon driver and a Mesa-style client send an R350: the kernel's ring start
 //! and fence around three command buffers (a clear, a red triangle, a Gouraud triangle).
 
-use super::linux_ib::CLEAR;
+use super::linux_ib::{CLEAR, FLAT, GOURAUD};
 use super::Rig;
 use crate::acceptance::*;
 use crate::backend::Cpu;
@@ -108,6 +108,13 @@ fn at(px: &[u32], x: u32, y: u32) -> u32 {
     px[(y * SIDE + x) as usize] & 0xff_ffff
 }
 
+fn near(got: u32, (r, g, b): (u32, u32, u32)) -> bool {
+    [got >> 16 & 255, got >> 8 & 255, got & 255]
+        .iter()
+        .zip([r, g, b])
+        .all(|(&a, e)| a.abs_diff(e) <= 3)
+}
+
 #[test]
 fn the_clear_fills_the_buffer_with_the_clear_colour() {
     let mut b = linux_card();
@@ -121,6 +128,42 @@ fn the_clear_fills_the_buffer_with_the_clear_colour() {
 }
 
 #[test]
+fn the_red_triangle_is_red_inside_and_leaves_the_clear_colour_outside() {
+    let mut b = linux_card();
+    submit_cs(&mut b, CLEAR, 1);
+    submit_cs(&mut b, FLAT, 2);
+    let px = pixels(&b);
+    for (x, y) in [(32, 24), (16, 10), (32, 50)] {
+        assert_eq!(at(&px, x, y), 0xff0000, "inside ({x},{y})");
+    }
+    for (x, y) in [(32, 6), (2, 2), (32, 58), (60, 60)] {
+        assert_eq!(at(&px, x, y), CLEAR_COLOUR, "outside ({x},{y})");
+    }
+    assert_eq!(b.eng.stats().refused, 0);
+    assert_eq!(b.notes(), Vec::<String>::new());
+}
+
+#[test]
+fn the_gouraud_triangle_shades_between_its_vertex_colours() {
+    let mut b = linux_card();
+    for (i, ib) in [CLEAR, FLAT, GOURAUD].into_iter().enumerate() {
+        submit_cs(&mut b, ib, i as u32 + 1);
+    }
+    let px = pixels(&b);
+    for ((x, y), want) in [
+        ((16, 10), (203, 39, 13)),
+        ((48, 10), (33, 209, 13)),
+        ((32, 50), (12, 17, 226)),
+        ((32, 24), (81, 86, 88)),
+    ] {
+        assert!(near(at(&px, x, y), want), "({x},{y}): {:#x}", at(&px, x, y));
+    }
+    assert_eq!(at(&px, 2, 2), CLEAR_COLOUR);
+    assert_eq!((b.eng.stats().draws, b.eng.stats().refused), (3, 0));
+    assert_eq!(b.notes(), Vec::<String>::new());
+}
+
+#[test]
 fn a_tiled_colour_buffer_is_refused_with_a_note_and_nothing_is_drawn() {
     let mut b = linux_card();
     let mut ib = CLEAR.to_vec();
@@ -130,6 +173,37 @@ fn a_tiled_colour_buffer_is_refused_with_a_note_and_nothing_is_drawn() {
     assert!(pixels(&b).iter().all(|&p| p == SENTINEL));
     let notes = b.notes();
     assert!(notes.iter().any(|n| n.contains("tiled")), "{notes:?}");
+}
+
+#[test]
+fn a_write_to_either_viewport_offset_is_the_viewport_the_draw_reads() {
+    let mut r = Rig::new();
+    let six = |r: &Rig, base: u32| [0, 1, 2, 3, 4, 5].map(|i| r.cp.state().reg(base + 4 * i));
+    r.wr(0x1d98, 1);
+    r.wr(0x20ac, 2);
+    r.wr(0x2094, 3);
+    r.wr(0x20b0, 4);
+    assert_eq!(six(&r, 0x1d98)[0], 1);
+    assert_eq!(six(&r, 0x2098)[0], 1, "1d98 reaches 2098");
+    assert_eq!(six(&r, 0x1d98)[5], 2, "20ac reaches 1dac");
+    assert_eq!(r.rd(0x2098), r.rd(0x1d98));
+    assert_eq!(r.rd(0x1dac), 2);
+    // The registers either side of the range are not part of it.
+    assert_eq!([0x1d94, 0x1db0].map(|o| r.cp.state().reg(o)), [0, 0]);
+}
+
+#[test]
+fn the_last_write_to_the_viewport_wins_whichever_offset_it_used() {
+    let mut r = Rig::new();
+    r.wr(0x2098, 7);
+    r.wr(0x1d98, 8);
+    assert_eq!((r.cp.state().reg(0x2098), r.cp.state().reg(0x1d98)), (8, 8));
+    r.wr(0x1d9c, 9);
+    r.wr(0x209c, 10);
+    assert_eq!(
+        (r.cp.state().reg(0x209c), r.cp.state().reg(0x1d9c)),
+        (10, 10)
+    );
 }
 
 #[test]
