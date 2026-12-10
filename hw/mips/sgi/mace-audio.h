@@ -115,12 +115,13 @@ typedef struct MACEAudio {
     bool volume[2];
     uint32_t fixture_policy;
     /*
-     * Not migrated: stamp_ns serves lap skipping; tick_all and skipped
-     * serve the test fixture.
+     * Not migrated: stamp_ns serves lap skipping; tick_all, skipped and
+     * wakes serve the test fixture.
      */
     int64_t stamp_ns[3];
     bool tick_all;
     uint64_t skipped;
+    uint64_t wakes;
     QEMUTimer *timer;
     AddressSpace *as;
     uint32_t *ring_base;

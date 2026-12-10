@@ -173,6 +173,8 @@ static uint64_t fixture_read(void *opaque, hwaddr offset, unsigned size)
         return a->init_deadline;
     case 0x3b8:
         return a->power_deadline;
+    case 0x3c0:
+        return a->wakes;
     case 0x390:
         return timer_expire_time_ns(a->timer) -
                qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
