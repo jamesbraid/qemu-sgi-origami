@@ -601,6 +601,91 @@ across and one down; the guides give no formula, so it is an *approximation*,
 and Mesa's driver adds a small bias correction that says the chip runs slightly
 low against it.
 
+.. _sgi-ati-r300-linux-3d:
+
+The stream Linux and Mesa send
+==============================
+
+On the Prism the stream comes from Linux's ``radeon`` driver, which checks each
+command buffer before the engine sees it, and from Mesa's gallium r300 driver
+(or a program that builds the same packets). Everything in this section is a
+*software expectation*: it is what the public drivers allow and write
+(:src:`voyager 024fa20 software/linux-sn2/r300-3d-stream.md`, which reads
+:src:`linux eb5ca125 drivers/gpu/drm/radeon/r300.c` and
+:src:`mesa 9ce7a2ef35ae src/gallium/drivers/r300/r300_render.c`). Which Mesa the
+Prism's image carries is *unknown*. Nothing here says what the silicon does.
+
+A stream shaped like Mesa's, for a clear and a triangle on a 64 by 64
+``ARGB8888`` buffer, runs on the engine when the buffer is linear (the client
+sets ``RADEON_DEBUG=notiling``):
+
+- Mesa's clear is one ``PRIM_POINTS`` immediate draw whose ``GA_POINT_SIZE`` is
+  the whole buffer, so the clear is the point-as-rectangle path of the draw
+  above, an *approximation*. A rectangle larger than the point size field holds
+  (10922 pixels, the field being in sixths of a pixel) is drawn as a quad
+  instead.
+- The viewport scale and offset are written at ``0x1d98`` to ``0x1dac``, the
+  only viewport offsets Linux lets through; it refuses ``0x2098`` to
+  ``0x20ac``, where the IRIX driver writes them. AMD's R3xx guide names both
+  ranges as the same six registers (:src:`amd-r3xx-3d-registers-1.0 pp. 82-83`),
+  *established* as a statement of the guide. The model keeps one viewport: a
+  write to either offset changes both, a read of either gives the last value
+  written to the pair, and a draw uses it, so a stream that writes both ranges
+  gets whichever it wrote last. The read through the other offset is *inferred*.
+- The immediate draw's vertices ride in the packet, ``VAP_VTX_SIZE`` dwords
+  each. A draw of more than 32 dwords takes ``LOAD_VBPNTR`` and
+  ``DRAW_VBUF_2`` instead. Mesa sets bit 5 of ``LOAD_VBPNTR``'s first dword
+  (prefetch) on a draw without an index buffer, and Linux counts arrays with
+  the low five bits only; the model does the same, so the bit has no other
+  effect.
+- Linux accepts twelve type 3 opcodes: ``NOP``, ``LOAD_VBPNTR``,
+  ``INDX_BUFFER``, the three draws and their second forms, and the three
+  clears. It refuses ``SET_SCISSORS``, ``WAIT_FOR_IDLE`` and the four opcodes
+  only the IRIX driver sends. It refuses Hyper-Z, fast fill and the three clears
+  unless the client asked for them, which Mesa does only on an R5xx part or
+  with ``RADEON_HYPERZ``, so a Linux stream does not reach the clears the
+  engine notes and ignores.
+- A stream ends with the kernel's own fence: cache flushes, a wait for idle,
+  two writes of ``HOST_PATH_CNTL``, the sequence number in a scratch register
+  and the software interrupt. Linux, with write-back off on an AGP card, reads
+  the scratch register by MMIO and learns of the fence at the next half-second
+  watchdog tick, so each submit costs at least that much guest time.
+- Mesa writes ``VAP_VSM_VTX_ASSM`` (``0x2184``) with every vertex layout. A
+  card with a monitor stores it and nothing reads it. The IRIX driver writes it
+  as well, and a card without a monitor, as on the Onyx4, still notes the write
+  as an undefined register.
+- ``GB_Z_PEQ_CONFIG`` (``0x4028``) and ``0x4be8`` are not defined: Linux takes
+  the first only from the RV350 on and the second only on an RV530, and Mesa
+  writes the first only on an RV350 or later, so an R350 stream has neither.
+  ``GB_PIPE_SELECT`` (``0x402c``), through which an R420 reports its pipes, is
+  not defined either; the model has the R350's two pipes.
+
+Not modelled, so a draw that needs one is refused with a note and the stream
+goes on:
+
+- Tiled colour and depth buffers. Mesa's default colour buffer is micro tiled
+  and, when large, macro tiled; the depth buffer is micro tiled always.
+  Linux passes the tile bits of ``RB3D_COLORPITCH0`` and ``ZB_DEPTHPITCH``
+  through unchanged when the client keeps the tiling flags. The 3D write path
+  has no tiled addressing, though the scan-out and the CPU's view have it
+  (:ref:`sgi-ati-r300-aperture`).
+- A blit through the point-sprite path with texture stuffing, which Mesa uses
+  to read a tiled buffer back and to copy textures.
+- Flat shading (the flat setting of ``GA_COLOR_CONTROL``). A triangle whose
+  vertices all carry one colour is drawn by the smooth path and shows that colour.
+- Colour formats other than ``ARGB8888`` (8-bit, 565, 1555, 4444, FP16,
+  2101010), fixed-function fog, textures other than 2D in the eight formats
+  above, occlusion queries (``SU_REG_DEST``, ``ZB_ZPASS_ADDR``: noted, no result
+  is written back), and the flush and busy bits of the cache control registers.
+
+An R420 differs in the pipe count (read from ``GB_PIPE_SELECT``, one to four),
+``SU_REG_DEST``, ``GA_ENHANCE``, the fragment code (banked through
+``US_CODE_BANK`` ``0x46b8``, ``US_CODE_EXT`` ``0x46bc`` and the extra address
+words ``0x4ac0`` to ``0x4bbc``, up to 512 ALU and 512 texture instructions and
+64 temporaries) and the colour buffer width limit. Linux's checker adds those
+registers to its safe set and removes none. The model implements none of it, so
+a Mesa stream for an R420 is not expected to run.
+
 .. _sgi-ati-r300-display:
 
 Scan-out
@@ -792,10 +877,15 @@ every adapter and compares word for word with the CPU run. They also drive the
 DDC pads with a bit-banging master written to ``i2c-algo-bit``'s protocol and
 read the EDID back, and check the comparators, the index and data ports, the
 10-bit palette port and the storage registers of :ref:`sgi-ati-r300-monitor`,
-each with and without a monitor. ``tests/qtest/ati-r300-test.c`` reaches the
-pad, the comparator and the two ports through a real card on the SGI
-:term:`PIC`, and screendumps head 0 after the registers of a Linux 1024 by 768
-mode set.
+each with and without a monitor. They replay the kernel's ring start and
+fence around three command buffers a raw-DRM program builds from Mesa's
+register values (a clear, a red triangle, a Gouraud triangle on a 64 by 64
+linear buffer) and check the pixels, through the viewport at ``0x1d98`` and
+a vertex-buffer draw with Mesa's prefetch bit (:ref:`sgi-ati-r300-linux-3d`);
+no guest or kernel has run that program yet.
+``tests/qtest/ati-r300-test.c`` reaches the pad, the comparator and the two
+ports through a real card on the SGI :term:`PIC`, and screendumps head 0 after
+the registers of a Linux 1024 by 768 mode set.
 
 .. _sgi-ati-r300-platform:
 
