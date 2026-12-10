@@ -561,6 +561,8 @@ static void test_format_load_sets_the_retrace(void)
     format[23] = 576;
     format[24] = 720;
     video_send(s, 0x16, format, ARRAY_SIZE(format));
+    /* The worker applies the load after it returns; settle it first. */
+    kona_fence_at(s, KONA_QOM_PATH);
     qtest_clock_step(s, 100 * 1000 * 1000);
     g_assert_cmpuint(qtest_get_irq_raise_count(s, 0), ==, 5);
     qtest_quit(s);
