@@ -2901,8 +2901,8 @@ static void dm2_class_init(ObjectClass *oc, const void *data)
 static bool dm3_build_widget(SGIXioBoardState *board, Error **errp)
 {
     if (!SGI_XT_DIGVID(board)->claimed) {
-        error_setg(errp, TYPE_SGI_DM3 " fits only the PIC widget a Tezro or "
-                   "Onyx 350 gives it");
+        error_setg(errp, TYPE_SGI_DM3 " fits only the widget a Tezro, Onyx 350 "
+                   "or Origin 3000 X-brick gives it");
         return false;
     }
     return dm2_build_widget(board, errp);

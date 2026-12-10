@@ -312,8 +312,9 @@ static void test_with_v12(void)
     qtest_quit(qts);
 }
 
-static void refused(const char *machine, const char *rest,
-                    const char *message)
+/* A launch that must fail; @device is one -device argument kept whole. */
+static void refused_device(const char *machine, const char *rest,
+                           const char *device, const char *message)
 {
     g_autofree char *line = g_strdup_printf(
         "%s -accel qtest -display none -S -qmp stdio", rest);
@@ -328,8 +329,18 @@ static void refused(const char *machine, const char *rest,
             g_ptr_array_add(args, *word);
         }
     }
+    if (device) {
+        g_ptr_array_add(args, (gpointer)"-device");
+        g_ptr_array_add(args, (gpointer)device);
+    }
     g_ptr_array_add(args, NULL);
     assert_launch_rejected((const char *const *)args->pdata, message);
+}
+
+static void refused(const char *machine, const char *rest,
+                    const char *message)
+{
+    refused_device(machine, rest, NULL, message);
 }
 
 /* The IP53 launch's arguments: processors, the IO9's storage and the PROM. */
@@ -411,19 +422,148 @@ static void test_other_machines(void)
         "claimed=on,board-part=030-1927-003", flash_path);
     g_autofree char *o300 = ip53_args("-cpu R14000 -smp 2",
                                       "-device sgi-dm3,slot=io2");
+    g_autofree char *ixbrick = ip53_args("-cpu R12000 -smp 8 -m 8192",
+                                         "-device sgi-dm3,slot=io2");
     g_autofree char *o3k = ip53_args("-cpu R12000 -smp 4",
                                      "-device sgi-dm3,slot=io2");
 
-    refused("octane2", octane, "fits only the PIC widget");
+    refused("octane2", octane, "fits only the widget");
     refused("onyx2,topology=onyx2-deskside",
             "-smp 2 -m 128M -device sgi-dm3,slot=io2",
-            "fits only the PIC widget");
+            "fits only the widget");
     /* Claiming the board is the machine's act, not a property. */
     refused("octane2", octane_claimed, "claimed");
     refused("onyx2,topology=onyx2-deskside",
             "-smp 2 -m 128M -device sgi-dm3,slot=io2,claimed=on", "claimed");
     refused("origin300", o300, "has no XIO slots");
     refused("origin3000,topology=origin3200", o3k, "has no XIO slots");
+    /* An I-brick's bridges are no X-brick's slots. */
+    refused("origin3000,topology=origin3200-with-ixbrick", ixbrick,
+            "has no XIO slots");
+}
+
+/* The Origin 3000's X-brick: a node reads its XBridge's ports at widget w. */
+#define XBRICK_WIDGET(w) (SPACE_IO + (uint64_t)(w) * 0x1000000)
+#define XBRICK_ARGS "-M origin3000,topology=origin3200-xbrick -cpu R12000 " \
+    "-smp 8 -m 8192 -nodefaults -display none -S -bios "
+
+/*
+ * A read through the second C-brick, whose cable reaches the X-brick: false
+ * when nothing answers at the widget.
+ */
+static bool xbrick_try_read(QTestState *qts, unsigned widget, uint32_t off,
+                            uint32_t *value)
+{
+    g_autofree char *command = g_strdup_printf("xp/1wx 0x%" PRIx64,
+                                               XBRICK_WIDGET(widget) + off);
+    g_autoptr(QDict) reply = qtest_qmp(qts,
+        "{'execute':'human-monitor-command','arguments':"
+        "{'command-line':%s,'cpu-index':4}}", command);
+    const char *text = qdict_get_str(reply, "return");
+    const char *colon = strchr(text, ':');
+    unsigned int parsed = 0;
+
+    if (strstr(text, "Cannot access memory") || !colon ||
+        sscanf(colon + 1, "%x", &parsed) != 1) {
+        return false;
+    }
+    *value = parsed;
+    return true;
+}
+
+static uint32_t xbrick_read(QTestState *qts, unsigned widget, uint32_t off)
+{
+    uint32_t value = 0;
+
+    g_assert_true(xbrick_try_read(qts, widget, off, &value));
+    return value;
+}
+
+/* "Placement": any of the X-brick's four widgets, as a software expectation. */
+static void test_xbrick_recognition(void)
+{
+    static const unsigned widgets[] = { 8, 9, 12, 13 };
+
+    for (unsigned i = 0; i < G_N_ELEMENTS(widgets); i++) {
+        g_autofree char *path = g_strdup_printf("/machine/module3/widget-%u",
+                                                widgets[i]);
+        QTestState *qts = qtest_initf(XBRICK_ARGS "%s "
+                                      "-device sgi-dm3,slot=widget-%u",
+                                      prom_path, widgets[i]);
+        g_autofree char *type = qom_str(qts, path, "type");
+        g_autofree char *part = qom_str(qts, path, "board-part");
+        uint32_t id = xbrick_read(qts, widgets[i], XG_ID);
+        uint32_t word = 0;
+
+        g_assert_cmpstr(type, ==, "sgi-dm3");
+        /* No source gives an Origin 3000 assembly: the Tezro's stands in. */
+        g_assert_cmpstr(part, ==, "030-1927-003");
+        g_assert_cmphex((id >> 12) & 0xffff, ==, 0xc102);
+        g_assert_cmpuint((id >> 1) & 0x7ff, ==, 682);
+        g_assert_cmpuint(xbrick_read(qts, widgets[i], XG_CONFIG) & 7, ==, 1);
+        /* The three other slots stay empty, as without a board. */
+        for (unsigned other = 0; other < G_N_ELEMENTS(widgets); other++) {
+            g_autofree char *empty = g_strdup_printf(
+                "/machine/module3/widget-%u", widgets[other]);
+            g_autofree char *kind = qom_str(qts, empty, "type");
+
+            g_assert_true(other == i ? kind != NULL : kind == NULL);
+            /* Only the board's own widget is decoded. */
+            g_assert_true(other == i ||
+                          !xbrick_try_read(qts, widgets[other], XG_ID, &word));
+        }
+        qtest_quit(qts);
+    }
+}
+
+/* With no board, nothing answers at the X-brick's slot widgets. */
+static void test_xbrick_empty(void)
+{
+    static const unsigned slots[] = { 8, 9, 12, 13 };
+    QTestState *qts = qtest_initf(XBRICK_ARGS "%s", prom_path);
+
+    for (unsigned i = 0; i < G_N_ELEMENTS(slots); i++) {
+        uint32_t word = 0;
+
+        g_assert_false(xbrick_try_read(qts, slots[i], XG_ID, &word));
+    }
+    qtest_quit(qts);
+}
+
+static void xbrick_refused(const char *devices, const char *message)
+{
+    g_autofree char *args = g_strdup_printf(
+        "-cpu R12000 -smp 8 -m 8192 -bios %s %s", prom_path, devices);
+
+    refused("origin3000,topology=origin3200-xbrick", args, message);
+}
+
+/* Only the X-brick's four widgets take the board, and only one board. */
+static void test_xbrick_refusals(void)
+{
+    /* The cable's port and the chip's other Crosstown2 port are no slot. */
+    xbrick_refused("-device sgi-dm3,slot=widget-10",
+                   "takes the DM3 at widget-8, -9, -12 or -13");
+    xbrick_refused("-device sgi-dm3,slot=widget-11",
+                   "takes the DM3 at widget-8, -9, -12 or -13");
+    xbrick_refused("-device sgi-dm3,slot=io2", "goes in an X-brick widget");
+    /* Only the canonical spelling of a widget names a slot. */
+    xbrick_refused("-device sgi-dm3,slot=widget-08",
+                   "takes the DM3 at widget-8, -9, -12 or -13, not widget-08");
+    xbrick_refused("-device sgi-dm3,slot=widget-+8",
+                   "takes the DM3 at widget-8, -9, -12 or -13, not widget-+8");
+    {
+        g_autofree char *args = g_strdup_printf(
+            "-cpu R12000 -smp 8 -m 8192 -bios %s", prom_path);
+
+        refused_device("origin3000,topology=origin3200-xbrick", args,
+                       "sgi-dm3,slot=widget- 8",
+                       "takes the DM3 at widget-8, -9, -12 or -13, "
+                       "not widget- 8");
+    }
+    xbrick_refused("-device sgi-dm3,slot=widget-8 "
+                   "-device sgi-dm3,slot=widget-9",
+                   "slot widget-9 already holds a DM3");
 }
 
 int main(int argc, char **argv)
@@ -451,6 +591,9 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-dm3/tezro/with-v12", test_with_v12);
     qtest_add_func("/sgi-dm3/refusals", test_refusals);
     qtest_add_func("/sgi-dm3/other-machines", test_other_machines);
+    qtest_add_func("/sgi-dm3/xbrick/recognition", test_xbrick_recognition);
+    qtest_add_func("/sgi-dm3/xbrick/empty", test_xbrick_empty);
+    qtest_add_func("/sgi-dm3/xbrick/refusals", test_xbrick_refusals);
     result = g_test_run();
     unlink(prom_path);
     unlink(flash_path);

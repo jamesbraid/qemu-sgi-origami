@@ -3974,6 +3974,25 @@ bool sn1_node_set_ip53_pic_widget(SN1NodeState *node, unsigned int widget,
     return true;
 }
 
+bool sn1_node_set_xbridge_widget(SN1NodeState *node, unsigned int widget,
+                                 Error **errp)
+{
+    SGIBedrockIOState *io = sn1_node_bedrock_io(node);
+    MemoryRegion *face;
+
+    if (!io || !node->supplied_xbridge) {
+        error_setg(errp, "node has no realized Bedrock I/O or supplied "
+                   "XBridge");
+        return false;
+    }
+    face = sgi_xio_port_cpu_face(OBJECT(node->supplied_xbridge), widget);
+    if (!face) {
+        error_setg(errp, "XBridge widget %u has no XIO face", widget);
+        return false;
+    }
+    return sgi_bedrock_io_set_widget(io, widget, face, errp);
+}
+
 SGIBedrockIOState *sn1_node_bedrock_io(SN1NodeState *node)
 {
     if (!node->bedrock || !qdev_is_realized(node->bedrock)) {

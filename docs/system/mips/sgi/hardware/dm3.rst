@@ -11,7 +11,8 @@ board with ``-device sgi-dm3`` (:ref:`sgi-dm3-model`), and no catalogue entry
 or default fits it. The guides name the Onyx 350 and the Tezro as the board's
 hosts (:src:`007-4647-001 xiii`, *established*). An earlier guide names the
 Onyx 3000 and the Origin 3000 (:src:`007-4317-001 xiii`, *established*),
-whose platform is :ref:`sgi-ip35`; the model does not place the board there.
+whose platform is :ref:`sgi-ip35`; the model places the board in the X-brick of
+an Origin 3000 (:ref:`sgi-dm3-model`).
 
 .. seealso::
 
@@ -2502,10 +2503,22 @@ the PIC that owns widget 0. The ``tezro-ip53`` and ``tezro-ip59`` topologies
 take it at widget 13, beside the optional V12 at widget 12, and the
 ``onyx350-ip53`` and ``onyx350-ip59`` topologies at widget 12, where it
 excludes a V12. The IP59 topologies reuse the IP53 widgets, an
-*approximation*: no capture shows a DM3 with an IP59 node board. The machine
-refuses any other widget, and the one-processor Tezro, the Tezro rack, the
-Origin 350, the Origin 3000 and every other machine, because no source places
-the board there.
+*approximation*: no capture shows a DM3 with an IP59 node board.
+
+On the Origin 3000, ``-device sgi-dm3,slot=widget-8``, ``widget-9``,
+``widget-12`` or ``widget-13`` fits the board in a port of the X-brick's
+:term:`XBridge` (the ``origin3200-xbrick`` topology). Those are the four
+widgets the kernel's slot table names, and the X-brick is the brick the page
+rates *inferred* (:ref:`sgi-dm3-placement`). The model takes any of the four
+and has no default, because no source says which one a DM3 takes: the slot is
+an *approximation*. A processor of the node whose cable reaches the X-brick reads
+the board at that widget through the node's own widget decode, and the node
+decodes no other slot widget. The machine refuses the X-brick's cable port and
+its other Crosstown2 port, a second board, any other widget or spelling of
+one (``widget-08`` is not a slot), and the one-processor Tezro, the Tezro rack, the
+Origin 350, every Origin 3000 topology without an X-brick, the Onyx 3000 (the
+catalogue has no Onyx 3000 with an X-brick) and every other machine, because no
+source places the board there.
 
 The model is ``hw/misc/sgi-xt-digvid.c``, whose ``sgi-dm3`` type is the DM2's
 (:doc:`xt-digvid`) with one change: the identity text names a DM3 board
@@ -2553,6 +2566,14 @@ an *approximation*; the last column says what would settle it.
        ``030-1927-004`` gets revision B
      - the assembly of each board in more inventories, and what the 1927
        and 1928 assemblies are
+   * - Slot of the DM3 in an X-brick
+     - any of widgets 8, 9, 12 and 13, named by ``slot=``, with no default
+     - a DM3 in an inventory or a capture of an Origin 3000 naming its slot
+       and widget
+   * - Board assembly on an Origin 3000
+     - ``030-1927-003`` revision B, the Tezro's: no inventory lists a DM3 in
+       an Origin 3000
+     - an Origin 3000 inventory that lists the board's assembly
    * - Identity port ``0x9c``
      - the :term:`Bridge`'s one-wire master layout, a DS2505 part whose record
        names ``XT-DIGVID`` and a marked synthetic serial and barcode
@@ -2583,12 +2604,15 @@ Model limits
 ============
 
 The model does not place the board on the one-processor Tezro, the Tezro
-rack, the Origin 350, the Onyx 3000 or the Origin 3000, where no source gives
-a slot or widget (:ref:`sgi-dm3-placement`). The Origin 3000 and Onyx 3000
-have a candidate, the X-brick, but the model does not place the board there
-yet. The model also does not exclude a board in the Tezro's PCI bus 4 slot 2,
-which shares a chassis opening with the DM3's slot. The model's video path,
-the FPGA images and the LVDS links are the DM2's (:ref:`sgi-xt-digvid-model`): a frame
+rack, the Origin 350, the Onyx 3000 or an Origin 3000 without an X-brick,
+where no source gives a slot or widget (:ref:`sgi-dm3-placement`). In an
+Origin 3000's X-brick a processor reads the board's identification and
+configuration words, but no test writes its registers or drives its interrupts
+or DMA through the XBridge, as the Tezro's and the Onyx 350's tests do through
+the PIC. The model also does not exclude a
+board in the Tezro's PCI bus 4 slot 2, which shares a chassis opening with the
+DM3's slot. The model's video path, the FPGA images and the LVDS links are the
+DM2's (:ref:`sgi-xt-digvid-model`): a frame
 moves only between the model's host-side sources and sinks.
 
 Tests
@@ -2599,5 +2623,9 @@ widget part and manufacturer, the subsystem field, the cause word, the control
 word the PROM writes, the map RAM stores, the identity text the driver
 requires with each machine's default assembly, the link state across a reset and the error interrupt's arrival in
 the Bedrock; the V12 beside the board on the Tezro; each refusal above; and
-that the Octane2, the Onyx2, the Origin 300 and the Origin 3000 refuse the
-board, and that no property lets a user claim it.
+that the Octane2, the Onyx2, the Origin 300 and an Origin 3000 without an
+X-brick refuse the board, and that no property lets a user claim it. On the
+``origin3200-xbrick`` topology it checks that a processor reads the board's
+identification at each of the four widgets, and that the cable's port, the
+other Crosstown2 port, a second board and a slot name that is no widget are
+refused.

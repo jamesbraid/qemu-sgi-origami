@@ -355,6 +355,14 @@ bool sn1_node_set_ip53_pic_widget(SN1NodeState *node, unsigned int widget,
                                   MemoryRegion *face, Error **errp);
 
 /*
+ * Decode @widget of the XBridge an XIO cable gave this realized node: the
+ * Bedrock links only the widgets the topology attaches, so a board fitted
+ * later at one of the chip's other ports is reached through this.
+ */
+bool sn1_node_set_xbridge_widget(SN1NodeState *node, unsigned int widget,
+                                 Error **errp);
+
+/*
  * The two halves of sn1_node_full_reset() for a machine of several nodes,
  * which resets every node's processors, then every device once, then releases
  * every node's processors: the same order, with the device reset shared

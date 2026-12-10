@@ -399,6 +399,11 @@ struct SGIMachineState {
     SGIXioLink pic_video_link;
     Object *pic_video;
     unsigned int pic_video_widget;
+    /* A DM3 in an X-brick: its link, the widget it sits at and its host. */
+    SGIXioLink xbrick_video_link;
+    Object *xbrick_video;
+    unsigned int xbrick_video_widget;
+    unsigned int xbrick_video_node;
     uint8_t elsc_dip_switches;
     uint32_t module_start_delay_ms;
 
@@ -11778,6 +11783,11 @@ static void sgi_machine_done(Notifier *notifier, void *data)
     if (s->pic_video && sgi_xio_link_complete(&s->pic_video_link)) {
         sgi_machine_bring_up_pic_widget(s, s->pic_video_widget);
     }
+    if (s->xbrick_video && sgi_xio_link_complete(&s->xbrick_video_link)) {
+        sn1_node_set_xbridge_widget(
+            SN1_NODE(s->bedrock_nodes[s->xbrick_video_node]),
+            s->xbrick_video_widget, &error_fatal);
+    }
     if (s->bedrock_nodes) {
         g_autofree SN1NodeState **nodes = g_new(SN1NodeState *, s->num_nodes);
 
@@ -12084,6 +12094,102 @@ static SGIXioLink *sgi_machine_claim_pic_video(SGIMachineState *s,
     return &s->pic_video_link;
 }
 
+/*
+ * A DM3 claiming an X-brick XIO slot: widget 8, 9, 12 or 13, the ports the
+ * kernel's slot table names for slots 1, 3, 2 and 4. No source says which
+ * slot a DM3 takes, so any of the four is allowed (dm3.rst, "Placement").
+ * Returns NULL without an error when the topology has no X-brick, so the
+ * caller falls through to its other slots.
+ */
+static SGIXioLink *sgi_machine_claim_xbrick_video(SGIMachineState *s,
+                                                  const SGIModelTopology *t,
+                                                  Object *board,
+                                                  const char *name,
+                                                  SGIXioSlotPlace *place,
+                                                  Error **errp)
+{
+    static const unsigned int dm3_widgets[] = { 8, 9, 12, 13 };
+    g_autofree const SGIModelCrossbar **crossbars = NULL;
+    g_autofree const SGIModelModule **modules = NULL;
+    g_autofree char *link_name = g_strdup_printf("%s-link", name);
+    g_autofree char *part = NULL;
+    size_t crossbar_count, module_count, i, found = 0, in_brick = 0;
+    unsigned int widget = 0, node;
+    bool candidate = false;
+    uint8_t port;
+
+    crossbars = sgi_model_crossbar_array(t->crossbars, &crossbar_count);
+    modules = sgi_model_module_array(t->modules, &module_count);
+    for (i = 0; i < crossbar_count; i++) {
+        const SGIModelModule *module;
+
+        g_assert(crossbars[i]->module_index < module_count);
+        module = modules[crossbars[i]->module_index];
+        if (crossbars[i]->kind == SGI_MODEL_CROSSBAR_KIND_XBRIDGE &&
+            module->brick_type && g_str_equal(module->brick_type, "X")) {
+            found = i;
+            in_brick++;
+        }
+    }
+    if (!in_brick) {
+        return NULL;
+    }
+    if (in_brick > 1) {
+        error_setg(errp, "no source says which of topology '%s' X-bricks "
+                   "takes the DM3", t->name);
+        return NULL;
+    }
+    if (!g_str_has_prefix(name, "widget-")) {
+        error_setg(errp, "the DM3 of topology '%s' goes in an X-brick "
+                   "widget, widget-8, -9, -12 or -13, not %s", t->name, name);
+        return NULL;
+    }
+    /* Only the canonical spelling: widget-08 and widget-+8 name no slot. */
+    for (i = 0; i < ARRAY_SIZE(dm3_widgets); i++) {
+        g_autofree char *canonical =
+            g_strdup_printf("widget-%u", dm3_widgets[i]);
+
+        if (g_str_equal(name, canonical)) {
+            widget = dm3_widgets[i];
+            candidate = true;
+        }
+    }
+    if (!candidate) {
+        error_setg(errp, "the X-brick of topology '%s' takes the DM3 at "
+                   "widget-8, -9, -12 or -13, not %s", t->name, name);
+        return NULL;
+    }
+    if (s->xbrick_video) {
+        error_setg(errp, "slot %s already holds a DM3", name);
+        return NULL;
+    }
+    if (!sgi_machine_crossbar_host(t, found, &node, &port)) {
+        error_setg(errp, "the X-brick of topology '%s' has no host node",
+                   t->name);
+        return NULL;
+    }
+    /* No source gives an Origin 3000 assembly: the Tezro's is a stand-in. */
+    part = object_property_get_str(board, "board-part", &error_abort);
+    if (!*part) {
+        object_property_set_str(board, "board-part", SGI_DM3_TEZRO_PART,
+                                &error_abort);
+    }
+    sgi_dm3_claim(board);
+    sgi_xio_link_init(&s->xbrick_video_link, OBJECT(s), link_name,
+                      OBJECT(s->enclosure_xbridges[found]), widget, board, 0);
+    sgi_machine_link_board_pi(s, board, node);
+    s->xbrick_video = board;
+    s->xbrick_video_widget = widget;
+    s->xbrick_video_node = node;
+    place->module = crossbars[found]->module_index;
+    place->widget = widget;
+    place->position = 0;
+    place->name = g_strdup(name);
+    place->label = g_strdup(name);
+    place->own_identity = true;
+    return &s->xbrick_video_link;
+}
+
 static SGIXioLink *sgi_machine_claim_xio_slot(Object *obj, Object *board,
                                               const char *name,
                                               SGIXioSlotPlace *place,
@@ -12106,6 +12212,17 @@ static SGIXioLink *sgi_machine_claim_xio_slot(Object *obj, Object *board,
             return sgi_machine_claim_pic_video(s, board, name, place, errp);
         }
         return sgi_machine_claim_pic_pipe(s, board, name, place, errp);
+    }
+
+    if (s->enclosure_xbridges && object_dynamic_cast(board, TYPE_SGI_DM3)) {
+        Error *local_err = NULL;
+        SGIXioLink *link = sgi_machine_claim_xbrick_video(s, t, board, name,
+                                                          place, &local_err);
+
+        if (link || local_err) {
+            error_propagate(errp, local_err);
+            return link;
+        }
     }
 
     slots = sgi_model_xio_slot_array(t->xio_slots, &slot_count);
