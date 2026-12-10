@@ -17,6 +17,8 @@
 #include "qobject/qdict.h"
 #include "libqos/qgraph.h"
 #include "libqos/pci.h"
+#include "libqos/pci-sgi-bridge.h"
+#include "sgi-migrate.h"
 #include "hw/pci/pci_regs.h"
 
 #define LINC_VENDOR_ID      0x10a9
@@ -75,6 +77,7 @@ typedef struct Divo {
     QGuestAllocator *alloc;
     QPCIBar bar;
     uint64_t ring;
+    uint64_t status;
 } Divo;
 
 static void *divo_get_driver(void *obj, const char *interface)
@@ -1264,10 +1267,616 @@ static void test_video_out_queue_first(void *obj, void *data,
 }
 
 /*
- * Without a capture-type word, a field-sized buffer plays only when the pipe
- * resets to type 4, which is the input pipe's value; type 1 wants a frame.
+ * Video in, on the input pipe. The packings' byte layouts are the guide's
+ * (the page's table); the picture, the packing chosen by the row length and
+ * the made-up time code are the model's approximations.
  */
-static bool reset_type_plays_field(void *obj, QGuestAllocator *alloc)
+#define CTL_TIMING          3
+#define CTL_COMPRESSION     4
+#define CTL_DOMINANCE       7
+#define CTL_RASTER          0x17
+#define PKT_CAPTURE_FAILED  0x80000000u
+#define SENTINEL            0xa5
+
+typedef struct {
+    char comp;
+    unsigned bits, pad;
+} Slot;
+
+typedef struct {
+    const char *name;
+    unsigned group_px, group_dw, repeat_px, nslots;
+    Slot slots[4];
+} Packing;
+
+static const Packing PK_4_8 = {
+    "4_8", 4, 1, 1, 1, { { 'a', 8, 0 } }
+};
+static const Packing PK_R242_8 = {
+    "R242_8", 2, 1, 2, 4,
+    { { 'b', 8, 0 }, { 'a', 8, 0 }, { 'r', 8, 0 }, { 'c', 8, 0 } }
+};
+static const Packing PK_R242_10 = {
+    "R242_10", 8, 5, 2, 4,
+    { { 'b', 10, 0 }, { 'a', 10, 0 }, { 'r', 10, 0 }, { 'c', 10, 0 } }
+};
+static const Packing PK_R242_10_L = {
+    "R242_10_in_16_L", 2, 2, 2, 4,
+    { { 'b', 10, 6 }, { 'a', 10, 6 }, { 'r', 10, 6 }, { 'c', 10, 6 } }
+};
+
+/* One sample of the picture: a, c are Y of pixel x, x + 1; b, r are Cb, Cr. */
+static unsigned sample(char comp, unsigned x, unsigned k, unsigned field)
+{
+    switch (comp) {
+    case 'a':
+        return 16 + (x * 7 + k * 3 + field * 100) % 220;
+    case 'c':
+        return 16 + ((x + 1) * 7 + k * 3 + field * 100) % 220;
+    case 'b':
+        return 16 + (x / 2 * 5 + k + field * 40) % 225;
+    default:
+        return 16 + (x / 2 * 3 + k * 2 + field * 60) % 225;
+    }
+}
+
+/* One row of a packing, built as a string of bits, most significant first. */
+static void expect_row(const Packing *p, uint8_t *row, unsigned width,
+                       unsigned k, unsigned field)
+{
+    GString *bits = g_string_new("");
+
+    for (unsigned x = 0; x < width; x += p->repeat_px) {
+        for (unsigned i = 0; i < p->nslots; i++) {
+            const Slot *sl = &p->slots[i];
+            unsigned v = sample(sl->comp, x, k, field);
+
+            v = (v << (sl->bits - 8)) | (v >> (16 - sl->bits));
+            for (int b = sl->bits - 1; b >= 0; b--) {
+                g_string_append_c(bits, '0' + ((v >> b) & 1));
+            }
+            for (int b = sl->bits - 1; b >= (int)(sl->bits - sl->pad); b--) {
+                g_string_append_c(bits, '0' + ((v >> b) & 1));
+            }
+        }
+    }
+    g_assert_cmpuint(bits->len % 8, ==, 0);
+    memset(row, 0, bits->len / 8);
+    for (unsigned i = 0; i < bits->len; i++) {
+        row[i / 8] |= (bits->str[i] - '0') << (7 - i % 8);
+    }
+    g_string_free(bits, true);
+}
+
+/* A buffer of pages holding the sentinel, listed as a capture descriptor. */
+static uint64_t make_capture_buffer(Divo *t, unsigned pages, uint64_t *data)
+{
+    uint64_t desc = guest_alloc(t->alloc, DESC_HEADER + 8 * pages);
+    g_autofree uint8_t *list = g_malloc(8 * pages);
+
+    *data = guest_alloc(t->alloc, pages * PAGE);
+    qtest_writel(t->qts, BRIDGE_DIRECT_MAP, 8u << 20);
+    qtest_memset(t->qts, HUB_ALIAS(*data), SENTINEL, pages * PAGE);
+    for (unsigned i = 0; i < pages; i++) {
+        /* Odd pages are 32-bit direct addresses, as for playout. */
+        if (i & 1) {
+            stq_be_p(list + 8 * i,
+                     0x80000000ULL | (uint32_t)(*data + i * PAGE));
+        } else {
+            stq_be_p(list + 8 * i, (1ULL << 63) | (*data + i * PAGE));
+        }
+    }
+    qtest_memwrite(t->qts, HUB_ALIAS(desc + DESC_HEADER), list, 8 * pages);
+    return desc;
+}
+
+static void capture_setup(Divo *t, unsigned standard, unsigned dominance,
+                          unsigned width, unsigned lines, unsigned dwords,
+                          unsigned type)
+{
+    uint64_t status = guest_alloc(t->alloc, STATUS_BYTES);
+
+    t->status = status;
+    mb_send(t, 0, op_word(OP_DMA_ABORT, 0));
+    ring_setup(t);
+    mb_send(t, 1, op_word(OP_BUFFER_BASE, dma_field(status)));
+    mb_send(t, 2, ctl_word(CTL_WIDTH, width));
+    mb_send(t, 3, ctl_word(CTL_FIELD_LINES, lines));
+    mb_send(t, 4, ctl_word(CTL_ROW_DWORDS, dwords));
+    mb_send(t, 5, ctl_word(CTL_TIMING, standard));
+    mb_send(t, 6, ctl_word(CTL_DOMINANCE, dominance));
+    mb_send(t, 7, ctl_word(CTL_FRAME_MODE, type));
+}
+
+static void capture_start(Divo *t)
+{
+    mb_send(t, 8, ctl_word(CTL_DMA, 1));
+}
+
+static void capture_queue(Divo *t, unsigned slot, unsigned pages,
+                          uint64_t desc)
+{
+    mb_send(t, 9 + slot, buffer_word(slot ? OP_DMA_BUFFER1 : OP_DMA_BUFFER0,
+                                     pages, desc));
+}
+
+static void read_buffer(Divo *t, uint64_t data, uint8_t *buf, size_t len)
+{
+    qtest_memread(t->qts, HUB_ALIAS(data), buf, len);
+}
+
+/* The k-th completion entry of the ring, or -1. */
+static int nth_packet(Divo *t, uint32_t type, unsigned n)
+{
+    for (unsigned i = 0; i < RING_ENTRIES; i++) {
+        if (entry_valid(t, i) && entry_word(t, i, 0) == type && !n--) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+/* The words of a completion that are the same for every capture. */
+static void check_completion(Divo *t, int at, unsigned slot, uint64_t count,
+                             unsigned bytes, unsigned standard)
+{
+    g_assert_cmpint(at, >=, 0);
+    g_assert_cmphex(entry_word(t, at, 0), ==, PKT_DMA_DONE);
+    g_assert_cmpuint(entry_word(t, at, 1), ==, slot);
+    g_assert_cmpuint(entry_word(t, at, 4), ==, count >> 32);
+    g_assert_cmpuint(entry_word(t, at, 5), ==, (uint32_t)count);
+    g_assert_cmpuint(entry_word(t, at, 6), ==, bytes);
+    /* The made-up VITC is valid on the first field only. */
+    g_assert_cmpuint(entry_word(t, at, 7), ==, 1);
+    g_assert_cmpuint(entry_word(t, at, 8), ==, 0);
+    g_assert_cmphex(entry_word(t, at, 13), ==, standard ? 0x204 : 0x102);
+    for (unsigned w = 16; w < 23; w++) {
+        g_assert_cmpuint(entry_word(t, at, w), ==, 0);
+    }
+    g_assert_cmpuint(entry_word(t, at, 23), ==, 0);
+}
+
+/*
+ * A frame holds the two fields on alternate rows; the page's table says which
+ * rows the first field (an even count) takes: 525-line with dominance 0 and
+ * 625-line with dominance 1 the odd ones.
+ */
+static void check_frame(void *obj, QGuestAllocator *alloc, unsigned standard,
+                        unsigned dominance)
+{
+    Divo t;
+    const unsigned lines = standard ? 288 : 243;
+    const unsigned pages = standard ? PAL_PAGES : NTSC_PAGES;
+    const unsigned row = 1440;
+    const int64_t frame_ns = standard ? PAL_FRAME_NS : NTSC_FRAME_NS;
+    const bool first_odd = standard == dominance;
+    g_autofree uint8_t *got = g_malloc(2 * lines * row);
+    g_autofree uint8_t *want = g_malloc(row);
+    uint64_t desc, data;
+
+    divo_open(&t, obj, alloc);
+    capture_setup(&t, standard, dominance, 720, lines, 360, 1);
+    desc = make_capture_buffer(&t, pages, &data);
+    capture_start(&t);
+    capture_queue(&t, 0, pages, desc);
+    /* The mailbox words' own replies have raised the line. */
+    ack(&t);
+    qtest_clock_step(t.qts, frame_ns - 3000000);
+    g_assert_cmpint(find_packet(&t, PKT_DMA_DONE), ==, -1);
+    g_assert(!pin(&t));
+    qtest_clock_step(t.qts, 3000000);
+    check_completion(&t, find_packet(&t, PKT_DMA_DONE), 0, 0,
+                     2 * lines * row, standard);
+    g_assert(pin(&t));
+    ack(&t);
+    g_assert(!pin(&t));
+
+    read_buffer(&t, data, got, 2 * lines * row);
+    for (unsigned r = 0; r < 2 * lines; r++) {
+        /* Field 0 is the first in time, field 1 the second. */
+        unsigned field = (r & 1) == first_odd ? 0 : 1;
+
+        expect_row(&PK_R242_8, want, 720, r / 2, field);
+        g_assert_cmpmem(got + r * row, row, want, row);
+    }
+    /*
+     * By hand: the first line of the first field is Y 16, 23, 30, 37 with
+     * chroma 16, 21 and 16, 19; the second field's is 116, 123, 130, 137
+     * with chroma 56, 61 and 76, 79.
+     */
+    {
+        static const uint8_t f0[] = { 0x10, 0x10, 0x10, 0x17,
+                                      0x15, 0x1e, 0x13, 0x25 };
+        static const uint8_t f1[] = { 0x38, 0x74, 0x4c, 0x7b,
+                                      0x3d, 0x82, 0x4f, 0x89 };
+
+        g_assert_cmpmem(got + (first_odd ? row : 0), 8, f0, 8);
+        g_assert_cmpmem(got + (first_odd ? 0 : row), 8, f1, 8);
+    }
+}
+
+static void test_capture_frame_525(void *obj, void *data,
+                                   QGuestAllocator *alloc)
+{
+    check_frame(obj, alloc, 0, 0);
+}
+
+static void test_capture_frame_525_dom1(void *obj, void *data,
+                                        QGuestAllocator *alloc)
+{
+    check_frame(obj, alloc, 0, 1);
+}
+
+static void test_capture_frame_625(void *obj, void *data,
+                                   QGuestAllocator *alloc)
+{
+    check_frame(obj, alloc, 1, 0);
+}
+
+static void test_capture_frame_625_dom1(void *obj, void *data,
+                                        QGuestAllocator *alloc)
+{
+    check_frame(obj, alloc, 1, 1);
+}
+
+/* One field a buffer: consecutive rows, the field alternating, a field time. */
+static void test_capture_fields(void *obj, void *data, QGuestAllocator *alloc)
+{
+    Divo t;
+    const unsigned row = 1440, bytes = 243 * row, pages = 22;
+    uint64_t d[2], buf[2];
+    g_autofree uint8_t *got = g_malloc(bytes);
+    g_autofree uint8_t *want = g_malloc(row);
+
+    divo_open(&t, obj, alloc);
+    capture_setup(&t, 0, 0, 720, 243, 360, 4);
+    d[0] = make_capture_buffer(&t, pages, &buf[0]);
+    d[1] = make_capture_buffer(&t, pages, &buf[1]);
+    capture_start(&t);
+    capture_queue(&t, 0, pages, d[0]);
+    capture_queue(&t, 1, pages, d[1]);
+    mb_send(&t, 12, ctl_word(CTL_DMA, 0));
+    qtest_clock_step(t.qts, NTSC_FRAME_NS / 2 - 3000000);
+    g_assert_cmpint(find_packet(&t, PKT_DMA_DONE), ==, -1);
+    qtest_clock_step(t.qts, 3000000);
+    g_assert_cmpuint(count_packets(&t, PKT_DMA_DONE), ==, 1);
+    qtest_clock_step(t.qts, NTSC_FRAME_NS / 2);
+    g_assert_cmpuint(count_packets(&t, PKT_DMA_DONE), ==, 2);
+    check_completion(&t, nth_packet(&t, PKT_DMA_DONE, 0), 0, 0, bytes, 0);
+    check_completion(&t, nth_packet(&t, PKT_DMA_DONE, 1), 1, 1, bytes, 0);
+    for (unsigned b = 0; b < 2; b++) {
+        read_buffer(&t, buf[b], got, bytes);
+        for (unsigned k = 0; k < 243; k++) {
+            expect_row(&PK_R242_8, want, 720, k, b);
+            g_assert_cmpmem(got + k * row, row, want, row);
+        }
+    }
+    /* Nothing follows the stop once both are done. */
+    qtest_clock_step(t.qts, 3 * NTSC_FRAME_NS);
+    g_assert_cmpuint(count_packets(&t, PKT_DMA_DONE), ==, 2);
+}
+
+/* Each packing the model writes, one field of 525-line video. */
+static void check_packing(void *obj, QGuestAllocator *alloc, const Packing *p,
+                          const uint8_t *first, size_t nfirst)
+{
+    Divo t;
+    const unsigned dwords = 720 / p->group_px * p->group_dw;
+    const unsigned row = dwords * 4, bytes = 243 * row;
+    const unsigned pages = (bytes + PAGE - 1) / PAGE;
+    g_autofree uint8_t *got = g_malloc(bytes);
+    g_autofree uint8_t *want = g_malloc(row);
+    uint64_t desc, buf;
+
+    divo_open(&t, obj, alloc);
+    capture_setup(&t, 0, 0, 720, 243, dwords, 4);
+    desc = make_capture_buffer(&t, pages, &buf);
+    capture_start(&t);
+    capture_queue(&t, 0, pages, desc);
+    mb_send(&t, 12, ctl_word(CTL_DMA, 0));
+    qtest_clock_step(t.qts, NTSC_FRAME_NS);
+    check_completion(&t, find_packet(&t, PKT_DMA_DONE), 0, 0, bytes, 0);
+    read_buffer(&t, buf, got, bytes);
+    g_assert_cmpmem(got, nfirst, first, nfirst);
+    for (unsigned k = 0; k < 243; k++) {
+        expect_row(p, want, 720, k, 0);
+        g_assert_cmpmem(got + k * row, row, want, row);
+    }
+    /* The buffer ends after its last row; the page's tail is not touched. */
+    g_assert_cmpuint(pages * PAGE, >, bytes);
+    read_buffer(&t, buf + bytes, want, 1);
+    g_assert_cmphex(want[0], ==, SENTINEL);
+}
+
+static void test_capture_r242_8(void *obj, void *data, QGuestAllocator *alloc)
+{
+    static const uint8_t first[] = { 0x10, 0x10, 0x10, 0x17,
+                                     0x15, 0x1e, 0x13, 0x25 };
+
+    check_packing(obj, alloc, &PK_R242_8, first, sizeof(first));
+}
+
+static void test_capture_4_8(void *obj, void *data, QGuestAllocator *alloc)
+{
+    static const uint8_t first[] = { 0x10, 0x17, 0x1e, 0x25 };
+
+    check_packing(obj, alloc, &PK_4_8, first, sizeof(first));
+}
+
+/* Cb, Y0, Cr, Y1 of 0x10, 0x10, 0x10, 0x17 as 10 bits, packed edge to edge. */
+static void test_capture_r242_10(void *obj, void *data, QGuestAllocator *alloc)
+{
+    static const uint8_t first[] = { 0x10, 0x04, 0x01, 0x00, 0x5c };
+
+    check_packing(obj, alloc, &PK_R242_10, first, sizeof(first));
+}
+
+/* The same samples, each in 16 bits with its top six bits repeated below. */
+static void test_capture_r242_10_l(void *obj, void *data,
+                                   QGuestAllocator *alloc)
+{
+    static const uint8_t first[] = { 0x10, 0x04, 0x10, 0x04,
+                                     0x10, 0x04, 0x17, 0x05 };
+
+    check_packing(obj, alloc, &PK_R242_10_L, first, sizeof(first));
+}
+
+/* A capture the model cannot write fails and leaves the buffer alone. */
+typedef struct {
+    unsigned standard, dominance, type, width, dwords, compression, raster;
+    unsigned pages;
+    const char *why;
+} Refusal;
+
+static void check_refused(void *obj, QGuestAllocator *alloc, const Refusal *r)
+{
+    Divo t;
+    g_autofree char *path = NULL, *text = NULL;
+    g_autofree uint8_t *got = g_malloc(r->pages * PAGE);
+    uint64_t desc, buf;
+    int at;
+
+    divo_open(&t, obj, alloc);
+    path = log_start(&t, "capture-refused.log");
+    capture_setup(&t, r->standard, r->dominance, r->width, 243, r->dwords,
+                  r->type);
+    mb_send(&t, 8, ctl_word(CTL_COMPRESSION, r->compression));
+    mb_send(&t, 9, ctl_word(CTL_RASTER, r->raster));
+    desc = make_capture_buffer(&t, r->pages, &buf);
+    mb_send(&t, 10, ctl_word(CTL_DMA, 1));
+    mb_send(&t, 11, buffer_word(OP_DMA_BUFFER0, r->pages, desc));
+    mb_send(&t, 12, ctl_word(CTL_DMA, 0));
+    qtest_clock_step(t.qts, NTSC_FRAME_NS);
+    at = find_packet(&t, PKT_CAPTURE_FAILED);
+    g_assert_cmpint(at, >=, 0);
+    g_assert_cmpuint(entry_word(&t, at, 1), ==, 0);
+    g_assert_cmpuint(entry_word(&t, at, 6), ==, 0);
+    g_assert_cmpuint(entry_word(&t, at, 7), ==, 0);
+    g_assert_cmpuint(entry_word(&t, at, 8), ==, 0);
+    g_assert_cmpint(find_packet(&t, PKT_DMA_DONE), ==, -1);
+    read_buffer(&t, buf, got, r->pages * PAGE);
+    for (unsigned i = 0; i < r->pages * PAGE; i++) {
+        g_assert_cmphex(got[i], ==, SENTINEL);
+    }
+    text = log_read(path);
+    g_assert_nonnull(strstr(text, r->why));
+    unlink(path);
+}
+
+/* The refusals start from a good field capture and change one thing. */
+#define GOOD_FIELD { 0, 0, 4, 720, 360, 0, 0, 22, NULL }
+
+/* A 64-bit pixel: the library refuses those packings and no layout is known. */
+static void test_capture_refused_64(void *obj, void *data,
+                                    QGuestAllocator *alloc)
+{
+    Refusal r = GOOD_FIELD;
+
+    r.dwords = 1440;
+    r.pages = 86;
+    r.why = "has no packing the model writes";
+    check_refused(obj, alloc, &r);
+}
+
+/* A row of 2160 bytes is a 24-bit packing: five share it, none is written. */
+static void test_capture_refused_24(void *obj, void *data,
+                                    QGuestAllocator *alloc)
+{
+    Refusal r = GOOD_FIELD;
+
+    r.dwords = 540;
+    r.pages = 33;
+    r.why = "has no packing the model writes";
+    check_refused(obj, alloc, &r);
+}
+
+static void test_capture_refused_rice(void *obj, void *data,
+                                      QGuestAllocator *alloc)
+{
+    Refusal r = GOOD_FIELD;
+
+    r.compression = 1;
+    r.why = "a compressed or raster capture is not modelled";
+    check_refused(obj, alloc, &r);
+}
+
+static void test_capture_refused_raster(void *obj, void *data,
+                                        QGuestAllocator *alloc)
+{
+    Refusal r = GOOD_FIELD;
+
+    r.raster = 1;
+    r.why = "a compressed or raster capture is not modelled";
+    check_refused(obj, alloc, &r);
+}
+
+/* A page count that does not match the controls fails the capture. */
+static void test_capture_refused_pages(void *obj, void *data,
+                                       QGuestAllocator *alloc)
+{
+    Refusal r = GOOD_FIELD;
+
+    r.pages = 30;
+    r.why = "a buffer of 30 pages for a capture of 349920 bytes";
+    check_refused(obj, alloc, &r);
+}
+
+/* The standard word is 0 for 525-line and 1 for 625-line. */
+static void test_capture_refused_standard(void *obj, void *data,
+                                          QGuestAllocator *alloc)
+{
+    Refusal r = GOOD_FIELD;
+
+    r.standard = 2;
+    r.why = "video standard 2 is neither 525-line nor 625-line";
+    check_refused(obj, alloc, &r);
+}
+
+/* The firmware's transfer start takes only a frame or a field. */
+static void test_capture_refused_type(void *obj, void *data,
+                                      QGuestAllocator *alloc)
+{
+    Refusal r = GOOD_FIELD;
+
+    r.type = 2;
+    r.why = "capture type 2 is neither a frame nor a field";
+    check_refused(obj, alloc, &r);
+}
+
+/* The dominance word is 0 or 1. */
+static void test_capture_refused_dominance(void *obj, void *data,
+                                           QGuestAllocator *alloc)
+{
+    Refusal r = GOOD_FIELD;
+
+    r.dominance = 2;
+    r.why = "field dominance 2 is neither 0 nor 1";
+    check_refused(obj, alloc, &r);
+}
+
+/* An abort ends the capture before it fills a buffer; a stop lets it finish. */
+static void test_capture_stop(void *obj, void *data, QGuestAllocator *alloc)
+{
+    Divo t;
+    const unsigned pages = 22;
+    uint64_t d0, b0, d1, b1;
+    uint8_t byte;
+
+    divo_open(&t, obj, alloc);
+    capture_setup(&t, 0, 0, 720, 243, 360, 4);
+    d0 = make_capture_buffer(&t, pages, &b0);
+    capture_start(&t);
+    capture_queue(&t, 0, pages, d0);
+    mb_send(&t, 12, op_word(OP_DMA_ABORT, 0));
+    qtest_clock_step(t.qts, 4 * NTSC_FRAME_NS);
+    g_assert_cmpuint(count_packets(&t, PKT_DMA_DONE), ==, 0);
+    read_buffer(&t, b0, &byte, 1);
+    g_assert_cmphex(byte, ==, SENTINEL);
+
+    /* The stream restarts, the queued buffer is filled, the stop ends it. */
+    capture_start(&t);
+    capture_queue(&t, 0, pages, d0);
+    mb_send(&t, 13, ctl_word(CTL_DMA, 0));
+    qtest_clock_step(t.qts, NTSC_FRAME_NS);
+    g_assert_cmpuint(count_packets(&t, PKT_DMA_DONE), ==, 1);
+    read_buffer(&t, b0, &byte, 1);
+    g_assert_cmphex(byte, !=, SENTINEL);
+
+    /* After the stop a queued buffer is not filled. */
+    d1 = make_capture_buffer(&t, pages, &b1);
+    capture_queue(&t, 1, pages, d1);
+    qtest_clock_step(t.qts, 4 * NTSC_FRAME_NS);
+    g_assert_cmpuint(count_packets(&t, PKT_DMA_DONE), ==, 1);
+    read_buffer(&t, b1, &byte, 1);
+    g_assert_cmphex(byte, ==, SENTINEL);
+}
+
+/*
+ * A completion held for its reply delay crosses a migration whole. The
+ * completion fills words up to 23, so the tag in word 13 would come back 0
+ * if the held packets were narrower than a ring entry.
+ */
+static void test_capture_migrate(void *obj, void *data, QGuestAllocator *alloc)
+{
+    Divo t, d;
+    g_autofree char *dir = g_dir_make_tmp("sgi-divo-mig-XXXXXX", NULL);
+    g_autofree char *sock = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", sock);
+    g_autofree char *args = g_strdup_printf(
+        "-M none %s -device sgi-xio-test-target,id=hub-ram,size=16M "
+        "-device sgi-xio-test-target,id=hub-ram-high,size=16M "
+        "-device sgi-video-file-sink,id=rec,path=%s/dest.y4m "
+        "-device sgi-divo-linc,addr=02.0,out-sink=rec,pipe=0 "
+        "-incoming defer", QPCI_SGI_BRIDGE_HEAD, dir);
+    QTestState *to;
+    uint64_t desc, buf;
+    int64_t now;
+
+    divo_open(&t, obj, alloc);
+    capture_setup(&t, 1, 0, 720, 288, 360, 4);
+    desc = make_capture_buffer(&t, 26, &buf);
+    capture_start(&t);
+    capture_queue(&t, 0, 26, desc);
+    mb_send(&t, 12, ctl_word(CTL_DMA, 0));
+    /* Past the field time, short of the 100 us the reply waits. */
+    qtest_clock_step(t.qts, PAL_FRAME_NS / 2 - 2000000 + 20000);
+    g_assert_cmpint(find_packet(&t, PKT_DMA_DONE), ==, -1);
+    /* The field tick has run: it stamps the clock into the status block. */
+    g_assert_cmpuint(mem_word(&t, t.status + 4), !=, 0);
+
+    now = qtest_clock_step(t.qts, 1);
+    to = qtest_init(args);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(t.qts, uri);
+    sgi_migrate_resume(to);
+    qtest_sysbus_mmio_map(to, "/machine/peripheral/hub-ram", 0,
+                          HUB_ALIAS(TRANSFER_RAM));
+    qtest_sysbus_mmio_map(to, "/machine/peripheral/hub-ram-high", 0,
+                          HUB_ALIAS(HIGH_RAM));
+    d = t;
+    d.qts = to;
+    /* The destination's clock starts at 0, behind the held timer's expiry. */
+    qtest_clock_step(to, now + 1000000);
+    check_completion(&d, find_packet(&d, PKT_DMA_DONE), 0, 0, 288 * 1440, 1);
+    qtest_quit(to);
+    /* The later tests share this machine, which the migration stopped. */
+    qtest_qmp_assert_success(t.qts, "{'execute':'cont'}");
+    g_remove(sock);
+    g_rmdir(dir);
+}
+
+/*
+ * Without a capture-type word the input pipe's reset value, 4, captures one
+ * field (the field's bytes in word 6); the output pipe's, 1, wants a frame
+ * and does not play a field.
+ */
+static void test_reset_type_input(void *obj, void *data,
+                                  QGuestAllocator *alloc)
+{
+    Divo t;
+    uint64_t desc, buf, before;
+    int at;
+
+    divo_open(&t, obj, alloc);
+    before = sink_get(&t, "frames");
+    mb_send(&t, 0, op_word(OP_DMA_ABORT, 0));
+    ring_setup(&t);
+    mb_send(&t, 2, ctl_word(CTL_WIDTH, 720));
+    mb_send(&t, 3, ctl_word(CTL_FIELD_LINES, 243));
+    mb_send(&t, 4, ctl_word(CTL_ROW_DWORDS, 360));
+    desc = make_capture_buffer(&t, 22, &buf);
+    play_one(&t, desc, 22);
+    at = find_packet(&t, PKT_DMA_DONE);
+    g_assert_cmpint(at, >=, 0);
+    g_assert_cmpuint(entry_word(&t, at, 6), ==, 243 * 1440);
+    /* Pipe 0 captures: nothing is played to its sink. */
+    g_assert_cmpuint(sink_get(&t, "frames"), ==, before);
+}
+
+/* Output pipe: the capture type resets to 1, a frame. */
+static void test_reset_type_output(void *obj, void *data,
+                                   QGuestAllocator *alloc)
 {
     Divo t;
     uint64_t desc, before;
@@ -1282,21 +1891,7 @@ static bool reset_type_plays_field(void *obj, QGuestAllocator *alloc)
     desc = make_buffer(&t, 22, 0x15);
     play_one(&t, desc, 22);
     g_assert_cmpuint(count_packets(&t, PKT_DMA_DONE), ==, 1);
-    return sink_get(&t, "frames") > before;
-}
-
-/* Output pipe: the capture type resets to 1, a frame. */
-static void test_reset_type_output(void *obj, void *data,
-                                   QGuestAllocator *alloc)
-{
-    g_assert(!reset_type_plays_field(obj, alloc));
-}
-
-/* Input pipe: it resets to 4, one field. */
-static void test_reset_type_input(void *obj, void *data,
-                                  QGuestAllocator *alloc)
-{
-    g_assert(reset_type_plays_field(obj, alloc));
+    g_assert_cmpuint(sink_get(&t, "frames"), ==, before);
 }
 
 static void divo_register_nodes(void)
@@ -1396,6 +1991,42 @@ static void divo_register_nodes(void)
     qos_add_test("reset-type-output", "sgi-divo-linc", test_reset_type_output,
                  NULL);
     qos_add_test("reset-type-input", "sgi-divo-linc-in", test_reset_type_input,
+                 NULL);
+    qos_add_test("capture-frame-525", "sgi-divo-linc-in",
+                 test_capture_frame_525, NULL);
+    qos_add_test("capture-frame-525-dom1", "sgi-divo-linc-in",
+                 test_capture_frame_525_dom1, NULL);
+    qos_add_test("capture-frame-625", "sgi-divo-linc-in",
+                 test_capture_frame_625, NULL);
+    qos_add_test("capture-frame-625-dom1", "sgi-divo-linc-in",
+                 test_capture_frame_625_dom1, NULL);
+    qos_add_test("capture-fields", "sgi-divo-linc-in", test_capture_fields,
+                 NULL);
+    qos_add_test("capture-4-8", "sgi-divo-linc-in", test_capture_4_8, NULL);
+    qos_add_test("capture-r242-8", "sgi-divo-linc-in", test_capture_r242_8,
+                 NULL);
+    qos_add_test("capture-r242-10", "sgi-divo-linc-in", test_capture_r242_10,
+                 NULL);
+    qos_add_test("capture-r242-10-l", "sgi-divo-linc-in",
+                 test_capture_r242_10_l, NULL);
+    qos_add_test("capture-refused-64", "sgi-divo-linc-in",
+                 test_capture_refused_64, NULL);
+    qos_add_test("capture-refused-24", "sgi-divo-linc-in",
+                 test_capture_refused_24, NULL);
+    qos_add_test("capture-refused-rice", "sgi-divo-linc-in",
+                 test_capture_refused_rice, NULL);
+    qos_add_test("capture-refused-raster", "sgi-divo-linc-in",
+                 test_capture_refused_raster, NULL);
+    qos_add_test("capture-refused-pages", "sgi-divo-linc-in",
+                 test_capture_refused_pages, NULL);
+    qos_add_test("capture-refused-standard", "sgi-divo-linc-in",
+                 test_capture_refused_standard, NULL);
+    qos_add_test("capture-refused-type", "sgi-divo-linc-in",
+                 test_capture_refused_type, NULL);
+    qos_add_test("capture-refused-dominance", "sgi-divo-linc-in",
+                 test_capture_refused_dominance, NULL);
+    qos_add_test("capture-stop", "sgi-divo-linc-in", test_capture_stop, NULL);
+    qos_add_test("capture-migrate", "sgi-divo-linc-in", test_capture_migrate,
                  NULL);
     qos_add_test("straps-output", "sgi-divo-linc", test_straps_output, NULL);
     qos_add_test("straps-input", "sgi-divo-linc-in", test_straps_input, NULL);

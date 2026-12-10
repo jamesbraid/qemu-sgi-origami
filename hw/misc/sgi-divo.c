@@ -2,7 +2,8 @@
 /*
  * SGI DIVO video board: one LINC PCI function (a video pipe) with its
  * memory window, mailbox, flash and packet ring, and a firmware stand-in
- * that answers the mailbox.
+ * that answers the mailbox. Pipe 1 plays buffers out to a file sink; pipe 0
+ * fills them with a made-up picture.
  *
  * The facts and the stand-in's limits are in
  * docs/system/mips/sgi/hardware/divo.rst; comments cite its section names.
@@ -83,14 +84,20 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIDivoLincState, SGI_DIVO_LINC)
 #define CTL_INDEX_WIDTH         0x00
 #define CTL_INDEX_FIELD_LINES   0x01
 #define CTL_INDEX_ROW_DWORDS    0x02
+#define CTL_INDEX_TIMING        0x03
+#define CTL_INDEX_COMPRESSION   0x04
 #define CTL_INDEX_FRAME_MODE    0x06
+#define CTL_INDEX_DOMINANCE     0x07
+#define CTL_INDEX_SDTI          0x0a
 #define CTL_INDEX_DMA           0x13
+#define CTL_INDEX_RASTER        0x17
 /* "Starting a capture": the capture type, a frame of both fields or one. */
 #define CAPTURE_FRAME           1
 #define CAPTURE_FIELD           4
 #define DMA_DESC_HEADER         0x50
 #define DMA_PAGE_SIZE           (16 * KiB)
 #define PKT_DMA_DONE            0x8000
+#define PKT_CAPTURE_FAILED      0x80000000
 
 /* "Packet ring". */
 #define RING_ENTRIES            64
@@ -419,10 +426,248 @@ static void divo_play_frame(SGIDivoLincState *s, uint64_t word)
     sgi_video_frame_free(f);
 }
 
+/*
+ * "Capture buffer": the packings a capture writes. The host's packing is
+ * never sent to the board, so the row length picks one (an approximation);
+ * only those with a layout the guide draws and no alpha slot are offered.
+ */
+typedef enum {
+    CAP_Y0,
+    CAP_Y1,
+    CAP_CB,
+    CAP_CR,
+} CapComp;
+
+typedef struct {
+    uint8_t comp;
+    uint8_t bits;
+    /* Bits of "p" after the component: a copy of its top bits. */
+    uint8_t pad;
+} CapSlot;
+
+typedef struct {
+    const char *name;
+    unsigned group_pixels;
+    unsigned group_dwords;
+    /* The layout's smallest repeat, a whole number of bytes. */
+    unsigned repeat_pixels;
+    unsigned nslots;
+    CapSlot slots[4];
+} CapPacking;
+
+static const CapPacking cap_packings[] = {
+    { "4_8", 4, 1, 1, 1, { { CAP_Y0, 8, 0 } } },
+    { "R242_8", 2, 1, 2, 4, { { CAP_CB, 8, 0 }, { CAP_Y0, 8, 0 },
+                              { CAP_CR, 8, 0 }, { CAP_Y1, 8, 0 } } },
+    { "R242_10", 8, 5, 2, 4, { { CAP_CB, 10, 0 }, { CAP_Y0, 10, 0 },
+                               { CAP_CR, 10, 0 }, { CAP_Y1, 10, 0 } } },
+    { "R242_10_in_16_L", 2, 2, 2, 4, { { CAP_CB, 10, 6 }, { CAP_Y0, 10, 6 },
+                                       { CAP_CR, 10, 6 }, { CAP_Y1, 10, 6 } } },
+};
+
+static const CapPacking *divo_cap_packing(unsigned width, unsigned dwords)
+{
+    for (int i = 0; i < ARRAY_SIZE(cap_packings); i++) {
+        const CapPacking *p = &cap_packings[i];
+
+        if (width % p->group_pixels == 0 &&
+            dwords == width / p->group_pixels * p->group_dwords) {
+            return p;
+        }
+    }
+    return NULL;
+}
+
+/*
+ * The model's picture: a ramp of CCIR 601 YCbCr that differs by field and
+ * line, so a test can tell fields and rows apart. A video input has no
+ * source here, so this stands in for it (an approximation).
+ */
+static unsigned cap_sample(CapComp comp, unsigned x, unsigned line,
+                           unsigned field)
+{
+    switch (comp) {
+    case CAP_Y0:
+        return 16 + (x * 7 + line * 3 + field * 100) % 220;
+    case CAP_Y1:
+        return 16 + ((x + 1) * 7 + line * 3 + field * 100) % 220;
+    case CAP_CB:
+        return 16 + (x / 2 * 5 + line + field * 40) % 225;
+    default:
+        return 16 + (x / 2 * 3 + line * 2 + field * 60) % 225;
+    }
+}
+
+/* Bits from the most significant down, a byte's top bit first. */
+static void cap_put_bits(uint8_t *row, unsigned pos, unsigned n, uint32_t v)
+{
+    while (n--) {
+        if ((v >> n) & 1) {
+            row[pos / 8] |= 0x80 >> (pos % 8);
+        }
+        pos++;
+    }
+}
+
+static void divo_cap_row(const CapPacking *p, uint8_t *row, unsigned width,
+                         unsigned line, unsigned field)
+{
+    unsigned pos = 0;
+
+    for (unsigned x = 0; x < width; x += p->repeat_pixels) {
+        for (unsigned i = 0; i < p->nslots; i++) {
+            const CapSlot *sl = &p->slots[i];
+            unsigned v = cap_sample(sl->comp, x, line, field);
+
+            /* A 10-bit component takes the 8-bit one's top bits again. */
+            v = (v << (sl->bits - 8)) | (v >> (16 - sl->bits));
+            cap_put_bits(row, pos, sl->bits, v);
+            pos += sl->bits;
+            cap_put_bits(row, pos, sl->pad, v >> (sl->bits - sl->pad));
+            pos += sl->pad;
+        }
+    }
+}
+
+/* "Fields, rows and lines": true when this field takes the odd rows. */
+static bool divo_field_odd_rows(SGIDivoLincState *s, uint64_t count)
+{
+    bool dominance0 = s->control[CTL_INDEX_DOMINANCE] == 0;
+    bool line525 = s->control[CTL_INDEX_TIMING] == 0;
+
+    return (dominance0 != line525) != ((count & 1) == 0);
+}
+
+/*
+ * "Capture buffer", "Fields, rows and lines": fill the buffer a mailbox word
+ * names. False, with the reason logged, when the controls name a capture the
+ * model does not make; *bytes is what was written.
+ */
+static bool divo_capture_frame(SGIDivoLincState *s, uint64_t word,
+                               uint32_t *bytes)
+{
+    PCIDevice *pdev = PCI_DEVICE(s);
+    uint64_t desc = divo_dma_address(word);
+    unsigned pages = extract64(word, 49, 9);
+    unsigned type = s->control[CTL_INDEX_FRAME_MODE];
+    unsigned width = s->control[CTL_INDEX_WIDTH];
+    unsigned lines = s->control[CTL_INDEX_FIELD_LINES];
+    unsigned dwords = s->control[CTL_INDEX_ROW_DWORDS];
+    const CapPacking *pk;
+    g_autofree uint8_t *list = NULL;
+    g_autofree uint8_t *data = NULL;
+    uint64_t size, row_bytes;
+    unsigned fields, i;
+
+    *bytes = 0;
+    if (type != CAPTURE_FRAME && type != CAPTURE_FIELD) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-divo: capture type %u is neither "
+                      "a frame nor a field\n", type);
+        return false;
+    }
+    if (s->control[CTL_INDEX_TIMING] > 1) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-divo: video standard %u is neither "
+                      "525-line nor 625-line\n", s->control[CTL_INDEX_TIMING]);
+        return false;
+    }
+    if (s->control[CTL_INDEX_DOMINANCE] > 1) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-divo: field dominance %u is "
+                      "neither 0 nor 1\n", s->control[CTL_INDEX_DOMINANCE]);
+        return false;
+    }
+    if (s->control[CTL_INDEX_COMPRESSION] || s->control[CTL_INDEX_RASTER]) {
+        qemu_log_mask(LOG_UNIMP, "sgi-divo: a compressed or raster capture "
+                      "is not modelled\n");
+        return false;
+    }
+    pk = divo_cap_packing(width, dwords);
+    if (!width || !lines || !pk) {
+        qemu_log_mask(LOG_UNIMP, "sgi-divo: a capture of %u pixels in rows of "
+                      "%u dwords has no packing the model writes\n", width,
+                      dwords);
+        return false;
+    }
+    fields = type == CAPTURE_FRAME ? 2 : 1;
+    row_bytes = dwords * 4ULL;
+    size = fields * lines * row_bytes;
+    if (pages != DIV_ROUND_UP(size, DMA_PAGE_SIZE)) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-divo: a buffer of %u pages for a "
+                      "capture of %" PRIu64 " bytes\n", pages, size);
+        return false;
+    }
+    list = g_malloc(pages * 8);
+    data = g_malloc0(size);
+    if (pci_dma_read(pdev, desc + DMA_DESC_HEADER, list, pages * 8) !=
+        MEMTX_OK) {
+        qemu_log_mask(LOG_GUEST_ERROR, "sgi-divo: DMA descriptor at 0x%"
+                      PRIx64 " unreadable\n", desc);
+        return false;
+    }
+    for (unsigned f = 0; f < fields; f++) {
+        uint64_t count = s->msc + f;
+        bool odd = fields == 2 && divo_field_odd_rows(s, count);
+
+        for (unsigned k = 0; k < lines; k++) {
+            unsigned r = fields == 2 ? 2 * k + odd : k;
+
+            divo_cap_row(pk, data + r * row_bytes, width, k, count & 1);
+        }
+    }
+    /*
+     * Approximation: the page rates a capture buffer's byte order unknown.
+     * Reversing each dword, as playout undoes it, gives the guide's layout.
+     */
+    for (i = 0; i < size; i += 4) {
+        stl_he_p(data + i, bswap32(ldl_he_p(data + i)));
+    }
+    for (i = 0; i < pages; i++) {
+        uint64_t page = divo_dma_u64(list + 8 * i);
+        uint64_t off = (uint64_t)i * DMA_PAGE_SIZE;
+
+        if (pci_dma_write(pdev, page, data + off,
+                          MIN(DMA_PAGE_SIZE, size - off)) != MEMTX_OK) {
+            qemu_log_mask(LOG_GUEST_ERROR, "sgi-divo: page %u at 0x%"
+                          PRIx64 " unwritable\n", i, page);
+            return false;
+        }
+    }
+    *bytes = size;
+    return true;
+}
+
+/*
+ * "The completion packet": the words past the common ones. The VITC is made
+ * up: a time code counting frames from the start of the stream as non-drop
+ * (an approximation; the page gives no source for it). The SDTI status word
+ * stays 0.
+ */
+static void divo_capture_words(SGIDivoLincState *s, uint32_t *w)
+{
+    bool line625 = s->control[CTL_INDEX_TIMING] == 1;
+    uint64_t frames = s->msc / 2;
+    unsigned fps = line625 ? 25 : 30;
+
+    w[7] = 1;
+    w[9] = frames / fps / 3600 % 24;
+    w[10] = frames / fps / 60 % 60;
+    w[11] = frames / fps % 60;
+    w[12] = frames % fps;
+    w[13] = line625 ? 0x204 : 0x102;
+    w[23] = s->control[CTL_INDEX_SDTI] != 0;
+}
+
 static int64_t divo_frame_ns(SGIDivoLincState *s)
 {
-    return s->control[CTL_INDEX_FIELD_LINES] == 243 ?
-           NANOSECONDS_PER_SECOND * 1001 / 30000 : NANOSECONDS_PER_SECOND / 25;
+    bool line525 = s->pipe ? s->control[CTL_INDEX_FIELD_LINES] == 243 :
+                             s->control[CTL_INDEX_TIMING] == 0;
+    int64_t frame = line525 ? NANOSECONDS_PER_SECOND * 1001 / 30000 :
+                              NANOSECONDS_PER_SECOND / 25;
+
+    /* The input pipe completes a buffer for each field in field mode. */
+    if (!s->pipe && s->control[CTL_INDEX_FRAME_MODE] != CAPTURE_FRAME) {
+        return frame / 2;
+    }
+    return frame;
 }
 
 static void divo_arm_frame(SGIDivoLincState *s)
@@ -494,7 +739,14 @@ static void divo_frame_tick(void *opaque)
         s->desc[0] = s->desc[1];
         s->desc_count--;
         slot = (word >> OP_SHIFT) == OP_DMA_BUFFER1;
-        divo_play_frame(s, word);
+        /* "Pipe and direction": pipe 0 captures, pipe 1 plays out. */
+        if (s->pipe) {
+            divo_play_frame(s, word);
+        } else if (divo_capture_frame(s, word, &w[6])) {
+            divo_capture_words(s, w);
+        } else {
+            w[0] = PKT_CAPTURE_FAILED;
+        }
         w[1] = slot;
         w[2] = ust >> 32;
         w[3] = ust;
@@ -922,6 +1174,10 @@ static void divo_realize(PCIDevice *dev, Error **errp)
     if (s->pipe > 1) {
         error_setg(errp, "sgi-divo-linc: pipe must be 0 or 1");
         return;
+    }
+    if (s->pipe == 0 && s->out_sink) {
+        qemu_log_mask(LOG_UNIMP, "sgi-divo: pipe 0 captures, so its "
+                      "out-sink never receives a frame\n");
     }
     dev->config[PCI_INTERRUPT_PIN] = 1;
     s->reply_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, divo_reply_fire, s);
