@@ -132,6 +132,16 @@ Identity
        confirms the numbering.
      - *inferred*
      - :src:`sonic-usp-driver-ip30-9.2.5 0xbd8`.
+   * - The library also tries vendor ``0x1263`` with devices ``0x0065`` and
+       ``0x012d``, but only when a key is held at start-up, and no driver
+       for either ships.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5df8dc0`,
+       :src:`sonic-usp-library-9.2.5 0x5df8e34`,
+       :src:`sonic-usp-library-9.2.5 0x5df8ee8`
+   * - What devices ``0x0065`` and ``0x012d`` are. Nothing else names them.
+     - *unknown*
+     - A board or a Sonic hardware document that lists them.
    * - The class code, subsystem IDs, the size of base address register 0,
        the type and size of base address register 1, and the interrupt
        pin value. Neither the driver nor the library reads configuration
@@ -161,6 +171,13 @@ matters.
      - *software expectation*
      - :src:`sonic-usp-library-9.2.5 0x5e2dd30`,
        :src:`sonic-usp-library-9.2.5 0x5e2de30`.
+   * - The library reads the register back after most writes. The nearest
+       write routine is at ``0x5e2de30``; whether the read is inside it
+       was not checked. That the read flushes a posted write is
+       *inferred* from that habit. The SCSI glue status read is in the
+       control block table below.
+     - *software expectation*
+     - :src:`sonic-usp-library-9.2.5 0x5e2de30`
    * - What bits 23:0 of a read return, and whether the board or the host
        bridge swaps bytes on the way, since the library sees the word
        after any bridge swap.
@@ -274,6 +291,17 @@ base held in the board record. Every register is a byte in bits 31:24.
        :src:`sonic-usp-library-9.2.5 0x5de3ff4`,
        :src:`sonic-usp-driver-ip30-9.2.5 0x3808`
    * - ``+0x54``
+     - The driver's interrupt handler clears bit 0 with a 32-bit store of
+       a value the library supplies, at the window offset the library
+       supplies (``0x80054`` for this register). The library keeps that
+       value as a raw byte in the low bits of the word, not in bits 31:24,
+       so the store most likely writes zero to the whole register and not
+       only to bit 0. Nothing was run on a board.
+     - *inferred*
+     - :src:`sonic-usp-driver-ip30-9.2.5 0x3808`,
+       :src:`sonic-usp-library-9.2.5 0x5e2e080`,
+       :src:`sonic-usp-library-9.2.5 0x5e2e0e0`
+   * - ``+0x54``
      - Bit 3 is set while the library talks to the analog/digital I/O
        adapter in command mode, and bit 1 around transfers between
        on-board static RAM and dynamic RAM. The names are the use the
@@ -348,16 +376,20 @@ and the DSP cannot change
        :src:`sonic-usp-library-9.2.5 0x5dfe370-0x5dfebb0`
    * - The DSPs are DSP56001-family parts. They accept a 512-word host
        bootstrap with the low byte last, their programs use the DSP56001
-       vector layout with host-command vectors from ``P:0x26``, and the
-       resident monitor sets the peripheral registers at ``X:0xffe0`` to
-       ``X:0xffe5``, ``X:0xffe8`` and ``X:0xfffe``.
+       vector layout, and the resident monitor sets the peripheral
+       registers at ``X:0xffe0`` to ``X:0xffe5``, ``X:0xffe8`` and
+       ``X:0xfffe``.
      - *inferred*
      - The load sequence below; the vector table is
        :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 6-4`.
+       In it ``P:0x20`` and ``P:0x22`` are the host receive and transmit
+       data vectors, ``P:0x24`` the default host command and ``P:0x26`` to
+       ``P:0x3c`` further host commands, so the monitor's vectors (below)
+       follow that layout.
        The monitor image is in the library's embedded resource fork at
        file offset ``0x530248``
        (:src:`sonic-usp-library-9.2.5 0x530248`).
-   * - The part is a DSP56002 rather than a plain DSP56001. The monitor
+   * - The part is likely a DSP56002 rather than a plain DSP56001. The monitor
        of this board's generation, and not the older generation's, writes
        ``0x050001`` to ``X:0xfffd`` and ``0x001111`` to ``X:0xfffe`` at
        start-up, and the DSP56001 manual lists no register at
@@ -431,6 +463,14 @@ Loading a DSP
        depends on how the board wires its external memory.
      - *unknown*
      - A schematic, or a power-on probe of a DSP.
+   * - Every statement here about the monitor image was read from a
+       disassembly made with a decoder for the later DSP56300 family, which
+       accepts the DSP56000 instruction subset. It is not a DSP56001
+       decoder, so a rare encoding could be misread. The read-through of
+       the monitor found nothing inconsistent, and the words that do not
+       decode in it are its handler table, which is data.
+     - *inferred*
+     - The monitor image, :src:`sonic-usp-library-9.2.5 0x530248`.
    * - Second stage. The first-stage image is a resident monitor of 466
        words in two program-memory segments covering ``P:0x0000`` to
        ``P:0x01d1``, with its reset entry at ``P:0x40``. It enables the
@@ -455,6 +495,25 @@ Loading a DSP
      - The monitor image, and the library's DSP-memory write routine
        (:src:`sonic-usp-library-9.2.5 0x5dc52c0`). Both were read, not
        run.
+   * - The monitor's other host command is ``0x12``, vector ``P:0x24``,
+       the DSP56001's default host-command vector. The CVR value that
+       requests it is ``0x92``, which is derived and not read: the library
+       writes ``0x93`` for ``0x13`` (HC set, vector in bits 4:0), and the
+       manual makes the vector address twice the vector number
+       (:src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 10-22`).
+       The next word the host queues indexes a table of 32 handlers at
+       ``P:0xeb``. They include a software reset (the DSP reset
+       instruction, then a jump to ``P:0``), clearing the DSP's own
+       interrupt request (bit 2 of ``X:0xffe5``), setting and clearing
+       bits in a memory word, a fill and an interleave. The monitor also
+       serves the host interface's receive and transmit interrupts,
+       vectors ``P:0x20`` and ``P:0x22``, through a queue in X memory.
+     - *software expectation*
+     - The monitor image, :src:`sonic-usp-library-9.2.5 0x530248`.
+   * - Whether the library issues host command ``0x12``. It was not
+       traced.
+     - *unknown*
+     - The library's writes to CVR, traced from the DSP-memory routines.
    * - The kernel driver's own use of the same command reads two 24-bit
        values: it waits for TXDE and writes ``0x000001``, waits for TXDE
        and writes ``0x200002``, waits for TRDY and writes ``0x93`` to
