@@ -155,6 +155,52 @@ class SubprojectLicences(unittest.TestCase):
         self.assertEqual([(p.name, n) for p, n in found],
                          [('LICENSE-MIT', 'anyhow-1.0.98.LICENSE-MIT')])
 
+    def test_libchdman_ships_the_licences_of_the_code_it_vendors(self):
+        crate = 'libchdman-rs-0.289.5'
+        expected = {f'{crate}.{name}': f'{crate}/{path}' for name, path in (
+            ('LICENSE', 'LICENSE'),
+            ('mame.COPYING', 'mame-chd-src/COPYING'),
+            ('mame.BSD-3-Clause', 'mame-chd-src/docs/legal/BSD-3-Clause'),
+            ('md5.h', 'mame-chd-src/src/lib/util/md5.h'),
+            ('lzma-sdk.txt', 'mame-chd-src/3rdparty/lzma/DOC/lzma-sdk.txt'),
+            ('flac.COPYING.Xiph', 'mame-chd-src/3rdparty/flac/COPYING.Xiph'),
+            ('utf8proc.LICENSE.md', 'mame-chd-src/3rdparty/utf8proc/LICENSE.md'),
+            ('zstd.COPYING', 'mame-chd-src/3rdparty/zstd/COPYING'),
+            ('zstd.LICENSE', 'mame-chd-src/3rdparty/zstd/LICENSE'))}
+        with tempfile.TemporaryDirectory() as tmp:
+            source, crate_dir = self.libchdman_source(Path(tmp))
+            build = self.build_with(source, 'libchdman')
+            with mock.patch.object(pkg, 'SOURCE', source):
+                found = pkg.used_subproject_licences(build)
+                self.assertEqual({n: p.read_text() for p, n in found}, expected)
+                self.assertEqual(len(found), len(expected))
+                (crate_dir / 'mame-chd-src/3rdparty/zstd/LICENSE').unlink()
+                with self.assertRaisesRegex(pkg.PackageError, 'zstd/LICENSE'):
+                    pkg.used_subproject_licences(build)
+
+    def libchdman_source(self, source):
+        crate = source / 'subprojects/libchdman-rs-0.289.5'
+        for rel in ('LICENSE', 'mame-chd-src/COPYING',
+                    'mame-chd-src/docs/legal/BSD-3-Clause',
+                    'mame-chd-src/src/lib/util/md5.h',
+                    'mame-chd-src/3rdparty/lzma/DOC/lzma-sdk.txt',
+                    'mame-chd-src/3rdparty/flac/COPYING.Xiph',
+                    'mame-chd-src/3rdparty/utf8proc/LICENSE.md',
+                    'mame-chd-src/3rdparty/zstd/COPYING',
+                    'mame-chd-src/3rdparty/zstd/LICENSE'):
+            (crate / rel).parent.mkdir(parents=True, exist_ok=True)
+            (crate / rel).write_text(f'libchdman-rs-0.289.5/{rel}')
+        (source / 'subprojects/libchdman.wrap').write_text(
+            '[wrap-file]\ndirectory = libchdman-rs-0.289.5\n')
+        return source, crate
+
+    def build_with(self, source, name):
+        build = source / 'build'
+        (build / 'meson-info').mkdir(parents=True)
+        (build / 'meson-info/intro-projectinfo.json').write_text(
+            json.dumps({'subprojects': [{'name': name}]}))
+        return build
+
 
 class Libraries(unittest.TestCase):
     ELF = """\

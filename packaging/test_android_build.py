@@ -55,13 +55,51 @@ def make_build(root):
         (build / program).write_bytes(b'\x7fELF')
     receipt = {'programs': {name: {'needed': ['libc.so']} for name in android.PROGRAMS}}
     (build / 'android-build-receipt.json').write_text(json.dumps(receipt))
+    (build / 'config-host.h').write_text('#define CONFIG_HAVE_SGI_GPU 1\n')
     (build / 'tests/unit').mkdir(parents=True)
     for test in android.PUBLISHED_TESTS:
         (build / 'tests/unit' / test).write_bytes(b'\x7fELF' + test.encode())
     return build, work, out
 
 
+LIBCXX_NOTICE = ('The LLVM Project is under the Apache License v2.0\n'
+                 'The libc++ library is dual licensed under both the University of Illinois\n')
+
+
+def make_ndk(root, notice=LIBCXX_NOTICE):
+    """An NDK with libc++_shared.so for arm64 and, if given, its licence notice."""
+    llvm = root / 'ndk/toolchains/llvm/prebuilt/linux-x86_64'
+    (llvm / 'sysroot/usr/lib/aarch64-linux-android').mkdir(parents=True)
+    (llvm / 'sysroot/usr/lib/aarch64-linux-android/libc++_shared.so').write_bytes(b'\x7fELFlib')
+    if notice is not None:
+        (llvm / 'NOTICE').write_text(notice)
+    return root / 'ndk'
+
+
+def needing_libcxx(build):
+    """Record in the build's receipt that a program imports libc++_shared.so."""
+    receipt = json.loads((build / 'android-build-receipt.json').read_text())
+    receipt['programs']['qemu-img']['needed'].append('libc++_shared.so')
+    (build / 'android-build-receipt.json').write_text(json.dumps(receipt))
+
+
+def with_libcxx(args, **kwargs):
+    text = fake_llvm(args)
+    return text + ' 0x1 (NEEDED) Shared library: [libc++_shared.so]\n' if args[1] == '-dW' else text
+
+
 class AndroidBuild(unittest.TestCase):
+    def setUp(self):
+        sysroot = tempfile.TemporaryDirectory()
+        self.addCleanup(sysroot.cleanup)
+        self.sysroot = Path(sysroot.name)
+        texts = self.sysroot / 'share/doc/rust/licenses'
+        texts.mkdir(parents=True)
+        (texts / 'Apache-2.0.txt').write_text('apache')
+        patcher = patch.object(android, 'rust_sysroot', return_value=self.sysroot)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_configure_keeps_android_runtime_dynamic(self):
         args = android.configure_args(Path('/ndk'), 'arm64')
         self.assertIn('--target-list=mips64-softmmu', args)
@@ -165,13 +203,7 @@ class AndroidBuild(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             build, work, out = make_build(root)
-            ndk = root / 'ndk'
-            libcxx = ndk / 'toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib/aarch64-linux-android'
-            libcxx.mkdir(parents=True)
-            (libcxx / 'libc++_shared.so').write_bytes(b'\x7fELFlib')
-            def with_libcxx(args, **kwargs):
-                text = fake_llvm(args)
-                return text + ' 0x1 (NEEDED) Shared library: [libc++_shared.so]\n' if args[1] == '-dW' else text
+            ndk = make_ndk(root)
             with (patch.object(android, 'run'),
                   patch.object(android, 'capture', side_effect=with_libcxx)):
                 archive = android.pack(build, ndk, work, 'arm64', out, None)
@@ -184,10 +216,67 @@ class AndroidBuild(unittest.TestCase):
             self.assertEqual(emulator, (build / 'qemu-system-mips64').read_bytes())
             for name in ('SHA256SUMS', 'README.md', 'lib/libc++_shared.so',
                          'licenses/glib.copyright', 'licenses/qemu.COPYING',
+                         'licenses/libc++.NOTICE',
                          'qemu-system-mips64-unstripped', *android.PUBLISHED_TESTS):
                 self.assertIn(name, names)
             self.assertEqual(sorted(line.split('  ')[1] for line in sums.splitlines()), sorted(files))
             self.assertIn(hashlib.sha256(emulator).hexdigest() + '  qemu-system-mips64-unstripped', sums)
+
+    def test_archive_ships_the_libcxx_licence_with_libcxx_and_refuses_without_it(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            build, work, out = make_build(root)
+            needing_libcxx(build)
+            ndk = make_ndk(root)
+            with (patch.object(android, 'run'),
+                  patch.object(android, 'capture', side_effect=with_libcxx)):
+                archive = android.pack(build, ndk, work, 'arm64', out, None)
+            with tarfile.open(archive) as tar:
+                self.assertEqual(tar.extractfile('licenses/libc++.NOTICE').read().decode(),
+                                 LIBCXX_NOTICE)
+                self.assertIn('lib/libc++_shared.so', tar.getnames())
+        for notice in (None, 'The LLVM Project is under the Apache License v2.0\n'):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                build, work, out = make_build(root)
+                needing_libcxx(build)
+                ndk = make_ndk(root, notice)
+                with (self.subTest(notice=notice),
+                      patch.object(android, 'run'),
+                      patch.object(android, 'capture', side_effect=with_libcxx),
+                      self.assertRaisesRegex(ValueError, 'libc[+][+]')):
+                    android.pack(build, ndk, work, 'arm64', out, None)
+
+    def test_archives_ship_the_gpu_and_rust_std_licences(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build, work, out = make_build(Path(directory))
+            with (patch.object(android, 'run'),
+                  patch.object(android, 'capture', side_effect=fake_llvm)):
+                archive = android.pack(build, Path('/ndk'), work, 'arm64', out, None)
+            for name in (archive.name, archive.name.replace('.tar.gz', '-tests.tar.gz')):
+                with tarfile.open(archive.with_name(name)) as tar:
+                    names = tar.getnames()
+                    self.assertEqual(tar.extractfile('licenses/rust.Apache-2.0.txt').read(), b'apache')
+                self.assertIn('licenses/sgi-gpu.THIRD-PARTY-NOTICES.txt', names)
+
+    def test_gpu_notices_only_ship_when_the_gpu_back_end_linked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build, work, out = make_build(Path(directory))
+            (build / 'config-host.h').write_text('')
+            with (patch.object(android, 'run'),
+                  patch.object(android, 'capture', side_effect=fake_llvm)):
+                archive = android.pack(build, Path('/ndk'), work, 'arm64', out, None)
+            with tarfile.open(archive) as tar:
+                self.assertNotIn('licenses/sgi-gpu.THIRD-PARTY-NOTICES.txt', tar.getnames())
+
+    def test_archive_refuses_a_toolchain_without_rust_licence_texts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build, work, out = make_build(Path(directory))
+            (self.sysroot / 'share/doc/rust/licenses/Apache-2.0.txt').unlink()
+            with (patch.object(android, 'run'),
+                  patch.object(android, 'capture', side_effect=fake_llvm),
+                  self.assertRaisesRegex(ValueError, 'Rust licence')):
+                android.pack(build, Path('/ndk'), work, 'arm64', out, None)
 
     def test_tests_archive_refuses_a_test_without_16k_alignment(self):
         with tempfile.TemporaryDirectory() as directory:

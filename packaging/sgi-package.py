@@ -341,6 +341,22 @@ def build_qemu(name, arch, build, env, pkgversion, jobs):
 
 # ---------------------------------------------------------------- staging --
 
+# Licence texts below a subproject's top directory: (path in the unpacked
+# directory, suffix of its name in licenses/).
+SUBPROJECT_LICENCES = {
+    'libchdman': [
+        ('mame-chd-src/COPYING', 'mame.COPYING'),
+        ('mame-chd-src/docs/legal/BSD-3-Clause', 'mame.BSD-3-Clause'),
+        ('mame-chd-src/src/lib/util/md5.h', 'md5.h'),
+        ('mame-chd-src/3rdparty/lzma/DOC/lzma-sdk.txt', 'lzma-sdk.txt'),
+        ('mame-chd-src/3rdparty/flac/COPYING.Xiph', 'flac.COPYING.Xiph'),
+        ('mame-chd-src/3rdparty/utf8proc/LICENSE.md', 'utf8proc.LICENSE.md'),
+        ('mame-chd-src/3rdparty/zstd/COPYING', 'zstd.COPYING'),
+        ('mame-chd-src/3rdparty/zstd/LICENSE', 'zstd.LICENSE'),
+    ],
+}
+
+
 def used_subproject_licences(build):
     """Licence files of the bundled subprojects this build configured.
 
@@ -373,6 +389,12 @@ def used_subproject_licences(build):
             for entry in sorted(directory.iterdir()):
                 if entry.is_file() and LICENSE_NAME.match(entry.name):
                     found.append((entry, f'{directory.name}.{entry.name}'))
+            for relative, suffix in SUBPROJECT_LICENCES.get(sub, ()):
+                if not (directory / relative).is_file():
+                    raise PackageError(f'{sub} has no {relative} to ship '
+                                       f'in {directory}')
+                found.append((directory / relative,
+                              f'{directory.name}.{suffix}'))
     return found
 
 
