@@ -72,6 +72,7 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIDivoLincState, SGI_DIVO_LINC)
 #define OP_BUFFER_BASE          0x0c
 #define OP_CLOCK_OFFSET         0x0d
 #define OP_READ_BYTE            0x10
+#define OP_READ_HALF            0x11
 #define OP_READ_WORD            0x12
 #define OP_BLOCK_SEND           0x20
 #define OP_DMA_BUFFER0          0x21
@@ -95,8 +96,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIDivoLincState, SGI_DIVO_LINC)
 #define RING_ENTRIES            64
 #define RING_ENTRY_SIZE         0x80
 #define RING_VALID              0x7c
-#define PKT_SYNC_BYTE           0x10000
-#define PKT_SYNC_WORD           0x20000
+#define PKT_READ_REPLY          0x04000000
+#define READ_UNALIGNED          14
+#define READ_ADDR_BITS          26
 #define PKT_CONSUMER            0x01000000
 #define PKT_BLOCK_DONE          0x08000000
 #define PKT_VIDEO_PACKER_DONE   0x20000000
@@ -526,6 +528,26 @@ static void divo_block_exec(SGIDivoLincState *s, uint64_t word, size_t len)
     }
 }
 
+/*
+ * "Firmware stand-in": a register read. Code 14 leaves the value unwritten in
+ * the firmware; the model sends 0.
+ */
+static void divo_read(SGIDivoLincState *s, unsigned op, uint64_t word)
+{
+    unsigned size = op == OP_READ_WORD ? 4 : 1 << (op - OP_READ_BYTE);
+    uint32_t addr = extract64(word, 0, READ_ADDR_BITS);
+
+    if (op == OP_READ_HALF) {
+        qemu_log_mask(LOG_UNIMP, "sgi-divo: halfword read at 0x%x: no caller "
+                      "was seen\n", addr);
+    }
+    if (addr & (size - 1)) {
+        divo_post(s, PKT_READ_REPLY, 0, READ_UNALIGNED);
+    } else {
+        divo_post(s, PKT_READ_REPLY, 0, 0);
+    }
+}
+
 /* "Firmware stand-in": the whole of the board's answer to a command word. */
 static void divo_command(SGIDivoLincState *s, unsigned slot, uint64_t word)
 {
@@ -564,10 +586,9 @@ static void divo_command(SGIDivoLincState *s, unsigned slot, uint64_t word)
         divo_ring_consumed(s, word);
         break;
     case OP_READ_BYTE:
-        divo_post(s, PKT_SYNC_BYTE, 0, 0);
-        break;
+    case OP_READ_HALF:
     case OP_READ_WORD:
-        divo_post(s, PKT_SYNC_WORD, 0, 0);
+        divo_read(s, op, word);
         break;
     case OP_BLOCK_SEND:
         divo_block_exec(s, word, extract64(word, 51, 7) * 8);

@@ -42,7 +42,10 @@
 #define OP_BUFFER_BASE      0x0c
 #define OP_RING_CONSUMED    0x0b
 #define OP_READ_BYTE        0x10
+#define OP_READ_HALF        0x11
 #define OP_READ_WORD        0x12
+#define PKT_READ_REPLY      0x04000000
+#define READ_UNALIGNED      14
 #define OP_BLOCK_SEND       0x20
 #define OP_DMA_BUFFER0      0x21
 #define OP_LOAD_FIRST       0x23
@@ -319,24 +322,54 @@ static void test_consumer(void *obj, void *data, QGuestAllocator *alloc)
     g_assert_cmphex(mem_word(&t, status + STATUS_CONSUMER), ==, 8);
 }
 
-/* Approximation: the byte reads and word reads get their reply types. */
+/*
+ * A read of any width gets the type the firmware sends, the value of the
+ * load's width in word 1 and the return code in word 2.
+ */
 static void test_standin_replies(void *obj, void *data, QGuestAllocator *alloc)
 {
+    static const unsigned ops[] = { OP_READ_BYTE, OP_READ_HALF, OP_READ_WORD };
     Divo t;
 
     divo_open(&t, obj, alloc);
     ring_setup(&t);
     /* Entry 0 is the consumer packet for the announcement itself. */
-    mb_send(&t, 1, op_word(OP_READ_BYTE, 0x7e08000));
-    g_assert_cmphex(entry_word(&t, 1, 0), ==, 0x01000000);
-    g_assert(entry_valid(&t, 2));
-    g_assert_cmphex(entry_word(&t, 2, 0), ==, 0x10000);
-    g_assert_cmphex(entry_word(&t, 2, 1), ==, 0);
-    g_assert_cmphex(entry_word(&t, 2, 2), ==, 0);
-    g_assert(!entry_valid(&t, 3));
-    mb_send(&t, 2, op_word(OP_READ_WORD, 0x5000004));
-    g_assert(entry_valid(&t, 4));
-    g_assert_cmphex(entry_word(&t, 4, 0), ==, 0x20000);
+    for (unsigned i = 0; i < ARRAY_SIZE(ops); i++) {
+        mb_send(&t, 1 + i, op_word(ops[i], 0x7e08004));
+        g_assert_cmphex(entry_word(&t, 1 + 2 * i, 0), ==, 0x01000000);
+        g_assert(entry_valid(&t, 2 + 2 * i));
+        g_assert_cmphex(entry_word(&t, 2 + 2 * i, 0), ==, PKT_READ_REPLY);
+        g_assert_cmphex(entry_word(&t, 2 + 2 * i, 1), ==, 0);
+        g_assert_cmphex(entry_word(&t, 2 + 2 * i, 2), ==, 0);
+        g_assert(!entry_valid(&t, 3 + 2 * i));
+    }
+}
+
+/* An unaligned halfword or word read fails with code 14; a byte never does. */
+static void test_standin_unaligned(void *obj, void *data,
+                                   QGuestAllocator *alloc)
+{
+    static const struct {
+        unsigned op;
+        uint32_t addr;
+        unsigned code;
+    } reads[] = {
+        { OP_READ_BYTE, 0x7e08001, 0 },
+        { OP_READ_HALF, 0x7e08001, READ_UNALIGNED },
+        { OP_READ_HALF, 0x7e08002, 0 },
+        { OP_READ_WORD, 0x7e08001, READ_UNALIGNED },
+        { OP_READ_WORD, 0x7e08002, READ_UNALIGNED },
+        { OP_READ_WORD, 0x7e08004, 0 },
+    };
+    Divo t;
+
+    divo_open(&t, obj, alloc);
+    ring_setup(&t);
+    for (unsigned i = 0; i < ARRAY_SIZE(reads); i++) {
+        mb_send(&t, 1 + i, op_word(reads[i].op, reads[i].addr));
+        g_assert_cmphex(entry_word(&t, 2 + 2 * i, 0), ==, PKT_READ_REPLY);
+        g_assert_cmpuint(entry_word(&t, 2 + 2 * i, 2), ==, reads[i].code);
+    }
 }
 
 /* Approximation: block sends and loads read their DMA and complete. */
@@ -397,7 +430,7 @@ static void test_ring_position(void *obj, void *data, QGuestAllocator *alloc)
     g_assert(!entry_valid(&t, 12));
     qtest_writel(t.qts, HUB_ALIAS(t.ring) + 11 * ENTRY + VALID, 0);
     settle(&t);
-    g_assert_cmphex(entry_word(&t, 11, 0), ==, 0x10000);
+    g_assert_cmphex(entry_word(&t, 11, 0), ==, PKT_READ_REPLY);
     g_assert(!entry_valid(&t, 12));
 
     /* The ring wraps after 64 entries; entry 0 still holds an old packet. */
@@ -422,10 +455,10 @@ static void test_ring_late_report(void *obj, void *data,
     mb_send(&t, 3, op_word(OP_READ_BYTE, 0));
     g_assert_cmphex(entry_word(&t, 3, 0), ==, 0x01000000);
     g_assert_cmphex(entry_word(&t, 3, 1), ==, 3);
-    g_assert_cmphex(entry_word(&t, 4, 0), ==, 0x10000);
+    g_assert_cmphex(entry_word(&t, 4, 0), ==, PKT_READ_REPLY);
     /* The packets already there are not overwritten. */
     g_assert_cmphex(entry_word(&t, 1, 1), ==, 1);
-    g_assert_cmphex(entry_word(&t, 2, 0), ==, 0x10000);
+    g_assert_cmphex(entry_word(&t, 2, 0), ==, PKT_READ_REPLY);
 }
 
 /* A full ring holds packets back, in order, until the host reads entries. */
@@ -450,10 +483,10 @@ static void test_ring_full(void *obj, void *data, QGuestAllocator *alloc)
     }
     settle(&t);
     settle(&t);
-    g_assert_cmphex(entry_word(&t, 0, 0), ==, 0x10000);
+    g_assert_cmphex(entry_word(&t, 0, 0), ==, PKT_READ_REPLY);
     g_assert_cmphex(entry_word(&t, 1, 0), ==, 0x01000000);
     g_assert_cmphex(entry_word(&t, 1, 1), ==, 1);
-    g_assert_cmphex(entry_word(&t, 2, 0), ==, 0x10000);
+    g_assert_cmphex(entry_word(&t, 2, 0), ==, PKT_READ_REPLY);
     g_assert(entry_valid(&t, 2));
 }
 
@@ -585,6 +618,27 @@ static void test_ring_held_reset(void *obj, void *data, QGuestAllocator *alloc)
     g_assert(!entry_valid(&t, 1));
 }
 
+/* A halfword read is answered and logged: no caller of it was seen. */
+static void test_half_read_logged(void *obj, void *data,
+                                  QGuestAllocator *alloc)
+{
+    Divo t;
+    g_autofree char *path = NULL, *text = NULL;
+
+    divo_open(&t, obj, alloc);
+    path = log_start(&t, "half.log");
+    ring_setup(&t);
+    mb_send(&t, 1, op_word(OP_READ_BYTE, 0x7e08004));
+    text = log_read(path);
+    g_assert_null(strstr(text, "halfword read"));
+    g_free(g_steal_pointer(&text));
+    mb_send(&t, 2, op_word(OP_READ_HALF, 0x7e08004));
+    text = log_read(path);
+    g_assert_nonnull(strstr(text, "halfword read at 0x3e08004"));
+    g_assert_cmphex(entry_word(&t, 4, 0), ==, PKT_READ_REPLY);
+    unlink(path);
+}
+
 /* A host that zeroes its ring and announces it again gets entry 0 back. */
 static void test_ring_reannounce(void *obj, void *data, QGuestAllocator *alloc)
 {
@@ -601,7 +655,7 @@ static void test_ring_reannounce(void *obj, void *data, QGuestAllocator *alloc)
     g_assert_cmphex(entry_word(&t, 0, 0), ==, 0x01000000);
     mb_send(&t, 11, op_word(OP_READ_BYTE, 0));
     g_assert_cmphex(entry_word(&t, 1, 0), ==, 0x01000000);
-    g_assert_cmphex(entry_word(&t, 2, 0), ==, 0x10000);
+    g_assert_cmphex(entry_word(&t, 2, 0), ==, PKT_READ_REPLY);
     g_assert(!entry_valid(&t, 3));
 }
 
@@ -1203,6 +1257,8 @@ static void divo_register_nodes(void)
     qos_add_test("consumer", "sgi-divo-linc", test_consumer, NULL);
     qos_add_test("standin-replies", "sgi-divo-linc", test_standin_replies,
                  NULL);
+    qos_add_test("standin-unaligned", "sgi-divo-linc", test_standin_unaligned,
+                 NULL);
     qos_add_test("standin-blocks", "sgi-divo-linc", test_standin_blocks,
                  NULL);
     qos_add_test("standin-unknown", "sgi-divo-linc", test_standin_unknown,
@@ -1216,6 +1272,8 @@ static void divo_register_nodes(void)
     qos_add_test("ring-held-reannounce", "sgi-divo-linc",
                  test_ring_held_reannounce, NULL);
     qos_add_test("ring-held-reset", "sgi-divo-linc", test_ring_held_reset,
+                 NULL);
+    qos_add_test("half-read-logged", "sgi-divo-linc", test_half_read_logged,
                  NULL);
     qos_add_test("ring-reannounce", "sgi-divo-linc", test_ring_reannounce,
                  NULL);
