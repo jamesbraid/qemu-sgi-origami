@@ -486,9 +486,11 @@ bits and 720 at 32. Both 360 and 540 were seen from guests, the first from
 The capture type is 1 for a frame of both fields, whose word 1 is half the
 buffer's lines, and other values for one field of word 1's lines. The model
 plays a frame of both fields only for type 1 and one field otherwise, and
-a reset sets type 1 (*approximation* for the other values: 4 is the value
-the host writes when it is asked for 0 and for 4, and the firmware takes
-it as one field, see `Video in`_).
+a reset sets type 1 on pipe 1 and 4 on pipe 0. A function made without a
+``pipe`` property is pipe 0, so it resets to field mode, not frame mode
+(*approximation* for the other values: 4 is the value the host writes when
+it is asked for 0 and for 4, and the firmware takes it as one field, see
+`Video in`_).
 
 The host chooses the packing among the 51 of the plug-in's table, at
 ``0x7e4af8``, each named as the packings of the owner's guide, appendix C
@@ -750,7 +752,8 @@ one field (*software expectation*):
   0x8000cdd4`).
 - The reset value is 4 on the input pipe and 1 on the output pipe
   (:src:`divo-firmware-2.4 0x8000b84c, 0x8000b850, 0x8000b858 to
-  0x8000b85c`). The model resets it to 1 on both (`Video out`_).
+  0x8000b85c`). The model resets it the same way, by the pipe number of
+  each LINC (`Video out`_).
 - The library accepts 0, 1 and 4, sends 4 for its own 0 (:src:`divo-plugin-2.4
   0x5ffe86a8, 0x5ffe8c7c`), and rejects 2 and 3 and every other value
   with return code 2.
@@ -2068,9 +2071,11 @@ of the right size it reads the buffer from host memory and plays it to the
 sink, and it completes the buffer either way (*approximation*). A guest
 that sends a capture buffer on a pipe with an output sink therefore gets
 that pipe's memory in the sink, not a captured frame. No qtest pins this:
-``sgi-divo-test.c`` covers playout only, and a test that asserted a capture
-buffer is played would fix the defect in place. Seven more differences a
-capture model must settle. In each, the model's value is an *approximation*
+the playout tests run on pipe 1, and the pipe 0 reset-type test sends a
+buffer only to see which capture type the pipe resets to, through the model's
+playout, so it would change with a capture model. A test that asserted a
+capture buffer is played would fix the defect in place. Seven more differences
+a capture model must settle. In each, the model's value is an *approximation*
 and the firmware's or library's is a *software expectation*:
 
 - Reply type. The model answers opcode ``0x10`` with type ``0x10000`` and

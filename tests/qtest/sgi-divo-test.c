@@ -1124,12 +1124,52 @@ static void test_video_out_queue_first(void *obj, void *data,
     g_assert_cmpuint(count_packets(&t, PKT_DMA_DONE), ==, 1);
 }
 
+/*
+ * Without a capture-type word, a field-sized buffer plays only when the pipe
+ * resets to type 4, which is the input pipe's value; type 1 wants a frame.
+ */
+static bool reset_type_plays_field(void *obj, QGuestAllocator *alloc)
+{
+    Divo t;
+    uint64_t desc, before;
+
+    divo_open(&t, obj, alloc);
+    before = sink_get(&t, "frames");
+    mb_send(&t, 0, op_word(OP_DMA_ABORT, 0));
+    ring_setup(&t);
+    mb_send(&t, 2, ctl_word(CTL_WIDTH, 720));
+    mb_send(&t, 3, ctl_word(CTL_FIELD_LINES, 243));
+    mb_send(&t, 4, ctl_word(CTL_ROW_DWORDS, 360));
+    desc = make_buffer(&t, 22, 0x15);
+    play_one(&t, desc, 22);
+    g_assert_cmpuint(count_packets(&t, PKT_DMA_DONE), ==, 1);
+    return sink_get(&t, "frames") > before;
+}
+
+/* Output pipe: the capture type resets to 1, a frame. */
+static void test_reset_type_output(void *obj, void *data,
+                                   QGuestAllocator *alloc)
+{
+    g_assert(!reset_type_plays_field(obj, alloc));
+}
+
+/* Input pipe: it resets to 4, one field. */
+static void test_reset_type_input(void *obj, void *data,
+                                  QGuestAllocator *alloc)
+{
+    g_assert(reset_type_plays_field(obj, alloc));
+}
+
 static void divo_register_nodes(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sgi-divo-XXXXXX", NULL);
     g_autofree char *before = NULL;
+    /* The playout tests sit on pipe 1; pipe 0 is the input pipe. */
     QOSGraphEdgeOptions opts = {
         .extra_device_opts = "addr=02.0,out-sink=rec,pipe=1",
+    };
+    QOSGraphEdgeOptions in_opts = {
+        .extra_device_opts = "addr=02.0,out-sink=rec,pipe=0",
     };
 
     g_assert(dir);
@@ -1139,14 +1179,21 @@ static void divo_register_nodes(void)
                              "size=16M "
                              "-device sgi-video-file-sink,id=rec,path=%s",
                              sink_path);
-    opts.before_cmd_line = g_steal_pointer(&before);
+    opts.before_cmd_line = g_strdup(before);
+    in_opts.before_cmd_line = g_steal_pointer(&before);
 
     add_qpci_address(&opts,
+                     &(QPCIAddress) { .devfn = QPCI_DEVFN(LINC_SLOT, 0) });
+    add_qpci_address(&in_opts,
                      &(QPCIAddress) { .devfn = QPCI_DEVFN(LINC_SLOT, 0) });
 
     qos_node_create_driver("sgi-divo-linc", divo_create);
     qos_node_consumes("sgi-divo-linc", "sgi-pci-bus", &opts);
     qos_node_produces("sgi-divo-linc", "pci-device");
+    qos_node_create_driver_named("sgi-divo-linc-in", "sgi-divo-linc",
+                                 divo_create);
+    qos_node_consumes("sgi-divo-linc-in", "sgi-pci-bus", &in_opts);
+    qos_node_produces("sgi-divo-linc-in", "pci-device");
 
     qos_add_test("identity", "sgi-divo-linc", test_identity, NULL);
     qos_add_test("config", "sgi-divo-linc", test_config, NULL);
@@ -1198,6 +1245,10 @@ static void divo_register_nodes(void)
     qos_add_test("video-out-other-buffer", "sgi-divo-linc",
                  test_video_out_other_buffer, NULL);
     qos_add_test("video-out-abort", "sgi-divo-linc", test_video_out_abort,
+                 NULL);
+    qos_add_test("reset-type-output", "sgi-divo-linc", test_reset_type_output,
+                 NULL);
+    qos_add_test("reset-type-input", "sgi-divo-linc-in", test_reset_type_input,
                  NULL);
 }
 

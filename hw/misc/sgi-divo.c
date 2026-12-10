@@ -84,6 +84,9 @@ OBJECT_DECLARE_SIMPLE_TYPE(SGIDivoLincState, SGI_DIVO_LINC)
 #define CTL_INDEX_ROW_DWORDS    0x02
 #define CTL_INDEX_FRAME_MODE    0x06
 #define CTL_INDEX_DMA           0x13
+/* "Starting a capture": the capture type, a frame of both fields or one. */
+#define CAPTURE_FRAME           1
+#define CAPTURE_FIELD           4
 #define DMA_DESC_HEADER         0x50
 #define DMA_PAGE_SIZE           (16 * KiB)
 #define PKT_DMA_DONE            0x8000
@@ -311,7 +314,8 @@ static bool divo_format(SGIDivoLincState *s, SGIVideoFormat *fmt)
     unsigned lines = s->control[CTL_INDEX_FIELD_LINES];
 
     fmt->width = s->control[CTL_INDEX_WIDTH];
-    fmt->height = s->control[CTL_INDEX_FRAME_MODE] == 1 ? 2 * lines : lines;
+    fmt->height = s->control[CTL_INDEX_FRAME_MODE] == CAPTURE_FRAME ?
+                  2 * lines : lines;
     fmt->fields = fmt->height == 2 * lines ? SGI_VIDEO_TFF :
                   SGI_VIDEO_PROGRESSIVE;
     fmt->depth = 8;
@@ -842,7 +846,8 @@ static void divo_reset_hold(Object *obj, ResetType type)
     timer_del(s->reply_timer);
     timer_del(s->frame_timer);
     memset(s->control, 0, sizeof(s->control));
-    s->control[CTL_INDEX_FRAME_MODE] = 1;
+    /* "Starting a capture": pipe 0 is the input pipe. */
+    s->control[CTL_INDEX_FRAME_MODE] = s->pipe ? CAPTURE_FRAME : CAPTURE_FIELD;
     s->dma_on = false;
     s->dma_stopping = false;
     s->desc_count = 0;
