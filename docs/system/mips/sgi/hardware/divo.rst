@@ -79,6 +79,9 @@ sends a stream's buffers at ``0x7dad80`` and the transfer end at
 The video-in facts come from a third read, of the board's own firmware
 image and the driver and plug-in of the same package; `Video in`_ says how
 each is cited.
+The size of a capture buffer, the packing groups and the placement of fields in
+a frame buffer come from the same read, and the byte layouts of the packings
+are the guide's appendix C.
 
 Identity
 ========
@@ -752,6 +755,21 @@ one field (*software expectation*):
   0x5ffe86a8, 0x5ffe8c7c`), and rejects 2 and 3 and every other value
   with return code 2.
 
+Two more control words decide what a capture writes (*software expectation*).
+Word 7 is the field dominance, 0 or 1: the firmware keeps it and sets bit 7 of
+the window byte ``0x07e08008`` from it (:src:`divo-firmware-2.4 0x8000a7ac`).
+Word 10 is the SDTI mode, 0, 1 or 2, which the firmware keeps as its own
+mode (:src:`divo-firmware-2.4 0x800092ac to 0x80009560`); modes 1 and 2 move
+the line windows (`Fields, rows and lines`_). The plug-in sends word 10 for
+its control number ``0x4d``, which is the SDTI mode and not a raster mode; the
+name is *inferred* from the control's error text. The plug-in refuses any rate
+but the full one, 60 for 525-line and 50 for 625-line, halved in frame mode,
+and takes an x offset of 0 or more and a y offset of -6 or more, which it adds
+to the windows (:src:`divo-plugin-2.4 0x5ffe8100`). Changing the capture type
+resets the lines to 243 or 288 for type 4 and 486 or 576 for type 1, so a
+host sets the type before the size. The size control sends the width as word 0,
+half the height as word 1 for type 1, and the row size as word 2.
+
 The size rule, for uncompressed video: the firmware panics if the page
 count in the buffer word differs from the count it works out from its own
 controls (:src:`divo-firmware-2.4 0x8000c3b8, 0x8000c408`). The transfer
@@ -763,6 +781,1052 @@ over 16384, rounded up, for a buffer of at most ``0x32a000`` bytes
 check is *unknown*. Compression word 0 as the uncompressed case is *inferred* from word value
 1 selecting a separate check for Rice-coded video on an output pipe
 (:src:`divo-firmware-2.4 0x8000c424 to 0x8000c4a8`).
+
+The microcode the host loads for a packing is a packer file of 1344 bytes: a
+64-byte header that the library reads, and a 1280-byte body that it sends to
+the board (:src:`divo-plugin-2.4 0x5ffe60b0 to 0x5ffe62dc`). The header
+carries the packing's group, the pixels and the dwords that fill whole
+dwords (`Capture buffer`_), and the library keeps it to size rows. The body
+goes in a block load with opcode ``0x23`` and, for the DV packing, ``0x27``
+(:src:`divo-plugin-2.4 0x5ffe62b8 to 0x5ffe62d0, 0x5ffe5bbc`). The request
+the library gives the driver names a length of 320, through ioctl
+``0x64767321`` (*software expectation*). The unit is dwords, because the body
+is 1280 bytes, which is 320 dwords (*inferred*).
+The firmware keeps a default packer of the same size and loads it with the
+same length (:src:`divo-firmware-2.4 0x8001ab80, 0x8001ac98`). What the
+fields of the body select is *unknown*: it is a table of small fields that
+nothing read decodes, so the layouts below come from the guide and not from
+it.
+
+Capture buffer
+--------------
+
+A capture fills a buffer with the memory node's packing and colour space, not
+those of the video side. The video side is 4:2:2:4 serial or 4:4:4:4 dual
+serial (guide, chapter 1, page 9). The memory interface takes all four colour
+spaces and the video interface only RP 175 and CCIR 601-2, with a transcoder
+between them that converts the colour space (guide, chapter 1, page 10).
+Both are *established*. Whether the board also converts between the two
+sampling patterns is *inferred*. A model that does not convert should present
+the video-side data in a YCbCr packing in the CCIR 601 colour space
+(*approximation*).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 60 14 26
+
+   * - Fact
+     - Rating
+     - Source
+   * - Bytes rise in address by 1. Within a byte the most significant bit
+       comes first, and the components of a sample run from most to least
+       significant bit in the order each layout below names. A layout is the
+       smallest repeating pattern that is a whole number of bytes, and no
+       padding or alignment is added between pixels. Pixels run left to
+       right, and the first pixel of a line is a left pixel.
+     - *established*
+     - Guide, appendix C (pages 80, 81 and 106).
+   * - The library rounds the width down to a multiple of the packing's
+       group, the smallest run of pixels that fills whole dwords, and sends
+       the row size as control word 2: the dwords in a group times the width
+       over the pixels in a group.
+     - *software expectation*
+     - :src:`divo-plugin-2.4 0x5ffe8d30`
+   * - Rows follow one another with no gap. Row ``n`` starts at ``n`` times
+       the row bytes, and the buffer ends after its last row: it is not
+       rounded to a page.
+     - *inferred*
+     - From the size rule below.
+   * - A ``0`` bit may be read as zero and an ``x`` bit as anything. A
+       ``p`` bit in a left-justified packing copies the top bits of the
+       component beside it, and a writer may leave ``0`` and ``p`` bits as
+       garbage. The guide states the copy rule for 10-bit components; the
+       12- and 13-bit packings use the same letter.
+     - *established*, and *inferred* for the same rule in the 12- and 13-bit
+       packings
+     - Guide, appendix C (pages 81 and 82).
+   * - An ``s`` bit is a sign extension. The guide places it in the 12- and
+       13-bit packings with the component on the right, and the layouts below
+       extend it to the 4:4:4 ones by the naming rules.
+     - *established*, and *inferred* for the 4:4:4 packings
+     - Guide, appendix C (page 81).
+   * - The 12- and 13-bit components are signed. For RGB and RP 175 they are
+       often negative, for YUV they are negative when the signal is outside
+       the nominal range, and for CCIR 601 they are always positive.
+     - *established*
+     - Guide, appendix C (pages 99 to 104).
+   * - A capture model, as the writer of a buffer, fills ``0`` bits with
+       zero, ``p`` bits with a copy of the component's top bits and ``s``
+       bits with the sign.
+     - *approximation*
+     - The model's choice, inside what the guide lets a reader assume.
+
+Packings the plug-in offers
+~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The plug-in has a table of 51 packings, each a value of the library's own and
+the name of a packing in the guide's appendix C
+(:src:`divo-plugin-2.4 0x5fff4af8`, count at ``0x5fff5228``;
+*software expectation*). It looks a value up in a table of 113 entries, so
+values above ``0x70`` are refused. Where the
+2.4 package has a packer file for the packing, the file's header gives the group
+(*software expectation*). Elsewhere the group is the smallest run of pixels that
+fills whole dwords, worked out from the bits a pixel in the guide's table C-1
+(pages 83 and 84; *inferred*). The two sources agree for every packing that has
+both a file and a guide figure, and for all but one of the others; the exception
+is below the table.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 8 24 14 12 14 14 14
+
+   * - Value
+     - Packing
+     - Plug-in
+     - Bits a pixel
+     - Group: pixels / dwords
+     - Row bytes at 720
+     - Rating of the group
+   * - ``0x33``
+     - ``444_332``
+     - accepted
+     - 8
+     - 4 / 1
+     - 720
+     - *inferred*
+   * - ``0x34``
+     - ``R444_332``
+     - accepted
+     - 8
+     - 4 / 1
+     - 720
+     - *inferred*
+   * - ``0x35``
+     - ``0444_8``
+     - accepted
+     - 32
+     - 1 / 1
+     - 2880
+     - *software expectation*
+   * - ``0x36``
+     - ``R0444_8``
+     - accepted
+     - 32
+     - 1 / 1
+     - 2880
+     - *software expectation*
+   * - ``0x37``
+     - ``444_8``
+     - accepted
+     - 24
+     - 4 / 3
+     - 2160
+     - *software expectation*
+   * - ``0x38``
+     - ``R444_8``
+     - accepted
+     - 24
+     - 4 / 3
+     - 2160
+     - *software expectation*
+   * - ``0x39``
+     - ``4444_8``
+     - accepted
+     - 32
+     - 1 / 1
+     - 2880
+     - *software expectation*
+   * - ``0x3a``
+     - ``R4444_8``
+     - accepted
+     - 32
+     - 1 / 1
+     - 2880
+     - *software expectation*
+   * - ``0x3c``
+     - ``242_8``
+     - accepted
+     - 16
+     - 2 / 1
+     - 1440
+     - *inferred*
+   * - ``0x3d``
+     - ``R242_8``
+     - accepted
+     - 16
+     - 2 / 1
+     - 1440
+     - *inferred*
+   * - ``0x3e``
+     - ``4_8``
+     - accepted
+     - 8
+     - 4 / 1
+     - 720
+     - *inferred*
+   * - ``0x3f``
+     - ``4_4``
+     - accepted
+     - unknown
+     - unknown
+     - unknown
+     - *unknown*
+   * - ``0x40``
+     - ``4444_10_10_10_2``
+     - accepted
+     - 32
+     - 1 / 1
+     - 2880
+     - *inferred*
+   * - ``0x41``
+     - ``R4444_10_10_10_2``
+     - accepted
+     - 32
+     - 1 / 1
+     - 2880
+     - *inferred*
+   * - ``0x42``
+     - ``2424_10_10_10_2Z``
+     - accepted
+     - 32
+     - 2 / 2
+     - 2880
+     - *inferred*
+   * - ``0x43``
+     - ``R2424_10_10_10_2Z``
+     - accepted
+     - 32
+     - 2 / 2
+     - 2880
+     - *inferred*
+   * - ``0x44``
+     - ``242_10_in_16_L``
+     - accepted
+     - 32
+     - 2 / 2
+     - 2880
+     - *inferred*
+   * - ``0x45``
+     - ``242_10_in_16_R``
+     - accepted
+     - 32
+     - 2 / 2
+     - 2880
+     - *inferred*
+   * - ``0x46``
+     - ``4444_10_in_16_L``
+     - refused
+     - 64
+     - unknown
+     - unknown
+     - *unknown*
+   * - ``0x47``
+     - ``4444_10_in_16_R``
+     - refused
+     - 64
+     - unknown
+     - unknown
+     - *unknown*
+   * - ``0x4c``
+     - ``4444_13_in_16_L``
+     - refused
+     - 64
+     - unknown
+     - unknown
+     - *unknown*
+   * - ``0x4d``
+     - ``4444_13_in_16_R``
+     - refused
+     - 64
+     - unknown
+     - unknown
+     - *unknown*
+   * - ``0x4e``
+     - ``4444_12_in_16_L``
+     - refused
+     - 64
+     - unknown
+     - unknown
+     - *unknown*
+   * - ``0x4f``
+     - ``4444_12_in_16_R``
+     - refused
+     - 64
+     - unknown
+     - unknown
+     - *unknown*
+   * - ``0x50``
+     - ``X4444_5551``
+     - accepted
+     - 16
+     - 2 / 1
+     - 1440
+     - *inferred*
+   * - ``0x52``
+     - ``4444_12``
+     - accepted
+     - 48
+     - 2 / 3
+     - 4320
+     - *inferred*
+   * - ``0x53``
+     - ``444_12``
+     - accepted
+     - 36
+     - 8 / 9
+     - 3240
+     - *inferred*
+   * - ``0x54``
+     - ``4444_6``
+     - accepted
+     - 24
+     - 4 / 3
+     - 2160
+     - *inferred*
+   * - ``0x55``
+     - ``444_5_6_5``
+     - accepted
+     - 16
+     - 2 / 1
+     - 1440
+     - *inferred*
+   * - ``0x56``
+     - ``242_10``
+     - accepted
+     - 20
+     - 8 / 5
+     - 1800
+     - *inferred*
+   * - ``0x57``
+     - ``444_10_in_16_L``
+     - accepted
+     - 48
+     - 2 / 3
+     - 4320
+     - *software expectation*
+   * - ``0x58``
+     - ``R242_10_in_16_L``
+     - accepted
+     - 32
+     - 2 / 2
+     - 2880
+     - *inferred*
+   * - ``0x59``
+     - ``R242_10_in_16_R``
+     - accepted
+     - 32
+     - 2 / 2
+     - 2880
+     - *inferred*
+   * - ``0x5a``
+     - ``R242_10``
+     - accepted
+     - 20
+     - 8 / 5
+     - 1800
+     - *inferred*
+   * - ``0x5c``
+     - ``DV``
+     - accepted
+     - not applicable
+     - 4 / 1
+     - not applicable
+     - *software expectation*
+   * - ``0x5d``
+     - ``SDTI_DV``
+     - accepted
+     - 16
+     - 2 / 1
+     - 1440
+     - *software expectation*
+   * - ``0x5e``
+     - ``444_10_in_16_R``
+     - accepted
+     - 48
+     - 2 / 3
+     - 4320
+     - *inferred*
+   * - ``0x5f``
+     - ``444_12_in_16_L``
+     - accepted
+     - 48
+     - 2 / 3
+     - 4320
+     - *software expectation*
+   * - ``0x60``
+     - ``444_12_in_16_R``
+     - accepted
+     - 48
+     - 2 / 3
+     - 4320
+     - *software expectation*
+   * - ``0x61``
+     - ``2424_8``
+     - accepted
+     - 24
+     - 4 / 3
+     - 2160
+     - *software expectation*
+   * - ``0x62``
+     - ``R2424_8``
+     - accepted
+     - 24
+     - 4 / 3
+     - 2160
+     - *software expectation*
+   * - ``0x63``
+     - ``R242_12_in_16_L``
+     - accepted
+     - 32
+     - 2 / 2
+     - 2880
+     - *software expectation*
+   * - ``0x64``
+     - ``R242_12_in_16_R``
+     - accepted
+     - 32
+     - 2 / 2
+     - 2880
+     - *software expectation*
+   * - ``0x65``
+     - ``R2424_12_in_16_L``
+     - accepted
+     - 48
+     - 2 / 3
+     - 4320
+     - *software expectation*
+   * - ``0x66``
+     - ``R2424_12_in_16_R``
+     - accepted
+     - 48
+     - 2 / 3
+     - 4320
+     - *software expectation*
+   * - ``0x67``
+     - ``242_12_in_16_L``
+     - accepted
+     - 32
+     - 2 / 2
+     - 2880
+     - *software expectation*
+   * - ``0x68``
+     - ``242_12_in_16_R``
+     - accepted
+     - 32
+     - 2 / 2
+     - 2880
+     - *software expectation*
+   * - ``0x69``
+     - ``2424_12_in_16_L``
+     - accepted
+     - 48
+     - 2 / 3
+     - 4320
+     - *software expectation*
+   * - ``0x6a``
+     - ``2424_12_in_16_R``
+     - accepted
+     - 48
+     - 2 / 3
+     - 4320
+     - *software expectation*
+   * - ``0x6f``
+     - ``444_13_in_16_R``
+     - accepted
+     - 48
+     - 2 / 3
+     - 4320
+     - *software expectation*
+   * - ``0x70``
+     - ``444_13_in_16_L``
+     - accepted
+     - 48
+     - 2 / 3
+     - 4320
+     - *software expectation*
+
+The group of ``444_10_in_16_R`` is the exception. Its packer file says two
+pixels in one dword, which cannot hold three 10-bit components, and every other
+10-, 12- and 13-bit 4:4:4 packing, and the 48 bits the name implies, say two
+pixels in three dwords. The table takes the second, and a model should not
+trust the file for this packing (*inferred*). The packer files of the
+``2424_12_in_16`` packings give the alpha depth as 11 bits where the other
+components have 12, so their layouts, which assume a 12-bit alpha slot, are
+*inferred* for that reason as well. The layout of ``4_4`` is
+*unknown*: the plug-in accepts it, and neither the guide nor anything read
+draws it. Six packings are refused as 64-bit ones, ``0x46``, ``0x47`` and
+``0x4c`` to ``0x4f``, and the 11 values between them that have no name are
+refused as unsupported (*software expectation*). The guide still draws the
+six, as figures C-29 to C-34 (pages 102 to 105; *established*), so this
+plug-in offers fewer packings than the guide describes. The plug-in also
+takes the old-style packing numbers 1 to 32 for ten values and maps each to a
+new-style packing and colour space; it refuses every other value below ``0x33``
+(*software expectation*, :src:`divo-plugin-2.4 0x5ffe8080`).
+
+Several packings share a row length. At 720 pixels a row of 1440 bytes is
+``242_8``, ``R242_8``, ``X4444_5551``, ``444_5_6_5`` or ``SDTI_DV``, and a
+row of 2880 bytes is one of 16 packings, so the row size does not name the
+packing (*inferred*). The board is told only the width, the row size and the
+packer body (see `Where the model differs`_).
+
+Size of a buffer
+~~~~~~~~~~~~~~~~
+
+The plug-in works out one size for the buffer of a path from the memory
+node's controls (:src:`divo-plugin-2.4 0x5ffeb500`; *software expectation*).
+The lines are those of a field, 243 or 288, or of a frame, 486 or 576. The
+compression is none, 1 for Rice, or 4 or 5 for DV and DVCPRO.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 30 52 18
+
+   * - Case
+     - Size in bytes
+     - Source
+   * - No compression, no raster mode
+     - The dwords in a group times the lines times the width over the pixels
+       in a group, times 4. The width is divided by the group first, as an
+       integer.
+     - :src:`divo-plugin-2.4 0x5ffeb754 to 0x5ffeb798`
+   * - No compression, raster mode 1
+     - 900,900 (``0xdbf24``) for 525-line, 1,080,000 (``0x107ac0``) for
+       625-line, chosen by the pipe's timing word.
+     - :src:`divo-plugin-2.4 0x5ffeb6d8 to 0x5ffeb7c0`
+   * - No compression, any other raster mode
+     - Refused with an error and no size.
+     - :src:`divo-plugin-2.4 0x5ffeb730`
+   * - Rice
+     - ``trunc((width * lines * bits * factor + 7) * 1.07 * 0.125)``. On a
+       capture pipe ``bits`` is 8, 10, 12 or 13 and ``factor`` is 2, 3, 3 or
+       4 as the Rice precision and sampling controls, 0 to 3, select. On a
+       playout pipe they are 13 and 4. A capture type of 1 is first treated
+       as 4, with the height halved.
+     - :src:`divo-plugin-2.4 0x5ffeb5a8 to 0x5ffeb698`
+   * - DV or DVCPRO
+     - 120,000 (``0x1d4c0``) for 525-line, 144,000 (``0x23280``) for
+       625-line.
+     - :src:`divo-plugin-2.4 0x5ffeb714 to 0x5ffeb7d4`
+
+All of the rows are *software expectation*. The 1.07 leaves 7 percent headroom
+over the bit count, and the 7 rounds up before the scale to bytes (*inferred*).
+Which control sets the raster mode was not traced, and the layout of a raster
+buffer is *unknown*. The page count in the buffer word is the size over 16384,
+rounded up, as for a playout buffer. At 720 pixels, ``2424_8`` has rows of
+2160 bytes, which is 524,880 bytes for a 525-line field and 1,049,760 for a
+frame. ``R4444_8`` has rows of 2880 bytes, which is 829,440 for a 625-line
+field and 1,658,880 for a frame.
+
+Packing layouts
+---------------
+
+Each entry is one repeating group: byte 0 is the lowest address, and the next
+group follows directly. The first component named in a byte is its most
+significant. ``R``, ``G``, ``B`` and ``A`` are the RGBA colour set. For YCbCr the
+same positions hold ``V`` (Cr) where ``R`` is drawn, ``Y`` where ``G``, ``U``
+(Cb) where ``B``, and ``A`` where ``A`` (guide, appendix C, page 81). A 4:2:2
+packing names its two luma samples ``Y0``, the left one, which is co-sited with
+the chroma, and ``Y1``, the right one (guide, page 106). In ``[hi:lo]``, 0 is
+the least significant bit of the component. ``0`` is a zero bit, ``p`` a copy of
+the component's top bits, ``s`` a sign extension and ``x`` an undefined bit.
+The layouts the guide draws are *established*. For the 16 it does not, the
+naming rules give the layout: ``R`` swaps the two halves of a pair in a 4:2:2
+packing and reverses the component order otherwise, ``_L`` keeps pad bits low
+and ``_R`` high, and ``2424`` adds an alpha slot to each pixel (guide, pages 83
+and 84; the rating of each is *inferred*).
+
+.. list-table::
+   :header-rows: 1
+   :widths: 24 30 46
+
+   * - Packing
+     - Rating and source
+     - Bytes of one group, in address order
+   * - ``444_332``
+     - *established*. Guide, figure C-4 (page 86).
+     - | 0: R[2:0] G[2:0] B[1:0]
+   * - ``R444_332``
+     - *established*. Guide, figure C-3 (page 86).
+     - | 0: B[1:0] G[2:0] R[2:0]
+   * - ``0444_8``
+     - *established*. Guide, figure C-17 (page 94).
+     - | 0: x[7:0]
+       | 1: R[7:0]
+       | 2: G[7:0]
+       | 3: B[7:0]
+   * - ``R0444_8``
+     - *established*. Guide, figure C-16 (page 93).
+     - | 0: x[7:0]
+       | 1: B[7:0]
+       | 2: G[7:0]
+       | 3: R[7:0]
+   * - ``444_8``
+     - *established*. Guide, figure C-11 (page 90).
+     - | 0: R[7:0]
+       | 1: G[7:0]
+       | 2: B[7:0]
+   * - ``R444_8``
+     - *established*. Guide, figure C-12 (page 90).
+     - | 0: B[7:0]
+       | 1: G[7:0]
+       | 2: R[7:0]
+   * - ``4444_8``
+     - *established*. Guide, figure C-14 (page 92).
+     - | 0: R[7:0]
+       | 1: G[7:0]
+       | 2: B[7:0]
+       | 3: A[7:0]
+   * - ``R4444_8``
+     - *established*. Guide, figure C-15 (page 93).
+     - | 0: A[7:0]
+       | 1: B[7:0]
+       | 2: G[7:0]
+       | 3: R[7:0]
+   * - ``242_8``
+     - *established*. Guide, figure C-5 (page 87).
+     - | 0: V[7:0]
+       | 1: Y0[7:0]
+       | 2: U[7:0]
+       | 3: Y1[7:0]
+   * - ``R242_8``
+     - *established*. Guide, figure C-6 (page 87).
+     - | 0: U[7:0]
+       | 1: Y0[7:0]
+       | 2: V[7:0]
+       | 3: Y1[7:0]
+   * - ``4_8``
+     - *established*. Guide, figure C-2 (page 85).
+     - | 0: Y[7:0]
+   * - ``4444_10_10_10_2``
+     - *established*. Guide, figure C-18 (page 95).
+     - | 0: R[9:2]
+       | 1: R[1:0] G[9:4]
+       | 2: G[3:0] B[9:6]
+       | 3: B[5:0] A[1:0]
+   * - ``R4444_10_10_10_2``
+     - *inferred* from the naming rules.
+     - | 0: A[1:0] B[9:4]
+       | 1: B[3:0] G[9:6]
+       | 2: G[5:0] R[9:8]
+       | 3: R[7:0]
+   * - ``2424_10_10_10_2Z``
+     - *established*. Guide, figure C-19 (page 96).
+     - | 0: V[9:2]
+       | 1: V[1:0] Y0[9:4]
+       | 2: Y0[3:0] A0[9:6]
+       | 3: A0[5:0] 0[1:0]
+       | 4: U[9:2]
+       | 5: U[1:0] Y1[9:4]
+       | 6: Y1[3:0] A1[9:6]
+       | 7: A1[5:0] 0[1:0]
+   * - ``R2424_10_10_10_2Z``
+     - *established*. Guide, figure C-20 (page 96).
+     - | 0: U[9:2]
+       | 1: U[1:0] Y0[9:4]
+       | 2: Y0[3:0] A0[9:6]
+       | 3: A0[5:0] 0[1:0]
+       | 4: V[9:2]
+       | 5: V[1:0] Y1[9:4]
+       | 6: Y1[3:0] A1[9:6]
+       | 7: A1[5:0] 0[1:0]
+   * - ``242_10_in_16_L``
+     - *established*. Guide, figure C-21 (page 97).
+     - | 0: V[9:2]
+       | 1: V[1:0] p[5:0]
+       | 2: Y0[9:2]
+       | 3: Y0[1:0] p[5:0]
+       | 4: U[9:2]
+       | 5: U[1:0] p[5:0]
+       | 6: Y1[9:2]
+       | 7: Y1[1:0] p[5:0]
+   * - ``242_10_in_16_R``
+     - *established*. Guide, figure C-22 (page 97).
+     - | 0: 0[5:0] V[9:8]
+       | 1: V[7:0]
+       | 2: 0[5:0] Y0[9:8]
+       | 3: Y0[7:0]
+       | 4: 0[5:0] U[9:8]
+       | 5: U[7:0]
+       | 6: 0[5:0] Y1[9:8]
+       | 7: Y1[7:0]
+   * - ``X4444_5551``
+     - *established*. Guide, figure C-7 (page 88).
+     - | 0: A[0] R[4:0] G[4:3]
+       | 1: G[2:0] B[4:0]
+   * - ``4444_12``
+     - *established*. Guide, figure C-27 (page 100).
+     - | 0: R[11:4]
+       | 1: R[3:0] G[11:8]
+       | 2: G[7:0]
+       | 3: B[11:4]
+       | 4: B[3:0] A[11:8]
+       | 5: A[7:0]
+   * - ``444_12``
+     - *established*. Guide, figure C-26 (page 99).
+     - | 0: R0[11:4]
+       | 1: R0[3:0] G0[11:8]
+       | 2: G0[7:0]
+       | 3: B0[11:4]
+       | 4: B0[3:0] R1[11:8]
+       | 5: R1[7:0]
+       | 6: G1[11:4]
+       | 7: G1[3:0] B1[11:8]
+       | 8: B1[7:0]
+   * - ``4444_6``
+     - *established*. Guide, figure C-13 (page 91).
+     - | 0: R[5:0] G[5:4]
+       | 1: G[3:0] B[5:2]
+       | 2: B[1:0] A[5:0]
+   * - ``444_5_6_5``
+     - *established*. Guide, figure C-8 (page 88).
+     - | 0: R[4:0] G[5:3]
+       | 1: G[2:0] B[4:0]
+   * - ``242_10``
+     - *established*. Guide, figure C-9 (page 89).
+     - | 0: V[9:2]
+       | 1: V[1:0] Y0[9:4]
+       | 2: Y0[3:0] U[9:6]
+       | 3: U[5:0] Y1[9:8]
+       | 4: Y1[7:0]
+   * - ``444_10_in_16_L``
+     - *established*. Guide, figure C-28 (page 101).
+     - | 0: R[9:2]
+       | 1: R[1:0] p[5:0]
+       | 2: G[9:2]
+       | 3: G[1:0] p[5:0]
+       | 4: B[9:2]
+       | 5: B[1:0] p[5:0]
+   * - ``R242_10_in_16_L``
+     - *established*. Guide, figure C-23 (page 98).
+     - | 0: U[9:2]
+       | 1: U[1:0] p[5:0]
+       | 2: Y0[9:2]
+       | 3: Y0[1:0] p[5:0]
+       | 4: V[9:2]
+       | 5: V[1:0] p[5:0]
+       | 6: Y1[9:2]
+       | 7: Y1[1:0] p[5:0]
+   * - ``R242_10_in_16_R``
+     - *established*. Guide, figure C-24 (page 98).
+     - | 0: 0[5:0] U[9:8]
+       | 1: U[7:0]
+       | 2: 0[5:0] Y0[9:8]
+       | 3: Y0[7:0]
+       | 4: 0[5:0] V[9:8]
+       | 5: V[7:0]
+       | 6: 0[5:0] Y1[9:8]
+       | 7: Y1[7:0]
+   * - ``R242_10``
+     - *established*. Guide, figure C-10 (page 89).
+     - | 0: U[9:2]
+       | 1: U[1:0] Y0[9:4]
+       | 2: Y0[3:0] V[9:6]
+       | 3: V[5:0] Y1[9:8]
+       | 4: Y1[7:0]
+   * - ``SDTI_DV``
+     - *established*. Guide, figure C-25 (page 99).
+     - | 0: Cb[7:0]
+       | 1: Y0[7:0]
+       | 2: Cr[7:0]
+       | 3: Y1[7:0]
+   * - ``444_10_in_16_R``
+     - *inferred* from the naming rules.
+     - | 0: 0[5:0] R[9:8]
+       | 1: R[7:0]
+       | 2: 0[5:0] G[9:8]
+       | 3: G[7:0]
+       | 4: 0[5:0] B[9:8]
+       | 5: B[7:0]
+   * - ``444_12_in_16_L``
+     - *inferred* from the naming rules.
+     - | 0: R[11:4]
+       | 1: R[3:0] p[3:0]
+       | 2: G[11:4]
+       | 3: G[3:0] p[3:0]
+       | 4: B[11:4]
+       | 5: B[3:0] p[3:0]
+   * - ``444_12_in_16_R``
+     - *inferred* from the naming rules.
+     - | 0: s[3:0] R[11:8]
+       | 1: R[7:0]
+       | 2: s[3:0] G[11:8]
+       | 3: G[7:0]
+       | 4: s[3:0] B[11:8]
+       | 5: B[7:0]
+   * - ``2424_8``
+     - *inferred* from the naming rules.
+     - | 0: V[7:0]
+       | 1: Y0[7:0]
+       | 2: A0[7:0]
+       | 3: U[7:0]
+       | 4: Y1[7:0]
+       | 5: A1[7:0]
+   * - ``R2424_8``
+     - *inferred* from the naming rules.
+     - | 0: U[7:0]
+       | 1: Y0[7:0]
+       | 2: A0[7:0]
+       | 3: V[7:0]
+       | 4: Y1[7:0]
+       | 5: A1[7:0]
+   * - ``R242_12_in_16_L``
+     - *inferred* from the naming rules.
+     - | 0: U[11:4]
+       | 1: U[3:0] p[3:0]
+       | 2: Y0[11:4]
+       | 3: Y0[3:0] p[3:0]
+       | 4: V[11:4]
+       | 5: V[3:0] p[3:0]
+       | 6: Y1[11:4]
+       | 7: Y1[3:0] p[3:0]
+   * - ``R242_12_in_16_R``
+     - *inferred* from the naming rules.
+     - | 0: s[3:0] U[11:8]
+       | 1: U[7:0]
+       | 2: s[3:0] Y0[11:8]
+       | 3: Y0[7:0]
+       | 4: s[3:0] V[11:8]
+       | 5: V[7:0]
+       | 6: s[3:0] Y1[11:8]
+       | 7: Y1[7:0]
+   * - ``R2424_12_in_16_L``
+     - *inferred* from the naming rules.
+     - | 0: U[11:4]
+       | 1: U[3:0] p[3:0]
+       | 2: Y0[11:4]
+       | 3: Y0[3:0] p[3:0]
+       | 4: A0[11:4]
+       | 5: A0[3:0] p[3:0]
+       | 6: V[11:4]
+       | 7: V[3:0] p[3:0]
+       | 8: Y1[11:4]
+       | 9: Y1[3:0] p[3:0]
+       | 10: A1[11:4]
+       | 11: A1[3:0] p[3:0]
+   * - ``R2424_12_in_16_R``
+     - *inferred* from the naming rules.
+     - | 0: s[3:0] U[11:8]
+       | 1: U[7:0]
+       | 2: s[3:0] Y0[11:8]
+       | 3: Y0[7:0]
+       | 4: s[3:0] A0[11:8]
+       | 5: A0[7:0]
+       | 6: s[3:0] V[11:8]
+       | 7: V[7:0]
+       | 8: s[3:0] Y1[11:8]
+       | 9: Y1[7:0]
+       | 10: s[3:0] A1[11:8]
+       | 11: A1[7:0]
+   * - ``242_12_in_16_L``
+     - *inferred* from the naming rules.
+     - | 0: V[11:4]
+       | 1: V[3:0] p[3:0]
+       | 2: Y0[11:4]
+       | 3: Y0[3:0] p[3:0]
+       | 4: U[11:4]
+       | 5: U[3:0] p[3:0]
+       | 6: Y1[11:4]
+       | 7: Y1[3:0] p[3:0]
+   * - ``242_12_in_16_R``
+     - *inferred* from the naming rules.
+     - | 0: s[3:0] V[11:8]
+       | 1: V[7:0]
+       | 2: s[3:0] Y0[11:8]
+       | 3: Y0[7:0]
+       | 4: s[3:0] U[11:8]
+       | 5: U[7:0]
+       | 6: s[3:0] Y1[11:8]
+       | 7: Y1[7:0]
+   * - ``2424_12_in_16_L``
+     - *inferred* from the naming rules.
+     - | 0: V[11:4]
+       | 1: V[3:0] p[3:0]
+       | 2: Y0[11:4]
+       | 3: Y0[3:0] p[3:0]
+       | 4: A0[11:4]
+       | 5: A0[3:0] p[3:0]
+       | 6: U[11:4]
+       | 7: U[3:0] p[3:0]
+       | 8: Y1[11:4]
+       | 9: Y1[3:0] p[3:0]
+       | 10: A1[11:4]
+       | 11: A1[3:0] p[3:0]
+   * - ``2424_12_in_16_R``
+     - *inferred* from the naming rules.
+     - | 0: s[3:0] V[11:8]
+       | 1: V[7:0]
+       | 2: s[3:0] Y0[11:8]
+       | 3: Y0[7:0]
+       | 4: s[3:0] A0[11:8]
+       | 5: A0[7:0]
+       | 6: s[3:0] U[11:8]
+       | 7: U[7:0]
+       | 8: s[3:0] Y1[11:8]
+       | 9: Y1[7:0]
+       | 10: s[3:0] A1[11:8]
+       | 11: A1[7:0]
+   * - ``444_13_in_16_R``
+     - *inferred* from the naming rules.
+     - | 0: s[2:0] R[12:8]
+       | 1: R[7:0]
+       | 2: s[2:0] G[12:8]
+       | 3: G[7:0]
+       | 4: s[2:0] B[12:8]
+       | 5: B[7:0]
+   * - ``444_13_in_16_L``
+     - *inferred* from the naming rules.
+     - | 0: R[12:5]
+       | 1: R[4:0] p[2:0]
+       | 2: G[12:5]
+       | 3: G[4:0] p[2:0]
+       | 4: B[12:5]
+       | 5: B[4:0] p[2:0]
+
+The DV packing carries a compressed stream, not pixels, and has no layout
+(*inferred*). The ``SDTI_DV`` layout is the same byte order as ``R242_8``.
+
+Fields, rows and lines
+----------------------
+
+The capture type, control word 6, decides how fields share a buffer
+(*software expectation*).
+
+- With type 4 the firmware programs one transfer for each field, into
+  consecutive pages. A buffer is one field's active lines, line 0 first and
+  in memory order (:src:`divo-firmware-2.4 0x8000f3d0`).
+- With type 1 it programs each field with a row skip equal to the row length,
+  so the lines of a field land on every other row of the buffer, which holds
+  twice the lines of a field in rows. Rows are numbered from 0. Line ``k`` of the
+  field that takes the even rows is row ``2k``, and line ``k`` of the other
+  field is row ``2k + 1`` (:src:`divo-firmware-2.4 0x80012540`).
+
+The firmware sends a field to the odd rows when
+``((dominance == 0) != (timing == 0)) != ((field count & 1) == 0)`` is true
+and to the even rows when it is false. ``dominance`` is control word 7,
+``timing`` is 0 for 525-line and 1 for 625-line, and the field count is the
+count of the completion packet. It was checked in the page-by-page loop, where
+every segment starts on an even row when the result is false and on an odd row
+when it is true (:src:`divo-firmware-2.4 0x80012b94, 0x80012ba4`;
+*software expectation*). Written out:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 20 30 25 25
+
+   * - Standard
+     - Dominance word
+     - Field count even
+     - Field count odd
+   * - 525-line
+     - 0
+     - odd rows
+     - even rows
+   * - 525-line
+     - 1
+     - even rows
+     - odd rows
+   * - 625-line
+     - 0
+     - even rows
+     - odd rows
+   * - 625-line
+     - 1
+     - odd rows
+     - even rows
+
+In frame mode the firmware takes a new buffer only when the field count is
+even, and the second field fills the other rows of the same buffer, so the
+first field in time is the one with an even count (*software expectation*).
+
+Naming the fields takes two assumptions (*inferred*). The first is that the low
+bit of the field count is the F bit of the video, 0 for Field 1: the firmware
+keeps the count equal in parity to a field-bit word that it sets at start from a
+value whose source was not traced. The second is that dominance 0 is the
+guide's F1-dominant setting, which the plug-in passes through. With both, the
+Field 1 rows are the odd rows for 525-line F1-dominant and the even rows for
+625-line F1-dominant, and the other two cases swap. That matches the guide's
+output convention in all four cases: with F1 dominant the field with the
+topmost line is Field 2 in 525-line and Field 1 in 625-line, and with F2
+dominant they swap (guide, figure 2-2 and the deinterlace example, pages 33 to
+35; *established* for the output convention). That a capture uses the same
+convention is *inferred*. Whether the field count's low bit is the F bit as a
+hardware fact is *unknown*.
+
+Line windows
+~~~~~~~~~~~~
+
+The library writes the capture window to the board as board writes, and the
+firmware sets the same defaults (:src:`divo-plugin-2.4 0x5ffe63a0`,
+:src:`divo-firmware-2.4 0x8000a030`). The numbers agree except for the
+horizontal end. The line numbers are the board's and are not the guide's raster
+line numbers. All of the rows are *software expectation* unless said otherwise.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 30 30
+
+   * - Value
+     - 525-line
+     - 625-line
+   * - Horizontal start: 267 or 279, plus 2 for each pixel of x offset
+     - 267
+     - 279
+   * - Horizontal end the library writes: the start plus twice the width
+     - 1707
+     - 1719
+   * - Horizontal end in the firmware's defaults
+     - 1706
+     - 1718
+   * - Window A, lines in the registers at ``0x07e08034`` and ``0x07e08038``
+     - 17 to 259
+     - 23 to 310
+   * - Window B, lines in the registers at ``0x07e08040`` and ``0x07e08044``
+     - 17 to 259
+     - 22 to 309
+   * - Lines in a window, a field
+     - 243
+     - 288
+   * - Lines in a frame
+     - 486
+     - 576
+   * - Guide, Field 1 active lines (*established*)
+     - 21 to 263
+     - 23 to 310
+   * - Guide, Field 2 active lines (*established*)
+     - 283 to 525
+     - 336 to 623
+
+The guide's active lines are on page 33, and 720 pixels by 486 or 576 lines on
+page 26. The library adds its vertical offset to both window starts and ends.
+The horizontal window counts bytes of the 4:2:2 stream, two for each pixel, so
+720 pixels span 1440 of them. The capture end is the start plus 1440
+(267 + 1440 = 1707), one more than the firmware's value, and no immediate of 1707
+or 1719 exists in the firmware (:src:`divo-plugin-2.4 0x5ffe6460`). The library's
+playout branch starts 2 higher and ends at 1710 and 1722, which are the
+firmware's playout values. Whether the end register is inclusive is
+*unknown*.
+
+Window A equals the guide's Field 1 lines for 625-line, and window B equals its
+Field 2 lines with an offset of 314. For 525-line both windows are 17 to 259,
+four lines before the guide's Field 1. So window A is read as Field 1 and
+window B as Field 2 for 625-line only (*inferred*), and the board's line origin
+for 525-line is *unknown*.
+
+SDTI mode 1 moves window A one line later on 525-line, and mode 2 moves every
+window 5 or 6 lines earlier on a capture pipe (*software expectation*). Apart
+from the windows, the firmware captures the whole raster when its raster word is
+non-zero, 900,900 bytes for 525-line (525 lines of 1716 bytes) or 1,080,000 for
+625-line (625 lines of 1728), blanking included (:src:`divo-firmware-2.4
+0x8000d73c`; *software expectation*). The firmware sets that word from one of
+its control indexes, ``0x17``, whose sender was not traced. The raster's layout
+is *unknown*.
+
+The image buffer holds active lines only. A separate block reads VITC from two
+candidate lines, which the firmware writes to the window bytes ``0x07e0801c``
+and ``0x07e08020``: 11 and 10 for 525-line, 14 and 13 for 625-line, with 14 as
+its default line number (:src:`divo-firmware-2.4 0x8000b2c0`). It tries one line,
+then the other, against a CRC. Which register feeds which is *unknown*
+(*software expectation* for the numbers).
 
 The completion packet
 ---------------------
@@ -795,11 +1859,19 @@ otherwise.
    * - 4, 5
      - Field count, high word first: it goes up by 2 for a frame transfer
        and by 1 for a field transfer, and its low bit is kept equal to the
-       firmware's field-bit word on input and opposite to it on output.
+       firmware's field-bit word on input and opposite to it on output. The
+       packet carries the count as it stood before this transfer's step: the
+       firmware reads it, then advances it by 1 (:src:`divo-firmware-2.4
+       0x80010d2c, 0x80011008`) and, in two of its states, may add 1 more to
+       bring the parity into line with the field-bit word (:src:`divo-firmware-2.4
+       0x80011050, 0x8001108c, 0x800110cc, 0x8001110c`). The other completion
+       path makes no parity correction (:src:`divo-firmware-2.4 0x80011920`).
      - *software expectation*
    * - 6
-     - Transfer size in bytes, computed from the controls as in the size
-       rule, not the size of the host's buffer.
+     - The number of bytes this transfer wrote: one field's bytes in field
+       mode (capture type 4), the whole frame buffer in frame mode (capture
+       type 1). It is the size the controls give (`Capture buffer`_), not the
+       size of the host's buffer.
      - *software expectation*
    * - 7
      - VITC flag of the first field: 1 if a VITC line passed its CRC (the
@@ -810,12 +1882,31 @@ otherwise.
    * - 8
      - VITC flag of the second field: 0 on capture.
      - *software expectation*
-   * - 9 to 15
-     - First VITC block, 28 bytes: hour, minute, second, frame, time-code
-       type, even-field flag, user type, drop-frame flag, colour-lock flag
-       and four user bytes.
-     - *software expectation* for the fields, *inferred* for their byte
-       offsets
+   * - 9 to 12
+     - First VITC block: hours, minutes, seconds and frames, one decimal
+       number in each word. The block is the 28 bytes of words 9 to 15,
+       decoded from the raw VITC cells (:src:`divo-firmware-2.4 0x8000e354`).
+     - *software expectation*
+   * - 13
+     - Tag word. Bits 15:8 are the standard tag, 1 for 525-line and 2 for
+       625-line. Bits 0, 1 and 2 are one-hot, for 525-line with bit 4 of raw
+       cell word 1 set (``0x10101``), 525-line with it clear (``0x102``) and
+       625-line (``0x204``), and bit 16 repeats the first case. The same raw
+       bit becomes bit 7 of byte ``0x14``. The routine takes its 525-line
+       branch when the timing word is 0 (:src:`divo-firmware-2.4 0x8000e464,
+       0x8000e474 to 0x8000e498, 0x8000e4f4`).
+     - *software expectation* for the values, *inferred* for the names of the
+       bits, which come from the shared source bit
+   * - 14, 15
+     - Rest of the first VITC block, numbered by byte offset in the block
+       (words 9 to 15 are bytes 0 to 27). Byte ``0x14``, the first byte of
+       word 14, holds three flags: bit 7 drop frame, bit 6 colour frame and bit
+       5 the field flag, which it takes from group 3 for 525-line and group 7
+       for 625-line. Byte ``0x15`` holds three binary-group flag bits. Bytes
+       ``0x16`` to ``0x19`` hold the 32 user bits, two nibbles to a byte with
+       the even cell in the low nibble. The rest is unspecified.
+     - *software expectation* for the decoding, *inferred* for the flag
+       names, which come from the standard's group layout
    * - 16 to 22
      - Second VITC block: in the layout, never filled on capture.
      - *software expectation*
@@ -836,6 +1927,14 @@ otherwise.
        after the rest, over whatever the sender put there
        (:src:`divo-firmware-2.4 0x80006dfc to 0x80006e30`).
      - *software expectation*
+
+A transfer completes one buffer: one field in field mode, one frame of two
+fields in frame mode. In frame mode the packet is built when the buffer's last
+descriptor completes, and which of the two field interrupts raises it was not
+retraced, so the timing within the frame is *inferred* (*software expectation*
+for the count). The packet carries only the VITC of the field whose end raised
+it, and word 8 stays 0 and words 16 to 22 stay unfilled
+(*software expectation*).
 
 The driver reads word 6 as the captured byte count. When the block is more
 than one page longer, it splits the block and returns the tail to the
@@ -883,8 +1982,9 @@ expectation* from the firmware's code.
        overflows, 19 and 21 for the output underflows, 53 for a firmware
        panic and 55 for a bad timing.
 
-The exact entry into and exit from the drop state are *inferred*: the
-firmware's state routine was read in navigation only.
+The rule above, one packet for each field time while the stream runs with no
+buffer queued, is *inferred*. The exact entry into and exit from the drop state
+are *unknown*: the firmware's state routine was read in navigation only.
 
 The board senses the input standard itself. The firmware reads window
 offset ``0x07e08054``, takes bit 6 set as "no usable input" and bit 7 as
@@ -912,32 +2012,34 @@ read path accepts is *unknown*: the driver stores a ``0x04000000`` packet
 beside its consumer-index shadow and wakes the waiter, and a ``0x10000`` or
 ``0x20000`` packet also wakes one.
 
-Field and pixel order
----------------------
-
-With capture type 4 the firmware programs one DMA for each field into
-consecutive pages. With type 1 it programs each field with a row stride and
-skip equal to the row length, so a field's rows land on alternate rows of the buffer
-(*software expectation* for the programming, *inferred* for the
-interleave). Which field takes the even rows depends on the field
-dominance, the timing and the parity of the field count; the mapping to
-the guide's first and second field is *unknown*. The byte and component
-order within a row comes from the packing microcode the host loads, which
-neither the firmware nor the driver decodes. The guide's appendix C figures
-are assumed to hold for capture too, and may not, to the extent that the
-capture variant of the microcode differs (*unknown*).
-
 Still unknown
 -------------
 
 Each of these is *unknown*, with what would settle it:
 
-- Which field takes the even rows of an interleaved capture: a trace of the
-  firmware's frame-capture set-up for one field count and one dominance
-  together with the library's dominance names, or one capture of a still
-  frame with a known first field.
-- The pixel and component order of a capture: one capture of a known test
-  pattern in one packing.
+- Which field takes the even rows of an interleaved capture, as a hardware
+  fact. The rule is read (`Fields, rows and lines`_); what is open is whether
+  the field count's low bit is the video F bit, where the firmware sets its
+  field-bit word at start from a value whose source was not traced, and whether
+  dominance 0 is the library's F1-dominant setting, whose header is not held.
+  One capture of a still frame with a known first field in each dominance would
+  settle both.
+- What the packer body's fields select. The layouts come from the guide, and
+  the body is a table of small fields that nothing read decodes. The pair of
+  packer files for ``2424_8`` and ``R2424_8``, which differ only by two swapped
+  groups of fields, is the cheapest start for a decode, and one capture of a
+  known pattern in one packing would settle one table. The packer files of the
+  older packings, whose capture files the 2.4 package does not hold, were not
+  read.
+- Whether a capture writes the layout the guide draws for each packing, for the
+  16 packings it does not draw, and for ``4_4``, ``444_10_in_16_R`` and the six
+  refused 64-bit ones. One capture of a known pattern in each would settle it.
+- Where the board's line counter starts for 525-line, whether the horizontal end
+  register is inclusive, and the layout of a raster capture (`Fields, rows and
+  lines`_).
+- Whether the host's DMA path swaps the bytes of a capture buffer, as the
+  Bridge's window does for playout, and what the colour matrices the library
+  writes to ``0x07e00048`` and ``0x07e0004c`` hold.
 - What bit 1 of control ``0x13`` and the 88 bytes the driver copies from
   its DMA call's argument do, and the exact drop-state transitions: a full
   read of the library's transfer begin path and of the firmware's state
@@ -967,7 +2069,7 @@ sink, and it completes the buffer either way (*approximation*). A guest
 that sends a capture buffer on a pipe with an output sink therefore gets
 that pipe's memory in the sink, not a captured frame. No qtest pins this:
 ``sgi-divo-test.c`` covers playout only, and a test that asserted a capture
-buffer is played would fix the defect in place. Four more differences a
+buffer is played would fix the defect in place. Seven more differences a
 capture model must settle. In each, the model's value is an *approximation*
 and the firmware's or library's is a *software expectation*:
 
@@ -1003,6 +2105,23 @@ and the firmware's or library's is a *software expectation*:
   driver takes that block as the playout completion is *unknown*, so the
   model's ``0x8000`` packet for a playout buffer is an *approximation*
   too.
+- Packing of a capture. The model plays three packings and takes the packing
+  of a playout buffer from its row length (`Video out`_). A capture writes
+  pixels, and the row length does not name the packing: five packings share the
+  row of 1440 bytes at 720 pixels and 16 share 2880 (`Packings the plug-in
+  offers`_). The board is told only the width, the row size and the packer body,
+  so the body is the one thing that names the packing, and what in it does is
+  *unknown* (*inferred* that nothing else carries it). A capture model must
+  take the packing from the row length or from a recognised body, either an
+  *approximation*.
+- Field placement. The model keeps control words 7 and 10 and acts on neither,
+  and it has no field count. A capture model needs the dominance word, the
+  standard and the field count to place the fields of a frame buffer
+  (`Fields, rows and lines`_).
+- Packer block. The stand-in reads one 128-byte unit of a packer block and
+  discards it. The host's block is 1280 bytes and its request names a length of
+  320 (`Starting a capture`_). The read is an *approximation*, harmless while the
+  body is not used.
 
 Firmware stand-in
 =================
