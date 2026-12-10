@@ -788,7 +788,14 @@ needs an ``x86_64-softmmu`` build with the card enabled (see
 engine's own tests (``cargo test`` in ``rust/ati-r300``) cover the command
 processor, the registers Linux's ``radeon`` probe reads first, each refusal and
 the draw scenes, which the GPU package runs on
-every adapter and compares word for word with the CPU run.
+every adapter and compares word for word with the CPU run. They also drive the
+DDC pads with a bit-banging master written to ``i2c-algo-bit``'s protocol and
+read the EDID back, and check the comparators, the index and data ports, the
+10-bit palette port and the storage registers of :ref:`sgi-ati-r300-monitor`,
+each with and without a monitor. ``tests/qtest/ati-r300-test.c`` reaches the
+pad, the comparator and the two ports through a real card on the SGI
+:term:`PIC`, and screendumps head 0 after the registers of a Linux 1024 by 768
+mode set.
 
 .. _sgi-ati-r300-platform:
 
