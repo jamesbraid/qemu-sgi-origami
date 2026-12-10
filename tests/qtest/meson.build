@@ -605,6 +605,11 @@ sn1_board_qtests = \
   (config_all_devices.has_key('CONFIG_SGI_ODYSSEY') and
    config_all_devices.has_key('CONFIG_SGI_SN1') ?
     ['sn1-fuel-vpro-test'] : []) + \
+  (config_all_devices.has_key('CONFIG_SGI_ODYSSEY') and
+   config_all_devices.has_key('CONFIG_SGI_XT_DIGVID') and
+   config_all_devices.has_key('CONFIG_SGI_SN0') and
+   config_all_devices.has_key('CONFIG_SGI_SN1') ?
+    ['sgi-dm3-test'] : []) + \
   (config_all_devices.has_key('CONFIG_TIGON') and
    config_all_devices.has_key('CONFIG_SGI_SN1') ?
     ['sn1-option-tigon-test'] : []) + \

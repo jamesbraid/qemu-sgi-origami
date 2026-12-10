@@ -1,7 +1,8 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
  * SGI DMediaPro DM2 (XT-DIGVID) XIO video board: the board's XIO side, with
- * a virtual Video Breakout Box (VBOB) behind its control channel.
+ * a virtual Video Breakout Box (VBOB) behind its control channel. The DM3,
+ * the Tezro and Onyx 350 board, is a subtype of it.
  *
  * The board is one widget on a Crossbow option port. The model has the
  * widget and XG registers, the map RAM, the FPGA programming register and
@@ -28,6 +29,7 @@
 #include "hw/mips/sgi/sgi-synthetic-serial.h"
 #include "hw/mips/sgi/xio-board.h"
 #include "hw/misc/sgi-xio-widget.h"
+#include "hw/misc/sgi-xt-digvid.h"
 #include "hw/misc/sgi-onewire-slot.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
@@ -486,6 +488,9 @@ struct DM2State {
 
     /* The one-wire record's barcode, built per slot. */
     char barcode[SGI_SYNTHETIC_BARCODE_SIZE];
+
+    /* A DM3 only: set by sgi_dm3_claim, not by the user. */
+    bool claimed;
 };
 
 struct DM2Class {
@@ -2282,6 +2287,32 @@ static void dm2_identity_record(SGIXioBoardState *board,
     record->barcode = s->barcode;
 }
 
+static const SGIBridgeBoardRecord dm3_record = {
+    .barcode = "EMUO00",
+    .part = SGI_DM3_TEZRO_PART,
+    .revision = SGI_DM3_TEZRO_REVISION,
+    .name = DM2_BOARD_NAME,
+};
+
+static const SGIXioBoardIdentity dm3_identity = {
+    .family = SGI_XIO_BOARD_FAMILY_DS2505,
+    .own = {
+        .child_name = "onewire-nic",
+        .record = &dm3_record,
+        .serial = SGI_SYNTHETIC_ONEWIRE_SERIAL('O', 0),
+    },
+};
+
+static void dm3_identity_record(SGIXioBoardState *board,
+                                const SGIXioBoardIdentityPart *part,
+                                SGIBridgeBoardRecord *record, uint64_t *serial)
+{
+    dm2_identity_record(board, part, record, serial);
+    if (g_str_equal(record->part, SGI_DM3_ONYX350_PART)) {
+        record->revision = SGI_DM3_ONYX350_REVISION;
+    }
+}
+
 /*
  * "Attach and reset": a widget reset, which the Crossbow's link reset
  * delivers, returns the XG block to its power-on values and invalidates the
@@ -2866,6 +2897,46 @@ static void dm2_class_init(ObjectClass *oc, const void *data)
         "2 are the HD and SD inputs");
 }
 
+/* Only the machine's own placement fits a DM3: no other machine has a slot. */
+static bool dm3_build_widget(SGIXioBoardState *board, Error **errp)
+{
+    if (!SGI_XT_DIGVID(board)->claimed) {
+        error_setg(errp, TYPE_SGI_DM3 " fits only the PIC widget a Tezro or "
+                   "Onyx 350 gives it");
+        return false;
+    }
+    return dm2_build_widget(board, errp);
+}
+
+/* Called by the machine that places the board, before realize. */
+void sgi_dm3_claim(Object *obj)
+{
+    g_assert(object_dynamic_cast(obj, TYPE_SGI_DM3));
+    SGI_XT_DIGVID(obj)->claimed = true;
+}
+
+/* An empty board-part is the machine's own assembly. */
+static void dm3_instance_init(Object *obj)
+{
+    SGIXioBoardState *board = SGI_XIO_BOARD(obj);
+
+    g_free(board->board_part);
+    board->board_part = g_strdup("");
+}
+
+/* The DM3 has the DM2's register contract; only the board assembly differs. */
+static void dm3_class_init(ObjectClass *oc, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(oc);
+    SGIXioBoardClass *bc = SGI_XIO_BOARD_CLASS(oc);
+
+    bc->build_widget = dm3_build_widget;
+    bc->identity_record = dm3_identity_record;
+    /* Set directly: the parent's class_init already added the properties. */
+    bc->identity = &dm3_identity;
+    dc->desc = "SGI DMediaPro DM3 (XT-DIGVID) digital video XIO board";
+}
+
 static const TypeInfo dm2_types[] = {
     {
         .name = TYPE_SGI_XT_DIGVID,
@@ -2874,6 +2945,12 @@ static const TypeInfo dm2_types[] = {
         .instance_init = dm2_instance_init,
         .class_size = sizeof(DM2Class),
         .class_init = dm2_class_init,
+    },
+    {
+        .name = TYPE_SGI_DM3,
+        .parent = TYPE_SGI_XT_DIGVID,
+        .instance_init = dm3_instance_init,
+        .class_init = dm3_class_init,
     },
 };
 

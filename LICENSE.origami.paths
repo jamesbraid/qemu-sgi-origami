@@ -529,6 +529,7 @@ include/hw/mips/sgi/sn-machine.h
 include/hw/mips/sgi/sn-poll-sleep.h
 include/hw/misc/sgi-nl4-router.h
 include/hw/misc/sgi-xio-widget.h
+include/hw/misc/sgi-xt-digvid.h
 include/hw/misc/sgi-bedrock-flash.h
 include/hw/misc/sgi-bedrock-io.h
 include/hw/misc/sgi-bedrock-lb.h
@@ -1075,6 +1076,7 @@ tests/qtest/sgi-crime-test.c
 tests/qtest/sgi-debug-tools-test.c
 tests/qtest/sgi-divo-board-test.c
 tests/qtest/sgi-divo-test.c
+tests/qtest/sgi-dm3-test.c
 tests/qtest/sgi-dm8-pic-test.c
 tests/qtest/sgi-dm8-test.c
 tests/qtest/sgi-fc-board-test.c

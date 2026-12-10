@@ -134,6 +134,7 @@ config SGI_SN0
     select SGI_IOC3_ETH
     select SGI_NET_CABLE
     imply SGI_MGRAS
+    select SGI_XT_DIGVID
     select SGI_PCI_EXPANSION
     select SGI_PCI_SHOEHORN
     select SGI_ROUTER

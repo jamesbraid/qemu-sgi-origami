@@ -3128,7 +3128,9 @@ The page states these as unsupported, each *unknown* or outside scope:
   boards (:src:`007-4317-001 xiii`), and the Origin builds of the driver
   carry the same constants, but the widget numbers, the host interrupt
   wiring and the Origin-only tunables (hub I/O credit counts) are not
-  described here. The DM3's own page is :doc:`dm3`.
+  described here. The DM3's own page is :doc:`dm3`, whose ``sgi-dm3``
+  type, for the Tezro and the Onyx 350, is this model with another board
+  assembly.
 - The 400 MB/s link-speed distinction (status bit 5).
 - Execution of the FPGA images, the video formatters, the colour
   converters, the lookup tables and the LVDS link; the packers and
