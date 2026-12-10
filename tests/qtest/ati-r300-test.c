@@ -937,6 +937,38 @@ static void test_monitor_pad(void)
     qtest_quit(qts);
 }
 
+/*
+ * monitor=vga: the primary DAC's comparator, and BAR 2's own MM_INDEX and
+ * MM_DATA, which a card without a monitor leaves undefined.
+ */
+#define R_MM_INDEX      0x0
+#define R_MM_DATA       0x4
+#define R_DAC_CNTL      0x58
+#define R_CRTC_GEN_CNTL 0x50
+
+static void test_monitor_registers(void)
+{
+    QTestState *qts = start("monitor=vga", NULL);
+
+    enable(qts);
+    reg_write(qts, R_DAC_CNTL, 1 << 15 | 1 << 3);
+    g_assert_cmphex(reg_read(qts, R_DAC_CNTL), ==, 1 << 15 | 1 << 7 | 1 << 3);
+    reg_write(qts, R_DAC_CNTL, 1 << 15);
+    g_assert_cmphex(reg_read(qts, R_DAC_CNTL), ==, 1 << 15);
+    reg_write(qts, R_CRTC_GEN_CNTL, 1 << 25);
+    reg_write(qts, R_MM_INDEX, R_CRTC_GEN_CNTL);
+    g_assert_cmphex(reg_read(qts, R_MM_DATA), ==, 1 << 25);
+    reg_write(qts, R_MM_DATA, 0);
+    g_assert_cmphex(reg_read(qts, R_CRTC_GEN_CNTL), ==, 0);
+    qtest_quit(qts);
+
+    qts = start(NULL, NULL);
+    enable(qts);
+    reg_write(qts, R_MM_INDEX, R_CRTC_GEN_CNTL);
+    g_assert_cmphex(reg_read(qts, R_MM_INDEX), ==, 0);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -950,5 +982,6 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/head-timing", test_head_timing);
     qtest_add_func("ati-r300/aperture-surface", test_aperture_surface);
     qtest_add_func("ati-r300/monitor-pad", test_monitor_pad);
+    qtest_add_func("ati-r300/monitor-registers", test_monitor_registers);
     return g_test_run();
 }
