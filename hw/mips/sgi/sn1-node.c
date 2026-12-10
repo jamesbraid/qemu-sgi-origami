@@ -255,6 +255,10 @@ static void sn1_node_place_claims(SN1NodeState *node)
     SN1FabricEndpoint *peer = sn1_fabric_peer(&node->endpoint);
     unsigned int own = sn1_node_number(node);
     unsigned int other = peer ? sn1_fabric_number(peer) : 0;
+    bool typed = sn1_fabric_routed(&node->endpoint) ||
+        (peer && peer->ready && peer->isolated_route && other != own);
+    bool direct = typed &&
+        sn1_fabric_resolve_named(&node->endpoint, own) == &node->endpoint;
     unsigned int view;
 
     if (peer && peer->ready && other == own) {
@@ -268,14 +272,6 @@ static void sn1_node_place_claims(SN1NodeState *node)
         }
         sn1_fabric_place_view(&node->endpoint, node->claim[view]);
         if (view < SN1_NODE_FABRIC_VIEW) {
-            bool typed = sn1_fabric_routed(&node->endpoint) ||
-                (peer && peer->ready && peer->isolated_route &&
-                 sn1_fabric_number(peer) != own);
-
-            bool direct = typed &&
-                sn1_fabric_resolve_named(&node->endpoint, own) ==
-                &node->endpoint;
-
             for (unsigned memory = 0; memory < 2; memory++) {
                 hwaddr base = memory ? SN1_HUB_REMOTE_BOOT : SN1_RAM_ADDRESS;
 
@@ -298,9 +294,6 @@ static void sn1_node_place_claims(SN1NodeState *node)
                 }
             }
         } else {
-            bool typed = sn1_fabric_routed(&node->endpoint) ||
-                (peer && peer->ready && peer->isolated_route && other != own);
-
             memory_region_set_enabled(&node->ni_fabric_memory.region, typed);
             memory_region_set_enabled(&node->claim[view][0][0], !typed);
             if (typed) {
@@ -314,11 +307,13 @@ static void sn1_node_place_claims(SN1NodeState *node)
         unsigned pi = physical / (SGI_BEDROCK_PROCESSORS / 2);
         uint64_t size = sn1_cached_alias_bytes(bedrock->pi[pi].cached_alias);
         MemoryRegion *calias = &node->local_form[view][3];
+        /* At number 0 the own claim or direct view maps this same memory. */
+        bool redundant = own == 0 && (!typed || direct);
 
-        if (size) {
+        if (size && !redundant) {
             memory_region_set_size(calias, size);
         }
-        memory_region_set_enabled(calias, size != 0);
+        memory_region_set_enabled(calias, size != 0 && !redundant);
     }
 }
 

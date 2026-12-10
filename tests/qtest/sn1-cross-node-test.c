@@ -351,6 +351,56 @@ static void test_cached_alias_bounds_the_readers_memory(void)
     qtest_quit(qts);
 }
 
+#define MD_PERF_COUNTER0 UINT64_C(0x790010)
+
+/* Whether @log renders a map between perf-counter marks 1 and 2. */
+static bool log_renders_between_marks(const char *log)
+{
+    g_autofree char *found = NULL;
+    const char *from, *to;
+
+    g_assert_true(g_file_get_contents(log, &found, NULL, NULL));
+    from = strstr(found, "perf counter 0 <- 0x1");
+    to = strstr(found, "perf counter 0 <- 0x2");
+    g_assert_nonnull(from);
+    g_assert_nonnull(to);
+    return g_strstr_len(from, to - from, "flatview_new") != NULL;
+}
+
+/*
+ * At number 0 the own-memory claim already maps what the cached alias would,
+ * so setting it renders no map; numbering the node places it.
+ */
+static void test_cached_alias_at_number_zero_keeps_the_map(void)
+{
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    g_autofree char *log = NULL;
+    QTestState *qts;
+    int fd = g_file_open_tmp("sn1-cross-node-calias-XXXXXX.log", &log, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    qts = qtest_initf(MACHINE_ARGS " -bios %s -d trace:flatview_new,"
+                      "trace:sgi_bedrock_md_perf0_write -D %s", quoted, log);
+    qtest_writeq(qts, BEDROCK_LOCAL + MD_MEMORY_CONFIG, MD_INSTALLED_PAIR0);
+    peer_access(qts, MD_MEMORY_CONFIG, true, MD_INSTALLED_PAIR0);
+    qtest_writeq(qts, UINT64_C(0x800), WORD0);
+    set_node_number(qts, 1, 1);
+    qtest_writeq(qts, NODE(1) + UINT64_C(0x800), WORD1);
+    set_node_number(qts, 1, 0);
+
+    qtest_writeq(qts, BEDROCK_LOCAL + MD_PERF_COUNTER0, 1);
+    peer_access(qts, PI_CACHED_ALIAS, true, 1);
+    qtest_writeq(qts, BEDROCK_LOCAL + MD_PERF_COUNTER0, 2);
+    g_assert_cmphex(cpu_read_ok(qts, 2, UINT64_C(0x800)), ==, WORD1);
+    set_node_number(qts, 1, 1);
+    g_assert_cmphex(cpu_read_ok(qts, 2, UINT64_C(0x800)), ==, WORD1);
+    qtest_quit(qts);
+
+    g_assert_false(log_renders_between_marks(log));
+    g_assert_cmpint(unlink(log), ==, 0);
+}
+
 /* Block transfer engine 0 in node 0's I/O interface, reached locally. */
 #define BTE0 (BEDROCK_LOCAL + UINT64_C(0x410000))
 #define BTE_STATUS 0x00
@@ -1909,6 +1959,61 @@ static void test_renumbering_rebuilds_the_map_once(void)
     g_assert_nonnull(move);
     g_assert_cmpuint(map_rebuilds(move), ==, 1);
     qtest_quit(qts);
+    g_assert_cmpint(unlink(log), ==, 0);
+}
+
+/* A cached alias set at a nonzero number is placed again by the load. */
+static void test_cached_alias_survives_migration(void)
+{
+    g_autoptr(GError) error = NULL;
+    g_autofree char *dir = g_dir_make_tmp("sn1-calias-migration-XXXXXX",
+                                         &error);
+    g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    QTestState *from, *to;
+
+    g_assert_no_error(error);
+    from = machine_start();
+    to = qtest_initf(MACHINE_ARGS " -bios %s -incoming defer", quoted);
+    set_node_number(from, 1, 1);
+    qtest_writeq(from, NODE(1) + UINT64_C(0x800), WORD1);
+    qtest_writeq(from, UINT64_C(0x800), WORD0);
+    peer_access(from, PI_CACHED_ALIAS, true, 1);
+    g_assert_cmphex(cpu_read_ok(from, 2, UINT64_C(0x800)), ==, WORD1);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration_status(to, "completed", 30);
+    g_assert_cmphex(cpu_read_ok(to, 2, UINT64_C(0x800)), ==, WORD1);
+    g_assert_cmphex(cpu_read_ok(to, 2, PROBE), ==, WORD0);
+    qtest_quit(to);
+    qtest_quit(from);
+    g_unlink(socket);
+    g_rmdir(dir);
+}
+
+/* The same on a routed machine, where the direct memory view maps it. */
+static void test_routed_cached_alias_at_number_zero_keeps_the_map(void)
+{
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    g_autofree char *log = NULL;
+    QTestState *qts;
+    int fd = g_file_open_tmp("sn1-cross-node-calias-XXXXXX.log", &log, NULL);
+
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    qts = qtest_initf(ORIGIN3800_ARGS " -bios %s -d trace:flatview_new,"
+                      "trace:sgi_bedrock_md_perf0_write -D %s", quoted, log);
+    bte_cpu_writeq(qts, 0, BEDROCK_LOCAL + MD_MEMORY_CONFIG, MD_BANK0_512MB);
+    bte_cpu_writeq(qts, 0, UINT64_C(0x800), WORD0);
+    bte_cpu_writeq(qts, 0, BEDROCK_LOCAL + MD_PERF_COUNTER0, 1);
+    bte_cpu_writeq(qts, 0, BEDROCK_LOCAL + PI_CACHED_ALIAS, 1);
+    bte_cpu_writeq(qts, 0, BEDROCK_LOCAL + MD_PERF_COUNTER0, 2);
+    g_assert_cmphex(cpu_read_ok(qts, 0, UINT64_C(0x800)), ==, WORD0);
+    qtest_quit(qts);
+
+    g_assert_false(log_renders_between_marks(log));
     g_assert_cmpint(unlink(log), ==, 0);
 }
 
@@ -5508,6 +5613,12 @@ int main(int argc, char **argv)
                    test_prom_data_window_is_the_readers);
     qtest_add_func("sn1/cross-node/cached-alias-bounds-the-readers-memory",
                    test_cached_alias_bounds_the_readers_memory);
+    qtest_add_func("sn1/cross-node/cached-alias-at-number-zero-keeps-the-map",
+                   test_cached_alias_at_number_zero_keeps_the_map);
+    qtest_add_func("sn1/cross-node/cached-alias-survives-migration",
+                   test_cached_alias_survives_migration);
+    qtest_add_func("sn1/cross-node/routed-cached-alias-keeps-the-map",
+                   test_routed_cached_alias_at_number_zero_keeps_the_map);
     qtest_add_func("sn1/cross-node/bte-completion-goes-by-number",
                    test_bte_completion_goes_by_number);
     qtest_add_func("sn1/cross-node/reset-view-is-each-nodes-own",
