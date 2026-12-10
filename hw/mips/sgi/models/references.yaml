@@ -616,6 +616,30 @@ documents:
     obtain:
       url: https://bukosek.si/hardware/collection/sgi-o2/o2-VICE-spec.pdf
       sha256: c67e6ec6655b3682b3eaa2cb973236764d8c37ff03defa85eb3ebc6eaddaf804
+  007-4243-003:
+    title: "SGI Video BreakOut Box User's Guide"
+    publisher: Silicon Graphics
+    kind: manual
+    locator: page
+    rights: published
+    obtain:
+      url: https://techpubs.jurassic.nl/library/manuals/4000/007-4243-003/pdf/007-4243-003.pdf
+  007-4515-001:
+    title: "Silicon Graphics DMediaPro DM5 Graphics-to-Video-Out User's Guide"
+    publisher: Silicon Graphics
+    kind: manual
+    locator: page
+    rights: published
+    obtain:
+      url: https://techpubs.jurassic.nl/library/manuals/4000/007-4515-001/pdf/007-4515-001.pdf
+  007-4636-001:
+    title: "Flashing the VBOB for Use with HD GVO (DG5-2/TVO)"
+    publisher: Silicon Graphics
+    kind: manual
+    locator: page
+    rights: published
+    obtain:
+      url: https://techpubs.jurassic.nl/library/manuals/4000/007-4636-001/pdf/007-4636-001.pdf
 
 web:
   amd-r3xx-3d-registers-1.0:
@@ -2480,6 +2504,14 @@ web:
     obtain:
       url: https://web.archive.org/web/20041105022741id_/http://www.sonicstudio.com/pdf/SSHD_Config._Guide_1.8.pdf
       sha256: 8b7117338ea5bd51f7b38de602abc377b41189020efb95b3edc4d355c9b07550
+  graphica-onyx350:
+    title: "Graphica, Onyx 350 racking and stacking, with a gfxinfo -vv listing of an InfiniteReality4 build"
+    publisher: Graphica
+    kind: capture
+    locator: post
+    rights: obtain-only
+    obtain:
+      url: https://just.graphica.com.au/tips/sgi-onyx-350-racking-and-stacking/
 
 firmware:
   ip27-prom-6.156:
@@ -3189,3 +3221,39 @@ firmware:
       distribution: "IRIX 6.5.30 installation media, the IP35 kernel's QLogic driver object; addresses are offsets into the object's text section"
       image: container
       sha256: 6d95ec4c32d288ce31a4ab38142db0154c22189736df282ae2ae393e7e22e23a
+  odyssey-x-6.5.30:
+    title: "VPro X server graphics module of IRIX 6.5.30m"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "Octane2 VPro X server module"
+    version: "6.5.30"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "IRIX 6.5.30m installation media, usr/lib/X11/dyDDX/odyssey.so, an n32 shared object; addresses are its virtual addresses"
+      image: container
+      sha256: 0fb2a1debd2b3145a2ad962943f7599ca75039a0781fbc8f67f7fa7d5605a600
+  odyssey-kernel-6.5.30:
+    title: "VPro kernel driver archive of IRIX 6.5.30m on IP30"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "Octane2 IP30 kernel VPro driver archive"
+    version: "6.5.30"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "IRIX 6.5.30m installation media, usr/cpu/sysgen/IP30boot/odyssey.a; addresses are offsets into the text of the archive's display data channel member"
+      image: container
+      sha256: 16a46ad763bd9be0bf5634b31cb6a85298e138f5c0f8de6c2987711b1dd5cc67
+  irix-hinv-6.5.30:
+    title: "IRIX hardware inventory tool of release 6.5.30"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "IRIX 6.5.30 hinv, an n32 executable"
+    version: "6.5.30"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "IRIX 6.5.30 installation media, sbin/hinv, stripped; addresses are its virtual addresses"
+      image: container
+      sha256: 4f430d6c4da7365641ded906428ba4fa6ad9ee52f420025c9c75043f3841d7e7

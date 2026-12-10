@@ -218,6 +218,11 @@ SGI manuals, service documents and papers, cited by document number.
 ``007-4240-002``
    *SGI Origin 3000 Series Owner's Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/4000/007-4240-002/pdf/007-4240-002.pdf>`__ Published; may be quoted.
 
+.. _sgi-ref-007-4243-003:
+
+``007-4243-003``
+   *SGI Video BreakOut Box User's Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/4000/007-4243-003/pdf/007-4243-003.pdf>`__ Published; may be quoted.
+
 .. _sgi-ref-007-4264-002:
 
 ``007-4264-002``
@@ -278,6 +283,11 @@ SGI manuals, service documents and papers, cited by document number.
 ``007-4499-002``
    *PCI Expansion Module User's Guide (5.0-V Support and/or 3.3-V Support)*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/4000/007-4499-002/pdf/007-4499-002.pdf>`__ Published; may be quoted.
 
+.. _sgi-ref-007-4515-001:
+
+``007-4515-001``
+   *Silicon Graphics DMediaPro DM5 Graphics-to-Video-Out User's Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/4000/007-4515-001/pdf/007-4515-001.pdf>`__ Published; may be quoted.
+
 .. _sgi-ref-007-4564-001:
 
 ``007-4564-001``
@@ -312,6 +322,11 @@ SGI manuals, service documents and papers, cited by document number.
 
 ``007-4634-002``
    *Silicon Graphics Onyx4 UltimateVision User's Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/4000/007-4634-002/pdf/007-4634-002.pdf>`__ Published; may be quoted.
+
+.. _sgi-ref-007-4636-001:
+
+``007-4636-001``
+   *Flashing the VBOB for Use with HD GVO (DG5-2/TVO)*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/4000/007-4636-001/pdf/007-4636-001.pdf>`__ Published; may be quoted.
 
 .. _sgi-ref-007-4643-003:
 
@@ -562,6 +577,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 
 ``graphica-o350-notes``
    *SGI Origin 350 notes: L1 sessions, Origin 350 and Fuel boots*. just.graphica.com.au. Capture, cited by section. `<https://just.graphica.com.au/tips/sgi-o350-chimera-notes/>`__ SHA-256 ``a839d88fdd9703e8d5ed03c290282d144c9339302cddbfc7d1912a0e04e77f44``. Public web page; may be quoted.
+
+.. _sgi-ref-graphica-onyx350:
+
+``graphica-onyx350``
+   *Graphica, Onyx 350 racking and stacking, with a gfxinfo -vv listing of an InfiniteReality4 build*. Graphica. Capture, cited by post. `<https://just.graphica.com.au/tips/sgi-onyx-350-racking-and-stacking/>`__ Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-graphica-onyx350-hinv:
 
@@ -1638,6 +1658,11 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 ``ip35-ql-6.5.30``
    *IRIX QLogic SCSI driver object for IP35*. Silicon Graphics. Firmware, cited by address. For IRIX 6.5.30 ISP12160 SCSI driver on the IP35 family. Version 6.5.30. Found on IRIX 6.5.30 installation media, the IP35 kernel's QLogic driver object; addresses are offsets into the object's text section. Hashed as the container image. SHA-256 ``6d95ec4c32d288ce31a4ab38142db0154c22189736df282ae2ae393e7e22e23a``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-irix-hinv-6-5-30:
+
+``irix-hinv-6.5.30``
+   *IRIX hardware inventory tool of release 6.5.30*. Silicon Graphics. Firmware, cited by address. For IRIX 6.5.30 hinv, an n32 executable. Version 6.5.30. Found on IRIX 6.5.30 installation media, sbin/hinv, stripped; addresses are its virtual addresses. Hashed as the container image. SHA-256 ``4f430d6c4da7365641ded906428ba4fa6ad9ee52f420025c9c75043f3841d7e7``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-irix-pcibr-6-5-30:
 
 ``irix-pcibr-6.5.30``
@@ -1692,6 +1717,16 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 
 ``libvl-6.5.13-ip30``
    *IRIX video library for the Octane video option*. Silicon Graphics. Firmware, cited by address. For IRIX 6.5.13 video library (libvl) for the Octane Digital Video option. Version 6.5.13. Found on the same installation, /usr/lib32/dmedia/arch/videodvl/libvl.so.1 (172,460 bytes); addresses are virtual addresses in the shared object, which is prelinked at 0x0bfd0000. Hashed as the container image. SHA-256 ``80b4fb3a9eafa7bc4bf24bbfa10af114a3bd082d0df8647ad5002ce1a135e20b``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-odyssey-kernel-6-5-30:
+
+``odyssey-kernel-6.5.30``
+   *VPro kernel driver archive of IRIX 6.5.30m on IP30*. Silicon Graphics. Firmware, cited by address. For Octane2 IP30 kernel VPro driver archive. Version 6.5.30. Found on IRIX 6.5.30m installation media, usr/cpu/sysgen/IP30boot/odyssey.a; addresses are offsets into the text of the archive's display data channel member. Hashed as the container image. SHA-256 ``16a46ad763bd9be0bf5634b31cb6a85298e138f5c0f8de6c2987711b1dd5cc67``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-odyssey-x-6-5-30:
+
+``odyssey-x-6.5.30``
+   *VPro X server graphics module of IRIX 6.5.30m*. Silicon Graphics. Firmware, cited by address. For Octane2 VPro X server module. Version 6.5.30. Found on IRIX 6.5.30m installation media, usr/lib/X11/dyDDX/odyssey.so, an n32 shared object; addresses are its virtual addresses. Hashed as the container image. SHA-256 ``0fb2a1debd2b3145a2ad962943f7599ca75039a0781fbc8f67f7fa7d5605a600``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-smoke-5-0-ip30:
 

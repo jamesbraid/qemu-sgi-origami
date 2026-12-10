@@ -1684,6 +1684,8 @@ Model limits
 - Routed interrupt sources send set packets only, one packet a line is kept
   for each pump, and a source raised before its routing is complete is lost.
 - The identity record names the Octane board on every machine.
+- No DM5 option is modelled and the option port has no device at address
+  ``0x77`` (:doc:`vbob-hd-options`).
 - Stereo and the right-eye bits are folded onto the left eye.
 - Back-end indices outside the ones the back end lists are not decoded.
 - Accesses to an offset or width the map does not list are logged, read zero
