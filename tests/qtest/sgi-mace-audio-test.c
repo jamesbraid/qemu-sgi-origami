@@ -2496,7 +2496,10 @@ static unsigned snapshot(AudioFixture *t, uint64_t *out)
         out[n++] = observe(t, off);
     }
     for (unsigned off = 0x300; off < 0x3a0; off += 8) {
-        out[n++] = observe(t, off);
+        /* The timer's due time is the one thing allowed to differ. */
+        if (off != 0x390) {
+            out[n++] = observe(t, off);
+        }
     }
     for (unsigned off = 0x400; off < 0x418; off += 8) {
         out[n++] = observe(t, off);
@@ -2851,6 +2854,85 @@ static void lazy_skips_idle_laps(void)
     fixture_stop(&ticked);
 }
 
+/* fast: serial clock 16.384 MHz and a 54 kHz DAC, a slot per 18519 ns. */
+static void playback_start(AudioFixture *t, unsigned blocks, uint64_t control,
+                           bool fast)
+{
+    codec_power(t);
+    codec_set(t, 27, 0);
+    qtest_writeq(t->qts, AUDIO + 0x20, 0x400);
+    qtest_writeq(t->qts, AUDIO + 0x40, 0x400);
+    codec_set(t, 25, 0xa0);
+    if (fast) {
+        codec_set(t, 28, 0x4c00);
+        codec_set(t, 17, 54000);
+        codec_set(t, 15, 0x100);
+        step(t, 2000000);
+    }
+    codec_set(t, 26, fast ? 0x1d0 : 0x150);
+    qtest_writeq(t->qts, AUDIO + 0x40, 0);
+    qtest_writeq(t->qts, AUDIO + 0x50, blocks * 32);
+    qtest_writeq(t->qts, AUDIO + 0x40, control);
+    codec_set(t, 27, fast ? 0x8103 : 0x103);
+}
+
+/*
+ * A playing DAC shows a guest only ring fetches: wake a few times per fetch,
+ * raise the interrupt on the same nanosecond; a mask or capture wakes at all.
+ */
+static void lazy_playback_wakes(void)
+{
+    static const struct {
+        unsigned blocks;
+        uint64_t control;
+        uint64_t mask;
+        uint64_t capture;
+        bool fast;
+    } cases[] = {
+        { 33, 0x220, 0, 0, false }, { 34, 0x220, 0, 0, false },
+        { 36, 0x220, 0, 0, false }, { 3, 0x280, 0, 0, false },
+        { 33, 0x220, 1, 0, false }, { 33, 0x220, 0, 0x200, false },
+        { 33, 0x220, 0, 0, true }, { 3, 0x280, 0, 0, true },
+    };
+
+    for (unsigned n = 0; n < ARRAY_SIZE(cases); n++) {
+        AudioFixture lazy = fixture_start("");
+        AudioFixture ticked = fixture_start("-global sgi-mace-audio-test."
+                                             "x-codec-lazy=off");
+        uint64_t wakes[2];
+        bool raised = false;
+
+        for (unsigned i = 0; i < 2; i++) {
+            AudioFixture *t = i ? &ticked : &lazy;
+
+            qtest_writeq(t->qts, FIXTURE + 0x198, 0xff);
+            playback_start(t, cases[n].blocks, cases[n].control, cases[n].fast);
+            qtest_writeq(t->qts, AUDIO + 0x10, cases[n].mask);
+            qtest_writeq(t->qts, AUDIO + 0x20, cases[n].capture);
+            wakes[i] = observe(t, 0x3c0);
+        }
+        same_state(&lazy, &ticked, n, 0, "playback start");
+        for (unsigned i = 0; i < 500; i++) {
+            step(&lazy, 1000);
+            step(&ticked, 1000);
+            g_assert_cmpint(qtest_get_irq(lazy.qts, 0), ==,
+                            qtest_get_irq(ticked.qts, 0));
+            raised |= qtest_get_irq(ticked.qts, 0);
+        }
+        same_state(&lazy, &ticked, n, 1, "playback");
+        g_assert_true(raised);
+        wakes[0] = observe(&lazy, 0x3c0) - wakes[0];
+        wakes[1] = observe(&ticked, 0x3c0) - wakes[1];
+        if (cases[n].mask || cases[n].capture) {
+            g_assert_cmpuint(wakes[0], ==, wakes[1]);
+        } else {
+            g_assert_cmpuint(wakes[0] * 3, <, wakes[1]);
+        }
+        fixture_stop(&lazy);
+        fixture_stop(&ticked);
+    }
+}
+
 /* A span ending before, at or after a power deadline matches replay. */
 static void lazy_crosses_deadlines(void)
 {
@@ -2951,6 +3033,7 @@ int main(int argc, char **argv)
     qtest_add_func("/mace-audio/lazy-matches-ticked", lazy_matches_ticked);
     qtest_add_func("/mace-audio/lazy-transients", lazy_transients);
     qtest_add_func("/mace-audio/lazy-skips-idle-laps", lazy_skips_idle_laps);
+    qtest_add_func("/mace-audio/lazy-playback-wakes", lazy_playback_wakes);
     qtest_add_func("/mace-audio/lazy-crosses-deadlines",
                    lazy_crosses_deadlines);
     qtest_add_func("/mace-audio/lazy-host-stream", lazy_host_stream);

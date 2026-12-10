@@ -1390,7 +1390,10 @@ void mace_audio_sync(MACEAudio *s)
 
 static void audio_timer(void *opaque)
 {
-    mace_audio_sync(opaque);
+    MACEAudio *s = opaque;
+
+    s->wakes++;
+    mace_audio_sync(s);
 }
 
 /* Events can only reach an interrupt, DMA, a host stream or a TTL pin. */
@@ -1550,6 +1553,41 @@ static void audio_skip(MACEAudio *s, int64_t now)
     }
 }
 
+/* Serial pass: 256 SCLK cycles, 15625 ns at the faster SCLK. */
+static const uint8_t audio_stage_cycles[6] = { 1, 16, 16, 32, 32, 159 };
+
+/*
+ * With only playback DMA watching, a ring fetch is the first visible event,
+ * and a staged block of k slots takes k passes to run out: wake for that.
+ */
+static int64_t audio_visible(MACEAudio *s, int64_t next)
+{
+    int64_t due = MIN(s->init_deadline, s->power_deadline);
+    MACEAudioChannel *capture = &s->channel[0];
+
+    if (s->tick_all || s->next_serial == NEVER || s->mask ||
+        (s->control & AUDIO_VOLUME_EDGES) || s->voice_out || s->voice_in ||
+        s->next_host != NEVER || (s->ttl_wired && s->ttl_wired(s->opaque)) ||
+        (capture->control & (AUDIO_RESET | AUDIO_ENABLE)) == AUDIO_ENABLE) {
+        return next;
+    }
+    for (unsigned i = 1; i < 3; i++) {
+        MACEAudioChannel *c = &s->channel[i];
+        unsigned cycles = 256 * c->count;
+
+        if ((c->control & (AUDIO_RESET | AUDIO_ENABLE)) != AUDIO_ENABLE ||
+            !audio_depth(c)) {
+            continue;
+        }
+        for (unsigned stage = s->serial_stage; stage != 2 + i;
+             stage = (stage + 1) % 6) {
+            cycles += audio_stage_cycles[stage];
+        }
+        due = MIN(due, s->next_serial + cycles * 1000000000LL / 16384000);
+    }
+    return due == NEVER ? next : MAX(next, due);
+}
+
 /* Unobserved events replay at the next access or a slow tick, never later. */
 static void audio_schedule(MACEAudio *s)
 {
@@ -1558,7 +1596,7 @@ static void audio_schedule(MACEAudio *s)
     if (next == NEVER) {
         timer_del(s->timer);
     } else if (audio_observable(s)) {
-        timer_mod(s->timer, next);
+        timer_mod(s->timer, audio_visible(s, next));
     } else {
         timer_mod(s->timer, qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
                             AUDIO_IDLE_NS);
