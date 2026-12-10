@@ -906,6 +906,37 @@ static void test_vga_posted(void)
     qtest_quit(qts);
 }
 
+/*
+ * monitor=vga: the DDC pad's pin levels (Y, bits 9:8) follow what the host
+ * drives, and a card without one reads back what was stored.
+ */
+#define R_GPIO_VGA_DDC  0x60
+#define GPIO_SDA_Y      (1u << 8)
+#define GPIO_SCL_Y      (1u << 9)
+#define GPIO_SCL_EN     (1u << 17)
+
+static void test_monitor_pad(void)
+{
+    QTestState *qts = start("monitor=vga", NULL);
+
+    enable(qts);
+    g_assert_cmphex(reg_read(qts, R_GPIO_VGA_DDC), ==,
+                    GPIO_SDA_Y | GPIO_SCL_Y);
+    reg_write(qts, R_GPIO_VGA_DDC, GPIO_SCL_EN);
+    g_assert_cmphex(reg_read(qts, R_GPIO_VGA_DDC) & (GPIO_SDA_Y | GPIO_SCL_Y),
+                    ==, GPIO_SDA_Y);
+    reg_write(qts, R_GPIO_VGA_DDC, 0);
+    g_assert_cmphex(reg_read(qts, R_GPIO_VGA_DDC) & GPIO_SCL_Y, ==,
+                    GPIO_SCL_Y);
+    qtest_quit(qts);
+
+    qts = start(NULL, NULL);
+    enable(qts);
+    reg_write(qts, R_GPIO_VGA_DDC, 0);
+    g_assert_cmphex(reg_read(qts, R_GPIO_VGA_DDC), ==, 0);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -918,5 +949,6 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/rom-init-replay", test_rom_init_replay);
     qtest_add_func("ati-r300/head-timing", test_head_timing);
     qtest_add_func("ati-r300/aperture-surface", test_aperture_surface);
+    qtest_add_func("ati-r300/monitor-pad", test_monitor_pad);
     return g_test_run();
 }

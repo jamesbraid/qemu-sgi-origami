@@ -96,6 +96,7 @@ struct ATIR300State {
     MemoryRegion regs;      /* BAR 2 */
     MemoryRegion io;        /* BAR 1 */
     char *product;
+    char *monitor;
     uint32_t vram_mib;
     bool gpu_enabled;
     bool agp;
@@ -687,7 +688,7 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     ATIR300State *s = ATI_R300(dev);
     AtiR300Config cfg;
     IrisEngineHost host;
-    uint64_t bytes;
+    uint64_t bytes, monitor;
     uint32_t mib;
     Error *local_err = NULL;
 
@@ -707,6 +708,16 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     if (!is_power_of_2(mib) || mib < 16 || mib > 1024) {
         error_setg(errp, "ati-r300: vram-mib must be a power of two from 16 "
                    "to 1024");
+        return;
+    }
+    if (!s->monitor) {
+        monitor = 0;
+    } else if (!strcmp(s->monitor, "vga")) {
+        monitor = ATI_R300_MONITOR_VGA;
+    } else if (!strcmp(s->monitor, "dvi")) {
+        monitor = ATI_R300_MONITOR_DVI;
+    } else {
+        error_setg(errp, "ati-r300: monitor must be vga or dvi");
         return;
     }
     if (s->gpu_enabled) {
@@ -777,6 +788,7 @@ static void r300_realize(PCIDevice *dev, Error **errp)
             .lent_ptr = memory_region_get_ram_ptr(&s->vram),
             .lent_len = bytes,
         },
+        .monitor = monitor,
     };
     s->runs_cap = bytes / (16 * KiB) + 1;
     s->runs = g_new(IrisEngineRun, s->runs_cap);
@@ -962,6 +974,7 @@ static const VMStateDescription vmstate_ati_r300 = {
 
 static const Property r300_properties[] = {
     DEFINE_PROP_STRING("product", ATIR300State, product),
+    DEFINE_PROP_STRING("monitor", ATIR300State, monitor),
     DEFINE_PROP_UINT32("vram-mib", ATIR300State, vram_mib, 0),
     DEFINE_PROP_BOOL("x-gpu", ATIR300State, gpu_enabled, false),
     DEFINE_PROP_BOOL("agp", ATIR300State, agp, false),

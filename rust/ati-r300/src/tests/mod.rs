@@ -7,6 +7,7 @@ mod conformance;
 mod draw;
 mod engine;
 mod faults;
+mod monitor;
 mod order;
 mod registers;
 mod stream;
@@ -131,6 +132,13 @@ impl Rig {
         r.wr(SCRATCH_ADDR, SCRATCH_WB);
         r.wr(SCRATCH_UMSK, 0x3f);
         r.wr(CP_CSQ_CNTL, 8 << 28);
+        r
+    }
+
+    /// A rig whose card shows a monitor (`monitor::ON_VGA`, `ON_DVI`).
+    pub fn with_monitor(flags: u64) -> Rig {
+        let mut r = Rig::new();
+        r.cp.attach_monitor(flags);
         r
     }
 

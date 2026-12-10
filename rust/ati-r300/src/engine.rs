@@ -126,6 +126,13 @@ impl<M: HostMem> R300Engine<M> {
         )
     }
 
+    /// Attach a monitor to the card's DDC pads (`monitor::ON_VGA`, `ON_DVI`); before any access.
+    pub fn attach_monitor(&mut self, flags: u64) {
+        if flags != 0 {
+            self.cp.attach_monitor(flags);
+        }
+    }
+
     pub fn cp(&self) -> &Cp<M> {
         &self.cp
     }

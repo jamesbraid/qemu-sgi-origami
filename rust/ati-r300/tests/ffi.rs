@@ -43,7 +43,7 @@ fn config(lent: &mut [u64], gpu: u32) -> AtiR300Config {
             lent_len: (lent.len() * 8) as u64,
             reserved: [0; 4],
         },
-        reserved: [0; 1],
+        monitor: 0,
     }
 }
 
@@ -97,6 +97,27 @@ fn the_constructor_refuses_what_it_cannot_build() {
     );
     assert!(unsafe { ati_r300_new(null(), &host()) }.is_null());
     assert!(unsafe { ati_r300_new(&config(&mut lent, 0), null()) }.is_null());
+}
+
+#[test]
+fn a_monitor_in_the_configuration_gives_the_pads_a_pin_level_and_an_unknown_one_is_refused() {
+    let mut lent = vec![0u64; 1 << 17];
+    let mut c = config(&mut lent, 0);
+    c.monitor = ATI_R300_MONITOR_VGA;
+    let h = unsafe { ati_r300_new(&c, &host()) };
+    assert!(!h.is_null());
+    let mut v = 0u64;
+    for pad in [0x60, 0x64] {
+        wr(h, pad, 0);
+        assert_eq!(
+            unsafe { iris_engine_read(h, pad, 32, &mut v) },
+            IRIS_ENGINE_OK
+        );
+        assert_eq!(v, 0x300, "{pad:#x}: released pads read high");
+    }
+    unsafe { iris_engine_free(h) };
+    c.monitor = 4;
+    assert!(unsafe { ati_r300_new(&c, &host()) }.is_null());
 }
 
 #[test]

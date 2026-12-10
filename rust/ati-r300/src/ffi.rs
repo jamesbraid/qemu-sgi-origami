@@ -15,14 +15,20 @@ use sgi_engine::{BoardEngine, Rect};
 
 use crate::backend::{Backend, Cpu};
 use crate::engine::R300Engine;
+use crate::monitor::{ON_DVI, ON_VGA};
 use crate::scanout::Head;
+
+/// A monitor on the VGA connector's DDC pad, or on the DVI connector's.
+pub const ATI_R300_MONITOR_VGA: u64 = 1;
+pub const ATI_R300_MONITOR_DVI: u64 = 2;
 
 /// The R300 configuration: the shared part, then the board's.
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct AtiR300Config {
     pub common: IrisEngineConfig,
-    pub reserved: [u64; 1],
+    /// A monitor the card shows: `ATI_R300_MONITOR_VGA` or `_DVI`, or 0 for none.
+    pub monitor: u64,
 }
 
 type Engine = R300Engine<CMem>;
@@ -102,7 +108,13 @@ unsafe fn new_with(
                 return None;
             }
         };
-        Some(Engine::new(mem, lent, be, notify))
+        if c.monitor & !(ON_VGA | ON_DVI) != 0 {
+            log::error!("ati_r300_new: unknown monitor flags {:#x}", c.monitor);
+            return None;
+        }
+        let mut e = Engine::new(mem, lent, be, notify);
+        e.attach_monitor(c.monitor);
+        Some(e)
     })
 }
 
