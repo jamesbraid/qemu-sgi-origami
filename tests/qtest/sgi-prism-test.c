@@ -359,6 +359,188 @@ static void test_graphics_pipe(void)
     qtest_quit(qts);
 }
 
+
+/* Node RAM as the processors and the TIO's DMA see it, per NASID. */
+#define RAM(nasid, off) (0x3000000000ULL + \
+                         ((uint64_t)(nasid) << NASID_SHIFT) + (off))
+/* A coretalk address: the NASID sits at bit 40, not 38. */
+#define CORETALK(nasid, off) (((uint64_t)(nasid) << 40) | (off))
+#define CA_CONTROL1 0x008
+#define CA_CONTROL2 0x010
+#define CA_GART_APERATURE 0x028
+#define CA_INTA_DEST 0x038
+#define CA_ERR_INT_DEST 0x048
+#define CA_INT_STATUS 0x050
+#define CA_INT_STATUS_ALIAS 0x058
+#define CA_MULT_ERROR_ALIAS 0x068
+#define CA_INT_MASK 0x078
+#define CA_GART_PTR_TABLE 0x200
+#define GART_VALID (1ULL << 63)
+#define FETCH_ERR (1ULL << 4)
+#define APERTURE 0x80000000ULL
+#define APERTURE_PAGE 0x4000ULL
+#define GART_TABLE_OFF 0x400000ULL
+/* The pipe's registers: BAR 2 where the PROM puts it, via the legacy window. */
+#define PIPE_BAR2 0x100000ULL
+#define PIPE_REG(off) (TIOCA_BASE + TIOCA_LEGACY + PIPE_BAR2 + (off))
+
+static uint64_t ca_rmw(QTestState *qts, uint64_t off, uint64_t clear,
+                       uint64_t set)
+{
+    uint64_t v = (qtest_readq(qts, TIOCA_BASE + off) & ~clear) | set;
+
+    qtest_writeq(qts, TIOCA_BASE + off, v);
+    return v;
+}
+
+/* Linux's tioca_gart_init for a 2 GiB aperture of 16 KiB pages. */
+static void sgi_agp_gart_init(QTestState *qts)
+{
+    ca_rmw(qts, CA_CONTROL1, 0, 1ULL << 42);
+    ca_rmw(qts, CA_CONTROL2, 3ULL << 32, 0);
+    ca_rmw(qts, CA_CONTROL2, 0, 2ULL << 32);
+    ca_rmw(qts, CA_CONTROL2, 3ULL << 34, 0);
+    qtest_writeq(qts, TIOCA_BASE + CA_INT_STATUS_ALIAS, FETCH_ERR);
+    qtest_writeq(qts, TIOCA_BASE + CA_MULT_ERROR_ALIAS, FETCH_ERR);
+    ca_rmw(qts, CA_INT_MASK, FETCH_ERR, 0);
+    qtest_writeq(qts, TIOCA_BASE + CA_GART_APERATURE, 0x80200007ULL);
+    qtest_writeq(qts, TIOCA_BASE + CA_GART_PTR_TABLE,
+                 CORETALK(0, GART_TABLE_OFF) | 1);
+}
+
+/* Aperture page @index maps the 16 KiB at @nasid's offset @off. */
+static void gart_map(QTestState *qts, unsigned index, unsigned nasid,
+                     uint64_t off)
+{
+    qtest_writeq(qts, RAM(0, GART_TABLE_OFF + 8ULL * index),
+                 GART_VALID | CORETALK(nasid, off) >> 12);
+}
+
+static void pipe_wr(QTestState *qts, unsigned off, uint32_t v)
+{
+    qtest_writel(qts, PIPE_REG(off), v);
+}
+
+static uint32_t pipe_rd(QTestState *qts, unsigned off)
+{
+    return qtest_readl(qts, PIPE_REG(off));
+}
+
+/* The card's registers, as radeon's R300 start-up reaches them. */
+#define R_GEN_INT_CNTL 0x040
+#define R_GEN_INT_STATUS 0x044
+#define R_RBBM_SOFT_RESET 0x0f0
+#define R_CP_RB_BASE 0x700
+#define R_CP_RB_CNTL 0x704
+#define R_CP_RB_RPTR 0x710
+#define R_CP_RB_RPTR_WR 0x71c
+#define R_CP_RB_WPTR 0x714
+#define R_CP_IB_BASE 0x738
+#define R_CP_CSQ_CNTL 0x740
+#define R_SCRATCH_REG0 0x15e0
+#define RB_NO_UPDATE (1u << 27)
+#define RB_RPTR_WR_ENA (1u << 31)
+#define PACKET0(reg, n) (((reg) >> 2) | ((n) << 16))
+
+/* Revision A parts get this after each table update; Linux reads it back. */
+static void ca_flush_rev_a(QTestState *qts)
+{
+    uint64_t v;
+
+    ca_rmw(qts, CA_CONTROL2, 3ULL << 32, 0);
+    ca_rmw(qts, CA_CONTROL2, 0, 1ULL << 36);
+    ca_rmw(qts, CA_CONTROL2, 0, 2ULL << 32);
+    v = qtest_readq(qts, TIOCA_BASE + CA_CONTROL2);
+    g_assert_cmphex(v >> 32 & 3, ==, 2);
+    g_assert_cmphex(v >> 34 & 3, ==, 0);
+}
+
+/*
+ * Ring and indirect buffer sit in the AGP aperture as radeon puts them, so
+ * the command processor fetches through the table Linux's sgi-agp programmed.
+ */
+static void test_agp_dma_through_the_gart(void)
+{
+    const uint64_t vector_a = 0x41ULL << 56, vector_err = 0x35ULL << 56;
+    QTestState *qts;
+    uint32_t ring[4], ib[2];
+
+    if (!qtest_has_device("ati-r300")) {
+        g_test_skip("ati-r300 is not in this build (it needs HAVE_SGI_GPU)");
+        return;
+    }
+    start_with_pipe(&qts);
+    /* What the PROM leaves: BAR 2 placed, memory decode and bus mastering. */
+    qtest_writel(qts, PIPE_CFG(0, 0x10), 0x10000000);
+    qtest_writel(qts, PIPE_CFG(0, 0x18), PIPE_BAR2);
+    qtest_writew(qts, PIPE_CFG(0, 4), 6);
+    sgi_agp_gart_init(qts);
+    qtest_writeq(qts, TIOCA_BASE + CA_INTA_DEST,
+                 vector_a | CORETALK(0, 0x300000));
+    qtest_writeq(qts, TIOCA_BASE + CA_ERR_INT_DEST,
+                 vector_err | CORETALK(0, 0x300008));
+
+    /* radeon's first access: a byte at the VGA misc alias, read then stored. */
+    g_assert_cmphex(qtest_readb(qts, PIPE_REG(0x3c2)), ==, 0);
+    qtest_writeb(qts, PIPE_REG(0x3c2), 0x66);
+    assert_running(qts);
+
+    /* Ring: aperture pages 2 and 3 are RAM on node 0 and on the XG2N. */
+    gart_map(qts, 2, 0, 0x600000);
+    gart_map(qts, 3, XG2N_NASID, 0x700000);
+    gart_map(qts, 4, 0, 0x800000);
+    ca_flush_rev_a(qts);
+    pipe_wr(qts, R_CP_RB_BASE, APERTURE + 2 * APERTURE_PAGE);
+    pipe_wr(qts, R_CP_RB_CNTL, 12 | 8 << 8 | RB_NO_UPDATE | RB_RPTR_WR_ENA);
+    pipe_wr(qts, R_CP_CSQ_CNTL, 4u << 28);
+
+    /* A packet whose two data dwords straddle the page, 4094 dwords in. */
+    ring[0] = PACKET0(R_SCRATCH_REG0, 1);
+    ring[1] = 0x11110000;
+    qtest_memwrite(qts, RAM(0, 0x600000 + 4094 * 4), ring, 8);
+    ring[2] = 0x22220000;
+    qtest_memwrite(qts, RAM(XG2N_NASID, 0x700000), &ring[2], 4);
+    pipe_wr(qts, R_CP_RB_RPTR_WR, 4094);
+    pipe_wr(qts, R_CP_RB_WPTR, 4097);
+    qtest_clock_step(qts, 10 * 1000 * 1000);
+    g_assert_cmphex(pipe_rd(qts, R_SCRATCH_REG0), ==, 0x11110000);
+    g_assert_cmphex(pipe_rd(qts, R_SCRATCH_REG0 + 4), ==, 0x22220000);
+    g_assert_cmphex(pipe_rd(qts, R_CP_RB_RPTR), ==, 4097);
+
+    /* An indirect buffer, as radeon's IB test submits one. */
+    ib[0] = PACKET0(R_SCRATCH_REG0, 0);
+    ib[1] = 0xdeadbeef;
+    qtest_memwrite(qts, RAM(0, 0x800000), ib, sizeof(ib));
+    ring[0] = PACKET0(R_CP_IB_BASE, 1);
+    ring[1] = APERTURE + 4 * APERTURE_PAGE;
+    ring[2] = 2;
+    qtest_memwrite(qts, RAM(0, 0x600000), ring, 12);
+    pipe_wr(qts, R_CP_RB_RPTR_WR, 0);
+    pipe_wr(qts, R_CP_RB_WPTR, 3);
+    qtest_clock_step(qts, 10 * 1000 * 1000);
+    g_assert_cmphex(pipe_rd(qts, R_SCRATCH_REG0), ==, 0xdeadbeef);
+    g_assert_cmphex(qtest_readq(qts, TIOCA_BASE + CA_INT_STATUS), ==, 0);
+
+    /* The card's INTA reaches the bridge's INTA destination. */
+    g_assert_cmphex(qtest_readq(qts, RAM(0, 0x300000)), ==, 0);
+    pipe_wr(qts, R_GEN_INT_CNTL, 1 << 25);
+    pipe_wr(qts, R_GEN_INT_STATUS, 1 << 26);
+    qtest_clock_step(qts, 10 * 1000 * 1000);
+    g_assert_cmphex(qtest_readq(qts, RAM(0, 0x300000)), ==, vector_a);
+
+    /* An invalid entry: the fetch fails, the bridge latches and interrupts. */
+    pipe_wr(qts, R_RBBM_SOFT_RESET, 1);
+    pipe_wr(qts, R_CP_RB_BASE, APERTURE + 6 * APERTURE_PAGE);
+    pipe_wr(qts, R_CP_RB_WPTR, 2);
+    qtest_clock_step(qts, 10 * 1000 * 1000);
+    g_assert_cmphex(pipe_rd(qts, R_CP_RB_RPTR), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, TIOCA_BASE + CA_INT_STATUS), ==,
+                    FETCH_ERR);
+    g_assert_cmphex(qtest_readq(qts, RAM(0, 0x300008)), ==, vector_err);
+    assert_running(qts);
+    qtest_quit(qts);
+}
+
 /* Without the flag the bus is empty, as it was. */
 static void test_no_pipe_by_default(void)
 {
@@ -562,6 +744,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-prism/tio/on-the-cable", test_tio_on_the_cable);
     qtest_add_func("/sgi-prism/tio/l1-link", test_tio_l1_link);
     qtest_add_func("/sgi-prism/graphics/pipe", test_graphics_pipe);
+    qtest_add_func("/sgi-prism/graphics/agp-dma-through-the-gart",
+                   test_agp_dma_through_the_gart);
     qtest_add_func("/sgi-prism/graphics/none-by-default",
                    test_no_pipe_by_default);
     qtest_add_func("/sgi-prism/flash-stores", test_flash_stores);
