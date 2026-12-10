@@ -77,7 +77,8 @@ Sources
   :src:`irixnet-thread-3009`.
 
 An address after a driver or kernel citation is an offset into the object's
-text section. An address after a media module citation is a virtual address in
+text section, unless the citation names another section, as ``.data+0x1c0``
+does. An address after a media module citation is a virtual address in
 the linked library. An address after a PROM citation is the address the PROM
 runs at. The page names no function or symbol of the shipped software, only the
 addresses.
@@ -206,10 +207,19 @@ Placement
      - *unknown*
    * - Origin 3000, Onyx 3000
      - The DM2/DM3 guide names these hosts and says the board is installed by
-       an SGI field installer, but names no brick or slot. No inventory lists
-       the board in one.
-     - *established* for the host names (:src:`007-4317-001 xiii`);
-       placement *unknown*
+       an SGI field installer, but names no brick or slot. No inventory,
+       manual, software package configuration or PROM path names a DM3 brick
+       there, and the PROM recognises the board by the widget configuration
+       word in any brick (:ref:`sgi-dm3-recognition`). The only option brick
+       on these systems with a free XIO position that any shipped text names
+       is the X-brick, whose :term:`XBridge` takes the four slots with no
+       PCI bridge in the path. The IRIX kernel's widget-to-slot table names
+       XIO slots only for the X-brick and its sibling row, as widgets 8, 9,
+       12 and 13, slots 1, 3, 2 and 4.
+     - host names *established* (:src:`007-4317-001 xiii`); the X-brick
+       *inferred*; the four candidate widgets a *software expectation*
+       (:src:`ip35-kernel-6.5.30 .data+0x1c0`); the slot and widget a DM3
+       takes *unknown*
 
 A widget number is the crossbar port the board sits on, so the number a guest
 sees is the port the model attaches it to, *inferred*.
@@ -2574,10 +2584,11 @@ Model limits
 
 The model does not place the board on the one-processor Tezro, the Tezro
 rack, the Origin 350, the Onyx 3000 or the Origin 3000, where no source gives
-a slot or widget (:ref:`sgi-dm3-placement`), and it does not exclude a board
-in the Tezro's PCI bus 4 slot 2, which shares a chassis opening with the
-DM3's slot. Its video path, the FPGA images
-and the LVDS links are the DM2's (:ref:`sgi-xt-digvid-model`): a frame
+a slot or widget (:ref:`sgi-dm3-placement`). The Origin 3000 and Onyx 3000
+have a candidate, the X-brick, but the model does not place the board there
+yet. The model also does not exclude a board in the Tezro's PCI bus 4 slot 2,
+which shares a chassis opening with the DM3's slot. The model's video path,
+the FPGA images and the LVDS links are the DM2's (:ref:`sgi-xt-digvid-model`): a frame
 moves only between the model's host-side sources and sinks.
 
 Tests

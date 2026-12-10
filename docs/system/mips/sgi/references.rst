@@ -1636,7 +1636,7 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 .. _sgi-ref-ip35-kernel-6-5-30:
 
 ``ip35-kernel-6.5.30``
-   *IP35 kernel object of IRIX 6.5.30*. Silicon Graphics. Firmware, cited by address. For Origin 300, Origin 350, Onyx 350, Fuel and Tezro IP35-family installed kernel object. Version 6.5.30. Found on IRIX 6.5.30 installation media, the IP35 kernel's relocatable object; addresses are offsets into the object's text section. Hashed as the container image. SHA-256 ``2e847fdcadfdb958f84acf54ac91325980a0bfcce282f89b6df70da1043b47c4``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+   *IP35 kernel object of IRIX 6.5.30*. Silicon Graphics. Firmware, cited by address. For Origin 300, Origin 350, Onyx 350, Fuel and Tezro IP35-family installed kernel object. Version 6.5.30. Found on IRIX 6.5.30 installation media, the IP35 kernel's relocatable object; addresses are offsets into the object's text section unless a section is named. Hashed as the container image. SHA-256 ``2e847fdcadfdb958f84acf54ac91325980a0bfcce282f89b6df70da1043b47c4``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-ip35-pcibr-6-5-30:
 
