@@ -6,7 +6,8 @@
 Sonic USP: audio board
 =======================
 
-Used in no machine: QEMU has no model of this board. The Sonic USP (Ultra
+Used in no machine: a user adds the partial model, ``sgi-sonic-usp``
+(:ref:`sgi-sonic-usp-model`), to a PCI slot. The Sonic USP (Ultra
 Sonic Processor) is a PCI audio board from Sonic Solutions, installed in
 the Octane, Octane2 and Onyx2 systems that Discreet sold with audio
 hardware. The
@@ -649,13 +650,115 @@ Moving data
      - *unknown*
      - A bus trace of a running board, or a schematic.
 
+.. _sgi-sonic-usp-model:
+
+The model
+=========
+
+``sgi-sonic-usp`` is a PCI device with no properties and one function. It
+carries the identity, the memory window and the control block above, and
+nothing behind them: the four DSPs, the SCSI controller and the EPROM are
+not modelled, so the board cannot yet load a DSP or reach a disk. Every
+choice the model makes where the page above leaves a fact *unknown* is an
+*approximation*, listed here with what would settle it.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 46 14 40
+
+   * - Model choice
+     - Rating
+     - What would settle it
+   * - The device presents vendor ``0x1263`` and device ``0x00c9``, the
+       pair the driver registers for.
+     - *software expectation*
+     - A configuration-space dump of a real board.
+   * - The class code is ``0x048000`` (multimedia, other), the revision
+       and both subsystem IDs are zero, and the header is type 0 with one
+       function. QEMU's default subsystem IDs are cleared. Neither the
+       driver nor the library reads any of them. The model chose
+       ``0x0480`` to stay out of the classes a generic driver binds by
+       class, which is reasoning and not evidence.
+     - *approximation*
+     - A configuration-space dump of a real board.
+   * - Base address register 1 is a 1 MiB, 32-bit, non-prefetchable memory
+       window. The size is the length the driver requests; a real register
+       may be larger, and its type is not known. Base address register 0
+       is not implemented and sizes to zero, so a guest finds no memory
+       there.
+     - *approximation*
+     - A configuration-space dump of a real board.
+   * - The interrupt pin register reads 1 (interrupt line A). The model
+       never asserts the line: no DSP or SCSI interrupt source exists, so
+       the board interrupt enable has nothing to gate.
+     - *approximation*
+     - A configuration-space dump, and the DSP and SCSI models.
+   * - The window accepts 32-bit accesses only, the width the driver and
+       library use. A narrower access is refused, and the :term:`Bridge` logs it.
+       The board's response to a narrower access is not known.
+     - *approximation*
+     - A board capture.
+   * - A register is the byte in bits 31:24 of the 32-bit word the PCI
+       model sees. Bits 23:0 of a read are zero and bits 23:0 of a write
+       are dropped and logged. How the board and the Bridge place the
+       lanes is not known.
+     - *approximation*
+     - A board capture.
+   * - The control block registers at ``+0x00``, ``+0x04``, ``+0x48``,
+       ``+0x4c``, ``+0x54`` and ``+0x7c`` hold the byte last written and
+       read it back. Nothing acts on a bit: the interrupt enable, clock
+       source and reset bits have no effect. A write to reset control with
+       bit 0 or bit 2 set is logged as unimplemented, since it would
+       reset DSPs or the SCSI controller that the model does not have.
+       The library and the driver write each register before reading it,
+       so the model's read-back of a written byte follows their use, but a
+       register that does not read back is not excluded.
+     - *approximation*
+     - Reads of the registers on a board.
+   * - Every register in the block resets to zero, as does a system
+       reset.
+     - *approximation*
+     - A board read after power-on, before any software.
+   * - Interrupt status (``+0x08``) reads zero and ignores writes, which
+       are logged as a guest error. The SCSI bit (bit 4) never sets, since
+       no controller exists to raise it.
+     - *approximation*
+     - The SCSI model, and reads of the register on a board.
+   * - The EEPROM word (``+0x40``), the SCSI glue status (``+0x50``), every
+       other control block offset, the DSP host ports, the SCSI controller
+       registers, the EPROM window and the regions the page leaves
+       unknown read zero, keep no write and are logged as unimplemented.
+       A DSP's status register reads zero, so the library's check that a
+       DSP is ready (status ``0x06``) fails and the board reports its DSP
+       dead, rather than looking ready.
+     - *approximation*
+     - The DSP and SCSI models, and a capture of the window.
+
 .. _sgi-sonic-usp-limits:
 
 Model limits
 ============
 
-Nothing about this board is modelled. The facts below are still needed,
-each with what would settle it.
+What the model lacks is below. The facts needed to build it are listed
+with it, each with what would settle it.
+
+.. list-table::
+   :header-rows: 1
+   :widths: 36 14 50
+
+   * - Needed
+     - Rating
+     - What would settle it
+   * - A model of the four DSPs: the byte-wide host port, the bootstrap,
+       the monitor's host commands and the processor cores themselves. The
+       tree has no DSP56001-family model.
+     - *unknown*
+     - The processor facts below, and a core and host port written from
+       the DSP56001 manual.
+   * - A SCSI controller on the board, and the interrupt it raises.
+     - *unknown*
+     - The controller facts below. The existing 53C9x model is not
+       independent evidence for a part not yet identified.
 
 .. list-table::
    :header-rows: 1
@@ -706,3 +809,41 @@ each with what would settle it.
      - Booting each release with and without the board and recording the
        audio initialisation messages; this is a guest observation, not a
        hardware fact.
+
+.. _sgi-sonic-usp-tests:
+
+Tests
+=====
+
+The register-contract tests restate the values above from this page and
+use no vendor file. ``sgi-sonic-usp-test`` starts the board on a Bridge
+test head and checks that:
+
+- the vendor and device IDs, class code, revision, header type,
+  subsystem IDs and interrupt pin read as the model section states, and
+  only function 0 answers;
+- base address register 0 sizes to zero, base address register 1 sizes to
+  1 MiB of 32-bit memory, and the other registers size to zero;
+- each stored control block register keeps its own byte in bits 31:24 and
+  does not alias another, bits 23:0 of a read are zero, and a write to
+  them is dropped and logged;
+- interrupt status, the EEPROM word, the SCSI glue status and the other
+  control block offsets read zero and keep nothing, and a write to
+  interrupt status is a logged guest error;
+- a reset-control write with bit 0 or bit 2 set is logged as
+  unimplemented, and one without them is not;
+- the DSP host ports, the SCSI controller registers, the EPROM window and
+  the unknown regions read zero, keep nothing and are logged;
+- a byte or halfword access is refused and leaves the register alone;
+- a system reset clears the control block and the subsystem IDs stay
+  zero, and the control block and the device ID survive a migration.
+
+The ``sonic-usp`` cases of ``octane-pci-boards-test`` place the board in
+the first slot of the Octane PCI module and of the PCI-XTALK adapter, on
+an Octane and an Octane2. They check the identity, class code, header
+type and interrupt pin through the Bridge's configuration window, the
+sizing of the two base address registers, a stored control block register
+and a zero DSP register read through the Bridge's device window, no
+second function, and no interrupt pending at the Bridge. The USP case of
+``sn0-pci-shoehorn-test`` repeats the identity and window checks behind
+the adapter in an Origin 2000.

@@ -682,6 +682,59 @@ static void test_sonic_hdsp(bool octane2, const PciBoard *b)
 }
 
 /*
+ * The Sonic USP in the board's first slot: the identity the driver
+ * registers for, a header type 0 function with the 1 MiB window in BAR1, and
+ * no interrupt raised (no source is modelled).
+ */
+static void test_sonic_usp(bool octane2, const PciBoard *b)
+{
+    g_autofree char *cards = g_strdup_printf(
+        "-device sgi-sonic-usp,bus=pci%u,addr=%u", b->widget, b->first_slot);
+    QTestState *qts = start_board(octane2, b, cards);
+    unsigned int w = b->widget, dev = b->first_slot;
+    uint64_t fn = SONIC_FN(w, dev, 0);
+    uint32_t value;
+
+    g_assert_cmpuint(read32(qts, fn, &value), ==, MEMTX_OK);
+    g_assert_cmphex(value, ==, 0x00c91263);
+    g_assert_cmpuint(read32(qts, fn + 0x08, &value), ==, MEMTX_OK);
+    g_assert_cmphex(value >> 8, ==, 0x048000);
+    g_assert_cmpuint(read32(qts, fn + 0x0c, &value), ==, MEMTX_OK);
+    g_assert_cmphex((value >> 16) & 0xff, ==, 0);
+    g_assert_cmpuint(read32(qts, fn + 0x3c, &value), ==, MEMTX_OK);
+    g_assert_cmphex((value >> 8) & 0xff, ==, 1);
+    /* BAR0 sizes to nothing, BAR1 to 1 MiB of 32-bit memory. */
+    qtest_writel(qts, fn + 0x10, 0xffffffff);
+    qtest_writel(qts, fn + 0x14, 0xffffffff);
+    g_assert_cmpuint(read32(qts, fn + 0x10, &value), ==, MEMTX_OK);
+    g_assert_cmphex(value, ==, 0);
+    g_assert_cmpuint(read32(qts, fn + 0x14, &value), ==, MEMTX_OK);
+    g_assert_cmphex(value, ==, 0xfff00000);
+    /*
+     * The processor reaches the window through the Bridge's device window: a
+     * control block register keeps the byte in bits 31:24, and a DSP port
+     * reads zero.
+     */
+    qtest_writel(qts, fn + 0x14, 0x10000000u + dev * 0x01000000u);
+    qtest_writel(qts, fn + 0x04, 6);
+    qtest_writel(qts, BRIDGE_DEVICE(w, dev),
+                 0x1000 | ((0x10000000u + dev * 0x01000000u) >> 20));
+    g_assert_cmpuint(memtx_writel(qts, DEVIO(w, dev) + 0x80054, 0x01000000),
+                     ==, MEMTX_OK);
+    g_assert_cmpuint(read32(qts, DEVIO(w, dev) + 0x80054, &value), ==,
+                     MEMTX_OK);
+    g_assert_cmphex(value, ==, 0x01000000);
+    g_assert_cmpuint(read32(qts, DEVIO(w, dev) + 0xa0008, &value), ==,
+                     MEMTX_OK);
+    g_assert_cmphex(value, ==, 0);
+    /* No second function, and no interrupt pending at the Bridge. */
+    g_assert_cmpuint(read32(qts, SONIC_FN(w, dev, 1), &value), !=, MEMTX_OK);
+    g_assert_cmphex(qtest_readl(qts, BRIDGE_REG(w, BRIDGE_INT_STATUS)) &
+                    (0xffu), ==, 0);
+    qtest_quit(qts);
+}
+
+/*
  * A 32-bit load at a register slot's offset plus four, as the IRIX 6.5.13f
  * kernel's PIO error path issues them (interrupt status, PCI error address
  * upper and lower), returns the register and flags no address error. A
@@ -897,6 +950,7 @@ int main(int argc, char **argv)
                            boards[i]);
             add_board_test("dma-to-ram", test_dma_to_ram, m, boards[i]);
             add_board_test("sonic-hdsp", test_sonic_hdsp, m, boards[i]);
+            add_board_test("sonic-usp", test_sonic_usp, m, boards[i]);
         }
     }
     for (unsigned int m = 0; m < 2; m++) {

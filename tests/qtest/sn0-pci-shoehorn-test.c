@@ -689,6 +689,42 @@ static void test_one_card_only(const void *data)
 }
 
 /*
+ * The Sonic USP audio board in the adapter's one PCI position, the card
+ * Discreet sold for the Onyx2: its identity answers through the widget
+ * window, and a control block register in its 1 MiB window keeps its byte
+ * in bits 31:24 through the Bridge's device window.
+ */
+#define USP_WIDGET          12
+#define USP_DEVICE          1
+#define USP_ARGS \
+    "-M origin2000 -display none -device sgi-pci-shoehorn,slot=io2," \
+    "pci-bus-name=spci -device sgi-sonic-usp,bus=spci,addr=" \
+    G_STRINGIFY(USP_DEVICE)
+#define USP_PCI_MMIO        0x1c000000u
+#define USP_MISC_CONTROL    0x80054
+
+static const ShoehornCase usp_case = {
+    USP_ARGS, USP_WIDGET, USP_DEVICE, NULL
+};
+
+static void test_sonic_usp(const void *data)
+{
+    const ShoehornCase *c = data;
+    QTestState *qts = qtest_init(c->args);
+
+    g_assert_cmphex(qtest_readl(qts, CFG0(c)), ==, 0x00c91263);
+    g_assert_cmphex(qtest_readl(qts, CFG0(c) + 0x08) >> 8, ==, 0x048000);
+    qtest_writel(qts, CFG0(c) + 0x14, USP_PCI_MMIO);
+    qtest_writel(qts, CFG0(c) + 0x04, 6);
+    qtest_writel(qts, BRIDGE_DEVICE(c), 0x1000 | (USP_PCI_MMIO >> 20));
+    qtest_writel(qts, CAD_DUO_WINDOW(c) + USP_MISC_CONTROL, 0x01000000);
+    g_assert_cmphex(qtest_readl(qts, CAD_DUO_WINDOW(c) + USP_MISC_CONTROL), ==,
+                    0x01000000);
+    g_assert_cmphex(qtest_readl(qts, CAD_DUO_WINDOW(c) + 0xa0008), ==, 0);
+    qtest_quit(qts);
+}
+
+/*
  * A board fitted at launch is attached once every Crossbow has realized:
  * its port then reads a widget present and the link alive in the model.
  */
@@ -743,5 +779,7 @@ int main(int argc, char **argv)
                         &placed_case, test_cad_duo_ps2_interrupt_reaches_hub);
     qtest_add_data_func("sn0/pci-shoehorn/placed/cad-duo-board-record",
                         &placed_case, test_cad_duo_carries_its_board_record);
+    qtest_add_data_func("sn0/pci-shoehorn/sonic-usp", &usp_case,
+                        test_sonic_usp);
     return g_test_run();
 }

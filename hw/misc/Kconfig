@@ -361,6 +361,11 @@ config SGI_SONIC_HDSP
     select I960_CORE
     select DSP56300_CORE
 
+config SGI_SONIC_USP
+    bool
+    default y if SGI_DEVICES
+    depends on PCI
+
 config SGI_IOC4
     bool
     depends on PCI

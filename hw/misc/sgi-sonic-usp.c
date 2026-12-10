@@ -1,0 +1,232 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * Sonic Solutions USP PCI audio board: identity, memory window and control
+ * block.
+ *
+ * The board carries four DSPs, a SCSI controller and an EPROM that the
+ * window reaches. None of those is modelled yet; a guest access to them is
+ * logged as unimplemented and reads zero, so the library's DSP status check
+ * fails rather than finding a board that is not there.
+ *
+ * Hardware reference: docs/system/mips/sgi/hardware/sonic-usp.rst.
+ */
+
+#include "qemu/osdep.h"
+#include "qemu/log.h"
+#include "qemu/units.h"
+#include "hw/core/resettable.h"
+#include "hw/pci/pci_device.h"
+#include "migration/vmstate.h"
+#include "qom/object.h"
+
+#define TYPE_SGI_SONIC_USP "sgi-sonic-usp"
+OBJECT_DECLARE_TYPE(SonicUSPState, SonicUSPClass, SGI_SONIC_USP)
+
+#define SONIC_VENDOR_ID     0x1263
+#define SONIC_USP_DEVICE_ID 0x00c9
+
+#define WINDOW_BAR          1
+#define WINDOW_SIZE         (1 * MiB)
+
+#define CSR_BASE            0x80000
+#define CSR_SIZE            0x80
+#define DSP_BASE            0xa0000
+#define DSP_STRIDE          0x20
+#define DSP_PORTS           4
+#define SCSI_BASE           0xa0080
+#define SCSI_SIZE           0x40
+#define EPROM_BASE          0xe0000
+
+/* Control block offsets. */
+#define CSR_FRAME0          0x00
+#define CSR_FRAME1          0x04
+#define CSR_INT_STATUS      0x08
+#define CSR_EEPROM          0x40
+#define CSR_CLOCK           0x48
+#define CSR_SCSI_GLUE       0x4c
+#define CSR_SCSI_STATUS     0x50
+#define CSR_MISC            0x54
+#define CSR_RESET           0x7c
+
+#define RESET_DSPS          (1u << 0)
+#define RESET_SCSI          (1u << 2)
+
+struct SonicUSPClass {
+    PCIDeviceClass parent_class;
+    ResettablePhases parent_phases;
+};
+
+struct SonicUSPState {
+    PCIDevice parent_obj;
+
+    MemoryRegion window;
+    /* The byte of each stored register, by offset / 4. */
+    uint8_t csr[CSR_SIZE / 4];
+};
+
+static bool csr_stored(hwaddr off)
+{
+    switch (off) {
+    case CSR_FRAME0:
+    case CSR_FRAME1:
+    case CSR_CLOCK:
+    case CSR_SCSI_GLUE:
+    case CSR_MISC:
+    case CSR_RESET:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static void log_unimp(const char *what, hwaddr addr, bool write)
+{
+    qemu_log_mask(LOG_UNIMP, "sgi-sonic-usp: %s of unmodelled %s, window "
+                  "offset 0x%05" HWADDR_PRIx "\n",
+                  write ? "write" : "read", what, addr);
+}
+
+/* Name the unmodelled part of the window an access reaches. */
+static const char *unmodelled_name(hwaddr addr)
+{
+    if (addr - CSR_BASE == CSR_INT_STATUS) {
+        return "interrupt status (the SCSI bit never sets)";
+    }
+    if (addr >= DSP_BASE && addr < DSP_BASE + DSP_PORTS * DSP_STRIDE) {
+        return "DSP host port";
+    }
+    if (addr >= SCSI_BASE && addr < SCSI_BASE + SCSI_SIZE) {
+        return "SCSI controller register";
+    }
+    if (addr >= EPROM_BASE) {
+        return "EPROM window";
+    }
+    if (addr >= CSR_BASE && addr < CSR_BASE + CSR_SIZE) {
+        return "control block register";
+    }
+    return "window region";
+}
+
+static uint64_t usp_read(void *opaque, hwaddr addr, unsigned size)
+{
+    SonicUSPState *s = opaque;
+    hwaddr csr = addr - CSR_BASE;
+
+    if (addr >= CSR_BASE && addr < CSR_BASE + CSR_SIZE) {
+        if (csr_stored(csr)) {
+            return (uint32_t)s->csr[csr / 4] << 24;
+        }
+    }
+    log_unimp(unmodelled_name(addr), addr, false);
+    return 0;
+}
+
+static void usp_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
+{
+    SonicUSPState *s = opaque;
+    hwaddr csr = addr - CSR_BASE;
+
+    if (addr >= CSR_BASE && addr < CSR_BASE + CSR_SIZE) {
+        if (csr_stored(csr)) {
+            if (val & 0x00ffffff) {
+                log_unimp("bits 23:0 of a control block register", addr, true);
+            }
+            s->csr[csr / 4] = val >> 24;
+            if (csr == CSR_RESET && (val >> 24) & (RESET_DSPS | RESET_SCSI)) {
+                log_unimp("DSP or SCSI controller reset", addr, true);
+            }
+            return;
+        }
+        if (csr == CSR_INT_STATUS) {
+            qemu_log_mask(LOG_GUEST_ERROR, "sgi-sonic-usp: write to the "
+                          "read-only interrupt status\n");
+            return;
+        }
+    }
+    log_unimp(unmodelled_name(addr), addr, true);
+}
+
+/*
+ * The library and the driver access the window in 32-bit words only; the
+ * behaviour of a narrower access is not known, so it is refused and logged.
+ */
+static const MemoryRegionOps usp_window_ops = {
+    .read = usp_read,
+    .write = usp_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+    .valid = { .min_access_size = 4, .max_access_size = 4 },
+    .impl = { .min_access_size = 4, .max_access_size = 4 },
+};
+
+static void usp_realize(PCIDevice *dev, Error **errp)
+{
+    SonicUSPState *s = SGI_SONIC_USP(dev);
+
+    memory_region_init_io(&s->window, OBJECT(dev), &usp_window_ops, s,
+                          "sgi-sonic-usp.window", WINDOW_SIZE);
+    pci_register_bar(dev, WINDOW_BAR, PCI_BASE_ADDRESS_SPACE_MEMORY,
+                     &s->window);
+    /* The board's subsystem IDs are unknown; undo QEMU's default ones. */
+    pci_set_word(dev->config + PCI_SUBSYSTEM_VENDOR_ID, 0);
+    pci_set_word(dev->config + PCI_SUBSYSTEM_ID, 0);
+    pci_config_set_interrupt_pin(dev->config, 1);
+}
+
+static void usp_reset_hold(Object *obj, ResetType type)
+{
+    SonicUSPState *s = SGI_SONIC_USP(obj);
+    SonicUSPClass *c = SGI_SONIC_USP_GET_CLASS(obj);
+
+    if (c->parent_phases.hold) {
+        c->parent_phases.hold(obj, type);
+    }
+    memset(s->csr, 0, sizeof(s->csr));
+}
+
+static const VMStateDescription vmstate_sonic_usp = {
+    .name = "sgi-sonic-usp",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .fields = (const VMStateField[]) {
+        VMSTATE_PCI_DEVICE(parent_obj, SonicUSPState),
+        VMSTATE_UINT8_ARRAY(csr, SonicUSPState, CSR_SIZE / 4),
+        VMSTATE_END_OF_LIST()
+    }
+};
+
+static void usp_class_init(ObjectClass *klass, const void *data)
+{
+    DeviceClass *dc = DEVICE_CLASS(klass);
+    PCIDeviceClass *k = PCI_DEVICE_CLASS(klass);
+    ResettableClass *rc = RESETTABLE_CLASS(klass);
+    SonicUSPClass *c = SGI_SONIC_USP_CLASS(klass);
+
+    k->realize = usp_realize;
+    k->vendor_id = SONIC_VENDOR_ID;
+    k->device_id = SONIC_USP_DEVICE_ID;
+    k->class_id = PCI_CLASS_MULTIMEDIA_OTHER;
+    dc->desc = "Sonic Solutions USP audio board";
+    dc->vmsd = &vmstate_sonic_usp;
+    set_bit(DEVICE_CATEGORY_SOUND, dc->categories);
+    resettable_class_set_parent_phases(rc, NULL, usp_reset_hold, NULL,
+                                       &c->parent_phases);
+}
+
+static const TypeInfo usp_info = {
+    .name = TYPE_SGI_SONIC_USP,
+    .parent = TYPE_PCI_DEVICE,
+    .instance_size = sizeof(SonicUSPState),
+    .class_size = sizeof(SonicUSPClass),
+    .class_init = usp_class_init,
+    .interfaces = (const InterfaceInfo[]) {
+        { INTERFACE_CONVENTIONAL_PCI_DEVICE },
+        { },
+    },
+};
+
+static void sonic_usp_register_types(void)
+{
+    type_register_static(&usp_info);
+}
+
+type_init(sonic_usp_register_types)
