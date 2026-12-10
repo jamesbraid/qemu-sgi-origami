@@ -86,6 +86,10 @@ test_mips64_timeouts = {
   # Monitor. The budget bounds a hang: twice test_indigo_prom.py's 240s
   # class timeout plus 120s.
   'indigo_prom' : 600,
+  # Two stock R3000 Indigo PROM boots, each to the audio probe's line. The
+  # budget bounds a hang: twice test_indigo_r3000_prom.py's 240s class timeout
+  # plus 120s.
+  'indigo_r3000_prom' : 600,
   # One stock-PROM boot each to the command monitor's hinv -v, a few
   # minutes on a loaded host; 900 is each test class's own budget.
   'onyx2_deskside_prom' : 900,
@@ -344,6 +348,7 @@ tests_mips64_system_quick = [
 
 tests_mips64_system_thorough = [
   'indigo_prom',
+  'indigo_r3000_prom',
   'origin200_prom',
   'origin200_record_replay',
   'origin200_gigachannel_prom',

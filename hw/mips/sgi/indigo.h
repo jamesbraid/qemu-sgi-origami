@@ -106,6 +106,8 @@ DeviceState *indigo_create_int2_device(MachineState *machine);
 void indigo_create_gio_irqs(MachineState *machine, DeviceState *int2);
 void indigo_create_scc(MachineState *machine, DeviceState *int2);
 void indigo_wire_dsp(MachineState *machine, DeviceState *int2);
+DeviceState *indigo_audio_new(MachineState *machine);
+void indigo_audio_realize(MachineState *machine, DeviceState *audio);
 void indigo_create_rtc(MachineState *machine);
 void indigo_create_scsi(MachineState *machine, DeviceState *int2);
 /* The station address is bytes @eaddr_offset to +5 of the serial EEPROM. */

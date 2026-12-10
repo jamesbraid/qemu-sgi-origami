@@ -33,7 +33,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "341b0fe59e6adf685e9894da7796488477efca3ed6de5737d94ac0584d9926b1"
+    "4ea84e66770e3d17e0dbfc22fda9ba471de1306b8726132f72efd8df3193cfff"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1940,7 +1940,7 @@ class FuelTests(unittest.TestCase):
             "altix3000": ["io9-ethernet-first"],
             "prism": ["l1-type-code"],
             "indigo-r4000": [],
-            "indigo-r3000": [],
+            "indigo-r3000": ["aud1"],
         }
         expected["o2plus"] = expected["o2"]
         for row in catalogue["offerings"]:

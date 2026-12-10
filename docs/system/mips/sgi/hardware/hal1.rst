@@ -6,20 +6,23 @@
 HAL1: audio gate array
 ===============================
 
-Used in :ref:`sgi-ip20`, behind the DSP on the R4000 Indigo system board.
+Used in :ref:`sgi-ip20`, behind the DSP on the R4000 Indigo system board, and
+in :ref:`sgi-ip12`, on the R3000 Indigo's CPU board.
 
 .. seealso::
 
-   Platform pages: :ref:`sgi-ip20`. Related parts: :doc:`hpc1`, which holds
-   the DSP and its memory.
+   Platform pages: :ref:`sgi-ip20`, :ref:`sgi-ip12`. Related parts: :doc:`hpc1`,
+   which holds the DSP and its memory.
 
 .. note::
 
    The reverse-engineering notes this page follows are at chips
-   ``b39b7aae``, ``d8ac1059``, ``5d33f908`` and ``3a43be34``. No
-   specification, schematic or datasheet of the part is
-   held and nothing was measured on a board, so the page holds no
-   *established* fact about it. QEMU models the part only as far as the
+   ``b39b7aae``, ``d8ac1059``, ``5d33f908`` and ``3a43be34``, and, for the
+   R3000 board, ``427ee50cccad``
+   (``platforms/ip12/audio.md`` and ``devices/hal1/README.md``). No
+   specification or datasheet of the part is held and nothing was measured on a
+   board, so the page holds no *established* fact about the part beyond what
+   the R3000 board's published schematic (:src:`032-8044-003`) draws. QEMU models the part only as far as the
    DSP's program uses it, and only when the DSP core is switched on
    (:ref:`sgi-hal1-model`).
 
@@ -64,9 +67,16 @@ loads a DSP program, starts the DSP and reads what the program leaves in the
 DSP memory (*software expectation*, the notes' decoding of the PROM's DSP
 program table at :src:`ip20-prom-4.0.5` address ``0xbfc43360``, and
 :doc:`hpc1`). A port B word carries the data byte in bits 7 to 0 and the
-register index in bits 11 to 8. A read takes bit 13 low. A write stores the
-word three times with bit 14 set, clear and set again (*software expectation*,
-same table).
+register index in bits 12 to 8: the schematic of the R3000 board draws five
+address lines, bit 13 as the read strobe and bit 14 as the write strobe
+(*established*, :src:`032-8044-003`), and the DSP's port B has no bit 15
+(*established*, :src:`motorola-dsp56000-dsp56001-users-manual-1990`). The
+R4000 board's wiring is not held, so the model gives it the same five lines
+(*approximation*). The DSP's programs
+drive only bits 11 to 8, so register indices 16 to 31 are never used, and
+whether the gate array decodes the fifth line is *unknown*. A read takes bit 13
+low. A write stores the word three times with bit 14 set, clear and set again
+(*software expectation*, same table).
 
 .. _sgi-hal1-registers:
 
@@ -97,12 +107,21 @@ The PROM treats a value with bit 7 set as no audio and prints the low byte as
 the revision (*software expectation*, :src:`ip20-prom-4.0.5` address
 ``0xbfc01f5c``). Every published hinv of an R4000 or R4400 Indigo that lists
 audio shows revision 10 (*observed*, chips ``cfd636fa``), and one of an R3000
-Indigo shows 3 (*observed*, :src:`usenet-376577a2`). The R3000 Indigo's
-PROM loads the same DSP program, byte for byte, and neither board's IRIX
-driver reads the revision from the hardware, so software cannot tell 3 from 10
-(*software expectation*, :ref:`sgi-ip12-audio`). Revision 3 is *inferred* to
-be the first-assembly gate array and 10 the later one. The meaning of the
-bytes above is *unknown* here.
+Indigo shows 3 (*observed*, :src:`usenet-376577a2`). The notes counted about
+100 post snippets per board family, reposts possible: 38 of the R3000 Indigo
+snippets print 3 and 25 print 10, and every R4000 Indigo snippet that shows
+audio prints 10 (*observed*, chips ``427ee50cccad``; the counts are snippets,
+not machines). The
+R3000 Indigo's PROM loads the same DSP program, byte for byte, and neither
+board's IRIX driver reads the revision from the hardware, so software cannot
+tell 3 from 10 (*software expectation*, :ref:`sgi-ip12-audio`). The service
+parts lists name two gate arrays for the R3000 board, HAL1 on its first
+assembly only and AUD1 on every later one, and revision 3 is *inferred* to be
+HAL1 and 10 AUD1; no capture records the board revision, so which board
+revision gives 3 or 10 is *unknown*. The revision is a constant of the part,
+since the gate array of the R3000 board is a part programmed once
+(*inferred*). The meaning of the bytes above is
+*unknown* here.
 
 .. _sgi-hal1-microcode-registers:
 
@@ -380,17 +399,21 @@ differences (*inferred*).
 
 Port B is the gate array's bus (:ref:`sgi-hal1-identity`). The model treats a
 pin as driven by the DSP where the direction register says output. It latches
-the data byte into the register named by bits 11 to 8 when bit 14 rises
+the data byte into the register named by bits 12 to 8 when bit 14 rises
 (*approximation*: which level or edge latches the byte is *unknown*; the
 PROM's first store of the triple therefore latches register 6 twice, with the
 same byte). A store that takes bit 13 low selects the register a following
 read returns, with the byte on the input pins and the output pins reading
-what was stored (*approximation*). The model keeps the byte of every register
-that is stored to and gives no register any effect. Register 5 reads 10, with
-bit 7 clear (*approximation*: the value is the model's choice; every published
-R4000 Indigo hinv above shows 10). Every other register reads
-zero and the read is logged (*approximation*: the PROM's program reads
-register 5 only).
+what was stored (*approximation*). The model keeps the byte of registers 0 to 15
+that is stored to and gives no register any effect. Register 5 reads the
+board's revision, with bit 7 clear: 10 on the R4000 board and by default on the
+``sgi-hal1`` device, and 3 or 10 on the R3000 board (*approximation*: the
+value is the model's choice; the hinv captures above show 10 on every R4000
+Indigo and 3 or 10 on R3000 Indigos). Every other register reads zero and the
+read is logged (*approximation*: the PROM's program reads register 5 only). An
+index of 16 or more, which no program drives, is not decoded on either board: a store is
+dropped and a read returns zero, each logged once (*approximation*: whether
+the gate array decodes the fifth address line is *unknown*).
 
 The SSI is the sample path. The PROM's program stores ``0x6000`` to control
 register A, ``0x3100`` to control register B and ``0x01f8`` to port C's
@@ -427,10 +450,11 @@ beyond it are dropped and counted (*approximation*).
 The model switch
 ================
 
-The model is off by default and the HPC1 answers for the DSP as its own page
-says (:ref:`sgi-hpc1-dsp`). The ``sgi-hal1`` device the ``indigo-r4000``
-machine creates has a boolean ``dsp-core`` property, default off, that
-switches it on, and takes the audio back end from its ``audiodev`` property::
+On the ``indigo-r4000`` machine the model is off by default and the HPC1
+answers for the DSP as its own page says (:ref:`sgi-hpc1-dsp`). The
+``sgi-hal1`` device that machine creates has a boolean ``dsp-core`` property,
+default off, that switches it on, and takes the audio back end from its
+``audiodev`` property::
 
    -audiodev wav,id=snd,path=chime.wav \
    -global sgi-hal1.dsp-core=on \
@@ -445,6 +469,16 @@ reads the answer (*software expectation*, :src:`ip20-prom-4.0.5` address
 ``0xbfc01f5c``; running ahead of the processor is an *approximation*). After
 that the DSP runs on the virtual clock, skipping the time it spends polling for
 a word clock or a block event.
+
+The ``indigo-r3000`` machine creates the same device with the core always on, as
+that board has no stand-in: the PROM's probe is answered by the PROM's own DSP
+program. The ``audio-revision`` property of the device is the gate array's
+revision byte, 3 (HAL1) or 10 (AUD1), and anything else is refused; its default
+is 10, and the R3000 machine sets it to 3 unless the machine setting ``aud1``
+is on (:ref:`sgi-ip12-audio`, *approximation*). The audio back end is the same
+``audiodev`` property. The DSP's reset, wake and interrupt lines reach the
+audio block as on the R4000 board; the interrupt line goes to INT2 local 1
+bit 4 (*software expectation*, :ref:`sgi-ip12-audio`).
 
 An optional ``data-rom-file`` property names a file of 512 little-endian
 32-bit words, the 256 words of the X ROM and then the 256 of the Y ROM, each
@@ -473,10 +507,10 @@ was checked no further. Whether other applications or other commands work is
 Model limits
 ============
 
-- With the switch off the model has no HAL1. The revision the PROM reads comes
-  from the HPC1's DSP memory, where the model writes 10 when the DSP is
-  released (:ref:`sgi-hpc1-dsp`, *approximation*), and the machine makes no
-  sound.
+- With the switch off, on the R4000 board, the model has no HAL1. The revision
+  the PROM reads comes from the HPC1's DSP memory, where the model writes 10
+  when the DSP is released (:ref:`sgi-hpc1-dsp`, *approximation*), and the
+  machine makes no sound. The R3000 board has no such switch.
 - With the switch on the model has a DSP, port B, the SSI and an audio output,
   and of the array the revision, the interrupt status and its interrupt
   output, and the transmitter's start and rate
@@ -504,4 +538,9 @@ the clear of the status comes after the first event, IRQA from the HPC1 and IRQB
 the SSI's transmit interrupts, with the priority register's field coding and the status mask's gate, the serial interface's stores taken without a log line, the SSI's
 frames in the wav file a back end writes and their rate over virtual time, that a hold stops them, a migration,
 that the switch off leaves the controller's own reply and that the switch on
-leaves none.
+leaves none. On the ``indigo-r3000`` machine it runs the probe against a
+short DSP program for revision 3, 10 with ``aud1=on`` and 3 with
+``aud1=off``, the SSI's frames reaching the audio back end, the handshake word
+reaching INT2, a release that gets no stand-in reply, the refusal of an ``audio-revision`` other than 3 or 10, and a
+port B index of 16 or more that is dropped and logged instead of reaching a
+register below it.
