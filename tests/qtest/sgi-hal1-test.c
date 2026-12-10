@@ -10,10 +10,12 @@
 #include "qobject/qdict.h"
 #include "sgi-hpc1-regs.h"
 #include "sgi-int2-regs.h"
+#include "sgi-launch.h"
 #include "sgi-migrate.h"
 
 #define HPC1        UINT64_C(0x1fb80000)
 #define PROM_SIZE   524288
+#define PROM_SIZE_R3000 262144
 #define SRAM        (HPC1 + HPC1_DSP_SRAM_OFFSET)
 #define RESET_HELD  0x1
 #define RUN_32K     0x8
@@ -524,9 +526,11 @@ static char *write_rom(void)
     return g_steal_pointer(&path);
 }
 
-static Rig start(const char *extra, bool with_rom)
+/* The audio block on @machine; only the R4000 board needs @core to run it. */
+static Rig start_on(const char *machine, size_t prom_size, const char *core,
+                    const char *extra, bool with_rom)
 {
-    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    g_autofree uint8_t *image = g_malloc0(prom_size);
     g_autofree char *spin = g_build_filename(tmpdir, "spin.bin", NULL);
     g_autofree char *rom = write_rom();
     Rig r = { 0 };
@@ -534,16 +538,30 @@ static Rig start(const char *extra, bool with_rom)
     g_snprintf(r.wav, sizeof(r.wav), "%s/out.wav", tmpdir);
 
     stl_be_p(image, 0x1000ffff);    /* b . */
-    g_assert_true(g_file_set_contents(spin, (char *)image, PROM_SIZE, NULL));
+    g_assert_true(g_file_set_contents(spin, (char *)image, prom_size, NULL));
     g_autofree char *log = g_build_filename(tmpdir, "qemu.log", NULL);
 
-    r.qts = qtest_initf("-M indigo-r4000 -bios %s "
+    r.qts = qtest_initf("-M %s -bios %s "
         "-audiodev wav,id=a,path=%s,out.frequency=48000,out.channels=2,"
-        "out.format=s16 -global sgi-hal1.dsp-core=on "
+        "out.format=s16 %s "
         "-global sgi-hal1.audiodev=a -d unimp -D %s %s%s %s",
-        spin, r.wav, log, with_rom ? "-global sgi-hal1.data-rom-file=" : "",
+        machine, spin, r.wav, core, log,
+        with_rom ? "-global sgi-hal1.data-rom-file=" : "",
         with_rom ? rom : "", extra);
     return r;
+}
+
+static Rig start(const char *extra, bool with_rom)
+{
+    return start_on("indigo-r4000", PROM_SIZE, "-global sgi-hal1.dsp-core=on",
+                    extra, with_rom);
+}
+
+static Rig start_r3000(const char *machine_opts)
+{
+    g_autofree char *machine = g_strdup_printf("indigo-r3000%s", machine_opts);
+
+    return start_on(machine, PROM_SIZE_R3000, "", "", true);
 }
 
 /* Load the program and its inputs, then release the DSP as the PROM does. */
@@ -1267,6 +1285,118 @@ static void test_no_synthetic_reply(void)
     qtest_quit(r.qts);
 }
 
+/* The DSP program publishes the gate array's revision (software expectation) */
+static void check_r3000_probe(const char *machine_opts, uint32_t revision)
+{
+    Rig r = start_r3000(machine_opts);
+
+    run(&r);
+    qtest_clock_step(r.qts, 50 * US);
+    g_assert_cmphex(word(&r, 0) & 0xffffff, ==, 1);
+    g_assert_cmphex(word(&r, 1) & 0xff, ==, revision);
+    g_assert_cmphex(word(&r, 1) & 0x80, ==, 0);
+    qtest_quit(r.qts);
+    unlink(r.wav);
+}
+
+static void test_r3000_probe(void)
+{
+    check_r3000_probe("", 3);
+    check_r3000_probe(",aud1=on", 10);
+    check_r3000_probe(",aud1=off", 3);
+}
+
+/* The audio output comes with the device: the SSI's frames reach the sink. */
+static void test_r3000_audio_output(void)
+{
+    Rig r = start_r3000("");
+
+    run(&r);
+    qtest_clock_step(r.qts, 2000 * US);
+    g_assert_cmphex(word(&r, 2), ==, 2);
+    g_assert_cmpuint(prop(&r, "frames-out"), >=, FRAMES);
+    qtest_quit(r.qts);
+    unlink(r.wav);
+}
+
+/* The DSP's handshake word reaches INT2 on the R3000 board as on the R4000. */
+static void test_r3000_dsp_interrupt(void)
+{
+    Rig r = start_r3000("");
+
+    g_assert_cmphex(qtest_readb(r.qts, LOCAL1) & INT2_LOCAL1_DSP, ==, 0);
+    qtest_writel(r.qts, HPC1 + HPC1_DSP_INT_MASK_OFFSET, 6);
+    run_prog(&r, build_handshake);
+    qtest_clock_step(r.qts, 1000 * US);
+    g_assert_cmphex(qtest_readl(r.qts, HPC1 + HPC1_DSP_HAND_TX_OFFSET), ==,
+                    0xffff);
+    g_assert_cmphex(qtest_readb(r.qts, LOCAL1) & INT2_LOCAL1_DSP, ==,
+                    INT2_LOCAL1_DSP);
+    qtest_quit(r.qts);
+    unlink(r.wav);
+}
+
+/* Without a host stand-in, a release with no program leaves the words alone. */
+static void test_r3000_no_synthetic_reply(void)
+{
+    Rig r = start_r3000("");
+
+    qtest_writel(r.qts, HPC1 + HPC1_DSP_MISC_OFFSET, 9);
+    set_word(&r, 0, 0xffffff);
+    qtest_writel(r.qts, HPC1 + HPC1_DSP_MISC_OFFSET, RUN_32K);
+    qtest_clock_step(r.qts, 2000 * US);
+    g_assert_cmphex(word(&r, 0), ==, 0xffffff);
+    g_assert_cmphex(word(&r, 1), ==, 0);
+    qtest_quit(r.qts);
+}
+
+/* Port B's address is five bits wide, and a register past 15 is not aliased. */
+static void build_fifth_line(Prog *p)
+{
+    movep(p, X_PBC, 0);
+    movep(p, X_PBDDR, 0x7fff);
+    hal1_write(p, 3, 0x5a);
+    /* Index 19 is register 3 with the fifth line high. */
+    hal1_write(p, 0x13, 0xa5);
+    /* Index 21 is register 5, the revision, with the fifth line high. */
+    hal1_read_to_y(p, 0x15, 0x8010);
+    hal1_read_to_y(p, 5, 0x8011);
+    store_y(p, 0x8000, 1);
+    emit2(p, JMP, TEXT_ADDR + p->n);
+}
+
+static void test_fifth_address_line(void)
+{
+    Rig r = start("", true);
+
+    run_prog(&r, build_fifth_line);
+    qtest_clock_step(r.qts, 2000 * US);
+    g_assert_cmphex(word(&r, 0), ==, 1);
+    g_assert_cmpuint(prop(&r, "hal1-reg3"), ==, 0x5a);
+    g_assert_cmphex(word(&r, 0x10) & 0xff, ==, 0);
+    g_assert_cmphex(word(&r, 0x11) & 0xff, ==, 10);
+    qtest_quit(r.qts);
+    g_assert_true(log_has("HAL1 register 19 write: only registers 0 to 15"));
+    g_assert_true(log_has("HAL1 register 21 read"));
+    unlink(r.wav);
+}
+
+/* The gate array is one of the two parts the parts lists name. */
+static void test_revision_values(void)
+{
+    g_autofree char *spin = g_build_filename(tmpdir, "spin.bin", NULL);
+    const char *args[] = {
+        qtest_qemu_binary(NULL), "-M", "indigo-r4000", "-bios", spin,
+        "-global", "sgi-hal1.audio-revision=4", "-display", "none", NULL,
+    };
+    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+
+    stl_be_p(image, 0x1000ffff);
+    g_assert_true(g_file_set_contents(spin, (char *)image, PROM_SIZE, NULL));
+    assert_qtest_launch_rejected(args, "audio-revision must be 3 (HAL1) or 10 "
+                                 "(AUD1)");
+}
+
 static void test_migration(void)
 {
     g_autofree char *socket = g_build_filename(tmpdir, "audio.sock", NULL);
@@ -1363,6 +1493,13 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-hal1/hold", test_hold);
     qtest_add_func("/sgi-hal1/off-by-default", test_off_by_default);
     qtest_add_func("/sgi-hal1/no-synthetic-reply", test_no_synthetic_reply);
+    qtest_add_func("/sgi-hal1/r3000-probe", test_r3000_probe);
+    qtest_add_func("/sgi-hal1/r3000-audio-output", test_r3000_audio_output);
+    qtest_add_func("/sgi-hal1/r3000-dsp-interrupt", test_r3000_dsp_interrupt);
+    qtest_add_func("/sgi-hal1/r3000-no-synthetic-reply",
+                   test_r3000_no_synthetic_reply);
+    qtest_add_func("/sgi-hal1/fifth-address-line", test_fifth_address_line);
+    qtest_add_func("/sgi-hal1/revision-values", test_revision_values);
     qtest_add_func("/sgi-hal1/migration", test_migration);
     ret = g_test_run();
     for (size_t i = 0; i < ARRAY_SIZE(scratch); i++) {

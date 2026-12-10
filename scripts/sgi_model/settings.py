@@ -147,6 +147,9 @@ SETTING_DEFINITIONS: list[dict] = [
                 "l1-board line and backs the console lines that name this "
                 "setting only when it asks for firmware.",
                 values=["behavioural", "firmware"]),
+    _definition("aud1", "boolean", "machine", "aud1", "plain",
+                "Fit the AUD1 audio gate array, which reads revision 10, in "
+                "place of the HAL1, which reads revision 3."),
     _definition("idle-detect", "boolean", "machine", "idle-detect", "plain",
                 "Not hardware: halt a processor that waits in a loop for "
                 "memory or an interrupt and wake it when either changes, so "
@@ -213,6 +216,12 @@ DEFAULT_BASIS = {
         "Ethernet at 4, as one Usenet console capture of a 3300 shows. "
         "altix3000.rst rates that observed; this table has no observed "
         "value, so it shows the nearest one below established."),
+    "aud1": (
+        "The machine property's own default, off: the HAL1 gate array, "
+        "revision 3. An approximation: which board revision gives 3 or 10 is "
+        "unknown, and the model picks 3, which more of the counted post "
+        "snippets print (hardware/hal1.rst). Software cannot tell the two "
+        "apart."),
     "debug-switches": (
         "The sgi-l1 device's own default; the stock :term:`PROM`'s read of the "
         "word is marked in hardware/l1.rst."),
@@ -293,6 +302,9 @@ def default_provenance(product: str, name: str, value: str) -> str:
     if name == "io9-ethernet-first":
         # One Usenet capture: observed, which this vocabulary lacks.
         return "inferred"
+    if name == "aud1":
+        # A model choice: which board revision gives which revision is unknown.
+        return "approximated"
     if name in ("flash-select", "flash-strap", "debug-switches",
                 "origin300-l1cmd-compat", "l1-controller", "l2-controller",
                 "gpu", "idle-detect", "poll-sleep", "timer-cpu-time"):
@@ -464,6 +476,8 @@ def offering_settings(offering: dict, topology: dict,
         chosen += prid_entries()
     elif product == "altix3000":
         chosen.append(_entry("io9-ethernet-first", default="off"))
+    elif product == "indigo-r3000":
+        chosen.append(_entry("aud1", default="off"))
     elif product == "prism":
         # Entry 1 of the machine's l1-type-code list is the XG2N's.
         chosen.append(_entry(

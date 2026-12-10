@@ -974,6 +974,18 @@
     },
     {
       "allow-empty": false,
+      "description": "Fit the AUD1 audio gate array, which reads revision 10, in place of the HAL1, which reads revision 3.",
+      "identity": false,
+      "kind": "boolean",
+      "name": "aud1",
+      "target": {
+        "form": "plain",
+        "kind": "machine",
+        "property": "aud1"
+      }
+    },
+    {
+      "allow-empty": false,
       "description": "Not hardware: halt a processor that waits in a loop for memory or an interrupt and wake it when either changes, so an idle guest does not spin a host core per processor. Only the guest's timing changes; refused with -icount.",
       "identity": false,
       "kind": "boolean",

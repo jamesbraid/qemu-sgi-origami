@@ -8,8 +8,10 @@ Running the R3000 Indigo
 The ``indigo-r3000`` machine builds one IP12 board with one R3000A processor,
 main memory and the :term:`PROM` image the user supplies, taken as ``-bios``
 (:doc:`ip12`). It models the PIC1, INT2 and its timer, the first HPC1 with its
-serial controllers, real-time clock, SCSI controller and Ethernet controller;
-the rest of the board is logging placeholders, and an Entry or an Express
+serial controllers, real-time clock, SCSI controller and Ethernet controller,
+and the audio block, which runs the DSP program the PROM loads and reports the
+gate array's revision (3, or 10 with ``aud1=on``; :ref:`sgi-ip12-audio`); the
+rest of the board is logging placeholders, and an Entry or an Express
 graphics board can be fitted. The stock PROM reaches its menu and :term:`Command Monitor` on the
 first serial line (:ref:`sgi-ip12-firmware`). Qtests start the machine on
 stand-in images (:ref:`sgi-running`).

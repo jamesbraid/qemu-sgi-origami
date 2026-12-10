@@ -18,8 +18,8 @@ HPC1's Ethernet channels (:doc:`hardware/seeq8003`). The processor is
 described on :doc:`hardware/r3000`. An Entry graphics board
 (:doc:`hardware/lg1`) can be fitted in either head of the graphics slot, or
 one Express board (:doc:`hardware/gr2`) in place of both. The keyboard and
-mouse take the host's input (:doc:`hardware/kbd-mouse`); no audio board is
-fitted yet. Most of the I/O controller is not modelled:
+mouse take the host's input (:doc:`hardware/kbd-mouse`), and the audio block
+runs the DSP program the PROM loads (:doc:`hardware/hal1`). Most of the I/O controller is not modelled:
 its address ranges answer through logging placeholders. The stock PROM
 reaches its maintenance menu and its :term:`Command Monitor` prompt on the serial
 console (:ref:`sgi-ip12-firmware`).
@@ -184,8 +184,8 @@ Components and connections
      - *software expectation*
    * - Audio processor
      - audio
-     - no core; the PROM's probe answer and the DSP interrupt only,
-       :doc:`hardware/hpc1`
+     - yes, a DSP56001 on the DSP56300 core with the gate array behind its
+       port B, :doc:`hardware/hal1`
      - *approximation*
    * - Entry graphics board (LG1)
      - graphics, optional, one in each of two heads
@@ -211,8 +211,8 @@ bus-error interrupt, as for an empty GIO window, and the counter at offset
 ``0x194``, which the kernel reads as its cycle counter, counts virtual time
 (:ref:`sgi-hpc1-counter`). The notes leave its other differences open
 (*unknown*). The audio hardware,
-whose revision varies across published inventories, is not modelled beyond the
-PROM's probe answer.
+whose revision varies across published inventories, is the audio block of
+:ref:`sgi-ip12-audio`.
 
 .. _sgi-ip12-address-map:
 
@@ -317,16 +317,13 @@ line (the model's own behaviour, not a hardware fact):
 - A key brings the System Maintenance Menu: start the system, install system
   software, run diagnostics, recover the system and enter the Command Monitor.
   Option 5 gives the ``>>`` prompt. ``hinv`` there lists 32 Mbytes of memory,
-  32 Kbytes of instruction and data cache, an audio processor of revision 10
-  and "IP12 30 MHz, with FPU"; ``version`` prints "PROM Monitor SGI Version
-  4.0.1 Rev C LG1/GR2, Jul 9, 1992". The 30 MHz derives from the model's
+  32 Kbytes of instruction and data cache, "System option: Audio processor,
+  revision 3" and "IP12 30 MHz, with FPU"; ``version`` prints "PROM Monitor SGI
+  Version 4.0.1 Rev C LG1/GR2, Jul 9, 1992". The 30 MHz derives from the model's
   counting (:ref:`sgi-ip12-clock`) and is not the part's speed. The audio line
-  comes from the HPC1's DSP memory, with no audio board fitted: when the PROM
-  releases the DSP, the model writes the answer the PROM's audio probe
-  expects, revision 10 in word 1 (:ref:`sgi-hpc1-dsp`, an
-  *approximation*). One published R3000 Indigo inventory shows revision 3
-  (*observed*); the model's 10 differs from it, which no software can tell
-  (:ref:`sgi-ip12-audio`).
+  comes from the PROM's own DSP program running on the audio block, which reads
+  the gate array's revision and leaves it in the DSP memory; the revision is 10
+  with ``aud1=on`` (:ref:`sgi-ip12-audio`).
 - With an Express board (``-device sgi-gr2,slot=head-0``, run with each of
   ``xs24``, ``xz``, ``elan`` and ``xs``) the graphics diagnostic passes, which
   takes the model's answer to the PROM's pixel-transfer command
@@ -440,9 +437,8 @@ unit 1, the CD at unit 4 with 512-byte blocks (:ref:`sgi-ip12-firmware`) and
   ``login:`` on the serial line, where ``root`` logs in with no password.
 - ``hinv`` lists a 30 MHz IP12 processor, an R2000A/R3000 revision 3.0 with an
   R2010A/R3010 revision 4.0, 32 Kbytes of data and instruction cache, 32 Mbytes
-  of memory, a WD33C93A, a disk on unit 1 and an Iris Audio Processor revision
-  10. The 30 MHz comes from the model's counting (:ref:`sgi-ip12-clock`), and
-  the audio line from the HPC1's stand-in answer (:ref:`sgi-hpc1-dsp`).
+  of memory, a WD33C93A and a disk on unit 1. The 30 MHz comes from the
+  model's counting (:ref:`sgi-ip12-clock`).
 - No illegal instruction, panic or core dump appears in either boot or in a
   light session of ``cp``, ``cmp``, ``sort``, ``tar`` and ``find``.
 - The boot prints "missing" lines for the optional ``xpi0`` and ``gtr0``
@@ -453,8 +449,10 @@ unit 1, the CD at unit 4 with 512-byte blocks (:ref:`sgi-ip12-firmware`) and
 
 Not exercised: a graphics console, the installer's default selection of about
 237 MB, networking (the minimal selection leaves out the TCP/IP subsystem, and
-the interface was refused) and the audio loader. No qtest or functional test
-covers the install, and its console transcripts are not part of this tree.
+the interface was refused) and the audio loader: IRIX has not been run with the
+DSP core, so whether its audio loader and the microcode it loads run there is
+*unknown*. No qtest or functional test covers the install, and its console
+transcripts are not part of this tree.
 
 .. _sgi-ip12-audio:
 
@@ -465,8 +463,17 @@ The audio hardware is on the CPU board: a DSP56001 with its memory behind the
 HPC1 and a gate array that the DSP reads for the "Audio processor, revision
 N" number (*software expectation*: :src:`ip12-prom-4.0.1c` address
 ``0xbfc02440`` and the IRIX 5.3 kernel). The notes at chips commit
-``42e860ce``, confirmed at the binary level, say:
+``427ee50cccad`` (``platforms/ip12/audio.md`` and ``devices/hal1/README.md``)
+read the published schematic (:src:`032-8044-003`) and the binaries, and say:
 
+- The board has no host register that holds the revision. The PROM's routine
+  stores 1 to the HPC1's DSP control word, writes the DSP program into the
+  DSP memory, stores 8 to release the DSP, waits, and reads word 0 of the
+  memory, which must be 1 or 2, and word 1, whose bit 7 must be clear: the
+  low byte is the revision it prints (*software expectation*,
+  :src:`ip12-prom-4.0.1c` address ``0xbfc02440``). The DSP program reads
+  register 5 of the gate array through its port B and publishes the byte in
+  word 1 (*software expectation*, the notes' decoding of the program table).
 - The PROM's DSP program and its table pairs, 2224 bytes at ``0xbfc31140`` and
   ``0xbfc31770``, are byte for byte those of :src:`ip20-prom-4.0.5` at
   ``0xbfc43360`` and ``0xbfc43990`` (*software expectation*, from comparing the
@@ -475,20 +482,39 @@ N" number (*software expectation*: :src:`ip12-prom-4.0.1c` address
   the same order, and neither reads the revision from the hardware. The kernel
   copies it from the PROM's audio node and uses it only to open the device
   and to add the inventory entry (*software expectation*). Revisions 3 and 10
-  therefore behave the same in software, and the machine has no revision
-  property: nothing could observe it.
-- Revision 3 is the gate array of the first board assembly and 10 the later
-  one (*inferred* from a parts list; no document names the numbers). One
-  published inventory shows 3 (*observed*).
+  therefore behave the same in software.
+- The gate array is an Actel part, which is programmed once, so its revision is
+  a constant of the board and not a setting (*inferred*). The service parts
+  lists name HAL1 on the board's first assembly only and AUD1 on every later
+  one, and revision 3 is *inferred* to be HAL1 and 10 AUD1 (no document names
+  the numbers). The notes counted about 100 post snippets per board family,
+  reposts possible: 38 of the R3000 Indigo snippets print 3 and 25 print 10,
+  and every R4000 Indigo snippet that shows audio prints 10 (*observed*; the
+  counts are snippets, not machines). No capture records the board revision,
+  so which board revision gives 3 or 10 is *unknown*.
+- The DSP's clock input is fed 20 MHz on the schematic (*established*,
+  :src:`032-8044-003`); the DSP's internal clock is *unknown*.
 - The DSP's interrupt is vector 12, which the kernel maps to INT2 local 1
   bit 4 and enables by ORing the bit into the mask, as on the R4000 board
-  (*software expectation*). The machine wires the line there; nothing is
-  *observed* on an R3000 Indigo.
+  (*software expectation*). The drawing (:src:`032-8044-003`) puts the HPC1's
+  interrupt output on INT2's ``DSPINT`` input, whose place in INT2's status byte is not printed,
+  so that local 1 bit 4 is *unknown* as hardware. The machine wires the line
+  there; nothing is *observed* on an R3000 Indigo.
 
-Still *unknown*: the audio part of the schematic is not held; whether a pre-1.5 HPC1
-differs in its DSP block, since no assembly with one was found; and whether a
-board with no audio part reads bit 7 of word 1 set, which would make the PROM
-report no audio (*inferred* only).
+The model runs the DSP core of :doc:`hardware/hal1` on this board. Nothing
+answers the PROM's probe for the DSP: the PROM's program runs on the core and
+reads the gate array's revision register, which is 3 by default and 10 with
+the machine setting ``aud1=on`` (*approximation*: which board revision gives 3
+or 10 is *unknown*, and the model picks 3, the revision more of the counted
+snippets print). The core runs at once, as the board has no switch for it, and
+the HPC1 gives IRIX no stand-in reply (:ref:`sgi-hpc1-dsp-side`). The audio
+back end is the ``audiodev`` property of the ``sgi-hal1`` device, as on the
+R4000 board; whether IRIX on this board plays sound through it is *unknown*,
+since IRIX has not been run here with the core (:ref:`sgi-ip12-irix`).
+
+Still *unknown*: whether a pre-1.5 HPC1 differs in its DSP block, since no
+assembly with one was found; and whether a board with no audio part reads bit 7
+of word 1 set, which would make the PROM report no audio (*inferred* only).
 
 .. _sgi-ip12-clock:
 
@@ -738,16 +764,15 @@ Model limits
 - The real-time clock is the R4000 board's part, and the HPC1 is too apart
   from its endian register and counter; other differences are *unknown*
   (:ref:`sgi-ip12-components`).
-- The audio board is not fitted: no DSP core runs, so the DSP's own programs
-  and the host audio backend are not connected, and the model plays no sound.
-  The HPC1's synthetic alive reply to an IRIX driver's release raises INT2
-  local 1 bit 4, the line the R3000 kernel's vector 12 uses
-  (:ref:`sgi-ip12-audio`, *software expectation*), and nothing is *observed*
-  on an R3000 Indigo. Whether this board's pre-1.5 HPC1 differs in the
-  handshake registers at ``+0x198`` and ``+0x1a0`` is *unknown*: both boards'
-  drivers make the same accesses, but no assembly with a pre-1.5 part was
-  found. The DSP core's reset, wake and interrupt lines to the audio block are
-  not wired, because the audio schematic is not held.
+- The audio block is the R4000 board's: the DSP core, port B and the gate
+  array's revision, interrupt status and transmit clock (:doc:`hardware/hal1`).
+  The converters, the digital interface and the receive path are not modelled.
+  The DSP's interrupt reaches INT2 local 1 bit 4, the line the R3000 kernel's
+  vector 12 uses (:ref:`sgi-ip12-audio`, *software expectation*), and nothing
+  is *observed* on an R3000 Indigo. Whether this board's pre-1.5 HPC1 differs
+  in the handshake registers at ``+0x198`` and ``+0x1a0`` is *unknown*: both
+  boards' drivers make the same accesses, but no assembly with a pre-1.5 part
+  was found.
 - INT2's INTR0 output and its FPINT input are not modelled, and the PAL that
   joins INTR0 with the R3010's FPINT is a plain connection from the
   processor model's FPU line to INT0 (:ref:`sgi-ip12-fpint`).
@@ -782,9 +807,14 @@ the PIC1's descriptors.
 ``tests/qtest/sgi-kbd-mouse-test.c`` runs on this board too: the keyboard's
 configuration reply, key presses and releases, a mouse packet, and the
 interrupt into INT2 local 0 bit 5, through the registers the PROM uses.
-``tests/qtest/sgi-hpc1-dsp-test.c`` also runs the PROM's audio probe on this
-board, which answers from the HPC1's DSP memory alone, and an IRIX-style
-release, whose alive reply reaches INT2 local 1 bit 4.
+``tests/qtest/sgi-hal1-test.c`` also runs on this board: the PROM's probe
+sequence against a short DSP program, which finds revision 3 by default and 10
+with ``aud1=on``, the DSP's frames reaching the audio back end, the handshake
+word reaching INT2 local 1 bit 4, and an IRIX-style release that gets no
+stand-in reply.
+``tests/functional/mips64/test_indigo_r3000_prom.py`` runs the stock PROM to
+``hinv``'s "Audio processor, revision N" line for each revision, where the
+PROM image is supplied.
 ``tests/qtest/sgi-pic1-test.c`` runs the chip's own contract
 (:ref:`sgi-pic1-tests`).
 
@@ -799,8 +829,9 @@ Open questions
   fourth HPC1 block's converters take (:ref:`sgi-ip12-firmware`).
 - What a real board's PIC1 ``mode`` register reads, and so its cache refill
   width (:ref:`sgi-pic1-mode`).
-- Which board assembly reads which audio revision; software cannot tell 3 from
-  10 (:ref:`sgi-ip12-audio`).
+- Which board assembly reads which audio revision, which INT2 status bit the
+  DSP's interrupt is, and whether IRIX's audio loader runs on this board's DSP
+  (:ref:`sgi-ip12-audio`).
 - The reset values of every PIC1 register, what an unmapped address returns,
   and the parts of the graphics DMA that no software shows
   (:ref:`sgi-pic1-gdma`).

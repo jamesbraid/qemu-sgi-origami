@@ -114,7 +114,19 @@ Group ``fuel-node-records``: all-or-none of ``chassis-eeprom``, ``board-eeprom``
 ``indigo-r3000``
 ----------------
 
-``indigo-r3000`` takes no settings.
+.. list-table::
+   :header-rows: 1
+
+   * - Setting
+     - Kind
+     - Slots
+     - Applied as
+     - Default
+   * - ``aud1``
+     - boolean
+     - none
+     - -M ``aud1``
+     - ``off`` (approximated)
 
 ``indigo-r4000``
 ----------------
@@ -772,6 +784,9 @@ tool never shows a value with nothing behind it.
    * - Setting
      - Marks
      - Where the value is read from
+   * - ``aud1``
+     - approximated
+     - The machine property's own default, off: the HAL1 gate array, revision 3. An approximation: which board revision gives 3 or 10 is unknown, and the model picks 3, which more of the counted post snippets print (hardware/hal1.rst). Software cannot tell the two apart.
    * - ``board-id-word``
      - approximated, inferred
      - The topology's :term:`Bedrock` record in the model file, or for an Origin 3000 offering the board-id-word of the processor option it selects. The C-brick words are marked in hardware/bricks.rst; the other products' in the board identity inputs of ip35.rst and ip53.rst, whose product-code bits are a software expectation and whose low bits are a model choice.

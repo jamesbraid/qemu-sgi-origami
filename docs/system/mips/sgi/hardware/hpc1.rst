@@ -804,18 +804,16 @@ reading of the 5.3 and 6.5 IP20 kernels). Every published hinv of an R4000 or
 R4400 Indigo that lists audio shows revision 10 (*observed*, per the audio notes cited above); an R3000
 Indigo's shows 3 (*observed*, :src:`usenet-376577a2`).
 
-The model stands in for that program. When a store takes bit 0 of ``+0x1b0``
+On the ``indigo-r4000`` machine without the audio block's DSP core, the model
+stands in for that program. When a store takes bit 0 of ``+0x1b0``
 from set to clear it writes word 1 as 10 and word 0 as 1, or 2 when word 2
 is zero, before the store completes (*approximation*: the 50 microsecond
 wait is therefore always met, a volume that is not zero never reaches 2
 because no tune plays, and a store that clears bit 0 when it was already clear
 does nothing). The value 10 is the revision of the published R4000 boards
 (*observed*), and nothing says it is the revision of the part the PROM's DSP
-program would read. The ``indigo-r3000`` machine fits no audio device, yet
-its PROM finds audio present from this answer alone. It reports the same
-revision 10, where one published inventory of an R3000 Indigo shows 3
-(*observed*, :src:`usenet-376577a2`). Software cannot tell the two apart
-(:ref:`sgi-ip12-audio`), so the machine has no setting for it.
+program would read. The ``indigo-r3000`` machine always runs the DSP core
+(:ref:`sgi-ip12-audio`), so it never uses this answer.
 
 The IRIX 5.3 and 6.5 audio drivers, when the PROM found audio, release the DSP
 in the same way but wait for it. A boot script runs a loader in the foreground
@@ -834,7 +832,7 @@ interrupt is the DSP line, INT2 local 1 bit 4 (:ref:`sgi-int2-lines`). The
 ``indigo-r3000`` machine connects the line there too, by the same vector
 (*software expectation* for that board, :ref:`sgi-ip12-audio`).
 
-The model gives that one reply and no other. When a store takes bit 0 of
+Without the DSP core the model gives that one reply and no other. When a store takes bit 0 of
 ``+0x1b0`` from set to clear and SRAM word 0 does not hold all ones, which is
 what the PROM stores there and a ring address is not, ``+0x198`` becomes
 ``0xffff``, status bit 1 sets and the interrupt line follows the bit until
@@ -930,10 +928,11 @@ Model limits
 
 - The Ethernet and SCSI channels move data. The parallel channel is a
   placeholder. The DSP interface keeps its registers and the DSP memory its
-  words. Without the audio block's DSP core no DSP runs: no handshake or DMA
-  completes, and the PROM's probe and IRIX's wait for the DSP are answered by
-  the model alone (:ref:`sgi-hpc1-dsp`); with it, the DSP's handshake and DMA
-  work (:ref:`sgi-hpc1-dsp-side`). The
+  words. Without the audio block's DSP core, which only the R4000 board can
+  run without, no DSP runs: no handshake or DMA completes, and the PROM's probe
+  and IRIX's wait for the DSP are answered by the model alone
+  (:ref:`sgi-hpc1-dsp`); with it, the DSP's handshake and DMA work
+  (:ref:`sgi-hpc1-dsp-side`). The
   Ethernet registers that nothing writes (the count, buffer and FIFO
   registers) are placeholders too.
 - The chips behind the window other than the SCSI chip, the serial
@@ -971,12 +970,12 @@ programmed and write-all words persisted, a reset, the address rules and a
 migration. ``tests/qtest/sgi-wd33c93-test.c`` drives the SCSI
 channel's registers and descriptor chains. ``tests/qtest/seeq8003-test.c``
 drives the Ethernet channels (:ref:`seeq8003-tests`).
-``tests/qtest/sgi-hpc1-dsp-test.c`` checks the DSP memory's 24-bit words, every
-word of it and its byte lanes, the probe's response to the release for a zero
-and a non-zero volume, on the R3000 board too, and to the stores that are no
+``tests/qtest/sgi-hpc1-dsp-test.c`` checks, on the R4000 board, the DSP memory's
+24-bit words, every word of it and its byte lanes, the probe's response to the
+release for a zero and a non-zero volume and to the stores that are no
 release, IRIX's alive reply with its status bit, handshake word and interrupt
-line (on both boards), their clearing, the stored registers and their widths,
-the logged refusals, reset and a migration.
+line, their clearing, the stored registers and their widths, the logged
+refusals, reset and a migration.
 ``tests/qtest/sgi-indigo-r4000-test.c`` checks the machine's other
 placeholders. ``tests/qtest/sgi-indigo-r3000-test.c`` checks that a byte store
 to ``+0xc3`` of the R3000 board's part raises INT5 and keeps nothing, and that

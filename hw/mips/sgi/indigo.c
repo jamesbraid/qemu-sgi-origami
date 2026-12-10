@@ -326,8 +326,8 @@ void indigo_wire_dsp(MachineState *machine, DeviceState *int2)
                        qdev_get_gpio_in(int2, INDIGO_INT2_DSP));
 }
 
-/* The DSP's audio block. It stays inert unless its dsp-core property is on. */
-static void indigo_create_audio(MachineState *machine)
+/* The DSP's audio block, unrealized: the board sets its properties first. */
+DeviceState *indigo_audio_new(MachineState *machine)
 {
     DeviceState *hpc1 = DEVICE(object_resolve_path_component(OBJECT(machine),
                                                              "hpc1"));
@@ -335,6 +335,14 @@ static void indigo_create_audio(MachineState *machine)
 
     object_property_add_child(OBJECT(machine), "audio", OBJECT(audio));
     sgi_hal1_set_hpc1(SGI_HAL1(audio), hpc1);
+    return audio;
+}
+
+void indigo_audio_realize(MachineState *machine, DeviceState *audio)
+{
+    DeviceState *hpc1 = DEVICE(object_resolve_path_component(OBJECT(machine),
+                                                             "hpc1"));
+
     sysbus_realize_and_unref(SYS_BUS_DEVICE(audio), &error_fatal);
     sysbus_connect_irq(SYS_BUS_DEVICE(hpc1), SGI_HPC1_OUT_DSP_RESET,
                        qdev_get_gpio_in(audio, SGI_HAL1_GPIO_RESET));
@@ -756,7 +764,8 @@ static void indigo_init(MachineState *machine)
     indigo_create_scc(machine, int2);
     indigo_create_rtc(machine);
     indigo_wire_dsp(machine, int2);
-    indigo_create_audio(machine);
+    /* The DSP core stays off unless dsp-core asks for it. */
+    indigo_audio_realize(machine, indigo_audio_new(machine));
     indigo_create_scsi(machine, int2);
     indigo_create_enet(machine, int2, INDIGO_R4000_EADDR_OFFSET);
 }

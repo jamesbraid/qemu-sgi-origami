@@ -73,8 +73,11 @@ class IP12CatalogueTests(unittest.TestCase):
         [network] = offering["networks"]
         self.assertEqual((network["kind"], network["nic-model"]),
                          ("seeq8003-ethernet", "seeq8003"))
-        for field in ("resources", "settings", "setting-groups"):
+        for field in ("resources", "setting-groups"):
             self.assertEqual(offering[field], [])
+        self.assertEqual(offering["settings"], [
+            {"name": "aud1", "default": "off",
+             "default-provenance": "approximated", "required": False}])
 
     def test_graphics_has_two_head_slots(self):
         topology = next(

@@ -6066,7 +6066,14 @@
         }
       ],
       "setting-groups": [],
-      "settings": [],
+      "settings": [
+        {
+          "default": "off",
+          "default-provenance": "approximated",
+          "name": "aud1",
+          "required": false
+        }
+      ],
       "smp": 1,
       "storage": [
         {
@@ -112495,6 +112502,18 @@
         "behavioural",
         "firmware"
       ]
+    },
+    {
+      "allow-empty": false,
+      "description": "Fit the AUD1 audio gate array, which reads revision 10, in place of the HAL1, which reads revision 3.",
+      "identity": false,
+      "kind": "boolean",
+      "name": "aud1",
+      "target": {
+        "form": "plain",
+        "kind": "machine",
+        "property": "aud1"
+      }
     },
     {
       "allow-empty": false,

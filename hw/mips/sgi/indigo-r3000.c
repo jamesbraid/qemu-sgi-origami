@@ -15,6 +15,7 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/qdev-clock.h"
 #include "hw/core/sysbus.h"
+#include "hw/audio/sgi-hal1.h"
 #include "hw/display/sgi-gr2.h"
 #include "hw/display/sgi-lg1.h"
 #include "hw/misc/sgi-hpc1.h"
@@ -58,6 +59,7 @@ typedef struct IndigoR3000State {
     MemoryRegion gio_empty[3];
     IndigoEmptyGio empty[3];
     DeviceState *hpc1;
+    bool aud1;
 } IndigoR3000State;
 
 static const SGIModelNode *indigo_r3000_node(void)
@@ -219,6 +221,29 @@ static bool indigo_r3000_nvram_valid(DeviceState *hpc1)
     return (uint8_t)word == indigo_r3000_nvram_sum(hpc1);
 }
 
+static bool indigo_r3000_get_aud1(Object *obj, Error **errp)
+{
+    return ((IndigoR3000State *)obj)->aud1;
+}
+
+static void indigo_r3000_set_aud1(Object *obj, bool value, Error **errp)
+{
+    ((IndigoR3000State *)obj)->aud1 = value;
+}
+
+/* The audio DSP always runs: the PROM's probe is its program's answer. */
+static void indigo_r3000_create_audio(IndigoR3000State *r)
+{
+    MachineState *machine = MACHINE(r);
+    DeviceState *audio = indigo_audio_new(machine);
+
+    qdev_prop_set_bit(audio, "dsp-core", true);
+    qdev_prop_set_uint8(audio, "audio-revision",
+                        r->aud1 ? SGI_HAL1_REVISION_AUD1 :
+                                  SGI_HAL1_REVISION_HAL1);
+    indigo_audio_realize(machine, audio);
+}
+
 /* The HPC1's counter runs the GIO clock, 25 MHz with two Entry boards. */
 static void indigo_r3000_plug(const HotplugHandler *hotplug_dev,
                               DeviceState *dev, Error **errp)
@@ -287,6 +312,7 @@ static void indigo_r3000_init(MachineState *machine)
     indigo_create_gio_irqs(machine, int2);
     indigo_create_scc(machine, int2);
     indigo_wire_dsp(machine, int2);
+    indigo_r3000_create_audio(r);
     indigo_create_rtc(machine);
     indigo_create_scsi(machine, int2);
     indigo_create_enet(machine, int2, INDIGO_R3000_EADDR_OFFSET);
@@ -312,6 +338,11 @@ static void indigo_r3000_class_init(ObjectClass *oc, const void *data)
     /* Outside qtest, -device of a sysbus type needs the class to allow it. */
     machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_LG1);
     machine_class_allow_dynamic_sysbus_dev(mc, TYPE_SGI_GR2);
+    object_class_property_add_bool(oc, "aud1", indigo_r3000_get_aud1,
+                                   indigo_r3000_set_aud1);
+    object_class_property_set_description(oc, "aud1",
+        "Fit the AUD1 audio gate array, revision 10, in place of the HAL1, "
+        "revision 3");
 }
 
 static const TypeInfo indigo_r3000_machine_types[] = {

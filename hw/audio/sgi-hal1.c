@@ -42,7 +42,8 @@
 #define PB_RD_STROBE    0x2000
 #define PB_WR_STROBE    0x4000
 #define HAL1_REVISION_REG 5
-#define HAL1_REVISION   10
+/* Port B's address pins are five wide; only registers 0 to 15 are modelled. */
+#define PB_ADDR_MASK    0x1f
 #define HAL1_INT_ENABLE 7
 #define HAL1_INT_STATUS 8
 #define HAL1_TX_CTL     10
@@ -126,6 +127,7 @@ struct SGIHal1State {
     SysBusDevice parent_obj;
 
     bool dsp_core;
+    uint8_t revision;
     char *rom_file;
     AudioBackend *audio_be;
     DeviceState *hpc1;
@@ -535,8 +537,13 @@ static void pb_write(SGIHal1State *s, uint32_t val)
     after = pb_pins(s);
     /* The byte is taken when the write strobe rises. */
     if (!(before & PB_WR_STROBE) && (after & PB_WR_STROBE)) {
-        unsigned reg = (after >> 8) & 0xf;
+        unsigned reg = (after >> 8) & PB_ADDR_MASK;
 
+        if (reg >= ARRAY_SIZE(s->hal1)) {
+            log_once(s, LOG_UNIMP, 0x02000000 | reg, "HAL1 register %u "
+                     "write: only registers 0 to 15 are modelled\n", reg);
+            return;
+        }
         s->hal1[reg] = after & 0xff;
         trace_sgi_hal1_write(dsp_now(s), reg, after & 0xff);
         hal1_store(s, reg, after & 0xff);
@@ -549,11 +556,11 @@ static uint32_t pb_read(SGIHal1State *s)
 
     /* Inputs read the selected register while the read strobe is low. */
     if (!(s->pbd & PB_RD_STROBE) && (s->pbddr & PB_RD_STROBE)) {
-        unsigned reg = (s->pbd >> 8) & 0xf;
+        unsigned reg = (s->pbd >> 8) & PB_ADDR_MASK;
         uint32_t byte = 0;
 
         if (reg == HAL1_REVISION_REG) {
-            byte = HAL1_REVISION;
+            byte = s->revision;
         } else if (reg == HAL1_INT_STATUS) {
             byte = s->hal1_status;
         } else {
@@ -1049,6 +1056,12 @@ static void hal1_realize(DeviceState *dev, Error **errp)
     static const DSP56300Ops ops = { .read = dsp_read, .write = dsp_write };
     Error *audio_err = NULL;
 
+    if (s->revision != SGI_HAL1_REVISION_HAL1 &&
+        s->revision != SGI_HAL1_REVISION_AUD1) {
+        error_setg(errp, "sgi-hal1: audio-revision must be %u (HAL1) or %u "
+                   "(AUD1)", SGI_HAL1_REVISION_HAL1, SGI_HAL1_REVISION_AUD1);
+        return;
+    }
     s->frame_hz = FRAME_HZ;
     qdev_init_gpio_in(dev, gpio_in, 3);
     dsp56300_init(&s->core, &ops, s);
@@ -1170,6 +1183,8 @@ static const VMStateDescription vmstate_hal1 = {
 
 static const Property hal1_properties[] = {
     DEFINE_PROP_BOOL("dsp-core", SGIHal1State, dsp_core, false),
+    DEFINE_PROP_UINT8("audio-revision", SGIHal1State, revision,
+                      SGI_HAL1_REVISION_AUD1),
     DEFINE_PROP_STRING("data-rom-file", SGIHal1State, rom_file),
     DEFINE_AUDIO_PROPERTIES(SGIHal1State, audio_be),
 };
