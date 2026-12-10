@@ -17,8 +17,9 @@ takes its place, filled in with the slot's facts (below). The machine and its
 flags are on :ref:`prism`. The bridge's GART and AGP aperture are modelled
 (:ref:`sgi-tioca`), so the card's command processor fetches its ring and
 indirect buffers through them as Linux's ``radeon`` driver arranges, and the
-card draws as far as ``ati-r300`` already does. No guest has loaded ``radeon``
-on the model: the AGP path below is checked by register-level tests only.
+card draws as far as ``ati-r300`` already does. Linux's ``radeon`` probes the
+card on the model and makes a frame buffer (:ref:`prism-graphics-linux`); the
+AGP path below is also checked by register-level tests.
 
 Facts are rated *established*, *observed*, *software expectation*,
 *inferred*, *approximation* or *unknown*, as on the other SGI pages. No Prism
@@ -439,6 +440,26 @@ the model; why the shell writes nothing otherwise was not traced. The model
 does not scan the text out: a QMP ``screendump`` in the run wrote an
 all-black 640 by 480 image. The run did not boot an operating system.
 
+.. _prism-graphics-linux:
+
+Linux run
+---------
+
+The T2 live image's Linux (``linux-sn2`` commit ``eb5ca12536d3``) booted on the
+machine above to a shell with ``init=/bin/bash``, loaded ``sgi-agp`` and then
+``radeon``, with no connector forced and ``init=/bin/bash`` the only
+addition to the image's kernel command line. In that model run the probe ran to its end (the ring and
+indirect-buffer tests passed, with the connector table of the generic R350),
+``VGA-1`` read connected with the EDID of :ref:`sgi-ati-r300-monitor`,
+``DVI-I-1`` and ``SVIDEO-1`` read disconnected, also after a forced detect, and
+``/dev/fb0`` (``radeondrmfb``, 1024 by 768 at 32 bits) appeared about 25
+seconds of guest time after the ``modprobe`` started. A pattern written to it
+was in a QMP screendump of the card's first head, and the log showed no
+register of the card left undefined but one the model stores and notes
+(``0x180``). Neither the card's interrupt nor the bridge's error interrupt
+fired. That is what the model does with the driver of that image, not what a
+Prism does.
+
 Model limits
 ------------
 
@@ -489,4 +510,6 @@ legacy windows, at the addresses Linux's firmware tables list.
 ``Shell>`` with the pipe fitted and checks that the text buffer, read with
 QMP ``memsave`` through the TIOCA's legacy window, holds a row ``Shell>``.
 ``tests/qtest/ati-r300-test.c`` covers the card options on the SGI PIC, and the
-engine's cargo tests pin the registers ``radeon`` reads first.
+engine's cargo tests pin the registers ``radeon`` reads first and the DDC pad,
+comparators and mode-set registers of :ref:`sgi-ati-r300-monitor`. The Prism
+test also reads the pad on the real pipe.
