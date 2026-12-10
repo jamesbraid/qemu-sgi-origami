@@ -21,7 +21,7 @@
 /* Words the image and the test share, read uncached by the image. */
 /*
  * MODE: 0 a tick every PERIOD; after the first tick, 1 no more ticks, 2
- * ticks that IM7 masks.
+ * ticks that IM7 masks, 3 a tick every SHORT_PERIOD.
  */
 #define MODE            0x00800000u
 #define SWINT           0x00800008u /* nonzero: leave a masked line pending */
@@ -29,6 +29,7 @@
 #define TICKS           0x00800100u
 #define HUBS            0x00800108u /* Hub interrupts taken */
 #define START           0x00800200u /* one doubleword per CPU */
+#define SEEN            0x00800400u /* moves of COUNTER the watching peer saw */
 #define FAIL            0x00800300u
 /* The loop's own page and the word it waits on, cached through xkphys. */
 #define FLAG            0x00801000u
@@ -46,6 +47,7 @@
 #define KSEG0(pa)       (0x80000000u | (pa))
 
 #define PERIOD          0x40000u
+#define SHORT_PERIOD    0x8000u /* under the 1 ms a halt must last */
 /* Status: BEV, KX, IM7 (the timer), IM2 (Hub bank 0), IM0 (never raised). */
 #define STATUS_RUN      0x00408581u
 #define CAUSE_IP7       0x8000u
@@ -61,6 +63,8 @@
 #define PI_INT_MASK0_A  0x0000a8
 
 #define PI_RT_COMPARE_B 0x000110
+#define PI_RT_COUNT     0x030100
+#define BOUND_RT        12500   /* 10 ms of the 1.25 MHz real-time count */
 #define IO_BWIN_ENTRY1  0x400168 /* Hub big window 1: aiming it moves the map */
 #define IO_BWIN_WIDGET9 0x900
 #define IO_BWIN_SLICE1  1
@@ -75,6 +79,7 @@ typedef enum {
     PEER_STORE,     /* store FLAG, cached */
     PEER_HUB,       /* post a Hub real-time compare value, then take it back */
     PEER_BEDROCK,   /* write the Bedrock reset-barrier scratch twice */
+    PEER_WATCH,     /* wait for COUNTER to move up, count it in SEEN; repeat */
 } PeerKind;
 
 typedef enum {
@@ -110,6 +115,7 @@ static void emit_back(SN0Image *p, unsigned int op, unsigned int rs,
 static void build_rom(SN0Image *p, bool numbered, PeerKind peer)
 {
     unsigned int at, oneshot, fail, cpu1, skip, wait, timer, far, periodic;
+    unsigned int notshort;
 
     emit_back(p, SN0_OPC_BEQ, 0, 0, ENTRY);
     for (unsigned int vec = SN0_VEC_TLB_REFILL; vec <= SN0_VEC_GENERAL;
@@ -151,8 +157,17 @@ static void build_rom(SN0Image *p, bool numbered, PeerKind peer)
     sn0_emit_mtc0(p, SN0_R_K0, CP0_COMPARE);
     sn0_emit_eret(p);
 
-    /* Stop ticking only once the tick lands in the loop, in xkphys. */
     sn0_patch_branch(p, oneshot, p->pos);
+    sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_K1, SN0_R_K1, 0xfffd);
+    notshort = sn0_emit_branch(p, SN0_OPC_BNE, SN0_R_K1, SN0_R_ZERO);
+    sn0_emit_mfc0(p, SN0_R_K0, CP0_COUNT);
+    sn0_emit_li(p, SN0_R_K1, SHORT_PERIOD);
+    sn0_emit_addu(p, SN0_R_K0, SN0_R_K0, SN0_R_K1);
+    sn0_emit_mtc0(p, SN0_R_K0, CP0_COMPARE);
+    sn0_emit_eret(p);
+
+    /* Stop ticking only once the tick lands in the loop, in xkphys. */
+    sn0_patch_branch(p, notshort, p->pos);
     sn0_emit(p, 0x40200000 | (SN0_R_K0 << 16) | (SN0_CP0_EPC << 11));
     sn0_emit(p, mips_dsrl32(SN0_R_K0, SN0_R_K0));
     sn0_emit_srl(p, SN0_R_K0, SN0_R_K0, 24);
@@ -222,6 +237,29 @@ static void build_rom(SN0Image *p, bool numbered, PeerKind peer)
     /* CPU 1: once GO is set, wait a while, then store FLAG cached. */
     if (peer != PEER_NONE) {
         sn0_patch_branch(p, cpu1, p->pos);
+    }
+    if (peer == PEER_WATCH) {
+        /* As RCU waits for a peer's counter to move; a move down fails. */
+        sn0_emit_li64(p, R_T3, XKPHYS(COUNTER));
+        sn0_emit_i(p, SN0_OPC_LD, R_T3, SN0_R_S0, 0);
+        wait = p->pos;
+        sn0_emit_i(p, SN0_OPC_LD, R_T3, SN0_R_T1, 0);
+        emit_back(p, SN0_OPC_BEQ, SN0_R_T1, SN0_R_S0, wait);
+        sn0_emit(p, (SN0_R_T1 << 21) | (SN0_R_S0 << 16) | (SN0_R_T2 << 11) |
+                    0x2f); /* dsubu t2, t1, s0 */
+        fail = sn0_emit_branch(p, 6, SN0_R_T2, SN0_R_ZERO); /* blez */
+        sn0_emit_or(p, SN0_R_S0, SN0_R_T1, SN0_R_ZERO);
+        sn0_emit_li(p, SN0_R_T0, SN0_KSEG1(SEEN));
+        sn0_emit_i(p, SN0_OPC_LW, SN0_R_T0, SN0_R_T1, 0);
+        sn0_emit_i(p, SN0_OPC_ADDIU, SN0_R_T1, SN0_R_T1, 1);
+        sn0_emit_i(p, SN0_OPC_SW, SN0_R_T0, SN0_R_T1, 0);
+        emit_back(p, SN0_OPC_BEQ, SN0_R_ZERO, SN0_R_ZERO, wait);
+        sn0_patch_branch(p, fail, p->pos);
+        sn0_emit_li(p, SN0_R_T0, SN0_KSEG1(FAIL));
+        sn0_emit_i(p, SN0_OPC_ORI, 0, SN0_R_T1, 0xdead);
+        sn0_emit_i(p, SN0_OPC_SW, SN0_R_T0, SN0_R_T1, 0);
+        sn0_emit_park(p);
+        return;
     }
     sn0_emit_li(p, SN0_R_T0, SN0_KSEG1(GO));
     wait = p->pos;
@@ -734,6 +772,10 @@ static void test_cpu_store_wakes(void)
     }
     qts = start("origin200,idle-detect=on -smp 2", LOOP_IDLE, true, false);
     wait_parked(qts);
+    /* No counter froze, so the park outlasts the SMP bound. */
+    g_usleep(100 * 1000);
+    g_assert_true(parked(qts));
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-timeout"), ==, 0);
     put_word32(qts, GO, 1);
     wait_done(qts);
     g_assert_cmphex(get_word(qts, DONE), ==, 1);
@@ -853,25 +895,84 @@ static void test_lock_word_parks(void)
     qtest_quit(qts);
 }
 
-/* A counter bumped in the pass parks on one processor only. */
-static void test_counter_parks_on_one_cpu(void)
+/*
+ * A bumped counter parks: on one processor until something changes, with a
+ * peer that waits for it to move, as RCU does, for 10 ms at a time.
+ */
+static void test_counter_park_bounded_on_smp(void)
 {
-    g_autofree char *why = NULL;
+    uint64_t parks, before, after, best = UINT64_MAX;
+    uint32_t seen;
     QTestState *qts;
+    SgiWait w;
 
     if (skip_without_tcg()) {
         return;
     }
-    qts = start("origin200,idle-detect=on", LOOP_COUNTER, 0, false);
-    wait_counter(qts, "idle-detect-parks", 3);
+    /* No tick after the first: only the bound ends CPU 0's parks. */
+    qts = start_peer("origin200,idle-detect=on -smp 2", LOOP_COUNTER, 1,
+                     false, PEER_WATCH);
+    wait_parked(qts);
+    parks = counter(qts, "idle-detect-parks");
+    before = get_word(qts, COUNTER);
+    seen = get_word32(qts, SEEN);
+    wait_counter(qts, "idle-detect-wakes-timeout", 5);
+    wait_counter(qts, "idle-detect-parks", parks + 5);
+    sgi_wait_start(&w, "the peer saw the counter move");
+    while (get_word32(qts, SEEN) < seen + 5) {
+        sgi_wait_pause(&w, 1000);
+    }
+    after = get_word(qts, COUNTER);
+    g_assert_cmpuint(after, >, before);
+    g_assert_cmpuint(after, >=, counter(qts, "idle-detect-wakes-timeout"));
+    g_assert_cmphex(get_word32(qts, FAIL), ==, 0);
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-store"), ==, 0);
+    /* Timeouts come at least a bound apart; the best of five spans, < 5x. */
+    for (int i = 0; i < 5; i++) {
+        uint64_t t = qtest_readq(qts, HUB_LOCAL + PI_RT_COUNT);
+        uint64_t n = counter(qts, "idle-detect-wakes-timeout");
+
+        wait_counter(qts, "idle-detect-wakes-timeout", n + 4);
+        n = counter(qts, "idle-detect-wakes-timeout") - n;
+        t = qtest_readq(qts, HUB_LOCAL + PI_RT_COUNT) - t;
+        g_assert_cmpuint(t, >=, (n - 1) * BOUND_RT);
+        best = MIN(best, t);
+    }
+    g_assert_cmpuint(best, <, 4 * 5 * BOUND_RT);
     qtest_quit(qts);
 
-    qts = start("origin200,idle-detect=on -smp 2", LOOP_COUNTER, 0, false);
-    wait_counter(qts, "idle-detect-arms", 3);
-    wait_ticks(qts, 20);
-    why = last_refusal(qts);
-    g_assert_cmpstr(why, ==, "not-idempotent");
-    g_assert_cmpuint(counter(qts, "idle-detect-parks"), ==, 0);
+    qts = start("origin200,idle-detect=on", LOOP_COUNTER, 1, false);
+    wait_parked(qts);
+    before = get_word(qts, COUNTER);
+    g_usleep(200 * 1000);
+    g_assert_true(parked(qts));
+    g_assert_cmpuint(get_word(qts, COUNTER), ==, before);
+    g_assert_cmpuint(counter(qts, "idle-detect-wakes-timeout"), ==, 0);
+    qtest_quit(qts);
+}
+
+/*
+ * With two processors, a halt each tick ends within 1 ms holds off the next,
+ * so a loop that ticks every 0.4 ms halts on few of its ticks.
+ */
+static void test_short_halts_hold_off(void)
+{
+    QTestState *qts;
+    uint64_t parks, arms;
+    uint32_t ticks;
+
+    if (skip_without_tcg()) {
+        return;
+    }
+    qts = start("origin200,idle-detect=on -smp 2", LOOP_IDLE, 3, false);
+    wait_counter(qts, "idle-detect-parks", 3);
+    wait_ticks(qts, 1000);
+    parks = counter(qts, "idle-detect-parks");
+    arms = counter(qts, "idle-detect-arms");
+    ticks = get_word32(qts, TICKS);
+    g_assert_cmpuint(parks * 8, <, ticks);
+    /* The wait keeps the anchor armed: the other hold must not count it. */
+    g_assert_cmpuint(arms * 2, >, ticks);
     qtest_quit(qts);
 }
 
@@ -1472,8 +1573,10 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-idle-detect/hub-line-wakes", test_hub_line_wakes);
     qtest_add_func("/sgi-idle-detect/uncached-refuses", test_uncached_refuses);
     qtest_add_func("/sgi-idle-detect/lock-word-parks", test_lock_word_parks);
-    qtest_add_func("/sgi-idle-detect/counter-parks-on-one-cpu",
-                   test_counter_parks_on_one_cpu);
+    qtest_add_func("/sgi-idle-detect/counter-park-bounded-on-smp",
+                   test_counter_park_bounded_on_smp);
+    qtest_add_func("/sgi-idle-detect/short-halts-hold-off",
+                   test_short_halts_hold_off);
     qtest_add_func("/sgi-idle-detect/status-toggle-parks",
                    test_status_toggle_parks);
     qtest_add_func("/sgi-idle-detect/kx-clear-parks", test_kx_clear_parks);

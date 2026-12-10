@@ -614,9 +614,10 @@ Every machine on this page takes ``idle-detect=on``, off by default, also
 offered as the catalogue setting ``idle-detect``. It is a launch setting:
 ``qom-set`` on a started machine is refused. A processor that
 waits in a loop for memory or an interrupt then stops using a host core
-until one of them changes. The guest sees only a change in timing: a
-halted processor is one held at a point its loop passes through on every
-cycle, an *approximation* of a processor that keeps spinning. The model's
+until one of them changes. The guest sees a change in timing, and counter
+words a halted loop skips (below): a halted processor is one held at a
+point its loop passes through on every cycle, an *approximation* of a
+processor that keeps spinning. The model's
 code is ``target/mips/tcg/system/idle-detect.c``; the decision is the
 ``idle-detect`` crate's, at the engines' tag
 ``qemu-pin-20261202b-engines``, whose specification is the contract.
@@ -630,12 +631,13 @@ the pass comes back to the PC with every register it read first
 unchanged and every store writing what memory already held, except that
 the pass may change a byte anywhere in RAM if it restores it (a lock taken
 and released) and may toggle Status.IE if it restores it. Status reaches
-the crate whole on every nomination and proof. On a machine with one
-processor a pass may also leave up to eight counter words changed if
-nothing in it depends on their values; a peer that read them would see
-them stall, so a machine with more processors does not allow it. The
-crate refuses other CP0 use, an ``LL``/``SC`` pair it cannot treat as a
-repeated store, ``CACHE``, floating point, an uncached, device (flash
+the crate whole on every nomination and proof. A pass may also leave up
+to eight counter words changed if nothing in it depends on their values.
+A peer that reads one sees the halted processor stall, as it would see a
+processor the host does not schedule, so on a machine with more than one
+processor such a halt is bounded (below). The crate refuses other CP0
+use, an ``LL``/``SC`` pair it cannot treat as a repeated store,
+``CACHE``, floating point, an uncached, device (flash
 included) or staged-line access, a fetch of bytes the pass stored over, a
 line that is both pending in Cause.IP and enabled in Status.IM, and a PC
 in a branch delay slot. The model refuses Debug mode, single-stepping, a
@@ -676,7 +678,31 @@ runs again on:
   ``idle-detect-wakes-stale`` counts;
 - a change to the processor's memory map, a reset, and a machine stop. A
   stop ends every halt, so a snapshot or a migration stream never holds
-  one.
+  one;
+- on a machine with more than one processor, 10 ms of virtual time in a
+  halt that leaves counter words as they were, an *approximation*: the
+  bound is the model's choice. The processor then runs its loop and halts
+  again only once a pass has moved them, so a peer that waits for a
+  counter to move waits at most about 10 ms plus the poller's 1 ms
+  period, more if the host stalls the poller or the processor. Linux's
+  RCU waits so for every processor's context-tracking word, a *software
+  expectation*. The processor's ``idle-detect-wakes-timeout`` property
+  counts these.
+
+A counter word a halted loop leaves unchanged runs behind by the passes
+the halt skipped, on one processor or more. Linux keeps idle statistics
+in such words, so the guest can see the difference, a cost the model
+accepts.
+
+On a machine with more than one processor, a halt that ends within 1 ms
+of virtual time holds off the next, an *approximation* whose times are
+the model's choice: the processor runs its loop for 1 ms before it may
+halt again, doubling with each further short halt up to 64 ms, and a
+longer halt or a machine stop starts over. A breakpoint this rule leaves
+unused does not count toward the PC's count above. Waking a halted
+processor costs more host time than so short a halt saves, and the guest
+waits for the wake. The rule changes when a processor halts, so the
+guest sees it only in timing.
 
 The Hub and :term:`Bedrock` treat such a processor as running,
 and the SN1 node's ``halted-cpus`` does not report it.
@@ -850,19 +876,24 @@ Tests
   ``tezro``, ``fuel``, ``octane``, ``octane2`` and ``o2`` a waiting loop
   halts on its timer and a monitor store ends a halt that no interrupt
   can; on ``origin200``, a waiting loop halts and the timer, a monitor store
-  and another processor's store each end the halt; a loop halts with a
+  and another processor's store each end the halt, which with two
+  processors outlasts 10 ms when it froze no counter; a loop halts with a
   masked line pending, and neither that line nor a timer behind a clear
   IM7 ends the halt, while unmasking a pending line in the Hub does; a
   loop that takes and releases a lock word halts and a store to the lock
   wakes it; a loop that toggles IE halts; a loop that bumps a counter
-  halts with one processor and not with two; an uncached load and a
-  counting loop never halt; a loop whose interrupted PC keeps refusing
-  gets a breakpoint for at most a quarter of 60 interrupts, halts within
-  48 interrupts of starting to wait, and a halt or a reset clears the
-  count; a stop, a reset and a Hub disable each end or hold the halt as
-  the guest would see; a change to the processor's memory map ends the
-  halt; the Hub's and Bedrock's holds treat a halted processor as running,
-  and the node's ``halted-cpus`` does not report it; a wait with KX clear,
+  halts, and with two processors ends each halt after 10 ms of virtual
+  time, timed by the Hub's real-time counter, while a peer waiting on the
+  counter sees it move; with two
+  processors, a loop whose timer ends each halt within 1 ms halts on few
+  of its ticks; an uncached load and a counting loop never halt; a loop
+  whose interrupted PC keeps refusing gets a breakpoint for at most a
+  quarter of 60 interrupts, halts within 48 interrupts of starting to
+  wait, and a halt or a reset clears the count; a stop, a reset and a
+  Hub disable each end or hold the halt as the guest would see; a change
+  to the processor's memory map ends the halt; the Hub's and Bedrock's
+  holds treat a halted processor as running, and the node's
+  ``halted-cpus`` does not report it; a wait with KX clear,
   as a 32-bit kernel runs it, halts on every machine family; two
   processors halted on one word both wake on a store, a Hub enable of a
   halted processor ends its park, and a loop that reads 256 words halts
