@@ -1240,9 +1240,9 @@ Each is settled by a run of an application that uses the extension against
 a known scene on the real board (one fragment that fails only the alpha,
 stencil or scissor test, a second Read, a context switch mid-measurement),
 or by the specification of the depth-pass instrument, which no document held
-gives. The GPU back end reports no per-fragment result, so a triangle drawn
-while bit 27 is set is drawn by the CPU reference in order with the batch's
-triangles (*approximation*; the words stored are the same either way).
+gives. The GPU back end reports no per-fragment result, so with ``x-gpu=gpu`` a
+3D triangle drawn while bit 27 is set stops the device, naming it (see Device
+fault); the CPU engines count it as above.
 
 3D texturing
 ============
@@ -1796,8 +1796,8 @@ GPU back end
 ============
 
 The crate's ``gpu`` feature (off by default, so a build without it has no wgpu)
-adds a back end that draws 3D triangles, pixel transfers, clears, 2D points, lines, spans
-and rectangle fills with compute kernels on ``sgi-gpu-core`` and stores the same words as the CPU reference
+adds a back end that draws 3D triangles, pixel transfers, clears, 2D points, lines, spans,
+rectangle and fan fills and textured rectangles with compute kernels on ``sgi-gpu-core`` and stores the same words as the CPU reference
 above (*approximation*, as the reference itself is). Every scene and random
 case gave the same words on the two adapters tested, llvmpipe and an RTX 4090;
 the arithmetic is integer only, so other adapters are expected to
@@ -1830,9 +1830,7 @@ compared and written once. The reasons are:
   until then, and a ring that comes round to a held node closes the batch
   first), and before an interrupt cause is posted; the compose for scan-out
   closes it the same way;
-- before anything else draws into or reads the buffers: a 3D point or line, a
-  2D operation other than a point, line, span or rectangle fill, or a triangle or transfer the
-  kernels do not support;
+- before the CPU reads or writes the buffers through a window;
 - when a primitive draws into other colour or depth buffers than the batch's;
 - when a table entry or descriptor that a buffer or a pixel transfer of the
   batch reads is rewritten, when it holds 4096 primitives or 256 distinct
@@ -1855,7 +1853,7 @@ stores for the same rebinding: the crate's texture tests draw a scene that
 rebinds one texture after another on both and compare every word and log line,
 on llvmpipe.
 
-Dither and polygon stipple do not send a triangle to the CPU. The kernels
+Dither and polygon stipple do not stop the device. The kernels
 dither as the CPU reference does, and draw without polygon stipple, as the CPU
 reference does, with the engine adding the CPU's note once (*approximation*).
 
@@ -1866,8 +1864,7 @@ the value that the column's byte mask names (the mask bit of byte *b* is
 mask stores without reading. A clear's rows and columns are recorded as one
 primitive and ordered with the triangles of the batch by tile, like any other.
 The kernels store what the CPU reference stores for every pinned scene and for
-150 random clears over noise, on the three tiled buffers (*observed*,
-llvmpipe). A clear whose descriptor the engine cannot decode, or whose
+150 random clears over noise, on the three tiled buffers, on llvmpipe. A clear whose descriptor the engine cannot decode, or whose
 columns or rows reach past the 4096 by 4096 grid the batch bins (a word
 column of 4095, 16 KB of a row), is not a CPU draw: the first logs the guest
 error and draws nothing, as the reference does, and the second is a device
@@ -1900,34 +1897,83 @@ grid the batch bins, and a draw into a flat buffer past byte 2048 of a row
 (where two pixels are one word of a later row, which no lane owns), is a device fault naming it (see Device fault), not a CPU
 draw. Pixels no table backs store nothing and log once for the batch, where
 the reference stops at the first row it cannot reach (*approximation*, as for
-a clear). The kernels store what the reference stores for 300 random scenes
+a clear; ``a_fill_and_a_line_past_the_tiles_store_what_is_backed`` pins the
+difference for a fill and a line). The kernels store what the reference stores for 300 random scenes
 of points, lines, strips and spans in 8, 16 and 32-bit buffers under random
-stipples, logic operations, window clips and origins (*observed*, llvmpipe).
+stipples, logic operations, window clips and origins, on llvmpipe.
 
-Primitives the kernels do not support run on the CPU against guest RAM, in
-order: a point or line of a 3D draw, an 8-bit or flat (linear) colour buffer of
-a 3D triangle, a flat depth buffer,
-a descriptor or format that makes the CPU log something (among them a blend
-code outside the tables, a stencil test on a 16-bit depth buffer, and every
-texture or transfer state the CPU notes: a type, filter, wrap or environment
-code it rejects, a colour matrix with clamp words, a depth, stencil or fog test
-beside a transfer), a triangle whose doubled area is 2^34 (1/64 pixel)\ :sup:`2`
-or more (about 4 million pixels), whose weights need 128-bit products, and:
+With ``x-gpu=gpu`` the Cobalt engine draws nothing on the CPU, whatever the size of the draw or
+the state it is drawn under. The engine's CPU draw is not reachable in this mode. The counter
+``cpu_routed`` in the statistics and the qtests is a guard on that, not a measurement: it stays
+0, and a draw that reached the CPU would stop the device. A primitive the kernels do not take is a
+device fault (see Device fault), not a fall-back. The scan-out is not the engine: the Arsenic display
+back end composes the scanned-out plane on the CPU where the GPU cannot (see Scan-out on the GPU
+below), which is a limit of this mode.
 
-- a texture whose levels are flat (linear) runs of rows, whose descriptors
-  the engine cannot decode or run past 63, or whose levels need more pages
-  than the pool holds;
-- a transfer into a flat buffer that reaches past pixel 4095 (or a row below
-  it, once the rows it runs into are counted), a line over 8192 pixels, a
-  triangle over 4096 pixels;
-- a 2D textured rectangle (a screen copy, stretch, pattern fill or glyph) and
-  a fan fill, until their kernels exist. A first texture copy kernel was
-  written and not merged: it differed from the reference on a glyph, on a
-  flat source and on an 8-bit tiled source, causes not found (*unknown*);
-- a primitive that reads pages it also stores to: a texture that is the
-  buffer drawn into, or a copy whose source and destination share a page.
-  The CPU's order within such a primitive is the pixel order, which parallel
-  tiles do not keep.
+What the CPU reference notes or logs, the back end does too. Where the reference then draws,
+so does the back end; where it logs and draws nothing, so does the back end, with the same note
+or log. A guest that asks for one of these states gets the reference's picture and an
+information line, not a fault. Each is an *approximation* of a board that does what the guest
+asked: the reference's own degraded draw stands in for it. The evidence is the reference
+(``draw3d::Target::new``, ``draw::textured``, ``draw::quad`` and ``xfer::Xfer::new`` in the
+crate), the same words and notes on every pinned and random scene, and the pinning test named here:
+
+- a texture state the sampler cannot use is drawn untextured
+  (``a_texture_state_the_sampler_cannot_use_draws_untextured_as_the_cpu_does``);
+- a stencil test with no 24-bit depth buffer is dropped, and a depth or stencil test with no
+  buffer to hold it is dropped, with the reference's note (``random_full_scenes_match_the_cpu``);
+- a blend code beyond the tables is read as one and add (the pin "blend codes beyond the
+  tables");
+- a depth, stencil or fog test beside a transfer, and a colour matrix with clamp words, are
+  noted and ignored (``a_transfer_the_cpu_notes_is_noted_the_same_and_drawn_or_not_as_it_is``);
+- a 3D draw into an 8-bit buffer draws nothing (the pin "3D draw into an 8-bit buffer");
+- a transfer whose texture format is not modelled, a transfer line over 8192 pixels, a transfer
+  triangle over 4096 and a quad that is not a rectangle draw nothing
+  (``random_transfers_match_the_cpu``, ``a_quad_that_is_not_a_rectangle_is_noted_and_draws_nothing``).
+
+The reference logs the texture-format note on every textured quad and the back end once.
+
+The faults name what the kernels leave out:
+
+- a 3D point or line; a 3D triangle drawn under an occlusion count (a batch has no per-triangle
+  verdict); a flat (linear) colour buffer, or a depth buffer whose descriptor has the flat page
+  type, under a 3D triangle; a textured draw with no colour or depth buffer;
+- a texture whose levels are flat (linear) runs of rows, whose descriptors the engine cannot
+  decode, or whose levels need more pages than the pool holds; a draw that needs more pages than
+  the pool holds; a page frame above 4 GB; a batch that cannot hold the primitive;
+- a transfer into a flat buffer that reaches past pixel 4095, or a transfer triangle of a doubled
+  area over 2^34;
+- a textured rectangle whose texel does not step by a whole number along each axis (a
+  stretch), one over 16384 pixels across, a 2D draw reaching past the 4096 by 4096 grid, a line
+  over 32768 pixels, and a draw into a flat buffer past byte 2048 of a row;
+- a primitive that reads bytes it also stores to, other than the copies below: a texture that is
+  the buffer drawn into, a copy onto itself whose source is above or left of its pixel (the
+  reference's walk reads what it has stored, which parallel tiles do not keep), or one with a
+  stretch.
+
+``every_refusal_stops_the_device_naming_its_reason`` and the tests it sits with build a draw for
+each reason that the engine can reach and assert the message; the reasons it does not (a batch
+that cannot hold a primitive, a descriptor the engine cannot decode, a transfer reaching past the
+grid) are guards.
+
+A copy whose source shares pages with its destination but no byte with it is drawn: the batch
+compares the physical byte runs of both. A textured rectangle copied onto itself with a
+whole-number step of one is drawn in bands as tall (or, on one row, as wide) as its offset, from
+the side the source is on, each in a batch after the one before, which is what the reference's
+read-every-texel-first copy makes of it. A pixel transfer onto itself with a constant offset from
+pixel to texel and the source below (or, on one row, right of) the pixel is drawn the same way.
+
+Triangles of a doubled area from 2^34 (about 4 million pixels) draw: their depth weights times a
+30-bit depth go through 128-bit products (the colour, fog and texture weights already fit).
+A fan fill (a fan of four vertices that is not a rectangle) draws the pixels the reference's
+centre test of its two triangles names. A textured rectangle (screen copy, pattern fill, glyph)
+draws with the colour key, blend, logic operation and window clips of the reference; the
+reference's own texel column and row of every pixel are computed on the CPU and checked to be a
+whole-number step along each axis (wrapped for a pattern), and the kernel walks that step. The
+kernels store what the reference stores for 300 random rectangle scenes in 8, 16 and 32-bit
+buffers from tiled and flat sources, for the 300 random 2D scenes (which include fans), for the
+pinned scenes and for the three recorded traces, whose memory digests equal the CPU engine's
+on llvmpipe and the RTX 4090.
 
 Lit triangles do draw on the GPU: lighting is part of the CPU's vertex stage,
 so the kernels see only the colours.
@@ -2051,7 +2097,7 @@ four pages.
 
 The engine hands a transfer's line or triangle to the back end through
 ``Gpu3d::xfer_line`` and ``Gpu3d::xfer_triangle`` and keeps the batch open. One
-the kernels do not take closes the batch and runs on the CPU.
+the kernels do not take is a device fault.
 
 Scan-out on the GPU
 -------------------
@@ -2084,7 +2130,8 @@ itself, a dma-buf frame to a viewer, needs an adapter that exports memory and
 has not been run (*unknown*).
 
 The CPU draws the plane instead, and the model says nothing of it, where the
-GPU cannot give the CPU's picture: a line or a tile that is not RAM (the CPU
+GPU cannot give the CPU's picture. This is a limit of ``x-gpu=gpu``: the scan-out is the
+display back end's, not the engine's, and it is neither a fault nor logged: a line or a tile that is not RAM (the CPU
 shows zeros and logs it once), a page frame at 4 GB or above, a plane with more
 pages than the pool, or a plane over 4096 pixels. Such a
 plane stays on the CPU until the guest writes an Arsenic register. A row of a
@@ -2141,9 +2188,10 @@ so the stop is an *approximation* of one that never fails, chosen over drawing
 on with lost pixels. Restart QEMU with ``x-gpu=off`` or ``on`` to run the
 guest on the CPU engine.
 
-A primitive or state the kernels do not take (above) is not a failure. It goes
-to the CPU reference, in order with the GPU's triangles, as always, and the
-machine runs on.
+A primitive or state the kernels do not take (above) is a fault too: the engine
+stops as for a lost batch, and the one error line names the adapter and what is
+not drawn, ending "restart with x-gpu=off". Nothing is drawn on the CPU in its
+place.
 
 The wait for the GPU is bounded. The shared GPU crate waits for a submission in
 20 polls of 30 s, with a warning after each, then reports a timeout and the
@@ -2606,16 +2654,16 @@ and phase times, and with its ``EXPECT`` variable set requires the digest the
 CPU engine leaves.
 
 With the ``gpu`` feature, ``src/gpu/tests.rs``, ``frag_tests.rs``,
-``tex_tests.rs``, ``xfer_tests.rs`` and ``scanout_tests.rs`` run packet streams
-over the same guest RAM on the CPU path and the GPU path and compare every
-byte, and compare the kernels' arithmetic with the CPU's over whole input
-ranges. A change to a kernel's text must fail the comparison. They also cover
-the fault: a batch that fails (a refused submission, a timed-out wait) and a
-device lost before a command each stop the engine with the CPU drawing
-nothing, its nodes still owned, and the fault kept across a reset, while a
-primitive the kernels decline, and a compose into a destination too small, are
-no fault. They need an adapter and skip without one (``COBALT_REQUIRE_GPU=1``
-makes that a failure).
+``tex_tests.rs``, ``xfer_tests.rs`` and ``scanout_tests.rs`` run packet
+streams over the same guest RAM on the CPU path and the GPU path and compare
+every byte, and compare the kernels' arithmetic with the CPU's over whole
+input ranges. A change to a kernel's text must fail the comparison. They also
+cover the fault: a batch that fails (a refused submission, a timed-out wait)
+and a device lost before a command each stop the engine with the CPU drawing
+nothing, its nodes still owned, and the fault kept across a reset. A primitive
+the kernels decline stops the engine the same way and names the reason, and a
+compose into a destination too small is no fault. They need an adapter and
+skip without one (``COBALT_REQUIRE_GPU=1`` makes that a failure).
 
 The qtest ``sgi-cobalt-engine-test`` drives the device with packets in guest
 memory and checks the buffer, the interrupt line, the timed look of a waiting
@@ -2624,7 +2672,8 @@ translucent triangle and the catalogue's textured quad through the doorbell.
 With ``x-gpu=gpu`` it makes the next batch fail three ways and checks that the
 machine stops in ``internal-error`` with one error line naming the adapter,
 that nothing later draws, and that a reset and ``cont`` stop it again at the
-first access. With ``x-ram-window`` on, it checks the queue's rules through
+first access. A primitive the GPU declines stops the machine, naming it.
+With ``x-ram-window`` on, it checks the queue's rules through
 the device: link order, the finish node's bit clearing only after the draws
 before it are in memory, the pool tiles following the table, a trace file
 leaving the window a bus access, and a GPU fault after consumed nodes stopping
