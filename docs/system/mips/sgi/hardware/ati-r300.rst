@@ -874,6 +874,11 @@ A stream shaped like Mesa's, for a clear and a triangle on a 64 by 64
 Not modelled, so a draw that needs one is refused with a note and the stream
 goes on:
 
+- A point whose size comes from the vertex program. Mesa's vertex programs write
+  ``gl_PointSize`` (``VAP_OUT_VTX_FMT_0`` bit 16) with every point draw, with the
+  limits in ``GA_POINT_MINMAX``, and the model has no rule for taking the size
+  from a vertex: its units and rounding are *unknown*. Points and point sprites
+  from Mesa are refused for it, after they get past the vertex program.
 - A blit through the point-sprite path with texture stuffing, which Mesa uses
   to copy textures. Its readback of a tiled buffer is a textured point and
   runs (:ref:`sgi-ati-r300-tiled-3d`).

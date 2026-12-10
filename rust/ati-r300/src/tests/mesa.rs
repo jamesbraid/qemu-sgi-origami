@@ -3,7 +3,7 @@
 
 use super::linux::*;
 use super::mesa_ib::*;
-use crate::acceptance::t0;
+use crate::acceptance::{t0, t3};
 use crate::engine::DrawStats;
 use crate::packet::op;
 
@@ -165,4 +165,28 @@ fn a_1024_by_768_point_clear_writes_every_pixel_including_the_first_rows() {
     );
     assert_eq!(px.iter().filter(|&&p| p == SENTINEL).count(), 0);
     assert_eq!(px[..4 * 1024].iter().filter(|&&p| p == 0).count(), 4 * 1024);
+}
+
+#[test]
+fn a_point_draw_with_a_vertex_program_point_size_stops_at_the_per_vertex_size() {
+    // The guest's points buffer was not kept: draw its blended quad's vertex program (it writes
+    // gl_PointSize, VAP_OUT_VTX_FMT_0 bit 16) as four points, which now reach the size refusal.
+    let mut ib = BLEND.to_vec();
+    let draw = ib
+        .iter()
+        .position(|&w| w == t3(op::DRAW_IMMD_2, 33))
+        .unwrap();
+    assert_eq!(
+        ib[draw + 1],
+        4 << 16 | 3 << 4 | 6,
+        "a strip of four vertices"
+    );
+    ib[draw + 1] = 4 << 16 | 3 << 4 | 1;
+    let (px, notes, drawn) = replay(&ib);
+    assert_eq!(drawn, 1, "only the clear");
+    assert!(
+        notes.iter().any(|n| n.contains("per-vertex size")),
+        "{notes:?}"
+    );
+    assert!(px.iter().all(|&p| p == CLEAR));
 }
