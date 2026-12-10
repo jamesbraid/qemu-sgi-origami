@@ -10,9 +10,12 @@ of two PCI functions, on the PCI bus of its TIOCA (:ref:`sgi-tioca`), so that
 the stock PROM and Linux enumerate it. The pipe is the ``ati-r300`` device
 and its identity-only second function, ``ati-r300-secondary``
 (:ref:`sgi-ati-r300`), fitted with ``-machine prism,graphics-pipe=on``. The
-machine and its flags are on :ref:`prism`. Only enumeration is modelled: the
-bridge's AGP aperture and GART are not, and the card draws as far as
-``ati-r300`` already does.
+machine and its flags are on :ref:`prism`. The bridge's GART and AGP aperture
+are modelled (:ref:`sgi-tioca`), so the card's command processor fetches its
+ring and indirect buffers through them as Linux's ``radeon`` driver arranges,
+and the card draws as far as ``ati-r300`` already does. No guest has loaded
+``radeon`` on the model: the AGP path below is checked by register-level tests
+only.
 
 Facts are rated *established*, *observed*, *software expectation*,
 *inferred*, *approximation* or *unknown*, as on the other SGI pages. No Prism
@@ -30,6 +33,11 @@ Sources
   ``radeon`` drivers, read for what a pipe must report. The page cites the
   PROM by image address.
 - The PCI ID list snapshot of 2026-10-01 for the two card IDs.
+- chips ``devices/tioca/gart-and-agp.md`` and
+  ``platforms/sn2/prism-radeon-probe.md`` at ``b2f72c04``: what Linux
+  ``linux-sn2`` commit ``eb5ca12536d3`` (the kernel of the T2 Linux live image)
+  and its ``radeon`` and ``sgi-agp`` drivers read from the bridge and the card
+  while binding an AGP R350, in order. Nothing from the image was run.
 
 Topology
 --------
@@ -159,13 +167,123 @@ stores the written fields and does nothing with them. Bit 17 of the status
 (isochronous transfers) is clear, so the PROM does not write capability
 offset ``0x20``. Which bits the real R350 reports is *unknown*.
 
-The capability is the card's own: the TIOCA's GART, aperture registers and
-error interrupt that ``agpmode=8`` needs in Linux (chips
-``devices/tioca/gart-and-agp.md``) are not modelled. With the capability
-present and AGP 8x reported, the PROM sets the TIOCA's calibration field from
-status bits 12:10 and the Linux ``sgi-agp`` driver finds the class
-``0x030000`` function with an AGP capability, as it needs to (*software
-expectation*).
+The capability is the card's own; the bridge's side of ``agpmode=8`` is in
+:ref:`sgi-tioca`. With the capability present and AGP 8x reported, the PROM
+sets the TIOCA's calibration field from status bits 12:10 and the Linux
+``sgi-agp`` driver finds the class ``0x030000`` function with an AGP
+capability, as it needs to (*software expectation*). Linux's ``radeon`` does
+not need the card's status to say 8x: with ``agpmode=8`` it sets the 8x bit in
+the mode it passes itself, and the status only picks a default rate that
+``agpmode=8`` overrides (*software expectation*). The capability's place in
+configuration space, its real status and command bits, and whether the board
+carries an option ROM are *unknown*.
+
+.. _prism-graphics-radeon:
+
+The AGP path and the radeon probe
+---------------------------------
+
+The T2 live image's own configuration loads ``agpgart`` and ``sgi-agp`` before
+``radeon`` and passes ``agpmode=8``; with the default (``agpmode=-1``) radeon
+forces PCI GART mode on an AGP card, which the image's configuration file
+says panics the machine (*software expectation*). Its kernel has no other
+framebuffer driver for the pipe, so a framebuffer console after boot means the
+``radeon`` probe below succeeded. The model is built so that each step finds
+what it reads; a table row says what the model gives and how sure that is. No
+guest has run the probe on the model, so every row is what a driver needs, not
+what a run showed.
+
+.. list-table::
+   :header-rows: 1
+
+   * - radeon step
+     - What it reads or needs
+     - The model
+     - Rating
+   * - Match and AGP detection
+     - alias ``1002:4e4b``, not the secondary's ``4e6b``; a function with an
+       AGP capability gets AGP mode and needs a bridge ``sgi-agp`` registered
+       on its bus
+     - function 0 is ``4e4b`` with the capability; the secondary matches
+       nothing and is left alone
+     - *software expectation*
+   * - Bridge mode
+     - an aperture of at least 32 MiB; mode ``0x7d00022a`` into ``agp_enable``
+       (the card's status feeds only the default rate)
+     - 1024 MiB at ``0x8000_0000`` from the TIOCA (:ref:`sgi-tioca`); the card
+       keeps its command bits 31:24, 15:13, 9:8 and 1 for ``sgi_tioca_agp_enable``
+     - *software expectation*
+   * - AGP status through the register window
+     - on a chip up to the RV350 it reads ``0xf5c`` and ORs in the 3.0 bit, so
+       any value works
+     - the register window does not mirror configuration space: a read at
+       ``0xf5c`` returns 0 and is noted under ``-d unimp``, and the second AGP
+       base at ``0x15c`` takes a store that is noted and dropped
+     - *software expectation* for the use, *approximation* for the model
+   * - Posted test
+     - ``CRTC_EN`` (bit 25) in ``CRTC_GEN_CNTL`` (``0x50``) or
+       ``CRTC2_GEN_CNTL`` (``0x3f8``), else a non-zero ``CONFIG_MEMSIZE``
+       (``0xf8``); unposted with no option ROM the probe fails
+     - ``CONFIG_MEMSIZE`` reads the board memory from reset and keeps it
+       across a reset, so the card counts as posted with no ROM; both
+       ``CRTC_EN`` bits read clear
+     - *software expectation* for the test, *approximation* for the values
+   * - VGA misc alias
+     - a byte read and a store at ``0x3c2`` that clears the VGA RAM enable,
+       taking the posted text mode away
+     - not mapped to the VGA core: a byte access there is noted and ignored,
+       so the text mode stays
+     - *software expectation* for the driver, *approximation* for the model
+   * - Sanity reads
+     - ``CP_CSQ_CNTL``, ``CP_RB_CNTL`` and ``SCRATCH_UMSK`` are written back
+       only when non-zero
+     - all three reset to 0
+     - *software expectation*
+   * - GUI idle and reset
+     - ``RBBM_STATUS`` low seven bits at least 64, then bit 31 clear; the soft
+       reset runs only if bit 31 is set
+     - reads ``0x40`` when idle, so the reset is skipped
+     - *software expectation* for the wait, *approximation* for the value
+   * - Memory controller
+     - ``MEM_CNTL`` bits 1:0, ``CONFIG_APER_SIZE``, ``CONFIG_MEMSIZE``;
+       ``MC_FB_LOCATION``, ``MC_AGP_LOCATION`` and ``AGP_BASE`` written;
+       ``MC_STATUS`` bit 4 polled
+     - channel field 0; the sizes the board memory; the three locations store
+       and read back; the status reads idle at once
+     - *software expectation*
+   * - Clocks
+     - ``SCLK_CNTL`` through the PLL index and data pair; ``PPLL`` and
+       ``P2PLL`` reference-divider bit 15 polled with no bound
+     - the bit reads clear after its write; every other PLL word resets to
+       0, so the default engine and memory clocks read 0, which radeon's
+       power management skips
+     - *software expectation* for the polls, *approximation* for the zeros
+   * - Microcode, ring and tests
+     - 256 microcode pairs; a ring and indirect buffers in the aperture (the
+       card fetches them through the GART); write-back off, so the scratch
+       register is polled
+     - the pairs are accepted and not executed; the command processor reads the
+       ring and indirect buffers through the card's DMA, so the bridge's table
+       decides what it reaches; an invalid entry stops the stream and latches
+       the bridge's error
+     - *software expectation* for the use, *approximation* for the microcode
+   * - Interrupt
+     - the legacy INTA line, shared, and ``GEN_INT_STATUS``
+     - INTA reaches the bridge's INTA destination (:ref:`sgi-tioca`)
+     - *software expectation*
+   * - Mode set
+     - with no ROM the generic connector table and clocks; the legacy CRTC PLL
+       code loops until the update bits clear
+     - those bits clear; DDC bit-banging reads back what it wrote, so the driver
+       is expected to get no EDID and take default modes
+     - *software expectation* for the driver, *approximation* for the model
+
+Not run on the model, and *unknown* until a guest does: whether the probe
+passes the ring and indirect-buffer tests end to end, whether the stock PROM
+runs the card's option ROM for a TIOCA bus (SAL_B's BIOS emulator), whether the
+PROM reports TIOCA revision A, and what a real R350's capability offset,
+status and ROM are. ``qemu-system-ia64`` logs what the driver touches that the
+model leaves out under ``-d unimp,guest_errors``.
 
 Legacy VGA text
 ---------------
@@ -225,8 +343,16 @@ Model limits
 ------------
 
 - One pipe. The guide's second pipe is not fitted (:ref:`prism`).
-- No option ROM, no GART, no aperture and no AGP bus-master behaviour. The
-  card's own AGP command register stores and does nothing.
+- No option ROM. The AGP command register stores and does nothing: the
+  card's DMA reaches memory through the TIOCA's GART whatever it holds, and no
+  AGP transfer rate, sideband or fast-write behaviour is modelled.
+- A processor reaches the pipe's BAR 0 and BAR 2 through the TIO's big
+  windows (PCI memory below 1 GiB is window 7 in Linux's ``0015`` root bridge
+  table), and the TIO refuses window 7 (:ref:`sgi-tio`). A Linux guest's first
+  access to the card therefore ends in a bus error until the TIO maps it; the
+  qtests reach the same registers through the TIOCA's legacy window instead.
+- The register window has no configuration-space mirror, the VGA misc alias is
+  not mapped, and the microcode is not executed (the table above).
 - No R420 board (``1002:4a4d``). The R350 and R420 differ in pipe count, the
   microcode and the AGP path; the card models the R300 family only
   (chips ``platforms/sn2/prism-r420-vs-r350.md``).
@@ -240,5 +366,11 @@ Tests
 TIOCA's configuration window: IDs, classes, header type, the capability list,
 the AGP status the PROM gates on and a write of the PROM's command value, the
 BAR 0 size, and the legacy text memory and CRTC ports. It also checks that a
-machine without ``graphics-pipe=on`` reads all ones from both functions.
-``tests/qtest/ati-r300-test.c`` covers the card options on the SGI PIC.
+machine without ``graphics-pipe=on`` reads all ones from both functions. A
+third test programs the bridge as Linux's ``sgi-agp`` does, places a ring, an
+indirect buffer and a GART table in node memory (a ring page on the second
+node, which a table entry reaches by its NASID) and has the pipe's command
+processor run them through the aperture, then raises the card's interrupt and
+an invalid-entry error and checks each reaches its destination.
+``tests/qtest/ati-r300-test.c`` covers the card options on the SGI PIC, and the
+engine's cargo tests pin the registers ``radeon`` reads first.

@@ -266,6 +266,22 @@ server sets for its buffers (:ref:`sgi-ati-r300-aperture`).
 Byte and halfword stores to ``GEN_INT_CNTL`` and ``GEN_INT_STATUS`` stay
 refused (a write effect, above); Linux reaches both with 32-bit stores.
 
+Linux's ``radeon`` probe reads some of these registers before it writes any
+(``r100_restore_sanity``, ``radeon_card_posted``, ``r300_mc_init`` and the AGP
+step, Linux ``eb5ca12536d3``), and the model answers each as it needs, with no
+option: ``CP_CSQ_CNTL``, ``CP_RB_CNTL`` and ``SCRATCH_UMSK`` reset to 0,
+``CONFIG_MEMSIZE`` is non-zero from reset and after one, so a driver that finds
+no option ROM counts the card posted, ``MEM_CNTL`` bits 1:0 read 0,
+``MC_STATUS`` bit 4 reads set, ``RBBM_STATUS`` shows 64 free FIFO entries and
+``GUI_ACTIVE`` clear when idle, and ``MC_FB_LOCATION``, ``MC_AGP_LOCATION`` and
+``AGP_BASE`` read back what they were given, all *software expectation*. The
+register window has no mirror of configuration space: ``radeon`` reads the AGP
+status at ``0xf5c`` through it, and the model returns 0 for that and for the
+second AGP base's store at ``0x15c``, which are noted, an *approximation*. A
+byte access at ``0x3c2``, the VGA misc alias that ``radeon`` reads and clears
+the VGA RAM enable through, is noted and has no effect, an *approximation*. The
+Prism page lists the whole probe (:ref:`prism-graphics-radeon`).
+
 BAR 1 holds an index port at offset 0 and a data port at offset 4 into the
 same window, and the first 256 registers directly at their own offsets from 8,
 in bytes, halfwords or words, the three ways the option ROM reaches the chip
@@ -628,7 +644,8 @@ beside a second VGA card, the second function and migration round trips. It
 needs an ``x86_64-softmmu`` build with the card enabled (see
 :ref:`sgi-ati-r300-properties`). It does not run a draw or the GPU back end. The
 engine's own tests (``cargo test`` in ``rust/ati-r300``) cover the command
-processor, each refusal and the draw scenes, which the GPU package runs on
+processor, the registers Linux's ``radeon`` probe reads first, each refusal and
+the draw scenes, which the GPU package runs on
 every adapter and compares word for word with the CPU run.
 
 .. _sgi-ati-r300-platform:
