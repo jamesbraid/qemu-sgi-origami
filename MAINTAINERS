@@ -2379,6 +2379,33 @@ F: hw/i386/nitro_enclave.c
 F: include/hw/i386/nitro_enclave.h
 F: docs/system/i386/nitro-enclave.rst
 
+SGI Visual Workstation machines
+M: James Braid <jamesb@loreland.org>
+S: Maintained
+F: docs/system/i386/sgi/
+F: hw/i386/sgi/
+F: rust/hw/i386/sgi-arsenic/
+F: rust/hw/i386/sgi-cobalt-chip/
+F: rust/hw/i386/sgi-lithium-audio/
+F: rust/hw/i386/sgi-visws-io/
+F: rust/sgi-pipeline-loom/
+F: rust/sgi-cobalt/
+F: scripts/visws-io-trace.py
+F: scripts/tests/test_visws_io_trace.py
+F: tests/functional/i386/test_visws_prom_floppy.py
+F: tests/functional/i386/test_visws_prom_setenv.py
+F: tests/qtest/pc87307-test.c
+F: tests/qtest/sgi-arsenic-test.c
+F: tests/qtest/sgi-cobalt-engine-test.c
+F: tests/qtest/sgi-cobalt-test.c
+F: tests/qtest/sgi-da1100-test.c
+F: tests/qtest/sgi-lithium-test.c
+F: tests/qtest/sgi-piix4-test.c
+F: tests/qtest/sgi-visws-io-test.c
+F: tests/qtest/sgi-visws-io-trace-test.c
+F: tests/qtest/sgi-visws-lend-test.c
+F: tests/qtest/visws-test.c
+
 Machine core
 M: Philippe Mathieu-Daudé <philmd@oss.qualcomm.com>
 R: Zhao Liu <zhao1.liu@intel.com>
