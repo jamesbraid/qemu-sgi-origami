@@ -116507,6 +116507,7 @@
                     "fidelity": "approximated",
                     "limitations": [
                       "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
                       "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame",
                       "the R3000 PROM's pixel-transfer command is an approximation: where its pixels land and when fin1 rises are unknown"
                     ],
@@ -116520,6 +116521,7 @@
                     "fidelity": "approximated",
                     "limitations": [
                       "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
                       "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame",
                       "the R3000 PROM's pixel-transfer command is an approximation: where its pixels land and when fin1 rises are unknown; the PROM's console on the board was run with the xs24 only"
                     ],
@@ -116533,6 +116535,7 @@
                     "fidelity": "approximated",
                     "limitations": [
                       "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
                       "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame",
                       "the R3000 PROM's pixel-transfer command is an approximation: where its pixels land and when fin1 rises are unknown; the PROM's console on the board was run with the xs24 only"
                     ],
@@ -116546,6 +116549,7 @@
                     "fidelity": "approximated",
                     "limitations": [
                       "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
                       "only the board's probe reports 8-bit colour: the frame buffer is the engine's 24-bit one",
                       "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame",
                       "the R3000 PROM's pixel-transfer command is an approximation: where its pixels land and when fin1 rises are unknown; the PROM's console on the board was run with the xs24 only"
@@ -116725,6 +116729,7 @@
                     "fidelity": "approximated",
                     "limitations": [
                       "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
                       "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
                     ],
                     "name": "Express XS24",
@@ -116737,6 +116742,7 @@
                     "fidelity": "approximated",
                     "limitations": [
                       "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
                       "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
                     ],
                     "name": "Express XZ",
@@ -116749,6 +116755,7 @@
                     "fidelity": "approximated",
                     "limitations": [
                       "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
                       "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
                     ],
                     "name": "Express Elan",
@@ -116761,6 +116768,7 @@
                     "fidelity": "approximated",
                     "limitations": [
                       "the HQ2 and GE7 microcode is stored and not executed; the command words are interpreted directly",
+                      "the X server's stippled lines (HQ2 slot 354) are taken and not drawn",
                       "only the board's probe reports 8-bit colour: the frame buffer is the engine's 24-bit one",
                       "the FIFO drains at an assumed rate; the retrace period is 1/60 s until the VC1 is programmed and an interlaced mode or a loaded timing file keeps the last period; INT2's retrace status is high for a fixed share of each frame"
                     ],
