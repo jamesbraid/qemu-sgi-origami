@@ -1623,12 +1623,11 @@ if the numbers are K words. That unit is *inferred*. The probe is
 The model
 =========
 
-``sgi-sonic-usp`` is a PCI device with no properties and one function. It
-carries the identity, the memory window and the control block above, and
-nothing behind them: the four DSPs, the SCSI controller and the EPROM are
-not modelled, so the board cannot yet load a DSP or reach a disk. Every
-choice the model makes where the page above leaves a fact *unknown* is an
-*approximation*, listed here with what would settle it.
+``sgi-sonic-usp`` is a PCI device with one function. It carries the
+identity, the memory window, the control block and the four DSPs above. The
+SCSI controller and the EPROM are not modelled, so the board cannot yet reach
+a disk. Every choice the model makes where the page above leaves a fact
+*unknown* is an *approximation*, listed here with what would settle it.
 
 .. list-table::
    :header-rows: 1
@@ -1657,10 +1656,11 @@ choice the model makes where the page above leaves a fact *unknown* is an
      - *approximation*
      - A configuration-space dump of a real board.
    * - The interrupt pin register reads 1 (interrupt line A). The model
-       never asserts the line: no DSP or SCSI interrupt source exists, so
-       the board interrupt enable has nothing to gate.
+       asserts the line while the board interrupt enable (miscellaneous
+       control bit 0) is set and any DSP drives port C pin 2 high as an
+       output, which is the inferred route above. No SCSI source exists.
      - *approximation*
-     - A configuration-space dump, and the DSP and SCSI models.
+     - A configuration-space dump, and the SCSI model.
    * - The window accepts 32-bit accesses only, the width the driver and
        library use. A narrower access is refused, and the :term:`Bridge` logs it.
        The board's response to a narrower access is not known.
@@ -1675,9 +1675,12 @@ choice the model makes where the page above leaves a fact *unknown* is an
    * - The control block registers at ``+0x00``, ``+0x04``, ``+0x48``,
        ``+0x4c``, ``+0x54`` and ``+0x7c`` hold the byte last written and
        read it back. Nothing acts on a bit: the interrupt enable, clock
-       source and reset bits have no effect. A write to reset control with
-       bit 0 or bit 2 set is logged as unimplemented, since it would
-       reset DSPs or the SCSI controller that the model does not have.
+       source bits have no effect, and the interrupt enable only gates the
+       line above. Reset control bit 0 holds the four DSPs in reset while
+       it is set and releases them into their bootstrap when it clears
+       (:ref:`below <sgi-sonic-usp-model-dsp>`). A write with bit 1, which
+       the page cannot explain, or bit 2, which would reset a SCSI
+       controller the model does not have, is logged as unimplemented.
        The library and the driver write each register before reading it,
        so the model's read-back of a written byte follows their use, but a
        register that does not read back is not excluded.
@@ -1693,15 +1696,96 @@ choice the model makes where the page above leaves a fact *unknown* is an
      - *approximation*
      - The SCSI model, and reads of the register on a board.
    * - The EEPROM word (``+0x40``), the SCSI glue status (``+0x50``), every
-       other control block offset, the DSP host ports, the SCSI controller
-       registers, the EPROM window and the regions the page leaves
-       unknown read zero, keep no write and are logged as unimplemented.
-       A DSP's host registers read zero, so the library's host-port test
-       after a reset pulse fails at CVR (``0x12`` expected, ICR's zero
-       passes) and the board reports its DSPs dead, rather than looking
-       ready.
+       other control block offset, the SCSI controller registers, the EPROM
+       window and the regions the page leaves unknown read zero, keep no
+       write and are logged as unimplemented.
      - *approximation*
-     - The DSP and SCSI models, and a capture of the window.
+     - The SCSI model, and a capture of the window.
+
+.. _sgi-sonic-usp-model-dsp:
+
+.. list-table::
+   :header-rows: 1
+   :widths: 46 14 40
+
+   * - Processor model choice
+     - Rating
+     - What would settle it
+   * - Each DSP runs on the DSP56300 instruction interpreter that the
+       :doc:`sonic-hdsp` model uses, which executes the DSP56000
+       instruction subset the page's programs use. The model adds the
+       DSP56001 host interface, bootstrap, peripheral registers and memory
+       map to it. The interpreter has no DSP56001 bootstrap ROM, interrupt
+       table or timing, so these are written from the user's manual, and a
+       DSP56002 feature the programs use is not present. The interpreter
+       differs from the DSP56001 in ways the model does not hide:
+       a ``DO`` with a loop count of 0 skips the loop, where the manual runs
+       it 65,536 times (:src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. A-63`); the illegal-instruction exception
+       vectors to ``P:0x0004``, where the manual puts the trace exception
+       and puts illegal instruction at ``P:0x003e``
+       (:src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 6-4`, Table 6-1); the status register resets to
+       ``0xc00300``, where the manual's 16-bit register resets to
+       ``0x0300`` (:src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 8-31`, Figure 8-14); and the address, offset and
+       modifier registers are 24 bits, where the manual's are 16
+       (:src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 5-20`), and the modifiers reset to ``0xffffff``, where the
+       manual's reset to ``0xffff`` (:src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 8-27`). The manual gives no
+       reset value for the address and offset registers. A program that
+       depends on one of these runs differently from the chip.
+     - *approximation*; each difference is *established* from the manual
+     - A DSP56001 or DSP56002 decoder checked against the shipped
+       programs, and the part's marking.
+   * - The host interface follows the user's manual for both sides: the
+       eight host registers, the transfers between the byte registers and
+       HRX and HTX, TRDY, HF0 to HF3, the host command and its vector,
+       INIT, and the reset values of
+       :ref:`the host port reset table <sgi-sonic-usp-host-reset>`. The DMA mode (ICR
+       bits 6:5) is stored and logged as unimplemented. INIT executes what
+       TREQ and RREQ select and clears itself, so it reads back 0. A host
+       command whose vector is the host receive or transmit interrupt's
+       (HV 0x10 and 0x11) stays pending and is logged as unimplemented,
+       since the interpreter keeps one request per vector.
+     - *established* for the chip; *approximation* for the vector clash
+     - :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed pp. 10-10 to 10-27`;
+       INIT at printed pp. 10-21 and 10-37
+   * - Reset control bit 0 held, or a system reset, leaves each DSP in its
+       host bootstrap: the three bytes written to the transmit registers
+       become one word of program memory from P:0, TXDE and TRDY stay set,
+       and after 512 words, or when the host sets ICR HF0, the DSP starts
+       at P:0 with the host interface enabled and OMR at 0. The model takes
+       a word at once, where the chip's boot ROM would take cycles.
+       Whether the board selects the host bootstrap is *unknown*.
+     - *approximation*
+     - A schematic, or a power-on probe of a DSP.
+   * - A DSP's cycle is 30 ns, two clocks of the 66 MHz the library holds.
+       The bus control register, which resets to ``0xffff`` as the manual
+       gives for a hardware reset (:src:`motorola-dsp56000-dsp56001-users-manual-1990 printed p. 8-27`), and the DSP56002 register at
+       ``X:0xfffd`` keep what is written and change nothing, the second
+       also logged as unimplemented.
+     - *approximation*
+     - The clock source and a DSP56002 manual.
+   * - The DSP's memory is on-chip program RAM at ``P:0x0000`` to
+       ``0x01ff``, on-chip X and Y RAM at ``0x0000`` to ``0x00ff``, external
+       program RAM from ``P:0x4000`` to ``0xffff``, and external X and Y RAM
+       at ``0x3000`` to ``0x3fff``, one set per DSP and a separate X and Y
+       RAM. Every other address, and every on-chip peripheral address the
+       programs do not touch, reads zero, keeps no write and is logged as
+       unimplemented. The ranges are those the page shows programs using;
+       the 32768 words of external memory the first diagnostic phase
+       counts are not placed.
+     - *approximation*
+     - The board's schematic, or the first diagnostic program run against
+       a model.
+   * - The on-chip registers kept are port B and C control, direction and
+       data (``X:0xffe0`` to ``0xffe5``), the host control and status and
+       data registers (``0xffe8``, ``0xffe9``, ``0xffeb``), the bus control
+       register and the interrupt priority register (``0xfffe``,
+       ``0xffff``). The host interface interrupts use the priority level
+       in IPR bits 11:10. Port C data bit 2, read back through the data
+       register while port C direction bit 2 is set, is the DSP's request
+       to the host.
+     - *established* for the chip, *approximation* for the pin's use
+     - :src:`motorola-dsp56000-dsp56001-users-manual-1990 printed pp. 10-10 to 10-27`;
+       the page above for the pin.
 
 .. _sgi-sonic-usp-limits:
 
@@ -1718,12 +1802,11 @@ with it, each with what would settle it.
    * - Needed
      - Rating
      - What would settle it
-   * - A model of the four DSPs: the byte-wide host port, the bootstrap,
-       the monitor's host commands and the processor cores themselves. The
-       tree has no DSP56001-family model.
+   * - The memory the page shows the DSPs sharing and the dynamic RAM the
+       third diagnostic phase probes, and what the DSPs reach at
+       ``0xc000`` to ``0xcfff``.
      - *unknown*
-     - The processor facts below, and a core and host port written from
-       the DSP56001 manual.
+     - The facts in the memory section above.
    * - A SCSI controller on the board, and the interrupt it raises.
      - *unknown*
      - The controller facts below. The existing 53C9x model is not
@@ -1807,13 +1890,28 @@ test head and checks that:
 - interrupt status, the EEPROM word, the SCSI glue status and the other
   control block offsets read zero and keep nothing, and a write to
   interrupt status is a logged guest error;
-- a reset-control write with bit 0 or bit 2 set is logged as
+- a reset-control write with bit 1 or bit 2 set is logged as
   unimplemented, and one without them is not;
-- the DSP host ports, the SCSI controller registers, the EPROM window and
-  the unknown regions read zero, keep nothing and are logged;
+- the SCSI controller registers, the EPROM window and the unknown regions
+  read zero, keep nothing and are logged;
 - a byte or halfword access is refused and leaves the register alone;
 - a system reset clears the control block and the subsystem IDs stay
-  zero, and the control block and the device ID survive a migration.
+  zero, and the control block and the device ID survive a migration;
+- each DSP's host registers read the reset values the page gives, a
+  bootstrap image written through the host port runs and answers, an early
+  end of the bootstrap by ICR HF0 starts at P:0, a monitor program
+  answers host commands, the HF2 and HF3 handshake of the first
+  diagnostic phase completes, and an access outside the modelled DSP
+  memory is logged;
+- TRDY stays clear while a written word is unread, INIT executes what
+  TREQ and RREQ select and reads back 0, the DMA mode bits show in ISR and
+  are logged, HRIE and HTIE take the host receive and transmit interrupts
+  at ``P:0x20`` and ``P:0x22`` and only when set, the RESET instruction
+  returns the host registers to their reset values, a host command on the
+  receive or transmit vector is logged and not taken, and the bus control
+  register resets to ``0xffff``;
+- a DSP's port C pin 2 drives the board interrupt line while the board
+  interrupt enable is set.
 
 The ``sonic-usp`` cases of ``octane-pci-boards-test`` place the board in
 the first slot of the Octane PCI module and of the PCI-XTALK adapter, on

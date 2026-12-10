@@ -1,0 +1,682 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * Sonic Solutions USP audio board: one DSP.
+ *
+ * The page rates the processor a DSP56001-family part. This runs it on the
+ * DSP56300 interpreter in hw/coproc/dsp56300, which executes the DSP56000
+ * instruction subset, and adds what that core leaves out: the byte-wide host
+ * interface of the DSP56001 (both sides), its host bootstrap, the on-chip
+ * port and control registers the board's programs touch, and the memory map
+ * the page requires. The DSP56001 interrupt vectors are the table in the
+ * user's manual, which the core takes as byte offsets from zero.
+ *
+ * Hardware reference: docs/system/mips/sgi/hardware/sonic-usp.rst.
+ */
+
+#include "qemu/osdep.h"
+#include "qemu/log.h"
+#include "migration/vmstate.h"
+#include "hw/misc/sgi-sonic-usp.h"
+
+/* Approximation: two clocks of the 66 MHz the library holds per cycle. */
+#define DSP_CYCLE_NS    30
+#define DSP_SLICE_NS    25000
+#define DSP_SPAN_MAX_NS (4 * DSP_SLICE_NS)
+#define BOOT_WORDS      512
+
+/* Host side. */
+#define HOST_ICR        0
+#define HOST_CVR        1
+#define HOST_ISR        2
+#define HOST_IVR        3
+#define HOST_TXH        5
+#define HOST_TXM        6
+#define HOST_TXL        7
+
+#define ICR_RREQ        0x01
+#define ICR_TREQ        0x02
+#define ICR_HF0         0x08
+#define ICR_HF1         0x10
+#define ICR_HM          0x60
+#define ICR_INIT        0x80
+#define ICR_MASK        0xfb
+
+#define ISR_RXDF        0x01
+#define ISR_TXDE        0x02
+#define ISR_TRDY        0x04
+#define ISR_HF2         0x08
+#define ISR_HF3         0x10
+#define ISR_DMA         0x40
+#define ISR_HREQ        0x80
+
+#define CVR_HV          0x1f
+#define CVR_HC          0x80
+#define CVR_RESET       0x12
+#define IVR_RESET       0x0f
+
+/* DSP side. */
+#define HCR_HRIE        0x01
+#define HCR_HTIE        0x02
+#define HCR_HCIE        0x04
+#define HCR_HF          0x18
+#define HCR_MASK        0x1f
+#define HSR_HRDF        0x01
+#define HSR_HTDE        0x02
+#define HSR_HCP         0x04
+#define HSR_HF0         0x08
+#define HSR_HF1         0x10
+#define HSR_DMA         0x80
+
+#define VEC_HOST_RX     0x20
+#define VEC_HOST_TX     0x22
+
+/* X:, the on-chip peripherals. */
+#define X_PBC           0xffe0
+#define X_PCC           0xffe1
+#define X_PBDDR         0xffe2
+#define X_PCDDR         0xffe3
+#define X_PBD           0xffe4
+#define X_PCD           0xffe5
+#define X_HCR           0xffe8
+#define X_HSR           0xffe9
+#define X_HRX           0xffeb
+#define X_PCTL          0xfffd
+#define X_BCR           0xfffe
+#define X_IPR           0xffff
+
+#define PCD_IRQ         (1u << 2)
+#define IPR_HPL_SHIFT   10
+#define BCR_MASK        0xffff
+
+static int64_t now_ns(void)
+{
+    return qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+}
+
+static uint32_t tx_word(const SonicUspDsp *d)
+{
+    return (d->txb[0] << 16) | (d->txb[1] << 8) | d->txb[2];
+}
+
+/* The interrupt level the host interface has, or -1 when IPR disables it. */
+static int host_ipl(const SonicUspDsp *d)
+{
+    return (int)((d->ipr >> IPR_HPL_SHIFT) & 3) - 1;
+}
+
+static uint8_t host_isr(const SonicUspDsp *d)
+{
+    uint8_t isr = (d->rxdf ? ISR_RXDF : 0) | (d->txde ? ISR_TXDE : 0) |
+                  ((d->txde && !d->hrdf) ? ISR_TRDY : 0) |
+                  ((d->hcr & 0x08) ? ISR_HF2 : 0) |
+                  ((d->hcr & 0x10) ? ISR_HF3 : 0) |
+                  ((d->icr & ICR_HM) ? ISR_DMA : 0);
+
+    if (((d->icr & ICR_RREQ) && d->rxdf) || ((d->icr & ICR_TREQ) && d->txde)) {
+        isr |= ISR_HREQ;
+    }
+    return isr;
+}
+
+static uint8_t dsp_hsr(const SonicUspDsp *d)
+{
+    return (d->hrdf ? HSR_HRDF : 0) | (d->htde ? HSR_HTDE : 0) |
+           (d->hc ? HSR_HCP : 0) | ((d->icr & ICR_HF0) ? HSR_HF0 : 0) |
+           ((d->icr & ICR_HF1) ? HSR_HF1 : 0) |
+           ((d->icr & ICR_HM) ? HSR_DMA : 0);
+}
+
+static bool dsp_pin(const SonicUspDsp *d)
+{
+    return (d->pcddr & d->pcd & PCD_IRQ) != 0;
+}
+
+static void pin_update(SonicUspDsp *d)
+{
+    if (d->pin_changed) {
+        d->pin_changed(d->pin_opaque);
+    }
+}
+
+/* ---- scheduling -------------------------------------------------------- */
+
+static void dsp_arm(SonicUspDsp *d)
+{
+    if (d->running) {
+        timer_mod(d->timer, now_ns() + DSP_CYCLE_NS);
+    }
+}
+
+/* Something the DSP may be waiting on has changed. */
+static void dsp_kick(SonicUspDsp *d)
+{
+    if (!d->running) {
+        return;
+    }
+    if (d->core.idle) {
+        d->core.idle = false;
+        d->last_ns = now_ns();
+    }
+    dsp_arm(d);
+}
+
+static void dsp_run(SonicUspDsp *d)
+{
+    int64_t now = now_ns();
+    int64_t span = MIN(now - d->last_ns, DSP_SPAN_MAX_NS);
+    uint64_t cycles = MAX(span / DSP_CYCLE_NS, 1);
+    uint64_t used;
+
+    if (!d->running || d->core.idle) {
+        return;
+    }
+    used = dsp56300_run(&d->core, cycles);
+    if (d->core.idle) {
+        d->last_ns = now;
+        return;
+    }
+    d->last_ns = MAX(d->last_ns + (int64_t)used * DSP_CYCLE_NS, now);
+    timer_mod(d->timer, now + DSP_SLICE_NS);
+}
+
+static void dsp_timer(void *opaque)
+{
+    dsp_run(opaque);
+}
+
+/* ---- host interface ---------------------------------------------------- */
+
+/* The two transfers between the host's byte registers and the DSP's. */
+static void hi_transfer(SonicUspDsp *d)
+{
+    if (!d->txde && !d->hrdf) {
+        d->hrx = tx_word(d);
+        d->hrdf = true;
+        d->txde = true;
+    }
+    if (!d->htde && !d->rxdf) {
+        d->rxb[0] = d->htx >> 16;
+        d->rxb[1] = d->htx >> 8;
+        d->rxb[2] = d->htx;
+        d->rxdf = true;
+        d->htde = true;
+    }
+}
+
+/*
+ * Host vectors 0x10 and 0x11 are the receive and transmit interrupts' own.
+ * The interrupt core keeps one request per vector, so the two cannot be told
+ * apart; the command is left pending and logged.
+ */
+static bool hc_vec_clashes(const SonicUspDsp *d)
+{
+    uint32_t vec = (d->cvr & CVR_HV) * 2;
+
+    return vec == VEC_HOST_RX || vec == VEC_HOST_TX;
+}
+
+/* Raise or lower the DSP interrupts the host interface requests. */
+static void hi_interrupts(SonicUspDsp *d)
+{
+    int ipl = host_ipl(d);
+    bool on = d->running && ipl >= 0;
+    bool want;
+
+    if (on && (d->hcr & HCR_HRIE) && d->hrdf) {
+        dsp56300_irq_raise_level(&d->core, VEC_HOST_RX, ipl);
+    } else {
+        dsp56300_irq_lower(&d->core, VEC_HOST_RX);
+    }
+    if (on && (d->hcr & HCR_HTIE) && d->htde) {
+        dsp56300_irq_raise_level(&d->core, VEC_HOST_TX, ipl);
+    } else {
+        dsp56300_irq_lower(&d->core, VEC_HOST_TX);
+    }
+    want = on && d->hc && (d->hcr & HCR_HCIE) && !hc_vec_clashes(d);
+    if (want && !d->hc_raised) {
+        d->hc_vec = (d->cvr & CVR_HV) * 2;
+        d->hc_raised = true;
+        dsp56300_irq_raise(&d->core, d->hc_vec, ipl);
+    } else if (!want && d->hc_raised) {
+        d->hc_raised = false;
+        dsp56300_irq_lower(&d->core, d->hc_vec);
+    }
+    dsp_kick(d);
+}
+
+static void hi_changed(SonicUspDsp *d)
+{
+    hi_transfer(d);
+    hi_interrupts(d);
+}
+
+/* What hardware, software and individual resets share. */
+static void hi_reset_common(SonicUspDsp *d)
+{
+    d->icr = 0;
+    d->cvr = CVR_RESET;
+    d->txde = true;
+    d->rxdf = false;
+    d->hrdf = false;
+    d->htde = true;
+    d->hc = false;
+    d->hc_raised = false;
+}
+
+/* The individual reset, from clearing PBC bit 0, keeps HCR and IVR. */
+static void hi_reset_individual(SonicUspDsp *d)
+{
+    hi_reset_common(d);
+    hi_interrupts(d);
+}
+
+/* The reset the RESET instruction and the reset pin give. */
+static void hi_reset_full(SonicUspDsp *d)
+{
+    hi_reset_common(d);
+    d->ivr = IVR_RESET;
+    d->hcr = 0;
+}
+
+static void periph_reset(void *opaque)
+{
+    SonicUspDsp *d = opaque;
+
+    hi_reset_full(d);
+    d->pbc = d->pcc = d->pbddr = d->pcddr = d->pbd = d->pcd = d->ipr = 0;
+    hi_interrupts(d);
+    pin_update(d);
+}
+
+static void dsp_start(SonicUspDsp *d)
+{
+    d->boot = false;
+    dsp56300_reset(&d->core, 0);
+    d->pbc = 1;                 /* the bootstrap enabled the host interface */
+    d->running = true;
+    d->last_ns = now_ns();
+    hi_interrupts(d);
+    dsp_arm(d);
+}
+
+static void boot_word(SonicUspDsp *d, uint32_t word)
+{
+    d->pram[d->boot_count++] = word;
+    if (d->boot_count == BOOT_WORDS) {
+        dsp_start(d);
+    }
+}
+
+static void host_init(SonicUspDsp *d)
+{
+    /* Table 10-4: INIT sets what the request bits select. */
+    if (d->icr & ICR_RREQ) {
+        d->rxdf = false;
+        d->htde = true;
+    }
+    if (d->icr & ICR_TREQ) {
+        d->txde = true;
+        d->hrdf = false;
+    }
+}
+
+uint8_t sonic_usp_dsp_host_read(SonicUspDsp *d, unsigned int reg)
+{
+    uint8_t val = 0;
+
+    switch (reg) {
+    case HOST_ICR:
+        return d->icr;
+    case HOST_CVR:
+        return (d->hc ? CVR_HC : 0) | (d->cvr & CVR_HV);
+    case HOST_ISR:
+        return host_isr(d);
+    case HOST_IVR:
+        return d->ivr;
+    case HOST_TXH:
+    case HOST_TXM:
+        return d->rxb[reg - HOST_TXH];
+    case HOST_TXL:
+        val = d->rxb[2];
+        d->rxdf = false;
+        hi_changed(d);
+        return val;
+    default:
+        return 0;
+    }
+}
+
+void sonic_usp_dsp_host_write(SonicUspDsp *d, unsigned int reg, uint8_t val)
+{
+    switch (reg) {
+    case HOST_ICR:
+        d->icr = val & ICR_MASK;
+        if (d->icr & ICR_HM) {
+            qemu_log_mask(LOG_UNIMP, "sgi-sonic-usp: DSP %u: host interface "
+                          "DMA mode (ICR 0x%02x)\n", d->index, val);
+        }
+        if (val & ICR_INIT) {
+            host_init(d);
+            d->icr &= ~ICR_INIT;        /* cleared when executed */
+        }
+        if (d->boot && (d->icr & ICR_HF0)) {
+            dsp_start(d);
+        }
+        hi_changed(d);
+        break;
+    case HOST_CVR:
+        d->cvr = (d->cvr & ~CVR_HV) | (val & CVR_HV);
+        d->hc = !!(val & CVR_HC);
+        if (d->hc && hc_vec_clashes(d)) {
+            qemu_log_mask(LOG_UNIMP, "sgi-sonic-usp: DSP %u: host command "
+                          "vector 0x%02x shares the host receive or transmit "
+                          "interrupt\n", d->index, (d->cvr & CVR_HV) * 2);
+        }
+        hi_interrupts(d);
+        break;
+    case HOST_ISR:
+        break;                  /* a write is harmless */
+    case HOST_IVR:
+        d->ivr = val;
+        break;
+    case HOST_TXH:
+    case HOST_TXM:
+        d->txb[reg - HOST_TXH] = val;
+        break;
+    case HOST_TXL:
+        d->txb[2] = val;
+        if (d->boot) {
+            boot_word(d, tx_word(d));
+            break;
+        }
+        d->txde = false;
+        hi_changed(d);
+        break;
+    default:
+        break;
+    }
+}
+
+/* ---- the DSP's own side ------------------------------------------------ */
+
+static void log_unimp(const SonicUspDsp *d, DSP56300Space sp, uint32_t addr,
+                      bool write)
+{
+    qemu_log_mask(LOG_UNIMP, "sgi-sonic-usp: DSP %u: %s of unmodelled %c:0x%04x"
+                  "\n", d->index, write ? "write" : "read", "XYP"[sp], addr);
+}
+
+static uint32_t periph_read(SonicUspDsp *d, uint32_t addr)
+{
+    uint32_t val;
+
+    switch (addr) {
+    case X_PBC:
+        return d->pbc;
+    case X_PCC:
+        return d->pcc;
+    case X_PBDDR:
+        return d->pbddr;
+    case X_PCDDR:
+        return d->pcddr;
+    case X_PBD:
+        return d->pbd;
+    case X_PCD:
+        return d->pcd & d->pcddr;
+    case X_HCR:
+        return d->hcr;
+    case X_HSR:
+        return dsp_hsr(d);
+    case X_HRX:
+        val = d->hrx;
+        d->hrdf = false;
+        hi_changed(d);
+        return val;
+    case X_PCTL:
+        return d->pctl;
+    case X_BCR:
+        return d->bcr;
+    case X_IPR:
+        return d->ipr;
+    default:
+        log_unimp(d, DSP56300_SPACE_X, addr, false);
+        return 0;
+    }
+}
+
+static void periph_write(SonicUspDsp *d, uint32_t addr, uint32_t val)
+{
+    uint32_t old;
+
+    switch (addr) {
+    case X_PBC:
+        old = d->pbc;
+        d->pbc = val & 0xffff;
+        if ((old & 1) && !(d->pbc & 1)) {
+            hi_reset_individual(d);
+        }
+        break;
+    case X_PCC:
+        d->pcc = val & 0xffff;
+        break;
+    case X_PBDDR:
+        d->pbddr = val & 0xffff;
+        break;
+    case X_PCDDR:
+        d->pcddr = val & 0xffff;
+        pin_update(d);
+        break;
+    case X_PBD:
+        d->pbd = val & 0xffff;
+        break;
+    case X_PCD:
+        d->pcd = val & 0xffff;
+        pin_update(d);
+        break;
+    case X_HCR:
+        d->hcr = val & HCR_MASK;
+        hi_changed(d);
+        break;
+    case X_HRX:
+        d->htx = val & 0xffffff;
+        d->htde = false;
+        hi_changed(d);
+        break;
+    case X_PCTL:
+        /* A DSP56002 register; the page has not got what it does. */
+        qemu_log_mask(LOG_UNIMP, "sgi-sonic-usp: DSP %u: write of 0x%06x to "
+                      "X:0xfffd, which the DSP56001 does not define\n",
+                      d->index, val);
+        d->pctl = val & 0xffffff;
+        break;
+    case X_BCR:
+        d->bcr = val & BCR_MASK;    /* wait states are not timed */
+        break;
+    case X_IPR:
+        d->ipr = val & 0xffff;
+        hi_interrupts(d);
+        break;
+    default:
+        log_unimp(d, DSP56300_SPACE_X, addr, true);
+        break;
+    }
+}
+
+static uint32_t *ext_word(SonicUspDsp *d, DSP56300Space sp, uint32_t addr)
+{
+    switch (sp) {
+    case DSP56300_SPACE_P:
+        if (addr >= USP_PEXT_BASE) {
+            return &d->pext[addr - USP_PEXT_BASE];
+        }
+        break;
+    case DSP56300_SPACE_X:
+        if (addr >= USP_DEXT_BASE && addr < USP_DEXT_BASE + USP_DEXT_WORDS) {
+            return &d->xext[addr - USP_DEXT_BASE];
+        }
+        break;
+    case DSP56300_SPACE_Y:
+        if (addr >= USP_DEXT_BASE && addr < USP_DEXT_BASE + USP_DEXT_WORDS) {
+            return &d->yext[addr - USP_DEXT_BASE];
+        }
+        break;
+    }
+    return NULL;
+}
+
+static uint32_t dsp_read(void *opaque, DSP56300Space sp, uint32_t addr)
+{
+    SonicUspDsp *d = opaque;
+    uint32_t *word;
+
+    addr &= 0xffff;
+    if (sp == DSP56300_SPACE_X && addr >= 0xffe0) {
+        return periph_read(d, addr);
+    }
+    word = ext_word(d, sp, addr);
+    if (word) {
+        return *word;
+    }
+    log_unimp(d, sp, addr, false);
+    return 0;
+}
+
+static void dsp_write(void *opaque, DSP56300Space sp, uint32_t addr,
+                      uint32_t val)
+{
+    SonicUspDsp *d = opaque;
+    uint32_t *word;
+
+    addr &= 0xffff;
+    if (sp == DSP56300_SPACE_X && addr >= 0xffe0) {
+        periph_write(d, addr, val);
+        return;
+    }
+    word = ext_word(d, sp, addr);
+    if (word) {
+        *word = val & 0xffffff;
+        return;
+    }
+    log_unimp(d, sp, addr, true);
+}
+
+static void dsp_irq_taken(void *opaque, uint32_t vector)
+{
+    SonicUspDsp *d = opaque;
+
+    if (d->hc_raised && vector == d->hc_vec) {
+        d->hc_raised = false;
+        d->hc = false;
+    }
+}
+
+static const DSP56300Ops dsp_ops = {
+    .read = dsp_read,
+    .write = dsp_write,
+    .peripheral_reset = periph_reset,
+    .irq_taken = dsp_irq_taken,
+};
+
+/* ---- board interface --------------------------------------------------- */
+
+bool sonic_usp_dsp_irq(const SonicUspDsp *d)
+{
+    return d->running && dsp_pin(d);
+}
+
+void sonic_usp_dsp_set_reset(SonicUspDsp *d, bool held)
+{
+    timer_del(d->timer);
+    d->running = false;
+    d->boot = false;
+    d->boot_count = 0;
+    dsp56300_reset(&d->core, 0);
+    hi_reset_full(d);
+    d->pbc = d->pcc = d->pbddr = d->pcddr = d->pbd = d->pcd = 0;
+    d->ipr = d->pctl = 0;
+    d->bcr = BCR_MASK;          /* 15 wait states until a program sets it */
+    memset(d->txb, 0, sizeof(d->txb));
+    memset(d->rxb, 0, sizeof(d->rxb));
+    d->hrx = d->htx = 0;
+    pin_update(d);
+    if (!held) {
+        d->boot = true;         /* the host bootstrap waits for words */
+    }
+}
+
+void sonic_usp_dsp_init(SonicUspDsp *d, unsigned int index,
+                        void (*pin_changed)(void *opaque), void *opaque)
+{
+    d->index = index;
+    d->pin_changed = pin_changed;
+    d->pin_opaque = opaque;
+    d->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_timer, d);
+    dsp56300_init(&d->core, &dsp_ops, d);
+    dsp56300_set_memory(&d->core, DSP56300_SPACE_P, d->pram, USP_PRAM_WORDS);
+    dsp56300_set_memory(&d->core, DSP56300_SPACE_X, d->xram, USP_XYRAM_WORDS);
+    dsp56300_set_memory(&d->core, DSP56300_SPACE_Y, d->yram, USP_XYRAM_WORDS);
+    sonic_usp_dsp_set_reset(d, false);
+}
+
+void sonic_usp_dsp_finalize(SonicUspDsp *d)
+{
+    timer_free(d->timer);
+}
+
+static int dsp_post_load(void *opaque, int version_id)
+{
+    SonicUspDsp *d = opaque;
+
+    /* boot_word() stores into pram[boot_count]. */
+    if (d->boot_count > BOOT_WORDS ||
+        (d->boot && d->boot_count >= BOOT_WORDS)) {
+        return -EINVAL;
+    }
+    d->last_ns = now_ns();
+    dsp_arm(d);
+    return 0;
+}
+
+const VMStateDescription vmstate_sonic_usp_dsp = {
+    .name = "sgi-sonic-usp-dsp",
+    .version_id = 1,
+    .minimum_version_id = 1,
+    .post_load = dsp_post_load,
+    .fields = (const VMStateField[]) {
+        VMSTATE_UINT8(icr, SonicUspDsp),
+        VMSTATE_UINT8(cvr, SonicUspDsp),
+        VMSTATE_UINT8(ivr, SonicUspDsp),
+        VMSTATE_UINT8_ARRAY(txb, SonicUspDsp, 3),
+        VMSTATE_UINT8_ARRAY(rxb, SonicUspDsp, 3),
+        VMSTATE_BOOL(rxdf, SonicUspDsp),
+        VMSTATE_BOOL(txde, SonicUspDsp),
+        VMSTATE_UINT8(hcr, SonicUspDsp),
+        VMSTATE_BOOL(hrdf, SonicUspDsp),
+        VMSTATE_BOOL(htde, SonicUspDsp),
+        VMSTATE_BOOL(hc, SonicUspDsp),
+        VMSTATE_UINT32(hrx, SonicUspDsp),
+        VMSTATE_UINT32(htx, SonicUspDsp),
+        VMSTATE_BOOL(hc_raised, SonicUspDsp),
+        VMSTATE_UINT32(hc_vec, SonicUspDsp),
+        VMSTATE_BOOL(boot, SonicUspDsp),
+        VMSTATE_BOOL(running, SonicUspDsp),
+        VMSTATE_UINT32(boot_count, SonicUspDsp),
+        VMSTATE_UINT32(pbc, SonicUspDsp),
+        VMSTATE_UINT32(pcc, SonicUspDsp),
+        VMSTATE_UINT32(pbddr, SonicUspDsp),
+        VMSTATE_UINT32(pcddr, SonicUspDsp),
+        VMSTATE_UINT32(pbd, SonicUspDsp),
+        VMSTATE_UINT32(pcd, SonicUspDsp),
+        VMSTATE_UINT32(ipr, SonicUspDsp),
+        VMSTATE_UINT32(bcr, SonicUspDsp),
+        VMSTATE_UINT32(pctl, SonicUspDsp),
+        VMSTATE_DSP56300(core, SonicUspDsp),
+        VMSTATE_UINT32_ARRAY(pram, SonicUspDsp, USP_PRAM_WORDS),
+        VMSTATE_UINT32_ARRAY(xram, SonicUspDsp, USP_XYRAM_WORDS),
+        VMSTATE_UINT32_ARRAY(yram, SonicUspDsp, USP_XYRAM_WORDS),
+        VMSTATE_UINT32_ARRAY(pext, SonicUspDsp, USP_PEXT_WORDS),
+        VMSTATE_UINT32_ARRAY(xext, SonicUspDsp, USP_DEXT_WORDS),
+        VMSTATE_UINT32_ARRAY(yext, SonicUspDsp, USP_DEXT_WORDS),
+        VMSTATE_END_OF_LIST()
+    }
+};

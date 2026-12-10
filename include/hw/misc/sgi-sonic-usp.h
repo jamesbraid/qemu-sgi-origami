@@ -1,0 +1,75 @@
+/* SPDX-License-Identifier: BSD-3-Clause */
+/*
+ * Sonic Solutions USP audio board: one of its four DSPs.
+ *
+ * Hardware reference: docs/system/mips/sgi/hardware/sonic-usp.rst.
+ */
+#ifndef HW_MISC_SGI_SONIC_USP_H
+#define HW_MISC_SGI_SONIC_USP_H
+
+#include "qemu/timer.h"
+#include "migration/vmstate.h"
+#include "hw/coproc/dsp56300/dsp56300.h"
+
+#define SONIC_USP_DSPS      4
+
+#define USP_PRAM_WORDS      0x200       /* on-chip program RAM */
+#define USP_XYRAM_WORDS     0x100       /* on-chip X and Y RAM, each */
+#define USP_PEXT_BASE       0x4000      /* external program RAM */
+#define USP_PEXT_WORDS      (0x10000 - USP_PEXT_BASE)
+#define USP_DEXT_BASE       0x3000      /* external X and Y RAM, each */
+#define USP_DEXT_WORDS      0x1000
+
+typedef struct SonicUspDsp {
+    unsigned int index;
+    void (*pin_changed)(void *opaque);
+    void *pin_opaque;
+    QEMUTimer *timer;
+    int64_t last_ns;
+
+    /* The host's view of the host interface. */
+    uint8_t icr, cvr, ivr;
+    uint8_t txb[3], rxb[3];
+    bool rxdf, txde;
+    /* The DSP's view. */
+    uint8_t hcr;
+    bool hrdf, htde, hc;
+    uint32_t hrx, htx;
+    bool hc_raised;
+    uint32_t hc_vec;
+
+    /* Bootstrap: words taken from the host into P:0 until 512. */
+    bool boot;
+    bool running;
+    uint32_t boot_count;
+
+    /* On-chip peripherals the monitors touch. */
+    uint32_t pbc, pcc, pbddr, pcddr, pbd, pcd, ipr, bcr, pctl;
+
+    DSP56300State core;
+    uint32_t pram[USP_PRAM_WORDS];
+    uint32_t xram[USP_XYRAM_WORDS];
+    uint32_t yram[USP_XYRAM_WORDS];
+    uint32_t pext[USP_PEXT_WORDS];
+    uint32_t xext[USP_DEXT_WORDS];
+    uint32_t yext[USP_DEXT_WORDS];
+} SonicUspDsp;
+
+extern const VMStateDescription vmstate_sonic_usp_dsp;
+
+#define VMSTATE_SONIC_USP_DSP_ARRAY(_f, _s, _n, _v) \
+    VMSTATE_STRUCT_ARRAY(_f, _s, _n, _v, vmstate_sonic_usp_dsp, SonicUspDsp)
+
+/* @pin_changed runs when the DSP's interrupt request pin may have moved. */
+void sonic_usp_dsp_init(SonicUspDsp *d, unsigned int index,
+                        void (*pin_changed)(void *opaque), void *opaque);
+void sonic_usp_dsp_finalize(SonicUspDsp *d);
+/* Hold the DSP in reset, or release it into its bootstrap. */
+void sonic_usp_dsp_set_reset(SonicUspDsp *d, bool held);
+/* Host port register 0 to 7, one byte. */
+uint8_t sonic_usp_dsp_host_read(SonicUspDsp *d, unsigned int reg);
+void sonic_usp_dsp_host_write(SonicUspDsp *d, unsigned int reg, uint8_t val);
+/* Whether the DSP drives its interrupt request pin (X:0xffe5 bit 2). */
+bool sonic_usp_dsp_irq(const SonicUspDsp *d);
+
+#endif

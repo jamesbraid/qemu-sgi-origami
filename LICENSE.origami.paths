@@ -509,6 +509,7 @@ hw/misc/sgi-sonic-hdsp-iop.c
 hw/misc/sgi-sonic-hdsp-jit.c
 hw/misc/sgi-sonic-hdsp-jit.h
 hw/misc/sgi-sonic-hdsp.c
+hw/misc/sgi-sonic-usp-dsp.c
 hw/misc/sgi-sonic-usp.c
 hw/misc/sgi-xbow.c
 hw/misc/sgi-xbridge-xbow.c
@@ -645,6 +646,7 @@ include/hw/misc/sgi-pio-forward.h
 include/hw/misc/sgi-router.h
 include/hw/misc/sgi-sonic-ada8824.h
 include/hw/misc/sgi-sonic-hdsp.h
+include/hw/misc/sgi-sonic-usp.h
 include/hw/misc/sgi-xbow.h
 include/hw/misc/sgi-xbridge-xbow.h
 include/hw/ide/sgi-ioc4-ata.h

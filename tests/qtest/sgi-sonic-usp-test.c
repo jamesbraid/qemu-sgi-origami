@@ -38,7 +38,24 @@
 
 #define DSP_PORT(n)     (0xa0000 + 0x20 * (n))
 #define DSP_ICR         0x00
+#define DSP_CVR         0x04
 #define DSP_ISR         0x08
+#define DSP_IVR         0x0c
+#define DSP_TXH         0x14
+#define DSP_TXM         0x18
+#define DSP_TXL         0x1c
+
+#define ISR_RXDF        0x01
+#define ISR_TXDE        0x02
+#define ISR_TRDY        0x04
+#define ISR_HF2         0x08
+#define ISR_HF3         0x10
+#define ICR_RREQ        0x01
+#define ICR_TREQ        0x02
+#define ICR_HF0         0x08
+#define ICR_HF1         0x10
+#define ICR_INIT        0x80
+#define CVR_HC          0x80
 #define SCSI_REG(n)     (0xa0080 + 4 * (n))
 #define EPROM(n)        (0xe0000 + 4 * (n))
 
@@ -222,25 +239,32 @@ static void test_control_block_unmodelled(void)
     board_quit(&b);
 }
 
-/* A reset write that would reach the DSPs or the SCSI controller says so. */
+/*
+ * A reset write with bit 0 resets the DSPs and says nothing. Bit 1, which the
+ * page cannot explain, and bit 2, the SCSI controller the model lacks, are
+ * logged.
+ */
 static void test_reset_control(void)
 {
     Board b = board_start("", true);
 
     board_enable(&b);
+    wr(&b, CSR_RESET, 0x01000000);
+    wr(&b, CSR_RESET, 0);
+    g_assert_false(logged(&b, "reset control bit 1"));
+    g_assert_false(logged(&b, "SCSI controller reset"));
     wr(&b, CSR_RESET, 0x02000000);
-    g_assert_false(logged(&b, "DSP or SCSI controller reset"));
+    g_assert_true(logged(&b, "reset control bit 1"));
+    g_assert_false(logged(&b, "SCSI controller reset"));
     wr(&b, CSR_RESET, 0x07000000);
-    g_assert_true(logged(&b, "DSP or SCSI controller reset"));
+    g_assert_true(logged(&b, "SCSI controller reset"));
     g_assert_cmphex(rd(&b, CSR_RESET), ==, 0x07000000);
     board_quit(&b);
 }
 
 /*
- * The DSP host ports, the SCSI controller, the EPROM window and the
- * regions the page leaves unknown are not modelled. A read returns zero,
- * which fails the library's check that a DSP is ready (ISR must read 0x06);
- * a write keeps nothing.
+ * The SCSI controller, the EPROM window and the regions the page leaves
+ * unknown are not modelled. A read returns zero and a write keeps nothing.
  */
 static void test_unmodelled_window(void)
 {
@@ -251,11 +275,6 @@ static void test_unmodelled_window(void)
     Board b = board_start("", true);
 
     board_enable(&b);
-    for (unsigned int n = 0; n < 4; n++) {
-        wr(&b, DSP_PORT(n) + DSP_ICR, 0x10000000);
-        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_ICR), ==, 0);
-        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_ISR), ==, 0);
-    }
     for (unsigned int n = 0; n < 15; n++) {
         wr(&b, SCSI_REG(n), 0x55000000);
         g_assert_cmphex(rd(&b, SCSI_REG(n)), ==, 0);
@@ -267,8 +286,6 @@ static void test_unmodelled_window(void)
         wr(&b, unknown[i], 0x77000000);
         g_assert_cmphex(rd(&b, unknown[i]), ==, 0);
     }
-    g_assert_true(logged(&b, "read of unmodelled DSP host port, window "
-                         "offset 0xa0028"));
     g_assert_true(logged(&b, "write of unmodelled SCSI controller register, "
                          "window offset 0xa0080"));
     g_assert_true(logged(&b, "read of unmodelled EPROM window, window "
@@ -297,6 +314,226 @@ static void test_narrow_access(void)
     board_quit(&b);
 }
 
+/* ------------------------------------------------------------------ */
+/* The DSPs                                                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * DSP56001 instruction words, assembled from the user's manual, appendix A:
+ * MOVEP between X:pp and X memory or an immediate, JCLR and JSET on X:pp,
+ * JMP and JSR to a short address, the X: and Y: data moves with the absolute
+ * and (R0) addressing modes, ANDI to MR and RTI.
+ */
+#define X_PCDDR         0xffe3
+#define X_PCD           0xffe5
+#define X_HCR           0xffe8
+#define X_HSR           0xffe9
+#define X_HTX           0xffeb          /* HRX when read */
+#define X_IPR           0xffff
+
+#define PP(a)           ((a) & 0x3f)
+#define MOVEP_I(a)      (0x08f480u | PP(a))     /* MOVEP #xxxxxx,X:a */
+#define MOVEP_RD(a)     (0x087080u | PP(a))     /* MOVEP X:a,X:abs */
+#define MOVEP_WR(a)     (0x08f080u | PP(a))     /* MOVEP X:abs,X:a */
+#define JCLR(b, a)      (0x0a8080u | (PP(a) << 8) | (b))
+#define JSET(b, a)      (0x0a80a0u | (PP(a) << 8) | (b))
+#define JMP(a)          (0x0c0000u | (a))
+#define JSR(a)          (0x0d0000u | (a))
+/* The register field is split around the memory space bit, 19. */
+#define MOVE_SP(sp, w, d, ea) \
+    (0x404000u | ((sp) << 19) | (((d) >> 3) << 20) | (((d) & 7) << 16) | \
+     ((w) << 15) | ((ea) << 8))
+#define MOVE_X(w, d, ea) MOVE_SP(0, w, d, ea)
+#define MOVE_Y(w, d, ea) MOVE_SP(1, w, d, ea)
+#define ANDI_MR(m)      (0x0000b8u | ((m) << 8))
+#define NOP             0x000000u
+#define RTI             0x000004u
+#define EA_ABS          0x30
+#define EA_R0           0x20
+#define REG_R0          0x10
+#define REG_A1          0x0c
+
+#define IMAGE_WORDS     512
+
+typedef struct Image {
+    uint32_t w[IMAGE_WORDS];
+    unsigned pc;
+} Image;
+
+static void put(Image *i, uint32_t w)
+{
+    g_assert_cmpuint(i->pc, <, IMAGE_WORDS);
+    i->w[i->pc++] = w;
+}
+
+/* Wait for HSR bit @b to read 1. */
+static void put_wait(Image *i, unsigned b)
+{
+    put(i, JCLR(b, X_HSR));
+    put(i, i->pc - 1);
+}
+
+/* A program that sends 0xc0ffee, then echoes every word the host sends. */
+static void image_echo(Image *i)
+{
+    unsigned loop;
+
+    put(i, MOVEP_I(X_HTX));
+    put(i, 0xc0ffee);
+    loop = i->pc;
+    put_wait(i, 0);
+    put(i, MOVEP_RD(X_HTX));
+    put(i, 0x20);
+    put(i, MOVEP_WR(X_HTX));
+    put(i, 0x20);
+    put(i, JMP(loop));
+}
+
+/*
+ * A monitor that serves the host commands 0x13 to 0x16 as X and Y memory
+ * writes and reads: the host queues an address, then for a write a word. It
+ * stands in for the monitor in the page, whose image is not used here.
+ */
+static unsigned handler(Image *i, bool y, bool write)
+{
+    unsigned entry = i->pc;
+
+    /* MOVE_X(1, ...) loads a register; MOVE_X(0, ...) stores it. */
+    put_wait(i, 0);
+    put(i, MOVE_X(1, REG_R0, EA_ABS));
+    put(i, X_HTX);
+    if (write) {
+        put_wait(i, 0);
+        put(i, MOVE_X(1, REG_A1, EA_ABS));
+        put(i, X_HTX);
+        put(i, y ? MOVE_Y(0, REG_A1, EA_R0) : MOVE_X(0, REG_A1, EA_R0));
+    } else {
+        put(i, NOP);
+        put(i, y ? MOVE_Y(1, REG_A1, EA_R0) : MOVE_X(1, REG_A1, EA_R0));
+        put_wait(i, 1);
+        put(i, MOVE_X(0, REG_A1, EA_ABS));
+        put(i, X_HTX);
+    }
+    put(i, RTI);
+    return entry;
+}
+
+#define CMD_WX          0x13
+#define CMD_WY          0x14
+#define CMD_RX          0x15
+#define CMD_RY          0x16
+
+static void image_monitor(Image *i)
+{
+    unsigned main_pc = 0x40, h[4];
+
+    i->pc = 0x50;
+    h[0] = handler(i, false, true);
+    h[1] = handler(i, true, true);
+    h[2] = handler(i, false, false);
+    h[3] = handler(i, true, false);
+    i->pc = 0;
+    put(i, JMP(main_pc));
+    for (unsigned int n = 0; n < 4; n++) {
+        i->pc = 2 * (CMD_WX + n);
+        put(i, JSR(h[n]));
+    }
+    i->pc = main_pc;
+    put(i, MOVEP_I(X_IPR));
+    put(i, 0x400);              /* host interrupts at level 0 */
+    put(i, MOVEP_I(X_HCR));
+    put(i, 0x04);               /* host command interrupt on */
+    put(i, ANDI_MR(0xfc));
+    put(i, JMP(i->pc));
+}
+
+static unsigned int isr(Board *b, unsigned int n)
+{
+    return rd(b, DSP_PORT(n) + DSP_ISR) >> 24;
+}
+
+static void settle(Board *b)
+{
+    qtest_clock_step(b->qts, 500 * 1000);
+}
+
+static bool wait_isr(Board *b, unsigned int n, unsigned int mask,
+                     unsigned int want)
+{
+    for (unsigned int i = 0; i < 400; i++) {
+        if ((isr(b, n) & mask) == want) {
+            return true;
+        }
+        qtest_clock_step(b->qts, 50 * 1000);
+    }
+    return false;
+}
+
+static void reset_dsps(Board *b)
+{
+    wr(b, CSR_RESET, 0x01000000);
+    wr(b, CSR_RESET, 0);
+}
+
+static void put_word(Board *b, unsigned int n, uint32_t w)
+{
+    wr(b, DSP_PORT(n) + DSP_TXH, (w >> 16 & 0xff) << 24);
+    wr(b, DSP_PORT(n) + DSP_TXM, (w >> 8 & 0xff) << 24);
+    wr(b, DSP_PORT(n) + DSP_TXL, (w & 0xff) << 24);
+}
+
+static uint32_t get_word(Board *b, unsigned int n)
+{
+    uint32_t w = rd(b, DSP_PORT(n) + DSP_TXH) >> 24 << 16;
+
+    w |= rd(b, DSP_PORT(n) + DSP_TXM) >> 24 << 8;
+    return w | rd(b, DSP_PORT(n) + DSP_TXL) >> 24;
+}
+
+/* The library's load: HF1, 512 words each sent after ISR reads 0x06, ICR 0. */
+static void dsp_load(Board *b, unsigned int n, const Image *img)
+{
+    wr(b, DSP_PORT(n) + DSP_ICR, ICR_HF1 << 24);
+    for (unsigned int i = 0; i < IMAGE_WORDS; i++) {
+        g_assert_cmphex(isr(b, n), ==, ISR_TXDE | ISR_TRDY);
+        put_word(b, n, img->w[i]);
+    }
+    settle(b);
+    wr(b, DSP_PORT(n) + DSP_ICR, 0);
+}
+
+static void send_word(Board *b, unsigned int n, uint32_t w)
+{
+    g_assert_true(wait_isr(b, n, ISR_TRDY, ISR_TRDY));
+    put_word(b, n, w);
+}
+
+static void mon_write(Board *b, unsigned int n, bool y, uint32_t addr,
+                      uint32_t val)
+{
+    wr(b, DSP_PORT(n) + DSP_CVR, (CVR_HC | (y ? CMD_WY : CMD_WX)) << 24);
+    send_word(b, n, addr);
+    send_word(b, n, val);
+    g_assert_true(wait_isr(b, n, ISR_TRDY, ISR_TRDY));
+    settle(b);
+}
+
+static uint32_t mon_read(Board *b, unsigned int n, bool y, uint32_t addr)
+{
+    wr(b, DSP_PORT(n) + DSP_CVR, (CVR_HC | (y ? CMD_RY : CMD_RX)) << 24);
+    send_word(b, n, addr);
+    g_assert_true(wait_isr(b, n, ISR_RXDF, ISR_RXDF));
+    return get_word(b, n);
+}
+
+static void dsp_load_monitor(Board *b, unsigned int n)
+{
+    Image img = { 0 };
+
+    image_monitor(&img);
+    dsp_load(b, n, &img);
+}
+
 /* A system reset clears the control block. */
 static void test_reset(void)
 {
@@ -319,17 +556,24 @@ static void test_reset(void)
     board_quit(&b);
 }
 
-/* The control block crosses a migration. */
+/* The control block and a DSP's program and host port cross a migration. */
 static void test_migration(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sonic-usp-migrate-XXXXXX", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s/migrate.sock", dir);
     Board from = board_start("", false), to = { 0 };
+    Image echo = { 0 };
     g_autofree char *incoming = g_strdup_printf("-incoming %s", uri);
 
     board_enable(&from);
     wr(&from, CSR_MISC, 0x01000000);
     wr(&from, CSR_FRAME1, 0x5a000000);
+    /* A DSP with a program running, and a word it has sent and been read. */
+    image_echo(&echo);
+    reset_dsps(&from);
+    dsp_load(&from, 1, &echo);
+    g_assert_true(wait_isr(&from, 1, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&from, 1), ==, 0xc0ffee);
 
     to.qts = qtest_initf("-M none " QPCI_SGI_BRIDGE_HEAD
                          "-device sgi-sonic-usp,id=usp,bus=pci,addr=%d %s",
@@ -347,6 +591,10 @@ static void test_migration(void)
     g_assert_cmphex(rd(&to, CSR_MISC), ==, 0x01000000);
     g_assert_cmphex(rd(&to, CSR_FRAME1), ==, 0x5a000000);
     g_assert_cmphex(rd(&to, CSR_FRAME0), ==, 0);
+    /* The program survived and still answers. */
+    put_word(&to, 1, 0x123456);
+    g_assert_true(wait_isr(&to, 1, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&to, 1), ==, 0x123456);
 
     g_free(from.dev);
     qpci_free_sgi_bridge(from.bus);
@@ -356,6 +604,473 @@ static void test_migration(void)
     qtest_quit(to.qts);
     alloc_destroy(&alloc);
     g_rmdir(dir);
+}
+
+/*
+ * After a reset pulse each DSP's four host port registers read ICR 0x00, CVR
+ * 0x12, ISR 0x06 and IVR 0x0f, and a write to one DSP's port leaves the
+ * others alone.
+ */
+static void test_dsp_reset_values(void)
+{
+    Board b = board_start("", false);
+
+    board_enable(&b);
+    reset_dsps(&b);
+    for (unsigned int n = 0; n < 4; n++) {
+        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_ICR), ==, 0x00000000);
+        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_CVR), ==, 0x12000000);
+        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_ISR), ==, 0x06000000);
+        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_IVR), ==, 0x0f000000);
+        /* The slot between IVR and the data bytes reads zero. */
+        g_assert_cmphex(rd(&b, DSP_PORT(n) + 0x10), ==, 0);
+    }
+    wr(&b, DSP_PORT(1) + DSP_ICR, ICR_HF1 << 24);
+    wr(&b, DSP_PORT(1) + DSP_IVR, 0x55000000);
+    g_assert_cmphex(rd(&b, DSP_PORT(1) + DSP_ICR), ==, 0x10000000);
+    g_assert_cmphex(rd(&b, DSP_PORT(1) + DSP_IVR), ==, 0x55000000);
+    for (unsigned int n = 0; n < 4; n += 2) {
+        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_ICR), ==, 0);
+        g_assert_cmphex(rd(&b, DSP_PORT(n) + DSP_IVR), ==, 0x0f000000);
+    }
+    /* A reset pulse puts them all back. */
+    reset_dsps(&b);
+    g_assert_cmphex(rd(&b, DSP_PORT(1) + DSP_ICR), ==, 0);
+    g_assert_cmphex(rd(&b, DSP_PORT(1) + DSP_IVR), ==, 0x0f000000);
+    board_quit(&b);
+}
+
+/*
+ * The library's bootstrap: ICR 0x10, 512 words each sent after ISR reads
+ * 0x06, ICR 0. The loaded program sends a word, then echoes what it is sent.
+ */
+static void test_bootstrap_runs_program(void)
+{
+    Board b = board_start("", false);
+    Image img = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_echo(&img);
+    dsp_load(&b, 2, &img);
+    /* The program has put its word in HTX; the host side sees it. */
+    g_assert_true(wait_isr(&b, 2, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 2), ==, 0xc0ffee);
+    g_assert_cmphex(isr(&b, 2) & ISR_RXDF, ==, 0);
+    put_word(&b, 2, 0x123456);
+    g_assert_true(wait_isr(&b, 2, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 2), ==, 0x123456);
+    /* The other DSPs still wait for a bootstrap: nothing was sent. */
+    g_assert_cmphex(isr(&b, 0), ==, 0x06);
+    g_assert_cmphex(isr(&b, 3), ==, 0x06);
+    board_quit(&b);
+}
+
+/*
+ * Setting HF0 in ICR ends the bootstrap before 512 words and starts the
+ * program at P:0.
+ */
+static void test_bootstrap_early_end(void)
+{
+    Board b = board_start("", false);
+    Image img = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_echo(&img);
+    for (unsigned int i = 0; i < 9; i++) {
+        put_word(&b, 0, img.w[i]);
+    }
+    settle(&b);
+    g_assert_cmphex(isr(&b, 0) & ISR_RXDF, ==, 0);
+    wr(&b, DSP_PORT(0) + DSP_ICR, ICR_HF0 << 24);
+    g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 0), ==, 0xc0ffee);
+    board_quit(&b);
+}
+
+/*
+ * A host command raises the exception at twice its vector, the DSP clears
+ * CVR bit 7 when it takes it, and the host queues words the handler reads.
+ * The monitor writes and reads the external X and Y RAM, which the page
+ * shows at 0x3000 to 0x3fff.
+ */
+static void check_host_command(Board *b, unsigned int n)
+{
+    wr(b, DSP_PORT(n) + DSP_CVR, (CVR_HC | CMD_WX) << 24);
+    send_word(b, n, 0x3010);
+    send_word(b, n, 0x112233);
+    g_assert_true(wait_isr(b, n, ISR_TRDY, ISR_TRDY));
+    settle(b);
+    g_assert_cmphex(rd(b, DSP_PORT(n) + DSP_CVR), ==, (uint32_t)CMD_WX << 24);
+}
+
+static void test_monitor(void)
+{
+    Board b = board_start("", false);
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load_monitor(&b, 1);
+    settle(&b);
+    check_host_command(&b, 1);
+    g_assert_cmphex(mon_read(&b, 1, false, 0x3010), ==, 0x112233);
+    g_assert_cmphex(mon_read(&b, 1, true, 0x3010), ==, 0);
+    mon_write(&b, 1, true, 0x3010, 0xabcdef);
+    g_assert_cmphex(mon_read(&b, 1, true, 0x3010), ==, 0xabcdef);
+    g_assert_cmphex(mon_read(&b, 1, false, 0x3010), ==, 0x112233);
+    /* The on-chip X and Y RAM are separate. */
+    mon_write(&b, 1, false, 0x0010, 0x654321);
+    g_assert_cmphex(mon_read(&b, 1, false, 0x0010), ==, 0x654321);
+    g_assert_cmphex(mon_read(&b, 1, true, 0x0010), ==, 0);
+    /* The DSPs do not share it. */
+    dsp_load_monitor(&b, 2);
+    settle(&b);
+    g_assert_cmphex(mon_read(&b, 2, false, 0x3010), ==, 0);
+    board_quit(&b);
+}
+
+/* An access the page does not describe is logged and reads zero. */
+static void test_dsp_unknown_access(void)
+{
+    Board b = board_start("", true);
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load_monitor(&b, 0);
+    settle(&b);
+    g_assert_cmphex(mon_read(&b, 0, false, 0x2000), ==, 0);
+    mon_write(&b, 0, true, 0x2001, 0x1);
+    g_assert_cmphex(mon_read(&b, 0, false, 0xffc3), ==, 0);
+    g_assert_true(logged(&b, "DSP 0: read of unmodelled X:0x2000"));
+    g_assert_true(logged(&b, "DSP 0: write of unmodelled Y:0x2001"));
+    g_assert_true(logged(&b, "DSP 0: read of unmodelled X:0xffc3"));
+    board_quit(&b);
+}
+
+/*
+ * Phase 1 of the diagnostic as the host sees it: the DSP raises HF2 with a
+ * word in the receive bytes, the host reads it, pulses ICR HF0 until HF2
+ * falls, and clears ICR. The words are the ones the page lists, sent by a
+ * program written for the test.
+ */
+static const uint32_t phase1_words[] = {
+    0, 0xa5a5a5, 0x5a5a5a, 0, 1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 2, 7,
+};
+
+static void image_phase1(Image *i)
+{
+    for (unsigned int n = 0; n < G_N_ELEMENTS(phase1_words); n++) {
+        put(i, MOVEP_I(X_HTX));
+        put(i, phase1_words[n]);
+        put_wait(i, 1);                 /* HTX has reached the host */
+        put(i, MOVEP_I(X_HCR));
+        put(i, 0x08);                   /* raise HF2 */
+        put_wait(i, 3);                 /* host HF0 up */
+        put(i, MOVEP_I(X_HCR));
+        put(i, 0);
+        put(i, JSET(3, X_HSR));         /* host HF0 down */
+        put(i, i->pc - 1);
+    }
+    put(i, JMP(i->pc));
+}
+
+static uint32_t phase1_handshake(Board *b, unsigned int n)
+{
+    uint32_t w;
+
+    g_assert_true(wait_isr(b, n, ISR_HF2 | ISR_HF3, ISR_HF2));
+    w = get_word(b, n);
+    wr(b, DSP_PORT(n) + DSP_ICR, ICR_HF0 << 24);
+    g_assert_true(wait_isr(b, n, ISR_HF2, 0));
+    wr(b, DSP_PORT(n) + DSP_ICR, 0);
+    return w;
+}
+
+static void test_phase1(void)
+{
+    Board b = board_start("", false);
+    Image img = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_phase1(&img);
+    for (unsigned int n = 0; n < 4; n++) {
+        dsp_load(&b, n, &img);
+    }
+    for (unsigned int n = 0; n < 4; n++) {
+        for (unsigned int k = 0; k < G_N_ELEMENTS(phase1_words); k++) {
+            uint32_t w = phase1_handshake(&b, n);
+
+            /* The first word is not looked at. */
+            if (k) {
+                g_assert_cmphex(w, ==, phase1_words[k]);
+            }
+        }
+        g_assert_cmphex(isr(&b, n) & (ISR_HF2 | ISR_HF3), ==, 0);
+    }
+    board_quit(&b);
+}
+
+/*
+ * A DSP that sets port C pin 2 as an output and high asks the board for its
+ * interrupt, if the board interrupt enable (miscellaneous control bit 0) is
+ * on, and drops it when the pin goes low.
+ */
+#define BRIDGE_INT_STATUS (0x40000000ull + 0x100 + 4)
+#define PIN_INTA_BRIDGE  (1u << SLOT)
+
+static bool bridge_pin(Board *b)
+{
+    return qtest_readl(b->qts, BRIDGE_INT_STATUS) & PIN_INTA_BRIDGE;
+}
+
+static void test_dsp_interrupt(void)
+{
+    Board b = board_start("", false);
+    Image img = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    put(&img, MOVEP_I(X_PCDDR));
+    put(&img, 0x04);
+    put(&img, MOVEP_I(X_PCD));
+    put(&img, 0x04);
+    put_wait(&img, 3);                  /* host HF0 up */
+    put(&img, MOVEP_I(X_PCD));
+    put(&img, 0);
+    put(&img, JMP(img.pc));
+    dsp_load(&b, 3, &img);
+    settle(&b);
+    g_assert_false(bridge_pin(&b));     /* the enable is off */
+    wr(&b, CSR_MISC, 0x01000000);
+    g_assert_true(bridge_pin(&b));
+    wr(&b, CSR_MISC, 0);
+    g_assert_false(bridge_pin(&b));
+    wr(&b, CSR_MISC, 0x01000000);
+    g_assert_true(bridge_pin(&b));
+    wr(&b, DSP_PORT(3) + DSP_ICR, ICR_HF0 << 24);
+    settle(&b);
+    g_assert_false(bridge_pin(&b));
+    board_quit(&b);
+}
+
+/*
+ * TRDY is TXDE and an empty DSP receive register (the user's manual, printed
+ * p. 10-23): a word the DSP has not read leaves TXDE set and TRDY clear.
+ */
+static void test_dsp_trdy(void)
+{
+    Board b = board_start("", false);
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load_monitor(&b, 0);
+    settle(&b);
+    g_assert_cmphex(isr(&b, 0) & (ISR_TXDE | ISR_TRDY), ==,
+                    ISR_TXDE | ISR_TRDY);
+    put_word(&b, 0, 0x3010);
+    g_assert_cmphex(isr(&b, 0) & (ISR_TXDE | ISR_TRDY), ==, ISR_TXDE);
+    /* A read command takes the word as its address and answers. */
+    wr(&b, DSP_PORT(0) + DSP_CVR, (CVR_HC | CMD_RX) << 24);
+    g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+    get_word(&b, 0);
+    g_assert_true(wait_isr(&b, 0, ISR_TRDY, ISR_TRDY));
+    board_quit(&b);
+}
+
+/*
+ * INIT (ICR bit 7) executes what TREQ and RREQ select and clears itself
+ * (printed pp. 10-21 and 10-37): RREQ empties the receive side, TREQ the
+ * transmit side.
+ */
+static void test_dsp_init(void)
+{
+    Board b = board_start("", false);
+    Image echo = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_echo(&echo);
+    dsp_load(&b, 0, &echo);
+    dsp_load_monitor(&b, 1);
+    g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+    wr(&b, DSP_PORT(0) + DSP_ICR, (ICR_INIT | ICR_RREQ) << 24);
+    g_assert_cmphex(isr(&b, 0) & ISR_RXDF, ==, 0);
+    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_ICR), ==, ICR_RREQ << 24);
+    settle(&b);
+    put_word(&b, 1, 0x3010);
+    g_assert_cmphex(isr(&b, 1) & ISR_TRDY, ==, 0);
+    wr(&b, DSP_PORT(1) + DSP_ICR, (ICR_INIT | ICR_TREQ) << 24);
+    g_assert_cmphex(isr(&b, 1) & ISR_TRDY, ==, ISR_TRDY);
+    g_assert_cmphex(rd(&b, DSP_PORT(1) + DSP_ICR), ==, ICR_TREQ << 24);
+    /* With neither request set INIT leaves the data registers alone. */
+    put_word(&b, 1, 0x3010);
+    wr(&b, DSP_PORT(1) + DSP_ICR, ICR_INIT << 24);
+    g_assert_cmphex(isr(&b, 1) & ISR_TRDY, ==, 0);
+    g_assert_cmphex(rd(&b, DSP_PORT(1) + DSP_ICR), ==, 0);
+    board_quit(&b);
+}
+
+/* The DMA mode bits (ICR 6:5) show in ISR bit 6 and are logged. */
+static void test_dsp_dma_mode(void)
+{
+    Board b = board_start("", true);
+
+    board_enable(&b);
+    reset_dsps(&b);
+    g_assert_cmphex(isr(&b, 2) & 0x40, ==, 0);
+    wr(&b, DSP_PORT(2) + DSP_ICR, 0x20 << 24);
+    g_assert_cmphex(isr(&b, 2) & 0x40, ==, 0x40);
+    g_assert_true(logged(&b, "DSP 2: host interface DMA mode (ICR 0x20)"));
+    wr(&b, DSP_PORT(2) + DSP_ICR, 0);
+    g_assert_cmphex(isr(&b, 2) & 0x40, ==, 0);
+    board_quit(&b);
+}
+
+/*
+ * A program that enables one host interrupt at level 0. The receive handler
+ * at P:0x20 echoes the word it reads, the transmit handler at P:0x22 sends
+ * a fixed one.
+ */
+#define IRQ_TX_WORD     0xbeef01
+
+static void image_host_irq(Image *i, unsigned hcr, bool rx)
+{
+    unsigned h = 0x50;
+
+    i->pc = h;
+    if (rx) {
+        put(i, MOVEP_RD(X_HTX));
+        put(i, 0x20);
+        put(i, MOVEP_WR(X_HTX));
+        put(i, 0x20);
+    } else {
+        put(i, MOVEP_I(X_HTX));
+        put(i, IRQ_TX_WORD);
+    }
+    put(i, RTI);
+    i->pc = 0;
+    put(i, JMP(0x40));
+    i->pc = rx ? 0x20 : 0x22;
+    put(i, JSR(h));
+    i->pc = 0x40;
+    put(i, MOVEP_I(X_IPR));
+    put(i, 0x400);
+    put(i, MOVEP_I(X_HCR));
+    put(i, hcr);
+    put(i, ANDI_MR(0xfc));
+    put(i, JMP(i->pc));
+}
+
+/* HRIE takes the host receive interrupt at P:0x20, and only when set. */
+static void test_dsp_rx_interrupt(void)
+{
+    Board b = board_start("", false);
+    Image on = { 0 }, off = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_host_irq(&on, 0x01, true);
+    image_host_irq(&off, 0x00, true);
+    dsp_load(&b, 0, &on);
+    dsp_load(&b, 1, &off);
+    settle(&b);
+    put_word(&b, 0, 0x112233);
+    g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 0), ==, 0x112233);
+    put_word(&b, 1, 0x112233);
+    settle(&b);
+    g_assert_cmphex(isr(&b, 1) & ISR_RXDF, ==, 0);
+    board_quit(&b);
+}
+
+/* HTIE takes the host transmit interrupt at P:0x22, and only when set. */
+static void test_dsp_tx_interrupt(void)
+{
+    Board b = board_start("", false);
+    Image on = { 0 }, off = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    image_host_irq(&on, 0x02, false);
+    image_host_irq(&off, 0x00, false);
+    dsp_load(&b, 0, &on);
+    dsp_load(&b, 1, &off);
+    settle(&b);
+    g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 0), ==, IRQ_TX_WORD);
+    settle(&b);
+    g_assert_cmphex(isr(&b, 1) & ISR_RXDF, ==, 0);
+    board_quit(&b);
+}
+
+/*
+ * The RESET instruction resets the host interface as a hardware reset does
+ * (printed p. 10-15): ICR clears, CVR and IVR go back to 0x12 and 0x0f.
+ */
+#define RESET_INSN      0x000084u
+
+static void test_dsp_reset_instruction(void)
+{
+    Board b = board_start("", false);
+    Image img = { 0 };
+
+    board_enable(&b);
+    reset_dsps(&b);
+    put_wait(&img, 3);                  /* host HF0 up */
+    put(&img, RESET_INSN);
+    put(&img, MOVEP_I(X_HTX));
+    put(&img, 0xc0ffee);
+    put(&img, JMP(img.pc));
+    dsp_load(&b, 0, &img);
+    settle(&b);
+    wr(&b, DSP_PORT(0) + DSP_IVR, 0x33 << 24);
+    wr(&b, DSP_PORT(0) + DSP_CVR, 0x05 << 24);
+    wr(&b, DSP_PORT(0) + DSP_ICR, ICR_HF0 << 24);
+    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_IVR), ==, 0x33000000);
+    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_ICR), ==, ICR_HF0 << 24);
+    g_assert_true(wait_isr(&b, 0, ISR_RXDF, ISR_RXDF));
+    g_assert_cmphex(get_word(&b, 0), ==, 0xc0ffee);
+    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_ICR), ==, 0);
+    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_CVR), ==, 0x12000000);
+    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_IVR), ==, 0x0f000000);
+    board_quit(&b);
+}
+
+/*
+ * A host command whose vector is the receive or transmit interrupt's (CVR
+ * HV 0x10, 0x11) is not taken, and is logged.
+ */
+static void test_dsp_command_vector_clash(void)
+{
+    Board b = board_start("", true);
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load_monitor(&b, 0);
+    settle(&b);
+    wr(&b, DSP_PORT(0) + DSP_CVR, (CVR_HC | 0x10) << 24);
+    settle(&b);
+    g_assert_cmphex(rd(&b, DSP_PORT(0) + DSP_CVR), ==, 0x90000000);
+    g_assert_true(logged(&b, "DSP 0: host command vector 0x20 shares"));
+    /* A write without HC drops it; another vector then works. */
+    wr(&b, DSP_PORT(0) + DSP_CVR, CMD_WX << 24);
+    check_host_command(&b, 0);
+    board_quit(&b);
+}
+
+/* The bus control register comes out of reset at 0xffff (printed p. 8-27). */
+static void test_dsp_bcr_reset(void)
+{
+    Board b = board_start("", false);
+
+    board_enable(&b);
+    reset_dsps(&b);
+    dsp_load_monitor(&b, 0);
+    settle(&b);
+    g_assert_cmphex(mon_read(&b, 0, false, 0xfffe), ==, 0xffff);
+    board_quit(&b);
 }
 
 int main(int argc, char **argv)
@@ -370,6 +1085,25 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/reset-control", test_reset_control);
     qtest_add_func("/sgi-sonic-usp/unmodelled-window", test_unmodelled_window);
     qtest_add_func("/sgi-sonic-usp/narrow-access", test_narrow_access);
+    qtest_add_func("/sgi-sonic-usp/dsp/reset-values", test_dsp_reset_values);
+    qtest_add_func("/sgi-sonic-usp/dsp/bootstrap", test_bootstrap_runs_program);
+    qtest_add_func("/sgi-sonic-usp/dsp/bootstrap-early-end",
+                   test_bootstrap_early_end);
+    qtest_add_func("/sgi-sonic-usp/dsp/monitor", test_monitor);
+    qtest_add_func("/sgi-sonic-usp/dsp/unknown-access",
+                   test_dsp_unknown_access);
+    qtest_add_func("/sgi-sonic-usp/dsp/phase1", test_phase1);
+    qtest_add_func("/sgi-sonic-usp/dsp/interrupt", test_dsp_interrupt);
+    qtest_add_func("/sgi-sonic-usp/dsp/trdy", test_dsp_trdy);
+    qtest_add_func("/sgi-sonic-usp/dsp/init", test_dsp_init);
+    qtest_add_func("/sgi-sonic-usp/dsp/dma-mode", test_dsp_dma_mode);
+    qtest_add_func("/sgi-sonic-usp/dsp/rx-interrupt", test_dsp_rx_interrupt);
+    qtest_add_func("/sgi-sonic-usp/dsp/tx-interrupt", test_dsp_tx_interrupt);
+    qtest_add_func("/sgi-sonic-usp/dsp/reset-instruction",
+                   test_dsp_reset_instruction);
+    qtest_add_func("/sgi-sonic-usp/dsp/command-vector-clash",
+                   test_dsp_command_vector_clash);
+    qtest_add_func("/sgi-sonic-usp/dsp/bcr-reset", test_dsp_bcr_reset);
     qtest_add_func("/sgi-sonic-usp/reset", test_reset);
     qtest_add_func("/sgi-sonic-usp/migration", test_migration);
     return g_test_run();
