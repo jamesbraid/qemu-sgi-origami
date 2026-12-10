@@ -41,6 +41,9 @@
 #define CTX_SAVE    0x40784
 #define CTX_RESTORE 0x40788
 #define CTX_SWITCH  0x407c0
+#define FAST_LINE   0x40588
+#define SYNC        0x40554
+#define PRIM_END    0x407a8
 #define PIXEL_XFER  0x40684
 #define GE_WINDOW   0x68000
 #define GE_REV      0x683f4
@@ -924,6 +927,46 @@ static void test_screendump_size(void)
     }
 }
 
+/* Slot 354's segments are taken and not drawn: one log line, no finish flag. */
+static void test_fast_line_list(void)
+{
+    static const uint32_t list[][5] = {
+        { 0x00ff, 10, 20, 110, 70 },
+        { 0xaaaa, 300, 400, 5, 6 },
+        { 0xffff, 0, 0, 0, 0 },
+    };
+    g_autofree char *prom = g_build_filename(tmpdir, "prom.bin", NULL);
+    g_autofree char *log = g_build_filename(tmpdir, "fast-line.log", NULL);
+    QTestState *q = qtest_initf("-M indigo-r4000 -bios %s -accel tcg -S "
+                                "-display none -d unimp -D %s "
+                                "-device sgi-gr2", prom, log);
+    const char *note = "slot 354 (X_FAST_LINE) pixel output is unimplemented";
+    g_autofree char *text = NULL;
+    int seen = 0;
+
+    run(q);
+    for (int pass = 0; pass < 2; pass++) {
+        wr(q, FAST_LINE, 0);
+        for (int i = 0; i < ARRAY_SIZE(list); i++) {
+            for (int j = 0; j < 5; j++) {
+                wr(q, DATA, list[i][j]);
+            }
+        }
+        wr(q, PRIM_END, 0);
+    }
+    g_assert_cmphex(rd(q, STATUS) & (FIN1_BIT | FIN2_BIT | FIN3_BIT), ==, 0);
+    wr(q, SYNC, 0);
+    wait_status(q, FIN3_BIT, true);
+    g_assert_cmphex(rd(q, STATUS) & (FIN1_BIT | FIN2_BIT), ==, 0);
+    qtest_quit(q);
+    g_assert_true(g_file_get_contents(log, &text, NULL, NULL));
+    for (const char *at = text; (at = strstr(at, note)); at += strlen(note)) {
+        seen++;
+    }
+    g_assert_cmpint(seen, ==, 1);
+    g_unlink(log);
+}
+
 /* The catalogue's slot and products, and the one board of the window. */
 static void test_slots(void)
 {
@@ -1436,6 +1479,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-gr2/pixel-transfer-pic1", test_pixel_transfer_pic1);
     qtest_add_func("/sgi-gr2/screendump-size", test_screendump_size);
     qtest_add_func("/sgi-gr2/slots", test_slots);
+    qtest_add_func("/sgi-gr2/fast-line-list", test_fast_line_list);
     qtest_add_func("/sgi-gr2/draw-behind-compose", test_draw_behind_compose);
     qtest_add_func("/sgi-gr2/slow-compose-holds-nothing",
                    test_slow_compose_holds_nothing);

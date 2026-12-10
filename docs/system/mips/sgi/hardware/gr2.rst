@@ -53,7 +53,7 @@ Sources
 =======
 
 The page follows the reverse-engineering notes in the gr2 repository, branch
-``origami-re``, read at commit :src:`gr2 6d3f63f`:
+``origami-re``, read at commit :src:`gr2 05dee34`:
 ``platforms/express/host-contract.md`` (what the host must provide, with the
 boot sequence in its section 10), ``platforms/express/README.md`` (the board
 family and the PROM probe), ``platforms/express/display.md`` (the display
@@ -761,14 +761,35 @@ Model limits
 
 - The microcode is stored, read back and not executed. The command words are
   interpreted. A command the interpreter does not know collects the data words
-  that follow it (*approximation*), except the eleven whose word counts the
-  engine knows (1, 22, 23, 24, 32, 33, 34, 228, 230, 246 and 354): they take
+  that follow it (*approximation*), except the ten whose word counts the
+  engine knows (1, 22, 23, 24, 32, 33, 34, 228, 230 and 246): they take
   that many words, have no modelled effect, and a data word past the count is
   reported as a stray. The raster-position command (261) takes four words
   under IRIX 6.5 and one under 6.2; the engine takes the short form when the
   next command starts with no data after it, and the next command start or an
   unstall ends it (*approximation*: a stream cannot tell the forms apart
   sooner).
+- Slot 354, the X server's stippled line, is taken and not drawn. Its token
+  word is dropped and every five words after it are one segment (pattern, x1,
+  y1, x2, y2), up to the next command. The closing group ``0xffff``, 0, 0, 0,
+  0 that every list ends with is one more segment. The five-word segments and
+  the operand layout are a *software expectation*: the HQ2 words and the X
+  driver's stores, ``platforms/express/pipeline.md``, "Slots 303 and 354", in
+  the gr2 repository at :src:`gr2 05dee34`. That the X driver is the only
+  sender, and that no HQ2 routine for the slot reaches a finish word, so the
+  slot raises no finish flag and no sender polls after it, are *inferred*: the
+  notes found no other store to the slot and no finish word in the objects
+  they searched, which shows an absence there and nothing more. Where the HQ2
+  cuts a token's words into segments is not decoded, so ending the list at the
+  next command is an *approximation*. Its discriminating tests are
+  ``test_fast_line_list`` in ``tests/qtest/sgi-gr2-test.c``, which sends two
+  lists and a following command that must run, with no finish flag from the
+  lists and one log line, and the engine's own test, which feeds the words
+  and reads the segments and the command that follows: an engine that kept
+  reading past the next command would swallow that command and fail both. The first segment after a reset
+  logs that pixel output is unimplemented, and nothing reaches the RE3. What
+  each pass of the routine writes to the RE3, the pass count and the
+  coordinate format are *unknown* in the notes, so a line is not drawn.
 - A migration with a non-empty FIFO drops the queued words: the saved state
   holds no FIFO count, so the destination's count is 0 and GIO line 0 is low
   even if the source's was high. The threshold and the INT2 mask do cross, and
@@ -848,7 +869,9 @@ it or the threshold is raised, and holding at 63 words, the graphics reset, the 
 both directions through a context save and restore and its refusals, the
 console's size for each monitor code, the catalogue slot, the refusal of a
 second Express board, of one in ``head-1`` and of an Entry board beside it
-in either order, and a migration, including one with 41 words queued.
+in either order, a list of slot 354 segments followed by another command (the
+log line, no finish flag, the next command run), and a migration, including one
+with 41 words queued.
 The same test also runs the context save and restore and the read that waits
 through the PIC1 of ``indigo-r3000``, and the R3000 PROM's
 pixel transfer (the ramp written to two rows and read back, ``fin1`` held
@@ -882,5 +905,8 @@ Open questions
 - Whether a present board's decode answers the offsets between its named
   regions, or lets the GIO bus time out into a bus error.
 - The HQ2's drain rate.
+- What a slot 354 line writes to the RE3 on each pass, how many passes it
+  makes, its coordinate format, and how the HQ2 splits one token's words into
+  segments (:ref:`sgi-gr2-model-limits`).
 - What the R3000 PROM's pixel transfer does with the pixel words, and when
   ``fin1`` rises for it (:ref:`sgi-gr2-pixel-xfer`).
