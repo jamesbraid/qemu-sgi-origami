@@ -275,7 +275,8 @@ fn tile_layout(what: &str, bytes: u32, pitch_px: u32, reg: u32, micros: &[Micro]
 }
 
 impl Config {
-    pub fn capture(st: &State, num_arrays: u32) -> R<Config> {
+    pub fn capture(st: &State, array_sizes: &[u32]) -> R<Config> {
+        let num_arrays = array_sizes.len() as u32;
         let r = |o| st.reg(o);
         let fb_base = ((r(MC_FB_LOCATION) & 0xffff) as u64) << 16;
         let mc = |a: u32| {
@@ -551,6 +552,9 @@ impl Config {
                 }
             }
         }
+        if let Some(cut) = cut_by_size(&elems, array_sizes) {
+            (elems, lasts) = (cut, num_arrays);
+        }
         need(
             lasts == num_arrays.max(1),
             "a vertex stream program with fewer ends than arrays",
@@ -636,6 +640,22 @@ impl Config {
         }
         &[]
     }
+}
+
+/// Mesa marks LAST_VEC once, on the program's last element, and gives each element its own array.
+/// Cut the program up to its first LAST_VEC into arrays by size, if that fills exactly `sizes`.
+fn cut_by_size(elems: &[Elem], sizes: &[u32]) -> Option<Vec<Elem>> {
+    let mut out = elems[..=elems.iter().position(|e| e.last)?].to_vec();
+    let (mut array, mut taken) = (0, 0);
+    for e in &mut out {
+        taken += dwords_of(e.ty) + e.skip as usize;
+        let size = *sizes.get(array)? as usize;
+        e.last = taken == size;
+        if e.last {
+            (array, taken) = (array + 1, 0);
+        }
+    }
+    (array == sizes.len()).then_some(out)
 }
 
 fn dwords_of(ty: u32) -> usize {

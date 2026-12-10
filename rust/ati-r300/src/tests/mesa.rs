@@ -3,6 +3,30 @@
 
 use super::linux::*;
 use super::mesa_ib::*;
+use crate::packet::op;
+
+/// Where a client's vertex and index buffers sit in host memory.
+const VERTEX_BUS: u32 = 0x4_0000;
+const INDEX_BUS: u32 = 0x5_0000;
+
+/// The kernel's relocation of the arrays and the indices: add the buffer's address to each offset.
+fn with_buffers(ib: &[u32]) -> Vec<u32> {
+    let mut out = ib.to_vec();
+    let mut at = 0;
+    for p in packets(ib) {
+        match (p[0] >> 30, p[0] >> 8 & 0xff) {
+            (3, o) if o == op::LOAD_VBPNTR as u32 => {
+                for i in 0..(p[1] & 0x1f) as usize {
+                    out[at + 3 + 3 * (i / 2) + i % 2] += VERTEX_BUS;
+                }
+            }
+            (3, o) if o == op::INDX_BUFFER as u32 => out[at + 2] += INDEX_BUS,
+            _ => {}
+        }
+        at += p.len();
+    }
+    out
+}
 
 /// The buffer's first pixel is the clear colour; a draw that was refused leaves it.
 const CLEAR: u32 = 0xff99_6633;
@@ -71,5 +95,37 @@ fn a_discard_kills_the_pixels_below_the_threshold_and_keeps_the_rest_opaque() {
             32..=62 => assert_eq!(p, 0xff00_ffff, "({col},{row})"),
             _ => {}
         }
+    }
+}
+
+#[test]
+fn a_triangle_fan_from_buffer_objects_draws_with_one_end_for_two_arrays() {
+    // gles-tests.c "vbo-fan": 25 vertices of position and green colour, interleaved 8 dwords apart,
+    // fetched as two arrays by one stream program that ends once, on its second element.
+    let mut b = linux_card();
+    let mut verts = Vec::new();
+    for i in 0..25 {
+        let a = i as f32 * std::f32::consts::TAU / 24.0;
+        let (x, y) = if i == 0 {
+            (0.0, 0.0)
+        } else {
+            (0.8 * a.cos(), 0.8 * a.sin())
+        };
+        verts.extend([x, y, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0].map(f32::to_bits));
+    }
+    b.ram.put(VERTEX_BUS, &verts);
+    let indices: Vec<u32> = (0..13).map(|i| (2 * i) | ((2 * i + 1) << 16)).collect();
+    b.ram.put(INDEX_BUS, &indices);
+    submit_cs(&mut b, &with_buffers(VBO_FAN), 1);
+    assert_eq!(b.notes(), Vec::<String>::new());
+    let px = pixels(&b);
+    // The 25th vertex is the 24th rim point, so the wedge from 0 to 15 degrees is not drawn.
+    for ((x, y), want) in [
+        ((32, 32), 0xff00_ff00),
+        ((52, 30), 0xff00_ff00),
+        ((52, 34), CLEAR),
+        ((4, 4), CLEAR),
+    ] {
+        assert_eq!(px[y * 64 + x], want, "({x},{y})");
     }
 }

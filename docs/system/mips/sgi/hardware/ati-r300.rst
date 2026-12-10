@@ -841,6 +841,14 @@ A stream shaped like Mesa's, for a clear and a triangle on a 64 by 64
   The model kills when any of the four components is negative (an
   *approximation*) and draws exactly the pixels GLSL says; a rule that looked
   at ``x``, ``y`` and ``z`` alone would kill nothing.
+- Mesa gives each vertex stream element its own ``LOAD_VBPNTR`` array and marks
+  ``LAST_VEC`` once, on the last element of the stream program (a float4
+  position and a float4 colour: two arrays of 4 dwords, one end). The IRIX
+  driver's streams end every array. The model takes the program up to its first
+  ``LAST_VEC`` and, if the elements (with their skipped dwords) fill the
+  arrays' sizes exactly, one array after another, runs it that way; any other
+  stream is read as before, one ``LAST_VEC`` per array, and is refused when
+  those do not match. Which of the two ends an array in the chip is *unknown*.
 - Linux accepts twelve type 3 opcodes: ``NOP``, ``LOAD_VBPNTR``,
   ``INDX_BUFFER``, the three draws and their second forms, and the three
   clears. It refuses ``SET_SCISSORS``, ``WAIT_FOR_IDLE`` and the four opcodes

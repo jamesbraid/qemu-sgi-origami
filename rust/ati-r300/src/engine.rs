@@ -341,14 +341,8 @@ impl<M: HostMem> R300Engine<M> {
             self.refuse(format!("{} indices for {n} vertices", ids.len()));
             return None;
         }
-        let mut cfg = match Config::capture(
-            self.cp.state(),
-            if walk == 3 {
-                0
-            } else {
-                self.arrays.len() as u32
-            },
-        ) {
+        let sizes: Vec<u32> = self.arrays.iter().map(|a| a.1).collect();
+        let mut cfg = match Config::capture(self.cp.state(), if walk == 3 { &[] } else { &sizes }) {
             Ok(c) => c,
             Err(why) => {
                 self.refuse(why);
