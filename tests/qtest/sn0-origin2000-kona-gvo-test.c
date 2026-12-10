@@ -309,6 +309,11 @@ static void test_video_out(void)
     load_format(s, GVO_ID, 720, 486, 30, 2);
     resize(s, GVO_ID, 0, 1023, 720, 486);
     draw_box(s, 0xff);
+    /*
+     * The worker runs the stores after they return; step before it is done
+     * and the head has no timing yet or its picture is still black.
+     */
+    kona_fence_at(s, KONA_QOM_PATH);
     qtest_clock_step(s, 200 * 1000 * 1000);
     /* Frames go out as their composes land, then the writer is real time. */
     for (int i = 0; i < 3000 && qom_int(s, GVO_QOM_PATH, "frames") < 5; i++) {
