@@ -184,9 +184,10 @@ impl<M: HostMem> Cp<M> {
     }
 
     /// Attach a monitor (`monitor::ON_VGA`, `ON_DVI`) to a card that has none: its DDC pads then
-    /// carry a slave. Before the first access.
+    /// carry a slave and its extra registers exist. Before the first access.
     pub fn attach_monitor(&mut self, flags: u64) {
         self.mon = Monitor::new(flags);
+        self.st.define(monitor::REGS.iter().map(|&(o, _)| o));
     }
 
     /// Power-on state; clears a fault. Posts `Event::Irq` if a line was up.
@@ -231,6 +232,9 @@ impl<M: HostMem> Cp<M> {
         let memory = st.memory();
         *st = State::new();
         st.set_memory(memory);
+        if mon.attached() {
+            st.define(monitor::REGS.iter().map(|&(o, _)| o));
+        }
         mon.restart([0; 2]);
         (*rptr, *wptr, *since_wb, *last_wb, *ib) = (0, 0, 0, None, [None, None]);
         me_ram.fill(0);
@@ -382,6 +386,9 @@ impl<M: HostMem> Cp<M> {
         let mut g = Get(bytes);
         let mut st = State::new();
         st.set_memory(self.st.memory());
+        if self.mon.attached() {
+            st.define(monitor::REGS.iter().map(|&(o, _)| o));
+        }
         st.load(&mut g)?;
         let (rptr, wptr) = (g.u32()?, g.u32()?);
         let since_wb = g.u64()?;
@@ -489,6 +496,20 @@ impl<M: HostMem> Cp<M> {
         })
     }
 
+    /// The register `MM_DATA` reaches: the one `MM_INDEX` names. Bit 31, the form for board memory
+    /// through the window, and the port's own offsets are refused and noted.
+    fn mm_target(&mut self) -> Option<u32> {
+        let idx = self.st.reg(monitor::MM_INDEX);
+        let t = idx & 0xfffc;
+        if idx >> 16 != 0 || t == monitor::MM_INDEX || t == monitor::MM_DATA {
+            self.note(N_UNMODELLED, monitor::MM_INDEX, || {
+                format!("R300: MM_DATA with MM_INDEX {idx:#x} is not modelled; it reaches nothing")
+            });
+            return None;
+        }
+        Some(t)
+    }
+
     /// A register as a read gives it.
     fn reg_value(&mut self, off: u32) -> u32 {
         match off {
@@ -503,6 +524,13 @@ impl<M: HostMem> Cp<M> {
             regs::CRTC_VLINE => self.head_timing(Head::One).0,
             regs::CRTC2_VLINE => self.head_timing(Head::Two).0,
             regs::VAP_PVS_VECTOR_INDX => self.st.pvs_position().0,
+            monitor::MM_DATA if self.mon.attached() => match self.mm_target() {
+                Some(t) => match self.read(t, 32) {
+                    Read::Value(v) => v as u32,
+                    _ => 0,
+                },
+                None => 0,
+            },
             _ => self.mon.read(off, self.st.readback(off)),
         }
     }
@@ -554,6 +582,8 @@ impl<M: HostMem> Cp<M> {
                 | regs::GA_SOFT_RESET
                 | regs::WAIT_UNTIL
                 | regs::PALETTE_DATA
+                | monitor::PALETTE_30_DATA
+                | monitor::MM_DATA
                 | regs::CP_ME_RAM_DATAH
                 | regs::CP_ME_RAM_DATAL
                 | regs::CP_IB_BUFSZ
@@ -645,6 +675,12 @@ impl<M: HostMem> Cp<M> {
     /// `ring` is true for a write a packet makes; `last` that it is the final
     /// register write of its packet.
     fn write_reg(&mut self, off: u32, val: u32, ring: bool, last: bool) {
+        if off == monitor::MM_DATA && self.mon.attached() {
+            if let Some(t) = self.mm_target() {
+                self.write_reg(t, val, ring, last);
+            }
+            return;
+        }
         if !self.st.write(off, val) {
             self.note(N_UNDEFINED, off, || {
                 format!("R300: write of {val:#x} to undefined register {off:#x}")

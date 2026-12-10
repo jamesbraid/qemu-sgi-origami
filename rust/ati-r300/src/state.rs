@@ -3,6 +3,7 @@
 //! vertex shader's instruction and constant memory behind its index and
 //! data ports. A back end reads it; nothing here acts on a value.
 
+use crate::monitor;
 use crate::regs::{self, REGS};
 use crate::snap::{Get, Put};
 
@@ -99,6 +100,13 @@ impl State {
         u64::from(self.memory)
     }
 
+    /// Take writes to `offs` as well, which a board with a monitor has registers at.
+    pub fn define(&mut self, offs: impl IntoIterator<Item = u32>) {
+        for o in offs {
+            self.defined[(o / 4) as usize] = true;
+        }
+    }
+
     /// Whether the definitions (or the scratch window) name `off`.
     pub fn defined(&self, off: u32) -> bool {
         off.is_multiple_of(4) && off < WINDOW && self.defined[(off / 4) as usize]
@@ -160,6 +168,13 @@ impl State {
                 }
             }
             regs::PALETTE_INDEX => self.pal_pos = val & 0xff,
+            // The 10-bit port steps the same index; the entry keeps each component's top 8 bits.
+            monitor::PALETTE_30_DATA => {
+                let c = |shift: u32| val >> shift & 0x3ff;
+                let (r, g, b) = (c(20) >> 2, c(10) >> 2, c(0) >> 2);
+                self.palette[self.pal_pos as usize] = r << 16 | g << 8 | b;
+                self.pal_pos = (self.pal_pos + 1) & 0xff;
+            }
             regs::PALETTE_DATA => {
                 self.palette[self.pal_pos as usize] = val & 0xff_ffff;
                 self.pal_pos = (self.pal_pos + 1) & 0xff;

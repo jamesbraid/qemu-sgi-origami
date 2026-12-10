@@ -42,6 +42,7 @@ pub const DAC_CRC_EN: u32 = 3 << 19;
 pub const DAC_CRC_BG: u32 = 0xd18;
 pub const DAC_CRC_R: u32 = 0xd1c;
 pub const CRTC_STATUS: u32 = 0x5c;
+pub const DAC_CNTL2: u32 = 0x7c;
 pub const CRTC2_STATUS: u32 = 0x3fc;
 pub const CRTC_VLINE: u32 = 0x210;
 pub const CRTC2_VLINE: u32 = 0x310;

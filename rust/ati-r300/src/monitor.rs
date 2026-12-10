@@ -1,13 +1,34 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! A monitor on the DDC pads: Y follows the open-drain wired AND of the host and an EDID slave.
-//! Off unless the shell attaches one; the manual page has the pad layout, the ratings and sources.
+//! A monitor on the DDC pads and its load-detect comparators: Y follows the open-drain wired AND
+//! of the host and an EDID slave. Off unless the shell attaches one; the manual page has the rest.
+
+use crate::regs;
 
 pub const GPIO_VGA_DDC: u32 = 0x60;
 pub const GPIO_DVI_DDC: u32 = 0x64;
+/// `MM_INDEX` and `MM_DATA`: the register window's own index port and data port.
+pub const MM_INDEX: u32 = 0x0;
+pub const MM_DATA: u32 = 0x4;
+pub const PALETTE_30_DATA: u32 = 0xb8;
 
 /// Flags for `Monitor::new`: an EDID on the VGA connector's pad or the DVI connector's.
 pub const ON_VGA: u64 = crate::ffi::ATI_R300_MONITOR_VGA;
 pub const ON_DVI: u64 = crate::ffi::ATI_R300_MONITOR_DVI;
+
+/// Registers a card with a monitor takes that the definitions lack (`radeon_reg.h` names); the
+/// first three act (see `Cp` and `State`), the rest only store.
+pub const REGS: &[(u32, &str)] = &[
+    (MM_INDEX, "MM_INDEX"),
+    (MM_DATA, "MM_DATA"),
+    (PALETTE_30_DATA, "PALETTE_30_DATA"),
+    (0x130, "HOST_PATH_CNTL"),
+    (0x15c, "AGP_BASE_2"),
+    (0x170c, "R300_DST_PIPE_CONFIG"),
+    (0x278, "FP_HORZ_VERT_ACTIVE"),
+    (0x33c, "CRTC2_DISPLAY_BASE_ADDR"),
+    (0x3c0, "GENS0_GENMO"),
+    (0xf5c, "AGP_STATUS"),
+];
 
 const SDA_A: u32 = 1 << 0;
 const SCL_A: u32 = 1 << 1;
@@ -15,6 +36,13 @@ const SDA_Y: u32 = 1 << 8;
 const SCL_Y: u32 = 1 << 9;
 const SDA_EN: u32 = 1 << 16;
 const SCL_EN: u32 = 1 << 17;
+
+/// `DAC_CNTL` bit 3 turns the primary DAC's comparator on and bit 7 is its output.
+const DAC_CMP_EN: u32 = 1 << 3;
+const DAC_CMP_OUTPUT: u32 = 1 << 7;
+/// `DAC_CNTL2` bit 7 turns the second DAC's comparator on and bit 10 is its output (R3xx).
+const DAC2_CMP_EN: u32 = 1 << 7;
+const DAC2_CMP_OUT_B: u32 = 1 << 10;
 
 const DDC_ADDR: u8 = 0x50;
 
@@ -254,7 +282,16 @@ impl Monitor {
                 | if sda { SDA_Y } else { 0 }
                 | if scl { SCL_Y } else { 0 };
         }
-        stored
+        // A comparator reads set while it is on and the DAC has a monitor behind it
+        // (*approximation*: the delay and what a real one reads are *unknown*).
+        let cmp = |on: bool, en: u32, out: u32| {
+            stored & !out | if on && stored & en != 0 { out } else { 0 }
+        };
+        match off {
+            regs::DAC_CNTL => cmp(self.flags & ON_VGA != 0, DAC_CMP_EN, DAC_CMP_OUTPUT),
+            regs::DAC_CNTL2 => cmp(self.flags & ON_DVI != 0, DAC2_CMP_EN, DAC2_CMP_OUT_B),
+            _ => stored,
+        }
     }
 }
 
