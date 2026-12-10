@@ -1426,11 +1426,11 @@ The driver streams buffers through the four slots in turn,
    with one valid bit, to arm both (:ref:`sgi-xt-digvid-pipes`),
    *software expectation*.
 5. At the end it clears the enable bit, stops interrupts, and, on the
-   pipe on the IP27 and IP35 builds, stores the abort bit when it leaves
-   with an error and the board reported none. The IP30 build does not
-   store the abort there; whether that is deliberate is
-   *unknown*. The abort bit is still reachable on the IP30 through the
-   abort and signal-loss paths.
+   pipe, stores the abort bit when it leaves with an error and the board
+   reported none. The IP30 build has the same store in its abort routine,
+   :src:`dm2-driver-ip30-1.1.3 0x14bcc`, *software expectation*, as the
+   IP27 and IP35 builds do. Which of the IP30 build's paths reach it is
+   *unknown*.
 
 The driver never reads a board register to learn that a slot finished: it
 sleeps on a per-slot semaphore that the interrupt side posts from the
