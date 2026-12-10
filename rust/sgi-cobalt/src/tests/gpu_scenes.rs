@@ -1335,6 +1335,35 @@ fn apart_copy() -> Scene {
     s.finish()
 }
 
+fn overlapping_rect_copies() -> Scene {
+    // A copy onto itself, in every direction: the reference reads every texel before it stores
+    // any, so each is as a copy through a temporary.
+    let mut s = pin(
+        "pin screen copy onto itself, all four ways, rendering-engine.rst GPU back end",
+        FMT32,
+        mode::TEXTURE | mode::PIXEL_XFER,
+    );
+    let mut g = Rng::new(0x0ee1c0);
+    fill_tile(&mut s, &mut g, SCREEN, Fill::Noise);
+    s.put(H_BIAS, &[fl(0.5), fl(0.5)]);
+    s.put(H_TEX, &[FMT32 | (SCREEN_ID as u32) << 19, 0, 0, 0]);
+    let c = |x: f32, y: f32, u: f32, w: f32| V { st: Some([u, w]), ..v(x, y) };
+    for (i, (ox, oy)) in [(3.0, 2.0), (-3.0, -2.0), (3.0, 0.0), (-3.0, 0.0), (0.0, 4.0), (0.0, -4.0), (5.0, -7.0)]
+        .into_iter()
+        .enumerate()
+    {
+        let (x, y, w, h) = (4.0 + 60.0 * (i % 2) as f32, 4.0 + 28.0 * (i / 2) as f32, 40.0, 20.0);
+        s.prim(STRIP);
+        s.vertices(&[
+            c(x, y, x + ox, y + oy),
+            c(x + w, y, x + w + ox, y + oy),
+            c(x, y + h, x + ox, y + h + oy),
+            c(x + w, y + h, x + w + ox, y + h + oy),
+        ]);
+    }
+    s.finish()
+}
+
 fn polygon_offset() -> Vec<Scene> {
     // A red triangle writes depth 0.4; a green one under a polygon offset, sloping from 0.30 to
     // 0.37, then wins (LESS) only where the offset leaves it nearer. Cases are cells of a grid.
@@ -2827,6 +2856,7 @@ pub fn pinning_scenes() -> Vec<Scene> {
     out.extend(polygon_offset());
     out.push(big_triangles());
     out.push(apart_copy());
+    out.push(overlapping_rect_copies());
     out.extend([
         origin_clip(),
         scissor_origin(),
