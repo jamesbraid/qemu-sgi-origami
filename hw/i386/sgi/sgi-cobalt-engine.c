@@ -189,7 +189,7 @@ static void cobalt_check_fault(SGICobaltEngineState *s)
 }
 
 /* Collect the engine's events and the interrupt level. */
-static void cobalt_pump(SGICobaltEngineState *s)
+static void cobalt_pump_events(SGICobaltEngineState *s)
 {
     IrisEngineEvent ev[8];
     IrisEnginePump pump;
@@ -214,22 +214,32 @@ static void cobalt_pump(SGICobaltEngineState *s)
         }
     }
     cobalt_update_irq(s);
-    cobalt_pool_sync(s);
     s->in_pump = false;
 }
 
-/* A look, like a write, may not reach the engine's own window. */
+static void cobalt_pump(SGICobaltEngineState *s)
+{
+    cobalt_pump_events(s);
+    cobalt_pool_sync(s);
+}
+
+/*
+ * The processor's bottom half and the poll timer. A look, like a write, may
+ * not reach the engine's own window. The pool sync waits for the guard to
+ * clear: its memory transaction flushes the coalesced stores.
+ */
 static void cobalt_main_pump(void *opaque)
 {
     SGICobaltEngineState *s = opaque;
     MemReentrancyGuard *guard = &DEVICE(s)->mem_reentrancy_guard;
-    bool was_engaged;
 
+    /* The flush replays window stores, which an engaged guard would drop. */
+    assert(!guard->engaged_in_io);
     qemu_flush_coalesced_mmio_buffer();
-    was_engaged = guard->engaged_in_io;
     guard->engaged_in_io = true;
-    cobalt_pump(s);
-    guard->engaged_in_io = was_engaged;
+    cobalt_pump_events(s);
+    guard->engaged_in_io = false;
+    cobalt_pool_sync(s);
 }
 
 static void cobalt_notify(void *opaque)
@@ -798,8 +808,11 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         .opaque = s,
     };
     sgi_engine_host_init(&host, &s->host);
-    s->bh = qemu_bh_new_guarded(cobalt_main_pump, s,
-                                &DEVICE(s)->mem_reentrancy_guard);
+    /*
+     * Unguarded: the pump flushes the coalesced ring, which a guarded
+     * bottom half would replay with the guard engaged.
+     */
+    s->bh = qemu_bh_new(cobalt_main_pump, s);
     s->poll_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, cobalt_main_pump, s);
     if (s->gpu == COBALT_GPU_GPU) {
         s->engine = sgi_gpu_cobalt_engine_new(&cfg, &host, s->gpu_dev);
