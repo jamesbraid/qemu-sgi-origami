@@ -15,7 +15,7 @@ pub const PALETTE_30_DATA: u32 = 0xb8;
 pub const ON_VGA: u64 = crate::ffi::ATI_R300_MONITOR_VGA;
 pub const ON_DVI: u64 = crate::ffi::ATI_R300_MONITOR_DVI;
 
-/// Registers a card with a monitor takes that the definitions lack (`radeon_reg.h` names); the
+/// Registers a card with a monitor takes that the definitions lack (`radeon_reg.h` and Mesa names); the
 /// first three act (see `Cp` and `State`), the rest only store.
 pub const REGS: &[(u32, &str)] = &[
     (MM_INDEX, "MM_INDEX"),
@@ -28,6 +28,7 @@ pub const REGS: &[(u32, &str)] = &[
     (0x33c, "CRTC2_DISPLAY_BASE_ADDR"),
     (0x3c0, "GENS0_GENMO"),
     (0xf5c, "AGP_STATUS"),
+    (0x2184, "VAP_VSM_VTX_ASSM"),
 ];
 
 const SDA_A: u32 = 1 << 0;
