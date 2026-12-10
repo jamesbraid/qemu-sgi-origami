@@ -256,6 +256,14 @@ documents:
     rights: published
     obtain:
       url: https://techpubs.jurassic.nl/library/manuals/4000/007-4634-002/pdf/007-4634-002.pdf
+  007-4647-001:
+    title: "SGI DMediaPro DM3 Board User's Guide"
+    publisher: Silicon Graphics
+    kind: manual
+    locator: page
+    rights: published
+    obtain:
+      url: https://techpubs.jurassic.nl/library/manuals/4000/007-4647-001/pdf/007-4647-001.pdf
   007-4653-001:
     title: "SGI Origin 3900 Server User's Guide"
     publisher: Silicon Graphics
@@ -770,7 +778,7 @@ web:
     rights: obtain-only
     obtain:
       url: https://just.graphica.com.au/tips/what-is-inside-that-box-sgi-hinv/#onyx-350-with-infinitereality4
-      sha256: e165c7a004c18bd6dd079566f3d81fdfeaf5ba5f4057656ebdcb7f734e707ce8
+      sha256: de89ddb9b4495cf14467629a6b3e6348b74a1899bfdecd3e6845e46b1002b4da
   irixnet-thread-2263:
     title: "IRIXnet thread 2263, owner Onyx 4 inventory"
     publisher: "IRIXnet forums"
@@ -1825,6 +1833,16 @@ web:
     rights: obtain-only
     obtain:
       url: https://just.graphica.com.au/tips/what-is-inside-that-box-sgi-hinv/#quad-cpu-v12-tezro
+      sha256: de89ddb9b4495cf14467629a6b3e6348b74a1899bfdecd3e6845e46b1002b4da
+  irixnet-thread-3009:
+    title: "IRIXnet thread 3009, post 21255, two-module Onyx 350 hinv -mv"
+    publisher: "IRIXnet forums"
+    kind: capture
+    locator: post
+    rights: obtain-only
+    obtain:
+      url: https://forums.irixnet.org/thread-3009.html
+      sha256: 587718ef8e838ae6270d439bb069e9c7f3ed669f858b1951aa12e0ecada206eb
   irixnet-post-26015:
     title: "IRIXnet thread 785, post 26015, Tezro hinv -vm"
     publisher: "IRIXnet forums"
@@ -2471,6 +2489,30 @@ firmware:
       distribution: "DMediaPro DM2 and DM3 Software 1.1.3 CD set, installed as the IP30 kernel object of the video option; addresses are offsets into the object's text section"
       image: container
       sha256: 952c3d9ecca0864360619236b807e38c58f5025a90e85745b956ee7a275d772b
+  dm2-driver-ip35-1.1.3:
+    title: "DMediaPro DM2 and DM3 kernel driver object for IP35"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "DMediaPro DM2 and DM3 software, Origin 300, Origin 350, Onyx 350, Tezro and Origin 3000 IP35 kernel object"
+    version: "1.1.3"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "DMediaPro DM2 and DM3 Software 1.1.3 CD set, installed as the IP35 kernel object of the video option; addresses are offsets into the object's text section"
+      image: container
+      sha256: 64c024a59b6b1dd7962af6d7857e83ff93ef29e498816b91c524a4d00fab1976
+  dm2-driver-ip27-1.1.3:
+    title: "DMediaPro DM2 and DM3 kernel driver object for IP27"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "DMediaPro DM2 and DM3 software, Origin 2000 and Onyx2 IP27 kernel object"
+    version: "1.1.3"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "DMediaPro DM2 and DM3 Software 1.1.3 CD set, installed as the IP27 kernel object of the video option; addresses are offsets into the object's text section"
+      image: container
+      sha256: 138ab5488ed6263b14582c61cf324a79929459ba62f29f92113fed36630f38ae
   dm2-library-1.1.3:
     title: "DMediaPro DM2 OpenML module"
     publisher: Silicon Graphics
@@ -2666,6 +2708,18 @@ firmware:
       distribution: "IRIX 6.5.30 installation of the IP30 kernel, a linked image; addresses are its link addresses without the 0xa800000000000000 prefix"
       image: payload
       sha256: 607a432f441d15f747d34d593a115c691bf87bcd16275114be894db31fae125b
+  ip35-kernel-6.5.30:
+    title: "IP35 kernel object of IRIX 6.5.30"
+    publisher: Silicon Graphics
+    kind: firmware
+    product: "Origin 300, Origin 350, Onyx 350, Fuel and Tezro IP35-family installed kernel object"
+    version: "6.5.30"
+    locator: address
+    rights: obtain-only
+    obtain:
+      distribution: "IRIX 6.5.30 installation media, the IP35 kernel's relocatable object; addresses are offsets into the object's text section"
+      image: container
+      sha256: 2e847fdcadfdb958f84acf54ac91325980a0bfcce282f89b6df70da1043b47c4
   ip30-scsi-driver-6.5.30:
     title: "IP30 QLogic SCSI driver object"
     publisher: Silicon Graphics

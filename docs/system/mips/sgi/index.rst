@@ -178,6 +178,7 @@ Graphics
    hardware/1600sw-flat-panel-adapter
    hardware/vice
    hardware/xt-digvid
+   hardware/dm3
    hardware/xt-hdio
    hardware/galileo
    hardware/divo

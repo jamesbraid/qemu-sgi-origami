@@ -120,6 +120,7 @@ docs/system/mips/sgi/sn.rst
 docs/system/mips/sgi/vocabulary.rst
 docs/system/mips/sgi/hardware/xbow.rst
 docs/system/mips/sgi/hardware/xbridge.rst
+docs/system/mips/sgi/hardware/dm3.rst
 docs/system/mips/sgi/hardware/xt-digvid.rst
 docs/system/mips/sgi/hardware/xt-hdio.rst
 docs/system/mips/sgi/video-io.rst
