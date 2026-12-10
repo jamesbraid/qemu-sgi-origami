@@ -1931,9 +1931,9 @@ fn what_the_kernels_refuse_is_counted_by_reason_and_named() {
         let (_, stats, mut gpu) = frag_tests::run_gpu(s.expect(key), new_gpu(&a, POOL_PAGES));
         (stats, gpu.fault().map(str::to_string))
     };
-    let (s, fault) = run("8-bit buffer");
-    assert_eq!((s.cpu_routed, s.why[Why::Colour8 as usize]), (0, 1));
-    assert!(fault.is_some_and(|f| f.contains(WHY[Why::Colour8 as usize])));
+    let (s, fault) = run("pin pixel copy: overlapping");
+    assert_eq!((s.cpu_routed, s.why[Why::ReadsWrites as usize]), (0, 1));
+    assert!(fault.is_some_and(|f| f.contains(WHY[Why::ReadsWrites as usize])));
     let (s, fault) = run("points and one-pixel lines");
     assert_eq!(s.cpu_routed, 1);
     assert!(fault.is_some_and(|f| f.contains("3D point")));

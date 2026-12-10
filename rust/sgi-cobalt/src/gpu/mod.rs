@@ -209,6 +209,8 @@ pub struct Gpu3d {
     /// The fault is a draw the kernels refuse, not a failed device.
     #[cfg(test)]
     refusing: bool,
+    /// The notes the CPU reference makes of the draws taken, for the engine to say once.
+    notes: Vec<(u32, &'static str)>,
     pub stats: Stats,
     pub(crate) adapter: String,
 }
@@ -274,6 +276,7 @@ impl Gpu3d {
             skipped: None,
             #[cfg(test)]
             refusing: false,
+            notes: Vec::new(),
             stats: Stats::default(),
             adapter: gpu.caps.adapter.clone(),
         })
@@ -494,14 +497,28 @@ impl Gpu3d {
             .get_or_insert_with(|| format!("the GPU ({adapter}) failed {when}: {why}"));
     }
 
+    /// The notes the draws since the last call made.
+    pub(crate) fn take_notes(&mut self) -> Vec<(u32, &'static str)> {
+        std::mem::take(&mut self.notes)
+    }
+
     fn take<M: Memory>(&mut self, st: &State, mem: &mut M, p: Prepared) {
         let (t, flushing) = (Instant::now(), self.pool.phases.flush_ns);
+        let p = match p {
+            Prepared::Noted(n, inner) => {
+                self.notes.extend(n);
+                *inner
+            }
+            p => p,
+        };
         match p {
             Prepared::Nothing => {}
             Prepared::Refuse(why) => self.refuse(why),
             Prepared::Log(msg) => mem.log(LogKind::GuestError, msg),
             Prepared::Unimp(note) => self.skipped = Some(note),
             Prepared::Unsupported(what) => self.unsupported(what),
+            Prepared::Noted(..) => unreachable!("notes are not nested"),
+            Prepared::Many(all) => all.into_iter().for_each(|p| self.take(st, mem, p)),
             Prepared::Draw(d) => self.record(st, mem, *d),
         }
         let spent = t.elapsed().as_nanos() as u64;
@@ -557,7 +574,22 @@ impl Gpu3d {
         // Pixels a primitive reads while it stores them have no order across tiles.
         let apart = reads.as_ref().is_some_and(|r| r.apart);
         if self.now_written.meets(&self.now_read) && !apart {
-            return self.refuse(Why::ReadsWrites);
+            let ids = |r: &Reads| r.descs.iter().map(|d| d.0).collect::<Vec<_>>();
+            let kind = match (d.slot.flags & XFER != 0, d.tex.is_some()) {
+                (true, _) => "pixel transfer",
+                (_, true) => "texture",
+                _ => "2D draw",
+            };
+            self.stats.why[Why::ReadsWrites as usize] += 1;
+            let what = format!(
+                "{} ({kind} from texels {:?} of descriptors {:?} into pixels {:?} of descriptor {:?})",
+                WHY[Why::ReadsWrites as usize],
+                reads.as_ref().map(|r| r.reach),
+                reads.as_ref().map(|r| ids(r)),
+                d.bbox,
+                d.colour.map(|c| c.id),
+            );
+            return self.unsupported(&what);
         }
         let hazard = self.written.meets(&self.now_read) || self.read.meets(&self.now_written);
         if hazard {

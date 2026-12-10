@@ -145,6 +145,8 @@ pub(super) struct Reads {
     pub descs: Vec<(usize, BufCfg)>,
     /// The bytes it reads are none that it stores, though they share pages with them.
     pub apart: bool,
+    /// The texels a transfer or rectangle reads: first and last column and row, for a fault's message.
+    pub reach: [i64; 4],
 }
 
 /// A box of bytes: first and last byte column, first and last row.
@@ -329,8 +331,32 @@ pub(super) enum Prepared {
     Unimp((u32, &'static str)),
     /// The kernels do not draw it by design: a device fault names it.
     Unsupported(&'static str),
+    /// The notes the CPU reference makes for the draw, then the draw itself.
+    Noted(Notes, Box<Prepared>),
+    /// These draws, each after the batch before it has run.
+    Many(Vec<Prepared>),
     Draw(Box<Draw>),
 }
+
+/// The notes the CPU reference makes, as key and text: the engine says each once.
+pub(super) type Notes = Vec<(u32, &'static str)>;
+
+impl Prepared {
+    /// `self` after the notes `n`.
+    pub(super) fn noted(self, mut n: Notes) -> Prepared {
+        match self {
+            Prepared::Noted(m, p) => {
+                n.extend(m);
+                Prepared::Noted(n, p)
+            }
+            p if n.is_empty() => p,
+            p => Prepared::Noted(n, Box::new(p)),
+        }
+    }
+}
+
+/// The guest error the CPU reference logs for a draw buffer it cannot decode.
+pub(super) const NO_BUFFER: &str = "sgi-cobalt-engine: draw buffer descriptor is not usable";
 
 struct V {
     x: i64,
@@ -346,67 +372,106 @@ fn ceil64(v: i64) -> i64 {
     -(-v).div_euclid(64)
 }
 
-/// The buffers the state draws into, or None where the CPU reference notes
-/// or logs something, or reaches memory the kernel does not.
-fn buffers(st: &State) -> Result<(Option<BufCfg>, Option<BufCfg>), Why> {
+/// The buffers a 3D draw goes to, what the CPU reference notes of the state (and goes on to draw
+/// without), and whether the stencil test runs.
+struct Buffers {
+    colour: Option<BufCfg>,
+    depth: Option<BufCfg>,
+    stencil: bool,
+    notes: Notes,
+}
+
+/// The buffers the state draws into, as `Target::new` finds them: the notes it makes and draws
+/// on from (a blend code outside the tables, a depth or stencil test it cannot hold), or the
+/// outcome where it draws nothing (a buffer it cannot decode, an 8-bit one) or the kernels do
+/// not reach (a flat buffer).
+fn buffers(st: &State) -> Result<Buffers, Prepared> {
     if st.mode & CPU_ONLY != 0 {
-        return Err(Why::XferMode);
+        return Err(Prepared::Refuse(Why::XferMode));
     }
-    // The CPU logs a blend code it has no table for.
+    let mut notes = Notes::new();
     if st.mode & mode::BLEND != 0 && st.mode & mode::LOGIC_OP == 0 {
         let w = st.blend[0];
         if w >> 28 > 11 || w >> 24 & 15 > 12 || w >> 20 & 15 > 4 {
-            return Err(Why::BlendCode);
+            notes.push((0x8_0400, "blend factor or equation outside the known codes"));
         }
     }
     let f = st.colour_fmt;
     let colour = if st.mode & mode::COLOUR_DISCARD != 0 {
         None
     } else {
-        let bpp = match Depth::from_field(color_format::buf_depth::get(f)) {
-            Some(Depth::B16) => 2,
-            Some(Depth::B32) => 4,
-            Some(Depth::B8) => return Err(Why::Colour8),
-            None => return Err(Why::ColourDesc),
+        let found = Depth::from_field(color_format::buf_depth::get(f)).and_then(|d| {
+            let id = color_format::desc_id::get(f) as usize;
+            Some((d, id, surface(st, id, color_format::linear::get(f) != 0)?))
+        });
+        let Some((depth, id, s)) = found else {
+            return Err(Prepared::Log(NO_BUFFER).noted(notes));
         };
-        let id = color_format::desc_id::get(f) as usize;
-        let s = surface(st, id, color_format::linear::get(f) != 0).ok_or(Why::ColourDesc)?;
+        let bpp = match depth {
+            Depth::B16 => 2,
+            Depth::B32 => 4,
+            Depth::B8 => {
+                notes.push((0x8_0100, "drawing into an 8-bit buffer"));
+                return Err(Prepared::Nothing.noted(notes));
+            }
+        };
         if s.is_flat() {
-            return Err(Why::ColourFlat);
+            return Err(Prepared::Refuse(Why::ColourFlat));
         }
         Some(BufCfg::new(id, st.desc[id] as u32, bpp, 0))
     };
-    let depth = if st.mode & (mode::DEPTH_TEST | mode::DEPTH_WRITE | mode::STENCIL_TEST) != 0 {
+    let (test, stencil_on) = (
+        st.mode & (mode::DEPTH_TEST | mode::DEPTH_WRITE) != 0,
+        st.mode & mode::STENCIL_TEST != 0,
+    );
+    let (mut depth, mut stencil) = (None, false);
+    if test || stencil_on {
         let w = st.depth_fmt;
-        let (fmt, bpp) = match w >> 29 {
-            1 => (1, 2),
-            6 => (2, 4),
-            _ => return Err(Why::DepthFormat),
+        let fmt = match w >> 29 {
+            1 => Some((1, 2)),
+            6 => Some((2, 4)),
+            _ => None,
         };
-        // Only the 24-bit word has a stencil byte; the CPU logs the test on a 16-bit one.
-        if fmt == 1 && st.mode & mode::STENCIL_TEST != 0 {
-            return Err(Why::Stencil16);
-        }
         let id = sz_format::desc_id::get(w) as usize;
-        if surface(st, id, false).ok_or(Why::DepthDesc)?.is_flat() {
-            return Err(Why::DepthFlat);
+        match fmt.zip(surface(st, id, false)) {
+            Some(((fmt, bpp), s)) => {
+                if s.is_flat() {
+                    return Err(Prepared::Refuse(Why::DepthFlat));
+                }
+                depth = Some(BufCfg::new(id, st.desc[id] as u32, bpp, fmt));
+                // Only the 24-bit word has a stencil byte.
+                stencil = stencil_on && fmt == 2;
+            }
+            None => notes.push((0x8_0101, "depth test without a depth buffer")),
         }
-        Some(BufCfg::new(id, st.desc[id] as u32, bpp, fmt))
-    } else {
-        None
-    };
-    Ok((colour, depth))
+        if stencil_on && !stencil {
+            notes.push((0x8_0102, "stencil test without a 24-bit depth buffer"));
+        }
+    }
+    Ok(Buffers {
+        colour,
+        depth,
+        stencil,
+        notes,
+    })
 }
 
 /// Replays `draw3d::triangle` up to its raster loop, then reports what the
 /// kernel needs. Every early return there is `Nothing` here, and every
 /// state it would log about is `Refuse`.
 pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
-    // The CPU logs a texture state it cannot sample and draws untextured.
+    // The CPU notes a texture state it cannot sample and draws untextured.
+    let mut tex_note = Notes::new();
     let tex = if st.mode & mode::TEXTURE != 0 {
         match tex::config(st) {
             Some(c) => Some(c),
-            None => return Prepared::Refuse(Why::TexState),
+            None => match crate::texture::Sampler::new(st) {
+                Err(what) => {
+                    tex_note.push((0x8_0600, what));
+                    None
+                }
+                Ok(_) => return Prepared::Refuse(Why::TexState),
+            },
         }
     } else {
         None
@@ -446,10 +511,16 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
     let (flat, flat_sec) = (v2.rgba, v2.sec);
     let (a, b, c) = if area > 0 { (v0, v1, v2) } else { (v0, v2, v1) };
     let area = area.abs();
-    let (colour, depth) = match buffers(st) {
+    let Buffers {
+        colour,
+        depth,
+        stencil: stencil_on,
+        mut notes,
+    } = match buffers(st) {
         Ok(b) => b,
-        Err(why) => return Prepared::Refuse(why),
+        Err(p) => return p.noted(tex_note),
     };
+    notes.extend(tex_note);
     if area >= TRIANGLE_LIMIT || [&a, &b, &c].iter().any(|v| v.x.abs().max(v.y.abs()) >= REACH_LIMIT) {
         return Prepared::Refuse(Why::AreaLimit);
     }
@@ -458,7 +529,7 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
         return if textured {
             Prepared::Refuse(Why::TexNoOutput)
         } else {
-            Prepared::Nothing
+            Prepared::Nothing.noted(notes)
         };
     }
     let (lo, hi) = (corner(st.scissor[0]), corner(st.scissor[1]));
@@ -481,7 +552,7 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
     let (x0, x1) = reach(&xs, bounds[0], bounds[2]);
     let (y0, y1) = reach(&ys, bounds[1], bounds[3]);
     if x0 > x1 || y0 > y1 {
-        return Prepared::Nothing;
+        return Prepared::Nothing.noted(notes);
     }
     let on = |bit: u32| st.mode & bit != 0;
     let logic = on(mode::LOGIC_OP);
@@ -498,7 +569,7 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
         (colour.is_some() && on(mode::BLEND) && !logic, BLEND),
         (colour.is_some() && logic, LOGIC),
         (colour.is_some() && on(mode::COLOUR_MASK), MASK),
-        (depth.is_some() && on(mode::STENCIL_TEST), STENCIL),
+        (depth.is_some() && stencil_on, STENCIL),
         (textured, TEX),
         // Only a 16-bit colour buffer is dithered, as the CPU reference does.
         (
@@ -571,4 +642,5 @@ pub(super) fn prepare(st: &State, tri: &[Win; 3]) -> Prepared {
         tex,
         reads: None,
     }))
+    .noted(notes)
 }

@@ -297,6 +297,7 @@ fn textured_rect(st: &State, q: &[[u32; 4]; 4], r: [i32; 4]) -> Prepared {
     let mut reads = Reads {
         pages: Vec::new(),
         descs: vec![(src_id, src)],
+        reach: [i64::from(cs.0), i64::from(rs.0), i64::from(cs.1), i64::from(rs.1)],
         apart: super::raster::bytes_apart(
             &st.tlb,
             &cfg,
