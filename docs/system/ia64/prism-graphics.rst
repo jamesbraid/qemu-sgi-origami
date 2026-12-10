@@ -116,7 +116,7 @@ The slot's facts
 ----------------
 
 The catalogue's slot ``xg2n-pipe`` offers the ``voyager`` product ``x2`` (the
-FireGL X2) with four facts that the Onyx 4's G2 slots leave to the card's own
+FireGL X2) with five facts that the Onyx 4's G2 slots leave to the card's own
 defaults. QEMU fills each in for a pipe that leaves it unset and refuses another
 value, so the default pipe and a ``-device`` are the same card, and none is a
 launch input:
@@ -141,6 +141,11 @@ launch input:
    * - ``secondary-function``
      - on
      - the 2019 boot log shows two functions (*inferred*, above)
+   * - ``monitor``
+     - vga
+     - a CRT on the VGA connector, so Linux finds ``VGA-1`` connected
+       (:ref:`prism-graphics-radeon`); the model's choice, whether a Prism has
+       one is *unknown*
 
 Which frame buffer size is right is *unknown*. The Onyx 4 user's guide gives
 256 MB a pipe on the FireGL X2 (:src:`007-4634-002`; *established* for that
@@ -151,8 +156,9 @@ the memory it models, so it cannot show both. The slot therefore models what the
 PROM sees, 128 MiB, and the Onyx 4's pipes keep the card's 256 MiB. The slot's
 product is rated ``approximated`` and its limitations list this, the other BAR
 sizes, the secondary function's ID ``4e6b`` and class ``0x038000`` (*inferred*),
-whether the board carries an option ROM, the AGP status the card reports and the
-TIOCA's reset values and GART fetch behaviour (:ref:`sgi-tioca`).
+whether the board carries an option ROM, the AGP status the card reports, the
+monitor and the TIOCA's reset values and GART fetch behaviour
+(:ref:`sgi-tioca`).
 
 The PROM never tests vendor or device ID: it prints them and stores function
 0's in its configuration record (*software expectation*). It sizes each BAR
@@ -323,7 +329,7 @@ what a run showed.
      - with no ROM the generic table of a DVI-I, a VGA and an S-video connector;
        ``VGA-1`` is connected when its DDC pad acknowledges address ``0x50`` and
        serves an EDID header, and a forced detect may use the DAC comparator
-     - the pipe fits a CRT on the VGA connector (``monitor=vga``): the DDC pad's
+     - the slot fits a CRT on the VGA connector (``monitor=vga``): the DDC pad's
        pin levels follow an I2C slave serving a 1024 by 768 EDID, so ``VGA-1``
        reads connected and ``DVI-I-1`` and ``SVIDEO-1`` read disconnected
        (:ref:`sgi-ati-r300-monitor`)

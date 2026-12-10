@@ -825,7 +825,7 @@ class PrismCatalogueTests(unittest.TestCase):
         self.assertEqual(
             {s["name"]: s["default"] for s in product["settings"]},
             {"vram-mib": "128", "agp": "on", "vga-posted": "on",
-             "secondary-function": "on"})
+             "secondary-function": "on", "monitor": "vga"})
         self.assertEqual([r["product"] for r in slot["refusals"]], ["x1"])
         # Fitted unless headless, and no offering setting names it.
         names = [s["name"] for s in self.offering()["settings"]]

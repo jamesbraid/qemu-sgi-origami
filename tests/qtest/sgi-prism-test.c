@@ -407,6 +407,11 @@ static void test_pipe_device_and_refusals(void)
                          "does not offer ati-r300 product=x2 with "
                          "vram-mib=256");
     g_free(refuse);
+    refuse = g_strdup_printf("%saddr=0,product=x2,monitor=dvi", args);
+    expect_startup_error(PRISM_108, refuse,
+                         "does not offer ati-r300 product=x2 with "
+                         "monitor=dvi");
+    g_free(refuse);
     g_free(args);
     g_unlink(flash);
     g_unlink(flash1);
@@ -553,6 +558,37 @@ static void ca_flush_rev_a(QTestState *qts)
     g_assert_cmphex(v >> 34 & 3, ==, 0);
 }
 
+/* Pin levels of a DDC pad: SDA and SCL driven low or released. */
+static void ddc_set(QTestState *qts, uint32_t pad, bool sda_low, bool scl_low)
+{
+    qtest_writel(qts, PIPE_REG(pad),
+                 (sda_low ? 1 << 16 : 0) | (scl_low ? 1 << 17 : 0));
+}
+
+/* Clock out address 0x50 for writing on a DDC pad: does a slave answer? */
+static bool ddc_acks(QTestState *qts, uint32_t pad)
+{
+    bool ack;
+
+    ddc_set(qts, pad, true, false);
+    ddc_set(qts, pad, true, true);
+    for (int i = 7; i >= 0; i--) {
+        bool low = !(0xa0 >> i & 1);
+
+        ddc_set(qts, pad, low, true);
+        ddc_set(qts, pad, low, false);
+        ddc_set(qts, pad, low, true);
+    }
+    ddc_set(qts, pad, false, true);
+    ddc_set(qts, pad, false, false);
+    ack = !(qtest_readl(qts, PIPE_REG(pad)) & 0x100);
+    ddc_set(qts, pad, false, true);
+    ddc_set(qts, pad, true, true);
+    ddc_set(qts, pad, true, false);
+    ddc_set(qts, pad, false, false);
+    return ack;
+}
+
 /*
  * Ring and indirect buffer sit in the AGP aperture as radeon puts them, so
  * the command processor fetches through the table Linux's sgi-agp programmed.
@@ -582,6 +618,12 @@ static void test_agp_dma_through_the_gart(void)
     g_assert_cmphex(qtest_readb(qts, PIPE_REG(0x3c2)), ==, 0);
     qtest_writeb(qts, PIPE_REG(0x3c2), 0x66);
     assert_running(qts);
+
+    /* The VGA connector's DDC pad has a monitor: both lines read high. */
+    g_assert_cmphex(qtest_readl(qts, PIPE_REG(0x60)) & 0x300, ==, 0x300);
+    /* Only the VGA connector's pad has a slave: the DVI one reads idle. */
+    g_assert_true(ddc_acks(qts, 0x60));
+    g_assert_false(ddc_acks(qts, 0x64));
 
     /* Ring: aperture pages 2 and 3 are RAM on node 0 and on the XG2N. */
     gart_map(qts, 2, 0, 0x600000);
