@@ -15,8 +15,8 @@ Video Breakout Box (VBOB) over two LVDS cables
 :term:`widget` is *software expectation*, because the driver registers
 one widget part (:ref:`sgi-xt-digvid-identity`). Its sibling, the DM3, is
 the same product for the Onyx 3000 and Origin 3000
-(:src:`007-4317-001 xiii`, *established*); this page covers the DM2 and says
-where the DM3 is not covered. The ``octane`` and ``octane2`` machines take
+(:src:`007-4317-001 xiii`, *established*) and has its own page, :doc:`dm3`;
+this page covers the DM2 and says where the DM3 is not covered. The ``octane`` and ``octane2`` machines take
 the board in an option port (:ref:`sgi-xt-digvid-model`); no catalogue
 entry or default fits it.
 
@@ -3126,7 +3126,7 @@ The page states these as unsupported, each *unknown* or outside scope:
   boards (:src:`007-4317-001 xiii`), and the Origin builds of the driver
   carry the same constants, but the widget numbers, the host interrupt
   wiring and the Origin-only tunables (hub I/O credit counts) are not
-  described here.
+  described here. The DM3's own page is :doc:`dm3`.
 - The 400 MB/s link-speed distinction (status bit 5).
 - Execution of the FPGA images, the video formatters, the colour
   converters, the lookup tables and the LVDS link; the packers and

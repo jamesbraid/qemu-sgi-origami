@@ -318,6 +318,11 @@ SGI manuals, service documents and papers, cited by document number.
 ``007-4643-003``
    *Silicon Graphics Tezro Visual Workstation Hardware User's Guide Rackmount Configuration*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/4000/007-4643-003/pdf/007-4643-003.pdf>`__ Published; may be quoted.
 
+.. _sgi-ref-007-4647-001:
+
+``007-4647-001``
+   *SGI DMediaPro DM3 Board User's Guide*. Silicon Graphics. Manual, cited by page. `<https://techpubs.jurassic.nl/library/manuals/4000/007-4647-001/pdf/007-4647-001.pdf>`__ Published; may be quoted.
+
 .. _sgi-ref-007-4653-001:
 
 ``007-4653-001``
@@ -556,12 +561,12 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 .. _sgi-ref-graphica-onyx350-hinv:
 
 ``graphica-onyx350-hinv``
-   *John Hartley's Onyx 350 module inventory*. John Hartley. Capture, cited by section. `<https://just.graphica.com.au/tips/what-is-inside-that-box-sgi-hinv/#onyx-350-with-infinitereality4>`__ SHA-256 ``e165c7a004c18bd6dd079566f3d81fdfeaf5ba5f4057656ebdcb7f734e707ce8``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+   *John Hartley's Onyx 350 module inventory*. John Hartley. Capture, cited by section. `<https://just.graphica.com.au/tips/what-is-inside-that-box-sgi-hinv/#onyx-350-with-infinitereality4>`__ SHA-256 ``de89ddb9b4495cf14467629a6b3e6348b74a1899bfdecd3e6845e46b1002b4da``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-graphica-tezro-hinv:
 
 ``graphica-tezro-hinv``
-   *John Hartley's quad-CPU V12 Tezro inventory*. John Hartley. Capture, cited by section. `<https://just.graphica.com.au/tips/what-is-inside-that-box-sgi-hinv/#quad-cpu-v12-tezro>`__ Public, without a redistribution grant: cited and linked, never copied into this tree.
+   *John Hartley's quad-CPU V12 Tezro inventory*. John Hartley. Capture, cited by section. `<https://just.graphica.com.au/tips/what-is-inside-that-box-sgi-hinv/#quad-cpu-v12-tezro>`__ SHA-256 ``de89ddb9b4495cf14467629a6b3e6348b74a1899bfdecd3e6845e46b1002b4da``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-hmm-408-b:
 
@@ -617,6 +622,11 @@ Published inventories, posts, photographs and messages, cited as ``web:<id>``.
 
 ``irixnet-thread-2737``
    *IRIXnet thread 2737, Origin 300 serial console session with L1 1.18.5*. IRIXnet forums. Capture, cited by post. `<https://forums.irixnet.org/thread-2737.html>`__ Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-irixnet-thread-3009:
+
+``irixnet-thread-3009``
+   *IRIXnet thread 3009, post 21255, two-module Onyx 350 hinv -mv*. IRIXnet forums. Capture, cited by post. `<https://forums.irixnet.org/thread-3009.html>`__ SHA-256 ``587718ef8e838ae6270d439bb069e9c7f3ed669f858b1951aa12e0ecada206eb``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-irixnet-thread-3613:
 
@@ -1448,10 +1458,20 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 ``dm2-diagnostic-1.1.3``
    *DMediaPro DM2 diagnostic program*. Silicon Graphics. Firmware, cited by address. For DMediaPro DM2 and DM3 software, board register diagnostic. Version 1.1.3. Found on DMediaPro DM2 and DM3 Software 1.1.3 CD set, installed with the video option's diagnostics; addresses are virtual addresses in the program. Hashed as the container image. SHA-256 ``7c96c9a69f7d2378c5a0fcbbaf55fe4bfcb8b10f429ce1900a7a09f558b01234``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
+.. _sgi-ref-dm2-driver-ip27-1-1-3:
+
+``dm2-driver-ip27-1.1.3``
+   *DMediaPro DM2 and DM3 kernel driver object for IP27*. Silicon Graphics. Firmware, cited by address. For DMediaPro DM2 and DM3 software, Origin 2000 and Onyx2 IP27 kernel object. Version 1.1.3. Found on DMediaPro DM2 and DM3 Software 1.1.3 CD set, installed as the IP27 kernel object of the video option; addresses are offsets into the object's text section. Hashed as the container image. SHA-256 ``138ab5488ed6263b14582c61cf324a79929459ba62f29f92113fed36630f38ae``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
 .. _sgi-ref-dm2-driver-ip30-1-1-3:
 
 ``dm2-driver-ip30-1.1.3``
    *DMediaPro DM2 kernel driver object for IP30*. Silicon Graphics. Firmware, cited by address. For DMediaPro DM2 and DM3 software, Octane and Octane2 IP30 kernel object. Version 1.1.3. Found on DMediaPro DM2 and DM3 Software 1.1.3 CD set, installed as the IP30 kernel object of the video option; addresses are offsets into the object's text section. Hashed as the container image. SHA-256 ``952c3d9ecca0864360619236b807e38c58f5025a90e85745b956ee7a275d772b``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-dm2-driver-ip35-1-1-3:
+
+``dm2-driver-ip35-1.1.3``
+   *DMediaPro DM2 and DM3 kernel driver object for IP35*. Silicon Graphics. Firmware, cited by address. For DMediaPro DM2 and DM3 software, Origin 300, Origin 350, Onyx 350, Tezro and Origin 3000 IP35 kernel object. Version 1.1.3. Found on DMediaPro DM2 and DM3 Software 1.1.3 CD set, installed as the IP35 kernel object of the video option; addresses are offsets into the object's text section. Hashed as the container image. SHA-256 ``64c024a59b6b1dd7962af6d7857e83ff93ef29e498816b91c524a4d00fab1976``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-dm2-library-1-1-3:
 
@@ -1552,6 +1572,11 @@ Stock firmware, cited as ``firmware:<id>`` and identified by version and SHA-256
 
 ``ip35-ioc4-serial-6.5.30``
    *IRIX IOC4 serial driver object for IP35*. Silicon Graphics. Firmware, cited by address. For IRIX 6.5.30 IOC4 serial driver on the IP35 family. Version 6.5.30. Found on IRIX 6.5.30 installation media, an object inside the IP35 kernel's serial driver archive; addresses are offsets into the object's text section. Hashed as the payload image. SHA-256 ``eaf1d7d5d4e6f7db2c1594bcc2d0581fb51c30730143290b17c999c04c288733``. Public, without a redistribution grant: cited and linked, never copied into this tree.
+
+.. _sgi-ref-ip35-kernel-6-5-30:
+
+``ip35-kernel-6.5.30``
+   *IP35 kernel object of IRIX 6.5.30*. Silicon Graphics. Firmware, cited by address. For Origin 300, Origin 350, Onyx 350, Fuel and Tezro IP35-family installed kernel object. Version 6.5.30. Found on IRIX 6.5.30 installation media, the IP35 kernel's relocatable object; addresses are offsets into the object's text section. Hashed as the container image. SHA-256 ``2e847fdcadfdb958f84acf54ac91325980a0bfcce282f89b6df70da1043b47c4``. Public, without a redistribution grant: cited and linked, never copied into this tree.
 
 .. _sgi-ref-ip35-pcibr-6-5-30:
 
