@@ -1129,7 +1129,7 @@ static void divo_register_nodes(void)
     g_autofree char *dir = g_dir_make_tmp("sgi-divo-XXXXXX", NULL);
     g_autofree char *before = NULL;
     QOSGraphEdgeOptions opts = {
-        .extra_device_opts = "addr=02.0,out-sink=rec",
+        .extra_device_opts = "addr=02.0,out-sink=rec,pipe=1",
     };
 
     g_assert(dir);

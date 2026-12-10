@@ -138,6 +138,7 @@ struct SGIDivoLincState {
     uint32_t pending_count;
     uint32_t pending[PENDING_MAX][PKT_WORDS];
 
+    uint8_t pipe;
     Object *out_sink;
     uint32_t control[64];
     bool dma_on;
@@ -857,6 +858,10 @@ static void divo_realize(PCIDevice *dev, Error **errp)
     SGIDivoLincState *s = SGI_DIVO_LINC(dev);
     Object *obj = OBJECT(s);
 
+    if (s->pipe > 1) {
+        error_setg(errp, "sgi-divo-linc: pipe must be 0 or 1");
+        return;
+    }
     dev->config[PCI_INTERRUPT_PIN] = 1;
     s->reply_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, divo_reply_fire, s);
     s->frame_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, divo_frame_tick, s);
@@ -927,6 +932,7 @@ static const VMStateDescription vmstate_sgi_divo_linc = {
 };
 
 static const Property divo_properties[] = {
+    DEFINE_PROP_UINT8("pipe", SGIDivoLincState, pipe, 0),
     DEFINE_PROP_LINK("out-sink", SGIDivoLincState, out_sink,
                      TYPE_SGI_VIDEO_SINK, Object *),
 };

@@ -2080,11 +2080,14 @@ and the firmware's or library's is a *software expectation*:
   unaligned halfword or word read. It sends the other two types only for a
   skipped or repeated field, so a capturing guest would read a model reply
   as a dropped field (*inferred*).
-- Pipe numbering. The model plays whatever either pipe receives to that
-  pipe's sink and has no pipe number of its own, so a library playout
-  reaches ``out-sink1`` and a capture buffer on pipe 0 is played to
-  ``out-sink`` as if it were playout. The library puts a capture on pipe 0
-  and a playout on pipe 1.
+- Pipe direction. Each LINC has a pipe number, the ``pipe`` property, 0 or
+  1 (another value is refused at realize): the board gives LINC 0 pipe 0 and
+  LINC 1 pipe 1, and a standalone function defaults to 0. The model plays
+  whatever either pipe receives to
+  that pipe's sink and keeps no direction, so a library playout reaches
+  ``out-sink1`` and a capture buffer on pipe 0 is played to ``out-sink`` as
+  if it were playout. The library puts a capture on pipe 0 and a playout on
+  pipe 1.
 - Start-up reads. The model answers every read with 0 on both pipes. The
   library takes the packing variant and the source node's pipe from bit 7
   of ``0x07e08000``, which it needs as 1 on pipe 0 and 0 on pipe 1. With
