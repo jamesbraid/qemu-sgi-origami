@@ -97,18 +97,24 @@ static void test_1046(void)
     qtest_quit(qts);
 }
 
-/* A sink on each output reaches the LINC of that pipe. */
+/*
+ * A sink on each output reaches the LINC of that pipe; the one on pipe 0
+ * is logged as unreachable.
+ */
 static void test_out_sinks(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sgi-divo-board-XXXXXX", NULL);
     g_autofree char *out0 = g_build_filename(dir, "out0.y4m", NULL);
     g_autofree char *out1 = g_build_filename(dir, "out1.y4m", NULL);
+    g_autofree char *log = g_build_filename(dir, "divo.log", NULL);
+    g_autofree char *text = NULL;
+    const char *msg = "pipe 0 captures, so its out-sink never receives";
     QTestState *qts = qtest_initf(
-        "-M onyx2 -display none "
+        "-M onyx2 -display none -d unimp -D %s "
         "-device sgi-video-file-sink,id=rec0,path=%s "
         "-device sgi-video-file-sink,id=rec1,path=%s "
         "-device sgi-divo,id=divo,slot=io2,out-sink=rec0,out-sink1=rec1",
-        out0, out1);
+        log, out0, out1);
     g_autofree char *sink0 = qom_str(qts, "/machine/module0/divo/linc0",
                                      "out-sink");
     g_autofree char *sink1 = qom_str(qts, "/machine/module0/divo/linc1",
@@ -117,6 +123,11 @@ static void test_out_sinks(void)
     g_assert_cmpstr(sink0, ==, "/machine/peripheral/rec0");
     g_assert_cmpstr(sink1, ==, "/machine/peripheral/rec1");
     qtest_quit(qts);
+    /* Pipe 0 captures, so a sink on it is logged once, and pipe 1's is not. */
+    g_assert(g_file_get_contents(log, &text, NULL, NULL));
+    g_assert_nonnull(strstr(text, msg));
+    g_assert_null(strstr(strstr(text, msg) + 1, msg));
+    g_remove(log);
     g_remove(out0);
     g_remove(out1);
     g_rmdir(dir);
