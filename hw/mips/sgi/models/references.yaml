@@ -2390,6 +2390,24 @@ web:
     obtain:
       url: https://datasheets.chipdb.org/Intel/80960/manuals/27273602.PDF
       sha256: 441fca4d850ab8fd8a9d2fcade3926724f702c89e3c5129f721f0ee28a334ed9
+  motorola-dsp56000-dsp56001-users-manual-1990:
+    title: "DSP56000/DSP56001 Digital Signal Processor User's Manual, 1990"
+    publisher: "Motorola"
+    kind: manual
+    locator: page
+    rights: obtain-only
+    obtain:
+      url: https://archive.org/download/bitsavers_motorola566001UsersManual_21817285/1990_DSP56000_DSP56001_Users_Manual.pdf
+      sha256: 036102ba475711350483c544d4f6cee05cfb711ee0c13683a50e859b218ae36a
+  pci-ids-20261001:
+    title: "PCI ID Repository snapshot of 2026-10-01"
+    publisher: "The PCI ID Repository"
+    kind: web-post
+    locator: line
+    rights: public-web
+    obtain:
+      url: https://pci-ids.ucw.cz/v2.2/pci.ids
+      sha256: 4f020f031d1f2d011b2a656a191519a056cb9744229551aed2cf7f90dfc2e18a
   nxp-dsp56300fm-5:
     title: "DSP56300 Family Manual, DSP56300FM, Rev. 5, April 2005"
     publisher: "Freescale Semiconductor (now NXP)"

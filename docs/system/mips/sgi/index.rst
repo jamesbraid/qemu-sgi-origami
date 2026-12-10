@@ -194,6 +194,7 @@ Audio
    hardware/rad1-audio
    hardware/ad1843
    hardware/sonic-hdsp
+   hardware/sonic-usp
    hardware/sgi-dm8
    hardware/ti-pci2050
 
