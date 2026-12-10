@@ -347,7 +347,9 @@ unlocked. Whether a real FireGL board reaches text mode without its ROM is
 *unknown*; that it needs it is *inferred*. The register values are those of
 the standard mode 3, an *approximation* for this card. Legacy ports and
 memory reach the card through the TIOCA's I/O and legacy windows
-(:ref:`sgi-tioca`).
+(:ref:`sgi-tioca`). Linux sends only the VGA ports below 64 KiB (``0x3b0`` to
+``0x3bb``, ``0x3c0`` to ``0x3df``) to the I/O window; ports from 64 KiB up use
+the space number ``port >> 24`` (*software expectation*).
 
 Linux takes its VGA console bases from the PROM's console table only for an
 entry the EFI variable ``VGACons`` marks primary (*software expectation*). The
@@ -426,10 +428,11 @@ Model limits
   card's DMA reaches memory through the TIOCA's GART whatever it holds, and no
   AGP transfer rate, sideband or fast-write behaviour is modelled.
 - A processor reaches the pipe's BAR 0 and BAR 2 through the TIO's big
-  windows (PCI memory below 1 GiB is window 7 in Linux's ``0015`` root bridge
-  table), and the TIO refuses window 7 (:ref:`sgi-tio`). A Linux guest's first
-  access to the card therefore ends in a bus error until the TIO maps it; the
-  qtests reach the same registers through the TIOCA's legacy window instead.
+  windows once the translation entries the PROM writes are set: window 7 for
+  PCI memory below 1 GiB in Linux's ``0015`` root bridge table, 6 and 5 above
+  (:ref:`sgi-tio`). The widths the TIOCA passes to the card, what a load
+  returns after a PCI abort and the PROM's shadow of the option ROM at
+  ``0xc0000`` are *unknown* and not modelled.
 - The register window has no configuration-space mirror, the VGA misc alias is
   not mapped, and the microcode is not executed (the table above).
 - No R420 board (``1002:4a4d``). The R350 and R420 differ in pipe count, the
@@ -456,6 +459,9 @@ indirect buffer and a GART table in node memory (a ring page on the second
 node, which a table entry reaches by its NASID) and has the pipe's command
 processor run them through the aperture, then raises the card's interrupt and
 an invalid-entry error and checks each reaches its destination.
+Another programs the TIO's translation entries as the PROM does and reaches the
+pipe's registers and frame buffer through big windows 7, 6 and 5 and through the
+legacy windows, at the addresses Linux's firmware tables list.
 ``tests/functional/ia64/test_prism_prom.py`` (thorough) runs the PROM to
 ``Shell>`` with the pipe fitted and checks that the text buffer, read with
 QMP ``memsave`` through the TIOCA's legacy window, holds a row ``Shell>``.

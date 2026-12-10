@@ -42,6 +42,11 @@ Sources
 - chips ``devices/shub/prom-reset.md`` at ``66230170``: the SHub 1 PROM has one
   lock routine, which takes a status and a release address, so it serves the
   TIO's pair as it does the SHub's.
+- chips ``devices/tio/README.md`` and ``devices/tioca/pio-windows.md`` at
+  ``8d041838``: the translation entries, which entry serves which window, how
+  the PROM programs the TIOCA's windows, and the path of a processor load to
+  PCI space. Read from the same PROM image, with the Linux 2.6 SN2 kernel's
+  headers for the field layout; the PROM routines are listed there.
 - A user-posted boot console of a Prism running Linux 2.4.21 on SAL 4.33
   with X3 graphics cards, in its section that lists the six graphics-pipe
   I/O addresses. Its provenance is unverified, and it is not the
@@ -234,10 +239,11 @@ are those of the chips README.
      - *inferred*
    * - ``0xb000_8800`` + 8 i, i < 8
      - ``itte``
-     - storage of all 64 bits, reset 0; entries 1 to 6 also translate big
-       windows 1 to 6, see Corelet windows
-     - *software expectation* for the accesses, *approximation* for the
-       storage and the translation
+     - storage of all 64 bits, reset 0; entry i = 0 to 6 translates big window
+       i + 1, see Corelet windows
+     - *software expectation* for the accesses, the count of eight and the
+       entry numbering; *approximation* for the storage, the reset value and
+       the translation
    * - ``0xb000_be18``
      - FPGA port credit
      - reads 0 and logs one line marked as an approximation; a write is refused
@@ -290,7 +296,7 @@ Widget space is reached by NASID with bit 35 of the node offset clear. Below
 reaches a linked corelet's MMIO region 0 at the offset within the window, at
 any width of 1 to 8 bytes, and the corelet's own answer is returned unchanged
 (a TIOCA refuses the widths it does not take, but reads its ID word at 4 or 8
-bytes). This is the only place the TIO passes widths through.
+bytes). The big windows pass widths through the same way.
 
 A corelet that is not linked, which includes corelet 3, the FPGA position,
 answers a 4- or 8-byte read at any offset in its window with 0 and one log line
@@ -303,20 +309,53 @@ not read from the PROM; the model answers 0 so the PROM can continue. A write,
 or a read of another width, fails with a decode error and the refusal line.
 
 From 1 GiB to 8 GiB the big windows are 1 GiB each, w = offset bits 32:30,
-w = 1 to 7. Window w, 1 to 6, takes ``itte`` entry w. An entry is valid when
-bit 16 is set; bits 13:12 name the corelet and bits 7:0 the corelet address in
-GiB. The access goes to the corelet at ``entry bits 7:0 << 30`` plus the
-offset within the window; an entry naming an unlinked corelet reads 0 as that
-corelet's own window does (*approximation*: not read from the PROM; the model
-answers 0 so the PROM can continue). An invalid entry or a corelet address
-beyond 4 GiB fails with a decode error (*approximation*; what hardware does for
-an invalid entry is *unknown*). Window 7 and everything from 8 GiB up
-are refused on purpose: Linux says offsets above the seventh window use entry
-0, the PROM writes an entry 7 for that range with no offset bits, and neither
-reading is settled, so the choice lives in one small function. A hardware read
-through each window would settle the entry choice and entry 7. The 4 GiB limit
-is the size of the TIOCA's window (*inferred*). A TIOCA memory BAR sits 1 GiB
-up in its widget space, so it needs one valid entry before it is reachable.
+w = 1 to 7 (*software expectation*, Linux's address macros and the PROM's
+window records). Window 0 is the small windows and the register block above and
+has no entry. Window w is served by ``itte`` entry w - 1, so windows 1 to 7
+use entries 0 to 6 (*software expectation*: the PROM writes record i, whose
+base is window i + 1, into register i, and its flush set-up reads register
+w - 1 for window w; the hardware's own decode is *inferred* from that). Entry 7
+belongs to the high window, 8 GiB and up: the PROM writes it with a corelet and
+no offset, and what the chip does with it is *unknown*.
+
+An entry is valid when bit 16 is set; bits 13:12 name the corelet and bits 7:0
+are bits 37:30 of the target address, so the access goes to corelet space at
+``entry bits 7:0 << 30`` plus the offset within the window (*inferred*: the
+layout is Linux's ``tio.h``, which Linux never programs; the formula is read
+from the PROM's use of it). The PROM zeroes all eight in its constructor, so a
+reset of 0, every entry invalid, is a *software expectation* of the PROM and
+*unknown* for the chip. It stores each entry as ``0x1_0000 | corelet << 12 |
+target >> 30`` at ``0x8000_0008_0000_0000 | NASID << 38 | 0xb000_8800 + 8 i``;
+the model takes bit 35 as the global window and ignores bit 63, and what the
+two mean to the chip is *unknown*.
+
+The PROM hands out free windows from the top, 7 down to 1, so a card with
+memory BARs in its first 3 GiB gets windows 7, 6 and 5, entries 6, 5 and 4. For
+the Prism's TIOCA on corelet 2 the entries are ``0x1_2001``, ``0x1_2002`` and
+``0x1_2003``: window 7 serves PCI memory from 0 (the PROM asks for
+``0x10_0000``), window 6 from ``0x4000_0000`` and window 5 from
+``0x8000_0000``, at node offsets 7 GiB, 6 GiB and 5 GiB (*software
+expectation*: the five windows Linux's firmware tables list for NASID 1 follow
+from it). Which arm of the PROM's address conversion each of its requests takes
+is *inferred*, and the field it adds in one arm was not read; the five windows
+come out the same either way. Which corelet a real Prism's TIOCA occupies is
+*unknown*; the model's fixtures use 2.
+
+A processor load of a TIOCA's PCI memory therefore needs the entry the PROM
+wrote and goes through the corelet's own decode (see :doc:`tioca`): the model
+passes any width of 1 to 8 bytes straight through and returns the corelet's
+answer, as the small windows do. Whether hardware splits, widens or
+byte-enables a 1, 2 or 8-byte cycle is *unknown*, as is what a load returns
+when the PCI cycle aborts. An invalid entry, an entry 7, an entry naming an
+unlinked corelet and an offset from 8 GiB up are the conservative cases: an
+unlinked corelet reads 0 as that corelet's own window does (*approximation*:
+not read from the PROM; the model answers 0 so the PROM can continue); an
+invalid entry or a target beyond the corelet's 4 GiB fails with a decode error
+and the refusal line (*approximation*; what hardware does for an invalid entry
+is *unknown*); and the high window is refused with the same line until a
+guest uses it. The 4 GiB limit is the size of the TIOCA's window (*inferred*).
+A TIOCA memory BAR sits 1 GiB up in its widget space, so it needs one valid
+entry before it is reachable.
 
 Coretalk space
 --------------
@@ -404,8 +443,8 @@ Model limits
 
 Coretalk memory is a per-access path with no alias, so a large DMA is slow
 (*approximation*, as are the NASID and chiplet limits above). The slot in-use
-words are storage and act on nothing. Big window 7 and offsets from 8 GiB up
-are refused, and ``itte`` has no unmap behaviour beyond storage. The TIO's own
+words are storage and act on nothing. The high window, offsets from 8 GiB up, is
+refused, and ``itte`` has no unmap behaviour beyond storage. The TIO's own
 error interrupt and the TIOCA's are not raised. The TIOCP, the TIOCE and the
 FPGA port have no model. The route words are storage and no routing comes from
 them. The revision-1 and revision-2 bit brackets the PROM writes around
@@ -451,7 +490,8 @@ the link status and link-quality words of both ports with the cable up, down
 and absent, the controller status word, the controller word link over a unix socket and
 without one, the clear of bit 35 in the port status
 word, the corelet ID word and widths of a linked and of absent corelets, the
-big windows through ``itte`` and each way they refuse, coretalk stores and
+big windows through ``itte`` (entry w - 1 for window w, window 7, widths, each
+way they refuse), coretalk stores and
 loads to the memory of two nodes and each kind of address it refuses,
 interrupt triggers that reach the processor their slot and id name and each
 way they refuse, a card's INTA stored by a TIOCA and delivered to a processor,
@@ -459,3 +499,7 @@ a round trip through every storage row and the decode errors one word outside
 each run, every refusal with its log line, the lock pair, reset, a save and
 load that keeps the rows and moves the NASID maps, and the validation of the
 properties.
+``tests/qtest/sgi-prism-test.c`` programs the three entries the PROM allocates
+for the Prism's TIOCA and reaches the pipe's registers and framebuffer through
+big windows 7, 6 and 5, and the legacy windows, at the five addresses Linux's
+firmware tables list (:ref:`prism-graphics`).
