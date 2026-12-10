@@ -335,9 +335,40 @@ what the model does, not what a Prism does. The ``0x08000000`` matches the
 2019 boot log's first BAR; that is the 128 MiB BAR 0 the first-fit pool gives
 it, not a second source (*inferred*). The PROM printed no "Found AGP
 capability" line on the console, so the AGP gate's own message is not shown;
-the command write is what shows the gate passed. The run did not boot an
-operating system and the screen was not looked at, so that the shell's text
-reaches the card's text window is not shown.
+the command write is what shows the gate passed.
+
+At the ``Shell>`` prompt of that run, the card's text buffer, read through
+the TIOCA's legacy window (``0xb8000`` into it, 80 columns by 25 rows of a
+character byte and an attribute byte), held the EFI boot manager and shell
+text, so the shell's console reaches the card's text window in a model run.
+The characters of the 25 rows, with ``.`` for the two arrow glyphs, were::
+
+    EFI Boot Manager ver 1.10 [14.62]
+
+    Partition  0:                           Enabled Disabled
+        CBricks          2         Nodes          3        0
+        RBricks          0         CPUs           4        0
+        IOBricks         2         Mem(GB)        4        0
+
+    Please select a boot option
+
+        EFI Shell [Built-in]
+        Boot option maintenance menu
+
+
+        Use . and . to change option(s). Use Enter to select an option
+    Loading: EFI Shell [Built-in]
+    EFI Shell version 1.10 [14.62]
+    Device mapping table
+    Shell>
+
+The SAL lines the PROM printed before the boot manager are not in the
+buffer. With ``vga-posted`` off, the same run printed the same "Default Kernel
+VGA console device selected" line and ``Shell>`` on the serial console, and the
+buffer stayed all zero, so the card's text mode is what the shell needs in
+the model; why the shell writes nothing otherwise was not traced. The model
+does not scan the text out: a QMP ``screendump`` in the run wrote an
+all-black 640 by 480 image. The run did not boot an operating system.
 
 Model limits
 ------------
@@ -356,6 +387,8 @@ Model limits
 - No R420 board (``1002:4a4d``). The R350 and R420 differ in pipe count, the
   microcode and the AGP path; the card models the R300 family only
   (chips ``platforms/sn2/prism-r420-vs-r350.md``).
+- No text-mode scan-out: the card's console shows no text, so the shell's
+  output is readable only from the text buffer.
 - Subsystem IDs, revision, BAR sizes, the secondary's BARs and the status
   bits above are *unknown*.
 
@@ -372,5 +405,8 @@ indirect buffer and a GART table in node memory (a ring page on the second
 node, which a table entry reaches by its NASID) and has the pipe's command
 processor run them through the aperture, then raises the card's interrupt and
 an invalid-entry error and checks each reaches its destination.
+``tests/functional/ia64/test_prism_prom.py`` (thorough) runs the PROM to
+``Shell>`` with the pipe fitted and checks that the text buffer, read with
+QMP ``memsave`` through the TIOCA's legacy window, holds a row ``Shell>``.
 ``tests/qtest/ati-r300-test.c`` covers the card options on the SGI PIC, and the
 engine's cargo tests pin the registers ``radeon`` reads first.
