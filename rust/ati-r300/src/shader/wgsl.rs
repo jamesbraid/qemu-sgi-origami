@@ -434,7 +434,7 @@ fn rgb_sel(sel: u8) -> String {
 fn alpha_sel(sel: u8) -> String {
     let comp = ["x", "y", "z"];
     match sel {
-        0..=8 => format!("q{}.{}", sel / 3, comp[(sel % 3) as usize]),
+        0..=8 => format!("p{}.{}", sel / 3, comp[(sel % 3) as usize]),
         9..=11 => format!("q{}.w", sel - 9),
         12..=15 => format!("sp.{}", ["x", "y", "z", "w"][(sel - 12) as usize]),
         16 => "0u".into(),
@@ -901,6 +901,20 @@ mod tests {
         cache.vertex(&v);
         cache.vertex(&v);
         assert_eq!((cache.hits, cache.misses, cache.len()), (2, 3, 3));
+    }
+
+    #[test]
+    fn alpha_selects_0_to_8_translate_to_the_colour_side_sources() {
+        // The fs-const words: alpha operands src0.a (9), src1.y (4), src2.y (7).
+        let mut r = FragmentRegs::default();
+        r.alu_rgb_addr[0] = 0x1c02_1880;
+        r.alu_alpha_addr[0] = 0x0100_0000;
+        r.alu_rgb_inst[0] = 0x0002_0200;
+        r.alu_alpha_inst[0] = 0x0001_c209;
+        let k = fragment_kernel(&FragmentProgram::decode(&r).unwrap());
+        for want in ["let aa = q0.w;", "let ab = p1.y;", "let ac = p2.y;"] {
+            assert!(k.source.contains(want), "{want}");
+        }
     }
 
     #[test]
