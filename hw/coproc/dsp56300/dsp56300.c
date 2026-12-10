@@ -824,6 +824,9 @@ static unsigned int irq_service(DSP56300State *s, unsigned int idx)
         s->irq_count--;
     }
     s->irq_best_valid = false;
+    if (s->ops.irq_taken) {
+        s->ops.irq_taken(s->opaque, idx * 2);
+    }
     for (unsigned int word = 0; word < 2;) {
         len = exec_insn(s, vec + word, true);
         cycles += s->icycles;
