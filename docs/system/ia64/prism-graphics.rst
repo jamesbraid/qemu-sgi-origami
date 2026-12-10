@@ -36,11 +36,12 @@ Sources
   ``radeon`` drivers, read for what a pipe must report. The page cites the
   PROM by image address.
 - The PCI ID list snapshot of 2026-10-01 for the two card IDs.
-- chips ``devices/tioca/gart-and-agp.md`` and
-  ``platforms/sn2/prism-radeon-probe.md`` at ``b2f72c04``: what Linux
-  ``linux-sn2`` commit ``eb5ca12536d3`` (the kernel of the T2 Linux live image)
-  and its ``radeon`` and ``sgi-agp`` drivers read from the bridge and the card
-  while binding an AGP R350, in order. Nothing from the image was run.
+- chips ``devices/tioca/gart-and-agp.md`` at ``bef01319`` and
+  :src:`voyager b4f5b41 software/linux-sn2/radeon-r350-probe-and-modeset.md`:
+  what Linux ``linux-sn2`` commit ``eb5ca12536d3`` (the kernel of the T2 Linux
+  live image) and its ``radeon`` and ``sgi-agp`` drivers read from the bridge
+  and the card while binding an AGP R350, in order, and what its connector
+  detect and mode set need of the card. Nothing from the image was run.
 
 Topology
 --------
@@ -264,8 +265,8 @@ what a run showed.
      - on a chip up to the RV350 it reads ``0xf5c`` and ORs in the 3.0 bit, so
        any value works
      - the register window does not mirror configuration space: a read at
-       ``0xf5c`` returns 0 and is noted under ``-d unimp``, and the second AGP
-       base at ``0x15c`` takes a store that is noted and dropped
+       ``0xf5c`` returns what was stored (0 at reset) and the second AGP base at
+       ``0x15c`` takes a store, both as plain storage (:ref:`sgi-ati-r300-monitor`)
      - *software expectation* for the use, *approximation* for the model
    * - Posted test
      - ``CRTC_EN`` (bit 25) in ``CRTC_GEN_CNTL`` (``0x50``) or
@@ -278,8 +279,8 @@ what a run showed.
    * - VGA misc alias
      - a byte read and a store at ``0x3c2`` that clears the VGA RAM enable,
        taking the posted text mode away
-     - not mapped to the VGA core: a byte access there is noted and ignored,
-       so the text mode stays
+     - not mapped to the VGA core: a byte access there is stored and does not
+       reach it, so the text mode stays
      - *software expectation* for the driver, *approximation* for the model
    * - Sanity reads
      - ``CP_CSQ_CNTL``, ``CP_RB_CNTL`` and ``SCRATCH_UMSK`` are written back
@@ -318,11 +319,23 @@ what a run showed.
      - the legacy INTA line, shared, and ``GEN_INT_STATUS``
      - INTA reaches the bridge's INTA destination (:ref:`sgi-tioca`)
      - *software expectation*
+   * - Connector detect
+     - with no ROM the generic table of a DVI-I, a VGA and an S-video connector;
+       ``VGA-1`` is connected when its DDC pad acknowledges address ``0x50`` and
+       serves an EDID header, and a forced detect may use the DAC comparator
+     - the pipe fits a CRT on the VGA connector (``monitor=vga``): the DDC pad's
+       pin levels follow an I2C slave serving a 1024 by 768 EDID, so ``VGA-1``
+       reads connected and ``DVI-I-1`` and ``SVIDEO-1`` read disconnected
+       (:ref:`sgi-ati-r300-monitor`)
+     - *software expectation* for the driver, *approximation* for the monitor:
+       whether a Prism has one is *unknown*
    * - Mode set
-     - with no ROM the generic connector table and clocks; the legacy CRTC PLL
-       code loops until the update bits clear
-     - those bits clear; DDC bit-banging reads back what it wrote, so the driver
-       is expected to get no EDID and take default modes
+     - the legacy CRTC PLL code loops until the update bits clear; every cursor
+       hide goes through ``MM_INDEX`` and ``MM_DATA``; the gamma ramp is 256
+       writes of ``PALETTE_30_DATA``
+     - the update bits clear, and those registers take what the driver writes
+       (:ref:`sgi-ati-r300-monitor`); the card shows the mode through the
+       console of its first head
      - *software expectation* for the driver, *approximation* for the model
 
 Not run on the model, and *unknown* until a guest does: whether the probe
@@ -435,6 +448,10 @@ Model limits
   ``0xc0000`` are *unknown* and not modelled.
 - The register window has no configuration-space mirror, the VGA misc alias is
   not mapped, and the microcode is not executed (the table above).
+- The CRT on the VGA connector is the model's choice. No vertical-blank
+  interrupt is raised, so a wait for one in the driver times out after a second
+  (frame-buffer creation, mode set and fences do not wait); the DVI-I and
+  S-video connectors have nothing attached.
 - No R420 board (``1002:4a4d``). The R350 and R420 differ in pipe count, the
   microcode and the AGP path; the card models the R300 family only
   (chips ``platforms/sn2/prism-r420-vs-r350.md``).

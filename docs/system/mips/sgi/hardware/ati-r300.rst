@@ -68,6 +68,15 @@ Sources
   :src:`voyager 473243514a5e`: how the PROM brings up the card and where a G2
   attaches).
 
+- voyager's page ``software/linux-sn2/radeon-r350-probe-and-modeset.md``
+  (:src:`voyager b4f5b41 software/linux-sn2/radeon-r350-probe-and-modeset.md`),
+  a read of Linux ``linux-sn2`` commit ``eb5ca12536d3``'s ``radeon`` driver
+  (``radeon_combios.c``, ``radeon_connectors.c``, ``radeon_i2c.c``,
+  ``radeon_legacy_crtc.c``, ``radeon_legacy_encoders.c``) and of the
+  ``i2c-algo-bit`` and ``drm`` helpers it uses, for the monitor sense, the DDC
+  lines and the mode set that :ref:`sgi-ati-r300-monitor` models. It is a
+  *software expectation*: public driver source, never a measurement of a chip.
+
 The facts taken from IRIX binaries are rated *software expectation* and name
 the page they come from. The registry has no entry for the IRIX OpenGL library
 or the option ROM images, so no image address is cited for the facts read from
@@ -171,6 +180,14 @@ which a ``-device`` pair would otherwise give. It is off by default: the Onyx4's
 pipes name their secondary, when they have one, as a ``-device``. The Prism's
 catalogue slot sets it (:ref:`prism-graphics-slot`).
 
+``monitor=vga`` or ``monitor=dvi`` attaches a CRT to that connector's DDC pad
+(:ref:`sgi-ati-r300-monitor`): the pad's pin levels follow an I2C slave that
+serves an EDID, the DAC's load-detect comparator reads set, and the registers
+Linux's mode set path touches that the definitions lack exist. It is off by
+default: the card then keeps every behaviour of the Onyx4's, and the pads read
+back what was stored. The Prism's catalogue slot sets
+``monitor=vga`` (:ref:`prism-graphics-slot`).
+
 ``x-gpu=on`` runs the draws on the host GPU, through the process-wide GPU device
 that every GPU-backed graphics device in the machine shares; that device
 picks the adapter (``SGI_GPU=software`` prefers the software one) and
@@ -220,7 +237,8 @@ effect and notes once a write to an offset no source names (``0xec``, ``0x118``,
 *approximation*: a read gives back what was written, so a status bit never
 changes. Linux's ``radeon_reg.h`` names status bits in ``I2C_CNTL_0`` (done,
 nack, halt and go) and the pad inputs of ``GPIO_VGA_DDC`` and ``GPIO_DVI_DDC``;
-a guest that polls them would wait forever. ``I2C_CNTL_1`` and ``I2C_DATA``
+a guest that polls them would wait forever, unless ``monitor`` gives the pads
+a monitor to read (:ref:`sgi-ati-r300-monitor`). ``I2C_CNTL_1`` and ``I2C_DATA``
 carry the I2C transfer and have no effect here. ``BUS_CNTL``, ``SEPROM_CNTL1``,
 ``TMDS_TRANSMITTER_CNTL``, ``TMDS_PLL_CNTL``, ``FCP_CNTL``, ``FLUSH_4`` and
 ``RB2D_DSTCACHE_MODE`` have no status bit named in the headers, *unknown* on a
@@ -283,9 +301,11 @@ no option ROM counts the card posted, ``MEM_CNTL`` bits 1:0 read 0,
 ``AGP_BASE`` read back what they were given, all *software expectation*. The
 register window has no mirror of configuration space: ``radeon`` reads the AGP
 status at ``0xf5c`` through it, and the model returns 0 for that and for the
-second AGP base's store at ``0x15c``, which are noted, an *approximation*. A
-byte access at ``0x3c2``, the VGA misc alias that ``radeon`` reads and clears
-the VGA RAM enable through, is noted and has no effect, an *approximation*. The
+second AGP base's store at ``0x15c``, which are noted, an *approximation*; with
+``monitor`` both are plain storage. A byte access at ``0x3c2``, the VGA misc
+alias that ``radeon`` reads and clears the VGA RAM enable through, is noted and
+has no effect, an *approximation*; with ``monitor`` it is taken and stored,
+which does not touch the VGA core. The
 Prism page lists the whole probe (:ref:`prism-graphics-radeon`).
 
 BAR 1 holds an index port at offset 0 and a data port at offset 4 into the
@@ -329,6 +349,122 @@ with ``DAC_8BIT_EN``) and ``ati-r300-test``'s ROM replay checks that ``0x2a``
 shows as ``0xa8`` and ``0x3f`` as ``0xfc``. The copy runs from the console refresh, so a run with no
 display never loads the VGA palette into the chip, and it leaves the guest's
 palette index alone. A migrated card keeps its chip palette.
+
+.. _sgi-ati-r300-monitor:
+
+Monitor and mode set
+====================
+
+With ``monitor=vga`` or ``monitor=dvi`` the card shows a CRT on that connector
+and takes what Linux's ``radeon`` needs to find it and set a mode with no option
+ROM. Each item is a *software expectation* of the driver (the voyager page and
+the Linux commit in :ref:`sgi-ati-r300-sources`), *established* only as far as
+the driver's own definitions go; what a real R300 or R350 returns is *unknown*,
+since no capture is held. Nothing here changes a card without ``monitor``.
+
+With no ROM, ``radeon`` builds its connector table from a generic one: on an
+R350 a DVI-I connector (``DVI-I-1``, a TMDS encoder and the TV DAC, DDC on
+``GPIO_DVI_DDC``), a VGA connector (``VGA-1``, the primary DAC, DDC on
+``GPIO_VGA_DDC``) and an S-video connector (``SVIDEO-1``, the TV DAC, no DDC).
+A ROM would replace that table, which is why the model gives none. The driver
+decides ``VGA-1`` is connected when an I2C read at address ``0x50`` is
+acknowledged and at least 6 of the first 8 bytes read are the EDID header
+``00 ff ff ff ff ff ff 00``; an invalid EDID after that still leaves it
+connected, with default modes. A hot-plug pin exists only on the DVI connector
+and is not read by a polled detect on this chip.
+
+DDC pads
+--------
+
+``GPIO_VGA_DDC`` (``0x60``) and ``GPIO_DVI_DDC`` (``0x64``) each carry two
+lines, data (SDA) and clock (SCL), in four fields: the output value A (bits 0
+and 1), the pin level Y (8 and 9), the output enable EN (16 and 17) and a mask
+(24 and 25). The driver sets a line low by setting EN with A clear and releases
+it by clearing EN, and reads the line from Y. The pin is the open-drain
+wired AND of the host and the slave, so Y is not a stored bit: it reads high
+when neither pulls the line low, and the driver's ``sclhi`` fails after 2.2 ms
+when SCL does not read high after it is released. A write to Y is ignored. The
+mask is not consulted, an *approximation*: no source says what it gates.
+``DVI_I2C_CNTL_0`` (``0x2e0``), which the driver also writes before a transfer,
+stores and does nothing.
+
+The slave is a 128-byte EEPROM at 7-bit address ``0x50`` that answers a write of
+one byte, which sets its read pointer, and a read from there on, the pointer
+stepping on and wrapping, and that never stretches the clock. Any other address
+is not acknowledged. A transfer in flight when the card is reset or its state
+loaded fails and the driver retries it. The EEPROM's size beyond one block, the
+segment pointer at ``0x30`` and any timing are not modelled, *approximation*.
+
+The EDID is one analog 1.3 block with a single 1024 by 768 at 60 Hz detailed
+timing (65 MHz, negative sync), the name "TEST CRT" and a valid checksum; a test
+sums it. The driver's checks (header, version 1, checksum, one detailed timing
+at ``0x36`` with the active size at least 64 and non-zero sync widths, an analog
+input and a pixel clock of at most 350 MHz) were read from ``drm_edid.c`` and
+the block was built to meet them, so it is *inferred*: it has not been run
+through a kernel in this page's source. Which monitor, if any, a real Prism
+shows is *unknown*.
+
+Load detect
+-----------
+
+The driver falls back to the DAC's comparator when a forced detect finds no
+EDID. The primary DAC's output is ``DAC_CNTL`` (``0x58``) bit 7, read two
+milliseconds after the driver sets bit 3; the TV DAC's is ``DAC_CNTL2``
+(``0x7c``) bit 10, read ten milliseconds after bit 7 is set, and, for S-video,
+``TV_DAC_CNTL`` (``0x88c``) bits 30 and 31. With ``monitor=vga`` bit 7 reads
+set while bit 3 is set, and with ``monitor=dvi`` ``DAC_CNTL2`` bit 10 reads set
+while bit 7 is; the other comparators read zero (the TV and S-video outputs have
+no load). The delays are not modelled: the bit reads set at once. What a real
+comparator reads, with and without a CRT, is *unknown*. The status bits are not
+stored: a write to them is dropped.
+
+Registers of the mode set
+-------------------------
+
+These exist only with ``monitor`` and are stored with no effect except as the
+last rows say. The driver reaches the first two for every cursor hide and show;
+the rest are the writes of a mode set and of start-up that the definitions lack
+(*software expectation* for the use, *unknown* for what a real chip does).
+
+.. list-table::
+   :header-rows: 1
+
+   * - Offset, name
+     - Model
+   * - ``0x0`` ``MM_INDEX``, ``0x4`` ``MM_DATA``
+     - ``MM_DATA`` reads and writes the register ``MM_INDEX`` names (any
+       offset below 64 KiB except these two). The driver writes ``0x50``
+       (``CRTC_GEN_CNTL``) to hide the cursor. An index with bit 31, the form
+       for board memory through the window, or above 64 KiB reaches nothing and
+       is noted
+   * - ``0xb8`` ``PALETTE_30_DATA``
+     - 256 writes at every CRTC enable. A 10-bit-a-component word (red 29:20,
+       green 19:10, blue 9:0) loads the palette entry the index names, from the
+       top 8 bits of each, and steps the index like ``PALETTE_DATA``, which
+       shares it, an *approximation*: whether the two ports share a table is
+       *unknown*. The palette does not change a 24-bit picture
+   * - ``0x278`` ``FP_HORZ_VERT_ACTIVE``, ``0x33c`` ``CRTC2_DISPLAY_BASE_ADDR``
+     - written by every mode set of a CRT; stored
+   * - ``0x130`` ``HOST_PATH_CNTL``, ``0x170c`` ``R300_DST_PIPE_CONFIG``
+     - saved or ORed at start-up; they read back what was written. Bit 27 of
+       the first (invalidate the read buffer) and bit 31 of the second (pipe
+       auto-configuration) do nothing
+   * - ``0x15c`` ``AGP_BASE_2``, ``0xf5c`` ``AGP_STATUS``
+     - stored; the driver ORs bit 3 into the second and any value works
+
+Scan-out
+--------
+
+The picture Linux sets is the one :ref:`sgi-ati-r300-display` already shows:
+``CRTC_GEN_CNTL`` bit 25 and the format in bits 11:8 (4 for 16 bits, 6 for 32),
+``CRTC_H_TOTAL_DISP`` and ``CRTC_V_TOTAL_DISP`` for the size, ``CRTC_PITCH`` in
+units of 8 pixels (the driver writes it into both halves of the register),
+``CRTC_OFFSET`` and ``MC_FB_LOCATION``. A linear surface sets none of the tile
+bits. The legacy pixel clock is not decoded: the PLL writes store, the
+atomic-update flag reads clear (as above) and the picture never waits on a lock.
+No vertical-blank interrupt is raised (as above), so a wait for one times out
+after a second in the driver; mode set, the frame-buffer console and fences do
+not wait for it.
 
 .. _sgi-ati-r300-cp:
 

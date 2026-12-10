@@ -50,10 +50,11 @@ Sources
   2.6.5-7.308's use of the bridge, whose source is not at hand.
 - Linux ``linux-sn2`` commit ``eb5ca12536d3``, the kernel of the T2 Linux
   live image for the Prism (its ``sgi-agp.c``, ``tioca_provider.c`` and
-  ``tioca_provider.h``), and chips ``devices/tioca/gart-and-agp.md`` and
-  ``platforms/sn2/prism-radeon-probe.md`` at ``b2f72c04``: which registers
-  the provider and the AGP backend read, write and never touch, with the
-  values they store. Nothing from the image was run.
+  ``tioca_provider.h``), and chips ``devices/tioca/gart-and-agp.md`` at
+  ``bef01319`` and
+  :src:`voyager b4f5b41 software/linux-sn2/radeon-r350-probe-and-modeset.md`:
+  which registers the provider and the AGP backend read, write and never touch,
+  with the values they store. Nothing from the image was run.
 
 Identity
 --------
