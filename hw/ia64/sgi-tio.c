@@ -355,12 +355,12 @@ static MemTxResult tio_corelet(SGITIOState *s, unsigned n, hwaddr offset,
     return r;
 }
 
-/* Big window w, 1 to 6, takes itte entry w; entry 7 and 8 GiB up have none. */
+/* Big window w, 1 to 7, takes itte entry w - 1; 8 GiB up has no entry. */
 static int tio_big_entry(hwaddr offset)
 {
     unsigned w = offset >> TIO_BIG_SHIFT;
 
-    return w < TIO_SLOTS - 1 ? w : -1;
+    return w < TIO_SLOTS ? w - 1 : -1;
 }
 
 /* Widget space: four 256 MiB corelet windows, then big windows by itte. */
