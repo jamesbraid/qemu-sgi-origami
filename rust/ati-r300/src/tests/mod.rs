@@ -9,6 +9,8 @@ mod engine;
 mod faults;
 mod linux;
 mod linux_ib;
+mod mesa;
+mod mesa_ib;
 mod monitor;
 mod order;
 mod registers;

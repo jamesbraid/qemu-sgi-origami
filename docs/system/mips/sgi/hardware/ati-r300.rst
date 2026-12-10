@@ -811,6 +811,18 @@ A stream shaped like Mesa's, for a clear and a triangle on a 64 by 64
   (prefetch) on a draw without an index buffer, and Linux counts arrays with
   the low five bits only; the model does the same, so the bit has no other
   effect.
+- Mesa 26.2.4 on the Prism's guest (*observed*, with ``R300_DEBUG=notiling``) writes
+  select 7 in a vertex-program source swizzle for each component the
+  destination's write mask drops: a ``vec2`` varying writes ``x`` and ``y`` and
+  names ``7`` for the rest, and ``gl_PointSize`` writes ``x`` alone. Selects 6
+  and 7 are reserved in the register guide's source encoding (0 to 3 pick a
+  component, 4 forces 0.0, 5 forces 1.0). The model accepts them for a
+  component that no kept result lane depends on, and refuses them for one it
+  reads: the dot product and the clamped multiply read all four components, the
+  math engine reads ``w``, and a replicate-x output keeps ``x`` whatever the mask
+  says. What the chip does with 6 or 7 on a read component is *unknown*, and so
+  is the value a dropped lane reads through them (the model gives 1.0; no
+  result depends on it).
 - Linux accepts twelve type 3 opcodes: ``NOP``, ``LOAD_VBPNTR``,
   ``INDX_BUFFER``, the three draws and their second forms, and the three
   clears. It refuses ``SET_SCISSORS``, ``WAIT_FOR_IDLE`` and the four opcodes
@@ -1050,8 +1062,9 @@ each with and without a monitor. They replay the kernel's ring start and
 fence around three command buffers a raw-DRM program builds from Mesa's
 register values (a clear, a red triangle, a Gouraud triangle on a 64 by 64
 linear buffer) and check the pixels, through the viewport at ``0x1d98`` and
-a vertex-buffer draw with Mesa's prefetch bit (:ref:`sgi-ati-r300-linux-3d`);
-no guest or kernel has run that program yet.
+a vertex-buffer draw with Mesa's prefetch bit, and the command buffers Mesa
+26.2.4 sent from the Prism's guest for a blended quad and a nearest-filtered
+texture (:ref:`sgi-ati-r300-linux-3d`).
 ``tests/qtest/ati-r300-test.c`` reaches the pad, the comparator and the two
 ports through a real card on the SGI :term:`PIC`, and screendumps head 0 after
 the registers of a Linux 1024 by 768 mode set.
