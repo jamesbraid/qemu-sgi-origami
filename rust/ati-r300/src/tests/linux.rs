@@ -15,7 +15,7 @@ const FB_LOCATION: u32 = 0xdfff_d000;
 const BUFFER_MC: u32 = 0xd001_0000;
 pub(super) const BUFFER: u32 = 0x1_0000;
 const SIDE: u32 = 64;
-const SENTINEL: u32 = 0xdead_beef;
+pub(super) const SENTINEL: u32 = 0xdead_beef;
 const CLEAR_COLOUR: u32 = 0x33_6699;
 
 /// The packets of a command buffer: type 0 and 3 carry their count, type 2 is one dword.
@@ -80,7 +80,12 @@ pub(super) fn fence(p: &mut Pm4, seq: u32) {
 
 /// A card with a monitor, as Linux finds the Prism's, after the kernel's start-up.
 pub(super) fn linux_card() -> Bench {
-    let mut b = Bench::new(Box::new(Cpu));
+    linux_card_with(VRAM_BYTES)
+}
+
+/// The same card with `len` bytes of board memory.
+pub(super) fn linux_card_with(len: usize) -> Bench {
+    let mut b = Bench::with_vram(Box::new(Cpu), len);
     b.eng.attach_monitor(ON_VGA);
     b.wr(0x148, FB_LOCATION);
     let mut p = Pm4::default();
