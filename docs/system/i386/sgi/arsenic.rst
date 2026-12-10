@@ -633,12 +633,21 @@ none``). The picture is what the registers describe at that moment
   timing corrections (*inferred*, *approximation*).
 - **Off.** With the plane off the console shows a "Display off" screen.
 - **Viewers.** The picture goes to the console and to a ``display-shm``
-  viewer as lines of 0x00RRGGBB, the CPU's compose above. A viewer that
-  imports GPU images, with ``x-gpu=gpu``, is lent the engine's GPU compose of
-  the same plane instead (:ref:`sgi-visws-cobalt-gpu`), word for word the same;
-  the model has no way to know the guest stored to the frame buffer, so each
-  such sample is a new picture. The cursor is in the pixels, so a viewer has no
-  pointer of its own to steer by.
+  viewer as lines of 0x00RRGGBB. With ``x-gpu=off`` and ``x-gpu=on`` the
+  display back end composes it on the CPU, from the registers and the frame
+  buffer's bytes in guest RAM. With ``x-gpu=gpu`` it never does: the engine's
+  GPU compose of the same plane (:ref:`sgi-visws-cobalt-gpu`) is the picture.
+  A viewer that imports GPU images is lent that compose in its own memory. The
+  console, a screendump and a viewer of shared memory are given it read back
+  from the GPU, for any plane the registers describe, in strips where its pages
+  exceed the engine's pool; the update waits for the read with the main loop
+  lock held. The
+  words equal the CPU's compose, so the two modes show the same picture
+  (*approximation*, as the CPU's is). A compose the GPU cannot make is a
+  device fault that stops the machine (:ref:`sgi-visws-cobalt-gpu`), not a
+  picture drawn by the CPU. The model has no way to know the guest stored to
+  the frame buffer, so each sample is a new picture. The cursor is in the
+  pixels, so a viewer has no pointer of its own to steer by.
 - **Trace.** The ``sgi_arsenic_plane`` trace event decodes the plane on every
   write of ``0x30000``, ``0x30004`` and ``0x3000c``: the size, the pixel
   format, whether it is linear, and the frame buffer address or the tile list

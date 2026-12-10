@@ -1906,9 +1906,10 @@ With ``x-gpu=gpu`` the Cobalt engine draws nothing on the CPU, whatever the size
 the state it is drawn under. The engine's CPU draw is not reachable in this mode. The counter
 ``cpu_routed`` in the statistics and the qtests is a guard on that, not a measurement: it stays
 0, and a draw that reached the CPU would stop the device. A primitive the kernels do not take is a
-device fault (see Device fault), not a fall-back. The scan-out is not the engine: the Arsenic display
-back end composes the scanned-out plane on the CPU where the GPU cannot (see Scan-out on the GPU
-below), which is a limit of this mode.
+device fault (see Device fault), not a fall-back. The scan-out is the Arsenic display back end's, and
+in this mode the GPU composes it too, for every viewer (see Scan-out on the GPU below): the CPU's
+compose of the plane does not run. ``cpu-scanout-reads`` in the statistics counts the guest RAM
+reads a CPU compose of the display makes with the GPU set, whichever code makes them; it stays 0.
 
 What the CPU reference notes or logs, the back end does too. Where the reference then draws,
 so does the back end; where it logs and draws nothing, so does the back end, with the same note
@@ -2103,12 +2104,23 @@ Scan-out on the GPU
 -------------------
 
 With ``x-gpu=gpu`` and a display, the engine composes Arsenic's plane
-(:ref:`sgi-visws-arsenic-scan-out`) on the GPU for a viewer that imports GPU
-images, from the frame buffer's pages in the pool, into the buffer the viewer
-was lent, and nothing is copied to the CPU. The CPU's compose from guest RAM
-stays the reference in every mode: the console, a screendump, a viewer that
-reads shared memory and the ``SGI_GPU=off`` machine all take it, and the GPU's
-frame equals it word for word (*approximation*, as the reference is).
+(:ref:`sgi-visws-arsenic-scan-out`) on the GPU, from the frame buffer's pages
+in the pool, for every viewer. A viewer that imports GPU images is lent the
+buffer the compose draws into, and nothing is copied to the CPU. The console, a
+screendump and a viewer that reads shared memory need the picture in host
+memory: the same compose is drawn into a buffer of the engine's, read back, and
+the display back end keeps the words as its frame. The pixels are the GPU's and
+only the copy is the host's. The display back end has no asynchronous update, so
+it waits for the compose and the read with the main loop lock held, for every
+console update and sample: bounded by the GPU wait of 10 minutes, after which the
+machine stops with the fault named. A compose and read of 1280 by 1024 took 2.6
+to 3.8 ms on llvmpipe and on the RTX 4090, against 1.9 to 2.2 ms for the CPU's
+compose of the same plane (measured idle, with no console attached): the GPU's
+compose is not faster than the CPU's at this size. The CPU's compose of the plane is
+the reference the tests compare with, and what ``x-gpu=off`` and ``x-gpu=on``
+show: the GPU's frame equals it word for word (*approximation*, as the
+reference is). In ``x-gpu=gpu`` the CPU does not compose the plane for any
+viewer, and no state of the plane is left to it.
 
 The Arsenic device keeps its registers and says what they describe: the size,
 the pixel format, linear or tiled, the pitch the width rule gives, the address
@@ -2169,8 +2181,17 @@ and on random planes with that pool. A kernel change that a plane in one pass
 would not show (the strip's first line, the lines that read as zero) is caught by
 them.
 
-The CPU draws the plane instead, and the model says nothing of it, only where
-the engine returns no frame: the words are no plane, or the device has failed.
+A compose that fails the device, or whose strip the pool cannot hold, stops the
+machine as a failed batch does (see Device fault): the engine's message is
+reported once, naming the adapter and the scan-out compose, and the display
+back end does not draw the plane on the CPU in its place. A readback the engine
+cannot queue stops the machine with ``sgi-arsenic: the GPU did not compose the
+plane; stopping the machine (restart with x-gpu=off)``, said once however many
+updates follow. A lent frame the engine
+returns no picture for without a failure (the frame is of another size than the
+plane, which a mode change makes) is not drawn, and the viewer is lent the new
+size at the next sample. Once the GPU has been released the machine is stopped,
+and the display shows the last frame it read.
 
 Choosing the back end
 ---------------------
@@ -2259,6 +2280,11 @@ reset. Only a new QEMU process recovers.
 The qtest reads the back end's counters and adapter through the test-only
 string properties ``x-gpu-stats`` and ``x-gpu-adapter``, and makes the next
 batch fail, or the device be lost at once, through ``x-test-gpu-fault``.
+``x-gpu-stats`` includes ``composed``, the frames the GPU composed for a
+display, and ``cpu-scanout-reads``, the guest RAM reads a CPU compose of the
+display makes with the GPU set. Nothing but a CPU compose reads there, so 0
+means none ran. ``x-gpu-display-check`` runs a CPU compose as the qtest's
+reference, which is not counted.
 ``x-gpu-phases`` reports where the back end's time went: the nanoseconds the
 command processor spent in the steps that ran with the GPU back end (zero
 where the draws run on the walk's thread); the nanoseconds spent recording
@@ -2587,7 +2613,7 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        invalidated
    * - When the pixels of a GPU batch reach guest RAM: at the next close that
        waits, so a read of those pages as plain RAM in between (a screen dump,
-       or scan-out that is not composed on the GPU) sees the older pixels
+       or a device reading guest RAM without closing the batch) sees the older pixels
      - *approximation*
      - A capture of the hardware's frame buffer while a draw is in progress
    * - Coordinate limits of the texture position: the sum is held in 128 bits,

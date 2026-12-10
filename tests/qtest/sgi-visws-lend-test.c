@@ -60,7 +60,25 @@ static void fill(unsigned bytes_a_line, unsigned h, uint32_t seed)
     qtest_memwrite(qts, FB, mem, bytes_a_line * h);
 }
 
-/* The console's picture as 0x00RRGGBB: the CPU's scan-out. */
+/* A cursor with the glyph and colours the seed picks, over the plane. */
+static void cursor(uint32_t seed)
+{
+    uint32_t x = seed;
+
+    for (unsigned i = 0; i < 3; i++) {
+        x = x * 1664525 + 1013904223;
+        wr(A_ARS_CRS_CMAP + ARS_CRS_CMAP_STRIDE * i, x & 0xffffff00);
+    }
+    for (unsigned i = 0; i < 64; i++) {
+        x = x * 1664525 + 1013904223;
+        wr(A_ARS_CRS_GLYPH + 4 * i, x);
+    }
+    x = x * 1664525 + 1013904223;
+    wr(A_ARS_CRS_POS, ((x >> 16) % H) << 16 | (x & 0xffff) % W);
+    wr(A_ARS_CRS_CTL, 1);
+}
+
+/* The console's picture as 0x00RRGGBB, as a screendump has it. */
 static uint32_t *screendump(const char *dir, unsigned w, unsigned h)
 {
     g_autofree char *path = g_build_filename(dir, "dump.ppm", NULL);
@@ -237,31 +255,60 @@ static void test_compose_check(void)
     qts = NULL;
 }
 
-/* A viewer that reads shared memory gets the CPU's picture, as the console does. */
-static void test_cpu_viewer(void)
+/* x-gpu=gpu's screendump and shm viewer equal x-gpu=off's; no CPU compose. */
+static void test_readback(void)
 {
+    static const struct { unsigned bits_log2, type; } formats[] = {
+        { 0, 0 }, { 1, 6 }, { 1, 4 }, { 2, 5 },
+    };
     g_autofree char *dir = g_dir_make_tmp("visws-lend-XXXXXX", NULL);
     g_autofree char *sock = g_build_filename(dir, "dshm.sock", NULL);
-    g_autofree uint32_t *cpu = NULL;
+    QTestState *gpu, *cpu;
     Viewer *v;
     VFrame f;
 
-    qts = qtest_initf("-machine visws320 -nic none -display none "
+    if (!machine_realizes()) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu=gpu");
+        return;
+    }
+    gpu = qtest_initf("-machine visws320 -nic none -display none "
+                      "-global sgi-cobalt-engine.x-gpu=gpu "
                       "-device display-shm,path=%s", sock);
-    plane(2, 5, W, H);
-    fill(W * 4, H, 5);
+    cpu = qtest_init("-machine visws320 -nic none -display none");
     v = v_open(sock, (VOpts) { .credit = 2 });
-    g_assert_true(next_frame(v, &f));
-    cpu = screendump(dir, W, H);
-    for (unsigned y = 0; y < H; y += 7) {
-        for (unsigned x = 0; x < W; x++) {
-            g_assert_cmphex(v_px(v, &f, x, y), ==, cpu[y * W + x]);
+    for (unsigned i = 0; i < ARRAY_SIZE(formats); i++) {
+        for (unsigned seed = 0; seed < 3; seed++) {
+            unsigned bytes = W << formats[i].bits_log2;
+            g_autofree uint32_t *want = NULL, *got = NULL;
+
+            for (QTestState *m = cpu; m; m = m == cpu ? gpu : NULL) {
+                qts = m;
+                plane(formats[i].bits_log2, formats[i].type, W, H);
+                fill(bytes, H, 100 * i + seed);
+                if (seed) {
+                    cursor(seed * 77 + i);
+                }
+            }
+            qts = cpu;
+            want = screendump(dir, W, H);
+            qts = gpu;
+            got = screendump(dir, W, H);
+            g_assert_cmpint(memcmp(got, want, (size_t)W * H * 4), ==, 0);
+            g_assert_true(next_frame(v, &f));
+            for (unsigned y = 0; y < H; y++) {
+                for (unsigned x = 0; x < W; x++) {
+                    g_assert_cmphex(v_px(v, &f, x, y), ==, want[y * W + x]);
+                }
+            }
+            v_release(v, &f);
         }
     }
-    v_release(v, &f);
+    g_assert_cmpuint(composed(), >=, 1);
+    g_assert_nonnull(strstr(engine_str("x-gpu-stats"), "cpu-scanout-reads=0"));
     v_close(v);
-    qtest_quit(qts);
     qts = NULL;
+    qtest_quit(gpu);
+    qtest_quit(cpu);
     g_unlink(sock);
     g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
@@ -314,6 +361,84 @@ static void test_migration(void)
     g_rmdir(dir);
 }
 
+static void wait_status(const char *want)
+{
+    for (unsigned tries = 0; tries < 200; tries++) {
+        QDict *resp = qtest_qmp(qts, "{'execute': 'query-status'}");
+        bool done = !strcmp(qdict_get_str(qdict_get_qdict(resp, "return"),
+                                          "status"), want);
+
+        qobject_unref(resp);
+        if (done) {
+            return;
+        }
+        qtest_clock_step(qts, 1000000);
+        g_usleep(10000);
+    }
+    g_assert_not_reached();
+}
+
+/* A failed compose stops the machine, by the lend's check or a screendump. */
+static void compose_fault(bool by_screendump)
+{
+    g_autofree char *dir = g_dir_make_tmp("visws-lend-XXXXXX", NULL);
+    g_autofree char *errs = g_build_filename(dir, "stderr", NULL);
+    g_autofree char *log = NULL;
+    g_autofree char *want = g_strdup_printf("%ux%u differ=0", W, H);
+
+    qts = qtest_initf("-machine visws320 -nic none -display none "
+                      "-global sgi-cobalt-engine.x-gpu=gpu 2>%s", errs);
+    plane(2, 5, W, H);
+    fill(W * 4, H, 21);
+    g_assert_cmpstr(engine_str("x-gpu-display-check"), ==, want);
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+        "{'path': %s, 'property': 'x-test-gpu-fault', 'value': 1}}",
+        ENGINE_PATH);
+    if (by_screendump) {
+        g_autofree char *path = g_build_filename(dir, "dump.ppm", NULL);
+
+        qobject_unref(qtest_qmp(qts, "{'execute': 'screendump', 'arguments': "
+                                "{'filename': %s}}", path));
+        unlink(path);
+    } else {
+        g_assert_cmpstr(engine_str("x-gpu-display-check"), ==, "none");
+    }
+    wait_status("internal-error");
+    if (by_screendump) {
+        /* Later updates do not say it again. */
+        for (unsigned i = 0; i < 3; i++) {
+            g_autofree char *path = g_build_filename(dir, "later.ppm", NULL);
+
+            qobject_unref(qtest_qmp(qts, "{'execute': 'screendump', "
+                                    "'arguments': {'filename': %s}}", path));
+            unlink(path);
+        }
+    }
+    qtest_quit(qts);
+    qts = NULL;
+    g_assert_true(g_file_get_contents(errs, &log, NULL, NULL));
+    g_assert_nonnull(strstr(log, "stopping the machine"));
+    g_assert_nonnull(strstr(log, "scan-out compose"));
+    if (by_screendump) {
+        const char *at = strstr(log, "did not compose the plane");
+
+        g_assert_nonnull(at);
+        g_assert_null(strstr(at + 1, "did not compose the plane"));
+    }
+    g_unlink(errs);
+    g_rmdir(dir);
+}
+
+static void test_compose_fault(void)
+{
+    if (!machine_realizes()) {
+        qtest_prereq_missing("GPU", "no adapter opens for x-gpu=gpu");
+        return;
+    }
+    compose_fault(false);
+    compose_fault(true);
+}
+
 static void test_lend_8(void)
 {
     if (machine_realizes()) {
@@ -339,7 +464,8 @@ int main(int argc, char **argv)
              true);
     qtest_add_func("/sgi-visws-lend/compose-check", test_compose_check);
     qtest_add_func("/sgi-visws-lend/migration", test_migration);
-    qtest_add_func("/sgi-visws-lend/cpu-viewer", test_cpu_viewer);
+    qtest_add_func("/sgi-visws-lend/compose-fault", test_compose_fault);
+    qtest_add_func("/sgi-visws-lend/readback", test_readback);
     qtest_add_func("/sgi-visws-lend/8-bit", test_lend_8);
     qtest_add_func("/sgi-visws-lend/32-bit", test_lend_32);
     return g_test_run();
