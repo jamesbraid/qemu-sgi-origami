@@ -10,6 +10,7 @@
 #include "qemu/main-loop.h"
 #include "qemu/rcu.h"
 #include "qemu/thread.h"
+#include "qemu/timer.h"
 #include "qapi/error.h"
 #include "exec/icount.h"
 #include "exec/target_page.h"
@@ -40,6 +41,13 @@
 #define IDLE_HOLD_AFTER      4
 /* and each hold skips twice the nominations of the last, up to this many. */
 #define IDLE_HOLD_MAX        32
+/* A park that freezes counters a peer may read ends after this (virtual). */
+#define IDLE_COUNTER_PARK_NS (10 * SCALE_MS)
+/* An SMP park this short costs more in host wakeups than it saves. */
+#define IDLE_SHORT_PARK_NS   (1 * SCALE_MS)
+/* After short parks, run the loop this long before parking, doubling. */
+#define IDLE_COOLDOWN_MIN_NS (1 * SCALE_MS)
+#define IDLE_COOLDOWN_MAX_NS (64 * SCALE_MS)
 
 typedef struct MIPSIdle MIPSIdle;
 
@@ -61,6 +69,7 @@ typedef struct IdleInput {
 typedef struct IdleSet {
     struct rcu_head rcu;
     uint64_t gen;
+    int64_t deadline;       /* virtual ns the park ends at, or 0 */
     unsigned int n;
     IdleInput in[];
 } IdleSet;
@@ -69,6 +78,7 @@ struct MIPSIdle {
     MIPSCPU *cpu;
     IdleDetectEngine *engine;
     IdleDetectPolicy policy;
+    bool smp;
     AddressSpace *as;
     MemoryListener listener;
     bool map_touched;
@@ -81,6 +91,15 @@ struct MIPSIdle {
     unsigned int park_n;
     uint64_t anchor;
     IdleHold holds[1 << IDLE_HOLDS_BITS];
+    /* A bounded park ran out: park again only once its words moved. */
+    bool refresh;
+    /* Cooldown after short parks; cooled: this arm waited it out, unproved. */
+    bool cooled;
+    int64_t park_start;
+    int64_t cooldown;
+    int64_t cooldown_until;
+    unsigned int prev_n;
+    IdleDetectInput *prev;
 
     /* Under idle.lock; parked is also read without it. */
     bool parked;
@@ -99,6 +118,7 @@ struct MIPSIdle {
     uint64_t wakes_interrupt;
     uint64_t wakes_store;
     uint64_t wakes_stale;
+    uint64_t wakes_timeout;
     uint32_t last_reason;
 };
 
@@ -110,6 +130,7 @@ typedef struct IdleWatch {
     MIPSIdle *s;
     uint64_t gen;
     bool stale;
+    bool timeout;
 } IdleWatch;
 
 static struct {
@@ -318,6 +339,20 @@ static void idle_fruitless(MIPSIdle *s)
     }
 }
 
+/* A park ended on the vCPU thread: after a short one, wait before the next. */
+static void idle_parked_for(MIPSIdle *s)
+{
+    int64_t now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+
+    if (!s->smp || now - s->park_start >= IDLE_SHORT_PARK_NS) {
+        s->cooldown = 0;
+        return;
+    }
+    s->cooldown = MIN(MAX(s->cooldown * 2, IDLE_COOLDOWN_MIN_NS),
+                      IDLE_COOLDOWN_MAX_NS);
+    s->cooldown_until = now + s->cooldown;
+}
+
 /* End a park; the caller holds idle.lock. */
 static bool idle_unpark_locked(MIPSIdle *s)
 {
@@ -358,7 +393,62 @@ static void idle_wake_work(CPUState *cs, run_on_cpu_data data)
     }
     if (ours) {
         trace_mips_idle_detect_wake(cs->cpu_index, s->park_pc);
+        idle_parked_for(s);
         idle_unhalt(s, s->park_pc);
+    }
+}
+
+static bool idle_same_park(MIPSIdle *s)
+{
+    const IdleDetectInput *in;
+    size_t n = idle_detect_park_inputs(s->engine, &in);
+
+    if (n != s->prev_n) {
+        return false;
+    }
+    for (size_t i = 0; i < n; i++) {
+        if (in[i].word != s->prev[i].word || in[i].img != s->prev[i].img ||
+            in[i].mask != s->prev[i].mask) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* A bounded park ran out: resume and arm again, to park after a pass. */
+static void idle_timeout_work(CPUState *cs, run_on_cpu_data data)
+{
+    MIPSIdle *s = MIPS_CPU(cs)->idle;
+    IdleDetectSnapshot snap;
+    bool ours;
+
+    WITH_QEMU_LOCK_GUARD(&idle.lock) {
+        IdleSet *set = s->set;
+
+        ours = s->gen == data.host_ulong && set;
+        if (ours) {
+            s->prev_n = set->n;
+            s->prev = g_renew(IdleDetectInput, s->prev, set->n);
+            for (unsigned int i = 0; i < set->n; i++) {
+                s->prev[i] = set->in[i].in;
+            }
+        }
+        ours = ours && idle_unpark_locked(s);
+    }
+    if (!ours) {
+        return;
+    }
+    trace_mips_idle_detect_wake(cs->cpu_index, s->park_pc);
+    idle_parked_for(s);
+    idle_unhalt(s, s->park_pc);
+    if (cs->halted || s->armed) {
+        return;
+    }
+    idle_snapshot(s->cpu, s->park_pc, &snap);
+    if (idle_detect_nominate(s->engine, &s->policy, &snap)) {
+        idle_arm(s, s->park_pc);
+        s->reproves = 0;
+        s->refresh = true;
     }
 }
 
@@ -383,6 +473,9 @@ static bool idle_park(MIPSIdle *s)
     const IdleDetectInput *in;
     size_t n = idle_detect_park_inputs(s->engine, &in);
     uint32_t map_gen = qatomic_read(&s->map_gen);
+    /* A peer may wait for a frozen counter to move: bound the stall. */
+    int64_t bound = s->smp && idle_detect_park_counters(s->engine) ?
+                    IDLE_COUNTER_PARK_NS : 0;
     IdleSet *set;
     bool ok = true;
 
@@ -391,6 +484,7 @@ static bool idle_park(MIPSIdle *s)
     }
     set = g_malloc(sizeof(*set) + n * sizeof(set->in[0]));
     set->n = n;
+    set->deadline = bound ? qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) + bound : 0;
     for (size_t i = 0; i < n; i++) {
         uint8_t *host = idle_ram(s, in[i].word);
 
@@ -447,10 +541,16 @@ void mips_idle_detect_exception(MIPSCPU *cpu, uint64_t pc)
 
     if (qatomic_read(&s->parked) && idle_unpark(s)) {
         s->wakes_interrupt++;
+        idle_parked_for(s);
     }
+    s->refresh = false;
     if (s->armed) {
         idle_disarm(s);
-        idle_fruitless(s);
+        /* A cooldown arm is no refusal: it must not feed the hold table. */
+        if (!s->cooled) {
+            idle_fruitless(s);
+        }
+        s->cooled = false;
         if (!s->hit) {
             idle_detect_breakpoint_not_hit(s->engine);
         }
@@ -486,11 +586,18 @@ void mips_idle_detect_breakpoint(MIPSCPU *cpu)
     IdleDetectRegs regs;
     uint32_t reason = 0;
     uint32_t r;
+    bool same;
 
     if (!s->armed || env->active_tc.PC != s->anchor) {
         return;
     }
     s->hit = true;
+    /* Soon after a short park: run the pass, stay armed, park after. */
+    s->cooled = s->cooldown &&
+                qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) < s->cooldown_until;
+    if (s->cooled) {
+        return;
+    }
     for (int i = 0; i < 32; i++) {
         regs.gpr[i] = env->active_tc.gpr[i];
     }
@@ -502,15 +609,23 @@ void mips_idle_detect_breakpoint(MIPSCPU *cpu)
         s->last_reason = reason;
         return;
     }
+    /* Nothing moved since the bounded park ran out: run a pass, stay armed. */
+    same = r == IDLE_DETECT_PARK && s->refresh && idle_same_park(s);
+    if (same && s->reproves++ < IDLE_REPROVES) {
+        return;
+    }
+    s->refresh = false;
     /* Removing the breakpoint frees the entry the caller is walking. */
     idle_disarm(s);
-    if (r == IDLE_DETECT_PARK && idle_park(s)) {
+    if (r == IDLE_DETECT_PARK && !same && idle_park(s)) {
         *idle_hold(s, s->anchor) = (IdleHold) {};
         s->parks++;
+        s->park_start = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
         trace_mips_idle_detect_park(cs->cpu_index, s->anchor, s->park_n);
         cs->halted = 1;
         cs->exception_index = EXCP_HLT;
-    } else if (r == IDLE_DETECT_PARK && s->reproves++ < IDLE_REPROVES) {
+    } else if (r == IDLE_DETECT_PARK && !same &&
+               s->reproves++ < IDLE_REPROVES) {
         /* The engine said park and the machine was busy: prove again. */
         idle_arm(s, s->anchor);
         cs->exception_index = EXCP_NONE;
@@ -540,6 +655,9 @@ void mips_idle_detect_reset(MIPSCPU *cpu)
         idle_disarm(s);
     }
     memset(s->holds, 0, sizeof(s->holds));
+    s->refresh = false;
+    s->cooled = false;
+    s->cooldown = 0;
     idle_detect_reset(s->engine);
 }
 
@@ -618,6 +736,29 @@ static void idle_find_stale(GArray *wakes)
     }
 }
 
+/* A bounded park that has run out: its processor is to resume and re-arm. */
+static void idle_find_timeouts(GArray *wakes)
+{
+    int64_t now = 0;
+
+    for (guint i = 0; i < idle.all->len; i++) {
+        MIPSIdle *s = g_ptr_array_index(idle.all, i);
+        IdleSet *set = qatomic_rcu_read(&s->set);
+
+        if (!set || !set->deadline) {
+            continue;
+        }
+        if (!now) {
+            now = qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL);
+        }
+        if (now >= set->deadline && qatomic_read(&s->gen) == set->gen) {
+            IdleWatch w = { .s = s, .gen = set->gen, .timeout = true };
+
+            g_array_append_val(wakes, w);
+        }
+    }
+}
+
 static void *idle_poller(void *opaque)
 {
     g_autoptr(GArray) wakes = g_array_new(false, false, sizeof(IdleWatch));
@@ -659,6 +800,7 @@ static void *idle_poller(void *opaque)
                 }
             }
             idle_find_stale(wakes);
+            idle_find_timeouts(wakes);
         }
         running = idle_any_running();
 
@@ -673,6 +815,8 @@ static void *idle_poller(void *opaque)
                     idle_want_wake_locked(w->s, &w->gen)) {
                     if (w->stale) {
                         w->s->wakes_stale++;
+                    } else if (w->timeout) {
+                        w->s->wakes_timeout++;
                     } else {
                         w->s->wakes_store++;
                     }
@@ -687,7 +831,9 @@ static void *idle_poller(void *opaque)
             for (guint i = 0; i < wakes->len; i++) {
                 IdleWatch *w = &g_array_index(wakes, IdleWatch, i);
 
-                async_run_on_cpu(CPU(w->s->cpu), idle_wake_work,
+                async_run_on_cpu(CPU(w->s->cpu),
+                                 w->timeout ? idle_timeout_work :
+                                              idle_wake_work,
                                  RUN_ON_CPU_HOST_ULONG(w->gen));
             }
             bql_unlock();
@@ -737,6 +883,8 @@ static void idle_vm_state(void *opaque, bool running, RunState state)
         if (idle_unpark(s)) {
             idle_unhalt(s, s->park_pc);
         }
+        /* A loadvm may put the clock back behind cooldown_until. */
+        s->cooldown = 0;
         idle_detect_reset(s->engine);
     }
 }
@@ -771,11 +919,11 @@ bool mips_idle_detect_attach(MIPSCPU *cpu, Error **errp)
     }
     idle_detect_config_default(&cfg);
     /*
-     * A lock taken and released in the pass may park. A counter it bumps
-     * may only on one processor: a peer that reads it would see it stall.
+     * A lock taken and released in the pass may park, and so may a counter
+     * it bumps: a peer that reads one sees a stall, which idle_park bounds.
      */
     cfg.transient_stores = 1;
-    cfg.counters = MACHINE(qdev_get_machine())->smp.cpus == 1;
+    cfg.counters = 1;
     s = g_new0(MIPSIdle, 1);
     /* The engine needs a large stack to build: this is the main thread. */
     s->engine = idle_detect_engine_new(&cfg);
@@ -785,6 +933,7 @@ bool mips_idle_detect_attach(MIPSCPU *cpu, Error **errp)
         return false;
     }
     s->cpu = cpu;
+    s->smp = MACHINE(qdev_get_machine())->smp.cpus > 1;
     s->policy = (IdleDetectPolicy) {
         .abi_version = IDLE_DETECT_ABI_VERSION,
         .struct_size = sizeof(IdleDetectPolicy),
@@ -830,6 +979,8 @@ bool mips_idle_detect_attach(MIPSCPU *cpu, Error **errp)
                                    &s->wakes_store, OBJ_PROP_FLAG_READ);
     object_property_add_uint64_ptr(obj, "idle-detect-wakes-stale",
                                    &s->wakes_stale, OBJ_PROP_FLAG_READ);
+    object_property_add_uint64_ptr(obj, "idle-detect-wakes-timeout",
+                                   &s->wakes_timeout, OBJ_PROP_FLAG_READ);
     cpu->idle = s;
     return true;
 }
