@@ -38,6 +38,11 @@ Sources
 - chips ``devices/tioca/README.md`` and its register list at ``0f8e025``: the 35
   registers and their fields. Reviewed for names, offsets and fields; not for
   access directions or reset values.
+- chips ``devices/tioca/pio-windows.md`` at ``8d041838``: the path of a
+  processor load through a TIO big window to PCI space, and how the PROM sets
+  the windows of the Prism's TIOCA. The byte-lane, size and split rules of a
+  PIO cycle, the data a read returns after a master abort and whether the
+  processor sees a bus error are *unknown* there, and so here.
 - chips ``devices/tio/prom-access-shub1.md`` at ``6ca128ef`` (SAL 5.04 only,
   not independently reviewed): what the PROM writes to a TIOCA, how it probes
   the bus behind it and the window offsets it uses.
@@ -73,8 +78,9 @@ Address map
 The device has one MMIO region: the corelet's widget space, 4 GiB. A TIO places
 it at its corelet window, so the first 256 MiB is the corelet's small window
 and PCI memory above ``0x4000_0000`` is reached through the TIO's big windows
-(*software expectation*, from the PROM's window set-up; the model has no TIO).
-Offsets are into that region.
+(*software expectation*, from the PROM's window set-up; :ref:`sgi-tio` says how
+a window's entry picks the 1 GiB of this region it reaches). Offsets are into
+that region.
 
 .. list-table::
    :header-rows: 1
