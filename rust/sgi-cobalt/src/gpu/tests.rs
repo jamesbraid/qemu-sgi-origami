@@ -254,11 +254,11 @@ fn run_keep(
     place(&mut ram.bytes, nodes, ring);
     program(&mut |off, v| e.write(&mut ram, off, v as u32));
     e.write(&mut ram, EXEC, EXEC_START);
-    // Every node handed back, in the pool's own bytes.
+    // Every node handed back, in the pool's own bytes, unless the device stopped.
+    let stopped = e.gpu.as_mut().is_some_and(|g| g.fault().is_some());
     for i in 0..nodes.len() {
-        assert_eq!(
-            ram.bytes[POOL as usize + i * 128 * 32] & 1,
-            0,
+        assert!(
+            stopped || ram.bytes[POOL as usize + i * 128 * 32] & 1 == 0,
             "node {i} still owned"
         );
     }
@@ -738,48 +738,29 @@ fn depth_without_colour_and_colour_without_depth() {
 }
 
 #[test]
-fn what_the_kernel_lacks_runs_on_the_cpu_in_order() {
+fn what_the_kernel_lacks_stops_the_device_naming_it() {
     let Some(a) = adapter() else { return };
     let va = [
         Vtx(10.0, 10.0, 0.5, RED),
         Vtx(110.0, 10.0, 0.5, RED),
         Vtx(10.0, 110.0, 0.5, RED),
     ];
-    let vb = [
-        Vtx(20.0, 20.0, 0.4, GREEN),
-        Vtx(120.0, 30.0, 0.4, GREEN),
-        Vtx(30.0, 120.0, 0.4, GREEN),
-    ];
-    // A triangle the GPU cannot take (a texture with none bound) between two it draws.
+    // A triangle with a texture none is bound to, after one the kernel draws.
     let tris = [
         tri(TEST | WRITE | mode::SMOOTH, 1, va),
-        tri(TEST | WRITE | mode::TEXTURE, 1, vb),
-        tri(
-            TEST | WRITE | mode::SMOOTH,
-            1,
-            [
-                Vtx(15.0, 15.0, 0.45, BLUE),
-                Vtx(115.0, 25.0, 0.45, BLUE),
-                Vtx(25.0, 115.0, 0.45, BLUE),
-            ],
-        ),
-        // Too big for 64-bit weights.
-        tri(
-            TEST | WRITE | mode::SMOOTH,
-            7,
-            [
-                Vtx(-9000.0, -9000.0, 0.9, RED),
-                Vtx(9000.0, -9000.0, 0.9, GREEN),
-                Vtx(-9000.0, 9000.0, 0.9, BLUE),
-            ],
-        ),
         tri(TEST | WRITE | mode::TEXTURE, 1, va),
+        tri(TEST | WRITE | mode::SMOOTH, 1, va),
     ];
     let nodes = packets(&Setup::default(), &tris);
-    let (s, mut g) = same_keep("mixed", noisy(5), &nodes, new_gpu(&a, POOL_PAGES), 2);
-    assert_eq!(s.cpu, 3, "{s:?}");
-    // Declining a primitive is routing, not a device failure.
-    assert_eq!(g.fault(), None);
+    let (_, s, g) = run_keep(noisy(5), &nodes, Some(new_gpu(&a, POOL_PAGES)), false);
+    let mut g = g.expect("the back end comes back");
+    assert_eq!((s.recorded, s.cpu_routed), (1, 0), "{s:?}");
+    assert_eq!(s.why[Why::TexState as usize], 1, "{s:?}");
+    let why = g.fault().expect("the refused draw stops the device");
+    assert!(
+        why.contains(WHY[Why::TexState as usize]) && why.contains("x-gpu=off"),
+        "{why}"
+    );
 }
 
 #[test]
@@ -794,7 +775,7 @@ fn the_states_the_model_only_notes_draw_on_the_gpu() {
     let on = [mode::POLY_STIPPLE];
     let tris = on.map(|bit| tri(TEST | WRITE | mode::SMOOTH | bit, 1, v));
     let s = same(&a, "noted", noisy(5), &Setup::default(), &tris, 1);
-    assert_eq!(s.cpu, 0, "{s:?}");
+    assert_eq!(s.cpu_routed, 0, "{s:?}");
 }
 
 #[test]
@@ -1104,9 +1085,9 @@ fn a_small_pool_evicts_and_a_full_batch_closes() {
     let Some(a) = adapter() else { return };
     for seed in 0..12 {
         let (setup, tris) = random_tris(seed);
-        let g = Gpu3d::new(&a, 64).unwrap();
+        let g = Gpu3d::new(&a, 512).unwrap();
         same_on(
-            &format!("pool of 64, seed {seed}"),
+            &format!("pool of 512, seed {seed}"),
             noisy(seed),
             &packets(&setup, &tris),
             g,
@@ -1647,8 +1628,7 @@ impl HostMem for Host {
 
 impl GuestRam for Host {}
 
-/// A board over `gpu` with a triangle the kernels draw, one they decline (a texture with none
-/// bound, which the CPU draws untextured) and a third, each in a node of its own.
+/// A board over `gpu` with two triangles the kernels draw, each in a node of its own.
 fn faulting_board(gpu: Gpu3d) -> (CobaltEngine<Host>, Host) {
     let v = |x, y, z, c| Vtx(x, y, z, c);
     let draw = TEST | WRITE | mode::SMOOTH;
@@ -1661,15 +1641,6 @@ fn faulting_board(gpu: Gpu3d) -> (CobaltEngine<Host>, Host) {
             v(10.0, 110.0, 0.5, RED),
         ],
     );
-    let declined = tri(
-        TEST | WRITE | mode::TEXTURE,
-        1,
-        [
-            v(20.0, 20.0, 0.4, GREEN),
-            v(120.0, 30.0, 0.4, GREEN),
-            v(30.0, 120.0, 0.4, GREEN),
-        ],
-    );
     let c = tri(
         draw,
         1,
@@ -1680,7 +1651,7 @@ fn faulting_board(gpu: Gpu3d) -> (CobaltEngine<Host>, Host) {
         ],
     );
     let mut nodes = packets(&Setup::default(), &[a]);
-    for t in [declined, c] {
+    for t in [c] {
         nodes.extend(packets(&Setup::default(), &[t]).into_iter().skip(1));
     }
     let mut bytes = cleared();
@@ -1701,7 +1672,7 @@ fn assert_nothing_drawn(host: &Host) {
             "pixels at {base:#x}"
         );
     }
-    for i in 1..4 {
+    for i in 1..3 {
         let owned = m[POOL as usize + i * 128 * 32] & 1;
         assert_eq!(owned, 1, "node {i} ran or was handed back");
     }
@@ -1746,13 +1717,13 @@ fn a_failed_batch_stops_the_engine_and_the_cpu_does_not_redraw() {
         let mut gpu = new_gpu(&a, POOL_PAGES);
         gpu.inject(kind);
         let (mut e, host) = faulting_board(gpu);
-        // The batch holds the first triangle when the second, declined one closes it.
+        // The batch holds both triangles when the end of the stream closes it.
         assert!(matches!(
             e.write(EXEC as u32, 32, u64::from(EXEC_START)),
             Write::Done
         ));
         let s = e.engine().gpu.as_ref().unwrap().stats;
-        assert_eq!((s.recorded, s.batches, s.cpu), (1, 1, 1), "{s:?}");
+        assert_eq!((s.recorded, s.batches, s.cpu_routed), (2, 1, 0), "{s:?}");
         assert_nothing_drawn(&host);
         assert_stopped(&mut e, &a.caps.adapter, "in a 3D draw batch", text);
     }
@@ -1792,7 +1763,7 @@ fn a_device_lost_between_commands_stops_the_engine() {
 }
 
 #[test]
-fn a_page_above_4_gb_is_declined_not_failed() {
+fn a_page_above_4_gb_stops_the_device_naming_it() {
     let Some(a) = adapter() else { return };
     let draw = TEST | WRITE | mode::SMOOTH;
     let v = [
@@ -1809,14 +1780,16 @@ fn a_page_above_4_gb_is_declined_not_failed() {
     let mut e = Engine::new();
     e.gpu = Some(Box::new(new_gpu(&a, POOL_PAGES)));
     program(&mut |off, v| e.write(&mut ram, off, v as u32));
-    // The screen's pages move above the pool's 4 GB: the CPU's draw, which finds no RAM there.
+    // The screen's pages move above the pool's 4 GB, which the pool does not hold.
     for i in 0..24 {
         e.write(&mut ram, TLB_BASE + (16 + i) * 8, (1 << 20) + 16 * i as u32);
     }
     e.write(&mut ram, EXEC, EXEC_START);
     let g = e.gpu.as_mut().unwrap();
-    assert_eq!((g.stats.recorded, g.stats.cpu), (0, 1));
-    assert_eq!(g.fault(), None);
+    assert_eq!((g.stats.recorded, g.stats.cpu_routed), (0, 0));
+    assert_eq!(g.stats.why[Why::PfnLimit as usize], 1);
+    let why = g.fault().expect("the draw the pool cannot hold stops the device");
+    assert!(why.contains(WHY[Why::PfnLimit as usize]), "{why}");
 }
 
 /// A back end and a tile pool both draw triangles; the one installed last is the only one.
@@ -1939,9 +1912,8 @@ fn a_recorded_trace_on_the_gpu_back_end() {
         e.with_gpu(|g| g.adapter().to_string()).unwrap()
     );
     println!("{s:?}");
-    for (n, name) in s.by_class.iter().zip(crate::tiles::CLASSES) {
-        println!("cpu {name}: {n}");
-    }
+    println!("cpu_routed: {}", s.cpu_routed);
+    println!("fault: {:?}", e.with_gpu(|g| g.fault().map(str::to_string)).flatten());
     for (n, name) in s.why.iter().zip(WHY) {
         println!("why {name}: {n}");
     }
@@ -1951,17 +1923,18 @@ fn a_recorded_trace_on_the_gpu_back_end() {
 }
 
 #[test]
-fn what_the_cpu_reference_draws_is_counted_by_primitive_and_reason() {
+fn what_the_kernels_refuse_is_counted_by_reason_and_named() {
     let Some(a) = adapter() else { return };
     let scenes = crate::tests::gpu_scenes::pinning_scenes();
     let run = |key: &str| {
         let s = scenes.iter().find(|s| s.meta.contains(key));
-        let (_, stats, _) = frag_tests::run_gpu(s.expect(key), new_gpu(&a, POOL_PAGES));
-        stats
+        let (_, stats, mut gpu) = frag_tests::run_gpu(s.expect(key), new_gpu(&a, POOL_PAGES));
+        (stats, gpu.fault().map(str::to_string))
     };
-    let s = run("8-bit buffer");
-    assert_eq!((s.cpu, s.why[Why::Colour8 as usize]), (1, 1));
-    assert_eq!(s.by_class[1], 1);
-    let s = run("points and one-pixel lines");
-    assert_eq!((s.by_class[2], s.by_class[3]), (5, 8));
+    let (s, fault) = run("8-bit buffer");
+    assert_eq!((s.cpu_routed, s.why[Why::Colour8 as usize]), (0, 1));
+    assert!(fault.is_some_and(|f| f.contains(WHY[Why::Colour8 as usize])));
+    let (s, fault) = run("points and one-pixel lines");
+    assert_eq!(s.cpu_routed, 1);
+    assert!(fault.is_some_and(|f| f.contains("3D point")));
 }

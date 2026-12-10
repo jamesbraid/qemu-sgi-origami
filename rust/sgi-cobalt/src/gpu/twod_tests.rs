@@ -8,7 +8,7 @@ use super::tests::{adapter, new_gpu};
 use super::*;
 use crate::tests::gpu_scenes::{
     clear_past_the_grid, clear_past_the_tiles, compare, pinning_scenes, random_2d_scene,
-    random_clear_scene, run_cpu, skipped_spans, Scene, SCREEN,
+    random_clear_scene, random_rect_scene, run_cpu, skipped_spans, Scene, SCREEN,
 };
 
 #[test]
@@ -24,7 +24,7 @@ fn the_clear_kernel_matches_the_cpu() {
     for s in pins.iter().chain(&random) {
         let (stats, g) = same_scene(s, gpu);
         gpu = g;
-        assert_eq!(stats.by_class[12], 0, "{}: the CPU drew a clear", s.meta);
+        assert_eq!(stats.cpu_routed, 0, "{}: the CPU drew a clear", s.meta);
         assert!(stats.recorded > 0, "{}: {stats:?}", s.meta);
     }
 }
@@ -94,16 +94,26 @@ fn the_point_line_and_span_kernels_match_the_cpu() {
         let s = random_2d_scene(seed);
         let (stats, g) = same_scene(&s, gpu);
         gpu = g;
-        assert_eq!(stats.cpu, 0, "{}: {stats:?}", s.meta);
-        assert_eq!(
-            &stats.by_class[4..8],
-            &[0, 0, 0, 0],
-            "{}: the CPU drew {stats:?}",
-            s.meta
-        );
+        assert_eq!(stats.cpu_routed, 0, "{}: {stats:?}", s.meta);
         drawn += stats.recorded;
     }
     assert!(drawn > 300, "only {drawn} primitives reached a kernel");
+}
+
+#[test]
+fn the_textured_rectangle_kernel_matches_the_cpu() {
+    let Some(a) = adapter() else { return };
+    let mut gpu = new_gpu(&a, POOL_PAGES);
+    let mut drawn = 0;
+    for seed in 0..300 {
+        let s = random_rect_scene(seed);
+        let (stats, g) = same_scene(&s, gpu);
+        gpu = g;
+        assert_eq!(stats.cpu_routed, 0, "{}: {stats:?}", s.meta);
+        assert!(!super::frag_tests::refused(&stats), "{}: refused {stats:?}", s.meta);
+        drawn += stats.recorded;
+    }
+    assert!(drawn > 300, "only {drawn} rectangles reached a kernel");
 }
 
 #[test]
@@ -131,10 +141,32 @@ fn a_changed_2d_kernel_is_caught() {
 }
 
 #[test]
+fn a_changed_rectangle_or_fan_kernel_is_caught() {
+    let Some(a) = adapter() else { return };
+    let rects: Vec<Scene> = (0..80).map(random_rect_scene).collect();
+    let fans: Vec<Scene> = (0..200).map(random_2d_scene).collect();
+    #[rustfmt::skip]
+    let changes: [(&str, &str, &str, bool); 5] = [
+        ("texel column", "return base + i * step;", "return base + i * step + 1;", true),
+        ("glyph pixel", "if r.z0 == 1u {\n            out = r.c0;", "if r.z0 == 7u {\n            out = r.c0;", true),
+        ("colour key", "!compare(s.alpha_func, seen_word & s.alpha_mask", "!compare(s.alpha_func, word & s.alpha_mask", true),
+        ("pass for each window", "for (var k = 0u; k < n; k++) {\n        let dst = load_pixel(colour_at, bpp);", "for (var k = 0u; k < 1u; k++) {\n        let dst = load_pixel(colour_at, bpp);", true),
+        ("fan second triangle", "|| in_triangle(p0, p2, p3, px, py)", "|| false", false),
+    ];
+    for (what, from, to, rect) in changes {
+        let scenes: Vec<&Scene> = if rect { rects.iter() } else { fans.iter() }.collect();
+        assert!(
+            caught(&a, &scenes, from, to),
+            "a change to the {what} ({from:?}) went unnoticed"
+        );
+    }
+}
+
+#[test]
 fn what_the_reference_skips_and_notes_the_gpu_skips_and_notes() {
     let Some(a) = adapter() else { return };
     let (stats, _) = same_scene(&skipped_spans(), new_gpu(&a, POOL_PAGES));
-    assert_eq!(stats.cpu + stats.by_class[6], 0, "{stats:?}");
+    assert_eq!(stats.cpu_routed, 0, "{stats:?}");
 }
 
 #[test]

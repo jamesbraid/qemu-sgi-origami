@@ -75,7 +75,8 @@ fn vert(x: f32, y: f32, s: f32, t: f32) -> [u32; 4] {
 }
 
 /// Run `s`: its state through the engine, then each primitive on the GPU
-/// when `gpu` takes it, else on the CPU after the open batch closes.
+/// when `gpu` takes it, else (a refusal, which the test forgets) on the CPU after the open
+/// batch closes. `Stats::cpu_routed` counts the refusals here.
 fn run(s: &XScene, mut gpu: Option<Gpu3d>) -> (Memory, Vec<String>, Stats, Option<Gpu3d>) {
     let mut mem = s.memory.clone();
     let mut e = Engine::new();
@@ -95,12 +96,20 @@ fn run(s: &XScene, mut gpu: Option<Gpu3d>) -> (Memory, Vec<String>, Stats, Optio
     e.write(&mut mem, off, v);
     crate::surface::take_wide_flat();
     let mut seen: BTreeSet<String> = BTreeSet::new();
+    let mut refused = 0;
     for p in &s.prims {
         let taken = match (&mut gpu, p) {
-            (Some(g), P::Line(a, b)) => g.xfer_line(&e.st, &mut mem, a, b),
-            (Some(g), P::Tri(t)) => g.xfer_triangle(&e.st, &mut mem, t),
+            (Some(g), P::Line(a, b)) => {
+                g.xfer_line(&e.st, &mut mem, a, b);
+                !g.take_refusal(&mut mem)
+            }
+            (Some(g), P::Tri(t)) => {
+                g.xfer_triangle(&e.st, &mut mem, t);
+                !g.take_refusal(&mut mem)
+            }
             _ => false,
         };
+        refused += u64::from(!taken && gpu.is_some());
         if crate::surface::take_wide_flat() {
             seen.insert("a flat row ran wide".into());
         }
@@ -127,6 +136,7 @@ fn run(s: &XScene, mut gpu: Option<Gpu3d>) -> (Memory, Vec<String>, Stats, Optio
             seen.insert("a flat row ran wide".into());
         }
         stats = g.stats;
+        stats.cpu_routed = refused;
         g.reset();
         g.stats = Stats::default();
     }
@@ -573,7 +583,7 @@ fn an_overlapping_copy_in_every_direction_is_the_cpus() {
         let (stats, g) = same(&s, gpu);
         gpu = g;
         assert_eq!(
-            (stats.transfers, stats.cpu),
+            (stats.transfers, stats.cpu_routed),
             (0, 2),
             "{}: {stats:?}",
             s.meta
@@ -693,7 +703,7 @@ fn a_transfer_the_cpu_would_note_stays_on_the_cpu() {
         let (stats, g) = same(s, gpu);
         gpu = g;
         assert!(
-            stats.cpu > 0 && stats.transfers == 0,
+            stats.cpu_routed > 0 && stats.transfers == 0,
             "{}: {stats:?}",
             s.meta
         );
@@ -711,7 +721,7 @@ fn wide_flat_rows_draw_on_the_gpu_with_the_cpus_note() {
     {
         let (stats, g) = same_scene(&s, gpu);
         gpu = g;
-        if stats.transfers == 0 || stats.cpu > 0 {
+        if stats.transfers == 0 || stats.cpu_routed > 0 {
             slow.push(format!("{}: {stats:?}", s.meta));
         }
         let note = notes(&run_cpu(&s))
@@ -735,7 +745,7 @@ fn random_wide_transfers_match_the_cpu() {
         let (stats, g) = same(&s, gpu);
         gpu = g;
         total += stats.transfers;
-        cpu += stats.cpu;
+        cpu += stats.cpu_routed;
         noted += u64::from(run(&s, None).1.iter().any(|n| n.contains("ran wide")));
     }
     assert!(total > 300 && cpu * 4 < total, "{total} on a kernel, {cpu} on the CPU");
