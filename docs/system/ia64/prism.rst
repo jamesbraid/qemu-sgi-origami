@@ -84,9 +84,13 @@ Link 1 reports no processor and no memory. A multi-link L1 starts outside
 console mode (the L1 model's rule for several links), so the XG2N's
 console prints nothing until it is entered; a PROM-only run does not enter it.
 
-``graphics-pipe=on`` fits one graphics pipe, the two functions of an ATI R350
-card, on the TIOCA's PCI bus. It is off by default, and without it the bus has
-no device. What the pipe presents is on :ref:`prism-graphics`.
+The XG2N's pipe, the two functions of an ATI R350 card, is fitted by default,
+on the TIOCA's PCI bus, which is named ``tioca-pci``. It is the catalogue's one
+graphics slot, ``xg2n-pipe``, at ``bus=tioca-pci,addr=0``, as the Onyx 4's
+pipes are slots of its G2 (:ref:`sgi-sn-graphics-pipes`). ``-vga none`` leaves
+it out, and a ``-device ati-r300,bus=tioca-pci,addr=0,product=x2`` replaces it,
+taking the slot's facts for what it leaves unset. What the pipe presents, and
+the facts the slot gives it, are on :ref:`prism-graphics`.
 
 The machine refuses:
 
@@ -121,8 +125,8 @@ in runs 1 and 4, and that exit did not recur with two in run 5. Why the store
 vanished is not *established*: run 5 changed nothing else, but it is one run.
 The count is an *approximation*.
 
-The machine builds its topology itself and does not read the catalogue. The
-catalogue lists it as the offering ``prism-power.2-2``
+The machine builds its topology itself and reads the catalogue only for its
+graphics slot. The catalogue lists it as the offering ``prism-power.2-2``
 (``-machine prism,topology=prism-power,nodes=2``) so that the launcher and
 ``qemu-sgi-machine-init`` can make the two flash stores; the flash part
 refuses a store of another size. The XG2N's L1 letter is the catalogue's
@@ -452,9 +456,11 @@ records, without asserting them, the "Found N objects" line, whether
 bus" (no run has reached the attach, so their absence proves nothing yet), the
 other lines named above and the last console line. The acceptance,
 ``Shell>``, was met once, by run 9 by hand; this test does not assert it. A
-second test in the file, ``test_shell_on_card_text_window``, adds
-``graphics-pipe=on`` and asserts ``Shell>`` both on the console and in the
-card's text buffer (:ref:`prism-graphics`).
+second test in the file, ``test_shell_on_card_text_window``, runs with the
+pipe, fitted by a ``-device`` because the test harness passes ``-vga none``, and
+asserts that the PROM selects it as the kernel's VGA console and that ``Shell>``
+is both on the console and in the card's text buffer (:ref:`prism-graphics`);
+the first runs without it.
 The test builds the two flash stores with the
 ``qemu-sgi-machine-init`` tool for the Altix 350's two-module ring, whose
 flash layout is the same SHub 1 PROM store. The runs above were made by hand

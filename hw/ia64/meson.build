@@ -30,7 +30,10 @@ ia64_ss.add(when: 'CONFIG_ALTIX330',
             if_true: files('sgi-altix330.c', 'sgi-mptsas1064.c'))
 ia64_ss.add(when: 'CONFIG_ALTIX3000', if_true: files('sgi-altix3000.c'))
 ia64_ss.add(when: 'CONFIG_ALTIX4700', if_true: files('sgi-altix4700.c'))
-ia64_ss.add(when: 'CONFIG_PRISM', if_true: files('sgi-prism.c'))
+# The graphics pipe contract is shared with the MIPS machines.
+ia64_ss.add(when: 'CONFIG_PRISM',
+            if_true: files('sgi-prism.c', '../mips/sgi/sgi-graphics.c',
+                           '../mips/sgi/sgi-graphics-host.c'))
 # The network port interface and the cable, shared with the MIPS SN machines
 # and built from their tree, as the files above are.
 ia64_ss.add(when: 'CONFIG_SGI_NET_PORT',

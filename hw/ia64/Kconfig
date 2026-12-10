@@ -79,6 +79,9 @@ config PRISM
     select SGI_NET_CABLE
     select SGI_L1
     imply ATI_R300
+    # sgi_graphics_vga_none() tells -vga none from no -vga by the adapter
+    # a binary would default to, so the binary needs one.
+    imply VGA_PCI
 
 # The PCI bus-master fixture, built into the emulator for test builds only.
 config ALTIX350_TEST_FIXTURES

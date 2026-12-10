@@ -53,14 +53,27 @@ static char *stub_bios;
 static char *log_path;
 static unsigned log_serial;
 
-static QTestState *prism_start(unsigned code, const char *extra)
+/* @headless: -vga none, which leaves the XG2N's pipe out. */
+static QTestState *prism_start_pipe(unsigned code, const char *extra,
+                                    bool headless)
 {
     g_free(log_path);
     log_path = g_strdup_printf("%s/log-%u.txt", tmp_dir, log_serial++);
     /* No -smp: the default must already be the four processors. */
     return qtest_initf("-machine prism,l1-type-code.0=,l1-type-code.1=%u "
-                       "-m 4096 -d unimp,guest_errors -D %s %s", code, log_path,
+                       "-m 4096 -d unimp,guest_errors -D %s %s %s", code,
+                       log_path, headless ? "-vga none" : "",
                        extra ? extra : "");
+}
+
+static void expect_startup_error(const char *machine, const char *args,
+                                 const char *text);
+static char *make_flash(const char *name, uint8_t seed);
+
+/* Most tests have no use for the pipe, so they start headless. */
+static QTestState *prism_start(unsigned code, const char *extra)
+{
+    return prism_start_pipe(code, extra, true);
 }
 
 static void assert_running(QTestState *qts)
@@ -309,14 +322,99 @@ static void test_tio_on_the_cable(void)
     qtest_quit(qts);
 }
 
+/* The default: the XG2N's pipe, fitted without being asked for. */
 static void start_with_pipe(QTestState **qts)
 {
-    *qts = prism_start('l', "-machine graphics-pipe=on");
+    *qts = prism_start_pipe('l', NULL, false);
     number_xg2n(*qts);
     number_tio(*qts);
 }
 
-/* graphics-pipe=on fits the R350 pipe as device 0 of the TIOCA's bus. */
+/* The pipe is device 0 of the TIOCA's bus tioca-pci, and -vga none omits it. */
+static void test_pipe_by_default_not_headless(void)
+{
+    const char *want = "bus: tioca-pci";
+    QTestState *qts;
+    char *tree, *bus, *card;
+
+    if (!qtest_has_device("ati-r300")) {
+        g_test_skip("ati-r300 is not in this build (it needs HAVE_SGI_GPU)");
+        return;
+    }
+    qts = prism_start_pipe('l', NULL, false);
+    tree = qtest_hmp(qts, "info qtree");
+    bus = strstr(tree, want);
+    g_assert_nonnull(bus);
+    card = strstr(bus, "dev: ati-r300, id");
+    g_assert_nonnull(card);
+    g_assert_nonnull(strstr(card, "addr = 00.0"));
+    g_assert_nonnull(strstr(bus, "dev: ati-r300-secondary, id"));
+    g_free(tree);
+    qtest_quit(qts);
+
+    qts = prism_start_pipe('l', NULL, true);
+    tree = qtest_hmp(qts, "info qtree");
+    bus = strstr(tree, want);
+    g_assert_nonnull(bus);
+    /* Nothing sits on the bus: the next device is not below it. */
+    g_assert_null(strstr(bus, "dev: ati-r300"));
+    g_free(tree);
+    qtest_quit(qts);
+}
+
+/* A -device on the named bus is judged by the catalogue and takes its facts. */
+static void test_pipe_device_and_refusals(void)
+{
+    char *flash, *flash1, *args, *refuse;
+    QTestState *qts;
+    unsigned cap;
+
+    if (!qtest_has_device("ati-r300")) {
+        g_test_skip("ati-r300 is not in this build (it needs HAVE_SGI_GPU)");
+        return;
+    }
+    qts = prism_start_pipe('l', "-device ati-r300,bus=tioca-pci,addr=0,"
+                           "product=x2", true);
+    number_xg2n(qts);
+    number_tio(qts);
+    /* The slot's facts fill in: both functions, AGP, 128 MiB BAR 0. */
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, 0)), ==, 0x4e4b1002);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(1, 0)), ==, 0x4e6b1002);
+    cap = qtest_readl(qts, PIPE_CFG(0, 0x34)) & 0xff;
+    g_assert_cmphex(qtest_readw(qts, PIPE_CFG(0, cap)) & 0xff, ==, 2);
+    qtest_writel(qts, PIPE_CFG(0, 0x10), 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, 0x10)), ==, 0xf8000008);
+    qtest_quit(qts);
+
+    /* Outside qtest the machine wants both flash stores. */
+    flash = make_flash("pipe-flash0.bin", 0);
+    flash1 = make_flash("pipe-flash1.bin", 0);
+    args = g_strdup_printf(
+        "-blockdev driver=file,filename=%s,node-name=f0 "
+        "-blockdev driver=file,filename=%s,node-name=f1 "
+        "-machine node0-flash=f0,node1-flash=f1 -vga none -device "
+        "ati-r300,bus=tioca-pci,", flash, flash1);
+    refuse = g_strdup_printf("%saddr=1", args);
+    expect_startup_error(PRISM_108, refuse,
+                         "has no graphics slot at bus=tioca-pci,addr=1");
+    g_free(refuse);
+    refuse = g_strdup_printf("%saddr=0,product=x1", args);
+    expect_startup_error(PRISM_108, refuse,
+                         "does not offer ati-r300 product=x1");
+    g_free(refuse);
+    refuse = g_strdup_printf("%saddr=0,product=x2,vram-mib=256", args);
+    expect_startup_error(PRISM_108, refuse,
+                         "does not offer ati-r300 product=x2 with "
+                         "vram-mib=256");
+    g_free(refuse);
+    g_free(args);
+    g_unlink(flash);
+    g_unlink(flash1);
+    g_free(flash);
+    g_free(flash1);
+}
+
+/* The R350 pipe's two functions and what the PROM reads of them. */
 static void test_graphics_pipe(void)
 {
     QTestState *qts;
@@ -541,8 +639,8 @@ static void test_agp_dma_through_the_gart(void)
     qtest_quit(qts);
 }
 
-/* Without the flag the bus is empty, as it was. */
-static void test_no_pipe_by_default(void)
+/* Headless, the bus is empty and reads all ones. */
+static void test_headless_has_no_pipe(void)
 {
     QTestState *qts = prism_start('l', NULL);
 
@@ -746,8 +844,12 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-prism/graphics/pipe", test_graphics_pipe);
     qtest_add_func("/sgi-prism/graphics/agp-dma-through-the-gart",
                    test_agp_dma_through_the_gart);
-    qtest_add_func("/sgi-prism/graphics/none-by-default",
-                   test_no_pipe_by_default);
+    qtest_add_func("/sgi-prism/graphics/default-and-headless",
+                   test_pipe_by_default_not_headless);
+    qtest_add_func("/sgi-prism/graphics/device-and-refusals",
+                   test_pipe_device_and_refusals);
+    qtest_add_func("/sgi-prism/graphics/headless-has-none",
+                   test_headless_has_no_pipe);
     qtest_add_func("/sgi-prism/flash-stores", test_flash_stores);
     qtest_add_func("/sgi-prism/refusals/l1-type-code",
                    test_l1_type_code_refusals);

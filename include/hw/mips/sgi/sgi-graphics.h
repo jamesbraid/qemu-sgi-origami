@@ -12,7 +12,8 @@
  * record before the device realizes, fills in each setting the device
  * leaves unset from the slot's defaults, and fits its default pipe once
  * every -device has been created, unless one was a pipe or -vga none was
- * given (docs/system/mips/sgi/sn.rst, Graphics pipes).
+ * given (docs/system/mips/sgi/sn.rst, Graphics pipes). A PCI default is
+ * realized on the bus its slot's bus= placement names.
  */
 
 #ifndef HW_MIPS_SGI_SGI_GRAPHICS_H

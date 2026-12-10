@@ -192,8 +192,8 @@ static char *sgi_graphics_slot_placements(const SGIModelGraphics *g)
 
 /*
  * A setting's value as -device spells it and the catalogue lists it, or
- * NULL when the device leaves it unset (an empty string, or zero for a
- * number) or has no such setting.
+ * NULL when the device leaves it unset (an empty string, zero for a
+ * number, off for a flag) or has no such setting.
  */
 static char *sgi_graphics_get(DeviceState *dev, const char *name)
 {
@@ -211,6 +211,11 @@ static char *sgi_graphics_get(DeviceState *dev, const char *name)
             return NULL;
         }
         return text;
+    }
+    if (g_str_equal(prop->type, "bool")) {
+        /* Off is the unset value, as zero is for a number. */
+        return object_property_get_bool(OBJECT(dev), name, &error_abort) ?
+               g_strdup("on") : NULL;
     }
     number = object_property_get_uint(OBJECT(dev), name, &error_abort);
     return number ? g_strdup_printf("%" PRIu64, number) : NULL;
@@ -566,6 +571,24 @@ DeviceState *sgi_graphics_new_default(const SGIModelGraphicsSlot *slot,
     DeviceState *dev = qdev_new(sgi_graphics_devices[def->family]);
 
     for (SGIModelGraphicsPropertyList *p = slot->placement; p; p = p->next) {
+        /*
+         * A PCI card's bus is where it realizes, not a property, and its
+         * addr= is a slot that the string visitor cannot parse.
+         */
+        if (sgi_graphics_pci_family(def->family)) {
+            unsigned int slot_number;
+
+            if (g_str_equal(p->value->name, "bus")) {
+                continue;
+            }
+            if (g_str_equal(p->value->name, "addr") &&
+                !qemu_strtoui(p->value->value, NULL, 0, &slot_number)) {
+                object_property_set_int(OBJECT(dev), "addr",
+                                        PCI_DEVFN(slot_number, 0),
+                                        &error_abort);
+                continue;
+            }
+        }
         object_property_parse(OBJECT(dev), p->value->name, p->value->value,
                               &error_abort);
     }
@@ -654,6 +677,14 @@ bool sgi_graphics_pipes_init(SGIGraphicsPipes *p, const char *machine,
     }
     slot = none ? NULL : sgi_graphics_default_slot(p->graphics);
     if (slot) {
+        const char *device = sgi_graphics_devices[slot->q_default->family];
+
+        if (!object_class_by_name(device)) {
+            error_setg(errp, "%s: the default graphics pipe is %s, which "
+                       "this build lacks; start with -vga none", machine,
+                       device);
+            return false;
+        }
         p->default_pipe = sgi_graphics_new_default(slot, p->default_rm_count);
     }
     return true;
@@ -689,6 +720,44 @@ void sgi_graphics_pipes_plug(SGIGraphicsPipes *p, DeviceState *dev)
     g_ptr_array_add(p->fitted, fitted);
 }
 
+/* The PCI bus called @name at or below @bus, or NULL. */
+static BusState *sgi_graphics_find_pci_bus(BusState *bus, const char *name)
+{
+    BusChild *kid;
+
+    if (g_str_equal(bus->name, name) &&
+        object_dynamic_cast(OBJECT(bus), TYPE_PCI_BUS)) {
+        return bus;
+    }
+    QTAILQ_FOREACH(kid, &bus->children, sibling) {
+        BusState *child, *found;
+
+        QLIST_FOREACH(child, &kid->child->child_bus, sibling) {
+            found = sgi_graphics_find_pci_bus(child, name);
+            if (found) {
+                return found;
+            }
+        }
+    }
+    return NULL;
+}
+
+/* Realize PCI default pipe @dev on the bus @slot's placement names. */
+static void sgi_graphics_realize_pci(SGIGraphicsPipes *p, DeviceState *dev,
+                                     const SGIModelGraphicsSlot *slot)
+{
+    const char *name = sgi_graphics_placement(slot, "bus");
+    BusState *bus = name ? sgi_graphics_find_pci_bus(sysbus_get_default(),
+                                                     name) : NULL;
+
+    if (!bus) {
+        error_setg(&error_fatal, "%s: graphics slot %s names PCI bus %s, "
+                   "which this machine does not build", p->machine,
+                   slot->name, name ? name : "(none)");
+    }
+    qdev_realize_and_unref(dev, bus, &error_fatal);
+}
+
 void sgi_graphics_pipes_done(SGIGraphicsPipes *p)
 {
     DeviceState *dev = p->default_pipe;
@@ -706,10 +775,15 @@ void sgi_graphics_pipes_done(SGIGraphicsPipes *p)
     if (p->fitted->len) {
         object_unref(OBJECT(dev));
     } else {
-        sgi_graphics_default_unglobal(p, dev,
-                                      sgi_graphics_default_slot(p->graphics),
-                                      &error_fatal);
-        sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        const SGIModelGraphicsSlot *slot = sgi_graphics_default_slot(
+            p->graphics);
+
+        sgi_graphics_default_unglobal(p, dev, slot, &error_fatal);
+        if (sgi_graphics_pci_family(slot->q_default->family)) {
+            sgi_graphics_realize_pci(p, dev, slot);
+        } else {
+            sysbus_realize_and_unref(SYS_BUS_DEVICE(dev), &error_fatal);
+        }
     }
 }
 

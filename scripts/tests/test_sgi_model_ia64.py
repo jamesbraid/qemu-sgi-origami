@@ -805,6 +805,32 @@ class PrismCatalogueTests(unittest.TestCase):
         self.assertEqual(definition["target"], {
             "kind": "machine", "property": "l1-type-code", "form": "plain"})
 
+    def test_the_pipe_is_a_catalogue_slot_on_the_tioca_bus(self):
+        [topology] = [t for t in shipped_catalogue()["topologies"]
+                      if t["name"] == "prism-power"]
+        graphics = topology["graphics"]
+        self.assertEqual((graphics["max-pipes"], graphics["headless"]),
+                         (1, True))
+        [slot] = graphics["slots"]
+        self.assertEqual({p["name"]: p["value"] for p in slot["placement"]},
+                         {"bus": "tioca-pci", "addr": "0"})
+        default = slot["default"]
+        self.assertEqual((default["family"], default["product"]),
+                         ("voyager", "x2"))
+        [offer] = slot["families"]
+        [product] = offer["products"]
+        self.assertEqual(product["fidelity"], "approximated")
+        self.assertTrue(product["limitations"])
+        # What the pipe is, as product facts: no setting is a launch input.
+        self.assertEqual(
+            {s["name"]: s["default"] for s in product["settings"]},
+            {"vram-mib": "128", "agp": "on", "vga-posted": "on",
+             "secondary-function": "on"})
+        self.assertEqual([r["product"] for r in slot["refusals"]], ["x1"])
+        # Fitted unless headless, and no offering setting names it.
+        names = [s["name"] for s in self.offering()["settings"]]
+        self.assertEqual(names, ["l1-type-code"])
+
     def test_one_cable_joins_the_two_nodes(self):
         [topology] = [t for t in shipped_catalogue()["topologies"]
                       if t["name"] == "prism-power"]

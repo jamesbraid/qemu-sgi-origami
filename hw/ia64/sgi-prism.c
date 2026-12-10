@@ -31,6 +31,8 @@
 #include "hw/mips/sgi/net-cable.h"
 #include "hw/mips/sgi/sgi-board-mac.h"
 #include "hw/mips/sgi/sgi-board-tod.h"
+#include "hw/mips/sgi/sgi-graphics.h"
+#include "hw/mips/sgi/sgi-machines.h"
 #include "hw/mips/sgi/sgi-storage.h"
 #include "hw/pci-host/sgi-pic.h"
 #include "hw/pci-host/sgi-tioca.h"
@@ -59,7 +61,6 @@ enum { MODULE_BASE, MODULE_XG2N };
 struct PrismState {
     MachineState parent_obj;
     uint32_t nodes;
-    bool graphics_pipe;
     /* l1-type-code as given, one entry a module, and the XG2N's code. */
     strList *l1_type_list;
     uint32_t l1_type_code;
@@ -71,6 +72,9 @@ struct PrismState {
     SGIBoardIdentityInputs identity;
     /* Catalogue storage item name -> the block node it binds (node0-flash). */
     GHashTable *storage;
+    /* The XG2N's R350 pipe: the catalogue's one slot, fitted by default. */
+    SGIGraphicsPipes pipes;
+    Notifier machine_done;
 };
 
 /* The L1 types the PROM's TIOCA attach accepts: 'l', '^' and 'b'. */
@@ -162,32 +166,9 @@ static void prism_add_io9(PrismState *s, SGIPICState *pic)
                              drive_get(IF_IDE, 0, 1));
 }
 
-/* The R350 pipe: function 0 and its secondary, device 0 of the TIOCA's bus. */
-static void prism_add_pipe(SGITIOCAState *tioca)
-{
-    PCIBus *bus = sgi_tioca_pci_bus(tioca);
-    PCIDevice *pipe, *secondary;
-
-    if (!object_class_by_name("ati-r300")) {
-        error_setg(&error_fatal, "prism: graphics-pipe needs a build with the "
-                   "ati-r300 device, which needs the Rust GPU library");
-    }
-    pipe = pci_new_multifunction(PCI_DEVFN(0, 0), "ati-r300");
-    qdev_prop_set_string(DEVICE(pipe), "product", "x2");
-    /* The 128 MiB BAR 0 of the 2019 boot log. */
-    qdev_prop_set_uint32(DEVICE(pipe), "vram-mib", 128);
-    qdev_prop_set_bit(DEVICE(pipe), "agp", true);
-    qdev_prop_set_bit(DEVICE(pipe), "vga-posted", true);
-    pci_realize_and_unref(pipe, bus, &error_fatal);
-    secondary = pci_new(PCI_DEVFN(0, 1), "ati-r300-secondary");
-    qdev_prop_set_string(DEVICE(secondary), "product", "x2");
-    pci_realize_and_unref(secondary, bus, &error_fatal);
-}
-
 /*
- * The XG2N's TIO on NI1's cable, with one TIOCA on corelet 2 and, with
- * graphics-pipe=on, one pipe on its bus. The TIOCA realizes first: it takes
- * the TIO's coretalk space as its DMA target.
+ * The XG2N's TIO on NI1's cable and its TIOCA on corelet 2, realized first:
+ * it takes the TIO's coretalk space as its DMA target.
  */
 static void prism_add_tio(PrismState *s, DeviceState *tio_cable,
                           DeviceState *tio, DeviceState *xg2n_l1)
@@ -200,9 +181,6 @@ static void prism_add_tio(PrismState *s, DeviceState *tio_cable,
     object_property_set_link(OBJECT(tioca), "dma-memory", OBJECT(coretalk),
                              &error_abort);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(tioca), &error_fatal);
-    if (s->graphics_pipe) {
-        prism_add_pipe(SGI_TIOCA(tioca));
-    }
     object_property_set_link(OBJECT(tio), "port0-cable", OBJECT(tio_cable),
                              &error_abort);
     object_property_set_link(OBJECT(tio), "corelet-2", OBJECT(tioca),
@@ -236,6 +214,49 @@ static void prism_check_flash(PrismState *s, const char *const flash[])
                    "node0-flash and node1-flash, each holding the PROM", name,
                    bound, PRISM_NODES);
     }
+}
+
+/* The machine judges the graphics pipe; every other device is its bus's. */
+static const HotplugHandler *prism_get_hotplug_handler(MachineState *machine,
+                                                       DeviceState *dev)
+{
+    SGIModelGraphicsFamilyKind family;
+
+    return sgi_graphics_pipe_family(dev, &family) ?
+           HOTPLUG_HANDLER(machine) : NULL;
+}
+
+static void prism_pre_plug(const HotplugHandler *hotplug_dev,
+                           DeviceState *dev, Error **errp)
+{
+    sgi_graphics_pipes_pre_plug(&PRISM_MACHINE(hotplug_dev)->pipes, dev, errp);
+}
+
+static void prism_plug(const HotplugHandler *hotplug_dev, DeviceState *dev,
+                       Error **errp)
+{
+    sgi_graphics_pipes_plug(&PRISM_MACHINE(hotplug_dev)->pipes, dev);
+}
+
+/* Fit the default pipe once every -device exists and none was a pipe. */
+static void prism_machine_done(Notifier *notifier, void *data)
+{
+    sgi_graphics_pipes_done(&container_of(notifier, PrismState,
+                                          machine_done)->pipes);
+}
+
+static void prism_init_graphics(PrismState *s)
+{
+    const SGIModelTopology *t =
+        sgi_model_find_product_topology("prism", PRISM_TOPOLOGY);
+
+    g_assert(t);
+    if (!sgi_graphics_pipes_init(&s->pipes, MACHINE_GET_CLASS(s)->name, t,
+                                 PRISM_NODES, false, &error_fatal)) {
+        return;
+    }
+    s->machine_done.notify = prism_machine_done;
+    qemu_add_machine_init_done_notifier(&s->machine_done);
 }
 
 static void prism_init(MachineState *machine)
@@ -282,6 +303,12 @@ static void prism_init(MachineState *machine)
         flash[i] = sgi_storage_node(s->storage, item);
     }
     prism_check_flash(s, flash);
+
+    /*
+     * Before the TIOCA's bus exists: notifiers run last added first, and the
+     * pipe must realize after the bus has set up the devices it holds.
+     */
+    prism_init_graphics(s);
 
     /* The family only picks the rule's carry check; no serial is modelled. */
     sgi_board_identity_resolve(&s->identity, SGI_BOARD_FAMILY_TEXT, s->mac,
@@ -376,16 +403,6 @@ static void prism_visit_nodes(Object *obj, Visitor *v, const char *name,
     visit_type_uint32(v, name, &PRISM_MACHINE(obj)->nodes, errp);
 }
 
-static bool prism_get_graphics_pipe(Object *obj, Error **errp)
-{
-    return PRISM_MACHINE(obj)->graphics_pipe;
-}
-
-static void prism_set_graphics_pipe(Object *obj, bool value, Error **errp)
-{
-    PRISM_MACHINE(obj)->graphics_pipe = value;
-}
-
 static void prism_get_l1_type_code(Object *obj, Visitor *v, const char *name,
                                    void *opaque, Error **errp)
 {
@@ -434,12 +451,14 @@ static void prism_instance_init(Object *obj)
 
 static void prism_instance_finalize(Object *obj)
 {
+    sgi_graphics_pipes_cleanup(&PRISM_MACHINE(obj)->pipes);
     qapi_free_strList(PRISM_MACHINE(obj)->l1_type_list);
 }
 
 static void prism_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
+    HotplugHandlerClass *hc = HOTPLUG_HANDLER_CLASS(oc);
 
     mc->desc = "SGI Prism";
     mc->init = prism_init;
@@ -454,6 +473,10 @@ static void prism_class_init(ObjectClass *oc, const void *data)
     mc->no_cdrom = true;
     mc->no_parallel = true;
     mc->no_serial = true;
+    /* The R350 pipe is a -device on the TIOCA's bus, judged by the machine. */
+    mc->get_hotplug_handler = prism_get_hotplug_handler;
+    hc->pre_plug = prism_pre_plug;
+    hc->plug = prism_plug;
     object_class_property_add_str(oc, "topology", prism_get_topology,
                                   prism_set_topology);
     object_class_property_set_description(oc, "topology",
@@ -462,11 +485,6 @@ static void prism_class_init(ObjectClass *oc, const void *data)
                               prism_visit_nodes, NULL, NULL);
     object_class_property_set_description(oc, "nodes",
         "Nodes to fit: 2, the base module's and the XG2N's");
-    object_class_property_add_bool(oc, "graphics-pipe",
-                                   prism_get_graphics_pipe,
-                                   prism_set_graphics_pipe);
-    object_class_property_set_description(oc, "graphics-pipe",
-        "Fit one R350 graphics pipe, two PCI functions, on the TIOCA's bus");
     object_class_property_add(oc, "l1-type-code", "strList", NULL,
                               prism_get_l1_type_code, prism_set_l1_type_code,
                               NULL, NULL);
@@ -494,6 +512,10 @@ static const TypeInfo prism_type = {
     .instance_init = prism_instance_init,
     .instance_finalize = prism_instance_finalize,
     .class_init = prism_class_init,
+    .interfaces = (const InterfaceInfo[]) {
+        { TYPE_HOTPLUG_HANDLER },
+        { }
+    },
 };
 
 static void prism_register_types(void)
