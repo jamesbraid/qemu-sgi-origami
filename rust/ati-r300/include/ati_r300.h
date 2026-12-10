@@ -18,10 +18,14 @@
 extern "C" {
 #endif
 
+/* A monitor on the VGA connector's DDC pad, or on the DVI connector's. */
+#define ATI_R300_MONITOR_VGA 1
+#define ATI_R300_MONITOR_DVI 2
+
 /* The R300 configuration: the shared part, then the board's. */
 typedef struct AtiR300Config {
     IrisEngineConfig common;
-    uint64_t reserved[1];
+    uint64_t monitor;
 } AtiR300Config;
 
 /*

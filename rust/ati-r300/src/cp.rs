@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::mem::{read_dwords, write_dword, BufSwap, HostMem};
+use crate::monitor::{self, Monitor};
 use crate::packet::{self, op, Header};
 use crate::regs::{self, rb_cntl};
 use crate::scanout::Head;
@@ -138,6 +139,8 @@ pub struct Cp<M: HostMem> {
     stats: Stats,
     /// Device time as of the last pump, for the head timing registers.
     now_ns: u64,
+    /// The monitor on the DDC pads, if the shell attached one.
+    mon: Monitor,
 }
 
 impl<M: HostMem> Cp<M> {
@@ -176,7 +179,14 @@ impl<M: HostMem> Cp<M> {
             fault_posted: false,
             stats: Stats::default(),
             now_ns: 0,
+            mon: Monitor::new(0),
         }
+    }
+
+    /// Attach a monitor (`monitor::ON_VGA`, `ON_DVI`) to a card that has none: its DDC pads then
+    /// carry a slave. Before the first access.
+    pub fn attach_monitor(&mut self, flags: u64) {
+        self.mon = Monitor::new(flags);
     }
 
     /// Power-on state; clears a fault. Posts `Event::Irq` if a line was up.
@@ -216,10 +226,12 @@ impl<M: HostMem> Cp<M> {
             fault_posted,
             stats,
             now_ns: _,
+            mon,
         } = self;
         let memory = st.memory();
         *st = State::new();
         st.set_memory(memory);
+        mon.restart([0; 2]);
         (*rptr, *wptr, *since_wb, *last_wb, *ib) = (0, 0, 0, None, [None, None]);
         me_ram.fill(0);
         (*me_addr, *me_hi, *int_status) = (0, 0, 0);
@@ -399,6 +411,8 @@ impl<M: HostMem> Cp<M> {
         if rptr >= size || wptr >= size {
             return Err("saved ring pointers are outside the ring".into());
         }
+        self.mon
+            .restart([st.reg(monitor::GPIO_VGA_DDC), st.reg(monitor::GPIO_DVI_DDC)]);
         self.st = st;
         (self.rptr, self.wptr, self.since_wb, self.last_wb) = (rptr, wptr, since_wb, last_wb);
         (self.ib, self.me_ram, self.me_addr, self.me_hi) = (ib, me_ram, me_addr, me_hi);
@@ -489,7 +503,7 @@ impl<M: HostMem> Cp<M> {
             regs::CRTC_VLINE => self.head_timing(Head::One).0,
             regs::CRTC2_VLINE => self.head_timing(Head::Two).0,
             regs::VAP_PVS_VECTOR_INDX => self.st.pvs_position().0,
-            _ => self.st.readback(off),
+            _ => self.mon.read(off, self.st.readback(off)),
         }
     }
 
@@ -637,6 +651,7 @@ impl<M: HostMem> Cp<M> {
             });
             return;
         }
+        self.mon.write(off, val);
         if regs::is_unnamed_rom_reg(off) {
             self.note(N_UNMODELLED, off, || {
                 format!(
