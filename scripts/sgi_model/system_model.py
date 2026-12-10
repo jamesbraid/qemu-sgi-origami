@@ -4,7 +4,6 @@
 
 from __future__ import annotations
 
-import copy
 import pathlib
 import re
 from typing import Any
@@ -13,6 +12,7 @@ import yaml
 
 
 from .exceptions import ResolutionError
+from .model_io import copy_data, load_yaml
 from . import model_composition
 from . import model_graphics
 
@@ -163,7 +163,7 @@ def _attach_processor_reset_mode(
         return
     existing = firmware_config.get("processor_reset_mode")
     if existing is None:
-        firmware_config["processor_reset_mode"] = copy.deepcopy(reset_mode)
+        firmware_config["processor_reset_mode"] = copy_data(reset_mode)
     elif existing != reset_mode:
         raise ResolutionError(
             "firmware_config processor_reset_mode disagrees with the "
@@ -225,7 +225,7 @@ def _attach_processor_options(
             raise ResolutionError(
                 f"cpu_selection offers {item['part']} {item['clock_mhz']} MHz/"
                 f"{item['cache_mib']} MiB twice")
-        options.append(copy.deepcopy(item))
+        options.append(copy_data(item))
     default = selection.get("default") or {}
     key = (default.get("clock_mhz"), default.get("cache_mib"))
     # A product that extends another changes only the default, so the
@@ -308,7 +308,7 @@ def _expand_source_table(value: Any, table: dict[str, Any], what: str) -> Any:
 
 def _read_yaml(path: pathlib.Path, what: str) -> dict[str, Any]:
     try:
-        document = yaml.safe_load(path.read_text())
+        document = load_yaml(path.read_text())
     except FileNotFoundError as exc:
         raise ResolutionError(f"missing {what} '{path}'") from exc
     except yaml.YAMLError as exc:
@@ -339,14 +339,14 @@ def _extend_value(base: Any, extension: Any) -> Any:
     """Merge an extending layer's value onto its base: mappings merge by
     key, lists append, anything else is replaced."""
     if isinstance(base, dict) and isinstance(extension, dict):
-        merged = copy.deepcopy(base)
+        merged = copy_data(base)
         for key, value in extension.items():
             merged[key] = (_extend_value(base[key], value)
-                           if key in base else copy.deepcopy(value))
+                           if key in base else copy_data(value))
         return merged
     if isinstance(base, list) and isinstance(extension, list):
-        return copy.deepcopy(base) + copy.deepcopy(extension)
-    return copy.deepcopy(extension)
+        return copy_data(base) + copy_data(extension)
+    return copy_data(extension)
 
 
 def _apply_extends(
@@ -384,7 +384,7 @@ def _apply_extends(
             not all(isinstance(item, str) and item for item in omit)):
         raise ResolutionError(
             f"layer '{path}' omit must list dotted key paths")
-    base_layer = copy.deepcopy(base_layer)
+    base_layer = copy_data(base_layer)
     for dotted in omit:
         *parents, leaf = dotted.split(".")
         node = base_layer
@@ -471,7 +471,7 @@ def _merge_mapping(
         key_path = (*path, key)
         field = ".".join(key_path)
         if key not in target:
-            target[key] = copy.deepcopy(value)
+            target[key] = copy_data(value)
             _record_owners(owners, value, key_path, owner)
             continue
         current = target[key]
@@ -546,7 +546,7 @@ def _validate_observed_hardware_basis(value: Any) -> dict[str, Any] | None:
         raise ResolutionError(
             "observed_hardware instance basis requires a non-empty note"
         )
-    return copy.deepcopy(value)
+    return copy_data(value)
 
 
 def _apply_observed_hardware_basis(value: Any, basis: dict[str, Any]) -> Any:
@@ -559,13 +559,13 @@ def _apply_observed_hardware_basis(value: Any, basis: dict[str, Any]) -> Any:
             if basis["mode"] == "projected":
                 rewritten["provenance"] = "derived"
             rewritten["sources"] = list(dict.fromkeys(
-                copy.deepcopy(value.get("sources", [])) +
-                copy.deepcopy(basis["sources"])
+                copy_data(value.get("sources", [])) +
+                copy_data(basis["sources"])
             ))
         return rewritten
     if isinstance(value, list):
         return [_apply_observed_hardware_basis(child, basis) for child in value]
-    return copy.deepcopy(value)
+    return copy_data(value)
 
 
 def _refuse_outside_references(
@@ -644,14 +644,14 @@ def _instantiate_module_graph(
             raise ResolutionError(
                 f"module contract field '{field}' must be a list"
             )
-        graph[field] = copy.deepcopy(values)
+        graph[field] = copy_data(values)
     for field in OPTIONAL_MODULE_GRAPH_FIELDS:
         if field in contract:
             values = contract[field]
             if not isinstance(values, list):
                 raise ResolutionError(
                     f"module contract field '{field}' must be a list")
-            graph[field] = copy.deepcopy(values)
+            graph[field] = copy_data(values)
     for cable in graph.get("xio_cables", []):
         if (not isinstance(cable, dict) or
                 not isinstance(cable.get("ends"), list)):
@@ -890,14 +890,14 @@ def _expand_nested_module_instances(
         raise ResolutionError(f"module '{path}' module_instances must be a non-empty list")
     base = path.parent.resolve()
     graph: dict[str, list[Any]] = {
-        field: copy.deepcopy(data.get(field, [])) for field in MODULE_GRAPH_FIELDS
+        field: copy_data(data.get(field, [])) for field in MODULE_GRAPH_FIELDS
     }
     for field in OPTIONAL_MODULE_GRAPH_FIELDS:
         if field in data:
             if not isinstance(data[field], list):
                 raise ResolutionError(
                     f"module contract field '{field}' must be a list")
-            graph[field] = copy.deepcopy(data[field])
+            graph[field] = copy_data(data[field])
     seen_ids: dict[str, set[str]] = {
         field: {item.get("id") for item in graph.get(field, [])
                 if isinstance(item, dict) and isinstance(item.get("id"), str)}
@@ -940,7 +940,7 @@ def _expand_nested_module_instances(
         sub_layer = _layer(model_path)
         if sub_layer["kind"] != "module":
             raise ResolutionError(f"module instance source '{model_path}' is not a module layer")
-        contract = copy.deepcopy(sub_layer["data"])
+        contract = copy_data(sub_layer["data"])
         instance = _instantiate_module_graph(
             contract, prefix=instance_id + "-", parent=parent, module_index=index,
             omit_buses=[], observed_hardware=None, root_id=instance_id,
@@ -954,7 +954,7 @@ def _expand_nested_module_instances(
                 f"{label} supplies physical_slot but sub-layer '{model_path}' "
                 "already authors one on its root component"
             )
-        root["physical_slot"] = copy.deepcopy(physical_slot)
+        root["physical_slot"] = copy_data(physical_slot)
 
         for field in (*MODULE_GRAPH_FIELDS, "xio_cables"):
             if field not in instance:
@@ -1066,7 +1066,7 @@ def _merge_module_instances(
         _require_layers({**selected, "module": layer})
         if bricks is not None:
             bricks.append(layer["id"])
-        contract = copy.deepcopy(layer["data"])
+        contract = copy_data(layer["data"])
         _attach_cpu_selection(
             contract.get("components", []), resolved.get("processors", []),
             selected["product"].get("cpu_selection"),
@@ -1122,7 +1122,7 @@ def _merge_module_instances(
                     f"{label} supplies physical_slot but '{model_path}' "
                     "already authors one on its root component"
                 )
-            root["physical_slot"] = copy.deepcopy(physical_slot)
+            root["physical_slot"] = copy_data(physical_slot)
         fields = list(MODULE_GRAPH_FIELDS)
         fields.extend(field for field in OPTIONAL_MODULE_GRAPH_FIELDS
                       if field in graph)
@@ -1140,7 +1140,7 @@ def _merge_module_instances(
                         )
                     seen_ids[field].add(ident)
             current.extend(values)
-        metadata.append(copy.deepcopy(declaration))
+        metadata.append(copy_data(declaration))
     # A routed target assigns no firmware graph roles, and a router may
     # arrive in any module instance, after the node bricks cabled to it.
     if unroled and not carries_router:
@@ -1356,14 +1356,14 @@ def resolve_system_model(
         if not isinstance(composition["links"], list):
             raise ResolutionError("configuration links must be a list")
         resolved.setdefault("links", []).extend(
-            copy.deepcopy(composition["links"]))
+            copy_data(composition["links"]))
     # A cable to a brick the product layer does not place, such as a second
     # I/O brick, belongs to the composition that places it.
     if "xio_cables" in composition:
         if not isinstance(composition["xio_cables"], list):
             raise ResolutionError("configuration xio_cables must be a list")
         resolved.setdefault("xio_cables", []).extend(
-            copy.deepcopy(composition["xio_cables"]))
+            copy_data(composition["xio_cables"]))
     routed = routed or (
         machine.get("model_role") == "emulation-target" and
         model_composition._fabric_topology(resolved) == "router")
@@ -1389,12 +1389,12 @@ def resolve_system_model(
         "assembly": selected["assembly"]["id"],
         "product": product["id"],
         "layers": [{"kind": kind, "id": layer["id"]} for kind, layer in selected.items()],
-        "topology": copy.deepcopy(product["topology"]),
-        "population": copy.deepcopy(product["population"]),
+        "topology": copy_data(product["topology"]),
+        "population": copy_data(product["population"]),
         "limits": limits,
     }
     if "connector_population" in composition:
-        resolved["composition"]["connector_population"] = copy.deepcopy(
+        resolved["composition"]["connector_population"] = copy_data(
             composition["connector_population"]
         )
     if module_instances:
@@ -1483,7 +1483,7 @@ def _resolve_variants(
         layers = variant.get("layers")
         if not isinstance(layers, list) or not layers:
             raise ResolutionError(f"{label} variant '{ident}' has no layers")
-        composition = {key: copy.deepcopy(value)
+        composition = {key: copy_data(value)
                        for key, value in document.items() if key != "variants"}
         composition["layers"] = list(shared) + list(layers)
         if "board" in variant:
@@ -1491,7 +1491,7 @@ def _resolve_variants(
         # A variant may place its own modules, as the Origin 3900's IP59
         # Cx-brick does in place of the IP53 one.
         if "module_instances" in variant:
-            composition["module_instances"] = copy.deepcopy(
+            composition["module_instances"] = copy_data(
                 variant["module_instances"])
         model = resolve_system_model(path, composition)
         model["composition"]["product"] = name

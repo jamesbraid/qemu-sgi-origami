@@ -169,7 +169,7 @@ def render_qemu_inputs(model_root: pathlib.Path, *,
     check_catalogue(topologies)
     catalogue = render_catalogue_json(
         list(source_models.values()), product_models=product_models,
-        references=references)
+        references=references, compiled=topologies)
     for topology in json.loads(catalogue)["topologies"]:
         check_board_requirements(topology)
     manifest_models = {**source_models, **reference_models}

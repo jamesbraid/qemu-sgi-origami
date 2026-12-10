@@ -20,7 +20,6 @@ same way, naming the missing fact, rather than inventing a value.
 
 from __future__ import annotations
 
-import copy
 import itertools
 import json
 from collections.abc import Callable
@@ -28,6 +27,7 @@ from collections.abc import Callable
 from .model_composition import (
     validate_initialization_policy, validate_object_links,
 )
+from .model_io import copy_data
 
 from . import model_graphics, synthetic_serial
 from .registry import IP53_RUNTIME_PROFILES
@@ -4257,7 +4257,7 @@ def compile_model(model: dict) -> dict:
                     nodes[0]["cpu_slots"][0]["assembly"],
                     topology["ip35_firmware"]))
     if machine.get("graphics"):
-        topology["graphics"] = copy.deepcopy(machine["graphics"])
+        topology["graphics"] = copy_data(machine["graphics"])
         model_graphics.attach_slot_requirements(topology)
         try:
             model_graphics.check_pipe_serials(topology)
@@ -4312,7 +4312,7 @@ def _compile_ip53_runtime(raw: dict, ip53_nodes: list,
         raise CompileError(
             "an IP53 runtime profile names two node boards for one "
             "processor count")
-    return copy.deepcopy(raw)
+    return copy_data(raw)
 
 
 def _compile_ip35_firmware(model: dict) -> dict:
