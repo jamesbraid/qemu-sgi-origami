@@ -943,7 +943,6 @@ static void test_monitor_pad(void)
  */
 #define R_MM_INDEX      0x0
 #define R_MM_DATA       0x4
-#define R_DAC_CNTL      0x58
 #define R_CRTC_GEN_CNTL 0x50
 
 static void test_monitor_registers(void)
@@ -969,6 +968,51 @@ static void test_monitor_registers(void)
     qtest_quit(qts);
 }
 
+/*
+ * The registers Linux's radeon writes for 1024 by 768 at 32 bits: head 0 shows
+ * BAR 0. CRTC_PITCH is in units of 8 pixels, written into both halves.
+ */
+static void test_scanout_of_a_linux_mode(void)
+{
+    g_autoptr(GError) error = NULL;
+    g_autofree char *dir = g_dir_make_tmp("ati-r300-dump-XXXXXX", &error);
+    g_autofree char *path = NULL;
+    g_autofree char *ppm = NULL;
+    gsize len = 0;
+    QTestState *qts = start("id=card,monitor=vga", NULL);
+    const size_t row = 4096, last = 767 * row + 1023 * 4;
+    const uint8_t *px;
+
+    g_assert_no_error(error);
+    enable(qts);
+    qtest_writel(qts, PCI_MEMORY(BAR0_PCI), 0x00112233);
+    qtest_writel(qts, PCI_MEMORY(BAR0_PCI + 5 * row + 8), 0x00778899);
+    qtest_writel(qts, PCI_MEMORY(BAR0_PCI + last), 0x00445566);
+    reg_write(qts, 0x23c, 0);                       /* DISPLAY_BASE_ADDR */
+    reg_write(qts, 0x224, 0);                       /* CRTC_OFFSET */
+    reg_write(qts, 0x22c, 0x80 << 16 | 0x80);       /* CRTC_PITCH */
+    reg_write(qts, 0x200, (1344 / 8 - 1) | (1024 / 8 - 1) << 16);
+    reg_write(qts, 0x208, (806 - 1) | (768 - 1) << 16);
+    reg_write(qts, R_CRTC_GEN_CNTL, 1 << 25 | 1 << 24 | 6 << 8);
+    path = g_build_filename(dir, "dump.ppm", NULL);
+    qtest_qmp_assert_success(qts,
+        "{'execute':'screendump','arguments':{'filename':%s,"
+        "'device':'card','head':0}}", path);
+    g_assert_true(g_file_get_contents(path, &ppm, &len, NULL));
+    g_assert_true(g_str_has_prefix(ppm, "P6\n1024 768\n255\n"));
+    px = (const uint8_t *)ppm + strlen("P6\n1024 768\n255\n");
+    g_assert_cmpuint(len, ==, (px - (const uint8_t *)ppm) + 1024 * 768 * 3);
+    g_assert_cmphex(px[0] << 16 | px[1] << 8 | px[2], ==, 0x112233);
+    px += (5 * 1024 + 2) * 3;
+    g_assert_cmphex(px[0] << 16 | px[1] << 8 | px[2], ==, 0x778899);
+    px = (const uint8_t *)ppm + strlen("P6\n1024 768\n255\n") +
+         (767 * 1024 + 1023) * 3;
+    g_assert_cmphex(px[0] << 16 | px[1] << 8 | px[2], ==, 0x445566);
+    g_unlink(path);
+    g_rmdir(dir);
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -983,5 +1027,6 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/aperture-surface", test_aperture_surface);
     qtest_add_func("ati-r300/monitor-pad", test_monitor_pad);
     qtest_add_func("ati-r300/monitor-registers", test_monitor_registers);
+    qtest_add_func("ati-r300/scanout-linux-mode", test_scanout_of_a_linux_mode);
     return g_test_run();
 }
