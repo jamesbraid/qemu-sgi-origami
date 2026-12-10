@@ -43,7 +43,7 @@
 
 /* Register numbers. */
 enum { ZERO = 0, T0 = 8, T1 = 9, T2 = 10, T3 = 11, T4 = 12, T5 = 13,
-       T8 = 24, T9 = 25 };
+       S0 = 16, T8 = 24, T9 = 25 };
 #define C0_STATUS   12
 #define C0_CAUSE    13
 #define C0_PRID     15
@@ -66,6 +66,11 @@ enum { ZERO = 0, T0 = 8, T1 = 9, T2 = 10, T3 = 11, T4 = 12, T5 = 13,
 #define ENDIAN_WORD 0x2c
 #define PROBE_WORD  0x30
 #define CAUSE_CLEAR 0x34
+#define DABR_BYTE   0x40
+#define DABR_WORD   0x44
+#define SYSID_WORD  0x48
+#define TRAP_WORD   0x4c
+#define CAUSE_END   0x50
 
 #define SR_CU1      0x20000000u
 #define SR_BEV      0x00400000u
@@ -77,6 +82,9 @@ enum { ZERO = 0, T0 = 8, T1 = 9, T2 = 10, T3 = 11, T4 = 12, T5 = 13,
 
 static uint32_t program[128];
 static unsigned int length;
+/* The general exception vector at 0xbfc00180, when a test wants to see one. */
+static uint32_t trap[8];
+static unsigned int trap_length;
 
 static void emit(uint32_t word)
 {
@@ -123,6 +131,17 @@ static void done(void)
 static void begin(void)
 {
     length = 0;
+    trap_length = 0;
+}
+
+/* Any exception stores a word to RAM and stops. */
+static void trap_on_exception(void)
+{
+    trap[trap_length++] = mips_lui(T0, 0xa000);
+    trap[trap_length++] = mips_lui(T1, 0x0bad);
+    trap[trap_length++] = mips_sw(T1, T0, TRAP_WORD);
+    trap[trap_length++] = 0x1000ffff;       /* b . */
+    trap[trap_length++] = mips_nop();
 }
 
 static char *write_prom(const char *dir)
@@ -134,6 +153,9 @@ static char *write_prom(const char *dir)
     stl_be_p(image + 4, mips_nop());
     for (unsigned int i = 0; i < length; i++) {
         stl_be_p(image + ENTRY + 4 * i, program[i]);
+    }
+    for (unsigned int i = 0; i < trap_length; i++) {
+        stl_be_p(image + 0x180 + 4 * i, trap[i]);
     }
     g_assert_true(g_file_set_contents(path, (char *)image, PROM_SIZE, NULL));
     return path;
@@ -356,6 +378,111 @@ static void test_hpc1_endian_absent(void)
     qtest_quit(qts);
     unlink(prom);
     rmdir(dir);
+}
+
+#define PIC1_CPUCTRL_KSEG1 0xbfa00000u
+#define PIC1_DABR_KSEG1    0xbfaa0000u
+#define PIC1_SYSID_OFFSET  8
+#define PIC1_SYSID_REV     (7u << 6)
+
+/* The orders in which the stock PROMs first touch the PIC1. */
+enum { PATH_DABR_PROBE, PATH_PARITY_FIRST, PATH_CPUCTRL_FIRST };
+
+/* The stock PROMs' first PIC1 accesses: what they need, not a reset value. */
+static void run_prom_path(unsigned int path)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-indigo-r3000-XXXXXX", NULL);
+    g_autofree char *prom = NULL;
+    QTestState *qts;
+
+    begin();
+    trap_on_exception();
+    constant(T8, PIC1_DABR_KSEG1);
+    constant(T9, PIC1_CPUCTRL_KSEG1);
+    constant(T3, PIC1_CPUCTRL_KSEG1 + 0x10000);
+    emit(mips_nop());
+    switch (path) {
+    case PATH_DABR_PROBE:
+        /* Rev C 4.0.1: 0xbfc00214 to 0xbfc00264. */
+        emit(mips_addiu(T1, ZERO, 0xf));
+        emit(mips_sw(T1, T8, 0));
+        emit(mips_itype(0x24, T8, S0, 0));          /* lbu */
+        emit(mips_lw(T4, T8, 0));
+        emit(mips_sw(ZERO, T3, 0x210));             /* parity_clear */
+        emit(mips_lw(T2, T9, 0));                   /* cpuctrl, discarded */
+        emit(mips_nop());
+        emit(mips_addiu(T1, ZERO, 0x0c00));
+        emit(mips_sw(T1, T9, 0));
+        emit(mips_lw(T2, T9, 0));
+        emit(mips_lw(T2, T9, 0));
+        emit(mips_sw(ZERO, T3, 0x210));
+        break;
+    case PATH_PARITY_FIRST:
+        /* 070-8086-002: parity_clear, a flush load, the 0xc00 store. */
+        emit(mips_sw(ZERO, T3, 0x210));
+        emit(mips_lw(T2, T9, 0));
+        emit(mips_nop());
+        emit(mips_addiu(T1, ZERO, 0x0c00));
+        emit(mips_sw(T1, T9, 0));
+        emit(mips_lw(T2, T9, 0));
+        /* Its first dabr access is a store of a descriptor address. */
+        constant(T1, 0x1000);
+        emit(mips_sw(T1, T8, 0));
+        emit(mips_lw(T4, T8, 0));
+        emit(mips_addiu(S0, ZERO, 0));
+        break;
+    case PATH_CPUCTRL_FIRST:
+        /* The path that follows a non-zero dabr byte: cpuctrl load first. */
+        emit(mips_lw(T2, T9, 0));
+        emit(mips_nop());
+        emit(mips_addiu(S0, ZERO, 0));
+        break;
+    }
+    emit(mips_lw(T5, T9, PIC1_SYSID_OFFSET));
+    emit(mips_mfc0(T2, C0_CAUSE));
+    emit(mips_nop());
+    emit(mips_lui(T0, 0xa000));
+    emit(mips_sw(S0, T0, DABR_BYTE));
+    emit(mips_sw(T4, T0, DABR_WORD));
+    emit(mips_sw(T5, T0, SYSID_WORD));
+    emit(mips_sw(T2, T0, CAUSE_END));
+    done();
+    prom = write_prom(dir);
+
+    qts = run(prom, "", NULL);
+    /* An exception stops the program before it leaves its marker. */
+    for (int i = 0; i < 20000 && !qtest_readl(qts, MARKER) &&
+                    !qtest_readl(qts, TRAP_WORD); i++) {
+        g_usleep(1000);
+    }
+    g_assert_cmphex(qtest_readl(qts, TRAP_WORD), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, MARKER), ==, 0x600df00d);
+    g_assert_cmphex(qtest_readl(qts, CAUSE_END) & CAUSE_INT5, ==, 0);
+    g_assert_cmphex(qtest_readl(qts, SYSID_WORD) & PIC1_SYSID_REV, !=, 0);
+    if (path == PATH_DABR_PROBE) {
+        g_assert_cmphex(qtest_readl(qts, DABR_BYTE), ==, 0);
+        g_assert_cmphex(qtest_readl(qts, DABR_WORD), ==, 0xf);
+    } else if (path == PATH_PARITY_FIRST) {
+        g_assert_cmphex(qtest_readl(qts, DABR_WORD), ==, 0x1000);
+    }
+    qtest_quit(qts);
+    unlink(prom);
+    rmdir(dir);
+}
+
+static void test_prom_path_dabr_probe(void)
+{
+    run_prom_path(PATH_DABR_PROBE);
+}
+
+static void test_prom_path_parity_first(void)
+{
+    run_prom_path(PATH_PARITY_FIRST);
+}
+
+static void test_prom_path_cpuctrl_first(void)
+{
+    run_prom_path(PATH_CPUCTRL_FIRST);
 }
 
 /* FPINT reaches INT0 (Cause bit 10) only; clearing FCSR's enable drops it. */
@@ -920,6 +1047,12 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-indigo-r3000/pic1-interrupt", test_pic1_interrupt);
     qtest_add_func("/sgi-indigo-r3000/hpc1-endian-absent",
                    test_hpc1_endian_absent);
+    qtest_add_func("/sgi-indigo-r3000/prom-path-dabr-probe",
+                   test_prom_path_dabr_probe);
+    qtest_add_func("/sgi-indigo-r3000/prom-path-parity-first",
+                   test_prom_path_parity_first);
+    qtest_add_func("/sgi-indigo-r3000/prom-path-cpuctrl-first",
+                   test_prom_path_cpuctrl_first);
     qtest_add_func("/sgi-indigo-r3000/fpu-interrupt", test_fpu_interrupt);
     qtest_add_func("/sgi-indigo-r3000/hpc1-counter", test_hpc1_counter);
     qtest_add_func("/sgi-indigo-r3000/hpc1-counter-reset",

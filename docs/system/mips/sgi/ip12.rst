@@ -790,7 +790,9 @@ and not again at the R4000 board's address, the board id word, a byte written to
 the console, INT2's four outputs on Cause bits 11 to 14, the PIC1's line on bit
 15, the R3010's interrupt on bit 10 and its clearing, the HPC1's absent endian
 register raising it, the HPC1's counter, the
-PROM-style placement of two banks and the refusals of a bad launch. It also
+PROM-style placement of two banks and the refusals of a bad launch. It runs the
+first PIC1 accesses of the stock PROMs in each of their three orders
+(:ref:`sgi-pic1-start`). It also
 checks the probe of an Entry board in each head, that the empty graphics window
 raises no interrupt while an option slot does, the PIC1's graphics reset
 reaching an Entry board and an Express board, the probe word of each Express
@@ -832,9 +834,9 @@ Open questions
 - Which board assembly reads which audio revision, which INT2 status bit the
   DSP's interrupt is, and whether IRIX's audio loader runs on this board's DSP
   (:ref:`sgi-ip12-audio`).
-- The reset values of every PIC1 register, what an unmapped address returns,
-  and the parts of the graphics DMA that no software shows
-  (:ref:`sgi-pic1-gdma`).
+- The reset values of every PIC1 register (:ref:`sgi-pic1-start`), what an
+  unmapped address returns, and the parts of the graphics DMA that no software
+  shows (:ref:`sgi-pic1-gdma`).
 - Which differences the HPC1, the real-time clock and the audio board have on
   this board, and which board revision reports which chip.
 - What INT2 does with its FPINT input, whether its INTR0 output follows it, and
