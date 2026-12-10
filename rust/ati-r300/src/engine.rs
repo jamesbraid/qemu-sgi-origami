@@ -294,7 +294,8 @@ impl<M: HostMem> R300Engine<M> {
     }
 
     fn load_arrays(&mut self, body: &[u32]) {
-        let n = body[0] as usize;
+        // Bit 5 is Mesa's prefetch flag; the kernel counts arrays with the low five bits.
+        let n = (body[0] & 0x1f) as usize;
         self.arrays.clear();
         if n > 16 || body.len() < 1 + 3 * (n / 2) + if n % 2 == 1 { 2 } else { 0 } {
             return self
