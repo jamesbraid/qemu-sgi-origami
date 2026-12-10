@@ -7,6 +7,7 @@ use super::Rig;
 use crate::acceptance::*;
 use crate::backend::Cpu;
 use crate::monitor::ON_VGA;
+use crate::packet::op;
 use crate::regs::*;
 
 /// `MC_FB_LOCATION` for a window at 0xd000_0000; the buffer sits 64 KB into it.
@@ -219,6 +220,29 @@ fn the_kernel_writes_exist_on_a_card_with_a_monitor_and_an_r350_never_gets_the_n
     // is the R420's pipe count: none of them is an R350 register.
     let st = b.eng.cp().state();
     assert!([0x4028, 0x4be8, 0x402c].iter().all(|&o| !st.defined(o)));
+}
+
+#[test]
+fn a_vertex_buffer_draw_with_mesas_prefetch_bit_draws_the_triangle_the_immediate_draw_does() {
+    let mut b = linux_card();
+    submit_cs(&mut b, CLEAR, 1);
+    // Mesa sends bigger draws through one interleaved array with bit 5 of the count set.
+    let mut ib = Vec::new();
+    for p in packets(GOURAUD) {
+        if p[0] >> 30 == 3 && p[0] >> 8 & 0xff == op::DRAW_IMMD_2 as u32 {
+            b.ram.put(VERTS, &p[2..]);
+            ib.extend([t3(op::LOAD_VBPNTR, 3), 1 | 1 << 5, 7 | 7 << 8, VERTS]);
+            ib.extend([t3(op::DRAW_VBUF_2, 1), 4 | 2 << 4 | 3 << 16]);
+        } else {
+            ib.extend(p);
+        }
+    }
+    submit_cs(&mut b, &ib, 2);
+    let px = pixels(&b);
+    assert!(near(at(&px, 16, 10), (203, 39, 13)));
+    assert!(near(at(&px, 32, 24), (81, 86, 88)));
+    assert_eq!((b.eng.stats().draws, b.eng.stats().refused), (2, 0));
+    assert_eq!(b.notes(), Vec::<String>::new());
 }
 
 #[test]
