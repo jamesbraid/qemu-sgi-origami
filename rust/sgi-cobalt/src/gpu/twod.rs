@@ -280,43 +280,8 @@ fn textured_rect(st: &State, q: &[[u32; 4]; 4], r: [i32; 4]) -> Prepared {
     if flat && i64::from(x1) * i64::from(cfg.bpp) > 2048 {
         return Prepared::Unsupported(WIDE_FLAT);
     }
-    // Where the source is read: the texels left of or above it are skipped.
     let sbytes = sdepth.bytes() as i64;
-    let span = |v: &[i32]| {
-        let hi = v.iter().copied().max().unwrap_or(-1);
-        let lo = v.iter().copied().filter(|&t| t >= 0).min().unwrap_or(0);
-        (hi >= 0).then_some((lo as u32, hi as u32))
-    };
-    let (Some(cs), Some(rs)) = (span(&ax.cols), span(&ax.rows)) else {
-        return Prepared::Nothing;
-    };
-    if sflat && (i64::from(cs.1) + 1) * sbytes > 2048 {
-        return Prepared::Unsupported("a textured rectangle reading past byte 2048 of a flat source row");
-    }
     let dbytes = i64::from(cfg.bpp);
-    let mut reads = Reads {
-        pages: Vec::new(),
-        descs: vec![(src_id, src)],
-        reach: [i64::from(cs.0), i64::from(rs.0), i64::from(cs.1), i64::from(rs.1)],
-        apart: super::raster::bytes_apart(
-            &st.tlb,
-            &cfg,
-            [i64::from(x0) * dbytes, i64::from(y0), i64::from(x1) * dbytes - 1, i64::from(y1) - 1],
-            &src,
-            [
-                i64::from(cs.0) * sbytes,
-                i64::from(rs.0),
-                (i64::from(cs.1) + 1) * sbytes - 1,
-                i64::from(rs.1),
-            ],
-        ),
-    };
-    src.pages(
-        &st.tlb,
-        (cs.0 * sbytes as u32, cs.1 * sbytes as u32 + sbytes as u32 - 1),
-        (rs.0, rs.1),
-        |slot, entry, pfn| reads.pages.push((slot, entry, pfn)),
-    );
     let flags = XFER
         | if on(mode::COLOUR_TEST) { ALPHA } else { 0 }
         | if blended { BLEND } else { 0 }
@@ -345,36 +310,106 @@ fn textured_rect(st: &State, q: &[[u32; 4]; 4], r: [i32; 4]) -> Prepared {
         },
         ..base
     };
-    let bbox = [x0, y0, x1 - 1, y1 - 1];
-    let rec = Rec {
-        xy: [bbox[0], bbox[1], bbox[2], bbox[3], r[0], r[1]],
-        rgba: [foreground(st, depth), 0, 0],
-        z: [u32::from(glyph), 0, 0],
-        kind: RECT,
-        tex: [
-            TexV {
-                q: [row0 as u32, 0],
-                s: c[0],
-                t: l[0],
-            },
-            TexV {
-                q: [mw as u32, mh as u32],
-                s: c[1],
-                t: l[1],
-            },
-            TexV::default(),
-        ],
-        ..Rec::default()
+    // The draw of the destination pixels `b` (first and last column and row, inclusive).
+    let piece = |b: [i32; 4]| -> Prepared {
+        let from = |v: &[i32], lo: i32, hi: i32| {
+            let v = &v[(lo - 0) as usize..=hi as usize];
+            let top = v.iter().copied().max().unwrap_or(-1);
+            let low = v.iter().copied().filter(|&t| t >= 0).min().unwrap_or(0);
+            (top >= 0).then_some((low as u32, top as u32))
+        };
+        // The texels left of or above the source are skipped.
+        let (Some(cs), Some(rs)) = (
+            from(&ax.cols, b[0] - r[0], b[2] - r[0]),
+            from(&ax.rows, b[1] - r[1], b[3] - r[1]),
+        ) else {
+            return Prepared::Nothing;
+        };
+        if sflat && (i64::from(cs.1) + 1) * sbytes > 2048 {
+            return Prepared::Unsupported(
+                "a textured rectangle reading past byte 2048 of a flat source row",
+            );
+        }
+        let mut reads = Reads {
+            pages: Vec::new(),
+            descs: vec![(src_id, src)],
+            reach: [i64::from(cs.0), i64::from(rs.0), i64::from(cs.1), i64::from(rs.1)],
+            apart: super::raster::bytes_apart(
+                &st.tlb,
+                &cfg,
+                [i64::from(b[0]) * dbytes, i64::from(b[1]), (i64::from(b[2]) + 1) * dbytes - 1, i64::from(b[3])],
+                &src,
+                [
+                    i64::from(cs.0) * sbytes,
+                    i64::from(rs.0),
+                    (i64::from(cs.1) + 1) * sbytes - 1,
+                    i64::from(rs.1),
+                ],
+            ),
+        };
+        src.pages(
+            &st.tlb,
+            (cs.0 * sbytes as u32, cs.1 * sbytes as u32 + sbytes as u32 - 1),
+            (rs.0, rs.1),
+            |slot, entry, pfn| reads.pages.push((slot, entry, pfn)),
+        );
+        let rec = Rec {
+            xy: [b[0], b[1], b[2], b[3], r[0], r[1]],
+            rgba: [foreground(st, depth), 0, 0],
+            z: [u32::from(glyph), 0, 0],
+            kind: RECT,
+            tex: [
+                TexV {
+                    q: [row0 as u32, 0],
+                    s: c[0],
+                    t: l[0],
+                },
+                TexV {
+                    q: [mw as u32, mh as u32],
+                    s: c[1],
+                    t: l[1],
+                },
+                TexV::default(),
+            ],
+            ..Rec::default()
+        };
+        Prepared::Draw(Box::new(Draw {
+            rec,
+            slot,
+            colour: Some(cfg),
+            depth: None,
+            bbox: b,
+            tex: None,
+            reads: Some(reads),
+        }))
     };
-    Prepared::Draw(Box::new(Draw {
-        rec,
-        slot,
-        colour: Some(cfg),
-        depth: None,
-        bbox,
-        tex: None,
-        reads: Some(reads),
-    }))
+    let whole = [x0, y0, x1 - 1, y1 - 1];
+    let first = piece(whole);
+    let overlaps = matches!(&first, Prepared::Draw(d) if d.reads.as_ref().is_some_and(|r| !r.apart));
+    // A copy onto itself reads every texel before it stores any (a copy through a temporary), so
+    // with a whole-number step of one it is drawn in bands as tall (or, on one row, wide) as the
+    // offset, each in a batch after the one before, from the side the source is on.
+    let (ox, oy) = (c[0] - r[0], l[0] - r[1]);
+    let same = src.id == cfg.id && src.flat == 0 && cfg.flat == 0;
+    if !overlaps || !same || ax.wrap.is_some() || c[1] != 1 || l[1] != 1 {
+        return first;
+    }
+    let (rows, step) = match (oy, ox) {
+        (0, ox) if ox != 0 && dbytes == sbytes => (false, ox),
+        (oy, _) if oy != 0 => (true, oy),
+        _ => return first,
+    };
+    let (lo, hi) = if rows { (y0, y1 - 1) } else { (x0, x1 - 1) };
+    let width = step.abs();
+    let mut all = Vec::new();
+    let mut at = if step > 0 { lo } else { hi };
+    while (lo..=hi).contains(&at) {
+        let end = if step > 0 { (at + width - 1).min(hi) } else { (at - width + 1).max(lo) };
+        let (a, z) = (at.min(end), at.max(end));
+        all.push(piece(if rows { [x0, a, x1 - 1, z] } else { [a, y0, z, y1 - 1] }));
+        at = if step > 0 { end + 1 } else { end - 1 };
+    }
+    Prepared::Many(all)
 }
 
 fn skip(s: (u32, &'static str)) -> Prepared {

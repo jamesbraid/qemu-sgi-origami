@@ -360,6 +360,7 @@ fn the_pinning_scenes_match_the_cpu_and_the_stages_run_in_the_kernel() {
         "pin alpha test",
         "pin blend factors",
         "pin triangles of doubled area",
+        "pin screen copy onto itself",
         "pin logic",
         "pin 32-bit colour mask",
         "pin 16-bit colour mask",
