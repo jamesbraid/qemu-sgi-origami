@@ -246,6 +246,18 @@ static void number_slave(QTestState *qts)
     sn0_program_nasid(qts, 1);
 }
 
+static QTestState *shared_idle_qts;
+
+static QTestState *shared_idle(void)
+{
+    if (!shared_idle_qts) {
+        shared_idle_qts = qtest_init(IDLE_MACHINE_ARGS);
+    } else {
+        qtest_system_reset(shared_idle_qts);
+    }
+    return shared_idle_qts;
+}
+
 static QTestState *start_counting(void)
 {
     g_autofree SN0Image *image = g_new0(SN0Image, 1);
@@ -878,7 +890,7 @@ static uint64_t bte_copy(QTestState *qts, unsigned int cpu, uint64_t source,
  */
 static void test_off_module_memory_is_unreachable(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle();
     const uint64_t remote = NODE1_MEMORY + 0x3000;
 
     sn0_program_nasid(qts, 1);
@@ -901,7 +913,6 @@ static void test_off_module_memory_is_unreachable(void)
     g_assert_cmphex(cpu_dword(qts, 2, 0x3000), ==, MEMORY_MARK);
     number_slave(qts);
     g_assert_cmphex(cpu_dword(qts, 0, remote), ==, MEMORY_MARK);
-    qtest_quit(qts);
 }
 
 /*
@@ -953,7 +964,7 @@ static void test_forward_countdown_expiry_ends_the_machine(void)
 /* A slave's own countdown, or its own "pwr c", is its own business. */
 static void test_slave_countdown_and_cycle_stay_local(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle();
 
     assert_reply(qts, SLAVE_HUB, "pwr d 1", "ok");
     qtest_clock_step(qts, NANOSECONDS_PER_SECOND + MS(20));
@@ -972,7 +983,6 @@ static void test_slave_countdown_and_cycle_stay_local(void)
     assert_reply(qts, SLAVE_HUB, "pwr", "ok u");
     assert_reply(qts, MASTER_HUB, "pwr", "ok u");
     g_assert_false(powered_down(qts));
-    qtest_quit(qts);
 }
 
 /*
@@ -983,7 +993,7 @@ static void test_slave_countdown_and_cycle_stay_local(void)
  */
 static void test_forward_power_up_waits_for_the_master(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle();
 
     assert_reply(qts, MASTER_HUB, "pwr c 5", "ok");
     qtest_clock_step(qts, MS(20));
@@ -1000,13 +1010,12 @@ static void test_forward_power_up_waits_for_the_master(void)
     qtest_clock_step(qts, 5 * NANOSECONDS_PER_SECOND);
     assert_reply(qts, SLAVE_HUB, "pwr", "ok u");
     g_assert_false(powered_down(qts));
-    qtest_quit(qts);
 }
 
 /* "rst" is never forwarded: the slave keeps its lock. */
 static void test_rst_is_not_forwarded(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle();
 
     assert_reply(qts, SLAVE_HUB, "tas A", "ok 0");
     assert_reply(qts, MASTER_HUB, "tas B", "ok 0");
@@ -1014,7 +1023,6 @@ static void test_rst_is_not_forwarded(void)
     qtest_clock_step(qts, NANOSECONDS_PER_SECOND + MS(20));
     assert_reply(qts, MASTER_HUB, "tas", "ok 0");
     assert_reply(qts, SLAVE_HUB, "tas", "ok A");
-    qtest_quit(qts);
 }
 
 /*
@@ -1055,7 +1063,7 @@ static void test_heartbeat_nmi_waits_for_the_link(void)
 /* "fan" is forwarded only while the link to the slave is up. */
 static void test_fan_is_forwarded_with_the_link(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle();
 
     assert_reply(qts, MASTER_HUB, "fan h", "ok");
     qtest_clock_step(qts, MS(20));
@@ -1065,7 +1073,6 @@ static void test_fan_is_forwarded_with_the_link(void)
     assert_reply(qts, MASTER_HUB, "fan h", "ok");
     qtest_clock_step(qts, MS(20));
     assert_reply(qts, SLAVE_HUB, "fan", "ok h");
-    qtest_quit(qts);
 }
 
 /*
@@ -1077,7 +1084,7 @@ static void test_fan_is_forwarded_with_the_link(void)
  */
 static void test_forward_retries_and_drops(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle();
     g_autofree char *info = NULL;
 
     assert_reply(qts, SLAVE_HUB, "pwr d 0", "ok");
@@ -1105,7 +1112,6 @@ static void test_forward_retries_and_drops(void)
     qtest_clock_step(qts, 5 * NANOSECONDS_PER_SECOND);
     assert_reply(qts, SLAVE_HUB, "pwr", "ok u");
     g_assert_false(powered_down(qts));
-    qtest_quit(qts);
 }
 
 /*
@@ -1212,7 +1218,7 @@ static void test_shutdown_waits_for_a_power_up(void)
 /* The same, with the master cycling and the slave powering off. */
 static void test_shutdown_waits_for_a_master_power_up(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle();
 
     sn0_program_nasid(qts, 1);
     assert_reply(qts, MASTER_HUB, "pwr c 5", "ok");
@@ -1222,7 +1228,6 @@ static void test_shutdown_waits_for_a_master_power_up(void)
     qtest_clock_step(qts, ELSC_CYCLE_NS);
     assert_reply(qts, MASTER_HUB, "pwr", "ok u");
     g_assert_false(powered_down(qts));
-    qtest_quit(qts);
 }
 
 /*
@@ -1252,7 +1257,7 @@ static void test_shutdown_waits_for_a_watchdog_cycle(void)
  */
 static void test_countdown_expiry_powers_off_one_module(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle();
 
     sn0_program_nasid(qts, 1);
     assert_reply(qts, MASTER_HUB, "sel none", "ok");
@@ -1264,7 +1269,6 @@ static void test_countdown_expiry_powers_off_one_module(void)
     assert_reply(qts, MASTER_HUB, "pwr", "ok u");
     assert_reply(qts, MASTER_HUB, "sel", "ok none");
     g_assert_false(powered_down(qts));
-    qtest_quit(qts);
 }
 
 /*
@@ -1274,7 +1278,7 @@ static void test_countdown_expiry_powers_off_one_module(void)
  */
 static void test_each_power_up_sets_the_latch(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle();
     uint8_t resp[RESP_CAP];
 
     sn0_program_nasid(qts, 1);
@@ -1291,7 +1295,6 @@ static void test_each_power_up_sets_the_latch(void)
     /* The master was never powered up again, and its latch is untouched. */
     elsc_transact_at(qts, MASTER_HUB, "pwr q", resp);
     g_assert_cmpmem(&resp[1], 4, "ok 1", 4);
-    qtest_quit(qts);
 }
 
 /* Nothing pending and every module off: the machine ends. */
@@ -1546,5 +1549,9 @@ int main(int argc, char **argv)
                    test_paused_destination_is_gated);
     qtest_add_func("/sn0/module-domain/shutdown-when-all-off",
                    test_shutdown_ends_when_all_off);
-    return g_test_run();
+    int ret = g_test_run();
+    if (shared_idle_qts) {
+        qtest_quit(shared_idle_qts);
+    }
+    return ret;
 }

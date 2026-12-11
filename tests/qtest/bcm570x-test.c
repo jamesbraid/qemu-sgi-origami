@@ -328,15 +328,19 @@ static void bcm_open(Bcm *b, QTestState *qts)
     bcm_open_at(b, qts, BCM_DEVFN);
 }
 
+static QTestState *shared_bcm_qts;
+
 static void bcm_close(Bcm *b)
 {
     qpci_iounmap(b->dev, b->bar);
     g_free(b->dev);
     qpci_free_sgi_bridge(b->bus);
-    qtest_quit(b->qts);
+    if (b->qts != shared_bcm_qts) {
+        qtest_quit(b->qts);
+    }
 }
 
-static QTestState *bcm_init(void)
+static QTestState *bcm_init_fresh(void)
 {
     /*
      * An explicit netdev, referenced by id, so the card's frontend has a
@@ -345,6 +349,16 @@ static QTestState *bcm_init(void)
     return qtest_initf(BCM_MACHINE
                        " -netdev user,id=n0"
                        " -device bcm570x,addr=%02x.0,netdev=n0", BCM_SLOT);
+}
+
+static QTestState *bcm_init(void)
+{
+    if (!shared_bcm_qts) {
+        shared_bcm_qts = bcm_init_fresh();
+    } else {
+        qtest_system_reset(shared_bcm_qts);
+    }
+    return shared_bcm_qts;
 }
 
 /* BAR0 register-file MMIO. */
@@ -2238,7 +2252,7 @@ static void test_tagged_status_keeps_interrupt_pending(const void *data)
 {
     Bcm b;
 
-    bcm_open(&b, bcm_init());
+    bcm_open(&b, bcm_init_fresh());
     qpci_config_writel(b.dev, BCM_PCI_MISC_CTL,
                        qpci_config_readl(b.dev, BCM_PCI_MISC_CTL) | 0x200);
     bcm_arm_status(&b);
@@ -2360,7 +2374,7 @@ static void test_wordswap_64bit_target_unknown(const void *data)
     Bcm b;
     uint32_t misc;
 
-    bcm_open(&b, bcm_init());
+    bcm_open(&b, bcm_init_fresh());
     misc = qpci_config_readl(b.dev, BCM_PCI_MISC_CTL);
     qpci_config_writel(b.dev, BCM_PCI_MISC_CTL, misc | BCM_MISCCTL_WORDSWAP);
 
@@ -7965,5 +7979,9 @@ int main(int argc, char **argv)
     qtest_add_data_func("/bcm570x/dual-port-survives-migration", NULL,
                         test_dual_port_survives_migration);
 
-    return g_test_run();
+    int ret = g_test_run();
+    if (shared_bcm_qts) {
+        qtest_quit(shared_bcm_qts);
+    }
+    return ret;
 }
