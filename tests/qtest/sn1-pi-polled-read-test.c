@@ -1293,7 +1293,6 @@ static void test_poll_sleep_property(void)
 #define CLAIM_IDS 2048u
 #define CLAIM_A 0x600000u
 #define CLAIM_B (CLAIM_A + 0x40000)
-#define CLAIM_K (CLAIM_B + 0x40000)
 #define CLAIM_MARK 0xc1
 #define ROUTER_SCRATCH0 0x100
 
@@ -1303,7 +1302,10 @@ static uint32_t mips_dsrl(int rd, int rt, unsigned int sa)
                      mips_rtype(0, rt, rd, sa - 32, 0x3e);
 }
 
-/* Count the reply in t3, if any, against its id in the array at s2. */
+/*
+ * Count the reply in t3 at the launch it answers (lap in the write id, plus
+ * request id); nothing is read after the take.
+ */
 static void emit_claim(Program *p)
 {
     unsigned int skip;
@@ -1312,8 +1314,8 @@ static void emit_claim(Program *p)
     skip = emit_branch_fwd(p, OPC_BEQ, R_T4, R_ZERO);
     emit(p, mips_dsrl(R_T5, R_T3, 40));
     emit(p, mips_andi(R_T5, R_T5, CLAIM_IDS - 1));
-    emit(p, mips_ld(R_T6, R_S3, 0));
-    emit(p, mips_dsrl(R_T6, R_T6, 11));
+    emit(p, mips_dsrl(R_T6, R_T3, 32));
+    emit(p, mips_andi(R_T6, R_T6, 0xff));
     emit(p, mips_dsll(R_T6, R_T6, 11));
     emit(p, mips_daddu(R_T5, R_T5, R_T6));
     emit(p, mips_dsll(R_T5, R_T5, 3));
@@ -1324,12 +1326,14 @@ static void emit_claim(Program *p)
     patch_branch(p, skip);
 }
 
-/* Launch request id s0, which the consumers read as the lap. */
+/* Launch request id s0 (low 11 bits), with its lap in the write id. */
 static void emit_launch(Program *p)
 {
-    emit(p, mips_sd(R_S0, R_S3, 0));
     emit(p, mips_dsll32(R_T3, R_S0));
     emit(p, mips_rtype(0, R_T3, R_T3, 8, 0x38));
+    emit(p, mips_dsrl(R_T4, R_S0, 11));
+    emit(p, mips_dsll32(R_T4, R_T4));
+    emit(p, mips_rtype(R_T3, R_T4, R_T3, 0, 0x25));      /* or */
     emit(p, mips_ori(R_T3, R_T3, ROUTER_SCRATCH0));
     emit(p, mips_sd(R_T3, R_T1, 0xc000));
     emit(p, mips_daddiu(R_S0, R_S0, 1));
@@ -1362,11 +1366,7 @@ static void test_status_takes_are_exclusive(void)
     emit(&p, mips_andi(R_T3, R_T3, 0xff));
     idle = p.pc;
     emit_branch(&p, OPC_BNE, R_T3, R_ZERO, idle);
-    /* s2: this processor's count array, s3: the launch counter, cached. */
-    emit(&p, mips_lui(R_S3, 0xa800));
-    emit(&p, mips_dsll32(R_S3, R_S3));
-    emit(&p, mips_lui(R_T3, CLAIM_K >> 16));
-    emit(&p, mips_daddu(R_S3, R_S3, R_T3));
+    /* s2: this processor's count array. */
     emit(&p, mips_lui(R_S2, 0xa800));
     emit(&p, mips_dsll32(R_S2, R_S2));
     emit(&p, mips_lui(R_T3, CLAIM_A >> 16));
