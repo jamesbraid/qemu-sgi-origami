@@ -186,12 +186,21 @@ impl Triangle {
     }
 }
 
-/// A point: the rectangle `half` (x, y in 28.4 units) either side of its vertex. A pixel is covered
-/// when its centre is inside, with a centre on the left or bottom edge out and on the right or top
-/// edge in (`SC_EDGERULE.ER_POINT` 9; which edge is "top" is unknown, the smaller y here). Depth and
-/// colours are the vertex's over the whole rectangle.
+/// Texture coordinates the setup unit makes up for a point: the words at `slots` (S, T each) run
+/// across the rectangle from `S0, T0` at its lower-left corner (larger y) to `S1, T1` at upper-right.
+#[derive(Clone, Debug)]
+pub struct Stuff {
+    pub slots: Vec<usize>,
+    pub corners: [u32; 4],
+}
+
+/// A point: the rectangle `half` (28.4 units) either side of its vertex. A centre on the left or
+/// bottom edge is out, on the right or top edge in (`SC_EDGERULE.ER_POINT` 9; "top" is the smaller y).
 pub struct PointRect {
     v: Vertex,
+    /// The edges in 28.4 units: left, right, top, bottom.
+    edge: (i64, i64, i64, i64),
+    stuff: Option<Stuff>,
     x0: i32,
     x1: i32,
     y1: i32,
@@ -204,7 +213,12 @@ pub struct PointRect {
 
 impl PointRect {
     /// None when the rectangle covers no pixel centre inside `clip`, the inclusive pixel box.
-    pub fn new(v: Vertex, (hx, hy): (i64, i64), clip: (i32, i32, i32, i32)) -> Option<PointRect> {
+    pub fn new(
+        v: Vertex,
+        (hx, hy): (i64, i64),
+        stuff: Option<Stuff>,
+        clip: (i32, i32, i32, i32),
+    ) -> Option<PointRect> {
         let edge = (v.x - hx, v.x + hx, v.y - hy, v.y + hy);
         // Pixel n's centre is 16 n + 8: the first one right of the left edge, the last one at or
         // left of the right edge, the first one at or below the top edge, the last one above the bottom.
@@ -217,6 +231,8 @@ impl PointRect {
         }
         Some(PointRect {
             v,
+            edge,
+            stuff,
             x0: x0 as i32,
             x1: x1 as i32,
             y1: y1 as i32,
@@ -225,6 +241,26 @@ impl PointRect {
             front: true,
             deriv: false,
         })
+    }
+
+    /// The vertex's packet with the stuffed words for the sample point (cx, cy), in 28.4 units.
+    fn packet_at(&self, cx: i64, cy: i64) -> Vec<u32> {
+        let mut p = self.v.packet.clone();
+        if let Some(s) = &self.stuff {
+            let f = |w: u32| f32::from_bits(w) as f64;
+            let (l, r, t, b) = self.edge;
+            let across = (cx - l) as f64 / (r - l) as f64;
+            let down = (cy - t) as f64 / (b - t) as f64;
+            let st = [
+                f(s.corners[0]) + across * (f(s.corners[2]) - f(s.corners[0])),
+                f(s.corners[3]) + down * (f(s.corners[1]) - f(s.corners[3])),
+            ];
+            for &at in &s.slots {
+                p[at] = (st[0] as f32).to_bits();
+                p[at + 1] = (st[1] as f32).to_bits();
+            }
+        }
+        p
     }
 
     #[allow(clippy::should_implement_trait)]
@@ -237,9 +273,10 @@ impl PointRect {
         if self.x > self.x1 {
             (self.x, self.y) = (self.x0, self.y + 1);
         }
-        let packet = self.v.packet.clone();
+        let (cx, cy) = (x as i64 * SUB + SUB / 2, y as i64 * SUB + SUB / 2);
+        let packet = self.packet_at(cx, cy);
         let (dx, dy) = if self.deriv {
-            (packet.clone(), packet.clone())
+            (self.packet_at(cx + SUB, cy), self.packet_at(cx, cy + SUB))
         } else {
             (vec![], vec![])
         };
@@ -369,7 +406,7 @@ mod tests {
     }
 
     /// A point at (x, y) pixels with half sizes in sixteenths, every sample it covers.
-    fn point(x: f64, y: f64, half: (i64, i64)) -> Vec<Sample> {
+    fn point(x: f64, y: f64, half: (i64, i64), stuff: Option<Stuff>) -> Vec<Sample> {
         let v = Vertex {
             x: (x * 16.0) as i64,
             y: (y * 16.0) as i64,
@@ -377,7 +414,7 @@ mod tests {
             inv_w: F.one(),
             packet: vec![0, 0],
         };
-        match PointRect::new(v, half, (-10, -10, 2000, 2000)) {
+        match PointRect::new(v, half, stuff, (-10, -10, 2000, 2000)) {
             Some(mut r) => std::iter::from_fn(|| r.next()).collect(),
             None => vec![],
         }
@@ -399,7 +436,7 @@ mod tests {
             ((32.0, 32.0), (512, 512), (64, 64)),
             ((32.0, 16.0), (512, 256), (64, 32)),
         ] {
-            let s = point(cx, cy, half);
+            let s = point(cx, cy, half, None);
             assert_eq!(s.len(), (w * h) as usize);
             assert_eq!(span(&s, |s| s.x), (0, w - 1));
             assert_eq!(span(&s, |s| s.y), (0, h - 1));
@@ -410,14 +447,36 @@ mod tests {
     #[test]
     fn a_point_with_a_centre_on_an_edge_keeps_the_right_and_top_and_loses_the_left_and_bottom() {
         // Size 2 at a pixel centre: the model covers columns 10, 11 and rows 9, 10.
-        let s = point(10.5, 10.5, (16, 16));
+        let s = point(10.5, 10.5, (16, 16), None);
         assert_eq!((span(&s, |s| s.x), span(&s, |s| s.y)), ((10, 11), (9, 10)));
         // Size 3 at a pixel corner: columns 9 to 11, rows 8 to 10.
-        let s = point(10.0, 10.0, (24, 24));
+        let s = point(10.0, 10.0, (24, 24), None);
         assert_eq!((span(&s, |s| s.x), span(&s, |s| s.y)), ((9, 11), (8, 10)));
-        assert!(point(10.5, 10.5, (0, 0)).is_empty());
-        assert!(point(10.5, 10.5, (0, 16)).is_empty(), "no width");
-        assert!(point(10.5, 10.5, (16, 0)).is_empty(), "no height");
+        assert!(point(10.5, 10.5, (0, 0), None).is_empty());
+        assert!(point(10.5, 10.5, (0, 16), None).is_empty(), "no width");
+        assert!(point(10.5, 10.5, (16, 0), None).is_empty(), "no height");
+    }
+
+    #[test]
+    fn stuffed_coordinates_run_from_the_lower_left_corner_to_the_upper_right() {
+        // A 4 by 4 point: S0, T0 = 0, 1 at the corner with the larger y, S1, T1 = 1, 0 at the other.
+        let stuff = |c: [f32; 4]| Stuff {
+            slots: vec![0],
+            corners: c.map(f32::to_bits),
+        };
+        let at = |s: &[Sample], x, y| {
+            let p = &s.iter().find(|s| (s.x, s.y) == (x, y)).unwrap().packet;
+            (f32::from_bits(p[0]), f32::from_bits(p[1]))
+        };
+        let s = point(2.0, 2.0, (32, 32), Some(stuff([0.0, 1.0, 1.0, 0.0])));
+        assert_eq!(at(&s, 0, 0), (0.125, 0.125));
+        assert_eq!(at(&s, 3, 3), (0.875, 0.875));
+        assert_eq!(at(&s, 3, 0), (0.875, 0.125));
+        let s = point(2.0, 2.0, (32, 32), Some(stuff([0.0, 0.0, 1.0, 1.0])));
+        assert_eq!(
+            (at(&s, 0, 0), at(&s, 3, 3)),
+            ((0.125, 0.875), (0.875, 0.125))
+        );
     }
 
     #[test]

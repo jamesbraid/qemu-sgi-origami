@@ -2,7 +2,7 @@
 //! Primitive assembly beyond triangle lists: quads, quad strips and polygons become triangles, a line
 //! two, a point one rectangle (`raster::PointRect`). *Approximation*: no source gives a quad's diagonal.
 
-use crate::raster::Vertex;
+use crate::raster::{Stuff, Vertex};
 
 pub const POINTS: u32 = 1;
 pub const LINES: u32 = 2;
@@ -76,11 +76,11 @@ fn quad([a, b, c, d]: [Vertex; 4]) -> [[Vertex; 3]; 2] {
 }
 
 /// One thing to rasterise: a triangle, or a point as the rectangle `half` (x, y in 28.4 units)
-/// around it.
+/// around it, with the texture coordinates the setup unit makes up for it, if any.
 #[derive(Clone)]
 pub enum Work {
     Tri([Vertex; 3]),
-    Point(Vertex, (i64, i64)),
+    Point(Vertex, (i64, i64), Option<Stuff>),
 }
 
 /// A vertex-written size (fp32 pixels) as a half size in subsamples, truncated like Mesa's clamp

@@ -1056,7 +1056,6 @@ fn point_and_line_state_that_is_not_modelled_is_refused_and_culling_leaves_them_
     // GB_ENABLE bit 0 stuffs point textures, bit 1 line textures; line ends 0 and 1 (horizontal,
     // vertical) are not settled.
     let cases = [
-        (1, vec![(0x4008, 1)], "texture stuffing"),
         // Square ends, so only the stuffing bit can refuse it.
         (
             2,
