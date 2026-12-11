@@ -284,13 +284,18 @@ use super::points_ib::{CORNERS as AT, READBACK, READS};
 use crate::tiling::{Layout, Micro};
 
 /// A texel of the worked example: `D(x, y)` of the research notes.
-fn d(x: u32, y: u32) -> u32 {
+pub(super) fn d(x: u32, y: u32) -> u32 {
     0xff00_0000 | y << 16 | x << 8 | (x ^ y)
 }
 
 /// The guest's one-pixel readback, patched to read a `w` by `h` region at (0, 0) of a texture into
 /// a 64-pixel-pitch buffer, as one point at its middle with the corner words `s0 t0 s1 t1`.
-fn blit(size: (u32, u32), texture: (u32, u32), at: (f32, f32), corners: [f32; 4]) -> Vec<u32> {
+pub(super) fn blit(
+    size: (u32, u32),
+    texture: (u32, u32),
+    at: (f32, f32),
+    corners: [f32; 4],
+) -> Vec<u32> {
     let mut ib = READBACK.to_vec();
     let find = |ib: &[u32], v: u32| ib.iter().position(|&w| w == v).unwrap();
     let (c, s, t, p) = (

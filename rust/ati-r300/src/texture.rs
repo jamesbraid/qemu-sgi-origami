@@ -17,11 +17,12 @@
 //! two levels blend before the single rounding.
 
 use crate::convert::{to_fixed, unorm_to_float};
+use crate::mc::{Mc, Surfaces, SYSTEM};
+use crate::mem::HostMem;
 use crate::shader::float::FP24;
 use crate::shader::fragment::{TexOp, TextureUnit};
 use crate::state::State;
 use crate::tiling::{Layout, Micro};
-use crate::vram::Vram;
 
 pub const UNITS: usize = 16;
 const TX_ENABLE: u32 = 0x4104;
@@ -107,9 +108,8 @@ fn layout(fmt: u32) -> Option<(usize, [u32; 4])> {
 }
 
 impl Texture {
-    /// Read unit `i`'s registers. `fb_base` is the frame-buffer window's base,
-    /// subtracted from the texture's address as for the colour buffer.
-    pub fn capture(st: &State, i: usize, fb_base: u64) -> Result<Texture, String> {
+    /// Read unit `i`'s registers. `mc` places the texture's address as it does the colour buffer's.
+    pub fn capture(st: &State, i: usize, mc: &Mc) -> Result<Texture, String> {
         let r = |base: u32| st.reg(base + 4 * i as u32);
         if st.reg(TX_ENABLE) >> i & 1 == 0 {
             return Ok(Texture {
@@ -240,9 +240,9 @@ impl Texture {
             mip: if levels > 1 { f0 >> 13 & 3 } else { 0 },
             // s4.5 in ten bits.
             bias: ((f1 >> 3 & 0x3ff) as i32) << 22 >> 22,
-            offset: ((off & !0x1f) as u64)
-                .checked_sub(fb_base)
-                .ok_or(format!("texture {i}: below the frame-buffer window"))?,
+            offset: mc
+                .place(off & !0x1f)
+                .map_err(|e| format!("texture {i}: {e}"))?,
         })
         .and_then(|t| {
             no(t.sel.iter().all(|&s| s <= 5), "a reserved channel select")?;
@@ -302,13 +302,15 @@ fn index(w: Wrap, i: i64, n: i64) -> Option<i64> {
 }
 
 /// The unit as the fragment program sees it: textures captured with the draw,
-/// memory read as the lookups need it. `missed` is set by a read outside memory. `nbr` holds
+/// memory read as the lookups need it. `missed` is set by a read that reached no memory. `nbr` holds
 /// the coordinate register of the pixel one across and one down from the fragment being
 /// sampled, which a mipmapped lookup measures its level of detail against.
-pub struct Sampler<'a> {
-    pub vram: &'a Vram,
+pub struct Sampler<'a, M: HostMem> {
+    pub mem: &'a Surfaces<'a, M>,
     pub tex: &'a [Option<Texture>; UNITS],
     pub missed: bool,
+    /// The first system address a read of which the bus refused.
+    pub refused: Option<u64>,
     pub nbr: Option<([u32; 4], [u32; 4])>,
 }
 
@@ -318,14 +320,17 @@ enum Pick {
     Two(u32, u32),
 }
 
-impl Sampler<'_> {
+impl<M: HostMem> Sampler<'_, M> {
     fn texel(&mut self, t: &Texture, l: u32, x: Option<i64>, y: Option<i64>) -> [u32; 4] {
         let raw = match (x, y) {
             (Some(x), Some(y)) => {
                 let at = t.offset + t.at(l, x as u32, y as u32);
                 let mut b = [0u8; 4];
-                if !self.vram.read(at, &mut b[..t.bytes]) {
+                if !self.mem.read(at, &mut b[..t.bytes]) {
                     self.missed = true;
+                    if at & SYSTEM != 0 {
+                        self.refused.get_or_insert(at & !SYSTEM);
+                    }
                 }
                 u32::from_le_bytes(b)
             }
@@ -420,7 +425,7 @@ impl Sampler<'_> {
     }
 }
 
-impl TextureUnit for Sampler<'_> {
+impl<M: HostMem> TextureUnit for Sampler<'_, M> {
     fn sample(&mut self, op: TexOp, id: u8, coord: [u32; 4]) -> [u32; 4] {
         let Some(Some(t)) = self.tex.get(id as usize) else {
             return [0; 4];
