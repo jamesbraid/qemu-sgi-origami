@@ -356,16 +356,11 @@ jobs:
   full-suite:
     needs: [full-part]
     if: ${{ always() && github.server_url != 'https://github.com' && github.event_name == 'workflow_dispatch' && inputs.suite == 'full' }}
-    runs-on: ${{ vars.CI_RUNNER }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
       CI_STEP: /tmp/ci-current-step
       FORGE_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
-    container:
-      image: ${{ vars.CI_JOB_IMAGE }}
-      credentials:
-        username: ${{ vars.CI_REGISTRY_USER }}
-        password: ${{ secrets.CI_BOT_TOKEN }}
     steps:
       - uses: actions/checkout@v4
 
