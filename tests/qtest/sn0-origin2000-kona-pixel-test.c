@@ -633,7 +633,14 @@ static void test_read_dma(gconstpointer opaque)
     uint8_t reason[0x4000], got_reason[0x4000], hub[8];
     g_autofree char *dir = NULL, *uri = NULL;
     GError *error = NULL;
-    QTestState *from = qtest_init(MACHINE_ARGS), *to = NULL, *s = from;
+    bool migrates = mode == 6 || mode == 7 || mode == 8 || mode == 9 ||
+                    mode == 10;
+    QTestState *from = migrates ? qtest_init(MACHINE_ARGS) : NULL;
+    QTestState *to = NULL, *s = migrates ? from : qts;
+
+    if (!migrates) {
+        qtest_system_reset(qts);
+    }
 
     read_activate(s, READ_SAVE, READ_PAGE);
     if (rgb) {
@@ -796,17 +803,25 @@ static void test_read_dma(gconstpointer opaque)
         qtest_quit(to);
         g_rmdir(dir);
     }
-    qtest_quit(from);
+    if (from) {
+        qtest_quit(from);
+    }
 }
 
 static void test_read_rgb(gconstpointer opaque)
 {
     unsigned mode = GPOINTER_TO_UINT(opaque);
     bool refused = mode >= 1 && mode <= 3;
+    bool migrates = mode == 4 || mode == 5;
     uint8_t got[0x4000], expected[0x4000];
     g_autofree char *dir = NULL, *uri = NULL;
     GError *error = NULL;
-    QTestState *from = qtest_init(MACHINE_ARGS), *to = NULL, *s = from;
+    QTestState *from = migrates ? qtest_init(MACHINE_ARGS) : NULL;
+    QTestState *to = NULL, *s = migrates ? from : qts;
+
+    if (!migrates) {
+        qtest_system_reset(qts);
+    }
 
     read_activate(s, READ_SAVE, READ_PAGE);
     read_rgb_scene(s);
@@ -865,7 +880,9 @@ static void test_read_rgb(gconstpointer opaque)
         qtest_quit(to);
         g_rmdir(dir);
     }
-    qtest_quit(from);
+    if (from) {
+        qtest_quit(from);
+    }
 }
 
 int main(int argc, char **argv)
