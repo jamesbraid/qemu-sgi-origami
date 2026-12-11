@@ -82,6 +82,10 @@ impl Layout {
         Ok(l)
     }
 
+    pub fn bytes(&self) -> u32 {
+        self.bytes
+    }
+
     /// The pitch in pixels.
     pub fn pitch(&self) -> u32 {
         self.pitch

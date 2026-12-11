@@ -41,7 +41,6 @@ pub fn store(
     if F.is_neg(z) || F.lt(F.one(), z) {
         return Ok(false);
     }
-    let px = x as u64;
     // Output component order is r, g, b, a; US_OUT_FMT selects 0 alpha, 1 red, 2 green, 3 blue for each byte.
     let comp = [3usize, 0, 1, 2];
     let out = st.out[0];
@@ -63,7 +62,7 @@ pub fn store(
     if let Some(d) = &cfg.depth {
         let new_z = to_unorm(F, z, if d.bits == 16 { 0xffff } else { 0xff_ffff });
         let bpp = if d.bits == 16 { 2 } else { 4 };
-        let at = d.offset + (y as u64 * d.pitch_px as u64 + px) * bpp;
+        let at = d.offset + d.layout.addr(x as u32, y as u32);
         let mut b = [0u8; 4];
         if !vram.read(at, &mut b[..bpp as usize]) {
             return Err(Outside(at));
@@ -139,6 +138,12 @@ pub fn store(
     }
     if !vram.write(at, &b) {
         return Err(Outside(at));
+    }
+    if let Some(z) = &cfg.cb_clear {
+        let at = z.offset + z.layout.addr(x as u32, y as u32);
+        if !vram.write(at, &z.value.to_le_bytes()[..z.layout.bytes() as usize]) {
+            return Err(Outside(at));
+        }
     }
     Ok(true)
 }
