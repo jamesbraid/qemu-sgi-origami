@@ -32,6 +32,7 @@ pub mod shader;
 pub mod snap;
 pub mod state;
 pub mod texture;
+pub mod tiling;
 pub mod vram;
 
 #[cfg(test)]

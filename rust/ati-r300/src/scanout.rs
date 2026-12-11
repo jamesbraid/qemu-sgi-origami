@@ -8,6 +8,7 @@
 use std::borrow::Cow;
 
 use crate::state::State;
+use crate::tiling::{Layout, Micro};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Head {
@@ -149,51 +150,25 @@ pub fn mode(st: &State, head: Head) -> Result<Option<Mode>, String> {
 }
 
 /// A macro tile's size in pixels: 8 by 8 micro blocks of 32 bytes (AMD R5xx acceleration guide,
-/// 2.2 and 2.3). Micro linear blocks are one row, micro tiled ones `tile_size_micro`'s.
+/// 2.2 and 2.3). Micro linear blocks are one row, micro tiled ones `Micro::Tiled`'s.
 pub fn tile_size(bpp: u32, micro: bool) -> (u32, u32) {
-    let (mw, mh) = if micro {
-        tile_size_micro(bpp).unwrap_or((32 / bpp, 1))
-    } else {
-        (32 / bpp, 1)
-    };
-    (8 * mw, 8 * mh)
+    Layout::unit_of(bpp, true, micro_of(micro)).unwrap_or((8 * (32 / bpp), 8))
 }
 
-/// A micro-tiled block's size in pixels, for 1, 2, 4 and 8 bytes per pixel.
-fn tile_size_micro(bpp: u32) -> Option<(u32, u32)> {
-    match bpp {
-        1 => Some((8, 4)),
-        2 => Some((8, 2)),
-        4 => Some((4, 2)),
-        8 => Some((2, 2)),
-        _ => None,
+fn micro_of(micro: bool) -> Micro {
+    if micro {
+        Micro::Tiled
+    } else {
+        Micro::Linear
     }
 }
 
-/// Byte offset of pixel (`x`, `y`) in a macro-tiled surface; the block index mixes the absolute
-/// block column and row. *Software expectation*: voyager a31c7fd `tiled-scanout.md`.
+/// Byte offset of pixel (`x`, `y`) in a macro-tiled surface; see `tiling` for the formula.
 #[inline]
 pub fn tiled_addr(x: u32, y: u32, bpp: u32, pitch_px: u32, micro: bool) -> u64 {
-    let (mw, mh) = if micro {
-        tile_size_micro(bpp).expect("micro tiling has no 16-byte form")
-    } else {
-        (32 / bpp, 1)
-    };
-    let (mbx, mby) = (x / mw, y / mh);
-    let bit = |v: u32, i: u32| v >> i & 1;
-    let tile = (mby >> 3) * (pitch_px / (8 * mw)) + (mbx >> 3);
-    let blk = bit(mbx, 0)
-        | bit(mby, 0) << 1
-        | (bit(mbx, 1) ^ bit(mby, 2)) << 2
-        | (bit(mbx, 2) ^ bit(mby, 1)) << 3
-        | (bit(mbx, 2) ^ bit(mby, 3)) << 4
-        | (bit(mbx, 3) ^ bit(mby, 2)) << 5;
-    let within = if micro {
-        (y % mh) * mw + x % mw
-    } else {
-        x % mw
-    };
-    u64::from(tile) * 2048 + u64::from(blk) * 32 + u64::from(within * bpp)
+    Layout::new(bpp, pitch_px, true, micro_of(micro))
+        .expect("a pixel size with that tiling, a whole number of tiles wide")
+        .addr(x, y)
 }
 
 /// The mode and source as a linear surface: a tiled one is read through `tiled_addr` into
@@ -205,9 +180,11 @@ pub fn linear<'a>(m: &Mode, src: &'a [u8]) -> (Mode, Cow<'a, [u8]>) {
     let bpp = m.bytes_per_pixel();
     let pitch_px = m.pitch_bytes / bpp;
     let mut out = vec![0u8; (m.width * m.height * bpp) as usize];
+    let layout = Layout::new(bpp, pitch_px, true, micro_of(t.micro))
+        .expect("a mode that passed `mode`: a whole number of tiles");
     for cy in 0..m.height {
         for cx in 0..m.width {
-            let a = tiled_addr(t.origin.0 + cx, t.origin.1 + cy, bpp, pitch_px, t.micro) as usize;
+            let a = layout.addr(t.origin.0 + cx, t.origin.1 + cy) as usize;
             let at = ((cy * m.width + cx) * bpp) as usize;
             out[at..at + bpp as usize].copy_from_slice(&src[a..a + bpp as usize]);
         }
