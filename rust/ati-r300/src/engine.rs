@@ -354,8 +354,8 @@ impl<M: HostMem> R300Engine<M> {
             self.refuse("immediate vertices shorter than VAP_VTX_SIZE says".into());
             return None;
         }
-        if prim == prim::POINTS && (cfg.stuff & 1 != 0 || cfg.per_vertex_point_size()) {
-            self.refuse("points with texture stuffing or a per-vertex size".into());
+        if prim == prim::POINTS && cfg.stuff & 1 != 0 {
+            self.refuse("points with texture stuffing".into());
             return None;
         }
         if prim::is_line(prim) && (cfg.stuff & 2 != 0 || cfg.line_end < 2) {
@@ -473,6 +473,17 @@ impl<M: HostMem> R300Engine<M> {
                 if cfg.clip && !clip::point_kept(c, cfg.dx_clip, cfg.disc) {
                     continue;
                 }
+                // The vertex's own size is square, in slot 1, and the register's is not used.
+                let half = if cfg.per_vertex_point_size() {
+                    let h = prim::vertex_half(
+                        states[slot[&id]].out[1][0],
+                        cfg.subpixel,
+                        cfg.point_minmax,
+                    );
+                    (cfg.subpixels(h), cfg.subpixels(h))
+                } else {
+                    half
+                };
                 match pipeline::project(&cfg, c) {
                     Some(v) => assembled.push(Work::Point(v, half)),
                     None => dropped = true,

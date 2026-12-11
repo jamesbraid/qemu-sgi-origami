@@ -1053,11 +1053,10 @@ fn a_ga_soft_reset_shorter_than_the_documented_pulse_changes_nothing_and_says_so
 
 #[test]
 fn point_and_line_state_that_is_not_modelled_is_refused_and_culling_leaves_them_alone() {
-    // GB_ENABLE bit 0 stuffs point textures, bit 1 line textures; the output format's bit 16 is a
-    // per-vertex point size; line ends 0 and 1 (horizontal, vertical) are not settled.
+    // GB_ENABLE bit 0 stuffs point textures, bit 1 line textures; line ends 0 and 1 (horizontal,
+    // vertical) are not settled.
     let cases = [
         (1, vec![(0x4008, 1)], "texture stuffing"),
-        (1, vec![(0x2090, 0b11 | 1 << 16)], "per-vertex size"),
         // Square ends, so only the stuffing bit can refuse it.
         (
             2,

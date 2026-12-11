@@ -83,6 +83,13 @@ pub enum Work {
     Point(Vertex, (i64, i64)),
 }
 
+/// A vertex-written size (fp32 pixels) as a half size in subsamples, truncated like Mesa's clamp
+/// values (*approximation*), raised to the smallest, then held to the largest (unknown order).
+pub fn vertex_half(size: u32, subpixel: i64, minmax: u32) -> u32 {
+    let half = (f32::from_bits(size) as f64 * (subpixel / 2) as f64) as i64;
+    (half.max((minmax & 0xffff) as i64)).min((minmax >> 16) as i64) as u32
+}
+
 /// A line of half width `h` as the parallelogram between its ends: offset across the major axis
 /// when `square`, else perpendicular to the line. None when the ends coincide.
 pub fn line(a: &Vertex, b: &Vertex, h: i64, square: bool) -> Option<[[Vertex; 3]; 2]> {
@@ -147,6 +154,30 @@ mod tests {
         assert_eq!(segments(LINES, 5).unwrap(), [[0, 1], [2, 3]]);
         assert!(segments(LINE_LOOP, 1).unwrap().is_empty());
         assert!(segments(TRI_LIST, 3).is_none() && triangles(LINES, 2).is_none());
+    }
+
+    #[test]
+    fn a_vertex_size_is_truncated_to_subsamples_and_clamped_with_the_largest_last() {
+        // points-model.py `per_vertex_radius` with GA_POINT_MINMAX from `pack_minmax`.
+        let (none, one) = (0x3c00_0000, 0x3c00_0006);
+        let px = |p: f32| p.to_bits();
+        assert_eq!(vertex_half(px(8.0), 12, none), 48);
+        assert_eq!(vertex_half(px(5000.0), 12, none), 15360);
+        assert_eq!(vertex_half(px(8.0), 12, one), 48);
+        assert_eq!(vertex_half(px(0.25), 12, one), 6);
+        assert_eq!(vertex_half(px(8.0), 16, none), 64, "sixteenths");
+        assert_eq!(
+            vertex_half(px(1.99), 12, none),
+            11,
+            "truncated, not rounded"
+        );
+        assert_eq!(vertex_half(px(-3.0), 12, none), 0);
+        assert_eq!(vertex_half(f32::NAN.to_bits(), 12, none), 0);
+        assert_eq!(
+            vertex_half(px(8.0), 12, 18 << 16 | 72),
+            18,
+            "smallest above largest"
+        );
     }
 
     #[test]

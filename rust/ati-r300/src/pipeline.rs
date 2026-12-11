@@ -70,6 +70,7 @@ const GB_ENABLE: u32 = 0x4008;
 const GB_TILE_CONFIG: u32 = 0x4018;
 const GB_SELECT: u32 = 0x401c;
 const GA_POINT_SIZE: u32 = 0x421c;
+const GA_POINT_MINMAX: u32 = 0x4230;
 const VAP_GB_VERT_DISC_ADJ: u32 = 0x2224;
 const VAP_GB_HORZ_DISC_ADJ: u32 = 0x222c;
 const GA_LINE_CNTL: u32 = 0x4234;
@@ -226,6 +227,8 @@ pub struct Config {
     /// Half the point size (width, height), half the line width and the line end type, in
     /// subpixels of 1/`subpixel` pixel, and `GB_ENABLE`'s point and line texture stuffing bits.
     pub point_half: (u32, u32),
+    /// `GA_POINT_MINMAX`: the smallest and largest half size of a point whose size the vertex gives.
+    pub point_minmax: u32,
     /// The guard band adjusts a point's centre is tested against: horizontal, vertical, fp32 words.
     pub disc: (u32, u32),
     pub line_half: u32,
@@ -610,6 +613,7 @@ impl Config {
             blend,
             alpha_test,
             point_half: (r(GA_POINT_SIZE) >> 16, r(GA_POINT_SIZE) & 0xffff),
+            point_minmax: r(GA_POINT_MINMAX),
             disc: (r(VAP_GB_HORZ_DISC_ADJ), r(VAP_GB_VERT_DISC_ADJ)),
             line_half: r(GA_LINE_CNTL) & 0xffff,
             line_end: r(GA_LINE_CNTL) >> 16 & 3,
