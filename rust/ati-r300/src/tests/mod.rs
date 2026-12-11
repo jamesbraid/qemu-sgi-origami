@@ -14,6 +14,8 @@ mod order;
 mod registers;
 mod stream;
 mod tiled;
+mod tiling;
+mod tiling_vectors;
 
 use std::sync::{Arc, Mutex};
 
