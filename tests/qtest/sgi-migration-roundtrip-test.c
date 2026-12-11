@@ -114,6 +114,7 @@ typedef struct RtMachine {
     const RtRam *ram;
     unsigned nodes;             /* nodes of 4 processors, or 0 */
     const RtDevice *const *node_devices;    /* repeated on each node */
+    bool slow;                  /* exhaustive variant; thorough mode only */
 } RtMachine;
 
 /* ---- Device tables ---- */
@@ -899,10 +900,10 @@ static const RtRam node0_ram[] = {
     { 0, 0 }
 };
 
-#define ORIGIN2000_MGRAS(board, devices) \
+#define ORIGIN2000_MGRAS(board, devices, is_slow) \
     { "origin2000-mgras-" board, "origin2000", "sgi-mgras", \
       "-M origin2000 -smp 8 -device sgi-mgras,slot=io3,product=" board, \
-      0, devices, node0_ram }
+      0, devices, node0_ram, 0, NULL, is_slow }
 #define ONE_RE                  origin2000_mgras_devices
 #define TWO_RE                  origin2000_mgras_two_re_devices
 
@@ -1048,17 +1049,17 @@ static const RtDevice *const o3k_router_only[] = {
     &dev_router_words, NULL
 };
 
-#define O3K(name, topology, cpu, smp, ram, nodes, devices) \
+#define O3K(name, topology, cpu, smp, ram, nodes, devices, is_slow) \
     { "origin3000-" name, "origin3000", NULL, \
       "-M origin3000,topology=" topology " -cpu " cpu " -smp " smp " " ram, \
-      PROM_SIZE, devices, NULL, nodes, o3k_node_devices }
+      PROM_SIZE, devices, NULL, nodes, o3k_node_devices, is_slow }
 #define RAM_8G          "-m 8192"
 #define RAM_16G         SGI_UNRESERVED_RAM("16384M")
 #define RAM_32G         SGI_UNRESERVED_RAM("32768M")
-#define O3K_12K(name, nodes, smp, devices, ram) \
-    O3K(name, name, "R12000", smp, ram, nodes, devices)
-#define O3K_16K(name, nodes, smp, devices, ram) \
-    O3K(name, name ",nodes=4", "R16000", smp, ram, nodes, devices)
+#define O3K_12K(name, nodes, smp, devices, ram, is_slow) \
+    O3K(name, name, "R12000", smp, ram, nodes, devices, is_slow)
+#define O3K_16K(name, nodes, smp, devices, ram, is_slow) \
+    O3K(name, name ",nodes=4", "R16000", smp, ram, nodes, devices, is_slow)
 
 static const RtMachine machines[] = {
     { "origin200", "origin200", NULL, "-M origin200", 0,
@@ -1067,14 +1068,14 @@ static const RtMachine machines[] = {
       "-M origin200,topology=origin200-dual -m 128M -smp 4", 0,
       origin200_dual_devices, node0_ram },
     { "onyx2", "onyx2", NULL, "-M onyx2", 0, onyx2_devices, node0_ram },
-    ORIGIN2000_MGRAS("si", ONE_RE),
-    ORIGIN2000_MGRAS("ssi", TWO_RE),
-    ORIGIN2000_MGRAS("esi", ONE_RE),
-    ORIGIN2000_MGRAS("essi", TWO_RE),
-    ORIGIN2000_MGRAS("si-t", ONE_RE),
-    ORIGIN2000_MGRAS("esi-t", ONE_RE),
-    ORIGIN2000_MGRAS("mxi", TWO_RE),
-    ORIGIN2000_MGRAS("emxi", TWO_RE),
+    ORIGIN2000_MGRAS("si", ONE_RE, false),
+    ORIGIN2000_MGRAS("ssi", TWO_RE, true),
+    ORIGIN2000_MGRAS("esi", ONE_RE, true),
+    ORIGIN2000_MGRAS("essi", TWO_RE, true),
+    ORIGIN2000_MGRAS("si-t", ONE_RE, true),
+    ORIGIN2000_MGRAS("esi-t", ONE_RE, true),
+    ORIGIN2000_MGRAS("mxi", TWO_RE, false),
+    ORIGIN2000_MGRAS("emxi", TWO_RE, true),
     { "octane-mgras-si", "octane", "sgi-mgras",
       "-M octane -m 128M -cpu R10000 "
       "-device sgi-mgras,slot=widget-11,product=si", 4,
@@ -1091,25 +1092,25 @@ static const RtMachine machines[] = {
     { "fuel-vpro", "fuel", "sgi-odyssey",
       "-M fuel -cpu R14000 -smp 1 -m 512M",
       PROM_SIZE, fuel_vpro_devices, bedrock_ram },
-    O3K_12K("origin3200", 2, "8", o3k_head, RAM_8G),
-    O3K_12K("origin3200-two-ibricks", 2, "8", o3k_two_heads, RAM_8G),
-    O3K_12K("origin3200-with-ixbrick", 2, "8", o3k_head, RAM_8G),
-    O3K_12K("origin3200-with-pbrick", 2, "8", o3k_head, RAM_8G),
-    O3K_12K("origin3200-with-pxbrick", 2, "8", o3k_head, RAM_8G),
-    O3K_12K("origin3200-xbrick", 2, "8", o3k_head, RAM_8G),
-    O3K_12K("onyx3000", 2, "8", o3k_v12, RAM_8G),
-    O3K_16K("origin3900-ip53", 4, "16", o3k_router, RAM_8G),
-    O3K_16K("origin3900-ip59", 4, "16", o3k_router, RAM_8G),
-    O3K_16K("origin3900-with-ixbrick", 4, "16", o3k_router_only, RAM_8G),
-    O3K_16K("origin3900-memory-node", 3, "12", o3k_router, RAM_8G),
+    O3K_12K("origin3200", 2, "8", o3k_head, RAM_8G, false),
+    O3K_12K("origin3200-two-ibricks", 2, "8", o3k_two_heads, RAM_8G, false),
+    O3K_12K("origin3200-with-ixbrick", 2, "8", o3k_head, RAM_8G, true),
+    O3K_12K("origin3200-with-pbrick", 2, "8", o3k_head, RAM_8G, true),
+    O3K_12K("origin3200-with-pxbrick", 2, "8", o3k_head, RAM_8G, true),
+    O3K_12K("origin3200-xbrick", 2, "8", o3k_head, RAM_8G, true),
+    O3K_12K("onyx3000", 2, "8", o3k_v12, RAM_8G, false),
+    O3K_16K("origin3900-ip53", 4, "16", o3k_router, RAM_8G, false),
+    O3K_16K("origin3900-ip59", 4, "16", o3k_router, RAM_8G, true),
+    O3K_16K("origin3900-with-ixbrick", 4, "16", o3k_router_only, RAM_8G, true),
+    O3K_16K("origin3900-memory-node", 3, "12", o3k_router, RAM_8G, true),
     O3K("origin3900-4cx", "origin3900-4cx", "R16000", "64", RAM_16G, 16,
-        o3k_router),
-    O3K_12K("origin3400", 4, "16", o3k_router, RAM_16G),
-    O3K_12K("origin3400-two-routers", 4, "16", o3k_router, RAM_16G),
-    O3K_12K("origin3400-two-partitions", 2, "8", o3k_two_heads, RAM_8G),
-    O3K_12K("origin3800", 8, "32", o3k_router, RAM_32G),
-    O3K_12K("origin3800-high-bandwidth", 8, "32", o3k_router, RAM_32G),
-    O3K_12K("onyx3400-ir", 4, "16", o3k_router, RAM_16G),
+        o3k_router, true),
+    O3K_12K("origin3400", 4, "16", o3k_router, RAM_16G, false),
+    O3K_12K("origin3400-two-routers", 4, "16", o3k_router, RAM_16G, true),
+    O3K_12K("origin3400-two-partitions", 2, "8", o3k_two_heads, RAM_8G, true),
+    O3K_12K("origin3800", 8, "32", o3k_router, RAM_32G, true),
+    O3K_12K("origin3800-high-bandwidth", 8, "32", o3k_router, RAM_32G, true),
+    O3K_12K("onyx3400-ir", 4, "16", o3k_router, RAM_16G, false),
     { NULL }
 };
 
@@ -1476,7 +1477,8 @@ int main(int argc, char **argv)
     for (const RtMachine *m = machines; m->name; m++) {
         g_autofree char *path = NULL;
 
-        if (!qtest_has_machine(m->machine) ||
+        if ((m->slow && !g_test_slow()) ||
+            !qtest_has_machine(m->machine) ||
             (m->device && !qtest_has_device(m->device))) {
             continue;
         }
