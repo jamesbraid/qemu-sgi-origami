@@ -5,7 +5,7 @@
 //! is an 8-bit fraction (255 is one), products round to nearest, and the alpha channel's colour
 //! factors use the alpha component.
 
-use crate::state::State;
+use crate::state::{Chip, State, RB3D_DISCARD_GTE, RB3D_DISCARD_LTE};
 
 const RB3D_BLENDCNTL: u32 = 0x4e04;
 const RB3D_ABLENDCNTL: u32 = 0x4e08;
@@ -23,6 +23,8 @@ pub struct Blend {
     color: Fn3,
     alpha: Fn3,
     discard: u32,
+    /// The R420's discard thresholds (at or below, at or above) per channel, in `konst`'s order.
+    thresholds: Option<([u8; 4], [u8; 4])>,
     /// Blue, green, red, alpha, as stored in the colour buffer.
     konst: [u8; 4],
 }
@@ -78,14 +80,23 @@ impl Blend {
             color,
             alpha,
             discard: c >> 3 & 7,
+            thresholds: (st.chip() == Chip::R420).then(|| {
+                (
+                    st.reg(RB3D_DISCARD_LTE).to_le_bytes(),
+                    st.reg(RB3D_DISCARD_GTE).to_le_bytes(),
+                )
+            }),
             konst: k.to_le_bytes(),
         }))
     }
 
     /// Whether the source pixel is dropped before it touches memory.
     pub fn discards(&self, s: [u8; 4]) -> bool {
-        let (a0, a1) = (s[3] == 0, s[3] == 255);
-        let (c0, c1) = (s[..3] == [0, 0, 0], s[..3] == [255, 255, 255]);
+        // The R3xx tests equality with 0 and 1; the R420 compares against its two thresholds, whose
+        // reset values come to the same (*inferred* from Mesa writing them on an R420).
+        let (lo, hi) = self.thresholds.unwrap_or(([0; 4], [255; 4]));
+        let (a0, a1) = (s[3] <= lo[3], s[3] >= hi[3]);
+        let (c0, c1) = ((0..3).all(|i| s[i] <= lo[i]), (0..3).all(|i| s[i] >= hi[i]));
         match self.discard {
             1 => a0,
             2 => c0,
@@ -164,6 +175,7 @@ mod tests {
             color: f,
             alpha: f,
             discard: 0,
+            thresholds: None,
             konst: [10, 20, 30, 40],
         }
     }

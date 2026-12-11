@@ -380,3 +380,43 @@ fn the_r390_mode_reaches_temporaries_above_31_through_the_extension_words() {
         "the words are ignored with the mode off"
     );
 }
+
+// ---- the discard thresholds
+
+const BLEND_REPLACE: u32 = 1 | 1 << 2 | 2 << 16 | 1 << 24;
+
+fn discard_run(chip: Chip, mode: u32, colour: [f32; 4], thresholds: Option<(u32, u32)>) -> u32 {
+    let mut b = Bench::with_chip(Box::new(Cpu), VRAM_BYTES, chip);
+    let mut sc = Scene::new();
+    sc.extra = vec![(0x4e04, vec![BLEND_REPLACE | mode << 3])];
+    if let Some((lte, gte)) = thresholds {
+        sc.extra.extend([(0x4ea0, vec![lte]), (0x4ea4, vec![gte])]);
+    }
+    draw_with(&mut b, &sc, &LOWER_LEFT, &colors3(colour), 4);
+    b.pixel(4, 24)
+}
+
+#[test]
+fn an_r420_discards_against_its_thresholds_and_an_r350_against_zero_and_one() {
+    // Alpha 254: mode 4 discards alpha at or above the GTE threshold.
+    let a254 = [0.2, 0.4, 0.8, 254.0 / 255.0];
+    let a1 = [0.2, 0.4, 0.8, 1.0 / 255.0];
+    let drawn = discard_run(Chip::R3xx, 0, a254, None);
+    assert_eq!(drawn >> 24, 254, "alpha reaches the buffer as 254");
+    // The R350 compares for equality with 1 (255) and 0.
+    assert_eq!(discard_run(Chip::R3xx, 4, a254, None), drawn);
+    assert_eq!(
+        discard_run(Chip::R3xx, 1, a1, None),
+        discard_run(Chip::R3xx, 0, a1, None)
+    );
+    // The R420 with its reset thresholds does the same.
+    assert_eq!(discard_run(Chip::R420, 4, a254, None), drawn);
+    // With Mesa's 0x01010101 and 0xfefefefe the same pixels are gone.
+    let mesa = Some((0x0101_0101, 0xfefe_fefe));
+    assert_eq!(discard_run(Chip::R420, 4, a254, mesa), 0);
+    assert_eq!(discard_run(Chip::R420, 1, a1, mesa), 0);
+    // Mode 2 is the colour: all of red, green and blue at or below LTE.
+    let dark = [1.0 / 255.0, 0.0, 1.0 / 255.0, 1.0];
+    assert_ne!(discard_run(Chip::R420, 2, dark, None), 0);
+    assert_eq!(discard_run(Chip::R420, 2, dark, mesa), 0);
+}
