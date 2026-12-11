@@ -22,7 +22,39 @@ const REF_DIV_PLLS: [usize; 2] = [3, 0x2b];
 const PLL_ATOMIC_UPDATE: u32 = 1 << 15;
 const MC_IND_WR_EN: u32 = 1 << 8;
 
+/// The chip on the board. The R300 and R350 share one register file; the R420 adds registers
+/// and widens the fragment code store (the manual page's R420 section).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Chip {
+    #[default]
+    R3xx,
+    R420,
+}
+
+pub const GB_PIPE_SELECT: u32 = 0x402c;
+/// Four pipes with ids 0 to 3 (bits 7:0), all good (11:8), `MAX_PIPE` 3 (13:12); the rest 0.
+const GB_PIPE_SELECT_R420: u32 = 0x3fe4;
+pub const US_CODE_BANK: u32 = 0x46b8;
+pub const US_CODE_EXT: u32 = 0x46bc;
+pub const US_ALU_EXT_ADDR: u32 = 0x4ac0;
+pub const RB3D_DISCARD_LTE: u32 = 0x4ea0;
+pub const RB3D_DISCARD_GTE: u32 = 0x4ea4;
+/// What only an R420 has: `GB_Z_PEQ_CONFIG`, `GB_PIPE_SELECT`, `DST_PIPE_CONFIG`, the code bank and
+/// extension registers and the two discard thresholds.
+const R420_REGS: &[u32] = &[
+    0x4028,
+    GB_PIPE_SELECT,
+    0x170c,
+    US_CODE_BANK,
+    US_CODE_EXT,
+    RB3D_DISCARD_LTE,
+    RB3D_DISCARD_GTE,
+];
+const SU_REG_DEST: u32 = 0x42c8;
+const GA_ENHANCE: u32 = 0x4274;
+const CP_RESYNC_ADDR: u32 = 0x778;
 pub struct State {
+    chip: Chip,
     regs: Box<[u32]>,
     /// What a read gives for a register a 3D reset cleared: the value it held before.
     shadow: Box<[u32]>,
@@ -40,6 +72,10 @@ pub struct State {
 
 impl State {
     pub fn new() -> State {
+        State::with_chip(Chip::R3xx)
+    }
+
+    pub fn with_chip(chip: Chip) -> State {
         let mut defined = vec![false; DWORDS].into_boxed_slice();
         let mut regs = vec![0u32; DWORDS].into_boxed_slice();
         for r in REGS {
@@ -68,11 +104,21 @@ impl State {
         ] {
             defined[(o / 4) as usize] = true;
         }
+        if chip == Chip::R420 {
+            for &o in R420_REGS {
+                defined[(o / 4) as usize] = true;
+            }
+            for o in (US_ALU_EXT_ADDR..US_ALU_EXT_ADDR + 0x100).step_by(4) {
+                defined[(o / 4) as usize] = true;
+            }
+            regs[(RB3D_DISCARD_GTE / 4) as usize] = 0xffff_ffff;
+        }
         // The eight scratch registers: the definitions name only the sixth.
         for i in 0..regs::SCRATCH_COUNT {
             defined[((regs::SCRATCH_REG0 + 4 * i) / 4) as usize] = true;
         }
         State {
+            chip,
             regs,
             shadow: vec![0; DWORDS].into_boxed_slice(),
             shadowed: vec![false; DWORDS].into_boxed_slice(),
@@ -86,6 +132,10 @@ impl State {
             gen: 0,
             memory: 0,
         }
+    }
+
+    pub fn chip(&self) -> Chip {
+        self.chip
     }
 
     /// The board memory in bytes, as `CONFIG_MEMSIZE` and `CONFIG_APER_SIZE` read it (*inferred*:
@@ -126,6 +176,9 @@ impl State {
         if off == regs::MC_IND_DATA {
             return self.mc[(self.regs[(regs::MC_IND_INDEX / 4) as usize] & 0x3f) as usize];
         }
+        if off == GB_PIPE_SELECT && self.chip == Chip::R420 {
+            return GB_PIPE_SELECT_R420;
+        }
         if self.shadowed[at] {
             self.shadow[at]
         } else {
@@ -140,6 +193,11 @@ impl State {
         if !self.defined(off) {
             return false;
         }
+        let val = if self.chip == Chip::R420 {
+            self.r420_write(off, val)
+        } else {
+            val
+        };
         match off {
             regs::VAP_PVS_VECTOR_INDX => self.pvs_pos = (val & 0x7ff) * 4,
             regs::VAP_PVS_VECTOR_DATA | regs::VAP_PVS_VECTOR_DATA_128 => {
@@ -189,6 +247,15 @@ impl State {
         true
     }
 
+    /// An R420 write: the 4-bit registers and the 3-bit resync address.
+    fn r420_write(&mut self, off: u32, val: u32) -> u32 {
+        match off {
+            SU_REG_DEST | GA_ENHANCE => val & 0xf,
+            CP_RESYNC_ADDR => val & 7,
+            _ => val,
+        }
+    }
+
     /// A 3D pipe soft reset: the blocks behind the setup engine lose their state (back to their
     /// reset values for the pipeline) and the vertex program memory empties. The setup registers
     /// and the tile configuration stay. A guest read of a cleared register still gives the value
@@ -210,6 +277,24 @@ impl State {
         }
         for &o in regs::EXTRA.iter().filter(|&&o| regs::is_fog_extra(o)) {
             clear((o / 4) as usize, 0);
+        }
+        if self.chip == Chip::R420 {
+            let gone = [
+                US_CODE_BANK,
+                US_CODE_EXT,
+                RB3D_DISCARD_LTE,
+                RB3D_DISCARD_GTE,
+            ]
+            .into_iter()
+            .chain((US_ALU_EXT_ADDR..US_ALU_EXT_ADDR + 0x100).step_by(4));
+            for o in gone {
+                let reset = if o == RB3D_DISCARD_GTE {
+                    0xffff_ffff
+                } else {
+                    0
+                };
+                clear((o / 4) as usize, reset);
+            }
         }
         self.pvs.fill(0);
         self.pvs_pos = 0;

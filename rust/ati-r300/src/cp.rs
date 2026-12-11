@@ -20,7 +20,7 @@ use crate::packet::{self, op, Header};
 use crate::regs::{self, rb_cntl};
 use crate::scanout::Head;
 use crate::snap::{Get, Put};
-use crate::state::{State, WINDOW};
+use crate::state::{Chip, State, WINDOW};
 use sgi_engine::{Event, Idle, Pump, Read, Write};
 
 /// Packets and dwords one call pulls before the rest waits for `run` or
@@ -104,6 +104,7 @@ const UNMODELLED: &[(u32, &str)] = &[
 
 pub struct Cp<M: HostMem> {
     mem: M,
+    chip: Chip,
     ops_cap: usize,
     st: State,
     rptr: u32,
@@ -145,10 +146,15 @@ pub struct Cp<M: HostMem> {
 
 impl<M: HostMem> Cp<M> {
     pub fn new(mem: M) -> Cp<M> {
+        Cp::with_chip(mem, Chip::R3xx)
+    }
+
+    pub fn with_chip(mem: M, chip: Chip) -> Cp<M> {
         Cp {
             mem,
+            chip,
             ops_cap: OPS_CAP,
-            st: State::new(),
+            st: State::with_chip(chip),
             rptr: 0,
             wptr: 0,
             since_wb: 0,
@@ -195,6 +201,7 @@ impl<M: HostMem> Cp<M> {
         // Every field is named, so a new one cannot be missed here.
         let Cp {
             mem: _,
+            chip,
             ops_cap: _,
             st,
             rptr,
@@ -230,7 +237,7 @@ impl<M: HostMem> Cp<M> {
             mon,
         } = self;
         let memory = st.memory();
-        *st = State::new();
+        *st = State::with_chip(*chip);
         st.set_memory(memory);
         if mon.attached() {
             st.define(monitor::REGS.iter().map(|&(o, _)| o));
@@ -384,7 +391,7 @@ impl<M: HostMem> Cp<M> {
     pub fn load(&mut self, bytes: &[u8]) -> Result<(), String> {
         // Read and check everything into locals first: a refused state leaves this one untouched.
         let mut g = Get(bytes);
-        let mut st = State::new();
+        let mut st = State::with_chip(self.chip);
         st.set_memory(self.st.memory());
         if self.mon.attached() {
             st.define(monitor::REGS.iter().map(|&(o, _)| o));

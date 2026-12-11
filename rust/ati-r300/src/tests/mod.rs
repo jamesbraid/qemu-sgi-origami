@@ -16,6 +16,7 @@ mod monitor;
 mod order;
 mod points;
 mod points_ib;
+mod r420;
 mod registers;
 mod stream;
 mod surfaces;

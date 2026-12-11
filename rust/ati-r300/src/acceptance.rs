@@ -12,6 +12,7 @@ use crate::engine::{DrawStats, R300Engine};
 use crate::packet::op;
 use crate::regs::*;
 use crate::scanout::Head;
+use crate::state::Chip;
 
 pub const RING: u32 = 0x1_0000;
 pub const RING_DWORDS: u32 = 256;
@@ -234,17 +235,23 @@ impl Bench {
 
     /// A bench whose board memory is `len` bytes.
     pub fn with_vram(backend: Box<dyn Backend>, len: usize) -> Bench {
+        Bench::with_chip(backend, len, Chip::R3xx)
+    }
+
+    /// A bench whose board memory is `len` bytes and whose chip is `chip`.
+    pub fn with_chip(backend: Box<dyn Backend>, len: usize, chip: Chip) -> Bench {
         let ram = Ram::new();
         let mut board = Board::with_len(len);
         let notified = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let n = notified.clone();
-        let eng = R300Engine::new(
+        let eng = R300Engine::with_chip(
             ram.clone(),
             board.lend(),
             backend,
             Some(Box::new(move || {
                 n.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             })),
+            chip,
         );
         let cpu = board.lend();
         let mut b = Bench {

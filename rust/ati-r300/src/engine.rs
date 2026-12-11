@@ -28,6 +28,7 @@ use crate::scanout::{self, Head};
 use crate::shader::fragment::FragmentState;
 use crate::shader::fragment::TexOp;
 use crate::snap::{Get, Put};
+use crate::state::Chip;
 use crate::texture::Sampler;
 use crate::vram::Vram;
 
@@ -99,7 +100,17 @@ impl<M: HostMem> R300Engine<M> {
         backend: Box<dyn Backend>,
         notify: Option<Box<dyn Fn() + Send + Sync>>,
     ) -> R300Engine<M> {
-        let mut cp = Cp::new(mem);
+        R300Engine::with_chip(mem, lent, backend, notify, Chip::R3xx)
+    }
+
+    pub fn with_chip(
+        mem: M,
+        lent: Lent,
+        backend: Box<dyn Backend>,
+        notify: Option<Box<dyn Fn() + Send + Sync>>,
+        chip: Chip,
+    ) -> R300Engine<M> {
+        let mut cp = Cp::with_chip(mem, chip);
         cp.set_ops_cap(1);
         cp.set_memory(lent.len());
         R300Engine {

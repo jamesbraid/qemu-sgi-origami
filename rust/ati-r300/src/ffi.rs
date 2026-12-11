@@ -17,6 +17,7 @@ use crate::backend::{Backend, Cpu};
 use crate::engine::R300Engine;
 use crate::monitor::{ON_DVI, ON_VGA};
 use crate::scanout::Head;
+use crate::state::Chip;
 
 /// A monitor on the VGA connector's DDC pad, or on the DVI connector's.
 pub const ATI_R300_MONITOR_VGA: u64 = 1;
@@ -29,7 +30,12 @@ pub struct AtiR300Config {
     pub common: IrisEngineConfig,
     /// A monitor the card shows: `ATI_R300_MONITOR_VGA` or `_DVI`, or 0 for none.
     pub monitor: u64,
+    /// The chip: `ATI_R300_CHIP_R3XX` (an R300 or R350) or `ATI_R300_CHIP_R420`.
+    pub chip: u64,
 }
+
+pub const ATI_R300_CHIP_R3XX: u64 = 0;
+pub const ATI_R300_CHIP_R420: u64 = 1;
 
 type Engine = R300Engine<CMem>;
 
@@ -112,7 +118,15 @@ unsafe fn new_with(
             log::error!("ati_r300_new: unknown monitor flags {:#x}", c.monitor);
             return None;
         }
-        let mut e = Engine::new(mem, lent, be, notify);
+        let chip = match c.chip {
+            ATI_R300_CHIP_R3XX => Chip::R3xx,
+            ATI_R300_CHIP_R420 => Chip::R420,
+            other => {
+                log::error!("ati_r300_new: unknown chip {other}");
+                return None;
+            }
+        };
+        let mut e = Engine::with_chip(mem, lent, be, notify, chip);
         e.attach_monitor(c.monitor);
         Some(e)
     })
