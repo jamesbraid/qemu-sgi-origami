@@ -20,8 +20,22 @@
 #define USP_DEXT_BASE       0x3000      /* external X and Y RAM, each */
 #define USP_DEXT_WORDS      0x1000
 
+#define USP_SHARED_BASE     0xf000      /* RAM all four DSPs see, X and Y */
+#define USP_SHARED_WORDS    0x800
+#define USP_DRAM_ROW_BASE   0xd000      /* write latches the row */
+#define USP_DRAM_COL_BASE   0xe000      /* cell at the latched row */
+
+/* What the DSPs share. */
+typedef struct SonicUspShared {
+    uint32_t ram[USP_SHARED_WORDS];
+    uint32_t *dram;             /* dram_dim * dram_dim words */
+    uint32_t dram_dim;          /* rows, and columns */
+} SonicUspShared;
+
 typedef struct SonicUspDsp {
     unsigned int index;
+    SonicUspShared *shared;
+    uint32_t dram_row;
     void (*pin_changed)(void *opaque);
     void *pin_opaque;
     QEMUTimer *timer;
@@ -62,6 +76,7 @@ extern const VMStateDescription vmstate_sonic_usp_dsp;
 
 /* @pin_changed runs when the DSP's interrupt request pin may have moved. */
 void sonic_usp_dsp_init(SonicUspDsp *d, unsigned int index,
+                        SonicUspShared *shared,
                         void (*pin_changed)(void *opaque), void *opaque);
 void sonic_usp_dsp_finalize(SonicUspDsp *d);
 /* Hold the DSP in reset, or release it into its bootstrap. */

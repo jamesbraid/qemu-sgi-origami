@@ -502,6 +502,32 @@ static void periph_write(SonicUspDsp *d, uint32_t addr, uint32_t val)
     }
 }
 
+/* The memory the DSPs share and the dynamic RAM, or NULL. */
+static uint32_t *board_word(SonicUspDsp *d, DSP56300Space sp, uint32_t addr,
+                            bool write)
+{
+    SonicUspShared *sh = d->shared;
+    uint32_t dim = sh->dram_dim;
+
+    if (sp == DSP56300_SPACE_P) {
+        return NULL;
+    }
+    if (addr >= USP_SHARED_BASE && addr < USP_SHARED_BASE + USP_SHARED_WORDS) {
+        return &sh->ram[addr - USP_SHARED_BASE];
+    }
+    /* DSP 3 reads its alias of the shared RAM; a write there is unknown. */
+    if (sp == DSP56300_SPACE_Y && d->index == 3 && !write &&
+        addr >= USP_SHARED_BASE + USP_SHARED_WORDS && addr <= 0xffff) {
+        return &sh->ram[addr - USP_SHARED_BASE - USP_SHARED_WORDS];
+    }
+    if (addr >= USP_DRAM_COL_BASE && addr < USP_DRAM_COL_BASE + 0x1000) {
+        uint32_t col = (addr - USP_DRAM_COL_BASE) & (dim - 1);
+
+        return &sh->dram[(d->dram_row & (dim - 1)) * dim + col];
+    }
+    return NULL;
+}
+
 static uint32_t *ext_word(SonicUspDsp *d, DSP56300Space sp, uint32_t addr)
 {
     switch (sp) {
@@ -533,7 +559,10 @@ static uint32_t dsp_read(void *opaque, DSP56300Space sp, uint32_t addr)
     if (sp == DSP56300_SPACE_X && addr >= 0xffe0) {
         return periph_read(d, addr);
     }
-    word = ext_word(d, sp, addr);
+    word = board_word(d, sp, addr, false);
+    if (!word) {
+        word = ext_word(d, sp, addr);
+    }
     if (word) {
         return *word;
     }
@@ -552,7 +581,15 @@ static void dsp_write(void *opaque, DSP56300Space sp, uint32_t addr,
         periph_write(d, addr, val);
         return;
     }
-    word = ext_word(d, sp, addr);
+    if (sp != DSP56300_SPACE_P && addr >= USP_DRAM_ROW_BASE &&
+        addr < USP_DRAM_ROW_BASE + 0x1000) {
+        d->dram_row = addr - USP_DRAM_ROW_BASE;
+        return;
+    }
+    word = board_word(d, sp, addr, true);
+    if (!word) {
+        word = ext_word(d, sp, addr);
+    }
     if (word) {
         *word = val & 0xffffff;
         return;
@@ -598,6 +635,7 @@ void sonic_usp_dsp_set_reset(SonicUspDsp *d, bool held)
     memset(d->txb, 0, sizeof(d->txb));
     memset(d->rxb, 0, sizeof(d->rxb));
     d->hrx = d->htx = 0;
+    d->dram_row = 0;
     pin_update(d);
     if (!held) {
         d->boot = true;         /* the host bootstrap waits for words */
@@ -605,9 +643,11 @@ void sonic_usp_dsp_set_reset(SonicUspDsp *d, bool held)
 }
 
 void sonic_usp_dsp_init(SonicUspDsp *d, unsigned int index,
+                        SonicUspShared *shared,
                         void (*pin_changed)(void *opaque), void *opaque)
 {
     d->index = index;
+    d->shared = shared;
     d->pin_changed = pin_changed;
     d->pin_opaque = opaque;
     d->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, dsp_timer, d);
@@ -670,6 +710,7 @@ const VMStateDescription vmstate_sonic_usp_dsp = {
         VMSTATE_UINT32(ipr, SonicUspDsp),
         VMSTATE_UINT32(bcr, SonicUspDsp),
         VMSTATE_UINT32(pctl, SonicUspDsp),
+        VMSTATE_UINT32(dram_row, SonicUspDsp),
         VMSTATE_DSP56300(core, SonicUspDsp),
         VMSTATE_UINT32_ARRAY(pram, SonicUspDsp, USP_PRAM_WORDS),
         VMSTATE_UINT32_ARRAY(xram, SonicUspDsp, USP_XYRAM_WORDS),

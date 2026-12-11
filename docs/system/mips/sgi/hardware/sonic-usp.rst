@@ -1775,6 +1775,30 @@ a disk. Every choice the model makes where the page above leaves a fact
      - *approximation*
      - The board's schematic, or the first diagnostic program run against
        a model.
+   * - The 2048 words at ``0xf000`` to ``0xf7ff`` are one RAM that all four
+       DSPs reach, in X and in Y alike. DSP 3 also reads it at Y:``0xf800``
+       to ``0xffff``, as ``0xf000`` to ``0xf7ff``. A write there, an X
+       access there, and any such access by DSPs 0 to 2 are logged as
+       unimplemented. A reset does not clear the RAM.
+     - *approximation*, from *software expectation* for the requirement
+     - The page's memory section; a schematic.
+   * - The dynamic RAM is one array for all four DSPs: a write at ``0xd000``
+       plus a row, in X or in Y, latches that DSP's row (a latch per DSP,
+       reset to 0 with the DSP) and an access at ``0xe000`` plus a column,
+       in X or in Y, reads or writes a 24-bit cell at that row. The page's
+       programs use X for the row in one and Y in another, and each space
+       at the columns, so the model decodes by address alone. A square array: the row
+       and the column are taken modulo the row count, 512, 1024, 2048 or
+       4096, for 256, 1024, 4096 or 16384 K words, set by the
+       ``dram-kwords`` property. The default is 256, which is the smallest
+       and has no basis in the board. The library's probe reads row 512,
+       1024 or 2048 aliasing row 0 as the size. A read of the row window
+       is logged as unimplemented. A reset does not clear the RAM, and
+       the cells are not per byte lane, so a board that mixes sizes across
+       lanes cannot be modelled.
+     - *approximation*
+     - The facts in the memory section above, and a record of the sizes a
+       real board reports.
    * - The on-chip registers kept are port B and C control, direction and
        data (``X:0xffe0`` to ``0xffe5``), the host control and status and
        data registers (``0xffe8``, ``0xffe9``, ``0xffeb``), the bus control
@@ -1802,11 +1826,14 @@ with it, each with what would settle it.
    * - Needed
      - Rating
      - What would settle it
-   * - The memory the page shows the DSPs sharing and the dynamic RAM the
-       third diagnostic phase probes, and what the DSPs reach at
-       ``0xc000`` to ``0xcfff``.
+   * - What the DSPs reach at ``0xc000`` to ``0xcfff``, whether DSPs 0 to 2
+       also alias the shared RAM at ``0xf800``, whether DSP 3's alias takes
+       writes and an X access, whether the row window reads back, and the
+       real dynamic RAM size. The model
+       logs each as unimplemented.
      - *unknown*
-     - The facts in the memory section above.
+     - The facts in the memory section above, a schematic, and the
+       programs run against a model.
    * - A SCSI controller on the board, and the interrupt it raises.
      - *unknown*
      - The controller facts below. The existing 53C9x model is not
@@ -1897,6 +1924,14 @@ test head and checks that:
 - a byte or halfword access is refused and leaves the register alone;
 - a system reset clears the control block and the subsystem IDs stay
   zero, and the control block and the device ID survive a migration;
+- the shared RAM at ``0xf000`` is one memory for all four DSPs in X and
+  Y, DSP 3 alone reads its alias at ``0xf800`` in Y, and the accesses the
+  page leaves unknown are logged;
+- the dynamic RAM answers at the row and column windows in both spaces,
+  its row latch is each DSP's own, a DSP reset returns the latch to row 0,
+  and the row that aliases row 0 is 512, 1024, 2048 or none for 256, 1024, 4096 and 16384 K
+  words, and a size other than these is refused;
+- the shared RAM, a dynamic RAM cell and a row latch survive a migration;
 - each DSP's host registers read the reset values the page gives, a
   bootstrap image written through the host port runs and answers, an early
   end of the bootstrap by ICR HF0 starts at P:0, a monitor program
