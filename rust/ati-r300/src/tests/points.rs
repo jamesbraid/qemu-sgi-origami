@@ -99,3 +99,56 @@ fn a_position_the_sixteenth_grid_rounds_differently_from_twelfths_is_one_pixel_o
     let (xs, _) = covered(point_size(1, 1), (9.96, 10.5));
     assert_eq!(xs, vec![9]);
 }
+
+/// Draw a size-8 point at the ndc position `pos` with the given extra register writes and return
+/// the covered (column, row) pairs.
+fn kept(pos: [f32; 3], extra: Vec<(u32, Vec<u32>)>) -> Vec<(u32, u32)> {
+    let mut b = bench();
+    let mut sc = Scene::new();
+    sc.extra = [vec![(0x421c, vec![point_size(8, 8)])], extra].concat();
+    draw_with(&mut b, &sc, &pos, &RED, 1);
+    let mem = b.board.bytes();
+    (0..H)
+        .flat_map(|y| (0..W).map(move |x| (x, y)))
+        .filter(|&(x, y)| mem[4 * (y * W + x) as usize..][..4] != [0; 4])
+        .collect()
+}
+
+/// The ndc position of window x, y 10.5 (y in the 64 by 32 picture).
+fn ndc(x: f32) -> [f32; 3] {
+    [x / 32.0 - 1.0, 1.0 - 10.5 / 16.0, 0.0]
+}
+
+#[test]
+fn a_point_whose_centre_is_just_outside_the_viewport_shows_the_part_that_is_inside() {
+    // Size 8: a centre 3 pixels left of the viewport covers column 0 (rows 6 to 13), 5 pixels out
+    // covers none; no guard band is programmed.
+    let column: Vec<_> = (6..14).map(|y| (0, y)).collect();
+    assert_eq!(kept(ndc(-3.0), vec![]), column);
+    assert_eq!(kept(ndc(-5.0), vec![]), vec![]);
+    let right: Vec<_> = (6..14).map(|y| (63, y)).collect();
+    assert_eq!(kept(ndc(67.0), vec![]), right);
+}
+
+#[test]
+fn a_programmed_guard_band_drops_a_point_whose_centre_is_beyond_it() {
+    // Mesa's adjust for a largest size of 8 pixels over a 32 pixel scale is 1 + 8 / 64 = 1.125.
+    let band = |adj: f32| vec![(0x2224, vec![adj.to_bits()]), (0x222c, vec![adj.to_bits()])];
+    let column: Vec<_> = (6..14).map(|y| (0, y)).collect();
+    assert_eq!(
+        kept(ndc(-3.0), band(1.125)),
+        column,
+        "ndc -1.094 inside 1.125"
+    );
+    assert_eq!(kept(ndc(-5.0), band(1.125)), vec![]);
+    // The triangles' 1.0 keeps nothing outside the volume, and CLIP_DISABLE keeps everything.
+    assert_eq!(kept(ndc(-3.0), band(1.0)), vec![]);
+    let off = vec![(0x221c, vec![1 << 16]), (0x2224, vec![1.0f32.to_bits()])];
+    assert_eq!(kept(ndc(-3.0), off), column);
+}
+
+#[test]
+fn a_point_outside_the_depth_range_or_behind_the_eye_is_dropped_whatever_the_guard_band() {
+    let at = |z: f32| kept([0.0, 0.0, z], vec![]).len();
+    assert_eq!((at(0.0), at(2.0), at(-2.0)), (64, 0, 0));
+}

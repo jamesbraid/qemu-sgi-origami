@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! Clipping in homogeneous clip space before the divide: the six frustum planes (R5xx guide 7.1;
 //! `VAP_CNTL.DX_CLIP_SPACE_DEF` picks -w < z < w or 0 < z < w) plus w >= 2^-16 so a cut vertex
-//! divides (*approximation*). Guard bands change no pixel and are ignored; user planes are
-//! refused. Cut attributes are the fp32 linear interpolation of the clip-space ends (*approximation*).
+//! divides (*approximation*). Guard bands are ignored (`point_kept` tests a point's centre); user
+//! planes are refused. Cut attributes are the fp32 linear interpolation of the clip-space ends (*approximation*).
 
 use crate::raster::F;
 
@@ -93,9 +93,14 @@ pub fn clip(tri: &[&ClipVertex; 3], dx: bool) -> Clipped {
     Clipped::Polygon(poly)
 }
 
-/// Whether a point lies inside the clipping volume.
-pub fn point_visible(v: &ClipVertex, dx: bool) -> bool {
-    outcode(&v.pos, dx) == 0
+/// Whether a point's centre keeps its draw: in front of the eye, in the depth range and inside the
+/// guard band `disc` (horizontal, vertical adjust; 0 is no test). The sides are left to the scissor.
+pub fn point_kept(v: &ClipVertex, dx: bool, disc: (u32, u32)) -> bool {
+    let within =
+        |c: u32, adj: u32| F.is_zero(adj) || !F.is_neg(F.sub(F.mul(adj, v.pos[3]), F.abs(c)));
+    (4..PLANES).all(|k| inside(k, distance(k, &v.pos, dx)))
+        && within(v.pos[0], disc.0)
+        && within(v.pos[1], disc.1)
 }
 
 /// A line cut to the clipping volume, ends and attributes cut by the same rule as polygons; None
@@ -223,6 +228,23 @@ mod tests {
     }
 
     #[test]
+    fn a_point_is_kept_by_its_depth_and_its_guard_band_not_by_the_sides_of_the_volume() {
+        let one = 1.0f32.to_bits();
+        let (a, out) = (v(0.0, 0.0, 0.0, 1.0, 0.0), v(2.0, 0.0, 0.0, 1.0, 0.0));
+        assert!(point_kept(&a, false, (0, 0)) && point_kept(&out, false, (0, 0)));
+        assert!(point_kept(&a, false, (one, one)) && !point_kept(&out, false, (one, one)));
+        assert!(point_kept(&out, false, (2.0f32.to_bits(), one)));
+        assert!(
+            !point_kept(&v(0.0, 0.0, 2.0, 1.0, 0.0), false, (0, 0)),
+            "past the far plane"
+        );
+        assert!(
+            !point_kept(&v(0.0, 0.0, 0.0, -1.0, 0.0), false, (0, 0)),
+            "behind the eye"
+        );
+    }
+
+    #[test]
     fn a_line_is_cut_where_it_leaves_the_volume_with_its_attribute_interpolated() {
         let a = v(0.0, 0.0, 0.0, 1.0, 0.0);
         let b = v(3.0, 0.0, 0.0, 1.0, 3.0);
@@ -236,6 +258,5 @@ mod tests {
         let behind = v(0.0, 0.0, 0.0, -1.0, 0.0);
         let [_, q] = clip_line(&a, &behind, false).unwrap();
         assert!(f(q.pos[3]) > 0.0);
-        assert!(point_visible(&a, false) && !point_visible(&out, false));
     }
 }

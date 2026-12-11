@@ -470,7 +470,7 @@ impl<M: HostMem> R300Engine<M> {
             );
             for &id in &ids {
                 let c = &cverts[slot[&id]];
-                if cfg.clip && !clip::point_visible(c, cfg.dx_clip) {
+                if cfg.clip && !clip::point_kept(c, cfg.dx_clip, cfg.disc) {
                     continue;
                 }
                 match pipeline::project(&cfg, c) {
