@@ -63,6 +63,15 @@ typedef struct SN1NodeHome {
     struct SN1NodeState *home;
 } SN1NodeHome;
 
+/* One processor's slice-flipped low uncached window; see sn1-node.c. */
+typedef struct SN1SliceLow {
+    IOMMUMemoryRegion iommu;
+    struct SN1NodeState *node;
+    unsigned int cpu;
+    unsigned int slice;
+    bool ualias;
+} SN1SliceLow;
+
 typedef struct SN1NodeState {
     SysBusDevice parent_obj;
 
@@ -262,6 +271,8 @@ typedef struct SN1NodeState {
     MemoryRegion claim_floor_alias[SN1_NODE_VIEWS][SN1_NODE_SPACES];
     MemoryRegion claim[SN1_NODE_VIEWS][SN1_NODE_SPACES][SN1_NODE_CLAIMS];
     MemoryRegion local_form[SGI_SN1_NODE_MAX_CPUS][SN1_NODE_LOCAL_FORMS];
+    /* Each processor's compatibility-segment and uncached-alias windows. */
+    SN1SliceLow slice_low[SGI_SN1_NODE_MAX_CPUS][2];
     Notifier node_notifier;
     Notifier cable_notifier;
     Notifier power_notifier;

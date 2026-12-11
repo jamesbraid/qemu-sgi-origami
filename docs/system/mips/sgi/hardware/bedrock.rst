@@ -486,6 +486,68 @@ force-bad-check-bit pair, reply level, spool compare, error injection)
 and the undefined offsets ``0x80`` and ``0x88``, which only the Itanium
 port writes, read zero and drop writes with ``LOG_UNIMP``.
 
+.. _sgi-bedrock-pi-slice-low:
+
+Slice low memory
+----------------
+
+Read for this section: ``platforms/ip35/slice-low-memory.md`` at commit
+``1bb159d801348b2a810d879ef7764ed4b13a4133`` of the chips repository. Each
+fact keeps the rating that note gives it. No Bedrock specification or
+hardware read covers this, so nothing here is *established* for the chip.
+
+A processor's slice is its CPU number: slot in bit 0, interface in bit 1,
+0 to 3 (*software expectation*). How the slices of a node see the low
+addresses of the node's memory:
+
+- The cached alias maps the reader's own node memory from address 0, sized
+  by the cached-alias size register: code ``c`` covers ``0x1000 << (c - 1)``
+  bytes and code 0 turns it off (*software expectation*). Every slice of a
+  node reaches the same memory through it, so a cached reference or an
+  instruction fetch through kseg0 at ``0x80`` reads node offset ``0x80`` on
+  every slice (*inferred*).
+- The stock IP35 PROM stores code 1 to its own interface's register on each
+  processor's reset path, and IRIX 6.5.30 stores code 2 to both interfaces
+  of every node (*software expectation*). Either size covers everything
+  IRIX writes for the cached vectors, which ends below ``0x200``
+  (*inferred*).
+- An uncached reference to the first ``0x20000`` bytes through the
+  compatibility segment (kseg1) or the uncached alias (the Hub special space
+  at attribute 0) reaches the reader's own node memory with address bits
+  16:15 exclusive-ORed with the slice, for instruction fetch and data alike.
+  The processor interface does this, not the processor (*inferred*).
+- A reference that names a node (attribute 3, or a mapped page whose
+  uncached attribute selects memory) is not changed (*inferred*).
+- IRIX writes the refill and general-exception vectors of slice ``s``
+  through the compatibility segment at the vector address exclusive-ORed
+  with ``s << 15``, and the cache-error vector at its plain address
+  (*software expectation*). Under the rule above each slice's store reaches
+  the one shared copy of the cached vectors, whichever slice of the node
+  writes first, while each slice keeps its own cache-error code and data
+  (*inferred*).
+- The opposite reading, in which the cached alias is flipped by slice and
+  the uncached store is plain, also fits what IRIX does and no Bedrock
+  source excludes it (*inferred*). It would put slice 1's vectors at a
+  different node offset, which only a read on a real node can decide.
+- The uncached alias window flips every Hub special space reference below
+  ``0x20000``, whatever its attribute. A node-0 processor naming node 0
+  there uses the alias address itself, so it is flipped too (*inferred*).
+
+*unknown*: whether the flipped window extends past ``0x20000`` or uses
+other address bits; whether kuseg with ERL set is flipped; what DMA and
+other requesters with no slice see; the reset value of the cached-alias
+size register; whether the flip stays on with size 0; and which
+interface's register governs a processor's cached alias.
+
+The model flips exactly ``0x20000`` bytes in the compatibility segment and
+the uncached alias, for processor references only, whatever the cached-alias
+size, and sizes each processor's cached alias from its own interface's
+register. It does not flip kuseg references with ERL set, because the
+processor model does not mark them apart from node-named ones, and the
+compatibility segment above ``0x20000`` keeps the node-number decode,
+which from a node other than 0 reaches node 0 rather than the reader's
+memory as the uncached alias does. Each of these is an *approximation*.
+
 .. _sgi-bedrock-pi-perf:
 
 Performance registers
@@ -2777,6 +2839,12 @@ Composition and machine tests:
 - ``tests/qtest/sn1-directory-state-test.c``: directory transitions on
   watched pages, prefetch, flushes, premium words, and reset and
   migration of followed lines.
+- ``tests/qtest/sn1-slice-low-test.c``: the slice flip of uncached low
+  memory through the compatibility segment and the uncached alias, for
+  stores and fetches, with node-named references, the segment above the
+  window and cached kseg0 fetches unflipped; a refill on slices 1 to 3
+  after only slice 1 wrote the vector; and node 1's slices reaching node
+  1's memory (:ref:`sgi-bedrock-pi-slice-low`).
 - ``tests/qtest/sn1-address-map-test.c``: the initial CPU-enable grant
   for two and four processors
   (``sn1/address-map/origin300-cpu-c-initial-enable``,

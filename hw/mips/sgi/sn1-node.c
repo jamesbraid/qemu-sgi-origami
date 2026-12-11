@@ -436,6 +436,88 @@ static void sn1_node_local_form(SN1NodeState *node, unsigned int cpu,
                                         &node->local_form[cpu][form], 1);
 }
 
+/*
+ * Slices keep separate uncached low memory, but a node-named reference has
+ * the segment's physical address: only the segment attribute tells them apart.
+ */
+#define TYPE_SN1_SLICE_LOW "sn1-slice-low"
+#define SN1_SLICE_LOW_SIZE UINT64_C(0x20000)
+#define SN1_SLICE_SHIFT 15
+
+enum {
+    SN1_SLICE_LOW_NAMED,
+    SN1_SLICE_LOW_SEGMENT,
+    SN1_SLICE_LOW_INDEXES,
+};
+
+static int sn1_slice_low_attrs_to_index(IOMMUMemoryRegion *iommu,
+                                        MemTxAttrs attrs)
+{
+    return attrs.mips_kseg1 ? SN1_SLICE_LOW_SEGMENT : SN1_SLICE_LOW_NAMED;
+}
+
+static int sn1_slice_low_num_indexes(IOMMUMemoryRegion *iommu)
+{
+    return SN1_SLICE_LOW_INDEXES;
+}
+
+static IOMMUTLBEntry sn1_slice_low_translate(IOMMUMemoryRegion *iommu,
+                                             hwaddr addr,
+                                             IOMMUAccessFlags flags,
+                                             int index)
+{
+    SN1SliceLow *low = container_of(iommu, SN1SliceLow, iommu);
+    hwaddr page = addr & ~UINT64_C(0xfff);
+    hwaddr flipped = page ^ ((hwaddr)low->slice << SN1_SLICE_SHIFT);
+    IOMMUTLBEntry entry = {
+        .target_as = &address_space_memory,
+        .iova = page,
+        .translated_addr = sn1_node_address(low->node, flipped +
+            (low->ualias ? SN1_HUB_MEMORY_ADDRESS : SN1_RAM_ADDRESS)),
+        .addr_mask = 0xfff,
+        .perm = IOMMU_RW,
+    };
+
+    if (!low->ualias && index == SN1_SLICE_LOW_NAMED) {
+        /* What the processor's claims and cached alias make of it. */
+        entry.target_as = cpu_get_address_space(
+            CPU(low->node->cpu[low->cpu]), MIPSASIdx_CACHED);
+        entry.translated_addr = page;
+    }
+    return entry;
+}
+
+static void sn1_slice_low_class_init(ObjectClass *klass, const void *data)
+{
+    IOMMUMemoryRegionClass *imrc = IOMMU_MEMORY_REGION_CLASS(klass);
+
+    imrc->attrs_to_index = sn1_slice_low_attrs_to_index;
+    imrc->num_indexes = sn1_slice_low_num_indexes;
+    imrc->translate = sn1_slice_low_translate;
+}
+
+/* Only @cpu reaches its windows, so only its vCPU registers notifiers. */
+static void sn1_node_map_slice_low(SN1NodeState *node, unsigned int cpu)
+{
+    for (unsigned int i = 0; i < ARRAY_SIZE(node->slice_low[cpu]); i++) {
+        SN1SliceLow *low = &node->slice_low[cpu][i];
+        g_autofree char *name = g_strdup_printf(
+            "sn1.node%u.cpu%u.slice-low-%s", node->nasid, cpu,
+            i ? "ualias" : "segment");
+
+        low->node = node;
+        low->cpu = cpu;
+        low->slice = sn1_cpu_slot(node->model_node, cpu);
+        low->ualias = i;
+        memory_region_init_iommu(&low->iommu, sizeof(low->iommu),
+                                 TYPE_SN1_SLICE_LOW, OBJECT(node), name,
+                                 SN1_SLICE_LOW_SIZE);
+        memory_region_add_subregion_overlap(&node->cpu_uncached[cpu],
+            i ? SN1_HUB_MEMORY_ADDRESS : SN1_RAM_ADDRESS,
+            MEMORY_REGION(&low->iommu), 1);
+    }
+}
+
 /* The I/O interface a register packet or completion for a number reaches. */
 static SGIBedrockIOState *sn1_node_io_claimant(void *opaque,
                                                unsigned int number)
@@ -716,6 +798,9 @@ static void sn1_node_init_claims(SN1NodeState *node)
         sn1_node_local_form(node, cpu, 3, "cached-alias", SN1_RAM_ADDRESS,
                             SN1_CACHED_ALIAS_MAX);
         memory_region_set_enabled(&node->local_form[cpu][3], false);
+        if (node->cpu_uncached_ready[cpu]) {
+            sn1_node_map_slice_low(node, cpu);
+        }
     }
     sn1_node_view_claims(node, SN1_NODE_FABRIC_VIEW, &node->fabric);
     /* DMA keeps its attributes and reaches only the named memory space. */
@@ -4489,6 +4574,12 @@ static const TypeInfo sn1_node_types[] = {
         .parent = TYPE_IOMMU_MEMORY_REGION,
         .instance_size = sizeof(IOMMUMemoryRegion),
         .class_init = sn1_reset_local_router_class_init,
+    },
+    {
+        .name = TYPE_SN1_SLICE_LOW,
+        .parent = TYPE_IOMMU_MEMORY_REGION,
+        .instance_size = sizeof(IOMMUMemoryRegion),
+        .class_init = sn1_slice_low_class_init,
     },
     {
         .name              = TYPE_SGI_SN1_NODE,
