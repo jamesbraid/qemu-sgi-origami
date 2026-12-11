@@ -587,11 +587,12 @@ subpixel precision, tie rule or interpolation. The engine draws triangle lists,
 fans and strips, quad lists, quad strips (cut in GL order, an *approximation*),
 polygons, points and lines (as the rectangle or parallelogram they cover), with
 2D textures in eight formats, bilinear and point filtering, mipmaps, the alpha
-test, blending, stencil, clip rectangles and the scissors (:ref:`sgi-ati-r300-clip`).
+test, blending, stencil, clip rectangles and the scissors (:ref:`sgi-ati-r300-clip`), on
+linear and tiled surfaces (:ref:`sgi-ati-r300-tiled-3d`).
 
 Anything else a draw reads is refused by name with a note, and the draw is
 dropped: fixed-function fog (neither guide gives its equations; fog done in the
-fragment program works), alpha to mask, Hyper-Z, dithering, tiled or swapped
+fragment program works), alpha to mask, Hyper-Z, dithering, byte-swapped
 buffers, user clip planes, per-vertex point size, point sprites, texture
 stuffing, the wFlags triangle and cube, volume and compressed textures. The
 engine does not invent behaviour for them.
@@ -600,6 +601,177 @@ The mipmap level of detail is the GL one, from the texture coordinate one pixel
 across and one down; the guides give no formula, so it is an *approximation*,
 and Mesa's driver adds a small bias correction that says the chip runs slightly
 low against it.
+
+.. _sgi-ati-r300-tiled-3d:
+
+Tiled colour, depth and texture surfaces
+========================================
+
+Mesa's gallium r300 driver (26.2.4) tiles every surface it can by default. The
+colour buffer is micro and macro tiled, the depth buffer is micro tiled even
+with ``R300_DEBUG=notiling``, and a texture takes the tile bits of
+``TX_OFFSET``. The chip swizzles the address in the colour buffer unit, the Z
+unit, the texture sampler and the scan-out from the tile bits; software only
+sets them. Mesa passes ``RADEON_CS_KEEP_TILING_FLAGS`` and never sets
+``RADEON_TILING_SURFACE``, so Linux leaves the tile bits as written and the CPU
+sees a tiled buffer in raw memory order. Everything below is a *software
+expectation* (Mesa 26.2.4 ``r300_texture_desc.c`` and ``r300_blit.c``, Linux
+``eb5ca12536d3`` ``r300.c``, AMD's R3xx and R5xx guides), read in
+:src:`voyager 0c8ae839 software/linux-sn2/r300-tiling.md`, unless a rating
+says otherwise; no capture of a chip exists. The engine addresses all four
+units through one function.
+
+The tile bits of the three registers:
+
+- ``RB3D_COLORPITCH0``: pitch in bits 13:1 (units of 2 pixels), macro tile
+  bit 16, micro tile bits 18:17 (0 linear, 1 tiled, 2 square), byte-swap bits
+  20:19, format bits 24:21. Mesa's ``0x00c30040`` is a 64-pixel pitch, macro
+  and micro tiled, no swap, ``ARGB8888``.
+- ``ZB_DEPTHPITCH``: pitch in bits 13:2 (units of 4 pixels) and the same tile
+  and swap bits. Mesa's ``0x00040040`` is a 64-pixel pitch, micro 2 (square
+  4 by 4), with ``ZB_FORMAT`` 0 (16-bit integer); ``0x00030040`` with
+  ``ZB_FORMAT`` 2 (24-bit depth, 8-bit stencil) is the colour layout.
+- ``TX_OFFSET_n``: byte swap in bits 1:0, macro tile bit 2, micro tile bits
+  4:3, base in bits 31:5.
+
+A micro block is 32 bytes and a macro tile 2048 bytes, 8 by 8 micro blocks. The
+block sizes in pixels and the tile that holds 8 by 8 of them are *established*
+(AMD R5xx acceleration guide, chapter 2, and Mesa's alignment table):
+
+========== ======== ======== ======== ========= ========= =========
+Pixel size Micro 0  Micro 1  Micro 2  Macro, 0  Macro, 1  Macro, 2
+========== ======== ======== ======== ========= ========= =========
+8 bit      32 x 1   8 x 4    none     256 x 8   64 x 32   none
+16 bit     16 x 1   8 x 2    4 x 4    128 x 8   64 x 16   32 x 32
+32 bit     8 x 1    4 x 2    none     64 x 8    32 x 16   none
+========== ======== ======== ======== ========= ========= =========
+
+Micro 0 is linear (one row of the block), 1 tiled and 2 square; the macro
+columns are the tile that holds 8 by 8 of each.
+
+With ``bpp`` bytes per pixel, ``(mw, mh)`` the micro block, ``pitch`` the
+surface's pitch in pixels, and ``bit(v, i)`` bit ``i`` of ``v``, the byte
+offset of pixel (``x``, ``y``) from the base is::
+
+    mbx = x / mw;  mby = y / mh
+    in  = micro linear ? (x % mw) * bpp : ((y % mh) * mw + x % mw) * bpp
+    no macro tile:  (mby * (pitch / mw) + mbx) * 32 + in
+    macro tile:     tile * 2048 + blk * 32 + in
+        tile = (mby >> 3) * (pitch / (8 * mw)) + (mbx >> 3)
+        blk  = bit(mbx,0) | bit(mby,0) << 1
+             | (bit(mbx,1) ^ bit(mby,2)) << 2 | (bit(mbx,2) ^ bit(mby,1)) << 3
+             | (bit(mbx,2) ^ bit(mby,3)) << 4 | (bit(mbx,3) ^ bit(mby,2)) << 5
+
+A surface with no tile bit is in raster order, ``(y * pitch + x) * bpp``, with
+any pitch. The pitch of a tiled surface is a whole number of micro blocks, or of
+macro tiles with the macro bit, and its base is 32-byte aligned, or 2048-byte
+aligned with the macro bit (Mesa pads to both; AMD's R5xx guide gives the
+multiples and *inferred* for the R300 and R350). A draw with a tiled surface
+that breaks one is refused with a note.
+
+The geometry, the micro block's row-major pixel order (Mesa 7.11's texture
+upload code) and the macro-linear form are *established* or a *software
+expectation* as the sources above say. ``blk``, the order of the 64 blocks
+inside a macro tile, is a *software expectation* from one source: the address
+routine of the shipped Onyx4 IRIX GL driver (image sha256
+``f3342b4598e524338af90dcc208f08f93423ed3c49f19e47feb2bf40c625ef2e``, at
+``0x7da320``), which is also the scan-out order above; it has never been
+compared with silicon. That the colour buffer, Z unit and sampler share the
+order is a *software expectation* (Mesa's split colour clear writes colour
+memory through the Z unit with the colour buffer's tile bits). The pipe count
+does not enter any address, a *software expectation*: it only steers Hyper-Z
+memory, and the R350 and R420 use the one formula, *inferred*.
+
+Three points are *inferred*, and a guest readback test (a program that labels
+each dword with its own index and reads it back through each unit) settles them:
+
+- The order of blocks in a macro tile of a surface with an odd number of tiles
+  per row. The formula takes ``bit(mbx, 3)`` and ``bit(mby, 3)`` from the
+  absolute block column and row; the alternative is the tile's own index
+  parity. The two agree with an even number of tiles per row, which is every
+  captured surface (64 pixels wide) and every published example. Mesa pads
+  some textures to an even tile count, so a guest seldom reaches the question.
+  The function is the one place to change it.
+- Whether the sampler's macro switch tests the height as well as the width
+  (below).
+- That a Z-unit write of a clear covers whole micro blocks (below).
+
+The colour buffer
+-----------------
+
+A draw may target an ``ARGB8888`` colour buffer with the macro bit and micro 0
+or 1 (4 by 2). Micro 2 is 16-bit only and 3 is reserved, so both are refused,
+as are the byte-swap bits (a little-endian guest never sets them). The scissor
+and the frame-buffer extent are cut to whole tile rows. Raster-order buffers
+(the Onyx4 driver's) are unchanged.
+
+The depth buffer
+----------------
+
+The Z unit takes the same bits. It supports the square 4 by 4 micro block at 16
+bits (``ZB_FORMAT`` 0) and the 4 by 2 block at 32 bits (``ZB_FORMAT`` 2); the 8
+by 2 block at 16 bits is refused because AMD lists it as not a Z layout and
+what the chip does is *unknown*. The stencil is the low byte and the depth the
+upper 24 bits of a 32-bit word, as before. Mesa micro tiles Z always, so
+``0x00040040`` is Mesa's whole depth buffer on an R350.
+
+``ZB_BW_CNTL`` bit 5 (``ZB_CB_CLEAR``) makes the Z unit write a second copy of
+each shaded fragment into colour memory. Mesa clears a macro-tiled 16- or
+32-bit colour buffer this way: it sets ``ZB_DEPTHOFFSET`` to the colour base
+plus the pitch times half the height (rounded up to a macro tile row),
+``ZB_DEPTHPITCH`` to the colour pitch bits, ``ZB_FORMAT`` 2 or 0 to match the
+pixel size, and ``ZB_DEPTHCLEARVALUE`` to the packed colour, then draws the
+upper half of the buffer. The colour unit writes the upper half and the Z unit
+writes the same rectangle at ``ZB_DEPTHOFFSET``, the lower half, with the
+clear value and no read of the old contents (R3xx guide, ``ZB_BW_CNTL``).
+Linux allows the bit, and the engine models only that use: a depth or stencil
+test with the bit set is refused. A 16-bit clear value is the low half of
+``ZB_DEPTHCLEARVALUE``. The model writes the covered pixels; whether the chip
+writes whole micro blocks, so that a rectangle that ends inside one overwrites
+its other pixels, is *inferred* from the guide and not modelled. The other
+``ZB_BW_CNTL`` bits are Hyper-Z (bits 0, 2, 3 and 4), which Linux refuses
+without ownership and Mesa asks for only on an R5xx part. The model refuses a
+draw with bit 0 (``HIZ_ENABLE``) as before; bits 2 to 4 (fast fill and the
+compression bits) are stored and not modelled, as before, and no fast-clear or
+compression memory exists.
+
+Textures
+--------
+
+``TX_OFFSET`` bit 2 (macro) and bits 4:3 (micro: 1 tiled, 2 square at 16 bits)
+tile the whole chain, with the sizes of the table above for the texel size. A
+level that is smaller than a macro tile falls back to macro-linear (micro
+tiled, rows of micro blocks): it is macro tiled when its width and height are
+each at least the macro tile's. AMD's R5xx guide states the rule for the width,
+and that an older part switches on strictly more; Mesa 26.2.4 tests width and
+height for an R350 and never sets the bit that selects the strict rule, so the
+engine uses the first, ignores that bit, and takes the height test as *inferred*.
+A level's place in memory is Mesa's: levels follow from the largest, each with
+its width rounded to the tile it uses (the macro tile when macro tiled, else the
+micro block) and its height rounded to the same tile; a texture with
+``TXPITCH_EN`` takes its pitch from ``TX_FORMAT2``, which Mesa pads to an even
+number of macro tiles. That the sampler computes level offsets the way Mesa's
+allocator places them is why Mesa works, not a statement about the chip.
+Mesa reads a tiled buffer back with a textured one-point draw per pixel; the
+texture side of that is this path, and the point's texture stuffing is not
+(below).
+
+Limits
+------
+
+Not done, so a draw that needs one is refused with a note or, where the chip's
+registers are only stored, does nothing: the R420's pipes, banked code and
+swizzled Hyper-Z; Hyper-Z and its memory; 8-bit and 64-bit pixels as colour;
+byte-swapped surfaces; cube-map faces and volume layers (the texture unit
+already refuses them); micro tiled scan-out (Linux refuses it, and the fbdev
+buffer is untiled); a partial micro block write by the clear; texture formats
+beyond the eight the unit reads; and points with texture stuffing
+(``GB_ENABLE`` bit 0), which Mesa's readback blit uses, so a ``glReadPixels``
+of a tiled buffer still draws nothing. The GPU back end runs shader kernels and the
+scan-out conversion only; the tiled addressing of the colour, depth and
+texture memory is in the engine's fragment store and lookup, which run on the
+host for both back ends, so ``x-gpu=on`` draws to tiled surfaces exactly as
+``x-gpu=off`` does and never reads or writes an untiled layout.
 
 .. _sgi-ati-r300-linux-3d:
 
@@ -616,8 +788,9 @@ command buffer before the engine sees it, and from Mesa's gallium r300 driver
 Prism's image carries is *unknown*. Nothing here says what the silicon does.
 
 A stream shaped like Mesa's, for a clear and a triangle on a 64 by 64
-``ARGB8888`` buffer, runs on the engine when the buffer is linear (the client
-sets ``RADEON_DEBUG=notiling``):
+``ARGB8888`` buffer, runs on the engine with the buffer linear (the client sets
+``R300_DEBUG=notiling``) or with Mesa's default tiling
+(:ref:`sgi-ati-r300-tiled-3d`):
 
 - Mesa's clear is one ``PRIM_POINTS`` immediate draw whose ``GA_POINT_SIZE`` is
   the whole buffer, so the clear is the point-as-rectangle path of the draw
@@ -663,14 +836,9 @@ sets ``RADEON_DEBUG=notiling``):
 Not modelled, so a draw that needs one is refused with a note and the stream
 goes on:
 
-- Tiled colour and depth buffers. Mesa's default colour buffer is micro tiled
-  and, when large, macro tiled; the depth buffer is micro tiled always.
-  Linux passes the tile bits of ``RB3D_COLORPITCH0`` and ``ZB_DEPTHPITCH``
-  through unchanged when the client keeps the tiling flags. The 3D write path
-  has no tiled addressing, though the scan-out and the CPU's view have it
-  (:ref:`sgi-ati-r300-aperture`).
 - A blit through the point-sprite path with texture stuffing, which Mesa uses
-  to read a tiled buffer back and to copy textures.
+  to copy textures. Its readback of a tiled buffer is a textured point and
+  runs (:ref:`sgi-ati-r300-tiled-3d`).
 - Flat shading (the flat setting of ``GA_COLOR_CONTROL``). A triangle whose
   vertices all carry one colour is drawn by the smooth path and shows that colour.
 - Colour formats other than ``ARGB8888`` (8-bit, 565, 1555, 4444, FP16,
@@ -808,8 +976,9 @@ A surface with micro tiling, or a pitch that is not whole 256-byte tiles, stays
 linear with a note (*unknown*). So does the byte swap of the info word (bits
 23:20, which Linux sets for a big-endian host): it is noted and not applied
 (*unknown*), as for the aperture swap bits of ``SURFACE_CNTL`` (below). Each note
-is made once for a surface and info word. The 3D engine does not draw into
-tiled colour buffers (refused above).
+is made once for a surface and info word. The 3D engine draws into tiled colour
+and depth buffers through the same address function
+(:ref:`sgi-ati-r300-tiled-3d`).
 
 .. _sgi-ati-r300-rom:
 
