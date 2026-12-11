@@ -1290,11 +1290,23 @@ static bool dm2_bottom_up(DM2State *s, uint32_t start, uint32_t second,
            (start == (height - 1) * row && second == start - row);
 }
 
+/* A frame the mapped run cannot hold usually means a wrong x-packing. */
+static void dm2_log_short_frame(DM2State *s, const char *pipe, uint32_t from,
+                                uint32_t start, uint32_t second,
+                                unsigned rows, unsigned height)
+{
+    qemu_log_mask(LOG_GUEST_ERROR, TYPE_SGI_XT_DIGVID ": %s slot maps %u of "
+                  "%u lines of %s from slot offset 0x%x (starts 0x%x, 0x%x); "
+                  "the rest are not transferred\n", pipe, rows, height,
+                  sgi_video_packing_name(s->packing), from, start, second);
+}
+
 /* A completed output slot: unpack its frame, show it, give it to the sink. */
 static void dm2_out_frame(DM2State *s, unsigned slot)
 {
     uint32_t base = SLOT_WINDOW_OUT + slot * SLOT_WINDOW;
     uint32_t start = s->gif[GIF_IDX(0x80001c)] & START_MASK;
+    uint32_t second = s->gif[GIF_IDX(0x800024)] & START_MASK;
     uint32_t addr = base + start;
     SGIVideoFormat fmt;
     SGIVideoFrame *f;
@@ -1307,13 +1319,15 @@ static void dm2_out_frame(DM2State *s, unsigned slot)
         return;
     }
     row = sgi_video_packed_row_bytes(s->packing, fmt.width);
-    bottom_up = dm2_bottom_up(s, start,
-                              s->gif[GIF_IDX(0x800024)] & START_MASK,
-                              fmt.height, row);
+    bottom_up = dm2_bottom_up(s, start, second, fmt.height, row);
     if (bottom_up) {
         addr = base;
     }
     rows = MIN(fmt.height, dm2_mapped_run(s, addr, base + SLOT_WINDOW) / row);
+    if (rows < fmt.height) {
+        dm2_log_short_frame(s, "output", addr - base, start, second, rows,
+                            fmt.height);
+    }
     buf = g_malloc(row * MAX(rows, 1));
     f = sgi_video_frame_new(&fmt);
     if (dm2_move(s, addr, buf, row * rows, false)) {
@@ -1363,6 +1377,7 @@ static bool dm2_in_frame(DM2State *s, unsigned slot)
 {
     uint32_t base = slot * SLOT_WINDOW;
     uint32_t start = s->gif[GIF_IDX(0x800044)] & START_MASK;
+    uint32_t second = s->gif[GIF_IDX(0x80004c)] & START_MASK;
     uint32_t addr = base + start;
     const SGIVideoFrame *f = sgi_video_source_next(s->in_source);
     g_autofree uint8_t *buf = NULL;
@@ -1376,13 +1391,16 @@ static bool dm2_in_frame(DM2State *s, unsigned slot)
         return sgi_video_source_signal(s->in_source, &fmt);
     }
     row = sgi_video_packed_row_bytes(s->packing, f->fmt.width);
-    bottom_up = dm2_bottom_up(s, start, s->gif[GIF_IDX(0x80004c)] & START_MASK,
-                              f->fmt.height, row);
+    bottom_up = dm2_bottom_up(s, start, second, f->fmt.height, row);
     if (bottom_up) {
         addr = base;
     }
     rows = MIN(f->fmt.height,
                dm2_mapped_run(s, addr, base + SLOT_WINDOW) / row);
+    if (rows < f->fmt.height) {
+        dm2_log_short_frame(s, "input", addr - base, start, second, rows,
+                            f->fmt.height);
+    }
     buf = g_malloc(row * MAX(rows, 1));
     for (unsigned y = 0; y < rows; y++) {
         sgi_video_pack_row(s->packing, f,
@@ -2892,7 +2910,8 @@ static void dm2_class_init(ObjectClass *oc, const void *data)
         "How the output pipe's frames are packed in memory: 8 (Cb Y Cr Y "
         "bytes), 10, 10in16l or 10in16r, 4:2:2 each, or 444_8 (R G B "
         "bytes) or 444_10 (R, G, B and 2 bits in a 32-bit word); the "
-        "image the driver loads is not visible to the model");
+        "image the driver loads is not visible to the model; Flame asks for "
+        "444_8 or 444_10");
     object_class_property_add(oc, "x-vbob-present", "uint8", NULL,
                               dm2_get_present,
                               dm2_set_present, NULL, NULL);
