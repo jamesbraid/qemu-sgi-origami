@@ -2,20 +2,21 @@
 
 .. _sgi-ati-r300:
 
-==============================================
-ATI R300 and R350: PCI graphics pipe functions
-==============================================
+=====================================================
+ATI R300, R350 and R420: PCI graphics pipe functions
+=====================================================
 
 Used in :ref:`sgi-ip53` (the ``onyx4-g2`` topology of the Onyx4 host), where
 the card is a graphics pipe, on the Prism (:ref:`prism-graphics`), and, opt-in
 through a devices file, on a PC (tested on ``-machine pc``). The ATI R300
-(FireGL X1) and R350 (FireGL X2) are graphics chips on a PCI card. QEMU models the card as the ``ati-r300`` PCI
-function in ``hw/display/ati-r300.c``, a shell around the Rust ``ati-r300``
-engine (``rust/ati-r300``), and its identity-only second function as
-``ati-r300-secondary``. The devices are plain PCI functions: they build into
-any target that has PCI, given a build with the Rust GPU library
-(``HAVE_SGI_GPU``). The Onyx4 pipes and the Prism's are the machines that use
-them; what is specific to the Onyx4 is in :ref:`sgi-ati-r300-platform`.
+(FireGL X1), R350 (FireGL X2) and R420 (FireGL X3-256) are graphics chips on a
+PCI card. QEMU models the card as the ``ati-r300`` PCI function in
+``hw/display/ati-r300.c``, a shell around the Rust ``ati-r300`` engine
+(``rust/ati-r300``), and its second function as ``ati-r300-secondary``, which has
+no behaviour. The devices are plain PCI functions: they build into any target
+that has PCI, given a build with the Rust GPU library (``HAVE_SGI_GPU``). The
+Onyx4 pipes and the Prism's are the machines that use them; what is specific to
+the Onyx4 is in :ref:`sgi-ati-r300-platform`.
 
 .. seealso::
 
@@ -77,6 +78,17 @@ Sources
   lines and the mode set that :ref:`sgi-ati-r300-monitor` models. It is a
   *software expectation*: public driver source, never a measurement of a chip.
 
+- voyager's page ``software/linux-sn2/r420-delta.md``
+  (:src:`voyager 0fbb8b40 software/linux-sn2/r420-delta.md`), a read of Linux
+  mainline ``radeon`` (:src:`linux b3b75d4f18c4 drivers/gpu/drm/radeon/r420.c`)
+  and Mesa 26.2.4's r300 driver
+  (:src:`mesa 96cb43121031 src/gallium/drivers/r300/r300_fs.c`) for what an R420
+  needs on top of an R350, with the two AMD guides above and a public Prism
+  ``lspci`` listing and 2019 boot log for the board's identity. Nothing was run
+  on an R420, so the page's R420 stream rows are the drivers' code applied to
+  captured R350 streams: a *software expectation* in every case, and the model's
+  R420 behaviour is checked against that and never against silicon.
+
 The facts taken from IRIX binaries are rated *software expectation* and name
 the page they come from. The registry has no entry for the IRIX OpenGL library
 or the option ROM images, so no image address is cited for the facts read from
@@ -95,46 +107,62 @@ The model presents:
    * - Field
      - ``product=x1`` (default)
      - ``product=x2``
+     - ``product=x3``
      - Rating
    * - Vendor, device
      - ``1002:4e47``
      - ``1002:4e4b``
-     - *observed* (X1), *inferred* (X2)
+     - ``1002:4a4d``
+     - *observed* (X1 and X3-256), *inferred* (X2)
    * - Class
      - ``0x0300``, VGA compatible display controller
      - same
-     - *observed* (class 3), *inferred* (the subclass byte: the stock :term:`PROM`
+     - same
+     - *observed* (class 3; the X3-256's ``0300`` is in a public listing),
+       *inferred* (the subclass byte: the stock :term:`PROM`
        prints "class 3 subclass 3" for this card too)
    * - Revision, subsystem
      - ``0x00``, ``0000:0000``
      - same
-     - *approximation*
+     - ``0x80``, ``1af4:1100``
+     - *approximation*; *observed* (the X3-256's revision, in the same listing),
+       *unknown* (its subsystem: ``1af4:1100`` is QEMU's default, which a guest
+       reads on the X3 and, with the same code, on the others)
    * - Interrupt pin
+     - INTA
      - INTA
      - INTA
      - *approximation*
    * - BAR 0
      - 128 MiB prefetchable memory, the frame buffer
      - 256 MiB
-     - *approximation* (X1), *observed* (X2)
+     - 256 MiB
+     - *approximation* (X1), *observed* (X2), *approximation* (X3-256: the
+       board has 256 MB, *established* by the Prism guide's text, but the BAR a
+       Prism shows is 128 MiB, :ref:`prism-graphics-slot`)
    * - BAR 1
      - 256 bytes of I/O space
+     - same
      - same
      - *approximation*
    * - BAR 2
      - 64 KiB memory, the register window
      - same
-     - *inferred*
+     - same
+     - *inferred* (X1 and X2), *observed* (X3-256)
    * - Expansion ROM
      - the file named by ``romfile``, none by default
      - same
-     - *approximation*
+     - same
+     - *approximation*; the X3-256 has a 128 KiB one (*observed*), which the model
+       leaves out unless ``romfile`` names an image that posts the card
 
 ``vram-mib`` overrides the frame buffer size with a power of two from 16 to
-1024; the Prism's slot gives its X2 128 MiB (:ref:`prism-graphics-slot`). The roles of the BARs are *inferred* from the public driver's use of the
-chip family and the register window's size from the engine's register file.
-The revision, the subsystem identity and the X1's memory size are *unknown*;
-an inventory line that gives them would settle them.
+1024; the Prism's slot gives its X2 and X3 128 MiB (:ref:`prism-graphics-slot`).
+The roles of the BARs are *inferred* from the public driver's use of the chip
+family and the register window's size from the engine's register file. The
+revision, the subsystem identity and the X1's memory size are *unknown*; an
+inventory line that gives them would settle them.
 
 ``ati-r300-secondary`` is the card's function 1: vendor ``1002``, device
 ``4e67``, class ``0x0380``, with no BAR. The inventories list it, so the model
@@ -143,14 +171,26 @@ absence of ``4e67`` from the driver's public ID table. It does nothing.
 
 ``ati-r300-secondary`` takes the same ``product`` and, for ``x2``, presents
 ``1002:4e6b``. Every listed pair of the family differs by ``0x20``, which makes
-the R350's secondary ``4e6b`` (*inferred*; no source gives it).
+the R350's secondary ``4e6b`` (*inferred*; no source gives it). For ``x3`` it
+presents ``1002:4a6d``, revision ``0x80`` and class ``0x0380``, all *observed*
+in a public listing of a Prism's six pipes (the R420's pair differs by ``0x20``
+too), and two BARs, a 128 MiB prefetchable memory BAR 0 and a 64 KiB memory
+BAR 1, whose sizes a 2019 Prism boot log shows (*observed*). What they are for
+is *unknown*, so each reads zero and ignores a store, logging the access under
+``-d unimp``, an *approximation*.
+
+``product=x3`` is the R420 of the FireGL X3-256 in a Prism's XG2N: the one
+board a capture of a Prism shows. The Onyx4's slots do not offer it: the IRIX
+driver and the Onyx4's documents name the X1 and X2 only, so an R420 there has
+no software and no evidence (:ref:`sgi-sn-graphics-pipes`). It runs the same
+engine as the other products with the differences of :ref:`sgi-ati-r300-r420`.
 
 .. _sgi-ati-r300-properties:
 
 Properties
 ==========
 
-``product`` is ``x1`` or ``x2``. ``vram-mib`` sets the frame buffer size.
+``product`` is ``x1``, ``x2`` or ``x3``. ``vram-mib`` sets the frame buffer size.
 
 ``agp=on`` gives function 0 an AGP capability (ID 2) at the head of its
 capability list: version 3.0, with status ``0x7d00022b`` (4x and 8x, AGP 3.0
@@ -923,8 +963,9 @@ Limits
 ------
 
 Not done, so a draw that needs one is refused with a note or, where the chip's
-registers are only stored, does nothing: the R420's pipes, banked code and
-swizzled Hyper-Z; Hyper-Z and its memory; 8-bit and 64-bit pixels as colour;
+registers are only stored, does nothing: the R420's Hyper-Z tables (Hi-Z, Z-mask
+and colour mask, which its pipe count changes) and its 4x multisample colour order;
+Hyper-Z and its memory; 8-bit and 64-bit pixels as colour;
 byte-swapped surfaces; cube-map faces and volume layers (the texture unit
 already refuses them); micro tiled scan-out (Linux refuses it, and the fbdev
 buffer is untiled); a partial micro block write by the clear; and texture formats
@@ -1097,11 +1138,12 @@ A stream shaped like Mesa's, for a clear and a triangle on a 64 by 64
   card with a monitor stores it and nothing reads it. The IRIX driver writes it
   as well, and a card without a monitor, as on the Onyx4, still notes the write
   as an undefined register.
-- ``GB_Z_PEQ_CONFIG`` (``0x4028``) and ``0x4be8`` are not defined: Linux takes
-  the first only from the RV350 on and the second only on an RV530, and Mesa
-  writes the first only on an RV350 or later, so an R350 stream has neither.
-  ``GB_PIPE_SELECT`` (``0x402c``), through which an R420 reports its pipes, is
-  not defined either; the model has the R350's two pipes.
+- ``GB_Z_PEQ_CONFIG`` (``0x4028``) and ``0x4be8`` are not defined on the X1 and
+  X2: Linux takes the first only from the RV350 on and the second only on an
+  RV530, and Mesa writes the first only on an RV350 or later, so an R350 stream
+  has neither. ``GB_PIPE_SELECT`` (``0x402c``), through which an R420 reports its
+  pipes, is not defined on them either; the model has the R350's two pipes. The
+  X3's registers are in :ref:`sgi-ati-r300-r420`.
 
 Not modelled, so a draw that needs one is refused with a note and the stream
 goes on:
@@ -1115,13 +1157,221 @@ goes on:
   above, occlusion queries (``SU_REG_DEST``, ``ZB_ZPASS_ADDR``: noted, no result
   is written back), and the flush and busy bits of the cache control registers.
 
-An R420 differs in the pipe count (read from ``GB_PIPE_SELECT``, one to four),
-``SU_REG_DEST``, ``GA_ENHANCE``, the fragment code (banked through
-``US_CODE_BANK`` ``0x46b8``, ``US_CODE_EXT`` ``0x46bc`` and the extra address
-words ``0x4ac0`` to ``0x4bbc``, up to 512 ALU and 512 texture instructions and
-64 temporaries) and the colour buffer width limit. Linux's checker adds those
-registers to its safe set and removes none. The model implements none of it, so
-a Mesa stream for an R420 is not expected to run.
+An R420 differs in the pipe count, ``SU_REG_DEST``, ``GA_ENHANCE``, the vertex
+program's length rule, the fragment code (banked, up to 512 ALU and 512 texture
+instructions and 64 temporaries) and the size limits. Linux's checker adds
+66 registers to its safe set and removes none. ``product=x3`` implements that
+set, and a Mesa stream for an R420 runs on it (:ref:`sgi-ati-r300-r420`); the
+X1 and X2 do not define those registers, so such a stream is refused there.
+
+.. _sgi-ati-r300-r420:
+
+The R420 (product x3)
+=====================
+
+The R420 is the chip of the FireGL X3-256. The model draws with the R350's
+engine and adds what the R420 needs of a driver's stream. Every R420 row below
+is a *software expectation*: it is what Linux's ``radeon`` and Mesa's r300 driver
+write and read on an R420
+(:src:`voyager 0fbb8b40 software/linux-sn2/r420-delta.md`), applied to captured R350
+streams. No R420 was run and no stream from one is held, so what the chip does
+with any of it is *unknown*; the model's behaviour is an *approximation* where
+the rows say so. The X1 and X2 keep their behaviour, byte for byte.
+
+**Start-up.** ``r420_init`` and ``r420_startup`` write, in this order, what the
+kernel needs before a client's first command buffer; the model stores each and
+the ones in bold have an effect:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Step
+     - Register (offset) and value
+     - The model
+   * - ``r420_pipes_init``
+     - ``GA_ENHANCE`` (``0x4274``) ``0xf``
+     - a 4-bit register; bits 2 and 3 are AMD's ``REG_READWRITE`` and
+       ``REG_NOSTALL``, which the R5xx guide calls R520 fields, so their effect
+       on an R420 is *unknown*
+   * - same, read
+     - ``GB_PIPE_SELECT`` (``0x402c``), pipes are bits 13:12 plus one
+     - **reads ``0x00003fe4``**: pipe ids 0 to 3, mask ``0xf``, four pipes. Bits
+       13:12 are what Linux decodes (*software expectation*); the rest follow
+       the R5xx guide's layout (:src:`amd-r5xx-acceleration-1.5 pp. 190-191`)
+       with ``BAD_PIPES`` left 0, an *approximation*, because the guide's table
+       and prose disagree about it. A write is stored and read back as
+       ``0x00003fe4``
+   * - same
+     - ``SU_REG_DEST`` (``0x42c8``) ``0xf`` and ``GB_TILE_CONFIG``
+       (``0x4018``) ``0x1f``
+     - ``SU_REG_DEST`` is a 4-bit register, reset ``0xf``; ``GB_TILE_CONFIG``
+       stores what it is given. Its pipe field is 0, 3, 6 or 7 for one to four
+       pipes and the hardware reduces it to the fused count, which cannot show
+       on a four-pipe part
+   * - same
+     - ``DST_PIPE_CONFIG`` (``0x170c``) and ``RB2D_DSTCACHE_MODE``
+       (``0x3428``), read, then written with bit 31, and bits 8 and 17, set
+     - stored
+   * - ``r100_cp_init``
+     - ``R420_cp.bin`` through ``CP_ME_RAM_ADDR``, ``_DATAH``, ``_DATAL``
+     - 256 pairs of 8 and 32 bits are accepted, the address wraps. The image
+       differs from the R300's in 155 of 256 pairs and no code reads either
+       back, so a model that decodes the packets natively needs only one. The
+       last four entries (``0xfc`` to ``0xff``) are the microengine's semaphore
+       words (:src:`amd-r5xx-acceleration-1.5 p. 56`); both images leave them
+       zero. The model stores them like the rest and has no semaphores
+   * - ``r300_ring_start``
+     - ``GA_ENHANCE`` ``0x3`` among the usual writes
+     - the register reads ``0x3`` after start-up: bits 2 and 3 are set by the
+       first write and cleared by this one
+   * - ``r420_cp_errata_init``
+     - ``CP_RESYNC_ADDR`` (``0x778``) and ``CP_RESYNC_DATA`` (``0x77c``), one
+       packet at the head of the ring
+     - stored, the address in its low 3 bits. AMD says the CP writes the data
+       to that scratch register when the colour back ends finish a pulse pair;
+       the model does not, and Linux never reads it back
+
+Registers a client may write that the X1 and X2 lack: ``GB_Z_PEQ_CONFIG``
+(``0x4028``), which Mesa writes 0, stored; ``RB3D_DISCARD_SRC_PIXEL_LTE_THRESHOLD``
+and ``_GTE_THRESHOLD`` (``0x4ea0``, ``0x4ea4``), below; ``US_CODE_BANK``
+(``0x46b8``), ``US_CODE_EXT`` (``0x46bc``) and ``US_ALU_EXT_ADDR_0`` to
+``_63`` (``0x4ac0`` to ``0x4bbc``), below. Linux lets the 66 from ``US_CODE_BANK``
+on through on an R420 only. The kernel-only registers are the same on every
+chip.
+
+**Vertex program.** Mesa pads a vertex program shorter than four instructions
+with NOPs on the R300 and R350 (``VAP_PVS_CODE_CNTL_0`` ``0x00300000`` for the
+two-instruction pass-through) and does not on the R420 (``0x00100000``). The
+engine runs a program of any length from one instruction, so both give the same
+pixels. ``VAP_CNTL`` bits 11:8 count the vertex engines,
+4 on an R350 and 6 on an R420 (``0x0030045a`` and ``0x0030065a``); the field
+is stored and has no effect, since the engines change only speed.
+
+**Fragment code.** An R300 holds at most 64 ALU and 32 texture instructions,
+four nodes and 32 temporaries. The R420 reaches 512 ALU instructions, 512
+texture instructions and 64 temporaries through a bank register: the same 64
+ALU and 32 texture register slots address different instructions according to
+``US_CODE_BANK``.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Register
+     - Bits
+     - Meaning, as Mesa writes and reads it
+   * - ``US_CODE_BANK`` (``0x46b8``)
+     - 3:0
+     - bank *b* selects ALU instructions 64*b* to 64*b* + 63 and texture
+       instructions 32*b* to 32*b* + 31
+   * -
+     - 4
+     - the R390 mode: 512 ALU instructions and 64 temporaries. Mesa writes it for
+       a program of more than 64 ALU or 32 texture instructions or one that
+       uses 32 or more temporaries, and ends every program with ``0x10`` or ``0``
+   * - ``US_CODE_EXT`` (``0x46bc``)
+     - 2:0, 5:3
+     - bits 8:6 of the program's ALU offset and end
+   * -
+     - 8:6 to 29:27
+     - bits 8:6 of the ALU start and size of each of the four nodes, three bits
+       each, start first (``START0`` at 8:6, ``SIZE0`` at 11:9, up to ``SIZE3``
+       at 29:27)
+   * - ``US_CODE_ADDR_0`` to ``_3``
+     - 27:24, 31:28
+     - the high four bits of the texture start and size, above the R300's 5-bit
+       fields at 16:12 and 21:17
+   * - ``US_CODE_OFFSET``
+     - 27:24, 31:28
+     - the high bits of the texture offset and end
+   * - ``US_ALU_EXT_ADDR_n`` (``0x4ac0 + 4n``)
+     - 0 to 7
+     - bit 5 of the temporary index of colour sources 0 to 2 (bits 0 to 2), of
+       the colour destination (bit 3), of alpha sources 0 to 2 (bits 4 to 6)
+       and of the alpha destination (bit 7); used only in the R390 mode
+   * - ``US_TEX_INST_n``
+     - 19, 20
+     - bit 5 of the source and destination temporary
+
+An instruction numbered *i* of the program is in bank ``i >> 6``, slot
+``i & 63`` for ALU and bank ``i >> 5``, slot ``i & 31`` for texture. A node's ALU
+start and size (the size is the count minus one) are nine bits, the low six in
+``US_CODE_ADDR`` and the high three in ``US_CODE_EXT``. The engine stores the
+instruction words by bank and a draw decodes the program from the store, as the
+registers describe it. Texture banks 0 to 15 and ALU banks 0 to 7 are kept; an
+ALU write in a bank above 7, which Mesa never makes, is dropped. A
+read of an instruction register gives the last word written to it in any bank
+(an *approximation*; what it gives on the chip is *unknown*).
+
+The one-node example the page checks, 130 ALU and 40 texture instructions:
+``US_CONFIG`` ``0x8``, ``US_CODE_OFFSET`` ``0x001c0040``, ``US_CODE_EXT``
+``0x10000010``, ``US_CODE_ADDR_3`` ``0x104e0040`` (``0x100e0040`` without
+``RGBA_OUT``), then ``US_CODE_BANK`` ``0x10``, ``0x11``, ``0x12`` and ``0x10``
+around the 64, 64 and 2 ALU words and the 32 and 8 texture words. A program
+of 80 ALU instructions has ``US_CODE_OFFSET`` ``0x000003c0``, ``US_CODE_EXT``
+``0x08000008`` and banks ``0x10``, ``0x11``, ``0x10``. With the R390 mode off
+Mesa still writes ``US_CODE_EXT`` and ``US_CODE_BANK`` as 0 before every
+program, because Mesa's own comment says the extension register "appears to
+affect shaders even if r390_mode is disabled": a zero register is not an absent
+one. The model decodes ``US_CODE_EXT`` whatever the mode and the extra
+address words only in the R390 mode.
+
+Which ``US_CODE_EXT`` group the chip pairs with a ``US_CODE_ADDR`` slot for a
+program of two or three nodes is *unknown* (Mesa writes the group ``START(3-n)``
+for its node *n* and stores nodes backwards in the slots); the model pairs a
+slot's high bits with the group of the same number, an *approximation* that is
+exact for one node, which the tests cover. Mesa masks the high texture bits with
+``0x15``, not ``0xf``, so a texture start or end of 64 or more is not
+addressable as written. Whether that is Mesa's error or the chip's layout is
+*unknown*, and the model decodes the four bits as they are, so a program of up to 64
+texture instructions is exact.
+
+A long banked program is an *approximation*: the model's fp24 arithmetic
+truncates, and a 100-step dependent program differs from a host float
+reference by up to 14 of 255 (1 or 2 over 20 steps). What the chip rounds to is
+*unknown*.
+
+The texture unit's instruction words and the fragment arithmetic are the same
+on every chip, and the R390 mode changes none of it. The GPU back end refuses a
+program that names a temporary above 31 and runs everything else.
+
+**Limits.** Mesa's R420 limits are 512 ALU, 512 texture instructions, 64
+temporaries, four nodes and 4021 pixels for a render target, a point and a line
+(2560 on an R300 or R350), with a 2048-pixel texture and 16 texture units on
+both. 4021 is the point-size clamp that goes into ``GA_POINT_MINMAX``, whose
+maximum is ``0x5e3e`` in bits 31:16 (``trunc(4021 * 6)``; ``0x3c00`` for 2560).
+The engine enforces no 2560 or 4021: it takes ``GA_POINT_MINMAX`` as written
+and a surface of any size the board's memory holds.
+
+**Discard thresholds.** ``RB3D_BLENDCNTL`` bits 5:3 (``DISCARD_SRC_PIXELS``)
+modes 1 to 3 drop a source pixel whose alpha, colour or both equal 0, and modes
+4 to 6 one that equals 1. The R5xx guide words the same modes as comparisons
+against two registers, one byte a channel (7:0 blue, 15:8 green, 23:16 red,
+31:24 alpha): at or below ``RB3D_DISCARD_SRC_PIXEL_LTE_THRESHOLD`` (reset 0) for
+1 to 3 and at or above ``_GTE_THRESHOLD`` (reset ``0xffffffff``) for 4 to 6
+(:src:`amd-r5xx-acceleration-1.5 pp. 163-164`). The X3 compares against them;
+with their reset values that is the equality the X1 and X2 test, and Mesa's
+``0x01010101`` and ``0xfefefefe`` widen it to 0 or 1 and 254 or 255. That the
+R420 follows the R5xx wording is *inferred* from Mesa writing the registers on
+it.
+
+**Tiling.** The pipe count enters no colour, depth or texture address: the
+layouts depend on the format, the pitch, the tile bits and the 2 KiB macro tile
+(:ref:`sgi-ati-r300-tiled-3d`), so the surfaces are the R350's, *inferred* for
+silicon. It changes the Hi-Z, Z-mask and colour-mask tables, which the model
+does not have, and AMD says the R420 introduced another order for 4x
+multisample colour buffers (:src:`amd-r5xx-acceleration-1.5 p. 141`), which the
+model does not draw. Occlusion queries are refused as before; Mesa selects each
+of the four pipes through ``SU_REG_DEST`` bit *n* to read its own count.
+
+**Probe.** ``r420_init`` accepts an AtomBIOS and does not call
+``r100_vga_render_disable``, so the posted text mode stays after the probe, and a
+guest finds the card's VGA text window enabled. It never reads ``0xf5c`` (the
+AGP status mirror) and no code on its path calls ``MC_IND_INDEX`` or
+``_DATA``, which the model keeps as 64 stored entries. The card's AGP status at
+capability offset 4 is the same ``0x7d00022b`` the other products report: the
+PROM needs bits 3 and 1, and the R420's own word is *unknown* (the vendor driver's
+printed ``0x7d00023a`` is the bridge's word, not the chip's), so the value is an
+*approximation*.
 
 .. _sgi-ati-r300-display:
 
@@ -1294,7 +1544,11 @@ Model limits
   big-endian guest's pixel stores land in guest order; whether the R300
   honours the same bits is *unknown*.
 - Facts about the X1's memory size, the revision and the subsystem identity are
-  *unknown*.
+  *unknown*. So are the X3's subsystem identity, its option ROM, its AGP status
+  and its ``CONFIG_MEMSIZE`` (the model reports the memory it has).
+- The X3's secondary function has the two BARs a Prism shows and nothing behind
+  them. Whether the second function is a second head, a window onto the same
+  memory or something else is *unknown*.
 
 .. _sgi-ati-r300-tests:
 
@@ -1331,8 +1585,16 @@ stands in for the TIOCA to check that the same readback blit, a texture upload,
 a clear and a depth test work in surfaces in system memory
 (:ref:`sgi-ati-r300-gtt`).
 ``tests/qtest/ati-r300-test.c`` reaches the pad, the comparator and the two
-ports through a real card on the SGI :term:`PIC`, and screendumps head 0 after
-the registers of a Linux 1024 by 768 mode set.
+ports through a real card on the SGI :term:`PIC`, screendumps head 0 after
+the registers of a Linux 1024 by 768 mode set, and reads the R420's identity,
+BARs and four-pipe register through ``product=x3`` (:ref:`sgi-ati-r300-r420`).
+The R420's cargo tests start an engine as Linux's ``r420_init`` does and read
+back ``0x1f``, ``0xf`` and ``0x3``, check the vertex program and fragment-code
+vectors of the page, run programs of 64 to 512 ALU instructions and the
+130 ALU and 40 texture node against the single instruction that adds the
+same sum, reach temporaries above 31, compare discards with the thresholds, and
+replay nine of the guest's command buffers with the R420's stream changes
+applied for the same pixels as the R350's.
 
 .. _sgi-ati-r300-platform:
 
