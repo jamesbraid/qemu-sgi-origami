@@ -26,13 +26,25 @@ pub const VRAM_BYTES: usize = 1 << 20;
 const COLOR_AT: u32 = 0;
 const DEPTH_AT: u32 = 0x4_0000;
 
-/// 1 MB of host memory at bus address 0; anything else is a fault.
+/// 1 MB of host memory at bus address 0; anything else is a fault, except an aperture a test maps
+/// (`map_aperture`), which stands for a bridge's GART on the card's DMA.
 #[derive(Clone)]
-pub struct Ram(Arc<Mutex<Vec<u8>>>);
+pub struct Ram(Arc<Mutex<Vec<u8>>>, Arc<Mutex<Option<Aperture>>>);
+
+#[derive(Clone)]
+struct Aperture {
+    base: u64,
+    page: u64,
+    /// The RAM address each page maps; `None` is an entry that is not valid.
+    pages: Vec<Option<u64>>,
+}
 
 impl Ram {
     pub fn new() -> Ram {
-        Ram(Arc::new(Mutex::new(vec![0; 1 << 20])))
+        Ram(
+            Arc::new(Mutex::new(vec![0; 1 << 20])),
+            Arc::new(Mutex::new(None)),
+        )
     }
 
     pub fn put(&self, addr: u32, words: &[u32]) {
@@ -48,6 +60,37 @@ impl Ram {
                 .try_into()
                 .unwrap(),
         )
+    }
+
+    /// The card's DMA from `base` on goes through `pages`, a `page` at a time, as a bridge's table
+    /// does; the rest of the bus is RAM at its own address.
+    pub fn map_aperture(&self, base: u64, page: u64, pages: Vec<Option<u64>>) {
+        *self.1.lock().unwrap() = Some(Aperture { base, page, pages });
+    }
+
+    /// Split a bus access at the aperture's page boundaries: `f` gets each piece's RAM address and
+    /// its range of the access.
+    fn through(
+        &self,
+        addr: u64,
+        len: usize,
+        mut f: impl FnMut(u64, std::ops::Range<usize>) -> Result<(), MemFault>,
+    ) -> Result<(), MemFault> {
+        let map = self.1.lock().unwrap().clone();
+        let Some(m) =
+            map.filter(|m| addr >= m.base && addr < m.base + m.page * m.pages.len() as u64)
+        else {
+            return f(addr, 0..len);
+        };
+        let mut done = 0;
+        while done < len {
+            let a = addr + done as u64 - m.base;
+            let phys = m.pages.get((a / m.page) as usize).copied().flatten();
+            let n = (m.page - a % m.page).min((len - done) as u64) as usize;
+            f(phys.ok_or(MemFault)? + a % m.page, done..done + n)?;
+            done += n;
+        }
+        Ok(())
     }
 }
 
@@ -73,6 +116,14 @@ impl HostMem for Ram {
             .ok_or(MemFault)?
             .copy_from_slice(data);
         Ok(())
+    }
+
+    fn bus_read(&self, addr: u64, out: &mut [u8], swap: Swap) -> Result<(), MemFault> {
+        self.through(addr, out.len(), |a, r| self.ram_read(a, &mut out[r], swap))
+    }
+
+    fn bus_write(&self, addr: u64, data: &[u8], swap: Swap) -> Result<(), MemFault> {
+        self.through(addr, data.len(), |a, r| self.ram_write(a, &data[r], swap))
     }
 }
 

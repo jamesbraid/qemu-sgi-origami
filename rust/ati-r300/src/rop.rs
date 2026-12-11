@@ -5,15 +5,20 @@
 //! colour clamps to 0..1 and rounds to nearest 8 bits.
 
 use crate::convert::to_unorm;
+use crate::mc::Surfaces;
+use crate::mem::HostMem;
 use crate::pipeline::{Config, ZFunc};
 use crate::raster::F;
 use crate::shader::float::FP24;
 use crate::shader::fragment::FragmentState;
-use crate::vram::Vram;
 
-/// Why a fragment could not be stored.
+/// Why a fragment could not be stored: the surface address that reached no memory, and whether
+/// the access was a store.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Outside(pub u64);
+pub struct Outside {
+    pub at: u64,
+    pub write: bool,
+}
 
 /// The alpha compare: `func` is the guide's code, `a` the fragment's alpha, `r` the reference.
 pub fn alpha_passes(func: u32, a: u32, r: u32) -> bool {
@@ -30,8 +35,8 @@ pub fn alpha_passes(func: u32, a: u32, r: u32) -> bool {
 }
 
 /// Store one shaded fragment; Ok(false) when depth discarded it.
-pub fn store(
-    vram: &Vram,
+pub fn store<M: HostMem>(
+    mem: &Surfaces<M>,
     cfg: &Config,
     (x, y): (i32, i32),
     z: u32,
@@ -64,8 +69,8 @@ pub fn store(
         let bpp = if d.bits == 16 { 2 } else { 4 };
         let at = d.offset + d.layout.addr(x as u32, y as u32);
         let mut b = [0u8; 4];
-        if !vram.read(at, &mut b[..bpp as usize]) {
-            return Err(Outside(at));
+        if !mem.read(at, &mut b[..bpp as usize]) {
+            return Err(Outside { at, write: false });
         }
         let (old, old_s) = if d.bits == 16 {
             (u16::from_le_bytes([b[0], b[1]]) as u32, 0)
@@ -115,8 +120,8 @@ pub fn store(
             } else {
                 b = (z_val << 8 | s_val).to_le_bytes();
             }
-            if !vram.write(at, &b[..bpp as usize]) {
-                return Err(Outside(at));
+            if !mem.write(at, &b[..bpp as usize]) {
+                return Err(Outside { at, write: true });
             }
         }
         if !pass {
@@ -125,8 +130,8 @@ pub fn store(
     }
     let at = c.offset + c.layout.addr(x as u32, y as u32);
     let mut b = [0u8; 4];
-    if (c.mask != 15 || cfg.blend.is_some()) && !vram.read(at, &mut b) {
-        return Err(Outside(at));
+    if (c.mask != 15 || cfg.blend.is_some()) && !mem.read(at, &mut b) {
+        return Err(Outside { at, write: false });
     }
     if let Some(bl) = &cfg.blend {
         src = bl.apply(src, b);
@@ -136,13 +141,13 @@ pub fn store(
             b[k] = src[k];
         }
     }
-    if !vram.write(at, &b) {
-        return Err(Outside(at));
+    if !mem.write(at, &b) {
+        return Err(Outside { at, write: true });
     }
     if let Some(z) = &cfg.cb_clear {
         let at = z.offset + z.layout.addr(x as u32, y as u32);
-        if !vram.write(at, &z.value.to_le_bytes()[..z.layout.bytes() as usize]) {
-            return Err(Outside(at));
+        if !mem.write(at, &z.value.to_le_bytes()[..z.layout.bytes() as usize]) {
+            return Err(Outside { at, write: true });
         }
     }
     Ok(true)

@@ -8,6 +8,7 @@
 use crate::blend::Blend;
 use crate::clip::ClipVertex;
 use crate::convert::{from_i64, to_fixed, unorm_to_float};
+use crate::mc::Mc;
 use crate::raster::{Vertex, F, LIMIT};
 use crate::shader::float::FP24;
 use crate::shader::fragment::{self, FragmentProgram, FragmentRegs, FragmentState, TexOp};
@@ -78,7 +79,6 @@ const GA_LINE_CNTL: u32 = 0x4234;
 const ZB_DEPTHOFFSET: u32 = 0x4f20;
 const ZB_DEPTHPITCH: u32 = 0x4f24;
 const ZB_DEPTHCLEARVALUE: u32 = 0x4f28;
-const MC_FB_LOCATION: u32 = 0x148;
 
 /// One vertex-stream element (a field of `VAP_PROG_STREAM_CNTL`).
 #[derive(Clone, Copy, Debug)]
@@ -194,6 +194,7 @@ pub struct CbClear {
 
 /// Everything one draw reads from the register state.
 pub struct Config {
+    pub mc: Mc,
     pub vprog: VertexProgram,
     pub vconsts: Box<[[u32; 4]; vertex::CONSTS]>,
     pub fprog: FragmentProgram,
@@ -290,12 +291,8 @@ impl Config {
     pub fn capture(st: &State, array_sizes: &[u32]) -> R<Config> {
         let num_arrays = array_sizes.len() as u32;
         let r = |o| st.reg(o);
-        let fb_base = ((r(MC_FB_LOCATION) & 0xffff) as u64) << 16;
-        let mc = |a: u32| {
-            (a as u64)
-                .checked_sub(fb_base)
-                .ok_or("a buffer below the frame-buffer window")
-        };
+        let mc = Mc::capture(st);
+        let place = |a: u32| mc.place(a).map_err(|e| format!("a buffer {e}"));
 
         // Fixed-function state the subset does not model.
         need(
@@ -374,7 +371,7 @@ impl Config {
         let mut tex: [Option<Texture>; UNITS] = Default::default();
         for t in fprog.levels.iter().flat_map(|l| &l.tex) {
             if t.op != TexOp::Nop && tex[t.tex_id as usize].is_none() {
-                tex[t.tex_id as usize] = Some(Texture::capture(st, t.tex_id as usize, fb_base)?);
+                tex[t.tex_id as usize] = Some(Texture::capture(st, t.tex_id as usize, &mc)?);
             }
         }
         for (l, level) in fprog.levels.iter().enumerate() {
@@ -415,7 +412,7 @@ impl Config {
         )?;
         need(pitch >> 19 & 3 == 0, "a byte-swapped colour buffer")?;
         let color = Color {
-            offset: mc(r(RB3D_COLOROFFSET) & !0x1f)?,
+            offset: place(r(RB3D_COLOROFFSET) & !0x1f)?,
             layout: tile_layout(
                 "colour buffer",
                 4,
@@ -462,7 +459,7 @@ impl Config {
                 (4, [Micro::Linear, Micro::Tiled])
             };
             let layout = tile_layout("depth buffer", bytes, (dp >> 2 & 0xfff) * 4, dp, &micros)?;
-            let offset = mc(r(ZB_DEPTHOFFSET) & !0x1f)?;
+            let offset = place(r(ZB_DEPTHOFFSET) & !0x1f)?;
             need(
                 !layout.macro_tiled() || offset & 0x7ff == 0,
                 "a macro-tiled depth buffer whose base is not 2 KB aligned",
@@ -598,6 +595,7 @@ impl Config {
         need(clip_cntl >> 17 & 1 == 0, "culling against user clip planes")?;
         let cull = r(SU_CULL_MODE);
         Ok(Config {
+            mc,
             vprog,
             vconsts,
             fprog,
@@ -885,11 +883,9 @@ impl Config {
     }
 
     /// The columns and rows of pixels the colour buffer (and the depth buffer, when on) hold
-    /// inside `vram_len` bytes of board memory.
-    pub fn extent(&self, vram_len: u64) -> (u32, u32) {
-        let rows = |offset: u64, l: &Layout| {
-            l.rows_in(vram_len.saturating_sub(offset)).min(1 << 16) as u32
-        };
+    /// inside their memory: the board's, or the AGP window for a surface in system memory.
+    pub fn extent(&self) -> (u32, u32) {
+        let rows = |offset: u64, l: &Layout| l.rows_in(self.mc.room(offset)).min(1 << 16) as u32;
         let color = &self.color;
         let mut r = rows(color.offset, &color.layout);
         let mut c = color.layout.pitch();

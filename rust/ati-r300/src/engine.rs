@@ -15,6 +15,7 @@ use crate::aperture::{self, Map};
 use crate::backend::{Backend, Failure};
 use crate::clip::{self, ClipVertex, Clipped};
 use crate::cp::{Cp, Op};
+use crate::mc::{Surfaces, SYSTEM};
 use crate::mem::{read_dwords, BufSwap, HostMem};
 use crate::packet::op;
 use crate::pipeline::{self, Config, Source};
@@ -408,7 +409,7 @@ impl<M: HostMem> R300Engine<M> {
 
         // The scissor, cut to the rows and columns the target surfaces hold in board memory, so a
         // large scissor over a small buffer shades nothing it cannot store.
-        let (cols, rows) = cfg.extent(self.vram.len());
+        let (cols, rows) = cfg.extent();
         let mut clip = (
             0,
             0,
@@ -623,10 +624,15 @@ impl<M: HostMem> R300Engine<M> {
         });
         for (l, level) in cfg.fprog.levels.iter().enumerate() {
             if level.tex.iter().any(|t| t.op != TexOp::Nop) {
-                let mut unit = Sampler {
+                let mem = Surfaces {
                     vram: &self.vram,
+                    host: self.cp.mem(),
+                };
+                let mut unit = Sampler {
+                    mem: &mem,
                     tex: &cfg.tex,
                     missed: false,
+                    refused: None,
                     nbr: None,
                 };
                 for (i, st) in frags.iter_mut().enumerate() {
@@ -638,9 +644,13 @@ impl<M: HostMem> R300Engine<M> {
                         t.run(st, &mut unit);
                     }
                 }
-                if unit.missed {
+                let (missed, refused) = (unit.missed, unit.refused);
+                if let Some(addr) = refused {
+                    self.cp.post_event(Event::BusFault { addr, write: false });
+                }
+                if missed {
                     self.cp.note_text(
-                        "R300: a texture read reached past the board memory and returned zero"
+                        "R300: a texture read reached no memory (past the board memory, or a system address the bus refused) and returned zero"
                             .into(),
                     );
                 }
@@ -661,10 +671,24 @@ impl<M: HostMem> R300Engine<M> {
                     "R300: a shader depth output is ignored; the interpolated depth is used".into(),
                 );
             }
-            match rop::store(&self.vram, cfg, (s.x, s.y), s.z, s.front, st) {
+            let mem = Surfaces {
+                vram: &self.vram,
+                host: self.cp.mem(),
+            };
+            match rop::store(&mem, cfg, (s.x, s.y), s.z, s.front, st) {
                 Ok(true) => self.stats.fragments += 1,
                 Ok(false) => {}
-                Err(rop::Outside(_)) => {
+                Err(rop::Outside { at, write }) if at & SYSTEM != 0 => {
+                    self.cp.post_event(Event::BusFault {
+                        addr: at & !SYSTEM,
+                        write,
+                    });
+                    self.cp.note_text(
+                        "R300: a pixel's system memory access was refused by the bus and dropped"
+                            .into(),
+                    );
+                }
+                Err(_) => {
                     self.cp.note_text(
                         "R300: a pixel fell outside the lent memory and was dropped".into(),
                     );

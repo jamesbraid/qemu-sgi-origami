@@ -18,6 +18,7 @@ pub mod engine;
 pub mod ffi;
 #[cfg(feature = "wgpu")]
 pub mod gpu;
+pub mod mc;
 pub mod mem;
 pub mod monitor;
 pub mod packet;
