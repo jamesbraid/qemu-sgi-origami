@@ -73,6 +73,7 @@ const GA_POINT_SIZE: u32 = 0x421c;
 const GA_LINE_CNTL: u32 = 0x4234;
 const ZB_DEPTHOFFSET: u32 = 0x4f20;
 const ZB_DEPTHPITCH: u32 = 0x4f24;
+const ZB_DEPTHCLEARVALUE: u32 = 0x4f28;
 const MC_FB_LOCATION: u32 = 0x148;
 
 /// One vertex-stream element (a field of `VAP_PROG_STREAM_CNTL`).
@@ -103,7 +104,7 @@ pub enum ZFunc {
 pub struct Depth {
     /// Byte offset of the depth buffer in board memory.
     pub offset: u64,
-    pub pitch_px: u32,
+    pub layout: Layout,
     /// 16 or 24: format 2 is "24-bit Integer Z, 8 bit Stencil (LSBs)" (R3xx guide, `ZB_FORMAT`), so the
     /// stencil is the low byte and the depth bits 31:8 (the depth position is *inferred*).
     pub bits: u32,
@@ -178,6 +179,15 @@ pub struct Color {
     pub mask: u32,
 }
 
+/// `ZB_BW_CNTL.ZB_CB_CLEAR`: the Z unit writes each fragment's clear value into colour memory laid
+/// out as its own surface (`offset`, `layout`), as Mesa's colour-only clear of a tiled buffer does.
+#[derive(Clone, Copy, Debug)]
+pub struct CbClear {
+    pub offset: u64,
+    pub layout: Layout,
+    pub value: u32,
+}
+
 /// Everything one draw reads from the register state.
 pub struct Config {
     pub vprog: VertexProgram,
@@ -201,6 +211,7 @@ pub struct Config {
     /// The alpha test: compare function (guide codes 0 to 7) and the 8-bit reference.
     pub alpha_test: Option<(u32, u32)>,
     pub depth: Option<Depth>,
+    pub cb_clear: Option<CbClear>,
     pub vtx_dwords: u32,
     /// Whether primitives are clipped to the view volume, and which volume.
     pub clip: bool,
@@ -417,7 +428,8 @@ impl Config {
             "a depth or 1/w select other than Z and 1/w (GB_SELECT)",
         )?;
         let (z_on, s_on) = (zc & 2 != 0, zc & 1 != 0);
-        let depth = if z_on || s_on {
+        let cb_on = r(ZB_BW_CNTL) >> 5 & 1 != 0;
+        let surface = if z_on || s_on || cb_on {
             let (fmt, dp) = (r(ZB_FORMAT) & 15, r(ZB_DEPTHPITCH));
             need(
                 fmt == 0 || fmt == 2,
@@ -427,12 +439,40 @@ impl Config {
                 !s_on || fmt == 2,
                 "stencil without the 24-bit depth and 8-bit stencil format",
             )?;
-            need(
-                dp & (1 << 16 | 3 << 17 | 3 << 19) == 0,
-                "a tiled or byte-swapped depth buffer",
-            )?;
+            need(dp >> 19 & 3 == 0, "a byte-swapped depth buffer")?;
             need(zc & 8 == 0, "signed depth compare")?;
             need(dp >> 2 & 0xfff != 0, "a depth buffer pitch of zero")?;
+            // The Z unit takes the square block at 16 bits and the 4 by 2 block at 32.
+            let (bytes, micros) = if fmt == 0 {
+                (2, [Micro::Linear, Micro::Square])
+            } else {
+                (4, [Micro::Linear, Micro::Tiled])
+            };
+            let layout = tile_layout("depth buffer", bytes, (dp >> 2 & 0xfff) * 4, dp, &micros)?;
+            let offset = mc(r(ZB_DEPTHOFFSET) & !0x1f)?;
+            need(
+                !layout.macro_tiled() || offset & 0x7ff == 0,
+                "a macro-tiled depth buffer whose base is not 2 KB aligned",
+            )?;
+            Some((fmt, layout, offset))
+        } else {
+            None
+        };
+        let cb_clear = match surface {
+            Some((_, layout, offset)) if cb_on => {
+                need(
+                    !(z_on || s_on),
+                    "a colour clear through the Z unit (ZB_CB_CLEAR) with the depth or stencil test on",
+                )?;
+                Some(CbClear {
+                    offset,
+                    layout,
+                    value: r(ZB_DEPTHCLEARVALUE),
+                })
+            }
+            _ => None,
+        };
+        let depth = if let Some((fmt, layout, offset)) = surface.filter(|_| z_on || s_on) {
             use ZFunc::*;
             let sc = r(ZB_ZSTENCILCNTL);
             let func = [
@@ -452,8 +492,8 @@ impl Config {
                 zfail: sc >> (s + 9) & 7,
             });
             Some(Depth {
-                offset: mc(r(ZB_DEPTHOFFSET) & !0x1f)?,
-                pitch_px: (dp >> 2 & 0xfff) * 4,
+                offset,
+                layout,
                 bits: if fmt == 0 { 16 } else { 24 },
                 z_test: z_on,
                 func,
@@ -571,6 +611,7 @@ impl Config {
             },
             stuff: r(GB_ENABLE) & 3,
             depth,
+            cb_clear,
             vtx_dwords: r(VAP_VTX_SIZE) & 0x7f,
             clip: clip_cntl >> 16 & 1 == 0,
             dx_clip: r(VAP_CNTL) >> 22 & 1 != 0,
@@ -789,17 +830,19 @@ impl Config {
     /// The columns and rows of pixels the colour buffer (and the depth buffer, when on) hold
     /// inside `vram_len` bytes of board memory.
     pub fn extent(&self, vram_len: u64) -> (u32, u32) {
-        let rows = |offset: u64, pitch_px: u32, bytes: u64| {
-            (vram_len.saturating_sub(offset) / (pitch_px as u64 * bytes)).min(1 << 16) as u32
+        let rows = |offset: u64, l: &Layout| {
+            l.rows_in(vram_len.saturating_sub(offset)).min(1 << 16) as u32
         };
-        let l = &self.color.layout;
-        let mut r = l
-            .rows_in(vram_len.saturating_sub(self.color.offset))
-            .min(1 << 16) as u32;
-        let mut c = l.pitch();
-        if let Some(d) = &self.depth {
-            r = r.min(rows(d.offset, d.pitch_px, if d.bits == 16 { 2 } else { 4 }));
-            c = c.min(d.pitch_px);
+        let color = &self.color;
+        let mut r = rows(color.offset, &color.layout);
+        let mut c = color.layout.pitch();
+        let others = self.depth.map(|d| (d.offset, d.layout));
+        for (offset, l) in others
+            .into_iter()
+            .chain(self.cb_clear.map(|z| (z.offset, z.layout)))
+        {
+            r = r.min(rows(offset, &l));
+            c = c.min(l.pitch());
         }
         (c, r)
     }

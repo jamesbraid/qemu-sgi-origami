@@ -83,16 +83,21 @@ pub struct Board {
 
 impl Board {
     pub fn new() -> Board {
+        Board::with_len(VRAM_BYTES)
+    }
+
+    /// Board memory of `len` bytes, a multiple of 8.
+    pub fn with_len(len: usize) -> Board {
         Board {
-            words: vec![0u64; VRAM_BYTES / 8].into_boxed_slice(),
+            words: vec![0u64; len / 8].into_boxed_slice(),
         }
     }
 
     /// The buffer outlives every `Lent` made from it: `Bench` keeps both.
     #[allow(unsafe_code)]
     pub fn lend(&mut self) -> Lent {
-        // SAFETY: 8-aligned, `VRAM_BYTES` long, owned by the bench next to the engine.
-        unsafe { Lent::new(self.words.as_mut_ptr().cast(), VRAM_BYTES).unwrap() }
+        // SAFETY: 8-aligned, as long as the words, owned by the bench next to the engine.
+        unsafe { Lent::new(self.words.as_mut_ptr().cast(), self.words.len() * 8).unwrap() }
     }
 
     pub fn bytes(&self) -> Vec<u8> {
@@ -173,8 +178,13 @@ impl Pm4 {
 
 impl Bench {
     pub fn new(backend: Box<dyn Backend>) -> Bench {
+        Bench::with_vram(backend, VRAM_BYTES)
+    }
+
+    /// A bench whose board memory is `len` bytes.
+    pub fn with_vram(backend: Box<dyn Backend>, len: usize) -> Bench {
         let ram = Ram::new();
-        let mut board = Board::new();
+        let mut board = Board::with_len(len);
         let notified = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let n = notified.clone();
         let eng = R300Engine::new(

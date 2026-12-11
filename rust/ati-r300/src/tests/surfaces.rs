@@ -20,7 +20,11 @@ const SENTINEL: u32 = 0xdead_beef;
 
 /// A card as Linux finds it, its colour buffer's 16 KB filled with the sentinel.
 fn card() -> Bench {
-    let mut b = Bench::new(Box::new(Cpu));
+    card_of(VRAM_BYTES)
+}
+
+fn card_of(len: usize) -> Bench {
+    let mut b = Bench::with_vram(Box::new(Cpu), len);
     b.eng.attach_monitor(ON_VGA);
     b.wr(0x148, FB_LOCATION);
     let mut p = Pm4::default();
@@ -165,4 +169,259 @@ fn a_colour_buffer_the_chip_does_not_define_is_refused_by_name() {
     said(refusals(PITCH_LINEAR | 1 << 16 | 3 << 17, COLOUR), "micro");
     said(refusals(0x00c3_0000 | 24, COLOUR), "whole number");
     said(refusals(PITCH_LINEAR | 3 << 16, COLOUR + 0x20), "aligned");
+}
+
+/// Tile bits as the pitch registers hold them above bit 16: the macro bit, then the micro field.
+fn bits(macro_tiled: bool, micro: u32) -> u32 {
+    (macro_tiled as u32 | micro << 1) << 16
+}
+
+fn near(got: u32, (r, g, b): (u32, u32, u32)) -> bool {
+    // The guest's colour buffer holds red, green, blue, alpha bytes.
+    [got & 255, got >> 8 & 255, got >> 16 & 255]
+        .iter()
+        .zip([r, g, b])
+        .all(|(&a, e)| a.abs_diff(e) <= 3)
+}
+
+const CLEAR_WORD: u32 = 0xff99_6633;
+/// The 16 KB behind the colour buffer, where the split clear's second half would overrun if the
+/// Z unit's rectangle were laid out wrongly.
+const GUARD: u32 = COLOUR + 0x4000;
+
+#[test]
+fn the_guests_split_clear_fills_both_halves_of_a_tiled_buffer_and_nothing_past_it() {
+    let mut b = card();
+    b.poke(GUARD, &SENTINEL.to_le_bytes().repeat(4));
+    run(&mut b, guest::SPLIT_CLEAR, &[COLOUR, 0x3_0000], 1);
+    let px = picture(&b, COLOUR, argb(Micro::Tiled, true));
+    // The colour unit wrote rows 0 to 31 and the Z unit rows 32 to 63, 0x2000 bytes on.
+    assert!(px.iter().all(|&p| p == CLEAR_WORD), "{:x?}", &px[..4]);
+    assert_eq!(
+        b.board.dword(GUARD),
+        SENTINEL,
+        "the second half stops with the buffer"
+    );
+    assert_eq!((b.eng.stats().draws, b.eng.stats().refused), (1, 0));
+    assert_eq!(b.notes(), Vec::<String>::new());
+}
+
+#[test]
+fn the_guests_clear_and_gouraud_triangle_draw_into_a_tiled_buffer() {
+    let mut b = card();
+    run(&mut b, guest::SPLIT_CLEAR_GOURAUD, &[COLOUR, 0x3_0000], 1);
+    let px = picture(&b, COLOUR, argb(Micro::Tiled, true));
+    let at = |x: u32, y: u32| px[(y * SIDE + x) as usize];
+    for ((x, y), want) in [
+        ((16, 10), (203, 39, 13)),
+        ((48, 10), (33, 209, 13)),
+        ((32, 50), (12, 17, 226)),
+        ((32, 24), (81, 86, 88)),
+    ] {
+        assert!(near(at(x, y), want), "({x},{y}): {:#x}", at(x, y));
+    }
+    for (x, y) in [(2, 2), (32, 58), (2, 60)] {
+        assert_eq!(at(x, y), CLEAR_WORD, "({x},{y})");
+    }
+    assert_eq!((b.eng.stats().draws, b.eng.stats().refused), (2, 0));
+    assert_eq!(b.notes(), Vec::<String>::new());
+}
+
+/// A clear of a corner shows where each half lands, which a clear of everything cannot: the
+/// colour unit writes the corner at the top, and the Z unit the same corner 32 rows down.
+#[test]
+fn a_split_clear_of_a_corner_lands_where_each_units_layout_says() {
+    let mut ib = guest::SPLIT_CLEAR.to_vec();
+    let bottom_right = ib.iter().position(|&w| w == 0x00b7_e5df).unwrap();
+    ib[bottom_right] = (9 + 1440) | (4 + 1440) << 13;
+    let mut b = card();
+    run(&mut b, &ib, &[COLOUR, 0x3_0000], 1);
+    let px = picture(&b, COLOUR, argb(Micro::Tiled, true));
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let hit = x < 10 && (y < 5 || (32..37).contains(&y));
+            let want = if hit { CLEAR_WORD } else { SENTINEL };
+            assert_eq!(px[(y * SIDE + x) as usize], want, "({x},{y})");
+        }
+    }
+}
+
+/// The split clear with `ZB_FORMAT` 0 and the square 4 by 4 Z block: 16-bit writes of the low
+/// half of the clear value.
+#[test]
+fn a_16_bit_split_clear_writes_the_low_half_of_the_clear_value_through_the_z_block() {
+    let mut ib = guest::SPLIT_CLEAR.to_vec();
+    let fmt = ib.iter().position(|&w| w == 0x0000_13c4).unwrap();
+    ib[fmt + 1] = 0;
+    let pitch = ib.iter().position(|&w| w == 0x0003_0040).unwrap();
+    ib[pitch] = 0x40 | bits(true, 2);
+    let mut b = card();
+    run(&mut b, &ib, &[COLOUR, 0x3_0000], 1);
+    let z = Layout::new(2, SIDE, true, Micro::Square).unwrap();
+    for y in 0..32 {
+        for x in 0..SIDE {
+            let at = COLOUR + 0x2000 + z.addr(x, y) as u32;
+            let w = b.board.dword(at & !3);
+            let half = if at & 2 != 0 { w >> 16 } else { w & 0xffff };
+            assert_eq!(half, 0x6633, "({x},{y}) at {at:#x}");
+        }
+    }
+    assert_eq!(b.notes(), Vec::<String>::new());
+}
+
+#[test]
+fn a_split_clear_with_the_depth_test_on_is_refused() {
+    let mut ib = guest::SPLIT_CLEAR.to_vec();
+    let cntl = ib.iter().position(|&w| w == 0x0002_13c0).unwrap();
+    ib[cntl + 1] = 2;
+    let mut b = card();
+    run(&mut b, &ib, &[COLOUR, 0x3_0000], 1);
+    let notes = b.notes();
+    assert!(notes.iter().any(|n| n.contains("ZB_CB_CLEAR")), "{notes:?}");
+    assert_eq!(b.eng.stats().refused, 1);
+}
+
+/// 24-bit depth with stencil in `DEPTH_AT` and the colour buffer at 0, as the Scene programs them.
+const DEPTH_AT: u32 = 0x4_0000;
+const W: u32 = 64;
+const H: u32 = 32;
+
+fn tile_layout(bytes: u32, bits: u32) -> Layout {
+    Layout::new(
+        bytes,
+        W,
+        bits >> 16 & 1 != 0,
+        Micro::from_bits(bits >> 17).unwrap(),
+    )
+    .unwrap()
+}
+
+/// Three depth-tested triangles over a depth buffer cleared by a store, with tile bits `zbits` on
+/// the depth buffer (`z16`: 16 bits) and `cbits` on the colour buffer; both read back by layout.
+fn depth_scene(z16: bool, zbits: u32, cbits: u32) -> (Vec<u32>, Vec<u32>) {
+    let mut b = Bench::new(Box::new(Cpu));
+    let zbytes = if z16 { 2 } else { 4 };
+    let (zl, cl) = (tile_layout(zbytes, zbits), tile_layout(4, cbits));
+    let clear: u32 = if z16 { 0xffff } else { 0xffff_ff00 };
+    for i in 0..W * H {
+        let at = DEPTH_AT + zl.addr(i % W, i / W) as u32;
+        b.poke(at, &clear.to_le_bytes()[..zbytes as usize]);
+    }
+    let mut sc = Scene::new();
+    sc.vs = vs_transform();
+    sc.vs_consts = identity();
+    sc.depth = Some((1, true));
+    sc.extra = vec![
+        (0x4f10, vec![if z16 { 0 } else { 2 }]),
+        (0x4f24, vec![(W / 4) << 2 | zbits]),
+        (0x4e38, vec![(W / 2) << 1 | 6 << 21 | cbits]),
+    ];
+    let big = |z: f32| [-1.0, -1.0, z, 3.0, -1.0, z, -1.0, 3.0, z];
+    let half = |z: f32| [-1.0, -1.0, z, 0.0, -1.0, z, -1.0, 3.0, z];
+    let col = |c: [f32; 4]| c.repeat(3);
+    draw_with(&mut b, &sc, &big(0.0), &col(RED), 4);
+    draw_with(&mut b, &sc, &half(-0.5), &col(BLUE), 4);
+    draw_with(&mut b, &sc, &big(0.5), &col(GREEN), 4);
+    assert_eq!(b.notes(), Vec::<String>::new());
+    assert_eq!((b.eng.stats().draws, b.eng.stats().refused), (3, 0));
+    let bytes = b.board.bytes();
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let colour = (0..W * H)
+        .map(|i| word(cl.addr(i % W, i / W) as usize))
+        .collect();
+    let depth = (0..W * H)
+        .map(|i| {
+            let at = DEPTH_AT as usize + zl.addr(i % W, i / W) as usize;
+            word(at) & if z16 { 0xffff } else { !0 }
+        })
+        .collect();
+    (colour, depth)
+}
+
+#[test]
+fn a_tiled_depth_buffer_gets_the_depth_and_colour_a_linear_one_gets() {
+    for z16 in [false, true] {
+        let (colour, depth) = depth_scene(z16, 0, 0);
+        assert!(
+            depth.iter().any(|&d| d != depth[0]),
+            "the near triangle wrote depth"
+        );
+        // Z24S8 takes the 4 by 2 block, Z16 the square one, alone and with the macro bit; at 32
+        // bits the macro bit alone fits a 64-pixel pitch too. The colour buffer is linear or tiled.
+        let micro = if z16 { 2 } else { 1 };
+        let mut cases = vec![
+            (bits(false, micro), 0),
+            (bits(true, micro), 0),
+            (bits(true, micro), bits(true, 1)),
+            (0, bits(true, 1)),
+        ];
+        if !z16 {
+            cases.push((bits(true, 0), 0));
+        }
+        for (zbits, cbits) in cases {
+            let (c, d) = depth_scene(z16, zbits, cbits);
+            assert_eq!(
+                d, depth,
+                "z16 {z16}, z bits {zbits:#x}, colour bits {cbits:#x}"
+            );
+            assert_eq!(
+                c, colour,
+                "z16 {z16}, z bits {zbits:#x}, colour bits {cbits:#x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_guests_clear_writes_every_pixel_of_a_square_micro_tiled_z16_buffer() {
+    const DEPTH: u32 = 0x2_0000;
+    let mut b = card();
+    run(&mut b, guest::DEPTH_CLEAR, &[COLOUR, DEPTH, 0x3_0000], 1);
+    let colour = picture(&b, COLOUR, argb(Micro::Linear, false));
+    assert!(
+        colour.iter().all(|&p| p == colour[0] && p != SENTINEL),
+        "{:x?}",
+        &colour[..4]
+    );
+    let z = Layout::new(2, SIDE, false, Micro::Square).unwrap();
+    let bytes = b.board.bytes();
+    for y in 0..SIDE {
+        for x in 0..SIDE {
+            let at = (DEPTH + z.addr(x, y) as u32) as usize;
+            let v = u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+            assert_eq!(v, 0xffff, "({x},{y})");
+        }
+    }
+    assert_eq!((b.eng.stats().draws, b.eng.stats().refused), (1, 0));
+    assert_eq!(b.notes(), Vec::<String>::new());
+}
+
+/// Mesa's whole-screen clear in `eglkms`: 1024 by 768 ARGB8888 and Z16 with the square micro block,
+/// one point as large as the screen.
+#[test]
+fn the_guests_screen_sized_clear_leaves_no_row_unwritten() {
+    const DEPTH: u32 = 0x40_0000;
+    let (w, h) = (1024u32, 768u32);
+    let mut b = card_of(8 << 20);
+    run(&mut b, guest::KMS_CLEAR, &[0x1_0000, DEPTH, 0x60_0000], 1);
+    let bytes = b.board.bytes();
+    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let first = word(0x1_0000);
+    let z = Layout::new(2, w, false, Micro::Square).unwrap();
+    for y in 0..h {
+        for x in 0..w {
+            assert_eq!(
+                word(0x1_0000 + 4 * (y * w + x) as usize),
+                first,
+                "colour ({x},{y})"
+            );
+            let at = DEPTH as usize + z.addr(x, y) as usize;
+            assert_eq!(
+                u16::from_le_bytes([bytes[at], bytes[at + 1]]),
+                0xffff,
+                "depth ({x},{y})"
+            );
+        }
+    }
+    assert_eq!(b.notes(), Vec::<String>::new());
 }

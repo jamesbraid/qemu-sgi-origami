@@ -149,12 +149,20 @@ fn state_outside_the_modelled_subset_is_refused_with_its_name_and_draws_nothing(
         (vec![(0x4278, 0x5)], "not Gouraud shaded"),
         (zb(&[(0x4f10, 5)]), "depth format other than"),
         (
-            zb(&[(0x4f24, (W / 4) << 2 | 1 << 16)]),
-            "tiled or byte-swapped depth buffer",
+            zb(&[(0x4f24, (W / 4) << 2 | 2 << 17)]),
+            "micro tiling at 4 bytes per pixel",
+        ),
+        (
+            zb(&[(0x4f10, 0), (0x4f24, (W / 4) << 2 | 1 << 17)]),
+            "micro tiling at 2 bytes per pixel",
+        ),
+        (
+            zb(&[(0x4f24, (W / 4) << 2 | 3 << 17)]),
+            "reserved micro tile field",
         ),
         (
             zb(&[(0x4f24, (W / 4) << 2 | 2 << 19)]),
-            "tiled or byte-swapped depth buffer",
+            "byte-swapped depth buffer",
         ),
         (zb(&[(0x4f00, 2 | 8)]), "signed depth compare"),
         (zb(&[(0x4f24, 0)]), "depth buffer pitch of zero"),
