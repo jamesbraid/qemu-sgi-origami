@@ -934,6 +934,75 @@ texture memory is in the engine's fragment store and lookup, which run on the
 host for both back ends, so ``x-gpu=on`` draws to tiled surfaces exactly as
 ``x-gpu=off`` does and never reads or writes an untiled layout.
 
+.. _sgi-ati-r300-gtt:
+
+Surfaces in system memory
+=========================
+
+Mesa reads a tiled buffer back by drawing it into a staging buffer with a
+textured point, and uploads a texture by drawing a staging buffer into it. Linux's ``radeon`` places such a buffer in the GTT: the
+relocation names the GTT domain and the checker adds the buffer's address in
+the AGP window, ``gtt_start`` plus its offset, to ``RB3D_COLOROFFSET0``,
+``ZB_DEPTHOFFSET`` or ``TX_OFFSET_0`` (*software expectation*: Linux
+``eb5ca125`` ``radeon_cs.c``, ``radeon_agp.c``, Mesa 26.2.4's staging buffers
+in ``r300_blit.c`` and ``r300_texture.c``; in a model run with Mesa's defaults
+the staging buffer's relocation decodes as the GTT).
+Linux programs ``MC_FB_LOCATION`` to the board memory (start at 0 on the
+Prism), ``MC_AGP_LOCATION`` to the window (start in bits 15:0, top in bits
+31:16, 64 KiB units, ``gtt_start`` and ``gtt_end``) and ``AGP_BASE`` to the
+window's start on the bus; a card with no AGP gets ``0x0fffffff`` (an empty
+window) and an ``AGP_BASE`` of 0 (*software expectation*, ``r300_mc_program``).
+
+The engine decides where a surface's address (a colour, depth or texture base)
+lands, once, when it reads the draw's registers:
+
+1. An address from ``MC_FB_LOCATION``'s start inside the board memory is board
+   memory, as always.
+2. Otherwise an address inside the ``MC_AGP_LOCATION`` window, when
+   ``AGP_BASE`` is not 0, is system memory at the same address on the card's
+   bus: the engine reads and writes it through the card's DMA, the path the
+   command processor fetches its ring and indirect buffers by, so on the Prism
+   the TIOCA's GART (:ref:`sgi-tioca`) translates it and decides what it
+   reaches. The card's address and its bus address are one number
+   (*inferred*: the command processor's addresses are used on the bus
+   unchanged, and Linux sets ``AGP_BASE`` to the window's start). A window
+   whose start is not ``AGP_BASE``, or with ``AGP_BASE_2`` set, is refused when
+   a surface needs it: what the card adds is *unknown*.
+3. Anything else is as before: below the frame-buffer window is refused, and
+   past the board memory a store is dropped and a read is zero (the read says
+   so in a note).
+
+That the card sends an address in the AGP window to the bus and one in the
+frame-buffer window to its memory is the meaning of the two location registers
+(*inferred* from their names and from Linux's use; AMD's guides give no
+decode, and no capture of a card exists). Which of the two wins when the
+windows overlap is *unknown*; the model takes the board memory. Whether the
+card's AGP enable, in the AGP capability's command register, gates the window
+is *unknown*, and the engine does not see that register: a programmed window
+and a non-zero ``AGP_BASE`` stand for it. The Onyx4's card is on a PCI bus and
+a stream that never programs the window keeps the old behaviour whatever its
+addresses are.
+
+A surface in system memory is drawn, cleared (the point clear and the Z unit's
+copy of it) and sampled exactly as one in board memory is: the same tiled or
+linear address in the surface, one DMA access per pixel read or written, no
+cache. The stores happen inside the draw, in order, before the stream's fence
+retires, so a processor that reads the buffer after the fence sees the pixels;
+the DMA marks the pages dirty as the command processor's writes do. A buffer
+of 1024 by 768 pixels costs a bridge access for each pixel, which is slow
+(*approximation*; the scan-out does not need it). A failed access, a GART entry
+that is not valid or an address no memory answers, drops the pixel's store or
+reads zero, logs the DMA with ``-d guest_errors`` (once for each 4 KiB page and
+direction) and goes on; the bridge latches its own error as for a failed ring
+fetch. The machine never
+stops for it.
+
+Not modelled: scan-out from system memory (the CRTC offsets and the cursor stay
+in board memory), byte-swapped buffers (refused, as in board memory) and the
+write-combining of the card's memory controller. ``x-gpu=on`` stores and
+samples system memory on the host, as it does board memory: the GPU back end
+sees neither, so a surface in system memory behaves the same on both.
+
 .. _sgi-ati-r300-linux-3d:
 
 The stream Linux and Mesa send
@@ -1213,7 +1282,8 @@ Model limits
 - No display timing: no vertical retrace, no retrace interrupt, no line
   counter.
 - The 3D path is the subset above; the rest is refused, not emulated.
-- The engine draws in the board memory directly; BAR 0 is that memory, except
+- The engine draws in the board memory directly, and in system memory through
+  the card's DMA (:ref:`sgi-ati-r300-gtt`); BAR 0 is the board memory, except
   that the pages of macro-tiled surfaces go through the engine one access at a
   time (about 20 ns a byte against about 0.3 for the rest). The aperture byte swap has
   no effect:
@@ -1255,7 +1325,11 @@ a vertex-buffer draw with Mesa's prefetch bit, and the command buffers Mesa
 texture (:ref:`sgi-ati-r300-linux-3d`). Their point tests check the cover
 rules against the reference model's vectors and replay the guest's readback
 blit of a tiled 64 by 64 buffer, whose copy is the identity and flips when
-``GA_POINT_T0`` and ``T1`` are exchanged (:ref:`sgi-ati-r300-points`).
+``GA_POINT_T0`` and ``T1`` are exchanged (:ref:`sgi-ati-r300-points`). A bridge
+whose aperture maps 16 KiB pages to scattered memory, with an invalid entry,
+stands in for the TIOCA to check that the same readback blit, a texture upload,
+a clear and a depth test work in surfaces in system memory
+(:ref:`sgi-ati-r300-gtt`).
 ``tests/qtest/ati-r300-test.c`` reaches the pad, the comparator and the two
 ports through a real card on the SGI :term:`PIC`, and screendumps head 0 after
 the registers of a Linux 1024 by 768 mode set.
