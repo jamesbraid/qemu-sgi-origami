@@ -790,6 +790,170 @@ static void test_big_windows_reach_the_pipe(void)
     qtest_quit(qts);
 }
 
+/*
+ * radeon's Mesa client clears a 64 by 64 colour buffer, one point as large as
+ * the buffer (the CLEAR command buffer of the engine's cargo tests).
+ */
+static const uint32_t gtt_clear[] = {
+    0x00001380, 0x00000000, 0x0000138a, 0x00000000, 0xc0001000, 0x00000000,
+    0x0000138e, 0x00c00040, 0x000110f8, 0x00b405a0, 0x00bbe5df, 0x000213c0,
+    0x00000000, 0x00000000, 0x00000000, 0x000013c5, 0x00000001, 0x000013c7,
+    0x00000000, 0x000013ca, 0x00000000, 0x000010e9, 0x0000001c, 0x000012f5,
+    0x00000000, 0x00001386, 0x00000000, 0x00021381, 0x00000000, 0x00000000,
+    0x0000000f, 0x00001394, 0x00000000, 0x00001008, 0x00000000, 0x000013a2,
+    0x00000000, 0x000010fa, 0x00ffffff, 0x000110ec, 0x00b405a0, 0x00bbe5df,
+    0x00001007, 0x00000000, 0x000012f0, 0x00000000, 0x000010a4, 0x00000000,
+    0x000010a8, 0x00000000, 0x000010b0, 0x4b7fffff, 0x000010b1, 0x00000000,
+    0x000010ea, 0x2da49525, 0x00000850, 0x00000000, 0x00000887, 0x00010000,
+    0x00001087, 0x00060006, 0x0001108c, 0x00060006, 0x00020006, 0x000110ad,
+    0x00000000, 0x00000000, 0x0000108e, 0x00000000, 0x00001098, 0x00000000,
+    0x000010a2, 0x00000000, 0x000010a3, 0x00000001, 0x000010f4, 0x0000ffff,
+    0x00031080, 0x00000000, 0x00000000, 0x3f800000, 0x00000000, 0x00001002,
+    0x00000000, 0x00001087, 0x01800180, 0x000008a2, 0x0000ffff, 0x00030888,
+    0x43ff7c00, 0x3f820000, 0x43ff7c00, 0x3f820000, 0x00000877, 0xaaaaaaaa,
+    0x000008a1, 0x00000000, 0x00010860, 0x00005555, 0x00000005, 0x00010824,
+    0x00000003, 0x00000000, 0x00000820, 0x0030045a, 0x000008b4, 0x00100000,
+    0x000008b6, 0x00000001, 0x00000880, 0x00000000, 0x00078882, 0x00f00203,
+    0x00d10001, 0x01248001, 0x01248001, 0x00f02203, 0x00d10021, 0x01248021,
+    0x01248021, 0x000008b7, 0x00000000, 0x000f088c, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x000f08a4, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000, 0x00000000,
+    0x00000000, 0x000008b5, 0x00000000, 0x00000854, 0x21030003, 0x00000878,
+    0xf688f688, 0x0000082c, 0x00000300, 0x000010c4, 0x00000000, 0x000110c0,
+    0x00040080, 0x00000000, 0x000010cc, 0x00004000, 0x00001180, 0x00000000,
+    0x00001181, 0x00000000, 0x00001182, 0x00000000, 0x00031184, 0x00000000,
+    0x00000000, 0x00000000, 0x00400000, 0x00001230, 0x02850000, 0x000011b0,
+    0x1c000000, 0x00001270, 0x01840489, 0x000011f0, 0x01000000, 0x000012f6,
+    0x00000000, 0x000011ad, 0x00000000, 0x000311a9, 0x00001b00, 0x0000000f,
+    0x0000000f, 0x0000000f, 0x00001041, 0x00000000, 0x0000109e, 0x0003aaaa,
+    0x0000082d, 0x00000008, 0x0001084d, 0x00000001, 0x00000000, 0xc0083500,
+    0x00010031, 0x42000000, 0x42000000, 0x3f000000, 0x3f800000, 0x3e4ccccd,
+    0x3ecccccd, 0x3f19999a, 0x3f800000, 0x00001393, 0x0000000a, 0x000013c6,
+    0x00000003, 0x000005c8, 0x00020000, 0x00011004, 0x66666666, 0x06666666,
+    0x80000000, 0x80000000, 0x80000000, 0x80000000,
+};
+
+#define R_MC_AGP_LOCATION 0x14c
+#define R_AGP_BASE 0x170
+#define SURFACE_SIDE 64
+#define SURFACE_BYTES (SURFACE_SIDE * SURFACE_SIDE * 4)
+#define CLEAR_COLOUR 0xff336699u
+#define SENTINEL_WORD 0xdeadbeefu
+
+static void fill_words(QTestState *qts, uint64_t addr, uint32_t v, size_t n)
+{
+    g_autofree uint32_t *w = g_new(uint32_t, n);
+
+    for (size_t i = 0; i < n; i++) {
+        w[i] = cpu_to_le32(v);
+    }
+    qtest_memwrite(qts, addr, w, n * 4);
+}
+
+/* How many of the @n words at @addr are @v. */
+static size_t count_words(QTestState *qts, uint64_t addr, uint32_t v, size_t n)
+{
+    g_autofree uint32_t *w = g_new(uint32_t, n);
+    size_t found = 0;
+
+    qtest_memread(qts, addr, w, n * 4);
+    for (size_t i = 0; i < n; i++) {
+        found += le32_to_cpu(w[i]) == v;
+    }
+    return found;
+}
+
+/*
+ * A draw into a colour buffer in the AGP aperture, as Mesa's readback staging
+ * buffer is: the stores go through the bridge's table, onto two nodes.
+ */
+static void test_agp_surface_through_the_gart(void)
+{
+    /* The buffer starts 8 KiB into table page 5, so it spans pages 5 and 6. */
+    const uint64_t surface = APERTURE + 5 * APERTURE_PAGE + 0x2000;
+    const uint64_t page5 = RAM(0, 0xa00000), page6 = RAM(XG2N_NASID, 0xb00000);
+    const uint32_t half = SURFACE_BYTES / 2 / 4;
+    uint32_t ring[8], ib[ARRAY_SIZE(gtt_clear)];
+    QTestState *qts;
+
+    if (!qtest_has_device("ati-r300")) {
+        g_test_skip("ati-r300 is not in this build (it needs HAVE_SGI_GPU)");
+        return;
+    }
+    start_with_pipe(&qts);
+    qtest_writel(qts, PIPE_CFG(0, 0x10), 0x10000000);
+    qtest_writel(qts, PIPE_CFG(0, 0x18), PIPE_BAR2);
+    qtest_writew(qts, PIPE_CFG(0, 4), 6);
+    sgi_agp_gart_init(qts);
+    /* What r300_mc_program writes: board memory at 0, a 1 GiB window. */
+    pipe_wr(qts, R_MC_LOCATION, 0x0fff0000);
+    pipe_wr(qts, R_MC_AGP_LOCATION, 0xbfff8000);
+    pipe_wr(qts, R_AGP_BASE, APERTURE);
+
+    gart_map(qts, 2, 0, 0x600000);
+    gart_map(qts, 4, 0, 0x800000);
+    gart_map(qts, 5, 0, 0xa00000);
+    gart_map(qts, 6, XG2N_NASID, 0xb00000);
+    ca_flush_rev_a(qts);
+    pipe_wr(qts, R_CP_RB_BASE, APERTURE + 2 * APERTURE_PAGE);
+    pipe_wr(qts, R_CP_RB_CNTL, 12 | 8 << 8 | RB_NO_UPDATE | RB_RPTR_WR_ENA);
+    pipe_wr(qts, R_CP_CSQ_CNTL, 4u << 28);
+
+    /* Both pages hold the sentinel, so a store outside the buffer shows. */
+    fill_words(qts, page5, SENTINEL_WORD, APERTURE_PAGE / 4);
+    fill_words(qts, page6, SENTINEL_WORD, APERTURE_PAGE / 4);
+
+    /* An indirect buffer with the clear aimed at the surface, then a fence. */
+    for (unsigned i = 0; i < ARRAY_SIZE(ib); i++) {
+        ib[i] = cpu_to_le32(i == 3 ? surface : gtt_clear[i]);
+    }
+    qtest_memwrite(qts, RAM(0, 0x800000), ib, sizeof(ib));
+    ring[0] = cpu_to_le32(PACKET0(R_CP_IB_BASE, 1));
+    ring[1] = cpu_to_le32(APERTURE + 4 * APERTURE_PAGE);
+    ring[2] = cpu_to_le32(ARRAY_SIZE(ib));
+    ring[3] = cpu_to_le32(PACKET0(R_SCRATCH_REG0, 0));
+    ring[4] = cpu_to_le32(0xfeed0001);
+    qtest_memwrite(qts, RAM(0, 0x600000), ring, 5 * 4);
+    pipe_wr(qts, R_CP_RB_RPTR_WR, 0);
+    pipe_wr(qts, R_CP_RB_WPTR, 5);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    g_assert_cmphex(pipe_rd(qts, R_SCRATCH_REG0), ==, 0xfeed0001);
+
+    /* The first 32 rows are in page 5 from 8 KiB on, the rest in page 6. */
+    g_assert_cmpuint(count_words(qts, page5 + 0x2000, CLEAR_COLOUR, half), ==,
+                     half);
+    g_assert_cmpuint(count_words(qts, page6, CLEAR_COLOUR, half), ==, half);
+    /* Nothing before the buffer or after it. */
+    g_assert_cmpuint(count_words(qts, page5, SENTINEL_WORD, 0x2000 / 4), ==,
+                     0x2000 / 4);
+    g_assert_cmpuint(count_words(qts, page6 + 0x2000, SENTINEL_WORD,
+                                 0x2000 / 4), ==, 0x2000 / 4);
+    g_assert_cmphex(qtest_readq(qts, TIOCA_BASE + CA_INT_STATUS), ==, 0);
+
+    /* Page 6 made invalid: its rows are dropped, page 5's land, no stop. */
+    qtest_writeq(qts, RAM(0, GART_TABLE_OFF + 8ULL * 6), 0);
+    ca_flush_rev_a(qts);
+    fill_words(qts, page5, SENTINEL_WORD, APERTURE_PAGE / 4);
+    fill_words(qts, page6, SENTINEL_WORD, APERTURE_PAGE / 4);
+    pipe_wr(qts, R_CP_RB_RPTR_WR, 0);
+    qtest_memwrite(qts, RAM(0, 0x600000 + 16), (uint32_t[]){
+                       cpu_to_le32(0xfeed0002)}, 4);
+    pipe_wr(qts, R_CP_RB_WPTR, 5);
+    qtest_clock_step(qts, 100 * 1000 * 1000);
+    g_assert_cmphex(pipe_rd(qts, R_SCRATCH_REG0), ==, 0xfeed0002);
+    g_assert_cmpuint(count_words(qts, page5 + 0x2000, CLEAR_COLOUR, half), ==,
+                     half);
+    g_assert_cmpuint(count_words(qts, page6, SENTINEL_WORD, APERTURE_PAGE / 4),
+                     ==, APERTURE_PAGE / 4);
+    g_assert_cmphex(qtest_readq(qts, TIOCA_BASE + CA_INT_STATUS), ==,
+                    FETCH_ERR);
+    assert_running(qts);
+    qtest_quit(qts);
+}
+
 /* Headless, the bus is empty and reads all ones. */
 static void test_headless_has_no_pipe(void)
 {
@@ -995,6 +1159,8 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-prism/graphics/pipe", test_graphics_pipe);
     qtest_add_func("/sgi-prism/graphics/agp-dma-through-the-gart",
                    test_agp_dma_through_the_gart);
+    qtest_add_func("/sgi-prism/graphics/agp-surface-through-the-gart",
+                   test_agp_surface_through_the_gart);
     qtest_add_func("/sgi-prism/graphics/big-windows",
                    test_big_windows_reach_the_pipe);
     qtest_add_func("/sgi-prism/graphics/default-and-headless",
