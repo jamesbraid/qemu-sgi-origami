@@ -1655,5 +1655,63 @@ class RunnerSetupCacheScript(unittest.TestCase):
         self.assertIn('-e CARGO_HOME=/cargo-cache/home', run)
 
 
+class NeedsBuild(unittest.TestCase):
+    """Docs-only and scripts-only PRs skip the QEMU C and Windows builds."""
+
+    def test_docs_and_non_build_scripts_need_no_build(self):
+        for path in ('docs/system/mips/sgi/hardware/bic.rst',
+                     'docs/system/i386/sgi/piix4.rst',
+                     'scripts/ci/sgi-docs-lint.py',
+                     'scripts/ci/sgi-license-check.py',
+                     'scripts/sgi_model/schema.py',
+                     'scripts/tests/test_sgi_docs_lint.py',
+                     'scripts/check-qtest-registered.py',
+                     'README.md',
+                     'LICENSE'):
+            with self.subTest(path=path):
+                self.assertFalse(sgi_check.path_needs_build(path))
+
+    def test_register_table_docs_and_compiled_paths_need_a_build(self):
+        for path in ('docs/system/mips/sgi/hardware/heart.rst',
+                     'scripts/ci/sgi-register-tables.py',
+                     'scripts/ci/runner-setup',
+                     'scripts/ci/sgi-check',
+                     'scripts/rust/build_staticlib.sh',
+                     'scripts/sgi-machines-embed.py',
+                     'docs/meson.build',
+                     'hw/mips/sgi/ip27.c',
+                     'rust/sgi-gpu/src/lib.rs',
+                     'tests/qtest/sgi-heart-test.c',
+                     'packaging/configure-flags.json',
+                     'meson.build',
+                     'configure'):
+            with self.subTest(path=path):
+                self.assertTrue(sgi_check.path_needs_build(path))
+
+    def test_diff_needs_build_and_cli_output(self):
+        def run_cli(changed, base='abc', fork='fork'):
+            out = io.StringIO()
+            with mock.patch.object(sgi_check, 'merge_base',
+                                   return_value=fork), \
+                    mock.patch.object(sgi_check, 'output',
+                                      return_value='\n'.join(changed) + '\n'), \
+                    contextlib.redirect_stdout(out):
+                sgi_check.main(['needs-build', '--base', base]
+                               if base else ['needs-build'])
+            return out.getvalue().strip()
+
+        self.assertEqual(run_cli(['docs/system/mips/sgi/hardware/bic.rst',
+                                  'scripts/tests/test_sgi_docs_lint.py']),
+                         'false')
+        self.assertEqual(run_cli(['docs/system/mips/sgi/hardware/bic.rst',
+                                  'hw/mips/sgi/ip27.c']), 'true')
+        self.assertEqual(run_cli(['docs/system/mips/sgi/hardware/heart.rst']),
+                         'true')
+        self.assertEqual(run_cli(['docs/system/mips/sgi/hardware/bic.rst'],
+                                 fork=None), 'true')
+        self.assertEqual(run_cli(['docs/system/mips/sgi/hardware/bic.rst'],
+                                 base=None), 'true')
+
+
 if __name__ == '__main__':
     unittest.main()

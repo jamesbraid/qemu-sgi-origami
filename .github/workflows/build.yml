@@ -127,6 +127,21 @@ jobs:
           python3 scripts/ci/sgi-leak-check.py --base "$PR_BASE_SHA" \
               --event "$GITHUB_EVENT_PATH"
 
+      - name: check whether the change needs a QEMU build
+        id: scope
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SMOKE_QTESTS: ${{ inputs.qtests }}
+        run: |
+          echo "check whether the change needs a QEMU build" > "$CI_STEP"
+          if [ "${{ github.event_name }}" != "pull_request" ] || [ -n "$SMOKE_QTESTS" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            need=$(python3 scripts/ci/sgi-check needs-build --base "$PR_BASE_SHA")
+            echo "build=$need" >> "$GITHUB_OUTPUT"
+            echo "needs QEMU build: $need"
+          fi
+
       - name: build the QEMU test image
         run: |
           echo "build the QEMU test image" > "$CI_STEP"
@@ -137,7 +152,21 @@ jobs:
           echo "find the workspace volume" > "$CI_STEP"
           bash scripts/ci/runner-setup volume
 
+      - name: check the build container can see the checkout
+        if: ${{ steps.scope.outputs.build != 'true' }}
+        run: |
+          echo "check the build container can see the checkout" > "$CI_STEP"
+          bash scripts/ci/runner-setup check
+
+      - name: script and model suites (docs/scripts-only change)
+        if: ${{ steps.scope.outputs.build != 'true' }}
+        run: |
+          echo "script and model suites" > "$CI_STEP"
+          bash scripts/ci/runner-setup run -v "$WORKSPACE_VOLUME:/src" -w /src \
+              "$IMAGE_ID" python3 scripts/ci/sgi-check scripts
+
       - name: fetch SGI test assets
+        if: ${{ steps.scope.outputs.build == 'true' }}
         env:
           ASSET_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
         run: |
@@ -145,6 +174,7 @@ jobs:
           bash scripts/ci/runner-setup assets
 
       - name: check the build container can see the checkout and TAP device
+        if: ${{ steps.scope.outputs.build == 'true' }}
         run: |
           echo "check the build container can see the checkout and TAP device" > "$CI_STEP"
           bash scripts/ci/runner-setup check tap
@@ -152,6 +182,7 @@ jobs:
       # The script and model suites need no QEMU build, so they run in a
       # second container beside it; the step still fails if either fails.
       - name: configure and build QEMU, and run the script and model suites
+        if: ${{ steps.scope.outputs.build == 'true' }}
         env:
           WITH_SCRIPTS: 1
         run: |
@@ -159,11 +190,13 @@ jobs:
           bash scripts/ci/runner-setup build
 
       - name: cross-compile QEMU for Windows
+        if: ${{ steps.scope.outputs.build == 'true' }}
         run: |
           echo "cross-compile QEMU for Windows" > "$CI_STEP"
           bash scripts/ci/runner-setup windows
 
       - name: edited qtests and unit tests
+        if: ${{ steps.scope.outputs.build == 'true' }}
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           SMOKE_QTESTS: ${{ inputs.qtests }}
