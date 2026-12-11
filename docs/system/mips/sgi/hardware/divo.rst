@@ -32,9 +32,10 @@ The model is a "present, enumerates, opened by the video daemon" model: the
 two functions, their config space, the window with its few live registers,
 the mailbox, the flash, the packet ring, the status block and the interrupt,
 and a firmware *stand-in* that answers the mailbox without running any board
-code (see `Firmware stand-in`_). It plays video out: a memory-to-video
+code (see `Firmware stand-in`_). Pipe 1 plays video out: a memory-to-video
 transfer completes at the frame rate and its frames go to a file sink (see
-`Video out`_). Video in is not modelled (see `Video in`_).
+`Video out`_). Pipe 0 captures video in: with no source, the model fills the
+host's buffers with a picture of its own making (see `Video in`_).
 
 Facts are rated as described in :ref:`sgi-ratings`.
 
@@ -487,8 +488,9 @@ The capture type is 1 for a frame of both fields, whose word 1 is half the
 buffer's lines, and other values for one field of word 1's lines. The model
 plays a frame of both fields only for type 1 and one field otherwise, and
 a reset sets type 1 on pipe 1 and 4 on pipe 0. A function made without a
-``pipe`` property is pipe 0, so it resets to field mode, not frame mode
-(*approximation* for the other values: 4 is the value the host writes when
+``pipe`` property is pipe 0, so it resets to field mode, not frame mode. On
+pipe 0 the type decides what a capture writes (`Video in`_). The other values
+are an *approximation* (4 is the value the host writes when
 it is asked for 0 and for 4, and the firmware takes it as one field, see
 `Video in`_).
 
@@ -541,9 +543,10 @@ the board and on each LINC: ``out-sink`` for LINC 0 (pipe 0) and
 ``out-sink1`` for LINC 1 (pipe 1). The shipped video library plays out on
 pipe 1 (`Video in`_), so a guest's playout is recorded with
 ``-device sgi-video-file-sink,id=rec,path=...`` and
-``-device sgi-divo,slot=io2,id=divo,out-sink1=rec``; ``out-sink`` takes
-frames only from a host that plays out on pipe 0, which the library does
-not. The sink is the one the DM2 uses
+``-device sgi-divo,slot=io2,id=divo,out-sink1=rec``; ``out-sink`` never
+receives a frame, since pipe 0 captures (`Where the model differs`_), and a
+LINC 0 made with one logs that with ``LOG_UNIMP``. The sink is the one the
+DM2 uses
 (:ref:`sgi-video-io`): a Y4M file, the raster and ``F30000:1001`` in the
 header, one ``FRAME`` for each buffer played. Without a sink the stream still
 completes and the frames are dropped. A guest run played a known picture and
@@ -561,8 +564,10 @@ The board takes a 10-bit CCIR 601-2 serial digital input to memory. The
 owner's guide (007-3524-004, the revision checked here, copyright 2000;
 the page numbers below are its own) describes it only as the video library presents it. It
 gives no register, mailbox word or packet of the board, so what a capture
-sends to the board and what comes back is not settled by it. Video in is
-not modelled: the model has no source and no capture direction.
+sends to the board and what comes back is not settled by it. The model has
+no source. Pipe 0 is the capture direction: it fills each buffer with a
+picture of its own and completes it as the firmware does (`Where the model
+differs`_).
 
 What the guide states about the input:
 
@@ -2066,27 +2071,87 @@ Each of these is *unknown*, with what would settle it:
 Where the model differs
 -----------------------
 
-The model keeps no direction for a stream. It treats every buffer word as
-a memory-to-video one: with an output sink set, a valid format and a buffer
-of the right size it reads the buffer from host memory and plays it to the
-sink, and it completes the buffer either way (*approximation*). A guest
-that sends a capture buffer on a pipe with an output sink therefore gets
-that pipe's memory in the sink, not a captured frame. No qtest pins this:
-the playout tests run on pipe 1, and the pipe 0 reset-type test sends a
-buffer only to see which capture type the pipe resets to, through the model's
-playout, so it would change with a capture model. A test that asserted a
-capture buffer is played would fix the defect in place. Six more differences
-a capture model must settle. In each, the model's value is an *approximation*
-and the firmware's or library's is a *software expectation*:
+Direction belongs to the pipe, as the firmware and the library have it
+(`Pipe and direction`_). Each LINC has a pipe number, the ``pipe`` property, 0
+or 1 (another value is refused at realize): the board gives LINC 0 pipe 0 and
+LINC 1 pipe 1, and a standalone function defaults to 0. A buffer word on pipe
+1 is a memory-to-video one and plays to that pipe's sink (`Video out`_). A
+buffer word on pipe 0 is a capture: the model fills the buffer by DMA and
+completes it with a ``0x8000`` packet, and the buffer is never played. So
+``out-sink`` of LINC 0 can never receive a frame, and a LINC 0 made with one
+logs that once with ``LOG_UNIMP`` when it is realized. A guest that plays out
+on pipe 0, which the shipped library does not, gets a capture. In each of the
+differences below, the model's value is an *approximation* unless said
+otherwise and the firmware's or library's is a *software expectation*:
 
-- Pipe direction. Each LINC has a pipe number, the ``pipe`` property, 0 or
-  1 (another value is refused at realize): the board gives LINC 0 pipe 0 and
-  LINC 1 pipe 1, and a standalone function defaults to 0. The model plays
-  whatever either pipe receives to
-  that pipe's sink and keeps no direction, so a library playout reaches
-  ``out-sink1`` and a capture buffer on pipe 0 is played to ``out-sink`` as
-  if it were playout. The library puts a capture on pipe 0 and a playout on
-  pipe 1.
+- Source. The model has no video input, so a capture writes a picture it
+  makes up, in a YCbCr packing in the CCIR 601 colour space, as `Capture buffer`_
+  says a model that does not convert should. For sample ``x`` of line ``k`` in a field of bit ``F``
+  (the low bit of the field count), the 8-bit luma of pixel ``x`` is
+  ``16 + (7 x + 3 k + 100 F) mod 220``, its Cb is ``16 + (5 (x / 2) + k + 40 F)
+  mod 225`` and its Cr is ``16 + (3 (x / 2) + 2 k + 60 F) mod 225``. They stay
+  in the CCIR 601 range, and the picture differs between the fields and the
+  lines. A packing with 10-bit components takes the 8-bit value ``v`` as
+  ``(v << 2) | (v >> 6)``, the top two bits again at the bottom, and a ``p``
+  bit copies the component's top bits, as the table above lets a writer do.
+  A ``0`` bit is zero. No packing here has an ``s`` or an ``x`` bit.
+- Packing of a capture. The board is told only the width, the row size and the
+  packer body, and nothing read says what in the body names the packing
+  (*unknown*; *inferred* that nothing else carries it). The model takes the
+  packing from the row length, which does not name it (`Packings the plug-in
+  offers`_). It writes four, each a layout the guide draws: ``4_8`` for 8 bits
+  a pixel (luma only), ``R242_8`` for 16, ``R242_10`` for 20 and
+  ``R242_10_in_16_L`` for 32. A row that fits none of them, such as the 24 and
+  64 bits a pixel, is refused: the guide's 24-bit YCbCr packings have a layout
+  the page rates only inferred, the 24-bit RGB one would need a colour
+  conversion, and a packing with an alpha slot has no value to put in it, as
+  the model has no link B. No RGB packing is written, so a host that asks for
+  RGB gets YCbCr bytes (the colour space is the one the page names for a model
+  that does not convert). Compression other than none and a non-zero raster
+  word (control ``0x17``) are refused too.
+- Refused captures. A capture the model cannot write completes with a packet
+  of type ``0x80000000`` (the page's failed capture), whose words 1 to 5 are
+  filled as for a completion, word 6 is 0 (nothing was written) and words 7
+  and 8 are 0 (*approximation*: the page gives the word 6 of a failure as
+  "as above"). The buffer is left alone and the reason is logged: a row with
+  no packing or a compressed or raster capture with ``LOG_UNIMP``, and a page
+  count that differs from the controls', a capture type other than 1 or 4, a
+  standard word above 1 or a dominance word above 1 with ``LOG_GUEST_ERROR``.
+  The firmware panics on a page count or a capture type it does not take
+  (:src:`divo-firmware-2.4 0x8000c3b8, 0x8000cb2c`), and the model has no
+  panic report, so it sends the failed packet.
+- Field placement. The model acts on the standard (control word 3), the
+  dominance (word 7) and the field count by the rule of `Fields, rows and
+  lines`_, with the field count's low bit as the F bit, both
+  *inferred* there. It does not act on the SDTI mode (word 10) but for the SDTI flag in
+  word 23 of the packet; the status word 24 stays 0. It has no line windows:
+  the picture is made for the active lines and the VITC lines do not exist.
+- Count and rhythm. The count goes up by 2 for a frame and 1 for a field,
+  and the packet carries it as it stood before the step, as the firmware's
+  does (:src:`divo-firmware-2.4 0x80008c58 to 0x80008c80, 0x80008ccc`). The
+  model leaves out the firmware's parity fix-up. In field mode a buffer
+  completes each field time, 1001/60000 s for 525-line video and 1/50 s for
+  625-line. The library accepts only the full rate, 60 or 50 a second, and
+  halves it in frame mode, so a field time is half a frame time. The
+  standard is the one the host's control word 3 gives, since the model
+  senses no input.
+- Time code. The packet's VITC flag, word 7, is always 1 and the block in
+  words 9 to 12 is a time code the model makes up: the frames since the
+  stream started, at 30 a second for 525-line and 25 for 625-line,
+  counted as non-drop, and the tag in word 13 is ``0x102`` or ``0x204`` to
+  match (never the drop-frame ``0x10101``). Words 14 and 15 are 0, so the
+  flags and user bits are clear, and words 16 to 22 are unfilled. Word 8 is 0.
+- Byte order of the buffer. Whether the host's DMA path swaps the bytes of a
+  capture buffer is *unknown* (`Still unknown`_). The model writes each dword
+  of the buffer reversed, as it puts back the dwords of a playout buffer, so
+  the host finds the bytes in the order the guide's figures draw them. The
+  Bridge model's reversal on a write is the other half of that.
+- Word 30. The model keeps no sequence count: it leaves word 30 of a ring
+  entry as the host set it, for a capture packet as for every other, where
+  the board's copy overwrites it with the count of entries sent.
+- Packets never sent. The model sends no dropped-field packet, no
+  sync-lost, sync-gained or timing packet, no field interrupt packet and no
+  firmware error report, and no event reaches the host.
 - Source reads. A byte read of ``0x05000004`` gives 1 on pipe 0 and 0 on
   pipe 1, and one of ``0x07e08000`` gives ``0x80`` on pipe 0 and 0 on pipe
   1, which is what the library and the firmware need to take the capture
@@ -2099,31 +2164,13 @@ and the firmware's or library's is a *software expectation*:
   halfword or word read that covers a strap byte reads 0 and is logged with
   ``LOG_UNIMP``, since the byte lane of the strap in a wider load is not
   known; the library does not make one.
-- Count. The model's count goes up by 2 for a frame and 1 for a field, as
-  the firmware's does in the same code for both directions
-  (:src:`divo-firmware-2.4 0x80008c58 to 0x80008c80, 0x80008ccc`). It leaves
-  out the firmware's parity fix-up, which keeps the low bit opposite the
-  field-bit word on output, and a field still takes a frame time. On output
-  the firmware builds no ``0x8000`` packet: the count reaches the host in a
-  clock-and-count block that a separate thread sends by DMA
-  (:src:`divo-firmware-2.4 0x80007010`), with 1 added to the low word when a
-  record word is non-zero on an output pipe (:src:`divo-firmware-2.4
-  0x80007124 to 0x80007130`). Whether the driver takes that block as the
-  playout completion is *unknown*, so the model's ``0x8000`` packet for a
-  playout buffer is an *approximation* too.
-- Packing of a capture. The model plays three packings and takes the packing
-  of a playout buffer from its row length (`Video out`_). A capture writes
-  pixels, and the row length does not name the packing: five packings share the
-  row of 1440 bytes at 720 pixels and 16 share 2880 (`Packings the plug-in
-  offers`_). The board is told only the width, the row size and the packer body,
-  so the body is the one thing that names the packing, and what in it does is
-  *unknown* (*inferred* that nothing else carries it). A capture model must
-  take the packing from the row length or from a recognised body, either an
-  *approximation*.
-- Field placement. The model keeps control words 7 and 10 and acts on neither,
-  and it has no field count. A capture model needs the dominance word, the
-  standard and the field count to place the fields of a frame buffer
-  (`Fields, rows and lines`_).
+- Playout count. On output the firmware builds no ``0x8000`` packet: the
+  count reaches the host in a clock-and-count block that a separate thread
+  sends by DMA (:src:`divo-firmware-2.4 0x80007010`), with 1 added to the
+  low word when a record word is non-zero on an output pipe
+  (:src:`divo-firmware-2.4 0x80007124 to 0x80007130`). Whether the driver
+  takes that block as the playout completion is *unknown*, so the model's
+  ``0x8000`` packet for a playout buffer is an *approximation*.
 - Packer block. The stand-in reads one 128-byte unit of a packer block and
   discards it. The host's block is 1280 bytes and its request names a length of
   320 (`Starting a capture`_). The read is an *approximation*, harmless while the
@@ -2197,10 +2244,14 @@ type, a missing consumer-index packet or a stalled completion fails it.
 Model limits
 ============
 
-- The DIVO-DVC board and its codec cards, the VIP, the FPGAs, the video
-  engine and video in are not modelled; `Video in`_ lists where the model
-  differs from the firmware for a capture. The packers' microcode and the
-  frame format words the host sends are accepted and not run.
+- The DIVO-DVC board and its codec cards, the VIP, the FPGAs and the video
+  engine are not modelled, and video in has no source: a capture writes a
+  picture of the model's own (`Where the model differs`_ lists how the
+  capture differs from the firmware's). The packers' microcode is accepted
+  and not run.
+- A capture writes four packings, takes the packing from the row length and
+  refuses compression, raster capture, RGB and alpha packings. It sends no
+  dropped-field, sync or timing packet.
 - A video-out transfer plays 16, 24 and 32-bit frames (see `Video out`_)
   of the width in control word 0, at the model's frame rates, and no event, retrace or sync packet
   is sent: a guest that asks for one waits.
@@ -2244,7 +2295,20 @@ a frame in the sink byte for byte (even pages by a 64-bit address, odd ones
 by a 32-bit one), the completions a frame time apart in order with the clock
 and frame counter with its step for a frame and for a field, the 625-line
 rate, a buffer that is not a frame, the
-abort and the stop. The input pipe's tests run the same device with
+abort and the stop. The capture on pipe 0 has its own tests: a frame in
+525-line and 625-line video with each dominance word, and one field to a
+buffer, each against the rows the placement rule gives; each of the four
+packings, with its leading bytes worked by hand from the guide's figure and
+the whole buffer against a separate bit packer, and the tail of the last page
+left alone; the completion's words, the interrupt, and no completion before a
+field or frame time; the failure packet and its log line for each refusal (a
+row with no packing, compression, a raster word, a page count, a capture
+type, a standard and a dominance word that the page does not define); the
+abort and the stop; and a migration of a completion held for its reply delay.
+The picture, the time code and the byte order in these tests are the model's
+approximations (`Where the model differs`_), so they pin the model and are
+not evidence of the board. The input pipe's tests run the same device with
 ``pipe=0``, the others with ``pipe=1``. The board test also checks that each
-output's sink reaches its LINC, the pipe number each LINC gets and that a
-pipe other than 0 or 1 is refused.
+output's sink reaches its LINC, that the sink of pipe 0 is logged once as
+unreachable, the pipe number each LINC gets and that a pipe other than 0 or 1
+is refused.
