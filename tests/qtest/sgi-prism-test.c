@@ -386,6 +386,17 @@ static void test_pipe_device_and_refusals(void)
     g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, 0x10)), ==, 0xf8000008);
     qtest_quit(qts);
 
+    /* The R420 the slot offers and fits by default: the same facts. */
+    qts = prism_start_pipe('l', "-device ati-r300,bus=tioca-pci,addr=0,"
+                           "product=x3", true);
+    number_xg2n(qts);
+    number_tio(qts);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, 0)), ==, 0x4a4d1002);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(1, 0)), ==, 0x4a6d1002);
+    qtest_writel(qts, PIPE_CFG(0, 0x10), 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, 0x10)), ==, 0xf8000008);
+    qtest_quit(qts);
+
     /* Outside qtest the machine wants both flash stores. */
     flash = make_flash("pipe-flash0.bin", 0);
     flash1 = make_flash("pipe-flash1.bin", 0);
@@ -407,6 +418,11 @@ static void test_pipe_device_and_refusals(void)
                          "does not offer ati-r300 product=x2 with "
                          "vram-mib=256");
     g_free(refuse);
+    refuse = g_strdup_printf("%saddr=0,product=x3,vram-mib=256", args);
+    expect_startup_error(PRISM_108, refuse,
+                         "does not offer ati-r300 product=x3 with "
+                         "vram-mib=256");
+    g_free(refuse);
     refuse = g_strdup_printf("%saddr=0,product=x2,monitor=dvi", args);
     expect_startup_error(PRISM_108, refuse,
                          "does not offer ati-r300 product=x2 with "
@@ -419,7 +435,7 @@ static void test_pipe_device_and_refusals(void)
     g_free(flash1);
 }
 
-/* The R350 pipe's two functions and what the PROM reads of them. */
+/* The R420 pipe's two functions and what the PROM reads of them. */
 static void test_graphics_pipe(void)
 {
     QTestState *qts;
@@ -430,14 +446,23 @@ static void test_graphics_pipe(void)
         return;
     }
     start_with_pipe(&qts);
-    /* Function 0: 1002:4e4b, class 0x030000, multifunction. */
-    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, 0)), ==, 0x4e4b1002);
+    /* Function 0: 1002:4a4d, revision 0x80, class 0x030000, multifunction. */
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, 0)), ==, 0x4a4d1002);
     g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, 8)) >> 8, ==, 0x030000);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(0, 8)) & 0xff, ==, 0x80);
     g_assert_cmphex((qtest_readl(qts, PIPE_CFG(0, 0xc)) >> 16) & 0xff, ==,
                     0x80);
-    /* Function 1: 1002:4e6b, display class, no BAR. */
-    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(1, 0)), ==, 0x4e6b1002);
+    /*
+     * Function 1: 1002:4a6d, revision 0x80, display class, a 128 MiB and a
+     * 64 KiB BAR.
+     */
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(1, 0)), ==, 0x4a6d1002);
     g_assert_cmphex(qtest_readl(qts, PIPE_CFG(1, 8)) >> 8, ==, 0x038000);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(1, 8)) & 0xff, ==, 0x80);
+    qtest_writel(qts, PIPE_CFG(1, 0x10), 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(1, 0x10)), ==, 0xf8000008);
+    qtest_writel(qts, PIPE_CFG(1, 0x14), 0xffffffff);
+    g_assert_cmphex(qtest_readl(qts, PIPE_CFG(1, 0x14)), ==, 0xffff0000);
     g_assert_cmphex(qtest_readl(qts, PIPE_CFG(2, 0)), ==, 0xffffffff);
     /* The capability the PROM looks for: ID 2, status bits 3 and 1 set. */
     g_assert_cmphex(qtest_readw(qts, PIPE_CFG(0, 6)) & 0x10, ==, 0x10);

@@ -10,7 +10,8 @@ the file PRISM_PROM names; the test skips, naming the path, when neither exists.
 It asserts the SAL banner and the start of discovery, and, with the graphics
 pipe (fitted with a -device, since the harness passes -vga none), that the
 PROM selects it as the kernel's VGA console and the EFI shell's prompt is in
-the card's text buffer; the runs it follows are in docs/system/ia64/prism.rst.
+the card's text buffer, for the R420 (the slot's default) and the R350; the
+runs it follows are in docs/system/ia64/prism.rst.
 """
 
 import os
@@ -79,7 +80,7 @@ class PrismProm(QemuSystemTest):
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         return [os.path.join(state, f'node{i}-flash.raw') for i in range(2)]
 
-    def launch(self, headless=False):
+    def launch(self, headless=False, product='x3'):
         self.set_machine('prism')
         flash = self.make_flash_stores(self.resolve_prom())
         console = self.log_file('console.txt')
@@ -88,8 +89,8 @@ class PrismProm(QemuSystemTest):
                             'node0-flash=f0,node1-flash=f1')
         if not headless:
             # The harness passes -vga none, which skips the default pipe.
-            self.vm.add_args('-device',
-                             'ati-r300,bus=tioca-pci,addr=0,product=x2')
+            self.vm.add_args('-device', 'ati-r300,bus=tioca-pci,addr=0,'
+                             f'product={product}')
         for i, path in enumerate(flash):
             self.vm.add_args(
                 '-blockdev', f'driver=file,filename={path},node-name=f{i}')
@@ -139,8 +140,8 @@ class PrismProm(QemuSystemTest):
         return [text[r * TEXT_COLUMNS:(r + 1) * TEXT_COLUMNS].rstrip()
                 for r in range(TEXT_ROWS)]
 
-    def test_shell_on_card_text_window(self):
-        console, log = self.launch()
+    def shell_on_card_text_window(self, product):
+        console, log = self.launch(product=product)
         deadline = time.monotonic() + FOUND_SECONDS
         text = ''
         while time.monotonic() < deadline and 'Shell>' not in text:
@@ -157,6 +158,13 @@ class PrismProm(QemuSystemTest):
             rows = self.card_text()
         self.log.info('card text window:\n%s', '\n'.join(rows))
         self.assertIn('Shell>', rows)
+
+    def test_shell_on_card_text_window(self):
+        # The slot's default: function 1 has a 128 MiB BAR the PROM places.
+        self.shell_on_card_text_window('x3')
+
+    def test_shell_on_r350_card_text_window(self):
+        self.shell_on_card_text_window('x2')
 
 
 if __name__ == '__main__':

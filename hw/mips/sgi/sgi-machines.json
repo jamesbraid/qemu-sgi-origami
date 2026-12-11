@@ -124816,6 +124816,13 @@
                 "name": "addr",
                 "value": "1"
               }
+            ],
+            "refusals": [
+              {
+                "family": "voyager",
+                "product": "x3",
+                "reason": "the R420 is the Prism's FireGL X3-256: the IRIX driver and the Onyx 4's documents name the X1 and X2 only, so an R420 here has no software and no evidence"
+              }
             ]
           },
           {
@@ -124859,6 +124866,13 @@
               {
                 "name": "addr",
                 "value": "1"
+              }
+            ],
+            "refusals": [
+              {
+                "family": "voyager",
+                "product": "x3",
+                "reason": "the R420 is the Prism's FireGL X3-256: the IRIX driver and the Onyx 4's documents name the X1 and X2 only, so an R420 here has no software and no evidence"
               }
             ]
           }
@@ -457558,7 +457572,7 @@
             "changeable": false,
             "default": {
               "family": "voyager",
-              "product": "x2",
+              "product": "x3",
               "settings": [
                 {
                   "name": "vram-mib",
@@ -457591,9 +457605,93 @@
                 "name": "ATI R300",
                 "products": [
                   {
+                    "description": "R420, PCI 1002:4a4d, 256 MB frame buffer",
+                    "fidelity": "approximated",
+                    "limitations": [
+                      "the board's memory is 256 MB (the Prism guide's text): BAR 0 is the 128 MiB the 2019 boot log shows, and the model's frame buffer is all of it, so CONFIG_MEMSIZE reads 128 MiB",
+                      "the secondary function's two BARs (128 MiB and 64 KiB, from the log) have nothing behind them: what they are for is unknown",
+                      "the subsystem identity and the option ROM are unknown: the log shows a 128 KiB ROM, which the model does not carry because no image that posts the card is held, and vga-posted stands in for it",
+                      "the AGP status the card reports is the PROM's software expectation, not a read: the R420's own word is unknown",
+                      "every R420 stream row is Linux and Mesa code applied to captured R350 streams; nothing was run on an R420, and the 4x multisample colour order and the Hyper-Z tables are not modelled",
+                      "the CRT on the VGA connector is the model's choice: whether a Prism has a monitor attached is unknown",
+                      "the TIOCA's reset values and GART fetch behaviour are unknown (prism-graphics.rst)"
+                    ],
+                    "name": "FireGL X3-256",
+                    "pairing": "established",
+                    "product": "x3",
+                    "settings": [
+                      {
+                        "changeable": false,
+                        "default": "128",
+                        "description": "frame buffer and BAR 0 size, in MiB",
+                        "name": "vram-mib",
+                        "values": [
+                          {
+                            "description": "128 MiB",
+                            "evidence": "2019 Prism boot log, 128 MiB prefetchable BAR 0",
+                            "value": "128"
+                          }
+                        ]
+                      },
+                      {
+                        "changeable": false,
+                        "default": "on",
+                        "description": "AGP 3.0 capability on function 0",
+                        "name": "agp",
+                        "values": [
+                          {
+                            "description": "fitted",
+                            "evidence": "the Prism PROM requires it; prism-graphics.rst",
+                            "value": "on"
+                          }
+                        ]
+                      },
+                      {
+                        "changeable": false,
+                        "default": "on",
+                        "description": "card already in colour text mode at reset",
+                        "name": "vga-posted",
+                        "values": [
+                          {
+                            "description": "posted",
+                            "evidence": "the Prism PROM's text console needs it; prism-graphics.rst",
+                            "value": "on"
+                          }
+                        ]
+                      },
+                      {
+                        "changeable": false,
+                        "default": "on",
+                        "description": "the card's second PCI function",
+                        "name": "secondary-function",
+                        "values": [
+                          {
+                            "description": "fitted",
+                            "evidence": "2019 Prism boot log, two functions",
+                            "value": "on"
+                          }
+                        ]
+                      },
+                      {
+                        "changeable": false,
+                        "default": "vga",
+                        "description": "what the card's VGA connector has attached",
+                        "name": "monitor",
+                        "values": [
+                          {
+                            "description": "a CRT on the VGA connector",
+                            "evidence": "the model's choice; whether a Prism has one is unknown (prism-graphics.rst)",
+                            "value": "vga"
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
                     "description": "R350, PCI 1002:4e4b, 256 MB frame buffer",
                     "fidelity": "approximated",
                     "limitations": [
+                      "a real Prism carries an R420 (FireGL X3-256, product x3); the model offers this R350 as the alternative (a Prism guide's captions name a FireGL X2PRO-256 as another option, whose PCI ID no capture shows)",
                       "the board's memory is unknown: BAR 0 is the 128 MiB the 2019 boot log shows, and the model's frame buffer is all of it",
                       "the other BAR sizes are unknown, and so is whether function 1 has one",
                       "the secondary function's ID 4e6b and class 0x038000 are inferred from the family's pairs; no source gives them",
@@ -457691,7 +457789,7 @@
               {
                 "family": "voyager",
                 "product": "x1",
-                "reason": "no source shows an R300 X1 on an XG2N; the PROM and the boot log show an R350"
+                "reason": "no source shows an R300 X1 on an XG2N; a Prism lists an R420 and the PROM and the boot log are consistent with an R350"
               }
             ]
           }
