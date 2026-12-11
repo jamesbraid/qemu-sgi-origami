@@ -8,9 +8,10 @@ Usage: python3 -I tiling-model.py            run the checks
 
 macro: 0/1.  micro: 0 linear, 1 tiled, 2 square (16 bpp only).  B bytes per pixel.
 P is the pitch in pixels.  Result is a byte offset from the surface base.
-Grades are in NOTES.md: the micro-block geometry is established (AMD tables);
-the block order inside a macro tile is the software expectation from the
-published page tiled-scanout.md; neither is verified against silicon.
+Grades are on the voyager page software/linux-sn2/r300-tiling.md (commit
+0c8ae839): the micro-block geometry is established (AMD tables); the block order
+inside a macro tile is the software expectation from the published page
+tiled-scanout.md; neither is verified against silicon.
 """
 import sys
 
