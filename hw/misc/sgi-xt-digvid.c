@@ -1276,14 +1276,18 @@ static bool dm2_out_format(DM2State *s, SGIVideoFormat *fmt)
 }
 
 /*
- * Flame's RGB frame is bottom-up: the two starts are its last two lines
- * (the same rule on both pipes).
+ * Flame's RGB frame is bottom-up: the two starts are its last two lines,
+ * in the 525 order or the 625 one (the same rule on both pipes).
  */
 static bool dm2_bottom_up(DM2State *s, uint32_t start, uint32_t second,
                           unsigned height, size_t row)
 {
-    return (s->packing == SGI_PACK_444_8 || s->packing == SGI_PACK_444_10) &&
-           height > 2 && start == (height - 2) * row && second == start + row;
+    if (!(s->packing == SGI_PACK_444_8 || s->packing == SGI_PACK_444_10) ||
+        height <= 2) {
+        return false;
+    }
+    return (start == (height - 2) * row && second == start + row) ||
+           (start == (height - 1) * row && second == start - row);
 }
 
 /* A completed output slot: unpack its frame, show it, give it to the sink. */
