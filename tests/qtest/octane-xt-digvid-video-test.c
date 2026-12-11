@@ -54,6 +54,7 @@
 #define F_FIELD         0x80u
 #define F_DONE(k)       (0x100u << (k))
 #define FIELD_NS        16683333    /* 525 timing, 1001/60000 s */
+#define FIELD_NS_625    20000000    /* 625 timing, 1/50 s */
 
 enum { P8, P10, P10L, P10R, PACKINGS };
 static const char *const packing_name[] = { "8", "10", "10in16l", "10in16r" };
@@ -62,6 +63,7 @@ static QTestState *qts;
 static uint64_t slot_host = SLOT0_HOST;
 static char *flash_path;
 static unsigned ring_idx[2];
+static unsigned field_ns = FIELD_NS;
 
 static void wr(uint32_t off, uint32_t value)
 {
@@ -117,6 +119,17 @@ static void send_record(unsigned w, unsigned field_h)
     send_record_bytes(m);
 }
 
+/* The 625 timing record: 864 by 625 samples, field 2 from line 313. */
+static void send_record_625(unsigned w, unsigned field_h)
+{
+    uint8_t m[24] = {
+        18, 0, 0xa2, 6, 0x03, 0x60, w >> 8, w, 0x02, 0x71,
+        field_h >> 8, field_h, 0x01, 0x39, field_h >> 8, field_h, 22, 23, 1,
+    };
+
+    send_record_bytes(m);
+}
+
 /* The driver's attach, again after a machine reset has cleared the board. */
 static void attach(void)
 {
@@ -156,7 +169,7 @@ static void play_at(const uint8_t *mem, size_t len, uint32_t off,
     wr(START_OUT, start);
     wr(CTL_OUT, (1u << 1) | 0xea040 | 0x10000);
     for (unsigned i = 0; i < fields; i++) {
-        qtest_clock_step(qts, FIELD_NS);
+        qtest_clock_step(qts, field_ns);
         g_assert_cmphex(ring_pop(0) & 0x80, ==, 0x80);
     }
 }
@@ -171,6 +184,8 @@ static void play(const uint8_t *mem, size_t len, unsigned fields)
 
 typedef struct Frame {
     unsigned w, h, depth;
+    /* The Y4M frame rate, "30000:1001" when NULL. */
+    const char *rate;
     uint16_t *y, *cb, *cr;
 } Frame;
 
@@ -261,8 +276,8 @@ static GString *y4m_header(const Frame *f)
 {
     GString *s = g_string_new(NULL);
 
-    g_string_printf(s, "YUV4MPEG2 W%u H%u F30000:1001 It A0:0 C422%s\n",
-                    f->w, f->h, f->depth == 10 ? "p10" : "");
+    g_string_printf(s, "YUV4MPEG2 W%u H%u F%s It A0:0 C422%s\n", f->w, f->h,
+                    f->rate ?: "30000:1001", f->depth == 10 ? "p10" : "");
     return s;
 }
 
@@ -476,20 +491,27 @@ static void send_record_1080i(void)
     send_record_bytes(m);
 }
 
+enum { R525, R625, R1080 };
+/* The two starts of a bottom-up frame: none, or on its last two lines. */
+enum { FORWARD, ASCENDING, DESCENDING };
+
 /*
  * An RGB packing, a frame of rw by rh pixels: 444_8 (3 bytes a pixel,
  * 1,049,760 for 720 by 486) or 444_10 (a 32-bit word a pixel, the
- * 10_10_10_2 layout), reaches the sink as 4:2:2 Y4M of the same depth. @hd
- * sends the 1080i record, else the 525 one. @bottom_up stores the frame as
- * a Flame run was seen to, from offset 0 with the starts on the last two
- * lines.
+ * 10_10_10_2 layout), reaches the sink as 4:2:2 Y4M of the same depth.
+ * @raster picks the 1080i, 625 or 525 record. @order stores the frame as a
+ * Flame run was seen to, from offset 0 with the starts on the last two lines:
+ * the first on the last-but-one line and the second on the last (ASCENDING),
+ * or the other way round (DESCENDING).
  * The BT.601 conversion pinned here is a model choice (an approximation),
  * not the board's.
  */
-static void rgb_frame(const char *packing, unsigned depth, bool hd,
-                      bool bottom_up)
+static void rgb_frame(const char *packing, unsigned depth, unsigned raster,
+                      unsigned order)
 {
-    const unsigned rw = hd ? 1920 : 720, rh = hd ? 1080 : 486;
+    const bool hd = raster == R1080, pal = raster == R625;
+    const bool bottom_up = order != FORWARD;
+    const unsigned rw = hd ? 1920 : 720, rh = hd ? 1080 : pal ? 576 : 486;
     unsigned bpp = depth == 8 ? 3 : 4, step = depth == 8 ? 1 : 2;
     unsigned scale = depth == 8 ? 1 : 4, tol = depth == 8 ? 1 : 2;
     size_t row = rw * bpp, off = bottom_up ? 0 : 0x1000;
@@ -503,8 +525,8 @@ static void rgb_frame(const char *packing, unsigned depth, bool hd,
     g_autofree uint8_t *mem = g_malloc0(row * rh);
     g_autofree char *data = NULL;
     g_autofree char *header = g_strdup_printf(
-        "YUV4MPEG2 W%u H%u F30000:1001 It A0:0 C422%s\n", rw, rh,
-        depth == 8 ? "" : "p10");
+        "YUV4MPEG2 W%u H%u F%s It A0:0 C422%s\n", rw, rh,
+        pal ? "25:1" : "30000:1001", depth == 8 ? "" : "p10");
     const uint8_t *p;
     gsize len;
 
@@ -525,7 +547,7 @@ static void rgb_frame(const char *packing, unsigned depth, bool hd,
             }
         }
     }
-    if (!hd && depth == 8) {
+    if (raster == R525 && depth == 8) {
         g_assert_cmpuint(row * rh, ==, 1049760);
     }
     start(props, cmd);
@@ -535,15 +557,20 @@ static void rgb_frame(const char *packing, unsigned depth, bool hd,
     }
     if (hd) {
         send_record_1080i();
+    } else if (pal) {
+        send_record_625(rw, rh / 2);
+        field_ns = FIELD_NS_625;
     } else {
         send_record(rw, rh / 2);
     }
     if (bottom_up) {
-        wr(GIF(0x24), (rh - 1) * row);
+        wr(GIF(0x24), (order == ASCENDING ? rh - 1 : rh - 2) * row);
     }
-    play_at(mem, row * rh, off, bottom_up ? (rh - 2) * row : off, 2);
+    play_at(mem, row * rh, off,
+            bottom_up ? (order == ASCENDING ? rh - 2 : rh - 1) * row : off, 2);
     sink_wait(1);
     slot_host = SLOT0_HOST;
+    field_ns = FIELD_NS;
     g_assert_true(g_file_get_contents(path, &data, &len, NULL));
     g_assert_cmpuint(len, ==, strlen(header) + 6 + rw * rh * 2 * step);
     g_assert_cmpmem(data, strlen(header), header, strlen(header));
@@ -581,7 +608,7 @@ static void rgb_frame(const char *packing, unsigned depth, bool hd,
 
 static void rgb_output(const char *packing, unsigned depth)
 {
-    rgb_frame(packing, depth, false, false);
+    rgb_frame(packing, depth, R525, FORWARD);
 }
 
 static void test_rgb_444_8(void)
@@ -597,28 +624,43 @@ static void test_rgb_444_10(void)
 /* Flame's HD raster: 1080i, 2200 by 1125 samples, a frame of 6.2 or 8.3 MB. */
 static void test_rgb_444_8_1080(void)
 {
-    rgb_frame("444_8", 8, true, false);
+    rgb_frame("444_8", 8, R1080, FORWARD);
 }
 
 static void test_rgb_444_10_1080(void)
 {
-    rgb_frame("444_10", 10, true, false);
+    rgb_frame("444_10", 10, R1080, FORWARD);
 }
 
 /* The bottom-up start rule at 1080 lines, the starts 8 MB into the slot. */
 static void test_rgb_444_10_1080_bottom_up(void)
 {
-    rgb_frame("444_10", 10, true, true);
+    rgb_frame("444_10", 10, R1080, ASCENDING);
+}
+
+/*
+ * Flame 9.5.1's 625 frame, 576 lines, is bottom-up with the starts the other
+ * way round: the first on the last line, the second on the last-but-one.
+ */
+static void test_rgb_625_descending(void)
+{
+    rgb_frame("444_8", 8, R625, DESCENDING);
+}
+
+static void test_rgb_625_ascending(void)
+{
+    rgb_frame("444_8", 8, R625, ASCENDING);
 }
 
 /*
  * A 16 by 16 frame whose memory row m is flat grey 16 + 8 * m, starts at its
- * last-but-one line and a second start @start2_adj bytes past the last line's
- * start. Returns the Y of video lines 0 and 1 from the sink. Flat rows cannot
- * tell a flip of the frame from a per-field upward read.
+ * last-but-one line (or, with @desc, its last line) and a second start
+ * @start2_adj bytes past the other of the last two lines. Returns the Y of
+ * video lines 0 and 1 from the sink. Flat rows cannot tell a flip of the
+ * frame from a per-field upward read.
  */
-static void starts_frame(const char *packing, bool rgb, int start2_adj,
-                         uint8_t y[2])
+static void starts_frame(const char *packing, bool rgb, bool desc,
+                         int start2_adj, uint8_t y[2])
 {
     enum { BW = 16, BH = 16 };
     bool ten = !strcmp(packing, "444_10");
@@ -650,8 +692,8 @@ static void starts_frame(const char *packing, bool rgb, int start2_adj,
     }
     start(props, cmd);
     send_record(BW, BH / 2);
-    wr(GIF(0x24), (BH - 1) * row + start2_adj);
-    play_at(mem, row * BH, 0, (BH - 2) * row, 2);
+    wr(GIF(0x24), (desc ? BH - 2 : BH - 1) * row + start2_adj);
+    play_at(mem, row * BH, 0, (desc ? BH - 1 : BH - 2) * row, 2);
     sink_wait(1);
     g_assert_true(g_file_get_contents(path, &data, &len, NULL));
     g_assert_cmpuint(len, ==, strlen(header) + 6 + BW * BH * 2 * step);
@@ -680,7 +722,7 @@ static void test_rgb_bottom_up(void)
 {
     uint8_t y[2];
 
-    starts_frame("444_8", true, 0, y);
+    starts_frame("444_8", true, false, 0, y);
     g_assert_cmpint(abs(y[0] - grey_y(16 + 8 * 15)), <=, 1);
     g_assert_cmpint(abs(y[1] - grey_y(16 + 8 * 14)), <=, 1);
 }
@@ -689,7 +731,7 @@ static void test_rgb_10_bottom_up(void)
 {
     uint8_t y[2];
 
-    starts_frame("444_10", true, 0, y);
+    starts_frame("444_10", true, false, 0, y);
     g_assert_cmpint(abs(y[0] - grey_y(16 + 8 * 15)), <=, 1);
     g_assert_cmpint(abs(y[1] - grey_y(16 + 8 * 14)), <=, 1);
 }
@@ -698,16 +740,29 @@ static void test_no_flip_other_second_start(void)
 {
     uint8_t y[2];
 
-    starts_frame("444_8", true, 48, y);
+    starts_frame("444_8", true, false, 48, y);
     g_assert_cmpint(abs(y[0] - grey_y(16 + 8 * 14)), <=, 1);
     g_assert_cmpint(abs(y[1] - grey_y(16 + 8 * 15)), <=, 1);
+}
+
+/*
+ * A first start on the last line flips only with the second one row earlier;
+ * any other second reads forward, with unwritten (black) memory after it.
+ */
+static void test_no_flip_descending_other_second_start(void)
+{
+    uint8_t y[2];
+
+    starts_frame("444_8", true, true, 48, y);
+    g_assert_cmpint(abs(y[0] - grey_y(16 + 8 * 15)), <=, 1);
+    g_assert_cmpint(abs(y[1] - grey_y(0)), <=, 1);
 }
 
 static void test_no_flip_422(void)
 {
     uint8_t y[2];
 
-    starts_frame("8", false, 0, y);
+    starts_frame("8", false, false, 0, y);
     g_assert_cmpint(y[0], ==, 16 + 8 * 14);
     g_assert_cmpint(y[1], ==, 16 + 8 * 15);
 }
@@ -1246,8 +1301,8 @@ static void capture(bool first)
         wr(START_IN, 0);
     }
     wr(CTL_IN, (1u << 1) | 0xa040 | 0x10000);
-    qtest_clock_step(qts, FIELD_NS);
-    qtest_clock_step(qts, FIELD_NS);
+    qtest_clock_step(qts, field_ns);
+    qtest_clock_step(qts, field_ns);
 }
 
 static uint8_t *guest_read(uint64_t host, size_t len)
@@ -1484,9 +1539,11 @@ static void test_source_rgb_444_10(void)
  * line last. Each picture row has its own grey, so a flip or a frame cut short
  * at the start line shows.
  */
-static void source_rgb_bottom_up(const char *packing, unsigned depth)
+static void source_rgb_bottom_up(const char *packing, unsigned depth,
+                                 unsigned raster, unsigned order)
 {
-    const unsigned w = SD_W, h = SD_H, bpp = depth == 8 ? 3 : 4;
+    const bool pal = raster == R625;
+    const unsigned w = SD_W, h = pal ? 576 : SD_H, bpp = depth == 8 ? 3 : 4;
     const unsigned pages = (w * h * bpp + 0x3fff) >> 14;
     const unsigned scale = depth == 8 ? 1 : 4;
     const size_t row = w * bpp;
@@ -1495,8 +1552,10 @@ static void source_rgb_bottom_up(const char *packing, unsigned depth)
     g_autofree char *dm2 = g_strdup_printf(",x-packing=%s", packing);
     g_autofree uint8_t *got = NULL;
     Frame *f = frame_new(w, h, 8, 0);
-    GString *file = y4m_header(f);
+    GString *file;
 
+    f->rate = pal ? "25:1" : NULL;
+    file = y4m_header(f);
     for (unsigned i = 0; i < w * h; i++) {
         f->y[i] = 20 + i / w % 200;
     }
@@ -1513,9 +1572,11 @@ static void source_rgb_bottom_up(const char *packing, unsigned depth)
     }
     wr(RING_RESET_IN, 0);
     ring_idx[1] = 0;
-    wr(START_IN, (h - 2) * row);
-    wr(GIF(0x4c), (h - 1) * row);
+    wr(START_IN, (order == ASCENDING ? h - 2 : h - 1) * row);
+    wr(GIF(0x4c), (order == ASCENDING ? h - 1 : h - 2) * row);
+    field_ns = pal ? FIELD_NS_625 : FIELD_NS;
     capture(false);
+    field_ns = FIELD_NS;
     got = guest_read(IN_HOST, row * h);
     for (unsigned r = 0; r < h; r++) {
         int want = channel(255.0 / 219 * (20 + (h - 1 - r) % 200 - 16));
@@ -1543,12 +1604,22 @@ static void source_rgb_bottom_up(const char *packing, unsigned depth)
 
 static void test_source_rgb_bottom_up(void)
 {
-    source_rgb_bottom_up("444_8", 8);
+    source_rgb_bottom_up("444_8", 8, R525, ASCENDING);
 }
 
 static void test_source_rgb_10_bottom_up(void)
 {
-    source_rgb_bottom_up("444_10", 10);
+    source_rgb_bottom_up("444_10", 10, R525, ASCENDING);
+}
+
+static void test_source_rgb_625_descending(void)
+{
+    source_rgb_bottom_up("444_8", 8, R625, DESCENDING);
+}
+
+static void test_source_rgb_625_ascending(void)
+{
+    source_rgb_bottom_up("444_8", 8, R625, ASCENDING);
 }
 
 /* A 1080i source: the RGB word of a 1920 by 1080 frame, 8.3 MB, in the slot. */
@@ -2164,12 +2235,18 @@ int main(int argc, char **argv)
                    test_rgb_444_10_1080);
     qtest_add_func("/octane2/xt-digvid-video/rgb-444-10-1080-bottom-up",
                    test_rgb_444_10_1080_bottom_up);
+    qtest_add_func("/octane2/xt-digvid-video/rgb-625-descending",
+                   test_rgb_625_descending);
+    qtest_add_func("/octane2/xt-digvid-video/rgb-625-ascending",
+                   test_rgb_625_ascending);
     qtest_add_func("/octane2/xt-digvid-video/rgb-bottom-up",
                    test_rgb_bottom_up);
     qtest_add_func("/octane2/xt-digvid-video/rgb-10-bottom-up",
                    test_rgb_10_bottom_up);
     qtest_add_func("/octane2/xt-digvid-video/no-flip-other-second-start",
                    test_no_flip_other_second_start);
+    qtest_add_func("/octane2/xt-digvid-video/no-flip-descending-other-second-"
+                   "start", test_no_flip_descending_other_second_start);
     qtest_add_func("/octane2/xt-digvid-video/no-flip-422", test_no_flip_422);
     qtest_add_func("/octane2/xt-digvid-video/mismatched-packing",
                    test_mismatched_packing);
@@ -2207,6 +2284,10 @@ int main(int argc, char **argv)
                    test_source_rgb_444_10);
     qtest_add_func("/octane2/xt-digvid-video/source-rgb-bottom-up",
                    test_source_rgb_bottom_up);
+    qtest_add_func("/octane2/xt-digvid-video/source-rgb-625-descending",
+                   test_source_rgb_625_descending);
+    qtest_add_func("/octane2/xt-digvid-video/source-rgb-625-ascending",
+                   test_source_rgb_625_ascending);
     qtest_add_func("/octane2/xt-digvid-video/source-rgb-10-bottom-up",
                    test_source_rgb_10_bottom_up);
     qtest_add_func("/octane2/xt-digvid-video/source-rgb-444-10-1080",

@@ -1653,11 +1653,16 @@ A model run of Flame (*software expectation*, :src:`flame-9.5.1`) showed a
 720 by 486 ``444_8`` output that programs the first start address as the last-but-one line, 484 rows
 of 2,160 bytes in, the second as the last line, one row on, a 243-line field
 and a 540-word line size, with the buffer mapped from offset 0. That reads as a
-bottom-up frame, as SGI images are. When the first start is the frame's
-second-to-last line and the second is the next one, and the packing is
-``444_8``, the model reads the frame
-from offset 0 and flips it so the first stored line is the last video line.
-Which field is first in time, and whether the board reads each field upward
+bottom-up frame, as SGI images are. On a 625-line project (720 by 576) a
+model run of Flame 9.5.1 with ``x-packing=444_8`` programs the pair the other
+way round, on both pipes: the first start ``0x12f390`` (line 575, the last)
+and the second ``0x12eb20`` (line 574), with the same 2,160-byte rows
+(*software expectation*, :src:`flame-9.5.1`). Those are the registers'
+contents read after Flame programmed them, not a trace of the order of the
+writes. When the two starts are the frame's last two lines in either order, and the
+packing is ``444_8`` or ``444_10``, the model reads the frame from offset 0
+and flips it so the first stored line is the last video line. Which field is
+first in time at each timing, and whether the board reads each field upward
 by two lines or the frame as a flip, are *unknown*; the flip is an
 *approximation* that gives an upright picture.
 
@@ -2901,9 +2906,9 @@ an *approximation*; the last column says what would settle it.
        raster block against a capture of a frame in memory; the second
        start address and the line order against a capture, which would
        also settle the ``444_8`` bottom-up detection (starts at the last two
-       lines, read as a flip) against the board's read order; the qtest's
-       flat-grey rows cannot tell a flip of the frame from a per-field upward
-       read
+       lines in either order, read as a flip) against the board's read
+       order; the qtest's flat-grey rows cannot tell a flip of the frame
+       from a per-field upward read
    * - Field period
      - derived from the latest timing record (line period from the
        samples per line and the luma clock, frame period from the lines per
