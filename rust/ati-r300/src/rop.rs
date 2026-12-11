@@ -124,7 +124,7 @@ pub fn store(
             return Ok(false);
         }
     }
-    let at = c.offset + (y as u64 * c.pitch_px as u64 + px) * 4;
+    let at = c.offset + c.layout.addr(x as u32, y as u32);
     let mut b = [0u8; 4];
     if (c.mask != 15 || cfg.blend.is_some()) && !vram.read(at, &mut b) {
         return Err(Outside(at));

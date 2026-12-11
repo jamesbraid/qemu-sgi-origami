@@ -13,6 +13,8 @@ mod monitor;
 mod order;
 mod registers;
 mod stream;
+mod surfaces;
+mod tile_ib;
 mod tiled;
 mod tiling;
 mod tiling_vectors;
