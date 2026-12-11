@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Command buffers of Mesa 26.2.4 on the Prism's Linux guest (`R300_DEBUG=notiling`), one
-//! `DRM_RADEON_CS` each as the kernel's checker received them: the relocated offsets are still 0.
-//! Each is a 64 by 64 clear and one draw, or the 1024 by 768 clear of the KMS demo.
+//! Mesa 26.2.4 command buffers from the Prism's Linux guest, one `DRM_RADEON_CS` each, before the
+//! kernel relocates them. The colour buffers are linear (`RADEON_DEBUG=notiling`; Mesa ignores `R300_DEBUG`).
 
 #[rustfmt::skip]
 pub const BLEND: &[u32] = &[

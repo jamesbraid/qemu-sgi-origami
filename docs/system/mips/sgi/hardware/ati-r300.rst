@@ -772,7 +772,8 @@ Tiled colour, depth and texture surfaces
 
 Mesa's gallium r300 driver (26.2.4) tiles every surface it can by default. The
 colour buffer is micro and macro tiled, the depth buffer is micro tiled even
-with ``R300_DEBUG=notiling``, and a texture takes the tile bits of
+with ``RADEON_DEBUG=notiling`` (the switch Mesa reads; ``R300_DEBUG`` had
+no effect in a model run of this build), and a texture takes the tile bits of
 ``TX_OFFSET``. The chip swizzles the address in the colour buffer unit, the Z
 unit, the texture sampler and the scan-out from the tile bits; software only
 sets them. Mesa passes ``RADEON_CS_KEEP_TILING_FLAGS`` and never sets
@@ -949,7 +950,8 @@ Prism's image carries is *unknown*. Nothing here says what the silicon does.
 
 A stream shaped like Mesa's, for a clear and a triangle on a 64 by 64
 ``ARGB8888`` buffer, runs on the engine with the buffer linear (the client sets
-``R300_DEBUG=notiling``) or with Mesa's default tiling
+``RADEON_DEBUG=notiling``; in a model run the same program sent 3 command buffers with it and
+18 without) or with Mesa's default tiling
 (:ref:`sgi-ati-r300-tiled-3d`):
 
 - Mesa's clear is one ``PRIM_POINTS`` immediate draw whose ``GA_POINT_SIZE`` is
@@ -971,7 +973,8 @@ A stream shaped like Mesa's, for a clear and a triangle on a 64 by 64
   (prefetch) on a draw without an index buffer, and Linux counts arrays with
   the low five bits only; the model does the same, so the bit has no other
   effect.
-- Mesa 26.2.4 on the Prism's guest (*observed*, with ``R300_DEBUG=notiling``) writes
+- Mesa 26.2.4 (a *software expectation*, seen in a model run on the Prism's guest
+  with ``RADEON_DEBUG=notiling``) writes
   select 7 in a vertex-program source swizzle for each component the
   destination's write mask drops: a ``vec2`` varying writes ``x`` and ``y`` and
   names ``7`` for the rest, and ``gl_PointSize`` writes ``x`` alone. Selects 6
