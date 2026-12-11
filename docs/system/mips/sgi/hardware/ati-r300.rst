@@ -602,6 +602,170 @@ across and one down; the guides give no formula, so it is an *approximation*,
 and Mesa's driver adds a small bias correction that says the chip runs slightly
 low against it.
 
+.. _sgi-ati-r300-points:
+
+Points and point sprites
+========================
+
+The engine fills a point as the axis-aligned rectangle its size gives, centred
+on its vertex, in one pass; it is not cut into triangles. Mesa's gallium r300
+driver issues three kinds of point: the clear of a whole buffer (one point as
+large as the buffer), the readback of a tiled buffer (one textured point per
+region, a point sprite that copies a rectangle) and GL points and point sprites
+whose size comes from the vertex program. Sources: AMD's R3xx and R5xx guides,
+Mesa 26.2.4 (:src:`mesa 96cb43121031 src/gallium/drivers/r300/r300_state.c`),
+Linux ``eb5ca12536d3`` and the shipped Onyx4 IRIX GL driver (image sha256
+``f3342b4598e524338af90dcc208f08f93423ed3c49f19e47feb2bf40c625ef2e``), read in
+:src:`voyager bbda6449 software/linux-sn2/r300-points.md`. The guest dumps are
+the command buffers Mesa sent in run ``linux-20261210T213625-6f0a18``. Nothing
+here is a measurement of a chip.
+
+Size
+----
+
+``GA_POINT_SIZE`` (``0x421c``) holds the half width in bits 31:16 and the half
+height in bits 15:0, 16 bits each, in subsamples: 1/12 pixel when
+``GB_TILE_CONFIG`` bit 16 is clear and 1/16 when set
+(:src:`amd-r3xx-3d-registers-1.0 pp. 22, 30-31`), *established*. Linux never
+sets the bit, and Mesa and the IRIX driver both write
+``trunc(size * 6)``, a *software expectation* that the unit is 1/12; the IRIX
+packet builder puts the width in the high half (the shipped Onyx4 IRIX GL
+driver, image sha256 ``f3342b45...`` at ``0x7b109c`` to ``0x7b10e8``). Voyager's
+earlier page had the halves the other way round and was corrected. Mesa's
+values decode exactly (the decode *established*, the values a *software
+expectation* seen in the command buffers of a model run): ``0x18001200`` is 1024 by 768 pixels, ``0x01800180`` is 64 by
+64, ``0x018000c0`` is 64 by 32 and ``0x00060006`` is one pixel.
+
+A size of 0 gives a rectangle with no area, which covers no pixel, *inferred*.
+A plain GL point is clamped to one pixel by ``GA_POINT_MINMAX``, a Mesa
+setting; the model has no minimum of its own.
+
+The engine works on a 1/16 pixel grid. A whole or half pixel size at a whole
+or half pixel position is exact; another value is rounded to the nearest
+sixteenth and can differ from the chip's twelfths by up to 1/32 pixel, an
+*approximation*. It matters only when an edge lands that close to a pixel
+centre: a one-pixel point at x = 9.96 is the pixel 10 on a 1/12 grid (the
+position rounds to 10.0) and the pixel 9 here (it rounds to 9.9375).
+
+Which pixels a point covers
+---------------------------
+
+A pixel is covered when its centre lies inside the rectangle: ``GB_MSPOS0`` and
+``GB_MSPOS1`` (``0x66666666``, ``0x06666666``, Mesa's values) put every sample
+at the pixel centre, decode *established* and values a *software expectation*
+(:src:`amd-r3xx-3d-registers-1.0 p. 28`). A centre exactly on an edge follows
+``SC_EDGERULE.ER_POINT``. Mesa writes the register as ``0x2da49525`` for every
+primitive, so ``ER_POINT`` is 9, which AMD's table reads "left out, right in,
+top in, bottom out" (:src:`amd-r3xx-3d-registers-1.0 pp. 36-38`): a centre on
+the left edge is not covered, on the right edge it is, on the top edge it is and
+on the bottom edge it is not. The decode is *established* and the value a
+*software expectation*. AMD's prose for the field says bit 0 makes a sample
+on a bottom edge count as inside, which contradicts its own table; the table is
+used, because with it ``ER_TRI`` 5 reads as the usual top-left triangle rule.
+Which edge is the top of a point is *unknown*: the engine takes the smaller
+window y. The engine does not read ``SC_EDGERULE``; every point uses 9.
+
+So with the vertex on a pixel centre an odd whole pixel size has no ties and
+covers that many pixels centred on it, and an even size has its edges on
+centres and covers ``c - n/2 + 1`` to ``c + n/2`` across and ``c - n/2`` to
+``c + n/2 - 1`` down; with the vertex on a pixel corner it is the other way
+round. This is *inferred* from the two rules above. The point's depth is its
+vertex z over the whole rectangle, with no slope, and its colours are the
+vertex's own; the clip rectangles, their rule and the scissor cut it as they
+cut a triangle.
+
+Clipping and the guard band
+---------------------------
+
+A clear or a blit writes ``VAP_CLIP_CNTL`` ``0x10000`` (``CLIP_DISABLE``) and
+``VAP_VTE_CNTL`` ``0x300`` (window coordinates), so nothing is clipped; this is a
+*software expectation* (Mesa 26.2.4, seen in a model run). A draw with the clipper on keeps a point by its depth and by the
+guard band, not by its centre: Mesa sets ``VAP_GB_HORZ_DISC_ADJ`` and
+``VAP_GB_VERT_DISC_ADJ`` (``0x222c``, ``0x2224``) to
+``1 + distance / (2 * scale)``, so a point whose centre is outside the viewport by less than half
+its largest size is kept (*software expectation*, Mesa 26.2.4
+``r300_state.c``), and the rectangle then shows as much of itself as the
+scissor leaves. The engine drops a point whose centre is behind the eye or
+outside the depth range, and, when the adjust registers have been written, one
+whose centre has ``|x|`` or ``|y|`` above the adjust times ``w`` (that the
+discard test has this form is *inferred*). With the registers at zero it
+applies no horizontal or vertical test. A point whose centre is beyond the
+range setup holds is dropped with a note, as a triangle is.
+
+The size from the vertex
+------------------------
+
+When ``VAP_OUT_VTX_FMT_0`` bit 16 is set the size comes from the vertex program
+instead: the first channel of the output register after the position (slot 1,
+channel X), in pixels, square, and ``GA_POINT_SIZE`` is not used. The half size
+is clamped to ``GA_POINT_MINMAX`` (``0x4230``), the smallest in bits 15:0 and
+the largest in bits 31:16, in the same subsamples. With the bit clear
+``GA_POINT_SIZE`` rules and ``GA_POINT_MINMAX`` is ignored (every clear and blit
+in the dumps has it at 0 and a large size). The bit and the clamp are
+*established* for R5xx (:src:`amd-r5xx-acceleration-1.5 p. 142`) and *inferred* for R3xx;
+Mesa programs the clamp as ``trunc(size * 6)`` and the engine truncates the
+vertex size the same way, an *approximation*, because no source says how the
+chip rounds it. Unknown: how the chip rounds a vertex size, what the multiplier
+in the point sprite state vector 1030 does (Mesa never writes it; the IRIX driver
+writes the GL size there), and the order of the clamp when the smallest exceeds
+the largest. The engine raises to the smallest first and then caps at the
+largest, so the largest wins; Mesa never sets them that way.
+
+Texture coordinates for a point
+-------------------------------
+
+A point can carry coordinates the setup unit makes up. ``GB_ENABLE`` bit 0
+turns it on for points and a two-bit source per texture starts at bit 16; a
+source of 0 takes the vertex program's coordinates and 1 and 2 stuff them
+(:src:`amd-r3xx-3d-registers-1.0 pp. 25-27`), *established*. The corner values
+are in ``GA_POINT_S0``, ``T0`` (``0x4200``, ``0x4204``) and ``S1``, ``T1``
+(``0x4208``, ``0x420c``): ``S0, T0`` belong to the lower-left corner, the one with
+the larger window y, and ``S1, T1`` to the upper-right corner. AMD does not say
+which way lower points in window coordinates; Mesa's blitter, its sprite mode
+and the IRIX driver (image sha256 ``f3342b45...`` at ``0x7d74e8`` to
+``0x7d74f4``) all agree, a *software expectation*. The coordinates run linearly
+across the rectangle, evaluated at each pixel centre, so a pixel at (cx, cy) in
+a rectangle from (x0, y0) to (x1, y1) gets
+``S = S0 + (cx - x0) / (x1 - x0) * (S1 - S0)`` and
+``T = T1 + (cy - y0) / (y1 - y0) * (T0 - T1)``, which is *inferred* (AMD:
+the values are loaded from registers). The other two corners follow, so S
+depends on x only and T on y only.
+
+A stuffed texture takes two words, S and T, in the rasteriser's input packet at
+the place its number gives among the vertex textures; ``RS_IP`` routes them to
+the fragment program as for any texture, and a texture with vertex
+coordinates keeps them (AMD R5xx p. 67). What the third component R of source 2
+is for a point is *unknown*, and nothing reads it: the readback blit uses source 2
+with a two-word packet, so the engine stuffs S and T for both sources. A texture
+whose source is set while ``GB_ENABLE`` bit 0 is clear keeps the vertex
+program's coordinates, where R5xx stuffs zeros (*inferred* for points).
+
+Mesa's readback of a tiled buffer is one point of the region's size at its
+centre, with ``GA_POINT_SIZE`` the region, ``GB_ENABLE`` ``0x00020001``,
+``GA_POINT_S0``, ``T0``, ``S1``, ``T1`` the region's corner texel coordinates over
+the texture size (``x1/w``, ``y2/h``, ``x2/w``, ``y1/h``), ``RS_IP_0``
+``0x01610000``, ``RS_COUNT`` ``0x00040002``, ``RS_INST_0`` ``0x8``, (a *software expectation*: Mesa 26.2.4's 15 draws of
+one pixel in a model run). For
+the 64 by 64 buffer, with ``S0, T0, S1, T1`` of 0, 1, 1, 0, pixel (x, y) gets
+``S = (x + 0.5) / 64`` and ``T = (y + 0.5) / 64``: texel (x, y), the identity,
+and exchanging ``T0`` and ``T1`` flips it, the test that tells the corner
+orientation. A one-pixel point cannot (the centre of a one-pixel rectangle is
+the mean of its corners either way), so the orientation is what the guest's
+single-pixel reads leave open.
+
+Mesa's sprite origin follows the GL default (upper left) for a window and
+inverts it for a framebuffer object: ``UPPER_LEFT`` writes ``T0`` 1.0 and ``T1``
+0.0, ``LOWER_LEFT`` the reverse. An 8 by 8 sprite at (16, 16) with
+``LOWER_LEFT`` gives pixel (13, 13) ``S = 0.1875``, ``T = 0.8125`` (derived
+from this section's rules and the GL ``gl_PointCoord`` definition; no dump has
+a sprite).
+
+Not modelled: the user clip plane expansion of a point (``PS_UCP_MODE``),
+point sprite state vectors 1030 and 1031 and anti-aliased points.
+``x-gpu=on`` draws points exactly as ``x-gpu=off`` does: the rectangle, the
+texture lookup and the colour and depth stores run on the host for both back
+ends, and only the vertex and fragment programs may run on the adapter.
+
 .. _sgi-ati-r300-tiled-3d:
 
 Tiled colour, depth and texture surfaces
