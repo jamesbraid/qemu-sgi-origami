@@ -491,14 +491,14 @@ class Build:
             kept.write_text(summary + '\n', encoding='utf-8')
 
     def meson_test(self, logbase, args, expect, processes=None,
-                   setup='qemu:thorough'):
+                   setup='qemu:thorough', rebuild=True):
         """Run one Meson test invocation and check its JUnit report."""
         # The big launch qtests size their memory check by it.
         env = dict(os.environ)
         if processes:
             env['QEMU_TEST_PROCESSES'] = str(processes)
         try:
-            run(self.meson_command(logbase, args, processes, setup),
+            run(self.meson_command(logbase, args, processes, setup, rebuild),
                 env=env)
         except subprocess.CalledProcessError:
             self.report_failures(logbase)
@@ -586,6 +586,8 @@ def build(args):
         configure = [f'{arg},{IA64_TARGET}' if arg.startswith('--target-list=')
                      and args.ia64 else arg for arg in CONFIGURE_ARGS]
         run([SOURCE / 'configure', *configure], cwd=path)
+    if getattr(args, 'configure_only', False):
+        return
     # The image installs this group, so the check needs no network. Allow
     # PyPI only when asked, for hosts whose Python lacks it.
     ensure = [path / 'pyvenv/bin/python3',
@@ -1314,7 +1316,7 @@ LONGEST_FUNCTIONAL_FIRST = ('full-linux', 'full-rom', 'full-prom',
 
 
 def full_functional(build):
-    """Run the boots, the ROM suite, the unit tests and the crates, at once.
+    """Run the boots, the ROM suite and the unit tests, at once.
 
     Each is its own Meson invocation, because the cases to run are a
     per-invocation argument, with its own report and expected cases, so
@@ -1336,18 +1338,20 @@ def full_functional(build):
     expected = build.path / 'full-unit.expected'
     build.list_meson_tests(expected, '--suite', 'qemu:sgi-unit')
     jobs.append(('full-unit', ['--suite', 'qemu:sgi-unit'], expected))
-    # Every SGI crate's cargo tests; a pull request runs only the crates it
-    # edits (smoke).
-    expected = build.path / 'full-rust-crates.expected'
-    build.list_meson_tests(expected, '--suite', 'qemu:sgi-rust-crates')
-    jobs.append(('full-rust-crates', ['--suite', 'qemu:sgi-rust-crates'],
-                 expected))
 
     order = {logbase: place
              for place, logbase in enumerate(LONGEST_FUNCTIONAL_FIRST)}
     jobs.sort(key=lambda job: order.get(job[0], len(order)))
     build.meson_tests_concurrently(jobs, FUNCTIONAL_PROCESSES, names,
-                                   ['sgi-unit', 'sgi-rust-crates'])
+                                   ['sgi-unit'])
+
+
+def full_rust_crates(build):
+    """Run every SGI crate's cargo tests without building QEMU C targets."""
+    expected = build.path / 'full-rust-crates.expected'
+    build.list_meson_tests(expected, '--suite', 'qemu:sgi-rust-crates')
+    build.meson_test('full-rust-crates', ['--suite', 'qemu:sgi-rust-crates'],
+                     expected, rebuild=False)
 
 
 def read_durations(path):
@@ -1359,14 +1363,9 @@ def read_durations(path):
     return durations
 
 
-# What the functional part costs the job that runs it, in seconds of wall
-# time: the job reaches its first qtest later than a qtest job does, because
-# it builds the functional prerequisites and then runs the script suites,
-# boots, ROMs and unit tests first. In full runs 46313, 46385 and 46406 that
-# job started its first qtest 594 to 618 seconds in, against a median of
-# 291 to 370 for the other two jobs of the same run: 248, 264 and 303
-# seconds later. Refresh it from a later full run.
-FUNCTIONAL_LOAD_S = 260
+# Wall-time preload of full-part-1 before qtests start (boots, ROMs and unit
+# tests at 4 workers: ~175 s Linux boot plus ~45 s for prereqs and tail).
+FUNCTIONAL_LOAD_S = 220
 
 
 def qtest_shards(tests, durations, count, preload=None,
@@ -1455,11 +1454,13 @@ QTEST_PART = re.compile(r'qtest-(?P<index>[1-9]\d*)-of-(?P<count>[1-9]\d*)')
 
 
 def parse_part(text):
-    """Return (functional, index, count) for a part; index is None for none.
+    """Return (functional, rust, index, count) for a part; index is None for none.
 
-    Raise ValueError for anything that is not functional, qtest-K-of-N
+    Raise ValueError for anything that is not functional, rust, qtest-K-of-N
     with K <= N, or functional+qtest-1-of-N.
     """
+    if text == 'rust':
+        return False, True, None, None
     pieces = text.split('+')
     functional = pieces[0] == 'functional'
     rest = pieces[1:] if functional else pieces
@@ -1468,14 +1469,14 @@ def parse_part(text):
     if not rest:
         if not functional:
             raise ValueError(text)
-        return True, None, None
+        return True, False, None, None
     match = QTEST_PART.fullmatch(rest[0])
     if not match or int(match['index']) > int(match['count']):
         raise ValueError(text)
     index, count = int(match['index']), int(match['count'])
     if functional and index != 1:
         raise ValueError(text)
-    return functional, index, count
+    return functional, False, index, count
 
 
 def full_part(text):
@@ -1483,7 +1484,7 @@ def full_part(text):
         parse_part(text)
     except ValueError:
         raise argparse.ArgumentTypeError(
-            f'{text!r} is not functional, qtest-K-of-N or '
+            f'{text!r} is not functional, rust, qtest-K-of-N or '
             'functional+qtest-1-of-N, with K <= N') from None
     return text
 
@@ -1492,11 +1493,14 @@ def full(args):
     build = Build(args.build)
     if args.part is None:
         full_functional(build)
+        full_rust_crates(build)
         full_qtest(build, 1, 1)
         return
-    functional, index, count = parse_part(args.part)
+    functional, rust, index, count = parse_part(args.part)
     if functional:
         full_functional(build)
+    if rust:
+        full_rust_crates(build)
     if index:
         full_qtest(build, index, count)
 
@@ -1648,6 +1652,8 @@ def main(argv=None):
     mode.add_argument('--ia64', action='store_true',
                       help=f'also build {IA64_TARGET}, which the full run '
                            'needs')
+    mode.add_argument('--configure-only', action='store_true',
+                      help='stop after configure without compiling QEMU')
     mode.set_defaults(func=build)
 
     mode = modes.add_parser(
@@ -1707,6 +1713,7 @@ def main(argv=None):
     mode.add_argument('--part', type=full_part,
                       help='run one part, as each full-run job does: '
                            'functional (the boots, ROMs and unit tests), '
+                           'rust (every SGI crate cargo test), '
                            'qtest-K-of-N (share K of the qtests split N '
                            'ways by measured duration) or '
                            'functional+qtest-1-of-N (both, with a smaller '

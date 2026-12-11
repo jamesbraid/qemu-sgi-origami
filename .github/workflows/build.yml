@@ -380,6 +380,85 @@ jobs:
           COMMIT_SHA: ${{ github.sha }}
         run: bash scripts/ci/runner-setup report-failure
 
+  # Run the SGI Rust crate cargo tests in their own job so they do not skew
+  # full-part-1 or wait on QEMU C/ia64 compilation.
+  full-rust:
+    if: ${{ github.server_url != 'https://github.com' && github.event_name == 'workflow_dispatch' && inputs.suite == 'full' }}
+    runs-on: ${{ vars.CI_RUNNER }}
+    timeout-minutes: 60
+    env:
+      CI_STEP: /tmp/ci-current-step
+      FORGE_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+      PART: rust
+    container:
+      image: ${{ vars.CI_JOB_IMAGE }}
+      credentials:
+        username: ${{ vars.CI_REGISTRY_USER }}
+        password: ${{ secrets.CI_BOT_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: docker client
+        run: |
+          echo "full-rust: docker client" > "$CI_STEP"
+          bash scripts/ci/runner-setup docker
+
+      - name: name the runner
+        run: bash scripts/ci/runner-setup describe
+
+      - name: build the QEMU test image
+        run: |
+          echo "full-rust: build the QEMU test image" > "$CI_STEP"
+          bash scripts/ci/runner-setup image
+
+      - name: find the workspace volume
+        run: |
+          echo "full-rust: find the workspace volume" > "$CI_STEP"
+          bash scripts/ci/runner-setup volume
+
+      - name: check the build container can see the checkout
+        run: |
+          echo "full-rust: check the build container can see the checkout" > "$CI_STEP"
+          bash scripts/ci/runner-setup check
+
+      - name: configure QEMU for the SGI Rust crate tests
+        env:
+          WITH_SCRIPTS: 0
+          BUILD_ARGS: --configure-only
+        run: |
+          echo "full-rust: configure QEMU" > "$CI_STEP"
+          bash scripts/ci/runner-setup build
+
+      - name: run the SGI Rust crate tests
+        run: |
+          echo "full-rust: run the SGI Rust crate tests" > "$CI_STEP"
+          bash scripts/ci/runner-setup run-tests -v "$WORKSPACE_VOLUME:/src" -w /src \
+              -e QEMU_TEST_SGI_REQUIRE_MESA=1 \
+              "$IMAGE_ID" python3 scripts/ci/sgi-check full --part rust
+
+      - name: retain failure diagnostics
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: full-failure-diagnostics-rust
+          path: |
+            build-ci/meson-logs/*.txt
+            build-ci/meson-logs/*.json
+            build-ci/meson-logs/*.xml
+            build-ci/core-report/*
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: publish the failing step
+        if: ${{ failure() }}
+        env:
+          FORGE_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_number }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: bash scripts/ci/runner-setup report-failure
+
   # The merge queue lands on the dispatched run's overall status, which
   # Forgejo computes from every job, so a failed or cancelled part already
   # fails the run. This job runs whatever the parts' results were. It
@@ -387,7 +466,7 @@ jobs:
   # step when a part was cancelled rather than failing, and checks the
   # parts' results itself in case the queue ever reads this job instead.
   full-suite:
-    needs: [full-part]
+    needs: [full-part, full-rust]
     if: ${{ always() && github.server_url != 'https://github.com' && github.event_name == 'workflow_dispatch' && inputs.suite == 'full' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -404,7 +483,7 @@ jobs:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           echo "full-suite: a part did not succeed" > "$CI_STEP"
-          python3 scripts/ci/sgi-check needs-passed full-part
+          python3 scripts/ci/sgi-check needs-passed full-part full-rust
 
       # A failed part has already published its own failing step. Publish
       # here only when no part did: a cancelled part, or this job failing.
