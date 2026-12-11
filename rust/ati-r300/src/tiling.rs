@@ -65,8 +65,11 @@ impl Layout {
             wl,
             hl,
         };
+        if pitch == 0 {
+            return Err("a pitch of zero".into());
+        }
         let unit = l.unit().0;
-        if pitch == 0 || l.tiled() && !pitch.is_multiple_of(unit) {
+        if l.tiled() && !pitch.is_multiple_of(unit) {
             return Err(format!(
                 "a pitch of {pitch} pixels, not a whole number of {unit}-pixel {}",
                 if macro_tiled {
@@ -77,6 +80,15 @@ impl Layout {
             ));
         }
         Ok(l)
+    }
+
+    /// The pitch in pixels.
+    pub fn pitch(&self) -> u32 {
+        self.pitch
+    }
+
+    pub fn macro_tiled(&self) -> bool {
+        self.macro_tiled
     }
 
     /// Whether any tile bit is set.

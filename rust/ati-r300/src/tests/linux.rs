@@ -19,7 +19,7 @@ const SENTINEL: u32 = 0xdead_beef;
 const CLEAR_COLOUR: u32 = 0x33_6699;
 
 /// The packets of a command buffer: type 0 and 3 carry their count, type 2 is one dword.
-fn packets(ib: &[u32]) -> Vec<&[u32]> {
+pub(super) fn packets(ib: &[u32]) -> Vec<&[u32]> {
     let (mut v, mut i) = (Vec::new(), 0);
     while i < ib.len() {
         let n = match ib[i] >> 30 {
@@ -48,7 +48,7 @@ fn relocated(ib: &[u32]) -> Vec<u32> {
 }
 
 /// `r300_ring_start`; the values the model ignores are written as 0.
-fn ring_start(p: &mut Pm4) {
+pub(super) fn ring_start(p: &mut Pm4) {
     p.reg(0x1724, &[0]); // ISYNC_CNTL
     p.reg(0x4018, &[0x17]); // GB_TILE_CONFIG: tiling, 16-pixel tiles, R300 pipes
     p.reg(0x1720, &[0x3_0000]); // WAIT_UNTIL
@@ -64,7 +64,7 @@ fn ring_start(p: &mut Pm4) {
 }
 
 /// `r300_fence_ring_emit`: idle the pipe, flush, wait, then the sequence number and the interrupt.
-fn fence(p: &mut Pm4, seq: u32) {
+pub(super) fn fence(p: &mut Pm4, seq: u32) {
     p.reg(0x43e0, &[0]).reg(0x43e4, &[0]);
     p.reg(0x4e4c, &[2]).reg(0x4f18, &[1]);
     p.reg(0x1720, &[0x3_0200]);
@@ -165,15 +165,18 @@ fn the_gouraud_triangle_shades_between_its_vertex_colours() {
 }
 
 #[test]
-fn a_tiled_colour_buffer_is_refused_with_a_note_and_nothing_is_drawn() {
+fn a_byte_swapped_colour_buffer_is_refused_with_a_note_and_nothing_is_drawn() {
     let mut b = linux_card();
     let mut ib = CLEAR.to_vec();
     let at = ib.iter().position(|&w| w == 0x00c0_0040).unwrap();
-    ib[at] |= 1 << 16; // RB3D_COLORPITCH0: macro tile
+    ib[at] |= 1 << 19; // RB3D_COLORPITCH0: swap words
     submit_cs(&mut b, &ib, 1);
     assert!(pixels(&b).iter().all(|&p| p == SENTINEL));
     let notes = b.notes();
-    assert!(notes.iter().any(|n| n.contains("tiled")), "{notes:?}");
+    assert!(
+        notes.iter().any(|n| n.contains("byte-swapped")),
+        "{notes:?}"
+    );
 }
 
 #[test]

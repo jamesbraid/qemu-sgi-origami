@@ -14,6 +14,7 @@ use crate::shader::fragment::{self, FragmentProgram, FragmentRegs, FragmentState
 use crate::shader::vertex::{self, VertexProgram, VertexState};
 use crate::state::State;
 use crate::texture::{Texture, UNITS};
+use crate::tiling::{Layout, Micro};
 
 const VAP_CNTL_STATUS: u32 = 0x2140;
 const VAP_VTE_CNTL: u32 = 0x20b0;
@@ -170,7 +171,7 @@ pub struct Stencil {
 #[derive(Clone, Copy, Debug)]
 pub struct Color {
     pub offset: u64,
-    pub pitch_px: u32,
+    pub layout: Layout,
     /// Bytes of the dword the four shader components go to (C0..C3 select).
     pub sel: [u32; 4],
     /// Write enables per colour-buffer byte (blue, green, red, alpha).
@@ -247,6 +248,19 @@ type R<T> = Result<T, String>;
 
 fn need(ok: bool, what: &str) -> R<()> {
     ok.then_some(()).ok_or_else(|| what.to_string())
+}
+
+/// The layout of a colour or depth surface from its pitch register's tile bits (macro bit 16,
+/// micro bits 18:17), or why the chip does not define it. `micros` are the micro blocks the unit takes.
+fn tile_layout(what: &str, bytes: u32, pitch_px: u32, reg: u32, micros: &[Micro]) -> R<Layout> {
+    let micro = Micro::from_bits(reg >> 17 & 3)
+        .ok_or(format!("a {what} with the reserved micro tile field"))?;
+    need(
+        micros.contains(&micro),
+        &format!("a {what} with {micro:?} micro tiling at {bytes} bytes per pixel"),
+    )?;
+    Layout::new(bytes, pitch_px, reg >> 16 & 1 != 0, micro)
+        .map_err(|e| format!("a {what} with {e}"))
 }
 
 impl Config {
@@ -375,17 +389,23 @@ impl Config {
             pitch >> 21 & 15 == 6,
             "colour buffer format other than ARGB8888",
         )?;
-        need(
-            pitch & (1 << 16 | 3 << 17 | 3 << 19) == 0,
-            "a tiled or byte-swapped colour buffer",
-        )?;
+        need(pitch >> 19 & 3 == 0, "a byte-swapped colour buffer")?;
         let color = Color {
             offset: mc(r(RB3D_COLOROFFSET) & !0x1f)?,
-            pitch_px: (pitch >> 1 & 0x1fff) * 2,
+            layout: tile_layout(
+                "colour buffer",
+                4,
+                (pitch >> 1 & 0x1fff) * 2,
+                pitch,
+                &[Micro::Linear, Micro::Tiled],
+            )?,
             sel,
             mask: r(RB3D_COLOR_CHANNEL_MASK) & 15,
         };
-        need(color.pitch_px != 0, "a colour buffer pitch of zero")?;
+        need(
+            !color.layout.macro_tiled() || color.offset & 0x7ff == 0,
+            "a macro-tiled colour buffer whose base is not 2 KB aligned",
+        )?;
 
         let zc = r(ZB_CNTL);
         need(
@@ -772,8 +792,11 @@ impl Config {
         let rows = |offset: u64, pitch_px: u32, bytes: u64| {
             (vram_len.saturating_sub(offset) / (pitch_px as u64 * bytes)).min(1 << 16) as u32
         };
-        let mut r = rows(self.color.offset, self.color.pitch_px, 4);
-        let mut c = self.color.pitch_px;
+        let l = &self.color.layout;
+        let mut r = l
+            .rows_in(vram_len.saturating_sub(self.color.offset))
+            .min(1 << 16) as u32;
+        let mut c = l.pitch();
         if let Some(d) = &self.depth {
             r = r.min(rows(d.offset, d.pitch_px, if d.bits == 16 { 2 } else { 4 }));
             c = c.min(d.pitch_px);

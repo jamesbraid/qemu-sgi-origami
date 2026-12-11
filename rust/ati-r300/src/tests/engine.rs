@@ -125,16 +125,13 @@ fn state_outside_the_modelled_subset_is_refused_with_its_name_and_draws_nothing(
             "colour buffer format other than ARGB8888",
         ),
         (
-            vec![(0x4e38, pitch | 1 << 16)],
-            "tiled or byte-swapped colour buffer",
+            vec![(0x4e38, pitch | 2 << 17)],
+            "micro tiling at 4 bytes per pixel",
         ),
-        (
-            vec![(0x4e38, pitch | 1 << 17)],
-            "tiled or byte-swapped colour buffer",
-        ),
+        (vec![(0x4e38, pitch | 3 << 17)], "reserved micro tile field"),
         (
             vec![(0x4e38, pitch | 1 << 19)],
-            "tiled or byte-swapped colour buffer",
+            "byte-swapped colour buffer",
         ),
         (vec![(0x4e00, 1 << 7)], "colour compare"),
         (vec![(0x4e00, 1 << 5)], "multiple colour buffers"),
