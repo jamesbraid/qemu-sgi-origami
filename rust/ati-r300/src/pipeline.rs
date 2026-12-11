@@ -13,7 +13,7 @@ use crate::raster::{Vertex, F, LIMIT};
 use crate::shader::float::FP24;
 use crate::shader::fragment::{self, FragmentProgram, FragmentRegs, FragmentState, TexOp};
 use crate::shader::vertex::{self, VertexProgram, VertexState};
-use crate::state::State;
+use crate::state::{Chip, State, US_CODE_BANK, US_CODE_EXT};
 use crate::texture::{Texture, UNITS};
 use crate::tiling::{Layout, Micro};
 
@@ -348,23 +348,38 @@ impl Config {
         }
 
         // Fragment program: no texture fetches.
-        let mut fr = FragmentRegs {
-            config: r(US_CONFIG),
-            code_offset: r(US_CODE_OFFSET),
-            ..Default::default()
+        let mut fr = if st.chip() == Chip::R420 {
+            FragmentRegs::banked()
+        } else {
+            FragmentRegs::default()
         };
+        fr.config = r(US_CONFIG);
+        fr.code_offset = r(US_CODE_OFFSET);
         for i in 0..4 {
             fr.code_addr[i] = r(US_CODE_ADDR + 4 * i as u32);
         }
-        for i in 0..fragment::TEX_MAX {
-            fr.tex_inst[i] = r(US_TEX_INST + 4 * i as u32);
-        }
-        for i in 0..fragment::ALU_MAX {
-            let o = 4 * i as u32;
-            fr.alu_rgb_addr[i] = r(US_ALU_RGB_ADDR + o);
-            fr.alu_alpha_addr[i] = r(US_ALU_ALPHA_ADDR + o);
-            fr.alu_rgb_inst[i] = r(US_ALU_RGB_INST + o);
-            fr.alu_alpha_inst[i] = r(US_ALU_ALPHA_INST + o);
+        if fr.extended {
+            // The registers are a window onto the bank; the unit holds all of them.
+            (fr.code_ext, fr.r390) = (r(US_CODE_EXT), r(US_CODE_BANK) >> 4 & 1 != 0);
+            for i in 0..fragment::ALU_BANKED {
+                [fr.alu_rgb_addr[i], fr.alu_alpha_addr[i]] = [st.alu_word(i, 0), st.alu_word(i, 1)];
+                [fr.alu_rgb_inst[i], fr.alu_alpha_inst[i]] = [st.alu_word(i, 2), st.alu_word(i, 3)];
+                fr.alu_ext_addr[i] = st.alu_word(i, 4);
+            }
+            for i in 0..fragment::TEX_BANKED {
+                fr.tex_inst[i] = st.tex_word(i);
+            }
+        } else {
+            for i in 0..fragment::TEX_MAX {
+                fr.tex_inst[i] = r(US_TEX_INST + 4 * i as u32);
+            }
+            for i in 0..fragment::ALU_MAX {
+                let o = 4 * i as u32;
+                fr.alu_rgb_addr[i] = r(US_ALU_RGB_ADDR + o);
+                fr.alu_alpha_addr[i] = r(US_ALU_ALPHA_ADDR + o);
+                fr.alu_rgb_inst[i] = r(US_ALU_RGB_INST + o);
+                fr.alu_alpha_inst[i] = r(US_ALU_ALPHA_INST + o);
+            }
         }
         let fprog = FragmentProgram::decode(&fr)
             .map_err(|e| format!("fragment program: {} at {}", e.what, e.index))?;

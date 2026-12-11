@@ -651,7 +651,7 @@ impl<M: HostMem> R300Engine<M> {
                         unit.nbr = nbrs
                             .as_ref()
                             .filter(|_| l == 0)
-                            .map(|(x, y)| (x[i].regs[t.src as usize], y[i].regs[t.src as usize]));
+                            .map(|(x, y)| (x[i].temp(t.src), y[i].temp(t.src)));
                         t.run(st, &mut unit);
                     }
                 }

@@ -21,9 +21,14 @@
 use super::float::{Format, FP24};
 
 pub const F: Format = FP24;
+/// The R300's code store; `FragmentRegs::banked` holds the R420's `ALU_BANKED` and `TEX_BANKED`.
 pub const ALU_MAX: usize = 64;
 pub const TEX_MAX: usize = 32;
+pub const ALU_BANKED: usize = 512;
+pub const TEX_BANKED: usize = 512;
 pub const TEMPS: usize = 32;
+/// Temporaries 32 to 63, which the R420's R390 mode reaches through the extension address bit.
+pub const HIGH_TEMPS: usize = 32;
 pub const CONSTS: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,25 +48,46 @@ pub struct FragmentRegs {
     pub config: u32,
     pub code_offset: u32,
     pub code_addr: [u32; 4],
-    pub tex_inst: [u32; TEX_MAX],
-    pub alu_rgb_addr: [u32; ALU_MAX],
-    pub alu_alpha_addr: [u32; ALU_MAX],
-    pub alu_rgb_inst: [u32; ALU_MAX],
-    pub alu_alpha_inst: [u32; ALU_MAX],
+    pub tex_inst: Vec<u32>,
+    pub alu_rgb_addr: Vec<u32>,
+    pub alu_alpha_addr: Vec<u32>,
+    pub alu_rgb_inst: Vec<u32>,
+    pub alu_alpha_inst: Vec<u32>,
+    /// The R420's code store: the high bits of the node fields (`US_CODE_EXT`) and the extension
+    /// address words, which the R390 mode alone reads. The R300's code leaves all three off.
+    pub extended: bool,
+    pub code_ext: u32,
+    pub r390: bool,
+    pub alu_ext_addr: Vec<u32>,
 }
 
 impl Default for FragmentRegs {
     fn default() -> Self {
+        FragmentRegs::sized(ALU_MAX, TEX_MAX, false)
+    }
+}
+
+impl FragmentRegs {
+    fn sized(alu: usize, tex: usize, extended: bool) -> FragmentRegs {
         FragmentRegs {
             config: 0,
             code_offset: 0,
             code_addr: [0; 4],
-            tex_inst: [0; TEX_MAX],
-            alu_rgb_addr: [0; ALU_MAX],
-            alu_alpha_addr: [0; ALU_MAX],
-            alu_rgb_inst: [0; ALU_MAX],
-            alu_alpha_inst: [0; ALU_MAX],
+            tex_inst: vec![0; tex],
+            alu_rgb_addr: vec![0; alu],
+            alu_alpha_addr: vec![0; alu],
+            alu_rgb_inst: vec![0; alu],
+            alu_alpha_inst: vec![0; alu],
+            extended,
+            code_ext: 0,
+            r390: false,
+            alu_ext_addr: vec![0; alu],
         }
+    }
+
+    /// The R420's registers: 512 ALU and 512 texture instructions.
+    pub fn banked() -> FragmentRegs {
+        FragmentRegs::sized(ALU_BANKED, TEX_BANKED, true)
     }
 }
 
@@ -98,6 +124,9 @@ pub enum AlphaOp {
 pub struct RgbInst {
     pub op: RgbOp,
     pub sel: [u8; 3],
+    /// Bit 5 of each source's temporary index (R390 mode).
+    pub high: [bool; 3],
+    pub dest_high: bool,
     /// 0 none, 1 negate, 2 absolute value, 3 negated absolute value.
     pub modi: [u8; 3],
     pub srcp_op: u8,
@@ -114,6 +143,8 @@ pub struct RgbInst {
 pub struct AlphaInst {
     pub op: AlphaOp,
     pub sel: [u8; 3],
+    pub high: [bool; 3],
+    pub dest_high: bool,
     pub modi: [u8; 3],
     pub srcp_op: u8,
     pub omod: u8,
@@ -145,6 +176,7 @@ pub enum TexOp {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TexInst {
     pub op: TexOp,
+    /// Temporary indexes: 5 bits, and a sixth on the R420.
     pub src: u8,
     pub dst: u8,
     pub tex_id: u8,
@@ -161,13 +193,15 @@ pub struct Level {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FragmentProgram {
     pub levels: Vec<Level>,
+    /// Whether an instruction names a temporary above 31, which the GPU kernels do not hold.
+    pub high_temps: bool,
     /// The executed words, level by level: what the translation depends on.
     pub key: Vec<u32>,
     /// FNV-1a of `key`; the translation cache is keyed on it.
     pub hash: u64,
 }
 
-fn decode_rgb(addr: u32, inst: u32, index: usize) -> Result<RgbInst, DecodeError> {
+fn decode_rgb(addr: u32, inst: u32, index: usize, x: u32) -> Result<RgbInst, DecodeError> {
     let op = match (inst >> 23) & 15 {
         0 => RgbOp::Mad,
         1 => RgbOp::Dp3,
@@ -187,6 +221,8 @@ fn decode_rgb(addr: u32, inst: u32, index: usize) -> Result<RgbInst, DecodeError
     }
     Ok(RgbInst {
         op,
+        high: [x & 1 != 0, x >> 1 & 1 != 0, x >> 2 & 1 != 0],
+        dest_high: x >> 3 & 1 != 0,
         sel: [
             (inst & 31) as u8,
             ((inst >> 7) & 31) as u8,
@@ -212,7 +248,7 @@ fn decode_rgb(addr: u32, inst: u32, index: usize) -> Result<RgbInst, DecodeError
     })
 }
 
-fn decode_alpha(addr: u32, inst: u32, index: usize) -> Result<AlphaInst, DecodeError> {
+fn decode_alpha(addr: u32, inst: u32, index: usize, x: u32) -> Result<AlphaInst, DecodeError> {
     let op = match (inst >> 23) & 15 {
         0 => AlphaOp::Mad,
         1 => AlphaOp::Dp,
@@ -243,6 +279,8 @@ fn decode_alpha(addr: u32, inst: u32, index: usize) -> Result<AlphaInst, DecodeE
     }
     Ok(AlphaInst {
         op,
+        high: [x & 1 != 0, x >> 1 & 1 != 0, x >> 2 & 1 != 0],
+        dest_high: x >> 3 & 1 != 0,
         sel,
         modi: [
             ((inst >> 5) & 3) as u8,
@@ -265,7 +303,7 @@ fn decode_alpha(addr: u32, inst: u32, index: usize) -> Result<AlphaInst, DecodeE
     })
 }
 
-fn decode_tex(word: u32, index: usize) -> Result<TexInst, DecodeError> {
+fn decode_tex(word: u32, index: usize, extended: bool) -> Result<TexInst, DecodeError> {
     let op = match (word >> 15) & 7 {
         0 => TexOp::Nop,
         1 => TexOp::Ld,
@@ -274,10 +312,12 @@ fn decode_tex(word: u32, index: usize) -> Result<TexInst, DecodeError> {
         4 => TexOp::LodBias,
         v => return err("reserved texture opcode", index, v),
     };
+    // Bits 19 and 20 are the R420's sixth bit of the source and destination temporary.
+    let high = |bit: u32| if extended { (word >> bit & 1) << 5 } else { 0 };
     Ok(TexInst {
         op,
-        src: (word & 31) as u8,
-        dst: ((word >> 6) & 31) as u8,
+        src: ((word & 31) | high(19)) as u8,
+        dst: (((word >> 6) & 31) | high(20)) as u8,
         tex_id: ((word >> 11) & 15) as u8,
         word,
     })
@@ -305,29 +345,46 @@ impl FragmentProgram {
         if nlevel > 3 {
             return err("indirection level count", 0, nlevel);
         }
+        let (alu_max, tex_max) = (r.alu_rgb_addr.len(), r.tex_inst.len());
         let first_tex = (r.config >> 3) & 1 != 0;
-        let alu_off = (r.code_offset & 63) as usize;
-        let tex_off = ((r.code_offset >> 13) & 31) as usize;
+        // The R420 widens each field of a node to nine bits: the high bits are in `US_CODE_EXT`
+        // (ALU) and in the top nibbles of `US_CODE_ADDR` and `US_CODE_OFFSET` (texture).
+        let ext = if r.extended { r.code_ext } else { 0 };
+        let tex_hi = |w: u32, at: u32| {
+            if r.extended {
+                ((w >> at) & 15) as usize
+            } else {
+                0
+            }
+        };
+        let alu_off = (r.code_offset & 63) as usize | ((ext & 7) as usize) << 6;
+        let tex_off = ((r.code_offset >> 13) & 31) as usize | tex_hi(r.code_offset, 24) << 5;
         let mut key = vec![r.config & 15];
+        if r.extended && (ext != 0 || r.code_offset >> 24 != 0) {
+            key.extend([0xB2B2_0000 | ext & 0xffff, ext >> 16, r.code_offset >> 24]);
+        }
         let mut levels = Vec::new();
+        let mut high_temps = false;
         for (n, l) in ((3 - nlevel as usize)..4).enumerate() {
             let ca = r.code_addr[l];
-            let alu_start = (ca & 63) as usize + alu_off;
-            let alu_n = ((ca >> 6) & 63) as usize + 1;
-            let tex_start = ((ca >> 12) & 31) as usize + tex_off;
-            let tex_n = ((ca >> 17) & 31) as usize + 1;
-            if alu_start + alu_n > ALU_MAX {
+            let alu_start = (ca & 63) as usize + ((ext >> (6 + 6 * l) & 7) as usize) * 64 + alu_off;
+            let alu_n = ((ca >> 6) & 63) as usize + ((ext >> (9 + 6 * l) & 7) as usize) * 64 + 1;
+            let tex_start = ((ca >> 12) & 31) as usize + tex_hi(ca, 24) * 32 + tex_off;
+            let tex_n = ((ca >> 17) & 31) as usize + tex_hi(ca, 28) * 32 + 1;
+            if alu_start + alu_n > alu_max {
                 return err("ALU segment past the code store", l, ca);
             }
             let mut level = Level::default();
             key.push(0xA1A1_0000 | l as u32);
             if n > 0 || first_tex {
-                if tex_start + tex_n > TEX_MAX {
+                if tex_start + tex_n > tex_max {
                     return err("texture segment past the code store", l, ca);
                 }
                 for (i, &w) in r.tex_inst.iter().enumerate().skip(tex_start).take(tex_n) {
-                    key.push(w & 0x7_ffff);
-                    level.tex.push(decode_tex(w, i)?);
+                    key.push(w & if r.extended { 0x1f_ffff } else { 0x7_ffff });
+                    let t = decode_tex(w, i, r.extended)?;
+                    high_temps |= t.src > 31 || t.dst > 31;
+                    level.tex.push(t);
                 }
             }
             for i in alu_start..alu_start + alu_n {
@@ -340,16 +397,36 @@ impl FragmentProgram {
                 // Bit 31 of the colour word only asks for a NOP slot.
                 let masked = [words[0], words[1], words[2] & 0x7fff_ffff, words[3]];
                 key.extend_from_slice(&masked);
+                let x = if r.extended && r.r390 {
+                    r.alu_ext_addr[i]
+                } else {
+                    0
+                };
+                if x != 0 {
+                    key.push(0xE0E0_0000 | x);
+                }
+                let (rgb, alpha) = (
+                    decode_rgb(words[0], words[2], i, x & 15)?,
+                    decode_alpha(words[1], words[3], i, x >> 4 & 15)?,
+                );
+                high_temps |= rgb.high.iter().chain(&alpha.high).any(|&h| h)
+                    || rgb.dest_high
+                    || alpha.dest_high;
                 level.alu.push(AluInst {
-                    rgb: decode_rgb(words[0], words[2], i)?,
-                    alpha: decode_alpha(words[1], words[3], i)?,
+                    rgb,
+                    alpha,
                     words: masked,
                 });
             }
             levels.push(level);
         }
         let hash = fnv_words(&key);
-        Ok(FragmentProgram { levels, key, hash })
+        Ok(FragmentProgram {
+            levels,
+            high_temps,
+            key,
+            hash,
+        })
     }
 }
 
@@ -372,12 +449,31 @@ impl TextureUnit for NoTextures {
 pub struct FragmentState {
     /// Pixel stack frame, fp24 words.
     pub regs: [[u32; 4]; TEMPS],
+    /// Temporaries 32 to 63 (R390 mode).
+    pub hi: [[u32; 4]; HIGH_TEMPS],
     /// Output fifo per render target, last write wins per component.
     pub out: [[u32; 4]; 4],
     pub out_written: [u8; 4],
     pub w: u32,
     pub w_written: bool,
     pub kill: bool,
+}
+
+impl FragmentState {
+    /// Temporary `i`, 0 to 63.
+    pub fn temp(&self, i: u8) -> [u32; 4] {
+        match self.hi.get((i as usize).wrapping_sub(TEMPS)) {
+            Some(r) => *r,
+            None => self.regs[i as usize],
+        }
+    }
+
+    pub fn temp_mut(&mut self, i: u8) -> &mut [u32; 4] {
+        match (i as usize).checked_sub(TEMPS) {
+            Some(h) => &mut self.hi[h],
+            None => &mut self.regs[i as usize],
+        }
+    }
 }
 
 pub fn half() -> u32 {
@@ -535,10 +631,10 @@ pub fn rgb_raw(op: RgbOp, a: [u32; 3], b: [u32; 3], c: [u32; 3], dp: u32, alpha:
     }
 }
 
-fn fetch(regs: &[[u32; 4]; TEMPS], consts: &[[u32; 4]; CONSTS], addr: u8) -> [u32; 4] {
+fn fetch(st: &FragmentState, consts: &[[u32; 4]; CONSTS], addr: u8, high: bool) -> [u32; 4] {
     let canon = |v: [u32; 4]| [F.canon(v[0]), F.canon(v[1]), F.canon(v[2]), F.canon(v[3])];
     if addr < 32 {
-        regs[addr as usize]
+        st.temp(addr | (high as u8) << 5)
     } else {
         canon(consts[addr as usize - 32])
     }
@@ -548,8 +644,8 @@ impl AluInst {
     /// Run one instruction: both halves read the state as it was on entry.
     pub fn run(&self, st: &mut FragmentState, consts: &[[u32; 4]; CONSTS]) {
         let (rg, al) = (&self.rgb, &self.alpha);
-        let rp = [0, 1, 2].map(|i| fetch(&st.regs, consts, rg.addr[i]));
-        let ap = [0, 1, 2].map(|i| fetch(&st.regs, consts, al.addr[i]));
+        let rp = [0, 1, 2].map(|i| fetch(st, consts, rg.addr[i], rg.high[i]));
+        let ap = [0, 1, 2].map(|i| fetch(st, consts, al.addr[i], al.high[i]));
         let srcp = [
             presub(rg.srcp_op, rp[0][0], rp[1][0]),
             presub(rg.srcp_op, rp[0][1], rp[1][1]),
@@ -573,7 +669,7 @@ impl AluInst {
 
         for (c, &r) in rres.iter().enumerate() {
             if rg.wmask >> c & 1 != 0 {
-                st.regs[rg.dest as usize][c] = r;
+                st.temp_mut(rg.dest | (rg.dest_high as u8) << 5)[c] = r;
             }
             if rg.omask >> c & 1 != 0 {
                 st.out[rg.target as usize][c] = r;
@@ -581,7 +677,7 @@ impl AluInst {
             }
         }
         if al.wmask {
-            st.regs[al.dest as usize][3] = ares;
+            st.temp_mut(al.dest | (al.dest_high as u8) << 5)[3] = ares;
         }
         if al.omask {
             st.out[al.target as usize][3] = ares;
@@ -596,7 +692,7 @@ impl AluInst {
 
 impl TexInst {
     pub fn run(&self, st: &mut FragmentState, tex: &mut dyn TextureUnit) {
-        let src = st.regs[self.src as usize];
+        let src = st.temp(self.src);
         match self.op {
             TexOp::Nop => {}
             TexOp::Kill => {
@@ -604,7 +700,7 @@ impl TexInst {
                     st.kill = true;
                 }
             }
-            op => st.regs[self.dst as usize] = tex.sample(op, self.tex_id, src),
+            op => *st.temp_mut(self.dst) = tex.sample(op, self.tex_id, src),
         }
     }
 }

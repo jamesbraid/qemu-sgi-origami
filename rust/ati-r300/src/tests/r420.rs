@@ -21,6 +21,64 @@ fn pipes_from_gb_pipe_select(v: u32, device: u32) -> u32 {
     }
 }
 
+/// Mesa masks the high texture bits with 0x15, not 0xf.
+fn msbs_tex(x: u32, lsbs: u32) -> u32 {
+    (x >> lsbs) & 0x15
+}
+
+/// `US_CODE_OFFSET`, `US_CODE_ADDR_3`, `US_CODE_EXT` and `US_CONFIG` of one node with its ALU and
+/// texture instructions from 0, as Mesa writes them for the R420 (`RGBA_OUT` set).
+fn node_words(alu: u32, tex: u32) -> (u32, u32, u32, u32) {
+    let (alu_end, tex_end) = (alu - 1, tex.saturating_sub(1));
+    let hi = |x: u32| x >> 6 & 7;
+    let addr3 = (alu_end & 63) << 6 | (tex_end & 31) << 17 | 1 << 22 | msbs_tex(tex_end, 5) << 28;
+    let ext = hi(alu_end) << 3 | hi(alu_end) << 27;
+    let offset = (alu_end & 63) << 6 | (tex_end & 31) << 18 | msbs_tex(tex_end, 6) << 28;
+    (offset, addr3, ext, if tex > 0 { 8 } else { 0 })
+}
+
+/// The register writes Mesa sends for a one-node program, in its order. `tex` is the texture
+/// instruction words, `ext` the extension address words of the R390 mode.
+fn fs_writes(slots: &[Slot], tex: &[u32], r390: bool, ext: &[u32]) -> Vec<(u32, Vec<u32>)> {
+    let (offset, addr3, code_ext, config) = node_words(slots.len() as u32, tex.len() as u32);
+    let mut w = vec![
+        (0x4600, vec![config, 0, offset]),
+        (0x46bc, vec![if r390 { code_ext } else { 0 }]),
+        (0x4610, vec![0, 0, 0, addr3]),
+    ];
+    let (mut a, mut t, mut bank) = (0, 0, 0);
+    loop {
+        w.push((0x46b8, vec![if r390 { bank | 0x10 } else { 0 }]));
+        let (na, nt) = ((slots.len() - a).min(64), (tex.len() - t).min(32));
+        let alu = &slots[a..a + na];
+        if na > 0 {
+            w.push((0x48c0, alu.iter().map(|s| s.rgb_inst).collect()));
+            w.push((0x46c0, alu.iter().map(|s| s.rgb_addr).collect()));
+            w.push((0x49c0, alu.iter().map(|s| s.alpha_inst).collect()));
+            w.push((0x47c0, alu.iter().map(|s| s.alpha_addr).collect()));
+            if r390 {
+                w.push((0x4ac0, ext[a..a + na].to_vec()));
+            }
+        }
+        if nt > 0 {
+            w.push((0x4620, tex[t..t + nt].to_vec()));
+        }
+        (a, t, bank) = (a + na, t + nt, bank + 1);
+        if !(r390 && (a < slots.len() || t < tex.len())) {
+            break;
+        }
+    }
+    w.push((0x46b8, vec![if r390 { 0x10 } else { 0 }]));
+    w
+}
+
+fn bank_writes(w: &[(u32, Vec<u32>)]) -> Vec<u32> {
+    w.iter()
+        .filter(|(r, _)| *r == 0x46b8)
+        .map(|(_, v)| v[0])
+        .collect()
+}
+
 // ---- the start-up and the register file
 
 fn r420() -> Bench {
@@ -126,6 +184,25 @@ fn the_microcode_loads_and_the_stream_still_runs() {
     assert_eq!(b.notes(), Vec::<String>::new());
 }
 
+#[test]
+fn the_banked_code_survives_a_state_save_and_load() {
+    let mut b = r420();
+    let mut p = Pm4::default();
+    p.reg(0x46b8, &[0x11])
+        .reg(0x48c0 + 4 * 5, &[0xabcd])
+        .reg(0x4620 + 4, &[0x1234]);
+    p.reg(0x46b8, &[0x13]).reg(0x4ac0, &[0x55]);
+    b.submit(&p.0);
+    let blob = b.eng.cp().save().unwrap();
+    let mut fresh = crate::cp::Cp::with_chip(Ram::new(), Chip::R420);
+    fresh.load(&blob).unwrap();
+    let st = fresh.state();
+    assert_eq!(st.alu_word(64 + 5, 2), 0xabcd);
+    assert_eq!(st.tex_word(32 + 1), 0x1234);
+    assert_eq!(st.alu_word(3 * 64, 4), 0x55);
+    assert_eq!(st.alu_word(5, 2), 0, "bank 0 was not written");
+}
+
 // ---- the vertex program
 
 fn colors3(c: [f32; 4]) -> Vec<f32> {
@@ -157,4 +234,149 @@ fn a_vertex_program_of_two_instructions_draws_what_the_padded_one_of_four_does()
     assert_ne!(short.pixel(4, 24), 0, "the triangle was drawn");
     assert_eq!(bytes(&short), bytes(&padded));
     assert_eq!(short.rd(0x2080), 0x30_065a);
+}
+
+// ---- the fragment code
+
+/// out = r1 * 1 + k0 into r`dest`, or into the output.
+fn accumulate(dest: u32, out: bool) -> Slot {
+    slot(0, [0, 21, 8], 0, [9, 17, 11], [dest, 0, 32], dest, out)
+}
+
+fn constant(v: f32) -> Vec<u32> {
+    vec![h(v); 4]
+}
+
+/// An accumulating program of `n` instructions adding 1/256 (1/512 above 256) each into r1, the last into the output,
+/// on `b`; with `banks` it is written the R420's way, else as the single instruction that adds n/256.
+fn run_sum(b: &mut Bench, n: usize, banks: bool) -> Vec<u8> {
+    let mut sc = Scene::new();
+    let unit = if n > 256 { 512.0 } else { 256.0 };
+    if banks {
+        let mut slots = vec![accumulate(1, false); n - 1];
+        slots.push(slot(0, [0, 21, 8], 0, [9, 17, 11], [1, 0, 32], 0, true));
+        sc.fs_consts = vec![[h(1.0 / unit); 4]];
+        sc.extra = fs_writes(&slots, &[], n > 64, &vec![0; n]);
+    } else {
+        sc.fs = vec![vec![slot(
+            0,
+            [0, 21, 8],
+            0,
+            [9, 17, 11],
+            [1, 0, 32],
+            0,
+            true,
+        )]];
+        sc.fs_consts = vec![[h(n as f32 / unit); 4]];
+    }
+    draw_with(b, &sc, &LOWER_LEFT, &colors3(FLAT), 4);
+    assert_eq!(b.notes(), Vec::<String>::new());
+    bytes(b)
+}
+
+#[test]
+fn programs_over_64_alu_instructions_run_through_the_banks() {
+    for n in [64, 65, 80, 128, 129, 130, 200, 512] {
+        let want = run_sum(&mut Bench::new(Box::new(Cpu)), n, false);
+        let got = run_sum(&mut r420(), n, true);
+        assert!(want.iter().any(|&b| b != 0), "{n}: the reference drew");
+        assert_eq!(got, want, "{n} ALU instructions");
+    }
+}
+
+const TEX_AT: u32 = 0x8_0000;
+
+fn texture_data() -> Vec<u8> {
+    (0..4u32)
+        .flat_map(|y| {
+            let row =
+                (0..4u32).flat_map(move |x| [(x * 60 + 20) as u8, (y * 60 + 10) as u8, 90, 255]);
+            row.chain([0u8; 16])
+        })
+        .collect()
+}
+
+#[test]
+fn a_node_of_130_alu_and_40_texture_instructions_samples_from_bank_one_and_adds_up() {
+    // The one-node example of the manual page. The texture lookup is instruction 35 (bank 1, slot
+    // 3), the ALU adds 1/1024 into r3 129 times and the last instruction is out = r0 * r2 + r3.
+    let d = TexDraw::new(false, 0, (0, 9));
+    let mut old = Bench::new(Box::new(Cpu));
+    old.poke(TEX_AT, &texture_data());
+    let last = slot(0, [0, 4, 8], 0, [9, 10, 11], [0, 2, 32], 0, true);
+    let over = [
+        (0x46c0, vec![last.rgb_addr]),
+        (0x47c0, vec![last.alpha_addr]),
+        (0x48c0, vec![last.rgb_inst]),
+        (0x49c0, vec![last.alpha_inst]),
+        (0x4c00, constant(129.0 / 1024.0)),
+    ];
+    textured_draw_with(&mut old, d, (4, 4), None, &over);
+    let want = bytes(&old);
+    assert!(want.iter().any(|&b| b != 0));
+
+    let mut new = r420();
+    new.poke(TEX_AT, &texture_data());
+    let mut slots = vec![accumulate(3, false); 129];
+    slots.push(slot(0, [0, 4, 8], 0, [9, 10, 11], [0, 2, 3], 0, true));
+    let mut tex = vec![0u32; 40];
+    tex[35] = 1 | 2 << 6 | 1 << 15;
+    let mut over = fs_writes(&slots, &tex, true, &[0; 130]);
+    assert_eq!(bank_writes(&over), [0x10, 0x11, 0x12, 0x10]);
+    over.push((0x4c00, constant(1.0 / 1024.0)));
+    textured_draw_with(&mut new, d, (4, 4), None, &over);
+    assert_eq!(new.notes(), Vec::<String>::new());
+    assert_eq!(bytes(&new), want);
+
+    // Without the banks the lookup is never found and the pixels differ (the mutant's shape).
+    let mut flat = r420();
+    flat.poke(TEX_AT, &texture_data());
+    let mut over = fs_writes(&slots, &tex, true, &[0; 130]);
+    over.retain(|(r, _)| *r != 0x46b8);
+    over.push((0x4c00, constant(1.0 / 1024.0)));
+    textured_draw_with(&mut flat, d, (4, 4), None, &over);
+    assert_ne!(bytes(&flat), want);
+}
+
+#[test]
+fn the_r390_mode_reaches_temporaries_above_31_through_the_extension_words() {
+    // r33 = k, then out = r33 * 1: the sixth bit of the temporary is in US_ALU_EXT_ADDR.
+    let mut old = Bench::new(Box::new(Cpu));
+    let mut sc = Scene::new();
+    sc.fs = vec![vec![
+        slot(0, [0, 21, 8], 0, [9, 17, 11], [1, 0, 32], 1, false),
+        slot(0, [0, 21, 20], 0, [9, 17, 16], [1, 0, 0], 0, true),
+    ]];
+    sc.fs_consts = vec![[h(0.25); 4]];
+    draw_with(&mut old, &sc, &LOWER_LEFT, &colors3(FLAT), 4);
+    let want = bytes(&old);
+    assert!(want.iter().any(|&b| b != 0));
+
+    let slots = [
+        slot(0, [0, 21, 8], 0, [9, 17, 11], [1, 0, 32], 1, false),
+        slot(0, [0, 21, 20], 0, [9, 17, 16], [1, 0, 0], 0, true),
+    ];
+    // Writes r33: colour destination (bit 3) and alpha destination (bit 7). Reads r33 as source 0:
+    // colour (bit 0) and alpha (bit 4). Reads r1 as source 0: no bits.
+    let (writes, reads_high, reads_low) = (1 << 3 | 1 << 7, 1 | 1 << 4, 0);
+    let run = |r390: bool, second: u32| {
+        let mut b = r420();
+        let mut sc = Scene::new();
+        sc.fs_consts = vec![[h(0.25); 4]];
+        sc.extra = fs_writes(&slots, &[], r390, &[writes, second]);
+        // The extension words are stored whatever the mode.
+        sc.extra.push((0x4ac0, vec![writes, second]));
+        draw_with(&mut b, &sc, &LOWER_LEFT, &colors3(FLAT), 4);
+        assert_eq!(b.notes(), Vec::<String>::new());
+        bytes(&b)
+    };
+    assert_eq!(run(true, reads_high), want, "r33 written and read");
+    let other = run(true, reads_low);
+    assert_ne!(other, want, "r33 is not r1");
+    assert!(other.iter().all(|&b| b == 0 || b == 0xff), "r1 stayed zero");
+    assert_eq!(
+        run(false, reads_low),
+        want,
+        "the words are ignored with the mode off"
+    );
 }

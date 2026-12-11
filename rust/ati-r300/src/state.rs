@@ -50,11 +50,27 @@ const R420_REGS: &[u32] = &[
     RB3D_DISCARD_LTE,
     RB3D_DISCARD_GTE,
 ];
+/// Fragment instructions the banks hold: 8 banks of 64 ALU, 16 banks of 32 texture.
+pub const ALU_BANKED: usize = 512;
+pub const TEX_BANKED: usize = 512;
 const SU_REG_DEST: u32 = 0x42c8;
 const GA_ENHANCE: u32 = 0x4274;
 const CP_RESYNC_ADDR: u32 = 0x778;
+/// The ALU registers' four 64-entry arrays, 0x100 apart: colour address, alpha address, colour
+/// instruction and alpha instruction; the extension array follows.
+const ALU_BASE: u32 = 0x46c0;
+const TEX_INST: u32 = 0x4620;
+
+/// The R420's fragment code store: the registers are a window onto the bank `US_CODE_BANK` names.
+struct Banks {
+    /// Per ALU slot: colour address, alpha address, colour instruction, alpha instruction, extension.
+    alu: Vec<[u32; 5]>,
+    tex: Vec<u32>,
+}
+
 pub struct State {
     chip: Chip,
+    banks: Option<Box<Banks>>,
     regs: Box<[u32]>,
     /// What a read gives for a register a 3D reset cleared: the value it held before.
     shadow: Box<[u32]>,
@@ -113,12 +129,19 @@ impl State {
             }
             regs[(RB3D_DISCARD_GTE / 4) as usize] = 0xffff_ffff;
         }
+        let banks = (chip == Chip::R420).then(|| {
+            Box::new(Banks {
+                alu: vec![[0; 5]; ALU_BANKED],
+                tex: vec![0; TEX_BANKED],
+            })
+        });
         // The eight scratch registers: the definitions name only the sixth.
         for i in 0..regs::SCRATCH_COUNT {
             defined[((regs::SCRATCH_REG0 + 4 * i) / 4) as usize] = true;
         }
         State {
             chip,
+            banks,
             regs,
             shadow: vec![0; DWORDS].into_boxed_slice(),
             shadowed: vec![false; DWORDS].into_boxed_slice(),
@@ -136,6 +159,16 @@ impl State {
 
     pub fn chip(&self) -> Chip {
         self.chip
+    }
+
+    /// Fragment instruction `slot` of the R420's store: field 0 to 3 as `ALU_BASE`'s arrays, 4 the
+    /// extension address word. Zero for a chip without banks.
+    pub fn alu_word(&self, slot: usize, field: usize) -> u32 {
+        self.banks.as_ref().map_or(0, |b| b.alu[slot][field])
+    }
+
+    pub fn tex_word(&self, slot: usize) -> u32 {
+        self.banks.as_ref().map_or(0, |b| b.tex[slot])
     }
 
     /// The board memory in bytes, as `CONFIG_MEMSIZE` and `CONFIG_APER_SIZE` read it (*inferred*:
@@ -247,13 +280,33 @@ impl State {
         true
     }
 
-    /// An R420 write: the 4-bit registers and the 3-bit resync address.
+    /// An R420 write: the 4-bit registers, the 3-bit resync address and the banked fragment code.
     fn r420_write(&mut self, off: u32, val: u32) -> u32 {
+        let bank = (self.regs[(US_CODE_BANK / 4) as usize] & 0xf) as usize;
+        let rel = |base: u32, n: u32| {
+            (off >= base && off < base + 4 * n).then(|| ((off - base) / 4) as usize)
+        };
         match off {
-            SU_REG_DEST | GA_ENHANCE => val & 0xf,
-            CP_RESYNC_ADDR => val & 7,
-            _ => val,
+            SU_REG_DEST | GA_ENHANCE => return val & 0xf,
+            CP_RESYNC_ADDR => return val & 7,
+            _ => {}
         }
+        let Some(b) = self.banks.as_mut() else {
+            return val;
+        };
+        if let Some(n) = rel(TEX_INST, 32) {
+            if let Some(w) = b.tex.get_mut(bank * 32 + n) {
+                *w = val;
+            }
+        }
+        for f in 0..5 {
+            if let Some(n) = rel(ALU_BASE + 0x100 * f as u32, 64) {
+                if let Some(w) = b.alu.get_mut(bank * 64 + n) {
+                    w[f] = val;
+                }
+            }
+        }
+        val
     }
 
     /// A 3D pipe soft reset: the blocks behind the setup engine lose their state (back to their
@@ -295,6 +348,10 @@ impl State {
                 };
                 clear((o / 4) as usize, reset);
             }
+        }
+        if let Some(b) = self.banks.as_mut() {
+            b.alu.fill([0; 5]);
+            b.tex.fill(0);
         }
         self.pvs.fill(0);
         self.pvs_pos = 0;
@@ -344,6 +401,10 @@ impl State {
         p.u32(self.pvs_pos);
         p.u32(self.pal_pos);
         p.u64(self.gen);
+        if let Some(b) = &self.banks {
+            p.words(&b.alu.concat());
+            p.words(&b.tex);
+        }
     }
 
     pub fn load(&mut self, g: &mut Get) -> Result<(), String> {
@@ -359,6 +420,14 @@ impl State {
         g.words(&mut self.pll)?;
         g.words(&mut self.mc)?;
         (self.pvs_pos, self.pal_pos, self.gen) = (g.u32()?, g.u32()?, g.u64()?);
+        if let Some(b) = self.banks.as_mut() {
+            let mut flat = vec![0u32; 5 * ALU_BANKED];
+            g.words(&mut flat)?;
+            for (w, c) in b.alu.iter_mut().zip(flat.chunks(5)) {
+                w.copy_from_slice(c);
+            }
+            g.words(&mut b.tex)?;
+        }
         if self.pvs_pos >= PVS_DWORDS || self.pal_pos > 0xff {
             return Err("saved register state is out of range".into());
         }
