@@ -13,6 +13,8 @@
  */
 
 #include "qemu/osdep.h"
+#include <poll.h>
+#include <signal.h>
 #include "libqtest.h"
 #include "qobject/qdict.h"
 #include "qobject/qlist.h"
@@ -75,10 +77,8 @@ static GPtrArray *identity_machines(void)
 }
 
 /*
- * Starts @machine with @option, which may be empty, and checks no signal
- * killed it and it did not report an assertion. A QEMU that built its machine
- * waits for input after the end of its qtest stream, so one still running
- * after a few seconds is stopped and counts as started. True when it started.
+ * Starts @machine with @option and probes clock_step over -qtest stdio so a
+ * started machine is detected immediately rather than after a fixed sleep.
  */
 static bool launch_survives(const char *machine, const char *option)
 {
@@ -88,30 +88,74 @@ static bool launch_survives(const char *machine, const char *option)
         qtest_qemu_binary(NULL), "-M", spec, "-display", "none", "-S",
         "-qtest", "stdio", "-accel", "qtest", NULL,
     };
-    GSpawnFlags flags = G_SPAWN_DO_NOT_REAP_CHILD |
-                        G_SPAWN_STDOUT_TO_DEV_NULL;
+    GSpawnFlags flags = G_SPAWN_DO_NOT_REAP_CHILD;
     char text[4096] = "";
+    char outbuf[64];
     GPid pid;
-    int err_fd, status = 0, i;
-    ssize_t length;
-    bool started = false;
+    int in_fd, out_fd, err_fd, status = 0;
+    size_t text_len = 0;
+    bool started = false, reaped = false;
+    int64_t deadline;
 
     g_assert_true(g_spawn_async_with_pipes(NULL, (char **)args, NULL, flags,
-                                           NULL, NULL, &pid, NULL, NULL,
+                                           NULL, NULL, &pid, &in_fd, &out_fd,
                                            &err_fd, NULL));
-    for (i = 0; i < 60; i++) {
+    if (write(in_fd, "clock_step\n", 11) < 0) {
+        /* Child may have exited before reading stdin. */
+    }
+    close(in_fd);
+
+    deadline = g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
+    while (g_get_monotonic_time() < deadline) {
+        struct pollfd fds[2] = {
+            { .fd = out_fd, .events = POLLIN },
+            { .fd = err_fd, .events = POLLIN },
+        };
+        int64_t rem_ms = (deadline - g_get_monotonic_time()) / 1000;
+        int rc = poll(fds, 2, rem_ms > 50 ? 50 : (int)MAX(rem_ms, 1));
+
+        if (rc > 0) {
+            if (fds[1].revents & POLLIN) {
+                ssize_t n = read(err_fd, text + text_len,
+                                 sizeof(text) - 1 - text_len);
+                if (n > 0) {
+                    text_len += n;
+                    text[text_len] = 0;
+                }
+            }
+            if (fds[0].revents & POLLIN) {
+                ssize_t n = read(out_fd, outbuf, sizeof(outbuf));
+                if (n > 0) {
+                    started = true;
+                    break;
+                }
+            }
+        }
         if (waitpid(pid, &status, WNOHANG) == pid) {
+            reaped = true;
             break;
         }
-        g_usleep(50 * 1000);
+        if ((fds[0].revents & POLLHUP) && (fds[1].revents & POLLHUP) &&
+            !(fds[0].revents & POLLIN) && !(fds[1].revents & POLLIN)) {
+            g_assert_cmpint(waitpid(pid, &status, 0), ==, pid);
+            reaped = true;
+            break;
+        }
     }
-    if (i == 60) {
+    if (!reaped) {
         kill(pid, SIGTERM);
         g_assert_cmpint(waitpid(pid, &status, 0), ==, pid);
         started = true;
     }
-    length = read(err_fd, text, sizeof(text) - 1);
-    text[length > 0 ? length : 0] = 0;
+    while (text_len < sizeof(text) - 1) {
+        ssize_t n = read(err_fd, text + text_len, sizeof(text) - 1 - text_len);
+        if (n <= 0) {
+            break;
+        }
+        text_len += n;
+        text[text_len] = 0;
+    }
+    close(out_fd);
     close(err_fd);
     g_spawn_close_pid(pid);
     if (WIFSIGNALED(status) && !started) {
@@ -189,6 +233,7 @@ int main(int argc, char **argv)
     GPtrArray *machines;
 
     g_test_init(&argc, &argv, NULL);
+    signal(SIGPIPE, SIG_IGN);
     machines = identity_machines();
     for (guint i = 0; i < machines->len; i++) {
         const char *name = g_ptr_array_index(machines, i);
