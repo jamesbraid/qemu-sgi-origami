@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The texture unit: 2D point or bilinear lookups, with mipmaps, from linear textures in board
-//! memory (AMD R3xx guide, `TX_*` and `US_TEX_INST`). Formats 8, 8_8, 5_6_5, 4_4_4_4, 1_5_5_5,
+//! The texture unit: 2D point or bilinear lookups, with mipmaps, from linear or tiled textures in
+//! board memory (AMD R3xx guide, `TX_*` and `US_TEX_INST`). Formats 8, 8_8, 5_6_5, 4_4_4_4, 1_5_5_5,
 //! 8_8_8_8; repeat, mirror, clamp, border. Rows align to 32 bytes unless `TXPITCH_EN` (R5xx guide
 //! 4.1, a software expectation here); a mipmap chain is contiguous from the largest level, each
 //! level aligned like a planar image (R5xx guide 4.5). Anything else is refused with a reason (see
 //! `capture`). Lookups run on the host between indirection levels, so CPU and GPU agree.
+//! A tiled chain is placed as Mesa places it (`chain`).
 //! *Approximation*: coordinates scale in fp24 and convert with 8 fractional bits; 8-bit bilinear
 //! weights round to nearest; texels widen to fp24 by truncating division; a channel the format
 //! lacks reads zero. The level of detail is the GL one, log2 of the larger screen-space texel
@@ -19,6 +20,7 @@ use crate::convert::{to_fixed, unorm_to_float};
 use crate::shader::float::FP24;
 use crate::shader::fragment::{TexOp, TextureUnit};
 use crate::state::State;
+use crate::tiling::{Layout, Micro};
 use crate::vram::Vram;
 
 pub const UNITS: usize = 16;
@@ -44,8 +46,8 @@ pub struct Texture {
     enabled: bool,
     width: u32,
     height: u32,
-    /// Bytes from one row of texels to the next.
-    row_bytes: u64,
+    /// Where each level starts, in bytes from `offset`, and how its texels are laid out.
+    chain: Vec<(u64, Layout)>,
     /// Bytes per texel and the bits of each of up to four components, component 0 first.
     bytes: usize,
     bits: [u32; 4],
@@ -61,6 +63,35 @@ pub struct Texture {
     max_mip: u32,
     mip: u32,
     bias: i32,
+}
+
+/// The place and layout of each level, as Mesa places them. A level is macro tiled only if it is at
+/// least a macro tile wide and high (an R350 rule from Mesa; the height is *inferred*).
+fn chain(
+    bytes: u32,
+    (w0, h0): (u32, u32),
+    levels: u32,
+    explicit: bool,
+    pitch: u32,
+    (macro_tiled, micro): (bool, Micro),
+) -> Result<Vec<(u64, Layout)>, String> {
+    let tile = Layout::unit_of(bytes, true, micro)
+        .ok_or(format!("{micro:?} micro tiling at {bytes} bytes per pixel"))?;
+    let (mut at, mut chain) = (0u64, Vec::new());
+    for l in 0..levels {
+        let (w, h) = ((w0 >> l).max(1), (h0 >> l).max(1));
+        let mac = macro_tiled && w >= tile.0 && h >= tile.1;
+        let (uw, uh) = Layout::unit_of(bytes, mac, micro).unwrap_or_default();
+        let stride = if l == 0 && explicit {
+            pitch
+        } else {
+            w.next_multiple_of(uw)
+        };
+        let rows = if levels > 1 { h.next_power_of_two() } else { h };
+        chain.push((at, Layout::new(bytes, stride, mac, micro)?));
+        at += u64::from(stride) * u64::from(bytes) * u64::from(rows.next_multiple_of(uh));
+    }
+    Ok(chain)
 }
 
 fn layout(fmt: u32) -> Option<(usize, [u32; 4])> {
@@ -85,7 +116,7 @@ impl Texture {
                 enabled: false,
                 width: 1,
                 height: 1,
-                row_bytes: 0,
+                chain: Vec::new(),
                 bytes: 1,
                 bits: [0; 4],
                 shifts: [0; 4],
@@ -129,7 +160,6 @@ impl Texture {
         )?;
         no(f1 >> 15 & 3 == 0, "a trilinear fraction slope (TRI_PERF)")?;
         no(off & 3 == 0, "a byte-swapped texture")?;
-        no(off >> 2 & 7 == 0, "a tiled texture")?;
         no(g1 >> 5 & 15 == 0, "signed components")?;
         no(g1 >> 21 & 1 == 0, "gamma removal")?;
         no(g1 >> 22 & 3 == 0, "YUV conversion")?;
@@ -177,17 +207,27 @@ impl Texture {
                 "a border clamp on a non-square mipmap chain",
             )?;
         }
-        // Without TXPITCH_EN each row of the image is aligned to 32 bytes (R5xx guide, 4.1).
-        let row_bytes = if g0 >> 31 != 0 {
-            pitch as u64 * bytes as u64
-        } else {
-            (width as u64 * bytes as u64).next_multiple_of(32)
-        };
+        let micro = Micro::from_bits(off >> 3 & 3)
+            .ok_or(format!("texture {i}: the reserved micro tile field"))?;
+        let tiles = (off >> 2 & 1 != 0, micro);
+        let chain = chain(
+            bytes as u32,
+            (width, height),
+            levels,
+            g0 >> 31 != 0,
+            pitch,
+            tiles,
+        )
+        .map_err(|e| format!("texture {i}: {e}"))?;
+        no(
+            !tiles.0 || off & 0x7e0 == 0,
+            "a macro-tiled texture whose base is not 2 KB aligned",
+        )?;
         Ok(Texture {
             enabled: true,
             width,
             height,
-            row_bytes,
+            chain,
             bytes,
             bits,
             shifts,
@@ -220,20 +260,10 @@ impl Texture {
         ((self.width >> l).max(1), (self.height >> l).max(1))
     }
 
-    fn row_bytes_at(&self, l: u32) -> u64 {
-        if l == 0 {
-            self.row_bytes
-        } else {
-            (self.level_size(l).0 as u64 * self.bytes as u64).next_multiple_of(32)
-        }
-    }
-
-    /// Bytes from the base of the chain to level `l`: the levels before it, each a whole number of
-    /// aligned rows.
-    fn level_offset(&self, l: u32) -> u64 {
-        (0..l)
-            .map(|k| self.row_bytes_at(k) * self.level_size(k).1 as u64)
-            .sum()
+    /// Byte offset of texel (`x`, `y`) of level `l` from the texture's base.
+    fn at(&self, l: u32, x: u32, y: u32) -> u64 {
+        let (start, layout) = self.chain[l as usize];
+        start + layout.addr(x, y)
     }
 
     fn comp(&self, texel: u32, k: usize) -> u32 {
@@ -292,10 +322,7 @@ impl Sampler<'_> {
     fn texel(&mut self, t: &Texture, l: u32, x: Option<i64>, y: Option<i64>) -> [u32; 4] {
         let raw = match (x, y) {
             (Some(x), Some(y)) => {
-                let at = t.offset
-                    + t.level_offset(l)
-                    + y as u64 * t.row_bytes_at(l)
-                    + x as u64 * t.bytes as u64;
+                let at = t.offset + t.at(l, x as u32, y as u32);
                 let mut b = [0u8; 4];
                 if !self.vram.read(at, &mut b[..t.bytes]) {
                     self.missed = true;
