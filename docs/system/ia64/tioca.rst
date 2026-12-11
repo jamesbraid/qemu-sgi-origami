@@ -424,7 +424,8 @@ vector for the processor the slot targets. PCI parity and abort errors, the
 byte-swap bits, fast write, AGP calibration, the enables in bits 0 and 2 of
 ``ca_gart_aperature``, the self-clearing of ``ca_control2`` bit 36 and the
 credit and buffer status words are not modelled. The ``ca_pcierr_type`` error
-form the PROM accepts for an absent function is not raised. A card that raises PCI error cycles gets no error.
+form the PROM accepts for an absent function is not raised. A card that raises
+PCI error cycles gets no error.
 
 Tests
 -----
