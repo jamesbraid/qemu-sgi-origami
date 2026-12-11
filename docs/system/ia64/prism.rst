@@ -84,12 +84,12 @@ Link 1 reports no processor and no memory. A multi-link L1 starts outside
 console mode (the L1 model's rule for several links), so the XG2N's
 console prints nothing until it is entered; a PROM-only run does not enter it.
 
-The XG2N's pipe, the two functions of an ATI R350 card, is fitted by default,
+The XG2N's pipe, the two functions of an ATI R420 card (FireGL X3-256), is fitted by default,
 on the TIOCA's PCI bus, which is named ``tioca-pci``. It is the catalogue's one
 graphics slot, ``xg2n-pipe``, at ``bus=tioca-pci,addr=0``, as the Onyx 4's
 pipes are slots of its G2 (:ref:`sgi-sn-graphics-pipes`). ``-vga none`` leaves
-it out, and a ``-device ati-r300,bus=tioca-pci,addr=0,product=x2`` replaces it,
-taking the slot's facts for what it leaves unset. What the pipe presents, and
+it out, and a ``-device ati-r300,bus=tioca-pci,addr=0,product=x3`` (or ``x2``,
+an R350) replaces it, taking the slot's facts for what it leaves unset. What the pipe presents, and
 the facts the slot gives it, are on :ref:`prism-graphics`.
 
 The machine refuses:
