@@ -662,8 +662,6 @@ class FullFunctional(unittest.TestCase):
         want['full-rom'] = (['func-mips64-sgi_roms'], 'full-rom.expected')
         want['full-unit'] = (['--suite', 'qemu:sgi-unit'],
                              'full-unit.expected')
-        want['full-rust-crates'] = (['--suite', 'qemu:sgi-rust-crates'],
-                                    'full-rust-crates.expected')
         self.assertEqual(by_logbase, want)
         self.assertEqual(len(got['jobs']), len(want))
 
@@ -673,7 +671,31 @@ class FullFunctional(unittest.TestCase):
                          list(sgi_check.LONGEST_FUNCTIONAL_FIRST))
         self.assertEqual(got['workers'], sgi_check.FUNCTIONAL_PROCESSES)
         self.assertIn('func-mips64-sgi_roms', got['names'])
-        self.assertEqual(got['suites'], ['sgi-unit', 'sgi-rust-crates'])
+        self.assertEqual(got['suites'], ['sgi-unit'])
+
+    def test_full_rust_crates_runs_without_rebuilding_qemu(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(sgi_check.Build, 'list_meson_tests') as lst, \
+                mock.patch.object(sgi_check.Build, 'meson_test',
+                                  lambda self, logbase, args, expect, **kw:
+                                  calls.append((logbase, args, kw))):
+            sgi_check.full_rust_crates(sgi_check.Build(Path(tmp)))
+        lst.assert_called_once()
+        self.assertEqual(calls, [('full-rust-crates',
+                                  ['--suite', 'qemu:sgi-rust-crates'],
+                                  {'rebuild': False})])
+
+    def test_build_configure_only_skips_ninja(self):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(sgi_check, 'run') as run, \
+                mock.patch.object(sgi_check, 'check_rust_devices') as chk:
+            sgi_check.main(['--build', str(Path(tmp) / 'b'),
+                            'build', '--configure-only'])
+        self.assertEqual(len(run.call_args_list), 1)
+        self.assertEqual(run.call_args_list[0].args[0][0],
+                         sgi_check.SOURCE / 'configure')
+        chk.assert_not_called()
 
 
 class TestPrerequisites(unittest.TestCase):
@@ -1147,13 +1169,13 @@ class SelectQtests(unittest.TestCase):
 
 class FullPart(unittest.TestCase):
     def test_accepted(self):
-        for part in ('functional', 'qtest-1-of-2', 'qtest-2-of-2',
+        for part in ('functional', 'rust', 'qtest-1-of-2', 'qtest-2-of-2',
                      'qtest-3-of-10', 'functional+qtest-1-of-3'):
             self.assertEqual(sgi_check.full_part(part), part)
 
     def test_rejected(self):
         for part in ('qtest-3-of-2', 'qtest-0-of-2', 'qtest-1', 'qtest',
-                     'functional-1', 'qtest-1-of-0', '',
+                     'functional-1', 'qtest-1-of-0', '', 'rust+qtest-1-of-2',
                      'functional+', 'functional+qtest-2-of-3',
                      'functional+qtest-4-of-3', 'qtest-1-of-3+functional',
                      'functional+functional', 'qtest-1-of-2+qtest-2-of-2'):
@@ -1163,9 +1185,10 @@ class FullPart(unittest.TestCase):
 
 class ParsePart(unittest.TestCase):
     def test_parts(self):
-        for text, want in (('functional', (True, None, None)),
-                           ('qtest-2-of-3', (False, 2, 3)),
-                           ('functional+qtest-1-of-3', (True, 1, 3))):
+        for text, want in (('functional', (True, False, None, None)),
+                           ('rust', (False, True, None, None)),
+                           ('qtest-2-of-3', (False, False, 2, 3)),
+                           ('functional+qtest-1-of-3', (True, False, 1, 3))):
             self.assertEqual(sgi_check.parse_part(text), want)
 
 
@@ -1174,6 +1197,8 @@ class FullModes(unittest.TestCase):
         calls = []
         with mock.patch.object(sgi_check, 'full_functional',
                                lambda build: calls.append('functional')), \
+                mock.patch.object(sgi_check, 'full_rust_crates',
+                                  lambda build: calls.append('rust')), \
                 mock.patch.object(sgi_check, 'full_qtest',
                                   lambda build, i, n: calls.append((i, n))):
             sgi_check.full(argparse.Namespace(build=Path('b'), part=part))
@@ -1181,12 +1206,13 @@ class FullModes(unittest.TestCase):
 
     def test_each_part_runs_what_it_names(self):
         self.assertEqual(self.run_full('functional'), ['functional'])
+        self.assertEqual(self.run_full('rust'), ['rust'])
         self.assertEqual(self.run_full('qtest-3-of-3'), [(3, 3)])
         self.assertEqual(self.run_full('functional+qtest-1-of-3'),
                          ['functional', (1, 3)])
 
     def test_no_part_runs_everything(self):
-        self.assertEqual(self.run_full(None), ['functional', (1, 1)])
+        self.assertEqual(self.run_full(None), ['functional', 'rust', (1, 1)])
 
 
 class NeedsPassed(unittest.TestCase):
