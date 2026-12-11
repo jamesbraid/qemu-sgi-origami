@@ -1,14 +1,14 @@
 /* SPDX-License-Identifier: BSD-3-Clause */
 /*
- * ATI R300 (FireGL X1) and R350 (FireGL X2) PCI graphics function: the
- * shell around the ati-r300 engine (rust/ati-r300). The shell owns the PCI
- * identity, the three BARs, the option ROM, the interrupt line and the
- * consoles; the engine owns the command processor, the register state, the
- * shaders and the draw path. The facts are in
+ * ATI R300 (FireGL X1), R350 (FireGL X2) and R420 (FireGL X3-256) PCI
+ * graphics function: the shell around the ati-r300 engine (rust/ati-r300).
+ * The shell owns the PCI identity, the three BARs, the option ROM, the
+ * interrupt line and the consoles; the engine owns the command processor,
+ * the register state, the shaders and the draw path. The facts are in
  * docs/system/mips/sgi/hardware/ati-r300.rst.
  *
- * A second type, ati-r300-secondary, is the card's config-only function 1
- * (device 4e67): identity, no BAR.
+ * A second type, ati-r300-secondary, is the card's function 1 (device 4e67):
+ * identity only, plus the two empty BARs a Prism's R420 shows.
  */
 #include "qemu/osdep.h"
 #include "qapi/error.h"
@@ -41,6 +41,12 @@ DECLARE_INSTANCE_CHECKER(ATIR300State, ATI_R300, TYPE_ATI_R300)
 #define ATI_DEVICE_R350         0x4e4b  /* FireGL X2 */
 #define ATI_DEVICE_SECONDARY    0x4e67  /* FireGL X1 (Secondary) */
 #define ATI_DEVICE_R350_SECONDARY 0x4e6b /* FireGL X2 (Secondary) */
+#define ATI_DEVICE_R420         0x4a4d  /* FireGL X3 */
+#define ATI_DEVICE_R420_SECONDARY 0x4a6d /* FireGL X3 (Secondary) */
+#define ATI_R420_REVISION       0x80
+/* A Prism's R420 shows these for function 1; what they are for is unknown. */
+#define R420_SECONDARY_BAR0     (128 * MiB)
+#define R420_SECONDARY_BAR1     (64 * KiB)
 
 #define R300_REG_SIZE           0x10000     /* BAR 2: the register window */
 #define R300_IO_SIZE            0x100       /* BAR 1 */
@@ -698,8 +704,11 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     } else if (!g_strcmp0(s->product, "x2")) {
         s->device_id = ATI_DEVICE_R350;
         mib = 256;
+    } else if (!g_strcmp0(s->product, "x3")) {
+        s->device_id = ATI_DEVICE_R420;
+        mib = 256;
     } else {
-        error_setg(errp, "ati-r300: product must be x1 or x2");
+        error_setg(errp, "ati-r300: product must be x1, x2 or x3");
         return;
     }
     if (s->vram_mib) {
@@ -738,6 +747,9 @@ static void r300_realize(PCIDevice *dev, Error **errp)
         return;
     }
     pci_set_word(&dev->config[PCI_DEVICE_ID], s->device_id);
+    if (s->device_id == ATI_DEVICE_R420) {
+        dev->config[PCI_REVISION_ID] = ATI_R420_REVISION;
+    }
     pci_config_set_class(dev->config, PCI_CLASS_DISPLAY_VGA);
     dev->config[PCI_INTERRUPT_PIN] = 1;
     if (s->agp) {
@@ -789,6 +801,8 @@ static void r300_realize(PCIDevice *dev, Error **errp)
             .lent_len = bytes,
         },
         .monitor = monitor,
+        .chip = s->device_id == ATI_DEVICE_R420 ? ATI_R300_CHIP_R420
+                                                : ATI_R300_CHIP_R3XX,
     };
     s->runs_cap = bytes / (16 * KiB) + 1;
     s->runs = g_new(IrisEngineRun, s->runs_cap);
@@ -1002,7 +1016,8 @@ static void r300_class_init(ObjectClass *klass, const void *data)
     k->realize = r300_realize;
     k->exit = r300_exit;
     rc->phases.hold = r300_reset_hold;
-    dc->desc = "ATI R300 or R350 (FireGL X1 or X2) PCI graphics function";
+    dc->desc = "ATI R300, R350 or R420 (FireGL X1, X2 or X3-256) PCI graphics "
+               "function";
     dc->vmsd = &vmstate_ati_r300;
     set_bit(DEVICE_CATEGORY_DISPLAY, dc->categories);
     device_class_set_props(dc, r300_properties);
@@ -1013,10 +1028,34 @@ static void r300_class_init(ObjectClass *klass, const void *data)
 typedef struct ATIR300SecondaryState {
     PCIDevice parent_obj;
     char *product;
+    MemoryRegion bar0, bar1;    /* the R420's: nothing behind them is known */
 } ATIR300SecondaryState;
 
 DECLARE_INSTANCE_CHECKER(ATIR300SecondaryState, ATI_R300_SECONDARY,
                          TYPE_ATI_R300_SECONDARY)
+
+static uint64_t r300_secondary_bar_read(void *opaque, hwaddr addr,
+                                        unsigned size)
+{
+    qemu_log_mask(LOG_UNIMP, "ati-r300-secondary: read of %u bytes at "
+                  "0x%" HWADDR_PRIx " of a BAR with nothing behind it\n",
+                  size, addr);
+    return 0;
+}
+
+static void r300_secondary_bar_write(void *opaque, hwaddr addr, uint64_t val,
+                                     unsigned size)
+{
+    qemu_log_mask(LOG_UNIMP, "ati-r300-secondary: write of %u bytes at "
+                  "0x%" HWADDR_PRIx " of a BAR with nothing behind it\n",
+                  size, addr);
+}
+
+static const MemoryRegionOps r300_secondary_bar_ops = {
+    .read = r300_secondary_bar_read,
+    .write = r300_secondary_bar_write,
+    .endianness = DEVICE_LITTLE_ENDIAN,
+};
 
 static void r300_secondary_realize(PCIDevice *dev, Error **errp)
 {
@@ -1024,8 +1063,20 @@ static void r300_secondary_realize(PCIDevice *dev, Error **errp)
 
     if (!g_strcmp0(s->product, "x2")) {
         pci_set_word(dev->config + PCI_DEVICE_ID, ATI_DEVICE_R350_SECONDARY);
+    } else if (!g_strcmp0(s->product, "x3")) {
+        pci_set_word(dev->config + PCI_DEVICE_ID, ATI_DEVICE_R420_SECONDARY);
+        dev->config[PCI_REVISION_ID] = ATI_R420_REVISION;
+        memory_region_init_io(&s->bar0, OBJECT(dev), &r300_secondary_bar_ops,
+                              s, "ati-r300-secondary.bar0",
+                              R420_SECONDARY_BAR0);
+        memory_region_init_io(&s->bar1, OBJECT(dev), &r300_secondary_bar_ops,
+                              s, "ati-r300-secondary.bar1",
+                              R420_SECONDARY_BAR1);
+        pci_register_bar(dev, 0, PCI_BASE_ADDRESS_SPACE_MEMORY |
+                         PCI_BASE_ADDRESS_MEM_PREFETCH, &s->bar0);
+        pci_register_bar(dev, 1, PCI_BASE_ADDRESS_SPACE_MEMORY, &s->bar1);
     } else if (g_strcmp0(s->product, "x1")) {
-        error_setg(errp, "ati-r300-secondary: product must be x1 or x2");
+        error_setg(errp, "ati-r300-secondary: product must be x1, x2 or x3");
         return;
     }
     dev->config[PCI_INTERRUPT_PIN] = 1;
@@ -1049,7 +1100,7 @@ static void r300_secondary_class_init(ObjectClass *klass, const void *data)
     k->device_id = ATI_DEVICE_SECONDARY;
     k->class_id = PCI_CLASS_DISPLAY_OTHER;
     k->realize = r300_secondary_realize;
-    dc->desc = "ATI R300 or R350 secondary function, identity only";
+    dc->desc = "ATI R300, R350 or R420 secondary function";
     set_bit(DEVICE_CATEGORY_DISPLAY, dc->categories);
     device_class_set_props(dc, r300_secondary_properties);
 }
