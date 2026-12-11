@@ -516,6 +516,24 @@ static void check_identity_properties_robust(QTestState *qts)
     g_assert_true(qdict_haskey(status, "return"));
 }
 
+static void check_network_addresses(const char *networks, const MachineCase *c,
+                                    unsigned int emu_id)
+{
+    g_assert_cmpuint(c->derived, ==, c->networks);
+    g_assert_nonnull(networks);
+    for (unsigned int i = 0; i < c->derived; i++) {
+        g_autofree char *want = g_strdup_printf(
+            "macaddr=08:00:69:e1:%02x:%02x",
+            (emu_id >> 4) & 0xff, ((emu_id & 0xf) << 4) + c->offsets[i]);
+
+        if (!strstr(networks, want)) {
+            g_test_message("%s has no %s in %s", c->name, want, networks);
+        }
+        g_assert_nonnull(strstr(networks, want));
+    }
+    g_assert_null(strstr(networks, "12:34:56"));
+}
+
 static void test_machine_serials(const void *data)
 {
     const MachineCase *c = data;
@@ -576,6 +594,10 @@ static void test_machine_serials(const void *data)
             "'property':'hostids'}}");
 
         g_assert_cmpstr(qdict_get_str(reply, "return"), ==, "69e10000");
+    } else if (c->networks) {
+        g_autofree char *networks = qtest_hmp(qts, "info network");
+
+        check_network_addresses(networks, c, 0);
     }
     qtest_quit(qts);
     check_system_serials(&inv, c);
@@ -684,11 +706,13 @@ static char *serial_for_number(const MachineCase *c, unsigned int number,
     }
     qts = qtest_initf("-M %s,emu-id=%u%s -bios %s %s -display none -S",
                       machine, number, rest, prom, extra->str);
-    walk(qts, &inv, "/machine");
-    response = qtest_qmp(qts, "{'execute':'qom-get','arguments':"
-                         "{'path':'/machine','property':'hostid'}}");
-    g_assert_true(qdict_haskey(response, "return"));
-    *hostid = g_ascii_strtoull(qdict_get_str(response, "return"), NULL, 16);
+    if (hostid) {
+        walk(qts, &inv, "/machine");
+        response = qtest_qmp(qts, "{'execute':'qom-get','arguments':"
+                             "{'path':'/machine','property':'hostid'}}");
+        g_assert_true(qdict_haskey(response, "return"));
+        *hostid = g_ascii_strtoull(qdict_get_str(response, "return"), NULL, 16);
+    }
     if (hostids) {
         qobject_unref(response);
         response = qtest_qmp(qts, "{'execute':'qom-get','arguments':"
@@ -700,7 +724,9 @@ static char *serial_for_number(const MachineCase *c, unsigned int number,
         *networks = qtest_hmp(qts, "info network");
     }
     qtest_quit(qts);
-    check_system_serials(&inv, c);
+    if (hostid) {
+        check_system_serials(&inv, c);
+    }
     serial = g_steal_pointer(&inv.system_serial);
     g_hash_table_destroy(inv.roms);
     g_hash_table_destroy(inv.barcodes);
@@ -733,6 +759,7 @@ static void test_serial_sets_hostid(const void *data)
     g_autofree char *other = NULL;
     g_autofree char *zero = NULL;
     g_autofree char *first_ids = NULL;
+    g_autofree char *first_networks = NULL;
     g_auto(GStrv) listed = NULL;
     uint64_t first_id, again_id, other_id, zero_id;
     bool fuel = g_str_has_prefix(c->name, "fuel");
@@ -744,7 +771,11 @@ static void test_serial_sets_hostid(const void *data)
     if (sgi_skip_if_host_too_small(c->nodes)) {
         return;
     }
-    first = serial_for_number(c, 42, &first_id, NULL, &first_ids, NULL);
+    first = serial_for_number(c, 42, &first_id, NULL, &first_ids,
+                              c->networks ? &first_networks : NULL);
+    if (c->networks) {
+        check_network_addresses(first_networks, c, 42);
+    }
     again = serial_for_number(c, 42, &again_id, NULL, NULL, NULL);
     other = serial_for_number(c, 43, &other_id, NULL, NULL, NULL);
     zero = serial_for_number(c, 0, &zero_id, NULL, NULL, NULL);
@@ -854,7 +885,6 @@ static void test_network_addresses(const void *data)
     g_autofree char *machine = g_strndup(c->args, strcspn(c->args, ", "));
     g_autofree char *networks = NULL;
     g_autofree char *serial = NULL;
-    uint64_t hostid;
 
     if (!qtest_has_machine(machine)) {
         g_test_skip("machine not built in");
@@ -863,19 +893,8 @@ static void test_network_addresses(const void *data)
     if (sgi_skip_if_host_too_small(c->nodes)) {
         return;
     }
-    g_assert_cmpuint(c->derived, ==, c->networks);
-    serial = serial_for_number(c, 42, &hostid, NULL, NULL, &networks);
-    g_assert_nonnull(networks);
-    for (unsigned int i = 0; i < c->derived; i++) {
-        g_autofree char *want = g_strdup_printf(
-            "macaddr=08:00:69:e1:02:%02x", 0xa0 + c->offsets[i]);
-
-        if (!strstr(networks, want)) {
-            g_test_message("%s has no %s in %s", c->name, want, networks);
-        }
-        g_assert_nonnull(strstr(networks, want));
-    }
-    g_assert_null(strstr(networks, "12:34:56"));
+    serial = serial_for_number(c, 42, NULL, NULL, NULL, &networks);
+    check_network_addresses(networks, c, 42);
 }
 
 /* One of each family is enough to show the serial reaches every kind of L1. */
@@ -1061,7 +1080,8 @@ int main(int argc, char **argv)
             "sgi/synthetic-serial/%s", c->name);
 
         qtest_add_data_func(path, c, test_machine_serials);
-        if (!c->ip32 && c->networks) {
+        /* Quick mode already checks network MACs in test_machine_serials. */
+        if (g_test_slow() && !c->ip32 && c->networks) {
             g_autofree char *net_path = g_strdup_printf(
                 "sgi/synthetic-network/%s", c->name);
 
