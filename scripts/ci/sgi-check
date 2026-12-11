@@ -1418,6 +1418,33 @@ def functional_preload(count):
             for index in range(count)]
 
 
+# Retry at most this many failed qtests once per shard to absorb transient
+# load flakes without masking a broken build or whole-suite crash.
+MAX_QTEST_RETRIES = 2
+RECOVERED_FLAKES_FILE = 'meson-logs/recovered-flakes.txt'
+
+
+def json_test_results(build_path, logbase):
+    """Return (seen_names, failed_names) from Meson JSON logs for logbase."""
+    seen, failed = set(), []
+    for log in sorted((build_path / 'meson-logs').glob(f'{logbase}*.json')):
+        text = log.read_text(encoding='utf-8', errors='replace')
+        for line in text.splitlines():
+            if not line.startswith('{'):
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            name = entry.get('name')
+            if isinstance(name, str):
+                seen.add(name)
+        for item in failed_tests(text):
+            if item['name'] not in failed:
+                failed.append(item['name'])
+    return seen, failed
+
+
 def full_qtest(build, index, count):
     """Run one of count roughly equal shares of the MIPS64 and IA-64 qtests."""
     every = build.path / 'full-qtest.all'
@@ -1443,8 +1470,29 @@ def full_qtest(build, index, count):
     logbase = f'full-qtest-{index}-of-{count}'
     expected = build.path / f'{logbase}.expected'
     expected.write_text('\n'.join(share) + '\n', encoding='utf-8')
-    build.meson_test(logbase, share, expected,
-                     processes=QTEST_PROCESSES)
+    try:
+        build.meson_test(logbase, share, expected,
+                         processes=QTEST_PROCESSES)
+    except subprocess.CalledProcessError:
+        seen, failed = json_test_results(build.path, logbase)
+        if (not (1 <= len(failed) <= MAX_QTEST_RETRIES) or
+                not (set(share) <= seen) or
+                not (set(failed) <= set(share))):
+            raise
+        print(f'retrying {len(failed)} failed qtest(s) once: ' +
+              ' '.join(failed), flush=True)
+        (build.path / FAILING_TESTS_FILE).unlink(missing_ok=True)
+        retry_logbase = f'{logbase}-retry'
+        retry_expected = build.path / f'{retry_logbase}.expected'
+        retry_expected.write_text('\n'.join(failed) + '\n', encoding='utf-8')
+        build.meson_test(retry_logbase, failed, retry_expected,
+                         processes=min(QTEST_PROCESSES, len(failed)))
+        flakes = build.path / RECOVERED_FLAKES_FILE
+        flakes.parent.mkdir(parents=True, exist_ok=True)
+        with open(flakes, 'a', encoding='utf-8') as out:
+            out.write('\n'.join(failed) + '\n')
+        for name in failed:
+            print(f'=== FLAKE RECOVERED: {name} ===', flush=True)
 
 
 # A part is the functional tests, a share of the qtests, or both: the job

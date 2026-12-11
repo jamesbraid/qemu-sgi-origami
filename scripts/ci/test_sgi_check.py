@@ -1739,5 +1739,111 @@ class NeedsBuild(unittest.TestCase):
                                  base=None), 'true')
 
 
+class FullQtestRetry(unittest.TestCase):
+    """A full qtest shard retries 1-2 failed tests once."""
+
+    TESTS = ['qtest-mips64/a-test', 'qtest-mips64/b-test',
+             'qtest-mips64/c-test', 'qtest-ia64/ia64-cpu-test']
+
+    def run_shard(self, initial_entries, retry_rc=0):
+        calls = []
+        out = io.StringIO()
+
+        class RetryBuild(FakeBuild):
+            def list_meson_tests(self, dest, *selection):
+                dest.write_text('\n'.join(FullQtestRetry.TESTS) + '\n',
+                                encoding='utf-8')
+
+            def meson_test(self, logbase, args, expect, **kw):
+                calls.append((logbase, list(args)))
+                if not logbase.endswith('-retry'):
+                    logs = self.path / 'meson-logs'
+                    logs.mkdir(exist_ok=True)
+                    (logs / f'{logbase}-qemu_thorough.json').write_text(
+                        '\n'.join(json.dumps(e) for e in initial_entries)
+                        + '\n', encoding='utf-8')
+                    (self.path / sgi_check.FAILING_TESTS_FILE).write_text(
+                        'initial failure\n', encoding='utf-8')
+                    raise subprocess.CalledProcessError(1, ['meson'])
+                if retry_rc:
+                    (self.path / sgi_check.FAILING_TESTS_FILE).write_text(
+                        'retry failure\n', encoding='utf-8')
+                    raise subprocess.CalledProcessError(retry_rc, ['meson'])
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                contextlib.redirect_stdout(out):
+            build = RetryBuild(Path(tmp), {})
+            error = None
+            try:
+                sgi_check.full_qtest(build, 1, 1)
+            except subprocess.CalledProcessError as exc:
+                error = exc
+            flakes_path = Path(tmp) / sgi_check.RECOVERED_FLAKES_FILE
+            flakes = (flakes_path.read_text(encoding='utf-8').splitlines()
+                      if flakes_path.exists() else None)
+            failing_path = Path(tmp) / sgi_check.FAILING_TESTS_FILE
+            failing = (failing_path.read_text(encoding='utf-8')
+                       if failing_path.exists() else None)
+        return calls, out.getvalue(), error, flakes, failing
+
+    def entries(self, failed_names, omitted=()):
+        return [{'name': name,
+                 'result': 'TIMEOUT' if name in failed_names else 'OK'}
+                for name in self.TESTS if name not in omitted]
+
+    def test_single_failed_test_recovers_on_retry(self):
+        calls, out, error, flakes, failing = self.run_shard(
+            self.entries(['qtest-mips64/b-test']))
+        self.assertIsNone(error)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[1], ('full-qtest-1-of-1-retry',
+                                    ['qtest-mips64/b-test']))
+        self.assertIn('FLAKE RECOVERED: qtest-mips64/b-test', out)
+        self.assertEqual(flakes, ['qtest-mips64/b-test'])
+        self.assertIsNone(failing)
+
+    def test_two_failed_tests_recover_on_retry(self):
+        failed = ['qtest-mips64/a-test', 'qtest-mips64/c-test']
+        calls, out, error, flakes, _ = self.run_shard(self.entries(failed))
+        self.assertIsNone(error)
+        self.assertEqual(calls[1][1], failed)
+        self.assertEqual(flakes, failed)
+        for name in failed:
+            self.assertIn(f'FLAKE RECOVERED: {name}', out)
+
+    def test_persistent_failure_still_fails(self):
+        calls, out, error, flakes, failing = self.run_shard(
+            self.entries(['qtest-mips64/b-test']), retry_rc=2)
+        self.assertIsNotNone(error)
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn('FLAKE RECOVERED', out)
+        self.assertIsNone(flakes)
+        self.assertEqual(failing, 'retry failure\n')
+
+    def test_three_failures_are_not_retried(self):
+        failed = ['qtest-mips64/a-test', 'qtest-mips64/b-test',
+                  'qtest-mips64/c-test']
+        calls, out, error, flakes, failing = self.run_shard(
+            self.entries(failed))
+        self.assertIsNotNone(error)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(flakes)
+        self.assertEqual(failing, 'initial failure\n')
+
+    def test_incomplete_shard_is_not_retried(self):
+        calls, _, error, flakes, _ = self.run_shard(
+            self.entries(['qtest-mips64/a-test'],
+                         omitted=['qtest-mips64/c-test']))
+        self.assertIsNotNone(error)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(flakes)
+
+    def test_empty_json_log_is_not_retried(self):
+        calls, _, error, flakes, _ = self.run_shard([])
+        self.assertIsNotNone(error)
+        self.assertEqual(len(calls), 1)
+        self.assertIsNone(flakes)
+
+
 if __name__ == '__main__':
     unittest.main()
