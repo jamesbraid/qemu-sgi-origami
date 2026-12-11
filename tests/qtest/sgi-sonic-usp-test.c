@@ -568,9 +568,15 @@ static void test_migration(void)
     board_enable(&from);
     wr(&from, CSR_MISC, 0x01000000);
     wr(&from, CSR_FRAME1, 0x5a000000);
+    /* Shared RAM and dynamic RAM cells, and a row latch, written by DSP 0. */
+    reset_dsps(&from);
+    dsp_load_monitor(&from, 0);
+    settle(&from);
+    mon_write(&from, 0, true, 0xf010, 0x424242);
+    mon_write(&from, 0, false, 0xd000 + 9, 0);
+    mon_write(&from, 0, true, 0xe000 + 3, 0x353535);
     /* A DSP with a program running, and a word it has sent and been read. */
     image_echo(&echo);
-    reset_dsps(&from);
     dsp_load(&from, 1, &echo);
     g_assert_true(wait_isr(&from, 1, ISR_RXDF, ISR_RXDF));
     g_assert_cmphex(get_word(&from, 1), ==, 0xc0ffee);
@@ -591,6 +597,8 @@ static void test_migration(void)
     g_assert_cmphex(rd(&to, CSR_MISC), ==, 0x01000000);
     g_assert_cmphex(rd(&to, CSR_FRAME1), ==, 0x5a000000);
     g_assert_cmphex(rd(&to, CSR_FRAME0), ==, 0);
+    g_assert_cmphex(mon_read(&to, 0, false, 0xf010), ==, 0x424242);
+    g_assert_cmphex(mon_read(&to, 0, true, 0xe000 + 3), ==, 0x353535);
     /* The program survived and still answers. */
     put_word(&to, 1, 0x123456);
     g_assert_true(wait_isr(&to, 1, ISR_RXDF, ISR_RXDF));
@@ -810,6 +818,197 @@ static void test_phase1(void)
         g_assert_cmphex(isr(&b, n) & (ISR_HF2 | ISR_HF3), ==, 0);
     }
     board_quit(&b);
+}
+
+/* DSP @n's dynamic RAM row latch: an X write at 0xd000 plus the row. */
+static void dram_row(Board *b, unsigned int n, uint32_t row)
+{
+    mon_write(b, n, false, 0xd000 + row, 0);
+}
+
+static void dram_put(Board *b, unsigned int n, uint32_t col, uint32_t val)
+{
+    mon_write(b, n, true, 0xe000 + col, val);
+}
+
+static uint32_t dram_get(Board *b, unsigned int n, uint32_t col)
+{
+    return mon_read(b, n, true, 0xe000 + col);
+}
+
+static void all_monitors(Board *b)
+{
+    reset_dsps(b);
+    for (unsigned int n = 0; n < 4; n++) {
+        dsp_load_monitor(b, n);
+    }
+    settle(b);
+}
+
+/*
+ * Memory at 0xf000 to 0xf7ff is one RAM for all four DSPs and answers in X
+ * and in Y. DSP 3 reads it again at 0xf800 in Y, which the page's second
+ * phase needs; a write there, a read in X, and the other DSPs' reads there
+ * are unknown and logged.
+ */
+static void test_dsp_shared_ram(void)
+{
+    Board b = board_start("", true);
+
+    board_enable(&b);
+    all_monitors(&b);
+    for (unsigned int w = 0; w < 4; w++) {
+        mon_write(&b, w, true, 0xf000, 0x89abcd + w);
+        mon_write(&b, w, true, 0xf7ff, 0x765432 + w);
+        for (unsigned int r = 0; r < 4; r++) {
+            g_assert_cmphex(mon_read(&b, r, true, 0xf000), ==, 0x89abcd + w);
+            g_assert_cmphex(mon_read(&b, r, false, 0xf7ff), ==, 0x765432 + w);
+        }
+    }
+    mon_write(&b, 2, false, 0xf123, 0x13579b);
+    g_assert_cmphex(mon_read(&b, 0, true, 0xf123), ==, 0x13579b);
+    /* DSP 3's alias. */
+    g_assert_cmphex(mon_read(&b, 3, true, 0xf800), ==, 0x89abcd + 3);
+    g_assert_cmphex(mon_read(&b, 3, true, 0xffff), ==, 0x765432 + 3);
+    g_assert_cmphex(mon_read(&b, 3, true, 0xf800 + 0x123), ==, 0x13579b);
+    g_assert_false(logged(&b, "unmodelled"));
+    /* What the page leaves unknown. */
+    mon_write(&b, 3, true, 0xf800, 0x111111);
+    g_assert_true(logged(&b, "DSP 3: write of unmodelled Y:0xf800"));
+    g_assert_cmphex(mon_read(&b, 0, true, 0xf000), ==, 0x89abcd + 3);
+    g_assert_cmphex(mon_read(&b, 3, false, 0xf800), ==, 0);
+    g_assert_true(logged(&b, "DSP 3: read of unmodelled X:0xf800"));
+    g_assert_cmphex(mon_read(&b, 1, true, 0xf800), ==, 0);
+    g_assert_true(logged(&b, "DSP 1: read of unmodelled Y:0xf800"));
+    board_quit(&b);
+}
+
+/* The first of rows 512, 1024 and 2048 that aliases row 0, or 0. */
+static unsigned int dram_alias_row(Board *b)
+{
+    static const unsigned int rows[] = { 512, 1024, 2048 };
+
+    dram_row(b, 0, 0);
+    dram_put(b, 0, 0, 0xa5a5a5);
+    for (unsigned int i = 0; i < G_N_ELEMENTS(rows); i++) {
+        dram_row(b, 0, rows[i]);
+        dram_put(b, 0, 0, 0x5a5a5a);
+        dram_row(b, 0, 0);
+        if (dram_get(b, 0, 0) != 0xa5a5a5) {
+            return rows[i];
+        }
+    }
+    return 0;
+}
+
+static void check_dram_size(const char *kwords, unsigned int alias_row)
+{
+    Board b = board_start(kwords, false);
+
+    board_enable(&b);
+    all_monitors(&b);
+    g_assert_cmpuint(dram_alias_row(&b), ==, alias_row);
+    board_quit(&b);
+}
+
+/*
+ * Dynamic RAM as the third diagnostic phase probes it: an X write at
+ * 0xd000 plus a row latches the row, Y accesses at 0xe000 plus a column
+ * reach the cell, and rows repeat modulo the row count, which gives the
+ * size the library records.
+ */
+static void test_dsp_dram_size(void)
+{
+    check_dram_size("-global sgi-sonic-usp.dram-kwords=256", 512);
+    check_dram_size("-global sgi-sonic-usp.dram-kwords=1024", 1024);
+    check_dram_size("-global sgi-sonic-usp.dram-kwords=4096", 2048);
+    check_dram_size("-global sgi-sonic-usp.dram-kwords=16384", 0);
+}
+
+static void test_dsp_dram_access(void)
+{
+    Board b = board_start("", true);
+
+    board_enable(&b);
+    all_monitors(&b);
+    /* The default is 256 K words, 512 rows of 512 columns. */
+    dram_row(&b, 0, 5);
+    dram_put(&b, 0, 7, 0xabcdef);
+    dram_put(&b, 0, 8, 0x1abcdef);      /* 24 bits */
+    g_assert_cmphex(dram_get(&b, 0, 7), ==, 0xabcdef);
+    g_assert_cmphex(dram_get(&b, 0, 8), ==, 0xabcdef);
+    g_assert_cmphex(dram_get(&b, 0, 7 + 512), ==, 0xabcdef);
+    g_assert_cmphex(dram_get(&b, 0, 9), ==, 0);
+    /* The row latch is each DSP's own, the cells are shared. */
+    dram_row(&b, 1, 6);
+    g_assert_cmphex(dram_get(&b, 1, 7), ==, 0);
+    g_assert_cmphex(dram_get(&b, 0, 7), ==, 0xabcdef);
+    dram_row(&b, 1, 5 + 512);
+    g_assert_cmphex(dram_get(&b, 1, 7), ==, 0xabcdef);
+    /* A DSP reset puts the row latch back at row 0. */
+    dram_row(&b, 0, 0);
+    dram_put(&b, 0, 7, 0x123456);
+    dram_row(&b, 0, 5);
+    reset_dsps(&b);
+    dsp_load_monitor(&b, 0);
+    settle(&b);
+    g_assert_cmphex(dram_get(&b, 0, 7), ==, 0x123456);
+    g_assert_false(logged(&b, "unmodelled"));
+    /* The page's programs use both spaces at both windows. */
+    mon_write(&b, 0, true, 0xd000 + 5, 0);
+    g_assert_cmphex(mon_read(&b, 0, false, 0xe007), ==, 0xabcdef);
+    mon_write(&b, 0, false, 0xe008, 0x777777);
+    g_assert_cmphex(dram_get(&b, 0, 8), ==, 0x777777);
+    g_assert_false(logged(&b, "unmodelled"));
+    /* The row window is write only. */
+    g_assert_cmphex(mon_read(&b, 0, false, 0xd000), ==, 0);
+    g_assert_true(logged(&b, "DSP 0: read of unmodelled X:0xd000"));
+    board_quit(&b);
+}
+
+/*
+ * A size the library cannot record is refused at realize. A QEMU that does
+ * not refuse would run for ever, so it is killed after a while.
+ */
+static void test_dram_property(void)
+{
+    g_autofree char *cmd = g_strdup_printf(
+        "%s -machine none -accel qtest -qtest stdio -display none "
+        QPCI_SGI_BRIDGE_HEAD
+        "-device sgi-sonic-usp,bus=pci,addr=%d,dram-kwords=300",
+        qtest_qemu_binary(NULL), SLOT);
+    g_auto(GStrv) argv = NULL;
+    g_autoptr(GString) err = g_string_new(NULL);
+    GPid pid;
+    int errfd, status;
+
+    g_assert_true(g_shell_parse_argv(cmd, NULL, &argv, NULL));
+    g_assert_true(g_spawn_async_with_pipes(NULL, argv, NULL,
+                                           G_SPAWN_DO_NOT_REAP_CHILD |
+                                           G_SPAWN_STDIN_FROM_DEV_NULL,
+                                           NULL, NULL, &pid, NULL, NULL,
+                                           &errfd, NULL));
+    for (;;) {
+        GPollFD pfd = { .fd = errfd, .events = G_IO_IN };
+        char buf[256];
+        ssize_t n;
+
+        if (g_poll(&pfd, 1, 10000) == 0) {
+            kill(pid, SIGKILL);
+            break;
+        }
+        n = read(errfd, buf, sizeof(buf));
+        if (n <= 0) {
+            break;
+        }
+        g_string_append_len(err, buf, n);
+    }
+    close(errfd);
+    g_assert_cmpint(waitpid(pid, &status, 0), ==, pid);
+    g_assert_true(WIFEXITED(status));
+    g_assert_cmpint(WEXITSTATUS(status), !=, 0);
+    g_assert_nonnull(strstr(err->str, "dram-kwords must be 256, 1024, 4096 "
+                            "or 16384"));
 }
 
 /*
@@ -1104,6 +1303,10 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/command-vector-clash",
                    test_dsp_command_vector_clash);
     qtest_add_func("/sgi-sonic-usp/dsp/bcr-reset", test_dsp_bcr_reset);
+    qtest_add_func("/sgi-sonic-usp/dsp/shared-ram", test_dsp_shared_ram);
+    qtest_add_func("/sgi-sonic-usp/dsp/dram-size", test_dsp_dram_size);
+    qtest_add_func("/sgi-sonic-usp/dsp/dram-access", test_dsp_dram_access);
+    qtest_add_func("/sgi-sonic-usp/dram-property", test_dram_property);
     qtest_add_func("/sgi-sonic-usp/reset", test_reset);
     qtest_add_func("/sgi-sonic-usp/migration", test_migration);
     return g_test_run();

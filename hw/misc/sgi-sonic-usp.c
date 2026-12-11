@@ -13,7 +13,9 @@
 
 #include "qemu/osdep.h"
 #include "qemu/log.h"
+#include "qapi/error.h"
 #include "qemu/units.h"
+#include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
 #include "hw/misc/sgi-sonic-usp.h"
 #include "hw/pci/pci_device.h"
@@ -66,6 +68,9 @@ struct SonicUSPState {
     MemoryRegion window;
     /* The byte of each stored register, by offset / 4. */
     uint8_t csr[CSR_SIZE / 4];
+    SonicUspShared shared;
+    MemoryRegion dram;
+    uint32_t dram_kwords;
     SonicUspDsp dsp[SONIC_USP_DSPS];
 };
 
@@ -223,6 +228,27 @@ static const MemoryRegionOps usp_window_ops = {
 static void usp_realize(PCIDevice *dev, Error **errp)
 {
     SonicUSPState *s = SGI_SONIC_USP(dev);
+    uint64_t dim;
+
+    /* K words of 24 bits: 512 x 512, 1024 x 1024, 2048 x 2048, 4096 x 4096. */
+    switch (s->dram_kwords) {
+    case 256:
+    case 1024:
+    case 4096:
+    case 16384:
+        break;
+    default:
+        error_setg(errp, "dram-kwords must be 256, 1024, 4096 or 16384");
+        return;
+    }
+    dim = (s->dram_kwords == 256) ? 512 : (s->dram_kwords == 1024) ? 1024 :
+          (s->dram_kwords == 4096) ? 2048 : 4096;
+    if (!memory_region_init_ram(&s->dram, OBJECT(dev), "sgi-sonic-usp.dram",
+                                dim * dim * sizeof(uint32_t), errp)) {
+        return;
+    }
+    s->shared.dram = memory_region_get_ram_ptr(&s->dram);
+    s->shared.dram_dim = dim;
 
     memory_region_init_io(&s->window, OBJECT(dev), &usp_window_ops, s,
                           "sgi-sonic-usp.window", WINDOW_SIZE);
@@ -233,7 +259,7 @@ static void usp_realize(PCIDevice *dev, Error **errp)
     pci_set_word(dev->config + PCI_SUBSYSTEM_ID, 0);
     pci_config_set_interrupt_pin(dev->config, 1);
     for (unsigned int i = 0; i < DSP_PORTS; i++) {
-        sonic_usp_dsp_init(&s->dsp[i], i, usp_pin_changed, s);
+        sonic_usp_dsp_init(&s->dsp[i], i, &s->shared, usp_pin_changed, s);
     }
 }
 
@@ -268,9 +294,14 @@ static const VMStateDescription vmstate_sonic_usp = {
     .fields = (const VMStateField[]) {
         VMSTATE_PCI_DEVICE(parent_obj, SonicUSPState),
         VMSTATE_UINT8_ARRAY(csr, SonicUSPState, CSR_SIZE / 4),
+        VMSTATE_UINT32_ARRAY_V(shared.ram, SonicUSPState, USP_SHARED_WORDS, 2),
         VMSTATE_SONIC_USP_DSP_ARRAY(dsp, SonicUSPState, SONIC_USP_DSPS, 2),
         VMSTATE_END_OF_LIST()
     }
+};
+
+static const Property usp_properties[] = {
+    DEFINE_PROP_UINT32("dram-kwords", SonicUSPState, dram_kwords, 256),
 };
 
 static void usp_class_init(ObjectClass *klass, const void *data)
@@ -287,6 +318,7 @@ static void usp_class_init(ObjectClass *klass, const void *data)
     k->class_id = PCI_CLASS_MULTIMEDIA_OTHER;
     dc->desc = "Sonic Solutions USP audio board";
     dc->vmsd = &vmstate_sonic_usp;
+    device_class_set_props(dc, usp_properties);
     set_bit(DEVICE_CATEGORY_SOUND, dc->categories);
     resettable_class_set_parent_phases(rc, NULL, usp_reset_hold, NULL,
                                        &c->parent_phases);
