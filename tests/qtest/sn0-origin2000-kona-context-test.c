@@ -99,6 +99,18 @@
 /* The one-node machine is small enough to migrate quickly as it is. */
 #define MIGRATION_ARGS MACHINE_ARGS
 
+static QTestState *shared_qts;
+
+static QTestState *shared_kona(void)
+{
+    if (!shared_qts) {
+        shared_qts = qtest_init(MACHINE_ARGS);
+    } else {
+        qtest_system_reset(shared_qts);
+    }
+    return shared_qts;
+}
+
 /*
  * A fresh instance tracing every sgi_kona event and logging guest errors
  * and unimplemented accesses to its own file. The caller quits it and
@@ -330,7 +342,7 @@ static void tex_table_words(uint32_t *words, uint32_t seed)
 static void test_scissor_beside_graphics_info(void)
 {
     static const uint32_t info[] = { 0, 0, 0, 1280, 1024 };
-    QTestState *s = qtest_init(MACHINE_ARGS);
+    QTestState *s = shared_kona();
 
     kona_command(s, 0xc, (uint32_t[]){ 1, 9, 0, 1 }, 4);
     g_assert_cmphex(kona_readl(s, REG_INT_CAUSE) & INT_CAUSE_MAILBOX, ==, 0);
@@ -346,7 +358,6 @@ static void test_scissor_beside_graphics_info(void)
     }
     g_assert_cmphex(kona_readl(s, REG_INT_CAUSE) & INT_CAUSE_MAILBOX, ==, 0);
     assert_textport_in_step(s);
-    qtest_quit(s);
 }
 
 /*
@@ -624,8 +635,9 @@ static void test_migration_pending_page(void)
 
 static void test_context_reinitialization(void)
 {
-    QTestState *s = qtest_init(MACHINE_ARGS);
+    QTestState *s = shared_kona();
 
+    guest_fill_word(s, RETURN_B, 0);
     context_first_physical(s, SAVE_A, RETURN_A);
     kona_command(s, 0xe3, (uint32_t[]){ 3, 5, 7, 11 }, 4);
     kona_command(s, 0xc9, (uint32_t[]){ 0x800 }, 1);
@@ -650,7 +662,6 @@ static void test_context_reinitialization(void)
     g_assert_cmphex(guest_word(s, RETURN_B + 8), ==, 101);
     g_assert_cmphex(guest_word(s, RETURN_B + 12), ==, 103);
     g_assert_cmphex(guest_word(s, RETURN_A), ==, 0);
-    qtest_quit(s);
 }
 
 /*
@@ -678,7 +689,7 @@ static void test_context_reinitialization(void)
 static void test_line_distance_on_current_context(void)
 {
     uint8_t words[0x80];
-    QTestState *s = qtest_init(MACHINE_ARGS);
+    QTestState *s = shared_kona();
 
     for (unsigned i = 0; i < 0x100; i += 4) {
         guest_fill_word(s, RETURN_A + i, 0x5a5a5a5a);
@@ -700,7 +711,6 @@ static void test_line_distance_on_current_context(void)
     g_assert_cmphex(ldl_be_p(words + 8), ==, 0);
     g_assert_cmphex(guest_word(s, RETURN_B), ==, 0);
     g_assert_cmphex(guest_word(s, RETURN_B + 8), ==, 0x5a5a5a5a);
-    qtest_quit(s);
 }
 
 /*
@@ -737,7 +747,7 @@ static void swap_out(QTestState *s, uint32_t offset)
 
 static void test_swap_out_completes(void)
 {
-    QTestState *s = qtest_init(MACHINE_ARGS);
+    QTestState *s = shared_kona();
 
     swap_setup(s);
     swap_out(s, 0x740);
@@ -750,7 +760,6 @@ static void test_swap_out_completes(void)
     }
     g_assert_cmphex(guest_word(s, SWAP_BUFFER + SWAP_BYTES), ==, 0xa5a5a5a5);
     assert_textport_in_step(s);
-    qtest_quit(s);
 }
 
 /* Without a mapped buffer the swap-out writes nothing and posts nothing. */
@@ -777,7 +786,7 @@ static void test_swap_out_unmapped_refused(void)
  */
 static void test_reasons_wait_their_turn(void)
 {
-    QTestState *s = qtest_init(MACHINE_ARGS);
+    QTestState *s = shared_kona();
 
     swap_setup(s);
     swap_out(s, 0);
@@ -793,7 +802,6 @@ static void test_reasons_wait_their_turn(void)
     reason_acknowledge(s);
     g_assert_cmphex(guest_word(s, REASON_PAGE), ==, 0xbad00103);
     g_assert_cmphex(kona_readl(s, REG_INT_CAUSE) & INT_CAUSE_GE, ==, 0);
-    qtest_quit(s);
 }
 
 static void swap_in_header(QTestState *s)
@@ -821,7 +829,7 @@ static void assert_swap_in_completed(QTestState *s)
 /* The DMA form: the tagged offset, then 0x102. */
 static void test_swap_in_dma(void)
 {
-    QTestState *s = qtest_init(MACHINE_ARGS);
+    QTestState *s = shared_kona();
 
     swap_setup(s);
     swap_in_header(s);
@@ -831,7 +839,6 @@ static void test_swap_in_dma(void)
     assert_swap_in_completed(s);
     g_assert_cmphex(guest_word(s, REASON_PAGE), ==, 0);
     assert_textport_in_step(s);
-    qtest_quit(s);
 }
 
 /*
@@ -840,7 +847,7 @@ static void test_swap_in_dma(void)
  */
 static void test_swap_in_inline(void)
 {
-    QTestState *s = qtest_init(MACHINE_ARGS);
+    QTestState *s = shared_kona();
 
     swap_setup(s);
     swap_in_header(s);
@@ -853,13 +860,12 @@ static void test_swap_in_inline(void)
     assert_swap_in_completed(s);
     g_assert_cmphex(guest_word(s, REASON_PAGE), ==, 0);
     assert_textport_in_step(s);
-    qtest_quit(s);
 }
 
 /* A suspend is answered with 0x104 and a count of 0 words. */
 static void test_suspend_replies(void)
 {
-    QTestState *s = qtest_init(MACHINE_ARGS);
+    QTestState *s = shared_kona();
 
     swap_setup(s);
     guest_fill_word(s, REASON_PAGE + 4, 0xa5a5a5a5);
@@ -881,7 +887,6 @@ static void test_suspend_replies(void)
     g_assert_cmphex(guest_word(s, REASON_PAGE + 4), ==, 0);
     reason_acknowledge(s);
     g_assert_cmphex(guest_word(s, REASON_PAGE), ==, 0x102);
-    qtest_quit(s);
 }
 
 /* A swap-in part-way through its inline words, and a waiting reason. */
@@ -947,7 +952,7 @@ static void test_swap_latched_migration(void)
 /* A deactivate writes words 0 and 2 of the save area, then posts 0x101. */
 static void test_deactivate_writes_save_area(void)
 {
-    QTestState *s = qtest_init(MACHINE_ARGS);
+    QTestState *s = shared_kona();
 
     for (unsigned i = 0; i < 4; i++) {
         guest_fill_word(s, SAVE_A + 4 * i, 0xa5a5a5a5);
@@ -962,13 +967,12 @@ static void test_deactivate_writes_save_area(void)
     g_assert_cmphex(guest_word(s, SAVE_A + 8), !=, 0xa5a5a5a5);
     g_assert_cmphex(guest_word(s, SAVE_A + 12), ==, 0xa5a5a5a5);
     g_assert_cmphex(guest_word(s, REASON_PAGE), ==, 0x101);
-    qtest_quit(s);
 }
 
 /* The same through the map RAM; with no context it posts and writes nothing. */
 static void test_deactivate_writes_mapped_save_area(void)
 {
-    QTestState *s = qtest_init(MACHINE_ARGS);
+    QTestState *s = shared_kona();
 
     for (unsigned i = 0; i < 8; i++) {
         guest_fill_word(s, SAVE_B + 4 * i, 0xa5a5a5a5);
@@ -990,7 +994,6 @@ static void test_deactivate_writes_mapped_save_area(void)
     context_deactivate(s, 2);
     g_assert_cmphex(guest_word(s, SAVE_B + 0x10), ==, 0);
     g_assert_cmphex(guest_word(s, REASON_PAGE), ==, 0x101);
-    qtest_quit(s);
 }
 
 int main(int argc, char **argv)
@@ -1042,5 +1045,9 @@ int main(int argc, char **argv)
                    test_deactivate_writes_mapped_save_area);
     qtest_add_func("sn0/origin2000/kona-context/swap/latched-migration",
                    test_swap_latched_migration);
-    return g_test_run();
+    int ret = g_test_run();
+    if (shared_qts) {
+        qtest_quit(shared_qts);
+    }
+    return ret;
 }
