@@ -317,6 +317,11 @@ impl Backend for WgpuBackend {
         consts: &[[u32; 4]; fragment::CONSTS],
         states: &mut [FragmentState],
     ) -> Result<(), Failure> {
+        if prog.high_temps {
+            return Err(Failure::Unsupported(
+                "a temporary above 31 (the R420's R390 mode); the kernels hold 32".into(),
+            ));
+        }
         let kernel = self.cache.fragment(prog);
         let mut frames: Vec<u32> = states.iter().flat_map(wgsl::fragment_frame).collect();
         self.ctx.dispatch(
