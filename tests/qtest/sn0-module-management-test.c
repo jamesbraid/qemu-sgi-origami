@@ -209,6 +209,24 @@ static QTestState *start_module(void)
     return start_module_with("");
 }
 
+static QTestState *shared_qts;
+
+static QTestState *shared_module(void)
+{
+    unsigned node;
+
+    if (!shared_qts) {
+        shared_qts = start_module_with(" -no-shutdown");
+    } else {
+        qtest_system_reset(shared_qts);
+        for (node = 0; node < ADAPTER_COUNT; node++) {
+            init_adapter(shared_qts, node);
+        }
+    }
+    return shared_qts;
+}
+
+
 static bool start_transfer(QTestState *qts, unsigned node, uint8_t address,
                            bool recv)
 {
@@ -565,7 +583,7 @@ static void nvram_store_destroy(NvramStore *store)
  */
 static void test_windows_are_separate_adapters(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
     unsigned node;
 
     for (node = 0; node < ADAPTER_COUNT; node++) {
@@ -574,7 +592,6 @@ static void test_windows_are_separate_adapters(void)
                         OWN_ADDRESS(node));
         adapter_write(qts, node, I2C_CTRL, CTL_RUN);
     }
-    qtest_quit(qts);
 }
 
 /*
@@ -586,7 +603,7 @@ static void test_windows_are_separate_adapters(void)
  */
 static void test_controller_answers_every_node(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
     unsigned node;
 
     for (node = 0; node < ADAPTER_COUNT; node++) {
@@ -596,7 +613,6 @@ static void test_controller_answers_every_node(void)
     for (node = 1; node < ADAPTER_COUNT; node++) {
         assert_response(qts, node, "tas B", "ok A");
     }
-    qtest_quit(qts);
 }
 
 /*
@@ -606,7 +622,7 @@ static void test_controller_answers_every_node(void)
  */
 static void test_windows_share_one_wire(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
     unsigned node;
 
     g_assert_true(start_transfer(qts, 0, MSC_ADDRESS, false));
@@ -618,7 +634,6 @@ static void test_windows_share_one_wire(void)
         g_assert_cmphex(adapter_read(qts, node, I2C_CTRL) & STS_BB, ==,
                         STS_BB);
     }
-    qtest_quit(qts);
 }
 
 static void wait_for_global_grant_within(QTestState *qts, uint8_t expected,
@@ -740,7 +755,7 @@ static void test_late_start_still_reads_the_module_number(void)
 static void test_global_grant_rotation(void)
 {
     static const unsigned adapter_by_processor[] = { 0, 0, 1, 1, 2, 2, 3, 3 };
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
 
     for (unsigned reset = 0; reset < 2; reset++) {
         for (unsigned processor = 0;
@@ -764,7 +779,6 @@ static void test_global_grant_rotation(void)
             }
         }
     }
-    qtest_quit(qts);
 }
 
 /*
@@ -778,7 +792,7 @@ static void test_global_grant_rotation(void)
  */
 static void test_read_grant_keeps_rotating(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
 
     wait_for_global_grant(qts, GRANT_BASE);
     qtest_clock_step(qts, SERVICE_PERIOD_NS + GRANT_SETTLE_NS);
@@ -788,7 +802,6 @@ static void test_read_grant_keeps_rotating(void)
         g_assert_cmphex(adapter_read(qts, node, I2C_DATA), ==,
                         GRANT_BASE | 1);
     }
-    qtest_quit(qts);
 }
 
 /*
@@ -796,7 +809,7 @@ static void test_read_grant_keeps_rotating(void)
  */
 static void test_invalid_address_stop_releases_wire(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
     uint8_t status;
 
     wait_for_global_grant(qts, GRANT_BASE);
@@ -828,7 +841,6 @@ static void test_invalid_address_stop_releases_wire(void)
         }
         if (free) {
             wait_for_global_grant(qts, GRANT_BASE | 1);
-            qtest_quit(qts);
             return;
         }
         qtest_clock_step(qts, POLL_STEP_NS);
@@ -845,7 +857,7 @@ static void test_invalid_address_stop_releases_wire(void)
  */
 static void test_mid_byte_stop_releases_wire(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
 
     wait_for_global_grant(qts, GRANT_BASE);
     g_assert_true(start_transfer(qts, 0, MSC_ADDRESS, false));
@@ -866,7 +878,6 @@ static void test_mid_byte_stop_releases_wire(void)
         }
         if (free) {
             wait_for_next_global_grant(qts, GRANT_BASE);
-            qtest_quit(qts);
             return;
         }
         qtest_clock_step(qts, POLL_STEP_NS);
@@ -898,7 +909,7 @@ static bool bus_free_everywhere(QTestState *qts)
 
 static void test_stop_after_acked_read_byte_recovers(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
     static const uint8_t request[] = { 3, 'v', 'e', 'r',
                                        (uint8_t)-(3 + 'v' + 'e' + 'r') };
     int64_t stopped;
@@ -930,7 +941,6 @@ static void test_stop_after_acked_read_byte_recovers(void)
         g_assert_cmpint(now - stopped, <, RECOVERY_NS + RECOVERY_STEP_NS);
     }
     wait_for_next_global_grant(qts, adapter_read(qts, 0, I2C_DATA));
-    qtest_quit(qts);
 }
 
 /*
@@ -940,7 +950,7 @@ static void test_stop_after_acked_read_byte_recovers(void)
  */
 static void test_held_stop_follows_the_finished_byte(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
 
     wait_for_global_grant(qts, GRANT_BASE);
     g_assert_true(start_transfer(qts, 0, NVRAM_FIRST, false));
@@ -964,7 +974,6 @@ static void test_held_stop_follows_the_finished_byte(void)
             }
             for (step = 0; step < POLL_STEPS; step++) {
                 if (bus_free_everywhere(qts)) {
-                    qtest_quit(qts);
                     return;
                 }
                 qtest_clock_step(qts, POLL_STEP_NS);
@@ -1004,7 +1013,7 @@ static void assert_fresh_transfer_stays_open(QTestState *qts, unsigned node)
  */
 static void test_lost_arbitration_drops_a_held_stop(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
 
     wait_for_global_grant(qts, GRANT_BASE);
     adapter_write(qts, 0, I2C_CTRL, CTL_RUN);
@@ -1036,7 +1045,6 @@ static void test_lost_arbitration_drops_a_held_stop(void)
     adapter_write(qts, 1, I2C_CTRL, CTL_RUN);
     wait_for_next_global_grant(qts, GRANT_BASE);
     assert_fresh_transfer_stays_open(qts, 1);
-    qtest_quit(qts);
 }
 
 /*
@@ -1089,11 +1097,10 @@ static void assert_withdrawn_start_stays_withdrawn(QTestState *qts)
 
 static void test_stop_withdraws_a_released_start(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
 
     stop_against_a_released_start(qts);
     assert_withdrawn_start_stays_withdrawn(qts);
-    qtest_quit(qts);
 }
 
 /* One logical NVRAM space, not one per node. */
@@ -1122,13 +1129,12 @@ static void test_nvram_is_shared(void)
  */
 static void test_ust_control_port(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
 
     g_assert_cmphex(ust_port_read(qts, 1), ==, 0xff);
     ust_port_write(qts, 1, 0x3f);
     g_assert_cmphex(ust_port_read(qts, 1), ==, 0x3f);
     g_assert_cmphex(ust_port_read(qts, 0), ==, 0x3f);
-    qtest_quit(qts);
 }
 
 /*
@@ -1214,7 +1220,7 @@ static void test_nvram_read_survives_a_mid_byte_start(void)
 
 static void test_initial_identity_on_every_node(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
 
     for (unsigned node = 0; node < ADAPTER_COUNT; node++) {
         g_assert_cmphex(nvram_read(qts, node, NVRAM_VALID_MARKER), ==,
@@ -1223,7 +1229,6 @@ static void test_initial_identity_on_every_node(void)
                         INITIAL_MODULE_NUMBER);
         g_assert_cmphex(nvram_read(qts, node, NVRAM_PARTITION), ==, 0);
     }
-    qtest_quit(qts);
 }
 
 /*
@@ -1239,14 +1244,13 @@ static void test_new_store_contents(void)
         NVRAM_VALID_VALUE, 'n', 'o', 'n', 'e', 0, 0, 0,
         INITIAL_MODULE_NUMBER, 0, 0, 0, 0, 0, 0, 0,
     };
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
 
     for (unsigned i = 0; i < sizeof(block); i++) {
         g_assert_cmphex(nvram_read(qts, i % ADAPTER_COUNT,
                                    NVRAM_IDENTITY_PAGE + i), ==, block[i]);
     }
     g_assert_cmphex(nvram_read(qts, 0, 0), ==, 0);
-    qtest_quit(qts);
 }
 
 /* The controller's twelve-byte initialization lands in one transaction. */
@@ -1423,7 +1427,7 @@ static void assert_no_machine_reset(QTestState *qts)
  */
 static void test_module_reset_reaches_machine(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
     unsigned node;
 
     for (node = 1; node < ADAPTER_COUNT; node++) {
@@ -1437,7 +1441,6 @@ static void test_module_reset_reaches_machine(void)
     }
     assert_exact(qts, 0, "sel", "ok none");
     assert_no_machine_reset(qts);
-    qtest_quit(qts);
 }
 
 static void test_module_power_down_reaches_machine(void)
@@ -1457,7 +1460,7 @@ static void test_module_power_down_reaches_machine(void)
  */
 static void test_module_power_cycle_reaches_machine(void)
 {
-    QTestState *qts = start_module_with(" -no-shutdown");
+    QTestState *qts = shared_module();
     unsigned node;
 
     for (node = 1; node < ADAPTER_COUNT; node++) {
@@ -1469,7 +1472,6 @@ static void test_module_power_cycle_reaches_machine(void)
         g_assert_cmphex(node_mark_value(qts, node), ==, 0);
     }
     assert_no_machine_reset(qts);
-    qtest_quit(qts);
 }
 
 
@@ -1483,7 +1485,7 @@ static void test_module_power_cycle_reaches_machine(void)
  */
 static void test_origin2000_display(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
     const char *refused[] = { "dsc 0 X", "dsc 9 X", "dsc 4  ", "dsc", "dsp" };
     g_autofree char *after_dsc = NULL;
     g_autofree char *after_dsp = NULL;
@@ -1523,7 +1525,6 @@ static void test_origin2000_display(void)
     g_assert_nonnull(strstr(after_stop, "display: \" abechar\""));
 
     assert_response(qts, 0, "ver", "ok VER 3.2 ");
-    qtest_quit(qts);
 }
 
 /* A whole reply, not only its prefix. */
@@ -1546,7 +1547,7 @@ static void assert_exact(QTestState *qts, unsigned node, const char *text,
  */
 static void test_origin2000_build_commands(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
     g_autofree char *after_clr = NULL;
 
     assert_exact(qts, 0, "key", "ok on");
@@ -1570,7 +1571,6 @@ static void test_origin2000_build_commands(void)
     after_clr = qtest_hmp(qts, "info elsc");
     g_assert_nonnull(strstr(after_clr, "display: \"        \""));
     assert_exact(qts, 3, "vlm 5", "ok h");
-    qtest_quit(qts);
 }
 
 /*
@@ -1579,7 +1579,7 @@ static void test_origin2000_build_commands(void)
  */
 static void test_module_message_reaches_every_code(void)
 {
-    QTestState *qts = start_module_with(" -no-shutdown");
+    QTestState *qts = shared_module();
 
     assert_exact(qts, 0, "pwr d 8", "ok ");
     /* A whole eight-code ring is about eight milliseconds. */
@@ -1589,7 +1589,6 @@ static void test_module_message_reaches_every_code(void)
     wait_for_global_grant_within(qts, GRANT_BASE | 0x08 | 5, 20 * POLL_STEPS);
     wait_for_global_grant_within(qts, GRANT_BASE | 0, 20 * POLL_STEPS);
     assert_exact(qts, 0, "clr", "ok ");
-    qtest_quit(qts);
 }
 
 /*
@@ -1598,7 +1597,7 @@ static void test_module_message_reaches_every_code(void)
  */
 static void test_module_message_expires(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
     g_autofree char *posted = NULL;
     g_autofree char *before = NULL;
     g_autofree char *after = NULL;
@@ -1612,7 +1611,6 @@ static void test_module_message_expires(void)
     qtest_clock_step(qts, 100 * (int64_t)SCALE_MS);
     after = qtest_hmp(qts, "info elsc");
     g_assert_null(strstr(after, "controller message"));
-    qtest_quit(qts);
 }
 
 /* The module controller's "nmi" pulses the module's NMI output. */
@@ -1652,7 +1650,7 @@ static bool node_cpu_enabled(QTestState *qts, unsigned node)
  */
 static void test_module_power_cycle_holds_nodes(void)
 {
-    QTestState *qts = start_module_with(" -no-shutdown");
+    QTestState *qts = shared_module();
     unsigned node;
     int64_t t0;
 
@@ -1678,7 +1676,6 @@ static void test_module_power_cycle_holds_nodes(void)
     }
     assert_exact(qts, 0, "pwr", "ok u");
     assert_exact(qts, 0, "pwr q", "ok 1");
-    qtest_quit(qts);
 }
 
 /*
@@ -1774,7 +1771,7 @@ static void test_module_power_renders(void)
  */
 static void test_controller_powers_the_module_up_at_reset(void)
 {
-    QTestState *qts = start_module_with(" -no-shutdown");
+    QTestState *qts = shared_module();
     g_autofree char *info = qtest_hmp(qts, "info elsc");
     unsigned node;
 
@@ -1787,7 +1784,6 @@ static void test_controller_powers_the_module_up_at_reset(void)
     }
     assert_exact(qts, 0, "pwr", "ok u");
     assert_exact(qts, 0, "pwr q", "ok 1");
-    qtest_quit(qts);
 }
 
 /*
@@ -1836,7 +1832,7 @@ static void test_controller_powers_the_module_up_at_start(void)
  */
 static void test_ac_cycle_powers_the_module_up(void)
 {
-    QTestState *qts = start_module_with(" -no-shutdown");
+    QTestState *qts = shared_module();
     unsigned node;
 
     assert_exact(qts, 0, "pwr c 258", "ok ");
@@ -1856,7 +1852,6 @@ static void test_ac_cycle_powers_the_module_up(void)
     qtest_clock_step(qts, 300 * NANOSECONDS_PER_SECOND);
     assert_exact(qts, 0, "pwr", "ok u");
     g_assert_false(powered_down(qts));
-    qtest_quit(qts);
 }
 
 /*
@@ -1867,7 +1862,7 @@ static void test_ac_cycle_powers_the_module_up(void)
  */
 static void test_origin2000_display_status(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
     g_autofree char *start = qtest_hmp(qts, "info elsc");
     g_autofree char *after_nmi = NULL;
     g_autofree char *after_dsp = NULL;
@@ -1880,7 +1875,6 @@ static void test_origin2000_display_status(void)
     assert_exact(qts, 0, "dsp hi", "ok ");
     after_dsp = qtest_hmp(qts, "info elsc");
     g_assert_null(strstr(after_dsp, "status message"));
-    qtest_quit(qts);
 }
 
 /* The module's NMI reaches the last processor of its last node. */
@@ -2142,14 +2136,13 @@ static void assert_parts_answer(QTestState *qts, unsigned node)
  */
 static void test_module_parts_through_nic(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
 
     assert_module_parts(qts, 0);
     for (unsigned node = 1; node < ADAPTER_COUNT; node++) {
         onewire_start_read(qts, node, midplane_rom, 0xf0, 0);
         g_assert_cmphex(onewire_read_byte(qts, node), ==, midplane_pages[0]);
     }
-    qtest_quit(qts);
 }
 
 /*
@@ -2158,7 +2151,7 @@ static void test_module_parts_through_nic(void)
  */
 static void test_module_serial_memory_pages(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
     uint8_t bytes[sizeof(module_pages)];
 
     onewire_start_read(qts, 1, module_rom, 0xf0, 0);
@@ -2176,7 +2169,6 @@ static void test_module_serial_memory_pages(void)
     }
     g_assert_cmpmem(bytes, sizeof(bytes), midplane_pages,
                     sizeof(midplane_pages));
-    qtest_quit(qts);
 }
 
 /*
@@ -2197,7 +2189,7 @@ static void test_module_serial_memory_pages(void)
 
 static void test_module_serial_reset_preserves_identity(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
 
     onewire_select(qts, 3, module_rom);
     onewire_write_byte(qts, 3, 0xf0);
@@ -2206,7 +2198,6 @@ static void test_module_serial_reset_preserves_identity(void)
         init_adapter(qts, node);
     }
     assert_parts_answer(qts, 3);
-    qtest_quit(qts);
 }
 
 /* The module number is NVRAM state; no part's ROM serial follows it. */
@@ -2366,7 +2357,7 @@ static void test_ust_control_migration(void)
  */
 static void test_ust_control_reset(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_module();
 
     ust_port_write(qts, 1, 0x3f);
     g_assert_cmphex(ust_port_read(qts, 1), ==, 0x3f);
@@ -2375,7 +2366,6 @@ static void test_ust_control_reset(void)
         init_adapter(qts, node);
     }
     g_assert_cmphex(ust_port_read(qts, 1), ==, 0xff);
-    qtest_quit(qts);
 }
 
 /*
@@ -2592,5 +2582,9 @@ int main(int argc, char **argv)
                    test_module_serial_migration_in_progress);
     qtest_add_func("/sn0/o2000-module-management/withdrawn-start-migration",
                    test_withdrawn_start_migration);
-    return g_test_run();
+    int ret = g_test_run();
+    if (shared_qts) {
+        qtest_quit(shared_qts);
+    }
+    return ret;
 }
