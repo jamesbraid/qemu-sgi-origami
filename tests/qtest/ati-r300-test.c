@@ -1,5 +1,5 @@
 /*
- * ATI R300 and R350 PCI function (ati-r300) behind an SGI PIC head: what
+ * ATI R300, R350 and R420 PCI function (ati-r300) behind an SGI PIC head: what
  * only the SGI attach shows. The card's identity and I/O window through the
  * PIC, its ring DMA through the PIC's byte swap, function 1, and the init
  * and mode set the IP35 PROM's option ROM runs. The card's own contract is in
@@ -29,6 +29,8 @@
 /* Where the test puts the BARs. */
 #define BAR0_PCI        0x08000000u     /* 128 MiB, aligned to its size */
 #define BAR2_PCI        0x01000000u
+#define F1_BAR0_PCI     0x10000000u     /* function 1's 128 MiB BAR */
+#define F1_BAR1_PCI     0x18000000u     /* and its 64 KiB BAR */
 #define IO_PCI          0x40u           /* a 1 MiB short window base, in MiB */
 
 #define TARGET           0x20000000ULL /* the fabric's RAM, as the CPU sees it */
@@ -205,6 +207,65 @@ static void test_secondary(void)
                     0x4e6b1002);
     g_assert_cmphex((qtest_readl(qts, CFG(1) + PCI_CACHE_LINE_SIZE) >> 16) &
                     0xff, ==, 0x80);
+    qtest_quit(qts);
+}
+
+/* The size a BAR reports, from the bits an all-ones write leaves. */
+static uint64_t bar_size(QTestState *qts, uint64_t cfg, unsigned reg)
+{
+    uint32_t v;
+
+    qtest_writel(qts, cfg + reg, 0xffffffff);
+    v = qtest_readl(qts, cfg + reg);
+    return (uint32_t)(~(v & (v & 1 ? ~3u : ~0xfu)) + 1);
+}
+
+/*
+ * The R420 (FireGL X3-256) as a Prism lists it: 1002:4a4d rev 0x80 and a
+ * function 1, 1002:4a6d class 0380, with two BARs; the engine has four pipes.
+ */
+static void test_r420(void)
+{
+    QTestState *qts = start("product=x3,vram-mib=128,secondary-function=on",
+                            NULL);
+    uint64_t fn1 = CFG(SLOT) + 0x100;
+
+    g_assert_cmphex(cfg_read(qts, PCI_VENDOR_ID), ==, 0x4a4d1002);
+    g_assert_cmphex(cfg_read(qts, PCI_CLASS_REVISION), ==, 0x03000080);
+    g_assert_cmphex(qtest_readl(qts, fn1 + PCI_VENDOR_ID), ==, 0x4a6d1002);
+    g_assert_cmphex(qtest_readl(qts, fn1 + PCI_CLASS_REVISION), ==,
+                    0x03800080);
+    /*
+     * The frame buffer as a Prism's slot sizes it, the register window and
+     * the I/O ports.
+     */
+    g_assert_cmphex(bar_size(qts, CFG(SLOT), PCI_BASE_ADDRESS_0), ==,
+                    128 * 1024 * 1024);
+    g_assert_cmphex(bar_size(qts, CFG(SLOT), PCI_BASE_ADDRESS_2), ==, 0x10000);
+    g_assert_cmphex(bar_size(qts, CFG(SLOT), PCI_BASE_ADDRESS_1), ==, 0x100);
+    g_assert_cmphex(bar_size(qts, fn1, PCI_BASE_ADDRESS_0), ==,
+                    128 * 1024 * 1024);
+    g_assert_cmphex(bar_size(qts, fn1, PCI_BASE_ADDRESS_1), ==, 0x10000);
+    g_assert_cmphex(bar_size(qts, fn1, PCI_BASE_ADDRESS_2), ==, 0);
+    /* Function 1's BARs read zero and drop a store. */
+    qtest_writel(qts, fn1 + PCI_BASE_ADDRESS_0, F1_BAR0_PCI);
+    qtest_writel(qts, fn1 + PCI_BASE_ADDRESS_1, F1_BAR1_PCI);
+    qtest_writel(qts, fn1 + PCI_COMMAND, PCI_COMMAND_MEMORY);
+    qtest_writel(qts, PCI_MEMORY(F1_BAR0_PCI), 0x12345678);
+    qtest_writel(qts, PCI_MEMORY(F1_BAR1_PCI), 0x12345678);
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(F1_BAR0_PCI)), ==, 0);
+    g_assert_cmphex(qtest_readl(qts, PCI_MEMORY(F1_BAR1_PCI)), ==, 0);
+    /* GB_PIPE_SELECT reads four pipes; the R350 has no such register. */
+    enable(qts);
+    g_assert_cmphex(reg_read(qts, 0x402c), ==, 0x3fe4);
+    qtest_quit(qts);
+
+    qts = start("product=x2,secondary-function=on", NULL);
+    g_assert_cmphex(cfg_read(qts, PCI_CLASS_REVISION), ==, 0x03000000);
+    g_assert_cmphex(bar_size(qts, CFG(SLOT) + 0x100, PCI_BASE_ADDRESS_0), ==,
+                    0);
+    enable(qts);
+    g_assert_cmphex(reg_read(qts, 0x402c), ==, 0);
     qtest_quit(qts);
 }
 
@@ -1020,6 +1081,7 @@ int main(int argc, char **argv)
     qtest_add_func("ati-r300/io-ports", test_io_ports);
     qtest_add_func("ati-r300/ring-dma-swap", test_ring_dma_swap);
     qtest_add_func("ati-r300/secondary-function", test_secondary);
+    qtest_add_func("ati-r300/r420", test_r420);
     qtest_add_func("ati-r300/agp", test_agp);
     qtest_add_func("ati-r300/vga-posted", test_vga_posted);
     qtest_add_func("ati-r300/rom-init-replay", test_rom_init_replay);
