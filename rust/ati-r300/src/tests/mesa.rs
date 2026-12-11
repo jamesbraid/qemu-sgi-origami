@@ -8,11 +8,11 @@ use crate::engine::DrawStats;
 use crate::packet::op;
 
 /// Where a client's vertex and index buffers sit in host memory.
-const VERTEX_BUS: u32 = 0x4_0000;
-const INDEX_BUS: u32 = 0x5_0000;
+pub(super) const VERTEX_BUS: u32 = 0x4_0000;
+pub(super) const INDEX_BUS: u32 = 0x5_0000;
 
 /// The kernel's relocation of the arrays and the indices: add the buffer's address to each offset.
-fn with_buffers(ib: &[u32]) -> Vec<u32> {
+pub(super) fn with_buffers(ib: &[u32]) -> Vec<u32> {
     let mut out = ib.to_vec();
     let mut at = 0;
     for p in packets(ib) {
