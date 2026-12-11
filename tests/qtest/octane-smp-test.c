@@ -117,18 +117,18 @@ static void build_image(SN0Image *p, Case which)
     at = sn0_emit_branch(p, SN0_OPC_BEQ, 0, 0);
     sn0_patch_branch(p, at, HANDLER);
 
-    /* The interrupt handler: record Cause and that this CPU took it. */
+    /* The handler records Cause, clears the IPI, then flags it was taken. */
     p->pos = HANDLER;
     sn0_emit_i(p, SN0_OPC_LD, SN0_R_S2, SN0_R_S1, 0);
     sn0_emit_mfc0(p, SN0_R_T0, SN0_CP0_CAUSE);
     emit_slot(p, MB_HCAUSE);
     sn0_emit_i(p, SN0_OPC_SW, SN0_R_T2, SN0_R_T0, 0);
-    emit_slot(p, MB_TAKEN);
-    sn0_emit_li(p, SN0_R_T0, 1);
-    sn0_emit_i(p, SN0_OPC_SW, SN0_R_T2, SN0_R_T0, 0);
     sn0_emit_li64(p, SN0_R_T0, IPI_BIT(0));
     emit_dsllv(p, SN0_R_T0, SN0_R_T0, SN0_R_S1);
     sn0_emit_i(p, SN0_OPC_SD, SN0_R_S0, SN0_R_T0, 0x28);
+    emit_slot(p, MB_TAKEN);
+    sn0_emit_li(p, SN0_R_T0, 1);
+    sn0_emit_i(p, SN0_OPC_SW, SN0_R_T2, SN0_R_T0, 0);
     sn0_emit_park(p);
 
     p->pos = ENTRY;
