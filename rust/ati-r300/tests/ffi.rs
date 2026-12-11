@@ -44,6 +44,7 @@ fn config(lent: &mut [u64], gpu: u32) -> AtiR300Config {
             reserved: [0; 4],
         },
         monitor: 0,
+        chip: 0,
     }
 }
 
@@ -117,6 +118,26 @@ fn a_monitor_in_the_configuration_gives_the_pads_a_pin_level_and_an_unknown_one_
     }
     unsafe { iris_engine_free(h) };
     c.monitor = 4;
+    assert!(unsafe { ati_r300_new(&c, &host()) }.is_null());
+}
+
+#[test]
+fn an_r420_reports_its_pipes_and_an_unknown_chip_is_refused() {
+    let mut lent = vec![0u64; 1 << 17];
+    let mut c = config(&mut lent, 0);
+    let mut v = 0u64;
+    for (chip, want) in [(ATI_R300_CHIP_R3XX, 0), (ATI_R300_CHIP_R420, 0x3fe4)] {
+        c.chip = chip;
+        let h = unsafe { ati_r300_new(&c, &host()) };
+        assert!(!h.is_null());
+        assert_eq!(
+            unsafe { iris_engine_read(h, 0x402c, 32, &mut v) },
+            IRIS_ENGINE_OK
+        );
+        assert_eq!(v, want, "chip {chip}");
+        unsafe { iris_engine_free(h) };
+    }
+    c.chip = 2;
     assert!(unsafe { ati_r300_new(&c, &host()) }.is_null());
 }
 

@@ -22,10 +22,15 @@ extern "C" {
 #define ATI_R300_MONITOR_VGA 1
 #define ATI_R300_MONITOR_DVI 2
 
+/* The chip: an R300 or R350, or an R420. */
+#define ATI_R300_CHIP_R3XX 0
+#define ATI_R300_CHIP_R420 1
+
 /* The R300 configuration: the shared part, then the board's. */
 typedef struct AtiR300Config {
     IrisEngineConfig common;
     uint64_t monitor;
+    uint64_t chip;
 } AtiR300Config;
 
 /*

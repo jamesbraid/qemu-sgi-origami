@@ -9,6 +9,7 @@ use crate::backend::Cpu;
 use crate::monitor::ON_VGA;
 use crate::packet::op;
 use crate::regs::*;
+use crate::state::Chip;
 
 /// `MC_FB_LOCATION` for a window at 0xd000_0000; the buffer sits 64 KB into it.
 const FB_LOCATION: u32 = 0xdfff_d000;
@@ -54,8 +55,13 @@ fn relocated(ib: &[u32]) -> Vec<u32> {
 
 /// `r300_ring_start`; the values the model ignores are written as 0.
 pub(super) fn ring_start(p: &mut Pm4) {
+    ring_start_with(p, 0x17, 0);
+}
+
+/// As `ring_start` with the tile configuration and `GA_ENHANCE` an R420 writes (`0x1f`, `3`).
+pub(super) fn ring_start_with(p: &mut Pm4, tile: u32, enhance: u32) {
     p.reg(0x1724, &[0]); // ISYNC_CNTL
-    p.reg(0x4018, &[0x17]); // GB_TILE_CONFIG: tiling, 16-pixel tiles, R300 pipes
+    p.reg(0x4018, &[tile]); // GB_TILE_CONFIG: tiling, 16-pixel tiles, pipes
     p.reg(0x1720, &[0x3_0000]); // WAIT_UNTIL
     p.reg(0x170c, &[1 << 31]); // DST_PIPE_CONFIG: auto-configure
     p.reg(0x401c, &[0]).reg(0x4008, &[0]); // GB_SELECT, GB_ENABLE
@@ -64,7 +70,7 @@ pub(super) fn ring_start(p: &mut Pm4) {
     p.reg(0x4020, &[0]); // GB_AA_CONFIG
     p.reg(0x4e4c, &[0xa]).reg(0x4f18, &[3]);
     p.reg(0x4010, &[0x6666_6666]).reg(0x4014, &[0x0666_6666]);
-    p.reg(0x4274, &[0]); // GA_ENHANCE
+    p.reg(0x4274, &[enhance]); // GA_ENHANCE
     p.reg(0x4288, &[0]).reg(0x428c, &[0]); // GA_POLY_MODE, GA_ROUND_MODE
 }
 
@@ -85,11 +91,19 @@ pub(super) fn linux_card() -> Bench {
 
 /// The same card with `len` bytes of board memory.
 pub(super) fn linux_card_with(len: usize) -> Bench {
-    let mut b = Bench::with_vram(Box::new(Cpu), len);
+    linux_card_chip(len, Chip::R3xx)
+}
+
+/// The same card with `chip`, started as that chip's kernel starts it.
+pub(super) fn linux_card_chip(len: usize, chip: Chip) -> Bench {
+    let mut b = Bench::with_chip(Box::new(Cpu), len, chip);
     b.eng.attach_monitor(ON_VGA);
     b.wr(0x148, FB_LOCATION);
     let mut p = Pm4::default();
-    ring_start(&mut p);
+    match chip {
+        Chip::R3xx => ring_start(&mut p),
+        Chip::R420 => ring_start_with(&mut p, 0x1f, 3),
+    }
     b.submit(&p.0);
     for i in 0..SIDE * SIDE {
         b.poke(BUFFER + 4 * i, &SENTINEL.to_le_bytes());
