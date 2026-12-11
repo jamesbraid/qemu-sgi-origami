@@ -425,3 +425,154 @@ fn the_guests_screen_sized_clear_leaves_no_row_unwritten() {
     }
     assert_eq!(b.notes(), Vec::<String>::new());
 }
+
+const TEX_AT: u32 = 0x8_0000;
+
+/// A texel of level `l` of a test texture.
+fn texel(l: u32, x: u32, y: u32) -> u32 {
+    0xff00_0000 | ((l * 37 + x * 5) % 256) << 16 | ((y * 9 + l) % 256) << 8 | ((x ^ y) % 256)
+}
+
+/// Mesa's placement of a mip chain (`r300_setup_miptree`, 26.2.4), written again for the test: a
+/// level smaller than a macro tile in either direction is micro tiled only.
+fn mesa_chain(w0: u32, h0: u32, levels: u32, macro_base: bool, micro: Micro) -> Vec<(u32, Layout)> {
+    let (mut at, mut chain) = (0, Vec::new());
+    for l in 0..levels {
+        let (w, h) = ((w0 >> l).max(1), (h0 >> l).max(1));
+        let (mw, mh) = Layout::unit_of(4, false, micro).unwrap();
+        let (tw, th) = Layout::unit_of(4, true, micro).unwrap();
+        let mac = macro_base && w >= tw && h >= th;
+        let (uw, uh) = if mac { (tw, th) } else { (mw, mh) };
+        let stride = w.next_multiple_of(uw);
+        chain.push((at, Layout::new(4, stride, mac, micro).unwrap()));
+        at += stride * 4 * h.next_power_of_two().next_multiple_of(uh);
+    }
+    chain
+}
+
+/// Draw a textured quad over `size` texels of the chain `chain`'s level 0 and levels, tile bits
+/// `tbits` (TX_OFFSET bits 4:2), coordinates scaled by `q`; return the colour buffer's words.
+fn textured(
+    chain: &[(u32, Layout)],
+    size: (u32, u32),
+    tbits: u32,
+    q: f32,
+    pitch: Option<u32>,
+) -> Vec<u32> {
+    let mut b = Bench::new(Box::new(Cpu));
+    let (w0, h0) = size;
+    for (l, &(off, layout)) in chain.iter().enumerate() {
+        let (w, h) = ((w0 >> l).max(1), (h0 >> l).max(1));
+        for y in 0..h {
+            for x in 0..w {
+                b.poke(
+                    TEX_AT + off + layout.addr(x, y) as u32,
+                    &texel(l as u32, x, y).to_le_bytes(),
+                );
+            }
+        }
+    }
+    let levels = chain.len() as u32;
+    let mut d = TexDraw::new(false, 0, (0, H - 1));
+    d.q = q;
+    let over = [
+        (0x4540, vec![TEX_AT | tbits]),
+        (
+            0x4480,
+            vec![(w0 - 1) | (h0 - 1) << 11 | (levels - 1) << 26 | (pitch.is_some() as u32) << 31],
+        ),
+        (0x4400, vec![1 << 9 | 1 << 11 | ((levels > 1) as u32) << 13]),
+    ];
+    textured_draw_with(&mut b, d, size, pitch, &over);
+    assert_eq!(b.notes(), Vec::<String>::new());
+    assert_eq!(b.eng.stats().refused, 0);
+    let bytes = b.board.bytes();
+    (0..W * H)
+        .map(|i| u32::from_le_bytes(bytes[4 * i as usize..][..4].try_into().unwrap()))
+        .collect()
+}
+
+#[test]
+fn a_tiled_texture_gives_the_pixels_a_linear_one_gives() {
+    // Macro bit (bit 2), micro bit (bits 4:3 = 1), both; 64 by 64, and 96 by 32 (an odd three
+    // tiles wide), and 80 by 32 in a 192-texel pitch (three 64-pixel tiles).
+    let cases: [((u32, u32), Option<u32>); 3] =
+        [((64, 64), None), ((96, 32), None), ((80, 32), Some(192))];
+    for (size, pitch) in cases {
+        let one = |tbits: u32, macro_tiled: bool, micro: Micro| {
+            let tile = Layout::unit_of(4, macro_tiled, micro).unwrap().0;
+            let layout = Layout::new(
+                4,
+                pitch.unwrap_or(size.0.next_multiple_of(tile)),
+                macro_tiled,
+                micro,
+            )
+            .unwrap();
+            textured(&[(0, layout)], size, tbits, 1.0, pitch)
+        };
+        let want = one(0, false, Micro::Linear);
+        assert!(want.iter().any(|&p| p != want[0]), "{size:?}: a picture");
+        for (tbits, mac, micro) in [
+            (4, true, Micro::Linear),
+            (8, false, Micro::Tiled),
+            (12, true, Micro::Tiled),
+        ] {
+            assert_eq!(
+                one(tbits, mac, micro),
+                want,
+                "{size:?} pitch {pitch:?} tile bits {tbits:#x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_tiled_mip_chain_is_placed_and_switched_as_mesa_places_it() {
+    // 128 by 32: its third level, 32 by 8, is wide enough for a macro tile and too short, which
+    // pins the height test (inferred).
+    for (w, h, levels) in [(64, 64, 7), (128, 32, 8)] {
+        let raster = mesa_chain(w, h, levels, false, Micro::Linear);
+        let tiled = mesa_chain(w, h, levels, true, Micro::Tiled);
+        let macros = tiled.iter().filter(|(_, l)| l.macro_tiled()).count();
+        assert!(0 < macros && macros < tiled.len());
+        let mut seen = std::collections::HashSet::new();
+        for k in 0..levels {
+            let q = 0.25 * (1 << k) as f32;
+            let want = textured(&raster, (w, h), 0, q, None);
+            assert_eq!(
+                textured(&tiled, (w, h), 12, q, None),
+                want,
+                "{w}x{h}, coordinate scale {q}"
+            );
+            seen.insert(want);
+        }
+        assert!(
+            seen.len() >= 4,
+            "the draws read different levels: {}",
+            seen.len()
+        );
+    }
+}
+
+#[test]
+fn a_texture_the_chip_does_not_define_is_refused_by_name() {
+    let refused = |tbits: u32, base: u32| {
+        let mut b = Bench::new(Box::new(Cpu));
+        let over = [(0x4540, vec![base | tbits])];
+        textured_draw_with(
+            &mut b,
+            TexDraw::new(false, 0, (0, 7)),
+            (64, 64),
+            None,
+            &over,
+        );
+        b.notes()
+    };
+    let said = |notes: Vec<String>, what: &str| {
+        assert!(notes.iter().any(|n| n.contains(what)), "{what}: {notes:?}")
+    };
+    said(refused(3 << 3, TEX_AT), "reserved micro tile field");
+    said(refused(2 << 3, TEX_AT), "micro tiling at 4 bytes per pixel");
+    said(refused(4, TEX_AT + 0x20), "2 KB aligned");
+    said(refused(1, TEX_AT), "byte-swapped");
+}

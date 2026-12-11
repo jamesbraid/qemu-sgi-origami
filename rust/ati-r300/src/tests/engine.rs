@@ -537,7 +537,7 @@ fn texture_state_the_unit_does_not_model_is_refused_by_name() {
             "different magnification and minification",
         ),
         (0x44c0, 29, "format 29"),
-        (0x4540, 1 << 3, "a tiled texture"),
+        (0x4540, 0x8_0000 | 3 << 3, "reserved micro tile field"),
         (0x44c0, 12 | 1 << 5, "signed components"),
         (0x4440, 1, "chroma key"),
         (0x4480, 0x1803 | 1 << 22, "a volume texture"),
@@ -552,7 +552,7 @@ fn texture_state_the_unit_does_not_model_is_refused_by_name() {
         (0x44c0, FORMAT_8888 | 1 << 25, "3D or cube map"),
         (0x44c0, FORMAT_8888 | 2 << 25, "3D or cube map"),
         (0x4540, 0x8_0000 | 1, "a byte-swapped texture"),
-        (0x4540, 0x8_0000 | 1 << 2, "a tiled texture"),
+        (0x4540, 0x8_0020 | 1 << 2, "not 2 KB aligned"),
     ] {
         let mut b = bench();
         // The first draw of `textured`-style state, then the one register that breaks it.
