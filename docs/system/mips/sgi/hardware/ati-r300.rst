@@ -491,7 +491,7 @@ A macro-tiled surface is scanned out, for both heads: ``CRTC_OFFSET_CNTL`` bit 1
 (macro tile) with bit 9 (X/Y start mode), and bit 13 for micro tiling too, as the
 IRIX X server writes ``0x8e00`` (macro tile, micro-tile buffer disabled) and
 ``0xa600`` (both) for head 1 and ``0x8200`` and ``0xa200`` for head 2
-(*observed* for ``0x8e00`` on the model; the rest is
+(a *software expectation*: ``0x8e00`` was seen in a model run, the rest is
 :src:`voyager a31c7fd devices/display/tiled-scanout.md`). The picture's top left
 pixel is ``CRTC_TILE_X0_Y0`` (``0x350``, head 2 ``0x358``; x in bits 15:0, y in
 31:16), the surface base is ``CRTC_OFFSET`` and the pitch is ``CRTC_PITCH`` in
@@ -536,7 +536,7 @@ server draws its login screen this way: it sets surface 0 to the front buffer
 with info ``0x10280`` (macro tile in bits 17:16, a 5120-byte pitch as 640 units
 of 8 bytes, as ``r100_set_surface_reg`` in Linux computes it for an R300). The
 screen was scrambled while the model kept such stores linear under a tiled
-scan-out (*observed* on the model, by undoing the tiling in a screendump).
+scan-out (seen in a model run, by undoing the tiling in a screendump).
 That the surface registers tile the aperture is a *software expectation*
 (``radeon_reg.h`` and ``r100.c``: Linux uses them so a CPU mapping of a tiled
 buffer is linear); that the chip's tiling is the scan-out's order is *inferred*.
