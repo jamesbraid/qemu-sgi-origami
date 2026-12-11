@@ -13,6 +13,7 @@ mod mesa;
 mod mesa_ib;
 mod monitor;
 mod order;
+mod points;
 mod registers;
 mod stream;
 mod surfaces;
