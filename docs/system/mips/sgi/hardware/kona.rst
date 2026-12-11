@@ -1008,6 +1008,25 @@ visual with accumulation and stencil (depth 32, stencil 8, accumulation 32)
 first appears at Medium. Small has only the single-buffered visual
 (*established*).
 
+A buffer configuration lays a window's planes out in a pixel's words in this
+order: colour buffers, depth, stencil, multisample colour, accumulation,
+auxiliary (*software expectation*: :src:`kona-arm1-6.5.30 address 0x0c0131a0`
+lists them so and gives auxiliary no base field). The firmware also uses
+auxiliary banks for reads, copies and draw-buffer selection (*software
+expectation*, same source), so the limit below matters to a guest that reads
+or copies one. The size of an auxiliary buffer is *unknown*. The model gives
+each auxiliary buffer the words of one more colour buffer at the window's
+colour size: one word, or at 12-bit colour one and a half rounded up
+(*approximation*). The model never reads or writes those words. They count
+against the words a pixel gets, so a configuration that does not fit is
+refused as over budget.
+
+To check the size, take the words the model gives each Medium row, add one
+auxiliary buffer's words for that row's colour size (two at 12 bits, one
+otherwise), and confirm that no row the X server offers exceeds 16 words.
+This only tests that the size does not push an offered row over budget; it
+does not establish the size. This check has not been run.
+
 
 .. _sgi-kona-flash:
 
