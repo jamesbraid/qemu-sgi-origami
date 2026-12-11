@@ -19,7 +19,8 @@ use crate::mem::{read_dwords, BufSwap, HostMem};
 use crate::packet::op;
 use crate::pipeline::{self, Config, Source};
 use crate::prim;
-use crate::raster::{Triangle, Vertex};
+use crate::prim::Work;
+use crate::raster::{PointRect, Shape, Triangle, Vertex};
 use crate::regs;
 use crate::rop;
 use crate::scanout::{self, Head};
@@ -70,12 +71,12 @@ pub struct R300Engine<M: HostMem> {
     noted: [u32; regs::SURFACES as usize],
 }
 
-/// One draw's triangles and where rasterising them has got to.
+/// One draw's triangles and points and where rasterising them has got to.
 struct Job {
     cfg: Config,
-    tris: Vec<[Vertex; 3]>,
+    work: Vec<Work>,
     next: usize,
-    cur: Option<Triangle>,
+    cur: Option<Shape>,
     clip: (i32, i32, i32, i32),
     /// Fragments rasterised, and how many of them the clip rectangles and rule hid.
     seen: u64,
@@ -426,7 +427,7 @@ impl<M: HostMem> R300Engine<M> {
             );
         }
         let mut dropped = false;
-        let mut assembled: Vec<[Vertex; 3]> = Vec::new();
+        let mut assembled: Vec<Work> = Vec::new();
         let tris = prim::triangles(prim, n).unwrap_or_default();
         for t in tris {
             let ix = t.map(|i| slot[&ids[i]]);
@@ -440,11 +441,11 @@ impl<M: HostMem> R300Engine<M> {
                         match pv {
                             Some(pv) => {
                                 for k in 1..pv.len() - 1 {
-                                    assembled.push([
+                                    assembled.push(Work::Tri([
                                         pv[0].clone(),
                                         pv[k].clone(),
                                         pv[k + 1].clone(),
-                                    ]);
+                                    ]));
                                 }
                             }
                             None => dropped = true,
@@ -458,7 +459,7 @@ impl<M: HostMem> R300Engine<M> {
                 .into_iter()
                 .collect::<Option<Vec<_>>>()
             {
-                Some(v) => assembled.push(v.try_into().unwrap()),
+                Some(v) => assembled.push(Work::Tri(v.try_into().unwrap())),
                 None => dropped = true,
             }
         }
@@ -473,7 +474,7 @@ impl<M: HostMem> R300Engine<M> {
                     continue;
                 }
                 match pipeline::project(&cfg, c) {
-                    Some(v) => assembled.extend(prim::point(&v, half)),
+                    Some(v) => assembled.push(Work::Point(v, half)),
                     None => dropped = true,
                 }
             }
@@ -494,7 +495,8 @@ impl<M: HostMem> R300Engine<M> {
                     assembled.extend(
                         prim::line(&a, &b, h, cfg.line_end == 2)
                             .into_iter()
-                            .flatten(),
+                            .flatten()
+                            .map(Work::Tri),
                     );
                 }
                 _ => dropped = true,
@@ -505,7 +507,7 @@ impl<M: HostMem> R300Engine<M> {
         }
         Some(Job {
             cfg,
-            tris: assembled,
+            work: assembled,
             next: 0,
             cur: None,
             clip,
@@ -520,22 +522,35 @@ impl<M: HostMem> R300Engine<M> {
         let mut made = 0;
         while made < SLICE {
             let Some(tri) = job.cur.as_mut() else {
-                let Some(v) = job.tris.get(job.next).cloned() else {
+                let Some(w) = job.work.get(job.next).cloned() else {
                     break;
                 };
                 job.next += 1;
-                let positive = crate::raster::area(&v) > 0;
-                if positive != job.cfg.front_cw && job.cfg.cull_front
-                    || positive == job.cfg.front_cw && job.cfg.cull_back
-                {
-                    continue;
-                }
-                self.stats.triangles += 1;
-                job.cur = Triangle::new(v, job.clip).map(|mut t| {
-                    t.front = positive != job.cfg.front_cw;
-                    t.deriv = job.cfg.mipmapped();
-                    t
-                });
+                job.cur = match w {
+                    Work::Tri(v) => {
+                        let positive = crate::raster::area(&v) > 0;
+                        if positive != job.cfg.front_cw && job.cfg.cull_front
+                            || positive == job.cfg.front_cw && job.cfg.cull_back
+                        {
+                            continue;
+                        }
+                        self.stats.triangles += 1;
+                        Triangle::new(v, job.clip).map(|mut t| {
+                            t.front = positive != job.cfg.front_cw;
+                            t.deriv = job.cfg.mipmapped();
+                            Shape::Tri(t)
+                        })
+                    }
+                    // A point is the two triangles of its rectangle as far as the count goes.
+                    Work::Point(v, half) => {
+                        self.stats.triangles += 2;
+                        PointRect::new(v, half, job.clip).map(|mut r| {
+                            r.front = !job.cfg.front_cw;
+                            r.deriv = job.cfg.mipmapped();
+                            Shape::Rect(r)
+                        })
+                    }
+                };
                 continue;
             };
             match tri.next() {
@@ -554,7 +569,7 @@ impl<M: HostMem> R300Engine<M> {
         if !self.flush(&job.cfg, &mut batch, (&mut job.seen, &mut job.hidden)) {
             return None;
         }
-        if job.cur.is_some() || job.next < job.tris.len() {
+        if job.cur.is_some() || job.next < job.work.len() {
             return Some(job);
         }
         if job.seen > 0 && job.hidden == job.seen {

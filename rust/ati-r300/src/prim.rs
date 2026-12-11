@@ -1,12 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Primitive assembly beyond triangle lists. Quads, quad strips and polygons become triangles; a
-//! point or line becomes the two triangles of the rectangle or parallelogram it covers, which the
-//! triangle rasteriser then fills. *Approximation*: no source says which diagonal the chip cuts a
-//! quad on (it matters only for attributes that vary across it), how it covers a point or line
-//! (here: the pixels whose centres fall inside, tie rule of triangles), or where line ends fall.
-//! The R5xx guide records that the chip's own lines double-hit or skip pixels with subpixel
-//! precision on, so no clean rule is the chip's; and Mesa gives points a clip discard distance,
-//! so the chip keeps a point whose centre is outside the volume by up to its size, where this drops it.
+//! Primitive assembly beyond triangle lists: quads, quad strips and polygons become triangles, a line
+//! two, a point one rectangle (`raster::PointRect`). *Approximation*: no source gives a quad's diagonal.
 
 use crate::raster::Vertex;
 
@@ -81,15 +75,12 @@ fn quad([a, b, c, d]: [Vertex; 4]) -> [[Vertex; 3]; 2] {
     [[a.clone(), b, c.clone()], [a, c, d]]
 }
 
-/// A point as the rectangle `half` = (x, y) 28.4 units either side of it, every corner carrying
-/// the point's own attributes.
-pub fn point(v: &Vertex, (hx, hy): (i64, i64)) -> [[Vertex; 3]; 2] {
-    quad([
-        at(v, -hx, -hy),
-        at(v, hx, -hy),
-        at(v, hx, hy),
-        at(v, -hx, hy),
-    ])
+/// One thing to rasterise: a triangle, or a point as the rectangle `half` (x, y in 28.4 units)
+/// around it.
+#[derive(Clone)]
+pub enum Work {
+    Tri([Vertex; 3]),
+    Point(Vertex, (i64, i64)),
 }
 
 /// A line of half width `h` as the parallelogram between its ends: offset across the major axis
@@ -159,10 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn a_point_is_the_rectangle_around_it_and_a_square_line_offsets_across_its_major_axis() {
-        let p = point(&v(100, 200), (8, 4));
-        let xs: Vec<_> = p.iter().flatten().map(|c| (c.x, c.y)).collect();
-        assert!(xs.contains(&(92, 196)) && xs.contains(&(108, 204)));
+    fn a_square_line_offsets_across_its_major_axis() {
         let l = line(&v(0, 0), &v(100, 30), 6, true).unwrap();
         let ys: Vec<_> = l.iter().flatten().map(|c| (c.x, c.y)).collect();
         assert!(ys.contains(&(0, 6)) && ys.contains(&(0, -6)) && ys.contains(&(100, 36)));

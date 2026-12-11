@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! Triangle setup and scan conversion. Screen coordinates are 28.4 fixed
-//! point, a pixel is covered when its centre is, and a centre on an edge
+//! Triangle and point setup and scan conversion. Screen coordinates are 28.4 fixed
+//! point, a pixel is covered when its centre is, and a centre on a triangle's edge
 //! belongs to the top and left edges. Interpolation is perspective-correct in
 //! fp32 soft-float. *Approximation*: no public source gives the chip's
 //! subpixel precision, tie rule (`SC_EDGERULE` is not read) or interpolation;
@@ -186,6 +186,91 @@ impl Triangle {
     }
 }
 
+/// A point: the rectangle `half` (x, y in 28.4 units) either side of its vertex. A pixel is covered
+/// when its centre is inside, with a centre on the left or bottom edge out and on the right or top
+/// edge in (`SC_EDGERULE.ER_POINT` 9; which edge is "top" is unknown, the smaller y here). Depth and
+/// colours are the vertex's over the whole rectangle.
+pub struct PointRect {
+    v: Vertex,
+    x0: i32,
+    x1: i32,
+    y1: i32,
+    x: i32,
+    y: i32,
+    /// Set by the caller, as for `Triangle`.
+    pub front: bool,
+    pub deriv: bool,
+}
+
+impl PointRect {
+    /// None when the rectangle covers no pixel centre inside `clip`, the inclusive pixel box.
+    pub fn new(v: Vertex, (hx, hy): (i64, i64), clip: (i32, i32, i32, i32)) -> Option<PointRect> {
+        let edge = (v.x - hx, v.x + hx, v.y - hy, v.y + hy);
+        // Pixel n's centre is 16 n + 8: the first one right of the left edge, the last one at or
+        // left of the right edge, the first one at or below the top edge, the last one above the bottom.
+        let x0 = ((edge.0 - SUB / 2).div_euclid(SUB) + 1).max(clip.0 as i64);
+        let x1 = (edge.1 - SUB / 2).div_euclid(SUB).min(clip.2 as i64);
+        let y0 = (edge.2 + SUB / 2 - 1).div_euclid(SUB).max(clip.1 as i64);
+        let y1 = ((edge.3 + SUB / 2 - 1).div_euclid(SUB) - 1).min(clip.3 as i64);
+        if x0 > x1 || y0 > y1 {
+            return None;
+        }
+        Some(PointRect {
+            v,
+            x0: x0 as i32,
+            x1: x1 as i32,
+            y1: y1 as i32,
+            x: x0 as i32,
+            y: y0 as i32,
+            front: true,
+            deriv: false,
+        })
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Option<Sample> {
+        if self.y > self.y1 {
+            return None;
+        }
+        let (x, y) = (self.x, self.y);
+        self.x += 1;
+        if self.x > self.x1 {
+            (self.x, self.y) = (self.x0, self.y + 1);
+        }
+        let packet = self.v.packet.clone();
+        let (dx, dy) = if self.deriv {
+            (packet.clone(), packet.clone())
+        } else {
+            (vec![], vec![])
+        };
+        Some(Sample {
+            x,
+            y,
+            z: self.v.z,
+            packet,
+            front: self.front,
+            dx,
+            dy,
+        })
+    }
+}
+
+/// What a draw's primitive is being scan converted as.
+pub enum Shape {
+    Tri(Triangle),
+    Rect(PointRect),
+}
+
+impl Shape {
+    #[allow(clippy::should_implement_trait)]
+    pub fn next(&mut self) -> Option<Sample> {
+        match self {
+            Shape::Tri(t) => t.next(),
+            Shape::Rect(r) => r.next(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +366,58 @@ mod tests {
         assert!((f(&s.dy) - f(&s.packet) - 1.0 / 8.0).abs() < 1e-5);
         let mut t = Triangle::new([mk(0, 0), mk(16, 0), mk(0, 16)], (0, 0, 15, 15)).unwrap();
         assert!(t.next().unwrap().dx.is_empty(), "not asked for, not made");
+    }
+
+    /// A point at (x, y) pixels with half sizes in sixteenths, every sample it covers.
+    fn point(x: f64, y: f64, half: (i64, i64)) -> Vec<Sample> {
+        let v = Vertex {
+            x: (x * 16.0) as i64,
+            y: (y * 16.0) as i64,
+            z: F.one(),
+            inv_w: F.one(),
+            packet: vec![0, 0],
+        };
+        match PointRect::new(v, half, (-10, -10, 2000, 2000)) {
+            Some(mut r) => std::iter::from_fn(|| r.next()).collect(),
+            None => vec![],
+        }
+    }
+
+    fn span(s: &[Sample], pos: fn(&Sample) -> i32) -> (i32, i32) {
+        (
+            s.iter().map(pos).min().unwrap(),
+            s.iter().map(pos).max().unwrap(),
+        )
+    }
+
+    #[test]
+    fn the_clears_mesa_issues_cover_exactly_their_buffers() {
+        // GA_POINT_SIZE 0x18001200, 0x01800180 and 0x018000c0 are half sizes of 6144 by 4608, 384 by
+        // 384 and 384 by 192 twelfths of a pixel: 8192 by 6144, 512 by 512 and 512 by 256 sixteenths.
+        for ((cx, cy), half, (w, h)) in [
+            ((512.0, 384.0), (8192, 6144), (1024, 768)),
+            ((32.0, 32.0), (512, 512), (64, 64)),
+            ((32.0, 16.0), (512, 256), (64, 32)),
+        ] {
+            let s = point(cx, cy, half);
+            assert_eq!(s.len(), (w * h) as usize);
+            assert_eq!(span(&s, |s| s.x), (0, w - 1));
+            assert_eq!(span(&s, |s| s.y), (0, h - 1));
+            assert!(s.iter().all(|s| s.z == F.one()), "one depth over the point");
+        }
+    }
+
+    #[test]
+    fn a_point_with_a_centre_on_an_edge_keeps_the_right_and_top_and_loses_the_left_and_bottom() {
+        // Size 2 at a pixel centre: the model covers columns 10, 11 and rows 9, 10.
+        let s = point(10.5, 10.5, (16, 16));
+        assert_eq!((span(&s, |s| s.x), span(&s, |s| s.y)), ((10, 11), (9, 10)));
+        // Size 3 at a pixel corner: columns 9 to 11, rows 8 to 10.
+        let s = point(10.0, 10.0, (24, 24));
+        assert_eq!((span(&s, |s| s.x), span(&s, |s| s.y)), ((9, 11), (8, 10)));
+        assert!(point(10.5, 10.5, (0, 0)).is_empty());
+        assert!(point(10.5, 10.5, (0, 16)).is_empty(), "no width");
+        assert!(point(10.5, 10.5, (16, 0)).is_empty(), "no height");
     }
 
     #[test]
