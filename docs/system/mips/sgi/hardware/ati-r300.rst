@@ -593,7 +593,7 @@ linear and tiled surfaces (:ref:`sgi-ati-r300-tiled-3d`).
 Anything else a draw reads is refused by name with a note, and the draw is
 dropped: fixed-function fog (neither guide gives its equations; fog done in the
 fragment program works), alpha to mask, Hyper-Z, dithering, byte-swapped
-buffers, user clip planes, point texture stuffing, the wFlags triangle and cube,
+buffers, user clip planes, line texture stuffing, the wFlags triangle and cube,
 volume and compressed textures. The engine does not invent behaviour for them.
 
 The mipmap level of detail is the GL one, from the texture coordinate one pixel
@@ -915,9 +915,8 @@ micro block) and its height rounded to the same tile; a texture with
 ``TXPITCH_EN`` takes its pitch from ``TX_FORMAT2``, which Mesa pads to an even
 number of macro tiles. That the sampler computes level offsets the way Mesa's
 allocator places them is why Mesa works, not a statement about the chip.
-Mesa reads a tiled buffer back with a textured one-point draw per pixel; the
-texture side of that is this path, and the point's texture stuffing is not
-(below).
+Mesa reads a tiled buffer back with a textured point (:ref:`sgi-ati-r300-points`):
+the texture side of that is this path.
 
 Limits
 ------
@@ -927,10 +926,8 @@ registers are only stored, does nothing: the R420's pipes, banked code and
 swizzled Hyper-Z; Hyper-Z and its memory; 8-bit and 64-bit pixels as colour;
 byte-swapped surfaces; cube-map faces and volume layers (the texture unit
 already refuses them); micro tiled scan-out (Linux refuses it, and the fbdev
-buffer is untiled); a partial micro block write by the clear; texture formats
-beyond the eight the unit reads; and points with texture stuffing
-(``GB_ENABLE`` bit 0), which Mesa's readback blit uses, so a ``glReadPixels``
-of a tiled buffer still draws nothing. The GPU back end runs shader kernels and the
+buffer is untiled); a partial micro block write by the clear; and texture formats
+beyond the eight the unit reads. The GPU back end runs shader kernels and the
 scan-out conversion only; the tiled addressing of the colour, depth and
 texture memory is in the engine's fragment store and lookup, which run on the
 host for both back ends, so ``x-gpu=on`` draws to tiled surfaces exactly as
@@ -1037,9 +1034,8 @@ A stream shaped like Mesa's, for a clear and a triangle on a 64 by 64
 Not modelled, so a draw that needs one is refused with a note and the stream
 goes on:
 
-- A blit through the point-sprite path with texture stuffing, which Mesa uses
-  to copy textures. Its readback of a tiled buffer is a textured point and
-  runs (:ref:`sgi-ati-r300-tiled-3d`).
+- Texture stuffing of a line (``GB_ENABLE`` bit 1) and of a triangle, and the
+  third component of a point's stuffed coordinates (:ref:`sgi-ati-r300-points`).
 - Flat shading (the flat setting of ``GA_COLOR_CONTROL``). A triangle whose
   vertices all carry one colour is drawn by the smooth path and shows that colour.
 - Colour formats other than ``ARGB8888`` (8-bit, 565, 1555, 4444, FP16,
@@ -1253,7 +1249,10 @@ register values (a clear, a red triangle, a Gouraud triangle on a 64 by 64
 linear buffer) and check the pixels, through the viewport at ``0x1d98`` and
 a vertex-buffer draw with Mesa's prefetch bit, and the command buffers Mesa
 26.2.4 sent from the Prism's guest for a blended quad and a nearest-filtered
-texture (:ref:`sgi-ati-r300-linux-3d`).
+texture (:ref:`sgi-ati-r300-linux-3d`). Their point tests check the cover
+rules against the reference model's vectors and replay the guest's readback
+blit of a tiled 64 by 64 buffer, whose copy is the identity and flips when
+``GA_POINT_T0`` and ``T1`` are exchanged (:ref:`sgi-ati-r300-points`).
 ``tests/qtest/ati-r300-test.c`` reaches the pad, the comparator and the two
 ports through a real card on the SGI :term:`PIC`, and screendumps head 0 after
 the registers of a Linux 1024 by 768 mode set.

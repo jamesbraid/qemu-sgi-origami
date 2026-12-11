@@ -20,7 +20,7 @@ use crate::packet::op;
 use crate::pipeline::{self, Config, Source};
 use crate::prim;
 use crate::prim::Work;
-use crate::raster::{PointRect, Shape, Triangle, Vertex};
+use crate::raster::{PointRect, Shape, Stuff, Triangle, Vertex};
 use crate::regs;
 use crate::rop;
 use crate::scanout::{self, Head};
@@ -354,10 +354,6 @@ impl<M: HostMem> R300Engine<M> {
             self.refuse("immediate vertices shorter than VAP_VTX_SIZE says".into());
             return None;
         }
-        if prim == prim::POINTS && cfg.stuff & 1 != 0 {
-            self.refuse("points with texture stuffing".into());
-            return None;
-        }
         if prim::is_line(prim) && (cfg.stuff & 2 != 0 || cfg.line_end < 2) {
             self.refuse("lines with texture stuffing or horizontal or vertical ends".into());
             return None;
@@ -402,9 +398,10 @@ impl<M: HostMem> R300Engine<M> {
                 return None;
             }
         }
+        let stuffed = prim == prim::POINTS && cfg.stuff & 1 != 0;
         let cverts: Vec<ClipVertex> = states
             .iter()
-            .map(|s| pipeline::clip_vertex(&cfg, s))
+            .map(|s| pipeline::clip_vertex(&cfg, s, stuffed))
             .collect();
         let verts: Vec<Option<Vertex>> =
             cverts.iter().map(|c| pipeline::project(&cfg, c)).collect();
@@ -468,6 +465,10 @@ impl<M: HostMem> R300Engine<M> {
                 cfg.subpixels(cfg.point_half.0),
                 cfg.subpixels(cfg.point_half.1),
             );
+            let stuff = stuffed.then(|| Stuff {
+                slots: pipeline::stuff_slots(&cfg),
+                corners: cfg.point_st,
+            });
             for &id in &ids {
                 let c = &cverts[slot[&id]];
                 if cfg.clip && !clip::point_kept(c, cfg.dx_clip, cfg.disc) {
@@ -485,7 +486,7 @@ impl<M: HostMem> R300Engine<M> {
                     half
                 };
                 match pipeline::project(&cfg, c) {
-                    Some(v) => assembled.push(Work::Point(v, half)),
+                    Some(v) => assembled.push(Work::Point(v, half, stuff.clone())),
                     None => dropped = true,
                 }
             }
@@ -553,9 +554,9 @@ impl<M: HostMem> R300Engine<M> {
                         })
                     }
                     // A point is the two triangles of its rectangle as far as the count goes.
-                    Work::Point(v, half) => {
+                    Work::Point(v, half, stuff) => {
                         self.stats.triangles += 2;
-                        PointRect::new(v, half, job.clip).map(|mut r| {
+                        PointRect::new(v, half, stuff, job.clip).map(|mut r| {
                             r.front = !job.cfg.front_cw;
                             r.deriv = job.cfg.mipmapped();
                             Shape::Rect(r)

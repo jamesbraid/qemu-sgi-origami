@@ -2,7 +2,7 @@
 //! Points: which pixels one covers, where it is kept, where its size and texture coordinates come
 //! from. Expectations are the reference model's vectors and the numbers in the guest's dumps.
 
-use super::linux::{linux_card, pixels, submit_cs};
+use super::linux::{linux_card, pixels, submit_cs, SENTINEL};
 use crate::acceptance::*;
 use crate::backend::Cpu;
 
@@ -277,4 +277,141 @@ fn a_vertex_size_is_clamped_to_the_register_and_the_largest_wins_over_the_smalle
     );
     let forty = blend_points(&[(0.0, 0.0)], minmax(0, 40), 0x0006_0006, 5000.0);
     assert_eq!(picture(&forty).0, blended(&[((12, 51), (12, 51))]));
+}
+
+use super::linux::TEXTURE;
+use super::points_ib::{CORNERS as AT, READBACK, READS};
+use crate::tiling::{Layout, Micro};
+
+/// A texel of the worked example: `D(x, y)` of the research notes.
+fn d(x: u32, y: u32) -> u32 {
+    0xff00_0000 | y << 16 | x << 8 | (x ^ y)
+}
+
+/// The guest's one-pixel readback, patched to read a `w` by `h` region at (0, 0) of a texture into
+/// a 64-pixel-pitch buffer, as one point at its middle with the corner words `s0 t0 s1 t1`.
+fn blit(size: (u32, u32), texture: (u32, u32), at: (f32, f32), corners: [f32; 4]) -> Vec<u32> {
+    let mut ib = READBACK.to_vec();
+    let find = |ib: &[u32], v: u32| ib.iter().position(|&w| w == v).unwrap();
+    let (c, s, t, p) = (
+        find(&ib, 0x00c0_0008),
+        find(&ib, 0x0006_0006),
+        find(&ib, 0x0001_f83f),
+        find(&ib, 0xc008_3500),
+    );
+    ib[c] = 0x00c0_0040;
+    ib[s] = point_size(size.0, size.1);
+    ib[t] = (texture.0 - 1) | (texture.1 - 1) << 11 | (ib[t] & !0x1f_ffff);
+    ib[p + 2] = at.0.to_bits();
+    ib[p + 3] = at.1.to_bits();
+    for (i, v) in corners.iter().enumerate() {
+        ib[AT + i] = v.to_bits();
+    }
+    // The scissor of the destination rectangle.
+    let end = scissor(
+        at.0 as u32 - size.0 / 2,
+        at.1 as u32 - size.1 / 2,
+        at.0 as u32 + size.0 / 2 - 1,
+        at.1 as u32 + size.1 / 2 - 1,
+    );
+    ib[1] = end[1];
+    ib[2] = end[2];
+    ib
+}
+
+/// Run `ib` on a Linux card whose texture memory holds `tex` through `layout`; the card, the
+/// notes the engine made and the draw's fragment count.
+fn read_back(
+    ib: &[u32],
+    layout: Layout,
+    tex: impl Fn(u32, u32) -> u32,
+    side: u32,
+) -> (Bench, Vec<String>, u64) {
+    let mut b = linux_card();
+    for y in 0..side {
+        for x in 0..side {
+            b.poke(TEXTURE + layout.addr(x, y) as u32, &tex(x, y).to_le_bytes());
+        }
+    }
+    submit_cs(&mut b, ib, 1);
+    let drawn = b.eng.stats().fragments;
+    let notes = b.notes();
+    (b, notes, drawn)
+}
+
+fn tiled() -> Layout {
+    Layout::new(4, 64, true, Micro::Tiled).unwrap()
+}
+
+#[test]
+fn a_point_that_stuffs_texture_zero_copies_a_tiled_buffer_through_the_sampler() {
+    // The notes' worked example: one 64 by 64 point, S0, T0, S1, T1 = 0, 1, 1, 0.
+    let ib = blit((64, 64), (64, 64), (32.0, 32.0), [0.0, 1.0, 1.0, 0.0]);
+    let (b, notes, fragments) = read_back(&ib, tiled(), d, 64);
+    assert_eq!(notes, Vec::<String>::new());
+    assert_eq!(fragments, 64 * 64);
+    let px = pixels(&b);
+    for y in 0..64 {
+        for x in 0..64 {
+            assert_eq!(px[(y * 64 + x) as usize], d(x, y), "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn exchanging_t0_and_t1_flips_the_copy_vertically() {
+    let ib = blit((64, 64), (64, 64), (32.0, 32.0), [0.0, 0.0, 1.0, 1.0]);
+    let (b, _, _) = read_back(&ib, tiled(), d, 64);
+    let px = pixels(&b);
+    for y in 0..64 {
+        for x in 0..64 {
+            assert_eq!(px[(y * 64 + x) as usize], d(x, 63 - y), "({x}, {y})");
+        }
+    }
+}
+
+#[test]
+fn exchanging_s0_and_s1_flips_the_copy_horizontally() {
+    let ib = blit((64, 64), (64, 64), (32.0, 32.0), [1.0, 1.0, 0.0, 0.0]);
+    let (b, _, _) = read_back(&ib, tiled(), d, 64);
+    let px = pixels(&b);
+    assert!((0..64).all(|y| (0..64).all(|x| px[(y * 64 + x) as usize] == d(63 - x, y))));
+}
+
+#[test]
+fn the_guests_fifteen_one_pixel_reads_each_fetch_the_texel_they_name() {
+    // The corners of a read are x/64, (y + 1)/64, (x + 1)/64, y/64 for the pixel (x, y).
+    for (k, c) in READS.iter().enumerate() {
+        let x = (f32::from_bits(c[0]) * 64.0) as u32;
+        let y = (f32::from_bits(c[3]) * 64.0) as u32;
+        assert_eq!(f32::from_bits(c[1]) * 64.0, (y + 1) as f32, "read {k}");
+        let mut ib = READBACK.to_vec();
+        ib[AT..AT + 4].copy_from_slice(c);
+        let find = ib.iter().position(|&w| w == 0x00c0_0008).unwrap();
+        ib[find] = 0x00c0_0040;
+        let (b, _, fragments) = read_back(&ib, tiled(), d, 64);
+        assert_eq!(fragments, 1, "read {k}");
+        assert_eq!(pixels(&b)[0], d(x, y), "read {k}: texel ({x}, {y})");
+    }
+}
+
+#[test]
+fn a_point_sprite_in_a_framebuffer_object_gets_the_point_coordinate_from_its_corners() {
+    // An 8 by 8 sprite at (16, 16) with S0, T0, S1, T1 = 0, 0, 1, 1 (a framebuffer object's origin):
+    // pixel (13, 13) gets texel (1, 6) of the linear texture, pixel (18, 18) texel (6, 1).
+    let mut ib = blit((8, 8), (8, 8), (16.0, 16.0), [0.0, 0.0, 1.0, 1.0]);
+    let t = ib.iter().position(|&w| w == 0x0000_000c).unwrap();
+    ib[t] = 0;
+    let linear = Layout::new(4, 8, false, Micro::Linear).unwrap();
+    let (b, _, fragments) = read_back(&ib, linear, d, 8);
+    assert_eq!(fragments, 64);
+    let px = pixels(&b);
+    assert_eq!(px[13 * 64 + 13], d(1, 6));
+    assert_eq!(px[18 * 64 + 18], d(6, 1));
+    assert_eq!(
+        px[12 * 64 + 12],
+        d(0, 7),
+        "the first pixel is the lower-left corner's"
+    );
+    assert_eq!(px[20 * 64 + 20], SENTINEL, "nothing outside the sprite");
 }

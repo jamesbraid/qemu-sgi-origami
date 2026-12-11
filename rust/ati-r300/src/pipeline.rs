@@ -71,6 +71,7 @@ const GB_TILE_CONFIG: u32 = 0x4018;
 const GB_SELECT: u32 = 0x401c;
 const GA_POINT_SIZE: u32 = 0x421c;
 const GA_POINT_MINMAX: u32 = 0x4230;
+const GA_POINT_S0: u32 = 0x4200;
 const VAP_GB_VERT_DISC_ADJ: u32 = 0x2224;
 const VAP_GB_HORZ_DISC_ADJ: u32 = 0x222c;
 const GA_LINE_CNTL: u32 = 0x4234;
@@ -235,6 +236,10 @@ pub struct Config {
     pub line_end: u32,
     pub subpixel: i64,
     pub stuff: u32,
+    /// `GB_ENABLE`'s source field of each texture (2 bits from bit 16): 0 takes the vertex program's
+    /// coordinates, 1 and 2 stuff S and T. And `GA_POINT_S0`, `T0`, `S1`, `T1`, as fp32 words.
+    pub stuff_src: [u32; 8],
+    pub point_st: [u32; 4],
 }
 
 /// The clip rectangle and 3D scissor bias: top-left is (1440, 1440), edges inclusive
@@ -623,6 +628,8 @@ impl Config {
                 12
             },
             stuff: r(GB_ENABLE) & 3,
+            stuff_src: [0, 1, 2, 3, 4, 5, 6, 7].map(|t| r(GB_ENABLE) >> (16 + 2 * t) & 3),
+            point_st: [0, 1, 2, 3].map(|i| r(GA_POINT_S0 + 4 * i)),
             depth,
             cb_clear,
             vtx_dwords: r(VAP_VTX_SIZE) & 0x7f,
@@ -765,7 +772,9 @@ pub fn inputs(
 }
 
 /// The vertex as the clipper takes it: the clip-space position and the rasterizer input packet.
-pub fn clip_vertex(cfg: &Config, out: &VertexState) -> ClipVertex {
+/// `stuffed` (a point draw with `GB_ENABLE` bit 0) leaves two zero words for each texture whose
+/// vertex output is empty and whose source is not 0; `stuff_slots` says where.
+pub fn clip_vertex(cfg: &Config, out: &VertexState, stuffed: bool) -> ClipVertex {
     // The output registers are packed: position, point size, colours, textures.
     let mut at = 1 + (cfg.fmt0 >> 16 & 1) as usize;
     let mut packet = Vec::new();
@@ -780,6 +789,8 @@ pub fn clip_vertex(cfg: &Config, out: &VertexState) -> ClipVertex {
         if n > 0 {
             packet.extend_from_slice(&out.out[at][..n.min(4)]);
             at += 1;
+        } else if stuffed && cfg.stuff_src[t] != 0 {
+            packet.extend([0, 0]);
         }
     }
     // VTX_W0_FMT clear means the incoming w is 1/w: the clipper works in w.
@@ -788,6 +799,23 @@ pub fn clip_vertex(cfg: &Config, out: &VertexState) -> ClipVertex {
         pos[3] = F.rcp(pos[3]);
     }
     ClipVertex { pos, packet }
+}
+
+/// Where `clip_vertex` leaves the stuffed words of a point's packet: S's index for each texture
+/// that the vertex does not supply and whose source is not 0 (a vertex texture wins).
+pub fn stuff_slots(cfg: &Config) -> Vec<usize> {
+    let mut at = 4 * colors(cfg);
+    let mut slots = Vec::new();
+    for t in 0..8 {
+        let n = (cfg.fmt1 >> (3 * t) & 7) as usize;
+        if n > 0 {
+            at += n.min(4);
+        } else if cfg.stuff_src[t] != 0 {
+            slots.push(at);
+            at += 2;
+        }
+    }
+    slots
 }
 
 /// Perspective divide and viewport. None when the vertex is at or behind the eye or off
