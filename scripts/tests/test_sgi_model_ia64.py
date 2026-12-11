@@ -815,17 +815,25 @@ class PrismCatalogueTests(unittest.TestCase):
         self.assertEqual({p["name"]: p["value"] for p in slot["placement"]},
                          {"bus": "tioca-pci", "addr": "0"})
         default = slot["default"]
+        # A real Prism carries an R420; the R350 stays the alternative.
         self.assertEqual((default["family"], default["product"]),
-                         ("voyager", "x2"))
+                         ("voyager", "x3"))
         [offer] = slot["families"]
-        [product] = offer["products"]
-        self.assertEqual(product["fidelity"], "approximated")
-        self.assertTrue(product["limitations"])
-        # What the pipe is, as product facts: no setting is a launch input.
-        self.assertEqual(
-            {s["name"]: s["default"] for s in product["settings"]},
-            {"vram-mib": "128", "agp": "on", "vga-posted": "on",
-             "secondary-function": "on", "monitor": "vga"})
+        self.assertEqual([p["product"] for p in offer["products"]],
+                         ["x3", "x2"])
+        for product in offer["products"]:
+            self.assertEqual(product["fidelity"], "approximated")
+            self.assertTrue(product["limitations"])
+            # What the pipe is, as product facts: no setting is a launch input.
+            self.assertEqual(
+                {s["name"]: s["default"] for s in product["settings"]},
+                {"vram-mib": "128", "agp": "on", "vga-posted": "on",
+                 "secondary-function": "on", "monitor": "vga"})
+        x3, x2 = offer["products"]
+        self.assertEqual((x3["pairing"], x2["pairing"]),
+                         ("established", "inferred"))
+        self.assertTrue(any("a real Prism carries an R420" in item
+                            for item in x2["limitations"]))
         self.assertEqual([r["product"] for r in slot["refusals"]], ["x1"])
         # Fitted unless headless, and no offering setting names it.
         names = [s["name"] for s in self.offering()["settings"]]

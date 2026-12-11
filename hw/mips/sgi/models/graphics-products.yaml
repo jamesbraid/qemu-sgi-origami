@@ -113,7 +113,7 @@ families:
          description: "PCI 12d1:0105, keyboard and mouse"}
     settings: []
 
-  # ATI R300 and R350 (Onyx4 graphics brick pipes), PCI functions.
+  # ATI R300, R350 and R420 (Onyx4 graphics brick pipes and the Prism's), PCI functions.
   - family: voyager
     device: ati-r300
     gpu-property: x-gpu
@@ -123,6 +123,8 @@ families:
          description: "R300, PCI 1002:4e47"}
       - {product: x2, name: FireGL X2,
          description: "R350, PCI 1002:4e4b, 256 MB frame buffer"}
+      - {product: x3, name: FireGL X3-256,
+         description: "R420, PCI 1002:4a4d, 256 MB frame buffer"}
     # What one slot's pipe is, where the Onyx4's G2 leaves them to the
     # device's own defaults (docs/system/ia64/prism-graphics.rst).
     settings:

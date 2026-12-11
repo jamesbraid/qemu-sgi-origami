@@ -34,6 +34,10 @@ layer:
                 pairing: inferred
                 limitations:
                   - "the X2's PCI device ID is inferred from the chip family; no inventory shows one"
+        refusals:
+          - family: voyager
+            product: x3
+            reason: "the R420 is the Prism's FireGL X3-256: the IRIX driver and the Onyx 4's documents name the X1 and X2 only, so an R420 here has no software and no evidence"
       - name: g2-pipe-1
         description: "G2 pipe 1, PCI device 1 on head 1 of the G2's PIC"
         placement: {bus: "pic-g2-head-1.0", addr: "1"}
@@ -46,6 +50,10 @@ layer:
                 pairing: inferred
                 limitations:
                   - "the X2's PCI device ID is inferred from the chip family; no inventory shows one"
+        refusals:
+          - family: voyager
+            product: x3
+            reason: "the R420 is the Prism's FireGL X3-256: the IRIX driver and the Onyx 4's documents name the X1 and X2 only, so an R420 here has no software and no evidence"
   data:
     machine:
       name: Onyx 4 UltimateVision host with a G2 brick (IP59)

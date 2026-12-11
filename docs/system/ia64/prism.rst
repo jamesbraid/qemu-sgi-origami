@@ -455,12 +455,13 @@ records, without asserting them, the "Found N objects" line, whether
 ``Shell>`` is reached, "ignoring board type" and "Ignoring probe of rev 1 CA
 bus" (no run has reached the attach, so their absence proves nothing yet), the
 other lines named above and the last console line. The acceptance,
-``Shell>``, was met once, by run 9 by hand; this test does not assert it. A
-second test in the file, ``test_shell_on_card_text_window``, runs with the
-pipe, fitted by a ``-device`` because the test harness passes ``-vga none``, and
-asserts that the PROM selects it as the kernel's VGA console and that ``Shell>``
-is both on the console and in the card's text buffer (:ref:`prism-graphics`);
-the first runs without it.
+``Shell>``, was met once, by run 9 by hand; this test does not assert it. Two
+more tests, ``test_shell_on_card_text_window`` (``product=x3``, the slot's
+default, an R420) and ``test_shell_on_r350_card_text_window`` (``product=x2``),
+run with the pipe, fitted by a ``-device`` because the test harness passes
+``-vga none``, and assert that the PROM selects it as the kernel's VGA console
+and that ``Shell>`` is both on the console and in the card's text buffer
+(:ref:`prism-graphics`); the first runs without it.
 The test builds the two flash stores with the
 ``qemu-sgi-machine-init`` tool for the Altix 350's two-module ring, whose
 flash layout is the same SHub 1 PROM store. The runs above were made by hand
