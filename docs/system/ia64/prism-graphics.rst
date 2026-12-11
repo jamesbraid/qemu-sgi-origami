@@ -322,6 +322,13 @@ what a run showed.
        decides what it reaches; an invalid entry stops the stream and latches
        the bridge's error
      - *software expectation* for the use, *approximation* for the microcode
+   * - Surfaces in the aperture
+     - Mesa's readback staging buffer and texture uploads are GTT buffers: the
+       colour, depth and texture offsets of a draw are addresses in the window
+       ``MC_AGP_LOCATION`` names
+     - the engine draws into and samples them through the card's DMA, so the
+       bridge's table translates every access (:ref:`sgi-ati-r300-gtt`)
+     - *software expectation* for the use, *inferred* for the decode
    * - Interrupt
      - the legacy INTA line, shared, and ``GEN_INT_STATUS``
      - INTA reaches the bridge's INTA destination (:ref:`sgi-tioca`)
@@ -502,7 +509,11 @@ third test programs the bridge as Linux's ``sgi-agp`` does, places a ring, an
 indirect buffer and a GART table in node memory (a ring page on the second
 node, which a table entry reaches by its NASID) and has the pipe's command
 processor run them through the aperture, then raises the card's interrupt and
-an invalid-entry error and checks each reaches its destination.
+an invalid-entry error and checks each reaches its destination. A fourth
+programs the card's memory-controller registers as ``radeon`` does and draws into
+a surface in the aperture, one that straddles two 16 KiB table pages, and checks
+that the pixels land in the node memory the table names, and that an invalid
+entry drops them without stopping the machine (:ref:`sgi-ati-r300-gtt`).
 Another programs the TIO's translation entries as the PROM does and reaches the
 pipe's registers and frame buffer through big windows 7, 6 and 5 and through the
 legacy windows, at the addresses Linux's firmware tables list.
