@@ -1624,9 +1624,9 @@ The model
 =========
 
 ``sgi-sonic-usp`` is a PCI device with one function. It carries the
-identity, the memory window, the control block and the four DSPs above. The
-SCSI controller and the EPROM are not modelled, so the board cannot yet reach
-a disk. Every choice the model makes where the page above leaves a fact
+identity, the memory window, the control block, the four DSPs and a SCSI
+controller above. The EPROM and the controller's data path to the DSPs are
+not modelled, so the board cannot yet move bulk data to a disk. Every choice the model makes where the page above leaves a fact
 *unknown* is an *approximation*, listed here with what would settle it.
 
 .. list-table::
@@ -1658,9 +1658,10 @@ a disk. Every choice the model makes where the page above leaves a fact
    * - The interrupt pin register reads 1 (interrupt line A). The model
        asserts the line while the board interrupt enable (miscellaneous
        control bit 0) is set and any DSP drives port C pin 2 high as an
-       output, which is the inferred route above. No SCSI source exists.
+       output, or the SCSI controller's interrupt is pending, which is the
+       inferred route above.
      - *approximation*
-     - A configuration-space dump, and the SCSI model.
+     - A configuration-space dump, and a schematic for the routes.
    * - The window accepts 32-bit accesses only, the width the driver and
        library use. A narrower access is refused, and the :term:`Bridge` logs it.
        The board's response to a narrower access is not known.
@@ -1679,8 +1680,9 @@ a disk. Every choice the model makes where the page above leaves a fact
        line above. Reset control bit 0 holds the four DSPs in reset while
        it is set and releases them into their bootstrap when it clears
        (:ref:`below <sgi-sonic-usp-model-dsp>`). A write with bit 1, which
-       the page cannot explain, or bit 2, which would reset a SCSI
-       controller the model does not have, is logged as unimplemented.
+       the page cannot explain, is logged as unimplemented, and bit 2 going
+       from 0 to 1 resets the SCSI controller, which clears its registers and FIFO and
+       releases its interrupt.
        The library and the driver write each register before reading it,
        so the model's read-back of a written byte follows their use, but a
        register that does not read back is not excluded.
@@ -1690,17 +1692,43 @@ a disk. Every choice the model makes where the page above leaves a fact
        reset.
      - *approximation*
      - A board read after power-on, before any software.
-   * - Interrupt status (``+0x08``) reads zero and ignores writes, which
-       are logged as a guest error. The SCSI bit (bit 4) never sets, since
-       no controller exists to raise it.
+   * - Interrupt status (``+0x08``) reads bit 4 as the SCSI controller's
+       interrupt pin and every other bit as zero, and ignores writes, which
+       are logged as a guest error. The bit follows the pin whether or not
+       the board interrupt enable is set.
      - *approximation*
-     - The SCSI model, and reads of the register on a board.
+     - Reads of the register on a board.
    * - The EEPROM word (``+0x40``), the SCSI glue status (``+0x50``), every
-       other control block offset, the SCSI controller registers, the EPROM
-       window and the regions the page leaves unknown read zero, keep no
-       write and are logged as unimplemented.
+       other control block offset, SCSI controller registers 0xa, 0xd and
+       0xf (which the page does not name), the EPROM window and the regions
+       the page leaves unknown read zero, keep no write and are logged as
+       unimplemented.
      - *approximation*
-     - The SCSI model, and a capture of the window.
+     - A capture of the window.
+   * - The SCSI controller is the tree's 53C9x model (``esp``), with the
+       registers of the page's table at ``0xa0080 + 4 * n``, one byte in
+       bits 31:24 and reset on the rising edge of reset control bit 2. It
+       has a SCSI bus on which disks can be attached. Its third transfer
+       count byte reads
+       back what was last loaded by a DMA command, as the other count
+       bytes do, and the byte is the count and not a chip identity. The
+       library's initialisation, configuration 3 probe, register
+       self-test (FIFO of 16 bytes, flags counting the fill, command
+       ``0x45``) and bus reset pass against it and a selection of an ID
+       with a disk on it completes, one without times out. The model has
+       no other source than that code for the controller's behaviour
+       beyond the page, so what the page leaves unknown (its clock, its
+       exact part, a status of zero at power-up) is the code's.
+     - *approximation*
+     - The controller's marking and data sheet, and the register values
+       after a power-on read.
+   * - A SCSI command with the DMA bit set loads the controller's counter
+       and then waits for a DMA request that no model raises: the model
+       logs it as unimplemented, and the transfer does not complete. The
+       data path through ``X:0xc000`` and the static RAM at ``0xc000`` is
+       not modelled.
+     - *approximation*
+     - The facts on the data path above and a schematic.
 
 .. _sgi-sonic-usp-model-dsp:
 
@@ -1834,10 +1862,11 @@ with it, each with what would settle it.
      - *unknown*
      - The facts in the memory section above, a schematic, and the
        programs run against a model.
-   * - A SCSI controller on the board, and the interrupt it raises.
+   * - The SCSI controller's part, clock and power-up state, and the DMA
+       lines that join it to the DSPs. The 53C9x model the board embeds
+       is not independent evidence for a part not yet identified.
      - *unknown*
-     - The controller facts below. The existing 53C9x model is not
-       independent evidence for a part not yet identified.
+     - The controller facts above.
 
 .. list-table::
    :header-rows: 1
@@ -1919,8 +1948,8 @@ test head and checks that:
   interrupt status is a logged guest error;
 - a reset-control write with bit 1 or bit 2 set is logged as
   unimplemented, and one without them is not;
-- the SCSI controller registers, the EPROM window and the unknown regions
-  read zero, keep nothing and are logged;
+- the EPROM window, the SCSI registers the page does not name and the
+  unknown regions read zero, keep nothing and are logged;
 - a byte or halfword access is refused and leaves the register alone;
 - a system reset clears the control block and the subsystem IDs stay
   zero, and the control block and the device ID survive a migration;
@@ -1932,6 +1961,16 @@ test head and checks that:
   and the row that aliases row 0 is 512, 1024, 2048 or none for 256, 1024, 4096 and 16384 K
   words, and a size other than these is refused;
 - the shared RAM, a dynamic RAM cell and a row latch survive a migration;
+- the SCSI controller's initialisation and configuration 3 probe, its
+  three transfer count bytes and the reset on the rising edge of reset
+  control bit 2, and not on a write that leaves it set;
+- the register self-test, with 15 bytes counted in and out in order;
+- a bus reset raises interrupt status bit 4 and the board line unless
+  configuration 1 bit 6 disables the report, and reading the controller's
+  interrupt register releases both;
+- a selection finds a disk on a bus ID and times out on an empty one, and
+  a DMA command is logged;
+- a controller register and a FIFO byte survive a migration;
 - each DSP's host registers read the reset values the page gives, a
   bootstrap image written through the host port runs and answers, an early
   end of the bootstrap by ICR HF0 starts at P:0, a monitor program

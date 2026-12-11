@@ -119,6 +119,42 @@ static void wr(Board *b, uint64_t off, uint32_t val)
     qpci_io_writel(b->dev, b->bar, off, val);
 }
 
+#define S_TCL           0x0
+#define S_TCM           0x1
+#define S_FIFO          0x2
+#define S_CMD           0x3
+#define S_STAT          0x4             /* write: destination bus ID */
+#define S_INTR          0x5             /* write: select timeout */
+#define S_SEQ           0x6
+#define S_FLAGS         0x7
+#define S_CFG1          0x8
+#define S_CCF           0x9
+#define S_CFG2          0xb
+#define S_CFG3          0xc
+#define S_TCH           0xe
+
+#define S_CMD_FLUSH     0x01
+#define S_CMD_RESET     0x02
+#define S_CMD_BUSRESET  0x03
+#define S_CMD_SELATN    0x42
+#define S_CMD_ENSEL     0x44
+#define S_CMD_DISSEL    0x45
+#define S_CFG1_NOREPORT 0x40
+#define S_INTR_FC       0x08
+#define S_INTR_BS       0x10
+#define S_INTR_DC       0x20
+#define S_INTR_RST      0x80
+
+static uint32_t sr(Board *b, unsigned int n)
+{
+    return rd(b, SCSI_REG(n)) >> 24;
+}
+
+static void sw(Board *b, unsigned int n, uint32_t val)
+{
+    wr(b, SCSI_REG(n), val << 24);
+}
+
 /* Whether the emulator's log has said @needle. */
 static bool logged(Board *b, const char *needle)
 {
@@ -231,7 +267,6 @@ static void test_control_block_unmodelled(void)
         g_assert_cmphex(rd(&b, regs[i]), ==, 0);
     }
     g_assert_true(logged(&b, "write to the read-only interrupt status"));
-    g_assert_true(logged(&b, "read of unmodelled interrupt status"));
     g_assert_true(logged(&b, "write of unmodelled control block register, "
                          "window offset 0x80040"));
     g_assert_true(logged(&b, "read of unmodelled control block register, "
@@ -240,9 +275,8 @@ static void test_control_block_unmodelled(void)
 }
 
 /*
- * A reset write with bit 0 resets the DSPs and says nothing. Bit 1, which the
- * page cannot explain, and bit 2, the SCSI controller the model lacks, are
- * logged.
+ * A reset write with bit 0 resets the DSPs and bit 2 the SCSI controller, and
+ * says nothing. Bit 1, which the page cannot explain, is logged.
  */
 static void test_reset_control(void)
 {
@@ -251,20 +285,19 @@ static void test_reset_control(void)
     board_enable(&b);
     wr(&b, CSR_RESET, 0x01000000);
     wr(&b, CSR_RESET, 0);
+    wr(&b, CSR_RESET, 0x04000000);
     g_assert_false(logged(&b, "reset control bit 1"));
-    g_assert_false(logged(&b, "SCSI controller reset"));
     wr(&b, CSR_RESET, 0x02000000);
     g_assert_true(logged(&b, "reset control bit 1"));
-    g_assert_false(logged(&b, "SCSI controller reset"));
     wr(&b, CSR_RESET, 0x07000000);
-    g_assert_true(logged(&b, "SCSI controller reset"));
     g_assert_cmphex(rd(&b, CSR_RESET), ==, 0x07000000);
     board_quit(&b);
 }
 
 /*
- * The SCSI controller, the EPROM window and the regions the page leaves
- * unknown are not modelled. A read returns zero and a write keeps nothing.
+ * The EPROM window, the SCSI controller registers the page does not name and
+ * the regions it leaves unknown are not modelled. A read returns zero and a
+ * write keeps nothing.
  */
 static void test_unmodelled_window(void)
 {
@@ -275,9 +308,11 @@ static void test_unmodelled_window(void)
     Board b = board_start("", true);
 
     board_enable(&b);
-    for (unsigned int n = 0; n < 15; n++) {
-        wr(&b, SCSI_REG(n), 0x55000000);
-        g_assert_cmphex(rd(&b, SCSI_REG(n)), ==, 0);
+    for (unsigned int n = 0xa; n < 0x10; n++) {
+        if (n == 0xa || n == 0xd || n == 0xf) {
+            wr(&b, SCSI_REG(n), 0x55000000);
+            g_assert_cmphex(rd(&b, SCSI_REG(n)), ==, 0);
+        }
     }
     wr(&b, EPROM(0), 0xaa000000);
     g_assert_cmphex(rd(&b, EPROM(0)), ==, 0);
@@ -287,7 +322,9 @@ static void test_unmodelled_window(void)
         g_assert_cmphex(rd(&b, unknown[i]), ==, 0);
     }
     g_assert_true(logged(&b, "write of unmodelled SCSI controller register, "
-                         "window offset 0xa0080"));
+                         "window offset 0xa00a8"));
+    g_assert_true(logged(&b, "read of unmodelled SCSI controller register, "
+                         "window offset 0xa00bc"));
     g_assert_true(logged(&b, "read of unmodelled EPROM window, window "
                          "offset 0xe0000"));
     g_assert_true(logged(&b, "read of unmodelled window region, window "
@@ -575,6 +612,10 @@ static void test_migration(void)
     mon_write(&from, 0, true, 0xf010, 0x424242);
     mon_write(&from, 0, false, 0xd000 + 9, 0);
     mon_write(&from, 0, true, 0xe000 + 3, 0x353535);
+    /* Controller state: configuration 3 and two bytes in the FIFO. */
+    sw(&from, S_CFG3, 3);
+    sw(&from, S_FIFO, 0x5a);
+    sw(&from, S_FIFO, 0xa5);
     /* A DSP with a program running, and a word it has sent and been read. */
     image_echo(&echo);
     dsp_load(&from, 1, &echo);
@@ -597,6 +638,9 @@ static void test_migration(void)
     g_assert_cmphex(rd(&to, CSR_MISC), ==, 0x01000000);
     g_assert_cmphex(rd(&to, CSR_FRAME1), ==, 0x5a000000);
     g_assert_cmphex(rd(&to, CSR_FRAME0), ==, 0);
+    g_assert_cmpuint(sr(&to, S_CFG3), ==, 3);
+    g_assert_cmpuint(sr(&to, S_FLAGS) & 0x1f, ==, 2);
+    g_assert_cmphex(sr(&to, S_FIFO), ==, 0x5a);
     g_assert_cmphex(mon_read(&to, 0, false, 0xf010), ==, 0x424242);
     g_assert_cmphex(mon_read(&to, 0, true, 0xe000 + 3), ==, 0x353535);
     /* The program survived and still answers. */
@@ -1272,6 +1316,173 @@ static void test_dsp_bcr_reset(void)
     board_quit(&b);
 }
 
+/* ------------------------------------------------------------------ */
+/* The SCSI controller                                                 */
+/* ------------------------------------------------------------------ */
+
+/* The library's controller set-up on the path that has configuration 3. */
+static void scsi_init(Board *b)
+{
+    sw(b, S_CMD, 0);
+    sw(b, S_CMD, S_CMD_RESET);
+    sw(b, S_CMD, 0);
+    sw(b, S_CFG3, 1);
+    g_assert_cmpuint(sr(b, S_CFG3), !=, 0);
+    sw(b, S_CCF, 0);
+    sw(b, S_CFG1, 6);
+    sw(b, S_INTR, 24);
+    sw(b, S_CFG3, 3);
+    sw(b, S_CFG2, 0x40);
+    sw(b, S_CMD, S_CMD_ENSEL);
+}
+
+/*
+ * The library's probe of configuration 3: write 1 and read it back nonzero,
+ * which the page needs for the second initialisation path. The registers it
+ * writes keep their values, the transfer count has three bytes, and a
+ * controller reset by reset control bit 2 forgets them.
+ */
+static void test_scsi_registers(void)
+{
+    Board b = board_start("", false);
+
+    board_enable(&b);
+    scsi_init(&b);
+    g_assert_cmpuint(sr(&b, S_CFG3), ==, 3);
+    g_assert_cmpuint(sr(&b, S_CFG2), ==, 0x40);
+    g_assert_cmpuint(sr(&b, S_CFG1), ==, 6);
+    sw(&b, S_TCL, 0x34);
+    sw(&b, S_TCM, 0x12);
+    sw(&b, S_TCH, 0x56);
+    /* A read is the running count, loaded when a DMA command starts. */
+    g_assert_cmpuint(sr(&b, S_TCL), ==, 0);
+    sw(&b, S_CMD, 0xc2);        /* select with ATN, DMA: waits for DMA */
+    g_assert_cmpuint(sr(&b, S_TCL), ==, 0x34);
+    g_assert_cmpuint(sr(&b, S_TCM), ==, 0x12);
+    g_assert_cmpuint(sr(&b, S_TCH), ==, 0x56);
+    wr(&b, CSR_RESET, 0x04000000);
+    wr(&b, CSR_RESET, 0);
+    g_assert_cmpuint(sr(&b, S_CFG3), ==, 0);
+    g_assert_cmpuint(sr(&b, S_TCL), ==, 0);
+    g_assert_cmpuint(sr(&b, S_FLAGS), ==, 0);
+    /* Only the rising edge of reset control bit 2 resets the controller. */
+    sw(&b, S_FIFO, 0x5a);
+    wr(&b, CSR_RESET, 0x04000000);
+    g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, 0);
+    sw(&b, S_FIFO, 0x5a);
+    wr(&b, CSR_RESET, 0x04000000);
+    g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, 1);
+    wr(&b, CSR_RESET, 0);
+    g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, 1);
+    wr(&b, CSR_RESET, 0x04000000);
+    g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, 0);
+    board_quit(&b);
+}
+
+/*
+ * The library's register self-test as the page lists it: command 0x45, a
+ * status that reads zero the second time, empty FIFO flags after a flush,
+ * 15 bytes in with the flags counting up, and the same 15 out in order with
+ * the flags counting down.
+ */
+static void test_scsi_self_test(void)
+{
+    Board b = board_start("", false);
+
+    board_enable(&b);
+    scsi_init(&b);
+    sw(&b, S_CMD, S_CMD_DISSEL);
+    qtest_clock_step(b.qts, 10 * 1000 * 1000);
+    sr(&b, S_INTR);
+    sw(&b, S_CFG1, sr(&b, S_CFG1) | S_CFG1_NOREPORT);
+    sw(&b, S_CMD, S_CMD_FLUSH);
+    sr(&b, S_STAT);
+    sr(&b, S_SEQ);
+    g_assert_cmphex(sr(&b, S_STAT), ==, 0);
+    for (unsigned int round = 0; round < 3; round++) {
+        if (round) {
+            sw(&b, S_CMD, S_CMD_FLUSH);
+        }
+        g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, 0);
+        for (unsigned int i = 0; i < 15; i++) {
+            sw(&b, S_FIFO, 0xf0 - 15 * i);
+            g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, i + 1);
+        }
+        for (unsigned int i = 0; i < 15; i++) {
+            g_assert_cmphex(sr(&b, S_FIFO), ==, 0xf0 - 15 * i);
+            g_assert_cmpuint(sr(&b, S_FLAGS) & 0x1f, ==, 14 - i);
+        }
+    }
+    board_quit(&b);
+}
+
+/*
+ * A SCSI bus reset raises the controller's interrupt unless configuration 1
+ * bit 6 disables the report. Interrupt status bit 4 of the control block
+ * follows the controller, the board line follows it when enabled, and
+ * reading the controller's interrupt register releases both.
+ */
+static void test_scsi_interrupt(void)
+{
+    Board b = board_start("", false);
+
+    board_enable(&b);
+    scsi_init(&b);
+    wr(&b, CSR_MISC, 0x01000000);
+    g_assert_cmphex(rd(&b, CSR_INT_STATUS), ==, 0);
+    g_assert_false(bridge_pin(&b));
+    sw(&b, S_CFG1, 6 | S_CFG1_NOREPORT);
+    sw(&b, S_CMD, S_CMD_BUSRESET);
+    g_assert_cmphex(rd(&b, CSR_INT_STATUS), ==, 0);
+    g_assert_false(bridge_pin(&b));
+    sw(&b, S_CFG1, 6);
+    sw(&b, S_CMD, S_CMD_BUSRESET);
+    g_assert_cmphex(rd(&b, CSR_INT_STATUS), ==, 0x10000000);
+    g_assert_true(bridge_pin(&b));
+    g_assert_cmphex(sr(&b, S_STAT) & 0x80, ==, 0x80);
+    g_assert_cmphex(sr(&b, S_INTR), ==, S_INTR_RST);
+    g_assert_cmphex(rd(&b, CSR_INT_STATUS), ==, 0);
+    g_assert_false(bridge_pin(&b));
+    g_assert_cmphex(sr(&b, S_STAT), ==, 0);
+    /* The board enable gates the line, not the status bit. */
+    sw(&b, S_CMD, S_CMD_BUSRESET);
+    wr(&b, CSR_MISC, 0);
+    g_assert_cmphex(rd(&b, CSR_INT_STATUS), ==, 0x10000000);
+    g_assert_false(bridge_pin(&b));
+    board_quit(&b);
+}
+
+/*
+ * The controller drives a SCSI bus: selecting an ID with a disk on it
+ * completes, and one without it times out. A DMA command is logged, as the
+ * page leaves the data path unknown.
+ */
+static void test_scsi_bus(void)
+{
+    Board b = board_start(" -blockdev driver=null-co,node-name=d0,"
+                          "size=1048576 -device scsi-hd,bus=usp.0,"
+                          "drive=d0,scsi-id=2", true);
+
+    board_enable(&b);
+    scsi_init(&b);
+    for (unsigned int id = 3; id >= 2; id--) {
+        sw(&b, S_STAT, id);
+        sw(&b, S_FIFO, 0x80);           /* identify message */
+        for (unsigned int i = 0; i < 6; i++) {
+            sw(&b, S_FIFO, 0);          /* TEST UNIT READY */
+        }
+        sw(&b, S_CMD, S_CMD_SELATN);
+        qtest_clock_step(b.qts, 1000 * 1000);
+        g_assert_cmphex(sr(&b, S_INTR) & (S_INTR_BS | S_INTR_FC | S_INTR_DC),
+                        ==, id == 2 ? S_INTR_BS | S_INTR_FC : S_INTR_DC);
+        sw(&b, S_CMD, S_CMD_FLUSH);
+    }
+    g_assert_false(logged(&b, "SCSI DMA command"));
+    sw(&b, S_CMD, 0x90);
+    g_assert_true(logged(&b, "write of unmodelled SCSI DMA command"));
+    board_quit(&b);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -1307,6 +1518,10 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-sonic-usp/dsp/dram-size", test_dsp_dram_size);
     qtest_add_func("/sgi-sonic-usp/dsp/dram-access", test_dsp_dram_access);
     qtest_add_func("/sgi-sonic-usp/dram-property", test_dram_property);
+    qtest_add_func("/sgi-sonic-usp/scsi/registers", test_scsi_registers);
+    qtest_add_func("/sgi-sonic-usp/scsi/self-test", test_scsi_self_test);
+    qtest_add_func("/sgi-sonic-usp/scsi/interrupt", test_scsi_interrupt);
+    qtest_add_func("/sgi-sonic-usp/scsi/bus", test_scsi_bus);
     qtest_add_func("/sgi-sonic-usp/reset", test_reset);
     qtest_add_func("/sgi-sonic-usp/migration", test_migration);
     return g_test_run();

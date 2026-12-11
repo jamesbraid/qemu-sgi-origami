@@ -18,7 +18,9 @@
 #include "hw/core/qdev-properties.h"
 #include "hw/core/resettable.h"
 #include "hw/misc/sgi-sonic-usp.h"
+#include "hw/core/irq.h"
 #include "hw/pci/pci_device.h"
+#include "hw/scsi/esp.h"
 #include "migration/vmstate.h"
 #include "qom/object.h"
 
@@ -52,6 +54,7 @@ OBJECT_DECLARE_TYPE(SonicUSPState, SonicUSPClass, SGI_SONIC_USP)
 #define CSR_RESET           0x7c
 
 #define MISC_IRQ_ENABLE     (1u << 0)
+#define INT_SCSI            (1u << 4)
 
 #define RESET_DSPS          (1u << 0)
 #define RESET_UNKNOWN       (1u << 1)
@@ -69,6 +72,8 @@ struct SonicUSPState {
     /* The byte of each stored register, by offset / 4. */
     uint8_t csr[CSR_SIZE / 4];
     SonicUspShared shared;
+    ESPState esp;
+    bool scsi_irq;
     MemoryRegion dram;
     uint32_t dram_kwords;
     SonicUspDsp dsp[SONIC_USP_DSPS];
@@ -101,10 +106,10 @@ static bool in_dsp_ports(hwaddr addr)
     return addr >= DSP_BASE && addr < DSP_BASE + DSP_PORTS * DSP_STRIDE;
 }
 
-/* The board's interrupt line: enabled, and a DSP asks for it. */
+/* The board interrupt line: enabled, and a DSP or the SCSI part asks. */
 static void usp_update_irq(SonicUSPState *s)
 {
-    bool level = false;
+    bool level = s->scsi_irq;
 
     for (unsigned int i = 0; i < DSP_PORTS; i++) {
         level |= sonic_usp_dsp_irq(&s->dsp[i]);
@@ -118,6 +123,26 @@ static void usp_pin_changed(void *opaque)
     usp_update_irq(opaque);
 }
 
+static void usp_scsi_irq(void *opaque, int n, int level)
+{
+    SonicUSPState *s = opaque;
+
+    s->scsi_irq = level;
+    usp_update_irq(s);
+}
+
+static void usp_scsi_reset(SonicUSPState *s)
+{
+    esp_hard_reset(&s->esp);
+    qemu_irq_lower(s->esp.irq);
+}
+
+/* The test register and the two reserved ones are not described. */
+static bool scsi_reg_known(unsigned int reg)
+{
+    return reg != 0xa && reg != 0xd && reg != 0xf;
+}
+
 static void usp_reset_control(SonicUSPState *s, uint8_t old, uint8_t val)
 {
     if ((old ^ val) & RESET_DSPS) {
@@ -126,8 +151,9 @@ static void usp_reset_control(SonicUSPState *s, uint8_t old, uint8_t val)
         }
         usp_update_irq(s);
     }
-    if (val & RESET_SCSI) {
-        log_unimp("SCSI controller reset", CSR_BASE + CSR_RESET, true);
+    if ((val & ~old) & RESET_SCSI) {
+        usp_scsi_reset(s);
+        usp_update_irq(s);
     }
     if (val & RESET_UNKNOWN) {
         log_unimp("reset control bit 1", CSR_BASE + CSR_RESET, true);
@@ -137,9 +163,6 @@ static void usp_reset_control(SonicUSPState *s, uint8_t old, uint8_t val)
 /* Name the unmodelled part of the window an access reaches. */
 static const char *unmodelled_name(hwaddr addr)
 {
-    if (addr - CSR_BASE == CSR_INT_STATUS) {
-        return "interrupt status (the SCSI bit never sets)";
-    }
     if (addr >= SCSI_BASE && addr < SCSI_BASE + SCSI_SIZE) {
         return "SCSI controller register";
     }
@@ -164,9 +187,17 @@ static uint64_t usp_read(void *opaque, hwaddr addr, unsigned size)
                                                 (off % DSP_STRIDE) / 4) << 24;
     }
 
+    if (addr >= SCSI_BASE && addr < SCSI_BASE + SCSI_SIZE &&
+        scsi_reg_known((addr - SCSI_BASE) / 4)) {
+        return (uint32_t)esp_reg_read(&s->esp, (addr - SCSI_BASE) / 4) << 24;
+    }
     if (addr >= CSR_BASE && addr < CSR_BASE + CSR_SIZE) {
         if (csr_stored(csr)) {
             return (uint32_t)s->csr[csr / 4] << 24;
+        }
+        /* The other bits are unknown and read zero. */
+        if (csr == CSR_INT_STATUS) {
+            return s->scsi_irq ? (uint32_t)INT_SCSI << 24 : 0;
         }
     }
     log_unimp(unmodelled_name(addr), addr, false);
@@ -186,6 +217,20 @@ static void usp_write(void *opaque, hwaddr addr, uint64_t val, unsigned size)
         }
         sonic_usp_dsp_host_write(&s->dsp[off / DSP_STRIDE],
                                  (off % DSP_STRIDE) / 4, val >> 24);
+        return;
+    }
+    if (addr >= SCSI_BASE && addr < SCSI_BASE + SCSI_SIZE &&
+        scsi_reg_known((addr - SCSI_BASE) / 4)) {
+        unsigned int reg = (addr - SCSI_BASE) / 4;
+
+        if (val & 0x00ffffff) {
+            log_unimp("bits 23:0 of a SCSI controller register", addr, true);
+        }
+        if (reg == ESP_CMD && ((val >> 24) & CMD_DMA)) {
+            log_unimp("SCSI DMA command, the data path to the DSPs", addr,
+                      true);
+        }
+        esp_reg_write(&s->esp, reg, val >> 24);
         return;
     }
     if (addr >= CSR_BASE && addr < CSR_BASE + CSR_SIZE) {
@@ -225,6 +270,16 @@ static const MemoryRegionOps usp_window_ops = {
     .impl = { .min_access_size = 4, .max_access_size = 4 },
 };
 
+static const SCSIBusInfo usp_scsi_info = {
+    .tcq = false,
+    .max_target = ESP_MAX_DEVS,
+    .max_lun = 7,
+
+    .transfer_data = esp_transfer_data,
+    .complete = esp_command_complete,
+    .cancel = esp_request_cancelled,
+};
+
 static void usp_realize(PCIDevice *dev, Error **errp)
 {
     SonicUSPState *s = SGI_SONIC_USP(dev);
@@ -250,6 +305,15 @@ static void usp_realize(PCIDevice *dev, Error **errp)
     s->shared.dram = memory_region_get_ram_ptr(&s->dram);
     s->shared.dram_dim = dim;
 
+    if (!qdev_realize(DEVICE(&s->esp), NULL, errp)) {
+        return;
+    }
+    /* The page rates the controller's identity unknown, so none is given. */
+    s->esp.chip_id = 0;
+    s->esp.irq = qemu_allocate_irq(usp_scsi_irq, s, 0);
+    scsi_bus_init(&s->esp.bus, sizeof(s->esp.bus), DEVICE(dev),
+                  &usp_scsi_info);
+
     memory_region_init_io(&s->window, OBJECT(dev), &usp_window_ops, s,
                           "sgi-sonic-usp.window", WINDOW_SIZE);
     pci_register_bar(dev, WINDOW_BAR, PCI_BASE_ADDRESS_SPACE_MEMORY,
@@ -270,6 +334,14 @@ static void usp_exit(PCIDevice *dev)
     for (unsigned int i = 0; i < DSP_PORTS; i++) {
         sonic_usp_dsp_finalize(&s->dsp[i]);
     }
+    qemu_free_irq(s->esp.irq);
+}
+
+static void usp_init(Object *obj)
+{
+    SonicUSPState *s = SGI_SONIC_USP(obj);
+
+    object_initialize_child(obj, "esp", &s->esp, TYPE_ESP);
 }
 
 static void usp_reset_hold(Object *obj, ResetType type)
@@ -281,6 +353,7 @@ static void usp_reset_hold(Object *obj, ResetType type)
         c->parent_phases.hold(obj, type);
     }
     memset(s->csr, 0, sizeof(s->csr));
+    usp_scsi_reset(s);
     for (unsigned int i = 0; i < DSP_PORTS; i++) {
         sonic_usp_dsp_set_reset(&s->dsp[i], false);
     }
@@ -291,10 +364,14 @@ static const VMStateDescription vmstate_sonic_usp = {
     .name = "sgi-sonic-usp",
     .version_id = 2,
     .minimum_version_id = 1,
+    .pre_save = esp_pre_save,
     .fields = (const VMStateField[]) {
         VMSTATE_PCI_DEVICE(parent_obj, SonicUSPState),
         VMSTATE_UINT8_ARRAY(csr, SonicUSPState, CSR_SIZE / 4),
         VMSTATE_UINT32_ARRAY_V(shared.ram, SonicUSPState, USP_SHARED_WORDS, 2),
+        VMSTATE_UINT8_V(esp.mig_version_id, SonicUSPState, 2),
+        VMSTATE_STRUCT(esp, SonicUSPState, 2, vmstate_esp, ESPState),
+        VMSTATE_BOOL_V(scsi_irq, SonicUSPState, 2),
         VMSTATE_SONIC_USP_DSP_ARRAY(dsp, SonicUSPState, SONIC_USP_DSPS, 2),
         VMSTATE_END_OF_LIST()
     }
@@ -328,6 +405,7 @@ static const TypeInfo usp_info = {
     .name = TYPE_SGI_SONIC_USP,
     .parent = TYPE_PCI_DEVICE,
     .instance_size = sizeof(SonicUSPState),
+    .instance_init = usp_init,
     .class_size = sizeof(SonicUSPClass),
     .class_init = usp_class_init,
     .interfaces = (const InterfaceInfo[]) {
