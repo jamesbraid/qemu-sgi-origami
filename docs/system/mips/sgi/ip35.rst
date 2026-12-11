@@ -775,10 +775,10 @@ The uncached alias of the reader's own node memory at offset 0 is
 inherited text from the Origin 200 headers, and no IP35 consumer uses it
 (linux-ip35 ``sn/addrs.h`` lines 119-133), a *software expectation*. The
 cached-alias size and region-present registers are on
-:ref:`sgi-bedrock-pi`. Whether IP35 flips the bottom 128 KB
-of the uncached alias per processor as the Origin 200 does is *unknown*;
-where a stock PROM places each processor's handler copies would settle
-it.
+:ref:`sgi-bedrock-pi`. IP35 flips address bits 16:15 of the bottom
+128 KB of the uncached alias by processor slice, an *inferred* rule whose
+evidence and limits are on :ref:`sgi-bedrock-pi-slice-low`. The Origin 200
+flips one bit the same way (*software expectation*).
 
 Inside both register windows the model answers the L1 UART at ``0x80``,
 four per-processor LED registers at ``0xc0`` and the board-identification
