@@ -3,7 +3,9 @@
 //! replayed on it (reference model: voyager `software/linux-sn2/r420-delta.md`).
 
 use super::linux::*;
-use super::linux_ib::CLEAR as LINUX_CLEAR;
+use super::linux_ib::{CLEAR as LINUX_CLEAR, FLAT as LINUX_FLAT, GOURAUD as LINUX_GOURAUD};
+use super::mesa::{with_buffers, INDEX_BUS, VERTEX_BUS};
+use super::mesa_ib::*;
 use crate::acceptance::*;
 use crate::backend::Cpu;
 use crate::regs::*;
@@ -419,4 +421,234 @@ fn an_r420_discards_against_its_thresholds_and_an_r350_against_zero_and_one() {
     let dark = [1.0 / 255.0, 0.0, 1.0 / 255.0, 1.0];
     assert_ne!(discard_run(Chip::R420, 2, dark, None), 0);
     assert_eq!(discard_run(Chip::R420, 2, dark, mesa), 0);
+}
+
+// ---- the nine R350 buffers with the R420's changes
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Item {
+    Write(u32, u32),
+    Other(usize),
+}
+
+const NOP_WORDS: [u32; 4] = [0, 0x0124_8000, 0x0124_8000, 0x0124_8000];
+
+/// An R350 buffer with the manual page's R420 stream changes applied: six vertex engines,
+/// unpadded vertex program, code banks, `GB_Z_PEQ_CONFIG` and the discard thresholds.
+fn to_r420(ib: &[u32]) -> Vec<u32> {
+    let mut others: Vec<Vec<u32>> = Vec::new();
+    let mut items = Vec::new();
+    for p in packets(ib) {
+        if p[0] >> 30 == 0 {
+            let (base, one) = ((p[0] & 0x7fff) << 2, p[0] >> 15 & 1 != 0);
+            for (i, &v) in p[1..].iter().enumerate() {
+                items.push(Item::Write(base + if one { 0 } else { 4 * i as u32 }, v));
+            }
+        } else {
+            others.push(p.to_vec());
+            items.push(Item::Other(others.len() - 1));
+        }
+    }
+    // The padding NOPs after the vertex program's code, and the field that counts them.
+    let mut dropped = 0;
+    let mut at = 0;
+    while at < items.len() {
+        if items[at] == Item::Write(0x2200, 0) {
+            let run: Vec<usize> = (at + 1..items.len())
+                .take_while(|&i| matches!(items[i], Item::Write(0x2208, _)))
+                .collect();
+            let words: Vec<u32> = run
+                .iter()
+                .map(|&i| match items[i] {
+                    Item::Write(_, v) => v,
+                    _ => 0,
+                })
+                .collect();
+            let mut keep = words.len();
+            while keep >= 4 && words[keep - 4..] == NOP_WORDS {
+                keep -= 4;
+            }
+            dropped = (words.len() - keep) / 4;
+            for &i in &run[keep..] {
+                items[i] = Item::Other(usize::MAX);
+            }
+        }
+        at += 1;
+    }
+    items.retain(|i| *i != Item::Other(usize::MAX));
+    let is_code = |r: u32| (0x4620..0x46a0).contains(&r) || (0x46c0..0x4bc0).contains(&r);
+    let mut out = Vec::new();
+    let (mut ext_done, mut bank_open) = (false, false);
+    let last_code = items
+        .iter()
+        .rposition(|i| matches!(i, Item::Write(r, _) if is_code(*r)));
+    out.extend([
+        Item::Write(0x4028, 0),
+        Item::Write(0x4ea0, 0x0101_0101),
+        Item::Write(0x4ea4, 0xfefe_fefe),
+    ]);
+    for (n, it) in items.iter().enumerate() {
+        match *it {
+            Item::Write(0x2080, v) => out.push(Item::Write(0x2080, v & !0xf00 | 6 << 8)),
+            Item::Write(0x22d0, v) => out.push(Item::Write(0x22d0, v - ((dropped as u32) << 20))),
+            Item::Write(r, v) => {
+                if (0x4610..0x4620).contains(&r) && !ext_done {
+                    out.push(Item::Write(0x46bc, 0));
+                    ext_done = true;
+                }
+                if is_code(r) && !bank_open {
+                    out.push(Item::Write(0x46b8, 0));
+                    bank_open = true;
+                }
+                out.push(Item::Write(r, v));
+                if Some(n) == last_code {
+                    out.push(Item::Write(0x46b8, 0));
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out.push(Item::Write(0x4028, 0));
+    let mut ib = Vec::new();
+    for it in out {
+        match it {
+            Item::Write(r, v) => ib.extend([t0(r, 1), v]),
+            Item::Other(i) => ib.extend(&others[i]),
+        }
+    }
+    ib
+}
+
+#[test]
+fn the_transform_changes_what_the_page_lists_and_nothing_else() {
+    let r420 = to_r420(LINUX_CLEAR);
+    let writes = |ib: &[u32]| -> Vec<(u32, u32)> {
+        packets(ib)
+            .iter()
+            .filter(|p| p[0] >> 30 == 0)
+            .flat_map(|p| {
+                let (base, one) = ((p[0] & 0x7fff) << 2, p[0] >> 15 & 1 != 0);
+                p[1..]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &v)| (base + if one { 0 } else { 4 * i as u32 }, v))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let before = writes(LINUX_CLEAR);
+    let after = writes(&r420);
+    let added: Vec<u32> = after
+        .iter()
+        .filter(|w| !before.contains(w))
+        .map(|w| w.0)
+        .collect();
+    let mut regs = added.clone();
+    regs.sort();
+    assert_eq!(
+        regs,
+        [0x2080, 0x4028, 0x4028, 0x46b8, 0x46b8, 0x46bc, 0x4ea0, 0x4ea4],
+        "VAP_CNTL, GB_Z_PEQ_CONFIG at both ends, the bank around the code, the extension, the thresholds"
+    );
+    assert!(after.contains(&(0x2080, 0x30_065a)));
+    let gone: Vec<&(u32, u32)> = before.iter().filter(|w| !after.contains(w)).collect();
+    assert_eq!(gone, [&(0x2080, 0x30_045a)]);
+}
+
+/// One replay: the setup, the buffers in order, the pixels after each.
+type Setup = fn(&mut Bench);
+
+fn nothing(_: &mut Bench) {}
+
+fn texture(b: &mut Bench) {
+    for t in 0..64u32 {
+        let (i, j) = (t % 8, t / 8);
+        b.poke(TEXTURE + 4 * t, &[i as u8 * 32, j as u8 * 32, 128, 255]);
+    }
+}
+
+fn fan(b: &mut Bench) {
+    let mut verts = Vec::new();
+    for i in 0..25 {
+        let a = i as f32 * std::f32::consts::TAU / 24.0;
+        let (x, y) = if i == 0 {
+            (0.0, 0.0)
+        } else {
+            (0.8 * a.cos(), 0.8 * a.sin())
+        };
+        verts.extend([x, y, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0].map(f32::to_bits));
+    }
+    b.ram.put(VERTEX_BUS, &verts);
+    let indices: Vec<u32> = (0..13).map(|i| (2 * i) | ((2 * i + 1) << 16)).collect();
+    b.ram.put(INDEX_BUS, &indices);
+}
+
+fn replay(chip: Chip, ibs: &[&[u32]], setup: Setup, len: usize) -> (Vec<u32>, u64, Vec<String>) {
+    let mut b = linux_card_chip(len, chip);
+    setup(&mut b);
+    let mut notes = Vec::new();
+    for (i, ib) in ibs.iter().enumerate() {
+        let ib = if chip == Chip::R420 {
+            to_r420(ib)
+        } else {
+            ib.to_vec()
+        };
+        submit_cs(&mut b, &with_buffers(&ib), i as u32 + 1);
+        notes.extend(b.notes());
+    }
+    let words = b.board.bytes()[BUFFER as usize..][..4 * 64 * 64]
+        .chunks(4)
+        .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+        .collect();
+    let s = b.eng.stats();
+    (words, s.draws * 1000 + s.refused, notes)
+}
+
+#[test]
+fn eight_r350_buffers_draw_the_same_pixels_with_the_r420_changes() {
+    let cases: [(&str, &[&[u32]], Setup); 8] = [
+        ("clear", &[LINUX_CLEAR], nothing),
+        ("flat", &[LINUX_CLEAR, LINUX_FLAT], nothing),
+        (
+            "gouraud",
+            &[LINUX_CLEAR, LINUX_FLAT, LINUX_GOURAUD],
+            nothing,
+        ),
+        ("blend", &[BLEND], nothing),
+        ("tex-nearest", &[TEX_NEAREST], texture),
+        ("fs-const", &[FS_CONST], nothing),
+        ("discard", &[DISCARD], nothing),
+        ("vbo-fan", &[VBO_FAN], fan),
+    ];
+    for (name, ibs, setup) in cases {
+        let old = replay(Chip::R3xx, ibs, setup, VRAM_BYTES);
+        let new = replay(Chip::R420, ibs, setup, VRAM_BYTES);
+        assert!(
+            old.0.iter().any(|&p| p != SENTINEL),
+            "{name}: the R350 drew"
+        );
+        assert_eq!(new, old, "{name}");
+    }
+}
+
+#[test]
+fn the_kms_demos_1024_by_768_clear_is_the_same_on_an_r420() {
+    let run = |chip: Chip| {
+        let mut b = linux_card_chip(4 << 20, chip);
+        for i in 0..1024 * 768 / 2 {
+            b.cpu
+                .store(BUFFER as usize / 8 + i, u64::from(SENTINEL) * 0x1_0000_0001);
+        }
+        // The depth test off, as the R350 test of this buffer has it: the depth buffer is out of range.
+        let mut ib = CLEAR_1024.to_vec();
+        let zb_cntl = ib.iter().position(|&w| w == t0(0x4f00, 3)).unwrap();
+        ib[zb_cntl + 1] = 0;
+        let ib = if chip == Chip::R420 { to_r420(&ib) } else { ib };
+        submit_cs(&mut b, &ib, 1);
+        let words = b.board.bytes()[BUFFER as usize..][..4 * 1024 * 768].to_vec();
+        (words, b.notes(), b.eng.stats())
+    };
+    let (old, new) = (run(Chip::R3xx), run(Chip::R420));
+    assert_eq!(new.1, Vec::<String>::new());
+    assert_eq!(new, old);
 }
