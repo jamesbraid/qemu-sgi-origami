@@ -1607,5 +1607,53 @@ class CoreCollectionTests(unittest.TestCase):
         collect.assert_not_called()
 
 
+class RunnerSetupCacheScript(unittest.TestCase):
+    """runner-setup mounts persistent Cargo and ccache volumes."""
+
+    def docker_runs(self, *args):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            docker = tmp / 'docker'
+            docker.write_text(
+                '#!/bin/sh\nprintf "%s\\0" "$*" >> ' f'{tmp}/calls\n'
+                'case "$1" in\n'
+                '  build) echo sha256:img;;\n'
+                '  inspect)\n'
+                '    case "$*" in\n'
+                '      *Created*) date -u +%Y-%m-%dT%H:%M:%SZ;;\n'
+                '      *) echo parentid;;\n'
+                '    esac;;\n'
+                'esac\n')
+            docker.chmod(0o755)
+            env = dict(os.environ, PATH=f'{tmp}:{os.environ["PATH"]}',
+                       WORKSPACE_VOLUME='v', IMAGE_ID='sha256:img')
+            subprocess.run(['bash', str(SOURCE / 'scripts/ci/runner-setup'),
+                            *args], cwd=SOURCE, env=env, check=True,
+                           stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL)
+            return [c for c in (tmp / 'calls').read_text().split('\0')
+                    if c.startswith('run ')]
+
+    def test_build_mounts_cargo_cache_and_12g_ccache(self):
+        [run] = self.docker_runs('build')
+        self.assertIn('-v qemu-ci-ccache:/ccache', run)
+        self.assertIn('-e CCACHE_MAXSIZE=12G', run)
+        self.assertIn('-v qemu-ci-cargo:/cargo-cache', run)
+        self.assertIn('-e CARGO_HOME=/cargo-cache/home', run)
+
+    def test_windows_mounts_win_ccache_and_cargo_cache(self):
+        [run] = self.docker_runs('windows')
+        self.assertIn('-v qemu-ci-ccache-win:/ccache-win', run)
+        self.assertIn('-e CCACHE_MAXSIZE=12G', run)
+        self.assertIn('-v qemu-ci-cargo:/cargo-cache', run)
+        self.assertIn('-e CARGO_HOME=/cargo-cache/home', run)
+        self.assertIn('command -v ccache', run)
+
+    def test_run_tests_mounts_cargo_cache(self):
+        [run] = self.docker_runs('run-tests', 'sha256:img', 'true')
+        self.assertIn('-v qemu-ci-cargo:/cargo-cache', run)
+        self.assertIn('-e CARGO_HOME=/cargo-cache/home', run)
+
+
 if __name__ == '__main__':
     unittest.main()

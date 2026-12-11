@@ -207,8 +207,27 @@ case "${1-}" in
         tests/docker/dockerfiles)
     test -n "$windows_image"
     pin_image "$windows_image"
-    IMAGE_ID=$windows_image bash "$0" run -v "$WORKSPACE_VOLUME:/src" \
-        -w /src "$windows_image" python3 scripts/ci/sgi-check windows ${WINDOWS_ARGS-}
+    # Reuse the Cargo registry and target dirs plus a MinGW ccache volume
+    # across jobs on this builder.
+    IMAGE_ID=$windows_image bash "$0" run -v "$WORKSPACE_VOLUME:/src" -w /src \
+        -v qemu-ci-ccache-win:/ccache-win -e CCACHE_DIR=/ccache-win \
+        -e CCACHE_MAXSIZE=12G \
+        -v qemu-ci-cargo:/cargo-cache -e CARGO_HOME=/cargo-cache/home \
+        -e WINDOWS_ARGS="${WINDOWS_ARGS-}" \
+        "$windows_image" \
+        sh -euxc 'mkdir -p /cargo-cache/home /cargo-cache/win-sgi-gpu \
+                      /cargo-cache/win-tests /src/build-windows
+                  ln -sfn /cargo-cache/win-sgi-gpu /src/build-windows/cargo-sgi-gpu
+                  ln -sfn /cargo-cache/win-tests /src/build-windows/cargo-win-tests
+                  if command -v ccache >/dev/null; then
+                    export CC="ccache x86_64-w64-mingw32-gcc"
+                    export CXX="ccache x86_64-w64-mingw32-g++"
+                    ccache --zero-stats
+                  fi
+                  python3 scripts/ci/sgi-check windows ${WINDOWS_ARGS-}
+                  if command -v ccache >/dev/null; then
+                    ccache --show-stats
+                  fi'
     ;;
   volume)
     : "${GITHUB_ENV:?GITHUB_ENV is required}"
@@ -251,10 +270,16 @@ case "${1-}" in
     built=0
     bash "$0" run -v "$WORKSPACE_VOLUME:/src" -w /src \
         -v qemu-ci-ccache:/ccache -e CCACHE_DIR=/ccache \
+        -v qemu-ci-cargo:/cargo-cache -e CARGO_HOME=/cargo-cache/home \
         -e BUILD_ARGS="${BUILD_ARGS-}" \
-        -e CCACHE_MAXSIZE=3G -e CC='ccache cc' -e CXX='ccache c++' \
+        -e CCACHE_MAXSIZE=12G -e CC='ccache cc' -e CXX='ccache c++' \
         "$IMAGE_ID" \
-        sh -euxc 'ccache --zero-stats
+        sh -euxc 'mkdir -p /cargo-cache/home /cargo-cache/sgi-gpu \
+                      /cargo-cache/sgi-test /cargo-cache/sgi-loom /src/build-ci
+                  ln -sfn /cargo-cache/sgi-gpu /src/build-ci/cargo-sgi-gpu
+                  ln -sfn /cargo-cache/sgi-test /src/build-ci/cargo-sgi-test
+                  ln -sfn /cargo-cache/sgi-loom /src/build-ci/cargo-sgi-loom
+                  ccache --zero-stats
                   python3 scripts/ci/sgi-check build ${BUILD_ARGS-}
                   ccache --show-stats' || built=$?
     scripts=0
@@ -297,6 +322,8 @@ case "${1-}" in
                     -e QEMU_TEST_REQUIRE_TAP=1
                     -v qemu-ci-mesa:/mesa-cache
                     -e MESA_SHADER_CACHE_DIR=/mesa-cache
+                    -v qemu-ci-cargo:/cargo-cache
+                    -e CARGO_HOME=/cargo-cache/home
                     -e QEMU_TEST_UNAVAILABLE=SGI_RENDER_NODE,XORRISOFS,VULKAN_EXPORT,CRIME_REPLAY_MODEL,HOST_MEMORY)
     fi
     shift
