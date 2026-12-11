@@ -398,9 +398,9 @@ Monitor and mode set
 With ``monitor=vga`` or ``monitor=dvi`` the card shows a CRT on that connector
 and takes what Linux's ``radeon`` needs to find it and set a mode with no option
 ROM. Each item is a *software expectation* of the driver (the voyager page and
-the Linux commit in :ref:`sgi-ati-r300-sources`), *established* only as far as
-the driver's own definitions go; what a real R300 or R350 returns is *unknown*,
-since no capture is held. Nothing here changes a card without ``monitor``.
+the Linux commit in :ref:`sgi-ati-r300-sources`); what a real R300 or R350
+returns is *unknown*, since no capture is held. Nothing here changes a card
+without ``monitor``.
 
 With no ROM, ``radeon`` builds its connector table from a generic one: on an
 R350 a DVI-I connector (``DVI-I-1``, a TMDS encoder and the TV DAC, DDC on
@@ -672,8 +672,9 @@ packet builder puts the width in the high half (the shipped Onyx4 IRIX GL
 driver, image sha256 ``f3342b45...`` at ``0x7b109c`` to ``0x7b10e8``). Voyager's
 earlier page had the halves the other way round and was corrected. Mesa's
 values decode exactly (the decode *established*, the values a *software
-expectation* seen in the command buffers of a model run): ``0x18001200`` is 1024 by 768 pixels, ``0x01800180`` is 64 by
-64, ``0x018000c0`` is 64 by 32 and ``0x00060006`` is one pixel.
+expectation* seen in the command buffers of a model run): ``0x18001200`` is 1024
+by 768 pixels, ``0x01800180`` is 64 by 64, ``0x018000c0`` is 64 by 32 and
+``0x00060006`` is one pixel.
 
 A size of 0 gives a rectangle with no area, which covers no pixel, *inferred*.
 A plain GL point is clamped to one pixel by ``GA_POINT_MINMAX``, a Mesa
@@ -718,18 +719,18 @@ Clipping and the guard band
 
 A clear or a blit writes ``VAP_CLIP_CNTL`` ``0x10000`` (``CLIP_DISABLE``) and
 ``VAP_VTE_CNTL`` ``0x300`` (window coordinates), so nothing is clipped; this is a
-*software expectation* (Mesa 26.2.4, seen in a model run). A draw with the clipper on keeps a point by its depth and by the
-guard band, not by its centre: Mesa sets ``VAP_GB_HORZ_DISC_ADJ`` and
-``VAP_GB_VERT_DISC_ADJ`` (``0x222c``, ``0x2224``) to
-``1 + distance / (2 * scale)``, so a point whose centre is outside the viewport by less than half
-its largest size is kept (*software expectation*, Mesa 26.2.4
-``r300_state.c``), and the rectangle then shows as much of itself as the
-scissor leaves. The engine drops a point whose centre is behind the eye or
-outside the depth range, and, when the adjust registers have been written, one
-whose centre has ``|x|`` or ``|y|`` above the adjust times ``w`` (that the
-discard test has this form is *inferred*). With the registers at zero it
-applies no horizontal or vertical test. A point whose centre is beyond the
-range setup holds is dropped with a note, as a triangle is.
+*software expectation* (Mesa 26.2.4, seen in a model run). A draw with the
+clipper on keeps a point by its depth and by the guard band, not by its centre:
+Mesa sets ``VAP_GB_HORZ_DISC_ADJ`` and ``VAP_GB_VERT_DISC_ADJ`` (``0x222c``,
+``0x2224``) to ``1 + distance / (2 * scale)``, so a point whose centre is
+outside the viewport by less than half its largest size is kept (*software
+expectation*, Mesa 26.2.4 ``r300_state.c``), and the rectangle then shows as
+much of itself as the scissor leaves. The engine drops a point whose centre is
+behind the eye or outside the depth range, and, when the adjust registers have
+been written, one whose centre has ``|x|`` or ``|y|`` above the adjust times
+``w`` (that the discard test has this form is *inferred*). With the registers at
+zero it applies no horizontal or vertical test. A point whose centre is beyond
+the range setup holds is dropped with a note, as a triangle is.
 
 The size from the vertex
 ------------------------
@@ -783,11 +784,11 @@ Mesa's readback of a tiled buffer is one point of the region's size at its
 centre, with ``GA_POINT_SIZE`` the region, ``GB_ENABLE`` ``0x00020001``,
 ``GA_POINT_S0``, ``T0``, ``S1``, ``T1`` the region's corner texel coordinates over
 the texture size (``x1/w``, ``y2/h``, ``x2/w``, ``y1/h``), ``RS_IP_0``
-``0x01610000``, ``RS_COUNT`` ``0x00040002``, ``RS_INST_0`` ``0x8``, (a *software expectation*: Mesa 26.2.4's 15 draws of
-one pixel in a model run). For
-the 64 by 64 buffer, with ``S0, T0, S1, T1`` of 0, 1, 1, 0, pixel (x, y) gets
-``S = (x + 0.5) / 64`` and ``T = (y + 0.5) / 64``: texel (x, y), the identity,
-and exchanging ``T0`` and ``T1`` flips it, the test that tells the corner
+``0x01610000``, ``RS_COUNT`` ``0x00040002``, ``RS_INST_0`` ``0x8``, (a *software
+expectation*: Mesa 26.2.4's 15 draws of one pixel in a model run). For the 64 by
+64 buffer, with ``S0, T0, S1, T1`` of 0, 1, 1, 0, pixel (x, y) gets ``S = (x +
+0.5) / 64`` and ``T = (y + 0.5) / 64``: texel (x, y), the identity, and
+exchanging ``T0`` and ``T1`` flips it, the test that tells the corner
 orientation. A one-pixel point cannot (the centre of a one-pixel rectangle is
 the mean of its corners either way), so the orientation is what the guest's
 single-pixel reads leave open.
@@ -981,18 +982,19 @@ Surfaces in system memory
 =========================
 
 Mesa reads a tiled buffer back by drawing it into a staging buffer with a
-textured point, and uploads a texture by drawing a staging buffer into it. Linux's ``radeon`` places such a buffer in the GTT: the
-relocation names the GTT domain and the checker adds the buffer's address in
-the AGP window, ``gtt_start`` plus its offset, to ``RB3D_COLOROFFSET0``,
-``ZB_DEPTHOFFSET`` or ``TX_OFFSET_0`` (*software expectation*: Linux
-``eb5ca125`` ``radeon_cs.c``, ``radeon_agp.c``, Mesa 26.2.4's staging buffers
-in ``r300_blit.c`` and ``r300_texture.c``; in a model run with Mesa's defaults
-the staging buffer's relocation decodes as the GTT).
-Linux programs ``MC_FB_LOCATION`` to the board memory (start at 0 on the
-Prism), ``MC_AGP_LOCATION`` to the window (start in bits 15:0, top in bits
-31:16, 64 KiB units, ``gtt_start`` and ``gtt_end``) and ``AGP_BASE`` to the
-window's start on the bus; a card with no AGP gets ``0x0fffffff`` (an empty
-window) and an ``AGP_BASE`` of 0 (*software expectation*, ``r300_mc_program``).
+textured point, and uploads a texture by drawing a staging buffer into it.
+Linux's ``radeon`` places such a buffer in the GTT: the relocation names the GTT
+domain and the checker adds the buffer's address in the AGP window,
+``gtt_start`` plus its offset, to ``RB3D_COLOROFFSET0``, ``ZB_DEPTHOFFSET`` or
+``TX_OFFSET_0`` (*software expectation*: Linux ``eb5ca125`` ``radeon_cs.c``,
+``radeon_agp.c``, Mesa 26.2.4's staging buffers in ``r300_blit.c`` and
+``r300_texture.c``; in a model run with Mesa's defaults the staging buffer's
+relocation decodes as the GTT). Linux programs ``MC_FB_LOCATION`` to the board
+memory (start at 0 on the Prism), ``MC_AGP_LOCATION`` to the window (start in
+bits 15:0, top in bits 31:16, 64 KiB units, ``gtt_start`` and ``gtt_end``) and
+``AGP_BASE`` to the window's start on the bus; a card with no AGP gets
+``0x0fffffff`` (an empty window) and an ``AGP_BASE`` of 0 (*software
+expectation*, ``r300_mc_program``).
 
 The engine decides where a surface's address (a colour, depth or texture base)
 lands, once, when it reads the draw's registers:
