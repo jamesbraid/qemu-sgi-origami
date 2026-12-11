@@ -456,6 +456,30 @@ static void test_mismatched_packing(void)
     frame_free(f);
 }
 
+/*
+ * A frame that does not fit the mapped run, as with Flame's RGB frames read
+ * as the default 4:2:2, is logged as a guest error with the lines mapped.
+ */
+static void test_short_frame_logged(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("dm2-video-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "qemu.log", NULL);
+    g_autofree char *cmd = g_strdup_printf("-d guest_errors -D %s", path);
+    g_autofree char *log = NULL;
+    uint8_t mem[64] = { 0 };
+
+    start("", cmd);
+    send_record(720, 243);
+    play(mem, sizeof(mem), 2);
+    qtest_quit(qts);
+    g_assert_true(g_file_get_contents(path, &log, NULL, NULL));
+    /* One page of 16 KiB less the start's 4 KiB is 8 rows of 1,440 bytes. */
+    g_assert_nonnull(strstr(log, "output slot maps 8 of 486 lines of 8 from "
+                                 "slot offset 0x1000 (starts 0x1000, 0x0)"));
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
 /* Pixel (x, y) of the RGB frame the guest stores. */
 static void rgb_at(unsigned x, unsigned y, double c[3])
 {
@@ -2248,6 +2272,8 @@ int main(int argc, char **argv)
     qtest_add_func("/octane2/xt-digvid-video/no-flip-descending-other-second-"
                    "start", test_no_flip_descending_other_second_start);
     qtest_add_func("/octane2/xt-digvid-video/no-flip-422", test_no_flip_422);
+    qtest_add_func("/octane2/xt-digvid-video/short-frame-logged",
+                   test_short_frame_logged);
     qtest_add_func("/octane2/xt-digvid-video/mismatched-packing",
                    test_mismatched_packing);
     qtest_add_func("/octane2/xt-digvid-video/reopen-new-config",

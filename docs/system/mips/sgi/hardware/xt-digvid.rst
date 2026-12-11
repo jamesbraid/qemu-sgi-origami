@@ -1732,6 +1732,19 @@ need; the packing SGI's programs and Flame choose by default is the RGB one
 just described, which a guest must select with ``x-packing=444_8``. A
 bottom-up RGB input buffer is written the same way round (see above).
 
+A guest whose packing differs from the property gets a wrong picture, not an
+error: a model run of Flame on 525 lines with the default ``8`` gave sink
+pictures with no more than three non-black lines, none like the clip, and a
+capture of near-black frames, because Flame's RGB buffer read as 4:2:2 has its
+starts past the frame. That is the packing mismatch the table above describes,
+not a defect of the default. No register shows the packing, but the FPGA
+image the guest loads names it, which the model ignores (*inferred*), so
+the property stands in for it. ``444_8`` is what Flame and ``dv_memtovid``
+ask for unless told otherwise (*software expectation*), ``8`` what the guide
+calls the most common. When the mapped run from a slot's first start
+holds fewer lines than the raster, the model logs a guest error naming the
+pipe, the lines, the packing and the slot offset and starts.
+
 Flame 9.5.1 sets one whole configuration, closing the open paths, waiting
 and opening them again with a new raster, packing or orientation (*software
 expectation*, :src:`dm2-video-io-flame-9.5.1 0xbbc4040` in libDlVideo.so and
