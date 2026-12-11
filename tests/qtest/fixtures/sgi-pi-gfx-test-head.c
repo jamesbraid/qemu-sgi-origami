@@ -16,7 +16,7 @@
  * it on its own I/O path, through its node and the fabric, as it reaches a
  * board. A port load while "sleep-ms" is nonzero lets the big lock go for
  * that long first, as a board's load does while it waits out a drawing
- * slice.
+ * slice; setting "sleep-ms" to 0 ends a sleep early.
  */
 
 #include "qemu/osdep.h"
@@ -56,7 +56,9 @@ static uint64_t test_head_port_read(void *opaque, hwaddr addr, unsigned size)
 
     if (sleep_ms && bql_locked()) {
         bql_unlock();
-        g_usleep(sleep_ms * 1000ULL);
+        for (uint32_t i = 0; i < sleep_ms && qatomic_read(&s->sleep_ms); i++) {
+            g_usleep(1000);
+        }
         bql_lock();
     }
     return 0;

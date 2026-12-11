@@ -907,18 +907,38 @@ static void test_ip53_counted_burst_stays_above_bias(void)
 #define ROUTED_PORT (UINT64_C(0x9200000000000000) | \
                      ((uint64_t)ROUTED_PORT_WIDGET << 24))
 
+/* Drain the reset's queued TB flushes; one pending while A sleeps stalls B. */
+static void routed_settle(QTestState *qts)
+{
+    qtest_qmp_assert_success(qts, "{ 'execute': 'stop' }");
+    run(qts);
+    for (unsigned int node = 0; node < 4; node++) {
+        for (unsigned int slot = 0; slot < 4; slot++) {
+            stores_start(qts, node, slot, NODE0_SCRATCH, MAILBOX_LOAD);
+        }
+    }
+    for (unsigned int node = 0; node < 4; node++) {
+        for (unsigned int slot = 0; slot < 4; slot++) {
+            stores_wait(qts, node, slot);
+        }
+    }
+}
+
 static void test_routed_node_access_while_another_waits(void)
 {
     QTestState *qts = start_routed();
     int64_t deadline;
 
-    head_set(qts, "sleep-ms", 3000);
+    /* A sleeps until released, so B has no host-speed deadline to beat. */
+    head_set(qts, "sleep-ms", 600000);
     run(qts);
+    routed_settle(qts);
     stores_start(qts, 0, SLOT_A, ROUTED_PORT, MAILBOX_LOAD);
     g_usleep(300 * 1000);
     g_assert_cmpuint(qtest_readq(qts, mailbox(0, SLOT_A)), !=, 0);
 
-    deadline = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
+    /* Only a hang guard: a blocked B would wait out A's whole sleep. */
+    deadline = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
     stores_start(qts, 0, SLOT_B, NODE0_SCRATCH, MAILBOX_LOAD);
     while (qtest_readq(qts, mailbox(0, SLOT_B))) {
         g_assert_cmpint(g_get_monotonic_time(), <, deadline);
