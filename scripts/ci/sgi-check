@@ -864,6 +864,65 @@ def register_tables_edited(path):
             REGISTER_MARKER in page.read_text(encoding='utf-8'))
 
 
+# Paths whose edits cannot affect compiled QEMU binaries or qtests.
+NON_BUILD_PREFIXES = (
+    'docs/',
+    'scripts/ci/',
+    'scripts/sgi_model/',
+    'scripts/tests/',
+)
+NON_BUILD_FILES = {
+    'scripts/check-qtest-registered.py',
+    'scripts/check-sgi-test-results.py',
+    'scripts/sgi-cobalt-replay.py',
+    'scripts/sgi-model.py',
+    'scripts/sgi-offering-fingerprints.py',
+    'scripts/sgi-replay-convert.py',
+    'scripts/sgi-topology.py',
+    'scripts/test_check_qtest_registered.py',
+    'scripts/test_sanitizer_workflow.py',
+    'scripts/visws-io-trace.py',
+}
+# runner-setup and sgi-check drive the build itself.
+BUILD_REQUIRED_FILES = {
+    'scripts/ci/runner-setup',
+    'scripts/ci/sgi-check',
+    'docs/meson.build',
+}
+
+
+def path_needs_build(path):
+    """Say whether an edit to path requires compiling QEMU."""
+    if register_tables_edited(path):
+        return True
+    if path in BUILD_REQUIRED_FILES or path.endswith('/meson.build'):
+        return True
+    if path in NON_BUILD_FILES or path.startswith(NON_BUILD_PREFIXES):
+        return False
+    name = Path(path).name
+    if '/' not in path and (name.endswith('.md') or
+                            name.startswith('LICENSE')):
+        return False
+    return True
+
+
+def diff_needs_build(base):
+    """Return True unless every file changed since base is non-compiled."""
+    if not base:
+        return True
+    fork = merge_base(base)
+    if not fork:
+        return True
+    paths = output(['git', '-C', SOURCE, 'diff', '--name-only', fork,
+                    'HEAD']).splitlines()
+    return any(path_needs_build(path) for path in paths)
+
+
+def needs_build(args):
+    """Print 'true' or 'false' for whether a pull request needs a build."""
+    print('true' if diff_needs_build(args.base) else 'false')
+
+
 def select_qtests(build, base):
     """Choose the qtests a pull request runs: the ones whose files it edits.
 
@@ -1660,6 +1719,15 @@ def main(argv=None):
                              "workflow's toJSON(needs), succeeded")
     mode.add_argument('jobs', nargs='+')
     mode.set_defaults(func=needs_passed)
+
+    mode = modes.add_parser(
+        'needs-build', help='print true if the diff since --base requires '
+                            'compiling QEMU, or false for docs/scripts-only '
+                            'changes')
+    mode.add_argument('--base', default=os.environ.get('PR_BASE_SHA'),
+                      help='compare against the merge base with this commit '
+                           '(default: $PR_BASE_SHA)')
+    mode.set_defaults(func=needs_build)
 
     mode = modes.add_parser(
         'nightly-outcome', help='say how far a failed nightly got, and fail')
