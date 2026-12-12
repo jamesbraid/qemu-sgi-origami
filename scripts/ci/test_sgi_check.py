@@ -215,6 +215,27 @@ class Ia64Target(unittest.TestCase):
                                              'qtest-ia64/qom-test',
                                              'qtest-mips64/a-test'])
 
+    def test_full_qtest_non_final_shard_skips_ia64(self):
+        class Listing(FakeBuild):
+            ran = None
+            selection = None
+
+            def list_meson_tests(self, dest, *selection):
+                self.selection = selection
+                dest.write_text('qtest-mips64/a-test\nqtest-mips64/b-test\n')
+
+            def meson_test(self, logbase, args, expect, **kw):
+                self.ran = list(args)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            build = Listing(Path(tmp), {})
+            with mock.patch.object(sgi_check, 'functional_preload',
+                                   return_value=[0, 0]):
+                sgi_check.full_qtest(build, 1, 2)
+        self.assertNotIn('qemu:qtest-ia64', build.selection)
+        self.assertIn('qemu:qtest-mips64', build.selection)
+        self.assertTrue(build.ran)
+
 
 class QtestShards(unittest.TestCase):
     DURATIONS = {'a': 600, 'b': 300, 'c': 300, 'd': 100, 'e': 50}
