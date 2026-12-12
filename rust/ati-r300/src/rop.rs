@@ -12,6 +12,70 @@ use crate::raster::F;
 use crate::shader::float::FP24;
 use crate::shader::fragment::FragmentState;
 
+/// How a colour buffer stores a pixel: the bytes, and the bits of lanes C0 to C3 from the least
+/// significant end (0 for an absent lane).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColorFormat {
+    bytes: u32,
+    bits: [u32; 4],
+}
+
+impl ColorFormat {
+    /// The `COLORFORMAT` values drawn to; the lane widths are voyager's `r300-formats.md`
+    /// (*software expectation*), except the value names.
+    pub fn from_code(code: u32) -> Option<ColorFormat> {
+        let (bytes, bits) = match code {
+            3 => (2, [5, 5, 5, 1]),
+            4 => (2, [5, 6, 5, 0]),
+            6 => (4, [8, 8, 8, 8]),
+            15 => (2, [4, 4, 4, 4]),
+            _ => return None,
+        };
+        Some(ColorFormat { bytes, bits })
+    }
+
+    pub fn bytes(&self) -> u32 {
+        self.bytes
+    }
+
+    /// The lanes the format stores, as a colour-mask value.
+    pub fn lanes(&self) -> u32 {
+        (0..4)
+            .filter(|&k| self.bits[k] != 0)
+            .fold(0, |m, k| m | 1 << k)
+    }
+
+    /// The stored lanes' values widened to 8 bits by replicating their top bits; an absent lane
+    /// reads 255 (*approximation*: no source says what a buffer without alpha returns).
+    fn widened(&self, word: u64) -> [u8; 4] {
+        let mut out = [255u8; 4];
+        let mut sh = 0;
+        for (k, &n) in self.bits.iter().enumerate() {
+            if n != 0 && n <= 8 {
+                let v = (word >> sh) as u32 & ((1 << n) - 1);
+                let top = v << (8 - n);
+                out[k] = (0..8).step_by(n as usize).fold(0, |a, s| a | top >> s) as u8;
+                sh += n;
+            }
+        }
+        out
+    }
+
+    /// `word` with the lanes in `mask` replaced by the top bits of the 8-bit `lanes`
+    /// (*inferred*: truncation is what dither mode 0 names).
+    fn stored(&self, mut word: u64, lanes: [u8; 4], mask: u32) -> u64 {
+        let mut sh = 0;
+        for (k, &n) in self.bits.iter().enumerate() {
+            if mask >> k & 1 != 0 && n != 0 {
+                let field = ((1u64 << n) - 1) << sh;
+                word = word & !field | u64::from(lanes[k] >> (8 - n)) << sh & field;
+            }
+            sh += n;
+        }
+        word
+    }
+}
+
 /// Why a fragment could not be stored: the surface address that reached no memory, and whether
 /// the access was a store.
 #[derive(Debug, PartialEq, Eq)]
@@ -129,19 +193,18 @@ pub fn store<M: HostMem>(
         }
     }
     let at = c.offset + c.layout.addr(x as u32, y as u32);
-    let mut b = [0u8; 4];
-    if (c.mask != 15 || cfg.blend.is_some()) && !mem.read(at, &mut b) {
+    let (f, used) = (c.format, c.format.lanes());
+    let n = f.bytes() as usize;
+    let mut b = [0u8; 8];
+    if (c.mask & used != used || cfg.blend.is_some()) && !mem.read(at, &mut b[..n]) {
         return Err(Outside { at, write: false });
     }
+    let old = u64::from_le_bytes(b);
     if let Some(bl) = &cfg.blend {
-        src = bl.apply(src, b);
+        src = bl.apply(src, f.widened(old));
     }
-    for k in 0..4 {
-        if c.mask >> k & 1 != 0 {
-            b[k] = src[k];
-        }
-    }
-    if !mem.write(at, &b) {
+    let new = f.stored(old, src, c.mask);
+    if !mem.write(at, &new.to_le_bytes()[..n]) {
         return Err(Outside { at, write: true });
     }
     if let Some(z) = &cfg.cb_clear {
