@@ -1460,7 +1460,7 @@ therefore sees its own stores to the pool at once and in program order, as for
 RAM (*approximation*: the model treats the window as a view of the pool's
 memory, as above, and whether the hardware posts such a store is *unknown*).
 
-The CPU's accesses to the four buffer windows do not wait for the thread either
+The CPU's accesses to the three buffer windows do not wait for the thread either
 (but see lazy write-back below): they reach the buffer's memory as it stands
 through the same copy of the descriptors and table, which the shell updates on
 the CPU's own table and descriptor writes before the processor applies them, so
@@ -1527,11 +1527,10 @@ Tile-parallel drawing
 ---------------------
 
 ``x-render-threads`` is the number of host threads that draw a node's
-primitives, from ``0`` to ``8``, and ``4`` by default, the count the speed
-measurements of the model used. ``x-gpu=gpu`` draws on the GPU back end and
-never on the pool. Otherwise every primitive the CPU rasteriser draws is a job
-of the pool: 3D triangles, points and lines, 2D
-points, lines, spans and the solid and stippled fills, and clears. With ``0``
+primitives, from ``0`` to ``8``, and ``4`` by default. ``x-gpu=gpu`` draws on the GPU back end and never on the
+pool. Otherwise every primitive the CPU rasteriser draws is a job of the pool:
+3D triangles, points and lines, 2D points, lines, spans and the solid and
+stippled fills, and clears. With ``0``
 the pool has no thread: the thread that walks runs the tiles itself whenever it
 waits for the pool or settles it, through the code the threaded setting runs, so
 the settings differ only in who runs a tile. The crate's inline engine draws
@@ -1784,9 +1783,10 @@ writes the trace, and the pool window stays a bus access so the trace holds
 every store. A machine with more than one processor also keeps the pool window
 a bus access, as the section on the pool window as RAM says.
 
-The test-only string property ``x-ram-window-stats`` reports, in its four
-engine fields, the doorbells set, the doorbells the processor took (fewer when
-they coalesced), the writes that waited for a full ring, and the times the
+The test-only string property ``x-ram-window-stats`` only reports counters; no
+property switches the pool window as RAM. It gives, in its four engine fields,
+the doorbells set, the doorbells the processor took (fewer when they
+coalesced), the writes that waited for a full ring, and the times the
 processor parked; then the doorbell stores that reached the device
 (``trapped``) and the tile maps. The test-only string property ``x-settle``
 waits until the processor has done everything queued and reads ``idle``,
