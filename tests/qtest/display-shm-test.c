@@ -2374,6 +2374,137 @@ static void test_dmabuf_frames(void)
 }
 
 #ifndef CONFIG_ANDROID_AHB
+/* android.ahb's rule: no images means an ERROR, never shared memory. */
+static Viewer *open_gpu_refused(void)
+{
+    return v_open(sock_path, (VOpts) { .credit = 1, .test = true,
+                                       .dmabuf = true,
+                                       .storage1 = V_GPU_CLASS,
+                                       .refused = true });
+}
+
+static void expect_gpu_error(Viewer *v, const char *reason)
+{
+    VMsg m = { };
+    g_autofree char *text = NULL;
+
+    g_assert_true(v_take(v, DSHM_MSG_ERROR, &m, V_WAIT_MS));
+    g_assert_cmpuint(le32(m.d + 8), ==, DSHM_ERR_UNSUPPORTED);
+    text = g_strndup((const char *)m.d + 24, le32(m.d + 16));
+    g_assert_true(g_str_has_prefix(text, V_GPU_EXT ": "));
+    g_assert_nonnull(strstr(text, reason));
+    v_msg_free(&m);
+    /* it is the whole answer: no WELCOME, READY or shared-memory slot */
+    g_assert_false(v_take(v, DSHM_MSG_READY, &m, 200));
+    g_assert_true(v->closed);
+}
+
+static void test_gpu_strict_no_images(void)
+{
+    QTestState *qts = start();
+    Viewer *c = open_v(1, 0);
+    Viewer *v;
+
+    g_assert_cmpuint(v_control(c, 9, 0, 0, 1), ==, 0);
+    v_stimulus(c, 0, 7, 0, 0, 1);       /* the GPU is still opening */
+    v_stats(c);
+    v = open_gpu_refused();
+    expect_gpu_error(v, "made no");
+    v_close(v);
+    v_close(c);
+    qtest_quit(qts);
+}
+
+static void test_gpu_strict_second_viewer(void)
+{
+    QTestState *qts = start();
+    Viewer *c = open_v(1, 0);
+    Viewer *a, *b;
+
+    g_assert_cmpuint(v_control(c, 9, 0, 0, 1), ==, 0);
+    a = open_gpu(1, true, V_GPU_CLASS);
+    expect_slots(a, V_GPU_CLASS, 3);
+    b = open_gpu_refused();
+    expect_gpu_error(b, "another viewer");
+    v_close(b);
+    v_close(a);
+    v_close(c);
+    qtest_quit(qts);
+}
+
+static void test_gpu_strict_set_limit(void)
+{
+    QTestState *qts = start_with(",max-sets-per-head=1");
+    Viewer *c = open_v(1, 0);
+    Viewer *v;
+
+    g_assert_cmpuint(v_control(c, 9, 0, 0, 1), ==, 0);
+    v = open_gpu_refused();
+    expect_gpu_error(v, "max-sets-per-head");
+    v_close(v);
+    v_close(c);
+    qtest_quit(qts);
+}
+
+static void test_gpu_strict_fill_failed(void)
+{
+    QTestState *qts = start();
+    Viewer *c = open_v(1, 0);
+    Viewer *v;
+
+    g_assert_cmpuint(v_control(c, 9, 0, 0, 1), ==, 0);
+    v = open_gpu(1, true, V_GPU_CLASS);
+    expect_slots(v, V_GPU_CLASS, 3);
+    g_assert_cmpuint(v_control(c, 10, 0, 0, 0), ==, 0);
+    expect_gpu_error(v, "filling a buffer");
+    v_close(v);
+    v_close(c);
+    qtest_quit(qts);
+}
+
+static void test_gpu_strict_import_failed(void)
+{
+    QTestState *qts = start();
+    Viewer *c = open_v(1, 0);
+    Viewer *v;
+    uint8_t b[8] = { };
+
+    g_assert_cmpuint(v_control(c, 9, 0, 0, 1), ==, 0);
+    v = open_gpu(1, true, V_GPU_CLASS);
+    stl_le_p(b, v->head[0].slot[0]);
+    stl_le_p(b + 4, DSHM_IMPORT_ADAPTER);
+    v_send_msg(v, DSHM_MSG_IMPORT_FAILED, DSHM_F_MUST, b, 8);
+    expect_gpu_error(v, "could not import");
+    v_close(v);
+    v_close(c);
+    qtest_quit(qts);
+}
+
+/* android.ahb draws from the CPU frame, so a head that cannot lend keeps it. */
+static void test_gpu_strict_lend_off(void)
+{
+    QTestState *qts = start();
+    Viewer *c = open_v(1, 0);
+    Viewer *v;
+    VMsg m = { };
+    VFrame f;
+
+    g_assert_cmpuint(v_control(c, 9, 0, 0, 1), ==, 0);
+    v = open_gpu(1, true, V_GPU_CLASS);
+    expect_slots(v, V_GPU_CLASS, 3);
+    v_stimulus(c, 0, 10, 0, 0, 0);
+    v_stats(c);
+    g_assert_false(v_take(v, DSHM_MSG_ERROR, &m, 300));
+    g_assert_false(v->closed);
+    expect_slots(v, V_GPU_CLASS, 3);
+    v_pattern(v, 0, 1, 5, 2);
+    g_assert_true(fresh_frame(v, 0, 0, &f));
+    check_gpu_picture(v, &f, 1, 5, 2);
+    v_close(v);
+    v_close(c);
+    qtest_quit(qts);
+}
+
 /* A viewer that comes while the GPU is still opening gets it once it is. */
 static void test_dmabuf_gpu_opens_late(void)
 {
@@ -2756,6 +2887,18 @@ int main(int argc, char **argv)
 #ifndef CONFIG_ANDROID_AHB
     qtest_add_func("display-shm/dmabuf-gpu-opens-late",
                    test_dmabuf_gpu_opens_late);
+    qtest_add_func("display-shm/gpu-strict-no-images",
+                   test_gpu_strict_no_images);
+    qtest_add_func("display-shm/gpu-strict-second-viewer",
+                   test_gpu_strict_second_viewer);
+    qtest_add_func("display-shm/gpu-strict-set-limit",
+                   test_gpu_strict_set_limit);
+    qtest_add_func("display-shm/gpu-strict-fill-failed",
+                   test_gpu_strict_fill_failed);
+    qtest_add_func("display-shm/gpu-strict-import-failed",
+                   test_gpu_strict_import_failed);
+    qtest_add_func("display-shm/gpu-strict-lend-off",
+                   test_gpu_strict_lend_off);
 #endif
     qtest_add_func("display-shm/dmabuf-negotiation", test_dmabuf_negotiation);
 #if defined(CONFIG_LINUX) && !defined(CONFIG_ANDROID_AHB)

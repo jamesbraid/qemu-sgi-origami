@@ -9,7 +9,7 @@
 #include <sys/socket.h>
 #include "block/thread-pool.h"
 #include "qemu/bswap.h"
-#include "qemu/error-report.h"
+#include "qapi/error.h"
 #include "qemu/main-loop.h"
 #include "qemu/sockets.h"
 #include "ui/display-shm-priv.h"
@@ -18,7 +18,8 @@ typedef struct AhbDraw {
     AHardwareBuffer *buffer;
     uint32_t width, height;
     uint32_t *pixels;           /* a copy of the reference frame, tight rows */
-    void (*done)(void *opaque, bool ok);
+    char *failure;              /* set by the worker; NULL when it filled it */
+    void (*done)(void *opaque, const char *failure);
     void *opaque;
 } AhbDraw;
 
@@ -42,7 +43,7 @@ static void desc_append(GString *s, const AHardwareBuffer_Desc *d)
 
 /* readable: x-test viewers read the pixels back on the CPU. */
 bool dshm_ahb_slot_new(uint32_t width, uint32_t height, bool readable,
-                       DisplayShmGpuSlot *out)
+                       DisplayShmGpuSlot *out, Error **errp)
 {
     g_autoptr(GString) why = g_string_new(NULL);
 
@@ -93,8 +94,7 @@ bool dshm_ahb_slot_new(uint32_t width, uint32_t height, bool readable,
         };
         return true;
     }
-    error_report("display-shm: android.ahb: no %ux%u buffer: %s", width,
-                 height, why->str);
+    error_setg(errp, "no buffer: %s", why->str);
     return false;
 }
 
@@ -165,9 +165,10 @@ static int ahb_draw_worker(void *opaque)
     usage = desc.usage & AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN;
     ret = AHardwareBuffer_lock(d->buffer, usage, -1, NULL, (void **)&dst);
     if (ret) {
-        error_report("display-shm: android.ahb: lock for write returned %d "
-                     "(buffer usage 0x%" PRIx64 ", lock 0x%" PRIx64 ")", ret,
-                     desc.usage, usage);
+        d->failure = g_strdup_printf("filling a buffer: lock for write "
+                                     "returned %d (buffer usage 0x%" PRIx64
+                                     ", lock 0x%" PRIx64 ")", ret, desc.usage,
+                                     usage);
         return ret;
     }
     for (uint32_t y = 0; y < d->height; y++) {
@@ -185,7 +186,8 @@ static int ahb_draw_worker(void *opaque)
     /* No fence: this returns once the buffer's contents are final. */
     ret = AHardwareBuffer_unlock(d->buffer, NULL);
     if (ret) {
-        error_report("display-shm: android.ahb: unlock returned %d", ret);
+        d->failure = g_strdup_printf("filling a buffer: unlock returned %d",
+                                     ret);
     }
     return ret;
 }
@@ -194,8 +196,14 @@ static void ahb_draw_done(void *opaque, int ret)
 {
     AhbDraw *d = opaque;
 
-    d->done(d->opaque, ret == 0);
+    const char *failure = NULL;
+
+    if (ret) {
+        failure = d->failure ?: "the worker did not run";
+    }
+    d->done(d->opaque, failure);
     AHardwareBuffer_release(d->buffer);
+    g_free(d->failure);
     g_free(d->pixels);
     g_free(d);
     draws--;
@@ -204,7 +212,8 @@ static void ahb_draw_done(void *opaque, int ret)
 /* Fill the buffer from a copy of the frame: the head goes on sampling. */
 void dshm_ahb_draw(int64_t handle, const uint32_t *ref, size_t ref_stride,
                    uint32_t width, uint32_t height,
-                   void (*done)(void *opaque, bool ok), void *opaque)
+                   void (*done)(void *opaque, const char *failure),
+                   void *opaque)
 {
     AhbDraw *d = g_new0(AhbDraw, 1);
 

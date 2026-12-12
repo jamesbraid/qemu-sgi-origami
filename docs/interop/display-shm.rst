@@ -225,7 +225,8 @@ with ``SAMPLE_NOW`` is answered by the draw in flight, or the next.
 
 ``IMPORT_FAILED`` for a GPU region (reasons 1 to 4, 6 and 7) moves the viewer
 to shared memory at once, as does a producer that cannot allocate the images;
-``SET_STORAGE`` offers the class again.
+``SET_STORAGE`` offers the class again. ``android.ahb`` is the exception: its
+producer never moves a viewer to shared memory (see below).
 
 Version 2 names the producer's adapter. A viewer offers ``version_max`` 2 (the
 offer payload is still eight bytes) and, if the producer knows its adapter,
@@ -311,8 +312,23 @@ workers copy the head's reference frame into a free buffer once a viewer has
 asked for a frame, and ``FRAME`` follows when the copy has finished, so the
 picture is the newest one a worker has finished and its ``serial`` says which.
 The viewer's GPU samples the buffer; ``released[lease]`` means it has
-finished. A head that cannot be copied (the producer's allocation or write
-failed) moves the viewer to shared memory as ``IMPORT_FAILED`` does.
+finished.
+
+A viewer that accepted ``android.ahb`` is never moved to shared memory, and
+it takes a shared-memory slot for a protocol break. When the producer cannot
+give it its buffers it ends the connection with ``ERROR`` ``UNSUPPORTED``,
+whose text starts ``android.ahb:`` and says why. The reasons are that fewer
+buffers than the viewer's credit needs could be made (the text lists each
+descriptor tried with its failure), a worker could not lock, write or unlock
+a buffer (with the return code), another viewer already has the head's
+buffers, the head already has ``max-sets-per-head`` sets, and the viewer
+answered ``IMPORT_FAILED`` for a buffer (reasons 1 to 4, 6 and 7). A head that
+cannot lend its own picture (an overlay is up) does not end it: the buffers
+are filled from the CPU frame, which has the overlays.
+
+The ``ERROR`` can be the first message the viewer reads, before ``WELCOME``.
+The producer tries a buffer of write-often CPU usage first and write-rarely
+second, each with GPU sampling, and the viewer takes either.
 
 A buffer cannot ride ``SCM_RIGHTS``. After ``WELCOME`` the producer sends one
 extension message of local number 1 whose handle is a connected stream
@@ -375,7 +391,9 @@ sets whether the head can lend GPU images (kind 10: ``arg`` 1 it can, 0 it
 cannot) and adds or removes heads. ``CONTROL`` holds the next sample of a head (1,
 2), retires the slot of a target's unsent ``FRAME`` (3), makes the next
 stimulus mark its lines from a second thread with a pause between the bit and
-the flag (4), and holds a target's socket writes (5, 6). ``INPUT_ECHO``
+the flag (4), and holds a target's socket writes (5, 6). Control 9 gives any
+host the ``android.ahb`` rule above (``arg`` 1 on, 0 off), and 10 reports that
+the head's GPU images could not be filled, as a worker does. ``INPUT_ECHO``
 reports each event as it reaches the guest's input layer, and ``STATS``
 reports the producer's counters: ten u64 from offset 8 (samples, fills, lines
 produced, stored and copied, bytes copied, publishes, frames sent, wake-ups,

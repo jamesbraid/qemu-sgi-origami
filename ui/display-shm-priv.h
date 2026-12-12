@@ -195,7 +195,7 @@ struct DShmViewer {
     bool doomed;                /* a close is scheduled */
     unsigned refs;              /* the viewer's life, and each bottom half */
     uint32_t doom_code;
-    char doom_text[48];
+    char doom_text[512];
     char name[33];
     uint32_t features;
     uint32_t storage[8];
@@ -342,6 +342,7 @@ struct DisplayShm {
     char *retire;
     char *shm_prefix;
     bool x_test;
+    bool x_gpu_strict;          /* qemu.test: android.ahb's rules on any host */
 
     uint64_t session_id;
     int listen_fd;
@@ -456,18 +457,20 @@ void dshm_region_forget(DShmViewer *v, DShmRegion *r);
 DShmViewer *dshm_viewer_by_id(DisplayShm *d, uint32_t id);
 unsigned dshm_live_viewers(DisplayShm *d);
 void dshm_message(DShmViewer *v, const DShmHdr *hdr, const uint8_t *msg);
+bool dshm_head_test_gpu_failed(DShmHead *h, const char *failure);
 
 #ifdef CONFIG_ANDROID_AHB
 /* display-shm-ahb.c: AHardwareBuffer slots, drawn from the CPU frame */
 bool dshm_ahb_slot_new(uint32_t width, uint32_t height, bool readable,
-                       DisplayShmGpuSlot *out);
+                       DisplayShmGpuSlot *out, Error **errp);
 void dshm_ahb_slot_drop(int64_t handle);
 bool dshm_ahb_viewer_socket(DShmViewer *v, unsigned ext_index);
 bool dshm_ahb_lend(DShmViewer *v, const DShmRegion *r);
 void dshm_ahb_viewer_free(DShmViewer *v);
 void dshm_ahb_draw(int64_t handle, const uint32_t *ref, size_t ref_stride,
                    uint32_t width, uint32_t height,
-                   void (*done)(void *opaque, bool ok), void *opaque);
+                   void (*done)(void *opaque, const char *failure),
+                   void *opaque);
 void dshm_ahb_stop(void);
 void dshm_ahb_test_hold(bool hold);
 #endif

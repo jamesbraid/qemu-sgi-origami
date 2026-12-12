@@ -629,6 +629,14 @@ static void control(DShmViewer *v, const DShmControl *m)
             result = 0;
         }
         break;
+    case 9:
+        d->x_gpu_strict = m->arg != 0;
+        result = 0;
+        break;
+    case 10:
+        /* the head's GPU images could not be filled, as a worker reports */
+        result = dshm_head_test_gpu_failed(h, "filling a buffer: test") ? 0 : 1;
+        break;
 #ifdef CONFIG_ANDROID_AHB
     case 7:
     case 8:

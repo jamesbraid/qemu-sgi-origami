@@ -550,6 +550,7 @@ typedef struct VOpts {
     uint32_t credit;
     uint32_t storage0, storage1;
     bool test, steer, dmabuf;
+    bool refused;               /* the producer answers with ERROR alone */
     uint16_t steer_max, dmabuf_max;     /* offered version_max, 0 for 1 */
     uint16_t steer_min, dmabuf_min;     /* offered version_min, 0 for 1 */
     uint32_t max_w, max_h;
@@ -654,6 +655,9 @@ static inline Viewer *v_open(const char *path, VOpts o)
     stw_le_p(hello + 2, DSHM_F_MUST);
     stl_le_p(hello + 4, len);
     v_send(v, hello, len);
+    if (o.refused) {
+        return v;
+    }
 
     g_assert_true(v_take(v, DSHM_MSG_WELCOME, &m, V_WAIT_MS));
     v->session = le64(m.d + 16);
