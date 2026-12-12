@@ -276,7 +276,10 @@ static void test_fuel_processor_prid_migration(const void *data)
     g_assert_cmpint(rmdir(directory), ==, 0);
 }
 
-static QTestState *fuel_start(const char *prom)
+static QTestState *shared_fuel_qts;
+static QTestState *shared_fuel_running_qts;
+
+static QTestState *fuel_start_fresh(const char *prom)
 {
     g_autofree char *quoted = g_shell_quote(prom);
 
@@ -284,6 +287,23 @@ static QTestState *fuel_start(const char *prom)
                        "ioc3-subsystem-id=0xc30a,"
                        "l1-type-code=0x41,bedrock-revision=0x2 "
                        "-cpu R14000 -smp 1 -m 512M -bios %s -S", quoted);
+}
+
+static QTestState *fuel_start(const char *prom)
+{
+    if (!shared_fuel_qts) {
+        shared_fuel_qts = fuel_start_fresh(prom);
+    } else {
+        qtest_system_reset(shared_fuel_qts);
+    }
+    return shared_fuel_qts;
+}
+
+static void fuel_finish(QTestState *qts)
+{
+    if (qts != shared_fuel_qts && qts != shared_fuel_running_qts) {
+        qtest_quit(qts);
+    }
 }
 
 static void test_fuel_mac_eeprom_machine(const void *data)
@@ -348,7 +368,7 @@ static void test_fuel_mac_eeprom_machine(const void *data)
     g_assert_false(qdict_haskey(response, "error"));
     g_assert_cmpstr(qdict_get_str(response, "return"), ==,
                     "02:a1:b2:c3:d4:e5");
-    qtest_quit(qts);
+    fuel_finish(qts);
 
     /* The supplied image is a raw override: it wins over mac=. */
     qts = qtest_initf("-M fuel,board-id-word=0x4abc,"
@@ -363,7 +383,7 @@ static void test_fuel_mac_eeprom_machine(const void *data)
         "'path':'/machine/node0/baseio/ioc3','property':'mac'}}");
     g_assert_cmpstr(qdict_get_str(response, "return"), ==,
                     "02:a1:b2:c3:d4:e5");
-    qtest_quit(qts);
+    fuel_finish(qts);
     g_setenv("FUEL_MAC_PATH", path, true);
     g_setenv("FUEL_MAC_NIC", "user,mac=02:a1:b2:c3:d4:e5", true);
     g_test_trap_subprocess(NULL, 0, 0);
@@ -401,12 +421,18 @@ static void test_fuel_mac_eeprom_machine(const void *data)
 
 static QTestState *fuel_start_running(const char *prom)
 {
-    g_autofree char *quoted = g_shell_quote(prom);
+    if (!shared_fuel_running_qts) {
+        g_autofree char *quoted = g_shell_quote(prom);
 
-    return qtest_initf("-M fuel,board-id-word=0x4abc,"
-                       "ioc3-subsystem-id=0xc30a,"
-                       "l1-type-code=0x41,bedrock-revision=0x2 "
-                       "-cpu R14000 -smp 1 -m 512M -bios %s", quoted);
+        shared_fuel_running_qts = qtest_initf(
+            "-M fuel,board-id-word=0x4abc,"
+            "ioc3-subsystem-id=0xc30a,"
+            "l1-type-code=0x41,bedrock-revision=0x2 "
+            "-cpu R14000 -smp 1 -m 512M -bios %s", quoted);
+    } else {
+        qtest_system_reset(shared_fuel_running_qts);
+    }
+    return shared_fuel_running_qts;
 }
 
 static void fuel_map_ioc3(QTestState *qts)
@@ -507,7 +533,7 @@ static void test_fuel_scsi_interrupt(const void *data)
     fuel_scsi_writew(qts, ISP_SEMAPHORE, 0);
     fuel_scsi_writew(qts, ISP_HOST_CMD, 0x7000);
     fuel_ack_irq(qts, pending_bit);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_fuel_ioc3_superio_interrupt(const void *data)
@@ -525,7 +551,7 @@ static void test_fuel_ioc3_superio_interrupt(const void *data)
     fuel_expect_irq(qts, pin, pending_bit);
     qtest_writeb(qts, IOC3_WINDOW + IOC3_SERIAL_A + 1, 0);
     fuel_ack_irq(qts, pending_bit);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_fuel_ioc3_superio_interrupt_reset(const void *data)
@@ -546,7 +572,7 @@ static void test_fuel_ioc3_superio_interrupt_reset(const void *data)
     g_assert_cmphex(qtest_readq(qts, BEDROCK_LOCAL + PI_PENDING_0) &
                     (UINT64_C(1) << pending_bit), ==, 0);
     g_assert_cmphex(fuel_cpu_cause(qts) & MIPS_CAUSE_HARDWARE_IRQ0, ==, 0);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_fuel_ioc3_superio_interrupt_migration(const void *data)
@@ -563,7 +589,7 @@ static void test_fuel_ioc3_superio_interrupt_migration(const void *data)
     g_assert_no_error(error);
     socket = g_build_filename(directory, "migration.sock", NULL);
     uri = g_strdup_printf("unix:%s", socket);
-    from = fuel_start(data);
+    from = fuel_start_fresh(data);
     to = qtest_initf("-M fuel,board-id-word=0x4abc,"
                      "ioc3-subsystem-id=0xc30a,"
                      "l1-type-code=0x41,bedrock-revision=0x2 "
@@ -633,7 +659,7 @@ static void test_fuel_ohci_interrupt(const void *data)
                  OHCI_INTERRUPT_SF);
     fuel_ack_irq(qts, pending_bit);
     qtest_writel(qts, OHCI_WINDOW + OHCI_CONTROL, OHCI_CONTROL_SUSPEND);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_fuel_ohci_frame_remaining(const void *data)
@@ -656,7 +682,7 @@ static void test_fuel_ohci_frame_remaining(const void *data)
     /* Lucent USS-312 Rev. 5 Table 41 marks this register host read-only. */
     qtest_writel(qts, OHCI_WINDOW + OHCI_FM_REMAINING, 0x80003fff);
     g_assert_cmphex(qtest_readl(qts, OHCI_WINDOW + OHCI_FM_REMAINING), ==, 0);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_fuel_ioc3_ethernet_interrupt(const void *data)
@@ -727,7 +753,7 @@ static void test_fuel_ioc3_ethernet_interrupt(const void *data)
     qtest_writel(qts, IOC3_WINDOW + IOC3_ENET_INT_STATUS,
                  IOC3_ENET_INT_RX_TIMER);
     fuel_ack_irq(qts, pending_bit);
-    qtest_quit(qts);
+    fuel_finish(qts);
     g_assert_cmpint(close(sv[0]), ==, 0);
 }
 
@@ -742,7 +768,7 @@ static void test_fuel_ioc3_identity(const void *data)
     g_assert_false(qdict_haskey(response, "error"));
     g_assert_cmphex(qdict_get_int(response, "return"), ==,
                     FUEL_IOC3_ONEWIRE_SERIAL);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static uint16_t fuel_phy_read(QTestState *qts, unsigned int address,
@@ -801,7 +827,7 @@ static void test_fuel_ioc3_phy(const void *data)
     g_assert_cmphex(fuel_phy_read(qts, 1, 6), ==, 0x0004);
     g_assert_cmphex(fuel_phy_read(qts, 1, 0x17), ==, 0);
     g_assert_cmphex(fuel_phy_read(qts, 1, 0x18) & 0xc77f, ==, 0);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_fuel_board_and_cpu(const void *data)
@@ -820,7 +846,7 @@ static void test_fuel_board_and_cpu(const void *data)
     qtest_system_reset(qts);
     g_assert_cmphex(qtest_readq(qts, HUB_LOCAL_REGISTERS + BOARD_ID_OFFSET),
                     ==, BOARD_ID_HYPOTHESIS);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_fuel_cpu_grant(const void *data)
@@ -839,7 +865,7 @@ static void test_fuel_cpu_grant(const void *data)
     g_assert_cmphex(qtest_readq(qts, BEDROCK_LOCAL + PI_CPU_ENABLE_B), ==, 0);
     g_assert_cmphex(qtest_readq(qts, BEDROCK_PI1 + PI_CPU_ENABLE_A), ==, 0);
     g_assert_cmphex(qtest_readq(qts, BEDROCK_PI1 + PI_CPU_ENABLE_B), ==, 0);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_fuel_pci(const void *data)
@@ -888,7 +914,7 @@ static void test_fuel_pci(const void *data)
     fuel_map_ioc3(qts);
     g_assert_cmphex(qtest_readb(qts, IOC3_WINDOW + IOC3_SERIAL_A + 3), ==, 0);
     g_assert_cmphex(qtest_readb(qts, IOC3_WINDOW + IOC3_SERIAL_B + 3), ==, 0);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_fuel_ps2(const void *data)
@@ -936,7 +962,7 @@ static void test_fuel_ps2(const void *data)
                     ==, 0);
     g_assert_cmphex(qtest_readl(qts, IOC3_WINDOW + IOC3_INT_STATUS) &
                     IOC3_INT_KEYBOARD, ==, 0);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 /* Reuse the standalone IOC3 test's QMP input path on the Fuel board. */
@@ -999,7 +1025,7 @@ static void test_fuel_ps2_keyboard_host_input(const void *data)
                     ==, 0);
     qtest_writel(qts, IOC3_WINDOW + IOC3_INT_STATUS, IOC3_INT_KEYBOARD);
     fuel_ack_irq(qts, pending_bit);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_fuel_ps2_mouse_host_input(const void *data)
@@ -1035,7 +1061,7 @@ static void test_fuel_ps2_mouse_host_input(const void *data)
                     IOC3_INT_KEYBOARD, ==, IOC3_INT_KEYBOARD);
     qtest_writel(qts, IOC3_WINDOW + IOC3_INT_STATUS, IOC3_INT_KEYBOARD);
     fuel_ack_irq(qts, pending_bit);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_fuel_memory(const void *data)
@@ -1065,7 +1091,7 @@ static void test_fuel_memory(const void *data)
     qtest_writeq(qts, MEMORY_APERTURE + 2 * MEMORY_BANK_STRIDE, first);
     g_assert_cmphex(qtest_readq(qts, MEMORY_APERTURE +
                                 2 * MEMORY_BANK_STRIDE), !=, first);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static uint64_t fuel_qom_uint(QTestState *qts, const char *path,
@@ -1092,7 +1118,7 @@ static void test_fuel_zero_identity_inputs(const void *data)
                                  "subsystem-id"), ==, 0);
     qtest_system_reset(qts);
     g_assert_cmphex(BEDROCK_REVISION(qtest_readq(qts, LB_REVISION)), ==, 0);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_baseio_identity_properties(const void *data)
@@ -1113,7 +1139,7 @@ static void test_baseio_identity_properties(const void *data)
     g_assert_false(qdict_haskey(response, "error"));
     g_assert_cmpstr(qdict_get_str(response, "return"), ==,
                     "02:00:00:00:00:01");
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 /* Read from the L1 console until @needle has arrived. */
@@ -1181,7 +1207,7 @@ static void test_l1_nmi_reaches_processors(const void *data)
         g_assert_cmpuint(qtest_get_irq_raise_count(qts, line), ==,
                          line == 0 || line == 2);
     }
-    qtest_quit(qts);
+    fuel_finish(qts);
     g_assert_cmpint(close(sv[0]), ==, 0);
 }
 
@@ -1222,7 +1248,7 @@ static void test_fuel_rejects_other_board_code(const void *data)
                                   "l1-type-code=0x41,bedrock-revision=0x2 "
                                   "-cpu R14000 -smp 1 -m 512M -bios %s -S",
                                   quoted);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 /* The byte sum the IP35 PROM checks over a configuration block. */
@@ -1282,7 +1308,7 @@ static void test_fuel_catalogue_defaults(const void *data)
                                      "brick-type-code"), ==, 0x41);
         qtest_system_reset(qts);
     }
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_fuel_rejects_out_of_range_l1_type_code(const void *data)
@@ -1321,7 +1347,7 @@ static void test_fuel_rejects_zero_l1_type_code(const void *data)
                                   "l1-type-code=0,bedrock-revision=0x2 "
                                   "-cpu R14000 -smp 1 -m 512M -bios %s -S",
                                   quoted);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_fuel_rejects_large_bedrock_revision(const void *data)
@@ -1341,7 +1367,7 @@ static void test_fuel_rejects_large_bedrock_revision(const void *data)
                                   "bedrock-revision=0x10 "
                                   "-cpu R14000 -smp 1 -m 512M -bios %s -S",
                                   quoted);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 /* The family override replaces Origin 300's catalogue revision too. */
@@ -1356,7 +1382,7 @@ static void test_bedrock_revision_overrides_origin300(const void *data)
     g_assert_cmphex(BEDROCK_REVISION(qtest_readq(qts, II_WIDGET_ID)), ==, 9);
     qtest_system_reset(qts);
     g_assert_cmphex(BEDROCK_REVISION(qtest_readq(qts, LB_REVISION)), ==, 9);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 /* A Hub topology has no Bedrock for the override to replace. */
@@ -1370,7 +1396,7 @@ static void test_bedrock_revision_rejects_hub_machine(const void *data)
         return;
     }
     QTestState *qts = qtest_init("-M origin200,bedrock-revision=0x2");
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_fuel_bedrock_revision(const void *data)
@@ -1388,13 +1414,13 @@ static void test_fuel_bedrock_revision(const void *data)
     qtest_system_reset(qts);
     g_assert_cmphex(BEDROCK_REVISION(qtest_readq(qts, LB_REVISION)), ==, 9);
     g_assert_cmphex(BEDROCK_REVISION(qtest_readq(qts, II_WIDGET_ID)), ==, 9);
-    qtest_quit(qts);
+    fuel_finish(qts);
 
     qts = qtest_initf("-M origin300 -cpu R14000 -smp 2 -m 512M "
                       "-bios %s -S", quoted);
     g_assert_cmphex(BEDROCK_REVISION(qtest_readq(qts, LB_REVISION)), ==, 2);
     g_assert_cmphex(BEDROCK_REVISION(qtest_readq(qts, II_WIDGET_ID)), ==, 2);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 /* Origin 300 takes the board and IOC3 overrides like any SN product. */
@@ -1410,7 +1436,7 @@ static void test_board_overrides_origin300(const void *data)
                     ==, 0x9abc);
     g_assert_cmphex(fuel_qom_uint(qts, "/machine/node0/baseio/ioc3",
                                  "subsystem-id"), ==, 0x1234);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 /* A Hub topology has no L1 for the override to replace. */
@@ -1424,7 +1450,7 @@ static void test_l1_type_code_rejects_hub_machine(const void *data)
         return;
     }
     QTestState *qts = qtest_init("-M origin200,l1-type-code=0x41");
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_fuel_board_id_migration(const void *data)
@@ -1441,7 +1467,7 @@ static void test_fuel_board_id_migration(const void *data)
     g_assert_no_error(error);
     socket = g_build_filename(directory, "migration.sock", NULL);
     uri = g_strdup_printf("unix:%s", socket);
-    from = fuel_start(prom);
+    from = fuel_start_fresh(prom);
     to = qtest_initf("-M fuel,board-id-word=0x4def,"
                      "ioc3-subsystem-id=0xc30a,"
                      "l1-type-code=0x41,bedrock-revision=0x2 "
@@ -1476,7 +1502,7 @@ static void test_fuel_prom_copy_boundary(const void *data)
     g_assert_cmphex(value, ==, 0);
     g_assert_false(fuel_cpu_readq(qts, HUB_LOCAL_BOOT + PROM_SIZE, &value));
     g_assert_cmphex((qtest_readq(qts, LB_REVISION) >> 32) & 0xff, ==, 0);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void test_fuel_serial_backends(const void *data)
@@ -1491,7 +1517,7 @@ static void test_fuel_serial_backends(const void *data)
         "-serial null -serial null -serial null "
         "-serial null -serial null", quoted);
 
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void fuel_expect_serial_byte(int fd, char expected)
@@ -1604,7 +1630,7 @@ static void test_fuel_serial_bytes(const void *data)
     qtest_writeb(qts, IOC3_WINDOW + IOC3_SERIAL_A, 'Z');
     fuel_expect_serial_byte(a[0], 'Z');
 
-    qtest_quit(qts);
+    fuel_finish(qts);
     g_assert_cmpint(close(a[0]), ==, 0);
     g_assert_cmpint(close(b[0]), ==, 0);
 }
@@ -1647,7 +1673,7 @@ static void test_fuel_system_timekeeper(const void *data)
     fuel_map_ioc3(qts);
     g_assert_cmphex(qtest_readb(qts, FUEL_RTC + 0x100), ==, 0x5a);
     g_assert_cmphex(qtest_readb(qts, FUEL_RTC + 0x900), ==, 0xa5);
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 static void fuel_assert_clock(QTestState *qts, const uint8_t cells[7])
@@ -1749,7 +1775,7 @@ static void test_fuel_system_timekeeper_clock(const void *data)
     for (unsigned int i = 0; i < 8; i++) {
         g_assert_cmphex(qtest_readb(qts, FUEL_RTC + 0x7f8 + i), ==, 0x30 + i);
     }
-    qtest_quit(qts);
+    fuel_finish(qts);
 }
 
 typedef struct FuelTimekeeperFiles {
@@ -1928,14 +1954,14 @@ static void test_fuel_timekeeper_elapsed_rollover(const void *data)
     fuel_assert_clock(qts, saved);
     qtest_qmp_assert_success(qts, "{'execute':'quit'}");
     qtest_wait_qemu(qts);
-    qtest_quit(qts);
+    fuel_finish(qts);
 
     qts = fuel_start_timekeeper_backed(data, &files,
                                       "2068-01-01T00:00:00", NULL);
     fuel_map_ioc3(qts);
     fuel_timekeeper_assert_storage(qts, ordinary);
     fuel_assert_clock(qts, restored);
-    qtest_quit(qts);
+    fuel_finish(qts);
     fuel_timekeeper_files_free(&files);
 }
 
@@ -2024,6 +2050,12 @@ int main(int argc, char **argv)
     qtest_add_data_func("fuel/baseio-unsupported-revision", prom,
                         test_baseio_rejects_unsupported_revision);
     status = g_test_run();
+    if (shared_fuel_qts) {
+        qtest_quit(shared_fuel_qts);
+    }
+    if (shared_fuel_running_qts) {
+        qtest_quit(shared_fuel_running_qts);
+    }
     g_assert_cmpint(g_unlink(prom), ==, 0);
     return status;
 }

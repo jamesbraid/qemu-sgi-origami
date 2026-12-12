@@ -7,6 +7,45 @@
 #include "hw/display/sgi/head-ops.h"
 #include "sgi-migrate.h"
 
+static QTestState *shared_word_qts;
+static QTestState *shared_iommu_qts;
+static QTestState *shared_native_qts;
+
+static QTestState *shared_dma_word_init(QTestState **slot, const char *args)
+{
+    if (!*slot) {
+        *slot = qtest_init(args);
+    } else {
+        qtest_system_reset(*slot);
+        qtest_writel(*slot, SGI_DMA_WORD_TEST_CONTROL +
+                     SGI_DMA_WORD_TEST_BACKING_READONLY, 0);
+        qtest_writel(*slot, SGI_DMA_WORD_TEST_CONTROL +
+                     SGI_DMA_WORD_TEST_ADDR_HIGH, 0);
+    }
+    return *slot;
+}
+
+static QTestState *word_test_init(void)
+{
+    return shared_dma_word_init(&shared_word_qts,
+                                "-M none -cpu R14000 -device sgi-dma-word-test");
+}
+
+static QTestState *iommu_test_init(void)
+{
+    return shared_dma_word_init(&shared_iommu_qts,
+                                "-M none -cpu R14000 "
+                                "-device sgi-dma-word-test,iommu=on");
+}
+
+static void shared_test_finish(QTestState *qts)
+{
+    if (qts != shared_word_qts && qts != shared_iommu_qts &&
+        qts != shared_native_qts) {
+        qtest_quit(qts);
+    }
+}
+
 static void test_word_mapping(const void *opaque)
 {
     unsigned window = GPOINTER_TO_UINT(opaque);
@@ -15,8 +54,9 @@ static void test_word_mapping(const void *opaque)
                       SGI_DMA_WORD_TEST_COUNTER;
     uint8_t before[0x2000], after[0x2000];
     const uint8_t value[] = { 0x91, 0xa2, 0xb3, 0xc4 };
-    QTestState *qts = qtest_init("-M none -cpu R14000 "
-                                "-device sgi-dma-word-test");
+    QTestState *qts = (window == SGI_DMA_WORD_TEST_MMIO) ?
+                      qtest_init("-M none -cpu R14000 -device sgi-dma-word-test") :
+                      word_test_init();
     unsigned i;
 
     for (i = 0; i < sizeof(before); i++) {
@@ -61,7 +101,7 @@ static void test_word_mapping(const void *opaque)
         qtest_memread(qts, SGI_DMA_WORD_TEST_BACKING, after, sizeof(after));
         g_assert_cmpmem(after, sizeof(after), before, sizeof(before));
     }
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_ordinary_store(const void *opaque)
@@ -76,8 +116,7 @@ static void test_ordinary_store(const void *opaque)
                       SGI_DMA_WORD_TEST_COUNTER;
     const uint8_t seed[] = { 0x11, 0x22, 0x33, 0x44 };
     uint8_t after[4];
-    QTestState *qts = qtest_init("-M none -cpu R14000 "
-                                "-device sgi-dma-word-test");
+    QTestState *qts = word_test_init();
 
     qtest_memwrite(qts, SGI_DMA_WORD_TEST_MEMORY + SGI_DMA_WORD_TEST_COUNTER,
                    seed, sizeof(seed));
@@ -106,7 +145,7 @@ static void test_ordinary_store(const void *opaque)
                                     SGI_DMA_WORD_TEST_RESULT), ==, MEMTX_OK);
         g_assert_cmpmem(after, sizeof(after), expected, sizeof(after));
     }
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_half_publication(const void *opaque)
@@ -123,8 +162,7 @@ static void test_half_publication(const void *opaque)
                       SGI_DMA_WORD_TEST_COUNTER;
     uint64_t composed = SGI_DMA_WORD_TEST_COUNTER;
     unsigned expected = mode == 0 ? 0 : SGI_FAIL_BUS;
-    QTestState *qts = qtest_init("-M none -cpu R14000 "
-                                "-device sgi-dma-word-test");
+    QTestState *qts = word_test_init();
     unsigned i;
 
     if (mode < ARRAY_SIZE(windows)) {
@@ -171,7 +209,7 @@ static void test_half_publication(const void *opaque)
                                 SGI_DMA_WORD_TEST_MMIO_READS), ==, 0);
     g_assert_cmpuint(qtest_readl(qts, SGI_DMA_WORD_TEST_CONTROL +
                                 SGI_DMA_WORD_TEST_MMIO_WRITES), ==, 0);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_word_iommu(const void *opaque)
@@ -182,8 +220,7 @@ static void test_word_iommu(const void *opaque)
                       page * SGI_DMA_WORD_TEST_IOMMU_PAGE +
                       SGI_DMA_WORD_TEST_COUNTER;
     uint8_t before[0x2000], after[0x2000];
-    QTestState *qts = qtest_init("-M none -cpu R14000 "
-                                "-device sgi-dma-word-test,iommu=on");
+    QTestState *qts = iommu_test_init();
     unsigned i;
 
     for (i = 0; i < sizeof(before); i++) {
@@ -208,21 +245,37 @@ static void test_word_iommu(const void *opaque)
                          ==, SGI_FAIL_BUS);
     }
     g_assert_cmpmem(after, sizeof(after), before, sizeof(before));
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
-static QTestState *query_test_init(void)
+static void query_test_program(QTestState *qts)
 {
-    QTestState *qts = qtest_init("-M none -cpu R14000 "
-                                "-device sgi-dma-word-test,native=on");
-
     qtest_writel(qts, SGI_DMA_WORD_TEST_NATIVE + 0x4004, 0);
     qtest_writel(qts, SGI_DMA_WORD_TEST_NATIVE + 0x400c,
                  SGI_DMA_WORD_TEST_MEMORY);
     qtest_writel(qts, SGI_DMA_WORD_TEST_NATIVE + 0x4034, 0);
     qtest_writel(qts, SGI_DMA_WORD_TEST_NATIVE + 0x403c,
                  SGI_DMA_WORD_TEST_MEMORY + 0x800);
+}
+
+static QTestState *query_test_init_fresh(void)
+{
+    QTestState *qts = qtest_init("-M none -cpu R14000 "
+                                 "-device sgi-dma-word-test,native=on");
+
+    query_test_program(qts);
     return qts;
+}
+
+static QTestState *query_test_init(void)
+{
+    if (!shared_native_qts) {
+        shared_native_qts = query_test_init_fresh();
+    } else {
+        qtest_system_reset(shared_native_qts);
+        query_test_program(shared_native_qts);
+    }
+    return shared_native_qts;
 }
 
 static void query_words(QTestState *qts, const uint32_t *words, unsigned count)
@@ -289,7 +342,7 @@ static void test_query_defaults(void)
     query_submit(qts, 0x12345678, 3, 0x9876);
     query_expect_defaults(expected, 0x12345678, 3, 0x9876);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 /*
@@ -350,7 +403,7 @@ static void test_query_raster_position(void)
     stl_be_p(expected + 0x948, 0x3e800000);
     stl_be_p(expected + 0x94c, 0x3f800000);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void raster_set(QTestState *qts, uint32_t index, uint32_t r,
@@ -404,7 +457,7 @@ static void test_query_raster_latch_colour(void)
     raster_set(qts, 5, 0x3e800000, 0x3e000000);
     raster_query(qts, 0x4c3);
     raster_expect(qts, 0x93c, raster_colour_a, ARRAY_SIZE(raster_colour_a));
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_raster_latch_index(void)
@@ -417,7 +470,7 @@ static void test_query_raster_latch_index(void)
     raster_set(qts, 5, 0x3e800000, 0x3e000000);
     raster_query(qts, 0x4c3);
     raster_expect(qts, 0x928, want, ARRAY_SIZE(want));
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_raster_latch_texcoord(void)
@@ -430,7 +483,7 @@ static void test_query_raster_latch_texcoord(void)
     raster_set(qts, 5, 0x3e800000, 0x3e000000);
     raster_query(qts, 0x4c3);
     raster_expect(qts, 0x950, want, ARRAY_SIZE(want));
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 /* A query straight after the stream sees the same values as the latch. */
@@ -446,7 +499,7 @@ static void test_query_raster_latch_immediate(void)
     raster_expect(qts, 0x93c, raster_colour_a, ARRAY_SIZE(raster_colour_a));
     raster_expect(qts, 0x928, index, ARRAY_SIZE(index));
     raster_expect(qts, 0x950, texcoord, ARRAY_SIZE(texcoord));
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 /* The current-value query 0x4c0 keeps answering live values. */
@@ -463,7 +516,7 @@ static void test_query_raster_latch_live_control(void)
     raster_expect(qts, 0x914, raster_colour_b, ARRAY_SIZE(raster_colour_b));
     raster_expect(qts, 0x900, index, ARRAY_SIZE(index));
     raster_expect(qts, 0x950, texcoord, ARRAY_SIZE(texcoord));
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void raster_expect_initial(QTestState *qts)
@@ -487,7 +540,7 @@ static void test_query_raster_latch_initial(void)
     raster_set(qts, 5, 0x3e800000, 0x3e000000);
     raster_query(qts, 0x4c3);
     raster_expect_initial(qts);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 /*
@@ -506,7 +559,7 @@ static void test_query_raster_latch_trigger(void)
     raster_set(qts, 7, 0x3e000000, 0x3e000000);
     raster_query(qts, 0x4c3);
     raster_expect(qts, 0x93c, raster_colour_b, ARRAY_SIZE(raster_colour_b));
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_raster_latch_cut_short(void)
@@ -519,7 +572,7 @@ static void test_query_raster_latch_cut_short(void)
     raster_blocks(qts, 0, 2);
     raster_query(qts, 0x4c3);
     raster_expect(qts, 0x93c, raster_colour_a, ARRAY_SIZE(raster_colour_a));
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 /* Reset clears a latch that has been taken. */
@@ -537,7 +590,7 @@ static void test_query_raster_latch_reset(void)
     raster_set(qts, 5, 0x3e800000, 0x3e000000);
     raster_query(qts, 0x4c3);
     raster_expect_initial(qts);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 /*
@@ -551,7 +604,7 @@ static void raster_latch_migration(bool taken)
     g_autoptr(GError) error = NULL;
     g_autofree char *path = NULL;
     g_autofree char *uri = NULL;
-    QTestState *from = query_test_init();
+    QTestState *from = query_test_init_fresh();
     QTestState *to;
     int fd = g_file_open_tmp("odyssey-raster-latch-XXXXXX", &path, &error);
 
@@ -632,7 +685,7 @@ static void test_query_fragments(const void *opaque)
                     mode >= 4, prefix);
     query_expect_defaults(expected, 0x12345678, 3, 0x9876);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_setters(void)
@@ -665,7 +718,7 @@ static void test_query_setters(void)
     stl_be_p(expected + 0x97c, 0);
     stw_be_p(expected + 0x806, 0);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void query_route_irq(QTestState *qts)
@@ -722,7 +775,7 @@ static void test_query_unsupported(const void *opaque)
     query_submit(qts, 0xabcdef01, 3, 0x5432);
     query_expect_defaults(expected, 0xabcdef01, 3, 0x5432);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_cancel_address(const void *opaque)
@@ -749,7 +802,7 @@ static void test_query_cancel_address(const void *opaque)
     query_submit(qts, 0xabcdef01, 3, 0x5432);
     query_expect_defaults(expected, 0xabcdef01, 3, 0x5432);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_partial_setter(void)
@@ -769,7 +822,7 @@ static void test_query_partial_setter(void)
     stl_be_p(expected + 0x92c, 0x3f800000);
     stl_be_p(expected + 0x934, 0);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_reset(const void *opaque)
@@ -794,7 +847,7 @@ static void test_query_reset(const void *opaque)
     query_submit(qts, 0xabcdef01, 3, 0x5432);
     query_expect_defaults(expected, 0xabcdef01, 3, 0x5432);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_rejected_context(const void *opaque)
@@ -814,7 +867,7 @@ static void test_query_rejected_context(const void *opaque)
     query_words(qts, query + prefix, ARRAY_SIZE(query) - prefix);
     query_expect_defaults(expected, 0x12345678, 3, 0x9876);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_completed_event(void)
@@ -832,13 +885,13 @@ static void test_query_completed_event(void)
     qtest_writel(qts, SGI_DMA_WORD_TEST_NATIVE + 0x403c,
                  SGI_DMA_WORD_TEST_MEMORY + 0x800);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_irq_ordering(void)
 {
     uint8_t expected[0x2000], observed[0x2000];
-    QTestState *qts = query_test_init();
+    QTestState *qts = query_test_init_fresh();
 
     query_route_irq(qts);
     query_seed(qts, expected);
@@ -862,7 +915,7 @@ static void test_query_irq_ordering(void)
     query_assert_memory(qts, expected);
     g_assert_cmpuint(qtest_readl(qts, SGI_DMA_WORD_TEST_CONTROL +
                                 SGI_DMA_WORD_TEST_IRQ_WRITES), ==, 1);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_dma_failure(const void *opaque)
@@ -914,7 +967,7 @@ static void test_query_dma_failure(const void *opaque)
     query_submit(qts, 0xabcdef01, 3, 0x5432);
     query_expect_defaults(expected, 0xabcdef01, 3, 0x5432);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_sync_failure(const void *opaque)
@@ -949,7 +1002,7 @@ static void test_query_sync_failure(const void *opaque)
     query_words(qts, sync, ARRAY_SIZE(sync));
     stw_be_p(expected + 0x806, 0x4321);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_accepted_context(const void *opaque)
@@ -969,7 +1022,7 @@ static void test_query_accepted_context(const void *opaque)
                   sizeof(expected));
     g_assert_cmpuint(ldl_be_p(expected + 0x97c), !=, 0x12345678);
     g_assert_cmpuint(lduw_be_p(expected + 0x806), !=, 0x9876);
-    qtest_quit(baseline);
+    shared_test_finish(baseline);
 
     qts = query_test_init();
     query_seed(qts, seed);
@@ -982,7 +1035,7 @@ static void test_query_accepted_context(const void *opaque)
     query_submit(qts, 0xabcdef01, 3, 0x5432);
     query_expect_defaults(expected, 0xabcdef01, 3, 0x5432);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_unpaired(void)
@@ -1004,7 +1057,7 @@ static void test_query_unpaired(void)
     query_expect_defaults(expected, 0xabcdef01, 3, 0x5432);
     stl_be_p(expected + 0x904, 0xfffffffb);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_zero_shadow_context(void)
@@ -1027,7 +1080,7 @@ static void test_query_zero_shadow_context(void)
     query_expect_defaults(expected, 0x12345678, 3, 0x9876);
     stl_be_p(expected + 0x904, 9);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_context_snapshot_failure(const void *opaque)
@@ -1047,7 +1100,7 @@ static void test_query_context_snapshot_failure(const void *opaque)
     query_words(qts, sync, ARRAY_SIZE(sync));
     stw_be_p(expected + 0x806, 0x4321);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 /*
@@ -1131,7 +1184,7 @@ static void test_query_index_formats(void)
         /* +0x908 to +0x913 keep their sentinels. */
         query_check_record(qts, expected, 0x1000 + i, 0x900, setters[i], 2);
     }
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 /* Format 14: three raw singles, from either the c580 or the ce80 word. */
@@ -1151,7 +1204,7 @@ static void test_query_float_colour(void)
         /* Exactly three operands: +0x924 keeps its sentinel. */
         query_check_record(qts, expected, 0x1800 + i, 0x914, setters[i], 4);
     }
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_int_colour(void)
@@ -1179,7 +1232,7 @@ static void test_query_int_colour(void)
             g_assert_cmphex(query_decode_13(v), ==, decoded[i][j]);
         }
     }
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_byte_colour(void)
@@ -1239,7 +1292,7 @@ static void test_query_byte_colour(void)
     query_assert_memory(qts, expected);
     g_assert_cmpuint(qtest_readl(qts, SGI_DMA_WORD_TEST_CONTROL +
                                 SGI_DMA_WORD_TEST_IRQ_WRITES), ==, 1);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 
     g_assert_true(g_file_get_contents(log_path, &log, NULL, &error));
     g_assert_no_error(error);
@@ -1267,7 +1320,7 @@ static void test_query_four_float_colour(void)
         query_check_record(qts, expected, 0x4000 + i, 0x914, setters[i], 5);
         g_assert_cmphex((uint32_t)ldl_be_p(expected + 0x928), ==, 0xc180cc19);
     }
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 static void test_query_normal_formats(void)
@@ -1288,7 +1341,7 @@ static void test_query_normal_formats(void)
         /* Three operands: +0x938 keeps its sentinel. */
         query_check_record(qts, expected, 0x5000 + i, 0x928, setters[i], 4);
     }
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 /*
@@ -1382,7 +1435,7 @@ static void test_query_save_round_trip(const void *opaque)
         g_assert_cmphex(query_decode_13(ldl_be_p(expected + 0x918)), ==,
                         0x3f800005);
     }
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 /* Replay ring attribute a, slot 0, from the page through the kernel port. */
@@ -1447,7 +1500,7 @@ static void test_query_edge_and_normal_survive(void)
     query_expect_words(expected, 0x928, mine + 2, 4);
     stl_be_p(expected + 0x978, 0x3000c02e);
     query_assert_memory(qts, expected);
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 /*
@@ -1468,7 +1521,7 @@ static void test_query_mixed_records(void)
         0x928, 0x92c, 0x930, 0x934, 0x950, 0x954, 0x958, 0x978,
     };
     uint8_t expected[0x2000], observed[0x2000];
-    QTestState *qts = query_test_init();
+    QTestState *qts = query_test_init_fresh();
     unsigned i;
 
     query_route_irq(qts);
@@ -1488,7 +1541,7 @@ static void test_query_mixed_records(void)
                   SGI_DMA_WORD_TEST_IRQ_SNAPSHOT,
                   observed, sizeof(observed));
     g_assert_cmpmem(observed, sizeof(observed), expected, sizeof(expected));
-    qtest_quit(qts);
+    shared_test_finish(qts);
 }
 
 int main(int argc, char **argv)
@@ -1631,5 +1684,16 @@ int main(int argc, char **argv)
         qtest_add_data_func(name, GUINT_TO_POINTER(i),
                             test_query_cancel_address);
     }
-    return g_test_run();
+    int ret = g_test_run();
+
+    if (shared_word_qts) {
+        qtest_quit(shared_word_qts);
+    }
+    if (shared_iommu_qts) {
+        qtest_quit(shared_iommu_qts);
+    }
+    if (shared_native_qts) {
+        qtest_quit(shared_native_qts);
+    }
+    return ret;
 }
