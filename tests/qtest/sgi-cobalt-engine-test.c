@@ -1970,7 +1970,7 @@ static void ram_with_one_cpu(void)
     }
 }
 
-/* The tile pool is opt in, and its thread count is bounded. */
+/* The tile pool has four threads by default, and the count is bounded. */
 static void render_threads_property(void)
 {
     QTestState *qts = qtest_initf("-machine visws320 -nic none");
@@ -1980,10 +1980,13 @@ static void render_threads_property(void)
     g_autofree char *err = NULL;
     char **env = g_get_environ();
 
-    g_assert_cmpint(qdict_get_int(rsp, "return"), ==, 0);
+    g_assert_cmpint(qdict_get_int(rsp, "return"), ==, 4);
     qobject_unref(rsp);
     qtest_quit(qts);
 
+    g_assert_true(machine_realizes_with(env, "off",
+        "-global sgi-cobalt-engine.x-render-threads=0", &err));
+    g_free(err);
     g_assert_true(machine_realizes_with(env, "off",
         "-global sgi-cobalt-engine.x-render-threads=8", &err));
     g_free(err);
