@@ -584,8 +584,17 @@ static void test_machine_serials(const void *data)
             "-drive if=none,id=sgi-ds1742-clock-io9,file=%s,format=raw",
             io9_data, io9_clock);
     }
-    qts = qtest_initf("-M %s %s %s %s -display none -S", c->args, prom_option,
-                      drive ? drive : "", io9_drives ? io9_drives : "");
+    if (!c->ip32 && c->networks) {
+        const char *rest = c->args + strlen(machine);
+
+        qts = qtest_initf("-M %s,emu-id=42%s %s %s %s -display none -S",
+                          machine, rest, prom_option,
+                          drive ? drive : "", io9_drives ? io9_drives : "");
+    } else {
+        qts = qtest_initf("-M %s %s %s %s -display none -S", c->args,
+                          prom_option, drive ? drive : "",
+                          io9_drives ? io9_drives : "");
+    }
     walk(qts, &inv, "/machine");
     check_identity_properties_robust(qts);
     if (c->ip32) {
@@ -597,7 +606,7 @@ static void test_machine_serials(const void *data)
     } else if (c->networks) {
         g_autofree char *networks = qtest_hmp(qts, "info network");
 
-        check_network_addresses(networks, c, 0);
+        check_network_addresses(networks, c, 42);
     }
     qtest_quit(qts);
     check_system_serials(&inv, c);
@@ -872,31 +881,6 @@ static void test_node_offsets(void)
     }
 }
 
-/*
- * Every onboard Ethernet the catalogue lists takes its address from the
- * machine's identity, not from QEMU's generated placeholder: with emu-id 42,
- * the address family's 08:00:69:e1:02:a0 plus the Ethernet's offset. An
- * Origin 3000 I-brick's IO7 once left its IOC3 unaddressed, so it showed
- * QEMU's default tail, 12:34:56.
- */
-static void test_network_addresses(const void *data)
-{
-    const MachineCase *c = data;
-    g_autofree char *machine = g_strndup(c->args, strcspn(c->args, ", "));
-    g_autofree char *networks = NULL;
-    g_autofree char *serial = NULL;
-
-    if (!qtest_has_machine(machine)) {
-        g_test_skip("machine not built in");
-        return;
-    }
-    if (sgi_skip_if_host_too_small(c->nodes)) {
-        return;
-    }
-    serial = serial_for_number(c, 42, NULL, NULL, NULL, &networks);
-    check_network_addresses(networks, c, 42);
-}
-
 /* One of each family is enough to show the serial reaches every kind of L1. */
 static bool case_checks_serial(const char *name)
 {
@@ -1087,13 +1071,6 @@ int main(int argc, char **argv)
             "sgi/synthetic-serial/%s", c->name);
 
         qtest_add_data_func(path, c, test_machine_serials);
-        /* Quick mode already checks network MACs in test_machine_serials. */
-        if (g_test_slow() && !c->ip32 && c->networks) {
-            g_autofree char *net_path = g_strdup_printf(
-                "sgi/synthetic-network/%s", c->name);
-
-            qtest_add_data_func(net_path, c, test_network_addresses);
-        }
         if (case_checks_serial(c->name)) {
             g_autofree char *serial_path = g_strdup_printf(
                 "sgi/synthetic-serial-number/%s", c->name);

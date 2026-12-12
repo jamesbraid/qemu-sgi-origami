@@ -401,6 +401,8 @@ static void append_cpu_memory(GPtrArray *args, QDict *o, int64_t memory_mib)
     }
 }
 
+static unsigned offering_l1_links(QDict *o);
+
 static void test_launch(const void *opaque)
 {
     const Launch *l = opaque;
@@ -506,11 +508,33 @@ static void test_launch(const void *opaque)
     }
     g_ptr_array_add(args, NULL);
 
-    status = run_qemu(args, mediaio ?
-        "{\"execute\":\"qom-get\",\"arguments\":{\"path\":"
-        "\"/machine/module0/io1/baseio/mio-ioc3/kbc\","
-        "\"property\":\"type\"}}\n" QTREE NETWORK : QTREE NETWORK,
-        &out, &err);
+    bool check_l1_behav = !l->pipe && !l->memory_mib && !l->scsi_targets &&
+                          !l->board_card && !l->all_networks &&
+                          offering_l1_links(o);
+    g_autoptr(GString) qmp = g_string_new(NULL);
+
+    if (mediaio) {
+        g_string_append(qmp,
+            "{\"execute\":\"qom-get\",\"arguments\":{\"path\":"
+            "\"/machine/module0/io1/baseio/mio-ioc3/kbc\","
+            "\"property\":\"type\"}}\n");
+    }
+    g_string_append(qmp, QTREE NETWORK);
+    if (check_l1_behav) {
+        static const char *const names[] = {
+            "node-board-name", "node-board-part", "node-board-revision" };
+
+        for (int64_t node = 0; node < nodes; node++) {
+            for (int i = 0; i < 3; i++) {
+                g_string_append_printf(qmp,
+                    "{\"execute\":\"qom-get\",\"arguments\":{\"path\":"
+                    "\"/machine/node%" PRId64 "/l1\",\"property\":\"%s\"},"
+                    "\"id\":\"l1b-%" PRId64 "-%d\"}\n",
+                    node, names[i], node, i);
+            }
+        }
+    }
+    status = run_qemu(args, qmp->str, &out, &err);
     for (guint i = 0; i < files->len; i++) {
         unlink(g_ptr_array_index(files, i));
     }
@@ -530,6 +554,17 @@ static void test_launch(const void *opaque)
                            machine->str, out);
         }
         g_assert_null(strstr(out, "\"error\""));
+    }
+    if (check_l1_behav) {
+        for (int64_t node = 0; node < nodes; node++) {
+            for (int i = 0; i < 3; i++) {
+                g_autofree char *want = g_strdup_printf(
+                    "{\"return\": \"\", \"id\": \"l1b-%" PRId64 "-%d\"}",
+                    node, i);
+
+                g_assert_nonnull(strstr(out, want));
+            }
+        }
     }
 }
 
@@ -619,6 +654,12 @@ static unsigned offering_l2_links(QDict *o)
     return count;
 }
 
+static unsigned offering_node_ioc3_lines(QDict *o);
+static void append_node_ioc3_args(GPtrArray *args, QDict *o,
+                                  GPtrArray *wanted);
+static void check_node_ioc3_lines(QTestState *qts, QDict *o,
+                                  GPtrArray *wanted);
+
 /*
  * The l1-node-link and l1-signals lines of an offering, applied as a
  * launcher does with the firmware setting on: every C-brick controller
@@ -629,10 +670,12 @@ static void test_l1_links(const void *opaque)
 {
     const Launch *l = opaque;
     QDict *o = l->offering;
+    bool check_ioc3 = offering_node_ioc3_lines(o) > 0;
     g_autoptr(GString) machine = g_string_new(
         qdict_get_str(o, "machine-options"));
     g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
     g_autoptr(GPtrArray) paths = g_ptr_array_new_with_free_func(g_free);
+    g_autoptr(GPtrArray) ioc3_wanted = g_ptr_array_new();
     g_autofree char *command = NULL;
     g_autofree char *prom = make_store("prom", 1476264);
     const QListEntry *e;
@@ -670,6 +713,9 @@ static void test_l1_links(const void *opaque)
     g_assert_cmpuint(paths->len, >, 0);
     g_ptr_array_add(args, g_strdup("-M"));
     g_ptr_array_add(args, g_strdup(machine->str));
+    if (check_ioc3) {
+        append_node_ioc3_args(args, o, ioc3_wanted);
+    }
     append_cpu_memory(args, o, 0);
     g_ptr_array_add(args, g_strdup("-bios"));
     g_ptr_array_add(args, g_strdup(prom));
@@ -687,46 +733,8 @@ static void test_l1_links(const void *opaque)
 
         g_assert_cmpstr(qdict_get_str(reply, "return"), ==, "sgi-l1-link");
     }
-    qtest_quit(qts);
-    unlink(prom);
-}
-
-/*
- * Without the firmware setting a C-brick's L1 is the model's, and the
- * node-board entry the firmware lines come from is not given to it.
- */
-static void test_l1_behavioural_identity(const void *opaque)
-{
-    const Launch *l = opaque;
-    QDict *o = l->offering;
-    g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
-    g_autofree char *command = NULL;
-    g_autofree char *prom = make_store("prom", 1476264);
-    QTestState *qts;
-
-    g_ptr_array_add(args, g_strdup("-M"));
-    g_ptr_array_add(args, g_strdup(qdict_get_str(o, "machine-options")));
-    append_cpu_memory(args, o, 0);
-    g_ptr_array_add(args, g_strdup("-bios"));
-    g_ptr_array_add(args, g_strdup(prom));
-    g_ptr_array_add(args, g_strdup("-nodefaults"));
-    g_ptr_array_add(args, g_strdup("-display"));
-    g_ptr_array_add(args, g_strdup("none"));
-    g_ptr_array_add(args, NULL);
-    command = g_strjoinv(" ", (char **)args->pdata);
-    qts = qtest_init(command);
-    for (int node = 0; node < qdict_get_int(o, "nodes"); node++) {
-        static const char *const names[] = {
-            "node-board-name", "node-board-part", "node-board-revision" };
-
-        for (int i = 0; i < 3; i++) {
-            g_autofree char *path = g_strdup_printf("/machine/node%d/l1", node);
-            g_autoptr(QDict) reply = qtest_qmp(
-                qts, "{'execute':'qom-get','arguments':"
-                "{'path':%s,'property':%s}}", path, names[i]);
-
-            g_assert_cmpstr(qdict_get_str(reply, "return"), ==, "");
-        }
+    if (check_ioc3) {
+        check_node_ioc3_lines(qts, o, ioc3_wanted);
     }
     qtest_quit(qts);
     unlink(prom);
@@ -798,22 +806,12 @@ static char *qom_string(QTestState *qts, const char *path, const char *prop)
     return g_strdup(qdict_get_str(reply, "return"));
 }
 
-/*
- * The second-node IOC3 lines of an offering, backed as a launcher does: each
- * must reach its I-brick's IOC3, and each SCSI adapter must be on that bus.
- */
-static void test_node_ioc3_lines(const void *opaque)
+static void append_node_ioc3_args(GPtrArray *args, QDict *o,
+                                  GPtrArray *wanted)
 {
-    const Launch *l = opaque;
-    QDict *o = l->offering;
-    g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
-    g_autoptr(GPtrArray) wanted = g_ptr_array_new();
-    g_autofree char *prom = make_store("prom", 1476264);
-    g_autofree char *command = NULL;
     const char *by_position[32] = { NULL };
     int64_t last = 0;
     const QListEntry *e;
-    QTestState *qts;
 
     QLIST_FOREACH_ENTRY(qdict_get_qlist(o, "serial-lines"), e) {
         QDict *line = qobject_to(QDict, qlist_entry_obj(e));
@@ -831,8 +829,6 @@ static void test_node_ioc3_lines(const void *opaque)
         g_ptr_array_add(wanted, line);
     }
     g_assert_cmpuint(wanted->len, >, 0);
-    g_ptr_array_add(args, g_strdup("-M"));
-    g_ptr_array_add(args, g_strdup(qdict_get_str(o, "machine-options")));
     for (int64_t i = 0; i <= last; i++) {
         if (by_position[i]) {
             g_ptr_array_add(args, g_strdup("-chardev"));
@@ -846,15 +842,13 @@ static void test_node_ioc3_lines(const void *opaque)
             g_ptr_array_add(args, g_strdup("null"));
         }
     }
-    append_cpu_memory(args, o, 0);
-    for (const char *const *word = (const char *const[]) {
-             "-bios", prom, "-nodefaults", "-display", "none", "-S", NULL };
-         *word; word++) {
-        g_ptr_array_add(args, g_strdup(*word));
-    }
-    g_ptr_array_add(args, NULL);
-    command = g_strjoinv(" ", (char **)args->pdata);
-    qts = qtest_init(command);
+}
+
+static void check_node_ioc3_lines(QTestState *qts, QDict *o,
+                                  GPtrArray *wanted)
+{
+    const QListEntry *e;
+
     for (guint i = 0; i < wanted->len; i++) {
         QDict *line = g_ptr_array_index(wanted, i);
         bool record = g_str_equal(qdict_get_str(line, "kind"), "record");
@@ -892,6 +886,35 @@ static void test_node_ioc3_lines(const void *opaque)
         }
         g_assert_true(found);
     }
+}
+
+/*
+ * The second-node IOC3 lines of an offering, backed as a launcher does: each
+ * must reach its I-brick's IOC3, and each SCSI adapter must be on that bus.
+ */
+static void test_node_ioc3_lines(const void *opaque)
+{
+    const Launch *l = opaque;
+    QDict *o = l->offering;
+    g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
+    g_autoptr(GPtrArray) wanted = g_ptr_array_new();
+    g_autofree char *prom = make_store("prom", 1476264);
+    g_autofree char *command = NULL;
+    QTestState *qts;
+
+    g_ptr_array_add(args, g_strdup("-M"));
+    g_ptr_array_add(args, g_strdup(qdict_get_str(o, "machine-options")));
+    append_node_ioc3_args(args, o, wanted);
+    append_cpu_memory(args, o, 0);
+    for (const char *const *word = (const char *const[]) {
+             "-bios", prom, "-nodefaults", "-display", "none", "-S", NULL };
+         *word; word++) {
+        g_ptr_array_add(args, g_strdup(*word));
+    }
+    g_ptr_array_add(args, NULL);
+    command = g_strjoinv(" ", (char **)args->pdata);
+    qts = qtest_init(command);
+    check_node_ioc3_lines(qts, o, wanted);
     qtest_quit(qts);
     unlink(prom);
 }
@@ -1015,17 +1038,6 @@ int main(int argc, char **argv)
                          '-');
             add_launch(path, l, test_l1_links);
         }
-        if (offering_l1_links(o)) {
-            Launch *l = g_new0(Launch, 1);
-            g_autofree char *path = g_strdup_printf(
-                "/sgi-catalogue-launch/%s/l1-behavioural", id);
-
-            l->offering = o;
-            g_ptr_array_add(launches, l);
-            g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
-                         '-');
-            add_launch(path, l, test_l1_behavioural_identity);
-        }
         /* Every memory size an O2 offering lists launches. */
         if (g_str_has_prefix(qdict_get_str(o, "machine-options"), "o2")) {
             QDict *memory = qdict_get_qdict(o, "memory-per-node-mib");
@@ -1078,7 +1090,7 @@ int main(int argc, char **argv)
                          '-');
             add_launch(path, l, test_launch);
         }
-        if (offering_node_ioc3_lines(o)) {
+        if (offering_node_ioc3_lines(o) && !offering_l1_links(o)) {
             Launch *l = g_new0(Launch, 1);
             g_autofree char *path = g_strdup_printf(
                 "/sgi-catalogue-launch/%s/node-ioc3-lines", id);
