@@ -537,9 +537,10 @@ Model limits
   ``0xc0000`` are *unknown* and not modelled.
 - The register window has no configuration-space mirror, the VGA misc alias is
   not mapped, and the microcode is not executed (the table above).
-- The CRT on the VGA connector is the model's choice. No vertical-blank
-  interrupt is raised, so a wait for one in the driver times out after a second
-  (frame-buffer creation, mode set and fences do not wait); the DVI-I and
+- The CRT on the VGA connector is the model's choice. Each running head
+  raises the card's vertical-blank interrupt once a frame while the driver has
+  it enabled (:ref:`sgi-ati-r300-interrupts`), through the same INTA path as
+  the software interrupt; no hot-plug interrupt is raised, and the DVI-I and
   S-video connectors have nothing attached.
 - The R420's 4x multisample colour order and Hyper-Z tables are not modelled
   (:ref:`sgi-ati-r300-r420`), and its own AGP status, memory size and option

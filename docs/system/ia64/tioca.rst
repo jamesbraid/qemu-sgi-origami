@@ -383,7 +383,12 @@ in bits 63:56 of the value and the rest 0. A pin that stays high stores once.
 The PROM points that address at a TIO interrupt slot's trigger (*software
 expectation*); what the chip stores there is *unknown*, so the store is an
 *approximation*. INTA and INTB use their own registers and never the error
-one.
+one. The PROM's allocator at ``0xffb7cf30`` stores each card line's destination
+and clears ``ca_int_mask`` bits 17 and 19 (18 and 20 for INTB), a *software
+expectation* from the image listing in the chips repository
+(``platforms/sn2/prism-t2-kernel.md`` section 3 at ``851cbb27``). The model
+neither gates the store on bit 17 nor sets ``ca_int_status`` bit 17 while the
+pin is high: *not modelled*, and what the chip does with them is *unknown*.
 
 The error interrupt is one level, the unmasked bits of ``ca_int_status``
 (*approximation*: only the GART fetch error sets a bit here). When the level

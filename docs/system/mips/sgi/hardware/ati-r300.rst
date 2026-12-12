@@ -511,9 +511,10 @@ units of 8 pixels (the driver writes it into both halves of the register),
 ``CRTC_OFFSET`` and ``MC_FB_LOCATION``. A linear surface sets none of the tile
 bits. The legacy pixel clock is not decoded: the PLL writes store, the
 atomic-update flag reads clear (as above) and the picture never waits on a lock.
-No vertical-blank interrupt is raised (as above), so a wait for one times out
-after a second in the driver; mode set, the frame-buffer console and fences do
-not wait for it.
+A running head raises a vertical-blank interrupt once a frame while the driver
+has it enabled (:ref:`sgi-ati-r300-interrupts`), so a wait for one, or a page
+flip, completes; mode set, the frame-buffer console and fences do not wait for
+it.
 
 .. _sgi-ati-r300-cp:
 
@@ -617,9 +618,59 @@ write of bit 25 to ``GEN_INT_STATUS``. That is the whole sequence of the Onyx4
 diagnostics' interrupt test (fire, wait for at least one interrupt, acknowledge,
 then none may arrive, and none after the enable is cleared;
 :src:`voyager a31c7fd software/diagnostics/olsg-sync-tests.md`), a
-*software expectation*; the fire shows at the next pump, not at the write. The
-model raises no vertical-blank interrupt (see :ref:`sgi-ati-r300-display`
-for the head timing registers).
+*software expectation*; the fire shows at the next pump, not at the write.
+
+The vertical-blank sources are bit 0 for head 1 and bit 9 for head 2 in both
+registers (Linux's names for them are the vertical-blank enable and status
+bits; :src:`voyager 3f9e7b23 software/linux-sn2/r300-interrupts.md`), a
+*software expectation*, as is the layout of the whole pair: no guide for the
+R300 or R420 defines them. (The M56 register reference, RRG-216M56-03oOEM,
+defines registers of the same names with a different layout, for a later
+generation of chip.) A running head (``CRTC_GEN_CNTL`` bit 25, or its
+head 2 form) raises its bit in ``GEN_INT_STATUS`` at the first blank line of
+each frame, the moment ``CRTC_STATUS`` bit 0 rises, and the line stays up
+while the status and the enable intersect. The status clears on a write of
+1, the acknowledge Linux makes by writing back what it read. The enable that
+counts is the one in force when the event happens. Linux's wait for a vertical
+blank ends only when the head's frame counter has also moved, so the counter
+(``CRTC_CRNT_FRAME`` at ``0x214``, ``CRTC2_CRNT_FRAME`` at ``0x314``) counts
+frames of 60 Hz from device time while the head runs, 21 bits wide, and reads
+zero while it is stopped (the same convention as the line registers). Linux
+adds one to the count from the first blank line to the end of the frame, so the
+counter steps where the frame wraps, not at the first blank line.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Fact
+     - Rating
+   * - Bits 0 and 9 of both registers, write-1-to-clear status
+     - software expectation (Linux)
+   * - ``CRTC_CRNT_FRAME`` is what Linux reads as the vertical-blank count
+     - software expectation (Linux)
+   * - The event at the first blank line, the counter stepping at the frame
+       wrap
+     - inferred, from the count Linux builds (it adds one from the first blank
+       line to the frame's end) and from the line registers it reads with it
+   * - INTA is the level of status AND enable
+     - inferred: no public text states it for these chips
+   * - An event with its enable clear sets nothing
+     - approximation: whether the hardware latches a masked event is unknown
+       (Linux's disable path reads and acknowledges status, which is
+       consistent with either, and the M56 reference's remark that status
+       "can be polled and acknowledged even if interrupts are disabled" is a
+       datapoint from a different chip that does not transfer); the model
+       keeps no timer for a head nobody asked an interrupt of
+   * - A frame of exactly 60 Hz, phase from device time, not the enable
+     - approximation, as the head timing registers below
+   * - The counter reads zero while the head is stopped; the status survives
+       a stop
+     - approximation: no source says what the counter does
+
+A hot-plug event (bits 4 and 10) is not raised: nothing in the model changes the
+monitor at run time, and the VGA connector is polled by the driver. Bits 1 to 3,
+5 to 8, 11 to 24 and 27 to 31 never set and store nothing. Bit 19 (graphics
+idle) is defined and unused by Linux, so it never sets either.
 
 .. _sgi-ati-r300-draw:
 
@@ -1533,8 +1584,11 @@ The frame period is fixed at 60 Hz and the phase is device time, not the
 moment the head was enabled, an *approximation*: the pixel clock is not decoded
 from the PLL, and no source says the counter restarts at the enable. A stopped
 head reads zero. The registers are read at the last pump, which a read of any
-of them runs first. The bit ``CRTC_VBLANK_SAVE`` (bit 1) is not modelled, and
-no vertical-blank interrupt is raised.
+of them runs first, as does a read of the frame counter. The bit
+``CRTC_VBLANK_SAVE`` (bit 1) is not modelled. The vertical-blank interrupt of
+the same frame is in :ref:`sgi-ati-r300-interrupts`; it needs a pump at each
+first blank line, which the card asks the machine's virtual clock for, not the
+host's.
 
 ``0xd18`` and ``0xd1c`` hold the DAC's signature of the picture while
 ``DAC_CNTL`` (``0x58``) bits 19 and 20 are both set: blue in ``0xd18`` bits 9:0,
@@ -1662,8 +1716,9 @@ Model limits
 - No x86 option ROM environment: the guest firmware runs the ROM, and the model
   supplies the card's side of its accesses. The card decodes the three BARs and
   the legacy VGA ports and aperture, and nothing else.
-- No display timing: no vertical retrace, no retrace interrupt, no line
-  counter.
+- Display timing is a fixed 60 Hz frame from device time: no pixel clock, no
+  sync or hot-plug interrupt, and the vertical-blank interrupt only for an
+  enabled event (:ref:`sgi-ati-r300-interrupts`).
 - The 3D path is the subset above; the rest is refused, not emulated.
 - The engine draws in the board memory directly, and in system memory through
   the card's DMA (:ref:`sgi-ati-r300-gtt`); BAR 0 is the board memory, except
