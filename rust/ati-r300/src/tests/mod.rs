@@ -27,6 +27,7 @@ mod tile_ib;
 mod tiled;
 mod tiling;
 mod tiling_vectors;
+mod vblank;
 
 use std::sync::{Arc, Mutex};
 

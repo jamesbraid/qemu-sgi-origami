@@ -34,6 +34,11 @@ const EVENT_CAP: usize = 256;
 /// Distinct causes noted before further ones are dropped, so guest input cannot grow the set.
 const NOTE_CAP: usize = 1024;
 
+/// One frame of the fixed 60 Hz timing both heads keep.
+const FRAME_NS: u64 = 1_000_000_000 / 60;
+/// `CRTC_CRNT_FRAME` is 21 bits wide (Linux's `max_vblank_count` for these chips).
+const FRAME_COUNT_MASK: u64 = 0x1f_ffff;
+
 /// A draw or clear for the back end, in stream order. `generation` is the
 /// state block's `generation()` when the packet was parsed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -140,6 +145,9 @@ pub struct Cp<M: HostMem> {
     stats: Stats,
     /// Device time as of the last pump, for the head timing registers.
     now_ns: u64,
+    /// Per head, the last frame whose first blank line is accounted for while the head runs and
+    /// its vertical-blank interrupt is enabled; `None` while either is off.
+    vb_seen: [Option<i64>; 2],
     /// The monitor on the DDC pads, if the shell attached one.
     mon: Monitor,
 }
@@ -185,6 +193,7 @@ impl<M: HostMem> Cp<M> {
             fault_posted: false,
             stats: Stats::default(),
             now_ns: 0,
+            vb_seen: [None; 2],
             mon: Monitor::new(0),
         }
     }
@@ -234,6 +243,7 @@ impl<M: HostMem> Cp<M> {
             fault_posted,
             stats,
             now_ns: _,
+            vb_seen,
             mon,
         } = self;
         let memory = st.memory();
@@ -246,6 +256,7 @@ impl<M: HostMem> Cp<M> {
         (*rptr, *wptr, *since_wb, *last_wb, *ib) = (0, 0, 0, None, [None, None]);
         me_ram.fill(0);
         (*me_addr, *me_hi, *int_status) = (0, 0, 0);
+        *vb_seen = [None; 2];
         (*stalled, *hung, *exec, *ib_start, *wait) = (false, false, Level::Ring, None, false);
         (*hang_why, *reset_3d) = (None, false);
         ops.clear();
@@ -435,6 +446,8 @@ impl<M: HostMem> Cp<M> {
         (self.exec, self.ib_start, self.wait) = (Level::Ring, None, false);
         self.ops.clear();
         (self.queued, self.issued, self.retired) = (0, 0, 0);
+        // The next pump finds the frame the restored clock is in, without raising an event for it.
+        self.vb_seen = [None; 2];
         self.update_levels();
         Ok(())
     }
@@ -528,6 +541,8 @@ impl<M: HostMem> Cp<M> {
             regs::MC_STATUS => regs::MC_STATUS_IDLE,
             regs::CRTC_STATUS => self.head_timing(Head::One).1,
             regs::CRTC2_STATUS => self.head_timing(Head::Two).1,
+            regs::CRTC_CRNT_FRAME => self.frame_count(Head::One),
+            regs::CRTC2_CRNT_FRAME => self.frame_count(Head::Two),
             regs::CRTC_VLINE => self.head_timing(Head::One).0,
             regs::CRTC2_VLINE => self.head_timing(Head::Two).0,
             regs::VAP_PVS_VECTOR_INDX => self.st.pvs_position().0,
@@ -542,21 +557,83 @@ impl<M: HostMem> Cp<M> {
         }
     }
 
-    /// A head's line counter and vertical blank bit at the last pump. *Approximation*: a fixed
-    /// 60 Hz frame, phase from device time, not the enable edge.
-    fn head_timing(&self, head: Head) -> (u32, u32) {
-        const FRAME_NS: u64 = 1_000_000_000 / 60;
+    /// A running head's lines a frame and shown lines.
+    fn head_lines(&self, head: Head) -> Option<(u64, u64)> {
         let (gen, vtd) = match head {
             Head::One => (0x50, 0x208),
             Head::Two => (0x3f8, 0x308),
         };
         if self.st.reg(gen) >> 25 & 1 == 0 {
-            return (0, 0);
+            return None;
         }
         let v = self.st.reg(vtd);
-        let (total, disp) = (u64::from(v & 0x7ff) + 1, u64::from(v >> 16 & 0x7ff) + 1);
+        Some((u64::from(v & 0x7ff) + 1, u64::from(v >> 16 & 0x7ff) + 1))
+    }
+
+    /// A head's line counter and vertical blank bit at the last pump. *Approximation*: a fixed
+    /// 60 Hz frame, phase from device time, not the enable edge.
+    fn head_timing(&self, head: Head) -> (u32, u32) {
+        let Some((total, disp)) = self.head_lines(head) else {
+            return (0, 0);
+        };
         let line = self.now_ns % FRAME_NS * total / FRAME_NS;
         ((line as u32) << 16, u32::from(line >= disp))
+    }
+
+    /// `CRTC_CRNT_FRAME`: frames of device time, stepping where the line counter wraps.
+    /// *Approximation*: no source says where it starts or what it reads while stopped.
+    fn frame_count(&self, head: Head) -> u32 {
+        match self.head_lines(head) {
+            Some(_) => ((self.now_ns / FRAME_NS) & FRAME_COUNT_MASK) as u32,
+            None => 0,
+        }
+    }
+
+    /// When in a frame a running head's first blank line comes: the instant `head_timing`'s
+    /// blank bit rises. None for a stopped head and one that shows every line.
+    fn blank_start(&self, head: Head) -> Option<u64> {
+        let (total, disp) = self.head_lines(head)?;
+        (disp < total).then(|| (disp * FRAME_NS).div_ceil(total))
+    }
+
+    /// The frame (-1 before the first) whose first blank line is the latest at or before now.
+    fn latest_blank(&self, start: u64) -> i64 {
+        let frame = (self.now_ns / FRAME_NS) as i64;
+        frame - i64::from(self.now_ns % FRAME_NS < start)
+    }
+
+    /// Raise a head's vertical-blank status once for the first blank lines since the last look.
+    /// Only a running head with its enable set is watched (*approximation*, see the manual page).
+    fn vblank_sync(&mut self) {
+        let cntl = self.st.reg(regs::GEN_INT_CNTL);
+        for (i, head, bit) in [
+            (0, Head::One, regs::INT_CRTC_VBLANK),
+            (1, Head::Two, regs::INT_CRTC2_VBLANK),
+        ] {
+            let latest = self
+                .blank_start(head)
+                .filter(|_| cntl & bit != 0)
+                .map(|start| self.latest_blank(start));
+            match (latest, self.vb_seen[i]) {
+                (Some(l), Some(seen)) if l <= seen => continue,
+                (Some(_), Some(_)) => self.int_status |= bit,
+                _ => {}
+            }
+            self.vb_seen[i] = latest;
+        }
+        self.update_levels();
+    }
+
+    /// The next first blank line of a head that is waiting for one.
+    fn next_blank(&self) -> Option<u64> {
+        [Head::One, Head::Two]
+            .into_iter()
+            .zip(self.vb_seen)
+            .filter_map(|(head, seen)| {
+                let start = self.blank_start(head).filter(|_| seen.is_some())?;
+                Some((self.latest_blank(start) + 1) as u64 * FRAME_NS + start)
+            })
+            .min()
     }
 
     /// The aligned register an 8-, 16- or 32-bit access at `off` lies in and its first bit.
@@ -628,11 +705,11 @@ impl<M: HostMem> Cp<M> {
         self.pull(PULL_PACKETS);
         self.write_back();
         self.int_status |= std::mem::take(&mut self.fire);
-        self.update_levels();
+        self.vblank_sync();
         Pump {
             idle: self.idle(),
             events: !self.events.is_empty(),
-            next_deadline: None,
+            next_deadline: self.next_blank(),
             irq_levels: self.irq_levels(),
         }
     }
@@ -743,7 +820,7 @@ impl<M: HostMem> Cp<M> {
                     )
                 });
             }
-            regs::GEN_INT_CNTL => self.update_levels(),
+            regs::GEN_INT_CNTL | 0x50 | 0x3f8 | 0x208 | 0x308 => self.vblank_sync(),
             regs::GEN_INT_STATUS => {
                 // Write one to clear; bit 26 fires the software interrupt, shown as bit 25 (Linux r100).
                 self.int_status &= !(val & !regs::INT_SW_FIRE);
