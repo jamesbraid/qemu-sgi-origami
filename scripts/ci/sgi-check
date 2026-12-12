@@ -1497,24 +1497,36 @@ def json_test_results(build_path, logbase):
 
 
 def full_qtest(build, index, count):
-    """Run one of count roughly equal shares of the MIPS64 and IA-64 qtests."""
+    """Run one of count roughly equal shares of the MIPS64 qtests.
+
+    Only the last shard (index == count) also builds and runs the IA-64
+    qtests, so earlier shards do not compile ia64-softmmu redundantly.
+    """
+    include_ia64 = index == count
     every = build.path / 'full-qtest.all'
-    build.list_meson_tests(every, '--suite', 'qemu:qtest-mips64',
-                           '--suite', 'qemu:qtest-ia64')
-    tests = [test for test in every.read_text(encoding='utf-8').split()
-             if test not in IA64_QTESTS_EXCLUDED]
-    # Every job must split the same list, and a build without the target
-    # would drop its tests without a failure.
-    if not any(test.startswith('qtest-ia64/') for test in tests):
+    suites = ['--suite', 'qemu:qtest-mips64']
+    if include_ia64:
+        suites.extend(['--suite', 'qemu:qtest-ia64'])
+    build.list_meson_tests(every, *suites)
+    all_tests = [test for test in every.read_text(encoding='utf-8').split()
+                 if test not in IA64_QTESTS_EXCLUDED]
+    mips_tests = [test for test in all_tests
+                  if not test.startswith('qtest-ia64/')]
+    ia64_tests = [test for test in all_tests
+                  if test.startswith('qtest-ia64/')]
+    if include_ia64 and not ia64_tests:
         sys.exit(f'no ia64 qtests registered; configure with the '
                  f'{IA64_TARGET} target (sgi-check build --ia64)')
     shards, finishes = qtest_shards(
-        tests, read_durations(QTEST_DURATIONS), count,
+        mips_tests, read_durations(QTEST_DURATIONS), count,
         functional_preload(count))
     share = shards[index - 1]
+    if include_ia64:
+        share = sorted(share + ia64_tests)
     if not share:
         sys.exit(f'qtest shard {index} of {count} has no tests')
-    print(f'qtest shard {index} of {count}: {len(share)} of {len(tests)} '
+    total_tests = len(mips_tests) + (len(ia64_tests) if include_ia64 else 0)
+    print(f'qtest shard {index} of {count}: {len(share)} of {total_tests} '
           f'tests, estimated to finish {finishes[index - 1] / 60:.1f} '
           f'minutes after its job starts testing (the slowest share: '
           f'{max(finishes) / 60:.1f})', flush=True)
