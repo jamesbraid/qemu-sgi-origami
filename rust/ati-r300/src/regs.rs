@@ -44,6 +44,8 @@ pub const DAC_CRC_R: u32 = 0xd1c;
 pub const CRTC_STATUS: u32 = 0x5c;
 pub const DAC_CNTL2: u32 = 0x7c;
 pub const CRTC2_STATUS: u32 = 0x3fc;
+pub const CRTC_CRNT_FRAME: u32 = 0x214;
+pub const CRTC2_CRNT_FRAME: u32 = 0x314;
 pub const CRTC_VLINE: u32 = 0x210;
 pub const CRTC2_VLINE: u32 = 0x310;
 pub const RBBM_SOFT_RESET: u32 = 0xf0;
@@ -108,6 +110,9 @@ pub mod rb_cntl {
 /// interrupt that appears as bit 25.
 pub const INT_SW: u32 = 1 << 25;
 pub const INT_SW_FIRE: u32 = 1 << 26;
+/// The vertical-blank bits of `GEN_INT_CNTL` and `GEN_INT_STATUS`, head 1 and head 2.
+pub const INT_CRTC_VBLANK: u32 = 1 << 0;
+pub const INT_CRTC2_VBLANK: u32 = 1 << 9;
 
 /// `RBBM_SOFT_RESET` bit that resets the command processor (Linux `radeon_reg.h`).
 pub const SOFT_RESET_CP: u32 = 1;
