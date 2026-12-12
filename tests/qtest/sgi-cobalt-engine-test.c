@@ -1364,12 +1364,11 @@ static void wait_stop(QTestState *qts)
     g_assert_not_reached();
 }
 
-/* x-gpu-lazy-writeback: a stop precedes the pixels, a window read lands them */
+/* x-gpu=gpu is lazy: a stop precedes the pixels, a window read lands them */
 static void gpu_lazy_writeback(void)
 {
     g_autofree uint8_t *want = g_malloc(TILE_BYTES);
     g_autofree uint8_t *got = g_malloc(TILE_BYTES);
-    const char *lazy = "-global sgi-cobalt-engine.x-gpu-lazy-writeback=on";
     QTestState *cpu, *qts;
     uint32_t p[64], v;
 
@@ -1377,7 +1376,7 @@ static void gpu_lazy_writeback(void)
         return;
     }
     cpu = start_mode("on", "");
-    qts = start_mode("gpu", lazy);
+    qts = start_mode("gpu", "");
     triangle_ring(cpu, p);
     start_ring(cpu);
     settle(cpu);
@@ -1990,26 +1989,6 @@ static void render_threads_property(void)
     g_strfreev(env);
 }
 
-/* x-gpu-lazy-writeback is opt in and needs the GPU back end. */
-static void lazy_writeback_needs_the_gpu(void)
-{
-    const char *lazy = "-global sgi-cobalt-engine.x-gpu-lazy-writeback=on";
-    g_autofree char *err = NULL;
-    char **env = g_get_environ();
-
-    g_assert_false(machine_realizes_with(env, "off", lazy, &err));
-    g_assert_nonnull(strstr(err, "x-gpu-lazy-writeback needs x-gpu=gpu"));
-    g_free(err);
-    g_assert_false(machine_realizes_with(env, "on", lazy, &err));
-    g_assert_nonnull(strstr(err, "x-gpu-lazy-writeback needs x-gpu=gpu"));
-    g_free(err);
-    err = NULL;
-    if (need_gpu()) {
-        g_assert_true(machine_realizes_with(env, "gpu", lazy, &err));
-    }
-    g_strfreev(env);
-}
-
 static void run_with(const void *fn, const char *mode);
 
 static void run_ram(const void *fn)
@@ -2035,6 +2014,18 @@ static void add_ram(const char *name, void (*fn)(void))
 
     qtest_add_data_func(inline_path, fn, run_ram);
     qtest_add_data_func(thread_path, fn, run_ram_gpu);
+}
+
+/* Properties that were removed are unknown, not silently ignored. */
+static void removed_properties_are_refused(void)
+{
+    g_autofree char *err = NULL;
+    char **env = g_get_environ();
+
+    g_assert_false(machine_realizes_with(env, "off",
+        "-global sgi-cobalt-engine.x-gpu-lazy-writeback=on", &err));
+    g_assert_nonnull(strstr(err, "x-gpu-lazy-writeback"));
+    g_strfreev(env);
 }
 
 static void run_with(const void *fn, const char *mode)
@@ -2162,8 +2153,8 @@ int main(int argc, char **argv)
                    ram_refuses_two_cpus);
     qtest_add_func("/sgi-cobalt-engine/render-threads",
                    render_threads_property);
-    qtest_add_func("/sgi-cobalt-engine/x-gpu-lazy-writeback/needs-the-gpu",
-                   lazy_writeback_needs_the_gpu);
+    qtest_add_func("/sgi-cobalt-engine/removed-properties",
+                   removed_properties_are_refused);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);

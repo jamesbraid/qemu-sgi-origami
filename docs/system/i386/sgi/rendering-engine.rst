@@ -405,7 +405,7 @@ windows is *unknown*: the miniport touches no memory-controller register.
 
 A CPU access to a buffer window (ids 2, 5 and 6) stays a bus access that the
 device serves, and never waits for the engine or the tile pool (except with
-``x-gpu-lazy-writeback``, for a frame the GPU holds newer). It reads or
+``x-gpu=gpu``, for a frame the GPU holds newer). It reads or
 writes guest memory through the pool's translation as the CPU last saw it, and
 the inline engine does not settle the pool after it. The window is not mapped
 as RAM because a line is 8 KiB while its memory is one row of a tile, 128 to
@@ -1462,20 +1462,21 @@ therefore sees its own stores to the pool at once and in program order, as for
 RAM (*approximation*: the model treats the window as a view of the pool's
 memory, as above, and whether the hardware posts such a store is *unknown*).
 
-The CPU's accesses to the four buffer windows do not wait for the thread
-either (but see ``x-gpu-lazy-writeback`` below): they reach the buffer's memory as it stands through the same copy of
-the descriptors and table, which the shell updates on the CPU's own table and
-descriptor writes before the processor applies them, so a window access after
-a table write goes through the new entry. That needs no wait because the
-contract puts every CPU access to a render target behind a finish or sync node
-(*software expectation*, the completion points of the 5.2.4 ICD and miniport);
-a guest that reads a buffer while a draw it has not waited for runs sees the
-memory as it stands (*approximation*). With a trace file a window access waits
-for the thread, so the trace keeps the order of the guest's accesses. The
-shell waits for the thread when the guest stops, on reset, before the engine's
-state is saved or loaded, and for the GPU back end's test hooks. The screen
-dump does not wait: Arsenic reads guest RAM while the thread may still draw, so
-a dump taken during a frame may show part of it (*approximation*).
+The CPU's accesses to the four buffer windows do not wait for the thread either
+(but see lazy write-back below): they reach the buffer's memory as it stands
+through the same copy of the descriptors and table, which the shell updates on
+the CPU's own table and descriptor writes before the processor applies them, so
+a window access after a table write goes through the new entry. That needs no
+wait because the contract puts every CPU access to a render target behind a
+finish or sync node (*software expectation*, the completion points of the 5.2.4
+ICD and miniport); a guest that reads a buffer while a draw it has not waited
+for runs sees the memory as it stands (*approximation*). With a trace file a
+window access waits for the thread, so the trace keeps the order of the guest's
+accesses. The shell waits for the thread when the guest stops, on reset, before
+the engine's state is saved or loaded, and for the GPU back end's test hooks.
+The screen dump does not wait: Arsenic reads guest RAM while the thread may
+still draw, so a dump taken during a frame may show part of it
+(*approximation*).
 
 The thread never asks QEMU which RAM the CPU wrote. A GPU back end that holds
 copies of RAM pages reads the guest's copy of every page a batch needs and
@@ -2221,10 +2222,12 @@ submission slower on a loaded host. The property is ignored without the GPU
 back end, that is with ``x-gpu`` ``off`` or ``on``. A crate test checks that
 the thread starts, sleeps and wakes; the qtest does not run it.
 
-``-global sgi-cobalt-engine.x-gpu-lazy-writeback=on`` (``on`` or ``off``, default
-``off``; refused at realize without ``x-gpu=gpu``) completes a finish or sync
-node, an idle stop and a context dump when the batch that holds their pixels
-has been submitted, not when its readback has landed. The pages the kernels
+Lazy write-back
+---------------
+
+With ``x-gpu=gpu`` a finish or sync node, an idle stop and a context dump
+complete when the batch that holds their pixels has been submitted, not when its
+readback has landed. There is no eager mode to choose. The pages the kernels
 stored to stay newer in the pool than in guest RAM, and are written back when
 something looks at them:
 
@@ -2233,8 +2236,7 @@ something looks at them:
   for the write-back even when the processor is idle; a CPU write of a table
   entry that points the pool window at such frames, or of descriptor 0, does
   the same, and so does a table-load packet that does either;
-* a stop, save, reset or scan-out compose writes back every page, as without
-  the property;
+* a stop, save, reset or scan-out compose writes back every page;
 * once the pages stored to and not queued pass an eighth of the pool, a
   readback is queued that no marker waits for.
 
@@ -2244,8 +2246,8 @@ host buffer (``glReadPixels``, a copy from the screen), whose bytes the driver
 reads after its finish, and a store to a page the pool window aliases as RAM.
 A clear into a flat buffer is refused, since the kernels clear tile addresses.
 A guest store to a page the pool holds newer pixels of, by a path that is not a
-buffer window, is merged by the write-back as it is without the property (the
-bytes the batch changed win, the others stay) and is not detected.
+buffer window, is merged by the write-back (the bytes the batch changed win,
+the others stay) and is not detected.
 ``x-prof-stats`` counts ``lazy-markers``, ``eager-markers``,
 ``lazy-bound-readbacks`` and the accesses that wrote back (``ap-flushes``).
 
@@ -2255,43 +2257,43 @@ and the drivers reach tile memory through the windows (*software expectation*,
 ``software/windows/engine-readbacks.md`` of the cobalt repository). That no guest reads or stores to tile memory by another path is
 *inferred*, from the contract and from the graphics memory being carved out of
 the operating system's own, and cannot be tested. A QMP or monitor read of a
-render target's guest RAM while the machine runs sees the pixels of the last
-write-back (*approximation*); a stopped machine sees all of them.
+render target's guest RAM, or a debugger's, while the machine runs sees the
+pixels of the last write-back and so may be stale (*approximation*); a stopped
+machine sees all of them.
 
-The completion is the *approximation* this property adds: a marker is published
-once its batch is submitted, so a GPU failure after the submission is found at
-the next look of the processor, which polls while batches are in flight, with
-the completion already out. The guest may see the owner bit clear and the stop
-interrupt for work that never completes, until the machine stops with the
-device fault; nothing it saw leaves the machine. Without the property the
-failure is found before any completion. The cargo test
+The completion is the *approximation* lazy write-back adds: a marker is
+published once its batch is submitted, so a GPU failure after the submission is
+found at the next look of the processor, which polls while batches are in
+flight, with the completion already out. The guest may see the owner bit clear
+and the stop interrupt for work that never completes, until the machine stops
+with the device fault; nothing it saw leaves the machine. The cargo test
 ``a_lazy_marker_is_published_for_a_batch_whose_failure_comes_after`` holds the
-difference.
+difference between completing at submission and at the readback.
 
 Device fault
 ------------
 
-A GPU failure or timeout during any command is a device fault: an adapter
-that is lost, refuses a submission or a map, fails a readback, reports a
-validation error, or does not answer a wait in time. It covers every kind of
-batch (3D draws, pixel transfers, a scan-out compose) and a device lost between
-commands. The engine stops: the batches not yet written back are lost (with
-``x-gpu-lazy-writeback`` that includes batches whose completion the guest saw), their
-nodes are not handed back, nothing after them runs on the GPU, and the CPU does
-not redraw them. A batch is not waited for when it is submitted, so a failure
-shows at the next call that waits or at the next check of the device, not at
-the batch; it is found before any page is written back and before any node is
+A GPU failure or timeout during any command is a device fault: an adapter that
+is lost, refuses a submission or a map, fails a readback, reports a validation
+error, or does not answer a wait in time. It covers every kind of batch (3D
+draws, pixel transfers, a scan-out compose) and a device lost between commands.
+The engine stops: the batches not yet written back are lost (with lazy
+write-back that includes batches whose completion the guest saw), their nodes
+are not handed back, nothing after them runs on the GPU, and the CPU does not
+redraw them. A batch is not waited for when it is submitted, so a failure shows
+at the next call that waits or at the next check of the device, not at the
+batch; it is found before any page is written back and before any node is
 handed back or any interrupt cause posted, so no completion is published after
-a failure, except with ``x-gpu-lazy-writeback``, where a completion published at
-the submission can precede it (the qtest makes the next batch fail, or the device be lost, and
-checks that the machine stops with one error line and that the finish node
-behind the failure never completes).
-QEMU reports one error line, naming the adapter, the kind of batch and the
-adapter's message, and stops the machine in the ``internal-error`` run state
-(``query-status`` shows it). The real board has no engine that loses a batch,
-so the stop is an *approximation* of one that never fails, chosen over drawing
-on with lost pixels. Restart QEMU with ``x-gpu=off`` or ``on`` to run the
-guest on the CPU engine.
+a failure, except that lazy write-back publishes a completion at the
+submission, which can precede it (the qtest makes the next batch fail, or the
+device be lost, and checks that the machine stops with one error line and that
+the finish node behind the failure never completes). QEMU reports one error
+line, naming the adapter, the kind of batch and the adapter's message, and
+stops the machine in the ``internal-error`` run state (``query-status`` shows
+it). The real board has no engine that loses a batch, so the stop is an
+*approximation* of one that never fails, chosen over drawing on with lost
+pixels. Restart QEMU with ``x-gpu=off`` or ``on`` to run the guest on the CPU
+engine.
 
 A primitive or state the kernels do not take (above) is a fault too: the engine
 stops as for a lost batch, and the one error line names the adapter and what is

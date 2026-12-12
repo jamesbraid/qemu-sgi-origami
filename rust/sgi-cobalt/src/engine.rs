@@ -76,7 +76,7 @@ pub struct PoolMap {
     tlb: Box<[AtomicU64; TLB_ENTRIES]>,
     /// Counts changes of the descriptor or table, for a shell that mirrors them.
     gen: AtomicU64,
-    /// Page frames the GPU holds newer pixels of than guest RAM (`x-gpu-lazy-writeback`).
+    /// Page frames the GPU holds newer pixels of than guest RAM (`x-gpu=gpu`).
     stale: Arc<Stale>,
 }
 
