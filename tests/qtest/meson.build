@@ -99,6 +99,9 @@ slow_qtests = {
   # 24 to 87 s at load average 160 to 390 (about 7 s in CI), 2026-12-12; three
   # times the slowest, rounded up.
   'octane-vpro-test': 270,
+  # 24 to 92 s at load average 170 to 390 (5 to 7 s in CI), 2026-12-12; three
+  # times the slowest, rounded up.
+  'sgi-dm8-test': 280,
   # CI run 13888 exhausted the 60s default at 41/54 cases; a two-suite retry
   # passed all 54 in 25.76s. Keep three times the exhausted CI deadline.
   'sgi-ioc4-test': 180,
