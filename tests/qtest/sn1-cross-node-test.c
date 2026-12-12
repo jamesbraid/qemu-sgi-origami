@@ -2296,6 +2296,198 @@ static bool prom_copy_on(QTestState *qts, unsigned int node, unsigned int cpu)
     return !(eol && g_strstr_len(at, eol - at, "[disabled]"));
 }
 
+/* Whether processor @cpu of node @node still has its data-window filter. */
+static bool promdata_filter_on(QTestState *qts, unsigned int node,
+                               unsigned int cpu)
+{
+    g_autofree char *mtree = qtest_hmp(qts, "info mtree -D");
+    g_autofree char *name = g_strdup_printf(
+        ": sn1.node%u.cpu%u.promdata-filter", node, cpu);
+    const char *at = strstr(mtree, name);
+    const char *eol;
+
+    /* Not the uncached alias, whose name extends this one. */
+    while (at && !strchr(" \r\n", at[strlen(name)])) {
+        at = strstr(at + 1, name);
+    }
+    g_assert_nonnull(at);
+    eol = strchr(at, '\n');
+    return !(eol && g_strstr_len(at, eol - at, "[disabled]"));
+}
+
+#define HANDOFF_HOLD (HANDOFF_FLAGS + 0x50)
+#define HANDOFF_IN_PHASE(slot) (HANDOFF_FLAGS + 0x58 + 8 * (slot))
+/* With @own_hold, slot 2 waits on HANDOFF_HOLD + 0x10 instead. */
+#define HANDOFF_SLOT_HOLD(slot) (HANDOFF_HOLD + 8 * (slot))
+
+/* The handoff PROM, each processor held in the phase until released. */
+static char *create_held_handoff_prom(bool own_hold)
+{
+    char *path = create_handoff_prom();
+    static const uint32_t hold[] = {
+        0x3c089200, 0x0008403c, 0x3c090100, 0x01094025,
+        0xdd0a0020, /* ld t2, local PI_CPU_NUMBER: slot 0 or 2 here */
+        0x000a50f8, /* dsll t2, t2, 3 */
+        0x3c08a030, /* lui t0, 0xa030 */
+        0x010a402d, /* daddu t0, t0, t2 */
+        0x34090001, /* ori t1, zero, 1 */
+        0xad090058, /* sw t1, 0x58(t0) -- in the phase */
+        0x3c08a030, /* lui t0, 0xa030 */
+        0x8d090050, /* lw t1, 0x50(t0) -- the hold */
+        0x1120fffe, /* beq t1, zero, -2 */
+        0x00000000, /* nop */
+        0x44800000, /* mtc1 zero, $f0 */
+        0x3c08a020, /* lui t0, 0xa020 */
+        0x01000008, /* jr t0 */
+        0x00000000, /* nop */
+    };
+    uint8_t word[4];
+    int fd = open(path, O_WRONLY);
+
+    g_assert_cmpint(fd, >=, 0);
+    stl_be_p(word, 0x1000002c); /* beq zero, zero, 0x500 */
+    g_assert_cmpint(pwrite(fd, word, sizeof(word), 0x44c), ==, sizeof(word));
+    for (unsigned int i = 0; i < ARRAY_SIZE(hold); i++) {
+        stl_be_p(word, hold[i]);
+        if (own_hold && i == 10) {
+            stl_be_p(word, 0x00000000); /* keep t0 at this slot's flags */
+        }
+        g_assert_cmpint(pwrite(fd, word, sizeof(word), 0x500 + 4 * i), ==,
+                        sizeof(word));
+    }
+    g_assert_cmpint(close(fd), ==, 0);
+    return path;
+}
+
+/* Node 1's two processors, released together, leave in one map rebuild. */
+static void test_handoffs_leave_in_one_rebuild(void)
+{
+    g_autofree char *prom = NULL;
+    g_autofree char *quoted = NULL;
+    g_autofree char *log_path = NULL;
+    g_autofree char *log = NULL;
+    g_autoptr(GHashTable) renders = g_hash_table_new_full(g_str_hash,
+                                                          g_str_equal,
+                                                          g_free, NULL);
+    unsigned int most = 0;
+    QTestState *qts;
+    SgiWait w;
+    int fd;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    prom = create_held_handoff_prom(false);
+    quoted = g_shell_quote(prom);
+    fd = g_file_open_tmp("sn1-cross-node-rebuild-XXXXXX", &log_path, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    close(fd);
+    qts = qtest_initf(MACHINE_ARGS " -bios %s -accel tcg,thread=multi "
+                      "-no-shutdown -S -D %s", quoted, log_path);
+    qtest_writeq(qts, BEDROCK_LOCAL + MD_MEMORY_CONFIG, MD_INSTALLED_PAIR0);
+    peer_access(qts, MD_MEMORY_CONFIG, true, MD_INSTALLED_PAIR0);
+    /* Renumbered 1, node 1's low addresses reach node 0. */
+    write_handoff_loop(qts, 0);
+    qtest_writeq(qts, HANDOFF_NODE_TAG, 0);
+    qtest_writeq(qts, HANDOFF_GO, 0);
+    qtest_writeq(qts, HANDOFF_HOLD, 0);
+    set_node_number(qts, 1, 1);
+    qtest_writeq(qts, NODE(1) + HANDOFF_NODE_TAG, UINT64_C(1) << 32);
+    qtest_writeq(qts, NODE(1) + HANDOFF_HOLD, 0);
+    qtest_writeq(qts, NODE(1) + HANDOFF_IN_PHASE(0), 0);
+    qtest_writeq(qts, NODE(1) + HANDOFF_IN_PHASE(2), 0);
+    set_node_number(qts, 1, 0);
+
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    sgi_wait_start(&w, "both processors in the phase");
+    while (!(cpu_read_ok(qts, 2, HANDOFF_IN_PHASE(0)) >> 32) ||
+           !(cpu_read_ok(qts, 2, HANDOFF_IN_PHASE(2)) >> 32)) {
+        sgi_wait_pause(&w, 10000);
+    }
+    set_node_number(qts, 1, 1);
+    qtest_hmp(qts, "trace-event flatview_new on");
+    qtest_writeq(qts, HANDOFF_HOLD, UINT64_C(1) << 32);
+    sgi_wait_start(&w, "both processors left the phase");
+    while (promdata_filter_on(qts, 1, 0) || promdata_filter_on(qts, 1, 1)) {
+        sgi_wait_pause(&w, 10000);
+    }
+    qtest_hmp(qts, "trace-event flatview_new off");
+    qtest_quit(qts);
+
+    g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
+    g_assert_cmpint(unlink(log_path), ==, 0);
+    for (const char *at = strstr(log, "flatview_new "); at;
+         at = strstr(at + 1, "flatview_new ")) {
+        const char *root = strstr(at, "(root ");
+        const char *end = root ? strchr(root, ')') : NULL;
+        g_autofree char *key = NULL;
+        unsigned int count;
+
+        g_assert_nonnull(end);
+        key = g_strndup(root, end - root);
+        count = GPOINTER_TO_UINT(g_hash_table_lookup(renders, key)) + 1;
+        g_hash_table_replace(renders, g_steal_pointer(&key),
+                             GUINT_TO_POINTER(count));
+        most = MAX(most, count);
+    }
+    g_assert_cmpuint(g_hash_table_size(renders), >, 0);
+    g_assert_cmpuint(most, ==, 1);
+}
+
+/* A leave taken for one processor leaves one still in the PROM alone. */
+static void test_leave_spares_a_processor_still_in_the_prom(void)
+{
+    g_autofree char *prom = NULL;
+    g_autofree char *quoted = NULL;
+    QTestState *qts;
+    SgiWait w;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    prom = create_held_handoff_prom(true);
+    quoted = g_shell_quote(prom);
+    qts = qtest_initf(MACHINE_ARGS " -bios %s -accel tcg,thread=multi "
+                      "-no-shutdown -S", quoted);
+    qtest_writeq(qts, BEDROCK_LOCAL + MD_MEMORY_CONFIG, MD_INSTALLED_PAIR0);
+    peer_access(qts, MD_MEMORY_CONFIG, true, MD_INSTALLED_PAIR0);
+    write_handoff_loop(qts, 0);
+    qtest_writeq(qts, HANDOFF_NODE_TAG, 0);
+    qtest_writeq(qts, HANDOFF_GO, 0);
+    qtest_writeq(qts, HANDOFF_SLOT_HOLD(0), 0);
+    qtest_writeq(qts, HANDOFF_SLOT_HOLD(2), 0);
+    set_node_number(qts, 1, 1);
+    qtest_writeq(qts, NODE(1) + HANDOFF_NODE_TAG, UINT64_C(1) << 32);
+    qtest_writeq(qts, NODE(1) + HANDOFF_IN_PHASE(0), 0);
+    qtest_writeq(qts, NODE(1) + HANDOFF_IN_PHASE(2), 0);
+    set_node_number(qts, 1, 0);
+
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    sgi_wait_start(&w, "both processors in the phase");
+    while (!(cpu_read_ok(qts, 2, HANDOFF_IN_PHASE(0)) >> 32) ||
+           !(cpu_read_ok(qts, 2, HANDOFF_IN_PHASE(2)) >> 32)) {
+        sgi_wait_pause(&w, 10000);
+    }
+    set_node_number(qts, 1, 1);
+    qtest_writeq(qts, HANDOFF_SLOT_HOLD(0), UINT64_C(1) << 32);
+    sgi_wait_start(&w, "the released processor left the phase");
+    while (promdata_filter_on(qts, 1, 0)) {
+        sgi_wait_pause(&w, 10000);
+    }
+    /* Many poll periods: the held one must not have been taken along. */
+    g_usleep(300000);
+    g_assert_true(promdata_filter_on(qts, 1, 1));
+    qtest_writeq(qts, HANDOFF_SLOT_HOLD(2), UINT64_C(1) << 32);
+    sgi_wait_start(&w, "the second processor left the phase");
+    while (promdata_filter_on(qts, 1, 1)) {
+        sgi_wait_pause(&w, 10000);
+    }
+    qtest_quit(qts);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
 /*
  * A migration load re-derives each overlay from the loaded node numbers:
  * node 1 numbered 1 has it off, and numbered 0 again it is on.
@@ -5683,6 +5875,10 @@ int main(int argc, char **argv)
                    test_prom_copy_range_leaves_at_handoff);
     qtest_add_func("sn1/cross-node/prom-copy-follows-the-claims-until-armed",
                    test_prom_copy_follows_the_claims_until_armed);
+    qtest_add_func("sn1/cross-node/leave-spares-a-processor-still-in-the-"
+                   "prom", test_leave_spares_a_processor_still_in_the_prom);
+    qtest_add_func("sn1/cross-node/handoffs-leave-in-one-rebuild",
+                   test_handoffs_leave_in_one_rebuild);
     qtest_add_data_func("sn1/cross-node/prom-copy-placement-number",
                        GUINT_TO_POINTER(1), test_prom_copy_live_node);
     qtest_add_data_func("sn1/cross-node/prom-copy-live-number",
