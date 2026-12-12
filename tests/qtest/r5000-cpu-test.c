@@ -139,12 +139,68 @@ static QTestState *start_stopped(const char *cpu, const char *extra)
     return qts;
 }
 
-static QTestState *start(const char *cpu)
+typedef struct CpuPoolEntry {
+    char *cpu;
+    QTestState *qts;
+} CpuPoolEntry;
+
+#define CPU_POOL_MAX 8
+static CpuPoolEntry cpu_pool[CPU_POOL_MAX];
+static unsigned cpu_pool_len;
+
+static QTestState *start_fresh(const char *cpu)
 {
     QTestState *qts = start_stopped(cpu, "");
 
     wait_entry(qts, 0);
     return qts;
+}
+
+static QTestState *start(const char *cpu)
+{
+    static const uint8_t zero[0x100];
+
+    for (unsigned i = 0; i < cpu_pool_len; i++) {
+        if (strcmp(cpu_pool[i].cpu, cpu) == 0) {
+            QTestState *qts = cpu_pool[i].qts;
+
+            next_code = 0x4000;
+            length = 0;
+            qtest_memwrite(qts, MAILBOX, zero, sizeof(zero));
+            qtest_system_reset(qts);
+            wait_entry(qts, 0);
+            return qts;
+        }
+    }
+    if (cpu_pool_len < CPU_POOL_MAX) {
+        QTestState *qts = start_fresh(cpu);
+
+        cpu_pool[cpu_pool_len++] = (CpuPoolEntry){
+            .cpu = g_strdup(cpu),
+            .qts = qts,
+        };
+        return qts;
+    }
+    return start_fresh(cpu);
+}
+
+static void finish(QTestState *qts)
+{
+    for (unsigned i = 0; i < cpu_pool_len; i++) {
+        if (cpu_pool[i].qts == qts) {
+            return;
+        }
+    }
+    qtest_quit(qts);
+}
+
+static void cpu_pool_cleanup(void)
+{
+    for (unsigned i = 0; i < cpu_pool_len; i++) {
+        qtest_quit(cpu_pool[i].qts);
+        g_free(cpu_pool[i].cpu);
+    }
+    cpu_pool_len = 0;
 }
 
 static void test_reset(void)
@@ -167,7 +223,7 @@ static void test_reset(void)
         qtest_system_reset(qts);
         wait_entry(qts, i + 1);
     }
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void test_config(void)
@@ -185,7 +241,7 @@ static void test_config(void)
         g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==,
                         CONFIG_RO | (writes[i] & 0x1007));
     }
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void test_immutable_modes(void)
@@ -207,7 +263,7 @@ static void test_immutable_modes(void)
     qtest_system_reset(qts);
     wait_entry(qts, 1);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x24), ==, CONFIG_RO | 2);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void test_kseg0_attributes(void)
@@ -223,7 +279,7 @@ static void test_kseg0_attributes(void)
         execute(qts);
         g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x40), ==, modes[i]);
     }
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* A MIPS II+ core annuls the delay slot of a not-taken BGEZL. */
@@ -238,7 +294,7 @@ static void test_bgezl_annuls(void)
     emit(0xaf480040);
     execute(qts);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 0xffffffff);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static uint64_t property(QTestState *qts, const char *path, const char *name)
@@ -275,7 +331,7 @@ static void test_timer(void)
     g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x44), <, 0x80000000);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x48) & 0x8000, ==, 0);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x4c), ==, 0);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void test_status(void)
@@ -297,7 +353,7 @@ static void test_status(void)
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40) & 0x300, ==, 0x300);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x44) & 0x300, ==, 0x300);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x48), ==, 0x0040ff04);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void test_external_pending(void)
@@ -327,7 +383,7 @@ static void test_external_pending(void)
         execute(qts);
         g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40) & pending, ==, 0);
     }
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* The R5000 has no Cause IV: interrupts must keep the general vector. */
@@ -368,7 +424,7 @@ static void test_cause_vector(void)
     qtest_qmp_eventwait(qts, "STOP");
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40) & 0x00c00000, ==, 0);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90) & 0x7c, ==, 0);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void test_count_divider(void)
@@ -386,7 +442,7 @@ static void test_count_divider(void)
     /* Malta supplies 320 MHz; the CPU policy divides that input by two. */
     g_assert_cmpuint(input_period, >, 0);
     g_assert_cmpuint(count_period, ==, input_period * 2);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void test_migration(gconstpointer opaque)
@@ -415,7 +471,7 @@ static void test_migration(gconstpointer opaque)
     QTestState *to;
 
     if (cases[variant].source) {
-        from = start(cases[variant].source);
+        from = start_fresh(cases[variant].source);
     } else {
         from = start_stopped("R4000", "");
     }
@@ -496,7 +552,7 @@ static void test_legal_modes(void)
 
         g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x24), ==,
                         0x0051e6f2 | modes[i].ec << 28 | modes[i].ep << 24);
-        qtest_quit(qts);
+        finish(qts);
     }
 }
 
@@ -612,7 +668,7 @@ static void test_warm_reset(gconstpointer opaque)
     g_assert_cmphex(qtest_readq(qts, MAILBOX + 0xe8), ==, lo);
     g_assert_cmphex(qtest_readq(qts, MAILBOX + 0xf0), ==, s0);
     g_assert_cmphex(qtest_readq(qts, MAILBOX + 0xf8), ==, s1);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void test_tlb(void)
@@ -682,7 +738,7 @@ static void test_tlb(void)
     execute(qts);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 0x01ffe000);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x44), ==, 0x3fffffff);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void test_mips4(void)
@@ -734,7 +790,7 @@ static void test_mips4(void)
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x58), ==, 0x43210000);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x84), ==, 0x43210000);
     g_assert_cmphex(qtest_readq(qts, MAILBOX + 0x60), ==, 1ULL << 32);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void test_user_mips4(gconstpointer opaque)
@@ -773,7 +829,7 @@ static void test_user_mips4(gconstpointer opaque)
                     enabled ? (supervisor ? 0x1234 : 0x12345678) :
                               0x11111111);
     g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0xb0), ==, 1);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void test_address_exception(void)
@@ -792,7 +848,7 @@ static void test_address_exception(void)
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90) & 0x7c, ==, 0x10);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x94), ==, 0xa0002001);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x98), ==, fault_pc);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void test_register_masks(void)
@@ -844,7 +900,7 @@ static void test_register_masks(void)
     qtest_writel(qts, 0x12340, 0x12345678);
     execute(qts);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 0x1234);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void emit_cache(unsigned int op, unsigned int offset)
@@ -878,7 +934,7 @@ static void test_cache_ops(void)
         g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 1);
         g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90), ==, 0);
     }
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* Index Store Tag then Index Load Tag: the model keeps no tag to return. */
@@ -900,7 +956,7 @@ static void test_cache_tag(void)
         execute(qts);
         g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 0);
     }
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* A cached store is visible to an uncached read at once: caches are RAM. */
@@ -921,7 +977,7 @@ static void test_coherent_ram(void)
     execute(qts);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x44), ==, 0xdeadbeef);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 0x12345678);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* The PROM's first RAM use: tag 4 KiB at 0x80000000, then a stack fill. */
@@ -951,7 +1007,7 @@ static void test_cache_early_ram(void)
     }
     g_assert_cmpuint(qtest_readl(qts, 0xffc), ==, 1);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90), ==, 0);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* The PROM zeroes WatchLo and WatchHi once; neither write may log or trap. */
@@ -989,7 +1045,7 @@ static void test_watch(void)
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x4c), ==, 0x40ff0ff8);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x50), ==, 1);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90), ==, 0);
-    qtest_quit(qts);
+    finish(qts);
     g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
     g_assert_null(strstr(log, "mtc0 invalid"));
     g_assert_null(strstr(log, "mfc0 invalid"));
@@ -1016,7 +1072,7 @@ static void test_cache_identity(void)
                          ==, 1);
         g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x44), ==, cur->fcr0);
     }
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void tlbp_read(QTestState *qts, uint32_t entryhi, unsigned int slot)
@@ -1068,7 +1124,7 @@ static void test_tlb_refill(void)
         execute(qts);
         g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, i);
     }
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void test_physical_bound(void)
@@ -1093,7 +1149,7 @@ static void test_physical_bound(void)
     execute(qts);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90) & 0x7c, ==, 0x10);
     g_assert_cmphex(qtest_readq(qts, MAILBOX + 0xc0), ==, beyond);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void test_fp_admission(gconstpointer opaque)
@@ -1220,7 +1276,7 @@ static void test_fp_admission(gconstpointer opaque)
                 g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x94), ==,
                                 qtest_readl(qts, MAILBOX + 0xd0));
             }
-            qtest_quit(qts);
+            finish(qts);
         }
     }
 }
@@ -1277,7 +1333,7 @@ static void test_rm5271_multiply(void)
         g_assert_cmphex(qtest_readq(qts, MAILBOX + 0x50), ==,
                         cases[i].exp_rd);
     }
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* MAD, MADU and MUL need no privilege: run them from user mode. */
@@ -1326,7 +1382,7 @@ static void test_rm5271_user_multiply(void)
         g_assert_cmphex(qtest_readq(qts, MAILBOX + 0x48), ==,
                         UINT64_C(0xfffffffffffffffb));
     }
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* Words the CPU must refuse with Reserved Instruction (Cause ExcCode 10). */
@@ -1357,7 +1413,7 @@ static void test_reserved(gconstpointer opaque)
     g_test_message("%s %s", cases[n].cpu, cases[n].name);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90) & 0x7c, ==, 0x28);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x98), ==, resume - 4);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* WAIT stops the CPU until an enabled interrupt line is raised. */
@@ -1402,7 +1458,7 @@ static void test_rm5271_wait(void)
     qtest_qmp_eventwait(qts, "STOP");
     g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0x44), ==, 2);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90) & 0x7c, ==, 0);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /*
@@ -1448,7 +1504,7 @@ static void wait_ie_clear(const char *cpu, uint32_t status, bool wakes)
     /* IE was clear throughout, so no handler ran. */
     g_assert_cmpuint(qtest_readl(qts, MAILBOX + 0xb0), ==, 0);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90), ==, 0);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 #define WAIT_STATUS_IM5 0x00402000 /* BEV, IM5 (Cause bit 13), IE clear */
@@ -1490,7 +1546,7 @@ static void test_rm5271_unmodelled_bits(void)
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x40), ==, 0x00400004);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x44) & 0x00c00300, ==, 0x300);
     g_assert_cmphex(qtest_readl(qts, MAILBOX + 0x90), ==, 0);
-    qtest_quit(qts);
+    finish(qts);
     g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
     g_assert_nonnull(strstr(log, "RM5271: write of Status bits 0x01800000"));
     g_assert_nonnull(strstr(log, "RM5271: write of Cause bits 0x00800000"));
@@ -1644,6 +1700,7 @@ int main(int argc, char **argv)
         }
     }
     result = g_test_run();
+    cpu_pool_cleanup();
     unlink(image_path);
     g_free(image_path);
     return result;
