@@ -513,3 +513,60 @@ fn blending_into_an_8_bit_or_64_bit_buffer_is_refused() {
         assert!(b.board.bytes().iter().all(|&v| v == 0));
     }
 }
+
+/// The depth buffer the draws below share, at the bench's depth address.
+const DEPTH_AT: u32 = 0x4_0000;
+
+fn depth_regs(fmt: u32, cntl: u32) -> Vec<(u32, Vec<u32>)> {
+    vec![
+        (0x4f00, vec![cntl]),
+        (0x4f04, vec![zsten(7, 7, 0, 2, 0)]),
+        (0x4f08, vec![refmask(0xab, 0xff, 0xff)]),
+        (0x4f10, vec![fmt]),
+        (0x4f20, vec![DEPTH_AT]),
+        (0x4f24, vec![(W / 4) << 2]),
+    ]
+}
+
+#[test]
+fn format_2_stores_depth_in_bits_31_to_8_and_stencil_in_7_to_0() {
+    let (b, notes) = draw(6, (false, 0), out_fmt(0, BGRA), RED, &depth_regs(2, 7));
+    assert_eq!(notes, Vec::<String>::new());
+    // The quad's depth is 0.5 of 24 bits, 0x7fffff.8 rounded up.
+    let bytes = b.board.bytes();
+    let at = DEPTH_AT as usize + 4 * (3 * W + 5) as usize;
+    assert_eq!(bytes[at..at + 4], 0x8000_00abu32.to_le_bytes());
+}
+
+#[test]
+fn format_0_stores_a_16_bit_depth_a_pixel() {
+    let mut b = bench();
+    solid_quad(&mut b, (0, H - 1), RED, &depth_regs(0, 6));
+    let bytes = b.board.bytes();
+    let at = |x: u32, y: u32| DEPTH_AT as usize + 2 * (y * W + x) as usize;
+    for (x, y) in [(0, 0), (3, 5), (63, 31)] {
+        assert_eq!(
+            bytes[at(x, y)..at(x, y) + 2],
+            0x8000u16.to_le_bytes(),
+            "({x},{y})"
+        );
+    }
+    assert_eq!(
+        bytes[at(0, H)..at(0, H) + 2],
+        [0, 0],
+        "no row below the surface"
+    );
+}
+
+#[test]
+fn depth_formats_other_than_0_and_2_are_refused_including_the_compressed_13e3() {
+    for fmt in (1..16).filter(|&f| f != 2) {
+        let (b, notes) = draw(6, (false, 0), out_fmt(0, BGRA), RED, &depth_regs(fmt, 6));
+        let text = notes.join("\n");
+        assert!(
+            text.contains("depth format other than"),
+            "format {fmt}: {text}"
+        );
+        assert!(b.board.bytes().iter().all(|&v| v == 0), "format {fmt}");
+    }
+}

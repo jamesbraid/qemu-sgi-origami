@@ -988,6 +988,14 @@ what the chip does is *unknown*. The stencil is the low byte and the depth the
 upper 24 bits of a 32-bit word, as before. Mesa micro tiles Z always, so
 ``0x00040040`` is Mesa's whole depth buffer on an R350.
 
+``ZB_FORMAT`` has three values and the guide defines no others (*established*):
+0 is 16-bit integer, 1 is 16-bit compressed (13E3, a Hyper-Z format that Mesa
+never selects) and 2 is 24-bit integer with the 8-bit stencil in the least
+significant bits. The model draws 0 and 2 and refuses 1 and the reserved values
+3 to 15. The Z unit does not dither (*established* for the R5xx guide, carried
+over as *inferred*); the model rounds a depth to the nearest value of its width,
+an *approximation* because no source gives the rounding.
+
 ``ZB_BW_CNTL`` bit 5 (``ZB_CB_CLEAR``) makes the Z unit write a second copy of
 each shaded fragment into colour memory. Mesa clears a macro-tiled 16- or
 32-bit colour buffer this way: it sets ``ZB_DEPTHOFFSET`` to the colour base
