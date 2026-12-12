@@ -81,7 +81,7 @@ static void slot_free(DShmHead *h, DShmSlot *s)
     g_free(s);
 }
 
-static DShmSlot *slot_new(DShmHead *h, DShmSet *set)
+static DShmSlot *slot_new(DShmHead *h, DShmSet *set, Error **errp)
 {
     DShmSlot *s;
     DShmRegion *r;
@@ -93,16 +93,23 @@ static DShmSlot *slot_new(DShmHead *h, DShmSet *set)
         bool made;
 
 #ifdef CONFIG_ANDROID_AHB
-        made = dshm_ahb_slot_new(set->width, set->height, h->d->x_test, &g);
+        made = dshm_ahb_slot_new(set->width, set->height, h->d->x_test, &g,
+                                 errp);
 #else
         made = h->gpu_ops->slot_new(h->opaque, id, set->width, set->height,
                                     &g);
+        if (!made) {
+            error_setg(errp, "the GPU made no %ux%u image", set->width,
+                       set->height);
+        }
 #endif
         if (!made) {
             return NULL;
         }
         r = dshm_region_new_gpu(h->d, &g, id);
         if (!r) {
+            error_setg(errp, "the %ux%u image was refused", set->width,
+                       set->height);
             if (h->gpu_ops) {
                 h->gpu_ops->slot_free(h->opaque, id);
             }
@@ -186,14 +193,15 @@ static void set_announce(DShmSet *set, const DShmVH *skip)
 }
 
 /* Grow or shrink to 1 plus the credits. False if memory ran out. */
-static bool set_fit(DShmSet *set, const DShmVH *skip, bool announce)
+static bool set_fit(DShmSet *set, const DShmVH *skip, bool announce,
+                    Error **errp)
 {
     unsigned want = set_want(set);
     bool ok = true, changed = set->list_changed;
 
     set->list_changed = false;
     while (set->n < want) {
-        DShmSlot *s = slot_new(set->h, set);
+        DShmSlot *s = slot_new(set->h, set, errp);
 
         if (!s) {
             ok = false;
@@ -477,7 +485,7 @@ static void vh_leave_set(DShmVH *vh)
     set->viewers--;
     set->credits -= vh->credit;
     if (set->viewers && set->current) {
-        set_fit(set, NULL, true);
+        set_fit(set, NULL, true, NULL);
     } else {
         set_maybe_free(set);
     }
@@ -502,14 +510,27 @@ bool dshm_head_gpu_wanted(DShmHead *h)
     return head_gpu_set(h) != NULL;
 }
 
+/* android.ahb viewers get an error, not shared memory; qemu.test: any host. */
+static bool vh_gpu_strict(const DShmVH *vh)
+{
+#ifdef CONFIG_ANDROID_AHB
+    bool strict = true;
+#else
+    bool strict = vh->h->d->x_gpu_strict;
+#endif
+
+    return strict && vh->v->ext_gpu && !vh->gpu_off &&
+           dshm_storage_has(vh->v->storage, DSHM_GPU_CLASS);
+}
+
 /* The viewer took linux.dmabuf and lists it, and no one else has the images. */
 static bool vh_gpu_ok(DShmVH *vh)
 {
     DShmSet *set;
 
-    /* Android draws its own images from the CPU frame, whatever the source. */
+    /* Android draws its images from the CPU frame, overlays included. */
     if (!DSHM_GPU_CLASS || !vh->v->ext_gpu || vh->gpu_off ||
-        vh->h->lend_off ||
+        (vh->h->lend_off && !vh_gpu_strict(vh)) ||
         (DSHM_GPU_CLASS != DSHM_STORAGE_AHB && !vh->h->gpu_ops) ||
         !dshm_storage_has(vh->v->storage, DSHM_GPU_CLASS)) {
         return false;
@@ -522,15 +543,31 @@ static bool vh_gpu_ok(DShmVH *vh)
     return true;
 }
 
+/* Close a strict viewer whose images cannot be had, saying why. */
+static void vh_gpu_fail(DShmVH *vh, const char *why)
+{
+    g_autofree char *text = NULL;
+
+    if (vh->v->doomed || vh->v->closing) {
+        return;                 /* the first failure is the one reported */
+    }
+    text = g_strdup_printf("%s: %s", DSHM_GPU_EXT, why);
+    error_report("display-shm: viewer %s head %u: %s", vh->v->name,
+                 vh->h->idx, text);
+    dshm_viewer_doom(vh->v, DSHM_ERR_UNSUPPORTED, text);
+}
+
 /* Join (or create) the set for the head's current mode. */
 static bool vh_join_set(DShmVH *vh)
 {
     DShmHead *h = vh->h;
     DShmViewer *v = vh->v;
     bool gpu = vh_gpu_ok(vh);
+    bool strict = vh_gpu_strict(vh);
     bool wide = !gpu && vh_wide(vh);
     bool writable = !gpu && (v->features & DSHM_FEAT_RW_PIXELS);
     unsigned credit = v->credit;
+    Error *err = NULL;
     DShmSet *set;
 
     vh->nothing = false;
@@ -545,6 +582,10 @@ static bool vh_join_set(DShmVH *vh)
     if ((uint64_t)stride_for(h->width) * h->height > h->d->max_head_bytes) {
         vh->too_large = true;
         return true;
+    }
+    if (strict && !gpu) {
+        vh_gpu_fail(vh, "another viewer has the head's images");
+        return false;
     }
     set = gpu ? NULL : head_find_set(h, writable, wide, credit);
     if (!set && head_live_sets(h) < h->d->max_sets) {
@@ -566,6 +607,14 @@ static bool vh_join_set(DShmVH *vh)
         }
     }
     if (!set && gpu) {
+        if (strict) {
+            g_autofree char *why = g_strdup_printf(
+                "head %u has %u live sets; max-sets-per-head allows %u",
+                h->idx, head_live_sets(h), h->d->max_sets);
+
+            vh_gpu_fail(vh, why);
+            return false;
+        }
         vh->gpu_off = true;
         return vh_join_set(vh);
     }
@@ -579,11 +628,20 @@ static bool vh_join_set(DShmVH *vh)
     vh->set = set;
     set->viewers++;
     set->credits += vh->credit;
-    if (!set_fit(set, vh, true) || set->n < 2) {
+    if (!set_fit(set, vh, true, &err) || set->n < 2) {
+        g_autofree char *why = g_strdup_printf(
+            "%u of %u images for head %u: %s", set->n, set_want(set), h->idx,
+            err ? error_get_pretty(err) : "too few");
+
+        error_free(err);
         vh->set = NULL;
         set->viewers--;
         set->credits -= vh->credit;
         set_maybe_free(set);
+        if (strict) {
+            vh_gpu_fail(vh, why);
+            return false;
+        }
         if (gpu) {
             /* no images to be had: shared memory instead */
             vh->gpu_off = true;
@@ -1344,7 +1402,7 @@ void dshm_head_set_lend(DShmHead *h, bool lend)
         DShmVH *vh = viewer_vh(d->viewers[i], h);
 
         /* Off: leave the GPU set, which would freeze. On: take it. */
-        if (vh && d->viewers[i]->ready && vh->set &&
+        if (vh && d->viewers[i]->ready && vh->set && !vh_gpu_strict(vh) &&
             (lend ? vh_gpu_ok(vh) : vh->set->gpu)) {
             vh_rehome(vh, false);
         }
@@ -1631,6 +1689,29 @@ void dshm_viewer_eval_flagged(DShmViewer *v)
     }
 }
 
+/* The set's images cannot be filled: the viewers on it are closed, named. */
+static void set_gpu_failed(DShmHead *h, DShmSet *set, const char *failure)
+{
+    for (unsigned i = 0; i < h->d->n_viewers; i++) {
+        DShmVH *vh = viewer_vh(h->d->viewers[i], h);
+
+        if (vh && vh->set == set && h->d->viewers[i]->ready &&
+            vh_gpu_strict(vh)) {
+            vh_gpu_fail(vh, failure);
+        }
+    }
+}
+
+bool dshm_head_test_gpu_failed(DShmHead *h, const char *failure)
+{
+    DShmSet *set = h ? head_gpu_set(h) : NULL;
+
+    if (set) {
+        set_gpu_failed(h, set, failure);
+    }
+    return set;
+}
+
 #ifdef CONFIG_ANDROID_AHB
 typedef struct AhbDraw {
     DShmHead *h;
@@ -1639,11 +1720,12 @@ typedef struct AhbDraw {
 } AhbDraw;
 
 /* A worker has filled image id from the reference frame of that serial. */
-static void ahb_done(void *opaque, bool ok)
+static void ahb_done(void *opaque, const char *failure)
 {
     g_autofree AhbDraw *c = opaque;
     DShmHead *h = c->h;
     DShmSlot *s = gpu_slot_find(h, c->id);
+    bool ok = !failure;
     DShmSet *set;
     bool live;
 
@@ -1657,15 +1739,14 @@ static void ahb_done(void *opaque, bool ok)
     set = s->set;
     live = set && set->current && set->viewers;
     s->rendering = false;
-    for (unsigned i = 0; live && i < h->d->n_viewers; i++) {
+    if (live && !ok) {
+        set_gpu_failed(h, set, failure);
+    }
+    for (unsigned i = 0; live && ok && i < h->d->n_viewers; i++) {
         DShmVH *vh = viewer_vh(h->d->viewers[i], h);
 
-        if (vh && vh->set == set && ok) {
+        if (vh && vh->set == set) {
             vh->damage_all = true;
-        } else if (vh && vh->set == set && h->d->viewers[i]->ready) {
-            /* The buffer cannot be written: shared memory instead. */
-            vh->gpu_off = true;
-            vh_rehome(vh, false);
         }
     }
     if (live && ok) {
@@ -1849,6 +1930,14 @@ void dshm_import_failed(DShmViewer *v, uint32_t region, uint32_t reason)
             reason <= DSHM_IMPORT_REPRESENTATION &&
             reason != DSHM_IMPORT_TOO_LARGE) {
             /* the images cannot be used: shared memory is the fallback */
+            if (vh_gpu_strict(vh)) {
+                g_autofree char *why = g_strdup_printf(
+                    "the viewer could not import region %u (reason %u)",
+                    region, reason);
+
+                vh_gpu_fail(vh, why);
+                continue;
+            }
             vh->gpu_off = true;
             vh->gpu_wait = false;
             vh_rehome(vh, false);
@@ -2442,7 +2531,7 @@ unsigned dshm_vh_retire_queued(DShmVH *vh)
     dshm_region_forget(vh->v, r);
     dshm_region_unref(vh->h->d, r);
     if (set) {
-        set_fit(set, NULL, true);
+        set_fit(set, NULL, true, NULL);
     }
     return 1;
 }
