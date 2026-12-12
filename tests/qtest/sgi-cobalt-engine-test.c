@@ -1352,6 +1352,54 @@ static void gpu_sees_cpu_stores(void)
     qtest_quit(gpu_qts);
 }
 
+/* Wait, without settling, until the ring's finish node has raised its stop. */
+static void wait_stop(QTestState *qts)
+{
+    for (unsigned i = 0; i < 6000; i++) {
+        if (rd(qts, CAUSE) & CAUSE_PACKET) {
+            return;
+        }
+        g_usleep(10000);
+    }
+    g_assert_not_reached();
+}
+
+/* x-gpu-lazy-writeback: a stop precedes the pixels, a window read lands them */
+static void gpu_lazy_writeback(void)
+{
+    g_autofree uint8_t *want = g_malloc(TILE_BYTES);
+    g_autofree uint8_t *got = g_malloc(TILE_BYTES);
+    const char *lazy = "-global sgi-cobalt-engine.x-gpu-lazy-writeback=on";
+    QTestState *cpu, *qts;
+    uint32_t p[64], v;
+
+    if (!need_gpu()) {
+        return;
+    }
+    cpu = start_mode("on", "");
+    qts = start_mode("gpu", lazy);
+    triangle_ring(cpu, p);
+    start_ring(cpu);
+    settle(cpu);
+    triangle_ring(qts, p);
+    start_ring(qts);
+    wait_stop(qts);
+    /* The stop is out and the pixel is not in RAM: the pinned model choice. */
+    g_assert_cmphex(pixel32(qts, 4, 4), !=, 0xff0000ff);
+    /* The window's read finds the pixel, as after a finish on hardware. */
+    qtest_memread(qts, APERTURE(2) + 4 * 0x2000 + 4 * 4, &v, 4);
+    g_assert_cmphex(le32_to_cpu(v), ==, 0xff0000ff);
+    g_assert_cmphex(pixel32(qts, 4, 4), ==, 0xff0000ff);
+    /* A stop writes back what no one looked at. */
+    qtest_qmp_assert_success(qts, "{'execute':'stop'}");
+    tile(cpu, want);
+    tile(qts, got);
+    g_assert_cmpmem(got, TILE_BYTES, want, TILE_BYTES);
+    g_assert_cmpuint(gpu_stats(qts).cpu, ==, 0);
+    qtest_quit(cpu);
+    qtest_quit(qts);
+}
+
 /* A reset forgets the pool: a store made after it is not drawn over. */
 static void gpu_reset(void)
 {
@@ -1942,6 +1990,26 @@ static void render_threads_property(void)
     g_strfreev(env);
 }
 
+/* x-gpu-lazy-writeback is opt in and needs the GPU back end. */
+static void lazy_writeback_needs_the_gpu(void)
+{
+    const char *lazy = "-global sgi-cobalt-engine.x-gpu-lazy-writeback=on";
+    g_autofree char *err = NULL;
+    char **env = g_get_environ();
+
+    g_assert_false(machine_realizes_with(env, "off", lazy, &err));
+    g_assert_nonnull(strstr(err, "x-gpu-lazy-writeback needs x-gpu=gpu"));
+    g_free(err);
+    g_assert_false(machine_realizes_with(env, "on", lazy, &err));
+    g_assert_nonnull(strstr(err, "x-gpu-lazy-writeback needs x-gpu=gpu"));
+    g_free(err);
+    err = NULL;
+    if (need_gpu()) {
+        g_assert_true(machine_realizes_with(env, "gpu", lazy, &err));
+    }
+    g_strfreev(env);
+}
+
 static void run_with(const void *fn, const char *mode);
 
 static void run_ram(const void *fn)
@@ -2066,6 +2134,8 @@ int main(int argc, char **argv)
                         gpu_draws_like_the_cpu, run_gpu_back);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/sees-cpu-stores",
                         gpu_sees_cpu_stores, run_gpu_back);
+    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/lazy-writeback",
+                        gpu_lazy_writeback, run_gpu_back);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/reset",
                         gpu_reset, run_gpu_back);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/stop",
@@ -2092,6 +2162,8 @@ int main(int argc, char **argv)
                    ram_refuses_two_cpus);
     qtest_add_func("/sgi-cobalt-engine/render-threads",
                    render_threads_property);
+    qtest_add_func("/sgi-cobalt-engine/x-gpu-lazy-writeback/needs-the-gpu",
+                   lazy_writeback_needs_the_gpu);
     ret = g_test_run();
     for (unsigned i = 0; i < serial; i++) {
         g_autofree char *log = g_strdup_printf("%s/log-%u", tmp_dir, i);

@@ -14,7 +14,7 @@ use super::*;
 use crate::draw3d::Notes;
 use crate::engine::Engine;
 use crate::mem::Memory as _;
-use crate::regs::{mode, DESC_BASE, LINK_OWNED, TLB_BASE};
+use crate::regs::{mode, DESC_BASE, EXEC, LINK_OWNED, TLB_BASE};
 use crate::tests::gpu_scenes::{
     compare, pinning_scenes, report, run_cpu, setup_writes, start_write, Memory, DEPTH, DEPTH_ID,
     POOL, SCREEN, SCREEN_ID, WIDE, WIDE_ID, WSCREEN, WSCREEN_ID,
@@ -996,3 +996,314 @@ fn after_a_device_failure_neither_a_transfer_nor_a_2d_draw_runs_on_the_cpu() {
         );
     }
 }
+
+/// The engine's state after `state` has run as a node, for a back end to record against.
+fn engine_after(state: &[u32], mem: &mut Memory) -> Engine {
+    let mut e = Engine::new();
+    for (off, v) in setup_writes().into_iter().chain(host_writes()) {
+        e.write(mem, off, v);
+    }
+    let units = (state.len() * 4).div_ceil(32) as u32;
+    mem.write(POOL, &(LINK_OWNED | units << 3 | 512 << 12).to_le_bytes());
+    mem.write(
+        POOL + 0x20,
+        &state
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect::<Vec<u8>>(),
+    );
+    let (off, v) = start_write();
+    e.write(mem, off, v);
+    e
+}
+
+/// A lazy back end after a screen copy over the dirty-page bound, with a screen-to-host
+/// transfer recorded behind it: the host buffer's pixels are in the open batch.
+fn flat_store_behind_a_bound(a: &Adapter) -> (Gpu3d, Memory) {
+    let screen = word(false, 4, 2, SCREEN_ID as u32);
+    let host = word(true, 4, 2, HOST_ID);
+    let mut mem = scene(1).memory.clone();
+    let xfer = |dst, src| {
+        [
+            H_FORMAT,
+            dst,
+            H_TEX,
+            src,
+            0,
+            0,
+            0,
+            H_MODE,
+            mode::TEXTURE | mode::PIXEL_XFER,
+            H_BIAS,
+            fl(0.5),
+            fl(0.5),
+        ]
+    };
+    let copy = engine_after(&xfer(screen, screen), &mut mem);
+    let mut g = new_gpu(a, 64);
+    g.set_lazy(true);
+    let v = |ox: f32, oy: f32| vert(256.0 + ox, oy, ox, oy);
+    for t in [
+        [v(0.0, 0.0), v(128.0, 0.0), v(128.0, 96.0)],
+        [v(0.0, 0.0), v(128.0, 96.0), v(0.0, 96.0)],
+    ] {
+        g.xfer_triangle(&copy.st, &mut mem, &t);
+    }
+    g.close(&mut mem, false);
+    assert!(
+        g.pool.dirty_pages() > g.pool.capacity() / LAZY_SHARE,
+        "over the bound"
+    );
+    let read = engine_after(&xfer(host, screen), &mut mem);
+    let w = |ox: f32, oy: f32| vert(ox, oy, ox, oy);
+    for t in [
+        [w(0.0, 0.0), w(64.0, 0.0), w(64.0, 16.0)],
+        [w(0.0, 0.0), w(64.0, 16.0), w(0.0, 16.0)],
+    ] {
+        g.xfer_triangle(&read.st, &mut mem, &t);
+    }
+    (g, mem)
+}
+
+/// A transfer to a flat host buffer makes the next marker wait for a readback, also across a
+/// close that queued one no marker asked for: the pixels are in that one until it lands.
+#[test]
+fn a_marker_waits_for_a_flat_store_also_across_a_bound_readback() {
+    let Some(a) = adapter() else { return };
+    let (mut g, mut mem) = flat_store_behind_a_bound(&a);
+    assert_ne!(g.mark().0, 0, "a store to the host buffer is not noted");
+    // Any close that is not a marker's: a hazard, a full batch, a changed buffer.
+    g.flush_for(&mut mem, Close::Hazard);
+    let (at, sub) = g.mark();
+    assert_eq!(sub, 0);
+    assert!(
+        at != 0 && at >= g.pool.made(),
+        "mark {at}: a marker would complete before the readback lands"
+    );
+    g.flush(&mut mem);
+    assert!(
+        g.mark().0 == 0 || g.pool.retired() >= g.pool.made(),
+        "still waiting after the drain"
+    );
+    assert_eq!(g.mark().0, 0, "lazy again once the readback has landed");
+}
+
+/// A clear into a flat host buffer is not drawn at tile addresses: it stops the device.
+#[test]
+fn a_clear_into_a_flat_buffer_is_refused() {
+    let mut mem = scene(1).memory.clone();
+    let mut e = engine_after(&[H_FORMAT, word(true, 4, 2, HOST_ID)], &mut mem);
+    // The host buffer's descriptor with its page type set, as a descriptor of a flat run has it.
+    e.write(
+        &mut mem,
+        DESC_BASE + u64::from(HOST_ID) * 8,
+        130 << 21 | 1 << 9 | 2 << 10,
+    );
+    let flat = twod::clear(&e.st, &[HOST_ID, 0xffff_ffff, 0, 0, 1]);
+    assert!(matches!(flat, Prepared::Unsupported(_)));
+    let tiled = twod::clear(&e.st, &[SCREEN_ID as u32, 0xffff_ffff, 0, 0, 1]);
+    assert!(matches!(tiled, Prepared::Draw(_)));
+}
+
+/// The pool window is aliased up to 16 MiB: a descriptor 0 of 4 KiB tiles reaches every entry of the table.
+#[test]
+fn the_pool_alias_guard_covers_every_tile_the_window_reaches() {
+    let Some(a) = adapter() else { return };
+    let mut mem = scene(1).memory.clone();
+    let mut e = Engine::new();
+    // Descriptor 0 of one-page tiles from entry 0, and entries 0 and 2000 pointing at two frames.
+    e.write(&mut mem, DESC_BASE, 0);
+    e.write(&mut mem, TLB_BASE, 0x700);
+    e.write(&mut mem, TLB_BASE + 2000 * 8, 0x701);
+    let g = new_gpu(&a, 64);
+    let buf = Some(BufCfg::default());
+    let page = |pfn| [(0usize, 0u64, pfn)];
+    for pfn in [0x700, 0x701] {
+        assert!(
+            g.stores_to_the_cpu_view(&e.st, [&buf, &None], &page(pfn)),
+            "{pfn:#x}"
+        );
+    }
+    assert!(!g.stores_to_the_cpu_view(&e.st, [&buf, &None], &page(0x702)));
+}
+
+/// Guest memory for a processor test: the scene's, behind a lock.
+struct MemHost(Arc<std::sync::Mutex<Memory>>);
+
+impl crate::pipeline::Host for MemHost {
+    fn step(
+        &mut self,
+        eng: &mut Engine,
+        f: &mut dyn FnMut(&mut Engine, &mut crate::pipeline::Dyn<'_>),
+    ) {
+        f(eng, &mut crate::pipeline::Dyn(&mut *self.0.lock().unwrap()));
+    }
+}
+
+fn owned(mem: &Arc<std::sync::Mutex<Memory>>, at: u64) -> bool {
+    let mut b = [0u8; 4];
+    mem.lock().unwrap().read(at, &mut b);
+    b[0] & 1 != 0
+}
+
+/// Screen copies and screen-to-host transfers each ended by a finish node: the host buffer's
+/// plain loads, and the window accesses after random idle waits, once the node is handed back.
+fn flat_segments(a: &Adapter, seed: u64, lazy: bool) -> (Vec<Vec<u8>>, Vec<u8>) {
+    let mut g = Rng(seed ^ 0xf1a7);
+    let mem = Arc::new(std::sync::Mutex::new(scene(seed).memory.clone()));
+    let screen = word(false, 4, 2, SCREEN_ID as u32);
+    let state = |dst, src| {
+        [
+            H_FORMAT,
+            dst,
+            H_TEX,
+            src,
+            0,
+            0,
+            0,
+            H_MODE,
+            mode::TEXTURE | mode::PIXEL_XFER,
+            H_BIAS,
+            fl(0.5),
+            fl(0.5),
+        ]
+    };
+    let node = |mem: &mut Memory, pos: u32, words: &[u32], finish: bool| {
+        let link = LINK_OWNED
+            | u32::from(finish) << 1
+            | ((words.len() * 4).div_ceil(32) as u32) << 3
+            | (pos + 128) << 12;
+        let at = POOL + u64::from(pos) * 32;
+        mem.write(
+            at + 0x20,
+            &words
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect::<Vec<u8>>(),
+        );
+        mem.write(at, &link.to_le_bytes());
+    };
+    let mut e = Engine::new();
+    let map = e.share_map();
+    let mut gpu = new_gpu(a, 64);
+    gpu.set_lazy(lazy);
+    e.install_gpu(gpu);
+    let p = crate::pipeline::Pipeline::new(
+        e,
+        MemHost(mem.clone()),
+        Arc::new(sgi_engine::Outbox::new(None)),
+        None,
+    );
+    let f = &p.front;
+    for (off, v) in setup_writes().into_iter().chain(host_writes()) {
+        f.write(off, v as u32);
+    }
+    let mut reads = Vec::new();
+    let mut pos = 0;
+    for seg in 0..12 {
+        let to_host = seg % 2 == 1;
+        let rect = |g: &mut Rng| {
+            let (x, y, w, h) = (
+                g.int(0, 200) as f32,
+                g.int(0, 30) as f32,
+                g.int(8, 90) as f32,
+                g.int(4, 30) as f32,
+            );
+            let (dx, dy) = if to_host {
+                (0.0, 0.0)
+            } else {
+                (g.int(0, 40) as f32, g.int(64, 90) as f32)
+            };
+            let v = |ox: f32, oy: f32| vert(dx + ox - x, dy + oy - y, ox, oy);
+            [
+                [v(x, y), v(x + w, y), v(x + w, y + h)],
+                [v(x, y), v(x + w, y + h), v(x, y + h)],
+            ]
+        };
+        let tris: Vec<_> = (0..1 + g.below(3)).flat_map(|_| rect(&mut g)).collect();
+        // The state node runs, then the back end takes the primitives, then the finish node.
+        node(
+            &mut mem.lock().unwrap(),
+            pos,
+            &state(
+                if to_host {
+                    word(true, 4, 2, HOST_ID)
+                } else {
+                    screen
+                },
+                screen,
+            ),
+            false,
+        );
+        f.write(EXEC, (pos << 12) | 0x800);
+        let t0 = std::time::Instant::now();
+        while owned(&mem, POOL + u64::from(pos) * 32) {
+            assert!(t0.elapsed().as_secs() < 120, "state node never handed back");
+            std::thread::yield_now();
+        }
+        f.call(move |e, m| {
+            let st = e.st.clone();
+            e.with_gpu(|gpu| tris.iter().for_each(|t| gpu.xfer_triangle(&st, m, t)));
+        });
+        node(&mut mem.lock().unwrap(), pos + 128, &[0x9880_4000], true);
+        f.write(EXEC, ((pos + 128) << 12) | 0x800);
+        while owned(&mem, POOL + u64::from(pos + 128) * 32) {
+            assert!(
+                t0.elapsed().as_secs() < 240,
+                "finish node never handed back (lazy {lazy}): {:?}",
+                f.fault()
+            );
+            std::thread::yield_now();
+        }
+        pos += 256;
+        // What the driver does next: plain loads of the host buffer, and window accesses.
+        let mut b = vec![0u8; 16384];
+        mem.lock().unwrap().read(HOST, &mut b);
+        reads.push(b);
+        for _ in 0..g.below(4) {
+            if g.chance(50) {
+                while !f.settled() {
+                    std::thread::yield_now();
+                }
+            }
+            let off = u64::from(g.int(0, 90) as u32) * 0x2000 + u64::from(g.int(0, 500) as u32);
+            let mut buf = vec![0u8; [1, 2, 4, 8][g.below(4) as usize]];
+            let write = g.chance(30);
+            if write {
+                buf.iter_mut().for_each(|b| *b = g.u32() as u8);
+            }
+            if map.stale_hit(SCREEN_ID as usize, off, buf.len()) {
+                assert!(f.settle(std::time::Duration::from_secs(300)));
+            }
+            map.access(
+                SCREEN_ID as usize,
+                &mut *mem.lock().unwrap(),
+                off,
+                &mut buf,
+                write,
+            );
+            if !write {
+                reads.push(buf);
+            }
+        }
+    }
+    assert!(f.settle(std::time::Duration::from_secs(300)) && f.fault().is_none());
+    let mut end = vec![0u8; 24 * 0x10000];
+    mem.lock().unwrap().read(SCREEN, &mut end);
+    (reads, end)
+}
+
+#[test]
+fn flat_reads_and_window_accesses_after_a_lazy_finish_equal_the_eager_ones() {
+    let Some(a) = adapter() else { return };
+    for seed in 1..=3 {
+        let (rl, el) = flat_segments(&a, seed, true);
+        let (re, ee) = flat_segments(&a, seed, false);
+        assert_eq!(rl.len(), re.len());
+        for (i, (l, e)) in rl.iter().zip(&re).enumerate() {
+            assert!(l == e, "seed {seed}: read {i} differs lazy against eager");
+        }
+        assert!(el == ee, "seed {seed}: the final screen differs");
+    }
+}
+

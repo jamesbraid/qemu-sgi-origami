@@ -77,6 +77,8 @@ pub struct IrisCobaltConfig {
     pub render_threads: u32,
     /// Non-zero: the GPU back end keeps the card at boost clocks while batches run.
     pub keep_warm: u32,
+    /// Non-zero: the GPU back end completes markers on submission and writes pages back when looked at.
+    pub lazy_writeback: u32,
 }
 
 /// Words `sgi_cobalt_gpu_phases` fills.
@@ -520,6 +522,17 @@ impl Cobalt {
             } else {
                 prof::C::ApRead
             });
+            // Pixels the GPU holds that guest RAM lacks are written back before the access.
+            if id != 0 && map.stale_hit(id, off, buf.len()) {
+                prof::bump(prof::C::ApFlushes);
+                if let Some(f) = self.pipe.as_ref().map(|p| &p.p.front) {
+                    f.settle(FOREVER);
+                }
+                // A fault that ended the settle must stop the access, not let it read stale RAM.
+                if self.faulted().is_some() {
+                    return false;
+                }
+            }
             // The spans order only aligned 2 and 4 byte accesses; the drivers poll with 1 byte.
             fence(Ordering::Release);
             let hit = map.access(id, &mut Guest::new(mem, &mut None), off, buf, write);
@@ -571,6 +584,11 @@ impl BoardEngine for Cobalt {
         };
         let o = u64::from(off);
         if o < EXEC {
+            // A pool tile the CPU is about to zero or fill must not hold pixels the GPU has not written back.
+            if self.map.stale_tile(o, val as u32) || self.map.stale_descriptor(o) {
+                prof::bump(prof::C::ApFlushes);
+                pipe.p.front.settle(FOREVER);
+            }
             self.map.cpu_wrote(o, val as u32);
         }
         pipe.p.front.write(o, val as u32);
@@ -902,6 +920,7 @@ fn gpu_unit(c: &IrisCobaltConfig, device: Device) -> Result<Option<Gpu3d>, Strin
         (Device::Open, None) => unreachable!(),
     }?;
     unit.keep_warm(c.keep_warm != 0);
+    unit.set_lazy(c.lazy_writeback != 0);
     Ok(Some(unit))
 }
 
@@ -1358,6 +1377,7 @@ mod tests {
             render_fifo: 0,
             render_threads: 0,
             keep_warm: 0,
+            lazy_writeback: 0,
         };
         tweak(&mut cfg);
         unsafe { sgi_cobalt_new(&cfg, &host) }
@@ -1683,6 +1703,62 @@ mod tests {
         assert_eq!(unsafe { sgi_cobalt_gpu_stats(h, &mut s) }, IRIS_ENGINE_OK);
         assert_eq!(s, IrisCobaltGpuStats::default());
         unsafe { iris_engine_free(h) };
+    }
+
+    /// With the lazy write-back, the CPU's table writes that re-point the pool while the GPU
+    /// holds pixels RAM lacks write them back before they return; others do not.
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn a_cpu_write_that_moves_the_pool_over_stale_pages_writes_them_back() {
+        let writes: [(&str, u32, u32, bool); 4] = [
+            ("descriptor 0", 0xc000, 0x5200, true),
+            (
+                "a pool slot at the screen's frames",
+                0x8008,
+                (SCREEN >> 12) as u32,
+                true,
+            ),
+            ("a pool slot elsewhere", 0x8008, 0x300, false),
+            (
+                "the screen's descriptor",
+                0xc010,
+                (16 << 21) | (3 << 14) | (1 << 13) | (2 << 10),
+                false,
+            ),
+        ];
+        for (what, off, val, flushes) in writes {
+            let mut ram = Ram(vec![0; RAM]);
+            let h = engine_with(&mut ram, true, |c| {
+                c.common.gpu = IRIS_ENGINE_GPU_SOFTWARE;
+                c.lazy_writeback = 1;
+            });
+            if h.is_null() {
+                assert!(
+                    std::env::var("COBALT_REQUIRE_GPU").as_deref() != Ok("1"),
+                    "no software adapter"
+                );
+                return;
+            }
+            scene(h, &mut ram);
+            put(h, 0x10000, 0x800);
+            let t0 = Instant::now();
+            while get(h, CAUSE) & 0x4000_0000 == 0 {
+                assert!(t0.elapsed().as_secs() < 120, "no stop");
+                std::thread::yield_now();
+            }
+            let screen = |r: &Ram| {
+                r.0[SCREEN as usize..][..24 * 0x10000]
+                    .iter()
+                    .any(|&b| b != 0)
+            };
+            assert!(
+                !screen(&ram),
+                "{what}: the stop came with the pixels already in RAM"
+            );
+            put(h, off, val);
+            assert_eq!(screen(&ram), flushes, "{what}");
+            unsafe { iris_engine_free(h) };
+        }
     }
 
     fn node_words(k: u32) -> Vec<u32> {

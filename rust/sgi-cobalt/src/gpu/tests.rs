@@ -1609,6 +1609,7 @@ fn replay_on_the_gpu() {
         None => new_gpu(&a, POOL_PAGES),
     };
     gpu.keep_warm(std::env::var_os("KEEPWARM").is_some());
+    gpu.set_lazy(std::env::var_os("LAZY").is_some());
     let t = std::time::Instant::now();
     // FIFO: through the command processor, which settles where the guest's does.
     let (mem, report, g) = if std::env::var_os("FIFO").is_some() {
@@ -1637,6 +1638,19 @@ fn replay_on_the_gpu() {
     );
     eprintln!("{:?}", g.0);
     eprintln!("{:?}", g.1);
+    let mut all = [0u64; 64];
+    crate::prof::snapshot(&mut all);
+    let named = |n: &str| {
+        crate::prof::NAMES
+            .iter()
+            .position(|x| *x == n)
+            .map_or(0, |i| all[i])
+    };
+    eprintln!(
+        "lazy markers {}, eager markers {}",
+        named("lazy-markers"),
+        named("eager-markers")
+    );
     if let Some(t) = g.2 {
         eprintln!("{t}");
     }
@@ -2018,4 +2032,334 @@ fn a_draw_with_no_kernel_stops_the_device_naming_it() {
     let (s, fault) = run("points and one-pixel lines");
     assert_eq!((s.cpu_routed, s.why[Why::Point3d as usize]), (0, 1));
     assert!(fault.is_some_and(|f| f.contains("does not draw 3D point")));
+}
+
+// The lazy write-back (`x-gpu-lazy-writeback`): markers complete on submission, and the pages
+// the GPU stored to reach guest RAM when something looks at them.
+
+fn lazy_tri(x: f32) -> Tri {
+    tri(
+        TEST | WRITE | mode::SMOOTH,
+        7,
+        [
+            Vtx(x, 10.0, 0.5, RED),
+            Vtx(x + 40.0, 10.0, 0.5, GREEN),
+            Vtx(x, 50.0, 0.5, BLUE),
+        ],
+    )
+}
+
+/// Two nodes of triangles and a finish node after them, as guest RAM holds them.
+fn finishing(seed: u64) -> (Vec<Vec<u32>>, Vec<u8>) {
+    let mut nodes = packets(&Setup::default(), &[lazy_tri(10.0), lazy_tri(70.0)]);
+    nodes.push(packets(&Setup::default(), &[lazy_tri(130.0)])[1].clone());
+    let mut bytes = noisy(seed);
+    place(&mut bytes, &nodes, false);
+    let last = POOL as usize + (nodes.len() - 1) * 128 * 32;
+    let link = u32::from_le_bytes(bytes[last..last + 4].try_into().unwrap()) | LINK_INTERRUPT;
+    bytes[last..last + 4].copy_from_slice(&link.to_le_bytes());
+    (nodes, bytes)
+}
+
+/// Line 20, pixel 20 of the screen through its window: on a page the triangles store to.
+const WINDOW_AT: u64 = 20 * 0x2000 + 80;
+
+fn screen(bytes: &[u8]) -> &[u8] {
+    &bytes[SCREEN as usize..][..24 * 0x10000]
+}
+
+/// The processor over `bytes`, with a lazy back end or not, and the map the CPU's windows use.
+fn start(
+    a: &Adapter,
+    bytes: Vec<u8>,
+    lazy: bool,
+) -> (
+    crate::pipeline::Pipeline,
+    Arc<Mutex<Ram>>,
+    Arc<crate::engine::PoolMap>,
+) {
+    let ram = Arc::new(Mutex::new(Ram {
+        bytes,
+        log: Vec::new(),
+    }));
+    let mut e = Engine::new();
+    let map = e.share_map();
+    let mut g = new_gpu(a, POOL_PAGES);
+    g.set_lazy(lazy);
+    e.install_gpu(g);
+    let outbox = Arc::new(sgi_engine::Outbox::new(None));
+    let p = crate::pipeline::Pipeline::new(e, RamHost(ram.clone()), outbox, None);
+    program(&mut |off, v| p.front.write(off, v as u32));
+    p.front.write(EXEC, EXEC_START);
+    (p, ram, map)
+}
+
+fn wait_stop(f: &crate::pipeline::Front) {
+    let t0 = std::time::Instant::now();
+    while f.read(CAUSE) & CAUSE_PACKET == 0 {
+        assert!(t0.elapsed().as_secs() < 120, "no stop");
+        std::thread::yield_now();
+    }
+}
+
+/// With the property on, a finish node's stop comes while guest RAM still holds the old pixels,
+/// a window access to the screen finds them stale, and a settle lands them.
+#[test]
+fn a_lazy_finish_completes_before_its_pixels_land_and_a_window_access_finds_them_stale() {
+    let Some(a) = adapter() else { return };
+    let (nodes, bytes) = finishing(2);
+    let (cpu, _) = run(noisy(2), &nodes[..], None);
+    let old = bytes.clone();
+    let (p, ram, map) = start(&a, bytes, true);
+    wait_stop(&p.front);
+    {
+        let got = ram.lock().unwrap();
+        assert!(
+            screen(&got.bytes) == screen(&old),
+            "the screen was written back at the stop"
+        );
+        assert!(screen(&got.bytes) != screen(&cpu.bytes));
+        for i in 0..nodes.len() {
+            assert_eq!(
+                got.bytes[POOL as usize + i * 128 * 32] & 1,
+                0,
+                "node {i} still owned"
+            );
+        }
+    }
+    assert!(map.stale_hit(SCREEN_ID as usize, WINDOW_AT, 4));
+    assert!(
+        !map.stale_hit(1, WINDOW_AT, 4),
+        "a window the buffers do not use"
+    );
+    assert!(p.front.settle(std::time::Duration::from_secs(120)));
+    let got = ram.lock().unwrap();
+    assert!(
+        screen(&got.bytes) == screen(&cpu.bytes),
+        "a settle did not land the pixels"
+    );
+    assert!(!map.stale_hit(SCREEN_ID as usize, WINDOW_AT, 4));
+}
+
+/// A window access that finds stale pages while the processor is idle settles it: the settle must
+/// wait for the write-back, not return because nothing was pushed since the processor last idled.
+#[test]
+fn a_settle_of_an_idle_processor_still_lands_the_pixels_of_a_lazy_finish() {
+    let Some(a) = adapter() else { return };
+    let (nodes, bytes) = finishing(2);
+    let (cpu, _) = run(noisy(2), &nodes[..], None);
+    let (p, ram, map) = start(&a, bytes, true);
+    wait_stop(&p.front);
+    let t0 = std::time::Instant::now();
+    while !p.front.settled() {
+        assert!(t0.elapsed().as_secs() < 120, "the processor never idled");
+        std::thread::yield_now();
+    }
+    assert!(map.stale_hit(SCREEN_ID as usize, WINDOW_AT, 4));
+    assert!(p.front.settle(std::time::Duration::from_secs(120)));
+    assert!(
+        !map.stale_hit(SCREEN_ID as usize, WINDOW_AT, 4),
+        "a settle left the page stale"
+    );
+    assert!(screen(&ram.lock().unwrap().bytes) == screen(&cpu.bytes));
+}
+
+/// The same stream without the property lands the pixels before the stop: the contrast that
+/// makes the test above discriminate.
+#[test]
+fn an_eager_finish_lands_its_pixels_before_the_stop() {
+    let Some(a) = adapter() else { return };
+    let (nodes, bytes) = finishing(2);
+    let (cpu, _) = run(noisy(2), &nodes[..], None);
+    let (p, ram, map) = start(&a, bytes, false);
+    wait_stop(&p.front);
+    assert!(screen(&ram.lock().unwrap().bytes) == screen(&cpu.bytes));
+    assert!(!map.stale_hit(SCREEN_ID as usize, WINDOW_AT, 4));
+}
+
+#[test]
+fn a_store_the_cpu_reads_without_a_window_makes_the_next_marker_wait_for_the_readback() {
+    let Some(a) = adapter() else { return };
+    let mut ram = Ram {
+        bytes: cleared(),
+        log: Vec::new(),
+    };
+    let mut e = Engine::new();
+    program(&mut |off, v| e.write(&mut ram, off, v as u32));
+    let g = new_gpu(&a, POOL_PAGES);
+    let buf = |flat| {
+        Some(raster::BufCfg {
+            flat,
+            ..Default::default()
+        })
+    };
+    let page = |pfn| [(0usize, 0u64, pfn)];
+    // The pool is the table's first 16 entries: 256 pages from POOL.
+    let pool = POOL >> 12;
+    assert!(g.stores_to_the_cpu_view(&e.st, [&buf(1), &None], &page(SCREEN >> 12)));
+    assert!(g.stores_to_the_cpu_view(&e.st, [&buf(0), &None], &page(pool + 255)));
+    assert!(!g.stores_to_the_cpu_view(&e.st, [&buf(0), &None], &page(pool + 256)));
+    assert!(!g.stores_to_the_cpu_view(&e.st, [&buf(0), &None], &page(SCREEN >> 12)));
+    // A marker waits only for the batch's submission, until a store like that.
+    let mut g = g;
+    g.set_lazy(true);
+    assert_eq!(g.mark(), (0, 0));
+    g.eager = true;
+    assert_eq!(g.mark(), (g.pool.made(), 0));
+    g.set_lazy(false);
+    g.eager = false;
+    assert_eq!(g.mark(), (g.pool.made(), 0));
+}
+
+/// A lazy marker is published at the submission, before a device lost after it is found; an
+/// eager one waits for a readback that a lost device never delivers.
+#[test]
+fn a_lazy_marker_is_published_for_a_batch_whose_failure_comes_after() {
+    let Some(_) = adapter() else { return };
+    let (_, bytes) = finishing(3);
+    let mut published = [false; 2];
+    for (i, lazy) in [true, false].into_iter().enumerate() {
+        let own = own_device();
+        let mut ram = Ram {
+            bytes: bytes.clone(),
+            log: Vec::new(),
+        };
+        let mut e = Engine::new();
+        e.set_pipelined();
+        let mut g = Gpu3d::new(&own, POOL_PAGES).unwrap();
+        g.set_lazy(lazy);
+        e.install_gpu(g);
+        program(&mut |off, v| e.write(&mut ram, off, v as u32));
+        e.write(&mut ram, EXEC, EXEC_START);
+        // Lazy, the first look completes the marker; eager, the device is lost before the
+        // readback could land (the readback is not waited for, so this order is not a race).
+        if lazy {
+            e.retire(&mut ram, false);
+            published[i] = e.st.cause & CAUSE_PACKET != 0;
+            // Published with no readback made at all: the completion did not wait for the GPU.
+            assert_eq!(e.with_gpu(|g| g.made()), Some(0));
+        }
+        own.fail("wgpu device lost (Unknown): gone after the submission");
+        if !lazy {
+            e.retire(&mut ram, false);
+            published[i] = e.st.cause & CAUSE_PACKET != 0;
+        }
+        assert!(
+            e.gpu_fault().is_some(),
+            "lazy {lazy}: the loss was not found"
+        );
+        e.retire(&mut ram, false);
+        assert_eq!(
+            e.st.cause & CAUSE_PACKET != 0,
+            published[i],
+            "a completion came after the fault"
+        );
+    }
+    assert_eq!(
+        published,
+        [true, false],
+        "stop published before the loss: lazy, eager"
+    );
+}
+
+/// The stale set reaches the window probe whichever of `share_map` and `install_gpu` comes first.
+#[test]
+fn the_window_probe_sees_the_stale_pages_whatever_the_install_order() {
+    let Some(a) = adapter() else { return };
+    let (_, bytes) = finishing(2);
+    let mut e = Engine::new();
+    let mut g = new_gpu(&a, POOL_PAGES);
+    g.set_lazy(true);
+    e.install_gpu(g);
+    let map = e.share_map();
+    let ram = Arc::new(Mutex::new(Ram {
+        bytes,
+        log: Vec::new(),
+    }));
+    let outbox = Arc::new(sgi_engine::Outbox::new(None));
+    let p = crate::pipeline::Pipeline::new(e, RamHost(ram), outbox, None);
+    program(&mut |off, v| p.front.write(off, v as u32));
+    p.front.write(EXEC, EXEC_START);
+    wait_stop(&p.front);
+    assert!(map.stale_hit(SCREEN_ID as usize, WINDOW_AT, 4));
+    // A table write that points the pool at the stale screen pages is caught; one elsewhere is not.
+    assert!(map.stale_tile(TLB_BASE, (SCREEN >> 12) as u32));
+    assert!(!map.stale_tile(TLB_BASE, (POOL >> 12) as u32));
+    assert!(!map.stale_tile(TLB_BASE + 4, (SCREEN >> 12) as u32), "the high word is not the frame");
+}
+
+/// A packet that points a pool slot at pages the GPU holds newer is a CPU table write's twin: the
+/// pixels are in RAM when the node is handed back, before the CPU can zero the tile.
+#[test]
+fn a_table_load_packet_that_points_the_pool_at_stale_pages_writes_them_back() {
+    let Some(a) = adapter() else { return };
+    let (nodes, bytes) = finishing(2);
+    let (cpu, _) = run(noisy(2), &nodes[..], None);
+    let (p, ram, map) = start(&a, bytes, true);
+    wait_stop(&p.front);
+    assert!(map.stale_hit(SCREEN_ID as usize, WINDOW_AT, 4));
+    // Slot 1 of the pool, pointed at the screen's frames.
+    let words = [
+        0xc000_0000 | ((TLB_BASE / 8 + 1) as u32) << 16 | 1,
+        (SCREEN >> 12) as u32,
+    ];
+    let pos = nodes.len() as u32 * 128;
+    {
+        let mut r = ram.lock().unwrap();
+        let at = POOL as usize + pos as usize * 32;
+        for (i, w) in words.iter().enumerate() {
+            r.bytes[at + 0x20 + 4 * i..][..4].copy_from_slice(&w.to_le_bytes());
+        }
+        let link = LINK_OWNED | 1 << 3 | (pos + 128) << 12;
+        r.bytes[at..at + 4].copy_from_slice(&link.to_le_bytes());
+    }
+    p.front.write(EXEC, (pos << 12) | EXEC_START);
+    let t0 = std::time::Instant::now();
+    while ram.lock().unwrap().bytes[POOL as usize + pos as usize * 32] & 1 != 0 {
+        assert!(
+            t0.elapsed().as_secs() < 120,
+            "the table node was never handed back"
+        );
+        std::thread::yield_now();
+    }
+    assert!(
+        screen(&ram.lock().unwrap().bytes) == screen(&cpu.bytes),
+        "the pool was pointed at stale pages before they were written back"
+    );
+}
+
+/// A packet that rewrites descriptor 0 moves the pool: the pages the GPU holds newer are written
+/// back first, as for a CPU write.
+#[test]
+fn a_descriptor_zero_packet_writes_stale_pages_back() {
+    let Some(a) = adapter() else { return };
+    let (nodes, bytes) = finishing(2);
+    let (cpu, _) = run(noisy(2), &nodes[..], None);
+    let (p, ram, map) = start(&a, bytes, true);
+    wait_stop(&p.front);
+    assert!(map.stale_hit(SCREEN_ID as usize, WINDOW_AT, 4));
+    let words = [0xc000_0000 | ((DESC_BASE / 8) as u32) << 16 | 1, 0x5200];
+    let pos = nodes.len() as u32 * 128;
+    {
+        let mut r = ram.lock().unwrap();
+        let at = POOL as usize + pos as usize * 32;
+        for (i, w) in words.iter().enumerate() {
+            r.bytes[at + 0x20 + 4 * i..][..4].copy_from_slice(&w.to_le_bytes());
+        }
+        let link = LINK_OWNED | 1 << 3 | (pos + 128) << 12;
+        r.bytes[at..at + 4].copy_from_slice(&link.to_le_bytes());
+    }
+    p.front.write(EXEC, (pos << 12) | EXEC_START);
+    let t0 = std::time::Instant::now();
+    while ram.lock().unwrap().bytes[POOL as usize + pos as usize * 32] & 1 != 0 {
+        assert!(
+            t0.elapsed().as_secs() < 120,
+            "the descriptor node was never handed back"
+        );
+        std::thread::yield_now();
+    }
+    assert!(
+        screen(&ram.lock().unwrap().bytes) == screen(&cpu.bytes),
+        "the pool moved before the stale pages were written back"
+    );
 }

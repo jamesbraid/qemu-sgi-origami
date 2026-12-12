@@ -79,6 +79,7 @@ struct SGICobaltEngineState {
     bool fault_reported;
 
     bool keepwarm;
+    bool lazy_writeback;
     uint32_t engine_version;
     uint32_t saved_len;
     uint8_t *saved_state;
@@ -784,6 +785,11 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
                    IRIS_COBALT_MAX_RENDER_THREADS);
         return;
     }
+    if (s->lazy_writeback && s->gpu != COBALT_GPU_GPU) {
+        error_setg(errp, "sgi-cobalt-engine: x-gpu-lazy-writeback needs "
+                   "x-gpu=gpu");
+        return;
+    }
     if (s->gpu == COBALT_GPU_GPU) {
         if (!g_strcmp0(getenv("SGI_GPU"), "off")) {
             error_setg(errp,
@@ -818,6 +824,7 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         .render_fifo = s->ram_window,
         .render_threads = s->render_threads,
         .keep_warm = s->keepwarm,
+        .lazy_writeback = s->lazy_writeback,
     };
     /* The threads have no BQL, so their DMA is the RAM-only path. */
     s->host = (SGIEngineHostCtx) {
@@ -1032,6 +1039,9 @@ static const Property cobalt_properties[] = {
     DEFINE_PROP("x-gpu", SGICobaltEngineState, gpu, prop_cobalt_gpu, int),
     /* x-gpu=gpu: hold the card at boost clocks while it draws. */
     DEFINE_PROP_BOOL("x-gpu-keepwarm", SGICobaltEngineState, keepwarm, false),
+    /* x-gpu=gpu: complete markers on submission, write pixels back lazily. */
+    DEFINE_PROP_BOOL("x-gpu-lazy-writeback", SGICobaltEngineState,
+                     lazy_writeback, false),
 };
 
 static void cobalt_class_init(ObjectClass *oc, const void *data)
