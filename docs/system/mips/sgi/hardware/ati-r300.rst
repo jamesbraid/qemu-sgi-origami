@@ -1292,6 +1292,18 @@ A stream shaped like Mesa's, for a clear and a triangle on a 64 by 64
   agree). Only one engine unit test named such a select with different colour
   and alpha addresses, and it changed; whether an IRIX driver stream does is
   *unknown*.
+- The colour half's selects 12 to 14 (a source's ``a`` in all three lanes) read
+  the register the *alpha* half's address names, as the alpha half's own selects 9 to 11
+  do. AMD's R3xx guide names both ``srcN.a`` and calls ``srcN.rgb`` and ``srcN.r`` the
+  colour half's (pp. 61 to 63; the ``.aaa`` selects are on p. 63), so this is *inferred* from
+  the names. Mesa 26.2.4 relies on it (a *software expectation*): its swizzle table maps
+  ``www`` to ``SRC0A`` (:src:`mesa 96cb43121031 src/gallium/drivers/r300/compiler/r300_fragprog_swizzle.c`)
+  and its emitter writes the alpha address of each source beside the colour address
+  (:src:`mesa 96cb43121031 src/gallium/drivers/r300/compiler/r300_fragprog_emit.c`).
+  A guest program of a hundred dependent steps packs every fourth constant into the ``w`` lane
+  of a constant that only an alpha address names, in an instruction whose colour address
+  names a temporary. The ``a`` lane of selects 29 to 31 (``srcN.abg``) is *unknown*: the
+  model reads it through the colour address.
 - Mesa's ``discard`` is a ``TEXKILL`` on a temporary that three ALU instructions
   fill. Replayed through the model, the guest's buffer shows ``v.r - 0.5`` in
   the alpha lane of that temporary and ``x``, ``y`` and ``z`` never negative.
@@ -1509,10 +1521,10 @@ addressable as written. Whether that is Mesa's error or the chip's layout is
 *unknown*, and the model decodes the four bits as they are, so a program of up to 64
 texture instructions is exact.
 
-A long banked program is an *approximation*: the model's fp24 arithmetic
-truncates, and a 100-step dependent program differs from a host float
-reference by up to 14 of 255 (1 or 2 over 20 steps). What the chip rounds to is
-*unknown*.
+The model's fp24 arithmetic truncates every result (an *approximation*). Over 100
+dependent steps of a banked Mesa program (275 ALU instructions) its red output is 0.447369
+against 0.447375 from a double-precision recurrence, 0.0015 of 255 out, and about 0.001 of
+255 over 20 steps; the 8-bit pixel is the host's. What the chip rounds to is *unknown*.
 
 The texture unit's instruction words and the fragment arithmetic are the same
 on every chip, and the R390 mode changes none of it. The GPU back end refuses a

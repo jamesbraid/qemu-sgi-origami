@@ -489,7 +489,8 @@ fn modify(m: u8, x: u32) -> u32 {
     }
 }
 
-fn rgb_src(sel: u8, p: [[u32; 4]; 3], sp: [u32; 4]) -> [u32; 3] {
+/// Selects 12 to 14 are the alpha sources' w (`ap`), as the alpha half's 9 to 11 are.
+fn rgb_src(sel: u8, p: [[u32; 4]; 3], ap: [[u32; 4]; 3], sp: [u32; 4]) -> [u32; 3] {
     let v = |r: [u32; 4]| [r[0], r[1], r[2]];
     let splat = |x: u32| [x, x, x];
     match sel {
@@ -505,9 +506,9 @@ fn rgb_src(sel: u8, p: [[u32; 4]; 3], sp: [u32; 4]) -> [u32; 3] {
         9 => splat(p[2][0]),
         10 => splat(p[2][1]),
         11 => splat(p[2][2]),
-        12 => splat(p[0][3]),
-        13 => splat(p[1][3]),
-        14 => splat(p[2][3]),
+        12 => splat(ap[0][3]),
+        13 => splat(ap[1][3]),
+        14 => splat(ap[2][3]),
         15 => v(sp),
         16 => splat(sp[0]),
         17 => splat(sp[1]),
@@ -653,7 +654,7 @@ impl AluInst {
             presub(al.srcp_op, ap[0][3], ap[1][3]),
         ];
         let ra = [0, 1, 2].map(|i| {
-            let v = rgb_src(rg.sel[i], rp, srcp);
+            let v = rgb_src(rg.sel[i], rp, ap, srcp);
             [
                 modify(rg.modi[i], v[0]),
                 modify(rg.modi[i], v[1]),
@@ -851,6 +852,26 @@ mod tests {
         assert_eq!(&st.regs[2][..3], &[c(39.0); 3]);
         // The alpha half's DP (op 1) takes the same sum and writes r3.a.
         assert_eq!(st.regs[3][3], c(39.0));
+    }
+
+    #[test]
+    fn colour_selects_12_to_14_read_the_alpha_half_addresses() {
+        // out.rgb = srcN.a * 1: source N's colour address is r0 and its alpha address r1.
+        let (r0, r1) = (v4(1.0, 2.0, 3.0, 4.0), v4(5.0, 6.0, 7.0, 8.0));
+        for n in 0..3u32 {
+            let (mut colour, mut alpha) = ([0; 3], [0; 3]);
+            (colour[n as usize], alpha[n as usize]) = (0, 1);
+            let mad = Rgb::new(0, [12 + n, 21, 20]);
+            let st = run1(
+                addr(colour[0], colour[1], colour[2], 2, 7),
+                mad,
+                addr(alpha[0], alpha[1], alpha[2], 3, 0),
+                0,
+                &[(0, r0), (1, r1)],
+                &[],
+            );
+            assert_eq!(&st.regs[2][..3], &[c(8.0); 3], "select {}", 12 + n);
+        }
     }
 
     #[test]
