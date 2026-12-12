@@ -26,9 +26,18 @@ fn pitch_px(bytes: u32, macro_tiled: bool, micro: u32) -> u32 {
         .map_or(W, |u| u.0.max(W))
 }
 
-/// `RB3D_COLORPITCH0` for `code` (ARGB8888 or a 16-bit format), with the tile bits.
+fn bytes_of(code: u32) -> u32 {
+    match code {
+        9 => 1,
+        6 => 4,
+        10 => 8,
+        _ => 2,
+    }
+}
+
+/// `RB3D_COLORPITCH0` for `code`, with the tile bits.
 fn pitch(code: u32, macro_tiled: bool, micro: u32) -> u32 {
-    let bytes = if code == 6 { 4 } else { 2 };
+    let bytes = bytes_of(code);
     pitch_px(bytes, macro_tiled, micro) | (macro_tiled as u32) << 16 | micro << 17 | code << 21
 }
 
@@ -318,6 +327,9 @@ fn an_output_format_that_does_not_match_the_buffer_is_refused() {
         (4, out_fmt(5, BGRA), "render target 0 output format"),
         (6, out_fmt(1, BGRA), "render target 0 output format"),
         (4, out_fmt(0, BGRA) | 1 << 16, "signed"),
+        (10, out_fmt(0, RGBA), "render target 0 output format"),
+        (10, out_fmt(18, RGBA), "render target 0 output format"),
+        (9, out_fmt(5, RGBA), "render target 0 output format"),
     ] {
         let (_, notes) = draw(code, (false, 0), fmt, rgba(RGBA8), &[]);
         assert!(
@@ -357,4 +369,147 @@ fn micro_tile_blocks_a_16_bit_buffer_lacks_are_still_refused() {
         notes.join("\n").contains("micro tiling at 4 bytes"),
         "{notes:?}"
     );
+}
+
+/// Every tile layout a 1-byte or 8-byte buffer takes: (macro, micro).
+const LAYOUTS_1_AND_8: [(bool, u32); 4] = [(false, 0), (false, 1), (true, 0), (true, 1)];
+
+#[test]
+fn an_i8_buffer_stores_the_channel_lane_c2_selects_and_the_other_selects_may_repeat() {
+    // Mesa's R8 and A8 targets: C2 takes red or alpha, the other three selects stay at 0 (alpha).
+    for (sel, want) in [
+        ([0, 0, 1, 0], 200),
+        ([0, 0, 0, 0], 130),
+        ([1, 1, 2, 1], 100),
+    ] {
+        for (mac, micro) in LAYOUTS_1_AND_8 {
+            let (b, notes) = draw(9, (mac, micro), out_fmt(0, sel), rgba(RGBA8), &[]);
+            assert_eq!(notes, Vec::<String>::new(), "{sel:?} {mac} {micro}");
+            every_pixel(
+                &b,
+                &layout(1, mac, micro),
+                want,
+                &format!("{sel:?} {mac} {micro}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn only_mask_bit_2_gates_the_one_lane_of_an_i8_buffer() {
+    let l = layout(1, false, 0);
+    for mask in 0..16u32 {
+        let mut b = bench();
+        poke_all(&b, &l, 0x5a);
+        let extra = [
+            (0x4e38, vec![pitch(9, false, 0)]),
+            (0x46a4, vec![out_fmt(0, [0, 0, 1, 0])]),
+            (0x4e0c, vec![mask]),
+        ];
+        solid_quad(&mut b, (0, H - 1), rgba(RGBA8), &extra);
+        let want = if mask >> 2 & 1 != 0 { 200 } else { 0x5a };
+        every_pixel(&b, &l, want, &format!("mask {mask:#x}"));
+    }
+}
+
+/// Mesa copies an 8-bit pixel as I8: a nearest 1:1 copy through the 8-bit shader path is exact.
+#[test]
+fn a_copy_through_the_i8_target_returns_every_byte() {
+    // The source colour is the byte as a 0..1 float; the lane takes it back by rounding.
+    for v in 0..=255u32 {
+        let (b, _) = draw(
+            9,
+            (false, 0),
+            out_fmt(0, [0, 0, 1, 0]),
+            [v as f32 / 255.0, 0.0, 0.0, 0.0],
+            &[],
+        );
+        assert_eq!(
+            stored(&b.board.bytes(), &layout(1, false, 0), 3, 3),
+            u64::from(v)
+        );
+    }
+}
+
+/// The 64-bit target takes four 16-bit lanes from `US_OUT_FMT` C4_16.
+const C4_16: u32 = 5;
+const WIDE: [f32; 4] = [1.0, 0.5, 0.25, 0.125];
+
+fn wide_word(l: [u64; 4]) -> u64 {
+    l[0] | l[1] << 16 | l[2] << 32 | l[3] << 48
+}
+
+#[test]
+fn a_64_bit_buffer_stores_four_16_bit_lanes_in_the_select_order() {
+    // 0xffff, 0x8000, 0x4000 and 0x2000: powers of two the 16-bit rounding returns exactly.
+    let by_channel = [8192, 65535, 32768, 16384]; // alpha, red, green, blue
+    for sel in [RGBA, BGRA] {
+        for (mac, micro) in LAYOUTS_1_AND_8 {
+            let (b, notes) = draw(10, (mac, micro), out_fmt(C4_16, sel), WIDE, &[]);
+            assert_eq!(notes, Vec::<String>::new(), "{sel:?} {mac} {micro}");
+            let want = wide_word(sel.map(|s| by_channel[s as usize]));
+            every_pixel(
+                &b,
+                &layout(8, mac, micro),
+                want,
+                &format!("{sel:?} {mac} {micro}"),
+            );
+        }
+    }
+}
+
+#[test]
+fn a_64_bit_lane_takes_the_nearest_16_bit_value_not_the_top_byte() {
+    let (b, _) = draw(
+        10,
+        (false, 0),
+        out_fmt(C4_16, RGBA),
+        [0.75, 0.0, 0.0, 0.0],
+        &[],
+    );
+    // 0.75 * 65535 = 49151.25.
+    assert_eq!(
+        stored(&b.board.bytes(), &layout(8, false, 0), 1, 1) & 0xffff,
+        49151
+    );
+}
+
+#[test]
+fn a_mask_bit_gates_each_16_bit_lane_of_a_64_bit_buffer() {
+    let l = layout(8, false, 0);
+    let old = wide_word([0x1111, 0x2222, 0x3333, 0x4444]);
+    let new = wide_word([65535, 32768, 16384, 8192]);
+    for mask in 0..16u32 {
+        let mut b = bench();
+        poke_all(&b, &l, old);
+        let extra = [
+            (0x4e38, vec![pitch(10, false, 0)]),
+            (0x46a4, vec![out_fmt(C4_16, RGBA)]),
+            (0x4e0c, vec![mask]),
+        ];
+        solid_quad(&mut b, (0, H - 1), WIDE, &extra);
+        let keep = (0..4).fold(0u64, |m, k| {
+            m | if mask >> k & 1 == 0 {
+                0xffff << (16 * k)
+            } else {
+                0
+            }
+        });
+        every_pixel(&b, &l, old & keep | new & !keep, &format!("mask {mask:#x}"));
+    }
+}
+
+#[test]
+fn blending_into_an_8_bit_or_64_bit_buffer_is_refused() {
+    for (code, fmt) in [(9, out_fmt(0, [0, 0, 1, 0])), (10, out_fmt(C4_16, RGBA))] {
+        let more = [(0x4e04, vec![blendcntl(0, 5, 6)])];
+        let (b, notes) = draw(code, (false, 0), fmt, rgba(RGBA8), &more);
+        assert!(
+            notes
+                .join("\n")
+                .contains("blending into an 8-bit or 64-bit"),
+            "{code}: {notes:?}"
+        );
+        assert!(b.board.bytes().iter().all(|&v| v == 0));
+    }
 }

@@ -918,47 +918,57 @@ each dword with its own index and reads it back through each unit) settles them:
 The colour buffer
 -----------------
 
-A draw targets a colour buffer of one of four formats (``RB3D_COLORPITCH0``
+A draw targets a colour buffer of one of six formats (``RB3D_COLORPITCH0``
 bits 24:21). The value and the name are *established* (AMD's R3xx guide, which
 defines ten and no more); the width of each lane is a *software expectation*
 (Mesa 26.2.4 pairs the value with a Gallium format, and its sampler format for
 the same bits), and so is that lane C0 is the least significant:
 
-======= ========= ======= ==========================================
-Value   Name      Bytes   Lanes C0, C1, C2, C3, in bits
-======= ========= ======= ==========================================
-6       ARGB8888  4       8, 8, 8, 8
-4       RGB565    2       5, 6, 5 (no alpha lane)
-3       ARGB1555  2       5, 5, 5, 1
-15      ARGB4444  2       4, 4, 4, 4
-======= ========= ======= ==========================================
+======= ============= ======= ==========================================
+Value   Name          Bytes   Lanes C0, C1, C2, C3, in bits
+======= ============= ======= ==========================================
+6       ARGB8888      4       8, 8, 8, 8
+4       RGB565        2       5, 6, 5 (no alpha lane)
+3       ARGB1555      2       5, 5, 5, 1
+15      ARGB4444      2       4, 4, 4, 4
+9       I8            1       C2 only, 8
+10      ARGB16161616  8       16, 16, 16, 16
+======= ============= ======= ==========================================
 
 The shader writes four 8-bit components (``US_OUT_FMT`` format 0, the one Mesa
-writes for every format of 32 bits or less, a *software expectation*); a draw
-with another output format, or with ``OUT_SIGN``, is refused. Each of
-``C0_SEL`` to ``C3_SEL`` picks the channel a lane takes, so Mesa's BGRA order
-(blue in C0) and an RGBA order both work; the selects of the lanes the format
-stores must differ. Values 0, 1, 2, 5 and 14 are R5xx formats and 8 is
-reserved (*established*); 7, 9 to 13 are refused with their name as not
+writes for every format of 32 bits or less, a *software expectation*), or for
+the 64-bit target four 16-bit ones (format 5, C4_16, which Mesa writes for
+R16G16B16A16); a draw with another output format, or with ``OUT_SIGN``, is
+refused. Each of ``C0_SEL`` to ``C3_SEL`` picks the channel a lane takes, so
+Mesa's BGRA order (blue in C0) and an RGBA order both work; the selects of the
+lanes the format stores must differ. An I8 buffer stores lane C2 alone, which
+Mesa feeds red (for R8, L8 and I8) or alpha (for A8) and leaves the other
+selects at 0 (*software expectation*, Mesa's own comment on the I8 format);
+those selects may repeat. Values 0, 1, 2, 5 and 14 are R5xx formats and 8 is
+reserved (*established*); 7, 11, 12 and 13 are refused with their name as not
 modelled.
 
 The 8-bit lane is narrowed to the stored width by keeping its top bits, so a
 565 write is the top 5, 6 and 5 bits and the one alpha bit of 1555 is bit 7 of
 the 8-bit alpha. That is *inferred*: AMD names truncate, round and table dither
 for ``RB3D_DITHER_CTL`` and gives no arithmetic, and Mesa writes mode 0. The
-other modes, and ``FG_ALPHA_FUNC`` bit 20, are refused as before.
+other modes, and ``FG_ALPHA_FUNC`` bit 20, are refused as before. A 64-bit lane
+is the shader's value rounded to 16 bits, an *approximation* (the guide gives no
+rounding).
 
 Bit k of ``RB3D_COLOR_CHANNEL_MASK`` gates stored lane Ck, whatever channel its
 select feeds (a *software expectation*: Mesa's eight mask tables agree with it
 for every format). A bit for a lane the format lacks gates nothing. A mask that
 disables every lane the format stores writes nothing (*established*, the guide).
 
-A blend reads the stored pixel and widens each lane to 8 bits by replicating its
-top bits, an *approximation*: no source says how the buffer widens. A format
-without an alpha lane reads destination alpha 255, also an *approximation*: no
-source says what the buffer returns. The result is narrowed as above. Mesa
-passes a 565 draw's destination-alpha factors through unchanged on a
-little-endian host (a *software expectation*), so only a guest that blends
+Mesa blends no 16-bit unorm target and the lane meaning of a one-byte target is
+*unknown*, so a draw that blends into an I8 or 64-bit buffer is refused. For the
+others, a blend reads the stored pixel and widens each lane to 8 bits by
+replicating its top bits, an *approximation*: no source says how the buffer
+widens. A format without an alpha lane reads destination alpha 255, also an
+*approximation*: no source says what the buffer returns. The result is narrowed
+as above. Mesa passes a 565 draw's destination-alpha factors through unchanged
+on a little-endian host (a *software expectation*), so only a guest that blends
 that way sees the value.
 
 The macro bit and micro 0, 1 or 2 are accepted where :ref:`the table above
@@ -1024,8 +1034,7 @@ Limits
 Not done, so a draw that needs one is refused with a note or, where the chip's
 registers are only stored, does nothing: the R420's Hyper-Z tables (Hi-Z, Z-mask
 and colour mask, which its pipe count changes) and its 4x multisample colour order;
-Hyper-Z and its memory; 8-bit and 64-bit pixels as colour;
-byte-swapped surfaces; cube-map faces and volume layers (the texture unit
+Hyper-Z and its memory; byte-swapped surfaces; cube-map faces and volume layers (the texture unit
 already refuses them); micro tiled scan-out (Linux refuses it, and the fbdev
 buffer is untiled); a partial micro block write by the clear; and texture formats
 beyond the eight the unit reads. The GPU back end runs shader kernels and the
@@ -1212,8 +1221,8 @@ goes on:
   third component of a point's stuffed coordinates (:ref:`sgi-ati-r300-points`).
 - Flat shading (the flat setting of ``GA_COLOR_CONTROL``). A triangle whose
   vertices all carry one colour is drawn by the smooth path and shows that colour.
-- Colour formats other than ARGB8888, 565, 1555 and 4444 (8-bit, 64-bit, FP16,
-  2101010), fixed-function fog, textures other than 2D in the eight formats
+- Colour formats other than ARGB8888, 565, 1555, 4444, I8 and the 64-bit one
+  (UV88, 128-bit, FP16, YUV, 2101010), fixed-function fog, textures other than 2D in the eight formats
   above, occlusion queries (``SU_REG_DEST``, ``ZB_ZPASS_ADDR``: noted, no result
   is written back), and the flush and busy bits of the cache control registers.
 
