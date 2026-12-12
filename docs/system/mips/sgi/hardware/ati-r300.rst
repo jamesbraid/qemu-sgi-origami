@@ -1052,14 +1052,24 @@ Code   Name           Bytes Components, 0 first    Mesa uses it for
 ====== ============== ===== ====================== =============================
 0      8              1     8                      A8, L8, I8, R8; an 8-bit copy
 1      16             2     16                     Z16
+2      4_4            1     4, 4                   two-channel 4-bit formats
 3      8_8            2     8, 8                   L8A8, R8G8
 4      16_16          4     16, 16                 Z24S8 and X8Z24 (see below)
+5      3_3_2          1     2, 3, 3                R3G3B2
 6      5_6_5          2     5, 6, 5                B5G6R5
+7      6_5_5          2     5, 5, 6                none
+8      11_11_10       4     10, 11, 11             none
+9      10_11_11       4     11, 11, 10             none
 10     4_4_4_4        2     4, 4, 4, 4             B4G4R4A4; a 16-bit copy
 11     1_5_5_5        2     5, 5, 5, 1             B5G5R5A1
 12     8_8_8_8        4     8, 8, 8, 8             the 32-bit formats; a 32-bit copy
+13     2_10_10_10     4     10, 10, 10, 2          B10G10R10A2, R10G10B10A2
 14     16_16_16_16    8     16, 16, 16, 16         R16G16B16A16; a 64-bit copy
 ====== ============== ===== ====================== =============================
+
+Codes 15 to 17 are DXT1, DXT3 and DXT5 in Mesa and Linux only, 18 to 30 are
+the video, MPEG and floating-point formats and 31 is ATI2N on the R420. The unit
+refuses them by number.
 
 A component of ``n`` bits is read as its value over 2^n - 1, a float from 0 to
 1 (*inferred*: the R5xx guide says so for 8-bit components, and the R3xx guide
