@@ -69,6 +69,13 @@ Sources
   :src:`voyager 473243514a5e`: how the PROM brings up the card and where a G2
   attaches).
 
+- voyager's page ``software/linux-sn2/r300-formats.md``
+  (:src:`voyager 179be3ac software/linux-sn2/r300-formats.md`), a read of AMD's
+  two register guides, Mesa 26.2.4's r300 driver and Linux's ``radeon`` for the
+  colour, depth and texture formats the R300, R350 and R420 accept and what a
+  write or a fetch does to each. It is a *software expectation* except where a
+  row says the AMD guide states it. Its address vectors check the tiled layouts below.
+
 - voyager's page ``software/linux-sn2/radeon-r350-probe-and-modeset.md``
   (:src:`voyager b4f5b41 software/linux-sn2/radeon-r350-probe-and-modeset.md`),
   a read of Linux ``linux-sn2`` commit ``eb5ca12536d3``'s ``radeon`` driver
@@ -849,10 +856,17 @@ Pixel size Micro 0  Micro 1  Micro 2  Macro, 0  Macro, 1  Macro, 2
 8 bit      32 x 1   8 x 4    none     256 x 8   64 x 32   none
 16 bit     16 x 1   8 x 2    4 x 4    128 x 8   64 x 16   32 x 32
 32 bit     8 x 1    4 x 2    none     64 x 8    32 x 16   none
+64 bit     4 x 1    2 x 2    none     32 x 8    16 x 16   none
+128 bit    2 x 1    none     none     16 x 8    none      none
 ========== ======== ======== ======== ========= ========= =========
 
 Micro 0 is linear (one row of the block), 1 tiled and 2 square; the macro
-columns are the tile that holds 8 by 8 of each.
+columns are the tile that holds 8 by 8 of each. The 64-bit and 128-bit sizes are
+*established* like the rest (Mesa's alignment table). Their offsets inside a
+tile come from the same block function, so they are a *software expectation*
+like the block order, and the tests check eleven surfaces of 8, 16, 64 and 128
+bits per pixel: the page's eight vector rows, and three 128-bit rows worked from
+its offset-bit table.
 
 With ``bpp`` bytes per pixel, ``(mw, mh)`` the micro block, ``pitch`` the
 surface's pitch in pixels, and ``bit(v, i)`` bit ``i`` of ``v``, the byte

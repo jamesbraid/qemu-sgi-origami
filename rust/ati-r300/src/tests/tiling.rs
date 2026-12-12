@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The tiled-surface address function against the reference model (`tools/tiling-model.py`).
 
-use super::tiling_vectors::VECTORS;
+use super::tiling_vectors::{FORMAT_VECTORS, VECTORS};
 use crate::tiling::{Layout, Micro};
 
 fn micro(m: u32) -> Micro {
@@ -12,8 +12,8 @@ fn layout(bytes: u32, pitch: u32, macro_tiled: bool, m: Micro) -> Layout {
     Layout::new(bytes, pitch, macro_tiled, m).unwrap()
 }
 
-/// Every (bytes, micro) the chip defines at 1, 2 and 4 bytes per pixel.
-const COMBOS: [(u32, Micro); 7] = [
+/// Every (bytes, micro) the chip defines at 1 to 16 bytes per pixel.
+const COMBOS: [(u32, Micro); 10] = [
     (1, Micro::Linear),
     (1, Micro::Tiled),
     (2, Micro::Linear),
@@ -21,6 +21,9 @@ const COMBOS: [(u32, Micro); 7] = [
     (2, Micro::Square),
     (4, Micro::Linear),
     (4, Micro::Tiled),
+    (8, Micro::Linear),
+    (8, Micro::Tiled),
+    (16, Micro::Linear),
 ];
 
 #[test]
@@ -31,6 +34,20 @@ fn the_reference_models_addresses_are_the_engines() {
             got, want,
             "{bytes} bytes, macro {mac}, micro {m}, pitch {pitch}: ({x},{y})"
         );
+    }
+}
+
+#[test]
+fn the_format_pages_addresses_at_1_2_8_and_16_bytes_are_the_engines() {
+    for &(bytes, mac, m, pitch, points) in FORMAT_VECTORS {
+        let l = layout(bytes, pitch, mac == 1, micro(m));
+        for (x, y, want) in points {
+            assert_eq!(
+                l.addr(x, y),
+                want,
+                "{bytes} bytes, macro {mac}, micro {m}, pitch {pitch}: ({x},{y})"
+            );
+        }
     }
 }
 
@@ -51,6 +68,9 @@ fn block_and_tile_sizes_are_mesas_alignment_table() {
         (2, Micro::Square, (4, 4), (32, 32)),
         (4, Micro::Linear, (8, 1), (64, 8)),
         (4, Micro::Tiled, (4, 2), (32, 16)),
+        (8, Micro::Linear, (4, 1), (32, 8)),
+        (8, Micro::Tiled, (2, 2), (16, 16)),
+        (16, Micro::Linear, (2, 1), (16, 8)),
     ];
     for (bytes, m, block, tile) in table {
         assert_eq!(layout(bytes, 4096, false, m).unit(), block, "{bytes} {m:?}");
