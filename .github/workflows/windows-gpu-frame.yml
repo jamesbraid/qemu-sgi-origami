@@ -10,7 +10,7 @@ on:
 jobs:
   cross-build:
     if: ${{ github.server_url != 'https://github.com' }}
-    runs-on: podman-general
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     container:
       image: registry.fedoraproject.org/fedora:43

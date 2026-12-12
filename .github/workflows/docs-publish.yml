@@ -52,7 +52,7 @@ concurrency:
 jobs:
   publish:
     if: ${{ github.repository == 'jamesb/qemu' && github.server_url != 'https://github.com' && github.ref == 'refs/heads/sgi-origami' }}
-    runs-on: podman-general
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     container:
       image: node:22-bookworm
