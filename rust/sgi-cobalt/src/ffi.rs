@@ -29,6 +29,7 @@ use crate::engine::PoolMap;
 use crate::gpu::{Gpu3d, POOL_PAGES};
 use crate::mem::TileRam;
 use crate::pipeline::{Front, GuestHost, Pipeline};
+use crate::prof;
 use crate::regs::{CTX_DUMP, DOORBELL, EXEC, UNIT};
 use crate::span::{GuestRam, Span};
 
@@ -514,6 +515,11 @@ impl Cobalt {
             return eng.aperture(id, off, buf, write);
         }
         if let Some((mem, map)) = &self.pool {
+            prof::bump(if write {
+                prof::C::ApWrite
+            } else {
+                prof::C::ApRead
+            });
             // The spans order only aligned 2 and 4 byte accesses; the drivers poll with 1 byte.
             fence(Ordering::Release);
             let hit = map.access(id, &mut Guest::new(mem, &mut None), off, buf, write);
