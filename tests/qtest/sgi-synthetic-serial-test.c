@@ -534,6 +534,64 @@ static void check_network_addresses(const char *networks, const MachineCase *c,
     g_assert_null(strstr(networks, "12:34:56"));
 }
 
+/* One of each family is enough to show the serial reaches every kind of L1. */
+static bool case_checks_serial(const char *name)
+{
+    static const char * const names[] = {
+        "fuel", "origin3200", "origin3400-two-routers", "onyx3000",
+        "origin350-ip53", "onyx350-ip53", "origin3900-ip53",
+        "tezro-ip53", "tezro-rack-ip53",
+    };
+
+    for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
+        if (g_str_equal(name, names[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/* Representative families for determinism (42 == 42), uniqueness and 0. */
+static bool case_checks_serial_full(const char *name)
+{
+    return g_str_equal(name, "fuel") || g_str_equal(name, "origin3200");
+}
+
+static void check_serial_hostid_42(QTestState *qts, const Inventory *inv,
+                                   const MachineCase *c)
+{
+    g_autoptr(QDict) id_reply = NULL;
+    g_autoptr(QDict) ids_reply = NULL;
+    g_auto(GStrv) listed = NULL;
+    uint64_t id;
+    bool fuel = g_str_has_prefix(c->name, "fuel");
+
+    id_reply = qtest_qmp(qts, "{'execute':'qom-get','arguments':"
+                         "{'path':'/machine','property':'hostid'}}");
+    g_assert_true(qdict_haskey(id_reply, "return"));
+    id = g_ascii_strtoull(qdict_get_str(id_reply, "return"), NULL, 16);
+
+    ids_reply = qtest_qmp(qts, "{'execute':'qom-get','arguments':"
+                          "{'path':'/machine','property':'hostids'}}");
+    g_assert_true(qdict_haskey(ids_reply, "return"));
+
+    g_assert_nonnull(inv->system_serial);
+    g_assert_cmphex(id, ==, host_id(inv->system_serial));
+    listed = g_strsplit(qdict_get_str(ids_reply, "return"), " ", -1);
+    g_assert_cmpuint(g_strv_length(listed), >=, 1);
+    g_assert_cmphex(g_ascii_strtoull(listed[0], NULL, 16), ==, id);
+    if (fuel) {
+        g_assert_cmpstr(inv->system_serial, ==, "080069E102A0");
+        g_assert_cmphex(id, ==, 0x69e102a0);
+    } else {
+        for (char **entry = listed; *entry; entry++) {
+            g_assert_cmpstr(*entry, ==, listed[0]);
+        }
+        g_assert_cmpstr(inv->system_serial, ==, "LEMU100420");
+        g_assert_cmphex(id, ==, 0xd5100420);
+    }
+}
+
 static void test_machine_serials(const void *data)
 {
     const MachineCase *c = data;
@@ -596,6 +654,19 @@ static void test_machine_serials(const void *data)
                           io9_drives ? io9_drives : "");
     }
     walk(qts, &inv, "/machine");
+    if (case_checks_serial(c->name)) {
+        g_assert_false(c->ip32);
+        g_assert_cmpuint(c->networks, >, 0);
+        check_serial_hostid_42(qts, &inv, c);
+    }
+    if (g_str_equal(c->name, "origin300-two-chassis")) {
+        /* Hub-only routes property must return an error on Bedrock, not crash. */
+        g_autoptr(QDict) routes = qtest_qmp(qts,
+            "{'execute': 'qom-get', 'arguments': "
+            "{'path': '/machine', 'property': 'routes'}}");
+
+        g_assert_true(qdict_haskey(routes, "error"));
+    }
     check_identity_properties_robust(qts);
     if (c->ip32) {
         g_autoptr(QDict) reply = qtest_qmp(qts,
@@ -637,33 +708,6 @@ static void test_machine_serials(const void *data)
     if (storage) {
         g_unlink(storage);
     }
-}
-
-/*
- * A machine property that cannot be read answers with an error, and a
- * property dump skips it. The "routes" diagnostic once dereferenced the
- * Hub array a Bedrock topology does not have and killed the emulator, so
- * dumping a two-node Origin 300's properties crashed it.
- */
-static void test_routes_unavailable_on_bedrock(void)
-{
-    g_autofree char *prom = NULL;
-    g_autoptr(QDict) response = NULL;
-    QTestState *qts;
-
-    if (!qtest_has_machine("origin300")) {
-        g_test_skip("machine not built in");
-        return;
-    }
-    prom = blank_image(IP35_PROM_SIZE);
-    qts = qtest_initf("-M origin300,topology=origin300-two-chassis,nodes=2 "
-                      "-cpu R14000 -smp 8 -m 1024M -bios %s -display none -S",
-                      prom);
-    response = qtest_qmp(qts, "{'execute': 'qom-get', 'arguments': "
-                         "{'path': '/machine', 'property': 'routes'}}");
-    g_assert_true(qdict_haskey(response, "error"));
-    qtest_quit(qts);
-    g_unlink(prom);
 }
 
 /*
@@ -881,23 +925,6 @@ static void test_node_offsets(void)
     }
 }
 
-/* One of each family is enough to show the serial reaches every kind of L1. */
-static bool case_checks_serial(const char *name)
-{
-    static const char * const names[] = {
-        "fuel", "origin3200", "origin3400-two-routers", "onyx3000",
-        "origin350-ip53", "onyx350-ip53", "origin3900-ip53",
-        "tezro-ip53", "tezro-rack-ip53",
-    };
-
-    for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
-        if (g_str_equal(name, names[i])) {
-            return true;
-        }
-    }
-    return false;
-}
-
 static const TopologyExtra *topology_extra(const char *topology)
 {
     for (size_t i = 0; i < G_N_ELEMENTS(topology_extras); i++) {
@@ -1071,7 +1098,7 @@ int main(int argc, char **argv)
             "sgi/synthetic-serial/%s", c->name);
 
         qtest_add_data_func(path, c, test_machine_serials);
-        if (case_checks_serial(c->name)) {
+        if (case_checks_serial_full(c->name)) {
             g_autofree char *serial_path = g_strdup_printf(
                 "sgi/synthetic-serial-number/%s", c->name);
 
@@ -1079,7 +1106,5 @@ int main(int argc, char **argv)
         }
     }
     qtest_add_func("sgi/synthetic-serial-node-offsets", test_node_offsets);
-    qtest_add_func("sgi/synthetic-serial/routes-unavailable-on-bedrock",
-                   test_routes_unavailable_on_bedrock);
     return g_test_run();
 }
