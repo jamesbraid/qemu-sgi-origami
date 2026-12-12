@@ -1527,7 +1527,8 @@ Tile-parallel drawing
 ---------------------
 
 ``x-render-threads`` is the number of host threads that draw a node's
-primitives, from ``0`` to ``8``. ``x-gpu=gpu`` draws on the GPU back end and
+primitives, from ``0`` to ``8``, and ``4`` by default, the count the speed
+measurements of the model used. ``x-gpu=gpu`` draws on the GPU back end and
 never on the pool. Otherwise every primitive the CPU rasteriser draws is a job
 of the pool: 3D triangles, points and lines, 2D
 points, lines, spans and the solid and stippled fills, and clears. With ``0``

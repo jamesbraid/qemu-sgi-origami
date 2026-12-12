@@ -984,7 +984,7 @@ static const Property cobalt_properties[] = {
                      TYPE_SGI_ARSENIC, SGIArsenicState *),
     /* Threads that draw 3D triangles tile by tile; 0 draws on one thread. */
     DEFINE_PROP_UINT32("x-render-threads", SGICobaltEngineState,
-                       render_threads, 0),
+                       render_threads, 4),
     /* How many writes of each CPU window run the trace shows the value of. */
     DEFINE_PROP_UINT32("trace-aperture-values", SGICobaltEngineState,
                        aperture_values, 0),
