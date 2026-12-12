@@ -2485,10 +2485,12 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - *approximation*
      - A measurement on a real machine
    * - How fast the model draws against the hardware. A Quake II timed demo
-       on the model ran below 30 frames a second in every configuration measured
-       (``x-gpu`` ``off`` with up to four render threads under TCG and under
-       KVM, and ``gpu`` under TCG, all with the pool window as RAM); what rate
-       the hardware reaches is *unknown*
+       on the model reaches 30 frames a second under KVM with ``x-gpu=off``
+       (median about 40, ten of ten runs at 30 or more, at a host load near 60)
+       and does not under TCG (no run above 23). With ``x-gpu=gpu`` under KVM
+       the median ranged from 22 to 36 as the host load rose from 100 to 165,
+       so host load moves the result. The frame rate is wall-clock time and
+       includes start-up; what rate the hardware reaches is *unknown*
      - *unknown*
      - A frame rate of the same demo from a real 320 or 540 under SGI's
        driver
