@@ -235,7 +235,7 @@ jobs:
   outcome:
     needs: functional
     if: ${{ always() && needs.functional.result != 'success' && github.server_url != 'https://github.com' }}
-    runs-on: podman-general
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     container:
       image: node:22-bookworm
