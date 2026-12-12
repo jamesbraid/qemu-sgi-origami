@@ -42,28 +42,23 @@
 static char *tmp_dir;
 static char *log_path;
 static unsigned serial;
-/*
- * Run the engine on its thread (x-gpu=on), where its work finishes later,
- * and with the GPU back end on it (x-gpu=gpu).
- */
-static bool gpu;
+/* The engine runs on its thread; with x-gpu=gpu the GPU back end draws. */
 static const char *x_gpu;
-/* Map the pool window as RAM and take plain nodes at the flush view. */
-static bool ram_window;
+/* Two vCPUs: the pool window traps instead of mapping as RAM. */
+static bool smp2;
 static const char *machine_name = "visws320";
 
 static QTestState *start_mode(const char *mode, const char *args)
 {
     g_autofree char *global = mode ?
         g_strdup_printf("-global sgi-cobalt-engine.x-gpu=%s", mode) : NULL;
-    const char *ram = ram_window ? "-global sgi-cobalt-engine.x-ram-window=on"
-                                 : "";
+    const char *smp = smp2 ? "-smp 2" : "";
 
     g_free(log_path);
     log_path = g_strdup_printf("%s/log-%u", tmp_dir, serial++);
     return qtest_initf("-machine %s -nic none -d unimp,guest_errors "
                        "-D %s %s %s %s", machine_name, log_path,
-                       global ? global : "", ram, args);
+                       global ? global : "", smp, args);
 }
 
 static QTestState *start(const char *args)
@@ -1219,10 +1214,13 @@ static void gpu_refusals(void)
     g_assert_nonnull(strstr(err, "no GPU adapter may have opened"));
     g_free(err);
 
-    /* x-gpu=on does not need an adapter. */
-    g_assert_true(machine_realizes(env, "on", &err));
+    /* x-gpu=off does not need an adapter. */
+    g_assert_true(machine_realizes(env, "off", &err));
     g_free(err);
 
+    /* "on" was the thread without the GPU: the CPU engine always has one. */
+    g_assert_false(machine_realizes(env, "on", &err));
+    g_free(err);
     g_assert_false(machine_realizes(env, "maybe", &err));
 }
 
@@ -1259,7 +1257,7 @@ static void gpu_draws_like_the_cpu(void)
     if (!need_gpu()) {
         return;
     }
-    cpu = start_mode("on", "");
+    cpu = start_mode("off", "");
     gpu_qts = start_mode("gpu", "");
     for (QTestState *qts = cpu; qts; qts = qts == cpu ? gpu_qts : NULL) {
         triangle_ring(qts, p);
@@ -1312,7 +1310,7 @@ static void gpu_sees_cpu_stores(void)
     }
     na = shaded_triangle(a, 4, 4);
     nb = shaded_triangle(b, 30, 2);
-    cpu = start_mode("on", "");
+    cpu = start_mode("off", "");
     gpu_qts = start_mode("gpu", "");
     for (QTestState *qts = cpu; qts; qts = qts == cpu ? gpu_qts : NULL) {
         buffers(qts);
@@ -1375,7 +1373,7 @@ static void gpu_lazy_writeback(void)
     if (!need_gpu()) {
         return;
     }
-    cpu = start_mode("on", "");
+    cpu = start_mode("off", "");
     qts = start_mode("gpu", "");
     triangle_ring(cpu, p);
     start_ring(cpu);
@@ -1446,7 +1444,7 @@ static void gpu_stop(void)
     if (!need_gpu()) {
         return;
     }
-    cpu = start_mode("on", "");
+    cpu = start_mode("off", "");
     gpu_qts = start_mode("gpu", "");
     for (QTestState *qts = cpu; qts; qts = qts == cpu ? gpu_qts : NULL) {
         triangle_ring(qts, p);
@@ -1950,17 +1948,26 @@ static void ram_trace(void)
     unlink(path);
 }
 
-static void ram_refuses_two_cpus(void)
+/* One vCPU maps the pool window as RAM; two trap it. */
+static void ram_with_one_cpu(void)
 {
-    g_autofree char *err = NULL;
-    char **env = g_get_environ();
+    static const struct { const char *machine, *smp, *tile; } cases[] = {
+        { "visws320", "1", TILE_1M }, { "visws320", "2", "" },
+        { "visws540", "1", TILE_1M }, { "visws540", "4", "" },
+    };
 
-    g_assert_true(machine_realizes_with(env, "off", "-smp 1", &err));
-    g_free(err);
-    g_assert_false(machine_realizes_with(env, "off",
-        "-global sgi-cobalt-engine.x-ram-window=on -smp 2", &err));
-    g_assert_nonnull(strstr(err, "x-ram-window needs one vCPU"));
-    g_strfreev(env);
+    for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
+        QTestState *qts = qtest_initf("-machine %s -nic none -smp %s",
+                                      cases[i].machine, cases[i].smp);
+        g_autofree char *tile = NULL;
+
+        buffers(qts);
+        rd(qts, CAUSE);
+        tile = ram_tile(qts);
+        g_assert_cmpstr(tile, ==, cases[i].tile);
+        g_assert_cmpuint(ram_stat(qts, "tile-maps"), ==, !!*cases[i].tile);
+        qtest_quit(qts);
+    }
 }
 
 /* The tile pool is opt in, and its thread count is bounded. */
@@ -1989,57 +1996,39 @@ static void render_threads_property(void)
     g_strfreev(env);
 }
 
-static void run_with(const void *fn, const char *mode);
-
-static void run_ram(const void *fn)
-{
-    ram_window = true;
-    ((void (*)(void))fn)();
-    ram_window = false;
-}
-
-static void run_ram_gpu(const void *fn)
-{
-    ram_window = true;
-    run_with(fn, "on");
-    ram_window = false;
-}
-
-static void add_ram(const char *name, void (*fn)(void))
-{
-    g_autofree char *inline_path =
-        g_strdup_printf("/sgi-cobalt-engine/ram-window/%s", name);
-    g_autofree char *thread_path =
-        g_strdup_printf("/sgi-cobalt-engine/x-gpu/ram-window/%s", name);
-
-    qtest_add_data_func(inline_path, fn, run_ram);
-    qtest_add_data_func(thread_path, fn, run_ram_gpu);
-}
-
 /* Properties that were removed are unknown, not silently ignored. */
 static void removed_properties_are_refused(void)
 {
+    static const char *const gone[] = {
+        "x-gpu-lazy-writeback", "x-ram-window",
+    };
     g_autofree char *err = NULL;
     char **env = g_get_environ();
 
-    g_assert_false(machine_realizes_with(env, "off",
-        "-global sgi-cobalt-engine.x-gpu-lazy-writeback=on", &err));
-    g_assert_nonnull(strstr(err, "x-gpu-lazy-writeback"));
+    for (unsigned i = 0; i < ARRAY_SIZE(gone); i++) {
+        g_autofree char *extra =
+            g_strdup_printf("-global sgi-cobalt-engine.%s=on", gone[i]);
+
+        g_assert_false(machine_realizes_with(env, "off", extra, &err));
+        g_assert_nonnull(strstr(err, gone[i]));
+        g_free(err);
+        err = NULL;
+    }
     g_strfreev(env);
 }
 
 static void run_with(const void *fn, const char *mode)
 {
-    gpu = true;
     x_gpu = mode;
     ((void (*)(void))fn)();
-    gpu = false;
     x_gpu = NULL;
 }
 
-static void run_gpu(const void *fn)
+static void run_smp2(const void *fn)
 {
-    run_with(fn, "on");
+    smp2 = true;
+    ((void (*)(void))fn)();
+    smp2 = false;
 }
 
 /* The tests that need the GPU back end: every access waits for the thread. */
@@ -2057,20 +2046,19 @@ static void run_gpu_scenario(const void *fn)
 }
 
 /*
- * A test of the inline engine, with the engine on its thread, and with the GPU
- * back end on it (which skips where no adapter opens).
+ * A test of the default engine, with two vCPUs (the pool window traps), and
+ * with the GPU back end (which skips where no adapter opens).
  */
 static void add_both(const char *name, void (*fn)(void))
 {
-    g_autofree char *inline_path = g_strdup_printf("/sgi-cobalt-engine/%s",
-                                                   name);
-    g_autofree char *gpu_path = g_strdup_printf("/sgi-cobalt-engine/x-gpu/%s",
+    g_autofree char *path = g_strdup_printf("/sgi-cobalt-engine/%s", name);
+    g_autofree char *smp_path = g_strdup_printf("/sgi-cobalt-engine/smp2/%s",
                                                 name);
     g_autofree char *back_path =
         g_strdup_printf("/sgi-cobalt-engine/x-gpu-gpu/scenario/%s", name);
 
-    qtest_add_func(inline_path, fn);
-    qtest_add_data_func(gpu_path, fn, run_gpu);
+    qtest_add_func(path, fn);
+    qtest_add_data_func(smp_path, fn, run_smp2);
     qtest_add_data_func(back_path, fn, run_gpu_scenario);
 }
 
@@ -2103,22 +2091,17 @@ int main(int argc, char **argv)
     add_both("migration", migration);
     add_both("migration-parked", migration_parked);
     add_both("gpu-property", gpu_property);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu/vcpu-reads-while-parked",
-                        vcpu_reads_while_parked, run_gpu);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu/smp2-polls", smp2_polls,
-                        run_gpu);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu/smp4-polls", smp4_polls,
-                        run_gpu);
+    qtest_add_func("/sgi-cobalt-engine/vcpu-reads-while-parked",
+                   vcpu_reads_while_parked);
+    qtest_add_func("/sgi-cobalt-engine/smp2-polls", smp2_polls);
+    qtest_add_func("/sgi-cobalt-engine/smp4-polls", smp4_polls);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/smp2-polls", smp2_polls,
                         run_gpu_scenario);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/smp4-polls", smp4_polls,
                         run_gpu_scenario);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu/worker-stop",
-                        worker_stop, run_gpu);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu/worker-migration",
-                        worker_migration, run_gpu);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu/worker-reset",
-                        worker_reset, run_gpu);
+    qtest_add_func("/sgi-cobalt-engine/worker-stop", worker_stop);
+    qtest_add_func("/sgi-cobalt-engine/worker-migration", worker_migration);
+    qtest_add_func("/sgi-cobalt-engine/worker-reset", worker_reset);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/refusals",
                         gpu_refusals, run_gpu_back);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/draws-like-the-cpu",
@@ -2139,18 +2122,19 @@ int main(int argc, char **argv)
                         gpu_declined_stops_the_machine, run_gpu_back);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/migration",
                         gpu_migration, run_gpu_back);
-    add_ram("tail-first", ram_tail_first);
-    add_ram("stopped-engine", ram_stopped_engine);
-    add_ram("tiles", ram_tiles);
-    qtest_add_data_func("/sgi-cobalt-engine/ram-window/trace", ram_trace,
-                        run_ram);
-    add_ram("finish-and-sync", ram_finish_and_sync);
-    add_ram("reuse-after-clear", ram_reuse_after_clear);
-    add_ram("reset", ram_reset);
-    qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/ram-window/fault",
-                        ram_gpu_fault, run_ram);
-    qtest_add_func("/sgi-cobalt-engine/ram-window/refuses-two-cpus",
-                   ram_refuses_two_cpus);
+    qtest_add_func("/sgi-cobalt-engine/ram-window/tail-first", ram_tail_first);
+    qtest_add_func("/sgi-cobalt-engine/ram-window/stopped-engine",
+                   ram_stopped_engine);
+    qtest_add_func("/sgi-cobalt-engine/ram-window/tiles", ram_tiles);
+    qtest_add_func("/sgi-cobalt-engine/ram-window/trace", ram_trace);
+    qtest_add_func("/sgi-cobalt-engine/ram-window/finish-and-sync",
+                   ram_finish_and_sync);
+    qtest_add_func("/sgi-cobalt-engine/ram-window/reuse-after-clear",
+                   ram_reuse_after_clear);
+    qtest_add_func("/sgi-cobalt-engine/ram-window/reset", ram_reset);
+    qtest_add_func("/sgi-cobalt-engine/x-gpu-gpu/ram-window/fault",
+                   ram_gpu_fault);
+    qtest_add_func("/sgi-cobalt-engine/ram-window/one-cpu", ram_with_one_cpu);
     qtest_add_func("/sgi-cobalt-engine/render-threads",
                    render_threads_property);
     qtest_add_func("/sgi-cobalt-engine/removed-properties",

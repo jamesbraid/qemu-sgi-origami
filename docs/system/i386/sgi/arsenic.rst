@@ -633,7 +633,7 @@ none``). The picture is what the registers describe at that moment
   timing corrections (*inferred*, *approximation*).
 - **Off.** With the plane off the console shows a "Display off" screen.
 - **Viewers.** The picture goes to the console and to a ``display-shm``
-  viewer as lines of 0x00RRGGBB. With ``x-gpu=off`` and ``x-gpu=on`` the
+  viewer as lines of 0x00RRGGBB. With ``x-gpu=off`` the
   display back end composes it on the CPU, from the registers and the frame
   buffer's bytes in guest RAM. With ``x-gpu=gpu`` it never does: the engine's
   GPU compose of the same plane (:ref:`sgi-visws-cobalt-gpu`) is the picture.

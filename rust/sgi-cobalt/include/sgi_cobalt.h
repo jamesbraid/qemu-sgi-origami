@@ -47,12 +47,6 @@ typedef struct IrisCobaltConfig {
      */
     void (*thread_enter)(void *user);
     void (*thread_leave)(void *user);
-    /*
-     * Non-zero: the walk copies each node and clears its owner bit as it
-     * passes, and a thread of its own draws the copies in order. The guest is
-     * reached through ram_read and ram_write only. Ignored with a trace file.
-     */
-    uint32_t render_fifo;
     /* Threads that draw triangles tile by tile; 0 draws on one. */
     uint32_t render_threads;
     /*

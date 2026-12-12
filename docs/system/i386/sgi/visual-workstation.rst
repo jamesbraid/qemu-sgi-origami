@@ -942,7 +942,8 @@ TCG as before.
   ``OSFXSR`` and ``OSXMMEXCPT`` set (15 boots). TCG's ``0x690`` differs by
   ``VME``, bit 0, which KVM's CPUID reports and TCG's does not (a CPUID probe
   on the model). The five GL tests draw the TCG frames (0 of 76,800 pixels
-  differ in each of six frames, with ``x-gpu`` off, on and gpu).
+  differ in each of six frames, in the inline, thread-only and GPU
+  configurations the machine had then).
 - The PROM's wake-up wait is a fixed loop, about 1.5 ms of host time on the
   320 (above). With KVM the second processor is a host thread that the kernel
   wakes on the start-up IPI, so a loaded host can run it too late: on a host
