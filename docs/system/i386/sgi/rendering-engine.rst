@@ -207,9 +207,9 @@ in bit 31 of its first dword (see Occlusion verdict). The occlusion-query
 routines close their nodes with the flag alone and neither wait nor restart
 the ring. So does the miniport's texture-table node once the display driver's
 escape ``0x59`` has armed it, so the flag alone does not mean an occlusion
-query (*established* for the stores, from the user-texture table section of
-``devices/cobalt-graphics/graphics-engine.md`` in the cobalt repository at
-``3725c04``). What hardware does with the flag on either is *unknown*. The
+query (*software expectation* for the stores, from the user-texture table
+section of ``devices/cobalt-graphics/graphics-engine.md`` in the cobalt
+repository at ``3725c04``). What hardware does with the flag on either is *unknown*. The
 readings are in the cobalt repository, commit ``a984c3f``.
 
 The miniport starts the engine at an unowned link on purpose (*software
@@ -225,9 +225,9 @@ which the miniport reads as the retired-node position in ``0x185c8`` bits
 clears it. Each pick re-arms a 10 millisecond periodic timer whose handler
 restarts the engine if the last pick found nothing, and otherwise writes the
 doorbell. The start word's low byte is the constant 2 and no shipped file
-reads it back. The PROM images do not map the engine's window (*established*
-as a byte scan; a firmware path that reaches the engine through an address
-built at run time was not excluded).
+reads it back. The PROM images do not map the engine's window (*inferred* from
+a byte scan of the images; a firmware path that reaches the engine through an
+address built at run time is not excluded).
 
 What the model holds at an unowned link, with the rating of each statement:
 
@@ -414,8 +414,8 @@ maps no region smaller than a page (*approximation*; the arithmetic is
 *inferred* from the layout above). The contract puts a CPU access to a render
 target behind a finish or sync node: the display driver's synchronise hook
 sends a sync node and spins on its owner bit before it touches a surface
-(*established* for the hook, *inferred* that GDI calls it before every CPU
-access; cobalt ``software/windows/icd-completion-points.md`` at ``9865e70``).
+(*software expectation* for the hook, *inferred* that GDI calls it before
+every CPU access; cobalt ``software/windows/icd-completion-points.md`` at ``9865e70``).
 The access therefore sees every draw that node waited for. A read of memory an
 unfinished draw will write sees the pixels as they stand (*approximation*; what
 the hardware returns is *unknown*). A trace file makes the access wait for the
@@ -1092,7 +1092,7 @@ and the alpha channel is *unknown* (*approximation*, see the table below).
   its low byte. The operations are keep 0, zero 1, replace 2 (with the
   reference), increment 3 and decrement 4 (both stopping at 255 and 0) and
   invert 5. The stored byte is the top byte of a 24-bit depth word, whose low
-  three bytes are the depth (*established*, cobalt
+  three bytes are the depth (*software expectation*, cobalt
   ``opengl-depth-stencil-fog`` at ``aae42e1``; the codes *inferred*). The
   test is ``reference & mask`` against ``stored & mask``; a fragment it
   rejects, or that fails the depth test, changes the stencil byte only, in
@@ -1196,7 +1196,7 @@ ring returns to that node, three closes later in a ring of four, the driver
 reads its first dword once and stores bit 31 as 0 or 1 in the
 application's buffer. A poll with nothing retired sends a padding node to
 keep the ring moving. No counter, register or interrupt is read
-(*established* for the driver, from the cobalt repository's
+(*software expectation* for the driver, from the cobalt repository's
 ``software/windows/opengl-occlusion-instruments.md`` at ``d6fa0ad``).
 
 What the engine does is *inferred* from how the driver uses the bits. The
