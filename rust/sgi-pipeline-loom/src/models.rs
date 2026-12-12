@@ -154,6 +154,81 @@ fn the_doorbell_coalesces_and_the_processor_sees_the_latest() {
     });
 }
 
+/// What two vCPUs and the processor share: the bell, the shell's lock and one node a vCPU.
+struct Two {
+    bell: Bell,
+    order: loom::sync::Mutex<u64>,
+    nodes: [UnsafeCell<u32>; 2],
+}
+
+// SAFETY: a node is written by its vCPU before it rings and read by the processor after the take.
+unsafe impl Sync for Two {}
+unsafe impl Send for Two {}
+
+impl Two {
+    fn read(&self, id: usize) {
+        // SAFETY: the bell's acquire orders the ringing vCPU's node store before this load.
+        assert_eq!(self.nodes[id].with(|n| unsafe { *n }), 7);
+    }
+
+    /// A taken ring names its vCPU and its place in the lock's order; the later ring also
+    /// publishes the earlier one's node, because its swap continues the first's release sequence.
+    fn check(&self, taken: u64) {
+        self.read((taken % 2) as usize);
+        if taken / 2 == 1 {
+            self.read(((taken % 2) ^ 1) as usize);
+        }
+    }
+}
+
+/// Two vCPUs ring in turn (the shell's lock orders the rings), each after storing its own node;
+/// whatever the processor takes, it sees the nodes that ring and the ones before it announce.
+#[test]
+fn a_ring_from_each_of_two_vcpus_publishes_both_nodes() {
+    check(|| {
+        let t = Arc::new(Two {
+            bell: Bell::default(),
+            order: loom::sync::Mutex::new(0),
+            nodes: [UnsafeCell::new(0), UnsafeCell::new(0)],
+        });
+        let p = {
+            let t = t.clone();
+            thread::spawn(move || {
+                let mut taken = Vec::new();
+                for _ in 0..3 {
+                    if let Some(o) = t.bell.take() {
+                        t.check(o);
+                        taken.push(o);
+                    }
+                }
+                taken
+            })
+        };
+        let vcpus: Vec<_> = (0..2u64)
+            .map(|id| {
+                let t = t.clone();
+                thread::spawn(move || {
+                    t.nodes[id as usize].with_mut(|n| unsafe { *n = 7 });
+                    let mut seq = t.order.lock().unwrap();
+                    t.bell.ring(*seq * 2 + id);
+                    *seq += 1;
+                })
+            })
+            .collect();
+        for v in vcpus {
+            v.join().unwrap();
+        }
+        let mut taken = p.join().unwrap();
+        taken.extend(t.bell.take());
+        assert_eq!(
+            taken.last().map(|o| o / 2),
+            Some(1),
+            "the later ring is never lost: {taken:?}"
+        );
+        t.check(*taken.last().unwrap());
+    });
+}
+
 /// With no processor running, every ring returns and the newest position is the one left.
 #[test]
 fn rings_with_no_processor_leave_the_latest() {
