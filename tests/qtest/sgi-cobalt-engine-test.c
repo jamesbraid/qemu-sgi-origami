@@ -44,7 +44,7 @@ static char *log_path;
 static unsigned serial;
 /* The engine runs on its thread; with x-gpu=gpu the GPU back end draws. */
 static const char *x_gpu;
-/* Two vCPUs: the pool window traps instead of mapping as RAM. */
+/* Two vCPUs. */
 static bool smp2;
 static const char *machine_name = "visws320";
 
@@ -1948,12 +1948,12 @@ static void ram_trace(void)
     unlink(path);
 }
 
-/* One vCPU maps the pool window as RAM; two trap it. */
-static void ram_with_one_cpu(void)
+/* The pool window is RAM whatever the vCPU count. */
+static void ram_with_any_cpu_count(void)
 {
-    static const struct { const char *machine, *smp, *tile; } cases[] = {
-        { "visws320", "1", TILE_1M }, { "visws320", "2", "" },
-        { "visws540", "1", TILE_1M }, { "visws540", "4", "" },
+    static const struct { const char *machine, *smp; } cases[] = {
+        { "visws320", "1" }, { "visws320", "2" },
+        { "visws540", "1" }, { "visws540", "4" },
     };
 
     for (unsigned i = 0; i < ARRAY_SIZE(cases); i++) {
@@ -1964,10 +1964,136 @@ static void ram_with_one_cpu(void)
         buffers(qts);
         rd(qts, CAUSE);
         tile = ram_tile(qts);
-        g_assert_cmpstr(tile, ==, cases[i].tile);
-        g_assert_cmpuint(ram_stat(qts, "tile-maps"), ==, !!*cases[i].tile);
+        g_assert_cmpstr(tile, ==, TILE_1M);
+        g_assert_cmpuint(ram_stat(qts, "tile-maps"), ==, 1);
         qtest_quit(qts);
     }
+}
+
+#define RING_NODES 64
+#define RING_LIST(cpu) (0x10000 + 0x10000 * (cpu))
+#define RING_DONE(cpu) (0x610 + 4 * (cpu))
+#define RING_AP 0x7000
+
+/* Store each (address, value) pair of the list, then set the done word. */
+static size_t store_list_code(uint8_t *p, unsigned cpu)
+{
+    static const uint8_t loop[] = {
+        0x8b, 0x3e, 0x85, 0xff, 0x74, 0x0a, 0x8b, 0x46, 0x04, 0x89, 0x07,
+        0x83, 0xc6, 0x08, 0xeb, 0xf0,
+    };
+    size_t n = 0;
+
+    p[n++] = 0xbe;
+    stl_le_p(p + n, RING_LIST(cpu));
+    n += 4;
+    memcpy(p + n, loop, sizeof(loop));
+    n += sizeof(loop);
+    p[n++] = 0xc7;
+    p[n++] = 0x05;
+    stl_le_p(p + n, RING_DONE(cpu));
+    stl_le_p(p + n + 4, 1);
+    n += 8;
+    p[n++] = 0xeb;
+    p[n++] = 0xfe;
+    return n;
+}
+
+/*
+ * Two vCPUs ring alternate nodes of one chain beside a running walk: each ring
+ * reaches the engine, and every node is drawn once, in link order.
+ */
+static void ram_rings_from_two_cpus(void)
+{
+    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
+    g_autofree char *path = g_strdup_printf("%s/ring-smp.bin", tmp_dir);
+    g_autofree char *args = g_strdup_printf("-accel tcg -smp 2 -bios %s",
+                                            path);
+    /* Enable the local APIC, then INIT and start-up IPIs to the other CPU. */
+    static const uint8_t ipi[] = {
+        0xc7, 0x05, 0xf0, 0x00, 0xe0, 0xfe, 0xff, 0x01, 0x00, 0x00,
+        0xc7, 0x05, 0x00, 0x03, 0xe0, 0xfe, 0x00, 0x45, 0x0c, 0x00,
+        0xc7, 0x05, 0x00, 0x03, 0xe0, 0xfe, 0x07, 0x46, 0x0c, 0x00,
+    };
+    uint8_t ap[0x130] = {};
+    uint8_t *bsp = image + SPIN_BOOT_AT;
+    size_t n = 0x31;
+    uint32_t *list[2];
+    size_t used[2] = {};
+    QTestState *qts;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("no TCG");
+        return;
+    }
+    memset(image, 0xff, FLASH_SIZE);
+    memcpy(bsp, spin_boot, 0x31);
+    /* The GDT moves up to make room: lgdt [cs:0xc098], base 0xffffc080. */
+    bsp[7] = 0x98;
+    memcpy(bsp + 0x80, spin_boot + 0x50, 24);
+    memcpy(bsp + 0x98, (uint8_t[]){ 0x17, 0x00, 0x80, 0xc0, 0xff, 0xff }, 6);
+    memcpy(bsp + n, ipi, sizeof(ipi));
+    n += sizeof(ipi);
+    store_list_code(bsp + n, 0);
+    memcpy(image + FLASH_SIZE - 16, (uint8_t[]){ 0xe9, 0x0d, 0xc0 }, 3);
+    g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
+
+    /* The started CPU: real mode to protected mode, then its own list. */
+    memcpy(ap, (uint8_t[]){
+        0xfa, 0x66, 0x0f, 0x01, 0x16, 0x20, 0x71,
+        0x0f, 0x20, 0xc0, 0x0c, 0x01, 0x0f, 0x22, 0xc0,
+        0x66, 0xea, 0x20, 0x70, 0x00, 0x00, 0x08, 0x00,
+    }, 23);
+    memcpy(ap + 0x20, spin_boot + 0x19, 15);
+    store_list_code(ap + 0x2f, 1);
+    memcpy(ap + 0x100, spin_boot + 0x50, 24);
+    memcpy(ap + 0x120, (uint8_t[]){ 0x17, 0x00, 0x00, 0x71, 0x00, 0x00 }, 6);
+
+    qts = start(args);
+    buffers(qts);
+    go(qts, 0);
+    list[0] = g_new0(uint32_t, 2 * 32 * RING_NODES);
+    list[1] = g_new0(uint32_t, 2 * 32 * RING_NODES);
+    for (unsigned k = 0; k < RING_NODES; k++) {
+        uint32_t p[32], link, *l = list[k % 2];
+        size_t m = fill8(p, k + 1, 2 * k, 0, 2 * k + 4, 2);
+        uint64_t base = 128 * 32 * (uint64_t)k;
+        size_t u = used[k % 2];
+
+        link = LINK_OWNED | (((m * 4 + 31) / 32) << 3) |
+               ((128 * (k + 1)) << 12);
+        for (size_t i = 0; i < m; i++) {
+            l[u++] = APERTURE(0) + base + 0x20 + 4 * i;
+            l[u++] = p[i];
+        }
+        l[u++] = POOL_FLUSH + base;
+        l[u++] = link;
+        used[k % 2] = u;
+    }
+    for (unsigned c = 0; c < 2; c++) {
+        qtest_memwrite(qts, RING_LIST(c), list[c], 4 * used[c]);
+        g_free(list[c]);
+    }
+    qtest_memwrite(qts, RING_AP, ap, sizeof(ap));
+    qtest_writel(qts, 0x608, 1);
+    for (unsigned i = 0; i < 500 && !(qtest_readl(qts, RING_DONE(0)) &&
+                                      qtest_readl(qts, RING_DONE(1))); i++) {
+        g_usleep(20000);
+    }
+    g_assert_cmpuint(qtest_readl(qts, RING_DONE(0)), ==, 1);
+    g_assert_cmpuint(qtest_readl(qts, RING_DONE(1)), ==, 1);
+    settle(qts);
+    for (unsigned k = 0; k < RING_NODES; k++) {
+        g_assert_false(owned(qts, 128 * k));
+        g_assert_cmphex(px(qts, 2 * k, 0), ==, k + 1);
+        g_assert_cmphex(px(qts, 2 * k + 1, 1), ==, k + 1);
+    }
+    g_assert_cmphex(px(qts, 2 * RING_NODES, 0), ==, RING_NODES);
+    g_assert_cmpuint(ram_stat(qts, "bells"), ==, RING_NODES);
+    g_assert_cmpuint(ram_stat(qts, "trapped"), ==, RING_NODES);
+    g_assert_cmpuint(ram_stat(qts, "tile-maps"), ==, 1);
+    qtest_quit(qts);
+    unlink(path);
 }
 
 /* The tile pool has four threads by default, and the count is bounded. */
@@ -2049,8 +2175,8 @@ static void run_gpu_scenario(const void *fn)
 }
 
 /*
- * A test of the default engine, with two vCPUs (the pool window traps), and
- * with the GPU back end (which skips where no adapter opens).
+ * A test of the default engine, with two vCPUs, and with the GPU back end
+ * (which skips where no adapter opens).
  */
 static void add_both(const char *name, void (*fn)(void))
 {
@@ -2063,6 +2189,18 @@ static void add_both(const char *name, void (*fn)(void))
     qtest_add_func(path, fn);
     qtest_add_data_func(smp_path, fn, run_smp2);
     qtest_add_data_func(back_path, fn, run_gpu_scenario);
+}
+
+/* A pool-window test on one vCPU and on two. */
+static void add_ram(const char *name, void (*fn)(void))
+{
+    g_autofree char *path = g_strdup_printf("/sgi-cobalt-engine/ram-window/%s",
+                                            name);
+    g_autofree char *smp_path =
+        g_strdup_printf("/sgi-cobalt-engine/smp2/ram-window/%s", name);
+
+    qtest_add_func(path, fn);
+    qtest_add_data_func(smp_path, fn, run_smp2);
 }
 
 int main(int argc, char **argv)
@@ -2125,19 +2263,21 @@ int main(int argc, char **argv)
                         gpu_declined_stops_the_machine, run_gpu_back);
     qtest_add_data_func("/sgi-cobalt-engine/x-gpu-gpu/migration",
                         gpu_migration, run_gpu_back);
-    qtest_add_func("/sgi-cobalt-engine/ram-window/tail-first", ram_tail_first);
-    qtest_add_func("/sgi-cobalt-engine/ram-window/stopped-engine",
-                   ram_stopped_engine);
-    qtest_add_func("/sgi-cobalt-engine/ram-window/tiles", ram_tiles);
+    add_ram("tail-first", ram_tail_first);
+    add_ram("stopped-engine", ram_stopped_engine);
+    add_ram("tiles", ram_tiles);
     qtest_add_func("/sgi-cobalt-engine/ram-window/trace", ram_trace);
-    qtest_add_func("/sgi-cobalt-engine/ram-window/finish-and-sync",
-                   ram_finish_and_sync);
-    qtest_add_func("/sgi-cobalt-engine/ram-window/reuse-after-clear",
-                   ram_reuse_after_clear);
-    qtest_add_func("/sgi-cobalt-engine/ram-window/reset", ram_reset);
+    add_ram("finish-and-sync", ram_finish_and_sync);
+    add_ram("reuse-after-clear", ram_reuse_after_clear);
+    add_ram("reset", ram_reset);
     qtest_add_func("/sgi-cobalt-engine/x-gpu-gpu/ram-window/fault",
                    ram_gpu_fault);
-    qtest_add_func("/sgi-cobalt-engine/ram-window/one-cpu", ram_with_one_cpu);
+    qtest_add_data_func("/sgi-cobalt-engine/smp2/x-gpu-gpu/ram-window/fault",
+                        ram_gpu_fault, run_smp2);
+    qtest_add_func("/sgi-cobalt-engine/ram-window/any-cpu-count",
+                   ram_with_any_cpu_count);
+    qtest_add_func("/sgi-cobalt-engine/ram-window/two-cpus-ring",
+                   ram_rings_from_two_cpus);
     qtest_add_func("/sgi-cobalt-engine/render-threads",
                    render_threads_property);
     qtest_add_func("/sgi-cobalt-engine/removed-properties",
