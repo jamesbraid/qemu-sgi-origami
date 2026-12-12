@@ -39,7 +39,10 @@ use sgi_gpu_core::{Batch, Gpu, GpuOptions, TileGrid};
 use crate::draw3d::Win;
 use crate::engine::State;
 use crate::mem::{LogKind, Memory};
+use crate::prof;
 use crate::regs::TLB_ENTRIES;
+use crate::stale::Stale;
+use crate::surface::Desc;
 use crate::tiles::Kind;
 use batch::{Kernels, BOARD_DESC, BOARD_HEAD, BOARD_TLB, DESCS, GUEST_DESCS};
 use phase::lap;
@@ -55,6 +58,11 @@ const MAX_SLOTS: u32 = 256;
 pub const POOL_PAGES: usize = 16384;
 /// The buffers are up to 4096 pixels square.
 const TARGET: u32 = 4096;
+/// A lazy write-back queues a readback once the pages stored to and not queued pass this share of
+/// the pool: 1 in 8.
+const LAZY_SHARE: usize = 8;
+/// Bytes of the pool window, which the shell aliases tile by tile as RAM (`SGI_COBALT_ENGINE_APERTURE_SIZE`).
+const POOL_WINDOW: u64 = 16 << 20;
 
 /// Why the kernels refused a primitive, which stops the device: counted in `Stats::why`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -186,6 +194,16 @@ pub struct Gpu3d {
     fault: Option<String>,
     /// A failure to provoke in the next batch (`inject`).
     inject: Option<Inject>,
+    /// `x-gpu-lazy-writeback`: a marker completes when its batch is submitted, and the pages the
+    /// batches stored to are written back when something looks at them.
+    lazy: bool,
+    /// Batches closed with something in them.
+    closed: u64,
+    /// A store since the last readback was queued reaches memory the CPU reads without a window
+    /// (a host buffer, a page of the packet pool): the next marker waits for the readback.
+    eager: bool,
+    /// The last readback that holds such a store: a marker waits for it to land.
+    eager_ticket: u64,
     scanout: Option<scanout::Kernel>,
     warm: Option<KeepWarm>,
     /// A piece of the scan-out kernel's text to replace, for the test that a changed one is caught.
@@ -256,6 +274,10 @@ impl Gpu3d {
             xfers: false,
             fault: None,
             inject: None,
+            lazy: false,
+            closed: 0,
+            eager: false,
+            eager_ticket: 0,
             scanout: None,
             warm: None,
             scan_patch: None,
@@ -266,6 +288,17 @@ impl Gpu3d {
             stats: Stats::default(),
             adapter: gpu.caps.adapter.clone(),
         })
+    }
+
+    /// Complete markers on submission and write pages back when looked at (`x-gpu-lazy-writeback`).
+    pub fn set_lazy(&mut self, on: bool) {
+        self.lazy = on;
+        self.pool.set_lazy(on);
+    }
+
+    /// Publish the frames the pool holds newer than guest RAM through `s`, for the CPU's windows.
+    pub fn share_stale(&mut self, s: Arc<Stale>) {
+        self.pool.share_stale(s);
     }
 
     /// Keep the card at boost clocks while batches run (`x-gpu-keepwarm`).
@@ -356,6 +389,8 @@ impl Gpu3d {
         }
         self.reset_batch();
         self.pool.forget_dirty();
+        self.eager = false;
+        self.eager_ticket = 0;
         if self.fault.is_none() {
             self.batch = Batch::new(
                 self.pool.gpu(),
@@ -546,6 +581,7 @@ impl Gpu3d {
         if pages.iter().chain(rpages).any(|p| p.2 >= PFN_LIMIT) {
             return self.refuse(Why::PfnLimit);
         }
+        let cpu_view = self.lazy && self.stores_to_the_cpu_view(st, [&d.colour, &d.depth], &pages);
         self.now_written.clear();
         self.now_read.clear();
         for p in &pages {
@@ -630,6 +666,8 @@ impl Gpu3d {
             return;
         }
         self.slot = slot.map(|i| (state, i));
+        // After the flushes above: a close one of them made must not clear what this draw sets.
+        self.eager |= cpu_view;
         self.colour = self.colour.or(d.colour);
         self.depth = self.depth.or(d.depth);
         for &(slot, entry, pfn) in &pages {
@@ -664,6 +702,29 @@ impl Gpu3d {
         self.stats.transfers += u64::from(xfer);
         self.xfers |= xfer;
         self.draws |= !xfer;
+    }
+
+    /// Whether a store of `d` reaches memory the CPU reads without a window: a flat host buffer,
+    /// or a page of the packet pool, which the pool window aliases as RAM.
+    fn stores_to_the_cpu_view(
+        &self,
+        st: &State,
+        bufs: [&Option<BufCfg>; 2],
+        pages: &[(usize, u64, u64)],
+    ) -> bool {
+        if bufs.into_iter().flatten().any(|b| b.flat != 0) {
+            return true;
+        }
+        let Some(desc) = Desc::decode(st.desc[0] as u32) else {
+            return false;
+        };
+        let (first, bytes) = desc.tile();
+        let per = u64::from(bytes) / pool::PAGE as u64;
+        let tiles = (POOL_WINDOW / u64::from(bytes).max(1)).min(4096) as usize;
+        (0..tiles).any(|i| {
+            let e = st.tlb.get(first as usize + i).map_or(0, |e| e & 0xff_ffff);
+            e != 0 && pages.iter().any(|p| (e..e + per).contains(&p.2))
+        })
     }
 
     /// The state `state` is recorded under, and whether its table entries are the batch's own.
@@ -818,9 +879,17 @@ impl Gpu3d {
         }
         if self.fault.is_none() {
             let t = Instant::now();
+            // A lazy write-back keeps the dirty set bounded: past a share of the pool, queue a
+            // readback no marker waits for.
+            let bound = self.lazy && self.pool.dirty_pages() > self.pool.capacity() / LAZY_SHARE;
+            if bound && !armed {
+                prof::bump(prof::C::LazyBound);
+            }
+            let armed = armed || bound;
             if !self.batch.is_empty() {
                 self.pool.phases.closes[why as usize] += 1;
                 self.stats.batches += 1;
+                self.closed += 1;
                 if let Err(e) = self.run(mem, armed) {
                     let when = match (self.draws, self.xfers) {
                         (true, true) => "in a 3D draw and pixel transfer batch",
@@ -833,6 +902,10 @@ impl Gpu3d {
                 if let Err(e) = self.pool.queue_readback() {
                     self.lose("queueing a readback", &e);
                 }
+            }
+            if armed && self.fault.is_none() && self.eager {
+                self.eager_ticket = self.pool.made();
+                self.eager = false;
             }
             if self.fault.is_none() && drain {
                 if let Err(e) = self.pool.retire(mem) {
@@ -871,14 +944,34 @@ impl Gpu3d {
         }
     }
 
-    /// The readback a marker queued now waits for: the last queued when nothing is stored to
-    /// since, else the one the next armed close makes. It is written back once `retired` reaches it.
-    pub fn mark(&self) -> u64 {
-        if !self.batch.is_empty() || self.pool.unqueued() {
+    /// What a marker queued now waits for: a readback ticket, or, lazy and with nothing the CPU
+    /// reads without a window, only the submission of its batch.
+    pub fn mark(&self) -> (u64, u64) {
+        let open = !self.batch.is_empty();
+        if self.lazy && !self.eager && self.pool.retired() >= self.eager_ticket {
+            prof::bump(prof::C::LazyMarkers);
+            return (0, self.closed + u64::from(open));
+        }
+        if self.lazy {
+            prof::bump(prof::C::EagerMarkers);
+        }
+        let at = if open || self.pool.unqueued() {
             self.pool.next_ticket()
         } else {
             self.pool.made()
-        }
+        };
+        (at, 0)
+    }
+
+    /// Batches closed with something in them: a lazy marker completes once it reaches its mark.
+    pub fn submitted(&self) -> u64 {
+        self.closed
+    }
+
+    /// A lazy write-back leaves batches in the GPU's hands that nothing waits for: the processor
+    /// keeps looking at the device until they finish, so a failure surfaces.
+    pub fn lazy_in_flight(&self) -> bool {
+        self.lazy && self.pool.in_flight()
     }
 
     /// Readbacks queued, and written back.

@@ -10,6 +10,7 @@ macro_rules! counters {
         #[derive(Clone, Copy)]
         #[repr(usize)]
         #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
+        #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
         pub(crate) enum C { $($name,)* }
         pub(crate) const NAMES: &[&str] = &[$($label,)*];
     };
@@ -42,6 +43,10 @@ counters! {
     ApWriteBytes = "ap-write-bytes",
     ApPoolOps = "ap-pool-ops",
     ApNs = "ap-ns",
+    ApFlushes = "ap-flushes",
+    LazyMarkers = "lazy-markers",
+    EagerMarkers = "eager-markers",
+    LazyBound = "lazy-bound-readbacks",
     SettleNs = "tile-settle-ns",
     Settles = "tile-settles",
     SnapBuilds = "snapshots",

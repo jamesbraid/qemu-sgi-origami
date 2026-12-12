@@ -530,7 +530,11 @@ pub(super) fn line(st: &State, a: &[u32; 4], b: &[u32; 4]) -> Prepared {
 pub(super) fn clear(st: &State, p: &[u32; 5]) -> Prepared {
     let [desc, mask, value, min, max] = *p;
     let id = (desc & 0x3f) as usize;
-    let cfg = surface(st, id, false)
+    let surf = surface(st, id, false);
+    if surf.as_ref().is_some_and(|s| s.is_flat()) {
+        return Prepared::Unsupported("a clear into a flat host buffer");
+    }
+    let cfg = surf
         .and_then(|_| BufCfg::of_desc(id, st.desc[id] as u32))
         .map(|b| BufCfg {
             bpp: 4,

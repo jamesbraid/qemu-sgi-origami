@@ -12,6 +12,7 @@ use sgi_gpu_core::{Gpu, GpuMemory};
 
 use super::phase::{lap, Phases};
 use crate::mem::Memory;
+use crate::stale::Stale;
 
 pub(super) const PAGE: usize = 4096;
 /// Batches the GPU may hold before the next waits for the oldest.
@@ -189,6 +190,9 @@ pub(super) struct Pool {
     /// Table entries changed since the last upload: (page frame, value).
     entries: Vec<(u64, u32)>,
     pub phases: Phases,
+    /// Lazy write-back: the frames the pool holds newer than guest RAM, for the CPU's windows.
+    lazy: bool,
+    stale: Arc<Stale>,
 }
 
 /// Copies of the flags and the stored-to pages, queued behind a batch (`Pool::arm`): the slots
@@ -253,11 +257,43 @@ impl Pool {
             tick: 0,
             entries: Vec::new(),
             phases: Phases::default(),
+            lazy: false,
+            stale: Arc::new(Stale::new()),
         })
     }
 
     pub fn capacity(&self) -> usize {
         self.capacity
+    }
+
+    pub fn set_lazy(&mut self, on: bool) {
+        self.lazy = on;
+    }
+
+    pub fn share_stale(&mut self, s: Arc<Stale>) {
+        self.stale = s;
+    }
+
+    /// Pages stored to by batches no readback holds yet.
+    pub fn dirty_pages(&self) -> usize {
+        self.dirty.len()
+    }
+
+    /// Batches the GPU may still be running.
+    pub fn in_flight(&self) -> bool {
+        !self.subs.is_empty()
+    }
+
+    fn mark_stale(&self, slot: u32) {
+        if self.lazy {
+            self.stale.set(self.pfn_of[slot as usize]);
+        }
+    }
+
+    fn unmark_stale(&self, slot: u32) {
+        if self.lazy && !self.unwritten(slot) {
+            self.stale.clear(self.pfn_of[slot as usize]);
+        }
     }
 
     /// Whether the pool holds page frame `pfn`.
@@ -426,6 +462,7 @@ impl Pool {
             }
             None => {
                 for (i, &s) in self.fresh.iter().enumerate() {
+                    self.mark_stale(s);
                     self.dirty_at[s as usize] = self.dirty.len() as u32 + 1;
                     self.dirty.push(s);
                     self.before
@@ -567,6 +604,7 @@ impl Pool {
                 }
             }
             self.held[s] += 1;
+            self.mark_stale(s as u32);
             self.last[s] = (id, i as u32);
         }
         for &s in &self.dirty {
@@ -593,10 +631,14 @@ impl Pool {
 
     /// Write back the tickets the GPU has finished, oldest first, never waiting. Returns how many.
     pub fn poll<M: Memory + ?Sized>(&mut self, mem: &mut M) -> Result<usize, String> {
-        if self.tickets.is_empty() {
+        if self.tickets.is_empty() && !(self.lazy && self.in_flight()) {
             return Ok(0);
         }
         self.gpu.poll();
+        let done = self.finished.load(Ordering::Acquire);
+        while self.subs.front().is_some_and(|f| f.0 <= done) {
+            self.subs.pop_front();
+        }
         let mut n = 0;
         while let Some(t) = self.tickets.front() {
             let r = match t.mapped.try_recv() {
@@ -691,6 +733,7 @@ impl Pool {
                     None => {}
                 }
                 self.held[slot] -= 1;
+                self.unmark_stale(slot as u32);
             }
         }
         t.staging.unmap();
@@ -704,6 +747,8 @@ impl Pool {
     pub fn forget_dirty(&mut self) {
         for &s in &self.dirty {
             self.hash[s as usize] = None;
+            self.dirty_at[s as usize] = 0;
+            self.unmark_stale(s);
         }
         if self.unread && self.gpu.check().is_ok() {
             self.flags.clear(0, self.flags_len);
@@ -712,13 +757,11 @@ impl Pool {
             for &s in &t.order {
                 self.hash[s as usize] = None;
                 self.held[s as usize] = 0;
+                self.unmark_stale(s);
             }
             t.staging.unmap();
         }
         self.retired = self.made;
-        for &s in &self.dirty {
-            self.dirty_at[s as usize] = 0;
-        }
         self.dirty.clear();
         self.before.clear();
         self.fresh.clear();
@@ -1001,5 +1044,53 @@ mod tests {
         assert_eq!(ram.0[8..12], other);
         pool.retire(&mut ram).unwrap();
         assert_eq!(ram.0[8..12], was);
+    }
+
+    #[test]
+    fn a_lazy_pool_marks_the_pages_it_holds_newer_until_they_are_written_back() {
+        let Some(gpu) = software() else { return };
+        for lazy in [true, false] {
+            let mut pool = Pool::new(&gpu, 64).unwrap();
+            pool.set_lazy(lazy);
+            let mut ram = Ram((0..2 * PAGE).map(|i| (i * 7) as u8).collect());
+            let mut one = PageSet::new();
+            one.insert(0);
+            pool.load(&mut ram, &[0, 1], Some(&one)).unwrap();
+            store(&mut pool, 0, 8, [1, 2, 3, 4]);
+            pool.arm();
+            pool.send_armed().unwrap();
+            // Page 1 was only read: it is never newer than the guest's.
+            assert_eq!(pool.stale.any(0, 1), lazy);
+            assert!(!pool.stale.any(PAGE as u64, 1));
+            pool.retire(&mut ram).unwrap();
+            assert!(pool.stale.is_empty());
+            assert_eq!(ram.0[8..12], [1, 2, 3, 4]);
+        }
+    }
+
+    /// A guest store to another byte of a page the pool holds newer, after the batch loaded it, is
+    /// merged by the write-back in lazy mode as it is without: the lazy mode adds no fault for it.
+    #[test]
+    fn a_lazy_pool_merges_a_guest_store_to_a_page_it_holds_newer() {
+        let Some(gpu) = software() else { return };
+        let mut one = PageSet::new();
+        one.insert(0);
+        for lazy in [true, false] {
+            let mut pool = Pool::new(&gpu, 64).unwrap();
+            pool.set_lazy(lazy);
+            let mut ram = Ram((0..2 * PAGE).map(|i| (i * 7) as u8).collect());
+            pool.load(&mut ram, &[0], Some(&one)).unwrap();
+            store(&mut pool, 0, 8, [1, 2, 3, 4]);
+            pool.arm();
+            pool.send_armed().unwrap();
+            let kept = ram.0[100] ^ 0xff;
+            ram.0[100] = kept;
+            pool.load(&mut ram, &[0], Some(&one)).unwrap();
+            assert_eq!(
+                (ram.0[8..12].to_vec(), ram.0[100]),
+                (vec![1, 2, 3, 4], kept),
+                "lazy {lazy}"
+            );
+        }
     }
 }

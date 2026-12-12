@@ -27,6 +27,7 @@ mod regs;
 mod rendering_engine;
 pub mod replay;
 mod span;
+mod stale;
 mod surface;
 mod texcache;
 mod texture;

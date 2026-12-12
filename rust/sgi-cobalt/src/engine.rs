@@ -12,6 +12,7 @@ use crate::mem::{LogKind, Memory};
 use crate::prof;
 use crate::regs::*;
 use crate::rendering_engine::{depth_test, link_word, prim_mode};
+use crate::stale::{Probe, Stale};
 use crate::surface::{self, unit_offset, Desc, Surface, TileTable};
 use crate::texcache::{TexCache, Watch};
 use crate::tiles::{execute, Kind, Pushed, TileRender};
@@ -43,6 +44,8 @@ pub(crate) fn status_of(s: &State) -> [u32; S_WORDS] {
 struct Marker {
     /// Jobs queued before it.
     at: u64,
+    /// Batches the GPU back end must have submitted: the lazy write-back's completion.
+    sub: u64,
     /// The pool offset of its node, for a ring that comes round to the node.
     base: Option<u64>,
     /// The guest address of the node's link word, and whether the node is a sync node.
@@ -73,6 +76,8 @@ pub struct PoolMap {
     tlb: Box<[AtomicU64; TLB_ENTRIES]>,
     /// Counts changes of the descriptor or table, for a shell that mirrors them.
     gen: AtomicU64,
+    /// Page frames the GPU holds newer pixels of than guest RAM (`x-gpu-lazy-writeback`).
+    stale: Arc<Stale>,
 }
 
 impl PoolMap {
@@ -96,6 +101,55 @@ impl PoolMap {
                 write,
             )
         })
+    }
+
+    pub fn stale(&self) -> Arc<Stale> {
+        Arc::clone(&self.stale)
+    }
+
+    /// Whether the CPU's write of `val` to table word `off` points a pool tile at pages the GPU
+    /// has not written back, which the tile allocator recycling a render target would do.
+    pub fn stale_tile(&self, off: u64, val: u32) -> bool {
+        if self.stale.is_empty() || off & 4 != 0 || off < TLB_BASE {
+            return false;
+        }
+        let slot = ((off - TLB_BASE) / ENTRY_STRIDE) as usize;
+        let Some(d) = Desc::decode(self.desc[0].load(Ordering::Relaxed) as u32) else {
+            return false;
+        };
+        let (first, bytes) = d.tile();
+        slot >= first as usize
+            && slot < TLB_ENTRIES
+            && self
+                .stale
+                .any(u64::from(val & 0xff_ffff) << 12, u64::from(bytes))
+    }
+
+    /// Whether a write to descriptor 0 changes which slots are pool tiles while the GPU holds
+    /// pixels RAM lacks.
+    pub fn stale_descriptor(&self, off: u64) -> bool {
+        !self.stale.is_empty() && (DESC_BASE..DESC_BASE + ENTRY_STRIDE).contains(&off)
+    }
+
+    /// Whether a CPU access through window `id` would touch a page the GPU has not written back.
+    pub fn stale_hit(&self, id: usize, offset: u64, len: usize) -> bool {
+        if self.stale.is_empty() {
+            return false;
+        }
+        let mut probe = Probe {
+            stale: &self.stale,
+            hit: false,
+        };
+        let mut small = [0u8; 8];
+        let mut big;
+        let buf = if len <= small.len() {
+            &mut small[..len]
+        } else {
+            big = vec![0; len];
+            &mut big[..]
+        };
+        self.access(id, &mut probe, offset, buf, false);
+        probe.hit
     }
 
     #[cfg(test)]
@@ -641,7 +695,12 @@ impl Engine {
             desc: self.st.desc.map(AtomicU64::new),
             tlb: Box::new(std::array::from_fn(|i| AtomicU64::new(self.st.tlb[i]))),
             gen: AtomicU64::new(1),
+            stale: Arc::new(Stale::new()),
         });
+        #[cfg(feature = "gpu")]
+        if let Some(g) = self.gpu.as_mut() {
+            g.share_stale(map.stale());
+        }
         self.map = Some(map.clone());
         map
     }
@@ -860,13 +919,13 @@ impl Engine {
         match off {
             o if (TLB_BASE..TLB_BASE + TLB_ENTRIES as u64 * ENTRY_STRIDE).contains(&o) => {
                 let i = ((o - TLB_BASE) / ENTRY_STRIDE) as usize;
-                self.gpu_table(mem, false, i);
+                self.gpu_table(mem, false, i, o, v);
                 set_half(&mut Arc::make_mut(&mut self.st.tlb)[i], o, v);
                 self.publish_map(Changed::Tlb(i));
             }
             o if (DESC_BASE..DESC_BASE + DESC_ENTRIES as u64 * ENTRY_STRIDE).contains(&o) => {
                 let i = ((o - DESC_BASE) / ENTRY_STRIDE) as usize;
-                self.gpu_table(mem, true, i);
+                self.gpu_table(mem, true, i, o, v);
                 set_half(&mut self.st.desc[i], o, v);
                 self.publish_map(Changed::Desc(i));
             }
@@ -1433,11 +1492,15 @@ impl Engine {
 
     /// Queue a completion behind the jobs queued so far, with the registers as they stand.
     fn queue_marker(&mut self, base: Option<u64>, release: Option<(u64, bool)>, cause: u32) {
-        let at = self.tiles.as_ref().map_or_else(|| self.gpu_mark(), TileRender::head);
+        let (at, sub) = match self.tiles.as_ref() {
+            Some(t) => (t.head(), 0),
+            None => self.gpu_mark(),
+        };
         let status = status_of(&self.st);
         let latch = self.tiles.is_none().then_some(self.st.occlusion != 0);
         self.markers.push_back(Marker {
             at,
+            sub,
             base,
             release,
             dump: None,
@@ -1530,7 +1593,12 @@ impl Engine {
     fn complete_ready<M: Memory + ?Sized>(&mut self, mem: &mut M) -> bool {
         let tail = self.tiles.as_ref().map_or_else(|| self.gpu_retired(), |t| t.tail());
         let mut did = false;
-        while self.markers.front().is_some_and(|m| m.at <= tail) {
+        let sub = self.gpu_submitted();
+        while self
+            .markers
+            .front()
+            .is_some_and(|m| m.at <= tail && m.sub <= sub)
+        {
             if self.faulted_now() {
                 self.markers.clear();
                 return true;
@@ -2196,12 +2264,13 @@ impl Engine {
         // Transfers store pixels the guest may read once it has the node back: those nodes are
         // markers, behind the readback the batch gets.
         if std::mem::take(&mut self.held_xfer) {
-            let at = self.gpu_mark();
+            let (at, sub) = self.gpu_mark();
             let status = status_of(&self.st);
             for (base, verdict) in std::mem::take(&mut self.held).into_iter().rev() {
                 let release = self.link_addr(base).map(|a| (a, false));
                 self.markers.push_front(Marker {
                     at,
+                    sub,
                     base: Some(base),
                     release,
                     dump: None,
@@ -2255,9 +2324,13 @@ impl Engine {
         })
     }
 
-    /// The readback a marker queued now waits for.
-    fn gpu_mark(&self) -> u64 {
-        self.gpu.as_ref().map_or(0, |g| g.mark())
+    /// What a marker queued now waits for: a readback, or with the lazy write-back a submission.
+    fn gpu_mark(&self) -> (u64, u64) {
+        self.gpu.as_ref().map_or((0, 0), |g| g.mark())
+    }
+
+    fn gpu_submitted(&self) -> u64 {
+        self.gpu.as_ref().map_or(0, |g| g.submitted())
     }
 
     fn gpu_retired(&self) -> u64 {
@@ -2270,7 +2343,9 @@ impl Engine {
 
     /// Readbacks are queued that are not yet written back.
     fn gpu_busy(&self) -> bool {
-        self.gpu.as_ref().is_some_and(|g| g.made() != g.retired())
+        self.gpu
+            .as_ref()
+            .is_some_and(|g| g.made() != g.retired() || g.lazy_in_flight())
     }
 
     /// Stores of the GPU back end are not in guest RAM yet: a batch records, or a readback is
@@ -2316,7 +2391,10 @@ impl Engine {
 
     /// The back end takes the triangles the pool would draw: a triangle it declines is drawn
     /// on the CPU in order with its batch, which a pool running beside it would not keep.
-    pub fn install_gpu(&mut self, g: crate::gpu::Gpu3d) {
+    pub fn install_gpu(&mut self, mut g: crate::gpu::Gpu3d) {
+        if let Some(m) = &self.map {
+            g.share_stale(m.stale());
+        }
         self.tiles = None;
         self.gpu = Some(Box::new(g));
     }
@@ -2337,7 +2415,16 @@ impl Engine {
     }
 
     /// A table entry or descriptor is rewritten: close a batch that reads it.
-    fn gpu_table<M: Memory>(&mut self, mem: &mut M, desc: bool, index: usize) {
+    fn gpu_table<M: Memory>(&mut self, mem: &mut M, desc: bool, index: usize, off: u64, v: u32) {
+        // A packet that points the pool at frames the GPU holds newer, or moves the pool, is a
+        // CPU write's twin: write the pixels back before the CPU can touch those frames.
+        if self
+            .map
+            .as_ref()
+            .is_some_and(|m| m.stale_tile(off, v) || m.stale_descriptor(off))
+        {
+            self.gpu_drain(mem);
+        }
         if let Some(g) = self.gpu.as_mut() {
             g.table_written();
             if g.uses(desc, index) {
@@ -2373,7 +2460,10 @@ impl Engine {
     }
     pub(crate) fn gpu_settle<M: Memory>(&mut self, _mem: &mut M) {}
     fn gpu_settle_if_held<M: Memory>(&mut self, _mem: &mut M, _base: u64) {}
-    fn gpu_mark(&self) -> u64 {
+    fn gpu_mark(&self) -> (u64, u64) {
+        (0, 0)
+    }
+    fn gpu_submitted(&self) -> u64 {
         0
     }
     fn gpu_retired(&self) -> u64 {
@@ -2392,7 +2482,15 @@ impl Engine {
         false
     }
     fn gpu_wait(&mut self) {}
-    fn gpu_table<M: Memory>(&mut self, _mem: &mut M, _desc: bool, _index: usize) {}
+    fn gpu_table<M: Memory>(
+        &mut self,
+        _mem: &mut M,
+        _desc: bool,
+        _index: usize,
+        _off: u64,
+        _v: u32,
+    ) {
+    }
 }
 
 fn set_half(e: &mut u64, off: u64, v: u32) {
