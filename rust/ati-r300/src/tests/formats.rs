@@ -313,10 +313,11 @@ fn colour_formats_the_chip_lacks_or_the_model_does_not_draw_are_refused_by_name(
 
 #[test]
 fn an_output_format_that_does_not_match_the_buffer_is_refused() {
-    // 565 takes four 8-bit components; 10-bit and 16-bit outputs are not modelled for it.
+    // 565 takes four 8-bit components; 10-bit and 16-bit outputs, and signed ones, are not modelled for it.
     for (code, fmt, what) in [
         (4, out_fmt(5, BGRA), "render target 0 output format"),
         (6, out_fmt(1, BGRA), "render target 0 output format"),
+        (4, out_fmt(0, BGRA) | 1 << 16, "signed"),
     ] {
         let (_, notes) = draw(code, (false, 0), fmt, rgba(RGBA8), &[]);
         assert!(

@@ -935,7 +935,7 @@ Value   Name      Bytes   Lanes C0, C1, C2, C3, in bits
 
 The shader writes four 8-bit components (``US_OUT_FMT`` format 0, the one Mesa
 writes for every format of 32 bits or less, a *software expectation*); a draw
-with another output format is refused. Each of
+with another output format, or with ``OUT_SIGN``, is refused. Each of
 ``C0_SEL`` to ``C3_SEL`` picks the channel a lane takes, so Mesa's BGRA order
 (blue in C0) and an RGBA order both work; the selects of the lanes the format
 stores must differ. Values 0, 1, 2, 5 and 14 are R5xx formats and 8 is
