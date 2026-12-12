@@ -1738,6 +1738,43 @@ class NeedsBuild(unittest.TestCase):
         self.assertEqual(run_cli(['docs/system/mips/sgi/hardware/bic.rst'],
                                  base=None), 'true')
 
+    def test_needs_windows_tests_paths_and_cli(self):
+        for path in ('ui/display-shm.c',
+                     'include/ui/display-shm.h',
+                     'tests/qtest/display-shm-test.c',
+                     'tests/qtest/sgi-gpu-test.c',
+                     'tests/qtest/sgi-odyssey-lend-test.c',
+                     'rust/hw/display/sgi-gpu/src/lib.rs',
+                     'subprojects/foo/bar',
+                     'scripts/rust/rustc_args.py',
+                     'meson.build',
+                     'scripts/ci/sgi-check',
+                     'tests/docker/dockerfiles/fedora-win64-cross-sgi.docker',
+                     '.github/workflows/build.yml'):
+            with self.subTest(path=path):
+                self.assertTrue(sgi_check.path_needs_windows_tests(path))
+        for path in ('hw/mips/sgi/ip27.c',
+                     'tests/qtest/sgi-heart-test.c',
+                     'docs/system/mips/sgi/hardware/bic.rst'):
+            with self.subTest(path=path):
+                self.assertFalse(sgi_check.path_needs_windows_tests(path))
+
+        out = io.StringIO()
+        with mock.patch.object(sgi_check, 'merge_base', return_value='fork'), \
+                mock.patch.object(sgi_check, 'output',
+                                  return_value='hw/mips/sgi/ip27.c\n'), \
+                contextlib.redirect_stdout(out):
+            sgi_check.main(['needs-windows-tests', '--base', 'abc'])
+        self.assertEqual(out.getvalue().strip(), 'false')
+
+        out = io.StringIO()
+        with mock.patch.object(sgi_check, 'merge_base', return_value='fork'), \
+                mock.patch.object(sgi_check, 'output',
+                                  return_value='rust/sgi-gpu/src/lib.rs\n'), \
+                contextlib.redirect_stdout(out):
+            sgi_check.main(['needs-windows-tests', '--base', 'abc'])
+        self.assertEqual(out.getvalue().strip(), 'true')
+
 
 class FullQtestRetry(unittest.TestCase):
     """A full qtest shard retries 1-2 failed tests once."""

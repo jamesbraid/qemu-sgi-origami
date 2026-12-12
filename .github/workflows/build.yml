@@ -189,12 +189,6 @@ jobs:
           echo "configure and build QEMU" > "$CI_STEP"
           bash scripts/ci/runner-setup build
 
-      - name: cross-compile QEMU for Windows
-        if: ${{ steps.scope.outputs.build == 'true' }}
-        run: |
-          echo "cross-compile QEMU for Windows" > "$CI_STEP"
-          bash scripts/ci/runner-setup windows
-
       - name: edited qtests and unit tests
         if: ${{ steps.scope.outputs.build == 'true' }}
         env:
@@ -237,6 +231,190 @@ jobs:
         env:
           FORGE_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
         run: bash scripts/ci/runner-setup nudge-queue
+
+  # Cross-compile the Windows release programs in parallel with Linux
+  # build-and-qtest so MinGW never blocks smoke qtests. When a PR touches
+  # Windows-tested paths, stage win-stage for the windows host job below so
+  # Windows is cross-compiled at most once per PR.
+  windows-cross:
+    if: ${{ github.server_url != 'https://github.com' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'smoke')) }}
+    runs-on: ${{ vars.CI_RUNNER }}
+    timeout-minutes: 60
+    outputs:
+      run_windows_tests: ${{ steps.scope.outputs.windows_tests }}
+    env:
+      CI_STEP: /tmp/ci-current-step
+      FORGE_API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+    container:
+      image: ${{ vars.CI_JOB_IMAGE }}
+      credentials:
+        username: ${{ vars.CI_REGISTRY_USER }}
+        password: ${{ secrets.CI_BOT_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: docker client
+        run: |
+          echo "windows-cross: docker client" > "$CI_STEP"
+          bash scripts/ci/runner-setup docker
+
+      - name: name the runner
+        run: bash scripts/ci/runner-setup describe
+
+      - name: fetch the pull request base
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          echo "windows-cross: fetch the pull request base" > "$CI_STEP"
+          bash scripts/ci/runner-setup fetch-base
+
+      - name: check whether the change needs a Windows build or host tests
+        id: scope
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          echo "windows-cross: check scope" > "$CI_STEP"
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+            echo "windows_tests=false" >> "$GITHUB_OUTPUT"
+          else
+            need_build=$(python3 scripts/ci/sgi-check needs-build --base "$PR_BASE_SHA")
+            need_win=$(python3 scripts/ci/sgi-check needs-windows-tests --base "$PR_BASE_SHA")
+            echo "build=$need_build" >> "$GITHUB_OUTPUT"
+            echo "windows_tests=$need_win" >> "$GITHUB_OUTPUT"
+            echo "needs Windows build: $need_build; host tests: $need_win"
+          fi
+
+      - name: find the workspace volume
+        if: ${{ steps.scope.outputs.build == 'true' }}
+        run: |
+          echo "windows-cross: find the workspace volume" > "$CI_STEP"
+          bash scripts/ci/runner-setup volume
+
+      - name: cross-compile QEMU for Windows
+        if: ${{ steps.scope.outputs.build == 'true' }}
+        env:
+          WINDOWS_ARGS: ${{ steps.scope.outputs.windows_tests == 'true' && '--stage /src/win-stage' || '' }}
+        run: |
+          echo "windows-cross: cross-compile QEMU for Windows" > "$CI_STEP"
+          bash scripts/ci/runner-setup windows
+
+      - name: upload staged Windows binaries
+        if: ${{ steps.scope.outputs.build == 'true' && steps.scope.outputs.windows_tests == 'true' }}
+        uses: actions/upload-artifact@v3
+        with:
+          name: windows-display-shm
+          path: win-stage
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: publish the failing step
+        if: ${{ failure() }}
+        env:
+          FORGE_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_number }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: bash scripts/ci/runner-setup report-failure
+
+      - name: tell the merge queue this build is green
+        if: ${{ success() && steps.scope.outputs.windows_tests != 'true' }}
+        env:
+          FORGE_TOKEN: ${{ secrets.CI_BOT_TOKEN }}
+        run: bash scripts/ci/runner-setup nudge-queue
+
+  windows:
+    if: ${{ github.server_url != 'https://github.com' && needs.windows-cross.outputs.run_windows_tests == 'true' }}
+    needs: windows-cross
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/download-artifact@v3
+        with:
+          name: windows-display-shm
+          path: win-stage
+
+      - name: display-shm qtest
+        shell: powershell
+        run: |
+          $env:QTEST_QEMU_BINARY = "$PWD\win-stage\qemu-system-mips64.exe"
+          $psi = New-Object Diagnostics.ProcessStartInfo "$PWD\win-stage\display-shm-test.exe", '--tap'
+          $psi.UseShellExecute = $false
+          $psi.RedirectStandardOutput = $true
+          $psi.RedirectStandardError = $true
+          $p = [Diagnostics.Process]::Start($psi)
+          $so = $p.StandardOutput.ReadToEndAsync()
+          $se = $p.StandardError.ReadToEndAsync()
+          if (-not $p.WaitForExit(600000)) {
+            $p.Kill()
+            Get-Process qemu-system-mips64 -ErrorAction SilentlyContinue | Stop-Process -Force
+            "display-shm-test timed out after 10 minutes"
+            $code = 124
+          } else {
+            $code = $p.ExitCode
+          }
+          $so.Result
+          $se.Result
+          exit $code
+
+      - name: Rust board interface and GPU library
+        shell: powershell
+        run: |
+          $exe = "$PWD\win-stage\qemu-system-mips64.exe"
+          $env:QTEST_QEMU_BINARY = $exe
+          & $exe --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          if (-not ((& $exe -M help) -match '\boctane2\b')) { throw 'octane2 is not listed' }
+          $failed = $false
+          foreach ($name in 'sgi-bic-board-interface-test', 'sgi-gpu-test') {
+            $out = "$env:RUNNER_TEMP\$name.txt"
+            $p = Start-Process -FilePath "$PWD\win-stage\$name.exe" -ArgumentList '--tap' `
+              -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError "$out.err"
+            $null = $p.Handle
+            if (-not $p.WaitForExit(600000)) {
+              $p.Kill()
+              Get-Process qemu-system-mips64 -ErrorAction SilentlyContinue | Stop-Process -Force
+              "$name timed out after 10 minutes"
+              $failed = $true
+              continue
+            }
+            "--- $name exit=$($p.ExitCode)"
+            Get-Content $out, "$out.err"
+            if ($p.ExitCode) { $failed = $true }
+            if ((Get-Content $out -Raw) -match '# SKIP') { "$name skipped"; $failed = $true }
+          }
+          if ($failed) { exit 1 }
+
+      - name: GPU lend qtests and GPU library tests
+        shell: powershell
+        run: |
+          $env:QTEST_QEMU_BINARY = "$PWD\win-stage\qemu-system-mips64.exe"
+          $env:RUST_TEST_THREADS = '1'
+          $env:RUST_BACKTRACE = '1'
+          $failed = $false
+          $names = 'sgi-odyssey-lend-test', 'sgi-kona-lend-test', 'sgi-mgras-lend-test', 'sgi-gpu-tests', 'sgi-gpu-core-tests'
+          foreach ($name in $names) {
+            $targs = if ($name -like '*-lend-test') { '--tap' } else { '--nocapture' }
+            $psi = New-Object Diagnostics.ProcessStartInfo "$PWD\win-stage\$name.exe", $targs
+            $psi.UseShellExecute = $false
+            $psi.RedirectStandardOutput = $true
+            $psi.RedirectStandardError = $true
+            $p = [Diagnostics.Process]::Start($psi)
+            $so = $p.StandardOutput.ReadToEndAsync()
+            $se = $p.StandardError.ReadToEndAsync()
+            if (-not $p.WaitForExit(900000)) {
+              $p.Kill()
+              Get-Process qemu-system-mips64 -ErrorAction SilentlyContinue | Stop-Process -Force
+              "$name timed out after 15 minutes"
+              $failed = $true
+            } else {
+              "--- $name exit=$($p.ExitCode)"
+              if ($p.ExitCode) { $failed = $true }
+            }
+            $so.Result
+            $se.Result
+          }
+          if ($failed) { exit 1 }
 
   # The full run is three jobs on separate builders, each building its own
   # QEMU: a third of the qtests each, except that the first also runs the

@@ -1,28 +1,10 @@
-# The display-shm qtest, the Rust board interface and the SGI GPU library on a
-# Windows host. The Windows runners have no compiler: MinGW cross-builds QEMU
-# and the tests on Linux, the tests run on Windows. The cross-build itself is
-# also part of build.yml's smoke check.
+# Manual dispatch for the display-shm qtest, Rust board interface and SGI GPU
+# library on a Windows host. Pull requests run these same steps from build.yml's
+# windows-cross / windows jobs so MinGW only cross-compiles once per PR.
 name: windows display-shm
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - 'ui/display-shm*'
-      - 'include/ui/display-shm*'
-      - 'tests/qtest/display-shm*'
-      - 'tests/qtest/sgi-gpu-test.c'
-      - 'tests/qtest/sgi-*-lend-test.c'
-      - 'tests/qtest/prereq.h'
-      - 'tests/qtest/meson.build'
-      - 'rust/**'
-      - 'subprojects/**'
-      - 'scripts/rust/**'
-      - 'meson.build'
-      - 'packaging/configure-flags.json'
-      - 'scripts/ci/sgi-check'
-      - 'tests/docker/dockerfiles/fedora-win64-cross*'
-      - '.github/workflows/windows-display-shm.yml'
 
 concurrency:
   group: windows-display-shm-${{ github.ref }}
