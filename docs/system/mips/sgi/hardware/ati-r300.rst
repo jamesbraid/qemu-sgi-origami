@@ -633,7 +633,7 @@ fixed definitions, an *approximation* throughout: no source gives the chip's
 subpixel precision, tie rule or interpolation. The engine draws triangle lists,
 fans and strips, quad lists, quad strips (cut in GL order, an *approximation*),
 polygons, points and lines (as the rectangle or parallelogram they cover), with
-2D textures in eight formats, bilinear and point filtering, mipmaps, the alpha
+2D textures in the formats of :ref:`sgi-ati-r300-tex-formats`, bilinear and point filtering, mipmaps, the alpha
 test, blending, stencil, clip rectangles and the scissors (:ref:`sgi-ati-r300-clip`), on
 linear and tiled surfaces (:ref:`sgi-ati-r300-tiled-3d`).
 
@@ -1036,6 +1036,44 @@ allocator places them is why Mesa works, not a statement about the chip.
 Mesa reads a tiled buffer back with a textured point (:ref:`sgi-ati-r300-points`):
 the texture side of that is this path.
 
+.. _sgi-ati-r300-tex-formats:
+
+Texture formats
+---------------
+
+``TX_FORMAT1`` bits 4:0 name the layout of up to four components, component 0
+in the least significant bits; the name lists the widths from component 3
+down. The codes and names are *established* (AMD's R3xx guide lists 0 to 14 and
+18 to 30), and the pairing of a code with the Gallium formats it serves is a
+*software expectation* (Mesa 26.2.4). The unit reads:
+
+====== ============== ===== ====================== =============================
+Code   Name           Bytes Components, 0 first    Mesa uses it for
+====== ============== ===== ====================== =============================
+0      8              1     8                      A8, L8, I8, R8; an 8-bit copy
+1      16             2     16                     Z16
+3      8_8            2     8, 8                   L8A8, R8G8
+4      16_16          4     16, 16                 Z24S8 and X8Z24 (see below)
+6      5_6_5          2     5, 6, 5                B5G6R5
+10     4_4_4_4        2     4, 4, 4, 4             B4G4R4A4; a 16-bit copy
+11     1_5_5_5        2     5, 5, 5, 1             B5G5R5A1
+12     8_8_8_8        4     8, 8, 8, 8             the 32-bit formats; a 32-bit copy
+14     16_16_16_16    8     16, 16, 16, 16         R16G16B16A16; a 64-bit copy
+====== ============== ===== ====================== =============================
+
+A component of ``n`` bits is read as its value over 2^n - 1, a float from 0 to
+1 (*inferred*: the R5xx guide says so for 8-bit components, and the R3xx guide
+is silent), truncated to the shader's float width, an *approximation*. The four
+select fields pick, for each channel the shader sees, one component or the
+constant 0 or 1 (*established*), which is how a one-channel format gets its
+alpha and its unused channels. A Z24S8 texture is sampled as code 4 with every
+select on component 1 on the R300, R350 and R420 (the R5xx has a 24_8 format
+behind ``TXFORMAT_MSB``), so a depth texture there has 16 bits of depth, the
+top 16 of the 24 (*software expectation*, Mesa's choice for a depth texture;
+that the chip has no more is *inferred*). The border colour register is 32
+bits, so a border wrap of a 64-bit texel is refused; Mesa's border for the
+16-bit formats is that register's raw texel.
+
 Limits
 ------
 
@@ -1045,7 +1083,7 @@ and colour mask, which its pipe count changes) and its 4x multisample colour ord
 Hyper-Z and its memory; byte-swapped surfaces; cube-map faces and volume layers (the texture unit
 already refuses them); micro tiled scan-out (Linux refuses it, and the fbdev
 buffer is untiled); a partial micro block write by the clear; and texture formats
-beyond the eight the unit reads. The GPU back end runs shader kernels and the
+beyond those of :ref:`sgi-ati-r300-tex-formats`. The GPU back end runs shader kernels and the
 scan-out conversion only; the tiled addressing of the colour, depth and
 texture memory is in the engine's fragment store and lookup, which run on the
 host for both back ends, so ``x-gpu=on`` draws to tiled surfaces exactly as
@@ -1230,8 +1268,8 @@ goes on:
 - Flat shading (the flat setting of ``GA_COLOR_CONTROL``). A triangle whose
   vertices all carry one colour is drawn by the smooth path and shows that colour.
 - Colour formats other than ARGB8888, 565, 1555, 4444, I8 and the 64-bit one
-  (UV88, 128-bit, FP16, YUV, 2101010), fixed-function fog, textures other than 2D in the eight formats
-  above, occlusion queries (``SU_REG_DEST``, ``ZB_ZPASS_ADDR``: noted, no result
+  (UV88, 128-bit, FP16, YUV, 2101010), fixed-function fog, textures other than 2D in the formats of
+  :ref:`sgi-ati-r300-tex-formats`, occlusion queries (``SU_REG_DEST``, ``ZB_ZPASS_ADDR``: noted, no result
   is written back), and the flush and busy bits of the cache control registers.
 
 An R420 differs in the pipe count, ``SU_REG_DEST``, ``GA_ENHANCE``, the vertex

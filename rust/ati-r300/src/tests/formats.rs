@@ -6,21 +6,21 @@ use crate::acceptance::*;
 use crate::backend::Cpu;
 use crate::tiling::{Layout, Micro};
 
-fn bench() -> Bench {
+pub(super) fn bench() -> Bench {
     Bench::new(Box::new(Cpu))
 }
 
 /// Selects for `US_OUT_FMT`: lanes C0 to C3 take these shader channels (0 alpha, 1 red, 2 green,
 /// 3 blue). BGRA is Mesa's order for the B8G8R8A8 family.
-const BGRA: [u32; 4] = [3, 2, 1, 0];
-const RGBA: [u32; 4] = [1, 2, 3, 0];
+pub(super) const BGRA: [u32; 4] = [3, 2, 1, 0];
+pub(super) const RGBA: [u32; 4] = [1, 2, 3, 0];
 
-fn out_fmt(fmt: u32, sel: [u32; 4]) -> u32 {
+pub(super) fn out_fmt(fmt: u32, sel: [u32; 4]) -> u32 {
     fmt | sel[0] << 8 | sel[1] << 10 | sel[2] << 12 | sel[3] << 14
 }
 
 /// The pitch in pixels of a buffer at least `W` wide that holds whole tiles of its layout.
-fn pitch_px(bytes: u32, macro_tiled: bool, micro: u32) -> u32 {
+pub(super) fn pitch_px(bytes: u32, macro_tiled: bool, micro: u32) -> u32 {
     Micro::from_bits(micro)
         .and_then(|m| Layout::unit_of(bytes, macro_tiled, m))
         .map_or(W, |u| u.0.max(W))
@@ -36,7 +36,7 @@ fn bytes_of(code: u32) -> u32 {
 }
 
 /// `RB3D_COLORPITCH0` for `code`, with the tile bits.
-fn pitch(code: u32, macro_tiled: bool, micro: u32) -> u32 {
+pub(super) fn pitch(code: u32, macro_tiled: bool, micro: u32) -> u32 {
     let bytes = bytes_of(code);
     pitch_px(bytes, macro_tiled, micro) | (macro_tiled as u32) << 16 | micro << 17 | code << 21
 }
@@ -49,7 +49,7 @@ const FORMATS: [(&str, u32, u32, [u32; 4]); 3] = [
 ];
 
 /// Every tile layout a 16-bit buffer takes: (macro, micro).
-const LAYOUTS_16: [(bool, u32); 6] = [
+pub(super) const LAYOUTS_16: [(bool, u32); 6] = [
     (false, 0),
     (false, 1),
     (false, 2),
@@ -59,7 +59,7 @@ const LAYOUTS_16: [(bool, u32); 6] = [
 ];
 
 /// A colour whose channels are whole 8-bit values, so the shader's rounding returns them exactly.
-const RGBA8: [u32; 4] = [200, 100, 31, 130];
+pub(super) const RGBA8: [u32; 4] = [200, 100, 31, 130];
 
 fn rgba(c: [u32; 4]) -> [f32; 4] {
     c.map(|v| v as f32 / 255.0)
@@ -97,7 +97,7 @@ fn pack(l: [u32; 4], bits: [u32; 4]) -> u64 {
     word
 }
 
-fn layout(bytes: u32, mac: bool, micro: u32) -> Layout {
+pub(super) fn layout(bytes: u32, mac: bool, micro: u32) -> Layout {
     Layout::new(
         bytes,
         pitch_px(bytes, mac, micro),
@@ -108,14 +108,14 @@ fn layout(bytes: u32, mac: bool, micro: u32) -> Layout {
 }
 
 /// The word stored at pixel (x, y) of a buffer at 0.
-fn stored(mem: &[u8], l: &Layout, x: u32, y: u32) -> u64 {
+pub(super) fn stored(mem: &[u8], l: &Layout, x: u32, y: u32) -> u64 {
     let at = l.addr(x, y) as usize;
     let mut b = [0u8; 8];
     b[..l.bytes() as usize].copy_from_slice(&mem[at..at + l.bytes() as usize]);
     u64::from_le_bytes(b)
 }
 
-fn poke_all(b: &Bench, l: &Layout, word: u64) {
+pub(super) fn poke_all(b: &Bench, l: &Layout, word: u64) {
     for y in 0..H {
         for x in 0..W {
             b.poke(
@@ -126,7 +126,7 @@ fn poke_all(b: &Bench, l: &Layout, word: u64) {
     }
 }
 
-fn every_pixel(b: &Bench, l: &Layout, want: u64, what: &str) {
+pub(super) fn every_pixel(b: &Bench, l: &Layout, want: u64, what: &str) {
     let mem = b.board.bytes();
     for y in 0..H {
         for x in 0..W {
@@ -137,7 +137,7 @@ fn every_pixel(b: &Bench, l: &Layout, want: u64, what: &str) {
 
 /// Draw the screen quad of `c` into a buffer of format `code`, `fmt` its `US_OUT_FMT` and the rest of
 /// the registers in `more`; return the bench and any notes.
-fn draw(
+pub(super) fn draw(
     code: u32,
     (mac, micro): (bool, u32),
     fmt: u32,
@@ -371,8 +371,9 @@ fn micro_tile_blocks_a_16_bit_buffer_lacks_are_still_refused() {
     );
 }
 
-/// Every tile layout a 1-byte or 8-byte buffer takes: (macro, micro).
-const LAYOUTS_1_AND_8: [(bool, u32); 4] = [(false, 0), (false, 1), (true, 0), (true, 1)];
+/// Every tile layout of a pixel size with no square micro block: (macro, micro).
+pub(super) const LAYOUTS_NO_SQUARE: [(bool, u32); 4] =
+    [(false, 0), (false, 1), (true, 0), (true, 1)];
 
 #[test]
 fn an_i8_buffer_stores_the_channel_lane_c2_selects_and_the_other_selects_may_repeat() {
@@ -382,7 +383,7 @@ fn an_i8_buffer_stores_the_channel_lane_c2_selects_and_the_other_selects_may_rep
         ([0, 0, 0, 0], 130),
         ([1, 1, 2, 1], 100),
     ] {
-        for (mac, micro) in LAYOUTS_1_AND_8 {
+        for (mac, micro) in LAYOUTS_NO_SQUARE {
             let (b, notes) = draw(9, (mac, micro), out_fmt(0, sel), rgba(RGBA8), &[]);
             assert_eq!(notes, Vec::<String>::new(), "{sel:?} {mac} {micro}");
             every_pixel(
@@ -432,7 +433,7 @@ fn a_copy_through_the_i8_target_returns_every_byte() {
 }
 
 /// The 64-bit target takes four 16-bit lanes from `US_OUT_FMT` C4_16.
-const C4_16: u32 = 5;
+pub(super) const C4_16: u32 = 5;
 const WIDE: [f32; 4] = [1.0, 0.5, 0.25, 0.125];
 
 fn wide_word(l: [u64; 4]) -> u64 {
@@ -444,7 +445,7 @@ fn a_64_bit_buffer_stores_four_16_bit_lanes_in_the_select_order() {
     // 0xffff, 0x8000, 0x4000 and 0x2000: powers of two the 16-bit rounding returns exactly.
     let by_channel = [8192, 65535, 32768, 16384]; // alpha, red, green, blue
     for sel in [RGBA, BGRA] {
-        for (mac, micro) in LAYOUTS_1_AND_8 {
+        for (mac, micro) in LAYOUTS_NO_SQUARE {
             let (b, notes) = draw(10, (mac, micro), out_fmt(C4_16, sel), WIDE, &[]);
             assert_eq!(notes, Vec::<String>::new(), "{sel:?} {mac} {micro}");
             let want = wide_word(sel.map(|s| by_channel[s as usize]));

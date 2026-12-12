@@ -22,6 +22,7 @@ mod r420;
 mod registers;
 mod stream;
 mod surfaces;
+mod texformats;
 mod tile_ib;
 mod tiled;
 mod tiling;
