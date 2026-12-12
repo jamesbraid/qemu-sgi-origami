@@ -144,6 +144,17 @@ static void sn_promdata_trace_phase(SNPromDataState *s, const char *event)
 static void sn_promdata_check_stack(CPUState *cs, run_on_cpu_data data);
 static void sn_promdata_leave_private(CPUState *cs, run_on_cpu_data data);
 
+/* Every node's poll, so that one leave can take every ready processor. */
+static GPtrArray *sn_promdata_polls;
+
+static void sn_promdata_schedule_leave(SNPromDataState *s)
+{
+    s->leaving_private = true;
+    s->leave_pending = true;
+    async_safe_run_on_cpu(CPU(s->cpu), sn_promdata_leave_private,
+                          RUN_ON_CPU_NULL);
+}
+
 static void sn_promdata_poll_cb(void *opaque)
 {
     SNPromDataPoll *poll = opaque;
@@ -217,6 +228,10 @@ void sn_promdata_poll_init(SNPromDataPoll *poll, SNPromDataState *slots,
      * only whether the private block is mapped as RAM.
      */
     poll->timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, sn_promdata_poll_cb, poll);
+    if (!sn_promdata_polls) {
+        sn_promdata_polls = g_ptr_array_new();
+    }
+    g_ptr_array_add(sn_promdata_polls, poll);
 }
 
 void sn_promdata_poll_free(SNPromDataPoll *poll)
@@ -224,6 +239,7 @@ void sn_promdata_poll_free(SNPromDataPoll *poll)
     if (poll->timer) {
         timer_free(poll->timer);
         poll->timer = NULL;
+        g_ptr_array_remove(sn_promdata_polls, poll);
     }
 }
 
@@ -301,9 +317,7 @@ static void sn_promdata_check_stack(CPUState *cs, run_on_cpu_data data)
     if (s->phase_private && !s->leaving_private &&
         sn_promdata_should_leave(s)) {
         s->phase_private = false;
-        s->leaving_private = true;
-        async_safe_run_on_cpu(CPU(s->cpu), sn_promdata_leave_private,
-                              RUN_ON_CPU_HOST_PTR(s));
+        sn_promdata_schedule_leave(s);
     }
 }
 
@@ -334,9 +348,7 @@ static bool sn_promdata_is_private(SNPromDataState *s, MemTxAttrs attrs)
         if (sn_promdata_should_leave(s)) {
             BQL_LOCK_GUARD();
             s->phase_private = false;
-            s->leaving_private = true;
-            async_safe_run_on_cpu(CPU(s->cpu), sn_promdata_leave_private,
-                                  RUN_ON_CPU_HOST_PTR(s));
+            sn_promdata_schedule_leave(s);
         }
         return s->phase_private;
     }
@@ -371,22 +383,37 @@ static bool sn_promdata_executing_here(SNPromDataState *s)
 }
 
 /*
- * Runs at a quiescent point. Disabling the overlay exposes the DRAM alias
- * beneath, which backs cached translations at full speed.
+ * Runs at a quiescent point, for every processor ready by then: disabling the
+ * overlay exposes the DRAM alias beneath, which backs cached translations.
  */
 static void sn_promdata_leave_private(CPUState *cs, run_on_cpu_data data)
 {
-    SNPromDataState *s = data.host_ptr;
-
     BQL_LOCK_GUARD();
-    /* A reset since scheduling re-armed the overlay; leave it in place. */
-    if (s->leaving_private) {
-        memory_region_set_enabled(&s->filter, false);
-        s->copy_latched = false;
-        sn_promdata_copy_update(s);
-        sn_promdata_unmap(s, "leave-mapped");
-        sn_promdata_trace_phase(s, "leave");
+    memory_region_transaction_begin();
+    for (guint i = 0; i < sn_promdata_polls->len; i++) {
+        SNPromDataPoll *poll = g_ptr_array_index(sn_promdata_polls, i);
+
+        for (unsigned int j = 0; j < poll->count; j++) {
+            SNPromDataState *s = &poll->slots[j];
+
+            if (s->present && s->phase_private && !s->leaving_private &&
+                sn_promdata_should_leave(s)) {
+                s->phase_private = false;
+                s->leaving_private = true;
+                s->leave_pending = true;
+            }
+            /* A reset since then cleared it and re-armed the overlay. */
+            if (s->leave_pending) {
+                s->leave_pending = false;
+                memory_region_set_enabled(&s->filter, false);
+                s->copy_latched = false;
+                sn_promdata_copy_update(s);
+                sn_promdata_unmap(s, "leave-mapped");
+                sn_promdata_trace_phase(s, "leave");
+            }
+        }
     }
+    memory_region_transaction_commit();
 }
 
 static MemTxResult sn_promdata_read(void *opaque, hwaddr addr, uint64_t *val,
@@ -399,9 +426,7 @@ static MemTxResult sn_promdata_read(void *opaque, hwaddr addr, uint64_t *val,
     if (!s->leaving_private && current_cpu == CPU(s->cpu) &&
         sn_promdata_executing_here(s)) {
         BQL_LOCK_GUARD();
-        s->leaving_private = true;
-        async_safe_run_on_cpu(CPU(s->cpu), sn_promdata_leave_private,
-                              RUN_ON_CPU_HOST_PTR(s));
+        sn_promdata_schedule_leave(s);
     }
 
     if (sn_promdata_is_private(s, attrs)) {
@@ -473,6 +498,7 @@ void sn_promdata_reset(void *opaque)
 
     /* A reboot re-enters the cache-only phase; restore the overlay. */
     s->leaving_private = false;
+    s->leave_pending = false;
     s->phase_private = false;
     s->copy_latched = false;
     s->fast = false;

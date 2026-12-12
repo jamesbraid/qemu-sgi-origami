@@ -107,6 +107,7 @@ struct SNPromDataState {
     bool copy_latched;      /* copy_local on from the latch until the leave */
     bool fast_allowed;      /* data may serve cached accesses as RAM */
     bool leaving_private;   /* the overlay has been (or is being) disabled */
+    bool leave_pending;     /* the next leave still has to disable it */
     bool phase_private;     /* cache-as-RAM phase latched for this CPU */
     bool fast;              /* data is mapped above the filter */
     /*
