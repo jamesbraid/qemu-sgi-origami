@@ -102,12 +102,54 @@ typedef struct Card {
     char *flash;
     bool async;         /* x-iop-sync=off: the i960 runs on host time too */
     int64_t px_step_ns; /* px_wait's clock step; 0 is 100 us */
+    bool pooled;
 } Card;
 
 static QGuestAllocator alloc;
 
-/* @pre is command line words placed before the card (a box, an audiodev). */
-static Card card_start_with(unsigned flags, const char *pre, const char *extra)
+typedef struct CardPoolEntry {
+    unsigned flags;
+    char *extra;
+    bool live;
+    QTestState *qts;
+    char *flash;
+} CardPoolEntry;
+
+#define CARD_POOL_MAX 8
+static CardPoolEntry card_pool[CARD_POOL_MAX];
+static unsigned card_pool_len;
+
+static bool card_can_pool(unsigned flags, const char *pre, const char *extra)
+{
+    if (pre[0] != '\0') {
+        return false;
+    }
+    if (flags != 0 && flags != FW_PROXY) {
+        return false;
+    }
+    return extra[0] == '\0' || strcmp(extra, ",x-dsp-exact=on") == 0;
+}
+
+static void card_pool_drain_console(QTestState *qts)
+{
+    QDict *r = qtest_qmp(qts, "{ 'execute': 'ringbuf-read', 'arguments': "
+                         "{ 'device': 'con', 'size': 4096, 'format': 'utf8' } }");
+    qobject_unref(r);
+}
+
+static void card_pool_cleanup(void)
+{
+    for (unsigned i = 0; i < card_pool_len; i++) {
+        qtest_quit(card_pool[i].qts);
+        unlink(card_pool[i].flash);
+        g_free(card_pool[i].flash);
+        g_free(card_pool[i].extra);
+    }
+    card_pool_len = 0;
+}
+
+static Card card_start_fresh_with(unsigned flags, const char *pre,
+                                  const char *extra)
 {
     Image img = { flags, SISR_BOOT_ROM };
     Card c = { 0 };
@@ -121,6 +163,48 @@ static Card card_start_with(unsigned flags, const char *pre, const char *extra)
                         pre, SLOT, c.flash, extra);
     c.bus = qpci_init_sgi_bridge(c.qts, &alloc);
     return c;
+}
+
+static Card card_start_fresh(unsigned flags, const char *extra)
+{
+    return card_start_fresh_with(flags, "", extra);
+}
+
+/* @pre is command line words placed before the card (a box, an audiodev). */
+static Card card_start_with(unsigned flags, const char *pre, const char *extra)
+{
+    if (card_can_pool(flags, pre, extra)) {
+        for (unsigned i = 0; i < card_pool_len; i++) {
+            if (card_pool[i].flags == flags &&
+                card_pool[i].live == live_threads &&
+                strcmp(card_pool[i].extra, extra) == 0) {
+                Card c = { 0 };
+
+                qtest_system_reset(card_pool[i].qts);
+                card_pool_drain_console(card_pool[i].qts);
+                qpci_sgi_bridge_alloc_init(&alloc, 0);
+                c.qts = card_pool[i].qts;
+                c.flash = card_pool[i].flash;
+                c.bus = qpci_init_sgi_bridge(c.qts, &alloc);
+                c.pooled = true;
+                return c;
+            }
+        }
+        if (card_pool_len < CARD_POOL_MAX) {
+            Card c = card_start_fresh_with(flags, pre, extra);
+
+            card_pool[card_pool_len++] = (CardPoolEntry){
+                .flags = flags,
+                .extra = g_strdup(extra),
+                .live = live_threads,
+                .qts = c.qts,
+                .flash = c.flash,
+            };
+            c.pooled = true;
+            return c;
+        }
+    }
+    return card_start_fresh_with(flags, pre, extra);
 }
 
 static Card card_start(unsigned flags, const char *extra)
@@ -145,10 +229,12 @@ static void card_quit(Card *c)
     g_free(c->fn0);
     g_free(c->fn1);
     qpci_free_sgi_bridge(c->bus);
-    qtest_quit(c->qts);
     alloc_destroy(&alloc);
-    unlink(c->flash);
-    g_free(c->flash);
+    if (!c->pooled) {
+        qtest_quit(c->qts);
+        unlink(c->flash);
+        g_free(c->flash);
+    }
 }
 
 static uint32_t rd(Card *c, uint64_t off)
@@ -702,7 +788,7 @@ static bool have_jit(void)
 /* The JIT keeps its registers outside vmstate, so a card on it blocks this. */
 static void test_migration_blocked(const char *extra, const char *why)
 {
-    Card c = card_start(0, extra);
+    Card c = card_start_fresh(0, extra);
     QDict *rsp = qtest_qmp(c.qts, "{ 'execute': 'migrate', 'arguments': "
                            "{ 'uri': 'unix:/nonexistent/migrate.sock' } }");
     const char *desc;
@@ -755,7 +841,7 @@ static void test_migration(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sonic-hdsp-migrate-XXXXXX", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s/migrate.sock", dir);
-    Card from = card_start(0, ""), to = { 0 };
+    Card from = card_start_fresh(0, ""), to = { 0 };
 
     card_boot(&from);
     wr(&from, 0x1000, 0x5ca1ab1e);
@@ -808,7 +894,7 @@ static void test_migration_dirty_dram(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sonic-hdsp-dirty-XXXXXX", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s/migrate.sock", dir);
-    Card from = card_start(0, ""), to = { 0 };
+    Card from = card_start_fresh(0, ""), to = { 0 };
 
     card_boot(&from);
     to.flash = g_strdup(from.flash);
@@ -1700,7 +1786,7 @@ static uint64_t exact_parks;                        /* the last run's */
 
 static uint32_t exact_flag_run(const char *extra, unsigned wr, unsigned rd)
 {
-    Card c = card_start(FW_PROXY, extra);
+    Card c = card_start_fresh(FW_PROXY, extra);
     uint32_t a[0x20] = { 0 }, b[0x20] = { 0 }, st[0x20] = { 0 }, out[4];
     unsigned i = 0, j = 0, k = exact_starter(st);
 
@@ -1817,7 +1903,7 @@ static void test_exact_irqc_woken(void)
     if (!have_jit()) {
         return;
     }
-    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    c = card_start_fresh(FW_PROXY, ",x-dsp-exact=on");
     k = exact_starter(st);
     i = exact_wait_word(d0, i, SHARED_GO);
     i = exact_prologue(d0, i);
@@ -2074,7 +2160,7 @@ static void test_exact_parked_timer_dma(void)
     if (!have_jit()) {
         return;
     }
-    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    c = card_start_fresh(FW_PROXY, ",x-dsp-exact=on");
     PUT_QQ(prog, i, X_TLR0, 0);
     PUT_QQ(prog, i, X_TCPR0, 999);
     PUT_PP(prog, i, X_DSR_CH(0), DATA_AT);
@@ -2384,7 +2470,7 @@ static void test_exact_watch_set(void)
     if (!have_jit()) {
         return;
     }
-    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    c = card_start_fresh(FW_PROXY, ",x-dsp-exact=on");
     i = exact_wait_word(pl, i, SHARED_GO);
     i = exact_wait_pp(pl, i, 0xffffe0);
     pl[i++] = MOVEP_IPP(X_DTXS);                    /* tell the host */
@@ -2487,7 +2573,7 @@ static void test_exact_park_after_setup(void)
     if (!have_jit()) {
         return;
     }
-    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    c = card_start_fresh(FW_PROXY, ",x-dsp-exact=on");
     for (unsigned n = 0; n < 4; n++) {              /* the others get going */
         st[k++] = 0x06b8ab;                         /* (no timer poll: its */
         st[k++] = 0;                                /* refusals would count) */
@@ -2710,7 +2796,7 @@ static void test_exact_wake_behind_waiter(void)
  */
 static uint32_t exact_wake_pass_run(unsigned rep)
 {
-    Card c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    Card c = card_start_fresh(FW_PROXY, ",x-dsp-exact=on");
     uint32_t a[0x20] = { 0 }, b[0x20] = { 0 }, st[0x20] = { 0 }, out[4];
     unsigned i = 0, j = 0, k = exact_starter(st), l;
 
@@ -2781,7 +2867,7 @@ static void test_exact_slots_while_parked(void)
     if (!have_jit()) {
         return;
     }
-    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    c = card_start_fresh(FW_PROXY, ",x-dsp-exact=on");
     PUT_QQ(pl, i, X_CRA0, 0x180000 | (9 << 12));    /* ten slots a frame */
     PUT_QQ(pl, i, X_TSMA0, 0xffff);
     PUT_QQ(pl, i, X_CRB0, 0x012000);                /* TE0, network */
@@ -3899,7 +3985,7 @@ static void test_exact_park_wake(void)
         g_autofree char *extra = g_strdup_printf(
             ",x-dsp-exact=on,x-dsp-order-window=1024,"
             "x-dsp-order-hold-ns=5000000%s", opt[k]);
-        Card c = card_start(FW_PROXY, extra);
+        Card c = card_start_fresh(FW_PROXY, extra);
         uint32_t p[0x30] = { 0 }, q[0x30] = { 0 }, out[4];
         unsigned i = 0, j = 0;
         uint64_t clk;
@@ -4404,7 +4490,7 @@ static void test_order_poll(void)
 static void exact_poll_run(const char *extra, int64_t delay_ns,
                            uint32_t *count, uint64_t *blocks, uint64_t *wakes)
 {
-    Card c = card_start(FW_PROXY, extra);
+    Card c = card_start_fresh(FW_PROXY, extra);
     uint32_t prog[0xa0] = { 0 }, out[4];
     unsigned i = 0x10, loop;
 
@@ -4476,7 +4562,7 @@ static void test_exact_poll_skip(void)
 static void exact_host_read_run(const char *extra, uint32_t *count,
                                 uint64_t *wakes)
 {
-    Card c = card_start(FW_PROXY, extra);
+    Card c = card_start_fresh(FW_PROXY, extra);
     Proxy *px = g_new0(Proxy, 1);
     uint32_t prog[0x40] = { 0 }, out[4];
     unsigned i = exact_prologue(prog, 0);
@@ -4606,7 +4692,7 @@ static void test_exact_uncounted_timer(void)
     if (!have_jit()) {
         return;
     }
-    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    c = card_start_fresh(FW_PROXY, ",x-dsp-exact=on");
     PUT_QQ(prog, i, X_TLR0, 0);
     PUT_QQ(prog, i, X_TCPR0, 35);
     PUT_QQ(prog, i, X_TCSR0, 0xcfff8f);         /* TE, mode 8, PCE */
@@ -5201,7 +5287,7 @@ static void test_migration_dsp(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sonic-hdsp-dspmig-XXXXXX", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s/migrate.sock", dir);
-    Card from = card_start(FW_PROXY, ""), to = { 0 };
+    Card from = card_start_fresh(FW_PROXY, ""), to = { 0 };
     uint32_t out[8];
     /*
      * State that must cross: a word in the shared I/O RAM and a DMA
@@ -5279,7 +5365,7 @@ static void test_migration_dsp_hold(void)
 {
     g_autofree char *dir = g_dir_make_tmp("sonic-hdsp-holdmig-XXXXXX", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s/migrate.sock", dir);
-    Card from = card_start(FW_PROXY, ""), to = { 0 };
+    Card from = card_start_fresh(FW_PROXY, ""), to = { 0 };
     uint32_t prog[0x20] = { 0 }, out[16];
     unsigned i = 0, got = 0, at;
 
@@ -7297,5 +7383,7 @@ int main(int argc, char **argv)
                    test_sec_config_subword);
     qtest_add_func("/sgi-sonic-hdsp/system-reset-dsp", test_system_reset_dsp);
 
-    return g_test_run();
+    int ret = g_test_run();
+    card_pool_cleanup();
+    return ret;
 }
