@@ -2266,9 +2266,11 @@ The completion is the *approximation* lazy write-back adds: a marker is
 published once its batch is submitted, so a GPU failure after the submission is
 found at the next look of the processor, which polls while batches are in
 flight, with the completion already out. The guest may see the owner bit clear
-and the stop interrupt for work that never completes, until the machine stops
-with the device fault; nothing it saw leaves the machine. The cargo test
-``a_lazy_marker_is_published_for_a_batch_whose_failure_comes_after`` holds the
+and the stop interrupt for work that never completes, and may act on it (write
+a disk block, print on the serial port) before the machine stops with the
+device fault. What it cannot do is read stale pixels through a buffer window:
+an access to a frame the GPU holds newer waits for the write-back first. The
+cargo test ``a_lazy_marker_is_published_for_a_batch_whose_failure_comes_after`` holds the
 difference between completing at submission and at the readback.
 
 Device fault
