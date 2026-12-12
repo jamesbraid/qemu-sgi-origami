@@ -902,7 +902,7 @@ static const RtRam node0_ram[] = {
 
 #define ORIGIN2000_MGRAS(board, devices, is_slow) \
     { "origin2000-mgras-" board, "origin2000", "sgi-mgras", \
-      "-M origin2000 -smp 8 -device sgi-mgras,slot=io3,product=" board, \
+      "-M origin2000 -m 256M -smp 8 -device sgi-mgras,slot=io3,product=" board, \
       0, devices, node0_ram, 0, NULL, is_slow }
 #define ONE_RE                  origin2000_mgras_devices
 #define TWO_RE                  origin2000_mgras_two_re_devices
@@ -1053,9 +1053,11 @@ static const RtDevice *const o3k_router_only[] = {
     { "origin3000-" name, "origin3000", NULL, \
       "-M origin3000,topology=" topology " -cpu " cpu " -smp " smp " " ram, \
       PROM_SIZE, devices, NULL, nodes, o3k_node_devices, is_slow }
+#define RAM_1G          "-m 1024"
+#define RAM_2G          "-m 2048"
+#define RAM_4G          "-m 4096"
 #define RAM_8G          "-m 8192"
 #define RAM_16G         SGI_UNRESERVED_RAM("16384M")
-#define RAM_32G         SGI_UNRESERVED_RAM("32768M")
 #define O3K_12K(name, nodes, smp, devices, ram, is_slow) \
     O3K(name, name, "R12000", smp, ram, nodes, devices, is_slow)
 #define O3K_16K(name, nodes, smp, devices, ram, is_slow) \
@@ -1067,7 +1069,8 @@ static const RtMachine machines[] = {
     { "origin200-dual", "origin200", NULL,
       "-M origin200,topology=origin200-dual -m 128M -smp 4", 0,
       origin200_dual_devices, node0_ram },
-    { "onyx2", "onyx2", NULL, "-M onyx2", 0, onyx2_devices, node0_ram },
+    { "onyx2", "onyx2", NULL, "-M onyx2 -m 256M", 0, onyx2_devices,
+      node0_ram },
     ORIGIN2000_MGRAS("si", ONE_RE, false),
     ORIGIN2000_MGRAS("ssi", TWO_RE, true),
     ORIGIN2000_MGRAS("esi", ONE_RE, true),
@@ -1092,25 +1095,25 @@ static const RtMachine machines[] = {
     { "fuel-vpro", "fuel", "sgi-odyssey",
       "-M fuel -cpu R14000 -smp 1 -m 512M",
       PROM_SIZE, fuel_vpro_devices, bedrock_ram },
-    O3K_12K("origin3200", 2, "8", o3k_head, RAM_8G, false),
-    O3K_12K("origin3200-two-ibricks", 2, "8", o3k_two_heads, RAM_8G, false),
-    O3K_12K("origin3200-with-ixbrick", 2, "8", o3k_head, RAM_8G, true),
+    O3K_12K("origin3200", 2, "8", o3k_head, RAM_1G, false),
+    O3K_12K("origin3200-two-ibricks", 2, "8", o3k_two_heads, RAM_1G, false),
+    O3K_12K("origin3200-with-ixbrick", 2, "8", o3k_head, RAM_1G, true),
     O3K_12K("origin3200-with-pbrick", 2, "8", o3k_head, RAM_8G, true),
-    O3K_12K("origin3200-with-pxbrick", 2, "8", o3k_head, RAM_8G, true),
-    O3K_12K("origin3200-xbrick", 2, "8", o3k_head, RAM_8G, true),
-    O3K_12K("onyx3000", 2, "8", o3k_v12, RAM_8G, false),
-    O3K_16K("origin3900-ip53", 4, "16", o3k_router, RAM_8G, false),
-    O3K_16K("origin3900-ip59", 4, "16", o3k_router, RAM_8G, true),
-    O3K_16K("origin3900-with-ixbrick", 4, "16", o3k_router_only, RAM_8G, true),
-    O3K_16K("origin3900-memory-node", 3, "12", o3k_router, RAM_8G, true),
+    O3K_12K("origin3200-with-pxbrick", 2, "8", o3k_head, RAM_1G, true),
+    O3K_12K("origin3200-xbrick", 2, "8", o3k_head, RAM_1G, true),
+    O3K_12K("onyx3000", 2, "8", o3k_v12, RAM_1G, false),
+    O3K_16K("origin3900-ip53", 4, "16", o3k_router, RAM_4G, false),
+    O3K_16K("origin3900-ip59", 4, "16", o3k_router, RAM_4G, true),
+    O3K_16K("origin3900-with-ixbrick", 4, "16", o3k_router_only, RAM_4G, true),
+    O3K_16K("origin3900-memory-node", 3, "12", o3k_router, RAM_4G, true),
     O3K("origin3900-4cx", "origin3900-4cx", "R16000", "64", RAM_16G, 16,
         o3k_router, true),
-    O3K_12K("origin3400", 4, "16", o3k_router, RAM_16G, false),
-    O3K_12K("origin3400-two-routers", 4, "16", o3k_router, RAM_16G, true),
-    O3K_12K("origin3400-two-partitions", 2, "8", o3k_two_heads, RAM_8G, true),
-    O3K_12K("origin3800", 8, "32", o3k_router, RAM_32G, true),
-    O3K_12K("origin3800-high-bandwidth", 8, "32", o3k_router, RAM_32G, true),
-    O3K_12K("onyx3400-ir", 4, "16", o3k_router, RAM_16G, false),
+    O3K_12K("origin3400", 4, "16", o3k_router, RAM_2G, false),
+    O3K_12K("origin3400-two-routers", 4, "16", o3k_router, RAM_2G, true),
+    O3K_12K("origin3400-two-partitions", 2, "8", o3k_two_heads, RAM_1G, true),
+    O3K_12K("origin3800", 8, "32", o3k_router, RAM_4G, true),
+    O3K_12K("origin3800-high-bandwidth", 8, "32", o3k_router, RAM_4G, true),
+    O3K_12K("onyx3400-ir", 4, "16", o3k_router, RAM_2G, false),
     { NULL }
 };
 
