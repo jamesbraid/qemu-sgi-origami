@@ -334,6 +334,10 @@
           "required": false
         },
         {
+          "name": "pixel-depth",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "idle-detect",
@@ -722,6 +726,10 @@
             }
           ],
           "name": "dip-switches",
+          "required": false
+        },
+        {
+          "name": "pixel-depth",
           "required": false
         },
         {
@@ -1116,6 +1124,10 @@
           "required": false
         },
         {
+          "name": "pixel-depth",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "idle-detect",
@@ -1505,6 +1517,10 @@
           "required": false
         },
         {
+          "name": "pixel-depth",
+          "required": false
+        },
+        {
           "default": "off",
           "default-provenance": "approximated",
           "name": "idle-detect",
@@ -1885,6 +1901,10 @@
             }
           ],
           "name": "dip-switches",
+          "required": false
+        },
+        {
+          "name": "pixel-depth",
           "required": false
         },
         {
@@ -2400,6 +2420,23 @@
         "1",
         "2",
         "4"
+      ]
+    },
+    {
+      "allow-empty": false,
+      "description": "The pixel depth of every InfiniteReality pipe the launch fits: the power-up depth when unset. A depth the pipe's pixel memory cannot hold is refused.",
+      "identity": false,
+      "kind": "enum",
+      "name": "pixel-depth",
+      "target": {
+        "device": "sgi-kona",
+        "form": "plain",
+        "kind": "global",
+        "property": "pixel-depth"
+      },
+      "values": [
+        "small",
+        "medium"
       ]
     }
   ],

@@ -328,6 +328,11 @@ With ``-cpu R3000A`` (topology ``indigo-ip12``):
      - none
      - -M ``elsc-dip-switches``
      - none
+   * - ``pixel-depth``
+     - enum (small, medium)
+     - none
+     - -global ``sgi-kona.pixel-depth``
+     - none
    * - ``idle-detect``
      - boolean
      - none
@@ -379,6 +384,11 @@ With ``-cpu R3000A`` (topology ``indigo-ip12``):
      - file
      - board: 0
      - -M ``board-eeprom``
+     - none
+   * - ``pixel-depth``
+     - enum (small, medium)
+     - none
+     - -global ``sgi-kona.pixel-depth``
      - none
    * - ``idle-detect``
      - boolean
