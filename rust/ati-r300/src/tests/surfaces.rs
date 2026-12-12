@@ -12,10 +12,10 @@ use crate::regs::*;
 use crate::tiling::{Layout, Micro};
 
 /// `MC_FB_LOCATION` for a window at 0xd000_0000, and the buffers' places in board memory.
-const FB_LOCATION: u32 = 0xdfff_d000;
+pub(super) const FB_LOCATION: u32 = 0xdfff_d000;
 const WINDOW: u32 = 0xd000_0000;
-const COLOUR: u32 = 0x1_0000;
-const SIDE: u32 = 64;
+pub(super) const COLOUR: u32 = 0x1_0000;
+pub(super) const SIDE: u32 = 64;
 const SENTINEL: u32 = 0xdead_beef;
 
 /// A card as Linux finds it, its colour buffer's 16 KB filled with the sentinel.
@@ -38,7 +38,7 @@ fn card_of(len: usize) -> Bench {
 
 /// What the kernel's checker does: add the address of buffer `k` (the relocation the NOP after
 /// a buffer-offset register names) to `RB3D_COLOROFFSET0`, `ZB_DEPTHOFFSET` and `TX_OFFSET_0`.
-fn relocated(ib: &[u32], buffers: &[u32]) -> Vec<u32> {
+pub(super) fn relocated(ib: &[u32], buffers: &[u32]) -> Vec<u32> {
     let mut out = ib.to_vec();
     let mut at = 0;
     let all = packets(ib);
@@ -53,7 +53,7 @@ fn relocated(ib: &[u32], buffers: &[u32]) -> Vec<u32> {
 }
 
 /// One command buffer and the kernel's fence after it.
-fn run(b: &mut Bench, ib: &[u32], buffers: &[u32], seq: u32) {
+pub(super) fn run(b: &mut Bench, ib: &[u32], buffers: &[u32], seq: u32) {
     let ib = relocated(ib, buffers);
     b.ram.put(IB1, &ib);
     let mut p = Pm4::default();
