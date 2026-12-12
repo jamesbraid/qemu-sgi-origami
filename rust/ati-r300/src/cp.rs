@@ -148,6 +148,9 @@ pub struct Cp<M: HostMem> {
     /// Per head, the last frame whose first blank line is accounted for while the head runs and
     /// its vertical-blank interrupt is enabled; `None` while either is off.
     vb_seen: [Option<i64>; 2],
+    /// Per head, a flip the driver started with the offset lock: `i64::MAX` while locked, else
+    /// the frame whose first blank line was the last before the unlock.
+    flip: [Option<i64>; 2],
     /// The monitor on the DDC pads, if the shell attached one.
     mon: Monitor,
 }
@@ -194,6 +197,7 @@ impl<M: HostMem> Cp<M> {
             stats: Stats::default(),
             now_ns: 0,
             vb_seen: [None; 2],
+            flip: [None; 2],
             mon: Monitor::new(0),
         }
     }
@@ -244,6 +248,7 @@ impl<M: HostMem> Cp<M> {
             stats,
             now_ns: _,
             vb_seen,
+            flip,
             mon,
         } = self;
         let memory = st.memory();
@@ -256,7 +261,7 @@ impl<M: HostMem> Cp<M> {
         (*rptr, *wptr, *since_wb, *last_wb, *ib) = (0, 0, 0, None, [None, None]);
         me_ram.fill(0);
         (*me_addr, *me_hi, *int_status) = (0, 0, 0);
-        *vb_seen = [None; 2];
+        (*vb_seen, *flip) = ([None; 2], [None; 2]);
         (*stalled, *hung, *exec, *ib_start, *wait) = (false, false, Level::Ring, None, false);
         (*hang_why, *reset_3d) = (None, false);
         ops.clear();
@@ -447,7 +452,7 @@ impl<M: HostMem> Cp<M> {
         self.ops.clear();
         (self.queued, self.issued, self.retired) = (0, 0, 0);
         // The next pump finds the frame the restored clock is in, without raising an event for it.
-        self.vb_seen = [None; 2];
+        (self.vb_seen, self.flip) = ([None; 2], [None; 2]);
         self.update_levels();
         Ok(())
     }
@@ -543,6 +548,8 @@ impl<M: HostMem> Cp<M> {
             regs::CRTC2_STATUS => self.head_timing(Head::Two).1,
             regs::CRTC_CRNT_FRAME => self.frame_count(Head::One),
             regs::CRTC2_CRNT_FRAME => self.frame_count(Head::Two),
+            regs::CRTC_OFFSET => self.offset_value(Head::One),
+            regs::CRTC2_OFFSET => self.offset_value(Head::Two),
             regs::CRTC_VLINE => self.head_timing(Head::One).0,
             regs::CRTC2_VLINE => self.head_timing(Head::Two).0,
             regs::VAP_PVS_VECTOR_INDX => self.st.pvs_position().0,
@@ -600,6 +607,32 @@ impl<M: HostMem> Cp<M> {
     fn latest_blank(&self, start: u64) -> i64 {
         let frame = (self.now_ns / FRAME_NS) as i64;
         frame - i64::from(self.now_ns % FRAME_NS < start)
+    }
+
+    /// `CRTC_OFFSET` as read: bit 30 is "update pending" from a locked store until the first blank
+    /// line after the unlock. *Approximation*: the new offset shows at once, not at that line.
+    fn offset_value(&self, head: Head) -> u32 {
+        let i = head as usize;
+        let pending = self.flip[i].is_some_and(|f| {
+            self.blank_start(head)
+                .is_some_and(|start| self.latest_blank(start) <= f)
+        });
+        let off = if i == 0 {
+            regs::CRTC_OFFSET
+        } else {
+            regs::CRTC2_OFFSET
+        };
+        self.st.readback(off) & !regs::OFFSET_PENDING
+            | if pending { regs::OFFSET_PENDING } else { 0 }
+    }
+
+    fn flip_write(&mut self, head: Head, val: u32) {
+        let i = head as usize;
+        if val & regs::OFFSET_LOCK != 0 {
+            self.flip[i] = Some(i64::MAX);
+        } else if self.flip[i] == Some(i64::MAX) {
+            self.flip[i] = self.blank_start(head).map(|s| self.latest_blank(s));
+        }
     }
 
     /// Raise a head's vertical-blank status once for the first blank lines since the last look.
@@ -821,6 +854,8 @@ impl<M: HostMem> Cp<M> {
                 });
             }
             regs::GEN_INT_CNTL | 0x50 | 0x3f8 | 0x208 | 0x308 => self.vblank_sync(),
+            regs::CRTC_OFFSET => self.flip_write(Head::One, val),
+            regs::CRTC2_OFFSET => self.flip_write(Head::Two, val),
             regs::GEN_INT_STATUS => {
                 // Write one to clear; bit 26 fires the software interrupt, shown as bit 25 (Linux r100).
                 self.int_status &= !(val & !regs::INT_SW_FIRE);

@@ -175,3 +175,39 @@ fn a_reset_forgets_the_events_but_not_the_clock() {
     assert_eq!((r.rd(GEN_INT_STATUS), r.cp.irq_levels()), (0, 0));
     assert_eq!(r.cp.advance(5 * FRAME).next_deadline, None);
 }
+
+#[test]
+fn a_flip_stays_pending_until_the_first_blank_line_after_the_unlock() {
+    // Linux's r100 flip: store the offset with the lock bit, wait for bit 30, store it unlocked.
+    for (h, off) in [(0, 0x224), (1, 0x324)] {
+        let mut r = running(h, 0);
+        r.cp.advance(BLANK + 5);
+        assert_eq!(r.rd(off) >> 30, 0, "nothing pending before a flip");
+        r.wr(off, 0x1000 | 1 << 31);
+        assert_eq!(r.rd(off), 0x1000 | 1 << 31 | 1 << 30, "pending at once");
+        // The lock holds the update, whatever passes.
+        r.cp.advance(FRAME + BLANK);
+        assert_eq!(r.rd(off) >> 30, 3, "locked across a blank line");
+        r.wr(off, 0x1000);
+        assert_eq!(
+            r.rd(off),
+            0x1000 | 1 << 30,
+            "still pending after the unlock"
+        );
+        r.cp.advance(2 * FRAME + BLANK - 1);
+        assert_eq!(r.rd(off) >> 30, 1);
+        r.cp.advance(2 * FRAME + BLANK);
+        assert_eq!(r.rd(off), 0x1000, "applied at the first blank line");
+        // An ordinary store of the offset, as a mode set makes, is never pending.
+        r.wr(off, 0x2000);
+        assert_eq!(r.rd(off), 0x2000);
+    }
+}
+
+#[test]
+fn a_flip_on_a_stopped_head_is_not_pending() {
+    let mut r = running(0, 0);
+    r.wr(0x224, 0x1000 | 1 << 31);
+    r.wr(HEADS[0].0, 0);
+    assert_eq!(r.rd(0x224) >> 30, 2, "only the lock reads back");
+}

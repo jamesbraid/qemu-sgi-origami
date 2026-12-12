@@ -62,12 +62,12 @@ DECLARE_INSTANCE_CHECKER(ATIR300State, ATI_R300, TYPE_ATI_R300)
 #define R300_DAC_8BIT_EN        (1u << 8)
 #define R300_DAC_VGA_ADR_EN     (1u << 13)
 #define R300_TIMING_REG(a) \
-    ((a) == 0x5c || (a) == 0x210 || (a) == 0x214 || (a) == 0x310 || \
-     (a) == 0x314 || (a) == 0x3fc)
+    ((a) == 0x5c || (a) == 0x210 || (a) == 0x214 || (a) == 0x224 || \
+     (a) == 0x310 || (a) == 0x314 || (a) == 0x324 || (a) == 0x3fc)
 /* Writes that start, stop or time a vertical-blank event need the clock. */
 #define R300_VBLANK_REG(a) \
-    ((a) == 0x40 || (a) == 0x50 || (a) == 0x208 || (a) == 0x308 || \
-     (a) == 0x3f8)
+    ((a) == 0x40 || (a) == 0x50 || (a) == 0x208 || (a) == 0x224 || \
+     (a) == 0x308 || (a) == 0x324 || (a) == 0x3f8)
 #define R300_PALETTE_INDEX      0xb0
 #define R300_PALETTE_DATA       0xb4
 
