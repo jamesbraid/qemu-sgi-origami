@@ -210,6 +210,7 @@ static QTestState *start_module(void)
 }
 
 static QTestState *shared_qts;
+static QTestState *shared_nvram_qts;
 
 static QTestState *shared_module(void)
 {
@@ -219,11 +220,27 @@ static QTestState *shared_module(void)
         shared_qts = start_module_with(" -no-shutdown");
     } else {
         qtest_system_reset(shared_qts);
+        qtest_qmp_assert_success(shared_qts, "{ 'execute': 'cont' }");
         for (node = 0; node < ADAPTER_COUNT; node++) {
             init_adapter(shared_qts, node);
         }
     }
     return shared_qts;
+}
+
+static QTestState *shared_nvram_module(void)
+{
+    unsigned node;
+
+    if (!shared_nvram_qts) {
+        shared_nvram_qts = start_module_with(" -no-shutdown");
+    } else {
+        qtest_system_reset(shared_nvram_qts);
+        for (node = 0; node < ADAPTER_COUNT; node++) {
+            init_adapter(shared_nvram_qts, node);
+        }
+    }
+    return shared_nvram_qts;
 }
 
 
@@ -1106,7 +1123,7 @@ static void test_stop_withdraws_a_released_start(void)
 /* One logical NVRAM space, not one per node. */
 static void test_nvram_is_shared(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_nvram_module();
     const uint16_t offsets[] = { 0x000, 0x123, 0x400 };
     unsigned i;
 
@@ -1117,7 +1134,6 @@ static void test_nvram_is_shared(void)
         g_assert_cmphex(nvram_read(qts, ADAPTER_COUNT - 1, offsets[i]), ==,
                         value);
     }
-    qtest_quit(qts);
 }
 
 /*
@@ -1147,7 +1163,7 @@ static void test_ust_control_port(void)
  */
 static void test_nvram_read_survives_a_second_adapter(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_nvram_module();
     uint8_t mine;
 
     nvram_write(qts, 0, 0x010, 0x5a);
@@ -1180,7 +1196,6 @@ static void test_nvram_read_survives_a_second_adapter(void)
     /* That node's own turn still reaches the part it was refused. */
     nvram_write(qts, 1, 0x020, 0x5b);
     g_assert_cmphex(nvram_read(qts, 1, 0x020), ==, 0x5b);
-    qtest_quit(qts);
 }
 
 /*
@@ -1191,7 +1206,7 @@ static void test_nvram_read_survives_a_second_adapter(void)
  */
 static void test_nvram_read_survives_a_mid_byte_start(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_nvram_module();
     uint8_t mine;
 
     nvram_write(qts, 0, 0x010, 0x5a);
@@ -1214,8 +1229,6 @@ static void test_nvram_read_survives_a_mid_byte_start(void)
 
     mine = take_byte(qts, 0, true);
     g_assert_cmphex(mine, ==, 0x5a);
-
-    qtest_quit(qts);
 }
 
 static void test_initial_identity_on_every_node(void)
@@ -1259,7 +1272,7 @@ static void test_twelve_byte_block_write(void)
     static const uint8_t block[12] = {
         0x37, 'w', 'x', 'y', 'z', 0x15, 0x16, 0x01, 0x02, 0x03, 0x04, 0x05,
     };
-    QTestState *qts = start_module();
+    QTestState *qts = shared_nvram_module();
 
     nvram_write_block(qts, 0, NVRAM_IDENTITY_PAGE, block, sizeof(block));
     for (unsigned i = 0; i < sizeof(block); i++) {
@@ -1267,7 +1280,6 @@ static void test_twelve_byte_block_write(void)
                         block[i]);
     }
     g_assert_cmphex(nvram_read(qts, 3, NVRAM_IDENTITY_PAGE + 12), ==, 0);
-    qtest_quit(qts);
 }
 
 /*
@@ -1313,7 +1325,7 @@ static void test_store_persists_across_processes(void)
 
 static void test_identity_survives_reset(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_nvram_module();
 
     nvram_write(qts, 0, NVRAM_VALID_MARKER, 0x5a);
     nvram_write(qts, 1, NVRAM_MODULE_NUMBER, 7);
@@ -1325,7 +1337,6 @@ static void test_identity_survives_reset(void)
         g_assert_cmphex(nvram_read(qts, node, NVRAM_MODULE_NUMBER), ==, 7);
         g_assert_cmphex(nvram_read(qts, node, NVRAM_PARTITION), ==, 3);
     }
-    qtest_quit(qts);
 }
 
 /* Whether QEMU has taken a power-down, under -no-shutdown. */
@@ -1445,13 +1456,12 @@ static void test_module_reset_reaches_machine(void)
 
 static void test_module_power_down_reaches_machine(void)
 {
-    QTestState *qts = start_module_with(" -no-shutdown");
+    QTestState *qts = shared_module();
 
     assert_response(qts, 0, "pwr d 1", "ok");
     g_assert_false(powered_down(qts));
     qtest_clock_step(qts, NANOSECONDS_PER_SECOND);
     qtest_qmp_eventwait(qts, "SHUTDOWN");
-    qtest_quit(qts);
 }
 
 /*
@@ -2203,12 +2213,11 @@ static void test_module_serial_reset_preserves_identity(void)
 /* The module number is NVRAM state; no part's ROM serial follows it. */
 static void test_module_serial_ignores_mutable_module_number(void)
 {
-    QTestState *qts = start_module();
+    QTestState *qts = shared_nvram_module();
 
     nvram_write(qts, 1, NVRAM_MODULE_NUMBER, 7);
     g_assert_cmphex(nvram_read(qts, 2, NVRAM_MODULE_NUMBER), ==, 7);
     assert_parts_answer(qts, 3);
-    qtest_quit(qts);
 }
 
 static bool is_running(QTestState *qts)
@@ -2583,6 +2592,9 @@ int main(int argc, char **argv)
     qtest_add_func("/sn0/o2000-module-management/withdrawn-start-migration",
                    test_withdrawn_start_migration);
     int ret = g_test_run();
+    if (shared_nvram_qts) {
+        qtest_quit(shared_nvram_qts);
+    }
     if (shared_qts) {
         qtest_quit(shared_qts);
     }

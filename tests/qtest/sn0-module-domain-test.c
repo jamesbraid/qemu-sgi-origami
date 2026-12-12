@@ -247,6 +247,9 @@ static void number_slave(QTestState *qts)
 }
 
 static QTestState *shared_idle_qts;
+static QTestState *shared_idle_nmi_qts;
+static QTestState *shared_delay_qts;
+static QTestState *shared_counting_qts;
 
 static QTestState *shared_idle(void)
 {
@@ -254,23 +257,61 @@ static QTestState *shared_idle(void)
         shared_idle_qts = qtest_init(IDLE_MACHINE_ARGS);
     } else {
         qtest_system_reset(shared_idle_qts);
+        qtest_qmp_assert_success(shared_idle_qts, "{ 'execute': 'cont' }");
     }
     return shared_idle_qts;
 }
 
+static QTestState *shared_idle_nmi(void)
+{
+    if (!shared_idle_nmi_qts) {
+        shared_idle_nmi_qts = qtest_init(IDLE_MACHINE_ARGS);
+        qtest_irq_intercept_out(shared_idle_nmi_qts, "/machine/node1/nmi-or0");
+    } else {
+        qtest_system_reset(shared_idle_nmi_qts);
+    }
+    return shared_idle_nmi_qts;
+}
+
+static QTestState *shared_delay_idle(void)
+{
+    if (!shared_delay_qts) {
+        shared_delay_qts = qtest_init(IDLE_MACHINE_ARGS
+                                      " -machine module-start-delay=2000");
+    } else {
+        qtest_system_reset(shared_delay_qts);
+    }
+    return shared_delay_qts;
+}
+
 static QTestState *start_counting(void)
 {
-    g_autofree SN0Image *image = g_new0(SN0Image, 1);
-    g_autofree char *path = NULL;
+    uint8_t zero[4] = { 0 }, one[4];
     QTestState *qts;
-    uint8_t zero[4], one[4];
 
-    build_counting_image(image);
-    path = sn0_image_write(image, "sn0-module-domain");
-    qts = qtest_initf(MACHINE_ARGS " -bios %s", path);
-    unlink(path);
+    if (!shared_counting_qts) {
+        g_autofree SN0Image *image = g_new0(SN0Image, 1);
+        g_autofree char *path = NULL;
 
-    stl_be_p(zero, 0);
+        build_counting_image(image);
+        path = sn0_image_write(image, "sn0-module-domain");
+        shared_counting_qts = qtest_initf(MACHINE_ARGS " -bios %s", path);
+        unlink(path);
+    } else {
+        qtest_qmp_assert_success(shared_counting_qts, "{ 'execute': 'stop' }");
+        qtest_system_reset(shared_counting_qts);
+        for (unsigned int cpu = 0; cpu < 4; cpu++) {
+            unsigned int off = 8 * (cpu & 1);
+
+            g_assert_true(qtest_memwrite_cpu(shared_counting_qts, cpu,
+                                             START_COUNT + off, zero, 4));
+            g_assert_true(qtest_memwrite_cpu(shared_counting_qts, cpu,
+                                             PROGRESS_COUNT + off, zero, 4));
+            g_assert_true(qtest_memwrite_cpu(shared_counting_qts, cpu,
+                                             ENTRY_STATUS + off, zero, 4));
+        }
+    }
+    qts = shared_counting_qts;
     stl_be_p(one, 2);
     g_assert_true(qtest_memwrite_cpu(qts, 0, SN0_NODE_ID_PHYS,
                                      zero, sizeof(zero)));
@@ -352,7 +393,6 @@ static void test_slave_reset_restarts_only_the_slave(void)
     }
     assert_controllers_kept_state(qts);
     assert_no_machine_reset(qts);
-    qtest_quit(qts);
 }
 
 static void test_master_reset_restarts_only_the_master(void)
@@ -379,7 +419,6 @@ static void test_master_reset_restarts_only_the_master(void)
     }
     assert_controllers_kept_state(qts);
     assert_machine_reset(qts);
-    qtest_quit(qts);
 }
 
 /*
@@ -427,7 +466,6 @@ static void test_slave_power_cycle_stops_only_the_slave(void)
     g_assert_cmpmem(&resp[1], 4, "ok 0", 4);
     assert_controllers_kept_state(qts);
     assert_no_machine_reset(qts);
-    qtest_quit(qts);
 }
 
 #define HUB_PI_NMI_A        0x000070
@@ -521,7 +559,6 @@ static void test_port_reset_bit0_restarts_every_node(void)
     g_assert_cmphex(entry_status(qts, 2) & (STATUS_SR | STATUS_NMI), ==, 0);
     assert_controllers_kept_state(qts);
     assert_machine_reset(qts);
-    qtest_quit(qts);
 }
 
 /*
@@ -553,7 +590,6 @@ static void test_port_reset_bits_7_and_0_restart_every_node(void)
     assert_spool_kept(qts, 0);
     assert_spool_kept(qts, 2);
     assert_machine_reset(qts);
-    qtest_quit(qts);
 }
 
 /*
@@ -597,7 +633,6 @@ static void test_port_reset_bit7_alone_does_nothing(void)
     assert_hub_reset(qts, 0, false);
     assert_hub_reset(qts, 2, false);
     assert_no_machine_reset(qts);
-    qtest_quit(qts);
 }
 
 /* The Hub's NMI register for a processor raises that processor's NMI. */
@@ -628,7 +663,6 @@ static void test_hub_nmi_reaches_one_processor(void)
     g_assert_cmpuint(starts(qts, 0), ==, 2);
     g_assert_cmpuint(starts(qts, 1), ==, 1);
     g_assert_cmpuint(starts(qts, 2), ==, 1);
-    qtest_quit(qts);
 }
 
 /*
@@ -659,7 +693,6 @@ static void test_hub_soft_reset_takes_the_node_s_processors(void)
     g_assert_cmpuint(starts(qts, 3), ==, 1);
     assert_hub_reset(qts, 0, false);
     assert_no_machine_reset(qts);
-    qtest_quit(qts);
 }
 
 #define HUB_NI_STATUS       0x600000
@@ -744,7 +777,6 @@ static void test_off_module_is_inert(void)
         assert_running(qts, cpu);
     }
     assert_machine_reset(qts);
-    qtest_quit(qts);
 }
 
 static uint32_t cabinet_read(QTestState *qts, uint64_t offset)
@@ -922,7 +954,7 @@ static void test_off_module_memory_is_unreachable(void)
  */
 static void test_forward_power_down(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle();
     g_autofree char *info = NULL;
 
     assert_reply(qts, MASTER_HUB, "pwr d 0", "ok");
@@ -936,7 +968,6 @@ static void test_forward_power_down(void)
     qtest_clock_step(qts, MS(5));
     assert_reply(qts, SLAVE_HUB, "pwr", "ok d");
     qtest_qmp_eventwait(qts, "SHUTDOWN");
-    qtest_quit(qts);
 }
 
 /*
@@ -947,7 +978,7 @@ static void test_forward_power_down(void)
  */
 static void test_forward_countdown_expiry_ends_the_machine(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle();
 
     assert_reply(qts, MASTER_HUB, "pwr d 1", "ok");
     qtest_clock_step(qts, NANOSECONDS_PER_SECOND - MS(10));
@@ -958,7 +989,6 @@ static void test_forward_countdown_expiry_ends_the_machine(void)
     assert_reply(qts, SLAVE_HUB, "pwr", "ok d");
     assert_reply(qts, MASTER_HUB, "pwr", "ok d");
     qtest_qmp_eventwait(qts, "SHUTDOWN");
-    qtest_quit(qts);
 }
 
 /* A slave's own countdown, or its own "pwr c", is its own business. */
@@ -1032,32 +1062,30 @@ static void test_rst_is_not_forwarded(void)
  */
 static void test_nmi_is_forwarded(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle_nmi();
+    uint32_t before = qtest_get_irq_raise_count(qts, 0);
 
-    qtest_irq_intercept_out(qts, "/machine/node1/nmi-or0");
     assert_reply(qts, MASTER_HUB, "nmi", "ok");
     qtest_clock_step(qts, MS(20));
-    g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, 0);
+    g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, before);
     qtest_clock_step(qts, NANOSECONDS_PER_SECOND);
-    g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, 1);
-    qtest_quit(qts);
+    g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, before + 1);
 }
 
 static void test_heartbeat_nmi_waits_for_the_link(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle_nmi();
+    uint32_t before = qtest_get_irq_raise_count(qts, 0);
 
-    qtest_irq_intercept_out(qts, "/machine/node1/nmi-or0");
     assert_reply(qts, MASTER_HUB, "hbt 5 30", "ok");
     qtest_clock_step(qts, 11 * NANOSECONDS_PER_SECOND);
-    g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, 0);
+    g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, before);
     assert_reply(qts, MASTER_HUB, "hbt 0", "ok");
 
     assert_reply(qts, MASTER_HUB, "sla \x07", "ok");
     assert_reply(qts, MASTER_HUB, "hbt 5 30", "ok");
     qtest_clock_step(qts, 13 * NANOSECONDS_PER_SECOND);
-    g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, 1);
-    qtest_quit(qts);
+    g_assert_cmpuint(qtest_get_irq_raise_count(qts, 0), ==, before + 1);
 }
 
 /* "fan" is forwarded only while the link to the slave is up. */
@@ -1120,7 +1148,7 @@ static void test_forward_retries_and_drops(void)
  */
 static void test_shutdown_waits_for_a_forward(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle();
 
     assert_reply(qts, SLAVE_HUB, "pwr d 0", "ok");
     assert_reply(qts, SLAVE_HUB, "pwr", "ok d");
@@ -1129,7 +1157,6 @@ static void test_shutdown_waits_for_a_forward(void)
     g_assert_false(powered_down(qts));
     qtest_clock_step(qts, MS(5));
     qtest_qmp_eventwait(qts, "SHUTDOWN");
-    qtest_quit(qts);
 }
 
 /*
@@ -1140,8 +1167,7 @@ static void test_shutdown_waits_for_a_forward(void)
  */
 static void test_start_waits_and_the_master_starts_the_slave(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS
-                                 " -machine module-start-delay=2000");
+    QTestState *qts = shared_delay_idle();
 
     assert_reply(qts, MASTER_HUB, "pwr", "ok d");
     assert_reply(qts, SLAVE_HUB, "pwr", "ok d");
@@ -1158,20 +1184,17 @@ static void test_start_waits_and_the_master_starts_the_slave(void)
     qtest_clock_step(qts, 5 * NANOSECONDS_PER_SECOND);
     assert_reply(qts, SLAVE_HUB, "pwr", "ok u");
     g_assert_false(powered_down(qts));
-    qtest_quit(qts);
 }
 
 /* A "clr" in the start-up delay must not make the first power-up a cycle. */
 static void test_first_power_up_is_not_a_reset(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS
-                                 " -machine module-start-delay=2000");
+    QTestState *qts = shared_delay_idle();
 
     assert_reply(qts, MASTER_HUB, "clr", "ok");
     qtest_clock_step(qts, 7 * NANOSECONDS_PER_SECOND);
     assert_reply(qts, MASTER_HUB, "pwr", "ok u");
     assert_no_machine_reset(qts);
-    qtest_quit(qts);
 }
 
 static bool powered_down(QTestState *qts)
@@ -1190,7 +1213,7 @@ static bool powered_down(QTestState *qts)
  */
 static void test_shutdown_waits_for_a_power_up(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle();
 
     sn0_program_nasid(qts, 1);
     assert_reply(qts, SLAVE_HUB, "pwr c 5", "ok");
@@ -1212,7 +1235,6 @@ static void test_shutdown_waits_for_a_power_up(void)
     /* Now nothing is pending: the slave's own power-off ends the machine. */
     assert_reply(qts, SLAVE_HUB, "pwr d 0", "ok");
     qtest_qmp_eventwait(qts, "SHUTDOWN");
-    qtest_quit(qts);
 }
 
 /* The same, with the master cycling and the slave powering off. */
@@ -1236,7 +1258,7 @@ static void test_shutdown_waits_for_a_master_power_up(void)
  */
 static void test_shutdown_waits_for_a_watchdog_cycle(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle();
 
     sn0_program_nasid(qts, 1);
     assert_reply(qts, SLAVE_HUB, "hbt 10 5", "ok");
@@ -1248,7 +1270,6 @@ static void test_shutdown_waits_for_a_watchdog_cycle(void)
     /* Cancelling it leaves nothing to power a module up: the machine ends. */
     assert_reply(qts, SLAVE_HUB, "hbt 0", "ok");
     qtest_qmp_eventwait(qts, "SHUTDOWN");
-    qtest_quit(qts);
 }
 
 /*
@@ -1300,7 +1321,7 @@ static void test_each_power_up_sets_the_latch(void)
 /* Nothing pending and every module off: the machine ends. */
 static void test_shutdown_ends_when_all_off(void)
 {
-    QTestState *qts = qtest_init(IDLE_MACHINE_ARGS);
+    QTestState *qts = shared_idle();
 
     sn0_program_nasid(qts, 1);
     /* A slave's own power-off is local; the master is still on. */
@@ -1311,7 +1332,6 @@ static void test_shutdown_ends_when_all_off(void)
     /* The forward to the already-off slave is a no-op once sent. */
     qtest_clock_step(qts, MS(10));
     qtest_qmp_eventwait(qts, "SHUTDOWN");
-    qtest_quit(qts);
 }
 
 /*
@@ -1550,6 +1570,15 @@ int main(int argc, char **argv)
     qtest_add_func("/sn0/module-domain/shutdown-when-all-off",
                    test_shutdown_ends_when_all_off);
     int ret = g_test_run();
+    if (shared_counting_qts) {
+        qtest_quit(shared_counting_qts);
+    }
+    if (shared_idle_nmi_qts) {
+        qtest_quit(shared_idle_nmi_qts);
+    }
+    if (shared_delay_qts) {
+        qtest_quit(shared_delay_qts);
+    }
     if (shared_idle_qts) {
         qtest_quit(shared_idle_qts);
     }
