@@ -164,16 +164,15 @@ impl<'a> Xfer<'a> {
             return false;
         };
         let count = n as u32;
-        if !self.target.row_open(x0, x0 + i64::from(n) - 1, y)
-            || !self
-                .src
-                .in_row(tx.saturating_add(count).saturating_mul(sb as u32) - 1)
-            || !d
-                .surf
-                .in_row(dx.saturating_add(count).saturating_mul(db as u32) - 1)
-        {
+        if !self.target.row_open(x0, x0 + i64::from(n) - 1, y) {
             return false;
         }
+        // A texel column is under 2^17 (the coordinate saturates in Q16), but a pixel column in
+        // a flat buffer can reach 2^31: its byte offset must not wrap onto a column with memory.
+        let Some(dend) = dx.checked_add(count).and_then(|e| e.checked_mul(db as u32)) else {
+            return false;
+        };
+        let send = (tx + count) * sb as u32;
         // Runs of pixels: where each begins in the source and the destination, and how many.
         let mut runs = [(0u64, 0u64, 0usize); MAX_RUNS];
         let (mut k, mut done) = (0, 0u32);
@@ -204,6 +203,8 @@ impl<'a> Xfer<'a> {
         {
             return false;
         }
+        self.src.note_reach(send - 1);
+        d.surf.note_reach(dend - 1);
         let (mut from, mut to) = ([0u8; CHUNK * 4], [0u8; CHUNK * 4]);
         runs.iter().all(|&(src, dst, px)| {
             if !mem.read(src, &mut from[..px * sb]) {

@@ -690,6 +690,216 @@ fn a_row_copy_leaves_the_bytes_the_pixel_loop_does() {
     assert!(copied > 100, "{copied} lines copied a run at a time");
 }
 
+/// Texture uploads from a host bitmap wider than 2048 bytes read past the flat pitch; the row
+/// copy takes them too, with the pixel loop's bytes and its one note.
+#[test]
+fn a_row_copy_runs_on_where_a_flat_source_row_runs_wide() {
+    let bytes: Vec<u8> = (0..8192u32).map(|i| (i * 7 + i / 251) as u8).collect();
+    // Texels 440 to 600 of a 32-bit row, bytes 1760 to 2400 past the pitch, into row 3 of the
+    // same buffer: each side is one long run, so only the end of the row tells it ran wide.
+    let lines = [[0, 160, 3, 440, 600, 0]];
+    let mut out = vec![];
+    for pixelwise in [true, false] {
+        let mut r = rig();
+        r.ram.bytes[HOST as usize..][..8192].copy_from_slice(&bytes);
+        crate::xfer::PIXELWISE.with(|p| p.set(pixelwise));
+        let before = crate::xfer::COPIED.with(std::cell::Cell::get);
+        r.run(&xfer(host_dest(4, 2), host_tex(4, 2), 0, &[], &lines));
+        let copied = crate::xfer::COPIED.with(std::cell::Cell::get) - before;
+        assert_eq!(copied, u64::from(!pixelwise));
+        out.push((r.ram.bytes.clone(), r.ram.log.clone()));
+    }
+    crate::xfer::PIXELWISE.with(|p| p.set(false));
+    assert!(out[0].0 == out[1].0, "bytes differ");
+    assert_eq!(out[0].1, out[1].1);
+    let notes = out[1].1.iter().filter(|(k, _)| *k == LogKind::Unimp);
+    assert_eq!(notes.count(), 1, "{:?}", out[1].1);
+}
+
+/// Random lines over a flat host buffer with tiles not contiguous in RAM and not all backed, wide
+/// rows on either side: row copy and pixel loop agree across seams and in runs over 1024 pixels.
+#[test]
+fn wide_flat_rows_across_tile_seams_match_the_pixel_loop() {
+    let mut seed = 0x0fed_cba9_8765_4321u64;
+    let mut rnd = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n) as i32
+    };
+    let (mut copied, mut notes_seen) = (0u64, 0u64);
+    let pairs = [(2, 1), (3, 1), (4, 2), (5, 2), (6, 0), (7, 1), (8, 0)];
+    for round in 0..120 {
+        let layout = round % 6;
+        let into_host = round % 2 == 1;
+        let mut lines = vec![];
+        for _ in 0..4 {
+            let n = [1, 3, 17, 64, 130, 257, 400, 700, 1100, 1500][rnd(10) as usize];
+            let (x0, y, t) = (rnd(900), rnd(7), rnd(7));
+            let s0 = match rnd(4) {
+                0 => rnd(1300),
+                1 => x0 + rnd(5) - 2,
+                2 => 2048 / 4 - rnd(40) - 1,
+                _ => 2048 - rnd(40) - 1,
+            };
+            let s1 = if rnd(6) == 0 { rnd(1500) } else { s0 + n };
+            lines.push([x0, x0 + n, y, s0, s1, t]);
+        }
+        let (sty, sdepth) = pairs[rnd(7) as usize];
+        let dst = if into_host {
+            let (dt, dd) = pairs[rnd(7) as usize];
+            host_dest(dt, dd)
+        } else {
+            [FMT32, FMT16, FMT32][rnd(3) as usize] | FRONT
+        };
+        let mut noise = vec![];
+        for _ in 0..(0x20_0000 + 0x18_0000) {
+            noise.push(rnd(256) as u8);
+        }
+        let mut out: Vec<(Vec<u8>, Vec<_>)> = vec![];
+        for pixelwise in [true, false] {
+            let mut r = rig();
+            match layout {
+                1 => {
+                    r.set_tlb(42, (HOST >> 12) + 5);
+                    r.set_tlb(43, (HOST >> 12) + 9);
+                    r.set_tlb(44, (HOST >> 12) + 2);
+                }
+                2 => {
+                    r.set_tlb(43, (HOST >> 12) + 3);
+                    r.set_tlb(44, 0xff_ffff);
+                }
+                4 => {
+                    r.set_desc(11, (41 << 21) | (1 << 19) | (1 << 10));
+                    for k in 0..4 {
+                        r.set_tlb(41 + k, (HOST >> 12) + 4 * k);
+                    }
+                }
+                5 => {
+                    r.set_desc(11, (41 << 21) | (1 << 19) | (1 << 10));
+                    for (k, pg) in [0u64, 12, 20, 30].into_iter().enumerate() {
+                        r.set_tlb(41 + k as u64, (HOST >> 12) + pg);
+                    }
+                }
+                3 => {
+                    r.set_tlb(42, (HOST >> 12) + 7);
+                    r.set_tlb(43, (HOST >> 12) + 8);
+                    r.set_tlb(44, (HOST >> 12) + 9);
+                }
+                _ => {
+                    r.set_tlb(43, (HOST >> 12) + 2);
+                    r.set_tlb(44, (HOST >> 12) + 3);
+                }
+            }
+            r.ram.bytes[HOST as usize..][..0x20_0000].copy_from_slice(&noise[..0x20_0000]);
+            r.ram.bytes[super::SCREEN as usize..][..0x18_0000].copy_from_slice(&noise[0x20_0000..]);
+            crate::xfer::PIXELWISE.with(|p| p.set(pixelwise));
+            let before = crate::xfer::COPIED.with(std::cell::Cell::get);
+            r.run(&xfer(dst, host_tex(sty, sdepth), 0, &[], &lines));
+            if !pixelwise {
+                copied += crate::xfer::COPIED.with(std::cell::Cell::get) - before;
+            }
+            out.push((r.ram.bytes.clone(), r.ram.log.clone()));
+        }
+        crate::xfer::PIXELWISE.with(|p| p.set(false));
+        assert!(
+            out[0].0 == out[1].0,
+            "round {round} layout {layout} {lines:?}: bytes differ"
+        );
+        assert_eq!(
+            out[0].1, out[1].1,
+            "round {round} layout {layout} {lines:?}"
+        );
+        notes_seen += out[1]
+            .1
+            .iter()
+            .filter(|(k, _)| *k == LogKind::Unimp)
+            .count() as u64;
+    }
+    assert!(
+        copied > 100 && notes_seen > 60,
+        "{copied} copied, {notes_seen} notes"
+    );
+}
+
+/// The note's edges: a flat row ending exactly at byte 2048 is not wide and one byte more is,
+/// and a tiled row past 2048 bytes is never noted.
+#[test]
+fn the_wide_note_has_the_pixel_loops_edges() {
+    // (dst, src, line, wide)
+    let tiled5 = |r: &mut Rig| {
+        r.set_desc(2, (16 << 21) | (5 << 14) | (1 << 13) | (2 << 10));
+        for i in 0..40 {
+            r.set_tlb(16 + i, (super::SCREEN >> 12) + i * 16);
+        }
+    };
+    #[rustfmt::skip]
+    let cases: Vec<(&str, u32, u32, [i32; 6], bool, bool)> = vec![
+        ("flat src ends at 2048", FMT32 | FRONT, host_tex(4, 2), [0, 40, 1, 472, 512, 0], false, false),
+        ("flat src ends at 2049+", FMT32 | FRONT, host_tex(4, 2), [0, 40, 1, 473, 513, 0], true, false),
+        ("flat dst ends at 2048", host_dest(4, 2), host_tex(4, 2), [472, 512, 3, 0, 40, 0], false, false),
+        ("flat dst ends past 2048", host_dest(4, 2), host_tex(4, 2), [473, 513, 3, 0, 40, 0], true, false),
+        ("flat 8-bit src ends at 2048", FMT32 | FRONT, host_tex(6, 0), [0, 40, 1, 2008, 2048, 0], false, false),
+        ("flat 8-bit src past 2048", FMT32 | FRONT, host_tex(6, 0), [0, 40, 1, 2009, 2049, 0], true, false),
+        ("tiled dst wider than 2048 bytes", FMT32 | FRONT, host_tex(4, 2), [560, 600, 1, 0, 40, 0], false, true),
+        ("tiled dst, flat src row ends at 2048", FMT32 | FRONT, host_tex(4, 2), [560, 600, 1, 472, 512, 0], false, true),
+    ];
+    for (name, dst, src, line, wide, five) in cases {
+        let mut out = vec![];
+        for pixelwise in [true, false] {
+            let mut r = rig();
+            if five {
+                tiled5(&mut r);
+            }
+            for (i, b) in r.ram.bytes[HOST as usize..][..8192].iter_mut().enumerate() {
+                *b = (i * 7 + i / 251) as u8;
+            }
+            crate::xfer::PIXELWISE.with(|p| p.set(pixelwise));
+            let before = crate::xfer::COPIED.with(std::cell::Cell::get);
+            r.run(&xfer(dst, src, 0, &[], &[line]));
+            let c = crate::xfer::COPIED.with(std::cell::Cell::get) - before;
+            assert_eq!(c, u64::from(!pixelwise), "{name}: copied");
+            let notes = r
+                .ram
+                .log
+                .iter()
+                .filter(|(k, _)| *k == LogKind::Unimp)
+                .count();
+            assert_eq!(
+                notes,
+                usize::from(wide),
+                "{name} pixelwise={pixelwise}: {:?}",
+                r.ram.log
+            );
+            out.push((r.ram.bytes.clone(), r.ram.log.clone()));
+        }
+        crate::xfer::PIXELWISE.with(|p| p.set(false));
+        assert!(out[0].0 == out[1].0, "{name}: bytes differ");
+        assert_eq!(out[0].1, out[1].1, "{name}");
+    }
+}
+
+/// A flat destination column whose byte offset does not fit 32 bits: the row copy must not wrap
+/// it onto column 0. The pixel loop's own unchecked wrap there is a separate, older issue.
+#[test]
+fn a_flat_pixel_column_past_the_byte_range_is_left_to_the_pixel_loop() {
+    let mut out = vec![];
+    for pixelwise in [true, false] {
+        let mut r = rig();
+        for (i, b) in r.ram.bytes[HOST as usize..][..8192].iter_mut().enumerate() {
+            *b = (i * 7 + i / 251) as u8;
+        }
+        crate::xfer::PIXELWISE.with(|p| p.set(pixelwise));
+        let line = [1 << 30, (1 << 30) + 128, 3, 0, 128, 0];
+        r.run(&xfer(host_dest(4, 2), host_tex(4, 2), 0, &[], &[line]));
+        assert_eq!(crate::xfer::COPIED.with(std::cell::Cell::get), 0);
+        out.push((r.ram.bytes.clone(), r.ram.log.clone()));
+    }
+    crate::xfer::PIXELWISE.with(|p| p.set(false));
+    assert!(out[0].0 == out[1].0, "bytes differ");
+    assert_eq!(out[0].1, out[1].1);
+}
+
 /// COBALT_REPLAY_TRACE names a guest run's trace; with COBALT_REPLAY_NOISE=0-ffffffffff the
 /// texels it copies and samples are noise, so a wrong row shows in the memory.
 #[test]
