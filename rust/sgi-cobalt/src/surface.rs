@@ -113,10 +113,12 @@ impl<'a, T: TileTable + ?Sized> Surface<'a, T> {
         Some((entry & 0xff_ffff) << 12)
     }
 
-    /// Whether byte `x` of a row is within the row's own length: a flat buffer's rows are laid
-    /// out at a fixed pitch, and `locate` says so once for a byte past it.
-    pub fn in_row(&self, x: u32) -> bool {
-        !self.flat || u64::from(x) < FLAT_PITCH
+    /// Note a flat row addressed up to byte `x`, as `locate` does for the byte it is asked for:
+    /// a run that starts before the pitch can end past it unseen.
+    pub fn note_reach(&self, x: u32) {
+        if self.flat && u64::from(x) >= FLAT_PITCH {
+            WIDE_FLAT.with(|w| w.set(true));
+        }
     }
 
     /// The physical address of byte `x` of row `y`, and how many bytes from
