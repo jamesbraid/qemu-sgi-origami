@@ -217,16 +217,25 @@ static bool a_line(CPUState *cs)
     return true;
 }
 
+static QemuEvent wait_entered;
+
+static bool no_line_and_signal(CPUState *cs)
+{
+    qemu_event_set(&wait_entered);
+    return false;
+}
+
 typedef struct Later {
     CPUState *cs;
     unsigned int what;
 } Later;
 
-/* Another thread's request lands 30 ms into a 2 s sleep. */
+/* Wait until sgi_poll_sleep_wait has recorded start, then fire 30 ms in. */
 static void *request_later(void *opaque)
 {
     Later *l = opaque;
 
+    qemu_event_wait(&wait_entered);
     g_usleep(30 * 1000);
     if (l->what == 0) {
         qatomic_set(&l->cs->exit_request, true);
@@ -244,10 +253,12 @@ static void test_a_request_during_the_sleep_ends_it(gconstpointer data)
     QemuThread thread;
     int64_t slept;
 
+    qemu_event_init(&wait_entered, false);
     qemu_thread_create(&thread, "later", request_later, &l,
                        QEMU_THREAD_JOINABLE);
-    slept = sgi_poll_sleep_wait(&ps, cs, no_line, 2000 * MS);
+    slept = sgi_poll_sleep_wait(&ps, cs, no_line_and_signal, 2000 * MS);
     qemu_thread_join(&thread);
+    qemu_event_destroy(&wait_entered);
     g_assert_cmpint(slept, >=, 30 * MS);
     g_assert_cmpint(slept, <, 1000 * MS);
     g_assert_cmpint(ps.slept_ns, ==, slept);
