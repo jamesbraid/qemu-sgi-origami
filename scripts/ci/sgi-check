@@ -18,6 +18,7 @@ a pass.
 
 import argparse
 import concurrent.futures
+import fnmatch
 import gzip
 import importlib.util
 import json
@@ -925,6 +926,56 @@ def needs_build(args):
     print('true' if diff_needs_build(args.base) else 'false')
 
 
+# Paths that trigger the Windows host test job (display-shm, Rust board
+# interface, GPU lend qtests) on top of the MinGW cross-compile check.
+WINDOWS_TEST_PREFIXES = (
+    'rust/',
+    'subprojects/',
+    'scripts/rust/',
+)
+WINDOWS_TEST_GLOBS = (
+    'ui/display-shm*',
+    'include/ui/display-shm*',
+    'tests/qtest/display-shm*',
+    'tests/qtest/sgi-*-lend-test.c',
+    'tests/docker/dockerfiles/fedora-win64-cross*',
+)
+WINDOWS_TEST_FILES = frozenset({
+    'tests/qtest/sgi-gpu-test.c',
+    'tests/qtest/prereq.h',
+    'tests/qtest/meson.build',
+    'meson.build',
+    'packaging/configure-flags.json',
+    'scripts/ci/sgi-check',
+    '.github/workflows/build.yml',
+    '.github/workflows/windows-display-shm.yml',
+})
+
+
+def path_needs_windows_tests(path):
+    """Return True if editing path should run the Windows host test suite."""
+    return (path in WINDOWS_TEST_FILES or
+            path.startswith(WINDOWS_TEST_PREFIXES) or
+            any(fnmatch.fnmatch(path, pat) for pat in WINDOWS_TEST_GLOBS))
+
+
+def diff_needs_windows_tests(base):
+    """Return True if any file changed since base needs Windows host tests."""
+    if not base:
+        return False
+    fork = merge_base(base)
+    if not fork:
+        return True
+    paths = output(['git', '-C', SOURCE, 'diff', '--name-only', fork,
+                    'HEAD']).splitlines()
+    return any(path_needs_windows_tests(path) for path in paths)
+
+
+def needs_windows_tests(args):
+    """Print 'true' or 'false' for whether to run Windows host tests."""
+    print('true' if diff_needs_windows_tests(args.base) else 'false')
+
+
 def select_qtests(build, base):
     """Choose the qtests a pull request runs: the ones whose files it edits.
 
@@ -1783,6 +1834,14 @@ def main(argv=None):
                       help='compare against the merge base with this commit '
                            '(default: $PR_BASE_SHA)')
     mode.set_defaults(func=needs_build)
+
+    mode = modes.add_parser(
+        'needs-windows-tests', help='print true if the diff since --base '
+                                    'should run the Windows host test suite')
+    mode.add_argument('--base', default=os.environ.get('PR_BASE_SHA'),
+                      help='compare against the merge base with this commit '
+                           '(default: $PR_BASE_SHA)')
+    mode.set_defaults(func=needs_windows_tests)
 
     mode = modes.add_parser(
         'nightly-outcome', help='say how far a failed nightly got, and fail')
