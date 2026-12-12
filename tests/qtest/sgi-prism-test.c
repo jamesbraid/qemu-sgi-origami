@@ -713,6 +713,7 @@ static void test_agp_dma_through_the_gart(void)
 #define R_CRTC_GEN_CNTL 0x050
 #define R_CRTC_V_TOTAL_DISP 0x208
 #define R_CRTC_CRNT_FRAME 0x214
+#define R_CRTC_OFFSET 0x224
 #define INT_VBLANK (1u << 0)
 #define INT_SW (1u << 25)
 #define INT_SW_FIRE (1u << 26)
@@ -814,6 +815,18 @@ static void test_vblank_interrupt(void)
     step_past_blank(qts, 1000);
     g_assert_cmphex(qtest_readq(qts, RAM(0, 0x300000)), ==, vector_a);
 
+    /* A radeon flip: locked store, update pending until the unlock. */
+    pipe_wr(qts, R_CRTC_OFFSET, 0x1000 | 1u << 31);
+    g_assert_cmphex(pipe_rd(qts, R_CRTC_OFFSET), ==, 0x1000 | 3u << 30);
+    step_past_blank(qts, 1000);
+    g_assert_cmphex(pipe_rd(qts, R_CRTC_OFFSET) >> 30, ==, 3);
+    pipe_wr(qts, R_CRTC_OFFSET, 0x1000);
+    g_assert_cmphex(pipe_rd(qts, R_CRTC_OFFSET), ==, 0x1000 | 1u << 30);
+    step_past_blank(qts, -1000);
+    g_assert_cmphex(pipe_rd(qts, R_CRTC_OFFSET), ==, 0x1000 | 1u << 30);
+    step_past_blank(qts, 1000);
+    g_assert_cmphex(pipe_rd(qts, R_CRTC_OFFSET), ==, 0x1000);
+
     /* With the enable clear nothing is raised. */
     pipe_wr(qts, R_GEN_INT_STATUS, INT_VBLANK);
     pipe_wr(qts, R_GEN_INT_CNTL, 0);
@@ -864,6 +877,28 @@ static void test_vblank_enable_after_a_gap(void)
     g_assert_cmphex(pipe_rd(qts, R_GEN_INT_STATUS), ==, 0);
     step_past_blank(qts, 1000);
     g_assert_cmphex(pipe_rd(qts, R_GEN_INT_STATUS), ==, INT_VBLANK);
+    qtest_quit(qts);
+}
+
+/* The pending flag ends at the first blank line after the unlock. */
+static void test_flip_flag_after_a_gap(void)
+{
+    QTestState *qts;
+
+    if (!qtest_has_device("ati-r300")) {
+        g_test_skip("ati-r300 is not in this build (it needs HAVE_SGI_GPU)");
+        return;
+    }
+    start_running_head(&qts);
+    pipe_wr(qts, R_CRTC_OFFSET, 0x1000 | 1u << 31);
+    pipe_rd(qts, R_CRTC_STATUS);
+    qtest_clock_step(qts, 5 * FRAME_NS);
+    /* The unlock is five frames after the lock, and starts the wait afresh. */
+    pipe_wr(qts, R_CRTC_OFFSET, 0x1000);
+    g_assert_cmphex(pipe_rd(qts, R_CRTC_OFFSET), ==, 0x1000 | 1u << 30);
+    /* Read long after the unlock, the first read sees the blank line pass. */
+    qtest_clock_step(qts, 5 * FRAME_NS);
+    g_assert_cmphex(pipe_rd(qts, R_CRTC_OFFSET), ==, 0x1000);
     qtest_quit(qts);
 }
 
@@ -1351,6 +1386,8 @@ int main(int argc, char **argv)
                    test_vblank_interrupt);
     qtest_add_func("/sgi-prism/graphics/vblank-enable-after-a-gap",
                    test_vblank_enable_after_a_gap);
+    qtest_add_func("/sgi-prism/graphics/flip-flag-after-a-gap",
+                   test_flip_flag_after_a_gap);
     qtest_add_func("/sgi-prism/graphics/big-windows",
                    test_big_windows_reach_the_pipe);
     qtest_add_func("/sgi-prism/graphics/default-and-headless",

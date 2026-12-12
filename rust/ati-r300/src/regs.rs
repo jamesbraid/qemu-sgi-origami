@@ -46,6 +46,11 @@ pub const DAC_CNTL2: u32 = 0x7c;
 pub const CRTC2_STATUS: u32 = 0x3fc;
 pub const CRTC_CRNT_FRAME: u32 = 0x214;
 pub const CRTC2_CRNT_FRAME: u32 = 0x314;
+pub const CRTC_OFFSET: u32 = 0x224;
+pub const CRTC2_OFFSET: u32 = 0x324;
+/// `CRTC_OFFSET` bits: the update lock a flip sets and the update-pending flag.
+pub const OFFSET_LOCK: u32 = 1 << 31;
+pub const OFFSET_PENDING: u32 = 1 << 30;
 pub const CRTC_VLINE: u32 = 0x210;
 pub const CRTC2_VLINE: u32 = 0x310;
 pub const RBBM_SOFT_RESET: u32 = 0xf0;
