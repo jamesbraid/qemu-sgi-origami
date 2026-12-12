@@ -34,7 +34,7 @@ L2_DEFAULT_OFF = {"origin3800-high-bandwidth", "origin3800-64p",
                   "origin3800-480p",
                   "origin3800-512p"}
 EXPECTED_CATALOGUE_SHA256 = (
-    "2cedb00d3f43d90d831274a2bf9c1fb4316781073702b46ce61b75e389435d79"
+    "9c1ea527110ca317ce7817defc18d88ecf8827929638f72fd1e226ab271a4080"
 )
 
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1925,6 +1925,12 @@ class FuelTests(unittest.TestCase):
         records = ["chassis-eeprom", "board-eeprom"]
         routerless = {item["name"] for item in catalogue["topologies"]
                       if not item["routers"]}
+        with_kona = {
+            item["name"] for item in catalogue["topologies"]
+            if any(family["family"] == "kona"
+                   for slot in (item.get("graphics") or {}).get("slots", [])
+                   for family in slot["families"])}
+        self.assertTrue(with_kona)
         expected = {
             "fuel": bedrock + ["ioc3-subsystem-id", "prid"] + records +
                     ["fuel-mac-eeprom"],
@@ -1973,6 +1979,8 @@ class FuelTests(unittest.TestCase):
             if row["topology"] == "onyx3400-ir":
                 # The one origin3000 topology with a default pipe.
                 want.append("rm-count")
+            if row["topology"] in with_kona:
+                want.append("pixel-depth")
             if row["topology"] in ("onyx3000", "origin3200",
                                    "origin3200-two-ibricks",
                                    "origin3200-xbrick",

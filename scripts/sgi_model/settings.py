@@ -175,6 +175,11 @@ SETTING_DEFINITIONS: list[dict] = [
                 "The raster managers of the default graphics pipe; a pipe "
                 "given with -device takes rm-count= itself.",
                 values=["1", "2", "4"]),
+    _definition("pixel-depth", "enum", "global", "pixel-depth", "plain",
+                "The pixel depth of every InfiniteReality pipe the launch "
+                "fits: the power-up depth when unset. A depth the pipe's "
+                "pixel memory cannot hold is refused.",
+                device="sgi-kona", values=["small", "medium"]),
 ]
 
 # The firmware's own names for the switch values; podlib-style lookups OR
@@ -507,6 +512,11 @@ def offering_settings(offering: dict, topology: dict,
     if product == "origin3000" and count is not None:
         # The default pipe's raster managers; a pipe -device sets its own.
         chosen.append(_entry("rm-count", default=count))
+    if any(family.get("family") == "kona"
+           for slot in (topology.get("graphics") or {}).get("slots", [])
+           for family in slot.get("families", [])):
+        # Off unless a launch asks, so there is no default to mark.
+        chosen.append(_entry("pixel-depth"))
     if any(line.get("setting") == "l1-controller"
            for line in offering["serial-lines"]):
         chosen.append(_entry("l1-controller", default="behavioural"))

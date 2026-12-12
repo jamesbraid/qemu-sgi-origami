@@ -6786,6 +6786,23 @@
         "2",
         "4"
       ]
+    },
+    {
+      "allow-empty": false,
+      "description": "The pixel depth of every InfiniteReality pipe the launch fits: the power-up depth when unset. A depth the pipe's pixel memory cannot hold is refused.",
+      "identity": false,
+      "kind": "enum",
+      "name": "pixel-depth",
+      "target": {
+        "device": "sgi-kona",
+        "form": "plain",
+        "kind": "global",
+        "property": "pixel-depth"
+      },
+      "values": [
+        "small",
+        "medium"
+      ]
     }
   ],
   "topologies": [
