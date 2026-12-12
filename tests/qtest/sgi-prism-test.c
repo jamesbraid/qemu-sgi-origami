@@ -6,6 +6,7 @@
 
 #include "qemu/osdep.h"
 #include "libqtest.h"
+#include "sgi-shub-test-util.h"
 #include "qapi/error.h"
 #include "qemu/bswap.h"
 #include "qobject/qdict.h"
@@ -706,6 +707,166 @@ static void test_agp_dma_through_the_gart(void)
     qtest_quit(qts);
 }
 
+/* A head of 40 lines, 32 shown, at 60 Hz: first blank line 13333333 ns in. */
+#define FRAME_NS 16666666LL
+#define BLANK_NS ((32 * FRAME_NS + 39) / 40)
+#define R_CRTC_GEN_CNTL 0x050
+#define R_CRTC_V_TOTAL_DISP 0x208
+#define R_CRTC_CRNT_FRAME 0x214
+#define INT_VBLANK (1u << 0)
+#define INT_SW (1u << 25)
+#define INT_SW_FIRE (1u << 26)
+/* Slot @n's interrupt trigger and its target, as the TIO decodes them. */
+#define TIO_TRIGGER(n) CORETALK(TIO_NASID, 1ULL << 38 | \
+                                (0x90001000ULL + 0x100 * (n)))
+#define TIO_SLOT_TARGET(n) (GLOBAL(TIO_NASID) + 0x90001080ULL + 0x100 * (n))
+
+/* Step the virtual clock to @ns after the next first blank line. */
+static void step_past_blank(QTestState *qts, int64_t ns)
+{
+    int64_t now = qtest_clock_step(qts, 1);
+    int64_t frame = now >= BLANK_NS ? (now - BLANK_NS) / FRAME_NS + 1 : 0;
+
+    qtest_clock_step(qts, frame * FRAME_NS + BLANK_NS + ns - now);
+}
+
+/* How many of the four processors have @vector pending; @wait for one. */
+static unsigned cpus_with_vector(QTestState *qts, unsigned vector, bool wait)
+{
+    unsigned n = 0;
+
+    for (unsigned i = 0; i < 100 && !n; i++) {
+        for (unsigned cpu = 0; cpu < 4; cpu++) {
+            n += irr_has(qts, cpu, vector);
+        }
+        if (!n && wait) {
+            g_usleep(10000);
+        } else {
+            break;
+        }
+    }
+    return n;
+}
+
+/*
+ * Vertical-blank and software interrupts on INTA, from status bits to a
+ * vector stored per rising edge and delivered to a CPU through the TIO.
+ */
+static void test_vblank_interrupt(void)
+{
+    const uint64_t vector_a = 0x41ULL << 56;
+    QTestState *qts;
+    uint32_t count;
+
+    if (!qtest_has_device("ati-r300")) {
+        g_test_skip("ati-r300 is not in this build (it needs HAVE_SGI_GPU)");
+        return;
+    }
+    start_with_pipe(&qts);
+    qtest_writel(qts, PIPE_CFG(0, 0x10), 0x10000000);
+    qtest_writel(qts, PIPE_CFG(0, 0x18), PIPE_BAR2);
+    qtest_writew(qts, PIPE_CFG(0, 4), 6);
+    qtest_writeq(qts, TIOCA_BASE + CA_INTA_DEST,
+                 vector_a | CORETALK(0, 0x300000));
+
+    /* Bit 26 fires bit 25, which the enable turns into one edge. */
+    pipe_wr(qts, R_GEN_INT_CNTL, INT_SW);
+    pipe_wr(qts, R_GEN_INT_STATUS, INT_SW_FIRE);
+    qtest_clock_step(qts, 10 * 1000 * 1000);
+    g_assert_cmphex(pipe_rd(qts, R_GEN_INT_STATUS), ==, INT_SW);
+    g_assert_cmphex(qtest_readq(qts, RAM(0, 0x300000)), ==, vector_a);
+    pipe_wr(qts, R_GEN_INT_STATUS, INT_SW);
+    qtest_writeq(qts, RAM(0, 0x300000), 0);
+
+    /* A stopped head has no vertical blank. */
+    pipe_wr(qts, R_GEN_INT_CNTL, INT_VBLANK);
+    g_assert_cmpuint(pipe_rd(qts, R_CRTC_CRNT_FRAME), ==, 0);
+    qtest_clock_step(qts, 3 * FRAME_NS);
+    g_assert_cmphex(pipe_rd(qts, R_GEN_INT_STATUS), ==, 0);
+
+    /* A running one raises it at its first blank line, not before. */
+    pipe_wr(qts, R_CRTC_V_TOTAL_DISP, 31 << 16 | 39);
+    pipe_wr(qts, R_CRTC_GEN_CNTL, 1 << 25);
+    step_past_blank(qts, -1000);
+    /* Neither the frames that passed before the head ran, nor this one's. */
+    g_assert_cmphex(pipe_rd(qts, R_GEN_INT_STATUS), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, RAM(0, 0x300000)), ==, 0);
+    count = pipe_rd(qts, R_CRTC_CRNT_FRAME);
+    step_past_blank(qts, 1000);
+    g_assert_cmphex(pipe_rd(qts, R_GEN_INT_STATUS), ==, INT_VBLANK);
+    g_assert_cmphex(qtest_readq(qts, RAM(0, 0x300000)), ==, vector_a);
+    /* The counter steps where the frame wraps. */
+    g_assert_cmpuint(pipe_rd(qts, R_CRTC_CRNT_FRAME), ==, count);
+    qtest_clock_step(qts, FRAME_NS - BLANK_NS);
+    g_assert_cmpuint(pipe_rd(qts, R_CRTC_CRNT_FRAME), ==, count + 1);
+
+    /* Unacknowledged, the line stays up: no second edge, no second store. */
+    qtest_writeq(qts, RAM(0, 0x300000), 0);
+    qtest_clock_step(qts, 3 * FRAME_NS);
+    g_assert_cmphex(qtest_readq(qts, RAM(0, 0x300000)), ==, 0);
+    g_assert_cmphex(pipe_rd(qts, R_GEN_INT_STATUS), ==, INT_VBLANK);
+    /* A write of other bits leaves it, a write of one clears it. */
+    pipe_wr(qts, R_GEN_INT_STATUS, INT_SW);
+    g_assert_cmphex(pipe_rd(qts, R_GEN_INT_STATUS), ==, INT_VBLANK);
+    pipe_wr(qts, R_GEN_INT_STATUS, INT_VBLANK);
+    g_assert_cmphex(pipe_rd(qts, R_GEN_INT_STATUS), ==, 0);
+    /* The next frame is a new edge. */
+    step_past_blank(qts, 1000);
+    g_assert_cmphex(qtest_readq(qts, RAM(0, 0x300000)), ==, vector_a);
+
+    /* With the enable clear nothing is raised. */
+    pipe_wr(qts, R_GEN_INT_STATUS, INT_VBLANK);
+    pipe_wr(qts, R_GEN_INT_CNTL, 0);
+    qtest_clock_step(qts, 5 * FRAME_NS);
+    g_assert_cmphex(pipe_rd(qts, R_GEN_INT_STATUS), ==, 0);
+
+    /* Through the TIO: slot 5's trigger stores the vector as a CPU's. */
+    qtest_writeq(qts, TIO_SLOT_TARGET(5), 0);
+    qtest_writeq(qts, TIOCA_BASE + CA_INTA_DEST,
+                 0x45ULL << 56 | TIO_TRIGGER(5));
+    g_assert_cmpuint(cpus_with_vector(qts, 0x45, false), ==, 0);
+    pipe_wr(qts, R_GEN_INT_CNTL, INT_VBLANK);
+    step_past_blank(qts, 1000);
+    g_assert_cmphex(pipe_rd(qts, R_GEN_INT_STATUS), ==, INT_VBLANK);
+    g_assert_cmpuint(cpus_with_vector(qts, 0x45, true), ==, 1);
+    assert_running(qts);
+    qtest_quit(qts);
+}
+
+#define R_CRTC_STATUS 0x05c
+
+/* A pipe with head 1 running (40 lines, 32 shown). A CRTC_STATUS read pumps. */
+static void start_running_head(QTestState **qts)
+{
+    start_with_pipe(qts);
+    qtest_writel(*qts, PIPE_CFG(0, 0x10), 0x10000000);
+    qtest_writel(*qts, PIPE_CFG(0, 0x18), PIPE_BAR2);
+    qtest_writew(*qts, PIPE_CFG(0, 4), 6);
+    pipe_wr(*qts, R_CRTC_V_TOTAL_DISP, 31 << 16 | 39);
+    pipe_wr(*qts, R_CRTC_GEN_CNTL, 1 << 25);
+}
+
+/* A timed register must see the clock at the access, after an idle gap. */
+static void test_vblank_enable_after_a_gap(void)
+{
+    QTestState *qts;
+
+    if (!qtest_has_device("ati-r300")) {
+        g_test_skip("ati-r300 is not in this build (it needs HAVE_SGI_GPU)");
+        return;
+    }
+    start_running_head(&qts);
+    pipe_rd(qts, R_CRTC_STATUS);
+    qtest_clock_step(qts, 3 * FRAME_NS);
+    step_past_blank(qts, -1000);
+    /* The first blank line since the enable is the next one, not an old one. */
+    pipe_wr(qts, R_GEN_INT_CNTL, INT_VBLANK);
+    g_assert_cmphex(pipe_rd(qts, R_GEN_INT_STATUS), ==, 0);
+    step_past_blank(qts, 1000);
+    g_assert_cmphex(pipe_rd(qts, R_GEN_INT_STATUS), ==, INT_VBLANK);
+    qtest_quit(qts);
+}
+
 /* A translation entry as the PROM stores it: valid, corelet, target GiB. */
 #define TIO_ITTE(i) (GLOBAL(TIO_NASID) + 0xb0008800ULL + 8 * (i))
 #define ITTE_VALUE(corelet, gib) (0x10000ULL | (corelet) << 12 | (gib))
@@ -1186,6 +1347,10 @@ int main(int argc, char **argv)
                    test_agp_dma_through_the_gart);
     qtest_add_func("/sgi-prism/graphics/agp-surface-through-the-gart",
                    test_agp_surface_through_the_gart);
+    qtest_add_func("/sgi-prism/graphics/vblank-interrupt",
+                   test_vblank_interrupt);
+    qtest_add_func("/sgi-prism/graphics/vblank-enable-after-a-gap",
+                   test_vblank_enable_after_a_gap);
     qtest_add_func("/sgi-prism/graphics/big-windows",
                    test_big_windows_reach_the_pipe);
     qtest_add_func("/sgi-prism/graphics/default-and-headless",

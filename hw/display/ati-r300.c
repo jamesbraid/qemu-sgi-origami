@@ -62,7 +62,12 @@ DECLARE_INSTANCE_CHECKER(ATIR300State, ATI_R300, TYPE_ATI_R300)
 #define R300_DAC_8BIT_EN        (1u << 8)
 #define R300_DAC_VGA_ADR_EN     (1u << 13)
 #define R300_TIMING_REG(a) \
-    ((a) == 0x5c || (a) == 0x210 || (a) == 0x310 || (a) == 0x3fc)
+    ((a) == 0x5c || (a) == 0x210 || (a) == 0x214 || (a) == 0x310 || \
+     (a) == 0x314 || (a) == 0x3fc)
+/* Writes that start, stop or time a vertical-blank event need the clock. */
+#define R300_VBLANK_REG(a) \
+    ((a) == 0x40 || (a) == 0x50 || (a) == 0x208 || (a) == 0x308 || \
+     (a) == 0x3f8)
 #define R300_PALETTE_INDEX      0xb0
 #define R300_PALETTE_DATA       0xb4
 
@@ -114,6 +119,7 @@ struct ATIR300State {
     IrisEngine *engine;
     SGIEngineHostCtx *host;
     QEMUBH *bh;
+    QEMUTimer *vblank;      /* the heads' next first blank line */
     IrisEngineRun *runs;
     size_t runs_cap;
     VMChangeStateEntry *vm_state;
@@ -211,6 +217,12 @@ static void r300_pump(ATIR300State *s)
     r300_drain(s);
     sgi_engine_sync_dirty(s->engine, &s->vram, s->runs, s->runs_cap);
     r300_update_irq(s);
+    /* A head waiting for its vertical blank is woken by virtual time. */
+    if (pump.has_deadline) {
+        timer_mod(s->vblank, pump.next_deadline);
+    } else {
+        timer_del(s->vblank);
+    }
     if (idle.state == IRIS_ENGINE_FAULTED ||
         pump.idle.state == IRIS_ENGINE_FAULTED) {
         r300_check_fault(s);
@@ -249,6 +261,11 @@ static void r300_notify(void *opaque)
 }
 
 static void r300_bh(void *opaque)
+{
+    r300_pump(opaque);
+}
+
+static void r300_vblank_tick(void *opaque)
 {
     r300_pump(opaque);
 }
@@ -301,6 +318,9 @@ static void r300_regs_write(void *opaque, hwaddr addr, uint64_t val,
     ATIR300State *s = opaque;
 
     if (!s->fault_reported) {
+        if (R300_VBLANK_REG(addr & ~3)) {
+            r300_pump(s);
+        }
         r300_access(s, true, addr, size * 8, &val);
         r300_update_irq(s);
         /* SURFACE_CNTL and the eight surfaces' bounds and info words. */
@@ -816,6 +836,7 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     };
     sgi_engine_host_init(&host, s->host);
     s->bh = qemu_bh_new_guarded(r300_bh, s, &DEVICE(dev)->mem_reentrancy_guard);
+    s->vblank = timer_new_ns(QEMU_CLOCK_VIRTUAL, r300_vblank_tick, s);
     if (s->gpu_enabled) {
         s->engine = sgi_gpu_ati_r300_engine_new(&cfg, &host, s->gpu);
     } else {
@@ -823,9 +844,11 @@ static void r300_realize(PCIDevice *dev, Error **errp)
     }
     if (!s->engine) {
         qemu_bh_delete(s->bh);
+        timer_free(s->vblank);
         g_free(s->runs);
         g_free(s->host);
         s->bh = NULL;
+        s->vblank = NULL;
         s->runs = NULL;
         s->host = NULL;
         sgi_gpu_realize_error(s->gpu, "ati-r300", errp);
@@ -872,6 +895,7 @@ static void r300_exit(PCIDevice *dev)
     }
     r300_gpu_release(s);
     qemu_bh_delete(s->bh);
+    timer_free(s->vblank);
     g_free(s->runs);
     g_free(s->host);
     g_free(s->saved_state);
