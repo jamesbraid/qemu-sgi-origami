@@ -8,6 +8,7 @@ mod draw;
 mod engine;
 mod faults;
 mod formats;
+mod formats_ib;
 mod gtt;
 mod linux;
 mod linux_ib;
