@@ -326,6 +326,7 @@ void sn1_node_update_claims(SN1NodeState *node)
 {
     SGIBedrockState *bedrock = SGI_BEDROCK(node->bedrock);
 
+    sn1_fabric_routes_changed();
     if (!node->endpoint.ready) {
         return;
     }
@@ -2250,6 +2251,22 @@ static target_ulong sn1_node_store_transaction(MIPSCPU *cpu, MemoryRegion *mr,
 }
 
 
+/* Only the requesting processor's thread reads or fills its entry. */
+static SN1NodeState *sn1_node_home(SN1NodeState *node, uint16_t requester_id,
+                                   unsigned int number)
+{
+    SN1NodeHome *cache = &node->home_cache[requester_id & 7];
+    unsigned int generation = sn1_fabric_routes_generation();
+
+    if (cache->generation != generation || cache->number != number) {
+        qatomic_inc(&node->home_lookups);
+        cache->home = sn1_node_claimant(node, number);
+        cache->number = number;
+        cache->generation = generation;
+    }
+    return cache->home;
+}
+
 /*
  * A processor's secondary-cache instruction, dispatched from its bus
  * interface and passed to the memory unit of the node whose memory it names. An
@@ -2273,6 +2290,7 @@ static bool sn1_node_bus_request(void *opaque, uint16_t requester_id,
     };
     SN1NodeState *node = opaque;
     SN1NodeState *target[2] = { NULL, NULL };
+    SN1NodeState *home;
     uint64_t index_mask = ((UINT64_C(1) << set_bits) - 1) * 128;
     uint64_t address = paddr & (SGI_BEDROCK_MD_MEMORY_SIZE - 1);
     bool found = false;
@@ -2280,24 +2298,20 @@ static bool sn1_node_bus_request(void *opaque, uint16_t requester_id,
     if (request >= ARRAY_SIZE(md_request)) {
         return false;
     }
+    home = sn1_node_home(node, requester_id, paddr >> 33);
     /*
      * A cache instruction names the line at its address, on that line's
      * home node, so a later read of the line's word watches its page.
      */
     if (request != R10K_REQUEST_PREFETCH_LOAD &&
-        request != R10K_REQUEST_PREFETCH_STORE) {
-        SN1NodeState *home = sn1_node_claimant(node, paddr >> 33);
-
-        if (home) {
-            sgi_bedrock_md_name_line(&SGI_BEDROCK(home->bedrock)->md,
-                                     address);
-        }
+        request != R10K_REQUEST_PREFETCH_STORE && home) {
+        sgi_bedrock_md_name_line(&SGI_BEDROCK(home->bedrock)->md, address);
     }
     if (request == R10K_REQUEST_INDEX_WRITEBACK_INVALIDATE) {
         target[0] = node;
         target[1] = sn1_node_peer(node);
     } else {
-        target[0] = sn1_node_claimant(node, paddr >> 33);
+        target[0] = home;
     }
     for (unsigned int i = 0; i < ARRAY_SIZE(target); i++) {
         SGIBedrockMDState *md;
@@ -4310,6 +4324,15 @@ static void sn1_node_get_map_count(Object *obj, Visitor *v, const char *name,
     visit_type_uint64(v, name, &counts[GPOINTER_TO_UINT(opaque)], errp);
 }
 
+static void sn1_node_get_home_lookups(Object *obj, Visitor *v,
+                                      const char *name, void *opaque,
+                                      Error **errp)
+{
+    uint64_t lookups = qatomic_read(&SN1_NODE(obj)->home_lookups);
+
+    visit_type_uint64(v, name, &lookups, errp);
+}
+
 static void sn1_node_instance_init(Object *obj)
 {
     SN1NodeState *node = SN1_NODE(obj);
@@ -4322,6 +4345,8 @@ static void sn1_node_instance_init(Object *obj)
     object_property_add(obj, "map-routes-derived", "uint64", NULL,
                         sn1_node_get_map_count, NULL, NULL,
                         GUINT_TO_POINTER(1));
+    object_property_add(obj, "home-lookups", "uint64", NULL,
+                        sn1_node_get_home_lookups, NULL, NULL, NULL);
     node->cpuclk = qdev_init_clock_in(DEVICE(obj), "cpu-refclk", NULL, NULL,
                                       0);
     qdev_init_gpio_in_named(DEVICE(obj), sn1_node_power, "power", 1);
