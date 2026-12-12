@@ -121,8 +121,8 @@ fn state_outside_the_modelled_subset_is_refused_with_its_name_and_draws_nothing(
         (vec![(0x4e18, 4)], "raster operations"),
         (vec![(0x4288, 1)], "polygon mode"),
         (
-            vec![(0x4e38, (W / 2) << 1 | 3 << 21)],
-            "colour buffer format other than ARGB8888",
+            vec![(0x4e38, (W / 2) << 1 | 5 << 21)],
+            "colour buffer format 5 (ARGB2101010, R5xx only)",
         ),
         (
             vec![(0x4e38, pitch | 2 << 17)],

@@ -918,11 +918,55 @@ each dword with its own index and reads it back through each unit) settles them:
 The colour buffer
 -----------------
 
-A draw may target an ``ARGB8888`` colour buffer with the macro bit and micro 0
-or 1 (4 by 2). Micro 2 is 16-bit only and 3 is reserved, so both are refused,
-as are the byte-swap bits (a little-endian guest never sets them). The scissor
-and the frame-buffer extent are cut to whole tile rows. Raster-order buffers
-(the Onyx4 driver's) are unchanged.
+A draw targets a colour buffer of one of four formats (``RB3D_COLORPITCH0``
+bits 24:21). The value and the name are *established* (AMD's R3xx guide, which
+defines ten and no more); the width of each lane is a *software expectation*
+(Mesa 26.2.4 pairs the value with a Gallium format, and its sampler format for
+the same bits), and so is that lane C0 is the least significant:
+
+======= ========= ======= ==========================================
+Value   Name      Bytes   Lanes C0, C1, C2, C3, in bits
+======= ========= ======= ==========================================
+6       ARGB8888  4       8, 8, 8, 8
+4       RGB565    2       5, 6, 5 (no alpha lane)
+3       ARGB1555  2       5, 5, 5, 1
+15      ARGB4444  2       4, 4, 4, 4
+======= ========= ======= ==========================================
+
+The shader writes four 8-bit components (``US_OUT_FMT`` format 0, the one Mesa
+writes for every format of 32 bits or less, a *software expectation*); a draw
+with another output format is refused. Each of
+``C0_SEL`` to ``C3_SEL`` picks the channel a lane takes, so Mesa's BGRA order
+(blue in C0) and an RGBA order both work; the selects of the lanes the format
+stores must differ. Values 0, 1, 2, 5 and 14 are R5xx formats and 8 is
+reserved (*established*); 7, 9 to 13 are refused with their name as not
+modelled.
+
+The 8-bit lane is narrowed to the stored width by keeping its top bits, so a
+565 write is the top 5, 6 and 5 bits and the one alpha bit of 1555 is bit 7 of
+the 8-bit alpha. That is *inferred*: AMD names truncate, round and table dither
+for ``RB3D_DITHER_CTL`` and gives no arithmetic, and Mesa writes mode 0. The
+other modes, and ``FG_ALPHA_FUNC`` bit 20, are refused as before.
+
+Bit k of ``RB3D_COLOR_CHANNEL_MASK`` gates stored lane Ck, whatever channel its
+select feeds (a *software expectation*: Mesa's eight mask tables agree with it
+for every format). A bit for a lane the format lacks gates nothing. A mask that
+disables every lane the format stores writes nothing (*established*, the guide).
+
+A blend reads the stored pixel and widens each lane to 8 bits by replicating its
+top bits, an *approximation*: no source says how the buffer widens. A format
+without an alpha lane reads destination alpha 255, also an *approximation*: no
+source says what the buffer returns. The result is narrowed as above. Mesa
+passes a 565 draw's destination-alpha factors through unchanged on a
+little-endian host (a *software expectation*), so only a guest that blends
+that way sees the value.
+
+The macro bit and micro 0, 1 or 2 are accepted where :ref:`the table above
+<sgi-ati-r300-tiled-3d>` has a block for the pixel size; micro 3 is reserved and
+the byte-swap bits (a little-endian guest never sets them) are refused. Mesa
+26.2.4 tiles every 16-bit colour buffer with the square block (*software
+expectation*). The scissor and the frame-buffer extent are cut to whole tile
+rows. Raster-order buffers (the Onyx4 driver's) are unchanged.
 
 The depth buffer
 ----------------
@@ -1168,7 +1212,7 @@ goes on:
   third component of a point's stuffed coordinates (:ref:`sgi-ati-r300-points`).
 - Flat shading (the flat setting of ``GA_COLOR_CONTROL``). A triangle whose
   vertices all carry one colour is drawn by the smooth path and shows that colour.
-- Colour formats other than ``ARGB8888`` (8-bit, 565, 1555, 4444, FP16,
+- Colour formats other than ARGB8888, 565, 1555 and 4444 (8-bit, 64-bit, FP16,
   2101010), fixed-function fog, textures other than 2D in the eight formats
   above, occlusion queries (``SU_REG_DEST``, ``ZB_ZPASS_ADDR``: noted, no result
   is written back), and the flush and busy bits of the cache control registers.
@@ -1599,7 +1643,10 @@ blit of a tiled 64 by 64 buffer, whose copy is the identity and flips when
 whose aperture maps 16 KiB pages to scattered memory, with an invalid entry,
 stands in for the TIOCA to check that the same readback blit, a texture upload,
 a clear and a depth test work in surfaces in system memory
-(:ref:`sgi-ati-r300-gtt`).
+(:ref:`sgi-ati-r300-gtt`). A set of draws into each colour format and tile
+layout checks the stored words, the lane mask and the blends against a small
+model of voyager's format page, and that each format the model lacks is refused
+by name.
 ``tests/qtest/ati-r300-test.c`` reaches the pad, the comparator and the two
 ports through a real card on the SGI :term:`PIC`, screendumps head 0 after
 the registers of a Linux 1024 by 768 mode set, and reads the R420's identity,

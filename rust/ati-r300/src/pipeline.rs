@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! One draw's configuration from the register state, and its vertex side. A bounded subset:
 //! triangle lists, strips and fans; float and byte vertex components; textures, blending, stencil,
-//! clipping, clip rectangles, the alpha test; ARGB8888 colour, 16- or 24-bit linear depth. `Config::capture`
+//! clipping, clip rectangles, the alpha test; 565, 1555, 4444 and ARGB8888 colour, 16- or 24-bit depth. `Config::capture`
 //! refuses what it reads and does not model (the fog blend, Hyper-Z, tiling, dither, ...) with a
 //! reason the engine reports as a note. Fields are AMD's guides; undecided choices are *approximation*.
 
@@ -10,6 +10,7 @@ use crate::clip::ClipVertex;
 use crate::convert::{from_i64, to_fixed, unorm_to_float};
 use crate::mc::Mc;
 use crate::raster::{Vertex, F, LIMIT};
+use crate::rop::ColorFormat;
 use crate::shader::float::FP24;
 use crate::shader::fragment::{self, FragmentProgram, FragmentRegs, FragmentState, TexOp};
 use crate::shader::vertex::{self, VertexProgram, VertexState};
@@ -179,8 +180,9 @@ pub struct Color {
     pub layout: Layout,
     /// Bytes of the dword the four shader components go to (C0..C3 select).
     pub sel: [u32; 4],
-    /// Write enables per colour-buffer byte (blue, green, red, alpha).
+    /// Write enables per stored lane: bit k gates lane Ck, whatever channel feeds it.
     pub mask: u32,
+    pub format: ColorFormat,
 }
 
 /// `ZB_BW_CNTL.ZB_CB_CLEAR`: the Z unit writes each fragment's clear value into colour memory laid
@@ -272,6 +274,24 @@ type R<T> = Result<T, String>;
 
 fn need(ok: bool, what: &str) -> R<()> {
     ok.then_some(()).ok_or_else(|| what.to_string())
+}
+
+/// What a `COLORFORMAT` value this model does not draw to is, for the refusal's note.
+fn format_name(code: u32) -> &'static str {
+    match code {
+        0 => "ARGB10101010, R5xx only",
+        1 => "UV1010, R5xx only",
+        2 => "CI8, R5xx only",
+        5 => "ARGB2101010, R5xx only",
+        7 => "ARGB32323232",
+        8 => "reserved",
+        14 => "I10, R5xx only",
+        9 => "I8",
+        10 => "ARGB16161616",
+        11 | 12 => "YUV422",
+        13 => "UV88",
+        _ => "not a colour format",
+    }
 }
 
 /// The layout of a colour or depth surface from its pitch register's tile bits (macro bit 16,
@@ -409,34 +429,36 @@ impl Config {
             *c = [0, 1, 2, 3].map(|k| r(US_ALU_CONST + 16 * i as u32 + 4 * k) & 0xff_ffff);
         }
 
-        // Render target 0 is ARGB8888 written from four 8-bit components.
+        // Render target 0: four 8-bit components, stored in the buffer's own width.
         let of = r(US_OUT_FMT);
+        let pitch = r(RB3D_COLORPITCH);
+        let code = pitch >> 21 & 15;
+        let format = ColorFormat::from_code(code)
+            .ok_or_else(|| format!("colour buffer format {code} ({})", format_name(code)))?;
         need(
             of & 0x1f == 0,
             "render target 0 output format other than four 8-bit components",
         )?;
         let sel = [8, 10, 12, 14].map(|s| of >> s & 3);
+        let lanes = format.lanes();
         need(
-            (0..4).all(|c| sel.contains(&c)),
+            (0..4).all(|a| (0..a).all(|b| lanes >> a & lanes >> b & 1 == 0 || sel[a] != sel[b])),
             "render target component selects that repeat",
         )?;
-        let pitch = r(RB3D_COLORPITCH);
-        need(
-            pitch >> 21 & 15 == 6,
-            "colour buffer format other than ARGB8888",
-        )?;
         need(pitch >> 19 & 3 == 0, "a byte-swapped colour buffer")?;
+        let bytes = format.bytes();
         let color = Color {
             offset: place(r(RB3D_COLOROFFSET) & !0x1f)?,
             layout: tile_layout(
                 "colour buffer",
-                4,
+                bytes,
                 (pitch >> 1 & 0x1fff) * 2,
                 pitch,
-                &[Micro::Linear, Micro::Tiled],
+                &[Micro::Linear, Micro::Tiled, Micro::Square],
             )?,
             sel,
             mask: r(RB3D_COLOR_CHANNEL_MASK) & 15,
+            format,
         };
         need(
             !color.layout.macro_tiled() || color.offset & 0x7ff == 0,

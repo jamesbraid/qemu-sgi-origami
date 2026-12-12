@@ -7,6 +7,7 @@ mod conformance;
 mod draw;
 mod engine;
 mod faults;
+mod formats;
 mod gtt;
 mod linux;
 mod linux_ib;
