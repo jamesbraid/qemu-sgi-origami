@@ -1585,10 +1585,27 @@ moment the head was enabled, an *approximation*: the pixel clock is not decoded
 from the PLL, and no source says the counter restarts at the enable. A stopped
 head reads zero. The registers are read at the last pump, which a read of any
 of them runs first, as does a read of the frame counter. The bit
-``CRTC_VBLANK_SAVE`` (bit 1) is not modelled. The vertical-blank interrupt of
-the same frame is in :ref:`sgi-ati-r300-interrupts`; it needs a pump at each
-first blank line, which the card asks the machine's virtual clock for, not the
-host's.
+``CRTC_VBLANK_SAVE`` (bit 1) is not modelled.
+
+A page flip in Linux's driver stores the new ``CRTC_OFFSET`` or ``CRTC2_OFFSET``
+(``0x224``, ``0x324``) with bit 31 (``OFFSET_LOCK``, the update lock) set,
+waits for bit 30 (``GUI_TRIG_OFFSET``, update pending) to read set, stores it
+again with bit 31 clear, and treats the
+flip as done once bit 30 reads clear (``linux-sn2`` ``eb5ca12536d3``,
+``drivers/gpu/drm/radeon/r100.c`` lines 152 to 213 and ``radeon_reg.h`` lines
+499 to 505), a *software expectation*; no AMD or voyager page held here defines
+the two bits. The model sets
+bit 30 on a store with the lock bit set, keeps it while the lock is held, and
+clears it at the first blank line after the store that releases the lock,
+*inferred* from the driver's comment that the double-buffered update happens
+inside the vertical blank. A head that is stopped, or shows every line, reports
+no pending update. The new offset shows at once, not at that blank line, an
+*approximation*. Without the flag the driver's wait for it ran to its 100 ms
+poll limit, which took 2 to 3 seconds of guest time in a model run.
+
+The vertical-blank interrupt of the same frame is in
+:ref:`sgi-ati-r300-interrupts`; it needs a pump at each first blank line, which
+the card asks the machine's virtual clock for, not the host's.
 
 ``0xd18`` and ``0xd1c`` hold the DAC's signature of the picture while
 ``DAC_CNTL`` (``0x58``) bits 19 and 20 are both set: blue in ``0xd18`` bits 9:0,
