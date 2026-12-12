@@ -957,9 +957,9 @@ TCG as before.
   woken processor, because the in-kernel local APIC takes the write; a reset
   or a quieter host starts again.
 
-- The engine's four buffer windows are memory-mapped I/O. Every CPU store
-  to them is a VM exit: a Quake II timed demo took 58 million of them
-  on the model. The machine asks KVM to queue those stores
+- The engine's three buffer windows (ids 2, 5 and 6) are memory-mapped I/O.
+  Every CPU store to them is a VM exit. With one vCPU and no trace file the
+  pool window is RAM and costs none. The machine asks KVM to queue those stores
   (*approximation*). The queue is flushed, in
   order, before any access to the register file or the pool-flush window,
   before a read of a window, before the engine's poll timer runs, before
