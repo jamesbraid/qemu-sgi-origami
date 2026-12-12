@@ -439,6 +439,7 @@ impl Config {
             of & 0x1f == 0,
             "render target 0 output format other than four 8-bit components",
         )?;
+        need(of >> 16 & 15 == 0, "a signed render target output")?;
         let sel = [8, 10, 12, 14].map(|s| of >> s & 3);
         let lanes = format.lanes();
         need(
