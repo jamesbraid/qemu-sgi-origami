@@ -1474,7 +1474,8 @@ static void test_status_takes_are_exclusive(void)
     uint64_t *taken[2];
     Program p = { .image = image };
     unsigned int idle, to_b, launch_loop, spin, b_loop;
-    uint64_t total = 0;
+    uint64_t total;
+    gint64 deadline;
     QTestState *s;
 
     if (!qtest_has_accel("tcg")) {
@@ -1532,18 +1533,27 @@ static void test_status_takes_are_exclusive(void)
     qtest_writeq(s, BEDROCK_LOCAL + 0x780008, UINT64_C(0x41));
     qtest_qmp_assert_success(s, "{'execute':'cont'}");
     wait_mark(s, BEDROCK_LOCAL + PI_RT_COMPARE_A, CLAIM_MARK);
-    /* Let the other processor's last count land. */
-    g_usleep(500000);
+    /* A preempted vCPU can file its last count seconds after the mark. */
     for (unsigned int who = 0; who < 2; who++) {
         taken[who] = g_malloc0(CLAIM_LAPS * CLAIM_IDS * 8);
-        qtest_memread(s, CLAIM_A + who * (CLAIM_B - CLAIM_A), taken[who],
-                      CLAIM_LAPS * CLAIM_IDS * 8);
     }
-    for (unsigned int i = 0; i < CLAIM_LAPS * CLAIM_IDS; i++) {
-        uint64_t n = ldq_be_p(&taken[0][i]) + ldq_be_p(&taken[1][i]);
+    deadline = g_get_monotonic_time() + 30 * G_TIME_SPAN_SECOND;
+    for (;;) {
+        total = 0;
+        for (unsigned int who = 0; who < 2; who++) {
+            qtest_memread(s, CLAIM_A + who * (CLAIM_B - CLAIM_A), taken[who],
+                          CLAIM_LAPS * CLAIM_IDS * 8);
+        }
+        for (unsigned int i = 0; i < CLAIM_LAPS * CLAIM_IDS; i++) {
+            uint64_t n = ldq_be_p(&taken[0][i]) + ldq_be_p(&taken[1][i]);
 
-        g_assert_cmpuint(n, <=, 1);
-        total += n;
+            g_assert_cmpuint(n, <=, 1);
+            total += n;
+        }
+        if (total >= CLAIM_PAIRS || g_get_monotonic_time() > deadline) {
+            break;
+        }
+        g_usleep(10000);
     }
     g_test_message("replies taken: %" PRIu64 " of %u launch pairs", total,
                    CLAIM_PAIRS);
