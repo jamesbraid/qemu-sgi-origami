@@ -9,6 +9,7 @@
 #include <sys/socket.h>
 #include "block/thread-pool.h"
 #include "qemu/bswap.h"
+#include "qemu/error-report.h"
 #include "qemu/main-loop.h"
 #include "qemu/sockets.h"
 #include "ui/display-shm-priv.h"
@@ -26,37 +27,75 @@ static GMutex hold_lock;
 static GCond hold_cond;
 static bool hold;
 
+/* Write-often first, then write-rarely: the viewer takes either. */
+static const uint64_t cpu_write[] = {
+    AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN,
+    AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY,
+};
+
+static void desc_append(GString *s, const AHardwareBuffer_Desc *d)
+{
+    g_string_append_printf(s, "%ux%u layers %u format %u usage 0x%" PRIx64,
+                           d->width, d->height, d->layers, d->format,
+                           d->usage);
+}
+
 /* readable: x-test viewers read the pixels back on the CPU. */
 bool dshm_ahb_slot_new(uint32_t width, uint32_t height, bool readable,
                        DisplayShmGpuSlot *out)
 {
-    AHardwareBuffer_Desc want = {
-        .width = width,
-        .height = height,
-        .layers = 1,
-        .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
-        .usage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN |
-                 AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
-                 (readable ? AHARDWAREBUFFER_USAGE_CPU_READ_RARELY : 0),
-    };
-    AHardwareBuffer_Desc got;
-    AHardwareBuffer *buffer;
+    g_autoptr(GString) why = g_string_new(NULL);
 
-    if (AHardwareBuffer_allocate(&want, &buffer)) {
-        return false;
+    for (unsigned i = 0; i < ARRAY_SIZE(cpu_write); i++) {
+        AHardwareBuffer_Desc want = {
+            .width = width,
+            .height = height,
+            .layers = 1,
+            .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+            .usage = cpu_write[i] | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+                     (readable ? AHARDWAREBUFFER_USAGE_CPU_READ_RARELY : 0),
+        };
+        AHardwareBuffer_Desc got;
+        AHardwareBuffer *buffer;
+        uint64_t cpu;
+        int ret;
+
+        g_string_append(why, i ? "; " : "");
+        desc_append(why, &want);
+        if (!AHardwareBuffer_isSupported(&want)) {
+            g_string_append(why, ": not supported");
+            continue;
+        }
+        ret = AHardwareBuffer_allocate(&want, &buffer);
+        if (ret) {
+            g_string_append_printf(why, ": allocate returned %d", ret);
+            continue;
+        }
+        AHardwareBuffer_describe(buffer, &got);
+        /* the viewer's own rule for a buffer's usage */
+        cpu = got.usage & AHARDWAREBUFFER_USAGE_CPU_WRITE_MASK;
+        if (got.width != width || got.height != height || got.stride < width ||
+            got.format != want.format ||
+            (cpu != AHARDWAREBUFFER_USAGE_CPU_WRITE_RARELY &&
+             cpu != AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN) ||
+            !(got.usage & AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE)) {
+            g_string_append_printf(why, ": got width %u height %u stride %u "
+                                   "format %u usage 0x%" PRIx64,
+                                   got.width, got.height, got.stride,
+                                   got.format, got.usage);
+            AHardwareBuffer_release(buffer);
+            continue;
+        }
+        *out = (DisplayShmGpuSlot) {
+            .kind = DSHM_GPU_AHB, .width = width, .height = height,
+            .stride = got.stride * 4, .fourcc = DSHM_FOURCC_AB24,
+            .handle = (intptr_t)buffer, .fence = -1,
+        };
+        return true;
     }
-    AHardwareBuffer_describe(buffer, &got);
-    if (got.width != width || got.height != height || got.stride < width ||
-        got.format != want.format) {
-        AHardwareBuffer_release(buffer);
-        return false;
-    }
-    *out = (DisplayShmGpuSlot) {
-        .kind = DSHM_GPU_AHB, .width = width, .height = height,
-        .stride = got.stride * 4, .fourcc = DSHM_FOURCC_AB24,
-        .handle = (intptr_t)buffer, .fence = -1,
-    };
-    return true;
+    error_report("display-shm: android.ahb: no %ux%u buffer: %s", width,
+                 height, why->str);
+    return false;
 }
 
 void dshm_ahb_slot_drop(int64_t handle)
@@ -112,6 +151,7 @@ static int ahb_draw_worker(void *opaque)
 {
     AhbDraw *d = opaque;
     AHardwareBuffer_Desc desc;
+    uint64_t usage;
     uint32_t *dst;
     int ret;
 
@@ -121,9 +161,13 @@ static int ahb_draw_worker(void *opaque)
     }
     g_mutex_unlock(&hold_lock);
     AHardwareBuffer_describe(d->buffer, &desc);
-    ret = AHardwareBuffer_lock(d->buffer, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN,
-                               -1, NULL, (void **)&dst);
+    /* a lock may ask for no more than the buffer was made with */
+    usage = desc.usage & AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN;
+    ret = AHardwareBuffer_lock(d->buffer, usage, -1, NULL, (void **)&dst);
     if (ret) {
+        error_report("display-shm: android.ahb: lock for write returned %d "
+                     "(buffer usage 0x%" PRIx64 ", lock 0x%" PRIx64 ")", ret,
+                     desc.usage, usage);
         return ret;
     }
     for (uint32_t y = 0; y < d->height; y++) {
@@ -139,7 +183,11 @@ static int ahb_draw_worker(void *opaque)
         }
     }
     /* No fence: this returns once the buffer's contents are final. */
-    return AHardwareBuffer_unlock(d->buffer, NULL);
+    ret = AHardwareBuffer_unlock(d->buffer, NULL);
+    if (ret) {
+        error_report("display-shm: android.ahb: unlock returned %d", ret);
+    }
+    return ret;
 }
 
 static void ahb_draw_done(void *opaque, int ret)
