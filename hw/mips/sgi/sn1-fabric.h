@@ -68,6 +68,9 @@ SN1FabricEndpoint *sn1_fabric_peer(SN1FabricEndpoint *endpoint);
 unsigned int sn1_fabric_number(SN1FabricEndpoint *endpoint);
 SN1FabricEndpoint *sn1_fabric_claimant(SN1FabricEndpoint *endpoint,
                                       unsigned int number);
+/* Changes whenever a number's claimant may have moved. */
+unsigned int sn1_fabric_routes_generation(void);
+void sn1_fabric_routes_changed(void);
 void sn1_fabric_update_claims(SN1FabricEndpoint *endpoint);
 void sn1_fabric_place_view(SN1FabricEndpoint *endpoint,
                           MemoryRegion claim[SN1_FABRIC_SPACES]

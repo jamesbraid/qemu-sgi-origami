@@ -143,6 +143,19 @@ static SN1FabricEndpoint *sn1_fabric_route(SN1FabricEndpoint *endpoint,
         sgi_bedrock_node_number(target->bedrock) == number ? target : NULL;
 }
 
+/* Starts at 1, so a zeroed cache entry never matches. */
+static unsigned int sn1_fabric_generation = 1;
+
+unsigned int sn1_fabric_routes_generation(void)
+{
+    return qatomic_load_acquire(&sn1_fabric_generation);
+}
+
+void sn1_fabric_routes_changed(void)
+{
+    qatomic_inc(&sn1_fabric_generation);
+}
+
 SN1FabricEndpoint *sn1_fabric_claimant(SN1FabricEndpoint *endpoint,
                                       unsigned int number)
 {
@@ -609,6 +622,7 @@ static void sn1_memory_mappings_derive(SN1MemoryMappings *maps,
     uint64_t size = 0;
     bool enabled = false, wanted = false;
 
+    sn1_fabric_routes_changed();
     if (!maps || maps->stopped) {
         return;
     }

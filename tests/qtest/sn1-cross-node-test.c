@@ -2763,7 +2763,8 @@ static void test_prom_copy_live_node(gconstpointer opaque)
 #define DIRECTORY_GO (DIRECTORY_FLAGS + 0x38)
 #define DIRECTORY_READY (DIRECTORY_FLAGS + 0x40)
 
-static char *create_remote_directory_prom(void)
+/* With @warm, first name the line @warm times while still numbered 0. */
+static char *create_remote_directory_prom(unsigned int warm)
 {
     g_autoptr(GError) error = NULL;
     g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
@@ -2822,6 +2823,33 @@ static char *create_remote_directory_prom(void)
     for (unsigned int i = 0; i < ARRAY_SIZE(code); i++) {
         stl_be_p(image + 0x400 + 4 * i, code[i]);
     }
+    if (warm) {
+        const uint32_t stub[] = {
+            mips_lui(10, 0xa800),                /* lui t2, 0xa800 */
+            mips_dsll32(10, 10),                 /* dsll32 t2, t2, 0 */
+            mips_lui(11, 0x0058),                /* lui t3, 0x0058 */
+            mips_daddu(10, 10, 11),              /* daddu t2, t2, t3 */
+            mips_ori(9, 0, warm),                /* ori t1, zero, warm */
+            mips_cache(0x17, 10, 0),             /* cache HitWBInv(S), 0(t2) */
+            mips_daddiu(9, 9, -1),               /* daddiu t1, t1, -1 */
+            mips_branch(MIPS_OPC_BNE, 9, 0, -3), /* bne t1, zero, cache */
+            mips_nop(),
+            mips_ori(11, 0, 1),                  /* ori t3, zero, 1 */
+            mips_sd(11, 8, 0x40),                /* sd t3, 0x40(t0) -- ready */
+            mips_branch(MIPS_OPC_BEQ, 0, 0,      /* b go */
+                        (0x448 - 0x630) / 4),
+            mips_nop(),
+        };
+
+        g_assert_cmpuint(warm, <=, 0xffff);
+        /* Replace the ready store with a branch to the naming loop. */
+        stl_be_p(image + 0x440, mips_branch(MIPS_OPC_BEQ, 0, 0,
+                                            (0x600 - 0x444) / 4));
+        stl_be_p(image + 0x444, mips_nop());
+        for (unsigned int i = 0; i < ARRAY_SIZE(stub); i++) {
+            stl_be_p(image + 0x600 + 4 * i, stub[i]);
+        }
+    }
     fd = g_file_open_tmp("sn1-cross-node-directory-XXXXXX.bin", &path,
                          &error);
     g_assert_no_error(error);
@@ -2830,20 +2858,15 @@ static char *create_remote_directory_prom(void)
     return path;
 }
 
-static void test_remote_reader_in_the_directory(void)
+static QTestState *remote_directory_ready(unsigned int warm, char **prom)
 {
-    g_autofree char *prom = NULL;
     g_autofree char *quoted = NULL;
     QTestState *qts;
     uint64_t value = 0;
     SgiWait w;
 
-    if (!qtest_has_accel("tcg")) {
-        g_test_skip("TCG is unavailable");
-        return;
-    }
-    prom = create_remote_directory_prom();
-    quoted = g_shell_quote(prom);
+    *prom = create_remote_directory_prom(warm);
+    quoted = g_shell_quote(*prom);
     qts = qtest_initf(MACHINE_ARGS " -bios %s -accel tcg,thread=multi "
                       "-no-shutdown -S", quoted);
     qtest_writeq(qts, BEDROCK_LOCAL + MD_MEMORY_CONFIG, MD_INSTALLED_PAIR0);
@@ -2865,6 +2888,20 @@ static void test_remote_reader_in_the_directory(void)
         sgi_wait_pause(&w, 10000);
     }
     g_assert_cmphex(value, ==, 1);
+    return qts;
+}
+
+static void check_remote_reader_in_the_directory(unsigned int warm)
+{
+    g_autofree char *prom = NULL;
+    QTestState *qts;
+    SgiWait w;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    qts = remote_directory_ready(warm, &prom);
     set_node_number(qts, 1, 1);
     qtest_writeq(qts, DIRECTORY_GO, UINT64_C(1) << 32);
     sgi_wait_start(&w, "remote directory done");
@@ -2878,6 +2915,207 @@ static void test_remote_reader_in_the_directory(void)
     g_assert_cmphex(qtest_readq(qts, DIRECTORY_BEFORE) & 0xff1f, ==, 0);
     g_assert_cmphex(qtest_readq(qts, DIRECTORY_AFTER) & 0xff1f,
                     ==, 0x0801);
+    qtest_quit(qts);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
+static void test_remote_reader_in_the_directory(void)
+{
+    check_remote_reader_in_the_directory(0);
+}
+
+/* A home remembered from before a renumbering must not outlive it. */
+static void test_renumbering_moves_a_cache_instructions_home(void)
+{
+    check_remote_reader_in_the_directory(1);
+}
+
+/* IRIX flushes pages a line at a time: one route walk, not one per line. */
+static void test_cache_instructions_resolve_the_home_once(void)
+{
+    g_autofree char *prom = NULL;
+    QTestState *qts;
+    QDict *reply;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    qts = remote_directory_ready(4096, &prom);
+    reply = qtest_qmp(qts, "{'execute':'qom-get','arguments':{"
+                      "'path':'/machine/node1','property':'home-lookups'}}");
+    g_assert_true(qdict_haskey(reply, "return"));
+    g_assert_cmpuint(qdict_get_int(reply, "return"), <=, 2);
+    qobject_unref(reply);
+    qtest_quit(qts);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
+/*
+ * Every processor on a node not numbered 0 names, in a loop, a line of number
+ * 0 (with @by_slot, of number 0 or 1 by its slot's low bit).
+ */
+static char *create_home_loop_prom(bool by_slot)
+{
+    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    g_autoptr(GError) error = NULL;
+    const uint32_t setup[] = {
+        mips_mfc0(12, 12), mips_ori(12, 12, 0x80), mips_mtc0(12, 12),
+        mips_nop(),
+        mips_lui(8, 0x9200), mips_dsll32(8, 8),       /* t0: local I/O */
+        mips_lui(11, 0x0160), mips_daddu(9, 8, 11),   /* t1: LB revision */
+        mips_lui(10, 0xa800), mips_dsll32(10, 10),
+        mips_lui(11, 0x0058), mips_daddu(10, 10, 11), /* t2: the line */
+    };
+    const uint32_t slot[] = {
+        mips_lui(11, 0x0100), mips_daddu(11, 8, 11),
+        mips_ld(11, 11, 0x20), mips_andi(11, 11, 1),  /* slot bit 0 */
+        mips_dsll32(11, 11), mips_dsll(11, 11, 1),    /* as a node number */
+        mips_daddu(10, 10, 11),
+    };
+    const uint32_t loop[] = {
+        mips_ld(13, 9, 0), mips_dsrl32(13, 13), mips_andi(13, 13, 0xff),
+        mips_branch(MIPS_OPC_BEQ, 13, 0, -4), mips_nop(),
+        mips_cache(0x17, 10, 0),                      /* HitWBInv(S) */
+        mips_branch(MIPS_OPC_BEQ, 0, 0, -7), mips_nop(),
+    };
+    unsigned int at = 0x400;
+    char *path = NULL;
+    int fd;
+
+    stl_be_p(image, mips_branch(MIPS_OPC_BEQ, 0, 0, 0xff));
+    for (unsigned int offset = 0x200; offset <= 0x380; offset += 0x80) {
+        stl_be_p(image + offset, mips_branch(MIPS_OPC_BEQ, 0, 0, -1));
+    }
+    for (unsigned int i = 0; i < ARRAY_SIZE(setup); i++, at += 4) {
+        stl_be_p(image + at, setup[i]);
+    }
+    for (unsigned int i = 0; by_slot && i < ARRAY_SIZE(slot); i++, at += 4) {
+        stl_be_p(image + at, slot[i]);
+    }
+    for (unsigned int i = 0; i < ARRAY_SIZE(loop); i++, at += 4) {
+        stl_be_p(image + at, loop[i]);
+    }
+    fd = g_file_open_tmp("sn1-cross-node-home-XXXXXX.bin", &path, &error);
+    g_assert_no_error(error);
+    g_assert_cmpint(write(fd, image, PROM_SIZE), ==, (ssize_t)PROM_SIZE);
+    g_assert_cmpint(close(fd), ==, 0);
+    return path;
+}
+
+static uint64_t home_lookups(QTestState *qts, unsigned int node)
+{
+    g_autofree char *path = g_strdup_printf("/machine/node%u", node);
+    QDict *reply = qtest_qmp(qts, "{'execute':'qom-get','arguments':{"
+                             "'path':%s,'property':'home-lookups'}}", path);
+    uint64_t lookups;
+
+    g_assert_true(qdict_haskey(reply, "return"));
+    lookups = qdict_get_int(reply, "return");
+    qobject_unref(reply);
+    return lookups;
+}
+
+/* Lookups made over a settled stretch of the loop, and whether any were. */
+static uint64_t home_lookups_settled(QTestState *qts, unsigned int node)
+{
+    uint64_t before;
+
+    g_usleep(200000);
+    before = home_lookups(qts, node);
+    g_usleep(200000);
+    return home_lookups(qts, node) - before;
+}
+
+/* The four-node routed machine with node n numbered n, processors looping. */
+static QTestState *home_loop_routed_start(bool by_slot, char **prom)
+{
+    g_autofree char *quoted = NULL;
+    QTestState *qts;
+
+    *prom = create_home_loop_prom(by_slot);
+    quoted = g_shell_quote(*prom);
+    qts = qtest_initf(TWO_ROUTER_ARGS " -bios %s -accel tcg,thread=multi "
+                      "-no-shutdown -S", quoted);
+    for (unsigned int node = 0; node < 4; node++) {
+        bte_cpu_writeq(qts, node * 4, BEDROCK_LOCAL + MD_MEMORY_CONFIG,
+                       MD_BANK0_512MB);
+    }
+    for (unsigned int node = 1; node < 4; node++) {
+        bte_cpu_writeq(qts, node * 4, BEDROCK_LOCAL + LB_REVISION,
+                       (uint64_t)node << REVISION_NODE_SHIFT);
+    }
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    return qts;
+}
+
+/* A cable going down on a router-less pair moves the home: look it up again. */
+static void test_cable_change_drops_the_remembered_home(void)
+{
+    g_autofree char *prom = NULL;
+    g_autofree char *quoted = NULL;
+    QTestState *qts;
+    uint64_t before;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    prom = create_home_loop_prom(false);
+    quoted = g_shell_quote(prom);
+    qts = qtest_initf(MACHINE_ARGS " -bios %s -accel tcg,thread=multi "
+                      "-no-shutdown -S", quoted);
+    qtest_writeq(qts, BEDROCK_LOCAL + MD_MEMORY_CONFIG, MD_INSTALLED_PAIR0);
+    peer_access(qts, MD_MEMORY_CONFIG, true, MD_INSTALLED_PAIR0);
+    set_node_number(qts, 1, 1);
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    g_assert_cmpuint(home_lookups_settled(qts, 1), ==, 0);
+    before = home_lookups(qts, 1);
+    g_assert_cmpuint(before, >, 0);
+    qtest_qom_set_bool(qts, CABLE_PATH, "down", true);
+    g_usleep(200000);
+    g_assert_cmpuint(home_lookups(qts, 1), >, before);
+    qtest_quit(qts);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
+/* A router table write that turns the route to number 0: look it up again. */
+static void test_router_route_change_drops_the_remembered_home(void)
+{
+    g_autofree char *prom = NULL;
+    QTestState *qts;
+    uint64_t before;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    qts = home_loop_routed_start(false, &prom);
+    bte_cpu_writeq(qts, 8, BEDROCK_LOCAL + NI_LOCAL_ROUTE(0), 7);
+    g_assert_cmpuint(home_lookups_settled(qts, 2), ==, 0);
+    before = home_lookups(qts, 2);
+    for (unsigned int link = 2; link <= 3; link++) {
+        cpu_vector_write(qts, 8, 0, ROUTER_LOCAL_TABLE(link, 0), 1);
+    }
+    g_usleep(200000);
+    g_assert_cmpuint(home_lookups(qts, 2), >, before);
+    qtest_quit(qts);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
+/* Two processors of one node naming different numbers keep separate homes. */
+static void test_each_processor_remembers_its_own_home(void)
+{
+    g_autofree char *prom = NULL;
+    QTestState *qts;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+    qts = home_loop_routed_start(true, &prom);
+    g_assert_cmpuint(home_lookups_settled(qts, 2), ==, 0);
+    g_assert_cmpuint(home_lookups(qts, 2), <, 64);
     qtest_quit(qts);
     g_assert_cmpint(unlink(prom), ==, 0);
 }
@@ -5789,6 +6027,16 @@ int main(int argc, char **argv)
                    test_router_l1_starts_off_when_its_l1_does);
     qtest_add_func("sn1/cross-node/remote-reader-in-the-directory",
                    test_remote_reader_in_the_directory);
+    qtest_add_func("sn1/cross-node/renumbering-moves-a-cache-instructions-"
+                   "home", test_renumbering_moves_a_cache_instructions_home);
+    qtest_add_func("sn1/cross-node/cache-instructions-resolve-the-home-once",
+                   test_cache_instructions_resolve_the_home_once);
+    qtest_add_func("sn1/cross-node/cable-change-drops-the-remembered-home",
+                   test_cable_change_drops_the_remembered_home);
+    qtest_add_func("sn1/cross-node/router-route-change-drops-the-remembered-"
+                   "home", test_router_route_change_drops_the_remembered_home);
+    qtest_add_func("sn1/cross-node/each-processor-remembers-its-own-home",
+                   test_each_processor_remembers_its_own_home);
     qtest_add_func("sn1/cross-node/equal-numbers-stay-local",
                    test_equal_numbers_stay_local);
     qtest_add_func("sn1/cross-node/numbered-nodes-reach-each-other",

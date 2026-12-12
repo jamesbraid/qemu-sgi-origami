@@ -57,6 +57,12 @@ typedef struct SN1PromView {
     const char *name;
 } SN1PromView;
 
+typedef struct SN1NodeHome {
+    unsigned int generation;    /* sn1_fabric_routes_generation() then */
+    unsigned int number;
+    struct SN1NodeState *home;
+} SN1NodeHome;
+
 typedef struct SN1NodeState {
     SysBusDevice parent_obj;
 
@@ -318,6 +324,10 @@ typedef struct SN1NodeState {
     bool cable_notifier_added;
     SN1FabricEndpoint endpoint;
     SN1MemoryMappings *memory_mappings;
+    /* Each processor's last cache-instruction home, by requester bits 2:0. */
+    SN1NodeHome home_cache[8];
+    /* Not migrated: how often that home was resolved afresh, for tests. */
+    uint64_t home_lookups;
     SN1FabricProcessorView ni_processor[SGI_SN1_NODE_MAX_CPUS][SN1_NODE_SPACES];
     SN1FabricProcessorView ni_fabric_memory;
     MemoryRegion ni_memory_view[SGI_SN1_NODE_MAX_CPUS][2];
