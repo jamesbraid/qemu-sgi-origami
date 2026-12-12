@@ -90,6 +90,8 @@ struct SGICobaltEngineState {
     uint64_t pool_gen;
     uint32_t pool_bytes;
     uint64_t pool_base[COBALT_POOL_TILES];
+    /* cobalt_pool_sync's scratch: on the stack it is zero-filled per call. */
+    uint64_t pool_scan[COBALT_POOL_TILES];
     MemoryRegion *pool_tile[COBALT_POOL_TILES];
     uint64_t trapped;
     uint64_t tile_maps;
@@ -101,7 +103,7 @@ struct SGICobaltEngineState {
  */
 static void cobalt_pool_sync(SGICobaltEngineState *s)
 {
-    uint64_t base[COBALT_POOL_TILES];
+    uint64_t *base = s->pool_scan;
     uint32_t bytes = 0;
     bool open = false;
 
