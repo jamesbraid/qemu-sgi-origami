@@ -179,8 +179,11 @@ jobs:
         if: ${{ steps.scope.outputs.batch != 'true' && steps.scope.outputs.build != 'true' }}
         run: |
           echo "script and model suites" > "$CI_STEP"
+          # The Rust crates' path dependencies on the engine wrap exist only
+          # after Meson fetches it, which a build-less run never does.
           bash scripts/ci/runner-setup run -v "$WORKSPACE_VOLUME:/src" -w /src \
-              "$IMAGE_ID" python3 scripts/ci/sgi-check scripts
+              "$IMAGE_ID" sh -euc 'meson subprojects download sgi-engines
+                                   exec python3 scripts/ci/sgi-check scripts'
 
       - name: fetch SGI test assets
         if: ${{ steps.scope.outputs.build == 'true' }}
