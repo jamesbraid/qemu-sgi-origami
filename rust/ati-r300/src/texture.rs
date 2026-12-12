@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The texture unit: 2D point or bilinear lookups, with mipmaps, from linear or tiled textures in
-//! board memory (AMD R3xx guide, `TX_*` and `US_TEX_INST`). Formats 8, 16, 8_8, 16_16, 5_6_5, 4_4_4_4,
-//! 1_5_5_5, 8_8_8_8, 16_16_16_16; repeat, mirror, clamp, border. Rows align to 32 bytes unless
-//! `TXPITCH_EN` (R5xx guide 4.1, a software expectation here); a mipmap chain is contiguous from the largest level, each
-//! level aligned like a planar image (R5xx guide 4.5). Anything else is refused with a reason (see
-//! `capture`). Lookups run on the host between indirection levels, so CPU and GPU agree.
+//! board memory (AMD R3xx guide, `TX_*` and `US_TEX_INST`). Formats 0 to 14
+//! (`layout`); repeat, mirror, clamp, border. Rows align to 32 bytes unless
+//! `TXPITCH_EN` (R5xx guide 4.1, a software expectation here); a mipmap chain is contiguous from
+//! the largest level, each level aligned like a planar image (R5xx guide 4.5). Anything else is
+//! refused with a reason (see `capture`). Lookups run on the host between indirection levels, so
+//! CPU and GPU agree.
 //! A tiled chain is placed as Mesa places it (`chain`).
 //! *Approximation*: coordinates scale in fp24 and convert with 8 fractional bits; 8-bit bilinear
 //! weights round to nearest; texels widen to fp24 by truncating division; a channel the format
@@ -99,12 +100,18 @@ fn layout(fmt: u32) -> Option<(usize, [u32; 4])> {
     Some(match fmt {
         0 => (1, [8, 0, 0, 0]),
         1 => (2, [16, 0, 0, 0]),
+        2 => (1, [4, 4, 0, 0]),
         3 => (2, [8, 8, 0, 0]),
         4 => (4, [16, 16, 0, 0]),
+        5 => (1, [2, 3, 3, 0]),
         6 => (2, [5, 6, 5, 0]),
+        7 => (2, [5, 5, 6, 0]),
+        8 => (4, [10, 11, 11, 0]),
+        9 => (4, [11, 11, 10, 0]),
         10 => (2, [4, 4, 4, 4]),
         11 => (2, [5, 5, 5, 1]),
         12 => (4, [8, 8, 8, 8]),
+        13 => (4, [10, 10, 10, 2]),
         14 => (8, [16, 16, 16, 16]),
         _ => return None,
     })

@@ -305,3 +305,91 @@ fn a_bilinear_lookup_of_a_16_bit_texture_keeps_16_bits_of_precision() {
         assert_eq!(got as i64, want, "pixel {x}");
     }
 }
+
+/// Every `TXFORMAT` the unit reads: code, bytes and the bits of components 0 to 3, from the
+/// guide's names (`TX_FMT_5_6_5` lists component 2 first).
+const FORMATS: [(u32, u32, [u32; 4]); 15] = [
+    (0, 1, [8, 0, 0, 0]),
+    (1, 2, [16, 0, 0, 0]),
+    (2, 1, [4, 4, 0, 0]),
+    (3, 2, [8, 8, 0, 0]),
+    (4, 4, [16, 16, 0, 0]),
+    (5, 1, [2, 3, 3, 0]),
+    (6, 2, [5, 6, 5, 0]),
+    (7, 2, [5, 5, 6, 0]),
+    (8, 4, [10, 11, 11, 0]),
+    (9, 4, [11, 11, 10, 0]),
+    (10, 2, [4, 4, 4, 4]),
+    (11, 2, [5, 5, 5, 1]),
+    (12, 4, [8, 8, 8, 8]),
+    (13, 4, [10, 10, 10, 2]),
+    (14, 8, [16, 16, 16, 16]),
+];
+
+/// A component of `n` bits is `v / (2^n - 1)` to the shader. The 16-bit target shows it to within
+/// one step: the sampler truncates the float to fp24 and the target rounds.
+#[test]
+fn every_format_splits_its_components_at_the_widths_the_guide_names() {
+    for (code, bytes, bits) in FORMATS {
+        let data = texels(bytes);
+        for lay in [(false, 0), (true, 1)]
+            .into_iter()
+            .filter(|&l| fits(bytes, l))
+        {
+            // Lane k of the output shows component k; absent components show 0.
+            let t = Tex {
+                code,
+                bytes,
+                layout: lay,
+                sel: [3, 0, 1, 2],
+            };
+            let mut b = bench();
+            put_texture(&b, &t, &data);
+            sample(&mut b, &t, &target(10, (false, 0), out_fmt(C4_16, RGBA)));
+            assert_eq!(b.notes(), Vec::<String>::new(), "format {code}");
+            let mem = b.board.bytes();
+            let l = layout(8, false, 0);
+            for y in 0..H {
+                for x in 0..W {
+                    let raw = data[(y * W + x) as usize];
+                    let got = stored(&mem, &l, x, y);
+                    let mut sh = 0;
+                    for (k, &n) in bits.iter().enumerate() {
+                        let lane = (got >> (16 * k)) & 0xffff;
+                        let want = if n == 0 {
+                            0.0
+                        } else {
+                            let v = (raw >> sh) & ((1 << n) - 1);
+                            v as f64 * 65535.0 / ((1u64 << n) - 1) as f64
+                        };
+                        assert!(
+                            (lane as f64 - want).abs() <= 1.0,
+                            "format {code} {lay:?} ({x},{y}) component {k}: {lane} against {want}"
+                        );
+                        sh += n;
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn texture_codes_the_unit_does_not_read_are_refused_by_number() {
+    for code in 15..32 {
+        let t = Tex {
+            code,
+            bytes: 4,
+            layout: (false, 0),
+            sel: [3, 0, 1, 2],
+        };
+        let mut b = bench();
+        sample(&mut b, &t, &target(6, (false, 0), out_fmt(0, BGRA)));
+        let notes = b.notes().join("\n");
+        assert!(
+            notes.contains(&format!("texture 0: format {code}")),
+            "{code}: {notes}"
+        );
+        assert!(b.board.bytes().iter().all(|&v| v == 0), "{code}");
+    }
+}
