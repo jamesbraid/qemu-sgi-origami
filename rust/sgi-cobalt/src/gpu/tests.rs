@@ -1314,6 +1314,61 @@ fn settling_the_processor_lands_the_pixels_of_plain_nodes() {
     }
 }
 
+/// A settle of an idle processor still lands the pixels of plain nodes, which no marker asked for:
+/// `quiesce` (stop, save, reset) settles, and RAM is read right after.
+#[test]
+fn a_settle_of_an_idle_processor_lands_the_pixels_of_plain_nodes() {
+    let Some(a) = adapter() else { return };
+    let t = |x: f32| {
+        tri(
+            TEST | WRITE | mode::SMOOTH,
+            7,
+            [
+                Vtx(x, 10.0, 0.5, RED),
+                Vtx(x + 40.0, 10.0, 0.5, GREEN),
+                Vtx(x, 50.0, 0.5, BLUE),
+            ],
+        )
+    };
+    let nodes = packets(&Setup::default(), &[t(10.0), t(70.0)]);
+    let (cpu, _) = run(noisy(5), &nodes, None);
+    let mut bytes = noisy(5);
+    place(&mut bytes, &nodes, false);
+    let ram = Arc::new(Mutex::new(Ram {
+        bytes,
+        log: Vec::new(),
+    }));
+    let mut e = Engine::new();
+    e.install_gpu(new_gpu(&a, POOL_PAGES));
+    let outbox = Arc::new(sgi_engine::Outbox::new(None));
+    let p = crate::pipeline::Pipeline::new(e, RamHost(ram.clone()), outbox, None);
+    let f = &p.front;
+    program(&mut |off, v| f.write(off, v as u32));
+    f.write(EXEC, EXEC_START);
+    let t0 = std::time::Instant::now();
+    while !(0..nodes.len())
+        .all(|i| ram.lock().unwrap().bytes[POOL as usize + i * 128 * 32] & 1 == 0)
+    {
+        assert!(
+            t0.elapsed().as_secs() < 120,
+            "the nodes were never handed back"
+        );
+        std::thread::yield_now();
+    }
+    while !f.settled() {
+        std::thread::yield_now();
+    }
+    // Let the processor park: it has nothing pushed, and the pixels are still in the pool.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(f.settle(std::time::Duration::from_secs(120)));
+    let got = ram.lock().unwrap();
+    let screen = |b: &[u8]| b[SCREEN as usize..][..24 * 0x10000].to_vec();
+    assert!(
+        screen(&got.bytes) == screen(&cpu.bytes),
+        "settle returned before the pixels were written back"
+    );
+}
+
 #[test]
 fn a_ring_back_to_a_held_node_does_not_run_it_twice() {
     let Some(a) = adapter() else { return };

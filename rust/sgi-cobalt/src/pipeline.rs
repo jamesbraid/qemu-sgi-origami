@@ -187,6 +187,8 @@ pub struct Front {
     /// A caller waits for the engine to settle: the GPU back end's stores must be in guest RAM
     /// too, which a plain node's hand-back does not promise.
     drain: AtomicBool,
+    /// The GPU back end holds stores guest RAM lacks, or a step that may make some is running.
+    dirty: AtomicBool,
     why: Mutex<Option<String>>,
     exit: AtomicBool,
     parker: Parker,
@@ -228,6 +230,7 @@ impl Front {
             ran: AtomicU64::new(0),
             faulted: AtomicBool::new(false),
             drain: AtomicBool::new(false),
+            dirty: AtomicBool::new(false),
             why: Mutex::new(None),
             exit: AtomicBool::new(false),
             parker: Parker::default(),
@@ -408,7 +411,8 @@ impl Front {
         let mut spins = 0u32;
         self.drain.store(true, SeqCst);
         self.wake();
-        while !self.settled() {
+        // An idle processor is `settled` with stores unwritten: wait for the step that drains them.
+        while !self.settled() || (self.drain.load(Acquire) && self.dirty.load(Acquire)) {
             if self.faulted.load(Acquire) && self.regs.is_empty() {
                 return true;
             }
@@ -510,6 +514,19 @@ impl Front {
 
     /// One pass over the queued work; whether there was any.
     fn step(&self, e: &mut Engine, m: &mut Dyn<'_>) -> bool {
+        let gpu = e.has_gpu();
+        if gpu {
+            self.dirty.store(true, SeqCst);
+        }
+        let did = self.step_inner(e, m);
+        self.dirty.store(
+            gpu && !self.faulted.load(Acquire) && e.gpu_unwritten(),
+            SeqCst,
+        );
+        did
+    }
+
+    fn step_inner(&self, e: &mut Engine, m: &mut Dyn<'_>) -> bool {
         let mut did = self.take_call(e, m);
         if self.faulted.load(Acquire) {
             self.drain.store(false, Release);
