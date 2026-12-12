@@ -18,6 +18,8 @@ use crate::shader::fragment::FragmentState;
 pub struct ColorFormat {
     bytes: u32,
     bits: [u32; 4],
+    /// The shader hands over 16-bit lanes (`US_OUT_FMT` C4_16) rather than 8-bit ones.
+    wide: bool,
 }
 
 impl ColorFormat {
@@ -28,10 +30,40 @@ impl ColorFormat {
             3 => (2, [5, 5, 5, 1]),
             4 => (2, [5, 6, 5, 0]),
             6 => (4, [8, 8, 8, 8]),
+            9 => (1, [0, 0, 8, 0]),
+            10 => (8, [16; 4]),
             15 => (2, [4, 4, 4, 4]),
             _ => return None,
         };
-        Some(ColorFormat { bytes, bits })
+        Some(ColorFormat {
+            bytes,
+            bits,
+            wide: code == 10,
+        })
+    }
+
+    /// The `US_OUT_FMT` format field the buffer takes: 0 (C4_8) or 5 (C4_16).
+    pub fn out_fmt(&self) -> u32 {
+        if self.wide {
+            5
+        } else {
+            0
+        }
+    }
+
+    /// The largest value of a lane the shader hands over.
+    fn max(&self) -> u32 {
+        if self.wide {
+            0xffff
+        } else {
+            0xff
+        }
+    }
+
+    /// Whether the blender works on this format: Mesa blends no 16-bit unorm target, and the
+    /// lane meaning of a one-byte target is unknown.
+    pub fn blendable(&self) -> bool {
+        self.bytes == 2 || self.bytes == 4
     }
 
     pub fn bytes(&self) -> u32 {
@@ -61,14 +93,15 @@ impl ColorFormat {
         out
     }
 
-    /// `word` with the lanes in `mask` replaced by the top bits of the 8-bit `lanes`
+    /// `word` with the lanes in `mask` replaced by the top bits of the shader's `lanes`
     /// (*inferred*: truncation is what dither mode 0 names).
-    fn stored(&self, mut word: u64, lanes: [u8; 4], mask: u32) -> u64 {
+    fn stored(&self, mut word: u64, lanes: [u32; 4], mask: u32) -> u64 {
+        let top = self.max().count_ones();
         let mut sh = 0;
         for (k, &n) in self.bits.iter().enumerate() {
             if mask >> k & 1 != 0 && n != 0 {
                 let field = ((1u64 << n) - 1) << sh;
-                word = word & !field | u64::from(lanes[k] >> (8 - n)) << sh & field;
+                word = word & !field | u64::from(lanes[k] >> (top - n)) << sh & field;
             }
             sh += n;
         }
@@ -114,10 +147,12 @@ pub fn store<M: HostMem>(
     let comp = [3usize, 0, 1, 2];
     let out = st.out[0];
     let c = &cfg.color;
-    let mut src = [0u8; 4];
-    for (k, s) in src.iter_mut().enumerate() {
-        *s = to_unorm(FP24, out[comp[c.sel[k] as usize]], 255) as u8;
+    let mut lanes = [0u32; 4];
+    for (k, l) in lanes.iter_mut().enumerate() {
+        *l = to_unorm(FP24, out[comp[c.sel[k] as usize]], c.format.max());
     }
+    // The blender and its discard tests work on 8-bit lanes (capture refuses them for wider ones).
+    let mut src = lanes.map(|v| v as u8);
     // Tested before depth and stencil (*inferred*: the guide gives the function and the 8-bit
     // reference, not the order), on the shader's alpha rounded to 8 bits.
     if let Some((func, reference)) = cfg.alpha_test {
@@ -202,8 +237,9 @@ pub fn store<M: HostMem>(
     let old = u64::from_le_bytes(b);
     if let Some(bl) = &cfg.blend {
         src = bl.apply(src, f.widened(old));
+        lanes = src.map(u32::from);
     }
-    let new = f.stored(old, src, c.mask);
+    let new = f.stored(old, lanes, c.mask);
     if !mem.write(at, &new.to_le_bytes()[..n]) {
         return Err(Outside { at, write: true });
     }

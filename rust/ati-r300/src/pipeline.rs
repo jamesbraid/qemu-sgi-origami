@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! One draw's configuration from the register state, and its vertex side. A bounded subset:
 //! triangle lists, strips and fans; float and byte vertex components; textures, blending, stencil,
-//! clipping, clip rectangles, the alpha test; 565, 1555, 4444 and ARGB8888 colour, 16- or 24-bit depth. `Config::capture`
+//! clipping, clip rectangles, the alpha test; ARGB8888, 16-bit, I8 and 64-bit colour, 16- or 24-bit depth. `Config::capture`
 //! refuses what it reads and does not model (the fog blend, Hyper-Z, tiling, dither, ...) with a
 //! reason the engine reports as a note. Fields are AMD's guides; undecided choices are *approximation*.
 
@@ -286,8 +286,6 @@ fn format_name(code: u32) -> &'static str {
         7 => "ARGB32323232",
         8 => "reserved",
         14 => "I10, R5xx only",
-        9 => "I8",
-        10 => "ARGB16161616",
         11 | 12 => "YUV422",
         13 => "UV88",
         _ => "not a colour format",
@@ -429,15 +427,15 @@ impl Config {
             *c = [0, 1, 2, 3].map(|k| r(US_ALU_CONST + 16 * i as u32 + 4 * k) & 0xff_ffff);
         }
 
-        // Render target 0: four 8-bit components, stored in the buffer's own width.
+        // Render target 0: the shader's components, stored in the buffer's own width.
         let of = r(US_OUT_FMT);
         let pitch = r(RB3D_COLORPITCH);
         let code = pitch >> 21 & 15;
         let format = ColorFormat::from_code(code)
             .ok_or_else(|| format!("colour buffer format {code} ({})", format_name(code)))?;
         need(
-            of & 0x1f == 0,
-            "render target 0 output format other than four 8-bit components",
+            of & 0x1f == format.out_fmt(),
+            "render target 0 output format other than the buffer's own (C4_8, or C4_16 at 64 bits)",
         )?;
         need(of >> 16 & 15 == 0, "a signed render target output")?;
         let sel = [8, 10, 12, 14].map(|s| of >> s & 3);
@@ -447,6 +445,10 @@ impl Config {
             "render target component selects that repeat",
         )?;
         need(pitch >> 19 & 3 == 0, "a byte-swapped colour buffer")?;
+        need(
+            blend.is_none() || format.blendable(),
+            "blending into an 8-bit or 64-bit colour buffer",
+        )?;
         let bytes = format.bytes();
         let color = Color {
             offset: place(r(RB3D_COLOROFFSET) & !0x1f)?,
