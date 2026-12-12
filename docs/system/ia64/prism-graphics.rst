@@ -394,13 +394,12 @@ first-fit pool gives these, so it is not a second source), and ``radeon`` bound
 pipes initialized" and "Loading R400 Microcode", passed the ring and
 indirect-buffer tests, found ``VGA-1`` connected, made ``/dev/fb0`` and showed a
 pattern written to it on the first head. A raw-DRM clear and two triangles,
-Mesa 26.2.4's gallium driver with its defaults (13 of 16 GLES programs, the same
-13 and 3 as on the R350) and a banked fragment program of over 64 instructions
+Mesa 26.2.4's gallium driver with its defaults (all 16 GLES programs, one of them a
+banked fragment program of over 64 instructions)
 ran with no refused register, no bus fault and no note beyond the two a
-card with a monitor already gives. The banked program's pixels differ from a
-host float reference by up to 14 of 255 over 100 dependent steps and by 1 or 2
-over 20 (probably within one bank, not checked); the model's truncating fp24
-arithmetic is the likely cause and was not shown to be. Mesa's ``eglkms`` draws
+card with a monitor already gives. The banked program's pixel is the host float
+reference's over 100 dependent steps (the model's value is 0.0015 of 255 from a
+double-precision recurrence). Mesa's ``eglkms`` draws
 and sets the mode, then waits for a character on its standard input before it
 restores the console: a background run with its input at end of file shows the
 console again after about 3 s, and held open with ``(sleep 900 | eglkms) &`` it

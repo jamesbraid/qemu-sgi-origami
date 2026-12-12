@@ -6,10 +6,12 @@ use super::linux::*;
 use super::linux_ib::{CLEAR as LINUX_CLEAR, FLAT as LINUX_FLAT, GOURAUD as LINUX_GOURAUD};
 use super::mesa::{with_buffers, INDEX_BUS, VERTEX_BUS};
 use super::mesa_ib::*;
+use super::surfaces::{card_chip, run, COLOUR};
 use crate::acceptance::*;
 use crate::backend::Cpu;
 use crate::regs::*;
 use crate::state::{Chip, State};
+use crate::tiling::{Layout, Micro};
 use sgi_engine::BoardEngine;
 
 // ---- the reference model's arithmetic
@@ -628,6 +630,33 @@ fn eight_r350_buffers_draw_the_same_pixels_with_the_r420_changes() {
             "{name}: the R350 drew"
         );
         assert_eq!(new, old, "{name}");
+    }
+}
+
+#[test]
+fn mesas_hundred_step_program_gives_the_pixel_glsl_gives() {
+    // Mesa packs every fourth `k` into the w lane of a constant that only an alpha address names,
+    // for the colour half's select 12: read through the colour address the guest got 100 for red.
+    let mut b = card_chip(VRAM_BYTES, Chip::R420);
+    run(&mut b, HUNDRED_STEPS, &[COLOUR, 0x3_0000], 1);
+    assert_eq!(b.notes(), Vec::<String>::new());
+    let mut x = 0.0f32;
+    for i in 0..100 {
+        x = x * x * 0.5 + 0.5 * 0.4 + (0.0015 * f64::from(i)) as f32;
+    }
+    let want = [x, x * 0.5, 1.0 - x].map(|v| (v * 255.0 + 0.5) as u32);
+    let bytes = b.board.bytes();
+    let px = (0..64 * 64).map(|i| {
+        let layout = Layout::new(4, 64, true, Micro::Tiled).unwrap();
+        let at = COLOUR as usize + layout.addr(i % 64, i / 64) as usize;
+        u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    });
+    for (i, w) in px.enumerate() {
+        let got = [w & 255, w >> 8 & 255, w >> 16 & 255];
+        assert!(
+            w >> 24 == 255 && got.iter().zip(want).all(|(&g, v)| g.abs_diff(v) <= 1),
+            "pixel {i}: {w:#x}, want {want:?}"
+        );
     }
 }
 

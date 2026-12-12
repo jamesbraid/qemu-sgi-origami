@@ -9,6 +9,7 @@ use crate::acceptance::*;
 use crate::backend::Cpu;
 use crate::monitor::ON_VGA;
 use crate::regs::*;
+use crate::state::Chip;
 use crate::tiling::{Layout, Micro};
 
 /// `MC_FB_LOCATION` for a window at 0xd000_0000, and the buffers' places in board memory.
@@ -24,7 +25,11 @@ fn card() -> Bench {
 }
 
 fn card_of(len: usize) -> Bench {
-    let mut b = Bench::with_vram(Box::new(Cpu), len);
+    card_chip(len, Chip::R3xx)
+}
+
+pub(super) fn card_chip(len: usize, chip: Chip) -> Bench {
+    let mut b = Bench::with_chip(Box::new(Cpu), len, chip);
     b.eng.attach_monitor(ON_VGA);
     b.wr(0x148, FB_LOCATION);
     let mut p = Pm4::default();
