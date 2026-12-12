@@ -109,25 +109,26 @@ static QGuestAllocator alloc;
 
 typedef struct CardPoolEntry {
     unsigned flags;
+    char *pre;
     char *extra;
     bool live;
+    uint64_t last_used;
     QTestState *qts;
     char *flash;
 } CardPoolEntry;
 
-#define CARD_POOL_MAX 8
+#define CARD_POOL_MAX 6
 static CardPoolEntry card_pool[CARD_POOL_MAX];
 static unsigned card_pool_len;
+static uint64_t card_pool_use;
 
 static bool card_can_pool(unsigned flags, const char *pre, const char *extra)
 {
-    if (pre[0] != '\0') {
+    if (strstr(extra, "flash-writable") || strstr(pre, "-audiodev") ||
+        strstr(extra, "x-iop-sync=off")) {
         return false;
     }
-    if (flags != 0 && flags != FW_PROXY) {
-        return false;
-    }
-    return extra[0] == '\0' || strcmp(extra, ",x-dsp-exact=on") == 0;
+    return true;
 }
 
 static void card_pool_drain_console(QTestState *qts)
@@ -137,13 +138,19 @@ static void card_pool_drain_console(QTestState *qts)
     qobject_unref(r);
 }
 
+static void card_pool_evict(unsigned idx)
+{
+    qtest_quit(card_pool[idx].qts);
+    unlink(card_pool[idx].flash);
+    g_free(card_pool[idx].flash);
+    g_free(card_pool[idx].pre);
+    g_free(card_pool[idx].extra);
+}
+
 static void card_pool_cleanup(void)
 {
     for (unsigned i = 0; i < card_pool_len; i++) {
-        qtest_quit(card_pool[i].qts);
-        unlink(card_pool[i].flash);
-        g_free(card_pool[i].flash);
-        g_free(card_pool[i].extra);
+        card_pool_evict(i);
     }
     card_pool_len = 0;
 }
@@ -177,9 +184,11 @@ static Card card_start_with(unsigned flags, const char *pre, const char *extra)
         for (unsigned i = 0; i < card_pool_len; i++) {
             if (card_pool[i].flags == flags &&
                 card_pool[i].live == live_threads &&
+                strcmp(card_pool[i].pre, pre) == 0 &&
                 strcmp(card_pool[i].extra, extra) == 0) {
                 Card c = { 0 };
 
+                card_pool[i].last_used = ++card_pool_use;
                 qtest_system_reset(card_pool[i].qts);
                 card_pool_drain_console(card_pool[i].qts);
                 qpci_sgi_bridge_alloc_init(&alloc, 0);
@@ -190,19 +199,31 @@ static Card card_start_with(unsigned flags, const char *pre, const char *extra)
                 return c;
             }
         }
-        if (card_pool_len < CARD_POOL_MAX) {
-            Card c = card_start_fresh_with(flags, pre, extra);
-
-            card_pool[card_pool_len++] = (CardPoolEntry){
-                .flags = flags,
-                .extra = g_strdup(extra),
-                .live = live_threads,
-                .qts = c.qts,
-                .flash = c.flash,
-            };
-            c.pooled = true;
-            return c;
+        unsigned slot = card_pool_len;
+        if (card_pool_len == CARD_POOL_MAX) {
+            slot = 0;
+            for (unsigned i = 1; i < card_pool_len; i++) {
+                if (card_pool[i].last_used < card_pool[slot].last_used) {
+                    slot = i;
+                }
+            }
+            card_pool_evict(slot);
+        } else {
+            card_pool_len++;
         }
+        Card c = card_start_fresh_with(flags, pre, extra);
+
+        card_pool[slot] = (CardPoolEntry){
+            .flags = flags,
+            .pre = g_strdup(pre),
+            .extra = g_strdup(extra),
+            .live = live_threads,
+            .last_used = ++card_pool_use,
+            .qts = c.qts,
+            .flash = c.flash,
+        };
+        c.pooled = true;
+        return c;
     }
     return card_start_fresh_with(flags, pre, extra);
 }
@@ -1786,7 +1807,8 @@ static uint64_t exact_parks;                        /* the last run's */
 
 static uint32_t exact_flag_run(const char *extra, unsigned wr, unsigned rd)
 {
-    Card c = card_start_fresh(FW_PROXY, extra);
+    Card c = card_start(FW_PROXY, extra);
+    uint64_t parks0 = hdsp_u64(&c, "x-dsp-parks");
     uint32_t a[0x20] = { 0 }, b[0x20] = { 0 }, st[0x20] = { 0 }, out[4];
     unsigned i = 0, j = 0, k = exact_starter(st);
 
@@ -1811,7 +1833,7 @@ static uint32_t exact_flag_run(const char *extra, unsigned wr, unsigned rd)
     dsp_boot(&c, 3, 0x100, st, k);
     qtest_clock_step(c.qts, 400 * 1000);
     g_assert_cmpuint(dsp_words(&c, rd, out, 4), ==, 1);
-    exact_parks = hdsp_u64(&c, "x-dsp-parks");
+    exact_parks = hdsp_u64(&c, "x-dsp-parks") - parks0;
     card_quit(&c);
     return out[0];
 }
@@ -1903,7 +1925,8 @@ static void test_exact_irqc_woken(void)
     if (!have_jit()) {
         return;
     }
-    c = card_start_fresh(FW_PROXY, ",x-dsp-exact=on");
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    uint64_t parks0 = hdsp_u64(&c, "x-dsp-parks");
     k = exact_starter(st);
     i = exact_wait_word(d0, i, SHARED_GO);
     i = exact_prologue(d0, i);
@@ -1940,8 +1963,8 @@ static void test_exact_irqc_woken(void)
     woke = out[0];
     g_assert_cmpuint(dsp_words(&c, 0, out, 4), ==, 1);
     g_test_message("DSP 0 acted at count %u, DSP 3 woke at %u (parks %" PRIu64
-                   ")", out[0], woke, hdsp_u64(&c, "x-dsp-parks"));
-    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-parks"), >, 0);
+                   ")", out[0], woke, hdsp_u64(&c, "x-dsp-parks") - parks0);
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-parks") - parks0, >, 0);
     g_assert_cmpuint(woke, >=, out[0]);
     g_assert_cmpuint(woke, <=, out[0] + 10);
     card_quit(&c);
@@ -2160,7 +2183,8 @@ static void test_exact_parked_timer_dma(void)
     if (!have_jit()) {
         return;
     }
-    c = card_start_fresh(FW_PROXY, ",x-dsp-exact=on");
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    uint64_t parks0 = hdsp_u64(&c, "x-dsp-parks");
     PUT_QQ(prog, i, X_TLR0, 0);
     PUT_QQ(prog, i, X_TCPR0, 999);
     PUT_PP(prog, i, X_DSR_CH(0), DATA_AT);
@@ -2181,7 +2205,7 @@ static void test_exact_parked_timer_dma(void)
     g_assert_cmpuint(dsp_words(&c, 0, out, 8), ==, 4);
     g_assert_cmphex(out[0], ==, 0xa1a1a1);
     g_assert_cmphex(out[3], ==, 0xd4d4d4);
-    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-parks"), >, 0);
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-parks") - parks0, >, 0);
     card_quit(&c);
 }
 
@@ -2470,7 +2494,8 @@ static void test_exact_watch_set(void)
     if (!have_jit()) {
         return;
     }
-    c = card_start_fresh(FW_PROXY, ",x-dsp-exact=on");
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    uint64_t wakes0 = hdsp_u64(&c, "x-dsp-word-wakes");
     i = exact_wait_word(pl, i, SHARED_GO);
     i = exact_wait_pp(pl, i, 0xffffe0);
     pl[i++] = MOVEP_IPP(X_DTXS);                    /* tell the host */
@@ -2499,7 +2524,7 @@ static void test_exact_watch_set(void)
     qtest_clock_step(c.qts, 2000 * 1000);
     g_assert_cmpuint(dsp_words(&c, 0, out, 4), ==, 1);
     g_assert_cmphex(out[0], ==, 0xd0d0d0);
-    wakes = hdsp_u64(&c, "x-dsp-word-wakes");
+    wakes = hdsp_u64(&c, "x-dsp-word-wakes") - wakes0;
     g_test_message("wakes by a changed word %" PRIu64, wakes);
     g_assert_cmpuint(wakes, >, 0);
     g_assert_cmpuint(wakes, <=, 4);
@@ -2573,7 +2598,11 @@ static void test_exact_park_after_setup(void)
     if (!have_jit()) {
         return;
     }
-    c = card_start_fresh(FW_PROXY, ",x-dsp-exact=on");
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    uint64_t parks0 = hdsp_u64(&c, "x-dsp-parks");
+    uint64_t tref0 = hdsp_u64(&c, "x-dsp-park-timer-refused");
+    uint64_t pall0 = hdsp_u64(&c, "x-dsp-parks-all");
+    uint64_t ww0 = hdsp_u64(&c, "x-dsp-word-wakes");
     for (unsigned n = 0; n < 4; n++) {              /* the others get going */
         st[k++] = 0x06b8ab;                         /* (no timer poll: its */
         st[k++] = 0;                                /* refusals would count) */
@@ -2608,12 +2637,13 @@ static void test_exact_park_after_setup(void)
     g_assert_cmpuint(dsp_words(&c, 0, out, 4), ==, 1);
     g_assert_cmphex(out[0], ==, 0xd0d0d0);
     g_test_message("parks %" PRIu64 " refused by a timer read %" PRIu64
-                   " on any word %" PRIu64, hdsp_u64(&c, "x-dsp-parks"),
-                   hdsp_u64(&c, "x-dsp-park-timer-refused"),
-                   hdsp_u64(&c, "x-dsp-parks-all"));
-    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-park-timer-refused"), ==, 0);
-    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-parks-all"), ==, 0);
-    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-word-wakes"), <=, 3);
+                   " on any word %" PRIu64,
+                   hdsp_u64(&c, "x-dsp-parks") - parks0,
+                   hdsp_u64(&c, "x-dsp-park-timer-refused") - tref0,
+                   hdsp_u64(&c, "x-dsp-parks-all") - pall0);
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-park-timer-refused") - tref0, ==, 0);
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-parks-all") - pall0, ==, 0);
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-word-wakes") - ww0, <=, 3);
     card_quit(&c);
 }
 
@@ -2796,7 +2826,8 @@ static void test_exact_wake_behind_waiter(void)
  */
 static uint32_t exact_wake_pass_run(unsigned rep)
 {
-    Card c = card_start_fresh(FW_PROXY, ",x-dsp-exact=on");
+    Card c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    uint64_t parks0 = hdsp_u64(&c, "x-dsp-parks");
     uint32_t a[0x20] = { 0 }, b[0x20] = { 0 }, st[0x20] = { 0 }, out[4];
     unsigned i = 0, j = 0, k = exact_starter(st), l;
 
@@ -2829,7 +2860,7 @@ static uint32_t exact_wake_pass_run(unsigned rep)
     dsp_boot(&c, 3, 0x100, st, k);
     qtest_clock_step(c.qts, 400 * 1000);
     g_assert_cmpuint(dsp_words(&c, 1, out, 4), ==, 1);
-    exact_parks = hdsp_u64(&c, "x-dsp-parks");
+    exact_parks = hdsp_u64(&c, "x-dsp-parks") - parks0;
     card_quit(&c);
     return out[0];
 }
@@ -2867,7 +2898,9 @@ static void test_exact_slots_while_parked(void)
     if (!have_jit()) {
         return;
     }
-    c = card_start_fresh(FW_PROXY, ",x-dsp-exact=on");
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    uint64_t wakes0 = hdsp_u64(&c, "x-dsp-wakes");
+    uint64_t parks0 = hdsp_u64(&c, "x-dsp-parks");
     PUT_QQ(pl, i, X_CRA0, 0x180000 | (9 << 12));    /* ten slots a frame */
     PUT_QQ(pl, i, X_TSMA0, 0xffff);
     PUT_QQ(pl, i, X_CRB0, 0x012000);                /* TE0, network */
@@ -2888,10 +2921,10 @@ static void test_exact_slots_while_parked(void)
     qtest_clock_step(c.qts, 1500 * 1000);
     g_assert_cmpuint(dsp_words(&c, 2, out, 4), ==, 1);
     g_assert_cmphex(out[0], ==, 0xd0d0d0);
-    wakes = hdsp_u64(&c, "x-dsp-wakes");
+    wakes = hdsp_u64(&c, "x-dsp-wakes") - wakes0;
     g_test_message("wakes %" PRIu64 ", parks %" PRIu64, wakes,
-                   hdsp_u64(&c, "x-dsp-parks"));
-    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-parks"), >, 0);
+                   hdsp_u64(&c, "x-dsp-parks") - parks0);
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-parks") - parks0, >, 0);
     g_assert_cmpuint(wakes, <, 10);
     card_quit(&c);
 }
@@ -3110,10 +3143,15 @@ static uint64_t exact_workers_opt(unsigned workers, const char *opt,
     g_autofree char *extra = g_strdup_printf(",x-dsp-exact=on,"
                                              "x-dsp-workers=%u%s", workers,
                                              opt);
-    uint64_t slices;
+    uint64_t slices, slices0, clk0[4];
     Card c = card_start(FW_PROXY, extra);
     uint32_t prog[4][0x40] = { { 0 } };
     unsigned len[4];
+
+    slices0 = hdsp_u64(&c, "x-dsp-card-slices");
+    for (unsigned n = 0; n < 4; n++) {
+        clk0[n] = dsp_u64(&c, n, "x-exact-clk");
+    }
 
     for (unsigned n = 0; n < 4; n++) {
         uint32_t *p = prog[n], loop, pace = 17 + 13 * n;
@@ -3172,7 +3210,7 @@ static uint64_t exact_workers_opt(unsigned workers, const char *opt,
     for (unsigned k = 0; k < WORKER_SAMPLES; k++) {
         qtest_clock_step(c.qts, 30 * 1000);
         for (unsigned n = 0; n < 4; n++) {
-            clk[k][n] = dsp_u64(&c, n, "x-exact-clk");
+            clk[k][n] = dsp_u64(&c, n, "x-exact-clk") - clk0[n];
         }
     }
     qtest_clock_step(c.qts, 400 * 1000);
@@ -3181,7 +3219,7 @@ static uint64_t exact_workers_opt(unsigned workers, const char *opt,
     }
     g_test_message("%u workers: parks %" PRIu64 ", wakes %" PRIu64, workers,
                    hdsp_u64(&c, "x-dsp-parks"), hdsp_u64(&c, "x-dsp-wakes"));
-    slices = hdsp_u64(&c, "x-dsp-card-slices");
+    slices = hdsp_u64(&c, "x-dsp-card-slices") - slices0;
     card_quit(&c);
     return slices;
 }
@@ -3768,6 +3806,13 @@ static void order_ring_opt(unsigned window, const char *opt,
         g_assert_cmpuint(i, <=, 0x60);
         len[n] = i;
     }
+    uint64_t checked0 = hdsp_u64(&c, "x-dsp-order-checked");
+    uint64_t slips0 = hdsp_u64(&c, "x-dsp-order-slips");
+    uint64_t clk0[4];
+
+    for (unsigned n = 0; n < 4; n++) {
+        clk0[n] = dsp_u64(&c, n, "x-exact-clk");
+    }
     card_boot(&c);
     for (unsigned n = 0; n < 4; n++) {
         dsp_release(&c, n);
@@ -3778,15 +3823,15 @@ static void order_ring_opt(unsigned window, const char *opt,
     for (unsigned k = 0; k < WORKER_SAMPLES; k++) {
         qtest_clock_step(c.qts, 60 * 1000);
         for (unsigned n = 0; n < 4; n++) {
-            clk[k][n] = dsp_u64(&c, n, "x-exact-clk");
+            clk[k][n] = dsp_u64(&c, n, "x-exact-clk") - clk0[n];
         }
     }
     qtest_clock_step(c.qts, 400 * 1000);
     for (unsigned n = 0; n < 4; n++) {
         got[n] = dsp_words(&c, n, out[n], 2);
     }
-    *checked = hdsp_u64(&c, "x-dsp-order-checked");
-    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-order-slips"), ==, 0);
+    *checked = hdsp_u64(&c, "x-dsp-order-checked") - checked0;
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-order-slips") - slips0, ==, 0);
     card_quit(&c);
 }
 
@@ -3876,6 +3921,7 @@ static uint32_t order_cross_run(const char *opt, uint64_t *slips,
                                              "x-dsp-order-hold-ns=5000000%s",
                                              opt);
     Card c = card_start(FW_PROXY, extra);
+    uint64_t slips0 = hdsp_u64(&c, "x-dsp-order-slips");
     uint32_t w[0x30] = { 0 }, r[0x30] = { 0 }, st[0x20] = { 0 }, out[4];
     unsigned i = 0, j = 0, k = exact_starter(st);
 
@@ -3912,7 +3958,7 @@ static uint32_t order_cross_run(const char *opt, uint64_t *slips,
     dsp_boot(&c, 3, 0x100, st, k);
     qtest_clock_step(c.qts, 600 * 1000);
     g_assert_cmpuint(dsp_words(&c, 2, out, 4), ==, 2);
-    *slips = hdsp_u64(&c, "x-dsp-order-slips");
+    *slips = hdsp_u64(&c, "x-dsp-order-slips") - slips0;
     *after = out[1];
     card_quit(&c);
     return out[0];
@@ -3985,7 +4031,9 @@ static void test_exact_park_wake(void)
         g_autofree char *extra = g_strdup_printf(
             ",x-dsp-exact=on,x-dsp-order-window=1024,"
             "x-dsp-order-hold-ns=5000000%s", opt[k]);
-        Card c = card_start_fresh(FW_PROXY, extra);
+        Card c = card_start(FW_PROXY, extra);
+        uint64_t parks0 = hdsp_u64(&c, "x-dsp-parks");
+        uint64_t ww0 = hdsp_u64(&c, "x-dsp-word-wakes");
         uint32_t p[0x30] = { 0 }, q[0x30] = { 0 }, out[4];
         unsigned i = 0, j = 0;
         uint64_t clk;
@@ -4020,13 +4068,13 @@ static void test_exact_park_wake(void)
         card_settled(&c, 0, &clk);
         g_test_message("%s: clock %" PRIu64 ", word wakes %" PRIu64
                        ", parks %" PRIu64, opt[k], clk,
-                       hdsp_u64(&c, "x-dsp-word-wakes"),
-                       hdsp_u64(&c, "x-dsp-parks"));
+                       hdsp_u64(&c, "x-dsp-word-wakes") - ww0,
+                       hdsp_u64(&c, "x-dsp-parks") - parks0);
         g_assert_cmpuint(clk, >=, 2 * 80 * 1000 - 8000);
         g_assert_cmpuint(dsp_words(&c, 1, out, 4), ==, 1);
         g_assert_cmpuint(dsp_words(&c, 2, out, 4), ==, 1);
         /* The wake keeps its later pass: no re-park every few clocks. */
-        g_assert_cmpuint(hdsp_u64(&c, "x-dsp-parks"), <=, 3);
+        g_assert_cmpuint(hdsp_u64(&c, "x-dsp-parks") - parks0, <=, 3);
         card_quit(&c);
     }
 }
@@ -4312,6 +4360,9 @@ static uint32_t order_race_run(unsigned window, uint64_t *slips,
     r[j++] = MOVEP_WR(REG_A1, X_DTXS);
     r[j++] = DSP_WAIT;
 
+    uint64_t slips0 = hdsp_u64(&c, "x-dsp-order-slips");
+    uint64_t checked0 = hdsp_u64(&c, "x-dsp-order-checked");
+
     card_boot(&c);
     for (unsigned n = 1; n < 4; n++) {
         dsp_release(&c, n);
@@ -4321,8 +4372,8 @@ static uint32_t order_race_run(unsigned window, uint64_t *slips,
     dsp_boot(&c, 3, 0x100, st, k);
     qtest_clock_step(c.qts, 600 * 1000);
     g_assert_cmpuint(dsp_words(&c, 2, out, 4), ==, 2);
-    *slips = hdsp_u64(&c, "x-dsp-order-slips");
-    *checked = hdsp_u64(&c, "x-dsp-order-checked");
+    *slips = hdsp_u64(&c, "x-dsp-order-slips") - slips0;
+    *checked = hdsp_u64(&c, "x-dsp-order-checked") - checked0;
     *after = out[1];
     card_quit(&c);
     return out[0];
@@ -4383,6 +4434,9 @@ static uint32_t order_ahead_run(unsigned window)
     r[j++] = MOVEP_WR(REG_A1, X_DTXS);
     r[j++] = DSP_WAIT;
 
+    uint64_t slips0 = hdsp_u64(&c, "x-dsp-order-slips");
+    uint64_t checked0 = hdsp_u64(&c, "x-dsp-order-checked");
+
     card_boot(&c);
     for (unsigned n = 1; n < 4; n++) {
         dsp_release(&c, n);
@@ -4392,8 +4446,8 @@ static uint32_t order_ahead_run(unsigned window)
     dsp_boot(&c, 3, 0x100, st, k);
     qtest_clock_step(c.qts, 400 * 1000);
     g_assert_cmpuint(dsp_words(&c, 2, out, 4), ==, 1);
-    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-order-slips"), ==, 0);
-    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-order-checked"), >=,
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-order-slips") - slips0, ==, 0);
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-order-checked") - checked0, >=,
                      window ? 1 : 0);
     card_quit(&c);
     return out[0];
@@ -4444,6 +4498,9 @@ static uint32_t order_poll_run(unsigned window, const char *skip,
     r[j++] = MOVEP_WR(REG_A1, X_DTXS);
     r[j++] = DSP_WAIT;
 
+    uint64_t checked0 = hdsp_u64(&c, "x-dsp-order-checked");
+    uint64_t slips0 = hdsp_u64(&c, "x-dsp-order-slips");
+
     card_boot(&c);
     for (unsigned n = 1; n < 4; n++) {
         dsp_release(&c, n);
@@ -4453,8 +4510,8 @@ static uint32_t order_poll_run(unsigned window, const char *skip,
     dsp_boot(&c, 3, 0x100, st, k);
     qtest_clock_step(c.qts, 400 * 1000);
     g_assert_cmpuint(dsp_words(&c, 2, out, 4), ==, 1);
-    *checked = hdsp_u64(&c, "x-dsp-order-checked");
-    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-order-slips"), ==, 0);
+    *checked = hdsp_u64(&c, "x-dsp-order-checked") - checked0;
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-order-slips") - slips0, ==, 0);
     card_quit(&c);
     return out[0];
 }
@@ -4490,7 +4547,9 @@ static void test_order_poll(void)
 static void exact_poll_run(const char *extra, int64_t delay_ns,
                            uint32_t *count, uint64_t *blocks, uint64_t *wakes)
 {
-    Card c = card_start_fresh(FW_PROXY, extra);
+    Card c = card_start(FW_PROXY, extra);
+    uint64_t blocks0 = dsp_u64(&c, 1, "x-blocks");
+    uint64_t wakes0 = hdsp_u64(&c, "x-dsp-wakes");
     uint32_t prog[0xa0] = { 0 }, out[4];
     unsigned i = 0x10, loop;
 
@@ -4524,8 +4583,8 @@ static void exact_poll_run(const char *extra, int64_t delay_ns,
     g_assert_cmpuint(dsp_words(&c, 1, out, 4), ==, 2);
     g_assert_cmphex(out[1], ==, 0xbeef);
     *count = out[0];
-    *blocks = dsp_u64(&c, 1, "x-blocks");
-    *wakes = hdsp_u64(&c, "x-dsp-wakes");
+    *blocks = dsp_u64(&c, 1, "x-blocks") - blocks0;
+    *wakes = hdsp_u64(&c, "x-dsp-wakes") - wakes0;
     card_quit(&c);
 }
 
@@ -4562,7 +4621,8 @@ static void test_exact_poll_skip(void)
 static void exact_host_read_run(const char *extra, uint32_t *count,
                                 uint64_t *wakes)
 {
-    Card c = card_start_fresh(FW_PROXY, extra);
+    Card c = card_start(FW_PROXY, extra);
+    uint64_t wakes0 = hdsp_u64(&c, "x-dsp-wakes");
     Proxy *px = g_new0(Proxy, 1);
     uint32_t prog[0x40] = { 0 }, out[4];
     unsigned i = exact_prologue(prog, 0);
@@ -4586,7 +4646,7 @@ static void exact_host_read_run(const char *extra, uint32_t *count,
     qtest_clock_step(c.qts, 100 * 1000);
     g_assert_cmpuint(dsp_words(&c, 1, out, 4), ==, 1);
     *count = out[0];
-    *wakes = hdsp_u64(&c, "x-dsp-wakes");
+    *wakes = hdsp_u64(&c, "x-dsp-wakes") - wakes0;
     g_free(px);
     card_quit(&c);
 }
@@ -4692,7 +4752,9 @@ static void test_exact_uncounted_timer(void)
     if (!have_jit()) {
         return;
     }
-    c = card_start_fresh(FW_PROXY, ",x-dsp-exact=on");
+    c = card_start(FW_PROXY, ",x-dsp-exact=on");
+    uint64_t wakes0 = hdsp_u64(&c, "x-dsp-wakes");
+    uint64_t refills0 = hdsp_u64(&c, "x-dsp-refills");
     PUT_QQ(prog, i, X_TLR0, 0);
     PUT_QQ(prog, i, X_TCPR0, 35);
     PUT_QQ(prog, i, X_TCSR0, 0xcfff8f);         /* TE, mode 8, PCE */
@@ -4711,8 +4773,9 @@ static void test_exact_uncounted_timer(void)
     g_assert_cmpuint(dsp_words(&c, 1, out, 4), ==, 1);
     g_assert_cmphex(out[0], ==, 0xbeef);
     g_test_message("wakes %" PRIu64 ", refills %" PRIu64,
-                   hdsp_u64(&c, "x-dsp-wakes"), hdsp_u64(&c, "x-dsp-refills"));
-    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-wakes"), <, 10);
+                   hdsp_u64(&c, "x-dsp-wakes") - wakes0,
+                   hdsp_u64(&c, "x-dsp-refills") - refills0);
+    g_assert_cmpuint(hdsp_u64(&c, "x-dsp-wakes") - wakes0, <, 10);
     card_quit(&c);
 }
 
@@ -5211,12 +5274,13 @@ static void test_box_command_once(void)
     Card c = card_start_with(FW_PROXY,
                              "-device sonic-ada8824,id=box,audio-channels=2 ",
                              ",box=box");
+    uint64_t before = box_prop(&c, "commands");
     uint32_t reply[4] = { 0 };
 
     g_assert_cmpuint(box_exchange(&c, BOX_CMD(1, 1), reply), ==, 1);
     g_assert_cmphex(reply[0], ==, 288u << 8);
     qtest_clock_step(c.qts, 1000 * 1000);
-    g_assert_cmpuint(box_prop(&c, "commands"), ==, 1);
+    g_assert_cmpuint(box_prop(&c, "commands") - before, ==, 1);
     card_quit(&c);
 }
 
@@ -5445,6 +5509,7 @@ static void test_migration_dsp_hold(void)
 static void test_dsp_refills(const void *extra)
 {
     Card c = card_start(FW_PROXY, extra);
+    uint64_t before = hdsp_u64(&c, "x-dsp-refills");
     uint32_t prog[4] = { JMP(0x100) };
 
     card_boot(&c);
@@ -5452,9 +5517,9 @@ static void test_dsp_refills(const void *extra)
     dsp_boot(&c, 0, 0x100, prog, 1);
     qtest_clock_step(c.qts, 2 * 1000 * 1000);
     if (engine_is_jit()) {
-        g_assert_cmpuint(hdsp_u64(&c, "x-dsp-refills"), >, 20);
+        g_assert_cmpuint(hdsp_u64(&c, "x-dsp-refills") - before, >, 20);
     } else {
-        g_assert_cmpuint(hdsp_u64(&c, "x-dsp-refills"), ==, 0);
+        g_assert_cmpuint(hdsp_u64(&c, "x-dsp-refills") - before, ==, 0);
     }
     card_quit(&c);
 }
@@ -5492,7 +5557,7 @@ static void test_slot_counts(void)
         int64_t t1, t2;
         double ticks, exp_frames, exp_rx;
         uint32_t d1, d2;
-        uint64_t fb1;
+        uint64_t fb1, lu1;
 
         g_test_message("slot case %s", cases[k].name);
         PUT_QQ(prog, i, X_CRA0, 0x180000 | (cases[k].dc << 12));
@@ -5528,6 +5593,7 @@ static void test_slot_counts(void)
         g_assert_cmpuint(dsp_words(&c, 2, out, 1), ==, 1);
         d1 = out[0];
         fb1 = hdsp_u64(&c, "x-dsp-bound-fallbacks");
+        lu1 = hdsp_u64(&c, "x-dsp-level-updates");
         f1 = box_prop(&c, "frames-out");
         t1 = qtest_clock_step(c.qts, 1);
         qtest_clock_step(c.qts, 4 * 1000 * 1000);
@@ -5554,7 +5620,7 @@ static void test_slot_counts(void)
         /* A slice that gave up on the core moves the i960 ahead of it. */
         g_assert_cmpuint(hdsp_u64(&c, "x-dsp-bound-fallbacks"), ==, fb1);
         /* Flags the DMA toggles every slot, with no interrupt enabled. */
-        g_assert_cmpuint(hdsp_u64(&c, "x-dsp-level-updates"), <, 64);
+        g_assert_cmpuint(hdsp_u64(&c, "x-dsp-level-updates") - lu1, <, 64);
         card_quit(&c);
     }
 }
@@ -6664,6 +6730,7 @@ static void test_threads_no_main_loop_catch_up(void)
 {
     Card c = card_start(FW_PROXY, THREADS ",x-dsp-sync=off");
     const uint32_t busy[] = { 0x000008, JMP(0x100) };       /* inc a; jmp */
+    uint64_t before = hdsp_inline_cycles(&c);
 
     card_boot(&c);
     dsp_release(&c, 0);
@@ -6677,7 +6744,7 @@ static void test_threads_no_main_loop_catch_up(void)
         px_run(&c, p);
         g_free(p);
     }
-    g_assert_cmpuint(hdsp_inline_cycles(&c), <, 50000);
+    g_assert_cmpuint(hdsp_inline_cycles(&c) - before, <, 50000);
     card_quit(&c);
 }
 
@@ -6715,6 +6782,7 @@ static void test_threads_dma2_stall(void)
     Card c = card_start(FW_PROXY, THREADS ",x-dsp-sync=off,dsp-engine=interp"
                         ",dsp-clock=1000000000");
     const uint32_t busy[] = { 0x000008, JMP(0x100) };       /* inc a; jmp */
+    uint64_t before = hdsp_inline_cycles(&c);
     Proxy *p = g_new0(Proxy, 1);
 
     card_boot(&c);
@@ -6732,7 +6800,7 @@ static void test_threads_dma2_stall(void)
     px_write(p, DMA2 + 0x10, DMA2_DESC);
     px_run(&c, p);
     qtest_clock_step(c.qts, 20 * 1000 * 1000);
-    g_assert_cmpuint(hdsp_inline_cycles(&c), <, 50000);
+    g_assert_cmpuint(hdsp_inline_cycles(&c) - before, <, 50000);
     g_free(p);
     card_quit(&c);
 }
@@ -6912,7 +6980,7 @@ static void test_threads_load_no_wait(void)
  */
 static void test_threads_iop_bounded(void)
 {
-    Card c = card_start(FW_PROXY, THREADS ",x-dsp-sync=off");
+    Card c = card_start_fresh(FW_PROXY, THREADS ",x-dsp-sync=off");
     uint32_t sent = 1, next = 1;
 
     card_boot(&c);
@@ -7066,13 +7134,27 @@ static void click_steps(Card *c, unsigned steps, int64_t step_ns,
 
         qtest_clock_step(c->qts, step_ns);
         if (settle) {
-            /* The first read finds the core late; a lost frame stays lost. */
+            int64_t deadline = g_get_monotonic_time() +
+                               (int64_t)settle * (step_ns / 1000);
+
+            /* The first read finds the core late; poll until it catches up. */
             click_read(c, &f1, &t1);
-            g_usleep(settle * (step_ns / 1000));
+            for (;;) {
+                want = (double)(t0 - t1) / 66e6 * 48000 / CLICK_FRAMES;
+                got = (int64_t)(f1 / CLICK_FRAMES) -
+                      (int64_t)(f0 / CLICK_FRAMES);
+                if (fabs(got - want) < 3 ||
+                    g_get_monotonic_time() >= deadline) {
+                    break;
+                }
+                g_usleep(1000);
+                click_read(c, &f1, &t1);
+            }
+        } else {
+            click_read(c, &f1, &t1);
+            want = (double)(t0 - t1) / 66e6 * 48000 / CLICK_FRAMES;
+            got = (int64_t)(f1 / CLICK_FRAMES) - (int64_t)(f0 / CLICK_FRAMES);
         }
-        click_read(c, &f1, &t1);
-        want = (double)(t0 - t1) / 66e6 * 48000 / CLICK_FRAMES;
-        got = (int64_t)(f1 / CLICK_FRAMES) - (int64_t)(f0 / CLICK_FRAMES);
         if (fabs(got - want) > 2) {
             g_test_message("step %u: %" PRId64 " clicks, want %.2f", k, got,
                            want);
@@ -7164,54 +7246,65 @@ static void run_live(const void *fn)
 
 static void add_dsp(const char *name, TestFn fn)
 {
-    TestFn *copy = g_new(TestFn, 1);
     g_autofree char *path = g_strdup_printf("/sgi-sonic-hdsp/%s", name);
-    g_autofree char *live = g_strdup_printf("/sgi-sonic-hdsp/threads/live/%s",
-                                            name);
 
-    *copy = fn;
     qtest_add_func(path, fn);
-    qtest_add_data_func_full(live, copy, run_live, g_free);
+    /* hdsp_initf ignores SONIC_HDSP_EXACT under live_threads. */
+    if (!getenv("SONIC_HDSP_EXACT")) {
+        TestFn *copy = g_new(TestFn, 1);
+        g_autofree char *live = g_strdup_printf("/sgi-sonic-hdsp/threads/live/%s",
+                                                name);
+
+        *copy = fn;
+        qtest_add_data_func_full(live, copy, run_live, g_free);
+    }
 }
 
 int main(int argc, char **argv)
 {
+    bool exact_env, workers_env, threads_env, is_default, is_jit_only;
+
     g_test_init(&argc, &argv, NULL);
+    exact_env = getenv("SONIC_HDSP_EXACT") != NULL;
+    workers_env = exact_env && getenv("SONIC_HDSP_WORKERS") != NULL;
+    threads_env = getenv("SONIC_HDSP_THREADS") != NULL;
+    is_default = !engine_is_jit() && !exact_env && !threads_env;
+    is_jit_only = engine_is_jit() && !exact_env && !threads_env;
 
-
-    qtest_add_func("/sgi-sonic-hdsp/retry-until-cleared",
-                   test_retry_until_cleared);
-    qtest_add_func("/sgi-sonic-hdsp/identity", test_identity);
-    qtest_add_func("/sgi-sonic-hdsp/translate-rule", test_translate_rule);
-    qtest_add_func("/sgi-sonic-hdsp/message-handshake",
-                   test_message_handshake);
-    qtest_add_func("/sgi-sonic-hdsp/queue-ports", test_queue_ports);
-    qtest_add_func("/sgi-sonic-hdsp/glue-and-uart", test_glue_and_uart);
-    qtest_add_func("/sgi-sonic-hdsp/dram-size", test_dram_size);
-    qtest_add_func("/sgi-sonic-hdsp/flash-program", test_flash_program);
-    qtest_add_func("/sgi-sonic-hdsp/dsp-function-reset",
-                   test_dsp_function_reset);
-    qtest_add_func("/sgi-sonic-hdsp/flash-refused", test_flash_refused);
-    qtest_add_func("/sgi-sonic-hdsp/type1-scan", test_type1_scan);
-    qtest_add_func("/sgi-sonic-hdsp/eeprom-read", test_eeprom_read);
-    qtest_add_func("/sgi-sonic-hdsp/dma-loop-bounded", test_dma_loop_bounded);
-    qtest_add_func("/sgi-sonic-hdsp/dma-big-loop", test_dma_big_loop);
-    if (engine_is_jit()) {
-        qtest_add_func("/sgi-sonic-hdsp/migration-jit-blocked",
-                       test_migration_jit_blocked);
-    } else {
+    /* PCI, i960, flash and DMA-only cases do not depend on the DSP backend. */
+    if (is_default) {
+        qtest_add_func("/sgi-sonic-hdsp/retry-until-cleared",
+                       test_retry_until_cleared);
+        qtest_add_func("/sgi-sonic-hdsp/identity", test_identity);
+        qtest_add_func("/sgi-sonic-hdsp/translate-rule", test_translate_rule);
+        qtest_add_func("/sgi-sonic-hdsp/message-handshake",
+                       test_message_handshake);
+        qtest_add_func("/sgi-sonic-hdsp/queue-ports", test_queue_ports);
+        qtest_add_func("/sgi-sonic-hdsp/glue-and-uart", test_glue_and_uart);
+        qtest_add_func("/sgi-sonic-hdsp/dram-size", test_dram_size);
+        qtest_add_func("/sgi-sonic-hdsp/flash-program", test_flash_program);
+        qtest_add_func("/sgi-sonic-hdsp/dsp-function-reset",
+                       test_dsp_function_reset);
+        qtest_add_func("/sgi-sonic-hdsp/flash-refused", test_flash_refused);
+        qtest_add_func("/sgi-sonic-hdsp/type1-scan", test_type1_scan);
+        qtest_add_func("/sgi-sonic-hdsp/eeprom-read", test_eeprom_read);
+        qtest_add_func("/sgi-sonic-hdsp/dma-loop-bounded",
+                       test_dma_loop_bounded);
+        qtest_add_func("/sgi-sonic-hdsp/dma-big-loop", test_dma_big_loop);
         qtest_add_func("/sgi-sonic-hdsp/threads/migration-blocked",
                        test_migration_threads_blocked);
-    }
-    qtest_add_func("/sgi-sonic-hdsp/threads/snapshot-blocked",
-                   test_threads_snapshot_blocked);
-    if (!engine_is_jit() && !getenv("SONIC_HDSP_THREADS")) {
+        qtest_add_func("/sgi-sonic-hdsp/threads/snapshot-blocked",
+                       test_threads_snapshot_blocked);
         qtest_add_func("/sgi-sonic-hdsp/migration", test_migration);
         qtest_add_func("/sgi-sonic-hdsp/migration-dirty-dram",
                        test_migration_dirty_dram);
         qtest_add_func("/sgi-sonic-hdsp/migration-dsp", test_migration_dsp);
         qtest_add_func("/sgi-sonic-hdsp/migration-dsp-hold",
                        test_migration_dsp_hold);
+    }
+    if (is_jit_only) {
+        qtest_add_func("/sgi-sonic-hdsp/migration-jit-blocked",
+                       test_migration_jit_blocked);
     }
     add_dsp("dsp/runs-program", test_dsp_runs_program);
     add_dsp("dsp/boot-hf0", test_dsp_boot_hf0);
@@ -7222,43 +7315,52 @@ int main(int argc, char **argv)
     add_dsp("dsp/level-edges", test_dsp_level_edges);
     add_dsp("dsp/unmask-latency", test_dsp_unmask_latency);
     /* A core up to the skew ahead can overrun the one-word ESSI1 chain. */
-    qtest_add_func("/sgi-sonic-hdsp/dsp/essi-link", test_dsp_essi_link);
+    if (!exact_env) {
+        qtest_add_func("/sgi-sonic-hdsp/dsp/essi-link", test_dsp_essi_link);
+    }
     add_dsp("dsp/essi1-idle-unlinked", test_dsp_essi1_idle_unlinked);
     add_dsp("dsp/essi-unlinked", test_dsp_essi_unlinked);
     add_dsp("dsp/timer-dma", test_dsp_timer_dma);
     qtest_add_data_func("/sgi-sonic-hdsp/dsp/interrupt-out", "",
                         test_dsp_interrupt_out);
-    qtest_add_func("/sgi-sonic-hdsp/threads/fifo-order",
-                   test_threads_fifo_order);
-    qtest_add_data_func("/sgi-sonic-hdsp/threads/host-command", THREADS,
-                        test_dsp_host_command);
-    qtest_add_data_func("/sgi-sonic-hdsp/threads/interrupt-out", THREADS,
-                        test_dsp_interrupt_out);
-    qtest_add_data_func("/sgi-sonic-hdsp/threads/audio-samples", THREADS,
-                        test_audio_samples);
-    qtest_add_func("/sgi-sonic-hdsp/threads/stress", test_threads_stress);
-    qtest_add_func("/sgi-sonic-hdsp/threads/iop-async", test_threads_iop_async);
-    qtest_add_func("/sgi-sonic-hdsp/threads/load-no-wait",
-                   test_threads_load_no_wait);
-    qtest_add_func("/sgi-sonic-hdsp/threads/iop-bounded",
-                   test_threads_iop_bounded);
-    qtest_add_func("/sgi-sonic-hdsp/threads/no-main-loop-catch-up",
-                   test_threads_no_main_loop_catch_up);
-    qtest_add_func("/sgi-sonic-hdsp/threads/late-core-bounded",
-                   test_threads_late_core_bounded);
-    qtest_add_func("/sgi-sonic-hdsp/threads/dma2-rate", test_threads_dma2_rate);
-    qtest_add_func("/sgi-sonic-hdsp/threads/dma2-stall",
-                   test_threads_dma2_stall);
+    /* hdsp_initf ignores SONIC_HDSP_EXACT on dsp-threads=on cards. */
+    if (!exact_env) {
+        qtest_add_func("/sgi-sonic-hdsp/threads/fifo-order",
+                       test_threads_fifo_order);
+        qtest_add_data_func("/sgi-sonic-hdsp/threads/host-command", THREADS,
+                            test_dsp_host_command);
+        qtest_add_data_func("/sgi-sonic-hdsp/threads/interrupt-out", THREADS,
+                            test_dsp_interrupt_out);
+        qtest_add_data_func("/sgi-sonic-hdsp/threads/audio-samples", THREADS,
+                            test_audio_samples);
+        qtest_add_func("/sgi-sonic-hdsp/threads/stress", test_threads_stress);
+        qtest_add_func("/sgi-sonic-hdsp/threads/iop-async",
+                       test_threads_iop_async);
+        qtest_add_func("/sgi-sonic-hdsp/threads/load-no-wait",
+                       test_threads_load_no_wait);
+        qtest_add_func("/sgi-sonic-hdsp/threads/iop-bounded",
+                       test_threads_iop_bounded);
+        qtest_add_func("/sgi-sonic-hdsp/threads/no-main-loop-catch-up",
+                       test_threads_no_main_loop_catch_up);
+        qtest_add_func("/sgi-sonic-hdsp/threads/dma2-rate",
+                       test_threads_dma2_rate);
+        qtest_add_data_func("/sgi-sonic-hdsp/threads/hinta-rate",
+                            THREADS ",x-dsp-sync=off", test_hinta_rate);
+        qtest_add_data_func("/sgi-sonic-hdsp/threads/click-rate",
+                            THREADS ",x-dsp-sync=off",
+                            test_click_rate);
+        qtest_add_data_func("/sgi-sonic-hdsp/threads/click-rate-late-core",
+                            THREADS ",x-dsp-sync=off,dsp-clock=1000000000",
+                            test_click_rate);
+    }
+    if (is_default) {
+        qtest_add_func("/sgi-sonic-hdsp/threads/late-core-bounded",
+                       test_threads_late_core_bounded);
+        qtest_add_func("/sgi-sonic-hdsp/threads/dma2-stall",
+                       test_threads_dma2_stall);
+    }
     qtest_add_data_func("/sgi-sonic-hdsp/click-rate", "", test_click_rate);
     qtest_add_data_func("/sgi-sonic-hdsp/hinta-rate", "", test_hinta_rate);
-    qtest_add_data_func("/sgi-sonic-hdsp/threads/hinta-rate",
-                        THREADS ",x-dsp-sync=off", test_hinta_rate);
-    qtest_add_data_func("/sgi-sonic-hdsp/threads/click-rate",
-                        THREADS ",x-dsp-sync=off",
-                        test_click_rate);
-    qtest_add_data_func("/sgi-sonic-hdsp/threads/click-rate-late-core",
-                        THREADS ",x-dsp-sync=off,dsp-clock=1000000000",
-                        test_click_rate);
     add_dsp("box/commands", test_box_commands);
     add_dsp("box/absent", test_box_absent);
     add_dsp("box/command-once", test_box_command_once);
@@ -7271,10 +7373,12 @@ int main(int argc, char **argv)
     add_dsp("dsp/dma-mode101-interrupt", test_dsp_dma_mode101_interrupt);
     add_dsp("dsp/glue-request-leaves-pin", test_glue_request_leaves_pin);
     add_dsp("dsp/hinta-to-xint4", test_dsp_hinta_to_xint4);
-    qtest_add_func("/sgi-sonic-hdsp/timer-counts-in-slice",
-                   test_timer_counts_in_slice);
-    qtest_add_func("/sgi-sonic-hdsp/timer1-terminal-count",
-                   test_timer1_terminal_count);
+    if (is_default) {
+        qtest_add_func("/sgi-sonic-hdsp/timer-counts-in-slice",
+                       test_timer_counts_in_slice);
+        qtest_add_func("/sgi-sonic-hdsp/timer1-terminal-count",
+                       test_timer1_terminal_count);
+    }
     qtest_add_func("/sgi-sonic-hdsp/dma2-chain-to-dsp",
                    test_dma2_chain_to_dsp);
     qtest_add_func("/sgi-sonic-hdsp/dma2-chain-to-dsp-long",
@@ -7296,81 +7400,99 @@ int main(int argc, char **argv)
     add_dsp("dsp/ext-sram-xy", test_dsp_ext_sram_xy);
     add_dsp("dsp/tio1-irqc", test_dsp_tio1_irqc);
     add_dsp("dsp/timer-irq-taken", test_dsp_timer_irq_taken);
-    qtest_add_func("/sgi-sonic-hdsp/exact/flag-time", test_exact_flag_time);
-    qtest_add_func("/sgi-sonic-hdsp/exact/irqc-time", test_exact_irqc_time);
-    qtest_add_func("/sgi-sonic-hdsp/exact/irqc-woken", test_exact_irqc_woken);
-    qtest_add_func("/sgi-sonic-hdsp/exact/dsp3-wake", test_exact_dsp3_wake);
-    qtest_add_func("/sgi-sonic-hdsp/exact/irqc-gate", test_exact_irqc_gate);
-    qtest_add_func("/sgi-sonic-hdsp/exact/irqc-iprc", test_exact_irqc_iprc);
-    qtest_add_func("/sgi-sonic-hdsp/exact/write-order", test_exact_write_order);
-    qtest_add_func("/sgi-sonic-hdsp/exact/host-event", test_exact_host_event);
-    qtest_add_func("/sgi-sonic-hdsp/exact/watch-set", test_exact_watch_set);
-    qtest_add_func("/sgi-sonic-hdsp/exact/irqc-parked",
-                   test_exact_irqc_parked);
-    qtest_add_func("/sgi-sonic-hdsp/exact/park-after-setup",
-                   test_exact_park_after_setup);
-    qtest_add_func("/sgi-sonic-hdsp/exact/two-word-poll",
-                   test_exact_two_word_poll);
-    qtest_add_func("/sgi-sonic-hdsp/exact/parked-timer-dma",
-                   test_exact_parked_timer_dma);
-    qtest_add_func("/sgi-sonic-hdsp/exact/timer-start",
-                   test_exact_timer_start);
-    qtest_add_func("/sgi-sonic-hdsp/exact/idle-raise",
-                   test_exact_idle_raise);
-    qtest_add_func("/sgi-sonic-hdsp/exact/dcr-timer", test_exact_dcr_timer);
-    qtest_add_func("/sgi-sonic-hdsp/exact/essi-start", test_exact_essi_start);
-    qtest_add_func("/sgi-sonic-hdsp/exact/slots-while-parked",
-                   test_exact_slots_while_parked);
-    qtest_add_func("/sgi-sonic-hdsp/exact/wake-pass", test_exact_wake_pass);
-    qtest_add_func("/sgi-sonic-hdsp/exact/card-lag", test_card_lag);
-    qtest_add_func("/sgi-sonic-hdsp/exact/card-wait-piece",
-                   test_card_wait_piece);
-    qtest_add_func("/sgi-sonic-hdsp/exact/card-wait-piece-poll",
-                   test_card_wait_piece_poll);
+    /*
+     * Exact cases force dsp-engine=jit and x-dsp-exact=on themselves, so they
+     * only vary under SONIC_HDSP_WORKERS (unless they pin x-dsp-workers).
+     */
+    if (is_default || workers_env) {
+        qtest_add_func("/sgi-sonic-hdsp/exact/flag-time", test_exact_flag_time);
+        qtest_add_func("/sgi-sonic-hdsp/exact/irqc-time", test_exact_irqc_time);
+        qtest_add_func("/sgi-sonic-hdsp/exact/irqc-woken",
+                       test_exact_irqc_woken);
+        qtest_add_func("/sgi-sonic-hdsp/exact/dsp3-wake", test_exact_dsp3_wake);
+        qtest_add_func("/sgi-sonic-hdsp/exact/irqc-gate", test_exact_irqc_gate);
+        qtest_add_func("/sgi-sonic-hdsp/exact/irqc-iprc", test_exact_irqc_iprc);
+        qtest_add_func("/sgi-sonic-hdsp/exact/write-order",
+                       test_exact_write_order);
+        qtest_add_func("/sgi-sonic-hdsp/exact/host-event",
+                       test_exact_host_event);
+        qtest_add_func("/sgi-sonic-hdsp/exact/watch-set", test_exact_watch_set);
+        qtest_add_func("/sgi-sonic-hdsp/exact/irqc-parked",
+                       test_exact_irqc_parked);
+        qtest_add_func("/sgi-sonic-hdsp/exact/park-after-setup",
+                       test_exact_park_after_setup);
+        qtest_add_func("/sgi-sonic-hdsp/exact/two-word-poll",
+                       test_exact_two_word_poll);
+        qtest_add_func("/sgi-sonic-hdsp/exact/parked-timer-dma",
+                       test_exact_parked_timer_dma);
+        qtest_add_func("/sgi-sonic-hdsp/exact/timer-start",
+                       test_exact_timer_start);
+        qtest_add_func("/sgi-sonic-hdsp/exact/idle-raise",
+                       test_exact_idle_raise);
+        qtest_add_func("/sgi-sonic-hdsp/exact/dcr-timer", test_exact_dcr_timer);
+        qtest_add_func("/sgi-sonic-hdsp/exact/essi-start",
+                       test_exact_essi_start);
+        qtest_add_func("/sgi-sonic-hdsp/exact/slots-while-parked",
+                       test_exact_slots_while_parked);
+        qtest_add_func("/sgi-sonic-hdsp/exact/wake-pass", test_exact_wake_pass);
+        qtest_add_func("/sgi-sonic-hdsp/exact/card-lag", test_card_lag);
+        qtest_add_func("/sgi-sonic-hdsp/exact/card-wait-piece",
+                       test_card_wait_piece);
+        qtest_add_func("/sgi-sonic-hdsp/exact/card-wait-piece-poll",
+                       test_card_wait_piece_poll);
+        qtest_add_func("/sgi-sonic-hdsp/exact/card-defer-access",
+                       test_card_defer_access);
+        qtest_add_func("/sgi-sonic-hdsp/exact/overrun-once",
+                       test_exact_overrun_once);
+        qtest_add_func("/sgi-sonic-hdsp/exact/wake-behind-waiter",
+                       test_exact_wake_behind_waiter);
+        qtest_add_func("/sgi-sonic-hdsp/exact/access-clock",
+                       test_exact_access_clock);
+        qtest_add_func("/sgi-sonic-hdsp/exact/fit-steps", test_exact_fit_steps);
+        qtest_add_func("/sgi-sonic-hdsp/exact/rep-event", test_exact_rep_event);
+        qtest_add_func("/sgi-sonic-hdsp/exact/goal-fit", test_exact_goal_fit);
+        qtest_add_func("/sgi-sonic-hdsp/exact/cut-compiles",
+                       test_exact_cut_compiles);
+        qtest_add_func("/sgi-sonic-hdsp/exact/cut-loop", test_exact_cut_loop);
+        qtest_add_func("/sgi-sonic-hdsp/exact/order-ring", test_order_ring);
+        qtest_add_func("/sgi-sonic-hdsp/exact/order-slack", test_order_slack);
+        qtest_add_func("/sgi-sonic-hdsp/exact/order-cross", test_order_cross);
+        qtest_add_func("/sgi-sonic-hdsp/exact/slot-clock",
+                       test_exact_slot_clock);
+        qtest_add_func("/sgi-sonic-hdsp/exact/poll-skip", test_exact_poll_skip);
+        qtest_add_func("/sgi-sonic-hdsp/exact/uncounted-timer",
+                       test_exact_uncounted_timer);
+        qtest_add_func("/sgi-sonic-hdsp/exact/host-read", test_exact_host_read);
+        qtest_add_func("/sgi-sonic-hdsp/exact/reset-waiting",
+                       test_exact_reset_waiting);
+    }
+    if (is_default) {
+        qtest_add_func("/sgi-sonic-hdsp/exact/workers", test_exact_workers);
+        qtest_add_func("/sgi-sonic-hdsp/exact/card-thread",
+                       test_exact_card_thread);
+        qtest_add_func("/sgi-sonic-hdsp/exact/card-async",
+                       test_exact_card_async);
+        qtest_add_func("/sgi-sonic-hdsp/exact/worker-map",
+                       test_exact_worker_map);
+        qtest_add_func("/sgi-sonic-hdsp/exact/workers-refused",
+                       test_exact_workers_refused);
+        qtest_add_func("/sgi-sonic-hdsp/exact/order-slack-refused",
+                       test_order_slack_refused);
+        qtest_add_func("/sgi-sonic-hdsp/exact/order-slip", test_order_slip);
+        qtest_add_func("/sgi-sonic-hdsp/exact/order-ahead", test_order_ahead);
+        qtest_add_func("/sgi-sonic-hdsp/exact/order-poll", test_order_poll);
+        qtest_add_func("/sgi-sonic-hdsp/exact/order-workers",
+                       test_order_workers);
+        qtest_add_func("/sgi-sonic-hdsp/exact/park-wake", test_exact_park_wake);
+    }
     if (g_test_perf()) {
         qtest_add_func("/sgi-sonic-hdsp/exact/card-wait-piece-poll-speed",
                        test_card_wait_piece_poll_speed);
     }
-    qtest_add_func("/sgi-sonic-hdsp/exact/card-defer-access",
-                   test_card_defer_access);
-    qtest_add_func("/sgi-sonic-hdsp/exact/overrun-once",
-                   test_exact_overrun_once);
-    qtest_add_func("/sgi-sonic-hdsp/exact/wake-behind-waiter",
-                   test_exact_wake_behind_waiter);
-    qtest_add_func("/sgi-sonic-hdsp/exact/access-clock",
-                   test_exact_access_clock);
-    qtest_add_func("/sgi-sonic-hdsp/exact/fit-steps", test_exact_fit_steps);
-    qtest_add_func("/sgi-sonic-hdsp/exact/rep-event", test_exact_rep_event);
-    qtest_add_func("/sgi-sonic-hdsp/exact/goal-fit", test_exact_goal_fit);
-    qtest_add_func("/sgi-sonic-hdsp/exact/cut-compiles",
-                   test_exact_cut_compiles);
-    qtest_add_func("/sgi-sonic-hdsp/exact/cut-loop", test_exact_cut_loop);
-    qtest_add_func("/sgi-sonic-hdsp/exact/workers", test_exact_workers);
-    qtest_add_func("/sgi-sonic-hdsp/exact/card-thread",
-                   test_exact_card_thread);
-    qtest_add_func("/sgi-sonic-hdsp/exact/card-async", test_exact_card_async);
-    qtest_add_func("/sgi-sonic-hdsp/exact/worker-map", test_exact_worker_map);
-    qtest_add_func("/sgi-sonic-hdsp/exact/workers-refused",
-                   test_exact_workers_refused);
-    qtest_add_func("/sgi-sonic-hdsp/exact/order-ring", test_order_ring);
-    qtest_add_func("/sgi-sonic-hdsp/exact/order-slack", test_order_slack);
-    qtest_add_func("/sgi-sonic-hdsp/exact/order-slack-refused",
-                   test_order_slack_refused);
-    qtest_add_func("/sgi-sonic-hdsp/exact/order-slip", test_order_slip);
-    qtest_add_func("/sgi-sonic-hdsp/exact/order-ahead", test_order_ahead);
-    qtest_add_func("/sgi-sonic-hdsp/exact/order-poll", test_order_poll);
-    qtest_add_func("/sgi-sonic-hdsp/exact/order-workers", test_order_workers);
-    qtest_add_func("/sgi-sonic-hdsp/exact/order-cross", test_order_cross);
-    qtest_add_func("/sgi-sonic-hdsp/exact/park-wake", test_exact_park_wake);
-    qtest_add_func("/sgi-sonic-hdsp/exact/slot-clock", test_exact_slot_clock);
-    qtest_add_func("/sgi-sonic-hdsp/exact/poll-skip", test_exact_poll_skip);
-    qtest_add_func("/sgi-sonic-hdsp/exact/uncounted-timer",
-                   test_exact_uncounted_timer);
-    qtest_add_func("/sgi-sonic-hdsp/exact/host-read", test_exact_host_read);
-    qtest_add_func("/sgi-sonic-hdsp/exact/reset-waiting",
-                   test_exact_reset_waiting);
-    qtest_add_data_func("/sgi-sonic-hdsp/threads/refills",
-                        THREADS ",x-dsp-sync=on", test_dsp_refills);
+    if (!exact_env) {
+        qtest_add_data_func("/sgi-sonic-hdsp/threads/refills",
+                            THREADS ",x-dsp-sync=on", test_dsp_refills);
+    }
     add_dsp("dsp/essi0-pc1", test_dsp_essi0_pc1);
     add_dsp("dsp/essi0-on-demand", test_dsp_essi0_on_demand);
     add_dsp("dsp/ext-code-rewritten", test_dsp_ext_code_rewritten);
@@ -7379,8 +7501,10 @@ int main(int argc, char **argv)
                    test_dma2_ahead_of_core_write);
     add_dsp("dsp/host-fifo-holds", test_dsp_host_fifo_holds);
     add_dsp("dsp/host-poll-sees-drain", test_dsp_host_poll_sees_drain);
-    qtest_add_func("/sgi-sonic-hdsp/sec-config-subword",
-                   test_sec_config_subword);
+    if (is_default) {
+        qtest_add_func("/sgi-sonic-hdsp/sec-config-subword",
+                       test_sec_config_subword);
+    }
     qtest_add_func("/sgi-sonic-hdsp/system-reset-dsp", test_system_reset_dsp);
 
     int ret = g_test_run();
