@@ -758,7 +758,11 @@ impl<'a> Target<'a> {
         }
         self.passed.set(true);
         let Some(d) = &self.colour else { return true };
-        let (bpp, at) = (d.depth.bytes(), x * d.depth.bytes() as u32);
+        let bpp = d.depth.bytes();
+        // A column whose byte offset does not fit 32 bits is no memory, not a wrap onto column 0.
+        let Some(at) = x.checked_mul(bpp as u32) else {
+            return false;
+        };
         let mut b = [0u8; 4];
         let tint = |c: u32| match (self.dither, d.depth) {
             (true, Depth::B16) => dither(c, x, y),

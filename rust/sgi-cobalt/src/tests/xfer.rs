@@ -879,8 +879,8 @@ fn the_wide_note_has_the_pixel_loops_edges() {
     }
 }
 
-/// A flat destination column whose byte offset does not fit 32 bits: the row copy must not wrap
-/// it onto column 0. The pixel loop's own unchecked wrap there is a separate, older issue.
+/// A flat destination column whose byte offset does not fit 32 bits is no memory: the row copy
+/// leaves it to the pixel loop, which skips it with a fault and does not wrap it onto column 0.
 #[test]
 fn a_flat_pixel_column_past_the_byte_range_is_left_to_the_pixel_loop() {
     let mut out = vec![];
@@ -891,8 +891,14 @@ fn a_flat_pixel_column_past_the_byte_range_is_left_to_the_pixel_loop() {
         }
         crate::xfer::PIXELWISE.with(|p| p.set(pixelwise));
         let line = [1 << 30, (1 << 30) + 128, 3, 0, 128, 0];
+        let host = r.ram.bytes[HOST as usize..][..8192].to_vec();
         r.run(&xfer(host_dest(4, 2), host_tex(4, 2), 0, &[], &[line]));
         assert_eq!(crate::xfer::COPIED.with(std::cell::Cell::get), 0);
+        assert!(
+            r.ram.bytes[HOST as usize..][..8192] == host[..],
+            "wrote the host buffer"
+        );
+        assert!(r.ram.log.iter().any(|(k, _)| *k == LogKind::GuestError));
         out.push((r.ram.bytes.clone(), r.ram.log.clone()));
     }
     crate::xfer::PIXELWISE.with(|p| p.set(false));
