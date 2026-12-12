@@ -407,7 +407,7 @@ A CPU access to a buffer window (ids 2, 5 and 6) stays a bus access that the
 device serves, and never waits for the engine or the tile pool (except with
 ``x-gpu=gpu``, for a frame the GPU holds newer). It reads or
 writes guest memory through the pool's translation as the CPU last saw it, and
-the inline engine does not settle the pool after it. The window is not mapped
+the engine does not settle the pool after it. The window is not mapped
 as RAM because a line is 8 KiB while its memory is one row of a tile, 128 to
 2,048 bytes, so a 1280 by 1024 buffer would need about 10,000 aliases and KVM
 maps no region smaller than a page (*approximation*; the arithmetic is
@@ -1387,10 +1387,9 @@ Reset clears the engine and drops the interrupt line, and revives an engine
 that stopped on an internal error, except after a fault of a tile thread or
 the GPU back end (see the device fault). The migration stream holds every
 register, both tables and the vertices of a primitive in progress, and the
-window parameters, as one blob the engine writes and reads. Inline, the engine
-never runs between guest accesses; with ``x-gpu`` the shell waits for the
-engine's thread to finish what is queued before it resets, stops the guest or
-saves, so either way a stream never holds a half-run node. The
+window parameters, as one blob the engine writes and reads. The shell waits for
+the engine's thread to finish what is queued before it resets, stops the guest
+or saves, so a stream never holds a half-run node. The
 stream is version 1: the shell's own layout, with the engine's state version
 (6) beside the blob. An engine state of another version is refused.
 
@@ -1402,21 +1401,20 @@ interface of ``rust/sgi-engine`` and built into ``libsgi_gpu.a`` with the other
 board engines. The device ``sgi-cobalt-engine`` in ``hw/i386/sgi`` is a C shell
 over that library. It owns the six sysbus regions, the interrupt line, reset
 and the migration stream; the crate owns everything behind the window,
-including the trace. The engine runs inline: a register write does its work
-before it returns, and the engine reaches guest memory through the
-``dma-memory`` link on the calling thread. Plain RAM there is borrowed as host
-memory for the length of the call and the pages written are marked dirty when
-it ends; anything else is a bus access.
+including the trace. The engine always runs on a command processor thread of
+its own, off the vCPU and the big lock (see :ref:`sgi-visws-cobalt-processor`):
+a register write is queued and returns. The thread reaches guest memory through
+the ``dma-memory`` link without the big lock: RAM only, borrowed as host memory
+for the length of an access, with the pages written marked dirty when it ends
+and its 2 and 4 byte accesses ordered, so a driver polling a node's owner bit
+sees the node's drawing first. A node or buffer in MMIO or unmapped space is a
+guest error and not a bus access (*approximation*).
 
-``x-gpu`` is ``off`` (the default), ``on`` or ``gpu``. With ``-global
-sgi-cobalt-engine.x-gpu=on``, or with ``x-ram-window`` on, the engine runs on a
-command processor thread of its own, off the vCPU and the big lock (see
-:ref:`sgi-visws-cobalt-processor`); ``gpu`` does the same and adds the GPU back
-end below. The thread reaches memory
-without the big lock: RAM only, borrowed as above with its 2 and 4 byte
-accesses ordered, so a driver polling a node's owner bit sees the node's
-drawing first. A node or buffer in MMIO or unmapped
-space is a guest error, as inline, but is no longer a bus access.
+``x-gpu`` is ``off`` (the default, the CPU rasteriser) or ``gpu``, which adds
+the GPU back end below. There is no inline engine to choose, and no
+property that turns the processor or the RAM-backed pool window off. A machine
+with more than one vCPU or a trace file does not get the RAM-backed pool window
+(see :ref:`sgi-visws-cobalt-ram-window`).
 
 The CPU's accesses to the packet pool through its two windows do not wait
 for the thread: the shell reaches the pool as RAM, beside a walk, through a
@@ -1482,10 +1480,9 @@ The thread never asks QEMU which RAM the CPU wrote. A GPU back end that holds
 copies of RAM pages reads the guest's copy of every page a batch needs and
 compares it with what it holds (see the GPU back end below), so a CPU store, a
 device's DMA and a migration load all reach it the same way, and nothing in a
-register access takes the big lock down. ``x-gpu=on`` and ``gpu`` therefore
-work with more than one vCPU and with KVM (``x-gpu=on`` and ``gpu`` with two
-vCPUs under KVM's default dirty tracking drew the TCG frames; the dirty ring
-was not run).
+register access takes the big lock down. The engine therefore works with more
+than one vCPU and with KVM (``x-gpu`` ``off`` and ``gpu`` with two vCPUs under
+KVM's default dirty tracking drew the TCG frames; the dirty ring was not run).
 
 A machine with the Visual
 Workstation therefore needs ``libsgi_gpu.a``, which meson builds only with
@@ -1496,19 +1493,26 @@ cargo and rustc 1.94 or newer: configure refuses the machine without it.
 Pool window as RAM
 ==================
 
-By default every CPU access to the pool window is a bus access that the device
-serves (from guest memory directly, as above), so a driver's stores to a node,
-its polls of the node's owner bit and its doorbell each cost a VM exit under
-KVM. ``-global
-sgi-cobalt-engine.x-ram-window=on`` (default off) maps the window's tiles as RAM
-that aliases the guest memory the pool's translation names. The map follows
-every change of the pool's descriptor and table, and a tile the table does not
-back stays a bus access. The node view is then plain memory: the CPU's stores
-and polls reach the node without the device (*approximation*: the order of a
-store against the engine's read is the host's, as above). The flush view at
-``0xc0000000`` stays a device region, because the driver rings through it. The
-property does not apply to the front, overlay and overlay back windows, whose
+A CPU access to the pool window that the device serves (from guest memory
+directly, as above) costs a VM exit under KVM, so a driver's stores to a node,
+its polls of the node's owner bit and its doorbell would each cost one. On a
+machine with one vCPU and no trace file the window's tiles are therefore mapped
+as RAM that aliases the guest memory the pool's translation names. The map
+follows every change of the pool's descriptor and table, and a tile the table
+does not back stays a bus access. The node view is then plain memory: the CPU's
+stores and polls reach the node without the device (*approximation*: the order
+of a store against the engine's read is the host's, as above). The flush view
+at ``0xc0000000`` stays a device region, because the driver rings through it.
+The map does not apply to the front, overlay and overlay back windows, whose
 accesses stay as described above.
+
+With two or more vCPUs, or a trace file, the pool window stays a bus access:
+two processors' stores against the engine's reads are not ordered by anything
+in the model (*unknown*; a test that rings from two processors against a
+running walk would settle it), and a trace holds every store, which RAM does
+not show it. The engine is the same one on the same thread; only the exits come
+back. There is no property to choose either way, and the machine does not say
+which it got.
 
 That the drivers write a node's body through the node view, poll its owner bit
 there, and set the owner bit with a 4-byte store of the link word through the
@@ -1523,16 +1527,15 @@ Tile-parallel drawing
 ---------------------
 
 ``x-render-threads`` is the number of host threads that draw a node's
-primitives, from ``0`` to ``8``. ``x-gpu=on`` only moves the engine to a thread
-of its own, so the pool works there as it does under ``off``; ``x-gpu=gpu`` draws
-on the GPU back end and never on the pool. Otherwise every primitive the CPU
-rasteriser draws is a job of the pool: 3D triangles, points and lines, 2D
+primitives, from ``0`` to ``8``. ``x-gpu=gpu`` draws on the GPU back end and
+never on the pool. Otherwise every primitive the CPU rasteriser draws is a job
+of the pool: 3D triangles, points and lines, 2D
 points, lines, spans and the solid and stippled fills, and clears. With ``0``
 the pool has no thread: the thread that walks runs the tiles itself whenever it
 waits for the pool or settles it, through the code the threaded setting runs, so
-the settings differ only in who runs a tile. Without the RAM window the pool
-cannot reach guest memory, and the thread that walks draws each primitive
-itself, one at a time, which is the reference the others are held to.
+the settings differ only in who runs a tile. The crate's inline engine draws
+each primitive itself, one at a time, which is the reference the others are
+held to.
 
 A job is plain data: the primitive's vertices, the box of pixels it can write,
 and the number of an entry of the pool's state table. An entry is a copy of the
@@ -1556,30 +1559,31 @@ descriptor's tile table slots and geometry and the bytes of a pixel), or when
 its texture reads pages a pending job writes. A barrier job is not queued: the
 thread that walks drains the pool, so every job before it has retired, and then
 draws it whole. The barriers are the primitives that read memory that is not
-the pixel they write (screen copies, stretches, glyphs and pixel transfers),
-a clear of a buffer the state does not name as its colour or depth buffer, a 2D
-draw or clear that reaches past the buffer's tiles (it gives up at the first row
-the buffer does not hold, which a tile's share would not), any draw whose buffer
-is flat, a 3D draw whose colour and depth buffers share pages through two
-layouts, and one whose texture reads pages it writes. A
-barrier stalls the walk and the pool and never the vCPU. A counted primitive
-(the depth word's occlusion count is on) is queued like any other: each tile
-records whether a fragment passed, and the latch takes the passes of the jobs
-before a marker when the marker completes (the next depth word that touches the
-count drains first, so the latch is never cleared under a pass not yet taken).
-Under the command processor the pool is not drained at a finish or sync node or
-at the end of a call: those complete when retirement reaches them, as the next
-section says. The walk drains the pool only for a barrier, for a clash of pages,
-for a depth word that touches the count while a counted job is queued, for a
-ring that comes round to a node whose hand-back is still waiting, and at reset
-and before a save. The inline engine, which the crate's tests use as the
-reference, drains at a finish or sync node, at the end of each register write or
-look and before a save. The pages the threads wrote are reported dirty at each
-completion and again as runs when the pool is idle, which is when the spans are
-given back, so every page is reported at least once after its last store. A thread that
-panics faults the engine like a failed GPU back end. A page a job writes marks
-any decoded texture copy read from it stale when the job is queued, and the
-first use in each call compares the guest's bytes again.
+the pixel they write (screen copies, stretches, glyphs and pixel transfers), a
+clear of a buffer the state does not name as its colour or depth buffer, a 2D
+draw or clear that reaches past the buffer's tiles (it gives up at the first
+row the buffer does not hold, which a tile's share would not), any draw whose
+buffer is flat, a 3D draw whose colour and depth buffers share pages through
+two layouts, and one whose texture reads pages it writes. A barrier stalls the
+walk and the pool and never the vCPU. A counted primitive (the depth word's
+occlusion count is on) is queued like any other: each tile records whether a
+fragment passed, and the latch takes the passes of the jobs before a marker
+when the marker completes (the next depth word that touches the count drains
+first, so the latch is never cleared under a pass not yet taken). Under the
+command processor the pool is not drained at a finish or sync node or at the
+end of a call: those complete when retirement reaches them, as the next section
+says. The walk drains the pool only for a barrier, for a clash of pages, for a
+depth word that touches the count while a counted job is queued, for a ring
+that comes round to a node whose hand-back is still waiting, and at reset and
+before a save. The inline engine, which the crate's tests use as the reference
+and the device no longer starts, drains at a finish or sync node, at the end of
+each register write or look and before a save. The pages the threads wrote are
+reported dirty at each completion and again as runs when the pool is idle,
+which is when the spans are given back, so every page is reported at least once
+after its last store. A thread that panics faults the engine like a failed GPU
+back end. A page a job writes marks any decoded texture copy read from it stale
+when the job is queued, and the first use in each call compares the guest's
+bytes again.
 
 How the real engine orders the pixels it draws in parallel, and when a draw is
 complete to the bus, are *unknown*; a capture of the engine's result for
@@ -1599,11 +1603,11 @@ which says nothing about the hardware's.
 Command processor
 -----------------
 
-With ``x-ram-window`` or ``x-gpu`` on, one command processor thread owns the
-engine: the schedule, the registers, the walk and the tile pool. The vCPU side
-only queues and reads. The rules are written on the primitives of the other
-boards' engines: the register-write ring of ``rust/sgi-odyssey`` (``GFifo``,
-mounted into the crate), the shared tile pool and the shell's RAM borrows.
+One command processor thread owns the engine: the schedule, the registers, the
+walk and the tile pool. The vCPU side only queues and reads. The rules are
+written on the primitives of the other boards' engines: the register-write ring
+of ``rust/sgi-odyssey`` (``GFifo``, mounted into the crate), the shared tile
+pool and the shell's RAM borrows.
 
 The vCPU side. A register write goes into the ring as an (offset, value)
 pair and the write returns; a write of the cause register clears its bits
@@ -1752,8 +1756,7 @@ events), the call slot, the fault text and the scanout plane's word list also
 remain. None is taken while a pixel is drawn or a job retired.
 
 Faults. A panic on the processor or in a tile thread, or a GPU failure, sets
-one fault flag and posts a device fault; the shell stops the machine for it
-whenever the engine is threaded (``x-ram-window`` or ``x-gpu``); the
+one fault flag and posts a device fault; the shell stops the machine for it; the
 processor publishes no completion after it and drops what is queued
 (*approximation*, as the section on the device fault). Nodes handed back before
 the fault have their draws done.
@@ -1766,9 +1769,8 @@ the ICD's completion points, and the model has no guard for a breach
 (*inferred*; a driver or test that rewrites such a page after the node's bit
 clears and before its draw would show it).
 
-With the property on, the engine reaches guest memory as RAM only, whatever
-``x-gpu`` says and with a trace file too: a node or buffer in MMIO or unmapped
-space is a guest error and not a bus access, as under ``x-gpu`` above
+The engine reaches guest memory as RAM only, with a trace file too: a node or
+buffer in MMIO or unmapped space is a guest error and not a bus access
 (*approximation*). Whether the hardware reads nodes or buffers from a device's
 registers is *unknown*; a driver that places one there, or a bus capture of an
 engine read of such an address, would settle it.
@@ -1776,12 +1778,10 @@ engine read of such an address, would settle it.
 Reset discards the queued writes, the doorbell and the markers, lets the pool
 finish what it holds without completing anything, and resets the registers. A save and a migration wait until the
 processor has done everything queued, so the saved state carries no queue and
-its version is the engine's ordinary one. A trace file with ``x-ram-window``
-alone runs the engine inline, so the trace holds every store; with ``x-gpu``
-the processor writes the trace. ``x-ram-window`` refuses a machine with more
-than one processor: two processors' stores against the engine's reads are not
-ordered by anything in the model (*unknown*; a test that rings from two
-processors against a running walk would settle it).
+its version is the engine's ordinary one. With a trace file the processor
+writes the trace, and the pool window stays a bus access so the trace holds
+every store. A machine with more than one processor also keeps the pool window
+a bus access, as the section on the pool window as RAM says.
 
 The test-only string property ``x-ram-window-stats`` reports, in its four
 engine fields, the doorbells set, the doorbells the processor took (fewer when
@@ -2112,17 +2112,17 @@ buffer the compose draws into, and nothing is copied to the CPU. The console, a
 screendump and a viewer that reads shared memory need the picture in host
 memory: the same compose is drawn into a buffer of the engine's, read back, and
 the display back end keeps the words as its frame. The pixels are the GPU's and
-only the copy is the host's. The display back end has no asynchronous update, so
-it waits for the compose and the read with the main loop lock held, for every
-console update and sample: bounded by the GPU wait of 10 minutes, after which the
-machine stops with the fault named. A compose and read of 1280 by 1024 took 2.6
-to 3.8 ms on llvmpipe and on the RTX 4090, against 1.9 to 2.2 ms for the CPU's
-compose of the same plane (measured idle, with no console attached): the GPU's
-compose is not faster than the CPU's at this size. The CPU's compose of the plane is
-the reference the tests compare with, and what ``x-gpu=off`` and ``x-gpu=on``
-show: the GPU's frame equals it word for word (*approximation*, as the
-reference is). In ``x-gpu=gpu`` the CPU does not compose the plane for any
-viewer, and no state of the plane is left to it.
+only the copy is the host's. The display back end has no asynchronous update,
+so it waits for the compose and the read with the main loop lock held, for
+every console update and sample: bounded by the GPU wait of 10 minutes, after
+which the machine stops with the fault named. A compose and read of 1280 by
+1024 took 2.6 to 3.8 ms on llvmpipe and on the RTX 4090, against 1.9 to 2.2 ms
+for the CPU's compose of the same plane (measured idle, with no console
+attached): the GPU's compose is not faster than the CPU's at this size. The
+CPU's compose of the plane is the reference the tests compare with, and what
+``x-gpu=off`` shows: the GPU's frame equals it word for word (*approximation*,
+as the reference is). In ``x-gpu=gpu`` the CPU does not compose the plane for
+any viewer, and no state of the plane is left to it.
 
 The Arsenic device keeps its registers and says what they describe: the size,
 the pixel format, linear or tiled, the pitch the width rule gives, the address
@@ -2199,16 +2199,16 @@ Choosing the back end
 ---------------------
 
 ``x-gpu=gpu`` starts the back end on the process-wide device of
-``libsgi_gpu.a``, as the other boards' ``x-gpu`` does, and implies what ``on``
-does. ``SGI_GPU=software`` prefers a software adapter (lavapipe, WARP) and is
-what the qtest uses; otherwise a hardware adapter is taken when there is one.
-The machine refuses to start, saying why, rather than draw on the CPU, when
-``SGI_GPU=off`` is set, when no adapter opens, or when the library was built
-without the crate's ``gpu`` feature (``sgi_cobalt_new`` refuses a GPU request
-there). ``libsgi_gpu.a`` builds the crate with that feature, so no configure
-option or second build directory is needed; the crate's own default build still
-has no wgpu. ``cargo test --features gpu`` in ``rust/sgi-cobalt`` runs the
-back end's tests and skips without an adapter unless ``COBALT_REQUIRE_GPU=1``.
+``libsgi_gpu.a``, as the other boards' ``x-gpu`` does. ``SGI_GPU=software``
+prefers a software adapter (lavapipe, WARP) and is what the qtest uses;
+otherwise a hardware adapter is taken when there is one. The machine refuses to
+start, saying why, rather than draw on the CPU, when ``SGI_GPU=off`` is set,
+when no adapter opens, or when the library was built without the crate's
+``gpu`` feature (``sgi_cobalt_new`` refuses a GPU request there).
+``libsgi_gpu.a`` builds the crate with that feature, so no configure option or
+second build directory is needed; the crate's own default build still has no
+wgpu. ``cargo test --features gpu`` in ``rust/sgi-cobalt`` runs the back end's
+tests and skips without an adapter unless ``COBALT_REQUIRE_GPU=1``.
 
 ``-global sgi-cobalt-engine.x-gpu-keepwarm=on`` (``on`` or ``off``, default
 ``off``) holds the card at its boost clocks. A thread keeps one small kernel,
@@ -2219,7 +2219,7 @@ reset or a state load, and wakes on the next batch. The kernel writes only a
 scratch buffer of its own, so it changes no word of guest RAM and no pixel. It
 costs a host thread that polls and some GPU time, and it can make a batch's
 submission slower on a loaded host. The property is ignored without the GPU
-back end, that is with ``x-gpu`` ``off`` or ``on``. A crate test checks that
+back end, that is with ``x-gpu=off``. A crate test checks that
 the thread starts, sleeps and wakes; the qtest does not run it.
 
 Lazy write-back
@@ -2292,8 +2292,7 @@ line, naming the adapter, the kind of batch and the adapter's message, and
 stops the machine in the ``internal-error`` run state (``query-status`` shows
 it). The real board has no engine that loses a batch, so the stop is an
 *approximation* of one that never fails, chosen over drawing on with lost
-pixels. Restart QEMU with ``x-gpu=off`` or ``on`` to run the guest on the CPU
-engine.
+pixels. Restart QEMU with ``x-gpu=off`` to run the guest on the CPU engine.
 
 A primitive or state the kernels do not take (above) is a fault too: the engine
 stops as for a lost batch, and the one error line names the adapter and what is
@@ -2315,11 +2314,9 @@ The faulted engine answers every register read with all ones, drops every
 register write, reads zeros from the windows, and runs no node. Its state is
 not saved: a machine with a faulted engine refuses to migrate. A device lost
 between commands, or a failure that arrives while the machine is paused, stops
-the machine the same way, at the next ``cont`` in the second case. With
-``x-gpu`` on or ``gpu``, or with ``x-ram-window``, any engine fault stops the
-machine, including a panic in the engine's thread; the error line then names
-the engine's own message. With none of them the engine is inline, a fault
-stops only the engine, and the error line says so.
+the machine the same way, at the next ``cont`` in the second case. Any engine
+fault stops the machine, including a panic in the engine's thread; the error
+line names the engine's own message.
 
 A guest reset does not clear a fault of the GPU back end or of a tile thread,
 and nothing in the machine can. A panic of the command processor's own step is
@@ -2487,7 +2484,7 @@ Each item is an *approximation* or *unknown*, with what would settle it.
    * - How fast the model draws against the hardware. A Quake II timed demo
        on the model ran below 30 frames a second in every configuration measured
        (``x-gpu`` ``off`` with up to four render threads under TCG and under
-       KVM, and ``gpu`` under TCG, all with ``x-ram-window`` on); what rate
+       KVM, and ``gpu`` under TCG, all with the pool window as RAM); what rate
        the hardware reaches is *unknown*
      - *unknown*
      - A frame rate of the same demo from a real 320 or 540 under SGI's
@@ -2713,7 +2710,7 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        once and draws without it
    * - The time between a driver's doorbell and the engine's read of the node
        (the model copies at the engine's walk, which a store to a waiting
-       node starts at once with ``x-ram-window``), and whether the hardware
+       node starts at once on one vCPU), and whether the hardware
        clears the owner bit at the read or after the drawing
      - *unknown*; the model's choice is an *approximation*
      - A bus capture of the pool window across a doorbell; or a driver that
@@ -2725,7 +2722,7 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - The litmus files of the evidence run under ``litmus7`` on an AArch64
        host, and a guest soak on one
    * - Whether the engine reads a node or buffer from MMIO, which
-       ``x-ram-window`` makes a guest error
+       the model makes a guest error
      - *unknown*; the model's choice is an *approximation*
      - A driver that places one in a device's registers, or a bus capture of an
        engine read of such an address
@@ -2735,7 +2732,7 @@ Each item is an *approximation* or *unknown*, with what would settle it.
      - A bus capture of the pool window under a driver that stores a node and
        polls its owner bit
    * - Whether the CPU rewrites a texture's or a host buffer's pages while a
-       draw naming them is queued, with ``x-ram-window`` on
+       draw naming them is queued
      - *inferred* not (the ICD's completion points)
      - A guest or test that rewrites such a page between a node's clear and its
        draw, and the pixels that show which contents were drawn
@@ -2785,10 +2782,11 @@ With ``x-gpu=gpu`` it makes the next batch fail three ways and checks that the
 machine stops in ``internal-error`` with one error line naming the adapter,
 that nothing later draws, and that a reset and ``cont`` stop it again at the
 first access. A primitive the GPU declines stops the machine, naming it.
-With ``x-ram-window`` on, it checks the queue's rules through
+It checks the queue's rules through
 the device: link order, the finish node's bit clearing only after the draws
 before it are in memory, the pool tiles following the table, a trace file
-leaving the window a bus access, and a GPU fault after consumed nodes stopping
+leaving the window a bus access, the window mapped as RAM with one vCPU and
+trapped with two or four, and a GPU fault after consumed nodes stopping
 the machine with no completion returned.
 
 The GPU back end is accepted on scenes held in

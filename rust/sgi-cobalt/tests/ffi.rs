@@ -49,7 +49,6 @@ fn config(trace: *const std::ffi::c_char) -> IrisCobaltConfig {
         ram_unmap: None,
         thread_enter: None,
         thread_leave: None,
-        render_fifo: 0,
         render_threads: 0,
         keep_warm: 0,
         lazy_writeback: 0,

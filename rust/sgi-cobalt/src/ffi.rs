@@ -71,8 +71,6 @@ pub struct IrisCobaltConfig {
     /// shell whose callbacks need the thread registered (QEMU's RCU).
     pub thread_enter: Option<unsafe extern "C" fn(user: *mut c_void)>,
     pub thread_leave: Option<unsafe extern "C" fn(user: *mut c_void)>,
-    /// Non-zero: the walk consumes nodes and a thread of its own draws them.
-    pub render_fifo: u32,
     /// Threads that draw triangles tile by tile (at most 8); 0 draws on one.
     pub render_threads: u32,
     /// Non-zero: the GPU back end keeps the card at boost clocks while batches run.
@@ -234,10 +232,11 @@ struct Pipe {
     ran: u64,
 }
 
-/// The Cobalt engine for the shell. Inline when x-ram-window and x-gpu are off: each write runs
-/// on the caller. Otherwise a command processor thread owns the engine (`pipeline`): writes and
-/// doorbells are queued and return at once, reads return the published status, and only reset,
-/// save, load, a traced aperture access and the GPU's test hooks wait for it.
+/// The Cobalt engine for the shell. Inline when `mode` is 0, the reference the crate's tests hold
+/// the processor to: each write runs on the caller. Otherwise a command processor thread owns the
+/// engine (`pipeline`): writes and doorbells are queued and return at once, reads return the
+/// published status, and only reset, save, load, a traced aperture access and the GPU's test hooks
+/// wait for it.
 pub struct Cobalt {
     inline: Option<Inner>,
     pipe: Option<Pipe>,
@@ -961,12 +960,11 @@ unsafe fn construct(
             }
         };
         // The processor has no big lock: guest memory is the RAM-only path.
-        let piped = threaded || (c.render_fifo != 0 && c.trace_path.is_null());
         let mem = Shell {
             bus: Arc::new(bus),
             user,
             map,
-            threaded: piped,
+            threaded,
             hooks: Some(ThreadHooks {
                 enter: c.thread_enter,
                 leave: c.thread_leave,
@@ -985,7 +983,7 @@ unsafe fn construct(
                 }
             }
         };
-        let hooks = piped.then_some(ThreadHooks {
+        let hooks = threaded.then_some(ThreadHooks {
             enter: c.thread_enter,
             leave: c.thread_leave,
             user,
@@ -1374,7 +1372,6 @@ mod tests {
             ram_unmap: Some(unmap),
             thread_enter: None,
             thread_leave: None,
-            render_fifo: 0,
             render_threads: 0,
             keep_warm: 0,
             lazy_writeback: 0,
@@ -1494,8 +1491,7 @@ mod tests {
     #[test]
     fn a_ram_window_engine_runs_on_the_command_processor() {
         let mut ram = Ram(vec![0; RAM]);
-        let h = engine_with(&mut ram, false, |c| c.render_fifo = 1);
-        assert!(!h.is_null());
+        let h = engine(&mut ram, true);
         scene(h, &mut ram);
         put(h, 0x10000, 0x800);
         settle(h);
