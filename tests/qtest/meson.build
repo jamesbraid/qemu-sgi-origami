@@ -96,6 +96,9 @@ slow_qtests = {
   'sgi-heart-test': 180,
   # 16 of its 20 cases took 60 s beside other suites at load near 400.
   'sgi-idle-detect-test': 240,
+  # 24 to 87 s at load average 160 to 390 (about 7 s in CI), 2026-12-12; three
+  # times the slowest, rounded up.
+  'octane-vpro-test': 270,
   # CI run 13888 exhausted the 60s default at 41/54 cases; a two-suite retry
   # passed all 54 in 25.76s. Keep three times the exhausted CI deadline.
   'sgi-ioc4-test': 180,
