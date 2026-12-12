@@ -1413,8 +1413,8 @@ guest error and not a bus access (*approximation*).
 ``x-gpu`` is ``off`` (the default, the CPU rasteriser) or ``gpu``, which adds
 the GPU back end below. There is no inline engine to choose, and no
 property that turns the processor or the RAM-backed pool window off. A machine
-with more than one vCPU or a trace file does not get the RAM-backed pool window
-(see :ref:`sgi-visws-cobalt-ram-window`).
+with a trace file does not get the RAM-backed pool window (see
+:ref:`sgi-visws-cobalt-ram-window`).
 
 The CPU's accesses to the packet pool through its two windows do not wait
 for the thread: the shell reaches the pool as RAM, beside a walk, through a
@@ -1496,23 +1496,29 @@ Pool window as RAM
 A CPU access to the pool window that the device serves (from guest memory
 directly, as above) costs a VM exit under KVM, so a driver's stores to a node,
 its polls of the node's owner bit and its doorbell would each cost one. On a
-machine with one vCPU and no trace file the window's tiles are therefore mapped
-as RAM that aliases the guest memory the pool's translation names. The map
-follows every change of the pool's descriptor and table, and a tile the table
-does not back stays a bus access. The node view is then plain memory: the CPU's
-stores and polls reach the node without the device (*approximation*: the order
-of a store against the engine's read is the host's, as above). The flush view
+machine with no trace file, whatever its vCPU count, the window's tiles are
+therefore mapped as RAM that aliases the guest memory the pool's translation
+names. The map follows every change of the pool's descriptor and table, and a
+tile the table does not back stays a bus access. The node view is then plain
+memory: the CPU's stores and polls reach the node without the device
+(*approximation*: the order of a store against the engine's read is the host's,
+as above). The flush view
 at ``0xc0000000`` stays a device region, because the driver rings through it.
 The map does not apply to the front, overlay and overlay back windows, whose
 accesses stay as described above.
 
-With two or more vCPUs, or a trace file, the pool window stays a bus access:
-two processors' stores against the engine's reads are not ordered by anything
-in the model (*unknown*; a test that rings from two processors against a
-running walk would settle it), and a trace holds every store, which RAM does
-not show it. The engine is the same one on the same thread; only the exits come
-back. There is no property to choose either way, and the machine does not say
-which it got.
+With a trace file the pool window stays a bus access, because a trace holds
+every store, which RAM does not show it. There is no property to choose either
+way, and the machine does not say which it got.
+
+With more than one vCPU the same map and the same doorbell serve every
+processor. A vCPU's node stores are plain memory and its owner-bit store
+reaches the device under the big lock, so rings from two processors are taken
+one after the other and the engine reads a node after the ring that announces
+it (*approximation*: the order of a store against the engine's read is the
+host's, as above). Which vCPU rang is not recorded: the engine looks at its own
+place in the chain. Whether the drivers ring from two processors at once is
+*unknown*.
 
 That the drivers write a node's body through the node view, poll its owner bit
 there, and set the owner bit with a 4-byte store of the link word through the
@@ -1780,8 +1786,7 @@ finish what it holds without completing anything, and resets the registers. A sa
 processor has done everything queued, so the saved state carries no queue and
 its version is the engine's ordinary one. With a trace file the processor
 writes the trace, and the pool window stays a bus access so the trace holds
-every store. A machine with more than one processor also keeps the pool window
-a bus access, as the section on the pool window as RAM says.
+every store.
 
 The test-only string property ``x-ram-window-stats`` only reports counters; no
 property switches the pool window as RAM. It gives, in its four engine fields,
@@ -2715,7 +2720,7 @@ Each item is an *approximation* or *unknown*, with what would settle it.
        once and draws without it
    * - The time between a driver's doorbell and the engine's read of the node
        (the model copies at the engine's walk, which a store to a waiting
-       node starts at once on one vCPU), and whether the hardware
+       node starts at once), and whether the hardware
        clears the owner bit at the read or after the drawing
      - *unknown*; the model's choice is an *approximation*
      - A bus capture of the pool window across a doorbell; or a driver that
@@ -2790,9 +2795,9 @@ first access. A primitive the GPU declines stops the machine, naming it.
 It checks the queue's rules through
 the device: link order, the finish node's bit clearing only after the draws
 before it are in memory, the pool tiles following the table, a trace file
-leaving the window a bus access, the window mapped as RAM with one vCPU and
-trapped with two or four, and a GPU fault after consumed nodes stopping
-the machine with no completion returned.
+leaving the window a bus access, the window mapped as RAM with one, two or four
+vCPUs, two vCPUs ringing a chain beside the walk, and a GPU fault after
+consumed nodes stopping the machine with no completion returned.
 
 The GPU back end is accepted on scenes held in
 ``rust/sgi-cobalt/src/tests/gpu_scenes.rs``. A scene is a guest RAM image with

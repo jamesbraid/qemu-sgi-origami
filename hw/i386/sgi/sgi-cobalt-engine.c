@@ -83,7 +83,7 @@ struct SGICobaltEngineState {
     uint32_t saved_len;
     uint8_t *saved_state;
 
-    /* RAM aliases of the pool's tiles, and the doorbell; one vCPU, no trace. */
+    /* RAM aliases of the pool's tiles, and the doorbell; off with a trace. */
     bool ram_window;
     uint32_t render_threads;
     uint64_t pool_gen;
@@ -744,9 +744,7 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
         error_setg(errp, "sgi-cobalt-engine: the dma-memory link is not set");
         return;
     }
-    /* Two vCPUs' stores are not ordered against the walk; a trace sees all. */
-    s->ram_window = !s->trace_path &&
-                    !(current_machine && current_machine->smp.cpus > 1);
+    s->ram_window = !s->trace_path;
     if (s->render_threads > IRIS_COBALT_MAX_RENDER_THREADS) {
         error_setg(errp, "sgi-cobalt-engine: x-render-threads is at most %d",
                    IRIS_COBALT_MAX_RENDER_THREADS);
