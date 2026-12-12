@@ -48,6 +48,7 @@
 #define MACHINE_BRIDGE 0x1f000000ULL
 
 static QTestState *qts;
+static QTestState *shared_video_qts[2];
 static bool octane2;
 static char *flash_path;
 
@@ -68,9 +69,33 @@ static void start(const char *option)
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
 }
 
-static void start_video(void)
+static void start_video_fresh(void)
 {
     start("-device sgi-galileo,slot=widget-10,id=galileo");
+}
+
+static void start_video(void)
+{
+    unsigned idx = octane2 ? 1 : 0;
+
+    if (!shared_video_qts[idx]) {
+        start_video_fresh();
+        shared_video_qts[idx] = qts;
+    } else {
+        static const uint8_t zero[8];
+
+        qts = shared_video_qts[idx];
+        qtest_system_reset(qts);
+        qtest_memwrite(qts, IRQ_SINK, zero, sizeof(zero));
+        qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    }
+}
+
+static void finish(QTestState *s)
+{
+    if (s != shared_video_qts[0] && s != shared_video_qts[1]) {
+        qtest_quit(s);
+    }
 }
 
 static uint8_t rb(uint32_t off)
@@ -129,7 +154,7 @@ static void test_probe(void)
     g_assert_cmpuint(memtx_writel(qts, GFX + OPTION_CTRL, 0x4210), ==, 0);
     g_assert_cmphex(rb(OPTION_ID), ==, 0x11);
     g_assert_cmphex(rb(CMAP_RA) & 0x80, ==, 0);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* Not fitted: the probe byte reads all ones and the option bit reads set. */
@@ -139,7 +164,7 @@ static void test_absent(void)
     g_assert_cmpuint(memtx_writel(qts, GFX + OPTION_CTRL, 0x4210), ==, 0);
     g_assert_cmphex(rb(OPTION_ID), ==, 0xff);
     g_assert_cmphex(rb(CMAP_RA) & 0x80, ==, 0x80);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* "Identity": the three revision reads of the driver's reset. */
@@ -158,7 +183,7 @@ static void test_revisions(void)
     g_assert_cmphex(rb(DIRECT(CONTROL, 2)), ==, 0x24);
     g_assert_cmphex(ind_rd(CONTROL, 6, 7, 147), ==, 2);
     g_assert_cmphex(rb(DIRECT(CSC, 3)), ==, 0);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* "Register blocks": direct storage and each block's indirect pair. */
@@ -204,7 +229,7 @@ static void test_indirect(void)
     ind_wr(CONTROL, 6, 7, 0x80, 0x9c);
     g_assert_cmphex(ind_rd(CONTROL, 6, 7, 0x80), ==, 0x9c);
     g_assert_cmphex(ind_rd(CONTROL, 0, 1, 0x80), ==, 0);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* The registers that do not read back what was written. */
@@ -217,7 +242,7 @@ static void test_overrides(void)
     /* Timer status (control 17 bits 0, 4, 6) reads clear while idle. */
     ind_wr(CONTROL, 0, 1, 17, 0xff);
     g_assert_cmphex(ind_rd(CONTROL, 0, 1, 17), ==, 0xae);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* "GIO window": the Bridge's identity, mode and the slot probes. */
@@ -236,7 +261,7 @@ static void test_gio_bridge(void)
     g_assert_cmphex(v & 0x7f, ==, 0x11);
     g_assert_cmpuint(memtx_readl(qts, BOARD + GIO_SLOT1, &v), ==, 0);
     g_assert_cmphex(v & 0x7f, ==, 0);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* "GIO window": the driver's VGI1 presence path. */
@@ -255,7 +280,7 @@ static void test_vgi1(void)
                      ==, 0);
     g_assert_cmpuint(memtx_writeq(qts, BOARD + GIO_SLOT0 - 4 + 0x1000, 0),
                      ==, 0);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* TMI indirect 129 bit 1 pulses, as a texture-transfer start waits for. */
@@ -266,7 +291,7 @@ static void test_tmi_status(void)
         g_assert_cmphex(ind_rd(CONTROL, 6, 7, 129) & 2, ==, 2);
         g_assert_cmphex(ind_rd(CONTROL, 6, 7, 129) & 2, ==, 0);
     }
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static bool sink_hit(uint64_t *word)
@@ -312,7 +337,7 @@ static void test_field_interrupt(void)
     ind_wr(CC1, 1, 2, 38, 0x02);
     qtest_clock_step(qts, 3 * FIELD_NS);
     g_assert_false(sink_hit(&word));
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /*
@@ -323,7 +348,7 @@ static void test_field_phase(void)
 {
     uint64_t word;
 
-    start_video();
+    start_video_fresh();
     bridge_wr(W_DEST_UP, 8u << 16);
     bridge_wr(W_DEST_LOW, IRQ_SINK);
     bridge_wr(B_INT_HOST(6), 0x46);
@@ -347,7 +372,7 @@ static void test_field_phase(void)
     g_assert_false(sink_hit(&word));
     qtest_clock_step(qts, 1000);
     g_assert_true(sink_hit(&word));
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* A system reset clears the registers and stops the field interrupts. */
@@ -364,7 +389,7 @@ static void test_reset(void)
     qtest_clock_step(qts, 3 * FIELD_NS);
     g_assert_false(sink_hit(&word));
     g_assert_cmphex(ind_rd(CONTROL, 6, 7, 147), ==, 2);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 
@@ -528,7 +553,7 @@ static void test_dma_transfer(void)
     g_assert_cmphex((uint8_t)data[hdr + 6 + 15 * 16], ==, 16);
     /* A red pixel in B G R order is 82. */
     g_assert_cmphex((uint8_t)data[hdr + 6 + 16], ==, 82);
-    qtest_quit(qts);
+    finish(qts);
     g_unlink(path);
     g_rmdir(dir);
 }
@@ -560,7 +585,7 @@ static void test_dma_interrupt(void)
     gio_wr(CH1 + CH_INT_ENABLE, 0x2f1a);
     qtest_clock_step(qts, 3 * FIELD_NS);
     g_assert_false(sink_hit(&word));
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* An armed trigger marks the start with the trigger event. */
@@ -572,7 +597,7 @@ static void test_dma_trigger(void)
     dma_request();
     qtest_clock_step(qts, FIELD_NS);
     g_assert_cmphex(EVENTS(st()), ==, 0x33);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* A transfer to an address the Bridge cannot reach raises an error bit. */
@@ -586,7 +611,7 @@ static void test_dma_error(void)
     gio_wr(CH1 + CH_STATUS, EVENTS(st()));
     qtest_clock_step(qts, FIELD_NS / 2 + 1000);
     g_assert_cmphex(EVENTS(st()) & 0xff00, ==, 0x100);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* The trigger abort drops a request that has not completed. */
@@ -602,7 +627,7 @@ static void test_dma_abort(void)
     gio_wr(CH1 + CH_STATUS, 0x23);
     qtest_clock_step(qts, 4 * FIELD_NS);
     g_assert_cmphex(EVENTS(st()) & 0x28, ==, 0);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* A vertical held for the guest waits for the next field of the grid. */
@@ -634,7 +659,7 @@ static void test_dma_grid(void)
     v = st();
     g_assert_cmphex(EVENTS(v), ==, 0x1);
     g_assert_cmpuint(COUNT(v), ==, count + 1);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* Masking the vertical's enable bit does not let the end ride on it. */
@@ -653,7 +678,7 @@ static void test_dma_masked_end(void)
     gio_wr(CH1 + CH_STATUS, 0x23);
     qtest_clock_step(qts, FIELD_NS / 8);
     g_assert_cmphex(EVENTS(st()), ==, 0x8);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* A migration between the start vertical and its end keeps both. */
@@ -665,7 +690,7 @@ static void test_dma_migrate(void)
     QTestState *from, *to;
     uint64_t v, count;
 
-    start_video();
+    start_video_fresh();
     from = qts;
     dma_prepare(NULL);
     qtest_clock_step(qts, FIELD_NS);
@@ -825,7 +850,7 @@ static void test_capture_transfer(void)
                   1);
     g_assert_cmphex(before, ==, SENTINEL);
     g_assert_cmphex(after, ==, SENTINEL);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /*
@@ -853,7 +878,7 @@ static void test_capture_pair(void)
     run_request();
     frame_read(f);
     pixel_is(f, 4, 7, 0x80, 0x80, 0x80);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* The next frame differs: the box has stepped right. */
@@ -870,7 +895,7 @@ static void test_capture_frames(void)
     pixel_is(f, 2, 7, 0x80, 0x80, 0x80);
     pixel_is(f, 3, 8, 0x80, 0x80, 0x80);
     pixel_is(f, 4, 7, 0xff, 0xff, 0x00);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* Clearing setup bits 3:2 stops the channel; no event or frame follows. */
@@ -890,7 +915,7 @@ static void test_capture_stop(void)
     g_assert_cmphex(EVENTS(st()), ==, 0);
     qtest_memread(qts, DATA + START, f, 1);
     g_assert_cmphex(f[0], ==, SENTINEL);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* The trigger abort drops a capture that has not written. */
@@ -910,7 +935,7 @@ static void test_capture_abort(void)
     g_assert_cmphex(EVENTS(st()) & 0x28, ==, 0);
     qtest_memread(qts, DATA + START, f, 1);
     g_assert_cmphex(f[0], ==, SENTINEL);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* A page list the Bridge cannot reach raises bit 9, not playback's bit 8. */
@@ -924,7 +949,7 @@ static void test_capture_error(void)
     gio_wr(CH1 + CH_STATUS, EVENTS(st()));
     qtest_clock_step(qts, FIELD_NS / 2 + 1000);
     g_assert_cmphex(EVENTS(st()) & 0xff00, ==, 0x200);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /* A stride below one pixel is a request error, not a divide by zero. */
@@ -939,7 +964,7 @@ static void test_capture_stride_small(void)
         gio_wr(CH1 + CH_STATUS, EVENTS(st()));
         qtest_clock_step(qts, FIELD_NS / 2 + 1000);
         g_assert_cmphex(EVENTS(st()) & 0xff00, ==, 0x200);
-        qtest_quit(qts);
+        finish(qts);
     }
 }
 
@@ -986,7 +1011,7 @@ static void test_capture_y4m(void)
     run_request();
     frame_read(f);
     pixel_is(f, 7, 7, 0xff, 0xff, 0xff);
-    qtest_quit(qts);
+    finish(qts);
     g_unlink(path);
     g_rmdir(dir);
 }
@@ -1009,7 +1034,7 @@ static void test_capture_reset(void)
     frame_read(f);
     pixel_is(f, 0, 7, 0x80, 0x80, 0x80);
     pixel_is(f, 4, 7, 0xff, 0xff, 0x00);
-    qtest_quit(qts);
+    finish(qts);
 }
 
 /*
@@ -1032,7 +1057,7 @@ static void test_playback_no_write(void)
         run_request();
         qtest_memread(qts, DATA, after, sizeof(after));
         g_assert_cmpint(memcmp(fill, after, sizeof(fill)), ==, 0);
-        qtest_quit(qts);
+        finish(qts);
     }
 }
 
@@ -1045,7 +1070,7 @@ static void test_capture_migrate(void)
     QTestState *from, *to;
     uint8_t f[FRAME_BYTES];
 
-    start_video();
+    start_video_fresh();
     from = qts;
     capture_prepare(NULL);
     run_request();
@@ -1130,7 +1155,7 @@ static void cadence(bool capture)
         frame_read(f);
         pixel_is(f, 2, 7, 0x80, 0x80, 0x80);
     }
-    qtest_quit(qts);
+    finish(qts);
 }
 
 static void test_cadence_playback(void)
@@ -1189,7 +1214,7 @@ static void start_preview(unsigned kind)
 
 static void stop_preview(void)
 {
-    qtest_quit(qts);
+    finish(qts);
     g_unlink(pv_path);
     g_rmdir(pv_dir);
     g_free(pv_path);
@@ -1539,6 +1564,11 @@ int main(int argc, char **argv)
         }
     }
     result = g_test_run();
+    for (unsigned p = 0; p < 2; p++) {
+        if (shared_video_qts[p]) {
+            qtest_quit(shared_video_qts[p]);
+        }
+    }
     g_assert_cmpint(unlink(flash_path), ==, 0);
     g_free(flash_path);
     return result;

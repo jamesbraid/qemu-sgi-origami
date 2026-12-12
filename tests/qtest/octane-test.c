@@ -110,14 +110,43 @@ static QTestState *octane_start_image_args(const char *image,
                        quoted, extra);
 }
 
-static QTestState *octane_start_args(const char *extra)
+static QTestState *shared_octane_qts;
+static QTestState *shared_octane2_qts;
+
+static QTestState *octane_start_args_fresh(const char *extra)
 {
     return octane_start_image_args(flash_path, extra);
+}
+
+static QTestState *octane_start_fresh(void)
+{
+    return octane_start_args_fresh("");
+}
+
+static QTestState *octane_start_args(const char *extra)
+{
+    if (extra[0] == '\0') {
+        if (!shared_octane_qts) {
+            shared_octane_qts = octane_start_args_fresh("");
+        } else {
+            qtest_qmp_assert_success(shared_octane_qts, "{'execute':'stop'}");
+            qtest_system_reset(shared_octane_qts);
+        }
+        return shared_octane_qts;
+    }
+    return octane_start_args_fresh(extra);
 }
 
 static QTestState *octane_start(void)
 {
     return octane_start_args("");
+}
+
+static void octane_finish(QTestState *qts)
+{
+    if (qts != shared_octane_qts && qts != shared_octane2_qts) {
+        qtest_quit(qts);
+    }
 }
 
 static QTestState *octane_start_serial(int *sock)
@@ -134,12 +163,26 @@ static QTestState *octane_start_serial(int *sock)
 #define OCTANE2_CPU "R12000,r12000-prid=0xe24,r12000-fpu-id=0x7654," \
     "reset-mode=0x1aa683"
 
-static QTestState *octane2_start_args(const char *extra)
+static QTestState *octane2_start_args_fresh(const char *extra)
 {
     g_autofree char *quoted = g_shell_quote(flash_path);
 
     return qtest_initf(MEMTX_TEST_DEVICE "-vga none -M octane2 -m 256M "
                        "-cpu " OCTANE2_CPU " -bios %s -S %s", quoted, extra);
+}
+
+static QTestState *octane2_start_args(const char *extra)
+{
+    if (extra[0] == '\0') {
+        if (!shared_octane2_qts) {
+            shared_octane2_qts = octane2_start_args_fresh("");
+        } else {
+            qtest_qmp_assert_success(shared_octane2_qts, "{'execute':'stop'}");
+            qtest_system_reset(shared_octane2_qts);
+        }
+        return shared_octane2_qts;
+    }
+    return octane2_start_args_fresh(extra);
 }
 
 static void octane_heart_identity_check(QTestState *qts, bool octane2)
@@ -184,7 +227,7 @@ static void test_cpu_clock(gconstpointer data)
     g_assert_cmpuint(octane_cpu_clock_period(qts), ==, expected);
     qtest_system_reset(qts);
     g_assert_cmpuint(octane_cpu_clock_period(qts), ==, expected);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_octane2_population(void)
@@ -218,7 +261,7 @@ static void test_octane2_population(void)
     g_assert_cmphex(qtest_readl(qts, HEART + 0x20), ==, OCTANE2_BANK0);
     g_assert_cmphex(qtest_readq(qts, RAM + 8 * UNIT - 8), ==,
                     0xfedcba9876543210ULL);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -332,7 +375,7 @@ static void test_octane2_fences_and_lock(void)
     g_assert_cmphex(value, ==, 0xff);
     g_assert_cmpuint(memtx_readl(qts, XBOW + 0xc4, &value), ==, MEMTX_OK);
     g_assert_cmphex(value, ==, 0);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_memory_populations(void)
@@ -838,7 +881,7 @@ static void test_board_identities(gconstpointer data)
     for (unsigned i = 0; i < 4; i++) {
         octane_identity_read(qts, &boards[i]);
     }
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /* With -smp 2 the processor record is the catalogue's two-processor module. */
@@ -854,7 +897,7 @@ static void test_dual_module_identity(gconstpointer data)
     module.revision = octane2 ? "B" : "D";
     octane_identity_map(qts);
     octane_identity_read(qts, &module);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_board_identity_migration(gconstpointer data)
@@ -867,9 +910,9 @@ static void test_board_identity_migration(gconstpointer data)
     g_autofree char *socket =
         g_build_filename(directory, "migration.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-    QTestState *from = octane2 ? octane2_start_args("") : octane_start();
-    QTestState *to = octane2 ? octane2_start_args("-incoming defer") :
-        octane_start_args("-incoming defer");
+    QTestState *from = octane2 ? octane2_start_args_fresh("") : octane_start_fresh();
+    QTestState *to = octane2 ? octane2_start_args_fresh("-incoming defer") :
+        octane_start_args_fresh("-incoming defer");
     uint8_t records[3][64];
 
     g_assert_no_error(error);
@@ -965,13 +1008,13 @@ static void test_octane_mac(gconstpointer data)
     /* The part's serial is the catalogue io-board's ioc3-serial. */
     g_assert_cmphex(octane_station_address(qts, mac), ==, 0x5e7454d55000ULL);
     g_assert_cmpmem(mac, 6, fallback, 6);
-    qtest_quit(qts);
+    octane_finish(qts);
     qts = octane2 ?
         octane2_start_args("-M octane2,mac=08:00:69:aa:bb:cc -nic user") :
         octane_start_args("-M octane,mac=08:00:69:aa:bb:cc -nic user");
     octane_station_address(qts, mac);
     g_assert_cmpmem(mac, 6, chosen, 6);
-    qtest_quit(qts);
+    octane_finish(qts);
     octane_storage_rejected(machine, conflict,
                             "IOC3 NIC MAC conflicts with board identity");
     octane_storage_rejected(multicast, bios,
@@ -1024,7 +1067,7 @@ static void octane_identity(bool octane2, const char *options,
     octane_station_address(qts, mac);
     *hostid = octane_qom_str(qts, "hostid");
     *hostids = octane_qom_str(qts, "hostids");
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_octane_system_id(gconstpointer data)
@@ -1163,7 +1206,7 @@ static void test_octane_identity_refusals(gconstpointer data)
                          "'value':'69aabbcc'}}");
     g_assert_true(qdict_haskey(response, "error"));
     g_assert_cmpuint(octane_qom_uint(qts, "emu-id"), ==, 7);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -1193,7 +1236,7 @@ static void test_octane_mac_ignores_disk(gconstpointer data)
     qts = octane2 ? octane2_start_args(extra) : octane_start_args(extra);
     octane_station_address(qts, mac);
     g_assert_cmpmem(mac, 6, expected, 6);
-    qtest_quit(qts);
+    octane_finish(qts);
 
     g_free(extra);
     extra = g_strdup_printf("-M %s,mac=08:00:69:aa:bb:cc "
@@ -1203,7 +1246,7 @@ static void test_octane_mac_ignores_disk(gconstpointer data)
     qts = octane2 ? octane2_start_args(extra) : octane_start_args(extra);
     octane_station_address(qts, mac);
     g_assert_cmphex(mac[3], ==, 0xaa);
-    qtest_quit(qts);
+    octane_finish(qts);
 
     g_assert_cmpint(g_unlink(image), ==, 0);
     g_assert_cmpint(g_rmdir(directory), ==, 0);
@@ -1247,7 +1290,7 @@ static void test_octane_ioc3_ethernet(bool octane2)
     for (unsigned int i = 0; i < sizeof(mac); i++) {
         g_assert_cmphex(page[10 - i], ==, mac[i]);
     }
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -1283,7 +1326,7 @@ static void test_octane2_ioc3_config_repeats(void)
     g_assert_cmphex(qtest_readl(qts, CFG(2) + 0x2c), ==, 0x00002800);
     g_assert_cmphex(qtest_readb(qts, CFG(2) + 0x3d), ==, 0);
     g_assert_cmphex(qtest_readl(qts, CFG(2) + 0x3c) & 0xffff, ==, 0);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -1312,7 +1355,7 @@ static void test_octane2_ioc3_register_header(void)
     qtest_writel(qts, IOC3_PIN_CONTROL_SET, 0x2000f3);
     g_assert_cmphex(qtest_readl(qts, IOC3_PIN_CONTROL_SET), ==, 0x2000f3);
     g_assert_cmphex(qtest_readl(qts, IOC3 + 0x38), ==, 0x2000f3);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -1334,7 +1377,7 @@ static void test_ioc3_board_inputs(gconstpointer data)
     g_assert_cmphex(qtest_readl(qts, IOC3 + 0x3c) & (1u << 2), ==, 1u << 2);
     g_assert_cmphex(qtest_readl(qts, IOC3 + 0x4c), ==, 1);
     g_assert_cmphex(qtest_readl(qts, IOC3 + 0x3c) & (1u << 3), ==, 1u << 3);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_octane_ethernet(void)
@@ -1356,7 +1399,7 @@ static void test_ioc3_parallel(gconstpointer data)
     g_assert_cmphex(qtest_readl(qts, IOC3_PAR_COUNT_A) & 0xffff, ==, 0x5a5a);
     qtest_writeb(qts, IOC3_PAR_ECP_DATA, 0x5a);
     g_assert_cmphex(qtest_readb(qts, IOC3_PAR_ECP_DATA), ==, 0x5a);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /* -parallel reaches the IOC3's populated parallel port. */
@@ -1371,7 +1414,7 @@ static void test_ioc3_parallel_chardev(gconstpointer data)
         "{'path': '/machine/ioc3/parallel', 'property': 'chardev'}}");
 
     g_assert_cmpstr(qdict_get_str(reply, "return"), ==, "printer");
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -1405,7 +1448,7 @@ static void test_ioc3_parallel_status_empty(gconstpointer data)
         ioc3_map(qts);
         g_assert_cmphex(qtest_readb(qts, IOC3_PAR_ECP_STATUS), ==,
                         PAR_STATUS_EMPTY);
-        qtest_quit(qts);
+        octane_finish(qts);
     }
 }
 
@@ -1420,7 +1463,7 @@ static void test_ioc3_parallel_status_peripheral(gconstpointer data)
     ioc3_map(qts);
     g_assert_cmphex(qtest_readb(qts, IOC3_PAR_ECP_STATUS), ==,
                     PAR_STATUS_PERIPHERAL);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -1465,7 +1508,7 @@ static void test_no_text_console(gconstpointer data)
         }
         g_assert_true(graphic);
     }
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /* Serial lines 2 and 3 are the IOC3 ports' transcript records. */
@@ -1484,7 +1527,7 @@ static void test_ioc3_record_lines(void)
 
     g_assert_cmpstr(qdict_get_str(record_a, "return"), ==, "ra");
     g_assert_cmpstr(qdict_get_str(record_b, "return"), ==, "rb");
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_ioc3_keyboard(gconstpointer data)
@@ -1517,7 +1560,7 @@ static void test_ioc3_keyboard(gconstpointer data)
                     IOC3_INT_KEYBOARD);
     qtest_writel(qts, IOC3 + 0x1c, IOC3_INT_KEYBOARD);
     g_assert_cmphex(qtest_readl(qts, IOC3 + 0x1c) & IOC3_INT_KEYBOARD, ==, 0);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_ioc3_parallel_fifo(gconstpointer data)
@@ -1562,7 +1605,7 @@ static void test_ioc3_parallel_fifo(gconstpointer data)
     qtest_writel(qts, BRIDGE + 0x200 + 8 * 2 + 4, 0x1100);
     qtest_writeb(qts, IOC3_PAR_ECP_EXTENDED, 0xc4);
     g_assert_cmphex(qtest_readb(qts, IOC3_PAR_ECP_EXTENDED), ==, 0xc5);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_octane_ioc3_ethernet_polled(bool octane2)
@@ -1644,7 +1687,7 @@ static void test_octane_ioc3_ethernet_polled(bool octane2)
                     128 | (1u << 31));
     g_assert_cmphex(qtest_readl(qts, BRIDGE_REG(0x100)) & ENET_PIN, ==, 0);
 
-    qtest_quit(qts);
+    octane_finish(qts);
     close(sv[0]);
 }
 
@@ -1726,7 +1769,7 @@ static void test_octane_ioc3_ethernet_dma_and_interrupt(bool octane2)
     g_assert_cmphex(qtest_readl(qts, BRIDGE_REG(0x100)) & ENET_PIN, ==, 0);
     g_assert_cmphex(qtest_readq(qts, HEART + 0x10030) & ENET_VECTOR, ==, 0);
     g_assert_cmphex(octane_cpu_cause(qts) & SUPERIO_CAUSE, ==, 0);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_octane_ethernet_dma_and_interrupt(void)
@@ -1800,7 +1843,7 @@ static void test_ioc3_lightbar(gconstpointer data)
     qtest_system_reset(qts);
     g_assert(!ioc3_lamp(qts, "lightbar-white"));
     g_assert(!ioc3_lamp(qts, "lightbar-red"));
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_octane2_serial(void)
@@ -1904,7 +1947,7 @@ static void test_widgets_and_memory(void)
     g_assert_cmphex(qtest_readq(qts, HIGH_RAM), ==, 0x0123456789abcdefULL);
     g_assert_cmphex(qtest_readq(qts, ATTR0 + HIGH_RAM), ==,
                     0x0123456789abcdefULL);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -1924,7 +1967,7 @@ static void test_octane_fence_lock_errors(void)
     g_assert_cmpuint(memtx_writel(qts, XBOW + 0xbc, 0), !=, MEMTX_OK);
     g_assert_cmpuint(memtx_writel(qts, XBOW + 0xc4, 0), !=, MEMTX_OK);
     g_assert_cmpuint(memtx_writel(qts, XBOW + 0xcc, 0), !=, MEMTX_OK);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_heart_widget_control(void)
@@ -1950,7 +1993,7 @@ static void test_heart_widget_control(void)
     g_assert_cmphex(qtest_readl(qts, HEART_WIDGET + 0x24), ==, 0x4008);
     qtest_system_reset(qts);
     g_assert_cmphex(qtest_readl(qts, HEART_WIDGET + 0x24), ==, 0);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_heart_widget_errors(void)
@@ -1984,7 +2027,7 @@ static void test_heart_widget_errors(void)
     qtest_system_reset(qts);
     g_assert_cmphex(qtest_readl(qts, HEART_WIDGET + 0x2c), ==, 0);
     g_assert_cmphex(qtest_readq(qts, HEART_WIDGET + 0x68), ==, 0);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -2017,7 +2060,7 @@ static void test_heart_dropped_requests(gconstpointer data)
                      MEMTX_OK);
     g_assert_cmphex(qtest_readq(qts, HEART_WIDGET + 0x60), ==, 0);
     g_assert_cmphex(qtest_readq(qts, HEART + 0x10040), ==, 0);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_heart_diagnostic_storage(gconstpointer data)
@@ -2112,7 +2155,7 @@ static void test_heart_diagnostic_storage(gconstpointer data)
     g_assert_cmphex(qtest_readq(qts, HEART + 0xb0), ==, 0);
     g_assert_cmphex(qtest_readq(qts, HEART + 0x30000), ==, compare_reset);
     g_assert_cmphex(qtest_readq(qts, HEART + 0x10030), ==, 0);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_heart_divider_onewire_time(void)
@@ -2126,7 +2169,7 @@ static void test_heart_divider_onewire_time(void)
     g_assert_cmphex(qtest_readq(qts, HEART + 0xb8) & 2, ==, 0);
     qtest_clock_step(qts, 1000);
     g_assert_cmphex(qtest_readq(qts, HEART + 0xb8) & 2, ==, 2);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_low_ram(gconstpointer data)
@@ -2241,7 +2284,7 @@ static void test_low_ram(gconstpointer data)
     /* The processor still cannot reach those bytes at their own address. */
     g_assert_cmpuint(memtx_readq(qts, HIGH_GUARD + 0x3ff8, &wide), !=,
                      MEMTX_OK);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_heart_identity(gconstpointer data)
@@ -2275,7 +2318,7 @@ static void test_heart_identity(gconstpointer data)
     octane_heart_identity_check(qts, octane2);
     qtest_system_reset(qts);
     octane_heart_identity_check(qts, octane2);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -2294,12 +2337,12 @@ static void test_octane_bridge_identity(void)
     qtest_system_reset(qts);
     g_assert_cmpuint(memtx_readl(qts, BRIDGE + 4, &value), ==, MEMTX_OK);
     g_assert_cmphex(value, ==, 0x3c00206d);
-    qtest_quit(qts);
+    octane_finish(qts);
 
     qts = octane2_start_args("");
     g_assert_cmpuint(memtx_readl(qts, BRIDGE + 4, &value), ==, MEMTX_OK);
     g_assert_cmphex(value, ==, 0x4c00206d);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -2323,7 +2366,7 @@ static void test_octane_bridge_link_reset(void)
     qtest_clock_step(qts, 20);
     g_assert_cmphex(qtest_readl(qts, BRIDGE_REG(0x080)), ==, reset_value);
     g_assert_cmphex(qtest_readl(qts, BRIDGE + 4), ==, 0x3c00206d);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -2359,7 +2402,7 @@ static void test_heart_measured_words(gconstpointer data)
         g_assert_cmphex(qtest_readq(qts, HEART + 0x30000), ==, 0x123);
         qtest_system_reset(qts);
     }
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -2381,7 +2424,7 @@ static void test_heart_cold_reset(gconstpointer data)
     qtest_writeq(qts, HEART, qtest_readq(qts, HEART) | (1ULL << 23));
     qtest_qmp_eventwait(qts, "RESET");
     g_assert_cmphex(qtest_readq(qts, HEART), ==, reset_mode);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -2408,7 +2451,7 @@ static void test_crossbow_measured_links(gconstpointer data)
         g_assert_cmphex(qtest_readl(qts, XBOW + 0x13c + 7 * 0x40), ==, 0x30);
         qtest_system_reset(qts);
     }
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_heart_widget_status(void)
@@ -2432,7 +2475,7 @@ static void test_heart_widget_status(void)
         g_assert_cmpuint(memtx_writel(qts, HEART_WIDGET + 0x0c, 0), !=,
                          MEMTX_OK);
         g_assert_cmphex(qtest_readq(qts, HEART_WIDGET + 0x08), ==, 0x60);
-        qtest_quit(qts);
+        octane_finish(qts);
         if (first) {
             qts = octane_start();
         }
@@ -2483,7 +2526,7 @@ static void test_flash_and_pci(void)
     /* An empty one-wire bus has no device to pull a reset slot low. */
     qtest_writel(qts, BRIDGE_NIC, (520u << 10) | (65u << 2));
     g_assert_cmphex(qtest_readl(qts, BRIDGE_NIC) & 3, ==, 2);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -2506,7 +2549,7 @@ static void test_bridge_status_strap(gconstpointer data)
     g_assert_cmphex(qtest_readl(qts, BRIDGE_REG(0x008)), ==,
                     octane2 ? 0x60 : 0x20);
     g_assert_cmphex(qtest_readl(qts, FLASH), ==, 0x12345678);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_alternate_flash(gconstpointer data)
@@ -2534,7 +2577,7 @@ static void test_alternate_flash(gconstpointer data)
     g_assert_cmpuint(memtx_writew(qts, FLASH + FLASH_SELECT_SIZE, 0x90),
                      ==, MEMTX_DECODE_ERROR);
     g_assert_cmphex(qtest_readl(qts, FLASH), ==, 0x12345678);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_flash_bios_strap(void)
@@ -2552,7 +2595,7 @@ static void test_flash_bios_strap(void)
     g_assert_cmpuint(memtx_readq(qts, FLASH + FLASH_SELECT_SIZE - 4, &wide),
                      ==, MEMTX_OK);
     g_assert_cmphex(wide, ==, UINT64_C(0xffffffff12345678));
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static QTestState *octane_start_flash(const char *path,
@@ -2647,7 +2690,7 @@ static void test_flash(gconstpointer data)
     g_assert_cmphex(qtest_readw(qts, base), ==, 0x1234);
     g_assert_cmphex(qtest_readw(qts, base + 0x20), ==, 0x1290);
     g_assert_cmpuint(memtx_writew(qts, base, 0x9090), ==, MEMTX_ERROR);
-    qtest_quit(qts);
+    octane_finish(qts);
 
     qts = octane_start_flash(path, select, strap);
     g_assert_cmphex(qtest_readw(qts, base + 0x20), ==, 0x1290);
@@ -2661,11 +2704,11 @@ static void test_flash(gconstpointer data)
     g_assert_cmphex(qtest_readw(qts, base + MiB + 64 * KiB), ==, 0xffff);
     g_assert_cmphex(qtest_readw(qts, base), ==, 0x1234);
     g_assert_cmphex(qtest_readw(qts, base + 0x20), ==, 0x1290);
-    qtest_quit(qts);
+    octane_finish(qts);
     qts = octane_start_flash(path, select, strap);
     g_assert_cmphex(qtest_readw(qts, base + 64 * KiB), ==, 0xffff);
     g_assert_cmphex(qtest_readw(qts, base + 0x20), ==, 0x1290);
-    qtest_quit(qts);
+    octane_finish(qts);
     g_assert_true(g_file_get_contents(path, &stored, &size, NULL));
     g_assert_cmpuint(size, ==, MiB);
     g_assert_cmphex(lduw_be_p(stored + 0x20), ==, 0x1290);
@@ -3013,7 +3056,7 @@ static void test_rad_pci_identity(gconstpointer data)
     g_assert_cmphex(qtest_readl(qts, CFG(3) + 8), ==, RAD_REVISION);
     qtest_writel(qts, CFG(3) + 8, 0x04010070);
     g_assert_cmphex(qtest_readl(qts, CFG(3) + 8), ==, RAD_REVISION);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_rad_pci(void)
@@ -3043,7 +3086,7 @@ static void test_rad_pci(void)
     g_assert_cmphex(qtest_readl(qts, CFG(2)), ==, 0x000310a9);
     g_assert_cmphex(qtest_readl(qts, FLASH), ==, 0x12345678);
 
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void octane_rad_map(QTestState *qts)
@@ -3144,7 +3187,7 @@ static void test_rad_startup_storage(void)
     qtest_system_reset(qts);
     octane_rad_map(qts);
     octane_rad_startup_check(qts, true);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_rad_subcode_width_swap(void)
@@ -3206,7 +3249,7 @@ static void test_rad_subcode_width_swap(void)
         g_assert_cmphex(qtest_readq(qts, RAD_BAR0 + 0x1100), ==, sentinel);
         g_assert_cmphex(qtest_readq(qts, RAD_BAR0 + 0x1110), ==, sentinel);
     }
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void octane_rad_status_program(QTestState *qts, uint64_t base,
@@ -3222,7 +3265,7 @@ static void octane_rad_status_program(QTestState *qts, uint64_t base,
 
 static void test_rad_status_direct(void)
 {
-    QTestState *qts = octane_start();
+    QTestState *qts = octane_start_fresh();
     const uint64_t buffer = RAM + 0x8000;
 
     qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
@@ -3298,7 +3341,7 @@ static void test_rad_status_primary_only(gconstpointer data)
     qtest_writel(qts, RAD_BAR0 + 0x5c, 0x40001);
     g_assert_cmphex(qtest_readl(qts, buffer + 0x7c), ==, 0xa5a5a5a5);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x5c), ==, 0x1fffc);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void octane_rad_output_program(QTestState *qts, uint64_t base)
@@ -3365,12 +3408,12 @@ static void test_rad_status_routes(void)
     g_assert_cmphex(qtest_readl(qts, RAM + 0x8ff8), ==, 0x01020304);
     g_assert_cmphex(qtest_readl(qts, RAM + 0x8ffc), ==, 0);
     g_assert_cmphex(qtest_readl(qts, RAM + 0x9004), ==, 0xa5a5a5a5);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_rad_output_clock(void)
 {
-    QTestState *qts = octane_start();
+    QTestState *qts = octane_start_fresh();
     const uint64_t buffer = RAM + 0x8000;
     uint32_t count;
 
@@ -3467,7 +3510,7 @@ static void test_rad_input_clock(void)
     close(fd);
     quoted = g_shell_quote(log_path);
     extra = g_strdup_printf("-d unimp,guest_errors -D %s", quoted);
-    qts = octane_start_args(extra);
+    qts = octane_start_args_fresh(extra);
     qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
@@ -3620,7 +3663,7 @@ static void test_rad_digital_input(gconstpointer data)
     close(fd);
     quoted = g_shell_quote(log_path);
     extra = g_strdup_printf("-d unimp,guest_errors -D %s", quoted);
-    qts = octane_start_args(extra);
+    qts = octane_start_args_fresh(extra);
     qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
@@ -3761,7 +3804,7 @@ static void test_rad_digital_outputs(void)
     close(fd);
     quoted = g_shell_quote(log_path);
     extra = g_strdup_printf("-d unimp,guest_errors -D %s", quoted);
-    qts = octane_start_args(extra);
+    qts = octane_start_args_fresh(extra);
     qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
@@ -3873,8 +3916,8 @@ static void test_rad_digital_outputs_migration(void)
                                                &error);
     g_autofree char *socket = g_build_filename(directory, "mig.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-    QTestState *from = octane_start();
-    QTestState *to = octane_start_args("-incoming defer");
+    QTestState *from = octane_start_fresh();
+    QTestState *to = octane_start_args_fresh("-incoming defer");
     const uint64_t buffer = RAM + 0x8000;
     const uint32_t aes = 0xa000a000, adat = 0xa000c000;
     uint32_t count;
@@ -4041,7 +4084,7 @@ static void test_rad_clock_irix_words(void)
         g_assert_cmpuint(octane_rad_out_frames(qts), ==,
                          octane_rad_frames_in(rate, 250000000));
     }
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /* The master select picks 176.4 or 192 kHz, whichever order it arrives in. */
@@ -4078,7 +4121,7 @@ static void test_rad_clock_master(void)
     qtest_writel(qts, RAD_BAR0 + RAD_CG_OUT_MUX, 5);
     qtest_clock_step(qts, 100000000);
     g_assert_cmpuint(octane_rad_out_frames(qts), ==, 2205 + 2400 + 2400);
-    qtest_quit(qts);
+    octane_finish(qts);
     g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
     g_assert_nonnull(strstr(log, "master select 0x00000005 at 0xb0"));
     g_assert_null(strstr(log, "master select 0x00000001"));
@@ -4124,7 +4167,7 @@ static void test_rad_clock_generators(void)
     out += 1600;
     g_assert_cmpuint(octane_rad_in_frames(qts), ==, in);
     g_assert_cmpuint(octane_rad_out_frames(qts), ==, out);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /* A write that selects no generator, and a bare 0xa4, change no rate. */
@@ -4173,7 +4216,7 @@ static void test_rad_clock_no_select(void)
 
     /* Bits outside the known fields are still loaded, but observable. */
     qtest_writel(qts, RAD_BAR0 + 0xa0, RAD_CG_OUT_SELECT | 0x02000603);
-    qtest_quit(qts);
+    octane_finish(qts);
     g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
     g_assert_nonnull(strstr(log, "clock generator load 0x22000603"));
     g_assert_null(strstr(log, "clock generator load 0x02000007"));
@@ -4209,7 +4252,7 @@ static void test_rad_clock_midstream(void)
                     0xa000a000 + ((4410 + 2000) * 8) % 4096);
     g_assert_cmphex(qtest_readl(qts, RAM + 0x8010), ==,
                     0xa000b000 + ((4410 + 4000) * 8) % 4096);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /* Reset puts the 44.1 kHz stand-in back and clears the generator words. */
@@ -4235,7 +4278,7 @@ static void test_rad_clock_reset(void)
     qtest_clock_step(qts, 100000000);
     g_assert_cmpuint(octane_rad_out_frames(qts), ==, 4410);
     g_assert_cmpuint(octane_rad_in_frames(qts), ==, 4410);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -4249,8 +4292,8 @@ static void test_rad_clock_migration(void)
                                                &error);
     g_autofree char *socket = g_build_filename(directory, "mig.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-    QTestState *from = octane_start();
-    QTestState *to = octane_start_args("-incoming defer");
+    QTestState *from = octane_start_fresh();
+    QTestState *to = octane_start_args_fresh("-incoming defer");
 
     g_assert_no_error(error);
     octane_rad_clock_map(from);
@@ -4323,7 +4366,7 @@ static void octane_rad_tone_capture(uint32_t rate, uint32_t ctl, uint32_t rem)
     qtest_writel(qts, RAD_BAR0 + 0x58, 0x20000000);
     /* Give accepted host samples time to drain. */
     qtest_clock_step(qts, 100000000);
-    qtest_quit(qts);
+    octane_finish(qts);
 
     g_assert_true(g_file_get_contents(path, &wav, &length, NULL));
     g_assert_cmpuint(length, >, 44);
@@ -4387,7 +4430,7 @@ static void test_rad_aes_subcode(void)
     close(fd);
     quoted = g_shell_quote(log_path);
     extra = g_strdup_printf("-d unimp,guest_errors -D %s", quoted);
-    qts = octane_start_args(extra);
+    qts = octane_start_args_fresh(extra);
     qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
@@ -4521,7 +4564,7 @@ static void test_rad_status_continuous(void)
     octane_rad_map(qts);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x500), ==, 0);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x5c), ==, 0);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_rad_status_overrun(void)
@@ -4531,6 +4574,7 @@ static void test_rad_status_overrun(void)
     unsigned completed = 0;
 
     octane_rad_map(qts);
+    qtest_memset(qts, buffer, 0, 128 * 0x80);
     qtest_writel(qts, CFG(3) + 4, 6);
     qtest_writel(qts, BRIDGE_REG(0x080), 8u << 20);
     octane_rad_status_program(qts, 0xa0010000, 0xffffc078);
@@ -4550,7 +4594,7 @@ static void test_rad_status_overrun(void)
     g_assert_cmphex(qtest_readl(qts, buffer + 0xfc), ==, 0);
     qtest_clock_step(qts, 1);
     g_assert_cmphex(qtest_readl(qts, buffer + 0xfc), ==, 0x80080000);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /* A guest access completes the slots a batched wake left due. */
@@ -4579,7 +4623,7 @@ static void test_rad_status_batched_catch_up(void)
                     0x80080000);
     g_assert_cmphex(qtest_readl(qts, buffer + 4 * 0x80 + 0x7c), ==,
                     0xa5a5a5a5);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_rad_startup_unsupported(void)
@@ -4600,7 +4644,7 @@ static void test_rad_startup_unsupported(void)
     close(fd);
     quoted = g_shell_quote(path);
     args = g_strdup_printf("-d unimp -D %s", quoted);
-    qts = octane_start_args(args);
+    qts = octane_start_args_fresh(args);
     octane_rad_map(qts);
     qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
     qtest_memset(qts, buffer, 0xa5, sizeof(memory));
@@ -4699,7 +4743,7 @@ static void test_rad_startup_unsupported(void)
 
 static void test_rad_startup_running(void)
 {
-    QTestState *qts = octane_start();
+    QTestState *qts = octane_start_fresh();
     const uint64_t buffer = RAM + 0x10000;
     const uint32_t ctrl = 0x40003 | (330 << 2);
     uint32_t position, ust;
@@ -4771,8 +4815,8 @@ static void test_rad_transfer_migration(void)
                                                &error);
     g_autofree char *socket = g_build_filename(directory, "mig.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-    QTestState *from = octane_start();
-    QTestState *to = octane_start_args("-incoming defer");
+    QTestState *from = octane_start_fresh();
+    QTestState *to = octane_start_args_fresh("-incoming defer");
     const uint64_t buffer = RAM + 0x10000;
     const uint32_t ctrl = 0x40003 | (330 << 2);
 
@@ -4898,7 +4942,7 @@ static void octane_rad_output_samples(uint64_t elapsed_ns,
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x18), ==, position_b);
     qtest_writel(qts, RAD_BAR0 + 0x5c, 0x40001);
     g_assert_cmphex(qtest_readl(qts, RAM + 0x8038), ==, pointer);
-    qtest_quit(qts);
+    octane_finish(qts);
     g_assert_true(g_file_get_contents(path, &wav, &length, NULL));
     g_assert_cmpuint(length, ==, 44 + frames * 4);
     g_assert_cmpmem(wav, 4, "RIFF", 4);
@@ -4970,7 +5014,7 @@ static void test_rad_transfer_unsupported(void)
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x5c), ==, 0);
     qtest_clock_step(qts, 1000000);
     g_assert_cmpuint(qtest_readl(qts, RAD_BAR0 + 0x2c) >> 18, ==, 44);
-    qtest_quit(qts);
+    octane_finish(qts);
     g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x58"));
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x4f8"));
@@ -5032,7 +5076,7 @@ static void test_rad_transfer_failures(void)
     qtest_writeq(qts, BRIDGE + 0x10000, (RAM + 0x8000) | 0x801);
     qtest_clock_step(qts, 10000);
     g_assert_cmphex(qtest_readl(qts, RAM + 0x80fc), ==, 0xa5a5a5a5);
-    qtest_quit(qts);
+    octane_finish(qts);
     g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
     g_assert_nonnull(strstr(log, "analog output DMA at 0xa000a000 failed"));
     g_assert_nonnull(strstr(log, "analog output DMA at 0x40001000 failed"));
@@ -5103,7 +5147,7 @@ static void test_rad_clock_select(void)
     qtest_writel(qts, RAD_BAR0 + 0x58, 0x20000001);
     qtest_clock_step(qts, 50000000);
     g_assert_cmpuint(octane_rad_out_frames(qts), ==, 1600);
-    qtest_quit(qts);
+    octane_finish(qts);
     g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x58 "
                                  "value 0x1"));
@@ -5293,7 +5337,7 @@ static void test_rad_tune_rate(void)
         qtest_clock_step(qts, 250000000);
         g_assert_cmpuint(octane_rad_out_frames(qts), ==, cases[i].frames);
     }
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /* The buffer at an unmapped widget address publishes nothing. */
@@ -5411,7 +5455,7 @@ static void test_rad_tune_index_ignored(void)
     qtest_clock_step(qts, 100000000);
     g_assert_cmpuint(octane_rad_out_frames(qts), ==, 1024);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x58), ==, 0x40000000);
-    qtest_quit(qts);
+    octane_finish(qts);
     g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
     g_assert_nonnull(strstr(log, "control 0xfffff03c has end of descriptor"));
     g_assert_null(strstr(log, "control 0xfffff004"));
@@ -5632,7 +5676,7 @@ static void test_rad_digital_entry_link(gconstpointer data)
     g_assert_cmpuint(octane_rad_out_frames(qts), ==, 1323);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x58), ==, 0x20000001);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x4f8), ==, digital);
-    qtest_quit(qts);
+    octane_finish(qts);
     g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
     g_assert_nonnull(strstr(log, adat ?
         "unsupported 4-byte BAR0 write at 0x43c value 0xa000a000" :
@@ -5835,7 +5879,7 @@ static void test_rad_ust_clock(void)
     qtest_system_reset(qts);
     octane_rad_map(qts);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x30), ==, 0);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_rad_ust_word_and_wrap(void)
@@ -5853,7 +5897,7 @@ static void test_rad_ust_word_and_wrap(void)
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x30), ==, 0xffffffff);
     qtest_clock_step(qts, 960);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x30), ==, 0);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_rad_ust_unsupported(void)
@@ -5909,7 +5953,7 @@ static void test_rad_ust_unsupported(void)
     qtest_writel(qts, RAD_BAR0 + 0x40, 0x0a);
     qtest_clock_step(qts, 9600);
     g_assert_cmphex(qtest_readl(qts, RAD_BAR0 + 0x30), ==, count + 10);
-    qtest_quit(qts);
+    octane_finish(qts);
     g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x40"));
     g_assert_nonnull(strstr(log, "unsupported 4-byte BAR0 write at 0x30"));
@@ -5936,8 +5980,8 @@ static void test_rad_ust_migration(void)
         g_assert_no_error(error);
         socket = g_build_filename(directory, "migration.sock", NULL);
         uri = g_strdup_printf("unix:%s", socket);
-        from = octane_start();
-        to = octane_start_args("-incoming defer");
+        from = octane_start_fresh();
+        to = octane_start_args_fresh("-incoming defer");
         octane_rad_map(from);
         qtest_writel(from, RAD_BAR0 + 0x40, 0x0e);
         if (mode != 1) {
@@ -6056,7 +6100,7 @@ static void test_catalogue_machine_options(void)
     /* One offering per product and supported processor count. */
     g_assert_cmpuint(started, ==, 4);
     qobject_unref(response);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 
@@ -6122,7 +6166,7 @@ static void test_default_nic_and_disk(void)
         }
     }
     g_assert_true(attached);
-    qtest_quit(qts);
+    octane_finish(qts);
     g_assert_cmpint(g_unlink(disk), ==, 0);
     g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
@@ -6141,7 +6185,7 @@ static void test_topology_and_nodes(void)
         "{'path': '/machine', 'property': 'nodes'}}");
 
     g_assert_cmpint(qdict_get_int(nodes, "return"), ==, 1);
-    qtest_quit(qts);
+    octane_finish(qts);
     octane_storage_rejected("octane,nodes=2", bios,
                             "topology 'octane' fits 1 node board, not 2");
     octane_storage_rejected("octane,topology=octane2", bios,
@@ -6197,7 +6241,7 @@ static void test_flash_wiring_defaults(void)
                       "{'path': '/machine', 'property': 'flash-strap'}}");
     g_assert_false(qdict_get_bool(select, "return"));
     g_assert_false(qdict_get_bool(strap, "return"));
-    qtest_quit(qts);
+    octane_finish(qts);
     octane_storage_rejected("octane,flash-strap=1", bios,
                             "Parameter 'flash-strap' expects 'on' or 'off'");
 }
@@ -6256,7 +6300,7 @@ static void test_storage_node_flash(void)
     g_assert_cmphex(qtest_readw(qts, FLASH), ==, 0x0080);
     qtest_writew(qts, FLASH, 0xffff);
     g_assert_cmphex(qtest_readw(qts, FLASH + 0x20), ==, 0x1290);
-    qtest_quit(qts);
+    octane_finish(qts);
 
     g_assert_true(g_file_get_contents(path, &stored, &size, NULL));
     g_assert_cmpuint(size, ==, MiB);
@@ -6264,7 +6308,7 @@ static void test_storage_node_flash(void)
     qts = octane_start_node_flash(path);
     g_assert_cmphex(qtest_readw(qts, FLASH), ==, 0x1234);
     g_assert_cmphex(qtest_readw(qts, FLASH + 0x20), ==, 0x1290);
-    qtest_quit(qts);
+    octane_finish(qts);
     g_assert_cmpint(g_unlink(path), ==, 0);
     g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
@@ -6305,7 +6349,7 @@ static void test_storage_nvram(gconstpointer data)
     octane_rtc_map(qts);
     qtest_writeb(qts, RTC_INDEX, 0x0e);
     qtest_writeb(qts, RTC_DATA, 0x5a);
-    qtest_quit(qts);
+    octane_finish(qts);
 
     g_assert_true(g_file_get_contents(nvram, &stored, &size, NULL));
     g_assert_cmpuint(size, ==, 512);
@@ -6314,7 +6358,7 @@ static void test_storage_nvram(gconstpointer data)
     octane_rtc_map(qts);
     qtest_writeb(qts, RTC_INDEX, 0x0e);
     g_assert_cmphex(qtest_readb(qts, RTC_DATA), ==, 0x5a);
-    qtest_quit(qts);
+    octane_finish(qts);
     g_assert_cmpint(g_unlink(nvram), ==, 0);
     g_assert_cmpint(g_unlink(clock), ==, 0);
     g_assert_cmpint(g_rmdir(dir), ==, 0);
@@ -6479,7 +6523,7 @@ static void test_pci_bar_separation(void)
     g_assert_cmphex(qtest_readw(qts, scsi0 + 0x0c), ==, 1);
     g_assert_cmphex(qtest_readw(qts, scsi1 + 0x0c), ==, 1);
     g_assert_cmphex(qtest_readl(qts, FLASH), ==, 0x12345678);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static uint16_t octane_isp_ram_transfer(QTestState *qts, uint16_t command,
@@ -6534,7 +6578,7 @@ static void test_scsi_dma_to_heart_ram(void)
                     ISP_MBOX_HOST_ERROR);
     qtest_memread(qts, RAM + 0x7000, seen, sizeof(seen));
     g_assert_cmpmem(seen, sizeof(seen), sentinel, sizeof(sentinel));
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -6573,7 +6617,7 @@ static void test_low_window_shares_sdram_base(gconstpointer data)
      */
     g_assert_cmphex(octane_isp_ram_transfer(qts, 1, 0xa0000000), ==,
                     ISP_MBOX_HOST_ERROR);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /* The window is whatever SDRAM sits at 0x20000000, not a fixed bank. */
@@ -6592,7 +6636,7 @@ static void test_low_window_follows_bank_descriptor(gconstpointer data)
     qtest_writel(qts, HEART + 0x20, octane2 ? OCTANE2_BANK0 : BANK0);
     g_assert_cmpuint(memtx_readb(qts, 0x10, &byte), ==, MEMTX_OK);
     g_assert_cmphex(byte, ==, 0x5c);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /*
@@ -6612,7 +6656,7 @@ static void test_low_window_skips_ecc_generation(gconstpointer data)
     g_assert_cmpuint(memtx_readb(qts, 0x10, &byte), ==, MEMTX_OK);
     g_assert_cmphex(byte, ==, 0x6d);
     g_assert_cmphex(qtest_readq(qts, HEART + 0x10030), ==, 0);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 /* An ECC mode adds overlays at 0x20000000 that must not unhide the guard. */
@@ -6626,7 +6670,7 @@ static void test_high_guard_survives_ecc_generation(void)
     g_assert_cmpuint(memtx_readb(qts, HIGH_GUARD, &byte), !=, MEMTX_OK);
     g_assert_cmpuint(memtx_readb(qts, HIGH_GUARD + 0x3fff, &byte), !=,
                      MEMTX_OK);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static uint16_t octane_isp_init_queue(QTestState *qts, uint16_t command,
@@ -6741,7 +6785,7 @@ static void test_octane2_scsi_target1_read(void)
     g_assert_cmpmem(data, sizeof(data), untouched, sizeof(untouched));
     qtest_memread(qts, after, data, sizeof(data));
     g_assert_cmpmem(data, sizeof(data), untouched, sizeof(untouched));
-    qtest_quit(qts);
+    octane_finish(qts);
     g_assert_cmpint(unlink(disk_path), ==, 0);
 }
 
@@ -6856,12 +6900,12 @@ static void test_rtc_bytebus(void)
     qtest_writel(qts, BRIDGE + 0x200 + 8 * 2 + 4, 0x1100);
     qtest_writeb(qts, RTC_INDEX, 0x0e);
     g_assert_cmphex(qtest_readb(qts, RTC_DATA), ==, 0x5a);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_heart_interrupt_levels(void)
 {
-    QTestState *qts = octane_start();
+    QTestState *qts = octane_start_fresh();
     const uint64_t level0 = 1;
     const uint64_t level1 = 1ULL << 16;
     const uint64_t level2 = 1ULL << 32;
@@ -6902,7 +6946,7 @@ static void test_serial_a_loopback(void)
     qtest_writeb(qts, uart + 4, 0x10);
     qtest_writeb(qts, uart, 0x5a);
     g_assert_cmphex(qtest_readb(qts, uart), ==, 0x5a);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_serial_a_chardev(void)
@@ -6940,7 +6984,7 @@ static void test_serial_a_chardev(void)
     g_assert_cmpint(read(sock, &received, 1), ==, 1);
     g_assert_cmphex(received, ==, 'O');
     close(sock);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_serial_b(const void *data)
@@ -7052,7 +7096,7 @@ static void test_serial_a_interrupt_route(void)
     g_assert_cmphex(qtest_readq(qts, HEART + 0x10030), ==, 1u << 3);
     g_assert_cmphex(octane_cpu_cause(qts) & SUPERIO_CAUSE, ==, 0);
     close(sock);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_keyboard_interrupt_route(void)
@@ -7102,7 +7146,7 @@ static void test_keyboard_interrupt_route(void)
     g_assert_cmphex(qtest_readl(qts, BRIDGE_REG(0x100)) & SUPERIO_PIN, ==, 0);
     qtest_writel(qts, BRIDGE_REG(0x108), SUPERIO_PIN);
     qtest_writeq(qts, HEART + 0x10000, 0);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_reset_state(void)
@@ -7145,7 +7189,7 @@ static void test_reset_state(void)
     g_assert_cmphex(qtest_readl(qts, ATTR0 + FLASH), ==, 0x12345678);
     g_assert_cmphex(octane_cpu_pc(qts), ==, 0xffffffffbfc00000ULL);
     g_assert_cmphex(octane_cpu_cause(qts) & SUPERIO_CAUSE, ==, 0);
-    qtest_quit(qts);
+    octane_finish(qts);
 }
 
 static void test_migration_state(void)
@@ -7169,7 +7213,7 @@ static void test_migration_state(void)
     g_assert_cmpint(flash_fd, >=, 0);
     g_assert_cmpint(write(flash_fd, "\xaa\xbb\xcc\xdd", 4), ==, 4);
     close(flash_fd);
-    from = octane_start();
+    from = octane_start_fresh();
     to = octane_start_image_args(other_flash, "-incoming defer");
     g_assert_cmphex(qtest_readl(to, FLASH), ==, 0xaabbccdd);
 
@@ -7318,8 +7362,8 @@ static void test_octane2_low_ram_migration(void)
     g_assert_no_error(error);
     socket = g_build_filename(directory, "migration.sock", NULL);
     uri = g_strdup_printf("unix:%s", socket);
-    from = octane2_start_args("");
-    to = octane2_start_args("-incoming defer");
+    from = octane2_start_args_fresh("");
+    to = octane2_start_args_fresh("-incoming defer");
 
     for (unsigned i = 0; i < LOW_RAM_SIZE; i++) {
         pattern[i] = (i * 37 + (i >> 8) * 13) % 255 + 1;
@@ -7655,6 +7699,12 @@ int main(int argc, char **argv)
     qtest_add_func("/octane2/low-ram-migration",
                    test_octane2_low_ram_migration);
     int result = g_test_run();
+    if (shared_octane_qts) {
+        qtest_quit(shared_octane_qts);
+    }
+    if (shared_octane2_qts) {
+        qtest_quit(shared_octane2_qts);
+    }
     unlink(flash_path);
     g_free(flash_path);
     return result;
