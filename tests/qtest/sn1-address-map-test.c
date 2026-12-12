@@ -545,9 +545,28 @@ static QTestState *machine_start_bare(const char *extra)
     return qtest_initf("-M origin300 -bios %s %s", quoted, extra);
 }
 
-static QTestState *machine_start(void)
+static QTestState *shared_machine_qts;
+
+static QTestState *machine_start_fresh(void)
 {
     return machine_start_with(prom_path, "");
+}
+
+static QTestState *machine_start(void)
+{
+    if (!shared_machine_qts) {
+        shared_machine_qts = machine_start_fresh();
+    } else {
+        qtest_system_reset(shared_machine_qts);
+    }
+    return shared_machine_qts;
+}
+
+static void machine_finish(QTestState *qts)
+{
+    if (qts != shared_machine_qts) {
+        qtest_quit(qts);
+    }
 }
 
 static void machine_configure_memory(QTestState *qts)
@@ -832,7 +851,7 @@ static void test_ram_and_hub_alias(const void *data)
      */
     assert_flat_view_is_io(qts, SPACE_MEMORY_SPECIAL + 0x1000);
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static void test_bedrock_register_aliases(const void *data)
@@ -876,7 +895,7 @@ static void test_bedrock_register_aliases(const void *data)
     check_access_has_no_storage(qts,
                                 BEDROCK_NODE0 + BEDROCK_WINDOW_SIZE - 8);
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static void test_origin300_cpu_c_initial_enable(const void *data)
@@ -897,7 +916,7 @@ static void test_origin300_cpu_c_initial_enable(const void *data)
     qtest_writeq(qts, BEDROCK_NODE0 + BEDROCK_PI1 + 0x50, 1);
     g_assert_cmphex(qtest_readq(qts, BEDROCK_NODE0 + BEDROCK_PI1 +
                                 0x50), ==, 1);
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 /*
@@ -939,7 +958,7 @@ static void test_hub_windows_omit_bedrock_registers(const void *data)
     g_assert_cmphex(qtest_readq(qts, BEDROCK_LOCAL + BEDROCK_LB +
                                 LB_SCRATCH2), ==, scratch);
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 /*
@@ -971,7 +990,7 @@ static void test_hub_unidentified_block_keeps_nothing(const void *data)
         g_assert_cmphex(qtest_readq(qts, HUB_LOCAL_REGISTERS + 8 * i), ==, 0);
     }
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 /*
@@ -1155,7 +1174,7 @@ static void test_hub_registers_refuse_denied_region(const void *data)
                     0x5d);
     g_assert_cmphex(qtest_readq(qts, BOARD_ID_LOCAL), ==, BOARD_ID_VALUE);
     g_assert_cmphex(qtest_readq(qts, BOARD_ID_REMOTE), ==, BOARD_ID_VALUE);
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static void test_xio_big_window_routes(const void *data)
@@ -1180,7 +1199,7 @@ static void test_xio_big_window_routes(const void *data)
     check_access_has_no_storage(qts,
                                 SPACE_IO + UINT64_C(0x10000000));
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static void test_pi1_a_irq_reaches_cpu1(const void *data)
@@ -1203,7 +1222,7 @@ static void test_pi1_a_irq_reaches_cpu1(const void *data)
     g_assert_cmphex(cpu_cause(qts, 1) & MIPS_CAUSE_HARDWARE_IRQ0, ==, 0);
     g_assert_cmphex(cpu_cause(qts, 0) & MIPS_CAUSE_HARDWARE_IRQ0, ==, 0);
     qtest_writeq(qts, BEDROCK_NODE0 + 0xb8, 0);
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static void test_xbridge_topology(const void *data)
@@ -1312,7 +1331,7 @@ static void test_xbridge_topology(const void *data)
         g_assert_nonnull(strstr(mtree, name));
     }
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static uint32_t io8_usb_config_readl(QTestState *qts, unsigned offset)
@@ -1501,7 +1520,7 @@ static void test_io8_usb_attachment(const void *data)
     g_assert_cmphex(cpu_cause(qts, 0) & MIPS_CAUSE_HARDWARE_IRQ0, ==, 0);
     io8_usb_writel(qts, OHCI_HC_CONTROL, OHCI_CONTROL_SUSPEND);
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static void test_io8_usb_rejects_invalid_ate_dma(const void *data)
@@ -1543,7 +1562,7 @@ static void test_io8_usb_rejects_invalid_ate_dma(const void *data)
     g_assert_cmphex(widget_reg_read(qts, IO8_USB_WIDGET,
                                     XBRIDGE_ERR_UPPER) &
                                     XBRIDGE_PAGE_FAULT, ==, 0);
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static void test_io8_ioc3_attachment(const void *data)
@@ -1593,7 +1612,7 @@ static void test_io8_ioc3_attachment(const void *data)
     g_assert_cmphex(io8_ioc3_readl(qts, IO8_IOC3_MICROLAN_CONTROL) &
                     IOC3_MICROLAN_LEVEL, ==, IOC3_MICROLAN_LEVEL);
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static void test_io8_ioc3_timekeeper(const void *data)
@@ -1908,7 +1927,7 @@ static void test_io8_phy_gpio_reset(const void *data)
     g_assert_cmphex(phy_read(qts, 1, 3), ==, 0xffff);
     io8_ioc3_writel(qts, 0x38, 1u << 5);
     g_assert_cmphex(phy_read(qts, 1, 3), ==, 0x5c10);
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static void test_io8_ioc3_migration(const void *data)
@@ -2002,7 +2021,7 @@ static void test_transceiver_identity(const void *data)
     g_assert_cmphex(phy_read(qts, PHY_ADDRESS, 2), ==, 0x2000);
     g_assert_cmphex(phy_read(qts, PHY_ADDRESS, 3), ==, 0x5c10);
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 /*
@@ -2019,7 +2038,7 @@ static void test_register_0x17_reads_back_a_written_value(const void *data)
     phy_write(qts, PHY_ADDRESS, 0x17, 0x20);
     g_assert_cmphex(phy_read(qts, PHY_ADDRESS, 0x17), ==, 0x20);
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static void test_origin200_address_is_silent(const void *data)
@@ -2030,7 +2049,7 @@ static void test_origin200_address_is_silent(const void *data)
     /* The Origin 200's address answers nothing on this board. */
     g_assert_cmphex(phy_read(qts, ORIGIN200_ADDRESS, 2), ==, 0xffff);
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static void test_transceiver_answers_at_one_address(const void *data)
@@ -2053,7 +2072,7 @@ static void test_transceiver_answers_at_one_address(const void *data)
     }
     g_assert_cmpuint(answered, ==, 1);
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static void test_hub_special_register_windows(const void *data)
@@ -2088,7 +2107,7 @@ static void test_hub_special_register_windows(const void *data)
                     ==, 0);
     check_access_has_no_storage(qts, HUB_REMOTE_REGISTERS + 0x1000);
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 /*
@@ -2124,7 +2143,7 @@ static void test_hub_local_register_window_omits_pi_registers(
     qtest_writeq(qts, HUB_LOCAL_REGISTERS + PI_MASK_1_B, 0x5a);
     g_assert_cmphex(qtest_readq(qts, BEDROCK_LOCAL + PI_MASK_1_B), ==, 0x3c);
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static void test_l1_operator_console_uses_serial0(const void *data)
@@ -2273,7 +2292,7 @@ static void test_prom_cpu_module_config(const void *data)
             }
             g_assert_cmphex(block_sum, ==, image_sum);
         }
-        qtest_quit(qts);
+        machine_finish(qts);
     }
     remove_flash_image(flash);
 }
@@ -3193,7 +3212,7 @@ static void test_hub_local_reaches_l1_uart(const void *data)
     g_assert_cmphex(qtest_readq(qts, BEDROCK_LOCAL + PI_CACHED_ALIAS), ==,
                     cached_alias);
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static char *write_record(const char *directory, const char *name,
@@ -4216,7 +4235,7 @@ static void test_directory_backdoor_window(const void *data)
     g_assert_cmphex(qtest_readq(qts, last), ==, 0);
     g_assert_cmphex(qtest_readq(qts, last + 8), ==, 0);
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static void test_directory_protection(const void *data)
@@ -4531,7 +4550,7 @@ static void test_local_reset_ends_warm_reset_window(const void *data)
     xbridge_warm_reset(qts);
     g_assert_cmphex(widget_reg_read(qts, 0, XBOW_CONTROL), ==,
                     XBOW_CONTROL_RESET);
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static void test_nodes_fixed_once_built(const void *data)
@@ -4553,7 +4572,7 @@ static void test_nodes_fixed_once_built(const void *data)
     qobject_unref(resp);
     qtest_system_reset(qts);
     g_assert_cmphex(widget_reg_read(qts, 0, 0) & 1, ==, 1);
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 static char *create_sized_flash_image(off_t size)
@@ -6936,7 +6955,7 @@ static void test_prom_migration(const void *data)
     g_assert_no_error(error);
     socket = g_build_filename(directory, "migration.sock", NULL);
     uri = g_strdup_printf("unix:%s", socket);
-    from = machine_start();
+    from = machine_start_fresh();
     to = machine_start_with(destination_prom, "-incoming defer");
 
     for (size_t i = 0; i < ARRAY_SIZE(views); i++) {
@@ -7248,7 +7267,7 @@ static void test_system_reset_clears_bedrock_state(const void *data)
     qtest_system_reset(qts);
     g_assert_cmphex(qtest_readq(qts, address), ==, 0);
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 /*
@@ -7278,7 +7297,7 @@ static void test_io8bt_configuration_reads_and_writes(const void *data)
     qtest_writel(qts, IO8_IOC3_CFG + 0x0c, 0xff00);
     g_assert_cmphex(qtest_readl(qts, IO8_IOC3_CFG + 0x0c), ==, 0xff00);
 
-    qtest_quit(qts);
+    machine_finish(qts);
 }
 
 int main(int argc, char **argv)
@@ -7654,6 +7673,9 @@ int main(int argc, char **argv)
                         test_board_id_and_l1_uart_survive_migration);
 
     result = g_test_run();
+    if (shared_machine_qts) {
+        qtest_quit(shared_machine_qts);
+    }
     g_assert_cmpint(g_unlink(prom_path), ==, 0);
     return result;
 }
