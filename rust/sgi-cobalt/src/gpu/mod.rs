@@ -194,7 +194,7 @@ pub struct Gpu3d {
     fault: Option<String>,
     /// A failure to provoke in the next batch (`inject`).
     inject: Option<Inject>,
-    /// `x-gpu-lazy-writeback`: a marker completes when its batch is submitted, and the pages the
+    /// `x-gpu=gpu`: a marker completes when its batch is submitted, and the pages the
     /// batches stored to are written back when something looks at them.
     lazy: bool,
     /// Batches closed with something in them.
@@ -290,7 +290,7 @@ impl Gpu3d {
         })
     }
 
-    /// Complete markers on submission and write pages back when looked at (`x-gpu-lazy-writeback`).
+    /// Complete markers on submission and write pages back when looked at (`x-gpu=gpu`).
     pub fn set_lazy(&mut self, on: bool) {
         self.lazy = on;
         self.pool.set_lazy(on);

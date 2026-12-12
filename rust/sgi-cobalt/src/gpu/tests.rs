@@ -2034,7 +2034,7 @@ fn a_draw_with_no_kernel_stops_the_device_naming_it() {
     assert!(fault.is_some_and(|f| f.contains("does not draw 3D point")));
 }
 
-// The lazy write-back (`x-gpu-lazy-writeback`): markers complete on submission, and the pages
+// The lazy write-back (`x-gpu=gpu`): markers complete on submission, and the pages
 // the GPU stored to reach guest RAM when something looks at them.
 
 fn lazy_tri(x: f32) -> Tri {
