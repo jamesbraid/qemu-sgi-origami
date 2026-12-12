@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: BSD-3-Clause
 //! The texture unit: 2D point or bilinear lookups, with mipmaps, from linear or tiled textures in
-//! board memory (AMD R3xx guide, `TX_*` and `US_TEX_INST`). Formats 8, 8_8, 5_6_5, 4_4_4_4, 1_5_5_5,
-//! 8_8_8_8; repeat, mirror, clamp, border. Rows align to 32 bytes unless `TXPITCH_EN` (R5xx guide
-//! 4.1, a software expectation here); a mipmap chain is contiguous from the largest level, each
+//! board memory (AMD R3xx guide, `TX_*` and `US_TEX_INST`). Formats 8, 16, 8_8, 16_16, 5_6_5, 4_4_4_4,
+//! 1_5_5_5, 8_8_8_8, 16_16_16_16; repeat, mirror, clamp, border. Rows align to 32 bytes unless
+//! `TXPITCH_EN` (R5xx guide 4.1, a software expectation here); a mipmap chain is contiguous from the largest level, each
 //! level aligned like a planar image (R5xx guide 4.5). Anything else is refused with a reason (see
 //! `capture`). Lookups run on the host between indirection levels, so CPU and GPU agree.
 //! A tiled chain is placed as Mesa places it (`chain`).
@@ -98,11 +98,14 @@ fn chain(
 fn layout(fmt: u32) -> Option<(usize, [u32; 4])> {
     Some(match fmt {
         0 => (1, [8, 0, 0, 0]),
+        1 => (2, [16, 0, 0, 0]),
         3 => (2, [8, 8, 0, 0]),
+        4 => (4, [16, 16, 0, 0]),
         6 => (2, [5, 6, 5, 0]),
         10 => (2, [4, 4, 4, 4]),
         11 => (2, [5, 5, 5, 1]),
         12 => (4, [8, 8, 8, 8]),
+        14 => (8, [16, 16, 16, 16]),
         _ => return None,
     })
 }
@@ -183,6 +186,10 @@ impl Texture {
         no(
             f0 >> 9 & 3 == f0 >> 11 & 3,
             "different magnification and minification filters",
+        )?;
+        no(
+            bytes <= 4 || (f0 & 7 != 6 && f0 >> 3 & 7 != 6),
+            "a border colour on a texel wider than the 32-bit border register",
         )?;
         let width = (g0 & 0x7ff) + 1;
         let pitch = if g0 >> 31 != 0 {
@@ -266,11 +273,11 @@ impl Texture {
         start + layout.addr(x, y)
     }
 
-    fn comp(&self, texel: u32, k: usize) -> u32 {
+    fn comp(&self, texel: u64, k: usize) -> u32 {
         if self.bits[k] == 0 {
             return 0;
         }
-        texel >> self.shifts[k] & ((1 << self.bits[k]) - 1)
+        (texel >> self.shifts[k] & ((1 << self.bits[k]) - 1)) as u32
     }
 
     /// The four components of a raw texel after the shader's channel selects, as
@@ -325,16 +332,16 @@ impl<M: HostMem> Sampler<'_, M> {
         let raw = match (x, y) {
             (Some(x), Some(y)) => {
                 let at = t.offset + t.at(l, x as u32, y as u32);
-                let mut b = [0u8; 4];
+                let mut b = [0u8; 8];
                 if !self.mem.read(at, &mut b[..t.bytes]) {
                     self.missed = true;
                     if at & SYSTEM != 0 {
                         self.refused.get_or_insert(at & !SYSTEM);
                     }
                 }
-                u32::from_le_bytes(b)
+                u64::from_le_bytes(b)
             }
-            _ => t.border,
+            _ => u64::from(t.border),
         };
         [0, 1, 2, 3].map(|k| t.comp(raw, k))
     }
