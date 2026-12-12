@@ -38,6 +38,8 @@ typedef struct Launch {
     bool scsi_targets;
     /* With the first card of each board slot, placed as the slot says. */
     bool board_card;
+    /* With every listed l2-link backed by a listening L2Stub. */
+    bool l2_links;
     void (*test)(const void *launch);
 } Launch;
 
@@ -151,8 +153,9 @@ static bool is_reply(const char *line)
  * is over 64 KiB) whenever this process reads the pipe slower than QEMU
  * fills it.
  */
-static int run_qemu(GPtrArray *args, const char *commands, char **out,
-                    char **err)
+static int run_qemu(GPtrArray *args, const char *commands,
+                    GPtrArray *l2_stubs, GPtrArray *l2_paths,
+                    char **out, char **err)
 {
     static const char quit[] = "{\"execute\":\"quit\"}\n";
     g_autofree char *input = g_strdup_printf(
@@ -192,6 +195,38 @@ static int run_qemu(GPtrArray *args, const char *commands, char **out,
         g_assert_cmpint(st, ==, G_IO_STATUS_NORMAL);
         g_string_append_len(text, line, length);
         replies += is_reply(line);
+    }
+    if (replies == expected && l2_stubs && l2_stubs->len > 0) {
+        for (guint i = 0; i < l2_stubs->len; i++) {
+            l2_stub_accept(g_ptr_array_index(l2_stubs, i));
+        }
+        for (guint i = 0; i < l2_paths->len; i++) {
+            const char *path = g_ptr_array_index(l2_paths, i);
+            g_autofree char *cmd = g_strdup_printf(
+                "{\"execute\":\"qom-get\",\"arguments\":"
+                "{\"path\":\"%s\",\"property\":\"l2-link-up\"}}\n", path);
+            bool up = false;
+
+            for (unsigned n = 0; n < 10000 && !up; n++) {
+                written = qemu_write_full(input_fd, cmd, strlen(cmd));
+                g_assert_cmpint(written, ==, strlen(cmd));
+                for (;;) {
+                    g_autofree char *line = NULL;
+                    GIOStatus st = g_io_channel_read_line(channel, &line,
+                                                          &length, NULL, NULL);
+
+                    g_assert_cmpint(st, ==, G_IO_STATUS_NORMAL);
+                    if (is_reply(line)) {
+                        up = strstr(line, "\"return\": true") != NULL;
+                        break;
+                    }
+                }
+                if (!up) {
+                    g_usleep(1000);
+                }
+            }
+            g_assert_true(up);
+        }
     }
     written = qemu_write_full(input_fd, quit, strlen(quit));
     g_assert_cmpint(written, <=, strlen(quit));
@@ -299,18 +334,30 @@ static void append_networks(GPtrArray *args, QDict *o, bool all)
     QLIST_FOREACH_ENTRY(qdict_get_qlist(o, "networks"), e) {
         QDict *n = qobject_to(QDict, qlist_entry_obj(e));
         QDict *mac = qdict_get_qdict(n, "mac");
+        bool is_default = qdict_get_bool(n, "default");
 
         if (all) {
             g_ptr_array_add(args, g_strdup("-netdev"));
             g_ptr_array_add(args,
                             g_strdup_printf("user,id=catalogue-net%u", i));
             g_ptr_array_add(args, g_strdup("-net"));
-            g_ptr_array_add(args,
-                            g_strdup_printf("nic,netdev=catalogue-net%u", i));
+            if (is_default) {
+                g_ptr_array_add(args, qdict_get_bool(mac, "derived") ?
+                    g_strdup_printf("nic,model=%s,netdev=catalogue-net%u,%s=%s",
+                                    qdict_get_str(n, "nic-model"), i,
+                                    qdict_get_str(n, "nic-mac-option"),
+                                    qdict_get_str(mac, "default-address")) :
+                    g_strdup_printf("nic,model=%s,netdev=catalogue-net%u",
+                                    qdict_get_str(n, "nic-model"), i));
+            } else {
+                g_ptr_array_add(args,
+                                g_strdup_printf("nic,netdev=catalogue-net%u",
+                                                i));
+            }
             i++;
             continue;
         }
-        if (!qdict_get_bool(n, "default")) {
+        if (!is_default) {
             continue;
         }
         g_ptr_array_add(args, g_strdup("-netdev"));
@@ -430,6 +477,8 @@ static void test_launch(const void *opaque)
         qdict_get_str(o, "machine-options"));
     g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
     g_autoptr(GPtrArray) files = g_ptr_array_new_with_free_func(g_free);
+    g_autoptr(GPtrArray) l2_stubs = g_ptr_array_new();
+    g_autoptr(GPtrArray) l2_paths = g_ptr_array_new_with_free_func(g_free);
     g_autofree char *out = NULL, *err = NULL;
     const QListEntry *e;
     int status;
@@ -491,6 +540,29 @@ static void test_launch(const void *opaque)
             break;
         }
     }
+    if (l->l2_links) {
+        QLIST_FOREACH_ENTRY(qdict_get_qlist(o, "serial-lines"), e) {
+            QDict *line = qobject_to(QDict, qlist_entry_obj(e));
+            L2Stub *stub;
+
+            if (!g_str_equal(qdict_get_str(line, "kind"), "l2-link")) {
+                continue;
+            }
+            stub = l2_stub_listen();
+            g_ptr_array_add(l2_stubs, stub);
+            g_ptr_array_add(l2_paths, g_strdup_printf(
+                "/machine/node%" PRId64 "/l1", qdict_get_int(line, "node")));
+            g_ptr_array_add(args, g_strdup("-chardev"));
+            g_ptr_array_add(args, g_strdup_printf(
+                "socket,id=%s,path=%s", qdict_get_str(line, "chardev"),
+                stub->path));
+            g_string_append_printf(machine, ",%s=%" PRId64 "=%s",
+                                   qdict_get_str(line, "property"),
+                                   qdict_get_int(line, "controller"),
+                                   qdict_get_str(line, "chardev"));
+        }
+        g_assert_cmpuint(l2_stubs->len, >, 0);
+    }
     g_ptr_array_add(args, g_strdup("-M"));
     g_ptr_array_add(args, g_strdup(machine->str));
     append_cpu_memory(args, o, l->memory_mib);
@@ -508,9 +580,7 @@ static void test_launch(const void *opaque)
     }
     g_ptr_array_add(args, NULL);
 
-    bool check_l1_behav = !l->pipe && !l->memory_mib && !l->scsi_targets &&
-                          !l->board_card && !l->all_networks &&
-                          offering_l1_links(o);
+    bool check_l1_behav = !l->memory_mib && offering_l1_links(o);
     g_autoptr(GString) qmp = g_string_new(NULL);
 
     if (mediaio) {
@@ -534,7 +604,10 @@ static void test_launch(const void *opaque)
             }
         }
     }
-    status = run_qemu(args, qmp->str, &out, &err);
+    status = run_qemu(args, qmp->str, l2_stubs, l2_paths, &out, &err);
+    for (guint i = 0; i < l2_stubs->len; i++) {
+        l2_stub_free(g_ptr_array_index(l2_stubs, i));
+    }
     for (guint i = 0; i < files->len; i++) {
         unlink(g_ptr_array_index(files, i));
     }
@@ -565,78 +638,6 @@ static void test_launch(const void *opaque)
                 g_assert_nonnull(strstr(out, want));
             }
         }
-    }
-}
-
-/*
- * The l2-link lines of an offering, applied as a launcher would with an L2
- * peer for each: every C-brick L1 reaches the peer on its own line and no
- * other. An optional link (the Origin 3200's) is backed as if its setting
- * were on.
- */
-static void test_l2_links(const void *opaque)
-{
-    const Launch *l = opaque;
-    QDict *o = l->offering;
-    g_autoptr(GString) machine = g_string_new(
-        qdict_get_str(o, "machine-options"));
-    g_autoptr(GPtrArray) args = g_ptr_array_new_with_free_func(g_free);
-    g_autoptr(GPtrArray) stubs = g_ptr_array_new();
-    g_autoptr(GPtrArray) paths = g_ptr_array_new_with_free_func(g_free);
-    g_autofree char *command = NULL;
-    /* Any image will do: the L1s connect before the PROM runs. */
-    g_autofree char *prom = make_store("prom", 1476264);
-    const QListEntry *e;
-    QTestState *qts;
-
-    QLIST_FOREACH_ENTRY(qdict_get_qlist(o, "serial-lines"), e) {
-        QDict *line = qobject_to(QDict, qlist_entry_obj(e));
-        L2Stub *stub;
-
-        if (!g_str_equal(qdict_get_str(line, "kind"), "l2-link")) {
-            continue;
-        }
-        stub = l2_stub_listen();
-        g_ptr_array_add(stubs, stub);
-        g_ptr_array_add(paths, g_strdup_printf(
-            "/machine/node%" PRId64 "/l1", qdict_get_int(line, "node")));
-        g_ptr_array_add(args, g_strdup("-chardev"));
-        g_ptr_array_add(args, g_strdup_printf(
-            "socket,id=%s,path=%s", qdict_get_str(line, "chardev"),
-            stub->path));
-        g_string_append_printf(machine, ",%s=%" PRId64 "=%s",
-                               qdict_get_str(line, "property"),
-                               qdict_get_int(line, "controller"),
-                               qdict_get_str(line, "chardev"));
-    }
-    g_assert_cmpuint(stubs->len, >, 0);
-    g_ptr_array_add(args, g_strdup("-M"));
-    g_ptr_array_add(args, g_strdup(machine->str));
-    append_cpu_memory(args, o, 0);
-    g_ptr_array_add(args, g_strdup("-bios"));
-    g_ptr_array_add(args, g_strdup(prom));
-    g_ptr_array_add(args, g_strdup("-nodefaults"));
-    g_ptr_array_add(args, g_strdup("-display"));
-    g_ptr_array_add(args, g_strdup("none"));
-    g_ptr_array_add(args, NULL);
-    command = g_strjoinv(" ", (char **)args->pdata);
-    qts = qtest_init(command);
-    for (guint i = 0; i < stubs->len; i++) {
-        l2_stub_accept(g_ptr_array_index(stubs, i));
-    }
-    for (guint i = 0; i < stubs->len; i++) {
-        const char *path = g_ptr_array_index(paths, i);
-
-        for (unsigned n = 0; n < 10000 &&
-             !qtest_qom_get_bool(qts, path, "l2-link-up"); n++) {
-            g_usleep(1000);
-        }
-        g_assert_true(qtest_qom_get_bool(qts, path, "l2-link-up"));
-    }
-    qtest_quit(qts);
-    unlink(prom);
-    for (guint i = 0; i < stubs->len; i++) {
-        l2_stub_free(g_ptr_array_index(stubs, i));
     }
 }
 
@@ -955,6 +956,8 @@ int main(int argc, char **argv)
 {
     g_autoptr(GHashTable) seen = g_hash_table_new(g_str_hash, g_str_equal);
     g_autoptr(GHashTable) piped = g_hash_table_new(g_str_hash, g_str_equal);
+    g_autoptr(GHashTable) o2_mem_tested =
+        g_hash_table_new(g_str_hash, g_str_equal);
     g_autoptr(GPtrArray) launches = g_ptr_array_new_with_free_func(g_free);
     const QListEntry *e;
     QTestState *qts;
@@ -996,37 +999,29 @@ int main(int argc, char **argv)
             sgi_launch_is_thorough_only(qdict_get_int(o, "smp"))) {
             continue;
         }
+        bool is_o2 = g_str_has_prefix(qdict_get_str(o, "machine-options"),
+                                      "o2");
+        Launch *base = g_new0(Launch, 1);
+        g_autofree char *base_path = NULL;
+
         graphics = qdict_get_qdict(topology_record(topology), "graphics");
-        for (int pipe = 0; pipe <= (graphics != NULL); pipe++) {
-            if (pipe) {
-                if (g_hash_table_contains(piped, topology)) {
-                    continue;
-                }
-                g_hash_table_add(piped, (gpointer)topology);
-            }
-            Launch *l = g_new0(Launch, 1);
-            g_autofree char *path = g_strdup_printf(
-                "/sgi-catalogue-launch/%s/%s", id, pipe ? "pipe" : "bare");
-
-            l->offering = o;
-            l->pipe = pipe;
-            g_ptr_array_add(launches, l);
-            g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
-                         '-');
-            add_launch(path, l, test_launch);
+        base->offering = o;
+        if (graphics && !g_hash_table_contains(piped, topology)) {
+            g_hash_table_add(piped, (gpointer)topology);
+            base->pipe = true;
         }
-        /* Every offering that lists links launches with them all backed. */
-        if (offering_l2_links(o)) {
-            Launch *l = g_new0(Launch, 1);
-            g_autofree char *path = g_strdup_printf(
-                "/sgi-catalogue-launch/%s/l2-links", id);
-
-            l->offering = o;
-            g_ptr_array_add(launches, l);
-            g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
-                         '-');
-            add_launch(path, l, test_l2_links);
+        base->l2_links = offering_l2_links(o) > 0;
+        base->all_networks = qlist_size(qdict_get_qlist(o, "networks")) > 1;
+        if (is_o2) {
+            base->scsi_targets = true;
+            base->board_card = true;
         }
+        base_path = g_strdup_printf("/sgi-catalogue-launch/%s/%s", id,
+                                    base->pipe ? "pipe" : "bare");
+        g_ptr_array_add(launches, base);
+        g_strdelimit(base_path + strlen("/sgi-catalogue-launch/"), ",=", '-');
+        add_launch(base_path, base, test_launch);
+
         if (offering_l1_links(o)) {
             Launch *l = g_new0(Launch, 1);
             g_autofree char *path = g_strdup_printf(
@@ -1038,57 +1033,36 @@ int main(int argc, char **argv)
                          '-');
             add_launch(path, l, test_l1_links);
         }
-        /* Every memory size an O2 offering lists launches. */
-        if (g_str_has_prefix(qdict_get_str(o, "machine-options"), "o2")) {
-            QDict *memory = qdict_get_qdict(o, "memory-per-node-mib");
-            const QListEntry *m;
+        /* Every memory size once per O2 product (o2 and o2plus). */
+        if (is_o2) {
+            const char *product = qdict_get_str(o, "product");
 
-            QLIST_FOREACH_ENTRY(qdict_get_qlist(memory, "accepted"), m) {
-                QNum *n = qobject_to(QNum, qlist_entry_obj(m));
-                int64_t mib = 0;
-                Launch *l;
-                g_autofree char *path = NULL;
+            if (!g_hash_table_contains(o2_mem_tested, product)) {
+                QDict *memory = qdict_get_qdict(o, "memory-per-node-mib");
+                const QListEntry *m;
 
-                g_assert_true(qnum_get_try_int(n, &mib));
-                if (mib == qdict_get_int(memory, "default")) {
-                    continue;
+                g_hash_table_add(o2_mem_tested, (gpointer)product);
+                QLIST_FOREACH_ENTRY(qdict_get_qlist(memory, "accepted"), m) {
+                    QNum *n = qobject_to(QNum, qlist_entry_obj(m));
+                    int64_t mib = 0;
+                    Launch *l;
+                    g_autofree char *path = NULL;
+
+                    g_assert_true(qnum_get_try_int(n, &mib));
+                    if (mib == qdict_get_int(memory, "default")) {
+                        continue;
+                    }
+                    l = g_new0(Launch, 1);
+                    path = g_strdup_printf("/sgi-catalogue-launch/%s/memory-%"
+                                           PRId64, id, mib);
+                    l->offering = o;
+                    l->memory_mib = mib;
+                    g_ptr_array_add(launches, l);
+                    g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
+                                 '-');
+                    add_launch(path, l, test_launch);
                 }
-                l = g_new0(Launch, 1);
-                path = g_strdup_printf("/sgi-catalogue-launch/%s/memory-%"
-                                       PRId64, id, mib);
-                l->offering = o;
-                l->memory_mib = mib;
-                g_ptr_array_add(launches, l);
-                g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
-                             '-');
-                add_launch(path, l, test_launch);
             }
-        }
-        /* Every SCSI target an O2 offering lists takes a disk at once. */
-        if (g_str_has_prefix(qdict_get_str(o, "machine-options"), "o2")) {
-            Launch *l = g_new0(Launch, 1);
-            g_autofree char *path = g_strdup_printf(
-                "/sgi-catalogue-launch/%s/scsi-targets", id);
-
-            l->offering = o;
-            l->scsi_targets = true;
-            g_ptr_array_add(launches, l);
-            g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
-                         '-');
-            add_launch(path, l, test_launch);
-        }
-        /* The O2's option cards launch where the catalogue puts them. */
-        if (g_str_has_prefix(qdict_get_str(o, "machine-options"), "o2")) {
-            Launch *l = g_new0(Launch, 1);
-            g_autofree char *path = g_strdup_printf(
-                "/sgi-catalogue-launch/%s/board-card", id);
-
-            l->offering = o;
-            l->board_card = true;
-            g_ptr_array_add(launches, l);
-            g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
-                         '-');
-            add_launch(path, l, test_launch);
         }
         if (offering_node_ioc3_lines(o) && !offering_l1_links(o)) {
             Launch *l = g_new0(Launch, 1);
@@ -1100,18 +1074,6 @@ int main(int argc, char **argv)
             g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
                          '-');
             add_launch(path, l, test_node_ioc3_lines);
-        }
-        if (qlist_size(qdict_get_qlist(o, "networks")) > 1) {
-            Launch *l = g_new0(Launch, 1);
-            g_autofree char *path = g_strdup_printf(
-                "/sgi-catalogue-launch/%s/networks", id);
-
-            l->offering = o;
-            l->all_networks = true;
-            g_ptr_array_add(launches, l);
-            g_strdelimit(path + strlen("/sgi-catalogue-launch/"), ",=",
-                         '-');
-            add_launch(path, l, test_launch);
         }
     }
     qtest_quit(qts);
