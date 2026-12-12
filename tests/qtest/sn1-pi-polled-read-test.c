@@ -729,6 +729,133 @@ static void test_flash_read_stays_off_the_lock(void)
     g_assert_cmpint(unlink(path), ==, 0);
 }
 
+/* IRIX's idle loop polls these; while clear, a read needs no lock. */
+#define MD_ERRORS_VA 0x01f80000 /* the local memory unit, I/O space */
+#define MD_MARK 0xf2
+
+static void test_clear_md_error_reads_stay_off_the_lock(void)
+{
+    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    g_autofree char *prom = NULL;
+    Program p = { .image = image };
+    unsigned int idle, loop;
+    uint64_t locks;
+    QTestState *s;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    emit_prologue(&p);
+    emit(&p, mips_ld(R_T3, R_T0, PI_CPU_NUMBER));
+    emit(&p, mips_andi(R_T3, R_T3, 2));
+    idle = p.pc;
+    emit_branch(&p, OPC_BNE, R_T3, R_ZERO, idle);
+    /* t1: memory error, s0: directory error, each with its clearing alias. */
+    emit(&p, mips_lui(R_T1, 0x9200));
+    emit(&p, mips_dsll32(R_T1, R_T1));
+    emit(&p, mips_lui(R_T3, (MD_ERRORS_VA + 0x60000) >> 16));
+    emit(&p, mips_daddu(R_S0, R_T1, R_ZERO));
+    emit(&p, mips_daddu(R_T1, R_T1, R_T3));
+    emit(&p, mips_lui(R_T3, (MD_ERRORS_VA + 0x40000) >> 16));
+    emit(&p, mips_daddu(R_S0, R_S0, R_T3));
+    emit(&p, mips_lui(R_T2, 0xa800));
+    emit(&p, mips_dsll32(R_T2, R_T2));
+    emit(&p, mips_lui(R_T3, MAILBOX_PHYS >> 16));
+    emit(&p, mips_daddu(R_T2, R_T2, R_T3));
+    emit_li(&p, R_T7, POLLED_READS / 4);
+    loop = p.pc;
+    emit(&p, mips_ld(R_T6, R_T1, 0x10));
+    emit(&p, mips_ld(R_T6, R_T1, 0x18));
+    emit(&p, mips_ld(R_T6, R_S0, 0x10));
+    emit(&p, mips_ld(R_T6, R_S0, 0x18));
+    emit(&p, mips_daddiu(R_T7, R_T7, -1));
+    emit_branch(&p, OPC_BNE, R_T7, R_ZERO, loop);
+    emit(&p, mips_sd(R_T6, R_T2, MAILBOX_WORD));
+    emit_finish(&p, MD_MARK);
+    prom = write_prom(image);
+
+    s = start(prom, 2);
+    qtest_writeq(s, MAILBOX_PHYS + MAILBOX_WORD, ~UINT64_C(0));
+    g_free(qtest_hmp(s, "sync-profile on"));
+    g_free(qtest_hmp(s, "sync-profile reset"));
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    wait_mark(s, BEDROCK_LOCAL + PI_RT_COMPARE_A, MD_MARK);
+    locks = bql_acquisitions(s);
+    g_test_message("big-lock acquisitions over %u clear error reads: %"
+                   PRIu64, POLLED_READS, locks);
+    g_assert_cmpuint(locks, <, POLLED_READS / 10);
+    g_assert_cmphex(qtest_readq(s, MAILBOX_PHYS + MAILBOX_WORD), ==, 0);
+
+    qtest_quit(s);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
+/* A latched directory error read by a processor: its value, then cleared. */
+#define MD_LATCH_MARK 0xf3
+#define MD_DIRECTORY_CONFIG (SPACE_IO + UINT64_C(0x01800000) + 0x7c0000)
+#define MD_DIRECTORY_ERROR (SPACE_IO + UINT64_C(0x01800000) + 0x7c0010)
+#define MD_LATCH_LINE 0x506000
+#define MD_LATCH_WORD (UINT64_C(0x101c0000000) + (MD_LATCH_LINE >> 3))
+
+static void test_latched_md_error_reads_from_a_processor(void)
+{
+    g_autofree uint8_t *image = g_malloc0(PROM_SIZE);
+    g_autofree char *prom = NULL;
+    Program p = { .image = image };
+    unsigned int idle;
+    uint64_t latched;
+    QTestState *s;
+
+    if (!qtest_has_accel("tcg")) {
+        g_test_skip("TCG is unavailable");
+        return;
+    }
+
+    emit_prologue(&p);
+    emit(&p, mips_ld(R_T3, R_T0, PI_CPU_NUMBER));
+    emit(&p, mips_andi(R_T3, R_T3, 2));
+    idle = p.pc;
+    emit_branch(&p, OPC_BNE, R_T3, R_ZERO, idle);
+    emit(&p, mips_lui(R_T1, 0x9200));
+    emit(&p, mips_dsll32(R_T1, R_T1));
+    emit(&p, mips_lui(R_T3, (MD_ERRORS_VA + 0x40000) >> 16));
+    emit(&p, mips_daddu(R_T1, R_T1, R_T3));
+    emit(&p, mips_lui(R_T2, 0xa800));
+    emit(&p, mips_dsll32(R_T2, R_T2));
+    emit(&p, mips_lui(R_T3, MAILBOX_PHYS >> 16));
+    emit(&p, mips_daddu(R_T2, R_T2, R_T3));
+    emit(&p, mips_ld(R_T6, R_T1, 0x10));
+    emit(&p, mips_sd(R_T6, R_T2, 0x00));
+    emit(&p, mips_ld(R_T6, R_T1, 0x18));
+    emit(&p, mips_sd(R_T6, R_T2, 0x08));
+    emit(&p, mips_ld(R_T6, R_T1, 0x10));
+    emit(&p, mips_sd(R_T6, R_T2, 0x10));
+    emit_finish(&p, MD_LATCH_MARK);
+    prom = write_prom(image);
+
+    s = start(prom, 2);
+    for (unsigned int i = 0; i < 3; i++) {
+        qtest_writeq(s, MAILBOX_PHYS + 8 * i, ~UINT64_C(0));
+    }
+    /* Flip a data bit with ECC ignored, then let a read correct and latch. */
+    qtest_writeq(s, MD_DIRECTORY_CONFIG, 3);
+    qtest_writeq(s, MD_LATCH_WORD, UINT64_C(0x0000001f00000000));
+    qtest_writeq(s, MD_DIRECTORY_CONFIG, 1);
+    qtest_readq(s, MD_LATCH_LINE);
+    latched = qtest_readq(s, MD_DIRECTORY_ERROR);
+    g_assert_cmphex(latched >> 61 & 1, ==, 1);
+    qtest_qmp_assert_success(s, "{'execute':'cont'}");
+    wait_mark(s, BEDROCK_LOCAL + PI_RT_COMPARE_A, MD_LATCH_MARK);
+    g_assert_cmphex(qtest_readq(s, MAILBOX_PHYS + 0x00), ==, latched);
+    g_assert_cmphex(qtest_readq(s, MAILBOX_PHYS + 0x08), ==, latched);
+    g_assert_cmphex(qtest_readq(s, MAILBOX_PHYS + 0x10), ==, 0);
+
+    qtest_quit(s);
+    g_assert_cmpint(unlink(prom), ==, 0);
+}
+
 /* Loads from a page holding a staged secondary-cache line need no lock. */
 #define STAGED_PA 0x700000
 #define STAGED_TAGLO ((((STAGED_PA >> 18) & 0x3ffff) << 14) | (2 << 10) | \
@@ -1698,6 +1825,10 @@ int main(int argc, char **argv)
                    test_prom_phase_wait_stays_off_the_lock);
     qtest_add_func("sn1/pi-polled-read/boot-flash-read-stays-off-the-lock",
                    test_flash_read_stays_off_the_lock);
+    qtest_add_func("sn1/pi-polled-read/clear-md-error-reads-stay-off-the-lock",
+                   test_clear_md_error_reads_stay_off_the_lock);
+    qtest_add_func("sn1/pi-polled-read/latched-md-error-reads-from-a-processor",
+                   test_latched_md_error_reads_from_a_processor);
     qtest_add_func("sn1/pi-polled-read/staged-line-read-stays-off-the-lock",
                    test_staged_read_stays_off_the_lock);
     qtest_add_func("sn1/pi-polled-read/promdata-window-stays-off-the-lock",

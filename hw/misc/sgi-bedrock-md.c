@@ -293,6 +293,14 @@ static uint64_t md_read(void *opaque, hwaddr offset, unsigned size)
     uint64_t mask;
     uint64_t value;
 
+    /* IRIX polls these from every idle processor; a latch takes the lock. */
+    if (((offset == 0x40010 || offset == 0x40018) &&
+         !qatomic_read(&s->directory_error)) ||
+        ((offset == 0x60010 || offset == 0x60018) &&
+         !qatomic_read(&s->memory_error))) {
+        return 0;
+    }
+    BQL_LOCK_GUARD();
     switch (offset) {
     case 0: return s->current_cell;
     case 0x8: return s->memory_config;
@@ -310,12 +318,12 @@ static uint64_t md_read(void *opaque, hwaddr offset, unsigned size)
     case 0x60018:
         /* Read-to-clear is model policy; the header names no mechanism. */
         value = s->memory_error;
-        s->memory_error = 0;
+        qatomic_set(&s->memory_error, 0);
         return value;
     case 0x40010: return s->directory_error;
     case 0x40018:
         value = s->directory_error;
-        s->directory_error = 0;
+        qatomic_set(&s->directory_error, 0);
         return value;
     }
     if (md_storage(offset, &index, &mask)) {
@@ -345,6 +353,7 @@ static void md_write(void *opaque, hwaddr offset, uint64_t value,
     unsigned index;
     uint64_t mask;
 
+    BQL_LOCK_GUARD();
     switch (offset) {
     case 0:
         s->current_cell = value;
@@ -872,17 +881,18 @@ static void md_directory_error_latch(SGIBedrockMDState *s, int kind,
     uint64_t recorded = MD_DIRECTORY_ERROR_UCE_VALID |
                         (kind == MD_DIRECTORY_ERROR_CE ?
                          MD_DIRECTORY_ERROR_CE_VALID : 0);
+    uint64_t error = s->directory_error;
 
-    if (s->directory_error & recorded) {
-        s->directory_error |= overrun;
+    if (error & recorded) {
+        error |= overrun;
     } else {
-        s->directory_error &= ~(MD_DIRECTORY_ERROR_ADDRESS_MASK |
-                                MD_DIRECTORY_ERROR_SYNDROME_MASK);
-        s->directory_error |= (address & MD_DIRECTORY_ERROR_ADDRESS_MASK) |
-                              ((uint64_t)syndrome <<
-                               MD_DIRECTORY_ERROR_SYNDROME_SHIFT);
+        error &= ~(MD_DIRECTORY_ERROR_ADDRESS_MASK |
+                   MD_DIRECTORY_ERROR_SYNDROME_MASK);
+        error |= (address & MD_DIRECTORY_ERROR_ADDRESS_MASK) |
+                 ((uint64_t)syndrome << MD_DIRECTORY_ERROR_SYNDROME_SHIFT);
     }
-    s->directory_error |= valid;
+    /* One store: md_read() reads this without the lock. */
+    qatomic_set(&s->directory_error, error | valid);
     /*
      * The unit's error interrupts are the memory ones: the Origin 300's
      * directory diagnostic waits for the correctable
@@ -1396,26 +1406,27 @@ static void md_memory_error_latch(SGIBedrockMDState *s, int kind,
         MD_MEMORY_ERROR_READ_UCE_VALID,
     };
     uint64_t recorded = 0;
+    uint64_t error = s->memory_error;
 
     for (int higher = kind; higher <= MD_MEMORY_ERROR_READ_UCE; higher++) {
         recorded |= valid[higher];
     }
     if (kind != MD_MEMORY_ERROR_READ_CE &&
-        (s->memory_error & (MD_MEMORY_ERROR_WRITE_UCE_VALID |
-                            MD_MEMORY_ERROR_READ_UCE_VALID)) &&
-        ((s->memory_error ^ address) & MD_MEMORY_ERROR_ADDRESS_MASK & ~0x7f)) {
-        s->memory_error |= UINT64_C(1) << 63;
+        (error & (MD_MEMORY_ERROR_WRITE_UCE_VALID |
+                  MD_MEMORY_ERROR_READ_UCE_VALID)) &&
+        ((error ^ address) & MD_MEMORY_ERROR_ADDRESS_MASK & ~0x7f)) {
+        error |= UINT64_C(1) << 63;
     }
-    if (s->memory_error & recorded) {
-        s->memory_error |= valid[kind] << 1;
+    if (error & recorded) {
+        error |= valid[kind] << 1;
     } else {
-        s->memory_error &= ~(MD_MEMORY_ERROR_ADDRESS_MASK |
-                             MD_MEMORY_ERROR_SYNDROME_MASK);
-        s->memory_error |= (address & MD_MEMORY_ERROR_ADDRESS_MASK) |
-                           ((uint64_t)syndrome <<
-                            MD_MEMORY_ERROR_SYNDROME_SHIFT);
+        error &= ~(MD_MEMORY_ERROR_ADDRESS_MASK |
+                   MD_MEMORY_ERROR_SYNDROME_MASK);
+        error |= (address & MD_MEMORY_ERROR_ADDRESS_MASK) |
+                 ((uint64_t)syndrome << MD_MEMORY_ERROR_SYNDROME_SHIFT);
     }
-    s->memory_error |= valid[kind];
+    /* One store: md_read() reads this without the lock. */
+    qatomic_set(&s->memory_error, error | valid[kind]);
     if (!s->bedrock) {
         return;
     }
@@ -3666,8 +3677,8 @@ static void md_reset_registers(SGIBedrockMDState *s)
     md_watched_pages_clear(s);
     md_line_states_clear(s);
     s->use_clock = 0;
-    s->memory_error = 0;
-    s->directory_error = 0;
+    qatomic_set(&s->memory_error, 0);
+    qatomic_set(&s->directory_error, 0);
     s->current_cell = UINT64_MAX;
     s->memory_config = 0;
     md_update_memory_aliases(s);
@@ -4149,6 +4160,7 @@ static void md_init(Object *obj)
     s->retired_timer = timer_new_ns(QEMU_CLOCK_VIRTUAL, md_retired_expire, s);
     memory_region_init_io(&s->mmio, obj, &md_ops, s, TYPE_SGI_BEDROCK_MD,
                           SGI_BEDROCK_MD_SIZE);
+    memory_region_enable_lockless_io(&s->mmio);
     sysbus_init_mmio(SYS_BUS_DEVICE(obj), &s->mmio);
     memory_region_init_io(&s->directory_mmio, obj, &md_directory_ops, s,
                           TYPE_SGI_BEDROCK_MD "-directory",
