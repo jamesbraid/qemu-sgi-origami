@@ -54,7 +54,10 @@ concurrency:
 jobs:
   build-and-qtest:
     if: ${{ github.server_url != 'https://github.com' && (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'smoke')) }}
-    runs-on: ${{ vars.CI_RUNNER }}
+    # Merge-queue batch PRs already run full-part + full-rust on the exact same
+    # commit, so run only the fast repo-local checks on ubuntu-24.04 without
+    # taking a Docker builder VM.
+    runs-on: ${{ github.event_name == 'pull_request' && startsWith(github.head_ref, 'merge-queue/batch-') && 'ubuntu-24.04' || vars.CI_RUNNER }}
     # A batch waits for the slower of this check and the full run, so the
     # selection is capped, not the job: sgi-check runs the qtests an edit
     # selects only up to a measured time budget and leaves the rest to the
@@ -80,11 +83,13 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: docker client
+        if: ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'merge-queue/batch-')) }}
         run: |
           echo "docker client" > "$CI_STEP"
           bash scripts/ci/runner-setup docker
 
       - name: name the runner
+        if: ${{ !(github.event_name == 'pull_request' && startsWith(github.head_ref, 'merge-queue/batch-')) }}
         run: bash scripts/ci/runner-setup describe
 
       - name: fetch the pull request base
@@ -134,32 +139,44 @@ jobs:
           SMOKE_QTESTS: ${{ inputs.qtests }}
         run: |
           echo "check whether the change needs a QEMU build" > "$CI_STEP"
-          if [ "${{ github.event_name }}" != "pull_request" ] || [ -n "$SMOKE_QTESTS" ]; then
-            echo "build=true" >> "$GITHUB_OUTPUT"
-          else
-            need=$(python3 scripts/ci/sgi-check needs-build --base "$PR_BASE_SHA")
-            echo "build=$need" >> "$GITHUB_OUTPUT"
-            echo "needs QEMU build: $need"
-          fi
+          case "${{ github.event_name }}:${{ github.head_ref }}" in
+            pull_request:merge-queue/batch-*)
+              echo "build=false" >> "$GITHUB_OUTPUT"
+              echo "batch=true" >> "$GITHUB_OUTPUT"
+              echo "merge-queue batch PR: full run covers build, scripts and tests"
+              ;;
+            *)
+              if [ "${{ github.event_name }}" != "pull_request" ] || [ -n "$SMOKE_QTESTS" ]; then
+                echo "build=true" >> "$GITHUB_OUTPUT"
+              else
+                need=$(python3 scripts/ci/sgi-check needs-build --base "$PR_BASE_SHA")
+                echo "build=$need" >> "$GITHUB_OUTPUT"
+                echo "needs QEMU build: $need"
+              fi
+              echo "batch=false" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
 
       - name: build the QEMU test image
+        if: ${{ steps.scope.outputs.batch != 'true' }}
         run: |
           echo "build the QEMU test image" > "$CI_STEP"
           bash scripts/ci/runner-setup image
 
       - name: find the workspace volume
+        if: ${{ steps.scope.outputs.batch != 'true' }}
         run: |
           echo "find the workspace volume" > "$CI_STEP"
           bash scripts/ci/runner-setup volume
 
       - name: check the build container can see the checkout
-        if: ${{ steps.scope.outputs.build != 'true' }}
+        if: ${{ steps.scope.outputs.batch != 'true' && steps.scope.outputs.build != 'true' }}
         run: |
           echo "check the build container can see the checkout" > "$CI_STEP"
           bash scripts/ci/runner-setup check
 
       - name: script and model suites (docs/scripts-only change)
-        if: ${{ steps.scope.outputs.build != 'true' }}
+        if: ${{ steps.scope.outputs.batch != 'true' && steps.scope.outputs.build != 'true' }}
         run: |
           echo "script and model suites" > "$CI_STEP"
           bash scripts/ci/runner-setup run -v "$WORKSPACE_VOLUME:/src" -w /src \
