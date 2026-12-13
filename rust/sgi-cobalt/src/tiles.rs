@@ -13,6 +13,7 @@ use crate::draw3d::{self, depth_buffer, Notes, Win};
 use crate::engine::State;
 use crate::mem::{Level, LevelSpec, LogKind, Memory, TileRam};
 use crate::span::Span;
+use crate::stale::Stale;
 use crate::texcache::key_of;
 use crate::texture::Sampler;
 use crate::tile_pool::{Rect, Tile, TilePool};
@@ -284,6 +285,8 @@ fn footprint(st: &State, kind: &Kind) -> Footprint {
 struct Entry {
     st: State,
     levels: Vec<Arc<Level>>,
+    /// A level it samples has no decoded copy: its jobs read the guest's bytes.
+    live: bool,
 }
 
 struct Cell(UnsafeCell<Entry>);
@@ -754,6 +757,14 @@ pub(crate) struct TileRender {
     /// The next job begins a pass: the guest's bytes may have changed since the last.
     fresh: bool,
     pushed: bool,
+    /// The slot after the last job whose pixels the CPU could see unfinished once its node is
+    /// handed back: one storing to a page the pool window maps as RAM, or reading texture bytes.
+    eager_to: u64,
+    /// Where the vCPU's windows look for pixels the pool has not stored yet.
+    stale: Option<Arc<Stale>>,
+    /// The page frames the pool window maps, the table generation they were found under, and the
+    /// engine's current one.
+    alias: (u64, u64, Vec<(u64, u64)>),
     pub(crate) jobs: u64,
     pub(crate) drains: u64,
     /// Drains a triangle's pages forced, and triangles left to the caller.
@@ -795,6 +806,7 @@ impl TileRender {
                     Cell(UnsafeCell::new(Entry {
                         st: State::new(),
                         levels: Vec::new(),
+                        live: false,
                     }))
                 })
                 .collect(),
@@ -882,6 +894,9 @@ impl TileRender {
             seen_at: 0,
             fresh: true,
             pushed: false,
+            eager_to: 0,
+            stale: None,
+            alias: (u64::MAX, 0, Vec::new()),
             jobs: 0,
             drains: 0,
             clashes: 0,
@@ -961,6 +976,9 @@ impl TileRender {
         // A triangle drawn on the caller read textures too: the next pass compares them again.
         self.fresh = true;
         self.seen.clear();
+        if let Some(st) = &self.stale {
+            self.writes.keys().for_each(|&p| st.clear(p));
+        }
         self.writes.clear();
         self.reads.clear();
         self.reads_any = false;
@@ -1130,9 +1148,13 @@ impl TileRender {
         let e = unsafe { &mut *self.shared.states[i].0.get() };
         e.st.clone_from(st);
         // Decoded before the node is handed back, so what the jobs sample is what the guest left.
-        e.levels = match Sampler::new(&e.st) {
-            Ok(s) if st.mode & crate::regs::mode::TEXTURE != 0 => s.hold(mem),
-            _ => Vec::new(),
+        (e.levels, e.live) = match Sampler::new(&e.st) {
+            Ok(s) if st.mode & crate::regs::mode::TEXTURE != 0 => {
+                let held = s.hold(mem);
+                let live = held.len() < s.reach();
+                (held, live)
+            }
+            _ => (Vec::new(), false),
         };
         self.probed = None;
         self.counts.made += 1;
@@ -1301,10 +1323,16 @@ impl TileRender {
             mem.begin_pass();
         }
         let mut alias = false;
-        for &(p, key) in &self.scratch {
+        let mut seen_by_cpu = false;
+        for i in 0..self.scratch.len() {
+            let (p, key) = self.scratch[i];
             match self.writes.insert(p, key) {
                 None => {
                     self.write_ver += 1;
+                    if let Some(s) = &self.stale {
+                        s.set(p);
+                    }
+                    seen_by_cpu |= self.pool_maps(st, p);
                     mem.note_written(p * PAGE, PAGE as usize);
                 }
                 // Past `clash`, a page held under another layout is this job's own.
@@ -1330,7 +1358,11 @@ impl TileRender {
             self.seen[at].1.clone_from(&self.scratch);
             self.seen_at += 1;
         }
-        self.enqueue(st, mem, kind, notes, b, clear)
+        let r = self.enqueue(st, mem, kind, notes, b, clear);
+        if seen_by_cpu {
+            self.eager_to = self.head;
+        }
+        r
     }
 
     /// The job for `kind` under the registers as they are, queued.
@@ -1368,7 +1400,44 @@ impl TileRender {
         self.pushed = true;
         self.counted |= three_d && st.counting();
         self.jobs += 1;
+        // SAFETY: the producer holds the entry it queued the job under.
+        if unsafe { &*self.shared.states[usize::from(id)].0.get() }.live {
+            self.eager_to = self.head;
+        }
         Pushed::Done
+    }
+
+    /// Whether the pool window maps page frame `p` as RAM, under the registers `st` holds.
+    fn pool_maps(&mut self, st: &State, p: u64) -> bool {
+        if self.alias.0 != self.alias.1 {
+            self.alias = (self.alias.1, self.alias.1, Vec::new());
+            if let Some(d) = crate::surface::Desc::decode(st.desc[0] as u32) {
+                let (first, bytes) = d.tile();
+                let n = (crate::regs::POOL_WINDOW / u64::from(bytes).max(1)).min(4096) as usize;
+                for i in 0..n {
+                    let e = st.tlb.get(first as usize + i).map_or(0, |e| e & 0xff_ffff);
+                    if e != 0 {
+                        self.alias.2.push((e, e + u64::from(bytes) / PAGE));
+                    }
+                }
+            }
+        }
+        self.alias.2.iter().any(|&(a, b)| (a..b).contains(&p))
+    }
+
+    /// A table entry or descriptor changed: the pool window's frames are found again.
+    pub(crate) fn tables_changed(&mut self, gen: u64) {
+        self.alias.1 = gen;
+    }
+
+    /// The vCPU's windows settle the processor first where a queued job stores.
+    pub(crate) fn share_stale(&mut self, s: Arc<Stale>) {
+        self.stale = Some(s);
+    }
+
+    /// What a completion queued now waits for: the jobs the CPU could see unfinished.
+    pub(crate) fn eager_mark(&self) -> u64 {
+        self.eager_to
     }
 
     /// Whether the walk may draw now, beside the queued jobs, a primitive that stores to the pages

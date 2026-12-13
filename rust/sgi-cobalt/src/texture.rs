@@ -504,6 +504,12 @@ impl<'a> Sampler<'a> {
         Some(out)
     }
 
+    /// How many levels a sample can reach.
+    pub(crate) fn reach(&self) -> usize {
+        let top = if self.wants_lod() { self.hi } else { self.lo };
+        (self.lo..=top).count()
+    }
+
     /// The decoded copies of the levels a sample can reach, taken now; a level the machine keeps
     /// no copy of is left out, and a job reads the guest's bytes for it.
     pub(crate) fn hold<M: Memory>(&self, mem: &mut M) -> Vec<Arc<Level>> {

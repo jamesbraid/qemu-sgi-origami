@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause
-//! The page frames whose guest RAM is older than the GPU's copy, shared by the processor that
-//! sets them and the vCPU that looks before it touches a window.
+//! The page frames whose guest RAM is older than the GPU's copy or a queued tile job's pixels,
+//! shared by the processor that sets them and the vCPU that looks before it touches a window.
 
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 

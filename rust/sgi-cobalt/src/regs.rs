@@ -145,6 +145,8 @@ pub const COLOUR_TYPE_LUMINANCE8: u32 = 6;
 pub const FRONT_BUFFER_ID: usize = 2;
 /// The CPU's windows onto buffers: 16 MiB each, rows this many bytes apart.
 pub const APERTURE_PITCH: u64 = 0x2000;
+/// Bytes of the pool window, which the shell aliases tile by tile as RAM (`SGI_COBALT_ENGINE_APERTURE_SIZE`).
+pub const POOL_WINDOW: u64 = 16 << 20;
 
 /// The saved-state node holds 208 dwords: the model's state as packets, then
 /// the texture-window bias packet at dwords 199 to 201 and the long chain

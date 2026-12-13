@@ -1598,8 +1598,9 @@ fragment passed, and the latch takes the passes of the jobs before a marker
 when the marker completes (the next depth word that touches the count drains
 first, so the latch is never cleared under a pass not yet taken). Under the
 command processor the pool is not drained at a finish or sync node or at the
-end of a call: those complete when retirement reaches them, as the next section
-says. The walk drains the pool only for a barrier, for a clash of pages, for a
+end of a call: those complete at once or when retirement reaches the jobs they
+wait for, as the next section says. The walk drains the pool only for a
+barrier, for a clash of pages, for a
 depth word that touches the count while a counted job is queued, for a ring
 that comes round to a node whose hand-back is still waiting, and at reset and
 before a save. The inline engine, which the crate's tests use as the reference
@@ -1691,9 +1692,29 @@ one it queues the marker behind the jobs already queued, with the engine's
 registers as they then stand and the guest address of the node's link word, and
 goes on: a finish node ends the walk, a sync node does not. The processor does
 not wait for the pool. It polls the jobs' counts, which the tile threads
-decrement and never notify, retires jobs in order behind a tail, and completes
-a marker when the tail reaches it, never earlier (*software expectation*, the
-completion points of the Windows ICD and miniport). The completion clears the
+decrement and never notify, and retires jobs in order behind a tail. A marker
+completes, in stream order, once the tail reaches the jobs it waits for, and
+those are only the jobs whose pixels the CPU could see unfinished once it has
+the node: a job that stores to a page the pool window maps as RAM (which the
+CPU reads with no window access to catch), a job that samples a texture level
+the engine keeps no decoded copy of (the guest may rewrite those texels once it
+has the node), and, for a sync node, the counted jobs its verdict waits for.
+Every other queued job's pages are in the record the GPU back end's lazy
+write-back uses (:ref:`sgi-visws-cobalt-gpu`), from the moment the job is
+queued until the pool next goes idle. A CPU access through a buffer window, or
+a CPU write of a table entry or descriptor 0, that touches such a page waits
+until the processor has drawn everything queued, as there, and a table-load
+packet that points the pool window at such a page, or rewrites descriptor 0,
+drains the pool first. The contract puts
+every CPU access to a render target behind a finish or sync node and the
+drivers reach tile memory through the windows (*software expectation*, as for
+the GPU back end), so a guest that keeps to it reads the drawn pixels.
+Completing before the drawing is the *approximation*: a read by any other path
+(a debugger, a monitor command, Arsenic's scan-out) can see a frame part drawn,
+and a tile thread that panics after a completion faults the engine with that
+completion already out. A tile job does not otherwise fail once queued: it
+stores only to RAM the pool has mapped, or notes a pixel it cannot reach. The
+completion clears the
 owner bit, for a sync node with the occlusion verdict in bit 31 in the same
 store; a finish node also sets the cause bit. The verdict is the latch with the
 passes of every job before the marker, and none after it. A completion reports
@@ -1719,9 +1740,14 @@ then its release decrement of the job's count; the processor's acquire load
 that reads zero, then its release store of the owner word; the guest's load of
 the owner word. That the hardware clears the bit when it has read the node is
 *inferred*; that it does so before the drawing ends is *unknown*. The model
-lets the processor run ahead of the drawing between markers (*approximation*):
-a CPU read of memory a queued draw will write sees the old pixels until the
-next marker, which the contract never does.
+lets the processor run ahead of the drawing (*approximation*): a CPU read of
+memory a queued draw will write, other than through a window, sees the old
+pixels until the pool has drawn it, which the contract never does. A ``loom``
+model in ``rust/sgi-pipeline-loom`` checks the record's order: the mark is set
+before the completion is published and cleared only after the processor has
+acquired the job's count, so a guest that has the node and finds the page
+unmarked, or waits for the settle, reads the job's pixel; setting the mark
+after the completion, or clearing it before the job retires, fails the model.
 
 With the GPU back end the readback plays the pool's part. Finish and sync
 nodes, the idle stop and the context dump are markers behind the readback
@@ -1761,7 +1787,8 @@ full ring, the coalescing doorbell, the processor's sleep and wake, the
 retirement chain (a tile thread's stores and damage mark, its release count,
 the processor's acquire of the count, the tail, the owner clear by an atomic
 AND or the sync node's whole-word store, and a guest that reads the owner word:
-every pixel is visible when the owner bit reads clear), a two-slot ring reused
+every pixel is visible when the owner bit reads clear), the stale record behind
+a completion that did not wait for its draw, a two-slot ring reused
 by a third job, a producer that runs tiles while it waits, and the pump's
 notify against the processor's wake. Argued, not checked: the tile queue's
 hand-off between a producer and the worker that owns a tile, which is a
@@ -1786,7 +1813,8 @@ Faults. A panic on the processor or in a tile thread, or a GPU failure, sets
 one fault flag and posts a device fault; the shell stops the machine for it; the
 processor publishes no completion after it and drops what is queued
 (*approximation*, as the section on the device fault). Nodes handed back before
-the fault have their draws done.
+the fault have their draws done, except those whose completion did not wait for
+them (above).
 
 Memory a node names by address, such as a texture or a host vertex buffer, is
 read when the triangle is drawn, not when the node is copied; a node's vertex
