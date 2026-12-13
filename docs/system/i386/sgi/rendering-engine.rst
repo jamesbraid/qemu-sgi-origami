@@ -2296,7 +2296,13 @@ something looks at them:
   frame the GPU holds newer settles the processor first, and the settle waits
   for the write-back even when the processor is idle; a CPU write of a table
   entry that points the pool window at such frames, or of descriptor 0, does
-  the same, and so does a table-load packet that does either;
+  the same, and so does a table-load packet that does either. The pool window
+  shows 16 MB of tiles from the first slot of descriptor 0, so a table write
+  for any other slot does not write back; the buffer windows settle those
+  frames when accessed. A reader of a render-target page that goes by plain RAM
+  or DMA, not through a window, and whose slot is outside the pool window can
+  see old pixels until the next settle (*approximation*; the guest paths that
+  do this are *unknown*);
 * a stop, save, reset or scan-out compose writes back every page;
 * once the pages stored to and not queued pass an eighth of the pool, a
   readback is queued that no marker waits for.

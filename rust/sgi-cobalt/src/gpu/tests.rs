@@ -2323,6 +2323,80 @@ fn the_window_probe_sees_the_stale_pages_whatever_the_install_order() {
     assert!(map.stale_tile(TLB_BASE, (SCREEN >> 12) as u32));
     assert!(!map.stale_tile(TLB_BASE, (POOL >> 12) as u32));
     assert!(!map.stale_tile(TLB_BASE + 4, (SCREEN >> 12) as u32), "the high word is not the frame");
+    // The 16 MB window shows 16 tiles of 1 MB from the first slot: later slots are not the pool.
+    assert!(map.stale_tile(TLB_BASE + 15 * 8, (SCREEN >> 12) as u32));
+    assert!(!map.stale_tile(TLB_BASE + 16 * 8, (SCREEN >> 12) as u32));
+}
+
+/// The window is 16 MB of tiles from the descriptor's first slot, whatever the tile size.
+#[test]
+fn the_window_follows_the_descriptors_first_slot_and_tile_size() {
+    let Some(a) = adapter() else { return };
+    let (_, bytes) = finishing(2);
+    let mut e = Engine::new();
+    let mut g = new_gpu(&a, POOL_PAGES);
+    g.set_lazy(true);
+    e.install_gpu(g);
+    let map = e.share_map();
+    let ram = Arc::new(Mutex::new(Ram { bytes, log: Vec::new() }));
+    let outbox = Arc::new(sgi_engine::Outbox::new(None));
+    let p = crate::pipeline::Pipeline::new(e, RamHost(ram), outbox, None);
+    program(&mut |off, v| p.front.write(off, v as u32));
+    p.front.write(EXEC, EXEC_START);
+    wait_stop(&p.front);
+    let stale = (SCREEN >> 12) as u32;
+    let at = |slot: u64| TLB_BASE + slot * 8;
+    // First slot 4, 64 KB tiles: 256 tiles, slots 4 to 259. Only the CPU's copy of the
+    // descriptor changes, so nothing drains.
+    map.cpu_wrote(DESC_BASE, (4 << 21) | 0x4a00);
+    assert!(!map.stale_tile(at(3), stale));
+    assert!(map.stale_tile(at(4), stale));
+    assert!(map.stale_tile(at(259), stale));
+    assert!(!map.stale_tile(at(260), stale));
+    // First slot 4, 1 MB tiles: slots 4 to 19.
+    map.cpu_wrote(DESC_BASE, (4 << 21) | 0x5200);
+    assert!(!map.stale_tile(at(3), stale));
+    assert!(map.stale_tile(at(19), stale));
+    assert!(!map.stale_tile(at(20), stale));
+    // The last slot of the table: the window cannot run past it.
+    map.cpu_wrote(DESC_BASE, (2047 << 21) | 0x4a00);
+    assert!(map.stale_tile(at(2047), stale));
+}
+
+/// A table load that points a slot the pool window does not show at stale pages leaves them for the
+/// window accesses that settle them: no write-back, so the batch is not waited for.
+#[test]
+fn a_table_load_packet_for_a_slot_outside_the_pool_window_leaves_the_pages_stale() {
+    let Some(a) = adapter() else { return };
+    let (nodes, bytes) = finishing(2);
+    let (p, ram, map) = start(&a, bytes, true);
+    wait_stop(&p.front);
+    assert!(map.stale_hit(SCREEN_ID as usize, WINDOW_AT, 4));
+    // Slot 100 of the table: past the pool's 16 slots, and clear of the screen's and depth's.
+    let words = [
+        0xc000_0000 | ((TLB_BASE / 8 + 100) as u32) << 16 | 1,
+        (SCREEN >> 12) as u32,
+    ];
+    let pos = nodes.len() as u32 * 128;
+    {
+        let mut r = ram.lock().unwrap();
+        let at = POOL as usize + pos as usize * 32;
+        for (i, w) in words.iter().enumerate() {
+            r.bytes[at + 0x20 + 4 * i..][..4].copy_from_slice(&w.to_le_bytes());
+        }
+        let link = LINK_OWNED | 1 << 3 | (pos + 128) << 12;
+        r.bytes[at..at + 4].copy_from_slice(&link.to_le_bytes());
+    }
+    p.front.write(EXEC, (pos << 12) | EXEC_START);
+    let t0 = std::time::Instant::now();
+    while ram.lock().unwrap().bytes[POOL as usize + pos as usize * 32] & 1 != 0 {
+        assert!(t0.elapsed().as_secs() < 120, "the table node was never handed back");
+        std::thread::yield_now();
+    }
+    assert!(
+        map.stale_hit(SCREEN_ID as usize, WINDOW_AT, 4),
+        "the pages were written back for a slot the pool window cannot show"
+    );
 }
 
 /// A packet that points a pool slot at pages the GPU holds newer is a CPU table write's twin: the

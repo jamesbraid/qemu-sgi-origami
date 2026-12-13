@@ -117,8 +117,11 @@ impl PoolMap {
             return false;
         };
         let (first, bytes) = d.tile();
+        // The window shows only POOL_WINDOW bytes of tiles from `first`; the other windows are
+        // checked when accessed.
+        let tiles = (POOL_WINDOW / u64::from(bytes).max(1)).min(4096) as usize;
         slot >= first as usize
-            && slot < TLB_ENTRIES
+            && slot < (first as usize + tiles).min(TLB_ENTRIES)
             && self
                 .stale
                 .any(u64::from(val & 0xff_ffff) << 12, u64::from(bytes))
