@@ -4338,19 +4338,19 @@ int main(int argc, char **argv)
     take_group_paths(&argc, argv);
     g_test_init(&argc, &argv, NULL);
     prom_path = create_prom();
-    add_fresh_case("sn1/odyssey/identity-carries-part-and-revision",
+    add_case("sn1/odyssey/identity-carries-part-and-revision",
              test_identity_carries_part_and_revision);
-    add_fresh_case("sn1/odyssey/configuration-block-mirrors-both-halves",
+    add_case("sn1/odyssey/configuration-block-mirrors-both-halves",
              test_configuration_block_mirrors_both_halves);
-    add_fresh_case("sn1/odyssey/widget-control-reads-back",
+    add_case("sn1/odyssey/widget-control-reads-back",
              test_widget_control_reads_back);
-    add_fresh_case("sn1/odyssey/memory-configuration-follows-properties",
+    add_case("sn1/odyssey/memory-configuration-follows-properties",
              test_memory_configuration_follows_properties);
     add_fresh_case("sn1/odyssey/profile-selects-identity-and-memory",
              test_profile_selects_identity_and_memory);
     add_fresh_case("sn1/odyssey/v12-profile-memory-word-bits",
              test_v12_profile_memory_word_bits);
-    add_fresh_case("sn1/odyssey/board-identity-part-answers",
+    add_case("sn1/odyssey/board-identity-part-answers",
              test_board_identity_part_answers);
     add_fresh_case("sn1/odyssey/profile-names-its-board",
              test_profile_names_its_board);
@@ -4358,31 +4358,31 @@ int main(int argc, char **argv)
              test_interrupt_registers);
     add_fresh_case("sn1/odyssey/interrupt-enable-set-and-clear",
              test_interrupt_enable_set_and_clear);
-    add_fresh_case("sn1/odyssey/interrupt-clear-acknowledges-flags",
+    add_case("sn1/odyssey/interrupt-clear-acknowledges-flags",
              test_interrupt_clear_acknowledges_flags);
-    add_fresh_case("sn1/odyssey/interrupt-flags-take-written-value",
+    add_case("sn1/odyssey/interrupt-flags-take-written-value",
              test_interrupt_flags_take_written_value);
-    add_fresh_case("sn1/odyssey/lowater-not-raised-while-disabled",
+    add_case("sn1/odyssey/lowater-not-raised-while-disabled",
              test_lowater_not_raised_while_disabled);
-    add_fresh_case("sn1/odyssey/board-status-reports-fifo-ready",
+    add_case("sn1/odyssey/board-status-reports-fifo-ready",
              test_board_status_reports_fifo_ready);
     add_fresh_case("sn1/odyssey/reset-clears-flag-level",
              test_reset_clears_flag_level);
-    add_fresh_case("sn1/odyssey/command-fifo-lowater-interrupt",
+    add_case("sn1/odyssey/command-fifo-lowater-interrupt",
              test_command_fifo_lowater_interrupt);
     add_fresh_case("sn1/odyssey/interrupt-packet-composition",
              test_interrupt_packet_composition);
-    add_fresh_case("sn1/odyssey/flag-interrupt-uses-routed-vector",
+    add_case("sn1/odyssey/flag-interrupt-uses-routed-vector",
              test_flag_interrupt_uses_routed_vector);
-    add_fresh_case("sn1/odyssey/interrupt-packet-reaches-bedrock-pending",
+    add_case("sn1/odyssey/interrupt-packet-reaches-bedrock-pending",
              test_interrupt_packet_reaches_bedrock_pending);
-    add_fresh_case("sn1/odyssey/baseio-prom-diagnostic-registers",
+    add_case("sn1/odyssey/baseio-prom-diagnostic-registers",
              test_baseio_prom_diagnostic_registers);
     add_fresh_case("sn1/odyssey/command-fifo-sequencer-registers",
              test_command_fifo_sequencer_registers);
     add_case("sn1/odyssey/command-fifo-selftest",
              test_command_fifo_selftest);
-    add_fresh_case("sn1/odyssey/reset-restores-documented-values",
+    add_case("sn1/odyssey/reset-restores-documented-values",
              test_reset_restores_the_documented_values);
     add_case("sn1/odyssey/i2c-opt-port-pll-register-write",
              test_i2c_opt_port_pll_register_write);
@@ -4392,7 +4392,7 @@ int main(int argc, char **argv)
              test_i2c_reset_state_poll_terminates);
     add_case("sn1/odyssey/compositor-address-bytes-are-refused",
              test_compositor_address_bytes_are_refused);
-    add_fresh_case("sn1/odyssey/reset-mid-primitive-does-not-hang",
+    add_case("sn1/odyssey/reset-mid-primitive-does-not-hang",
              test_reset_mid_primitive_does_not_hang);
     add_case("sn1/odyssey/command-fifo-copyrect-large-offscreen",
              test_command_fifo_copyrect_large_offscreen);
