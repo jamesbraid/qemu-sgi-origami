@@ -224,6 +224,24 @@
 
 static char *prom_path;
 
+typedef struct DiskPair {
+    char *dir;
+    char *path[2];
+} DiskPair;
+
+static QTestState *shared_origin300_disks_qts;
+static DiskPair shared_origin300_disks;
+static bool shared_origin300_disks_created;
+static QTestState *shared_fuel_disks_qts;
+static DiskPair shared_fuel_disks;
+static bool shared_fuel_disks_created;
+static QTestState *shared_origin300_heade_qts;
+static QTestState *shared_fuel_heade_qts;
+static QTestState *shared_fuel_read_retry_qts;
+static DiskPair shared_fuel_read_retry_disks;
+static bool shared_fuel_read_retry_created;
+static char *shared_fuel_read_retry_config[2];
+
 typedef struct MachineConfig {
     const char *args;
     uint64_t memory_config;
@@ -250,11 +268,6 @@ static struct {
     uint16_t rqst_next;    /* The slot the test will write next. */
     uint16_t resp_next;    /* The slot the test will read next. */
 } ring;
-
-typedef struct DiskPair {
-    char *dir;
-    char *path[2];
-} DiskPair;
 
 /* One inline data descriptor, which is all a single-sector command needs. */
 typedef struct RingSeg {
@@ -433,17 +446,6 @@ static unsigned head_f_pin(QTestState *qts, unsigned int pin)
     return (widget_reg_read(qts, IO8_WIDGET, XBRIDGE_INT_STATUS) >> pin) & 1;
 }
 
-static QTestState *machine_start(void)
-{
-    g_autofree char *prom = g_shell_quote(prom_path);
-
-    return qtest_initf(MACHINE_ARGS " -bios %s", prom);
-}
-
-/*
- * The only SCSI adapter names channel 0 scsi.0 and channel 1 scsi.1. A wrong
- * bus name fails startup instead of placing both disks on one bus.
- */
 static QTestState *machine_start_with_disks(DiskPair *disks,
                                           const MachineConfig *machine)
 {
@@ -470,6 +472,47 @@ static QTestState *machine_start_with_disks(DiskPair *disks,
                  machine->memory_config);
     io8_scsi_attach(qts);
     return qts;
+}
+
+static QTestState *origin300_shared(bool attach)
+{
+    if (!shared_origin300_disks_qts) {
+        shared_origin300_disks_qts =
+            machine_start_with_disks(&shared_origin300_disks, &origin300);
+        shared_origin300_disks_created = true;
+    } else {
+        qtest_system_reset(shared_origin300_disks_qts);
+        qtest_writeq(shared_origin300_disks_qts,
+                     BEDROCK_NODE0 + MD_MEMORY_CONFIG,
+                     origin300.memory_config);
+        qtest_writeq(shared_origin300_disks_qts,
+                     BEDROCK_IO + IO_INBOUND_ACCESS, UINT64_MAX);
+        if (attach) {
+            io8_scsi_attach(shared_origin300_disks_qts);
+        }
+    }
+    return shared_origin300_disks_qts;
+}
+
+static QTestState *machine_shared_with_disks(const MachineConfig *machine)
+{
+    if (!machine || machine == &origin300) {
+        return origin300_shared(true);
+    }
+    g_assert_true(machine == &fuel);
+    if (!shared_fuel_disks_qts) {
+        shared_fuel_disks_qts =
+            machine_start_with_disks(&shared_fuel_disks, &fuel);
+        shared_fuel_disks_created = true;
+    } else {
+        qtest_system_reset(shared_fuel_disks_qts);
+        qtest_writeq(shared_fuel_disks_qts, BEDROCK_NODE0 + MD_MEMORY_CONFIG,
+                     fuel.memory_config);
+        qtest_writeq(shared_fuel_disks_qts, BEDROCK_IO + IO_INBOUND_ACCESS,
+                     UINT64_MAX);
+        io8_scsi_attach(shared_fuel_disks_qts);
+    }
+    return shared_fuel_disks_qts;
 }
 
 /* A direct 64-bit transfer passes the low bits through unchanged. */
@@ -766,7 +809,7 @@ static void expect_first_sector(const uint8_t *got, unsigned disk)
  */
 static void test_identity(const void *data)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = origin300_shared(false);
     uint32_t class_revision;
 
     g_assert_cmphex(qtest_readl(qts, IO8_SCSI_CFG + PCI_VENDOR_ID), ==,
@@ -779,8 +822,6 @@ static void test_identity(const void *data)
     /* The adapter presents one interrupt line, on INTA. */
     g_assert_cmphex((qtest_readl(qts, IO8_SCSI_CFG + PCI_INTERRUPT_LINE) >> 8)
                     & 0xff, ==, 1);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -790,13 +831,11 @@ static void test_identity(const void *data)
  */
 static void test_io8bt_command_register(const void *data)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = origin300_shared(false);
 
     qtest_writel(qts, IO8_SCSI_CFG + PCI_COMMAND, 0x156);
     g_assert_cmphex(qtest_readl(qts, IO8_SCSI_CFG + PCI_COMMAND) & 0xffff,
                     ==, 0x156);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -807,13 +846,11 @@ static void test_io8bt_command_register(const void *data)
  */
 static void test_io8bt_latency_timer(const void *data)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = origin300_shared(false);
 
     qtest_writel(qts, IO8_SCSI_CFG + PCI_CACHE_LINE_SIZE, 0xf8ff);
     g_assert_cmphex(qtest_readl(qts, IO8_SCSI_CFG + PCI_CACHE_LINE_SIZE),
                     ==, 0xf8ff);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -824,14 +861,12 @@ static void test_io8bt_latency_timer(const void *data)
  */
 static void test_io8bt_power_management(const void *data)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = origin300_shared(false);
 
     qtest_writel(qts, IO8_SCSI_CFG + PCI_PM_CTRL, 0);
     g_assert_cmphex(qtest_readl(qts, IO8_SCSI_CFG + PCI_PM_CTRL), ==, 0);
     qtest_writel(qts, IO8_SCSI_CFG + PCI_PM_CTRL, 0x100);
     g_assert_cmphex(qtest_readl(qts, IO8_SCSI_CFG + PCI_PM_CTRL), ==, 0x100);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -844,10 +879,8 @@ static void test_registers_through_the_fabric(const void *data)
     static const uint16_t pattern[] = {
         0x1111, 0x2222, 0x3333, 0x4444, 0x5555, 0x6666, 0x7777
     };
-    QTestState *qts = machine_start();
+    QTestState *qts = origin300_shared(true);
     unsigned i;
-
-    io8_scsi_attach(qts);
 
     g_assert_cmphex(isp_readw(qts, ISP_REG_ID_LOW), ==, ISP_VENDOR_ID);
     g_assert_cmphex(isp_readw(qts, ISP_REG_ID_HIGH), ==, ISP12160_DEVICE_ID);
@@ -869,8 +902,6 @@ static void test_registers_through_the_fabric(const void *data)
         g_assert_cmphex(isp_readw(qts, ISP_MAILBOX(1 + i)), ==, pattern[i]);
     }
     isp_mbox_ack(qts);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -884,8 +915,7 @@ static void test_registers_through_the_fabric(const void *data)
  */
 static void test_command_reaches_memory(const void *data)
 {
-    DiskPair disks;
-    QTestState *qts = machine_start_with_disks(&disks, data);
+    QTestState *qts = machine_shared_with_disks(data);
     uint8_t status[ISP_QUEUE_ENTRY_SIZE];
 
     init_queues(qts);
@@ -899,9 +929,6 @@ static void test_command_reaches_memory(const void *data)
                     ISP_STATE_FLAG_GOT_BUS | ISP_STATE_FLAG_GOT_TARGET |
                     ISP_STATE_FLAG_SENT_CDB | ISP_STATE_FLAG_GOT_STATUS);
     g_assert_cmphex(get16le(status + ISP_STATUS_OFF_STATUS_FLAGS), ==, 0);
-
-    qtest_quit(qts);
-    disks_remove(&disks);
 }
 
 /*
@@ -912,8 +939,7 @@ static void test_command_reaches_memory(const void *data)
  */
 static void test_data_transfer_reaches_memory(const void *data)
 {
-    DiskPair disks;
-    QTestState *qts = machine_start_with_disks(&disks, data);
+    QTestState *qts = machine_shared_with_disks(data);
     uint8_t status[ISP_QUEUE_ENTRY_SIZE];
     uint8_t sector[SECTOR_BYTES];
 
@@ -933,9 +959,6 @@ static void test_data_transfer_reaches_memory(const void *data)
     g_assert_cmphex(get16le(status + ISP_STATUS_OFF_STATUS_FLAGS), ==, 0);
     g_assert_cmpuint(get32le(status + ISP_STATUS_OFF_RESID), ==, 0);
     expect_first_sector(sector, 0);
-
-    qtest_quit(qts);
-    disks_remove(&disks);
 }
 
 /*
@@ -991,8 +1014,7 @@ static void test_scsi_dma_with_inbound_mask(const void *data)
     const uint8_t cdb[SCSI_CDB10_LEN] = { SCSI_READ_10, 0, 0, 0, 0, 0,
                                          0, 0, 1, 0 };
     const RingSeg seg = { DIRECT64(BUF_PHYS), SECTOR_BYTES };
-    DiskPair disks;
-    QTestState *qts = machine_start_with_disks(&disks, mask_case->machine);
+    QTestState *qts = machine_shared_with_disks(mask_case->machine);
     uint8_t status[ISP_QUEUE_ENTRY_SIZE];
     uint8_t sector[SECTOR_BYTES];
     uint8_t sentinel[SECTOR_BYTES];
@@ -1020,9 +1042,6 @@ static void test_scsi_dma_with_inbound_mask(const void *data)
         qtest_memread(qts, BUF_PHYS, sector, sizeof(sector));
         g_assert_cmpmem(sector, sizeof(sector), sentinel, sizeof(sentinel));
     }
-
-    qtest_quit(qts);
-    disks_remove(&disks);
 }
 
 /*
@@ -1034,8 +1053,7 @@ static void test_scsi_dma_with_inbound_mask(const void *data)
  */
 static void test_write_transfer_from_memory(const void *data)
 {
-    DiskPair disks;
-    QTestState *qts = machine_start_with_disks(&disks, data);
+    QTestState *qts = machine_shared_with_disks(data);
     uint8_t status[ISP_QUEUE_ENTRY_SIZE];
     uint8_t sent[SECTOR_BYTES];
     uint8_t got[SECTOR_BYTES];
@@ -1065,9 +1083,6 @@ static void test_write_transfer_from_memory(const void *data)
     g_assert_cmphex(get16le(status + ISP_STATUS_OFF_COMPLETION), ==,
                     ISP_IOCB_COMPLETE);
     g_assert_cmpmem(got, sizeof(got), sent, sizeof(sent));
-
-    qtest_quit(qts);
-    disks_remove(&disks);
 }
 
 /*
@@ -1077,8 +1092,7 @@ static void test_write_transfer_from_memory(const void *data)
  */
 static void test_channels_are_independent(const void *data)
 {
-    DiskPair disks;
-    QTestState *qts = machine_start_with_disks(&disks, data);
+    QTestState *qts = machine_shared_with_disks(data);
     uint8_t status[ISP_QUEUE_ENTRY_SIZE];
     uint8_t sector[SECTOR_BYTES];
 
@@ -1095,9 +1109,6 @@ static void test_channels_are_independent(const void *data)
     g_assert_cmphex(get16le(status + ISP_STATUS_OFF_COMPLETION), ==,
                     ISP_IOCB_COMPLETE);
     expect_first_sector(sector, 1);
-
-    qtest_quit(qts);
-    disks_remove(&disks);
 }
 
 /*
@@ -1108,8 +1119,7 @@ static void test_channels_are_independent(const void *data)
 static void test_completion_raises_head_f_pin(const void *data)
 {
     uint8_t cdb[SCSI_CDB6_LEN] = { SCSI_TEST_UNIT_READY };
-    DiskPair disks;
-    QTestState *qts = machine_start_with_disks(&disks, data);
+    QTestState *qts = machine_shared_with_disks(data);
     uint8_t status[ISP_QUEUE_ENTRY_SIZE];
 
     init_queues(qts);
@@ -1129,9 +1139,6 @@ static void test_completion_raises_head_f_pin(const void *data)
     g_assert_cmphex(get16le(status + ISP_STATUS_OFF_COMPLETION), ==,
                     ISP_IOCB_COMPLETE);
     g_assert_cmpuint(head_f_pin(qts, IO8_SCSI_PIN), ==, 0);
-
-    qtest_quit(qts);
-    disks_remove(&disks);
 }
 
 
@@ -1202,26 +1209,50 @@ typedef struct HeadEIntxCase {
     unsigned head_input;
 } HeadEIntxCase;
 
+static QTestState *head_e_ni_shared(const MachineConfig *machine)
+{
+    QTestState **slot = machine == &fuel ? &shared_fuel_heade_qts :
+                                           &shared_origin300_heade_qts;
+
+    if (!*slot) {
+        g_autofree char *prom = g_shell_quote(prom_path);
+
+        *slot = qtest_initf(
+            "%s -bios %s"
+            " -device sgi-pci-expansion-ni-card,bus=head-e.0,"
+            "addr=2.0,multifunction=on,interrupt-pin=1"
+            " -device sgi-pci-expansion-ni-card,bus=head-e.0,"
+            "addr=2.1,interrupt-pin=3"
+            " -device sgi-pci-expansion-ni-card,bus=head-e.0,"
+            "addr=2.2,interrupt-pin=2",
+            machine->args, prom);
+    } else {
+        qtest_system_reset(*slot);
+    }
+    return *slot;
+}
+
 /* A test card at device 2 on INTA and INTB reaches inputs 2 and 6. */
 static void test_head_e_option_card_intx(const void *data)
 {
     const HeadEIntxCase *c = data;
-    g_autofree char *prom = g_shell_quote(prom_path);
-    QTestState *qts = qtest_initf("%s -bios %s -device "
-                                  "sgi-pci-expansion-ni-card,bus=head-e.0,"
-                                  "addr=%u,interrupt-pin=%u",
-                                  c->machine->args, prom, c->device,
-                                  c->card_pin);
+    unsigned fn = c->card_pin == 2 ? 2 : 0;
+    uint64_t win = HEAD_E_WINDOW(c->device) + fn * 0x1000;
+    QTestState *qts = head_e_ni_shared(c->machine);
 
     head_e_route_card(qts, c->device, PCI_BAR0, c->head_input);
-    qtest_writel(qts, HEAD_E_WINDOW(c->device) + NI_CARD_PIN_REG, 1);
+    if (fn) {
+        qtest_writel(qts, HEAD_E_CFG(c->device) + fn * 0x100 + PCI_BAR0,
+                     ADAPTER_MMIO + fn * 0x1000);
+        qtest_writel(qts, HEAD_E_CFG(c->device) + fn * 0x100 + PCI_COMMAND,
+                     PCI_COMMAND_MEMORY | PCI_COMMAND_MASTER);
+    }
+    qtest_writel(qts, win + NI_CARD_PIN_REG, 1);
     g_assert_cmpuint(head_e_pin_status(qts, c->head_input), ==, 1);
     g_assert_cmpuint(widget_reg_read(qts, HEAD_E_WIDGET, XBRIDGE_INT_STATUS) &
                      0xff, ==, 1U << c->head_input);
-    qtest_writel(qts, HEAD_E_WINDOW(c->device) + NI_CARD_PIN_REG, 0);
+    qtest_writel(qts, win + NI_CARD_PIN_REG, 0);
     g_assert_cmpuint(head_e_pin_status(qts, c->head_input), ==, 0);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -1231,13 +1262,7 @@ static void test_head_e_option_card_intx(const void *data)
 static void test_head_e_shared_input(const void *data)
 {
     const MachineConfig *machine = data;
-    g_autofree char *prom = g_shell_quote(prom_path);
-    QTestState *qts = qtest_initf("%s -bios %s -device "
-                                  "sgi-pci-expansion-ni-card,bus=head-e.0,"
-                                  "addr=2.0,multifunction=on,interrupt-pin=1 "
-                                  "-device sgi-pci-expansion-ni-card,"
-                                  "bus=head-e.0,addr=2.1,interrupt-pin=3",
-                                  machine->args, prom);
+    QTestState *qts = head_e_ni_shared(machine);
     uint64_t second = HEAD_E_WINDOW(2) + 0x1000;
 
     head_e_route_card(qts, 2, PCI_BAR0, 2);
@@ -1251,8 +1276,6 @@ static void test_head_e_shared_input(const void *data)
     g_assert_cmpuint(head_e_pin_status(qts, 2), ==, 1);
     qtest_writel(qts, second + NI_CARD_PIN_REG, 0);
     g_assert_cmpuint(head_e_pin_status(qts, 2), ==, 0);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -1322,8 +1345,48 @@ static bool retry_event(QTestState *qts, const char *name, QDict *event,
     return true;
 }
 
+static void prepare_read_retry_blkdebug_script(const char *debug_fn)
+{
+    FILE *debug_file = fopen(debug_fn, "w");
+    int ret;
+
+    g_assert_nonnull(debug_file);
+    g_assert_cmpint(fputs("[inject-error]\n"
+                          "event = \"read_aio\"\n"
+                          "errno = \"5\"\n"
+                          "state = \"1\"\n"
+                          "immediately = \"off\"\n"
+                          "\n"
+                          "[set-state]\n"
+                          "event = \"read_aio\"\n"
+                          "state = \"1\"\n"
+                          "new_state = \"2\"\n"
+                          "\n"
+                          "[inject-error]\n"
+                          "event = \"read_aio\"\n"
+                          "errno = \"0\"\n"
+                          "state = \"2\"\n"
+                          "immediately = \"on\"\n"
+                          "\n"
+                          "[inject-error]\n"
+                          "event = \"write_aio\"\n"
+                          "errno = \"0\"\n"
+                          "state = \"2\"\n"
+                          "immediately = \"on\"\n"
+                          "\n"
+                          "[set-state]\n"
+                          "event = \"write_aio\"\n"
+                          "state = \"2\"\n"
+                          "new_state = \"1\"\n", debug_file), >=, 0);
+    fflush(debug_file);
+    g_assert(!ferror(debug_file));
+    ret = fclose(debug_file);
+    g_assert_cmpint(ret, ==, 0);
+}
+
 static QTestState *fuel_start_with_retry_disks(DiskPair *disks,
-                                              char **config, bool write)
+                                              char **config, bool write,
+                                              bool reusable)
 {
     g_autofree char *prom = g_shell_quote(prom_path);
     char *file[2];
@@ -1336,7 +1399,11 @@ static QTestState *fuel_start_with_retry_disks(DiskPair *disks,
         g_autofree char *uri = NULL;
 
         config[i] = g_build_filename(disks->dir, name, NULL);
-        prepare_blkdebug_script(config[i], write ? "write_aio" : "read_aio");
+        if (reusable) {
+            prepare_read_retry_blkdebug_script(config[i]);
+        } else {
+            prepare_blkdebug_script(config[i], write ? "write_aio" : "read_aio");
+        }
         if (write) {
             FILE *script = fopen(config[i], "a");
 
@@ -1370,6 +1437,31 @@ static QTestState *fuel_start_with_retry_disks(DiskPair *disks,
     absorb_unit_attention(qts, 0, 0xd0);
     absorb_unit_attention(qts, 1, 0xd1);
     return qts;
+}
+
+static QTestState *fuel_shared_read_retry(void)
+{
+    if (!shared_fuel_read_retry_qts) {
+        shared_fuel_read_retry_qts = fuel_start_with_retry_disks(
+            &shared_fuel_read_retry_disks, shared_fuel_read_retry_config,
+            false, true);
+        shared_fuel_read_retry_created = true;
+    } else {
+        qtest_qmp_set_event_callback(shared_fuel_read_retry_qts, NULL, NULL);
+        qtest_system_reset(shared_fuel_read_retry_qts);
+        /* Writing the scratch sector resets blkdebug state without vm_stop flush firing it. */
+        qtest_qemu_io(shared_fuel_read_retry_qts, "d0", "write -P 0 %u %u",
+                      SCRATCH_LBA * SECTOR_BYTES, SECTOR_BYTES);
+        qtest_qemu_io(shared_fuel_read_retry_qts, "d1", "write -P 0 %u %u",
+                      SCRATCH_LBA * SECTOR_BYTES, SECTOR_BYTES);
+        qtest_writeq(shared_fuel_read_retry_qts,
+                     BEDROCK_NODE0 + MD_MEMORY_CONFIG, fuel.memory_config);
+        io8_scsi_attach(shared_fuel_read_retry_qts);
+        init_queues(shared_fuel_read_retry_qts);
+        absorb_unit_attention(shared_fuel_read_retry_qts, 0, 0xd0);
+        absorb_unit_attention(shared_fuel_read_retry_qts, 1, 0xd1);
+    }
+    return shared_fuel_read_retry_qts;
 }
 
 static void submit_retry_io(QTestState *qts, uint32_t handle,
@@ -1512,11 +1604,13 @@ static void test_pending_retry(const void *data)
     bool migrate = test_case == RETRY_READ_MIGRATE ||
                    test_case == RETRY_WRITE_MIGRATE ||
                    test_case == RETRY_SHORT_READ_MIGRATE;
+    bool shared = !write && !migrate;
     const uint32_t handles[] = { 0x12345671, 0x89abcd72 };
     DiskPair disks, destination_disks;
     char *config[2];
     RetryEvents events = { .operation = write ? "write" : "read" };
-    QTestState *qts = fuel_start_with_retry_disks(&disks, config, write);
+    QTestState *qts = shared ? fuel_shared_read_retry() :
+                      fuel_start_with_retry_disks(&disks, config, write, false);
     uint8_t status[ISP_QUEUE_ENTRY_SIZE];
     uint8_t victim[SECTOR_BYTES], after[SECTOR_BYTES];
     unsigned i;
@@ -1632,15 +1726,18 @@ static void test_pending_retry(const void *data)
         qtest_memread(qts, BUF_PHYS + SECTOR_BYTES, after, sizeof(after));
         g_assert_cmpmem(after, sizeof(after), victim, sizeof(victim));
     }
-    qtest_quit(qts);
-    if (migrate) {
-        disks_remove(&destination_disks);
+    qtest_qmp_set_event_callback(qts, NULL, NULL);
+    if (!shared) {
+        qtest_quit(qts);
+        if (migrate) {
+            disks_remove(&destination_disks);
+        }
+        for (i = 0; i < 2; i++) {
+            g_assert_cmpint(unlink(config[i]), ==, 0);
+            g_free(config[i]);
+        }
+        disks_remove(&disks);
     }
-    for (i = 0; i < 2; i++) {
-        g_assert_cmpint(unlink(config[i]), ==, 0);
-        g_free(config[i]);
-    }
-    disks_remove(&disks);
 }
 
 int main(int argc, char **argv)
@@ -1759,6 +1856,34 @@ int main(int argc, char **argv)
                         test_pending_retry);
 
     result = g_test_run();
+    if (shared_origin300_disks_qts) {
+        qtest_quit(shared_origin300_disks_qts);
+    }
+    if (shared_origin300_disks_created) {
+        disks_remove(&shared_origin300_disks);
+    }
+    if (shared_fuel_disks_qts) {
+        qtest_quit(shared_fuel_disks_qts);
+    }
+    if (shared_fuel_disks_created) {
+        disks_remove(&shared_fuel_disks);
+    }
+    if (shared_origin300_heade_qts) {
+        qtest_quit(shared_origin300_heade_qts);
+    }
+    if (shared_fuel_heade_qts) {
+        qtest_quit(shared_fuel_heade_qts);
+    }
+    if (shared_fuel_read_retry_qts) {
+        qtest_quit(shared_fuel_read_retry_qts);
+    }
+    if (shared_fuel_read_retry_created) {
+        for (unsigned i = 0; i < 2; i++) {
+            g_assert_cmpint(unlink(shared_fuel_read_retry_config[i]), ==, 0);
+            g_free(shared_fuel_read_retry_config[i]);
+        }
+        disks_remove(&shared_fuel_read_retry_disks);
+    }
     g_assert_cmpint(g_unlink(prom_path), ==, 0);
     g_free(prom_path);
     return result;
