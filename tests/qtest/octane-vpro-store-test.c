@@ -214,10 +214,12 @@ static void test_the_high_water_store_keeps_the_big_lock(void)
     while ((qtest_readl(s, VPRO + MEMORY_CONFIG) >> 7) & 0x1ff) {
         g_assert_true(sgi_wait_continue(&w, 1000));
     }
+    qtest_qmp_assert_success(s,
+        "{'execute':'qom-set','arguments':{'path':%s,"
+        "'property':'x-test-device-fence','value':true}}", BOARD);
     /* A word to start the held slice, so the stores after it stay queued. */
     set_hold(s, 3000);
     qtest_writel(s, VPRO + FIFO, 0);
-    g_usleep(300 * 1000);
     g_assert_cmphex(qtest_readl(s, VPRO + INTR_FLAGS) & FLAG_HIGH_WATER, ==,
                     0);
     slow = property(s, "x-test-slow-stores");
@@ -236,6 +238,7 @@ static void test_a_full_ring_falls_back(void)
 {
     QTestState *s = start(70000);
     uint64_t slow;
+    SgiWait w;
 
     if (!s) {
         g_test_skip("TCG is unavailable");
@@ -243,11 +246,13 @@ static void test_a_full_ring_falls_back(void)
     }
     set_hold(s, 4000);
     qtest_writel(s, VPRO + FIFO, 0);
-    g_usleep(300 * 1000);
     slow = property(s, "x-test-slow-stores");
     go(s);
-    /* The guest fills the ring and its next store waits there. */
-    g_usleep(1500 * 1000);
+    /* The guest fills the ring and its next store blocks on slow-stores. */
+    sgi_wait_start(&w, "full ring fallback");
+    while (property(s, "x-test-slow-stores") == slow) {
+        g_assert_true(sgi_wait_continue(&w, 1000));
+    }
     g_assert_cmpuint(mailbox_get(s, MB_DONE), ==, 0);
     set_hold(s, 0);
     finish(s, 70000);
