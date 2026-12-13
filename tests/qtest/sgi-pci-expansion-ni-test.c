@@ -36,18 +36,20 @@ typedef struct FixturePoolEntry {
     char *extra;
     QTestState *qts;
     bool in_use;
+    uint64_t last_used;
 } FixturePoolEntry;
 
 #define FIXTURE_POOL_MAX 16
 static FixturePoolEntry fixture_pool[FIXTURE_POOL_MAX];
 static unsigned fixture_pool_len;
+static uint64_t fixture_pool_use;
 
 static bool fixture_can_pool(const char *extra)
 {
     return !strstr(extra, "-incoming") && !strstr(extra, "-d ") &&
            !strstr(extra, "-drive ") && !strstr(extra, "-device ") &&
-           !strstr(extra, "-chardev ") && !strstr(extra, "storage=on") &&
-           !strstr(extra, "power=") && !strstr(extra, "intx-map=");
+           !strstr(extra, "-chardev ") && !strstr(extra, "-trace ") &&
+           !strstr(extra, "storage=on");
 }
 
 static QTestState *start_fresh(const char *extra)
@@ -72,6 +74,7 @@ static QTestState *start_pooled(const char *extra, bool *reused)
             if (!fixture_pool[i].in_use &&
                 strcmp(fixture_pool[i].extra, extra) == 0) {
                 fixture_pool[i].in_use = true;
+                fixture_pool[i].last_used = ++fixture_pool_use;
                 qtest_qmp_set_event_callback(fixture_pool[i].qts, NULL, NULL);
                 qtest_system_reset(fixture_pool[i].qts);
                 if (reused) {
@@ -80,16 +83,35 @@ static QTestState *start_pooled(const char *extra, bool *reused)
                 return fixture_pool[i].qts;
             }
         }
-        if (fixture_pool_len < FIXTURE_POOL_MAX) {
-            QTestState *qts = start_fresh(extra);
+        unsigned slot = fixture_pool_len;
+        if (fixture_pool_len == FIXTURE_POOL_MAX) {
+            bool found = false;
 
-            fixture_pool[fixture_pool_len++] = (FixturePoolEntry){
-                .extra = g_strdup(extra),
-                .qts = qts,
-                .in_use = true,
-            };
-            return qts;
+            for (unsigned i = 0; i < fixture_pool_len; i++) {
+                if (!fixture_pool[i].in_use &&
+                    (!found || fixture_pool[i].last_used <
+                               fixture_pool[slot].last_used)) {
+                    slot = i;
+                    found = true;
+                }
+            }
+            if (!found) {
+                return start_fresh(extra);
+            }
+            qtest_quit(fixture_pool[slot].qts);
+            g_free(fixture_pool[slot].extra);
+        } else {
+            fixture_pool_len++;
         }
+        QTestState *qts = start_fresh(extra);
+
+        fixture_pool[slot] = (FixturePoolEntry){
+            .extra = g_strdup(extra),
+            .qts = qts,
+            .in_use = true,
+            .last_used = ++fixture_pool_use,
+        };
+        return qts;
     }
     return start_fresh(extra);
 }
@@ -923,12 +945,16 @@ static void test_routed_wide64_read_reset(void)
     finish(qts);
 }
 
+static void direct32_write_expect(QTestState *qts, bool device_swap);
+
 static void test_routed_wide64_read_migration(void)
 {
     static const uint8_t source[] = {
         0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
     };
     const uint64_t base = UINT64_C(0xa900000000000000) + NODE(3) + 0x8000;
+    const uint32_t direct = (0xa << 20) | (NODE(3) >> 31);
+    uint64_t h = head(0, 0);
     GError *error = NULL;
     g_autofree char *dir = g_dir_make_tmp("routed-ni-wide64-XXXXXX", &error);
     g_autofree char *socket = NULL;
@@ -943,6 +969,7 @@ static void test_routed_wide64_read_migration(void)
     uri = g_strdup_printf("unix:%s", socket);
     routed_program(from);
     configure_card(from, 0);
+    qtest_writel(from, h + 0x84, direct);
     qtest_memwrite(from, RAM + 0x8000, source, sizeof(source));
     dma_read_expect(from, 0, base | (UINT64_C(1) << 55),
                     UINT64_C(0x5465768710213243), MEMTX_OK);
@@ -954,7 +981,12 @@ static void test_routed_wide64_read_migration(void)
                     UINT64_C(0x5465768710213243), MEMTX_OK);
     dma_read_expect(to, 0, base,
                     UINT64_C(0x8776655443322110), MEMTX_OK);
-    qtest_writel(to, head(0, 0) + 0x204 + card_device * 8, 0x1012);
+    /* Direct32 device_swap=true shares the same 0x81012 device register. */
+    g_assert_cmphex(qtest_readl(to, h + 0x84), ==, direct);
+    g_assert_cmphex(qtest_readl(to, h + 0x204 + card_device * 8), ==, 0x81012);
+    direct32_write_expect(to, true);
+    qtest_memwrite(to, RAM + 0x8000, source, sizeof(source));
+    qtest_writel(to, h + 0x204 + card_device * 8, 0x1012);
     dma_read_expect(to, 0, base | (UINT64_C(1) << 55),
                     UINT64_C(0x1021324354657687), MEMTX_OK);
     qtest_quit(to);
@@ -1615,9 +1647,12 @@ static void test_routed_ordinary_nonram_results(void)
                 g_assert_cmphex(qtest_readb(qts, RAM + 0x8ff7), ==, 0xa5);
                 g_assert_cmphex(qtest_readb(qts, RAM + 0x9000), ==, 0x5a);
             } else {
+                uint64_t overlay_writes = qtest_readq(qts, STATUS + 152);
+
                 dma(qts, 0, address, UINT64_C(0x1021324354657687),
                     true, MEMTX_ACCESS_ERROR);
-                g_assert_cmphex(qtest_readq(qts, STATUS + 152), ==, 1);
+                g_assert_cmphex(qtest_readq(qts, STATUS + 152), ==,
+                                overlay_writes + 1);
                 g_assert_cmphex(qtest_readq(qts, STATUS + 160), ==,
                                 UINT64_C(0x8776655443322110));
             }
@@ -2573,7 +2608,7 @@ static void test_routed_direct32_word_write_exclusions(void)
             cases[n].fixture);
         QTestState *qts = routed_start(options);
         uint64_t h = head(0, 0);
-        uint64_t callbacks;
+        uint64_t callbacks, overlay_s112, overlay_s152;
         uint8_t actual[sizeof(reversed)];
 
         routed_program(qts);
@@ -2581,6 +2616,8 @@ static void test_routed_direct32_word_write_exclusions(void)
         qtest_writel(qts, h + 0x204 + card_device * 8, 0x1012);
         qtest_writel(qts, h + 0x84, (0xa << 20) | (NODE(3) >> 31));
         callbacks = qtest_readq(qts, STATUS + 120);
+        overlay_s112 = qtest_readq(qts, STATUS + 112);
+        overlay_s152 = qtest_readq(qts, STATUS + 152);
         dma(qts, 0, cases[n].address, UINT64_C(0x1011121314151617),
             true, cases[n].result);
         g_assert_cmphex(qtest_readq(qts, STATUS + 120), ==,
@@ -2593,14 +2630,16 @@ static void test_routed_direct32_word_write_exclusions(void)
         } else if (n == 1) {
             g_assert_cmphex(qtest_readq(qts, STATUS + 104), ==,
                             UINT64_C(0x1716151413121110));
-            g_assert_cmphex(qtest_readq(qts, STATUS + 112), ==, 1);
+            g_assert_cmphex(qtest_readq(qts, STATUS + 112), ==,
+                            overlay_s112 + 1);
         } else if (n == 4) {
             const uint8_t zero[8] = { 0 };
 
             qtest_memread(qts, RAM + 0xb000, actual, sizeof(actual));
             g_assert_cmpmem(actual, sizeof(actual), zero, sizeof(zero));
         } else if (n == 5) {
-            g_assert_cmphex(qtest_readq(qts, STATUS + 152), ==, 1);
+            g_assert_cmphex(qtest_readq(qts, STATUS + 152), ==,
+                            overlay_s152 + 1);
             g_assert_cmphex(qtest_readq(qts, STATUS + 160), ==,
                             UINT64_C(0x1716151413121110));
         }
@@ -2701,41 +2740,35 @@ static void test_routed_direct32_word_write_reset(void)
 
 static void test_routed_direct32_word_write_migration(void)
 {
-    for (unsigned n = 0; n < 2; n++) {
-        bool device_swap = n != 0;
-        GError *error = NULL;
-        g_autofree char *dir = g_dir_make_tmp("routed-ni-direct32-XXXXXX",
-                                               &error);
-        g_autofree char *socket = NULL;
-        g_autofree char *uri = NULL;
-        QTestState *from = routed_start_fresh(
-            "-global sgi-pci-expansion-ni-fixture.wide-card=on");
-        QTestState *to = routed_start_fresh(
-            "-global sgi-pci-expansion-ni-fixture.wide-card=on "
-            "-incoming defer");
-        uint64_t h = head(0, 0);
-        uint32_t device = device_swap ? 0x81012 : 0x1012;
-        uint32_t direct = (0xa << 20) | (NODE(3) >> 31);
+    GError *error = NULL;
+    g_autofree char *dir = g_dir_make_tmp("routed-ni-direct32-XXXXXX", &error);
+    g_autofree char *socket = NULL;
+    g_autofree char *uri = NULL;
+    QTestState *from = routed_start_fresh(
+        "-global sgi-pci-expansion-ni-fixture.wide-card=on");
+    QTestState *to = routed_start_fresh(
+        "-global sgi-pci-expansion-ni-fixture.wide-card=on -incoming defer");
+    uint64_t h = head(0, 0);
+    uint32_t device = 0x1012;
+    uint32_t direct = (0xa << 20) | (NODE(3) >> 31);
 
-        g_assert_no_error(error);
-        socket = g_build_filename(dir, "migration.sock", NULL);
-        uri = g_strdup_printf("unix:%s", socket);
-        routed_program(from);
-        configure_card(from, 0);
-        qtest_writel(from, h + 0x84, direct);
-        qtest_writel(from, h + 0x204 + card_device * 8, device);
-        qtest_qmp_assert_success(to,
-            "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
-        sgi_migrate_stopped(from, uri);
-        sgi_wait_migration_status(to, "completed", 30);
-        g_assert_cmphex(qtest_readl(to, h + 0x84), ==, direct);
-        g_assert_cmphex(qtest_readl(to, h + 0x204 + card_device * 8), ==,
-                        device);
-        direct32_write_expect(to, device_swap);
-        qtest_quit(from);
-        qtest_quit(to);
-        g_assert_cmpint(g_rmdir(dir), ==, 0);
-    }
+    g_assert_no_error(error);
+    socket = g_build_filename(dir, "migration.sock", NULL);
+    uri = g_strdup_printf("unix:%s", socket);
+    routed_program(from);
+    configure_card(from, 0);
+    qtest_writel(from, h + 0x84, direct);
+    qtest_writel(from, h + 0x204 + card_device * 8, device);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration_status(to, "completed", 30);
+    g_assert_cmphex(qtest_readl(to, h + 0x84), ==, direct);
+    g_assert_cmphex(qtest_readl(to, h + 0x204 + card_device * 8), ==, device);
+    direct32_write_expect(to, false);
+    qtest_quit(from);
+    qtest_quit(to);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
 
 static void test_routed_wide_direct_dma_device2(void)
@@ -3214,20 +3247,21 @@ static void test_intx_masked(void)
 {
     QTestState *qts = start("-global sgi-pci-expansion-ni-fixture.intx-map=1");
     uint64_t h = head(0, 0);
+    uint64_t count = qtest_readq(qts, STATUS + 16);
 
     configure_intx_card(qts, 0, 1, 0);
     configure_irq_pin(qts, 0, 1, 16);
     qtest_writel(qts, h + 0x10c, 0);
     card_pin(qts, 0, 1, 0, true);
     intx_state(qts, 0, 2, 0);
-    g_assert_cmphex(qtest_readq(qts, STATUS + 16), ==, 0);
+    g_assert_cmphex(qtest_readq(qts, STATUS + 16), ==, count);
     qtest_writel(qts, h + 0x10c, 2);
     intx_state(qts, 0, 2, UINT64_C(1) << 16);
-    g_assert_cmphex(qtest_readq(qts, STATUS + 16), ==, 1);
+    g_assert_cmphex(qtest_readq(qts, STATUS + 16), ==, count + 1);
     /* Force sends another packet while the pin remains asserted. */
     qtest_writel(qts, h + 0x1cc, 1);
     intx_state(qts, 0, 2, UINT64_C(1) << 16);
-    g_assert_cmphex(qtest_readq(qts, STATUS + 16), ==, 2);
+    g_assert_cmphex(qtest_readq(qts, STATUS + 16), ==, count + 2);
     card_pin(qts, 0, 1, 0, false);
     intx_state(qts, 0, 0, 0);
     qtest_writel(qts, h + 0x11c, 0);
@@ -3295,48 +3329,6 @@ static void test_intx_reset(void)
     card_pin(qts, 0, 1, 0, false);
     intx_state(qts, 0, 0, 0);
     finish(qts);
-}
-
-static void test_intx_migration(void)
-{
-    GError *error = NULL;
-    g_autofree char *dir = g_dir_make_tmp("pci-expansion-intx-XXXXXX", &error);
-    g_autofree char *socket = NULL;
-    g_autofree char *uri = NULL;
-    QTestState *from = start_fresh("-global sgi-pci-expansion-ni-fixture.intx-map=1");
-    QTestState *to = start_fresh("-global sgi-pci-expansion-ni-fixture.intx-map=1 "
-                          "-incoming defer");
-
-    g_assert_no_error(error);
-    socket = g_build_filename(dir, "migration.sock", NULL);
-    uri = g_strdup_printf("unix:%s", socket);
-    configure_intx_card(from, 0, 1, 0);
-    configure_intx_card(from, 0, 1, 2);
-    configure_irq_pin(from, 0, 1, 16);
-    card_pin(from, 0, 1, 0, true);
-    card_pin(from, 0, 1, 2, true);
-    g_assert_cmphex(qtest_readq(from, STATUS + 16), ==, 1);
-    qtest_qmp_assert_success(to,
-        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
-    sgi_migrate_stopped(from, uri);
-    sgi_wait_migration(to, "completed");
-    intx_state(to, 0, 2, UINT64_C(1) << 16);
-    /* Destination-only observation catches even idempotent repeated packets. */
-    g_assert_cmphex(qtest_readq(to, STATUS + 16), ==, 0);
-    card_pin(to, 0, 1, 0, false);
-    intx_state(to, 0, 2, UINT64_C(1) << 16);
-    g_assert_cmphex(qtest_readq(to, STATUS + 16), ==, 0);
-    card_pin(to, 0, 1, 2, false);
-    intx_state(to, 0, 0, 0);
-    g_assert_cmphex(qtest_readq(to, STATUS + 16), ==, 1);
-    card_pin(to, 0, 1, 0, true);
-    intx_state(to, 0, 2, UINT64_C(1) << 16);
-    g_assert_cmphex(qtest_readq(to, STATUS + 16), ==, 2);
-    card_pin(to, 0, 1, 0, false);
-    qtest_quit(from);
-    qtest_quit(to);
-    unlink(socket);
-    g_rmdir(dir);
 }
 
 static void test_intx_unconnected(void)
@@ -5178,6 +5170,7 @@ static void test_power_commands(void)
     g_assert_cmpuint(qtest_readq(qts, STATUS + 48), ==, 0);
     g_assert_cmpuint(qtest_readq(qts, STATUS + 56), ==, 1);
     power_command(qts, 0, "ctc ctc pwr d", -1);
+    qtest_writeq(qts, MANAGEMENT + 32, 0);
     finish(qts);
 }
 
@@ -5274,45 +5267,35 @@ static void test_power_initial_off(void)
 
 static void test_power_migration(void)
 {
-    for (unsigned mode = 0; mode < 3; mode++) {
-        GError *error = NULL;
-        g_autofree char *dir =
-            g_dir_make_tmp("ni-power-migrate-XXXXXX", &error);
-        g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
-        g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-        QTestState *from = management_start_fresh(POWER_OPTIONS
-            " -global sgi-pci-expansion-ni-fixture.intx-map=1");
-        QTestState *to = management_start_fresh(POWER_OPTIONS
-            " -global sgi-pci-expansion-ni-fixture.intx-map=1 -incoming defer");
+    GError *error = NULL;
+    g_autofree char *dir =
+        g_dir_make_tmp("ni-power-migrate-XXXXXX", &error);
+    g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
+    g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+    QTestState *from = management_start_fresh(POWER_OPTIONS
+        " -global sgi-pci-expansion-ni-fixture.intx-map=1");
+    QTestState *to = management_start_fresh(POWER_OPTIONS
+        " -global sgi-pci-expansion-ni-fixture.intx-map=1 -incoming defer");
 
-        g_assert_no_error(error);
-        configure_card(from, 0);
-        configure_irq_pin(from, 0, 1, 16);
-        card_pin(from, 0, 1, 0, true);
-        if (mode == 1) {
-            power_set(from, false);
-        } else if (mode == 2) {
-            qtest_writeq(from, MANAGEMENT + 32, 1);
-            qtest_writeq(from, MANAGEMENT + 16, 0);
-        }
-        qtest_qmp_assert_success(to,
-            "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
-        sgi_migrate_stopped(from, uri);
-        sgi_wait_migration(to, "completed");
-        g_assert_cmpuint(qtest_readq(to, STATUS + 48), ==, mode == 0);
-        g_assert_cmpuint(qtest_readq(to, STATUS + 56), ==, mode != 1);
-        g_assert_cmpuint(qtest_readq(to, STATUS + 16), ==, 0);
-        power_set(to, mode != 1);
-        g_assert_cmpuint(qtest_readq(to, STATUS + 16), ==, 0);
-        if (mode == 1) {
-            power_set(to, true);
-            g_assert_cmpuint(qtest_readq(to, STATUS + 16), ==, 1);
-        }
-        qtest_quit(from);
-        qtest_quit(to);
-        unlink(socket);
-        g_rmdir(dir);
-    }
+    g_assert_no_error(error);
+    configure_card(from, 0);
+    configure_irq_pin(from, 0, 1, 16);
+    card_pin(from, 0, 1, 0, true);
+    qtest_writeq(from, MANAGEMENT + 32, 1);
+    qtest_writeq(from, MANAGEMENT + 16, 0);
+    qtest_qmp_assert_success(to,
+        "{'execute':'migrate-incoming','arguments':{'uri':%s}}", uri);
+    sgi_migrate_stopped(from, uri);
+    sgi_wait_migration(to, "completed");
+    g_assert_cmpuint(qtest_readq(to, STATUS + 48), ==, 0);
+    g_assert_cmpuint(qtest_readq(to, STATUS + 56), ==, 1);
+    g_assert_cmpuint(qtest_readq(to, STATUS + 16), ==, 0);
+    power_set(to, true);
+    g_assert_cmpuint(qtest_readq(to, STATUS + 16), ==, 0);
+    qtest_quit(from);
+    qtest_quit(to);
+    unlink(socket);
+    g_rmdir(dir);
 }
 
 static void test_power_migration_mismatch(const void *data)
@@ -5676,17 +5659,41 @@ static void test_uart_lifecycle(void)
     finish(qts);
 }
 
+/*
+ * Combine powered-on and powered-off VMState round-trips across INTx, power,
+ * processor-absence, pending registers, and UART in two migrations.
+ */
 static void test_uart_migration(gconstpointer opaque)
 {
     bool off = GPOINTER_TO_UINT(opaque);
     GError *error = NULL;
-    g_autofree char *dir = g_dir_make_tmp("ni-uart-migrate-XXXXXX", &error);
+    g_autofree char *dir = g_dir_make_tmp("ni-combined-migrate-XXXXXX", &error);
     g_autofree char *socket = g_build_filename(dir, "migration.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-    QTestState *from = management_start_fresh(UART_OPTIONS);
-    QTestState *to = management_start_fresh(UART_OPTIONS " -incoming defer");
+    QTestState *from = management_start_fresh(PENDING_OPTIONS
+        " -global sgi-pci-expansion-ni-fixture.intx-map=1");
+    QTestState *to = management_start_fresh(PENDING_OPTIONS
+        " -global sgi-pci-expansion-ni-fixture.intx-map=1 -incoming defer");
 
     g_assert_no_error(error);
+    if (off) {
+        configure_card(from, 0);
+        configure_irq_pin(from, 0, 1, 16);
+        card_pin(from, 0, 1, 0, true);
+        absence_words(from, 7);
+    } else {
+        configure_intx_card(from, 0, 1, 0);
+        configure_intx_card(from, 0, 1, 2);
+        configure_irq_pin(from, 0, 1, 16);
+        card_pin(from, 0, 1, 0, true);
+        card_pin(from, 0, 1, 2, true);
+        g_assert_cmphex(qtest_readq(from, STATUS + 16), ==, 1);
+    }
+    for (unsigned pi = 0; pi < 2; pi++) {
+        pending_write(from, pi, 0x10, 0x76543210);
+        pending_write(from, pi, 0x90, 0x110 + pi);
+        pending_write(from, pi, 0x180, 0x152 + pi);
+    }
     uart_write(from, 3, 0x80);
     uart_write(from, 0, 0x34);
     uart_write(from, 1, 0x12);
@@ -5705,11 +5712,56 @@ static void test_uart_migration(gconstpointer opaque)
     sgi_migrate_stopped(from, uri);
     sgi_wait_migration(to, "completed");
     if (off) {
+        g_assert_cmpuint(qtest_readq(to, STATUS + 48), ==, 0);
+        g_assert_cmpuint(qtest_readq(to, STATUS + 56), ==, 0);
+        g_assert_cmpuint(qtest_readq(to, STATUS + 16), ==, 0);
+        power_set(to, false);
+        g_assert_cmpuint(qtest_readq(to, STATUS + 16), ==, 0);
+        absence_transfer(to, BIC_IO + 0x1800040, 8, false, MEMTX_ACCESS_ERROR);
+        qtest_readq(to, PENDING_BASE(0) + 0x98);
+        result(to, 0, MEMTX_ACCESS_ERROR);
         g_assert_cmphex(qtest_readq(to, MANAGEMENT + 160), ==, 0);
         power_set(to, true);
+        g_assert_cmpuint(qtest_readq(to, STATUS + 16), ==, 1);
+        absence_words(to, 7);
+        for (unsigned pi = 0; pi < 2; pi++) {
+            g_assert_cmphex(pending_read(to, pi, 0), ==,
+                            UINT64_C(1) << (16 + pi));
+            g_assert_cmphex(pending_read(to, pi, 1), ==,
+                            UINT64_C(1) << (18 + pi));
+            g_assert_cmphex(qtest_readq(to, PENDING_BASE(0) +
+                                      pi * 0x200000 + 0x10), ==, 0x76543210);
+            result(to, 0, MEMTX_OK);
+        }
         g_assert_cmphex(uart_read(to, 7), ==, 0);
         g_assert_cmphex(uart_read(to, 5), ==, 0x60);
     } else {
+        g_assert_cmpuint(qtest_readq(to, STATUS + 48), ==, 1);
+        g_assert_cmpuint(qtest_readq(to, STATUS + 56), ==, 1);
+        g_assert_cmpuint(qtest_readq(to, STATUS + 16), ==, 0);
+        power_set(to, true);
+        g_assert_cmpuint(qtest_readq(to, STATUS + 16), ==, 0);
+        intx_state(to, 0, 2, UINT64_C(1) << 16);
+        g_assert_cmphex(qtest_readq(to, STATUS + 16), ==, 0);
+        card_pin(to, 0, 1, 0, false);
+        intx_state(to, 0, 2, UINT64_C(1) << 16);
+        g_assert_cmphex(qtest_readq(to, STATUS + 16), ==, 0);
+        card_pin(to, 0, 1, 2, false);
+        intx_state(to, 0, 0, 0);
+        g_assert_cmphex(qtest_readq(to, STATUS + 16), ==, 1);
+        card_pin(to, 0, 1, 0, true);
+        intx_state(to, 0, 2, UINT64_C(1) << 16);
+        g_assert_cmphex(qtest_readq(to, STATUS + 16), ==, 2);
+        card_pin(to, 0, 1, 0, false);
+        for (unsigned pi = 0; pi < 2; pi++) {
+            g_assert_cmphex(pending_read(to, pi, 0), ==,
+                            UINT64_C(1) << (16 + pi));
+            g_assert_cmphex(pending_read(to, pi, 1), ==,
+                            UINT64_C(1) << (18 + pi));
+            g_assert_cmphex(qtest_readq(to, PENDING_BASE(0) +
+                                      pi * 0x200000 + 0x10), ==, 0x76543210);
+            result(to, 0, MEMTX_OK);
+        }
         g_assert_cmphex(uart_read(to, 7), ==, 0xaa);
         g_assert_cmphex(uart_read(to, 3), ==, 3);
         g_assert_cmphex(uart_read(to, 4), ==, 0x18);
@@ -5873,8 +5925,6 @@ int main(int argc, char **argv)
                         GUINT_TO_POINTER(2), test_pending_registers);
     qtest_add_data_func("/sgi/pci-expansion-ni/pending-registers/four-cpus",
                         GUINT_TO_POINTER(4), test_pending_registers);
-    qtest_add_data_func("/sgi/pci-expansion-ni/pending-registers/migration",
-                        GUINT_TO_POINTER(0), test_pending_migration);
     qtest_add_data_func(
         "/sgi/pci-expansion-ni/pending-registers/selected-mismatch",
                         GUINT_TO_POINTER(1), test_pending_migration);
@@ -5884,8 +5934,6 @@ int main(int argc, char **argv)
     qtest_add_data_func(
         "/sgi/pci-expansion-ni/pending-registers/count-mismatch",
                         GUINT_TO_POINTER(3), test_pending_migration);
-    qtest_add_data_func("/sgi/pci-expansion-ni/pending-registers/migration-off",
-                        GUINT_TO_POINTER(4), test_pending_migration);
     qtest_add_func("/sgi/pci-expansion-ni/pending-registers/refusals",
                    test_pending_refusals);
     qtest_add_func("/sgi/pci-expansion-ni/pending-registers/permissions",
@@ -5901,8 +5949,6 @@ int main(int argc, char **argv)
                    test_processor_absence_refusals);
     qtest_add_func("/sgi/pci-expansion-ni/processor-absence/remap",
                    test_processor_absence_remap);
-    qtest_add_data_func("/sgi/pci-expansion-ni/processor-absence/migration",
-                        GUINT_TO_POINTER(0), test_processor_absence_migration);
     qtest_add_data_func(
         "/sgi/pci-expansion-ni/processor-absence/migration-selected-mismatch",
                         GUINT_TO_POINTER(1), test_processor_absence_migration);
@@ -6030,7 +6076,6 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi/pci-expansion-ni/intx-alternative",
                    test_intx_alternative);
     qtest_add_func("/sgi/pci-expansion-ni/intx-reset", test_intx_reset);
-    qtest_add_func("/sgi/pci-expansion-ni/intx-migration", test_intx_migration);
     qtest_add_func("/sgi/pci-expansion-ni/intx-unsupported",
                    test_intx_unsupported);
     qtest_add_func("/sgi/pci-expansion-ni/intx-unconnected",
