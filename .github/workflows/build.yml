@@ -142,17 +142,24 @@ jobs:
           case "${{ github.event_name }}:${{ github.head_ref }}" in
             pull_request:merge-queue/batch-*)
               echo "build=false" >> "$GITHUB_OUTPUT"
+              echo "debug_tcg=false" >> "$GITHUB_OUTPUT"
               echo "batch=true" >> "$GITHUB_OUTPUT"
               echo "merge-queue batch PR: full run covers build, scripts and tests"
               ;;
             *)
               if [ "${{ github.event_name }}" != "pull_request" ] || [ -n "$SMOKE_QTESTS" ]; then
-                echo "build=true" >> "$GITHUB_OUTPUT"
+                need=true
               else
                 need=$(python3 scripts/ci/sgi-check needs-build --base "$PR_BASE_SHA")
-                echo "build=$need" >> "$GITHUB_OUTPUT"
-                echo "needs QEMU build: $need"
               fi
+              echo "build=$need" >> "$GITHUB_OUTPUT"
+              echo "needs QEMU build: $need"
+              debug_tcg=false
+              if [ "$need" = "true" ] && [ "${{ github.event_name }}" = "pull_request" ]; then
+                debug_tcg=$(python3 scripts/ci/sgi-check needs-debug-tcg --base "$PR_BASE_SHA")
+              fi
+              echo "debug_tcg=$debug_tcg" >> "$GITHUB_OUTPUT"
+              echo "needs debug-tcg: $debug_tcg"
               echo "batch=false" >> "$GITHUB_OUTPUT"
               ;;
           esac
@@ -205,6 +212,7 @@ jobs:
         if: ${{ steps.scope.outputs.build == 'true' }}
         env:
           WITH_SCRIPTS: 1
+          BUILD_ARGS: ${{ steps.scope.outputs.debug_tcg == 'true' && '--debug-tcg' || '' }}
         run: |
           echo "configure and build QEMU" > "$CI_STEP"
           bash scripts/ci/runner-setup build
