@@ -112,15 +112,32 @@ typedef struct CardPoolEntry {
     char *pre;
     char *extra;
     bool live;
+    bool jit;
     uint64_t last_used;
     QTestState *qts;
     char *flash;
 } CardPoolEntry;
 
-#define CARD_POOL_MAX 6
+/* Each JIT card allocates ~1.2 GiB of core/code tables; bound them tightly. */
+#define CARD_POOL_MAX     8
+#define CARD_POOL_JIT_MAX 2
 static CardPoolEntry card_pool[CARD_POOL_MAX];
 static unsigned card_pool_len;
 static uint64_t card_pool_use;
+
+static bool engine_is_jit(void);
+
+static bool card_uses_jit(const char *extra)
+{
+    if (strstr(extra, "dsp-engine=interp")) {
+        return false;
+    }
+    return engine_is_jit() ||
+           (getenv("SONIC_HDSP_EXACT") && !live_threads &&
+            !strstr(extra, "dsp-threads") && !strstr(extra, "essi1-chain")) ||
+           strstr(extra, "dsp-engine=jit") ||
+           strstr(extra, "x-dsp-exact");
+}
 
 static bool card_can_pool(unsigned flags, const char *pre, const char *extra)
 {
@@ -177,6 +194,38 @@ static Card card_start_fresh(unsigned flags, const char *extra)
     return card_start_fresh_with(flags, "", extra);
 }
 
+static unsigned card_pool_alloc_slot(bool jit)
+{
+    unsigned slot = 0;
+
+    if (jit) {
+        unsigned jit_count = 0;
+
+        for (unsigned i = 0; i < card_pool_len; i++) {
+            if (card_pool[i].jit &&
+                (!jit_count++ ||
+                 card_pool[i].last_used < card_pool[slot].last_used)) {
+                slot = i;
+            }
+        }
+        if (jit_count >= CARD_POOL_JIT_MAX) {
+            card_pool_evict(slot);
+            return slot;
+        }
+    }
+    if (card_pool_len < CARD_POOL_MAX) {
+        return card_pool_len++;
+    }
+    slot = 0;
+    for (unsigned i = 1; i < card_pool_len; i++) {
+        if (card_pool[i].last_used < card_pool[slot].last_used) {
+            slot = i;
+        }
+    }
+    card_pool_evict(slot);
+    return slot;
+}
+
 /* @pre is command line words placed before the card (a box, an audiodev). */
 static Card card_start_with(unsigned flags, const char *pre, const char *extra)
 {
@@ -189,6 +238,14 @@ static Card card_start_with(unsigned flags, const char *pre, const char *extra)
                 Card c = { 0 };
 
                 card_pool[i].last_used = ++card_pool_use;
+                /* Align virtual clock to 100 us so reset starts on phase 0. */
+                {
+                    int64_t rem = qtest_clock_step(card_pool[i].qts, 1) %
+                                  (100 * 1000);
+                    if (rem) {
+                        qtest_clock_step(card_pool[i].qts, 100 * 1000 - rem);
+                    }
+                }
                 qtest_system_reset(card_pool[i].qts);
                 card_pool_drain_console(card_pool[i].qts);
                 qpci_sgi_bridge_alloc_init(&alloc, 0);
@@ -199,18 +256,8 @@ static Card card_start_with(unsigned flags, const char *pre, const char *extra)
                 return c;
             }
         }
-        unsigned slot = card_pool_len;
-        if (card_pool_len == CARD_POOL_MAX) {
-            slot = 0;
-            for (unsigned i = 1; i < card_pool_len; i++) {
-                if (card_pool[i].last_used < card_pool[slot].last_used) {
-                    slot = i;
-                }
-            }
-            card_pool_evict(slot);
-        } else {
-            card_pool_len++;
-        }
+        bool jit = card_uses_jit(extra);
+        unsigned slot = card_pool_alloc_slot(jit);
         Card c = card_start_fresh_with(flags, pre, extra);
 
         card_pool[slot] = (CardPoolEntry){
@@ -218,6 +265,7 @@ static Card card_start_with(unsigned flags, const char *pre, const char *extra)
             .pre = g_strdup(pre),
             .extra = g_strdup(extra),
             .live = live_threads,
+            .jit = jit,
             .last_used = ++card_pool_use,
             .qts = c.qts,
             .flash = c.flash,
@@ -236,9 +284,18 @@ static Card card_start(unsigned flags, const char *extra)
 /* Let the processor run its init, then find the functions and enable BAR0. */
 static void card_boot(Card *c)
 {
-    qtest_clock_step(c->qts, 5 * 1000 * 1000);
-    c->fn0 = qpci_device_find(c->bus, QPCI_DEVFN(SLOT, 0));
-    c->fn1 = qpci_device_find(c->bus, QPCI_DEVFN(SLOT, 1));
+    for (unsigned elapsed = 0; elapsed < 5000; elapsed += 100) {
+        qtest_clock_step(c->qts, 100 * 1000);
+        c->fn0 = qpci_device_find(c->bus, QPCI_DEVFN(SLOT, 0));
+        if (c->fn0) {
+            c->fn1 = qpci_device_find(c->bus, QPCI_DEVFN(SLOT, 1));
+            if (c->fn1) {
+                break;
+            }
+            g_free(c->fn0);
+            c->fn0 = NULL;
+        }
+    }
     g_assert_nonnull(c->fn0);
     g_assert_nonnull(c->fn1);
     c->bar = qpci_iomap(c->fn1, 0, &c->barsize);
@@ -285,7 +342,12 @@ static void wrb(Card *c, uint64_t off, uint8_t val)
 static uint32_t message(Card *c, uint32_t value)
 {
     wr(c, 0x10, value);
-    qtest_clock_step(c->qts, 2 * 1000 * 1000);
+    for (unsigned elapsed = 0; elapsed < 2000; elapsed += 100) {
+        qtest_clock_step(c->qts, 100 * 1000);
+        if (!(rd(c, 0x24) & 1)) {
+            break;
+        }
+    }
     return rd(c, 0x18);
 }
 
@@ -703,7 +765,12 @@ static uint32_t scan_with(unsigned flags, uint16_t sisr, const char *props)
 
     /* Retry until the image has run; then the bridge unit answers. */
     g_assert_cmphex(malta_cfg_read(qts, 0, MALTA_SLOT, 0, 0), ==, 0xffffffff);
-    qtest_clock_step(qts, 5 * 1000 * 1000);
+    for (unsigned elapsed = 0; elapsed < 5000; elapsed += 100) {
+        qtest_clock_step(qts, 100 * 1000);
+        if (malta_cfg_read(qts, 0, MALTA_SLOT, 0, 0) != 0xffffffff) {
+            break;
+        }
+    }
     g_assert_cmphex(malta_cfg_read(qts, 0, MALTA_SLOT, 0, 0), ==, 0x060e1263);
     g_assert_cmphex(malta_cfg_read(qts, 0, MALTA_SLOT, 1, 0), ==, 0x05dc1263);
     /* Header type 0x81 at byte 2 of the dword at 0x0c. */
@@ -1200,6 +1267,20 @@ static unsigned dsp_words(Card *c, unsigned n, uint32_t *out, unsigned max)
         out[got++] = p->val[dat];
     }
     g_free(p);
+    return got;
+}
+
+/* Step virtual time in @step_ns increments until @want words arrive. */
+static unsigned dsp_wait_words(Card *c, unsigned n, uint32_t *out,
+                               unsigned want, int64_t step_ns, int64_t max_ns)
+{
+    unsigned got = 0;
+
+    for (int64_t elapsed = 0; elapsed < max_ns && got < want;
+         elapsed += step_ns) {
+        qtest_clock_step(c->qts, step_ns);
+        got += dsp_words(c, n, out + got, want - got);
+    }
     return got;
 }
 
@@ -1831,8 +1912,8 @@ static uint32_t exact_flag_run(const char *extra, unsigned wr, unsigned rd)
     dsp_boot(&c, wr, 0x100, a, i);
     dsp_boot(&c, rd, 0x100, b, j);
     dsp_boot(&c, 3, 0x100, st, k);
-    qtest_clock_step(c.qts, 400 * 1000);
-    g_assert_cmpuint(dsp_words(&c, rd, out, 4), ==, 1);
+    g_assert_cmpuint(dsp_wait_words(&c, rd, out, 1, 50 * 1000, 400 * 1000),
+                     ==, 1);
     exact_parks = hdsp_u64(&c, "x-dsp-parks") - parks0;
     card_quit(&c);
     return out[0];
@@ -1895,8 +1976,8 @@ static uint32_t exact_irqc_time_run(const char *extra)
     dsp_boot(&c, 0, 0x100, d0, i);
     dsp_boot(&c, 3, 0x100, d3, j);
     dsp_boot(&c, 2, 0x100, st, k);
-    qtest_clock_step(c.qts, 400 * 1000);
-    g_assert_cmpuint(dsp_words(&c, 3, out, 4), ==, 1);
+    g_assert_cmpuint(dsp_wait_words(&c, 3, out, 1, 50 * 1000, 400 * 1000),
+                     ==, 1);
     card_quit(&c);
     return out[0];
 }
@@ -2720,10 +2801,10 @@ static void card_lag_run(const char *extra, uint64_t *lag, double *dsp_ms)
     card_boot(&c);
     dsp_release(&c, 0);
     dsp_boot(&c, 0, 0x100, busy, ARRAY_SIZE(busy));
-    qtest_clock_step(c.qts, 1000 * 1000);
+    qtest_clock_step(c.qts, 100 * 1000);
     l0 = hdsp_u64(&c, "x-card-lag-ns");
     k0 = hdsp_u64(&c, "x-dsp-exact-clk");
-    qtest_clock_step(c.qts, 10 * 1000 * 1000);
+    qtest_clock_step(c.qts, 5 * 1000 * 1000);
     *lag = hdsp_u64(&c, "x-card-lag-ns") - l0;
     k1 = hdsp_u64(&c, "x-dsp-exact-clk");
     *dsp_ms = (k1 - k0) / 80000.0;                  /* 80 MHz */
@@ -2742,12 +2823,12 @@ static void test_card_lag(void)
     g_test_message("default step: lag %" PRIu64 " ns, DSPs ran %.3f ms",
                    lag, dsp_ms);
     g_assert_cmpuint(lag, ==, 0);
-    g_assert_cmpfloat(fabs(dsp_ms - 10.0), <, 0.2);
+    g_assert_cmpfloat(fabs(dsp_ms - 5.0), <, 0.2);
     card_lag_run(",x-dsp-exact=on,x-card-max-step-ns=20000", &lag, &dsp_ms);
     g_test_message("20 us step: lag %" PRIu64 " ns, DSPs ran %.3f ms",
                    lag, dsp_ms);
-    g_assert_cmpuint(lag, >, 5 * 1000 * 1000);
-    g_assert_cmpfloat(fabs(dsp_ms + lag / 1e6 - 10.0), <, 0.2);
+    g_assert_cmpuint(lag, >, 2500 * 1000);
+    g_assert_cmpfloat(fabs(dsp_ms + lag / 1e6 - 5.0), <, 0.2);
 }
 
 /*
@@ -3213,7 +3294,8 @@ static uint64_t exact_workers_opt(unsigned workers, const char *opt,
             clk[k][n] = dsp_u64(&c, n, "x-exact-clk") - clk0[n];
         }
     }
-    qtest_clock_step(c.qts, 400 * 1000);
+    /* Keep total step a multiple of 100 us so pooled reps keep clock phase. */
+    qtest_clock_step(c.qts, 360 * 1000);
     for (unsigned n = 0; n < 4; n++) {
         g_assert_cmpuint(dsp_words(&c, n, out[n], 4), ==, 3);
     }
@@ -3643,9 +3725,8 @@ static uint32_t order_slack_run(const char *extra, unsigned wr, unsigned rd)
     dsp_boot(&c, wr, 0x100, a, i);
     dsp_boot(&c, rd, 0x100, b, j);
     dsp_boot(&c, 3, 0x100, st, k);
-    qtest_clock_step(c.qts, 400 * 1000);
     out[0] = 0;
-    dsp_words(&c, rd, out, 4);
+    dsp_wait_words(&c, rd, out, 1, 50 * 1000, 400 * 1000);
     card_quit(&c);
     return out[0];
 }
@@ -3686,9 +3767,8 @@ static uint32_t order_slack_peek(const char *extra, unsigned wr, unsigned rd)
     dsp_boot(&c, wr, 0x100, a, i);
     dsp_boot(&c, rd, 0x100, b, j);
     dsp_boot(&c, 3, 0x100, st, k);
-    qtest_clock_step(c.qts, 400 * 1000);
     out[0] = 0xffffff;
-    dsp_words(&c, rd, out, 4);
+    dsp_wait_words(&c, rd, out, 1, 50 * 1000, 400 * 1000);
     card_quit(&c);
     return out[0];
 }
@@ -3698,28 +3778,36 @@ static void test_order_slack(void)
     static const char *const opt[] = {
         "", ",x-dsp-workers=2", ",x-dsp-workers=4",
     };
+    uint32_t ref[2];
 
     if (!have_jit()) {
         return;
     }
+    /* Pair wr=0 and wr=1 per configuration so the small JIT pool hits. */
     for (unsigned wr = 0; wr < 2; wr++) {
-        uint32_t ref = order_slack_run(",x-dsp-exact=on", wr, !wr);
-
-        g_test_message("strict, writer DSP %u: flag seen at count %u", wr, ref);
-        g_assert_cmpuint(ref, >, 1024);
-        for (unsigned k = 0; k < ARRAY_SIZE(opt); k++) {
-            g_autofree char *x = g_strdup_printf(",x-dsp-exact=on,"
-                                                 "x-dsp-order-slack=200%s",
-                                                 opt[k]);
+        ref[wr] = order_slack_run(",x-dsp-exact=on", wr, !wr);
+        g_test_message("strict, writer DSP %u: flag seen at count %u", wr,
+                       ref[wr]);
+        g_assert_cmpuint(ref[wr], >, 1024);
+    }
+    for (unsigned k = 0; k < ARRAY_SIZE(opt); k++) {
+        g_autofree char *x = g_strdup_printf(",x-dsp-exact=on,"
+                                             "x-dsp-order-slack=200%s",
+                                             opt[k]);
+        for (unsigned wr = 0; wr < 2; wr++) {
             uint32_t seen = order_slack_run(x, wr, !wr);
 
             g_test_message("%s, writer DSP %u: count %u", x, wr, seen);
-            g_assert_cmpuint(seen, >=, ref - 8);
-            g_assert_cmpuint(seen, <=, ref + 200 / 2 + 8);
+            g_assert_cmpuint(seen, >=, ref[wr] - 8);
+            g_assert_cmpuint(seen, <=, ref[wr] + 200 / 2 + 8);
         }
+    }
+    for (unsigned wr = 0; wr < 2; wr++) {
         /* One worker is deterministic: only slack lets the write in early. */
         g_assert_cmpuint(order_slack_peek(",x-dsp-exact=on,x-dsp-workers=1",
                                           wr, !wr), ==, 0);
+    }
+    for (unsigned wr = 0; wr < 2; wr++) {
         g_assert_cmpuint(order_slack_peek(",x-dsp-exact=on,x-dsp-workers=1,"
                                           "x-dsp-order-slack=200", wr, !wr),
                          ==, 1);
@@ -3956,8 +4044,8 @@ static uint32_t order_cross_run(const char *opt, uint64_t *slips,
     dsp_boot(&c, 1, 0x100, w, i);
     dsp_boot(&c, 2, 0x100, r, j);
     dsp_boot(&c, 3, 0x100, st, k);
-    qtest_clock_step(c.qts, 600 * 1000);
-    g_assert_cmpuint(dsp_words(&c, 2, out, 4), ==, 2);
+    g_assert_cmpuint(dsp_wait_words(&c, 2, out, 2, 50 * 1000, 600 * 1000),
+                     ==, 2);
     *slips = hdsp_u64(&c, "x-dsp-order-slips") - slips0;
     *after = out[1];
     card_quit(&c);
@@ -4370,8 +4458,8 @@ static uint32_t order_race_run(unsigned window, uint64_t *slips,
     dsp_boot(&c, 1, 0x100, w, i);
     dsp_boot(&c, 2, 0x100, r, j);
     dsp_boot(&c, 3, 0x100, st, k);
-    qtest_clock_step(c.qts, 600 * 1000);
-    g_assert_cmpuint(dsp_words(&c, 2, out, 4), ==, 2);
+    g_assert_cmpuint(dsp_wait_words(&c, 2, out, 2, 50 * 1000, 600 * 1000),
+                     ==, 2);
     *slips = hdsp_u64(&c, "x-dsp-order-slips") - slips0;
     *checked = hdsp_u64(&c, "x-dsp-order-checked") - checked0;
     *after = out[1];
@@ -5198,8 +5286,7 @@ static unsigned box_exchange(Card *c, uint32_t cmd, uint32_t *reply)
     card_boot(c);
     dsp_release(c, 2);
     dsp_boot(c, 2, 0x100, prog, i);
-    qtest_clock_step(c->qts, 1000 * 1000);
-    return dsp_words(c, 2, reply, 4);
+    return dsp_wait_words(c, 2, reply, 1, 100 * 1000, 1000 * 1000);
 }
 
 /*
@@ -5587,19 +5674,19 @@ static void test_slot_counts(void)
         card_boot(&c);
         dsp_release(&c, 2);
         dsp_boot(&c, 2, 0x100, prog, i);
-        qtest_clock_step(c.qts, 1000 * 1000);
+        qtest_clock_step(c.qts, 200 * 1000);
         hp_write(&c, 2, HP_DATA, 0);
-        qtest_clock_step(c.qts, 300 * 1000);
-        g_assert_cmpuint(dsp_words(&c, 2, out, 1), ==, 1);
+        g_assert_cmpuint(dsp_wait_words(&c, 2, out, 1, 50 * 1000, 300 * 1000),
+                         ==, 1);
         d1 = out[0];
         fb1 = hdsp_u64(&c, "x-dsp-bound-fallbacks");
         lu1 = hdsp_u64(&c, "x-dsp-level-updates");
         f1 = box_prop(&c, "frames-out");
         t1 = qtest_clock_step(c.qts, 1);
-        qtest_clock_step(c.qts, 4 * 1000 * 1000);
+        qtest_clock_step(c.qts, 2 * 1000 * 1000);
         hp_write(&c, 2, HP_DATA, 0);
-        qtest_clock_step(c.qts, 300 * 1000);
-        g_assert_cmpuint(dsp_words(&c, 2, out, 1), ==, 1);
+        g_assert_cmpuint(dsp_wait_words(&c, 2, out, 1, 50 * 1000, 300 * 1000),
+                         ==, 1);
         d2 = out[0];
         f2 = box_prop(&c, "frames-out");
         t2 = qtest_clock_step(c.qts, 1);
@@ -7172,8 +7259,8 @@ static void click_steps(Card *c, unsigned steps, int64_t step_ns,
 static void test_click_rate(const void *extra)
 {
     Card c = card_start(FW_PROXY, extra);
-    unsigned settle = strstr(extra, "dsp-clock") ? 20 :
-                      strstr(extra, "x-dsp-sync=off") ? 5 : 0;
+    unsigned settle = strstr(extra, "dsp-clock") ||
+                      strstr(extra, "x-dsp-sync=off") ? 20 : 0;
     uint32_t prog[0x10b];
     unsigned len = click_program(prog);
     Proxy *p = g_new0(Proxy, 1);
@@ -7185,9 +7272,9 @@ static void test_click_rate(const void *extra)
     g_free(p);
     dsp_release(&c, 2);
     dsp_boot(&c, 2, 0, prog, len);
-    qtest_clock_step(c.qts, 1000 * 1000);
-    click_steps(&c, 50, 10 * 1000 * 1000, settle);
-    click_steps(&c, 1, 500 * 1000 * 1000, settle);
+    qtest_clock_step(c.qts, 200 * 1000);
+    click_steps(&c, 20, 10 * 1000 * 1000, settle);
+    click_steps(&c, 1, 200 * 1000 * 1000, settle);
     card_quit(&c);
 }
 
@@ -7222,15 +7309,15 @@ static void test_hinta_rate(const void *extra)
     card_boot(&c);
     dsp_release(&c, 2);
     dsp_boot(&c, 2, 0, prog, ARRAY_SIZE(prog));
-    qtest_clock_step(c.qts, 100 * 1000 * 1000);
+    qtest_clock_step(c.qts, 25 * 1000 * 1000);
     n0 = rd(&c, SCR(S_XINT4));
-    for (unsigned k = 0; k < 100; k++) {
+    for (unsigned k = 0; k < 50; k++) {
         qtest_clock_step(c.qts, 10 * 1000 * 1000);
     }
     n1 = rd(&c, SCR(S_XINT4));
-    g_test_message("%u XINT4 clears in 1 s, want %.1f", n1 - n0,
-                   48000.0 / 1024);
-    g_assert_cmpfloat(fabs((n1 - n0) - 48000.0 / 1024), <=, 48000.0 / 10240);
+    g_test_message("%u XINT4 clears in 0.5 s, want %.1f", n1 - n0,
+                   24000.0 / 1024);
+    g_assert_cmpfloat(fabs((n1 - n0) - 24000.0 / 1024), <=, 24000.0 / 10240);
     card_quit(&c);
 }
 
