@@ -309,6 +309,7 @@ static uint64_t pi_cpu_readq(QTestState *qts, unsigned int cpu, uint64_t reg);
  * and was most of this file's running time.
  */
 static QTestState *qts;
+static QTestState *dual_qts;
 
 /*
  * Open such a case. The Hub's reset restores what these cases read, and
@@ -321,6 +322,26 @@ static void hub_reset(void)
     qtest_system_reset(qts);
     g_assert_cmphex(qtest_readq(qts, HUB_LOCAL + PI_CALIAS_SIZE), ==,
                     PI_CALIAS_SIZE_RESET);
+}
+
+/* The two-node machine, Hubs seeded with their real numbers. */
+static QTestState *qtest_init_dual_node(void)
+{
+    return qtest_init(
+        "-M origin200,topology=origin200-dual -m 128M "
+        "-smp 4");
+}
+
+static QTestState *hub_dual_reset(void)
+{
+    if (!dual_qts) {
+        dual_qts = qtest_init_dual_node();
+    } else {
+        qtest_system_reset(dual_qts);
+    }
+    g_assert_cmphex(qtest_readq(dual_qts, HUB_LOCAL + PI_CALIAS_SIZE), ==,
+                    PI_CALIAS_SIZE_RESET);
+    return dual_qts;
 }
 
 static void sn0_hub_attach_ioc3(QTestState *qts)
@@ -336,15 +357,15 @@ static void sn0_hub_attach_ioc3(QTestState *qts)
 static void test_the_flash_ready_signal_reads_ready_at_both_bits(
     const void *data)
 {
-    QTestState *qts = qtest_init("-M origin200");
-    uint64_t slot = qtest_readq(qts, HUB_LOCAL + MD_SLOT_ID_USTAT);
+    uint64_t slot;
+
+    hub_reset();
+    slot = qtest_readq(qts, HUB_LOCAL + MD_SLOT_ID_USTAT);
 
     g_assert_cmphex(slot & MD_SLOT_FLASH_READY_LOW, ==,
                     MD_SLOT_FLASH_READY_LOW);
     g_assert_cmphex(slot & MD_SLOT_FLASH_READY_HIGH, ==,
                     MD_SLOT_FLASH_READY_HIGH);
-
-    qtest_quit(qts);
 }
 
 static void assert_dual_node_master_slave_sense(QTestState *qts)
@@ -603,7 +624,8 @@ static void test_the_real_time_counter_converts_long_elapsed_times(
         PI_RT_MASK - 2,         /* 3.6e18 ns back, and about to wrap */
     };
     static const uint64_t steps_ns[] = { 799, 800, 1000000, 999999999 };
-    QTestState *qts = qtest_init("-M origin200");
+
+    hub_reset();
 
     for (unsigned int n = 0; n < ARRAY_SIZE(starts); n++) {
         for (unsigned int m = 0; m < ARRAY_SIZE(steps_ns); m++) {
@@ -618,8 +640,6 @@ static void test_the_real_time_counter_converts_long_elapsed_times(
                              expected);
         }
     }
-
-    qtest_quit(qts);
 }
 
 /*
@@ -1764,19 +1784,18 @@ static void assert_pimm_record(QTestState *qts, uint64_t hub,
 static void test_origin200_hub_holds_the_pimm_record(const void *data)
 {
     uint8_t expected[64];
-    QTestState *qts;
+    QTestState *smp2;
 
     node_board_record(expected, "EMUU00", "013-1895-001", "C",
                       "PIMM_1XT5_1MB");
-    qts = qtest_init("-M origin200");
+    hub_reset();
     assert_pimm_record(qts, HUB_LOCAL, expected);
-    qtest_quit(qts);
 
     node_board_record(expected, "EMUU00", "013-1896-001", "D",
                       "PIMM_2XT5_1MB");
-    qts = qtest_init("-M origin200 -smp 2");
-    assert_pimm_record(qts, HUB_LOCAL, expected);
-    qtest_quit(qts);
+    smp2 = qtest_init("-M origin200 -smp 2");
+    assert_pimm_record(smp2, HUB_LOCAL, expected);
+    qtest_quit(smp2);
 }
 
 /* Each module of a dual-module Origin 200 carries its own PIMM's record. */
@@ -2066,8 +2085,9 @@ static void test_pi_error_register_shell(const void *data)
         PI_ERR_STATUS0_B, PI_ERR_STATUS0_CLR_B,
         PI_ERR_STATUS1_B, PI_ERR_STATUS1_CLR_B,
     };
-    QTestState *qts = qtest_init("-M origin200");
     unsigned int i;
+
+    hub_reset();
 
     g_assert_cmphex(qtest_readq(qts, HUB_LOCAL + PI_ERR_PENDING), ==, 0);
     qtest_writeq(qts, HUB_LOCAL + PI_ERR_PENDING, ~0ULL);
@@ -2095,8 +2115,6 @@ static void test_pi_error_register_shell(const void *data)
     for (i = 0; i < ARRAY_SIZE(status); i++) {
         g_assert_cmphex(qtest_readq(qts, HUB_LOCAL + status[i]), ==, 0);
     }
-
-    qtest_quit(qts);
 }
 
 /* Nothing times out here: both read zero and a write has nothing to clear. */
@@ -2840,8 +2858,29 @@ static void wait_for_register(QTestState *qts, uint64_t addr, uint64_t value)
     }
 }
 
-/* Long enough for one instruction under any load. */
-#define HANDSHAKE_SETTLE_US     (300 * 1000)
+static unsigned int trace_file_count(const char *path, const char *event,
+                                     const char *fields)
+{
+    g_autofree char *text = NULL;
+    g_auto(GStrv) records = NULL;
+
+    if (!g_file_get_contents(path, &text, NULL, NULL)) {
+        return 0;
+    }
+    records = g_strsplit(text, "\n", -1);
+    return trace_count(records, event, fields);
+}
+
+static void wait_for_trace(const char *path, const char *event,
+                           const char *fields, unsigned int target)
+{
+    SgiWait w;
+
+    sgi_wait_start(&w, "trace %s %s (%u)", event, fields, target);
+    while (trace_file_count(path, event, fields) < target) {
+        g_assert_true(sgi_wait_continue(&w, 1000));
+    }
+}
 
 static QTestState *handshake_start(const SN0Image *image, const char *stem,
                                    const char *thread, const char *trace)
@@ -2944,8 +2983,8 @@ static void test_a_hold_outlasts_a_partner_off_the_hub(const void *data)
     build_quiet_partner_image(image);
     qts = handshake_start(image, "sn0-hub-rt-quiet-partner", "multi", path);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
-    /* Longer than the two seconds a hold used to give up after. */
-    g_usleep(2500 * 1000);
+    /* Wait until the hold enters and crosses a recheck tick without timing out. */
+    wait_for_trace(path, "sgi_hub_rt_hold_wake", " then waiting", 1);
     qtest_writeq(qts, SN0_USER_MAILBOX + 32, 1);
     g_assert_cmphex(wait_for_rendezvous_result(qts, 0), ==, RENDEZVOUS_SEEN);
     qtest_quit(qts);
@@ -3060,7 +3099,7 @@ static void test_withdrawing_an_unread_post_waits_for_the_partner(
     qts = handshake_start(image, "sn0-hub-rt-withdraw-hold", "multi", path);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
     g_assert_cmphex(wait_for_rendezvous_result(qts, 2), ==, RENDEZVOUS_VALUE);
-    g_usleep(HANDSHAKE_SETTLE_US);
+    wait_for_trace(path, "sgi_hub_rt_hold", "cpu 0 withdraw hold: ", 1);
     /* A has issued its withdrawal and is parked on it. */
     g_assert_cmphex(cpu_heartbeat(qts, 0), ==, 0);
     qtest_writeq(qts, SN0_USER_MAILBOX + 32, 1);
@@ -3132,7 +3171,7 @@ static void test_second_processor_match_waits_for_alive(const void *data)
     qts = handshake_start(image, "sn0-hub-rt-alive-hold", "multi", path);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
     wait_for_register(qts, HUB_LOCAL + PI_RT_COMPARE_B, RENDEZVOUS_VALUE);
-    g_usleep(HANDSHAKE_SETTLE_US);
+    wait_for_trace(path, "sgi_hub_rt_hold", "cpu 1 alive hold: ", 1);
     /* B has had its match for all that time and has not run on. */
     g_assert_cmphex(cpu_heartbeat(qts, 3), ==, 0);
     qtest_writeq(qts, SN0_USER_MAILBOX + 32, 1);
@@ -3185,11 +3224,11 @@ static void test_alive_hold_outlasts_a_memory_map_change(const void *data)
                           path);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
     wait_for_register(qts, HUB_LOCAL + PI_RT_COMPARE_B, RENDEZVOUS_VALUE);
-    g_usleep(HANDSHAKE_SETTLE_US);
+    wait_for_trace(path, "sgi_hub_rt_hold", "cpu 1 alive hold: ", 1);
     g_assert_cmphex(cpu_heartbeat(qts, 3), ==, 0);
     qtest_writeq(qts, HUB_LOCAL + IO_BWIN_ENTRY(1),
                  IO_BWIN_WIDGET(9) | IO_BWIN_SLICE(1));
-    g_usleep(HANDSHAKE_SETTLE_US);
+    wait_for_trace(path, "sgi_hub_rt_hold_yield", "cpu 1 id ", 1);
     /* B has run the work the change queued on it and has not run on. */
     g_assert_cmphex(cpu_heartbeat(qts, 3), ==, 0);
     qtest_writeq(qts, SN0_USER_MAILBOX + 32, 1);
@@ -3318,10 +3357,11 @@ static void build_alive_reset_image(SN0Image *p)
 }
 
 /* One generation: B has its match and is parked, then A may go. */
-static void alive_reset_generation(QTestState *qts, uint64_t generation)
+static void alive_reset_generation(QTestState *qts, const char *path,
+                                   uint64_t generation)
 {
     wait_for_register(qts, HUB_LOCAL + PI_RT_COMPARE_B, RENDEZVOUS_VALUE);
-    g_usleep(HANDSHAKE_SETTLE_US);
+    wait_for_trace(path, "sgi_hub_rt_hold", "cpu 1 alive hold: ", generation);
     g_assert_cmphex(qtest_readq(qts, SN0_USER_MAILBOX + 56), ==,
                     generation - 1);
     qtest_writeq(qts, SN0_USER_MAILBOX + 32, generation);
@@ -3347,8 +3387,8 @@ static void test_alive_wait_returns_after_firmware_reset(const void *data)
     build_alive_reset_image(image);
     qts = handshake_start(image, "sn0-hub-rt-alive-reset", "multi", path);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
-    alive_reset_generation(qts, 1);
-    alive_reset_generation(qts, 2);
+    alive_reset_generation(qts, path, 1);
+    alive_reset_generation(qts, path, 2);
     g_assert_cmphex(wait_for_rendezvous_result(qts, 0), ==, 1);
     g_assert_cmphex(qtest_readq(qts, SN0_USER_MAILBOX + 56), ==, 2);
     g_assert_cmphex(qtest_readq(qts, SN0_USER_MAILBOX + 48), ==, 2);
@@ -3467,9 +3507,9 @@ static void test_round_robin_holds_nobody(const void *data)
     qts = handshake_start(image, "sn0-hub-rt-round-robin", "single", path);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
     if (!g_str_equal(shape, "withdraw")) {
-        /* Let B reach its match read ahead of the signal, as above. */
+        /* Wait until B clears its match read without holding before A goes. */
         wait_for_register(qts, HUB_LOCAL + PI_RT_COMPARE_B, RENDEZVOUS_VALUE);
-        g_usleep(HANDSHAKE_SETTLE_US);
+        g_assert_cmphex(wait_for_rendezvous_result(qts, 3), ==, 1);
         qtest_writeq(qts, SN0_USER_MAILBOX + 32, 1);
     }
     g_assert_cmphex(wait_for_rendezvous_result(qts, 0), ==, 1);
@@ -3520,8 +3560,7 @@ static void test_a_withheld_withdrawal_migrates_landed(const void *data)
     qtest_qmp_assert_success(from, "{'execute':'cont'}");
     g_assert_cmphex(wait_for_rendezvous_result(from, 2), ==,
                     RENDEZVOUS_VALUE);
-    /* A executes a single store after the mark. */
-    g_usleep(200 * 1000);
+    wait_for_trace(path, "sgi_hub_rt_hold", "cpu 0 withdraw hold: ", 1);
     g_assert_cmphex(cpu_heartbeat(from, 0), ==, 0);
 
     qtest_qmp_assert_success(from, "{'execute':'stop'}");
@@ -5123,8 +5162,11 @@ static void test_an_inbound_link_reset_says_what_it_cannot_model(const void *d)
 
 static void test_the_hub_identifies_itself_on_the_crossbar(const void *data)
 {
-    QTestState *qts = qtest_init("-M origin200");
-    uint64_t id = qtest_readq(qts, HUB_LOCAL + IO_WIDGET_ID);
+    uint64_t id;
+    QTestState *custom;
+
+    hub_reset();
+    id = qtest_readq(qts, HUB_LOCAL + IO_WIDGET_ID);
 
     /* Present and identifiable to anything walking the crossbar. */
     g_assert_cmphex((id >> 12) & 0xffff, ==, 0xc101);
@@ -5135,14 +5177,12 @@ static void test_the_hub_identifies_itself_on_the_crossbar(const void *data)
 
     /* The two sources disagree, so what is asserted is the machine's
      * choice. */
-    qtest_quit(qts);
-
-    qts = qtest_init("-M origin200 -global sgi-hub.manufacturer=0x24");
-    id = qtest_readq(qts, HUB_LOCAL + IO_WIDGET_ID);
+    custom = qtest_init("-M origin200 -global sgi-hub.manufacturer=0x24");
+    id = qtest_readq(custom, HUB_LOCAL + IO_WIDGET_ID);
     g_assert_cmphex((id >> 1) & 0x7ff, ==, 0x24);
     g_assert_cmphex((id >> 12) & 0xffff, ==, 0xc101);
 
-    qtest_quit(qts);
+    qtest_quit(custom);
 }
 
 static void test_model_revisions_survive_reset(const void *data)
@@ -5312,9 +5352,7 @@ static void inject_port_errors(QTestState *qts, uint64_t errors)
 
 static void test_vector_pio_reaches_the_direct_peer(const void *data)
 {
-    QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
-        "-smp 4");
+    QTestState *qts = hub_dual_reset();
     uint64_t node0 = HUB_BY_NODE;
     uint64_t node1 = HUB_BY_NODE + NODE_STRIDE;
     uint64_t status;
@@ -5378,8 +5416,6 @@ static void test_vector_pio_reaches_the_direct_peer(const void *data)
     g_assert_cmphex(status & (NVS_VALID | NVS_TYPE_MASK), ==,
                     NVS_VALID | PIOTYPE_WRITE);
     g_assert_cmphex(qtest_readq(qts, node1 + NI_META_TABLE_LAST), ==, 6);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -5511,9 +5547,7 @@ static void test_routed_reply_error_count_saturates(const void *data)
 static void test_llp_port_registers_answer_the_vector_decode(
     const void *data)
 {
-    QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
-        "-smp 4");
+    QTestState *qts = hub_dual_reset();
     uint64_t node0 = HUB_BY_NODE;
     uint64_t status;
 
@@ -5533,8 +5567,6 @@ static void test_llp_port_registers_answer_the_vector_decode(
                     NVS_VALID | PIOTYPE_READ);
     g_assert_cmphex(qtest_readq(qts, node0 + NI_VECTOR_READ_DATA), ==,
                     NI_PORT_PARMS_RESET);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -5549,9 +5581,7 @@ static void test_llp_port_registers_answer_the_vector_decode(
 static void test_vector_writes_land_only_on_rows_that_store(
     const void *data)
 {
-    QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
-        "-smp 4");
+    QTestState *qts = hub_dual_reset();
     uint64_t node0 = HUB_BY_NODE;
     uint64_t node1 = HUB_BY_NODE + NODE_STRIDE;
     uint64_t status;
@@ -5569,8 +5599,6 @@ static void test_vector_writes_land_only_on_rows_that_store(
                               PIOTYPE_WRITE);
     g_assert_cmphex(status & (NVS_VALID | NVS_TYPE_MASK), ==,
                     NVS_VALID | NVS_ADDRESS_ERROR);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -5610,9 +5638,7 @@ static void test_io_protect_registers(const void *data)
 static void test_io_protect_registers_answer_the_vector_decode(
     const void *data)
 {
-    QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
-        "-smp 4");
+    QTestState *qts = hub_dual_reset();
     uint64_t node0 = HUB_BY_NODE;
     uint64_t node1 = HUB_BY_NODE + NODE_STRIDE;
     uint64_t status;
@@ -5649,8 +5675,6 @@ static void test_io_protect_registers_answer_the_vector_decode(
                               PIOTYPE_READ);
     g_assert_cmphex(status & (NVS_VALID | NVS_TYPE_MASK), ==,
                     NVS_VALID | NVS_ADDRESS_ERROR);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -5704,9 +5728,7 @@ static void test_diag_parms_register(const void *data)
 static void test_ni_config_registers_answer_the_vector_decode(
     const void *data)
 {
-    QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
-        "-smp 4");
+    QTestState *qts = hub_dual_reset();
     uint64_t node0 = HUB_BY_NODE;
     uint64_t node1 = HUB_BY_NODE + NODE_STRIDE;
     uint64_t status;
@@ -5734,8 +5756,6 @@ static void test_ni_config_registers_answer_the_vector_decode(
     g_assert_cmphex(status & (NVS_VALID | NVS_TYPE_MASK), ==,
                     NVS_VALID | PIOTYPE_WRITE);
     g_assert_cmphex(qtest_readq(qts, node1 + NI_DIAG_PARMS), ==, 0x1041);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -5745,9 +5765,7 @@ static void test_ni_config_registers_answer_the_vector_decode(
 static void test_a_32_bit_vector_clear_read_leaves_the_status(
     const void *data)
 {
-    QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
-        "-smp 4");
+    QTestState *qts = hub_dual_reset();
     uint64_t node0 = HUB_BY_NODE;
     uint64_t status;
 
@@ -5766,8 +5784,6 @@ static void test_a_32_bit_vector_clear_read_leaves_the_status(
     qtest_readq(qts, node0 + NI_VECTOR_CLEAR);
     g_assert_cmphex(qtest_readq(qts, node0 + NI_VECTOR_STATUS) & NVS_VALID,
                     ==, 0);
-
-    qtest_quit(qts);
 }
 
 /* Route tables must clear on a later reset, not only at power-on. */
@@ -5788,9 +5804,7 @@ static void test_network_routes_reset_to_zero(const void *data)
 
 static void test_stock_prom_hubs_start_unnumbered(const void *data)
 {
-    QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
-        "-smp 4");
+    QTestState *qts = hub_dual_reset();
     uint64_t node0 = HUB_BY_NODE;
     uint64_t node1 = HUB_BY_NODE + NODE_STRIDE;
     uint64_t peer_status;
@@ -5817,8 +5831,6 @@ static void test_stock_prom_hubs_start_unnumbered(const void *data)
 
     status = vector_operation(qts, node0, NI_STATUS, PIOTYPE_READ);
     g_assert_cmphex(status & NVS_TARGET_MASK, ==, 1ULL << NVS_TARGET_SHIFT);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -5868,14 +5880,6 @@ static uint64_t cpu_view_word64(QTestState *qts, unsigned int cpu,
     return value;
 }
 
-/* The two-node machine, Hubs seeded with their real numbers. */
-static QTestState *qtest_init_dual_node(void)
-{
-    return qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
-        "-smp 4");
-}
-
 /* Node 1's processor slice A: processors 0-1 are node 0's. */
 #define NODE1_CPU 2
 
@@ -5899,7 +5903,7 @@ static QTestState *qtest_init_dual_node(void)
 static void test_qualified_window_follows_the_programmed_number(
     const void *data)
 {
-    QTestState *qts = qtest_init_dual_node();
+    QTestState *qts = hub_dual_reset();
     uint64_t hub0 = HUB_BY_NODE;
     uint64_t hub1 = HUB_BY_NODE + NODE_STRIDE;
 
@@ -5940,8 +5944,6 @@ static void test_qualified_window_follows_the_programmed_number(
                     ==, DIAG_PLANT_NODE0);
     g_assert_cmphex(cpu_view_word64(qts, NODE1_CPU, hub1 + NI_DIAG_PARMS),
                     ==, DIAG_PLANT_NODE1);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -5951,7 +5953,7 @@ static void test_qualified_window_follows_the_programmed_number(
  */
 static void test_unclaimed_node_number_fails(const void *data)
 {
-    QTestState *qts = qtest_init_dual_node();
+    QTestState *qts = hub_dual_reset();
     uint64_t hub1 = HUB_BY_NODE + NODE_STRIDE;
     uint64_t value;
 
@@ -5970,8 +5972,6 @@ static void test_unclaimed_node_number_fails(const void *data)
     sn0_program_nasid(qts, 1);
     g_assert_cmphex(cpu_view_word64(qts, NODE1_CPU, hub1 + NI_DIAG_PARMS),
                     ==, DIAG_PLANT_NODE1);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -5985,7 +5985,7 @@ static void test_unclaimed_node_number_fails(const void *data)
 static void test_qualified_memory_follows_the_programmed_number(
     const void *data)
 {
-    QTestState *qts = qtest_init_dual_node();
+    QTestState *qts = hub_dual_reset();
     uint64_t value;
 
     /* No PROM ran; number it first so the plant below can land at all. */
@@ -6020,8 +6020,6 @@ static void test_qualified_memory_follows_the_programmed_number(
                     ==, MEM_PLANT_NODE1);
     g_assert_cmphex(cpu_view_word64(qts, 0, NODE_STRIDE + MEM_PROBE), ==,
                     MEM_PLANT_NODE1);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -6058,7 +6056,7 @@ static void calias_plant_both_nodes(QTestState *qts)
 static void test_the_calias_bounds_the_nameless_memory_window(
     const void *data)
 {
-    QTestState *qts = qtest_init_dual_node();
+    QTestState *qts = hub_dual_reset();
 
     calias_plant_both_nodes(qts);
 
@@ -6092,14 +6090,12 @@ static void test_the_calias_bounds_the_nameless_memory_window(
     g_assert_cmphex(cpu_view_word64(qts, NODE1_CPU,
                                     NODE_STRIDE + CALIAS_PROBE), ==,
                     CALIAS_PLANT_NODE1);
-
-    qtest_quit(qts);
 }
 
 /* The boundary follows the size code, and reset restores the full window. */
 static void test_the_calias_window_tracks_the_register(const void *data)
 {
-    QTestState *qts = qtest_init_dual_node();
+    QTestState *qts = hub_dual_reset();
 
     calias_plant_both_nodes(qts);
 
@@ -6123,8 +6119,6 @@ static void test_the_calias_window_tracks_the_register(const void *data)
     calias_plant_both_nodes(qts);
     g_assert_cmphex(cpu_view_word64(qts, NODE1_CPU, CALIAS_PROBE), ==,
                     CALIAS_PLANT_NODE1);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -6137,7 +6131,7 @@ static void test_the_calias_window_tracks_the_register(const void *data)
 static void test_calias_overflow_stays_local_before_numbering(
     const void *data)
 {
-    QTestState *qts = qtest_init_dual_node();
+    QTestState *qts = hub_dual_reset();
 
     /* Plant while node 1 is still addressable by its real number. */
     calias_plant_both_nodes(qts);
@@ -6151,8 +6145,6 @@ static void test_calias_overflow_stays_local_before_numbering(
                     CALIAS_PLANT_NODE1);
     g_assert_cmphex(cpu_view_word64(qts, 0, CALIAS_PROBE), ==,
                     CALIAS_PLANT_NODE0);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -6167,7 +6159,7 @@ static void test_calias_overflow_stays_local_before_numbering(
  */
 static void test_the_hub_special_window_stays_reader_local(const void *data)
 {
-    QTestState *qts = qtest_init_dual_node();
+    QTestState *qts = hub_dual_reset();
     uint64_t node1_status;
 
     calias_plant_both_nodes(qts);
@@ -6200,8 +6192,6 @@ static void test_the_hub_special_window_stays_reader_local(const void *data)
     g_assert_cmphex(cpu_view_word64(qts, NODE1_CPU,
                                     NODE_STRIDE + CALIAS_PROBE), ==,
                     CALIAS_PLANT_NODE1);
-
-    qtest_quit(qts);
 }
 
 static void test_md_perf_cnt0(const void *data)
@@ -6693,9 +6683,7 @@ static void test_bte_cannot_reach_the_register_window(const void *data)
 
 static void test_bte_physical_node_ownership(const void *data)
 {
-    QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
-        "-smp 4");
+    QTestState *qts = hub_dual_reset();
     const uint64_t node1 = NODE_STRIDE;
     const uint64_t hub1 = HUB_BY_NODE + NODE_STRIDE;
     uint8_t got[BTE_LINE];
@@ -6768,15 +6756,11 @@ static void test_bte_physical_node_ownership(const void *data)
     for (i = 0; i < sizeof(got); i++) {
         g_assert_cmphex(got[i], ==, 0xbb);
     }
-
-    qtest_quit(qts);
 }
 
 static void test_bte_reset_retires_peer_claim(const void *data)
 {
-    QTestState *qts = qtest_init(
-        "-M origin200,topology=origin200-dual -m 128M "
-        "-smp 4");
+    QTestState *qts = hub_dual_reset();
     unsigned int engine;
 
     sn0_program_nasid(qts, 1);
@@ -6795,13 +6779,12 @@ static void test_bte_reset_retires_peer_claim(const void *data)
         g_assert_cmphex(qtest_readq(qts, 0x00900000),
                         ==, 0xccccccccccccccccULL);
     }
-    qtest_quit(qts);
 }
 
 /* Each address role varies independently across the two physical nodes. */
 static void test_bte_addresses_ignore_calias(const void *data)
 {
-    QTestState *qts = qtest_init_dual_node();
+    QTestState *qts = hub_dual_reset();
     const uint64_t hub = HUB_BY_NODE + NODE_STRIDE;
     const uint64_t offsets[] = { 0x00800000, 0x01800000 };
     const unsigned int calias[] = { 0, PI_CALIAS_SIZE_16M };
@@ -6858,7 +6841,6 @@ static void test_bte_addresses_ignore_calias(const void *data)
             }
         }
     }
-    qtest_quit(qts);
 }
 
 /* The loader writes through a named CPU's address space during reset. */
@@ -6970,7 +6952,7 @@ static void test_bte_routing_follows_nasid(const void *data)
 
 static void test_bte_unclaimed_addresses_fail(const void *data)
 {
-    QTestState *qts = qtest_init_dual_node();
+    QTestState *qts = hub_dual_reset();
     const uint64_t src = 0x00800000;
     const uint64_t dst = 0x00900000;
     const uint64_t notify = 0x00a00000;
@@ -7009,7 +6991,6 @@ static void test_bte_unclaimed_addresses_fail(const void *data)
                          1ULL << (17 + engine));
         }
     }
-    qtest_quit(qts);
 }
 
 static void test_bte_zero_length_and_misalignment(const void *data)
@@ -7404,6 +7385,9 @@ int main(int argc, char **argv)
                         test_graphics_flow_control_does_not_disturb_rt_compare);
 
     ret = g_test_run();
+    if (dual_qts) {
+        qtest_quit(dual_qts);
+    }
     qtest_quit(qts);
 
     return ret;
