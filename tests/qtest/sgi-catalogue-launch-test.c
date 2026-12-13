@@ -945,6 +945,45 @@ static void run_launch(const void *opaque)
     }
 }
 
+/* Representative offerings for quick runs; thorough tests every one. */
+static const char * const quick_offerings[] = {
+    "fuel.1",
+    "indigo-r3000.1",
+    "indigo-r4000.1",
+    "o2.1",
+    "o2.1.r5000-200mhz-1mb",
+    "o2plus.1",
+    "octane.1",
+    "octane2.2",
+    "onyx2-deskside.1",
+    "onyx2-rack.2-2-2-2",
+    "onyx350-ip53.4",
+    "onyx4-g2.4",
+    "origin200-dual.2-2.r10000-180mhz-1mb",
+    "origin200-gigachannel.2.r10000-180mhz-1mb",
+    "origin2000-deskside.1",
+    "origin2000-rack.2-2-2-2",
+    "origin300.2",
+    "origin300-numalink-pci-expansion.2-2",
+    "origin350-ip59.4",
+    "tezro-ip53.4.r16000-700mhz-4mb",
+    "onyx3000.4-4.r12000-400mhz-8mb",
+    "onyx3400-ir.4-4-4-4",
+    "origin3200-two-ibricks.4-4",
+    "origin3400-two-partitions.4-4",
+    "origin3900-ip53.4-4-4-4",
+};
+
+static bool offering_is_quick(const char *id)
+{
+    for (size_t i = 0; i < G_N_ELEMENTS(quick_offerings); i++) {
+        if (g_str_equal(id, quick_offerings[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void add_launch(const char *path, Launch *l,
                        void (*test)(const void *launch))
 {
@@ -995,8 +1034,9 @@ int main(int argc, char **argv)
          * machine of the name (the Magnum).
          */
         if (!g_str_equal(qdict_get_str(o, "target"), "mips64") ||
-            !machine_built(qts, qdict_get_str(o, "product")) ||
-            sgi_launch_is_thorough_only(qdict_get_int(o, "smp"))) {
+            sgi_launch_is_thorough_only(qdict_get_int(o, "smp")) ||
+            (!g_test_slow() && !offering_is_quick(id)) ||
+            !machine_built(qts, qdict_get_str(o, "product"))) {
             continue;
         }
         bool is_o2 = g_str_has_prefix(qdict_get_str(o, "machine-options"),
@@ -1039,17 +1079,31 @@ int main(int argc, char **argv)
 
             if (!g_hash_table_contains(o2_mem_tested, product)) {
                 QDict *memory = qdict_get_qdict(o, "memory-per-node-mib");
+                QList *accepted = qdict_get_qlist(memory, "accepted");
+                int64_t def_mib = qdict_get_int(memory, "default");
+                int64_t min_mib = INT64_MAX, max_mib = 0;
                 const QListEntry *m;
 
                 g_hash_table_add(o2_mem_tested, (gpointer)product);
-                QLIST_FOREACH_ENTRY(qdict_get_qlist(memory, "accepted"), m) {
+                QLIST_FOREACH_ENTRY(accepted, m) {
+                    int64_t mib = 0;
+
+                    g_assert_true(qnum_get_try_int(
+                        qobject_to(QNum, qlist_entry_obj(m)), &mib));
+                    if (mib != def_mib) {
+                        min_mib = MIN(min_mib, mib);
+                        max_mib = MAX(max_mib, mib);
+                    }
+                }
+                QLIST_FOREACH_ENTRY(accepted, m) {
                     QNum *n = qobject_to(QNum, qlist_entry_obj(m));
                     int64_t mib = 0;
                     Launch *l;
                     g_autofree char *path = NULL;
 
                     g_assert_true(qnum_get_try_int(n, &mib));
-                    if (mib == qdict_get_int(memory, "default")) {
+                    if (mib == def_mib ||
+                        (!g_test_slow() && mib != min_mib && mib != max_mib)) {
                         continue;
                     }
                     l = g_new0(Launch, 1);
@@ -1075,6 +1129,9 @@ int main(int argc, char **argv)
                          '-');
             add_launch(path, l, test_node_ioc3_lines);
         }
+    }
+    for (size_t i = 0; i < G_N_ELEMENTS(quick_offerings); i++) {
+        g_assert_true(g_hash_table_contains(seen, quick_offerings[i]));
     }
     qtest_quit(qts);
 
