@@ -42,8 +42,8 @@
  * into the presented frame instead, repainting the lines it covered and
  * covers.
  *
- * A video board's overlay windows (scanout-overlay.h) are composited on the
- * CPU, so the GPU lend is off while one is on.
+ * A video board's overlay windows (scanout-overlay.h) are drawn by the CPU
+ * resolve and, for a lent picture, by the lending glue (gpu-lend.c).
  *
  * Every field is main-loop owned, except that sgi_scanout_invalidate() may
  * be called from several threads.
@@ -298,8 +298,16 @@ void sgi_scanout_set_gpu(SGIScanout *s, const SGIScanoutGpuOps *ops,
 void sgi_scanout_gpu_detach(SGIScanout *s);
 /* The family's GPU has finished opening: viewers refused for it may have it. */
 void sgi_scanout_gpu_ready(SGIScanout *s);
-/* Whether viewers may be lent the GPU picture: not while an overlay is on. */
+/* Whether viewers may be lent the GPU picture now. */
 bool sgi_scanout_gpu_lendable(SGIScanout *s);
+/*
+ * The windows on, in drawing order; window n's xmap[n * width + x] and
+ * ymap[n * height + y] are the frame pixel the CPU resolve shows, or -1.
+ */
+unsigned sgi_scanout_overlay_resolve(SGIScanout *s, SGIOverlayWindow *win,
+                                     int32_t *xmap, int32_t *ymap);
+/* How many overlay windows are on at the last pull. */
+unsigned sgi_scanout_overlay_active(SGIScanout *s);
 /* Display line y as a shared-memory viewer sees it: resolved, cursor drawn. */
 void sgi_scanout_resolve_line(SGIScanout *s, unsigned y, uint32_t *dst);
 

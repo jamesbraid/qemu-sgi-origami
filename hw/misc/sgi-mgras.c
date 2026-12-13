@@ -1610,14 +1610,107 @@ static void mgras_test_option_write(void *opaque, hwaddr addr, uint8_t value)
     s->test_option[mgras_test_option_slot(addr)] = value;
 }
 
-/* A nonzero byte in option block A shows a 2x2 window of 0x112233 at 0, 0. */
+#define MGRAS_OPTION_BLOCK_B 0x073808
+
+/* Frames of option block B's variants: every format, a clip, a decimation. */
+static const struct {
+    SGIOverlayFormat format;
+    uint32_t width, height, stride, depth;
+    SGIOverlayScale scale;
+    uint32_t left, right, top, bottom;
+    int32_t src_x, src_y;
+    uint32_t num, den;
+} mgras_test_video[] = {
+    { SGI_OVERLAY_B8G8R8, 40, 6, 123, 0, SGI_OVERLAY_CROP,
+      3, 59, 2, 9, -4, 1, 2, 1 },
+    { SGI_OVERLAY_CBYCRY8, 40, 6, 83, 0, SGI_OVERLAY_NEAREST,
+      10, 90, 4, 14, 0, 0, 1, 1 },
+    { SGI_OVERLAY_YUV422P, 40, 6, 82, 8, SGI_OVERLAY_NEAREST,
+      20, 30, 6, 16, 0, 0, 1, 1 },
+    { SGI_OVERLAY_YUV422P, 728, 2, 1460, 10, SGI_OVERLAY_NEAREST,
+      0, 364, 20, 40, 0, 0, 1, 1 },
+    { SGI_OVERLAY_X8R8G8B8, 16, 4, 70, 0, SGI_OVERLAY_CROP,
+      100, 140, 60, 70, 0, 0, 1, 1 },
+};
+#define MGRAS_TEST_VIDEOS ARRAY_SIZE(mgras_test_video)
+
+/* Y, Cb and Cr (or the packed pixels) of one test frame, filled once. */
+static uint8_t mgras_test_planes[MGRAS_TEST_VIDEOS][3][4096];
+
+static void mgras_test_video_fill(void)
+{
+    static bool filled;
+    uint32_t seed = 12345;
+
+    if (filled) {
+        return;
+    }
+    filled = true;
+    for (unsigned i = 0; i < MGRAS_TEST_VIDEOS; i++) {
+        for (unsigned p = 0; p < 3; p++) {
+            for (unsigned b = 0; b < 4096; b++) {
+                seed = seed * 1664525 + 1013904223;
+                mgras_test_planes[i][p][b] = seed >> 24;
+            }
+            /* Planar samples are 16-bit words of 8 or 10 significant bits. */
+            if (mgras_test_video[i].format == SGI_OVERLAY_YUV422P) {
+                for (unsigned b = 1; b < 4096; b += 2) {
+                    mgras_test_planes[i][p][b] &=
+                        mgras_test_video[i].depth == 8 ? 0 : 3;
+                }
+            }
+        }
+    }
+}
+
+static void mgras_test_video_window(SGIOverlayWindow *win, unsigned i)
+{
+    *win = (SGIOverlayWindow) {
+        .enable = true,
+        .left = mgras_test_video[i].left, .right = mgras_test_video[i].right,
+        .top = mgras_test_video[i].top, .bottom = mgras_test_video[i].bottom,
+        .scale = mgras_test_video[i].scale,
+        .src_x = mgras_test_video[i].src_x, .src_y = mgras_test_video[i].src_y,
+        .scale_num = mgras_test_video[i].num,
+        .scale_den = mgras_test_video[i].den,
+        .frame = {
+            .format = mgras_test_video[i].format,
+            .width = mgras_test_video[i].width,
+            .height = mgras_test_video[i].height,
+            .stride = mgras_test_video[i].stride,
+            .depth = mgras_test_video[i].depth,
+            .data = mgras_test_planes[i][0],
+            .cb = mgras_test_planes[i][1], .cr = mgras_test_planes[i][2],
+            .generation = 1,
+        },
+    };
+}
+
+/*
+ * A nonzero: a 2x2 0x112233 window at 0, 0; with B at v, test frame v - 1
+ * (1 to 5) or the first three together (6).
+ */
 static void mgras_test_overlay_get(void *opaque, SGIOverlayWindow *win)
 {
     static const uint32_t px[4] = { 0x112233, 0x112233, 0x112233, 0x112233 };
     SGIMgrasState *s = opaque;
+    unsigned variant = s->test_option[
+        mgras_test_option_slot(MGRAS_OPTION_BLOCK_B)];
+    bool on = s->test_option[mgras_test_option_slot(MGRAS_OPTION_BLOCK_A)];
 
+    if (variant && on) {
+        mgras_test_video_fill();
+        if (variant > MGRAS_TEST_VIDEOS) {
+            for (unsigned i = 0; i < SGI_OVERLAY_WINDOWS; i++) {
+                mgras_test_video_window(&win[i], i);
+            }
+        } else {
+            mgras_test_video_window(&win[0], variant - 1);
+        }
+        return;
+    }
     win[0] = (SGIOverlayWindow) {
-        .enable = s->test_option[mgras_test_option_slot(MGRAS_OPTION_BLOCK_A)],
+        .enable = on,
         .right = 2, .bottom = 2,
         .frame = { .format = SGI_OVERLAY_X8R8G8B8, .width = 2, .height = 2,
                    .stride = 8, .data = px },

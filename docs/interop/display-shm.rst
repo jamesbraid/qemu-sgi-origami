@@ -323,8 +323,8 @@ descriptor tried with its failure), a worker could not lock, write or unlock
 a buffer (with the return code), another viewer already has the head's
 buffers, the head already has ``max-sets-per-head`` sets, and the viewer
 answered ``IMPORT_FAILED`` for a buffer (reasons 1 to 4, 6 and 7). A head that
-cannot lend its own picture (an overlay is up) does not end it: the buffers
-are filled from the CPU frame, which has the overlays.
+cannot lend its own picture does not end it: the buffers
+are filled from the CPU frame.
 
 The ``ERROR`` can be the first message the viewer reads, before ``WELCOME``.
 The producer tries a buffer of write-often CPU usage first and write-rarely

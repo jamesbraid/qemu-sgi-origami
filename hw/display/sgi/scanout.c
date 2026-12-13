@@ -157,7 +157,6 @@ struct SGIScanoutGpu {
     const SGIScanoutGpuOps *ops;
     void *opaque;
     unsigned inflight;
-    bool lend_off;              /* display-shm was told the head cannot lend */
 };
 
 void sgi_scanout_invalidate(SGIScanout *s, int first, int count)
@@ -355,34 +354,6 @@ static void sgi_overlay_dirty(SGIScanout *s, const SGIOverlayWindow *w)
     }
 }
 
-/* Run from a bottom half: a re-home must not happen inside a sample. */
-static void sgi_scanout_lend_bh(void *opaque)
-{
-    SGIScanoutGpu *g = opaque;
-
-    g->inflight--;
-    if (g->s && g->s->dshm) {
-        dshm_head_set_lend(g->s->dshm, !g->lend_off);
-    }
-    if (!g->s && !g->inflight) {
-        g_free(g);
-    }
-}
-
-/* Tell display-shm when the head starts or stops lending its GPU picture. */
-static void sgi_scanout_lend_sync(SGIScanout *s)
-{
-    SGIScanoutGpu *g = s->gpu;
-    bool off = s->overlay && s->overlay->active;
-
-    if (!g || !s->dshm || g->lend_off == off) {
-        return;
-    }
-    g->lend_off = off;
-    g->inflight++;
-    aio_bh_schedule_oneshot(qemu_get_aio_context(), sgi_scanout_lend_bh, g);
-}
-
 static void sgi_scanout_overlay_pull(SGIScanout *s)
 {
     SGIScanoutOverlay *o = s->overlay;
@@ -407,7 +378,6 @@ static void sgi_scanout_overlay_pull(SGIScanout *s)
         o->win[i] = cur[i];
         o->active += cur[i].enable;
     }
-    sgi_scanout_lend_sync(s);
 }
 
 /* Pixels x0 .. x1 - 1 of frame line y as 0x00RRGGBB, at dst[x]. */
@@ -539,14 +509,49 @@ void sgi_scanout_overlay_unregister(SGIScanout *s, SGIOverlayProvider *provider)
     for (int i = 0; i < SGI_OVERLAY_WINDOWS; i++) {
         sgi_overlay_dirty(s, &o->win[i]);
     }
-    sgi_scanout_lend_sync(s);
     g_free(o);
+}
+
+unsigned sgi_scanout_overlay_resolve(SGIScanout *s, SGIOverlayWindow *win,
+                                     int32_t *xmap, int32_t *ymap)
+{
+    uint32_t w = s->mode.width, h = s->mode.height;
+    unsigned n = 0;
+
+    for (int i = 0; s->overlay && i < SGI_OVERLAY_WINDOWS; i++) {
+        const SGIOverlayWindow *ow = &s->overlay->win[i];
+        uint32_t xe = MIN(ow->right, w), ye = MIN(ow->bottom, h);
+        int32_t *xm = &xmap[n * w], *ym = &ymap[n * h];
+
+        if (!ow->enable || xe <= ow->left || ye <= ow->top) {
+            continue;
+        }
+        /* A pixel the frame does not have shows the graphics, as in the rows. */
+        for (uint32_t x = 0; x < w; x++) {
+            int64_t sx = x >= ow->left && x < xe ?
+                sgi_overlay_map(ow, false, x - ow->left) : -1;
+
+            xm[x] = sx >= 0 && sx < ow->frame.width ? sx : -1;
+        }
+        for (uint32_t y = 0; y < h; y++) {
+            int64_t sy = y >= ow->top && y < ye ?
+                sgi_overlay_map(ow, true, y - ow->top) : -1;
+
+            ym[y] = sy >= 0 && sy < ow->frame.height ? sy : -1;
+        }
+        win[n++] = *ow;
+    }
+    return n;
+}
+
+unsigned sgi_scanout_overlay_active(SGIScanout *s)
+{
+    return s->overlay ? s->overlay->active : 0;
 }
 
 bool sgi_scanout_gpu_lendable(SGIScanout *s)
 {
-    return s->gpu && s->frame && !(s->overlay && s->overlay->active) &&
-           s->gpu->ops->usable(s->gpu->opaque);
+    return s->gpu && s->frame && s->gpu->ops->usable(s->gpu->opaque);
 }
 
 /*

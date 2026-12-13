@@ -187,6 +187,7 @@ static bool frame_on_retraces(Viewer *v, VFrame *f)
 }
 
 static char *shared_sock;
+static char *shared_props;
 static int shared_read_delay = -1;
 
 static void shared_finish(void)
@@ -197,6 +198,7 @@ static void shared_finish(void)
     qtest_quit(qts);
     qts = NULL;
     shared_read_delay = -1;
+    g_clear_pointer(&shared_props, g_free);
     if (shared_sock) {
         g_autofree char *dir = g_path_get_dirname(shared_sock);
 
@@ -206,6 +208,7 @@ static void shared_finish(void)
     }
 }
 
+/* extra goes on the device's property list: ",x-test-option-window=on". */
 static char *start_on(bool gpu, const char *extra)
 {
     g_autofree char *dir = g_dir_make_tmp("mgras-lend-XXXXXX", NULL);
@@ -213,7 +216,7 @@ static char *start_on(bool gpu, const char *extra)
     char *sock = g_build_filename(dir, "dshm.sock", NULL);
 
     shared_finish();
-    args = g_strdup_printf(MACHINE_BASE ",x-gpu=%s %s "
+    args = g_strdup_printf(MACHINE_BASE ",x-gpu=%s%s "
                            "-device display-shm,path=%s,x-test=on",
                            gpu ? "on" : "off", extra, sock);
     /* Set here, not in main(): gpu_available() would skip on an abort. */
@@ -238,12 +241,14 @@ static void finish(char *sock)
 
 /*
  * Share one running Origin 2000 + x-gpu instance per SGI_GPU_TEST_READ_DELAY_MS
- * setting (read once via OnceLock in the GPU backend), resetting device state
- * between cases so shader compilation and Vulkan initialization run once.
+ * setting (read once via OnceLock in the GPU backend) and device property
+ * list, resetting device state between cases so shader compilation and Vulkan
+ * initialization run once.
  */
-static char *shared_start(int read_delay_ms)
+static char *shared_start_with(int read_delay_ms, const char *props)
 {
-    if (qts && shared_read_delay == read_delay_ms) {
+    if (qts && shared_read_delay == read_delay_ms &&
+        !g_strcmp0(shared_props, props)) {
         qtest_system_reset(qts);
         qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
         mgras_enter_context(qts);
@@ -259,10 +264,16 @@ static char *shared_start(int read_delay_ms)
     } else {
         g_unsetenv("SGI_GPU_TEST_READ_DELAY_MS");
     }
-    shared_sock = start_on(true, "");
+    shared_sock = start_on(true, props);
     g_unsetenv("SGI_GPU_TEST_READ_DELAY_MS");
     shared_read_delay = read_delay_ms;
+    shared_props = g_strdup(props);
     return shared_sock;
+}
+
+static char *shared_start(int read_delay_ms)
+{
+    return shared_start_with(read_delay_ms, "");
 }
 
 static Viewer *open_lent(char *sock, VFrame *f)
@@ -345,6 +356,82 @@ static void test_lent_frame(void)
         }
     }
     v_release(v, &f);
+    v_close(v);
+}
+
+#define REG_OPTION_BLOCK_A MGRAS_REG(0x072808)
+#define REG_OPTION_BLOCK_B MGRAS_REG(0x073808)
+#define OVERLAY_VARIANTS 6
+#define OVERLAY_ROWS 100
+
+/* Whether the first OVERLAY_ROWS rows of the lent frame are the CPU's. */
+static bool lent_rows_equal(Viewer *v, VFrame *f, const uint32_t *cpu)
+{
+    if (v_region(v, f->region)->storage != V_GPU_CLASS) {
+        return false;
+    }
+    for (unsigned y = 0; y < OVERLAY_ROWS; y++) {
+        for (unsigned x = 0; x < WIDTH; x++) {
+            if (v_gpu_px(v, f, x, y) != cpu[y * WIDTH + x]) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+/*
+ * Each of the board's test overlay variants (A on, B the variant) is drawn
+ * into the lent frame, and the head keeps lending: the frame is the CPU's.
+ */
+static void test_overlay_composed_into_lent_frame(void)
+{
+    g_autofree char *dir = NULL;
+    char *sock;
+    Viewer *v;
+    VFrame f;
+
+    if (!need_lent()) {
+        return;
+    }
+    sock = shared_start_with(0, ",x-test-option-window=on");
+    dir = g_path_get_dirname(sock);
+    v = open_lent(sock, &f);
+    if (!v) {
+        return;
+    }
+    v_release(v, &f);
+    qtest_writeb(qts, REG_OPTION_BLOCK_A, 1);
+    for (unsigned variant = 1; variant <= OVERLAY_VARIANTS; variant++) {
+        g_autofree uint32_t *cpu = NULL;
+        bool same = false, shows = false;
+
+        qtest_writeb(qts, REG_OPTION_BLOCK_B, variant);
+        cpu = screendump(dir);
+        for (unsigned y = 0; y < OVERLAY_ROWS; y++) {
+            for (unsigned x = 0; x < WIDTH; x++) {
+                shows |= cpu[y * WIDTH + x] != 0x445566;
+            }
+        }
+        g_assert_true(shows);
+        for (unsigned i = 0; i < 100 && !same; i++) {
+            if (next_frame_within(v, &f, 100)) {
+                same = lent_rows_equal(v, &f, cpu);
+                if (!same) {
+                    v_release(v, &f);
+                }
+            }
+            g_usleep(10000);
+            qtest_qmp_assert_success(qts, "{'execute': 'query-status'}");
+        }
+        g_assert_true(same);
+        for (unsigned y = OVERLAY_ROWS; y < HEIGHT; y++) {
+            for (unsigned x = 0; x < WIDTH; x++) {
+                g_assert_cmphex(v_gpu_px(v, &f, x, y), ==, cpu[y * WIDTH + x]);
+            }
+        }
+        v_release(v, &f);
+    }
     v_close(v);
 }
 
@@ -932,6 +1019,8 @@ int main(int argc, char **argv)
                    test_lent_and_shared_memory_viewers);
     qtest_add_func("sgi-mgras-lend/lent-and-shared-memory-publish-once",
                    test_lent_and_shared_memory_publish_once);
+    qtest_add_func("sgi-mgras-lend/overlay-composed",
+                   test_overlay_composed_into_lent_frame);
     qtest_add_func("sgi-mgras-lend/global-gpu-realizes-on-si",
                    test_global_gpu_realizes_on_si);
     qtest_add_func("sgi-mgras-lend/quit-releases-gpu", test_quit_releases_gpu);

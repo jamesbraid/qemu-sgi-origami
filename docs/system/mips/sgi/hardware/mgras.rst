@@ -1509,7 +1509,7 @@ creating the scan-out pipeline blocks behind the compile, and does not shorten
 it. A tap's per-retrace update waits for a read in flight, under the big
 lock, and then reads back under it as well. If the adapter cannot export its
 images the viewer gets shared memory, as for every board. A video option
-board's overlay turns the lend off while a window is on
+board's overlay windows are drawn into the lent frame
 (:ref:`sgi-mgras-video-overlay`).
 
 A lent frame shows what the board has submitted to the GPU and waits for none
@@ -2196,11 +2196,11 @@ offsets and a start line that choose the part shown, *inferred*. Its enable
 bit and the register encodings are *unknown*, so a model of the board supplies
 the rectangle, the enable, the source offset, the fraction and the frame
 through the scan-out's overlay interface (:ref:`sgi-video-io`) and the engine
-and this shell are not involved. The scan-out composites on the CPU and turns
-the head's GPU lend off while a window is on, an *approximation*, and samples
-the nearest video pixel, an *approximation* since the board's filter is
-*unknown*. A head with no video board attached
-resolves exactly as before.
+and this shell are not involved. The scan-out composites on the CPU, and a
+lent frame gets the same windows drawn over it on the GPU, with the same
+integer arithmetic, after the engine's compose. Both sample the nearest video
+pixel, an *approximation* since the board's filter is *unknown*. A head with no
+video board attached resolves exactly as before.
 
 .. _sgi-mgras-dual-re:
 
@@ -2317,8 +2317,8 @@ Model limits
   *approximation* (:ref:`sgi-mgras-raster-model`).
 - A video option board has the option window's byte interface and no more;
   the shell models no video data path.
-- A video board's preview windows are composited by the scan-out on the CPU,
-  which turns the GPU lend off while one is on (:ref:`sgi-mgras-video-overlay`).
+- A video board's preview windows are composited by the scan-out on the CPU and
+  drawn into a lent frame by the lending code (:ref:`sgi-mgras-video-overlay`).
 - Block copy has no known payload grammar and no engine test exercises one,
   so whether the engine runs it is *unknown*.
 - FIFO occupancy, bus status and DMA status always read 0. HQ status reads
