@@ -1132,7 +1132,15 @@ impl Engine {
             if tri {
                 prof::bump(prof::C::TrisSerial);
             }
-            self.tile_settle(mem);
+            // A transfer row whose pages no queued job touches is drawn now, beside the pool.
+            let beside = match &kind {
+                Kind::XferLine(a, b) => crate::xfer::line_pages(&self.st, a, b)
+                    .is_some_and(|(w, r)| tiles.beside(&w, &r)),
+                _ => false,
+            };
+            if !beside {
+                self.tile_settle(mem);
+            }
         }
         let out = execute(&self.st, mem, &kind, notes);
         self.st.note_passed(out.hit);

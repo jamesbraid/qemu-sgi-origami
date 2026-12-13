@@ -173,6 +173,35 @@ impl<'a, T: TileTable + ?Sized> Surface<'a, T> {
         true
     }
 
+    /// The page frames that hold bytes `bx0..=bx1` of rows `y0..=y1`, flat or tiled; false where
+    /// a flat byte has no tile, so the bytes are not known.
+    pub(crate) fn pages(
+        &self,
+        (bx0, bx1): (u32, u32),
+        (y0, y1): (u32, u32),
+        out: &mut Vec<u64>,
+    ) -> bool {
+        let mut add = |base: u64, len: u64| out.extend(base >> 12..=(base + len - 1) >> 12);
+        if !self.flat {
+            return self.cells((bx0, bx1), (y0, y1), add);
+        }
+        for y in y0..=y1 {
+            let (mut at, end) = (
+                u64::from(y) * FLAT_PITCH + u64::from(bx0),
+                u64::from(y) * FLAT_PITCH + u64::from(bx1) + 1,
+            );
+            while at < end {
+                let Some((addr, run)) = self.locate_offset(at) else {
+                    return false;
+                };
+                let n = run.min(end - at);
+                add(addr, n);
+                at += n;
+            }
+        }
+        true
+    }
+
     /// What tells this layout from another over the same pages.
     pub(crate) fn layout_key(&self, bpp: usize) -> u64 {
         let d = &self.desc;

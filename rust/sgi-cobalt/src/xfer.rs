@@ -2,7 +2,7 @@
 //! Pixel transfers: lines and triangles in mode bits 19 and 18. The rules are
 //! "Pixel transfers" in docs/system/i386/sgi/rendering-engine.rst.
 
-use crate::draw::{fault, origin, read_span, surface, xy};
+use crate::draw::{dest_quiet, fault, origin, read_span, surface, xy};
 use crate::draw3d::{scan, snap, Frag, Notes, Target};
 use crate::engine::State;
 use crate::mem::Memory;
@@ -354,4 +354,64 @@ pub fn triangle<M: Memory>(st: &State, mem: &mut M, notes: &mut Notes, t: &[Vert
     if missed {
         fault(mem);
     }
+}
+
+/// The pages a line can store to and the pages it reads, or None where the walk cannot tell
+/// them in a few rows: the walk then draws it once the pool has drained.
+pub(crate) fn line_pages(st: &State, v0: &Vertex, v1: &Vertex) -> Option<(Vec<u64>, Vec<u64>)> {
+    const ROWS: i64 = 64;
+    let ((x0, y0), (x1, y1)) = (xy(st, v0), xy(st, v1));
+    let n = i64::from(x1.abs_diff(x0).max(y1.abs_diff(y0)));
+    let (lo, hi) = (
+        |a: i32, b: i32| i64::from(a.min(b)),
+        |a: i32, b: i32| i64::from(a.max(b)),
+    );
+    if n == 0 || n > i64::from(MAX_LINE) || hi(y0, y1) - lo(y0, y1) >= ROWS {
+        return None;
+    }
+    let mut writes = Vec::new();
+    if st.mode & mode::COLOUR_DISCARD == 0 {
+        let d = dest_quiet(st)?;
+        let b = d.depth.bytes() as i64;
+        let (xa, xb) = (lo(x0, x1).max(0), hi(x0, x1));
+        if xb >= 0 && hi(y0, y1) >= 0 {
+            let (Ok(ba), Ok(bb)) = (u32::try_from(xa * b), u32::try_from((xb + 1) * b - 1)) else {
+                return None;
+            };
+            let ys = (lo(y0, y1).max(0) as u32, hi(y0, y1) as u32);
+            if !d.surf.pages((ba, bb), ys, &mut writes) {
+                return None;
+            }
+        }
+    }
+    // A texel is a convex mix of the two ends' coordinates, floored: it lies between the ends'.
+    let f = st.tex_param[0];
+    let sb = i64::from(
+        Depth::from_field(texgen_format::buf_depth::get(f)).map_or(4, |d| d.bytes() as u32),
+    );
+    let end = |v: &Vertex, k: usize| (q16(v[2 + k]) + q16(st.bias[k])) >> 16;
+    let (s0, s1, t0, t1) = (end(v0, 0), end(v1, 0), end(v0, 1), end(v1, 1));
+    let mut reads = Vec::new();
+    if s0.max(s1) >= 0 && t0.max(t1) >= 0 {
+        if t0.max(t1) - t0.min(t1) >= ROWS {
+            return None;
+        }
+        let src = surface(
+            st,
+            texgen_format::desc_id::get(f) as usize,
+            texgen_format::linear::get(f) != 0,
+        );
+        let (Some(src), Ok(ba), Ok(bb)) = (
+            src,
+            u32::try_from(s0.min(s1).max(0) * sb),
+            u32::try_from((s0.max(s1) + 1) * sb - 1),
+        ) else {
+            return None;
+        };
+        let ts = (t0.min(t1).max(0) as u32, t0.max(t1) as u32);
+        if !src.pages((ba, bb), ts, &mut reads) {
+            return None;
+        }
+    }
+    Some((writes, reads))
 }
