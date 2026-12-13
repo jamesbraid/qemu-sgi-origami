@@ -1970,6 +1970,7 @@ pub fn recorded_fill() -> (String, Vec<u8>) {
 }
 
 mod bench;
+mod bounds;
 mod clip;
 mod depth;
 mod fast;

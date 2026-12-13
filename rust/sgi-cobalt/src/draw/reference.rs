@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: BSD-3-Clause
+//! Test only: the 2D draws as they were before their allocations were bounded, and the tests that
+//! hold the bounded draws to them (same bytes and log for every input the old ones finished).
+
+use super::*;
+
+/// `fill` as it was, with a row buffer as wide as the part.
+fn old_fill<M: Memory>(
+    st: &State,
+    mem: &mut M,
+    r: &Rect,
+    cover: Option<&dyn Fn(i32, i32) -> bool>,
+) {
+    let Some(d) = dest(st, mem) else { return };
+    let op = logic_op(st);
+    let fg = foreground(st, d.depth);
+    let bg = colour_to_pixel(st.background, d.depth);
+    let stipple = st.mode & mode::POLY_STIPPLE != 0;
+    let opaque = st.mode & mode::OPAQUE_STIPPLE != 0;
+    let pattern = u64::from(st.poly_stipple[0]) | u64::from(st.poly_stipple[1]) << 32;
+    let bpp = d.depth.bytes();
+    for part in visible(st, r, d.surf.is_flat()) {
+        let mut row = vec![0u8; part.width() * bpp];
+        for y in part.y0..part.y1 {
+            let Some(at) = (part.x0 as u32).checked_mul(bpp as u32) else {
+                return fault(mem);
+            };
+            if (op.is_some() || (stipple && !opaque) || cover.is_some())
+                && !read_span(mem, &d.surf, at, y as u32, &mut row)
+            {
+                return fault(mem);
+            }
+            for (i, px) in row.chunks_exact_mut(bpp).enumerate() {
+                let x = part.x0 + i as i32;
+                if cover.is_some_and(|c| !c(x, y)) {
+                    continue;
+                }
+                let src = if stipple {
+                    let bit = pattern >> (8 * (y & 7) + (x & 7)) & 1 != 0;
+                    match (bit, opaque) {
+                        (true, _) => fg,
+                        (false, true) => bg,
+                        (false, false) => continue,
+                    }
+                } else {
+                    fg
+                };
+                d.depth
+                    .store(combine(op, d.depth, src, d.depth.load(px)), px);
+            }
+            if !write_span(mem, &d.surf, at, y as u32, &row) {
+                return fault(mem);
+            }
+        }
+    }
+}
+
+mod harness {
+    use super::*;
+    use crate::regs::TLB_ENTRIES;
+    use crate::rendering_engine::{color_format, logic_op as logic_reg, tlb_desc};
+    use crate::surface::take_wide_flat;
+    use std::sync::Arc;
+
+    pub const RAM: usize = 1 << 18;
+    pub const PAGES: u64 = (RAM / 4096) as u64;
+    pub const DEST: usize = 2;
+
+    /// Guest memory in a vector: an address past it faults, as a physical address no RAM holds does.
+    #[derive(Clone, PartialEq, Eq, Debug)]
+    pub struct Mem {
+        pub bytes: Vec<u8>,
+        pub log: Vec<(LogKind, String)>,
+    }
+
+    impl Memory for Mem {
+        fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+            let at = addr as usize;
+            match self.bytes.get(at..at + buf.len()) {
+                Some(b) => {
+                    buf.copy_from_slice(b);
+                    true
+                }
+                None => false,
+            }
+        }
+
+        fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+            let at = addr as usize;
+            match self.bytes.get_mut(at..at + data.len()) {
+                Some(b) => {
+                    b.copy_from_slice(data);
+                    true
+                }
+                None => false,
+            }
+        }
+
+        fn log(&mut self, kind: LogKind, msg: &str) {
+            self.log.push((kind, msg.to_string()));
+        }
+    }
+
+    pub struct Rng(pub u64);
+
+    impl Rng {
+        pub fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        pub fn below(&mut self, n: u64) -> u64 {
+            self.next() % n
+        }
+
+        pub fn range(&mut self, lo: i32, hi: i32) -> i32 {
+            lo + self.below((hi - lo + 1) as u64) as i32
+        }
+
+        pub fn one_in(&mut self, n: u64) -> bool {
+            self.below(n) == 0
+        }
+    }
+
+    /// A tile table whose pages mostly lie in the vector and descriptor `id` over it, tiled with 1
+    /// to 4 tiles a row or flat; sometimes its first slot is so late that later tiles have none.
+    pub fn random_surface(g: &mut Rng, st: &mut State, id: usize) -> bool {
+        let flat = g.one_in(3);
+        let first = if g.one_in(4) {
+            TLB_ENTRIES as u32 - 1 - g.below(6) as u32
+        } else {
+            g.below(40) as u32
+        };
+        let mut word = tlb_desc::offset::set(0, first);
+        word = tlb_desc::tiles_per_row::set(word, 1 + g.below(4) as u32);
+        word = tlb_desc::tile_width::set(word, g.below(2) as u32);
+        word = tlb_desc::page_type::set(word, 0);
+        st.desc[id] = u64::from(word);
+        let tlb = Arc::make_mut(&mut st.tlb);
+        for e in tlb.iter_mut() {
+            *e = g.below(PAGES + PAGES / 5);
+        }
+        flat
+    }
+
+    /// The colour format word for descriptor `DEST` at depth field `depth` (0, 1, 2: 8, 16, 32 bits).
+    pub fn dest_format(flat: bool, depth: u32) -> u32 {
+        let mut f = color_format::desc_id::set(0, DEST as u32);
+        f = color_format::buf_depth::set(f, depth);
+        color_format::linear::set(f, u32::from(flat))
+    }
+
+    /// The modes, colours and window clips the fills and lines read.
+    pub fn draw_state(g: &mut Rng, st: &mut State) {
+        let mut m = 0;
+        for bit in [
+            mode::LOGIC_OP,
+            mode::POLY_STIPPLE,
+            mode::OPAQUE_STIPPLE,
+            mode::LINE_STIPPLE,
+        ] {
+            if g.one_in(3) {
+                m |= bit;
+            }
+        }
+        st.mode = m;
+        st.logic = logic_reg::op::set(0, g.below(16) as u32);
+        st.colour = g.next() as u32;
+        st.background = g.next() as u32;
+        st.poly_stipple = [g.next() as u32, g.next() as u32];
+        // Window rectangles, in a third of the draws: corners are y << 16 | x, inclusive.
+        if g.one_in(3) {
+            let mut enable = 0;
+            for j in 0..5 {
+                if g.one_in(2) {
+                    enable |= 1 << j;
+                }
+                let (x0, y0) = (g.range(-6, 60), g.range(-6, 40));
+                let (x1, y1) = (x0 + g.range(0, 60), y0 + g.range(0, 40));
+                let word = |x: i32, y: i32| (y as u16 as u32) << 16 | x as u16 as u32;
+                st.clip[1 + 2 * j] = word(x0, y0);
+                st.clip[2 + 2 * j] = word(x1, y1);
+            }
+            st.clip[0] = enable << 27;
+        }
+    }
+
+    pub fn memory(g: &mut Rng) -> Mem {
+        Mem {
+            bytes: (0..RAM).map(|_| g.next() as u8).collect(),
+            log: Vec::new(),
+        }
+    }
+
+    /// Run `old` and `new` on copies of the same memory: the bytes, the log and the note of a flat
+    /// row run wide must agree. Returns what happened: bytes written, a fault logged, a wide note.
+    pub fn same(
+        what: &str,
+        st: &State,
+        mem: &Mem,
+        old: impl FnOnce(&State, &mut Mem),
+        new: impl FnOnce(&State, &mut Mem),
+    ) -> Seen {
+        let (mut a, mut b) = (mem.clone(), mem.clone());
+        take_wide_flat();
+        old(st, &mut a);
+        let wide_old = take_wide_flat();
+        new(st, &mut b);
+        let wide_new = take_wide_flat();
+        assert!(a.bytes == b.bytes, "{what}: memory differs");
+        assert_eq!(a.log, b.log, "{what}: log differs");
+        assert_eq!(wide_old, wide_new, "{what}: the wide-row note differs");
+        Seen {
+            wrote: a.bytes != mem.bytes,
+            logged: !a.log.is_empty(),
+            wide: wide_old,
+        }
+    }
+
+    /// What one compared draw did, to count that every kind of draw was compared.
+    #[derive(Default, Clone, Copy, Debug)]
+    pub struct Seen {
+        pub wrote: bool,
+        pub logged: bool,
+        pub wide: bool,
+    }
+
+    #[derive(Default, Debug)]
+    pub struct Tally {
+        pub draws: u32,
+        pub wrote: u32,
+        pub logged: u32,
+        /// Wrote some and then faulted: the prefix of a row that ran out of tiles.
+        pub partial: u32,
+        pub wide: u32,
+    }
+
+    impl Tally {
+        pub fn add(&mut self, s: Seen) {
+            self.draws += 1;
+            self.wrote += u32::from(s.wrote);
+            self.logged += u32::from(s.logged);
+            self.partial += u32::from(s.wrote && s.logged);
+            self.wide += u32::from(s.wide);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::harness::*;
+    use super::*;
+    use crate::rendering_engine::{logic_op as logic_reg, tlb_desc};
+    use std::sync::Arc;
+
+    /// A random fill: a rectangle (often cut by the origin, the window rectangles or the surface's
+    /// tiles), a depth, modes and a cover, drawn by `fill_in` and by the old `fill`.
+    fn random_fills(seed: u64, runs: u32, row_max: impl Fn(&mut Rng) -> usize) -> Tally {
+        let mut g = Rng(seed);
+        let mut tally = Tally::default();
+        let mem = memory(&mut g);
+        for n in 0..runs {
+            let mut st = State::new();
+            let flat = random_surface(&mut g, &mut st, DEST);
+            let depth = g.below(3) as u32;
+            st.colour_fmt = dest_format(flat, depth);
+            draw_state(&mut g, &mut st);
+            // A flat row can run past byte 2048, which is a note of its own.
+            let (reach, span) = if flat && g.one_in(2) {
+                (600, 700)
+            } else {
+                (60, 100)
+            };
+            let x0 = g.range(-12, reach);
+            let y0 = g.range(-5, 40);
+            let r = Rect {
+                x0,
+                y0,
+                x1: x0 + g.range(1, span),
+                y1: y0 + g.range(1, 40),
+            };
+            let (k, m) = (g.range(1, 9), g.range(2, 7));
+            let cover = |x: i32, y: i32| (x * k + y * 3) % m != 0;
+            let cover: Option<&dyn Fn(i32, i32) -> bool> = g.one_in(4).then_some(&cover);
+            let limit = row_max(&mut g);
+            let tile = if g.one_in(4) {
+                let (a, b) = (g.range(-3, 30), g.range(-3, 20));
+                [a, b, a + g.range(0, 70), b + g.range(0, 30)].map(i64::from)
+            } else {
+                crate::draw3d::tile_clip()
+            };
+            let what =
+                format!("fill {n} seed {seed:#x} {r:?} depth {depth} flat {flat} limit {limit}");
+            let wrote = crate::draw3d::with_clip(tile, || {
+                same(
+                    &what,
+                    &st,
+                    &mem,
+                    |st, m| old_fill(st, m, &r, cover),
+                    |st, m| fill_in(st, m, &r, cover, limit),
+                )
+            });
+            tally.add(wrote);
+        }
+        tally
+    }
+
+    #[test]
+    fn a_fill_leaves_the_bytes_and_the_log_the_unbounded_fill_does() {
+        let t = random_fills(0x2545_f491_4f6c_dd1d, 6000, |_| ROW_MAX);
+        // Every kind of draw must happen, or the comparison proves little.
+        eprintln!("{t:?}");
+        assert!(
+            t.wrote > 2000 && t.logged > 500 && t.partial > 100 && t.wide > 50,
+            "{t:?}"
+        );
+    }
+
+    #[test]
+    fn a_fill_held_in_pieces_leaves_what_the_whole_row_does() {
+        // Rows of one to many pieces, cut mid-run and across tile seams, stored or read first.
+        for seed in [1u64, 2, 3] {
+            let t = random_fills(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15), 3000, |g| {
+                [4, 7, 16, 100, 301][g.below(5) as usize]
+            });
+            assert!(t.wrote > 1000 && t.partial > 400 && t.wide > 30, "{t:?}");
+        }
+    }
+
+    /// Every tile of a flat buffer on one page: a row read first and then stored in pieces would
+    /// read what an earlier piece stored, so a read-first row must be read whole before any store.
+    #[test]
+    fn a_read_first_row_over_tiles_on_one_page_is_read_before_it_is_stored() {
+        let mut g = Rng(0x1234_5678_9abc_def1);
+        let mem = memory(&mut g);
+        let mut differs = 0;
+        for n in 0..400 {
+            let mut st = State::new();
+            // 4 KiB tiles from slot 0, every slot on page 3, rows read as a flat run.
+            st.desc[DEST] = 0;
+            Arc::make_mut(&mut st.tlb).fill(3);
+            st.colour_fmt = dest_format(true, 2);
+            st.mode = mode::LOGIC_OP;
+            st.logic = logic_reg::op::set(0, 6);
+            st.colour = g.next() as u32;
+            let r = Rect {
+                x0: g.range(0, 40),
+                y0: g.range(0, 5),
+                x1: 0,
+                y1: 0,
+            };
+            // One row: with more, the same bytes are stored by rows two apart and cancel.
+            let r = Rect {
+                x1: r.x0 + g.range(1, 3000),
+                y1: r.y0 + 1,
+                ..r
+            };
+            let limit = [8, 64, 1000][g.below(3) as usize];
+            let seen = same(
+                &format!("aliased {n} {r:?}"),
+                &st,
+                &mem,
+                |st, m| old_fill(st, m, &r, None),
+                |st, m| fill_in(st, m, &r, None, limit),
+            );
+            differs += u32::from(seen.wrote);
+        }
+        assert!(differs > 380, "{differs}");
+    }
+
+    /// A tile longer than the row's tail, the last page of memory: reading the whole run instead
+    /// of the bytes asked runs off the end of memory and faults.
+    #[test]
+    fn a_wide_row_read_stops_at_its_end_inside_a_longer_run() {
+        let mut g = Rng(0x0123_4567_89ab_cdef);
+        let mem = memory(&mut g);
+        for width in [300, 500, 1000] {
+            let mut st = State::new();
+            // Flat, 64 KiB tiles, every slot on the last 4 KiB page of memory.
+            st.desc[DEST] = u64::from(tlb_desc::page_size::set(0, 2));
+            Arc::make_mut(&mut st.tlb).fill(PAGES - 1);
+            st.colour_fmt = dest_format(true, 2);
+            st.mode = mode::LOGIC_OP;
+            st.logic = logic_reg::op::set(0, 6);
+            st.colour = 0x5a5a_5a5a;
+            let r = Rect {
+                x0: 0,
+                y0: 0,
+                x1: width,
+                y1: 1,
+            };
+            let seen = same(
+                &format!("long run {width}"),
+                &st,
+                &mem,
+                |st, m| old_fill(st, m, &r, None),
+                |st, m| fill_in(st, m, &r, None, 8),
+            );
+            assert!(seen.wrote && !seen.logged, "{width}: {seen:?}");
+        }
+    }
+}
