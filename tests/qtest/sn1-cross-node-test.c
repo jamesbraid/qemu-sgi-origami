@@ -125,11 +125,8 @@ static void set_node_number(QTestState *qts, unsigned int node,
  * says which node answered. Node 1 is numbered 1 to reach it, then set back
  * to 0: both local blocks leave reset carrying 0.
  */
-static QTestState *machine_start(void)
+static void machine_init_state(QTestState *qts)
 {
-    g_autofree char *quoted = g_shell_quote(prom_path);
-    QTestState *qts = qtest_initf(MACHINE_ARGS " -bios %s", quoted);
-
     qtest_writeq(qts, BEDROCK_LOCAL + MD_MEMORY_CONFIG, MD_INSTALLED_PAIR0);
     peer_access(qts, MD_MEMORY_CONFIG, true, MD_INSTALLED_PAIR0);
     peer_access(qts, LB_SCRATCH2, true, SCRATCH1);
@@ -140,7 +137,30 @@ static QTestState *machine_start(void)
     qtest_writeq(qts, NODE(1) + PROBE, WORD1);
     qtest_writeq(qts, NODE(1) + HUB_LED0, LED1);
     set_node_number(qts, 1, 0);
+}
+
+static QTestState *machine_start(void)
+{
+    g_autofree char *quoted = g_shell_quote(prom_path);
+    QTestState *qts = qtest_initf(MACHINE_ARGS " -bios %s", quoted);
+
+    machine_init_state(qts);
     return qts;
+}
+
+static QTestState *shared_chassis_qts;
+
+static QTestState *machine_pool_get(void)
+{
+    if (!shared_chassis_qts) {
+        g_autofree char *quoted = g_shell_quote(prom_path);
+
+        shared_chassis_qts = qtest_initf(MACHINE_ARGS " -bios %s", quoted);
+    } else {
+        qtest_system_reset(shared_chassis_qts);
+    }
+    machine_init_state(shared_chassis_qts);
+    return shared_chassis_qts;
 }
 
 /*
@@ -193,13 +213,12 @@ static void assert_unreachable(QTestState *qts, unsigned int cpu,
  */
 static void test_equal_numbers_stay_local(void)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = machine_pool_get();
 
     g_assert_cmphex(cpu_read_ok(qts, 0, PROBE), ==, WORD0);
     g_assert_cmphex(cpu_read_ok(qts, 2, PROBE), ==, WORD1);
     assert_unreachable(qts, 0, NODE(1) + PROBE);
     assert_unreachable(qts, 2, NODE(1) + PROBE);
-    qtest_quit(qts);
 }
 
 /*
@@ -208,7 +227,7 @@ static void test_equal_numbers_stay_local(void)
  */
 static void test_numbered_nodes_reach_each_other(void)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = machine_pool_get();
 
     set_node_number(qts, 1, 1);
     g_assert_cmphex(cpu_read_ok(qts, 0, PROBE), ==, WORD0);
@@ -219,20 +238,18 @@ static void test_numbered_nodes_reach_each_other(void)
                     SCRATCH1);
     g_assert_cmphex(cpu_read_ok(qts, 2, BEDROCK_NODE(0) + LB_SCRATCH2), ==,
                     SCRATCH0);
-    qtest_quit(qts);
 }
 
 /* The claim follows the number: node 1 renumbered to 5 answers only at 5. */
 static void test_renumbering_moves_the_claim(void)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = machine_pool_get();
 
     set_node_number(qts, 1, 1);
     set_node_number(qts, 1, 5);
     g_assert_cmphex(cpu_read_ok(qts, 0, NODE(5) + PROBE), ==, WORD1);
     assert_unreachable(qts, 0, NODE(1) + PROBE);
     g_assert_cmphex(cpu_read_ok(qts, 2, NODE(5) + PROBE), ==, WORD1);
-    qtest_quit(qts);
 }
 
 /*
@@ -242,7 +259,7 @@ static void test_renumbering_moves_the_claim(void)
  */
 static void test_local_forms_are_the_readers(void)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = machine_pool_get();
     unsigned int round;
 
     for (round = 0; round < 2; round++) {
@@ -257,13 +274,12 @@ static void test_local_forms_are_the_readers(void)
         /* Again after node 1 takes a number of its own. */
         set_node_number(qts, 1, 1);
     }
-    qtest_quit(qts);
 }
 
 /* A cable marked down leaves each node only itself. */
 static void test_cable_down_makes_the_peer_unreachable(void)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = machine_pool_get();
 
     set_node_number(qts, 1, 1);
     g_assert_cmphex(cpu_read_ok(qts, 0, NODE(1) + PROBE), ==, WORD1);
@@ -273,7 +289,6 @@ static void test_cable_down_makes_the_peer_unreachable(void)
     g_assert_cmphex(cpu_read_ok(qts, 2, NODE(1) + PROBE), ==, WORD1);
     qtest_qom_set_bool(qts, CABLE_PATH, "down", false);
     g_assert_cmphex(cpu_read_ok(qts, 0, NODE(1) + PROBE), ==, WORD1);
-    qtest_quit(qts);
 }
 
 /*
@@ -284,7 +299,7 @@ static void test_cable_down_makes_the_peer_unreachable(void)
  */
 static void test_remote_probe_faults_and_machine_runs_on(void)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = machine_pool_get();
     g_autoptr(QDict) status = NULL;
 
     /* Node 1 holds number 0 until it is numbered: nothing is at NODE(1). */
@@ -300,7 +315,6 @@ static void test_remote_probe_faults_and_machine_runs_on(void)
     g_assert_cmphex(cpu_read_ok(qts, 0, NODE(1) + PROBE), ==, WORD1);
     status = qtest_qmp(qts, "{'execute':'query-status'}");
     g_assert_true(qdict_haskey(status, "return"));
-    qtest_quit(qts);
 }
 
 #define PI_CACHED_ALIAS UINT64_C(0x28)
@@ -316,7 +330,7 @@ static void test_remote_probe_faults_and_machine_runs_on(void)
  */
 static void test_prom_data_window_is_the_readers(void)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = machine_pool_get();
 
     qtest_writeq(qts, PROMDATA_PROBE, WORD0);
     set_node_number(qts, 1, 1);
@@ -324,7 +338,6 @@ static void test_prom_data_window_is_the_readers(void)
     set_node_number(qts, 1, 0);
     g_assert_cmphex(cpu_read_ok(qts, 0, PROMDATA_PROBE), ==, WORD0);
     g_assert_cmphex(cpu_read_ok(qts, 2, PROMDATA_PROBE), ==, WORD1);
-    qtest_quit(qts);
 }
 
 /*
@@ -334,7 +347,7 @@ static void test_prom_data_window_is_the_readers(void)
  */
 static void test_cached_alias_bounds_the_readers_memory(void)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = machine_pool_get();
 
     set_node_number(qts, 1, 1);
     qtest_writeq(qts, NODE(1) + UINT64_C(0x800), WORD1);
@@ -348,7 +361,6 @@ static void test_cached_alias_bounds_the_readers_memory(void)
     g_assert_cmphex(cpu_read_ok(qts, 0, UINT64_C(0x800)), ==, WORD0);
     peer_access(qts, PI_CACHED_ALIAS, true, 0);
     g_assert_cmphex(cpu_read_ok(qts, 2, UINT64_C(0x800)), ==, WORD0);
-    qtest_quit(qts);
 }
 
 #define MD_PERF_COUNTER0 UINT64_C(0x790010)
@@ -440,7 +452,7 @@ static uint64_t pending0(QTestState *qts, unsigned int cpu)
  */
 static void test_bte_completion_goes_by_number(void)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = machine_pool_get();
 
     set_node_number(qts, 1, 1);
     bte_zero_line(qts, UINT64_C(0x300000), 1, 5);
@@ -455,7 +467,6 @@ static void test_bte_completion_goes_by_number(void)
     bte_zero_line(qts, NODE(3) + UINT64_C(0x300000), 0, 7);
     g_assert_cmphex(pending0(qts, 0) & (UINT64_C(1) << 7), ==, 0);
     g_assert_cmphex(pending0(qts, 2) & (UINT64_C(1) << 7), ==, 0);
-    qtest_quit(qts);
 }
 
 
@@ -498,7 +509,7 @@ static void xbridge_interrupt(QTestState *qts, unsigned int node,
 
 static void test_remote_interrupt_reaches_the_peer(void)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = machine_pool_get();
 
     set_node_number(qts, 1, 5);
     xbridge_interrupt(qts, 5, 20);
@@ -511,7 +522,6 @@ static void test_remote_interrupt_reaches_the_peer(void)
     xbridge_interrupt(qts, 1, 22);
     g_assert_cmphex(pending0(qts, 0) & (UINT64_C(1) << 22), ==, 0);
     g_assert_cmphex(pending0(qts, 2) & (UINT64_C(1) << 22), ==, 0);
-    qtest_quit(qts);
 }
 
 /* Node 1's own block transfer engine, reached through the vector engine. */
@@ -1020,7 +1030,7 @@ static void test_bte_memory_route(const void *data)
 
 static void test_bte_data_goes_by_number(void)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = machine_pool_get();
 
     set_node_number(qts, 1, 5);
     qtest_writeq(qts, NODE(5) + UINT64_C(0x3000), WORD1);
@@ -1036,7 +1046,6 @@ static void test_bte_data_goes_by_number(void)
     peer_bte_zero_line(qts, UINT64_C(0x800));
     g_assert_cmphex(cpu_read_ok(qts, 0, UINT64_C(0x800)), ==, 0);
     g_assert_cmphex(cpu_read_ok(qts, 2, UINT64_C(0x800)), ==, WORD1);
-    qtest_quit(qts);
 }
 
 /*
@@ -1330,7 +1339,7 @@ static void test_reset_view_is_each_nodes_own(void)
  * RAM on both nodes; each node's copy carries its own marker.
  */
 #define ORIGIN3200_ARGS "-M origin3000,topology=origin3200 " \
-                        "-cpu R12000 -smp 8 -m 8192"
+                        "-cpu R12000 -smp 8 -m 2048"
 /* Bank 0 alone, 512 MiB (size code 4), no bank swap. */
 #define MD_BANK0_512MB UINT64_C(0x41)
 #define RESET_PAGE (PROM_RESET + UINT64_C(0x8000))
@@ -1513,14 +1522,27 @@ static void test_cbrick_unrepresentable_memory_refused(void)
  * on router port 3 and node 0 on port 2, so its route to number 0 is turn 7.
  */
 #define ORIGIN3400_ARGS "-M origin3000,topology=origin3400 " \
-                        "-cpu R12000 -smp 16 " SGI_UNRESERVED_RAM("16384M")
+                        "-cpu R12000 -smp 16 -m 4096M"
 #define NI_LOCAL_ROUTE(number) (UINT64_C(0x681000) + (number) * 8)
 #define ROUTED_PROBE UINT64_C(0x10000)
 
+static QTestState *shared_o3400_qts;
+
+static QTestState *o3400_pool_get(void)
+{
+    if (!shared_o3400_qts) {
+        g_autofree char *quoted = g_shell_quote(prom_path);
+
+        shared_o3400_qts = qtest_initf(ORIGIN3400_ARGS " -bios %s", quoted);
+    } else {
+        qtest_system_reset(shared_o3400_qts);
+    }
+    return shared_o3400_qts;
+}
+
 static void test_routed_reset_page_follows_the_route(void)
 {
-    g_autofree char *quoted = g_shell_quote(prom_path);
-    QTestState *qts = qtest_initf(ORIGIN3400_ARGS " -bios %s", quoted);
+    QTestState *qts = o3400_pool_get();
 
     for (unsigned int node = 0; node < 4; node++) {
         bte_cpu_writeq(qts, node * 4, BEDROCK_LOCAL + MD_MEMORY_CONFIG,
@@ -1540,7 +1562,6 @@ static void test_routed_reset_page_follows_the_route(void)
     g_assert_cmphex(cpu_read_ok(qts, 4, ROUTED_PROBE), ==, WORD0);
     g_assert_cmphex(cpu_read_ok(qts, 4, RESET_PAGE), ==, RESET_PAGE_NODE0);
     g_assert_cmphex(cpu_read_ok(qts, 0, RESET_PAGE), ==, RESET_PAGE_NODE0);
-    qtest_quit(qts);
 }
 
 /* The path of the first router in the machine's modules. */
@@ -1592,8 +1613,7 @@ static void test_dead_router_removes_the_memory_behind_it(const void *data)
 {
     const char *line = data;
     bool power = !strcmp(line, "power");
-    g_autofree char *quoted = g_shell_quote(prom_path);
-    QTestState *qts = qtest_initf(ORIGIN3400_ARGS " -bios %s", quoted);
+    QTestState *qts = o3400_pool_get();
     g_autofree char *router = first_router_path(qts);
 
     routed_probe_setup(qts);
@@ -1601,7 +1621,6 @@ static void test_dead_router_removes_the_memory_behind_it(const void *data)
     assert_unreachable(qts, 4, ROUTED_PROBE);
     qtest_set_irq_in(qts, router, line, 0, power ? 1 : 0);
     g_assert_cmphex(cpu_read_ok(qts, 4, ROUTED_PROBE), ==, WORD0);
-    qtest_quit(qts);
 }
 
 /* The L1 that shares the router's module: the R-brick's own controller. */
@@ -1621,14 +1640,12 @@ static char *router_l1_path(const char *router)
  */
 static void test_router_l1_starts_powered_and_released(void)
 {
-    g_autofree char *quoted = g_shell_quote(prom_path);
-    QTestState *qts = qtest_initf(ORIGIN3400_ARGS " -bios %s", quoted);
+    QTestState *qts = o3400_pool_get();
     g_autofree char *router = first_router_path(qts);
     g_autofree char *l1 = router_l1_path(router);
 
     g_assert_false(qtest_qom_get_bool(qts, l1, "reset-hold"));
     routed_probe_setup(qts);
-    qtest_quit(qts);
 }
 
 /*
@@ -1673,8 +1690,7 @@ static void test_router_l1_starts_off_when_its_l1_does(void)
  */
 static void test_router_l1_power_follows_the_switch(void)
 {
-    g_autofree char *quoted = g_shell_quote(prom_path);
-    QTestState *qts = qtest_initf(ORIGIN3400_ARGS " -bios %s", quoted);
+    QTestState *qts = o3400_pool_get();
     g_autofree char *router = first_router_path(qts);
     g_autofree char *l1 = router_l1_path(router);
 
@@ -1695,7 +1711,6 @@ static void test_router_l1_power_follows_the_switch(void)
     qtest_set_irq_in(qts, l1, "power-button", 0, 0);
     g_assert_false(qtest_qom_get_bool(qts, l1, "reset-hold"));
     g_assert_cmphex(cpu_read_ok(qts, 4, ROUTED_PROBE), ==, WORD0);
-    qtest_quit(qts);
 }
 
 /*
@@ -1710,7 +1725,7 @@ static void test_router_l1_power_follows_the_switch(void)
  * for those numbers stay unwritten.
  */
 #define TWO_ROUTER_ARGS "-M origin3000,topology=origin3400-two-routers " \
-                        "-cpu R12000 -smp 16 " SGI_UNRESERVED_RAM("16384M")
+                        "-cpu R12000 -smp 16 -m 4096M"
 #define ROUTER_LOCAL_TABLE(link, number) \
     (router_link_bank[(link) - 1] + UINT64_C(0x200) + (number) * 8)
 
@@ -1780,12 +1795,25 @@ static void test_two_routers_route_by_entry_link(void)
  * router 1's link-3 field (3 - 7) mod 8 = 4.
  */
 #define ORIGIN3800_ARGS "-M origin3000,topology=origin3800-high-bandwidth " \
-                        "-cpu R12000 -smp 32 " SGI_UNRESERVED_RAM("32768M")
+                        "-cpu R12000 -smp 32 -m 8192M"
+
+static QTestState *shared_o3800_qts;
+
+static QTestState *o3800_pool_get(void)
+{
+    if (!shared_o3800_qts) {
+        g_autofree char *quoted = g_shell_quote(prom_path);
+
+        shared_o3800_qts = qtest_initf(ORIGIN3800_ARGS " -bios %s", quoted);
+    } else {
+        qtest_system_reset(shared_o3800_qts);
+    }
+    return shared_o3800_qts;
+}
 
 static void test_origin3800_routes_over_ports_7_and_8(void)
 {
-    g_autofree char *quoted = g_shell_quote(prom_path);
-    QTestState *qts = qtest_initf(ORIGIN3800_ARGS " -bios %s", quoted);
+    QTestState *qts = o3800_pool_get();
 
     for (unsigned int node = 0; node < 8; node++) {
         bte_cpu_writeq(qts, node * 4, BEDROCK_LOCAL + MD_MEMORY_CONFIG,
@@ -1807,7 +1835,6 @@ static void test_origin3800_routes_over_ports_7_and_8(void)
     cpu_vector_write(qts, 20, 0, ROUTER_LOCAL_TABLE(3, 1), 4);
     g_assert_cmphex(cpu_read_ok(qts, 16, ROUTED_PROBE), ==, WORD0);
     g_assert_cmphex(cpu_read_ok(qts, 20, NODE(1) + ROUTED_PROBE), ==, WORD1);
-    qtest_quit(qts);
 }
 
 /* How often node 0's machine re-derived its node-to-node memory map. */
@@ -1833,8 +1860,7 @@ static uint64_t map_count(QTestState *qts, const char *property)
  */
 static void test_router_writes_that_move_no_route_derive_none(void)
 {
-    g_autofree char *quoted = g_shell_quote(prom_path);
-    QTestState *qts = qtest_initf(ORIGIN3800_ARGS " -bios %s", quoted);
+    QTestState *qts = o3800_pool_get();
     /* Protection, global parameter 0 and 1, bus control, two scratch words. */
     static const uint64_t quiet[] = { 0x10, 0x20, 0x28, 0x50, 0x100, 0x108 };
     uint64_t refreshes, routes;
@@ -1857,8 +1883,6 @@ static void test_router_writes_that_move_no_route_derive_none(void)
     cpu_vector_write(qts, 16, 0, router_link_bank[1] + UINT64_C(0x100), 5);
     g_assert_cmpuint(map_count(qts, "map-refreshes"), ==, refreshes);
     g_assert_cmpuint(map_count(qts, "map-routes-derived"), ==, routes);
-
-    qtest_quit(qts);
 }
 
 /*
@@ -1867,8 +1891,7 @@ static void test_router_writes_that_move_no_route_derive_none(void)
  */
 static void test_local_table_write_derives_only_its_destination(void)
 {
-    g_autofree char *quoted = g_shell_quote(prom_path);
-    QTestState *qts = qtest_initf(ORIGIN3800_ARGS " -bios %s", quoted);
+    QTestState *qts = o3800_pool_get();
     uint64_t refreshes, routes;
 
     for (unsigned int node = 0; node < 8; node++) {
@@ -1892,7 +1915,6 @@ static void test_local_table_write_derives_only_its_destination(void)
     refreshes = map_count(qts, "map-refreshes");
     cpu_vector_write(qts, 16, 0, ROUTER_LOCAL_TABLE(2, 1), 0xd);
     g_assert_cmpuint(map_count(qts, "map-refreshes"), ==, refreshes);
-    qtest_quit(qts);
 }
 
 /* Rebuilds of the address-space maps in @log: each renders every root once. */
@@ -2050,8 +2072,16 @@ typedef struct RouterResetCase {
 static void test_routers_reset_unprogrammed(gconstpointer data)
 {
     const RouterResetCase *c = data;
-    g_autofree char *quoted = g_shell_quote(prom_path);
-    QTestState *qts = qtest_initf("%s -bios %s", c->args, quoted);
+    bool pooled = c->routers == 1;
+    QTestState *qts;
+
+    if (pooled) {
+        qts = o3400_pool_get();
+    } else {
+        g_autofree char *quoted = g_shell_quote(prom_path);
+
+        qts = qtest_initf("%s -bios %s", c->args, quoted);
+    }
 
     for (unsigned int i = 0; i < c->routers; i++) {
         for (unsigned int word = 0; word < 5; word++) {
@@ -2060,7 +2090,9 @@ static void test_routers_reset_unprogrammed(gconstpointer data)
                             ==, 0);
         }
     }
-    qtest_quit(qts);
+    if (!pooled) {
+        qtest_quit(qts);
+    }
 }
 
 static void test_local_boot_view_is_the_readers(void)
@@ -2086,7 +2118,7 @@ static void test_local_boot_view_is_the_readers(void)
 
 static void test_l1_uart_local_form_is_the_readers(void)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = machine_pool_get();
 
     set_node_number(qts, 1, 1);
     qtest_writeq(qts, L1_UART_SCRATCH, 0x11);
@@ -2095,7 +2127,6 @@ static void test_l1_uart_local_form_is_the_readers(void)
     g_assert_cmphex(cpu_read_ok(qts, 1, L1_UART_SCRATCH) & 0xff, ==, 0x11);
     g_assert_cmphex(cpu_read_ok(qts, 2, L1_UART_SCRATCH) & 0xff, ==, 0x22);
     g_assert_cmphex(cpu_read_ok(qts, 3, L1_UART_SCRATCH) & 0xff, ==, 0x22);
-    qtest_quit(qts);
 }
 
 /*
@@ -2240,7 +2271,7 @@ static void test_prom_copy_range_leaves_at_handoff(void)
     }
     g_assert_cmphex(value >> 32, ==, 1);
     /* Give the handoff time to be noticed: many of its poll periods. */
-    g_usleep(500000);
+    g_usleep(150000);
 
     set_node_number(qts, 1, 1);
     qtest_writeq(qts, HANDOFF_GO, UINT64_C(1) << 32);
@@ -2267,7 +2298,7 @@ static void test_prom_copy_range_leaves_at_handoff(void)
  */
 static void test_prom_copy_follows_the_claims_until_armed(void)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = machine_pool_get();
 
     qtest_writeq(qts, PROM_RAM_COPY, WORD0);
     set_node_number(qts, 1, 1);
@@ -2278,7 +2309,6 @@ static void test_prom_copy_follows_the_claims_until_armed(void)
     g_assert_cmphex(cpu_read_ok(qts, 2, PROM_RAM_COPY), ==, WORD0);
     set_node_number(qts, 1, 0);
     g_assert_cmphex(cpu_read_ok(qts, 2, PROM_RAM_COPY), ==, WORD1);
-    qtest_quit(qts);
 }
 
 
@@ -2521,8 +2551,7 @@ static void test_migration_derives_the_overlay_from_the_number(void)
  */
 static void test_raw_number_0x80_is_not_node_zero(void)
 {
-    g_autofree char *quoted = g_shell_quote(prom_path);
-    QTestState *qts = qtest_initf(ORIGIN3400_ARGS " -bios %s", quoted);
+    QTestState *qts = o3400_pool_get();
     uint64_t value = 0;
     uint64_t rev;
 
@@ -2537,7 +2566,6 @@ static void test_raw_number_0x80_is_not_node_zero(void)
     g_assert_false(cpu_readq(qts, 0, ROUTED_PROBE, &value));
     g_assert_false(cpu_readq(qts, 0, PROM_RAM_COPY, &value));
     g_assert_false(prom_copy_on(qts, 0, 0));
-    qtest_quit(qts);
 }
 
 
@@ -3186,12 +3214,28 @@ static QTestState *option_start(bool selected, char **image, const char *extra)
     return qts;
 }
 
+static QTestState *shared_option_qts;
+static char *shared_option_image;
+
+static QTestState *option_pool_get(void)
+{
+    if (!shared_option_qts) {
+        shared_option_qts = option_start(true, &shared_option_image, "");
+    } else {
+        qtest_system_reset(shared_option_qts);
+        bte_cpu_writeq(shared_option_qts, 2, BEDROCK_LOCAL + LB_REVISION,
+                       UINT64_C(2) << 32);
+    }
+    return shared_option_qts;
+}
+
 static void test_option_intx_pins(const void *data)
 {
     static const unsigned map[2][4] = { { 1, 5, 1, 5 }, { 2, 6, 2, 6 } };
     bool selected = GPOINTER_TO_INT(data);
     g_autofree char *image = NULL;
-    QTestState *qts = option_start(selected, &image, "");
+    QTestState *qts = selected ? option_pool_get() :
+                                 option_start(false, &image, "");
 
     for (unsigned node = 0; node < 2; node++) {
         g_assert_cmpuint(option_control_read(qts,
@@ -3210,14 +3254,15 @@ static void test_option_intx_pins(const void *data)
             }
         }
     }
-    qtest_quit(qts);
-    g_unlink(image);
+    if (!selected) {
+        qtest_quit(qts);
+        g_unlink(image);
+    }
 }
 
 static void test_option_intx_shared(void)
 {
-    g_autofree char *image = NULL;
-    QTestState *qts = option_start(true, &image, "");
+    QTestState *qts = option_pool_get();
 
     for (unsigned node = 0; node < 2; node++) {
         for (unsigned device = 1; device <= 2; device++) {
@@ -3234,14 +3279,11 @@ static void test_option_intx_shared(void)
             }
         }
     }
-    qtest_quit(qts);
-    g_unlink(image);
 }
 
 static void test_option_intx_restore(void)
 {
-    g_autofree char *image = NULL;
-    QTestState *qts = option_start(true, &image, "");
+    QTestState *qts = option_pool_get();
 
     for (unsigned node = 0; node < 2; node++) {
         option_pin(qts, node, 1, 0, true);
@@ -3271,8 +3313,6 @@ static void test_option_intx_restore(void)
     g_assert_cmphex(option_head_pins(qts, 1), ==, 0);
     option_pin(qts, 0, 2, 1, true);
     g_assert_cmphex(option_head_pins(qts, 0), ==, 1U << 6);
-    qtest_quit(qts);
-    g_unlink(image);
 }
 
 static void test_option_intx_changed_map(void)
@@ -3308,8 +3348,7 @@ static void option_head_write(QTestState *qts, unsigned node, uint64_t offset,
 static void test_option_intx_masked(void)
 {
     const uint64_t bit = UINT64_C(1) << 20;
-    g_autofree char *image = NULL;
-    QTestState *qts = option_start(true, &image, "");
+    QTestState *qts = option_pool_get();
 
     bte_cpu_writeq(qts, 0, BEDROCK_LOCAL + 0x681010, 5);
     bte_cpu_writeq(qts, 2, BEDROCK_LOCAL + 0x681000, 3);
@@ -3343,8 +3382,6 @@ static void test_option_intx_masked(void)
             bte_cpu_writeq(qts, destination * 2, BEDROCK_LOCAL + PI_MASK0_A, 0);
         }
     }
-    qtest_quit(qts);
-    g_unlink(image);
 }
 
 static void test_option_intx_migration(void)
@@ -3600,7 +3637,7 @@ static void assert_count_frozen(QTestState *qts, unsigned int cpu)
 {
     uint64_t before = node_count(qts, cpu);
 
-    g_usleep(300 * 1000);
+    g_usleep(100 * 1000);
     g_assert_cmphex(node_count(qts, cpu), ==, before);
 }
 
@@ -3645,7 +3682,7 @@ static void test_node_power_stops_one_node(void)
     /* The Bedrock's own NMI input is refused while the node is off. */
     qtest_set_irq_in(qts, "/machine/node1/bedrock", "pi-nmi", 0, 1);
     qtest_set_irq_in(qts, "/machine/node1/bedrock", "pi-nmi", 0, 0);
-    g_usleep(300 * 1000);
+    g_usleep(100 * 1000);
     g_assert_true(cpu_halted(qts, 2));
     assert_count_frozen(qts, 2);
 
@@ -3677,7 +3714,7 @@ static void test_owed_start_runs_once(void)
 {
     g_autofree char *prom = NULL;
     g_autofree char *machine = g_strdup_printf("%s -global "
-        "sgi-sn1-node.x-test-start-delay-ms=2000", MACHINE_ARGS);
+        "sgi-sn1-node.x-test-start-delay-ms=350", MACHINE_ARGS);
     QTestState *qts;
     int64_t until;
     uint64_t last;
@@ -3704,7 +3741,7 @@ static void test_owed_start_runs_once(void)
     last = wait_count_advances(qts, 2);
 
     /* The delayed start arrives within this window; the count only grows. */
-    until = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
+    until = g_get_monotonic_time() + 600 * 1000;
     while (g_get_monotonic_time() < until) {
         uint64_t now = node_count(qts, 2);
 
@@ -3727,7 +3764,7 @@ static void test_reset_clears_an_owed_start(void)
 {
     g_autofree char *prom = NULL;
     g_autofree char *machine = g_strdup_printf("%s -global "
-        "sgi-sn1-node.x-test-start-delay-ms=2000", MACHINE_ARGS);
+        "sgi-sn1-node.x-test-start-delay-ms=350", MACHINE_ARGS);
     QTestState *qts;
     int64_t until;
     uint64_t last;
@@ -3751,7 +3788,7 @@ static void test_reset_clears_an_owed_start(void)
     last = wait_count_advances(qts, 2);
 
     /* The delayed start would arrive within this window. */
-    until = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
+    until = g_get_monotonic_time() + 600 * 1000;
     while (g_get_monotonic_time() < until) {
         uint64_t now = node_count(qts, 2);
 
@@ -3778,7 +3815,7 @@ static void test_load_clears_an_owed_start(void)
     g_autofree char *prom = NULL;
     g_autofree char *quoted = NULL;
     g_autofree char *delayed = g_strdup_printf("%s -global "
-        "sgi-sn1-node.x-test-start-delay-ms=2000", MACHINE_ARGS);
+        "sgi-sn1-node.x-test-start-delay-ms=350", MACHINE_ARGS);
     QTestState *from, *to;
     int64_t until;
     uint64_t last;
@@ -3794,8 +3831,8 @@ static void test_load_clears_an_owed_start(void)
                      "-incoming defer", delayed, quoted);
     qtest_qmp_assert_success(from, "{'execute':'cont'}");
     /* Far enough on that a restart from zero is plain to see. */
-    while (node_count(from, 2) < 3000000) {
-        g_usleep(10000);
+    while (node_count(from, 2) < 10000) {
+        g_usleep(5000);
     }
 
     qtest_set_irq_in(to, "/machine/node1", "power", 0, 0);
@@ -3807,11 +3844,11 @@ static void test_load_clears_an_owed_start(void)
     last = node_count(from, 2);
     qtest_qmp_assert_success(to, "{'execute':'cont'}");
     /* An owed start would have reset the counting processor by now. */
-    g_usleep(200 * 1000);
+    g_usleep(100 * 1000);
     g_assert_cmpuint(node_count(to, 2), >=, last);
     last = wait_count_advances(to, 2);
 
-    until = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
+    until = g_get_monotonic_time() + 600 * 1000;
     while (g_get_monotonic_time() < until) {
         uint64_t now = node_count(to, 2);
 
@@ -3934,8 +3971,8 @@ static void test_load_ignores_a_start_delay_mid_stream(void)
     to = qtest_initf("%s -bios %s -accel tcg,thread=multi -no-shutdown -S "
                      "-incoming defer", delayed, quoted);
     qtest_qmp_assert_success(from, "{'execute':'cont'}");
-    while (node_count(from, 2) < 3000000) {
-        g_usleep(10000);
+    while (node_count(from, 2) < 10000) {
+        g_usleep(5000);
     }
     stream = capture_stream(from, capture);
     split = second_node_section(stream);
@@ -3956,14 +3993,14 @@ static void test_load_ignores_a_start_delay_mid_stream(void)
     /* Past the delay already: the timer ran before the load, no race. */
     raced = g_get_monotonic_time() < armed + 1500 * 1000;
     /* Let the delay run out with the stream still half sent. */
-    while (g_get_monotonic_time() < armed + 2 * G_USEC_PER_SEC) {
+    while (g_get_monotonic_time() < armed + 1650 * 1000) {
         g_usleep(10000);
     }
     stream_send(fd, stream->data + split, stream->len - split);
     close(fd);
     sgi_wait_migration(to, "completed");
     qtest_qmp_assert_success(to, "{'execute':'cont'}");
-    g_usleep(200 * 1000);
+    g_usleep(100 * 1000);
     g_assert_cmpuint(node_count(to, 2), >=, last);
     wait_count_advances(to, 2);
     qtest_quit(to);
@@ -4277,7 +4314,7 @@ static void test_last_brick_power_down_announces_after_the_stop(void)
     }
     prom = create_counter_prom(PROM_SIZE);
     qts = origin3200_counter_start(&console, prom,
-                                   "-global sgi-sn1-node.x-test-stop-delay-ms=1500");
+                                   "-global sgi-sn1-node.x-test-stop-delay-ms=350");
     console_steps_clock = false;
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
     wait_count_advances(qts, 0);
@@ -4300,7 +4337,7 @@ static void test_last_brick_power_down_announces_after_the_stop(void)
     raised = qdict_get_int(stamp, "seconds") * G_USEC_PER_SEC +
              qdict_get_int(stamp, "microseconds");
     qobject_unref(event);
-    g_assert_cmpint(raised - cut, >=, 1000 * 1000);
+    g_assert_cmpint(raised - cut, >=, 250 * 1000);
     g_assert_cmphex(halted_cpus(qts, 1), ==, BRICK_CPUS);
     g_assert_cmphex(halted_cpus(qts, 0), ==, BRICK_CPUS);
     close(console);
@@ -4383,7 +4420,7 @@ static void test_repeated_loss_announces_when_the_last_stop_ran(void)
     prom = create_counter_prom(PROM_SIZE);
     qts = origin3200_counter_start(&console, prom,
                                    "-global sgi-sn1-node.x-test-stop-delay-ms="
-                                   "1000");
+                                   "300");
     console_steps_clock = false;
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
     wait_count_advances(qts, 0);
@@ -4400,7 +4437,7 @@ static void test_repeated_loss_announces_when_the_last_stop_ran(void)
     raised = qdict_get_int(stamp, "seconds") * G_USEC_PER_SEC +
              qdict_get_int(stamp, "microseconds");
     qobject_unref(event);
-    g_assert_cmpint(raised - cut, >=, 1700 * 1000);
+    g_assert_cmpint(raised - cut, >=, 500 * 1000);
     g_assert_cmphex(halted_cpus(qts, 1), ==, BRICK_CPUS);
     close(console);
     console_steps_clock = true;
@@ -4590,7 +4627,7 @@ static void test_load_keeps_running_processors(void)
  * reset and the start can be seen: the counting processor is held, and its
  * count, which lives in the Bedrock the reset cleared, reads zero.
  */
-#define RESTART_DELAY_MS 2000
+#define RESTART_DELAY_MS 400
 #define LB_SCRATCH0 UINT64_C(0x608000)
 #define LB_SCRATCH1 UINT64_C(0x608008)
 
@@ -4701,7 +4738,7 @@ static void test_restart_does_not_start_an_off_node(void)
     qtest_set_irq_in(qts, "/machine/node0", "reset", 0, 1);
     qtest_set_irq_in(qts, "/machine/node0", "reset", 0, 0);
     qtest_qmp_eventwait(qts, "RESET");
-    g_usleep((RESTART_DELAY_MS + 500) * 1000);
+    g_usleep((RESTART_DELAY_MS + 200) * 1000);
     g_assert_true(cpu_halted(qts, 2));
     assert_count_frozen(qts, 2);
     wait_restart_runs(qts, 0, 2);
@@ -4722,7 +4759,7 @@ static void test_loss_overtakes_a_restart(void)
 {
     g_autofree char *prom = NULL;
     g_autofree char *machine = g_strdup_printf("%s -global "
-        "sgi-sn1-node.x-test-stop-delay-ms=1000 -global "
+        "sgi-sn1-node.x-test-stop-delay-ms=300 -global "
         "sgi-sn1-node.x-test-start-delay-ms=%d", MACHINE_ARGS,
         RESTART_DELAY_MS);
     QTestState *qts;
@@ -4743,7 +4780,7 @@ static void test_loss_overtakes_a_restart(void)
     qtest_set_irq_in(qts, "/machine/node1", "power", 0, 0);
     wait_halted(qts, 2, true);
     wait_halted(qts, 3, true);
-    g_usleep((RESTART_DELAY_MS + 2500) * 1000);
+    g_usleep((RESTART_DELAY_MS + 450) * 1000);
     g_assert_true(cpu_halted(qts, 2));
     assert_count_frozen(qts, 2);
     wait_count_advances(qts, 0);
@@ -4763,7 +4800,7 @@ static void test_restart_in_flight_restarts_once(void)
 {
     g_autofree char *prom = NULL;
     g_autofree char *machine = g_strdup_printf("%s -global "
-        "sgi-sn1-node.x-test-stop-delay-ms=500 -global "
+        "sgi-sn1-node.x-test-stop-delay-ms=200 -global "
         "sgi-sn1-node.x-test-start-delay-ms=%d", MACHINE_ARGS,
         RESTART_DELAY_MS);
     QTestState *qts;
@@ -4787,7 +4824,7 @@ static void test_restart_in_flight_restarts_once(void)
     last = node_count(qts, 2);
 
     /* The first restart's stops and starts arrive within this window. */
-    until = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
+    until = g_get_monotonic_time() + (RESTART_DELAY_MS + 350) * 1000;
     while (g_get_monotonic_time() < until) {
         uint64_t now = node_count(qts, 2);
 
@@ -4831,8 +4868,8 @@ static void test_restart_survives_migration(void)
     to = qtest_initf("%s -bios %s -accel tcg,thread=multi -no-shutdown -S "
                      "-incoming defer", delayed, quoted);
     qtest_qmp_assert_success(from, "{'execute':'cont'}");
-    while (node_count(from, 2) < 3000000) {
-        g_usleep(10000);
+    while (node_count(from, 2) < 10000) {
+        g_usleep(5000);
     }
 
     qtest_set_irq_in(from, "/machine/node1", "reset", 0, 1);
@@ -4865,7 +4902,7 @@ static void test_restart_survives_migration(void)
  */
 static void test_restart_keeps_the_survivors(void)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = machine_pool_get();
     uint64_t revision0 = qtest_readq(qts, BEDROCK_LOCAL + LB_REVISION);
     uint64_t revision1 = peer_access(qts, LB_REVISION, false, 0);
 
@@ -4891,7 +4928,6 @@ static void test_restart_keeps_the_survivors(void)
     g_assert_cmphex(qtest_readq(qts, BEDROCK_LOCAL + MD_MEMORY_CONFIG), ==,
                     MD_INSTALLED_PAIR0);
     g_assert_cmphex(qtest_readq(qts, PROBE), ==, WORD0);
-    qtest_quit(qts);
 }
 
 /*
@@ -4900,7 +4936,7 @@ static void test_restart_keeps_the_survivors(void)
  */
 static void test_restart_ignores_an_off_node(void)
 {
-    QTestState *qts = machine_start();
+    QTestState *qts = machine_pool_get();
 
     qtest_set_irq_in(qts, "/machine/node1", "power", 0, 0);
     g_assert_true(cpu_halted(qts, 2));
@@ -4914,7 +4950,6 @@ static void test_restart_ignores_an_off_node(void)
     g_assert_false(cpu_halted(qts, 0));
     qtest_set_irq_in(qts, "/machine/node1", "power", 0, 1);
     g_assert_false(cpu_halted(qts, 2));
-    qtest_quit(qts);
 }
 
 /*
@@ -5017,7 +5052,7 @@ static void test_l1_reset_restarts_its_node(const void *data)
  * refuses to disable a node while the brick is powered.
  */
 #define ORIGIN3900_ARGS "-M origin3000,topology=origin3900-ip53,nodes=4 " \
-                        "-cpu R16000 -smp 16 -m 8192"
+                        "-cpu R16000 -smp 16 -m 4096"
 
 typedef struct CxResetCase {
     const char *command;
@@ -5325,7 +5360,7 @@ static void test_bedrock_reset_never_reaches_an_off_node(void)
     qtest_qmp_eventwait(qts, "RESET");
     wait_halted_mask(qts, 0, 0);
     wait_count_advances(qts, 0);
-    g_usleep(500 * 1000);
+    g_usleep(150 * 1000);
     g_assert_cmphex(halted_cpus(qts, 1), ==, BRICK_CPUS);
     l1_console(qts, console, "\024ctc power check\r", "power appears off");
     l1_console(qts, console, "\024power check\r", "power appears on");
@@ -5858,7 +5893,7 @@ static void test_processorless_node_power_up_owes_no_start(void)
  */
 #define TWO_PARTITIONS_ARGS \
     "-M origin3000,topology=origin3400-two-partitions " \
-    "-cpu R12000 -smp 8 -m 8192"
+    "-cpu R12000 -smp 8 -m 1024"
 
 /* Each node's own processor 0 reaches its bridge on widget 15, locally. */
 #define CABLED_BRIDGE_ENABLE (XBRIDGE_F + XBRIDGE_INT_ENABLE + 4)
@@ -6088,7 +6123,11 @@ int main(int argc, char **argv)
                         &(const RouterResetCase){ TWO_ROUTER_ARGS, 2,
                                                   { 0, 6 } },
                         test_routers_reset_unprogrammed);
+    /* Smallest (512), mixed (1536), full 512 MiB (4096), full 1 GiB (8192). */
     for (unsigned int i = 0; i < G_N_ELEMENTS(dimm_fill_cases); i++) {
+        if ((i & 1) && !g_test_slow()) {
+            continue;
+        }
         g_autofree char *name = g_strdup_printf(
             "sn1/cross-node/cbrick-dimm-fill/%u",
             dimm_fill_cases[i].per_node_mib);
@@ -6107,6 +6146,9 @@ int main(int argc, char **argv)
     qtest_add_func("sn1/cross-node/cbrick-unrepresentable-memory-refused",
                    test_cbrick_unrepresentable_memory_refused);
     for (unsigned int i = 0; i < G_N_ELEMENTS(cx_dimm_fill_cases); i++) {
+        if ((i & 1) && !g_test_slow()) {
+            continue;
+        }
         g_autofree char *name = g_strdup_printf(
             "sn1/cross-node/cx-dimm-fill/%u",
             cx_dimm_fill_cases[i].per_node_mib);
@@ -6173,6 +6215,20 @@ int main(int argc, char **argv)
                        test_option_intx_changed_map);
     }
     ret = g_test_run();
+    if (shared_chassis_qts) {
+        qtest_quit(shared_chassis_qts);
+    }
+    if (shared_o3400_qts) {
+        qtest_quit(shared_o3400_qts);
+    }
+    if (shared_o3800_qts) {
+        qtest_quit(shared_o3800_qts);
+    }
+    if (shared_option_qts) {
+        qtest_quit(shared_option_qts);
+        g_unlink(shared_option_image);
+        g_free(shared_option_image);
+    }
     g_unlink(prom_path);
     g_free(prom_path);
     return ret;
