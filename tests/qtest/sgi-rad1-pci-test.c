@@ -1389,6 +1389,115 @@ static void test_audio_out_migration_discard(void)
     g_rmdir(dir);
 }
 
+/* The host's wav file as runs of audible (true) and silent frames. */
+static unsigned wav_runs(const char *path, bool *audible, size_t *frames,
+                         unsigned max_runs)
+{
+    g_autofree char *data = NULL;
+    gsize len;
+    unsigned runs = 0;
+
+    g_assert_true(g_file_get_contents(path, &data, &len, NULL));
+    g_assert_cmpuint(len, >, 44);
+    /* The backend's default format is 16-bit stereo, 4 bytes a frame. */
+    for (gsize at = 44; at + 4 <= len; at += 4) {
+        bool loud = ldl_le_p(data + at) != 0;
+
+        if (!runs || audible[runs - 1] != loud) {
+            g_assert_cmpuint(runs, <, max_runs);
+            audible[runs] = loud;
+            frames[runs++] = 0;
+        }
+        frames[runs - 1]++;
+    }
+    return runs;
+}
+
+/*
+ * Muting silences the host's output, however set, and leaves the card
+ * consuming at its own rate: its position moves as far in a muted phase.
+ */
+static void test_wav_mute(bool startup, const char *opts)
+{
+    g_autofree char *dir = g_dir_make_tmp("sgi-rad1-mute-XXXXXX", NULL);
+    g_autofree char *path = g_build_filename(dir, "out.wav", NULL);
+    g_autofree char *extra = g_strdup_printf("-audiodev wav,id=hostaudio,"
+                                             "path=%s%s%s", path, opts,
+                                             startup ? ",muted=on" : "");
+    bool audible[8];
+    size_t frames[8];
+    uint32_t pos[4] = { 0 };
+    uint8_t samples[4096];
+    unsigned runs;
+    uint64_t ring;
+    QDict *response;
+    Rad r;
+
+    r = rad_boot_with("sgi-rad1-audio,audiodev=hostaudio", extra);
+    ring = guest_alloc(&alloc, sizeof(samples));
+    memset(samples, 0x5a, sizeof(samples));
+    qtest_memwrite(r.qts, ring, samples, sizeof(samples));
+    chan_start(&r, &ANALOG_OUT, ring, sizeof(samples));
+    for (int phase = 0; phase < 3; phase++) {
+        bool muted = startup ? true : phase == 1;
+
+        if (!startup) {
+            qtest_qmp_assert_success(r.qts,
+                "{'execute':'qom-set','arguments':{'path':'/audiodevs/"
+                "hostaudio','property':'muted','value':%i}}", muted);
+        }
+        response = qtest_qmp(r.qts,
+            "{'execute':'qom-get','arguments':{'path':'/audiodevs/hostaudio',"
+            "'property':'muted'}}");
+        g_assert_true(qdict_get_bool(response, "return") == muted);
+        qobject_unref(response);
+        for (int i = 0; i < 20; i++) {
+            qtest_clock_step(r.qts, MS(10));
+        }
+        pos[phase + 1] = field(rd(&r, ANALOG_OUT.pos_a), 18);
+    }
+    rad_quit(&r);
+
+    runs = wav_runs(path, audible, frames, ARRAY_SIZE(audible));
+    if (startup) {
+        g_assert_cmpuint(runs, ==, 1);
+        g_assert_false(audible[0]);
+        g_assert_cmpuint(frames[0], >, 3 * 200 * 44100 / 1000 - 4410);
+    } else {
+        /* A short silent start, sound, the muted 200 ms, then sound. */
+        g_assert_cmpuint(runs, ==, 4);
+        g_assert_false(audible[0]);
+        g_assert_cmpuint(frames[0], <, 100 * 44100 / 1000);
+        g_assert_true(audible[1]);
+        g_assert_false(audible[2]);
+        g_assert_true(audible[3]);
+        g_assert_cmpuint(frames[2], >, 100 * 44100 / 1000);
+        g_assert_cmpuint(frames[0] + frames[1] + frames[2] + frames[3], >,
+                         3 * 200 * 44100 / 1000 - 4410);
+    }
+    for (int phase = 1; phase < 3; phase++) {
+        g_assert_cmpuint((pos[phase + 1] - pos[phase]) & 0x3fff, ==,
+                         (pos[1] - pos[0]) & 0x3fff);
+    }
+    g_unlink(path);
+    g_rmdir(dir);
+}
+
+static void test_wav_mute_runtime(void)
+{
+    test_wav_mute(false, "");
+}
+
+static void test_wav_mute_startup(void)
+{
+    test_wav_mute(true, "");
+}
+
+static void test_wav_mute_unmixed(void)
+{
+    test_wav_mute(false, ",out.mixing-engine=off");
+}
+
 #ifdef CONFIG_AUDIO_AAUDIO
 static void test_aaudio_output_and_mute(void)
 {
@@ -1597,6 +1706,12 @@ int main(int argc, char **argv)
                    test_audio_out_discard_trace);
     qtest_add_func("/sgi-rad1-pci/audio-out-migration-discard",
                    test_audio_out_migration_discard);
+    qtest_add_func("/sgi-rad1-pci/audio-out-wav-mute",
+                   test_wav_mute_runtime);
+    qtest_add_func("/sgi-rad1-pci/audio-out-wav-mute-startup",
+                   test_wav_mute_startup);
+    qtest_add_func("/sgi-rad1-pci/audio-out-wav-mute-unmixed",
+                   test_wav_mute_unmixed);
 #ifdef CONFIG_AUDIO_AAUDIO
     qtest_add_func("/sgi-rad1-pci/aaudio-output-and-mute",
                    test_aaudio_output_and_mute);

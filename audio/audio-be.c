@@ -253,12 +253,31 @@ AudioBackend *audio_be_new(Audiodev *dev, Error **errp)
         return NULL;
     }
 
+    be->muted = dev->muted;
     if (!AUDIO_BACKEND_GET_CLASS(be)->realize(be, dev, errp)) {
         object_unref(OBJECT(be));
         return NULL;
     }
 
     return be;
+}
+
+static bool audio_be_get_muted(Object *obj, Error **errp)
+{
+    return AUDIO_BACKEND(obj)->muted;
+}
+
+static void audio_be_set_muted(Object *obj, bool value, Error **errp)
+{
+    AUDIO_BACKEND(obj)->muted = value;
+}
+
+static void audio_be_class_init(ObjectClass *klass, const void *data)
+{
+    object_class_property_add_bool(klass, "muted", audio_be_get_muted,
+                                   audio_be_set_muted);
+    object_class_property_set_description(klass, "muted",
+        "Send silence to the host; the guest still plays at the normal rate");
 }
 
 static const TypeInfo audio_types[] = {
@@ -268,6 +287,7 @@ static const TypeInfo audio_types[] = {
         .instance_size = sizeof(AudioBackend),
         .abstract = true,
         .class_size = sizeof(AudioBackendClass),
+        .class_init = audio_be_class_init,
     },
 };
 

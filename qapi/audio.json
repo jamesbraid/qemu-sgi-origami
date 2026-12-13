@@ -492,13 +492,19 @@
 # @timer-period: timer period (in microseconds, 0: use lowest
 #     possible)
 #
+# @muted: send silence to the host instead of the guest's output.  The
+#     guest still plays at the normal rate.  Can be changed at run
+#     time through the backend's "muted" QOM property.  (default:
+#     false) (since 11.2)
+#
 # Since: 4.0
 ##
 { 'union': 'Audiodev',
   'base': {
     'id':            'str',
     'driver':        'AudiodevDriver',
-    '*timer-period': 'uint32' },
+    '*timer-period': 'uint32',
+    '*muted':        'bool' },
   'discriminator': 'driver',
   'data': {
     'none':      'AudiodevGenericOptions',

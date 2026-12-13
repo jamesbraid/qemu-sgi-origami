@@ -20,7 +20,6 @@ struct AudioAAudio {
     AudioMixengBackend parent_obj;
     AAudioVoiceOut *voice;
     char *last_error;
-    bool muted;
 };
 
 struct AAudioVoiceOut {
@@ -167,10 +166,8 @@ static size_t aaudio_write(HWVoiceOut *hw, void *buf, size_t size)
 {
     AAudioVoiceOut *voice = (AAudioVoiceOut *)hw;
     AudioAAudio *audio = AUDIO_AAUDIO(hw->s);
-    static const int16_t silence[AAUDIO_BUFFER_FRAMES * 2];
     int32_t frames = MIN(size / hw->info.bytes_per_frame, AAUDIO_BUFFER_FRAMES);
     int32_t written, count;
-    const void *samples;
     bool signal = false;
     uint64_t underruns;
 
@@ -184,8 +181,7 @@ static size_t aaudio_write(HWVoiceOut *hw, void *buf, size_t size)
             return 0;
         }
     }
-    samples = audio->muted ? silence : buf;
-    written = AAudioStream_write(voice->stream, samples, frames, 0);
+    written = AAudioStream_write(voice->stream, buf, frames, 0);
     if (written < 0) {
         aaudio_error(voice, AAudio_convertResultToText(written));
         if (!voice->reported_error) {
@@ -204,20 +200,11 @@ static size_t aaudio_write(HWVoiceOut *hw, void *buf, size_t size)
     count = AAudioStream_getXRunCount(voice->stream);
     underruns = voice->underruns + (count > 0 ? count : 0);
     if (written && trace_event_get_state_dynamic_by_id(TRACE_AAUDIO_WRITE)) {
-        signal = !buffer_is_zero(samples, written * hw->info.bytes_per_frame);
+        signal = !buffer_is_zero(buf, written * hw->info.bytes_per_frame);
     }
-    trace_aaudio_write(frames, written, audio->muted, signal, underruns);
+    trace_aaudio_write(frames, written, AUDIO_BACKEND(audio)->muted, signal,
+                       underruns);
     return written * hw->info.bytes_per_frame;
-}
-
-static bool aaudio_get_muted(Object *obj, Error **errp)
-{
-    return AUDIO_AAUDIO(obj)->muted;
-}
-
-static void aaudio_set_muted(Object *obj, bool value, Error **errp)
-{
-    AUDIO_AAUDIO(obj)->muted = value;
 }
 
 static char *aaudio_get_state(Object *obj, Error **errp)
@@ -256,8 +243,6 @@ static void audio_aaudio_class_init(ObjectClass *klass, const void *data)
     k->buffer_get_free = audio_generic_buffer_get_free;
     k->run_buffer_out = audio_generic_run_buffer_out;
     k->enable_out = aaudio_enable_out;
-    object_class_property_add_bool(klass, "muted", aaudio_get_muted,
-                                   aaudio_set_muted);
     object_class_property_add_str(klass, "output-state", aaudio_get_state,
                                   NULL);
     object_class_property_add_str(klass, "last-error", aaudio_get_error, NULL);

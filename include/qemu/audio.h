@@ -65,6 +65,9 @@ typedef struct Volume {
 
 typedef struct AudioBackend {
     Object parent_obj;
+
+    /* Silence the host output only; devices keep consuming samples. */
+    bool muted;
 } AudioBackend;
 
 typedef struct AudioBackendClass {

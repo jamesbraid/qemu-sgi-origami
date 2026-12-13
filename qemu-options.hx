@@ -857,6 +857,7 @@ DEF("audiodev", HAS_ARG, QEMU_OPTION_audiodev,
     "                Use ``-audiodev help`` to list the available drivers\n"
     "                id= identifier of the backend\n"
     "                timer-period= timer period in microseconds\n"
+    "                muted= send silence to the host (default off)\n"
     "                in|out.mixing-engine= use mixing engine to mix streams inside QEMU\n"
     "                in|out.fixed-settings= use fixed settings for host audio\n"
     "                in|out.frequency= frequency to use with fixed settings\n"
@@ -949,6 +950,12 @@ SRST
     ``timer-period=period``
         Sets the timer period used by the audio subsystem in
         microseconds. Default is 10000 (10 ms).
+
+    ``muted=on|off``
+        Send silence to the host instead of the guest's output. The
+        guest still plays at the normal rate. Can be changed while
+        running with ``qom-set`` on the backend's ``muted`` property,
+        for example at ``/audiodevs/ID``. Default is off.
 
     ``in|out.mixing-engine=on|off``
         Use QEMU's mixing engine to mix all streams inside QEMU and
