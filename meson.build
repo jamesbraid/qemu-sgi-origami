@@ -3948,11 +3948,11 @@ if have_sgi_gpu
     test('rust-sgi-engines-tests', sh,
          args: ['-c',
                 'ulimit -c unlimited 2>/dev/null; ' +
-                '"$1" test --release --locked --workspace --no-run ' +
+                '"$1" test --profile test-release --locked --workspace --no-run ' +
                 '--manifest-path "$2" --target-dir "$3" && ' +
-                'RUST_TEST_THREADS=8 "$1" test --release --locked --workspace ' +
+                'RUST_TEST_THREADS=8 "$1" test --profile test-release --locked --workspace ' +
                 '--exclude sgi-gpu-core --manifest-path "$2" --target-dir "$3" && ' +
-                'RUST_TEST_THREADS=1 "$1" test --release --locked ' +
+                'RUST_TEST_THREADS=1 "$1" test --profile test-release --locked ' +
                 '-p sgi-gpu-core --manifest-path "$2" --target-dir "$3"',
                 'sh',
                 sgi_gpu_cargo.full_path(),
@@ -3960,18 +3960,41 @@ if have_sgi_gpu
                 meson.current_build_dir() / 'cargo-sgi-test'],
          suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
          timeout: 3600)
-    foreach crate : ['ati-r300', 'psitech-rad4', 'sgi-cobalt', 'sgi-gpu']
+    foreach crate : ['ati-r300', 'psitech-rad4', 'sgi-cobalt']
       crate_dir = meson.project_source_root() / 'rust' / crate
       test('rust-' + crate + '-tests', sh,
            args: ['-c', 'ulimit -c unlimited 2>/dev/null; exec "$0" "$@"',
                   sgi_gpu_cargo.full_path(),
-                  'test', '--release', '--locked', '--manifest-path',
+                  'test', '--profile', 'test-release', '--locked', '--manifest-path',
                   crate_dir / 'Cargo.toml',
-                  '--target-dir', meson.current_build_dir() / 'cargo-sgi-test'],
+                  '--target-dir', meson.current_build_dir() / ('cargo-sgi-' + crate)],
            env: {'RUST_TEST_THREADS': '8'},
-           suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
+           suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: true,
            timeout: 3600)
     endforeach
+    # The command processor's loom models only build under --cfg loom, so the
+    # loop above never compiles them. Their own target directory keeps that
+    # flag from rebuilding the other crates' tests.
+    test('rust-sgi-pipeline-loom-tests', sh,
+         args: ['-c', 'exec "$0" "$@"',
+                sgi_gpu_cargo.full_path(),
+                'test', '--profile', 'test-release', '--locked', '--lib',
+                '--manifest-path',
+                meson.project_source_root() / 'rust/sgi-pipeline-loom/Cargo.toml',
+                '--target-dir', meson.current_build_dir() / 'cargo-sgi-loom',
+                '--', 'models::', 'gfifo::loom_tests'],
+         env: {'RUSTFLAGS': '--cfg=loom'},
+         suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: true,
+         timeout: 3600)
+    test('rust-sgi-gpu-tests', sh,
+         args: ['-c', 'ulimit -c unlimited 2>/dev/null; exec "$0" "$@"',
+                sgi_gpu_cargo.full_path(),
+                'test', '--profile', 'test-release', '--locked', '--manifest-path',
+                meson.project_source_root() / 'rust/sgi-gpu/Cargo.toml',
+                '--target-dir', meson.current_build_dir() / 'cargo-sgi-test'],
+         env: {'RUST_TEST_THREADS': '8'},
+         suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
+         timeout: 3600)
     # The GPU back end's tests are not in the default build, so the loop above
     # skips them. One at a time: they share an adapter.
     lavapipe = run_command('sh', '-c', 'ls /usr/share/vulkan/icd.d/lvp_icd*.json',
@@ -3979,27 +4002,13 @@ if have_sgi_gpu
     test('rust-sgi-cobalt-gpu-tests', sh,
          args: ['-c', 'ulimit -c unlimited 2>/dev/null; exec "$0" "$@"',
                 sgi_gpu_cargo.full_path(),
-                'test', '--release', '--locked', '--features', 'gpu',
+                'test', '--profile', 'test-release', '--locked', '--features', 'gpu',
                 '--manifest-path',
                 meson.project_source_root() / 'rust/sgi-cobalt/Cargo.toml',
                 '--target-dir', meson.current_build_dir() / 'cargo-sgi-test'],
          env: {'RUST_TEST_THREADS': '1',
                'COBALT_REQUIRE_GPU': lavapipe.returncode() == 0 ? '1' : '0'},
          suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
-         timeout: 3600)
-    # The command processor's loom models only build under --cfg loom, so the
-    # loop above never compiles them. Their own target directory keeps that
-    # flag from rebuilding the other crates' tests.
-    test('rust-sgi-pipeline-loom-tests', sh,
-         args: ['-c', 'exec "$0" "$@"',
-                sgi_gpu_cargo.full_path(),
-                'test', '--release', '--locked', '--lib',
-                '--manifest-path',
-                meson.project_source_root() / 'rust/sgi-pipeline-loom/Cargo.toml',
-                '--target-dir', meson.current_build_dir() / 'cargo-sgi-loom',
-                '--', 'models::', 'gfifo::loom_tests'],
-         env: {'RUSTFLAGS': '--cfg=loom'},
-         suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: true,
          timeout: 3600)
   endif
 endif

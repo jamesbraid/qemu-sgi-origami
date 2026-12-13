@@ -38,3 +38,9 @@ parking_lot = { version = "0.12", optional = true }
 [[example]]
 name = "cbindgen_header"
 required-features = ["header-check"]
+
+[profile.test-release]
+inherits = "release"
+opt-level = 1
+codegen-units = 16
+debug = false

@@ -12,3 +12,9 @@ members = [
     "crates/sgi-mgras",
     "crates/sgi-odyssey",
 ]
+
+[profile.test-release]
+inherits = "release"
+opt-level = 1
+codegen-units = 16
+debug = false
