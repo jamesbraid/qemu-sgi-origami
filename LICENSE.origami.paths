@@ -1385,6 +1385,7 @@ tests/unit/test-sgi-synthetic-serial.c
 tests/unit/test-sgi-video-port.c
 tests/unit/test-sgi-video-source.c
 tests/unit/test-sgi-x-gc.c
+tests/unit/test-sn-builder.c
 tests/unit/test-sn-model.c
 tests/unit/test-sn0-fabric-routed.c
 tests/unit/test-sn1-topology.c

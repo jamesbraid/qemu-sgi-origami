@@ -1289,31 +1289,13 @@ static void test_board_selection_refusals(const void *data)
 
 static void test_pic_io9_descriptor_refusals(const void *data)
 {
+    /* Representative CLI smoke checks; exhaustive preflight lives in unit test. */
     static const struct {
         const char *fault;
         const char *message;
     } cases[] = {
         { "pic-io9", "has unsupported PIC/IO9 descriptors" },
-        { "pic-host-only", "has unsupported PIC/IO9 descriptors" },
-        { "io9-with-xio-reference", "has inconsistent XIO and PCI references" },
-        { "io9-missing-pci-head", "has inconsistent XIO and PCI references" },
-        { "io9-no-pci-host", "has inconsistent XIO and PCI references" },
-        { "io9-bad-pci-host",
-          "gives I/O board 'fixture-io9' a PCI host index out of range" },
         { "io9-bad-pci-head", "has out-of-range PCI head 2" },
-        { "io9-duplicate-host-head",
-          "assigns PCI host/head pair 0/0 to multiple IO9 boards" },
-        { "pic-duplicate-xio",
-          "topology 'sn-builder-console-test' assigns XIO attachment 2 to "
-          "more than one PCI host" },
-        { "pic-xio-out-of-range",
-          "topology 'sn-builder-console-test' gives PCI host 'fixture-pic' "
-          "an XIO attachment index out of range" },
-        { "io9-empty-host-array",
-          "topology 'sn-builder-console-test' gives I/O board 'fixture-io9' "
-          "a PCI host index out of range" },
-        { "legacy-without-attachment",
-          "has inconsistent XIO and PCI references" },
     };
     char *machines[ARRAY_SIZE(cases)];
     const char *argvs[ARRAY_SIZE(cases)][14];
@@ -3306,39 +3288,22 @@ static void test_ip53_runtime_permission_refusals(void)
         const char *cpus;
         const char *cpu;
         const char *message;
-        bool qtest;
     } cases[] = {
         { "onyx350", "8G", "4", "R16000",
           "Onyx 350 runtime profile requires explicit "
-          "topology selection", false },
+          "topology selection" },
         { "tezro", "4G", "4", "R16000",
-          "Tezro runtime profile requires explicit topology selection",
-          false },
+          "Tezro runtime profile requires explicit topology selection" },
         /* The runtime profile applies by itself; there is no option. */
         { "origin350,ip53-experimental=on", "2G", "4", "R16000",
-          "ip53-experimental' not found", false },
+          "ip53-experimental' not found" },
         { "onyx4,topology=onyx4-g2n", "8G", "4", "R16000",
-          "unknown topology", false },
+          "unknown topology" },
         { "origin350,topology=origin300-pci-expansion", "2G", "4", "R16000",
-          "unknown topology", false },
-        { "sn-builder-bedrock-test,construction-fault=ip53-extra-attachment",
-          "64M", "1", "R14000",
-          "IP53 construction has unowned XIO attachment", true },
-        { "sn-builder-bedrock-test,construction-fault=ip53-extra-crossbar",
-          "64M", "1", "R14000",
-          "IP53 construction does not support XIO crossbars", true },
+          "unknown topology" },
     };
 
-    const char *bios = shared_blank_file(0x100000);
-    const char *data_path = shared_blank_file(0x800);
-    const char *clock_path = shared_blank_file(16);
-    g_autofree char *data_drive = g_strdup_printf(
-        "if=none,id=sgi-ds1742-data-fixture-io9,file=%s,format=raw,"
-        "file.locking=off", data_path);
-    g_autofree char *clock_drive = g_strdup_printf(
-        "if=none,id=sgi-ds1742-clock-fixture-io9,file=%s,format=raw,"
-        "file.locking=off", clock_path);
-    const char *argvs[G_N_ELEMENTS(cases)][22];
+    const char *argvs[G_N_ELEMENTS(cases)][12];
     RejectSpec specs[G_N_ELEMENTS(cases)];
 
     for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
@@ -3353,18 +3318,6 @@ static void test_ip53_runtime_permission_refusals(void)
         argvs[i][n++] = cases[i].cpus;
         argvs[i][n++] = "-cpu";
         argvs[i][n++] = cases[i].cpu;
-        if (cases[i].qtest) {
-            argvs[i][n++] = "-bios";
-            argvs[i][n++] = bios;
-            argvs[i][n++] = "-drive";
-            argvs[i][n++] = data_drive;
-            argvs[i][n++] = "-drive";
-            argvs[i][n++] = clock_drive;
-            argvs[i][n++] = "-qtest";
-            argvs[i][n++] = "stdio";
-            argvs[i][n++] = "-accel";
-            argvs[i][n++] = "qtest";
-        }
         argvs[i][n++] = "-display";
         argvs[i][n++] = "none";
         argvs[i][n++] = NULL;
@@ -6918,37 +6871,7 @@ static void test_ip53_missing_profile_refused_in_qtest(void)
     g_unlink(clock_path);
 }
 
-/* The check each IO9 fixture trips; any other is a position or route fault. */
-static const char *ip53_refusal(const char *fault)
-{
-    static const struct {
-        const char *fault, *message;
-    } refusals[] = {
-        { "ip53-usb-wrong-input", "has a PCI function whose interrupt input "
-          "disagrees with the route rule" },
-        { "ip53-behind-wrong-input", "has a PCI function whose interrupt "
-          "input disagrees with the route rule" },
-        { "ip53-usb-no-master", "has an nec-ohci with no nec-ehci at its "
-          "device" },
-        { "ip53-usb-wrong-pin", "has a PCI function on a pin its part does "
-          "not raise" },
-        { "ip53-intxb", "has a PCI function on a pin its part does not "
-          "raise" },
-        { "ip53-ioc4-intb", "has a PCI function on a pin its part does not "
-          "raise" },
-        { "ip53-usb-duplicate-route", "has a duplicate interrupt route" },
-        { "ip53-behind-duplicate", "has a duplicate interrupt route" },
-        { "ip53-usb-duplicate-position", "has a duplicate PCI position" },
-    };
-
-    for (size_t i = 0; i < ARRAY_SIZE(refusals); i++) {
-        if (!strcmp(fault, refusals[i].fault)) {
-            return refusals[i].message;
-        }
-    }
-    return "has incomplete PCI position or route";
-}
-
+/* Representative IP53 position CLI smoke test; full set in test-sn-builder. */
 static void test_ip53_invalid_position_refused_in_qtest(const void *data)
 {
     const char *fault = data;
@@ -6964,7 +6887,6 @@ static void test_ip53_invalid_position_refused_in_qtest(const void *data)
     g_autofree char *clock_drive = g_strdup_printf(
         "if=none,id=sgi-ds1742-clock-fixture-io9,file=%s,format=raw",
         clock_path);
-    g_autofree char *message = NULL;
     const char *args[] = {
         qtest_qemu_binary(NULL), "-M", machine, "-m", "64M", "-smp", "1",
         "-cpu", "R14000", "-nodefaults", "-drive", NULL, "-drive", NULL,
@@ -6974,9 +6896,8 @@ static void test_ip53_invalid_position_refused_in_qtest(const void *data)
 
     args[11] = data_drive;
     args[13] = clock_drive;
-    message = g_strdup_printf("IO9 board 'fixture-io9' %s",
-                              ip53_refusal(fault));
-    assert_qemu_rejects(args, message);
+    assert_qemu_rejects(args, "IO9 board 'fixture-io9' has incomplete PCI "
+                              "position or route");
     g_unlink(data_path);
     g_unlink(clock_path);
 }
@@ -10595,9 +10516,6 @@ typedef struct UnbuiltRecordCase {
 
 static const UnbuiltRecordCase unbuilt_record_cases[] = {
     { "unbuilt-no-flash", "node 'n1' has no boot flash" },
-    { "unbuilt-brick-type",
-      "module 'module-n1' names L1 brick type 'C'; brick types from the "
-      "catalogue are not built yet" },
 };
 
 static void test_unbuilt_record_refused(const void *data)
@@ -11519,56 +11437,16 @@ static void test_cx_l1_memory_board(void)
 /* The Cx-brick shapes the builder refuses before building anything. */
 static void test_cx_l1_refusals(void)
 {
-    static const struct {
-        const char *variant;
-        const char *message;
-    } cases[] = {
-        { "-node-owned", "controller 'l1-n0' has the Cx-brick L1 profile but "
-          "is not owned by its module" },
-        { "-slot-reused", "Cx-brick node 'n1' has slot 0; each board takes a "
-          "distinct slot 0 to 3" },
-        { "-slot-4", "Cx-brick node 'n1' has slot 4; each board takes a "
-          "distinct slot 0 to 3" },
-        { "-not-ip53", "module 'module-n0' lists a node that is not an IP53 "
-          "board" },
+    const char *args[] = {
+        qtest_qemu_binary(NULL), "-M",
+        "sn-builder-bedrock-test,construction-fault=ip53-cx-l1-slot-reused",
+        "-m", "48M", "-smp", "2", "-cpu", "R14000", "-bios", "/dev/null",
+        "-nodefaults", "-qtest", "stdio", "-accel", "qtest", "-display",
+        "none", "-S", NULL,
     };
 
-    char *machines[G_N_ELEMENTS(cases)];
-    const char *argvs[G_N_ELEMENTS(cases)][20];
-    RejectSpec specs[G_N_ELEMENTS(cases)];
-
-    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
-        machines[i] = g_strdup_printf(
-            "sn-builder-bedrock-test,construction-fault=ip53-cx-l1%s",
-            cases[i].variant);
-        argvs[i][0] = qtest_qemu_binary(NULL);
-        argvs[i][1] = "-M";
-        argvs[i][2] = machines[i];
-        argvs[i][3] = "-m";
-        argvs[i][4] = "48M";
-        argvs[i][5] = "-smp";
-        argvs[i][6] = "2";
-        argvs[i][7] = "-cpu";
-        argvs[i][8] = "R14000";
-        argvs[i][9] = "-bios";
-        argvs[i][10] = "/dev/null";
-        argvs[i][11] = "-nodefaults";
-        argvs[i][12] = "-qtest";
-        argvs[i][13] = "stdio";
-        argvs[i][14] = "-accel";
-        argvs[i][15] = "qtest";
-        argvs[i][16] = "-display";
-        argvs[i][17] = "none";
-        argvs[i][18] = "-S";
-        argvs[i][19] = NULL;
-        specs[i].args = argvs[i];
-        specs[i].message = cases[i].message;
-        specs[i].label = cases[i].variant;
-    }
-    assert_qemu_rejects_batch(specs, G_N_ELEMENTS(cases));
-    for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
-        g_free(machines[i]);
-    }
+    assert_qemu_rejects(args, "Cx-brick node 'n1' has slot 0; each board "
+                              "takes a distinct slot 0 to 3");
 }
 
 /* A board Bridge's interrupt enable, the low word of its doubleword. */
@@ -16255,6 +16133,7 @@ typedef struct CbrickRefusalCase {
 #define CBRICK_FIXTURE(fault) \
     "sn-builder-bedrock-test,activate=on,construction-fault=cbrick-" fault
 
+/* Non-preflight machine/device refusals plus representative CLI smoke checks. */
 static const CbrickRefusalCase cbrick_refusal_cases[] = {
     { CBRICK_FIXTURE("racks-duplicate"),
       "two L1 controllers answer rack 2, bay 10", true },
@@ -16262,109 +16141,24 @@ static const CbrickRefusalCase cbrick_refusal_cases[] = {
       "two L1 controllers answer rack 1, bay 10", false },
     { CBRICK_FIXTURE("racks-router-duplicate"),
       "two L1 controllers answer rack 1, bay 10", false },
-    { CBRICK_FIXTURE("cable-out-of-range"),
-      "XIO cable 'c0-to-ibrick' names an end out of range", false },
     { CBRICK_FIXTURE("node-cabled-twice"),
       "node 'c0' carries more than one XIO cable", true },
-    { CBRICK_FIXTURE("port-cabled-twice"),
-      "crossbar 'ibrick-xbridge' port 0xa carries more than one XIO cable",
-      false },
-    { CBRICK_FIXTURE("second-host-node"),
-      "XBridge 'ibrick-xbridge' takes one host node; node 'c1' on port 0xb "
-      "would be a second", false },
-    { CBRICK_FIXTURE("node-off-crosstown"),
-      "XIO cable 'c0-to-ibrick' meets crossbar 'ibrick-xbridge' at port 0x8; "
-      "a node's cable meets port A or B", false },
-    { CBRICK_FIXTURE("node-to-node"),
-      "XIO cable 'c0-to-ibrick' joins node 'c0' to node 'c1'; a node's "
-      "cable meets an XBridge port A or B", false },
-    { CBRICK_FIXTURE("attachments-without-cable"),
-      "crossbar 'ibrick-xbridge' has XIO attachments and no XIO cable from "
-      "a node", false },
-    { CBRICK_FIXTURE("attachment-names-other-node"),
-      "XIO attachment on crossbar 'ibrick-xbridge' names node 'c1', which "
-      "no XIO cable joins to it", false },
     { CBRICK_FIXTURE("chained-crossbars"),
       "XIO cable 'first-to-second': no reviewed contract for chained "
       "crossbars", false },
     /*
-     * The four Figure 2-24 links validate, then construction refuses
-     * them: a reused port is a validation refusal, and the crossbar
-     * revision check, which runs while the chips are created, comes
-     * before the chained-crossbar refusal.
+     * The four Figure 2-24 links validate, then construction refuses them:
+     * the crossbar revision check runs during device realize, before the
+     * chained-crossbar refusal.
      */
     { CBRICK_FIXTURE("pbrick"),
       "XIO cable 'u0-d-to-u2-d': no reviewed contract for chained "
       "crossbars", true },
-    { CBRICK_FIXTURE("pbrick-port-reused"),
-      "crossbar 'pbrick-u1' port 0x8 carries more than one XIO cable", false },
     { CBRICK_FIXTURE("pbrick-revision-mismatch"),
       "crossbar 'pbrick-u0' names revision 3; the XBridge model presents "
       "revision 2", false },
-    { CBRICK_FIXTURE("board-cabled-twice"),
-      "I/O board 'xbrick-board' carries more than one XIO cable", false },
-    { CBRICK_FIXTURE("board-attached-elsewhere"),
-      "XIO cable 'crossbar-to-board' meets I/O board 'xbrick-board' at "
-      "crossbar 'xbrick-xbridge' port 0x8, but the board's XIO attachment "
-      "is not there", false },
-    { CBRICK_FIXTURE("board-on-head"),
-      "XIO cable 'crossbar-to-board' meets crossbar 'xbrick-xbridge' at "
-      "port 0xe; a board's cable meets a link port, 0x8 to 0xd", false },
-    { CBRICK_FIXTURE("board-uncabled"),
-      "I/O board 'xbrick-board' sits at crossbar 'xbrick-xbridge' port 0x8, "
-      "which no XIO cable reaches", true },
-    { CBRICK_FIXTURE("board-preset-unbuilt"),
-      "I/O board 'xbrick-board' is cabled to crossbar 'xbrick-xbridge'; "
-      "preset 'mgras' is not built on an enclosure crossbar yet", false },
-    { CBRICK_FIXTURE("rbrick-node-port-1"),
-      "node 'c1' is cabled to router 'rbrick-router' port 1; it takes a "
-      "node only on ports 2, 3, 4, 5", true },
-    { CBRICK_FIXTURE("rbrick-node-port-6"),
-      "node 'c1' is cabled to router 'rbrick-router' port 6; it takes a "
-      "node only on ports 2, 3, 4, 5", false },
-    { CBRICK_FIXTURE("rbrick-node-port-7"),
-      "node 'c1' is cabled to router 'rbrick-router' port 7; it takes a "
-      "node only on ports 2, 3, 4, 5", false },
-    { CBRICK_FIXTURE("rbrick-node-port-8"),
-      "node 'c1' is cabled to router 'rbrick-router' port 8; it takes a "
-      "node only on ports 2, 3, 4, 5", false },
-    { CBRICK_FIXTURE("memory-node-console"),
-      "memory node 'c1' cannot be the console node", false },
-    { CBRICK_FIXTURE("memory-node-processor"),
-      "memory node 'c1' has a fitted processor", true },
-    { CBRICK_FIXTURE("memory-node-no-banks"),
-      "memory node 'c1' has no populated memory bank", false },
     { CBRICK_FIXTURE("memory-node-population"),
       "population fits processors to memory node 1", false },
-    { CBRICK_FIXTURE("module-l1-several-nodes"),
-      "controller 'l1-c0' is owned by module 'cbrick-c0', which lists 2 "
-      "nodes; no reviewed L1 attachment for several nodes", false },
-    { CBRICK_FIXTURE("module-l1-no-node"),
-      "controller 'l1-rbrick' is owned by module 'rbrick', which lists no "
-      "node to link it into", false },
-    { CBRICK_FIXTURE("pipe-without-label"),
-      "pipe 'port-b-board' on crossbar 'ibrick-xbridge' has no slot label "
-      "for a pipe to claim", false },
-    { CBRICK_FIXTURE("onboard-xbridge-node"),
-      "node 'c0' has an XBridge on its own board; only an IP35 or Cx-brick "
-      "node takes an XIO cable", true },
-    { CBRICK_FIXTURE("io8-on-host"),
-      "node 'c0' has an XIO attachment on its own board; an IP35 or "
-      "Cx-brick board has no XBridge", false },
-    { CBRICK_FIXTURE("option-intx-on-host"),
-      "IP35 node 'c0' selects an option INTx map; an IP35 board has no "
-      "option slots", false },
-    { CBRICK_FIXTURE("vbrick-with-cables"),
-      "the experimental vbrick preset is Origin 300-only, and topology "
-      "'sn-builder-bedrock-test' has XIO cables", false },
-    { CBRICK_FIXTURE("module-without-controller-record"),
-      "module 'ibrick' has controller index -1 and no controller record; "
-      "an SN1 module has a controller or is marked absent", false },
-    { CBRICK_FIXTURE("absent-controller-with-node"),
-      "module 'cbrick-c1' has controller: absent but lists a node or I/O "
-      "peer", false },
-    { CBRICK_FIXTURE("absent-controller-with-index"),
-      "module 'ibrick' has controller: absent but controller index 1", false },
     { CBRICK_FIXTURE("io7-off-head-f"),
       "I/O board 'ibrick-io7' places the IO7 at widget 14; it is on its "
       "XBridge's head F, widget 15", true },
@@ -16374,18 +16168,6 @@ static const CbrickRefusalCase cbrick_refusal_cases[] = {
     { CBRICK_FIXTURE("revision-mismatch"),
       "crossbar 'ibrick-xbridge' names revision 3; the XBridge model "
       "presents revision 2", false },
-    { "sn-builder-bedrock-test,activate=on,"
-      "construction-fault=pxbrick-second-host",
-      "XIO cable 'c0-to-enclosure' meets PIC crossbar 'enclosure-pic' at "
-      "port 0xb; only single attachment at port 0xa is built", false },
-    { "sn-builder-bedrock-test,activate=on,"
-      "construction-fault=pxbrick-origin350-host",
-      "node 'c1' is an Origin 350 compute module; it cannot be named as an "
-      "I/O attachment of PIC crossbar 'enclosure-pic'", false },
-    { "sn-builder-bedrock-test,activate=on,"
-      "construction-fault=pxbrick-outer-on-port-8",
-      "XIO cable 'middle-to-lower' meets PIC crossbar 'enclosure-pic' at "
-      "port 0x8; its outer PICs are on ports 0xc and 0xd", true },
     { "sn-builder-console-test,construction-fault=controller-absent",
       "module 'node1-cpu-module' has controller: absent, which only an SN1 "
       "topology builds", true },
@@ -16467,24 +16249,10 @@ static void test_unbuildable_rows_rejected(const void *data)
         "-m", "128M", "-smp", "1", "-cpu", "R10000",
         "-bios", "/dev/null", "-display", "none", NULL
     };
-    const char *unknown[] = {
-        qtest_qemu_binary(NULL), "-M",
-        "sn-builder-bedrock-test,activate=on,nodes=1",
-        "-m", "128M", "-smp", "1", "-bios", "/dev/null",
-        "-display", "none", NULL
-    };
 
-    {
-        const RejectSpec specs[] = {
-            { console, "topology 'sn-builder-console-test': an "
-              "I/O board needs node 1, which a node-population "
-              "row leaves out", "console-nodes-1" },
-            { unknown, "topology 'sn-builder-bedrock-test' with 1 "
-              "node board rests on evidence that does not settle "
-              "its wiring; it is not built", "bedrock-nodes-1" },
-        };
-        assert_qemu_rejects_batch(specs, ARRAY_SIZE(specs));
-    }
+    assert_qemu_rejects(console, "topology 'sn-builder-console-test': an "
+                        "I/O board needs node 1, which a node-population "
+                        "row leaves out");
 }
 
 /*
@@ -17178,13 +16946,6 @@ int main(int argc, char **argv)
     qtest_add_data_func("sn/builder/ip53-slot-zero-refused-in-qtest",
                         "ip53-slot0",
                         test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func("sn/builder/ip53-usb-wrong-input-refused-in-qtest",
-                        "ip53-usb-wrong-input",
-                        test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func(
-        "sn/builder/ip53-behind-not-a-bridge-refused-in-qtest",
-        "ip53-behind-not-a-bridge",
-        test_ip53_invalid_position_refused_in_qtest);
     if (g_test_slow()) {
         qtest_add_func("sn/builder/ip53-runtime-permission-refusals",
                        test_ip53_runtime_permission_refusals);
@@ -17273,57 +17034,8 @@ int main(int argc, char **argv)
                        test_ip53_fixture_refused_without_qtest);
         qtest_add_func("sn/builder/ip53-missing-profile-refused-in-qtest",
                        test_ip53_missing_profile_refused_in_qtest);
-        qtest_add_data_func("sn/builder/ip53-slot-five-refused-in-qtest",
-                            "ip53-slot5",
-                            test_ip53_invalid_position_refused_in_qtest);
-        qtest_add_data_func("sn/builder/ip53-slot-thirty-one-refused-in-qtest",
-                            "ip53-slot31",
-                            test_ip53_invalid_position_refused_in_qtest);
         qtest_add_func("sn/builder/ip53-usb-card-is-built",
                        test_ip53_usb_card_is_built);
-        qtest_add_data_func("sn/builder/ip53-usb-no-master-refused-in-qtest",
-                            "ip53-usb-no-master",
-                            test_ip53_invalid_position_refused_in_qtest);
-        qtest_add_data_func("sn/builder/ip53-usb-wrong-pin-refused-in-qtest",
-                            "ip53-usb-wrong-pin",
-                            test_ip53_invalid_position_refused_in_qtest);
-        qtest_add_data_func(
-            "sn/builder/ip53-usb-duplicate-route-refused-in-qtest",
-            "ip53-usb-duplicate-route",
-            test_ip53_invalid_position_refused_in_qtest);
-        qtest_add_data_func(
-            "sn/builder/ip53-usb-duplicate-position-refused-in-qtest",
-            "ip53-usb-duplicate-position",
-            test_ip53_invalid_position_refused_in_qtest);
-        qtest_add_data_func("sn/builder/ip53-intb-wrong-input-refused-in-qtest",
-                            "ip53-intxb",
-                            test_ip53_invalid_position_refused_in_qtest);
-        qtest_add_data_func("sn/builder/ip53-ioc4-intb-refused-in-qtest",
-                            "ip53-ioc4-intb",
-                            test_ip53_invalid_position_refused_in_qtest);
-        qtest_add_data_func("sn/builder/ip53-behind-wrong-pin-refused-in-qtest",
-                            "ip53-behind-wrong-pin",
-                            test_ip53_invalid_position_refused_in_qtest);
-        qtest_add_data_func(
-            "sn/builder/ip53-bridge-with-pin-refused-in-qtest",
-            "ip53-behind-bridge-with-pin",
-            test_ip53_invalid_position_refused_in_qtest);
-        qtest_add_data_func(
-            "sn/builder/ip53-behind-slot-16-refused-in-qtest",
-            "ip53-behind-slot-16",
-            test_ip53_invalid_position_refused_in_qtest);
-        qtest_add_data_func(
-            "sn/builder/ip53-behind-head-intb-wrong-input-refused-in-qtest",
-            "ip53-behind-head-intb",
-            test_ip53_invalid_position_refused_in_qtest);
-        qtest_add_data_func(
-            "sn/builder/ip53-behind-wrong-input-refused-in-qtest",
-            "ip53-behind-wrong-input",
-            test_ip53_invalid_position_refused_in_qtest);
-        qtest_add_data_func(
-            "sn/builder/ip53-behind-duplicate-refused-in-qtest",
-            "ip53-behind-duplicate",
-            test_ip53_invalid_position_refused_in_qtest);
         qtest_add_data_func(
             "sn/builder/bedrock-node-realize-propagates-error", NULL,
             test_bedrock_node_realize_propagates_error);

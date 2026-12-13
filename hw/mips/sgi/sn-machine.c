@@ -105,82 +105,6 @@
 #include "sn0.h"
 #include "origin300-pci-expansion.h"
 
-/*
- * The compiled catalogue's QAPI-generated types (qapi/sgi-machines.json) hold
- * every repeated field as a NULL-terminated linked list, where the old
- * hand-written sn-model.h used a flat array and a count; the builder
- * below still wants positional indexing (a node's own position in
- * t->nodes, a module's node by position in its own nodes list), so each
- * helper walks a list once into a freshly allocated array of pointers --
- * an index table built once per caller -- rather
- * than threading list-walk logic through every call site below. Callers
- * hold the result no longer than their own scope (g_autofree).
- */
-#define SGI_MODEL_DEFINE_LIST_ARRAY(Type, name)                             \
-static const Type **sgi_model_##name##_array(const Type##List *list,        \
-                                             size_t *count)                  \
-{                                                                            \
-    const Type##List *entry;                                                \
-    Type **array;                                                           \
-    size_t i = 0, n = 0;                                                    \
-                                                                              \
-    for (entry = list; entry; entry = entry->next) {                        \
-        n++;                                                                \
-    }                                                                       \
-    array = g_new(Type *, n ? n : 1);                                       \
-    for (entry = list; entry; entry = entry->next) {                        \
-        array[i++] = entry->value;                                          \
-    }                                                                       \
-    *count = n;                                                             \
-    return (const Type **)array;                                           \
-}
-
-SGI_MODEL_DEFINE_LIST_ARRAY(SGIModelNode, node)
-SGI_MODEL_DEFINE_LIST_ARRAY(SGIModelModule, module)
-SGI_MODEL_DEFINE_LIST_ARRAY(SGIModelRouter, router)
-SGI_MODEL_DEFINE_LIST_ARRAY(SGIModelCable, cable)
-SGI_MODEL_DEFINE_LIST_ARRAY(SGIModelCrossbar, crossbar)
-SGI_MODEL_DEFINE_LIST_ARRAY(SGIModelPciHostBridge, pci_host_bridge)
-SGI_MODEL_DEFINE_LIST_ARRAY(SGIModelXioAttachment, xio_attachment)
-SGI_MODEL_DEFINE_LIST_ARRAY(SGIModelXioSlot, xio_slot)
-SGI_MODEL_DEFINE_LIST_ARRAY(SGIModelIoBoard, io_board)
-SGI_MODEL_DEFINE_LIST_ARRAY(SGIModelPciFunction, pci_function)
-SGI_MODEL_DEFINE_LIST_ARRAY(SGIModelController, controller)
-
-static unsigned int *sgi_model_array_uint32(const uint32List *list, size_t *count)
-{
-    const uint32List *entry;
-    unsigned int *array;
-    size_t i = 0, n = 0;
-
-    for (entry = list; entry; entry = entry->next) {
-        n++;
-    }
-    array = g_new(unsigned int, n ? n : 1);
-    for (entry = list; entry; entry = entry->next) {
-        array[i++] = entry->value;
-    }
-    *count = n;
-    return array;
-}
-
-static uint64_t *sgi_model_array_uint64(const uint64List *list, size_t *count)
-{
-    const uint64List *entry;
-    uint64_t *array;
-    size_t i = 0, n = 0;
-
-    for (entry = list; entry; entry = entry->next) {
-        n++;
-    }
-    array = g_new(uint64_t, n ? n : 1);
-    for (entry = list; entry; entry = entry->next) {
-        array[i++] = entry->value;
-    }
-    *count = n;
-    return array;
-}
-
 #define TYPE_SGI_XIO_BASEIO "sgi-xio-baseio"
 #define TYPE_SGI_PCI_EXPANSION "sgi-pci-expansion"
 #define TYPE_SGI_PCI_CARRIER "sgi-pci-carrier"
@@ -1615,31 +1539,6 @@ static const SGIModelTopology *sgi_machine_chassis(MachineState *machine)
     return sgi_model_find_product_topology(smc->product, name);
 }
 
-static bool sgi_machine_preflight_io_descriptors(
-    const SGIModelTopology *t, bool allow_ip53_fixture,
-    bool allow_ip53_runtime, bool second_pic, Error **errp);
-
-/*
- * The profile a PIC host must select: the IP53 runtime profile's own when
- * that profile applies, which only a topology carrying one can.
- */
-static SGIModelPicCompatibilityProfile sgi_machine_ip53_pic_profile(
-    const SGIModelTopology *t, bool runtime)
-{
-    if (runtime) {
-        g_assert(t->ip53_runtime);
-        return t->ip53_runtime->pic_profile;
-    }
-    return SGI_MODEL_PIC_COMPATIBILITY_PROFILE_PIC_REV3_BEDROCK;
-}
-
-/* The crossbar port the node's Bedrock holds; no PIC may take it. */
-static uint8_t sgi_machine_ip53_host_widget(const SGIModelTopology *t)
-{
-    return t->ip53_runtime && t->ip53_runtime->has_host_widget ?
-           t->ip53_runtime->host_widget : 10;
-}
-
 /*
  * Whether the topology's IP53 runtime profile applies: always for a
  * catalogue topology that carries one, never for a qtest fixture topology,
@@ -1666,18 +1565,6 @@ static bool sgi_machine_ip53_runtime_policy(
     return true;
 }
 
-static bool sgi_machine_controller_module_owned(const SGIModelController *c)
-{
-    return c->has_owner && c->owner == SGI_MODEL_CONTROLLER_OWNER_MODULE;
-}
-
-/* A module-owned L1 with the Cx-brick profile: one L1 for its boards. */
-static bool sgi_machine_controller_cx(const SGIModelController *c)
-{
-    return c->has_profile &&
-           c->profile == SGI_MODEL_MODULE_L1_PROFILE_CX_BRICK;
-}
-
 /*
  * The controllers whose L1 can take an L2 link: an expansion controller's,
  * and a controller that no module owns and exactly one Bedrock node names,
@@ -1698,7 +1585,7 @@ static bool sgi_machine_l2_link_controller(const SGIMachineState *s,
     for (unsigned i = 0; i < owner; i++) {
         controller = controller->next;
     }
-    if (sgi_machine_controller_module_owned(controller->value)) {
+    if (sgi_model_controller_module_owned(controller->value)) {
         return false;
     }
     for (unsigned n = 0; node; node = node->next, n++) {
@@ -1913,7 +1800,7 @@ static bool sgi_machine_l1_link_conflicts(const SGIMachineState *s,
     }
     for (controller = t->controllers; controller;
          controller = controller->next) {
-        if (sgi_machine_controller_module_owned(controller->value)) {
+        if (sgi_model_controller_module_owned(controller->value)) {
             error_setg(errp, "a firmware L1 needs a topology with no "
                        "module-owned controller");
             return false;
@@ -2006,381 +1893,6 @@ static bool sgi_machine_validate_l1_links(SGIMachineState *s,
     return true;
 }
 
-static bool sgi_machine_node_is_memory(const SGIModelNode *node)
-{
-    return node->has_role && node->role == SGI_MODEL_NODE_ROLE_MEMORY;
-}
-
-/*
- * A memory node is a Bedrock with banks and no processor. The console
- * node runs the PROM, so it cannot be one.
- */
-static bool sgi_machine_validate_memory_node(const SGIModelTopology *t,
-                                             unsigned int index,
-                                             const SGIModelNode *n,
-                                             Error **errp)
-{
-    const uint64List *bank;
-    bool banked = false;
-
-    if (n->asic_kind != SGI_MODEL_ASIC_KIND_BEDROCK) {
-        error_setg(errp, "topology '%s' memory node '%s' is not a Bedrock "
-                   "node", t->name, n->id);
-        return false;
-    }
-    if ((int64_t)index == t->console) {
-        error_setg(errp, "topology '%s' memory node '%s' cannot be the "
-                   "console node", t->name, n->id);
-        return false;
-    }
-    for (const SGIModelCpuSlotList *slot = n->cpu_slots; slot;
-         slot = slot->next) {
-        if (slot->value->assembly) {
-            error_setg(errp, "topology '%s' memory node '%s' has a fitted "
-                       "processor", t->name, n->id);
-            return false;
-        }
-    }
-    for (bank = n->bank_mib; bank; bank = bank->next) {
-        banked |= bank->value != 0;
-    }
-    if (!banked) {
-        error_setg(errp, "topology '%s' memory node '%s' has no populated "
-                   "memory bank", t->name, n->id);
-        return false;
-    }
-    return true;
-}
-
-/*
- * A Cx-brick's L1 serves one to four IP53 node boards, each on the link
- * its slot names, so the slots must be distinct and 0 to 3.
- */
-static bool sgi_machine_validate_cx_l1(const SGIModelTopology *t,
-                                       const SGIModelController *c,
-                                       const SGIModelModule *m, Error **errp)
-{
-    g_autofree const SGIModelNode **nodes = NULL;
-    const uint32List *entry;
-    size_t node_count;
-    unsigned int seen = 0;
-
-    nodes = sgi_model_node_array(t->nodes, &node_count);
-    if (QAPI_LIST_LENGTH(m->nodes) > SGI_L1_CX_BOARDS) {
-        error_setg(errp, "topology '%s' controller '%s' is a Cx-brick L1 for "
-                   "module '%s', which lists %zu nodes; it serves one to "
-                   "four", t->name, c->id, m->id,
-                   (size_t)QAPI_LIST_LENGTH(m->nodes));
-        return false;
-    }
-    for (entry = m->nodes; entry; entry = entry->next) {
-        const SGIModelNode *n = entry->value < node_count ?
-                                nodes[entry->value] : NULL;
-
-        if (!n || !n->has_board_kind ||
-            (n->board_kind != SGI_MODEL_BOARD_KIND_IP53 &&
-             n->board_kind != SGI_MODEL_BOARD_KIND_IP53_CX)) {
-            error_setg(errp, "topology '%s' controller '%s' is a Cx-brick "
-                       "L1; module '%s' lists a node that is not an IP53 "
-                       "board", t->name, c->id, m->id);
-            return false;
-        }
-        if (n->slot >= SGI_L1_CX_BOARDS || (seen & (1u << n->slot))) {
-            error_setg(errp, "topology '%s' Cx-brick node '%s' has slot %u; "
-                       "each board takes a distinct slot 0 to 3", t->name,
-                       n->id, n->slot);
-            return false;
-        }
-        seen |= 1u << n->slot;
-    }
-    return true;
-}
-
-/*
- * Refuse catalogue records this builder cannot build yet, before anything
- * is created: a node with no boot flash, a module-owned L1 shared by
- * several nodes or by none, and a module's catalogued L1 brick type.
- * Building any of them as the nearest existing shape would show the
- * guest hardware the topology does not describe.
- */
-static bool sgi_machine_refuse_unbuilt_records(const SGIModelTopology *t,
-                                               Error **errp)
-{
-    const SGIModelNodeList *node;
-    const SGIModelModuleList *module;
-    const SGIModelControllerList *controller;
-    g_autofree const SGIModelModule **modules = NULL;
-    size_t module_count;
-    unsigned int index = 0;
-
-    modules = sgi_model_module_array(t->modules, &module_count);
-    for (node = t->nodes; node; node = node->next, index++) {
-        const SGIModelNode *n = node->value;
-
-        if (sgi_machine_node_is_memory(n) &&
-            !sgi_machine_validate_memory_node(t, index, n, errp)) {
-            return false;
-        }
-        /*
-         * Whether a memory-only board carries boot flash is unknown, so
-         * every node still needs its own.
-         */
-        if (!n->flash) {
-            error_setg(errp, "topology '%s' node '%s' has no boot flash",
-                       t->name, n->id);
-            return false;
-        }
-    }
-    for (module = t->modules; module; module = module->next) {
-        const SGIModelModule *m = module->value;
-        const SGIModelControllerList *owner = t->controllers;
-
-        for (int64_t i = 0; owner && i < m->controller_index; i++) {
-            owner = owner->next;
-        }
-        /* Only the C-brick and X-brick letters have an L1 profile. */
-        if (m->brick_type &&
-            !(m->controller_index >= 0 && owner && owner->value->l1 &&
-              owner->value->l1->has_profile &&
-              ((!strcmp(m->brick_type, "C") &&
-                owner->value->l1->profile == SGI_MODEL_L1_PROFILE_CBRICK) ||
-               (!strcmp(m->brick_type, "X") &&
-                owner->value->l1->profile == SGI_MODEL_L1_PROFILE_VBRICK) ||
-               (!strcmp(m->brick_type, "P") &&
-                owner->value->l1->profile == SGI_MODEL_L1_PROFILE_PBRICK) ||
-               (!strcmp(m->brick_type, "#") &&
-                owner->value->l1->profile == SGI_MODEL_L1_PROFILE_PXBRICK) ||
-               (!strcmp(m->brick_type, "=") &&
-                owner->value->l1->profile == SGI_MODEL_L1_PROFILE_IXBRICK)))) {
-            error_setg(errp, "topology '%s' module '%s' names L1 brick type "
-                       "'%s'; brick types from the catalogue are not built "
-                       "yet", t->name, m->id, m->brick_type);
-            return false;
-        }
-    }
-    for (controller = t->controllers; controller;
-         controller = controller->next) {
-        const SGIModelController *c = controller->value;
-        const SGIModelModule *m;
-        size_t nodes;
-
-        if (sgi_machine_controller_cx(c) &&
-            !sgi_machine_controller_module_owned(c)) {
-            error_setg(errp, "topology '%s' controller '%s' has the Cx-brick "
-                       "L1 profile but is not owned by its module", t->name,
-                       c->id);
-            return false;
-        }
-        if (!sgi_machine_controller_module_owned(c)) {
-            continue;
-        }
-        m = c->module_index < module_count ? modules[c->module_index] : NULL;
-        if (t->generation != SGI_MODEL_GENERATION_SN1 ||
-            c->kind != SGI_MODEL_CONTROLLER_KIND_L1 || !m) {
-            error_setg(errp, "topology '%s' controller '%s' is owned by its "
-                       "module, which only an SN1 module's L1 builds",
-                       t->name, c->id);
-            return false;
-        }
-        nodes = QAPI_LIST_LENGTH(m->nodes);
-        if (!nodes) {
-            error_setg(errp, "topology '%s' controller '%s' is owned by "
-                       "module '%s', which lists no node to link it into",
-                       t->name, c->id, m->id);
-            return false;
-        }
-        if (sgi_machine_controller_cx(c)) {
-            if (!sgi_machine_validate_cx_l1(t, c, m, errp)) {
-                return false;
-            }
-            continue;
-        }
-        /*
-         * Only the Cx-brick profile says how several Bedrocks reach one
-         * L1; for any other module it is unknown.
-         */
-        if (nodes > 1) {
-            error_setg(errp, "topology '%s' controller '%s' is owned by "
-                       "module '%s', which lists %zu nodes; no reviewed L1 "
-                       "attachment for several nodes", t->name, c->id, m->id,
-                       nodes);
-            return false;
-        }
-    }
-    return true;
-}
-
-/*
- * Tell apart the two readings of a module with no controller record. -1
- * with no controller field keeps its Origin 200 meaning, each node
- * carrying its own controller, which only the SN0 builder reads; every
- * SN1 node's L1 is registered under its module's controller. A module
- * marked absent has no controller at all, which only the SN1 builder
- * builds, and only for a module with no node or I/O peer to answer for.
- */
-static bool sgi_machine_validate_module_controllers(const SGIModelTopology *t,
-                                                    Error **errp)
-{
-    const SGIModelModuleList *entry;
-
-    for (entry = t->modules; entry; entry = entry->next) {
-        const SGIModelModule *m = entry->value;
-
-        if (m->has_controller) {
-            if (t->generation != SGI_MODEL_GENERATION_SN1) {
-                error_setg(errp, "topology '%s' module '%s' has controller: "
-                           "absent, which only an SN1 topology builds",
-                           t->name, m->id);
-                return false;
-            }
-            if (m->nodes || m->io_peers) {
-                error_setg(errp, "topology '%s' module '%s' has controller: "
-                           "absent but lists a node or I/O peer", t->name,
-                           m->id);
-                return false;
-            }
-            if (m->controller_index != -1) {
-                error_setg(errp, "topology '%s' module '%s' has controller: "
-                           "absent but controller index %" PRId64, t->name,
-                           m->id, m->controller_index);
-                return false;
-            }
-        } else if (t->generation == SGI_MODEL_GENERATION_SN1 &&
-                   m->controller_index < 0) {
-            error_setg(errp, "topology '%s' module '%s' has controller index "
-                       "-1 and no controller record; an SN1 module has a "
-                       "controller or is marked absent", t->name, m->id);
-            return false;
-        }
-    }
-    return true;
-}
-
-/*
- * A router that names node ports takes a node's cable only on one of
- * them. On an Origin 3000 R-brick that is ports 2 to 5, the only ones
- * whose cables carry the USB signals that reach a C-brick's L1
- * (007-4311-002 printed page 36). A cable to another router may use any
- * port. Indices and port ranges were checked with the runtime endpoints.
- */
-static bool sgi_machine_router_takes_node(const SGIModelRouter *router,
-                                          unsigned int port)
-{
-    const uint8List *entry;
-
-    if (!router->node_ports) {
-        return true;
-    }
-    for (entry = router->node_ports; entry; entry = entry->next) {
-        if (entry->value == port) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool sgi_machine_validate_router_ports(const SGIModelTopology *t,
-                                              Error **errp)
-{
-    g_autofree const SGIModelNode **nodes = NULL;
-    g_autofree const SGIModelRouter **routers = NULL;
-    const SGIModelCableList *entry;
-    const uint8List *port;
-    size_t node_count, router_count, i;
-
-    nodes = sgi_model_node_array(t->nodes, &node_count);
-    routers = sgi_model_router_array(t->routers, &router_count);
-    for (i = 0; i < router_count; i++) {
-        for (port = routers[i]->node_ports; port; port = port->next) {
-            if (port->value < 1 || port->value > SGI_SN1_ROUTER_PORTS) {
-                error_setg(errp, "router '%s' names node port %u, which it "
-                           "does not have", routers[i]->id, port->value);
-                return false;
-            }
-        }
-        for (port = routers[i]->disabled_ports; port; port = port->next) {
-            if (port->value < 1 || port->value > SGI_SN1_ROUTER_PORTS) {
-                error_setg(errp, "router '%s' disables port %u, which it "
-                           "does not have", routers[i]->id, port->value);
-                return false;
-            }
-        }
-    }
-    for (entry = t->cables; entry; entry = entry->next) {
-        for (const SGIModelLinkEndList *e = entry->value->ends; e;
-             e = e->next) {
-            const SGIModelLinkEnd *end = e->value;
-
-            if (end->kind != SGI_MODEL_LINK_END_KIND_ROUTER ||
-                end->index >= router_count) {
-                continue;
-            }
-            for (port = routers[end->index]->disabled_ports; port;
-                 port = port->next) {
-                if (port->value == end->port) {
-                    error_setg(errp, "cable '%s' ends on port %u of router "
-                               "'%s', which is disabled", entry->value->name,
-                               end->port, routers[end->index]->id);
-                    return false;
-                }
-            }
-        }
-    }
-    for (entry = t->cables; entry; entry = entry->next) {
-        const SGIModelLinkEnd *ends[2];
-
-        if (QAPI_LIST_LENGTH(entry->value->ends) != 2) {
-            continue;
-        }
-        ends[0] = entry->value->ends->value;
-        ends[1] = entry->value->ends->next->value;
-        for (unsigned int side = 0; side < 2; side++) {
-            const SGIModelLinkEnd *router = ends[side];
-            const SGIModelLinkEnd *node = ends[side ^ 1];
-            g_autoptr(GString) allowed = NULL;
-
-            if (router->kind != SGI_MODEL_LINK_END_KIND_ROUTER ||
-                node->kind != SGI_MODEL_LINK_END_KIND_NODE ||
-                router->index >= router_count || node->index >= node_count ||
-                sgi_machine_router_takes_node(routers[router->index],
-                                              router->port)) {
-                continue;
-            }
-            allowed = g_string_new(NULL);
-            for (port = routers[router->index]->node_ports; port;
-                 port = port->next) {
-                g_string_append_printf(allowed, "%s%u",
-                                       allowed->len ? ", " : "", port->value);
-            }
-            error_setg(errp, "node '%s' is cabled to router '%s' port %u; "
-                       "it takes a node only on ports %s",
-                       nodes[node->index]->id, routers[router->index]->id,
-                       router->port, allowed->str);
-            return false;
-        }
-    }
-    return true;
-}
-
-static bool sgi_machine_node_is_ip35(const SGIModelNode *node)
-{
-    return node->has_board_kind &&
-           node->board_kind == SGI_MODEL_BOARD_KIND_IP35;
-}
-
-/* A Cx-brick's IP53 node board: cabled I/O like an IP35 board's. */
-static bool sgi_machine_node_is_cx(const SGIModelNode *node)
-{
-    return node->has_board_kind &&
-           node->board_kind == SGI_MODEL_BOARD_KIND_IP53_CX;
-}
-
-/* A board whose Bedrock has no XBridge of its own and takes an XIO cable. */
-static bool sgi_machine_node_is_cabled(const SGIModelNode *node)
-{
-    return sgi_machine_node_is_ip35(node) || sgi_machine_node_is_cx(node);
-}
-
 /* The node an enclosure crossbar's XIO cable comes from, and its port. */
 static bool sgi_machine_crossbar_host(const SGIModelTopology *t,
                                       unsigned int crossbar,
@@ -2407,381 +1919,6 @@ static bool sgi_machine_crossbar_host(const SGIModelTopology *t,
     return false;
 }
 
-/* An XBridge's link ports: Crosstalk 8, 9, C and D, Crosstown2 A and B. */
-#define SGI_MACHINE_XIO_LINK_FIRST 0x8
-#define SGI_MACHINE_XIO_LINK_LAST  0xd
-
-/*
- * The presets a crossbar-to-board cable can join: XIO cards that build
- * their own widget and take its link from sgi_machine_attach_xio_card(),
- * the V-brick's VPro V12 and the InfiniteReality pipe of a G-brick, pipe
- * records that a pipe claims after machine init
- * (sgi_machine_claim_pipe_record()). The Onyx 3000 owner's guide
- * (007-4264-002, printed pages 52 and 54) puts the V12 boards behind the
- * V-brick's own midplane XBridge, and a G-brick pipe reaches a C-brick
- * only through an I-, X- or N-brick (printed pages 8 and 62). The other
- * pipes and the Origin 2000 BaseIO cards, which bind the console's
- * serial lines and flash, are not built at an enclosure crossbar port
- * until a brick contract needs them.
- */
-static bool sgi_machine_enclosure_board_preset(SGIModelIoBoardPreset preset)
-{
-    switch (preset) {
-    case SGI_MODEL_IO_BOARD_PRESET_PCI_CARRIER:
-    case SGI_MODEL_IO_BOARD_PRESET_PCI_SHOEHORN:
-    case SGI_MODEL_IO_BOARD_PRESET_MENET:
-    case SGI_MODEL_IO_BOARD_PRESET_MSCSI:
-    case SGI_MODEL_IO_BOARD_PRESET_PIC:
-    case SGI_MODEL_IO_BOARD_PRESET_ODYSSEY:
-    case SGI_MODEL_IO_BOARD_PRESET_KONA:
-        return true;
-    default:
-        return false;
-    }
-}
-
-/*
- * One cable from crossbar port @port_end to board @board_end: a link
- * port, at most one cable per board, at the place the board's own
- * attachment names, and a preset the cable loop can build.
- */
-static bool sgi_machine_validate_board_cable(
-    const SGIModelTopology *t, const SGIModelXioCable *cable,
-    const SGIModelXioEnd *board_end, const SGIModelXioEnd *port_end,
-    const SGIModelCrossbar **crossbars,
-    const SGIModelXioAttachment **attachments, size_t attachment_count,
-    const SGIModelIoBoard **boards, bool *board_cabled, Error **errp)
-{
-    const SGIModelIoBoard *board = boards[board_end->index];
-    const SGIModelCrossbar *crossbar = crossbars[port_end->index];
-    const SGIModelXioAttachment *a = NULL;
-    bool pic_crossbar = crossbar->kind == SGI_MODEL_CROSSBAR_KIND_PIC;
-
-    /*
-     * An IX-brick or PX-brick builds single attachment: its middle PIC's
-     * links to the outer PICs, 0xc and 0xd, are the only board ports.
-     */
-    if (pic_crossbar && port_end->port != 0xc && port_end->port != 0xd) {
-        error_setg(errp, "topology '%s' XIO cable '%s' meets PIC crossbar "
-                   "'%s' at port 0x%x; its outer PICs are on ports 0xc and "
-                   "0xd, and no other port has a link", t->name, cable->name,
-                   crossbar->id, port_end->port);
-        return false;
-    }
-    if (port_end->port < SGI_MACHINE_XIO_LINK_FIRST ||
-        port_end->port > SGI_MACHINE_XIO_LINK_LAST) {
-        error_setg(errp, "topology '%s' XIO cable '%s' meets crossbar '%s' "
-                   "at port 0x%x; a board's cable meets a link port, 0x%x "
-                   "to 0x%x", t->name, cable->name, crossbar->id,
-                   port_end->port, SGI_MACHINE_XIO_LINK_FIRST,
-                   SGI_MACHINE_XIO_LINK_LAST);
-        return false;
-    }
-    if (board_cabled[board_end->index]) {
-        error_setg(errp, "topology '%s' I/O board '%s' carries more than one "
-                   "XIO cable", t->name, board->id);
-        return false;
-    }
-    board_cabled[board_end->index] = true;
-    if (board->has_attachment && board->attachment < attachment_count) {
-        a = attachments[board->attachment];
-    }
-    if (!a || a->crossbar_index != (int64_t)port_end->index ||
-        a->widget != port_end->port) {
-        error_setg(errp, "topology '%s' XIO cable '%s' meets I/O board '%s' "
-                   "at crossbar '%s' port 0x%x, but the board's XIO "
-                   "attachment is not there", t->name, cable->name,
-                   board->id, crossbar->id, port_end->port);
-        return false;
-    }
-    if (board->populated &&
-        (!sgi_machine_enclosure_board_preset(board->preset) ||
-         pic_crossbar != (board->preset == SGI_MODEL_IO_BOARD_PRESET_PIC))) {
-        error_setg(errp, "topology '%s' I/O board '%s' is cabled to crossbar "
-                   "'%s'; preset '%s' is not built on an enclosure crossbar "
-                   "yet", t->name, board->id, crossbar->id,
-                   SGIModelIoBoardPreset_str(board->preset));
-        return false;
-    }
-    /* A pipe -device names the slot it claims by the record's label. */
-    if (board->populated && board->preset == SGI_MODEL_IO_BOARD_PRESET_KONA &&
-        !board->label) {
-        error_setg(errp, "topology '%s' pipe '%s' on crossbar '%s' has no "
-                   "slot label for a pipe to claim", t->name, board->id,
-                   crossbar->id);
-        return false;
-    }
-    return true;
-}
-
-/*
- * Check the XIO cables before any device exists. A cable joins an IP35
- * node's II to port A or B of an XBridge in another brick; that node
- * hosts the chip, and every attachment on the chip names it. A cable
- * from another of the chip's link ports reaches one XIO board, whose own
- * attachment sits at that port. Ranges and end counts were checked with
- * the runtime endpoints. The checks also refuse what this builder cannot
- * build honestly yet: a second host node on one XBridge, since whether
- * one chip serves hosts on A and B at once is unknown; a host cabled to
- * a router, which no Origin 3000 rule covers; and a board whose preset
- * this builder cannot join to a crossbar port
- * (sgi_machine_enclosure_board_preset()). A cable
- * between two crossbars is checked like any other, then refused when the
- * cables are built (sgi_machine_build_board_cables()).
- */
-static bool sgi_machine_validate_xio_cables(const SGIModelTopology *t,
-                                            Error **errp)
-{
-    g_autofree const SGIModelNode **nodes = NULL;
-    g_autofree const SGIModelCrossbar **crossbars = NULL;
-    g_autofree const SGIModelXioAttachment **attachments = NULL;
-    g_autofree const SGIModelIoBoard **boards = NULL;
-    g_autofree bool *node_cabled = NULL;
-    g_autofree bool *port_cabled = NULL;
-    g_autofree bool *chained = NULL;
-    g_autofree int64_t *host = NULL;
-    g_autofree bool *board_cabled = NULL;
-    bool ip53 = false;
-    const SGIModelXioCableList *entry;
-    size_t node_count, crossbar_count, attachment_count, board_count, i;
-
-    nodes = sgi_model_node_array(t->nodes, &node_count);
-    crossbars = sgi_model_crossbar_array(t->crossbars, &crossbar_count);
-    attachments = sgi_model_xio_attachment_array(t->xio_attachments,
-                                                 &attachment_count);
-    boards = sgi_model_io_board_array(t->io_boards, &board_count);
-    if (t->generation != SGI_MODEL_GENERATION_SN1) {
-        if (t->xio_cables) {
-            error_setg(errp, "topology '%s' has XIO cables, which only an "
-                       "SN1 topology builds", t->name);
-            return false;
-        }
-        return true;
-    }
-    node_cabled = g_new0(bool, MAX(node_count, 1));
-    port_cabled = g_new0(bool, MAX(crossbar_count, 1) * SGI_XIO_WIDGETS);
-    chained = g_new0(bool, MAX(crossbar_count, 1));
-    board_cabled = g_new0(bool, MAX(board_count, 1));
-    host = g_new(int64_t, MAX(crossbar_count, 1));
-    for (i = 0; i < MAX(crossbar_count, 1); i++) {
-        host[i] = -1;
-    }
-
-    for (entry = t->xio_cables; entry; entry = entry->next) {
-        const SGIModelXioCable *cable = entry->value;
-        const SGIModelXioEnd *ends[2] = {
-            cable->ends->value, cable->ends->next->value,
-        };
-        const SGIModelXioEnd *node_end = NULL, *peer_end = NULL;
-
-        for (unsigned int side = 0; side < 2; side++) {
-            const SGIModelXioEnd *end = ends[side];
-
-            if (end->kind == SGI_MODEL_XIO_END_KIND_CROSSBAR) {
-                bool *used;
-
-                if (end->port >= SGI_XIO_WIDGETS) {
-                    error_setg(errp, "topology '%s' XIO cable '%s' names "
-                               "crossbar port 0x%x, past a crossbar's ports",
-                               t->name, cable->name, end->port);
-                    return false;
-                }
-                used = &port_cabled[end->index * SGI_XIO_WIDGETS + end->port];
-                if (*used) {
-                    error_setg(errp, "topology '%s' crossbar '%s' port 0x%x "
-                               "carries more than one XIO cable", t->name,
-                               crossbars[end->index]->id, end->port);
-                    return false;
-                }
-                *used = true;
-            } else if (end->kind == SGI_MODEL_XIO_END_KIND_NODE) {
-                if (node_cabled[end->index]) {
-                    error_setg(errp, "topology '%s' node '%s' carries more "
-                               "than one XIO cable", t->name,
-                               nodes[end->index]->id);
-                    return false;
-                }
-                node_cabled[end->index] = true;
-                if (!node_end) {
-                    node_end = end;
-                    peer_end = ends[side ^ 1];
-                }
-            }
-        }
-        if (node_end) {
-            const SGIModelNode *node = nodes[node_end->index];
-
-            switch (peer_end->kind) {
-            case SGI_MODEL_XIO_END_KIND_NODE:
-                error_setg(errp, "topology '%s' XIO cable '%s' joins node "
-                           "'%s' to node '%s'; a node's cable meets an "
-                           "XBridge port A or B", t->name, cable->name,
-                           node->id, nodes[peer_end->index]->id);
-                return false;
-            case SGI_MODEL_XIO_END_KIND_IO_BOARD:
-                error_setg(errp, "topology '%s' XIO cable '%s' joins node "
-                           "'%s' to I/O board '%s'; a node's cable meets an "
-                           "XBridge port A or B", t->name, cable->name,
-                           node->id, boards[peer_end->index]->id);
-                return false;
-            default:
-                break;
-            }
-            if (crossbars[peer_end->index]->kind ==
-                SGI_MODEL_CROSSBAR_KIND_PIC) {
-                if (node->has_board_kind &&
-                    node->board_kind == SGI_MODEL_BOARD_KIND_IP53) {
-                    error_setg(errp, "topology '%s' node '%s' is an Origin "
-                               "350 compute module; it cannot be named as "
-                               "an I/O attachment of PIC crossbar '%s'",
-                               t->name, node->id,
-                               crossbars[peer_end->index]->id);
-                    return false;
-                }
-                if (peer_end->port != 0xa) {
-                    error_setg(errp, "topology '%s' XIO cable '%s' meets PIC "
-                               "crossbar '%s' at port 0x%x; only single "
-                               "attachment at port 0xa is built, and no "
-                               "contract gives dual attachment", t->name,
-                               cable->name, crossbars[peer_end->index]->id,
-                               peer_end->port);
-                    return false;
-                }
-            }
-            if (!sgi_machine_node_is_cabled(node)) {
-                error_setg(errp, "topology '%s' node '%s' has an XBridge on "
-                           "its own board; only an IP35 or Cx-brick node "
-                           "takes an XIO cable", t->name, node->id);
-                return false;
-            }
-            if (peer_end->port != 0xa && peer_end->port != 0xb) {
-                error_setg(errp, "topology '%s' XIO cable '%s' meets crossbar "
-                           "'%s' at port 0x%x; a node's cable meets port A "
-                           "or B", t->name, cable->name,
-                           crossbars[peer_end->index]->id, peer_end->port);
-                return false;
-            }
-            if (host[peer_end->index] >= 0) {
-                error_setg(errp, "topology '%s' XBridge '%s' takes one host "
-                           "node; node '%s' on port 0x%x would be a second",
-                           t->name, crossbars[peer_end->index]->id, node->id,
-                           peer_end->port);
-                return false;
-            }
-            host[peer_end->index] = node_end->index;
-        } else if (ends[0]->kind == SGI_MODEL_XIO_END_KIND_CROSSBAR &&
-                   ends[1]->kind == SGI_MODEL_XIO_END_KIND_CROSSBAR) {
-            chained[ends[0]->index] = chained[ends[1]->index] = true;
-        } else if (ends[0]->kind == SGI_MODEL_XIO_END_KIND_CROSSBAR ||
-                   ends[1]->kind == SGI_MODEL_XIO_END_KIND_CROSSBAR) {
-            bool board_first = ends[0]->kind == SGI_MODEL_XIO_END_KIND_IO_BOARD;
-
-            if (!sgi_machine_validate_board_cable(
-                    t, cable, ends[!board_first], ends[board_first],
-                    crossbars, attachments, attachment_count, boards,
-                    board_cabled, errp)) {
-                return false;
-            }
-        } else {
-            error_setg(errp, "topology '%s' XIO cable '%s' joins two I/O "
-                       "boards", t->name, cable->name);
-            return false;
-        }
-    }
-
-    /* An IP53 topology's crossbar records are refused by its own rules. */
-    for (i = 0; i < node_count; i++) {
-        ip53 |= nodes[i]->has_board_kind &&
-                nodes[i]->board_kind == SGI_MODEL_BOARD_KIND_IP53;
-    }
-    for (i = 0; !ip53 && i < crossbar_count; i++) {
-        bool attached = false;
-
-        for (size_t a = 0; a < attachment_count; a++) {
-            attached |= attachments[a]->crossbar_index == (int64_t)i;
-        }
-        if (crossbars[i]->kind != SGI_MODEL_CROSSBAR_KIND_XBRIDGE &&
-            crossbars[i]->kind != SGI_MODEL_CROSSBAR_KIND_PIC) {
-            error_setg(errp, "topology '%s' crossbar '%s' is not an XBridge; "
-                       "an SN1 crossbar record is an I/O brick's XBridge",
-                       t->name, crossbars[i]->id);
-            return false;
-        }
-        if (host[i] < 0 && !chained[i]) {
-            error_setg(errp, "topology '%s' crossbar '%s' has %sno XIO cable "
-                       "from a node", t->name, crossbars[i]->id,
-                       attached ? "XIO attachments and " : "");
-            return false;
-        }
-    }
-    for (i = 0; i < attachment_count; i++) {
-        const SGIModelXioAttachment *a = attachments[i];
-
-        if (a->crossbar_index < 0) {
-            if (a->node_index < node_count &&
-                sgi_machine_node_is_cabled(nodes[a->node_index])) {
-                error_setg(errp, "topology '%s' node '%s' has an XIO "
-                           "attachment on its own board; an IP35 or "
-                           "Cx-brick board has no XBridge", t->name,
-                           nodes[a->node_index]->id);
-                return false;
-            }
-            continue;
-        }
-        if (ip53) {
-            continue;
-        }
-        if ((size_t)a->crossbar_index >= crossbar_count ||
-            a->node_index >= node_count) {
-            error_setg(errp, "topology '%s' XIO attachment %zu names a "
-                       "crossbar or node out of range", t->name, i);
-            return false;
-        }
-        if (host[a->crossbar_index] != a->node_index) {
-            error_setg(errp, "topology '%s' XIO attachment on crossbar '%s' "
-                       "names node '%s', which no XIO cable joins to it",
-                       t->name, crossbars[a->crossbar_index]->id,
-                       nodes[a->node_index]->id);
-            return false;
-        }
-    }
-    for (i = 0; !ip53 && i < board_count; i++) {
-        const SGIModelXioAttachment *a;
-
-        if (!boards[i]->has_attachment ||
-            boards[i]->attachment >= attachment_count || board_cabled[i]) {
-            continue;
-        }
-        a = attachments[boards[i]->attachment];
-        if (a->crossbar_index >= 0 && a->widget >= SGI_MACHINE_XIO_LINK_FIRST &&
-            a->widget <= SGI_MACHINE_XIO_LINK_LAST) {
-            error_setg(errp, "topology '%s' I/O board '%s' sits at crossbar "
-                       "'%s' port 0x%x, which no XIO cable reaches", t->name,
-                       boards[i]->id, crossbars[a->crossbar_index]->id,
-                       a->widget);
-            return false;
-        }
-    }
-    for (i = 0; i < node_count; i++) {
-        if (sgi_machine_node_is_ip35(nodes[i]) &&
-            nodes[i]->has_option_intx_map) {
-            error_setg(errp, "topology '%s' IP35 node '%s' selects an option "
-                       "INTx map; an IP35 board has no option slots",
-                       t->name, nodes[i]->id);
-            return false;
-        }
-    }
-    for (i = 0; t->xio_cables && i < board_count; i++) {
-        if (boards[i]->populated &&
-            boards[i]->preset == SGI_MODEL_IO_BOARD_PRESET_VBRICK) {
-            error_setg(errp, "the experimental vbrick preset is Origin "
-                       "300-only, and topology '%s' has XIO cables", t->name);
-            return false;
-        }
-    }
-    return true;
-}
-
 /*
  * The topology this machine builds: the chassis topology= names, with
  * the node-population row nodes= selects, or its largest by default. A
@@ -2796,15 +1933,18 @@ static const SGIModelTopology *sgi_machine_resolve(MachineState *machine,
     bool allow_ip53_runtime;
     bool allow_ip53_fixture = smc->test_topology && qtest_enabled();
 
+    QEMU_BUILD_BUG_ON(SGI_MODEL_L1_CX_BOARDS != SGI_L1_CX_BOARDS);
+    QEMU_BUILD_BUG_ON(SGI_MODEL_SN1_ROUTER_PORTS != SGI_SN1_ROUTER_PORTS);
+    QEMU_BUILD_BUG_ON(SGI_MODEL_XIO_WIDGETS != SGI_XIO_WIDGETS);
     if (!chassis) {
         error_setg(errp, "unknown topology");
         return NULL;
     }
     if (!sgi_model_check_runtime_endpoints(chassis, errp) ||
-        !sgi_machine_refuse_unbuilt_records(chassis, errp) ||
-        !sgi_machine_validate_module_controllers(chassis, errp) ||
-        !sgi_machine_validate_xio_cables(chassis, errp) ||
-        !sgi_machine_validate_router_ports(chassis, errp) ||
+        !sgi_model_refuse_unbuilt_records(chassis, errp) ||
+        !sgi_model_validate_module_controllers(chassis, errp) ||
+        !sgi_model_validate_xio_cables(chassis, errp) ||
+        !sgi_model_validate_router_ports(chassis, errp) ||
         !sgi_machine_ip53_runtime_policy(
             s, smc, chassis, &allow_ip53_runtime, errp)) {
         return NULL;
@@ -2830,7 +1970,7 @@ static const SGIModelTopology *sgi_machine_resolve(MachineState *machine,
             }
         }
     }
-    if (!s->view || !sgi_machine_preflight_io_descriptors(
+    if (!s->view || !sgi_model_preflight_io_descriptors(
             s->view, allow_ip53_fixture, allow_ip53_runtime,
             !g_strcmp0(smc->product, "tezro") ||
             !g_strcmp0(smc->product, "onyx4"), errp)) {
@@ -3266,69 +2406,6 @@ static char *sgi_machine_accepted_totals(const char *product,
 }
 
 /*
- * The per-node memory sizes this node accepts, per
- * SGIModelNode.accepted-memory-mib: a present list is the DIMM kit
- * sizes the node accepts, and an absent one means the node's own
- * shipped bank-mib total is the only accepted size, not an open
- * fitting rule. A selected processor @option replaces either with its
- * own list, since the processor clock decides which banks the PROM keeps.
- */
-static uint64_t *sgi_machine_node_accepted_mib(
-    const SGIModelNode *node, const SGIModelProcessorOption *option,
-    size_t *count)
-{
-    g_autofree uint64_t *bank_mib = NULL;
-    uint64_t *shipped;
-    size_t bank_count, bank;
-
-    if (option) {
-        return sgi_model_array_uint64(option->accepted_memory_mib, count);
-    }
-    if (node->accepted_memory_mib) {
-        return sgi_model_array_uint64(node->accepted_memory_mib, count);
-    }
-    bank_mib = sgi_model_array_uint64(node->bank_mib, &bank_count);
-    shipped = g_new0(uint64_t, 1);
-    for (bank = 0; bank < bank_count; bank++) {
-        *shipped += bank_mib[bank];
-    }
-    *count = 1;
-    return shipped;
-}
-
-/*
- * The first node that does not accept the per-node memory size (-m split
- * evenly across every node), or NULL when every node accepts it.
- */
-static const SGIModelNode *sgi_machine_refuse_memory_population(
-    const SGIModelTopology *t, const SGIModelProcessorOption *option,
-    uint64_t per_node_mib)
-{
-    g_autofree const SGIModelNode **nodes = NULL;
-    size_t node_count, node_index;
-
-    nodes = sgi_model_node_array(t->nodes, &node_count);
-    for (node_index = 0; node_index < node_count; node_index++) {
-        size_t accepted_count, i;
-        g_autofree uint64_t *accepted =
-            sgi_machine_node_accepted_mib(nodes[node_index], option,
-                                          &accepted_count);
-        bool found = false;
-
-        for (i = 0; i < accepted_count; i++) {
-            if (accepted[i] == per_node_mib) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            return nodes[node_index];
-        }
-    }
-    return NULL;
-}
-
-/*
  * An IP35 node asked for a size other than its model's fit gets the DIMM
  * pairs that make it; the model's own size keeps the model's banks.
  */
@@ -3357,23 +2434,6 @@ static bool sgi_machine_fit_ip35_banks(const SGIModelTopology *t,
     }
     sn1_node_set_installed_banks(node, banks);
     return true;
-}
-
-/* "64, 128 or 256": a node's accepted memory sizes, for a refusal message. */
-static char *sgi_machine_accepted_memory(
-    const SGIModelNode *node, const SGIModelProcessorOption *option)
-{
-    GString *out = g_string_new(NULL);
-    size_t count, i;
-    g_autofree uint64_t *accepted =
-        sgi_machine_node_accepted_mib(node, option, &count);
-
-    for (i = 0; i < count; i++) {
-        g_string_append_printf(out, "%s%" PRIu64,
-                               i == 0 ? "" : i + 1 == count ? " or " : ", ",
-                               accepted[i]);
-    }
-    return g_string_free(out, false);
 }
 
 /* ---- possible_cpu_arch_ids and friends ---- */
@@ -5332,7 +4392,7 @@ static bool sgi_machine_supply_cx_l1(SGIMachineState *s,
         const SGIModelNode *n = nodes[entry->value];
 
         boards |= 1u << n->slot;
-        if (!sgi_machine_node_is_memory(n)) {
+        if (!sgi_model_node_is_memory(n)) {
             compute |= 1u << n->slot;
         }
     }
@@ -5408,7 +4468,7 @@ static bool sgi_machine_supply_module_l1s(SGIMachineState *s,
         Object *container;
         DeviceState *l1;
 
-        if (!sgi_machine_controller_module_owned(c)) {
+        if (!sgi_model_controller_module_owned(c)) {
             continue;
         }
         g_assert(c->module_index < module_count);
@@ -5420,7 +4480,7 @@ static bool sgi_machine_supply_module_l1s(SGIMachineState *s,
         l1 = qdev_new(TYPE_SGI_L1);
         object_property_add_child(container, "l1", OBJECT(l1));
         object_unref(OBJECT(l1));
-        if (sgi_machine_controller_cx(c)) {
+        if (sgi_model_controller_cx(c)) {
             if (!sgi_machine_supply_cx_l1(s, t, c, m, l1, errp)) {
                 return false;
             }
@@ -5574,7 +4634,7 @@ static bool sgi_machine_create_pic_hosts(SGIMachineState *s,
                                host->compatibility_profile);
             qdev_prop_set_bit(DEVICE(pic), "test-fixture", false);
             qdev_prop_set_uint8(DEVICE(pic), "pxbow-host-widget",
-                                sgi_machine_ip53_host_widget(t));
+                                sgi_model_ip53_host_widget(t));
             qdev_prop_set_uint8(DEVICE(pic), "pxbow-pic-widget",
                                 attachment->widget);
             for (board_entry = t->io_boards; board_entry;
@@ -5758,139 +4818,6 @@ static bool sgi_machine_ds1742_backing(SGIMachineState *s,
     return true;
 }
 
-/* The IO9's PCI parts; `bridge` is the fact `behind` placement reads. */
-typedef struct SGIIO9PciKind {
-    SGIModelPciFunctionKind kind;
-    const char *type;
-    uint8_t revision;
-    bool bridge;
-} SGIIO9PciKind;
-
-static const SGIIO9PciKind sgi_io9_pci_kinds[] = {
-    { SGI_MODEL_PCI_FUNCTION_KIND_IOC4, "sgi-ioc4", 0x53, false },
-    { SGI_MODEL_PCI_FUNCTION_KIND_ISP12160, "qlogic-isp12160", 0x06, false },
-    { SGI_MODEL_PCI_FUNCTION_KIND_BCM5701, "bcm570x", 0x00, false },
-    { SGI_MODEL_PCI_FUNCTION_KIND_TI_PCI2050, "ti-pci2050", 0x01, true },
-    { SGI_MODEL_PCI_FUNCTION_KIND_ICE1724, "sgi-dm8", 0x01, false },
-    { SGI_MODEL_PCI_FUNCTION_KIND_NEC_OHCI, "nec-ohci", 0x43, false },
-    { SGI_MODEL_PCI_FUNCTION_KIND_NEC_EHCI, "nec-ehci", 0x04, false },
-};
-
-static const SGIIO9PciKind *sgi_io9_pci_kind(SGIModelPciFunctionKind kind)
-{
-    for (size_t i = 0; i < ARRAY_SIZE(sgi_io9_pci_kinds); i++) {
-        if (sgi_io9_pci_kinds[i].kind == kind) {
-            return &sgi_io9_pci_kinds[i];
-        }
-    }
-    return NULL;
-}
-
-/* The bridge @function sits behind: a bridge-kind function listed before it. */
-static const SGIModelPciFunction *sgi_io9_bridge_of(
-    const SGIModelIoBoard *board, const SGIModelPciFunction *function)
-{
-    const SGIModelPciFunctionList *entry;
-
-    for (entry = board->pci_functions; entry && entry->value != function;
-         entry = entry->next) {
-        const SGIModelPciFunction *other = entry->value;
-        const SGIIO9PciKind *kind = sgi_io9_pci_kind(other->kind);
-
-        if (kind && kind->bridge && !other->has_behind &&
-            other->has_pci_device && other->pci_device == function->behind) {
-            return other;
-        }
-    }
-    return NULL;
-}
-
-/*
- * The head input INTx @pin of @device reaches, as the generator computes it:
- * device - 1, plus 4 for INTB and INTD, an approximation for those (pic.rst).
- */
-static unsigned sgi_io9_pic_input(unsigned device, unsigned pin)
-{
-    unsigned slot = device - 1;
-
-    QEMU_BUILD_BUG_ON(SGI_MODEL_PCI_INTX_PIN_INTA != 0 ||
-                      SGI_MODEL_PCI_INTX_PIN_INTB != 1);
-    return pin & 1 ? (slot + 4) & 7 : slot;
-}
-
-/* How many functions of @board sit at @function's device on the same bus. */
-static unsigned sgi_io9_functions_at(const SGIModelIoBoard *board,
-                                     const SGIModelPciFunction *function)
-{
-    const SGIModelPciFunctionList *entry;
-    unsigned count = 0;
-
-    for (entry = board->pci_functions; entry; entry = entry->next) {
-        const SGIModelPciFunction *other = entry->value;
-
-        count += other->has_behind == function->has_behind &&
-                 other->behind == function->behind &&
-                 other->pci_device == function->pci_device;
-    }
-    return count;
-}
-
-/* The nec-ehci at @ohci's device, the controller the OHCI is a companion of. */
-static const SGIModelPciFunction *sgi_io9_ehci_of(
-    const SGIModelIoBoard *board, const SGIModelPciFunction *ohci)
-{
-    const SGIModelPciFunctionList *entry;
-
-    for (entry = board->pci_functions; entry; entry = entry->next) {
-        const SGIModelPciFunction *other = entry->value;
-
-        if (other->kind == SGI_MODEL_PCI_FUNCTION_KIND_NEC_EHCI &&
-            !other->has_behind && other->pci_device == ohci->pci_device) {
-            return other;
-        }
-    }
-    return NULL;
-}
-
-/* The pin a part raises: INTA, OHCI function n INT(n + 1), EHCI INTC. */
-static bool sgi_io9_pin_ok(const SGIModelPciFunction *function)
-{
-    switch (function->kind) {
-    case SGI_MODEL_PCI_FUNCTION_KIND_NEC_OHCI:
-        return function->pci_function <= 1 && !function->has_behind &&
-               (unsigned)function->intx_pin == function->pci_function;
-    case SGI_MODEL_PCI_FUNCTION_KIND_NEC_EHCI:
-        return !function->has_behind &&
-               function->intx_pin == SGI_MODEL_PCI_INTX_PIN_INTC;
-    default:
-        return function->intx_pin == SGI_MODEL_PCI_INTX_PIN_INTA;
-    }
-}
-
-/* The head input a function's route reaches, behind a bridge or not. */
-static unsigned sgi_io9_route_input(const SGIModelPciFunction *function)
-{
-    return function->has_behind ?
-        sgi_io9_pic_input(function->behind, function->head_pin) :
-        sgi_io9_pic_input(function->pci_device, function->intx_pin);
-}
-
-/* The pin a bridged function shows its head: the swizzle, as the generator. */
-static unsigned sgi_io9_head_pin(const SGIModelPciFunction *function)
-{
-    QEMU_BUILD_BUG_ON(SGI_MODEL_PCI_INTX_PIN_INTA != 0 ||
-                      SGI_MODEL_PCI_INTX_PIN_INTD != 3);
-    return ((unsigned)function->intx_pin + function->pci_device) % 4;
-}
-
-/* The head's INTx line @function raises, through its bridge if behind one. */
-static unsigned sgi_io9_irq_line(const SGIModelPciFunction *function)
-{
-    return function->has_behind ?
-           function->behind * 4 + function->head_pin :
-           function->pci_device * 4 + function->intx_pin;
-}
-
 /*
  * The IO9's BCM5701 takes its -nic backend and the board's station
  * address: mac=, or the shared SGI default, plus the onboard Ethernets
@@ -6007,8 +4934,8 @@ static bool sgi_io9_wire_intx(SGIMachineState *s, const SGIModelIoBoard *board,
     } else {
         sink = qdev_get_gpio_in(head, input);
     }
-    qdev_connect_gpio_out_named(head, "pci-intx", sgi_io9_irq_line(function),
-                                sink);
+    qdev_connect_gpio_out_named(head, "pci-intx",
+                                sgi_model_io9_irq_line(function), sink);
     return true;
 }
 
@@ -6026,7 +4953,7 @@ static bool sgi_machine_build_io9_function(
     DeviceState *head = sgi_pic_head_device(pic, board->pci_head);
     PCIBus *bus = sgi_pic_pci_bus(pic, board->pci_head);
     PCIDevice *pci;
-    const SGIIO9PciKind *kind = sgi_io9_pci_kind(function->kind);
+    const SGIModelIo9PciKind *kind = sgi_model_io9_pci_kind(function->kind);
     g_autofree char *child_name = NULL;
     const char *masterbus = NULL;
 
@@ -6056,7 +4983,8 @@ static bool sgi_machine_build_io9_function(
     }
     if (function->kind == SGI_MODEL_PCI_FUNCTION_KIND_NEC_OHCI) {
         /* The EHCI is built first, so its bus is the OHCI's master. */
-        const SGIModelPciFunction *master = sgi_io9_ehci_of(board, function);
+        const SGIModelPciFunction *master =
+            sgi_model_io9_ehci_of(board, function);
         PCIDevice *ehci = master ? pci_find_device(bus, 0,
             PCI_DEVFN(master->pci_device, master->pci_function)) : NULL;
 
@@ -6071,7 +4999,7 @@ static bool sgi_machine_build_io9_function(
     object_property_add_child(OBJECT(s), child_name, OBJECT(pci));
     pci->devfn = PCI_DEVFN(function->pci_device, function->pci_function);
     /* QEMU refuses function 1 to 7 beside a function 0 that is not set. */
-    if (sgi_io9_functions_at(board, function) > 1) {
+    if (sgi_model_io9_functions_at(board, function) > 1) {
         qdev_prop_set_bit(DEVICE(pci), "multifunction", true);
     }
     if (masterbus) {
@@ -6226,8 +5154,8 @@ static bool sgi_machine_build_pic_io9(SGIMachineState *s,
         }
         for (function_entry = board->pci_functions; function_entry;
              function_entry = function_entry->next) {
-            const SGIIO9PciKind *kind =
-                sgi_io9_pci_kind(function_entry->value->kind);
+            const SGIModelIo9PciKind *kind =
+                sgi_model_io9_pci_kind(function_entry->value->kind);
 
             if (kind && !kind->bridge) {
                 wiring.routes[function_entry->value->pic_input]++;
@@ -8097,7 +7025,7 @@ static bool sgi_machine_ip53_fingerprint(
     sgi_machine_fingerprint_u8(checksum, runtime_permission);
     sgi_machine_fingerprint_u32(checksum, runtime_permission ? 1 : 0);
     sgi_machine_fingerprint_u32(checksum, runtime_permission ?
-                                sgi_machine_ip53_host_widget(t) : 0);
+                                sgi_model_ip53_host_widget(t) : 0);
     sgi_machine_fingerprint_u32(checksum,
                                 runtime_permission ? pxbow_revision : 0);
     sgi_machine_fingerprint_string(checksum, t->product ? t->product : "");
@@ -8617,7 +7545,7 @@ static bool sgi_machine_build_sn1_routers(SGIMachineState *s,
         g_autofree const SGIModelController **controller_records =
             sgi_model_controller_array(t->controllers, &record_count);
         bool cx_brick = owner < record_count &&
-            sgi_machine_controller_cx(controller_records[owner]);
+            sgi_model_controller_cx(controller_records[owner]);
 
         if (cx_brick && s->controllers[owner]) {
             /*
@@ -9417,472 +8345,6 @@ static bool sgi_machine_resolve_uint(SGIMachineState *s,
     return true;
 }
 
-/* Refuse authored board identities outside the builder's supported set. */
-static bool sgi_machine_topology_has_ip53(const SGIModelTopology *t)
-{
-    const SGIModelNodeList *entry;
-
-    for (entry = t->nodes; entry; entry = entry->next) {
-        const SGIModelNode *node = entry->value;
-
-        if (node->has_board_kind &&
-            node->board_kind == SGI_MODEL_BOARD_KIND_IP53) {
-            return true;
-        }
-    }
-    return false;
-}
-
-static bool sgi_machine_validate_board_kinds(const SGIModelTopology *t,
-                                            bool allow_ip53,
-                                            bool runtime,
-                                            Error **errp)
-{
-    const SGIModelNodeList *entry;
-
-    for (entry = t->nodes; entry; entry = entry->next) {
-        const SGIModelNode *node = entry->value;
-
-        if (!node->has_board_kind) {
-            continue;
-        }
-        if (node->asic_kind != SGI_MODEL_ASIC_KIND_BEDROCK) {
-            error_setg(errp, "topology '%s' node '%s' has board-kind on a "
-                       "non-Bedrock node", t->name, node->id);
-            return false;
-        }
-        if (node->board_kind == SGI_MODEL_BOARD_KIND_IP53) {
-            if (!allow_ip53) {
-                error_setg(errp, "topology '%s' node '%s' selects unsupported "
-                           "board kind 'ip53'", t->name, node->id);
-                return false;
-            }
-            if (!node->identity || !node->identity->has_clock_hz ||
-                !node->identity->clock_hz) {
-                error_setg(errp, "topology '%s' IP53 node '%s' requires "
-                           "an explicitly compiled positive Bedrock clock",
-                           t->name, node->id);
-                return false;
-            }
-            if (runtime && node->identity->clock_hz != 200000000) {
-                error_setg(errp, "IP53 runtime profile requires a "
-                           "200000000 Hz Bedrock clock");
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
-/* Validate optional XIO and PCI board references before config resolution. */
-static bool sgi_machine_preflight_io_descriptors(
-    const SGIModelTopology *t, bool allow_ip53_fixture,
-    bool allow_ip53_runtime, bool second_pic, Error **errp)
-{
-    g_autofree const SGIModelIoBoard **boards = NULL;
-    g_autofree const SGIModelPciHostBridge **hosts = NULL;
-    g_autofree const SGIModelXioAttachment **attachments = NULL;
-    g_autofree const SGIModelCrossbar **crossbars = NULL;
-    g_autofree const SGIModelNode **nodes = NULL;
-    g_autofree bool *owned_attachments = NULL;
-    g_autofree bool *owned_heads = NULL;
-    g_autofree bool *owned_devfns = NULL;
-    g_autofree bool *owned_routes = NULL;
-    size_t board_count, host_count, attachment_count, crossbar_count;
-    size_t node_count, i;
-    size_t io9_count = 0;
-    bool has_io9 = false;
-    bool has_ip53 = false;
-    bool all_ip53 = true;
-    size_t expected_host_count = second_pic ? 0 : 1;
-    const SGIModelNodeList *node_entry;
-
-    for (node_entry = t->nodes; node_entry; node_entry = node_entry->next) {
-        const SGIModelNode *node = node_entry->value;
-        bool ip53 = node->has_board_kind &&
-            node->board_kind == SGI_MODEL_BOARD_KIND_IP53;
-
-        has_ip53 |= ip53;
-        all_ip53 &= ip53;
-    }
-
-    boards = sgi_model_io_board_array(t->io_boards, &board_count);
-    hosts = sgi_model_pci_host_bridge_array(t->pci_host_bridges, &host_count);
-    /* The Tezro's second PIC and the Onyx4's G2 brick make two. */
-    if (second_pic && allow_ip53_runtime) {
-        if (host_count == 0 || host_count > 2) {
-            error_setg(errp, "IP53 runtime profile requires one or two "
-                       "PIC hosts");
-            return false;
-        }
-        expected_host_count = host_count;
-    }
-    attachments = sgi_model_xio_attachment_array(t->xio_attachments,
-                                                  &attachment_count);
-    crossbars = sgi_model_crossbar_array(t->crossbars, &crossbar_count);
-    nodes = sgi_model_node_array(t->nodes, &node_count);
-    owned_attachments = g_new0(bool, attachment_count ? attachment_count : 1);
-    owned_heads = g_new0(bool, host_count ? host_count * 2 : 1);
-    owned_devfns = g_new0(bool, MAX(host_count * 2 * 256, 1));
-    owned_routes = g_new0(bool, MAX(host_count * 2 * 128, 1));
-
-    if (has_ip53 && crossbar_count) {
-        error_setg(errp, "topology '%s' IP53 construction does not support "
-                   "XIO crossbars", t->name);
-        return false;
-    }
-
-    for (i = 0; i < host_count; i++) {
-        const SGIModelPciHostBridge *host = hosts[i];
-        unsigned int attachment = host->xio_attachment_index;
-
-        if (host->kind != SGI_MODEL_PCI_HOST_KIND_PIC) {
-            error_setg(errp, "topology '%s' PCI host '%s' has unsupported kind",
-                       t->name, host->id);
-            return false;
-        }
-        if (host->has_compatibility_profile &&
-            host->compatibility_profile !=
-                sgi_machine_ip53_pic_profile(t, allow_ip53_runtime)) {
-            if (allow_ip53_runtime) {
-                error_setg(errp, "topology '%s' PCI host '%s' must select "
-                           "its authored runtime PIC profile", t->name,
-                           host->id);
-            } else {
-                error_setg(errp, "topology '%s' PCI host '%s' has unsupported "
-                           "compatibility profile", t->name, host->id);
-            }
-            return false;
-        }
-        if (attachment >= attachment_count) {
-            error_setg(errp, "topology '%s' PCI host '%s' has out-of-range "
-                       "XIO attachment index %u", t->name, host->id,
-                       attachment);
-            return false;
-        }
-        if (owned_attachments[attachment]) {
-            error_setg(errp, "topology '%s' PCI hosts share XIO attachment "
-                       "index %u", t->name, attachment);
-            return false;
-        }
-        owned_attachments[attachment] = true;
-        if (has_ip53) {
-            const SGIModelXioAttachment *selected = attachments[attachment];
-            size_t other;
-
-            if (selected->node_index >= node_count ||
-                selected->widget == 0 || selected->widget >= SGI_XIO_WIDGETS ||
-                selected->crossbar_index != -1 ||
-                !nodes[selected->node_index]->has_board_kind ||
-                nodes[selected->node_index]->board_kind !=
-                    SGI_MODEL_BOARD_KIND_IP53) {
-                error_setg(errp, "topology '%s' PCI host '%s' has an "
-                           "unsupported node, widget, or Crossbow "
-                           "attachment", t->name, host->id);
-                return false;
-            }
-            for (other = 0; other < i; other++) {
-                const SGIModelXioAttachment *prior =
-                    attachments[hosts[other]->xio_attachment_index];
-
-                if (prior->node_index == selected->node_index &&
-                    prior->widget == selected->widget) {
-                    error_setg(errp, "topology '%s' PCI hosts share node %u "
-                               "widget %u", t->name, selected->node_index,
-                               selected->widget);
-                    return false;
-                }
-            }
-        }
-    }
-
-    if (has_ip53) {
-        for (i = 0; i < attachment_count; i++) {
-            if (!owned_attachments[i]) {
-                error_setg(errp, "topology '%s' IP53 construction has "
-                           "unowned XIO attachment %zu", t->name, i);
-                return false;
-            }
-        }
-    }
-
-    for (i = 0; i < board_count; i++) {
-        const SGIModelIoBoard *board = boards[i];
-        bool io9 = board->preset == SGI_MODEL_IO_BOARD_PRESET_IO9;
-
-        if (board->system_timekeeper &&
-            board->system_timekeeper->kind ==
-            SGI_MODEL_SYSTEM_TIMEKEEPER_KIND_DS1744 && !io9 &&
-            board->preset != SGI_MODEL_IO_BOARD_PRESET_PIC) {
-            error_setg(errp, "DS1744 timekeeper is only supported on IO9 "
-                       "and enclosure PIC boards (found '%s')", board->id);
-            return false;
-        }
-
-        if (io9) {
-            size_t host_index;
-            size_t key;
-
-            has_io9 = true;
-            io9_count++;
-            if (board->has_attachment || !board->has_pci_host_index ||
-                !board->has_pci_head) {
-                error_setg(errp, "topology '%s' IO9 board '%s' has "
-                           "inconsistent XIO and PCI references",
-                           t->name, board->id);
-                return false;
-            }
-            host_index = board->pci_host_index;
-            if (host_index >= host_count) {
-                error_setg(errp, "topology '%s' IO9 board '%s' has "
-                           "out-of-range PCI host index %zu", t->name,
-                           board->id, host_index);
-                return false;
-            }
-            if (board->pci_head >= 2) {
-                error_setg(errp, "topology '%s' IO9 board '%s' has "
-                           "out-of-range PCI head %u", t->name,
-                           board->id, board->pci_head);
-                return false;
-            }
-            key = host_index * 2 + board->pci_head;
-            if (owned_heads[key]) {
-                error_setg(errp, "topology '%s' assigns PCI host/head pair "
-                           "%zu/%u to multiple IO9 boards", t->name,
-                           host_index, board->pci_head);
-                return false;
-            }
-            owned_heads[key] = true;
-            if (board->system_timekeeper) {
-                SGIModelSystemTimekeeper *policy = board->system_timekeeper;
-
-                if ((board->has_ds1742 && board->ds1742) ||
-                    policy->kind !=
-                    SGI_MODEL_SYSTEM_TIMEKEEPER_KIND_DS1744 ||
-                    policy->initial_ip27_fixture ||
-                    (policy->has_year_base && policy->year_base != 0 &&
-                     policy->year_base != 1968)) {
-                    error_setg(errp, "IO9 board '%s' has an unsupported "
-                               "system timekeeper policy", board->id);
-                    return false;
-                }
-            }
-            if (board->has_ds1742 && board->ds1742) {
-                const char *id;
-                const char *cursor;
-
-                for (id = board->id, cursor = id; *cursor; cursor++) {
-                    if (!(*cursor >= 'a' && *cursor <= 'z') &&
-                        !(*cursor >= '0' && *cursor <= '9') &&
-                        *cursor != '-') {
-                        error_setg(errp, "IO9 board '%s' has an invalid "
-                                   "DS1742 owner ID", board->id);
-                        return false;
-                    }
-                }
-                if (board->id[0] < 'a' || board->id[0] > 'z') {
-                    error_setg(errp, "IO9 board '%s' has an invalid DS1742 "
-                               "owner ID", board->id);
-                    return false;
-                }
-            }
-            if (board->populated) {
-                const SGIModelPciFunctionList *function_entry;
-                bool has_ioc4 = false;
-                bool has_isp12160 = false;
-                bool has_bcm5701 = false;
-
-                for (function_entry = board->pci_functions; function_entry;
-                     function_entry = function_entry->next) {
-                    const SGIModelPciFunction *function =
-                        function_entry->value;
-                    const SGIIO9PciKind *kind =
-                        sgi_io9_pci_kind(function->kind);
-                    const SGIModelPciFunctionList *other;
-                    unsigned int devfn, route_index;
-                    bool duplicate = false;
-
-                    if (!kind) {
-                        error_setg(errp, "topology '%s' IO9 board '%s' has "
-                                   "an unsupported PCI function",
-                                   t->name, board->id);
-                        return false;
-                    }
-                    /* Devices 1 to 4 on the head; 0 to 15 behind a bridge. */
-                    if (!function->has_pci_device ||
-                        !function->has_pci_function ||
-                        function->pci_function > 7 ||
-                        (kind->bridge ?
-                         function->has_intx_pin || function->has_pic_input ||
-                         function->has_behind || function->has_head_pin :
-                         !function->has_intx_pin || !function->has_pic_input ||
-                         function->has_behind != function->has_head_pin) ||
-                        (function->has_behind ?
-                         function->pci_device > 15 ||
-                         !sgi_io9_bridge_of(board, function) ||
-                         function->head_pin != sgi_io9_head_pin(function) ||
-                         (function->head_pin != SGI_MODEL_PCI_INTX_PIN_INTA &&
-                          function->head_pin != SGI_MODEL_PCI_INTX_PIN_INTC) :
-                         function->pci_device < 1 ||
-                         function->pci_device > 4)) {
-                        error_setg(errp, "topology '%s' IO9 board '%s' has "
-                                   "incomplete PCI position or route",
-                                   t->name, board->id);
-                        return false;
-                    }
-                    if (!kind->bridge && !sgi_io9_pin_ok(function)) {
-                        error_setg(errp, "topology '%s' IO9 board '%s' has a "
-                                   "PCI function on a pin its part does not "
-                                   "raise", t->name, board->id);
-                        return false;
-                    }
-                    if (function->kind ==
-                            SGI_MODEL_PCI_FUNCTION_KIND_NEC_OHCI &&
-                        !sgi_io9_ehci_of(board, function)) {
-                        error_setg(errp, "topology '%s' IO9 board '%s' has "
-                                   "an nec-ohci with no nec-ehci at its "
-                                   "device", t->name, board->id);
-                        return false;
-                    }
-                    if (!kind->bridge &&
-                        function->pic_input != sgi_io9_route_input(function)) {
-                        error_setg(errp, "topology '%s' IO9 board '%s' has a "
-                                   "PCI function whose interrupt input "
-                                   "disagrees with the route rule",
-                                   t->name, board->id);
-                        return false;
-                    }
-                    switch (function->kind) {
-                    case SGI_MODEL_PCI_FUNCTION_KIND_IOC4:
-                        has_ioc4 = true;
-                        if (!function->has_clock_hz ||
-                            (function->clock_hz != 33333333 &&
-                             function->clock_hz != 66666667) ||
-                            !function->has_serial_dma_experimental) {
-                            error_setg(errp, "topology '%s' IO9 board '%s' "
-                                       "has incomplete IOC4 clock or DMA "
-                                       "policy", t->name, board->id);
-                            return false;
-                        }
-                        break;
-                    case SGI_MODEL_PCI_FUNCTION_KIND_ISP12160:
-                        has_isp12160 = true;
-                        break;
-                    case SGI_MODEL_PCI_FUNCTION_KIND_BCM5701:
-                        has_bcm5701 = true;
-                        break;
-                    default:
-                        break;
-                    }
-                    if (function->revision != kind->revision) {
-                        error_setg(errp, "topology '%s' IO9 board '%s' has "
-                                   "unsupported PCI function revision",
-                                   t->name, board->id);
-                        return false;
-                    }
-                    for (other = board->pci_functions; other;
-                         other = other->next) {
-                        duplicate |= other->value != function &&
-                            other->value->has_behind == function->has_behind &&
-                            other->value->behind == function->behind &&
-                            other->value->pci_device == function->pci_device &&
-                            other->value->pci_function ==
-                                function->pci_function;
-                    }
-                    devfn = function->pci_device * 8 + function->pci_function;
-                    route_index = (host_index * 2 + board->pci_head) * 128 +
-                                  sgi_io9_irq_line(function);
-                    if (duplicate ||
-                        (!function->has_behind &&
-                         owned_devfns[(host_index * 2 + board->pci_head) *
-                                      256 + devfn])) {
-                        error_setg(errp, "topology '%s' IO9 board '%s' has "
-                                   "a duplicate PCI position", t->name,
-                                   board->id);
-                        return false;
-                    }
-                    if (!kind->bridge && owned_routes[route_index]) {
-                        error_setg(errp, "topology '%s' IO9 board '%s' has "
-                                   "a duplicate interrupt route", t->name,
-                                   board->id);
-                        return false;
-                    }
-                    if (!function->has_behind) {
-                        owned_devfns[(host_index * 2 + board->pci_head) *
-                                     256 + devfn] = true;
-                    }
-                    if (!kind->bridge) {
-                        owned_routes[route_index] = true;
-                    }
-                }
-                if (!board->pci_functions) {
-                    error_setg(errp, "topology '%s' IO9 board '%s' has no "
-                               "PCI functions", t->name, board->id);
-                    return false;
-                }
-                if (!has_ioc4 || !has_isp12160 || !has_bcm5701) {
-                    error_setg(errp, "topology '%s' IO9 board '%s' requires "
-                               "IOC4, ISP12160 and BCM5701 functions",
-                               t->name, board->id);
-                    return false;
-                }
-            }
-        } else if (!board->has_attachment || board->has_pci_host_index ||
-                   (board->has_pci_head &&
-                    /* An enclosure PIC board carries its own IO9 parts. */
-                    !(board->preset == SGI_MODEL_IO_BOARD_PRESET_PIC &&
-                      board->pci_functions))) {
-            error_setg(errp, "topology '%s' board '%s' has inconsistent "
-                       "XIO and PCI references", t->name, board->id);
-            return false;
-        }
-    }
-
-    if (has_ip53 && ((!allow_ip53_fixture && !allow_ip53_runtime) ||
-                     !all_ip53 || !host_count || !has_io9)) {
-        error_setg(errp, "topology '%s' IP53 construction requires an "
-                   "IP53 runtime profile or a qtest fixture",
-                   t->name);
-        return false;
-    }
-    if (allow_ip53_runtime &&
-        (!has_ip53 || !all_ip53 || node_count != 1 ||
-         host_count != expected_host_count ||
-         io9_count != 1)) {
-        error_setg(errp, "IP53 runtime profile requires one IP53 node, "
-                   "%zu PIC host%s and one IO9 board", expected_host_count,
-                   expected_host_count == 1 ? "" : "s");
-        return false;
-    }
-    if (host_count || has_io9) {
-        if ((!allow_ip53_fixture && !allow_ip53_runtime) ||
-            !has_ip53 || !all_ip53 ||
-            !host_count || !has_io9) {
-            error_setg(errp, "topology '%s' has unsupported PIC/IO9 "
-                       "descriptors", t->name);
-            return false;
-        }
-        for (i = 0; i < host_count; i++) {
-            if (!hosts[i]->has_compatibility_profile ||
-                hosts[i]->compatibility_profile !=
-                    sgi_machine_ip53_pic_profile(t,
-                                                 allow_ip53_runtime)) {
-                error_setg(errp, "topology '%s' PCI host '%s' has no "
-                           "compatibility profile", t->name, hosts[i]->id);
-                return false;
-            }
-        }
-        if (allow_ip53_runtime &&
-            (node_count != 1 || host_count != expected_host_count)) {
-            error_setg(errp, "IP53 runtime profile requires one node and "
-                       "%zu PIC host%s", expected_host_count,
-                       expected_host_count == 1 ? "" : "s");
-            return false;
-        }
-    }
-    return true;
-}
-
 /* Resolve once, before assembly, without changing the shared catalogue. */
 static bool sgi_machine_resolve_config(SGIMachineState *s,
                                      const SGIModelTopology *t, Error **errp)
@@ -10329,7 +8791,7 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
             s, smc, t, &allow_ip53_runtime, errp)) {
         return false;
     }
-    if (!sgi_machine_validate_board_kinds(
+    if (!sgi_model_validate_board_kinds(
             t, allow_ip53_fixture || allow_ip53_runtime,
             allow_ip53_runtime, errp) ||
         !sgi_machine_resolve_config(s, t, errp) ||
@@ -10337,7 +8799,7 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
                            SGI_MACHINE_GET_CLASS(s)->product, t, errp)) {
         return false;
     }
-    s->ip53_fingerprint_enabled = sgi_machine_topology_has_ip53(t);
+    s->ip53_fingerprint_enabled = sgi_model_topology_has_ip53(t);
     if (!sgi_machine_validate_controller_inputs(s, t, errp) ||
         !sgi_machine_validate_l2_links(s, t, errp) ||
         !sgi_machine_validate_pbay_links(s, t, errp) ||
@@ -10448,7 +8910,7 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
         for (node_index = 0; node_index < node_count &&
              node_index < population_node_count; node_index++) {
             requested[node_index] = cpus_per_node[node_index];
-            if (sgi_machine_node_is_memory(nodes[node_index])) {
+            if (sgi_model_node_is_memory(nodes[node_index])) {
                 if (requested[node_index]) {
                     error_setg(errp, "%s: topology '%s' population fits "
                                "processors to memory node %u", mc->name,
@@ -10508,9 +8970,9 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
             for (node_index = 0; node_index < node_count; node_index++) {
                 size_t accepted_count, i;
                 g_autofree uint64_t *accepted =
-                    sgi_machine_node_accepted_mib(nodes[node_index],
-                                                  s->processor_option,
-                                                  &accepted_count);
+                    sgi_model_node_accepted_mib(nodes[node_index],
+                                                s->processor_option,
+                                                &accepted_count);
                 bool found = false;
 
                 if (nodes[node_index]->asic_kind !=
@@ -10539,8 +9001,8 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
                 }
                 if (!found) {
                     g_autofree char *accepted_text =
-                        sgi_machine_accepted_memory(nodes[node_index],
-                                                    s->processor_option);
+                        sgi_model_accepted_memory(nodes[node_index],
+                                                  s->processor_option);
 
                     error_setg(errp, "%s: topology '%s' node %u has "
                                "unsupported descriptor memory size of %" PRIu64
@@ -10572,12 +9034,12 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
                 return false;
             }
 
-            refused = sgi_machine_refuse_memory_population(
+            refused = sgi_model_refuse_memory_population(
                 t, s->processor_option,
                 machine->ram_size / node_count / MiB);
             if (refused) {
                 g_autofree char *accepted =
-                    sgi_machine_accepted_memory(refused, s->processor_option);
+                    sgi_model_accepted_memory(refused, s->processor_option);
 
                 error_setg(errp, "%s: topology '%s' does not accept %" PRIu64
                            " MiB per node, only %s MiB%s", mc->name, t->name,
@@ -10733,7 +9195,7 @@ static bool sgi_machine_realize(MachineState *machine, Error **errp)
             bool found_board = false;
             bool ip53 = nodes[node_index]->has_board_kind &&
                 nodes[node_index]->board_kind == SGI_MODEL_BOARD_KIND_IP53;
-            bool ip35 = sgi_machine_node_is_cabled(nodes[node_index]);
+            bool ip35 = sgi_model_node_is_cabled(nodes[node_index]);
 
             /*
              * Widget zero is the crossbar's own local view; the rest come
@@ -12001,7 +10463,7 @@ static SGIXioLink *sgi_machine_claim_pic_pipe(SGIMachineState *s,
     /* A KONA pipe here is cabled by Ktown2 and its DMA goes to the host. */
     if (object_dynamic_cast(board, TYPE_SGI_KONA)) {
         object_property_set_uint(board, "fabric-hub-widget",
-                                 sgi_machine_ip53_host_widget(
+                                 sgi_model_ip53_host_widget(
                                      sgi_machine_topology(MACHINE(s))),
                                  &error_abort);
         object_property_set_bool(board, "ktown2", true, &error_abort);
