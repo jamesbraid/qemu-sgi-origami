@@ -1,0 +1,661 @@
+# SPDX-License-Identifier: MIT
+
+diff --git a/crates/emu/src/jit.rs b/crates/emu/src/jit.rs
+--- a/crates/emu/src/jit.rs
++++ b/crates/emu/src/jit.rs
+@@ -59,67 +59,194 @@
+     later_callback: bool,
+ }
+ 
+-/// Code cache: flat array indexed by start_pc.
++const PAGE_BITS: usize = 10;
++const PAGE_SIZE: usize = 1 << PAGE_BITS;
++const PAGE_MASK: usize = PAGE_SIZE - 1;
++
++/// Fixed-page sparse array: keeps O(1) indexed lookup without allocating
++/// storage for untouched regions of multi-megaword PRAM address spaces.
++struct PagedTable<T> {
++    len: usize,
++    pages: Vec<Option<Box<[T; PAGE_SIZE]>>>,
++    /// `[lo_page..hi_page]` spans every page dirtied since creation or the
++    /// last `clear_all`.
++    lo_page: usize,
++    hi_page: usize,
++}
++
++impl<T: Copy + Default> PagedTable<T> {
++    fn new(len: usize) -> Self {
++        let npages = len.div_ceil(PAGE_SIZE);
++        Self {
++            len,
++            pages: vec![None; npages],
++            lo_page: npages,
++            hi_page: 0,
++        }
++    }
++
++    #[inline(always)]
++    fn len(&self) -> usize {
++        self.len
++    }
++
++    #[inline(always)]
++    fn get(&self, idx: usize) -> Option<&T> {
++        if idx >= self.len {
++            return None;
++        }
++        self.pages[idx >> PAGE_BITS]
++            .as_deref()
++            .map(|page| &page[idx & PAGE_MASK])
++    }
++
++    #[inline(always)]
++    fn get_mut(&mut self, idx: usize) -> Option<&mut T> {
++        if idx >= self.len {
++            return None;
++        }
++        self.pages[idx >> PAGE_BITS]
++            .as_deref_mut()
++            .map(|page| &mut page[idx & PAGE_MASK])
++    }
++
++    #[inline(always)]
++    fn get_or_alloc_mut(&mut self, idx: usize) -> Option<&mut T> {
++        if idx >= self.len {
++            return None;
++        }
++        let p = idx >> PAGE_BITS;
++        if self.pages[p].is_none() {
++            let boxed: Box<[T; PAGE_SIZE]> = vec![T::default(); PAGE_SIZE]
++                .into_boxed_slice()
++                .try_into()
++                .ok()
++                .unwrap();
++            self.pages[p] = Some(boxed);
++        }
++        self.lo_page = self.lo_page.min(p);
++        self.hi_page = self.hi_page.max(p + 1);
++        Some(&mut self.pages[p].as_deref_mut().unwrap()[idx & PAGE_MASK])
++    }
++
++    fn clear_all(&mut self) {
++        if self.lo_page < self.hi_page {
++            for slot in &mut self.pages[self.lo_page..self.hi_page] {
++                if let Some(page) = slot.as_deref_mut() {
++                    page.fill(T::default());
++                }
++            }
++        }
++        self.lo_page = self.pages.len();
++        self.hi_page = 0;
++    }
++
++    fn for_each_in_range_mut(
++        &mut self,
++        lo: usize,
++        hi: usize,
++        mut f: impl FnMut(usize, &mut T),
++    ) {
++        if self.len == 0 || lo > hi {
++            return;
++        }
++        let hi = hi.min(self.len - 1);
++        if lo > hi {
++            return;
++        }
++        let p_lo = lo >> PAGE_BITS;
++        let p_hi = hi >> PAGE_BITS;
++        for p in p_lo..=p_hi {
++            let Some(page) = self.pages[p].as_deref_mut() else {
++                continue;
++            };
++            let base = p << PAGE_BITS;
++            let start = lo.saturating_sub(base);
++            let end = (hi - base).min(PAGE_MASK);
++            for off in start..=end {
++                f(base + off, &mut page[off]);
++            }
++        }
++    }
++
++    fn iter(&self) -> impl Iterator<Item = (usize, &T)> {
++        self.pages
++            .iter()
++            .enumerate()
++            .filter_map(|(p, slot)| {
++                let base = p << PAGE_BITS;
++                slot.as_deref().map(move |page| {
++                    page.iter()
++                        .enumerate()
++                        .map(move |(off, v)| (base + off, v))
++                })
++            })
++            .flatten()
++    }
++}
++
++/// Code cache: paged array indexed by start_pc.
+ ///
+-/// A flat array eliminates all HashMap hashing overhead that was the dominant
+-/// cost in the run loop (SipHash on every lookup).
++/// Direct two-level indexing avoids HashMap hashing overhead in the run loop
++/// while keeping memory proportional to the pages that actually hold code.
+ ///
+ /// When a DO loop boundary (stop_pc < cached block's end_pc) would truncate a
+ /// block, the entry is evicted and recompiled with the tighter boundary.
+ struct CodeCache {
+-    blocks: Vec<Option<CompiledBlock>>,
++    blocks: PagedTable<Option<CompiledBlock>>,
+     /// Widest extent (end_pc - start_pc) ever inserted. A block overlapping
+     /// [lo, hi] can start no earlier than lo - (max_span - 1), so range
+     /// invalidation scans that window instead of all of PRAM; a program
+     /// that pages overlays invalidates tens of thousands of times a second
+     /// from the run loop.
+     max_span: u32,
+-    /// `blocks[lo..hi]` holds every entry ever inserted; a reset clears only
+-    /// that, not all of a PRAM that is millions of entries wide.
+-    lo: usize,
+-    hi: usize,
+ }
+ 
+ impl CodeCache {
+     fn new(pram_size: usize) -> Self {
+         Self {
+-            blocks: vec![None; pram_size],
++            blocks: PagedTable::new(pram_size),
+             max_span: 0,
+-            lo: pram_size,
+-            hi: 0,
+         }
+     }
+ 
++    #[inline(always)]
++    fn get(&self, pc: usize) -> Option<CompiledBlock> {
++        self.blocks.get(pc).copied().flatten()
++    }
++
++    #[inline(always)]
++    fn get_mut(&mut self, pc: usize) -> Option<&mut Option<CompiledBlock>> {
++        self.blocks.get_mut(pc)
++    }
++
+     fn insert(&mut self, pc: u32, block: CompiledBlock) {
+         self.max_span = self.max_span.max(block.end_pc.saturating_sub(pc));
+-        self.lo = self.lo.min(pc as usize);
+-        self.hi = self.hi.max(pc as usize + 1);
+-        self.blocks[pc as usize] = Some(block);
++        *self.blocks.get_or_alloc_mut(pc as usize).unwrap() = Some(block);
++    }
++
++    fn iter_blocks(&self) -> impl Iterator<Item = (u32, &CompiledBlock)> {
++        self.blocks
++            .iter()
++            .filter_map(|(pc, slot)| slot.as_ref().map(|b| (pc as u32, b)))
+     }
+ 
+     /// Invalidate all cached blocks (e.g. when P-memory changes).
+     fn invalidate_all(&mut self) {
+-        if self.lo < self.hi {
+-            self.blocks[self.lo..self.hi].fill(None);
+-        }
+-        self.lo = self.blocks.len();
+-        self.hi = 0;
++        self.blocks.clear_all();
+     }
+ 
+     /// Invalidate only blocks whose code range [start_pc, end_pc) overlaps [lo, hi].
+     fn invalidate_range(&mut self, lo: u32, hi: u32) {
+-        if self.blocks.is_empty() {
+-            return;
+-        }
+         let first = (lo as usize).saturating_sub(self.max_span.saturating_sub(1) as usize);
+-        let hi = (hi as usize).min(self.blocks.len() - 1);
+-        for pc in first..=hi {
+-            if let Some(block) = &self.blocks[pc]
+-                && (block.end_pc as usize) > lo as usize
+-            {
+-                self.blocks[pc] = None;
+-            }
+-        }
++        self.blocks
++            .for_each_in_range_mut(first, hi as usize, |_, slot| {
++                if let Some(block) = slot
++                    && block.end_pc > lo
++                {
++                    *slot = None;
++                }
++            });
+     }
+ }
+ 
+@@ -174,7 +301,7 @@
+ 
+ /// Per-PC block statistics plus what it takes to read the clock they use.
+ struct BlockProfile {
+-    stats: Vec<BlockStat>,
++    stats: PagedTable<BlockStat>,
+     /// Where the loop's time goes when it is not inside a block.
+     dispatch: DispatchStat,
+     /// Nanoseconds per `read_ticks()` unit, 0 when this target has no
+@@ -221,7 +348,7 @@
+             (Self::calibrate_rate(), Self::calibrate_probe())
+         };
+         BlockProfile {
+-            stats: vec![BlockStat::default(); pram_size],
++            stats: PagedTable::new(pram_size),
+             dispatch: DispatchStat::default(),
+             ns_per_tick,
+             probe_ticks,
+@@ -280,10 +407,7 @@
+     rep_cache: HashMap<(u32, u32, u32, bool), CompiledFn>,
+     /// The step path's last instruction at each PC, ahead of `instr_cache`:
+     /// interrupt delivery steps and would otherwise decode and hash each one.
+-    step_cache: Vec<Option<StepEntry>>,
+-    /// `step_cache[step_lo..step_hi]` holds every entry ever set.
+-    step_lo: usize,
+-    step_hi: usize,
++    step_cache: PagedTable<Option<StepEntry>>,
+     /// Perf map file for profiling JIT blocks with `perf record` (Linux only).
+     #[cfg(target_os = "linux")]
+     perf_map: Option<std::fs::File>,
+@@ -396,9 +520,7 @@
+             cache: CodeCache::new(pram_size),
+             instr_cache: HashMap::new(),
+             rep_cache: HashMap::new(),
+-            step_cache: vec![None; pram_size],
+-            step_lo: pram_size,
+-            step_hi: 0,
++            step_cache: PagedTable::new(pram_size),
+             #[cfg(target_os = "linux")]
+             perf_map: None,
+             pram_size,
+@@ -546,7 +668,7 @@
+ 
+     /// Number of compiled blocks in the cache.
+     pub fn block_count(&self) -> usize {
+-        self.cache.blocks.iter().filter(|b| b.is_some()).count()
++        self.cache.iter_blocks().count()
+     }
+ 
+     /// Number of cached single-instruction compilations.
+@@ -557,13 +679,8 @@
+     /// Iterate over compiled blocks: yields (start_pc, end_pc, num_words).
+     pub fn block_sizes(&self) -> Vec<(u32, u32, u32)> {
+         self.cache
+-            .blocks
+-            .iter()
+-            .enumerate()
+-            .filter_map(|(pc, b)| {
+-                b.as_ref()
+-                    .map(|b| (pc as u32, b.end_pc, b.end_pc - pc as u32))
+-            })
++            .iter_blocks()
++            .map(|(pc, b)| (pc, b.end_pc, b.end_pc - pc))
+             .collect()
+     }
+ 
+@@ -584,11 +701,7 @@
+         self.cache.invalidate_all();
+         self.instr_cache.clear();
+         self.rep_cache.clear();
+-        if self.step_lo < self.step_hi {
+-            self.step_cache[self.step_lo..self.step_hi].fill(None);
+-        }
+-        self.step_lo = self.step_cache.len();
+-        self.step_hi = 0;
++        self.step_cache.clear_all();
+         // Retained translations point into the module's code memory, which
+         // is about to be freed.
+         self.translations.clear();
+@@ -611,10 +724,10 @@
+         self.cache.invalidate_range(lo, hi);
+         self.instr_cache
+             .retain(|&(pc, _, _, _), _| pc < lo || pc > hi);
+-        let hi = (hi as usize).min(self.step_cache.len().wrapping_sub(1));
+-        if (lo as usize) <= hi {
+-            self.step_cache[lo as usize..=hi].fill(None);
+-        }
++        self.step_cache
++            .for_each_in_range_mut(lo as usize, hi as usize, |_, slot| {
++                *slot = None;
++            });
+     }
+ 
+     /// Dump the block execution profile to a file, ordered by host time
+@@ -629,7 +742,6 @@
+         let mut entries: Vec<(u32, BlockStat)> = profile
+             .stats
+             .iter()
+-            .enumerate()
+             .filter(|(_, s)| s.hits > 0)
+             .map(|(pc, s)| (pc as u32, *s))
+             .collect();
+@@ -756,10 +868,7 @@
+             // mean rounded up, or the live cache entry if it reaches further
+             // (a block recompiled since, or one preempted short of its end).
+             let avg_words = (st.words as f64 / st.hits as f64).ceil() as u32;
+-            let cached_end = self.cache.blocks[*pc as usize]
+-                .as_ref()
+-                .map(|b| b.end_pc)
+-                .unwrap_or(0);
++            let cached_end = self.cache.get(*pc as usize).map(|b| b.end_pc).unwrap_or(0);
+             let end_pc = cached_end.max(pc + avg_words.max(1));
+             let pct = (st.cycles as f64 / total_cycles.max(1) as f64) * 100.0;
+             let _ = writeln!(
+@@ -812,7 +921,7 @@
+             }
+         }
+         let (func, len) = self.lookup_or_compile_instruction(pc, opcode, next_word, sc, map);
+-        if let Some(slot) = self.step_cache.get_mut(pc as usize) {
++        if let Some(slot) = self.step_cache.get_or_alloc_mut(pc as usize) {
+             *slot = Some(StepEntry {
+                 opcode,
+                 next_word,
+@@ -820,8 +929,6 @@
+                 func,
+                 len,
+             });
+-            self.step_lo = self.step_lo.min(pc as usize);
+-            self.step_hi = self.step_hi.max(pc as usize + 1);
+         }
+         (func, len)
+     }
+@@ -1037,10 +1144,20 @@
+     /// as an interrupt's return is, ends there rather than copying that code
+     /// and the chain of blocks after it.
+     fn join_at(&self, start_pc: u32) -> Option<u32> {
+-        let blocks = &self.cache.blocks;
+         let lo = start_pc as usize + 1;
+-        let hi = (lo + 2 * self.max_block_len as usize).min(blocks.len());
+-        (lo..hi).find(|&pc| blocks[pc].is_some()).map(|pc| pc as u32)
++        let hi = (lo + 2 * self.max_block_len as usize).min(self.cache.blocks.len());
++        let mut pc = lo;
++        while pc < hi {
++            if self.cache.blocks.pages[pc >> PAGE_BITS].is_none() {
++                pc = ((pc >> PAGE_BITS) + 1) << PAGE_BITS;
++                continue;
++            }
++            if self.cache.get(pc).is_some() {
++                return Some(pc as u32);
++            }
++            pc += 1;
++        }
++        None
+     }
+ 
+     fn compile_block(
+@@ -1639,18 +1756,22 @@
+             // Evict if dirty or if a DO loop boundary falls within the block.
+             // When stop_pc <= pc, the loop boundary is behind us (e.g. subroutine
+             // called from inside a DO loop) and doesn't affect this block.
+-            let slot = &mut jit.cache.blocks[pc as usize];
+-            if let Some(block) = slot {
+-                let needs_evict = (stop_pc > pc && stop_pc < block.end_pc)
+-                    || block.sc != self.sc_mode()
+-                    || (block.generation != self.pram_dirty.generation
+-                        && self.pram_dirty.is_range_dirty(pc, block.end_pc));
+-                if needs_evict {
+-                    *slot = None;
+-                } else {
+-                    block.generation = self.pram_dirty.generation;
++            let mut cached = if let Some(slot) = jit.cache.get_mut(pc as usize) {
++                if let Some(block) = slot {
++                    let needs_evict = (stop_pc > pc && stop_pc < block.end_pc)
++                        || block.sc != self.sc_mode()
++                        || (block.generation != self.pram_dirty.generation
++                            && self.pram_dirty.is_range_dirty(pc, block.end_pc));
++                    if needs_evict {
++                        *slot = None;
++                    } else {
++                        block.generation = self.pram_dirty.generation;
++                    }
+                 }
+-            }
++                *slot
++            } else {
++                None
++            };
+ 
+             // Time the compile path apart from the steady-state lookup: a
+             // program that pages overlays rebuilds tens of thousands of
+@@ -1658,7 +1779,6 @@
+             // and folding that into `pre` would blur the asymmetry this
+             // split exists to weigh.
+             let mut compile_ticks_here = 0u64;
+-            let mut cached = *slot;
+             if rep_cont.is_some() {
+                 cached = rep_cont;
+             }
+@@ -1771,7 +1891,7 @@
+             }
+ 
+             if let Some(ref mut profile) = jit.block_profile {
+-                let stat = &mut profile.stats[pc as usize];
++                let stat = profile.stats.get_or_alloc_mut(pc as usize).unwrap();
+                 stat.hits += 1;
+                 stat.cycles += consumed as u64;
+                 stat.words += (block.end_pc - pc) as u64;
+@@ -1898,7 +2018,7 @@
+         pram[1] = 0x0C0000; // jmp $0 (3 cycles)
+         // Block = [inc, jmp] = 4 cycles. Budget 9: 3 blocks.
+         s.run(&mut jit, 9);
+-        assert!(jit.cache.blocks[0].is_some());
++        assert!(jit.cache.get(0).is_some());
+         assert_eq!(s.cycle_count, 12); // 3 blocks x 4 cycles
+         assert_eq!(s.registers[reg::A0], 3);
+     }
+@@ -1932,7 +2052,7 @@
+         run_one(&mut s, &mut jit);
+         assert!(!jit.instr_cache.is_empty());
+         jit.invalidate_cache();
+-        assert!(jit.cache.blocks.iter().all(|b| b.is_none()));
++        assert_eq!(jit.block_count(), 0);
+         assert!(jit.instr_cache.is_empty());
+     }
+ 
+@@ -2007,13 +2127,13 @@
+         pram[8] = 0x0C0008; // JMP $8
+ 
+         s.run(&mut jit, 12);
+-        let end = jit.cache.blocks[0].unwrap().end_pc;
++        let end = jit.cache.get(0).unwrap().end_pc;
+         assert!(end > 4, "expected a multi-word block, got end_pc {end}");
+         assert!(jit.cache.max_span >= end);
+ 
+         // Invalidate a range the block only reaches into.
+         jit.cache.invalidate_range(4, 4);
+-        assert!(jit.cache.blocks[0].is_none());
++        assert!(jit.cache.get(0).is_none());
+     }
+ 
+     #[test]
+@@ -2033,16 +2153,16 @@
+         s.run(&mut jit, 12);
+         s.pc = 0;
+         run_one(&mut s, &mut jit);
+-        assert!(jit.cache.blocks[0].is_some());
+-        assert!(jit.step_cache.iter().any(|e| e.is_some()));
++        assert!(jit.cache.get(0).is_some());
++        assert!(jit.step_cache.iter().any(|(_, e)| e.is_some()));
+ 
+         jit.invalidate_cache();
+-        assert!(jit.cache.blocks.iter().all(|b| b.is_none()));
+-        assert!(jit.step_cache.iter().all(|e| e.is_none()));
++        assert_eq!(jit.block_count(), 0);
++        assert!(jit.step_cache.iter().all(|(_, e)| e.is_none()));
+ 
+         s.pc = 0;
+         s.run(&mut jit, 12);
+-        assert!(jit.cache.blocks[0].is_some());
++        assert!(jit.cache.get(0).is_some());
+     }
+ 
+     #[test]
+@@ -2064,10 +2184,10 @@
+ 
+         s.run(&mut jit, 20);
+ 
+-        assert!(jit.cache.blocks[0x00].is_some());
+-        assert!(jit.cache.blocks[0x10].is_some());
+-        assert!(jit.cache.blocks[0x20].is_some());
+-        assert!(jit.cache.blocks[0x30].is_some());
++        assert!(jit.cache.get(0x00).is_some());
++        assert!(jit.cache.get(0x10).is_some());
++        assert!(jit.cache.get(0x20).is_some());
++        assert!(jit.cache.get(0x30).is_some());
+ 
+         // Invalidate range [0x08, 0x15]: should evict blocks at 0x00 and 0x10.
+         // Block at 0x00 (end_pc=0x01): pc=0 <= hi=0x15 and end_pc=1 > lo=0x08? No,
+@@ -2077,10 +2197,10 @@
+         // Block at 0x30: pc=0x30 > hi=0x15. Survives.
+         jit.invalidate_range(0x08, 0x15);
+ 
+-        assert!(jit.cache.blocks[0x00].is_some());
+-        assert!(jit.cache.blocks[0x10].is_none());
+-        assert!(jit.cache.blocks[0x20].is_some());
+-        assert!(jit.cache.blocks[0x30].is_some());
++        assert!(jit.cache.get(0x00).is_some());
++        assert!(jit.cache.get(0x10).is_none());
++        assert!(jit.cache.get(0x20).is_some());
++        assert!(jit.cache.get(0x30).is_some());
+     }
+ 
+     #[test]
+@@ -2101,8 +2221,8 @@
+         s.run(&mut jit, 6);
+         let a0_first = s.registers[reg::A0];
+         assert!(a0_first > 0);
+-        assert!(jit.cache.blocks[0].is_some());
+-        let gen_before = jit.cache.blocks[0].unwrap().generation;
++        assert!(jit.cache.get(0).is_some());
++        let gen_before = jit.cache.get(0).unwrap().generation;
+ 
+         // Overwrite PRAM and mark dirty. Replace INC with DEC.
+         pram[0] = 0x00000A; // DEC A
+@@ -2117,8 +2237,8 @@
+         s.run(&mut jit, 6);
+ 
+         // Block was recompiled with new generation.
+-        assert!(jit.cache.blocks[0].is_some());
+-        assert_ne!(jit.cache.blocks[0].unwrap().generation, gen_before);
++        assert!(jit.cache.get(0).is_some());
++        assert_ne!(jit.cache.get(0).unwrap().generation, gen_before);
+         // DEC should have decremented A0 from 10.
+         assert!(s.registers[reg::A0] < 10);
+     }
+@@ -2145,8 +2265,8 @@
+         s.run(&mut jit, 8);
+         s.pc = 0x02;
+         s.run(&mut jit, 8);
+-        assert!(jit.cache.blocks[0x00].is_some());
+-        assert!(jit.cache.blocks[0x02].is_some());
++        assert!(jit.cache.get(0x00).is_some());
++        assert!(jit.cache.get(0x02).is_some());
+ 
+         // Rewrite the word both blocks contain (an overlay load does this).
+         pram[0x02] = 0x00000A; // DEC A
+@@ -2384,7 +2504,7 @@
+             s.run(&mut jit, 8);
+         }
+         assert_eq!(s.pc, 0x25, "program did not reach the parking loop");
+-        (s.registers[reg::A0], jit.cache.blocks[0x20].is_some())
++        (s.registers[reg::A0], jit.cache.get(0x20).is_some())
+     }
+ 
+     #[test]
+@@ -2706,7 +2826,7 @@
+         s.run(&mut jit, 200);
+         assert_eq!(s.pc, 5);
+         assert_eq!(s.registers[reg::A0], 9);
+-        assert_eq!(jit.cache.blocks[0x10].map(|b| b.end_pc), Some(0x14));
++        assert_eq!(jit.cache.get(0x10).map(|b| b.end_pc), Some(0x14));
+     }
+ 
+     #[test]
+@@ -2729,7 +2849,7 @@
+         assert_eq!(s.pc, 0x60);
+         assert_eq!(s.registers[reg::A0], 0x60 + 0x5b);
+         assert_eq!(jit.stats.compiles, compiles + 1);
+-        assert_eq!(jit.cache.blocks[5].map(|b| b.end_pc), Some(0x20));
++        assert_eq!(jit.cache.get(5).map(|b| b.end_pc), Some(0x20));
+     }
+ 
+     #[test]
+@@ -2753,7 +2873,7 @@
+         s.pc = 5;
+         s.run(&mut jit, 80);
+         assert_eq!(s.pc, 0x40);
+-        assert_eq!(jit.cache.blocks[5].map(|b| b.end_pc), Some(0x14));
++        assert_eq!(jit.cache.get(5).map(|b| b.end_pc), Some(0x14));
+         assert_eq!(s.registers[reg::X0], 0x14, "the read saw its own block's pc");
+     }
+ 
+@@ -2777,7 +2897,7 @@
+ 
+         // Profile should have recorded hits at PC 0.
+         let profile = jit.block_profile.as_ref().unwrap();
+-        let s0 = profile.stats[0];
++        let s0 = *profile.stats.get(0).unwrap();
+         assert!(s0.hits > 0, "expected hits > 0");
+         assert!(s0.cycles > 0, "expected cycles > 0");
+         // [NOP, JMP] is two words, every dispatch.
+@@ -2805,7 +2925,7 @@
+         pram[1] = 0x000008; // inc A
+         pram[2] = 0x0C0000; // jmp $0 (3 cycles)
+         s.run(&mut jit, 5); // one dispatch of the 3-word block
+-        let s0 = jit.block_profile.as_ref().unwrap().stats[0];
++        let s0 = *jit.block_profile.as_ref().unwrap().stats.get(0).unwrap();
+         assert_eq!((s0.hits, s0.cycles, s0.words), (1, 5, 3));
+ 
+         // Shorten the block at PC 0 and run it again.
+@@ -2813,7 +2933,7 @@
+         pram[1] = 0x0C0000; // jmp $0 at word 1
+         jit.invalidate_cache();
+         s.run(&mut jit, 4); // one dispatch of the 2-word block
+-        let s0 = jit.block_profile.as_ref().unwrap().stats[0];
++        let s0 = *jit.block_profile.as_ref().unwrap().stats.get(0).unwrap();
+         assert_eq!(s0.hits, 2);
+         assert_eq!(s0.words, 5, "3-word dispatch + 2-word dispatch");
+     }
+@@ -2928,6 +3048,41 @@
+     }
+ 
+     #[test]
++    fn test_sparse_pram_tables_stay_lazy_and_cross_page_ops_work() {
++        // Large PRAM spaces must allocate page tables lazily, while cross-page
++        // blocks, joins, and range invalidations still behave like a flat array.
++        let mut jit = JitEngine::new(0x440000);
++        assert_eq!(jit.cache.blocks.pages.iter().filter(|p| p.is_some()).count(), 0);
++        assert_eq!(jit.step_cache.pages.iter().filter(|p| p.is_some()).count(), 0);
++
++        let mut xram = [0u32; XRAM_SIZE];
++        let mut yram = [0u32; YRAM_SIZE];
++        let mut pram = [0u32; PRAM_SIZE];
++        let boundary = PAGE_SIZE - 2;
++        pram[boundary] = 0x000008; // INC A
++        pram[boundary + 1] = 0x000008; // INC A (crosses into page 1)
++        pram[boundary + 2] = 0x000008; // INC A
++        pram[boundary + 3] = 0x0C0000 | (boundary + 3) as u32; // JMP self
++        let mut s = DspState::new(MemoryMap::test(&mut xram, &mut yram, &mut pram));
++
++        // Enter page 1 first so a later entry at `boundary` tests cross-page join_at.
++        s.pc = (PAGE_SIZE + 1) as u32;
++        s.run(&mut jit, 8);
++        assert_eq!(jit.cache.blocks.pages.iter().filter(|p| p.is_some()).count(), 1);
++        assert!(jit.cache.blocks.pages[1].is_some());
++
++        s.pc = boundary as u32;
++        s.run(&mut jit, 8);
++        assert_eq!(jit.cache.get(boundary).map(|b| b.end_pc), Some((PAGE_SIZE + 1) as u32));
++        assert_eq!(jit.cache.blocks.pages.iter().filter(|p| p.is_some()).count(), 2);
++
++        // Invalidate only page 1; the cross-page block starting on page 0 must be evicted.
++        jit.invalidate_range(PAGE_SIZE as u32, PAGE_SIZE as u32);
++        assert!(jit.cache.get(boundary).is_none());
++        assert!(jit.cache.get(PAGE_SIZE + 1).is_some());
++    }
++
++    #[test]
+     fn test_jit_engine_default() {
+         let jit = JitEngine::default();
+         assert!(!jit.is_profiling());
