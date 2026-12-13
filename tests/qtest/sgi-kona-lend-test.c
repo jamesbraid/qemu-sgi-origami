@@ -27,6 +27,10 @@
 static bool cpu_store;
 
 static QTestState *qts;
+static QTestState *shared_gpu_qts;
+static char *shared_gpu_sock;
+static bool shared_overlay_on;
+static bool no_export;
 
 /* Whether an x-gpu KONA realizes here: it does not where no adapter opens. */
 static bool gpu_available(void)
@@ -36,13 +40,32 @@ static bool gpu_available(void)
 
 static bool need_gpu(void)
 {
-    if (!gpu_available()) {
+    static int available = -1;
+
+    /* Probe once per process rather than reopening the adapter per test. */
+    if (available < 0) {
+        available = gpu_available();
+    }
+    if (!available) {
         qtest_prereq_missing("GPU", "no adapter opens for x-gpu");
         return false;
     }
     if (qtest_adapter_is_warp()) {
         qtest_prereq_missing("ENGINE_GPU", "WARP cannot build the engines' "
                              "raster kernels");
+        return false;
+    }
+    return true;
+}
+
+static bool need_lent(void)
+{
+    if (!need_gpu()) {
+        return false;
+    }
+    if (no_export) {
+        qtest_prereq_missing("VULKAN_EXPORT", "the adapter cannot export "
+                             "frames");
         return false;
     }
     return true;
@@ -89,14 +112,13 @@ static unsigned line_of(unsigned y)
     return HEIGHT - 1 - y;
 }
 
-/* The console's picture as 0x00RRGGBB, which makes the CPU scan-out. */
-static uint32_t *screendump(const char *dir)
+/* The console's PPM dump, which makes the CPU scan-out. */
+static char *screendump_ppm(const char *dir, int *hdr_len)
 {
     g_autofree char *path = g_build_filename(dir, "dump.ppm", NULL);
-    g_autofree char *data = NULL;
-    uint32_t *px, w, h;
+    char *data = NULL;
+    uint32_t w, h;
     unsigned maxval;
-    int hdr_len = 0;
     gsize len;
 
     qtest_qmp_assert_success(qts,
@@ -105,16 +127,47 @@ static uint32_t *screendump(const char *dir)
     g_assert(g_file_get_contents(path, &data, &len, NULL));
     unlink(path);
     g_assert_cmpint(sscanf(data, "P6\n%u %u\n%u\n%n", &w, &h, &maxval,
-                           &hdr_len), >=, 3);
+                           hdr_len), >=, 3);
     g_assert_cmpuint(w, ==, WIDTH);
     g_assert_cmpuint(h, ==, HEIGHT);
-    px = g_new(uint32_t, (size_t)w * h);
-    for (size_t i = 0; i < (size_t)w * h; i++) {
-        const uint8_t *p = (uint8_t *)data + hdr_len + i * 3;
+    g_assert_cmpuint(len, ==, (gsize)*hdr_len + (size_t)WIDTH * HEIGHT * 3);
+    return data;
+}
 
-        px[i] = p[0] << 16 | p[1] << 8 | p[2];
+static void assert_frame_matches_ppm(Viewer *v, const VFrame *f, bool gpu,
+                                     const uint8_t *ppm_rgb)
+{
+#if !defined(_WIN32) && !defined(CONFIG_ANDROID_AHB) && !defined(CONFIG_DARWIN)
+    const uint8_t *m = v_map(v, f->region, false);
+    uint32_t stride = gpu ? v_region(v, f->region)->gstride :
+                            v->head[f->head].stride;
+
+    for (unsigned y = 0; y < HEIGHT; y++) {
+        const uint8_t *row = m + (size_t)y * stride;
+        const uint8_t *rgb = ppm_rgb + (size_t)y * WIDTH * 3;
+
+        for (unsigned x = 0; x < WIDTH; x++) {
+            if (row[x * 4 + 2] != rgb[x * 3] ||
+                row[x * 4 + 1] != rgb[x * 3 + 1] ||
+                row[x * 4] != rgb[x * 3 + 2]) {
+                g_assert_cmphex(row[x * 4 + 2] << 16 | row[x * 4 + 1] << 8 |
+                                row[x * 4], ==,
+                                rgb[x * 3] << 16 | rgb[x * 3 + 1] << 8 |
+                                rgb[x * 3 + 2]);
+            }
+        }
     }
-    return px;
+#else
+    for (unsigned y = 0; y < HEIGHT; y++) {
+        for (unsigned x = 0; x < WIDTH; x++) {
+            const uint8_t *rgb = ppm_rgb + ((size_t)y * WIDTH + x) * 3;
+            uint32_t px = gpu ? v_gpu_px(v, f, x, y) : v_px(v, f, x, y);
+
+            g_assert_cmphex(px, ==,
+                            rgb[0] << 16 | rgb[1] << 8 | rgb[2]);
+        }
+    }
+#endif
 }
 
 /* The next frame, as a running machine's viewer gets it, at a retrace. */
@@ -160,6 +213,25 @@ static void finish(char *sock)
     g_free(sock);
 }
 
+static void overlay_set(const char *property, uint32_t value);
+
+static char *start_shared_gpu(void)
+{
+    if (!shared_gpu_qts) {
+        shared_gpu_sock = start();
+        shared_gpu_qts = qts;
+    } else {
+        qts = shared_gpu_qts;
+        qtest_system_reset(qts);
+        if (shared_overlay_on) {
+            overlay_set("x-test-overlay-enable", 0);
+        }
+        seen = 0;
+        point(100, 50, 0xff0000);
+    }
+    return shared_gpu_sock;
+}
+
 /*
  * On the CPU store a viewer that waits to be told of changes keeps getting
  * frames. The retrace used to set the head stale without marking the
@@ -188,23 +260,25 @@ static void test_cpu_viewer_keeps_getting_frames(void)
 static void test_lent_frame(void)
 {
     g_autofree char *dir = NULL;
-    g_autofree uint32_t *cpu = NULL;
+    g_autofree char *ppm = NULL;
     char *sock;
-    uint64_t lent;
+    uint64_t lent, cpu0;
+    int hdr_len = 0;
     Viewer *v;
     VFrame f;
 
-    if (!need_gpu()) {
+    if (!need_lent()) {
         return;
     }
-    sock = start();
+    sock = start_shared_gpu();
     dir = g_path_get_dirname(sock);
+    cpu0 = qom_get("x-test-cpu-frames");
     v = v_open(sock, (VOpts) { .credit = 2, .dmabuf = true,
                                .storage1 = V_GPU_CLASS });
     g_assert_true(next_frame(v, &f));
     if (v_region(v, f.region)->storage != V_GPU_CLASS) {
         v_close(v);
-        finish(sock);
+        no_export = true;
         qtest_prereq_missing("VULKAN_EXPORT", "the adapter cannot export "
                              "frames");
         return;
@@ -223,56 +297,46 @@ static void test_lent_frame(void)
         }
     }
     g_assert_cmpuint(qom_get("x-test-lent-frames"), >=, lent + 4);
-    g_assert_cmpuint(qom_get("x-test-cpu-frames"), ==, 0);
+    g_assert_cmpuint(qom_get("x-test-cpu-frames"), ==, cpu0);
 
-    /* The engine draws behind its stores; the frame catches up with no more. */
-    for (unsigned tries = 0;; tries++) {
-        bool same = true;
-
+    /* The engine draws behind its stores; wait for the last point, then diff. */
+    for (unsigned tries = 0;
+         v_gpu_px(v, &f, 207, line_of(300)) != 0x40a0e0 + 7; tries++) {
         g_assert_cmpuint(tries, <, 100);
-        g_free(cpu);
-        cpu = screendump(dir);
-        for (unsigned y = 0; same && y < HEIGHT; y++) {
-            for (unsigned x = 0; same && x < WIDTH; x++) {
-                same = v_gpu_px(v, &f, x, y) == cpu[y * WIDTH + x];
-            }
-        }
-        if (same) {
-            break;
-        }
         v_release(v, &f);
         g_assert_true(next_frame(v, &f));
     }
-    g_assert_cmpuint(qom_get("x-test-cpu-frames"), >=, 1);
+    ppm = screendump_ppm(dir, &hdr_len);
+    g_assert_cmpuint(qom_get("x-test-cpu-frames"), >=, cpu0 + 1);
+    assert_frame_matches_ppm(v, &f, true, (const uint8_t *)ppm + hdr_len);
     v_release(v, &f);
     v_close(v);
-    finish(sock);
 }
 
 /* A shared-memory viewer is lent nothing; a lent one joining later is. */
 static void test_shared_memory_viewer(void)
 {
     g_autofree char *dir = NULL;
-    g_autofree uint32_t *cpu = NULL;
+    g_autofree char *ppm = NULL;
     char *sock;
+    uint64_t lent0, cpu0;
+    int hdr_len = 0;
     Viewer *v;
     VFrame f;
 
     if (!need_gpu()) {
         return;
     }
-    sock = start();
+    sock = start_shared_gpu();
     dir = g_path_get_dirname(sock);
+    lent0 = qom_get("x-test-lent-frames");
+    cpu0 = qom_get("x-test-cpu-frames");
     v = v_open(sock, (VOpts) { .credit = 1 });
     g_assert_true(next_frame(v, &f));
-    cpu = screendump(dir);
-    g_assert_cmpuint(qom_get("x-test-lent-frames"), ==, 0);
-    g_assert_cmpuint(qom_get("x-test-cpu-frames"), >=, 1);
-    for (unsigned y = 0; y < HEIGHT; y++) {
-        for (unsigned x = 0; x < WIDTH; x++) {
-            g_assert_cmphex(v_px(v, &f, x, y), ==, cpu[y * WIDTH + x]);
-        }
-    }
+    ppm = screendump_ppm(dir, &hdr_len);
+    g_assert_cmpuint(qom_get("x-test-lent-frames"), ==, lent0);
+    g_assert_cmpuint(qom_get("x-test-cpu-frames"), >=, cpu0 + 1);
+    assert_frame_matches_ppm(v, &f, false, (const uint8_t *)ppm + hdr_len);
     v_release(v, &f);
     v_close(v);
 
@@ -283,11 +347,10 @@ static void test_shared_memory_viewer(void)
     g_assert_true(next_frame(v, &f));
     if (v_region(v, f.region)->storage == V_GPU_CLASS) {
         g_assert_cmphex(v_gpu_px(v, &f, 100, line_of(50)), ==, 0xff0000);
-        g_assert_cmpuint(qom_get("x-test-lent-frames"), >=, 1);
+        g_assert_cmpuint(qom_get("x-test-lent-frames"), >=, lent0 + 1);
     }
     v_release(v, &f);
     v_close(v);
-    finish(sock);
 }
 
 static void overlay_set(const char *property, uint32_t value)
@@ -341,16 +404,16 @@ static void test_overlay_window(void)
     Viewer *v;
     VFrame f;
 
-    if (!need_gpu()) {
+    if (!need_lent()) {
         return;
     }
-    sock = start();
+    sock = start_shared_gpu();
     v = v_open(sock, (VOpts) { .credit = 2, .dmabuf = true,
                                .storage1 = V_GPU_CLASS });
     g_assert_true(next_frame(v, &f));
     if (v_region(v, f.region)->storage != V_GPU_CLASS) {
         v_close(v);
-        finish(sock);
+        no_export = true;
         qtest_prereq_missing("VULKAN_EXPORT", "the adapter cannot export "
                              "frames");
         return;
@@ -358,9 +421,12 @@ static void test_overlay_window(void)
     v_release(v, &f);
 
     /* Window A over (100, 20): the viewer moves to shared memory for it. */
-    qtest_qmp_assert_success(qts,
-        "{'execute': 'qom-set', 'arguments': {'path': %s, "
-        "'property': 'x-test-overlay', 'value': %i}}", KONA_PATH, true);
+    if (!shared_overlay_on) {
+        qtest_qmp_assert_success(qts,
+            "{'execute': 'qom-set', 'arguments': {'path': %s, "
+            "'property': 'x-test-overlay', 'value': true}}", KONA_PATH);
+        shared_overlay_on = true;
+    }
     overlay_set("x-test-overlay-colour", 0x7f);
     overlay_set("x-test-overlay-left", 100);
     overlay_set("x-test-overlay-right", 116);
@@ -383,7 +449,6 @@ static void test_overlay_window(void)
     g_assert_cmpuint(qom_get("x-test-lent-frames"), >, lent);
     v_release(v, &f);
     v_close(v);
-    finish(sock);
 }
 
 /* SGI_KONA_LEND_CHECKPOINT=FILE: a replay's state, lent frame vs screendump. */
@@ -420,6 +485,25 @@ static void test_checkpoint_frame(void)
     g_assert_cmpuint(qom_get("x-test-lent-frames"), >=, 1);
     /* The lent frame as a PPM, byte for byte what a screendump writes. */
     g_string_append_printf(lent, "P6\n%u %u\n255\n", WIDTH, HEIGHT);
+#if !defined(_WIN32) && !defined(CONFIG_ANDROID_AHB) && !defined(CONFIG_DARWIN)
+    {
+        const uint8_t *m = v_map(v, f.region, false);
+        uint32_t stride = v_region(v, f.region)->gstride;
+        size_t hdr = lent->len;
+
+        g_string_set_size(lent, hdr + (size_t)WIDTH * HEIGHT * 3);
+        for (unsigned y = 0; y < HEIGHT; y++) {
+            const uint8_t *row = m + (size_t)y * stride;
+            uint8_t *dst = (uint8_t *)lent->str + hdr + (size_t)y * WIDTH * 3;
+
+            for (unsigned x = 0; x < WIDTH; x++) {
+                dst[x * 3] = row[x * 4 + 2];
+                dst[x * 3 + 1] = row[x * 4 + 1];
+                dst[x * 3 + 2] = row[x * 4];
+            }
+        }
+    }
+#else
     for (unsigned y = 0; y < HEIGHT; y++) {
         for (unsigned x = 0; x < WIDTH; x++) {
             uint32_t px = v_gpu_px(v, &f, x, y);
@@ -429,6 +513,7 @@ static void test_checkpoint_frame(void)
             g_string_append_c(lent, px);
         }
     }
+#endif
     got = g_compute_checksum_for_data(G_CHECKSUM_SHA256, (guchar *)lent->str,
                                       lent->len);
     qtest_qmp_assert_success(qts,
@@ -561,5 +646,11 @@ int main(int argc, char **argv)
     if (g_getenv("SGI_KONA_LEND_CHECKPOINT")) {
         qtest_add_func("sgi-kona-lend/checkpoint-frame", test_checkpoint_frame);
     }
-    return g_test_run();
+    int ret = g_test_run();
+
+    if (shared_gpu_qts) {
+        qts = shared_gpu_qts;
+        finish(shared_gpu_sock);
+    }
+    return ret;
 }
