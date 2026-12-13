@@ -43,7 +43,8 @@
  * an id that names no real backend must be refused at realize, naming the id,
  * rather than leaving the IOC3 silently built without it. And
  * sgi-xio-board, the base class sgi-pci-expansion derives from, has its own
- * property validation and re-parenting under its module.
+ * property validation and re-parenting under its module, and the
+ * XT-HDIO non-modelled board refusal check.
  */
 
 #include "qemu/osdep.h"
@@ -495,6 +496,18 @@ static void test_reparent(void)
     qtest_quit(qts);
 }
 
+static void test_xthd_not_modelled(void)
+{
+    const char *const args[] = {
+        qtest_qemu_binary(NULL), "-M", "onyx2", "-display", "none",
+        "-accel", "qtest", "-qmp", "stdio",
+        "-device", "sgi-xt-hdio,slot=io2", NULL,
+    };
+
+    assert_launch_rejected(args, "'sgi-xt-hdio' is not a valid device model "
+                           "name");
+}
+
 int main(int argc, char **argv)
 {
     size_t i;
@@ -539,6 +552,9 @@ int main(int argc, char **argv)
     qtest_add_func("/sgi-xio-board/slot-reused-in-another-module",
                   test_slot_reused_in_another_module);
     qtest_add_func("/sgi-xio-board/reparent", test_reparent);
+    if (qtest_has_machine("onyx2")) {
+        qtest_add_func("/sgi-xthd-board/not-modelled", test_xthd_not_modelled);
+    }
 
     return g_test_run();
 }
