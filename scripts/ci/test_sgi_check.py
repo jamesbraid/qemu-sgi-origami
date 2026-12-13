@@ -954,11 +954,10 @@ class CommitRecency(unittest.TestCase):
             return sgi_check.crate_ranks(base)
 
     def test_a_crate_ranks_by_its_newest_commit(self):
-        engines = {f'rust-{c}-tests': 2 for c in sgi_check.ENGINE_CRATES}
         self.assertEqual(self.ranks(), {'rust-ati-r300-tests': 0,
                                         'rust-sgi-gpu-tests': 1,
                                         'rust-psitech-rad4-tests': 2,
-                                        **engines})
+                                        'rust-sgi-engines-tests': 2})
 
     def test_no_base_ranks_nothing(self):
         self.assertEqual(self.ranks(None), {})
@@ -1015,9 +1014,7 @@ class SelectRustCrates(unittest.TestCase):
             ['rust-ati-r300-tests'])
 
     def test_a_pin_bump_selects_every_engine_crate(self):
-        engines = ['sgi-engine', 'sgi-gl-math', 'sgi-gpu-core', 'sgi-odyssey',
-                   'sgi-kona', 'sgi-mgras', 'sgi-gr2']
-        want = [f'rust-{c}-tests' for c in engines]
+        want = ['rust-sgi-engines-tests']
         self.assertEqual(self.select(['subprojects/sgi-engines.wrap']), want)
         self.assertEqual(
             self.select(['subprojects/packagefiles/sgi-engines/Cargo.lock']),
@@ -1033,8 +1030,8 @@ class SelectRustCrates(unittest.TestCase):
     def test_smoke_runs_the_newest_crates_that_fit_and_the_tip_crate(self):
         calls = []
         out = io.StringIO()
-        picked = ['rust-sgi-odyssey-tests', 'rust-sgi-kona-tests',
-                  'rust-sgi-mgras-tests']
+        picked = ['rust-ati-r300-tests', 'rust-sgi-gpu-tests',
+                  'rust-sgi-engines-tests']
         with tempfile.TemporaryDirectory() as tmp, \
                 mock.patch.object(sgi_check, 'script_suites'), \
                 mock.patch.object(sgi_check, 'required_cases',
@@ -1044,9 +1041,9 @@ class SelectRustCrates(unittest.TestCase):
                 mock.patch.object(sgi_check, 'select_rust_crates',
                                   return_value=picked), \
                 mock.patch.object(sgi_check, 'crate_ranks',
-                                  return_value={'rust-sgi-mgras-tests': 0,
-                                                'rust-sgi-kona-tests': 1,
-                                                'rust-sgi-odyssey-tests': 2}), \
+                                  return_value={'rust-sgi-engines-tests': 0,
+                                                'rust-sgi-gpu-tests': 1,
+                                                'rust-ati-r300-tests': 2}), \
                 mock.patch.object(sgi_check, 'SMOKE_RUST_BUDGET_S', 300), \
                 mock.patch.object(sgi_check.Build, 'ninja'), \
                 mock.patch.object(sgi_check.Build, 'registered_tests',
@@ -1061,10 +1058,10 @@ class SelectRustCrates(unittest.TestCase):
             sgi_check.smoke(argparse.Namespace(build=Path(tmp), base=None,
                                                qtests=None))
         args = dict(calls)
-        # mgras (168 s) is the tip's; kona (124) fits beside it, odyssey no.
+        # sgi-engines (240 s) is the tip's; sgi-gpu (45) fits beside it, ati-r300 (30) no.
         self.assertEqual(args['smoke-rust-crates'],
-                         ['rust-sgi-kona-tests', 'rust-sgi-mgras-tests'])
-        self.assertIn('over the 300 s budget): rust-sgi-odyssey-tests',
+                         ['rust-sgi-engines-tests', 'rust-sgi-gpu-tests'])
+        self.assertIn('over the 300 s budget): rust-ati-r300-tests',
                       out.getvalue())
         # The generic rust run leaves the crates' cargo tests out.
         self.assertIn('qemu:sgi-rust-crates', args['smoke-rust'])
@@ -1411,7 +1408,7 @@ class WindowsMode(unittest.TestCase):
         for crate in sgi_check.RUST_CRATES:
             self.assertEqual(
                 (SOURCE / 'rust' / crate / 'Cargo.toml').is_file(),
-                crate not in sgi_check.ENGINE_CRATES, crate)
+                crate != 'sgi-engines', crate)
 
     def test_sdl2_brings_the_sdl3_it_loads(self):
         def objdump(argv, **kwargs):

@@ -212,14 +212,11 @@ SMOKE_QTEST_BUDGET_S = 360
 # files it edits, most recently edited first up to the budget, and always the
 # ones the tip commit edits; the full run runs them all.
 SMOKE_RUST_BUDGET_S = 360
-RUST_CRATE_S = {'sgi-odyssey': 105, 'sgi-kona': 124, 'sgi-mgras': 168,
-                'sgi-gpu-core': 28, 'sgi-gpu': 45, 'sgi-gr2': 48}
+RUST_CRATE_S = {'sgi-engines': 240, 'sgi-gpu': 45}
 RUST_CRATE_DEFAULT_S = 30
-RUST_CRATES = ('sgi-engine', 'sgi-gl-math', 'sgi-gpu-core', 'sgi-odyssey',
-               'sgi-kona', 'sgi-mgras', 'sgi-gr2', 'ati-r300', 'psitech-rad4',
-               'sgi-gpu')
+RUST_CRATES = ('sgi-engines', 'ati-r300', 'psitech-rad4', 'sgi-gpu')
 # The engine crates come from the iris fork through subprojects/sgi-engines.wrap,
-# so a change to the wrap or its overlay is a change to all of them.
+# so a change to the wrap or its overlay is a change to the whole workspace.
 ENGINE_CRATES = ('sgi-engine', 'sgi-gl-math', 'sgi-gpu-core', 'sgi-odyssey',
                  'sgi-kona', 'sgi-mgras', 'sgi-gr2')
 RUST_PATHSPECS = ['rust', 'subprojects/sgi-engines.wrap',
@@ -235,7 +232,7 @@ def crate_dir(crate):
 
 def edits_crate(paths, crate):
     """Whether any of paths edits the crate's tests' subject."""
-    if crate in ENGINE_CRATES:
+    if crate == 'sgi-engines' or crate in ENGINE_CRATES:
         own = ['subprojects/sgi-engines.wrap',
                'subprojects/packagefiles/sgi-engines/']
     else:

@@ -3943,25 +3943,32 @@ if have_sgi_gpu
   # reach them: run each one's own tests in the same suite as the others. A
   # build with no GPU driver skips the cases that need one.
   if not meson.is_cross_build()
-    foreach crate : ['idle-detect', 'sgi-engine', 'sgi-gl-math', 'sgi-gpu-core',
-                     'sgi-odyssey', 'sgi-kona', 'sgi-mgras', 'sgi-gr2', 'ati-r300', 'psitech-rad4',
-                     'sgi-cobalt', 'sgi-gpu']
-      # The engine crates are members of the pinned iris checkout's workspace.
-      crate_dir = crate in ['ati-r300', 'psitech-rad4', 'sgi-cobalt',
-                            'sgi-gpu'] ? \
-        meson.project_source_root() / 'rust' / crate : \
-        meson.project_source_root() / 'subprojects/sgi-engines/crates' / crate
-      # One thread for the GPU core: its .cargo/config.toml asks for it, so
-      # that tests do not open several NVIDIA devices at once, but a variable
-      # already in the environment wins over cargo's [env]. The shell lifts
-      # the core size limit, so a crashing test binary leaves a core.
+    # Compile the sgi-engines workspace once in parallel, then run the
+    # GPU core single-threaded so tests do not open multiple devices at once.
+    test('rust-sgi-engines-tests', sh,
+         args: ['-c',
+                'ulimit -c unlimited 2>/dev/null; ' +
+                '"$1" test --release --locked --workspace --no-run ' +
+                '--manifest-path "$2" --target-dir "$3" && ' +
+                'RUST_TEST_THREADS=8 "$1" test --release --locked --workspace ' +
+                '--exclude sgi-gpu-core --manifest-path "$2" --target-dir "$3" && ' +
+                'RUST_TEST_THREADS=1 "$1" test --release --locked ' +
+                '-p sgi-gpu-core --manifest-path "$2" --target-dir "$3"',
+                'sh',
+                sgi_gpu_cargo.full_path(),
+                meson.project_source_root() / 'subprojects/sgi-engines/Cargo.toml',
+                meson.current_build_dir() / 'cargo-sgi-test'],
+         suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
+         timeout: 3600)
+    foreach crate : ['ati-r300', 'psitech-rad4', 'sgi-cobalt', 'sgi-gpu']
+      crate_dir = meson.project_source_root() / 'rust' / crate
       test('rust-' + crate + '-tests', sh,
            args: ['-c', 'ulimit -c unlimited 2>/dev/null; exec "$0" "$@"',
                   sgi_gpu_cargo.full_path(),
                   'test', '--release', '--locked', '--manifest-path',
                   crate_dir / 'Cargo.toml',
                   '--target-dir', meson.current_build_dir() / 'cargo-sgi-test'],
-           env: {'RUST_TEST_THREADS': crate == 'sgi-gpu-core' ? '1' : '8'},
+           env: {'RUST_TEST_THREADS': '8'},
            suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
            timeout: 3600)
     endforeach
@@ -3992,7 +3999,7 @@ if have_sgi_gpu
                 '--target-dir', meson.current_build_dir() / 'cargo-sgi-loom',
                 '--', 'models::', 'gfifo::loom_tests'],
          env: {'RUSTFLAGS': '--cfg=loom'},
-         suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: false,
+         suite: ['unit', 'rust', 'sgi-rust-crates'], is_parallel: true,
          timeout: 3600)
   endif
 endif
