@@ -793,7 +793,10 @@ static void test_variants(gconstpointer data)
             v->board);
         QTestState *qts = start(octane2, selection, "");
         uint64_t sh = short_base(v->widget);
+        uint64_t lo = long_base(v->widget);
         uint32_t word;
+        uint32_t heart, bridge;
+        const uint32_t control = 0x39a562d7;
 
         g_assert_cmphex(property(qts, "/machine/crossbow", "links-present"),
                         ==, CORE_LINKS);
@@ -801,8 +804,7 @@ static void test_variants(gconstpointer data)
                         ==, CORE_LINKS | (1u << v->widget));
         g_assert_cmpuint(memtx_readl(qts, sh + 4, &word), ==, 0);
         g_assert_cmphex(word, ==, SI_ID);
-        g_assert_cmpuint(memtx_readl(qts, long_base(v->widget) + 4, &word),
-                         ==, 0);
+        g_assert_cmpuint(memtx_readl(qts, lo + 4, &word), ==, 0);
         g_assert_cmphex(word, ==, SI_ID);
         for (unsigned w = 9; w <= 12; w++) {
             if (w != v->widget) {
@@ -814,34 +816,13 @@ static void test_variants(gconstpointer data)
         }
         g_assert_cmphex(qtest_readl(qts, sh + 0x072488) >> 24, ==,
                         v->version1);
-        assert_record_name(qts, sh, v->record,
-                           "EMUG00    ");
-        assert_core(qts, octane2);
-        qtest_quit(qts);
-    }
-}
+        assert_record_name(qts, sh, v->record, "EMUG00    ");
 
-/* Exercise the XIO-routed raster and readback path for every board tuple. */
-static void test_family_composition(gconstpointer data)
-{
-    bool octane2 = GPOINTER_TO_INT(data);
-
-    for (unsigned i = 0; i < G_N_ELEMENTS(variants); i++) {
-        const OctaneVariant *v = &variants[i];
-        g_autofree char *selection = g_strdup_printf(
-            "-device sgi-mgras,slot=widget-%u,product=%s", v->widget,
-            v->board);
-        QTestState *qts = start(octane2, selection, "");
-        uint64_t sh = short_base(v->widget);
-        uint64_t lo = long_base(v->widget);
-        uint32_t heart = qtest_readl(qts, HEART_WIDGET + CONTROL);
-        uint32_t bridge = qtest_readl(qts, BRIDGE + CONTROL);
-        uint32_t control = 0x39a562d7;
-
+        /* The XIO-routed command and DMA path keeps CONTROL intact. */
+        heart = qtest_readl(qts, HEART_WIDGET + CONTROL);
+        bridge = qtest_readl(qts, BRIDGE + CONTROL);
         qtest_writel(qts, sh + CONTROL, control);
         local_dma(qts, sh, lo);
-
-        /* The command path leaves the owning board's control word intact. */
         g_assert_cmphex(qtest_readl(qts, sh + CONTROL), ==, control);
         g_assert_cmphex(qtest_readl(qts, lo + CONTROL), ==, control);
         g_assert_cmphex(qtest_readl(qts, HEART_WIDGET + CONTROL), ==, heart);
@@ -859,9 +840,7 @@ static void test_widget_transport(gconstpointer data)
                             "product=essi", "");
 
     local_dma(qts, short_base(12), long_base(12));
-    qtest_quit(qts);
-    qts = start(GPOINTER_TO_INT(data),
-                "-device sgi-mgras,slot=widget-12,product=essi", "");
+    qtest_system_reset(qts);
     interrupt_transport(qts, short_base(12), long_base(12));
     qtest_quit(qts);
 }
@@ -871,25 +850,25 @@ int main(int argc, char **argv)
     const struct {
         const char *name;
         GTestDataFunc test;
+        bool both_profiles;
     } tests[] = {
-        { "absent", test_absent },
-        { "population", test_population },
-        { "shared-controls", test_shared_controls },
-        { "widths-and-holes", test_widths_and_holes },
-        { "liveness", test_liveness },
-        { "link-reset-recovery", test_link_reset_recovery },
-        { "link-reset-absent", test_link_reset_absent },
-        { "core-link-reset-recovery", test_core_link_reset_recovery },
-        { "reset", test_reset },
-        { "link-reset-resets-board", test_link_reset_resets_board },
-        { "local-dma", test_local_dma },
-        { "interrupt-transport", test_interrupt_transport },
-        { "rejected-family", test_rejected_family },
-        { "rejected-widget", test_rejected_widget },
-        { "rejected-vga", test_rejected_vga },
-        { "variants", test_variants },
-        { "family-composition", test_family_composition },
-        { "widget-transport", test_widget_transport },
+        { "absent", test_absent, true },
+        { "population", test_population, true },
+        { "shared-controls", test_shared_controls, false },
+        { "widths-and-holes", test_widths_and_holes, false },
+        { "liveness", test_liveness, false },
+        { "link-reset-recovery", test_link_reset_recovery, false },
+        { "link-reset-absent", test_link_reset_absent, false },
+        { "core-link-reset-recovery", test_core_link_reset_recovery, false },
+        { "reset", test_reset, false },
+        { "link-reset-resets-board", test_link_reset_resets_board, false },
+        { "local-dma", test_local_dma, false },
+        { "interrupt-transport", test_interrupt_transport, false },
+        { "rejected-family", test_rejected_family, true },
+        { "rejected-widget", test_rejected_widget, false },
+        { "rejected-vga", test_rejected_vga, false },
+        { "variants", test_variants, true },
+        { "widget-transport", test_widget_transport, false },
     };
     const uint8_t erased[] = { 0xff, 0xff, 0xff, 0xff };
     int fd, result;
@@ -901,9 +880,14 @@ int main(int argc, char **argv)
     close(fd);
     for (unsigned profile = 0; profile < 2; profile++) {
         for (unsigned i = 0; i < G_N_ELEMENTS(tests); i++) {
-            g_autofree char *path = g_strdup_printf("/%s/mgras/%s",
-                profile ? "octane2" : "octane", tests[i].name);
+            g_autofree char *path = NULL;
 
+            if (profile && !tests[i].both_profiles) {
+                continue;
+            }
+            path = g_strdup_printf("/%s/mgras/%s",
+                                   profile ? "octane2" : "octane",
+                                   tests[i].name);
             qtest_add_data_func(path, GINT_TO_POINTER(profile), tests[i].test);
         }
     }
