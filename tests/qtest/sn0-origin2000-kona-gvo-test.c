@@ -9,6 +9,7 @@
 #include "qemu/bswap.h"
 #include "qobject/qjson.h"
 #include "sgi-migrate.h"
+#include "sgi-wait.h"
 #include "display-shm-viewer.h"
 
 #define REG_KICK            KONA_REG(0xc00108)
@@ -316,14 +317,17 @@ static void test_video_out(void)
     kona_fence_at(s, KONA_QOM_PATH);
     qtest_clock_step(s, 200 * 1000 * 1000);
     /* Frames go out as their composes land, then the writer is real time. */
-    for (int i = 0; i < 3000 && qom_int(s, GVO_QOM_PATH, "frames") < 5; i++) {
-        g_usleep(10000);
+    SgiWait w;
+
+    sgi_wait_start(&w, "gvo frames >= 5");
+    while (qom_int(s, GVO_QOM_PATH, "frames") < 5) {
+        g_assert_true(sgi_wait_continue(&w, 1000));
     }
     sent = qom_int(s, GVO_QOM_PATH, "frames");
-    for (int i = 0; i < 3000 &&
-         qom_int(s, SINK_QOM_PATH, "written") +
-         qom_int(s, SINK_QOM_PATH, "dropped") < sent; i++) {
-        g_usleep(10000);
+    sgi_wait_start(&w, "sink catch up to %" PRId64, sent);
+    while (qom_int(s, SINK_QOM_PATH, "written") +
+           qom_int(s, SINK_QOM_PATH, "dropped") < sent) {
+        g_assert_true(sgi_wait_continue(&w, 1000));
     }
     written = qom_int(s, SINK_QOM_PATH, "written");
     qtest_quit(s);
@@ -364,8 +368,22 @@ static void set_delay(QTestState *s, unsigned ms)
 
 static void wait_frames(QTestState *s, int64_t n)
 {
-    for (int i = 0; i < 3000 && qom_int(s, GVO_QOM_PATH, "frames") < n; i++) {
-        g_usleep(10000);
+    SgiWait w;
+
+    sgi_wait_start(&w, "gvo frames >= %" PRId64, n);
+    while (qom_int(s, GVO_QOM_PATH, "frames") < n) {
+        g_assert_true(sgi_wait_continue(&w, 1000));
+    }
+}
+
+static void wait_sink(QTestState *s, int64_t n)
+{
+    SgiWait w;
+
+    sgi_wait_start(&w, "sink frames >= %" PRId64, n);
+    while (qom_int(s, SINK_QOM_PATH, "written") +
+           qom_int(s, SINK_QOM_PATH, "dropped") < n) {
+        g_assert_true(sgi_wait_continue(&w, 1000));
     }
 }
 
@@ -393,7 +411,7 @@ static void align_to_frame(QTestState *s)
 
     for (int i = 0; i < 40; i++) {
         qtest_clock_step(s, 1000 * 1000);
-        for (int j = 0; j < 200; j++) {
+        for (int j = 0; j < 10; j++) {
             if (qom_int(s, GVO_QOM_PATH, "frames") > sent) {
                 return;
             }
@@ -444,11 +462,11 @@ static void test_slow_compose_holds_no_retrace(void)
 
     align_to_frame(s);
     sent = qom_int(s, GVO_QOM_PATH, "frames");
-    set_delay(s, 1000);
+    set_delay(s, 100);
     draw_box(s, 0x80);
     t0 = g_get_monotonic_time();
     qtest_clock_step(s, 34 * 1000 * 1000);
-    g_assert_cmpint(g_get_monotonic_time() - t0, <, 800000);
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 40000);
     wait_frames(s, sent + 1);
     g_assert_cmpint(qom_int(s, GVO_QOM_PATH, "frames"), ==, sent + 1);
     qtest_quit(s);
@@ -475,7 +493,7 @@ static void test_draw_behind_compose_reaches_gvo_head(void)
     align_to_frame(s);
     draw_box(s, 0x40);
     kona_fence_at(s, KONA_QOM_PATH);
-    set_delay(s, 2000);
+    set_delay(s, 150);
     reads = qom_int(s, KONA_QOM_PATH, "x-test-compose-reads");
     v_request(v, 1, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
     wait_compose_read(s, reads);
@@ -507,11 +525,14 @@ static void test_wide_compose_holds_no_retrace(void)
 
     align_to_frame(s);
     sent = qom_int(s, GVO_QOM_PATH, "frames");
-    set_delay(s, 3000);
+    set_delay(s, 150);
     draw_box(s, 0x80);
     kona_fence_at(s, KONA_QOM_PATH);
     qtest_clock_step(s, 34 * 1000 * 1000);
-    for (int i = 0; i < 3000; i++) {
+    SgiWait w;
+
+    sgi_wait_start(&w, "wide frame >= %" PRId64, sent + 1);
+    for (;;) {
         int64_t t0 = g_get_monotonic_time();
         bool out = qom_int(s, GVO_QOM_PATH, "frames") > sent;
 
@@ -519,10 +540,10 @@ static void test_wide_compose_holds_no_retrace(void)
         if (out) {
             break;
         }
-        g_usleep(10000);
+        g_assert_true(sgi_wait_continue(&w, 1000));
     }
     g_assert_cmpint(qom_int(s, GVO_QOM_PATH, "frames"), ==, sent + 1);
-    g_assert_cmpint(longest, <, 2000000);
+    g_assert_cmpint(longest, <, 40000);
     set_delay(s, 0);
     qtest_quit(s);
     g_unlink(path);
@@ -564,14 +585,17 @@ static void test_two_frames_behind_one_compose(void)
     QTestState *s = start_gvo_with(path, "");
     int64_t sent;
 
-    g_usleep(200000);
+    kona_fence_at(s, KONA_QOM_PATH);
+    align_to_frame(s);
     sent = qom_int(s, GVO_QOM_PATH, "frames");
-    set_delay(s, 500);
+    set_delay(s, 80);
     draw_box(s, 0x80);
     /* Two frame periods at 30 Hz: exactly two frame starts. */
     qtest_clock_step(s, 66666667);
     wait_frames(s, sent + 2);
-    g_usleep(700000);
+    wait_sink(s, sent + 2);
+    set_delay(s, 0);
+    kona_fence_at(s, KONA_QOM_PATH);
     g_assert_cmpint(qom_int(s, GVO_QOM_PATH, "frames"), ==, sent + 2);
     qtest_quit(s);
     g_unlink(path);
