@@ -277,7 +277,20 @@ static void test_fuel_processor_prid_migration(const void *data)
 }
 
 static QTestState *shared_fuel_qts;
-static QTestState *shared_fuel_running_qts;
+static bool shared_fuel_paused;
+static int shared_fuel_net_fd = -1;
+static int shared_fuel_uart_a_fd = -1;
+static int shared_fuel_uart_b_fd = -1;
+static QTestState *shared_fuel_tk_qts;
+static bool shared_fuel_tk_dirty;
+
+static void fuel_fd_drain(int fd)
+{
+    uint8_t discard[4096];
+
+    while (recv(fd, discard, sizeof(discard), MSG_DONTWAIT) > 0) {
+    }
+}
 
 static QTestState *fuel_start_fresh(const char *prom)
 {
@@ -292,16 +305,45 @@ static QTestState *fuel_start_fresh(const char *prom)
 static QTestState *fuel_start(const char *prom)
 {
     if (!shared_fuel_qts) {
-        shared_fuel_qts = fuel_start_fresh(prom);
+        g_autofree char *quoted = g_shell_quote(prom);
+        int net[2], uart_a[2], uart_b[2];
+
+        g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, net), ==, 0);
+        g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, uart_a), ==, 0);
+        g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, uart_b), ==, 0);
+        shared_fuel_net_fd = net[0];
+        shared_fuel_uart_a_fd = uart_a[0];
+        shared_fuel_uart_b_fd = uart_b[0];
+        shared_fuel_qts = qtest_initf(
+            "-M fuel,board-id-word=0x4abc,"
+            "ioc3-subsystem-id=0xc30a,"
+            "l1-type-code=0x41,bedrock-revision=0x2 "
+            "-cpu R14000 -smp 1 -m 512M -bios %s -S "
+            "-nic socket,fd=%d,id=ioc3-net "
+            "-serial null "
+            "-chardev socket,id=ioc3-a,fd=%d -serial chardev:ioc3-a "
+            "-chardev socket,id=ioc3-b,fd=%d -serial chardev:ioc3-b",
+            quoted, net[1], uart_a[1], uart_b[1]);
+        g_assert_cmpint(close(net[1]), ==, 0);
+        g_assert_cmpint(close(uart_a[1]), ==, 0);
+        g_assert_cmpint(close(uart_b[1]), ==, 0);
+        shared_fuel_paused = true;
     } else {
+        if (!shared_fuel_paused) {
+            qtest_qmp_assert_success(shared_fuel_qts, "{'execute':'stop'}");
+            shared_fuel_paused = true;
+        }
         qtest_system_reset(shared_fuel_qts);
+        fuel_fd_drain(shared_fuel_net_fd);
+        fuel_fd_drain(shared_fuel_uart_a_fd);
+        fuel_fd_drain(shared_fuel_uart_b_fd);
     }
     return shared_fuel_qts;
 }
 
 static void fuel_finish(QTestState *qts)
 {
-    if (qts != shared_fuel_qts && qts != shared_fuel_running_qts) {
+    if (qts != shared_fuel_qts && qts != shared_fuel_tk_qts) {
         qtest_quit(qts);
     }
 }
@@ -421,18 +463,11 @@ static void test_fuel_mac_eeprom_machine(const void *data)
 
 static QTestState *fuel_start_running(const char *prom)
 {
-    if (!shared_fuel_running_qts) {
-        g_autofree char *quoted = g_shell_quote(prom);
+    QTestState *qts = fuel_start(prom);
 
-        shared_fuel_running_qts = qtest_initf(
-            "-M fuel,board-id-word=0x4abc,"
-            "ioc3-subsystem-id=0xc30a,"
-            "l1-type-code=0x41,bedrock-revision=0x2 "
-            "-cpu R14000 -smp 1 -m 512M -bios %s", quoted);
-    } else {
-        qtest_system_reset(shared_fuel_running_qts);
-    }
-    return shared_fuel_running_qts;
+    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
+    shared_fuel_paused = false;
+    return qts;
 }
 
 static void fuel_map_ioc3(QTestState *qts)
@@ -694,18 +729,9 @@ static void test_fuel_ioc3_ethernet_interrupt(const void *data)
     const unsigned int pin = 4, pending_bit = 20;
     uint8_t packet[4 + sizeof(frame)];
     uint8_t received[sizeof(frame)];
-    g_autofree char *quoted = g_shell_quote(data);
-    QTestState *qts;
+    QTestState *qts = fuel_start_running(data);
     SgiWait w;
-    int sv[2];
 
-    g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
-    qts = qtest_initf("-M fuel,board-id-word=0x4abc,"
-                      "ioc3-subsystem-id=0xc30a,"
-                      "l1-type-code=0x41,bedrock-revision=0x2 "
-                      "-cpu R14000 -smp 1 -m 512M -bios %s "
-                      "-nic socket,fd=%d,id=ioc3-net", quoted, sv[1]);
-    g_assert_cmpint(close(sv[1]), ==, 0);
     qtest_writeq(qts, BEDROCK_MD_CONFIG, 0x33);
     fuel_map_ioc3(qts);
     fuel_route_irq(qts, pin, pending_bit);
@@ -733,7 +759,7 @@ static void test_fuel_ioc3_ethernet_interrupt(const void *data)
                  8 | IOC3_ENET_RX_PRODUCE_ARM);
     stl_be_p(packet, sizeof(frame));
     memcpy(packet + 4, frame, sizeof(frame));
-    g_assert_cmpint(write(sv[0], packet, sizeof(packet)), ==,
+    g_assert_cmpint(write(shared_fuel_net_fd, packet, sizeof(packet)), ==,
                     (int)sizeof(packet));
     sgi_wait_start(&w, "receive consume index");
     while (qtest_readl(qts, IOC3_WINDOW + IOC3_ENET_RX_CONSUME) != 8) {
@@ -754,7 +780,6 @@ static void test_fuel_ioc3_ethernet_interrupt(const void *data)
                  IOC3_ENET_INT_RX_TIMER);
     fuel_ack_irq(qts, pending_bit);
     fuel_finish(qts);
-    g_assert_cmpint(close(sv[0]), ==, 0);
 }
 
 static void test_fuel_ioc3_identity(const void *data)
@@ -920,10 +945,8 @@ static void test_fuel_pci(const void *data)
 static void test_fuel_ps2(const void *data)
 {
     const char *prom = data;
-    QTestState *qts = fuel_start(prom);
+    QTestState *qts = fuel_start_running(prom);
 
-    /* Timers on the virtual clock only run while the machine does. */
-    qtest_qmp_assert_success(qts, "{'execute':'cont'}");
     fuel_map_ioc3(qts);
     g_assert_cmphex(qtest_readl(qts, IOC3_WINDOW + IOC3_KBC_KBD_RECEIVE),
                     ==, 0);
@@ -1549,40 +1572,26 @@ static void fuel_wait_serial_input(QTestState *qts, uint64_t port)
 
 static void test_fuel_serial_bytes(const void *data)
 {
-    const char *prom = data;
-    g_autofree char *quoted = g_shell_quote(prom);
-    QTestState *qts;
-    int a[2], b[2];
+    QTestState *qts = fuel_start(data);
+    int a_fd = shared_fuel_uart_a_fd;
+    int b_fd = shared_fuel_uart_b_fd;
     uint32_t saved_window, pci_bar;
 
-    g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, a), ==, 0);
-    g_assert_cmpint(socketpair(AF_UNIX, SOCK_STREAM, 0, b), ==, 0);
-    qts = qtest_initf(
-        "-M fuel,board-id-word=0x4abc,"
-        "ioc3-subsystem-id=0xc30a,"
-        "l1-type-code=0x41,bedrock-revision=0x2 "
-        "-cpu R14000 -smp 1 -m 512M -bios %s -S "
-        "-serial null "
-        "-chardev socket,id=ioc3-a,fd=%d -serial chardev:ioc3-a "
-        "-chardev socket,id=ioc3-b,fd=%d -serial chardev:ioc3-b",
-        quoted, a[1], b[1]);
-    g_assert_cmpint(close(a[1]), ==, 0);
-    g_assert_cmpint(close(b[1]), ==, 0);
     fuel_map_ioc3(qts);
 
     qtest_writeb(qts, IOC3_WINDOW + IOC3_SERIAL_A, 'A');
-    fuel_expect_serial_byte(a[0], 'A');
-    fuel_expect_no_serial_byte(b[0]);
+    fuel_expect_serial_byte(a_fd, 'A');
+    fuel_expect_no_serial_byte(b_fd);
     qtest_writeb(qts, IOC3_WINDOW + IOC3_SERIAL_B, 'B');
-    fuel_expect_serial_byte(b[0], 'B');
-    fuel_expect_no_serial_byte(a[0]);
+    fuel_expect_serial_byte(b_fd, 'B');
+    fuel_expect_no_serial_byte(a_fd);
 
-    g_assert_cmpint(write(a[0], "x", 1), ==, 1);
+    g_assert_cmpint(write(a_fd, "x", 1), ==, 1);
     fuel_wait_serial_input(qts, IOC3_WINDOW + IOC3_SERIAL_A);
     g_assert_cmphex(qtest_readb(qts, IOC3_WINDOW + IOC3_SERIAL_B +
                                 IOC3_UART_LSR) & IOC3_UART_LSR_DR, ==, 0);
     g_assert_cmphex(qtest_readb(qts, IOC3_WINDOW + IOC3_SERIAL_A), ==, 'x');
-    g_assert_cmpint(write(b[0], "y", 1), ==, 1);
+    g_assert_cmpint(write(b_fd, "y", 1), ==, 1);
     fuel_wait_serial_input(qts, IOC3_WINDOW + IOC3_SERIAL_B);
     g_assert_cmphex(qtest_readb(qts, IOC3_WINDOW + IOC3_SERIAL_A +
                                 IOC3_UART_LSR) & IOC3_UART_LSR_DR, ==, 0);
@@ -1598,16 +1607,16 @@ static void test_fuel_serial_bytes(const void *data)
                                 IOC3_UART_SCR), ==, 0);
 
     qtest_writeb(qts, IOC3_WINDOW + IOC3_SERIAL_A, 'C');
-    fuel_expect_serial_byte(a[0], 'C');
-    fuel_expect_no_serial_byte(b[0]);
+    fuel_expect_serial_byte(a_fd, 'C');
+    fuel_expect_no_serial_byte(b_fd);
     qtest_writeb(qts, IOC3_WINDOW + IOC3_SERIAL_B, 'D');
-    fuel_expect_serial_byte(b[0], 'D');
-    fuel_expect_no_serial_byte(a[0]);
+    fuel_expect_serial_byte(b_fd, 'D');
+    fuel_expect_no_serial_byte(a_fd);
 
-    g_assert_cmpint(write(a[0], "m", 1), ==, 1);
+    g_assert_cmpint(write(a_fd, "m", 1), ==, 1);
     fuel_wait_serial_input(qts, IOC3_WINDOW + IOC3_SERIAL_A);
     g_assert_cmphex(qtest_readb(qts, IOC3_WINDOW + IOC3_SERIAL_A), ==, 'm');
-    g_assert_cmpint(write(b[0], "n", 1), ==, 1);
+    g_assert_cmpint(write(b_fd, "n", 1), ==, 1);
     fuel_wait_serial_input(qts, IOC3_WINDOW + IOC3_SERIAL_B);
     g_assert_cmphex(qtest_readb(qts, IOC3_WINDOW + IOC3_SERIAL_B), ==, 'n');
 
@@ -1619,7 +1628,7 @@ static void test_fuel_serial_bytes(const void *data)
                        (saved_window & ~0x3ffu) | 0x3ffu);
     g_assert_cmphex(qtest_readb(qts, IOC3_WINDOW + IOC3_SERIAL_A +
                                 IOC3_UART_SCR), !=, 0x5a);
-    g_assert_cmpint(write(a[0], "z", 1), ==, 1);
+    g_assert_cmpint(write(a_fd, "z", 1), ==, 1);
     fuel_xbridge_write(qts, XBRIDGE_DEVICE(4), saved_window);
     g_assert_cmphex(qtest_readl(qts, PCI_CONFIG(15, 4) + PCI_BAR0), ==,
                     pci_bar);
@@ -1628,11 +1637,9 @@ static void test_fuel_serial_bytes(const void *data)
     fuel_wait_serial_input(qts, IOC3_WINDOW + IOC3_SERIAL_A);
     g_assert_cmphex(qtest_readb(qts, IOC3_WINDOW + IOC3_SERIAL_A), ==, 'z');
     qtest_writeb(qts, IOC3_WINDOW + IOC3_SERIAL_A, 'Z');
-    fuel_expect_serial_byte(a[0], 'Z');
+    fuel_expect_serial_byte(a_fd, 'Z');
 
     fuel_finish(qts);
-    g_assert_cmpint(close(a[0]), ==, 0);
-    g_assert_cmpint(close(b[0]), ==, 0);
 }
 
 static QTestState *fuel_start_system_timekeeper_args(const char *prom,
@@ -1649,14 +1656,30 @@ static QTestState *fuel_start_system_timekeeper_args(const char *prom,
         "-rtc base=%s,clock=vm -d unimp,guest_errors %s", quoted, base, extra);
 }
 
-static QTestState *fuel_start_system_timekeeper(const char *prom)
+static QTestState *fuel_start_system_timekeeper(const char *prom,
+                                                 bool needs_clean,
+                                                 bool sets_dirty)
 {
-    return fuel_start_system_timekeeper_args(prom, "2026-01-02T03:04:05", "-S");
+    if (shared_fuel_tk_qts && needs_clean && shared_fuel_tk_dirty) {
+        qtest_quit(shared_fuel_tk_qts);
+        shared_fuel_tk_qts = NULL;
+    }
+    if (!shared_fuel_tk_qts) {
+        shared_fuel_tk_qts = fuel_start_system_timekeeper_args(
+            prom, "2026-01-02T03:04:05", "-S");
+        shared_fuel_tk_dirty = false;
+    } else {
+        qtest_system_reset(shared_fuel_tk_qts);
+    }
+    if (sets_dirty) {
+        shared_fuel_tk_dirty = true;
+    }
+    return shared_fuel_tk_qts;
 }
 
 static void test_fuel_system_timekeeper(const void *data)
 {
-    QTestState *qts = fuel_start_system_timekeeper(data);
+    QTestState *qts = fuel_start_system_timekeeper(data, true, true);
 
     fuel_map_ioc3(qts);
     g_assert_cmphex(qtest_readb(qts, FUEL_RTC + 0x100), ==, 0);
@@ -1710,7 +1733,7 @@ static void test_fuel_system_timekeeper_clock(const void *data)
     static const uint8_t jan1968_next[7] = {
         0x01, 0, 0, 0x05, 0x01, 0x01, 0
     };
-    QTestState *qts = fuel_start_system_timekeeper(data);
+    QTestState *qts = fuel_start_system_timekeeper(data, false, true);
 
     fuel_map_ioc3(qts);
     g_assert_cmphex(qtest_readb(qts, FUEL_RTC + 0x7ff8), ==, 0);
@@ -2052,9 +2075,12 @@ int main(int argc, char **argv)
     status = g_test_run();
     if (shared_fuel_qts) {
         qtest_quit(shared_fuel_qts);
+        close(shared_fuel_net_fd);
+        close(shared_fuel_uart_a_fd);
+        close(shared_fuel_uart_b_fd);
     }
-    if (shared_fuel_running_qts) {
-        qtest_quit(shared_fuel_running_qts);
+    if (shared_fuel_tk_qts) {
+        qtest_quit(shared_fuel_tk_qts);
     }
     g_assert_cmpint(g_unlink(prom), ==, 0);
     return status;
