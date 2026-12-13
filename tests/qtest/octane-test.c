@@ -100,18 +100,30 @@
 
 static char *flash_path;
 
-static QTestState *octane_start_image_args(const char *image,
-                                           const char *extra)
+static QTestState *octane_start_image_args_mem(const char *image,
+                                               const char *ram,
+                                               const char *extra)
 {
     g_autofree char *quoted = g_shell_quote(image);
 
     return qtest_initf(MEMTX_TEST_DEVICE
-                       "-vga none -M octane -m 128M -cpu R10000 -bios %s -S %s",
-                       quoted, extra);
+                       "-vga none -M octane -m %s -cpu R10000 -bios %s -S %s",
+                       ram, quoted, extra);
+}
+
+static QTestState *octane_start_image_args(const char *image,
+                                           const char *extra)
+{
+    return octane_start_image_args_mem(image, "128M", extra);
 }
 
 static QTestState *shared_octane_qts;
 static QTestState *shared_octane2_qts;
+
+static QTestState *octane_start_args_fresh_64(const char *extra)
+{
+    return octane_start_image_args_mem(flash_path, "64M", extra);
+}
 
 static QTestState *octane_start_args_fresh(const char *extra)
 {
@@ -134,7 +146,7 @@ static QTestState *octane_start_args(const char *extra)
         }
         return shared_octane_qts;
     }
-    return octane_start_args_fresh(extra);
+    return octane_start_args_fresh_64(extra);
 }
 
 static QTestState *octane_start(void)
@@ -153,7 +165,7 @@ static QTestState *octane_start_serial(int *sock)
 {
     g_autofree char *quoted = g_shell_quote(flash_path);
     g_autofree char *args = g_strdup_printf(
-        MEMTX_TEST_DEVICE "-vga none -M octane -m 128M -cpu R10000 "
+        MEMTX_TEST_DEVICE "-vga none -M octane -m 64M -cpu R10000 "
         "-bios %s -S", quoted);
 
     return qtest_init_with_serial(args, sock);
@@ -163,12 +175,18 @@ static QTestState *octane_start_serial(int *sock)
 #define OCTANE2_CPU "R12000,r12000-prid=0xe24,r12000-fpu-id=0x7654," \
     "reset-mode=0x1aa683"
 
-static QTestState *octane2_start_args_fresh(const char *extra)
+static QTestState *octane2_start_args_mem(const char *ram, const char *extra)
 {
     g_autofree char *quoted = g_shell_quote(flash_path);
 
-    return qtest_initf(MEMTX_TEST_DEVICE "-vga none -M octane2 -m 256M "
-                       "-cpu " OCTANE2_CPU " -bios %s -S %s", quoted, extra);
+    return qtest_initf(MEMTX_TEST_DEVICE "-vga none -M octane2 -m %s "
+                       "-cpu " OCTANE2_CPU " -bios %s -S %s", ram, quoted,
+                       extra);
+}
+
+static QTestState *octane2_start_args_fresh(const char *extra)
+{
+    return octane2_start_args_mem("256M", extra);
 }
 
 static QTestState *octane2_start_args(const char *extra)
@@ -182,7 +200,7 @@ static QTestState *octane2_start_args(const char *extra)
         }
         return shared_octane2_qts;
     }
-    return octane2_start_args_fresh(extra);
+    return octane2_start_args_mem("64M", extra);
 }
 
 static void octane_heart_identity_check(QTestState *qts, bool octane2)
@@ -419,6 +437,11 @@ static void test_memory_populations(void)
         unsigned base = 0;
         unsigned total = test->size[0] + test->size[1] + test->size[2] +
                          test->size[3];
+
+        /* Leave 2 GiB to 8 GiB populations to thorough mode. */
+        if (total > 1536 && !g_test_slow()) {
+            continue;
+        }
         QTestState *qts = qtest_initf(MEMTX_TEST_DEVICE
                            "-M %s%s -m %uM -cpu %s -bios %s -S",
                                      test->machine, test->options, total,
@@ -543,7 +566,7 @@ static void test_memory_population_rejections(void)
     for (unsigned n = 0; n < G_N_ELEMENTS(cases); n++) {
         const char *args[] = {
             qtest_qemu_binary(NULL), "-M", cases[n].machine,
-            "-m", cases[n].ram, "-display", "none", NULL
+            "-m", cases[n].ram, "-display", "none", "-accel", "qtest", NULL
         };
         g_autofree char *error_output = NULL;
         int status;
@@ -910,9 +933,10 @@ static void test_board_identity_migration(gconstpointer data)
     g_autofree char *socket =
         g_build_filename(directory, "migration.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-    QTestState *from = octane2 ? octane2_start_args_fresh("") : octane_start_fresh();
-    QTestState *to = octane2 ? octane2_start_args_fresh("-incoming defer") :
-        octane_start_args_fresh("-incoming defer");
+    QTestState *from = octane2 ? octane2_start_args_mem("64M", "") :
+                                 octane_start_args_fresh_64("");
+    QTestState *to = octane2 ? octane2_start_args_mem("64M", "-incoming defer") :
+                               octane_start_args_fresh_64("-incoming defer");
     uint8_t records[3][64];
 
     g_assert_no_error(error);
@@ -1061,8 +1085,8 @@ static void octane_identity(bool octane2, const char *options,
 {
     g_autofree char *extra = g_strdup_printf("-M %s%s%s -nic user",
         octane2 ? "octane2" : "octane", options[0] ? "," : "", options);
-    QTestState *qts = octane2 ? octane2_start_args(extra) :
-                                octane_start_args(extra);
+    QTestState *qts = octane2 ? octane2_start_args_mem("64M", extra) :
+                                octane_start_args_fresh_64(extra);
 
     octane_station_address(qts, mac);
     *hostid = octane_qom_str(qts, "hostid");
@@ -1077,35 +1101,43 @@ static void test_octane_system_id(gconstpointer data)
         const char *options;
         uint8_t mac[6];
         const char *id;
+        bool quick;
     } cases[] = {
-        { "", { 0x08, 0x00, 0x69, 0xe1, 0x00, 0x00 }, "69e10000" },
-        { "emu-id=0", { 0x08, 0x00, 0x69, 0xe1, 0x00, 0x00 }, "69e10000" },
-        { "emu-id=42", { 0x08, 0x00, 0x69, 0xe1, 0x02, 0xa0 }, "69e102a0" },
-        { "emu-id=43", { 0x08, 0x00, 0x69, 0xe1, 0x02, 0xb0 }, "69e102b0" },
-        { "emu-id=4095", { 0x08, 0x00, 0x69, 0xe1, 0xff, 0xf0 }, "69e1fff0" },
+        { "", { 0x08, 0x00, 0x69, 0xe1, 0x00, 0x00 }, "69e10000", true },
+        { "emu-id=0", { 0x08, 0x00, 0x69, 0xe1, 0x00, 0x00 }, "69e10000",
+          false },
+        { "emu-id=42", { 0x08, 0x00, 0x69, 0xe1, 0x02, 0xa0 }, "69e102a0",
+          false },
+        { "emu-id=43", { 0x08, 0x00, 0x69, 0xe1, 0x02, 0xb0 }, "69e102b0",
+          false },
+        { "emu-id=4095", { 0x08, 0x00, 0x69, 0xe1, 0xff, 0xf0 }, "69e1fff0",
+          true },
         /* hostid wins over emu-id; the short form is the same as the long. */
         { "emu-id=42,hostid=69aabbcc", { 0x08, 0x00, 0x69, 0xaa, 0xbb, 0xcc },
-          "69aabbcc" },
+          "69aabbcc", true },
         { "hostid=aabbcc", { 0x08, 0x00, 0x69, 0xaa, 0xbb, 0xcc },
-          "69aabbcc" },
+          "69aabbcc", false },
         { "hostid=0BEA40", { 0x08, 0x00, 0x69, 0x0b, 0xea, 0x40 },
-          "690bea40" },
+          "690bea40", true },
         /* serial folds to the id: F9N102J0 is 69e102a0. */
         { "serial=F9N102J0", { 0x08, 0x00, 0x69, 0xe1, 0x02, 0xa0 },
-          "69e102a0" },
+          "69e102a0", true },
         { "serial=F9N102J0,hostid=e102a0",
-          { 0x08, 0x00, 0x69, 0xe1, 0x02, 0xa0 }, "69e102a0" },
+          { 0x08, 0x00, 0x69, 0xe1, 0x02, 0xa0 }, "69e102a0", false },
         /* mac sets the id, and agrees with hostid. */
         { "emu-id=42,mac=08:00:69:aa:bb:cc",
-          { 0x08, 0x00, 0x69, 0xaa, 0xbb, 0xcc }, "69aabbcc" },
+          { 0x08, 0x00, 0x69, 0xaa, 0xbb, 0xcc }, "69aabbcc", true },
         { "mac=08:00:69:aa:bb:cc,hostid=aabbcc",
-          { 0x08, 0x00, 0x69, 0xaa, 0xbb, 0xcc }, "69aabbcc" },
+          { 0x08, 0x00, 0x69, 0xaa, 0xbb, 0xcc }, "69aabbcc", false },
     };
 
     for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
         g_autofree char *hostid = NULL, *hostids = NULL;
         uint8_t mac[6];
 
+        if (!cases[i].quick && !g_test_slow()) {
+            continue;
+        }
         octane_identity(octane2, cases[i].options, mac, &hostid, &hostids);
         g_test_message("%s", cases[i].options);
         g_assert_cmpmem(mac, 6, cases[i].mac, 6);
@@ -1851,7 +1883,7 @@ static void test_octane2_serial(void)
     g_autofree char *quoted = g_shell_quote(flash_path);
     g_autofree char *args = g_strdup_printf(
         MEMTX_TEST_DEVICE
-        "-vga none -M octane2 -m 256M -cpu " OCTANE2_CPU " -bios %s -S",
+        "-vga none -M octane2 -m 64M -cpu " OCTANE2_CPU " -bios %s -S",
         quoted);
     int sock;
     QTestState *qts = qtest_init_with_serial(args, &sock);
@@ -2273,14 +2305,15 @@ static void test_low_ram(gconstpointer data)
     g_assert_cmphex(qtest_readw(qts, MPCONF + 0x14), ==, 0x5a6b);
 
     /* The window is RAM, so a reset leaves what the guest wrote. */
+    uint8_t pattern[LOW_RAM_SIZE], readback[LOW_RAM_SIZE];
+
     for (uint64_t addr = 0; addr < LOW_RAM_SIZE; addr += 8) {
-        g_assert_cmpuint(memtx_writeq(qts, addr, ~addr), ==, MEMTX_OK);
+        stq_be_p(pattern + addr, ~addr);
     }
+    qtest_memwrite(qts, 0, pattern, LOW_RAM_SIZE);
     qtest_system_reset(qts);
-    for (uint64_t addr = 0; addr < LOW_RAM_SIZE; addr += 8) {
-        g_assert_cmpuint(memtx_readq(qts, addr, &wide), ==, MEMTX_OK);
-        g_assert_cmphex(wide, ==, ~addr);
-    }
+    qtest_memread(qts, 0, readback, LOW_RAM_SIZE);
+    g_assert_cmpmem(readback, LOW_RAM_SIZE, pattern, LOW_RAM_SIZE);
     /* The processor still cannot reach those bytes at their own address. */
     g_assert_cmpuint(memtx_readq(qts, HIGH_GUARD + 0x3ff8, &wide), !=,
                      MEMTX_OK);
@@ -2605,7 +2638,7 @@ static QTestState *octane_start_flash(const char *path,
 
     return qtest_initf(
         MEMTX_TEST_DEVICE "-vga none -M octane,flash-select=%s,flash-strap=%s,"
-        "node0-flash=flash0 -m 128M -cpu R10000 "
+        "node0-flash=flash0 -m 64M -cpu R10000 "
         "-drive if=none,id=flash0,file=%s,format=raw",
         select ? "on" : "off", strap ? "on" : "off", image);
 }
@@ -2739,7 +2772,7 @@ static void test_flash_execute(void)
     }
     g_assert_true(g_file_set_contents(path, image, MiB, NULL));
     qts = qtest_initf(MEMTX_TEST_DEVICE
-        "-vga none -M octane,node0-flash=flash0 -m 128M -cpu R10000 "
+        "-vga none -M octane,node0-flash=flash0 -m 64M -cpu R10000 "
         "-drive if=none,id=flash0,file=%s,format=raw "
         "-accel tcg,thread=single -S", path);
     qtest_writel(qts, RAM + 0x4008, 0x1000ffff);
@@ -2838,7 +2871,7 @@ static void test_flash_cpu_program_benchmark(void)
     }
     g_assert_true(g_file_set_contents(path, image, MiB, NULL));
     qts = qtest_initf(MEMTX_TEST_DEVICE
-        "-vga none -M octane,node0-flash=flash0 -m 128M -cpu R10000 "
+        "-vga none -M octane,node0-flash=flash0 -m 64M -cpu R10000 "
         "-drive if=none,id=flash0,file=%s,format=raw "
         "-accel tcg,thread=single -S -icount shift=3,align=off,sleep=off "
         "-rtc clock=host", quoted);
@@ -2891,7 +2924,7 @@ static QTestState *octane_start_bound_flash(const char *path, const char *extra)
 
     return qtest_initf(MEMTX_TEST_DEVICE
                        "-vga none -M octane,node0-flash=flash "
-                       "-m 128M -cpu R10000 -blockdev %s %s", node, extra);
+                       "-m 64M -cpu R10000 -blockdev %s %s", node, extra);
 }
 
 /*
@@ -2955,18 +2988,18 @@ static void test_flash_storage_rejections(void)
         "if=none,id=flash0,file=%s,format=raw", path);
     const char *args[] = {
         qtest_qemu_binary(NULL), "-M", "octane,node0-flash=flash0", "-m",
-        "128M", "-cpu", "R10000", "-drive", drive, "-display", "none",
+        "64M", "-cpu", "R10000", "-drive", drive, "-display", "none",
         "-qmp", "stdio", NULL
     };
 
     memset(image, 0xff, MiB);
     g_assert_true(g_file_set_contents(path, image, MiB, NULL));
     g_assert_cmpint(truncate(path, MiB - 512), ==, 0);
-    assert_launch_rejected(args, "octane: node0-flash is 1048064 bytes; it "
-                           "must be exactly 1048576");
+    assert_qtest_launch_rejected(args, "octane: node0-flash is 1048064 bytes; it "
+                                 "must be exactly 1048576");
     g_assert_cmpint(truncate(path, MiB + 512), ==, 0);
-    assert_launch_rejected(args, "octane: node0-flash is 1049088 bytes; it "
-                           "must be exactly 1048576");
+    assert_qtest_launch_rejected(args, "octane: node0-flash is 1049088 bytes; it "
+                                 "must be exactly 1048576");
     g_assert_cmpint(g_unlink(path), ==, 0);
     g_assert_cmpint(g_rmdir(dir), ==, 0);
 }
@@ -2985,7 +3018,7 @@ static void test_flash_backend_error(void)
         g_autofree char *quoted = g_shell_quote(drive);
         QTestState *qts = qtest_initf(
             MEMTX_TEST_DEVICE "-vga none -M octane,node0-flash=flash0 "
-            "-m 128M -cpu R10000 -drive if=none,id=flash0,file=%s,format=raw",
+            "-m 64M -cpu R10000 -drive if=none,id=flash0,file=%s,format=raw",
             quoted);
         g_autoptr(QDict) status = NULL;
 
@@ -3265,7 +3298,7 @@ static void octane_rad_status_program(QTestState *qts, uint64_t base,
 
 static void test_rad_status_direct(void)
 {
-    QTestState *qts = octane_start_fresh();
+    QTestState *qts = octane_start_args_fresh_64("");
     const uint64_t buffer = RAM + 0x8000;
 
     qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
@@ -3413,7 +3446,7 @@ static void test_rad_status_routes(void)
 
 static void test_rad_output_clock(void)
 {
-    QTestState *qts = octane_start_fresh();
+    QTestState *qts = octane_start_args_fresh_64("");
     const uint64_t buffer = RAM + 0x8000;
     uint32_t count;
 
@@ -3510,7 +3543,7 @@ static void test_rad_input_clock(void)
     close(fd);
     quoted = g_shell_quote(log_path);
     extra = g_strdup_printf("-d unimp,guest_errors -D %s", quoted);
-    qts = octane_start_args_fresh(extra);
+    qts = octane_start_args_fresh_64(extra);
     qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
@@ -3663,7 +3696,7 @@ static void test_rad_digital_input(gconstpointer data)
     close(fd);
     quoted = g_shell_quote(log_path);
     extra = g_strdup_printf("-d unimp,guest_errors -D %s", quoted);
-    qts = octane_start_args_fresh(extra);
+    qts = octane_start_args_fresh_64(extra);
     qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
@@ -3804,7 +3837,7 @@ static void test_rad_digital_outputs(void)
     close(fd);
     quoted = g_shell_quote(log_path);
     extra = g_strdup_printf("-d unimp,guest_errors -D %s", quoted);
-    qts = octane_start_args_fresh(extra);
+    qts = octane_start_args_fresh_64(extra);
     qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
@@ -3916,8 +3949,8 @@ static void test_rad_digital_outputs_migration(void)
                                                &error);
     g_autofree char *socket = g_build_filename(directory, "mig.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-    QTestState *from = octane_start_fresh();
-    QTestState *to = octane_start_args_fresh("-incoming defer");
+    QTestState *from = octane_start_args_fresh_64("");
+    QTestState *to = octane_start_args_fresh_64("-incoming defer");
     const uint64_t buffer = RAM + 0x8000;
     const uint32_t aes = 0xa000a000, adat = 0xa000c000;
     uint32_t count;
@@ -4101,7 +4134,7 @@ static void test_rad_clock_master(void)
     close(fd);
     quoted = g_shell_quote(log_path);
     extra = g_strdup_printf("-d unimp -D %s", quoted);
-    qts = octane_start_args(extra);
+    qts = octane_start_args_fresh_64(extra);
 
     /* Divisor 8 of the 176.4 kHz master: 22050 Hz. */
     octane_rad_clock_map(qts);
@@ -4184,7 +4217,7 @@ static void test_rad_clock_no_select(void)
     close(fd);
     quoted = g_shell_quote(log_path);
     extra = g_strdup_printf("-d unimp -D %s", quoted);
-    qts = octane_start_args(extra);
+    qts = octane_start_args_fresh_64(extra);
     octane_rad_clock_start(qts, true, false);
 
     /* Before any load: the 44.1 kHz stand-in for the unknown power-on rate. */
@@ -4292,8 +4325,8 @@ static void test_rad_clock_migration(void)
                                                &error);
     g_autofree char *socket = g_build_filename(directory, "mig.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-    QTestState *from = octane_start_fresh();
-    QTestState *to = octane_start_args_fresh("-incoming defer");
+    QTestState *from = octane_start_args_fresh_64("");
+    QTestState *to = octane_start_args_fresh_64("-incoming defer");
 
     g_assert_no_error(error);
     octane_rad_clock_map(from);
@@ -4344,6 +4377,8 @@ static void octane_rad_tone_capture(uint32_t rate, uint32_t ctl, uint32_t rem)
     unsigned frames, crossings = 0;
     double seconds, pitch;
 
+    uint8_t wave[512 * 8];
+
     g_assert_cmpint(fd, >=, 0);
     close(fd);
     quoted = g_shell_quote(path);
@@ -4351,15 +4386,16 @@ static void octane_rad_tone_capture(uint32_t rate, uint32_t ctl, uint32_t rem)
                             "out.frequency=44100,out.channels=2,"
                             "out.format=s16 "
                             "-global sgi-rad1-octane.audiodev=radwav", quoted);
-    qts = octane_start_args(extra);
+    qts = octane_start_args_fresh_64(extra);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
     octane_rad_clock_map(qts);
     for (unsigned i = 0; i < 512; i++) {
         uint32_t level = (i / 16) % 2 ? 0x4000 : 0xc000;
 
-        qtest_writel(qts, RAM + 0xa000 + i * 8, level << 8);
-        qtest_writel(qts, RAM + 0xa004 + i * 8, level << 8);
+        stl_be_p(wave + i * 8, level << 8);
+        stl_be_p(wave + i * 8 + 4, level << 8);
     }
+    qtest_memwrite(qts, RAM + 0xa000, wave, sizeof(wave));
     octane_rad_cg_load(qts, RAD_CG_OUT_MUX, ctl, rem, 0);
     octane_rad_clock_start(qts, true, false);
     qtest_clock_step(qts, 2000000000);
@@ -4391,7 +4427,12 @@ static void octane_rad_tone_capture(uint32_t rate, uint32_t ctl, uint32_t rem)
 static void test_rad_tone_sweep(void)
 {
     for (unsigned i = 0; i < ARRAY_SIZE(octane_rad_irix_clocks); i++) {
-        octane_rad_tone_capture(octane_rad_irix_clocks[i].rate,
+        uint32_t rate = octane_rad_irix_clocks[i].rate;
+
+        if (!g_test_slow() && rate != 44100 && rate != 8000 && rate != 48000) {
+            continue;
+        }
+        octane_rad_tone_capture(rate,
                                 octane_rad_irix_clocks[i].ctl,
                                 octane_rad_irix_clocks[i].rem);
     }
@@ -4430,7 +4471,7 @@ static void test_rad_aes_subcode(void)
     close(fd);
     quoted = g_shell_quote(log_path);
     extra = g_strdup_printf("-d unimp,guest_errors -D %s", quoted);
-    qts = octane_start_args_fresh(extra);
+    qts = octane_start_args_fresh_64(extra);
     qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
     octane_rad_map(qts);
     qtest_writel(qts, CFG(3) + 4, 6);
@@ -4644,7 +4685,7 @@ static void test_rad_startup_unsupported(void)
     close(fd);
     quoted = g_shell_quote(path);
     args = g_strdup_printf("-d unimp -D %s", quoted);
-    qts = octane_start_args_fresh(args);
+    qts = octane_start_args_fresh_64(args);
     octane_rad_map(qts);
     qtest_irq_intercept_out_named(qts, "/machine/heart", "processor");
     qtest_memset(qts, buffer, 0xa5, sizeof(memory));
@@ -4743,7 +4784,7 @@ static void test_rad_startup_unsupported(void)
 
 static void test_rad_startup_running(void)
 {
-    QTestState *qts = octane_start_fresh();
+    QTestState *qts = octane_start_args_fresh_64("");
     const uint64_t buffer = RAM + 0x10000;
     const uint32_t ctrl = 0x40003 | (330 << 2);
     uint32_t position, ust;
@@ -4815,8 +4856,8 @@ static void test_rad_transfer_migration(void)
                                                &error);
     g_autofree char *socket = g_build_filename(directory, "mig.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-    QTestState *from = octane_start_fresh();
-    QTestState *to = octane_start_args_fresh("-incoming defer");
+    QTestState *from = octane_start_args_fresh_64("");
+    QTestState *to = octane_start_args_fresh_64("-incoming defer");
     const uint64_t buffer = RAM + 0x10000;
     const uint32_t ctrl = 0x40003 | (330 << 2);
 
@@ -5980,8 +6021,8 @@ static void test_rad_ust_migration(void)
         g_assert_no_error(error);
         socket = g_build_filename(directory, "migration.sock", NULL);
         uri = g_strdup_printf("unix:%s", socket);
-        from = octane_start_fresh();
-        to = octane_start_args_fresh("-incoming defer");
+        from = octane_start_args_fresh_64("");
+        to = octane_start_args_fresh_64("-incoming defer");
         octane_rad_map(from);
         qtest_writel(from, RAD_BAR0 + 0x40, 0x0e);
         if (mode != 1) {
@@ -6089,10 +6130,9 @@ static void test_catalogue_machine_options(void)
             continue;
         }
         machine = qtest_initf(MEMTX_TEST_DEVICE "-M %s -smp %" PRId64
-                              " -m %s -cpu %s -bios %s -S",
+                              " -m 64M -cpu %s -bios %s -S",
                               qdict_get_str(offering, "machine-options"),
                               qdict_get_int(offering, "smp"),
-                              octane2 ? "256M" : "128M",
                               octane2 ? OCTANE2_CPU : "R10000", quoted);
         qtest_quit(machine);
         started++;
@@ -6272,7 +6312,7 @@ static QTestState *octane_start_node_flash(const char *path)
 
     return qtest_initf(MEMTX_TEST_DEVICE
                        "-vga none -M octane,node0-flash=flash "
-                       "-m 128M -cpu R10000 -blockdev %s", node);
+                       "-m 64M -cpu R10000 -blockdev %s", node);
 }
 
 /*
@@ -6374,7 +6414,7 @@ static void octane_storage_rejected(const char *machine, const char *extra,
     g_ptr_array_add(args, (gpointer)"-M");
     g_ptr_array_add(args, (gpointer)machine);
     g_ptr_array_add(args, (gpointer)"-m");
-    g_ptr_array_add(args, (gpointer)"128M");
+    g_ptr_array_add(args, (gpointer)"64M");
     g_ptr_array_add(args, (gpointer)"-display");
     g_ptr_array_add(args, (gpointer)"none");
     g_ptr_array_add(args, (gpointer)"-S");
@@ -6384,7 +6424,7 @@ static void octane_storage_rejected(const char *machine, const char *extra,
         g_ptr_array_add(args, *word);
     }
     g_ptr_array_add(args, NULL);
-    assert_launch_rejected((const char *const *)args->pdata, message);
+    assert_qtest_launch_rejected((const char *const *)args->pdata, message);
     g_ptr_array_free(args, true);
 }
 
@@ -6905,7 +6945,7 @@ static void test_rtc_bytebus(void)
 
 static void test_heart_interrupt_levels(void)
 {
-    QTestState *qts = octane_start_fresh();
+    QTestState *qts = octane_start_args_fresh_64("");
     const uint64_t level0 = 1;
     const uint64_t level1 = 1ULL << 16;
     const uint64_t level2 = 1ULL << 32;
@@ -7010,10 +7050,10 @@ static void test_serial_b(const void *data)
                                 &addrlen), ==, 0);
     g_assert_cmpint(listen(listener, 1), ==, 0);
     args = g_strdup_printf(
-        MEMTX_TEST_DEVICE "-M %s -m %s -cpu %s -bios %s -S -serial none "
+        MEMTX_TEST_DEVICE "-M %s -m 64M -cpu %s -bios %s -S -serial none "
         "-chardev socket,id=portb,host=127.0.0.1,port=%u "
         "-serial chardev:portb",
-        octane2 ? "octane2" : "octane", octane2 ? "256M" : "128M",
+        octane2 ? "octane2" : "octane",
         octane2 ? OCTANE2_CPU : "R10000", quoted, ntohs(addr.sin_port));
     qts = qtest_init(args);
 
@@ -7362,8 +7402,8 @@ static void test_octane2_low_ram_migration(void)
     g_assert_no_error(error);
     socket = g_build_filename(directory, "migration.sock", NULL);
     uri = g_strdup_printf("unix:%s", socket);
-    from = octane2_start_args_fresh("");
-    to = octane2_start_args_fresh("-incoming defer");
+    from = octane2_start_args_mem("64M", "");
+    to = octane2_start_args_mem("64M", "-incoming defer");
 
     for (unsigned i = 0; i < LOW_RAM_SIZE; i++) {
         pattern[i] = (i * 37 + (i >> 8) * 13) % 255 + 1;
