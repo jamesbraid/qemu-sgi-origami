@@ -42,7 +42,7 @@ QTEST_DURATIONS = SOURCE / 'scripts/ci/qtest-durations.txt'
 
 CONFIGURE_ARGS = [
     '--target-list=mips64-softmmu', '--disable-docs', '--enable-tests',
-    '--enable-hmp', '--enable-slirp', '--enable-debug-tcg', '--enable-opengl',
+    '--enable-hmp', '--enable-slirp', '--enable-opengl',
     # The CHD block driver's iotest skips without it, and a skipped test
     # would pass, so make a missing C++ compiler or wrap a configure error.
     '--enable-chd',
@@ -583,6 +583,8 @@ def build(args):
     if not (path / 'build.ninja').exists():
         configure = [f'{arg},{IA64_TARGET}' if arg.startswith('--target-list=')
                      and args.ia64 else arg for arg in CONFIGURE_ARGS]
+        if getattr(args, 'debug_tcg', False):
+            configure.append('--enable-debug-tcg')
         run([SOURCE / 'configure', *configure], cwd=path)
     if getattr(args, 'configure_only', False):
         return
@@ -956,8 +958,8 @@ def path_needs_windows_tests(path):
             any(fnmatch.fnmatch(path, pat) for pat in WINDOWS_TEST_GLOBS))
 
 
-def diff_needs_windows_tests(base):
-    """Return True if any file changed since base needs Windows host tests."""
+def diff_matches(base, predicate):
+    """Return True if any path changed since base matches predicate."""
     if not base:
         return False
     fork = merge_base(base)
@@ -965,12 +967,40 @@ def diff_needs_windows_tests(base):
         return True
     paths = output(['git', '-C', SOURCE, 'diff', '--name-only', fork,
                     'HEAD']).splitlines()
-    return any(path_needs_windows_tests(path) for path in paths)
+    return any(predicate(path) for path in paths)
+
+
+def diff_needs_windows_tests(base):
+    """Return True if any file changed since base needs Windows host tests."""
+    return diff_matches(base, path_needs_windows_tests)
 
 
 def needs_windows_tests(args):
     """Print 'true' or 'false' for whether to run Windows host tests."""
     print('true' if diff_needs_windows_tests(args.base) else 'false')
+
+
+DEBUG_TCG_PREFIXES = (
+    'tcg/',
+    'target/',
+    'accel/tcg/',
+    'include/tcg/',
+)
+
+
+def path_needs_debug_tcg(path):
+    """Return True if editing path should enable --enable-debug-tcg."""
+    return path.startswith(DEBUG_TCG_PREFIXES)
+
+
+def diff_needs_debug_tcg(base):
+    """Return True if any file changed since base touches TCG or target code."""
+    return diff_matches(base, path_needs_debug_tcg)
+
+
+def needs_debug_tcg(args):
+    """Print 'true' or 'false' for whether to enable --enable-debug-tcg."""
+    print('true' if diff_needs_debug_tcg(args.base) else 'false')
 
 
 def select_qtests(build, base):
@@ -1768,6 +1798,8 @@ def main(argv=None):
     mode.add_argument('--ia64', action='store_true',
                       help=f'also build {IA64_TARGET}, which the full run '
                            'needs')
+    mode.add_argument('--debug-tcg', action='store_true',
+                      help='enable TCG debugging checks (--enable-debug-tcg)')
     mode.add_argument('--configure-only', action='store_true',
                       help='stop after configure without compiling QEMU')
     mode.set_defaults(func=build)
@@ -1862,6 +1894,14 @@ def main(argv=None):
                       help='compare against the merge base with this commit '
                            '(default: $PR_BASE_SHA)')
     mode.set_defaults(func=needs_windows_tests)
+
+    mode = modes.add_parser(
+        'needs-debug-tcg', help='print true if the diff since --base touches '
+                                'TCG or target code')
+    mode.add_argument('--base', default=os.environ.get('PR_BASE_SHA'),
+                      help='compare against the merge base with this commit '
+                           '(default: $PR_BASE_SHA)')
+    mode.set_defaults(func=needs_debug_tcg)
 
     mode = modes.add_parser(
         'nightly-outcome', help='say how far a failed nightly got, and fail')

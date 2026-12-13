@@ -167,6 +167,24 @@ class RustDevices(unittest.TestCase):
             self.assertTrue((SOURCE / 'tests/qtest' / f'{stem}.c').is_file())
 
 
+class DebugTcgFlag(unittest.TestCase):
+    def configure_args(self, *cli_args):
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.object(sgi_check, 'run') as run, \
+                mock.patch.object(sgi_check, 'check_rust_devices'):
+            sgi_check.main(['--build', str(Path(tmp) / 'b'), 'build',
+                            '--configure-only', *cli_args])
+            return run.call_args_list[0].args[0]
+
+    def test_default_build_omits_debug_tcg(self):
+        self.assertNotIn('--enable-debug-tcg', sgi_check.CONFIGURE_ARGS)
+        self.assertNotIn('--enable-debug-tcg', self.configure_args())
+
+    def test_debug_tcg_flag_enables_debug_tcg(self):
+        self.assertIn('--enable-debug-tcg',
+                      self.configure_args('--debug-tcg'))
+
+
 class Ia64Target(unittest.TestCase):
     def configure_args(self, ia64):
         with tempfile.TemporaryDirectory() as tmp, \
@@ -1854,6 +1872,36 @@ class NeedsBuild(unittest.TestCase):
                 contextlib.redirect_stdout(out):
             sgi_check.main(['needs-windows-tests', '--base', 'abc'])
         self.assertEqual(out.getvalue().strip(), 'true')
+
+    def test_needs_debug_tcg_paths_and_cli(self):
+        for path in ('tcg/tcg.c',
+                     'target/mips/tcg/translate.c',
+                     'accel/tcg/cpu-exec.c',
+                     'include/tcg/tcg.h'):
+            with self.subTest(path=path):
+                self.assertTrue(sgi_check.path_needs_debug_tcg(path))
+        for path in ('hw/mips/sgi/ip27.c',
+                     'accel/kvm/kvm-all.c',
+                     'include/hw/mips/sgi.h',
+                     'tests/qtest/sgi-heart-test.c'):
+            with self.subTest(path=path):
+                self.assertFalse(sgi_check.path_needs_debug_tcg(path))
+
+        def run_cli(changed, base='abc', fork='fork'):
+            out = io.StringIO()
+            with mock.patch.object(sgi_check, 'merge_base',
+                                   return_value=fork), \
+                    mock.patch.object(sgi_check, 'output',
+                                      return_value='\n'.join(changed) + '\n'), \
+                    contextlib.redirect_stdout(out):
+                sgi_check.main(['needs-debug-tcg', '--base', base]
+                               if base else ['needs-debug-tcg'])
+            return out.getvalue().strip()
+
+        self.assertEqual(run_cli(['hw/mips/sgi/ip27.c']), 'false')
+        self.assertEqual(run_cli(['target/mips/tcg/translate.c']), 'true')
+        self.assertEqual(run_cli(['tcg/tcg.c'], base=None), 'false')
+        self.assertEqual(run_cli(['hw/mips/sgi/ip27.c'], fork=None), 'true')
 
 
 class FullQtestRetry(unittest.TestCase):

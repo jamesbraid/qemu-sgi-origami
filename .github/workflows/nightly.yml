@@ -289,7 +289,7 @@ jobs:
       - name: configure and build QEMU
         env:
           WITH_SCRIPTS: '0'
-          BUILD_ARGS: --ia64
+          BUILD_ARGS: --ia64 --debug-tcg
         run: bash scripts/ci/runner-setup build
 
       - name: run the thorough qtests
