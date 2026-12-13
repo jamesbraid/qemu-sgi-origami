@@ -193,4 +193,76 @@ const SGIModelTopology *sgi_model_population_view(
     const SGIModelTopology *t, const SGIModelNodePopulation *row,
     Error **errp);
 
+/* Hardware link and port bounds checked by pure topology validation. */
+#define SGI_MODEL_L1_CX_BOARDS     4
+#define SGI_MODEL_SN1_ROUTER_PORTS 8
+#define SGI_MODEL_XIO_WIDGETS      16
+#define SGI_MODEL_XIO_LINK_FIRST   0x8
+#define SGI_MODEL_XIO_LINK_LAST    0xd
+
+#define SGI_MODEL_DECLARE_LIST_ARRAY(Type, name) \
+    const Type **sgi_model_##name##_array(const Type##List *list, size_t *count)
+
+SGI_MODEL_DECLARE_LIST_ARRAY(SGIModelNode, node);
+SGI_MODEL_DECLARE_LIST_ARRAY(SGIModelModule, module);
+SGI_MODEL_DECLARE_LIST_ARRAY(SGIModelRouter, router);
+SGI_MODEL_DECLARE_LIST_ARRAY(SGIModelCable, cable);
+SGI_MODEL_DECLARE_LIST_ARRAY(SGIModelCrossbar, crossbar);
+SGI_MODEL_DECLARE_LIST_ARRAY(SGIModelPciHostBridge, pci_host_bridge);
+SGI_MODEL_DECLARE_LIST_ARRAY(SGIModelXioAttachment, xio_attachment);
+SGI_MODEL_DECLARE_LIST_ARRAY(SGIModelXioSlot, xio_slot);
+SGI_MODEL_DECLARE_LIST_ARRAY(SGIModelIoBoard, io_board);
+SGI_MODEL_DECLARE_LIST_ARRAY(SGIModelPciFunction, pci_function);
+SGI_MODEL_DECLARE_LIST_ARRAY(SGIModelController, controller);
+#undef SGI_MODEL_DECLARE_LIST_ARRAY
+
+unsigned int *sgi_model_array_uint32(const uint32List *list, size_t *count);
+uint64_t *sgi_model_array_uint64(const uint64List *list, size_t *count);
+
+/* IO9 PCI function descriptors shared between preflight and wiring. */
+typedef struct SGIModelIo9PciKind {
+    SGIModelPciFunctionKind kind;
+    const char *type;
+    uint8_t revision;
+    bool bridge;
+} SGIModelIo9PciKind;
+
+const SGIModelIo9PciKind *sgi_model_io9_pci_kind(SGIModelPciFunctionKind kind);
+unsigned int sgi_model_io9_functions_at(const SGIModelIoBoard *board,
+                                        const SGIModelPciFunction *function);
+const SGIModelPciFunction *sgi_model_io9_ehci_of(
+    const SGIModelIoBoard *board, const SGIModelPciFunction *ohci);
+unsigned int sgi_model_io9_irq_line(const SGIModelPciFunction *function);
+
+bool sgi_model_controller_module_owned(const SGIModelController *c);
+bool sgi_model_controller_cx(const SGIModelController *c);
+bool sgi_model_node_is_memory(const SGIModelNode *node);
+bool sgi_model_node_is_cabled(const SGIModelNode *node);
+bool sgi_model_topology_has_ip53(const SGIModelTopology *t);
+SGIModelPicCompatibilityProfile sgi_model_ip53_pic_profile(
+    const SGIModelTopology *t, bool runtime);
+uint8_t sgi_model_ip53_host_widget(const SGIModelTopology *t);
+
+uint64_t *sgi_model_node_accepted_mib(
+    const SGIModelNode *node, const SGIModelProcessorOption *option,
+    size_t *count);
+const SGIModelNode *sgi_model_refuse_memory_population(
+    const SGIModelTopology *t, const SGIModelProcessorOption *option,
+    uint64_t per_node_mib);
+char *sgi_model_accepted_memory(
+    const SGIModelNode *node, const SGIModelProcessorOption *option);
+
+/* Pure topology preflight validators run before machine construction. */
+bool sgi_model_refuse_unbuilt_records(const SGIModelTopology *t, Error **errp);
+bool sgi_model_validate_module_controllers(const SGIModelTopology *t,
+                                           Error **errp);
+bool sgi_model_validate_router_ports(const SGIModelTopology *t, Error **errp);
+bool sgi_model_validate_xio_cables(const SGIModelTopology *t, Error **errp);
+bool sgi_model_validate_board_kinds(const SGIModelTopology *t,
+                                    bool allow_ip53, bool runtime,
+                                    Error **errp);
+bool sgi_model_preflight_io_descriptors(
+    const SGIModelTopology *t, bool allow_ip53_fixture,
+    bool allow_ip53_runtime, bool second_pic, Error **errp);
+
 #endif /* HW_MIPS_SGI_SGI_MACHINES_H */
