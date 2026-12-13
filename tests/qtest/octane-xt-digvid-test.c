@@ -18,6 +18,8 @@
 #include "qobject/qdict.h"
 #include "sgi-launch.h"
 #include "sgi-migrate.h"
+#include "sgi-mips-emit.h"
+#include "sgi-wait.h"
 
 #define XBOW        0x10000000ULL
 #define BOARD       (XBOW + (10ULL << 24))
@@ -85,7 +87,13 @@
 /* A 525 frame: 858 * 525 samples at 13.5 MHz. */
 #define FRAME_525_NS    33366667
 
+#define FPGA_CODE_ADDR  (RAM + 0x4000)
+#define FPGA_CMD_ADDR   (RAM + 0x5000)
+#define UNCACHED_VA(p)  (0x9000000000000000ULL | (p))
+
 static QTestState *qts;
+static QTestState *shared_qts;
+static bool shared_props_dirty;
 static char *flash_path;
 static unsigned ring_idx[2];
 
@@ -99,11 +107,62 @@ static void wr(uint32_t off, uint32_t value)
     qtest_writel(qts, BOARD + off, value);
 }
 
+static void set_prop(const char *name, uint64_t value)
+{
+    if (qts == shared_qts) {
+        shared_props_dirty = true;
+    }
+    qtest_qmp_assert_success(qts,
+        "{'execute':'qom-set','arguments':{'path':%s,'property':%s,"
+        "'value':%" PRIu64 "}}", PATH, name, value);
+}
+
+static void set_str_prop(const char *name, const char *value)
+{
+    if (qts == shared_qts) {
+        shared_props_dirty = true;
+    }
+    qtest_qmp_assert_success(qts,
+        "{'execute':'qom-set','arguments':{'path':%s,'property':%s,"
+        "'value':%s}}", PATH, name, value);
+}
+
+static void vbob_configure(uint8_t output_timing, uint8_t present,
+                           uint64_t input_timings, const char *loopback)
+{
+    set_prop("x-vbob-output-timing", output_timing);
+    set_prop("x-vbob-present", present);
+    set_prop("x-vbob-input-timings", input_timings);
+    set_str_prop("x-vbob-loopback", loopback ? loopback : "");
+}
+
 static void start_with(const char *machine, const char *extra)
 {
     g_autofree char *quoted = g_shell_quote(flash_path);
 
-    qts = qtest_initf(MEMTX_TEST_DEVICE "-M %s -m 256 %s -bios %s -S "
+    if (g_str_equal(machine, "octane2") && extra[0] == '\0') {
+        if (!shared_qts) {
+            shared_qts = qtest_initf(MEMTX_TEST_DEVICE
+                                     "-M octane2 -m 64 -cpu " OCTANE2_CPU
+                                     " -bios %s -S -display none -vga none "
+                                     "-device sgi-xt-digvid,slot=widget-10,"
+                                     "id=dm2", quoted);
+        } else {
+            qts = shared_qts;
+            qtest_qmp_assert_success(shared_qts, "{'execute':'stop'}");
+            if (shared_props_dirty) {
+                vbob_configure(0, 0, 0x010101010101ULL, "");
+                shared_props_dirty = false;
+            }
+            qtest_system_reset(shared_qts);
+            qtest_memset(shared_qts, RING0_HOST, 0, 0x11000);
+        }
+        qts = shared_qts;
+        ring_idx[0] = ring_idx[1] = 0;
+        qtest_qmp_assert_success(shared_qts, "{'execute':'cont'}");
+        return;
+    }
+    qts = qtest_initf(MEMTX_TEST_DEVICE "-M %s -m 64 %s -bios %s -S "
                       "-display none -vga none "
                       "-device sgi-xt-digvid,slot=widget-10,id=dm2 %s",
                       machine,
@@ -120,18 +179,19 @@ static void start(const char *extra)
     start_with("octane2", extra);
 }
 
+static void finish(void)
+{
+    if (qts && qts != shared_qts) {
+        qtest_quit(qts);
+    }
+    qts = NULL;
+}
+
 static void set_gif_loaded(void)
 {
     qtest_qmp_assert_success(qts,
         "{'execute':'qom-set','arguments':{'path':%s,"
         "'property':'x-test-gif-loaded','value':true}}", PATH);
-}
-
-static void set_prop(const char *name, uint64_t value)
-{
-    qtest_qmp_assert_success(qts,
-        "{'execute':'qom-set','arguments':{'path':%s,'property':%s,"
-        "'value':%" PRIu64 "}}", PATH, name, value);
 }
 
 static uint32_t ram_l(uint64_t addr)
@@ -193,6 +253,24 @@ static void map_pages(void)
     /* Pipe 0 slot 1 start 0x1000, pipe 1 slot 2 start 0x2000. */
     wr(MAP(0x1400), MAP_VALID_ENTRY(SLOT0_HOST));
     wr(MAP(0x800), MAP_VALID_ENTRY(SLOT1_HOST));
+}
+
+static void vbob_setup(const char *extra)
+{
+    start(extra);
+    set_gif_loaded();
+    map_pages();
+    program_interrupts(0x20100);
+}
+
+static void vbob_setup_props(uint8_t output_timing, uint8_t present,
+                             uint64_t input_timings, const char *loopback)
+{
+    start("");
+    vbob_configure(output_timing, present, input_timings, loopback);
+    set_gif_loaded();
+    map_pages();
+    program_interrupts(0x20100);
 }
 
 static uint32_t ring_flags(unsigned pipe, unsigned index)
@@ -291,7 +369,7 @@ static void test_identity(void)
     g_assert_cmpmem(rec + 1, 3, "EMU", 3);
     /* The revision text is the model's letter G; nothing validates it. */
     g_assert_cmpmem(rec + 38, 1, "G", 1);
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -323,7 +401,7 @@ static void test_read_status(void)
     }
     g_assert_cmphex(nic_read_byte(), ==, 0xbe);
     g_assert_cmphex(nic_read_byte(), ==, 0x7b);
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -345,7 +423,7 @@ static void test_widths(void)
     g_assert_cmpuint(memtx_load(qts, BOARD, &v, 8), !=, 0);
     g_assert_cmpuint(memtx_store(qts, BOARD + XG_CONTROL, 0xff, 8), !=, 0);
     g_assert_cmphex(rd(XG_CONTROL), ==, 0);
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -369,7 +447,7 @@ static void test_unimplemented_logged(void)
     g_assert_cmphex(rd(0x400), ==, 0);
     wr(XG_ERROR, 0);
     wr(0x00, 1);
-    qtest_quit(qts);
+    finish();
     g_assert_true(g_file_get_contents(log_path, &log, NULL, NULL));
     g_assert_nonnull(strstr(log, "read of the window offset 0x400"));
     g_assert_nonnull(strstr(log, "write of the window offset 0x400"));
@@ -413,7 +491,7 @@ static void test_xg_registers(void)
         wr(slots[i], 0x11111111 * (i + 1));
         g_assert_cmphex(rd(slots[i]), ==, 0x11111111 * (i + 1));
     }
-    qtest_quit(qts);
+    finish();
 }
 
 /* ---- Map RAM ---- */
@@ -438,7 +516,7 @@ static void test_map_ram(void)
     qtest_system_reset(qts);
     g_assert_cmphex(rd(MAP(0)), ==, 0);
     g_assert_cmphex(rd(MAP(32767)), ==, 0);
-    qtest_quit(qts);
+    finish();
 }
 
 /* ---- FPGA programming ---- */
@@ -465,8 +543,187 @@ static const Fpga fpgas[] = {
     { "IXCC", 2, 318256, 0x10, 0x2800, 0x0040, 0x0080 },
 };
 
+typedef struct FpgaRunner {
+    QTestState *qts;
+    char *bios;
+} FpgaRunner;
+
+typedef struct FpgaPatch {
+    unsigned pos;
+    uint32_t op;
+    int rs;
+    int rt;
+    unsigned target;
+} FpgaPatch;
+
+/* Emit guest code driving FPGA bitstream loops under TCG to avoid millions of qtest RPCs. */
+static void fpga_emit_loader(QTestState *tcg_qts)
+{
+    enum {
+        L_IDLE, L_GIF, L_OTHER_LOOP, L_OTHER_WR, L_STATUS_OK, L_OTHER_NEXT,
+        L_GIF_BYTE, L_GIF_BIT, L_DONE, L_COUNT
+    };
+    uint32_t code[64];
+    unsigned pos = 0, labels[L_COUNT] = { 0 }, npatch = 0;
+    FpgaPatch patches[16];
+    uint8_t bytes[sizeof(code)];
+
+#define E(word) do { g_assert_cmpuint(pos, <, G_N_ELEMENTS(code)); \
+                     code[pos++] = (word); } while (0)
+#define B(op_, rs_, rt_, lbl_) do { \
+    g_assert_cmpuint(npatch, <, G_N_ELEMENTS(patches)); \
+    patches[npatch++] = (FpgaPatch){ pos, (op_), (rs_), (rt_), (lbl_) }; \
+    E(0); E(mips_nop()); } while (0)
+
+    E(mips_daddiu(16, 8, FPGA_CMD_ADDR - FPGA_CODE_ADDR));
+    E(mips_lui(17, 0x9000));
+    E(mips_dsll32(17, 17));
+    E(mips_lui(9, (BOARD + FPGA) >> 16));
+    E(mips_ori(9, 9, (BOARD + FPGA) & 0xffff));
+    E(mips_daddu(17, 17, 9));
+
+    labels[L_IDLE] = pos;
+    E(mips_lw(8, 16, 0));
+    B(MIPS_OPC_BEQ, 8, 0, L_IDLE);
+    E(mips_addiu(9, 0, 1));
+    B(MIPS_OPC_BEQ, 8, 9, L_GIF);
+
+    E(mips_ld(10, 16, 8));
+    E(mips_ld(11, 16, 16));
+    E(mips_lw(12, 16, 24));
+    E(mips_lw(13, 16, 4));
+    E(mips_addiu(14, 0, 0));
+    B(MIPS_OPC_BEQ, 13, 0, L_DONE);
+
+    labels[L_OTHER_LOOP] = pos;
+    B(MIPS_OPC_BNE, 12, 0, L_OTHER_WR);
+    E(mips_lw(15, 10, 0));
+    E(mips_andi(15, 15, 0x80));
+    E(mips_addiu(24, 0, 0x80));
+    B(MIPS_OPC_BEQ, 15, 24, L_STATUS_OK);
+    E(mips_lw(15, 16, 28));
+    E(mips_addiu(15, 15, 1));
+    E(mips_sw(15, 16, 28));
+
+    labels[L_STATUS_OK] = pos;
+    E(mips_andi(15, 14, 0xff));
+    E(mips_sw(15, 11, 0));
+    B(MIPS_OPC_BEQ, 0, 0, L_OTHER_NEXT);
+
+    labels[L_OTHER_WR] = pos;
+    E(mips_andi(15, 14, 0xff));
+    E(mips_sw(15, 10, 0));
+
+    labels[L_OTHER_NEXT] = pos;
+    E(mips_addiu(14, 14, 1));
+    B(MIPS_OPC_BNE, 14, 13, L_OTHER_LOOP);
+    B(MIPS_OPC_BEQ, 0, 0, L_DONE);
+
+    labels[L_GIF] = pos;
+    E(mips_lw(13, 16, 4));
+    E(mips_addiu(14, 0, 0));
+    B(MIPS_OPC_BEQ, 13, 0, L_DONE);
+    E(mips_addiu(15, 0, 3));
+
+    labels[L_GIF_BYTE] = pos;
+    E(mips_addiu(24, 0, 8));
+    E(mips_ori(10, 15, 0x200));
+    E(mips_ori(11, 15, 0x300));
+
+    labels[L_GIF_BIT] = pos;
+    E(mips_sw(10, 17, 0));
+    E(mips_sw(11, 17, 0));
+    E(mips_addiu(24, 24, -1));
+    B(MIPS_OPC_BNE, 24, 0, L_GIF_BIT);
+    E(mips_addiu(15, 15, 7));
+    E(mips_andi(15, 15, 0xff));
+    E(mips_addiu(14, 14, 1));
+    B(MIPS_OPC_BNE, 14, 13, L_GIF_BYTE);
+
+    labels[L_DONE] = pos;
+    E(mips_sync());
+    E(mips_sw(0, 16, 0));
+    B(MIPS_OPC_BEQ, 0, 0, L_IDLE);
+#undef B
+#undef E
+
+    for (unsigned i = 0; i < npatch; i++) {
+        int diff = (int)labels[patches[i].target] - (int)(patches[i].pos + 1);
+        code[patches[i].pos] = mips_branch(patches[i].op, patches[i].rs,
+                                           patches[i].rt, diff);
+    }
+    for (unsigned i = 0; i < pos; i++) {
+        stl_be_p(bytes + 4 * i, code[i]);
+    }
+    qtest_memwrite(tcg_qts, FPGA_CODE_ADDR, bytes, 4 * pos);
+}
+
+static bool fpga_tcg_start(FpgaRunner *r)
+{
+    static const uint32_t boot[] = {
+        0x400c6000, 0x358c0080, 0x408c6000, /* Status.KX = 1 */
+        0, 0, 0, 0,
+        0x3c089000, 0x0008403c,             /* t0 = 0x9000000000000000 */
+        0x3c092000, 0x35294000, 0x01094025, /* t0 |= RAM + 0x4000 */
+        0x01000008, 0,                      /* jr t0 */
+    };
+    uint8_t rom[sizeof(boot)];
+    g_autofree char *quoted = NULL;
+    int fd;
+
+    if (!qtest_has_accel("tcg")) {
+        return false;
+    }
+    for (unsigned i = 0; i < G_N_ELEMENTS(boot); i++) {
+        stl_be_p(rom + 4 * i, boot[i]);
+    }
+    fd = g_file_open_tmp("octane-xt-digvid-tcg-XXXXXX", &r->bios, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(write(fd, rom, sizeof(rom)), ==, sizeof(rom));
+    close(fd);
+    quoted = g_shell_quote(r->bios);
+    r->qts = qtest_initf(MEMTX_TEST_DEVICE
+                         "-M octane2 -m 64 -cpu " OCTANE2_CPU
+                         " -accel tcg,thread=single -bios %s -S "
+                         "-display none -vga none "
+                         "-device sgi-xt-digvid,slot=widget-10,id=dm2",
+                         quoted);
+    qts = r->qts;
+    fpga_emit_loader(r->qts);
+    qtest_memset(r->qts, FPGA_CMD_ADDR, 0, 32);
+    return true;
+}
+
+static void fpga_tcg_run(QTestState *tcg_qts, uint32_t cmd, uint32_t bytes,
+                         uint32_t status_off, uint32_t data_off, uint32_t kind)
+{
+    SgiWait w;
+
+    qtest_writel(tcg_qts, FPGA_CMD_ADDR + 4, bytes);
+    qtest_writeq(tcg_qts, FPGA_CMD_ADDR + 8, UNCACHED_VA(BOARD + status_off));
+    qtest_writeq(tcg_qts, FPGA_CMD_ADDR + 16, UNCACHED_VA(BOARD + data_off));
+    qtest_writel(tcg_qts, FPGA_CMD_ADDR + 24, kind);
+    qtest_writel(tcg_qts, FPGA_CMD_ADDR + 28, 0);
+    qtest_writel(tcg_qts, FPGA_CMD_ADDR, cmd);
+    qtest_qmp_assert_success(tcg_qts, "{'execute':'cont'}");
+    sgi_wait_start(&w, "FPGA loader command %u (%u bytes)", cmd, bytes);
+    while (qtest_readl(tcg_qts, FPGA_CMD_ADDR) != 0) {
+        g_assert_true(sgi_wait_continue(&w, 1000));
+    }
+    qtest_qmp_assert_success(tcg_qts, "{'execute':'stop'}");
+    g_assert_cmpuint(qtest_readl(tcg_qts, FPGA_CMD_ADDR + 28), ==, 0);
+}
+
+static void fpga_tcg_stop(FpgaRunner *r)
+{
+    qtest_quit(r->qts);
+    qts = NULL;
+    g_assert_cmpint(unlink(r->bios), ==, 0);
+    g_free(r->bios);
+}
+
 /* "GIF load", steps 1 to 7. */
-static void load_gif(uint32_t bytes)
+static void load_gif(uint32_t bytes, bool tcg)
 {
     unsigned polls = 0;
 
@@ -481,12 +738,16 @@ static void load_gif(uint32_t bytes)
     wr(FPGA, 0x200);
     wr(FPGA, 0x300);
     /* Step 5: each byte eight times, as the module sends it. */
-    for (uint32_t i = 0; i < bytes; i++) {
-        uint32_t b = (i * 7 + 3) & 0xff;
+    if (tcg) {
+        fpga_tcg_run(qts, 1, bytes, 0, 0, 0);
+    } else {
+        for (uint32_t i = 0; i < bytes; i++) {
+            uint32_t b = (i * 7 + 3) & 0xff;
 
-        for (unsigned bit = 0; bit < 8; bit++) {
-            wr(FPGA, b | 0x200);
-            wr(FPGA, b | 0x300);
+            for (unsigned bit = 0; bit < 8; bit++) {
+                wr(FPGA, b | 0x200);
+                wr(FPGA, b | 0x300);
+            }
         }
     }
     /* Step 6: INIT is still 1. */
@@ -502,7 +763,7 @@ static void load_gif(uint32_t bytes)
 }
 
 /* "Loading the other seven", steps 2 to 7, at first load. */
-static void load_other(const Fpga *f)
+static void load_other(const Fpga *f, bool tcg)
 {
     uint32_t status = GIF(0x4 + f->port);
     uint32_t data = 0x880004 + f->port;
@@ -514,7 +775,14 @@ static void load_other(const Fpga *f)
     /* Step 3: DONE reads 0 after the pulse; step 4: INIT reads 1. */
     g_assert_cmphex(rd(FPGA) & f->done, ==, 0);
     g_assert_cmphex(rd(FPGA) & f->init, ==, f->init);
-    for (uint32_t i = 0; i < f->bytes; i++) {
+    if (tcg && f->bytes >= 2) {
+        fpga_tcg_run(qts, 2, f->bytes - 1, status, data, f->kind);
+        /* Step 6: INIT is still 1 before the last byte. */
+        g_assert_cmphex(rd(FPGA) & f->init, ==, f->init);
+        g_assert_cmphex(rd(FPGA) & f->done, ==, 0);
+    }
+    for (uint32_t i = (tcg && f->bytes >= 2) ? f->bytes - 1 : 0;
+         i < f->bytes; i++) {
         if (f->kind == 0) {
             /* Step 5: bit 7 reads 1 on every read of a kind 0 port. */
             g_assert_cmphex(rd(status) & 0x80, ==, 0x80);
@@ -553,24 +821,33 @@ static void assert_all_done(unsigned count)
  */
 static void test_fpga_load(void)
 {
-    start("");
+    FpgaRunner runner = { 0 };
+    bool tcg = fpga_tcg_start(&runner);
+
+    if (!tcg) {
+        start("");
+    }
     /* Before any load nothing is done; "Access to the GIF file before DONE". */
     g_assert_cmphex(rd(FPGA), ==, 0);
     wr(GIF(0x04), 0x1234);
     g_assert_cmphex(rd(GIF(0x84)), ==, 0);
-    load_gif(gif_fpga.bytes);
+    load_gif(gif_fpga.bytes, tcg);
     g_assert_cmphex(rd(FPGA) & 3, ==, 3);
     /* The file answers now: the identification, then the register. */
     g_assert_cmphex(rd(GIF(0x84)), ==, 0x47494601);
     g_assert_cmphex(rd(GIF(0x04)), ==, 0);
     for (unsigned i = 0; i < G_N_ELEMENTS(fpgas); i++) {
-        load_other(&fpgas[i]);
+        load_other(&fpgas[i], tcg);
         assert_all_done(i + 1);
     }
     /* A colour converter's first register stores after its load. */
     wr(GIF(0x3004), 0x5a5a);
     g_assert_cmphex(rd(GIF(0x3004)), ==, 0x5a5a);
-    qtest_quit(qts);
+    if (tcg) {
+        fpga_tcg_stop(&runner);
+    } else {
+        finish();
+    }
 }
 
 /*
@@ -593,7 +870,7 @@ static void test_fpga_short_stream(void)
     wr(FPGA, 0x100);
     wr(FPGA, 0x300);
     g_assert_cmphex(rd(FPGA), ==, 0x2);
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -604,8 +881,12 @@ static void test_fpga_short_stream(void)
 static void test_fpga_reload(void)
 {
     const Fpga *clink = &fpgas[0];
+    FpgaRunner runner = { 0 };
+    bool tcg = fpga_tcg_start(&runner);
 
-    start("");
+    if (!tcg) {
+        start("");
+    }
     set_gif_loaded();
     wr(GIF(0x800), 0);
     wr(GIF(0x804), 0x1f0008);
@@ -613,14 +894,23 @@ static void test_fpga_reload(void)
     wr(GIF(0x0c), clink->select | 0x80);
     wr(GIF(0x0c), clink->select);
     wr(GIF(0x0c), clink->select | 0x80);
-    for (uint32_t i = 0; i < clink->bytes; i++) {
-        g_assert_cmphex(rd(GIF(0x3804)) & 0x80, ==, 0x80);
-        wr(0x883804, i & 0xff);
+    if (tcg) {
+        fpga_tcg_run(qts, 2, clink->bytes, GIF(0x4 + clink->port),
+                     0x880004 + clink->port, clink->kind);
+    } else {
+        for (uint32_t i = 0; i < clink->bytes; i++) {
+            g_assert_cmphex(rd(GIF(0x3804)) & 0x80, ==, 0x80);
+            wr(0x883804, i & 0xff);
+        }
     }
     g_assert_cmphex(rd(FPGA) & clink->done, ==, clink->done);
     g_assert_cmphex(rd(FPGA) & 1, ==, 1);
     g_assert_cmphex(rd(GIF(0x804)), ==, 0x1f0008);
-    qtest_quit(qts);
+    if (tcg) {
+        fpga_tcg_stop(&runner);
+    } else {
+        finish();
+    }
 }
 
 /* ---- GIF register file ---- */
@@ -706,7 +996,7 @@ static void test_gif_masks(void)
     for (unsigned i = 0; i < G_N_ELEMENTS(masks); i++) {
         g_assert_cmphex(rd(masks[i].off), ==, 0);
     }
-    qtest_quit(qts);
+    finish();
 }
 
 /* "DMA control word": the latches, the abort and the stored bits. */
@@ -737,7 +1027,7 @@ static void test_dma_control_word(void)
     g_assert_cmphex(rd(CTL_OUT), ==, 0);
     wr(CTL_OUT, 0);
     g_assert_cmphex(rd(CTL_OUT), ==, 0);
-    qtest_quit(qts);
+    finish();
 }
 
 /* ---- DMA, the status ring and interrupts ---- */
@@ -778,7 +1068,7 @@ static void test_dma_output_field(void)
     /* No slot armed and no enable: no further entries. */
     qtest_clock_step(qts, FIELD_NS);
     g_assert_cmphex(ring_flags(0, 1), ==, 0);
-    qtest_quit(qts);
+    finish();
 }
 
 /* Arm one slot of the input pipe. */
@@ -796,28 +1086,21 @@ static void arm_in(unsigned slot, uint32_t start_offset)
  */
 static void test_dma_input_field(void)
 {
-    start("-global sgi-xt-digvid.x-vbob-input-timings=0x010101010105 "
-          "-global sgi-xt-digvid.x-vbob-present=1");
-    set_gif_loaded();
-    map_pages();
-    program_interrupts(0x20100);
+    vbob_setup_props(0, 1, 0x010101010105ULL, "");
     arm_in(2, 0x2000);
     g_assert_cmphex(rd(CTL_IN) & 0xf, ==, 0x4);
     qtest_clock_step(qts, FIELD_NS);
     g_assert_cmphex(ring_flags(1, 0), ==, F_FIRST_DONE(2));
     g_assert_cmphex(irq_seen(), ==, 0x141);
-    qtest_quit(qts);
+    finish();
 
     /* Without an input signal the armed slot never completes. */
-    start("");
-    set_gif_loaded();
-    map_pages();
-    program_interrupts(0x20100);
+    vbob_setup("");
     arm_in(2, 0x2000);
     qtest_clock_step(qts, 10 * FIELD_NS);
     g_assert_cmphex(ring_flags(1, 0), ==, 0);
     g_assert_cmphex(rd(CTL_IN) & 0xf, ==, 0x4);
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -870,7 +1153,7 @@ static void test_dma_order_and_wrap(void)
     wr(EN_OUT, 0);
     qtest_clock_step(qts, 4 * FIELD_NS);
     g_assert_cmphex(ring_flags(0, (ring_idx[0] + 1) % 16) & F_VALID, ==, 0);
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -900,7 +1183,7 @@ static void test_interrupt_gating(void)
     g_assert_cmphex(irq_seen(), ==, 0x142);
     /* Control bit 16 is stored and does not gate. */
     g_assert_cmphex(rd(CTL_OUT) & 0x10000, ==, 0x10000);
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -926,7 +1209,7 @@ static void test_ring_overrun_holds(void)
     /* The entry carries the counter of the field it reports, not its write. */
     g_assert_cmpuint(ring_word0(0, 0), ==, FIELD_NS / UST_TICK_NS);
     g_assert_cmphex(irq_seen(), ==, 0x142);
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -974,7 +1257,7 @@ static void test_invalid_map_entry(void)
     qtest_clock_step(qts, FIELD_NS);
     g_assert_cmphex(rd(XG_ERROR), ==, 1u << 13);
     g_assert_cmphex(rd(XG_MAP_ERR), ==, 0x1400 * 4);
-    qtest_quit(qts);
+    finish();
 }
 
 /* ---- VBOB control channel ---- */
@@ -1027,14 +1310,6 @@ static void vbob_get_sync(uint8_t frame[24])
     vbob_release();
 }
 
-static void vbob_setup(const char *extra)
-{
-    start(extra);
-    set_gif_loaded();
-    map_pages();
-    program_interrupts(0x20100);
-}
-
 /* "Transmit": a set message is acknowledged in the ring of its pipe. */
 static void test_vbob_ack(void)
 {
@@ -1056,7 +1331,7 @@ static void test_vbob_ack(void)
     vbob_message(2, 0x20, true, tv, 4);
     g_assert_cmphex(ring_pop(0), ==, 0);
     g_assert_cmphex(ring_pop(1), ==, 0);
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -1092,7 +1367,7 @@ static void test_vbob_replies(void)
     g_assert_cmpuint(f[1], ==, 1);
     g_assert_cmpuint(f[2], ==, 0x40);
     g_assert_cmpuint(f[3], ==, 0);
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -1119,7 +1394,7 @@ static void test_vbob_receive_release(void)
     g_assert_cmphex(ring_pop(0), ==, F_VALID | F_RX);
     vbob_frame(f);
     g_assert_cmpuint(f[2], ==, 0x25);
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -1138,9 +1413,7 @@ static void test_vbob_genlock(void)
     uint8_t f[24];
 
     /* HD output 1080 59.94i (wire 7); jack A carries 720 59.94p (wire 5). */
-    vbob_setup("-global sgi-xt-digvid.x-vbob-output-timing=7 "
-               "-global sgi-xt-digvid.x-vbob-present=1 "
-               "-global sgi-xt-digvid.x-vbob-input-timings=0x010101010105");
+    vbob_setup_props(7, 1, 0x010101010105ULL, "");
     vbob_get_sync(f);
     /* Both lock bits agree; each detector reports its own timing. */
     g_assert_cmpuint(f[3] & 3, ==, 3);
@@ -1226,7 +1499,7 @@ static void test_vbob_genlock(void)
     g_assert_cmpuint(f[2], ==, 0xa6);
     g_assert_cmpuint(f[3], ==, 0x81);
     vbob_release();
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -1255,7 +1528,7 @@ static void test_vbob_timing_record(void)
     qtest_clock_step(qts, 1);
     g_assert_cmphex(ring_pop(0), ==, F_VALID | F_FIELD | F_PARITY |
                     F_DONE(1));
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -1282,7 +1555,7 @@ static void test_ust_counter(void)
     wr(GIF(0x8c), 0x1fffff0);
     qtest_clock_step(qts, 100 * UST_TICK_NS);
     g_assert_cmpuint(rd(GIF(0x8c)), ==, 0x1fffff0 + 100);
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -1297,10 +1570,7 @@ static void test_dma_525_frames(void)
     enum { FRAMES = 6 };
     uint32_t done_w0[FRAMES], field_w0[2 * FRAMES];
 
-    start("-global sgi-xt-digvid.x-vbob-output-timing=3");
-    set_gif_loaded();
-    map_pages();
-    program_interrupts(0x20100);
+    vbob_setup_props(3, 0, 0x010101010101ULL, "");
     arm_out(1, 0x1000);
     for (unsigned f = 0; f < FRAMES; f++) {
         for (unsigned half = 0; half < 2; half++) {
@@ -1340,7 +1610,7 @@ static void test_dma_525_frames(void)
     }
     /* Armed once more than completed: one slot left, nothing stacked. */
     g_assert_cmphex(rd(CTL_OUT) & 0xf, ==, 0x2);
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -1365,7 +1635,7 @@ static void test_dma_abort(void)
     /* Nothing is left to complete. */
     qtest_clock_step(qts, 4 * FIELD_NS);
     g_assert_cmphex(ring_pop(0), ==, 0);
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -1399,7 +1669,7 @@ static void test_widget_reset(void)
     g_assert_cmphex(rd(XG_ID), ==, 0x0c102555);
     g_assert_cmphex(rd(FPGA) & 1, ==, 1);
     g_assert_cmphex(rd(GIF(0x2c)), ==, 0x1234);
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -1424,7 +1694,7 @@ static void test_early_property_change(void)
     map_pages();
     vbob_get_sync(f);
     g_assert_cmpuint(f[2], ==, 0xa6);
-    qtest_quit(qts);
+    finish();
 }
 
 /* Release every frame the endpoint has sent and pop the rings they used. */
@@ -1449,7 +1719,9 @@ static void vbob_drain(void)
 
 typedef struct GenlockCase {
     const char *name;
-    const char *args;
+    uint8_t output_timing;
+    uint8_t present;
+    uint64_t input_timings;
     /* Message 0x22 body (16 bytes) first, or NULL for none. */
     const uint8_t *record;
     uint8_t source;
@@ -1474,45 +1746,26 @@ static void test_vbob_genlock_references(void)
 {
     static const GenlockCase cases[] = {
         /* HD output 1080 59.94i (7); jack A holds 50i, which is no pair. */
-        { "hd-jack-a-incompatible",
-          "-global sgi-xt-digvid.x-vbob-output-timing=7 "
-          "-global sgi-xt-digvid.x-vbob-present=1 "
-          "-global sgi-xt-digvid.x-vbob-input-timings=0x010101010110",
+        { "hd-jack-a-incompatible", 7, 1, 0x010101010110ULL,
           NULL, 0x90, 0, 1, 0 },
         /* HD jack B (slot 1) holds 720 59.94p, a pair of 59.94i. */
-        { "hd-jack-b",
-          "-global sgi-xt-digvid.x-vbob-output-timing=7 "
-          "-global sgi-xt-digvid.x-vbob-present=2 "
-          "-global sgi-xt-digvid.x-vbob-input-timings=0x010101010501",
+        { "hd-jack-b", 7, 2, 0x010101010501ULL,
           NULL, 0xa0, 3, 5, 0 },
         /* HD analog (slot 4) holds 1080 59.94i itself. */
-        { "hd-analog",
-          "-global sgi-xt-digvid.x-vbob-output-timing=7 "
-          "-global sgi-xt-digvid.x-vbob-present=16 "
-          "-global sgi-xt-digvid.x-vbob-input-timings=0x010701010101",
+        { "hd-analog", 7, 16, 0x010701010101ULL,
           NULL, 0xb0, 3, 7, 0 },
         /* A reference timing that is present but whose slot flag is clear. */
-        { "hd-jack-a-absent",
-          "-global sgi-xt-digvid.x-vbob-output-timing=7 "
-          "-global sgi-xt-digvid.x-vbob-input-timings=0x010101010105",
+        { "hd-jack-a-absent", 7, 0, 0x010101010105ULL,
           NULL, 0x90, 0, 1, 0 },
         /* SD output 525, from its record; slots 2, 3 and 5 are its jacks. */
-        { "sd-jack-a",
-          "-global sgi-xt-digvid.x-vbob-present=4 "
-          "-global sgi-xt-digvid.x-vbob-input-timings=0x010101030101",
+        { "sd-jack-a", 0, 4, 0x010101030101ULL,
           record_525, 0x09, 3, 0, 3 },
-        { "sd-jack-b",
-          "-global sgi-xt-digvid.x-vbob-present=8 "
-          "-global sgi-xt-digvid.x-vbob-input-timings=0x010103010101",
+        { "sd-jack-b", 0, 8, 0x010103010101ULL,
           record_525, 0x0a, 3, 0, 3 },
-        { "sd-analog",
-          "-global sgi-xt-digvid.x-vbob-present=32 "
-          "-global sgi-xt-digvid.x-vbob-input-timings=0x030101010101",
+        { "sd-analog", 0, 32, 0x030101010101ULL,
           record_525, 0x0b, 3, 0, 3 },
         /* A 625 reference does not lock a 525 output. */
-        { "sd-incompatible",
-          "-global sgi-xt-digvid.x-vbob-present=4 "
-          "-global sgi-xt-digvid.x-vbob-input-timings=0x010101040101",
+        { "sd-incompatible", 0, 4, 0x010101040101ULL,
           record_525, 0x09, 0, 0, 1 },
     };
 
@@ -1522,7 +1775,7 @@ static void test_vbob_genlock_references(void)
         uint8_t f[24];
 
         g_test_message("%s", c->name);
-        vbob_setup(c->args);
+        vbob_setup_props(c->output_timing, c->present, c->input_timings, "");
         if (c->record) {
             vbob_message(0, 0x22, true, c->record, 18);
             vbob_drain();
@@ -1533,7 +1786,7 @@ static void test_vbob_genlock_references(void)
         g_assert_cmpuint(f[3] & 3, ==, c->lock_bits);
         g_assert_cmpuint(f[4], ==, c->hd_code);
         g_assert_cmpuint(f[5], ==, c->sd_code);
-        qtest_quit(qts);
+        finish();
     }
 }
 
@@ -1548,9 +1801,7 @@ static void test_vbob_nibbles(void)
     const uint8_t hd_internal[] = { 0x80 };
     uint8_t f[24];
 
-    vbob_setup("-global sgi-xt-digvid.x-vbob-output-timing=7 "
-               "-global sgi-xt-digvid.x-vbob-present=1 "
-               "-global sgi-xt-digvid.x-vbob-input-timings=0x010101010105");
+    vbob_setup_props(7, 1, 0x010101010105ULL, "");
     vbob_message(0, 0x21, true, hd_a, 3);
     vbob_drain();
     vbob_get_sync(f);
@@ -1566,7 +1817,7 @@ static void test_vbob_nibbles(void)
     vbob_drain();
     vbob_get_sync(f);
     g_assert_cmpuint(f[4], ==, 7);
-    qtest_quit(qts);
+    finish();
 }
 
 typedef struct RecordCase {
@@ -1628,7 +1879,7 @@ static void test_vbob_timing_rows(void)
         } else {
             g_assert_cmphex(ring_pop(0), ==, F_FIRST_DONE(1));
         }
-        qtest_quit(qts);
+        finish();
     }
 }
 
@@ -1710,7 +1961,7 @@ static void test_migration_vbob(void)
     dir = g_dir_make_tmp("octane-xt-digvid-vmigrate-XXXXXX", &err);
     g_assert_no_error(err);
     uri = g_strdup_printf("file:%s/migrate.bin", dir);
-    cmd = g_strdup_printf(MEMTX_TEST_DEVICE "-M octane2 -m 256 -cpu "
+    cmd = g_strdup_printf(MEMTX_TEST_DEVICE "-M octane2 -m 64 -cpu "
                           OCTANE2_CPU " -bios %s -S -display none -vga none "
                           "-device sgi-xt-digvid,slot=widget-10,id=dm2 %s",
                           quoted, args);
@@ -1808,7 +2059,7 @@ static void test_vbob_loopback_signal(void)
     uint8_t slots[6];
     uint32_t seen[2] = { 0, 0 };
 
-    vbob_setup("-global sgi-xt-digvid.x-vbob-loopback=sd-out1:sd-in1");
+    vbob_setup_props(0, 0, 0x010101010101ULL, "sd-out1:sd-in1");
     /* The cable is fitted but the output has no timing yet. */
     vbob_input_slots(slots);
     for (unsigned i = 0; i < 6; i++) {
@@ -1825,25 +2076,24 @@ static void test_vbob_loopback_signal(void)
             g_assert_cmpuint(slots[i], ==, 1);
         }
     }
-    qtest_quit(qts);
+    finish();
 
     /* HD out 2 to HD in 2 carries an HD output's timing to slot 1. */
-    vbob_setup("-global sgi-xt-digvid.x-vbob-loopback=hd-out2:hd-in2 "
-               "-global sgi-xt-digvid.x-vbob-output-timing=7");
+    vbob_setup_props(7, 0, 0x010101010101ULL, "hd-out2:hd-in2");
     vbob_input_slots(slots);
     g_assert_cmpuint(slots[0], ==, 1);
     g_assert_cmpuint(slots[1], ==, 7);
-    qtest_quit(qts);
+    finish();
 
     /* No cable: the output's timing alone gives the input nothing. */
-    vbob_setup("-global sgi-xt-digvid.x-vbob-output-timing=3");
+    vbob_setup_props(3, 0, 0x010101010101ULL, "");
     vbob_message(0, 0x22, true, record_525, 18);
     vbob_collect(seen);
     vbob_input_slots(slots);
     for (unsigned i = 0; i < 6; i++) {
         g_assert_cmpuint(slots[i], ==, 1);
     }
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -1855,7 +2105,7 @@ static void test_vbob_loopback_genlock(void)
     const uint8_t sd_in1[] = { 0x09 };
     uint8_t f[24];
 
-    vbob_setup("-global sgi-xt-digvid.x-vbob-loopback=sd-out1:sd-in1");
+    vbob_setup_props(0, 0, 0x010101010101ULL, "sd-out1:sd-in1");
     vbob_message(0, 0x22, true, record_525, 18);
     vbob_drain();
     vbob_message(0, 0x21, true, sd_in1, 3);
@@ -1863,7 +2113,7 @@ static void test_vbob_loopback_genlock(void)
     vbob_get_sync(f);
     g_assert_cmpuint(f[3] & 3, ==, 3);
     g_assert_cmpuint(f[5], ==, 3);
-    qtest_quit(qts);
+    finish();
 }
 
 /* The property takes output:input pairs and reads them back. */
@@ -1872,10 +2122,7 @@ static void test_vbob_loopback_property(void)
     QDict *reply;
 
     start("");
-    qtest_qmp_assert_success(qts,
-        "{'execute':'qom-set','arguments':{'path':%s,"
-        "'property':'x-vbob-loopback',"
-        "'value':'sd-out2:sd-in2+hd-out1:hd-in1'}}", PATH);
+    set_str_prop("x-vbob-loopback", "sd-out2:sd-in2+hd-out1:hd-in1");
     reply = qtest_qmp(qts,
         "{'execute':'qom-get','arguments':{'path':%s,"
         "'property':'x-vbob-loopback'}}", PATH);
@@ -1906,7 +2153,7 @@ static void test_vbob_loopback_property(void)
         "'property':'x-vbob-loopback'}}", PATH);
     g_assert_cmpstr(qdict_get_str(reply, "return"), ==,
                     "hd-out1:hd-in1+sd-out2:sd-in2");
-    qtest_quit(qts);
+    finish();
 }
 
 /* A recognisable byte pattern. */
@@ -1927,13 +2174,14 @@ static uint8_t pat(uint32_t i)
 static void test_dma_loopback_data(void)
 {
     enum { LEN = 0x2000 };
-    static const char *const modes[] = {
+    static const struct {
+        uint8_t present;
+        uint64_t input_timings;
+        const char *loopback;
+    } modes[] = {
         /* Cabled, and not cabled with an unrelated present signal. */
-        "-global sgi-xt-digvid.x-vbob-loopback=sd-out1:sd-in1 "
-        "-global sgi-xt-digvid.x-vbob-output-timing=3",
-        "-global sgi-xt-digvid.x-vbob-present=4 "
-        "-global sgi-xt-digvid.x-vbob-input-timings=0x010101030101 "
-        "-global sgi-xt-digvid.x-vbob-output-timing=3",
+        { 0, 0x010101010101ULL, "sd-out1:sd-in1" },
+        { 4, 0x010101030101ULL, "" },
     };
 
     for (unsigned mode = 0; mode < G_N_ELEMENTS(modes); mode++) {
@@ -1945,10 +2193,8 @@ static void test_dma_loopback_data(void)
             frame[i] = pat(i);
         }
         memset(sentinel, 0x5a, sizeof(sentinel));
-        start(modes[mode]);
-        set_gif_loaded();
-        map_pages();
-        program_interrupts(0x20100);
+        vbob_setup_props(3, modes[mode].present, modes[mode].input_timings,
+                         modes[mode].loopback);
         /* Output slot 1 starts 0x1000 into its page, 12 KiB to its end. */
         qtest_memwrite(qts, SLOT0_HOST + 0x1000, frame, LEN);
         /* Input slot 2 starts 0x2000: 8 KiB to its page's end. */
@@ -1986,7 +2232,7 @@ static void test_dma_loopback_data(void)
             qtest_memread(qts, SLOT1_HOST + 0x2000, got, 16);
             g_assert_cmpmem(got, 16, sentinel, 16);
         }
-        qtest_quit(qts);
+        finish();
     }
 }
 
@@ -2013,7 +2259,7 @@ static void test_migration_loopback(void)
     from = qts;
     sgi_migrate_stopped(from, uri);
     qtest_quit(from);
-    dest = g_strdup_printf(MEMTX_TEST_DEVICE "-M octane2 -m 256 -cpu "
+    dest = g_strdup_printf(MEMTX_TEST_DEVICE "-M octane2 -m 64 -cpu "
                            OCTANE2_CPU " -bios %s -S -display none -vga none "
                            "-device sgi-xt-digvid,slot=widget-10,id=dm2 "
                            "-incoming %s", quoted, uri);
@@ -2055,7 +2301,7 @@ static void test_vbob_rx_unmapped_ring(void)
     g_assert_cmpuint(f[2], ==, 0xa6);
     /* The dropped frames are gone, not waiting behind the release. */
     g_assert_cmphex(ring_pop(0), ==, 0);
-    qtest_quit(qts);
+    finish();
 }
 
 /* ---- Reset, migration and placement ---- */
@@ -2083,7 +2329,7 @@ static void test_reset(void)
     /* A pipe armed before the reset runs no more fields. */
     qtest_clock_step(qts, 4 * FIELD_NS);
     g_assert_cmphex(ring_flags(0, 1), ==, 0);
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -2104,7 +2350,7 @@ static void test_migration(void)
     dir = g_dir_make_tmp("octane-xt-digvid-migrate-XXXXXX", &err);
     g_assert_no_error(err);
     uri = g_strdup_printf("file:%s/migrate.bin", dir);
-    args = g_strdup_printf(MEMTX_TEST_DEVICE "-M octane2 -m 256 -cpu "
+    args = g_strdup_printf(MEMTX_TEST_DEVICE "-M octane2 -m 64 -cpu "
                            OCTANE2_CPU " -bios %s -S -display none -vga none "
                            "-device sgi-xt-digvid,slot=widget-10,id=dm2 "
                            "-global sgi-xt-digvid.x-vbob-output-timing=6",
@@ -2169,7 +2415,7 @@ static void test_crossbow_arbitration(void)
     qtest_writel(qts, XBOW + 0x124, before | (1u << (5 + 8 * (12 & 3))));
     g_assert_cmphex(qtest_readl(qts, XBOW + 0x124), ==,
                     before | (1u << 5));
-    qtest_quit(qts);
+    finish();
 }
 
 /*
@@ -2261,6 +2507,10 @@ int main(int argc, char **argv)
         qtest_add_func(path, tests[i].test);
     }
     result = g_test_run();
+    if (shared_qts) {
+        qtest_quit(shared_qts);
+        shared_qts = NULL;
+    }
     g_assert_cmpint(unlink(flash_path), ==, 0);
     g_free(flash_path);
     return result;
