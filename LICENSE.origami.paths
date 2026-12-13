@@ -826,9 +826,11 @@ scripts/tests/test_sgi_synthetic_serial.py
 subprojects/dsp56300.wrap
 subprojects/libslirp.wrap
 subprojects/sgi-engines.wrap
+subprojects/origami-display.wrap
 subprojects/packagefiles/dsp56300/meson.build
 subprojects/packagefiles/sgi-engines/Cargo.toml
 subprojects/packagefiles/sgi-engines/meson.build
+subprojects/packagefiles/origami-display/meson.build
 target/ia64/README.rst
 target/mips/r10k.h
 target/mips/r10k_cpu.c
@@ -1787,6 +1789,7 @@ scripts/ci/sgi-license-check.py
 scripts/tests/test_sgi_license_check.py
 scripts/ci/sgi-rust-licences.py
 scripts/rust/engines-pin.sh
+scripts/rust/display-pin.sh
 scripts/tests/test_sgi_rust_licences.py
 rust/about.hbs
 rust/about.toml

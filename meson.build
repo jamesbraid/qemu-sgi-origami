@@ -147,11 +147,11 @@ endif
 have_sgi_gpu = false
 if have_rust and not get_option('sgi_gpu').disabled()
   sgi_gpu_cargo = find_program('cargo', required: get_option('sgi_gpu'))
-  if sgi_gpu_cargo.found() and rustc.version().version_compare('<1.94.0')
+  if sgi_gpu_cargo.found() and rustc.version().version_compare('<1.95.0')
     if get_option('sgi_gpu').enabled()
-      error('sgi_gpu needs rustc 1.94 or newer, found ' + rustc.version())
+      error('sgi_gpu needs rustc 1.95 or newer, found ' + rustc.version())
     endif
-    message('rustc ' + rustc.version() + ' is older than 1.94, not building the SGI GPU back end')
+    message('rustc ' + rustc.version() + ' is older than 1.95, not building the SGI GPU back end')
   else
     have_sgi_gpu = sgi_gpu_cargo.found()
   endif
@@ -1389,6 +1389,36 @@ if have_sgi_gpu
     error('could not fetch the SGI engine crates (subprojects/sgi-engines.wrap): ' +
           'check network access to github.com. If subprojects/sgi-engines is ' +
           'empty or holds only a .git, remove it and configure again.')
+  else
+    have_sgi_gpu = false
+  endif
+endif
+
+# The display producer crate behind -device display-shm, from the Origami app
+# repository (subprojects/origami-display.wrap). It links into the sgi-gpu
+# library, so a build without that library has no display-shm device.
+origami_display = not_found
+if have_sgi_gpu
+  origami_display_dir = meson.project_source_root() / 'subprojects/origami-display'
+  if fs.is_dir(origami_display_dir / '.git')
+    origami_display_head = run_command('git', '-C', origami_display_dir, 'rev-parse',
+                                       'HEAD', check: false)
+    foreach line : fs.read('subprojects/origami-display.wrap').split('\n')
+      if line.startswith('revision = ') and origami_display_head.returncode() == 0 and \
+         origami_display_head.stdout().strip() != line.substring(11).strip()
+        error('subprojects/origami-display is at ' + origami_display_head.stdout().strip() +
+              ' but subprojects/origami-display.wrap names ' + line.substring(11).strip() +
+              '. Remove subprojects/origami-display and configure again.')
+      endif
+    endforeach
+  endif
+  origami_display_proj = subproject('origami-display', required: false)
+  if origami_display_proj.found()
+    origami_display = origami_display_proj.get_variable('producer_inc')
+  elif get_option('sgi_gpu').enabled() or 'mips64-softmmu' in target_dirs
+    error('could not fetch the display producer crate (subprojects/origami-display.wrap): ' +
+          'check network access. If subprojects/origami-display is empty or ' +
+          'holds only a .git, remove it and configure again.')
   else
     have_sgi_gpu = false
   endif
@@ -3933,7 +3963,7 @@ if have_sgi_gpu
   sgi_gpu_dep = declare_dependency(link_with: sgi_gpu_lib,
                                    link_args: sgi_gpu_link,
                                    dependencies: sgi_gpu_deps,
-                                   include_directories: [sgi_engines,
+                                   include_directories: [sgi_engines, origami_display,
                                      include_directories(
                                        'rust/ati-r300/include',
                                        'rust/sgi-cobalt/include',

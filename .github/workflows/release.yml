@@ -147,7 +147,7 @@ jobs:
         shell: msys2 {0}
         run: |
           git config --global --add safe.directory '*'
-          # The GPU library needs rustc 1.94 or newer; the package stops without it.
+          # The GPU library needs rustc 1.95 or newer; the package stops without it.
           rustc --version
           python packaging/sgi-package.py ${RELEASE_TAG:+--tag "$RELEASE_TAG"}
       - name: the Rust devices and the GPU library are built in

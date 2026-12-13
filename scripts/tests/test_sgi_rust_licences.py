@@ -82,6 +82,15 @@ class RustLicences(unittest.TestCase):
         with mock.patch.object(tool, 'SOURCE', self.root):
             self.assertEqual(tool.licence_files(package), [licence])
 
+    def test_the_fetched_display_tree_counts_as_ours(self):
+        licence = self.touch('subprojects/origami-display/LICENSE')
+        manifest = self.touch(
+            'subprojects/origami-display/crates/origami-display-producer/Cargo.toml')
+        package = {'source': None, 'manifest_path': str(manifest)}
+        self.assertTrue(tool.first_party(package, self.root))
+        with mock.patch.object(tool, 'SOURCE', self.root):
+            self.assertEqual(tool.licence_files(package), [licence])
+
     def test_private_third_party_crate_fails_the_check(self):
         self.touch('cargo/registry/agpl/LICENSE')
         manifest = self.touch('cargo/registry/agpl/Cargo.toml')

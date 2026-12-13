@@ -33,6 +33,9 @@ RULE = '=' * 80 + '\n'
 IRIS = 'git+https://github.com/jamesbraid/iris'
 # The engine crates, exported from iris by subprojects/sgi-engines.wrap.
 ENGINES = 'subprojects/sgi-engines'
+# The display producer crates, exported from the app repository by
+# subprojects/origami-display.wrap.
+DISPLAY = 'subprojects/origami-display'
 
 
 def lockfiles(root=SOURCE):
@@ -59,6 +62,8 @@ def licence_files(package):
         root = Path(*parts[:parts.index('checkouts') + 3])
     elif directory.is_relative_to(SOURCE / ENGINES):
         root = SOURCE / ENGINES
+    elif directory.is_relative_to(SOURCE / DISPLAY):
+        root = SOURCE / DISPLAY
     walk = directory
     while True:
         files = sorted(p for p in walk.iterdir() if p.is_file() and
@@ -70,12 +75,14 @@ def licence_files(package):
 
 def first_party(package, root=SOURCE):
     """Whether a crate is ours or iris's, the only ones the private
-    exemption may skip: a path crate under rust/ or one from the iris repo."""
+    exemption may skip: a path crate under rust/, the engines or the display
+    wrap, or one from the iris repo."""
     source = package['source']
     if source is None:
         manifest = Path(package['manifest_path'])
         return (manifest.is_relative_to(root / 'rust') or
-                manifest.is_relative_to(root / ENGINES))
+                manifest.is_relative_to(root / ENGINES) or
+                manifest.is_relative_to(root / DISPLAY))
     return source.startswith((IRIS + '?', IRIS + '#'))
 
 
