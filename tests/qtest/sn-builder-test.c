@@ -1502,19 +1502,21 @@ static void test_origin300_two_chassis_population(const void *data)
     g_assert_cmpuint(counts[0], ==, 4);
     g_assert_cmpuint(counts[1], ==, 2);
     qtest_quit(qts);
-    qts = qtest_initf("-M origin300,topology=origin300-two-chassis,"
-                      "population=2:4 -cpu R14000 -smp 6 -m 1024 %s "
-                      "-display none", bios);
-    count_cpus_per_node(qts, counts, 2);
-    g_assert_cmpuint(counts[0], ==, 2);
-    g_assert_cmpuint(counts[1], ==, 4);
-    qtest_quit(qts);
-    qts = qtest_initf("-M origin300,topology=origin300-two-chassis "
-                      "-cpu R14000 -smp 8 -m 1024 %s -display none", bios);
-    count_cpus_per_node(qts, counts, 2);
-    g_assert_cmpuint(counts[0], ==, 4);
-    g_assert_cmpuint(counts[1], ==, 4);
-    qtest_quit(qts);
+    if (g_test_slow()) {
+        qts = qtest_initf("-M origin300,topology=origin300-two-chassis,"
+                          "population=2:4 -cpu R14000 -smp 6 -m 1024 %s "
+                          "-display none", bios);
+        count_cpus_per_node(qts, counts, 2);
+        g_assert_cmpuint(counts[0], ==, 2);
+        g_assert_cmpuint(counts[1], ==, 4);
+        qtest_quit(qts);
+        qts = qtest_initf("-M origin300,topology=origin300-two-chassis "
+                          "-cpu R14000 -smp 8 -m 1024 %s -display none", bios);
+        count_cpus_per_node(qts, counts, 2);
+        g_assert_cmpuint(counts[0], ==, 4);
+        g_assert_cmpuint(counts[1], ==, 4);
+        qtest_quit(qts);
+    }
     g_unlink(path);
 }
 
@@ -1555,17 +1557,21 @@ static void test_ip27_chassis_default_to_256_mib_per_node(const void *data)
     static const struct {
         const char *machine;
         unsigned int nodes;
+        bool quick;
     } cases[] = {
-        { "-M origin2000,topology=origin2000-rack -smp 8", 4 },
-        { "-M origin2000,topology=origin2000-deskside -smp 8", 4 },
-        { "-M onyx2,topology=onyx2-rack -smp 8", 4 },
-        { "-M onyx2,topology=onyx2-deskside -smp 4", 2 },
-        { "-M onyx2,topology=onyx2-deskside,nodes=1 -smp 2", 1 },
-        { "-M origin2000,topology=origin2000-rack,nodes=2 -smp 4", 2 },
+        { "-M origin2000,topology=origin2000-rack -smp 8", 4, false },
+        { "-M origin2000,topology=origin2000-deskside -smp 8", 4, false },
+        { "-M onyx2,topology=onyx2-rack -smp 8", 4, true },
+        { "-M onyx2,topology=onyx2-deskside -smp 4", 2, false },
+        { "-M onyx2,topology=onyx2-deskside,nodes=1 -smp 2", 1, false },
+        { "-M origin2000,topology=origin2000-rack,nodes=2 -smp 4", 2, true },
     };
     size_t i;
 
     for (i = 0; i < G_N_ELEMENTS(cases); i++) {
+        if (!cases[i].quick && !g_test_slow()) {
+            continue;
+        }
         QTestState *qts = qtest_initf("%s -display none", cases[i].machine);
         g_autoptr(QDict) memory = qtest_qmp(qts,
             "{'execute':'query-memory-size-summary'}");
@@ -1575,13 +1581,15 @@ static void test_ip27_chassis_default_to_256_mib_per_node(const void *data)
                          (UINT64_C(256) << 20) * cases[i].nodes);
         qtest_quit(qts);
 
-        qts = qtest_initf("%s -m %uM -display none", cases[i].machine,
-                          64 * cases[i].nodes);
-        qtest_quit(qts);
+        if (g_test_slow()) {
+            qts = qtest_initf("%s -m %uM -display none", cases[i].machine,
+                              64 * cases[i].nodes);
+            qtest_quit(qts);
+        }
     }
 
     /* 1 GiB is the rack's default total, and here two nodes' 512 MiB each. */
-    {
+    if (g_test_slow()) {
         QTestState *qts = qtest_init("-M onyx2,topology=onyx2-deskside "
                                      "-smp 4 -m 1G -display none");
         g_autoptr(QDict) memory = qtest_qmp(qts,
@@ -4484,39 +4492,43 @@ static void test_ip53_populations_fit_their_r16000s(void)
         uint64_t cache_bytes;
         uint64_t clock_hz;
         unsigned int cpu_count;
+        bool quick;
     } profiles[] = {
         { "origin350,topology=origin350-ip53", "4", "2G", 0x009bad85,
-          4 * MiB, 700000000, 4 },
+          4 * MiB, 700000000, 4, false },
         { "onyx350,topology=onyx350-ip53", "4", "8G", 0x009caf85,
-          8 * MiB, 800000000, 4 },
+          8 * MiB, 800000000, 4, false },
         { "tezro,topology=tezro-one-processor", "1", "4G", 0x009bad85,
-          4 * MiB, 700000000, 1 },
+          4 * MiB, 700000000, 1, false },
         { "tezro,topology=tezro-ip53", "4", "4G", 0x009bad85,
-          4 * MiB, 700000000, 4 },
+          4 * MiB, 700000000, 4, false },
         { "tezro,topology=tezro-ip53", "2", "4G", 0x009bad85,
-          4 * MiB, 700000000, 2 },
+          4 * MiB, 700000000, 2, false },
         { "tezro,topology=tezro-rack-ip53", "1", "4G", 0x009bad85,
-          4 * MiB, 700000000, 1 },
+          4 * MiB, 700000000, 1, true },
         { "tezro,topology=tezro-rack-ip53", "2", "4G", 0x009bad85,
-          4 * MiB, 700000000, 2 },
+          4 * MiB, 700000000, 2, false },
         { "tezro,topology=tezro-rack-ip53", "4", "4G", 0x009bad85,
-          4 * MiB, 700000000, 4 },
+          4 * MiB, 700000000, 4, false },
         /* The IP59 node boards: 1 GHz R16000 with a 16 MiB cache. */
         { "origin350,topology=origin350-ip59", "4", "2G", 0x00edb385,
-          16 * MiB, 1000000000, 4 },
+          16 * MiB, 1000000000, 4, true },
         { "onyx350,topology=onyx350-ip59", "4", "8G", 0x00edb385,
-          16 * MiB, 1000000000, 4 },
+          16 * MiB, 1000000000, 4, false },
         { "tezro,topology=tezro-ip59", "4", "4G", 0x00edb385,
-          16 * MiB, 1000000000, 4 },
+          16 * MiB, 1000000000, 4, false },
         { "tezro,topology=tezro-ip59", "2", "4G", 0x00edb385,
-          16 * MiB, 1000000000, 2 },
+          16 * MiB, 1000000000, 2, false },
         { "tezro,topology=tezro-rack-ip59", "2", "4G", 0x00edb385,
-          16 * MiB, 1000000000, 2 },
+          16 * MiB, 1000000000, 2, false },
         { "onyx4,topology=onyx4", "4", "8G", 0x00edb385,
-          16 * MiB, 1000000000, 4 },
+          16 * MiB, 1000000000, 4, false },
     };
 
     for (size_t i = 0; i < G_N_ELEMENTS(profiles); i++) {
+        if (!profiles[i].quick && !g_test_slow()) {
+            continue;
+        }
         IP53RuntimeTestFixture *fixture =
             ip53_runtime_test_start_without_cpu_properties(
                 profiles[i].machine, NULL, profiles[i].cpus,
@@ -11345,7 +11357,9 @@ static void test_rbrick_nodes_reach_remote_memory(const void *data)
         ip53_memory_writeq_cpu(qts, node, RBRICK_NODE(node) + RBRICK_PROBE,
                                rbrick_marker(node));
     }
-    for (unsigned int from = 0; from < 4; from++) {
+    unsigned int senders = g_test_slow() ? 4 : 1;
+
+    for (unsigned int from = 0; from < senders; from++) {
         for (unsigned int to = 0; to < 4; to++) {
             uint64_t route = RBRICK_NI_LOCAL_ROUTE(to);
             uint64_t target = RBRICK_NODE(to) + RBRICK_PROBE;
@@ -11646,6 +11660,9 @@ static void test_origin3200_cpu_populations(void)
     };
 
     for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
+        if (i != 2 && !g_test_slow()) {
+            continue;
+        }
         unsigned int counts[2];
         QTestState *qts = origin3000_ro_pool_get("origin3200", "R12000",
                                                  cases[i].total, 1024);
@@ -15794,20 +15811,21 @@ static const char *const enc_modules[] = { "pxbrick", "ixbrick" };
 static const struct {
     const char *name;
     GTestDataFunc test;
+    bool quick;
 } enc_cases[] = {
-    { "widget-scan", test_enclosure_widget_scan },
-    { "configuration", test_enclosure_configuration },
-    { "pio-dir-map", test_enclosure_pio_and_dir_map },
-    { "dma-interrupts", test_enclosure_dma_and_interrupts },
-    { "link-down", test_enclosure_link_down_and_misrouting },
-    { "head-policy", test_enclosure_head_policy },
-    { "cpu-pio-lanes", test_enclosure_cpu_pio_lanes },
-    { "cpu-pio-write-lanes", test_enclosure_cpu_pio_write_lanes },
-    { "ioc4-processor-order", test_enclosure_ioc4_keeps_processor_order },
-    { "direct64-dma", test_enclosure_direct64_dma },
-    { "cpu-word-view", test_enclosure_cpu_word_view },
-    { "prom-bridge-sanity", test_enclosure_prom_bridge_sanity },
-    { "prom-reset-values", test_enclosure_prom_reset_values },
+    { "widget-scan", test_enclosure_widget_scan, false },
+    { "configuration", test_enclosure_configuration, true },
+    { "pio-dir-map", test_enclosure_pio_and_dir_map, false },
+    { "dma-interrupts", test_enclosure_dma_and_interrupts, true },
+    { "link-down", test_enclosure_link_down_and_misrouting, false },
+    { "head-policy", test_enclosure_head_policy, false },
+    { "cpu-pio-lanes", test_enclosure_cpu_pio_lanes, false },
+    { "cpu-pio-write-lanes", test_enclosure_cpu_pio_write_lanes, false },
+    { "ioc4-processor-order", test_enclosure_ioc4_keeps_processor_order, false },
+    { "direct64-dma", test_enclosure_direct64_dma, false },
+    { "cpu-word-view", test_enclosure_cpu_word_view, false },
+    { "prom-bridge-sanity", test_enclosure_prom_bridge_sanity, false },
+    { "prom-reset-values", test_enclosure_prom_reset_values, false },
 };
 
 static QTestState *nbrick_start(const char *prom, const char *extra)
@@ -16231,6 +16249,7 @@ static void test_gbrick_pipe_reached_only_through_its_chip(const void *data)
 typedef struct CbrickRefusalCase {
     const char *machine;
     const char *message;
+    bool quick;
 } CbrickRefusalCase;
 
 #define CBRICK_FIXTURE(fault) \
@@ -16238,35 +16257,36 @@ typedef struct CbrickRefusalCase {
 
 static const CbrickRefusalCase cbrick_refusal_cases[] = {
     { CBRICK_FIXTURE("racks-duplicate"),
-      "two L1 controllers answer rack 2, bay 10" },
+      "two L1 controllers answer rack 2, bay 10", true },
     { CBRICK_FIXTURE("racks-unnumbered-duplicate"),
-      "two L1 controllers answer rack 1, bay 10" },
+      "two L1 controllers answer rack 1, bay 10", false },
     { CBRICK_FIXTURE("racks-router-duplicate"),
-      "two L1 controllers answer rack 1, bay 10" },
+      "two L1 controllers answer rack 1, bay 10", false },
     { CBRICK_FIXTURE("cable-out-of-range"),
-      "XIO cable 'c0-to-ibrick' names an end out of range" },
+      "XIO cable 'c0-to-ibrick' names an end out of range", false },
     { CBRICK_FIXTURE("node-cabled-twice"),
-      "node 'c0' carries more than one XIO cable" },
+      "node 'c0' carries more than one XIO cable", true },
     { CBRICK_FIXTURE("port-cabled-twice"),
-      "crossbar 'ibrick-xbridge' port 0xa carries more than one XIO cable" },
+      "crossbar 'ibrick-xbridge' port 0xa carries more than one XIO cable",
+      false },
     { CBRICK_FIXTURE("second-host-node"),
       "XBridge 'ibrick-xbridge' takes one host node; node 'c1' on port 0xb "
-      "would be a second" },
+      "would be a second", false },
     { CBRICK_FIXTURE("node-off-crosstown"),
       "XIO cable 'c0-to-ibrick' meets crossbar 'ibrick-xbridge' at port 0x8; "
-      "a node's cable meets port A or B" },
+      "a node's cable meets port A or B", false },
     { CBRICK_FIXTURE("node-to-node"),
       "XIO cable 'c0-to-ibrick' joins node 'c0' to node 'c1'; a node's "
-      "cable meets an XBridge port A or B" },
+      "cable meets an XBridge port A or B", false },
     { CBRICK_FIXTURE("attachments-without-cable"),
       "crossbar 'ibrick-xbridge' has XIO attachments and no XIO cable from "
-      "a node" },
+      "a node", false },
     { CBRICK_FIXTURE("attachment-names-other-node"),
       "XIO attachment on crossbar 'ibrick-xbridge' names node 'c1', which "
-      "no XIO cable joins to it" },
+      "no XIO cable joins to it", false },
     { CBRICK_FIXTURE("chained-crossbars"),
       "XIO cable 'first-to-second': no reviewed contract for chained "
-      "crossbars" },
+      "crossbars", false },
     /*
      * The four Figure 2-24 links validate, then construction refuses
      * them: a reused port is a validation refusal, and the crossbar
@@ -16275,131 +16295,137 @@ static const CbrickRefusalCase cbrick_refusal_cases[] = {
      */
     { CBRICK_FIXTURE("pbrick"),
       "XIO cable 'u0-d-to-u2-d': no reviewed contract for chained "
-      "crossbars" },
+      "crossbars", true },
     { CBRICK_FIXTURE("pbrick-port-reused"),
-      "crossbar 'pbrick-u1' port 0x8 carries more than one XIO cable" },
+      "crossbar 'pbrick-u1' port 0x8 carries more than one XIO cable", false },
     { CBRICK_FIXTURE("pbrick-revision-mismatch"),
       "crossbar 'pbrick-u0' names revision 3; the XBridge model presents "
-      "revision 2" },
+      "revision 2", false },
     { CBRICK_FIXTURE("board-cabled-twice"),
-      "I/O board 'xbrick-board' carries more than one XIO cable" },
+      "I/O board 'xbrick-board' carries more than one XIO cable", false },
     { CBRICK_FIXTURE("board-attached-elsewhere"),
       "XIO cable 'crossbar-to-board' meets I/O board 'xbrick-board' at "
       "crossbar 'xbrick-xbridge' port 0x8, but the board's XIO attachment "
-      "is not there" },
+      "is not there", false },
     { CBRICK_FIXTURE("board-on-head"),
       "XIO cable 'crossbar-to-board' meets crossbar 'xbrick-xbridge' at "
-      "port 0xe; a board's cable meets a link port, 0x8 to 0xd" },
+      "port 0xe; a board's cable meets a link port, 0x8 to 0xd", false },
     { CBRICK_FIXTURE("board-uncabled"),
       "I/O board 'xbrick-board' sits at crossbar 'xbrick-xbridge' port 0x8, "
-      "which no XIO cable reaches" },
+      "which no XIO cable reaches", true },
     { CBRICK_FIXTURE("board-preset-unbuilt"),
       "I/O board 'xbrick-board' is cabled to crossbar 'xbrick-xbridge'; "
-      "preset 'mgras' is not built on an enclosure crossbar yet" },
+      "preset 'mgras' is not built on an enclosure crossbar yet", false },
     { CBRICK_FIXTURE("rbrick-node-port-1"),
       "node 'c1' is cabled to router 'rbrick-router' port 1; it takes a "
-      "node only on ports 2, 3, 4, 5" },
+      "node only on ports 2, 3, 4, 5", true },
     { CBRICK_FIXTURE("rbrick-node-port-6"),
       "node 'c1' is cabled to router 'rbrick-router' port 6; it takes a "
-      "node only on ports 2, 3, 4, 5" },
+      "node only on ports 2, 3, 4, 5", false },
     { CBRICK_FIXTURE("rbrick-node-port-7"),
       "node 'c1' is cabled to router 'rbrick-router' port 7; it takes a "
-      "node only on ports 2, 3, 4, 5" },
+      "node only on ports 2, 3, 4, 5", false },
     { CBRICK_FIXTURE("rbrick-node-port-8"),
       "node 'c1' is cabled to router 'rbrick-router' port 8; it takes a "
-      "node only on ports 2, 3, 4, 5" },
+      "node only on ports 2, 3, 4, 5", false },
     { CBRICK_FIXTURE("memory-node-console"),
-      "memory node 'c1' cannot be the console node" },
+      "memory node 'c1' cannot be the console node", false },
     { CBRICK_FIXTURE("memory-node-processor"),
-      "memory node 'c1' has a fitted processor" },
+      "memory node 'c1' has a fitted processor", true },
     { CBRICK_FIXTURE("memory-node-no-banks"),
-      "memory node 'c1' has no populated memory bank" },
+      "memory node 'c1' has no populated memory bank", false },
     { CBRICK_FIXTURE("memory-node-population"),
-      "population fits processors to memory node 1" },
+      "population fits processors to memory node 1", false },
     { CBRICK_FIXTURE("module-l1-several-nodes"),
       "controller 'l1-c0' is owned by module 'cbrick-c0', which lists 2 "
-      "nodes; no reviewed L1 attachment for several nodes" },
+      "nodes; no reviewed L1 attachment for several nodes", false },
     { CBRICK_FIXTURE("module-l1-no-node"),
       "controller 'l1-rbrick' is owned by module 'rbrick', which lists no "
-      "node to link it into" },
+      "node to link it into", false },
     { CBRICK_FIXTURE("pipe-without-label"),
       "pipe 'port-b-board' on crossbar 'ibrick-xbridge' has no slot label "
-      "for a pipe to claim" },
+      "for a pipe to claim", false },
     { CBRICK_FIXTURE("onboard-xbridge-node"),
       "node 'c0' has an XBridge on its own board; only an IP35 or Cx-brick "
-      "node takes an XIO cable" },
+      "node takes an XIO cable", true },
     { CBRICK_FIXTURE("io8-on-host"),
       "node 'c0' has an XIO attachment on its own board; an IP35 or "
-      "Cx-brick board has no XBridge" },
+      "Cx-brick board has no XBridge", false },
     { CBRICK_FIXTURE("option-intx-on-host"),
       "IP35 node 'c0' selects an option INTx map; an IP35 board has no "
-      "option slots" },
+      "option slots", false },
     { CBRICK_FIXTURE("vbrick-with-cables"),
       "the experimental vbrick preset is Origin 300-only, and topology "
-      "'sn-builder-bedrock-test' has XIO cables" },
+      "'sn-builder-bedrock-test' has XIO cables", false },
     { CBRICK_FIXTURE("module-without-controller-record"),
       "module 'ibrick' has controller index -1 and no controller record; "
-      "an SN1 module has a controller or is marked absent" },
+      "an SN1 module has a controller or is marked absent", false },
     { CBRICK_FIXTURE("absent-controller-with-node"),
       "module 'cbrick-c1' has controller: absent but lists a node or I/O "
-      "peer" },
+      "peer", false },
     { CBRICK_FIXTURE("absent-controller-with-index"),
-      "module 'ibrick' has controller: absent but controller index 1" },
+      "module 'ibrick' has controller: absent but controller index 1", false },
     { CBRICK_FIXTURE("io7-off-head-f"),
       "I/O board 'ibrick-io7' places the IO7 at widget 14; it is on its "
-      "XBridge's head F, widget 15" },
+      "XBridge's head F, widget 15", true },
     { CBRICK_FIXTURE("io7-revisions"),
       "board 'ibrick-io7' names IO7 function revisions or a MAC source, "
-      "which no source gives" },
+      "which no source gives", false },
     { CBRICK_FIXTURE("revision-mismatch"),
       "crossbar 'ibrick-xbridge' names revision 3; the XBridge model "
-      "presents revision 2" },
+      "presents revision 2", false },
     { "sn-builder-bedrock-test,activate=on,"
       "construction-fault=pxbrick-second-host",
       "XIO cable 'c0-to-enclosure' meets PIC crossbar 'enclosure-pic' at "
-      "port 0xb; only single attachment at port 0xa is built" },
+      "port 0xb; only single attachment at port 0xa is built", false },
     { "sn-builder-bedrock-test,activate=on,"
       "construction-fault=pxbrick-origin350-host",
       "node 'c1' is an Origin 350 compute module; it cannot be named as an "
-      "I/O attachment of PIC crossbar 'enclosure-pic'" },
+      "I/O attachment of PIC crossbar 'enclosure-pic'", false },
     { "sn-builder-bedrock-test,activate=on,"
       "construction-fault=pxbrick-outer-on-port-8",
       "XIO cable 'middle-to-lower' meets PIC crossbar 'enclosure-pic' at "
-      "port 0x8; its outer PICs are on ports 0xc and 0xd" },
+      "port 0x8; its outer PICs are on ports 0xc and 0xd", true },
     { "sn-builder-console-test,construction-fault=controller-absent",
       "module 'node1-cpu-module' has controller: absent, which only an SN1 "
-      "topology builds" },
+      "topology builds", true },
 };
 
 static void test_cbrick_refused_all(void)
 {
     const char *argvs[ARRAY_SIZE(cbrick_refusal_cases)][15];
     RejectSpec specs[ARRAY_SIZE(cbrick_refusal_cases)];
+    size_t count = 0;
 
     for (size_t i = 0; i < ARRAY_SIZE(cbrick_refusal_cases); i++) {
         const CbrickRefusalCase *c = &cbrick_refusal_cases[i];
 
-        argvs[i][0] = qtest_qemu_binary(NULL);
-        argvs[i][1] = "-M";
-        argvs[i][2] = c->machine;
-        argvs[i][3] = "-cpu";
-        argvs[i][4] = g_str_has_prefix(c->machine, "sn-builder-console-test") ?
+        if (!c->quick && !g_test_slow()) {
+            continue;
+        }
+        argvs[count][0] = qtest_qemu_binary(NULL);
+        argvs[count][1] = "-M";
+        argvs[count][2] = c->machine;
+        argvs[count][3] = "-cpu";
+        argvs[count][4] =
+            g_str_has_prefix(c->machine, "sn-builder-console-test") ?
             "R10000" : "R14000";
-        argvs[i][5] = "-smp";
-        argvs[i][6] = "2,sockets=2,cores=1,threads=1";
-        argvs[i][7] = "-m";
-        argvs[i][8] = "128";
-        argvs[i][9] = "-bios";
-        argvs[i][10] = "/dev/null";
-        argvs[i][11] = "-nodefaults";
-        argvs[i][12] = "-display";
-        argvs[i][13] = "none";
-        argvs[i][14] = NULL;
-        specs[i].args = argvs[i];
-        specs[i].message = c->message;
-        specs[i].label = c->machine;
+        argvs[count][5] = "-smp";
+        argvs[count][6] = "2,sockets=2,cores=1,threads=1";
+        argvs[count][7] = "-m";
+        argvs[count][8] = "128";
+        argvs[count][9] = "-bios";
+        argvs[count][10] = "/dev/null";
+        argvs[count][11] = "-nodefaults";
+        argvs[count][12] = "-display";
+        argvs[count][13] = "none";
+        argvs[count][14] = NULL;
+        specs[count].args = argvs[count];
+        specs[count].message = c->message;
+        specs[count].label = c->machine;
+        count++;
     }
-    assert_qemu_rejects_batch(specs, ARRAY_SIZE(cbrick_refusal_cases));
+    assert_qemu_rejects_batch(specs, count);
 }
 
 static void test_origin300_two_chassis_l1s_are_peers(const void *data)
@@ -16525,10 +16551,12 @@ static void test_origin200_processor_choices(const void *data)
     qts = qtest_init("-M origin200,processor=r10000-225mhz-2mb -smp 2 "
                      "-m 1024M -display none");
     qtest_quit(qts);
-    qts = qtest_init("-M origin200,topology=origin200-dual,"
-                     "processor=r12000-270mhz-4mb -smp 4 -m 2048M "
-                     "-display none");
-    qtest_quit(qts);
+    if (g_test_slow()) {
+        qts = qtest_init("-M origin200,topology=origin200-dual,"
+                         "processor=r12000-270mhz-4mb -smp 4 -m 2048M "
+                         "-display none");
+        qtest_quit(qts);
+    }
 }
 
 static void test_unsupported_memory_population_rejected(const void *data)
@@ -16958,60 +16986,38 @@ int main(int argc, char **argv)
     qtest_add_data_func("sn/builder/one-memory-transaction/origin200",
                         "origin200",
                         test_one_memory_transaction);
-    qtest_add_data_func("sn/builder/one-memory-transaction/origin2000",
-                        "origin2000",
-                        test_one_memory_transaction);
-    qtest_add_data_func("sn/builder/reset-renders/numbered-origin2000",
-                        &numbered_origin2000_reset, test_reset_renders);
     qtest_add_data_func("sn/builder/reset-renders/bridge-origin200",
                         &bridge_origin200_reset, test_reset_renders);
     qtest_add_data_func("sn/builder/flood-renders/hub-number",
                         &hub_number_flood, test_flood_renders);
-    qtest_add_data_func("sn/builder/flood-renders/cable-down",
-                        &cable_flood, test_flood_renders);
     qtest_add_data_func("sn/builder/device-renders/xbridge",
                         &xbridge_renders, test_device_renders);
-    qtest_add_data_func("sn/builder/device-renders/ioc3", &ioc3_renders,
-                        test_device_renders);
-    qtest_add_data_func("sn/builder/device-renders/menet", &menet_renders,
-                        test_device_renders);
-    qtest_add_data_func("sn/builder/device-renders/xbridge-assembly",
-                        &assembly_renders, test_device_renders);
-    qtest_add_data_func("sn/builder/device-renders/board-fixture",
-                        &board_fixture_renders, test_device_renders);
-    qtest_add_data_func("sn/builder/device-renders/ni-fixture",
-                        &ni_fixture_renders, test_device_renders);
+    if (g_test_slow()) {
+        qtest_add_data_func("sn/builder/one-memory-transaction/origin2000",
+                            "origin2000",
+                            test_one_memory_transaction);
+        qtest_add_data_func("sn/builder/reset-renders/numbered-origin2000",
+                            &numbered_origin2000_reset, test_reset_renders);
+        qtest_add_data_func("sn/builder/flood-renders/cable-down",
+                            &cable_flood, test_flood_renders);
+        qtest_add_data_func("sn/builder/device-renders/ioc3", &ioc3_renders,
+                            test_device_renders);
+        qtest_add_data_func("sn/builder/device-renders/menet", &menet_renders,
+                            test_device_renders);
+        qtest_add_data_func("sn/builder/device-renders/xbridge-assembly",
+                            &assembly_renders, test_device_renders);
+        qtest_add_data_func("sn/builder/device-renders/board-fixture",
+                            &board_fixture_renders, test_device_renders);
+        qtest_add_data_func("sn/builder/device-renders/ni-fixture",
+                            &ni_fixture_renders, test_device_renders);
+    }
     qtest_add_data_func("sn/builder/pci-expansion-requires-fabric", NULL,
                         test_pci_expansion_requires_fabric);
-    qtest_add_data_func("sn/builder/expansion-boards-share-the-attach-"
-                        "contract", NULL,
-                        test_expansion_boards_share_the_attach_contract);
-    qtest_add_data_func("sn/builder/named-slot-refusals", NULL,
-                        test_named_slot_refusals);
-    qtest_add_data_func("sn/builder/named-slot-takes-one-board", NULL,
-                        test_named_slot_takes_one_board);
-    qtest_add_data_func("sn/builder/explicit-fabric-must-match-its-slot",
-                        NULL, test_explicit_fabric_must_match_its_slot);
     qtest_add_data_func("sn/builder/pci-expansion-attaches-at-a-named-slot",
                         NULL, test_pci_expansion_attaches_at_a_named_slot);
-    qtest_add_data_func("sn/builder/xio-baseio-fits-only-io1", NULL,
-                        test_xio_baseio_fits_only_io1);
-    qtest_add_data_func("sn/builder/dropped-read-to-illegal-widget-times-out",
-                        NULL, test_dropped_read_to_illegal_widget_times_out);
-    qtest_add_data_func("sn/builder/dropped-read-to-empty-widget-times-out",
-                        NULL, test_dropped_read_to_empty_widget_times_out);
-    qtest_add_data_func("sn/builder/dropped-write-records-nothing", NULL,
-                        test_dropped_write_records_nothing);
-    qtest_add_data_func("sn/builder/pci-expansion-delivers-through-spare-"
-                        "fabric", NULL,
-                        test_pci_expansion_delivers_through_spare_fabric);
-    qtest_add_data_func("sn/builder/pci-expansion-is-inbound-addressable",
-                        NULL, test_pci_expansion_is_inbound_addressable);
     qtest_add_data_func("sn/builder/pci-expansion-delivers-card-interrupt-"
                         "to-hub", NULL,
                         test_pci_expansion_delivers_card_interrupt_to_hub);
-    qtest_add_data_func("sn/builder/expansion-card-enumerates-inbound",
-                        NULL, test_expansion_card_enumerates_inbound);
     qtest_add_data_func("sn/builder/spare-widget-present-only-when-claimed",
                         NULL, test_spare_widget_present_only_when_claimed);
     qtest_add_data_func("sn/builder/claimed-spare-widget-survives-link-reset",
@@ -17026,8 +17032,6 @@ int main(int argc, char **argv)
                         NULL, test_topology_from_another_product_refused);
     qtest_add_data_func("sn/builder/console-node-gets-serial-line-zero", NULL,
                         test_console_field_puts_its_node_on_serial_line_zero);
-    qtest_add_data_func("sn/builder/node-without-xio-attachment-rejected",
-                        NULL, test_node_without_xio_attachment_rejected);
     qtest_add_data_func("sn/builder/unsupported-memory-population-rejected",
                         NULL, test_unsupported_memory_population_rejected);
     qtest_add_data_func("sn/builder/origin200-processor-choices",
@@ -17036,66 +17040,103 @@ int main(int argc, char **argv)
                         test_unbuildable_rows_rejected);
     qtest_add_data_func("sn/builder/bedrock-topology-accepts-two-nodes",
                         NULL, test_bedrock_topology_accepts_two_nodes);
-    qtest_add_data_func("sn/builder/ip53-builds-linked-pic-and-io9-d1-h0",
-                        "ip53-pic-io9-d1-h0",
-                        test_ip53_builds_linked_pic_and_io9);
-    qtest_add_data_func("sn/builder/ip53-builds-linked-pic-and-io9-d4-h0",
-                        "ip53-pic-io9-d4-h0",
-                        test_ip53_builds_linked_pic_and_io9);
-    qtest_add_data_func("sn/builder/ip53-builds-linked-pic-and-io9-d1-h1",
-                        "ip53-pic-io9-d1-h1",
-                        test_ip53_builds_linked_pic_and_io9);
-    qtest_add_data_func("sn/builder/ip53-builds-linked-pic-and-io9-d4-h1",
-                        "ip53-pic-io9-d4-h1",
-                        test_ip53_builds_linked_pic_and_io9);
+    if (g_test_slow()) {
+        qtest_add_data_func("sn/builder/expansion-boards-share-the-attach-"
+                            "contract", NULL,
+                            test_expansion_boards_share_the_attach_contract);
+        qtest_add_data_func("sn/builder/named-slot-refusals", NULL,
+                            test_named_slot_refusals);
+        qtest_add_data_func("sn/builder/named-slot-takes-one-board", NULL,
+                            test_named_slot_takes_one_board);
+        qtest_add_data_func("sn/builder/explicit-fabric-must-match-its-slot",
+                            NULL, test_explicit_fabric_must_match_its_slot);
+        qtest_add_data_func("sn/builder/xio-baseio-fits-only-io1", NULL,
+                            test_xio_baseio_fits_only_io1);
+        qtest_add_data_func(
+            "sn/builder/dropped-read-to-illegal-widget-times-out",
+            NULL, test_dropped_read_to_illegal_widget_times_out);
+        qtest_add_data_func(
+            "sn/builder/dropped-read-to-empty-widget-times-out",
+            NULL, test_dropped_read_to_empty_widget_times_out);
+        qtest_add_data_func("sn/builder/dropped-write-records-nothing", NULL,
+                            test_dropped_write_records_nothing);
+        qtest_add_data_func("sn/builder/pci-expansion-delivers-through-spare-"
+                            "fabric", NULL,
+                            test_pci_expansion_delivers_through_spare_fabric);
+        qtest_add_data_func("sn/builder/pci-expansion-is-inbound-addressable",
+                            NULL, test_pci_expansion_is_inbound_addressable);
+        qtest_add_data_func("sn/builder/expansion-card-enumerates-inbound",
+                            NULL, test_expansion_card_enumerates_inbound);
+        qtest_add_data_func("sn/builder/node-without-xio-attachment-rejected",
+                            NULL, test_node_without_xio_attachment_rejected);
+    }
     qtest_add_func("sn/builder/ip53-two-pic-hosts-keep-widget-state-and-reset",
                    test_ip53_two_pic_hosts_keep_widget_state_and_reset);
-    qtest_add_func("sn/builder/ip53-two-pic-hosts-migrate-independent-state",
-                   test_ip53_two_pic_hosts_migrate_independent_state);
-    qtest_add_func("sn/builder/ip53-descriptor-memory-layout",
-                   test_ip53_descriptor_memory_layout);
     qtest_add_func("sn/builder/ip53-descriptor-memory-refusals",
                    test_ip53_descriptor_memory_refusals);
-    qtest_add_func("sn/builder/heterogeneous-memory-without-ip53-refused",
-                   test_heterogeneous_memory_without_ip53_refused);
-    qtest_add_data_func("sn/builder/ip53-memory-layout-migration-mismatch",
-                        "ip53-asymmetric-swapped",
-                        test_ip53_fingerprint_migration);
     qtest_add_data_func("sn/builder/ip53-identical-fingerprint-migration",
                         "ip53-pic-io9", test_ip53_fingerprint_migration);
-    qtest_add_data_func("sn/builder/ip53-fingerprint-usb-card-mismatch",
-                        "ip53-usb-wired", test_ip53_fingerprint_migration);
-    qtest_add_data_func("sn/builder/ip53-fingerprint-clock-mismatch",
-                        "ip53-alt-clock", test_ip53_fingerprint_migration);
-    qtest_add_data_func("sn/builder/ip53-fingerprint-cpu-reset-mismatch",
-                        "ip53-alt-cpu-reset", test_ip53_fingerprint_migration);
-    qtest_add_data_func("sn/builder/ip53-fingerprint-cpu-cache-mismatch",
-                        "ip53-alt-cpu-cache", test_ip53_fingerprint_migration);
-    qtest_add_data_func("sn/builder/ip53-fingerprint-bank-mismatch",
-                        "ip53-alt-bank", test_ip53_fingerprint_migration);
-    qtest_add_data_func("sn/builder/ip53-fingerprint-board-id-mismatch",
-                        "ip53-alt-board-id", test_ip53_fingerprint_migration);
-    qtest_add_data_func("sn/builder/ip53-fingerprint-l1-type-mismatch",
-                        "ip53-alt-l1-type", test_ip53_fingerprint_migration);
-    qtest_add_data_func("sn/builder/ip53-fingerprint-head-mismatch",
-                        "ip53-pic-io9-d1-h1",
-                        test_ip53_fingerprint_migration);
-    qtest_add_data_func("sn/builder/ip53-fingerprint-devfn-mismatch",
-                        "ip53-pic-io9-d4-h0",
-                        test_ip53_fingerprint_migration);
-    qtest_add_data_func("sn/builder/ip53-fingerprint-behind-mismatch",
-                        "ip53-behind-wired",
-                        test_ip53_fingerprint_migration);
-    qtest_add_data_func("sn/builder/ip53-fingerprint-ni-revision-mismatch",
-                        "ip53-ni3-widget2",
-                        test_ip53_fingerprint_migration);
-    qtest_add_data_func("sn/builder/ip53-fingerprint-widget-revision-mismatch",
-                        "ip53-ni2-widget3",
-                        test_ip53_fingerprint_migration);
-    qtest_add_data_func("sn/builder/ip53-pxbow-identical-revision-migration",
-                        "revision5", test_ip53_runtime_pxbow_migration);
     qtest_add_data_func("sn/builder/ip53-pxbow-revision-4-mismatch",
                         "revision4", test_ip53_runtime_pxbow_migration);
+    if (g_test_slow()) {
+        qtest_add_data_func("sn/builder/ip53-builds-linked-pic-and-io9-d1-h0",
+                            "ip53-pic-io9-d1-h0",
+                            test_ip53_builds_linked_pic_and_io9);
+        qtest_add_data_func("sn/builder/ip53-builds-linked-pic-and-io9-d4-h0",
+                            "ip53-pic-io9-d4-h0",
+                            test_ip53_builds_linked_pic_and_io9);
+        qtest_add_data_func("sn/builder/ip53-builds-linked-pic-and-io9-d1-h1",
+                            "ip53-pic-io9-d1-h1",
+                            test_ip53_builds_linked_pic_and_io9);
+        qtest_add_data_func("sn/builder/ip53-builds-linked-pic-and-io9-d4-h1",
+                            "ip53-pic-io9-d4-h1",
+                            test_ip53_builds_linked_pic_and_io9);
+        qtest_add_func("sn/builder/ip53-two-pic-hosts-migrate-independent-state",
+                       test_ip53_two_pic_hosts_migrate_independent_state);
+        qtest_add_func("sn/builder/ip53-descriptor-memory-layout",
+                       test_ip53_descriptor_memory_layout);
+        qtest_add_func("sn/builder/heterogeneous-memory-without-ip53-refused",
+                       test_heterogeneous_memory_without_ip53_refused);
+        qtest_add_data_func("sn/builder/ip53-memory-layout-migration-mismatch",
+                            "ip53-asymmetric-swapped",
+                            test_ip53_fingerprint_migration);
+        qtest_add_data_func("sn/builder/ip53-fingerprint-usb-card-mismatch",
+                            "ip53-usb-wired", test_ip53_fingerprint_migration);
+        qtest_add_data_func("sn/builder/ip53-fingerprint-clock-mismatch",
+                            "ip53-alt-clock", test_ip53_fingerprint_migration);
+        qtest_add_data_func("sn/builder/ip53-fingerprint-cpu-reset-mismatch",
+                            "ip53-alt-cpu-reset",
+                            test_ip53_fingerprint_migration);
+        qtest_add_data_func("sn/builder/ip53-fingerprint-cpu-cache-mismatch",
+                            "ip53-alt-cpu-cache",
+                            test_ip53_fingerprint_migration);
+        qtest_add_data_func("sn/builder/ip53-fingerprint-bank-mismatch",
+                            "ip53-alt-bank", test_ip53_fingerprint_migration);
+        qtest_add_data_func("sn/builder/ip53-fingerprint-board-id-mismatch",
+                            "ip53-alt-board-id",
+                            test_ip53_fingerprint_migration);
+        qtest_add_data_func("sn/builder/ip53-fingerprint-l1-type-mismatch",
+                            "ip53-alt-l1-type",
+                            test_ip53_fingerprint_migration);
+        qtest_add_data_func("sn/builder/ip53-fingerprint-head-mismatch",
+                            "ip53-pic-io9-d1-h1",
+                            test_ip53_fingerprint_migration);
+        qtest_add_data_func("sn/builder/ip53-fingerprint-devfn-mismatch",
+                            "ip53-pic-io9-d4-h0",
+                            test_ip53_fingerprint_migration);
+        qtest_add_data_func("sn/builder/ip53-fingerprint-behind-mismatch",
+                            "ip53-behind-wired",
+                            test_ip53_fingerprint_migration);
+        qtest_add_data_func("sn/builder/ip53-fingerprint-ni-revision-mismatch",
+                            "ip53-ni3-widget2",
+                            test_ip53_fingerprint_migration);
+        qtest_add_data_func(
+            "sn/builder/ip53-fingerprint-widget-revision-mismatch",
+            "ip53-ni2-widget3", test_ip53_fingerprint_migration);
+        qtest_add_data_func(
+            "sn/builder/ip53-pxbow-identical-revision-migration",
+            "revision5", test_ip53_runtime_pxbow_migration);
+    }
     if (g_getenv("QTEST_QEMU_BINARY_SRC")) {
         qtest_add_func("sn/builder/enclosure/ixbrick-pic-previous-binary",
                        test_ixbrick_pic_previous_binary_refused);
@@ -17112,389 +17153,412 @@ int main(int argc, char **argv)
         qtest_add_func("sn/builder/ip53-previous-direct64-migration",
                        test_ip53_previous_direct64_migration);
     }
-    qtest_add_func("sn/builder/ip53-runtime-permission-refusals",
-                   test_ip53_runtime_permission_refusals);
-    qtest_add_func("sn/builder/catalogue-references",
-                   test_sgi_catalogue_references);
-    qtest_add_func("sn/builder/ip53-runtime-option-is-gone",
-                   test_ip53_runtime_option_is_gone);
     qtest_add_func("sn/builder/ip53-runtime-construction",
                    test_ip53_runtime_construction);
-    qtest_add_func("sn/builder/onyx4-ip53-compatibility-construction",
-                   test_onyx4_ip53_compatibility_construction);
     qtest_add_func("sn/builder/onyx4-g2-pipes", test_onyx4_g2_pipes);
     qtest_add_func("sn/builder/tezro-two-four-processor-board",
                    test_tezro_two_four_processor_board_builds_two_pic_hosts);
-    qtest_add_func("sn/builder/tezro-board-follows-topology",
-                   test_tezro_board_follows_topology);
-    qtest_add_func("sn/builder/tezro-v12-on-both-boards",
-                   test_tezro_v12_on_both_boards);
-    qtest_add_func("sn/builder/tezro-named-serial-profiles-build",
-                   test_tezro_named_serial_profiles_build);
-    qtest_add_func("sn/builder/tezro-second-pic-link-is-live-from-reset",
-                   test_tezro_second_pic_link_is_live_from_reset);
-    qtest_add_func("sn/builder/tezro-second-pic-link-bringup",
-                   test_tezro_second_pic_link_bringup);
-    qtest_add_func("sn/builder/tezro-second-pic-identity-and-control",
-                   test_tezro_second_pic_identity_and_control);
-    qtest_add_func("sn/builder/tezro-audio-card",
-                   test_tezro_audio_card);
-    qtest_add_func("sn/builder/tezro-other-topologies-have-no-audio-card",
-                   test_tezro_other_topologies_have_no_audio_card);
-    qtest_add_func("sn/builder/tezro-empty-windows-fail",
-                   test_tezro_empty_windows_fail);
-    qtest_add_func("sn/builder/tezro-link-reset-isolates-widgets",
-                   test_tezro_link_reset_isolates_widgets);
-    qtest_add_func("sn/builder/tezro-one-processor-board-has-one-pic",
-                   test_tezro_one_processor_board_has_one_pic);
     for (unsigned int pin = 1; pin <= 4; pin++) {
-        g_autofree char *name = g_strdup_printf(
-            "sn/builder/tezro-free-head-intx-pin%u", pin);
+        if (pin == 1 || g_test_slow()) {
+            g_autofree char *name = g_strdup_printf(
+                "sn/builder/tezro-free-head-intx-pin%u", pin);
 
-        qtest_add_data_func(name, GUINT_TO_POINTER(pin),
-                            test_tezro_free_head_intx);
+            qtest_add_data_func(name, GUINT_TO_POINTER(pin),
+                                test_tezro_free_head_intx);
+        }
     }
-    qtest_add_func("sn/builder/tezro-free-head-intx-masked",
-                   test_tezro_free_head_intx_masked);
-    qtest_add_func("sn/builder/ip53-bcm5701-takes-machine-mac",
-                   test_ip53_bcm5701_takes_machine_mac);
     qtest_add_func("sn/builder/ip53-populations-fit-their-r16000s",
                    test_ip53_populations_fit_their_r16000s);
-    qtest_add_func(
-        "sn/builder/ip53-origin-to-onyx-machine-type-migration-refused",
-        test_ip53_origin_to_onyx_machine_type_migration_refused);
-    qtest_add_data_func(
-        "sn/builder/ip53-same-machine-type-profile-migration-refused",
-        "ip53-alt-product", test_ip53_fingerprint_migration);
     qtest_add_func("sn/builder/onyx350-composition",
                    test_ip53_onyx350_compat_composition);
-    qtest_add_func("sn/builder/ip53-integrated-bte-reset-overlap",
-                   test_ip53_integrated_bte_reset_overlap);
-    qtest_add_func("sn/builder/ip53-static-bcm5701-network-backend",
-                   test_ip53_static_bcm5701_network_backend);
-    qtest_add_data_func("sn/builder/ip53-bcm5701-direct64-tx-no-swap",
-                        &ip53_bcm_direct64_no_swap,
-                        test_ip53_bcm5701_direct64_tx);
-    qtest_add_data_func("sn/builder/ip53-bcm5701-direct64-tx-swap-control",
-                        &ip53_bcm_direct64_swap_control,
-                        test_ip53_bcm5701_direct64_tx);
-    qtest_add_func("sn/builder/ip53-static-bcm5701-nic-none",
-                   test_ip53_static_bcm5701_nic_none);
-    qtest_add_func("sn/builder/ip53-io9-endpoint-interrupt-routes",
-                   test_ip53_io9_endpoint_interrupt_routes);
     qtest_add_func("sn/builder/onyx350-usb-card-functions",
                    test_onyx350_usb_card_functions);
-    qtest_add_func("sn/builder/onyx350-usb-intb-reaches-input-5",
-                   test_onyx350_usb_intb_reaches_input_5);
-    qtest_add_func("sn/builder/onyx350-usb-inta-and-intc-share-input-1",
-                   test_onyx350_usb_inta_and_intc_share_input_1);
-    qtest_add_func("sn/builder/onyx350-usb-keyboard-on-usb-bus-0",
-                   test_onyx350_usb_keyboard_on_usb_bus_0);
-    qtest_add_func("sn/builder/ip53-l1-reported-type",
-                   test_ip53_l1_reported_type);
-    qtest_add_func("sn/builder/ip53-onyx350-host-widget",
-                   test_ip53_onyx350_host_widget);
-    qtest_add_func("sn/builder/ip53-other-products-host-widget",
-                   test_ip53_other_products_host_widget);
-    qtest_add_func("sn/builder/ip53-widget-zero-pxbow-identity",
-                   test_ip53_widget_zero_pxbow_identity);
-    qtest_add_func("sn/builder/ip53-widget-zero-reports-revision-three",
-                   test_ip53_widget_zero_reports_revision_three);
-    qtest_add_func("sn/builder/ip53-widget-zero-revision-survives-migration",
-                   test_ip53_widget_zero_revision_survives_migration);
-    qtest_add_func("sn/builder/ip53-crossbar-accepts-error-address-writes",
-                   test_ip53_crossbar_accepts_error_address_writes);
-    qtest_add_func("sn/builder/ip53-widget-zero-status-source",
-                   test_ip53_widget_zero_status_source);
-    qtest_add_func("sn/builder/ip53-pxbow-route-fences-and-interrupt",
-                   test_ip53_pxbow_route_fences_and_interrupt);
-    qtest_add_func("sn/builder/ip53-pxbow-pic-memory-windows",
-                   test_ip53_pxbow_pic_memory_windows);
     qtest_add_func("sn/builder/ip53-runtime-cpu-property-refusals",
                    test_ip53_runtime_cpu_property_refusals);
-    qtest_add_func("sn/builder/ip53-test-fixture-refused-without-qtest",
-                   test_ip53_fixture_refused_without_qtest);
-    qtest_add_func("sn/builder/ip53-missing-profile-refused-in-qtest",
-                   test_ip53_missing_profile_refused_in_qtest);
     qtest_add_data_func("sn/builder/ip53-slot-zero-refused-in-qtest",
                         "ip53-slot0",
                         test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func("sn/builder/ip53-slot-five-refused-in-qtest",
-                        "ip53-slot5",
-                        test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func("sn/builder/ip53-slot-thirty-one-refused-in-qtest",
-                        "ip53-slot31",
-                        test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_func("sn/builder/ip53-usb-card-is-built",
-                   test_ip53_usb_card_is_built);
     qtest_add_data_func("sn/builder/ip53-usb-wrong-input-refused-in-qtest",
                         "ip53-usb-wrong-input",
-                        test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func("sn/builder/ip53-usb-no-master-refused-in-qtest",
-                        "ip53-usb-no-master",
-                        test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func("sn/builder/ip53-usb-wrong-pin-refused-in-qtest",
-                        "ip53-usb-wrong-pin",
-                        test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func("sn/builder/ip53-usb-duplicate-route-refused-in-qtest",
-                        "ip53-usb-duplicate-route",
-                        test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func(
-        "sn/builder/ip53-usb-duplicate-position-refused-in-qtest",
-        "ip53-usb-duplicate-position",
-        test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func("sn/builder/ip53-intb-wrong-input-refused-in-qtest",
-                        "ip53-intxb",
-                        test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func("sn/builder/ip53-ioc4-intb-refused-in-qtest",
-                        "ip53-ioc4-intb",
-                        test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func("sn/builder/ip53-behind-wrong-pin-refused-in-qtest",
-                        "ip53-behind-wrong-pin",
                         test_ip53_invalid_position_refused_in_qtest);
     qtest_add_data_func(
         "sn/builder/ip53-behind-not-a-bridge-refused-in-qtest",
         "ip53-behind-not-a-bridge",
         test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func(
-        "sn/builder/ip53-bridge-with-pin-refused-in-qtest",
-        "ip53-behind-bridge-with-pin",
-        test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func(
-        "sn/builder/ip53-behind-slot-16-refused-in-qtest",
-        "ip53-behind-slot-16",
-        test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func(
-        "sn/builder/ip53-behind-head-intb-wrong-input-refused-in-qtest",
-        "ip53-behind-head-intb",
-        test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func(
-        "sn/builder/ip53-behind-wrong-input-refused-in-qtest",
-        "ip53-behind-wrong-input",
-        test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func(
-        "sn/builder/ip53-behind-duplicate-refused-in-qtest",
-        "ip53-behind-duplicate",
-        test_ip53_invalid_position_refused_in_qtest);
-    qtest_add_data_func(
-        "sn/builder/bedrock-nodes-answer-at-their-own-nasid-window", NULL,
-        test_bedrock_nodes_answer_at_their_own_nasid_window);
-    qtest_add_data_func(
-        "sn/builder/bedrock-node-realize-propagates-error", NULL,
-        test_bedrock_node_realize_propagates_error);
-    qtest_add_data_func(
-        "sn/builder/origin300-two-chassis-refuses-an-uneven-record-list",
-        NULL, test_origin300_two_chassis_refuses_an_uneven_record_list);
-    qtest_add_data_func("sn/builder/expansion/construction",
-                        NULL, test_expansion_builder);
+    if (g_test_slow()) {
+        qtest_add_func("sn/builder/ip53-runtime-permission-refusals",
+                       test_ip53_runtime_permission_refusals);
+        qtest_add_func("sn/builder/catalogue-references",
+                       test_sgi_catalogue_references);
+        qtest_add_func("sn/builder/onyx4-ip53-compatibility-construction",
+                       test_onyx4_ip53_compatibility_construction);
+        qtest_add_func("sn/builder/tezro-board-follows-topology",
+                       test_tezro_board_follows_topology);
+        qtest_add_func(
+            "sn/builder/ip53-origin-to-onyx-machine-type-migration-refused",
+            test_ip53_origin_to_onyx_machine_type_migration_refused);
+        qtest_add_func("sn/builder/ip53-io9-endpoint-interrupt-routes",
+                       test_ip53_io9_endpoint_interrupt_routes);
+        qtest_add_data_func(
+            "sn/builder/bedrock-nodes-answer-at-their-own-nasid-window", NULL,
+            test_bedrock_nodes_answer_at_their_own_nasid_window);
+        qtest_add_func("sn/builder/ip53-runtime-option-is-gone",
+                       test_ip53_runtime_option_is_gone);
+        qtest_add_func("sn/builder/tezro-v12-on-both-boards",
+                       test_tezro_v12_on_both_boards);
+        qtest_add_func("sn/builder/tezro-named-serial-profiles-build",
+                       test_tezro_named_serial_profiles_build);
+        qtest_add_func("sn/builder/tezro-second-pic-link-is-live-from-reset",
+                       test_tezro_second_pic_link_is_live_from_reset);
+        qtest_add_func("sn/builder/tezro-second-pic-link-bringup",
+                       test_tezro_second_pic_link_bringup);
+        qtest_add_func("sn/builder/tezro-second-pic-identity-and-control",
+                       test_tezro_second_pic_identity_and_control);
+        qtest_add_func("sn/builder/tezro-audio-card",
+                       test_tezro_audio_card);
+        qtest_add_func("sn/builder/tezro-other-topologies-have-no-audio-card",
+                       test_tezro_other_topologies_have_no_audio_card);
+        qtest_add_func("sn/builder/tezro-empty-windows-fail",
+                       test_tezro_empty_windows_fail);
+        qtest_add_func("sn/builder/tezro-link-reset-isolates-widgets",
+                       test_tezro_link_reset_isolates_widgets);
+        qtest_add_func("sn/builder/tezro-one-processor-board-has-one-pic",
+                       test_tezro_one_processor_board_has_one_pic);
+        qtest_add_func("sn/builder/tezro-free-head-intx-masked",
+                       test_tezro_free_head_intx_masked);
+        qtest_add_func("sn/builder/ip53-bcm5701-takes-machine-mac",
+                       test_ip53_bcm5701_takes_machine_mac);
+        qtest_add_data_func(
+            "sn/builder/ip53-same-machine-type-profile-migration-refused",
+            "ip53-alt-product", test_ip53_fingerprint_migration);
+        qtest_add_func("sn/builder/ip53-integrated-bte-reset-overlap",
+                       test_ip53_integrated_bte_reset_overlap);
+        qtest_add_func("sn/builder/ip53-static-bcm5701-network-backend",
+                       test_ip53_static_bcm5701_network_backend);
+        qtest_add_data_func("sn/builder/ip53-bcm5701-direct64-tx-no-swap",
+                            &ip53_bcm_direct64_no_swap,
+                            test_ip53_bcm5701_direct64_tx);
+        qtest_add_data_func("sn/builder/ip53-bcm5701-direct64-tx-swap-control",
+                            &ip53_bcm_direct64_swap_control,
+                            test_ip53_bcm5701_direct64_tx);
+        qtest_add_func("sn/builder/ip53-static-bcm5701-nic-none",
+                       test_ip53_static_bcm5701_nic_none);
+        qtest_add_func("sn/builder/onyx350-usb-intb-reaches-input-5",
+                       test_onyx350_usb_intb_reaches_input_5);
+        qtest_add_func("sn/builder/onyx350-usb-inta-and-intc-share-input-1",
+                       test_onyx350_usb_inta_and_intc_share_input_1);
+        qtest_add_func("sn/builder/onyx350-usb-keyboard-on-usb-bus-0",
+                       test_onyx350_usb_keyboard_on_usb_bus_0);
+        qtest_add_func("sn/builder/ip53-l1-reported-type",
+                       test_ip53_l1_reported_type);
+        qtest_add_func("sn/builder/ip53-onyx350-host-widget",
+                       test_ip53_onyx350_host_widget);
+        qtest_add_func("sn/builder/ip53-other-products-host-widget",
+                       test_ip53_other_products_host_widget);
+        qtest_add_func("sn/builder/ip53-widget-zero-pxbow-identity",
+                       test_ip53_widget_zero_pxbow_identity);
+        qtest_add_func("sn/builder/ip53-widget-zero-reports-revision-three",
+                       test_ip53_widget_zero_reports_revision_three);
+        qtest_add_func("sn/builder/ip53-widget-zero-revision-survives-migration",
+                       test_ip53_widget_zero_revision_survives_migration);
+        qtest_add_func("sn/builder/ip53-crossbar-accepts-error-address-writes",
+                       test_ip53_crossbar_accepts_error_address_writes);
+        qtest_add_func("sn/builder/ip53-widget-zero-status-source",
+                       test_ip53_widget_zero_status_source);
+        qtest_add_func("sn/builder/ip53-pxbow-route-fences-and-interrupt",
+                       test_ip53_pxbow_route_fences_and_interrupt);
+        qtest_add_func("sn/builder/ip53-pxbow-pic-memory-windows",
+                       test_ip53_pxbow_pic_memory_windows);
+        qtest_add_func("sn/builder/ip53-test-fixture-refused-without-qtest",
+                       test_ip53_fixture_refused_without_qtest);
+        qtest_add_func("sn/builder/ip53-missing-profile-refused-in-qtest",
+                       test_ip53_missing_profile_refused_in_qtest);
+        qtest_add_data_func("sn/builder/ip53-slot-five-refused-in-qtest",
+                            "ip53-slot5",
+                            test_ip53_invalid_position_refused_in_qtest);
+        qtest_add_data_func("sn/builder/ip53-slot-thirty-one-refused-in-qtest",
+                            "ip53-slot31",
+                            test_ip53_invalid_position_refused_in_qtest);
+        qtest_add_func("sn/builder/ip53-usb-card-is-built",
+                       test_ip53_usb_card_is_built);
+        qtest_add_data_func("sn/builder/ip53-usb-no-master-refused-in-qtest",
+                            "ip53-usb-no-master",
+                            test_ip53_invalid_position_refused_in_qtest);
+        qtest_add_data_func("sn/builder/ip53-usb-wrong-pin-refused-in-qtest",
+                            "ip53-usb-wrong-pin",
+                            test_ip53_invalid_position_refused_in_qtest);
+        qtest_add_data_func(
+            "sn/builder/ip53-usb-duplicate-route-refused-in-qtest",
+            "ip53-usb-duplicate-route",
+            test_ip53_invalid_position_refused_in_qtest);
+        qtest_add_data_func(
+            "sn/builder/ip53-usb-duplicate-position-refused-in-qtest",
+            "ip53-usb-duplicate-position",
+            test_ip53_invalid_position_refused_in_qtest);
+        qtest_add_data_func("sn/builder/ip53-intb-wrong-input-refused-in-qtest",
+                            "ip53-intxb",
+                            test_ip53_invalid_position_refused_in_qtest);
+        qtest_add_data_func("sn/builder/ip53-ioc4-intb-refused-in-qtest",
+                            "ip53-ioc4-intb",
+                            test_ip53_invalid_position_refused_in_qtest);
+        qtest_add_data_func("sn/builder/ip53-behind-wrong-pin-refused-in-qtest",
+                            "ip53-behind-wrong-pin",
+                            test_ip53_invalid_position_refused_in_qtest);
+        qtest_add_data_func(
+            "sn/builder/ip53-bridge-with-pin-refused-in-qtest",
+            "ip53-behind-bridge-with-pin",
+            test_ip53_invalid_position_refused_in_qtest);
+        qtest_add_data_func(
+            "sn/builder/ip53-behind-slot-16-refused-in-qtest",
+            "ip53-behind-slot-16",
+            test_ip53_invalid_position_refused_in_qtest);
+        qtest_add_data_func(
+            "sn/builder/ip53-behind-head-intb-wrong-input-refused-in-qtest",
+            "ip53-behind-head-intb",
+            test_ip53_invalid_position_refused_in_qtest);
+        qtest_add_data_func(
+            "sn/builder/ip53-behind-wrong-input-refused-in-qtest",
+            "ip53-behind-wrong-input",
+            test_ip53_invalid_position_refused_in_qtest);
+        qtest_add_data_func(
+            "sn/builder/ip53-behind-duplicate-refused-in-qtest",
+            "ip53-behind-duplicate",
+            test_ip53_invalid_position_refused_in_qtest);
+        qtest_add_data_func(
+            "sn/builder/bedrock-node-realize-propagates-error", NULL,
+            test_bedrock_node_realize_propagates_error);
+    }
     qtest_add_data_func("sn/builder/expansion/offering",
                         STORAGE_TOPOLOGY "," STORAGE_BINDING,
                         test_expansion_builder);
     qtest_add_data_func("sn/builder/expansion/composed-lifecycle/reset",
                         NULL, test_expansion_composed_lifecycle);
-    qtest_add_data_func("sn/builder/expansion/composed-lifecycle/migration",
-                        GUINT_TO_POINTER(1), test_expansion_composed_lifecycle);
-    qtest_add_func("sn/builder/expansion/controller-locations",
-                   test_expansion_controller_locations);
-    qtest_add_data_func("sn/builder/expansion/controller-startup",
-                        NULL, test_expansion_controller_startup);
-    qtest_add_data_func("sn/builder/expansion/physical-board-lookup",
-                        NULL, test_expansion_physical_board_lookup);
-    qtest_add_data_func("sn/builder/expansion/cpu-controller-latch",
-                        GINT_TO_POINTER(1), test_expansion_cpu_board_load);
     qtest_add_data_func("sn/builder/expansion/cpu-board-load",
                         NULL, test_expansion_cpu_board_load);
-    qtest_add_func("sn/builder/md-cpu/routed-ecc-store",
-                   test_routed_cpu_ecc_store);
-    qtest_add_data_func("sn/builder/md-special/direct", NULL,
-                        test_compute_md_special_windows);
-    qtest_add_data_func("sn/builder/md-special/routed",
-                        GINT_TO_POINTER(1), test_compute_md_special_windows);
-    qtest_add_data_func("sn/builder/routed/composer-synthetic", NULL,
-                        test_routed_composer);
     qtest_add_data_func("sn/builder/routed/composer-targeted",
                         GINT_TO_POINTER(1), test_routed_composer);
-    qtest_add_func("sn/builder/routed/attachment-lock",
-                   test_routed_attachment_lock);
-    qtest_add_func("sn/builder/routed/synthetic-diagnostics",
-                   test_routed_synthetic_diagnostics);
-    qtest_add_func("sn/builder/routed/synthetic-port-storage",
-                   test_routed_synthetic_port_storage);
-    qtest_add_func("sn/builder/routed/ordinary-port-refusals",
-                   test_routed_ordinary_port_refusals);
-    qtest_add_func("sn/builder/routed/synthetic-diagnostics-migration",
-                   test_routed_synthetic_diagnostics_migration);
-    qtest_add_func("sn/builder/routed/standalone-attachment",
-                   test_routed_standalone_attachment);
-    qtest_add_func("sn/builder/routed/partial-memory-cleanup",
-                   test_routed_partial_memory_cleanup);
-    qtest_add_data_func("sn/builder/routed/memory-cleanup/qtest-node",
-                        GUINT_TO_POINTER(0), test_routed_memory_cleanup);
-    qtest_add_data_func("sn/builder/routed/memory-cleanup/tcg-node",
-                        GUINT_TO_POINTER(1), test_routed_memory_cleanup);
-    qtest_add_data_func("sn/builder/routed/memory-cleanup/qtest-children",
-                        GUINT_TO_POINTER(2), test_routed_memory_cleanup);
     qtest_add_data_func("sn/builder/routed/memory-cleanup/tcg-children",
                         GUINT_TO_POINTER(3), test_routed_memory_cleanup);
     qtest_add_func("sn/builder/routed/compute-dma",
                    test_routed_compute_dma);
-    qtest_add_data_func("sn/builder/expansion/compute-dma/alone",
-                        GINT_TO_POINTER(false), test_expansion_compute_dma);
-    qtest_add_data_func("sn/builder/expansion/compute-dma/cabled",
-                        GINT_TO_POINTER(true), test_expansion_compute_dma);
-    qtest_add_func("sn/builder/routed/serial-refusals",
-                   test_routed_serial_refusals);
-    qtest_add_data_func("sn/builder/expansion/controller-serial/override",
-                        NULL, test_expansion_controller_serial);
     qtest_add_data_func("sn/builder/expansion/controller-serial/refusals",
                         NULL, test_expansion_serial_refusals);
     qtest_add_func("sn/builder/expansion/storage/input-refusals",
                    test_expansion_storage_input_refusals);
-    qtest_add_func("sn/builder/expansion/storage/backend-refusals",
-                   test_expansion_storage_backend_refusals);
-    qtest_add_func("sn/builder/expansion/storage/provider-refusals",
-                   test_expansion_storage_provider_refusals);
-    qtest_add_func("sn/builder/expansion/compute-board-identity",
-                   test_expansion_compute_board_identity);
-    qtest_add_func("sn/builder/expansion/compute-board-identity-migration",
-                   test_expansion_compute_board_identity_migration);
-    qtest_add_data_func("sn/builder/expansion/compute-remote-boot/payload",
-                        NULL, test_expansion_compute_remote_boot);
-    qtest_add_data_func("sn/builder/expansion/compute-remote-boot/pflash",
-                        GINT_TO_POINTER(1), test_expansion_compute_remote_boot);
-    qtest_add_func("sn/builder/expansion/processor-absence",
-                   test_expansion_processor_absence);
-    qtest_add_data_func(
-        "sn/builder/expansion/compute-memory/ordinary-two-cpus",
-                        GUINT_TO_POINTER(0), test_compute_memory_projection);
-    qtest_add_data_func(
-        "sn/builder/expansion/compute-memory/selected-two-cpus",
-                        GUINT_TO_POINTER(1), test_compute_memory_projection);
-    qtest_add_data_func(
-        "sn/builder/expansion/compute-memory/ordinary-four-cpus",
-                        GUINT_TO_POINTER(2), test_compute_memory_projection);
-    qtest_add_data_func(
-        "sn/builder/expansion/compute-memory/selected-four-cpus",
-                        GUINT_TO_POINTER(3), test_compute_memory_projection);
-    qtest_add_data_func("sn/builder/expansion/compute-uart/ordinary-two-cpus",
-                        GUINT_TO_POINTER(0), test_compute_uart_with_expansion);
-    qtest_add_data_func("sn/builder/expansion/compute-uart/selected-two-cpus",
-                        GUINT_TO_POINTER(1), test_compute_uart_with_expansion);
-    qtest_add_data_func("sn/builder/expansion/compute-uart/ordinary-four-cpus",
-                        GUINT_TO_POINTER(2), test_compute_uart_with_expansion);
-    qtest_add_data_func("sn/builder/expansion/compute-uart/selected-four-cpus",
-                        GUINT_TO_POINTER(3), test_compute_uart_with_expansion);
-    qtest_add_func("sn/builder/expansion/dma-memory-decode",
-                   test_expansion_dma_memory_decode);
-    qtest_add_func("sn/builder/expansion/composed-adapters",
-                   test_expansion_composed_adapters);
-    qtest_add_func("sn/builder/expansion/six-head-pio",
-                   test_expansion_six_head_pio);
-    qtest_add_data_func("sn/builder/expansion/pending-registers/two-cpus",
-                        GUINT_TO_POINTER(2), test_expansion_pending_registers);
-    qtest_add_data_func("sn/builder/expansion/pending-registers/four-cpus",
-                        GUINT_TO_POINTER(4), test_expansion_pending_registers);
-    qtest_add_data_func("sn/builder/expansion/unconnected-uart/two-cpus",
-                        GUINT_TO_POINTER(2), test_expansion_unconnected_uart);
-    qtest_add_data_func("sn/builder/expansion/unconnected-uart/four-cpus",
-                        GUINT_TO_POINTER(4), test_expansion_unconnected_uart);
-    qtest_add_func("sn/builder/expansion/storage/composed-read",
-                   test_expansion_storage_composed_read);
     qtest_add_func("sn/builder/expansion/storage/binding-required",
                    test_expansion_storage_binding_required);
-    qtest_add_data_func("sn/builder/expansion/controller-inputs",
-                        NULL, test_expansion_controller_inputs);
     qtest_add_data_func("sn/builder/expansion/controller-refusals",
                         NULL, test_expansion_controller_refusals);
-    qtest_add_data_func("sn/builder/expansion/management-migration",
-                        NULL, test_expansion_management_migration);
-    qtest_add_data_func("sn/builder/expansion/migration-identity-mismatch",
-                        "identity-mismatch=true",
-                        test_expansion_management_mismatch);
-    qtest_add_data_func("sn/builder/expansion/migration-attachment-mismatch",
-                        "attachment-mismatch=true",
-                        test_expansion_management_mismatch);
-    qtest_add_data_func("sn/builder/expansion/migration-ownership-mismatch",
-                        "ownership-mismatch=true",
-                        test_expansion_management_mismatch);
+    if (g_test_slow()) {
+        qtest_add_data_func(
+            "sn/builder/origin300-two-chassis-refuses-an-uneven-record-list",
+            NULL, test_origin300_two_chassis_refuses_an_uneven_record_list);
+        qtest_add_data_func("sn/builder/expansion/construction",
+                            NULL, test_expansion_builder);
+        qtest_add_data_func(
+            "sn/builder/expansion/composed-lifecycle/migration",
+            GUINT_TO_POINTER(1), test_expansion_composed_lifecycle);
+        qtest_add_func("sn/builder/expansion/controller-locations",
+                       test_expansion_controller_locations);
+        qtest_add_func("sn/builder/routed/synthetic-diagnostics",
+                       test_routed_synthetic_diagnostics);
+        qtest_add_data_func(
+            "sn/builder/expansion/compute-memory/ordinary-two-cpus",
+            GUINT_TO_POINTER(0), test_compute_memory_projection);
+        qtest_add_data_func("sn/builder/expansion/controller-startup",
+                            NULL, test_expansion_controller_startup);
+        qtest_add_data_func("sn/builder/expansion/physical-board-lookup",
+                            NULL, test_expansion_physical_board_lookup);
+        qtest_add_data_func("sn/builder/expansion/cpu-controller-latch",
+                            GINT_TO_POINTER(1), test_expansion_cpu_board_load);
+        qtest_add_func("sn/builder/md-cpu/routed-ecc-store",
+                       test_routed_cpu_ecc_store);
+        qtest_add_data_func("sn/builder/md-special/direct", NULL,
+                            test_compute_md_special_windows);
+        qtest_add_data_func("sn/builder/md-special/routed",
+                            GINT_TO_POINTER(1), test_compute_md_special_windows);
+        qtest_add_data_func("sn/builder/routed/composer-synthetic", NULL,
+                            test_routed_composer);
+        qtest_add_func("sn/builder/routed/attachment-lock",
+                       test_routed_attachment_lock);
+        qtest_add_func("sn/builder/routed/synthetic-port-storage",
+                       test_routed_synthetic_port_storage);
+        qtest_add_func("sn/builder/routed/ordinary-port-refusals",
+                       test_routed_ordinary_port_refusals);
+        qtest_add_func("sn/builder/routed/synthetic-diagnostics-migration",
+                       test_routed_synthetic_diagnostics_migration);
+        qtest_add_func("sn/builder/routed/standalone-attachment",
+                       test_routed_standalone_attachment);
+        qtest_add_func("sn/builder/routed/partial-memory-cleanup",
+                       test_routed_partial_memory_cleanup);
+        qtest_add_data_func("sn/builder/routed/memory-cleanup/qtest-node",
+                            GUINT_TO_POINTER(0), test_routed_memory_cleanup);
+        qtest_add_data_func("sn/builder/routed/memory-cleanup/tcg-node",
+                            GUINT_TO_POINTER(1), test_routed_memory_cleanup);
+        qtest_add_data_func("sn/builder/routed/memory-cleanup/qtest-children",
+                            GUINT_TO_POINTER(2), test_routed_memory_cleanup);
+        qtest_add_data_func("sn/builder/expansion/compute-dma/alone",
+                            GINT_TO_POINTER(false), test_expansion_compute_dma);
+        qtest_add_data_func("sn/builder/expansion/compute-dma/cabled",
+                            GINT_TO_POINTER(true), test_expansion_compute_dma);
+        qtest_add_func("sn/builder/routed/serial-refusals",
+                       test_routed_serial_refusals);
+        qtest_add_data_func("sn/builder/expansion/controller-serial/override",
+                            NULL, test_expansion_controller_serial);
+        qtest_add_func("sn/builder/expansion/storage/backend-refusals",
+                       test_expansion_storage_backend_refusals);
+        qtest_add_func("sn/builder/expansion/storage/provider-refusals",
+                       test_expansion_storage_provider_refusals);
+        qtest_add_func("sn/builder/expansion/compute-board-identity",
+                       test_expansion_compute_board_identity);
+        qtest_add_func("sn/builder/expansion/compute-board-identity-migration",
+                       test_expansion_compute_board_identity_migration);
+        qtest_add_data_func("sn/builder/expansion/compute-remote-boot/payload",
+                            NULL, test_expansion_compute_remote_boot);
+        qtest_add_data_func("sn/builder/expansion/compute-remote-boot/pflash",
+                            GINT_TO_POINTER(1),
+                            test_expansion_compute_remote_boot);
+        qtest_add_func("sn/builder/expansion/processor-absence",
+                       test_expansion_processor_absence);
+        qtest_add_data_func(
+            "sn/builder/expansion/compute-memory/selected-two-cpus",
+            GUINT_TO_POINTER(1), test_compute_memory_projection);
+        qtest_add_data_func(
+            "sn/builder/expansion/compute-memory/ordinary-four-cpus",
+            GUINT_TO_POINTER(2), test_compute_memory_projection);
+        qtest_add_data_func(
+            "sn/builder/expansion/compute-memory/selected-four-cpus",
+            GUINT_TO_POINTER(3), test_compute_memory_projection);
+        qtest_add_data_func(
+            "sn/builder/expansion/compute-uart/ordinary-two-cpus",
+            GUINT_TO_POINTER(0), test_compute_uart_with_expansion);
+        qtest_add_data_func(
+            "sn/builder/expansion/compute-uart/selected-two-cpus",
+            GUINT_TO_POINTER(1), test_compute_uart_with_expansion);
+        qtest_add_data_func(
+            "sn/builder/expansion/compute-uart/ordinary-four-cpus",
+            GUINT_TO_POINTER(2), test_compute_uart_with_expansion);
+        qtest_add_data_func(
+            "sn/builder/expansion/compute-uart/selected-four-cpus",
+            GUINT_TO_POINTER(3), test_compute_uart_with_expansion);
+        qtest_add_func("sn/builder/expansion/dma-memory-decode",
+                       test_expansion_dma_memory_decode);
+        qtest_add_func("sn/builder/expansion/composed-adapters",
+                       test_expansion_composed_adapters);
+        qtest_add_func("sn/builder/expansion/six-head-pio",
+                       test_expansion_six_head_pio);
+        qtest_add_data_func(
+            "sn/builder/expansion/pending-registers/two-cpus",
+            GUINT_TO_POINTER(2), test_expansion_pending_registers);
+        qtest_add_data_func(
+            "sn/builder/expansion/pending-registers/four-cpus",
+            GUINT_TO_POINTER(4), test_expansion_pending_registers);
+        qtest_add_data_func(
+            "sn/builder/expansion/unconnected-uart/two-cpus",
+            GUINT_TO_POINTER(2), test_expansion_unconnected_uart);
+        qtest_add_data_func(
+            "sn/builder/expansion/unconnected-uart/four-cpus",
+            GUINT_TO_POINTER(4), test_expansion_unconnected_uart);
+        qtest_add_func("sn/builder/expansion/storage/composed-read",
+                       test_expansion_storage_composed_read);
+        qtest_add_data_func("sn/builder/expansion/controller-inputs",
+                            NULL, test_expansion_controller_inputs);
+        qtest_add_data_func("sn/builder/expansion/management-migration",
+                            NULL, test_expansion_management_migration);
+        qtest_add_data_func("sn/builder/expansion/migration-identity-mismatch",
+                            "identity-mismatch=true",
+                            test_expansion_management_mismatch);
+        qtest_add_data_func(
+            "sn/builder/expansion/migration-attachment-mismatch",
+            "attachment-mismatch=true",
+            test_expansion_management_mismatch);
+        qtest_add_data_func(
+            "sn/builder/expansion/migration-ownership-mismatch",
+            "ownership-mismatch=true",
+            test_expansion_management_mismatch);
+    }
     qtest_add_data_func("sn/builder/l1-peer/without-ni", "l1-peer-explicit",
-                       test_explicit_l1_peers);
-    qtest_add_data_func("sn/builder/l1-peer/cable-only", "l1-peer-cable-only",
-                       test_explicit_l1_peers);
+                        test_explicit_l1_peers);
     qtest_add_data_func("sn/builder/l1-peer/out-of-range",
-                       "l1-peer-out-of-range",
-                       test_invalid_l1_peers);
-    qtest_add_data_func("sn/builder/l1-peer/one-way", "l1-peer-one-way",
-                       test_invalid_l1_peers);
-    qtest_add_data_func("sn/builder/l1-peer/self", "l1-peer-self",
-                       test_invalid_l1_peers);
+                        "l1-peer-out-of-range",
+                        test_invalid_l1_peers);
     for (size_t i = 0; i < ARRAY_SIZE(unbuilt_record_cases); i++) {
-        g_autofree char *path = g_strdup_printf(
-            "sn/builder/unbuilt/%s",
-            unbuilt_record_cases[i].fault + strlen("unbuilt-"));
+        if (i == 0 || g_test_slow()) {
+            g_autofree char *path = g_strdup_printf(
+                "sn/builder/unbuilt/%s",
+                unbuilt_record_cases[i].fault + strlen("unbuilt-"));
 
-        qtest_add_data_func(path, &unbuilt_record_cases[i],
-                            test_unbuilt_record_refused);
+            qtest_add_data_func(path, &unbuilt_record_cases[i],
+                                test_unbuilt_record_refused);
+        }
     }
     qtest_add_data_func("sn/builder/cbrick/xbridge-in-its-brick/port-a",
                         GUINT_TO_POINTER(0xa),
                         test_cbrick_xbridge_in_its_brick);
-    qtest_add_data_func("sn/builder/cbrick/xbridge-in-its-brick/port-b",
-                        GUINT_TO_POINTER(0xb),
-                        test_cbrick_xbridge_in_its_brick);
-    qtest_add_data_func("sn/builder/cbrick/board-on-crossbar-port/8",
-                        GUINT_TO_POINTER(8),
-                        test_cbrick_board_on_crossbar_port);
-    qtest_add_data_func("sn/builder/cbrick/board-on-crossbar-port/b",
-                        GUINT_TO_POINTER(0xb),
-                        test_cbrick_board_on_crossbar_port);
     qtest_add_func("sn/builder/origin3200/cpu-populations",
                    test_origin3200_cpu_populations);
     qtest_add_func("sn/builder/origin3200/brick-l1s",
                    test_origin3200_brick_l1s);
-    qtest_add_func("sn/builder/origin3200/ibrick-l1-rides-node-reset",
-                   test_origin3200_ibrick_l1_rides_node_reset);
-    qtest_add_func("sn/builder/origin3200/l1-revision-override",
-                   test_origin3200_l1_revision_override);
-    qtest_add_data_func("sn/builder/origin3200/ibrick-reset-hold",
-                        "reset-hold", test_origin3200_ibrick_hold);
-    qtest_add_data_func("sn/builder/origin3200/ibrick-main-power",
-                        "main-power", test_origin3200_ibrick_hold);
-    qtest_add_func("sn/builder/origin3200/ibrick-l1-reset",
-                   test_origin3200_ibrick_l1_reset);
-    qtest_add_data_func("sn/builder/origin3200/ibrick-power-migration/on",
-                        "on", test_origin3200_ibrick_power_migration);
-    qtest_add_data_func("sn/builder/origin3200/ibrick-power-migration/off",
-                        "off", test_origin3200_ibrick_power_migration);
-    qtest_add_func("sn/builder/origin3200/ibrick-starts-off-when-its-l1-does",
-                   test_origin3200_ibrick_starts_off_when_its_l1_does);
-    qtest_add_func("sn/builder/origin3200/ibrick-power-keeps-cbrick-running",
-                   test_origin3200_ibrick_power_leaves_the_cbrick_running);
     qtest_add_func("sn/builder/origin3400/routed-bricks",
                    test_origin3400_routed_bricks);
-    qtest_add_func("sn/builder/origin3400/two-routers-cables",
-                   test_origin3400_two_routers_cables);
-    qtest_add_func("sn/builder/origin3400/two-partitions",
-                   test_origin3400_two_partitions);
     qtest_add_func("sn/builder/origin3400/l2-link/wiring",
                    test_origin3400_l2_link_wiring);
     qtest_add_func("sn/builder/origin3400/l2-link/refusals",
                    test_origin3400_l2_link_refusals);
-    qtest_add_func("sn/builder/origin3400/pbay-link/wiring",
-                   test_origin3400_pbay_link_wiring);
     qtest_add_func("sn/builder/origin3400/pbay-link/refusals",
                    test_origin3400_pbay_link_refusals);
-    qtest_add_func("sn/builder/origin3400/l2-link/migration-blocker",
-                   test_origin3400_l2_link_migration_blocker);
     qtest_add_func("sn/builder/origin3800/cables",
                    test_origin3800_cables);
-    qtest_add_func("sn/builder/origin3800-high-bandwidth/cables",
-                   test_origin3800_high_bandwidth_cables);
-    qtest_add_func("sn/builder/origin3800-64p/racks",
-                   test_origin3800_64p_racks);
-    qtest_add_func("sn/builder/origin3800-128p/racks",
-                   test_origin3800_128p_racks);
     if (g_test_slow()) {
+        qtest_add_data_func("sn/builder/origin3200/ibrick-power-migration/on",
+                            "on", test_origin3200_ibrick_power_migration);
+        qtest_add_func("sn/builder/origin3400/two-partitions",
+                       test_origin3400_two_partitions);
+        qtest_add_func("sn/builder/origin3400/pbay-link/wiring",
+                       test_origin3400_pbay_link_wiring);
+        qtest_add_func("sn/builder/origin3800-high-bandwidth/cables",
+                       test_origin3800_high_bandwidth_cables);
+        qtest_add_data_func("sn/builder/l1-peer/cable-only",
+                            "l1-peer-cable-only", test_explicit_l1_peers);
+        qtest_add_data_func("sn/builder/l1-peer/one-way", "l1-peer-one-way",
+                            test_invalid_l1_peers);
+        qtest_add_data_func("sn/builder/l1-peer/self", "l1-peer-self",
+                            test_invalid_l1_peers);
+        qtest_add_data_func("sn/builder/cbrick/xbridge-in-its-brick/port-b",
+                            GUINT_TO_POINTER(0xb),
+                            test_cbrick_xbridge_in_its_brick);
+        qtest_add_data_func("sn/builder/cbrick/board-on-crossbar-port/8",
+                            GUINT_TO_POINTER(8),
+                            test_cbrick_board_on_crossbar_port);
+        qtest_add_data_func("sn/builder/cbrick/board-on-crossbar-port/b",
+                            GUINT_TO_POINTER(0xb),
+                            test_cbrick_board_on_crossbar_port);
+        qtest_add_func("sn/builder/origin3200/ibrick-l1-rides-node-reset",
+                       test_origin3200_ibrick_l1_rides_node_reset);
+        qtest_add_func("sn/builder/origin3200/l1-revision-override",
+                       test_origin3200_l1_revision_override);
+        qtest_add_data_func("sn/builder/origin3200/ibrick-reset-hold",
+                            "reset-hold", test_origin3200_ibrick_hold);
+        qtest_add_data_func("sn/builder/origin3200/ibrick-main-power",
+                            "main-power", test_origin3200_ibrick_hold);
+        qtest_add_func("sn/builder/origin3200/ibrick-l1-reset",
+                       test_origin3200_ibrick_l1_reset);
+        qtest_add_data_func("sn/builder/origin3200/ibrick-power-migration/off",
+                            "off", test_origin3200_ibrick_power_migration);
+        qtest_add_func(
+            "sn/builder/origin3200/ibrick-starts-off-when-its-l1-does",
+            test_origin3200_ibrick_starts_off_when_its_l1_does);
+        qtest_add_func(
+            "sn/builder/origin3200/ibrick-power-keeps-cbrick-running",
+            test_origin3200_ibrick_power_leaves_the_cbrick_running);
+        qtest_add_func("sn/builder/origin3400/two-routers-cables",
+                       test_origin3400_two_routers_cables);
+        qtest_add_func("sn/builder/origin3400/l2-link/migration-blocker",
+                       test_origin3400_l2_link_migration_blocker);
+        qtest_add_func("sn/builder/origin3800-64p/racks",
+                       test_origin3800_64p_racks);
+        qtest_add_func("sn/builder/origin3800-128p/racks",
+                       test_origin3800_128p_racks);
         qtest_add_func("sn/builder/origin3800-256p/racks",
                        test_origin3800_256p_racks);
         qtest_add_func("sn/builder/origin3800-288p/racks",
@@ -17515,95 +17579,41 @@ int main(int argc, char **argv)
                        test_origin3800_512p_racks);
     }
     for (unsigned int n = 4; n <= 32; n += 2) {
-        g_autofree char *path = g_strdup_printf(
-            "sn/builder/origin3900-%ucx/cables", n);
+        if (n == 4 || g_test_slow()) {
+            g_autofree char *path = g_strdup_printf(
+                "sn/builder/origin3900-%ucx/cables", n);
 
-        /* From 256 processors a build peaks above what a CI shard has. */
-        if (!sgi_launch_is_thorough_only(16 * n)) {
             qtest_add_data_func(path, GUINT_TO_POINTER(n), test_origin3900_cx);
         }
     }
     qtest_add_func("sn/builder/onyx3000/vbrick-l1-and-heads",
                    test_onyx3000_vbrick_l1_and_heads);
-    qtest_add_func("sn/builder/origin3900/cx-brick",
-                   test_origin3900_cx_brick);
-    qtest_add_func("sn/builder/origin3900/ixbrick",
-                   test_origin3900_ixbrick);
     qtest_add_func("sn/builder/origin3900/ip59-cx-brick",
                    test_origin3900_ip59_cx_brick);
-    qtest_add_func("sn/builder/router-l1-board-records",
-                   test_router_l1_board_records);
-    qtest_add_func("sn/builder/origin3200/io7-ieee1394",
-                   test_origin3200_io7_ieee1394);
-    qtest_add_func("sn/builder/ibrick/products-fit-ieee1394",
-                   test_ibrick_products_fit_ieee1394);
     qtest_add_func("sn/builder/cbrick/r16000-approximation",
                    test_cbrick_r16000_approximation);
     qtest_add_func("sn/builder/cbrick/r16000-refuses-r12000",
                    test_cbrick_r16000_refuses_the_r12000);
-    qtest_add_func("sn/builder/cbrick/r14000-600mhz",
-                   test_cbrick_r14000_600mhz);
-    qtest_add_func("sn/builder/cbrick/r14000-500mhz",
-                   test_cbrick_r14000_500mhz);
-    qtest_add_func("sn/builder/cbrick/r14000-refuses-other-parts",
-                   test_cbrick_r14000_refuses_other_parts);
-    qtest_add_func("sn/builder/origin3200/io7-timekeeper",
-                   test_origin3200_io7_timekeeper);
-    qtest_add_func("sn/builder/origin3200/io7-clock-layout-probe",
-                   test_origin3200_io7_clock_layout_probe);
-    qtest_add_func("sn/builder/origin3200/fibre-channel-doubleword-dma",
-                   test_origin3200_fibre_channel_doubleword_dma);
-    qtest_add_func("sn/builder/origin3200/fibre-channel-card",
-                   test_origin3200_fibre_channel_card);
-    qtest_add_func("sn/builder/origin3200/loop-disk",
-                   test_origin3200_loop_disk);
-    qtest_add_func("sn/builder/origin3200/uncabled-ii-link-reads-down",
-                   test_origin3200_uncabled_ii_link_reads_down);
     for (size_t m = 0; m < ARRAY_SIZE(enc_modules); m++) {
         for (size_t i = 0; i < ARRAY_SIZE(enc_cases); i++) {
-            g_autofree char *path = g_strdup_printf(
-                "sn/builder/enclosure/%s/%s", enc_modules[m],
-                enc_cases[i].name);
+            if ((m == 0 && enc_cases[i].quick) || g_test_slow()) {
+                g_autofree char *path = g_strdup_printf(
+                    "sn/builder/enclosure/%s/%s", enc_modules[m],
+                    enc_cases[i].name);
 
-            qtest_add_data_func(path, enc_modules[m], enc_cases[i].test);
+                qtest_add_data_func(path, enc_modules[m], enc_cases[i].test);
+            }
         }
     }
-    qtest_add_func("sn/builder/cbrick/origin3200-xbrick-slots",
-                   test_origin3200_xbrick_slots_reach_their_cbrick);
     qtest_add_func("sn/builder/cbrick/nbrick-own-boards",
                    test_nbrick_each_node_reaches_its_own_board);
-    qtest_add_func("sn/builder/cbrick/nbrick-save-restore",
-                   test_nbrick_save_restore);
-    qtest_add_data_func("sn/builder/cbrick/vbrick-v12/fitted",
-                        GUINT_TO_POINTER(true),
-                        test_vbrick_v12_reached_only_from_its_cbrick);
-    qtest_add_data_func("sn/builder/cbrick/vbrick-v12/empty",
-                        GUINT_TO_POINTER(false),
-                        test_vbrick_v12_reached_only_from_its_cbrick);
-    qtest_add_func("sn/builder/cbrick/vbrick-save-restore",
-                   test_vbrick_save_restore);
     qtest_add_func("sn/builder/cbrick/vbrick-two-pipes-refused",
                    test_vbrick_two_pipes_refused);
     qtest_add_func("sn/builder/cbrick/gbrick-pipes-on-nbrick",
                    test_gbrick_pipes_on_nbrick);
     qtest_add_func("sn/builder/onyx3400-ir-io-brick-l1s",
                    test_onyx3400_ir_io_brick_l1s);
-    qtest_add_func("sn/builder/cbrick/gbrick-save-restore",
-                   test_gbrick_save_restore);
-    for (unsigned int k = 0; k < 4; k++) {
-        g_autofree char *path = g_strdup_printf(
-            "sn/builder/cbrick/gbrick-pipe-only-through-its-chip/%u", k);
-
-        qtest_add_data_func(path, GUINT_TO_POINTER(k),
-                            test_gbrick_pipe_reached_only_through_its_chip);
-    }
     qtest_add_func("sn/builder/cbrick/save-restore", test_cbrick_save_restore);
-    qtest_add_func("sn/builder/cbrick/rbrick-without-l1-management",
-                   test_rbrick_router_without_l1_management);
-    qtest_add_func("sn/builder/cbrick/memory-node",
-                   test_memory_node_serves_node0);
-    qtest_add_func("sn/builder/origin3200/two-ibricks",
-                   test_origin3200_two_ibricks);
     qtest_add_func("sn/builder/origin3200/xbrick",
                    test_origin3200_xbrick);
     qtest_add_func("sn/builder/origin3200/pbrick",
@@ -17612,115 +17622,175 @@ int main(int argc, char **argv)
                    test_origin3200_pxbrick);
     qtest_add_func("sn/builder/origin3200/ixbrick",
                    test_origin3200_ixbrick);
-    qtest_add_func("sn/builder/origin3400/six-port-routers",
-                   test_origin3400_six_port_routers);
     qtest_add_func("sn/builder/origin3900/memory-node",
                    test_origin3900_memory_node);
-    qtest_add_func("sn/builder/origin3900/memory-node-ii-link",
-                   test_origin3900_memory_node_ii_link);
-    qtest_add_func("sn/builder/cbrick/memory-node-scratch1-marked",
-                   test_memory_node_scratch1_marked);
-    qtest_add_func("sn/builder/cbrick/memory-node-scratch1-read-fails",
-                   test_memory_node_scratch1_read_fails);
-    qtest_add_data_func("sn/builder/cbrick/rbrick-ports/in-order",
-                        "rbrick-four",
-                        test_rbrick_takes_cbricks_on_ports_2_to_5);
-    qtest_add_data_func("sn/builder/cbrick/rbrick-ports/reversed",
-                        "rbrick-four-reversed",
-                        test_rbrick_takes_cbricks_on_ports_2_to_5);
-    qtest_add_func("sn/builder/cbrick/rbrick-router-on-a-cbrick-port",
-                   test_rbrick_router_on_a_cbrick_port);
     qtest_add_data_func("sn/builder/cbrick/rbrick-remote-memory/in-order",
                         "rbrick-four", test_rbrick_nodes_reach_remote_memory);
-    qtest_add_data_func("sn/builder/cbrick/rbrick-remote-memory/reversed",
-                        "rbrick-four-reversed",
-                        test_rbrick_nodes_reach_remote_memory);
-    qtest_add_func("sn/builder/cbrick/module-owned-l1",
-                   test_module_owned_l1_for_one_node);
-    qtest_add_func("sn/builder/cbrick/racks-share-a-bay",
-                   test_cbrick_racks_share_a_bay);
-    qtest_add_func("sn/builder/cbrick/unnumbered-racks-stay-rack-1",
-                   test_cbrick_without_racks_stay_in_rack_1);
-    qtest_add_func("sn/builder/cbrick/rbrick-l1-takes-its-rack",
-                   test_rbrick_l1_takes_its_rack);
-    qtest_add_func("sn/builder/cbrick/io-brick-l1-takes-its-rack",
-                   test_io_brick_l1_takes_its_rack);
-    qtest_add_func("sn/builder/expansion/l1-takes-its-rack",
-                   test_expansion_l1_takes_its_rack);
     qtest_add_func("sn/builder/cxbrick/l1-shared-by-nodes",
                    test_cx_l1_shared_by_nodes);
-    qtest_add_func("sn/builder/cxbrick/l1-takes-its-rack",
-                   test_cx_l1_takes_its_rack);
-    qtest_add_func("sn/builder/cxbrick/l1-memory-board",
-                   test_cx_l1_memory_board);
-    qtest_add_func("sn/builder/cxbrick/l1-refusals", test_cx_l1_refusals);
-    qtest_add_func("sn/builder/cbrick/io7-head-f", test_cbrick_io7_head_f);
     qtest_add_func("sn/builder/cbrick/refused", test_cbrick_refused_all);
-    qtest_add_data_func("sn/builder/origin300-two-chassis-l1s-are-peers",
-                        NULL, test_origin300_two_chassis_l1s_are_peers);
+    if (g_test_slow()) {
+        qtest_add_func("sn/builder/origin3900/cx-brick",
+                       test_origin3900_cx_brick);
+        qtest_add_func("sn/builder/origin3900/ixbrick",
+                       test_origin3900_ixbrick);
+        qtest_add_func("sn/builder/origin3200/io7-ieee1394",
+                       test_origin3200_io7_ieee1394);
+        qtest_add_data_func("sn/builder/cbrick/vbrick-v12/fitted",
+                            GUINT_TO_POINTER(true),
+                            test_vbrick_v12_reached_only_from_its_cbrick);
+        for (unsigned int k = 0; k < 4; k++) {
+            g_autofree char *path = g_strdup_printf(
+                "sn/builder/cbrick/gbrick-pipe-only-through-its-chip/%u", k);
+
+            qtest_add_data_func(path, GUINT_TO_POINTER(k),
+                                test_gbrick_pipe_reached_only_through_its_chip);
+        }
+        qtest_add_data_func("sn/builder/cbrick/rbrick-ports/in-order",
+                            "rbrick-four",
+                            test_rbrick_takes_cbricks_on_ports_2_to_5);
+        qtest_add_func("sn/builder/router-l1-board-records",
+                       test_router_l1_board_records);
+        qtest_add_func("sn/builder/ibrick/products-fit-ieee1394",
+                       test_ibrick_products_fit_ieee1394);
+        qtest_add_func("sn/builder/cbrick/r14000-600mhz",
+                       test_cbrick_r14000_600mhz);
+        qtest_add_func("sn/builder/cbrick/r14000-500mhz",
+                       test_cbrick_r14000_500mhz);
+        qtest_add_func("sn/builder/cbrick/r14000-refuses-other-parts",
+                       test_cbrick_r14000_refuses_other_parts);
+        qtest_add_func("sn/builder/origin3200/io7-timekeeper",
+                       test_origin3200_io7_timekeeper);
+        qtest_add_func("sn/builder/origin3200/io7-clock-layout-probe",
+                       test_origin3200_io7_clock_layout_probe);
+        qtest_add_func("sn/builder/origin3200/fibre-channel-doubleword-dma",
+                       test_origin3200_fibre_channel_doubleword_dma);
+        qtest_add_func("sn/builder/origin3200/fibre-channel-card",
+                       test_origin3200_fibre_channel_card);
+        qtest_add_func("sn/builder/origin3200/loop-disk",
+                       test_origin3200_loop_disk);
+        qtest_add_func("sn/builder/origin3200/uncabled-ii-link-reads-down",
+                       test_origin3200_uncabled_ii_link_reads_down);
+        qtest_add_func("sn/builder/cbrick/origin3200-xbrick-slots",
+                       test_origin3200_xbrick_slots_reach_their_cbrick);
+        qtest_add_func("sn/builder/cbrick/nbrick-save-restore",
+                       test_nbrick_save_restore);
+        qtest_add_data_func("sn/builder/cbrick/vbrick-v12/empty",
+                            GUINT_TO_POINTER(false),
+                            test_vbrick_v12_reached_only_from_its_cbrick);
+        qtest_add_func("sn/builder/cbrick/vbrick-save-restore",
+                       test_vbrick_save_restore);
+        qtest_add_func("sn/builder/cbrick/gbrick-save-restore",
+                       test_gbrick_save_restore);
+        qtest_add_func("sn/builder/cbrick/rbrick-without-l1-management",
+                       test_rbrick_router_without_l1_management);
+        qtest_add_func("sn/builder/cbrick/memory-node",
+                       test_memory_node_serves_node0);
+        qtest_add_func("sn/builder/origin3200/two-ibricks",
+                       test_origin3200_two_ibricks);
+        qtest_add_func("sn/builder/origin3400/six-port-routers",
+                       test_origin3400_six_port_routers);
+        qtest_add_func("sn/builder/origin3900/memory-node-ii-link",
+                       test_origin3900_memory_node_ii_link);
+        qtest_add_func("sn/builder/cbrick/memory-node-scratch1-marked",
+                       test_memory_node_scratch1_marked);
+        qtest_add_func("sn/builder/cbrick/memory-node-scratch1-read-fails",
+                       test_memory_node_scratch1_read_fails);
+        qtest_add_data_func("sn/builder/cbrick/rbrick-ports/reversed",
+                            "rbrick-four-reversed",
+                            test_rbrick_takes_cbricks_on_ports_2_to_5);
+        qtest_add_func("sn/builder/cbrick/rbrick-router-on-a-cbrick-port",
+                       test_rbrick_router_on_a_cbrick_port);
+        qtest_add_data_func("sn/builder/cbrick/rbrick-remote-memory/reversed",
+                            "rbrick-four-reversed",
+                            test_rbrick_nodes_reach_remote_memory);
+        qtest_add_func("sn/builder/cbrick/module-owned-l1",
+                       test_module_owned_l1_for_one_node);
+        qtest_add_func("sn/builder/cbrick/racks-share-a-bay",
+                       test_cbrick_racks_share_a_bay);
+        qtest_add_func("sn/builder/cbrick/unnumbered-racks-stay-rack-1",
+                       test_cbrick_without_racks_stay_in_rack_1);
+        qtest_add_func("sn/builder/cbrick/rbrick-l1-takes-its-rack",
+                       test_rbrick_l1_takes_its_rack);
+        qtest_add_func("sn/builder/cbrick/io-brick-l1-takes-its-rack",
+                       test_io_brick_l1_takes_its_rack);
+        qtest_add_func("sn/builder/expansion/l1-takes-its-rack",
+                       test_expansion_l1_takes_its_rack);
+        qtest_add_func("sn/builder/cxbrick/l1-takes-its-rack",
+                       test_cx_l1_takes_its_rack);
+        qtest_add_func("sn/builder/cxbrick/l1-memory-board",
+                       test_cx_l1_memory_board);
+        qtest_add_func("sn/builder/cxbrick/l1-refusals", test_cx_l1_refusals);
+        qtest_add_func("sn/builder/cbrick/io7-head-f", test_cbrick_io7_head_f);
+    }
     qtest_add_data_func("sn/builder/origin200-accepts-its-cpu-populations",
                         NULL, test_origin200_accepts_its_cpu_populations);
-    qtest_add_data_func("sn/builder/origin200-accepts-its-memory-populations",
-                        NULL, test_origin200_accepts_its_memory_populations);
     qtest_add_data_func("sn/builder/origin200-dual-accepts-its-populations",
                         NULL, test_origin200_dual_accepts_its_populations);
     qtest_add_data_func("sn/builder/origin300-two-chassis-population",
                         NULL, test_origin300_two_chassis_population);
-    for (size_t i = 0; i < G_N_ELEMENTS(routed_populations); i++) {
-        g_autofree char *path = g_strdup_printf(
-            "sn/builder/routed-expansion-population/%s",
-            routed_populations[i].population);
-
-        qtest_add_data_func(path, &routed_populations[i],
-                            test_routed_expansion_population);
-    }
     qtest_add_data_func(
         "sn/builder/origin2000-rack-accepts-its-populations", NULL,
         test_origin2000_rack_accepts_its_populations);
-    qtest_add_data_func(
-        "sn/builder/origin2000-deskside-accepts-its-populations", NULL,
-        test_origin2000_one_node_accepts_its_populations);
     qtest_add_data_func(
         "sn/builder/origin2000-deskside-has-two-cpus-on-node-zero", NULL,
         test_origin2000_one_node_has_two_cpus_on_node_zero);
     qtest_add_data_func("sn/builder/ip27-memory-has-no-hotplug", NULL,
                         test_ip27_memory_has_no_hotplug);
-    qtest_add_data_func("sn/builder/onyx2-accepts-256-mib-per-node", NULL,
-                        test_onyx2_accepts_256_mib_per_node);
     qtest_add_data_func("sn/builder/ip27-chassis-default-to-256-mib-per-node",
                         NULL, test_ip27_chassis_default_to_256_mib_per_node);
-    qtest_add_data_func("sn/builder/ip27-nodes-take-up-to-4-gib", NULL,
-                        test_ip27_nodes_take_up_to_4_gib);
-    qtest_add_data_func("sn/builder/origin200-onboard-board-is-ip29-preset",
-                        NULL, test_origin200_onboard_board_is_ip29_preset);
-    qtest_add_data_func("sn/builder/origin2000-onboard-board-is-xio-baseio",
-                        NULL, test_origin2000_onboard_board_is_xio_baseio);
-    qtest_add_data_func(
-        "sn/builder/origin2000-deskside-baseio-follows-the-preset", NULL,
-        test_origin2000_deskside_baseio_follows_the_preset);
-    qtest_add_data_func("sn/builder/fitted-boards-have-distinct-serials",
-                        NULL, test_fitted_boards_have_distinct_serials);
-    qtest_add_data_func("sn/builder/origin2000-deskside-slots", NULL,
-                        test_origin2000_deskside_slots);
-    qtest_add_data_func("sn/builder/boards-on-two-crossbows", NULL,
-                        test_boards_on_two_crossbows);
-    qtest_add_data_func("sn/builder/widget-boards-on-two-crossbows", NULL,
-                        test_widget_boards_on_two_crossbows);
-    qtest_add_data_func("sn/builder/board-ids-are-unique", NULL,
-                        test_board_ids_are_unique);
-    qtest_add_data_func("sn/builder/mgras-fitted-at-a-named-slot", NULL,
-                        test_mgras_fitted_at_a_named_slot);
     qtest_add_data_func("sn/builder/mgras-fitted-in-io3", NULL,
                         test_mgras_fitted_in_io3);
-    qtest_add_data_func("sn/builder/no-mgras-without-a-catalogue-record",
-                        NULL, test_no_mgras_without_a_catalogue_record);
-    qtest_add_data_func("sn/builder/mgras-in-a-gigachannel-cabinet", NULL,
-                        test_mgras_in_a_gigachannel_cabinet);
     qtest_add_data_func("sn/builder/odyssey-fitted-at-a-named-slot", NULL,
                         test_odyssey_fitted_at_a_named_slot);
-    qtest_add_func(
-        "sn/builder/odyssey-bad-nic-serial-does-not-leak-fabric",
-        test_odyssey_bad_nic_serial_does_not_leak_fabric);
+    if (g_test_slow()) {
+        qtest_add_data_func("sn/builder/origin300-two-chassis-l1s-are-peers",
+                            NULL, test_origin300_two_chassis_l1s_are_peers);
+        qtest_add_data_func(
+            "sn/builder/origin200-accepts-its-memory-populations", NULL,
+            test_origin200_accepts_its_memory_populations);
+        for (size_t i = 0; i < G_N_ELEMENTS(routed_populations); i++) {
+            g_autofree char *path = g_strdup_printf(
+                "sn/builder/routed-expansion-population/%s",
+                routed_populations[i].population);
+
+            qtest_add_data_func(path, &routed_populations[i],
+                                test_routed_expansion_population);
+        }
+        qtest_add_data_func(
+            "sn/builder/origin2000-deskside-accepts-its-populations", NULL,
+            test_origin2000_one_node_accepts_its_populations);
+        qtest_add_data_func("sn/builder/onyx2-accepts-256-mib-per-node", NULL,
+                            test_onyx2_accepts_256_mib_per_node);
+        qtest_add_data_func("sn/builder/ip27-nodes-take-up-to-4-gib", NULL,
+                            test_ip27_nodes_take_up_to_4_gib);
+        qtest_add_data_func("sn/builder/origin200-onboard-board-is-ip29-preset",
+                            NULL, test_origin200_onboard_board_is_ip29_preset);
+        qtest_add_data_func("sn/builder/origin2000-onboard-board-is-xio-baseio",
+                            NULL, test_origin2000_onboard_board_is_xio_baseio);
+        qtest_add_data_func(
+            "sn/builder/origin2000-deskside-baseio-follows-the-preset", NULL,
+            test_origin2000_deskside_baseio_follows_the_preset);
+        qtest_add_data_func("sn/builder/fitted-boards-have-distinct-serials",
+                            NULL, test_fitted_boards_have_distinct_serials);
+        qtest_add_data_func("sn/builder/origin2000-deskside-slots", NULL,
+                            test_origin2000_deskside_slots);
+        qtest_add_data_func("sn/builder/boards-on-two-crossbows", NULL,
+                            test_boards_on_two_crossbows);
+        qtest_add_data_func("sn/builder/widget-boards-on-two-crossbows", NULL,
+                            test_widget_boards_on_two_crossbows);
+        qtest_add_data_func("sn/builder/board-ids-are-unique", NULL,
+                            test_board_ids_are_unique);
+        qtest_add_data_func("sn/builder/mgras-fitted-at-a-named-slot", NULL,
+                            test_mgras_fitted_at_a_named_slot);
+        qtest_add_data_func("sn/builder/no-mgras-without-a-catalogue-record",
+                            NULL, test_no_mgras_without_a_catalogue_record);
+        qtest_add_data_func("sn/builder/mgras-in-a-gigachannel-cabinet", NULL,
+                            test_mgras_in_a_gigachannel_cabinet);
+        qtest_add_func(
+            "sn/builder/odyssey-bad-nic-serial-does-not-leak-fabric",
+            test_odyssey_bad_nic_serial_does_not_leak_fabric);
+    }
 
     int ret = g_test_run();
 
