@@ -1015,3 +1015,92 @@ fn a_textured_rectangle_past_the_byte_range_writes_nothing() {
     column_past_32_bits(|x| textured_rect(0, 4, x & !7, 0, &[]), false);
     column_past_32_bits(|x| textured_rect(0, 1, x & !7, 0, &[]), false);
 }
+
+/// A line's pages, as the walk finds them, hold every byte it touches: random lines over flat and
+/// tiled buffers, wide flat rows, scaled and vertical lines, ends off the buffer.
+#[test]
+fn a_lines_pages_hold_every_byte_it_touches() {
+    use std::collections::HashSet;
+    struct Rec<'a>(&'a mut Ram, HashSet<u64>, HashSet<u64>);
+    impl Memory for Rec<'_> {
+        fn read(&mut self, addr: u64, buf: &mut [u8]) -> bool {
+            self.1
+                .extend(addr >> 12..=(addr + buf.len() as u64 - 1) >> 12);
+            self.0.read(addr, buf)
+        }
+        fn write(&mut self, addr: u64, data: &[u8]) -> bool {
+            self.2
+                .extend(addr >> 12..=(addr + data.len() as u64 - 1) >> 12);
+            self.0.write(addr, data)
+        }
+        fn log(&mut self, kind: LogKind, msg: &str) {
+            self.0.log(kind, msg)
+        }
+    }
+    let mut seed = 0x2545_f491_4f6c_dd1du64;
+    let mut rnd = |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed % n) as i32
+    };
+    let screen = |ty: u32, depth: u32| ty << 27 | depth << 25 | 2 << 19;
+    let (mut known, mut drawn) = (0, 0);
+    for round in 0..400 {
+        let mut r = rig();
+        if round % 3 == 1 {
+            r.set_tlb(42, (HOST >> 12) + 5);
+        }
+        let dst = [
+            FMT32 | FRONT,
+            FMT16 | FRONT,
+            host_dest(4, 2),
+            host_dest(2, 1),
+        ][rnd(4) as usize];
+        let src = [
+            host_tex(4, 2),
+            host_tex(2, 1),
+            host_tex(6, 0),
+            screen(4, 2),
+            screen(2, 1),
+        ][rnd(5) as usize];
+        r.run(&xfer(dst, src, 0, &[], &[]));
+        let st = r.e.st.clone();
+        let n = [1, 5, 64, 300, 700][rnd(5) as usize];
+        let (x0, y0) = (rnd(900) - 20, rnd(300) - 5);
+        let (x1, y1) = if rnd(4) == 0 {
+            (x0, y0 + rnd(80))
+        } else {
+            (x0 + n, y0)
+        };
+        let s0 = rnd(1200) - 10;
+        let s1 = if rnd(3) == 0 { rnd(1200) } else { s0 + n };
+        let (t0, t1) = (rnd(40), rnd(40));
+        let v0 = [f(x0), f(y0), f(s0), f(t0)];
+        let v1 = [f(x1), f(y1), f(s1), f(t1)];
+        let Some((w, rd)) = crate::xfer::line_pages(&st, &v0, &v1) else {
+            continue;
+        };
+        known += 1;
+        let mut m = Rec(&mut r.ram, HashSet::new(), HashSet::new());
+        crate::xfer::line(&st, &mut m, &mut crate::draw3d::Notes::new(), &v0, &v1);
+        let (w, rd): (HashSet<u64>, HashSet<u64>) =
+            (w.into_iter().collect(), rd.into_iter().collect());
+        drawn += usize::from(!m.2.is_empty());
+        assert!(
+            m.2.is_subset(&w),
+            "round {round}: stores outside {:?}",
+            m.2.difference(&w)
+        );
+        let all: HashSet<u64> = w.union(&rd).copied().collect();
+        assert!(
+            m.1.is_subset(&all),
+            "round {round}: reads outside {:?}",
+            m.1.difference(&all)
+        );
+    }
+    assert!(
+        known > 150 && drawn > 100,
+        "{known} lines known, {drawn} drawn"
+    );
+}

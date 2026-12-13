@@ -1586,7 +1586,13 @@ draw or clear that reaches past the buffer's tiles (it gives up at the first
 row the buffer does not hold, which a tile's share would not), any draw whose
 buffer is flat, a 3D draw whose colour and depth buffers share pages through
 two layouts, and one whose texture reads pages it writes. A barrier stalls the
-walk and the pool and never the vCPU. A counted primitive (the depth word's
+walk and the pool and never the vCPU. A pixel transfer line is the exception:
+where the pages it can store to and read (from its two ends, at most 64 rows
+each) meet no page a queued job stores to, and none it stores to is one a
+queued job reads, the walk draws it at once beside the queued jobs, since no
+byte it touches is one of theirs. A texture upload's rows therefore do not wait
+for the triangles before them. A line whose pages are not known that way, or
+meet the queued jobs', is a barrier. A counted primitive (the depth word's
 occlusion count is on) is queued like any other: each tile records whether a
 fragment passed, and the latch takes the passes of the jobs before a marker
 when the marker completes (the next depth word that touches the count drains

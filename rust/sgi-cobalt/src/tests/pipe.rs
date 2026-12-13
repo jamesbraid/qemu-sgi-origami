@@ -831,3 +831,72 @@ fn the_processors_memory_forwards_the_stores_of_runs() {
     assert_eq!(d.write_diff(0, &[0; 8], &[1; 8]), Some(7));
     assert!(m.0, "write_runs fell back to write");
 }
+
+/// A transfer row whose pages meet no queued draw's lands while the fill before it is held up; one
+/// over the fill's pixels, or copying them, waits and lands after the fill.
+#[test]
+fn a_transfer_line_waits_for_the_pool_only_where_its_pages_meet_a_queued_draw() {
+    use super::xfer::{host_buffer, host_tex, xfer, HOST};
+    // The screen as a 32-bit source: descriptor 2, tiled.
+    let screen = 4 << 27 | 2 << 25 | 2 << 19;
+    for (y, src, waits) in [
+        (200, host_tex(4, 2), false),
+        (1, host_tex(4, 2), true),
+        (200, screen, true),
+    ] {
+        let mut rig = Rig::new();
+        host_buffer(&mut rig);
+        rig.ram.bytes[HOST as usize + 2048..][..32].fill(0x5a);
+        rig.draw_on_pool(2);
+        rig.e.no_help();
+        let tile = rig.ram.tile.clone().unwrap();
+        tile.delay_ms.store(300, Relaxed);
+        let mut r = PipeRig::from(rig);
+        r.node(&fill(1, 1, 1), 0);
+        let b = r.node(&xfer(FMT32 | FRONT, src, 0, &[], &[[0, 8, y, 0, 8, 1]]), 0);
+        let c = r.node(&[0, 0], 0);
+        r.close(c);
+        r.start(b - 128);
+        if !waits {
+            walked_to(&r, c);
+            assert_eq!(r.bytes(|m| m[Rig::screen_at(4, 200)]), 0x5a);
+            assert_eq!(r.get(1, 1), 0, "the row waited for a fill it does not meet");
+        }
+        r.settle();
+        assert!(!r.owned(b));
+        let want = if src == screen { 1 } else { 0x5a };
+        assert_eq!(
+            r.get(1, y as u64),
+            want,
+            "row {y}: drawn before the fill it meets"
+        );
+    }
+}
+
+/// An upload into a texture a queued draw reads from the guest's bytes (no decoded copy) waits for
+/// that draw, which shows the texels it was queued with.
+#[test]
+fn an_upload_waits_for_a_queued_draw_reading_the_guests_texels() {
+    use super::xfer::{host_buffer, host_tex, xfer, HOST};
+    let screen = |r: &Rig| r.ram.bytes[SCREEN as usize..][..0x30000].to_vec();
+    let mut want = super::texture::rig4();
+    want.e.texcache.off = true;
+    want.run(&super::tiles::sample(FMT32, 0.0));
+    let want = screen(&want);
+    let mut rig = super::texture::rig4();
+    rig.e.texcache.off = true;
+    host_buffer(&mut rig);
+    rig.ram.bytes[HOST as usize + 2048..][..16].fill(0x5a);
+    rig.draw_on_pool(2);
+    rig.e.no_help();
+    rig.ram.tile.clone().unwrap().delay_ms.store(300, Relaxed);
+    let mut r = PipeRig::from(rig);
+    let a = r.node(&super::tiles::sample(FMT32, 0.0), 0);
+    // The triangle samples texel row 2, row 26 of the texture's tile.
+    let upload = [[0, 4, 26, 0, 4, 1]];
+    r.node(&xfer(FMT32 | 12 << 19, host_tex(4, 2), 0, &[], &upload), 0);
+    r.start(a);
+    r.settle();
+    let got = r.bytes(|m| m[SCREEN as usize..][..0x30000].to_vec());
+    assert!(got == want, "the draw sampled the uploaded texels");
+}

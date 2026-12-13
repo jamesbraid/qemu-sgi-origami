@@ -1371,6 +1371,17 @@ impl TileRender {
         Pushed::Done
     }
 
+    /// Whether the walk may draw now, beside the queued jobs, a primitive that stores to the pages
+    /// `writes` and reads `reads`: no queued job touches a page it stores to or stores to one it reads.
+    pub(crate) fn beside(&self, writes: &[u64], reads: &[u64]) -> bool {
+        !self.pushed
+            || (!self.reads_any
+                && !writes
+                    .iter()
+                    .any(|p| self.writes.contains_key(p) || self.reads.contains(p))
+                && !reads.iter().any(|p| self.writes.contains_key(p)))
+    }
+
     /// Whether this job's pages meet pending jobs' in a way the tiles do not order.
     fn clash(&mut self, tex: Option<Option<&[u64]>>) -> bool {
         let writes_hit = self.scratch.iter().any(|(p, key)| {
