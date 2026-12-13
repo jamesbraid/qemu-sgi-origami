@@ -188,6 +188,8 @@ hw/i386/sgi/trace-events
 hw/i386/sgi/trace.h
 hw/i386/sgi/visws-io-trace.c
 hw/i386/sgi/visws-io-trace.h
+hw/i386/sgi/visws-tpr.c
+hw/i386/sgi/visws-tpr.h
 hw/i386/sgi/visws.c
 hw/i386/sgi/sgi-cobalt-engine.c
 hw/i386/sgi/sgi-cobalt-engine.h

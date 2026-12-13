@@ -31,6 +31,8 @@
 #include "system/address-spaces.h"
 #include "system/blockdev.h"
 #include "system/kvm.h"
+#include "system/qtest.h"
+#include "qapi/visitor.h"
 #include "system/reset.h"
 #include "system/system.h"
 #include "qemu/datadir.h"
@@ -50,6 +52,7 @@
 #include "sgi-jack.h"
 #include "sgi-ieee1394.h"
 #include "visws-io-trace.h"
+#include "visws-tpr.h"
 #include "sgi-visws-flash.h"
 
 #define TYPE_VISWS_MACHINE MACHINE_TYPE_NAME("visws")
@@ -99,6 +102,8 @@ struct VisWSState {
     char *io_trace_path;
     bool io_trace_apertures;
     bool sd1100;
+    bool tpr_patching;
+    VisWSTPR *tpr;
     VisWSIOTrace *io_trace;
 };
 
@@ -400,6 +405,24 @@ static PCIDevice *visws_realize_piix4(VisWSState *s, DeviceState *lithium,
     return piix4;
 }
 
+/* For the qtest: install the patcher with no Windows guest to wait for. */
+static void visws_set_test_tpr_install(Object *obj, Visitor *v,
+                                       const char *name, void *opaque,
+                                       Error **errp)
+{
+    VisWSState *s = VISWS_MACHINE(obj);
+    uint32_t unused;
+
+    if (!visit_type_uint32(v, name, &unused, errp)) {
+        return;
+    }
+    if (!s->tpr) {
+        error_setg(errp, "tpr-patching is off");
+    } else if (!visws_tpr_install(s->tpr, first_cpu)) {
+        error_setg(errp, "kvmvapic did not take the ROM");
+    }
+}
+
 static void visws_init(MachineState *machine)
 {
     VisWSState *s = VISWS_MACHINE(machine);
@@ -430,6 +453,11 @@ static void visws_init(MachineState *machine)
     uint8_t *flash_ram;
 
     visws_check_limits(machine);
+    if (qtest_driver()) {
+        object_property_add(OBJECT(machine), "x-test-tpr-install", "uint32",
+                            NULL, NULL, visws_set_test_tpr_install, NULL,
+                            NULL);
+    }
     s->io_trace = visws_io_trace_open(s->io_trace_path,
                                       MACHINE_GET_CLASS(machine)->name,
                                       &error_fatal);
@@ -585,6 +613,12 @@ static void visws_init(MachineState *machine)
     object_property_set_link(OBJECT(engine), "display", OBJECT(arsenic),
                              &error_abort);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(engine), &error_fatal);
+    if (s->tpr_patching) {
+        s->tpr = visws_tpr_new(machine, &error_fatal);
+        qdev_connect_gpio_out_named(engine, "regs-written", 0,
+                                    qemu_allocate_irq(visws_tpr_regs_written,
+                                                      s->tpr, 0));
+    }
     visws_mmio_map(s, SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_REGS,
                    SGI_COBALT_ENGINE_REGS_BASE);
     visws_mmio_map_ex(s, SYS_BUS_DEVICE(engine), SGI_COBALT_ENGINE_MMIO_POOL,
@@ -676,9 +710,13 @@ static void visws_init(MachineState *machine)
 
 static void visws_reset(MachineState *machine, ResetType type)
 {
+    VisWSState *s = VISWS_MACHINE(machine);
     CPUState *cs;
 
     qemu_devices_reset(type);
+    if (s->tpr) {
+        visws_tpr_reset(s->tpr);
+    }
     /* The local APICs reset after the devices, as on the PC. */
     CPU_FOREACH(cs) {
         X86CPU *cpu = X86_CPU(cs);
@@ -739,9 +777,26 @@ static void visws_set_sd1100(Object *obj, bool value, Error **errp)
     VISWS_MACHINE(obj)->sd1100 = value;
 }
 
+static bool visws_get_tpr_patching(Object *obj, Error **errp)
+{
+    return VISWS_MACHINE(obj)->tpr_patching;
+}
+
+static void visws_set_tpr_patching(Object *obj, bool value, Error **errp)
+{
+    VISWS_MACHINE(obj)->tpr_patching = value;
+}
+
 static void visws_class_init(ObjectClass *oc, const void *data)
 {
     MachineClass *mc = MACHINE_CLASS(oc);
+
+    object_class_property_add_bool(oc, "tpr-patching",
+                                   visws_get_tpr_patching,
+                                   visws_set_tpr_patching);
+    object_class_property_set_description(oc, "tpr-patching",
+        "Under KVM with one processor, rewrite a Windows guest's local-APIC "
+        "task-priority accesses in guest memory to avoid an exit for each");
 
     object_class_property_add_str(oc, "io-trace", visws_get_io_trace,
                                   visws_set_io_trace);
