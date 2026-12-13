@@ -449,7 +449,11 @@ static void audio_pcm_hw_clip_out(HWVoiceOut *hw, void *pcm_buf, size_t len)
         size_t samples_till_end_of_buf = hw->mix_buf.size - pos;
         size_t samples_to_clip = MIN(len, samples_till_end_of_buf);
 
-        hw->clip(dst, src, samples_to_clip);
+        if (AUDIO_BACKEND(hw->s)->muted) {
+            audio_pcm_info_clear_buf(&hw->info, dst, samples_to_clip);
+        } else {
+            hw->clip(dst, src, samples_to_clip);
+        }
 
         pos = (pos + samples_to_clip) % hw->mix_buf.size;
         len -= samples_to_clip;
@@ -621,6 +625,32 @@ static void audio_timer (void *opaque)
     audio_reset_timer(s);
 }
 
+/* Pass the voice's backend silence in place of a direct, unmixed write. */
+static size_t audio_write_silence(HWVoiceOut *hw, size_t size)
+{
+    AudioMixengBackendClass *k = AUDIO_MIXENG_BACKEND_GET_CLASS(hw->s);
+    uint8_t silence[4096];
+    size_t total = 0;
+
+    while (total < size) {
+        size_t frames = MIN(size - total, sizeof(silence)) /
+                        hw->info.bytes_per_frame;
+        size_t bytes = frames * hw->info.bytes_per_frame;
+        size_t written;
+
+        if (!frames) {
+            break;
+        }
+        audio_pcm_info_clear_buf(&hw->info, silence, frames);
+        written = k->write(hw, silence, bytes);
+        total += written;
+        if (written < bytes) {
+            break;
+        }
+    }
+    return total;
+}
+
 /*
  * Public API
  */
@@ -642,6 +672,8 @@ static size_t audio_mixeng_backend_write(AudioBackend *be, SWVoiceOut *sw,
 
     if (audio_get_pdo_out(hw->s->dev)->mixing_engine) {
         return audio_pcm_sw_write(sw, buf, size);
+    } else if (AUDIO_BACKEND(hw->s)->muted) {
+        return audio_write_silence(hw, size);
     } else {
         return AUDIO_MIXENG_BACKEND_GET_CLASS(hw->s)->write(hw, buf, size);
     }
