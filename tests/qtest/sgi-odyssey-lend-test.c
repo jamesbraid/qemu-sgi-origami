@@ -12,6 +12,7 @@
 #define V_D3D12
 #include "display-shm-viewer.h"
 #include "sgi-migrate.h"
+#include "sgi-wait.h"
 #include "sn0-user-image.h"
 
 #define OCTANE2_CPU "R12000,r12000-prid=0xe24,r12000-fpu-id=0x7654," \
@@ -143,6 +144,37 @@ static uint32_t *screendump(const char *dir, uint32_t width, uint32_t height)
     return px;
 }
 
+static void assert_frame_matches_cpu(Viewer *v, const VFrame *f,
+                                     const uint32_t *cpu, uint32_t width,
+                                     uint32_t height, bool gpu)
+{
+#if !defined(_WIN32) && !defined(CONFIG_ANDROID_AHB) && !defined(CONFIG_DARWIN)
+    const uint8_t *m = v_map(v, f->region, false);
+    uint32_t stride = gpu ? v_region(v, f->region)->gstride :
+                            v->head[f->head].stride;
+
+    for (unsigned y = 0; y < height; y++) {
+        const uint8_t *row = m + (size_t)y * stride;
+        const uint32_t *cpu_row = cpu + (size_t)y * width;
+
+        if (memcmp(row, cpu_row, (size_t)width * 4) == 0) {
+            continue;
+        }
+        for (unsigned x = 0; x < width; x++) {
+            g_assert_cmphex(ldl_le_p(row + x * 4) & 0xffffff, ==, cpu_row[x]);
+        }
+    }
+#else
+    for (unsigned y = 0; y < height; y++) {
+        for (unsigned x = 0; x < width; x++) {
+            uint32_t px = gpu ? v_gpu_px(v, f, x, y) : v_px(v, f, x, y);
+
+            g_assert_cmphex(px, ==, cpu[y * width + x]);
+        }
+    }
+#endif
+}
+
 static bool next_frame_within(Viewer *v, VFrame *f, int ms)
 {
     v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
@@ -233,11 +265,7 @@ static void test_lent_frame(void)
     /* Whoever wants CPU pixels gets them, and they are the lent picture. */
     cpu = screendump(dir, WIDTH, HEIGHT);
     g_assert_cmpuint(qom_get("x-test-cpu-frames"), >=, 1);
-    for (unsigned y = 0; y < HEIGHT; y++) {
-        for (unsigned x = 0; x < WIDTH; x++) {
-            g_assert_cmphex(v_gpu_px(v, &f, x, y), ==, cpu[y * WIDTH + x]);
-        }
-    }
+    assert_frame_matches_cpu(v, &f, cpu, WIDTH, HEIGHT, true);
     v_release(v, &f);
     v_close(v);
     finish(sock);
@@ -255,16 +283,16 @@ static void test_readback_leaves_the_main_loop_free(void)
     if (!need_gpu()) {
         return;
     }
-    g_setenv("SGI_GPU_TEST_READ_DELAY_MS", "3000", true);
+    g_setenv("SGI_GPU_TEST_READ_DELAY_MS", "240", true);
     sock = start();
     dir = g_path_get_dirname(sock);
     path = g_build_filename(dir, "dump.ppm", NULL);
     qtest_qmp_send(qts, "{'execute': 'screendump', 'arguments': "
                    "{'filename': %s, 'device': 'widget-11'}}", path);
-    g_usleep(300 * 1000);
+    g_usleep(30 * 1000);
     t0 = g_get_monotonic_time();
     qtest_readl(qts, MAILBOX);
-    g_assert_cmpint(g_get_monotonic_time() - t0, <, 1000 * 1000);
+    g_assert_cmpint(g_get_monotonic_time() - t0, <, 80 * 1000);
     reply = qtest_qmp_receive(qts);
     g_assert_true(qdict_haskey(reply, "return"));
     qobject_unref(reply);
@@ -287,7 +315,7 @@ static void test_tap_during_read(void)
     if (!need_gpu()) {
         return;
     }
-    g_setenv("SGI_GPU_TEST_READ_DELAY_MS", "1500", true);
+    g_setenv("SGI_GPU_TEST_READ_DELAY_MS", "200", true);
     sock = start();
     dir = g_path_get_dirname(sock);
     v = v_open(sock, (VOpts) { .credit = 1 });
@@ -300,7 +328,7 @@ static void test_tap_during_read(void)
     qtest_clock_step(qts, 40000000);
     set_pixel(9, 200, 0x2a55aa55);
     v_request(v, 0, DSHM_REQ_FRAME, 0, 0, DSHM_REQ_SAMPLE_NOW);
-    g_usleep(300 * 1000);
+    g_usleep(30 * 1000);
     /* The retrace's update waits for the read, then takes its frame. */
     qtest_clock_step(qts, 40000000);
     qtest_clock_step(qts, 40000000);
@@ -354,7 +382,8 @@ static void test_stores_beside_lent_frames(void)
     g_autofree char *dir = NULL;
     g_autofree char *path = NULL;
     char *sock;
-    int64_t end;
+    unsigned lent_frames = 0;
+    SgiWait w;
     Viewer *v;
     VFrame f;
 
@@ -386,11 +415,13 @@ static void test_stores_beside_lent_frames(void)
         return;
     }
     v_release(v, &f);
-    end = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
-    while (g_get_monotonic_time() < end) {
+    sgi_wait_start(&w, "concurrent fast stores and lent frames");
+    while (lent_frames < 40 || qom_get("x-test-fast-stores") < 2000) {
         if (next_frame_within(v, &f, 2000)) {
+            lent_frames++;
             v_release(v, &f);
         }
+        g_assert_true(sgi_wait_continue(&w, 0));
     }
     /* A refusal is the engine meeting a lend call: a frame lost. */
     g_assert_cmpuint(qom_get("x-test-fast-stores"), >, 0);
@@ -432,10 +463,11 @@ static void test_lent_frame_beside_a_held_slice(void)
         g_assert_true(next_frame_within(v, &f, 1000));
         v_release(v, &f);
     }
-    /* The board goes idle: the pump asks for the rest of the picture. */
+    /* The board goes idle: settle the released slice before sampling. */
     qom_set("x-test-hold-slice-ms", 0);
-    /* A request at once binds to the last sample; the pump has no marker */
-    g_usleep(G_USEC_PER_SEC / 4);
+    qtest_qmp_assert_success(qts,
+        "{'execute': 'qom-set', 'arguments': {'path': %s, "
+        "'property': 'x-test-device-fence', 'value': true}}", VPRO_PATH);
     g_assert_true(next_frame_within(v, &f, 3000));
     v_release(v, &f);
     v_close(v);
@@ -686,11 +718,11 @@ static void test_stride_at_width_800(void)
     g_assert_true(next_frame(v, &f));
     g_assert_cmpuint(v->head[0].width, ==, 800);
     cpu = screendump(dir, 800, 600);
+    assert_frame_matches_cpu(v, &f, cpu, 800, 600, true);
     for (unsigned y = 0; y < 600; y++) {
         bool seen = false;
 
         for (unsigned x = 0; x < 800; x++) {
-            g_assert_cmphex(v_gpu_px(v, &f, x, y), ==, cpu[y * 800 + x]);
             seen |= cpu[y * 800 + x] != 0;
         }
         if (seen && y / 16 != last_row) {
@@ -761,11 +793,7 @@ static void test_shared_memory_viewer(void)
     cpu = screendump(dir, WIDTH, HEIGHT);
     g_assert_cmpuint(qom_get("x-test-lent-frames"), ==, 0);
     g_assert_cmpuint(qom_get("x-test-cpu-frames"), >=, 1);
-    for (unsigned y = 0; y < HEIGHT; y++) {
-        for (unsigned x = 0; x < WIDTH; x++) {
-            g_assert_cmphex(v_px(v, &f, x, y), ==, cpu[y * WIDTH + x]);
-        }
-    }
+    assert_frame_matches_cpu(v, &f, cpu, WIDTH, HEIGHT, false);
     v_release(v, &f);
     v_close(v);
     finish(sock);
