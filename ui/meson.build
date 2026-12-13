@@ -7,19 +7,13 @@ sgi_renderer_lib = static_library('sgi-renderer', files('sgi-renderer.c') + genh
                                   dependencies: [glib],
                                   build_by_default: false)
 system_ss.add(declare_dependency(link_whole: sgi_renderer_lib))
-system_ss.add(files('display-shm.c', 'display-shm-transport.c',
-                    'display-shm-storage.c', 'display-shm-input.c',
-                    'display-shm-steer.c', 'display-shm-test.c',
-                    'display-shm-surface.c'))
-if host_os == 'windows'
-  system_ss.add(files('display-shm-win32.c'))
-endif
-if android_ahb
-  system_ss.add(files('display-shm-ahb.c'), libandroid)
-endif
-if host_os == 'darwin'
-  system_ss.add(files('display-shm-mach.c', 'display-shm-mach-test.c'))
-  system_ss.add(dependency('appleframeworks', modules: ['IOSurface', 'CoreFoundation']))
+# The producer is the origami-display-producer crate, linked into sgi_gpu_dep:
+# a build without Rust and cargo has no display-shm device, and its sources
+# link the inert stand-in.
+if have_sgi_gpu
+  system_ss.add(sgi_gpu_dep, files('display-shm.c', 'display-shm-console.c'))
+else
+  system_ss.add(files('display-shm-stub.c'))
 endif
 # The Vulkan loader is opened at run time, never linked; only dlopen needs a
 # library on hosts whose C library keeps it separate.

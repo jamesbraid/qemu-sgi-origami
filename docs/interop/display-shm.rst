@@ -12,9 +12,15 @@ back. The picture travels through shared memory: the producer fills a slot,
 lends it to a viewer, and takes it back when the viewer says it is finished.
 Nothing is sampled for a head unless a viewer is waiting for it.
 
-The wire is ``include/ui/display-shm-proto.h``, whose structure sizes and
-offsets are checked at build time, and ``tests/qtest/display-shm-test.c``
-runs the rules below against a producer. A viewer of the earlier version 3,
+The producer is the ``origami-display-producer`` crate of the Origami
+application (``subprojects/origami-display.wrap``), linked into the SGI GPU
+library, so ``display-shm`` needs a build with Rust and cargo. ``ui/display-shm.c``
+is the glue: the device and its properties, the heads the consoles and the
+SGI scan-out register, the input that reaches the guest, and the wake
+handler. The wire is the crate's and the application viewer's; the
+protocol's rules are checked by the application's ``display-conformance``
+against any producer started with ``x-test``. ``ui/display-shm-proto.h``
+and the C producer's other ``ui/display-shm-*.c`` files are no longer built. A viewer of the earlier version 3,
 which the SGI machines offered through a machine property, is closed.
 
 All integers are little endian. The producer refuses to start on a
@@ -53,12 +59,31 @@ Starting it
      - Largest slot (256 MiB), slot sets per head (3), and memory held for
        slots (1 GiB).
    * - ``x-test``
-     - Offer ``qemu.test`` and add a test head.
+     - Offer ``qemu.test``. The producer adds no test head yet.
+   * - ``x-gpu-buffers-fault``, ``x-gpu-buffers-fault-after``
+     - ``none`` (default), ``allocate``, ``fill``, ``carriage`` or
+       ``unusable``: make the lent hardware-buffer kind fail, after that many
+       GPU frames (0: at a start point). Read at realize; for tests.
+
+The read-only properties ``frames-sent``, ``frames-acked``,
+``frames-replaced``, ``gpu-buffer-failures`` and ``path-fallbacks`` report the
+producer's counters, and ``input-seq`` the input events injected.
 
 ``vulkan``, ``udmabuf`` (unless ``off``) and ``retire-on-disconnect`` (unless
 ``held``) are refused until the extensions exist (``udmabuf`` is a viewer
-allocating for the CPU, not the GPU frames below); ``shm-prefix`` names
-shared memory where the host names it (macOS).
+allocating for the CPU, not the GPU frames below); ``shm-prefix`` is refused
+until the producer takes it. The device refuses to realize on Windows, whose
+main-loop wake the producer does not have yet.
+
+The producer lacks, as of its pinned commit, what the sections below
+describe for board GPU frames (``linux.dmabuf``, ``win32.handle``,
+``macos.iosurface``), wide pictures, the closed pointer-steering loop and
+the test head's pattern source. The device accepts the calls that would use
+them, and they have no effect: a board's head shows shared memory, an
+``XB30`` picture goes out as 8 bits, and a steered head publishes its cursor
+block only. The Android hardware-buffer kind is the crate's, filled from the
+head's frame. Hardware buffers are lent on Android hosts and, standing in as
+shared memory, under ``x-test`` elsewhere.
 
 Heads
 =====

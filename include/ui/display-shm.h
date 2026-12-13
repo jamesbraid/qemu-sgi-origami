@@ -64,7 +64,10 @@ void dshm_head_sample_marks_wide(DShmHead *h, DShmResolveRow resolve,
 void dshm_head_marked(DShmHead *h);
 /* Sampling step 2: the flag clears before the marks are read. */
 void dshm_head_sample_start(DShmHead *h);
-/* From the sample hook: the sample then ends in dshm_head_sample_resume(). */
+/*
+ * From the sample hook: the sample then ends in dshm_head_sample_resume().
+ * The lines it will publish are the ones marked before this call.
+ */
 void dshm_head_sample_defer(DShmHead *h);
 /* Main loop: run finish() as the rest of the deferred sample, then end it. */
 void dshm_head_sample_resume(DShmHead *h, void (*finish)(void *opaque),

@@ -60,6 +60,8 @@ jobs:
               scripts/ci/pac-reset-threads.c
           test "$(./pac-check)" = shared
           test "$(LD_PRELOAD=$PWD/pac-reset-threads.so ./pac-check)" = distinct
+      # No system emulator is built here, so none has the display-shm device,
+      # which needs the Rust-built producer.
       # Return address signing is off explicitly: Ubuntu's compiler turns it on,
       # and meson refuses the backend with it.
       - name: build the tests with --with-coroutine=asm
