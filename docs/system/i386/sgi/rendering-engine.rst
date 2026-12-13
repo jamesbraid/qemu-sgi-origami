@@ -466,6 +466,21 @@ commit ``669b9bd``). Not cutting is the model's choice (*approximation*). Which
 coordinates a clip rectangle is in, before or after the origin, is *unknown*;
 no driver decides it for a screen buffer.
 
+The CPU draw takes a guest's corners at face value, so it bounds what it holds
+and walks (*approximation*; the hardware's limits are *unknown*). A textured
+rectangle of more than 2^26 texels is not drawn and is logged once, whatever
+the window shows of it: whether a short row faults depends on columns the
+window hides. The GPU back end draws a textured rectangle only inside the 4096
+by 4096 grid and at most 16384 pixels across and down, and stops the device
+for any other. A fill holds at most 1 MiB of a row, except that a row read
+before it is stored is held as far as it is backed. A line walks only the
+pixels in front of the buffer's origin, in the tile worker's tile and in the
+bounding box of the enabled window rectangles (a flat buffer ignores them), and
+stops after 65536 pixels that fault, so a line that starts more than 65536
+faulting pixels before the first backed one draws nothing (the stepping walk
+drew the backed part). A line still costs the pixels it walks in that region,
+backed or not; a fill costs rows times width.
+
 .. list-table::
    :header-rows: 1
    :widths: 28 54 18
