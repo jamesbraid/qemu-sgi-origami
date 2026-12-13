@@ -5336,21 +5336,9 @@ static RoutedMemoryResult routed_memory_request(QTestState *qts,
     return routed_memory_request_cpu(qts, address, size, value, mode, cca, 2);
 }
 
-static QTestState *routed_memory_start_machine_type(const char *prom,
-    const char *image, const char *extra, bool two_routers, bool public_ports)
+static void routed_memory_program(QTestState *qts, bool two_routers,
+                                  bool public_ports)
 {
-    QTestState *qts = qtest_initf(
-        "-M %s,activate=on,topology=origin300-numalink-pci-expansion,"
-        "expansion-storage.0=expansion-enclosure=cfg "
-        "-cpu R14000 -smp 4 -m 1G -bios %s "
-        "-drive if=none,id=cfg,file=%s,format=%s "
-        "-device sgi-board-test-fixture,id=probe,board-type=sn1-memory "
-        "-no-shutdown -nodefaults -display none -S %s",
-        public_ports ? "sn-builder-routed-memory-public-test" :
-        two_routers ? "sn-builder-routed-memory-test" : "sn1-memory-test",
-        prom, image,
-        g_str_has_suffix(image, ".qcow2") ? "qcow2" : "raw", extra);
-
     routed_memory_writeq(qts, 2, BEDROCK_LOCAL + BEDROCK_LB, UINT64_C(2) << 32);
     for (unsigned cpu = 0; cpu <= 2; cpu += 2) {
         routed_memory_writeq(qts, cpu,
@@ -5372,6 +5360,24 @@ static QTestState *routed_memory_start_machine_type(const char *prom,
             routed_memory_request(qts, 0x10200, 8, 3, 5, 5);
         }
     }
+}
+
+static QTestState *routed_memory_start_machine_type(const char *prom,
+    const char *image, const char *extra, bool two_routers, bool public_ports)
+{
+    QTestState *qts = qtest_initf(
+        "-M %s,activate=on,topology=origin300-numalink-pci-expansion,"
+        "expansion-storage.0=expansion-enclosure=cfg "
+        "-cpu R14000 -smp 4 -m 1G -bios %s "
+        "-drive if=none,id=cfg,file=%s,format=%s "
+        "-device sgi-board-test-fixture,id=probe,board-type=sn1-memory "
+        "-no-shutdown -nodefaults -display none -S %s",
+        public_ports ? "sn-builder-routed-memory-public-test" :
+        two_routers ? "sn-builder-routed-memory-test" : "sn1-memory-test",
+        prom, image,
+        g_str_has_suffix(image, ".qcow2") ? "qcow2" : "raw", extra);
+
+    routed_memory_program(qts, two_routers, public_ports);
     return qts;
 }
 
@@ -5388,6 +5394,131 @@ static QTestState *routed_memory_start(const char *prom, const char *image,
                                        const char *extra)
 {
     return routed_memory_start_machine(prom, image, extra, false);
+}
+
+enum RoutedMemoryPromKind {
+    RM_PROM_REFRESH,
+    RM_PROM_REFRESH_WRITER,
+    RM_PROM_SPARSE_0,
+    RM_PROM_SPARSE_2,
+};
+
+typedef struct RoutedMemoryPoolEntry {
+    enum RoutedMemoryPromKind prom_kind;
+    bool two_routers;
+    uint64_t callback_page;
+    uint64_t last_used;
+    char *prom;
+    char *image;
+    QTestState *qts;
+} RoutedMemoryPoolEntry;
+
+#define ROUTED_MEMORY_POOL_MAX 3
+static RoutedMemoryPoolEntry routed_memory_pool[ROUTED_MEMORY_POOL_MAX];
+static unsigned routed_memory_pool_len;
+static uint64_t routed_memory_pool_use;
+
+static char *create_routed_memory_refresh_prom(bool writer);
+static char *create_routed_memory_sparse_prom(unsigned home_node);
+
+static void routed_memory_pool_evict(unsigned idx)
+{
+    qtest_quit(routed_memory_pool[idx].qts);
+    g_assert_cmpint(g_unlink(routed_memory_pool[idx].prom), ==, 0);
+    g_assert_cmpint(g_unlink(routed_memory_pool[idx].image), ==, 0);
+    g_free(routed_memory_pool[idx].prom);
+    g_free(routed_memory_pool[idx].image);
+}
+
+static QTestState *routed_memory_acquire_cb(enum RoutedMemoryPromKind prom_kind,
+                                            bool two_routers,
+                                            uint64_t callback_page)
+{
+    for (unsigned i = 0; i < routed_memory_pool_len; i++) {
+        if (routed_memory_pool[i].prom_kind == prom_kind &&
+            routed_memory_pool[i].two_routers == two_routers &&
+            routed_memory_pool[i].callback_page == callback_page) {
+            QTestState *qts = routed_memory_pool[i].qts;
+
+            routed_memory_pool[i].last_used = ++routed_memory_pool_use;
+            qtest_qmp_assert_success(qts,
+                "{'execute':'qom-set','arguments':{'path':'/machine/master-route',"
+                "'property':'down','value':false}}");
+            qtest_qmp_assert_success(qts,
+                "{'execute':'qom-set','arguments':{'path':'/machine/slave-route',"
+                "'property':'down','value':false}}");
+            if (two_routers) {
+                qtest_qmp_assert_success(qts,
+                    "{'execute':'qom-set','arguments':{'path':'/machine/inter-router',"
+                    "'property':'down','value':false}}");
+            }
+            qtest_system_reset(qts);
+            routed_memory_program(qts, two_routers, false);
+            return qts;
+        }
+    }
+    unsigned slot = routed_memory_pool_len;
+    if (routed_memory_pool_len == ROUTED_MEMORY_POOL_MAX) {
+        slot = 0;
+        for (unsigned i = 1; i < routed_memory_pool_len; i++) {
+            if (routed_memory_pool[i].last_used <
+                routed_memory_pool[slot].last_used) {
+                slot = i;
+            }
+        }
+        routed_memory_pool_evict(slot);
+    } else {
+        routed_memory_pool_len++;
+    }
+    char *prom = NULL;
+    switch (prom_kind) {
+    case RM_PROM_REFRESH:
+        prom = create_routed_memory_refresh_prom(false);
+        break;
+    case RM_PROM_REFRESH_WRITER:
+        prom = create_routed_memory_refresh_prom(true);
+        break;
+    case RM_PROM_SPARSE_0:
+        prom = create_routed_memory_sparse_prom(0);
+        break;
+    case RM_PROM_SPARSE_2:
+        prom = create_routed_memory_sparse_prom(2);
+        break;
+    }
+    char *image = create_sized_flash_image(16 * MiB);
+    QTestState *qts = routed_memory_start_machine(
+        prom, image, qtest_has_accel("tcg") ? "-accel tcg,thread=multi" : "",
+        two_routers);
+
+    if (callback_page) {
+        RoutedMemoryResult cb = routed_memory_request(qts, callback_page,
+                                                      8, 0, 8, 5);
+        g_assert_cmpuint(cb.result, ==, 0);
+    }
+    routed_memory_pool[slot] = (RoutedMemoryPoolEntry){
+        .prom_kind = prom_kind,
+        .two_routers = two_routers,
+        .callback_page = callback_page,
+        .last_used = ++routed_memory_pool_use,
+        .prom = prom,
+        .image = image,
+        .qts = qts,
+    };
+    return qts;
+}
+
+static QTestState *routed_memory_acquire(enum RoutedMemoryPromKind prom_kind,
+                                         bool two_routers)
+{
+    return routed_memory_acquire_cb(prom_kind, two_routers, 0);
+}
+
+static void routed_memory_pool_cleanup(void)
+{
+    for (unsigned i = 0; i < routed_memory_pool_len; i++) {
+        routed_memory_pool_evict(i);
+    }
+    routed_memory_pool_len = 0;
 }
 
 static void routed_memory_load64(uint32_t *code, unsigned *count,
@@ -5488,8 +5619,6 @@ static void test_routed_memory_cached_refusal(const void *data)
 {
     unsigned mutation = GPOINTER_TO_UINT(data);
     bool protection_only = mutation == 1 || mutation == 7;
-    g_autofree char *prom = NULL;
-    g_autofree char *image = NULL;
     QTestState *qts;
     int64_t deadline;
 
@@ -5497,10 +5626,9 @@ static void test_routed_memory_cached_refusal(const void *data)
         g_test_skip("TCG is unavailable");
         return;
     }
-    prom = create_routed_memory_refresh_prom(mutation == 5);
-    image = create_sized_flash_image(16 * MiB);
-    qts = routed_memory_start_machine(prom, image,
-                                      "-accel tcg,thread=multi", mutation >= 6);
+    qts = routed_memory_acquire(
+        mutation == 5 ? RM_PROM_REFRESH_WRITER : RM_PROM_REFRESH,
+        mutation >= 6);
     routed_memory_plant_loop(qts);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
     wait_for_cpu_gpr(qts, 2, "s5", 0xcafe);
@@ -5571,9 +5699,6 @@ static void test_routed_memory_cached_refusal(const void *data)
     if (protection_only) {
         g_assert_cmphex(cpu_gpr(qts, 2, "s1"), ==, 0x1100);
     }
-    qtest_quit(qts);
-    g_assert_cmpint(g_unlink(prom), ==, 0);
-    g_assert_cmpint(g_unlink(image), ==, 0);
 }
 
 static void routed_memory_repeat(QTestState *qts)
@@ -5712,8 +5837,6 @@ static void test_routed_memory_cpu_boundary(const void *data)
 {
     unsigned test = GPOINTER_TO_UINT(data) & 0x7f;
     bool callback_cpu = GPOINTER_TO_UINT(data) & 0x80;
-    g_autofree char *prom = NULL;
-    g_autofree char *image = NULL;
     const uint64_t end = 512 * MiB;
     const uint64_t bank_end = 256 * MiB;
     const uint64_t address[] = {
@@ -5734,14 +5857,10 @@ static void test_routed_memory_cpu_boundary(const void *data)
         g_test_skip("TCG is unavailable");
         return;
     }
-    prom = create_routed_memory_refresh_prom(false);
-    image = create_sized_flash_image(16 * MiB);
-    qts = routed_memory_start(prom, image, "-accel tcg,thread=multi");
+    qts = routed_memory_acquire_cb(
+        RM_PROM_REFRESH, false,
+        callback_cpu ? (address[test] & ~UINT64_C(0xfff)) : 0);
     routed_memory_writeq(qts, 0, bank_end - 8, UINT64_C(0x1122334455667788));
-    if (callback_cpu) {
-        callback = routed_memory_request(qts, address[test], 8, 0, 8, 5);
-        g_assert_cmpuint(callback.result, ==, 0);
-    }
     callback = routed_memory_request(qts, address[test], test < 3 ? 1 : 8,
                                       0, 2, 5);
     g_assert_cmpuint(callback.result, ==, exception[test] ? 2 : 0);
@@ -5780,15 +5899,10 @@ static void test_routed_memory_cpu_boundary(const void *data)
     } else {
         g_assert_cmphex(cpu_gpr(qts, 2, "s5"), !=, 0xcafe);
     }
-    qtest_quit(qts);
-    g_assert_cmpint(g_unlink(prom), ==, 0);
-    g_assert_cmpint(g_unlink(image), ==, 0);
 }
 
 static void test_routed_memory_cached_md(const void *data)
 {
-    g_autofree char *prom = NULL;
-    g_autofree char *image = NULL;
     QTestState *qts;
     RoutedMemoryResult actual, callback;
     uint8_t check = 0x13; /* Existing MD test's syndrome for data bit zero. */
@@ -5799,9 +5913,7 @@ static void test_routed_memory_cached_md(const void *data)
         g_test_skip("TCG is unavailable");
         return;
     }
-    prom = create_routed_memory_refresh_prom(false);
-    image = create_sized_flash_image(16 * MiB);
-    qts = routed_memory_start(prom, image, "-accel tcg,thread=multi");
+    qts = routed_memory_acquire(RM_PROM_REFRESH, false);
     routed_memory_plant_loop(qts);
     qtest_qmp_assert_success(qts, "{'execute':'cont'}");
     wait_for_cpu_gpr(qts, 2, "s5", 0xcafe);
@@ -5867,15 +5979,10 @@ static void test_routed_memory_cached_md(const void *data)
     routed_memory_writeq(qts, 2, BEDROCK_LOCAL + BEDROCK_NI + 0x1000, 3);
     actual = routed_memory_request(qts, 0x400000, 8, 0, 0, 5);
     g_assert_cmpuint(actual.ram, ==, 1);
-    qtest_quit(qts);
-    g_assert_cmpint(g_unlink(prom), ==, 0);
-    g_assert_cmpint(g_unlink(image), ==, 0);
 }
 
 static void test_routed_memory_cached_local_claim(const void *data)
 {
-    g_autofree char *prom = NULL;
-    g_autofree char *image = NULL;
     QTestState *qts;
     uint8_t marker[4];
     RoutedMemoryResult result;
@@ -5884,9 +5991,7 @@ static void test_routed_memory_cached_local_claim(const void *data)
         g_test_skip("TCG is unavailable");
         return;
     }
-    prom = create_routed_memory_refresh_prom(false);
-    image = create_sized_flash_image(16 * MiB);
-    qts = routed_memory_start(prom, image, "-accel tcg,thread=multi");
+    qts = routed_memory_acquire(RM_PROM_REFRESH, false);
     routed_memory_plant_loop(qts);
     /* Same-offset local code differs from the remote code already cached. */
     {
@@ -5929,9 +6034,6 @@ static void test_routed_memory_cached_local_claim(const void *data)
     wait_for_cpu_gpr(qts, 2, "s5", 0xcafe);
     stop_vm(qts);
     g_assert_cmphex(cpu_cause(qts, 2) & 0x7c, ==, 0);
-    qtest_quit(qts);
-    g_assert_cmpint(g_unlink(prom), ==, 0);
-    g_assert_cmpint(g_unlink(image), ==, 0);
 }
 
 
@@ -5946,8 +6048,7 @@ static void test_routed_memory_sparse_banks(const void *data)
         0x4ffffff8, 0x4ffffff9, 0x4ffffffc, 0x4fffffff, 0x50000000,
     };
     const uint64_t word = UINT64_C(0xa1b2c3d4e5f60718);
-    g_autofree char *image = create_sized_flash_image(16 * MiB);
-    QTestState *qts = routed_memory_start(prom_path, image, "");
+    QTestState *qts = routed_memory_acquire(RM_PROM_REFRESH, false);
     uint8_t seed[16], alias_bytes[16], callback_bytes[16];
 
     memset(seed, 0x39, sizeof(seed));
@@ -6055,8 +6156,6 @@ static void test_routed_memory_sparse_banks(const void *data)
         g_assert_cmpuint(alias.result, !=, 0);
         g_assert_cmpuint(alias.result, ==, callback.result);
     }
-    qtest_quit(qts);
-    g_assert_cmpint(g_unlink(image), ==, 0);
 }
 
 static char *create_routed_memory_sparse_prom(unsigned home_node)
@@ -6099,8 +6198,6 @@ static void test_routed_memory_sparse_fetch(const void *data)
         0x3c08bfc0, 0x350804bc, 0x01000008, 0,
     };
     uint8_t bytes[sizeof(code)];
-    g_autofree char *prom = NULL;
-    g_autofree char *image = NULL;
     QTestState *qts;
     int64_t deadline;
 
@@ -6108,9 +6205,8 @@ static void test_routed_memory_sparse_fetch(const void *data)
         g_test_skip("TCG is unavailable");
         return;
     }
-    prom = create_routed_memory_sparse_prom(home);
-    image = create_sized_flash_image(16 * MiB);
-    qts = routed_memory_start(prom, image, "-accel tcg,thread=multi");
+    qts = routed_memory_acquire(
+        home ? RM_PROM_SPARSE_2 : RM_PROM_SPARSE_0, false);
     for (unsigned i = 0; i < ARRAY_SIZE(code); i++) {
         stl_be_p(bytes + i * 4, code[i]);
     }
@@ -6147,15 +6243,11 @@ static void test_routed_memory_sparse_fetch(const void *data)
     g_assert_cmphex(cpu_gpr(qts, reader, "s2"), ==, 2);
     g_assert_cmphex(cpu_gpr(qts, reader, "s8"), ==, 1);
     g_assert_cmphex(cpu_cause(qts, reader) & 0x7c, ==, 6 << 2);
-    qtest_quit(qts);
-    g_assert_cmpint(g_unlink(prom), ==, 0);
-    g_assert_cmpint(g_unlink(image), ==, 0);
 }
 
 static void test_routed_memory_boundaries(const void *data)
 {
-    g_autofree char *image = create_sized_flash_image(16 * MiB);
-    QTestState *qts = routed_memory_start(prom_path, image, "");
+    QTestState *qts = routed_memory_acquire(RM_PROM_REFRESH, false);
     const uint64_t end = 512 * MiB;
     const uint64_t addresses[] = {
         end - 8, end - 7, end - 4, end - 1, end, end + 1,
@@ -6223,14 +6315,11 @@ static void test_routed_memory_boundaries(const void *data)
             g_assert_cmpuint(actual.result, ==, callback.result);
         }
     }
-    qtest_quit(qts);
-    g_assert_cmpint(g_unlink(image), ==, 0);
 }
 
 static void test_routed_memory_numbers(const void *data)
 {
-    g_autofree char *image = create_sized_flash_image(16 * MiB);
-    QTestState *qts = routed_memory_start(prom_path, image, "");
+    QTestState *qts = routed_memory_acquire(RM_PROM_REFRESH, false);
     const uint64_t address = 0x400000;
     const uint64_t marker = UINT64_C(0x123456789abcdef0);
     RoutedMemoryResult actual, callback;
@@ -6271,16 +6360,12 @@ static void test_routed_memory_numbers(const void *data)
         g_assert_cmphex(actual.value, ==, marker);
         g_assert_cmpuint(actual.ram, ==, 1);
     }
-    qtest_quit(qts);
-    g_assert_cmpint(g_unlink(image), ==, 0);
 }
 
 static void test_routed_memory_notifications(const void *data)
 {
     bool two_routers = GPOINTER_TO_UINT(data);
-    g_autofree char *image = create_sized_flash_image(16 * MiB);
-    QTestState *qts = routed_memory_start_machine(prom_path, image, "",
-                                                   two_routers);
+    QTestState *qts = routed_memory_acquire(RM_PROM_REFRESH, two_routers);
     const uint64_t page = 0x400000;
     const uint64_t marker = UINT64_C(0x123456789abcdef0);
     const char *cables[] = {
@@ -6343,8 +6428,6 @@ static void test_routed_memory_notifications(const void *data)
                                     8, 0, 0, 5);
     g_assert_cmpuint(result.result, !=, 0);
     g_assert_cmpuint(result.ram, ==, 0);
-    qtest_quit(qts);
-    g_assert_cmpint(g_unlink(image), ==, 0);
 }
 
 static void test_routed_memory_two_router_tables(void)
@@ -7673,6 +7756,7 @@ int main(int argc, char **argv)
                         test_board_id_and_l1_uart_survive_migration);
 
     result = g_test_run();
+    routed_memory_pool_cleanup();
     if (shared_machine_qts) {
         qtest_quit(shared_machine_qts);
     }
