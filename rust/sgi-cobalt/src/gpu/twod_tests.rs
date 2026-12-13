@@ -9,7 +9,7 @@ use super::*;
 use crate::tests::gpu_scenes::{
     clear_past_the_grid, clear_past_the_tiles, compare, pinning_scenes, random_2d_scene,
     degenerate_quad_scene, edge_copy_scene, flat_depth_scene, huge_rect_scene, random_clear_scene,
-    random_rect_scene, run_cpu, skipped_spans, two_d_past_the_tiles, Scene, SCREEN,
+    far_source_scene, random_rect_scene, run_cpu, skipped_spans, two_d_past_the_tiles, Scene, SCREEN,
 };
 
 #[test]
@@ -257,4 +257,18 @@ fn a_draw_past_the_grid_is_a_device_fault_and_not_a_cpu_draw() {
         crate::tests::gpu_scenes::drawn_words(&scene.memory, &got),
         0
     );
+}
+
+#[test]
+fn a_source_column_past_the_byte_range_is_a_named_fault() {
+    let Some(a) = adapter() else { return };
+    let s = far_source_scene();
+    let (_, stats, mut g) = run_gpu(&s, new_gpu(&a, POOL_PAGES));
+    let why = g.fault().unwrap_or_default().to_string();
+    assert!(
+        why.contains("reading past 4 GiB of its source"),
+        "{}: {why}",
+        s.meta
+    );
+    assert_eq!(stats.refusals, 1);
 }

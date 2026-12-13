@@ -2902,6 +2902,27 @@ pub fn huge_rect_scene(seed: u64) -> Scene {
     scene
 }
 
+/// A textured copy whose source column is 2^30: a byte offset of 2^32 at 32 bits a pixel.
+#[cfg(feature = "gpu")]
+pub fn far_source_scene() -> Scene {
+    let mut g = Rng::new(7);
+    let mut s = S::new("");
+    s.colour_format(FMT32);
+    fill_tile(&mut s, &mut g, SCREEN, Fill::Noise);
+    s.mode(mode::TEXTURE | mode::PIXEL_XFER);
+    s.put(H_BIAS, &[fl(0.5), fl(0.5)]);
+    s.put(H_TEX, &[FMT32 | (SCREEN_ID as u32) << 19, 0, 0, 0]);
+    let c = |x: f32, y: f32| V {
+        st: Some([x + 1073741824.0, y]),
+        ..v(x, y)
+    };
+    s.prim(STRIP);
+    s.vertices(&[c(20.0, 20.0), c(30.0, 20.0), c(20.0, 30.0), c(30.0, 30.0)]);
+    let mut scene = s.finish();
+    scene.meta = "textured copy from column 2^30".to_string();
+    scene
+}
+
 /// A fill and a line reaching past the last tile column (384 pixels): the batch stores the backed pixels.
 #[cfg(feature = "gpu")]
 pub fn two_d_past_the_tiles() -> Scene {
