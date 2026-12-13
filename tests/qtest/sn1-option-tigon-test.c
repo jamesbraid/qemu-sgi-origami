@@ -127,6 +127,17 @@ typedef struct {
 
 static char *prom_path;
 
+typedef struct {
+    QTestState *qts;
+    char *storage;
+    int sv;
+} TigonPool;
+
+static TigonPool pool_h0_d1 = { .sv = -1 };
+static TigonPool pool_h2_d1 = { .sv = -1 };
+static QTestState *pool_dma_h2_d2;
+static char *pool_dma_h2_d2_storage;
+
 static void cpu_writeq(QTestState *qts, unsigned cpu, uint64_t at,
                        uint64_t value)
 {
@@ -400,6 +411,140 @@ static void socket_timeout(int fd)
                     ==, 0);
 }
 
+static char *create_storage_file(const char *prefix)
+{
+    g_autoptr(GError) error = NULL;
+    char *storage = NULL;
+    int fd = g_file_open_tmp(prefix, &storage, &error);
+
+    g_assert_no_error(error);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
+    g_assert_cmpint(close(fd), ==, 0);
+    return storage;
+}
+
+static TigonPool *find_tigon_pool(unsigned head, unsigned device)
+{
+    if (head == 0 && device == 1) {
+        return &pool_h0_d1;
+    }
+    if (head == 2 && device == 1) {
+        return &pool_h2_d1;
+    }
+    return NULL;
+}
+
+/* Reuse resettable Origin 300 guests per (head, slot) with a persistent socketpair. */
+static void acquire_tigon_guest(Tigon *t, const Placement *p, int *sv_out,
+                                const char *extra, char **storage_out)
+{
+    TigonPool *pool = (!extra || extra[0] == '\0') ?
+                      find_tigon_pool(p->head, p->device) : NULL;
+
+    if (pool) {
+        if (!pool->qts) {
+            int sv[2];
+
+            pool->storage = create_storage_file("sn1-option-tigon-pool-XXXXXX");
+            g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+            socket_timeout(sv[0]);
+            pool->qts = qtest_initf(
+                "-M origin300,topology=" TOPOLOGY
+                ",expansion-storage.0=expansion-enclosure=cfg "
+                "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
+                "-drive if=none,id=cfg,file=%s,format=raw "
+                "-netdev socket,id=n0,fd=%d -device tigon,bus=%s,addr=%u,"
+                "netdev=n0,mac=" MAC,
+                prom_path, pool->storage, sv[1],
+                bus_names[p->head], p->device);
+            close(sv[1]);
+            pool->sv = sv[0];
+        } else {
+            qtest_system_reset(pool->qts);
+        }
+        t->qts = pool->qts;
+        if (sv_out) {
+            *sv_out = pool->sv;
+        }
+        *storage_out = NULL;
+        return;
+    }
+
+    *storage_out = create_storage_file("sn1-option-tigon-storage-XXXXXX");
+    if (sv_out) {
+        int sv[2];
+
+        g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
+        socket_timeout(sv[0]);
+        t->qts = qtest_initf(
+            "-M origin300,topology=" TOPOLOGY
+            ",expansion-storage.0=expansion-enclosure=cfg "
+            "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
+            "-drive if=none,id=cfg,file=%s,format=raw "
+            "-netdev socket,id=n0,fd=%d -device tigon,bus=%s,addr=%u,"
+            "netdev=n0,mac=" MAC " %s",
+            prom_path, *storage_out, sv[1], bus_names[p->head], p->device,
+            extra ? extra : "");
+        close(sv[1]);
+        *sv_out = sv[0];
+    } else {
+        t->qts = qtest_initf(
+            "-M origin300,topology=" TOPOLOGY
+            ",expansion-storage.0=expansion-enclosure=cfg "
+            "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
+            "-drive if=none,id=cfg,file=%s,format=raw "
+            "-device tigon,bus=%s,addr=%u,mac=" MAC " %s",
+            prom_path, *storage_out, bus_names[p->head], p->device,
+            extra ? extra : "");
+    }
+}
+
+static void release_tigon_guest(QTestState *qts, int sv, char *storage)
+{
+    if (qts == pool_h0_d1.qts || qts == pool_h2_d1.qts) {
+        return;
+    }
+    if (qts) {
+        qtest_quit(qts);
+    }
+    if (sv >= 0) {
+        close(sv);
+    }
+    if (storage) {
+        g_assert_cmpint(unlink(storage), ==, 0);
+        g_free(storage);
+    }
+}
+
+static void close_pooled_guests(void)
+{
+    TigonPool *pools[] = { &pool_h0_d1, &pool_h2_d1 };
+
+    for (unsigned i = 0; i < G_N_ELEMENTS(pools); i++) {
+        if (pools[i]->qts) {
+            qtest_quit(pools[i]->qts);
+            pools[i]->qts = NULL;
+        }
+        if (pools[i]->sv >= 0) {
+            close(pools[i]->sv);
+            pools[i]->sv = -1;
+        }
+        if (pools[i]->storage) {
+            g_assert_cmpint(unlink(pools[i]->storage), ==, 0);
+            g_free(pools[i]->storage);
+            pools[i]->storage = NULL;
+        }
+    }
+    if (pool_dma_h2_d2) {
+        qtest_quit(pool_dma_h2_d2);
+        pool_dma_h2_d2 = NULL;
+        g_assert_cmpint(unlink(pool_dma_h2_d2_storage), ==, 0);
+        g_free(pool_dma_h2_d2_storage);
+        pool_dma_h2_d2_storage = NULL;
+    }
+}
+
 static void test_pio_sram_direct_dma_bytes_one(unsigned device)
 {
     const Placement p = { .head = 2, .device = device, .destination = 1,
@@ -416,25 +561,12 @@ static void test_pio_sram_direct_dma_bytes_one(unsigned device)
     const uint8_t sentinel[8] = {
         0xd3, 0x08, 0x95, 0x4a, 0xe1, 0x76, 0x2b, 0xbc,
     };
-    g_autofree char *storage = NULL;
-    g_autoptr(GError) error = NULL;
+    char *storage = NULL;
     Tigon t = { .placement = &p };
     uint8_t seen[8];
     uint32_t device_control;
-    int fd;
 
-    fd = g_file_open_tmp("sn1-option-tigon-pio-dma-XXXXXX", &storage, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(fd, >=, 0);
-    g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
-    g_assert_cmpint(close(fd), ==, 0);
-    t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
-        ",expansion-storage.0=expansion-enclosure=cfg "
-        "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
-        "-drive if=none,id=cfg,file=%s,format=raw "
-        "-device tigon,bus=%s,addr=%u,mac=" MAC,
-        prom_path, storage, bus_names[p.head], p.device);
+    acquire_tigon_guest(&t, &p, NULL, "", &storage);
     setup_routes(&t);
     setup_card(&t);
     g_assert_cmphex(reg_read(&t, TI_PCI_STATE) & TI_PCI_32BIT_BUS, ==,
@@ -508,8 +640,7 @@ static void test_pio_sram_direct_dma_bytes_one(unsigned device)
         g_assert_cmpmem(seen, sizeof(seen), sentinel, sizeof(sentinel));
     }
 
-    qtest_quit(t.qts);
-    g_assert_cmpint(unlink(storage), ==, 0);
+    release_tigon_guest(t.qts, -1, storage);
 }
 
 static void test_pio_sram_direct_dma_bytes(void)
@@ -532,28 +663,14 @@ static void test_mem64_write_width_one(bool unaligned_only)
         0x10, 0x21, 0x32, 0x43, 0x54, 0x65, 0x76, 0x87,
         0x19, 0x2a, 0x3b, 0x4c, 0x5d, 0x6e, 0x7f, 0x80,
     };
-    g_autofree char *storage = NULL;
-    g_autoptr(GError) error = NULL;
+    char *storage = NULL;
     Tigon t = { .placement = &p };
     uint8_t seen[sizeof(extended)], expected[sizeof(extended)];
     uint64_t mem64 = SPACE_IO + NODE(7) + 0x20000000ULL +
                      ADAPTER_MMIO + 0xa00;
     uint32_t device_control, control;
-    int fd;
 
-    fd = g_file_open_tmp("sn1-option-tigon-pio-write-width-XXXXXX",
-                         &storage, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(fd, >=, 0);
-    g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
-    g_assert_cmpint(close(fd), ==, 0);
-    t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
-        ",expansion-storage.0=expansion-enclosure=cfg "
-        "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
-        "-drive if=none,id=cfg,file=%s,format=raw "
-        "-device tigon,bus=%s,addr=%u,mac=" MAC,
-        prom_path, storage, bus_names[p.head], p.device);
+    acquire_tigon_guest(&t, &p, NULL, "", &storage);
     setup_routes(&t);
     setup_card(&t);
     reg_write(&t, TI_WINBASE, 0x70000);
@@ -659,8 +776,7 @@ static void test_mem64_write_width_one(bool unaligned_only)
         }, 8);
         g_assert_cmpmem(seen, sizeof(extended), expected, sizeof(extended));
     }
-    qtest_quit(t.qts);
-    g_assert_cmpint(unlink(storage), ==, 0);
+    release_tigon_guest(t.qts, -1, storage);
 }
 
 static void test_mem64_write_width(void)
@@ -690,27 +806,13 @@ static void test_mem64_device_width(void)
             { 0x10213243, 0x54657687, 0x98a9bacb, 0xdcedfe0f },
         },
     };
-    g_autofree char *storage = NULL;
-    g_autoptr(GError) error = NULL;
+    char *storage = NULL;
     Tigon t = { .placement = &p };
     uint8_t seen[sizeof(card_bytes)];
     uint64_t mem64;
     uint32_t device_control, control;
-    int fd;
 
-    fd = g_file_open_tmp("sn1-option-tigon-pio-width-XXXXXX", &storage,
-                         &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(fd, >=, 0);
-    g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
-    g_assert_cmpint(close(fd), ==, 0);
-    t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
-        ",expansion-storage.0=expansion-enclosure=cfg "
-        "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
-        "-drive if=none,id=cfg,file=%s,format=raw "
-        "-device tigon,bus=%s,addr=%u,mac=" MAC,
-        prom_path, storage, bus_names[p.head], p.device);
+    acquire_tigon_guest(&t, &p, NULL, "", &storage);
     setup_routes(&t);
     setup_card(&t);
     g_assert_cmphex(reg_read(&t, TI_PCI_STATE) & TI_PCI_32BIT_BUS, ==, 0);
@@ -789,8 +891,7 @@ static void test_mem64_device_width(void)
                       t.window + 0x800 + (i ^ 3), &seen[i], 1));
     }
     g_assert_cmpmem(seen, sizeof(seen), card_bytes, sizeof(card_bytes));
-    qtest_quit(t.qts);
-    g_assert_cmpint(unlink(storage), ==, 0);
+    release_tigon_guest(t.qts, -1, storage);
 }
 
 static void test_mem64_other_head(void)
@@ -1097,25 +1198,12 @@ static void test_dma_read_sram_window_words(void)
     const uint8_t source[8] = {
         0xaa, 0xaa, 0xaa, 0xaa, 0x55, 0x55, 0x55, 0x55,
     };
-    g_autofree char *storage = NULL;
-    g_autoptr(GError) error = NULL;
+    char *storage = NULL;
     Tigon t = { .placement = &p };
     uint64_t address;
     uint8_t seen[sizeof(source)];
-    int fd;
 
-    fd = g_file_open_tmp("sn1-option-tigon-window-XXXXXX", &storage, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(fd, >=, 0);
-    g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
-    g_assert_cmpint(close(fd), ==, 0);
-    t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
-        ",expansion-storage.0=expansion-enclosure=cfg "
-        "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
-        "-drive if=none,id=cfg,file=%s,format=raw "
-        "-device tigon,bus=%s,addr=%u,mac=" MAC,
-        prom_path, storage, bus_names[p.head], p.device);
+    acquire_tigon_guest(&t, &p, NULL, "", &storage);
     setup_routes(&t);
     setup_card(&t);
     reg_write(&t, TI_PCI_STATE, TI_PCI_NO_WORD_SWAP);
@@ -1143,8 +1231,7 @@ static void test_dma_read_sram_window_words(void)
                     0x55555555);
     g_assert_cmphex(cpu_readq(t.qts, t.pio_cpu, t.window + 0x800), ==,
                     UINT64_C(0xaaaaaaaa55555555));
-    qtest_quit(t.qts);
-    g_assert_cmpint(unlink(storage), ==, 0);
+    release_tigon_guest(t.qts, -1, storage);
 }
 
 static void test_direct_then_page_dma_readback(void)
@@ -1646,26 +1733,13 @@ static void test_wide_64bit_dma_write(void)
         { 0x62, 0x5b, 0x54, 0x4d, 0x46, 0x3f, 0x38, 0x31,
           0x9a, 0x93, 0x8c, 0x85, 0x7e, 0x77, 0x70, 0x69 },
     };
-    g_autofree char *storage = NULL;
-    g_autoptr(GError) error = NULL;
+    char *storage = NULL;
     Tigon t = { .placement = &p };
     uint8_t source[16], seen[16];
     const uint64_t iova = UINT64_C(0xa9800000004d4000);
     uint32_t device;
-    int fd;
 
-    fd = g_file_open_tmp("sn1-option-tigon-wide64-XXXXXX", &storage, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(fd, >=, 0);
-    g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
-    g_assert_cmpint(close(fd), ==, 0);
-    t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
-        ",expansion-storage.0=expansion-enclosure=cfg "
-        "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
-        "-drive if=none,id=cfg,file=%s,format=raw "
-        "-device tigon,bus=%s,addr=%u,mac=" MAC,
-        prom_path, storage, bus_names[p.head], p.device);
+    acquire_tigon_guest(&t, &p, NULL, "", &storage);
     setup_routes(&t);
     setup_card(&t);
     device = cpu_readl(t.qts, t.pio_cpu, t.head + 0x20c);
@@ -1695,8 +1769,7 @@ static void test_wide_64bit_dma_write(void)
         g_assert_cmpmem(seen, sizeof(seen), expected[bit19],
                         sizeof(expected[bit19]));
     }
-    qtest_quit(t.qts);
-    g_assert_cmpint(unlink(storage), ==, 0);
+    release_tigon_guest(t.qts, -1, storage);
 }
 
 static void test_expansion_direct_channel_bytes(void)
@@ -1719,25 +1792,11 @@ static void test_expansion_direct_channel_bytes(void)
         0x0f, 0xfe, 0xed, 0xdc, 0xcb, 0xba, 0xa9, 0x98,
     };
     uint8_t guard[24], seen[24];
-    g_autofree char *storage = NULL;
-    g_autoptr(GError) error = NULL;
+    char *storage = NULL;
     Tigon t = { .placement = &p };
     uint32_t device;
-    int fd;
 
-    fd = g_file_open_tmp("sn1-option-tigon-direct-placement-XXXXXX",
-                         &storage, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(fd, >=, 0);
-    g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
-    g_assert_cmpint(close(fd), ==, 0);
-    t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
-        ",expansion-storage.0=expansion-enclosure=cfg "
-        "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
-        "-drive if=none,id=cfg,file=%s,format=raw "
-        "-device tigon,bus=%s,addr=%u,mac=" MAC,
-        prom_path, storage, bus_names[p.head], p.device);
+    acquire_tigon_guest(&t, &p, NULL, "", &storage);
     setup_routes(&t);
     setup_card(&t);
     g_assert_cmphex(reg_read(&t, TI_PCI_STATE) & TI_PCI_32BIT_BUS, ==, 0);
@@ -1843,8 +1902,7 @@ static void test_expansion_direct_channel_bytes(void)
     memory_read(&t, 0, 0x4d4800 - 4, seen, sizeof(seen));
     g_assert_cmpmem(seen + 4, sizeof(source), source, sizeof(source));
     acknowledge(&t);
-    qtest_quit(t.qts);
-    g_assert_cmpint(unlink(storage), ==, 0);
+    release_tigon_guest(t.qts, -1, storage);
 }
 
 static void test_generic_wide_64bit_dma_write(void)
@@ -1898,7 +1956,8 @@ static void test_generic_wide_64bit_dma_write(void)
     for (unsigned i = 0; i < G_N_ELEMENTS(cases); i++) {
         const Placement p = { .head = cases[i].head,
                               .device = cases[i].slot, .destination = 0 };
-        g_autofree char *storage = NULL;
+        bool pooled = (p.head == 2 && p.device == 2 && i != 0);
+        char *storage = NULL;
         g_autofree char *trace_path = NULL;
         g_autofree char *trace_arg = NULL;
         g_autofree char *trace = NULL;
@@ -1909,30 +1968,44 @@ static void test_generic_wide_64bit_dma_write(void)
         uint64_t iova = cases[i].direct32 ? UINT64_C(0x804d4000)
                         : cases[i].bit55 ? UINT64_C(0xa9800000004d4000)
                                          : UINT64_C(0xa9000000004d4000);
-        int fd = g_file_open_tmp("sn1-generic-wide64-XXXXXX", &storage,
-                                 &error);
 
-        g_assert_no_error(error);
-        g_assert_cmpint(fd, >=, 0);
-        g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
-        g_assert_cmpint(close(fd), ==, 0);
         if (i == 0) {
-            fd = g_file_open_tmp("sn1-generic-wide64-trace-XXXXXX",
-                                 &trace_path, &error);
+            int fd = g_file_open_tmp("sn1-generic-wide64-trace-XXXXXX",
+                                     &trace_path, &error);
             g_assert_no_error(error);
             g_assert_cmpint(fd, >=, 0);
             g_assert_cmpint(close(fd), ==, 0);
             trace_arg = g_strdup_printf(
                 "-trace enable=sgi_xbridge_dma_packet,file=%s", trace_path);
         }
-        t.qts = qtest_initf(
-            "-M origin300,topology=" TOPOLOGY
-            ",expansion-storage.0=expansion-enclosure=cfg "
-            "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
-            "-drive if=none,id=cfg,file=%s,format=raw "
-            "-device sgi-bridge-dma-test,bus=%s,addr=%u %s",
-            prom_path, storage, bus_names[p.head], p.device,
-            trace_arg ? trace_arg : "");
+        if (pooled) {
+            if (!pool_dma_h2_d2) {
+                pool_dma_h2_d2_storage =
+                    create_storage_file("sn1-generic-wide64-pool-XXXXXX");
+                pool_dma_h2_d2 = qtest_initf(
+                    "-M origin300,topology=" TOPOLOGY
+                    ",expansion-storage.0=expansion-enclosure=cfg "
+                    "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
+                    "-drive if=none,id=cfg,file=%s,format=raw "
+                    "-device sgi-bridge-dma-test,bus=%s,addr=%u",
+                    prom_path, pool_dma_h2_d2_storage,
+                    bus_names[p.head], p.device);
+            } else {
+                qtest_system_reset(pool_dma_h2_d2);
+            }
+            t.qts = pool_dma_h2_d2;
+            qtest_writeb(t.qts, HUB_ECC + (0x4d4000 / 8 ^ 7), 0);
+        } else {
+            storage = create_storage_file("sn1-generic-wide64-XXXXXX");
+            t.qts = qtest_initf(
+                "-M origin300,topology=" TOPOLOGY
+                ",expansion-storage.0=expansion-enclosure=cfg "
+                "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
+                "-drive if=none,id=cfg,file=%s,format=raw "
+                "-device sgi-bridge-dma-test,bus=%s,addr=%u %s",
+                prom_path, storage, bus_names[p.head], p.device,
+                trace_arg ? trace_arg : "");
+        }
         setup_routes(&t);
         if (cases[i].bad_iova) {
             iova = cases[i].bad_iova;
@@ -2019,7 +2092,11 @@ static void test_generic_wide_64bit_dma_write(void)
                 }
             }
         }
-        qtest_quit(t.qts);
+        if (!pooled) {
+            qtest_quit(t.qts);
+            g_assert_cmpint(unlink(storage), ==, 0);
+            g_free(storage);
+        }
         if (trace_path) {
             unsigned writes = 0, reads = 0;
             char **lines;
@@ -2046,14 +2123,13 @@ static void test_generic_wide_64bit_dma_write(void)
             g_assert_cmpuint(reads, ==, 1);
             g_assert_cmpint(unlink(trace_path), ==, 0);
         }
-        g_assert_cmpint(unlink(storage), ==, 0);
     }
 }
 
 static void test_traffic(const void *opaque)
 {
     const Placement *p = opaque;
-    g_autofree char *storage = NULL;
+    char *storage = NULL;
     g_autofree char *trace_path = NULL;
     g_autofree char *trace_arg = NULL;
     g_autoptr(GError) error = NULL;
@@ -2077,37 +2153,27 @@ static void test_traffic(const void *opaque)
     uint32_t length;
     uint64_t address;
     uint32_t gib = p->gib_offset ? p->gib_offset : GIB;
-    int fd, sv[2];
+    int sv = -1;
     unsigned other = 1 - p->destination;
 
-    fd = g_file_open_tmp("sn1-option-tigon-storage-XXXXXX", &storage, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(fd, >=, 0);
-    g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
-    g_assert_cmpint(close(fd), ==, 0);
-    g_assert_cmpint(socketpair(PF_UNIX, SOCK_STREAM, 0, sv), ==, 0);
     if (p->trace_dma) {
-        fd = g_file_open_tmp("sn1-option-tigon-trace-XXXXXX", &trace_path,
-                             &error);
+        int fd = g_file_open_tmp("sn1-option-tigon-trace-XXXXXX", &trace_path,
+                                 &error);
         g_assert_no_error(error);
         g_assert_cmpint(fd, >=, 0);
         g_assert_cmpint(close(fd), ==, 0);
         trace_arg = g_strdup_printf("-trace enable=tigon_dma,file=%s",
                                     trace_path);
     }
-    t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
-        ",expansion-storage.0=expansion-enclosure=cfg "
-        "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
-        "-drive if=none,id=cfg,file=%s,format=raw "
-        "-netdev socket,id=n0,fd=%d -device tigon,bus=%s,addr=%u,"
-        "netdev=n0,mac=" MAC " %s",
-        prom_path, storage, sv[1], bus_names[p->head], p->device,
-        trace_arg ? trace_arg : "");
-    close(sv[1]);
-    socket_timeout(sv[0]);
+    acquire_tigon_guest(&t, p, &sv, trace_arg ? trace_arg : "", &storage);
     setup_routes(&t);
     setup_card(&t);
+    if (t.qts == pool_h0_d1.qts || t.qts == pool_h2_d1.qts) {
+        zero_region(&t, 0x01a00000, 0x490);
+        zero_region(&t, RX_BUF, 0x2000);
+        zero_region(&t, TX_BUF, 0x2000);
+        zero_region(&t, TX_FAULT_DESC, 16);
+    }
     setup_rings(&t, gib);
     if (p->swap_clear) {
         g_assert_cmphex(reg_read(&t, TI_PCI_STATE) & TI_PCI_32BIT_BUS,
@@ -2203,9 +2269,9 @@ static void test_traffic(const void *opaque)
         memory_word(&t, TX_RING + 8, (tx_len << 16) | TI_BDFLAG_END);
     }
     reg_write(&t, TI_MB_SENDPROD_IDX, 1);
-    g_assert_cmpint(recv(sv[0], &length, sizeof(length), MSG_WAITALL), ==, 4);
+    g_assert_cmpint(recv(sv, &length, sizeof(length), MSG_WAITALL), ==, 4);
     g_assert_cmpuint(ntohl(length), ==, tx_len);
-    g_assert_cmpint(recv(sv[0], received, tx_len, MSG_WAITALL), ==, tx_len);
+    g_assert_cmpint(recv(sv, received, tx_len, MSG_WAITALL), ==, tx_len);
     if (memcmp(received, tx, tx_len)) {
         g_autoptr(GString) expected = g_string_new(NULL);
         g_autoptr(GString) actual = g_string_new(NULL);
@@ -2247,9 +2313,7 @@ static void test_traffic(const void *opaque)
     expect_interrupt(&t, true);
     acknowledge(&t);
     if (p->tx_only) {
-        qtest_quit(t.qts);
-        close(sv[0]);
-        g_assert_cmpint(unlink(storage), ==, 0);
+        release_tigon_guest(t.qts, sv, storage);
         return;
     }
 
@@ -2276,13 +2340,13 @@ receive:
     memory_word(&t, STD_RX_RING + 12, TI_BDTYPE_RECV_BD << 16);
     reg_write(&t, TI_MB_STDRXPROD_IDX, 1);
     length = htonl(rx_len);
-    g_assert_cmpint(send(sv[0], &length, sizeof(length), 0), ==, 4);
-    g_assert_cmpint(send(sv[0], rx, rx_len, 0), ==, rx_len);
-    for (unsigned attempt = 0; attempt < 200; attempt++) {
+    g_assert_cmpint(send(sv, &length, sizeof(length), 0), ==, 4);
+    g_assert_cmpint(send(sv, rx, rx_len, 0), ==, rx_len);
+    for (unsigned attempt = 0; attempt < 4000; attempt++) {
         if (read_memory_word(&t, RETURN_PROD) != 0) {
             break;
         }
-        g_usleep(5000);
+        g_usleep(250);
         qtest_clock_step(t.qts, 50000);
     }
     g_assert_cmphex(read_memory_word(&t, RETURN_PROD), ==, 1);
@@ -2308,9 +2372,7 @@ receive:
                         0x738495a6);
         g_assert_cmphex(read_memory_word(&t, RETURN_PROD + 4), ==,
                         0xb6c7d8e9);
-        qtest_quit(t.qts);
-        close(sv[0]);
-        g_assert_cmpint(unlink(storage), ==, 0);
+        release_tigon_guest(t.qts, sv, storage);
         return;
     }
     memory_read(&t, p->destination, rx_buf, received, rx_len);
@@ -2347,7 +2409,7 @@ receive:
     g_test_message("%s device%u -> NASID%u TX/RX bytes, ring DMA, "
                    "IRQ isolation OK",
                    bus_names[p->head], p->device, p->destination * 2);
-    qtest_quit(t.qts);
+    release_tigon_guest(t.qts, sv, storage);
     if (p->trace_dma) {
         g_autofree char *trace = NULL;
 
@@ -2363,8 +2425,6 @@ receive:
             "frame write 0xa100000000280008 8 bytes result 0"));
         g_assert_cmpint(unlink(trace_path), ==, 0);
     }
-    close(sv[0]);
-    g_assert_cmpint(unlink(storage), ==, 0);
 }
 
 static void test_wide_selector(const void *opaque)
@@ -2372,25 +2432,11 @@ static void test_wide_selector(const void *opaque)
     const WideSelector *selector = opaque;
     const Placement p = { .head = 0, .device = 1, .destination = 0,
                           .swap_clear = true, .gib_offset = 0x01a00000 };
-    g_autofree char *storage = NULL;
-    g_autoptr(GError) error = NULL;
+    char *storage = NULL;
     Tigon t = { .placement = &p };
     uint8_t event[8];
-    int fd;
 
-    fd = g_file_open_tmp("sn1-option-tigon-selector-XXXXXX", &storage,
-                         &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(fd, >=, 0);
-    g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
-    g_assert_cmpint(close(fd), ==, 0);
-    t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
-        ",expansion-storage.0=expansion-enclosure=cfg "
-        "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
-        "-drive if=none,id=cfg,file=%s,format=raw "
-        "-device tigon,bus=%s,addr=%u,mac=" MAC,
-        prom_path, storage, bus_names[p.head], p.device);
+    acquire_tigon_guest(&t, &p, NULL, "", &storage);
     setup_routes(&t);
     setup_card(&t);
     setup_rings(&t, p.gib_offset);
@@ -2420,31 +2466,17 @@ static void test_wide_selector(const void *opaque)
     g_assert_cmphex(read_memory_word(&t, EVENT_RING + 8), ==, 0x1728394a);
     g_assert_cmphex(read_memory_word(&t, EVENT_PROD - 4), ==, 0x4a392817);
     g_assert_cmphex(read_memory_word(&t, EVENT_PROD + 4), ==, 0x8d7c6b5a);
-    qtest_quit(t.qts);
-    g_assert_cmpint(unlink(storage), ==, 0);
+    release_tigon_guest(t.qts, -1, storage);
 }
 
 static void test_wide_faulted_tail(void)
 {
     const Placement p = { .head = 0, .device = 1, .destination = 0,
                           .swap_clear = true };
-    g_autofree char *storage = NULL;
-    g_autoptr(GError) error = NULL;
+    char *storage = NULL;
     Tigon t = { .placement = &p };
-    int fd;
 
-    fd = g_file_open_tmp("sn1-option-tigon-tail-XXXXXX", &storage, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(fd, >=, 0);
-    g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
-    g_assert_cmpint(close(fd), ==, 0);
-    t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
-        ",expansion-storage.0=expansion-enclosure=cfg "
-        "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
-        "-drive if=none,id=cfg,file=%s,format=raw "
-        "-device tigon,bus=%s,addr=%u,mac=" MAC,
-        prom_path, storage, bus_names[p.head], p.device);
+    acquire_tigon_guest(&t, &p, NULL, "", &storage);
     setup_routes(&t);
     setup_card(&t);
     setup_rings(&t, GIB);
@@ -2471,8 +2503,7 @@ static void test_wide_faulted_tail(void)
     reg_write(&t, TI_MB_SENDPROD_IDX, 1);
     g_assert_cmphex(read_memory_word(&t, TX_CONS), ==, 0);
     g_assert_cmphex(read_memory_word(&t, EVENT_PROD), ==, 1);
-    qtest_quit(t.qts);
-    g_assert_cmpint(unlink(storage), ==, 0);
+    release_tigon_guest(t.qts, -1, storage);
 }
 
 static void check_mem64_write_lifecycle(Tigon *t, uint64_t mem64,
@@ -2665,23 +2696,10 @@ static void test_pci_state_width_migration(void)
 static void test_pci_state_width(void)
 {
     const Placement p = { .head = 2, .device = 1, .destination = 1 };
-    g_autofree char *storage = NULL;
-    g_autoptr(GError) error = NULL;
+    char *storage = NULL;
     Tigon t = { .placement = &p };
-    int fd;
 
-    fd = g_file_open_tmp("sn1-option-tigon-width-XXXXXX", &storage, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(fd, >=, 0);
-    g_assert_cmpint(ftruncate(fd, 16 * 1024 * 1024), ==, 0);
-    g_assert_cmpint(close(fd), ==, 0);
-    t.qts = qtest_initf(
-        "-M origin300,topology=" TOPOLOGY
-        ",expansion-storage.0=expansion-enclosure=cfg "
-        "-cpu R14000 -smp 4 -m 1G -bios %s -nodefaults -display none "
-        "-drive if=none,id=cfg,file=%s,format=raw "
-        "-device tigon,bus=%s,addr=%u,mac=" MAC,
-        prom_path, storage, bus_names[p.head], p.device);
+    acquire_tigon_guest(&t, &p, NULL, "", &storage);
     setup_routes(&t);
     setup_card(&t);
     g_assert_cmphex(reg_read(&t, TI_PCI_STATE) & TI_PCI_32BIT_BUS, ==, 0);
@@ -2692,8 +2710,7 @@ static void test_pci_state_width(void)
     setup_routes(&t);
     setup_card(&t);
     g_assert_cmphex(reg_read(&t, TI_PCI_STATE) & TI_PCI_32BIT_BUS, ==, 0);
-    qtest_quit(t.qts);
-    g_assert_cmpint(unlink(storage), ==, 0);
+    release_tigon_guest(t.qts, -1, storage);
 }
 
 int main(int argc, char **argv)
@@ -2882,6 +2899,7 @@ int main(int argc, char **argv)
     qtest_add_func("/sn1/option-tigon/mem64-failed-read",
                    test_mem64_failed_read);
     result = g_test_run();
+    close_pooled_guests();
     g_assert_cmpint(unlink(prom_path), ==, 0);
     g_free(prom_path);
     return result;
