@@ -138,6 +138,12 @@ int sgi_cobalt_gpu_phases(IrisEngine *h, uint64_t *out);
 int sgi_cobalt_set_plane(IrisEngine *h, const uint32_t *words, size_t n);
 
 /*
+ * Before the CPU composes the plane from guest RAM: wait until the pages
+ * queued draws store to are drawn.
+ */
+int sgi_cobalt_settle_stale(IrisEngine *h);
+
+/*
  * Frames the GPU back end has composed for a display so far. ERROR where
  * there is no GPU back end.
  */

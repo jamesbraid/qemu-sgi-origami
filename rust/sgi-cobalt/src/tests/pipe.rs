@@ -984,6 +984,42 @@ fn an_upload_into_a_sampled_texture_does_not_wait_for_the_draw_sampling_it() {
     assert!(screen(&r) == want, "the draw sampled the uploaded texels");
 }
 
+/// Arsenic's CPU compose reads guest RAM with no window: its settle waits while the stale record
+/// holds pages, so the queued pixels are there when it returns.
+#[test]
+fn a_scan_out_settle_waits_for_the_pixels_a_completed_marker_left_queued() {
+    let mut rig = Rig::new();
+    rig.draw_on_pool(2);
+    rig.e.no_help();
+    let map = rig.e.share_map();
+    let tile = rig.ram.tile.clone().unwrap();
+    let mut r = PipeRig::from(rig);
+    let a = r.node(&fill(1, 1, 1), 0);
+    let b = r.node(&fill(2, 5, 5), LINK_INTERRUPT);
+    tile.gate.store(true, Relaxed);
+    r.start(a);
+    for _ in 0..30_000 {
+        if !r.owned(b) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        !r.owned(b) && r.get(5, 5) == 0,
+        "no completion with its draw queued"
+    );
+    let (f, stale) = (r.p.front.clone(), map.stale());
+    let compose = std::thread::spawn(move || f.settle_stale(&stale, WAIT));
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        !compose.is_finished(),
+        "the settle returned with pixels queued"
+    );
+    tile.gate.store(false, Relaxed);
+    assert!(compose.join().unwrap());
+    assert_eq!((r.get(1, 1), r.get(5, 5)), (1, 2));
+}
+
 /// An upload into a texture a queued draw reads from the guest's bytes (no decoded copy) waits for
 /// that draw, which shows the texels it was queued with.
 #[test]

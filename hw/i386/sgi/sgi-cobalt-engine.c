@@ -705,6 +705,16 @@ static void cobalt_display_quiesce(void *opaque)
     }
 }
 
+/* The CPU's compose reads guest RAM: queued pixels land first. */
+static void cobalt_display_settle(void *opaque)
+{
+    SGICobaltEngineState *s = opaque;
+
+    if (s->engine) {
+        sgi_cobalt_settle_stale(s->engine);
+    }
+}
+
 static const SGIArsenicGpu cobalt_display_ops = {
     .usable = cobalt_display_usable,
     .compose = cobalt_display_compose,
@@ -836,6 +846,8 @@ static void cobalt_realize(DeviceState *dev, Error **errp)
             sgi_arsenic_set_gpu(s->display, s->gpu_dev, &cobalt_display_ops,
                                 s);
         }
+    } else if (s->display) {
+        sgi_arsenic_set_settle(s->display, cobalt_display_settle, s);
     }
 }
 
@@ -844,6 +856,9 @@ static void cobalt_unrealize(DeviceState *dev)
     SGICobaltEngineState *s = SGI_COBALT_ENGINE(dev);
 
     qemu_del_vm_change_state_handler(s->vm_state);
+    if (s->display && !s->gpu_dev) {
+        sgi_arsenic_set_settle(s->display, NULL, NULL);
+    }
     if (s->gpu_dev) {
         sgi_gpu_remove_release(&s->release);
     }

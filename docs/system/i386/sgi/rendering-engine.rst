@@ -1489,7 +1489,10 @@ accesses. The shell waits for the thread when the guest stops, on reset, before
 the engine's state is saved or loaded, and for the GPU back end's test hooks.
 The screen dump does not wait: Arsenic reads guest RAM while the thread may
 still draw, so a dump taken during a frame may show part of it
-(*approximation*).
+(*approximation*). With the CPU rasteriser it first waits for the processor
+when a queued job still has pixels to store, as a window access does (see the
+command processor below), so the frame it reads is not torn by draws whose
+completion the guest has already seen.
 
 The thread never asks QEMU which RAM the CPU wrote. A GPU back end that holds
 copies of RAM pages reads the guest's copy of every page a batch needs and
@@ -1713,7 +1716,7 @@ every CPU access to a render target behind a finish or sync node and the
 drivers reach tile memory through the windows (*software expectation*, as for
 the GPU back end), so a guest that keeps to it reads the drawn pixels.
 Completing before the drawing is the *approximation*: a read by any other path
-(a debugger, a monitor command, Arsenic's scan-out) can see a frame part drawn,
+(a debugger or a monitor command) can see a frame part drawn,
 and a tile thread that panics after a completion faults the engine with that
 completion already out. A tile job does not otherwise fail once queued: it
 stores only to RAM the pool has mapped, or notes a pixel it cannot reach. The
