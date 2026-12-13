@@ -549,6 +549,7 @@ include/hw/display/psitech-rad4-regs.h
 include/hw/display/sgi-gpu-board.h
 include/hw/display/sgi-gpu-engine.h
 include/hw/display/sgi-gpu-kona.h
+include/hw/display/sgi-gpu-overlay.h
 include/hw/display/sgi-gpu-scanout.h
 include/hw/display/sgi-gpu-vpro.h
 include/hw/display/sgi-gpu.h

@@ -1613,36 +1613,47 @@ static const SGIScanoutGpuOps fake_gpu_ops = {
     .quiesce = fake_gpu_quiesce,
 };
 
-/* The GPU lend is off while a window is on, picked up at the retrace. */
+/* A window leaves the GPU lend on; the maps are what the CPU resolve shows. */
 static void test_overlay_lend(void)
 {
+    static const int32_t x_crop[8] = { -1, -1, 0, 1, 2, 3, -1, -1 };
+    static const int32_t y_crop[6] = { -1, 0, 1, -1, -1, -1 };
+    static const int32_t x_near[8] = { 0, 0, 0, 0, 1, 1, 1, 1 };
+    static const int32_t y_near[6] = { 0, 0, 0, 1, 1, 1 };
+    static const uint32_t px[4] = { 0x102030, 0x102030, 0x102030, 0x102030 };
+    SGIOverlayWindow win[SGI_OVERLAY_WINDOWS];
+    int32_t xmap[SGI_OVERLAY_WINDOWS * 8], ymap[SGI_OVERLAY_WINDOWS * 6];
     Head *h = head_new(false);
     SGIScanout *s = &h->scanout;
-    static const uint32_t px[1] = { 0x102030 };
     OvlTest o = { 0 };
 
     virtual_ns = 0;
     sgi_scanout_set_mode(s, &(SGIScanoutMode) {
         .width = 8, .height = 6, .frame_clocks = 16667, .clock_hz = 1000000,
     });
-    g_assert_false(sgi_scanout_gpu_lendable(s));
     sgi_scanout_set_gpu(s, &fake_gpu_ops, NULL);
-    g_assert_true(sgi_scanout_gpu_lendable(s));
-
     ovl_attach(&o, s);
-    g_assert_true(sgi_scanout_gpu_lendable(s));
-    o.win[0] = ovl_xrgb(0, 1, 0, 1, px, 1, 1, 1);
+    o.win[0] = ovl_xrgb(2, 6, 1, 3, px, 4, 2, 1);
+    o.win[1] = ovl_xrgb(0, 8, 0, 6, px, 2, 2, 1);
+    o.win[1].scale = SGI_OVERLAY_NEAREST;
     run_to(sgi_scanout_retrace_time(s, 1));
-    g_assert_false(sgi_scanout_gpu_lendable(s));
+    g_assert_true(sgi_scanout_gpu_lendable(s));
+    g_assert_cmpuint(sgi_scanout_overlay_active(s), ==, 2);
+    g_assert_cmpuint(sgi_scanout_overlay_resolve(s, win, xmap, ymap), ==, 2);
+    g_assert_true(win[1].scale == SGI_OVERLAY_NEAREST);
+    g_assert_cmpmem(xmap, sizeof(x_crop), x_crop, sizeof(x_crop));
+    g_assert_cmpmem(ymap, sizeof(y_crop), y_crop, sizeof(y_crop));
+    g_assert_cmpmem(xmap + 8, sizeof(x_near), x_near, sizeof(x_near));
+    g_assert_cmpmem(ymap + 6, sizeof(y_near), y_near, sizeof(y_near));
 
     o.win[0].enable = false;
     run_to(sgi_scanout_retrace_time(s, 2));
+    g_assert_cmpuint(sgi_scanout_overlay_resolve(s, win, xmap, ymap), ==, 1);
+    g_assert_cmpmem(xmap, sizeof(x_near), x_near, sizeof(x_near));
     g_assert_true(sgi_scanout_gpu_lendable(s));
 
-    o.win[0].enable = true;
-    run_to(sgi_scanout_retrace_time(s, 3));
-    g_assert_false(sgi_scanout_gpu_lendable(s));
     sgi_scanout_overlay_unregister(s, &o.provider);
+    g_assert_cmpuint(sgi_scanout_overlay_resolve(s, win, xmap, ymap), ==, 0);
     g_assert_true(sgi_scanout_gpu_lendable(s));
     head_free(h);
 }

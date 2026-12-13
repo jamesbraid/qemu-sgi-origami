@@ -9,8 +9,8 @@
  * retrace, so it must be cheap and must not flip buffers on each call. An
  * enabled window's frame replaces the graphics pixels it covers in the
  * rectangle, under the cursor; the graphics show where it does not. Later
- * windows lie over earlier ones. While any window is on, the head stops
- * lending its GPU picture and viewers get CPU frames.
+ * windows lie over earlier ones. A head that lends its GPU picture has them
+ * drawn into it (sgi_scanout_overlay_resolve()).
  *
  * Main loop only. The scan-out keeps no copy of a frame: its data must stay
  * valid, and the part the scan-out reads unchanged, until the next call to

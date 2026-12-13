@@ -11,6 +11,7 @@
 #include "qemu/log.h"
 #include "qemu/timer.h"
 #include "hw/display/sgi/gpu-lend.h"
+#include "hw/display/sgi-gpu-overlay.h"
 
 #define SGL_FRAMES 32
 
@@ -37,6 +38,8 @@ struct SgiGpuLend {
     void *opaque;
     SglFrame frame[SGL_FRAMES];
     bool verify;
+    SgiGpuOverlay *overlay;         /* made when a window first opens */
+    bool overlay_failed;
     QEMUTimer *open_timer;          /* waits for the device to finish opening */
     unsigned verified, differing;   /* frames compared, words that differed */
 };
@@ -183,6 +186,80 @@ static void sgl_verified_done(void *opaque, bool ok)
     g_free(v);
 }
 
+/* The overlay windows' pass over a composed frame, after the board's compose. */
+typedef struct SglOverlay {
+    SgiGpuLend *g;
+    SgiGpuOverlayJob *job;
+    SgiGpuFrame *frame;
+    void (*done)(void *opaque, bool ok);
+    void *done_opaque;
+} SglOverlay;
+
+/* On the board's worker thread: draw the windows over what it composed. */
+static void sgl_overlay_done(void *opaque, bool ok)
+{
+    SglOverlay *o = opaque;
+
+    if (ok && sgi_gpu_overlay_run(o->g->overlay, o->job, o->frame, o->done,
+                                  o->done_opaque)) {
+        g_free(o);
+        return;
+    }
+    if (!ok) {
+        sgi_gpu_overlay_job_free(o->job);
+    }
+    o->done(o->done_opaque, false);
+    g_free(o);
+}
+
+static SgiGpuOverlay *sgl_overlay(SgiGpuLend *g)
+{
+    if (!g->overlay && !g->overlay_failed && sgi_gpu_ready(g->gpu)) {
+        g->overlay = sgi_gpu_overlay_new(g->gpu);
+        g->overlay_failed = !g->overlay;
+    }
+    return g->overlay;
+}
+
+/*
+ * Copy the windows now on screen into o->job: the frames' data lasts only
+ * until the scanout's next pull. 0: none show; -1: they cannot be drawn.
+ */
+static int sgl_overlay_prepare(SgiGpuLend *g, SglOverlay *o)
+{
+    uint32_t w = g->so->mode.width, h = g->so->mode.height;
+    SGIOverlayWindow ow[SGI_OVERLAY_WINDOWS];
+    SgiGpuOverlayWindow win[SGI_OVERLAY_WINDOWS];
+    g_autofree int32_t *xmap = g_new(int32_t, SGI_OVERLAY_WINDOWS * w);
+    g_autofree int32_t *ymap = g_new(int32_t, SGI_OVERLAY_WINDOWS * h);
+    unsigned n = sgi_scanout_overlay_resolve(g->so, ow, xmap, ymap);
+
+    QEMU_BUILD_BUG_ON(SGI_OVERLAY_X8R8G8B8 != 0 || SGI_OVERLAY_B8G8R8 != 1 ||
+                      SGI_OVERLAY_CBYCRY8 != 2 || SGI_OVERLAY_YUV422P != 3);
+    for (unsigned i = 0; i < n; i++) {
+        if (ow[i].frame.stride > UINT32_MAX) {
+            return -1;
+        }
+        win[i] = (SgiGpuOverlayWindow) {
+            .generation = ow[i].frame.generation,
+            .data = ow[i].frame.data, .cb = ow[i].frame.cb,
+            .cr = ow[i].frame.cr,
+            .xmap = &xmap[i * w], .ymap = &ymap[i * h],
+            .format = ow[i].frame.format,
+            .width = ow[i].frame.width, .height = ow[i].frame.height,
+            .stride = (uint32_t)ow[i].frame.stride,
+            .depth = ow[i].frame.depth,
+            .left = ow[i].left, .right = ow[i].right,
+            .top = ow[i].top, .bottom = ow[i].bottom,
+        };
+    }
+    if (!n) {
+        return 0;
+    }
+    o->job = sgi_gpu_overlay_prepare(g->overlay, w, h, win, n);
+    return o->job ? 1 : -1;
+}
+
 static bool sgl_ready(void *opaque)
 {
     SgiGpuLend *g = opaque;
@@ -206,6 +283,10 @@ static bool sgl_usable(void *opaque)
 {
     SgiGpuLend *g = opaque;
 
+    /* A window has to be drawn into the picture, which takes the overlay pass. */
+    if (sgi_scanout_overlay_active(g->so) && !sgl_overlay(g)) {
+        return false;
+    }
     return g->board->usable(g->opaque);
 }
 
@@ -216,6 +297,8 @@ static bool sgl_compose(void *opaque, uint32_t id,
     SgiGpuLend *g = opaque;
     SglFrame *slot = sgl_frame(g, id);
     SglVerify *v = NULL;
+    SglOverlay *o = NULL;
+    int made;
 
     if (!slot) {
         return false;
@@ -236,7 +319,30 @@ static bool sgl_compose(void *opaque, uint32_t id,
         done = sgl_verified_done;
         done_opaque = v;
     }
+    if (sgi_scanout_overlay_active(g->so)) {
+        o = g_new0(SglOverlay, 1);
+        made = sgl_overlay(g) ? sgl_overlay_prepare(g, o) : -1;
+        if (made > 0) {
+            *o = (SglOverlay) { g, o->job, slot->frame, done, done_opaque };
+            done = sgl_overlay_done;
+            done_opaque = o;
+        } else {
+            g_free(o);
+            o = NULL;
+            if (made < 0) {
+                if (v) {
+                    g_free(v->expect);
+                    g_free(v);
+                }
+                return false;
+            }
+        }
+    }
     if (!g->board->compose(g->opaque, slot->frame, done, done_opaque)) {
+        if (o) {
+            sgi_gpu_overlay_job_free(o->job);
+            g_free(o);
+        }
         if (v) {
             g_free(v->expect);
             g_free(v);
@@ -251,6 +357,8 @@ static void sgl_quiesce(void *opaque)
     SgiGpuLend *g = opaque;
 
     g->board->quiesce(g->opaque);
+    /* Its done runs the overlay pass, so that is queued by now. */
+    sgi_gpu_overlay_quiesce(g->overlay);
 }
 
 static void sgl_pre_sample(void *opaque, bool cpu, bool gpu)
@@ -301,6 +409,7 @@ void sgi_gpu_lend_free(SgiGpuLend *g)
     if (g->open_timer) {
         timer_free(g->open_timer);
     }
+    sgi_gpu_overlay_free(g->overlay);
     for (unsigned i = 0; i < SGL_FRAMES; i++) {
         if (g->frame[i].id) {
             sgi_gpu_frame_free(g->frame[i].frame);

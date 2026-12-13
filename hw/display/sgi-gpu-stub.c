@@ -8,6 +8,7 @@
 #include "hw/display/sgi-gpu-board.h"
 #include "hw/display/sgi-gpu-vpro.h"
 #include "hw/display/sgi-gpu-scanout.h"
+#include "hw/display/sgi-gpu-overlay.h"
 
 SgiGpu *sgi_gpu_open(void)
 {
@@ -163,6 +164,38 @@ bool sgi_gpu_mgras_scanout_compose(SgiGpuMgrasScanout *sc,
                                    SgiGpuFrame *frame,
                                    void (*done)(void *opaque, bool ok),
                                    void *opaque)
+{
+    return false;
+}
+
+SgiGpuOverlay *sgi_gpu_overlay_new(SgiGpu *gpu)
+{
+    return NULL;
+}
+
+void sgi_gpu_overlay_free(SgiGpuOverlay *ov)
+{
+}
+
+void sgi_gpu_overlay_quiesce(SgiGpuOverlay *ov)
+{
+}
+
+SgiGpuOverlayJob *sgi_gpu_overlay_prepare(SgiGpuOverlay *ov, uint32_t width,
+                                          uint32_t height,
+                                          const SgiGpuOverlayWindow *win,
+                                          uint32_t count)
+{
+    return NULL;
+}
+
+void sgi_gpu_overlay_job_free(SgiGpuOverlayJob *job)
+{
+}
+
+bool sgi_gpu_overlay_run(SgiGpuOverlay *ov, SgiGpuOverlayJob *job,
+                         SgiGpuFrame *frame,
+                         void (*done)(void *opaque, bool ok), void *opaque)
 {
     return false;
 }

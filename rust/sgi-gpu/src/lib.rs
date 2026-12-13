@@ -14,6 +14,7 @@ mod frame;
 #[cfg(all(test, any(target_os = "linux", windows)))]
 mod frame_viewer_test;
 mod kona;
+mod overlay;
 mod scanout;
 mod scanout_common;
 mod scanout_mgras;
