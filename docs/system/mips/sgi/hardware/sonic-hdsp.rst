@@ -2154,6 +2154,10 @@ code that the loop calls past that end into one-instruction blocks.
 ``dsp56300-join-cached-block.patch`` ends a block entered part way through
 compiled code, as at an interrupt's return, where the next compiled block
 starts, rather than compiling that code and the blocks after it again.
+``dsp56300-lazy-code-tables.patch`` backs the block cache, single-step
+cache and block-profile table with 1024-word pages allocated on first insert
+instead of dense 0x440000-entry arrays, avoiding ~1.1 GiB of eager resident
+memory across the four DSPs.
 ``dsp56300-callback-exit.patch`` ends a compiled block after any
 instruction whose memory callback raised an interrupt, not only after
 MOVEP, and after an inline REP or the last pass of an inline DO loop
