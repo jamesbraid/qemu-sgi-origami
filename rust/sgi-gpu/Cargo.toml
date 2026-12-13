@@ -52,3 +52,9 @@ objc2-io-surface = "0.3"
 opt-level = 2
 debug = false
 panic = "unwind"
+
+[profile.test-release]
+inherits = "release"
+opt-level = 1
+codegen-units = 16
+debug = false

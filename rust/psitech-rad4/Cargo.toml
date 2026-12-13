@@ -15,3 +15,9 @@ publish = false
 doctest = false
 
 [dependencies]
+
+[profile.test-release]
+inherits = "release"
+opt-level = 1
+codegen-units = 16
+debug = false
