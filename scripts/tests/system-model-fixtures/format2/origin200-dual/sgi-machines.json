@@ -140,6 +140,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 1,
         "clock-hz": 180000000,
@@ -544,6 +545,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 2,
         "clock-hz": 180000000,
@@ -952,6 +954,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 2,
         "clock-hz": 225000000,
@@ -1360,6 +1363,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 4,
         "clock-hz": 270000000,

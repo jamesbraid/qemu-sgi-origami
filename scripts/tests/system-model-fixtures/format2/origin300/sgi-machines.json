@@ -86,6 +86,7 @@
         }
       ],
       "nodes": 1,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 2,
         "clock-hz": 500000000,
@@ -379,6 +380,7 @@
         }
       ],
       "nodes": 1,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 2,
         "clock-hz": 500000000,

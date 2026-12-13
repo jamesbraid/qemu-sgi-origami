@@ -2,7 +2,7 @@
   "format": 4,
   "format_key": "sgi-sn",
   "outputs": {
-    "sgi-machines.json": "c50b41564ea911dca380c80e42d65acea2bb1b31a4b20b843e79d95b11e2d025"
+    "sgi-machines.json": "8058b2f19edf70006e10a6ed1ff74303685f4f12083a3fedda564ee8526d5c30"
   },
   "source_sha256": "d2a03d00880c97375a0dbb70546940b40d42e889129a6df591c190915725036e"
 }

@@ -222,6 +222,10 @@ DEVICES = {
     "indigo-r3000": {"usb": False, "tablet": False},
 }
 
+# The machines that get user networking when the launcher's sockets are
+# private, which the app used to decide by product name.
+PRIVATE_USER_NETWORK = frozenset({"octane", "octane2"})
+
 _ICOUNT_SHIFTS = list(range(11))
 
 

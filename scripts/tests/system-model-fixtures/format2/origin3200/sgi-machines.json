@@ -107,6 +107,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 8,
         "clock-hz": 400000000,
@@ -639,6 +640,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 8,
         "clock-hz": 400000000,
@@ -1169,6 +1171,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 8,
         "clock-hz": 400000000,
@@ -1700,6 +1703,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 8,
         "clock-hz": 500000000,
@@ -2226,6 +2230,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 8,
         "clock-hz": 500000000,
@@ -2750,6 +2755,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 8,
         "clock-hz": 500000000,
@@ -3275,6 +3281,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 8,
         "clock-hz": 600000000,
@@ -3801,6 +3808,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 8,
         "clock-hz": 600000000,
@@ -4325,6 +4333,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 8,
         "clock-hz": 600000000,
@@ -4850,6 +4859,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 8,
         "clock-hz": 800000000,
@@ -5374,6 +5384,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 8,
         "clock-hz": 800000000,
@@ -5896,6 +5907,7 @@
         }
       ],
       "nodes": 2,
+      "private-user-network": false,
       "processor": {
         "cache-mib": 8,
         "clock-hz": 800000000,
