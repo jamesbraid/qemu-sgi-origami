@@ -17,8 +17,24 @@
 
 static const char *selected_profile = "1.5";
 
-static QTestState *start_profile_ram(bool functional, bool migrate_ram,
-                                    const char *extra)
+#define CRIME_INJECT_OPTION \
+    "-device sgi-crime-test-fixture,id=inject,crime=/machine/peripheral/crime"
+
+#ifndef TESTS_CRIME_QTEST_SHIM_H
+typedef struct CrimeMtePoolEntry {
+    bool legacy;
+    bool functional;
+    bool migrate_ram;
+    bool inject;
+    QTestState *qts;
+} CrimeMtePoolEntry;
+
+static CrimeMtePoolEntry crime_mte_pool[16];
+static unsigned crime_mte_pool_len;
+#endif
+
+static QTestState *launch_profile_ram(bool functional, bool migrate_ram,
+                                      const char *extra)
 {
     QTestState *s = qtest_initf("-device memory-transaction-test,id=memtx%s "
         "-M none -cpu R10000 -S -d guest_errors,unimp "
@@ -31,6 +47,98 @@ static QTestState *start_profile_ram(bool functional, bool migrate_ram,
     qtest_sysbus_mmio_map(s, "/machine/peripheral/crime", 0, BASE);
     return s;
 }
+
+#ifdef TESTS_CRIME_QTEST_SHIM_H
+/* In-process replay discards shim_states on skip and needs fresh pairs. */
+static QTestState *start_profile_ram(bool functional, bool migrate_ram,
+                                     const char *extra)
+{
+    return launch_profile_ram(functional, migrate_ram, extra);
+}
+
+static void release_profile(QTestState *s)
+{
+    qtest_quit(s);
+}
+
+static void cleanup_profile_pool(void)
+{
+}
+
+static char *mte_migration_uri(const char *path, bool outgoing)
+{
+    g_autofree char *quoted = g_shell_quote(path);
+
+    return g_strdup_printf(outgoing ? "exec:cat > %s" : "exec:cat %s", quoted);
+}
+#else
+static void crime_mte_reset(QTestState *s)
+{
+    g_autoptr(QDict) status = NULL;
+
+    qtest_set_irq_in(s, "/machine/peripheral/crime", "mace", 4, 0);
+    status = qtest_qmp_assert_success_ref(s, "{'execute':'query-status'}");
+    if (g_str_equal(qdict_get_str(status, "status"), "running")) {
+        qtest_qmp_assert_success(s, "{'execute':'stop'}");
+    }
+    qtest_system_reset(s);
+    g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 0);
+}
+
+static QTestState *start_profile_ram(bool functional, bool migrate_ram,
+                                     const char *extra)
+{
+    bool legacy = !strcmp(selected_profile, "legacy-software");
+    bool inject = g_str_equal(extra, CRIME_INJECT_OPTION);
+    CrimeMtePoolEntry *entry;
+    QTestState *s;
+
+    if (extra[0] && !inject) {
+        return launch_profile_ram(functional, migrate_ram, extra);
+    }
+    for (unsigned i = 0; i < crime_mte_pool_len; i++) {
+        entry = &crime_mte_pool[i];
+        if (entry->legacy == legacy && entry->functional == functional &&
+            entry->migrate_ram == migrate_ram && entry->inject == inject) {
+            crime_mte_reset(entry->qts);
+            return entry->qts;
+        }
+    }
+    g_assert_cmpuint(crime_mte_pool_len, <, ARRAY_SIZE(crime_mte_pool));
+    s = launch_profile_ram(functional, migrate_ram, extra);
+    crime_mte_pool[crime_mte_pool_len++] = (CrimeMtePoolEntry) {
+        .legacy = legacy,
+        .functional = functional,
+        .migrate_ram = migrate_ram,
+        .inject = inject,
+        .qts = s,
+    };
+    return s;
+}
+
+static void release_profile(QTestState *s)
+{
+    for (unsigned i = 0; i < crime_mte_pool_len; i++) {
+        if (crime_mte_pool[i].qts == s) {
+            return;
+        }
+    }
+    qtest_quit(s);
+}
+
+static void cleanup_profile_pool(void)
+{
+    for (unsigned i = 0; i < crime_mte_pool_len; i++) {
+        qtest_quit(crime_mte_pool[i].qts);
+    }
+    crime_mte_pool_len = 0;
+}
+
+static char *mte_migration_uri(const char *path, bool outgoing)
+{
+    return g_strdup_printf("file:%s", path);
+}
+#endif
 
 static QTestState *start_profile(bool functional, const char *extra)
 {
@@ -105,7 +213,7 @@ static void test_clear(void)
             g_assert_cmphex(qtest_readl(s, STATUS) & ~0x3ffffU, ==, 0x1e000000);
         }
     }
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_copy(void)
@@ -130,7 +238,7 @@ static void test_copy(void)
     qtest_memread(s, 0xf000, output + 4083, sizeof(output) - 4083);
     g_assert_cmpmem(output, sizeof(output), input, sizeof(input));
     g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 0);
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_invalid_translation(void)
@@ -156,7 +264,7 @@ static void test_invalid_translation(void)
     qtest_writel(s, MTE + 0x800, CLEAR_A);
     assert_bytes(s, 0x3000, 43, 0);
     assert_bytes(s, 0x302b, 21, 0x6a);
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_migration(void)
@@ -212,8 +320,8 @@ static void test_migration(void)
     for (unsigned i = 0; i < ARRAY_SIZE(readable); i++) {
         g_assert_cmphex(qtest_readl(to, MTE + readable[i]), ==, 0);
     }
-    qtest_quit(from);
-    qtest_quit(to);
+    release_profile(from);
+    release_profile(to);
     g_rmdir(directory);
 }
 
@@ -302,7 +410,7 @@ static void test_registers(void)
     g_assert_cmpint(memtx_writel(s, STATUS, 0), !=, MEMTX_OK);
     g_assert_cmpint(memtx_readl(s, STATUS + 4, &w), !=, MEMTX_OK);
     assert_stopped(s);
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_translation_and_commit(void)
@@ -343,7 +451,7 @@ static void test_translation_and_commit(void)
     qtest_writel(s, MTE + 0x38, 35);
     qtest_writel(s, MTE + 0x800, 5U << 2);
     assert_bytes(s, 0x17005, 31, 0x5a);
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_rejected_commands(void)
@@ -400,7 +508,7 @@ static void test_rejected_commands(void)
         g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==, mask);
         g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 4);
     }
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_overlap(void)
@@ -433,7 +541,7 @@ static void test_overlap(void)
     g_assert_cmpint(memtx_writel(s, MTE + 0x800, COPY_AB), !=, MEMTX_OK);
     assert_bytes(s, 0xb000, 4096, 0x82);
     assert_stopped(s);
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static QTestState *start_banked(bool approximation)
@@ -494,7 +602,7 @@ static void test_healthy_memory(void)
     g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==, legacy ? 0 : 1U << 26);
     g_assert_cmphex(qtest_readq(s, BASE + 0x258), ==, 0x12345);
     assert_stopped(s);
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_banked_views(void)
@@ -526,7 +634,7 @@ static void test_banked_views(void)
     assert_bytes(s, 0x08000000, 33, 0x93);
     qtest_writeq(s, BASE + 0x208, 0x100);
     assert_bytes(s, 0, 33, 0x93);
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_bounds_and_holes(void)
@@ -552,7 +660,7 @@ static void test_bounds_and_holes(void)
     qtest_writel(s, MTE + 0x838, UINT32_MAX);
     g_assert_cmphex(qtest_readb(s, 0x9fff), ==, 0x82);
     assert_stopped(s);
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_maximum_interval(void)
@@ -571,7 +679,7 @@ static void test_maximum_interval(void)
         g_assert_cmphex(qtest_readb(s, 0x40000), ==, 0x5a);
         g_assert_cmphex(qtest_readb(s, 0x60000), ==, 0x5a);
     }
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_source_alias(void)
@@ -589,7 +697,7 @@ static void test_source_alias(void)
     qtest_writel(s, MTE + 0x800, COPY_AB | 3);
     assert_bytes(s, 0xb000, 4096, 0x6c);
     assert_bytes(s, 0xf000, 4096, 0x6c);
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void wait_migration_failed(QTestState *s)
@@ -617,8 +725,9 @@ static void test_migration_policy(gconstpointer data)
         g_dir_make_tmp("crime-mte-policy-XXXXXX", &error);
     g_autofree char *socket = NULL;
     g_autofree char *uri = NULL;
-    QTestState *from = start_profile(source_functional, "");
-    QTestState *to = start_profile(!source_functional, "-incoming defer");
+    QTestState *from = launch_profile_ram(source_functional, true, "");
+    QTestState *to = launch_profile_ram(!source_functional, true,
+                                        "-incoming defer");
 
     g_assert_no_error(error);
     socket = g_build_filename(directory, "migration.sock", NULL);
@@ -629,8 +738,8 @@ static void test_migration_policy(gconstpointer data)
     qtest_qmp_assert_success(from,
         "{'execute':'migrate','arguments':{'uri':%s}}", uri);
     wait_migration_failed(to);
-    qtest_quit(from);
-    qtest_quit(to);
+    release_profile(from);
+    release_profile(to);
     g_rmdir(directory);
 }
 
@@ -643,7 +752,6 @@ static void test_migration_invalid_state(gconstpointer data)
     g_autofree char *directory =
         g_dir_make_tmp("crime-mte-invalid-XXXXXX", &error);
     g_autofree char *path = NULL;
-    g_autofree char *quoted = NULL;
     g_autofree char *outgoing = NULL;
     g_autofree char *incoming = NULL;
     g_autofree char *stream = NULL;
@@ -657,9 +765,8 @@ static void test_migration_invalid_state(gconstpointer data)
 
     g_assert_no_error(error);
     path = g_build_filename(directory, "synthetic.migration", NULL);
-    quoted = g_shell_quote(path);
-    outgoing = g_strdup_printf("exec:cat > %s", quoted);
-    incoming = g_strdup_printf("exec:cat %s", quoted);
+    outgoing = mte_migration_uri(path, true);
+    incoming = mte_migration_uri(path, false);
     if (functional) {
         page_pair(from, 0, 0, 3, 9);
         page_pair(to, 0, 0, 11, 15);
@@ -713,8 +820,8 @@ static void test_migration_invalid_state(gconstpointer data)
         g_assert_cmphex(qtest_readq(to, TLB), ==, 0x8000000b8000000fULL);
     }
     g_assert_cmphex(qtest_readq(to, BASE + 0x18), ==, 1U << 4);
-    qtest_quit(from);
-    qtest_quit(to);
+    release_profile(from);
+    release_profile(to);
     g_unlink(path);
     g_rmdir(directory);
 }
@@ -742,7 +849,7 @@ static void test_diagnostics(void)
     qtest_qmp_assert_success(s, "{'execute':'cont'}");
     g_assert_cmpint(memtx_writel(s, MTE + 0x838, 31), !=, MEMTX_OK);
     assert_stopped(s);
-    qtest_quit(s);
+    release_profile(s);
     g_assert_true(g_file_get_contents(path, &contents, NULL, &error));
     g_assert_no_error(error);
     notice = strstr(contents, "healthy-memory approximation:");
@@ -794,7 +901,7 @@ static void test_translated_code(void)
         g_assert_cmpint(g_get_monotonic_time(), <, deadline);
         g_usleep(1000);
     }
-    qtest_quit(s);
+    release_profile(s);
 }
 
 #define CLIP_TLB 0x150016e0ULL
@@ -840,8 +947,7 @@ static void clip_save(QTestState *s, const char *path,
                        uint8_t bytes[CLIP_STATE_BYTES])
 {
     const char section[] = "sgi-crime/linear-transfer";
-    g_autofree char *quoted = g_shell_quote(path);
-    g_autofree char *uri = g_strdup_printf("exec:cat > %s", quoted);
+    g_autofree char *uri = mte_migration_uri(path, true);
     g_autofree char *stream = NULL;
     gsize length;
     const char *state;
@@ -894,7 +1000,7 @@ static void test_clip_programming(void)
         g_assert_cmphex(ldq_be_p(state + CLIP_STATE_OFFSET + i * 8), ==, 0);
     }
     assert_bytes(s, 0x30000, 64, 0x5a);
-    qtest_quit(s);
+    release_profile(s);
     g_unlink(path);
     g_rmdir(dir);
 }
@@ -934,7 +1040,7 @@ static void test_clip_start_forms(void)
         g_assert_cmphex(qtest_readb(s, b + 254), ==, 0x6c);
         g_assert_cmphex(qtest_readb(s, b + 257), ==, 0x6c);
         g_assert_cmphex(qtest_readl(s, STATUS) & ~0x3ffffU, ==, 0x1e000000);
-        qtest_quit(s);
+        release_profile(s);
     }
 }
 
@@ -979,7 +1085,7 @@ static void test_clip_bitmap(void)
     qtest_writel(s, MTE + 0x18, 0x3c);
     g_assert_cmpint(memtx_writel(s, MTE + 0x870, 0), ==, MEMTX_OK);
     g_assert_cmphex(qtest_readb(s, 0x300ff), ==, 0x3c);
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void clip_stopped(QTestState *s)
@@ -1016,7 +1122,7 @@ static void test_clip_aliases(void)
 
                 g_assert_cmphex(page[i], ==, changed ? 0x80 : 0x5a);
             }
-            qtest_quit(s);
+            release_profile(s);
         }
     }
 }
@@ -1110,7 +1216,7 @@ static void test_clip_failure(void)
                                 changed ? 0x55 : entry ? 0x6c : 0x5a);
             }
         }
-        qtest_quit(s);
+        release_profile(s);
     }
     g_unlink(path);
     g_rmdir(dir);
@@ -1155,7 +1261,7 @@ static void test_clip_accesses(void)
         clip_save(s, path, after);
         g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
     }
-    qtest_quit(s);
+    release_profile(s);
     for (unsigned legacy = 0; legacy < 2; legacy++) {
         for (unsigned functional = 0; functional < 2; functional++) {
             const char *previous = selected_profile;
@@ -1174,7 +1280,7 @@ static void test_clip_accesses(void)
             for (unsigned i = CLIP_STATE_OFFSET; i < CLIP_STATE_BYTES; i++) {
                 g_assert_cmpuint(after[i], ==, 0);
             }
-            qtest_quit(s);
+            release_profile(s);
         }
     }
     g_unlink(path);
@@ -1187,8 +1293,7 @@ static void test_clip_migration(void)
     uint8_t before[CLIP_STATE_BYTES], after[CLIP_STATE_BYTES];
     g_autofree char *dir = g_dir_make_tmp("crime-clip-migrate-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
-    g_autofree char *quoted = g_shell_quote(path);
-    g_autofree char *incoming = g_strdup_printf("exec:cat %s", quoted);
+    g_autofree char *incoming = mte_migration_uri(path, false);
     QTestState *s = start(), *to = start_options("-incoming defer");
 
     clip_entries(entries);
@@ -1214,8 +1319,8 @@ static void test_clip_migration(void)
     }
     assert_bytes(to, 0x30000 + 127 * 512 + 255, 2, 0x80);
     assert_bytes(to, 0x90000 + 255, 2, 0x80);
-    qtest_quit(s);
-    qtest_quit(to);
+    release_profile(s);
+    release_profile(to);
     g_unlink(path);
     g_rmdir(dir);
 }
@@ -1225,8 +1330,7 @@ static void test_clip_invalid_stream(void)
     const char section[] = "sgi-crime/linear-transfer";
     g_autofree char *dir = g_dir_make_tmp("crime-clip-invalid-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
-    g_autofree char *quoted = g_shell_quote(path);
-    g_autofree char *incoming = g_strdup_printf("exec:cat %s", quoted);
+    g_autofree char *incoming = mte_migration_uri(path, false);
 
     for (unsigned fault = 0; fault < 5; fault++) {
         const char *previous = selected_profile;
@@ -1299,8 +1403,8 @@ static void test_clip_invalid_stream(void)
                 assert_bytes(to, new_address, 3, 0x6c);
             }
         }
-        qtest_quit(from);
-        qtest_quit(to);
+        release_profile(from);
+        release_profile(to);
     }
     g_unlink(path);
     g_rmdir(dir);
@@ -1431,7 +1535,7 @@ static void test_tiled_fill_lanes(void)
     for (unsigned i = 0; i < ARRAY_SIZE(fills); i++) {
         tiled_check_clear(s, 3, 127, 73, 128, UINT32_MAX, fills[i], 0x70);
     }
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_tiled_masks(void)
@@ -1451,7 +1555,7 @@ static void test_tiled_masks(void)
                           0xa53c96e1, 0xabcdef01, 0x70);
     }
     tiled_check_clear(s, 503, 127, 573, 128, 0, 0x13579ba5, 0x70);
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_tiled_indexed_bytes(void)
@@ -1477,7 +1581,7 @@ static void test_tiled_indexed_bytes(void)
                             x % 4 == 3 ? values[(x / 4) % 4] : 0xa5);
         }
     }
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_tiled_canvas(void)
@@ -1487,7 +1591,7 @@ static void test_tiled_canvas(void)
     tiled_check_clear(s, 2047, 127, 2048, 128, UINT32_MAX, 0x12345678, 0x70);
     tiled_check_clear(s, 5119, 2046, 5120, 2047, UINT32_MAX, 0x12345678, 0x70);
     tiled_check_clear(s, 8191, 2047, 8191, 2047, UINT32_MAX, 0x12345678, 0x70);
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_tiled_start_forms(void)
@@ -1514,7 +1618,7 @@ static void test_tiled_start_forms(void)
             g_assert_cmphex(actual, ==, expected);
         }
     }
-    qtest_quit(s);
+    release_profile(s);
     g_unlink(path);
     g_rmdir(dir);
 }
@@ -1589,7 +1693,7 @@ static void test_tiled_copy_masks(void)
             g_assert_cmpmem(bytes, sizeof(bytes), expected[row], sizeof(bytes));
         }
     }
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_tiled_failure(void)
@@ -1741,7 +1845,7 @@ static void test_tiled_failure(void)
                                     enabled ? copy ? 0x3c : fill : 0xa5);
                 }
             }
-            qtest_quit(s);
+            release_profile(s);
         }
     }
     g_unlink(path);
@@ -1755,8 +1859,7 @@ static void test_tiled_migration(void)
     const uint8_t lanes[] = { 0x12, 0x34, 0x56, 0x78 };
     g_autofree char *dir = g_dir_make_tmp("crime-tiled-migrate-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
-    g_autofree char *quoted = g_shell_quote(path);
-    g_autofree char *incoming = g_strdup_printf("exec:cat %s", quoted);
+    g_autofree char *incoming = mte_migration_uri(path, false);
     QTestState *s = start(), *to = start_options("-incoming defer");
 
     tiled_map(s, 0, 502, 127, 574, 128);
@@ -1803,8 +1906,8 @@ static void test_tiled_migration(void)
     g_assert_cmphex(qtest_readl(to, MTE + 0x18), ==, 0);
     g_assert_cmphex(qtest_readq(to, 0x15001000), ==, 0);
     g_assert_cmphex(qtest_readb(to, marker), ==, 0x77);
-    qtest_quit(s);
-    qtest_quit(to);
+    release_profile(s);
+    release_profile(to);
     g_unlink(path);
     g_rmdir(dir);
 }
@@ -1832,7 +1935,7 @@ static void test_tiled_profiles(void)
             }
             g_assert_cmpint(memtx_writel(s, MTE + 0x870, 0), ==, MEMTX_ERROR);
             assert_bytes(s, 0x10000, 64, 0x5a);
-            qtest_quit(s);
+            release_profile(s);
         }
     }
 }
@@ -1976,7 +2079,7 @@ static void test_mte_stipple_rotations(void)
         g_assert_cmphex(c.pattern, ==, prepared[i]);
         mte_clear_run(s, &c, 0x70);
     }
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_mte_stipple_masks(void)
@@ -2010,7 +2113,7 @@ static void test_mte_stipple_masks(void)
             mte_clear_run(s, &c, 0x10);
         }
     }
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_mte_stipple_phases(void)
@@ -2040,7 +2143,7 @@ static void test_mte_stipple_phases(void)
         c.mask = UINT32_MAX;
         mte_clear_run(s, &c, 0x70);
     }
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_mte_stipple_starts(void)
@@ -2080,7 +2183,7 @@ static void test_mte_stipple_starts(void)
             }
         }
     }
-    qtest_quit(s);
+    release_profile(s);
     g_unlink(path);
     g_rmdir(dir);
 }
@@ -2138,7 +2241,7 @@ static void test_mte_stipple_rows(void)
             }
         }
     }
-    qtest_quit(s);
+    release_profile(s);
     g_unlink(path);
     g_rmdir(dir);
 }
@@ -2298,7 +2401,7 @@ static void test_mte_stipple_failure(gconstpointer data)
             }
         }
     }
-    qtest_quit(s);
+    release_profile(s);
     g_unlink(path);
     g_rmdir(dir);
 }
@@ -2400,7 +2503,7 @@ static void test_mte_stipple_exclusions(void)
         clip_save(s, path, after);
         g_assert_cmpmem(before, sizeof(before), after, sizeof(after));
     }
-    qtest_quit(s);
+    release_profile(s);
     const char *previous = selected_profile;
 
     for (unsigned legacy = 0; legacy < 2; legacy++) {
@@ -2419,7 +2522,7 @@ static void test_mte_stipple_exclusions(void)
 
                 g_assert_cmphex(value, ==, 0);
             }
-            qtest_quit(s);
+            release_profile(s);
         }
     }
     g_unlink(path);
@@ -2431,8 +2534,7 @@ static void test_mte_stipple_migration(void)
     uint8_t before[CLIP_STATE_BYTES], after[CLIP_STATE_BYTES];
     g_autofree char *dir = g_dir_make_tmp("crime-stipple-migrate-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
-    g_autofree char *quoted = g_shell_quote(path);
-    g_autofree char *incoming = g_strdup_printf("exec:cat %s", quoted);
+    g_autofree char *incoming = mte_migration_uri(path, false);
 
     for (unsigned depth = 0; depth < 3; depth++) {
         QTestState *s = start(), *to = start_options("-incoming defer");
@@ -2504,8 +2606,8 @@ static void test_mte_stipple_migration(void)
         c.x1 = c.x0 + 33 * (1U << depth) - 1;
         c.pattern = 0x80402010;
         mte_clear_run(to, &c, 0x10);
-        qtest_quit(s);
-        qtest_quit(to);
+        release_profile(s);
+        release_profile(to);
     }
     g_unlink(path);
     g_rmdir(dir);
@@ -2604,7 +2706,7 @@ static void test_rgba32_bytes(void)
             mte_clear_run(s, &c, 0x38);
         }
     }
-    qtest_quit(s);
+    release_profile(s);
 }
 
 static void test_rgba32_starts(void)
@@ -2641,7 +2743,7 @@ static void test_rgba32_starts(void)
             g_assert_cmphex(qtest_readb(s, marker), ==, 0x77);
         }
     }
-    qtest_quit(s);
+    release_profile(s);
     g_unlink(path);
     g_rmdir(dir);
 }
@@ -2762,7 +2864,7 @@ static void test_rgba32_failures(void)
                 triggers[n] == 0x70 ? 0 : words[triggers[n] / 8]);
         }
     }
-    qtest_quit(s);
+    release_profile(s);
     g_unlink(path);
     g_rmdir(dir);
 }
@@ -2771,8 +2873,7 @@ static void test_rgba32_migration(void)
 {
     g_autofree char *dir = g_dir_make_tmp("crime-rgba-migrate-XXXXXX", NULL);
     g_autofree char *path = g_build_filename(dir, "state", NULL);
-    g_autofree char *quoted = g_shell_quote(path);
-    g_autofree char *incoming = g_strdup_printf("exec:cat %s", quoted);
+    g_autofree char *incoming = mte_migration_uri(path, false);
     QTestState *from = start(), *to = start_options("-incoming defer");
     MteClear c = rgba32_partial();
     uint8_t before[CLIP_STATE_BYTES], after[CLIP_STATE_BYTES];
@@ -2810,8 +2911,8 @@ static void test_rgba32_migration(void)
             g_assert_cmphex(qtest_readl(to, MTE + i * 8), ==, 0);
         }
     }
-    qtest_quit(from);
-    qtest_quit(to);
+    release_profile(from);
+    release_profile(to);
     g_unlink(path);
     g_rmdir(dir);
 }
@@ -3041,5 +3142,8 @@ int main(int argc, char **argv)
              NULL, NULL, "legacy-software");
     add_case("sgi/crime/mte/rgba32/migration", test_rgba32_migration,
              NULL, NULL, "legacy-software");
-    return g_test_run();
+    int ret = g_test_run();
+
+    cleanup_profile_pool();
+    return ret;
 }
