@@ -91,6 +91,25 @@ typedef enum DisplayShmGpuKind {
     DSHM_GPU_AHB,
 } DisplayShmGpuKind;
 
+/*
+ * Whether handle names an image. An arm64 AHardwareBuffer pointer is tagged in
+ * its top byte, so it reads as negative.
+ */
+static inline bool dshm_gpu_handle_ok(DisplayShmGpuKind kind, int64_t handle)
+{
+    switch (kind) {
+    case DSHM_GPU_DMABUF:
+        return handle >= 0;
+    case DSHM_GPU_AHB:
+        return handle != 0;
+    case DSHM_GPU_IOSURFACE:
+    case DSHM_GPU_WIN32:
+        return handle > 0;
+    default:
+        return false;
+    }
+}
+
 typedef struct DisplayShmGpuSlot {
     DisplayShmGpuKind kind;
     uint32_t width, height, stride, fourcc;

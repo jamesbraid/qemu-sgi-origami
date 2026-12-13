@@ -28,6 +28,7 @@ fork_unit_tests = [
   'test-crime-plan-differential', 'test-crime-tiled-differential',
   'test-crime-2d-differential',
   'test-sgi-video-source',
+  'test-display-shm-handle',
 ]
 
 tests = {
@@ -269,6 +270,7 @@ endif
 
 if have_system
   tests += {
+    'test-display-shm-handle': [pixman],
     'test-sgi-renderer': ['../../ui/sgi-renderer.c'],
     'ptimer-test': ['ptimer-test-stubs.c', meson.project_source_root() / 'hw/core/ptimer.c'],
     'test-sgi-bedrock-ni': ['../../hw/misc/sgi-bedrock-ni-regs.c'],
