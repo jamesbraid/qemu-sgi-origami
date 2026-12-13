@@ -322,7 +322,10 @@ fn put_pixel<M: Memory>(st: &State, mem: &mut M, x: i32, y: i32, src: u32) {
     };
     let bpp = d.depth.bytes();
     let mut b = [0u8; 4];
-    let at = x * bpp as u32;
+    // A column whose byte offset does not fit 32 bits is no memory, as in the 3D pixel loop.
+    let Some(at) = x.checked_mul(bpp as u32) else {
+        return fault(mem);
+    };
     if logic_op(st).is_some() && !read_span(mem, &d.surf, at, y, &mut b[..bpp]) {
         return fault(mem);
     }
@@ -543,7 +546,9 @@ fn fill<M: Memory>(st: &State, mem: &mut M, r: &Rect, cover: Option<&dyn Fn(i32,
     for part in visible(st, r, d.surf.is_flat()) {
         let mut row = vec![0u8; part.width() * bpp];
         for y in part.y0..part.y1 {
-            let at = part.x0 as u32 * bpp as u32;
+            let Some(at) = (part.x0 as u32).checked_mul(bpp as u32) else {
+                return fault(mem);
+            };
             // Reading first is needed where a pixel is combined with what is
             // there or left alone.
             if (op.is_some() || (stipple && !opaque) || cover.is_some())
@@ -708,7 +713,10 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
     for y in r.y0..r.y1 {
         let ty = rows[(y - r.y0) as usize];
         if let (true, Ok(tx0), Ok(ty0)) = (run, u32::try_from(cols[0]), u32::try_from(ty)) {
-            if read_span(mem, &source, tx0 * sb as u32, ty0, &mut cell) {
+            if tx0
+                .checked_mul(sb as u32)
+                .is_some_and(|at| read_span(mem, &source, at, ty0, &mut cell))
+            {
                 if plain {
                     raw.extend_from_slice(&cell);
                 } else {
@@ -724,7 +732,9 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
         for &tx in &cols {
             texels.push(match (u32::try_from(tx), u32::try_from(ty)) {
                 (Ok(tx), Ok(ty))
-                    if read_span(mem, &source, tx * sb as u32, ty, &mut cell[..sb]) =>
+                    if tx
+                        .checked_mul(sb as u32)
+                        .is_some_and(|at| read_span(mem, &source, at, ty, &mut cell[..sb])) =>
                 {
                     Some(sdepth.load(&cell))
                 }
@@ -738,7 +748,9 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
         if plain {
             for y in c.y0..c.y1 {
                 let from = ((y - r.y0) as usize * r.width() + (c.x0 - r.x0) as usize) * bpp;
-                let at = c.x0 as u32 * bpp as u32;
+                let Some(at) = (c.x0 as u32).checked_mul(bpp as u32) else {
+                    return fault(mem);
+                };
                 if !write_span(
                     mem,
                     &d.surf,
@@ -753,7 +765,9 @@ fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
         }
         let mut row = vec![0u8; c.width() * bpp];
         for y in c.y0..c.y1 {
-            let at = c.x0 as u32 * bpp as u32;
+            let Some(at) = (c.x0 as u32).checked_mul(bpp as u32) else {
+                return fault(mem);
+            };
             if !read_span(mem, &d.surf, at, y as u32, &mut row) {
                 return fault(mem);
             }

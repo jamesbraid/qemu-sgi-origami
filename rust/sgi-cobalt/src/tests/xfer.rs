@@ -952,3 +952,66 @@ fn the_copys_floor_matches_floor() {
         assert_eq!(crate::draw::floor_i32(x), x.floor() as i32, "{x}");
     }
 }
+
+/// The program must draw at column 4 and write nothing at 2^30, where a 32-bit pixel's byte offset
+/// wraps; `faults` is whether the draw logs the fault (a source texel is skipped silently).
+fn column_past_32_bits(prog: impl Fn(i32) -> Vec<u32>, faults: bool) {
+    let run = |x: i32| {
+        let mut r = rig();
+        put_host(&mut r, 0, &[0x11; 64]);
+        let before = r.ram.bytes[HOST as usize..][..8192].to_vec();
+        r.run(&prog(x));
+        let fault = r.ram.log.iter().any(|(k, _)| *k == LogKind::GuestError);
+        (r.ram.bytes[HOST as usize..][..8192] != before[..], fault)
+    };
+    assert_eq!(run(4), (true, false), "control");
+    assert_eq!(run(1 << 30), (false, faults), "past 32 bits");
+}
+
+fn draw_2d(mode: u32, extra: &[u32], prim: Vec<u32>) -> Vec<u32> {
+    let mut p = vec![
+        H_FORMAT,
+        host_dest(4, 2),
+        H_MODE,
+        mode,
+        H_COLOUR,
+        0xdead_beef,
+    ];
+    p.extend(extra);
+    p.extend(prim);
+    p
+}
+
+/// A textured rectangle `w` wide at pixel column `x`, reading texel column `s`.
+fn textured_rect(x: i32, w: i32, s: i32, mode: u32, extra: &[u32]) -> Vec<u32> {
+    let mut p = vec![H_TEX, host_tex(4, 2), 0, 0, 0, H_BIAS, 0, 0];
+    p.extend([H_PRIM, 0xa000_0000]);
+    for (x, y, s) in [(x, 1, s), (x + w, 1, s + w), (x + w, 2, s + w), (x, 2, s)] {
+        p.extend([H_PORT_TEX, f(x), f(y), f(s), f(0)]);
+    }
+    draw_2d(XFER | mode, extra, p)
+}
+
+#[test]
+fn a_2d_point_past_the_byte_range_writes_nothing() {
+    let point = |x: i32| draw_2d(0, &[], vec![H_PRIM, 0x8000, H_PORT, f(x), f(0)]);
+    column_past_32_bits(point, true);
+}
+
+#[test]
+fn a_2d_fill_past_the_byte_range_writes_nothing() {
+    column_past_32_bits(
+        |x| draw_2d(0, &[], rect(0xa000_0000, x, 0, x + 128, 1)),
+        true,
+    );
+}
+
+#[test]
+fn a_textured_rectangle_past_the_byte_range_writes_nothing() {
+    let (op, xor) = (mode::LOGIC_OP, [H_LOGIC, 6 << 28]);
+    column_past_32_bits(|x| textured_rect(x, 128, 0, 0, &[]), true);
+    column_past_32_bits(|x| textured_rect(x, 128, 0, op, &xor), true);
+    // Source columns: a run of texels, and one texel, which has no step to break the run.
+    column_past_32_bits(|x| textured_rect(0, 4, x & !7, 0, &[]), false);
+    column_past_32_bits(|x| textured_rect(0, 1, x & !7, 0, &[]), false);
+}

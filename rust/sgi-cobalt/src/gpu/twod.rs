@@ -346,6 +346,9 @@ fn textured_rect(st: &State, q: &[[u32; 4]; 4], r: [i32; 4]) -> Prepared {
                 "a textured rectangle reading past byte 2048 of a flat source row",
             );
         }
+        if (i64::from(cs.1) + 1) * sbytes > 1 << 32 {
+            return Prepared::Unsupported("a textured rectangle reading past 4 GiB of its source");
+        }
         let mut reads = Reads {
             pages: Vec::new(),
             descs: vec![(src_id, src)],
