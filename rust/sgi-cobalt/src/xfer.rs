@@ -205,19 +205,49 @@ impl<'a> Xfer<'a> {
         }
         self.src.note_reach(send - 1);
         d.surf.note_reach(dend - 1);
-        let (mut from, mut to) = ([0u8; CHUNK * 4], [0u8; CHUNK * 4]);
+        // Sized to the row: zeroing two whole chunks cost more than a short row's copy.
+        let w = (count as usize).min(CHUNK) * 4;
+        let (mut from, mut to) = (vec![0u8; w], vec![0u8; w]);
         runs.iter().all(|&(src, dst, px)| {
             if !mem.read(src, &mut from[..px * sb]) {
                 return false;
             }
-            for (f, t) in from.chunks_exact(sb).zip(to.chunks_exact_mut(db)).take(px) {
-                let Some(pixel) = self.texel(self.sdepth.load(f)) else {
-                    return false;
-                };
-                d.depth.store(pixel, t);
+            // A raw word is stored as it was loaded, at the same depth.
+            if self.raw {
+                return mem.write(dst, &from[..px * sb]);
             }
-            mem.write(dst, &to[..px * db])
+            let ok = match (sb, db) {
+                (1, 2) => self.convert::<1, 2>(&from, &mut to, px),
+                (1, 4) => self.convert::<1, 4>(&from, &mut to, px),
+                (2, 2) => self.convert::<2, 2>(&from, &mut to, px),
+                (2, 4) => self.convert::<2, 4>(&from, &mut to, px),
+                (4, 2) => self.convert::<4, 2>(&from, &mut to, px),
+                (4, 4) => self.convert::<4, 4>(&from, &mut to, px),
+                _ => false,
+            };
+            ok && mem.write(dst, &to[..px * db])
         })
+    }
+
+    /// `px` source words of `S` bytes as pixels of `D` bytes; sizes fixed so each copy is a move.
+    fn convert<const S: usize, const D: usize>(
+        &self,
+        from: &[u8],
+        to: &mut [u8],
+        px: usize,
+    ) -> bool {
+        for (f, t) in from[..px * S]
+            .chunks_exact(S)
+            .zip(to[..px * D].chunks_exact_mut(D))
+        {
+            let mut w = [0u8; 4];
+            w[..S].copy_from_slice(f);
+            let Some(pixel) = self.texel(u32::from_le_bytes(w)) else {
+                return false;
+            };
+            t.copy_from_slice(&pixel.to_le_bytes()[..D]);
+        }
+        true
     }
 
     /// Store the texel at `(tx, ty)` at pixel `(x, y)`; a texel the source
