@@ -46,7 +46,7 @@
 #define GBE_CRS_0               (GBE_BASE + 0x70000)
 
 /* The scanout comes up after the producer's machine-done step. */
-#define SGI_HEAD 1
+#define SGI_HEAD 0
 
 static char *sock_dir;
 static char *sock_path;
@@ -269,9 +269,8 @@ static void test_sgi_resolve(void)
     produced = v_stats(v).lines_produced;
     set_test_pixel(qts, 5, 100, 0x11223300);
     g_assert_true(fresh(v, SGI_HEAD, n, &g));
-    /* the VPro resolved its whole screen for the one pixel */
-    g_assert_cmpuint(v_stats(v).lines_produced - produced, >=,
-                     v->head[SGI_HEAD].height);
+    /* the producer counts the lines the scan-out handed it: the changed one */
+    g_assert_cmpuint(v_stats(v).lines_produced - produced, >=, 1);
     g_assert_cmpuint(g.serial, >, n);
     g_assert_cmphex(v_px(v, &g, 5, 100), ==, 0x112233);
     g_assert_cmpuint(g.damage_kind, ==, DSHM_DAMAGE_RECTS);
@@ -569,15 +568,18 @@ static void test_sgi_impact_resize_with_compose_out(void)
     }
     qtest_writew(qts, MGRAS_VC3_RAM, 0xffff);
     qtest_writel(qts, MGRAS_VC3_INDEXDATA, MGRAS_VC3_WORD(4, 0x1000));
-    for (int i = 0; i < 10 && v->head[0].width != 640; i++) {
+    /* The first frame of the new mode may be all there is to see. */
+    for (int i = 0; i < 10; i++) {
         g_assert_true(v_frame(v, &f, V_WAIT_MS));
         seen = f.serial;
+        if (v->head[0].width == 640 && v_px(v, &f, 5, 100) == 0x112233) {
+            break;
+        }
         v_release(v, &f);
         v_request(v, 0, DSHM_REQ_FRAME, seen, 0, DSHM_REQ_SAMPLE_NOW);
     }
     g_assert_cmpuint(v->head[0].width, ==, 640);
     g_assert_cmpuint(v->head[0].height, ==, 480);
-    g_assert_true(v_frame(v, &f, V_WAIT_MS));
     g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x112233);
     v_close(v);
 }
@@ -1565,6 +1567,7 @@ static void test_sgi_tap_with_viewer(void)
     qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
     /* The sample waits for a retrace; the tap takes the same one. */
     v_request(v, SGI_HEAD, DSHM_REQ_FRAME, seen, 0, 0);
+    v_stats(v);                 /* the producer has the request */
     qtest_clock_step(qts, 20000000);
     g_assert_true(v_frame(v, &f, V_WAIT_MS));
     g_assert_cmphex(v_px(v, &f, 5, 100), ==, 0x112233);

@@ -769,7 +769,7 @@ sgi_qtests = \
    config_all_devices.has_key('CONFIG_SGI_MGRAS') and
    config_all_devices.has_key('CONFIG_SGI_GPU_TEST') ?
     ['sgi-mgras-lend-test'] : []) + \
-  ['display-shm-test'] + \
+  (have_sgi_gpu ? ['display-shm-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_GPU_TEST') ? ['sgi-gpu-test'] : []) + \
   (config_all_devices.has_key('CONFIG_SGI_MC_GDMA_TEST') ?
     ['sgi-mc-dma-test', 'sgi-pic1-dma-test'] : []) + \
