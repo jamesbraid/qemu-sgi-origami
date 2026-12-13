@@ -212,3 +212,6 @@ dbus_can_share_map(bool share) "can_share_map: %d"
 
 # egl-helpers.c
 egl_init_d3d11_device(void *p) "d3d device: %p"
+
+# display-shm.c
+display_shm_path(uint32_t viewer, uint32_t head, uint32_t kind, uint32_t reason) "viewer %u head %u kind %u reason %u"
