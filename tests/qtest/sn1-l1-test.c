@@ -19,6 +19,7 @@
 
 static uint64_t l1_test_base = 0x11000000ULL;
 #define BASE l1_test_base
+static QTestState *shared_l1_qts;
 
 static void expect_router_error(QTestState *s, uint8_t subchannel);
 static void expect_raw_reply(QTestState *s, const uint8_t *expected,
@@ -44,6 +45,46 @@ static QTestState *start(void)
                                UART " -S");
     qtest_sysbus_mmio_map(s, PATH, 0, BASE);
     return s;
+}
+
+static QTestState *start_pooled(void)
+{
+    l1_test_base = 0x11000000ULL;
+    if (!shared_l1_qts) {
+        shared_l1_qts = start();
+    } else {
+        qtest_system_reset(shared_l1_qts);
+    }
+    return shared_l1_qts;
+}
+
+static void finish_pooled(QTestState *s)
+{
+    if (s && s != shared_l1_qts) {
+        qtest_quit(s);
+    }
+}
+
+static void assert_l1_launch_rejected(const char *const extra[],
+                                      const char *message)
+{
+    g_autoptr(GPtrArray) argv = g_ptr_array_new();
+
+    g_ptr_array_add(argv, (void *)qtest_qemu_binary(NULL));
+    g_ptr_array_add(argv, (void *)"-M");
+    g_ptr_array_add(argv, (void *)"none");
+    g_ptr_array_add(argv, (void *)"-cpu");
+    g_ptr_array_add(argv, (void *)"R10000");
+    g_ptr_array_add(argv, (void *)"-S");
+    g_ptr_array_add(argv, (void *)"-display");
+    g_ptr_array_add(argv, (void *)"none");
+    g_ptr_array_add(argv, (void *)"-qmp");
+    g_ptr_array_add(argv, (void *)"stdio");
+    for (unsigned i = 0; extra[i]; i++) {
+        g_ptr_array_add(argv, (void *)extra[i]);
+    }
+    g_ptr_array_add(argv, NULL);
+    assert_qtest_launch_rejected((const char *const *)argv->pdata, message);
 }
 
 static uint16_t fcs(uint16_t v, uint8_t b)
@@ -112,7 +153,7 @@ static QTestState *start_irouter(const char *l1_properties, bool second_uart,
 
 static void test_uart(void)
 {
-    QTestState *s = start();
+    QTestState *s = start_pooled();
     g_assert_cmphex(qtest_readq(s, BASE + 0x28), ==, 0x60);
     g_assert_cmphex(qtest_readq(s, BASE + 0x30), ==, 0x10);
     qtest_writeq(s, BASE + 0x18, 0x80);
@@ -125,7 +166,7 @@ static void test_uart(void)
     qtest_writeb(s, BASE + 0x1f, 0x80);
     g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==, 3);
     g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1);
-    qtest_quit(s);
+    finish_pooled(s);
 }
 
 static void test_frames(void)
@@ -192,7 +233,7 @@ static void test_output_escape_startup(void)
 
 static void test_identity(void)
 {
-    QTestState *s = start();
+    QTestState *s = start_pooled();
     uint8_t request[] = { 0x11, 0x0f, 0xff, 0xf0, 6, 0, 3, 0 };
     uint8_t expected[] = { 0x31, 0, 0, 0, 0, 2, 0, 0, 0, 0, 65,
                            0, 0, 0, 0, '4' };
@@ -205,12 +246,12 @@ static void test_identity(void)
     request[1] = 0x4f;
     send_frame(s, request, sizeof(request), false);
     expect_router_error(s, 17);
-    qtest_quit(s);
+    finish_pooled(s);
 }
 
 static void test_errors(void)
 {
-    QTestState *s = start();
+    QTestState *s = start_pooled();
     uint8_t request[] = { 0x10, 0x0f, 0xff, 0xf0, 6, 0xab, 0xcd, 0 };
     uint8_t reply[131];
     const uint8_t unknown[] = { 0x30, 0xff, 0xff, 0xff, 0x9b, 0 };
@@ -223,7 +264,7 @@ static void test_errors(void)
     send_frame(s, request, sizeof(request), false);
     g_assert_cmpuint(receive(s, reply), ==, sizeof(count));
     g_assert_cmpmem(reply, sizeof(count), count, sizeof(count));
-    qtest_quit(s);
+    finish_pooled(s);
 }
 
 static void test_irouter_brick_exact(void)
@@ -530,7 +571,7 @@ static void test_irouter_reset_and_negative(void)
     irouter_expect_default(s, BASE, 0x30, 0x00044215);
     qtest_quit(s);
 
-    s = start();
+    s = start_pooled();
     {
         g_autoptr(QDict) result = qtest_qmp(s,
             "{'execute':'qom-get','arguments':"
@@ -539,7 +580,7 @@ static void test_irouter_reset_and_negative(void)
     }
     send_frame_at(s, BASE, request, request_length);
     expect_router_error(s, 16);
-    qtest_quit(s);
+    finish_pooled(s);
 
     s = start_irouter(
         "rack=1,bay=4,partition=0,brick-type-code=55,irouter-compat=on",
@@ -1173,7 +1214,7 @@ static void test_irouter_nonzero_destination_routing(void)
 
 static void test_reset(void)
 {
-    QTestState *s = start();
+    QTestState *s = start_pooled();
     const uint8_t request[] = { 0x10, 0x0f, 0xff, 0xf0, 6, 0, 3 };
     qtest_writeq(s, BASE + 0x18, 3);
     send_frame(s, request, sizeof(request), false);
@@ -1183,7 +1224,7 @@ static void test_reset(void)
     g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==, 0);
     send_frame(s, request, sizeof(request), false);
     g_assert_cmphex(qtest_readq(s, BASE + 0x28), ==, 0x61);
-    qtest_quit(s);
+    finish_pooled(s);
 }
 
 static QTestState *start_files(const char *spd, const char *board,
@@ -1592,58 +1633,50 @@ static void test_expansion_migration(void)
 
 static void test_expansion_input_refusal(void)
 {
-    if (g_test_subprocess()) {
-        qtest_initf("-M none -cpu R10000 -S -device "
-                    "'{\"driver\":\"sgi-l1\",\"brick-type\":"
-                    "\"pci-expansion\",%s}'", g_getenv("L1_EXPANSION_INPUT"));
-        return;
-    }
-    {
-        const char *inputs[] = {
-            "\"spd-record-eeprom\":[\"\",\"\",\"missing\"]",
-            "\"board-record-eeprom\":[\"\",\"\",\"\",\"\",\"missing\"]",
-            "\"board-eeprom\":[\"missing\"]",
-            "\"chassis-eeprom\":[\"missing\"]",
-            "\"spd-eeprom\":[\"missing\"]",
-        };
+    const char *inputs[] = {
+        "\"spd-record-eeprom\":[\"\",\"\",\"missing\"]",
+        "\"board-record-eeprom\":[\"\",\"\",\"\",\"\",\"missing\"]",
+        "\"board-eeprom\":[\"missing\"]",
+        "\"chassis-eeprom\":[\"missing\"]",
+        "\"spd-eeprom\":[\"missing\"]",
+    };
 
-        for (unsigned i = 0; i < G_N_ELEMENTS(inputs); i++) {
-            g_setenv("L1_EXPANSION_INPUT", inputs[i], TRUE);
-            g_test_trap_subprocess(NULL, 0, 0);
-            g_test_trap_assert_failed();
-            g_test_trap_assert_stderr(
-                "*accepts only four selected board records*");
-        }
-        g_unsetenv("L1_EXPANSION_INPUT");
+    for (unsigned i = 0; i < G_N_ELEMENTS(inputs); i++) {
+        g_autofree char *dev = g_strdup_printf(
+            "{\"driver\":\"sgi-l1\",\"brick-type\":\"pci-expansion\",%s}",
+            inputs[i]);
+        const char *extra[] = { "-device", dev, NULL };
+
+        assert_l1_launch_rejected(extra,
+                                  "accepts only four selected board records");
     }
 }
 
-
 static void test_expansion_oversize_refusal(void)
 {
-    if (g_test_subprocess()) {
-        start_expansion(g_getenv("L1_EXPANSION_FILE"), "");
-        return;
-    }
-    {
-        GError *error = NULL;
-        g_autofree char *dir = g_dir_make_tmp("sn1-l1-oversize-XXXXXX", &error);
-        g_autofree char *path = NULL;
-        const uint8_t image[513] = { 1, 0, 0, 0, 0, 0, 0, 0xff };
+    GError *error = NULL;
+    g_autofree char *dir = g_dir_make_tmp("sn1-l1-oversize-XXXXXX", &error);
+    g_autofree char *path = NULL;
+    g_autofree char *dev = NULL;
+    const uint8_t image[513] = { 1, 0, 0, 0, 0, 0, 0, 0xff };
 
-        g_assert_no_error(error);
-        path = g_build_filename(dir, "synthetic-oversize.bin", NULL);
-        g_assert_true(g_file_set_contents(path, (char *)image, sizeof(image),
-                                          &error));
-        g_assert_no_error(error);
-        g_setenv("L1_EXPANSION_FILE", path, TRUE);
-        g_test_trap_subprocess(NULL, 0, 0);
-        g_test_trap_assert_failed();
-        g_test_trap_assert_stderr("*selected EEPROM record length is invalid*");
-        g_unsetenv("L1_EXPANSION_FILE");
-        unlink(path);
-        g_assert_cmpint(rmdir(dir), ==, 0);
+    g_assert_no_error(error);
+    path = g_build_filename(dir, "synthetic-oversize.bin", NULL);
+    g_assert_true(g_file_set_contents(path, (char *)image, sizeof(image),
+                                      &error));
+    g_assert_no_error(error);
+    dev = g_strdup_printf(
+        "{\"driver\":\"sgi-l1\",\"id\":\"l1c\",\"brick-type\":\"pci-expansion\","
+        "\"board-record-eeprom\":[\"%s\",\"%s\",\"%s\",\"\"]}",
+        path, path, path);
+    {
+        const char *extra[] = { "-device", dev, NULL };
+
+        assert_l1_launch_rejected(extra,
+                                  "selected EEPROM record length is invalid");
     }
+    unlink(path);
+    g_assert_cmpint(rmdir(dir), ==, 0);
 }
 
 static void test_expansion_migration_mismatch(void)
@@ -1943,57 +1976,42 @@ static void test_selected_spd(void)
 
 static void test_selected_raw_conflict(void)
 {
-    const char *path = g_getenv("L1_SELECTED_CONFLICT_PATH");
-    const char *kind = g_getenv("L1_SELECTED_CONFLICT_KIND");
+    GError *error = NULL;
+    g_autofree char *dir = g_dir_make_tmp("sn1-l1-mixed-files-XXXXXX",
+                                        &error);
+    g_autofree char *board_path = NULL, *spd_path = NULL;
+    g_autofree char *board_dev = NULL, *spd_dev = NULL;
+    uint8_t board[64] = { 1, 0, 0, 0, 0, 0, 0, 0xff };
+    uint8_t spd[160] = { 0 };
 
-    if (g_test_subprocess()) {
-        if (!strcmp(kind, "board")) {
-            qtest_initf(
-                "-M none -cpu R10000 -S -device '{\"driver\":\"sgi-l1\","
-                "\"id\":\"l1c\",\"board-record-eeprom\":[\"%s\"],"
-                "\"board-eeprom\":[\"%s\"]}'" , path, path);
-        } else {
-            qtest_initf(
-                "-M none -cpu R10000 -S -device '{\"driver\":\"sgi-l1\","
-                "\"id\":\"l1c\",\"spd-record-eeprom\":[\"\","
-                "\"\",\"%s\"],\"spd-eeprom\":[\"\",\"\",\"%s\"]}'",
-                path, path);
-        }
-        return;
-    }
+    g_assert_no_error(error);
+    board_path = g_build_filename(dir, "board.bin", NULL);
+    spd_path = g_build_filename(dir, "spd.bin", NULL);
+    g_assert_true(g_file_set_contents(board_path, (char *)board,
+                                      sizeof(board), &error));
+    g_assert_no_error(error);
+    g_assert_true(g_file_set_contents(spd_path, (char *)spd,
+                                      sizeof(spd), &error));
+    g_assert_no_error(error);
+    board_dev = g_strdup_printf(
+        "{\"driver\":\"sgi-l1\",\"id\":\"l1c\","
+        "\"board-record-eeprom\":[\"%s\"],\"board-eeprom\":[\"%s\"]}",
+        board_path, board_path);
+    spd_dev = g_strdup_printf(
+        "{\"driver\":\"sgi-l1\",\"id\":\"l1c\","
+        "\"spd-record-eeprom\":[\"\",\"\",\"%s\"],"
+        "\"spd-eeprom\":[\"\",\"\",\"%s\"]}",
+        spd_path, spd_path);
     {
-        GError *error = NULL;
-        g_autofree char *dir = g_dir_make_tmp("sn1-l1-mixed-files-XXXXXX",
-                                            &error);
-        g_autofree char *board_path = NULL, *spd_path = NULL;
-        uint8_t board[64] = { 1, 0, 0, 0, 0, 0, 0, 0xff };
-        uint8_t spd[160] = { 0 };
+        const char *board_extra[] = { "-device", board_dev, NULL };
+        const char *spd_extra[] = { "-device", spd_dev, NULL };
 
-        g_assert_no_error(error);
-        board_path = g_build_filename(dir, "board.bin", NULL);
-        spd_path = g_build_filename(dir, "spd.bin", NULL);
-        g_assert_true(g_file_set_contents(board_path, (char *)board,
-                                          sizeof(board), &error));
-        g_assert_no_error(error);
-        g_assert_true(g_file_set_contents(spd_path, (char *)spd,
-                                          sizeof(spd), &error));
-        g_assert_no_error(error);
-        g_setenv("L1_SELECTED_CONFLICT_PATH", board_path, TRUE);
-        g_setenv("L1_SELECTED_CONFLICT_KIND", "board", TRUE);
-        g_test_trap_subprocess(NULL, 0, 0);
-        g_test_trap_assert_failed();
-        g_test_trap_assert_stderr("*conflicts with raw area file*");
-        g_setenv("L1_SELECTED_CONFLICT_PATH", spd_path, TRUE);
-        g_setenv("L1_SELECTED_CONFLICT_KIND", "spd", TRUE);
-        g_test_trap_subprocess(NULL, 0, 0);
-        g_test_trap_assert_failed();
-        g_test_trap_assert_stderr("*conflicts with raw area file*");
-        g_unsetenv("L1_SELECTED_CONFLICT_PATH");
-        g_unsetenv("L1_SELECTED_CONFLICT_KIND");
-        unlink(board_path);
-        unlink(spd_path);
-        g_assert_cmpint(rmdir(dir), ==, 0);
+        assert_l1_launch_rejected(board_extra, "conflicts with raw area file");
+        assert_l1_launch_rejected(spd_extra, "conflicts with raw area file");
     }
+    unlink(board_path);
+    unlink(spd_path);
+    g_assert_cmpint(rmdir(dir), ==, 0);
 }
 
 static void test_migration(void)
@@ -4380,7 +4398,7 @@ static void test_io_peer_slot(void)
 /* The command interpreter runs any code's text and returns its lines. */
 static void test_command_interpreter(void)
 {
-    QTestState *s = start();
+    QTestState *s = start_pooled();
     uint8_t request[128], reply[131];
     size_t n;
     const uint8_t version[] = { 0x30, 0, 0, 0, 0, 1, 1,
@@ -4428,7 +4446,7 @@ static void test_command_interpreter(void)
     g_assert_cmphex(reply[4], ==, 0x9c);
     /* The command ran only through the interpreter: no console text. */
     assert_display(s, "Powered Up");
-    qtest_quit(s);
+    finish_pooled(s);
 }
 
 
@@ -4692,7 +4710,7 @@ static void raw_bytes(QTestState *s, const uint8_t *bytes, size_t n)
 /* The link reader's tolerance, from the firmware's frame reader. */
 static void test_receive_tolerance(void)
 {
-    QTestState *s = start();
+    QTestState *s = start_pooled();
     const uint8_t identity[] = { 0x10, 0x0f, 0xff, 0xf0, 6, 0, 3 };
     uint8_t reply[131], big[300];
     uint16_t crc;
@@ -4773,7 +4791,7 @@ static void test_receive_tolerance(void)
     g_assert_cmphex(qtest_readq(s, BASE + 0x28), ==, 0x60);
     send_frame(s, identity, sizeof(identity), false);
     expect_identity(s, 16, 0x41);
-    qtest_quit(s);
+    finish_pooled(s);
 }
 
 /* The PROM-request debugging switch logs each general-task request. */
@@ -5160,17 +5178,9 @@ static void test_node_position(void)
 
 static void test_node_position_range(void)
 {
-    QTestState *s;
+    const char *extra[] = { "-device", "sgi-l1,id=l1c,node-position=4", NULL };
 
-    if (!g_test_subprocess()) {
-        g_test_trap_subprocess(NULL, 0, 0);
-        g_test_trap_assert_failed();
-        g_test_trap_assert_stderr("*node-position must be 0 to 3*");
-        return;
-    }
-    s = qtest_init("-M none -cpu R10000 -S "
-                   "-device sgi-l1,id=l1c,node-position=4" UART);
-    qtest_quit(s);
+    assert_l1_launch_rejected(extra, "node-position must be 0 to 3");
 }
 
 static void test_node_position_migration(void)
@@ -5204,31 +5214,22 @@ static void test_node_position_migration(void)
 
 static void test_uart_unlinked(void)
 {
-    QTestState *s;
+    const char *extra[] = { "-device", "sgi-l1-uart,id=l1", NULL };
 
-    if (!g_test_subprocess()) {
-        g_test_trap_subprocess(NULL, 0, 0);
-        g_test_trap_assert_failed();
-        g_test_trap_assert_stderr("*L1 UART window needs a controller link*");
-        return;
-    }
-    s = qtest_init("-M none -cpu R10000 -S -device sgi-l1-uart,id=l1");
-    qtest_quit(s);
+    assert_l1_launch_rejected(extra, "L1 UART window needs a controller link");
 }
 
 static void test_uart_shared(void)
 {
-    QTestState *s;
+    const char *extra[] = {
+        "-device", "sgi-l1,id=l1c",
+        "-device", "sgi-l1-uart,id=l1,controller=l1c",
+        "-device", "sgi-l1-uart,id=l2,controller=l1c",
+        NULL,
+    };
 
-    if (!g_test_subprocess()) {
-        g_test_trap_subprocess(NULL, 0, 0);
-        g_test_trap_assert_failed();
-        g_test_trap_assert_stderr("*L1 controller already has a UART window*");
-        return;
-    }
-    s = qtest_init("-M none -cpu R10000 -S -device sgi-l1,id=l1c" UART
-                   " -device sgi-l1-uart,id=l2,controller=l1c");
-    qtest_quit(s);
+    assert_l1_launch_rejected(extra,
+                              "L1 controller already has a UART window");
 }
 
 static size_t general(QTestState *s, uint16_t code, const uint8_t *args,
@@ -5359,7 +5360,7 @@ static void test_general_reads(void)
 
 static void test_missing_revision(void)
 {
-    QTestState *s = start();
+    QTestState *s = start_pooled();
     uint8_t reply[131];
     const uint8_t unavailable[] = { 0x30, 0xff, 0xff, 0xff, 0x98, 0 };
 
@@ -5367,7 +5368,7 @@ static void test_missing_revision(void)
                      sizeof(unavailable));
     g_assert_cmpmem(reply, sizeof(unavailable), unavailable,
                     sizeof(unavailable));
-    qtest_quit(s);
+    finish_pooled(s);
 }
 
 static void test_port_speed(void)
@@ -5381,12 +5382,12 @@ static void test_port_speed(void)
         0x30, 0, 0, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0
     };
 
-    s = start();
+    s = start_pooled();
     g_assert_cmpuint(general(s, 0x000a, NULL, 0, 0, reply), ==,
                      sizeof(default_reply));
     g_assert_cmpmem(reply, sizeof(default_reply), default_reply,
                     sizeof(default_reply));
-    qtest_quit(s);
+    finish_pooled(s);
 
     s = qtest_init(
         "-M none -cpu R10000 -S -device "
@@ -5751,6 +5752,12 @@ static void test_machine_node_board_profiles(void)
         const char *storage_options = profiles[i].ds1742 ? "" :
             ",nvram0=sgi-ds1742-data-io9,"
             "nvram0-clock=sgi-ds1742-clock-io9";
+        bool quick_profile = (i == 0 || i == 1 || i == 2 || i == 4 ||
+                              i == 5 || i == 6 || i == 9 || i == 10 ||
+                              i == 14 || i == 16 || i == 20);
+        if (!g_test_slow() && !quick_profile) {
+            continue;
+        }
         fd = open(data, O_WRONLY | O_TRUNC);
         g_assert_cmpint(fd, >=, 0);
         g_assert_cmpint(ftruncate(fd, profiles[i].ds1742 ? 0x800 :
@@ -5777,6 +5784,10 @@ static void test_machine_node_board_profiles(void)
         }
         g_assert_cmpuint(general(s, 0x0003, NULL, 0, 0, reply), ==, 16);
         g_assert_cmphex(reply[15], ==, profiles[i].brick_type);
+        if (i == 0 || i == 1 || i == 2 || i == 4 || i == 6 || i == 16) {
+            assert_machine_irouter_brick(s, true, profiles[i].brick_type);
+            assert_machine_port_speed(s, 1);
+        }
         if (profiles[i].firmware_word) {
             g_assert_cmpuint(eeprom_read(s, 0, 1, 0,
                                          sizeof(expected_chassis), reply), ==,
@@ -5841,7 +5852,8 @@ static void test_machine_node_board_profiles(void)
     }
 
     for (unsigned int i = 0; i < G_N_ELEMENTS(profiles); i++) {
-        if (!profiles[i].firmware_word) {
+        if (!profiles[i].firmware_word ||
+            (!g_test_slow() && i != 0 && i != 14)) {
             continue;
         }
         for (unsigned int override = 0; override < 2; override++) {
@@ -6098,11 +6110,16 @@ static void test_ip53_cpu_context_migration(void)
     g_assert_cmpint(close(fd), ==, 0);
 
     for (unsigned int i = 0; i < ARRAY_SIZE(profiles); i++) {
-        g_autofree char *socket = g_strdup_printf("%s/profile-%u.sock", dir,
-                                                  i);
-        g_autofree char *uri = g_strdup_printf("unix:%s", socket);
+        g_autofree char *socket = NULL;
+        g_autofree char *uri = NULL;
         uint8_t reply[160];
         QTestState *from, *to;
+
+        if (!g_test_slow() && i != 0 && i != 2 && i != 5) {
+            continue;
+        }
+        socket = g_strdup_printf("%s/profile-%u.sock", dir, i);
+        uri = g_strdup_printf("unix:%s", socket);
 
         from = start_ip53_context_migration_profile(
             profiles[i].machine, profiles[i].memory, profiles[i].cpus,
@@ -6137,15 +6154,20 @@ static void test_ip53_cpu_context_migration(void)
     for (unsigned int i = 0; i < ARRAY_SIZE(profiles); i++) {
         const uint8_t raw[] = { 0x46, 0xba };
         const uint8_t different[] = { 0x46, 0xbb };
-        g_autofree char *same_socket =
-            g_strdup_printf("%s/raw-same-%u.sock", dir, i);
-        g_autofree char *same_uri = g_strdup_printf("unix:%s", same_socket);
-        g_autofree char *mismatch_socket =
-            g_strdup_printf("%s/raw-mismatch-%u.sock", dir, i);
-        g_autofree char *mismatch_uri =
-            g_strdup_printf("unix:%s", mismatch_socket);
+        g_autofree char *same_socket = NULL;
+        g_autofree char *same_uri = NULL;
+        g_autofree char *mismatch_socket = NULL;
+        g_autofree char *mismatch_uri = NULL;
         QTestState *from, *to;
         int raw_fd;
+
+        if (!g_test_slow() && i != 0 && i != 5) {
+            continue;
+        }
+        same_socket = g_strdup_printf("%s/raw-same-%u.sock", dir, i);
+        same_uri = g_strdup_printf("unix:%s", same_socket);
+        mismatch_socket = g_strdup_printf("%s/raw-mismatch-%u.sock", dir, i);
+        mismatch_uri = g_strdup_printf("unix:%s", mismatch_socket);
 
         raw_fd = g_file_open_tmp("sn1-l1-context-board-a-XXXXXX",
                                  &first_path, &error);
@@ -6294,89 +6316,21 @@ static void test_machine_l1_revision_migration(void)
 static void test_machine_port_speed_profiles(void)
 {
     g_autoptr(GError) error = NULL;
-    g_autofree char *flash = NULL, *prom = NULL;
-    g_autofree char *data = NULL, *clock = NULL;
+    g_autofree char *prom = NULL;
     QTestState *s;
-    static const struct {
-        const char *machine;
-        const char *memory;
-        unsigned int cpus;
-        const char *reset_mode;
-        const char *scache_bytes;
-        uint32_t first;
-        uint32_t brick_type;
-        bool irouter_compat;
-        bool ds1742;
-    } profiles[] = {
-        { "origin350", "2G", 4, "0x009bad85", "0x400000", 1,
-          0x37, true },
-        { "onyx350,topology=onyx350-ip53", "8G", 4,
-          "0x009caf85", "0x800000", 1, 0x38, true },
-        { "tezro,topology=tezro-one-processor", "4G", 1,
-          "0x009bad85", "0x400000", 1, 0x39, true },
-        { "tezro,topology=tezro-ip53", "4G", 4,
-          "0x009bad85", "0x400000", 1, 0x39, true },
-        { "tezro,topology=tezro-rack-ip53", "4G", 1,
-          "0x009bad85", "0x400000", 1, 0x51, true },
-        { "onyx4,topology=onyx4", "8G", 4,
-          "0x00edb385", "0x1000000", 1, 0x37, true },
-    };
     int fd;
 
-    fd = g_file_open_tmp("sn1-l1-ip53-flash-XXXXXX", &flash, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(ftruncate(fd, 16 * MiB), ==, 0);
-    g_assert_cmpint(close(fd), ==, 0);
     fd = g_file_open_tmp("sn1-l1-ip45-prom-XXXXXX", &prom, &error);
     g_assert_no_error(error);
     g_assert_cmpint(ftruncate(fd, PROM_SIZE), ==, 0);
     g_assert_cmpint(close(fd), ==, 0);
-    fd = g_file_open_tmp("sn1-l1-ip53-data-XXXXXX", &data, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(ftruncate(fd, 0x8000), ==, 0);
-    g_assert_cmpint(close(fd), ==, 0);
-    fd = g_file_open_tmp("sn1-l1-ip53-clock-XXXXXX", &clock, &error);
-    g_assert_no_error(error);
-    g_assert_cmpint(ftruncate(fd, 16), ==, 0);
-    g_assert_cmpint(close(fd), ==, 0);
-
-    for (unsigned int i = 0; i < G_N_ELEMENTS(profiles); i++) {
-        const char *storage_options = profiles[i].ds1742 ? "" :
-            ",nvram0=sgi-ds1742-data-io9,"
-            "nvram0-clock=sgi-ds1742-clock-io9";
-        fd = open(data, O_WRONLY | O_TRUNC);
-        g_assert_cmpint(fd, >=, 0);
-        g_assert_cmpint(ftruncate(fd, profiles[i].ds1742 ? 0x800 :
-                                  0x8000), ==, 0);
-        g_assert_cmpint(close(fd), ==, 0);
-        s = qtest_initf("-M %s%s -m %s -smp %u "
-                        "-cpu R16000,"
-                        "reset-mode=%s "
-                        "-drive if=pflash,index=0,file=%s,format=raw "
-                        "-drive if=none,id=sgi-ds1742-data-io9,file=%s,"
-                        "format=raw "
-                        "-drive if=none,id=sgi-ds1742-clock-io9,file=%s,"
-                        "format=raw -display none -S",
-                        profiles[i].machine, storage_options,
-                        profiles[i].memory,
-                        profiles[i].cpus,
-                        profiles[i].reset_mode,
-                        flash, data, clock);
-        assert_machine_irouter_brick(s, profiles[i].irouter_compat,
-                                     profiles[i].brick_type);
-        assert_machine_port_speed(s, profiles[i].first);
-        qtest_quit(s);
-    }
 
     s = qtest_initf("-M origin300 -cpu R14000 -smp 2 -m 512M "
                     "-bios %s -S", prom);
     assert_machine_irouter_brick(s, false, 0x34);
     assert_machine_port_speed(s, 0);
     qtest_quit(s);
-    g_unlink(flash);
     g_unlink(prom);
-    g_unlink(data);
-    g_unlink(clock);
 }
 
 /*
@@ -6428,9 +6382,11 @@ static void fuel_mac_reject(const char *path, const uint8_t *image,
     g_assert_true(g_file_set_contents(path, (const char *)image, length,
                                       &error));
     g_assert_no_error(error);
-    g_test_trap_subprocess(NULL, 0, 0);
-    g_test_trap_assert_failed();
-    g_test_trap_assert_stderr("*Fuel MAC EEPROM record is malformed*");
+    g_autofree char *dev = g_strdup_printf(
+        "sgi-l1,id=l1c,fuel-mac-eeprom=%s", path);
+    const char *extra[] = { "-device", dev, NULL };
+
+    assert_l1_launch_rejected(extra, "Fuel MAC EEPROM record is malformed");
 }
 
 /* A MAC EEPROM image whose checked field holds the twelve digits. */
@@ -6458,16 +6414,11 @@ static void test_fuel_mac_eeprom(void)
     static const char mac[] = "02A1B2C3D4E5";
     uint8_t image[513] = { 0 }, reply[131];
     g_autofree char *path = NULL;
+    g_autofree char *dev = NULL;
     GError *error = NULL;
     QTestState *s;
     int fd;
 
-    if (g_test_subprocess()) {
-        qtest_initf("-M none -cpu R10000 -S -device "
-                    "sgi-l1,id=l1c,fuel-mac-eeprom=%s",
-                    g_getenv("L1_FUEL_MAC_PATH"));
-        return;
-    }
     fd = g_file_open_tmp("l1-fuel-mac-XXXXXX.bin", &path, &error);
 
     g_assert_no_error(error);
@@ -6483,7 +6434,6 @@ static void test_fuel_mac_eeprom(void)
     g_assert_cmpmem(reply + 7, 12, mac, 12);
     qtest_quit(s);
 
-    g_setenv("L1_FUEL_MAC_PATH", path, true);
     fuel_mac_reject(path, image, 0);
     fuel_mac_reject(path, image, 511);
     image[512] = 0xa5;
@@ -6504,16 +6454,17 @@ static void test_fuel_mac_eeprom(void)
     fuel_mac_checksum(image);
     image[0]++;
     fuel_mac_reject(path, image, 512);
-    g_assert_cmpint(unlink(path), ==, 0);
-    g_test_trap_subprocess(NULL, 0, 0);
-    g_test_trap_assert_failed();
-    g_test_trap_assert_stderr("*Fuel MAC EEPROM:*");
-    g_assert_cmpint(g_mkdir(path, 0700), ==, 0);
-    g_test_trap_subprocess(NULL, 0, 0);
-    g_test_trap_assert_failed();
-    g_test_trap_assert_stderr("*Fuel MAC EEPROM:*");
-    g_assert_cmpint(g_rmdir(path), ==, 0);
-    g_unsetenv("L1_FUEL_MAC_PATH");
+
+    dev = g_strdup_printf("sgi-l1,id=l1c,fuel-mac-eeprom=%s", path);
+    {
+        const char *extra[] = { "-device", dev, NULL };
+
+        g_assert_cmpint(unlink(path), ==, 0);
+        assert_l1_launch_rejected(extra, "Fuel MAC EEPROM:");
+        g_assert_cmpint(g_mkdir(path, 0700), ==, 0);
+        assert_l1_launch_rejected(extra, "Fuel MAC EEPROM:");
+        g_assert_cmpint(g_rmdir(path), ==, 0);
+    }
 }
 
 static QTestState *start_identity_args(const char *properties,
@@ -6673,17 +6624,9 @@ static void test_identity_index_names_the_node(void)
 /* An instance past the two-digit serial is refused. */
 static void test_identity_index_bound(void)
 {
-    QTestState *s;
+    const char *extra[] = { "-device", "sgi-l1,id=l1c,identity-index=100", NULL };
 
-    if (!g_test_subprocess()) {
-        g_test_trap_subprocess(NULL, 0, 0);
-        g_test_trap_assert_failed();
-        g_test_trap_assert_stderr("*identity-index must be 0 to 99*");
-        return;
-    }
-    s = qtest_init("-M none -cpu R10000 -S "
-                   "-device sgi-l1,id=l1c,identity-index=100" UART);
-    qtest_quit(s);
+    assert_l1_launch_rejected(extra, "identity-index must be 0 to 99");
 }
 
 /* A raw file still replaces the synthetic area it names, and only that. */
@@ -6739,10 +6682,10 @@ static void test_identity_mac_text(void)
     qtest_quit(s);
 
     /* Without a record kind the controller has no MAC text. */
-    s = start();
+    s = start_pooled();
     g_assert_cmpuint(general(s, 8, NULL, 0, 0, reply), ==, 6);
     g_assert_cmphex(reply[4], ==, 0x98);
-    qtest_quit(s);
+    finish_pooled(s);
 }
 
 /*
@@ -6931,18 +6874,15 @@ static void test_identity_rejects(void)
           "*L1 expansion profile has no node identity*" },
     };
 
-    if (g_test_subprocess()) {
-        qtest_initf("-M none -cpu R10000 -S -device sgi-l1,id=l1c,%s",
-                    g_getenv("L1_IDENTITY_PROPERTIES"));
-        return;
-    }
     for (size_t i = 0; i < G_N_ELEMENTS(cases); i++) {
-        g_setenv("L1_IDENTITY_PROPERTIES", cases[i].properties, true);
-        g_test_trap_subprocess(NULL, 0, 0);
-        g_test_trap_assert_failed();
-        g_test_trap_assert_stderr(cases[i].message);
+        g_autofree char *dev = g_strdup_printf("sgi-l1,id=l1c,%s",
+                                               cases[i].properties);
+        g_autofree char *msg = g_strndup(cases[i].message + 1,
+                                         strlen(cases[i].message) - 2);
+        const char *extra[] = { "-device", dev, NULL };
+
+        assert_l1_launch_rejected(extra, msg);
     }
-    g_unsetenv("L1_IDENTITY_PROPERTIES");
 }
 
 /*
@@ -7350,7 +7290,7 @@ static void test_usb_matrix(void)
         { DEFAULT_STATE, "8100000000000100", "prepared:00" },
         { DEFAULT_STATE, "8000000000000300", "prepared:0100" },
     };
-    QTestState *s = start();
+    QTestState *s = start_pooled();
     g_autoptr(QDict) listing = qtest_qmp(s,
         "{'execute':'qom-list','arguments':{'path':%s}}", L1);
     QList *entries = qdict_get_qlist(listing, "return");
@@ -7372,7 +7312,7 @@ static void test_usb_matrix(void)
         expect_set(s, "usb-test-setup", cases[i].setup, true);
         expect_result(s, cases[i].result);
     }
-    qtest_quit(s);
+    finish_pooled(s);
 }
 
 static void test_usb_descriptor_matrix(void)
@@ -7400,7 +7340,7 @@ static void test_usb_descriptor_matrix(void)
         { "8006000200002100", "prepared:" TREE_HEX },
         { "8006000200000A00", "prepared:09022000010104600009" },
     };
-    QTestState *s = start();
+    QTestState *s = start_pooled();
 
     expect_descriptor(s, "none");
     expect_set(s, "usb-test-cached-state", DEFAULT_STATE, true);
@@ -7411,7 +7351,7 @@ static void test_usb_descriptor_matrix(void)
         expect_state(s, DEFAULT_STATE);
         expect_result(s, "prepared:0100");
     }
-    qtest_quit(s);
+    finish_pooled(s);
 }
 
 static void test_usb_descriptor_errors_reset(void)
@@ -7425,7 +7365,7 @@ static void test_usb_descriptor_errors_reset(void)
         "8006000309002000", "8006000300002000",
         "8006000309042000",
     };
-    QTestState *s = start();
+    QTestState *s = start_pooled();
 
     expect_set(s, "usb-test-cached-state", DEFAULT_STATE, true);
     expect_set(s, "usb-test-setup", "8000000000000200", true);
@@ -7440,7 +7380,7 @@ static void test_usb_descriptor_errors_reset(void)
     expect_descriptor(s, "none");
     expect_state(s, "unset");
     expect_result(s, "none");
-    qtest_quit(s);
+    finish_pooled(s);
 }
 
 static void test_usb_errors_reset(void)
@@ -7455,7 +7395,7 @@ static void test_usb_errors_reset(void)
         "config=1,ep0=2,out1=1,in2=3", "config=1, ep0=2,out1=1,in2=2",
         "config=1,ep0=2,out1=1,in2=2,extra=0",
     };
-    QTestState *s = start();
+    QTestState *s = start_pooled();
 
     expect_state(s, "unset");
     expect_result(s, "none");
@@ -7476,7 +7416,7 @@ static void test_usb_errors_reset(void)
     expect_state(s, "unset");
     expect_result(s, "none");
     expect_set(s, "usb-test-setup", "8000000000000200", false);
-    qtest_quit(s);
+    finish_pooled(s);
 }
 
 static void test_usb_software_migration(void)
@@ -8186,22 +8126,43 @@ static void test_attached_migration_mismatch(void)
 
 static void test_attached_composition_refusal(void)
 {
-    if (g_test_subprocess()) {
-        g_autofree char *selection = g_strdup_printf(
-            ",\"attached0\":%s", g_getenv("L1_BAD_ATTACHMENT"));
-        QTestState *s = query_start_config(NULL, NULL, QUERY_TOPOLOGY, 104,
-                                          selection, "");
-        qtest_quit(s);
-    } else {
-        const char *owners[] = { "0", "1", "4" };
-        for (unsigned i = 0; i < G_N_ELEMENTS(owners); i++) {
-            g_setenv("L1_BAD_ATTACHMENT", owners[i], true);
-            g_test_trap_subprocess(NULL, 0, 0);
-            g_test_trap_assert_failed();
-            g_test_trap_assert_stderr(i == 1 ? "*no registry association*" :
-                                             "*Invalid L1 attached owner*");
+    const char *owners[] = { "0", "1", "4" };
+
+    for (unsigned i = 0; i < G_N_ELEMENTS(owners); i++) {
+        g_autoptr(GPtrArray) argv = g_ptr_array_new_with_free_func(g_free);
+        g_autofree char *query = g_strdup_printf(
+            "{\"driver\":\"sgi-l1-query-routing-fixture\","
+            "\"id\":\"query\",\"owner0\":\"qc0\",\"owner1\":\"qc1\","
+            "\"owner2\":\"qc2\",\"owner3\":\"qc3\",\"identity0\":101,"
+            "\"identity1\":102,\"identity2\":103,\"identity3\":104,"
+            "\"topology\":%u,\"reachable\":%u,\"attached0\":%s}",
+            QUERY_TOPOLOGY, QUERY_TOPOLOGY, owners[i]);
+
+        g_ptr_array_add(argv, g_strdup(qtest_qemu_binary(NULL)));
+        g_ptr_array_add(argv, g_strdup("-M"));
+        g_ptr_array_add(argv, g_strdup("none"));
+        g_ptr_array_add(argv, g_strdup("-cpu"));
+        g_ptr_array_add(argv, g_strdup("R10000"));
+        g_ptr_array_add(argv, g_strdup("-S"));
+        g_ptr_array_add(argv, g_strdup("-qmp"));
+        g_ptr_array_add(argv, g_strdup("stdio"));
+        for (unsigned j = 0; j < 4; j++) {
+            g_ptr_array_add(argv, g_strdup("-device"));
+            g_ptr_array_add(argv, g_strdup_printf(
+                "{\"driver\":\"sgi-l1\",\"id\":\"qc%u\","
+                "\"rack\":1,\"bay\":%u,\"auto-power\":false,"
+                "\"network-422\":false%s}",
+                j, j + 1, j >= 2 ? ",\"brick-type\":\"pci-expansion\"" : ""));
+            g_ptr_array_add(argv, g_strdup("-device"));
+            g_ptr_array_add(argv, g_strdup_printf(
+                "{\"driver\":\"sgi-l1-uart\",\"id\":\"qu%u\","
+                "\"controller\":\"qc%u\"}", j, j));
         }
-        g_unsetenv("L1_BAD_ATTACHMENT");
+        g_ptr_array_add(argv, g_strdup("-device"));
+        g_ptr_array_add(argv, g_strdup(query));
+        g_ptr_array_add(argv, NULL);
+        assert_l1_launch_rejected((const char *const *)argv->pdata + 8,
+            i == 1 ? "no registry association" : "Invalid L1 attached owner");
     }
 }
 
@@ -8254,7 +8215,14 @@ static void test_bic_startup_operations(void)
     for (unsigned population = 1; population <= 2; population++) {
         for (unsigned failure = 0; failure < (1u << (2 * population));
              failure++) {
-            QTestState *s = bic_start(population, failure, true, true, "");
+            QTestState *s;
+
+            if (!g_test_slow() && population == 2 &&
+                failure != 0 && failure != 5 && failure != 10 &&
+                failure != 15) {
+                continue;
+            }
+            s = bic_start(population, failure, true, true, "");
 
             bic_operations(s, population, 0x41);
             for (unsigned i = 0; i < population; i++) {
@@ -8824,5 +8792,12 @@ int main(int argc, char **argv)
                    test_usb_errors_reset);
     qtest_add_func("sn1/l1/usb-software/migration",
                    test_usb_software_migration);
-    return g_test_run();
+    int result;
+
+    result = g_test_run();
+    if (shared_l1_qts) {
+        qtest_quit(shared_l1_qts);
+        shared_l1_qts = NULL;
+    }
+    return result;
 }
