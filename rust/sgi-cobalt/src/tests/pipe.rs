@@ -943,6 +943,47 @@ fn a_completion_waits_for_a_draw_reading_the_guests_texels() {
     assert!(!r.owned(b));
 }
 
+/// An upload into a texture a queued draw samples does not wait for it: the draw keeps its decoded
+/// copy and shows the texels it was queued with.
+#[test]
+fn an_upload_into_a_sampled_texture_does_not_wait_for_the_draw_sampling_it() {
+    use super::xfer::{host_buffer, host_tex, xfer, HOST};
+    let screen = |r: &PipeRig| r.bytes(|m| m[SCREEN as usize..][..0x30000].to_vec());
+    let mut want = super::texture::rig4();
+    want.run(&super::tiles::sample(FMT32, 0.0));
+    let want = want.ram.bytes[SCREEN as usize..][..0x30000].to_vec();
+    let mut rig = super::texture::rig4();
+    host_buffer(&mut rig);
+    rig.ram.bytes[HOST as usize + 2048..][..16].fill(0x5a);
+    rig.draw_on_pool(2);
+    rig.e.no_help();
+    let tile = rig.ram.tile.clone().unwrap();
+    tile.delay_ms.store(300, Relaxed);
+    let mut r = PipeRig::from(rig);
+    let a = r.node(&super::tiles::sample(FMT32, 0.0), 0);
+    let tex = FMT32 | 12 << 19;
+    r.node(
+        &xfer(tex, host_tex(4, 2), 0, &[], &[[0, 4, 26, 0, 4, 1]]),
+        0,
+    );
+    let c = r.node(&[0, 0], 0);
+    r.close(c);
+    r.start(a);
+    walked_to(&r, c);
+    let texel = (super::TEXTURE + 26 * 128) as usize;
+    assert_eq!(
+        r.bytes(|m| m[texel]),
+        0x5a,
+        "the upload waited for the draw"
+    );
+    assert!(
+        screen(&r).iter().all(|&b| b == 0),
+        "the draw ran before the upload"
+    );
+    r.settle();
+    assert!(screen(&r) == want, "the draw sampled the uploaded texels");
+}
+
 /// An upload into a texture a queued draw reads from the guest's bytes (no decoded copy) waits for
 /// that draw, which shows the texels it was queued with.
 #[test]
