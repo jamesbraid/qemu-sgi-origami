@@ -500,6 +500,16 @@ impl Cobalt {
         None
     }
 
+    /// Before the CPU composes Arsenic's plane from guest RAM: pixels queued jobs have not stored
+    /// yet are drawn first, as a window access waits for them.
+    pub fn settle_stale(&mut self) {
+        if self.faulted().is_none() {
+            if let Some(f) = self.front() {
+                f.settle_stale(&self.map.stale(), FOREVER);
+            }
+        }
+    }
+
     /// The plane of head 0 the shell reads from Arsenic's registers; `None` for no plane.
     pub fn set_plane(&mut self, words: Option<&[u32]>) {
         *lock(&self.plane) = words.map(<[u32]>::to_vec);
@@ -1213,6 +1223,20 @@ pub unsafe extern "C" fn sgi_cobalt_set_plane(
                 return IRIS_ENGINE_ERROR;
             }
             e.set_plane(Some(std::slice::from_raw_parts(words, n)));
+            IRIS_ENGINE_OK
+        })
+    }
+}
+
+/// Before a CPU compose of the plane: wait until the pages queued jobs store to are drawn.
+///
+/// # Safety
+/// `h` is a live Cobalt handle.
+#[no_mangle]
+pub unsafe extern "C" fn sgi_cobalt_settle_stale(h: *mut IrisEngine) -> c_int {
+    unsafe {
+        call::<Engine, _>(h, Point::Pixel, IRIS_ENGINE_FAULT, |e| {
+            e.settle_stale();
             IRIS_ENGINE_OK
         })
     }

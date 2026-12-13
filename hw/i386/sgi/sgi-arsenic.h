@@ -135,6 +135,9 @@ bool sgi_arsenic_cpu_plane(SGIArsenicState *s, uint32_t *plane,
 /* Lend the display's viewers the frames ops composes on gpu. */
 void sgi_arsenic_set_gpu(SGIArsenicState *s, SgiGpu *gpu,
                          const SGIArsenicGpu *ops, void *opaque);
+/* Call settle(opaque) before each CPU compose of the plane; NULL for none. */
+void sgi_arsenic_set_settle(SGIArsenicState *s, void (*settle)(void *opaque),
+                            void *opaque);
 /* Before the engine goes: no compose runs or will call done. */
 void sgi_arsenic_clear_gpu(SGIArsenicState *s);
 

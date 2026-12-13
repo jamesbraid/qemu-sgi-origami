@@ -430,6 +430,12 @@ impl Front {
         true
     }
 
+    /// Wait, as `settle`, only while a queued job still has pages to store: for a reader of guest
+    /// RAM that no window access catches.
+    pub fn settle_stale(&self, stale: &crate::stale::Stale, budget: Duration) -> bool {
+        stale.is_empty() || self.settle(budget)
+    }
+
     /// Run `f` on the processor's engine and memory, after what is queued, and return its result.
     /// For reset, migration and test hooks, never the data path.
     pub fn call<R: Send + 'static>(

@@ -64,6 +64,9 @@ struct SGIArsenicState {
     SgiGpuLend *lend;
     const SGIArsenicGpu *gpu_ops;
     void *gpu_opaque;
+    /* Called before a CPU compose: pixels the engine has queued land first. */
+    void (*settle)(void *opaque);
+    void *settle_opaque;
     /* Set with the GPU and kept when it goes: the CPU never draws the plane. */
     bool gpu_mode;
     uint32_t *gpu_frame;
@@ -468,6 +471,9 @@ static void arsenic_cpu_compose(SGIArsenicState *s)
 {
     SGIArsenicRows rows;
 
+    if (s->settle) {
+        s->settle(s->settle_opaque);
+    }
     if (sgi_arsenic_scanout_compose(s->sc, s->reg, arsenic_read_ram, s,
                                     s->frame, s->frame_w * s->frame_h,
                                     &rows) > 0) {
@@ -681,6 +687,13 @@ void sgi_arsenic_set_gpu(SGIArsenicState *s, SgiGpu *gpu,
     s->gpu_mode = true;
     s->lend = sgi_gpu_lend_new(&s->scanout, gpu, "sgi-arsenic",
                                &arsenic_lend_board, s);
+}
+
+void sgi_arsenic_set_settle(SGIArsenicState *s, void (*settle)(void *opaque),
+                            void *opaque)
+{
+    s->settle = settle;
+    s->settle_opaque = opaque;
 }
 
 void sgi_arsenic_clear_gpu(SGIArsenicState *s)
