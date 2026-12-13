@@ -186,14 +186,15 @@ DShmRegion *dshm_region_new_gpu(DisplayShm *d, const DisplayShmGpuSlot *g,
 #if defined(CONFIG_LINUX) || defined(CONFIG_DARWIN) || defined(_WIN32)
     DShmRegion *r;
 #if defined(CONFIG_ANDROID_AHB)
-    bool kind_ok = g->kind == DSHM_GPU_AHB && g->handle > 0;
+    const DisplayShmGpuKind want = DSHM_GPU_AHB;
 #elif defined(CONFIG_DARWIN)
-    bool kind_ok = g->kind == DSHM_GPU_IOSURFACE && g->handle > 0;
+    const DisplayShmGpuKind want = DSHM_GPU_IOSURFACE;
 #elif defined(_WIN32)
-    bool kind_ok = g->kind == DSHM_GPU_WIN32 && g->handle > 0;
+    const DisplayShmGpuKind want = DSHM_GPU_WIN32;
 #else
-    bool kind_ok = g->kind == DSHM_GPU_DMABUF && g->handle >= 0;
+    const DisplayShmGpuKind want = DSHM_GPU_DMABUF;
 #endif
+    bool kind_ok = g->kind == want && dshm_gpu_handle_ok(want, g->handle);
 
     if (!kind_ok || !g->width || !g->height || g->stride < g->width * 4) {
         dshm_gpu_handle_drop(g);
