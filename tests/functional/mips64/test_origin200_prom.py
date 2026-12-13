@@ -35,9 +35,15 @@ their methods to the one class below, which meson now runs as a single
 script covering the whole manifest.
 """
 
+import concurrent.futures
 import os
+import sys
+import tempfile
+import threading
 import time
+import unittest
 
+from qemu.machine import QEMUMachine
 from qemu_test import QemuSystemTest
 from qemu_test.asset import AssetError, LocalAsset
 
@@ -65,7 +71,8 @@ COPY_SPEED_CELL_ID = 'prom_full_boot_1cpu'
 PROM_SHA256 = 'c2c69bf33c375b43ec7ac511fab41ddf595be1b6838ae717e58a9a1273437fdd'
 
 
-def _boot_one_attempt(test, cell, attempt_index, first_seen=None):
+def _boot_one_attempt(qemu_bin, firmware_path, workdir, log_dir,
+                      cell, attempt_index, first_seen=None):
     """Launch one boot attempt for cell and return its AttemptResult.
 
     A VM name unique to this attempt keeps each attempt's own captured
@@ -79,21 +86,10 @@ def _boot_one_attempt(test, cell, attempt_index, first_seen=None):
     rather than a second launch.
     """
     name = f'{cell.id}_attempt{attempt_index}'
-    vm = test.get_vm(name=name)
+    vm = QEMUMachine(qemu_bin, name=name, base_temp_dir=workdir,
+                     log_dir=log_dir)
     vm.set_machine(machine_props(cell))
     vm.add_args(*qemu_args(cell))
-
-    # Every cell boots the real PROM now that the synthesized-firmware
-    # axis is gone. Resolve it the same way the absorbed scripts did
-    # (QEMU_TEST_SGI_ASSET_DIR points directly at the asset directory) and
-    # skip if it is not provisioned, rather than launching
-    # a machine with no firmware at all.
-    try:
-        firmware_path = test.ASSET_FIRMWARE.fetch()
-    except AssetError as exc:
-        test.fail(str(exc))
-    if firmware_path is None:
-        test.skipTest('QEMU_TEST_SGI_ASSET_DIR is not set: no PROM to run')
     vm.add_args(*prom_args(firmware_path))
 
     # The PROM can reset the machine before QMP capability negotiation ends.
@@ -108,10 +104,10 @@ def _boot_one_attempt(test, cell, attempt_index, first_seen=None):
         # ordinary fail or (worse) an xfail match.
         return AttemptResult(reached_pass=False, infra_error=str(exc))
 
-    log_path = test.log_file(f'{name}.log')
+    log_path = os.path.join(log_dir, f'{name}.log')
     try:
         vm.cmd('cont')
-        result = _wait_for_pass(test, vm, cell, log_path, first_seen)
+        result = _wait_for_pass(None, vm, cell, log_path, first_seen)
     finally:
         # _wait_for_pass() can itself raise (assert_translation_healthy()
         # failing a regression check) without ever reaching the shutdown
@@ -158,6 +154,7 @@ def _wait_for_pass(_test, vm, cell, log_path, first_seen=None):
     """
     deadline = time.monotonic() + cell.timeout
     seen = set()
+    pos = 0
     health_checked = False
     while time.monotonic() < deadline:
         exitcode = vm.exitcode()
@@ -167,11 +164,16 @@ def _wait_for_pass(_test, vm, cell, log_path, first_seen=None):
                 infra_error=f'qemu exited early with code {exitcode}')
 
         if os.path.exists(log_path):
-            with open(log_path, encoding='utf-8', errors='replace') as fobj:
-                log_text = fobj.read()
-            seen = codes_seen(log_text)
-            if first_seen is not None:
-                record_first_seen(first_seen, log_text, time.monotonic())
+            with open(log_path, 'rb') as fobj:
+                fobj.seek(pos)
+                data = fobj.read()
+            end = data.rfind(b'\n')
+            if end >= 0:
+                pos += end + 1
+                chunk_text = data[:end + 1].decode('utf-8', errors='replace')
+                seen.update(codes_seen(chunk_text))
+                if first_seen is not None:
+                    record_first_seen(first_seen, chunk_text, time.monotonic())
         if seen and not health_checked and first_seen is not None:
             health_checked = True
             assert_translation_healthy(vm)
@@ -181,6 +183,17 @@ def _wait_for_pass(_test, vm, cell, log_path, first_seen=None):
             return AttemptResult(reached_pass=True, signature='progress-mark')
 
         time.sleep(POLL_INTERVAL_SECONDS)
+
+    if os.path.exists(log_path):
+        with open(log_path, 'rb') as fobj:
+            fobj.seek(pos)
+            tail = fobj.read().decode('utf-8', errors='replace')
+        seen.update(codes_seen(tail))
+        if first_seen is not None:
+            record_first_seen(first_seen, tail, time.monotonic())
+        ok, _missing = mark_reached(seen, MARK)
+        if ok:
+            return AttemptResult(reached_pass=True, signature='progress-mark')
 
     if not seen:
         # A run that never started, not a boot that failed early --
@@ -220,7 +233,40 @@ def _assert_copy_speed(test, first_seen):
         'retranslated per instruction.')
 
 
-def _make(lineno, line, problem):
+def _evaluate_cell(qemu_bin, firmware_path, scratch_parent, log_dir,
+                   lineno, line, problem):
+    if problem is not None:
+        return 'fail', problem, None, None
+    try:
+        cell = parse_row(MATRIX_PATH, lineno, line)
+    except MatrixError as exc:
+        return 'fail', str(exc), None, None
+
+    first_seen = {} if cell.id == COPY_SPEED_CELL_ID else None
+    with tempfile.TemporaryDirectory(dir=scratch_parent,
+                                     prefix=f'prom_{cell.id}_') as workdir:
+        attempts = [
+            _boot_one_attempt(qemu_bin, firmware_path, workdir, log_dir,
+                              cell, i, first_seen=first_seen)
+            for i in range(cell.attempts)]
+    return 'ok', cell, attempts, first_seen
+
+
+def _selected_methods(cls):
+    positional = [arg for arg in sys.argv[1:] if not arg.startswith('-')]
+    prefix = f'{cls.__name__}.'
+    selected = []
+    for arg in positional:
+        if arg == cls.__name__:
+            return [name for name, *_ in cls._cell_specs]
+        if arg.startswith(prefix):
+            selected.append(arg[len(prefix):])
+        elif arg.startswith('test_'):
+            selected.append(arg)
+    return selected if selected else [name for name, *_ in cls._cell_specs]
+
+
+def _make(method_name, lineno, line, problem):
     """Build the test method for one manifest row.
 
     The row is parsed inside the method, not here: parse_row() can
@@ -232,18 +278,26 @@ def _make(lineno, line, problem):
     """
 
     def test_cell(self):
-        if problem is not None:
-            self.fail(problem)
-        try:
-            cell = parse_row(MATRIX_PATH, lineno, line)
-        except MatrixError as exc:
-            raise self.failureException(str(exc)) from None
+        cls = type(self)
+        cls._ensure_batch(self)
+        if cls._batch_error is not None:
+            kind, msg = cls._batch_error
+            if kind == 'skip':
+                self.skipTest(msg)
+            self.fail(msg)
 
-        self.set_machine('origin200')
+        future = cls._batch_futures.get(method_name)
+        if future is not None:
+            status, payload, attempts, first_seen = future.result()
+        else:
+            status, payload, attempts, first_seen = _evaluate_cell(
+                self.qemu_bin, cls._firmware_path,
+                os.path.dirname(self.outputdir), self.outputdir,
+                lineno, line, problem)
 
-        first_seen = {} if cell.id == COPY_SPEED_CELL_ID else None
-        attempts = [_boot_one_attempt(self, cell, i, first_seen=first_seen)
-                   for i in range(cell.attempts)]
+        if status == 'fail':
+            self.fail(payload)
+        cell = payload
 
         outcome = verdict(cell, attempts)
 
@@ -303,9 +357,11 @@ def register_matrix_cells(cls, speed):
             problem = f'{MATRIX_PATH}:{lineno}: duplicate cell id {cell_id!r}'
         name = cell_id if cell_id is not None and cell_id not in duplicates \
             else f'row{lineno}'
-        method = _make(lineno, line, problem)
-        method.__name__ = f'test_{name}'
-        setattr(cls, method.__name__, method)
+        method_name = f'test_{name}'
+        method = _make(method_name, lineno, line, problem)
+        method.__name__ = method_name
+        setattr(cls, method_name, method)
+        cls._cell_specs.append((method_name, lineno, line, problem))
 
 
 class OriginPromMatrix(QemuSystemTest):
@@ -316,6 +372,59 @@ class OriginPromMatrix(QemuSystemTest):
     of truth for what cells exist."""
 
     ASSET_FIRMWARE = LocalAsset(FIRMWARE_REL, PROM_SHA256)
+    _cell_specs = []
+    _batch_lock = threading.Lock()
+    _batch_started = False
+    _batch_error = None
+    _firmware_path = None
+    _executor = None
+    _batch_futures = {}
+
+    @classmethod
+    def _ensure_batch(cls, test):
+        with cls._batch_lock:
+            if cls._batch_started:
+                return
+            cls._batch_started = True
+            try:
+                test.set_machine('origin200')
+            except unittest.SkipTest as exc:
+                cls._batch_error = ('skip', str(exc))
+                return
+            try:
+                firmware_path = cls.ASSET_FIRMWARE.fetch()
+            except AssetError as exc:
+                cls._batch_error = ('fail', str(exc))
+                return
+            if firmware_path is None:
+                cls._batch_error = (
+                    'skip',
+                    'QEMU_TEST_SGI_ASSET_DIR is not set: no PROM to run')
+                return
+            cls._firmware_path = firmware_path
+            selected = set(_selected_methods(cls))
+            specs = [spec for spec in cls._cell_specs if spec[0] in selected]
+            parent_dir = os.path.dirname(test.outputdir)
+            cls._executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=min(4, len(specs) or 1))
+            for method_name, lineno, line, problem in specs:
+                log_dir = os.path.join(
+                    parent_dir, f'{cls.__name__}.{method_name}')
+                os.makedirs(log_dir, exist_ok=True)
+                cls._batch_futures[method_name] = cls._executor.submit(
+                    _evaluate_cell, test.qemu_bin, firmware_path,
+                    parent_dir, log_dir, lineno, line, problem)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls._executor is not None:
+            cls._executor.shutdown(wait=True)
+            cls._executor = None
+        cls._batch_futures = {}
+        cls._batch_started = False
+        cls._batch_error = None
+        cls._firmware_path = None
+        super().tearDownClass()
 
 
 register_matrix_cells(OriginPromMatrix, 'quick')
