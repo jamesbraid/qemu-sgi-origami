@@ -1495,6 +1495,145 @@ static void flash(const void *data)
     unlink(path);
 }
 
+/* The task-priority patcher: opt-in, KVM and one processor only. */
+#define TPR_ROM 0xd8000
+
+static bool tpr_rom_present(QTestState *qts)
+{
+    uint8_t head[3];
+
+    qtest_memread(qts, TPR_ROM, head, sizeof(head));
+    return head[0] == 0x55 && head[1] == 0xaa && head[2] == 0x12;
+}
+
+static void tpr_patching(const void *data)
+{
+    const Product *p = data;
+    g_autofree char *machine = g_strdup_printf("%s,tpr-patching=on", p->name);
+    g_autofree char *args = NULL;
+    char sig[9] = "";
+    QTestState *qts;
+    QDict *r;
+    char *mtree;
+
+    /* Off: nothing is installed, and the test hook says why. */
+    qts = start(p, NO_NIC);
+    g_assert_false(qtest_qom_get_bool(qts, "/machine", "tpr-patching"));
+    r = qtest_qmp(qts, "{'execute': 'qom-set', 'arguments': {'path': "
+                  "'/machine', 'property': 'x-test-tpr-install', "
+                  "'value': 1}}");
+    g_assert_nonnull(strstr(qdict_get_str(qdict_get_qdict(r, "error"), "desc"),
+                            "tpr-patching is off"));
+    qobject_unref(r);
+    g_assert_false(tpr_rom_present(qts));
+    qtest_quit(qts);
+
+    if (qtest_has_accel("tcg")) {
+        g_assert_true(fails_with(machine, "-accel tcg", "needs KVM"));
+    }
+    g_assert_true(fails_with(machine, "-smp 2", "one processor"));
+
+    /* On: the control port answers, and the install puts the ROM in place. */
+    args = g_strdup_printf("-machine %s -S " NO_NIC, machine);
+    qts = qtest_init(args);
+    g_assert_true(qtest_qom_get_bool(qts, "/machine", "tpr-patching"));
+    g_assert_cmphex(qtest_inw(qts, 0x7e), ==, 0xffff);
+    g_assert_false(tpr_rom_present(qts));
+
+    /* A reset leaves alone what is there when nothing was installed. */
+    qtest_memwrite(qts, TPR_ROM + 0x20, "notkvmap", 8);
+    qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
+    qtest_qmp_eventwait(qts, "RESET");
+    qtest_memread(qts, TPR_ROM + 0x20, sig, 8);
+    g_assert_cmpstr(sig, ==, "notkvmap");
+
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+                             "{'path': '/machine', 'property': "
+                             "'x-test-tpr-install', 'value': 1}}");
+    g_assert_true(tpr_rom_present(qts));
+    qtest_memread(qts, TPR_ROM + 0x20, sig, 8);
+    g_assert_cmpstr(sig, ==, "kvm aPiC");
+    mtree = qtest_hmp(qts, "info mtree");
+    g_assert_nonnull(strstr(mtree, "kvmvapic-rom"));
+    g_free(mtree);
+
+    /* A reset clears the ROM's signature, so a rebooted guest is patched. */
+    qtest_qmp_assert_success(qts, "{'execute': 'system_reset'}");
+    qtest_qmp_eventwait(qts, "RESET");
+    qtest_memread(qts, TPR_ROM + 0x20, sig, 8);
+    g_assert_cmpuint(ldq_le_p(sig), ==, 0);
+    qtest_quit(qts);
+}
+
+/*
+ * Reset-vector guest: paging with 0x80000000 over RAM, the APIC page at
+ * 0xfffe0000, a KPCR behind FS, then a task-priority read in a loop.
+ */
+static const uint8_t tpr_guest_code[] = {
+    0xfa, 0xfc, 0x2e, 0x66, 0x0f, 0x01, 0x16, 0x40, 0x00, 0x0f, 0x20, 0xc0,
+    0x0c, 0x01, 0x0f, 0x22, 0xc0, 0x66, 0xea, 0x46, 0x00, 0xff, 0xff, 0x08,
+    0x00, 0x2e, 0x8d, 0xb4, 0x00, 0x00, 0x89, 0xf6, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0x00, 0x00, 0x00, 0x9b, 0xcf, 0x00,
+    0xff, 0xff, 0x00, 0x00, 0x00, 0x93, 0xcf, 0x00, 0xff, 0x0f, 0x00, 0x20,
+    0x00, 0x93, 0x40, 0x80, 0x1f, 0x00, 0x20, 0x00, 0xff, 0xff, 0x66, 0xb8,
+    0x10, 0x00, 0x8e, 0xd8, 0x8e, 0xc0, 0x8e, 0xd0, 0xbc, 0x00, 0x70, 0x00,
+    0x00, 0x31, 0xc0, 0xbf, 0x00, 0x00, 0x01, 0x00, 0xb9, 0x00, 0x0c, 0x00,
+    0x00, 0xf3, 0xab, 0xbf, 0x00, 0x10, 0x01, 0x00, 0xb8, 0x03, 0x00, 0x00,
+    0x00, 0xb9, 0x00, 0x04, 0x00, 0x00, 0xab, 0x05, 0x00, 0x10, 0x00, 0x00,
+    0xe2, 0xf8, 0xc7, 0x05, 0x80, 0x2f, 0x01, 0x00, 0x13, 0x00, 0xe0, 0xfe,
+    0xbf, 0xc0, 0x2f, 0x01, 0x00, 0xb8, 0x03, 0x00, 0xff, 0xff, 0xb9, 0x10,
+    0x00, 0x00, 0x00, 0xab, 0x05, 0x00, 0x10, 0x00, 0x00, 0xe2, 0xf8, 0xc7,
+    0x05, 0x00, 0x00, 0x01, 0x00, 0x03, 0x10, 0x01, 0x00, 0xc7, 0x05, 0x00,
+    0x08, 0x01, 0x00, 0x03, 0x10, 0x01, 0x00, 0xc7, 0x05, 0xfc, 0x0f, 0x01,
+    0x00, 0x03, 0x20, 0x01, 0x00, 0xbe, 0xe4, 0x00, 0xff, 0xff, 0xbf, 0x00,
+    0x10, 0x00, 0x00, 0xb9, 0x1c, 0x00, 0x00, 0x00, 0xf3, 0xa4, 0xb8, 0x00,
+    0x00, 0x01, 0x00, 0x0f, 0x22, 0xd8, 0x0f, 0x20, 0xc0, 0x0d, 0x00, 0x00,
+    0x00, 0x80, 0x0f, 0x22, 0xc0, 0xb8, 0x00, 0x10, 0x00, 0x80, 0xff, 0xe0,
+    0xbc, 0x00, 0x70, 0x00, 0x80, 0xc7, 0x05, 0x1c, 0x20, 0x00, 0x80, 0x00,
+    0x20, 0x00, 0x80, 0x66, 0xb8, 0x18, 0x00, 0x8e, 0xe0, 0xa1, 0x80, 0x00,
+    0xfe, 0xff, 0xeb, 0xf9,
+};
+#define TPR_GUEST_READ 0x1015
+
+static void tpr_guest_run(const Product *p, const char *accel)
+{
+    g_autofree uint8_t *image = g_malloc(FLASH_SIZE);
+    g_autofree char *path = g_strdup_printf("%s/tpr.bin", tmp_dir);
+    g_autofree char *args = NULL;
+    QTestState *qts;
+
+    memset(image, 0xff, FLASH_SIZE);
+    memcpy(image + FLASH_SIZE - 0x10000, tpr_guest_code,
+           sizeof(tpr_guest_code));
+    memcpy(image + FLASH_SIZE - 16, (uint8_t[]){ 0xe9, 0x0d, 0x00 }, 3);
+    g_assert_true(g_file_set_contents(path, (char *)image, FLASH_SIZE, NULL));
+    args = g_strdup_printf("-machine %s,tpr-patching=on %s -S -bios %s "
+                           NO_NIC, p->name, accel, path);
+    qts = qtest_init(args);
+    qtest_qmp_assert_success(qts, "{'execute': 'qom-set', 'arguments': "
+                             "{'path': '/machine', 'property': "
+                             "'x-test-tpr-install', 'value': 1}}");
+    qtest_qmp_assert_success(qts, "{'execute': 'cont'}");
+    /* kvmvapic reports the read, then rewrites it into a call (0xe8). */
+    for (unsigned i = 0; i < 5000 && qtest_readb(qts, TPR_GUEST_READ) != 0xe8;
+         i++) {
+        g_usleep(2000);
+    }
+    g_assert_cmphex(qtest_readb(qts, TPR_GUEST_READ), ==, 0xe8);
+    qtest_quit(qts);
+    unlink(path);
+}
+
+static void tpr_guest(const void *data)
+{
+    if (qtest_has_accel("tcg")) {
+        tpr_guest_run(data, "-accel tcg");
+    }
+    if (qtest_has_accel("kvm") && !access("/dev/kvm", R_OK | W_OK)) {
+        tpr_guest_run(data, "-accel kvm");
+    }
+}
+
 int main(int argc, char **argv)
 {
     static const struct {
@@ -1527,6 +1666,8 @@ int main(int argc, char **argv)
         { "cpuid-leaf2", cpuid_leaf2 },
         { "port61-refresh", port61_refresh_toggles },
         { "two-cmos", two_cmos },
+        { "tpr-patching", tpr_patching },
+        { "tpr-guest", tpr_guest },
     };
     int ret;
 

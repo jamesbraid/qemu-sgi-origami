@@ -12,3 +12,6 @@ sgi_visws_flash_abort(uint32_t sectors) "erase aborted in its window, sector mas
 
 # sgi-cobalt-engine.c
 sgi_cobalt_doorbell(uint64_t offset, uint32_t link, bool woke) "flush view 0x%" PRIx64 " link 0x%08x woke %d"
+
+# visws-tpr.c
+visws_tpr_install(unsigned tries) "task-priority patcher: kvmvapic ROM installed after %u looks at the guest"

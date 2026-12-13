@@ -68,6 +68,8 @@ struct SGICobaltEngineState {
     SGIArsenicState *display;
     SgiGpuEngineLend *lend;
     qemu_irq irq;
+    /* Pulses on every register write, for the board's task-priority patcher. */
+    qemu_irq regs_written;
 
     IrisEngine *engine;
     SGIEngineHostCtx host;
@@ -266,6 +268,7 @@ static void cobalt_regs_write(void *opaque, hwaddr addr, uint64_t val,
 {
     SGICobaltEngineState *s = opaque;
 
+    qemu_irq_pulse(s->regs_written);
     if (iris_engine_write(s->engine, addr, 32, val) != IRIS_ENGINE_OK) {
         cobalt_check_fault(s);
     }
@@ -602,6 +605,7 @@ static void cobalt_instance_init(Object *obj)
     memory_region_add_coalescing(&s->overlay_back, 0,
                                  SGI_COBALT_ENGINE_APERTURE_SIZE);
     sysbus_init_irq(sbd, &s->irq);
+    qdev_init_gpio_out_named(DEVICE(obj), &s->regs_written, "regs-written", 1);
     object_property_add_str(obj, "x-gpu-stats", cobalt_get_gpu_stats, NULL);
     object_property_add_str(obj, "x-gpu-phases", cobalt_get_gpu_phases, NULL);
     object_property_add_str(obj, "x-ram-window-stats", cobalt_get_window_stats,

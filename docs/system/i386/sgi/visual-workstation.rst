@@ -197,6 +197,12 @@ Physical address map
        ``0x1100000`` (``0xf00000`` in PROM 1.0006), with its boot stack at
        ``0xeffff0``.
      - *software expectation*
+   * - ``0x000d8000``
+     - ``0x2400``
+     - With ``tpr-patching=on`` (:ref:`sgi-visws-tpr`), the ``kvmvapic``
+       option ROM image, inside the PROM's copy of its modules. Absent by
+       default.
+     - *approximation*
    * - ``0x000f0020``
      - 32 bytes
      - ACPI root pointer the PROM writes (PROM 1.1005 only)
@@ -978,6 +984,65 @@ TCG as before.
   the processor block, ahead of the timer's next expiry and before the memory
   map changes, so a period owed at the write is replayed then. A read of the
   status register applies it first. The rule is on :ref:`sgi-visws-cobalt`.
+
+.. _sgi-visws-tpr:
+
+Task-priority patching
+----------------------
+
+``-machine visws320,tpr-patching=on`` (and ``visws540``) is off by default.
+It needs KVM and one processor, and the machine refuses to start without
+them. Under KVM every task-priority register access of a Windows kernel is
+a VM exit (about 1.5 µs each). The option puts QEMU's ``kvmvapic`` patcher
+to work on them, without a change to that device: the PROM runs no option
+ROMs, so the machine does what the ROM's start-up does itself.
+
+- Once an access to the engine's register file comes from a running Windows
+  kernel (paging on, a processor control block behind ``FS``, and the
+  addresses ``0x800d8000`` to ``0x800da3ff`` mapping physical ``0xd8000`` to
+  ``0xda3ff``), the machine copies ``kvmvapic.bin`` there and makes the
+  16-bit write to port ``0x7e`` that the ROM would make. ``kvmvapic`` then
+  takes over: it reports each task-priority access and rewrites the
+  instruction to call a handler in that image, which keeps the value in a
+  page KVM reads on every exit. Both HALs name the register by absolute
+  address and use forms ``kvmvapic`` patches: 41 sites in a Windows 2000 SP4
+  guest and 32 in Windows NT 4.0 SP4 (*observed*, a prototype of this
+  mechanism).
+- The rewrite of about 40 instructions of the running HAL in guest memory,
+  and the 9 KiB kept at ``0xd8000`` to ``0xda3ff``, are an *approximation*.
+  The guest sees code and data that the real board never had. Nothing on
+  disk changes. The range lies in the PROM's copy at ``0x80000`` to
+  ``0xfffff``, which is plain RAM in this model. Windows 2000 maps
+  ``0x800a0000`` to ``0x800fffff`` onto physical ``0xa0000`` to ``0xfffff``
+  page by page and never touched those pages in the runs; NT 4.0 maps them
+  with one 4 MiB page, so only that the bytes stayed unchanged through a
+  Doom run is observable, which is a write-side observation (*observed*,
+  one run of each). Whether the PROM is re-entered at run time and reads
+  that range is *unknown*.
+- Effect (*observed*, the machine at its final build, three paired runs per
+  guest, host load 170 to 390): KVM exits a frame in GL Doom fell from 44 to
+  50 thousand to 5.6 to 5.8 thousand (Windows 2000) and from 30 to 35
+  thousand to 5.9 to 6.6 thousand (NT 4.0); the frame rate rose 52 to 87 %
+  (Windows 2000) and 28 to 70 % (NT 4.0), against a same-binary noise of
+  about 12 %. In Quake II a frame's exits fell from 7.2 thousand to 0.7 to 0.9
+  thousand (NT 4.0) and from 10.1 thousand to 0.8 to 1.0 thousand
+  (Windows 2000).
+- A reset clears the ROM's signature if it is there, so a rebooted guest is
+  patched again (*observed*: a reset inside a Windows 2000 and an NT 4.0 run
+  and the second boot reached the patched state). A snapshot saved from a
+  patched run and loaded twice on each of NT 4.0 and Windows 2000 kept its
+  ROM, was not patched twice and ran Doom on (*observed*, one save and two
+  loads per guest). Loading a snapshot taken without the option into a
+  machine with it is *unknown*, as are a second processor, TCG, and
+  Windows releases other than NT 4.0 SP4 and Windows 2000 SP4.
+- With the option on and a guest that is no Windows kernel, the machine
+  looks at the guest on every 64th engine register write, a state
+  synchronisation and a few reads each, and stops after 4096 looks, so a
+  guest that never runs a Windows kernel pays that once and then nothing.
+  A Windows guest that reaches its first kernel-mode engine write only
+  after more than 262144 earlier writes would not be patched; the runs
+  here installed long before (*inferred*, the install point was not
+  traced).
 
 Board identification
 ====================
