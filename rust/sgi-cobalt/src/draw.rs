@@ -305,12 +305,13 @@ fn combine(op: Option<u32>, depth: Depth, src: u32, dst: u32) -> u32 {
     op.map_or(src, |op| rop(op, src, dst)) & depth.mask()
 }
 
-fn put_pixel<M: Memory>(st: &State, mem: &mut M, x: i32, y: i32, src: u32) {
+/// Draw one pixel; true if it faulted.
+fn put_pixel<M: Memory>(st: &State, mem: &mut M, x: i32, y: i32, src: u32) -> bool {
     let t = tile();
     if x < t.x0 || x >= t.x1 || y < t.y0 || y >= t.y1 {
-        return;
+        return false;
     }
-    let Some(d) = dest(st, mem) else { return };
+    let Some(d) = dest(st, mem) else { return false };
     let one = Rect {
         x0: x,
         y0: y,
@@ -318,25 +319,29 @@ fn put_pixel<M: Memory>(st: &State, mem: &mut M, x: i32, y: i32, src: u32) {
         y1: y + 1,
     };
     if visible(st, &one, d.surf.is_flat()).next().is_none() {
-        return;
+        return false;
     }
     let (Ok(x), Ok(y)) = (u32::try_from(x), u32::try_from(y)) else {
-        return;
+        return false;
     };
     let bpp = d.depth.bytes();
     let mut b = [0u8; 4];
     // A column whose byte offset does not fit 32 bits is no memory, as in the 3D pixel loop.
     let Some(at) = x.checked_mul(bpp as u32) else {
-        return fault(mem);
+        fault(mem);
+        return true;
     };
     if logic_op(st).is_some() && !read_span(mem, &d.surf, at, y, &mut b[..bpp]) {
-        return fault(mem);
+        fault(mem);
+        return true;
     }
     let out = combine(logic_op(st), d.depth, src, d.depth.load(&b));
     d.depth.store(out, &mut b);
     if !write_span(mem, &d.surf, at, y, &b[..bpp]) {
         fault(mem);
+        return true;
     }
+    false
 }
 
 pub fn point<M: Memory>(st: &State, mem: &mut M, v: &Vertex) {
@@ -345,10 +350,69 @@ pub fn point<M: Memory>(st: &State, mem: &mut M, v: &Vertex) {
     put_pixel(st, mem, x, y, foreground(st, d.depth));
 }
 
+/// A line stops after this many faulting pixels, so one that starts further than that from its
+/// first backed pixel draws nothing (the stepping walk did draw it).
+const LINE_FAULTS: u32 = 1 << 16;
+
+/// Step `n` of a line `a` columns by `b` rows, as steps along each axis and the error term: the
+/// major axis moves every step, the minor one by rounding half up as the stepping loop does.
+fn line_at(a: i64, b: i64, n: i64) -> (i64, i64, i64) {
+    let (a, b, n) = (i128::from(a), i128::from(b), i128::from(n));
+    if a >= b {
+        let m = if a == 0 { 0 } else { (2 * n * b + a) / (2 * a) };
+        (n as i64, m as i64, (a - b - n * b + a * m) as i64)
+    } else {
+        let m = (2 * n * a + b) / (2 * b);
+        (m as i64, n as i64, (a - b + n * a - b * m) as i64)
+    }
+}
+
+/// The steps `n` of a line of `len + 1` pixels at which the pixel lies in `lo..hi` on one axis:
+/// it starts at `from`, moves by `dir` and is `along(n)` steps on.
+fn line_span(
+    from: i32,
+    dir: i32,
+    along: impl Fn(i64) -> i64,
+    len: i64,
+    lo: i64,
+    hi: i64,
+) -> (i64, i64) {
+    // The axis's position is `from + dir * along(n)`, which is in `lo..hi` for `along` in `g_lo..g_hi`.
+    let (g_lo, g_hi) = if dir > 0 {
+        (lo - i64::from(from), hi - i64::from(from))
+    } else {
+        (i64::from(from) - hi + 1, i64::from(from) - lo + 1)
+    };
+    let first = |g: i64| {
+        let (mut l, mut h) = (0, len + 1);
+        while l < h {
+            let m = l + (h - l) / 2;
+            if along(m) < g {
+                l = m + 1;
+            } else {
+                h = m;
+            }
+        }
+        l
+    };
+    (first(g_lo), first(g_hi))
+}
+
 /// A line one pixel wide, both ends included except a horizontal one without
 /// the closed-line bit, which stops short of its end vertex. The line stipple
 /// gives each pixel along it the foreground or, when opaque, the background.
 pub fn line<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex) -> Skipped {
+    line_in(st, mem, v0, v1, LINE_FAULTS)
+}
+
+/// `line` that stops after `faults_max` pixels that fault.
+fn line_in<M: Memory>(
+    st: &State,
+    mem: &mut M,
+    v0: &Vertex,
+    v1: &Vertex,
+    faults_max: u32,
+) -> Skipped {
     let d = dest(st, mem)?;
     let ((x0, y0), (x1, y1)) = (xy(st, v0), xy(st, v1));
     let fg = foreground(st, d.depth);
@@ -365,29 +429,73 @@ pub fn line<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex) -> Ski
     } else {
         x1
     };
-    let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
-    let (mut x, mut y, mut err, mut k) = (x0, y0, dx + dy, 0u32);
-    loop {
-        let on = !stipple || st.line_pattern >> ((phase + k) % len) & 1 != 0;
-        if on {
-            put_pixel(st, mem, x, y, fg);
-        } else if opaque {
-            put_pixel(st, mem, x, y, bg);
+    let (a, b) = (
+        (i64::from(x1) - i64::from(x0)).abs(),
+        (i64::from(y1) - i64::from(y0)).abs(),
+    );
+    // Only pixels in front of the origin, in this thread's tile and in a window rectangle draw.
+    let t = tile();
+    let (mut rx, mut ry) = ((0.max(t.x0), t.x1), (0.max(t.y0), t.y1));
+    if !d.surf.is_flat() && st.clip[0] >> 27 != 0 {
+        let mut hull: Option<[i32; 4]> = None;
+        for j in (0..5).filter(|j| st.clip[0] >> (27 + j) & 1 != 0) {
+            let (lo, hi) = (corner(st.clip[1 + 2 * j]), corner(st.clip[2 + 2 * j]));
+            let r = [lo.0, lo.1, hi.0 + 1, hi.1 + 1];
+            hull = Some(hull.map_or(r, |h| {
+                [
+                    h[0].min(r[0]),
+                    h[1].min(r[1]),
+                    h[2].max(r[2]),
+                    h[3].max(r[3]),
+                ]
+            }));
         }
-        if (x, y) == (x1, y1) {
-            return None;
+        let h = hull?;
+        (rx, ry) = (
+            (rx.0.max(h[0]), rx.1.min(h[2])),
+            (ry.0.max(h[1]), ry.1.min(h[3])),
+        );
+    }
+    let len_n = a.max(b);
+    let at = |n: i64| line_at(a, b, n);
+    let (xs, ys) = (
+        line_span(x0, sx, |n| at(n).0, len_n, rx.0.into(), rx.1.into()),
+        line_span(y0, sy, |n| at(n).1, len_n, ry.0.into(), ry.1.into()),
+    );
+    let (first, end) = (xs.0.max(ys.0), xs.1.min(ys.1));
+    if first >= end {
+        return None;
+    }
+    let (ax, ay, mut err) = at(first);
+    let mut x = (i64::from(x0) + i64::from(sx) * ax) as i32;
+    let mut y = (i64::from(y0) + i64::from(sy) * ay) as i32;
+    let mut faults = 0;
+    for k in first..end {
+        let on = !stipple
+            || st
+                .line_pattern
+                .wrapping_shr(phase.wrapping_add(k as u32) % len)
+                & 1
+                != 0;
+        if on {
+            faults += u32::from(put_pixel(st, mem, x, y, fg));
+        } else if opaque {
+            faults += u32::from(put_pixel(st, mem, x, y, bg));
+        }
+        if faults >= faults_max || k + 1 == end {
+            break;
         }
         let e2 = 2 * err;
-        if e2 >= dy {
-            err += dy;
+        if e2 >= -b {
+            err -= b;
             x += sx;
         }
-        if e2 <= dx {
-            err += dx;
+        if e2 <= a {
+            err += a;
             y += sy;
         }
-        k += 1;
     }
+    None
 }
 
 pub(crate) const SPAN_TEXTURED: (u32, &str) = (

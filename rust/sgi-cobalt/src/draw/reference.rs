@@ -55,6 +55,50 @@ fn old_fill<M: Memory>(
     }
 }
 
+/// `line` as it was: one step at a time from the first pixel in 32 bits, stopping after
+/// `faults_max` faulting pixels where given one; the stipple shift masks its amount as release does.
+fn old_line<M: Memory>(st: &State, mem: &mut M, v0: &Vertex, v1: &Vertex, faults_max: u32) {
+    let Some(d) = dest(st, mem) else { return };
+    let ((x0, y0), (x1, y1)) = (xy(st, v0), xy(st, v1));
+    let fg = foreground(st, d.depth);
+    let bg = colour_to_pixel(st.background, d.depth);
+    let stipple = st.mode & mode::LINE_STIPPLE != 0;
+    let opaque = st.mode & mode::OPAQUE_STIPPLE != 0;
+    let len = ((st.line_repeat >> 8) & 0xff) + 1;
+    let phase = st.line_repeat & 0xff;
+    let (sx, sy) = (if x0 < x1 { 1 } else { -1 }, if y0 < y1 { 1 } else { -1 });
+    let open = prim_mode::closed_line::get(st.prim) == 0;
+    let x1 = if open && y0 == y1 && x0 != x1 {
+        x1 - sx
+    } else {
+        x1
+    };
+    let (dx, dy) = ((x1 - x0).abs(), -(y1 - y0).abs());
+    let (mut x, mut y, mut err, mut k) = (x0, y0, dx + dy, 0u32);
+    let mut faults = 0;
+    loop {
+        let on = !stipple || st.line_pattern.wrapping_shr((phase + k) % len) & 1 != 0;
+        if on {
+            faults += u32::from(put_pixel(st, mem, x, y, fg));
+        } else if opaque {
+            faults += u32::from(put_pixel(st, mem, x, y, bg));
+        }
+        if faults >= faults_max || (x, y) == (x1, y1) {
+            return;
+        }
+        let e2 = 2 * err;
+        if e2 >= dy {
+            err += dy;
+            x += sx;
+        }
+        if e2 <= dx {
+            err += dx;
+            y += sy;
+        }
+        k += 1;
+    }
+}
+
 mod harness {
     use super::*;
     use crate::regs::TLB_ENTRIES;
@@ -504,5 +548,110 @@ mod tests {
             drawn > 2500 && refused > 800 && wrote > 1000 && faulted > 500 && wide > 20,
             "{drawn} {refused} {wrote} {faulted} {wide}"
         );
+    }
+
+    #[test]
+    fn the_closed_form_of_a_line_is_where_stepping_arrives() {
+        let mut g = Rng(0x2c1b_3c6d_5851_f42d);
+        let mut pairs: Vec<(i64, i64)> = (0..=24)
+            .flat_map(|a| (0..=24).map(move |b| (a, b)))
+            .collect();
+        pairs.extend((0..3000).map(|_| (g.range(0, 5000).into(), g.range(0, 5000).into())));
+        pairs.extend([
+            (7, 0),
+            (0, 7),
+            (1000, 999),
+            (999, 1000),
+            (4999, 2500),
+            (2500, 4999),
+        ]);
+        for (a, b) in pairs {
+            let (mut x, mut y, mut err) = (0i64, 0i64, a - b);
+            for n in 0..=a.max(b) {
+                assert_eq!(line_at(a, b, n), (x, y, err), "a {a} b {b} n {n}");
+                if n == a.max(b) {
+                    // Only the last step ends on the last pixel.
+                    assert_eq!((x, y), (a, b), "a {a} b {b}");
+                }
+                let e2 = 2 * err;
+                if e2 >= -b {
+                    err -= b;
+                    x += 1;
+                }
+                if e2 <= a {
+                    err += a;
+                    y += 1;
+                }
+            }
+        }
+    }
+
+    /// A random line near the surfaces' pixels, in every mode a line reads: stipple, opaque
+    /// background, logic operation, open or closed, window rectangles, tile.
+    fn random_line(g: &mut Rng, st: &mut State, far: i32) -> [Vertex; 2] {
+        let flat = random_surface(g, st, DEST);
+        st.colour_fmt = dest_format(flat, g.below(3) as u32);
+        draw_state(g, st);
+        st.line_pattern = g.next() as u32;
+        st.line_repeat = g.next() as u32 & 0xffff;
+        st.prim = prim_mode::closed_line::set(0, g.below(2) as u32);
+        let span = if flat && g.one_in(3) { far } else { 90 };
+        let mut c = || (g.range(-30, span) as f32).to_bits();
+        let (a, b) = ([c(), c(), 0, 0], [c(), c(), 0, 0]);
+        [a, b]
+    }
+
+    fn random_lines(seed: u64, runs: u32, faults_max: u32) -> Tally {
+        let mut g = Rng(seed);
+        let mut tally = Tally::default();
+        let mem = memory(&mut g);
+        for n in 0..runs {
+            let mut st = State::new();
+            let [a, mut b] = random_line(&mut g, &mut st, 900);
+            // Some lines are horizontal or vertical or a point, where the cases differ.
+            match g.below(6) {
+                0 => b[1] = a[1],
+                1 => b[0] = a[0],
+                2 => b = a,
+                _ => {}
+            }
+            let tile = if g.one_in(4) {
+                let (x, y) = (g.range(-3, 30), g.range(-3, 20));
+                [x, y, x + g.range(0, 70), y + g.range(0, 30)].map(i64::from)
+            } else {
+                crate::draw3d::tile_clip()
+            };
+            let what = format!("line {n} seed {seed:#x} {a:?} {b:?} cap {faults_max}");
+            let seen = crate::draw3d::with_clip(tile, || {
+                same(
+                    &what,
+                    &st,
+                    &mem,
+                    |st, m| old_line(st, m, &a, &b, faults_max),
+                    |st, m| {
+                        line_in(st, m, &a, &b, faults_max);
+                    },
+                )
+            });
+            tally.add(seen);
+        }
+        tally
+    }
+
+    #[test]
+    fn a_line_leaves_the_bytes_and_the_log_the_stepping_loop_does() {
+        let t = random_lines(0x5851_f42d_4c95_7f2d, 8000, u32::MAX);
+        assert!(
+            t.wrote > 2500 && t.logged > 1500 && t.partial > 800 && t.wide > 80,
+            "{t:?}"
+        );
+    }
+
+    #[test]
+    fn a_line_stops_after_the_faults_it_is_allowed_where_the_stepping_loop_goes_on() {
+        for cap in [1, 2, 5, 40] {
+            let t = random_lines(0x1405_7b7e_f767_814f ^ u64::from(cap), 3000, cap);
+            assert!(t.logged > 800 && t.partial > 300, "{cap} {t:?}");
+        }
     }
 }
