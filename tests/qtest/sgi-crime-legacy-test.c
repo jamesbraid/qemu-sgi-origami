@@ -12,8 +12,58 @@
 #define CRIME_PATH "/machine/peripheral/crime"
 #define LEVEL_LATCHED 0x81cf0000U
 
-static QTestState *start_profile_ram(bool legacy, bool migrate_ram,
-                                    const char *extra)
+#define CRIME_INJECT_OPTION \
+    "-device sgi-crime-test-fixture,id=inject,crime=" CRIME_PATH
+#define CRIME_FUNC_OPTION \
+    "-global sgi-crime.functional-memory-transfer=on"
+#define CRIME_EMPTY_OPTION \
+    "-global sgi-crime.empty-renderer-status=on"
+
+typedef struct CrimeLegacyPoolEntry {
+    bool legacy;
+    bool migrate_ram;
+    bool functional;
+    bool inject;
+    bool banked;
+    bool empty_renderer;
+    bool renderer_cpu;
+    QTestState *qts;
+    char *log_path;
+    gsize log_offset;
+} CrimeLegacyPoolEntry;
+
+static CrimeLegacyPoolEntry crime_legacy_pool[24];
+static unsigned crime_legacy_pool_len;
+static char *crime_legacy_pool_dir;
+
+static void cause(QTestState *s, unsigned source, bool level);
+
+static gsize pool_file_size(const char *path)
+{
+    struct stat st;
+
+    return stat(path, &st) == 0 ? (gsize)st.st_size : 0;
+}
+
+static char *pool_read_log(QTestState *s)
+{
+    for (unsigned i = 0; i < crime_legacy_pool_len; i++) {
+        CrimeLegacyPoolEntry *entry = &crime_legacy_pool[i];
+
+        if (entry->qts == s) {
+            g_autofree char *contents = NULL;
+            gsize len = 0;
+
+            g_assert_true(g_file_get_contents(entry->log_path, &contents, &len,
+                                              NULL));
+            return g_strdup(contents + MIN(entry->log_offset, len));
+        }
+    }
+    g_assert_not_reached();
+}
+
+static QTestState *launch_profile_ram(bool legacy, bool migrate_ram,
+                                      const char *extra)
 {
     QTestState *s = qtest_initf(
         "-object memory-backend-ram,id=fit,size=64M "
@@ -26,6 +76,173 @@ static QTestState *start_profile_ram(bool legacy, bool migrate_ram,
 
     qtest_sysbus_mmio_map(s, CRIME_PATH, 0, BASE);
     return s;
+}
+
+static char *pool_next_log_path(void)
+{
+    if (!crime_legacy_pool_dir) {
+        crime_legacy_pool_dir =
+            g_dir_make_tmp("crime-legacy-pool-XXXXXX", NULL);
+    }
+    return g_strdup_printf("%s/pool-%u.txt", crime_legacy_pool_dir,
+                           crime_legacy_pool_len);
+}
+
+static void crime_legacy_reset(CrimeLegacyPoolEntry *entry)
+{
+    QTestState *s = entry->qts;
+    g_autoptr(QDict) status = NULL;
+
+    if (!entry->renderer_cpu) {
+        for (unsigned src = 0; src < 32; src++) {
+            cause(s, src, 0);
+        }
+    }
+    status = qtest_qmp_assert_success_ref(s, "{'execute':'query-status'}");
+    if (g_str_equal(qdict_get_str(status, "status"), "running")) {
+        qtest_qmp_assert_success(s, "{'execute':'stop'}");
+    }
+    qtest_system_reset(s);
+    if (entry->renderer_cpu) {
+        qtest_memset(s, 0x200, 0, 0x28);
+    } else {
+        g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 0);
+    }
+    entry->log_offset = pool_file_size(entry->log_path);
+}
+
+static QTestState *acquire_legacy_vm(bool legacy, bool migrate_ram,
+                                     bool functional, bool inject,
+                                     bool banked, bool empty_renderer)
+{
+    CrimeLegacyPoolEntry *entry;
+    g_autofree char *extra = NULL;
+    char *log_path;
+    QTestState *s;
+
+    for (unsigned i = 0; i < crime_legacy_pool_len; i++) {
+        entry = &crime_legacy_pool[i];
+        if (!entry->renderer_cpu && entry->legacy == legacy &&
+            entry->migrate_ram == migrate_ram &&
+            entry->functional == functional && entry->inject == inject &&
+            entry->banked == banked &&
+            entry->empty_renderer == empty_renderer) {
+            crime_legacy_reset(entry);
+            return entry->qts;
+        }
+    }
+    g_assert_cmpuint(crime_legacy_pool_len, <, ARRAY_SIZE(crime_legacy_pool));
+    log_path = pool_next_log_path();
+    if (banked) {
+        s = qtest_initf(MEMTX_TEST_DEVICE
+            "-M none -cpu R10000 -S -d guest_errors,unimp -D %s "
+            "-object memory-backend-ram,id=fit,size=1G "
+            "-device sgi-crime,id=crime,ram=/objects/fit/fit[0],"
+            "crime-profile=%s,eight-128m-banks=on,reset-low-ram-approx=on",
+            log_path, legacy ? "legacy-software" : "1.5");
+        qtest_sysbus_mmio_map(s, CRIME_PATH, 0, BASE);
+    } else {
+        extra = g_strdup_printf("%s %s %s -D %s",
+                                functional ? CRIME_FUNC_OPTION : "",
+                                empty_renderer ? CRIME_EMPTY_OPTION : "",
+                                inject ? CRIME_INJECT_OPTION : "", log_path);
+        s = launch_profile_ram(legacy, migrate_ram, extra);
+    }
+    crime_legacy_pool[crime_legacy_pool_len++] = (CrimeLegacyPoolEntry) {
+        .legacy = legacy,
+        .migrate_ram = migrate_ram,
+        .functional = functional,
+        .inject = inject,
+        .banked = banked,
+        .empty_renderer = empty_renderer,
+        .qts = s,
+        .log_path = log_path,
+        .log_offset = pool_file_size(log_path),
+    };
+    return s;
+}
+
+static QTestState *acquire_renderer_cpu_vm(void)
+{
+    CrimeLegacyPoolEntry *entry;
+    char *log_path;
+    QTestState *s;
+
+    for (unsigned i = 0; i < crime_legacy_pool_len; i++) {
+        entry = &crime_legacy_pool[i];
+        if (entry->renderer_cpu) {
+            crime_legacy_reset(entry);
+            return entry->qts;
+        }
+    }
+    g_assert_cmpuint(crime_legacy_pool_len, <, ARRAY_SIZE(crime_legacy_pool));
+    log_path = pool_next_log_path();
+    s = qtest_initf(MEMTX_TEST_DEVICE
+        "-M o2,register-test-profile=on,crime-profile=legacy-software,"
+        "bank-profile=8x128m-synthetic,reset-low-ram-approx=on,"
+        "functional-memory-transfer=on -cpu R10000 -m 1G -nodefaults "
+        "-accel tcg,thread=single -S -d unimp,guest_errors -D %s "
+        "-device loader,addr=0xffffffffa0001000,cpu-num=0", log_path);
+    crime_legacy_pool[crime_legacy_pool_len++] = (CrimeLegacyPoolEntry) {
+        .renderer_cpu = true,
+        .qts = s,
+        .log_path = log_path,
+        .log_offset = pool_file_size(log_path),
+    };
+    return s;
+}
+
+static void release_legacy(QTestState *s)
+{
+    for (unsigned i = 0; i < crime_legacy_pool_len; i++) {
+        if (crime_legacy_pool[i].qts == s) {
+            if (crime_legacy_pool[i].renderer_cpu) {
+                g_autoptr(QDict) status =
+                    qtest_qmp_assert_success_ref(s, "{'execute':'query-status'}");
+                if (g_str_equal(qdict_get_str(status, "status"), "running")) {
+                    qtest_qmp_assert_success(s, "{'execute':'stop'}");
+                }
+            }
+            return;
+        }
+    }
+    qtest_quit(s);
+}
+
+static void cleanup_legacy_pool(void)
+{
+    for (unsigned i = 0; i < crime_legacy_pool_len; i++) {
+        qtest_quit(crime_legacy_pool[i].qts);
+        g_unlink(crime_legacy_pool[i].log_path);
+        g_free(crime_legacy_pool[i].log_path);
+    }
+    crime_legacy_pool_len = 0;
+    if (crime_legacy_pool_dir) {
+        g_rmdir(crime_legacy_pool_dir);
+        g_clear_pointer(&crime_legacy_pool_dir, g_free);
+    }
+}
+
+static QTestState *start_profile_ram(bool legacy, bool migrate_ram,
+                                     const char *extra)
+{
+    if (!extra[0]) {
+        return acquire_legacy_vm(legacy, migrate_ram, false, false, false,
+                                 false);
+    }
+    if (g_str_equal(extra, CRIME_FUNC_OPTION)) {
+        return acquire_legacy_vm(legacy, migrate_ram, true, false, false,
+                                 false);
+    }
+    if (g_str_equal(extra, CRIME_EMPTY_OPTION)) {
+        return acquire_legacy_vm(legacy, migrate_ram, false, false, false,
+                                 true);
+    }
+    if (g_str_equal(extra, CRIME_FUNC_OPTION " " CRIME_INJECT_OPTION)) {
+        return acquire_legacy_vm(legacy, migrate_ram, true, true, false,
+                                 false);
+    }
+    return launch_profile_ram(legacy, migrate_ram, extra);
 }
 
 static QTestState *start_profile(bool legacy, const char *extra)
@@ -81,10 +298,10 @@ static void test_identity(void)
         }
         qtest_system_reset(s);
         g_assert_cmphex(qtest_readq(s, BASE), ==, legacy ? 0xa1 : 0xb1);
-        qtest_quit(s);
+        release_legacy(s);
         s = start_profile(legacy, "-global sgi-crime.prom-id-word=on");
         g_assert_cmphex(qtest_readl(s, BASE + 4), ==, legacy ? 0xa1 : 0xb1);
-        qtest_quit(s);
+        release_legacy(s);
     }
 }
 
@@ -113,14 +330,11 @@ static void check_error_enable_zero(QTestState *s)
     }
 }
 
-static void check_error_enable_log(const char *path, unsigned expected)
+static void check_error_enable_log_text(const char *contents, unsigned expected)
 {
-    g_autofree char *contents = NULL;
-    g_auto(GStrv) lines = NULL;
+    g_auto(GStrv) lines = g_strsplit(contents, "\n", -1);
     unsigned count = 0;
 
-    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
-    lines = g_strsplit(contents, "\n", -1);
     for (unsigned i = 0; lines[i]; i++) {
         if (strstr(lines[i], "legacy CPU error enable")) {
             g_assert_nonnull(strstr(lines[i], "0x14000050"));
@@ -131,23 +345,28 @@ static void check_error_enable_log(const char *path, unsigned expected)
     g_assert_cmpuint(count, ==, expected);
 }
 
+static void check_error_enable_log(const char *path, unsigned expected)
+{
+    g_autofree char *contents = NULL;
+
+    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    check_error_enable_log_text(contents, expected);
+}
+
 static void test_error_enable_zero(void)
 {
     g_autofree char *directory =
         g_dir_make_tmp("crime-error-enable-XXXXXX", NULL);
-    g_autofree char *from_log = g_build_filename(directory, "from.txt", NULL);
     g_autofree char *to_log = g_build_filename(directory, "to.txt", NULL);
     g_autofree char *socket =
         g_build_filename(directory, "migration.sock", NULL);
     g_autofree char *uri = g_strdup_printf("unix:%s", socket);
-    g_autofree char *extra = g_strdup_printf(
-        "-D %s -device sgi-crime-test-fixture,id=inject,crime=" CRIME_PATH,
-        from_log);
     g_autofree char *incoming = g_strdup_printf(
         "-D %s -incoming defer "
         "-device sgi-crime-test-fixture,id=inject,crime=" CRIME_PATH, to_log);
-    QTestState *from = start_profile(true, extra);
-    QTestState *to = start_profile(true, incoming);
+    g_autofree char *from_contents = NULL;
+    QTestState *from = acquire_legacy_vm(true, true, false, true, false, false);
+    QTestState *to = launch_profile_ram(true, true, incoming);
 
     qtest_irq_intercept_out_named(from, CRIME_PATH, "cpu-ip");
     qtest_irq_intercept_out_named(to, CRIME_PATH, "cpu-ip");
@@ -176,11 +395,11 @@ static void test_error_enable_zero(void)
     g_assert_cmphex(qtest_readq(to, BASE + 0x48), ==, 0);
     assert_outputs(to, 0);
     check_error_enable_zero(to);
-    qtest_quit(from);
-    qtest_quit(to);
-    check_error_enable_log(from_log, 2);
+    from_contents = pool_read_log(from);
+    release_legacy(from);
+    release_legacy(to);
+    check_error_enable_log_text(from_contents, 2);
     check_error_enable_log(to_log, 4);
-    g_unlink(from_log);
     g_unlink(to_log);
     g_rmdir(directory);
 }
@@ -217,7 +436,7 @@ static void test_error_enable_refusal(void)
         g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 1U << 4);
         g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==, 1U << 4);
         assert_outputs(s, 1);
-        qtest_quit(s);
+        release_legacy(s);
     }
 }
 
@@ -255,7 +474,7 @@ static void test_software_causes(void)
             qtest_writeq(s, BASE + 0x20, 0);
             g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 0);
         }
-        qtest_quit(s);
+        release_legacy(s);
     }
 }
 
@@ -284,7 +503,7 @@ static void test_controls(void)
     g_assert_cmpint(memtx_writeq(s, BASE + 0x10, 1), !=, MEMTX_OK);
     g_assert_cmpint(memtx_writeq(s, BASE + 0x30, 1), !=, MEMTX_OK);
     assert_stopped(s);
-    qtest_quit(s);
+    release_legacy(s);
 }
 
 static void test_guest_reset(gconstpointer data)
@@ -305,7 +524,7 @@ static void test_guest_reset(gconstpointer data)
                         MEMTX_OK);
     }
     g_assert_cmpint(memtx_writeq(s, BASE + 8, 1ULL << 9), !=, MEMTX_OK);
-    qtest_quit(s);
+    release_legacy(s);
 }
 
 static void test_cold_reset(void)
@@ -318,7 +537,7 @@ static void test_cold_reset(void)
     qtest_qmp_eventwait(s, "RESET");
     g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x100);
     g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==, 0);
-    qtest_quit(s);
+    release_legacy(s);
 }
 
 static void test_control_check_bits(void)
@@ -342,7 +561,7 @@ static void test_control_check_bits(void)
     g_assert_cmpint(memtx_writeq(s, BASE + 8, 0x1100), !=, MEMTX_OK);
     g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x3100);
     assert_stopped(s);
-    qtest_quit(s);
+    release_legacy(s);
 }
 
 static void test_control_little_endian(void)
@@ -355,7 +574,7 @@ static void test_control_little_endian(void)
     g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x3000);
     qtest_writeq(s, BASE + 8, 0x100);
     g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0);
-    qtest_quit(s);
+    release_legacy(s);
 }
 
 static void test_control_check_refusals(void)
@@ -371,7 +590,7 @@ static void test_control_check_refusals(void)
         g_assert_cmpint(memtx_writeq(s, BASE + 8, refused[i]), !=, MEMTX_OK);
         g_assert_cmphex(qtest_readq(s, BASE + 8), ==, 0x100);
         assert_stopped(s);
-        qtest_quit(s);
+        release_legacy(s);
     }
 }
 
@@ -398,8 +617,8 @@ static void test_control_check_migration(void)
         g_assert_cmphex(qtest_readq(to, BASE + 8), ==, set ? 0x3100 : 0x100);
         qtest_system_reset(to);
         g_assert_cmphex(qtest_readq(to, BASE + 8), ==, 0x100);
-        qtest_quit(from);
-        qtest_quit(to);
+        release_legacy(from);
+        release_legacy(to);
         g_unlink(socket);
     }
     g_rmdir(directory);
@@ -437,7 +656,7 @@ static void test_level_latches(void)
     assert_outputs(s, 0);
     qtest_writeq(s, BASE + 0x18, 1U << 19);
     assert_outputs(s, 1);
-    qtest_quit(s);
+    release_legacy(s);
 }
 
 static const unsigned default_group[32] = {
@@ -507,7 +726,7 @@ static void test_source_routing(gconstpointer data)
         g_assert_cmphex(qtest_readq(s, BASE + 0x10), ==, 0);
         assert_outputs(s, 0);
         exercise_sources(s, legacy);
-        qtest_quit(s);
+        release_legacy(s);
     }
 }
 
@@ -544,7 +763,7 @@ static void test_source_reset(gconstpointer data)
             qtest_writeq(s, BASE + 0x28, 0);
             assert_outputs(s, 0);
         }
-        qtest_quit(s);
+        release_legacy(s);
     }
 }
 
@@ -582,7 +801,7 @@ static void test_counter(void)
     assert_counter_views(s, 0);
     qtest_clock_step(s, 1000000000);
     assert_counter_views(s, 66666666);
-    qtest_quit(s);
+    release_legacy(s);
 }
 
 static void test_counter_access(void)
@@ -626,7 +845,7 @@ static void test_counter_access(void)
         }
         qtest_clock_step(s, 16);
         g_assert_cmphex(qtest_readq(s, BASE + 0x38), ==, 0x12345679);
-        qtest_quit(s);
+        release_legacy(s);
     }
 }
 
@@ -699,8 +918,8 @@ static void test_migration(gconstpointer data)
     qtest_writeq(to, BASE + 0x20, 0);
     qtest_writeq(to, BASE + 0x18, 0);
     exercise_sources(to, legacy);
-    qtest_quit(from);
-    qtest_quit(to);
+    release_legacy(from);
+    release_legacy(to);
     g_rmdir(directory);
 }
 
@@ -752,7 +971,7 @@ static void test_clock_interrupt_independence(void)
         g_assert_cmpint(g_get_monotonic_time(), <, deadline);
         g_usleep(1000);
     }
-    qtest_quit(s);
+    release_legacy(s);
 }
 
 static void reject_machine(const char *machine, const char *ram,
@@ -842,7 +1061,7 @@ static void test_machine_admission(void)
         g_assert_nonnull(qdict_get_qdict(change, "error"));
         g_assert_cmphex(qtest_readq(s, BASE), ==, 0xa1);
         g_assert_cmphex(qtest_readl(s, BASE + 4), ==, 0xa1);
-        qtest_quit(s);
+        release_legacy(s);
     }
     g_unlink(path);
     g_rmdir(directory);
@@ -874,8 +1093,8 @@ static void test_profile_mismatch(gconstpointer data)
         g_dir_make_tmp("crime-profile-id-XXXXXX", &error);
     g_autofree char *socket = NULL;
     g_autofree char *uri = NULL;
-    QTestState *from = start_profile(source_legacy, "");
-    QTestState *to = start_profile(!source_legacy, "-incoming defer");
+    QTestState *from = launch_profile_ram(source_legacy, true, "");
+    QTestState *to = launch_profile_ram(!source_legacy, true, "-incoming defer");
 
     g_assert_no_error(error);
     socket = g_build_filename(directory, "migration.sock", NULL);
@@ -889,8 +1108,8 @@ static void test_profile_mismatch(gconstpointer data)
     wait_failed(to);
     g_assert_cmphex(qtest_readq(to, BASE), ==, source_legacy ? 0xb1 : 0xa1);
     g_assert_cmphex(qtest_readq(to, BASE + 0x18), ==, 1U << 4);
-    qtest_quit(from);
-    qtest_quit(to);
+    release_legacy(from);
+    release_legacy(to);
     g_rmdir(directory);
 }
 
@@ -905,7 +1124,6 @@ static void test_invalid_profile_state(gconstpointer data)
         g_autofree char *directory =
             g_dir_make_tmp("crime-profile-state-XXXXXX", &error);
         g_autofree char *path = NULL;
-        g_autofree char *quoted = NULL;
         g_autofree char *outgoing = NULL;
         g_autofree char *incoming = NULL;
         g_autofree char *stream = NULL;
@@ -916,9 +1134,8 @@ static void test_invalid_profile_state(gconstpointer data)
 
         g_assert_no_error(error);
         path = g_build_filename(directory, "synthetic.migration", NULL);
-        quoted = g_shell_quote(path);
-        outgoing = g_strdup_printf("exec:cat > %s", quoted);
-        incoming = g_strdup_printf("exec:cat %s", quoted);
+        outgoing = g_strdup_printf("file:%s", path);
+        incoming = g_strdup_printf("file:%s", path);
         qtest_irq_intercept_out_named(to, CRIME_PATH, "cpu-ip");
         cause(to, 4, 1);
         qtest_writeq(to, BASE + 0x18, 1U << 4);
@@ -980,8 +1197,8 @@ static void test_invalid_profile_state(gconstpointer data)
         g_assert_cmphex(qtest_readq(to, BASE + 0x18), ==, 1U << 4);
         g_assert_cmphex(qtest_readq(to, BASE + 0x28), ==, 1U << 4);
         assert_outputs(to, 1);
-        qtest_quit(from);
-        qtest_quit(to);
+        release_legacy(from);
+        release_legacy(to);
         g_unlink(path);
         g_rmdir(directory);
     }
@@ -1036,12 +1253,12 @@ static void test_register_access(void)
     g_assert_cmpint(memtx_store(s, BASE + 0x270, 0x100, 8), !=, MEMTX_OK);
     g_assert_cmpint(memtx_writeq(s, BASE + 0x48, 1), !=, MEMTX_OK);
     assert_stopped(s);
-    qtest_quit(s);
+    release_legacy(s);
     s = start_profile(false, "");
     qtest_writeq(s, BASE + 0x20, 1U << 28);
     g_assert_cmpint(memtx_writeq(s, BASE + 0x20, 1U << 30), !=, MEMTX_OK);
     g_assert_cmphex(qtest_readq(s, BASE + 0x20), ==, 1U << 28);
-    qtest_quit(s);
+    release_legacy(s);
 }
 
 static void test_banks(void)
@@ -1090,11 +1307,14 @@ static void test_banks(void)
     g_assert_cmpint(memtx_writeq(s, BASE + 0x208, 0x120), !=, MEMTX_OK);
     g_assert_cmphex(qtest_readb(s, 0x40000100), ==, 0xa0);
     assert_stopped(s);
-    qtest_quit(s);
+    release_legacy(s);
 }
 
 static QTestState *start_bank_words(bool legacy, const char *extra)
 {
+    if (!extra[0]) {
+        return acquire_legacy_vm(legacy, false, false, false, true, false);
+    }
     QTestState *s = qtest_initf(MEMTX_TEST_DEVICE
         "-M none -cpu R10000 -S -object memory-backend-ram,id=fit,size=1G "
         "-device sgi-crime,id=crime,ram=/objects/fit/fit[0],"
@@ -1134,7 +1354,7 @@ static void test_bank_words(void)
     QTestState *flat = start_profile(true, "");
 
     check_bank_words(flat, true);
-    qtest_quit(flat);
+    release_legacy(flat);
     for (unsigned legacy = 0; legacy < 2; legacy++) {
         QTestState *s = start_bank_words(legacy, "");
         uint32_t word;
@@ -1183,7 +1403,7 @@ static void test_bank_words(void)
         qtest_writeq(s, BASE + 0x208, 0);
         g_assert_cmpint(memtx_readb(s, 0x300, &byte), !=, MEMTX_OK);
         g_assert_cmphex(qtest_readq(s, BASE + 0x250), ==, 0);
-        qtest_quit(s);
+        release_legacy(s);
     }
 }
 
@@ -1213,12 +1433,8 @@ static void test_bank_word_refusal(void)
 {
     static const unsigned nearby[] = { 0x204, 0x248, 0x250, 0x254,
                                         0x258, 0x25c, 0x280 };
-    g_autofree char *directory = g_dir_make_tmp("crime-bank-word-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(directory, "device.txt", NULL);
-    g_autofree char *extra =
-        g_strdup_printf("-d guest_errors,unimp -D %s", path);
     g_autofree char *contents = NULL;
-    QTestState *s = start_bank_words(true, extra);
+    QTestState *s = start_bank_words(true, "");
 
     qtest_writeb(s, 0x40000300, 0x5a);
     qtest_writeq(s, BASE + 0x20, 1U << 28);
@@ -1241,13 +1457,11 @@ static void test_bank_word_refusal(void)
     for (unsigned i = 0; i < ARRAY_SIZE(nearby); i++) {
         reject_bank_word(s, BASE + nearby[i], 4, false);
     }
-    qtest_quit(s);
-    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    contents = pool_read_log(s);
+    release_legacy(s);
     g_assert_nonnull(strstr(contents, "invalid register width or alignment"));
     g_assert_nonnull(strstr(contents, "0x1400020c"));
     g_assert_nonnull(strstr(contents, "0x14000244"));
-    g_unlink(path);
-    g_rmdir(directory);
 }
 
 static void test_bank_word_cpu(void)
@@ -1295,7 +1509,7 @@ static void test_bank_word_cpu(void)
         g_assert_cmphex(qtest_readl(s, 0x300 + 8 * bank), ==, native >> 32);
         g_assert_cmphex(qtest_readl(s, 0x304 + 8 * bank), ==, (uint32_t)native);
     }
-    qtest_quit(s);
+    release_legacy(s);
 }
 
 static void test_immutable(void)
@@ -1318,7 +1532,7 @@ static void test_immutable(void)
         "{'execute':'qom-set','arguments':{'path':%s,"
         "'property':'realized','value':true}}", CRIME_PATH);
     g_assert_cmphex(qtest_readq(s, BASE), ==, 0xa1);
-    qtest_quit(s);
+    release_legacy(s);
 }
 
 static void test_feature_mismatch(gconstpointer data)
@@ -1347,8 +1561,8 @@ static void test_feature_mismatch(gconstpointer data)
             "{'execute':'migrate','arguments':{'uri':%s}}", uri);
         wait_failed(to);
         g_assert_cmphex(qtest_readq(to, BASE + 0x18), ==, 1U << 4);
-        qtest_quit(from);
-        qtest_quit(to);
+        release_legacy(from);
+        release_legacy(to);
         g_rmdir(directory);
     }
 }
@@ -1387,7 +1601,7 @@ static void test_control_refusal(void)
         g_assert_cmpint(memtx_writeq(s, BASE + 8, writes[i].value), ==,
                         writes[i].accepted ? MEMTX_OK : MEMTX_ERROR);
         assert_run_status(s, writes[i].accepted ? "running" : "internal-error");
-        qtest_quit(s);
+        release_legacy(s);
     }
 }
 
@@ -1398,15 +1612,11 @@ static void test_interrupt_mask_upper(void)
         0xffffffff00000000ULL,
     };
     static const uint32_t masks[] = { 0, 1U << 4, 1U << 8, 1U << 30 };
-    g_autofree char *directory = g_dir_make_tmp("crime-mask-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(directory, "device.txt", NULL);
 
     for (unsigned functional = 0; functional < 2; functional++) {
-        g_autofree char *options = g_strdup_printf("%s -D %s",
-            functional ? "-global sgi-crime.functional-memory-transfer=on" : "",
-            path);
         g_autofree char *contents = NULL;
-        QTestState *s = start_profile(true, options);
+        QTestState *s = acquire_legacy_vm(true, true, functional, false,
+                                          false, false);
 
         qtest_irq_intercept_out_named(s, CRIME_PATH, "cpu-ip");
         cause(s, 4, 1);
@@ -1435,13 +1645,11 @@ static void test_interrupt_mask_upper(void)
                 assert_run_status(s, "running");
             }
         }
-        qtest_quit(s);
-        g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+        contents = pool_read_log(s);
+        release_legacy(s);
         g_assert_nonnull(strstr(contents,
                                "ignoring legacy interrupt-mask upper bits"));
     }
-    g_unlink(path);
-    g_rmdir(directory);
 }
 
 static void test_interrupt_mask_upper_refusal(void)
@@ -1470,7 +1678,7 @@ static void test_interrupt_mask_upper_refusal(void)
             g_assert_cmphex(qtest_readq(s, BASE + 0x28), ==, 1U << 4);
             assert_outputs(s, 1);
             assert_run_status(s, functional ? "internal-error" : "running");
-            qtest_quit(s);
+            release_legacy(s);
         }
     }
 }
@@ -1650,17 +1858,12 @@ static void test_renderer_no_generated_irq(void)
         assert_outputs(s, 1);
         assert_run_status(s, operation == 5 ? "internal-error" : "running");
     }
-    qtest_quit(s);
+    release_legacy(s);
 }
 
 static void test_ifb_read(void)
 {
-    g_autofree char *directory = g_dir_make_tmp("crime-ifb-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(directory, "device.txt", NULL);
-    g_autofree char *options = g_strdup_printf(
-        "-global sgi-crime.functional-memory-transfer=on -D %s "
-        "-device sgi-crime-test-fixture,id=inject,crime=" CRIME_PATH, path);
-    QTestState *s = start_profile(true, options);
+    QTestState *s = acquire_legacy_vm(true, true, true, true, false, false);
     g_autofree char *contents = NULL;
     g_auto(GStrv) lines = NULL;
     uint32_t value;
@@ -1686,8 +1889,8 @@ static void test_ifb_read(void)
     g_assert_cmphex(qtest_readq(s, RENDERER + 0x1000), ==, 0);
     g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==, 0);
     g_assert_cmphex(qtest_readq(s, 0x30400), ==, 0x1122335655667788ULL);
-    qtest_quit(s);
-    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    contents = pool_read_log(s);
+    release_legacy(s);
     lines = g_strsplit(contents, "\n", -1);
     for (unsigned i = 0; lines[i]; i++) {
         if (strstr(lines[i],
@@ -1698,8 +1901,6 @@ static void test_ifb_read(void)
         }
     }
     g_assert_cmpuint(count, ==, 21);
-    g_unlink(path);
-    g_rmdir(directory);
 }
 
 static void test_opaque_renderer_write(gconstpointer data)
@@ -1722,13 +1923,7 @@ static void test_opaque_renderer_write(gconstpointer data)
                                          "unimplemented fields";
     g_autofree char *address = g_strdup_printf("0x%" PRIx64,
                                               (uint64_t)(RENDERER + offset));
-    g_autofree char *directory =
-        g_dir_make_tmp("crime-opaque-write-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(directory, "device.txt", NULL);
-    g_autofree char *options = g_strdup_printf(
-        "-global sgi-crime.functional-memory-transfer=on -D %s "
-        "-device sgi-crime-test-fixture,id=inject,crime=" CRIME_PATH, path);
-    QTestState *s = start_profile(true, options);
+    QTestState *s = acquire_legacy_vm(true, true, true, true, false, false);
     g_autofree char *contents = NULL;
     g_auto(GStrv) lines = NULL;
     unsigned count = 0;
@@ -1761,8 +1956,8 @@ static void test_opaque_renderer_write(gconstpointer data)
     g_assert_cmphex(qtest_readq(s, RENDERER + 0x1000), ==, 0);
     g_assert_cmphex(qtest_readq(s, BASE + 0x18), ==, 0);
     g_assert_cmphex(qtest_readq(s, 0x30400), ==, 0x1122335655667788ULL);
-    qtest_quit(s);
-    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    contents = pool_read_log(s);
+    release_legacy(s);
     lines = g_strsplit(contents, "\n", -1);
     for (unsigned i = 0; lines[i]; i++) {
         g_autofree char *payload = NULL;
@@ -1781,8 +1976,6 @@ static void test_opaque_renderer_write(gconstpointer data)
         count++;
     }
     g_assert_cmpuint(count, ==, 2 * ARRAY_SIZE(payloads) + 1);
-    g_unlink(path);
-    g_rmdir(directory);
 }
 
 static void test_status_bank_refusal(void)
@@ -1802,18 +1995,13 @@ static void test_status_bank_refusal(void)
         { 0x4808, 4, true }, { 0x4808, 4, false },
         { 0x4ffc, 4, true }, { 0x4ffc, 4, false },
     };
-    g_autofree char *directory =
-        g_dir_make_tmp("crime-status-bank-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(directory, "device.txt", NULL);
-    g_autofree char *options = g_strdup_printf(
-        "-global sgi-crime.functional-memory-transfer=on -D %s "
-        "-device sgi-crime-test-fixture,id=inject,crime=" CRIME_PATH, path);
 
     for (unsigned i = 0; i < ARRAY_SIZE(probes); i++) {
         const RendererAccess *probe = &probes[i];
 
         for (unsigned n = 0; n < (probe->write ? 2 : 1); n++) {
-            QTestState *s = start_profile(true, options);
+            QTestState *s = acquire_legacy_vm(true, true, true, true, false,
+                                              false);
             uint64_t value = n ? 0xa6c319e7d51b0842ULL : 0;
             uint64_t readback;
             g_autofree char *contents = NULL;
@@ -1827,13 +2015,11 @@ static void test_status_bank_refusal(void)
             g_assert_cmpint(result, ==, MEMTX_ERROR);
             assert_stopped(s);
             assert_ifb_state(s, false);
-            qtest_quit(s);
-            g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+            contents = pool_read_log(s);
+            release_legacy(s);
             g_assert_null(strstr(contents, "opaque engine-status-bank"));
         }
     }
-    g_unlink(path);
-    g_rmdir(directory);
 }
 
 static void test_status_bank_profiles(void)
@@ -1854,7 +2040,7 @@ static void test_status_bank_profiles(void)
                               "internal-error" : "running");
             g_assert_cmphex(qtest_readl(s, RENDERER + 0x4000) & ~0x3ffffU,
                             ==, 0x1e000000);
-            qtest_quit(s);
+            release_legacy(s);
         }
     }
 }
@@ -1905,7 +2091,7 @@ static void test_ifb_refusal(void)
             g_assert_cmpint(result, ==, MEMTX_ERROR);
             assert_run_status(s, probes[i].hard ? "internal-error" : "running");
             assert_ifb_state(s, false);
-            qtest_quit(s);
+            release_legacy(s);
         }
     }
 }
@@ -1930,7 +2116,7 @@ static void test_ifb_profiles(void)
                 if (legacy && functional && !write) {
                     g_assert_cmphex(value, ==, 0);
                 }
-                qtest_quit(s);
+                release_legacy(s);
             }
         }
     }
@@ -1947,12 +2133,7 @@ static void test_renderer_refusal(void)
         { 0x27fc, 4, true },
         { 0x3080, 4, true }, { 0x37fc, 4, true },
     };
-    g_autofree char *directory = g_dir_make_tmp("crime-renderer-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(directory, "device.txt", NULL);
-    g_autofree char *options = g_strdup_printf(
-        "-global sgi-crime.functional-memory-transfer=on -D %s "
-        "-device sgi-crime-test-fixture,id=inject,crime=" CRIME_PATH, path);
-    QTestState *s = start_profile(true, options);
+    QTestState *s = acquire_legacy_vm(true, true, true, true, false, false);
     g_autofree char *contents = NULL;
     g_auto(GStrv) lines = NULL;
     unsigned count = 0;
@@ -1971,8 +2152,8 @@ static void test_renderer_refusal(void)
         assert_renderer_state(s);
     }
     assert_renderer_bounds(s);
-    qtest_quit(s);
-    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    contents = pool_read_log(s);
+    release_legacy(s);
     lines = g_strsplit(contents, "\n", -1);
     for (unsigned i = 0; lines[i]; i++) {
         const RendererAccess *a;
@@ -1998,8 +2179,6 @@ static void test_renderer_refusal(void)
         }
     }
     g_assert_cmpuint(count, ==, ARRAY_SIZE(accesses));
-    g_unlink(path);
-    g_rmdir(directory);
 }
 
 static void check_renderer_hard_stop(const RendererAccess *a)
@@ -2021,7 +2200,7 @@ static void check_renderer_hard_stop(const RendererAccess *a)
     assert_stopped(s);
     assert_renderer_state(s);
     assert_renderer_bounds(s);
-    qtest_quit(s);
+    release_legacy(s);
 }
 
 static void test_renderer_hard_stop(void)
@@ -2091,8 +2270,7 @@ static void test_renderer_hard_stop(void)
 static uint32_t saved_transfer_mask(QTestState *s, const char *path)
 {
     const char name[] = "sgi-crime/linear-transfer";
-    g_autofree char *quoted = g_shell_quote(path);
-    g_autofree char *uri = g_strdup_printf("exec:cat > %s", quoted);
+    g_autofree char *uri = g_strdup_printf("file:%s", path);
     g_autofree char *stream = NULL;
     gsize size;
     char *state;
@@ -2129,7 +2307,7 @@ static void test_transfer_mask_stage(void)
     qtest_writel(s, TRANSFER + 0x10, 0x80402001);
     qtest_system_reset(s);
     g_assert_cmphex(saved_transfer_mask(s, path), ==, 0);
-    qtest_quit(s);
+    release_legacy(s);
     g_unlink(path);
     g_rmdir(dir);
 }
@@ -2163,7 +2341,7 @@ static void test_transfer_mask_refusal(void)
         assert_stopped(s);
         assert_renderer_state(s);
         g_assert_cmphex(saved_transfer_mask(s, path), ==, 0x80402001);
-        qtest_quit(s);
+        release_legacy(s);
     }
     for (unsigned legacy = 0; legacy < 2; legacy++) {
         for (unsigned functional = 0; functional < 2; functional++) {
@@ -2177,7 +2355,7 @@ static void test_transfer_mask_refusal(void)
             g_assert_cmpint(memtx_writel(s, TRANSFER + 0x10, 0x80402001),
                             ==, MEMTX_ERROR);
             g_assert_cmphex(saved_transfer_mask(s, path), ==, 0);
-            qtest_quit(s);
+            release_legacy(s);
         }
     }
     g_unlink(path);
@@ -2195,8 +2373,7 @@ static void test_transfer_mask_commands(void)
             "-global sgi-crime.functional-memory-transfer=on");
         QTestState *to = start_profile(true,
             "-global sgi-crime.functional-memory-transfer=on -incoming defer");
-        g_autofree char *quoted = g_shell_quote(path);
-        g_autofree char *incoming = g_strdup_printf("exec:cat %s", quoted);
+        g_autofree char *incoming = g_strdup_printf("file:%s", path);
 
         qtest_writel(s, TRANSFER + 0x10, masks[i]);
         qtest_writeq(s, LINEAR_TLB, 0x8000000380000004ULL);
@@ -2215,7 +2392,7 @@ static void test_transfer_mask_commands(void)
             "{'execute':'migrate-incoming','arguments':{'uri':%s}}", incoming);
         sgi_wait_migration(to, "completed");
         g_assert_cmphex(saved_transfer_mask(to, path), ==, masks[i]);
-        qtest_quit(s);
+        release_legacy(s);
         s = to;
         qtest_writel(s, TRANSFER + 0x20, 7);
         qtest_writel(s, TRANSFER + 0x28, 22);
@@ -2242,7 +2419,7 @@ static void test_transfer_mask_commands(void)
         g_assert_cmphex(saved_transfer_mask(s, path), ==, masks[i]);
         qtest_system_reset(s);
         g_assert_cmphex(saved_transfer_mask(s, path), ==, 0);
-        qtest_quit(s);
+        release_legacy(s);
     }
     g_unlink(path);
     g_rmdir(dir);
@@ -2290,7 +2467,7 @@ static void test_transfer_mask_tiled(void)
                 (b >= 7 && b <= 22) || (b >= 32 && b <= 47) ? 0xb7 : 0x6c);
         }
         g_assert_cmphex(saved_transfer_mask(s, path), ==, masks[i]);
-        qtest_quit(s);
+        release_legacy(s);
     }
     g_unlink(path);
     g_rmdir(dir);
@@ -2304,12 +2481,7 @@ static void test_transfer_mask_tiled(void)
  */
 static void test_renderer_reset_word(void)
 {
-    g_autofree char *directory = g_dir_make_tmp("crime-408-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(directory, "device.txt", NULL);
-    g_autofree char *options = g_strdup_printf(
-        "-global sgi-crime.functional-memory-transfer=on -D %s "
-        "-device sgi-crime-test-fixture,id=inject,crime=" CRIME_PATH, path);
-    QTestState *s = start_profile(true, options);
+    QTestState *s = acquire_legacy_vm(true, true, true, true, false, false);
     g_autofree char *contents = NULL;
     g_auto(GStrv) lines = NULL;
     unsigned count = 0;
@@ -2327,8 +2499,8 @@ static void test_renderer_reset_word(void)
     g_assert_cmpint(memtx_writeq(s, RENDERER + 0x408, 0), ==, MEMTX_ERROR);
     assert_run_status(s, "running");
     assert_ifb_state(s, false);
-    qtest_quit(s);
-    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    contents = pool_read_log(s);
+    release_legacy(s);
     lines = g_strsplit(contents, "\n", -1);
     for (unsigned i = 0; lines[i]; i++) {
         if (strstr(lines[i], "accepted as a no-op")) {
@@ -2338,8 +2510,6 @@ static void test_renderer_reset_word(void)
         }
     }
     g_assert_cmpuint(count, ==, 1);
-    g_unlink(path);
-    g_rmdir(directory);
 }
 
 static void test_renderer_profile_policy(void)
@@ -2355,7 +2525,7 @@ static void test_renderer_profile_policy(void)
                             legacy && functional ? MEMTX_OK : MEMTX_ERROR);
             assert_run_status(s, legacy != functional ?
                               "internal-error" : "running");
-            qtest_quit(s);
+            release_legacy(s);
         }
     }
 }
@@ -2368,16 +2538,8 @@ static void test_renderer_cpu(gconstpointer data)
     bool hard = kind >= 2 && !status_bank;
     unsigned offset = status_bank ? 0x4008 : kind == 2 ? 0x400 :
                       kind == 3 ? 0x2880 : kind == 4 ? 0x3000 : 0x408;
-    g_autofree char *directory =
-        g_dir_make_tmp("crime-render-cpu-XXXXXX", NULL);
-    g_autofree char *path = g_build_filename(directory, "device.txt", NULL);
     g_autofree char *contents = NULL;
-    QTestState *s = qtest_initf(MEMTX_TEST_DEVICE
-        "-M o2,register-test-profile=on,crime-profile=legacy-software,"
-        "bank-profile=8x128m-synthetic,reset-low-ram-approx=on,"
-        "functional-memory-transfer=on -cpu R10000 -m 1G -nodefaults "
-        "-accel tcg,thread=single -S -d unimp,guest_errors -D %s "
-        "-device loader,addr=0xffffffffa0001000,cpu-num=0", path);
+    QTestState *s = acquire_renderer_cpu_vm();
     uint32_t instructions[] = {
         mips_mtc0(0, 12), 0, 0, 0, 0,
         mips_lui(8, 0xb500), mips_lui(10, 0xa000),
@@ -2427,8 +2589,8 @@ static void test_renderer_cpu(gconstpointer data)
         g_assert_cmphex(qtest_readl(s, 0x210) & 0x7c, ==, 7 << 2);
         g_assert_cmphex(qtest_readl(s, 0x218), ==, 0xa0001020);
     }
-    qtest_quit(s);
-    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
+    contents = pool_read_log(s);
+    release_legacy(s);
     if (status_bank) {
         g_assert_nonnull(strstr(contents, "opaque engine-status-bank"));
         g_assert_nonnull(strstr(contents,
@@ -2441,8 +2603,6 @@ static void test_renderer_cpu(gconstpointer data)
         g_assert_nonnull(strstr(contents,
             "rejected renderer 8-byte write at 0x15000400 value 0x55"));
     }
-    g_unlink(path);
-    g_rmdir(directory);
 }
 
 static void test_ecc_replacement_stage(void)
@@ -2454,7 +2614,7 @@ static void test_ecc_replacement_stage(void)
         g_assert_cmpint(memtx_store(s, BASE + 0x270, 0xa5, 8), ==, MEMTX_OK);
         g_assert_cmpint(memtx_load(s, BASE + 0x270, &value, 8), ==, MEMTX_OK);
         g_assert_cmphex(value, ==, 0xa5);
-        qtest_quit(s);
+        release_legacy(s);
     }
 }
 
@@ -2553,11 +2713,8 @@ static void ecc_unchanged(QTestState *s, const EccSnapshot *before,
     g_assert_cmphex(ecc_load(s, 0x270), ==, byte);
 }
 
-static void ecc_no_first_use(const char *path)
+static void ecc_no_first_use_text(const char *contents)
 {
-    g_autofree char *contents = NULL;
-
-    g_assert_true(g_file_get_contents(path, &contents, NULL, NULL));
     g_assert_null(strstr(contents, "healthy-memory approximation:"));
 }
 
@@ -2573,10 +2730,9 @@ static void test_ecc_replacement_values(gconstpointer data)
     const unsigned legacy = GPOINTER_TO_UINT(data) >> 2;
     const unsigned functional = (GPOINTER_TO_UINT(data) >> 1) & 1;
     const unsigned seeded = GPOINTER_TO_UINT(data) & 1;
-    g_autofree char *dir = g_dir_make_tmp("crime-ecc-values-XXXXXX", NULL);
-    g_autofree char *log = g_build_filename(dir, "device.txt", NULL);
-    g_autofree char *options = ecc_options(functional, log, "");
-    QTestState *s = start_profile(legacy, options);
+    g_autofree char *contents = NULL;
+    QTestState *s = acquire_legacy_vm(legacy, true, functional, true, false,
+                                      false);
     EccSnapshot before;
 
     g_assert_cmphex(ecc_load(s, 0x270), ==, 0);
@@ -2605,10 +2761,9 @@ static void test_ecc_replacement_values(gconstpointer data)
     qtest_system_reset(s);
     g_assert_cmphex(ecc_load(s, 0x270), ==, 0);
     g_assert_cmphex(ecc_load(s, 0x200), ==, 0);
-    qtest_quit(s);
-    ecc_no_first_use(log);
-    g_unlink(log);
-    g_rmdir(dir);
+    contents = pool_read_log(s);
+    release_legacy(s);
+    ecc_no_first_use_text(contents);
 }
 
 /*
@@ -2619,11 +2774,8 @@ static void test_ecc_replacement_refusal(gconstpointer data)
 {
     const unsigned legacy = GPOINTER_TO_UINT(data) >> 1;
     const unsigned functional = GPOINTER_TO_UINT(data) & 1;
-    g_autofree char *dir =
-        g_dir_make_tmp("crime-ecc-refuse-XXXXXX", NULL);
-    g_autofree char *log = g_build_filename(dir, "device.txt", NULL);
-    g_autofree char *options = ecc_options(functional, log, "");
-    QTestState *s = start_profile(legacy, options);
+    QTestState *s = acquire_legacy_vm(legacy, true, functional, true, false,
+                                      false);
     uint64_t value;
     EccSnapshot before;
 
@@ -2671,9 +2823,7 @@ static void test_ecc_replacement_refusal(gconstpointer data)
     if (legacy || functional) {
         assert_stopped(s);
     }
-    qtest_quit(s);
-    g_unlink(log);
-    g_rmdir(dir);
+    release_legacy(s);
 }
 
 /*
@@ -2690,12 +2840,8 @@ static void test_ecc_replacement_controls(gconstpointer data)
     const unsigned old = GPOINTER_TO_UINT(data) & 1;
 
     for (unsigned zero = 0; zero < 2; zero++) {
-        g_autofree char *dir =
-            g_dir_make_tmp("crime-ecc-control-XXXXXX", NULL);
-        g_autofree char *log =
-            g_build_filename(dir, "device.txt", NULL);
-        g_autofree char *options = ecc_options(functional, log, "");
-        QTestState *s = start_profile(legacy, options);
+        QTestState *s = acquire_legacy_vm(legacy, true, functional, true,
+                                          false, false);
         unsigned byte = zero ? 0 : 0xa5;
         EccSnapshot before;
 
@@ -2741,9 +2887,7 @@ static void test_ecc_replacement_controls(gconstpointer data)
         if (legacy || functional) {
             assert_stopped(s);
         }
-        qtest_quit(s);
-        g_unlink(log);
-        g_rmdir(dir);
+        release_legacy(s);
     }
 }
 
@@ -2757,12 +2901,9 @@ static void test_ecc_replacement_peers(void)
             EccSnapshot snapshots[2];
 
             for (unsigned peer = 0; peer < 2; peer++) {
-                g_autofree char *dir =
-                    g_dir_make_tmp("crime-ecc-peer-XXXXXX", NULL);
-                g_autofree char *log =
-                    g_build_filename(dir, "device.txt", NULL);
-                g_autofree char *options = ecc_options(functional, log, "");
-                QTestState *s = start_profile(legacy, options);
+                g_autofree char *contents = NULL;
+                QTestState *s = acquire_legacy_vm(legacy, true, functional,
+                                                  true, false, false);
                 EccSnapshot before;
                 uint64_t value;
 
@@ -2822,12 +2963,13 @@ static void test_ecc_replacement_peers(void)
                 ecc_unchanged(s, &before, functional, staged[peer]);
                 snapshots[peer] = ecc_snapshot(s);
                 qtest_memread(s, 0x30000, ram[peer], sizeof(ram[peer]));
-                qtest_quit(s);
                 if (!functional) {
-                    ecc_no_first_use(log);
+                    contents = pool_read_log(s);
                 }
-                g_unlink(log);
-                g_rmdir(dir);
+                release_legacy(s);
+                if (!functional) {
+                    ecc_no_first_use_text(contents);
+                }
             }
             g_assert_cmpmem(ram[0], sizeof(ram[0]), ram[1], sizeof(ram[1]));
             g_assert_cmpmem(snapshots[0].registers,
@@ -2861,20 +3003,16 @@ static void test_ecc_replacement_migration(void)
                 g_autofree char *dir =
                     g_dir_make_tmp("crime-ecc-move-XXXXXX", NULL);
                 g_autofree char *path = g_build_filename(dir, "state", NULL);
-                g_autofree char *from_log =
-                    g_build_filename(dir, "from.txt", NULL);
                 g_autofree char *to_log = g_build_filename(dir, "to.txt", NULL);
-                g_autofree char *quoted = g_shell_quote(path);
                 g_autofree char *outgoing =
-                    g_strdup_printf("exec:cat > %s", quoted);
+                    g_strdup_printf("file:%s", path);
                 g_autofree char *incoming =
-                    g_strdup_printf("exec:cat %s", quoted);
-                g_autofree char *from_options =
-                    ecc_options(functional, from_log, "");
+                    g_strdup_printf("file:%s", path);
                 g_autofree char *to_options = ecc_options(functional, to_log,
                                                          "-incoming defer");
-                QTestState *from = start_profile(legacy, from_options);
-                QTestState *to = start_profile(legacy, to_options);
+                QTestState *from = acquire_legacy_vm(legacy, true, functional,
+                                                     true, false, false);
+                QTestState *to = launch_profile_ram(legacy, true, to_options);
                 EccSnapshot before;
                 uint8_t ram[32];
                 g_autofree char *stream = NULL;
@@ -2918,10 +3056,9 @@ static void test_ecc_replacement_migration(void)
                 g_assert_cmpmem(ram, sizeof(ram),
                                 before.ram, sizeof(before.ram));
                 assert_outputs(to, 0);
-                qtest_quit(from);
-                qtest_quit(to);
+                release_legacy(from);
+                release_legacy(to);
                 g_unlink(path);
-                g_unlink(from_log);
                 g_unlink(to_log);
                 g_rmdir(dir);
             }
@@ -2939,21 +3076,19 @@ static void test_ecc_replacement_invalid_stream(void)
             g_autofree char *dir =
                 g_dir_make_tmp("crime-ecc-invalid-XXXXXX", NULL);
             g_autofree char *path = g_build_filename(dir, "state", NULL);
-            g_autofree char *from_log = g_build_filename(dir, "from.txt", NULL);
             g_autofree char *to_log = g_build_filename(dir, "to.txt", NULL);
-            g_autofree char *quoted = g_shell_quote(path);
             g_autofree char *outgoing =
-                g_strdup_printf("exec:cat > %s", quoted);
-            g_autofree char *incoming = g_strdup_printf("exec:cat %s", quoted);
-            g_autofree char *from_options = ecc_options(true, from_log, "");
+                g_strdup_printf("file:%s", path);
+            g_autofree char *incoming = g_strdup_printf("file:%s", path);
             g_autofree char *to_options = ecc_options(fault != 8, to_log,
                                                      "-incoming defer");
             g_autofree char *stream = NULL;
             gsize size;
             char *state;
-            QTestState *from = start_profile(legacy, from_options);
-            QTestState *to = start_profile(fault == 7 ? !legacy : legacy,
-                                           to_options);
+            QTestState *from = acquire_legacy_vm(legacy, true, true, true,
+                                                 false, false);
+            QTestState *to = launch_profile_ram(fault == 7 ? !legacy : legacy,
+                                                true, to_options);
             EccSnapshot before;
 
             ecc_migration_seed(from, legacy);
@@ -3025,10 +3160,9 @@ static void test_ecc_replacement_invalid_stream(void)
                 "'arguments':{'uri':%s,'exit-on-error':false}}", incoming);
             wait_failed(to);
             ecc_unchanged(to, &before, 0, 0x5a);
-            qtest_quit(from);
-            qtest_quit(to);
+            release_legacy(from);
+            release_legacy(to);
             g_unlink(path);
-            g_unlink(from_log);
             g_unlink(to_log);
             g_rmdir(dir);
         }
@@ -3040,12 +3174,8 @@ static void test_ecc_replacement_width_stop(void)
     for (unsigned legacy = 0; legacy < 2; legacy++) {
         for (unsigned functional = 0; functional < 2; functional++) {
             for (unsigned load = 0; load < 2; load++) {
-                g_autofree char *dir =
-                    g_dir_make_tmp("crime-ecc-width-XXXXXX", NULL);
-                g_autofree char *log =
-                    g_build_filename(dir, "device.txt", NULL);
-                g_autofree char *options = ecc_options(functional, log, "");
-                QTestState *s = start_profile(legacy, options);
+                QTestState *s = acquire_legacy_vm(legacy, true, functional,
+                                                  true, false, false);
                 EccSnapshot before;
                 uint64_t value;
 
@@ -3064,9 +3194,7 @@ static void test_ecc_replacement_width_stop(void)
                     assert_stopped(s);
                 }
                 ecc_unchanged(s, &before, 0, 0xa5);
-                qtest_quit(s);
-                g_unlink(log);
-                g_rmdir(dir);
+                release_legacy(s);
             }
         }
     }
@@ -3292,5 +3420,8 @@ int main(int argc, char **argv)
                    test_ecc_replacement_invalid_stream);
     add_case("sgi/crime/legacy/ecc-replacement/width-stop",
                    test_ecc_replacement_width_stop);
-    return g_test_run();
+    int ret = g_test_run();
+
+    cleanup_legacy_pool();
+    return ret;
 }
