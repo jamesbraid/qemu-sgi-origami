@@ -124,12 +124,14 @@ static MACEDMATest mace_dma_start_mode(uint64_t size, bool link_ram,
     g_assert_cmpint(t.fd, >=, 0);
     g_assert_cmpint(ftruncate(t.fd, size), ==, 0);
 
+    /* test_native_1g writes low guard bytes at 256 MiB + 0xae. */
     t.qts = qtest_initf(MEMTX_TEST_DEVICE
-        "-M none -m 1G -cpu R10000 -accel qtest -S "
+        "-M none -m %s -cpu R10000 -accel qtest -S "
         "-object memory-backend-file,id=dma,size=%" PRIu64 ","
         "mem-path=%s,share=on -device sgi-mace,id=mace%s%s%s "
         "-device sgi-bridge-dma-test,id=card,bus=mace.0,addr=3",
-        size, t.path, link_ram ? ",ram=/objects/dma/dma[0]" : "",
+        size == FIT_1G ? "512M" : "64M", size, t.path,
+        link_ram ? ",ram=/objects/dma/dma[0]" : "",
         aic_diagnostic ? ",aic-pci-diagnostic=on" : "",
         word_swap ? ",pci-native-word-swap=on" : "");
     qtest_sysbus_mmio_map(t.qts, MACE_PATH, 0, MACE_BASE);
