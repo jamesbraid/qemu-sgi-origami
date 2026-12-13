@@ -310,6 +310,6 @@ high-definition paths of the graphics options are separate parts.
 Tests
 =====
 
-``tests/qtest/sgi-xthd-board-test.c`` checks that an Onyx2 refuses
+``tests/qtest/sgi-board-test.c`` checks that an Onyx2 refuses
 ``-device sgi-xt-hdio`` as an unknown device, so a guest that needs the board
 fails visibly instead of finding a stand-in.
