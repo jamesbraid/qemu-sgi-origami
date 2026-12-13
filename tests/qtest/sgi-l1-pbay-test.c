@@ -79,7 +79,7 @@ static void rig_start(Rig *r, bool scripted, const char *l1_props,
     r->qts = qtest_initf("-M none -cpu R10000 -S -d unimp "
         "-chardev socket,id=pa,fd=%d -chardev socket,id=cn,fd=%d %s "
         "-device sgi-l1,id=l1c,%s,"
-        "chardev=cn,pbay=pa,pbay-address=0x%04x,pbay-poll-ms=100,pbay-tick-us=1000%s "
+        "chardev=cn,pbay=pa,pbay-address=0x%04x,pbay-poll-ms=10,pbay-tick-us=200%s "
         "-device sgi-l1-uart,id=l1u,controller=l1c %s",
         sv[0], cs[0], bay, rig_brick, L1_ADDRESS, l1_props, extra);
     qtest_sysbus_mmio_map(r->qts, "/machine/peripheral/l1u", 0, BASE);
@@ -112,7 +112,7 @@ static void rig_start_pair(Rig *r)
         "-chardev socket,id=pa,fd=%d "
         "-device sgi-l1,id=l1c,brick-type=ibrick,named=on,rack=1,bay=7,"
         "mac=02:ab:10:00:00:01,pbay=pa,pbay-address=0x%04x,"
-        "pbay-poll-ms=100,pbay-tick-us=1000 "
+        "pbay-poll-ms=10,pbay-tick-us=200 "
         "-device sgi-l1,id=l1h,brick-type=cbrick,named=on,rack=1,bay=4,"
         "io-peer=/machine/peripheral/l1c "
         "-device sgi-l1-uart,id=l1u,controller=l1h",
@@ -150,7 +150,7 @@ static void wait_status(Rig *r, unsigned want)
 
     while (l1_u(r, "pbay-status") != want) {
         g_assert_cmpint(g_get_monotonic_time(), <, end);
-        g_usleep(2000);
+        g_usleep(500);
     }
 }
 
@@ -171,7 +171,7 @@ static void wait_frame(Rig *r, uint64_t base)
 
     while (qtest_readq(r->qts, base + 0x28) != 0x61) {
         g_assert_cmpint(g_get_monotonic_time(), <, end);
-        g_usleep(2000);
+        g_usleep(500);
     }
 }
 
@@ -1169,8 +1169,8 @@ static void test_poll_gate(void)
     serve_init(&r);
     wait_status(&r, 2);
     p = (struct pollfd){ .fd = r.bay, .events = POLLIN };
-    /* Five poll periods of 100 ms. */
-    g_usleep(500 * 1000);
+    /* Five poll periods of 10 ms. */
+    g_usleep(50 * 1000);
     g_assert_cmpint(poll(&p, 1, 0), ==, 0);
     g_assert_cmpuint(l1_u(&r, "pbay-passes"), ==, 0);
     g_free(console_command(&r, "pbay env on"));
@@ -1451,7 +1451,7 @@ static void test_restart_uses_new_slot(void)
     Request q;
     Rig r;
 
-    rig_start(&r, true, ",pbay-tick-us=500", "");
+    rig_start(&r, true, ",pbay-tick-us=100", "");
     serve_init(&r);
     wait_status(&r, 2);
     g_free(console_command(&r, "brick slot 39"));
@@ -1463,7 +1463,7 @@ static void test_restart_uses_new_slot(void)
     bay_read_raw(&r, &q);
     t1 = g_get_monotonic_time();
     g_assert_cmphex(q.cmd, ==, 0x10);
-    g_assert_cmpint(t1 - t0, >=, (100 * 39 + 300) * 500 * 9 / 10);
+    g_assert_cmpint(t1 - t0, >=, (100 * 39 + 300) * 100 * 9 / 10);
     rig_stop(&r);
 }
 
@@ -1480,12 +1480,12 @@ static void test_poll_period(void)
     Rig r;
 
     rig_brick = RIG_BRICK_SLOT7;
-    rig_start(&r, true, ",pbay-poll-ms=0,pbay-tick-us=100", "");
+    rig_start(&r, true, ",pbay-poll-ms=0,pbay-tick-us=20", "");
     rig_brick = RIG_BRICK;
     serve_init(&r);
     wait_status(&r, 2);
     g_free(console_command(&r, "pbay env on"));
-    g_usleep(300 * 1000);
+    g_usleep(60 * 1000);
     /* A request to the bay restarts the wait; setting a mask does not. */
     console_send(&r, "pbay version");
     bay_read(&r, &q);
@@ -1496,7 +1496,7 @@ static void test_poll_period(void)
     t1 = g_get_monotonic_time();
     g_assert_cmphex(q.cmd, ==, 0x20);
     /* The clocks read whole microseconds. */
-    g_assert_cmpint(t1 - t0 + 2, >=, 6700 * 100);
+    g_assert_cmpint(t1 - t0 + 2, >=, 6700 * 20);
     rig_stop(&r);
 }
 
@@ -1608,11 +1608,11 @@ static void test_start_delay_and_resends(void)
     Rig r;
 
     rig_brick = RIG_BRICK_SLOT7;
-    rig_start(&r, true, ",pbay-tick-us=500", "");
+    rig_start(&r, true, ",pbay-tick-us=100", "");
     rig_brick = RIG_BRICK;
     bay_read_raw(&r, &q);
     t1 = g_get_monotonic_time();
-    g_assert_cmpint(t1 - r.started, >=, 1000 * 500);
+    g_assert_cmpint(t1 - r.started, >=, 1000 * 100);
     g_assert_cmphex(q.cmd, ==, 0x10);
     bay_read_raw(&r, &q);
     g_assert_cmphex(q.cmd, ==, 0x02);
@@ -1623,7 +1623,7 @@ static void test_start_delay_and_resends(void)
      * The address request follows the silent one at once. A read lasts at
      * least 100 ticks, then 20 more before the resend.
      */
-    g_assert_cmpint(t2 - r.started, >=, (1000 + 120) * 500);
+    g_assert_cmpint(t2 - r.started, >=, (1000 + 120) * 100);
     rig_stop(&r);
 }
 
@@ -1633,8 +1633,8 @@ static void test_start_delay_and_resends(void)
  * after 20 ticks, well before the 100 to 200 ticks a silent read takes. The
  * only upper bound in this file: it is the 20 ticks against the least a
  * silent read lasts, 100, so a host that stalls the test for under 80 ticks
- * (2.4 s at 30 ms a tick) cannot fail it. The tick is long for that reason;
- * the start delay of this brick, 400 ticks (12 s), is the price, and stays
+ * (400 ms at 5 ms a tick) cannot fail it. The tick is long for that reason;
+ * the start delay of this brick, 400 ticks (2 s), is the price, and stays
  * inside the 20 s read timeout.
  */
 static void test_bad_frames_cost_reads(void)
@@ -1643,7 +1643,7 @@ static void test_bad_frames_cost_reads(void)
     int64_t t0, t1;
     Rig r;
 
-    rig_start(&r, true, ",pbay-tick-us=30000", "");
+    rig_start(&r, true, ",pbay-tick-us=5000", "");
     bay_read_raw(&r, &q);
     bay_read_raw(&r, &q);
     g_assert_cmphex(q.cmd, ==, 0x02);
@@ -1655,7 +1655,7 @@ static void test_bad_frames_cost_reads(void)
     bay_read_raw(&r, &again);
     t1 = g_get_monotonic_time();
     g_assert_cmpmem(again.body, again.len, q.body, q.len);
-    g_assert_cmpint(t1 - t0, <, 100 * 30000);
+    g_assert_cmpint(t1 - t0, <, 100 * 5000);
 
     /*
      * Two bad frames leave a read: a good reply after them is taken, and
@@ -1720,7 +1720,7 @@ static void test_with_bay_model(void)
      */
     while (l1_u(&r, "pbay-passes") < 1) {
         g_assert_cmpint(g_get_monotonic_time(), <, end);
-        g_usleep(5000);
+        g_usleep(1000);
     }
     g_free(command(&r, "log clear"));
     qtest_qmp_assert_success(r.qts,
@@ -1733,7 +1733,7 @@ static void test_with_bay_model(void)
         }
         g_assert_cmpint(g_get_monotonic_time(), <, end);
         g_free(out);
-        g_usleep(20000);
+        g_usleep(1000);
     }
     g_assert_null(strstr(out, "DPS 2"));
     rig_stop(&r);
