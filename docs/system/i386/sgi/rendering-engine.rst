@@ -1577,7 +1577,10 @@ pixels and depth words are the same whatever the number of threads.
 A job waits for the pool to drain first when it reads or writes pages that a
 pending job writes or reads through another layout (a layout is the
 descriptor's tile table slots and geometry and the bytes of a pixel), or when
-its texture reads pages a pending job writes. A barrier job is not queued: the
+its texture reads pages a pending job writes. A pending job reads a texture's
+pages only for a level its entry holds no decoded copy of, so a store to a
+texture that queued jobs sample from their copies does not wait for them. A
+barrier job is not queued: the
 thread that walks drains the pool, so every job before it has retired, and then
 draws it whole. The barriers are the primitives that read memory that is not
 the pixel they write (screen copies, stretches, glyphs and pixel transfers), a

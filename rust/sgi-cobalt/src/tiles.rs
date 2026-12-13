@@ -739,7 +739,8 @@ pub(crate) struct TileRender {
     pub(crate) counts: TileCounts,
     /// The pages the snapshot's texture reads: None before it is asked, Some(None) where unknown.
     tex_pages: Option<Option<Arc<[u64]>>>,
-    /// Pages pending jobs write, with the layout that writes them, and pages they read.
+    /// Pages pending jobs write, with the layout that writes them, and texture pages they read from
+    /// the guest rather than a decoded copy.
     writes: HashMap<u64, u64, Build>,
     reads: HashSet<u64, Build>,
     reads_any: bool,
@@ -1301,7 +1302,15 @@ impl TileRender {
         } else {
             None
         };
-        if self.seen.iter().any(|(t, p)| (*t || !textured) && *p == self.scratch) {
+        // A textured job's texels may be a newer job's pages: it skips the checks only where no
+        // page has been written since its texture was last checked.
+        let tex_checked = !textured || self.tex_clean == self.write_ver;
+        if tex_checked
+            && self
+                .seen
+                .iter()
+                .any(|(t, p)| (*t || !textured) && *p == self.scratch)
+        {
             return self.enqueue(st, mem, kind, notes, b, clear);
         }
         // Reads and writes of one job over the same pages cannot be ordered by tile.
@@ -1343,13 +1352,6 @@ impl TileRender {
             self.serial += 1;
             return Pushed::Serial;
         }
-        if !std::mem::replace(&mut self.reads_added, true) {
-            match &tex {
-                Some(Some(pages)) => self.reads.extend(pages.iter().copied()),
-                Some(None) => self.reads_any = true,
-                None => {}
-            }
-        }
         if self.seen.len() < SEEN {
             self.seen.push((textured, self.scratch.clone()));
         } else {
@@ -1361,6 +1363,18 @@ impl TileRender {
         let r = self.enqueue(st, mem, kind, notes, b, clear);
         if seen_by_cpu {
             self.eager_to = self.head;
+        }
+        // A job samples the guest's texels only for a level its entry holds no copy of.
+        // SAFETY: the producer holds the entry it queued the job under.
+        let live = self
+            .cur
+            .is_some_and(|c| unsafe { &*self.shared.states[usize::from(c)].0.get() }.live);
+        if live && !std::mem::replace(&mut self.reads_added, true) {
+            match &tex {
+                Some(Some(pages)) => self.reads.extend(pages.iter().copied()),
+                Some(None) => self.reads_any = true,
+                None => {}
+            }
         }
         r
     }

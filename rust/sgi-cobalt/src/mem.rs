@@ -51,8 +51,8 @@ pub trait Memory {
     fn tile_ram(&mut self) -> Option<Arc<dyn TileRam>> {
         None
     }
-    /// Whether a draw's decoded texture copies stay right for it whatever is stored later: the
-    /// pool holds a store back until the draws that sample it are done.
+    /// Whether a draw samples the decoded copies its entry took when queued, whatever is stored to
+    /// the texels later: the pool's draws do.
     fn levels_fixed(&self) -> bool {
         false
     }
