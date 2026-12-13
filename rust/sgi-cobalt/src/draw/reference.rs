@@ -65,6 +65,7 @@ mod harness {
     pub const RAM: usize = 1 << 18;
     pub const PAGES: u64 = (RAM / 4096) as u64;
     pub const DEST: usize = 2;
+    pub const SRC: usize = 3;
 
     /// Guest memory in a vector: an address past it faults, as a physical address no RAM holds does.
     #[derive(Clone, PartialEq, Eq, Debug)]
@@ -252,7 +253,8 @@ mod harness {
 mod tests {
     use super::harness::*;
     use super::*;
-    use crate::rendering_engine::{logic_op as logic_reg, tlb_desc};
+    use crate::rendering_engine::{logic_op as logic_reg, texgen_format, texgen_mode, tlb_desc};
+    use crate::surface::take_wide_flat;
     use std::sync::Arc;
 
     /// A random fill: a rectangle (often cut by the origin, the window rectangles or the surface's
@@ -400,5 +402,107 @@ mod tests {
             );
             assert!(seen.wrote && !seen.logged, "{width}: {seen:?}");
         }
+    }
+
+    /// A random textured rectangle `r` of the screen: a copy, stretch, pattern fill or glyph, plain
+    /// or under a logic operation, colour key or blend, from a source surface of its own.
+    fn random_textured(g: &mut Rng, st: &mut State, r: &Rect) -> [Vertex; 4] {
+        let flat = random_surface(g, st, DEST);
+        let src_flat = random_surface(g, st, SRC);
+        let depth = g.below(3) as u32;
+        let kind = [0, 2, 4, crate::regs::TYPE_GLYPH][g.below(4) as usize];
+        let sdepth = if kind == crate::regs::TYPE_GLYPH && g.one_in(2) {
+            g.below(3) as u32
+        } else {
+            depth
+        };
+        st.colour_fmt = dest_format(flat, depth);
+        let mut f = texgen_format::linear::set(0, u32::from(src_flat));
+        f = texgen_format::tex_type::set(f, kind);
+        f = texgen_format::buf_depth::set(f, sdepth);
+        st.tex_param[0] = texgen_format::desc_id::set(f, SRC as u32);
+        let map = texgen_mode::map_width::set(0, g.below(5) as u32);
+        st.tex_param[1] = texgen_mode::map_height::set(map, g.below(5) as u32);
+        draw_state(g, st);
+        st.mode &= !mode::LINE_STIPPLE;
+        st.mode |= mode::TEXTURE;
+        for bit in [
+            mode::PIXEL_XFER,
+            mode::PIXEL_XFER,
+            mode::COLOUR_TEST,
+            mode::BLEND,
+        ] {
+            if g.one_in(3) {
+                st.mode |= bit;
+            }
+        }
+        st.key = [g.next() as u32, g.next() as u32];
+        st.blend = [g.next() as u32, g.next() as u32];
+        st.bias = [0.5f32.to_bits(), (g.below(3) as f32 * 0.25).to_bits()];
+        // Texel coordinates: a 1:1 copy, a stretch or a squeeze, from near the corner of the source.
+        let far = if src_flat && g.one_in(2) { 600 } else { 0 };
+        let (sx, sy) = ((g.range(-3, 30) + far) as f32, g.range(-3, 30) as f32);
+        let scale = [1.0, 1.0, 0.5, 2.0, 0.0][g.below(5) as usize];
+        let (w, h) = ((r.x1 - r.x0) as f32, (r.y1 - r.y0) as f32);
+        let s = [sx, sx + w * scale];
+        let t = [sy, sy + h * scale];
+        let v = |x: i32, y: i32, s: f32, t: f32| {
+            [
+                (x as f32).to_bits(),
+                (y as f32).to_bits(),
+                s.to_bits(),
+                t.to_bits(),
+            ]
+        };
+        [
+            v(r.x0, r.y0, s[0], t[0]),
+            v(r.x1, r.y0, s[1], t[0]),
+            v(r.x1, r.y1, s[1], t[1]),
+            v(r.x0, r.y1, s[0], t[1]),
+        ]
+    }
+
+    #[test]
+    fn a_textured_rectangle_is_drawn_as_before_up_to_the_texel_limit_and_noted_beyond_it() {
+        let mut g = Rng(0x7f4a_7c15_9e37_79b9);
+        let (mut drawn, mut refused, mut wrote, mut faulted, mut wide) = (0, 0, 0, 0, 0);
+        let mem = memory(&mut g);
+        for n in 0..4000 {
+            let mut st = State::new();
+            let x0 = g.range(-12, 60);
+            let y0 = g.range(-5, 40);
+            let r = Rect {
+                x0,
+                y0,
+                x1: x0 + g.range(1, 70),
+                y1: y0 + g.range(1, 40),
+            };
+            let q = random_textured(&mut g, &mut st, &r);
+            let area = (r.width() * (r.y1 - r.y0) as usize) as u64;
+            let limit = [area, area - 1, area + 1, 1 << 26][g.below(4) as usize];
+            let (mut old, mut new) = (mem.clone(), mem.clone());
+            take_wide_flat();
+            draw_textured(&st, &mut old, &r, &q);
+            let wide_old = take_wide_flat();
+            let skipped = textured_in(&st, &mut new, &r, &q, limit);
+            let wide_new = take_wide_flat();
+            if area <= limit {
+                drawn += 1;
+                assert!(skipped.is_none(), "{n}");
+                assert!(old.bytes == new.bytes, "{n}: memory differs {r:?}");
+                assert_eq!((&old.log, wide_old), (&new.log, wide_new), "{n}");
+                wrote += u32::from(old.bytes != mem.bytes);
+                faulted += u32::from(!old.log.is_empty());
+                wide += u32::from(wide_old);
+            } else {
+                refused += 1;
+                assert_eq!(skipped, Some(TEXTURED_HUGE), "{n}");
+                assert!(new == mem && !wide_new, "{n}: a refused draw left a trace");
+            }
+        }
+        assert!(
+            drawn > 2500 && refused > 800 && wrote > 1000 && faulted > 500 && wide > 20,
+            "{drawn} {refused} {wrote} {faulted} {wide}"
+        );
     }
 }

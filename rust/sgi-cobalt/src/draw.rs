@@ -437,7 +437,7 @@ pub fn quad<M: Memory>(st: &State, mem: &mut M, q: &[Vertex; 4]) -> Skipped {
         if st.mode & mode::TEXTURE == 0 {
             fill(st, mem, &r, None);
         } else {
-            textured(st, mem, &r, q);
+            return textured(st, mem, &r, q);
         }
     } else if st.mode & mode::TEXTURE == 0 && prim_mode::prim_type::get(st.prim) == prim::FAN {
         return fill_fan(st, mem, q);
@@ -730,9 +730,41 @@ pub(crate) fn rect_axes(st: &State, q: &[Vertex; 4]) -> Option<Axes> {
     axes(st, &quad_rect(st, q)?, q)
 }
 
+/// A textured rectangle of more texels than this is not drawn: the draw holds a table entry for
+/// every texel, whatever the window shows of it.
+const TEXTURED_TEXELS: u64 = 1 << 26;
+
+const TEXTURED_HUGE: (u32, &str) = (
+    0x7_0005,
+    "sgi-cobalt-engine: a textured rectangle of over 64M pixels is not drawn",
+);
+
 /// Everything that reads a texture: screen copy and stretch (texel
 /// coordinates), pattern fill (wrapped map coordinates) and glyph blit.
-fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
+fn textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) -> Skipped {
+    textured_in(st, mem, r, q, TEXTURED_TEXELS)
+}
+
+/// `textured` for a rectangle of at most `texels` texels.
+fn textured_in<M: Memory>(
+    st: &State,
+    mem: &mut M,
+    r: &Rect,
+    q: &[Vertex; 4],
+    texels: u64,
+) -> Skipped {
+    let (w, h) = (
+        i64::from(r.x1) - i64::from(r.x0),
+        i64::from(r.y1) - i64::from(r.y0),
+    );
+    if (w as u64).saturating_mul(h as u64) > texels {
+        return Some(TEXTURED_HUGE);
+    }
+    draw_textured(st, mem, r, q);
+    None
+}
+
+fn draw_textured<M: Memory>(st: &State, mem: &mut M, r: &Rect, q: &[Vertex; 4]) {
     let Some(d) = dest(st, mem) else { return };
     let f = st.tex_param[0];
     let kind = texgen_format::tex_type::get(f);

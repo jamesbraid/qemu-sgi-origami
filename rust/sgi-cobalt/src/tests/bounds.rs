@@ -6,21 +6,21 @@ use super::*;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// Set in the child process, where the inner tests run for real.
-const INNER: &str = "COBALT_BOUNDS_INNER";
+/// Names the case the child process runs for real.
+const CASE: &str = "COBALT_BOUNDS_CASE";
 
-/// Run the test `inner` of this binary in a child under an address-space limit of `mib` and a
+/// Run `case` in a child process of this test binary under an address-space limit of `mib` and a
 /// time limit of `secs`: a draw that allocates for the guest's extent aborts there.
-fn limited(inner: &str, mib: u64, secs: u64) {
+fn limited(case: &str, mib: u64, secs: u64) {
     let exe = std::env::current_exe().expect("test binary");
     let script = format!(
-        "ulimit -v {} && exec \"$0\" --exact tests::bounds::{inner} --test-threads 1",
+        "ulimit -v {} && exec \"$0\" --exact tests::bounds::child --test-threads 1",
         mib * 1024
     );
     let mut child = Command::new("sh")
         .args(["-c", &script])
         .arg(exe)
-        .env(INNER, "1")
+        .env(CASE, case)
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
@@ -32,67 +32,131 @@ fn limited(inner: &str, mib: u64, secs: u64) {
         }
         if start.elapsed() > Duration::from_secs(secs) {
             child.kill().ok();
-            panic!("{inner}: not done in {secs} s");
+            panic!("{case}: not done in {secs} s");
         }
         std::thread::sleep(Duration::from_millis(20));
     };
     let mut err = String::new();
     std::io::Read::read_to_string(&mut child.stderr.take().expect("stderr"), &mut err).ok();
     let tail: String = err.lines().rev().take(12).collect::<Vec<_>>().join("\n");
-    assert!(status.success(), "{inner}: {status}\n{tail}");
+    assert!(status.success(), "{case}: {status}\n{tail}");
 }
 
-fn inner() -> bool {
-    std::env::var_os(INNER).is_some()
-}
-
-fn faults(r: &Rig) -> usize {
-    r.ram
-        .log
-        .iter()
-        .filter(|(k, _)| *k == LogKind::GuestError)
-        .count()
+fn count(r: &Rig, kind: LogKind) -> usize {
+    r.ram.log.iter().filter(|(k, _)| *k == kind).count()
 }
 
 /// A rectangle `w` wide at the origin of the screen, in 32 bits a pixel, under `mode`.
-fn wide_fill(w: i32, mode: u32, extra: &[u32]) -> Rig {
+fn wide_fill(w: i32, mode: u32) -> Rig {
     let mut r = Rig::new();
     let mut p = setup(FMT32, mode);
-    p.extend(extra);
     p.extend([H_COLOUR, 0x1122_3344]);
     p.extend(rect(0xa000_0000, 0, 0, w, 1));
     r.run(&p);
     r
 }
 
+/// A copy of the screen onto itself over the rectangle from `(x0, y0)` to `(x1, y1)`, whose
+/// texels run from 0 to 8 across and 1 down. The first screen row holds a gradient.
+fn big_copy(x0: f32, y0: f32, x1: f32, y1: f32) -> Rig {
+    let mut r = Rig::new();
+    for x in 0..8 {
+        r.put(4, x, 0, 0x100 + x as u32);
+    }
+    let mut p = copy_setup(FMT32, 0);
+    p.extend([H_PRIM, 0x8000_0000]);
+    for (x, y, s, t) in [
+        (x0, y0, 0.0f32, 0.0f32),
+        (x1, y0, 8.0, 0.0),
+        (x1, y1, 8.0, 1.0),
+        (x0, y1, 0.0, 1.0),
+    ] {
+        p.extend([
+            H_PORT_TEX,
+            x.to_bits(),
+            y.to_bits(),
+            s.to_bits(),
+            t.to_bits(),
+        ]);
+    }
+    r.run(&p);
+    r
+}
+
+/// The cases run under limits: each asserts what it should leave, and aborts if it allocates.
+#[test]
+fn child() {
+    let Ok(case) = std::env::var(CASE) else {
+        return;
+    };
+    match case.as_str() {
+        "fill" => {
+            let r = wide_fill(1 << 30, 0);
+            // The screen's row holds 384 pixels: the write stops there, as a short row does.
+            assert_eq!(r.get(4, 383, 0), 0x1122_3344);
+            assert_eq!(r.get(4, 0, 1), 0);
+            assert_eq!(count(&r, LogKind::GuestError), 1);
+        }
+        "fill_read_first" => {
+            let r = wide_fill(1 << 30, mode::LOGIC_OP);
+            assert_eq!(r.get(4, 0, 0), 0);
+            assert_eq!(count(&r, LogKind::GuestError), 1);
+        }
+        "wide_copy" | "tall_copy" | "extreme_copy" => {
+            let (x1, y1) = match case.as_str() {
+                "wide_copy" => (268_435_456.0, 1.0),
+                "tall_copy" => (4.0, 2_147_483_648.0),
+                _ => (2_147_483_648.0, 2_147_483_648.0),
+            };
+            let x0 = if case == "extreme_copy" {
+                -2_147_483_648.0
+            } else {
+                0.0
+            };
+            let r = big_copy(x0, 0.0, x1, y1);
+            assert_eq!(r.get(4, 0, 0), 0x100);
+            assert_eq!(r.get(4, 8, 0), 0);
+            assert_eq!(count(&r, LogKind::Unimp), 1);
+            assert_eq!(count(&r, LogKind::GuestError), 0);
+        }
+        // The production limit, 2^26 texels: 8192 by 8192 is drawn (and faults on the screen's
+        // bounds, not on size), 2^26 + 1 (13421773 by 5) is noted.
+        "limit_at" | "limit_over" => {
+            let (w, h) = if case == "limit_at" {
+                (8192.0, 8192.0)
+            } else {
+                (13_421_773.0, 5.0)
+            };
+            let r = big_copy(0.0, 0.0, w, h);
+            assert_eq!(count(&r, LogKind::Unimp), usize::from(case == "limit_over"));
+        }
+        other => panic!("no case {other}"),
+    }
+}
+
 #[test]
 fn a_fill_a_billion_pixels_wide_stores_the_row_it_has_and_faults() {
-    limited("wide_fill_inner", 2048, 5);
+    limited("fill", 2048, 5);
+    limited("fill_read_first", 2048, 5);
 }
 
 #[test]
-fn wide_fill_inner() {
-    if !inner() {
-        return;
-    }
-    let r = wide_fill(1 << 30, 0, &[]);
-    // The screen's row holds 384 pixels: the write stops there, as a short row does.
-    assert_eq!(r.get(4, 383, 0), 0x1122_3344);
-    assert_eq!(r.get(4, 0, 1), 0);
-    assert_eq!(faults(&r), 1);
+fn a_textured_rectangle_a_quarter_billion_pixels_wide_is_noted_and_not_drawn() {
+    limited("wide_copy", 2048, 5);
 }
 
 #[test]
-fn a_fill_that_reads_first_a_billion_pixels_wide_stores_nothing_and_faults() {
-    limited("wide_logic_fill_inner", 2048, 5);
+fn a_textured_rectangle_two_billion_pixels_tall_is_noted_and_not_drawn() {
+    limited("tall_copy", 2048, 5);
 }
 
 #[test]
-fn wide_logic_fill_inner() {
-    if !inner() {
-        return;
-    }
-    let r = wide_fill(1 << 30, mode::LOGIC_OP, &[]);
-    assert_eq!(r.get(4, 0, 0), 0);
-    assert_eq!(faults(&r), 1);
+fn a_textured_rectangle_across_the_whole_range_is_noted_and_not_drawn() {
+    limited("extreme_copy", 2048, 5);
+}
+
+#[test]
+fn a_textured_rectangle_is_drawn_at_two_to_the_26_texels_and_refused_one_over() {
+    limited("limit_at", 2048, 60);
+    limited("limit_over", 2048, 5);
 }
